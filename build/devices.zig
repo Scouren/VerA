@@ -92,8 +92,10 @@ pub fn add(g: Graph, va_gen: Gen) void {
         .{ .name = "dynlib", .module = dynlib },
     });
     vdev_so_host.link_libc = true;
-    for ([_][]const u8{ "v_inv", "v_buf", "v_count", "v_a2d", "v_edge", "v_any", "v_wide", "v_huge", "v_say" }) |name| {
-        const src_path = b.fmt("tests/conformance/tests/verilog-ams/ch07_mixed_signal/{s}.v", .{name});
+    // The suite's `.v` devices, then those only this host judges (tests/host/vdev/).
+    for ([_][]const u8{ "v_inv", "v_buf", "v_count", "v_a2d", "v_edge", "v_any", "v_wide", "v_huge", "v_say", "v_edge_clock", "v_skew" }) |name| {
+        const own = std.mem.eql(u8, name, "v_edge_clock") or std.mem.eql(u8, name, "v_skew");
+        const src_path = if (own) b.fmt("tests/host/vdev/{s}.v", .{name}) else b.fmt("tests/conformance/tests/verilog-ams/ch07_mixed_signal/{s}.v", .{name});
         const src = b.path(src_path);
         const gen = genRun(b, va_gen, src_path);
         gen.addArg("--emit-zig");
@@ -120,7 +122,9 @@ pub fn add(g: Graph, va_gen: Gen) void {
         const host = &b.graph.host.result;
         so_opts.addOptionPath(name, wd.path(b, b.fmt("{s}{s}.1{s}", .{ host.libPrefix(), name, host.dynamicLibSuffix() })));
     }
-    test_step.dependOn(&testRun(b, "vdev_host", vdev_host, runner, results_dir).step);
+    const vdev_run = testRun(b, "vdev_host", vdev_host, runner, results_dir);
+    test_step.dependOn(&vdev_run.step);
+    b.step("test-vdev", "Run tests/host/vdev_host.zig (the `.v` contract devices, lib/sim/rt/device.zig) only").dependOn(&vdev_run.step);
     test_step.dependOn(&testRun(b, "vdev_so_host", vdev_so_host, runner, results_dir).step);
 
     for ([_]struct { []const []const u8, []const u8, u8, []const u8 }{

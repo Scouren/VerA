@@ -30,6 +30,7 @@ const byName = common.byName;
 const pathFromRoot = common.pathFromRoot;
 const testRun = common.testRun;
 const setSuiteEnv = common.setSuiteEnv;
+const globFiles = common.globFiles;
 /// `vera-next`, `diff-comp` and `conformance-next` (docs/rewrite/comp.md).
 const comp = @import("rewrite_comp.zig");
 
@@ -71,21 +72,27 @@ pub fn add(g: Graph) void {
     // `old_interp`: `src/codegen/verilog/Interp.zig` as a module of its
     // own, the old concrete MIR interpreter diff-lower holds Air's against.
     const old_interp = g.m.make("src/codegen/verilog/Interp.zig", &.{.{ .name = "ir", .module = byName(mods, "ir") }});
-    const Diff = struct { step: []const u8, root: []const u8, what: []const u8, imports: []const []const u8, libc: bool = false, emit_zig: []const []const u8 = &.{} };
+    // What a step reads at run time, beyond its binary and environment:
+    // `tree` (every file under it, so an added or removed file changes the
+    // key too) and `reads` (single files). `.side_effects` marks a step
+    // whose reads are not all declared (it reruns every time).
+    const Tree = enum { none, fixtures, tests, side_effects };
+    const Diff = struct { step: []const u8, root: []const u8, what: []const u8, imports: []const []const u8, libc: bool = false, emit_zig: []const []const u8 = &.{}, tree: Tree = .fixtures, reads: []const []const u8 = &.{} };
     const diffs = [_]Diff{
-        .{ .step = "diff-parse", .root = "tests/differential/parse.zig", .what = "vams tokenizer/Ast/Parse against lib/frontend's lexer and parser on every fixture", .imports = &.{ "vams", "frontend", "diag", "base" } },
-        .{ .step = "diff-pp", .root = "tests/differential/preprocess.zig", .what = "vams Preprocessor against lib/frontend's preprocessor on every fixture", .imports = &.{ "vams", "frontend", "diag" } },
-        .{ .step = "diff-diag", .root = "tests/differential/diag.zig", .what = "vams Diag against lib/diag: the catalogue, rendering, JSON and --explain", .imports = &.{ "vams", "diag", "vera", "frontend" } },
-        .{ .step = "diff-air", .root = "tests/differential/air.zig", .what = "Air's interpreter against src/ir's opcode folds", .imports = &.{ "air", "intern_pool", "ir", "kernels" } },
-        .{ .step = "diff-spice", .root = "tests/differential/spice.zig", .what = "vams spice against lib/frontend's spice_cards.synthesize on every netlist the fixtures use", .imports = &.{ "vams", "frontend" } },
-        .{ .step = "diff-astgen", .root = "tests/differential/astgen.zig", .what = "vams AstGen/Vir against the old compiler's per-file codes and design units on every fixture", .imports = &.{ "vams", "frontend", "diag", "vera" } },
-        .{ .step = "diff-air-passes", .root = "tests/differential/air_passes.zig", .what = "the Air passes (Interval, Float, Legalize, Setup) against Air's interpreter over generated programs", .imports = &.{ "air", "intern_pool", "vams" } },
-        .{ .step = "diff-sim", .root = "tests/differential/sim.zig", .what = "sema's digital lowering run in std_sim against lib/sim/digital: every .v fixture's transcript from source", .imports = &.{ "sema", "vams", "std_sim", "sim", "frontend", "diag", "intern_pool" } },
-        .{ .step = "diff-elab", .root = "tests/differential/elab.zig", .what = "sema's elaboration against src/elab and the digital route's elaboration on every fixture", .imports = &.{ "sema", "vams", "frontend", "diag", "elab", "sim" } },
-        .{ .step = "diff-lower", .root = "tests/differential/lower.zig", .what = "sema's analog lowering against src/analog: tables, codes, and every contribution's value by both interpreters", .imports = &.{ "sema", "air", "intern_pool", "vams", "frontend", "diag", "elab", "analog", "ir", "old_interp" } },
-        .{ .step = "diff-codegen", .root = "tests/differential/codegen.zig", .what = "codegen's Zig backend against src/codegen/device: both devices built and run, rows, Jacobians and charges bit for bit", .imports = &.{ "sema", "air", "intern_pool", "vams", "codegen", "link", "dynlib", "frontend", "diag", "vera", "contract" }, .libc = true },
-        .{ .step = "diff-link", .root = "tests/differential/link.zig", .what = "link against src/zigbuild: the same devices built by both, at 1 and N jobs", .imports = &.{ "link", "zigbuild", "dynlib", "contract" }, .libc = true, .emit_zig = &.{ "tests/osdi/resistor.va", "tests/osdi/diode.va", "tests/osdi/mixed.va" } },
+        .{ .step = "diff-parse", .root = "tests/differential/parse.zig", .what = "vams tokenizer/Ast/Parse against lib/frontend's lexer and parser on every fixture", .imports = &.{ "vams", "frontend", "diag", "base" }, .reads = &.{"tests/differential/parse.xfail"} },
+        .{ .step = "diff-pp", .root = "tests/differential/preprocess.zig", .what = "vams Preprocessor against lib/frontend's preprocessor on every fixture", .imports = &.{ "vams", "frontend", "diag" }, .reads = &.{"tests/differential/preprocess.xfail"} },
+        .{ .step = "diff-diag", .root = "tests/differential/diag.zig", .what = "vams Diag against lib/diag: the catalogue, rendering, JSON and --explain", .imports = &.{ "vams", "diag", "vera", "frontend" }, .reads = &.{ "tests/differential/diag.xfail", "tests/differential/diag.rulings" } },
+        .{ .step = "diff-air", .root = "tests/differential/air.zig", .what = "Air's interpreter against src/ir's opcode folds", .imports = &.{ "air", "intern_pool", "ir", "kernels" }, .tree = .none },
+        .{ .step = "diff-spice", .root = "tests/differential/spice.zig", .what = "vams spice against lib/frontend's spice_cards.synthesize on every netlist the fixtures use", .imports = &.{ "vams", "frontend" }, .tree = .tests },
+        .{ .step = "diff-astgen", .root = "tests/differential/astgen.zig", .what = "vams AstGen/Vir against the old compiler's per-file codes and design units on every fixture", .imports = &.{ "vams", "frontend", "diag", "vera" }, .reads = &.{ "tests/differential/astgen.xfail", "tests/differential/astgen.rulings" } },
+        .{ .step = "diff-air-passes", .root = "tests/differential/air_passes.zig", .what = "the Air passes (Interval, Float, Legalize, Setup) against Air's interpreter over generated programs", .imports = &.{ "air", "intern_pool", "vams" }, .tree = .none },
+        .{ .step = "diff-sim", .root = "tests/differential/sim.zig", .what = "sema's digital lowering run in std_sim against lib/sim/digital: every .v fixture's transcript from source", .imports = &.{ "sema", "vams", "std_sim", "sim", "frontend", "diag", "intern_pool" }, .reads = &.{ "tests/differential/sim.xfail", "tests/differential/sim.rulings" } },
+        .{ .step = "diff-elab", .root = "tests/differential/elab.zig", .what = "sema's elaboration against src/elab and the digital route's elaboration on every fixture", .imports = &.{ "sema", "vams", "frontend", "diag", "elab", "sim" }, .reads = &.{ "tests/differential/elab.xfail", "tests/differential/elab.rulings" } },
+        .{ .step = "diff-lower", .root = "tests/differential/lower.zig", .what = "sema's analog lowering against src/analog: tables, codes, and every contribution's value by both interpreters", .imports = &.{ "sema", "air", "intern_pool", "vams", "frontend", "diag", "elab", "analog", "ir", "old_interp" }, .reads = &.{ "tests/differential/lower.xfail", "tests/differential/lower.rulings", "tests/differential/elab.rulings" } },
+        .{ .step = "diff-codegen", .root = "tests/differential/codegen.zig", .what = "codegen's Zig backend against src/codegen/device: both devices built and run, rows, Jacobians and charges bit for bit", .imports = &.{ "sema", "air", "intern_pool", "vams", "codegen", "link", "dynlib", "frontend", "diag", "vera", "contract" }, .libc = true, .tree = .side_effects },
+        .{ .step = "diff-link", .root = "tests/differential/link.zig", .what = "link against src/zigbuild: the same devices built by both, at 1 and N jobs", .imports = &.{ "link", "zigbuild", "dynlib", "contract" }, .libc = true, .emit_zig = &.{ "tests/osdi/resistor.va", "tests/osdi/diode.va", "tests/osdi/mixed.va" }, .tree = .side_effects },
     };
+    const fixtures = globFiles(b, "tests/conformance/tests", "");
     for (diffs) |d| {
         const imports = b.allocator.alloc(Build.Module.Import, d.imports.len) catch @panic("OOM");
         for (imports, d.imports) |*i, name| i.* = .{ .name = name, .module = if (std.mem.eql(u8, name, "old_interp")) old_interp else byName(mods, name) };
@@ -112,8 +119,21 @@ pub fn add(g: Graph) void {
         if (std.mem.eql(u8, d.step, "diff-codegen")) mod.addImport("scratch_device", scratchDevice(g));
         const r = testRun(b, d.step, mod, g.runner, g.results_dir);
         setSuiteEnv(b, r);
-        // Reads the fixture tree at run time.
-        r.has_side_effects = true;
+        // A cache keyed on its declared inputs (AGENTS.md, Builds): the
+        // unaffected steps of a gate come from the cache. globFiles re-runs
+        // configure, so the walk is today's listing.
+        switch (d.tree) {
+            .none => {},
+            .fixtures => for (fixtures) |f| r.addFileInput(b.path(f)),
+            // `tests/` then the suite behind its symlink, which globFiles does not follow.
+            .tests => for ([_][]const u8{ "tests", "tests/conformance" }) |dir| {
+                for (globFiles(b, dir, "")) |f| r.addFileInput(b.path(f));
+            },
+            // diff-codegen and diff-link spawn `zig`, which reads its own lib/ and
+            // writes caches no step declares.
+            .side_effects => r.has_side_effects = true,
+        }
+        for (d.reads) |f| r.addFileInput(b.path(f));
         const step = b.step(d.step, d.what);
         step.dependOn(&r.step);
         if (std.mem.eql(u8, d.step, "diff-codegen")) {

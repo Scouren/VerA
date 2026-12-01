@@ -17,7 +17,9 @@
 //!   devices of a batch to one library, under `codegen/dyn.zig` (which holds
 //!   every device to `contract.validate`), loaded, and evaluated in a forked
 //!   child at `points` seeded points (every unknown in [-2, 2], every fourth
-//!   point in [-40, 40], past the versioned units' default box; every real
+//!   point in [-40, 40], past the versioned units' default box; every
+//!   unknown 0 at a device's `sides.releases` points when it calls §4.5.4
+//!   `idt` with an assert, so the assert is held and released; every real
 //!   parameter near its default inside its ranges; a time in [0, 1 ms]):
 //!   the residual rows, their Jacobian (with `jac_const`), the reactive rows
 //!   and theirs, bit for bit (NaN as NaN), save the named libm and fast-math
@@ -719,6 +721,10 @@ fn compare(arena: Allocator, r: Ready, old_fn: RunFn, new_fn: RunFn, ver_fn: ?Ru
             }
         };
         for (r.card.arg_of, vals) |k, v| args[k] = v;
+        // §4.5.4 an assert read off an unknown is released here and held
+        // at the other points (the draws above still run, so the other
+        // points stay as they were).
+        if (r.card.holds and sides.releases(p)) @memset(x, 0.0);
         // A transient: the points in time order, each accepted.
         const t = @as(f64, @floatFromInt(p)) * 1e-6;
         _ = rand.float(f64);

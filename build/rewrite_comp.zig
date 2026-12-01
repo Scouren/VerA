@@ -44,11 +44,12 @@ pub fn add(g: Graph, all: *Build.Step) void {
     o.addOption(bool, "rebaseline", b.option(bool, "comp-rebaseline", "diff-comp: write every disagreement to zig-out/comp.xfail.new instead of failing on it") orelse false);
     // diff-comp itself, then the `.v` backends' runs (docs/rewrite/digital.md):
     // the same fixtures with `--run` swapped for the backend's flag, each
-    // against its own xfail list.
-    const runs = [_]struct { step: []const u8, flag: []const u8, list: []const u8, what: []const u8 }{
+    // against its own xfail list. diff-digital-exe also grades list `native`
+    // (each binary as built against its interpreter-only run) from the same
+    // builds: `diff-native` is its alias.
+    const runs = [_]struct { step: []const u8, flag: []const u8, list: []const u8, what: []const u8, native: bool = false }{
         .{ .step = "diff-comp", .flag = "", .list = "comp", .what = "vera-next against vera on every fixture's harness command line: exit code, diagnostics, stdout, emitted files" },
-        .{ .step = "diff-digital-exe", .flag = "--emit-exe", .list = "digital_exe", .what = "every .v fixture through --emit-exe and the binary it built, vera-next against vera" },
-        .{ .step = "diff-native", .flag = "--emit-exe", .list = "native", .what = "every .v fixture's --emit-exe binary run with its native step and with the interpreter alone (VERA_INTERPRET=1), byte for byte" },
+        .{ .step = "diff-digital-exe", .flag = "--emit-exe", .list = "digital_exe", .native = true, .what = "every .v fixture through --emit-exe and the binary it built, vera-next against vera; and (list native) that binary with its native step against the interpreter alone (VERA_INTERPRET=1), byte for byte" },
         .{ .step = "diff-rtlil", .flag = "--emit-rtlil", .list = "rtlil", .what = "every .v fixture through --emit-rtlil, vera-next against vera" },
         .{ .step = "diff-digital-device", .flag = "--check", .list = "digital_device", .what = "every .v fixture through --check (a .v top as a contract device), vera-next against vera" },
     };
@@ -56,6 +57,7 @@ pub fn add(g: Graph, all: *Build.Step) void {
         const vo = b.addOptions();
         vo.addOption([]const u8, "flag", run_row.flag);
         vo.addOption([]const u8, "name", run_row.list);
+        vo.addOption(bool, "native", run_row.native);
         const mod = g.m.make("tests/differential/comp.zig", &.{.{ .name = "vams", .module = byName(g.mods, "vams") }});
         mod.addOptions("comp_options", o);
         mod.addOptions("v_options", vo);
@@ -64,6 +66,7 @@ pub fn add(g: Graph, all: *Build.Step) void {
         setSuiteEnv(b, r);
         r.has_side_effects = true; // Reads the fixture tree and runs both drivers.
         b.step(run_row.step, run_row.what).dependOn(&r.step);
+        if (run_row.native) b.step("diff-native", "Alias of diff-digital-exe, whose one pass also grades list native: every .v fixture's --emit-exe binary run with its native step and with the interpreter alone (VERA_INTERPRET=1), byte for byte").dependOn(&r.step);
         // diff-rtlil's tiebreaker needs Yosys (`nix develop .#external`):
         // it runs in the README's external gate line, not in `rewrite`.
         if (!std.mem.eql(u8, run_row.list, "rtlil")) all.dependOn(&r.step);

@@ -21,10 +21,13 @@
 //! each against its own list (`tests/differential/<name>.xfail`) and
 //! rulings (`<name>.rulings`); a `--check` ruling's tiebreaker runs the
 //! device the new side builds (`comp/device.zig`).
-//! `diff-native` (list `native`) is no comparison with `vera`: each `.v`
-//! fixture's `--emit-exe` binary runs twice, as built (its native step) and
-//! with `VERA_INTERPRET=1` (the interpreter alone), and the two runs must
-//! agree byte for byte (docs/rewrite/digital.md step 2).
+//! List `native` is no comparison with `vera`: each `.v` fixture's
+//! `--emit-exe` binary runs twice, as built (its native step) and with
+//! `VERA_INTERPRET=1` (the interpreter alone), and the two runs must agree
+//! byte for byte (docs/rewrite/digital.md step 2). diff-digital-exe grades
+//! it in the same pass (`v_run.native`): the binary it builds for the
+//! comparison with `vera` is the one both runs need, so it is built once
+//! and each list is reported on its own; `diff-native` is that step's alias.
 //! No LRM clause: this checks VerA's rewrite against VerA.
 //!
 //! Contents: tests only.
@@ -32,10 +35,12 @@
 const std = @import("std");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
+const assert = std.debug.assert;
 const options = @import("comp_options");
 const repo_env = @import("repo_env");
 /// Which run this is: `flag` replaces a `.v` fixture's `--run`/`--elab`
-/// ("" for diff-comp itself) and `name` is its xfail list's.
+/// ("" for diff-comp itself), `name` is its xfail list's, and `native`
+/// says it grades list `native` in the same pass.
 const v_run = @import("v_options");
 const fixture = @import("comp/fixture.zig");
 const judge = @import("comp/judge.zig");
@@ -67,8 +72,14 @@ const Shared = struct {
     outcomes: []Outcome,
     next: std.atomic.Value(u32) = .init(0),
     env: *const std.process.Environ.Map,
-    /// `env` with `VERA_INTERPRET=1`: diff-native's interpreter-only run.
+    /// `env` with `VERA_INTERPRET=1`: list `native`'s interpreter-only run.
     env_interp: *const std.process.Environ.Map,
+    /// List `native`'s outcomes when this pass grades it (`v_run.native`),
+    /// else empty.
+    native: []Outcome,
+    /// `fixtures[0..main_len]` are the run's own list's; the rest are list
+    /// `native`'s generated fixtures (`addGenerated`).
+    main_len: u32,
     work: []const u8,
     exe_old: []const u8,
     exe_new: []const u8,
@@ -91,6 +102,10 @@ const front_end_ruling = "front end:";
 /// the `--emit-exe` contract — exit status, stdout, diagnostics about the
 /// design, files written).
 const build_remark_ruling = "build remark:";
+
+/// What `one` judged of a fixture: its outcome on the run's own list, and
+/// on list `native` when this pass grades it (else `.pending`).
+const Judged = struct { main: Outcome, native: Outcome = .pending };
 
 /// `one`'s fixtures prefix this on a `rel` that names a file under
 /// `tests/differential/native/` (`addGenerated`) instead of the fixture
@@ -115,7 +130,8 @@ fn runAll() !void {
         } else false;
         if (hit) try picked.append(arena, f);
     }
-    if (comptime std.mem.eql(u8, v_run.name, "native")) try addGenerated(arena, io, &picked);
+    const main_len: u32 = @intCast(picked.items.len);
+    if (v_run.native) try addGenerated(arena, io, &picked);
     const env = try arena.create(std.process.Environ.Map);
     env.* = try std.testing.environ.createMap(arena);
     // One directory per run: the four runs go in parallel under `rewrite`.
@@ -127,12 +143,16 @@ fn runAll() !void {
     try env_interp.put("VERA_INTERPRET", "1");
     const outcomes = try arena.alloc(Outcome, picked.items.len);
     @memset(outcomes, .pending);
+    const native = try arena.alloc(Outcome, if (v_run.native) picked.items.len else 0);
+    @memset(native, .pending);
     var shared: Shared = .{
         .io = io,
         .fixtures = picked.items,
         .outcomes = outcomes,
         .env = env,
         .env_interp = env_interp,
+        .native = native,
+        .main_len = main_len,
         .work = work,
         // Absolute: each child runs in a directory of its own.
         .exe_old = try Io.Dir.cwd().realPathFileAlloc(io, options.vera, arena),
@@ -147,10 +167,12 @@ fn runAll() !void {
     if (shared.failed) |e| return e;
     Io.Dir.cwd().deleteTree(io, work) catch {};
     const secs = @divTrunc(t0.durationTo(Io.Clock.awake.now(io)).toNanoseconds(), std.time.ns_per_s);
-    try report(arena, io, picked.items, outcomes, @intCast(secs));
+    var failures = try report(v_run.name, arena, io, picked.items[0..main_len], outcomes[0..main_len], @intCast(secs));
+    if (v_run.native) failures += try report("native", arena, io, picked.items, native, @intCast(secs));
+    if (failures != 0 and !options.rebaseline) return error.DiffCompFailed;
 }
 
-/// diff-native's own fixtures (`tools/gen_native_v.py`'s checked-in `.v`
+/// List `native`'s own fixtures (`tools/gen_native_v.py`'s checked-in `.v`
 /// files, the oracle-set hole fixtures rarely hit): every `.v` under
 /// `tests/differential/native/`, appended to `picked` with `rel` prefixed
 /// `gen_prefix` so `one` resolves its path there, not under the fixture
@@ -197,44 +219,69 @@ fn worker(s: *Shared) void {
         }
         s.lock.lockUncancelable(s.io);
         defer s.lock.unlock(s.io);
-        s.outcomes[k] = switch (out) {
-            .pending, .agree, .equivalent => out,
-            .not_built => |b| .{ .not_built = std.heap.smp_allocator.dupe(u8, b) catch "?" },
-            .differ => |d| .{ .differ = .{ .owner = std.heap.smp_allocator.dupe(u8, d.owner) catch "?", .why = std.heap.smp_allocator.dupe(u8, d.why) catch "?" } },
-            .nondeterministic => |w| .{ .nondeterministic = std.heap.smp_allocator.dupe(u8, w) catch "?" },
-            .ruled => |w| .{ .ruled = std.heap.smp_allocator.dupe(u8, w) catch "?" },
-        };
+        s.outcomes[k] = kept(out.main);
+        if (v_run.native) s.native[k] = kept(out.native) else assert(out.native == .pending);
     }
 }
 
+/// `o` with its texts copied out of the worker's arena, which the next
+/// fixture resets.
+fn kept(o: Outcome) Outcome {
+    const gpa = std.heap.smp_allocator;
+    return switch (o) {
+        .pending, .agree, .equivalent => o,
+        .not_built => |b| .{ .not_built = gpa.dupe(u8, b) catch "?" },
+        .differ => |d| .{ .differ = .{ .owner = gpa.dupe(u8, d.owner) catch "?", .why = gpa.dupe(u8, d.why) catch "?" } },
+        .nondeterministic => |w| .{ .nondeterministic = gpa.dupe(u8, w) catch "?" },
+        .ruled => |w| .{ .ruled = gpa.dupe(u8, w) catch "?" },
+    };
+}
+
 /// Runs fixture `k` through both drivers (the new one first: a fixture
-/// it cannot build costs the old side nothing).
-fn one(arena: Allocator, s: *Shared, k: u32) !Outcome {
+/// it cannot build costs the old side nothing). With `v_run.native`, the
+/// new side's binary runs a second time, under `VERA_INTERPRET=1`, for
+/// list `native`; a generated fixture (`k >= main_len`) is that list's
+/// alone.
+fn one(arena: Allocator, s: *Shared, k: u32) !Judged {
     const f = s.fixtures[k];
-    if (f.lang == .vpi) return .{ .not_built = "backend vpi" };
+    if (f.lang == .vpi) return .{ .main = .{ .not_built = "backend vpi" } };
     const w_new = try std.fmt.allocPrint(arena, "{s}/{d}-n", .{ s.work, k });
-    if (comptime std.mem.eql(u8, v_run.name, "native")) {
-        const args: []const []const u8 = if (std.mem.startsWith(u8, f.rel, gen_prefix))
-            &.{ "--emit-exe", try std.fmt.allocPrint(arena, "{s}/tests/differential/native/{s}", .{ repo_env.repoRoot(), f.rel[gen_prefix.len..] }) }
-        else gen: {
-            const a = try arena.dupe([]const u8, try fixture.argv(arena, f, repo_env.fixtureRoot()));
-            a[0] = v_run.flag;
-            break :gen a;
-        };
-        // The interpreter's run is the oracle ("old"), the native one "new".
-        const both = try judge.runTwice(arena, s.io, s.exe_new, args, w_new, s.env, s.env_interp);
-        if (try judge.notBuilt(arena, both[0])) |b| return .{ .not_built = b };
-        // `runTwice`'s same-binary-twice path never ran when the build
-        // itself failed: both halves are one failed build, duplicated, and
-        // would otherwise `compare` as agreeing with itself.
-        if (judge.buildFailed(both[0])) |b| return .{ .not_built = b };
-        const why = (try judge.compare(arena, both[1], both[0], true)) orelse return .agree;
-        return .{ .differ = .{ .owner = "native", .why = why } };
+    if (k >= s.main_len) {
+        assert(v_run.native and std.mem.startsWith(u8, f.rel, gen_prefix));
+        const path = try std.fmt.allocPrint(arena, "{s}/tests/differential/native/{s}", .{ repo_env.repoRoot(), f.rel[gen_prefix.len..] });
+        const both = try judge.runTwice(arena, s.io, s.exe_new, &.{ "--emit-exe", path }, w_new, s.env, s.env_interp);
+        return .{ .main = .pending, .native = try nativeOutcome(arena, both) };
     }
     const args = try arena.dupe([]const u8, try fixture.argv(arena, f, repo_env.fixtureRoot()));
     if (v_run.flag.len != 0) args[0] = v_run.flag;
     const exec = std.mem.eql(u8, v_run.flag, "--emit-exe");
-    var new = try judge.run(arena, s.io, s.exe_new, args, w_new, s.env, exec);
+    if (v_run.native) {
+        comptime assert(std.mem.eql(u8, v_run.flag, "--emit-exe"));
+        // `runTwice`'s first run is `judge.run`'s: the binary as built, under `env`.
+        const both = try judge.runTwice(arena, s.io, s.exe_new, args, w_new, s.env, s.env_interp);
+        return .{ .main = try compared(arena, s, k, f, args, exec, both[0]), .native = try nativeOutcome(arena, both) };
+    }
+    return .{ .main = try compared(arena, s, k, f, args, exec, try judge.run(arena, s.io, s.exe_new, args, w_new, s.env, exec)) };
+}
+
+/// List `native`'s outcome of one `--emit-exe` build run twice (`runTwice`):
+/// the interpreter's run is the oracle ("old"), the native one "new".
+fn nativeOutcome(arena: Allocator, both: [2]judge.Run) !Outcome {
+    if (try judge.notBuilt(arena, both[0])) |b| return .{ .not_built = b };
+    // `runTwice`'s same-binary-twice path never ran when the build
+    // itself failed: both halves are one failed build, duplicated, and
+    // would otherwise `compare` as agreeing with itself.
+    if (judge.buildFailed(both[0])) |b| return .{ .not_built = b };
+    const why = (try judge.compare(arena, both[1], both[0], true)) orelse return .agree;
+    return .{ .differ = .{ .owner = "native", .why = why } };
+}
+
+/// The run's own list's outcome of fixture `k`, whose new side ran
+/// `args` and gave `new_run`: the old side runs the same line and the two
+/// are compared, then held to the fixture's ruling if it has one.
+fn compared(arena: Allocator, s: *Shared, k: u32, f: Fixture, args: []const []const u8, exec: bool, new_run: judge.Run) !Outcome {
+    var new = new_run;
+    const w_new = try std.fmt.allocPrint(arena, "{s}/{d}-n", .{ s.work, k });
     if (try judge.notBuilt(arena, new)) |b| return .{ .not_built = b };
     if (k % s.j1_every == 0) {
         const one_job = try std.mem.concat(arena, []const u8, &.{ &.{"--jobs=1"}, args });
@@ -268,10 +315,12 @@ fn one(arena: Allocator, s: *Shared, k: u32) !Outcome {
     return .{ .differ = .{ .owner = try judge.owner(arena, old, new, f.lang == .verilog, f.rel), .why = why } };
 }
 
-/// Holds the outcomes to `comp.xfail` and `comp.rulings`, prints the
-/// tally, and fails on an unlisted difference or a stale line.
-fn report(arena: Allocator, io: Io, fixtures: []const Fixture, outcomes: []const Outcome, secs: u32) !void {
-    const xfail = try readList(arena, io, "tests/differential/" ++ v_run.name ++ ".xfail");
+/// Holds the outcomes to list `name`'s `.xfail` (`comp.xfail`,
+/// `comp.rulings` for diff-comp itself), prints the tally, and returns the
+/// failures: each unlisted difference and stale line.
+fn report(comptime name: []const u8, arena: Allocator, io: Io, fixtures: []const Fixture, outcomes: []const Outcome, secs: u32) !u32 {
+    assert(fixtures.len == outcomes.len);
+    const xfail = try readList(arena, io, "tests/differential/" ++ name ++ ".xfail");
     var out: Io.Writer.Allocating = .init(arena);
     var new_list: Io.Writer.Allocating = .init(arena);
     var t: struct { equivalent: u32 = 0, ruled: u32 = 0, agree: u32 = 0, not_built: u32 = 0, differ: u32 = 0, listed: u32 = 0, failed: u32 = 0 } = .{};
@@ -302,7 +351,7 @@ fn report(arena: Allocator, io: Io, fixtures: []const Fixture, outcomes: []const
         const l = line orelse {
             if (xfail.contains(f.rel)) {
                 t.failed += 1;
-                try out.writer.print("XPASS {s}: agrees now; delete its " ++ v_run.name ++ ".xfail line\n", .{f.rel});
+                try out.writer.print("XPASS {s}: agrees now; delete its " ++ name ++ ".xfail line\n", .{f.rel});
             }
             continue;
         };
@@ -318,7 +367,7 @@ fn report(arena: Allocator, io: Io, fixtures: []const Fixture, outcomes: []const
             t.listed += 1;
         } else if (!options.rebaseline or o == .nondeterministic) {
             t.failed += 1;
-            try out.writer.print("FAIL {s} {s}{s}\n", .{ f.rel, flat, if (xfail.contains(f.rel)) " (its " ++ v_run.name ++ ".xfail line names another owner)" else "" });
+            try out.writer.print("FAIL {s} {s}{s}\n", .{ f.rel, flat, if (xfail.contains(f.rel)) " (its " ++ name ++ ".xfail line names another owner)" else "" });
         }
     }
     if (options.filter.len == 0) {
@@ -329,14 +378,14 @@ fn report(arena: Allocator, io: Io, fixtures: []const Fixture, outcomes: []const
             } else false;
             if (known) continue;
             t.failed += 1;
-            try out.writer.print("STALE {s}: " ++ v_run.name ++ ".xfail names a fixture that is not in the corpus\n", .{rel.*});
+            try out.writer.print("STALE {s}: " ++ name ++ ".xfail names a fixture that is not in the corpus\n", .{rel.*});
         }
     }
-    if (options.rebaseline) try Io.Dir.cwd().writeFile(io, .{ .sub_path = try std.fs.path.join(arena, &.{ repo_env.repoRoot(), "zig-out", v_run.name ++ ".xfail.new" }), .data = new_list.written() });
+    if (options.rebaseline) try Io.Dir.cwd().writeFile(io, .{ .sub_path = try std.fs.path.join(arena, &.{ repo_env.repoRoot(), "zig-out", name ++ ".xfail.new" }), .data = new_list.written() });
     var owners: Io.Writer.Allocating = .init(arena);
     for (by_owner.keys(), by_owner.values()) |k, v| try owners.writer.print("  {d} {s}\n", .{ v, k });
-    std.debug.print("{s}" ++ v_run.name ++ ": {d} fixtures in {d} s: {d} agree ({d} by Yosys equivalence), {d} ruled (old-side bugs), {d} need a backend vera-next has not got, {d} differ; {d} in " ++ v_run.name ++ ".xfail, {d} failures. By owner:\n{s}", .{ out.written(), fixtures.len, secs, t.agree, t.equivalent, t.ruled, t.not_built, t.differ, t.listed, t.failed, owners.written() });
-    if (t.failed != 0 and !options.rebaseline) return error.DiffCompFailed;
+    std.debug.print("{s}" ++ name ++ ": {d} fixtures in {d} s: {d} agree ({d} by Yosys equivalence), {d} ruled (old-side bugs), {d} need a backend vera-next has not got, {d} differ; {d} in " ++ name ++ ".xfail, {d} failures. By owner:\n{s}", .{ out.written(), fixtures.len, secs, t.agree, t.equivalent, t.ruled, t.not_built, t.differ, t.listed, t.failed, owners.written() });
+    return t.failed;
 }
 
 /// The tiebreaker of a ruling: the fixture's own verdict, as conform

@@ -69,9 +69,10 @@ The `bundle/*` branches on origin are inputs (`reconcile.md` §2), not work.
   VERA_GATE_STEPS="diff-parse diff-pp diff-diag diff-air diff-spice diff-astgen diff-air-passes diff-sim diff-elab diff-lower diff-codegen diff-link diff-kernels" tools/gate.sh <wt> <logdir>-A
   ```
   ```bash
-  VERA_GATE_STEPS="diff-comp diff-digital-exe diff-native diff-digital-device" tools/gate.sh <wt> <logdir>-B
+  VERA_GATE_STEPS="diff-comp diff-digital-exe diff-digital-device" tools/gate.sh <wt> <logdir>-B
   ```
   Half A ~1.5 h, half B ~1 h on a warm cache. `diff-rtlil` needs `nix develop .#external`.
+  `diff-native` is an alias of `diff-digital-exe`, whose one pass grades both lists.
 - Every codegen merge moves comp.xfail: a fixture codegen stopped refusing either agrees
   (XPASS: its line must go) or first differs later (its reason changes). So half B runs
   `diff-comp -Dcomp-rebaseline=true` and the lead accepts the new list only when it adds no

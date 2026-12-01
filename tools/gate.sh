@@ -6,7 +6,8 @@
 # <log dir>/<step>.log. The steps come from `zig build -l`, so a new diff
 # step joins the gate without an edit here.
 # diff-rtlil is not here: its Yosys tiebreaker needs `nix develop .#external`
-# (build/rewrite_comp.zig), the external gate's shell.
+# (build/rewrite_comp.zig), the external gate's shell. Nor is diff-native:
+# it is an alias of diff-digital-exe, whose one pass grades both lists.
 # Usage: tools/gate.sh <worktree> [log dir]
 #        tools/gate.sh selftest   (the script's own oracle, in `test`)
 # VERA_GATE_SLOT and VERA_GATE_STEPS replace build-slot.sh and the step list
@@ -29,7 +30,7 @@ logs=${2:-$wt/zig-out/gate}
 here=$(dirname "$(readlink -f "$0")")
 mkdir -p "$logs" || exit 2
 slot=${VERA_GATE_SLOT:-$here/build-slot.sh}
-steps=${VERA_GATE_STEPS:-$(cd "$wt" && nix develop -c zig build -l 2>/dev/null | awk '$1 ~ /^diff-/ && $1 != "diff-rtlil" {print $1}')}
+steps=${VERA_GATE_STEPS:-$(cd "$wt" && nix develop -c zig build -l 2>/dev/null | awk '$1 ~ /^diff-/ && $1 != "diff-rtlil" && $1 != "diff-native" {print $1}')}
 [ -n "$steps" ] || { echo "gate: no diff-* steps listed in $wt" >&2; exit 2; }
 run() {
   "$slot" "$wt" "$1" > "$logs/$1.log" 2>&1

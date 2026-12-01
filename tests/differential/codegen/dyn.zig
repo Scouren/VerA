@@ -39,6 +39,15 @@ const fd_rel = 1e-3;
 /// How many rounding errors of each row value the difference may carry.
 const fd_round = 16;
 
+/// §9.12 the invocation's arguments an odd step's instance gets (an even
+/// step's gets none), so `$test$plusargs`/`$value$plusargs` see both a
+/// match and a miss: prefixes, a repeated key, an empty value, and an
+/// argument with no `+` that no search may match.
+const plusargs = [_][:0]const u8{ "plain", "+feature", "+HELLO", "+unused=3", "+gain=7", "+gain=8", "+empty=" };
+/// §9.19 step k's port connection mask, rotated left by k: port p is
+/// connected at every other step, so `$port_connected` sees both answers.
+const port_mask: u64 = 0x5555_5555_5555_5555;
+
 /// §12.32 the host of every `systf_calls` entry: a fixed linear function,
 /// value k + Σ j·args[j−1] and partial j on argument j, so both sides of a
 /// fixture see one application and a finite difference can check the lanes.
@@ -137,7 +146,9 @@ fn Run(comptime D: type, comptime fd_skip: u64) type {
         /// (`updateState`, `stateCtl .commit`), as a host does. Step 0
         /// starts a fresh instance (`initState`) in `analog initial`
         /// (§5.2.1), and so does a process's first step; a fresh instance
-        /// gets `stub_systf` as its §12.32 host. Returns 0; -1 when `n_x` is
+        /// gets `stub_systf` as its §12.32 host. Each step's card connects
+        /// `port_mask` rotated by `step` and an odd step's instance gets
+        /// `plusargs`. Returns 0; -1 when `n_x` is
         /// not |U|, -2 when `out` is short, -3 when a name is no field of
         /// `Model`, -4 when the display records pass `say_cap`, -5 when a
         /// rejected step moved the rows (`checkRevert`), -6 when a lane
@@ -153,6 +164,8 @@ fn Run(comptime D: type, comptime fd_skip: u64) type {
                 if (!set(&m, std.mem.span(nm), v)) return -3;
                 if (@hasDecl(D.Model, "setGiven")) D.Model.setGiven(&m, std.mem.span(nm));
             }
+            // §9.19 the host writes the card's connections before `derive`.
+            if (@hasField(D.Model, "port_connected__")) m.port_connected__ = std.math.rotl(u64, port_mask, step);
             if (@hasDecl(D, "derive")) D.derive(V, &m);
             if (@hasDecl(D, "setup")) D.setup(V, &m);
             if (step == 0 or !started) {
@@ -161,6 +174,7 @@ fn Run(comptime D: type, comptime fd_skip: u64) type {
                 if (@hasField(D.Instance, "systf")) inst.systf = &stub_systf;
                 if (@hasDecl(D, "initState")) state = D.initState(&m, &inst);
             }
+            if (@hasField(D.Instance, "plusargs")) inst.plusargs = if (step % 2 == 1) &plusargs else &.{};
             if (@hasDecl(D, "setupInstance")) D.setupInstance(&m, &inst);
             const sim: contract.SimState = .{ .t = t, .dt = 1e-9, .kind = .tran, .analog_initial = step == 0, .initial_step = step == 0, .iteration = 2 };
             const xv: [n]f64 = x[0..n].*;

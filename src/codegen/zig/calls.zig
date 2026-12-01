@@ -134,6 +134,38 @@ pub fn gen(f: *Function, inst: Air.Inst.Index, tag: SysFn.Tag, args: []const Ref
             try f.print("sim.dt == 0.0 and sim.kind != .ac and sim.kind != .noise", .{});
             try close(f, int);
         },
+        // §5.2.1 the `analog initial` guard. Not `initial_step`: §5.2.1
+        // re-runs the block per sweep sub-task (the old `call_analysis.zig`).
+        .@"analog$initial" => {
+            f.uses.sim = true;
+            try open(f, int);
+            try f.print("sim.analog_initial", .{});
+            try close(f, int);
+        },
+        // §9.19 a top-level device's own port k (Sema folded a child's):
+        // bit k of the host-written `Model.port_connected__`.
+        .@"$port_connected" => {
+            const k = (if (args.len == 1) state.intConst(f.dg, args[0]) else null) orelse return f.dg.fail("a malformed `$port_connected` call", .{});
+            if (k >= 64) return f.dg.fail("`$port_connected` of port {d}, past the 64-bit mask", .{k});
+            f.uses.model = true;
+            f.dg.port_connected = true;
+            try open(f, int);
+            try f.print("(model.port_connected__ >> {d}) & 1 != 0", .{k});
+            try close(f, int);
+        },
+        // §9.12 / IEEE 1364 §17.10: a search of the host-written
+        // `Instance.plusargs` in supplied order; `$value$plusargs`'s
+        // destination is its `scan$item` (`strings.zig`).
+        .@"$test$plusargs", .@"$value$plusargs" => {
+            if (args.len != 1) return f.dg.fail("a malformed `{s}` call", .{@tagName(tag)});
+            f.uses.inst = true;
+            f.dg.plusargs = true;
+            try open(f, int);
+            try f.print("K.str.zPlusarg(inst.plusargs, ", .{});
+            try strings.operand(f, args[0]);
+            try f.print(", {}) != null", .{tag == .@"$value$plusargs"});
+            try close(f, int);
+        },
         // §5.10.2 the global events, an analysis list narrowing them.
         .initial_step, .final_step => {
             f.uses.sim = true;
@@ -248,8 +280,17 @@ pub fn gen(f: *Function, inst: Air.Inst.Index, tag: SysFn.Tag, args: []const Ref
         // A port access keys no state, so §4.5.15 lets the request be
         // declined: the access function's value.
         .@"$limit" => {
-            if (args.len != 1) return f.dg.fail("a §9.17.3 `$limit` string form (the host's `limit` hook)", .{});
+            // §9.17.3 phase A: the host clamps before `eval`, so the old
+            // device's value is the access function's (`cg_limit.zig`).
+            // The algorithm's arguments are still read, so none is an
+            // unused local (`&` reads it however often else it is read).
+            if (args.len == 0) return f.dg.fail("a malformed `$limit` call", .{});
+            const i = @backingInt(inst);
+            try f.print("lim{d}: {{ ", .{i});
+            for (args[1..]) |a| if (a.toIndex()) |ai| try f.print("_ = &v{d}; ", .{@backingInt(ai)});
+            try f.print("break :lim{d} ", .{i});
             try f.real(args[0]);
+            try f.print("; }}", .{});
         },
         // §9.21 a table lookup (`K.table.zTable`), the old `emitTable`.
         .@"$table_model" => try table(f, inst, args),

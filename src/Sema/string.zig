@@ -379,21 +379,25 @@ pub fn read(s: *Sema, b: *Block, tag: SysFn.Tag, first: usize, args: []const Ins
         const at: Ref = .fromIntern(try decl.intern(s, .{ .int = @intCast(k - first) }));
         // §9.5.4.2 a scan assigns only the items it converted: destination k
         // keeps its value unless the count passed k (the old `lowerScan`).
+        // IEEE 1364 §17.10.2: with no match `$value$plusargs` returns 0 and
+        // "the variable provided is not modified" (the old
+        // `lowerValuePlusargs`'s select).
+        const kept = many or tag == .@"$value$plusargs";
         var then_b = b.child();
         var else_b = b.child();
-        if (many) {
+        if (kept) {
             then_b.conditional += 1;
             then_b.runtime += 1;
             else_b.conditional += 1;
             else_b.runtime += 1;
         }
-        const into = if (many) &then_b else b;
+        const into = if (kept) &then_b else b;
         const v: Value = if (ty == .string)
             .{ .ref = try expr.call(s, into, @backingInt(SysFn.Tag.@"scan$str"), .string, &.{ r, at }), .ty = .string }
         else
             .{ .ref = try expr.call(s, into, @backingInt(SysFn.Tag.@"scan$item"), .real, &.{ r, at }), .ty = .real };
         try @import("control.zig").assignTo(s, into, a, v, src);
-        if (many) try @import("control.zig").ifElse(s, b, try expr.binOp(s, b, .igt, r, at), &then_b, &else_b);
+        if (kept) try @import("control.zig").ifElse(s, b, try expr.binOp(s, b, .igt, r, at), &then_b, &else_b);
     }
     return .{ .ref = r, .ty = .integer };
 }

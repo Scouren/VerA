@@ -67,6 +67,11 @@ switch_flag: []bool = &.{},
 host_params: u8 = 0,
 /// §9.15 the body reads the host's Table 9-28 strings (`strings.zig`).
 host_strings: bool = false,
+/// §9.19 the body reads `Model.port_connected__` (`$port_connected`).
+port_connected: bool = false,
+/// §9.12 the body searches `Instance.plusargs` (`$test$plusargs`,
+/// `$value$plusargs`).
+plusargs: bool = false,
 /// Per instruction: an `alloc`'s `Instance` field when §5.10 holds it (a
 /// held array's on its first slot only: one `[n]` field).
 held_field: []?[]const u8 = &.{},
@@ -306,12 +311,17 @@ fn genModel(dg: *DeclGen, w: *std.Io.Writer) Error!void {
     // §9.15 Table 9-28 through the GPU-safe channel: indices into the host's
     // `contract.host_strings`, 0 ("not written") unless the host writes them.
     if (dg.host_strings) try dg.print(w, "    cwd_idx__: u32 = 0,\n    analysis_name_idx__: u32 = 0,\n", .{});
+    // §9.19 bit k: the host's card connects port k; all ones unless it
+    // writes the mask (the old device's field).
+    if (dg.port_connected) try dg.print(w, "    port_connected__: u64 = std.math.maxInt(u64),\n", .{});
     // `given__` is the last field: `genGiven` writes declarations after it.
     try dg.genGiven(w);
     try dg.print(w, "}};\n", .{});
     try dg.print(w, "\n/// §6.3.6 the instance.\npub const Instance = struct {{\n    mfactor: f64 = 1.0,\n", .{});
     // §9.15 where a CPU host writes its working directory and analysis name.
     if (dg.host_strings) try dg.print(w, "    cwd: []const u8 = \"\",\n    analysis_name: []const u8 = \"\",\n", .{});
+    // §9.12 the invocation's arguments in supplied order, host-written.
+    if (dg.plusargs) try dg.print(w, "    plusargs: []const [:0]const u8 = &.{{}},\n", .{});
     try state.genInstanceFields(dg, w);
     try status.genInstanceFields(dg, w);
     try dg.print(w, "}};\n", .{});

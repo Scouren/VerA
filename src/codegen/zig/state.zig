@@ -126,10 +126,13 @@ pub fn genEntries(dg: *DeclGen, w: *std.Io.Writer) DeclGen.Error!void {
     // (§4.6.2: "re-initialized to zero ... at the start of each new analysis").
     if (st) try p(w, "    inst.vera_status__ = 0;\n    inst.vera_status_args__ = @splat(0.0);\n", .{});
     try p(w, "    return .{{}};\n}}\n\n/// §5.10 an accepted point: the body's held values become the instance's.\npub fn updateState(comptime S: type, model: *const Model, inst: *Instance, x: [n_u]f64, _: *State, sim: contract.SimState) contract.UpdateResult {{\n", .{});
-    // A status-only device reads none of these in its own right; `run`
-    // (held values, table captures, operators, `$bound_step`) is what
-    // would otherwise.
-    if (!tables and !(held or opf.len != 0 or bound_step)) try p(w, "    _ = .{{ S, model, x, sim }};\n", .{});
+    // A status-only or limiter-only device reads none of these in its own
+    // right; `run` (held values, table captures, operators, `$bound_step`)
+    // is what would otherwise, and the status latch reads `inst`. The
+    // parameter list stays the contract's either way.
+    const runs = tables or held or opf.len != 0 or bound_step;
+    assert(runs or st or limits != 0); // the early return above
+    if (!runs) try p(w, "    _ = .{{ S, model, x, sim }};{s}\n", .{if (st) "" else " _ = inst;"});
     // §9.7.3 a latched status: the device stopped, so its state stays put.
     if (st) try p(w, "    if (inst.vera_status__ != 0) return .ok;\n", .{});
     // §9.21.1 a capture an iterate made is kept only at an accepted point:

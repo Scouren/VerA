@@ -95,6 +95,17 @@ noise_live: Liveness = undefined,
 /// §4.5.14 the lanes a `ddx` reads (`calls.zig`), in `core` or `say`:
 /// `live.mw` words.
 ddx_reads: []u64 = &.{},
+/// DV3 (`Function.planFlow`): per instruction, how many operands read it
+/// (saturating at 2) and its last reader.
+reads: []u8 = &.{},
+reader: []u32 = &.{},
+/// Per instruction: a value `Function.genBody` writes at its one reader
+/// instead of as a `const`, set per body as it is written.
+sunk: []bool = &.{},
+/// Per `br`: the last statement on every path to its block's end, so not
+/// written. Per `block`: some written `br` names its label.
+omit_br: []bool = &.{},
+need_label: []bool = &.{},
 /// Per §9.21.1 snapshot site (a `$table_model` call's `site - 1`): its
 /// sample count, the length of `Instance.table_<k>` (`state.plan`).
 table_len: []u32 = &.{},
@@ -202,6 +213,7 @@ pub fn genFile(dg: *DeclGen, w: *std.Io.Writer) Error!void {
     try state.plan(dg);
     try ops.plan(dg);
     try status.plan(dg);
+    try Function.planFlow(dg);
 
     // The body first: its uses decide `core`'s signature.
     var body: std.Io.Writer.Allocating = .init(dg.arena);

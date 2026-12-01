@@ -17,6 +17,7 @@
 //! - `pub const Uses = struct { x, model, inst, sim }`
 //! - `pub const Real = struct { x }` (`format`): a real constant as Zig source
 //! - `pub fn genBody(f: *Function, body: []const Air.Inst.Index) DeclGen.Error!void`
+//! - `pub fn planFlow(dg: *DeclGen) DeclGen.Error!void`: DV3, what `genBody` writes less of
 //! - `pub fn genTree`, `pub fn valueOf`: a derived parameter's default
 //! - `pub fn real`, `pub fn int`, `pub fn isIntRef`, `pub fn isInt`, `pub fn line`, `pub fn print`, `pub fn kernel`: what `calls.zig` writes with
 //! - `pub const Phase`: which body is written
@@ -44,6 +45,9 @@ uses: Uses = .{},
 indent: u32 = 1,
 /// Which body: `core`'s, or `say`'s (prints recorded, `say.zig`).
 phase: Phase = .core,
+/// DV3: `genBody` writes this body, so `DeclGen.sunk` holds (never in
+/// `genTree`, which renders a derived default its own way).
+sinking: bool = false,
 
 pub const Phase = enum { core, say, noise };
 
@@ -114,7 +118,260 @@ const Function = @This();
 pub fn genBody(f: *Function, body: []const Inst.Index) Error!void {
     assert(body.len != 0);
     assert(f.indent <= Air.nesting_max + 1);
+    assert(f.dg.sunk.len == f.dg.air.instructions.len);
+    f.sinking = true;
+    for (body, 0..) |inst, p| f.dg.sunk[@backingInt(inst)] = f.canSink(body, p);
     for (body) |inst| try f.genInst(inst);
+}
+
+/// DV3: plans what `genBody` writes less of, once over `mainBody` (the
+/// three bodies over it share its structure): per instruction how many
+/// operands read it (`reads`, saturating at 2) and its last reader; per
+/// `br` without an operand whether it is the last statement on every
+/// path to its block's end (`omit_br`: falling through says the same);
+/// per `block` whether any written `br` names it (`need_label`).
+pub fn planFlow(dg: *DeclGen) Error!void {
+    const air = dg.air;
+    const n = air.instructions.len;
+    assert(n != 0);
+    dg.reads = try dg.arena.alloc(u8, n);
+    dg.reader = try dg.arena.alloc(u32, n);
+    dg.sunk = try dg.arena.alloc(bool, n);
+    dg.omit_br = try dg.arena.alloc(bool, n);
+    dg.need_label = try dg.arena.alloc(bool, n);
+    @memset(dg.reads, 0);
+    @memset(dg.reader, no_reader);
+    @memset(dg.sunk, false);
+    @memset(dg.omit_br, false);
+    @memset(dg.need_label, false);
+    const tags = air.instructions.items(.tag);
+    const datas = air.instructions.items(.data);
+    for (tags, datas, 0..) |tag, data, i| {
+        var ops: Liveness.Operands = .{};
+        ops.collect(air.*, tag, data, false);
+        for (ops.slice()) |o| if (o.toIndex()) |oi| {
+            const k = @backingInt(oi);
+            dg.reads[k] = @min(dg.reads[k] + 1, 2);
+            dg.reader[k] = @intCast(i);
+        };
+    }
+    try flowBody(dg, air.mainBody(), &.{}, 0);
+    assert(dg.reads.len == dg.need_label.len);
+}
+
+/// No reader yet (`DeclGen.reader`).
+const no_reader: u32 = std.math.maxInt(u32);
+
+/// `planFlow`'s walk: `tails` are the void blocks whose end `body`'s last
+/// statement falls through to. Recursion is bounded by `Air.nesting_max`.
+fn flowBody(dg: *DeclGen, body: []const Inst.Index, tails: []const u32, depth: u32) Error!void {
+    assert(depth <= Air.nesting_max + 1);
+    assert(tails.len <= depth);
+    const air = dg.air;
+    for (body, 0..) |inst, p| {
+        const i = @backingInt(inst);
+        const t: []const u32 = if (p + 1 == body.len) tails else &.{};
+        const data = air.instructions.items(.data)[i];
+        switch (air.instructions.items(.tag)[i]) {
+            .block => {
+                const x = air.extraData(Air.Block, data.ty_pl.payload);
+                const inner: []const u32 = if (data.ty_pl.ty != .none) &.{} else blk: {
+                    const s = try dg.arena.alloc(u32, t.len + 1);
+                    @memcpy(s[0..t.len], t);
+                    s[t.len] = i;
+                    break :blk s;
+                };
+                try flowBody(dg, air.body(x.end, x.data.body_len), inner, depth + 1);
+            },
+            .loop => {
+                const x = air.extraData(Air.Block, data.ty_pl.payload);
+                try flowBody(dg, air.body(x.end, x.data.body_len), &.{}, depth + 1);
+            },
+            .cond_br => {
+                const x = air.extraData(Air.CondBr, data.pl_op.payload);
+                try flowBody(dg, air.body(x.end, x.data.then_body_len), t, depth + 1);
+                try flowBody(dg, air.body(x.end + x.data.then_body_len, x.data.else_body_len), t, depth + 1);
+            },
+            .br => {
+                const target = @backingInt(data.br.block_inst);
+                if (data.br.operand == .none and std.mem.indexOfScalar(u32, t, target) != null)
+                    dg.omit_br[i] = true
+                else
+                    dg.need_label[target] = true;
+            },
+            else => {}, // else: no nested body, no label
+        }
+    }
+}
+
+/// DV3: whether `body[p]` is written in place at its one reader (`real`,
+/// `int`, `cond`) instead of as a `const`: a pure value read once, by an
+/// operator that evaluates every operand, reached from `p` past only
+/// values that write nothing (and, when `body[p]` can stop the process,
+/// past none that can: the order of two stops is kept).
+fn canSink(f: *Function, body: []const Inst.Index, p: usize) bool {
+    const dg = f.dg;
+    const i = @backingInt(body[p]);
+    const tag = dg.air.instructions.items(.tag)[i];
+    if (!sinkable(tag) or dg.fuse[i] != .none or !dg.live.used[i] or dg.reads[i] != 1) return false;
+    const ty = dg.air.typeOfIndex(dg.ip, body[p]);
+    if (strings.isStrType(ty) or f.arrayOf(ty) != null) return false;
+    const user = dg.reader[i];
+    assert(user != no_reader);
+    const utag = dg.air.instructions.items(.tag)[user];
+    if (!sinkReader(utag) or dg.fuse[user] != .none) return false;
+    if (utag == .assign) {
+        const slot = dg.air.instructions.items(.data)[user].bin_op.lhs.toIndex() orelse return false;
+        if (f.arrayOf(dg.air.typeOfIndex(dg.ip, slot)) != null) return false;
+    }
+    return f.reaches(body, p + 1, user, !quiet(tag), 0);
+}
+
+/// Whether `user` is the next thing written from `body[from]` on, past
+/// only values that write nothing (`strict`: none that can stop the
+/// process), descending into a `block` (entered unconditionally).
+fn reaches(f: *const Function, body: []const Inst.Index, from: usize, user: u32, strict: bool, depth: u32) bool {
+    assert(depth <= Air.nesting_max + 1);
+    assert(from <= body.len);
+    const air = f.dg.air;
+    for (body[from..]) |inst| {
+        const j = @backingInt(inst);
+        if (j == user) return true;
+        const tag = air.instructions.items(.tag)[j];
+        const data = air.instructions.items(.data)[j];
+        if (tag == .block) {
+            const x = air.extraData(Air.Block, data.ty_pl.payload);
+            return f.reaches(air.body(x.end, x.data.body_len), 0, user, strict, depth + 1);
+        }
+        if (tag == .alloc and f.dg.held_field[j] == null) continue;
+        if (Liveness.effect(air.*, tag, data) or f.dg.fuse[j] != .none) return false;
+        switch (tag) {
+            .call, .store, .anew, .alloc, .loop, .path_prev, .path_acc => return false,
+            else => {}, // else: a value
+        }
+        if (!f.dg.live.used[j]) continue;
+        if (strict and !quiet(tag)) return false;
+    }
+    return false;
+}
+
+/// A value `canSink` may move: pure, written whole by `genValue`.
+fn sinkable(tag: Inst.Tag) bool {
+    return quiet(tag) or switch (tag) {
+        .fdiv, .sqrt, .ln, .ln1p, .idiv, .imod, .select => true,
+        else => false, // else: a statement, a kernel, a barrier or a string scan
+    };
+}
+
+/// A value that never stops the process (§4.2.4's zero divisor, §4.3.2's
+/// domains) and reads nothing but its operands and slots.
+fn quiet(tag: Inst.Tag) bool {
+    return switch (tag) {
+        .load, .probe, .arg, .fadd, .fsub, .fmul, .fneg, .exp, .sin, .cos, .tanh, .sinh, .cosh, .atan, .expm1, .fabs => true,
+        .flt, .fgt, .fle, .fge, .feq, .fne, .ilt, .igt, .ile, .ige, .ieq, .ine => true,
+        .iadd, .isub, .imul, .logand, .logor, .lognot, .bitand, .bitor, .bitxor, .bitxnor, .bitnot, .ineg, .iabs, .if_cast, .dstop, .imin, .imax => true,
+        else => false, // else: may stop the process, or not a pure value
+    };
+}
+
+/// A reader `canSink` may write a value into: it evaluates every operand
+/// once, through `real`/`int`/`widened`/`cond` (never `and`/`or`/`?:`).
+fn sinkReader(tag: Inst.Tag) bool {
+    return switch (tag) {
+        .fadd, .fsub, .fmul, .fdiv, .fneg, .exp, .sin, .cos, .tanh, .sinh, .cosh, .atan, .expm1, .sqrt, .ln, .ln1p, .fabs, .dstop => true,
+        .flt, .fgt, .fle, .fge, .feq, .fne, .ilt, .igt, .ile, .ige, .ieq, .ine => true,
+        .iadd, .isub, .imul, .bitand, .bitor, .bitxor, .lognot, .ineg, .bitnot, .iabs, .if_cast => true,
+        .assign, .cond_br, .br => true,
+        else => false, // else: short-circuits, conditional, or renders its operands itself
+    };
+}
+
+/// The sunk instruction `ref` names (`canSink`), or null.
+fn isSunk(f: *const Function, ref: Ref) ?Inst.Index {
+    const i = ref.toIndex() orelse return null;
+    if (!f.sinking or !f.dg.sunk[@backingInt(i)]) return null;
+    return i;
+}
+
+/// Writes sunk value `i`'s expression where it is read.
+fn inPlace(f: *Function, i: Inst.Index) Error!void {
+    const tag = f.dg.air.instructions.items(.tag)[@backingInt(i)];
+    const data = f.dg.air.instructions.items(.data)[@backingInt(i)];
+    assert(f.dg.sunk[@backingInt(i)]);
+    // Every value but `?:` is a call, a builtin, a suffix chain or already
+    // parenthesised, so it binds tighter than any reader around it.
+    const wrap = tag == .select;
+    if (wrap) try f.print("(", .{});
+    try f.genValue(i, tag, data);
+    if (wrap) try f.print(")", .{});
+}
+
+/// Writes integer operand `ref` as a Zig `bool` (`ref != 0`): a sunk
+/// comparison or logical value directly, without its 0/1 round trip.
+fn cond(f: *Function, ref: Ref) Error!void {
+    const i = f.isSunk(ref) orelse {
+        try f.int(ref);
+        return f.print(" != 0", .{});
+    };
+    const tag = f.dg.air.instructions.items(.tag)[@backingInt(i)];
+    const data = f.dg.air.instructions.items(.data)[@backingInt(i)];
+    switch (tag) {
+        .flt, .fgt, .fle, .fge, .feq, .fne => {
+            try f.print("M.zCmp(S, .{s}, ", .{cmpName(tag)});
+            try f.real(data.bin_op.lhs);
+            try f.print(", ", .{});
+            try f.real(data.bin_op.rhs);
+            return f.print(")", .{});
+        },
+        .ine, .ieq => if (isZeroInt(f, data.bin_op.rhs) and f.isBool(data.bin_op.lhs)) {
+            if (tag == .ieq) try f.print("!", .{});
+            try f.print("(", .{});
+            try f.cond(data.bin_op.lhs);
+            return f.print(")", .{});
+        },
+        .lognot => {
+            try f.print("!(", .{});
+            try f.cond(data.un_op);
+            return f.print(")", .{});
+        },
+        else => {}, // else: an integer, compared with 0 below
+    }
+    try f.inPlace(i);
+    try f.print(" != 0", .{});
+}
+
+/// Whether `ref` is a sunk value that is 0 or 1 (a comparison, a logical).
+fn isBool(f: *const Function, ref: Ref) bool {
+    const i = f.isSunk(ref) orelse return false;
+    return switch (f.dg.air.instructions.items(.tag)[@backingInt(i)]) {
+        .flt, .fgt, .fle, .fge, .feq, .fne, .ilt, .igt, .ile, .ige, .ieq, .ine, .logand, .logor, .lognot => true,
+        else => false, // else: any integer
+    };
+}
+
+/// Whether `ref` is the integer constant 0.
+fn isZeroInt(f: *const Function, ref: Ref) bool {
+    if (ref.toIndex() != null) return false;
+    return switch (f.dg.ip.indexToKey(ref.toInterned().?)) {
+        .int => |n| switch (n.storage) {
+            .small => |s| s == 0,
+            .big => false,
+        },
+        else => false, // else: not an integer constant
+    };
+}
+
+/// `M.zCmp`'s name of a real comparison.
+fn cmpName(tag: Inst.Tag) []const u8 {
+    return switch (tag) {
+        .flt => "lt",
+        .fgt => "gt",
+        .fle => "lte",
+        .fge => "gte",
+        .feq => "eq",
+        .fne => "neq",
+        else => unreachable, // else: callers pass a real comparison
+    };
 }
 
 /// Writes `const v<i> = ...;` for `ref` and every instruction it reads,
@@ -149,6 +406,7 @@ pub fn valueOf(f: *Function, ref: Ref) Error!void {
 
 /// Writes a real operand: a value, or a constant as an `Of(0)` value.
 pub fn real(f: *Function, ref: Ref) Error!void {
+    if (f.isSunk(ref)) |i| return f.inPlace(i);
     if (ref.toIndex()) |i| return f.print("v{d}", .{@backingInt(i)});
     switch (f.dg.ip.indexToKey(ref.toInterned().?)) {
         .float => |x| return f.print("S.con({f})", .{Real{ .x = x }}),
@@ -161,6 +419,7 @@ pub fn real(f: *Function, ref: Ref) Error!void {
 
 /// Writes an integer operand.
 pub fn int(f: *Function, ref: Ref) Error!void {
+    if (f.isSunk(ref)) |i| return f.inPlace(i);
     if (ref.toIndex()) |i| return f.print("v{d}", .{@backingInt(i)});
     switch (f.dg.ip.indexToKey(ref.toInterned().?)) {
         .int => |n| switch (n.storage) {
@@ -420,11 +679,14 @@ fn genInst(f: *Function, inst: Inst.Index) Error!void {
         },
         .block => {
             const x = air.extraData(Air.Block, data.ty_pl.payload);
+            // DV3: a void block no `br` names is its statements, in place
+            // (every name in it is unique to its instruction).
+            if (data.ty_pl.ty == .none and !f.dg.need_label[i]) return f.genBody(air.body(x.end, x.data.body_len));
             try f.line();
             if (data.ty_pl.ty != .none and live.used[i]) {
                 try f.print("const v{d}: {f} = ", .{ i, f.typeText(inst) });
             } else if (data.ty_pl.ty != .none) try f.print("_ = ", .{});
-            if (live.targeted[i]) try f.print("b{d}: ", .{i});
+            if (f.dg.need_label[i]) try f.print("b{d}: ", .{i});
             try f.print("{{", .{});
             try f.nested(air.body(x.end, x.data.body_len));
             try f.line();
@@ -440,19 +702,36 @@ fn genInst(f: *Function, inst: Inst.Index) Error!void {
         },
         .cond_br => {
             const x = air.extraData(Air.CondBr, data.pl_op.payload);
+            const then_body = air.body(x.end, x.data.then_body_len);
+            const else_body = air.body(x.end + x.data.then_body_len, x.data.else_body_len);
+            // DV3: no empty `else`; an empty `then` is the negated test.
+            const then_empty = f.fallsOnly(then_body);
+            const else_empty = f.fallsOnly(else_body);
             try f.line();
-            try f.print("if (", .{});
-            try f.int(data.pl_op.operand);
-            try f.print(" != 0) {{", .{});
-            try f.nested(air.body(x.end, x.data.then_body_len));
-            try f.line();
-            try f.print("}} else {{", .{});
-            try f.nested(air.body(x.end + x.data.then_body_len, x.data.else_body_len));
+            if (then_empty and else_empty) {
+                // Both arms empty (a check only `say` writes): the test
+                // alone, still evaluated, its operands still read.
+                try f.print("_ = ", .{});
+                try f.cond(data.pl_op.operand);
+                return f.print(";", .{});
+            }
+            const negate = then_empty and !else_empty;
+            try f.print("if ({s}", .{if (negate) "!(" else ""});
+            try f.cond(data.pl_op.operand);
+            try f.print("{s}) {{", .{if (negate) ")" else ""});
+            if (!then_empty) try f.nested(then_body);
+            if (then_empty and !else_empty) try f.nested(else_body);
+            if (!then_empty and !else_empty) {
+                try f.line();
+                try f.print("}} else {{", .{});
+                try f.nested(else_body);
+            }
             try f.line();
             try f.print("}}", .{});
         },
         .br => {
             const blk = data.br.block_inst;
+            if (f.dg.omit_br[i]) return;
             try f.line();
             if (data.br.operand == .none) return f.print("break :b{d};", .{@backingInt(blk)});
             try f.print("break :b{d} ", .{@backingInt(blk)});
@@ -480,10 +759,18 @@ fn genInst(f: *Function, inst: Inst.Index) Error!void {
 /// `const v<i> = <value>;` when something reads instruction `inst`.
 fn genValueStmt(f: *Function, inst: Inst.Index, tag: Inst.Tag, data: Inst.Data) Error!void {
     if (!f.dg.live.used[@backingInt(inst)]) return;
+    // DV3: written where its one reader reads it.
+    if (f.sinking and f.dg.sunk[@backingInt(inst)]) return;
     try f.line();
     try f.print("const v{d} = ", .{@backingInt(inst)});
     try f.genValue(inst, tag, data);
     try f.print(";", .{});
+}
+
+/// Whether `body` writes nothing: one `br` that falls through.
+fn fallsOnly(f: *const Function, body: []const Inst.Index) bool {
+    assert(body.len != 0);
+    return body.len == 1 and f.dg.omit_br[@backingInt(body[0])];
 }
 
 fn slotName(f: *const Function, slot: Inst.Index) SlotName {

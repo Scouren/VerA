@@ -17,13 +17,14 @@
 //! `PARA_KIND_INST`, `JACOBIAN_ENTRY_*`).
 //!
 //! Contents:
-//! - `pub fn genTables(dg: *DeclGen, w: *std.Io.Writer, pattern: []const Liveness.Mask) DeclGen.Error!void`
+//! - `pub fn genTables(dg: *DeclGen, w: *std.Io.Writer, p: *const stamps.Plan) DeclGen.Error!void`
 
 const std = @import("std");
 const assert = std.debug.assert;
 const InternPool = @import("intern_pool");
 const DeclGen = @import("DeclGen.zig");
 const Liveness = @import("Liveness.zig");
+const stamps = @import("stamps.zig");
 const Ident = @import("Ident.zig");
 
 /// `osdi_0_4.h` `PARA_TY_REAL`, `PARA_TY_INT`, `PARA_TY_STR`, `PARA_KIND_INST`.
@@ -46,14 +47,14 @@ const per_line: u32 = 24;
 /// dropped flow. The parameters: every one is an instance parameter (no
 /// `instance_params`) and `Instance` has `mfactor`, so the records are the
 /// instance side, `$mfactor`, then the model side.
-pub fn genTables(dg: *DeclGen, w: *std.Io.Writer, pattern: []const Liveness.Mask) DeclGen.Error!void {
+pub fn genTables(dg: *DeclGen, w: *std.Io.Writer, p: *const stamps.Plan) DeclGen.Error!void {
     const n: u32 = @intCast(dg.u_names.len);
-    assert(pattern.len == n);
+    assert(p.pattern.len == n * p.mw);
     assert(n <= std.math.maxInt(u16));
     try dg.print(w, "\n/// The host's Jacobian entry table as data, row-major: row, column, flags (1 resistive, 2 reactive).\npub const osdi_entries = [_][3]u16{{\n", .{});
     var entries: u32 = 0;
-    for (pattern, 0..) |row, r| for (0..n) |c| {
-        try dg.print(w, "    .{{ {d}, {d}, {d} }},\n", .{ r, c, @as(u16, @intFromBool(resist(row, c))) | entry_react });
+    for (0..n) |r| for (0..n) |c| {
+        try dg.print(w, "    .{{ {d}, {d}, {d} }},\n", .{ r, c, @as(u16, @intFromBool(resist(p.row(@intCast(r)), c))) | entry_react });
         entries += 1;
     };
     try dg.print(w, "}};\n", .{});
@@ -66,7 +67,9 @@ pub fn genTables(dg: *DeclGen, w: *std.Io.Writer, pattern: []const Liveness.Mask
 /// Whether `eval`'s row `row` may depend on unknown `c`: a column past
 /// the mask's width is taken as set, as the host reads an emitted row.
 fn resist(row: Liveness.Mask, c: usize) bool {
-    return c >= @bitSizeOf(Liveness.Mask) or (row >> @intCast(c)) & 1 != 0;
+    assert(row.words.len != 0);
+    if (c >= 64 * row.words.len) return true;
+    return (row.words[c / 64] >> @intCast(c % 64)) & 1 != 0;
 }
 
 /// `osdi_param_fields`, `osdi_param_kinds` and the three record tables.
@@ -152,9 +155,15 @@ fn sep(i: usize) []const u8 {
 }
 
 test resist {
-    try std.testing.expect(resist(0b101, 0));
-    try std.testing.expect(!resist(0b101, 1));
-    try std.testing.expect(resist(0b101, 2));
+    const one: Liveness.Mask = .{ .words = &.{0b101} };
+    try std.testing.expect(resist(one, 0));
+    try std.testing.expect(!resist(one, 1));
+    try std.testing.expect(resist(one, 2));
     // Past the mask's width, as the host reads `jac_pattern`.
-    try std.testing.expect(resist(0, 64));
+    try std.testing.expect(resist(one, 64));
+    // A second word: unknown 64 + k is bit k of word 1.
+    const two: Liveness.Mask = .{ .words = &.{ 0, 0b10 } };
+    try std.testing.expect(!resist(two, 64));
+    try std.testing.expect(resist(two, 65));
+    try std.testing.expect(!resist(two, 3));
 }

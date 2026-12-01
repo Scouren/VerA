@@ -229,7 +229,7 @@ pub fn genFile(dg: *DeclGen, w: *std.Io.Writer) Error!void {
     try say.genEntries(dg, w, say_text);
     try noise.genTables(dg, w);
     try noise.genEntries(dg, w, noise_text);
-    try host.genTables(dg, w, p.pattern);
+    try host.genTables(dg, w, &p);
     try dg.print(w, "\ncomptime {{\n    contract.validate(Self);\n}}\n", .{});
 }
 

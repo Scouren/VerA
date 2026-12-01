@@ -274,3 +274,36 @@ test "T5 regression (dependent_control_rg.va): a derived default's shared parame
     defer r.deinit(gpa);
     try expectAstGen(gpa, r.ok.text);
 }
+
+test "K5 a conditional accumulation: a select under .optimized, the branch as written under .strict" {
+    // The numbers are diff-codegen's (a versioned unit held to the strict
+    // one within its ulp bound; red-checked: adding the term whatever the
+    // condition fails it). This checks the shape: the `.optimized` form
+    // reads the condition in a select, the strict form keeps its block, and
+    // a then-body with a call (`exp`, not speculated) keeps only the block,
+    // also past its first `assign` (red-checked: diff-codegen crashed on a
+    // corpus fixture of that shape before `condAcc` checked every statement).
+    const gpa = std.testing.allocator;
+    var r = try emit(gpa,
+        \\module d(a, c);
+        \\  inout a, c;
+        \\  electrical a, c;
+        \\  real v, acc;
+        \\  analog begin
+        \\    v = V(a, c);
+        \\    acc = v;
+        \\    if (v > 0.5) acc = acc + v * v;
+        \\    if (v > 0.7) acc = acc + exp(v);
+        \\    if (v > 0.9) begin acc = acc + v; acc = acc * exp(v); end
+        \\    I(a, c) <+ acc;
+        \\  end
+        \\endmodule
+    );
+    defer r.deinit(gpa);
+    try expectAstGen(gpa, r.ok.text);
+    const text = r.ok.text;
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, text, "if (comptime mode == .optimized) {"));
+    try std.testing.expect(std.mem.find(u8, text, " != 0) F.zTo(S, 0x3, ") != null);
+    try std.testing.expect(std.mem.find(u8, text, "else F.zTo(S, 0x3, S.con(0.0))));") != null);
+    try std.testing.expectEqual(@as(usize, 3), std.mem.count(u8, text, " != 0) {"));
+}

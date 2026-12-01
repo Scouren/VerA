@@ -94,8 +94,9 @@ fn stubCall(_: *anyopaque, k: usize, args: []const f64, partials: []f64) f64 {
 fn Run(comptime D: type, comptime fd_skip: u64) type {
     return struct {
         const n = contract.nU(D);
-        const S = contract.RefFamily(f64, &std.simd.iota(u8, n), .{ .math = math });
-        const V = contract.RefFamily(f64, &@as([n]u8, @splat(contract.no_lane)), .{ .math = math });
+        // `u32` lanes: a `u8` table holds 255 unknowns (`RefFamily`).
+        const S = contract.RefFamily(f64, &std.simd.iota(u32, n), .{ .math = math });
+        const V = contract.RefFamily(f64, &@as([n]u32, @splat(std.math.maxInt(u32))), .{ .math = math });
         /// The rows, their Jacobian, the reactive rows and theirs.
         const len = 2 * n + 2 * n * n;
         /// The reals past `len`: 3 breakpoint values, the noise PSD per
@@ -139,8 +140,9 @@ fn Run(comptime D: type, comptime fd_skip: u64) type {
         /// gets `stub_systf` as its §12.32 host. Returns 0; -1 when `n_x` is
         /// not |U|, -2 when `out` is short, -3 when a name is no field of
         /// `Model`, -4 when the display records pass `say_cap`, -5 when a
-        /// rejected step moved the rows (`checkRevert`) and -6 when a lane
-        /// is not its row's slope (`checkJacobian`), the why in `out[0..5]`.
+        /// rejected step moved the rows (`checkRevert`), -6 when a lane
+        /// is not its row's slope (`checkJacobian`) and -7 when `evalQ`
+        /// is not `eval` and `q` (`checkFused`), the why in `out[0..5]`.
         /// `say_buf[0..say_len]` holds the point's §9.4 records (`D.say`).
         fn run(names: [*]const [*:0]const u8, vals: [*]const f64, n_params: u32, x: [*]const f64, n_x: u32, t: f64, step: u32, out: [*]f64, out_len: u32, say_buf: [*]f64, say_cap: u32, say_len: *u32) callconv(.c) i32 {
             if (n_x != n) return -1;
@@ -162,8 +164,10 @@ fn Run(comptime D: type, comptime fd_skip: u64) type {
             if (@hasDecl(D, "setupInstance")) D.setupInstance(&m, &inst);
             const sim: contract.SimState = .{ .t = t, .dt = 1e-9, .kind = .tran, .analog_initial = step == 0, .initial_step = step == 0, .iteration = 2 };
             const xv: [n]f64 = x[0..n].*;
-            const r = rowsAt(&xv, &m, &inst, sim);
+            const before = inst;
+            const r = rowsAt(&xv, &m, &inst, sim, false);
             out[0..len].* = r;
+            if (!checkFused(&r, &xv, &m, before, sim, out)) return -7;
             if (!mutable) {
                 // Every 7th point is first rejected, as a host's retry.
                 if (step % 7 == 6 and !checkRevert(&r, &xv, &m, sim, out)) return -5;
@@ -196,16 +200,18 @@ fn Run(comptime D: type, comptime fd_skip: u64) type {
         /// `len` reals at `xv`: the rows, their Jacobian row-major with
         /// `jac_const` added (a host adds the constant partials of the
         /// columns outside `deriv_reads`), the reactive rows and theirs.
-        fn rowsAt(xv: *const [n]f64, m: *const D.Model, in: *D.Instance, sim: contract.SimState) [len]f64 {
+        /// `fused`: both from one `evalQ`, else `eval` then `q`.
+        fn rowsAt(xv: *const [n]f64, m: *const D.Model, in: *D.Instance, sim: contract.SimState, comptime fused: bool) [len]f64 {
             var o: [len]f64 = undefined;
-            const r = D.eval(S, xv, m, in, sim);
+            const both = if (fused) D.evalQ(S, xv, m, in, sim) else {};
+            const r = if (fused) both.res else D.eval(S, xv, m, in, sim);
             inline for (0..n) |i| {
                 o[i] = r[i].val();
                 o[n + i * n ..][0..n].* = contract.denseRow(n, r[i]);
             }
             const qo = o[n + n * n ..];
             if (@hasDecl(D, "q") and contract.nQ(D) != 0) {
-                const qr = contract.qRows(D, S, D.q(S, xv, m, in, sim));
+                const qr = contract.qRows(D, S, if (fused) both.q else D.q(S, xv, m, in, sim));
                 inline for (0..n) |i| {
                     qo[i] = qr[i].val();
                     qo[n + i * n ..][0..n].* = contract.denseRow(n, qr[i]);
@@ -230,7 +236,24 @@ fn Run(comptime D: type, comptime fd_skip: u64) type {
             var s = state;
             _ = D.updateState(V, m, &c, xv.*, &s, sim);
             _ = D.stateCtl(m, &c, &s, .revert);
-            const b = rowsAt(xv, m, &c, sim);
+            const b = rowsAt(xv, m, &c, sim, false);
+            for (r, &b, 0..) |va, vb, i| {
+                if (@as(u64, @bitCast(va)) == @as(u64, @bitCast(vb)) or (va != va and vb != vb)) continue;
+                out[0..3].* = .{ @floatFromInt(i), va, vb };
+                return false;
+            }
+            return true;
+        }
+
+        /// Whether `evalQ` from the instance `before` the point gives `r`,
+        /// `eval` then `q`'s values, bit for bit: one core evaluation must
+        /// pair the rows with the charges of the same point (a host calls
+        /// `evalQ`, lib/osdi_dyn). On a miss `out[0..3]` is the value's
+        /// index, `r`'s value and `evalQ`'s.
+        fn checkFused(r: *const [len]f64, xv: *const [n]f64, m: *const D.Model, before: D.Instance, sim: contract.SimState, out: [*]f64) bool {
+            if (!@hasDecl(D, "evalQ")) return true;
+            var c = before;
+            const b = rowsAt(xv, m, &c, sim, true);
             for (r, &b, 0..) |va, vb, i| {
                 if (@as(u64, @bitCast(va)) == @as(u64, @bitCast(vb)) or (va != va and vb != vb)) continue;
                 out[0..3].* = .{ @floatFromInt(i), va, vb };
@@ -257,7 +280,8 @@ fn Run(comptime D: type, comptime fd_skip: u64) type {
                 const a = slopes(xv, m, sim, j, h);
                 const b = slopes(xv, m, sim, j, h / 2);
                 for (0..2 * n) |k| {
-                    if ((fd_skip >> @intCast(k % n)) & 1 != 0) continue;
+                    // `fd_skip` names rows below 64 only (`fdSkipMask`).
+                    if (k % n < 64 and (fd_skip >> @intCast(k % n)) & 1 != 0) continue;
                     // Row k's lanes: resistive, then reactive.
                     const lanes = if (k < n) r[n + k * n ..][0..n] else r[2 * n + n * n + (k - n) * n ..][0..n];
                     const d = lanes[j];
@@ -284,8 +308,8 @@ fn Run(comptime D: type, comptime fd_skip: u64) type {
             var xm = xv.*;
             xp[j] += h;
             xm[j] -= h;
-            const rp = rowsAt(&xp, m, &inst, sim);
-            const rm = rowsAt(&xm, m, &inst, sim);
+            const rp = rowsAt(&xp, m, &inst, sim, false);
+            const rm = rowsAt(&xm, m, &inst, sim, false);
             var o: Slopes = undefined;
             for (0..2 * n) |k| {
                 const v = if (k < n) k else n + n * n + (k - n);

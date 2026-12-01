@@ -15,7 +15,7 @@
 //! holds two boundaries, the accepted one and the one this step made.
 //! Only a visible event synchronizes: after each save the engine runs on
 //! with its inputs held (`look`) to the first tick an output's level or
-//! drive changes, and the host lands there, not on an internal tick. The
+//! drive changes or the transcript grows, and the host lands there, not on an internal tick. The
 //! engine catches up from the saved boundary when that time or an input
 //! edge comes.
 //! Clauses: VAMS §7.3.6 (synchronization), §7.8, §8.4.3.3 (an A2D event at
@@ -182,7 +182,8 @@ pub fn Device(comptime spec: Spec) type {
             /// 0 a rising one, bit 1 a falling one.
             wakes: [n_in]u2 = @splat(3),
             /// The next visible event (`look`), in seconds: the first tick
-            /// an output's level or drive changes or the engine stops, or
+            /// an output's level or drive changes, the transcript grows or
+            /// the engine stops, or
             /// the last tick `look` ran when `look_cap` cut it short. A step
             /// that reaches it runs the engine though no input crossed.
             next_ev: f64 = inf,
@@ -516,12 +517,17 @@ pub fn Device(comptime spec: Spec) type {
         /// `s`, at the boundary `keep` saved, run on with the inputs held
         /// one event tick at a time, setting `next_ev`, `land` and `seen`
         /// (see `Instance`) and adding to `wakes` every edge a process waits
-        /// on at a tick it runs. A tick that fails is reported as `next_ev`:
-        /// the run that reaches it meets the failure. `s` is spent: its
-        /// transcript was kept already, and nothing it does here is kept.
+        /// on at a tick it runs. A tick that prints is visible: a transcript
+        /// line is printed when a step commits, so a run no output reads
+        /// still prints at its time. A tick that fails is reported as
+        /// `next_ev`: the run that reaches it meets the failure. `s` is
+        /// spent: its transcript was kept already, and nothing it does here
+        /// is kept.
         fn look(m: *const Model, inst: *Instance, s: *RtState) void {
             assert(!inst.stopped);
             assert(inst.next_ev == inf and inst.land == inf); // `keep`'s reset.
+            assert(s.out == s.buffers.sink); // The quiet sink counts the transcript.
+            var printed = s.buffers.sink.buffered().len;
             var prev = levels(s);
             var first: ?u64 = null;
             const window = ticks(ttol(m));
@@ -538,7 +544,9 @@ pub fn Device(comptime spec: Spec) type {
                 for (&inst.wakes, wakeBits(s)) |*w, b| w.* |= b;
                 const now = levels(s);
                 const stop = s.sched.phase == .stopped;
-                if (stop or !std.mem.eql(u2, &prev, &now)) {
+                const spoke = s.buffers.sink.buffered().len != printed;
+                printed = s.buffers.sink.buffered().len;
+                if (stop or spoke or !std.mem.eql(u2, &prev, &now)) {
                     if (first == null) inst.next_ev = seconds(k);
                     first = first orelse k;
                     inst.land = seconds(k);

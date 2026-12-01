@@ -17,7 +17,7 @@
 //! whenever the step has work. Commit keeps the working run, revert drops
 //! it. Only a visible event synchronizes: after each kept run a third copy
 //! runs on with the inputs held (`look`) to the first tick an output's
-//! level or drive changes, and the host lands there, not on an internal
+//! level or drive changes or the transcript grows, and the host lands there, not on an internal
 //! tick; the working run catches up from the kept boundary when that time
 //! or an input edge comes. Clauses: VAMS §7.3.6 (synchronization), §7.8, §8.4.3.3 (an A2D event
 //! at the nearest tick), §4.5.8 (the ramps), §5.10.3.1 (`cross`); IEEE
@@ -169,7 +169,8 @@ pub fn Device(comptime spec: Spec) type {
             /// 0 a rising one, bit 1 a falling one.
             wakes: [n_in]u2 = @splat(3),
             /// The next visible event (`look`), in seconds: the first tick
-            /// an output's level or drive changes or the engine stops, or
+            /// an output's level or drive changes, the transcript grows or
+            /// the engine stops, or
             /// the last tick `look` ran when `look_cap` cut it short. A step
             /// that reaches it runs the engine though no input crossed.
             next_ev: f64 = inf,
@@ -499,8 +500,9 @@ pub fn Device(comptime spec: Spec) type {
 
         /// A copy of `r` run on with the inputs held, one event tick at a
         /// time (`scan`), on a `exe.stack_size` thread as `run` runs; the
-        /// copy prints nowhere and opens no file, and is freed before this
-        /// returns: only `Instance` learns from it.
+        /// copy prints nowhere (its transcript is counted, never kept) and
+        /// opens no file, and is freed before this returns: only `Instance`
+        /// learns from it.
         fn look(m: *const Model, inst: *Instance, r: *const Run) !void {
             assert(!inst.stopped);
             assert(inst.next_ev == inf and inst.land == inf); // `keep`'s reset.
@@ -511,7 +513,7 @@ pub fn Device(comptime spec: Spec) type {
             // A file task fails here, so `scan` lands on its tick and the
             // working run, which may write, does it once.
             f.s.io = std.Io.failing;
-            const t = std.Thread.spawn(.{ .stack_size = exe.stack_size }, scan, .{ m, inst, &f.s }) catch return error.OutOfMemory;
+            const t = std.Thread.spawn(.{ .stack_size = exe.stack_size }, scan, .{ m, inst, &f.s, &sink }) catch return error.OutOfMemory;
             t.join();
             assert(inst.next_ev != inf or inst.seen == never); // Only a dry queue lands nowhere.
         }
@@ -519,11 +521,15 @@ pub fn Device(comptime spec: Spec) type {
         /// `look`'s run: up to `look_cap` event ticks of `s`, setting
         /// `next_ev`, `land` and `seen` (see `Instance`) and adding to
         /// `wakes` every edge a process waits on at a tick it runs. A tick
-        /// that fails is reported as `next_ev`: the run that reaches it
-        /// meets the failure.
-        fn scan(m: *const Model, inst: *Instance, s: *SimState) void {
+        /// that prints into `said` (`s.out`) is visible: a transcript line
+        /// is printed when a step commits, so a run no output reads still
+        /// prints at its time. A tick that fails is reported as `next_ev`:
+        /// the run that reaches it meets the failure.
+        fn scan(m: *const Model, inst: *Instance, s: *SimState, said: *const std.Io.Writer.Discarding) void {
             assert(s.scheduler.phase != .stopped);
             assert(inst.seen == never); // `keep`'s reset.
+            assert(s.out == &said.writer);
+            var printed = said.fullCount();
             var prev = levels(s);
             var first: ?u64 = null;
             const window = ticks(ttol(m));
@@ -543,7 +549,9 @@ pub fn Device(comptime spec: Spec) type {
                 for (&inst.wakes, woken) |*w, b| w.* |= b;
                 const now = levels(s);
                 const stopped = s.scheduler.phase == .stopped;
-                if (stopped or !std.mem.eql(u2, &prev, &now)) {
+                const spoke = said.fullCount() != printed;
+                printed = said.fullCount();
+                if (stopped or spoke or !std.mem.eql(u2, &prev, &now)) {
                     if (first == null) inst.next_ev = seconds(k);
                     first = first orelse k;
                     inst.land = seconds(k);

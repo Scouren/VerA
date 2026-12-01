@@ -75,6 +75,11 @@
 //! 10.007 ns, where all eight ramps start; with ttol = 0.5 ps the first
 //! landing is 10 ns.
 //!
+//! v_tell holds q = 0 and prints "three" at 3 ns, then has no event left.
+//! A transcript line is visible: the host lands at 3 ns, and the step
+//! there holds "three\n" (with only the outputs visible there is no
+//! landing, and the line is never printed).
+//!
 //! v_say prints "born" at time 0 and "edge" at each rising clk. The device
 //! holds a step's text until the host commits it: the step that runs the
 //! 5.5 ns edge holds "edge\n", a revert drops it, and the retried step that
@@ -593,6 +598,23 @@ test "v_skew: bus bits less than ttol apart are one landing, at the last" {
     n.birth();
     _ = try n.op();
     try expectEqual(@as(?f64, 10e-9), C.Dev.pendingBreakpoint(&n.inst, 0));
+}
+
+test "v_tell: a tick that only prints is a landing, and its step holds the line" {
+    const C = Circuit(@import("v_tell"));
+    var c: C = .{};
+    c.g_gnd[C.pin("q")] = 1e-4;
+    c.birth();
+    _ = try c.op();
+    try expectEqual(@as(?f64, 3e-9), C.Dev.pendingBreakpoint(&c.inst, 0));
+    var sim = C.at(3e-9);
+    sim.dt = 3e-9;
+    try c.solve(sim);
+    try expectEqual(contract.UpdateResult.ok, C.Dev.updateState(C.Fam, &c.m, &c.inst, c.x, &c.st, sim));
+    try std.testing.expectEqualStrings("three\n", c.st.say[0..c.st.say_len]);
+    _ = C.Dev.stateCtl(&c.m, &c.inst, &c.st, .commit);
+    // Nothing is left: no further landing.
+    try expectEqual(@as(?f64, null), C.Dev.pendingBreakpoint(&c.inst, 3e-9));
 }
 
 test "every .v device is stamped with the contract's vera_version" {

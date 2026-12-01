@@ -28,6 +28,7 @@
 //! it in the same pass (`v_run.native`): the binary it builds for the
 //! comparison with `vera` is the one both runs need, so it is built once
 //! and each list is reported on its own; `diff-native` is that step's alias.
+//! The old driver's runs (`vera` is a frozen reference: `oldRun`) and
 //! diff-digital-device's tiebreaker verdicts are memoized across runs
 //! (`comp/memo.zig`, `comp/device.zig`) under the global Zig cache's
 //! `vera-comp-memo/`, each memo within its byte budget;
@@ -51,6 +52,9 @@ const judge = @import("comp/judge.zig");
 const device = @import("comp/device.zig");
 const yosys = @import("comp/yosys.zig");
 const memo = @import("comp/memo.zig");
+/// The old driver's own build options (its version, `-Dlanguage`): part
+/// of the old-side memo's key.
+const vera_build = @import("vera_build");
 const Fixture = fixture.Fixture;
 
 /// One fixture's outcome.
@@ -100,6 +104,9 @@ const Shared = struct {
 /// The run's memos (`comp/memo.zig`) and the key part each one's entries
 /// share, read once per run (`openMemos`). A memo with no directory is off.
 const Memos = struct {
+    /// The old driver's runs (`oldRun`).
+    old: memo.Memo = .{ .dir = null, .budget = old_budget },
+    old_base: memo.Digest = @splat(0),
     /// diff-digital-device's tiebreaker verdicts (`comp/device.zig`).
     device: memo.Memo = .{ .dir = null, .budget = device_budget },
     device_base: memo.Digest = @splat(0),
@@ -107,6 +114,22 @@ const Memos = struct {
 
 /// Bytes the tiebreaker memo keeps: a verdict is a line of text.
 const device_budget: u64 = 64 << 20;
+
+/// Bytes the old-side memo keeps: a run's status, streams and files, KB
+/// each, about 7k entries per gate.
+const old_budget: u64 = 2 << 30;
+
+/// What the old driver reads besides the fixture tree, relative to the
+/// checkout: its sources (none imports a module of the rewrite), the
+/// Gompute pin, and the parts of `lib/` its test benches, devices and OSDI
+/// dyns compile. Not its binary: every build of it differs.
+const old_inputs = [_][]const u8{
+    "build.zig.zon",    "src/main.zig",        "src/cli",             "src/Compilation.zig", "src/Compilation",
+    "src/elab",         "src/ir",              "src/analog",          "src/prove",           "src/codegen/device",
+    "src/codegen/exe",  "src/codegen/digital", "src/codegen/verilog", "src/zigbuild",        "src/dynlib.zig",
+    "lib/contract.zig", "lib/contract",        "lib/sim",             "lib/base",            "lib/diag",
+    "lib/frontend",     "lib/kernels",         "lib/osdi_dyn.zig",    "lib/osdi_dyn",
+};
 
 /// A diff-rtlil ruling whose clause starts with this: old `--emit-rtlil`
 /// preprocessed the design with front-end options of its own (no
@@ -309,7 +332,7 @@ fn compared(arena: Allocator, s: *Shared, k: u32, f: Fixture, args: []const []co
         if (try judge.compare(arena, new, again, f.lang == .verilog)) |why| return .{ .nondeterministic = why };
     }
     const w_old = try std.fmt.allocPrint(arena, "{s}/{d}-o", .{ s.work, k });
-    var old = try judge.run(arena, s.io, s.exe_old, args, w_old, s.env, exec);
+    var old = try oldRun(arena, s, args, w_old, exec);
     // Paths under the fixture root read the same on both sides; the
     // reasons `comp.xfail` keeps name them relative, whatever checkout ran.
     const root = try std.fmt.allocPrint(arena, "{s}/", .{repo_env.fixtureRoot()});
@@ -433,10 +456,36 @@ fn deviceTiebreak(arena: Allocator, s: *Shared, f: Fixture, new: judge.Run, args
     return device.agrees(arena, s.io, s.env, s.exe_new, repo_env.repoRoot(), args, work, f.reject, .{ .memo = &s.memos.device, .base = s.memos.device_base, .fixture_root = repo_env.fixtureRoot() });
 }
 
+/// `judge.run` of the old driver, served from the old-side memo when a run
+/// with the same key stored it. The key: the inputs every old run shares
+/// (`Memos.old_base`), `exec`, and `args` with the fixture root as a
+/// token; the work directory, the fixture root and the checkout are
+/// tokens in the stored run, so it replays under any of them.
+fn oldRun(arena: Allocator, s: *Shared, args: []const []const u8, work: []const u8, exec: bool) !judge.Run {
+    const m = &s.memos.old;
+    if (m.dir == null) return judge.run(arena, s.io, s.exe_old, args, work, s.env, exec);
+    const paths = [_][]const u8{ work, repo_env.fixtureRoot(), repo_env.repoRoot() };
+    var h: memo.Hasher = .init(.{});
+    h.update(&s.memos.old_base);
+    h.update(if (exec) "exec\x00" else "no exec\x00");
+    for (args) |a| {
+        const t = (try memo.encodeText(arena, a, paths[1..])) orelse return judge.run(arena, s.io, s.exe_old, args, work, s.env, exec);
+        h.update(std.mem.asBytes(&@as(u64, t.len)));
+        h.update(t);
+    }
+    const key = h.finalResult();
+    if (m.get(arena, s.io, key)) |bytes| if (try memo.decodeRun(arena, bytes, &paths)) |r| return r;
+    const r = try judge.run(arena, s.io, s.exe_old, args, work, s.env, exec);
+    if (try memo.encodeRun(arena, r, &paths)) |bytes| m.put(arena, s.io, key, bytes) else _ = m.refused.fetchAdd(1, .monotonic);
+    return r;
+}
+
 /// Opens the memos this run uses, unless `-Dcomp-memo=false` or
 /// `VERA_COMP_MEMO=0` (or no global cache directory) turns them off, and
-/// reads the inputs every key shares once: Zig's identity and, for the
-/// device tiebreaker, `device.inputs`.
+/// reads the inputs every key shares once: Zig's identity, `old_inputs`
+/// with the conformance tree's commit (a tree that is not clean has no
+/// old-side memo) and the old driver's build, and for the device
+/// tiebreaker `device.inputs`.
 fn openMemos(arena: Allocator, io: Io, env: *const std.process.Environ.Map) !Memos {
     var m: Memos = .{};
     const off = if (env.get(memo.env_off)) |v| std.mem.eql(u8, v, "0") else false;
@@ -454,11 +503,33 @@ fn openMemos(arena: Allocator, io: Io, env: *const std.process.Environ.Map) !Mem
         m.device.dir = try std.fs.path.join(arena, &.{ root, "vera-comp-memo", "device" });
         m.device_base = h.finalResult();
     }
+    const conformance = std.fs.path.dirname(repo_env.fixtureRoot()).?;
+    const pin = (try memo.conformancePin(arena, io, env, conformance)) orelse {
+        std.debug.print("memo old-side: off: {s} is not a clean checkout\n", .{conformance});
+        return m;
+    };
+    var h: memo.Hasher = .init(.{});
+    h.update("old vera\x00");
+    try memo.hashPaths(&h, arena, io, repo, &old_inputs);
+    h.update(&zig_id);
+    h.update(pin);
+    h.update("\x00");
+    h.update(options.vera_optimize);
+    h.update(if (vera_build.ams) "\x00ams\x00" else "\x00verilog-a\x00");
+    h.update(vera_build.version);
+    // The old driver's default `--jobs`.
+    h.update(std.mem.asBytes(&@as(u64, std.Thread.getCpuCount() catch 0)));
+    m.old.dir = try std.fs.path.join(arena, &.{ root, "vera-comp-memo", "old" });
+    m.old_base = h.finalResult();
     return m;
 }
 
 /// Prints each open memo's tally and evicts past its budget.
 fn reportMemos(arena: Allocator, io: Io, m: *Memos) void {
+    if (m.old.dir) |d| {
+        std.debug.print("memo old-side: {d} hits, {d} misses, {d} not stored ({s})\n", .{ m.old.hits.load(.monotonic), m.old.misses.load(.monotonic), m.old.refused.load(.monotonic), d });
+        m.old.evict(arena, io);
+    }
     if (m.device.dir) |d| {
         std.debug.print("memo device-tiebreak: {d} hits, {d} misses, {d} not stored ({s})\n", .{ m.device.hits.load(.monotonic), m.device.misses.load(.monotonic), m.device.refused.load(.monotonic), d });
         m.device.evict(arena, io);
@@ -470,7 +541,7 @@ fn reportMemos(arena: Allocator, io: Io, m: *Memos) void {
 /// the new side does, in order. Null when it holds, else why not.
 fn frontEndTiebreak(arena: Allocator, s: *Shared, f: Fixture, new: judge.Run, work: []const u8) !?[]const u8 {
     const run_args = try fixture.argv(arena, f, repo_env.fixtureRoot());
-    const ref = try judge.run(arena, s.io, s.exe_old, run_args, work, s.env, false);
+    const ref = try oldRun(arena, s, run_args, work, false);
     const want = try preprocessCodes(arena, ref.stderr);
     const got = try preprocessCodes(arena, new.stderr);
     if (std.mem.eql(u8, want, got)) return null;

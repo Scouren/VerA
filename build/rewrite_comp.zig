@@ -42,6 +42,8 @@ pub fn add(g: Graph, all: *Build.Step) void {
     // diff-rtlil's tiebreaker (tests/differential/comp/yosys.zig): required, never skipped.
     o.addOption([]const u8, "yosys", b.option([]const u8, "yosys", "diff-rtlil, rtlil-equiv: the Yosys executable (default `yosys` on PATH, as `nix develop .#external` has it)") orelse "yosys");
     o.addOption(bool, "rebaseline", b.option(bool, "comp-rebaseline", "diff-comp: write every disagreement to zig-out/comp.xfail.new instead of failing on it") orelse false);
+    // The old-side memo's key names the old driver's build (comp.zig `oldRun`).
+    o.addOption([]const u8, "vera_optimize", if (g.exe.root_module.optimize) |m| @tagName(m) else "default");
     o.addOption(bool, "memo", b.option(bool, "comp-memo", "diff-comp and its .v runs: serve results whose inputs did not change from the memos under the global Zig cache (default true; VERA_COMP_MEMO=0 also turns them off)") orelse true);
     // diff-comp itself, then the `.v` backends' runs (docs/rewrite/digital.md):
     // the same fixtures with `--run` swapped for the backend's flag, each
@@ -63,6 +65,7 @@ pub fn add(g: Graph, all: *Build.Step) void {
         mod.addOptions("comp_options", o);
         mod.addOptions("v_options", vo);
         mod.addImport("repo_env", repo_env);
+        mod.addImport("vera_build", g.exe.root_module.import_table.get("build_options").?);
         const r = testRun(b, run_row.step, mod, g.runner, g.results_dir);
         setSuiteEnv(b, r);
         r.has_side_effects = true; // Reads the fixture tree and runs both drivers.

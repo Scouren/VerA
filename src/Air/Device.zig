@@ -26,9 +26,9 @@
 //! §5.6.7, §5.10, §9.4, §9.17.3.
 //!
 //! Contents:
-//! - fields `nodes`, `num_ports`, `branches`, `params`, `ranges`, `contributions`, `charge_sites`, `arrays`, `held`, `limit_slots`, `flows`, `table_samples`, `noise`, `kernel`, `systf`, `displays`, `name`, `str_caps`
+//! - fields `nodes`, `num_ports`, `branches`, `params`, `ranges`, `contributions`, `charge_sites`, `arrays`, `held`, `limit_slots`, `limit_sites`, `limit_seed`, `flows`, `table_samples`, `noise`, `kernel`, `systf`, `displays`, `name`, `str_caps`
 //! - `pub const Instance`, `pub const Node` (`Index`, `Kind`), `pub const Branch` (`Index`), `pub const Param` (`Index`, `Type`), `pub const Range`
-//! - `pub const Access`, `pub const Contribution` (`Index`, `Kind`), `pub const ChargeSite`, `pub const Array`, `pub const Held`, `pub const Flow` (`Kind`), `pub const LimitSlot`, `pub const Noise` (`Kind`), `pub const Kernel`, `pub const Display`
+//! - `pub const Access`, `pub const Contribution` (`Index`, `Kind`), `pub const ChargeSite`, `pub const Array`, `pub const Held`, `pub const Flow` (`Kind`), `pub const LimitSlot`, `pub const LimitSite` (`Alg`, `Emit`), `pub const SeedStep`, `pub const Noise` (`Kind`), `pub const Kernel`, `pub const Display`
 //! - `pub const rows_max: u32`, `pub const str_row: u64`, `pub const str_row_max: u64`
 //! - `pub fn deinit(d: *Device, gpa: Allocator) void`
 //! - `pub fn paramRanges(d: *const Device, p: Param.Index) []const Range`
@@ -66,6 +66,14 @@ arrays: std.ArrayList(Array) = .empty,
 held: std.MultiArrayList(Held) = .empty,
 /// §9.17.3 one row per access function a user-function `$limit` limits.
 limit_slots: std.MultiArrayList(LimitSlot) = .empty,
+/// §4.5.15/§9.17.3 the honoured string-form `$limit` sites, in source
+/// order: what the device's `limit` clamps (Sema's `kernel.finishLimits`).
+limit_sites: std.MultiArrayList(LimitSite) = .empty,
+/// SPICE `MODEINITJCT`, the seed tree over `limit_sites` when any site
+/// names a seed or is a `pnjlimds` leg: root first per component, each
+/// node after the one it hangs off. `null` when no site does: then `seed`
+/// is the per-junction vcrit bias of each `pnjlim` site.
+limit_seed: ?[]const SeedStep = null,
 /// §5.4.2.1/§5.4.3 every flow unknown and what it measures, in minting order.
 flows: std.MultiArrayList(Flow) = .empty,
 /// §9.21.1 each array-source `$table_model` site's sample count (its
@@ -227,6 +235,64 @@ pub const LimitSlot = struct {
     slot: Air.Inst.Index,
 };
 
+/// §4.5.15 one honoured `$limit(V(hi,lo), "alg", argv..., sign, seed)`
+/// site. Each argument is an interned constant, `.none` when absent, or
+/// the `alloc` slot Sema assigned the argument's value to beside the call,
+/// which `limit` and `seed` read off `core` evaluated at their point.
+pub const LimitSite = struct {
+    alg: Alg,
+    /// The probe `V(hi, lo)`; `lo` is `.ground` for `V(hi)`.
+    hi: Node.Index,
+    lo: Node.Index,
+    argv: [2]Air.Inst.Ref,
+    sign: Air.Inst.Ref,
+    seed: Air.Inst.Ref,
+    /// What this row renders in `limit` (`trio` names the rows a ladder or
+    /// rung spans).
+    emit: Emit,
+    trio: [3]u32,
+
+    /// The SPICE limiters the corpus names (devsup.c's spellings) and
+    /// VerA's own: `fetlimds`/`pnjlimds` are the MOS mode ladder's and
+    /// bulk rung's legs (mos1load.c:351-384), `steplim` an absolute step
+    /// clamp (`B4SOIlimit`). §4.5.15 leaves the identifier
+    /// implementation-defined; any other is declined.
+    pub const Alg = enum(u8) {
+        pnjlim,
+        fetlim,
+        limvds,
+        fetlimds,
+        pnjlimds,
+        steplim,
+
+        /// The numeric arguments after the name.
+        pub fn arity(a: Alg) u32 {
+            return switch (a) {
+                .pnjlim, .pnjlimds => 2,
+                .fetlim, .fetlimds, .steplim => 1,
+                .limvds => 0,
+            };
+        }
+    };
+    /// `clamp`: its own clamp; `ladder`: a `fetlimds` mode ladder, `trio`
+    /// = (vgs leg, vgd leg, limvds); `rung`: a `pnjlimds` bulk rung, `trio`
+    /// = (vbs leg, vbd leg, limvds); `none`: a partner leg or a claimed
+    /// `limvds`, which its ladder or rung speaks for.
+    pub const Emit = enum(u8) { clamp, ladder, rung, none };
+};
+
+/// One node of the seed tree: `s[node] = s[from] ± value(site)`, the sign by
+/// which end of `site`'s probe `node` is; `from` is `.ground` (0 V) at a
+/// root's neighbour, and `site == root` is a component root set to 0.
+pub const SeedStep = struct {
+    node: Node.Index,
+    from: Node.Index,
+    site: u32,
+
+    /// `site` of a component root.
+    pub const root: u32 = std.math.maxInt(u32);
+};
+
 /// §4.6.4 one noise generator (one call is one generator, §4.6.4.6), or
 /// §4.6.3's `ac_stim`: its kind, its `call` (the PSD operands are its
 /// arguments, a table flattened `count, f0, p0, ...`), and its label (`.empty`
@@ -287,6 +353,8 @@ pub fn deinit(d: *Device, gpa: Allocator) void {
     d.arrays.deinit(gpa);
     d.held.deinit(gpa);
     d.limit_slots.deinit(gpa);
+    d.limit_sites.deinit(gpa);
+    if (d.limit_seed) |t| gpa.free(t);
     d.noise.deinit(gpa);
     d.systf.deinit(gpa);
     d.flows.deinit(gpa);

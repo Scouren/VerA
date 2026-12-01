@@ -17,7 +17,9 @@
 //!   devices of a batch to one library, under `codegen/dyn.zig` (which holds
 //!   every device to `contract.validate`), loaded, and evaluated in a forked
 //!   child at `points` seeded points (every unknown in [-2, 2], every fourth
-//!   point in [-40, 40], past the versioned units' default box; every real
+//!   point in [-40, 40], past the versioned units' default box; every
+//!   unknown 0 at a device's `sides.releases` points when it calls §4.5.4
+//!   `idt` with an assert, so the assert is held and released; every real
 //!   parameter near its default inside its ranges; a time in [0, 1 ms]):
 //!   the residual rows, their Jacobian (with `jac_const`), the reactive rows
 //!   and theirs, bit for bit (NaN as NaN), save the named libm and fast-math
@@ -25,7 +27,9 @@
 //!   bound, and the §4.6.3/§4.6.4 AC phasors and noise PSDs per branch;
 //!   each device against itself (dyn.zig): every 7th step is first
 //!   rejected and its rows must come back bit for bit after
-//!   `stateCtl(.revert)`, and every lane must match a central difference;
+//!   `stateCtl(.revert)`, and every lane must match a central difference
+//!   (§9.17.3: at the limiters' fixed point); the §4.5.15 `limit` (from
+//!   the point to a quarter of it), its verdict, `seed` and `limit_writes`;
 //!   the §9.4 display records `say` writes at each
 //!   accepted point and the `say_sites` formats, exactly (the old device
 //!   built `.record`); each side runs in its own empty working directory
@@ -679,9 +683,10 @@ fn compare(arena: Allocator, r: Ready, old_fn: RunFn, new_fn: RunFn, ver_fn: ?Ru
     } else false;
     const n = r.card.n_u;
     // dyn.zig's `len + extras`: the rows, Jacobians and charges, then the
-    // breakpoints, the noise PSDs at 3 frequencies and the AC phasors.
+    // breakpoints, the noise PSDs at 3 frequencies, the AC phasors and the
+    // limiting hooks (`limit`'s x and verdict, `seed`, `limit_writes`).
     const rows_len = 2 * n + 2 * n * n;
-    const len = rows_len + 3 + 5 * n * n;
+    const len = rows_len + 3 + 5 * n * n + 3 * n + 1;
     const outs = [3][]f64{ try arena.alloc(f64, len), try arena.alloc(f64, len), try arena.alloc(f64, len) };
     const says = [3][]f64{ try arena.alloc(f64, say_cap), try arena.alloc(f64, say_cap), try arena.alloc(f64, say_cap) };
     var say_lens: [3]u32 = @splat(0);
@@ -716,6 +721,10 @@ fn compare(arena: Allocator, r: Ready, old_fn: RunFn, new_fn: RunFn, ver_fn: ?Ru
             }
         };
         for (r.card.arg_of, vals) |k, v| args[k] = v;
+        // §4.5.4 an assert read off an unknown is released here and held
+        // at the other points (the draws above still run, so the other
+        // points stay as they were).
+        if (r.card.holds and sides.releases(p)) @memset(x, 0.0);
         // A transient: the points in time order, each accepted.
         const t = @as(f64, @floatFromInt(p)) * 1e-6;
         _ = rand.float(f64);
@@ -748,6 +757,8 @@ fn compare(arena: Allocator, r: Ready, old_fn: RunFn, new_fn: RunFn, ver_fn: ?Ru
                 0 => {},
                 -5 => return try arena.print("point {d}: the {s} device's rejected step moved value {d}: {e} after stateCtl(.revert), {e} before the step", .{ p, side, @as(u32, @intFromFloat(out[0])), out[2], out[1] }),
                 -6 => return try arena.print("point {d}: the {s} device's {s} {d} lane {d} is {e}, a central difference (h {e}) {e}", .{ p, side, if (out[0] < @as(f64, @floatFromInt(n))) "row" else "q row", @as(u32, @intFromFloat(out[0])) % n, @as(u32, @intFromFloat(out[1])), out[2], out[4], out[3] }),
+                -9 => return try arena.print("point {d}: the {s} device's limiters did not settle in 256 iterates (dyn.zig settle_max)", .{ p, side }),
+                -8 => return try arena.print("point {d}: the {s} device's limit wrote unknown {d} as {e}, and {e} with the unknowns outside limit_reads poisoned", .{ p, side, @as(u32, @intFromFloat(out[0])), out[1], out[2] }),
                 else => return try arena.print("the {s} device's entry returned {d} (card: {s})", .{ side, rc, try std.mem.join(arena, ",", @ptrCast(r.card.names)) }),
             }
         }

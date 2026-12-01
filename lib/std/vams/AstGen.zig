@@ -72,6 +72,8 @@ block_insts: std.AutoHashMapUnmanaged(Node.Index, Inst.Index) = .empty,
 decls: std.ArrayList(Vir.Decl) = .empty,
 /// §10.3 the `default_transition` at each `transition` call, in order.
 transitions: std.ArrayList(Vir.TransitionDefault) = .empty,
+/// §2.9 the attribute specs of each system call that has any, in order.
+call_attrs: std.ArrayList(Vir.CallAttrs) = .empty,
 wip: Diag.Wip,
 /// Lowering an analog block or analog function statement, where A.8.4's
 /// `analog_primary` has no `( mintypmax )` (E0295).
@@ -167,6 +169,9 @@ pub fn generate(gpa: Allocator, tree: *const Ast, options: Options) Allocator.Er
     const tr = try ag.addList(Vir.TransitionDefault, ag.transitions.items);
     ag.extra.items[@backingInt(Vir.ExtraIndex.transitions)] = tr.start;
     ag.extra.items[@backingInt(Vir.ExtraIndex.transitions) + 1] = tr.len;
+    const ca = try ag.addList(Vir.CallAttrs, ag.call_attrs.items);
+    ag.extra.items[@backingInt(Vir.ExtraIndex.call_attrs)] = ca.start;
+    ag.extra.items[@backingInt(Vir.ExtraIndex.call_attrs) + 1] = ca.len;
 
     var diag = try ag.wip.toOwnedBundle();
     errdefer diag.deinit(gpa);

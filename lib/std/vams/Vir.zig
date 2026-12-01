@@ -20,6 +20,7 @@
 //! - fields `instructions`, `extra`, `string_bytes`, `diag`
 //! - `pub const String`, `pub const Body`, `pub fn List(comptime T: type) type` (`Elem`, `empty`), `pub const F64` (`init`, `get`)
 //! - `pub const reserved_extra`, `pub const ExtraIndex`, `pub const TransitionDefault`, `pub fn transitionDefault(vir: *const Vir, i: Inst.Index) ?f64`
+//! - `pub const CallAttrs`, `pub fn callAttrs(vir: *const Vir, i: Inst.Index) List(Inst.Attr)`
 //! - `pub const Decl` (`Decl.Kind`, `Decl.Index`)
 //! - `pub const Inst` (`Inst.Index`, `Inst.Ref`, `Inst.Tag`, `Inst.Data`, `Inst.DataKind`, `Inst.dataKind`, `Inst.Payload`) and the payloads in `Vir/Inst.zig`
 //! - `pub const print`
@@ -76,8 +77,9 @@ pub const F64 = extern struct {
 };
 
 /// Words `extra` reserves before any payload: the declaration table's
-/// `List(Decl)` and the `List(TransitionDefault)`, written last.
-pub const reserved_extra = 4;
+/// `List(Decl)`, the `List(TransitionDefault)` and the `List(CallAttrs)`,
+/// written last.
+pub const reserved_extra = 6;
 
 /// The fixed places in `extra` (Zig's `Zir.ExtraIndex`).
 pub const ExtraIndex = enum(u32) {
@@ -85,6 +87,8 @@ pub const ExtraIndex = enum(u32) {
     decls = 0,
     /// `extra[2..4]`: a `List(TransitionDefault)`, by instruction.
     transitions = 2,
+    /// `extra[4..6]`: a `List(CallAttrs)`, by instruction.
+    call_attrs = 4,
     _,
 };
 
@@ -111,6 +115,14 @@ comptime {
 
 /// §10.3 the `default_transition` in force at one `transition` call.
 pub const TransitionDefault = extern struct { inst: Inst.Index, value: F64 };
+
+/// §2.9 the attribute specs between a system call's name and its `(`
+/// (`absdelay (* vera_interp = 2 *) (...)`), at `call_sys` `inst`.
+pub const CallAttrs = extern struct { inst: Inst.Index, attrs: List(Inst.Attr) };
+
+comptime {
+    assert(@sizeOf(CallAttrs) == 12);
+}
 
 const Vir = @This();
 
@@ -148,6 +160,21 @@ pub fn transitionDefault(vir: *const Vir, i: Inst.Index) ?f64 {
         }
     }.order) orelse return null;
     return rows[k].value.get();
+}
+
+/// The §2.9 attribute specs between `call_sys` `i`'s name and its `(`,
+/// empty when it has none.
+pub fn callAttrs(vir: *const Vir, i: Inst.Index) List(Inst.Attr) {
+    assert(vir.extra.len >= reserved_extra);
+    const rows = vir.list(CallAttrs, vir.extraData(List(CallAttrs), @backingInt(ExtraIndex.call_attrs)));
+    // Appended in instruction order.
+    const k = std.sort.binarySearch(CallAttrs, rows, i, struct {
+        fn order(key: Inst.Index, r: CallAttrs) std.math.Order {
+            return std.math.order(@backingInt(key), @backingInt(r.inst));
+        }
+    }.order) orelse return .empty;
+    assert(rows[k].inst == i);
+    return rows[k].attrs;
 }
 
 /// The declaration table, in source order, borrowed from `extra`.

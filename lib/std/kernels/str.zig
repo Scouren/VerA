@@ -48,8 +48,10 @@
 //! - `pub fn zScanR(src: []const u8, fmt: []const u8, k: i64) f64`
 //! - `pub fn zScanS(src: []const u8, fmt: []const u8, k: i64) []const u8`
 //! - `pub fn zScanNulN`, `zScanNulI`, `zScanNulR`, `zScanNulS`: the same four under `zScanNul`
+//! - `pub fn zPlusarg(args: []const [:0]const u8, want: []const u8, fmt: bool) ?[]const u8`
 
 const std = @import("std");
+const assert = std.debug.assert;
 
 /// One §9.4.1 `$monitor`/`$fmonitor` site's latch in one instance
 /// (`Instance.zm__`, one per `Lower.armMonitor` key): whether the statement
@@ -333,6 +335,22 @@ pub fn zScanNulR(src: []const u8, fmt: []const u8, k: i64) f64 {
 /// Returns `zScanS` under `$sscanf`'s white space (`zScanNul`).
 pub fn zScanNulS(src: []const u8, fmt: []const u8, k: i64) []const u8 {
     return zScanNul(src, fmt, k).s;
+}
+
+/// §9.12 / IEEE 1364 §17.10.1/§17.10.2: the first of the host's `args`
+/// (in supplied order) that starts with `+` and whose rest starts with
+/// `want`, returned without its `+`; null when none does. `fmt` cuts
+/// `$value$plusargs`'s user_string at its first `%`, and `$sscanf` then
+/// reads the match against the whole user_string (the old device's
+/// `zPlusarg`, `src/codegen/device/codegen/file.zig`).
+pub fn zPlusarg(args: []const [:0]const u8, want: []const u8, fmt: bool) ?[]const u8 {
+    const key = if (fmt) want[0 .. std.mem.findScalar(u8, want, '%') orelse want.len] else want;
+    assert(key.len <= want.len);
+    for (args) |a| if (a.len != 0 and a[0] == '+' and std.mem.startsWith(u8, a[1..], key)) {
+        assert(a.len >= 1 + key.len);
+        return a[1..];
+    };
+    return null;
 }
 
 // ---- private ----

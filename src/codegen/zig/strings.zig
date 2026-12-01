@@ -233,8 +233,21 @@ fn scanItem(f: *Function, comptime kernel: []const u8, args: []const Ref) Error!
         const typed = comptime if (real) "@as(f64, 0.0)" else if (std.mem.eql(u8, kernel, "zScanNulI")) "@as(i64, 0)" else "@as([]const u8, \"\")";
         return f.print("{s}(if (v{d} > {d}) {s} else {s})", .{ if (real) "S.con" else "", @backingInt(r), k, typed, typed });
     }
-    if (scan != .@"$sscanf") return f.dg.fail("a call of `{s}`", .{@tagName(scan)});
     const sargs: []const Ref = @ptrCast(air.extra[rx.end..][0..rx.data.args_len]);
+    // §9.12 / IEEE 1364 §17.10.2 `$value$plusargs(user_string)`: the
+    // matched plusarg (`zPlusarg`) read against the whole user_string, as
+    // the old `$plusarg$str` then `$sscanf$<ty>` (`analog/string_io.zig`).
+    if (scan == .@"$value$plusargs") {
+        if (sargs.len != 1 or k != 0) return f.dg.fail("a malformed `$value$plusargs` item", .{});
+        f.uses.inst = true;
+        assert(f.dg.plusargs); // the call's own value is spelled first
+        try f.print("{s}(if (v{d} > 0) K.str.{s}(K.str.zPlusarg(inst.plusargs, ", .{ if (real) "S.con" else "", @backingInt(r), kernel });
+        try raw(f, sargs[0]);
+        try f.print(", true) orelse \"\", ", .{});
+        try raw(f, sargs[0]);
+        return f.print(", 0) else {s})", .{zero});
+    }
+    if (scan != .@"$sscanf") return f.dg.fail("a call of `{s}`", .{@tagName(scan)});
     try f.print("{s}(if (v{d} > {d}) K.str.{s}(", .{ if (real) "S.con" else "", @backingInt(r), k, kernel });
     try raw(f, sargs[0]);
     try f.print(", ", .{});

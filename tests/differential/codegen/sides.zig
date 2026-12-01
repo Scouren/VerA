@@ -8,6 +8,7 @@
 //! Contents:
 //! - `pub const Card = struct`, `pub const New = union(enum)`
 //! - `pub fn old(gpa: Allocator, arena: Allocator, path: []const u8, source: []const u8, include: []const []const u8) !?[]const u8`
+//! - `pub fn releases(p: usize) bool`
 //! - `pub fn picked(rel: []const u8, filter: []const u8) bool`
 //! - `pub fn new(gpa: Allocator, arena: Allocator, io: Io, path: []const u8, source: []const u8, include: []const []const u8) !New`
 
@@ -49,7 +50,18 @@ pub const Card = struct {
     /// `dyn.zig`'s FD Jacobian check skips exactly these rows, by this
     /// table of ops, never by the fixture's name.
     fd_skip: u64 = 0,
+    /// Whether the device calls §4.5.4 `idt` with an assert (`idt$hold`):
+    /// the oracle then releases every unknown to 0 at `releases` points,
+    /// so an assert that reads one is both held and released across
+    /// accepted steps, by the call's presence, never the fixture's name.
+    holds: bool = false,
 };
+
+/// Whether point `p` of a `holds` device is a release point: every unknown
+/// 0, three accepted steps of every eight, after a held one.
+pub fn releases(p: usize) bool {
+    return p % 8 >= 4 and p % 8 <= 6;
+}
 
 /// The new side's outcome.
 pub const New = union(enum) {
@@ -179,7 +191,7 @@ pub fn new(gpa: Allocator, arena: Allocator, io: Io, path: []const u8, source: [
             return .{ .ok = .{
                 .text = try arena.dupe(u8, out.text),
                 .versioned = if (vr) |v| try arena.dupe(u8, v.ok.text) else null,
-                .card = .{ .names = names.items, .defaults = defaults.items, .ranges = ranges.items, .n_u = @intCast(a.device.nodes.len), .box = box, .arg_of = arg_of.items, .args = args, .fd_skip = fd_skip },
+                .card = .{ .names = names.items, .defaults = defaults.items, .ranges = ranges.items, .n_u = @intCast(a.device.nodes.len), .box = box, .arg_of = arg_of.items, .args = args, .fd_skip = fd_skip, .holds = holds(&a.air) },
                 .optimized = optimized,
                 .roots = @intCast(f.verdict.modes.len),
             } };
@@ -233,9 +245,21 @@ fn regions(comptime T: type, arena: Allocator, src: anytype) ![]const events.Reg
     return out;
 }
 
+/// Whether `air` calls `idt$hold` (§4.5.4 `idt` with an assert).
+fn holds(air: *const Air) bool {
+    const tags = air.instructions.items(.tag);
+    const data = air.instructions.items(.data);
+    assert(tags.len == data.len);
+    const want: u32 = @backingInt(vams.SysFn.Tag.@"idt$hold");
+    for (tags, data) |tag, d| {
+        if (tag == .call and air.extraData(Air.Call, d.ty_pl.payload).data.callee == want) return true;
+    }
+    return false;
+}
+
 /// Returns a bit mask over `device.nodes.len` rows (`Air.Device.Node.Index`
-/// backing ints; `Liveness.unknowns_max`-sized, so `u64` holds every
-/// device): a contribution whose resist or react slot's value is tainted
+/// backing ints, one `u64`: a tainted row past 63 panics, never a silent
+/// skip): a contribution whose resist or react slot's value is tainted
 /// (`taintBody`) by `rule_jac_tags`/`rule_jac_calls` sets its `hi`, `lo` and
 /// flow rows. `dyn.zig`'s FD Jacobian check skips exactly these rows
 /// (research/codegen.md T0d): a table of ops, not a fixture's name, so it
@@ -257,6 +281,7 @@ fn fdSkipMask(arena: Allocator, air: *const Air, device: *const Air.Device, root
         if (!tainted) continue;
         for ([_]Air.Device.Node.Index{ h, l, fl }) |node| {
             if (node == .ground or node == .none) continue;
+            if (@backingInt(node) >= 64) @panic("fdSkipMask: a tainted row past 63 (widen the mask)");
             mask |= @as(u64, 1) << @intCast(@backingInt(node));
         }
     }

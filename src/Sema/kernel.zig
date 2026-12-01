@@ -76,6 +76,8 @@ fn limit(s: *Sema, b: *Block, args: []const Inst.Ref, src: Inst.Ref) Allocator.E
     };
     if (args.len >= 2) if (userFunction(unit, args[1])) |f| return limitUser(s, b, f, acall, args, src);
     const vals = try s.arena.alloc(Ref, args.len);
+    // An algorithm argument that is a string cannot be clamped with.
+    var stringy = false;
     for (args, vals, 0..) |a, *v, k| {
         if (a == .none) {
             v.* = .fromIntern(.zero_real);
@@ -87,9 +89,12 @@ fn limit(s: *Sema, b: *Block, args: []const Inst.Ref, src: Inst.Ref) Allocator.E
             try s.fail(.E0891, file, src, "its second argument is neither a string nor an analog function", .{});
             return expr.poison;
         }
+        if (k >= 2 and x.ty == .string) stringy = true;
         v.* = if (x.ty == .string) x.ref else try expr.coerce(s, b, x, .real);
     }
-    return .{ .ref = try expr.call(s, b, @backingInt(SysFn.Tag.@"$limit"), .real, vals), .ty = .real };
+    const call = try expr.call(s, b, @backingInt(SysFn.Tag.@"$limit"), .real, vals);
+    if (!stringy) try @import("limit.zig").site(s, b, acall, args, vals, src);
+    return .{ .ref = call, .ty = .real };
 }
 
 /// The §4.7 function `r` names (a variable or parameter of the name wins,

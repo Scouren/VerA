@@ -46,5 +46,11 @@ pub fn extra(j: usize, n: usize) struct { []const u8, usize } {
     if (j < names.len) return .{ names[j], 0 };
     const k = j - names.len;
     const tables = [_][]const u8{ "noise PSD at 1 Hz, branch", "noise PSD at 1 kHz, branch", "noise PSD at 1 MHz, branch", "AC stimulus re, branch", "AC stimulus im, branch" };
-    return .{ tables[k / (n * n)], k % (n * n) };
+    if (k < tables.len * n * n) return .{ tables[k / (n * n)], k % (n * n) };
+    // §9.17.3 the limiting hooks: `limit`'s x, its verdict, `seed`, `limit_writes`.
+    const l = k - tables.len * n * n;
+    if (l < n) return .{ "limit x, unknown", l };
+    if (l == n) return .{ "limit converged", 0 };
+    if (l < 2 * n + 1) return .{ "seed, unknown", l - n - 1 };
+    return .{ "limit_writes bit, unknown", l - 2 * n - 1 };
 }

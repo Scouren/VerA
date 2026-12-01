@@ -17,6 +17,7 @@
 //! - `pub fn vectorArg(s: *Sema, b: *Block, r: Inst.Ref, out: *std.ArrayList(Ref)) Allocator.Error!bool`
 //! - `pub fn checkPlace(s: *Sema, b: *Block, tag: SysFn.Tag, src: Inst.Ref) Allocator.Error!bool`
 //! - `pub fn isStatic(s: *const Sema, r: Air.Inst.Ref, depth: u32) bool`
+//! - `pub fn interp(s: *Sema, b: *Block, attrs: Vir.List(Inst.Attr), src: Inst.Ref) Allocator.Error!?bool`
 //! - `pub fn abstolArg(s: *Sema, b: *Block, tag: SysFn.Tag, a: Inst.Ref, src: Inst.Ref) Allocator.Error!?Air.Inst.Ref`
 
 const std = @import("std");
@@ -87,8 +88,49 @@ pub fn lower(s: *Sema, b: *Block, tag: SysFn.Tag, args: []const Inst.Ref, src: I
             try defaultTransition(s, b, src, &vals);
             return .{ .ref = try expr.call(s, b, @backingInt(tag), .real, vals.items), .ty = .real };
         },
+        // VerA's `vera_interp` (§2.9), innermost wins: the call's own
+        // spec, then the nearest statement's; quadratic is a 4th operand
+        // (maxdelay `.none` when absent), linear the call as written.
+        .absdelay => {
+            const own = try interp(s, b, b.unit.vir.callAttrs(src.toIndex().?), src);
+            if (own orelse b.interp orelse false) {
+                if (vals.items.len == 2) try vals.append(s.arena, .none);
+                try vals.append(s.arena, .fromIntern(.one_real));
+                assert(vals.items.len == 4);
+            }
+            return .{ .ref = try expr.call(s, b, @backingInt(tag), .real, vals.items), .ty = .real };
+        },
         else => return .{ .ref = try expr.call(s, b, @backingInt(tag), .real, vals.items), .ty = .real },
     }
+}
+
+/// VerA's `vera_interp` (§2.9) among `attrs`: true for 2 (quadratic), false
+/// for 1 or no value (§4.5.7's linear), null when absent. The value picks
+/// the device's kernel, so it folds without the card; a value that reads a
+/// parameter, does not fold, or is not 1 or 2 is E0524 (and linear).
+pub fn interp(s: *Sema, b: *Block, attrs: Vir.List(Inst.Attr), src: Inst.Ref) Allocator.Error!?bool {
+    const vir = b.unit.vir;
+    var out: ?bool = null;
+    for (vir.list(Inst.Attr, attrs)) |a| if (std.mem.eql(u8, vir.string(a.name), "vera_interp")) {
+        out = false;
+        if (a.value.len == 0) continue;
+        if (@import("attr.zig").readsParam(vir, a.value)) {
+            try s.fail(.E0524, b.unit.file, src, "the value depends on the model card", .{});
+            continue;
+        }
+        const c = (try decl.foldBody(s, b.unit, a.value)) orelse {
+            try s.fail(.E0524, b.unit.file, src, "", .{});
+            continue;
+        };
+        const v = c.asReal();
+        if (v != 1 and v != 2) {
+            try s.fail(.E0524, b.unit.file, src, "", .{});
+            continue;
+        }
+        out = v == 2;
+    };
+    assert(out == null or attrs.len != 0);
+    return out;
 }
 
 /// A `ddt`/`idt`/`idtmod` abstol argument: §4.5 "a nature ... the abstol

@@ -178,9 +178,15 @@ pub fn Device(comptime spec: Spec) type {
             /// change less than `ttol` after it, so a skewed bus is one
             /// landing.
             land: f64 = inf,
-            /// The last tick `look` ran, or `never` when the queue ran dry.
-            /// A crossing at a later tick is treated as waking.
+            /// The last tick `look` ran, or `never` when the queue ran dry
+            /// or no `look` ran. A crossing at a later tick is treated as
+            /// waking.
             seen: u64 = never,
+            /// Whether the design looks ahead (`quiet`): false for one that
+            /// touches a file or a dump, whose run ahead would write, close
+            /// or read what the kept run shares; such a design lands on its
+            /// every internal event instead.
+            looks: bool = true,
             /// A crossing this step took more than `ttol` before its end, in
             /// a step where some process woke.
             late_cross: bool = false,
@@ -270,6 +276,7 @@ pub fn Device(comptime spec: Spec) type {
         fn birth(m: *const Model, inst: *Instance, st: *State, p: *const Program) !void {
             const r = try Run.init(p);
             errdefer r.free();
+            inst.looks = quiet(p);
             // A design with no pins of a direction never indexes them.
             if (n_in != 0) for (ins) |u| try drive(&r.s, spec.pins[u], .x);
             try run(&r.s, 0);
@@ -479,7 +486,7 @@ pub fn Device(comptime spec: Spec) type {
 
         /// Whether the run `r` kept stopped and which input edges wake a
         /// process now; then `look` from its boundary.
-        fn keep(m: *const Model, inst: *Instance, r: *const Run) !void {
+        fn keep(m: *const Model, inst: *Instance, r: *Run) !void {
             const s = &r.s;
             assert(s.v.len == s.x.len);
             inst.stopped = s.scheduler.phase == .stopped;
@@ -489,6 +496,12 @@ pub fn Device(comptime spec: Spec) type {
             inst.seen = never;
             // A stopped engine is never run again: nothing is ahead of it.
             if (inst.stopped) return;
+            if (!inst.looks) {
+                // Every internal event is a landing: no crossing passes one.
+                inst.next_ev = if (s.scheduler.peekTime()) |k| seconds(k) else inf;
+                inst.land = inst.next_ev;
+                return;
+            }
             try look(m, inst, r);
             assert(inst.land >= inst.next_ev);
         }
@@ -501,8 +514,8 @@ pub fn Device(comptime spec: Spec) type {
         /// A copy of `r` run on with the inputs held, one event tick at a
         /// time (`scan`), on a `exe.stack_size` thread as `run` runs; the
         /// copy prints nowhere (its transcript is counted, never kept) and
-        /// opens no file, and is freed before this returns: only `Instance`
-        /// learns from it.
+        /// has no filesystem, and is freed before this returns: only
+        /// `Instance` learns from it.
         fn look(m: *const Model, inst: *Instance, r: *const Run) !void {
             assert(!inst.stopped);
             assert(inst.next_ev == inf and inst.land == inf); // `keep`'s reset.
@@ -510,9 +523,8 @@ pub fn Device(comptime spec: Spec) type {
             defer f.free();
             var sink: std.Io.Writer.Discarding = .init(&.{});
             f.s.out = &sink.writer;
-            // A file task fails here, so `scan` lands on its tick and the
-            // working run, which may write, does it once.
-            f.s.io = std.Io.failing;
+            // `quiet` holds no file task runs; none could reach one here.
+            f.s.io = null;
             const t = std.Thread.spawn(.{ .stack_size = exe.stack_size }, scan, .{ m, inst, &f.s, &sink }) catch return error.OutOfMemory;
             t.join();
             assert(inst.next_ev != inf or inst.seen == never); // Only a dry queue lands nowhere.
@@ -564,6 +576,25 @@ pub fn Device(comptime spec: Spec) type {
             if (first == null) inst.next_ev = seconds(s.scheduler.now);
             if (first == null) inst.land = inst.next_ev;
             assert(inst.land >= inst.next_ev);
+        }
+
+        /// Whether `p` runs no file or dump task or function (§17.2,
+        /// §18): `look` may run it ahead on a copy.
+        fn quiet(p: *const Program) bool {
+            assert(p.insts.len == p.inst_scope.len);
+            assert(p.init_v.len == p.init_x.len);
+            for (p.insts.items(.tag), p.insts.items(.data)) |tag, d| {
+                if (tag != .task) continue;
+                switch (p.extraData(Program.Task, d.a).kind) {
+                    .fshow, .fstrobe, .fclose, .fflush, .dump, .ports, .readmem, .sdf => return false,
+                    else => {},
+                }
+            }
+            for (p.exprs.items(.tag)) |tag| switch (tag) {
+                .file, .scan, .fread => return false,
+                else => {},
+            };
+            return true;
         }
 
         /// Each output pin's (v, x) bits in the engine: 0 = 00, 1 = 10,

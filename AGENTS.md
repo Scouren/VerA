@@ -225,12 +225,19 @@ So:
    `--cache-dir` keeps your incremental state from colliding with other
    worktrees. A re-check takes under a second; a cold `check-<module>` holds
    only that root's memory (0.14-0.56 GB). Use `test-<module>` the same way
-   to run one module's tests.
+   to run one module's tests. An agent without a terminal drives it from a
+   log: `zig build check-<module> test-<module> --watch -fincremental
+   --cache-dir .zig-cache-watch --summary all > w.log 2>&1` in the
+   background, then after each edit wait for a new "Build Summary" line in
+   `w.log` and read the lines above it.
 3. **Everything that counts is a plain build through the slots:**
    `tools/build-slot.sh <worktree> <step> [args]`. This covers gates, list
    rebaselines and anything you report. Never run `-fincremental` here: it
-   has known miscompilations. The script gives corpus steps one of two
-   machine-wide slots at `-j2`, and runs `check` and `test-<module>` at once.
+   has known miscompilations. The script sorts a call into three classes:
+   `check` and `test-<module>` run at once; a call with `-D<x>-filter=`
+   (peak 0.55 GB) takes one of two small locks and never waits for a corpus
+   step; a whole corpus step takes one of two heavy slots at `-j2`, and its
+   waiters queue, so the first to wait is the first to run.
    Never start a corpus step with a bare `zig build`.
    Pass one corpus step per call: the slot is one process, and six corpus
    steps in one `zig build` run side by side and ran the machine out of
@@ -239,7 +246,9 @@ So:
    `diff-comp -Dcomp-filter='a|b'` on the fixtures you touched, then the
    full gate once, at the end: `tools/gate.sh <worktree>` (`test`, then
    every `diff-*` as its own slot call, two at a time; it names each
-   failing step and leaves its log under `zig-out/gate/`).
+   failing step and leaves its log under `zig-out/gate/`). A `diff-*` step
+   that does not spawn `zig` is a cache keyed on its harness, fixtures and
+   lists, so a gate after a narrow edit reruns only the steps it reaches.
 5. **Gate on the exit code** (the Builds rule): `tools/build-slot.sh … > log 2>&1; echo $?`.
 
 ## Layout

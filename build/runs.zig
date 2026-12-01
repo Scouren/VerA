@@ -141,6 +141,14 @@ pub fn add(g: Graph, suite_exe: *Build.Step.Compile, check: *Build.Step, espice_
         gate_selftest.expectExitCode(0);
         gate_selftest.has_side_effects = true; // scratch trees under mktemp
         test_step.dependOn(&gate_selftest.step);
+        // tools/build-slot.sh: its three classes and the heavy queue's order,
+        // on stub `nix` and `zig` (about 4 s, nearly all of it asleep).
+        const slot_selftest = b.addSystemCommand(&.{"bash"});
+        slot_selftest.addFileArg(b.path("tools/build-slot.sh"));
+        slot_selftest.addArg("selftest");
+        slot_selftest.expectExitCode(0);
+        slot_selftest.has_side_effects = true; // scratch trees and locks under mktemp
+        test_step.dependOn(&slot_selftest.step);
     }
 
     const diag_gaps_selftest = b.addSystemCommand(&.{"python3"});

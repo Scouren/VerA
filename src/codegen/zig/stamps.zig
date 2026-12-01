@@ -421,7 +421,11 @@ fn add(a: std.mem.Allocator, stamps: *std.ArrayList(Stamp), pattern: Pattern, ro
 }
 
 /// The reactive rows: each charge site at its contribution's rows, a port
-/// probe's row the negation of its port's.
+/// probe's row the negation of its port's. A merged flow's sites join its
+/// switch row with the potential's, both `-sign`, summed whichever arm the
+/// row picks: the old side's `plan/qsite.zig` (the `.potential` case), so
+/// a potential and a flow of two instances, both retained, keep both
+/// charges on I_b's row on both sides.
 fn qPlan(dg: *DeclGen, flows: []const u32) DeclGen.Error![]const QStamp {
     const d = dg.device;
     var out: std.ArrayList(QStamp) = .empty;

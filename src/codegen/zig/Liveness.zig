@@ -126,7 +126,7 @@ pub fn readsArgs(tag: SysFn.Tag) bool {
         .white_noise, .flicker_noise, .noise_table, .noise_table_log => false,
         // §9.5 a descriptor call renders its type's zero (`calls.zig`'s
         // `fileZero`), never its operands.
-        else => switch (SysFn.get(tag).family) {
+        else => switch (SysFn.get(tag).family) { // else: the call's family decides
             .file_out, .file_func => false,
             else => true, // else: every other call, `ac_stim` included
         },

@@ -14,7 +14,7 @@
 //! Contents:
 //! - `pub const mock_version: []const u8`
 //! - `pub const MockR`, `MockSw`, `MockTline`, `MockAll`, `MockVsrc`, `MockNoPorts`,
-//!   `MockWide`, `MockLead = struct`; `pub fn MockN(comptime n: usize) type`
+//!   `MockWide`, `MockLead`, `MockFieldUse = struct`; `pub fn MockN(comptime n: usize) type`
 //! - Each declares the contract members `validate` knows, among them:
 //!   `U`, `num_ports`, `vera_version`, `Model`, `Instance`, `State`, `Setup`,
 //!   `eval`, `q`, `evalQ`, `limit`, `limit_reads`, `limit_writes`, `seed`,
@@ -24,6 +24,8 @@
 //!   (with `n` and `exportChunk`), `jac_f32`, `jac_f32_host`, `batch_lead`,
 //!   `batch_inst`, `batch_ok`, `mutable_eval`, `u_kinds`, `u_abstol`,
 //!   `u_nodeset`, `decl_meta`, `op_vars`, `opVars`, `instance_params`,
+//!   `osdi_entries`, `osdi_param_fields`, `osdi_param_kinds`, `osdi_param_names`,
+//!   `osdi_param_name_at`, `osdi_param_flags`,
 //!   `mc_param`, `constant`, `noise_gens`, `noise_tables`, `noiseTablePoints`,
 //!   `noisePsd`, `ac_gens`, `acStim`, `ac_dyn_slots`, `acDyn`, `systf_calls`,
 //!   `fileIo`, `deinitInstance`, `jac_pattern`, `q_pattern`, `jac_rows`, `q_rows`,
@@ -33,7 +35,7 @@
 //!   `pendingBreakpoint`, `delays`, `display`, `displayPass`,
 //!   `vpi_contrib_access`, `vpi_contrib_hi`, `vpi_contrib_lo`,
 //!   `vpi_contrib_flow_u`, `vpiContribs`, `vpi_share_row`, `vpiShares`,
-//!   `lane_masks`, `sim_reads`
+//!   `lane_masks`, `sim_reads`, `limit_sim_reads`, `field_use`
 
 const std = @import("std");
 const ac = @import("ac.zig");
@@ -258,6 +260,14 @@ pub const MockAll = struct {
         return .{@as(f64, m.g) * (x[0] - x[1])};
     }
     pub const instance_params = [_][]const u8{"g"};
+    // The OSDI host's tables as data (prototype): a device may carry what the host would
+    // otherwise derive. Declared here so the allowlist cannot drift; no host reads these.
+    pub const osdi_entries = [_][3]u16{};
+    pub const osdi_param_fields = [_][]const u8{};
+    pub const osdi_param_kinds = [_]u8{};
+    pub const osdi_param_names = "";
+    pub const osdi_param_name_at = [_]u32{};
+    pub const osdi_param_flags = [_]u32{};
     pub const mc_param = "g";
     pub const constant: Constant = .{ .g = true };
     // §4.6.4: a parametric generator and a §4.6.4.4 tabulated one, so the

@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **A device may carry its OSDI host's tables as data** (additive; a device
+  without them still builds): `osdi_entries`, `osdi_param_fields`,
+  `osdi_param_kinds`, `osdi_param_names`, `osdi_param_name_at` and
+  `osdi_param_flags`, which `lib/osdi_dyn` otherwise derives at compile
+  time, and every device `codegen/zig` emits now declares them. A Debug
+  build checks each against the derived one element for element and names
+  the first index that differs. The descriptor's parameter records are
+  filled at load: a 1,600-parameter library on the old backend went from
+  549 to 174 KB. On the new backend's 1,600-parameter `wide` device the
+  `setup` and `state` parts compile in 1.63 s each where they took 2.53 s;
+  library sizes and checksums are unchanged on all nine dv0 devices.
 - **A generated device now declares `field_use` and `limit_sim_reads`**: one
   `contract.FieldUse` per `Instance` field, in declaration order, naming
   which outputs a read of it can reach and which entry points write it

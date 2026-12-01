@@ -238,6 +238,10 @@ diags_dropped: u32 = 0,
 pc: u32 = 0,
 /// What §17.2.9 reads files through; without it a load warns and ends.
 io: ?std.Io = null,
+/// A run ahead of the kept one (a contract device's `look`): it writes
+/// nothing to stderr, since the kept run reaches the same tick and
+/// writes it then.
+ahead: bool = false,
 /// §17.6 the stochastic queues, by `q_id`.
 queues: queue.Queues = .empty,
 /// §17.9.1 the seedless `$random`'s seed.

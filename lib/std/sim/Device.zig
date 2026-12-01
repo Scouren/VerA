@@ -525,6 +525,7 @@ pub fn Device(comptime spec: Spec) type {
             f.s.out = &sink.writer;
             // `quiet` holds no file task runs; none could reach one here.
             f.s.io = null;
+            f.s.ahead = true; // `$stop`'s line is the kept run's to print.
             const t = std.Thread.spawn(.{ .stack_size = exe.stack_size }, scan, .{ m, inst, &f.s, &sink }) catch return error.OutOfMemory;
             t.join();
             assert(inst.next_ev != inf or inst.seen == never); // Only a dry queue lands nowhere.

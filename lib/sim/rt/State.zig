@@ -307,6 +307,10 @@ buffers: *transcript.Buffers,
 /// no transcript, no diagnostic, no file opened, read or written, no
 /// dump. Every file descriptor reads as unknown.
 quiet: bool = false,
+/// A run ahead of the kept one (the contract device's `look`): it writes
+/// nothing to stderr, since the kept run reaches the same tick and
+/// writes it then.
+ahead: bool = false,
 io: std.Io,
 
 // `stores.zig`.

@@ -527,6 +527,7 @@ pub fn Device(comptime spec: Spec) type {
             assert(!inst.stopped);
             assert(inst.next_ev == inf and inst.land == inf); // `keep`'s reset.
             assert(s.out == s.buffers.sink); // The quiet sink counts the transcript.
+            s.ahead = true; // `$stop`'s line is the kept run's to print.
             var printed = s.buffers.sink.buffered().len;
             var prev = levels(s);
             var first: ?u64 = null;

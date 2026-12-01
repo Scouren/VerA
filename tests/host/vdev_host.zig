@@ -80,6 +80,10 @@
 //! there holds "three\n" (with only the outputs visible there is no
 //! landing, and the line is never printed).
 //!
+//! v_stop holds q = 0 and runs `$stop` at 3 ns. The host lands there,
+//! and the `$stop` line reaches stderr once: the look-ahead that finds the
+//! landing prints nothing (the engine runs the tick once for real).
+//!
 //! v_say prints "born" at time 0 and "edge" at each rising clk. The device
 //! holds a step's text until the host commits it: the step that runs the
 //! 5.5 ns edge holds "edge\n", a revert drops it, and the retried step that
@@ -615,6 +619,35 @@ test "v_tell: a tick that only prints is a landing, and its step holds the line"
     _ = C.Dev.stateCtl(&c.m, &c.inst, &c.st, .commit);
     // Nothing is left: no further landing.
     try expectEqual(@as(?f64, null), C.Dev.pendingBreakpoint(&c.inst, 3e-9));
+}
+
+test "v_stop: the $stop line reaches stderr once, from the run the host keeps" {
+    const C = Circuit(@import("v_stop"));
+    var c: C = .{};
+    c.g_gnd[C.pin("q")] = 1e-4;
+    // Oracle: the lines on fd 2 while the device runs, counted.
+    const linux = std.os.linux;
+    const mf: i32 = @intCast(linux.memfd_create("vdev_stderr", 0));
+    defer _ = linux.close(mf);
+    const saved: i32 = @intCast(linux.dup(2));
+    defer _ = linux.close(saved);
+    _ = linux.dup2(mf, 2);
+    var landed = true;
+    {
+        defer _ = linux.dup2(saved, 2);
+        c.birth();
+        _ = try c.op();
+        landed = C.Dev.pendingBreakpoint(&c.inst, 0) == 3e-9;
+        var n: u32 = 0;
+        while (!c.inst.stopped and n < 8) : (n += 1) try c.step(1e-9, 5e-14);
+    }
+    try expect(landed);
+    try expect(c.inst.stopped);
+    var buf: [4096]u8 = undefined;
+    _ = linux.lseek(mf, 0, linux.SEEK.SET);
+    const got = linux.read(mf, &buf, buf.len);
+    try expect(got < buf.len); // All of it fits.
+    try expectEqual(@as(usize, 1), std.mem.count(u8, buf[0..got], "$stop at tick"));
 }
 
 test "every .v device is stamped with the contract's vera_version" {

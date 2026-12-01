@@ -13,9 +13,9 @@
 //! - `pub const Options = struct { strict }`, `pub const Error = error{ OutOfMemory, CodegenFail }`
 //! - `pub fn genFile(dg: *DeclGen, w: *std.Io.Writer) Error!void`
 //! - `pub fn genReturn(dg: *DeclGen, f: *Function) Error!void`
-//! - `pub fn unconditional(dg: *const DeclGen, slot: Air.Inst.Index) bool`
 //! - `pub fn paramName(dg: *const DeclGen, k: u32) []const u8`
 //! - `pub fn nU(dg: *const DeclGen) u32`
+//! - `pub fn voltage(dg: *DeclGen, w: *std.Io.Writer, u: u32) Error!void`
 //! - `pub fn fail(dg: *DeclGen, comptime fmt: []const u8, args: anytype) Error`
 
 const std = @import("std");
@@ -29,6 +29,7 @@ const Liveness = @import("Liveness.zig");
 const Ident = @import("Ident.zig");
 const SysFn = @import("vams").SysFn;
 const stamps = @import("stamps.zig");
+const switch_row = @import("switch_row.zig");
 const state = @import("state.zig");
 const calls = @import("calls.zig");
 const say = @import("say.zig");
@@ -59,6 +60,9 @@ given_bit: []u32 = &.{},
 u_names: []const []const u8 = &.{},
 /// Per contribution: its branch-current unknown, or `none` for a flow row.
 branch_u: []u32 = &.{},
+/// Per contribution: `core` returns its §5.6.1.3 retention flag (`w<k>`),
+/// which a switch row selects on (`stamps.plan`, `switch_row.zig`).
+switch_flag: []bool = &.{},
 /// Bit k: the body reads `calls.host_params[k]` (a `Model` field).
 host_params: u8 = 0,
 /// §9.15 the body reads the host's Table 9-28 strings (`strings.zig`).
@@ -227,23 +231,13 @@ pub fn genReturn(dg: *DeclGen, f: *Function) Error!void {
     if (f.phase == .noise) return noise.genReturn(dg, f);
     try dg.print(f.w, "return .{{", .{});
     for (d.contributions.items(.resist), 0..) |slot, k| if (dg.live.assigned[@backingInt(slot)]) try dg.print(f.w, " .r{d} = s{d},", .{ k, @backingInt(slot) });
+    for (d.contributions.items(.wrote), dg.switch_flag, 0..) |slot, on, k| if (on) try dg.print(f.w, " .w{d} = s{d},", .{ k, @backingInt(slot) });
     for (d.charge_sites.items(.slot), 0..) |slot, k| try dg.print(f.w, " .c{d} = s{d},", .{ k, @backingInt(slot) });
     for (dg.held_field, 0..) |h, i| if (h != null) try dg.print(f.w, " .h{d} = s{d},", .{ i, i });
     for (d.limit_slots.items(.slot), 0..) |slot, k| try dg.print(f.w, " .l{d} = s{d},", .{ k, @backingInt(slot) });
     try ops.genReturn(dg, f.w);
     try status.genReturn(dg, f.w);
     try dg.print(f.w, " }};", .{});
-}
-
-/// Whether some `assign` to `slot` sits in the main body itself, not under
-/// a condition or a loop: then it runs at every evaluation.
-pub fn unconditional(dg: *const DeclGen, slot: Air.Inst.Index) bool {
-    const tags = dg.air.instructions.items(.tag);
-    const datas = dg.air.instructions.items(.data);
-    for (dg.air.mainBody()) |i| {
-        if (tags[@backingInt(i)] == .assign and datas[@backingInt(i)].bin_op.lhs.toIndex() == slot) return true;
-    }
-    return false;
 }
 
 /// Parameter `k`'s name: its `Model` field.
@@ -458,9 +452,11 @@ fn genCore(dg: *DeclGen, w: *std.Io.Writer, uses: Function.Uses, body: []const u
     var reals = d.charge_sites.len;
     for (dg.held_field, 0..) |h, i| reals += @intFromBool(h != null and dg.air.instructions.items(.data)[i].ty == InternPool.Index.real_type);
     for (d.contributions.items(.resist)) |slot| reals += @intFromBool(dg.live.assigned[@backingInt(slot)]);
+    for (dg.switch_flag) |on| reals += @intFromBool(on);
     reals += d.limit_slots.len + dg.op_sites.len;
     try dg.print(w, "\nfn Core(comptime S: type) type {{\n    {s}return struct {{", .{if (reals == 0) "_ = S;\n    " else ""});
     for (d.contributions.items(.resist), 0..) |slot, k| if (dg.live.assigned[@backingInt(slot)]) try dg.print(w, " r{d}: F.zOf(S, 0x{f}),", .{ k, dg.live.mask(@backingInt(slot)) });
+    for (d.contributions.items(.wrote), dg.switch_flag, 0..) |slot, on, k| if (on) try dg.print(w, " w{d}: F.zOf(S, 0x{f}),", .{ k, dg.live.mask(@backingInt(slot)) });
     for (d.charge_sites.items(.slot), 0..) |slot, k| try dg.print(w, " c{d}: F.zOf(S, 0x{f}),", .{ k, dg.live.mask(@backingInt(slot)) });
     for (dg.held_field, 0..) |h, i| if (h != null) {
         // A held array returns whole: one `[n]` field.
@@ -605,6 +601,7 @@ fn genRun(dg: *DeclGen, w: *std.Io.Writer, p: stamps.Plan, with_q: bool) Error!v
                 }
             },
             .port => |pp| try dg.print(w, "xs[{d}].sub(res[{d}])", .{ pp.u, pp.p }),
+            .@"switch" => |sw| try switch_row.gen(dg, w, s.row, sw.pot, sw.flow),
         }
         try dg.print(w, "{s});\n", .{if (s.op != .set) ")" else ""});
     }
@@ -624,7 +621,7 @@ const Sites = struct {
 };
 
 /// `V(u)`: the unknown's family value, or ground's 0.
-fn voltage(dg: *DeclGen, w: *std.Io.Writer, u: u32) Error!void {
+pub fn voltage(dg: *DeclGen, w: *std.Io.Writer, u: u32) Error!void {
     if (u == @backingInt(Device.Node.Index.ground)) return dg.print(w, "S.con(0.0)", .{});
     try dg.print(w, "xs[{d}]", .{u});
 }

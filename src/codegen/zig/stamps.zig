@@ -3,20 +3,25 @@
 //! (each contribution added at hi and subtracted at lo, §1.3.1.2; a
 //! potential source's branch relation `V(hi) - V(lo) - c`; a §5.4.2.1 flow
 //! probe's short; a §5.6.6 implicit flow's `x[u] - Σ`; a §5.4.3 port
-//! probe's mirror), the Jacobian pattern each row gains, and the reactive
+//! probe's mirror; a §5.6.1.3 switch branch's selected row; a §5.6.7
+//! indirect row), the Jacobian pattern each row gains, and the reactive
 //! rows as `q_stamps`. In the old device's order
 //! (`src/codegen/device/codegen/stamps.zig`, `plan/qsite.zig`), so both sum
 //! the same terms in the same order.
-//! Cites: VAMS-2023 §1.3.1.2, §5.4.2.1, §5.4.3, §5.6, §5.6.1.2, §5.6.6.
+//! Cites: VAMS-2023 §1.3.1.2, §5.4.2.1, §5.4.3, §5.6, §5.6.1.2, §5.6.1.3,
+//! §5.6.5, §5.6.6, §5.6.7.
 //!
 //! Contents:
 //! - `pub const Term = union(enum)`, `pub const Stamp = struct` (`Op`), `pub const QStamp = struct`, `pub const Plan = struct`
 //! - `pub fn unknowns(dg: *DeclGen) DeclGen.Error!void`
 //! - `pub fn plan(dg: *DeclGen) DeclGen.Error!Plan`
+//! - `pub const Retention`, `pub fn retention(dg: *const DeclGen, slot: Air.Inst.Index) DeclGen.Error!Retention`
+//! - `pub fn partnerOf(d: *const Device, k: u32) ?Device.Contribution.Index`
 
 const std = @import("std");
 const assert = std.debug.assert;
 const Air = @import("air");
+const InternPool = @import("intern_pool");
 const DeclGen = @import("DeclGen.zig");
 const Liveness = @import("Liveness.zig");
 const Device = Air.Device;
@@ -30,7 +35,15 @@ pub const Term = union(enum) {
     branch: struct { hi: u32, lo: u32, k: u32 },
     /// `xs[u] - res[p]`: port `p`'s flow as KCL has summed it so far.
     port: struct { u: u32, p: u32 },
+    /// §5.6.1.3 a switch branch's row, picked per evaluation on `pot`'s
+    /// retention flag: `V(hi) - V(lo) - r<pot>`, else `flow`'s `x[u] - r`
+    /// (null or not retained: `x[u]`, the open circuit). `switch_row.zig`.
+    @"switch": struct { pot: Device.Contribution.Index, flow: ?Device.Contribution.Index },
 };
+
+/// §5.6.1.3 what is known before any evaluation of a retention flag's
+/// value at the end of the main body.
+pub const Retention = enum { on, off, runtime };
 
 /// One residual stamp: `res[row] op term`, or `res[row] = term` (`set`).
 pub const Stamp = struct {
@@ -111,8 +124,8 @@ fn name(dg: *DeclGen, n: Device.Node.Index) []const u8 {
     return dg.ip.stringToSlice(dg.device.nodes.items(.name)[@backingInt(n)]);
 }
 
-/// The stamp plan of `dg.device`. Fails (`dg.fail`) on a shape this
-/// backend does not stamp yet.
+/// The stamp plan of `dg.device`, and `dg.switch_flag`: the retention
+/// flags a §5.6.1.3 switch row selects on, which `core` returns.
 pub fn plan(dg: *DeclGen) DeclGen.Error!Plan {
     const d = dg.device;
     const a = dg.arena;
@@ -122,32 +135,64 @@ pub fn plan(dg: *DeclGen) DeclGen.Error!Plan {
     assert(mw == Liveness.wordsOf(n_u));
     const pattern: Pattern = .{ .words = try a.alloc(u64, n_u * mw), .mw = mw, .bit = try a.alloc(u64, mw) };
     @memset(pattern.words, 0);
-    // Each contribution's flow unknown, `none` for a flow contribution.
+    // Each contribution's charge row: its branch unknown, a merged flow's
+    // the potential's (§5.6.1.3, `Role.merged`), `none` for a flow row.
     const flows = try a.alloc(u32, d.contributions.len);
-    for (flows, 0..) |*fl, k| {
-        const c = d.contributions.get(k);
-        if (c.kind == .indirect) return dg.fail("a §5.6.7 indirect contribution", .{});
-        fl.* = none;
-        if (c.access == .flow) continue;
-        if (!dg.unconditional(c.wrote)) return dg.fail("a §5.6.1.3 potential contribution that runs under a condition (a switch branch)", .{});
-        fl.* = dg.branch_u[k];
+    const roles = try a.alloc(Role, d.contributions.len);
+    dg.switch_flag = try a.alloc(bool, d.contributions.len);
+    @memset(dg.switch_flag, false);
+    for (flows, roles, 0..) |*fl, *role, k| {
+        role.* = try roleOf(dg, @intCast(k));
+        fl.* = switch (role.*) {
+            .flow => none,
+            .merged => dg.branch_u[@backingInt(partnerOf(d, @intCast(k)).?)],
+            .branch, .switched, .discarded, .indirect => dg.branch_u[k],
+        };
+        if (role.* == .switched) {
+            dg.switch_flag[k] = true;
+            const j = partnerOf(d, @intCast(k)) orelse continue;
+            if (try retention(dg, d.contributions.items(.wrote)[@backingInt(j)]) == .runtime) dg.switch_flag[@backingInt(j)] = true;
+        }
     }
-    for (flows, 0..) |fl, k| {
+    for (flows, roles, 0..) |fl, role, k| {
         const c = d.contributions.get(k);
         const hi = @backingInt(c.hi);
         const lo = @backingInt(c.lo);
         const m = dg.live.mask(@backingInt(c.resist)).words;
-        if (fl == none) {
-            if (potentialOn(d, hi, lo)) return dg.fail("a flow contribution to a potential source's branch", .{});
-            if (!dg.live.assigned[@backingInt(c.resist)]) continue; // a zero half stamps nothing
-            try add(a, &stamps, pattern, hi, .add, .{ .resist = @intCast(k) }, m);
-            try add(a, &stamps, pattern, lo, .sub, .{ .resist = @intCast(k) }, m);
-            if (freeOf(dg, flows, hi, lo)) |u| try add(a, &stamps, pattern, u, .sub, .{ .resist = @intCast(k) }, m);
-            continue;
+        switch (role) {
+            // Consumed by its potential's switch row (`I_b - value`), whose
+            // ±I_b is its KCL current; stamping it too would count it twice.
+            .merged, .discarded => continue,
+            .flow => {
+                if (!dg.live.assigned[@backingInt(c.resist)]) continue; // a zero half stamps nothing
+                try add(a, &stamps, pattern, hi, .add, .{ .resist = @intCast(k) }, m);
+                try add(a, &stamps, pattern, lo, .sub, .{ .resist = @intCast(k) }, m);
+                if (freeOf(dg, flows, hi, lo)) |u| try add(a, &stamps, pattern, u, .sub, .{ .resist = @intCast(k) }, m);
+                continue;
+            },
+            .branch, .switched, .indirect => {},
         }
         try add(a, &stamps, pattern, hi, .add, .{ .x = fl }, pattern.bits(&.{fl}));
         try add(a, &stamps, pattern, lo, .sub, .{ .x = fl }, pattern.bits(&.{fl}));
-        try add(a, &stamps, pattern, fl, .set, .{ .branch = .{ .hi = hi, .lo = lo, .k = @intCast(k) } }, pattern.bitsOr(&.{ hi, lo }, m));
+        switch (role) {
+            .branch => try add(a, &stamps, pattern, fl, .set, .{ .branch = .{ .hi = hi, .lo = lo, .k = @intCast(k) } }, pattern.bitsOr(&.{ hi, lo }, m)),
+            // §5.6.7 "the source voltage needs to be adjusted so that the
+            // given equation is satisfied": the row is `probe - eqn` alone.
+            .indirect => {
+                assert(dg.live.assigned[@backingInt(c.resist)]);
+                try add(a, &stamps, pattern, fl, .set, .{ .resist = @intCast(k) }, m);
+            },
+            .switched => {
+                const j = partnerOf(d, @intCast(k));
+                // Every arm's columns: the row picks one per evaluation.
+                const both = try a.dupe(u64, m);
+                if (j) |f| for (both, dg.live.mask(@backingInt(d.contributions.items(.resist)[@backingInt(f)])).words) |*x, y| {
+                    x.* |= y;
+                };
+                try add(a, &stamps, pattern, fl, .set, .{ .@"switch" = .{ .pot = @fromBackingInt(@intCast(k)), .flow = j } }, pattern.bitsOr(&.{ fl, hi, lo }, both));
+            },
+            .flow, .merged, .discarded => unreachable,
+        }
     }
     // §5.4.2.1/§5.6.6 the flow unknowns no branch relation defines, in
     // unknown order: a sourced one closes `x[u] - Σ`, a probe is a short.
@@ -173,7 +218,172 @@ pub fn plan(dg: *DeclGen) DeclGen.Error!Plan {
     return .{ .stamps = stamps.items, .pattern = pattern.words, .mw = mw, .q = try qPlan(dg, flows) };
 }
 
+/// §5.6.1.3 retention flag `slot`'s value at the end of the main body,
+/// as far as the body's shape decides it: every path that reaches the end
+/// last wrote one constant (an `alloc` starts at 0), else `runtime` (the
+/// old side's `plan/topology.zig` `retention`, read off the folded
+/// `wrote_val`, whose phi of equal constants folds too).
+pub fn retention(dg: *const DeclGen, slot: Air.Inst.Index) DeclGen.Error!Retention {
+    assert(@backingInt(slot) < dg.air.instructions.len);
+    var exits: std.ArrayList(Exit) = .empty;
+    // The body's end: where it falls through and where a `ret` leaves.
+    try exits.append(dg.arena, .{ .block = none, .at = null });
+    const fall = try walkFlag(dg, dg.air.mainBody(), slot, .off, &exits, 1);
+    assert(exits.items.len == 1);
+    const end = join(fall, exits.items[0].at) orelse .runtime;
+    assert(end == .off or dg.live.assigned[@backingInt(slot)]);
+    return end;
+}
+
+/// The §5.6.5 switch-branch partner of contribution `k`: the one direct
+/// contribution of the other access over the same (hi, lo, branch), or
+/// null. Sema keys rows on (access, branch, hi, lo), so there is at most one.
+pub fn partnerOf(d: *const Device, k: u32) ?Device.Contribution.Index {
+    assert(k < d.contributions.len);
+    const c = d.contributions.get(k);
+    if (c.kind != .direct) return null;
+    for (d.contributions.items(.access), d.contributions.items(.kind), d.contributions.items(.hi), d.contributions.items(.lo), d.contributions.items(.branch), 0..) |acc, kind, h, l, br, j| {
+        if (j == k or kind != .direct or acc == c.access) continue;
+        if (h == c.hi and l == c.lo and br == c.branch) return @fromBackingInt(@intCast(j));
+    }
+    return null;
+}
+
 // ---- private ----
+
+/// How `plan` stamps one contribution.
+const Role = enum {
+    /// ±value at hi and lo (§1.3.1.2).
+    flow,
+    /// §5.6 ±I_b and the branch relation, retained on every path.
+    branch,
+    /// §5.6.1.3 ±I_b and a row picked per evaluation (`Term.switch`).
+    switched,
+    /// A flow consumed by its potential's `switched` row.
+    merged,
+    /// A potential discarded on every path: no stamp (§5.6.1.3).
+    discarded,
+    /// §5.6.7 ±I_b and the row `probe - eqn`.
+    indirect,
+};
+
+fn roleOf(dg: *const DeclGen, k: u32) DeclGen.Error!Role {
+    const d = dg.device;
+    const c = d.contributions.get(k);
+    if (c.kind == .indirect) return .indirect;
+    switch (c.access) {
+        .potential => return switch (try retention(dg, c.wrote)) {
+            .on => .branch,
+            .off => .discarded,
+            .runtime => .switched,
+        },
+        .flow => {
+            const p = partnerOf(d, k) orelse return .flow;
+            const pot = @backingInt(p);
+            assert(d.contributions.items(.access)[pot] == .potential);
+            return if (try retention(dg, d.contributions.items(.wrote)[pot]) == .runtime) .merged else .flow;
+        },
+    }
+}
+
+/// A `block` being walked and the flag's value on the paths that left it
+/// by a `br` so far (null: none yet).
+const Exit = struct { block: u32, at: ?Retention };
+
+/// Two paths' flag values where they meet.
+fn join(a: ?Retention, b: ?Retention) ?Retention {
+    const x = a orelse return b;
+    const y = b orelse return a;
+    return if (x == y) x else .runtime;
+}
+
+/// The flag's value where `body` falls through, entered with `in` (null:
+/// `body` does not fall through). A constant write decides it, paths join
+/// at their `block` or `if`, and a loop that writes it leaves `runtime`.
+/// `depth` is the nesting, below the instruction count since each body
+/// nests in one.
+fn walkFlag(dg: *const DeclGen, body: []const Air.Inst.Index, slot: Air.Inst.Index, in: ?Retention, exits: *std.ArrayList(Exit), depth: u32) DeclGen.Error!?Retention {
+    assert(depth <= dg.air.instructions.len + 1);
+    assert(exits.items.len >= 1 and exits.items.len <= depth);
+    const tags = dg.air.instructions.items(.tag);
+    const datas = dg.air.instructions.items(.data);
+    var r = in;
+    for (body) |inst| {
+        if (r == null) break; // the rest of `body` is unreachable
+        const i = @backingInt(inst);
+        switch (tags[i]) {
+            .assign => {
+                if (datas[i].bin_op.lhs.toIndex() != slot) continue;
+                const v = datas[i].bin_op.rhs.toInterned();
+                r = if (v == InternPool.Index.one_real) .on else if (v == InternPool.Index.zero_real) .off else .runtime;
+            },
+            .block => {
+                const x = dg.air.extraData(Air.Block, datas[i].ty_pl.payload);
+                try exits.append(dg.arena, .{ .block = i, .at = null });
+                const fall = try walkFlag(dg, dg.air.body(x.end, x.data.body_len), slot, r, exits, depth + 1);
+                const e = exits.pop().?;
+                assert(e.block == i);
+                r = join(fall, e.at);
+            },
+            // `while (true)`: left only by a `br`, after any iteration.
+            .loop => {
+                const x = dg.air.extraData(Air.Block, datas[i].ty_pl.payload);
+                const inner = dg.air.body(x.end, x.data.body_len);
+                const entry: Retention = if (writes(dg, inner, slot, depth + 1)) .runtime else r.?;
+                _ = try walkFlag(dg, inner, slot, entry, exits, depth + 1);
+                r = null;
+            },
+            .cond_br => {
+                const x = dg.air.extraData(Air.CondBr, datas[i].pl_op.payload);
+                const then = try walkFlag(dg, dg.air.body(x.end, x.data.then_body_len), slot, r, exits, depth + 1);
+                const els = try walkFlag(dg, dg.air.body(x.end + x.data.then_body_len, x.data.else_body_len), slot, r, exits, depth + 1);
+                r = join(then, els);
+            },
+            .br => {
+                const target = @backingInt(datas[i].br.block_inst);
+                var k = exits.items.len;
+                // A `br` leaves an enclosing block: one of `exits`.
+                while (k > 0) {
+                    k -= 1;
+                    if (exits.items[k].block == target) break;
+                } else unreachable;
+                exits.items[k].at = join(exits.items[k].at, r);
+                r = null;
+            },
+            .ret => {
+                exits.items[0].at = join(exits.items[0].at, r);
+                r = null;
+            },
+            .repeat => r = null,
+            else => {}, // else: no nested body, no write of a slot, falls through
+        }
+    }
+    return r;
+}
+
+/// Whether `body`, or a body nested in it, assigns `slot`.
+fn writes(dg: *const DeclGen, body: []const Air.Inst.Index, slot: Air.Inst.Index, depth: u32) bool {
+    assert(depth <= dg.air.instructions.len + 2);
+    const tags = dg.air.instructions.items(.tag);
+    const datas = dg.air.instructions.items(.data);
+    for (body) |inst| {
+        const i = @backingInt(inst);
+        switch (tags[i]) {
+            .assign => if (datas[i].bin_op.lhs.toIndex() == slot) return true,
+            .block, .loop => {
+                const x = dg.air.extraData(Air.Block, datas[i].ty_pl.payload);
+                if (writes(dg, dg.air.body(x.end, x.data.body_len), slot, depth + 1)) return true;
+            },
+            .cond_br => {
+                const x = dg.air.extraData(Air.CondBr, datas[i].pl_op.payload);
+                if (writes(dg, dg.air.body(x.end, x.data.then_body_len), slot, depth + 1)) return true;
+                if (writes(dg, dg.air.body(x.end + x.data.then_body_len, x.data.else_body_len), slot, depth + 1)) return true;
+            },
+            else => {}, // else: no nested body and no write of a slot
+        }
+    }
+    return false;
+}
 
 /// The row masks `plan` fills, and one row of scratch (`bit`) for the
 /// mask a stamp adds.
@@ -269,14 +479,6 @@ fn sourced(dg: *DeclGen, hi: u32, lo: u32) bool {
     const d = dg.device;
     for (d.contributions.items(.access), d.contributions.items(.hi), d.contributions.items(.lo)) |acc, h, l| {
         if (acc == .flow and @backingInt(h) == hi and @backingInt(l) == lo) return true;
-    }
-    return false;
-}
-
-/// Whether a potential contribution writes pair (hi, lo).
-fn potentialOn(d: *const Device, hi: u32, lo: u32) bool {
-    for (d.contributions.items(.access), d.contributions.items(.hi), d.contributions.items(.lo)) |acc, h, l| {
-        if (acc == .potential and @backingInt(h) == hi and @backingInt(l) == lo) return true;
     }
     return false;
 }

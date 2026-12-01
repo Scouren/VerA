@@ -46,6 +46,7 @@ test {
     _ = @import("Sema/control.zig");
     _ = @import("Sema/contrib.zig");
     _ = @import("Sema/access.zig");
+    _ = @import("Sema/limit.zig");
     _ = @import("Sema/indirect.zig");
     _ = @import("Sema/mfactor.zig");
     _ = @import("Sema/condbr.zig");

@@ -75,8 +75,6 @@ verilog-ams/ch12_vpi_routines/functype.va codegen: a call of a user function (ca
 verilog-ams/ch12_vpi_routines/sampnhold.va codegen: a call of a user function (callee 4294967295)
 verilog-ams/ch12_vpi_routines/square_law.va codegen: a call of a user function (callee 4294967295)
 verilog-ams/ch12_vpi_routines/two_sites.va codegen: a call of a user function (callee 4294967295)
-netlist/hdl/a09_limit_root_transient.assets/a09_limit_ramp.va point 0: the old device's row 0 lane 0 is 6.065306597126334e-1, a central difference (h 6.376186974253718e-6) 0e0
-netlist/hdl/veriloga_limit.assets/va_limit.va point 0: the old device's row 0 lane 0 is 6.065306597126334e-1, a central difference (h 1.0798513932421667e-5) 0e0
 netlist/hdl/veriloga_limit.assets/va_limit_state.va codegen: a §5.6.1.2 path latch (`path_prev`)
 verilog-a/ch04_expressions/absdelay_vera_interp_quadratic.va point 2: display record value 1: old -3.252357221615589e0, new -3.2516766450323726e0
 verilog-a/ch04_expressions/absdelay_vera_interp_quadratic_uneven.va point 2: display record value 1: old 9.436303503529176e-1, new 9.42718491909365e-1
@@ -87,11 +85,6 @@ verilog-a/ch04_expressions/laplace_np_parameter_roots_unpaired_is_nan.va codegen
 verilog-a/ch04_expressions/laplace_zp_parameter_roots_ac.va codegen: a call of `laplace_zp`
 verilog-a/ch04_expressions/laplace_zp_parameter_roots_step.va codegen: a call of `laplace_zp`
 verilog-a/ch05_analog_behavior/static_switch_port_probe.va point 0: row 0: old -2.765443252017439e-3, new 7.597277146521964e-1
-verilog-a/ch09_system_tasks/limit_initialize_limiting.va point 0: the old device's row 0 lane 0 is 1e0, a central difference (h 6.0554544523933395e-6) 0e0
-verilog-a/ch09_system_tasks/limit_newton_convergence.va point 0: the old device's row 0 lane 0 is 6.065306597126334e-1, a central difference (h 6.072188276234469e-6) 0e0
-verilog-a/ch09_system_tasks/limit_user_function_multiple_sites.va point 0: the old device's row 0 lane 0 is 1e0, a central difference (h 8.211410006802435e-6) 0e0
-verilog-a/ch09_system_tasks/limit_user_function_previous_iterate.va point 0: the old device's row 0 lane 0 is 1e0, a central difference (h 6.0554544523933395e-6) 0e0
-verilog-a/ch09_system_tasks/limit_with_derivative.va point 0: the old device's row 0 lane 0 is 1e0, a central difference (h 1.1190388629985912e-5) 0e0
 verilog-a/ch09_system_tasks/status_ops.va point 3: noise PSD at 1 Hz, branch 1: old 4e-21, new 3.999999999999999e-21
 verilog-a/ch09_system_tasks/table_snapshot_collapse.va point 0: row 0: old -8.335453916954151e3, new -5.416562952833606e-1
 verilog-a/ch09_system_tasks/table_status.va the new device does not build: n11.zig:225: cannot assign to constant

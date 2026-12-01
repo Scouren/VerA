@@ -11,10 +11,16 @@
 //! the bundle's `fd_skip` names (research/codegen.md T0d): one `u64` row
 //! mask per device, computed off its fixture's `Air` (`sides.zig`'s
 //! `fdSkipMask`) for a row that reaches an op VerA's Jacobian defines by
-//! rule, never by the fixture's name. A device that calls a §12.32 systf
-//! gets a fixed linear `SystfHost` (`stub_systf`).
+//! rule, never by the fixture's name. A device with §9.17.3 limiter state
+//! (`advanceIteration`) is differenced at its limiters' fixed point
+//! (`settle`). The §4.5.15/§9.17.3 limiting hooks are compared too: `limit`
+//! from the point to a quarter of it (`limit_old`, a step that clamps), its
+//! `converged`, `seed`, and `limit_writes`; and each device's `limit` must
+//! give the same corrections with every unknown outside `limit_reads`
+//! poisoned (`checkReads`). A device that calls a §12.32 systf gets a fixed
+//! linear `SystfHost` (`stub_systf`).
 //! Cites: VAMS-2023 §5.6, §5.6.1.2 (the rows and charges a host reads),
-//! §4.6.3, §4.6.4, §9.17.2, §12.32.
+//! §4.5.15, §4.6.3, §4.6.4, §9.17.2, §9.17.3, §12.32.
 //!
 //! Contents:
 //! - `pub const vera_validate_contract`
@@ -38,6 +44,15 @@ const noise_freqs = [_]f64{ 1, 1e3, 1e6 };
 const fd_rel = 1e-3;
 /// How many rounding errors of each row value the difference may carry.
 const fd_round = 16;
+/// The most Newton iterates `settle` runs a point's limiters for: a clamp
+/// of 0.5 V per iterate walks the widest drawn point (40 V) home in 80.
+const settle_max = 256;
+/// `limit`'s previous iterate, as a fraction of the point: a step of three
+/// quarters of it, past pnjlim's 2·vt and a fetlim/limvds band at the
+/// wide points, so the clamps fire.
+const limit_old = 0.25;
+/// `seed`'s "no value" (a NaN no arithmetic makes).
+const seed_none: f64 = @bitCast(@as(u64, 0x7ff8_0000_0005_eed0));
 
 /// §9.12 the invocation's arguments an odd step's instance gets (an even
 /// step's gets none), so `$test$plusargs`/`$value$plusargs` see both a
@@ -109,9 +124,12 @@ fn Run(comptime D: type, comptime fd_skip: u64) type {
         /// The rows, their Jacobian, the reactive rows and theirs.
         const len = 2 * n + 2 * n * n;
         /// The reals past `len`: 3 breakpoint values, the noise PSD per
-        /// (row, col) at each of `noise_freqs`, and the AC stimuli's real
-        /// and imaginary parts per (row, col).
-        const extras = 3 + (noise_freqs.len + 2) * n * n;
+        /// (row, col) at each of `noise_freqs`, the AC stimuli's real
+        /// and imaginary parts per (row, col), then `limiting`'s.
+        const extras = 3 + (noise_freqs.len + 2) * n * n + limit_len;
+        /// `limiting`'s reals: `limit`'s `x`, its `converged` (2 without a
+        /// `limit`), `seed` (`seed_none` for null) and `limit_writes`' bits.
+        const limit_len = 3 * n + 1;
         /// `eval` writes `Instance` (§9.7.3 status, table samples), so a
         /// second evaluation at one point is not the first's twin.
         const mutable = @hasDecl(D, "mutable_eval") and D.mutable_eval;
@@ -152,8 +170,10 @@ fn Run(comptime D: type, comptime fd_skip: u64) type {
         /// not |U|, -2 when `out` is short, -3 when a name is no field of
         /// `Model`, -4 when the display records pass `say_cap`, -5 when a
         /// rejected step moved the rows (`checkRevert`), -6 when a lane
-        /// is not its row's slope (`checkJacobian`) and -7 when `evalQ`
-        /// is not `eval` and `q` (`checkFused`), the why in `out[0..5]`.
+        /// is not its row's slope (`checkJacobian`), -7 when `evalQ`
+        /// is not `eval` and `q` (`checkFused`) and -8 when `limit` reads
+        /// an unknown outside `limit_reads` (`checkReads`), the why in
+        /// `out[0..5]`.
         /// `say_buf[0..say_len]` holds the point's §9.4 records (`D.say`).
         fn run(names: [*]const [*:0]const u8, vals: [*]const f64, n_params: u32, x: [*]const f64, n_x: u32, t: f64, step: u32, out: [*]f64, out_len: u32, say_buf: [*]f64, say_cap: u32, say_len: *u32) callconv(.c) i32 {
             if (n_x != n) return -1;
@@ -188,7 +208,8 @@ fn Run(comptime D: type, comptime fd_skip: u64) type {
                 if (!checkJacobian(&r, &xv, &m, sim, out)) return -6;
             }
             const e = out[len..][0..extras];
-            smallSignal(e[3..], &xv, &m, sim);
+            smallSignal(e[3..][0 .. extras - 3 - limit_len], &xv, &m, sim);
+            if (!limiting(e[extras - limit_len ..], &xv, &m, sim, out)) return -8;
             // §9.4.6 the display records at the accepted point, before
             // its state moves (as the runner's `sayPoint`).
             say_len.* = 0;
@@ -288,11 +309,17 @@ fn Run(comptime D: type, comptime fd_skip: u64) type {
         /// VerA rule, not that limit. On a miss `out[0..5]` is the row
         /// (from `n` on, reactive row k − n), the column, the lane, the
         /// difference and `h`.
-        fn checkJacobian(r: *const [len]f64, xv: *const [n]f64, m: *const D.Model, sim: contract.SimState, out: [*]f64) bool {
+        fn checkJacobian(r_point: *const [len]f64, xv: *const [n]f64, m: *const D.Model, sim: contract.SimState, out: [*]f64) bool {
+            var base = inst;
+            var settled: [len]f64 = undefined;
+            const r = if (comptime @hasDecl(D, "advanceIteration")) blk: {
+                settled = settle(xv, m, &base, sim) orelse return true;
+                break :blk &settled;
+            } else r_point;
             for (0..n) |j| {
                 const h = std.math.cbrt(std.math.floatEps(f64)) * @max(1.0, @abs(xv[j]));
-                const a = slopes(xv, m, sim, j, h);
-                const b = slopes(xv, m, sim, j, h / 2);
+                const a = slopes(xv, m, &base, sim, j, h);
+                const b = slopes(xv, m, &base, sim, j, h / 2);
                 for (0..2 * n) |k| {
                     // `fd_skip` names rows below 64 only (`fdSkipMask`).
                     if (k % n < 64 and (fd_skip >> @intCast(k % n)) & 1 != 0) continue;
@@ -317,13 +344,19 @@ fn Run(comptime D: type, comptime fd_skip: u64) type {
         /// Per row (resistive, then reactive), the central difference of
         /// its value along unknown `j` at step `h`, and the rounding it may
         /// carry (`fd_round` ulps of each value it subtracts, over 2h).
-        fn slopes(xv: *const [n]f64, m: *const D.Model, sim: contract.SimState, j: usize, h: f64) Slopes {
+        /// Each side is evaluated from `base` (settled at each side again
+        /// when the device limits: a NaN difference, no slope, when one
+        /// does not settle).
+        fn slopes(xv: *const [n]f64, m: *const D.Model, base: *const D.Instance, sim: contract.SimState, j: usize, h: f64) Slopes {
             var xp = xv.*;
             var xm = xv.*;
             xp[j] += h;
             xm[j] -= h;
-            const rp = rowsAt(&xp, m, &inst, sim, false);
-            const rm = rowsAt(&xm, m, &inst, sim, false);
+            const nan: [len]f64 = @splat(std.math.nan(f64));
+            var cp = base.*;
+            var cm = base.*;
+            const rp = if (comptime @hasDecl(D, "advanceIteration")) settle(&xp, m, &cp, sim) orelse nan else rowsAt(&xp, m, &cp, sim, false);
+            const rm = if (comptime @hasDecl(D, "advanceIteration")) settle(&xm, m, &cm, sim) orelse nan else rowsAt(&xm, m, &cm, sim, false);
             var o: Slopes = undefined;
             for (0..2 * n) |k| {
                 const v = if (k < n) k else n + n * n + (k - n);
@@ -331,6 +364,74 @@ fn Run(comptime D: type, comptime fd_skip: u64) type {
                 o.round[k] = fd_round * std.math.floatEps(f64) * (@abs(rp[v]) + @abs(rm[v])) / h;
             }
             return o;
+        }
+
+        /// §9.17.3 the rows at `xv` once its limiters have settled: Newton
+        /// iterates at the fixed point `xv` (`advanceIteration` on `c`,
+        /// then `rowsAt`) until two in a row give the same bits, or null
+        /// past `settle_max`. A central difference across a limiter that
+        /// is still clamping measures the clamp (its value parks at the
+        /// previous iterate's, slope 0), while the lane is by §9.17.3's
+        /// Newton linearization the access function's (`zLimitUf`); at the
+        /// fixed point "the return value of the $limit() function is the
+        /// value of the access function", so there the difference is the
+        /// lane's oracle and every row is still checked.
+        fn settle(xv: *const [n]f64, m: *const D.Model, c: *D.Instance, sim: contract.SimState) ?[len]f64 {
+            var prev = rowsAt(xv, m, c, sim, false);
+            for (0..settle_max) |_| {
+                D.advanceIteration(V, m, c, xv.*, sim);
+                const now = rowsAt(xv, m, c, sim, false);
+                if (std.mem.eql(u64, @ptrCast(&prev), @ptrCast(&now))) return now;
+                prev = now;
+            }
+            return null;
+        }
+
+        /// §4.5.15/§9.17.3 the limiting hooks at the point, into `e`
+        /// (`limit_len` reals): `limit` from `xv` to `limit_old`·`xv`'s
+        /// limited image, its verdict, `seed`, and `limit_writes`' bits.
+        /// False when `checkReads` fails, the why in `out[0..3]`.
+        fn limiting(e: []f64, xv: *const [n]f64, m: *const D.Model, sim: contract.SimState, out: [*]f64) bool {
+            std.debug.assert(e.len == limit_len);
+            @memset(e, 0);
+            const writes = contract.limitWrites(D);
+            for (0..n) |u| e[2 * n + 1 + u] = @floatFromInt((writes >> @intCast(u)) & 1);
+            if (@hasDecl(D, "seed")) {
+                for (D.seed(V, m, &inst, sim), e[n + 1 ..][0..n]) |v, *o| o.* = v orelse seed_none;
+            } else @memset(e[n + 1 ..][0..n], seed_none);
+            if (!@hasDecl(D, "limit")) {
+                e[n] = 2;
+                return true;
+            }
+            var old: [n]f64 = undefined;
+            for (&old, xv) |*o, v| o.* = limit_old * v;
+            const res = D.limit(V, m, &inst, xv.*, old, sim);
+            e[0..n].* = res.x;
+            e[n] = @floatFromInt(@intFromBool(res.converged));
+            return checkReads(xv, &old, res.x, m, sim, out);
+        }
+
+        /// Whether `limit` gives `x`, its corrections from `cur` and `old`,
+        /// with every unknown outside `limit_reads` a NaN (a host gathers
+        /// only those): `limit_reads` is a superset. On a miss `out[0..3]`
+        /// is the unknown and the two values.
+        fn checkReads(cur: *const [n]f64, old: *const [n]f64, x: [n]f64, m: *const D.Model, sim: contract.SimState, out: [*]f64) bool {
+            const reads = contract.limitReads(D);
+            const writes = contract.limitWrites(D);
+            var c = cur.*;
+            var o = old.*;
+            for (0..n) |u| if ((reads >> @intCast(u)) & 1 == 0) {
+                c[u] = std.math.nan(f64);
+                o[u] = std.math.nan(f64);
+            };
+            const y = D.limit(V, m, &inst, c, o, sim).x;
+            for (0..n) |u| {
+                if ((writes >> @intCast(u)) & 1 == 0) continue;
+                if (@as(u64, @bitCast(x[u])) == @as(u64, @bitCast(y[u]))) continue;
+                out[0..3].* = .{ @floatFromInt(u), x[u], y[u] };
+                return false;
+            }
+            return true;
         }
 
         /// §4.6.3/§4.6.4 what a small-signal host reads at the point,

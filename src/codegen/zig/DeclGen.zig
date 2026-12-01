@@ -37,6 +37,7 @@ const status = @import("status.zig");
 const ops = @import("ops.zig");
 const noise = @import("noise.zig");
 const array = @import("array.zig");
+const limit = @import("limit.zig");
 const Device = Air.Device;
 const Real = Function.Real;
 
@@ -219,6 +220,7 @@ pub fn genFile(dg: *DeclGen, w: *std.Io.Writer) Error!void {
     try dg.genCore(w, f.uses, body.written());
     try dg.genEntries(w, p);
     try state.genEntries(dg, w);
+    try limit.genEntries(dg, w);
     try ops.genBreakpoints(dg, w);
     try status.genEntries(dg, w);
     try status.genSetupInstance(dg, w);
@@ -240,6 +242,7 @@ pub fn genReturn(dg: *DeclGen, f: *Function) Error!void {
     for (d.charge_sites.items(.slot), 0..) |slot, k| try dg.print(f.w, " .c{d} = s{d},", .{ k, @backingInt(slot) });
     for (dg.held_field, 0..) |h, i| if (h != null) try dg.print(f.w, " .h{d} = s{d},", .{ i, i });
     for (d.limit_slots.items(.slot), 0..) |slot, k| try dg.print(f.w, " .l{d} = s{d},", .{ k, @backingInt(slot) });
+    try limit.genReturn(dg, f.w);
     try ops.genReturn(dg, f.w);
     try status.genReturn(dg, f.w);
     try dg.print(f.w, " }};", .{});
@@ -463,7 +466,7 @@ fn genCore(dg: *DeclGen, w: *std.Io.Writer, uses: Function.Uses, body: []const u
     for (dg.held_field, 0..) |h, i| reals += @intFromBool(h != null and dg.air.instructions.items(.data)[i].ty == InternPool.Index.real_type);
     for (d.contributions.items(.resist)) |slot| reals += @intFromBool(dg.live.assigned[@backingInt(slot)]);
     for (dg.switch_flag) |on| reals += @intFromBool(on);
-    reals += d.limit_slots.len + dg.op_sites.len;
+    reals += d.limit_slots.len + dg.op_sites.len + limit.coreReals(dg);
     try dg.print(w, "\nfn Core(comptime S: type) type {{\n    {s}return struct {{", .{if (reals == 0) "_ = S;\n    " else ""});
     for (d.contributions.items(.resist), 0..) |slot, k| if (dg.live.assigned[@backingInt(slot)]) try dg.print(w, " r{d}: F.zOf(S, 0x{f}),", .{ k, dg.live.mask(@backingInt(slot)) });
     for (d.contributions.items(.wrote), dg.switch_flag, 0..) |slot, on, k| if (on) try dg.print(w, " w{d}: F.zOf(S, 0x{f}),", .{ k, dg.live.mask(@backingInt(slot)) });
@@ -476,6 +479,7 @@ fn genCore(dg: *DeclGen, w: *std.Io.Writer, uses: Function.Uses, body: []const u
         if (ty == InternPool.Index.real_type) try dg.print(w, "F.zOf(S, 0x{f}),", .{dg.live.mask(@intCast(i))}) else if (ty == InternPool.Index.string_type) try dg.print(w, "[]const u8,", .{}) else try dg.print(w, "i64,", .{});
     };
     for (d.limit_slots.items(.slot), 0..) |slot, k| try dg.print(w, " l{d}: F.zOf(S, 0x{f}),", .{ k, dg.live.mask(@backingInt(slot)) });
+    try limit.genCoreFields(dg, w);
     try ops.genCoreFields(dg, w);
     try status.genCoreFields(dg, w);
     try dg.print(w, " }};\n}}\n", .{});

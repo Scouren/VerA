@@ -404,6 +404,7 @@ pub fn analyze(zcu: *Zcu) Allocator.Error!?Analysis {
         s.device.deinit(zcu.gpa);
         return null;
     };
+    try @import("Sema/limit.zig").finish(&s);
     var air = try s.air.finish(zcu.gpa, main);
     errdefer air.deinit(zcu.gpa);
     assert(air.mainBody().len == main.len);

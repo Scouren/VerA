@@ -28,8 +28,8 @@ const Error = DeclGen.Error;
 /// One site's shape: its ring length, whether td is a frozen signal
 /// (no maxdelay, td not a constant), whether maxdelay is a latched
 /// signal, whether the call has a maxdelay at all, and whether VerA's
-/// `(* vera_interp = 2 *)` reads the ring quadratically (Sema's 4th
-/// operand).
+/// `(* vera_interp = 2 *)` reads the ring quadratically (Sema's last
+/// operand, an integer 1).
 pub const Delay = struct { len: u32 = hist_len, freezes: bool = false, sampled: bool = false, maxd: bool = false, quad: bool = false };
 
 /// The ring of a site with no constant `maxdelay`, in samples (the old
@@ -42,10 +42,12 @@ const hist_max: u32 = 16384;
 /// The shape of `absdelay(args)`.
 pub fn plan(dg: *const DeclGen, args: []const Ref) Delay {
     assert(args.len >= 2 and args.len <= 4);
-    // Sema's quadratic call is `in, td, maxdelay or .none, 1.0`.
-    const quad = args.len == 4;
-    assert(!quad or args[3] != .none);
-    var d: Delay = .{ .maxd = args.len >= 3 and args[2] != .none, .quad = quad };
+    // Sema's quadratic call is `in, td[, maxdelay], 1`: the integer
+    // constant `.one` last, where td and maxdelay are real.
+    const quad = args[args.len - 1] == Ref.fromIntern(.one);
+    const real_args = args.len - @intFromBool(quad);
+    assert(real_args >= 2 and real_args <= 3);
+    var d: Delay = .{ .maxd = real_args == 3, .quad = quad };
     if (!d.maxd) d.freezes = dynamic(dg, args[1]);
     if (d.maxd) {
         d.sampled = dynamic(dg, args[2]);

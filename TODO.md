@@ -71,6 +71,32 @@ The `bundle/*` branches on origin are inputs (`reconcile.md` §2), not work.
   and name the gate's steps explicitly. The lists were recorded on the nightly, so a FAIL or
   XPASS that appears only on 0.17.1 is a toolchain difference to record, never a line to edit.
   No ngspice or Yosys here: the OSDI decks and diff-rtlil wait for a shell that has them.
+  On 0.17.1 at refactor + p2-m9 + cand2 (2026-12-01), two failures are the toolchain's and not
+  the tree's: `test`'s assembly probe (`fill_f64` and `meet_plain` report `vector=0`; the
+  candidate touches nothing the probe compiles) and `diff-kernels` (`zig build-obj -target
+  amdgcn-amdhsa` ends in SEGV for `kernels-amdgcn-family` and `kernels-amdgcn-fast`).
+  `link.test.cache_dir` failed once inside a contended `test` (expected a library hit, got a
+  miss) and passed alone: unexplained, watch it.
+- **The edit loop, measured (2026-12-01, `/home/user/gate/build-research.md` in that session).**
+  The cost is the wait for a heavy slot, not the compile: two 2-fixture `diff-codegen` runs
+  waited 56 and 25 minutes for 12 s of work, because `tools/build-slot.sh` polls the two locks
+  with no queue and treats a filtered run as a corpus step (its peak is the 0.55 GB harness
+  compile). So: (1) a call with `-D<x>-filter=` takes a small lock of its own, never a heavy
+  slot, and heavy waiters queue first come first served; (2) the inner loop is `zig build
+  check-<module> test-<module> --watch -fincremental --cache-dir .zig-cache-watch --summary
+  all > w.log 2>&1` in the background, waiting for a new `Build Summary` line after each edit
+  (0.23-0.48 s against 6-11 s plain; it works on 0.17.1; the plain build is the result that
+  counts); (3) `test-<module>` alone, never `check-<module>` first (6.0 s against 11.4 s);
+  (4) a full `diff-codegen` on a cold library cache is 62 min (182 misses, 3303 s of old-side
+  device builds), and a `src/codegen/zig` edit leaves the old side's entries valid, so the
+  second gate in a container is the cheap one. Debug harness and test binaries already use the
+  self-hosted backend (5.3-6.2 s against 26.5 s with `-fllvm`); `-j4` buys nothing on a
+  filtered run. Open, as build tasks with their oracle: **B1** every `diff-*` run step says
+  `has_side_effects` (`build/rewrite.zig:111`, `build/rewrite_comp.zig:65`), so the 11 steps a
+  codegen edit cannot reach rerun for 570 s per gate: declare the fixture tree, the lists and
+  the zig executable as inputs as `test_all` does (oracle: a second run prints `cached`,
+  touching a fixture or a list reruns it); **B2** `tools/build-slot.sh` gets (1) above, and
+  holds the slot only while the corpus runs, not while the harness compiles (9-11 s a run).
 - After cloning: `git submodule update --init tests/conformance`. Each worktree symlinks
   `tests/conformance` and `.zig-cache` to the main checkout's (do not commit the
   `tests/conformance` typechange).

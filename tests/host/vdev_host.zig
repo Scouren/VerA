@@ -1,5 +1,8 @@
-//! `.v` contract devices (`rt.Device`, from `vera --emit-zig design.v`)
-//! driven the way an analog host drives them: ARPice's operating point,
+//! `.v` contract devices driven the way an analog host drives them, built
+//! twice: `test-vdev` over the old pipeline's (`rt.Device`, from `vera
+//! --emit-zig design.v`), `test-vdev-next` over the new one's
+//! (`std_sim.Device`, from `vera-next --emit-zig design.v`), each the other's
+//! twin through the same steps: ARPice's operating point,
 //! where a converged solve runs `updateState` (reverting an earlier attempt
 //! first) and a request is one more iterate; and its transient, which
 //! clamps each step to `pendingBreakpoint`, shrinks a step whose crossing ran
@@ -252,6 +255,13 @@ fn Circuit(comptime D: type) type {
             }
         }
     };
+}
+
+/// Whether the device holds a step's work: the old device's `State.work`
+/// flag, the new one's working run.
+fn working(st: anytype) bool {
+    const w = st.work;
+    return if (@TypeOf(w) == bool) w else w != null;
 }
 
 fn volts(comptime v: f64) *const fn (f64) f64 {
@@ -509,7 +519,7 @@ test "v_edge_clock: an internal clock no output reads moves no landing and runs 
     sim.dt = 3e-9;
     try k.solve(sim);
     try expectEqual(contract.UpdateResult.ok, K.Dev.updateState(K.Fam, &k.m, &k.inst, k.x, &k.st, sim));
-    try expect(!k.st.work);
+    try expect(!working(&k.st));
 }
 
 test "v_edge_clock and v_edge: the same steps, levels and ramps" {

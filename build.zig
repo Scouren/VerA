@@ -90,8 +90,8 @@ pub fn build(b: *Build) void {
     const added = unit.add(g, language == .ams);
     runs.add(g, added.suite_exe, added.check, espice_path);
     vpi.add(g, vpi_host);
-    rewrite.add(g);
+    const next = rewrite.add(g);
     if (language != .ams) return;
-    devices.add(g, va_gen);
+    devices.add(g, va_gen, next);
     external.add(g);
 }

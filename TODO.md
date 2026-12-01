@@ -61,6 +61,16 @@ The `bundle/*` branches on origin are inputs (`reconcile.md` §2), not work.
   (the x86_64-darwin nixpkgs is not needed on Linux). Zig's own fetcher cannot reach GitHub
   either: clone Gompute at the `build.zig.zon` rev and `nix develop -c zig fetch <dir>`; the
   printed hash must equal `build.zig.zon`'s.
+- **Sessions without the pinned Zig (2026-12-01).** `ziglang.org` is blocked in the default cloud
+  environment, so `nix develop` cannot fetch the 0.18.0-dev nightly. The tree builds unchanged on
+  Zig 0.17.1 from PyPI (user: allowed): `pip install ziglang==0.17.1`, a `zig` launcher on PATH
+  that sets `ZIG_GLOBAL_CACHE_DIR=~/.cache/zig-0.17.1`, Gompute seeded by `git` + `zig fetch` as
+  above. Measured there on `refactor` at 65886b12: `zig build check` exit 0; `diff-codegen
+  -Dcodegen-filter=timer_` 38 agree, 0 failures. `tools/build-slot.sh` and `tools/gate.sh` call
+  `nix develop -c`: run the same script with that prefix removed (`sed 's/nix develop -c //g'`)
+  and name the gate's steps explicitly. The lists were recorded on the nightly, so a FAIL or
+  XPASS that appears only on 0.17.1 is a toolchain difference to record, never a line to edit.
+  No ngspice or Yosys here: the OSDI decks and diff-rtlil wait for a shell that has them.
 - After cloning: `git submodule update --init tests/conformance`. Each worktree symlinks
   `tests/conformance` and `.zig-cache` to the main checkout's (do not commit the
   `tests/conformance` typechange).
@@ -106,6 +116,7 @@ slot rule, the commit trailer, no push or merge.
 | L9 | the 21 "point N" wrong numbers (silent wrong numbers: first by the method's rule) | 21 | each: name the oracle, find the class, add the generator that catches it |
 | L10 | tail: noise tables with parameter-array knots (3), path latch T19 (2), display-site count (2), `amount`'s default does not fold (1) | ~8 | per plan |
 | L11 | **oracle holes** (`reconcile.md` §3d): T12b (`dt = 0` point and `stateCtl(.query)` comparison in `dyn.zig`), T16b (format generator: flags x width x conversion, zero-fill), SW1 (`intSize` of an unranged `localparam` = its value's width, IEEE 1364 §12.2), SW2 (`$simparam$str("path")` in a generate block) | moves lines | each lands with its oracle; expect T12b to move other operators' lines |
+| L11b | **#136** (old side too): the OSDI step bound collapses to a rounding residue just short of a timer deadline (`lib/osdi_dyn/eval.zig` `boundStep`, shared by both pipelines), and `zTimerDue` (`lib/kernels/timer_kernels.zig`, `lib/std/kernels/ops.zig`) is `t >= pending` with no tolerance, so the event is not due on the point that landed short. One tolerance in three places: due (`zTimerDue`), the next deadline after a fire (`zNextTimer` at accept, `pendingBreakpoint`: no second fire of the same deadline), and the bound (a deadline within the tolerance is due now, never a step). The tolerance is the call's `time_tol` (§5.10.3.3) when given; the default is the task's first, written decision (the issue: tie it to the step, not to absolute time) | F2 (O1's decks), `main` | before L17. Red first, no PDK needed: `Eval(fixture.Ev)` at `sim.t = nextAfter(bp, -inf)` asserts the bound is never a residue; a generator over random step sequences that land within k ulps either side of each deadline asserts every deadline fires exactly once and on the first point within the tolerance (the count equals the ideal grid's). Both kernels change together (diff-codegen compares them); the old-side half also goes to `main` as its own PR citing #136, with its CHANGELOG line |
 | L12 | lowering (`research/lower.md`, 345 lines): tables row N (104 lines / 60 fixtures), a net or branch read as a value (66/33), "not lowered by Sema yet" (selects, port access, task enable, hierarchical names: ~66), four-state/wide literals (18), E-code gaps (E0926, E0528, E0501, E0706 ...) | 345 + ~750 comp | `lower.md` task order; wrong numbers first |
 | L13 | text and locations (`zero.md`): location without a code (zero 214 + lower 112), W0650 label/extra/message (~120), notes (54), message text | ~500 comp | `airpasses.md` J0-J3/T23 (W0650 label is one fix for ~260 lines), `diagcodes.md` |
 | L14 | VPI (`research/vpi.md` V0-V10): the 114 "backend vpi / not built" | 114 + F2's VPI fixtures | after T18, T20, T11, T22 |

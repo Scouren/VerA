@@ -294,9 +294,10 @@ pub fn gen(f: *Function, inst: Air.Inst.Index, tag: SysFn.Tag, args: []const Ref
         },
         // §9.21 a table lookup (`K.table.zTable`), the old `emitTable`.
         .@"$table_model" => try table(f, inst, args),
-        // §4.5.5/§4.5.8-§4.5.10 an operator over its `Instance` state (`ops.zig`).
+        // §4.5.4/§4.5.5/§4.5.8-§4.5.10 an operator over its `Instance` state (`ops.zig`).
         .transition => try ops.gen(f, inst, .transition, args),
         .slew => try ops.gen(f, inst, .slew, args),
+        .@"idt$hold" => try ops.gen(f, inst, .idt_hold, args),
         .idtmod => try ops.gen(f, inst, .idtmod, args),
         .last_crossing => try ops.gen(f, inst, .last_crossing, args),
         .absdelay => try ops.gen(f, inst, .absdelay, args),

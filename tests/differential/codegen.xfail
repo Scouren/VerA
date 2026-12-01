@@ -9,11 +9,7 @@ verilog-a/annex_d_standard_definitions/electrical_definitions.va point 0: row 2:
 verilog-a/ch01_intro/flow_signal_flow.va point 0: row 1: old 2.000578565135318e0, new -3.5679308067735205e-1
 verilog-a/ch01_intro/signal_flow_single_nature_contributions.va point 0: row 2: old -1.1524062148530296e0, new -4.6680035262893504e-1
 verilog-a/ch03_data_types/dependent_control_unknown_local.va codegen: parameter `amount`'s default does not fold
-verilog-a/ch03_data_types/operator_equation_tolerances.va codegen: a call of `idt$hold`
 verilog-a/ch04_expressions/filter_null_zeros_argument.va codegen: a call of `laplace_zp`
-verilog-a/ch04_expressions/idt_assert_release_resumes.va codegen: a call of `idt$hold`
-verilog-a/ch04_expressions/idt_hold_revert.va codegen: a call of `idt$hold`
-verilog-a/ch04_expressions/idt_reset_rejected.va codegen: a call of `idt$hold`
 verilog-a/ch04_expressions/laplace_ac_response.va codegen: a call of `laplace_nd`
 verilog-a/ch04_expressions/laplace_filters.va codegen: a call of `laplace_zp`
 verilog-a/ch04_expressions/laplace_nd_dc_gain.va codegen: a call of `laplace_nd`
@@ -65,7 +61,6 @@ verilog-a/ch10_directives/compact_modeling_macro_implies_its_extensions.va the n
 verilog-a/combined/optional_port_environment.va the new device does not build: n20.zig:56: unused local constant
 verilog-a/exhaustive/laplace_dc_gain.va codegen: a call of `laplace_nd`
 verilog-a/exhaustive/zi_sample_hold.va codegen: a call of `zi_nd`
-verilog-ams/ch03_data_types/operator_equation_tolerances.va codegen: a call of `idt$hold`
 verilog-ams/ch09_system_tasks/error_in_analog_initial_stops_after_initialization.va point 1: display record value 1: old 2e0, new 0e0
 verilog-ams/ch09_system_tasks/fatal_in_analog_initial_skips_simulation.va point 1: display record value 1: old 1e0, new 0e0
 verilog-ams/ch12_vpi_routines/analog_systf_sampler_call.va codegen: a call of a user function (callee 4294967295)
@@ -91,7 +86,6 @@ verilog-a/ch09_system_tasks/table_status.va the new device does not build: n11.z
 verilog-ams/ch09_system_tasks/status_ops.va point 0: noise PSD at 1 Hz, branch 1: old 4e-21, new 3.999999999999999e-21
 verilog-ams/ch09_system_tasks/table_status.va the new device does not build: n7.zig:225: cannot assign to constant
 verilog-a/ch03_data_types/dynamic_multidim_numeric.va point 0: display record value 69: old 0e0, new 1.2e1
-verilog-a/ch04_expressions/idt.va codegen: a call of `idt$hold`
 verilog-a/ch04_expressions/zi_np_parameter_roots_dc_gain.va codegen: a call of `zi_np`
 verilog-a/ch06_hierarchy/conditional_direct_nesting_is_not_a_scope.va point 0: display record value 1: old 1e0, new 0e0
 verilog-ams/ch08_scheduling/analog_initial_parameter_sweep.va point 1: display record value 1: old 1e1, new 1.7791493789195602e1
@@ -103,7 +97,6 @@ verilog-a/ch04_expressions/hypot_fmod_extreme_magnitude.va point 0: display reco
 verilog-a/exhaustive/hyperbolic.va point 0: display record value 9: old 1.543080634815244e0, new 1.5430806348152437e0
 verilog-a/exhaustive/rounding_selection.va point 0: display record value 29: old 0e0, new -0e0
 verilog-a/annex_g_change_history/generate_replaced_by_analog_for.va the new device does not build: n23.zig:390: unused local constant
-verilog-a/ch04_expressions/ddt_idt_nature_tolerance.va codegen: a call of `idt$hold`
 verilog-a/ch09_system_tasks/numeric_string_local_width.va point 0: display record value 1: old 1e0, new 0e0
 verilog-a/ch09_system_tasks/simparam_timescale.va point 0: row 0: old -4.511869783264559e-1, new -4.511869793274559e-1
 netlist/noise/va_noise.assets/ntab_card.va codegen: a §4.6.4.3/.4 noise table whose knots are not constant (a parameter array)

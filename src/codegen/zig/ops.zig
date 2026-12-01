@@ -1,5 +1,5 @@
 //! §4.5 the stateful analog operators as the device's state: each call
-//! site of `transition`, `slew`, `idtmod`, `last_crossing`, `absdelay`
+//! site of `transition`, `slew`, a held `idt`, `idtmod`, `last_crossing`, `absdelay`
 //! (`ops/delay.zig`: its ring) or a §5.10.3 event `cross`, `above`, `timer`
 //! (`ops/events.zig`) owns
 //! `Instance` fields (`op<k>__<slot>`, the old `op_zig.zig` rows), `core`
@@ -11,13 +11,13 @@
 //! called them (`call_operator.zig`, `accept.zig`), so both compute the
 //! same bits.
 //! Cites: VAMS-2023 §4.5 (an operator's output is a function of its input
-//! and its internal state), §4.5.5 (idtmod), §4.5.8 (transition), §4.5.9
+//! and its internal state), §4.5.4 (idt's assert), §4.5.5 (idtmod), §4.5.8 (transition), §4.5.9
 //! (slew), §4.5.10 (last_crossing), §5.10.3.1 (its direction), §10.3
 //! (`default_transition`, which Air does not carry yet: 0), §5.10.3 (the
 //! monitored events).
 //!
 //! Contents:
-//! - `pub const Kind = enum { transition, slew, idtmod, last_crossing, absdelay, cross, above, timer }`, `pub const Site = struct { call, kind, delay }`
+//! - `pub const Kind = enum { transition, slew, idt_hold, idtmod, last_crossing, absdelay, cross, above, timer }`, `pub const Site = struct { call, kind, delay }`
 //! - `pub const Field = struct { name, ty, default }`
 //! - `pub fn plan(dg: *DeclGen) DeclGen.Error!void`
 //! - `pub fn fields(dg: *const DeclGen) DeclGen.Error![]const Field`
@@ -40,7 +40,7 @@ const Ref = Air.Inst.Ref;
 const Error = DeclGen.Error;
 
 /// The operators this file spells; the last three are `events.zig`'s.
-pub const Kind = enum { transition, slew, idtmod, last_crossing, absdelay, cross, above, timer };
+pub const Kind = enum { transition, slew, idt_hold, idtmod, last_crossing, absdelay, cross, above, timer };
 
 /// One operator call site, in `Air` order: its index is `k` in its names.
 pub const Site = struct { call: Air.Inst.Index, kind: Kind, delay: delay.Delay = .{} };
@@ -62,6 +62,7 @@ pub fn plan(dg: *DeclGen) Error!void {
         const kind: Kind = switch (@as(SysFn.Tag, @fromBackingInt(@intCast(callee)))) {
             .transition => .transition,
             .slew => .slew,
+            .@"idt$hold" => .idt_hold,
             .idtmod => .idtmod,
             .last_crossing => .last_crossing,
             .absdelay => .absdelay,
@@ -134,8 +135,8 @@ pub fn gen(f: *Function, inst: Air.Inst.Index, kind: Kind, args: []const Ref) Er
     const m = dg.live.mask(@backingInt(inst));
     const event = events.of(kind);
     f.uses.inst = true;
-    // §5.10.3.2 above() reads no analysis state.
-    f.uses.sim = f.uses.sim or kind != .above;
+    // §5.10.3.2 above() and §4.5.4 a held idt() read no analysis state.
+    f.uses.sim = f.uses.sim or (kind != .above and kind != .idt_hold);
     const core = f.phase == .core;
     try f.print("op{d}: {{", .{k});
     // An event's tolerances (and, outside `core`, its controls) are read
@@ -163,6 +164,7 @@ pub fn gen(f: *Function, inst: Air.Inst.Index, kind: Kind, args: []const Ref) Er
         switch (kind) {
             .transition => "zTransition",
             .slew => "zSlew",
+            .idt_hold => "zIdtHold",
             .idtmod => "zIdtmod",
             .last_crossing => "zLastCross",
             .absdelay => unreachable, // `delay.genEval`
@@ -174,6 +176,8 @@ pub fn gen(f: *Function, inst: Air.Inst.Index, kind: Kind, args: []const Ref) Er
     switch (kind) {
         .transition => try f.print("), inst.op{0d}__from, inst.op{0d}__to, inst.op{0d}__t0, sim.t, sim.dt, ", .{k}),
         .slew => try f.print("), inst.op{d}__prev, sim.dt, ", .{k}),
+        // §4.5.4 ic while assert is nonzero, else V(s) less the latched offset.
+        .idt_hold => try f.print("), inst.op{d}__off, ", .{k}),
         .idtmod => try f.print("), inst.op{d}__acc, sim.dt, ", .{k}),
         .absdelay => unreachable, // `delay.genEval`
         .cross, .above, .timer => unreachable, // `events.genValue`
@@ -215,6 +219,10 @@ pub fn genAccept(dg: *DeclGen, w: *std.Io.Writer) Error!void {
             // §4.5.9 the output the rates allowed is the next step's origin.
             .slew => try dg.print(w, "    inst.op{0d}__prev = K.ops.zSlew(F.zL(S, 0), F.zL(S, 0).con(m.o{0d}.val()), inst.op{0d}__prev, dt, m.o{0d}c0, @abs(m.o{0d}c1)).val();\n", .{k}),
             // §4.5.5 the accepted integral, wrapped.
+            // §4.5.4 "Once assert becomes zero, idt() returns the integral
+            // of the argument starting from the last instant where assert
+            // was nonzero": latch V(s) - ic at each accepted held point.
+            .idt_hold => try dg.print(w, "    if (m.o{0d}c1 != 0.0) inst.op{0d}__off = m.o{0d}.val() - m.o{0d}c0;\n", .{k}),
             .idtmod => try dg.print(w, "    inst.op{0d}__acc = K.ops.zWrap(K.ops.zIdtAcc(m.o{0d}.val(), inst.op{0d}__acc, dt, m.o{0d}c0), m.o{0d}c1, m.o{0d}c2);\n", .{k}),
             // §4.5.10 latch the crossing `eval` answered with (the same
             // operations, so the same bits), then move the history.
@@ -305,6 +313,8 @@ fn slots(kind: Kind) []const Slot {
         // §4.5.9 the last accepted output.
         .slew => &.{.{ .name = "prev" }},
         // §4.5.5 the accepted integral.
+        // §4.5.4 V(s) - ic at the last accepted point where assert was nonzero.
+        .idt_hold => &.{.{ .name = "off" }},
         .idtmod => &.{.{ .name = "acc" }},
         // §4.5.10 the last accepted input, and the crossing time (-1: none yet).
         .last_crossing => &.{ .{ .name = "prev" }, .{ .name = "t_last", .default = "-1.0" } },
@@ -316,12 +326,13 @@ fn slots(kind: Kind) []const Slot {
 }
 
 /// The f64 controls a site records: `transition`'s td, rise and fall,
-/// `slew`'s positive and negative rates, `idtmod`'s ic, modulus and offset,
+/// `slew`'s positive and negative rates, a held `idt`'s ic and assert,
+/// `idtmod`'s ic, modulus and offset,
 /// `last_crossing`'s direction.
 fn controls(kind: Kind) usize {
     return switch (kind) {
         .transition, .idtmod => 3,
-        .slew, .absdelay => 2,
+        .slew, .absdelay, .idt_hold => 2,
         .last_crossing => 1,
         .cross => events.controls(.cross),
         .above => events.controls(.above),
@@ -351,7 +362,8 @@ fn control(f: *Function, kind: Kind, args: []const Ref, j: usize) Error!void {
             },
         },
         .slew => if (j == 0) try value(f, args, 1, "1e300") else if (args.len > 2) try value(f, args, 2, "0.0") else try value(f, args, 1, "1e300"),
-        .idtmod => try value(f, args, j + 1, "0.0"),
+        // §4.5.4 ic and assert, Sema's `idt$hold` operands 1 and 2.
+        .idt_hold, .idtmod => try value(f, args, j + 1, "0.0"),
         .last_crossing => try value(f, args, 1, "0.0"),
         // §4.5.7 td and maxdelay, as written.
         .absdelay => try value(f, args, j + 1, "0.0"),

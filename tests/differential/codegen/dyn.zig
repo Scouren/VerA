@@ -156,6 +156,9 @@ fn Run(comptime D: type, comptime fd_skip: u64) type {
         /// Whether this process ran a step: the oracle's child that
         /// resumes past a point where every side stopped starts there.
         var started = false;
+        /// Whether a `settle` of this step's Jacobian check ran out of
+        /// iterates: the step fails (-9), never skips.
+        var unsettled = false;
 
         /// Step `step` of a transient: sets the card (`names[k]` =
         /// `vals[k]`), evaluates at `x` and time `t`, writes `len + extras`
@@ -173,7 +176,8 @@ fn Run(comptime D: type, comptime fd_skip: u64) type {
         /// is not its row's slope (`checkJacobian`), -7 when `evalQ`
         /// is not `eval` and `q` (`checkFused`) and -8 when `limit` reads
         /// an unknown outside `limit_reads` (`checkReads`), the why in
-        /// `out[0..5]`.
+        /// `out[0..5]`; -9 when the point's limiters did not settle in
+        /// `settle_max` iterates (`settle`).
         /// `say_buf[0..say_len]` holds the point's §9.4 records (`D.say`).
         fn run(names: [*]const [*:0]const u8, vals: [*]const f64, n_params: u32, x: [*]const f64, n_x: u32, t: f64, step: u32, out: [*]f64, out_len: u32, say_buf: [*]f64, say_cap: u32, say_len: *u32) callconv(.c) i32 {
             if (n_x != n) return -1;
@@ -205,7 +209,9 @@ fn Run(comptime D: type, comptime fd_skip: u64) type {
             if (!mutable) {
                 // Every 7th point is first rejected, as a host's retry.
                 if (step % 7 == 6 and !checkRevert(&r, &xv, &m, sim, out)) return -5;
+                unsettled = false;
                 if (!checkJacobian(&r, &xv, &m, sim, out)) return -6;
+                if (unsettled) return -9;
             }
             const e = out[len..][0..extras];
             smallSignal(e[3..][0 .. extras - 3 - limit_len], &xv, &m, sim);
@@ -313,7 +319,7 @@ fn Run(comptime D: type, comptime fd_skip: u64) type {
             var base = inst;
             var settled: [len]f64 = undefined;
             const r = if (comptime @hasDecl(D, "advanceIteration")) blk: {
-                settled = settle(xv, m, &base, sim) orelse return true;
+                settled = settle(xv, m, &base, sim) orelse return true; // `unsettled` is set
                 break :blk &settled;
             } else r_point;
             for (0..n) |j| {
@@ -345,8 +351,8 @@ fn Run(comptime D: type, comptime fd_skip: u64) type {
         /// its value along unknown `j` at step `h`, and the rounding it may
         /// carry (`fd_round` ulps of each value it subtracts, over 2h).
         /// Each side is evaluated from `base` (settled at each side again
-        /// when the device limits: a NaN difference, no slope, when one
-        /// does not settle).
+        /// when the device limits; one that does not settle sets
+        /// `unsettled`, and the step fails).
         fn slopes(xv: *const [n]f64, m: *const D.Model, base: *const D.Instance, sim: contract.SimState, j: usize, h: f64) Slopes {
             var xp = xv.*;
             var xm = xv.*;
@@ -369,7 +375,7 @@ fn Run(comptime D: type, comptime fd_skip: u64) type {
         /// §9.17.3 the rows at `xv` once its limiters have settled: Newton
         /// iterates at the fixed point `xv` (`advanceIteration` on `c`,
         /// then `rowsAt`) until two in a row give the same bits, or null
-        /// past `settle_max`. A central difference across a limiter that
+        /// past `settle_max`, which sets `unsettled`: the step fails. A central difference across a limiter that
         /// is still clamping measures the clamp (its value parks at the
         /// previous iterate's, slope 0), while the lane is by §9.17.3's
         /// Newton linearization the access function's (`zLimitUf`); at the
@@ -384,6 +390,7 @@ fn Run(comptime D: type, comptime fd_skip: u64) type {
                 if (std.mem.eql(u64, @ptrCast(&prev), @ptrCast(&now))) return now;
                 prev = now;
             }
+            unsettled = true;
             return null;
         }
 

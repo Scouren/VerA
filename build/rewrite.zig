@@ -88,7 +88,7 @@ pub fn add(g: Graph) void {
         .{ .step = "diff-air-passes", .root = "tests/differential/air_passes.zig", .what = "the Air passes (Interval, Float, Legalize, Setup) against Air's interpreter over generated programs", .imports = &.{ "air", "intern_pool", "vams" }, .tree = .none },
         .{ .step = "diff-sim", .root = "tests/differential/sim.zig", .what = "sema's digital lowering run in std_sim against lib/sim/digital: every .v fixture's transcript from source", .imports = &.{ "sema", "vams", "std_sim", "sim", "frontend", "diag", "intern_pool" }, .reads = &.{ "tests/differential/sim.xfail", "tests/differential/sim.rulings" } },
         .{ .step = "diff-elab", .root = "tests/differential/elab.zig", .what = "sema's elaboration against src/elab and the digital route's elaboration on every fixture", .imports = &.{ "sema", "vams", "frontend", "diag", "elab", "sim" }, .reads = &.{ "tests/differential/elab.xfail", "tests/differential/elab.rulings" } },
-        .{ .step = "diff-lower", .root = "tests/differential/lower.zig", .what = "sema's analog lowering against src/analog: tables, codes, and every contribution's value by both interpreters", .imports = &.{ "sema", "air", "intern_pool", "vams", "frontend", "diag", "elab", "analog", "ir", "old_interp" }, .reads = &.{ "tests/differential/lower.xfail", "tests/differential/lower.rulings", "tests/differential/elab.rulings" } },
+        .{ .step = "diff-lower", .root = "tests/differential/lower.zig", .what = "sema's analog lowering against src/analog: tables, codes, and every contribution's value by both interpreters", .imports = &.{ "sema", "air", "intern_pool", "vams", "frontend", "diag", "elab", "analog", "ir", "old_interp" }, .reads = &.{ "tests/differential/lower.xfail", "tests/differential/lower.rulings", "tests/differential/elab.rulings" }, .tree = .side_effects },
         .{ .step = "diff-codegen", .root = "tests/differential/codegen.zig", .what = "codegen's Zig backend against src/codegen/device: both devices built and run, rows, Jacobians and charges bit for bit", .imports = &.{ "sema", "air", "intern_pool", "vams", "codegen", "link", "dynlib", "frontend", "diag", "vera", "contract" }, .libc = true, .tree = .side_effects },
         .{ .step = "diff-link", .root = "tests/differential/link.zig", .what = "link against src/zigbuild: the same devices built by both, at 1 and N jobs", .imports = &.{ "link", "zigbuild", "dynlib", "contract" }, .libc = true, .emit_zig = &.{ "tests/osdi/resistor.va", "tests/osdi/diode.va", "tests/osdi/mixed.va" }, .tree = .side_effects },
     };
@@ -130,7 +130,8 @@ pub fn add(g: Graph) void {
                 for (globFiles(b, dir, "")) |f| r.addFileInput(b.path(f));
             },
             // diff-codegen and diff-link spawn `zig`, which reads its own lib/ and
-            // writes caches no step declares.
+            // writes caches no step declares; diff-lower reads a data file by its
+            // bare name relative to the cwd (tests/differential/lower.zig, data_want).
             .side_effects => r.has_side_effects = true,
         }
         for (d.reads) |f| r.addFileInput(b.path(f));

@@ -481,10 +481,11 @@ fn task(s: *State, a: Allocator, at: u32, pc: u32) Error!Flow {
             const verbose = t.a == @backingInt(Program.Ref.none) or ((try eval.eval(s, a, t.a)).asInt() orelse 1) != 0;
             if (verbose) {
                 const where = p.str(t.b);
-                if (t.kind == .stop)
-                    std.debug.print("$stop at tick {d}, {s}\n", .{ s.scheduler.now, where })
-                else
+                if (t.kind == .stop) {
+                    if (!s.ahead) std.debug.print("$stop at tick {d}, {s}\n", .{ s.scheduler.now, where });
+                } else {
                     try s.out.print("$finish at tick {d}, {s}\n", .{ s.scheduler.now, where });
+                }
             }
             // The rest of this step runs, no later one does.
             s.scheduler.finishStep();

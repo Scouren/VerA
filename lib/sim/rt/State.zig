@@ -307,6 +307,10 @@ buffers: *transcript.Buffers,
 /// no transcript, no diagnostic, no file opened, read or written, no
 /// dump. Every file descriptor reads as unknown.
 quiet: bool = false,
+/// A run ahead of the kept one (the contract device's `look`): it writes
+/// nothing to stderr, since the kept run reaches the same tick and
+/// writes it then.
+ahead: bool = false,
 io: std.Io,
 
 // `stores.zig`.
@@ -714,83 +718,7 @@ pub fn init(self: *State, init_: std.process.Init, d: *const Design, time_units:
 /// `deinit`, so give it an arena, or let the process exit reclaim it.
 /// The time-0 processes (`d.order`) are queued, not run.
 pub fn initIn(self: *State, gpa: std.mem.Allocator, io: std.Io, d: *const Design, time_units: i32) Error!void {
-    assert(d.v.len == d.x.len);
-    assert(d.code_len < show_base); // Every pc is a payload below the display band.
-    if (d.nodes != 0) assert(d.comb_start.len == d.slots + 1);
-    // Cold: out of line, so the hot fields share fewer cache lines.
-    const dumps = try gpa.create(observe.Dumps);
-    dumps.* = .{
-        .catalog = d.vcd,
-        .port_files = d.ports_dump,
-        .port_live = try gpa.alloc(evcd.Live, d.ports_dump.len),
-        .dumped = try gpa.alloc(bool, if (d.vcd != null) d.slots else 0),
-    };
-    // Cold and large (a 64 KiB buffer): out of line.
-    const buffers = try gpa.create(transcript.Buffers);
-    buffers.* = .{ .stdout = undefined, .sink = undefined, .cap = .init(gpa), .buf = undefined };
-    self.* = .{
-        .gpa = gpa,
-        .v = try gpa.dupe(u64, d.v),
-        .x = try gpa.dupe(u64, d.x),
-        .sched = .empty,
-        .terms = try gpa.alloc(std.ArrayList(Term), d.slots),
-        .fan_start = d.fan_start,
-        .fan = d.fan,
-        .armed = try gpa.alloc(bool, d.code_len),
-        .comb_start = d.comb_start,
-        .comb = d.comb,
-        .pending = try gpa.alloc(bool, if (d.nodes == 0) 0 else d.slots),
-        .diff = try gpa.alloc(u64, if (d.nodes == 0) 0 else d.v.len),
-        .dirty = try gpa.alloc(u64, (d.nodes + 63) / 64),
-        .watch_start = d.watch_start,
-        .watchers = d.watchers,
-        .waiting = try gpa.alloc(u64, d.triggered),
-        .repeats = try gpa.alloc(u64, d.repeats),
-        .joins = try gpa.alloc(u32, d.joins),
-        .calls = .{
-            .active = try gpa.alloc(u32, d.subs),
-            .resident = try gpa.alloc(u32, if (activations) d.subs else 0),
-            .act_events = d.act_events,
-        },
-        .monitored = try gpa.alloc(bool, d.slots),
-        .time_format = .{ .units = time_units },
-        .layers = try gpa.alloc(Layers, if (overrides) d.slots else 0),
-        .part_start = d.part_start,
-        .parts = try gpa.alloc(Part, if (d.part_start.len == 0) 0 else d.part_start[d.part_start.len - 1]),
-        .dumps = dumps,
-        .nets = try .init(gpa, d.nets, d.drivers, d.udps, d.trans),
-        .scratch = .init(gpa),
-        .out = undefined,
-        .io = io,
-        .buffers = buffers,
-    };
-    buffers.stdout = std.Io.File.stdout().writerStreaming(io, &buffers.buf);
-    try net.seedPaths(&self.nets, gpa, d.v, d.x);
-    self.buffers.sink = &self.buffers.stdout.interface;
-    self.out = self.buffers.sink;
-    @memset(self.terms, .empty);
-    @memset(self.armed, false);
-    @memset(self.pending, false);
-    // Each slot at most once (`pending`): `changed` never grows.
-    try self.changed.ensureTotalCapacityPrecise(gpa, self.pending.len);
-    @memset(self.diff, 0);
-    @memset(self.dirty, 0);
-    @memset(self.waiting, 0);
-    @memset(self.repeats, 0);
-    @memset(self.joins, 0);
-    @memset(self.calls.active, 0);
-    @memset(self.calls.resident, 0);
-    @memset(self.monitored, false);
-    @memset(self.layers, .{});
-    @memset(self.parts, .{});
-    @memset(self.dumps.dumped, false);
-    @memset(self.dumps.port_live, .{});
-    // §7.11: the switch groups `Run.elaborate` settled, again, so each
-    // has its signal (`Nets.sig0`, `%v`) before any process runs.
-    for (self.nets.on_net, 0..) |l, k| if (l.len != 0) try net.resolve(self, @intCast(k));
-    for (d.order) |pc| try self.runPlain(pc, null);
-    assert(self.out == self.buffers.sink);
-    assert(self.sched.now == 0);
+    return self.initTo(gpa, io, d, time_units, null);
 }
 
 /// The next process to dispatch, at the pc it resumes at, or
@@ -896,17 +824,101 @@ pub fn quietState(a: std.mem.Allocator, d: *const Design, time_units: i32) Error
     assert(time_units <= 2); // A §19.8 exponent.
     assert(time_units >= -15);
     const s = try a.create(State);
-    try s.initIn(a, std.Io.failing, d, time_units);
     const memory = try a.create(std.Io.Writer.Allocating);
     memory.* = .init(a);
+    try s.initTo(a, std.Io.failing, d, time_units, &memory.writer);
     s.quiet = true;
-    s.buffers.sink = &memory.writer;
-    s.out = s.buffers.sink;
+    assert(s.buffers.sink == &memory.writer);
+    assert(s.out == s.buffers.sink);
     assert(s.quiet);
     return s;
 }
 
 // ---- private ----
+
+/// `initIn`, the transcript into `sink` from the start when given (a
+/// `quiet` state's memory), else to stdout through a 64 KiB buffer, which a
+/// quiet state never allocates: allocated per `open`, it alone made the
+/// device's arena map fresh pages every step.
+fn initTo(self: *State, gpa: std.mem.Allocator, io: std.Io, d: *const Design, time_units: i32, sink: ?*std.Io.Writer) Error!void {
+    assert(d.v.len == d.x.len);
+    assert(d.code_len < show_base); // Every pc is a payload below the display band.
+    if (d.nodes != 0) assert(d.comb_start.len == d.slots + 1);
+    // Cold: out of line, so the hot fields share fewer cache lines.
+    const dumps = try gpa.create(observe.Dumps);
+    dumps.* = .{
+        .catalog = d.vcd,
+        .port_files = d.ports_dump,
+        .port_live = try gpa.alloc(evcd.Live, d.ports_dump.len),
+        .dumped = try gpa.alloc(bool, if (d.vcd != null) d.slots else 0),
+    };
+    // Cold, and with stdout's 64 KiB buffer large: out of line.
+    const buffers = try gpa.create(transcript.Buffers);
+    buffers.* = .{ .stdout = undefined, .sink = undefined, .cap = .init(gpa), .buf = if (sink == null) try gpa.alloc(u8, 1 << 16) else &.{} };
+    self.* = .{
+        .gpa = gpa,
+        .v = try gpa.dupe(u64, d.v),
+        .x = try gpa.dupe(u64, d.x),
+        .sched = .empty,
+        .terms = try gpa.alloc(std.ArrayList(Term), d.slots),
+        .fan_start = d.fan_start,
+        .fan = d.fan,
+        .armed = try gpa.alloc(bool, d.code_len),
+        .comb_start = d.comb_start,
+        .comb = d.comb,
+        .pending = try gpa.alloc(bool, if (d.nodes == 0) 0 else d.slots),
+        .diff = try gpa.alloc(u64, if (d.nodes == 0) 0 else d.v.len),
+        .dirty = try gpa.alloc(u64, (d.nodes + 63) / 64),
+        .watch_start = d.watch_start,
+        .watchers = d.watchers,
+        .waiting = try gpa.alloc(u64, d.triggered),
+        .repeats = try gpa.alloc(u64, d.repeats),
+        .joins = try gpa.alloc(u32, d.joins),
+        .calls = .{
+            .active = try gpa.alloc(u32, d.subs),
+            .resident = try gpa.alloc(u32, if (activations) d.subs else 0),
+            .act_events = d.act_events,
+        },
+        .monitored = try gpa.alloc(bool, d.slots),
+        .time_format = .{ .units = time_units },
+        .layers = try gpa.alloc(Layers, if (overrides) d.slots else 0),
+        .part_start = d.part_start,
+        .parts = try gpa.alloc(Part, if (d.part_start.len == 0) 0 else d.part_start[d.part_start.len - 1]),
+        .dumps = dumps,
+        .nets = try .init(gpa, d.nets, d.drivers, d.udps, d.trans),
+        .scratch = .init(gpa),
+        .out = undefined,
+        .io = io,
+        .buffers = buffers,
+    };
+    buffers.stdout = std.Io.File.stdout().writerStreaming(io, buffers.buf);
+    try net.seedPaths(&self.nets, gpa, d.v, d.x);
+    self.buffers.sink = sink orelse &self.buffers.stdout.interface;
+    self.out = self.buffers.sink;
+    @memset(self.terms, .empty);
+    @memset(self.armed, false);
+    @memset(self.pending, false);
+    // Each slot at most once (`pending`): `changed` never grows.
+    try self.changed.ensureTotalCapacityPrecise(gpa, self.pending.len);
+    @memset(self.diff, 0);
+    @memset(self.dirty, 0);
+    @memset(self.waiting, 0);
+    @memset(self.repeats, 0);
+    @memset(self.joins, 0);
+    @memset(self.calls.active, 0);
+    @memset(self.calls.resident, 0);
+    @memset(self.monitored, false);
+    @memset(self.layers, .{});
+    @memset(self.parts, .{});
+    @memset(self.dumps.dumped, false);
+    @memset(self.dumps.port_live, .{});
+    // §7.11: the switch groups `Run.elaborate` settled, again, so each
+    // has its signal (`Nets.sig0`, `%v`) before any process runs.
+    for (self.nets.on_net, 0..) |l, k| if (l.len != 0) try net.resolve(self, @intCast(k));
+    for (d.order) |pc| try self.runPlain(pc, null);
+    assert(self.out == self.buffers.sink);
+    assert(self.sched.now == 0);
+}
 
 /// `Run.runUntil`'s zero-delay-loop guard, counted the same way: one
 /// event per nonblocking row.

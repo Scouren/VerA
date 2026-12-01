@@ -46,7 +46,8 @@ pub const Buffers = struct {
     cap: std.Io.Writer.Allocating,
     zero_out: ?*std.Io.Writer = null,
     zero_field: std.Io.Writer.Allocating = undefined,
-    buf: [1 << 16]u8,
+    /// `stdout`'s buffer; empty in a `quiet` state, which prints to `sink`.
+    buf: []u8,
 };
 
 /// Everything printed until `captured` or `fshow` goes to a buffer.

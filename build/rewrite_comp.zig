@@ -7,7 +7,7 @@
 //! Clauses: none (build wiring).
 //!
 //! Contents:
-//! - `pub fn add(g: Graph, all: *Build.Step) void`
+//! - `pub fn add(g: Graph, all: *Build.Step) *Build.Step.Compile`
 
 const std = @import("std");
 const common = @import("common.zig");
@@ -17,7 +17,9 @@ const byName = common.byName;
 const testRun = common.testRun;
 const setSuiteEnv = common.setSuiteEnv;
 
-pub fn add(g: Graph, all: *Build.Step) void {
+/// Adds `vera-next` and its oracles' steps; returns `vera-next`, which
+/// `build/devices.zig` also runs (the `.v` devices of `test-vdev-next`).
+pub fn add(g: Graph, all: *Build.Step) *Build.Step.Compile {
     const b = g.b;
     const next = nextExe(g);
     const install = b.addInstallArtifact(next, .{});
@@ -181,6 +183,7 @@ pub fn add(g: Graph, all: *Build.Step) void {
     run.addArtifactArg2(conform, .{ .make_absolute = true });
     run.has_side_effects = true;
     b.step("conformance-next", "The conformance suite through its own harness with vera-next as the tool, against tools/vera.xfail: the switch-over gate").dependOn(&run.step);
+    return next;
 }
 
 // ---- private ----

@@ -13,6 +13,11 @@
 //! The engine is `State.zig` rebuilt from a saved tick boundary
 //! (`snapshot.save`) whenever it has work, run, and saved again: `State`
 //! holds two boundaries, the accepted one and the one this step made.
+//! Only a visible event synchronizes: after each save the engine runs on
+//! with its inputs held (`look`) to the first tick an output's level or
+//! drive changes or the transcript grows, and the host lands there, not on an internal tick. The
+//! engine catches up from the saved boundary when that time or an input
+//! edge comes.
 //! Clauses: VAMS §7.3.6 (synchronization), §7.8, §8.4.3.3 (an A2D event at
 //! the nearest tick), §4.5.8 (the ramps), §5.10.3.1 (`cross`); IEEE 1364-2005
 //! §9.7.2 (which edges wake a process), §11.4 (a tick boundary).
@@ -34,6 +39,7 @@
 //! - `Device.updateState(comptime S: type, m: *const Model, inst: *Instance, x: [n_u]f64, st: *State, sim: contract.SimState) contract.UpdateResult`
 //! - `Device.stateCtl(_: *const Model, inst: *Instance, st: *State, op: contract.StateCtlOp) bool`
 //! - `Device.pendingBreakpoint(inst: *const Instance, t: f64) ?f64`
+//! - `Device.look_cap`
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -117,6 +123,8 @@ pub fn Device(comptime spec: Spec) type {
     const cap = snapshot.bound(spec.design);
     const nan = std.math.nan(f64);
     const inf = std.math.inf(f64);
+    // `Instance.seen` when `look` ran the queue dry.
+    const never = std.math.maxInt(u64);
 
     return struct {
         const Self = @This();
@@ -170,10 +178,22 @@ pub fn Device(comptime spec: Spec) type {
             a2d_v: [n_in]f64 = @splat(nan),
             a2d_t: f64 = 0,
             /// Per input, which of its crossings would wake a process at the
-            /// accepted boundary: bit 0 a rising one, bit 1 a falling one.
+            /// accepted boundary or at any tick `look` ran up to `seen`: bit
+            /// 0 a rising one, bit 1 a falling one.
             wakes: [n_in]u2 = @splat(3),
-            /// The next digital event, in seconds.
+            /// The next visible event (`look`), in seconds: the first tick
+            /// an output's level or drive changes, the transcript grows or
+            /// the engine stops, or
+            /// the last tick `look` ran when `look_cap` cut it short. A step
+            /// that reaches it runs the engine though no input crossed.
             next_ev: f64 = inf,
+            /// Where the host should land for `next_ev`: the last visible
+            /// change less than `ttol` after it, so a skewed bus is one
+            /// landing.
+            land: f64 = inf,
+            /// The last tick `look` ran, or `never` when the queue ran dry.
+            /// A crossing at a later tick is treated as waking.
+            seen: u64 = never,
             /// A crossing this step took more than `ttol` before its end, in
             /// a step where some process woke.
             late_cross: bool = false,
@@ -256,7 +276,7 @@ pub fn Device(comptime spec: Spec) type {
             for (ins) |u| try drive(s, spec.pins[u], .x);
             try run(s, 0);
             outputs(m, inst, s, 0, true);
-            try keep(inst, st, s);
+            try keep(m, inst, st, s);
             st.cur ^= 1;
             st.work = false;
             // Time 0 is never rejected.
@@ -270,7 +290,10 @@ pub fn Device(comptime spec: Spec) type {
         /// a transient every crossing since the last sample is delivered at
         /// its nearest tick and every tick up to `sim.t` runs; an output
         /// that moved starts its ramp at `sim.t`, where its value has not
-        /// changed, so the step never needs repeating (`.ok` always).
+        /// changed. A crossing more than `ttol` before `sim.t` in a step
+        /// that wakes a process asks the host to end the step `ttol`/2
+        /// after the earliest such crossing (`.request_reject_at`), and
+        /// sets `late_cross` for a host that queries instead.
         pub fn updateState(comptime S: type, m: *const Model, inst: *Instance, x: [n_u]f64, st: *State, sim: contract.SimState) contract.UpdateResult {
             _ = S;
             // Pair of `keep`: each boundary fits its buffer.
@@ -287,8 +310,13 @@ pub fn Device(comptime spec: Spec) type {
                 };
                 return if (moved) .{ .request_reject_at = sim.t } else .ok;
             }
-            transient(arena.allocator(), m, inst, x, st, sim.t) catch poison(inst);
-            return .ok;
+            if (profile) prof = .{};
+            const tr = transient(arena.allocator(), m, inst, x, st, sim.t) catch {
+                poison(inst);
+                return .ok;
+            };
+            if (profile and st.work) std.debug.print("vera-device-profile: t={e} rebuild_ns={d} restore_ns={d} run_ns={d} save_ns={d} look_ns={d} restored_bytes={d} saved_bytes={d} arena_bytes={d}\n", .{ sim.t, prof.rebuild, prof.restore, prof.run, prof.save, prof.look, prof.restored, prof.saved, arena.queryCapacity() });
+            return if (tr) |r| .{ .request_reject_at = r } else .ok;
         }
 
         fn static(a: std.mem.Allocator, m: *const Model, inst: *Instance, x: [n_u]f64, st: *State, t: f64) !bool {
@@ -304,13 +332,15 @@ pub fn Device(comptime spec: Spec) type {
             try run(s, s.sched.now);
             const before = inst.dc_lvl ++ inst.dc_g;
             outputs(m, inst, s, t, true);
-            try keep(inst, st, s);
+            try keep(m, inst, st, s);
             return !std.mem.eql(f64, &before, &(inst.dc_lvl ++ inst.dc_g));
         }
 
         const Edge = struct { tick: u64, pin: u32, bit: logic.Bit };
 
-        fn transient(a: std.mem.Allocator, m: *const Model, inst: *Instance, x: [n_u]f64, st: *State, t: f64) !void {
+        /// The step's run, and the time the step should have ended at when
+        /// a crossing in it ran late (`updateState`).
+        fn transient(a: std.mem.Allocator, m: *const Model, inst: *Instance, x: [n_u]f64, st: *State, t: f64) !?f64 {
             // A running engine has an accepted boundary (`birth`, `keep`).
             assert(!inst.stopped);
             assert(st.lens[st.cur] != 0);
@@ -321,7 +351,7 @@ pub fn Device(comptime spec: Spec) type {
             var n: usize = 0;
             // A crossing's time matters only if the step wakes a process: one
             // that wakes nothing runs at its secant tick, unlocated.
-            var late = false;
+            var late: f64 = inf; // The earliest late crossing.
             var woke = false;
             for (ins, 0..) |u, i| {
                 const v0 = inst.a2d_v[i];
@@ -335,11 +365,13 @@ pub fn Device(comptime spec: Spec) type {
                     if (!time.crosses(dir, v0 - th, v1 - th)) continue;
                     // The secant between the two samples, as `cross` finds it.
                     const tc = inst.a2d_t + (t - inst.a2d_t) * (th - v0) / (v1 - v0);
-                    late = late or t - tc > ttol(m);
-                    woke = woke or inst.wakes[i] & wake != 0;
+                    if (t - tc > ttol(m)) late = @min(late, tc);
                     // ponytail: a crossing that rounds past `horizon` runs at it,
                     // a tick early, rather than holding an event past `t`.
-                    edges[n] = .{ .tick = @min(@as(u64, @intFromFloat(@max(@round(ticks(tc)), 0))), horizon), .pin = u, .bit = bit };
+                    const k = @min(@as(u64, @intFromFloat(@max(@round(ticks(tc)), 0))), horizon);
+                    // Past `seen` the processes waiting are unknown: it wakes.
+                    woke = woke or inst.wakes[i] & wake != 0 or k > inst.seen;
+                    edges[n] = .{ .tick = k, .pin = u, .bit = bit };
                     n += 1;
                 }
                 inst.a2d_v[i] = v1;
@@ -347,8 +379,12 @@ pub fn Device(comptime spec: Spec) type {
             inst.a2d_t = t;
             assert(n <= edges.len); // At most two edges per input.
             const due = inst.next_ev != inf and time.tickAtOrBefore(inst.next_ev, tick) <= horizon;
-            if (late and (woke or due)) inst.late_cross = true;
-            if (n == 0 and !due) return;
+            const retry: ?f64 = if (late != inf and (woke or due)) late + ttol(m) / 2 else null;
+            if (retry) |r| {
+                inst.late_cross = true;
+                assert(r < t); // `late` is more than `ttol` before `t`.
+            }
+            if (n == 0 and !due) return retry;
             // Stable, as `std.mem.sort`, without its 28 KB block sort: at
             // most two edges per input.
             std.sort.insertion(Edge, edges[0..n], {}, struct {
@@ -357,6 +393,7 @@ pub fn Device(comptime spec: Spec) type {
                 }
             }.lt);
             const s = try open(a, st.bufs[st.cur][0..st.lens[st.cur]]);
+            const t_run = clock();
             for (edges[0..n]) |e| {
                 if (e.tick > s.sched.now) {
                     try run(s, e.tick - 1);
@@ -366,8 +403,10 @@ pub fn Device(comptime spec: Spec) type {
                 try drive(s, spec.pins[e.pin], e.bit);
             }
             try run(s, @max(horizon, s.sched.now));
+            if (profile) prof.run += clock() - t_run;
             outputs(m, inst, s, t, false);
-            try keep(inst, st, s);
+            try keep(m, inst, st, s);
+            return retry;
         }
 
         /// The engine at the boundary `saved`, or at time 0 for null, with
@@ -377,8 +416,13 @@ pub fn Device(comptime spec: Spec) type {
             // Pair of `keep`: a boundary `saveTo` wrote into `cap` bytes.
             if (saved) |b| assert(b.len != 0);
             if (saved) |b| assert(b.len <= cap);
+            const t0 = clock();
             const s = try RtState.quietState(a, spec.design, spec.units);
+            const t1 = clock();
             if (saved) |b| try s.restore(b);
+            if (profile) prof.rebuild += t1 - t0;
+            if (profile) prof.restore += clock() - t1;
+            if (profile) prof.restored += if (saved) |b| b.len else 0;
             assert(s.quiet); // No file, dump or transcript leaves the engine.
             return s;
         }
@@ -408,12 +452,7 @@ pub fn Device(comptime spec: Spec) type {
         fn outputs(m: *const Model, inst: *Instance, s: *const RtState, t: f64, static_: bool) void {
             assert(s.quiet);
             assert(s.v.len == s.x.len);
-            for (outs, 0..) |u, k| {
-                const p = spec.pins[u];
-                assert(p.out);
-                const w = s.get(p.off + p.bit / 64);
-                const at: u6 = @intCast(p.bit % 64);
-                const b: u2 = @intCast(((w.v >> at) & 1) | (((w.x >> at) & 1) << 1));
+            for (levels(s), 0..) |b, k| {
                 const lvl = switch (b) {
                     0 => m.vss,
                     1 => m.vdd,
@@ -434,10 +473,10 @@ pub fn Device(comptime spec: Spec) type {
             }
         }
 
-        /// The engine's next event, whether it stopped, which input edges
-        /// wake it, and its boundary as this step's work; a boundary longer
-        /// than `cap` fails.
-        fn keep(inst: *Instance, st: *State, s: *RtState) !void {
+        /// Whether the engine stopped, which input edges wake it, and its
+        /// boundary as this step's work; then `look` from that boundary. A
+        /// boundary longer than `cap` fails.
+        fn keep(m: *const Model, inst: *Instance, st: *State, s: *RtState) !void {
             assert(s.quiet);
             assert(s.out == s.buffers.sink); // No `capture` is left open.
             const said = s.buffers.sink.buffered();
@@ -451,23 +490,107 @@ pub fn Device(comptime spec: Spec) type {
             }
             assert(st.say_len <= say_cap);
             inst.stopped = s.sched.phase == .stopped;
-            inst.next_ev = if (s.sched.peekTime()) |k| seconds(k) else inf;
-            for (ins, 0..) |u, i| {
+            inst.wakes = wakeBits(s);
+            inst.next_ev = inf;
+            inst.land = inf;
+            inst.seen = never;
+            // A stopped engine is never run again, so its state is not kept.
+            if (inst.stopped) return;
+            const into = st.cur ^ 1;
+            const t0 = clock();
+            st.lens[into] = @intCast(try snapshot.saveTo(s, &st.bufs[into]));
+            const t1 = clock();
+            st.work = true;
+            assert(st.lens[into] != 0);
+            assert(st.lens[into] <= cap);
+            look(m, inst, s);
+            if (profile) prof.save += t1 - t0;
+            if (profile) prof.look += clock() - t1;
+            if (profile) prof.saved += st.lens[into];
+        }
+
+        /// The most event ticks `look` runs past a saved boundary before it
+        /// reports the last one as a landing: the host's cost of an internal
+        /// clock no output sees is one landing per this many of its ticks.
+        pub const look_cap = 1024;
+
+        /// `s`, at the boundary `keep` saved, run on with the inputs held
+        /// one event tick at a time, setting `next_ev`, `land` and `seen`
+        /// (see `Instance`) and adding to `wakes` every edge a process waits
+        /// on at a tick it runs. A tick that prints is visible: a transcript
+        /// line is printed when a step commits, so a run no output reads
+        /// still prints at its time. A tick that fails is reported as
+        /// `next_ev`: the run that reaches it meets the failure. `s` is
+        /// spent: its transcript was kept already, and nothing it does here
+        /// is kept.
+        fn look(m: *const Model, inst: *Instance, s: *RtState) void {
+            assert(!inst.stopped);
+            assert(inst.next_ev == inf and inst.land == inf); // `keep`'s reset.
+            assert(s.out == s.buffers.sink); // The quiet sink counts the transcript.
+            s.ahead = true; // `$stop`'s line is the kept run's to print.
+            var printed = s.buffers.sink.buffered().len;
+            var prev = levels(s);
+            var first: ?u64 = null;
+            const window = ticks(ttol(m));
+            for (0..look_cap) |_| {
+                const k = s.sched.peekTime() orelse return; // Dry: `seen` stays `never`.
+                if (first) |f| if (@as(f64, @floatFromInt(k - f)) >= window) break;
+                const was = s.sched.now;
+                run(s, k) catch {
+                    inst.seen = was;
+                    if (first == null) inst.next_ev = seconds(k);
+                    if (first == null) inst.land = seconds(k);
+                    return;
+                };
+                for (&inst.wakes, wakeBits(s)) |*w, b| w.* |= b;
+                const now = levels(s);
+                const stop = s.sched.phase == .stopped;
+                const spoke = s.buffers.sink.buffered().len != printed;
+                printed = s.buffers.sink.buffered().len;
+                if (stop or spoke or !std.mem.eql(u2, &prev, &now)) {
+                    if (first == null) inst.next_ev = seconds(k);
+                    first = first orelse k;
+                    inst.land = seconds(k);
+                    prev = now;
+                }
+                if (stop) break;
+            }
+            inst.seen = s.sched.now;
+            // `look_cap` ticks and nothing visible: land on the last.
+            if (first == null) inst.next_ev = seconds(s.sched.now);
+            if (first == null) inst.land = inst.next_ev;
+            assert(inst.land >= inst.next_ev);
+        }
+
+        /// Each output pin's (v, x) bits in the engine: 0 = 00, 1 = 10,
+        /// z = 01, x = 11.
+        fn levels(s: *const RtState) [n_out]u2 {
+            assert(s.v.len == s.x.len);
+            var b: [n_out]u2 = undefined;
+            for (outs, &b) |u, *o| {
                 const p = spec.pins[u];
+                assert(p.out);
+                const w = s.get(p.off + p.bit / 64);
+                const at: u6 = @intCast(p.bit % 64);
+                o.* = @intCast(((w.v >> at) & 1) | (((w.x >> at) & 1) << 1));
+            }
+            return b;
+        }
+
+        /// Per input, the edges a process waits on now (`Instance.wakes`).
+        fn wakeBits(s: *const RtState) [n_in]u2 {
+            var b: [n_in]u2 = undefined;
+            for (ins, &b) |u, *o| {
+                const p = spec.pins[u];
+                assert(!p.out);
                 const e = s.wakes(p.slot);
                 // An edge term sees only the slot's least significant bit.
                 const lsb = p.bit == 0;
                 const up = e.contains(.any) or lsb and e.contains(.posedge);
                 const down = e.contains(.any) or lsb and e.contains(.negedge);
-                inst.wakes[i] = @as(u2, @intFromBool(up)) | @as(u2, @intFromBool(down)) << 1;
+                o.* = @as(u2, @intFromBool(up)) | @as(u2, @intFromBool(down)) << 1;
             }
-            // A stopped engine is never run again, so its state is not kept.
-            if (inst.stopped) return;
-            const into = st.cur ^ 1;
-            st.lens[into] = @intCast(try snapshot.saveTo(s, &st.bufs[into]));
-            st.work = true;
-            assert(st.lens[into] != 0);
-            assert(st.lens[into] <= cap);
+            return b;
         }
 
         /// `query`: a crossing ran late; `commit`: this step's boundary and
@@ -510,15 +633,33 @@ pub fn Device(comptime spec: Spec) type {
             assert(st.say_len == 0);
         }
 
-        /// The next digital event or end of an output ramp after `t`.
+        /// The next visible digital event's landing (`Instance.land`) or
+        /// end of an output ramp after `t`.
         pub fn pendingBreakpoint(inst: *const Instance, t: f64) ?f64 {
-            var best = if (inst.next_ev > t) inst.next_ev else inf;
+            var best = if (inst.land > t) inst.land else inf;
             for (inst.lvl_t1 ++ inst.g_t1) |t1| {
                 if (t1 > t) best = @min(best, t1);
             }
             if (best == inf) return null;
             assert(best > t); // Never a time at or before `t`, nor a NaN.
             return best;
+        }
+
+        /// A debug flag: when set, each transient step that runs the engine
+        /// prints the split of its cost (`vera-device-profile:` on stderr):
+        /// the nanoseconds `open` spends in `quietState` (rebuild) and in
+        /// `restore`, the run, `keep`'s save and `look`, and the bytes
+        /// restored, saved and allocated.
+        const profile = false;
+        /// The current step's split while `profile` is set.
+        var prof: struct { rebuild: u64 = 0, restore: u64 = 0, run: u64 = 0, save: u64 = 0, look: u64 = 0, restored: usize = 0, saved: usize = 0 } = .{};
+
+        /// A monotonic clock in nanoseconds while `profile` is set, else 0.
+        fn clock() u64 {
+            if (!profile or @import("builtin").os.tag != .linux) return 0; // os: a comptime test; other targets get 0
+            var ts: std.os.linux.timespec = undefined; // os: analyzed only for linux with `profile` set
+            assert(std.os.linux.clock_gettime(.MONOTONIC, &ts) == 0); // os: analyzed only for linux with `profile` set
+            return @as(u64, @intCast(ts.sec)) * std.time.ns_per_s + @as(u64, @intCast(ts.nsec));
         }
 
         /// The ramp from `from` at `t0` to `to` at `t1`, at `t`.

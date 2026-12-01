@@ -159,6 +159,31 @@ pub fn planFlow(dg: *DeclGen) Error!void {
     assert(dg.reads.len == dg.need_label.len);
 }
 
+/// Whether `body`'s last statement surely lets control reach its end:
+/// false for a jump (`br`, `repeat`, `ret`, a `loop`), for a `cond_br`
+/// both of whose arms may jump, and for anything not known to fall
+/// through, so a false answer only keeps braces.
+fn fallsThrough(f: *const Function, body: []const Inst.Index, depth: u32) bool {
+    assert(depth <= Air.nesting_max + 1);
+    if (body.len == 0) return true;
+    const air = f.dg.air;
+    const i = @backingInt(body[body.len - 1]);
+    const data = air.instructions.items(.data)[i];
+    return switch (air.instructions.items(.tag)[i]) {
+        .br, .repeat, .ret, .loop => false,
+        .cond_br => blk: {
+            const x = air.extraData(Air.CondBr, data.pl_op.payload);
+            break :blk f.fallsThrough(air.body(x.end, x.data.then_body_len), depth + 1) or
+                f.fallsThrough(air.body(x.end + x.data.then_body_len, x.data.else_body_len), depth + 1);
+        },
+        .block => blk: {
+            const x = air.extraData(Air.Block, data.ty_pl.payload);
+            break :blk f.dg.need_label[i] or f.fallsThrough(air.body(x.end, x.data.body_len), depth + 1);
+        },
+        else => true, // else: a statement that does not jump
+    };
+}
+
 /// No reader yet (`DeclGen.reader`).
 const no_reader: u32 = std.math.maxInt(u32);
 
@@ -680,8 +705,11 @@ fn genInst(f: *Function, inst: Inst.Index) Error!void {
         .block => {
             const x = air.extraData(Air.Block, data.ty_pl.payload);
             // DV3: a void block no `br` names is its statements, in place
-            // (every name in it is unique to its instruction).
-            if (data.ty_pl.ty == .none and !f.dg.need_label[i]) return f.genBody(air.body(x.end, x.data.body_len));
+            // (every name in it is unique to its instruction), unless they
+            // may end in a jump: Zig refuses a statement after one in the
+            // same body, and the braces keep what follows reachable.
+            if (data.ty_pl.ty == .none and !f.dg.need_label[i] and f.fallsThrough(air.body(x.end, x.data.body_len), 0))
+                return f.genBody(air.body(x.end, x.data.body_len));
             try f.line();
             if (data.ty_pl.ty != .none and live.used[i]) {
                 try f.print("const v{d}: {f} = ", .{ i, f.typeText(inst) });

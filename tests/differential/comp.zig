@@ -28,6 +28,10 @@
 //! it in the same pass (`v_run.native`): the binary it builds for the
 //! comparison with `vera` is the one both runs need, so it is built once
 //! and each list is reported on its own; `diff-native` is that step's alias.
+//! diff-digital-device's tiebreaker verdicts are memoized across runs
+//! (`comp/memo.zig`, `comp/device.zig`) under the global Zig cache's
+//! `vera-comp-memo/`, each memo within its byte budget;
+//! `-Dcomp-memo=false` or `VERA_COMP_MEMO=0` turns the memos off.
 //! No LRM clause: this checks VerA's rewrite against VerA.
 //!
 //! Contents: tests only.
@@ -46,6 +50,7 @@ const fixture = @import("comp/fixture.zig");
 const judge = @import("comp/judge.zig");
 const device = @import("comp/device.zig");
 const yosys = @import("comp/yosys.zig");
+const memo = @import("comp/memo.zig");
 const Fixture = fixture.Fixture;
 
 /// One fixture's outcome.
@@ -89,7 +94,19 @@ const Shared = struct {
     failed: ?anyerror = null,
     /// `comp.rulings`: fixture to the clause that settles it.
     rulings: std.StringHashMapUnmanaged([]const u8),
+    memos: Memos,
 };
+
+/// The run's memos (`comp/memo.zig`) and the key part each one's entries
+/// share, read once per run (`openMemos`). A memo with no directory is off.
+const Memos = struct {
+    /// diff-digital-device's tiebreaker verdicts (`comp/device.zig`).
+    device: memo.Memo = .{ .dir = null, .budget = device_budget },
+    device_base: memo.Digest = @splat(0),
+};
+
+/// Bytes the tiebreaker memo keeps: a verdict is a line of text.
+const device_budget: u64 = 64 << 20;
 
 /// A diff-rtlil ruling whose clause starts with this: old `--emit-rtlil`
 /// preprocessed the design with front-end options of its own (no
@@ -143,6 +160,7 @@ fn runAll() !void {
     try env_interp.put("VERA_INTERPRET", "1");
     const outcomes = try arena.alloc(Outcome, picked.items.len);
     @memset(outcomes, .pending);
+    const memos = try openMemos(arena, io, env);
     const native = try arena.alloc(Outcome, if (v_run.native) picked.items.len else 0);
     @memset(native, .pending);
     var shared: Shared = .{
@@ -158,6 +176,7 @@ fn runAll() !void {
         .exe_old = try Io.Dir.cwd().realPathFileAlloc(io, options.vera, arena),
         .exe_new = try Io.Dir.cwd().realPathFileAlloc(io, options.vera_next, arena),
         .rulings = try readRulings(arena, io),
+        .memos = memos,
         .j1_every = if (options.j1_sample == 0 or v_run.flag.len != 0) std.math.maxInt(u32) else @max(1, @as(u32, @intCast(picked.items.len)) / options.j1_sample),
     };
     const t0 = Io.Clock.awake.now(io);
@@ -169,6 +188,7 @@ fn runAll() !void {
     const secs = @divTrunc(t0.durationTo(Io.Clock.awake.now(io)).toNanoseconds(), std.time.ns_per_s);
     var failures = try report(v_run.name, arena, io, picked.items[0..main_len], outcomes[0..main_len], @intCast(secs));
     if (v_run.native) failures += try report("native", arena, io, picked.items, native, @intCast(secs));
+    reportMemos(arena, io, &shared.memos);
     if (failures != 0 and !options.rebaseline) return error.DiffCompFailed;
 }
 
@@ -410,7 +430,39 @@ fn tiebreak(arena: Allocator, io: Io, f: Fixture, new: judge.Run) !bool {
 fn deviceTiebreak(arena: Allocator, s: *Shared, f: Fixture, new: judge.Run, args: []const []const u8, work: []const u8) !?[]const u8 {
     if (f.reject and new.status >= 1 and new.status <= 125) return null;
     if (new.status != 0) return "the new side builds no device";
-    return device.agrees(arena, s.io, s.env, s.exe_new, repo_env.repoRoot(), args, work, f.reject);
+    return device.agrees(arena, s.io, s.env, s.exe_new, repo_env.repoRoot(), args, work, f.reject, .{ .memo = &s.memos.device, .base = s.memos.device_base, .fixture_root = repo_env.fixtureRoot() });
+}
+
+/// Opens the memos this run uses, unless `-Dcomp-memo=false` or
+/// `VERA_COMP_MEMO=0` (or no global cache directory) turns them off, and
+/// reads the inputs every key shares once: Zig's identity and, for the
+/// device tiebreaker, `device.inputs`.
+fn openMemos(arena: Allocator, io: Io, env: *const std.process.Environ.Map) !Memos {
+    var m: Memos = .{};
+    const off = if (env.get(memo.env_off)) |v| std.mem.eql(u8, v, "0") else false;
+    if (!options.memo or off) return m;
+    const root = (try memo.cacheDir(arena, env)) orelse return m;
+    const repo = repo_env.repoRoot();
+    var zh: memo.Hasher = .init(.{});
+    try memo.hashZig(&zh, arena, io, env);
+    const zig_id = zh.finalResult();
+    if (comptime std.mem.eql(u8, v_run.flag, "--check")) {
+        var h: memo.Hasher = .init(.{});
+        h.update("diff-digital-device tiebreaker\x00");
+        try memo.hashPaths(&h, arena, io, repo, &device.inputs);
+        h.update(&zig_id);
+        m.device.dir = try std.fs.path.join(arena, &.{ root, "vera-comp-memo", "device" });
+        m.device_base = h.finalResult();
+    }
+    return m;
+}
+
+/// Prints each open memo's tally and evicts past its budget.
+fn reportMemos(arena: Allocator, io: Io, m: *Memos) void {
+    if (m.device.dir) |d| {
+        std.debug.print("memo device-tiebreak: {d} hits, {d} misses, {d} not stored ({s})\n", .{ m.device.hits.load(.monotonic), m.device.misses.load(.monotonic), m.device.refused.load(.monotonic), d });
+        m.device.evict(arena, io);
+    }
 }
 
 /// The tiebreaker of a `front_end_ruling`: old `vera` on the fixture's own
@@ -501,6 +553,7 @@ fn readList(arena: Allocator, io: Io, rel: []const u8) !std.StringHashMapUnmanag
 
 test {
     _ = judge;
+    _ = memo;
 }
 
 test "diff-comp: vera-next does what vera does on every conformance test" {

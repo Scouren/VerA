@@ -42,6 +42,7 @@ pub fn add(g: Graph, all: *Build.Step) void {
     // diff-rtlil's tiebreaker (tests/differential/comp/yosys.zig): required, never skipped.
     o.addOption([]const u8, "yosys", b.option([]const u8, "yosys", "diff-rtlil, rtlil-equiv: the Yosys executable (default `yosys` on PATH, as `nix develop .#external` has it)") orelse "yosys");
     o.addOption(bool, "rebaseline", b.option(bool, "comp-rebaseline", "diff-comp: write every disagreement to zig-out/comp.xfail.new instead of failing on it") orelse false);
+    o.addOption(bool, "memo", b.option(bool, "comp-memo", "diff-comp and its .v runs: serve results whose inputs did not change from the memos under the global Zig cache (default true; VERA_COMP_MEMO=0 also turns them off)") orelse true);
     // diff-comp itself, then the `.v` backends' runs (docs/rewrite/digital.md):
     // the same fixtures with `--run` swapped for the backend's flag, each
     // against its own xfail list. diff-digital-exe also grades list `native`

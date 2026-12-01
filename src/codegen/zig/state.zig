@@ -65,12 +65,26 @@ pub fn arrayLen(dg: *const DeclGen, i: usize) ?u32 {
 /// then the §9.21.1 snapshots: each site's samples, `table_ready` (captured
 /// this evaluation) and `table_kept` (captured at an accepted point).
 pub fn genInstanceFields(dg: *DeclGen, w: *std.Io.Writer) DeclGen.Error!void {
-    for (0..dg.device.limit_slots.len) |k| w.print("    limiter_previous__{d}: f64 = 0.0,\n", .{k}) catch return error.OutOfMemory;
-    for (dg.table_len, 0..) |n, k| w.print("    table_{d}: [{d}]f64 = @splat(0.0),\n", .{ k, n }) catch return error.OutOfMemory;
+    for (0..dg.device.limit_slots.len) |k| {
+        dg.lay(.instance, 8);
+        w.print("    limiter_previous__{d}: f64 = 0.0,\n", .{k}) catch return error.OutOfMemory;
+    }
+    for (dg.table_len, 0..) |n, k| {
+        if (n != 0) dg.lay(.instance, 8 * @as(u64, n));
+        w.print("    table_{d}: [{d}]f64 = @splat(0.0),\n", .{ k, n }) catch return error.OutOfMemory;
+    }
+    if (dg.table_len.len != 0) dg.lay(.instance, 2 * dg.table_len.len);
     if (dg.table_len.len != 0) w.print("    table_ready: [{0d}]bool = @splat(false),\n    table_kept: [{0d}]bool = @splat(false),\n", .{dg.table_len.len}) catch return error.OutOfMemory;
-    for (try ops.fields(dg)) |o| w.print("    {s}: {s} = {s},\n", .{ o.name, o.ty, o.default }) catch return error.OutOfMemory;
+    for (try ops.fields(dg)) |o| {
+        try dg.layTerm(.instance, o.ty);
+        w.print("    {s}: {s} = {s},\n", .{ o.name, o.ty, o.default }) catch return error.OutOfMemory;
+    }
     try ops.genInstance(dg, w);
     for (dg.held_field, 0..) |field, i| if (field) |f| {
+        if (isStr(dg, i))
+            try dg.layTerm(.instance, try std.fmt.allocPrint(dg.arena, "K.str.ZStrHeldN({d})", .{try strings.capOf(dg, i)}))
+        else
+            dg.lay(.instance, 8 * @as(u64, arrayLen(dg, i) orelse 1));
         w.print("    {s}: ", .{f}) catch return error.OutOfMemory;
         try writeType(dg, w, i);
         w.writeAll(" = ") catch return error.OutOfMemory;

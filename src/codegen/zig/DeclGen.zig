@@ -106,6 +106,10 @@ sunk: []bool = &.{},
 /// written. Per `block`: some written `br` names its label.
 omit_br: []bool = &.{},
 need_label: []bool = &.{},
+/// K6: `Model`'s and `Instance`'s bytes as codegen lays them out, one
+/// entry per field it writes (`lay`), asserted against `@sizeOf`.
+layout: [2]Layout = .{ .{}, .{} },
+
 /// Per §9.21.1 snapshot site (a `$table_model` call's `site - 1`): its
 /// sample count, the length of `Instance.table_<k>` (`state.plan`).
 table_len: []u32 = &.{},
@@ -113,6 +117,17 @@ table_len: []u32 = &.{},
 op_sites: []const ops.Site = &.{},
 /// §9.7.3 the `$fatal`/`$error` status sites (`status.plan`).
 status_sites: []const status.Site = &.{},
+
+/// The two structs K6 sizes.
+pub const Struct = enum(u1) { model, instance };
+
+/// One struct's fields as sizes: bytes codegen knows, slices (pointer
+/// width), and the types other tables name (`@sizeOf` of their text).
+pub const Layout = struct {
+    bytes: u64 = 0,
+    slices: u32 = 0,
+    terms: std.ArrayList([]const u8) = .empty,
+};
 
 /// A parameter with no `given__` bit.
 pub const no_bit: u32 = std.math.maxInt(u32);
@@ -297,6 +312,7 @@ fn genModel(dg: *DeclGen, w: *std.Io.Writer) Error!void {
     for (d.params.items(.name), d.params.items(.default), d.params.items(.derive), d.params.items(.ty)) |n, def, der, ty| {
         if ((def == InternPool.Index.undef or def == .none) and der != .none) {
             // `derive` computes it from the card before any reader.
+            if (ty == .string) dg.laySlices(.model, 1) else dg.lay(.model, 8);
             try dg.print(w, "    {f}: {s},\n", .{
                 Ident{ .name = dg.ip.stringToSlice(n) },
                 switch (ty) {
@@ -309,6 +325,7 @@ fn genModel(dg: *DeclGen, w: *std.Io.Writer) Error!void {
         }
         if (def == InternPool.Index.undef or def == .none) return dg.fail("parameter `{s}`'s default does not fold", .{dg.ip.stringToSlice(n)});
         try dg.print(w, "    {f}: ", .{Ident{ .name = dg.ip.stringToSlice(n) }});
+        if (dg.ip.indexToKey(def) == .str) dg.laySlices(.model, 1) else dg.lay(.model, 8);
         switch (dg.ip.indexToKey(def)) {
             .float => |x| try dg.print(w, "f64 = {f},\n", .{Real{ .x = x }}),
             // §3.4.6 a string parameter: its text.
@@ -320,27 +337,82 @@ fn genModel(dg: *DeclGen, w: *std.Io.Writer) Error!void {
             else => return dg.fail("parameter `{s}` is not a number", .{dg.ip.stringToSlice(n)}), // else: a string, an array or an aggregate
         }
     }
-    for (calls.host_params, 0..) |h, k| if (dg.host_params & (@as(u8, 1) << @intCast(k)) != 0)
+    for (calls.host_params, 0..) |h, k| if (dg.host_params & (@as(u8, 1) << @intCast(k)) != 0) {
+        dg.lay(.model, 8);
         try dg.print(w, "    /// §9.15 `$simparam(\"{s}\")`, host-written.\n    {s}: f64 = {f},\n", .{ h.name, h.field, Real{ .x = h.default } });
+    };
+    dg.lay(.model, 8);
     try dg.print(w, "    temperature__: f64 = 300.15,\n", .{});
     // §9.15 Table 9-28 through the GPU-safe channel: indices into the host's
     // `contract.host_strings`, 0 ("not written") unless the host writes them.
-    if (dg.host_strings) try dg.print(w, "    cwd_idx__: u32 = 0,\n    analysis_name_idx__: u32 = 0,\n", .{});
+    if (dg.host_strings) {
+        dg.lay(.model, 8);
+        try dg.print(w, "    cwd_idx__: u32 = 0,\n    analysis_name_idx__: u32 = 0,\n", .{});
+    }
     // §9.19 bit k: the host's card connects port k; all ones unless it
     // writes the mask (the old device's field).
-    if (dg.port_connected) try dg.print(w, "    port_connected__: u64 = std.math.maxInt(u64),\n", .{});
+    if (dg.port_connected) {
+        dg.lay(.model, 8);
+        try dg.print(w, "    port_connected__: u64 = std.math.maxInt(u64),\n", .{});
+    }
     // `given__` is the last field: `genGiven` writes declarations after it.
     try dg.genGiven(w);
     try dg.print(w, "}};\n", .{});
+    dg.lay(.instance, 8);
     try dg.print(w, "\n/// §6.3.6 the instance.\npub const Instance = struct {{\n    mfactor: f64 = 1.0,\n", .{});
     // §9.15 where a CPU host writes its working directory and analysis name.
-    if (dg.host_strings) try dg.print(w, "    cwd: []const u8 = \"\",\n    analysis_name: []const u8 = \"\",\n", .{});
+    if (dg.host_strings) {
+        dg.laySlices(.instance, 2);
+        try dg.print(w, "    cwd: []const u8 = \"\",\n    analysis_name: []const u8 = \"\",\n", .{});
+    }
     // §9.12 the invocation's arguments in supplied order, host-written.
-    if (dg.plusargs) try dg.print(w, "    plusargs: []const [:0]const u8 = &.{{}},\n", .{});
+    if (dg.plusargs) {
+        dg.laySlices(.instance, 1);
+        try dg.print(w, "    plusargs: []const [:0]const u8 = &.{{}},\n", .{});
+    }
     try state.genInstanceFields(dg, w);
     try status.genInstanceFields(dg, w);
     try dg.print(w, "}};\n", .{});
+    try dg.genLayout(w);
     try dg.genDerive(w);
+}
+
+/// K6: adds a field of `bytes` to struct `s`.
+pub fn lay(dg: *DeclGen, s: Struct, bytes: u64) void {
+    assert(bytes != 0);
+    assert(bytes % 4 == 0 or bytes < 8);
+    dg.layout[@backingInt(s)].bytes += bytes;
+}
+
+/// K6: adds `n` slice fields to struct `s`.
+pub fn laySlices(dg: *DeclGen, s: Struct, n: u32) void {
+    assert(n != 0);
+    assert(n <= 3);
+    dg.layout[@backingInt(s)].slices += n;
+}
+
+/// K6: adds a field typed by another table's text `ty` to struct `s`.
+pub fn layTerm(dg: *DeclGen, s: Struct, ty: []const u8) Error!void {
+    assert(ty.len != 0);
+    assert(std.mem.indexOfScalar(u8, ty, '\n') == null);
+    try dg.layout[@backingInt(s)].terms.append(dg.arena, ty);
+}
+
+/// K6: asserts `Model`'s and `Instance`'s sizes against the fields codegen
+/// laid out, so a field whose width changes without its table fails the
+/// device's build. Every field's size is a multiple of its alignment, and
+/// Zig orders an auto-layout struct by alignment, so the only padding is
+/// at the end, to `f64`'s alignment (each struct holds an `f64`).
+fn genLayout(dg: *DeclGen, w: *std.Io.Writer) Error!void {
+    assert(dg.layout[0].bytes >= 8 and dg.layout[1].bytes >= 8);
+    try dg.print(w, "\n// K6: the sizes codegen laid out.\ncomptime {{\n", .{});
+    for (dg.layout, [2][]const u8{ "Model", "Instance" }) |l, name| {
+        try dg.print(w, "    std.debug.assert(@sizeOf({s}) == std.mem.alignForward(usize, {d}", .{ name, l.bytes });
+        if (l.slices != 0) try dg.print(w, " + {d} * @sizeOf([]const u8)", .{l.slices});
+        for (l.terms.items) |t| try dg.print(w, " + @sizeOf({s})", .{t});
+        try dg.print(w, ", @alignOf(f64)));\n", .{});
+    }
+    try dg.print(w, "}}\n", .{});
 }
 
 /// Numbers `given_bit`: each parameter the body reads through
@@ -375,6 +447,7 @@ fn genGiven(dg: *DeclGen, w: *std.Io.Writer) Error!void {
     var n: u32 = 0;
     for (dg.given_bit) |b| n += @intFromBool(b != no_bit);
     if (n == 0) return;
+    try dg.layTerm(.model, try std.fmt.allocPrint(dg.arena, "std.StaticBitSet({d})", .{n}));
     try dg.print(w, "    /// §9.19 bit k: the host's card named `given_params[k]` (`setGiven`).\n    given__: std.StaticBitSet({d}) = .empty,\n    pub const given_params = [_][]const u8{{", .{n});
     for (dg.given_bit, dg.device.params.items(.name)) |b, name| if (b != no_bit) try dg.print(w, " \"{f}\",", .{Ident{ .name = dg.ip.stringToSlice(name) }});
     try dg.print(w,

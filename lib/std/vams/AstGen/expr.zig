@@ -17,6 +17,7 @@ const assert = std.debug.assert;
 const Ast = @import("../Ast.zig");
 const Vir = @import("../Vir.zig");
 const AstGen = @import("../AstGen.zig");
+const attr_decl = @import("decl.zig");
 const number_literal = @import("../number_literal.zig");
 const Token = @import("../tokenizer.zig").Token;
 const Inst = Vir.Inst;
@@ -221,7 +222,10 @@ fn call(ag: *AstGen, scope: *Scope, node: Node.Index) Error!Inst.Ref {
     } else null;
     if (sys_name) |name| {
         const args = try argRefs(ag, scope, slots);
+        // §2.9 an attribute instance between the name and the `(` (main token).
+        const attrs = try attr_decl.prefixAttrs(ag, scope, tree.nodeMainToken(node));
         const r = try ag.addPl(.call_sys, node, Inst.SysCall{ .name = try ag.string(name), .args = args });
+        if (attrs.len != 0) try ag.call_attrs.append(ag.arena, .{ .inst = r.toIndex().?, .attrs = attrs });
         // §10.3 the `default_transition` in force at this call.
         if (std.mem.eql(u8, name, "transition")) if (ag.transitionAt(tree.tokenStart(tree.nodeMainToken(node)))) |v|
             try ag.transitions.append(ag.arena, .{ .inst = r.toIndex().?, .value = .init(v) });

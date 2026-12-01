@@ -9,7 +9,7 @@
 //! constant argument), §9.17.2 (`$bound_step`).
 //!
 //! Contents:
-//! - `pub const Delay = struct { len, freezes, sampled, maxd }`
+//! - `pub const Delay = struct { len, freezes, sampled, maxd, quad }`
 //! - `pub fn plan(dg: *const DeclGen, args: []const Air.Inst.Ref) Delay`
 //! - `pub fn fields(dg: *DeclGen, k: usize, d: Delay, out: *std.ArrayList(ops.Field)) DeclGen.Error!void`
 //! - `pub fn dynamic(dg: *const DeclGen, ref: Air.Inst.Ref) bool`
@@ -26,9 +26,11 @@ const Ref = Air.Inst.Ref;
 const Error = DeclGen.Error;
 
 /// One site's shape: its ring length, whether td is a frozen signal
-/// (two arguments, td not a constant), whether maxdelay is a latched
-/// signal, and whether the call has a maxdelay at all.
-pub const Delay = struct { len: u32 = hist_len, freezes: bool = false, sampled: bool = false, maxd: bool = false };
+/// (no maxdelay, td not a constant), whether maxdelay is a latched
+/// signal, whether the call has a maxdelay at all, and whether VerA's
+/// `(* vera_interp = 2 *)` reads the ring quadratically (Sema's 4th
+/// operand).
+pub const Delay = struct { len: u32 = hist_len, freezes: bool = false, sampled: bool = false, maxd: bool = false, quad: bool = false };
 
 /// The ring of a site with no constant `maxdelay`, in samples (the old
 /// `instance.zig`'s `hist_len`).
@@ -39,10 +41,13 @@ const hist_max: u32 = 16384;
 
 /// The shape of `absdelay(args)`.
 pub fn plan(dg: *const DeclGen, args: []const Ref) Delay {
-    assert(args.len >= 2 and args.len <= 3);
-    var d: Delay = .{ .maxd = args.len == 3 };
-    if (args.len == 2) d.freezes = dynamic(dg, args[1]);
-    if (args.len == 3) {
+    assert(args.len >= 2 and args.len <= 4);
+    // Sema's quadratic call is `in, td, maxdelay or .none, 1.0`.
+    const quad = args.len == 4;
+    assert(!quad or args[3] != .none);
+    var d: Delay = .{ .maxd = args.len >= 3 and args[2] != .none, .quad = quad };
+    if (!d.maxd) d.freezes = dynamic(dg, args[1]);
+    if (d.maxd) {
         d.sampled = dynamic(dg, args[2]);
         // `ceil(maxdelay / hist_min_step) + 2` samples, the parameter's
         // default for a parameter, within [hist_len, hist_max].
@@ -79,7 +84,8 @@ pub fn genEval(f: *Function, k: usize, d: Delay, args: []const Ref, m: Liveness.
     // small signal analysis": read live, clamped by maxdelay.
     try f.print("), ", .{});
     try clamp(f, args, null, d);
-    try f.print(") else K.ac.zSs(F.zL(S, 0x{f}), sim.kind, K.ops.zAbsdelay(F.zL(S, 0x{f}), F.zLw(S, 0x{f}, ", .{ m, m, m });
+    // VerA's `vera_interp = 2`: the parabola through the ring (`zAbsdelayQ`).
+    try f.print(") else K.ac.zSs(F.zL(S, 0x{f}), sim.kind, K.{s}(F.zL(S, 0x{f}), F.zLw(S, 0x{f}, ", .{ m, if (d.quad) "storage.zAbsdelayQ" else "ops.zAbsdelay", m, m });
     try f.real(args[0]);
     try f.print("), &inst.op{0d}__t, &inst.op{0d}__v, inst.op{0d}__head, sim.t, sim.dt, ", .{k});
     try clamp(f, args, k, d);

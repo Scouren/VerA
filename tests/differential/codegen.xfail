@@ -71,8 +71,6 @@ verilog-ams/ch12_vpi_routines/sampnhold.va codegen: a call of a user function (c
 verilog-ams/ch12_vpi_routines/square_law.va codegen: a call of a user function (callee 4294967295)
 verilog-ams/ch12_vpi_routines/two_sites.va codegen: a call of a user function (callee 4294967295)
 netlist/hdl/veriloga_limit.assets/va_limit_state.va codegen: a §5.6.1.2 path latch (`path_prev`)
-verilog-a/ch04_expressions/absdelay_vera_interp_quadratic.va point 2: display record value 1: old -3.252357221615589e0, new -3.2516766450323726e0
-verilog-a/ch04_expressions/absdelay_vera_interp_quadratic_uneven.va point 2: display record value 1: old 9.436303503529176e-1, new 9.42718491909365e-1
 verilog-a/ch04_expressions/filter_parameter_arrays.va codegen: a call of `laplace_nd`
 verilog-a/ch04_expressions/laplace_dynamic_coefficient_sampled.va codegen: a call of `laplace_nd`
 verilog-a/ch04_expressions/laplace_nd_zero_padded_coefficients.va codegen: a call of `laplace_nd`

@@ -314,6 +314,9 @@ fn block(s: *Sema, b: *Block, x: Inst.Block) Allocator.Error!void {
     defer b.nodiff = outer_nodiff;
     const outer_timepoint = b.timepoint;
     defer b.timepoint = outer_timepoint;
+    const outer_interp = b.interp;
+    defer b.interp = outer_interp;
+    if (try @import("op.zig").interp(s, b, x.attrs, .none)) |q| b.interp = q;
     try @import("timepoint.zig").enter(s, b, x.attrs);
     for (b.unit.vir.list(Inst.Attr, x.attrs)) |a| if (std.mem.eql(u8, b.unit.vir.string(a.name), "vera_nodiff")) {
         if (a.value.len == 0) {

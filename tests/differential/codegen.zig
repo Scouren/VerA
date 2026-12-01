@@ -20,7 +20,9 @@
 //!   point in [-40, 40], past the versioned units' default box; every
 //!   unknown 0 at a device's `sides.releases` points when it calls §4.5.4
 //!   `idt` with an assert, so the assert is held and released; every real
-//!   parameter near its default inside its ranges; a time in [0, 1 ms]):
+//!   parameter near its default inside its ranges; a time in [0, 1 ms],
+//!   at uneven steps when the device calls a §4.5.11/§4.5.12 filter,
+//!   `sides.timeOf`):
 //!   the residual rows, their Jacobian (with `jac_const`), the reactive rows
 //!   and theirs, bit for bit (NaN as NaN), save the named libm and fast-math
 //!   ulp bounds below; after the accept, the §9.17.2 breakpoints and step
@@ -726,7 +728,7 @@ fn compare(arena: Allocator, r: Ready, old_fn: RunFn, new_fn: RunFn, ver_fn: ?Ru
         // points stay as they were).
         if (r.card.holds and sides.releases(p)) @memset(x, 0.0);
         // A transient: the points in time order, each accepted.
-        const t = @as(f64, @floatFromInt(p)) * 1e-6;
+        const t = sides.timeOf(p, r.card.filters);
         _ = rand.float(f64);
         // The versioned device's fast body runs inside the box: its values
         // may move by fast-math's reassociation, bounded by `fast_ulps`;

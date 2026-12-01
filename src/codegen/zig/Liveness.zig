@@ -262,6 +262,11 @@ pub fn effect(air: Air, tag: Inst.Tag, data: Inst.Data) bool {
             if (callee > std.math.maxInt(@typeInfo(SysFn.Tag).@"enum".tag_type)) return false;
             const fn_tag: SysFn.Tag = @fromBackingInt(@intCast(callee));
             if (fn_tag == .transition or fn_tag == .slew or fn_tag == .@"idt$hold" or fn_tag == .idtmod or fn_tag == .last_crossing or fn_tag == .absdelay) return true;
+            // §4.5.11/§4.5.12 a filter's input feeds its history (`ops/filter.zig`).
+            switch (fn_tag) {
+                .laplace_zd, .laplace_zp, .laplace_nd, .laplace_np, .zi_zd, .zi_zp, .zi_nd, .zi_np => return true,
+                else => {}, // else: not a filter
+            }
             // §5.10.3 an event records its input for `updateState` (`ops/events.zig`).
             if (fn_tag == .cross or fn_tag == .above or fn_tag == .timer) return true;
             if (fn_tag == .@"$fatal" or fn_tag == .@"$error") return true;

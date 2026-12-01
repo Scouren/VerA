@@ -9,6 +9,7 @@
 //! - `pub const Card = struct`, `pub const New = union(enum)`
 //! - `pub fn old(gpa: Allocator, arena: Allocator, path: []const u8, source: []const u8, include: []const []const u8) !?[]const u8`
 //! - `pub fn releases(p: usize) bool`
+//! - `pub fn timeOf(p: usize, uneven: bool) f64`
 //! - `pub fn picked(rel: []const u8, filter: []const u8) bool`
 //! - `pub fn new(gpa: Allocator, arena: Allocator, io: Io, path: []const u8, source: []const u8, include: []const []const u8) !New`
 
@@ -55,7 +56,33 @@ pub const Card = struct {
     /// so an assert that reads one is both held and released across
     /// accepted steps, by the call's presence, never the fixture's name.
     holds: bool = false,
+    /// Whether the device calls a §4.5.11 `laplace_*` or §4.5.12 `zi_*`
+    /// filter: the oracle then accepts its points at `timeOf`'s uneven
+    /// steps, so a cascade advances by more than one dt and a Z-filter is
+    /// evaluated between its sample instants, at them and across several,
+    /// by the calls' presence, never the fixture's name.
+    filters: bool = false,
 };
+
+/// Point `p`'s time: `p` µs, or `uneven` (a `filters` device) a cycle of four
+/// uneven accepted steps that lands on the 1 µs grid, 0.5 ns and 0.75 ns
+/// past it (between the samples of a 1 ns or 2 ns Z-filter, so it holds),
+/// then a quarter µs on (across many), so dt is 0.5 ns, 0.25 ns, ~0.25 µs
+/// and ~0.75 µs in turn.
+pub fn timeOf(p: usize, uneven: bool) f64 {
+    const us: f64 = @floatFromInt(p);
+    if (!uneven) return us * 1e-6;
+    const base: f64 = @floatFromInt(p - p % 4);
+    const t = switch (p % 4) {
+        0 => base * 1e-6,
+        1 => base * 1e-6 + 0.5e-9,
+        2 => base * 1e-6 + 0.75e-9,
+        3 => (base + 0.25) * 1e-6 + 0.5e-9,
+        else => unreachable,
+    };
+    assert(t >= 0 and t <= us * 1e-6);
+    return t;
+}
 
 /// Whether point `p` of a `holds` device is a release point: every unknown
 /// 0, three accepted steps of every eight, after a held one.
@@ -191,7 +218,7 @@ pub fn new(gpa: Allocator, arena: Allocator, io: Io, path: []const u8, source: [
             return .{ .ok = .{
                 .text = try arena.dupe(u8, out.text),
                 .versioned = if (vr) |v| try arena.dupe(u8, v.ok.text) else null,
-                .card = .{ .names = names.items, .defaults = defaults.items, .ranges = ranges.items, .n_u = @intCast(a.device.nodes.len), .box = box, .arg_of = arg_of.items, .args = args, .fd_skip = fd_skip, .holds = holds(&a.air) },
+                .card = .{ .names = names.items, .defaults = defaults.items, .ranges = ranges.items, .n_u = @intCast(a.device.nodes.len), .box = box, .arg_of = arg_of.items, .args = args, .fd_skip = fd_skip, .holds = holds(&a.air), .filters = filters(&a.air) },
                 .optimized = optimized,
                 .roots = @intCast(f.verdict.modes.len),
             } };
@@ -243,6 +270,20 @@ fn regions(comptime T: type, arena: Allocator, src: anytype) ![]const events.Reg
         },
     };
     return out;
+}
+
+/// Whether `air` calls a §4.5.11/§4.5.12 filter.
+fn filters(air: *const Air) bool {
+    const tags = air.instructions.items(.tag);
+    const data = air.instructions.items(.data);
+    assert(tags.len == data.len);
+    const Tag = vams.SysFn.Tag;
+    for (tags, data) |tag, d| {
+        if (tag != .call) continue;
+        const callee = air.extraData(Air.Call, d.ty_pl.payload).data.callee;
+        for ([_]Tag{ .laplace_zd, .laplace_zp, .laplace_nd, .laplace_np, .zi_zd, .zi_zp, .zi_nd, .zi_np }) |f| if (callee == @backingInt(f)) return true;
+    }
+    return false;
 }
 
 /// Whether `air` calls `idt$hold` (§4.5.4 `idt` with an assert).

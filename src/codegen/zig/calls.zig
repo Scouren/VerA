@@ -301,6 +301,9 @@ pub fn gen(f: *Function, inst: Air.Inst.Index, tag: SysFn.Tag, args: []const Ref
         .idtmod => try ops.gen(f, inst, .idtmod, args),
         .last_crossing => try ops.gen(f, inst, .last_crossing, args),
         .absdelay => try ops.gen(f, inst, .absdelay, args),
+        // §4.5.11/§4.5.12 a filter's cascade (`ops/filter.zig`).
+        .laplace_zd, .laplace_zp, .laplace_nd, .laplace_np => try ops.gen(f, inst, .laplace, args),
+        .zi_zd, .zi_zp, .zi_nd, .zi_np => try ops.gen(f, inst, .zi, args),
         // §5.10.3 the monitored events (`ops/events.zig`).
         .cross => try ops.gen(f, inst, .cross, args),
         .above => try ops.gen(f, inst, .above, args),

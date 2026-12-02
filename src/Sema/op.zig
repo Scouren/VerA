@@ -6,7 +6,8 @@
 //! with `q = -x`, `idt(x)` the unknown with `f = -x`, or `v - ic` at the
 //! static point when an initial condition is given); the others are a
 //! `call` of their real operands, a coefficient vector as its length and
-//! its elements. An operator that keeps state (all but `ddx`, `limexp`)
+//! its elements (a §4.5.11/§4.5.12 filter planned as a cascade,
+//! `filter.zig`). An operator that keeps state (all but `ddx`, `limexp`)
 //! under a condition that changes during the analysis is E0514.
 //! Cites: VAMS-2023 §4.5, §4.5.1, §4.5.2, §4.5.3, §4.5.4, §4.5.13,
 //! §4.5.14, Table 4-19, Table 4-20.
@@ -81,6 +82,8 @@ pub fn lower(s: *Sema, b: *Block, tag: SysFn.Tag, args: []const Inst.Ref, src: I
         const v = try expr.lower(s, b, a);
         try vals.append(s.arena, if (v.ty == .string) v.ref else try expr.coerce(s, b, v, .real));
     }
+    // §4.5.11/§4.5.12 the cascade's sections (`filter.zig`).
+    if (coef) return .{ .ref = try expr.call(s, b, @backingInt(tag), .real, try @import("filter.zig").plan(s, tag, vals.items)), .ty = .real };
     switch (tag) {
         .ddt => return .{ .ref = try ddt(s, b, vals.items[0]), .ty = .real },
         .idt => return .{ .ref = try idt(s, b, vals.items), .ty = .real },
@@ -296,6 +299,7 @@ pub fn vectorArg(s: *Sema, b: *Block, r: Inst.Ref, out: *std.ArrayList(Ref)) All
             try out.append(s.arena, .fromIntern(try decl.intern(s, .{ .int = @intCast(arr.slots.len) })));
             for (arr.slots) |slot| {
                 const v = try s.addInst(b, .{ .tag = .load, .data = .{ .un_op = .fromIndex(slot) } });
+                if (s.static_slots.contains(slot)) try s.static_loads.put(s.arena, v.toIndex().?, {});
                 try out.append(s.arena, try expr.coerce(s, b, .{ .ref = v, .ty = arr.ty }, .real));
             }
             return true;

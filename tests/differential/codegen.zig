@@ -20,7 +20,9 @@
 //!   point in [-40, 40], past the versioned units' default box; every
 //!   unknown 0 at a device's `sides.releases` points when it calls §4.5.4
 //!   `idt` with an assert, so the assert is held and released; every real
-//!   parameter near its default inside its ranges; a time in [0, 1 ms]):
+//!   parameter near its default inside its ranges; a time in [0, 1 ms],
+//!   at uneven steps when the device calls a §4.5.11/§4.5.12 filter,
+//!   `sides.timeOf`):
 //!   the residual rows, their Jacobian (with `jac_const`), the reactive rows
 //!   and theirs, bit for bit (NaN as NaN), save the named libm and fast-math
 //!   ulp bounds below; after the accept, the §9.17.2 breakpoints and step
@@ -60,6 +62,16 @@ const ulps = @import("codegen/ulps.zig");
 
 /// Seeded points per fixture.
 const points = 1000;
+/// Point `p` takes every parameter-array element at its default when
+/// `p % defaults_every == defaults_at`: a draw that breaks a root array's
+/// conjugate pairs leaves both sides NaN, and these points compare the
+/// array the fixture states.
+const defaults_every = 8;
+const defaults_at = 2;
+comptime {
+    assert(defaults_at < defaults_every);
+    assert(points >= defaults_every);
+}
 /// Fixtures per library, on average: each `zig` child analyses them all.
 /// Batches are cut by `hash(rel) % batch_target == 0` (R2,
 /// research/builds.md), not position, so a fixture joining or leaving the
@@ -720,13 +732,26 @@ fn compare(arena: Allocator, r: Ready, old_fn: RunFn, new_fn: RunFn, ver_fn: ?Ru
                 },
             }
         };
+        // Every eighth point takes each parameter-array element at its
+        // default: the draws above move each entry alone, so an array that
+        // holds §4.5.11/§4.5.12 conjugate roots (`r[0]`..`r[7]` are separate
+        // entries) loses its pairs and both sides read NaN at every drawn
+        // point, which compares nothing (`sameBits` matches NaN with NaN).
+        // Scalars keep their draws, and the draws still run, so the other
+        // points stay as they were.
+        if (p % defaults_every == defaults_at) {
+            assert(r.card.elements.len == vals.len);
+            for (vals, r.card.defaults, r.card.elements) |*v, def, el| {
+                if (el) v.* = def;
+            }
+        }
         for (r.card.arg_of, vals) |k, v| args[k] = v;
         // §4.5.4 an assert read off an unknown is released here and held
         // at the other points (the draws above still run, so the other
         // points stay as they were).
         if (r.card.holds and sides.releases(p)) @memset(x, 0.0);
         // A transient: the points in time order, each accepted.
-        const t = @as(f64, @floatFromInt(p)) * 1e-6;
+        const t = sides.timeOf(p, r.card.filters);
         _ = rand.float(f64);
         // The versioned device's fast body runs inside the box: its values
         // may move by fast-math's reassociation, bounded by `fast_ulps`;

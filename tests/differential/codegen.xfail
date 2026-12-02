@@ -9,24 +9,6 @@ verilog-a/annex_d_standard_definitions/electrical_definitions.va point 0: row 2:
 verilog-a/ch01_intro/flow_signal_flow.va point 0: row 1: old 2.000578565135318e0, new -3.5679308067735205e-1
 verilog-a/ch01_intro/signal_flow_single_nature_contributions.va point 0: row 2: old -1.1524062148530296e0, new -4.6680035262893504e-1
 verilog-a/ch03_data_types/dependent_control_unknown_local.va codegen: parameter `amount`'s default does not fold
-verilog-a/ch04_expressions/filter_null_zeros_argument.va codegen: a call of `laplace_zp`
-verilog-a/ch04_expressions/laplace_ac_response.va codegen: a call of `laplace_nd`
-verilog-a/ch04_expressions/laplace_filters.va codegen: a call of `laplace_zp`
-verilog-a/ch04_expressions/laplace_nd_dc_gain.va codegen: a call of `laplace_nd`
-verilog-a/ch04_expressions/laplace_nd_ramp_response.va codegen: a call of `laplace_nd`
-verilog-a/ch04_expressions/laplace_nd_slow_pole_holds_dc_gain.va codegen: a call of `laplace_nd`
-verilog-a/ch04_expressions/laplace_np_dc_gain.va codegen: a call of `laplace_np`
-verilog-a/ch04_expressions/laplace_np_real_pole_zero_imaginary.va codegen: a call of `laplace_np`
-verilog-a/ch04_expressions/laplace_transcendental_coefficient.va codegen: a call of `laplace_nd`
-verilog-a/ch04_expressions/laplace_zd_conjugate_zeros.va codegen: a call of `laplace_zd`
-verilog-a/ch04_expressions/laplace_zp_dynamic_pole_sampled.va codegen: a call of `laplace_zp`
-verilog-a/ch04_expressions/laplace_zp_lrm_example.va codegen: a call of `laplace_zp`
-verilog-a/ch04_expressions/z_transform_filters.va codegen: a call of `zi_nd`
-verilog-a/ch04_expressions/zi_ac_response.va codegen: a call of `zi_nd`
-verilog-a/ch04_expressions/zi_dc_gains.va codegen: a call of `zi_zp`
-verilog-a/ch04_expressions/zi_nd_output_at_sample_instant.va codegen: a call of `zi_nd`
-verilog-a/ch04_expressions/zi_sampling_period.va codegen: a call of `zi_zp`
-verilog-a/ch04_expressions/zi_transition_time_and_first_transition.va codegen: a call of `zi_nd`
 verilog-a/ch05_analog_behavior/batch_per_instance_state.va codegen: a §5.6.1.2 path latch (`path_prev`)
 verilog-a/ch05_analog_behavior/held_through_output_actual_seed_and_scan.va codegen: a call of `$random`
 verilog-a/ch05_analog_behavior/static_switch_elision.va point 0: row 0: old -1.2127341526823923e0, new -2.7449707269606796e0
@@ -59,8 +41,6 @@ verilog-a/ch09_system_tasks/rng_reference_large_count.va codegen: a call of `$rd
 verilog-a/ch09_system_tasks/rng_short_circuit.va codegen: a call of `$rdist_exponential`
 verilog-a/ch10_directives/compact_modeling_macro_implies_its_extensions.va the new device does not build: n6.zig:75: unused local constant
 verilog-a/combined/optional_port_environment.va the new device does not build: n20.zig:56: unused local constant
-verilog-a/exhaustive/laplace_dc_gain.va codegen: a call of `laplace_nd`
-verilog-a/exhaustive/zi_sample_hold.va codegen: a call of `zi_nd`
 verilog-ams/ch09_system_tasks/error_in_analog_initial_stops_after_initialization.va point 1: display record value 1: old 2e0, new 0e0
 verilog-ams/ch09_system_tasks/fatal_in_analog_initial_skips_simulation.va point 1: display record value 1: old 1e0, new 0e0
 verilog-ams/ch12_vpi_routines/analog_systf_sampler_call.va codegen: a call of a user function (callee 4294967295)
@@ -71,12 +51,6 @@ verilog-ams/ch12_vpi_routines/sampnhold.va codegen: a call of a user function (c
 verilog-ams/ch12_vpi_routines/square_law.va codegen: a call of a user function (callee 4294967295)
 verilog-ams/ch12_vpi_routines/two_sites.va codegen: a call of a user function (callee 4294967295)
 netlist/hdl/veriloga_limit.assets/va_limit_state.va codegen: a §5.6.1.2 path latch (`path_prev`)
-verilog-a/ch04_expressions/filter_parameter_arrays.va codegen: a call of `laplace_nd`
-verilog-a/ch04_expressions/laplace_dynamic_coefficient_sampled.va codegen: a call of `laplace_nd`
-verilog-a/ch04_expressions/laplace_nd_zero_padded_coefficients.va codegen: a call of `laplace_nd`
-verilog-a/ch04_expressions/laplace_np_parameter_roots_unpaired_is_nan.va codegen: a call of `laplace_np`
-verilog-a/ch04_expressions/laplace_zp_parameter_roots_ac.va codegen: a call of `laplace_zp`
-verilog-a/ch04_expressions/laplace_zp_parameter_roots_step.va codegen: a call of `laplace_zp`
 verilog-a/ch05_analog_behavior/static_switch_port_probe.va point 0: row 0: old -2.765443252017439e-3, new 7.597277146521964e-1
 verilog-a/ch09_system_tasks/status_ops.va point 3: noise PSD at 1 Hz, branch 1: old 4e-21, new 3.999999999999999e-21
 verilog-a/ch09_system_tasks/table_snapshot_collapse.va point 0: row 0: old -8.335453916954151e3, new -5.416562952833606e-1
@@ -84,11 +58,8 @@ verilog-a/ch09_system_tasks/table_status.va the new device does not build: n11.z
 verilog-ams/ch09_system_tasks/status_ops.va point 0: noise PSD at 1 Hz, branch 1: old 4e-21, new 3.999999999999999e-21
 verilog-ams/ch09_system_tasks/table_status.va the new device does not build: n7.zig:225: cannot assign to constant
 verilog-a/ch03_data_types/dynamic_multidim_numeric.va point 0: display record value 69: old 0e0, new 1.2e1
-verilog-a/ch04_expressions/zi_np_parameter_roots_dc_gain.va codegen: a call of `zi_np`
 verilog-a/ch06_hierarchy/conditional_direct_nesting_is_not_a_scope.va point 0: display record value 1: old 1e0, new 0e0
 verilog-ams/ch08_scheduling/analog_initial_parameter_sweep.va point 1: display record value 1: old 1e1, new 1.7791493789195602e1
-verilog-a/ch04_expressions/laplace_nd_pole_at_origin.va codegen: a call of `laplace_nd`
-verilog-a/ch04_expressions/zi_nd_dynamic_coefficient_sampled.va codegen: a call of `zi_nd`
 verilog-a/ch04_expressions/abs.va point 0: display record value 9: old 0e0, new -0e0
 verilog-a/ch04_expressions/cosh.va point 0: display record value 9: old 1.543080634815244e0, new 1.5430806348152437e0
 verilog-a/ch04_expressions/hypot_fmod_extreme_magnitude.va point 0: display record value 13: old 0e0, new -0e0

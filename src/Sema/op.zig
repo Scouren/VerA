@@ -89,14 +89,14 @@ pub fn lower(s: *Sema, b: *Block, tag: SysFn.Tag, args: []const Inst.Ref, src: I
             return .{ .ref = try expr.call(s, b, @backingInt(tag), .real, vals.items), .ty = .real };
         },
         // VerA's `vera_interp` (§2.9), innermost wins: the call's own
-        // spec, then the nearest statement's; quadratic is a 4th operand
-        // (maxdelay `.none` when absent), linear the call as written.
+        // spec, then the nearest statement's; quadratic is a last operand
+        // of integer 1 (td and maxdelay are real), linear the call as written.
         .absdelay => {
             const own = try interp(s, b, b.unit.vir.callAttrs(src.toIndex().?), src);
             if (own orelse b.interp orelse false) {
-                if (vals.items.len == 2) try vals.append(s.arena, .none);
-                try vals.append(s.arena, .fromIntern(.one_real));
-                assert(vals.items.len == 4);
+                const n = vals.items.len;
+                try vals.append(s.arena, .fromIntern(.one));
+                assert(n >= 2 and vals.items.len == n + 1);
             }
             return .{ .ref = try expr.call(s, b, @backingInt(tag), .real, vals.items), .ty = .real };
         },

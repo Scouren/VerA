@@ -39,6 +39,11 @@ pub const Cache = struct {
 /// checkout (`Cache.base` hashes them once per run).
 pub const inputs = [_][]const u8{ "lib/std", "lib/kernels", "lib/contract.zig", "lib/contract", "tests/host/vdev_run.zig" };
 
+comptime {
+    assert(@sizeOf(Cache) <= 64);
+    assert(inputs.len != 0);
+}
+
 /// One child's exit status and output.
 const Out = struct { status: u8, stdout: []const u8, stderr: []const u8 };
 
@@ -50,7 +55,8 @@ const timeout_s = 300;
 /// and, for a `reject` fixture, `--run` fails; else why not. `work` is created fresh and removed after.
 pub fn agrees(arena: Allocator, io: Io, env: *const std.process.Environ.Map, exe_new: []const u8, repo: []const u8, args: []const []const u8, work: []const u8, reject: bool, cache: Cache) !?[]const u8 {
     assert(args.len >= 2);
-    assert(work.len != 0 and repo.len != 0);
+    assert(work.len != 0);
+    assert(repo.len != 0);
     assert(std.mem.eql(u8, args[0], "--check"));
     const cwd = Io.Dir.cwd();
     cwd.deleteTree(io, work) catch {};
@@ -70,7 +76,10 @@ pub fn agrees(arena: Allocator, io: Io, env: *const std.process.Environ.Map, exe
     const key = try keyOf(arena, io, cache, dev, r, work, reject, &paths);
     if (key) |k| if (cache.memo.get(arena, io, k)) |stored| if (try decodeVerdict(arena, stored, &paths)) |hit| return hit.text;
     const v = try host(arena, io, env, repo, work, reject, r);
-    const k = key orelse return v.text;
+    const k = key orelse {
+        if (cache.memo.dir != null) _ = cache.memo.refused.fetchAdd(1, .monotonic);
+        return v.text;
+    };
     const bytes = if (v.storable) try encodeVerdict(arena, v.text, &paths) else null;
     if (bytes) |b| cache.memo.put(arena, io, k, b) else _ = cache.memo.refused.fetchAdd(1, .monotonic);
     return v.text;
@@ -85,6 +94,8 @@ const Verdict = struct { text: ?[]const u8, storable: bool };
 /// Builds the host over `work/dev.zig`, runs it, and holds its transcript
 /// to `--run`'s result `r`.
 fn host(arena: Allocator, io: Io, env: *const std.process.Environ.Map, repo: []const u8, work: []const u8, reject: bool, r: Out) !Verdict {
+    assert(repo.len != 0);
+    assert(work.len != 0);
     const lib = try std.fs.path.join(arena, &.{ repo, "lib" });
     const build = [_][]const u8{
         "zig",                                                                        "build-exe",
@@ -101,9 +112,9 @@ fn host(arena: Allocator, io: Io, env: *const std.process.Environ.Map, repo: []c
         "-femit-bin=host",
     };
     const b = try child(arena, io, env, work, &build);
-    if (b.status != 0) return .{ .text = try std.fmt.allocPrint(arena, "the host did not build: {s}", .{b.stderr}), .storable = memo.storable(b.status, &.{b.stderr}) };
+    if (b.status != 0) return .{ .text = try std.fmt.allocPrint(arena, "the host did not build: {s}", .{b.stderr}), .storable = memo.storable(b.status, &.{ b.stdout, b.stderr }) };
     const h = try child(arena, io, env, work, &.{"./host"});
-    const ok = memo.storable(h.status, &.{h.stderr});
+    const ok = memo.storable(h.status, &.{ h.stdout, h.stderr });
     if (h.status != 0) return .{ .text = try std.fmt.allocPrint(arena, "the host exited {d}", .{h.status}), .storable = ok };
 
     // A design the fixture rejects is rejected at run time, as the device
@@ -125,6 +136,8 @@ fn host(arena: Allocator, io: Io, env: *const std.process.Environ.Map, repo: []c
 /// result and every file in `work` after it, and `reject`; null when a
 /// text holds a memo token or `--run` timed out (no memo then).
 fn keyOf(arena: Allocator, io: Io, cache: Cache, dev: []const u8, r: Out, work: []const u8, reject: bool, paths: []const []const u8) !?memo.Digest {
+    assert(work.len != 0);
+    assert(paths.len != 0);
     if (cache.memo.dir == null or !memo.storable(r.status, &.{ r.stdout, r.stderr })) return null;
     var h: memo.Hasher = .init(.{});
     h.update(&cache.base);

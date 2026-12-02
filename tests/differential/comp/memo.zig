@@ -13,12 +13,13 @@
 //! No LRM clause: harness plumbing.
 //!
 //! Contents:
-//! - `pub const Hasher`, `pub const Digest`, `pub const env_off`
+//! - `pub const Hasher`, `pub const Digest`, `pub const env_off`, `pub const env_dir`
 //! - `pub const Memo = struct` (`get`, `put`, `evict`)
 //! - `pub fn cacheDir(arena: Allocator, env: *const std.process.Environ.Map) !?[]const u8`
+//! - `pub fn memoRoot(arena: Allocator, env: *const std.process.Environ.Map) !?[]const u8`
 //! - `pub fn hashPaths(h: *Hasher, arena: Allocator, io: Io, repo: []const u8, rels: []const []const u8) !void`
 //! - `pub fn hashZig(h: *Hasher, arena: Allocator, io: Io, env: *const std.process.Environ.Map) !void`
-//! - `pub fn conformancePin(arena: Allocator, io: Io, env: *const std.process.Environ.Map, dir: []const u8) !?[]const u8`
+//! - `pub fn conformancePin(arena: Allocator, io: Io, env: *const std.process.Environ.Map, dir: []const u8, sub: []const u8) !?[]const u8`
 //! - `pub fn encodeText(arena: Allocator, text: []const u8, paths: []const []const u8) !?[]const u8`
 //! - `pub fn decodeText(arena: Allocator, text: []const u8, paths: []const []const u8) ![]const u8`
 //! - `pub fn storable(status: u8, texts: []const []const u8) bool`
@@ -37,6 +38,8 @@ pub const Digest = [Hasher.digest_length]u8;
 
 /// The environment variable that turns every memo off when set to `0`.
 pub const env_off = "VERA_COMP_MEMO";
+/// Optional override for the memo root directory (instead of `<cacheDir>/vera-comp-memo`).
+pub const env_dir = "VERA_COMP_MEMO_DIR";
 
 /// The first bytes of every entry: a format change misses every old entry.
 const magic = "vera-comp-memo 1\n";
@@ -54,7 +57,28 @@ const tokens = [_][]const u8{ "\x00vera-memo-path-0\x00", "\x00vera-memo-path-1\
 const token_lead = "\x00vera-memo-path-";
 /// Text that marks a result an I/O failure or a resource limit shaped:
 /// never stored.
-const failure_marks = [_][]const u8{ "NoSpaceLeft", "No space left", "ENOSPC", "DiskQuota", "InputOutput", "EIO", "OutOfMemory", "SystemResources", "FdQuotaExceeded", "timed out" };
+const failure_marks = [_][]const u8{
+    "NoSpaceLeft",
+    "No space left",
+    "ENOSPC",
+    "DiskQuota",
+    "InputOutput",
+    "EIO",
+    "OutOfMemory",
+    "SystemResources",
+    "FdQuotaExceeded",
+    "FileBusy",
+    "ETXTBSY",
+    "ProcessQuotaExceeded",
+    "timed out",
+};
+
+comptime {
+    assert(@sizeOf(Digest) == 32);
+    assert(@sizeOf(Memo) <= 64);
+    assert(tokens.len >= 3);
+    assert(magic.len != 0);
+}
 
 /// One memo: entries named by their key's hex digest in `dir`, at most
 /// `budget` bytes after `evict`. Shared by a run's workers: the tallies are
@@ -89,13 +113,17 @@ pub const Memo = struct {
     /// disk) is no error: the next run misses and recomputes.
     pub fn put(m: *Memo, arena: Allocator, io: Io, key: Digest, value: []const u8) void {
         const dir = m.dir orelse return;
+        assert(dir.len != 0);
         if (value.len > value_max) return;
         const path = entryPath(arena, dir, key) catch return;
         var af = Io.Dir.cwd().createFileAtomic(io, path, .{ .make_path = true, .replace = true }) catch return;
         defer af.deinit(io);
-        af.file.writeStreamingAll(io, magic) catch return;
-        af.file.writeStreamingAll(io, &key) catch return;
-        af.file.writeStreamingAll(io, value) catch return;
+        var buf: [1 << 16]u8 = undefined;
+        var w = af.file.writer(io, &buf);
+        w.interface.writeAll(magic) catch return;
+        w.interface.writeAll(&key) catch return;
+        w.interface.writeAll(value) catch return;
+        w.interface.flush() catch return;
         af.replace(io) catch return;
     }
 
@@ -103,14 +131,16 @@ pub const Memo = struct {
     /// fit `budget`. Errors leave the memo as it is: it is only a cache.
     pub fn evict(m: *Memo, arena: Allocator, io: Io) void {
         const dir_path = m.dir orelse return;
+        assert(dir_path.len != 0);
         var dir = Io.Dir.cwd().openDir(io, dir_path, .{ .iterate = true }) catch return;
         defer dir.close(io);
         const Entry = struct { name: []const u8, size: u64, mtime: i96 };
         var list: std.ArrayList(Entry) = .empty;
         var total: u64 = 0;
         var it = dir.iterate();
-        // Bounded by `entries_max`.
-        while (list.items.len < entries_max) {
+        var seen: u32 = 0;
+        // Bounded by `entries_max` on total directory entries visited.
+        while (seen < entries_max) : (seen += 1) {
             const e = (it.next(io) catch return) orelse break;
             if (e.kind != .file or e.name.len != 2 * @sizeOf(Digest)) continue;
             const st = dir.statFile(io, e.name, .{}) catch continue;
@@ -123,12 +153,19 @@ pub const Memo = struct {
                 return a.mtime < b.mtime;
             }
         }.lt);
+        var skipped = false;
         for (list.items) |e| {
             if (total <= m.budget) break;
-            dir.deleteFile(io, e.name) catch continue;
+            dir.deleteFile(io, e.name) catch |err| switch (err) {
+                error.FileNotFound => {},
+                else => {
+                    skipped = true;
+                    continue;
+                },
+            };
             total -= e.size;
         }
-        assert(total <= m.budget or list.items.len == entries_max);
+        if (!skipped and seen < entries_max) assert(total <= m.budget);
     }
 
     fn entryPath(arena: Allocator, dir: []const u8, key: Digest) ![]const u8 {
@@ -146,15 +183,26 @@ pub fn cacheDir(arena: Allocator, env: *const std.process.Environ.Map) !?[]const
     return null;
 }
 
+/// The root directory for all memos: `VERA_COMP_MEMO_DIR` when set and
+/// non-empty, else `<cacheDir>/vera-comp-memo`, or null when neither exists.
+pub fn memoRoot(arena: Allocator, env: *const std.process.Environ.Map) !?[]const u8 {
+    if (env.get(env_dir)) |d| if (d.len != 0) return d;
+    const root = (try cacheDir(arena, env)) orelse return null;
+    return try std.fs.path.join(arena, &.{ root, "vera-comp-memo" });
+}
+
 /// Feeds `h` every file under `rels` (each a file or a directory, relative
 /// to `repo`), sorted by path: the path relative to `repo`, the length and
 /// the bytes. A missing path feeds its name and a marker.
 pub fn hashPaths(h: *Hasher, arena: Allocator, io: Io, repo: []const u8, rels: []const []const u8) !void {
     assert(rels.len != 0);
+    assert(repo.len != 0);
     const cwd = Io.Dir.cwd();
     var paths: std.ArrayList([]const u8) = .empty;
+    try paths.ensureTotalCapacity(arena, rels.len);
     for (rels) |rel| {
-        assert(rel.len != 0 and rel[0] != '/');
+        assert(rel.len != 0);
+        assert(rel[0] != '/');
         const full = try std.fs.path.join(arena, &.{ repo, rel });
         const st = cwd.statFile(io, full, .{}) catch |e| switch (e) {
             error.FileNotFound => {
@@ -172,7 +220,11 @@ pub fn hashPaths(h: *Hasher, arena: Allocator, io: Io, repo: []const u8, rels: [
         defer dir.close(io);
         var walker = try dir.walk(arena);
         defer walker.deinit();
+        var visited: u32 = 0;
+        const visited_max: u32 = hashed_max * 4;
         while (try walker.next(io)) |e| {
+            visited += 1;
+            if (visited > visited_max) return error.TooManyHashedFiles;
             if (e.kind != .file) continue;
             if (paths.items.len == hashed_max) return error.TooManyHashedFiles;
             try paths.append(arena, try std.fmt.allocPrint(arena, "{s}/{s}", .{ rel, e.path }));
@@ -200,10 +252,10 @@ pub fn hashZig(h: *Hasher, arena: Allocator, io: Io, env: *const std.process.Env
     const cwd = Io.Dir.cwd();
     var exes: [2][]const u8 = undefined;
     var n: u32 = 0;
-    if (env.get("VERA_ZIG_EXE")) |z| {
+    if (env.get("VERA_ZIG_EXE")) |z| if (z.len != 0) {
         exes[n] = try cwd.realPathFileAlloc(io, z, arena);
         n += 1;
-    }
+    };
     var dirs = std.mem.splitScalar(u8, env.get("PATH") orelse "", ':');
     while (dirs.next()) |d| {
         if (d.len == 0) continue;
@@ -217,6 +269,8 @@ pub fn hashZig(h: *Hasher, arena: Allocator, io: Io, env: *const std.process.Env
         break;
     }
     if (n == 0) return error.NoZig;
+    assert(n >= 1);
+    assert(n <= exes.len);
     for (exes[0..n]) |exe| {
         const v = try std.process.run(arena, io, .{ .argv = &.{ exe, "version" }, .environ_map = env });
         if (v.term != .exited or v.term.exited != 0) return error.ZigVersionFailed;
@@ -226,17 +280,64 @@ pub fn hashZig(h: *Hasher, arena: Allocator, io: Io, env: *const std.process.Env
     }
 }
 
-/// The conformance tree's commit (`dir`, a git work tree), or null when
-/// its tree is not clean (a fixture edited or added by hand) or git
-/// cannot say: no memo then.
-pub fn conformancePin(arena: Allocator, io: Io, env: *const std.process.Environ.Map, dir: []const u8) !?[]const u8 {
+/// The conformance tree's pin under `dir`/`sub` (`dir` is a git work tree,
+/// `sub` is the relative subtree read, e.g. `"tests"`): `HEAD` when `sub` is
+/// clean, or `<HEAD>+dirty-<sha256>` hashing `git diff --binary HEAD -- sub`
+/// plus every untracked file under `sub`. Returns null if git cannot say or
+/// if the dirty diff/untracked list exceeds its cap (no memo then).
+pub fn conformancePin(arena: Allocator, io: Io, env: *const std.process.Environ.Map, dir: []const u8, sub: []const u8) !?[]const u8 {
+    assert(dir.len != 0);
+    assert(sub.len != 0);
     const head = std.process.run(arena, io, .{ .argv = &.{ "git", "-C", dir, "rev-parse", "HEAD" }, .environ_map = env }) catch return null;
     if (head.term != .exited or head.term.exited != 0) return null;
-    const status = std.process.run(arena, io, .{ .argv = &.{ "git", "-C", dir, "status", "--porcelain", "--untracked-files=normal" }, .environ_map = env }) catch return null;
-    if (status.term != .exited or status.term.exited != 0 or status.stdout.len != 0) return null;
     const pin = std.mem.trim(u8, head.stdout, " \n");
     if (pin.len < 40) return null;
-    return pin;
+    const status = std.process.run(arena, io, .{
+        .argv = &.{ "git", "-C", dir, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--", sub },
+        .environ_map = env,
+        .stdout_limit = .limited(1 << 20),
+    }) catch return null;
+    if (status.term != .exited or status.term.exited != 0) return null;
+    if (status.stdout.len == 0) return pin;
+
+    // `sub` has local edits or untracked files: hash the exact diff against
+    // HEAD plus every untracked file under `sub` so the key still captures
+    // the exact bytes of `sub` without disabling the memo.
+    const diff = std.process.run(arena, io, .{
+        .argv = &.{ "git", "-C", dir, "diff", "--binary", "HEAD", "--", sub },
+        .environ_map = env,
+        .stdout_limit = .limited(16 << 20),
+    }) catch return null;
+    if (diff.term != .exited or diff.term.exited != 0) return null;
+
+    var h: Hasher = .init(.{});
+    h.update(pin);
+    h.update("\x00diff\x00");
+    h.update(std.mem.asBytes(&@as(u64, diff.stdout.len)));
+    h.update(diff.stdout);
+
+    const untracked_max: u32 = 256;
+    var untracked: std.ArrayList([]const u8) = .empty;
+    var it = std.mem.splitScalar(u8, status.stdout, 0);
+    var skip_next = false;
+    while (it.next()) |entry| {
+        if (entry.len == 0) continue;
+        if (skip_next) {
+            skip_next = false;
+            continue;
+        }
+        if (entry.len < 4) return null;
+        if (entry[0] == 'R' or entry[0] == 'C') skip_next = true;
+        if (entry[0] == '?' and entry[1] == '?' and entry[2] == ' ') {
+            if (untracked.items.len == untracked_max) return null;
+            try untracked.append(arena, entry[3..]);
+        }
+    }
+    if (untracked.items.len != 0) {
+        h.update("\x00untracked\x00");
+        hashPaths(&h, arena, io, dir, untracked.items) catch return null;
+    }
+    return try std.fmt.allocPrint(arena, "{s}+dirty-{s}", .{ pin, &std.fmt.bytesToHex(h.finalResult(), .lower) });
 }
 
 /// `text` with each of `paths` (most specific first: one that holds
@@ -278,9 +379,11 @@ pub fn storable(status: u8, texts: []const []const u8) bool {
 /// and bytes, every text through `encodeText`), or null when it is not
 /// to be stored (`storable`, or a token already in a text).
 pub fn encodeRun(arena: Allocator, r: Run, paths: []const []const u8) !?[]const u8 {
+    assert(paths.len <= tokens.len);
     if (!storable(r.status, &.{ r.stdout, r.stderr })) return null;
     for (r.files) |f| if (!storable(r.status, &.{f.path})) return null;
     var out: std.ArrayList(u8) = .empty;
+    try out.ensureTotalCapacity(arena, 1 + 16 + r.stdout.len + r.stderr.len + 4);
     try out.append(arena, r.status);
     for ([_][]const u8{ r.stdout, r.stderr }) |t| try putText(arena, &out, (try encodeText(arena, t, paths)) orelse return null);
     try out.appendSlice(arena, std.mem.asBytes(&@as(u32, @intCast(r.files.len))));
@@ -294,6 +397,7 @@ pub fn encodeRun(arena: Allocator, r: Run, paths: []const []const u8) !?[]const 
 /// `encodeRun`'s inverse under this run's `paths`, or null when `bytes`
 /// is not one (a miss).
 pub fn decodeRun(arena: Allocator, bytes: []const u8, paths: []const []const u8) !?Run {
+    assert(paths.len <= tokens.len);
     var at: usize = 0;
     if (bytes.len < 1) return null;
     const status = bytes[0];
@@ -347,13 +451,13 @@ fn hashExe(h: *Hasher, arena: Allocator, io: Io, env: *const std.process.Environ
     h.update(&std.fmt.bytesToHex(inner.finalResult(), .lower));
 }
 
-/// Feeds `h` the bytes of the file at `path`, read in chunks.
+/// Feeds `h` the exact bytes of the file at `path`, read in chunks (matches `sha256sum -b`).
 fn hashFile(h: *Hasher, io: Io, path: []const u8) !void {
+    assert(path.len != 0);
     var file = try Io.Dir.cwd().openFile(io, path, .{});
     defer file.close(io);
     var buf: [1 << 16]u8 = undefined;
     var reader = file.reader(io, &buf);
-    var total: u64 = 0;
     // Bounded by the file's length: each turn takes at least one byte.
     while (true) {
         const chunk = reader.interface.peekGreedy(1) catch |e| switch (e) {
@@ -361,10 +465,8 @@ fn hashFile(h: *Hasher, io: Io, path: []const u8) !void {
             else => return e,
         };
         h.update(chunk);
-        total += chunk.len;
         reader.interface.toss(chunk.len);
     }
-    h.update(std.mem.asBytes(&total));
 }
 
 test "encodeText and decodeText round-trip, and move a result to another checkout" {
@@ -396,4 +498,126 @@ test "encodeRun and decodeRun round-trip; a timeout and an I/O error are refused
     try std.testing.expect((try encodeRun(arena, .{ .status = 255, .stdout = "", .stderr = "timed out", .files = &.{} }, &paths)) == null);
     try std.testing.expect((try encodeRun(arena, .{ .status = 1, .stdout = "", .stderr = "error: failed to write: NoSpaceLeft", .files = &.{} }, &paths)) == null);
     try std.testing.expect((try decodeRun(arena, "\x01\x05", &paths)) == null);
+}
+
+test "Memo get/put/evict round-trip, corrupt rejection, and never caches I/O errors" {
+    // Oracle: direct filesystem state + FIPS 180-4 SHA-256 test vector ("abc").
+    const io = std.testing.io;
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const tmp_path = try tmp.dir.realPathFileAlloc(io, ".", arena);
+    const memo_dir = try std.fs.path.join(arena, &.{ tmp_path, "memo" });
+
+    var m: Memo = .{ .dir = memo_dir, .budget = 1024 };
+    var kh: Hasher = .init(.{});
+    kh.update("key-1");
+    const k1 = kh.finalResult();
+    try std.testing.expect(m.get(arena, io, k1) == null);
+    try std.testing.expectEqual(@as(u32, 1), m.misses.load(.monotonic));
+
+    // Normal run encodes, stores, and replays cleanly.
+    const paths = [_][]const u8{tmp_path};
+    const ok_run: Run = .{ .status = 0, .stdout = "ok\n", .stderr = "", .files = &.{} };
+    const encoded = (try encodeRun(arena, ok_run, &paths)).?;
+    m.put(arena, io, k1, encoded);
+    const hit_bytes = m.get(arena, io, k1).?;
+    const replayed = (try decodeRun(arena, hit_bytes, &paths)).?;
+    try std.testing.expectEqual(@as(u8, 0), replayed.status);
+    try std.testing.expectEqualStrings("ok\n", replayed.stdout);
+    try std.testing.expectEqual(@as(u32, 1), m.hits.load(.monotonic));
+
+    // Error / non-deterministic runs must NEVER be encoded or served from Memo.
+    const bad_runs = [_]Run{
+        .{ .status = 255, .stdout = "", .stderr = "", .files = &.{} },
+        .{ .status = 1, .stdout = "", .stderr = "error: NoSpaceLeft", .files = &.{} },
+        .{ .status = 1, .stdout = "ENOSPC", .stderr = "", .files = &.{} },
+        .{ .status = 1, .stdout = "", .stderr = "error: OutOfMemory", .files = &.{} },
+        .{ .status = 1, .stdout = "", .stderr = "error: FileBusy", .files = &.{} },
+        .{ .status = 1, .stdout = "", .stderr = "error: InputOutput", .files = &.{} },
+        .{ .status = 1, .stdout = "", .stderr = "timed out", .files = &.{} },
+    };
+    for (bad_runs, 0..) |bad, i| {
+        var bh: Hasher = .init(.{});
+        bh.update(std.mem.asBytes(&i));
+        const bk = bh.finalResult();
+        if (try encodeRun(arena, bad, &paths)) |b| m.put(arena, io, bk, b);
+        try std.testing.expect(m.get(arena, io, bk) == null);
+    }
+
+    // Eviction with budget 0 deletes the stored entry cleanly.
+    m.budget = 0;
+    m.evict(arena, io);
+    try std.testing.expect(m.get(arena, io, k1) == null);
+
+    // hashFile matches standard SHA-256("abc") = ba7816bf...f20015ad.
+    const abc_path = try std.fs.path.join(arena, &.{ tmp_path, "abc.txt" });
+    try Io.Dir.cwd().writeFile(io, .{ .sub_path = abc_path, .data = "abc" });
+    var fh: Hasher = .init(.{});
+    try hashFile(&fh, io, abc_path);
+    try std.testing.expectEqualStrings(
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+        &std.fmt.bytesToHex(fh.finalResult(), .lower),
+    );
+
+    // hashPaths changes digest when a hashed file's content changes.
+    var p1: Hasher = .init(.{});
+    try hashPaths(&p1, arena, io, tmp_path, &.{"abc.txt"});
+    const d1 = p1.finalResult();
+    try Io.Dir.cwd().writeFile(io, .{ .sub_path = abc_path, .data = "abd" });
+    var p2: Hasher = .init(.{});
+    try hashPaths(&p2, arena, io, tmp_path, &.{"abc.txt"});
+    const d2 = p2.finalResult();
+    try std.testing.expect(!std.mem.eql(u8, &d1, &d2));
+}
+
+test "conformancePin: clean HEAD, ignores outside edits, changes on edits/untracked inside sub" {
+    const io = std.testing.io;
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var env = try std.testing.environ.createMap(arena);
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const repo = try tmp.dir.realPathFileAlloc(io, ".", arena);
+
+    const git = struct {
+        fn run(a: Allocator, i: Io, e: *const std.process.Environ.Map, cwd: []const u8, args: []const []const u8) !void {
+            const r = try std.process.run(a, i, .{ .argv = args, .cwd = .{ .path = cwd }, .environ_map = e });
+            if (r.term != .exited or r.term.exited != 0) return error.GitFailed;
+        }
+    }.run;
+    try git(arena, io, &env, repo, &.{ "git", "init", "-q" });
+    try git(arena, io, &env, repo, &.{ "git", "config", "user.email", "t@t" });
+    try git(arena, io, &env, repo, &.{ "git", "config", "user.name", "t" });
+    try tmp.dir.createDirPath(io, "tests");
+    try tmp.dir.createDirPath(io, "external");
+    try tmp.dir.writeFile(io, .{ .sub_path = "tests/a.v", .data = "module a; endmodule\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "external/b.v", .data = "v1\n" });
+    try git(arena, io, &env, repo, &.{ "git", "add", "." });
+    try git(arena, io, &env, repo, &.{ "git", "commit", "-q", "-m", "init" });
+
+    const clean = (try conformancePin(arena, io, &env, repo, "tests")).?;
+    try std.testing.expectEqual(@as(usize, 40), clean.len);
+
+    // Dirty file outside `tests` does not change the pin.
+    try tmp.dir.writeFile(io, .{ .sub_path = "external/b.v", .data = "v2\n" });
+    const outside = (try conformancePin(arena, io, &env, repo, "tests")).?;
+    try std.testing.expectEqualStrings(clean, outside);
+
+    // Untracked file inside `tests` produces a dirty pin that tracks its bytes.
+    try tmp.dir.writeFile(io, .{ .sub_path = "tests/u.evcd", .data = "x" });
+    const dirty1 = (try conformancePin(arena, io, &env, repo, "tests")).?;
+    try std.testing.expect(std.mem.startsWith(u8, dirty1, clean));
+    try std.testing.expect(dirty1.len > clean.len);
+    try tmp.dir.writeFile(io, .{ .sub_path = "tests/u.evcd", .data = "y" });
+    const dirty2 = (try conformancePin(arena, io, &env, repo, "tests")).?;
+    try std.testing.expect(!std.mem.eql(u8, dirty1, dirty2));
+
+    // Tracked edit inside `tests` also changes the pin.
+    try tmp.dir.writeFile(io, .{ .sub_path = "tests/a.v", .data = "module a2; endmodule\n" });
+    const dirty3 = (try conformancePin(arena, io, &env, repo, "tests")).?;
+    try std.testing.expect(!std.mem.eql(u8, dirty2, dirty3));
 }

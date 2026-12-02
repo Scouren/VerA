@@ -131,6 +131,11 @@ const old_inputs = [_][]const u8{
     "lib/frontend",     "lib/kernels",         "lib/osdi_dyn.zig",    "lib/osdi_dyn",
 };
 
+comptime {
+    assert(@sizeOf(Memos) <= 256);
+    assert(old_inputs.len != 0);
+}
+
 /// A diff-rtlil ruling whose clause starts with this: old `--emit-rtlil`
 /// preprocessed the design with front-end options of its own (no
 /// `--protect-keys`, no IEEE 1364 macro-text warning), and the new side
@@ -229,15 +234,22 @@ fn addGenerated(arena: Allocator, io: Io, picked: *std.ArrayList(Fixture)) !void
     defer dir.close(io);
     var walker = try dir.walk(arena);
     defer walker.deinit();
+    const start = picked.items.len;
     while (try walker.next(io)) |e| {
         if (e.kind != .file or !std.mem.endsWith(u8, e.path, ".v")) continue;
+        const rel = try std.fmt.allocPrint(arena, gen_prefix ++ "{s}", .{e.path});
         var alts = std.mem.splitScalar(u8, options.filter, '|');
         const hit = while (alts.next()) |alt| {
-            if (std.mem.find(u8, e.path, alt) != null) break true;
+            if (std.mem.find(u8, rel, alt) != null) break true;
         } else false;
         if (!hit) continue;
-        try picked.append(arena, .{ .rel = try std.fmt.allocPrint(arena, gen_prefix ++ "{s}", .{e.path}), .lang = .verilog, .compile_only = false, .reject = false });
+        try picked.append(arena, .{ .rel = rel, .lang = .verilog, .compile_only = false, .reject = false });
     }
+    std.mem.sort(Fixture, picked.items[start..], {}, struct {
+        fn lt(_: void, a: Fixture, b: Fixture) bool {
+            return std.mem.lessThan(u8, a.rel, b.rel);
+        }
+    }.lt);
 }
 
 fn worker(s: *Shared) void {
@@ -290,7 +302,8 @@ fn one(arena: Allocator, s: *Shared, k: u32) !Judged {
     if (f.lang == .vpi) return .{ .main = .{ .not_built = "backend vpi" } };
     const w_new = try std.fmt.allocPrint(arena, "{s}/{d}-n", .{ s.work, k });
     if (k >= s.main_len) {
-        assert(v_run.native and std.mem.startsWith(u8, f.rel, gen_prefix));
+        assert(v_run.native);
+        assert(std.mem.startsWith(u8, f.rel, gen_prefix));
         const path = try std.fmt.allocPrint(arena, "{s}/tests/differential/native/{s}", .{ repo_env.repoRoot(), f.rel[gen_prefix.len..] });
         const both = try judge.runTwice(arena, s.io, s.exe_new, &.{ "--emit-exe", path }, w_new, s.env, s.env_interp);
         return .{ .main = .pending, .native = try nativeOutcome(arena, both) };
@@ -462,6 +475,8 @@ fn deviceTiebreak(arena: Allocator, s: *Shared, f: Fixture, new: judge.Run, args
 /// token; the work directory, the fixture root and the checkout are
 /// tokens in the stored run, so it replays under any of them.
 fn oldRun(arena: Allocator, s: *Shared, args: []const []const u8, work: []const u8, exec: bool) !judge.Run {
+    assert(args.len != 0);
+    assert(work.len != 0);
     const m = &s.memos.old;
     if (m.dir == null) return judge.run(arena, s.io, s.exe_old, args, work, s.env, exec);
     const paths = [_][]const u8{ work, repo_env.fixtureRoot(), repo_env.repoRoot() };
@@ -488,10 +503,13 @@ fn oldRun(arena: Allocator, s: *Shared, args: []const []const u8, work: []const 
 /// tiebreaker `device.inputs`.
 fn openMemos(arena: Allocator, io: Io, env: *const std.process.Environ.Map) !Memos {
     var m: Memos = .{};
+    assert(m.old.budget == old_budget);
+    assert(m.device.budget == device_budget);
     const off = if (env.get(memo.env_off)) |v| std.mem.eql(u8, v, "0") else false;
     if (!options.memo or off) return m;
-    const root = (try memo.cacheDir(arena, env)) orelse return m;
+    const memo_root = (try memo.memoRoot(arena, env)) orelse return m;
     const repo = repo_env.repoRoot();
+    assert(repo.len != 0);
     var zh: memo.Hasher = .init(.{});
     try memo.hashZig(&zh, arena, io, env);
     const zig_id = zh.finalResult();
@@ -500,12 +518,14 @@ fn openMemos(arena: Allocator, io: Io, env: *const std.process.Environ.Map) !Mem
         h.update("diff-digital-device tiebreaker\x00");
         try memo.hashPaths(&h, arena, io, repo, &device.inputs);
         h.update(&zig_id);
-        m.device.dir = try std.fs.path.join(arena, &.{ root, "vera-comp-memo", "device" });
+        m.device.dir = try std.fs.path.join(arena, &.{ memo_root, "device" });
         m.device_base = h.finalResult();
     }
-    const conformance = std.fs.path.dirname(repo_env.fixtureRoot()).?;
-    const pin = (try memo.conformancePin(arena, io, env, conformance)) orelse {
-        std.debug.print("memo old-side: off: {s} is not a clean checkout\n", .{conformance});
+    const fixture_root = repo_env.fixtureRoot();
+    const conformance = std.fs.path.dirname(fixture_root).?;
+    const conformance_sub = std.fs.path.basename(fixture_root);
+    const pin = (try memo.conformancePin(arena, io, env, conformance, conformance_sub)) orelse {
+        std.debug.print("memo old-side: off: {s} is not a git checkout\n", .{conformance});
         return m;
     };
     var h: memo.Hasher = .init(.{});
@@ -517,9 +537,11 @@ fn openMemos(arena: Allocator, io: Io, env: *const std.process.Environ.Map) !Mem
     h.update(options.vera_optimize);
     h.update(if (vera_build.ams) "\x00ams\x00" else "\x00verilog-a\x00");
     h.update(vera_build.version);
+    h.update("\x00");
+    h.update(env.get("VERA_INTERPRET") orelse "");
     // The old driver's default `--jobs`.
     h.update(std.mem.asBytes(&@as(u64, std.Thread.getCpuCount() catch 0)));
-    m.old.dir = try std.fs.path.join(arena, &.{ root, "vera-comp-memo", "old" });
+    m.old.dir = try std.fs.path.join(arena, &.{ memo_root, "old" });
     m.old_base = h.finalResult();
     return m;
 }

@@ -54,8 +54,9 @@ var file_table: @import("kernels").file_table.ZfTable = .{};
 const zc: *anyopaque = &file_table;
 
 /// A one-derivative stand-in for the device's scalar family: the slice of the
-/// interface the filter and table kernels call (`con`/`val`/`add`/`addC`/
-/// `scale`), enough to read the Jacobian entry a kernel hands the solver.
+/// interface the filter and table kernels call (`con`/`val`/`add`/`sub`/
+/// `addC`/`scale`), enough to read the Jacobian entry a kernel hands the
+/// solver.
 const Dual = struct {
     v: f64,
     d: f64 = 0.0,
@@ -68,6 +69,9 @@ const Dual = struct {
     }
     pub fn add(a: Dual, b: Dual) Dual {
         return .{ .v = a.v + b.v, .d = a.d + b.d };
+    }
+    pub fn sub(a: Dual, b: Dual) Dual {
+        return .{ .v = a.v - b.v, .d = a.d - b.d };
     }
     pub fn addC(a: Dual, c: f64) Dual {
         return .{ .v = a.v + c, .d = a.d };
@@ -596,11 +600,12 @@ test "zZiEval: static gain, the held output between samples, and the sample itse
     const at = filt.zZiEval(Dual, 2, 1, .{ .v = 1.0, .d = 1.0 }, sec, 1e-3, 0.5, 1.0, 1.0, 1.0, &uh, &yh);
     try std.testing.expectEqual(@as(f64, 0.75), at.v);
     try std.testing.expectEqual(@as(f64, 0.5), at.d);
-    // A step that jumped to t = 2T owes two: one is replayed on a copy, the
-    // last is differentiated. The third sample of the step response, 0.875.
+    // A step that jumped to t = 2T owes two: one is replayed on a copy, and
+    // both read the input, so the slope is (1 + 0.5)·0.5 = 0.75. The third
+    // sample of the step response, 0.875.
     const two = filt.zZiEval(Dual, 2, 1, .{ .v = 1.0, .d = 1.0 }, sec, 1e-3, 0.5, 2.0, 1.0, 1.0, &uh, &yh);
     try std.testing.expectEqual(@as(f64, 0.875), two.v);
-    try std.testing.expectEqual(@as(f64, 0.5), two.d);
+    try std.testing.expectEqual(@as(f64, 0.75), two.d);
     // The residual never moves the accepted history.
     try std.testing.expectEqual([2]f64{ 1.0, 1.0 }, uh);
     try std.testing.expectEqual([2]f64{ 1.0, 0.5 }, yh);

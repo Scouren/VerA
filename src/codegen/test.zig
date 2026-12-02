@@ -305,5 +305,6 @@ test "K5 a conditional accumulation: a select under .optimized, the branch as wr
     try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, text, "if (comptime mode == .optimized) {"));
     try std.testing.expect(std.mem.find(u8, text, " != 0) F.zTo(S, 0x3, ") != null);
     try std.testing.expect(std.mem.find(u8, text, "else F.zTo(S, 0x3, S.con(0.0))));") != null);
-    try std.testing.expectEqual(@as(usize, 3), std.mem.count(u8, text, " != 0) {"));
+    // The strict form: three branches, each on its comparison (DV3).
+    try std.testing.expectEqual(@as(usize, 3), std.mem.count(u8, text, "if ((M.zCmp(S, .gt, s0, "));
 }

@@ -88,11 +88,15 @@ fused: []const array.Fused = &.{},
 say_sites: []const say.Site = &.{},
 say_live: Liveness = undefined,
 /// §4.6.4/§4.6.3 the noise generators and `ac_stim` placed on a branch
-/// (`noise.plan`), split by kind; and the liveness of `noise.genBody`'s
-/// second body (roots: every `Device.noise` call and assigned resist
-/// slot).
+/// (`noise.plan`), split by kind; the §4.6.4.3/.4 folded/parametric tables;
+/// and the liveness of `noise.genBody`'s second body (roots: every assigned
+/// resist slot).
 noise_rows: []const noise.Row = &.{},
 ac_rows: []const noise.Row = &.{},
+noise_tables: []const noise.Table = &.{},
+noise_table_idx: []const ?u16 = &.{},
+/// Per instruction: an untainted resist-slot accumulation omitted in `noiseCore`.
+noise_skip: []const bool = &.{},
 noise_live: Liveness = undefined,
 /// §4.5.14 the lanes a `ddx` reads (`calls.zig`), in `core` or `say`:
 /// `live.mw` words.
@@ -221,7 +225,11 @@ const DeclGen = @This();
 pub fn genFile(dg: *DeclGen, w: *std.Io.Writer) Error!void {
     try stamps.unknowns(dg);
     // The masks span every unknown, the branch currents `unknowns` minted too.
-    dg.live = try Liveness.init(dg.arena, dg.air.*, dg.nU(), null, dg.device.arrays.items);
+    dg.live = try Liveness.init(dg.arena, dg.air.*, dg.nU(), .{
+        .phase = .core,
+        .ip = dg.ip,
+        .arrays = dg.device.arrays.items,
+    });
     dg.ddx_reads = try dg.arena.alloc(u64, dg.live.mw);
     @memset(dg.ddx_reads, 0);
     const p = try stamps.plan(dg);
@@ -358,6 +366,9 @@ fn genModel(dg: *DeclGen, w: *std.Io.Writer) Error!void {
         dg.lay(.model, 8);
         try dg.print(w, "    port_connected__: u64 = std.math.maxInt(u64),\n", .{});
     }
+    // §4.6.4.3 the row's own sorted copy of the card's noise-table knots
+    // (`contract.noiseTable`), written by `derive`.
+    if (noise.hasCardKnots(dg)) try noise.genModelField(dg, w);
     // `given__` is the last field: `genGiven` writes declarations after it.
     try dg.genGiven(w);
     try dg.print(w, "}};\n", .{});
@@ -468,7 +479,8 @@ fn genGiven(dg: *DeclGen, w: *std.Io.Writer) Error!void {
 /// (§6.3.4), in card order, unless the card named it.
 fn genDerive(dg: *DeclGen, w: *std.Io.Writer) Error!void {
     const d = dg.device;
-    var any = false;
+    const card_knots = noise.hasCardKnots(dg);
+    var any = card_knots;
     for (d.params.items(.default), d.params.items(.derive)) |def, der| any = any or der != .none or dg.ip.indexToKey(def) == .int;
     if (!any) return;
     var body: std.Io.Writer.Allocating = .init(dg.arena);
@@ -488,6 +500,8 @@ fn genDerive(dg: *DeclGen, w: *std.Io.Writer) Error!void {
         try f.valueOf(der);
         try dg.print(&body.writer, ";\n    }}", .{});
     }
+    // §4.6.4.3 last, so a knot naming a derived parameter reads its derived value.
+    if (card_knots) try dg.print(&body.writer, "\n    model.noise_table_points__ = noiseTablePoints(model);", .{});
 
     try dg.print(w, "\n/// §3.4.1 each `integer` parameter's low 32 bits; §6.3.4 each default\n/// over other parameters, unless the card named it.\npub fn derive(comptime S: type, model: *Model) void {{{s}{s}\n}}\n", .{ if (namesIdent(body.written(), "S")) "" else "\n    _ = S;", body.written() });
 }

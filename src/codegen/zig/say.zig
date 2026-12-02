@@ -75,7 +75,12 @@ pub fn plan(dg: *DeclGen) Error!void {
     @memset(roots, false);
     for (sites.items) |s| roots[@backingInt(s.call)] = true;
     // Over `dg.live`'s unknowns, so its masks have `dg.live.mw` words.
-    dg.say_live = try Liveness.init(dg.arena, dg.air.*, dg.nU(), roots, dg.device.arrays.items);
+    dg.say_live = try Liveness.init(dg.arena, dg.air.*, dg.nU(), .{
+        .phase = .say,
+        .ip = dg.ip,
+        .roots = roots,
+        .arrays = dg.device.arrays.items,
+    });
 }
 
 /// `say`'s statements and what they read.

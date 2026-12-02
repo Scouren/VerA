@@ -308,3 +308,110 @@ test "K5 a conditional accumulation: a select under .optimized, the branch as wr
     // The strict form: three branches, each on its comparison (DV3).
     try std.testing.expectEqual(@as(usize, 3), std.mem.count(u8, text, "if ((M.zCmp(S, .gt, s0, "));
 }
+
+test "L10: $param_given and $simparam with known host param leave no unused local" {
+    const gpa = std.testing.allocator;
+    var r = try emit(gpa,
+        \\module d(p, n);
+        \\  inout p, n;
+        \\  electrical p, n;
+        \\  parameter real gain = 1.0;
+        \\  parameter real untouched = 7.0;
+        \\  parameter real fallback = 1e-12;
+        \\  analog begin
+        \\    if ($param_given(gain) && $port_connected(p)) I(p, n) <+ gain * V(p, n);
+        \\    else I(p, n) <+ $simparam("gmin", fallback) * V(p, n);
+        \\    $strobe("%d", $param_given(untouched));
+        \\  end
+        \\endmodule
+    );
+    defer r.deinit(gpa);
+    try expectAstGen(gpa, r.ok.text);
+}
+
+test "L10: transition with parameter td beside $strobe leaves no unused local in say" {
+    const gpa = std.testing.allocator;
+    var r = try emit(gpa,
+        \\module d(p, n);
+        \\  inout p, n;
+        \\  electrical p, n;
+        \\  parameter real dly = 0.0, ttime = 10n;
+        \\  analog begin
+        \\    V(p, n) <+ transition(V(p, n) > 0.5, dly, ttime);
+        \\    $strobe("%g", V(p, n));
+        \\  end
+        \\endmodule
+    );
+    defer r.deinit(gpa);
+    try expectAstGen(gpa, r.ok.text);
+}
+
+test "L10: noise inside analysis guard beside $strobe leaves no unused local" {
+    const gpa = std.testing.allocator;
+    var r = try emit(gpa,
+        \\module d(p, n);
+        \\  inout p, n;
+        \\  electrical p, n;
+        \\  parameter real resistance = 1k from (0:inf);
+        \\  analog begin
+        \\    $strobe("%d", analysis("dc"));
+        \\    I(p, n) <+ V(p, n) / resistance;
+        \\    if (analysis("noise"))
+        \\      I(p, n) <+ white_noise(4.0 * 1.3806503e-23 * $temperature / resistance, "thermal");
+        \\  end
+        \\endmodule
+    );
+    defer r.deinit(gpa);
+    try expectAstGen(gpa, r.ok.text);
+}
+
+test "L10: $table_model beside noise/ac_stim does not mutate *const Instance in noiseCore" {
+    const gpa = std.testing.allocator;
+    var r = try emit(gpa,
+        \\module d(a, k);
+        \\  inout a, k;
+        \\  electrical a, k;
+        \\  parameter real r = 1k;
+        \\  real xs[0:2], fs[0:2], g;
+        \\  analog begin
+        \\    xs[0] = 0.0; fs[0] = 0.0;
+        \\    xs[1] = 0.5; fs[1] = 0.25;
+        \\    xs[2] = 1.0; fs[2] = 1.0;
+        \\    g = $table_model(V(a, k), xs, fs, "1L");
+        \\    I(a, k) <+ g / r + white_noise(4e-21, "th") + ac_stim("ac", 1.0);
+        \\  end
+        \\endmodule
+    );
+    defer r.deinit(gpa);
+    try expectAstGen(gpa, r.ok.text);
+    // `noiseCore` takes `*const Instance`, so it must not mutate `inst` directly.
+    const at = std.mem.find(u8, r.ok.text, "fn noiseCore(").?;
+    const end = std.mem.find(u8, r.ok.text[at..], "\npub fn noisePsd(").? + at;
+    try std.testing.expect(std.mem.find(u8, r.ok.text[at..end], "inst: *const Instance") == null or
+        std.mem.find(u8, r.ok.text[at..end], "inst.table_ready =") == null);
+}
+
+test "L10: §4.6.4.3 noise_table with array-parameter and card-knot patterns emits noiseTablePoints and derive" {
+    const gpa = std.testing.allocator;
+    var r = try emit(gpa,
+        \\module d(p, n);
+        \\  inout p, n;
+        \\  electrical p, n;
+        \\  parameter real r = 1000.0 from (0:inf);
+        \\  parameter real tbl[0:3] = '{1000.0, 1.0e-18, 9000.0, 9.0e-18};
+        \\  parameter real f1 = 100.0 from (0:inf);
+        \\  parameter real f2 = f1 + 400.0;
+        \\  analog begin
+        \\    I(p, n) <+ V(p, n) / r + noise_table(tbl, "arr") + noise_table('{f1, 1e-18, f2, 2e-18}, "card");
+        \\  end
+        \\endmodule
+    );
+    defer r.deinit(gpa);
+    const text = r.ok.text;
+    try expectAstGen(gpa, text);
+    try std.testing.expect(std.mem.find(u8, text, "noise_table_points__: [4][2]f64") != null);
+    try std.testing.expect(std.mem.find(u8, text, "pub fn noiseTablePoints(model: *const Model) [4][2]f64") != null);
+    try std.testing.expect(std.mem.find(u8, text, "model.noise_table_points__ = noiseTablePoints(model);") != null);
+    try std.testing.expect(std.mem.find(u8, text, "contract.sortNoiseTable(pts[0..2]);") != null);
+    try std.testing.expect(std.mem.find(u8, text, "contract.sortNoiseTable(pts[2..4]);") != null);
+}

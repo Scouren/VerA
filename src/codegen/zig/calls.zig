@@ -27,6 +27,7 @@ const Liveness = @import("Liveness.zig");
 const say = @import("say.zig");
 const status = @import("status.zig");
 const strings = @import("strings.zig");
+const noise = @import("noise.zig");
 const Real = Function.Real;
 const Ref = Air.Inst.Ref;
 const Error = DeclGen.Error;
@@ -186,21 +187,23 @@ pub fn gen(f: *Function, inst: Air.Inst.Index, tag: SysFn.Tag, args: []const Ref
         },
         // §4.6.4 a noise source is 0 in the residual; `noisePsd` reads it.
         // `noise.zig`'s own second body renders this call a second way,
-        // one generator forced to 1 at a time (`hot`), to price it there.
+        // capturing its PSD arguments at the call site and forcing one
+        // generator to 1 at a time (`hot`), to price it there.
         .white_noise, .flicker_noise, .noise_table, .noise_table_log => {
-            if (f.phase == .noise) return f.print("(if (hot == {d}) S.con(1.0) else S.con(0.0))", .{@backingInt(inst)});
+            if (f.phase == .noise) return noise.genCall(f, inst, tag, args);
             try f.print("S.con(0.0)", .{});
         },
         // §4.6.3 `ac_stim([name[, mag[, phase]]])`: zero outside the
         // small-signal analysis it names (`contract.acStimActive`).
-        // `noise.zig`'s own second body prices this call by forcing it
-        // to exactly 1 (`hot`) or 0, NEVER the real `sim.kind` gate: the
-        // oracle sets `sim.kind` to `.ac` before calling `acStim`, so the
-        // real gate is already open at the "no call hot" baseline and a
-        // hot-minus-base subtraction against it collapses to zero. Forcing
-        // both sides measures the call's own topological factor only.
+        // `noise.zig`'s own second body prices this call by capturing its
+        // `mag`/`phase` at the call site and forcing it to 1 (`hot`) or 0,
+        // NEVER the real `sim.kind` gate: the oracle sets `sim.kind` to `.ac`
+        // before calling `acStim`, so the real gate is already open at the
+        // "no call hot" baseline and a hot-minus-base subtraction against it
+        // collapses to zero. Forcing both sides measures the call's own
+        // topological factor only.
         .ac_stim => {
-            if (f.phase == .noise) return f.print("(if (hot == {d}) S.con(1.0) else S.con(0.0))", .{@backingInt(inst)});
+            if (f.phase == .noise) return noise.genCall(f, inst, tag, args);
             f.uses.sim = true;
             const name = if (args.len > 0) (str(f, args[0]) orelse return f.dg.fail("an `ac_stim` name that is not a string literal", .{})) else "ac";
             // Both branches are already `S` (`.mul`/`.cos` return `S`, and
@@ -459,7 +462,10 @@ fn str(f: *Function, ref: Ref) ?[]const u8 {
 }
 
 test "host_params: every field is a reserved `__` name" {
-    for (host_params) |h| try std.testing.expect(std.mem.endsWith(u8, h.field, "__"));
+    for (host_params) |h| {
+        try std.testing.expect(std.mem.endsWith(u8, h.field, "__"));
+        try std.testing.expect(Liveness.isKnownSimparamName(h.name));
+    }
     try std.testing.expect(host_params.len <= 8);
     _ = Real;
 }

@@ -21,20 +21,42 @@
 //!
 //! Contents:
 //! - fields `mw`, `words`, `used`, `assigned`, `targeted`
+//! - `pub const Phase = enum(u8) { core, say, noise }`, `pub const Options = struct`
 //! - `pub const Mask = struct` (`eql`, `isZero`, `format`), `pub const unknowns_max: u32`
 //! - `pub fn wordsOf(n_u: u32) u32`
-//! - `pub fn init(arena: Allocator, air: Air, n_u: u32, roots: ?[]const bool, arrays: []const Air.Device.Array) Allocator.Error!Liveness`
+//! - `pub fn init(arena: Allocator, air: Air, n_u: u32, opts: Options) Allocator.Error!Liveness`
 //! - `pub fn mask(l: Liveness, i: u32) Mask`
 //! - `pub fn maskOf(l: Liveness, ref: Air.Inst.Ref) Mask`
 //! - `pub fn effect(air: Air, tag: Air.Inst.Tag, data: Air.Inst.Data) bool`
+//! - `pub fn isKnownSimparamName(name: []const u8) bool`
 //! - `pub const Operands = struct` (`collect`, `slice`)
 
 const std = @import("std");
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
 const Air = @import("air");
+const InternPool = @import("intern_pool");
 const Inst = Air.Inst;
 const SysFn = @import("vams").SysFn;
+
+/// Which emitted body `Liveness` serves: each body renders a different
+/// subset of call arguments (`core` records operator controls, `say` runs
+/// display tasks without operator `td`, `noise` reads §4.6.4.1/.2 PSD args).
+pub const Phase = enum(u8) { core, say, noise };
+
+/// Inputs beyond `air` and `n_u` for `init`.
+pub const Options = struct {
+    phase: Phase = .core,
+    /// Pool used to check compile-time `$simparam` names (null skips that check).
+    ip: ?*const InternPool = null,
+    /// Per-instruction extra effect roots (`say` display calls, `noise` resist slots).
+    roots: ?[]const bool = null,
+    /// Per-instruction effects omitted in this body (e.g. untainted resist
+    /// accumulates in `noiseCore`), so their operands are not kept alive.
+    skip: ?[]const bool = null,
+    /// §3.2.2 declared arrays whose slots share one mask.
+    arrays: []const Air.Device.Array = &.{},
+};
 
 /// The unknowns a value may depend on, a view of `mw` words: bit `u` is
 /// unknown `u`, in word `u / 64`. Its `{f}` text is the Zig literal of
@@ -96,13 +118,13 @@ pub const Operands = struct {
     len: u8 = 0,
     rest: []const u32 = &.{},
 
-    /// Fills the operands of instruction (`tag`, `data`). `skip_noise_args`
-    /// drops a §4.6 noise call's args (B1): every body but `noise.zig`'s
-    /// renders that call as a constant, so its args would be unread locals.
-    /// `markUsed` skips them unless the call is a root (only `noise.plan`
-    /// roots the calls); `Function.hoistArgs`/`genTree` pass `false`, since
-    /// a derived parameter default never calls one.
-    pub fn collect(o: *Operands, air: Air, tag: Inst.Tag, data: Inst.Data, skip_noise_args: bool) void {
+    /// Fills the operands of instruction (`tag`, `data`). When `phase` is
+    /// given, a `call` only reports the arguments that body actually renders
+    /// (dropping unread `$param_given` args, known `$simparam` fallbacks,
+    /// §4.6.4.3/.4 noise-table knots, §4.6.4.1/.2 args outside `noise`,
+    /// `transition`'s `td` outside `core`, and ignored trailing tolerances);
+    /// `null` reports every operand.
+    pub fn collect(o: *Operands, air: Air, tag: Inst.Tag, data: Inst.Data, phase: ?Phase, ip: ?*const InternPool) void {
         assert(o.len == 0);
         switch (tag) {
             .select, .store => {
@@ -114,11 +136,9 @@ pub const Operands = struct {
             .cond_br => o.push(data.pl_op.operand),
             .call => {
                 const x = air.extraData(Air.Call, data.ty_pl.payload);
-                // B1: outside `noise.zig`'s own body a §4.6 noise call's
-                // args never render (`calls.zig` renders a constant);
-                // marking them used would leave their local unread.
-                if (skip_noise_args and x.data.callee <= max_sysfn_tag and !readsArgs(@fromBackingInt(@as(@typeInfo(SysFn.Tag).@"enum".tag_type, @intCast(x.data.callee))))) return;
-                o.rest = air.extra[x.end..][0..x.data.args_len];
+                const args = air.extra[x.end..][0..x.data.args_len];
+                if (phase) |p| return o.collectCall(x.data.callee, args, p, ip);
+                o.rest = args;
             },
             .br => o.push(data.br.operand),
             .anew, .arg, .probe, .alloc, .block, .loop, .repeat => {},
@@ -129,6 +149,55 @@ pub const Operands = struct {
                     o.push(data.bin_op.rhs);
                 },
                 .pl_op, .ty_pl, .ty, .ty_index, .br, .repeat => unreachable, // each has its prong above
+            },
+        }
+    }
+
+    /// Collects only the arguments of `callee` that `phase` renders into Zig.
+    fn collectCall(o: *Operands, callee: u32, args: []const u32, phase: Phase, ip: ?*const InternPool) void {
+        assert(o.len == 0);
+        if (callee > max_sysfn_tag) {
+            o.rest = args;
+            return;
+        }
+        const fn_tag: SysFn.Tag = @fromBackingInt(@intCast(callee));
+        switch (fn_tag) {
+            // `$param_given` reads the Air `.arg` index statically (`calls.zig`);
+            // `noise_table`/`noise_table_log` export knots in `noise_tables` /
+            // `noiseTablePoints`, never inside any body.
+            .@"$param_given", .noise_table, .noise_table_log => return,
+            // §4.6.4.1/.2 `core` and `say` render a constant 0; `noiseCore`
+            // reads `pwr` (and `exp` for flicker), never the string label.
+            .white_noise => if (phase == .noise) {
+                o.rest = args[0..@min(args.len, 1)];
+            },
+            .flicker_noise => if (phase == .noise) {
+                o.rest = args[0..@min(args.len, 2)];
+            },
+            // §9.15 a known `$simparam` name never renders its fallback arg.
+            .@"$simparam" => {
+                if (ip != null and args.len >= 1 and isKnownSimparamRef(ip.?, @fromBackingInt(args[0]))) return;
+                o.rest = args;
+            },
+            // §4.5.8 `ops.zig` reads `expr, td, rise, fall` in `core`, and only
+            // `expr, rise, fall` in `say`/`noise` (`td` is `updateState`'s alone;
+            // `time_tol` at index 4 is never read).
+            .transition => {
+                if (phase == .core) {
+                    o.rest = args[0..@min(args.len, 4)];
+                } else {
+                    if (args.len > 0) o.push(@fromBackingInt(args[0]));
+                    if (args.len > 2) o.push(@fromBackingInt(args[2]));
+                    if (args.len > 3) o.push(@fromBackingInt(args[3]));
+                }
+            },
+            // §4.5.5/§4.5.10 `ops.zig` reads only the leading controls, never trailing tolerances.
+            .idtmod => o.rest = args[0..@min(args.len, 4)],
+            .last_crossing => o.rest = args[0..@min(args.len, 2)],
+            else => switch (SysFn.get(fn_tag).family) {
+                // §9.5 a descriptor call renders its type's zero (`calls.fileZero`).
+                .file_out, .file_func => return,
+                else => o.rest = args, // else: every other call, `ac_stim` included
             },
         }
     }
@@ -151,35 +220,31 @@ pub const Operands = struct {
 
 const max_sysfn_tag = std.math.maxInt(@typeInfo(SysFn.Tag).@"enum".tag_type);
 
-/// B1: whether a call of `tag` reads its own arguments in a body that does
-/// not root it (`core`, `say`).
-/// False for the §4.6.4 noise family: `calls.zig` renders their value as a
-/// constant there, never their arguments, so marking them used would leave
-/// the rendered local unread (an "unused local constant" build failure).
-/// `ac_stim` does read its own `mag`/`phase` (§4.6.3's eval arm), and
-/// `noise.zig`'s own second body roots every call and reads every one of
-/// them, to price `noisePsd`/`acStim`.
-pub fn readsArgs(tag: SysFn.Tag) bool {
-    return switch (tag) {
-        .white_noise, .flicker_noise, .noise_table, .noise_table_log => false,
-        // §9.5 a descriptor call renders its type's zero (`calls.zig`'s
-        // `fileZero`), never its operands.
-        else => switch (SysFn.get(tag).family) { // else: the call's family decides
-            .file_out, .file_func => false,
-            else => true, // else: every other call, `ac_stim` included
-        },
-    };
-}
-
 const Liveness = @This();
 
+/// Whether `name` is a §9.15 `$simparam` name that `calls.simparam` answers
+/// directly without reading its fallback argument (`calls.zig` verifies
+/// `host_params` against this list).
+pub fn isKnownSimparamName(name: []const u8) bool {
+    const known = [_][]const u8{
+        "iteration", "dt",                "scale",  "shrink",
+        "tnom",      "reltol",            "abstol", "vntol",
+        "gmin",      "sourceScaleFactor",
+    };
+    for (known) |k| if (std.mem.eql(u8, name, k)) return true;
+    return false;
+}
+
 /// Computes the three columns of `air`, whose probes read `n_u` unknowns,
-/// into `arena`; `roots`, per instruction, adds effects (the display tasks
-/// `say` records); each of `arrays` gets the join of its slots' masks.
+/// into `arena`; `opts.roots`, per instruction, adds effects (the display
+/// tasks `say` records, the assigned resist slots `noise` reads); each of
+/// `opts.arrays` gets the join of its slots' masks.
 /// Asserts `n_u <= unknowns_max` (the caller refuses past it) and that
 /// every probe reads an unknown below `n_u`.
-pub fn init(arena: Allocator, air: Air, n_u: u32, roots: ?[]const bool, arrays: []const Air.Device.Array) Allocator.Error!Liveness {
+pub fn init(arena: Allocator, air: Air, n_u: u32, opts: Options) Allocator.Error!Liveness {
     assert(n_u <= unknowns_max);
+    if (opts.roots) |r| assert(r.len == air.instructions.len);
+    if (opts.skip) |sk| assert(sk.len == air.instructions.len);
     const n = air.instructions.len;
     const mw = wordsOf(n_u);
     const zero = try arena.alloc(u64, mw);
@@ -213,12 +278,12 @@ pub fn init(arena: Allocator, air: Air, n_u: u32, roots: ?[]const bool, arrays: 
     // residual. Operands mostly precede their readers, so a reverse sweep
     // settles in a pass or two; each pass that changes marks a new value.
     var sweep: usize = 0;
-    while (l.markUsed(air, reach, roots)) : (sweep += 1) assert(sweep <= n);
+    while (l.markUsed(air, reach, opts)) : (sweep += 1) assert(sweep <= n);
     // Each pass only ORs bits in, so it stops: at most one pass per bit of
     // every slot and block, plus the pass that sees nothing change.
     const passes_max = @as(u64, n) * n_u + 2;
     var pass: u64 = 0;
-    while (l.propagate(air, n_u) or l.joinArrays(arrays)) : (pass += 1) assert(pass < passes_max);
+    while (l.propagate(air, n_u) or l.joinArrays(opts.arrays)) : (pass += 1) assert(pass < passes_max);
     assert(l.words.len == n * mw);
     return l;
 }
@@ -281,10 +346,19 @@ pub fn effect(air: Air, tag: Inst.Tag, data: Inst.Data) bool {
 
 // ---- private ----
 
+/// Whether `ref` is an interned string literal naming a known `$simparam`.
+fn isKnownSimparamRef(ip: *const InternPool, ref: Inst.Ref) bool {
+    const i = ref.toInterned() orelse return false;
+    return switch (ip.indexToKey(i)) {
+        .str => |s| isKnownSimparamName(ip.stringToSlice(s)),
+        else => false, // else: not a string literal
+    };
+}
+
 /// One reverse pass: every operand of a live instruction (an effect, or a
 /// value some live instruction reads) is used. Returns whether any mark
 /// was new.
-fn markUsed(l: Liveness, air: Air, reach: []const bool, roots: ?[]const bool) bool {
+fn markUsed(l: Liveness, air: Air, reach: []const bool, opts: Options) bool {
     const tags = air.instructions.items(.tag);
     const datas = air.instructions.items(.data);
     var grew = false;
@@ -292,10 +366,11 @@ fn markUsed(l: Liveness, air: Air, reach: []const bool, roots: ?[]const bool) bo
     while (i > 0) {
         i -= 1;
         if (!reach[i]) continue;
-        const root = if (roots) |r| r[i] else false;
+        if (opts.skip) |sk| if (sk[i]) continue;
+        const root = if (opts.roots) |r| r[i] else false;
         if (!l.used[i] and !root and !effect(air, tags[i], datas[i])) continue;
         var ops: Operands = .{};
-        ops.collect(air, tags[i], datas[i], !root);
+        ops.collect(air, tags[i], datas[i], opts.phase, opts.ip);
         for (ops.slice()) |r| if (r.toIndex()) |o| {
             if (!l.used[@backingInt(o)]) grew = true;
             l.used[@backingInt(o)] = true;
@@ -435,7 +510,6 @@ test "Liveness: a slot joins every value assigned to it; a constant has no lanes
     const gpa = std.testing.allocator;
     var b = try Air.Builder.init(gpa);
     defer b.deinit(gpa);
-    const InternPool = @import("intern_pool");
     const p0 = try b.addInst(gpa, .{ .tag = .probe, .data = .{ .ty_index = .{ .ty = .real_type, .index = 0 } } });
     const p1 = try b.addInst(gpa, .{ .tag = .probe, .data = .{ .ty_index = .{ .ty = .real_type, .index = 1 } } });
     const s = try b.addInst(gpa, .{ .tag = .alloc, .data = .{ .ty = .real_type } });
@@ -448,7 +522,7 @@ test "Liveness: a slot joins every value assigned to it; a constant has no lanes
     defer air.deinit(gpa);
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
-    const l = try init(arena.allocator(), air, 2, null, &.{});
+    const l = try init(arena.allocator(), air, 2, .{});
     try std.testing.expectEqualSlices(u64, &.{0b11}, l.mask(@backingInt(ld)).words);
     try std.testing.expectEqualSlices(u64, &.{0b11}, l.mask(@backingInt(mul)).words);
     try std.testing.expect(l.assigned[@backingInt(s)]);
@@ -471,7 +545,7 @@ test "Liveness: past 64 unknowns a mask is one column of mw words, bits 64 and u
     defer air.deinit(gpa);
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
-    const l = try init(arena.allocator(), air, 130, null, &.{});
+    const l = try init(arena.allocator(), air, 130, .{});
     try std.testing.expectEqual(@as(u32, 3), l.mw);
     try std.testing.expectEqualSlices(u64, &.{ 0b10, 0, 0b10 }, l.mask(@backingInt(add)).words);
     var buf: [64]u8 = undefined;

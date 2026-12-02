@@ -79,7 +79,7 @@ pub fn plan(dg: *DeclGen) DeclGen.Error!void {
     @memset(uses, 0);
     for (dg.air.instructions.items(.tag), dg.air.instructions.items(.data)) |tag, data| {
         var ops: Liveness.Operands = .{};
-        ops.collect(dg.air.*, tag, data, false);
+        ops.collect(dg.air.*, tag, data, null, null);
         for (ops.slice()) |r| if (r.toIndex()) |o| {
             uses[@backingInt(o)] +|= 1;
         };

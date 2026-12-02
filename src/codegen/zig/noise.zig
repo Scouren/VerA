@@ -36,6 +36,7 @@ const Function = @import("Function.zig");
 const Liveness = @import("Liveness.zig");
 const ops = @import("ops.zig");
 const status = @import("status.zig");
+const random = @import("random.zig");
 const Real = Function.Real;
 const Device = Air.Device;
 const Ref = Air.Inst.Ref;
@@ -517,6 +518,7 @@ pub fn genEntries(dg: *DeclGen, w: *std.Io.Writer, b: Body) Error!void {
     var decls: std.Io.Writer.Allocating = .init(dg.arena);
     try ops.genDecls(dg, &decls.writer);
     try status.genDecls(dg, &decls.writer);
+    try random.genDecls(dg, &decls.writer);
     // `noisePsd`/`acStim` take `*const Instance` always (`lib/contract/noise.zig`
     // `noisePsdError`, `lib/contract/ac.zig` `acStimError`), never `InstancePtr`:
     // a `mutable_eval` device's own `InstancePtr` is `*Instance`, and passing
@@ -527,7 +529,7 @@ pub fn genEntries(dg: *DeclGen, w: *std.Io.Writer, b: Body) Error!void {
     try dg.print(w, "\n/// §4.6.3/§4.6.4 the body once more, `hot` forcing one §4.6 call to 1\n/// (`hot_none` for none), so a host that needs its linear factor reads\n/// the difference from the same evaluation with no call forced.\nfn noiseCore(comptime S: type, {s}: D.zX(S), {s}: *const Model, {s}: *const Instance, {s}: contract.SimState, hot: u32) NoiseCore(S) {{\n    @setFloatMode(.strict);{s}{s}{s}\n}}\n", .{
         if (b.uses.x) "x" else "_",
         if (b.uses.model) "model" else "_",
-        if (b.uses.inst or tables) "inst" else "_",
+        if (b.uses.inst or tables or random.hasInternal(dg)) "inst" else "_",
         if (b.uses.sim) "sim" else "_",
         if (tables) "\n    inst.table_ready = inst.table_kept;" else "",
         decls.written(),

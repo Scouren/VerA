@@ -30,6 +30,7 @@ const DeclGen = @import("DeclGen.zig");
 const Function = @import("Function.zig");
 const Liveness = @import("Liveness.zig");
 const state = @import("state.zig");
+const random = @import("random.zig");
 const Ref = Air.Inst.Ref;
 const Error = DeclGen.Error;
 
@@ -101,13 +102,16 @@ pub fn genEntries(dg: *DeclGen, w: *std.Io.Writer, b: Body) Error!void {
     try dg.print(w, "}};\n", .{});
     const f = b;
     const tables = dg.table_len.len != 0;
-    try dg.print(w, "\n/// §9.4 the body once more at an accepted point, recording each display\n/// task that runs into `out` (`contract.formatSay` renders them).\npub fn say(comptime S: type, {s}: *const [n_u]S.V, {s}: *const Model, {s}: InstancePtr, {s}: contract.SimState, out: *contract.Say) void {{\n    @setFloatMode(.strict);{s}{s}{s}\n}}\n", .{
+    var rng_decls: std.Io.Writer.Allocating = .init(dg.arena);
+    try random.genDecls(dg, &rng_decls.writer);
+    try dg.print(w, "\n/// §9.4 the body once more at an accepted point, recording each display\n/// task that runs into `out` (`contract.formatSay` renders them).\npub fn say(comptime S: type, {s}: *const [n_u]S.V, {s}: *const Model, {s}: InstancePtr, {s}: contract.SimState, out: *contract.Say) void {{\n    @setFloatMode(.strict);{s}{s}{s}{s}\n}}\n", .{
         if (f.uses.x) "x_in" else "_",
         if (f.uses.model) "model" else "_",
-        if (f.uses.inst or tables) "inst" else "_",
+        if (f.uses.inst or tables or random.hasInternal(dg)) "inst" else "_",
         if (f.uses.sim) "sim" else "_",
         if (f.uses.x) "\n    const x = D.zProbe(S, x_in);" else "",
         if (tables) "\n    inst.table_ready = inst.table_kept;" else "",
+        rng_decls.written(),
         b.text,
     });
 }

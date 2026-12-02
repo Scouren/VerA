@@ -19,7 +19,7 @@
 //! - `pub fn genBody(f: *Function, body: []const Air.Inst.Index) DeclGen.Error!void`
 //! - `pub fn planFlow(dg: *DeclGen) DeclGen.Error!void`: DV3, what `genBody` writes less of
 //! - `pub fn genTree`, `pub fn valueOf`: a derived parameter's default
-//! - `pub fn real`, `pub fn int`, `pub fn isIntRef`, `pub fn isInt`, `pub fn line`, `pub fn print`, `pub fn kernel`: what `calls.zig` writes with
+//! - `pub fn real`, `pub fn int`, `pub fn isIntRef`, `pub fn isInt`, `pub fn line`, `pub fn print`, `pub fn kernel`, `pub fn writeSlot`: what `calls.zig` and `random.zig` write with
 //! - `pub const Phase`: which body is written
 
 const std = @import("std");
@@ -501,6 +501,11 @@ pub fn kernel(f: *Function, m: Liveness.Mask, name: []const u8, ops: []const Ref
         try f.print(")", .{});
     }
     try f.print("))", .{});
+}
+
+/// Writes `slot`'s local name (`s<i>`, or `s<b>[i - b]` for a §3.2.2 array element).
+pub fn writeSlot(f: *Function, slot: Inst.Index) Error!void {
+    try f.print("{f}", .{f.slotName(slot)});
 }
 
 // ---- private ----

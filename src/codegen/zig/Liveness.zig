@@ -27,6 +27,7 @@
 //! - `pub fn mask(l: Liveness, i: u32) Mask`
 //! - `pub fn maskOf(l: Liveness, ref: Air.Inst.Ref) Mask`
 //! - `pub fn effect(air: Air, tag: Air.Inst.Tag, data: Air.Inst.Data) bool`
+//! - `pub fn randomSeedSlot(air: Air, data: Air.Inst.Data) ?Air.Inst.Index`
 //! - `pub const Operands = struct` (`collect`, `slice`)
 
 const std = @import("std");
@@ -209,6 +210,11 @@ pub fn init(arena: Allocator, air: Air, n_u: u32, roots: ?[]const bool, arrays: 
     const reach = try arena.alloc(bool, n);
     @memset(reach, false);
     markReach(air, air.mainBody(), reach);
+    // §9.13 a random call with a variable seed writes back to that slot.
+    for (tags, datas, reach) |tag, data, r| {
+        if (!r or tag != .call) continue;
+        if (randomSeedSlot(air, data)) |slot| l.assigned[@backingInt(slot)] = true;
+    }
     // Backward from the effects: a value only a print reads is dead in the
     // residual. Operands mostly precede their readers, so a reverse sweep
     // settles in a pass or two; each pass that changes marks a new value.
@@ -277,6 +283,23 @@ pub fn effect(air: Air, tag: Inst.Tag, data: Inst.Data) bool {
         },
         else => false, // else: a value
     };
+}
+
+/// §9.13 the `alloc` slot a `.random` call's inout seed writes back to
+/// (`args[0]` is a `.load` of that slot), or null for an omitted, constant,
+/// or parameter seed.
+pub fn randomSeedSlot(air: Air, data: Inst.Data) ?Inst.Index {
+    const x = air.extraData(Air.Call, data.ty_pl.payload);
+    if (x.data.callee > max_sysfn_tag or x.data.args_len == 0) return null;
+    const fn_tag: SysFn.Tag = @fromBackingInt(@intCast(x.data.callee));
+    if (SysFn.get(fn_tag).family != .random) return null;
+    const arg0: Inst.Ref = @fromBackingInt(air.extra[x.end]);
+    const ld = arg0.toIndex() orelse return null;
+    const tags = air.instructions.items(.tag);
+    if (tags[@backingInt(ld)] != .load) return null;
+    const slot = air.instructions.items(.data)[@backingInt(ld)].un_op.toIndex() orelse return null;
+    assert(tags[@backingInt(slot)] == .alloc);
+    return slot;
 }
 
 // ---- private ----

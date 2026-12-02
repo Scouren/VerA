@@ -35,6 +35,7 @@ const state = @import("state.zig");
 const calls = @import("calls.zig");
 const say = @import("say.zig");
 const status = @import("status.zig");
+const random = @import("random.zig");
 const ops = @import("ops.zig");
 const noise = @import("noise.zig");
 const array = @import("array.zig");
@@ -119,6 +120,8 @@ table_len: []u32 = &.{},
 op_sites: []const ops.Site = &.{},
 /// §9.7.3 the `$fatal`/`$error` status sites (`status.plan`).
 status_sites: []const status.Site = &.{},
+/// §9.13 the random/distribution call sites (`random.plan`).
+rng_sites: []const random.Site = &.{},
 
 /// The two structs K6 sizes.
 pub const Struct = enum(u1) { model, instance };
@@ -230,6 +233,7 @@ pub fn genFile(dg: *DeclGen, w: *std.Io.Writer) Error!void {
     try state.plan(dg);
     try ops.plan(dg);
     try status.plan(dg);
+    try random.plan(dg);
     try Function.planFlow(dg);
 
     // The body first: its uses decide `core`'s signature.
@@ -275,6 +279,7 @@ pub fn genReturn(dg: *DeclGen, f: *Function) Error!void {
     try limit.genReturn(dg, f.w);
     try ops.genReturn(dg, f.w);
     try status.genReturn(dg, f.w);
+    try random.genReturn(dg, f.w);
     try dg.print(f.w, " }};", .{});
 }
 
@@ -570,12 +575,14 @@ fn genCore(dg: *DeclGen, w: *std.Io.Writer, uses: Function.Uses, body: []const u
     try limit.genCoreFields(dg, w);
     try ops.genCoreFields(dg, w);
     try status.genCoreFields(dg, w);
+    try random.genCoreFields(dg, w);
     try dg.print(w, " }};\n}}\n", .{});
     // §9.21.1 every evaluation starts from the snapshots an accepted point kept.
     const tables = dg.table_len.len != 0;
     var decls: std.Io.Writer.Allocating = .init(dg.arena);
     try ops.genDecls(dg, &decls.writer);
     try status.genDecls(dg, &decls.writer);
+    try random.genDecls(dg, &decls.writer);
     // `noalias` (K4): `model` and `inst` are distinct objects the host owns,
     // and nothing else the body reaches points into them, so LLVM may keep a
     // parameter load in a register across a store through `inst` (a table
@@ -583,7 +590,7 @@ fn genCore(dg: *DeclGen, w: *std.Io.Writer, uses: Function.Uses, body: []const u
     try dg.print(w, "\n/// The whole analog body, once per evaluation.\nfn core(comptime S: type, comptime mode: std.builtin.FloatMode, {s}: D.zX(S), noalias {s}: *const Model, noalias {s}: InstancePtr, {s}: contract.SimState) Core(S) {{\n    @setFloatMode(mode);{s}{s}{s}\n}}\n", .{
         if (uses.x) "x" else "_",
         if (uses.model) "model" else "_",
-        if (uses.inst or tables) "inst" else "_",
+        if (uses.inst or tables or random.hasInternal(dg)) "inst" else "_",
         if (uses.sim) "sim" else "_",
         if (tables) "\n    inst.table_ready = inst.table_kept;" else "",
         decls.written(),

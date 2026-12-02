@@ -115,6 +115,75 @@ The `bundle/*` branches on origin are inputs (`reconcile.md` §2), not work.
 
 ## 3. The work left, in order
 
+### 3.0 Hand-off, 2026-12-02 (session stopped on usage; read this first)
+
+**Merged and pushed on `claude/keen-brown-3l93e8`** (each gated on Zig 0.17.1; the only failures
+were the toolchain's: the `fill_f64`/`meet_plain` asm probe and the `amdgcn` SEGV in diff-kernels):
+p2-m9 (M9) + cand2 (T15/T16 strings, TF file I/O), P3 host literal tables, B1 (nine `diff-*` steps
+cached on declared inputs; diff-lower keeps `has_side_effects` for its undeclared fallback read),
+B2 (`tools/build-slot.sh`: light / filtered / heavy classes, heavy waiters queue). comp.xfail
+1536 -> 1471.
+
+**Pushed, NOT gated: `claude/keen-brown-3l93e8-cand5`** (merge it after one full gate; its last gate
+was stopped). Contents, each with its own red-first evidence from its implementer:
+- flaky-link: `link.test.cache_dir` flake fixed in `src/link/File.zig` (Zig 0.17.1's cache distrusts a
+  root written in the same mtime tick; roots now hashed into the key, `vera-link-2`).
+- L1 O3+O2: Liveness masks past 64 unknowns (`Mask = struct { words }`), `evalQ` from one core
+  evaluation (`checkFused` in dyn.zig). codegen.xfail -2.
+- DB1 a+b: the digital bridge on both pipelines (`git am` of the patch + `lib/std/sim/Device.zig`);
+  beyond the patch: a printing tick is visible, no look-ahead for file/dump designs, the look-ahead
+  writes no stderr (`v_tell.v`, `v_stop.v`, `test-vdev-next`). diff-digital-device unchanged (29).
+- L2 T18 contributions (switch rows, flow on a potential branch, indirect): codegen.xfail -48.
+- L3 T10 small arms (`analog$initial`, `$port_connected`, plusargs, `$limit` phase A, B2 unused
+  params); dyn.zig now varies the port mask and plusargs. `$value$plusargs` leaves the destination
+  alone on no match (§17.10.2, Sema). -54 lines, 16 reasons moved.
+- L4 R12 phase B: the `$limit` host hook (`limit`, masks, seed) from Sema's facts
+  (`src/Sema/limit.zig`, `src/codegen/zig/limit.zig`); dyn.zig settles limiters before the FD check
+  (`settle`, at most 256 iterates; an unsettled point fails by name). 7 old-side "FD" fixtures were the
+  check's error, not the old side's.
+- L6 T13: `idt` with assert (hold slot `off`; dyn.zig releases at points 4-6 of 8), absdelay
+  `vera_interp` quadratic (call attributes reach Sema: `Vir.callAttrs`); the quad flag is the last
+  operand (Air.Verify rejects `.none`). codegen -9, lower.xfail -2.
+- L5 T17 laplace/zi filters (`src/codegen/zig/ops/filter.zig`), -29; dyn.zig compares
+  parameter-array defaults every 8th point (NaN == NaN had hidden broken conjugate pairs); **old-side
+  bug fixed in both kernels**: `zZiEval` replays carried no derivative when one step spans k > 1
+  samples (also belongs on `main` as its own PR, with a CHANGELOG line).
+- P5/P6: DV3 emit less (device text 31.3 -> 14.8 MB over the corpus; `sequential_ifs_10000` 12.5 ->
+  3.7 MB), K6 `@sizeOf` assertions on `Model`/`Instance`, the harness `set()` quadratic in field count
+  (`generate_loop_4097_instances`: sema 51.6 -> 7.4 s). DV8/DV8b dropped (nothing to save: `device.run`
+  is already in one object). P4: K4 `noalias` (no effect on the bench models: byte-identical .osdi),
+  K5 select off the chain in `.optimized` units (no corpus fixture has the pattern; its two fixtures
+  are in `/home/user/gate/fixtures/k5/` of that container, lost with it: recreate from the commit's
+  test in `src/codegen/test.zig`).
+- comp.xfail 1471 -> 1430 at the state before L6's fix, P4-P6 and L5 were merged: the next gate's
+  `diff-comp -Dcomp-rebaseline=true` moves it again (accept only with no new path).
+
+**Pushed, unfinished: `claude/keen-brown-3l93e8-halfb`** (gate cost, from measurements in this
+session: the second half is ~2 h because nothing is cached; new side 3.3-4.5 s per fixture, old side
+1.2-1.9 s). Commits: diff-native folded into diff-digital-exe (alias kept), the device tiebreaker memo,
+the old-side memo. Stopped mid-way: none of the three is verified. Oracle to finish it: on ~40 mixed
+fixtures, every `<x>.xfail.new` and summary line byte-identical with the memos off, then on twice;
+plants (a key missing an input still hits; an I/O-error result is never served). Not started: a
+prebuilt new-side runtime (~1,200-1,600 s per gate, a product change).
+
+**Open decisions and findings**
+- DV7 (P4 packing) blocked: bit-for-bit packing needs a contract trait (e.g. `S.Pack(W)`), a device ABI
+  change, plus an Air isomorphism pass (inst62's cells differ in masks and lane order). User's call.
+- 18 `timer_body_*` fixtures disagree at point 18 when every parameter takes its default (old
+  1.8000000000000004e-5, new 1.8002e-5): hidden by the random draws today; belongs with L11b (#136).
+- `zi_np_parameter_roots_dc_gain` still agreed with the 3b plant in: unexplained.
+- New side emits no W0853/W0854/E0527 for declined `$limit` sites; `limit_sim_reads` not emitted.
+- Three `analog initial` fixtures: the old side reruns it per card, the new side once (L9/L10).
+- `codegen.xfail` lines still open after cand5: `static_switch_*`/`table_snapshot_collapse` (the old
+  side's collapse split), `binding_detection`/`optional_port_environment` (say-body liveness),
+  `table_status` (noise body writes `inst` through a const pointer), `status_ops` (noise PSD 1 ulp),
+  `sampnhold` (user function call), `va_limit_state` (§5.6.1.2 path latch, T19).
+- Container facts: the disk allows ~69 GB; `tools/cache-budget.sh`'s 80 GiB default never rotates
+  there (use `VERA_BUDGET_ZIG_CACHE=30G`), and a rotation leaves the worktrees' `.zig-cache` link
+  dangling (`mkdir -p` its target before a build); `.gitignore` should cover `.zig-cache.evicted.*`.
+- Next lists task after cand5: L7 (T20 user systf, 9), then L8-L18 as in §3.2.
+
+
 Two lanes at once (reconcile.md §5), one implementer each (Opus, medium effort, `zig` plus
 the one domain skill the task names), each in a temporary worktree, gated, merged into
 `refactor`, branch deleted. Each brief is one task row: goal and exit lines, the files it

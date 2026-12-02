@@ -32,3 +32,4 @@ __pycache__/
 /PKGBUILD
 /vera.rb
 /SHA256SUMS
+.zig-cache.evicted.*

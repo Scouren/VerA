@@ -233,6 +233,10 @@ pub const Tag = enum(u8) {
     // §9.4.3 a print operand's IEEE 1364 width (and sign) for the
     // formatter: (value, bits[, signed]), the value itself.
     @"display$width",
+    // §12.22.2 output argument `j` (1-based) of user system task `k`
+    // (`Device.systf[k]`): `(k, j, call_args...)`, read back through
+    // `contract.SystfHost.output`.
+    @"systf$out",
 
     /// The tag `spelling` names, or null for a user system function.
     pub fn fromName(spelling: []const u8) ?Tag {
@@ -553,6 +557,7 @@ pub const table = std.EnumArray(Tag, Info).init(.{
     .@"scan$item" = .{ .ty = .real, .args = .exactly(2), .family = .string },
     .@"scan$str" = .{ .ty = .str, .args = .exactly(2), .family = .string },
     .@"display$width" = .{ .ty = .int, .args = .{ .min = 2, .max = 3 }, .family = .convert },
+    .@"systf$out" = .{ .ty = .real, .args = .{ .min = 2 }, .family = .kernel, .context = .analog },
 });
 
 /// §9.15 Table 9-27 the `$simparam` names VerA answers (the host's run-time

@@ -43,7 +43,7 @@ pub fn lower(s: *Sema, b: *Block, tag: SysFn.Tag, args: []const Inst.Ref, src: I
         .@"$discontinuity" => try discontinuity(s, b, args, src),
         .@"$vera_reject_step" => try rejectStep(s, b, args, src),
         .@"$table_model" => return @import("table.zig").lower(s, b, args, src),
-        .@"limit$old", .@"limit$uf" => {
+        .@"limit$old", .@"limit$uf", .@"systf$out" => {
             try s.fail(.E0512, b.unit.file, src, "`{t}` is not lowered by Sema yet", .{tag});
             return expr.poison;
         },

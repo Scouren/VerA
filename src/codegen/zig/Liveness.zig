@@ -258,8 +258,8 @@ pub fn effect(air: Air, tag: Inst.Tag, data: Inst.Data) bool {
         .block, .loop, .cond_br, .br, .repeat, .ret, .assign => true,
         .call => {
             const callee = air.extraData(Air.Call, data.ty_pl.payload).data.callee;
-            // A user system task (§12, no `SysFn` row) runs in the display phase too.
-            if (callee > std.math.maxInt(@typeInfo(SysFn.Tag).@"enum".tag_type)) return false;
+            // §12.32 a user system function or task crosses to the VPI host (`systf.zig`).
+            if (callee > std.math.maxInt(@typeInfo(SysFn.Tag).@"enum".tag_type)) return true;
             const fn_tag: SysFn.Tag = @fromBackingInt(@intCast(callee));
             if (fn_tag == .transition or fn_tag == .slew or fn_tag == .@"idt$hold" or fn_tag == .idtmod or fn_tag == .last_crossing or fn_tag == .absdelay) return true;
             // §4.5.11/§4.5.12 a filter's input feeds its history (`ops/filter.zig`).

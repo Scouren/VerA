@@ -26,6 +26,7 @@ const ops = @import("ops.zig");
 const Liveness = @import("Liveness.zig");
 const say = @import("say.zig");
 const status = @import("status.zig");
+const systf = @import("systf.zig");
 const strings = @import("strings.zig");
 const Real = Function.Real;
 const Ref = Air.Inst.Ref;
@@ -52,7 +53,7 @@ pub fn genCall(f: *Function, inst: Air.Inst.Index, data: Air.Inst.Data) Error!vo
     const args: []const Ref = @ptrCast(air.extra[x.end..][0..x.data.args_len]);
     const used = f.dg.live.used[@backingInt(inst)];
     const max_tag = std.math.maxInt(@typeInfo(SysFn.Tag).@"enum".tag_type);
-    if (x.data.callee > max_tag) return if (used) f.dg.fail("a call of a user function (callee {d})", .{x.data.callee});
+    if (x.data.callee > max_tag) return systf.genCall(f, inst, args, used);
     const tag: SysFn.Tag = @fromBackingInt(@intCast(x.data.callee));
     const info = SysFn.get(tag);
     switch (info.family) {
@@ -270,6 +271,8 @@ pub fn gen(f: *Function, inst: Air.Inst.Index, tag: SysFn.Tag, args: []const Ref
             if (args.len != 2) return f.dg.fail("a malformed `limit$uf` call", .{});
             try f.kernel(f.dg.live.mask(@backingInt(inst)), "zLimitUf", args);
         },
+        // §12.22.2 output argument `j` of user system task `k` (`systf.zig`).
+        .@"systf$out" => try systf.genOut(f, inst, args),
         // The slot's value at the end of the previous iterate
         // (`advanceIteration`, `state.zig`).
         .@"limit$old" => {

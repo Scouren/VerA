@@ -576,7 +576,11 @@ fn genCore(dg: *DeclGen, w: *std.Io.Writer, uses: Function.Uses, body: []const u
     var decls: std.Io.Writer.Allocating = .init(dg.arena);
     try ops.genDecls(dg, &decls.writer);
     try status.genDecls(dg, &decls.writer);
-    try dg.print(w, "\n/// The whole analog body, once per evaluation.\nfn core(comptime S: type, comptime mode: std.builtin.FloatMode, {s}: D.zX(S), {s}: *const Model, {s}: InstancePtr, {s}: contract.SimState) Core(S) {{\n    @setFloatMode(mode);{s}{s}{s}\n}}\n", .{
+    // `noalias` (K4): `model` and `inst` are distinct objects the host owns,
+    // and nothing else the body reaches points into them, so LLVM may keep a
+    // parameter load in a register across a store through `inst` (a table
+    // snapshot, a held array). Same arithmetic, same bits.
+    try dg.print(w, "\n/// The whole analog body, once per evaluation.\nfn core(comptime S: type, comptime mode: std.builtin.FloatMode, {s}: D.zX(S), noalias {s}: *const Model, noalias {s}: InstancePtr, {s}: contract.SimState) Core(S) {{\n    @setFloatMode(mode);{s}{s}{s}\n}}\n", .{
         if (uses.x) "x" else "_",
         if (uses.model) "model" else "_",
         if (uses.inst or tables) "inst" else "_",
@@ -587,7 +591,7 @@ fn genCore(dg: *DeclGen, w: *std.Io.Writer, uses: Function.Uses, body: []const u
     });
     const guards_opt = try dg.box();
     const checked = if (guards_opt) |g| g.len != 0 else false;
-    try dg.print(w, "\nfn run(comptime S: type, x: *const [n_u]S.V, xs: D.zX(S), model: *const Model, inst: InstancePtr, sim: contract.SimState) Core(S) {{\n{s}", .{if (guards_opt != null) "" else "    _ = x;\n"});
+    try dg.print(w, "\nfn run(comptime S: type, x: *const [n_u]S.V, xs: D.zX(S), noalias model: *const Model, noalias inst: InstancePtr, sim: contract.SimState) Core(S) {{\n{s}", .{if (guards_opt != null) "" else "    _ = x;\n"});
     if (guards_opt) |guards| {
         if (!checked) {
             // An `.optimized` unit proven on the whole line needs no check.

@@ -27,6 +27,7 @@
 //! - `pub fn exportDevice(comptime B: type, comptime name: []const u8) void`
 
 const std = @import("std");
+const assert = std.debug.assert;
 const contract = @import("contract");
 /// The family's transcendentals: Gompute's, the rewrite's (`RefOptions.math`).
 const math = @import("std_kernels").math;
@@ -476,21 +477,48 @@ fn Run(comptime D: type, comptime fd_skip: u64) type {
             }
         }
 
-        /// Writes `v` to `Model` field `name` when it is a number.
+        /// Writes `v` to `Model` field `name` when it is a number. A
+        /// runtime search of a comptime table, one setter per field: the
+        /// unrolled `inline for` of `eql`s it replaces cost Zig's Sema time
+        /// quadratic in the fields (a 4096-parameter card: 49 of 52 s).
         fn set(m: *D.Model, name: []const u8, v: f64) bool {
+            comptime assert(setters.len == @typeInfo(D.Model).@"struct".field_names.len);
+            assert(name.len <= std.math.maxInt(u16));
+            for (setters) |e| if (std.mem.eql(u8, e.name, name)) {
+                const f = e.set orelse return false;
+                f(m, v);
+                return true;
+            };
+            return false;
+        }
+
+        const Setter = struct { name: []const u8, set: ?*const fn (*D.Model, f64) void };
+        const setters = blk: {
             @setEvalBranchQuota(100_000);
             const info = @typeInfo(D.Model).@"struct";
-            inline for (info.field_names, info.field_types) |f, T| {
-                if (std.mem.eql(u8, f, name)) {
-                    switch (@typeInfo(T)) {
-                        .float => @field(m, f) = @floatCast(v),
-                        .int => @field(m, f) = std.math.lossyCast(T, v),
-                        else => return false, // else: a field the oracle does not draw (a string, a table)
-                    }
-                    return true;
+            var out: [info.field_names.len]Setter = undefined;
+            for (&out, info.field_names, info.field_types) |*o, f, T| o.* = .{
+                .name = f,
+                .set = switch (@typeInfo(T)) {
+                    .float, .int => &setterOf(f).write,
+                    else => null, // else: a field the oracle does not draw (a string, a table)
+                },
+            };
+            const final = out;
+            break :blk final;
+        };
+
+        fn setterOf(comptime f: []const u8) type {
+            return struct {
+                fn write(m: *D.Model, v: f64) void {
+                    const T = @FieldType(D.Model, f);
+                    @field(m, f) = switch (@typeInfo(T)) {
+                        .float => @floatCast(v),
+                        .int => std.math.lossyCast(T, v),
+                        else => comptime unreachable, // else: `setters` names only numbers
+                    };
                 }
-            }
-            return false;
+            };
         }
     };
 }

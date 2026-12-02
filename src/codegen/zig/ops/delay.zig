@@ -73,6 +73,7 @@ pub fn fields(dg: *DeclGen, k: usize, d: Delay, out: *std.ArrayList(ops.Field)) 
 
 /// Site `k`'s ring, an `Instance` field pair the state does not copy.
 pub fn genRing(dg: *DeclGen, w: *std.Io.Writer, k: usize, d: Delay) Error!void {
+    if (d.len != 0) dg.lay(.instance, 16 * @as(u64, d.len));
     try dg.print(w, "    op{0d}__t: [{1d}]f64 = @splat(0.0),\n    op{0d}__v: [{1d}]f64 = @splat(0.0),\n", .{ k, d.len });
 }
 

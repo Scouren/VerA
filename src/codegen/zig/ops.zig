@@ -250,7 +250,10 @@ pub fn genAccept(dg: *DeclGen, w: *std.Io.Writer) Error!void {
 /// device calls `$bound_step` itself (T36).
 pub fn genInstance(dg: *DeclGen, w: *std.Io.Writer) Error!void {
     for (dg.op_sites, 0..) |s, k| if (s.kind == .absdelay) try delay.genRing(dg, w, k, s.delay);
-    if (delays(dg) or dg.device.kernel.bound_step != null) try dg.print(w, "    bound_step: f64 = std.math.inf(f64),\n", .{});
+    if (delays(dg) or dg.device.kernel.bound_step != null) {
+        dg.lay(.instance, 8);
+        try dg.print(w, "    bound_step: f64 = std.math.inf(f64),\n", .{});
+    }
 }
 
 /// `State`'s fields past `fields`.

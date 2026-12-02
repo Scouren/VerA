@@ -270,6 +270,18 @@ test "cache_dir: a second work directory reuses the first's library, and a chang
     const mods = try standIns(arena.allocator(), tmp, "mods", "pub const k: f64 = 2.0;\n", plain_dyn);
     const cache = try std.fs.path.join(arena.allocator(), &.{ base, "cache" });
     const dev = "pub fn eval(x: f64) callconv(.c) f64 { return x * @import(\"contract\").k; }\n";
+    // Regression (flaky under load, 2026-12-01): a root written in the same
+    // clock tick as the cache's timestamp probe has an mtime the cache cannot
+    // trust, so it is re-hashed on every check, and `std.Build.Cache` compares
+    // a re-hashed input path to a digest it never computed: the key missed.
+    // A modification time in the future is untrusted on every check, so this
+    // test takes that path on every run instead of when the clock says so.
+    const later = Io.Timestamp.now(io, .real).addDuration(.fromNanoseconds(std.time.ns_per_hour));
+    for (mods) |m| {
+        const file = try Io.Dir.cwd().openFile(io, m.root, .{ .mode = .read_write });
+        defer file.close(io);
+        try file.setTimestamps(io, .{ .modify_timestamp = .{ .new = later } });
+    }
 
     // The first build fills the cache; its library is then replaced by a
     // marker, which a hit publishes and a miss cannot.

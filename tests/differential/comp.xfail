@@ -1,14 +1,14 @@
 spice/cccs_inside_a_spice_subcircuit.va rw-lower (analog lowering): exit status old 0, new 1
-spice/limit_fet.va rw-codegen (codegen): exit status old 0, new 1
-spice/limit_pnj.va rw-codegen (codegen): exit status old 0, new 1
-spice/limit_pnjlimds_bsim_pmos_von_at_old.va rw-codegen (codegen): exit status old 0, new 1
-spice/limit_pnjlimds_bulk_rung.va rw-codegen (codegen): exit status old 0, new 1
-spice/limit_pnjlimds_dangling_returns_probe.va rw-codegen (codegen): exit status old 0, new 1
-spice/limit_seed_bsim3_pmos_initjct.va rw-codegen (codegen): exit status old 0, new 1
-spice/limit_seed_conditional_on_card.va rw-codegen (codegen): exit status old 0, new 1
-spice/limit_seed_explicit_beats_default.va rw-codegen (codegen): exit status old 0, new 1
-spice/limit_seed_mos1_initjct.va rw-codegen (codegen): exit status old 0, new 1
-spice/limit_vds.va rw-codegen (run): exit status old 0, new 1
+spice/limit_fet.va rw-zero (air passes) location: stderr: line 17: old `   |     - an expression of a probe of node `p` is not provably finite`, new `   |     - a computed expression is not provably finite`
+spice/limit_pnj.va rw-zero (air passes) location: stderr: line 17: old `   |     - an expression of a probe of node `p` is not provably finite`, new `   |     - a computed expression is not provably finite`
+spice/limit_pnjlimds_bsim_pmos_von_at_old.va rw-zero (air passes) location: stderr: line 29: old `   |     - an expression of parameter `vt` is not provably finite`, new `   |     - an expression of parameter `type` is not provably finite`
+spice/limit_pnjlimds_bulk_rung.va rw-zero (air passes) location: stderr: line 24: old `   |     - an expression of parameter `vto` is not provably finite`, new `   |     - a computed expression is not provably finite`
+spice/limit_pnjlimds_dangling_returns_probe.va rw-codegen (codegen): stderr: line 5: old `warning[W0853]: $limit is not applied at this call: $limit(V(b,si), "pnjlimds"): no complete bulk rung`, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 2 — I(di,si) — compiles with @setFloatMode(.strict)`
+spice/limit_seed_bsim3_pmos_initjct.va rw-zero (air passes) location: stderr: line 27: old `   |     - an expression of parameter `vt` is not provably finite`, new `   |     - an expression of parameter `type` is not provably finite`
+spice/limit_seed_conditional_on_card.va rw-zero (air passes) location: stderr: line 11: old `   |     - an expression of parameter `vt` is not provably finite`, new `   |     - a computed expression is not provably finite`
+spice/limit_seed_explicit_beats_default.va rw-codegen (codegen): stderr: line 6: old `warning[W0854]: $limit seed is not applied here: V(g,sp) is already seeded by an earlier site`, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 2 — I(dp,sp) — compiles with @setFloatMode(.strict)`
+spice/limit_seed_mos1_initjct.va rw-zero (air passes) location: stderr: line 32: old `   |     - an expression of parameter `vt` is not provably finite`, new `   |     - an expression of parameter `type` is not provably finite`
+spice/limit_vds.va rw-codegen (run): stderr: line 12: old `warning[W0853]: $limit is not applied at this call: $limit(V(mid,0), "vdslim"): names no algorithm VerA implements, so VerA applies none`, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,mid) — compiles w
 spice/mfactor_on_a_netlist_subckt.va rw-lower (analog lowering): exit status old 0, new 1
 spice/primitive_iexp.va rw-zero (air passes) location: stderr: line 22: old `70 |          I(p, n) <+ $simparam("sourceScaleFactor") * (dc);`, new `63 |    parameter real td0 = 0.0;`
 spice/primitive_ipulse.va rw-zero (air passes) location: stderr: line 32: old `    |          ^ a computed expression is not provably finite`, new `    |          ^`
@@ -16,16 +16,16 @@ spice/primitive_ipwl.va rw-zero (air passes) location: stderr: line 21: old `   
 spice/primitive_isine.va rw-zero (air passes) location: stderr: line 23: old `    |          ^ a computed expression is not provably finite`, new `    |          ^`
 spice/primitive_mixed_discipline_override.va rw-zero (air passes) location: stderr: line 27: old `    |       - an expression of a probe of node `gnd_rot` is not provably finite`, new `    |       - an expression of parameter `motor1.gain` is not provably finite`
 spice/primitive_segment_discipline.va rw-lower (analog lowering): exit status old 0, new 1
-spice/primitive_source_scale_factor.va rw-codegen (codegen): exit status old 0, new 1
+spice/primitive_source_scale_factor.va rw-zero (air passes) location: stderr: line 39: old `    |          ^ a computed expression is not provably finite`, new `    |          ^`
 spice/primitive_vccs.va rw-zero (air passes) location: stderr: line 32: old `    |       - an expression of a probe of node `ns` is not provably finite`, new `    |       - an expression of parameter `x1.gm` is not provably finite`
 spice/primitive_vcvs.va rw-zero (air passes) location: stderr: line 48: old `    |       - an expression of a probe of node `ns` is not provably finite`, new `    |       - an expression of parameter `x1.gain` is not provably finite`
-spice/primitive_vexp.va rw-codegen (codegen): exit status old 0, new 1
-spice/primitive_vpulse.va rw-codegen (codegen): exit status old 0, new 1
-spice/primitive_vpwl.va rw-codegen (codegen): exit status old 0, new 1
-spice/primitive_vsine.va rw-codegen (codegen): exit status old 0, new 1
-spice/reject_limit_seed_reads_solution.va rw-codegen (codegen): stderr: line 2: old `error[E0527]: $limit seed reads the solution`, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 1 — I(n,a) — compiles with @setFloatMode(.strict)`
-spice/reject_limit_seed_reads_solution_through_conditional.va rw-codegen (codegen): stderr: line 2: old `error[E0527]: $limit seed reads the solution`, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 1 — I(c,ai) — compiles with @setFloatMode(.strict)`
-spice/reject_limit_vera_seed_attr_not_constant.va rw-lower (analog lowering): stderr: line 1: old `error[E0357]: illegal attribute value: `vera_seed``, new `error: spice/reject_limit_vera_seed_attr_not_constant.va: codegen refused a construct; generated output is not usable`
+spice/primitive_vexp.va rw-zero (air passes) location: stderr: line 40: old `211 |          V(p, n) <+ $simparam("sourceScaleFactor") * (dc);`, new `204 |    parameter real td0 = 0.0;`
+spice/primitive_vpulse.va rw-zero (air passes) location: stderr: line 68: old `    |          ^ a computed expression is not provably finite`, new `    |          ^`
+spice/primitive_vpwl.va rw-zero (air passes) location: stderr: line 39: old `    |          ^ a computed expression is not provably finite`, new `    |          ^`
+spice/primitive_vsine.va rw-zero (air passes) location: stderr: line 41: old `    |          ^ a computed expression is not provably finite`, new `    |          ^`
+spice/reject_limit_seed_reads_solution.va rw-codegen (codegen): exit status old 1, new 0
+spice/reject_limit_seed_reads_solution_through_conditional.va rw-codegen (codegen): exit status old 1, new 0
+spice/reject_limit_vera_seed_attr_not_constant.va rw-lower (analog lowering): exit status old 1, new 0
 spice/spice_binned_model_selects_by_l_and_w.va rw-codegen (codegen): exit status old 0, new 1
 spice/spice_fet_card_instantiates_model_module.va rw-zero (air passes) location: stderr: line 7: old `M1 = 3 * KP 2e-3 (model) * W/L 2/0.25 (card) * Vgs 0.5 * Vds 0.75 got=0.018 want=0.018 ok=1`, new `  res[d] = 3.750000e-4`
 spice/spice_lib_include_hdl.va rw-zero (air passes) location: stderr: line 23: old `  |          - an expression of a probe of node `s` is not provably finite`, new `  |          - an expression of parameter `x1.m1.L` is not provably finite`
@@ -35,11 +35,10 @@ spice/spice_paramset_primitive_shadow.va rw-zero (air passes) location: stderr: 
 spice/spice_paramset_shadow_warning.va rw-zero (air passes) location: stderr: line 32: old `   |          - an expression of a probe of node `n` is not provably finite`, new `   |          - an expression of parameter `direct.gain` is not provably finite`
 spice/spice_passive_primitives.va rw-lower (analog lowering): exit status old 0, new 1
 spice/spice_shadow_case_neighbour.va rw-zero (air passes) location: stderr: line 47: old `   |          - an expression of a probe of node `n` is not provably finite`, new `   |          - an expression of parameter `hdl_paramset.gain` is not provably finite`
-spice/spice_source_primitives.va rw-codegen (codegen): exit status old 0, new 1
-spice/spice_subcircuit.va rw-codegen (codegen): exit status old 0, new 1
-spice/subckt_source_card_drives_the_node.va rw-codegen (codegen): exit status old 0, new 1
-spice/vcvs_inside_a_spice_subcircuit.va rw-codegen (codegen): exit status old 0, new 1
-spice/vsine_dc_is_the_operating_point_value.va rw-codegen (codegen): exit status old 0, new 1
+spice/spice_source_primitives.va rw-zero (air passes) location: stderr: line 32: old `    |          ^ a computed expression is not provably finite`, new `    |          ^`
+spice/spice_subcircuit.va rw-zero (air passes) location: stderr: line 5: old `  x[vcc] = 0.000000e0`, new `  x[osc1Z2evcc] = 0.000000e0`
+spice/subckt_source_card_drives_the_node.va rw-zero (air passes) location: stderr: line 35: old `    |          ^ a computed expression is not provably finite`, new `    |          ^`
+spice/vsine_dc_is_the_operating_point_value.va rw-zero (air passes) location: stderr: line 36: old `    |          ^ a computed expression is not provably finite`, new `    |          ^`
 verilog-a/annex_a_syntax/behavioral_statements.va rw-codegen (run): exit status old 0, new 1
 verilog-a/annex_a_syntax/branch_array.va rw-lower (analog lowering): exit status old 0, new 1
 verilog-a/annex_a_syntax/declarations.va rw-codegen (codegen): exit status old 0, new 1
@@ -48,7 +47,6 @@ verilog-a/annex_a_syntax/disable_statement.va rw-lower (analog lowering) notes: 
 verilog-a/annex_a_syntax/escaped_system_identifier_rejected.va rw-lower (analog lowering) message: stderr: line 1: old `error[E0314]: unknown identifier: `\$vt``, new `error[E0314]: unknown identifier: `$vt` is not declared here`
 verilog-a/annex_a_syntax/expression_primaries.va rw-zero (air passes) message: stderr: line 19: old `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,n) — compiles with @setFloatMode(.strict)`, new ``
 verilog-a/annex_a_syntax/expressions.va rw-zero (air passes) location: stderr: line 8: old `   |         - an expression of parameter `coefficients[1]` is not provably finite`, new `   |         - a computed expression is not provably finite`
-verilog-a/annex_a_syntax/indirect_contribution.va rw-codegen (codegen): exit status old 0, new 1
 verilog-a/annex_a_syntax/jump_statements.va rw-lower (analog lowering): stderr: line 1: old `error[E0403]: `return` outside an analog function`, new `error[E0512]: unknown function: `return` outside a function`
 verilog-a/annex_a_syntax/module_instantiation.va rw-zero (air passes) location: stderr: line 8: old `   |         - an expression of a probe of node `n` is not provably finite`, new `   |         - an expression of parameter `child_instance.gain` is not provably finite`
 verilog-a/annex_a_syntax/nested_event_control_rejected.va rw-lower (analog lowering) location: stderr: line 2: old `  --> verilog-a/annex_a_syntax/nested_event_control_rejected.va:21:41`, new `  --> verilog-a/annex_a_syntax/nested_event_control_rejected.va:21:39`
@@ -90,7 +88,6 @@ verilog-a/ch01_intro/sf_flow_contribution_to_input.va rw-lower (analog lowering)
 verilog-a/ch01_intro/sf_flow_on_inout.va rw-lower (analog lowering) message: stderr: line 1: old `error[E0360]: signal-flow discipline on an `inout` port: `p` is an `inout` port of discipline `current`, which binds a flow nature only`, new `error[E0360]: signal-flow discipline on an `inout` port: `p` is an `inout` port of discipline `curre
 verilog-a/ch01_intro/sf_potential_contribution_to_input.va rw-lower (analog lowering) message: stderr: line 1: old `error[E0425]: contribution to an `input` signal-flow port: `inp` is an `input` port of discipline `voltage``, new `error[E0425]: contribution to an `input` signal-flow port: `inp` is an `input` port of a signal-flow discipline`
 verilog-a/ch01_intro/sf_potential_on_inout.va rw-lower (analog lowering) message: stderr: line 1: old `error[E0360]: signal-flow discipline on an `inout` port: `p` is an `inout` port of discipline `voltage`, which binds a potential nature only`, new `error[E0360]: signal-flow discipline on an `inout` port: `p` is an `inout` port of discipline `
-verilog-a/ch01_intro/signal_flow_bound_to_conservative_node.va rw-codegen (codegen): exit status old 0, new 1
 verilog-a/ch01_intro/signal_flow_illegal_quantity.va rw-lower (analog lowering) notes: stderr: line 8: old `   = note: `vonly` is of discipline `voltage`, which binds no flow nature, so `vonly` has no flow to access`, new `   = help: run `vera --explain E0501` for a detailed explanation`
 verilog-a/ch01_intro/signal_flow_single_nature_contributions.va rw-lower (analog lowering): stderr: line 5: old `  x[iout] = 1.875000e-1`, new `  x[iout] = 0.000000e0`
 verilog-a/ch01_intro/undeclared_quantity_read.va rw-lower (analog lowering) notes: stderr: line 8: old `   = note: `vonly` is of discipline `voltage`, which binds no flow nature, so `vonly` has no flow to access`, new `   = help: run `vera --explain E0501` for a detailed explanation`
@@ -168,7 +165,6 @@ verilog-a/ch03_data_types/local_parameter.va rw-zero (air passes) location: stde
 verilog-a/ch03_data_types/nature_access_as_string.va rw-lower (analog lowering) location: stderr: line 2: old `  --> verilog-a/ch03_data_types/nature_access_as_string.va:22:38`, new `  --> verilog-a/ch03_data_types/nature_access_as_string.va:22:1`
 verilog-a/ch03_data_types/nature_discipline_namespace_collision.va rw-lower (analog lowering): exit status old 1, new 0
 verilog-a/ch03_data_types/nature_units_as_identifier.va rw-lower (analog lowering) location: stderr: line 2: old `  --> verilog-a/ch03_data_types/nature_units_as_identifier.va:24:25`, new `  --> verilog-a/ch03_data_types/nature_units_as_identifier.va:24:1`
-verilog-a/ch03_data_types/natureless_domainless_port_compatibility.va rw-codegen (codegen): exit status old 0, new 1
 verilog-a/ch03_data_types/natureless_net_behavioral.va rw-lower (analog lowering): exit status old 1, new 0
 verilog-a/ch03_data_types/nodeset_01_nodeset_is_the_dc_initial_guess.va rw-lower (analog lowering): stderr: line 1: old `the nodeset seeds Newton, so it lands on the high root got=3 want=3 ok=1`, new `the nodeset seeds Newton, so it lands on the high root got=1 want=3 ok=0`
 verilog-a/ch03_data_types/nodeset_02_nodeset_bus_null_element.va rw-lower (analog lowering): stderr: line 1: old `the initialized bus element is seeded, so it takes the high root got=3 want=3 ok=1`, new `the initialized bus element is seeded, so it takes the high root got=1 want=3 ok=0`
@@ -232,8 +228,6 @@ verilog-a/ch04_expressions/absdelay_history_past_capacity.va rw-codegen (run) me
 verilog-a/ch04_expressions/absdelay_missing_td_rejected.va rw-lower (analog lowering): stderr: line 1: old `error[E0505]: analog operator does not accept an empty argument: `absdelay()` needs 2 argument(s), got 1`, new `error[E0506]: wrong number of arguments to a math function or analog operator: `absdelay` takes 2 to 3, given 1`
 verilog-a/ch04_expressions/absdelay_negative_delay_rejected.va rw-lower (analog lowering) location: stderr: line 2: old `  --> verilog-a/ch04_expressions/absdelay_negative_delay_rejected.va:29:37`, new `  --> verilog-a/ch04_expressions/absdelay_negative_delay_rejected.va:29:19`
 verilog-a/ch04_expressions/absdelay_three_arg_negative_rejected.va rw-lower (analog lowering) location: stderr: line 2: old `  --> verilog-a/ch04_expressions/absdelay_three_arg_negative_rejected.va:13:39`, new `  --> verilog-a/ch04_expressions/absdelay_three_arg_negative_rejected.va:13:22`
-verilog-a/ch04_expressions/absdelay_vera_interp_quadratic.va rw-lower (analog lowering): stderr: line 10: old `in flight, quadratic got=2.25 want=2.25 ok=1`, new `in flight, quadratic got=2.5 want=2.25 ok=0`
-verilog-a/ch04_expressions/absdelay_vera_interp_quadratic_uneven.va rw-lower (analog lowering): stderr: line 7: old `td 1.5n got=2.25 want=2.25 ok=1`, new `td 1.5n got=3 want=2.25 ok=0`
 verilog-a/ch04_expressions/absdelay_zero_delay_rejected.va rw-lower (analog lowering) location: stderr: line 2: old `  --> verilog-a/ch04_expressions/absdelay_zero_delay_rejected.va:13:39`, new `  --> verilog-a/ch04_expressions/absdelay_zero_delay_rejected.va:13:22`
 verilog-a/ch04_expressions/ac_stim_dynamic_magnitude.va rw-zero (air passes) location: stderr: line 10: old `  res[n] = -2.002000e0`, new `    d res[p]/d x[ctrl] = 1.000000e0`
 verilog-a/ch04_expressions/ac_stim_long_node_names.va rw-zero (air passes) location: stderr: line 22: old `   |     - an expression of a probe of node `nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx` is not provab`, new `   |     - a computed expression is not provably finite`
@@ -259,7 +253,6 @@ verilog-a/ch04_expressions/constant_expression_reads_a_probe_rejected.va rw-lowe
 verilog-a/ch04_expressions/cosh.va rw-codegen (display phase): stderr: line 14: old `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,n) — compiles with @setFloatMode(.strict)`, new ``
 verilog-a/ch04_expressions/ddt.va rw-zero (air passes) location: stderr: line 10: old `   |         - an expression of a probe of node `n` is not provably finite`, new `   |         - an expression of parameter `capacitance` is not provably finite`
 verilog-a/ch04_expressions/ddt_abstol_dynamic_rejected.va rw-codegen (codegen) location: stderr: line 2: old `  --> verilog-a/ch04_expressions/ddt_abstol_dynamic_rejected.va:23:33`, new `  --> verilog-a/ch04_expressions/ddt_abstol_dynamic_rejected.va:23:23`
-verilog-a/ch04_expressions/ddt_idt_nature_tolerance.va rw-codegen (codegen): exit status old 0, new 1
 verilog-a/ch04_expressions/ddt_of_a_ramp_held_in_a_variable.va rw-lower (analog lowering): stderr: line 56: old ``, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — V(n,gnd) — compiles with @setFloatMode(.strict)`
 verilog-a/ch04_expressions/ddt_output_abstol.va rw-lower (analog lowering): stderr: line 1: old `abstol[ddtZ240] got=1e-3 want=1e-3 ok=1`, new `abstol[ddtZ240] got=1e-6 want=1e-3 ok=0`
 verilog-a/ch04_expressions/ddx.va rw-zero (air passes) location: stderr: line 10: old `   |         - an expression of a probe of node `n` is not provably finite`, new `   |         - a computed expression is not provably finite`
@@ -269,7 +262,6 @@ verilog-a/ch04_expressions/ddx_in_noise_power.va rw-zero (air passes) location: 
 verilog-a/ch04_expressions/ddx_runtime_indexed_array_element.va rw-zero (air passes) message: stderr: line 13: old `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(a,b) — compiles with @setFloatMode(.strict)`, new ``
 verilog-a/ch04_expressions/ddx_two_node_probe_rejected.va rw-lower (analog lowering) location: stderr: line 2: old `  --> verilog-a/ch04_expressions/ddx_two_node_probe_rejected.va:33:36`, new `  --> verilog-a/ch04_expressions/ddx_two_node_probe_rejected.va:33:17`
 verilog-a/ch04_expressions/diode_noise_sources_in_dc.va rw-zero (air passes) location: stderr: line 22: old `   |         - an expression of parameter `ef` is not provably finite`, new `   |         - an expression of parameter `n` is not provably finite`
-verilog-a/ch04_expressions/discontinuity_real_degree.va rw-lower (analog lowering): stderr: line 1: old `$discontinuity(-1.0) converts to -1 and vetoes exactly one iteration got=2 want=2 ok=1`, new `$discontinuity(-1.0) converts to -1 and vetoes exactly one iteration got=1 want=2 ok=0`
 verilog-a/ch04_expressions/discontinuity_string_degree_rejected.va rw-lower (analog lowering) location: stderr: line 2: old `  --> verilog-a/ch04_expressions/discontinuity_string_degree_rejected.va:44:20`, new `  --> verilog-a/ch04_expressions/discontinuity_string_degree_rejected.va:44:5`
 verilog-a/ch04_expressions/divisor_unproven_accepted.va rw-zero (air passes) location: stderr: line 27: old `   |         - an expression of parameter `r` is not provably finite`, new `   |         - a computed expression is not provably finite`
 verilog-a/ch04_expressions/erfc_as_an_analog_function.va rw-zero (air passes) message: stderr: line 10: old `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,gnd) — compiles with @setFloatMode(.strict)`, new ``
@@ -298,12 +290,11 @@ verilog-a/ch04_expressions/function_string_output_starts_empty.va rw-codegen (di
 verilog-a/ch04_expressions/greater_equal.va rw-lower (analog lowering): exit status old 0, new 1
 verilog-a/ch04_expressions/greater_than.va rw-lower (analog lowering): exit status old 0, new 1
 verilog-a/ch04_expressions/hypot_takes_two_arguments_rejected.va rw-lower (analog lowering) message: stderr: line 1: old `error[E0506]: wrong number of arguments to a math function or analog operator: `hypot()` takes 2`, new `error[E0506]: wrong number of arguments to a math function or analog operator: `hypot` takes 2 to 2, given 1`
-verilog-a/ch04_expressions/idt.va rw-codegen (codegen): exit status old 0, new 1
 verilog-a/ch04_expressions/idt_abstol_dynamic_rejected.va rw-codegen (codegen) location: stderr: line 2: old `  --> verilog-a/ch04_expressions/idt_abstol_dynamic_rejected.va:26:38`, new `  --> verilog-a/ch04_expressions/idt_abstol_dynamic_rejected.va:26:20`
-verilog-a/ch04_expressions/idt_assert_release_resumes.va rw-codegen (codegen): exit status old 0, new 1
-verilog-a/ch04_expressions/idt_hold_revert.va rw-codegen (codegen): exit status old 0, new 1
+verilog-a/ch04_expressions/idt_assert_release_resumes.va rw-lower (analog lowering): exit status old 0, new 1
+verilog-a/ch04_expressions/idt_hold_revert.va rw-zero (air passes) location: stderr: line 44: old `   |         - an expression of a probe of node `n` is not provably finite`, new `   |         - a computed expression is not provably finite`
 verilog-a/ch04_expressions/idt_is_a_charge_site.va rw-lower (analog lowering): stderr: line 3: old `qsite[1] got=idtZ241+ nolte want=idtZ241+ nolte ok=1`, new `qsite[1] got=idtZ241+ lte want=idtZ241+ nolte ok=0`
-verilog-a/ch04_expressions/idt_reset_rejected.va rw-codegen (codegen): exit status old 0, new 1
+verilog-a/ch04_expressions/idt_reset_rejected.va rw-zero (air passes) location: stderr: line 10: old `   |         - an expression of a probe of node `idt$2` is not provably finite`, new `   |         - a computed expression is not provably finite`
 verilog-a/ch04_expressions/idtmod.va rw-zero (air passes) location: stderr: line 48: old `   |         - an expression of a probe of node `flow(p,n)` is not provably finite`, new `   |         - a computed expression is not provably finite`
 verilog-a/ch04_expressions/idtmod_ic_forces_dc_solution.va rw-zero (air passes) location: stderr: line 20: old `   |         - an expression of a probe of node `n` is not provably finite`, new `   |         - a computed expression is not provably finite`
 verilog-a/ch04_expressions/idtmod_modulus_rejected.va rw-lower (analog lowering) location: stderr: line 2: old `  --> verilog-a/ch04_expressions/idtmod_modulus_rejected.va:28:49`, new `  --> verilog-a/ch04_expressions/idtmod_modulus_rejected.va:28:28`
@@ -393,8 +384,8 @@ verilog-a/ch04_expressions/reject_4_5_12_2_zi_zd_unpaired_zero.va rw-codegen (co
 verilog-a/ch04_expressions/reject_4_5_12_3_zi_np_unpaired_pole.va rw-codegen (codegen): stderr: line 7: old `   |          - an expression of a probe of node `n` is not provably finite`, new `   |          - a computed expression is not provably finite`
 verilog-a/ch04_expressions/reject_4_6_4_4_noise_table_log_duplicate_frequency.va rw-lower (analog lowering): exit status old 1, new 0
 verilog-a/ch04_expressions/reject_4_7_2_1_analog_function_with_range.va rw-comp (astgen): stderr: line 10: old `error[E0206]: identifier is not a port of this module: `x``, new `error[E0240]: not a module item: found f`
-verilog-a/ch04_expressions/reject_absdelay_vera_interp_parameter.va rw-lower (analog lowering): exit status old 1, new 0
-verilog-a/ch04_expressions/reject_absdelay_vera_interp_value.va rw-lower (analog lowering): exit status old 1, new 0
+verilog-a/ch04_expressions/reject_absdelay_vera_interp_parameter.va rw-lower (analog lowering) location: stderr: line 2: old `  --> verilog-a/ch04_expressions/reject_absdelay_vera_interp_parameter.va:15:8`, new `  = note: LRM 2.9`
+verilog-a/ch04_expressions/reject_absdelay_vera_interp_value.va rw-lower (analog lowering) location: stderr: line 2: old `  --> verilog-a/ch04_expressions/reject_absdelay_vera_interp_value.va:11:21`, new `  --> verilog-a/ch04_expressions/reject_absdelay_vera_interp_value.va:11:37`
 verilog-a/ch04_expressions/reject_vera_nodiff_contribution.va rw-lower (analog lowering): exit status old 1, new 0
 verilog-a/ch04_expressions/reject_vera_nodiff_parameter.va rw-lower (analog lowering) location: stderr: line 2: old `  --> verilog-a/ch04_expressions/reject_vera_nodiff_parameter.va:15:8`, new `  = note: LRM 2.9`
 verilog-a/ch04_expressions/relational_logical.va rw-lower (analog lowering): exit status old 0, new 1
@@ -453,7 +444,6 @@ verilog-a/ch05_analog_behavior/absdelay_short_delay.va rw-zero (air passes) loca
 verilog-a/ch05_analog_behavior/absdelta_digital_only.va rw-lower (analog lowering): stderr: line 1: old `error[E0513]: absdelta() is only allowed in an initial or always block`, new `error[E0706]: unsupported event expression`
 verilog-a/ch05_analog_behavior/access_function_not_of_the_branch_discipline_rejected.va rw-lower (analog lowering) notes: stderr: line 8: old `   = help: did you mean `V`?`, new `   = help: run `vera --explain E0501` for a detailed explanation`
 verilog-a/ch05_analog_behavior/access_function_on_whole_vector_rejected.va rw-lower (analog lowering): stderr: line 1: old `error[E0351]: not an element of a vector net: `bus` is a vector [1:0]; name one element of it`, new `error[E0512]: unknown function: an access of a whole vector`
-verilog-a/ch05_analog_behavior/analog_signals_nets_branches_contributions.va rw-codegen (codegen): exit status old 0, new 1
 verilog-a/ch05_analog_behavior/analysis_or_constant_primaries.va rw-lower (analog lowering): exit status old 0, new 1
 verilog-a/ch05_analog_behavior/array_assignment_compatible.va rw-lower (analog lowering): exit status old 0, new 1
 verilog-a/ch05_analog_behavior/array_assignment_element_types_differ_rejected.va rw-lower (analog lowering): stderr: line 1: old `error[E0429]: incompatible array assignment: array `A` holds `integer` and `R` holds `real``, new `error[E0313]: unknown variable: an assignment to a name that is not a variable`
@@ -467,7 +457,6 @@ verilog-a/ch05_analog_behavior/case_duplicate_default_invalid.va rw-lower (analo
 verilog-a/ch05_analog_behavior/case_first_matching_item_wins.va rw-zero (air passes) message: stderr: line 6: old `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,gnd) — compiles with @setFloatMode(.strict)`, new ``
 verilog-a/ch05_analog_behavior/charge_sites_lte_attribute.va rw-zero (air passes) location: stderr: line 3: old `qsite[1] got=s- b+ nolte want=s- b+ nolte ok=1`, new `qsite[1] got=s- b+ lte want=s- b+ nolte ok=0`
 verilog-a/ch05_analog_behavior/charge_sites_two_on_one_pin.va rw-zero (air passes) location: stderr: line 12: old `   |     - an expression of a probe of node `s` is not provably finite`, new `   |                    --- a computed expression is not provably finite`
-verilog-a/ch05_analog_behavior/child_named_branch_potential_and_flow_access.va rw-codegen (codegen): exit status old 0, new 1
 verilog-a/ch05_analog_behavior/conditional_ddt_bias_variable_invalid.va rw-lower (analog lowering) notes: stderr: line 8: old `   = help: hoist `ddt(...)` onto the spine and make only its USE conditional`, new `   = help: run `vera --explain E0514` for a detailed explanation`
 verilog-a/ch05_analog_behavior/conditional_ddt_contribution_invalid.va rw-lower (analog lowering) notes: stderr: line 8: old `   = help: hoist `ddt(...)` onto the spine and make only its USE conditional`, new `   = help: run `vera --explain E0514` for a detailed explanation`
 verilog-a/ch05_analog_behavior/conditional_ddt_contribution_static.va rw-lower (analog lowering): exit status old 0, new 1
@@ -476,9 +465,8 @@ verilog-a/ch05_analog_behavior/conditional_event_control_invalid.va rw-lower (an
 verilog-a/ch05_analog_behavior/conditional_filter_assignment_invalid.va rw-lower (analog lowering) notes: stderr: line 8: old `   = help: hoist `ddt(...)` onto the spine and make only its USE conditional`, new `   = help: run `vera --explain E0514` for a detailed explanation`
 verilog-a/ch05_analog_behavior/conditional_filter_invalid.va rw-lower (analog lowering) notes: stderr: line 8: old `   = help: hoist `laplace_nd(...)` onto the spine and make only its USE conditional`, new `   = help: run `vera --explain E0514` for a detailed explanation`
 verilog-a/ch05_analog_behavior/conditional_no_else.va rw-lower (analog lowering): exit status old 0, new 1
-verilog-a/ch05_analog_behavior/conditional_potential_open.va rw-codegen (codegen): exit status old 0, new 1
+verilog-a/ch05_analog_behavior/conditional_potential_open.va rw-lower (analog lowering): exit status old 0, new 1
 verilog-a/ch05_analog_behavior/conductor.va rw-zero (air passes) location: stderr: line 18: old `   |     - an expression of a probe of node `n` is not provably finite`, new `   |     - an expression of parameter `g` is not provably finite`
-verilog-a/ch05_analog_behavior/controlled_sources.va rw-codegen (codegen): exit status old 0, new 1
 verilog-a/ch05_analog_behavior/cross_dir_noninteger_invalid.va rw-lower (analog lowering) location: stderr: line 2: old `  --> verilog-a/ch05_analog_behavior/cross_dir_noninteger_invalid.va:39:25`, new `  --> verilog-a/ch05_analog_behavior/cross_dir_noninteger_invalid.va:39:5`
 verilog-a/ch05_analog_behavior/cross_in_repeat_rejected.va rw-lower (analog lowering) location: stderr: line 2: old `  --> verilog-a/ch05_analog_behavior/cross_in_repeat_rejected.va:24:18`, new `  --> verilog-a/ch05_analog_behavior/cross_in_repeat_rejected.va:24:16`
 verilog-a/ch05_analog_behavior/cross_in_while_rejected.va rw-lower (analog lowering) location: stderr: line 2: old `  --> verilog-a/ch05_analog_behavior/cross_in_while_rejected.va:24:9`, new `  --> verilog-a/ch05_analog_behavior/cross_in_while_rejected.va:24:7`
@@ -495,7 +483,7 @@ verilog-a/ch05_analog_behavior/disable_inner_versus_outer_named_block.va rw-zero
 verilog-a/ch05_analog_behavior/disable_keeps_contributions_already_made.va rw-zero (air passes) message: stderr: line 29: old `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,n) — compiles with @setFloatMode(.strict)`, new ``
 verilog-a/ch05_analog_behavior/disable_resumes_after_the_named_block.va rw-zero (air passes) message: stderr: line 13: old `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,gnd) — compiles with @setFloatMode(.strict)`, new ``
 verilog-a/ch05_analog_behavior/disable_target_must_name_a_block_rejected.va rw-lower (analog lowering) notes: stderr: line 8: old `   = help: `disable` takes the label of an enclosing named block`, new `   = help: run `vera --explain E0402` for a detailed explanation`
-verilog-a/ch05_analog_behavior/double_throw_switch_topology.va rw-codegen (codegen): exit status old 0, new 1
+verilog-a/ch05_analog_behavior/double_throw_switch_topology.va rw-lower (analog lowering): exit status old 0, new 1
 verilog-a/ch05_analog_behavior/event_above.va rw-zero (air passes) message: stderr: line 33: old `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,gnd) — compiles with @setFloatMode(.strict)`, new `warning: 1 warning(s) emitted`
 verilog-a/ch05_analog_behavior/event_above_enable.va rw-zero (air passes) message: stderr: line 36: old `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,gnd) — compiles with @setFloatMode(.strict)`, new `warning: 1 warning(s) emitted`
 verilog-a/ch05_analog_behavior/event_above_tolerance.va rw-zero (air passes) message: stderr: line 24: old `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,gnd) — compiles with @setFloatMode(.strict)`, new `warning: 1 warning(s) emitted`
@@ -521,19 +509,15 @@ verilog-a/ch05_analog_behavior/genvar_loop_condition_reads_a_probe_rejected.va r
 verilog-a/ch05_analog_behavior/held_sformat_string_survives_rejected_step.va rw-codegen (display phase): stderr: line 37: old `--- point 2 rejected: retry at 1.5e0 ---`, new `--- point 3 ---`
 verilog-a/ch05_analog_behavior/held_through_output_actual_seed_and_scan.va rw-codegen (run): exit status old 0, new 1
 verilog-a/ch05_analog_behavior/hierarchical_contribution_closes_a_source_triangle_rejected.va rw-lower (analog lowering): exit status old 1, new 0
-verilog-a/ch05_analog_behavior/hierarchical_contribution_creates_a_new_branch.va rw-codegen (codegen): exit status old 0, new 1
 verilog-a/ch05_analog_behavior/hierarchical_contribution_to_indirect_branch_rejected.va rw-lower (analog lowering) message: stderr: line 1: old `error[E0409]: branch is already indirectly assigned: `V(g,drv.x)``, new `error[E0409]: branch is already indirectly assigned: `(g,drv.x)``
 verilog-a/ch05_analog_behavior/hierarchical_contribution_voltage_loop_rejected.va rw-lower (analog lowering): exit status old 1, new 0
 verilog-a/ch05_analog_behavior/hierarchical_direct_contribution_to_indirect_branch_rejected.va rw-lower (analog lowering) notes: stderr: line 8: old `   = note: a branch is defined either by accumulated `<+` or by one indirect assignment, never both`, new `   = help: run `vera --explain E0415` for a detailed explanation`
 verilog-a/ch05_analog_behavior/hierarchical_reference_to_a_variable_rejected.va rw-lower (analog lowering): stderr: line 1: old `error[E0901]: hierarchical name names nothing in the elaborated design: `c.r` names no net in the elaborated design`, new `error[E0512]: unknown function: an access of a name with no node`
-verilog-a/ch05_analog_behavior/hierarchical_switch_branch_rejected.va rw-lower (analog lowering): stderr: line 1: old `error[E0439]: hierarchical contribution changes the branch into a switch branch`, new `error: verilog-a/ch05_analog_behavior/hierarchical_switch_branch_rejected.va: codegen refused a construct; generated output is not usable`
+verilog-a/ch05_analog_behavior/hierarchical_switch_branch_rejected.va rw-lower (analog lowering): exit status old 1, new 0
 verilog-a/ch05_analog_behavior/hierarchical_unnamed_branch_reference.va rw-lower (analog lowering): exit status old 0, new 1
 verilog-a/ch05_analog_behavior/implicit_fixed_point.va rw-zero (air passes) location: stderr: line 25: old `   |     - an expression of a probe of node `flow(p,n)` is not provably finite`, new `   |     - an expression of parameter `r` is not provably finite`
 verilog-a/ch05_analog_behavior/implicit_flow_equation_is_solved.va rw-lower (analog lowering): stderr: line 26: old ``, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(s,m) — compiles with @setFloatMode(.strict)`
-verilog-a/ch05_analog_behavior/implicit_zero_contribution.va rw-codegen (codegen): exit status old 0, new 1
 verilog-a/ch05_analog_behavior/indirect_and_direct.va rw-lower (analog lowering) message: stderr: line 1: old `error[E0409]: branch is already indirectly assigned: `I(p,n)``, new `error[E0409]: branch is already indirectly assigned: `(p,n)``
-verilog-a/ch05_analog_behavior/indirect_and_direct_on_different_pairs.va rw-codegen (codegen): exit status old 0, new 1
-verilog-a/ch05_analog_behavior/indirect_contribution.va rw-codegen (codegen): exit status old 0, new 1
 verilog-a/ch05_analog_behavior/indirect_equation_lhs_invalid.va rw-lower (analog lowering) location: stderr: line 2: old `  --> verilog-a/ch05_analog_behavior/indirect_equation_lhs_invalid.va:20:12`, new `  --> verilog-a/ch05_analog_behavior/indirect_equation_lhs_invalid.va:20:5`
 verilog-a/ch05_analog_behavior/indirect_under_parameter_condition.va rw-lower (analog lowering): exit status old 0, new 1
 verilog-a/ch05_analog_behavior/inductor_dc_short.va rw-lower (analog lowering): stderr: line 23: old ``, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(src,l0) — compiles with @setFloatMode(.strict)`
@@ -546,7 +530,6 @@ verilog-a/ch05_analog_behavior/jump_outside_loop_invalid.va rw-lower (analog low
 verilog-a/ch05_analog_behavior/loop_event_control_invalid.va rw-lower (analog lowering) location: stderr: line 2: old `  --> verilog-a/ch05_analog_behavior/loop_event_control_invalid.va:20:37`, new `  --> verilog-a/ch05_analog_behavior/loop_event_control_invalid.va:20:35`
 verilog-a/ch05_analog_behavior/loop_filter_invalid.va rw-lower (analog lowering) notes: stderr: line 8: old `   = help: hoist `ddt(...)` onto the spine and make only its USE conditional`, new `   = help: run `vera --explain E0514` for a detailed explanation`
 verilog-a/ch05_analog_behavior/monitored_event_timer_used_as_a_value_rejected.va rw-lower (analog lowering): stderr: line 1: old `error[E0701]: event expression outside '@()'`, new `error[E0512]: unknown function: `timer` is not lowered by Sema yet`
-verilog-a/ch05_analog_behavior/multiple_indirect.va rw-codegen (codegen): exit status old 0, new 1
 verilog-a/ch05_analog_behavior/named_block_local_assigned_from_outside_rejected.va rw-lower (analog lowering) location: stderr: line 2: old `  --> verilog-a/ch05_analog_behavior/named_block_local_assigned_from_outside_rejected.va:33:5`, new `  --> verilog-a/ch05_analog_behavior/named_block_local_assigned_from_outside_rejected.va:33:22`
 verilog-a/ch05_analog_behavior/named_block_local_by_hierarchical_name.va rw-lower (analog lowering): exit status old 0, new 1
 verilog-a/ch05_analog_behavior/named_block_locals.va rw-zero (air passes) message: stderr: line 7: old `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,gnd) — compiles with @setFloatMode(.strict)`, new ``
@@ -587,10 +570,9 @@ verilog-a/ch05_analog_behavior/simprobe_reads_a_sibling_output_variable.va rw-ze
 verilog-a/ch05_analog_behavior/simprobe_scope_is_the_parent.va rw-zero (air passes) location: stderr: line 20: old `   |     - an expression of a probe of node `n` is not provably finite`, new `   |     - a computed expression is not provably finite`
 verilog-a/ch05_analog_behavior/source_both_potential_and_flow_rejected.va rw-lower (analog lowering) message: stderr: line 1: old `error[E0409]: branch is already indirectly assigned: `V(p,n)``, new `error[E0409]: branch is already indirectly assigned: `(p,n)``
 verilog-a/ch05_analog_behavior/spice_cross_latch_device.va rw-zero (air passes) location: exit status old 0, new 1
-verilog-a/ch05_analog_behavior/static_switch_elision.va rw-codegen (codegen): exit status old 0, new 1
-verilog-a/ch05_analog_behavior/static_switch_port_probe.va rw-codegen (codegen): exit status old 0, new 1
-verilog-a/ch05_analog_behavior/switch_branch.va rw-codegen (codegen): exit status old 0, new 1
-verilog-a/ch05_analog_behavior/switch_branch_solved.va rw-codegen (codegen): exit status old 0, new 1
+verilog-a/ch05_analog_behavior/static_switch_elision.va rw-lower (analog lowering): stderr: line 39: old `  x[flowZ28pZ2caiZ29] = 0.000000e0`, new `  x[flowZ28pZ2caiZ29] = 5.000000e-4`
+verilog-a/ch05_analog_behavior/static_switch_port_probe.va rw-lower (analog lowering): stderr: line 29: old `  x[flowZ28pZ2caiZ29] = 0.000000e0`, new `  x[flowZ28pZ2caiZ29] = 5.000000e-4`
+verilog-a/ch05_analog_behavior/switch_branch_solved.va rw-lower (analog lowering): exit status old 0, new 1
 verilog-a/ch05_analog_behavior/timer_changed_effectful_file_function_input_rejected.va rw-lower (analog lowering): exit status old 1, new 0
 verilog-a/ch05_analog_behavior/timer_changed_effectful_input_rejected.va rw-lower (analog lowering): exit status old 1, new 0
 verilog-a/ch05_analog_behavior/timer_changed_effectful_known_input_rejected.va rw-lower (analog lowering): exit status old 1, new 0
@@ -601,8 +583,7 @@ verilog-a/ch05_analog_behavior/timer_negative_time_tol_rejected.va rw-lower (ana
 verilog-a/ch05_analog_behavior/timer_noninteger_enable_rejected.va rw-lower (analog lowering) location: stderr: line 2: old `  --> verilog-a/ch05_analog_behavior/timer_noninteger_enable_rejected.va:20:26`, new `  --> verilog-a/ch05_analog_behavior/timer_noninteger_enable_rejected.va:20:5`
 verilog-a/ch05_analog_behavior/timer_null_start_time_rejected.va rw-lower (analog lowering) location: stderr: line 2: old `  --> verilog-a/ch05_analog_behavior/timer_null_start_time_rejected.va:26:7`, new `  --> verilog-a/ch05_analog_behavior/timer_null_start_time_rejected.va:26:5`
 verilog-a/ch05_analog_behavior/timer_without_start_time_rejected.va rw-lower (analog lowering) location: stderr: line 2: old `  --> verilog-a/ch05_analog_behavior/timer_without_start_time_rejected.va:21:7`, new `  --> verilog-a/ch05_analog_behavior/timer_without_start_time_rejected.va:21:5`
-verilog-a/ch05_analog_behavior/unassigned_switch_arm.va rw-codegen (codegen): exit status old 0, new 1
-verilog-a/ch05_analog_behavior/value_retention.va rw-codegen (codegen): exit status old 0, new 1
+verilog-a/ch05_analog_behavior/unassigned_switch_arm.va rw-lower (analog lowering): exit status old 0, new 1
 verilog-a/ch05_analog_behavior/vector_access.va rw-zero (air passes) location: stderr: line 33: old `   |     - an expression of parameter `fullscale` is not provably finite`, new `   |     - a computed expression is not provably finite`
 verilog-a/ch05_analog_behavior/vector_net_index_not_constant_rejected.va rw-lower (analog lowering): stderr: line 1: old `error[E0352]: vector index is not a constant inside the declared range: index into `v` is not a constant expression`, new `error[E0512]: unknown function: an access of a vector element at a run-time index`
 verilog-a/ch05_analog_behavior/vera_reject_step_retry.va rw-codegen (run): stderr: line 34: old `--- point 2 rejected: retry at 1.5e0 ---`, new `--- point 3 ---`
@@ -655,23 +636,20 @@ verilog-a/ch06_hierarchy/hierarchy_override_breaks_dependency.va rw-zero (air pa
 verilog-a/ch06_hierarchy/hierarchy_overview_instances_and_overrides.va rw-zero (air passes) location: stderr: line 33: old `   |     - an expression of a probe of node `n` is not provably finite`, new `   |     - a computed expression is not provably finite`
 verilog-a/ch06_hierarchy/if_generate_values_drive_paramset_selection.va rw-zero (air passes) location: stderr: line 18: old `   |     ^ a computed expression is not provably finite`, new `   |     ^`
 verilog-a/ch06_hierarchy/implicit_net_hierarchical_reference_coerced.va rw-lower (analog lowering): exit status old 0, new 1
-verilog-a/ch06_hierarchy/inherited_flow_tolerance_minimum.va rw-codegen (codegen): exit status old 0, new 1
+verilog-a/ch06_hierarchy/inherited_flow_tolerance_minimum.va rw-lower (analog lowering): stderr: line 2: old `abstol[flowZ28pZ2cgndZ29] got=1e-12 want=1e-12 ok=1`, new `abstol[flowZ28pZ2cgndZ29] got=1e-6 want=1e-12 ok=0`
 verilog-a/ch06_hierarchy/instance_array_constant_expression_range.va rw-zero (air passes) location: stderr: line 24: old `   |     - an expression of a probe of node `n` is not provably finite`, new `   |     - an expression of parameter `u[3].g` is not provably finite`
 verilog-a/ch06_hierarchy/instance_array_range_over_parameter.va rw-zero (air passes) location: stderr: line 26: old `   |     - an expression of a probe of node `n` is not provably finite`, new `   |     - an expression of parameter `m.v[1].g` is not provably finite`
 verilog-a/ch06_hierarchy/instance_array_unsupported.va rw-zero (air passes) location: stderr: line 22: old `   |     - an expression of a probe of node `n` is not provably finite`, new `   |     - an expression of parameter `u[1].gain` is not provably finite`
 verilog-a/ch06_hierarchy/local_scope_variable_shadows_parameter.va rw-zero (air passes) location: stderr: line 13: old `   |     - an expression of a probe of node `p` is not provably finite`, new `   |     - an expression of parameter `k` is not provably finite`
 verilog-a/ch06_hierarchy/localparam_dependency.va rw-zero (air passes) location: stderr: line 12: old `   |     - an expression of a probe of node `p` is not provably finite`, new `   |     - an expression of parameter `doubled` is not provably finite`
 verilog-a/ch06_hierarchy/macromodule_unsupported.va rw-zero (air passes) location: stderr: line 13: old `   |     - an expression of a probe of node `p` is not provably finite`, new `   |     - an expression of parameter `gain` is not provably finite`
-verilog-a/ch06_hierarchy/mfactor_conditional_only.va rw-codegen (codegen): exit status old 0, new 1
-verilog-a/ch06_hierarchy/mfactor_divides_a_flow_probe.va rw-codegen (codegen): exit status old 0, new 1
+verilog-a/ch06_hierarchy/mfactor_conditional_only.va rw-lower (analog lowering): stderr: line 16: old ``, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — V(a,b) — compiles with @setFloatMode(.strict)`
 verilog-a/ch06_hierarchy/mfactor_double_scaling_rejected.va rw-lower (analog lowering) message: stderr: line 1: old `error[E0912]: flow contribution scaled by $mfactor twice: this flow contribution multiplies by `$mfactor``, new `error[E0912]: flow contribution scaled by $mfactor twice: this flow contribution multiplies by `$mfactor`, which every flow contri
 verilog-a/ch06_hierarchy/mfactor_multiplies_a_flow_contribution.va rw-lower (analog lowering): stderr: line 21: old ``, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(n,x) — compiles with @setFloatMode(.strict)`
-verilog-a/ch06_hierarchy/mfactor_scales_named_branch_flow.va rw-codegen (codegen): exit status old 0, new 1
 verilog-a/ch06_hierarchy/module_instantiation_unsupported.va rw-zero (air passes) location: stderr: line 21: old `   |     - an expression of a probe of node `n` is not provably finite`, new `   |     - an expression of parameter `u.gain` is not provably finite`
 verilog-a/ch06_hierarchy/multiple_instances_unsupported.va rw-zero (air passes) location: stderr: line 22: old `   |     - an expression of a probe of node `p` is not provably finite`, new `   |     - an expression of parameter `second.gain` is not provably finite`
 verilog-a/ch06_hierarchy/named_block_reads_a_sibling_block_name_rejected.va rw-lower (analog lowering) message: stderr: line 1: old `error[E0314]: unknown identifier: `h``, new `error[E0314]: unknown identifier: `h` is not declared here`
 verilog-a/ch06_hierarchy/nested_loop_generates_share_genvar_rejected.va rw-lower (analog lowering): exit status old 1, new 0
-verilog-a/ch06_hierarchy/oomr_branch_probe_two_levels.va rw-codegen (codegen): exit status old 0, new 1
 verilog-a/ch06_hierarchy/oomr_function_unsupported.va rw-lower (analog lowering): exit status old 0, new 1
 verilog-a/ch06_hierarchy/oomr_in_parameter_declaration_rejected.va rw-lower (analog lowering): stderr: line 1: old `error[E0901]: hierarchical name names nothing in the elaborated design: `other.gain` names nothing in the elaborated design`, new `error: verilog-a/ch06_hierarchy/oomr_in_parameter_declaration_rejected.va: codegen refused a construct; generated output
 verilog-a/ch06_hierarchy/oomr_parameter_unsupported.va rw-zero (air passes) location: stderr: line 17: old `   |     - an expression of a probe of node `n` is not provably finite`, new `   |     - an expression of parameter `u.gain` is not provably finite`
@@ -746,7 +724,6 @@ verilog-a/ch06_hierarchy/root_reference_unsupported.va rw-zero (air passes) loca
 verilog-a/ch06_hierarchy/string_derived_parameter.va rw-zero (air passes) location: stderr: line 18: old `   |     - an expression of a probe of node `n` is not provably finite`, new `   |     - an expression of parameter `u.mk` is not provably finite`
 verilog-a/ch06_hierarchy/top_level_module.va rw-zero (air passes) location: stderr: line 14: old `   |     - an expression of a probe of node `p` is not provably finite`, new `   |     - an expression of parameter `gain` is not provably finite`
 verilog-a/ch06_hierarchy/uncoerced_implicit_net_hierarchical_reference_rejected.va rw-lower (analog lowering) message: stderr: line 1: old `error[E0901]: hierarchical name names nothing in the elaborated design: `implicit_link` names no net in the elaborated design`, new `error[E0901]: hierarchical name names nothing in the elaborated design: the path names a net with no disciplin
-verilog-a/ch06_hierarchy/undeclared_interconnect_port_binding.va rw-codegen (codegen): exit status old 0, new 1
 verilog-a/ch06_hierarchy/unnamed_generate_block_external_names.va rw-lower (analog lowering): stderr: line 4: old `construct 1 is genblk1 got=1 want=          1 ok=1`, new `construct 1 is genblk1 got=0 want=          1 ok=0`
 verilog-a/ch06_hierarchy/unnamed_generate_instance_reference_rejected.va rw-lower (analog lowering): exit status old 1, new 0
 verilog-a/ch06_hierarchy/unnamed_generate_reference_from_within.va rw-lower (analog lowering): exit status old 0, new 1
@@ -789,7 +766,6 @@ verilog-a/ch09_system_tasks/conversion_functions.va rw-zero (air passes) locatio
 verilog-a/ch09_system_tasks/cos.va rw-zero (air passes) message: stderr: line 12: old `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,n) — compiles with @setFloatMode(.strict)`, new ``
 verilog-a/ch09_system_tasks/cosh.va rw-zero (air passes) message: stderr: line 14: old `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,n) — compiles with @setFloatMode(.strict)`, new ``
 verilog-a/ch09_system_tasks/discontinuity_nonconstant_rejected.va rw-lower (analog lowering) location: stderr: line 2: old `  --> verilog-a/ch09_system_tasks/discontinuity_nonconstant_rejected.va:26:33`, new `  --> verilog-a/ch09_system_tasks/discontinuity_nonconstant_rejected.va:26:5`
-verilog-a/ch09_system_tasks/discontinuity_reject_is_limit_verdict.va rw-lower (analog lowering): stderr: line 2: old `limit[0].p got=0.9 want=0.9 ok=1`, new `limit[0] got=none want=limit ok=0`
 verilog-a/ch09_system_tasks/display_formats.va rw-lower (analog lowering): stderr: line 1: old `bin=00000000000000000000000000000101 oct=00000000005 dec=          5 hex=00000005 char=A str=A`, new `bin=101 oct=5 dec=          5 hex=5 char=A str=A`
 verilog-a/ch09_system_tasks/display_library_binding.va rw-lower (analog lowering): stderr: line 14: old ``, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,n) — compiles with @setFloatMode(.strict)`
 verilog-a/ch09_system_tasks/display_monitor.va rw-codegen (display phase): stderr: line 5: old `monitored=0.500000`, new `the monitored expression is the branch potential, not a node got=0.5 want=0.5 ok=1`
@@ -839,8 +815,7 @@ verilog-a/ch09_system_tasks/file_output.va rw-lower (analog lowering): stderr: l
 verilog-a/ch09_system_tasks/file_output_real_descriptor_rejected.va rw-lower (analog lowering): exit status old 1, new 0
 verilog-a/ch09_system_tasks/file_position_status.va rw-lower (analog lowering): stderr: line 7: old `  res[p] = -1.000000e0`, new `  res[p] = 0.000000e0`
 verilog-a/ch09_system_tasks/file_read_scan.va rw-lower (analog lowering): stderr: line 9: old ``, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,n) — compiles with @setFloatMode(.strict)`
-verilog-a/ch09_system_tasks/finish_in_rejected_iteration_has_no_effect.va rw-lower (analog lowering): stderr: line 5: old `the accepted vector is the iterate after the vetoed one got=2 want=2 ok=1`, new `the accepted vector is the iterate after the vetoed one got=1 want=2 ok=0`
-verilog-a/ch09_system_tasks/finish_terminates.va rw-lower (analog lowering): stderr: line 6: old `$finish: p=1 memory=15956 kB cpu=0.001 s (ch09_finish_terminates)`, new `  res[p] = 1.000000e0`
+verilog-a/ch09_system_tasks/finish_terminates.va rw-lower (analog lowering): stderr: line 6: old `$finish: p=1 memory=15968 kB cpu=0.001 s (ch09_finish_terminates)`, new `  res[p] = 1.000000e0`
 verilog-a/ch09_system_tasks/finish_two_arguments_rejected.va rw-lower (analog lowering) message: stderr: line 1: old `error[E0887]: wrong number of arguments to a system task or function: `$finish` takes at most 1 argument, got 2`, new `error[E0887]: wrong number of arguments to a system task or function: `$finish` takes 0 to 1 arguments, got 2`
 verilog-a/ch09_system_tasks/floor.va rw-zero (air passes) message: stderr: line 13: old `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,n) — compiles with @setFloatMode(.strict)`, new ``
 verilog-a/ch09_system_tasks/fmonitor.va digital_exe (build remarks): the runs wrote 1 and 0 files
@@ -869,29 +844,28 @@ verilog-a/ch09_system_tasks/hypot.va rw-zero (air passes) message: stderr: line 
 verilog-a/ch09_system_tasks/info.va rw-lower (analog lowering): stderr: line 6: old `INFO: t=0 voltage=0.5`, new `INFO: voltage=0.5`
 verilog-a/ch09_system_tasks/kernel_control_tasks_together.va rw-codegen (run): stderr: line 12: old `warning[W0853]: $limit is not applied at this call: $limit(V(p,n), "?"): names no algorithm, and VerA's own choice is no limiting`, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,n) — compiles with @setF
 verilog-a/ch09_system_tasks/limit.va rw-codegen (run): stderr: line 13: old `warning[W0853]: $limit is not applied at this call: $limit(V(p,n), "?"): names no algorithm, and VerA's own choice is no limiting`, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,n) — compiles with @setF
-verilog-a/ch09_system_tasks/limit_constant_history.va rw-codegen (codegen): exit status old 0, new 1
-verilog-a/ch09_system_tasks/limit_fetlim_with_vth.va rw-codegen (codegen): exit status old 0, new 1
-verilog-a/ch09_system_tasks/limit_flow_probe_returns_probe.va rw-codegen (run): exit status old 0, new 1
-verilog-a/ch09_system_tasks/limit_initialize_limiting.va rw-codegen (codegen): exit status old 0, new 1
-verilog-a/ch09_system_tasks/limit_named.va rw-codegen (run): exit status old 0, new 1
-verilog-a/ch09_system_tasks/limit_newton_convergence.va rw-codegen (codegen): exit status old 0, new 1
+verilog-a/ch09_system_tasks/limit_constant_history.va rw-lower (analog lowering): stderr: line 12: old `constant return persists without a contribution got=0 want=0 ok=1`, new `constant return persists without a contribution got=-3 want=0 ok=0`
+verilog-a/ch09_system_tasks/limit_fetlim_with_vth.va rw-zero (air passes) location: stderr: line 17: old `   |     - an expression of a probe of node `p` is not provably finite`, new `   |     - a computed expression is not provably finite`
+verilog-a/ch09_system_tasks/limit_flow_probe_returns_probe.va rw-codegen (run): stderr: line 26: old `warning[W0853]: $limit is not applied at this call: $limit(…, "pnjlim"): its first argument is not a §4.4 potential probe of one or two nets`, new ``
+verilog-a/ch09_system_tasks/limit_initialize_limiting.va rw-zero (air passes) location: stderr: line 21: old `the SEEDED bias is what the next evaluation limits against got=2.22045e-16 want=0 ok=1`, new `the SEEDED bias is what the next evaluation limits against got=-0.7 want=0 ok=0`
+verilog-a/ch09_system_tasks/limit_named.va rw-codegen (run): stderr: line 12: old `warning[W0853]: $limit is not applied at this call: $limit(V(p,n), "pnjlim"): both nets are §6.5 ports, which the host masks — there is nothing private to co`, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 —
+verilog-a/ch09_system_tasks/limit_newton_convergence.va rw-zero (air passes) location: stderr: line 17: old `   |     - an expression of a probe of node `n` is not provably finite`, new `   |     - a computed expression is not provably finite`
 verilog-a/ch09_system_tasks/limit_numeric_algorithm_rejected.va rw-lower (analog lowering) location: stderr: line 2: old `  --> verilog-a/ch09_system_tasks/limit_numeric_algorithm_rejected.va:22:25`, new `  --> verilog-a/ch09_system_tasks/limit_numeric_algorithm_rejected.va:22:10`
-verilog-a/ch09_system_tasks/limit_omitted_algorithm_neighbour.va rw-codegen (run): exit status old 0, new 1
-verilog-a/ch09_system_tasks/limit_omitted_algorithm_rejected.va rw-lower (analog lowering): stderr: line 1: old `error[E0894]: an omitted argument or element has no value here: argument 2 of `$limit` is empty`, new `error: verilog-a/ch09_system_tasks/limit_omitted_algorithm_rejected.va: codegen refused a construct; generated output is not usable`
-verilog-a/ch09_system_tasks/limit_pnjlim_internal_node_honoured.va rw-codegen (codegen): exit status old 0, new 1
-verilog-a/ch09_system_tasks/limit_polarity_sign_argument_honoured.va rw-codegen (codegen): exit status old 0, new 1
+verilog-a/ch09_system_tasks/limit_omitted_algorithm_neighbour.va rw-codegen (run): stderr: line 12: old `warning[W0853]: $limit is not applied at this call: $limit(V(p,n), "pnjlim"): both nets are §6.5 ports, which the host masks — there is nothing private to co`, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 —
+verilog-a/ch09_system_tasks/limit_omitted_algorithm_rejected.va rw-lower (analog lowering): exit status old 1, new 0
+verilog-a/ch09_system_tasks/limit_pnjlim_internal_node_honoured.va rw-zero (air passes) location: stderr: line 23: old `   |     - an expression of a probe of node `n` is not provably finite`, new `   |     - a computed expression is not provably finite`
+verilog-a/ch09_system_tasks/limit_polarity_sign_argument_honoured.va rw-zero (air passes) location: stderr: line 23: old `   |     - an expression of a probe of node `n` is not provably finite`, new `   |     - a computed expression is not provably finite`
 verilog-a/ch09_system_tasks/limit_scaled_probe_rejected.va rw-lower (analog lowering) notes: stderr: line 8: old `   = help: scale the result, not the probe: `type * $limit(V(a,b), ...)`, or pass the polarity as the trailing sign argument`, new `   = help: run `vera --explain E0891` for a detailed explanation`
-verilog-a/ch09_system_tasks/limit_steplim_internal_node_honoured.va rw-codegen (codegen): exit status old 0, new 1
-verilog-a/ch09_system_tasks/limit_too_few_arguments_returns_probe.va rw-codegen (run): exit status old 0, new 1
-verilog-a/ch09_system_tasks/limit_too_many_arguments_returns_probe.va rw-codegen (run): exit status old 0, new 1
-verilog-a/ch09_system_tasks/limit_under_if_returns_probe.va rw-codegen (run): exit status old 0, new 1
-verilog-a/ch09_system_tasks/limit_unknown_algorithm_returns_probe.va rw-codegen (run): exit status old 0, new 1
-verilog-a/ch09_system_tasks/limit_user_function.va rw-codegen (codegen): exit status old 0, new 1
-verilog-a/ch09_system_tasks/limit_user_function_multiple_sites.va rw-codegen (codegen): exit status old 0, new 1
+verilog-a/ch09_system_tasks/limit_steplim_internal_node_honoured.va rw-zero (air passes) location: stderr: line 23: old `   |     - an expression of a probe of node `n` is not provably finite`, new `   |     - a computed expression is not provably finite`
+verilog-a/ch09_system_tasks/limit_too_few_arguments_returns_probe.va rw-codegen (run): stderr: line 17: old `warning[W0853]: $limit is not applied at this call: $limit(V(a,n), "steplim"): too few arguments for the algorithm named`, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 1 — I(n,a) — compiles with @setFloatMode(
+verilog-a/ch09_system_tasks/limit_too_many_arguments_returns_probe.va rw-codegen (run): stderr: line 17: old `warning[W0853]: $limit is not applied at this call: $limit(V(a,n), "steplim"): too many arguments for the algorithm named`, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 1 — I(n,a) — compiles with @setFloatMode
+verilog-a/ch09_system_tasks/limit_under_if_returns_probe.va rw-codegen (run): stderr: line 17: old `warning[W0853]: $limit is not applied at this call: $limit(V(a,n), "pnjlim"): it is under an `if`, and the clamp list carries no control flow`, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 1 — I(n,a) — compile
+verilog-a/ch09_system_tasks/limit_unknown_algorithm_returns_probe.va rw-codegen (run): stderr: line 17: old `warning[W0853]: $limit is not applied at this call: $limit(V(a,n), "nosuchlim"): names no algorithm VerA implements, so VerA applies none`, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 1 — I(n,a) — compiles wi
+verilog-a/ch09_system_tasks/limit_user_function.va rw-zero (air passes) location: stderr: line 18: old `   |     - an expression of a probe of node `n` is not provably finite`, new `   |     - a computed expression is not provably finite`
+verilog-a/ch09_system_tasks/limit_user_function_multiple_sites.va rw-zero (air passes) location: stderr: line 44: old `V(a,c): reader sees the writer's previous return, a_old - (t-1) is 0 got=0 want=0 ok=1`, new `V(a,c): reader sees the writer's previous return, a_old - (t-1) is 0 got=-1 want=0 ok=0`
 verilog-a/ch09_system_tasks/limit_user_function_output_arg_rejected.va rw-lower (analog lowering): stderr: line 1: old `error[E0814]: a $limit limiter argument is not `input`: formal `vcrit` of the `$limit` limiter `mylim` is declared `output``, new `error[E0316]: unsupported assignment target: only `x` and `x[<constant>]` can be assigned to`
-verilog-a/ch09_system_tasks/limit_user_function_previous_iterate.va rw-codegen (codegen): exit status old 0, new 1
-verilog-a/ch09_system_tasks/limit_veto_after_correction.va rw-lower (analog lowering): stderr: line 5: old `veto applies to the accepted vector got=2 want=2 ok=1`, new `veto applies to the accepted vector got=1 want=2 ok=0`
-verilog-a/ch09_system_tasks/limit_with_derivative.va rw-codegen (codegen): exit status old 0, new 1
+verilog-a/ch09_system_tasks/limit_user_function_previous_iterate.va rw-zero (air passes) location: stderr: line 29: old `vold is the previous evaluation's return, so vold - 0.5*(t-1) is 0 got=0 want=0 ok=1`, new `vold is the previous evaluation's return, so vold - 0.5*(t-1) is 0 got=-0.5 want=0 ok=0`
+verilog-a/ch09_system_tasks/limit_with_derivative.va rw-zero (air passes) location: stderr: line 96: old `   |     --- an expression of a probe of node `n` is not provably finite`, new `   |     ------- a computed expression is not provably finite`
 verilog-a/ch09_system_tasks/ln.va rw-zero (air passes) message: stderr: line 23: old `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,n) — compiles with @setFloatMode(.strict)`, new ``
 verilog-a/ch09_system_tasks/ln1p.va rw-zero (air passes) location: stderr: line 18: old `   |     - an expression of a probe of node `n` is not provably finite`, new `   |     - a computed expression is not provably finite`
 verilog-a/ch09_system_tasks/log10.va rw-zero (air passes) message: stderr: line 13: old `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,n) — compiles with @setFloatMode(.strict)`, new ``
@@ -918,10 +892,7 @@ verilog-a/ch09_system_tasks/param_given.va rw-zero (air passes) location: stderr
 verilog-a/ch09_system_tasks/param_given_not_overridden.va rw-zero (air passes) location: stderr: line 18: old `   |     - an expression of a probe of node `n` is not provably finite`, new `   |     - an expression of parameter `gain` is not provably finite`
 verilog-a/ch09_system_tasks/param_given_override_equals_default.va rw-zero (air passes) location: stderr: line 18: old `   |     - an expression of a probe of node `n` is not provably finite`, new `   |     - an expression of parameter `gain` is not provably finite`
 verilog-a/ch09_system_tasks/param_given_variable_rejected.va rw-lower (analog lowering): stderr: line 1: old `error[E0822]: binding detection argument is the wrong kind of name: $param_given requires a parameter identifier`, new `error: verilog-a/ch09_system_tasks/param_given_variable_rejected.va: the generated testbench does not compile — this is an engine
-verilog-a/ch09_system_tasks/plusargs.va rw-codegen (codegen): exit status old 0, new 1
-verilog-a/ch09_system_tasks/plusargs_prefix.va rw-codegen (codegen): exit status old 0, new 1
-verilog-a/ch09_system_tasks/plusargs_value_order.va rw-codegen (codegen): exit status old 0, new 1
-verilog-a/ch09_system_tasks/port_connected.va rw-codegen (codegen): exit status old 0, new 1
+verilog-a/ch09_system_tasks/plusargs.va rw-lower (analog lowering): stderr: line 10: old ``, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,n) — compiles with @setFloatMode(.strict)`
 verilog-a/ch09_system_tasks/port_connected_internal_net_rejected.va rw-lower (analog lowering) location: stderr: line 2: old `  --> verilog-a/ch09_system_tasks/port_connected_internal_net_rejected.va:13:33`, new `  --> verilog-a/ch09_system_tasks/port_connected_internal_net_rejected.va:13:17`
 verilog-a/ch09_system_tasks/pow.va rw-zero (air passes) message: stderr: line 15: old `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,n) — compiles with @setFloatMode(.strict)`, new ``
 verilog-a/ch09_system_tasks/random.va rw-codegen (codegen): exit status old 0, new 1
@@ -966,7 +937,7 @@ verilog-a/ch09_system_tasks/severity_in_rejected_iteration_has_no_effect.va rw-l
 verilog-a/ch09_system_tasks/severity_tasks.va rw-lower (analog lowering): stderr: line 6: old `INFO: t=0 info 2.5`, new `INFO: info 2.5`
 verilog-a/ch09_system_tasks/sformat_33_conversions.va rw-lower (analog lowering): stderr: line 7: old `40 conversions in one $fwrite, read back got=         41 want=         41 ok=1`, new `40 conversions in one $fwrite, read back got=          0 want=         41 ok=0`
 verilog-a/ch09_system_tasks/sformat_runtime_width_past_its_row_rejected.va rw-codegen (run): stderr: line 6: old ``, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,n) — compiles with @setFloatMode(.strict)`
-verilog-a/ch09_system_tasks/sformat_variable_format_mismatch_continues.va rw-codegen (display phase): stderr: line 10: old `warning: $sformat: LRM 9.5.3: the format string "<%d>" has fewer specifications than its 2 argument(s)`, new `§9.5.3 the variable's one %d took the first argument, and execution continued got=          7 want=          7 ok=1`
+verilog-a/ch09_system_tasks/sformat_variable_format_mismatch_continues.va rw-codegen (display phase): stderr: line 12: old `warning: $sformat: LRM 9.5.3: the format string "<%d>" has fewer specifications than its 2 argument(s)`, new `§9.5.3 the variable's one %d took the first argument, and execution continued got=          7 want=          7 ok=1`
 verilog-a/ch09_system_tasks/simparam.va rw-zero (air passes) location: stderr: line 13: old `   |     - an expression of a probe of node `n` is not provably finite`, new `   |     - a computed expression is not provably finite`
 verilog-a/ch09_system_tasks/simparam_spice_option_not_known_rejected.va rw-lower (analog lowering) message: stderr: line 1: old `error[E0811]: simulation parameter is not known: `"chgtol"``, new `error[E0811]: simulation parameter is not known: `"chgtol"` is not a §9.15 simulation parameter VerA knows`
 verilog-a/ch09_system_tasks/simparam_str_analysis_name_host_table.va rw-zero (air passes) location: stderr: line 12: old `a name equal to the host's label is active got=2.5 want=2.5 ok=1`, new `a name equal to the host's label is active got=0 want=2.5 ok=0`
@@ -1000,17 +971,16 @@ verilog-a/ch09_system_tasks/table_model_columns_of_unequal_length_rejected.va rw
 verilog-a/ch09_system_tasks/table_model_example_selector_beyond_columns_rejected.va rw-lower (analog lowering) message: stderr: line 1: old `error[E0815]: $table_model data source or control string: dependent selector 3 names no dependent column: the data source has 4 column(s) and 3 leading column(s`, new `error[E0815]: $table_model data source or control string: the dependent sel
 verilog-a/ch09_system_tasks/table_model_lrm_sample_set.va rw-zero (air passes) location: stderr: line 17: old `   |     - an expression of a probe of node `n` is not provably finite`, new `   |     - a computed expression is not provably finite`
 verilog-a/ch09_system_tasks/table_non_numeric_entry_errors_at_first_call.va rw-zero (air passes) location: stderr: line 21: old `   |     - an expression of a probe of node `n` is not provably finite`, new `   |     - a computed expression is not provably finite`
-verilog-a/ch09_system_tasks/table_snapshot.va rw-codegen (codegen): exit status old 0, new 1
-verilog-a/ch09_system_tasks/table_snapshot_collapse.va rw-codegen (codegen): exit status old 0, new 1
+verilog-a/ch09_system_tasks/table_snapshot.va rw-zero (air passes) location: stderr: line 62: old `   |     - an expression of a probe of node `n` is not provably finite`, new `   |     - a computed expression is not provably finite`
+verilog-a/ch09_system_tasks/table_snapshot_collapse.va rw-zero (air passes) message: stderr: line 31: old `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 2 — I(n,ai) — compiles with @setFloatMode(.strict)`, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,ai
 verilog-a/ch09_system_tasks/table_snapshot_function.va rw-lower (analog lowering): exit status old 0, new 1
 verilog-a/ch09_system_tasks/table_snapshot_per_instance.va rw-zero (air passes) location: stderr: line 36: old `   |     - an expression of parameter `la.k` is not provably finite`, new `   |     - a computed expression is not provably finite`
 verilog-a/ch09_system_tasks/tan.va rw-zero (air passes) location: stderr: line 17: old `   |     - an expression of a probe of node `n` is not provably finite`, new `   |     - a computed expression is not provably finite`
 verilog-a/ch09_system_tasks/tanh.va rw-zero (air passes) message: stderr: line 14: old `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,n) — compiles with @setFloatMode(.strict)`, new ``
 verilog-a/ch09_system_tasks/temperature_vt.va rw-lower (analog lowering): stderr: line 10: old ``, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,n) — compiles with @setFloatMode(.strict)`
-verilog-a/ch09_system_tasks/test_plusargs.va rw-codegen (codegen): exit status old 0, new 1
-verilog-a/ch09_system_tasks/top_port_connected_controls_ddt.va rw-codegen (codegen): exit status old 0, new 1
+verilog-a/ch09_system_tasks/top_port_connected_controls_ddt.va rw-zero (air passes) location: stderr: line 35: old `   |     -- an expression of a probe of node `n` is not provably finite`, new `   |                                   ^^^`
 verilog-a/ch09_system_tasks/two_instances_hold_distinct_channels.va rw-lower (analog lowering): stderr: line 5: old `each instance reads back one item from its own channel got=          1 want=          1 ok=1`, new `each instance reads back one item from its own channel got=          0 want=          1 ok=0`
-verilog-a/ch09_system_tasks/value_plusargs.va rw-codegen (codegen): exit status old 0, new 1
+verilog-a/ch09_system_tasks/value_plusargs.va rw-lower (analog lowering): stderr: line 13: old ``, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,n) — compiles with @setFloatMode(.strict)`
 verilog-a/ch09_system_tasks/value_plusargs_without_variable_rejected.va rw-lower (analog lowering) message: stderr: line 1: old `error[E0887]: wrong number of arguments to a system task or function: `$value$plusargs` takes 2 arguments, got 1`, new `error[E0887]: wrong number of arguments to a system task or function: `$value$plusargs` takes 2 to 2 arguments, got 1`
 verilog-a/ch09_system_tasks/vflip.va rw-zero (air passes) location: stderr: line 17: old `   |     - an expression of a probe of node `n` is not provably finite`, new `   |     - a computed expression is not provably finite`
 verilog-a/ch09_system_tasks/warning.va rw-lower (analog lowering): stderr: line 6: old `WARNING: t=0 voltage=1.5`, new `WARNING: voltage=1.5`
@@ -1032,17 +1002,17 @@ verilog-a/combined/electrothermal_dual_discipline.va rw-lower (analog lowering):
 verilog-a/combined/file_and_display_side_effects.va rw-lower (analog lowering): stderr: line 5: old `$fopen with a type returns a non-zero fd on success got=1 want=          1 ok=1`, new `$fopen with a type returns a non-zero fd on success got=0 want=          1 ok=0`
 verilog-a/combined/file_display_diagnostics.va rw-lower (analog lowering): stderr: line 5: old `WARNING: t=0 combined voltage=1.5`, new `WARNING: combined voltage=1.5`
 verilog-a/combined/function_branch_system_math.va rw-zero (air passes) message: stderr: line 16: old `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,n) — compiles with @setFloatMode(.strict)`, new ``
-verilog-a/combined/limit_and_discontinuity.va rw-codegen (run): exit status old 0, new 1
+verilog-a/combined/limit_and_discontinuity.va rw-codegen (run): stderr: line 13: old `warning[W0853]: $limit is not applied at this call: $limit(V(p,n), "pnjlim"): both nets are §6.5 ports, which the host masks — there is nothing private to co`, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 —
 verilog-a/combined/macro_alias_parameter_ranges.va rw-codegen (codegen): exit status old 0, new 1
 verilog-a/combined/macro_function_math.va rw-zero (air passes) message: stderr: line 9: old `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,n) — compiles with @setFloatMode(.strict)`, new ``
 verilog-a/combined/multi_branch_nonlinear_device.va rw-zero (air passes) location: stderr: line 25: old `   |     - an expression of a probe of node `s` is not provably finite`, new `   |     - an expression of parameter `beta` is not provably finite`
-verilog-a/combined/named_limiter_nonlinear.va rw-codegen (run): exit status old 0, new 1
+verilog-a/combined/named_limiter_nonlinear.va rw-codegen (run): stderr: line 15: old `warning[W0853]: $limit is not applied at this call: $limit(V(p,n), "pnjlim"): both nets are §6.5 ports, which the host masks — there is nothing private to co`, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 —
 verilog-a/combined/nested_preprocessor_model.va rw-zero (air passes) message: stderr: line 12: old `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,n) — compiles with @setFloatMode(.strict)`, new ``
 verilog-a/combined/noise_and_analysis.va rw-codegen (codegen): exit status old 0, new 1
 verilog-a/combined/noise_temperature_analysis.va rw-codegen (codegen): exit status old 0, new 1
 verilog-a/combined/optional_port_environment.va rw-codegen (codegen): exit status old 0, new 1
-verilog-a/combined/optional_port_hierarchy.va rw-codegen (codegen): exit status old 0, new 1
-verilog-a/combined/parameter_binding_environment.va rw-codegen (codegen): exit status old 0, new 1
+verilog-a/combined/optional_port_hierarchy.va rw-zero (air passes) location: stderr: line 21: old `34 |     if ($port_connected(sense))`, new `35 |       I(p,n) <+ gain * V(sense,n) + environment * 0.0;`
+verilog-a/combined/parameter_binding_environment.va rw-zero (air passes) location: stderr: line 25: old `   |     - an expression of a probe of node `n` is not provably finite`, new `   |     - a computed expression is not provably finite`
 verilog-a/combined/piecewise_param_model.va rw-zero (air passes) location: stderr: line 19: old `   |     - an expression of a probe of node `n` is not provably finite`, new `   |     - a computed expression is not provably finite`
 verilog-a/combined/resistor_with_directives.va rw-lower (analog lowering): stderr: line 13: old ``, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,n) — compiles with @setFloatMode(.strict)`
 verilog-a/combined/temperature_diode.va rw-zero (air passes) location: stderr: line 18: old `   |     - an expression of a probe of node `n` is not provably finite`, new `   |     - an expression of parameter `saturation` is not provably finite`
@@ -1054,7 +1024,7 @@ verilog-a/exhaustive/ddx_derivative.va rw-zero (air passes) location: stderr: li
 verilog-a/exhaustive/diode.va rw-zero (air passes) location: stderr: line 31: old `   |     - an expression of a probe of node `c` is not provably finite`, new `   |     - an expression of parameter `is` is not provably finite`
 verilog-a/exhaustive/display_formats.va rw-lower (analog lowering): stderr: line 8: old `int   %h  -> 0000002a`, new `int   %h  -> 2a`
 verilog-a/exhaustive/idt_integral.va rw-zero (air passes) message: stderr: line 33: old `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 1 — I(idt$1,gnd) — compiles with @setFloatMode(.strict)`, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 2 — I
-verilog-a/exhaustive/indirect_contribution.va rw-codegen (codegen): exit status old 0, new 1
+verilog-a/exhaustive/indirect_contribution.va rw-zero (air passes) location: stderr: line 30: old `   |     ^`, new `   |     ^ an expression of parameter `gain` is not provably finite`
 verilog-a/exhaustive/internal_node.va rw-lower (analog lowering): stderr: line 34: old ``, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,mid) — compiles with @setFloatMode(.strict)`
 verilog-a/exhaustive/laplace_dc_gain.va rw-codegen (codegen): exit status old 0, new 1
 verilog-a/exhaustive/loop_two_units.va rw-zero (air passes) location: stderr: line 39: old `   |     - an expression of a probe of node `n` is not provably finite`, new `   |     - an expression of parameter `k` is not provably finite`
@@ -1065,7 +1035,7 @@ verilog-a/exhaustive/resistor.va rw-lower (analog lowering): stderr: line 35: ol
 verilog-a/exhaustive/rounding_selection.va rw-lower (analog lowering): stderr: line 8: old `abs zero got=0 want=0 ok=1`, new `abs zero got=-0 want=0 ok=1`
 verilog-a/exhaustive/severity_tasks.va rw-lower (analog lowering): exit status old 1, new 0
 verilog-a/exhaustive/zi_sample_hold.va rw-codegen (codegen): exit status old 0, new 1
-verilog-ams/annex_a_syntax/analog_initial.va rw-codegen (codegen): exit status old 0, new 1
+verilog-ams/annex_a_syntax/analog_initial.va rw-zero (air passes) message: stderr: line 2: old `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,gnd) — compiles with @setFloatMode(.strict)`, new ``
 verilog-ams/annex_a_syntax/concatenation_as_switch_terminal.va rw-codegen (run): stderr: line 28: old `warning[W0252]: gate primitive accepted, and it computes nothing: pullup primitive`, new ``
 verilog-ams/annex_a_syntax/configuration_source_text.va rw-codegen (run): stderr: line 12: old `warning[W0253]: configuration read, and nothing binds through it`, new ``
 verilog-ams/annex_a_syntax/drive_strength_unsupported.va rw-lower (analog lowering): stderr: line 5: old `  x[w] = 1.000000e0`, new `  x[w] = 0.000000e0`
@@ -1128,14 +1098,12 @@ verilog-ams/ch04_expressions/case_equality.va rw-lower (analog lowering) notes: 
 verilog-ams/ch04_expressions/case_equality_real_operand_rejected.va rw-lower (analog lowering) notes: stderr: line 8: old `   = help: use `==`; for reals prefer `abs(a - b) < tol``, new `   = help: run `vera --explain E0369` for a detailed explanation`
 verilog-ams/ch04_expressions/function_called_outside_analog_rejected.va rw-lower (analog lowering) message: stderr: line 1: old `error[E0430]: analog function called outside the analog context: `scale``, new `error[E0430]: analog function called outside the analog context: `scale`: an analog function shall only be called from an analog block or from another analog fu`
 verilog-ams/ch04_expressions/integer_to_real_xz_bit_rejected.va rw-lower (analog lowering) message: stderr: line 1: old `error[E0130]: literal requires digital value support in the execution backend: `4'b10x1`: the analog backend cannot execute this 4-bit four-state literal`, new `error[E0130]: literal requires digital value support in the execution backend: the
-verilog-ams/ch05_analog_behavior/analog_initial.va rw-codegen (run): exit status old 0, new 1
+verilog-ams/ch05_analog_behavior/analog_initial.va rw-zero (air passes) message: stderr: line 34: old `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,gnd) — compiles with @setFloatMode(.strict)`, new `warning: 1 warning(s) emitted`
 verilog-ams/ch05_analog_behavior/analog_initial_digital_access_rejected.va rw-lower (analog lowering) message: stderr: line 1: old `error[E0431]: digital value read from an analog initial block: `digital_value``, new `error[E0431]: digital value read from an analog initial block: `digital_value` is assigned in the discrete context`
 verilog-ams/ch05_analog_behavior/analog_initial_event_rejected.va rw-lower (analog lowering): stderr: line 1: old `error[E0702]: event control is not allowed in this context: not allowed in an analog initial block`, new `error[E0707]: event control statement under a runtime condition or in a loop`
-verilog-ams/ch05_analog_behavior/analog_initial_integer.va rw-codegen (codegen): exit status old 0, new 1
-verilog-ams/ch05_analog_behavior/analog_initial_real.va rw-codegen (codegen): exit status old 0, new 1
+verilog-ams/ch05_analog_behavior/analog_initial_real.va rw-zero (air passes) message: stderr: line 10: old `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — V(p,gnd) — compiles with @setFloatMode(.strict)`, new ``
 verilog-ams/ch05_analog_behavior/array_assignment_from_packed_vector_rejected.va rw-lower (analog lowering): stderr: line 1: old `error[E0429]: incompatible array assignment: `A` is an unpacked array and the right-hand side is not`, new `error[E0313]: unknown variable: an assignment to a name that is not a variable`
 verilog-ams/ch05_analog_behavior/bare_event_trigger_in_analog_rejected.va rw-lower (analog lowering) notes: stderr: line 8: old `   = help: only `@(<event>) -> ev;` is legal`, new `   = help: run `vera --explain E0434` for a detailed explanation`
-verilog-ams/ch05_analog_behavior/multiple_analog_initial_blocks_concatenate.va rw-codegen (codegen): exit status old 0, new 1
 verilog-ams/ch05_analog_behavior/named_event_unsupported.va rw-zero (air passes) message: stderr: line 6: old `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,gnd) — compiles with @setFloatMode(.strict)`, new ``
 verilog-ams/ch05_analog_behavior/node_alias_reevaluated_when_a_parameter_changes.va rw-lower (analog lowering): exit status old 0, new 1
 verilog-ams/ch06_hierarchy/connect_insertion_follows_paramset_selection.va rw-lower (analog lowering): stderr: line 13: old ``, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 1 — I(a,gnd) — compiles with @setFloatMode(.strict)`
@@ -1192,10 +1160,8 @@ verilog-ams/ch07_mixed_signal/discrete_bus_part_select_31.va rw-lower (analog lo
 verilog-ams/ch07_mixed_signal/discrete_bus_part_select_32_rejected.va rw-lower (analog lowering): stderr: line 1: old `error[E0222]: discrete bit grouping wider than 31 bits: this analog access reads 32 bits`, new `error[E0512]: unknown function: `slice` is not lowered by Sema yet`
 verilog-ams/ch07_mixed_signal/discrete_bus_part_select_above_31.va rw-lower (analog lowering): exit status old 0, new 1
 verilog-ams/ch07_mixed_signal/discrete_bus_part_select_analog_assigned_rejected.va rw-lower (analog lowering) location: stderr: line 2: old `  --> verilog-ams/ch07_mixed_signal/discrete_bus_part_select_analog_assigned_rejected.va:27:5`, new `  --> verilog-ams/ch07_mixed_signal/discrete_bus_part_select_analog_assigned_rejected.va:27:13`
-verilog-ams/ch07_mixed_signal/driver_count_excludes_connectmodule.va rw-codegen (codegen): exit status old 0, new 1
-verilog-ams/ch07_mixed_signal/driver_delay_and_next_state.va rw-codegen (codegen): exit status old 0, new 1
-verilog-ams/ch07_mixed_signal/driver_state_histogram.va rw-codegen (codegen): exit status old 0, new 1
-verilog-ams/ch07_mixed_signal/driver_update_without_resolved_change.va rw-codegen (codegen): exit status old 0, new 1
+verilog-ams/ch07_mixed_signal/driver_state_histogram.va rw-lower (analog lowering): stderr: line 2: old `--- point 0 ---`, new `four_ordinary_drivers got=          4 want=          4 ok=1`
+verilog-ams/ch07_mixed_signal/driver_update_without_resolved_change.va rw-lower (analog lowering): stderr: line 2: old `--- point 0 ---`, new `first_driver_assignment updates got=          1 want=          1 ok=1`
 verilog-ams/ch07_mixed_signal/event_bounds_absdelta_negative_delta_rejected.va rw-lower (analog lowering) location: stderr: line 2: old `  --> verilog-ams/ch07_mixed_signal/event_bounds_absdelta_negative_delta_rejected.va:13:27`, new `  --> verilog-ams/ch07_mixed_signal/event_bounds_absdelta_negative_delta_rejected.va:13:12`
 verilog-ams/ch07_mixed_signal/event_bounds_absdelta_negative_expr_tol_rejected.va rw-lower (analog lowering) location: stderr: line 2: old `  --> verilog-ams/ch07_mixed_signal/event_bounds_absdelta_negative_expr_tol_rejected.va:13:37`, new `  --> verilog-ams/ch07_mixed_signal/event_bounds_absdelta_negative_expr_tol_rejected.va:13:12`
 verilog-ams/ch07_mixed_signal/event_bounds_absdelta_negative_time_tol_rejected.va rw-lower (analog lowering) location: stderr: line 2: old `  --> verilog-ams/ch07_mixed_signal/event_bounds_absdelta_negative_time_tol_rejected.va:13:33`, new `  --> verilog-ams/ch07_mixed_signal/event_bounds_absdelta_negative_time_tol_rejected.va:13:12`
@@ -1220,7 +1186,6 @@ verilog-ams/ch07_mixed_signal/merged_is_the_default_one_instance.va rw-lower (an
 verilog-ams/ch07_mixed_signal/mixed_event_parameters_override.va rw-lower (analog lowering): stderr: line 6: old `  x[p] = 6.000005e-1`, new `  x[p] = 3.750005e-1`
 verilog-ams/ch07_mixed_signal/mixed_event_parameters_sweep.va rw-lower (analog lowering): stderr: line 21: old `  x[p] = 6.000005e-1`, new `  x[p] = 3.750005e-1`
 verilog-ams/ch07_mixed_signal/mixed_signal_smallest_abstol.va rw-lower (analog lowering): stderr: line 2: old `abstol[p] got=1e-7 want=1e-7 ok=1`, new `abstol[p] got=1e-6 want=1e-7 ok=0`
-verilog-ams/ch07_mixed_signal/mixed_top_with_an_analog_child.va rw-codegen (codegen): exit status old 0, new 1
 verilog-ams/ch07_mixed_signal/named_event_from_analog_reaches_digital.va rw-lower (analog lowering): stderr: line 9: old `  t = 5.000000e-9  dt = 5.000000e-9`, new `  t = 1.000000e-8  dt = 1.000000e-8`
 verilog-ams/ch07_mixed_signal/named_event_from_digital_reaches_analog.va rw-lower (analog lowering): stderr: line 9: old `  t = 1.000000e-8  dt = 5.000000e-9`, new `  t = 1.500000e-8  dt = 1.000000e-8`
 verilog-ams/ch07_mixed_signal/nan_contribution_rejected.va rw-lower (analog lowering): exit status old 1, new 0
@@ -1241,10 +1206,8 @@ verilog-ams/ch07_mixed_signal/prim_connect_vector_terminal_rejected.va rw-lower 
 verilog-ams/ch07_mixed_signal/primitive_generated_ports_unsupported.va rw-lower (analog lowering): stderr: line 1: old `warning[W0252]: gate primitive accepted, and it computes nothing: `and` primitive`, new `error[E0907]: override names no parameter of the module: `a__gate_instance__in1.threshold` names no parameter of the elaborated design`
 verilog-ams/ch07_mixed_signal/probe_in_continuous_assign_refused.va rw-codegen (run): exit status old 1, new 0
 verilog-ams/ch07_mixed_signal/probe_of_a_discrete_net_in_digital_rejected.va rw-lower (analog lowering): exit status old 1, new 0
-verilog-ams/ch07_mixed_signal/receiver_count_reports_ordinary_receivers.va rw-codegen (codegen): exit status old 0, new 1
-verilog-ams/ch07_mixed_signal/receiver_default_bypass.va rw-codegen (codegen): exit status old 0, new 1
 verilog-ams/ch07_mixed_signal/receiver_reads_loaded_analog_state.va rw-lower (analog lowering): exit status old 0, new 1
-verilog-ams/ch07_mixed_signal/receiver_value_set_by_connectmodule.va rw-codegen (codegen): exit status old 0, new 1
+verilog-ams/ch07_mixed_signal/receiver_value_set_by_connectmodule.va rw-lower (analog lowering): stderr: line 3: old `receiver_is_the_inverse_of_a_one_driver got=0 want=          0 ok=1`, new `receiver_is_the_inverse_of_a_one_driver got=1 want=          0 ok=0`
 verilog-ams/ch07_mixed_signal/reject_display_x_operand_analog.va rw-lower (analog lowering) message: stderr: line 1: old `error[E0130]: literal requires digital value support in the execution backend: `1'bx`: the analog backend cannot execute this 1-bit four-state literal`, new `error[E0130]: literal requires digital value support in the execution backend: the an
 verilog-ams/ch07_mixed_signal/reject_vera_scratch_digital_variable.va rw-lower (analog lowering): exit status old 1, new 0
 verilog-ams/ch07_mixed_signal/resolution_precedes_insertion.va rw-lower (analog lowering): stderr: line 9: old ``, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(n,gnd) — compiles with @setFloatMode(.strict)`
@@ -1272,13 +1235,11 @@ verilog-ams/ch07_mixed_signal/z_case_inequality_compared.va rw-lower (analog low
 verilog-ams/ch07_mixed_signal/z_literal_unsupported.va rw-lower (analog lowering) message: stderr: line 1: old `error[E0130]: literal requires digital value support in the execution backend: `1'bz`: the analog backend cannot execute this 1-bit four-state literal`, new `error[E0130]: literal requires digital value support in the execution backend: the an
 verilog-ams/ch07_mixed_signal/zero_delay_d2a_roundtrip.va rw-lower (analog lowering): exit status old 0, new 1
 verilog-ams/ch08_scheduling/a2d_event_on_a_probe_rejected.va rw-lower (analog lowering) message: stderr: line 1: old `error[E0484]: an A2D event must be an analog event control: `V(...)` in the event control of an always block`, new `error[E0484]: an A2D event must be an analog event control: a probe, or a variable the analog block assigns outside any event s
-verilog-ams/ch08_scheduling/analog_digital_initial_order.va rw-codegen (codegen): exit status old 0, new 1
-verilog-ams/ch08_scheduling/analog_initial_before_digital_initial.va rw-codegen (codegen): exit status old 0, new 1
-verilog-ams/ch08_scheduling/analog_initial_order.va rw-codegen (codegen): exit status old 0, new 1
-verilog-ams/ch08_scheduling/analog_initial_parameter_sweep.va rw-codegen (codegen): exit status old 0, new 1
+verilog-ams/ch08_scheduling/analog_digital_initial_order.va rw-zero (air passes) message: stderr: line 6: old `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,gnd) — compiles with @setFloatMode(.strict)`, new ``
+verilog-ams/ch08_scheduling/analog_initial_before_digital_initial.va rw-lower (analog lowering): stderr: line 4: old `the digital initial block read what the analog initial block assigned got=2.5 want=2.5 ok=1`, new `the digital initial block read what the analog initial block assigned got=0 want=2.5 ok=0`
+verilog-ams/ch08_scheduling/analog_initial_order.va rw-zero (air passes) message: stderr: line 8: old `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,gnd) — compiles with @setFloatMode(.strict)`, new ``
 verilog-ams/ch08_scheduling/blocking_assignment_to_a_net_rejected.va rw-lower (analog lowering) message: stderr: line 1: old `error[E0482]: a procedural assignment writes a variable, not a net: `w` is a net, and a blocking assignment (§8.5.3.3) updates a variable`, new `error[E0482]: a procedural assignment writes a variable, not a net: `w` is a net, and a procedura
 verilog-ams/ch08_scheduling/continuous_assignment_to_a_variable_rejected.va rw-lower (analog lowering) location: stderr: line 2: old `  --> verilog-ams/ch08_scheduling/continuous_assignment_to_a_variable_rejected.va:43:10`, new `  --> verilog-ams/ch08_scheduling/continuous_assignment_to_a_variable_rejected.va:43:12`
-verilog-ams/ch08_scheduling/declaration_assignment_order.va rw-codegen (codegen): exit status old 0, new 1
 verilog-ams/ch08_scheduling/default_discipline_primitive_bridge.va rw-lower (analog lowering): exit status old 0, new 1
 verilog-ams/ch08_scheduling/delayed_blocking_assignment_target_at_resume.va rw-lower (analog lowering): exit status old 0, new 1
 verilog-ams/ch08_scheduling/monitor_after_macro_process.va rw-codegen (display phase): stderr: line 20: old `monitor t=4 v=7 ok=1`, new `--- point 2 ---`
@@ -1297,12 +1258,11 @@ verilog-ams/ch09_system_tasks/arandom_execution_paths.va rw-codegen (codegen): e
 verilog-ams/ch09_system_tasks/clog2_inferred_parameter_width.va rw-lower (analog lowering): stderr: line 3: old `HDL override supplies its 64-bit width got=         64 want=         64 ok=1`, new `HDL override supplies its 64-bit width got=          0 want=         64 ok=0`
 verilog-ams/ch09_system_tasks/clog2_reg_analog_conversion.va rw-lower (analog lowering): exit status old 0, new 1
 verilog-ams/ch09_system_tasks/driver_delay_in_connectmodule_analog_block_rejected.va rw-lower (analog lowering) notes: stderr: line 8: old `   = note: §9.2 Tables 9-19/9-20: "Supported in analog context of connectmodule: No"; call it from an `always` or `initial` block of the connect module`, new `   = help: run `vera --explain E0806` for a detailed explanation`
-verilog-ams/ch09_system_tasks/driver_strength_next_strength_type.va rw-codegen (codegen): exit status old 0, new 1
-verilog-ams/ch09_system_tasks/error_in_analog_initial_stops_after_initialization.va rw-codegen (codegen): stderr: line 1: old `=== error_in_analog_initial_stops_after_initialization ===`, new `error: verilog-ams/ch09_system_tasks/error_in_analog_initial_stops_after_initialization.va: codegen refused a construct; generated output is not usable`
-verilog-ams/ch09_system_tasks/fatal_in_analog_initial_skips_simulation.va rw-codegen (codegen): stderr: line 1: old `=== fatal_in_analog_initial_skips_simulation ===`, new `error: verilog-ams/ch09_system_tasks/fatal_in_analog_initial_skips_simulation.va: codegen refused a construct; generated output is not usable`
-verilog-ams/ch09_system_tasks/fdebug_writes_in_rejected_iterations.va rw-codegen (codegen): exit status old 0, new 1
+verilog-ams/ch09_system_tasks/error_in_analog_initial_stops_after_initialization.va rw-lower (analog lowering): exit status old 1, new 0
+verilog-ams/ch09_system_tasks/fatal_in_analog_initial_skips_simulation.va rw-lower (analog lowering): exit status old 1, new 0
+verilog-ams/ch09_system_tasks/fdebug_writes_in_rejected_iterations.va rw-lower (analog lowering): stderr: line 5: old `§9.5.9 $fdebug wrote at the rejected iterations too: more x lines than the one accepted solution got=1 want=          1 ok=1`, new `§9.5.9 $fdebug wrote at the rejected iterations too: more x lines than the one accepted solution got=0 want=         
 verilog-ams/ch09_system_tasks/file_descriptor_shared_across_contexts.va rw-lower (analog lowering): stderr: line 5: old `the analog context writes through the descriptor the digital context opened got=          2 want=          2 ok=1`, new `the analog context writes through the descriptor the digital context opened got=          0 want=          2 ok=0`
-verilog-ams/ch09_system_tasks/finish_in_analog_initial_skips_simulation.va rw-codegen (codegen): exit status old 0, new 1
+verilog-ams/ch09_system_tasks/finish_in_analog_initial_skips_simulation.va rw-lower (analog lowering): stderr: line 6: old ``, new `never printed: $finish in analog initial skips the simulation got=          1 want=          0 ok=0`
 verilog-ams/ch09_system_tasks/kernel_control_in_digital_context_rejected.va rw-lower (analog lowering): stderr: line 1: old `error[E0484]: an A2D event must be an analog event control: `clk`, which the analog block assigns outside any event statement, in the event control of an always`, new `error[E0821]: system task is not supported in the digital context: `$bound_step` in
 verilog-ams/ch09_system_tasks/node_alias_bit_select_rejected.va rw-lower (analog lowering): stderr: line 1: old `error[E0812]: invalid use of a node alias system function: a vector analog_net_reference must be the whole vector, not a bit select or part select`, new `error[E0512]: unknown function: a bit or part select of a scalar is not lowered by Sema yet`
 verilog-ams/ch09_system_tasks/node_alias_calls.va rw-lower (analog lowering): exit status old 0, new 1
@@ -1318,11 +1278,10 @@ verilog-ams/ch09_system_tasks/port_alias_resolves.va rw-lower (analog lowering):
 verilog-ams/ch09_system_tasks/port_alias_to_a_net_returns_zero.va rw-lower (analog lowering): exit status old 0, new 1
 verilog-ams/ch09_system_tasks/r_format_in_the_digital_context.va rw-lower (analog lowering): stderr: line 5: old `§9.4.7 %r in the digital context writes 1500.0 as 1.5 and the 10^3 scale factor got=1 want=          1 ok=1`, new `§9.4.7 %r in the digital context writes 1500.0 as 1.5 and the 10^3 scale factor got=0 want=          1 ok=0`
 verilog-ams/ch09_system_tasks/r_format_in_the_digital_context_without_argument_rejected.va rw-lower (analog lowering): stderr: line 1: old `error[E0810]: not enough arguments for the format specifiers: the format string has 1 consuming format specifiers but 0 arguments follow it`, new `error[E1100]: digital source execution failed: missing display argument`
-verilog-ams/ch09_system_tasks/receiver_segregation_ignored_without_driver_value.va rw-codegen (codegen): exit status old 0, new 1
 verilog-ams/ch09_system_tasks/reject_clog2_reg_width.va rw-codegen (codegen): exit status old 1, new 0
 verilog-ams/ch09_system_tasks/rng_constant_distribution_stream.va rw-codegen (codegen): exit status old 0, new 1
-verilog-ams/ch09_system_tasks/stop_in_analog_initial_rejected.va rw-lower (analog lowering): stderr: line 1: old `error[E0807]: $stop shall not be used within an analog initial block`, new `error: verilog-ams/ch09_system_tasks/stop_in_analog_initial_rejected.va: codegen refused a construct; generated output is not usable`
-verilog-ams/ch09_system_tasks/strobe_writes_once_per_accepted_solution.va rw-codegen (codegen): exit status old 0, new 1
+verilog-ams/ch09_system_tasks/stop_in_analog_initial_rejected.va rw-lower (analog lowering): exit status old 1, new 0
+verilog-ams/ch09_system_tasks/strobe_writes_once_per_accepted_solution.va rw-zero (air passes) location: stderr: line 1: old `§9.4.6 $fstrobe wrote once for the one accepted solution, not per iteration got=          2 want=          2 ok=1`, new `§9.4.6 $fstrobe wrote once for the one accepted solution, not per iteration got=          0 want=          2 ok=0`
 verilog-ams/ch09_system_tasks/ungetc_cancelled_by_fseek_and_gap_reads_zero.va rw-lower (analog lowering): stderr: line 2: old `the seek past the end succeeds got=          0 want=          0 ok=1`, new `the seek past the end succeeds got=         -1 want=          0 ok=0`
 verilog-ams/ch10_directives/default_discipline_reset_leaves_no_default.va rw-lower (analog lowering): stderr: line 8: old `   = note: §3.6.2.4 treats a net with no discipline that is referenced in behavioral code as discrete; declare one, e.g. `electrical p;``, new `   = help: run `vera --explain E0337` for a detailed explanation`
 verilog-ams/ch10_directives/resetall_clears_default_discipline.va rw-lower (analog lowering): stderr: line 8: old `   = note: §3.6.2.4 treats a net with no discipline that is referenced in behavioral code as discrete; declare one, e.g. `electrical p;``, new `   = help: run `vera --explain E0337` for a detailed explanation`
@@ -1372,7 +1331,7 @@ verilog-ams/ch12_vpi_routines/buffers.c not built: backend vpi
 verilog-ams/ch12_vpi_routines/calltf_sites.c not built: backend vpi
 verilog-ams/ch12_vpi_routines/cb_fields.c not built: backend vpi
 verilog-ams/ch12_vpi_routines/convergence_test_rejection.c not built: backend vpi
-verilog-ams/ch12_vpi_routines/dc_divider.va rw-codegen (codegen): exit status old 0, new 1
+verilog-ams/ch12_vpi_routines/dc_divider.va rw-codegen (run): stderr: line 26: old `warning: 1 warning(s) emitted`, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 1 — I(a,gnd) — compiles with @setFloatMode(.strict)`
 verilog-ams/ch12_vpi_routines/derivtf_partials.c not built: backend vpi
 verilog-ams/ch12_vpi_routines/env_probe.va rw-codegen (run): exit status old 0, new 1
 verilog-ams/ch12_vpi_routines/external_host_point.c not built: backend vpi
@@ -1388,7 +1347,7 @@ verilog-ams/ch12_vpi_routines/path_delays.c not built: backend vpi
 verilog-ams/ch12_vpi_routines/printf_log.c not built: backend vpi
 verilog-ams/ch12_vpi_routines/pulse_limits.c not built: backend vpi
 verilog-ams/ch12_vpi_routines/pulse_retain.c not built: backend vpi
-verilog-ams/ch12_vpi_routines/ramp_load.va rw-codegen (codegen): exit status old 0, new 1
+verilog-ams/ch12_vpi_routines/ramp_load.va rw-lower (analog lowering): stderr: line 66: old ``, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — V(out,gnd) — compiles with @setFloatMode(.strict)`
 verilog-ams/ch12_vpi_routines/rc_ac.va rw-zero (air passes) location: stderr: line 16: old `   |`, new `    |`
 verilog-ams/ch12_vpi_routines/reactive_branch_flow.c not built: backend vpi
 verilog-ams/ch12_vpi_routines/readwrite_inactive.c not built: backend vpi
@@ -1408,7 +1367,7 @@ verilog-ams/ch12_vpi_routines/sim_control_reset_run.c not built: backend vpi
 verilog-ams/ch12_vpi_routines/sim_control_scope.c not built: backend vpi
 verilog-ams/ch12_vpi_routines/sim_control_stop.c not built: backend vpi
 verilog-ams/ch12_vpi_routines/square_law.va rw-codegen (run): exit status old 0, new 1
-verilog-ams/ch12_vpi_routines/systf_devices.va rw-codegen (run): exit status old 0, new 1
+verilog-ams/ch12_vpi_routines/systf_devices.va rw-codegen (run): stderr: line 36: old `    |         - an expression of a probe of node `q` is not provably finite`, new `    |         - a computed expression is not provably finite`
 verilog-ams/ch12_vpi_routines/task_output_jacobian.c not built: backend vpi
 verilog-ams/ch12_vpi_routines/tchk_violation.c not built: backend vpi
 verilog-ams/ch12_vpi_routines/time_delta_freq_at_zero.c not built: backend vpi

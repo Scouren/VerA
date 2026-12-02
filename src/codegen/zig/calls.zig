@@ -134,6 +134,38 @@ pub fn gen(f: *Function, inst: Air.Inst.Index, tag: SysFn.Tag, args: []const Ref
             try f.print("sim.dt == 0.0 and sim.kind != .ac and sim.kind != .noise", .{});
             try close(f, int);
         },
+        // §5.2.1 the `analog initial` guard. Not `initial_step`: §5.2.1
+        // re-runs the block per sweep sub-task (the old `call_analysis.zig`).
+        .@"analog$initial" => {
+            f.uses.sim = true;
+            try open(f, int);
+            try f.print("sim.analog_initial", .{});
+            try close(f, int);
+        },
+        // §9.19 a top-level device's own port k (Sema folded a child's):
+        // bit k of the host-written `Model.port_connected__`.
+        .@"$port_connected" => {
+            const k = (if (args.len == 1) state.intConst(f.dg, args[0]) else null) orelse return f.dg.fail("a malformed `$port_connected` call", .{});
+            if (k >= 64) return f.dg.fail("`$port_connected` of port {d}, past the 64-bit mask", .{k});
+            f.uses.model = true;
+            f.dg.port_connected = true;
+            try open(f, int);
+            try f.print("(model.port_connected__ >> {d}) & 1 != 0", .{k});
+            try close(f, int);
+        },
+        // §9.12 / IEEE 1364 §17.10: a search of the host-written
+        // `Instance.plusargs` in supplied order; `$value$plusargs`'s
+        // destination is its `scan$item` (`strings.zig`).
+        .@"$test$plusargs", .@"$value$plusargs" => {
+            if (args.len != 1) return f.dg.fail("a malformed `{s}` call", .{@tagName(tag)});
+            f.uses.inst = true;
+            f.dg.plusargs = true;
+            try open(f, int);
+            try f.print("K.str.zPlusarg(inst.plusargs, ", .{});
+            try strings.operand(f, args[0]);
+            try f.print(", {}) != null", .{tag == .@"$value$plusargs"});
+            try close(f, int);
+        },
         // §5.10.2 the global events, an analysis list narrowing them.
         .initial_step, .final_step => {
             f.uses.sim = true;
@@ -178,12 +210,12 @@ pub fn gen(f: *Function, inst: Air.Inst.Index, tag: SysFn.Tag, args: []const Ref
             // both branches widen to this call's own mask (`widened`'s
             // pattern), which conservatively covers `mag`'s (Liveness's
             // call mask is the union of what a call may read, §5.6).
-            const m = f.dg.live.masks[@backingInt(inst)];
-            try f.print("(if (contract.acStimActive(\"{f}\", sim.kind, \"\")) F.zTo(S, 0x{x}, (", .{ std.zig.fmtString(name), m });
+            const m = f.dg.live.mask(@backingInt(inst));
+            try f.print("(if (contract.acStimActive(\"{f}\", sim.kind, \"\")) F.zTo(S, 0x{f}, (", .{ std.zig.fmtString(name), m });
             if (args.len > 1) try f.real(args[1]) else try f.print("S.con(1.0)", .{});
             try f.print(").mul((", .{});
             if (args.len > 2) try f.real(args[2]) else try f.print("S.con(0.0)", .{});
-            try f.print(").cos())) else F.zTo(S, 0x{x}, S.con(0.0)))", .{m});
+            try f.print(").cos())) else F.zTo(S, 0x{f}, S.con(0.0)))", .{m});
         },
         // §9.15 a known name's value; the fallback where it is not known.
         .@"$simparam" => try simparam(f, args),
@@ -223,8 +255,10 @@ pub fn gen(f: *Function, inst: Air.Inst.Index, tag: SysFn.Tag, args: []const Ref
         // `ddx_reads` (and so `deriv_reads`) then carries.
         .ddx => {
             const u = state.intConst(f.dg, args[1]) orelse return f.dg.fail("a `ddx` along no constant unknown", .{});
-            if (u >= Liveness.unknowns_max) return f.dg.fail("a `ddx` past unknown {d}", .{Liveness.unknowns_max});
-            f.dg.ddx_reads |= @as(Liveness.Mask, 1) << @intCast(u);
+            // A lane of `contract.MaskOf(n_u)`: `u64` up to 64 unknowns.
+            if (u >= @max(64, f.dg.nU())) return f.dg.fail("a `ddx` along unknown {d}, past `U`", .{u});
+            assert(u / 64 < f.dg.ddx_reads.len);
+            f.dg.ddx_reads[@intCast(u / 64)] |= @as(u64, 1) << @intCast(u % 64);
             try f.print("S.con((", .{});
             try f.real(args[0]);
             try f.print(").ddxAt({d}))", .{u});
@@ -234,7 +268,7 @@ pub fn gen(f: *Function, inst: Air.Inst.Index, tag: SysFn.Tag, args: []const Ref
         // function's derivative (`M.zLimitUf`).
         .@"limit$uf" => {
             if (args.len != 2) return f.dg.fail("a malformed `limit$uf` call", .{});
-            try f.kernel(f.dg.live.masks[@backingInt(inst)], "zLimitUf", args);
+            try f.kernel(f.dg.live.mask(@backingInt(inst)), "zLimitUf", args);
         },
         // The slot's value at the end of the previous iterate
         // (`advanceIteration`, `state.zig`).
@@ -246,17 +280,30 @@ pub fn gen(f: *Function, inst: Air.Inst.Index, tag: SysFn.Tag, args: []const Ref
         // A port access keys no state, so §4.5.15 lets the request be
         // declined: the access function's value.
         .@"$limit" => {
-            if (args.len != 1) return f.dg.fail("a §9.17.3 `$limit` string form (the host's `limit` hook)", .{});
+            // §9.17.3 phase A: the host clamps before `eval`, so the old
+            // device's value is the access function's (`cg_limit.zig`).
+            // The algorithm's arguments are still read, so none is an
+            // unused local (`&` reads it however often else it is read).
+            if (args.len == 0) return f.dg.fail("a malformed `$limit` call", .{});
+            const i = @backingInt(inst);
+            try f.print("lim{d}: {{ ", .{i});
+            for (args[1..]) |a| if (a.toIndex()) |ai| try f.print("_ = &v{d}; ", .{@backingInt(ai)});
+            try f.print("break :lim{d} ", .{i});
             try f.real(args[0]);
+            try f.print("; }}", .{});
         },
         // §9.21 a table lookup (`K.table.zTable`), the old `emitTable`.
         .@"$table_model" => try table(f, inst, args),
-        // §4.5.5/§4.5.8-§4.5.10 an operator over its `Instance` state (`ops.zig`).
+        // §4.5.4/§4.5.5/§4.5.8-§4.5.10 an operator over its `Instance` state (`ops.zig`).
         .transition => try ops.gen(f, inst, .transition, args),
         .slew => try ops.gen(f, inst, .slew, args),
+        .@"idt$hold" => try ops.gen(f, inst, .idt_hold, args),
         .idtmod => try ops.gen(f, inst, .idtmod, args),
         .last_crossing => try ops.gen(f, inst, .last_crossing, args),
         .absdelay => try ops.gen(f, inst, .absdelay, args),
+        // §4.5.11/§4.5.12 a filter's cascade (`ops/filter.zig`).
+        .laplace_zd, .laplace_zp, .laplace_nd, .laplace_np => try ops.gen(f, inst, .laplace, args),
+        .zi_zd, .zi_zp, .zi_nd, .zi_np => try ops.gen(f, inst, .zi, args),
         // §5.10.3 the monitored events (`ops/events.zig`).
         .cross => try ops.gen(f, inst, .cross, args),
         .above => try ops.gen(f, inst, .above, args),
@@ -373,7 +420,7 @@ fn table(f: *Function, inst: Air.Inst.Index, args: []const Ref) Error!void {
     const site = state.intConst(f.dg, args[5]) orelse 0;
     const head = head_fixed + nd;
     if (nd == 0 or ncol == 0 or args.len != head + np * ncol) return f.dg.fail("a malformed `$table_model` call", .{});
-    const m = f.dg.live.masks[@backingInt(inst)];
+    const m = f.dg.live.mask(@backingInt(inst));
     const i = @backingInt(inst);
     // `previous` orders the sites; its value is unused.
     try f.print("tbl{d}: {{ _ = ", .{i});
@@ -392,10 +439,10 @@ fn table(f: *Function, inst: Air.Inst.Index, args: []const Ref) Error!void {
         try f.print(").val()", .{});
     }
     if (site != 0) try f.print("}}; inst.table_ready[{d}] = true; }} const rows = inst.table_{d};", .{ site - 1, site - 1 }) else try f.print("}};", .{});
-    try f.print(" break :tbl{d} F.zLu(S, 0x{x}, K.table.zTable(F.zL(S, 0x{x}), {d}, {d}, {d}, {d}, \"{f}\", rows, [_]F.zL(S, 0x{x}){{", .{ i, m, m, np, ncol, nd, dep, std.zig.fmtString(ext), m });
+    try f.print(" break :tbl{d} F.zLu(S, 0x{f}, K.table.zTable(F.zL(S, 0x{f}), {d}, {d}, {d}, {d}, \"{f}\", rows, [_]F.zL(S, 0x{f}){{", .{ i, m, m, np, ncol, nd, dep, std.zig.fmtString(ext), m });
     for (args[head_fixed..head], 0..) |v, k| {
         if (k != 0) try f.print(", ", .{});
-        try f.print("F.zLw(S, 0x{x}, ", .{m});
+        try f.print("F.zLw(S, 0x{f}, ", .{m});
         try f.real(v);
         try f.print(")", .{});
     }

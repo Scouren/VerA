@@ -8,6 +8,8 @@
 //! Contents:
 //! - `pub const Card = struct`, `pub const New = union(enum)`
 //! - `pub fn old(gpa: Allocator, arena: Allocator, path: []const u8, source: []const u8, include: []const []const u8) !?[]const u8`
+//! - `pub fn releases(p: usize) bool`
+//! - `pub fn timeOf(p: usize, uneven: bool) f64`
 //! - `pub fn picked(rel: []const u8, filter: []const u8) bool`
 //! - `pub fn new(gpa: Allocator, arena: Allocator, io: Io, path: []const u8, source: []const u8, include: []const []const u8) !New`
 
@@ -33,6 +35,10 @@ pub const Card = struct {
     names: []const [:0]const u8,
     defaults: []const f64,
     ranges: []const []const Air.Device.Range,
+    /// Per entry, whether it is one element of a parameter array (`r[7]`):
+    /// the draws move each entry alone, which breaks the relations an array
+    /// states between its elements (§4.5.11/§4.5.12 conjugate root pairs).
+    elements: []const bool = &.{},
     n_u: u32,
     /// The versioned unit's guard box (every root `.optimized`), null for one
     /// strict body; and what it reads: each card entry's `arg` index and
@@ -49,7 +55,44 @@ pub const Card = struct {
     /// `dyn.zig`'s FD Jacobian check skips exactly these rows, by this
     /// table of ops, never by the fixture's name.
     fd_skip: u64 = 0,
+    /// Whether the device calls §4.5.4 `idt` with an assert (`idt$hold`):
+    /// the oracle then releases every unknown to 0 at `releases` points,
+    /// so an assert that reads one is both held and released across
+    /// accepted steps, by the call's presence, never the fixture's name.
+    holds: bool = false,
+    /// Whether the device calls a §4.5.11 `laplace_*` or §4.5.12 `zi_*`
+    /// filter: the oracle then accepts its points at `timeOf`'s uneven
+    /// steps, so a cascade advances by more than one dt and a Z-filter is
+    /// evaluated between its sample instants, at them and across several,
+    /// by the calls' presence, never the fixture's name.
+    filters: bool = false,
 };
+
+/// Point `p`'s time: `p` µs, or `uneven` (a `filters` device) a cycle of four
+/// uneven accepted steps that lands on the 1 µs grid, 0.5 ns and 0.75 ns
+/// past it (between the samples of a 1 ns or 2 ns Z-filter, so it holds),
+/// then a quarter µs on (across many), so dt is 0.5 ns, 0.25 ns, ~0.25 µs
+/// and ~0.75 µs in turn.
+pub fn timeOf(p: usize, uneven: bool) f64 {
+    const us: f64 = @floatFromInt(p);
+    if (!uneven) return us * 1e-6;
+    const base: f64 = @floatFromInt(p - p % 4);
+    const t = switch (p % 4) {
+        0 => base * 1e-6,
+        1 => base * 1e-6 + 0.5e-9,
+        2 => base * 1e-6 + 0.75e-9,
+        3 => (base + 0.25) * 1e-6 + 0.5e-9,
+        else => unreachable,
+    };
+    assert(t >= 0 and t <= us * 1e-6);
+    return t;
+}
+
+/// Whether point `p` of a `holds` device is a release point: every unknown
+/// 0, three accepted steps of every eight, after a held one.
+pub fn releases(p: usize) bool {
+    return p % 8 >= 4 and p % 8 <= 6;
+}
 
 /// The new side's outcome.
 pub const New = union(enum) {
@@ -156,6 +199,7 @@ pub fn new(gpa: Allocator, arena: Allocator, io: Io, path: []const u8, source: [
             var names: std.ArrayList([:0]const u8) = .empty;
             var defaults: std.ArrayList(f64) = .empty;
             var ranges: std.ArrayList([]const Air.Device.Range) = .empty;
+            var elements: std.ArrayList(bool) = .empty;
             var arg_of: std.ArrayList(u32) = .empty;
             const args = try arena.alloc(f64, a.device.params.len);
             for (args, a.device.params.items(.default)) |*v, def| v.* = switch (if (def == InternPool.Index.undef or def == .none) InternPool.Key{ .float = 0 } else ip.indexToKey(def)) {
@@ -173,13 +217,14 @@ pub fn new(gpa: Allocator, arena: Allocator, io: Io, path: []const u8, source: [
                 };
                 try names.append(arena, try arena.printSentinel("{f}", .{codegen.zig.Ident{ .name = ip.stringToSlice(n) }}, 0));
                 try defaults.append(arena, x);
+                try elements.append(arena, std.mem.findScalar(u8, ip.stringToSlice(n), '[') != null);
                 try ranges.append(arena, try arena.dupe(Air.Device.Range, a.device.paramRanges(@fromBackingInt(@intCast(k)))));
                 try arg_of.append(arena, @intCast(k));
             }
             return .{ .ok = .{
                 .text = try arena.dupe(u8, out.text),
                 .versioned = if (vr) |v| try arena.dupe(u8, v.ok.text) else null,
-                .card = .{ .names = names.items, .defaults = defaults.items, .ranges = ranges.items, .n_u = @intCast(a.device.nodes.len), .box = box, .arg_of = arg_of.items, .args = args, .fd_skip = fd_skip },
+                .card = .{ .names = names.items, .defaults = defaults.items, .ranges = ranges.items, .elements = elements.items, .n_u = @intCast(a.device.nodes.len), .box = box, .arg_of = arg_of.items, .args = args, .fd_skip = fd_skip, .holds = holds(&a.air), .filters = filters(&a.air) },
                 .optimized = optimized,
                 .roots = @intCast(f.verdict.modes.len),
             } };
@@ -233,9 +278,35 @@ fn regions(comptime T: type, arena: Allocator, src: anytype) ![]const events.Reg
     return out;
 }
 
+/// Whether `air` calls a §4.5.11/§4.5.12 filter.
+fn filters(air: *const Air) bool {
+    const tags = air.instructions.items(.tag);
+    const data = air.instructions.items(.data);
+    assert(tags.len == data.len);
+    const Tag = vams.SysFn.Tag;
+    for (tags, data) |tag, d| {
+        if (tag != .call) continue;
+        const callee = air.extraData(Air.Call, d.ty_pl.payload).data.callee;
+        for ([_]Tag{ .laplace_zd, .laplace_zp, .laplace_nd, .laplace_np, .zi_zd, .zi_zp, .zi_nd, .zi_np }) |f| if (callee == @backingInt(f)) return true;
+    }
+    return false;
+}
+
+/// Whether `air` calls `idt$hold` (§4.5.4 `idt` with an assert).
+fn holds(air: *const Air) bool {
+    const tags = air.instructions.items(.tag);
+    const data = air.instructions.items(.data);
+    assert(tags.len == data.len);
+    const want: u32 = @backingInt(vams.SysFn.Tag.@"idt$hold");
+    for (tags, data) |tag, d| {
+        if (tag == .call and air.extraData(Air.Call, d.ty_pl.payload).data.callee == want) return true;
+    }
+    return false;
+}
+
 /// Returns a bit mask over `device.nodes.len` rows (`Air.Device.Node.Index`
-/// backing ints; `Liveness.unknowns_max`-sized, so `u64` holds every
-/// device): a contribution whose resist or react slot's value is tainted
+/// backing ints, one `u64`: a tainted row past 63 panics, never a silent
+/// skip): a contribution whose resist or react slot's value is tainted
 /// (`taintBody`) by `rule_jac_tags`/`rule_jac_calls` sets its `hi`, `lo` and
 /// flow rows. `dyn.zig`'s FD Jacobian check skips exactly these rows
 /// (research/codegen.md T0d): a table of ops, not a fixture's name, so it
@@ -257,6 +328,7 @@ fn fdSkipMask(arena: Allocator, air: *const Air, device: *const Air.Device, root
         if (!tainted) continue;
         for ([_]Air.Device.Node.Index{ h, l, fl }) |node| {
             if (node == .ground or node == .none) continue;
+            if (@backingInt(node) >= 64) @panic("fdSkipMask: a tainted row past 63 (widen the mask)");
             mask |= @as(u64, 1) << @intCast(@backingInt(node));
         }
     }

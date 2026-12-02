@@ -317,6 +317,10 @@ pub const Block = struct {
     /// Inside a VerA `vera_timepoint` statement (§2.9): what it may not
     /// hold is E0530 (control.zig).
     timepoint: bool = false,
+    /// VerA's `vera_interp` (§2.9) of the nearest enclosing statement that
+    /// has one: true for 2 (quadratic `absdelay`), false for 1, null for
+    /// none (op.zig).
+    interp: ?bool = null,
     /// Inside an unrolled analog `for` over a genvar, with no run-time loop
     /// nearer (genfor.zig): a jump is E0440.
     analog_for: bool = false,
@@ -338,7 +342,7 @@ pub const Block = struct {
 
     /// A child of `parent`: the same instance and restrictions, no instructions.
     pub fn child(parent: *Block) Block {
-        return .{ .parent = parent, .unit = parent.unit, .loop = parent.loop, .conditional = parent.conditional, .runtime = parent.runtime, .analog_initial = parent.analog_initial, .in_event = parent.in_event, .path = parent.path, .function = parent.function, .label = parent.label, .nodiff = parent.nodiff, .timepoint = parent.timepoint, .analog_for = parent.analog_for };
+        return .{ .parent = parent, .unit = parent.unit, .loop = parent.loop, .conditional = parent.conditional, .runtime = parent.runtime, .analog_initial = parent.analog_initial, .in_event = parent.in_event, .path = parent.path, .function = parent.function, .label = parent.label, .nodiff = parent.nodiff, .timepoint = parent.timepoint, .interp = parent.interp, .analog_for = parent.analog_for };
     }
 };
 
@@ -404,6 +408,7 @@ pub fn analyze(zcu: *Zcu) Allocator.Error!?Analysis {
         s.device.deinit(zcu.gpa);
         return null;
     };
+    try @import("Sema/limit.zig").finish(&s);
     var air = try s.air.finish(zcu.gpa, main);
     errdefer air.deinit(zcu.gpa);
     assert(air.mainBody().len == main.len);

@@ -149,7 +149,11 @@ const pieces_max = std.enums.values(Zig.Part).len + Zig.setup_chunks_max;
 const cache_dirs_max = 5;
 
 /// The cache key's format: a change to what `cacheOpen` hashes moves it.
-const cache_format = "vera-link-1";
+const cache_format = "vera-link-2";
+
+/// Largest module root `cacheOpen` reads into the key; a larger one is
+/// built uncached.
+const root_bytes_max = 16 << 20;
 
 /// One flush's view of the library cache: `std.Build.Cache` over
 /// `File.cache_dir` with one prefix per module directory, and the manifest
@@ -483,7 +487,8 @@ fn generationPath(gpa: Allocator, f: File, generation: u32) Allocator.Error![]u8
 /// Opens the library cache and checks `f`'s key: the compiler VerA was
 /// built with and the one it spawns, every option that reaches a command
 /// line, every byte of `device`, whether it splits, and each support
-/// module's name, deps and root file. The root's sibling files join the key
+/// module's name, deps and root file's name and bytes (more than
+/// `root_bytes_max` is uncached). The root's sibling files join the key
 /// after a build (`cacheStore`, from what the compiler read). Each module
 /// directory is a cache prefix, so the manifest names a file by its path
 /// inside its module, never an absolute path, and two checkouts share
@@ -496,22 +501,20 @@ fn cacheOpen(gpa: Allocator, io: Io, arena: Allocator, f: File, device: Output, 
     s.dirs_len = 0;
     s.hit = null;
     s.cwd = std.process.currentPathAlloc(io, arena) catch return null;
-    // `distinct[0..dirs_len]` are the prefixes; `of[i]` is module i's.
+    // `distinct[0..dirs_len]` are the prefixes, one per module directory.
     var distinct: [cache_dirs_max]Cache.Directory = undefined;
-    const of = try arena.alloc(Cache.Directory, f.modules.len);
     var opened = false;
     defer if (!opened) for (s.dirs[0..s.dirs_len]) |d| d.close(io);
-    for (f.modules, of) |m, *p| {
+    for (f.modules) |m| {
         const dir = std.fs.path.dirname(m.root) orelse ".";
-        p.* = for (distinct[0..s.dirs_len]) |e| {
-            if (std.mem.eql(u8, e.path.?, dir)) break e;
-        } else new: {
+        for (distinct[0..s.dirs_len]) |e| {
+            if (std.mem.eql(u8, e.path.?, dir)) break;
+        } else {
             if (s.dirs_len == cache_dirs_max) return null;
             s.dirs[s.dirs_len] = Io.Dir.cwd().openDir(io, dir, .{}) catch return null;
             distinct[s.dirs_len] = .{ .path = dir, .handle = s.dirs[s.dirs_len] };
             s.dirs_len += 1;
-            break :new distinct[s.dirs_len - 1];
-        };
+        }
     }
     const manifests = std.fs.path.join(arena, &.{ f.cache_dir.?, "h" }) catch return null;
     s.cache = .{ .gpa = gpa, .io = io, .cwd = s.cwd, .manifest_dir = Io.Dir.cwd().createDirPathOpen(io, manifests, .{}) catch return null };
@@ -539,10 +542,22 @@ fn cacheOpen(gpa: Allocator, io: Io, arena: Allocator, f: File, device: Output, 
     h.addBytes(device.prelude);
     h.addBytes(device.helpers);
     h.add(device.setup_chunks);
-    for (f.modules, of) |m, p| {
+    // Each root's bytes, not `addInputPath`: `std.Build.Cache` (Zig 0.17.1,
+    // `checkInputPath`) compares a re-hashed input file to a digest it never
+    // computed, so a root whose mtime it cannot trust (written in the same
+    // clock tick as its timestamp probe) missed on every later check.
+    for (f.modules) |m| {
         h.addBytes(m.name);
         h.addListOfBytes(m.deps);
-        _ = try s.man.addInputPath(.{ .root_dir = p, .sub_path = std.fs.path.basename(m.root) }, .{});
+        h.addBytes(std.fs.path.basename(m.root));
+        const text = Io.Dir.cwd().readFileAlloc(io, m.root, arena, .limited(root_bytes_max)) catch |err| switch (err) {
+            error.OutOfMemory => |e| return e,
+            else => {
+                s.close(io);
+                return null;
+            },
+        };
+        h.addBytes(text);
     }
     var diag: Cache.Manifest.CheckDiagnostic = undefined;
     const result = s.man.checkProgressless(&diag) catch |err| switch (err) {

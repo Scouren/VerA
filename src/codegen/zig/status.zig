@@ -100,6 +100,7 @@ pub fn genReturn(dg: *DeclGen, w: *std.Io.Writer) Error!void {
 /// `formatStatus`).
 pub fn genInstanceFields(dg: *DeclGen, w: *std.Io.Writer) Error!void {
     if (!hasStatus(dg)) return;
+    dg.lay(.instance, 4 + 8 * @as(u64, arg_max));
     try dg.print(w, "    vera_status__: u32 = 0,\n    vera_status_args__: [{d}]f64 = @splat(0.0),\n", .{arg_max});
 }
 

@@ -216,6 +216,9 @@ fn declareArray(s: *Sema, unit: *Unit, i: Inst.Index, p: Inst.Param, ty0: Device
         const elem = try asType(s, ty, if (k < values.len) values[k] else .undef, k >= values.len and vb.len != 0);
         const row = try addRow(s, unit, label.items, p, ty, elem, i.toRef());
         try s.entry.append(s.arena, try s.air.addInst(s.gpa, .{ .tag = .assign, .data = .{ .bin_op = .{ .lhs = .fromIndex(slot), .rhs = s.param_args.items[@backingInt(row)].ref } } }));
+        // A parameter keeps its value through the analysis: so does its slot
+        // (§4.5.14 samples none of a filter's parameter coefficients).
+        try s.static_slots.put(s.arena, slot, {});
         try rows.append(s.arena, row);
     }
     if (unit.prefix.len == 0) try @import("derive.zig").array(s, unit, rows.items, p.value);

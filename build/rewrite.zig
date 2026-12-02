@@ -20,7 +20,7 @@
 //! `test`. `build.zig` calls `add` once.
 //!
 //! Contents:
-//! - `pub fn add(g: Graph) void`
+//! - `pub fn add(g: Graph) *Build.Step.Compile`
 
 const std = @import("std");
 const common = @import("common.zig");
@@ -34,7 +34,8 @@ const globFiles = common.globFiles;
 /// `vera-next`, `diff-comp` and `conformance-next` (docs/rewrite/comp.md).
 const comp = @import("rewrite_comp.zig");
 
-pub fn add(g: Graph) void {
+/// Adds the rewrite's steps; returns `vera-next` (`rewrite_comp.add`).
+pub fn add(g: Graph) *Build.Step.Compile {
     const b = g.b;
     const mods = g.mods;
     // One description for every new module: each oracle names itself in its row below.
@@ -172,7 +173,7 @@ pub fn add(g: Graph) void {
     kd.dependOn(&kr.step);
     kd.dependOn(kt);
     all.dependOn(kd);
-    comp.add(g, all);
+    return comp.add(g, all);
 }
 
 // ---- private ----

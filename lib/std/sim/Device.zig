@@ -15,7 +15,11 @@
 //! The engine is two runs: the accepted one, at the last accepted tick
 //! boundary, and the one a step works on, a deep copy of it (`fork`) made
 //! whenever the step has work. Commit keeps the working run, revert drops
-//! it. Clauses: VAMS §7.3.6 (synchronization), §7.8, §8.4.3.3 (an A2D event
+//! it. Only a visible event synchronizes: after each kept run a third copy
+//! runs on with the inputs held (`look`) to the first tick an output's
+//! level or drive changes or the transcript grows, and the host lands there, not on an internal
+//! tick; the working run catches up from the kept boundary when that time
+//! or an input edge comes. Clauses: VAMS §7.3.6 (synchronization), §7.8, §8.4.3.3 (an A2D event
 //! at the nearest tick), §4.5.8 (the ramps), §5.10.3.1 (`cross`); IEEE
 //! 1364-2005 §9.7.2 (which edges wake a process), §11.4 (a tick boundary).
 //!
@@ -30,6 +34,7 @@
 //! - `Device.updateState(comptime S: type, m: *const Model, inst: *Instance, x: [n_u]f64, st: *State, sim: contract.SimState) contract.UpdateResult`
 //! - `Device.stateCtl(_: *const Model, inst: *Instance, st: *State, op: contract.StateCtlOp) bool`
 //! - `Device.pendingBreakpoint(inst: *const Instance, t: f64) ?f64`
+//! - `Device.look_cap`
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -110,6 +115,8 @@ pub fn Device(comptime spec: Spec) type {
     comptime assert(decade >= 1);
     const nan = std.math.nan(f64);
     const inf = std.math.inf(f64);
+    // `Instance.seen` when `look` ran the queue dry.
+    const never = std.math.maxInt(u64);
 
     return struct {
         const Self = @This();
@@ -158,10 +165,28 @@ pub fn Device(comptime spec: Spec) type {
             a2d_v: [n_in]f64 = @splat(nan),
             a2d_t: f64 = 0,
             /// Per input, which of its crossings would wake a process at the
-            /// accepted boundary: bit 0 a rising one, bit 1 a falling one.
+            /// accepted boundary or at any tick `look` ran up to `seen`: bit
+            /// 0 a rising one, bit 1 a falling one.
             wakes: [n_in]u2 = @splat(3),
-            /// The next digital event, in seconds.
+            /// The next visible event (`look`), in seconds: the first tick
+            /// an output's level or drive changes, the transcript grows or
+            /// the engine stops, or
+            /// the last tick `look` ran when `look_cap` cut it short. A step
+            /// that reaches it runs the engine though no input crossed.
             next_ev: f64 = inf,
+            /// Where the host should land for `next_ev`: the last visible
+            /// change less than `ttol` after it, so a skewed bus is one
+            /// landing.
+            land: f64 = inf,
+            /// The last tick `look` ran, or `never` when the queue ran dry
+            /// or no `look` ran. A crossing at a later tick is treated as
+            /// waking.
+            seen: u64 = never,
+            /// Whether the design looks ahead (`quiet`): false for one that
+            /// touches a file or a dump, whose run ahead would write, close
+            /// or read what the kept run shares; such a design lands on its
+            /// every internal event instead.
+            looks: bool = true,
             /// A crossing this step took more than `ttol` before its end, in
             /// a step where some process woke.
             late_cross: bool = false,
@@ -173,8 +198,9 @@ pub fn Device(comptime spec: Spec) type {
         /// step has done no work), and the accepted `Instance`. The working
         /// run's transcript goes to stderr when the host commits it, so a
         /// rejected step prints nothing and its retry prints once. The runs
-        /// live on the heap, at most two at once (`runs`): a step frees the
-        /// run it replaces, so memory never grows per step. Move a `State`,
+        /// live on the heap, at most two at once (`runs`), and `look`'s
+        /// copy while it runs: a step frees the run it replaces, so memory
+        /// never grows per step. Move a `State`,
         /// never copy it. The old device kept its two boundaries inline; this
         /// one's last accepted run and its program outlive the instance, as
         /// the contract has no teardown.
@@ -250,11 +276,12 @@ pub fn Device(comptime spec: Spec) type {
         fn birth(m: *const Model, inst: *Instance, st: *State, p: *const Program) !void {
             const r = try Run.init(p);
             errdefer r.free();
+            inst.looks = quiet(p);
             // A design with no pins of a direction never indexes them.
             if (n_in != 0) for (ins) |u| try drive(&r.s, spec.pins[u], .x);
             try run(&r.s, 0);
             outputs(m, inst, &r.s, 0, true);
-            keep(inst, &r.s);
+            try keep(m, inst, r);
             st.accepted = r;
             st.runs = 1;
             // Time 0 is never rejected.
@@ -267,7 +294,10 @@ pub fn Device(comptime spec: Spec) type {
         /// a transient every crossing since the last sample is delivered at
         /// its nearest tick and every tick up to `sim.t` runs; an output
         /// that moved starts its ramp at `sim.t`, where its value has not
-        /// changed, so the step never needs repeating (`.ok` always).
+        /// changed. A crossing more than `ttol` before `sim.t` in a step
+        /// that wakes a process asks the host to end the step `ttol`/2
+        /// after the earliest such crossing (`.request_reject_at`), and
+        /// sets `late_cross` for a host that queries instead.
         pub fn updateState(comptime S: type, m: *const Model, inst: *Instance, x: [n_u]f64, st: *State, sim: contract.SimState) contract.UpdateResult {
             _ = S;
             drop(st);
@@ -280,8 +310,11 @@ pub fn Device(comptime spec: Spec) type {
                 };
                 return if (moved) .{ .request_reject_at = sim.t } else .ok;
             }
-            transient(m, inst, x, st, sim.t) catch poison(inst);
-            return .ok;
+            const retry = transient(m, inst, x, st, sim.t) catch {
+                poison(inst);
+                return .ok;
+            };
+            return if (retry) |r| .{ .request_reject_at = r } else .ok;
         }
 
         /// Frees the working run, if any.
@@ -311,13 +344,15 @@ pub fn Device(comptime spec: Spec) type {
             try run(s, s.scheduler.now);
             const before = inst.dc_lvl ++ inst.dc_g;
             outputs(m, inst, s, t, true);
-            keep(inst, s);
+            try keep(m, inst, st.work.?);
             return !std.mem.eql(f64, &before, &(inst.dc_lvl ++ inst.dc_g));
         }
 
         const Edge = struct { tick: u64, pin: u32, bit: Bit };
 
-        fn transient(m: *const Model, inst: *Instance, x: [n_u]f64, st: *State, t: f64) !void {
+        /// The step's run, and the time the step should have ended at when
+        /// a crossing in it ran late (`updateState`).
+        fn transient(m: *const Model, inst: *Instance, x: [n_u]f64, st: *State, t: f64) !?f64 {
             assert(!inst.stopped);
             const horizon = time.tickAtOrBefore(t, tick);
             const hi = vth(m) + m.vhys / 2;
@@ -326,7 +361,7 @@ pub fn Device(comptime spec: Spec) type {
             var n: usize = 0;
             // A crossing's time matters only if the step wakes a process: one
             // that wakes nothing runs at its secant tick, unlocated.
-            var late = false;
+            var late: f64 = inf; // The earliest late crossing.
             var woke = false;
             if (n_in != 0) for (ins, 0..) |u, i| {
                 const v0 = inst.a2d_v[i];
@@ -340,11 +375,13 @@ pub fn Device(comptime spec: Spec) type {
                     if (!time.crosses(dir, v0 - th, v1 - th)) continue;
                     // The secant between the two samples, as `cross` finds it.
                     const tc = inst.a2d_t + (t - inst.a2d_t) * (th - v0) / (v1 - v0);
-                    late = late or t - tc > ttol(m);
-                    woke = woke or inst.wakes[i] & wake != 0;
+                    if (t - tc > ttol(m)) late = @min(late, tc);
                     // ponytail: a crossing that rounds past `horizon` runs at it,
                     // a tick early, rather than holding an event past `t`.
-                    edges[n] = .{ .tick = @min(@as(u64, @intFromFloat(@max(@round(ticks(tc)), 0))), horizon), .pin = u, .bit = bit };
+                    const k = @min(@as(u64, @intFromFloat(@max(@round(ticks(tc)), 0))), horizon);
+                    // Past `seen` the processes waiting are unknown: it wakes.
+                    woke = woke or inst.wakes[i] & wake != 0 or k > inst.seen;
+                    edges[n] = .{ .tick = k, .pin = u, .bit = bit };
                     n += 1;
                 }
                 inst.a2d_v[i] = v1;
@@ -352,8 +389,12 @@ pub fn Device(comptime spec: Spec) type {
             inst.a2d_t = t;
             assert(n <= edges.len); // At most two edges per input.
             const due = inst.next_ev != inf and time.tickAtOrBefore(inst.next_ev, tick) <= horizon;
-            if (late and (woke or due)) inst.late_cross = true;
-            if (n == 0 and !due) return;
+            const retry: ?f64 = if (late != inf and (woke or due)) late + ttol(m) / 2 else null;
+            if (retry) |r| {
+                inst.late_cross = true;
+                assert(r < t); // `late` is more than `ttol` before `t`.
+            }
+            if (n == 0 and !due) return retry;
             // Stable, at most two edges per input.
             std.sort.insertion(Edge, edges[0..n], {}, struct {
                 fn lt(_: void, l: Edge, r: Edge) bool {
@@ -371,7 +412,8 @@ pub fn Device(comptime spec: Spec) type {
             };
             try run(s, @max(horizon, s.scheduler.now));
             outputs(m, inst, s, t, false);
-            keep(inst, s);
+            try keep(m, inst, st.work.?);
+            return retry;
         }
 
         /// This step's run: a copy of the accepted one.
@@ -421,12 +463,7 @@ pub fn Device(comptime spec: Spec) type {
         /// ones when `static_`, else a ramp from its value at `t`.
         fn outputs(m: *const Model, inst: *Instance, s: *const SimState, t: f64, static_: bool) void {
             assert(s.v.len == s.x.len);
-            if (n_out != 0) for (outs, 0..) |u, k| {
-                const p = spec.pins[u];
-                assert(p.out);
-                const word = s.p.slots.get(p.slot).word + p.bit / 64;
-                const at: u6 = @intCast(p.bit % 64);
-                const b: u2 = @intCast(((s.v[word] >> at) & 1) | (((s.x[word] >> at) & 1) << 1));
+            if (n_out != 0) for (levels(s), 0..) |b, k| {
                 const lvl = switch (b) {
                     0 => m.vss,
                     1 => m.vdd,
@@ -447,13 +484,142 @@ pub fn Device(comptime spec: Spec) type {
             };
         }
 
-        /// The engine's next event, whether it stopped, and which input
-        /// edges wake a process now.
-        fn keep(inst: *Instance, s: *SimState) void {
+        /// Whether the run `r` kept stopped and which input edges wake a
+        /// process now; then `look` from its boundary.
+        fn keep(m: *const Model, inst: *Instance, r: *Run) !void {
+            const s = &r.s;
+            assert(s.v.len == s.x.len);
             inst.stopped = s.scheduler.phase == .stopped;
-            inst.next_ev = if (s.scheduler.peekTime()) |k| seconds(k) else inf;
-            if (n_in != 0) for (ins, 0..) |u, i| {
+            inst.wakes = wakeBits(s);
+            inst.next_ev = inf;
+            inst.land = inf;
+            inst.seen = never;
+            // A stopped engine is never run again: nothing is ahead of it.
+            if (inst.stopped) return;
+            if (!inst.looks) {
+                // Every internal event is a landing: no crossing passes one.
+                inst.next_ev = if (s.scheduler.peekTime()) |k| seconds(k) else inf;
+                inst.land = inst.next_ev;
+                return;
+            }
+            try look(m, inst, r);
+            assert(inst.land >= inst.next_ev);
+        }
+
+        /// The most event ticks `look` runs past a kept boundary before it
+        /// reports the last one as a landing: the host's cost of an internal
+        /// clock no output sees is one landing per this many of its ticks.
+        pub const look_cap = 1024;
+
+        /// A copy of `r` run on with the inputs held, one event tick at a
+        /// time (`scan`), on a `exe.stack_size` thread as `run` runs; the
+        /// copy prints nowhere (its transcript is counted, never kept) and
+        /// has no filesystem, and is freed before this returns: only
+        /// `Instance` learns from it.
+        fn look(m: *const Model, inst: *Instance, r: *const Run) !void {
+            assert(!inst.stopped);
+            assert(inst.next_ev == inf and inst.land == inf); // `keep`'s reset.
+            const f = try r.fork();
+            defer f.free();
+            var sink: std.Io.Writer.Discarding = .init(&.{});
+            f.s.out = &sink.writer;
+            // `quiet` holds no file task runs; none could reach one here.
+            f.s.io = null;
+            f.s.ahead = true; // `$stop`'s line is the kept run's to print.
+            const t = std.Thread.spawn(.{ .stack_size = exe.stack_size }, scan, .{ m, inst, &f.s, &sink }) catch return error.OutOfMemory;
+            t.join();
+            assert(inst.next_ev != inf or inst.seen == never); // Only a dry queue lands nowhere.
+        }
+
+        /// `look`'s run: up to `look_cap` event ticks of `s`, setting
+        /// `next_ev`, `land` and `seen` (see `Instance`) and adding to
+        /// `wakes` every edge a process waits on at a tick it runs. A tick
+        /// that prints into `said` (`s.out`) is visible: a transcript line
+        /// is printed when a step commits, so a run no output reads still
+        /// prints at its time. A tick that fails is reported as `next_ev`:
+        /// the run that reaches it meets the failure.
+        fn scan(m: *const Model, inst: *Instance, s: *SimState, said: *const std.Io.Writer.Discarding) void {
+            assert(s.scheduler.phase != .stopped);
+            assert(inst.seen == never); // `keep`'s reset.
+            assert(s.out == &said.writer);
+            var printed = said.fullCount();
+            var prev = levels(s);
+            var first: ?u64 = null;
+            const window = ticks(ttol(m));
+            for (0..look_cap) |_| {
+                const k = s.scheduler.peekTime() orelse return; // Dry: `seen` stays `never`.
+                assert(k >= s.scheduler.now); // The clock never runs back.
+                if (first) |f| if (@as(f64, @floatFromInt(k - f)) >= window) break;
+                const was = s.scheduler.now;
+                const stop = Interp.runUntil(s, k) catch {
+                    inst.seen = was;
+                    if (first == null) inst.next_ev = seconds(k);
+                    if (first == null) inst.land = seconds(k);
+                    return;
+                };
+                assert(stop == .idle); // No analog link: only `idle` stops it.
+                const woken = wakeBits(s);
+                for (&inst.wakes, woken) |*w, b| w.* |= b;
+                const now = levels(s);
+                const stopped = s.scheduler.phase == .stopped;
+                const spoke = said.fullCount() != printed;
+                printed = said.fullCount();
+                if (stopped or spoke or !std.mem.eql(u2, &prev, &now)) {
+                    if (first == null) inst.next_ev = seconds(k);
+                    first = first orelse k;
+                    inst.land = seconds(k);
+                    prev = now;
+                }
+                if (stopped) break;
+            }
+            inst.seen = s.scheduler.now;
+            // `look_cap` ticks and nothing visible: land on the last.
+            if (first == null) inst.next_ev = seconds(s.scheduler.now);
+            if (first == null) inst.land = inst.next_ev;
+            assert(inst.land >= inst.next_ev);
+        }
+
+        /// Whether `p` runs no file or dump task or function (§17.2,
+        /// §18): `look` may run it ahead on a copy.
+        fn quiet(p: *const Program) bool {
+            assert(p.insts.len == p.inst_scope.len);
+            assert(p.init_v.len == p.init_x.len);
+            for (p.insts.items(.tag), p.insts.items(.data)) |tag, d| {
+                if (tag != .task) continue;
+                switch (p.extraData(Program.Task, d.a).kind) {
+                    .fshow, .fstrobe, .fclose, .fflush, .dump, .ports, .readmem, .sdf => return false,
+                    else => {},
+                }
+            }
+            for (p.exprs.items(.tag)) |tag| switch (tag) {
+                .file, .scan, .fread => return false,
+                else => {},
+            };
+            return true;
+        }
+
+        /// Each output pin's (v, x) bits in the engine: 0 = 00, 1 = 10,
+        /// z = 01, x = 11.
+        fn levels(s: *const SimState) [n_out]u2 {
+            assert(s.v.len == s.x.len);
+            var b: [n_out]u2 = undefined;
+            if (n_out != 0) for (outs, &b) |u, *o| {
                 const p = spec.pins[u];
+                assert(p.out);
+                const word = s.p.slots.get(p.slot).word + p.bit / 64;
+                const at: u6 = @intCast(p.bit % 64);
+                o.* = @intCast(((s.v[word] >> at) & 1) | (((s.x[word] >> at) & 1) << 1));
+            };
+            return b;
+        }
+
+        /// Per input, the edges a process waits on now (`Instance.wakes`).
+        fn wakeBits(s: *const SimState) [n_in]u2 {
+            assert(s.terms.len == s.p.slots.len);
+            var b: [n_in]u2 = undefined;
+            if (n_in != 0) for (ins, &b) |u, *o| {
+                const p = spec.pins[u];
+                assert(!p.out);
                 var up = false;
                 var down = false;
                 for (s.terms[p.slot].items) |t| {
@@ -471,8 +637,9 @@ pub fn Device(comptime spec: Spec) type {
                     up = true;
                     down = true;
                 };
-                inst.wakes[i] = @as(u2, @intFromBool(up)) | @as(u2, @intFromBool(down)) << 1;
+                o.* = @as(u2, @intFromBool(up)) | @as(u2, @intFromBool(down)) << 1;
             };
+            return b;
         }
 
         /// `query`: a crossing ran late; `commit`: this step's run and
@@ -509,9 +676,10 @@ pub fn Device(comptime spec: Spec) type {
             return false;
         }
 
-        /// The next digital event or end of an output ramp after `t`.
+        /// The next visible digital event's landing (`Instance.land`) or
+        /// end of an output ramp after `t`.
         pub fn pendingBreakpoint(inst: *const Instance, t: f64) ?f64 {
-            var best = if (inst.next_ev > t) inst.next_ev else inf;
+            var best = if (inst.land > t) inst.land else inf;
             for (inst.lvl_t1 ++ inst.g_t1) |t1| {
                 if (t1 > t) best = @min(best, t1);
             }

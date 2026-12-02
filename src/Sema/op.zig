@@ -6,7 +6,8 @@
 //! with `q = -x`, `idt(x)` the unknown with `f = -x`, or `v - ic` at the
 //! static point when an initial condition is given); the others are a
 //! `call` of their real operands, a coefficient vector as its length and
-//! its elements. An operator that keeps state (all but `ddx`, `limexp`)
+//! its elements (a §4.5.11/§4.5.12 filter planned as a cascade,
+//! `filter.zig`). An operator that keeps state (all but `ddx`, `limexp`)
 //! under a condition that changes during the analysis is E0514.
 //! Cites: VAMS-2023 §4.5, §4.5.1, §4.5.2, §4.5.3, §4.5.4, §4.5.13,
 //! §4.5.14, Table 4-19, Table 4-20.
@@ -17,6 +18,7 @@
 //! - `pub fn vectorArg(s: *Sema, b: *Block, r: Inst.Ref, out: *std.ArrayList(Ref)) Allocator.Error!bool`
 //! - `pub fn checkPlace(s: *Sema, b: *Block, tag: SysFn.Tag, src: Inst.Ref) Allocator.Error!bool`
 //! - `pub fn isStatic(s: *const Sema, r: Air.Inst.Ref, depth: u32) bool`
+//! - `pub fn interp(s: *Sema, b: *Block, attrs: Vir.List(Inst.Attr), src: Inst.Ref) Allocator.Error!?bool`
 //! - `pub fn abstolArg(s: *Sema, b: *Block, tag: SysFn.Tag, a: Inst.Ref, src: Inst.Ref) Allocator.Error!?Air.Inst.Ref`
 
 const std = @import("std");
@@ -80,6 +82,8 @@ pub fn lower(s: *Sema, b: *Block, tag: SysFn.Tag, args: []const Inst.Ref, src: I
         const v = try expr.lower(s, b, a);
         try vals.append(s.arena, if (v.ty == .string) v.ref else try expr.coerce(s, b, v, .real));
     }
+    // §4.5.11/§4.5.12 the cascade's sections (`filter.zig`).
+    if (coef) return .{ .ref = try expr.call(s, b, @backingInt(tag), .real, try @import("filter.zig").plan(s, tag, vals.items)), .ty = .real };
     switch (tag) {
         .ddt => return .{ .ref = try ddt(s, b, vals.items[0]), .ty = .real },
         .idt => return .{ .ref = try idt(s, b, vals.items), .ty = .real },
@@ -87,8 +91,49 @@ pub fn lower(s: *Sema, b: *Block, tag: SysFn.Tag, args: []const Inst.Ref, src: I
             try defaultTransition(s, b, src, &vals);
             return .{ .ref = try expr.call(s, b, @backingInt(tag), .real, vals.items), .ty = .real };
         },
+        // VerA's `vera_interp` (§2.9), innermost wins: the call's own
+        // spec, then the nearest statement's; quadratic is a last operand
+        // of integer 1 (td and maxdelay are real), linear the call as written.
+        .absdelay => {
+            const own = try interp(s, b, b.unit.vir.callAttrs(src.toIndex().?), src);
+            if (own orelse b.interp orelse false) {
+                const n = vals.items.len;
+                try vals.append(s.arena, .fromIntern(.one));
+                assert(n >= 2 and vals.items.len == n + 1);
+            }
+            return .{ .ref = try expr.call(s, b, @backingInt(tag), .real, vals.items), .ty = .real };
+        },
         else => return .{ .ref = try expr.call(s, b, @backingInt(tag), .real, vals.items), .ty = .real },
     }
+}
+
+/// VerA's `vera_interp` (§2.9) among `attrs`: true for 2 (quadratic), false
+/// for 1 or no value (§4.5.7's linear), null when absent. The value picks
+/// the device's kernel, so it folds without the card; a value that reads a
+/// parameter, does not fold, or is not 1 or 2 is E0524 (and linear).
+pub fn interp(s: *Sema, b: *Block, attrs: Vir.List(Inst.Attr), src: Inst.Ref) Allocator.Error!?bool {
+    const vir = b.unit.vir;
+    var out: ?bool = null;
+    for (vir.list(Inst.Attr, attrs)) |a| if (std.mem.eql(u8, vir.string(a.name), "vera_interp")) {
+        out = false;
+        if (a.value.len == 0) continue;
+        if (@import("attr.zig").readsParam(vir, a.value)) {
+            try s.fail(.E0524, b.unit.file, src, "the value depends on the model card", .{});
+            continue;
+        }
+        const c = (try decl.foldBody(s, b.unit, a.value)) orelse {
+            try s.fail(.E0524, b.unit.file, src, "", .{});
+            continue;
+        };
+        const v = c.asReal();
+        if (v != 1 and v != 2) {
+            try s.fail(.E0524, b.unit.file, src, "", .{});
+            continue;
+        }
+        out = v == 2;
+    };
+    assert(out == null or attrs.len != 0);
+    return out;
 }
 
 /// A `ddt`/`idt`/`idtmod` abstol argument: §4.5 "a nature ... the abstol
@@ -254,6 +299,7 @@ pub fn vectorArg(s: *Sema, b: *Block, r: Inst.Ref, out: *std.ArrayList(Ref)) All
             try out.append(s.arena, .fromIntern(try decl.intern(s, .{ .int = @intCast(arr.slots.len) })));
             for (arr.slots) |slot| {
                 const v = try s.addInst(b, .{ .tag = .load, .data = .{ .un_op = .fromIndex(slot) } });
+                if (s.static_slots.contains(slot)) try s.static_loads.put(s.arena, v.toIndex().?, {});
                 try out.append(s.arena, try expr.coerce(s, b, .{ .ref = v, .ty = arr.ty }, .real));
             }
             return true;

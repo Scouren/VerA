@@ -50,7 +50,7 @@ pub fn of(k: ops.Kind) ?Kind {
         .cross => .cross,
         .above => .above,
         .timer => .timer,
-        .transition, .slew, .idtmod, .last_crossing, .absdelay => null,
+        .transition, .slew, .idt_hold, .idtmod, .last_crossing, .absdelay, .laplace, .zi => null,
     };
 }
 

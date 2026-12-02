@@ -91,8 +91,6 @@ verilog-a/ch04_expressions/port_access_bus_variable_index_rejected.va codes: old
 verilog-a/ch04_expressions/port_access_wrong_discipline_rejected.va codes: old E0501, new {}
 verilog-a/ch04_expressions/reduction_on_real_rejected.va codes: old E0319, new E0348 (E0348: )
 verilog-a/ch04_expressions/reject_4_5_11_concatenation_coefficients.va codes: old E0572, new {}
-verilog-a/ch04_expressions/reject_absdelay_vera_interp_parameter.va codes: old E0524, new {}
-verilog-a/ch04_expressions/reject_absdelay_vera_interp_value.va codes: old E0524, new {}
 verilog-a/ch04_expressions/reject_vera_nodiff_contribution.va codes: old E0526, new {}
 verilog-a/ch04_expressions/replication_lhs_rejected.va codes: old E0317, new E0512 (E0512: an assignment to a select is not lowered by Sema yet)
 verilog-a/ch04_expressions/replication_zero_effect.va codes: old {}, new E0512 (E0512: a user task enable is not lowered by Sema yet)

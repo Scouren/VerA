@@ -1,5 +1,8 @@
-//! `.v` contract devices (`rt.Device`, from `vera --emit-zig design.v`)
-//! driven the way an analog host drives them: ARPice's operating point,
+//! `.v` contract devices driven the way an analog host drives them, built
+//! twice: `test-vdev` over the old pipeline's (`rt.Device`, from `vera
+//! --emit-zig design.v`), `test-vdev-next` over the new one's
+//! (`std_sim.Device`, from `vera-next --emit-zig design.v`), each the other's
+//! twin through the same steps: ARPice's operating point,
 //! where a converged solve runs `updateState` (reverting an earlier attempt
 //! first) and a request is one more iterate; and its transient, which
 //! clamps each step to `pendingBreakpoint`, shrinks a step whose crossing ran
@@ -55,6 +58,31 @@
 //! never crosses; clk is the same PULSE. q starts 0; after the rising
 //! crossing at 5.5 ns q = d. d[599] is 1 (599 mod 3 = 2), so y is 5 V
 //! through rout into 10 kΩ from the operating point on.
+//!
+//! v_edge_clock is v_edge plus a 1 ns internal clock and a counter no pin
+//! reads (tests/host/vdev/). Only a visible event synchronizes: the host
+//! sees no breakpoint before the 1024th internal tick (`look_cap`), 1024 ns,
+//! a step no input crosses runs no engine, and through the same steps both
+//! devices end identical.
+//!
+//! v_edge on a ramp clk = 1 V/ns: the step from 0 to 4 ns crosses 2.5 V at
+//! 2.5 ns, 1.5 ns late, and posedge clk wakes a process, so the device asks
+//! the host to end the step at 2.5 ns + ttol/2 = 2.51 ns. The ramp is
+//! linear, so the secant of the retried step is exact and it is accepted.
+//!
+//! v_skew flips q[0] .. q[7] 1 ps apart from 10 ns (tests/host/vdev/). With
+//! the default ttol = 20 ps the eight are one landing at the last,
+//! 10.007 ns, where all eight ramps start; with ttol = 0.5 ps the first
+//! landing is 10 ns.
+//!
+//! v_tell holds q = 0 and prints "three" at 3 ns, then has no event left.
+//! A transcript line is visible: the host lands at 3 ns, and the step
+//! there holds "three\n" (with only the outputs visible there is no
+//! landing, and the line is never printed).
+//!
+//! v_stop holds q = 0 and runs `$stop` at 3 ns. The host lands there,
+//! and the `$stop` line reaches stderr once: the look-ahead that finds the
+//! landing prints nothing (the engine runs the tick once for real).
 //!
 //! v_say prints "born" at time 0 and "edge" at each rising clk. The device
 //! holds a step's text until the host commits it: the step that runs the
@@ -236,6 +264,13 @@ fn Circuit(comptime D: type) type {
             }
         }
     };
+}
+
+/// Whether the device holds a step's work: the old device's `State.work`
+/// flag, the new one's working run.
+fn working(st: anytype) bool {
+    const w = st.work;
+    return if (@TypeOf(w) == bool) w else w != null;
 }
 
 fn volts(comptime v: f64) *const fn (f64) f64 {
@@ -477,6 +512,142 @@ test "v_say: a step's transcript is printed when it is accepted, never when reje
     try c.step(1e-9, 5e-14);
     while (c.inst.lvl_to[0] != 5) try c.step(1e-9, 5e-14);
     try expectEqual(@as(u32, 0), c.st.say_len);
+}
+
+test "v_edge_clock: an internal clock no output reads moves no landing and runs no engine" {
+    const K = Circuit(@import("v_edge_clock"));
+    var k: K = .{};
+    k.src[K.pin("clk")] = pulse;
+    k.birth();
+    _ = try k.op();
+    // Nothing visible before clk rises: the only landing is the last tick
+    // `look` runs, its 1024th (`look_cap`), at 1024 ns.
+    try expectEqual(@as(?f64, 1024e-9), K.Dev.pendingBreakpoint(&k.inst, 0));
+    // A step to 3 ns crosses nothing: the engine stays at its boundary.
+    var sim = K.at(3e-9);
+    sim.dt = 3e-9;
+    try k.solve(sim);
+    try expectEqual(contract.UpdateResult.ok, K.Dev.updateState(K.Fam, &k.m, &k.inst, k.x, &k.st, sim));
+    try expect(!working(&k.st));
+}
+
+test "v_edge_clock and v_edge: the same steps, levels and ramps" {
+    // Oracle (metamorphic): the two differ only in state no pin reads.
+    const E = Circuit(@import("v_edge"));
+    const K = Circuit(@import("v_edge_clock"));
+    var e: E = .{};
+    var k: K = .{};
+    const re = try clockEdges(E, &e);
+    const rk = try clockEdges(K, &k);
+    try expectEqual(re.q, rk.q);
+    try expectEqual(re.shrunk, rk.shrunk);
+    try expectEqual(e.solves, k.solves);
+    try expectEqual(e.t, k.t);
+    try expectEqual(e.x, k.x);
+    try expectEqual(e.inst.lvl_t0, k.inst.lvl_t0);
+    try expectEqual(e.inst.lvl_t1, k.inst.lvl_t1);
+}
+
+test "v_edge: a late crossing that wakes a process asks for one retry at ttol/2 past it" {
+    const C = Circuit(@import("v_edge"));
+    var c: C = .{};
+    c.src[C.pin("clk")] = struct {
+        fn f(t: f64) f64 {
+            return 1e9 * t;
+        }
+    }.f;
+    c.g_gnd[C.pin("q[1]")] = 1e-4;
+    c.g_gnd[C.pin("q[0]")] = 1e-4;
+    c.birth();
+    _ = try c.op();
+    var sim = C.at(4e-9);
+    sim.dt = 4e-9;
+    try c.solve(sim);
+    const r = C.Dev.updateState(C.Fam, &c.m, &c.inst, c.x, &c.st, sim);
+    try expect(r == .request_reject_at);
+    try std.testing.expectApproxEqAbs(2.51e-9, r.request_reject_at, 1e-21);
+    // A host that queries instead still sees the late crossing.
+    try expect(C.Dev.stateCtl(&c.m, &c.inst, &c.st, .query));
+    _ = C.Dev.stateCtl(&c.m, &c.inst, &c.st, .revert);
+    sim = C.at(r.request_reject_at);
+    sim.dt = r.request_reject_at;
+    try c.solve(sim);
+    try expectEqual(contract.UpdateResult.ok, C.Dev.updateState(C.Fam, &c.m, &c.inst, c.x, &c.st, sim));
+    try expect(!C.Dev.stateCtl(&c.m, &c.inst, &c.st, .query));
+    _ = C.Dev.stateCtl(&c.m, &c.inst, &c.st, .commit);
+    try expectEqual(@as(u2, 1), count(c.inst));
+    try expectEqual(r.request_reject_at, c.inst.lvl_t0[1]);
+}
+
+test "v_skew: bus bits less than ttol apart are one landing, at the last" {
+    const C = Circuit(@import("v_skew"));
+    var c: C = .{};
+    inline for (0..8) |b| c.g_gnd[C.pin(std.fmt.comptimePrint("q[{d}]", .{b}))] = 1e-4;
+    c.birth();
+    _ = try c.op();
+    try expectEqual(@as(?f64, 10.007e-9), C.Dev.pendingBreakpoint(&c.inst, 0));
+    // 4 ns steps: 4, 8, then clamped to the landing. (A step that ends
+    // inside the window, past q[0]'s flip, runs the engine there: correct
+    // for a host that steps anywhere, but not the one landing tested here.)
+    while (c.t < 10.007e-9 - 1e-20) try c.step(4e-9, 5e-14);
+    try std.testing.expectApproxEqAbs(10.007e-9, c.t, 1e-20);
+    // Every bit moved at the landing (output k is q[7 - k]).
+    for (0..8) |k| {
+        try expectEqual(@as(f64, 5), c.inst.lvl_to[k]);
+        try expectEqual(c.t, c.inst.lvl_t0[k]);
+    }
+    // A window narrower than the skew merges nothing.
+    var n: C = .{};
+    n.m.ttol = 0.5e-12;
+    n.birth();
+    _ = try n.op();
+    try expectEqual(@as(?f64, 10e-9), C.Dev.pendingBreakpoint(&n.inst, 0));
+}
+
+test "v_tell: a tick that only prints is a landing, and its step holds the line" {
+    const C = Circuit(@import("v_tell"));
+    var c: C = .{};
+    c.g_gnd[C.pin("q")] = 1e-4;
+    c.birth();
+    _ = try c.op();
+    try expectEqual(@as(?f64, 3e-9), C.Dev.pendingBreakpoint(&c.inst, 0));
+    var sim = C.at(3e-9);
+    sim.dt = 3e-9;
+    try c.solve(sim);
+    try expectEqual(contract.UpdateResult.ok, C.Dev.updateState(C.Fam, &c.m, &c.inst, c.x, &c.st, sim));
+    try std.testing.expectEqualStrings("three\n", c.st.say[0..c.st.say_len]);
+    _ = C.Dev.stateCtl(&c.m, &c.inst, &c.st, .commit);
+    // Nothing is left: no further landing.
+    try expectEqual(@as(?f64, null), C.Dev.pendingBreakpoint(&c.inst, 3e-9));
+}
+
+test "v_stop: the $stop line reaches stderr once, from the run the host keeps" {
+    const C = Circuit(@import("v_stop"));
+    var c: C = .{};
+    c.g_gnd[C.pin("q")] = 1e-4;
+    // Oracle: the lines on fd 2 while the device runs, counted.
+    const linux = std.os.linux;
+    const mf: i32 = @intCast(linux.memfd_create("vdev_stderr", 0));
+    defer _ = linux.close(mf);
+    const saved: i32 = @intCast(linux.dup(2));
+    defer _ = linux.close(saved);
+    _ = linux.dup2(mf, 2);
+    var landed = true;
+    {
+        defer _ = linux.dup2(saved, 2);
+        c.birth();
+        _ = try c.op();
+        landed = C.Dev.pendingBreakpoint(&c.inst, 0) == 3e-9;
+        var n: u32 = 0;
+        while (!c.inst.stopped and n < 8) : (n += 1) try c.step(1e-9, 5e-14);
+    }
+    try expect(landed);
+    try expect(c.inst.stopped);
+    var buf: [4096]u8 = undefined;
+    _ = linux.lseek(mf, 0, linux.SEEK.SET);
+    const got = linux.read(mf, &buf, buf.len);
+    try expect(got < buf.len); // All of it fits.
+    try expectEqual(@as(usize, 1), std.mem.count(u8, buf[0..got], "$stop at tick"));
 }
 
 test "every .v device is stamped with the contract's vera_version" {

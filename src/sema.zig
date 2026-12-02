@@ -9,6 +9,7 @@
 //! - `pub const fold`
 //! - `pub const locate`
 //! - `pub const call_facts`
+//! - `pub const filter`
 
 /// The compilation unit's tables.
 pub const Zcu = @import("Zcu.zig");
@@ -23,12 +24,15 @@ pub const fold = @import("Sema/fold.zig");
 pub const locate = @import("Sema/locate.zig");
 /// What the Air passes know of each `SysFn.Tag` callee (research/airpasses.md T2).
 pub const call_facts = @import("Sema/call_facts.zig");
+/// §4.5.11/§4.5.12 a filter call's cascade, as Sema plans it and codegen reads it.
+pub const filter = @import("Sema/filter.zig");
 
 test {
     _ = Zcu;
     _ = Sema;
     _ = digital;
     _ = call_facts;
+    _ = filter;
     _ = @import("Sema/eval.zig");
     _ = @import("Sema/eval_fn.zig");
     _ = @import("Sema/sign.zig");
@@ -46,6 +50,7 @@ test {
     _ = @import("Sema/control.zig");
     _ = @import("Sema/contrib.zig");
     _ = @import("Sema/access.zig");
+    _ = @import("Sema/limit.zig");
     _ = @import("Sema/indirect.zig");
     _ = @import("Sema/mfactor.zig");
     _ = @import("Sema/condbr.zig");

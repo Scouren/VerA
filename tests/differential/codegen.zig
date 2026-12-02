@@ -62,6 +62,16 @@ const ulps = @import("codegen/ulps.zig");
 
 /// Seeded points per fixture.
 const points = 1000;
+/// Point `p` takes every parameter-array element at its default when
+/// `p % defaults_every == defaults_at`: a draw that breaks a root array's
+/// conjugate pairs leaves both sides NaN, and these points compare the
+/// array the fixture states.
+const defaults_every = 8;
+const defaults_at = 2;
+comptime {
+    assert(defaults_at < defaults_every);
+    assert(points >= defaults_every);
+}
 /// Fixtures per library, on average: each `zig` child analyses them all.
 /// Batches are cut by `hash(rel) % batch_target == 0` (R2,
 /// research/builds.md), not position, so a fixture joining or leaving the
@@ -722,6 +732,19 @@ fn compare(arena: Allocator, r: Ready, old_fn: RunFn, new_fn: RunFn, ver_fn: ?Ru
                 },
             }
         };
+        // Every eighth point takes each parameter-array element at its
+        // default: the draws above move each entry alone, so an array that
+        // holds §4.5.11/§4.5.12 conjugate roots (`r[0]`..`r[7]` are separate
+        // entries) loses its pairs and both sides read NaN at every drawn
+        // point, which compares nothing (`sameBits` matches NaN with NaN).
+        // Scalars keep their draws, and the draws still run, so the other
+        // points stay as they were.
+        if (p % defaults_every == defaults_at) {
+            assert(r.card.elements.len == vals.len);
+            for (vals, r.card.defaults, r.card.elements) |*v, def, el| {
+                if (el) v.* = def;
+            }
+        }
         for (r.card.arg_of, vals) |k, v| args[k] = v;
         // §4.5.4 an assert read off an unknown is released here and held
         // at the other points (the draws above still run, so the other

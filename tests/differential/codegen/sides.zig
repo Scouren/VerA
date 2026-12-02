@@ -35,6 +35,10 @@ pub const Card = struct {
     names: []const [:0]const u8,
     defaults: []const f64,
     ranges: []const []const Air.Device.Range,
+    /// Per entry, whether it is one element of a parameter array (`r[7]`):
+    /// the draws move each entry alone, which breaks the relations an array
+    /// states between its elements (§4.5.11/§4.5.12 conjugate root pairs).
+    elements: []const bool = &.{},
     n_u: u32,
     /// The versioned unit's guard box (every root `.optimized`), null for one
     /// strict body; and what it reads: each card entry's `arg` index and
@@ -195,6 +199,7 @@ pub fn new(gpa: Allocator, arena: Allocator, io: Io, path: []const u8, source: [
             var names: std.ArrayList([:0]const u8) = .empty;
             var defaults: std.ArrayList(f64) = .empty;
             var ranges: std.ArrayList([]const Air.Device.Range) = .empty;
+            var elements: std.ArrayList(bool) = .empty;
             var arg_of: std.ArrayList(u32) = .empty;
             const args = try arena.alloc(f64, a.device.params.len);
             for (args, a.device.params.items(.default)) |*v, def| v.* = switch (if (def == InternPool.Index.undef or def == .none) InternPool.Key{ .float = 0 } else ip.indexToKey(def)) {
@@ -212,13 +217,14 @@ pub fn new(gpa: Allocator, arena: Allocator, io: Io, path: []const u8, source: [
                 };
                 try names.append(arena, try arena.printSentinel("{f}", .{codegen.zig.Ident{ .name = ip.stringToSlice(n) }}, 0));
                 try defaults.append(arena, x);
+                try elements.append(arena, std.mem.findScalar(u8, ip.stringToSlice(n), '[') != null);
                 try ranges.append(arena, try arena.dupe(Air.Device.Range, a.device.paramRanges(@fromBackingInt(@intCast(k)))));
                 try arg_of.append(arena, @intCast(k));
             }
             return .{ .ok = .{
                 .text = try arena.dupe(u8, out.text),
                 .versioned = if (vr) |v| try arena.dupe(u8, v.ok.text) else null,
-                .card = .{ .names = names.items, .defaults = defaults.items, .ranges = ranges.items, .n_u = @intCast(a.device.nodes.len), .box = box, .arg_of = arg_of.items, .args = args, .fd_skip = fd_skip, .holds = holds(&a.air), .filters = filters(&a.air) },
+                .card = .{ .names = names.items, .defaults = defaults.items, .ranges = ranges.items, .elements = elements.items, .n_u = @intCast(a.device.nodes.len), .box = box, .arg_of = arg_of.items, .args = args, .fd_skip = fd_skip, .holds = holds(&a.air), .filters = filters(&a.air) },
                 .optimized = optimized,
                 .roots = @intCast(f.verdict.modes.len),
             } };

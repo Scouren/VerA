@@ -17,6 +17,7 @@
 //! - `pub const Body = struct`, `pub fn genBody(dg: *DeclGen) DeclGen.Error!Body`
 //! - `pub fn genEntries(dg: *DeclGen, w: *std.Io.Writer, b: Body) DeclGen.Error!void`
 //! - `pub fn record(f: *Function, inst: Air.Inst.Index) DeclGen.Error!void`
+//! - `pub fn records(tag: SysFn.Tag) bool`
 //! - `pub fn strConst(dg: *DeclGen, ref: Ref) ?[]const u8`
 //! - `pub fn format(dg: *DeclGen, args: []const Ref, fmt: *std.ArrayList(u8), vals: *std.ArrayList(Ref)) DeclGen.Error!bool`
 
@@ -222,18 +223,18 @@ pub fn format(dg: *DeclGen, args: []const Ref, fmt: *std.ArrayList(u8), vals: *s
     return true;
 }
 
-// ---- private ----
-
 /// Whether task `tag` is a record: §9.4.1's printing tasks and
 /// `$warning`/`$info`, not `$monitor` (its change detection is state a
 /// device does not keep) nor `$fatal`/`$error` (the status channel).
-fn records(tag: SysFn.Tag) bool {
+pub fn records(tag: SysFn.Tag) bool {
     if (SysFn.get(tag).family != .display) return false;
     return switch (tag) {
         .@"$monitor", .@"$fatal", .@"$error" => false,
         else => true, // else: a plain text record
     };
 }
+
+// ---- private ----
 
 /// `%d` with IEEE 1364 §17.1.1.3's automatic field, as wide as the
 /// operand's largest value (the old `decimalField`): a real's 64 signed

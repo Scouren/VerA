@@ -26,6 +26,7 @@ const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const vams = @import("vams");
+const Air = @import("air");
 const sema = @import("sema");
 const codegen_mod = @import("codegen");
 const link_mod = @import("link");
@@ -60,6 +61,7 @@ pub fn semaAnalog(comp: *Compilation) !bool {
         if (!try frontend.semaTop(comp)) return false;
         return semaAnalog(comp);
     }
+    try warnDropped(comp);
     // VAMS §7, §8: a mixed design's digital half, for the §8 runner.
     if (a.mixed and (comp.config.target == .exe or comp.config.target == .run)) {
         const sources = try comp.arena().alloc(sema.digital.Source, comp.units.items.len);
@@ -115,7 +117,7 @@ pub fn codegen(comp: *Compilation, b: Compilation.Backend) !?Job {
         .ip = &comp.zcu.intern_pool,
         .device = &an.device,
         .verdict = &comp.float.?.verdict,
-    }, .{});
+    }, .{ .display = displayMode(comp), .jac_f32 = c.jac_f32, .jac_f32_host = c.jac_f32_host });
     switch (r) {
         .fail => |why| {
             defer r.deinit(comp.gpa);
@@ -435,9 +437,7 @@ fn testbench(comp: *Compilation) !?Job {
     const an = &comp.analysis.?;
     // The mixed runner places a point at each event; the fixed grid does not.
     if (!an.mixed) if (bench.gridEvent(&an.air)) |i| {
-        const s = an.srcs[@backingInt(i)];
-        const loc: vams.Diag.Loc = if (s.src == .none) .none else errors.instLoc(comp.pp.output(), &comp.units.items[@backingInt(s.file)], s.src);
-        try comp.wip.add(.codegen, .W0750, loc, "the testbench inserts no timepoint at it", .{});
+        try comp.wip.add(.codegen, .W0750, instLoc(comp, i), "the testbench inserts no timepoint at it", .{});
         // `--deny=W0750` refuses before anything is built.
         if (comp.wip.failed()) return null;
     };
@@ -509,6 +509,46 @@ fn shapeCards(comp: *Compilation) Allocator.Error!bool {
     if (all.items.len == comp.config.overrides.len) return false;
     comp.config.overrides = all.items;
     return true;
+}
+
+/// §9.4 what the device does with its display tasks: a testbench file's
+/// `//! display record` beats the command line.
+fn displayMode(comp: *const Compilation) Compilation.Config.Display {
+    if (comp.bench) |spec| if (spec.harness.display_record) return .record;
+    return comp.config.display;
+}
+
+/// W0850 for every display or file task a device built for `displayMode`
+/// will not perform (the old `warnDroppedDisplays`); `.emit` drops none.
+fn warnDropped(comp: *Compilation) !void {
+    const mode = displayMode(comp);
+    if (mode == .emit) return;
+    const displays = comp.analysis.?.device.displays.slice();
+    for (displays.items(.name), displays.items(.call)) |n, call| {
+        const name = comp.zcu.intern_pool.stringToSlice(n);
+        const tag = vams.SysFn.Tag.fromName(name) orelse continue;
+        // §9.7.3: a device reports these through its status channel.
+        if (tag == .@"$fatal" or tag == .@"$error") continue;
+        // §9.4: a `.record` device's `say` records these.
+        if (mode == .record and codegen_mod.zig.say.records(tag)) continue;
+        const loc = instLoc(comp, call);
+        switch (vams.SysFn.get(tag).family) {
+            // §9.5: a file task keeps its place, and answers §9.5.1's zero descriptor.
+            .file_out, .file_func => try comp.wip.add(.lower, .W0850, loc, "`{s}` — a device has no host file table, so §9.5.1's zero descriptor is the answer", .{name}),
+            // else: a print, or a simulation control.
+            else => if (mode == .record)
+                try comp.wip.add(.lower, .W0850, loc, "`{s}` — a device's `say` records the printing tasks, not this one", .{name})
+            else
+                try comp.wip.add(.lower, .W0850, loc, "`{s}`", .{name}),
+        }
+    }
+}
+
+/// Where the user wrote what Sema lowered to Air instruction `i`.
+fn instLoc(comp: *Compilation, i: Air.Inst.Index) vams.Diag.Loc {
+    const s = comp.analysis.?.srcs[@backingInt(i)];
+    if (s.src == .none) return .none;
+    return errors.instLoc(comp.pp.output(), &comp.units.items[@backingInt(s.file)], s.src);
 }
 
 fn refuse(comp: *Compilation, status: u8, line: []const u8) !?Job {

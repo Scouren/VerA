@@ -17,6 +17,7 @@
 
 const std = @import("std");
 const vams = @import("vams");
+const codegen = @import("codegen");
 
 /// The inputs; `paths[0]` is the one compiled, the rest are `.v` units
 /// after it in command-line order (IEEE 1364-2005 §13.4.1).
@@ -84,7 +85,7 @@ overlays: []const Overlay = &.{},
 /// `--sim=`: the language family.
 pub const Sim = enum { verilog_ams, verilog_a, verilog };
 /// §9.4's display modes.
-pub const Display = enum { record, drop, emit };
+pub const Display = codegen.Display;
 /// One `--param NAME=VALUE`: its text (a string parameter's value) and the
 /// number, NaN when the text is not one.
 pub const Override = struct { name: []const u8, text: []const u8, value: f64 };

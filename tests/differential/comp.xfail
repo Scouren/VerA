@@ -215,7 +215,6 @@ verilog-a/ch03_data_types/vera_scratch_starts_each_evaluation.va rw-zero (air pa
 verilog-a/ch03_data_types/vera_scratch_uninit_reads_nan_when_safe.va rw-lower (analog lowering): stderr: line 5: old `unwritten slot reads NaN got=1 want=          1 ok=1`, new `unwritten slot reads NaN got=0 want=          1 ok=0`
 verilog-a/ch03_data_types/wrong_access_function.va rw-lower (analog lowering) message: stderr: line 1: old `error[E0360]: signal-flow discipline on an `inout` port: `p` is an `inout` port of discipline `ch3_right_d`, which binds a potential nature only`, new `error[E0360]: signal-flow discipline on an `inout` port: `p` is an `inout` port of discipli
 verilog-a/ch04_expressions/13b_generic_access.va rw-lower (analog lowering): exit status old 0, new 1
-verilog-a/ch04_expressions/abs.va rw-lower (analog lowering): stderr: line 7: old `abs(0) = 0 got=0 want=0 ok=1`, new `abs(0) = 0 got=-0 want=0 ok=1`
 verilog-a/ch04_expressions/absdelay.va rw-zero (air passes) location: stderr: line 24: old `   |         - an expression of a probe of node `flow(p,n)` is not provably finite`, new `   |         - a computed expression is not provably finite`
 verilog-a/ch04_expressions/absdelay_ac_phase.va rw-codegen (codegen): exit status old 0, new 1
 verilog-a/ch04_expressions/absdelay_history_past_capacity.va rw-codegen (run) message: stderr: line 1026: old `warning[W1051]: absdelay `absdelay_history_past_capacity.absdelay_history_past_capacity__analog_op__absdelay`: its 1024-sample history filled inside its 1.026e-`, new `warning[W1051]: absdelay `op0`: its 1024-sample history filled inside its 1.026e-6
@@ -1000,7 +999,6 @@ verilog-a/exhaustive/mfactor.va rw-zero (air passes) location: stderr: line 18: 
 verilog-a/exhaustive/named_branch.va rw-zero (air passes) location: stderr: line 33: old `   |     - an expression of a probe of node `b` is not provably finite`, new `   |     - an expression of parameter `g` is not provably finite`
 verilog-a/exhaustive/parameters.va rw-codegen (codegen): exit status old 0, new 1
 verilog-a/exhaustive/resistor.va rw-lower (analog lowering): stderr: line 35: old ``, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,n) — compiles with @setFloatMode(.strict)`
-verilog-a/exhaustive/rounding_selection.va rw-lower (analog lowering): stderr: line 8: old `abs zero got=0 want=0 ok=1`, new `abs zero got=-0 want=0 ok=1`
 verilog-a/exhaustive/severity_tasks.va rw-lower (analog lowering): exit status old 1, new 0
 verilog-ams/annex_a_syntax/analog_initial.va rw-zero (air passes) message: stderr: line 2: old `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,gnd) — compiles with @setFloatMode(.strict)`, new ``
 verilog-ams/annex_a_syntax/concatenation_as_switch_terminal.va rw-codegen (run): stderr: line 28: old `warning[W0252]: gate primitive accepted, and it computes nothing: pullup primitive`, new ``

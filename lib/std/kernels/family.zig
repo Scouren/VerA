@@ -15,7 +15,7 @@
 //!   (`Mask`, `zdr`, `zOf`, `zTo`, `zV`, `zAbs`, `zL`, `zPowL`, `zLw`, `zLu`); `zL(S, m)` carries
 //!   `con`, `val`, `ddxAt`, `add`, `sub`, `mul`, `div`, `neg`, `scale`, `addC`, `exp`, `log`,
 //!   `expm1`, `log1p`, `sqrt`, `sin`, `cos`, `tanh`, `sinh`, `cosh`, `atan`, `pow`, `lt`, `le`,
-//!   `eq`, `sel`, `min`, `max`, `abs`, `minC`, `maxC`
+//!   `eq`, `sel`, `min`, `max`, `minC`, `maxC`
 //! - `pub fn Device(comptime D: type) type` (`F`, `zRow`, `zRowsZero`, `zX`, `zProbe`, `zVals`)
 
 const std = @import("std");
@@ -48,13 +48,15 @@ pub fn Family(comptime n_u: u16, comptime deriv_reads: contract.MaskOf(n_u)) typ
         pub fn zV(a: anytype) f64 {
             return a.val();
         }
-        /// §4.3.1 "abs(x) is equivalent to (x > 0) x : -x": a family carries
-        /// no `abs`, so the conditional is spelled here.
+        /// §4.3.1 Table 4-14 `abs`, C's `fabs`: a family carries no `abs`, so
+        /// it is the conditional `(x > 0) ? x : -x`, plus a +0 that turns the
+        /// conditional's -0 at x = +0 into `fabs`'s +0 and changes no other
+        /// value and no lane (research/codegen.md §10 Q2).
         pub fn zAbs(comptime S: type, a: anytype) @TypeOf(a) {
-            return S.sel(S.con(0.0).lt(a), a, a.neg());
+            return S.sel(S.con(0.0).lt(a), a, a.neg()).addC(0.0);
         }
         /// `zOf(S, m)` as one scalar type, for kernels written against one:
-        /// every operation runs at mask `m`. min, max, abs and the slew
+        /// every operation runs at mask `m`. min, max and the slew
         /// clamps are §4.3.1's conditionals.
         pub fn zL(comptime S: type, comptime m: Mask) type {
             return struct {
@@ -146,9 +148,6 @@ pub fn Family(comptime n_u: u16, comptime deriv_reads: contract.MaskOf(n_u)) typ
                 }
                 pub fn max(a: T, b: T) T {
                     return b.lt(a).sel(a, b);
-                }
-                pub fn abs(a: T) T {
-                    return con(0.0).lt(a).sel(a, a.neg());
                 }
                 pub fn minC(a: T, c: f64) T {
                     return con(c).lt(a).sel(con(c), a);

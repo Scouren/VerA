@@ -357,9 +357,8 @@ pub fn math(f: MathFn, args: []const Const) ?Const {
     } else true;
     return switch (f) {
         // Wrapping, like unary minus: |minInt(i64)| is not an i64.
-        // §4.3.1 "abs(x) is equivalent to (x > 0) x : -x", as `F.zAbs`:
-        // abs(+0) is -0.
-        .abs => if (int) Const{ .int = wrapFrom(args[0].int, if (args[0].int < 0) 0 -% args[0].int else args[0].int) } else Const{ .real = if (x > 0) x else -x },
+        // Table 4-14's C `fabs`, as `F.zAbs`: abs(±0) is +0.
+        .abs => if (int) Const{ .int = wrapFrom(args[0].int, if (args[0].int < 0) 0 -% args[0].int else args[0].int) } else Const{ .real = @abs(x) },
         // §4.3.1 "min(x,y) is equivalent to (x < y) ? x : y", bit for bit:
         // @min/@max drop a NaN and leave a zero's sign open, and run time
         // (`math.zMin`/`zMax`) uses the conditional form.
@@ -648,6 +647,8 @@ test "§4.3 math: integer abs/min/max, the conditional min/max, and arity" {
     try expectInt(3, math(.abs, &.{.{ .int = -3 }}));
     try expectInt(std.math.minInt(i64), math(.abs, &.{.{ .int = std.math.minInt(i64) }}));
     try expectReal(2.5, math(.abs, &.{.{ .real = -2.5 }}));
+    // C11 F.10.4.2: fabs(±0) is +0: the sign counts.
+    for ([_]f64{ 0.0, -0.0 }) |z| try std.testing.expect(!std.math.signbit(math(.abs, &.{.{ .real = z }}).?.real));
     try expectInt(1, math(.min, &.{ .{ .int = 1 }, .{ .int = 2 } }));
     try expectInt(2, math(.max, &.{ .{ .int = 1 }, .{ .int = 2 } }));
     try expectReal(1, math(.min, &.{ .{ .int = 1 }, .{ .real = 2 } }));

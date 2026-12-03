@@ -11,7 +11,7 @@
 //! (air.xfail). A display operand the old side computes wrong is settled
 //! by `rulings` (its tiebreaker: an LRM clause or a 40-digit reference)
 //! and counted as an old-side bug.
-//! Clauses: §4.3.1 (the abs ruling); otherwise VerA's rewrite against VerA.
+//! No LRM clause: VerA's rewrite against VerA.
 //!
 //! Contents:
 //! - `pub const points`, `pub const libm_ulps: u64`
@@ -76,8 +76,6 @@ const Ruling = struct { fixture: []const u8, display: u32, operand: u32, want: f
 /// (Gompute's, the device's kernel, which Sema folds with); the old fold's
 /// gm is 1 ulp above (lib/TODO.md §12, the accepted Gompute ruling).
 const rulings = [_]Ruling{
-    .{ .fixture = "verilog-a/exhaustive/rounding_selection.va", .display = 7, .operand = 2, .want = -0.0, .why = "§4.3.1 \"abs(x) is equivalent to (x > 0) x : -x\": abs(+0.0) is -0.0, as the old device kernel computes; the old fold's @abs gives +0.0" },
-    .{ .fixture = "verilog-a/ch04_expressions/abs.va", .display = 2, .operand = 2, .want = -0.0, .why = "§4.3.1 \"abs(x) is equivalent to (x > 0) x : -x\": abs(+0.0) is -0.0, as the old device kernel computes; the old fold's @abs gives +0.0" },
     .{ .fixture = "verilog-a/ch04_expressions/cosh.va", .display = 2, .operand = 2, .want = 1.5430806348152437, .why = "cosh(1) correctly rounded (40-digit reference); the old fold's gm is 1 ulp above" },
     .{ .fixture = "verilog-a/exhaustive/hyperbolic.va", .display = 2, .operand = 2, .want = 1.5430806348152437, .why = "cosh(1) correctly rounded (40-digit reference); the old fold's gm is 1 ulp above" },
 };

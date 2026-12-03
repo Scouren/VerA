@@ -3,3 +3,4 @@
 # `//! xfail` lines (a tool's known failures are tools/<tool>.xfail); these are theirs.
 tests/verilog-ams/ch07_mixed_signal/digital_string_read_in_analog.va # E0437: Table 7-1 converts no string
 tests/verilog-a/ch09_system_tasks/simprobe_name_from_string_variable.va # E0823: $simprobe names resolve at compile time only (the old driver says E0817)
+tests/verilog-ams/ch07_mixed_signal/indexed_part_select_read_in_analog.va # E0329: an indexed part-select read from the analog context is not sized

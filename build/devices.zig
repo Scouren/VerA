@@ -84,6 +84,31 @@ pub fn add(g: Graph, va_gen: Gen, next: *Build.Step.Compile) void {
         }
     }
 
+    // The `//! display emit` hosts again, over vera-next's printing devices
+    // (`--display=emit`): one host, two devices, each its oracle's twin.
+    const emit_next = b.step("test-emit-next", "Run the `//! display emit` hosts over vera-next's printing devices only");
+    for (hostTests(b)) |h| {
+        if (!h.emit) continue;
+        const gen = b.addRunArtifact(next);
+        gen.addArgs(&.{ "--emit-zig", "--display=emit", "-I" });
+        gen.addDirectoryArg2(b.path("tests/conformance/tests/include"), .{});
+        gen.addFileArg(b.path(h.va));
+        gen.addArg("-o");
+        const device = gen.addOutputFileArg2("device.zig", .{});
+        const host = m.make(h.host, &.{
+            .{ .name = "contract", .module = contract },
+            .{ .name = "device", .module = b.createModule(.{ .root_source_file = device, .target = target, .optimize = optimize, .imports = &.{ .{ .name = "contract", .module = contract }, .{ .name = "std_kernels", .module = byName(g.mods, "std_kernels") } } }) },
+        });
+        const name = b.fmt("{s}--{s}--next", .{ std.fs.path.stem(h.host), std.fs.path.stem(h.va) });
+        const run = testRun(b, name, host, runner, results_dir);
+        emit_next.dependOn(&run.step);
+        // Known failure, named: fmonitor_host's batch test needs a NEW
+        // device's `batch_inst` (research/plan/switch.md P13), and its file
+        // does not compile without it; it joins the test step with P13.
+        if (!std.mem.eql(u8, h.host, "tests/host/fmonitor_host.zig")) test_step.dependOn(&run.step);
+        b.step(b.fmt("test-emit-next-{s}", .{std.fs.path.stem(h.host)}), b.fmt("Run {s} over vera-next's printing device only", .{h.host})).dependOn(&run.step);
+    }
+
     const vdev_host = m.make("tests/host/vdev_host.zig", &.{.{ .name = "contract", .module = contract }});
     const so_opts = b.addOptions();
     const vdev_so_host = m.make("tests/host/vdev_so_host.zig", &.{
@@ -178,6 +203,20 @@ pub fn add(g: Graph, va_gen: Gen, next: *Build.Step.Compile) void {
         run.addFileArg(b.path(b.fmt("tests/conformance/tests/{s}", .{r[0]})));
         run.expectExitCode(r[1]);
         run.addCheck(.{ .expect_stderr_match = r[2] });
+        test_step.dependOn(&run.step);
+    }
+
+    // A mixed testbench past 2^64 ticks of its finest precision is refused
+    // before the build, by both drivers (tests/host/mixed_time_past_ticks.va).
+    for ([_]*Build.Step.Compile{ exe, next }) |driver| {
+        const run = b.addRunArtifact(driver);
+        run.addArgs(&.{ "--run", "-I" });
+        run.addDirectoryArg2(b.path("tests/conformance/tests/include"), .{});
+        run.addArg("--work-dir");
+        _ = run.addOutputDirectoryArg2("tb", .{});
+        run.addFileArg(b.path("tests/host/mixed_time_past_ticks.va"));
+        run.expectExitCode(2);
+        run.addCheck(.{ .expect_stderr_match = "is at or past 2^64 ticks" });
         test_step.dependOn(&run.step);
     }
 

@@ -88,6 +88,8 @@ pub fn genInstanceFields(dg: *DeclGen, w: *std.Io.Writer) DeclGen.Error!void {
     try ops.genInstance(dg, w);
     try random.genInstanceFields(dg, w);
     try paths.genInstanceFields(dg, w);
+    try @import("emit.zig").genInstanceFields(dg, w);
+    try @import("files.zig").genInstanceFields(dg, w);
     for (dg.held_field, 0..) |field, i| if (field) |f| {
         if (isStr(dg, i))
             try dg.layTerm(.instance, try std.fmt.allocPrint(dg.arena, "K.str.ZStrHeldN({d})", .{try strings.capOf(dg, i)}))

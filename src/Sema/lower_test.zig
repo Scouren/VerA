@@ -1277,3 +1277,24 @@ test "A.6.2 an `initial` whose value is a `$clog2` call is a constant start valu
     try std.testing.expect(std.mem.find(u8, o.tables, "param") == null);
     try std.testing.expectEqual(@as(f64, 4.0), try o.value(0, 0, &.{1.0}));
 }
+
+test "C3: §4.5 operator arguments, §7.3.2.1 finite contributions, §2.9 statement attributes" {
+    // Oracle: the old analog/analog_op.zig, contrib.zig, finite.zig,
+    // reactive.zig, param.zig and var.zig rules, through the va/ch03, ch04,
+    // ch05, ams/ch07 and spice fixtures each case names by its code.
+    const head = "module m(p); inout p; electrical p;";
+    try expectCode(head ++ " analog I(p) <+ absdelay(V(p)); endmodule", .E0505);
+    try expectCode(head ++ " analog I(p) <+ laplace_np(V(p), , '{1.0, 1n}); endmodule", .E0505);
+    try expectCode(head ++ " analog I(p) <+ laplace_nd(V(p), {6.0}, {3.0, 1n}); endmodule", .E0572);
+    try expectCode(head ++ " analog I(p) <+ laplace_nd(V(p), 1.0, '{1.0, 1.0}); endmodule", .E0572);
+    try expectCode(head ++ " analog V(p) <+ zi_nd(V(p), '{1.0}, '{1.0}, 1n, 0); endmodule", .E0518);
+    try expectCode(head ++ " real bad; analog begin bad = 1.0/0.0; I(p) <+ bad + 0.0*V(p); end endmodule", .E0424);
+    try expectCode(head ++ " analog begin (* vera_nodiff *) I(p) <+ V(p); end endmodule", .E0526);
+    try expectCode(head ++ " parameter integer check = 0; analog begin (* vera_lte = check *) I(p) <+ ddt(1e-12 * V(p)); end endmodule", .E0523);
+    try expectCode(head ++ " (* vera_scratch *) genvar i; analog I(p) <+ V(p); endmodule", .E0535);
+    try expectCode(head ++ " (* vera_scratch *) real level; initial level = 1.25; analog I(p) <+ level * V(p); endmodule", .E0537);
+    // The legal neighbours: a null zeros slot of `_zd`, a finite constant.
+    var o = try lower(head ++ " real y, ok; analog begin ok = 1.0/2.0; y = laplace_zd(V(p), , '{4.0, 1.0}); I(p) <+ y + ok * V(p); end endmodule");
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+}

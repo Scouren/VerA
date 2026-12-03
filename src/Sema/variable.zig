@@ -77,7 +77,8 @@ pub fn declare(s: *Sema, unit: *Unit) Allocator.Error!void {
             try s.fail(.E0539, unit.file, i.toRef(), "`{s}`", .{vir.string(v.name)});
             mode = .zero;
         }
-        if (mode != .off and std.mem.findScalar(Inst.Index, unit.discrete.items, first) != null) try s.fail(.E0537, unit.file, i.toRef(), "`{s}`", .{vir.string(v.name)});
+        // A constant `initial` assignment is a digital process's write too.
+        if (mode != .off and (std.mem.findScalar(Inst.Index, unit.discrete.items, first) != null or unit.initial.contains(first))) try s.failRule(.{ .part = .{ .attr = scratchSpec(vir, v.attrs) } }, .E0537, unit.file, i.toRef(), "`{s}`", .{vir.string(v.name)});
         if (mode != .off) {
             _ = unit.held.remove(first);
             if (mode == .zero and !has_init and bind == .slot) try s.entry.append(s.arena, try s.air.addInst(s.gpa, .{ .tag = .assign, .data = .{ .bin_op = .{ .lhs = .fromIndex(bind.slot.alloc), .rhs = .fromIntern(if (ty == .real) .zero_real else .zero) } } }));
@@ -276,4 +277,14 @@ fn literalBytes(s: *Sema, vir: *const vams.Vir, r: Inst.Ref, depth: u32) Allocat
         },
         else => return null, // else: not a literal, so no compile-time bytes
     }
+}
+
+/// The position of the last `vera_scratch` spec among `attrs` (the one
+/// `attr.scratch` reads), for E0537's place.
+fn scratchSpec(vir: *const vams.Vir, attrs: vams.Vir.List(Inst.Attr)) u32 {
+    var at: u32 = 0;
+    for (vir.list(Inst.Attr, attrs), 0..) |a, k| if (std.mem.eql(u8, vir.string(a.name), "vera_scratch")) {
+        at = @intCast(k);
+    };
+    return at;
 }

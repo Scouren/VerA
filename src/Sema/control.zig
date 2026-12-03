@@ -156,6 +156,7 @@ pub fn assignTo(s: *Sema, b: *Block, lhs_ref: Inst.Ref, v: Sema.Value, src: Inst
     var r = try expr.coerce(s, b, v, bind.slot.ty);
     if (b.nodiff and bind.slot.ty == .real) r = try expr.unOp(s, b, .dstop, r);
     if (op.isStatic(s, r, 0)) try s.static_slots.put(s.arena, bind.slot.alloc, {}) else _ = s.static_slots.remove(bind.slot.alloc);
+    if (b.conditional == 0) try s.slot_consts.put(s.arena, bind.slot.alloc, r) else _ = s.slot_consts.remove(bind.slot.alloc);
     _ = try s.addInst(b, .{ .tag = .assign, .data = .{ .bin_op = .{ .lhs = .fromIndex(bind.slot.alloc), .rhs = r } } });
     // §7.3.6.1 "an event occurs whenever a value is assigned": one more
     // on the variable's counter (the old `countAssign`).
@@ -250,7 +251,7 @@ fn stmt(s: *Sema, b: *Block, i: Inst.Index, tag: Inst.Tag) Allocator.Error!void 
     };
     if (banned) |what| if (try @import("timepoint.zig").refuse(s, b, src, what)) return;
     switch (tag) {
-        .block => try block(s, b, decl.payloadOf(vir, Inst.Block, i)),
+        .block => try block(s, b, decl.payloadOf(vir, Inst.Block, i), i.toRef()),
         .condbr => try condbr.lower(s, b, decl.payloadOf(vir, Inst.CondBr, i)),
         .case => try @import("case.zig").lower(s, b, decl.payloadOf(vir, Inst.Case, i)),
         .loop => try condbr.loop(s, b, decl.payloadOf(vir, Inst.Loop, i)),
@@ -315,7 +316,7 @@ fn task(s: *Sema, b: *Block, i: Inst.Index) Allocator.Error!void {
 /// A.6.3 `begin ... end`: its locals, then its statements. A named block
 /// (§5.3.2) that a `disable` leaves is an Air `block`; any other is its
 /// statements, in place (a value lowered there stays readable after it).
-fn block(s: *Sema, b: *Block, x: Inst.Block) Allocator.Error!void {
+fn block(s: *Sema, b: *Block, x: Inst.Block, src: Inst.Ref) Allocator.Error!void {
     if (x.flags.fork) return s.fail(.E0512, b.unit.file, .none, "a `fork` block in an analog body", .{});
     // VerA's `vera_nodiff` (§2.9): every assignment inside, unless a nearer
     // spec says otherwise; a value that does not fold is E0525.
@@ -334,6 +335,18 @@ fn block(s: *Sema, b: *Block, x: Inst.Block) Allocator.Error!void {
             b.nodiff = c.isTrue();
         } else try s.fail(.E0525, b.unit.file, .none, "", .{});
     };
+    for (b.unit.vir.list(Inst.Attr, x.attrs), 0..) |a, k| {
+        const name = b.unit.vir.string(a.name);
+        if (a.value.len == 0) continue;
+        const at: Sema.Why = .{ .part = .{ .attr = @intCast(k) } };
+        // VerA's `vera_lte` (§2.9) picks a compile-time mask: it folds
+        // without the card (E0523).
+        if (std.mem.eql(u8, name, "vera_lte") and (@import("attr.zig").readsParam(b.unit.vir, a.value) or try decl.foldBody(s, b.unit, a.value) == null))
+            try s.failRule(at, .E0523, b.unit.file, src, "", .{});
+        // §2.9 Syntax 2-4 an attribute value is a constant expression.
+        if (std.mem.eql(u8, name, "vera_seed") and try decl.foldBody(s, b.unit, a.value) == null)
+            try s.failRule(.{ .part = at.part, .note = "§2.9 Syntax 2-4: `attr_spec ::= attr_name [ = constant_expression ]`" }, .E0357, b.unit.file, src, "`{s}`", .{name});
+    }
     if (x.name == .empty) return body(s, b, x.body);
     const name = b.unit.vir.string(x.name);
     const exit = try s.air.addInst(s.gpa, .{ .tag = .block, .data = undefined });
@@ -496,6 +509,8 @@ fn pure(vir: *const Vir, f: Inst.Index, depth: u32) bool {
 }
 
 fn pureBody(vir: *const Vir, body_: Vir.Body, fdepth: u32, depth: u32) bool {
+    // One comptime field walk per payload type, every tag's.
+    @setEvalBranchQuota(4000);
     if (depth > expr.depth_max) return false;
     for (vir.body(body_)) |i| {
         const data = vir.instructions.items(.data)[@backingInt(i)];

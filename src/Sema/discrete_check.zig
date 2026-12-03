@@ -235,6 +235,8 @@ pub fn check(s: *Sema, unit: *Unit) Allocator.Error!void {
 /// `body`'s instructions, and those of every body nested in one, each
 /// handed to `v.inst` (a body under an instruction `v.skips` is not).
 fn walk(s: *Sema, unit: *Unit, b: Vir.Body, v: anytype, depth: u32) Allocator.Error!void {
+    // One comptime field walk per payload type, every tag's.
+    @setEvalBranchQuota(4000);
     if (depth > depth_max) return;
     const vir = unit.vir;
     for (vir.body(b)) |i| {

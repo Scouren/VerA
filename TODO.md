@@ -116,7 +116,112 @@ The `bundle/*` branches on origin are inputs (`reconcile.md` §2), not work.
 
 ## 3. The work left, in order
 
-### 3.0 Hand-off, 2026-12-02 (session stopped on usage; read this first)
+### 3.0a Hand-off, 2026-12-03 (START HERE — exact state & step-by-step pickup)
+
+**Current trunk:** `claude/keen-brown-3l93e8` (will become `main` after switchover C1–C8; old `main` is kept untouched for now).
+**Saved WIP branch:** `l11b-timer-tol` @ `46f128a3` (unverified 11-file implementation of L11b / Issue #136 timer deadline tolerance — do NOT merge before verifying!).
+**All other obsolete rewrite/bundle branches have been deleted locally and on `origin`.**
+
+#### What landed & passed on pinned Zig `0.18.0-dev.349+d924f83bf` (2026-12-02..03)
+1. **cand5 gated & fixed (`38f7d580`)**: merged all 37 `cand5` commits (`flaky-link`, L1 O3+O2, DB1 a+b, L2 T18, L3 T10, L4 R12, L5 T17, L6 T13, P4/P5/P6) + fixed K6 `[N]bool` `layTerm` panic (`state.zig`) + replaced `.none` operands in `Sema/filter.zig` with `has_ramp` flag so `Air.Verify` passes. Full gate passed on Zig 0.18 (including `test` asm probe, `diff-kernels` amdgcn, `test-vdev`, `test-vdev-next`). `comp.xfail` 1,430 → 1,412.
+2. **cand6 merged & gated (all steps passed EXCEPT 1 harness bug in `diff-digital-device`, see Step 1 below)**:
+   - `halfb-verify` (`bc25e3a3`, plus fixes `7bcd34ee`, `eeedb866`, `40df3d37`): `diff-native` folded into `diff-digital-exe`, old-side & device tiebreaker memos (`vera-comp-memo`, dirty-subtree `conformancePin`, concurrent `evict` fix, 64 KiB buffered `Memo.put`, zero-copy `encodeText`/`decodeText`).
+   - **L7 (`T20` user systf, `58620c70`)**: new `src/codegen/zig/systf.zig`, `$systf$out` task outputs, `dyn.zig` `stubOut`. **10/10** cleared (`codegen.xfail` 78 → 68).
+   - **L8 (`T14` random family, `4d5406ec`)**: new `src/codegen/zig/random.zig` (all 3 §9.13 seed kinds, rollback-tested). **25/25** cleared (`codegen.xfail` 68 → 43).
+   - **L10 (`l10-noise-build`, `77d4495b`)**: noise-table card/array knots (`noiseTablePoints` + `derive`), `noiseCore` stack `table_probe` copy (`table_status`), phase-aware `Liveness.Phase`, `untaintedResistAssigns`. **16** cleared (11 target + 5 bonus 1-ulp noise/AC; `codegen.xfail` 43 → 27).
+   - **L9 + T19 (`l9-paths-wn`, `edf3e63e`)**: new `src/codegen/zig/paths.zig` (§5.6.1.2 path latch, 2 lines) + 5 wrong-number/fold fixes (`$clog2` + `Model` host fields before `derive`, per-dim runtime array bounds, `$simparam$str("path")` with generate-block scopes [**covers SW2**], untyped 64-bit `localparam` width [**covers SW1**], `$simparam("timeUnit"/"timePrecision")`). **7/7** cleared (`codegen.xfail` 27 → 20; also cleared 1 bonus `lower.xfail` XPASS `integer_parameter_precision_conditional.va`: **343 → 342**).
+   - **L9b (`l9b-collapse-init`, `d6b8ac0a`)**: `Node.flow_only` signal-flow ports (3), new `src/codegen/zig/collapse.zig` §5.6.5 collapsible switches (3), `dyn.zig` `sim.analog_initial` card-rerun/abort protocol (3), block-local scalar var initializers `white_noise_declaration_initializer.va` (1). **10/10** cleared (`codegen.xfail` 20 → **10**).
+   - **Gate results on `cand6`**:
+     - `test` (826/826): **PASS (exit 0)**
+     - `diff-parse`, `diff-pp`, `diff-diag`, `diff-air`, `diff-spice`, `diff-astgen`, `diff-air-passes`, `diff-sim`, `diff-elab`, `diff-link`, `diff-kernels`: **ALL 11 PASS (exit 0)**
+     - `diff-lower`: **PASS (exit 0)** — 2,629 compared, 2,287 agree, **342** in `lower.xfail`, 0 failures
+     - `diff-codegen`: **PASS (exit 0)** — 1,730 built, 1,720,699 evals bit-for-bit, 1,720 agree, **10** in `codegen.xfail`, 0 failures (device text 96.6 MB old → 29.6 MB new; median 43.2 KB → 6.9 KB; build 1,549 s → 371 s)
+     - `diff-digital-exe` (+ `native`): **PASS (exit 0)** — `digital_exe` 47 xfail / 0 failures; `native` 1,268/1,268 agree / 0 xfail / 0 failures
+     - `diff-comp -Dcomp-rebaseline=true`: **PASS (exit 0)** — 0 new paths, 18 clean XPASSes, `comp.xfail` **1,412 → 1,394** (committed!)
+     - `diff-digital-device`: **1 harness bug remaining** (see Step 1 below)
+
+#### Current `.xfail` scoreboard (F1 target: 0 across all 18 lists)
+11 of 18 lists are **0** (`parse`, `preprocess`, `astgen`, `diag`, `air`, `air_passes`, `elab`, `spice`, `kernels`, `link`, `native`).
+| List | Remaining | Notes |
+|---|---:|---|
+| `codegen.xfail` | **10** | 3 noise 1-ulp + 2 Q2 `abs` + 5 settled rulings (Step 2 takes this to **0**) |
+| `lower.xfail` | **342** | 276 `codes`, 60 `tables row N`, 5 `values`, 2 `Air.Verify` (Step 5) |
+| `comp.xfail` | **1,394** | 488 `rw-lower`, 398 `rw-zero`, 114 `not built` (VPI), ~100 `rw-codegen`, etc. |
+| `digital_exe.xfail` | **47** | Step 8 (L15) |
+| `digital_device.xfail` | **29** | Step 1 fixes harness, Step 8 (L15) clears list |
+| `sim.xfail` | **11** | Step 8 (L15) |
+| `rtlil.xfail` | **5** | Needs `nix develop .#external` (Yosys) |
+| **Total (F1)** | **1,838** | Down from 2,770 (`finish.md`) / 2,135 (`2026-12-02`) |
+
+#### Mandatory Rules & Environment Recipes (read before running anything!)
+- **Mandatory Zig skill:** For EVERY Zig implementation task, ALWAYS read `~/Documents/Notes/OmarSiwy.github.io/Resources/skills/zig-performance-fundamentals/SKILL.md` first (data layout first, `@sizeOf` assertions on hot structs, narrow `u32` handles, paired single-condition `std.debug.assert`, bounded loops, buffered writers, `zig fmt --check`).
+- **Toolchain:** This machine has Nix + pinned Zig `0.18.0-dev.349+d924f83bf`. Always run builds through `tools/build-slot.sh <worktree> <step> [args]` (it wraps `nix develop -c zig build`). Light steps (`check`, `test-<module>`) run immediately; filtered steps (`-D<x>-filter=...`) take a small lock; full corpus steps take one of two heavy slots.
+- **Creating a worktree cleanly:**
+  ```bash
+  git worktree add -b <branch> .claude/worktrees/<branch> claude/keen-brown-3l93e8
+  rm -rf .claude/worktrees/<branch>/tests/conformance
+  ln -s "$(pwd)/tests/conformance" .claude/worktrees/<branch>/tests/conformance
+  ln -s "$(pwd)/.zig-cache" .claude/worktrees/<branch>/.zig-cache
+  ```
+  **CRITICAL GOTCHA:** **NEVER run `git add -u` or `git add -A` inside a worktree!** That stages the `tests/conformance` symlink as mode `120000` (overwriting the `160000` submodule gitlink), which `tools/build-slot.sh` rejects. Always stage explicit paths (`git add src/... tests/differential/...`). If `error: NotDir` hits `.zig-cache`, run `mkdir -p .zig-cache` in the main checkout.
+- **Git fetch/push without SSH passphrase prompt:** Global gitconfig rewrites `https://github.com/` to `git@github.com:`. Use:
+  ```bash
+  GIT_CONFIG_GLOBAL=/dev/null git -c credential.helper='!gh auth git-credential' push https://github.com/Scouren/VerA.git claude/keen-brown-3l93e8
+  ```
+- **Accepting `comp.xfail.new`:** `comp.xfail` is SPACE-separated (`<path> <reason>`), NOT tab-separated! Always check for new paths with `awk '{print $1}'` (never `cut -f1`):
+  ```bash
+  comm -13 <(grep -v '^#' tests/differential/comp.xfail | grep -v '^$' | awk '{print $1}' | sort -u) <(grep -v '^#' zig-out/comp.xfail.new | grep -v '^$' | awk '{print $1}' | sort -u)
+  ```
+  Accept `zig-out/comp.xfail.new` ONLY when that command prints NOTHING.
+
+#### Exact Pick-Up Order (do in this exact sequence)
+
+1. **Step 1 (FIRST, ~5–10 min): Fix the 1 remaining harness bug in `diff-digital-device` (`tests/differential/comp/device.zig:keyOf`)**
+   - **What fails:** `tools/build-slot.sh . diff-digital-device` fails with `error.StreamTooLong` (or `RssBudget: 674 MiB > 640 MiB`).
+   - **Exact root cause:** `device.zig:69` reads `work/dev.zig` with `.limited(1 << 30)`, then `device.zig:147` calls `judge.written(arena, io, work)`, which walks `work` and re-reads `work/dev.zig` a SECOND time with `.limited(1 << 26)` (64 MiB) — throwing `StreamTooLong` when `dev.zig > 64 MiB` and holding two copies of `dev.zig` in RAM!
+   - **Exact fix:**
+     1. In `tests/differential/comp/device.zig:keyOf`, skip `"dev.zig"` when hashing files written by `--run` (either pass a `skip_name` or write a small helper in `device.zig` that skips `std.mem.eql(u8, e.path, "dev.zig")` since `dev` is already hashed on line 146!).
+     2. Scope `dev` and `keyOf`'s temporary allocations to a dedicated sub-arena (or free `dev` before calling `host()`) so peak RSS stays well below `640 MiB`.
+     3. Verify: `tools/build-slot.sh <wt> diff-digital-device` exits `0` (29 xfail, 0 failures, RSS < 640 MiB; ~2.5 min on warm memo), plus `tools/build-slot.sh <wt> check`. Commit & merge to `claude/keen-brown-3l93e8`.
+
+2. **Step 2 (~20–30 min): Drive `codegen.xfail` from 10 → 0!**
+   The ONLY 10 lines left in `tests/differential/codegen.xfail`:
+   - **(2a) 3 noise-PSD 1-ulp cancellation lines** (`src/codegen/zig/noise.zig` / `Function.zig`):
+     - `netlist/noise/va_noise.assets/coeff_res.va`
+     - `verilog-a/ch04_expressions/noise_coefficient_through_a_conditional.va`
+     - `verilog-a/ch04_expressions/noise_kinds_in_ternary.va`
+     - *Cause:* Same `<+` expression adds a deterministic term and a scaled/ternary noise term (`D + coeff * white_noise(...)`), so `(D + coeff) - D` loses 1 ulp in `noiseCore`. In `noiseCore`, drop/zero untainted additive operands of `.fadd`/`.fsub` feeding a pure-accum resist slot (inspect old `src/codegen/device/codegen/noise.zig` as oracle).
+   - **(2b) 2 Q2 `abs(-0.0)` lines** (`research/codegen.md` §10 Q2):
+     - `verilog-a/ch04_expressions/abs.va` (`point 0: display record value 9: old 0e0, new -0e0`)
+     - `verilog-a/exhaustive/rounding_selection.va` (`point 0: display record value 29: old 0e0, new -0e0`)
+     - *Check first:* Read `tests/differential/lower/values.zig` (which marks `abs.va` and `rounding_selection.va` as `OLD-BUG`) AND `research/codegen.md` §10 Q2 before editing `lib/std/kernels/fold.zig` or `family.zig` so `diff-lower` stays green!
+   - **(2c) 5 already-decided rulings** (`tests/differential/codegen.rulings` + `tests/differential/codegen.zig` using `settle.Rulings`, declared in `build/rewrite.zig`):
+     - `verilog-a/ch04_expressions/hypot_fmod_extreme_magnitude.va` (`research/codegen.md` §10 Q3a: C `fmod`, Table 4-14)
+     - `verilog-a/ch04_expressions/cosh.va` and `verilog-a/exhaustive/hyperbolic.va` (`research/codegen.md` §10 Q3b: correctly rounded Gompute `cosh` vs `std.math.cosh`)
+     - `verilog-a/ch06_hierarchy/generate_if_instantiates_one_arm.va` and `verilog-a/ch06_hierarchy/if_generate_values_drive_paramset_selection.va` (`elab.rulings` + `lower.rulings`: VAMS-2023 §6.6.2/§6.9.2)
+     - *Oracle:* Ensure a mismatching reason or unexpected pass on a ruled fixture still FAILS (plant a wrong reason -> red, revert -> green).
+   - *Verify:* `diff-codegen` exits `0` with **`0 in codegen.xfail, 0 failures`**!
+
+3. **Step 3 (~20–30 min): Verify, rebase & land `l11b-timer-tol` (`46f128a3`, Issue #136 timer deadline tolerance)**
+   - Branch `l11b-timer-tol` ALREADY contains a 482-line WIP commit across 11 files (`lib/kernels/timer_kernels.zig`, `lib/osdi_dyn/eval.zig`, `lib/std/kernels/ops.zig`, old & new timer codegen, `tests/unit/kernel_tests.zig`, `tests/differential/kernels*`).
+   - Rebase onto `claude/keen-brown-3l93e8`, audit against `zig-performance-fundamentals`, run red-first proofs for BOTH oracles in §3.2 L11b (OSDI `nextAfter(bp, -inf)` bound + ulp-jitter step-sequence generator), then run `test-std_kernels`, `test-codegen`, `diff-codegen -Dcodegen-filter='timer_'`, `diff-kernels`, and full gate.
+
+4. **Step 4: Finish L11 remaining oracle holes (`T12b`, `T16b`)**
+   - `SW1` and `SW2` are ALREADY DONE (`l9-paths-wn`). Remaining: `T12b` (`dt = 0` point and `stateCtl(.query)` comparison in `tests/differential/codegen/dyn.zig`) and `T16b` (format generator: flags × width × conversion, zero-fill).
+
+5. **Step 5+: Remaining F1 lists in order (see §3.2 below & `research/lower.md`, `research/airpasses.md`, `research/vpi.md`):**
+   - **L12 (`lower.xfail` 342 lines):** Start with wrong numbers (`5 values`, `2 Air.Verify`, `60 tables row N`), then top `codes` clusters (`276 codes`) per `research/lower.md` §3 Phase 1 → Phase 2.
+   - **L13 (`comp.xfail` `rw-zero` 398 + `rw-lower` text/locations):** Diagnostic culprit labels, messages, notes (`research/airpasses.md`, `research/zero.md`).
+   - **L14 (VPI V0–V10):** 114 `not built` fixtures (`research/vpi.md`).
+   - **L15 (Digital):** `digital_exe.xfail` (47), `digital_device.xfail` (29), `sim.xfail` (11), `rtlil.xfail` (5, in `nix develop .#external`).
+   - **L16 (`TD1`)**: `--display=emit` on new driver.
+   - **L17 (`O1`)**: `vera-next --emit-osdi` over `lib/osdi_dyn` + 30/30 ngspice decks (`nix develop .#external`).
+   - **L18**: Any remaining tail to 0 → **G0** (`research/g0.md`, conformance 6,818/6,818 + `measure` F5–F11) → **C1–C8** (delete old pipeline, Zig layout audit F12) → **F3** (`diag_gaps.xfail` 726) → **F13** (ESPice port) → release via `publish`.
+   - **Standalone `main` PRs still to open:** DB1 old-side patch (`research/patches/vera-digital-bridge.patch`), L5 `zZiEval` derivative bug fix (`eea0677d`), and L11b `#136` once verified.
+
+---
+
+### 3.0 Hand-off, 2026-12-02 (historical; superseded by §3.0a above)
 
 **Merged and pushed on `claude/keen-brown-3l93e8`** (each gated on Zig 0.17.1; the only failures
 were the toolchain's: the `fill_f64`/`meet_plain` asm probe and the `amdgcn` SEGV in diff-kernels):

@@ -188,6 +188,14 @@ fn codegenHosts(g: Graph, step: *Build.Step) void {
     const Host = struct { host: []const u8, va: []const u8 };
     const hosts = [_]Host{
         .{ .host = "tests/host/integer_param_host.zig", .va = "tests/conformance/tests/verilog-a/ch03_data_types/integer_param_low32.va" },
+        .{ .host = "tests/host/timer_host.zig", .va = "tests/conformance/tests/verilog-a/ch05_analog_behavior/timer_fixed.va" },
+        .{ .host = "tests/host/timer_host.zig", .va = "tests/conformance/tests/verilog-a/ch05_analog_behavior/timer_dynamic.va" },
+        .{ .host = "tests/host/timer_host.zig", .va = "tests/conformance/tests/verilog-a/ch05_analog_behavior/timer_controls.va" },
+        .{ .host = "tests/host/timer_host.zig", .va = "tests/conformance/tests/verilog-a/ch05_analog_behavior/timer_body_controls.va" },
+        .{ .host = "tests/host/timer_host.zig", .va = "tests/conformance/tests/verilog-a/ch05_analog_behavior/timer_body_index_controls.va" },
+        .{ .host = "tests/host/timer_host.zig", .va = "tests/conformance/tests/verilog-a/ch05_analog_behavior/timer_body_function_controls.va" },
+        .{ .host = "tests/host/timer_host.zig", .va = "tests/conformance/tests/verilog-a/ch05_analog_behavior/timer_body_effect_controls.va" },
+        .{ .host = "tests/host/timer_host.zig", .va = "tests/conformance/tests/verilog-a/ch05_analog_behavior/timer_body_precomputed_controls.va" },
     };
     const names = [_][]const u8{ "sema", "air", "intern_pool", "vams", "codegen", "frontend", "diag", "vera" };
     var imports: [names.len]Build.Module.Import = undefined;
@@ -210,7 +218,7 @@ fn codegenHosts(g: Graph, step: *Build.Step) void {
             .{ .name = "contract", .module = byName(g.mods, "contract") },
             .{ .name = "device", .module = device },
         });
-        step.dependOn(&testRun(b, b.fmt("codegen-{s}", .{std.fs.path.stem(h.host)}), host, g.runner, g.results_dir).step);
+        step.dependOn(&testRun(b, b.fmt("codegen-{s}-{s}", .{ std.fs.path.stem(h.host), std.fs.path.stem(h.va) }), host, g.runner, g.results_dir).step);
     }
 }
 

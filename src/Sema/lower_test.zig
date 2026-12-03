@@ -1094,3 +1094,41 @@ test "A.6.2 an `initial` whose value is a `$clog2` call is a constant start valu
     try std.testing.expect(std.mem.find(u8, o.tables, "param") == null);
     try std.testing.expectEqual(@as(f64, 4.0), try o.value(0, 0, &.{1.0}));
 }
+
+test "§5.10.3.3 a timer's controls are read again at the end when its body moved them, an effect once" {
+    // By the clause: `tn` and `rate` are assigned after their events, `t0` is
+    // not; `f`'s copy-out (§4.7.2.3) happens at the call alone, so the body
+    // holds one addition for it, and none for a second evaluation.
+    var o = try lower(
+        \\module m(p);
+        \\  inout p; electrical p;
+        \\  parameter real per = 1u;
+        \\  real tn, t0, rate; integer n;
+        \\  analog function real f;
+        \\    input v; inout c; real v; integer c;
+        \\    begin c = c + 1; f = v; end
+        \\  endfunction
+        \\  analog begin
+        \\    t0 = per;
+        \\    @(timer(tn)) tn = tn + per;
+        \\    @(timer(t0, per)) n = 0;
+        \\    @(timer(0, rate * f(per, n))) rate = 2;
+        \\  end
+        \\endmodule
+    );
+    defer o.deinit();
+    const a = &o.analysis.?;
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    var timers: [3]Air.Inst.Index = undefined;
+    var k: usize = 0;
+    for (a.air.instructions.items(.tag), a.air.instructions.items(.data), 0..) |tag, data, i| {
+        if (tag != .call or a.air.extraData(Air.Call, data.ty_pl.payload).data.callee != @backingInt(vams.SysFn.Tag.timer)) continue;
+        timers[k] = @fromBackingInt(@intCast(i));
+        k += 1;
+    }
+    try std.testing.expectEqual(timers.len, k);
+    try std.testing.expectEqual(2, a.device.timers.items.len);
+    try std.testing.expectEqual(timers[0], a.device.timers.items[0].call);
+    try std.testing.expectEqual(timers[2], a.device.timers.items[1].call);
+    try std.testing.expectEqual(1, countTag(&o, .iadd));
+}

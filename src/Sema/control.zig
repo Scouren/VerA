@@ -29,6 +29,7 @@ const contrib = @import("contrib.zig");
 const syscall = @import("syscall.zig");
 const op = @import("op.zig");
 const condbr = @import("condbr.zig");
+const timer = @import("timer.zig");
 const Vir = vams.Vir;
 const Inst = Vir.Inst;
 const Block = Sema.Block;
@@ -444,7 +445,11 @@ fn eventExpr(s: *Sema, b: *Block, r: vams.Vir.Inst.Ref, src: Inst.Ref) Allocator
             const vargs = vir.list(Inst.Ref, c.args);
             if (!try eventArgs(s, b.unit, tag, vargs, src)) return null;
             const args = try s.arena.alloc(Air.Inst.Ref, vargs.len);
+            var once: timer.Once = .empty;
+            defer s.timer_once = null;
             for (vargs, args, 1..) |a, *o, k| {
+                // §5.10.3.3 the start and period are read again at the end.
+                s.timer_once = if (tag == .timer and k <= 2) &once else null;
                 if (a == .none) {
                     o.* = .fromIntern(.zero_real);
                     continue;
@@ -456,7 +461,19 @@ fn eventExpr(s: *Sema, b: *Block, r: vams.Vir.Inst.Ref, src: Inst.Ref) Allocator
                 }
                 o.* = try expr.coerce(s, b, v, .real);
             }
-            return try expr.call(s, b, @backingInt(tag), .integer, args);
+            s.timer_once = null;
+            const r2 = try expr.call(s, b, @backingInt(tag), .integer, args);
+            // A constant start and period are their own latest values.
+            if (tag == .timer and (args[0].toIndex() != null or args.len > 1 and args[1].toIndex() != null)) try s.timers.append(s.arena, .{
+                .call = r2.toIndex().?,
+                .unit = b.unit,
+                .binds = try b.unit.binds.clone(s.arena),
+                .gen_path = s.gen_path,
+                .block_path = b.path,
+                .args = .{ vargs[0], if (vargs.len > 1) vargs[1] else .none },
+                .once = once,
+            });
+            return r2;
         },
         .posedge, .negedge => {
             try s.fail(.E0704, b.unit.file, src, "", .{});

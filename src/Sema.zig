@@ -113,6 +113,10 @@ disciplines_loaded: bool = false,
 access_both: std.StringHashMapUnmanaged(void) = .empty,
 /// §9.4.1 the unconditional prints, minted at the end (syscall.zig).
 deferred: std.ArrayList(@import("Sema/syscall.zig").Deferred) = .empty,
+/// §5.10.3.3 the timers whose controls are read again at the end, and the
+/// calls that run once while one's start or period is lowered (timer.zig).
+timers: std.ArrayList(@import("Sema/timer.zig").Site) = .empty,
+timer_once: ?*@import("Sema/timer.zig").Once = null,
 /// The target of the `<+` whose right-hand side is being lowered (contrib.zig).
 contrib_target: ?@import("Sema/contrib.zig").Target = null,
 /// §4.5.2 operator unknowns minted so far, the `<k>` of `ddt$<k>` (op.zig).

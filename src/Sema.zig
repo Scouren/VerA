@@ -15,7 +15,7 @@
 //! - `pub const Config = struct` (`Roots`, `Override`)
 //! - `pub fn elaborate(zcu: *Zcu, config: Config) Allocator.Error!void`
 //! - `pub const Analysis = struct` (`Src`, `deinit`)
-//! - lowering's types: `pub const Ty`, `pub const Value`, `pub const Slot`, `pub const Bind`, `pub const Unit`, `pub const Bridged`, `pub const ContribKey`, `pub const Block` (`Loop`, `Label`, `restricted`, `child`)
+//! - lowering's types: `pub const Ty`, `pub const Value`, `pub const Slot`, `pub const Bind`, `pub const Unit`, `pub const Bridged`, `pub const PrimBridge`, `pub const ContribKey`, `pub const Block` (`Loop`, `Label`, `restricted`, `child`)
 //! - `pub fn analyze(zcu: *Zcu) Allocator.Error!?Analysis`
 //! - `pub fn addInst(s: *Sema, b: *Block, inst: Air.Inst) Allocator.Error!Air.Inst.Ref`
 //! - `pub fn setSrc(s: *Sema, i: Air.Inst.Index, file: Zcu.File.Index, src: Inst.Ref) Allocator.Error!void`
@@ -76,6 +76,10 @@ flow_rows: std.AutoHashMapUnmanaged([2]Air.Device.Node.Index, Air.Device.Node.In
 /// §7.8.4 each bridged child port to its bridge's lower net and (once
 /// bound) its connection's net (net.zig).
 bridged: std.AutoHashMapUnmanaged(struct { Zcu.Instance.Index, Vir.Inst.Index }, Bridged) = .empty,
+/// §7.8.5.1 one row per bridged primitive terminal: the bridge, the
+/// instance holding the primitive, and the net the terminal names there
+/// (portbind.zig's `bridgeNets` writes, `bindBridges` reads).
+prim_bridges: std.ArrayList(PrimBridge) = .empty,
 /// §5.4.3 a port's row to its port flow unknown (access.zig).
 port_rows: std.AutoHashMapUnmanaged(Air.Device.Node.Index, Air.Device.Node.Index) = .empty,
 /// Every spelling handed to a `device.nodes` row, so `net.appendNode` can
@@ -85,6 +89,9 @@ port_rows: std.AutoHashMapUnmanaged(Air.Device.Node.Index, Air.Device.Node.Index
 spellings: std.StringHashMapUnmanaged(void) = .empty,
 /// §5.6 a contribution target to its row (contrib.zig).
 contrib_rows: std.AutoHashMapUnmanaged(ContribKey, Air.Device.Contribution.Index) = .empty,
+/// §3.2 the `device.params` rows declared `integer` (param.zig,
+/// param_paramset.zig write; derive.zig wraps their run-time value to 32 bits).
+int32_rows: std.AutoHashMapUnmanaged(Air.Device.Param.Index, void) = .empty,
 /// Each `device.params` row's `arg` in the prologue, by row (decl.zig).
 param_args: std.ArrayList(Value) = .empty,
 /// How deep the expression being lowered nests (expr.zig).
@@ -168,6 +175,10 @@ pub const Config = struct {
     /// discipline is E0250 (`Sema/subset.zig`), and nothing elaborates
     /// after one.
     verilog_a: bool = false,
+    /// §7.4.4 how an undeclared net's discipline resolves: Annex F.2.1
+    /// (basic) or F.2.2 (detail, step 5 pushes a continuous parent's
+    /// discipline down).
+    discipline_resolution: enum { basic, detail } = .basic,
 
     /// Which uninstantiated modules elaborate. A device has one root
     /// (VAMS §6.2.2: the first such module); a simulation has every one
@@ -261,6 +272,13 @@ pub const Unit = struct {
     /// §7.3.1 the digital-owned values the analog blocks read, each a card
     /// row (discrete.zig).
     discrete: std.ArrayList(Inst.Index) = .empty,
+    /// §7.3.6.1 the event-assigned variables a digital process reads:
+    /// declaration to its assignment counter's slot (variable.zig writes,
+    /// control.assignTo reads). Only a counted variable has an entry.
+    counted: std.AutoHashMapUnmanaged(Inst.Index, Air.Inst.Index) = .empty,
+    /// `discrete`'s runs by `discrete.Kind`, in the old flattened order:
+    /// run k is `discrete.items[ends[k-1]..ends[k]]` (discrete.zig).
+    discrete_ends: [5]u32 = @splat(0),
     /// Its analog blocks are lowered (decl.zig).
     lowered: bool = false,
     /// A paramset instance's paramset scope: its declarations bound to
@@ -282,6 +300,13 @@ pub const Unit = struct {
     /// beside `layout`: every `decl.envOf` starts from them.
     values: []const InternPool.Index = &.{},
 };
+
+/// `Sema.prim_bridges`' row.
+pub const PrimBridge = struct { bridge: Zcu.Instance.Index, unit: Zcu.Instance.Index, net: Inst.Index };
+
+comptime {
+    assert(@sizeOf(PrimBridge) == 12);
+}
 
 /// One bridged port's two sides (`Sema.bridged`).
 pub const Bridged = struct { lower: Air.Device.Node.Index, upper: Air.Device.Node.Index, bridge: Zcu.Instance.Index };

@@ -10,6 +10,9 @@
 //!
 //! Contents:
 //! - `pub fn declare(s: *Sema, unit: *Sema.Unit) Allocator.Error!void`
+//! - `pub fn mfactorAlias(s: *Sema, unit: *Sema.Unit) Allocator.Error!void`
+//! - `pub fn addAliasRow(s: *Sema, unit: *Sema.Unit, name: []const u8, value: InternPool.Index, local: bool, src: Inst.Ref) Allocator.Error!Device.Param.Index`
+//! - `pub fn levelAliases(s: *Sema, scope: *Sema.Unit, body: Vir.Body, prefix: []const u8, hier: Zcu.Hier) Allocator.Error!void`
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -20,6 +23,7 @@ const Air = @import("air");
 const Sema = @import("../Sema.zig");
 const decl = @import("decl.zig");
 const eval = @import("eval.zig");
+const fold = @import("std_kernels").fold;
 const Zcu = @import("../Zcu.zig");
 const Vir = vams.Vir;
 const Inst = Vir.Inst;
@@ -38,6 +42,9 @@ pub fn declare(s: *Sema, unit: *Unit) Allocator.Error!void {
     var at: usize = 0;
     // The root's rows whose default reads a parameter.
     var derived: std.ArrayList(struct { Device.Param.Index, Vir.Body }) = .empty;
+    // The old `lowerParams`: the root's system aliases other than
+    // `$mfactor`'s come first (`$mfactor`'s last, `mfactorAlias`).
+    try systemAliases(s, unit, .geometry);
     for ([_]Vir.Body{ unit.module.params, unit.module.body }) |b| for (vir.body(b)) |i| {
         // A.7.1 a specify block's specparams: local rows of their folded
         // values, in declaration order (the old flattener's).
@@ -49,10 +56,6 @@ pub fn declare(s: *Sema, unit: *Unit) Allocator.Error!void {
                 const row = try addRow(s, unit, vir.string(p.name), p, .unspecified, value, sp.toRef());
                 try unit.binds.put(s.arena, decl.canonical(vir, sp), .{ .param = row });
             }
-            continue;
-        }
-        if (vir.instructions.items(.tag)[@backingInt(i)] == .aliasparam) {
-            try systemAlias(s, unit, i);
             continue;
         }
         if (vir.instructions.items(.tag)[@backingInt(i)] != .param) continue;
@@ -82,11 +85,74 @@ pub fn declare(s: *Sema, unit: *Unit) Allocator.Error!void {
         if (try @import("param_check.zig").stateRead(s, unit, p.value)) |what| try s.fail(.E0363, unit.file, i.toRef(), "`{s}` reads `{s}`", .{ vir.string(p.name), what });
         if (unit.prefix.len == 0) try derived.append(s.arena, .{ row, p.value });
     };
+    // The old `cloneParams`: below the root, after the module's parameters,
+    // a local row per `aliasparam` of a §9.18 system parameter holding the
+    // instance's value (`$mfactor`'s included).
+    if (unit.prefix.len != 0) {
+        const hier = zcu.instances.items(.hier)[@backingInt(unit.instance)];
+        try levelAliases(s, unit, unit.module.params, unit.prefix, hier);
+        try levelAliases(s, unit, unit.module.body, unit.prefix, hier);
+    }
     assert(s.param_args.items.len == s.device.params.len);
     for (derived.items) |x| try @import("derive.zig").expression(s, unit, x[0], x[1]);
 }
 
+/// The `aliasparam`s of a system parameter in `body` (of `scope`'s file):
+/// local real rows `<prefix><alias>` of `hier`'s values, bound in `scope`.
+pub fn levelAliases(s: *Sema, scope: *Unit, body: Vir.Body, prefix: []const u8, hier: Zcu.Hier) Allocator.Error!void {
+    const vir = scope.vir;
+    for (vir.body(body)) |i| {
+        if (vir.instructions.items(.tag)[@backingInt(i)] != .aliasparam) continue;
+        const a = decl.payloadOf(vir, Inst.Aliasparam, i);
+        const k = Zcu.SystemParam.fromName(vir.string(a.target)) orelse continue;
+        const row = try addAliasRow(s, scope, try std.fmt.allocPrint(s.arena, "{s}{s}", .{ prefix, vir.string(a.name) }), hier.get(k), true, i.toRef());
+        try scope.binds.put(s.arena, decl.canonical(vir, i), .{ .param = row });
+    }
+}
+
+/// A real row `name` of value `value` with no ranges (a §9.18 system
+/// parameter's alias), and its `arg` in the prologue; `src` is in `unit`'s
+/// file.
+pub fn addAliasRow(s: *Sema, unit: *Unit, name: []const u8, value: InternPool.Index, local: bool, src: Inst.Ref) Allocator.Error!Device.Param.Index {
+    const row: Device.Param.Index = @fromBackingInt(@intCast(s.device.params.len));
+    try s.device.params.append(s.gpa, .{
+        .name = try s.zcu.intern_pool.getString(s.gpa, name),
+        .ty = .real,
+        .local = local,
+        .default = value,
+        .ranges_start = @intCast(s.device.ranges.items.len),
+        .ranges_len = 0,
+        .instance = decl.rowInstance(unit.instance),
+        .derive = .none,
+    });
+    const arg = try s.air.addInst(s.gpa, .{ .tag = .arg, .data = .{ .ty_index = .{ .ty = decl.typeIndex(.real), .index = @backingInt(row) } } });
+    try s.setSrc(arg, unit.file, src);
+    try s.prologue.append(s.arena, arg);
+    try s.param_args.append(s.arena, .{ .ref = .fromIndex(arg), .ty = .real });
+    assert(s.param_args.items.len == s.device.params.len);
+    return row;
+}
+
+/// §3.4.7/§9.18 the root's `aliasparam` of `$mfactor`: its card row after
+/// every digital row (the old `declareAliasParams`, after
+/// `declareDiscreteInputs`). Run after `discrete.declare`.
+pub fn mfactorAlias(s: *Sema, unit: *Unit) Allocator.Error!void {
+    try systemAliases(s, unit, .mfactor);
+    assert(s.param_args.items.len == s.device.params.len);
+}
+
 // ---- private ----
+
+/// The root's system aliases of one kind: `$mfactor`'s or the others.
+const AliasKind = enum { geometry, mfactor };
+
+fn systemAliases(s: *Sema, unit: *Unit, which: AliasKind) Allocator.Error!void {
+    const vir = unit.vir;
+    if (unit.prefix.len != 0) return;
+    for ([_]Vir.Body{ unit.module.params, unit.module.body }) |b| for (vir.body(b)) |i| {
+        if (vir.instructions.items(.tag)[@backingInt(i)] == .aliasparam) try systemAlias(s, unit, i, which);
+    };
+}
 
 /// §3.4.1 "the type of a string parameter ... is mandatory" (E0346), and
 /// "it shall be an error to assign a numeric value to a parameter declared
@@ -111,29 +177,14 @@ fn checkType(s: *Sema, unit: *Unit, i: Inst.Index, p: Inst.Param) Allocator.Erro
 /// a hierarchical system parameter is a card row of Table 9-29's top-level
 /// value, and the root's reads of the parameter read it (the old
 /// `aliasSystemParam`); a later alias names the same row.
-fn systemAlias(s: *Sema, unit: *Unit, i: Inst.Index) Allocator.Error!void {
+fn systemAlias(s: *Sema, unit: *Unit, i: Inst.Index, which: AliasKind) Allocator.Error!void {
     if (unit.prefix.len != 0) return;
     const vir = unit.vir;
     const a = decl.payloadOf(vir, Inst.Aliasparam, i);
     const k = Zcu.SystemParam.fromName(vir.string(a.target)) orelse return;
+    if ((k == .mfactor) != (which == .mfactor)) return;
     if (s.sys_alias.get(k) != null) return;
-    const ip = &s.zcu.intern_pool;
-    const row: Device.Param.Index = @fromBackingInt(@intCast(s.device.params.len));
-    try s.device.params.append(s.gpa, .{
-        .name = try ip.getString(s.gpa, vir.string(a.name)),
-        .ty = .real,
-        .local = false,
-        .default = try decl.intern(s, .{ .real = k.initial() }),
-        .ranges_start = @intCast(s.device.ranges.items.len),
-        .ranges_len = 0,
-        .instance = decl.rowInstance(unit.instance),
-        .derive = .none,
-    });
-    const arg = try s.air.addInst(s.gpa, .{ .tag = .arg, .data = .{ .ty_index = .{ .ty = decl.typeIndex(.real), .index = @backingInt(row) } } });
-    try s.setSrc(arg, unit.file, i.toRef());
-    try s.prologue.append(s.arena, arg);
-    try s.param_args.append(s.arena, .{ .ref = .fromIndex(arg), .ty = .real });
-    s.sys_alias.set(k, row);
+    s.sys_alias.set(k, try addAliasRow(s, unit, vir.string(a.name), try decl.intern(s, .{ .real = k.initial() }), false, i.toRef()));
 }
 
 /// Appends one card row named `name` (under the unit's prefix) of value
@@ -149,13 +200,16 @@ fn addRow(s: *Sema, unit: *Unit, name: []const u8, p: Inst.Param, declared: Devi
         else => .real, // else: a real, or a value that did not fold
     };
     const row: Device.Param.Index = @fromBackingInt(@intCast(s.device.params.len));
+    if (p.flags.storage == .integer) try s.int32_rows.put(s.arena, row, {});
     const ranges_start: u32 = @intCast(s.device.ranges.items.len);
     for (unit.vir.list(Inst.ValueRange, p.ranges)) |r| try s.device.ranges.append(s.gpa, try rangeOf(s, unit, r));
     try s.device.params.append(s.gpa, .{
         .name = try ip.getString(s.gpa, try std.fmt.allocPrint(s.arena, "{s}{s}", .{ unit.prefix, name })),
         .ty = ty,
-        // §3.4.5 a localparam and a specparam are no card value.
-        .local = p.flags.local or p.flags.kind != .parameter or unit.prefix.len != 0,
+        // §3.4.5 a localparam and a specparam are no card value; nor is a
+        // root parameter a defparam set (the old `applyTopDefparams`).
+        .local = p.flags.local or p.flags.kind != .parameter or unit.prefix.len != 0 or
+            s.zcu.defparams.contains(.{ .instance = unit.instance, .name = try ip.getString(s.gpa, unit.vir.string(p.name)) }),
         .default = value,
         .ranges_start = ranges_start,
         .ranges_len = @intCast(s.device.ranges.items.len - ranges_start),
@@ -200,7 +254,8 @@ fn declareArray(s: *Sema, unit: *Unit, i: Inst.Index, p: Inst.Param, ty0: Device
     if (unit.binds.count() == before) return;
     const arr = unit.binds.get(decl.canonical(vir, i)).?.array;
     const values: []const InternPool.Index = switch (ip.indexToKey(value)) {
-        .aggregate => |a| a.elems,
+        // A copy: the pool's storage moves as `asType` interns.
+        .aggregate => |a| try s.arena.dupe(InternPool.Index, a.elems),
         else => &.{}, // else: no pattern folded; every element is undef
     };
     // T38: the root's rows, msb first, for `derive.array` below (the
@@ -237,12 +292,11 @@ fn asType(s: *Sema, ty: Device.Param.Type, v: InternPool.Index, zero: bool) Allo
     if (zero) return if (ty == .integer) .zero else .zero_real;
     const c = constOfIndex(s, v) orelse return v;
     return switch (ty) {
-        // §4.2.1.1 (I3/I4): `eval.toInteger` rounds and saturates at the
-        // 32-bit ceiling/floor instead of `lossyCast`'s 64-bit one, so an
-        // array element saturates the same way a scalar parameter's
-        // default does (`integer_conversion_saturates.va`); a NaN or an
-        // infinity (no literal folds to one) keeps `lossyCast`'s zero.
-        .integer => decl.intern(s, .{ .int = eval.toInteger(c) orelse 0 }),
+        // §4.2.1.1 (I3/I4): an element converts as a scalar `integer`
+        // parameter's default does (`eval.toInteger`, then §3.2's 32-bit
+        // wrap: the old `parameterConst`); a NaN or an infinity (no
+        // literal folds to one) is zero.
+        .integer => decl.intern(s, .{ .int = fold.wrap32(eval.toInteger(c) orelse 0) }),
         .real => decl.intern(s, .{ .real = c.asReal() }),
         .string, .unspecified => v,
     };

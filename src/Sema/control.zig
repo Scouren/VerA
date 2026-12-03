@@ -157,6 +157,13 @@ pub fn assignTo(s: *Sema, b: *Block, lhs_ref: Inst.Ref, v: Sema.Value, src: Inst
     if (b.nodiff and bind.slot.ty == .real) r = try expr.unOp(s, b, .dstop, r);
     if (op.isStatic(s, r, 0)) try s.static_slots.put(s.arena, bind.slot.alloc, {}) else _ = s.static_slots.remove(bind.slot.alloc);
     _ = try s.addInst(b, .{ .tag = .assign, .data = .{ .bin_op = .{ .lhs = .fromIndex(bind.slot.alloc), .rhs = r } } });
+    // §7.3.6.1 "an event occurs whenever a value is assigned": one more
+    // on the variable's counter (the old `countAssign`).
+    if (b.unit.counted.get(first)) |c| {
+        const n = try s.addInst(b, .{ .tag = .load, .data = .{ .un_op = .fromIndex(c) } });
+        const n1 = try expr.binOp(s, b, .iadd, n, .fromIntern(.one));
+        _ = try s.addInst(b, .{ .tag = .assign, .data = .{ .bin_op = .{ .lhs = .fromIndex(c), .rhs = n1 } } });
+    }
 }
 
 /// §5.10.3.1-§5.10.3.3 the shape of a monitored event's arguments (the old
@@ -630,7 +637,15 @@ fn local(s: *Sema, b: *Block, i: Inst.Index) Allocator.Error!void {
     const ty = decl.tyOf(v.flags.storage);
     if (v.dims.len != 0) {
         if (!fresh) return;
-        return decl.declareArray(s, b.unit, first, v.dims, ty);
+        try decl.declareArray(s, b.unit, first, v.dims, ty);
+        const bind = b.unit.binds.get(first) orelse return;
+        if (bind != .array) return;
+        // §5.3.2 a held array of a named block keeps its initializer once
+        // on `Instance`, as a held scalar local does.
+        if (b.path.len != 0 and b.unit.held.contains(first))
+            return variable.addHeld(s, try std.fmt.allocPrint(s.arena, "{s}{s}{s}", .{ b.unit.prefix, b.path, vir.string(v.name) }), bind, try variable.arrayPatternInit(s, b.unit, v.init, bind.array.slots.len));
+        if (v.init.len != 0) try variable.initLocalArray(s, b, v, bind.array);
+        return;
     }
     if (fresh) {
         const slot = try decl.addAlloc(s, ty);

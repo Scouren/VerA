@@ -102,9 +102,13 @@ pub fn lower(s: *Sema, b: *Block, c: Inst.SysCall, src: Inst.Ref) Allocator.Erro
                 return expr.poison;
             }
             if (tag == .@"$port_connected") return portConnected(s, b, args, src);
-            // §3.4.7 the root reads an aliased system parameter's card row.
-            if (@import("../Zcu.zig").SystemParam.fromName(name)) |k| if (s.sys_alias.get(k)) |row|
-                if (b.unit.instance == s.units.items[0].instance) return s.param_args.items[@backingInt(row)];
+            // §3.4.7 the root reads an aliased system parameter's card row,
+            // and a child composes its own value with it (§9.18 Table 9-29).
+            if (@import("../Zcu.zig").SystemParam.fromName(name)) |k| if (s.sys_alias.get(k)) |row| {
+                const top = s.param_args.items[@backingInt(row)];
+                if (b.unit.instance == s.units.items[0].instance) return top;
+                return .{ .ref = try hierRead(s, b, k, top.ref), .ty = .real };
+            };
             if (tag == .analysis and try refuseAnalysisArgs(s, b, args, src)) return expr.poison;
             if (tag == .@"$param_given") {
                 // §9.19 the argument is a parameter identifier.
@@ -136,7 +140,9 @@ pub fn lower(s: *Sema, b: *Block, c: Inst.SysCall, src: Inst.Ref) Allocator.Erro
             // flat 32 bits (T37) masked `4'shf`'s sign-extended -1 at the
             // wrong width (4294967295, clog2 32, not 15, clog2 4).
             const call_args = if (tag == .@"$clog2") blk: {
-                const width = sign.clog2Width(vir, args[0]) orelse 32;
+                var env = try decl.envOf(s, b.unit);
+                defer env.deinit();
+                const width = (try @import("eval_fn.zig").givenArgWidth(&env, args[0])) orelse sign.clog2Width(vir, args[0]) orelse 32;
                 break :blk try s.arena.dupe(Ref, &.{ refs[0], .fromIntern(try decl.intern(s, .{ .int = @as(i64, width) })) });
             } else refs;
             const host = try expr.call(s, b, @backingInt(tag), ty, call_args);

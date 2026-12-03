@@ -108,11 +108,13 @@ pub fn run(s: *Sema) Allocator.Error![]const Air.Inst.Index {
     try net.ports(s, &s.units.items[0]);
     s.device.num_ports = @intCast(s.device.nodes.len);
     for (s.units.items) |*u| try net.nets(s, u);
+    for (s.units.items) |*u| try net.implicitNets(s, u);
     for (s.units.items[1..]) |*u| try portbind.bindChildren(s, u);
     try net.signalFlowPorts(s);
     try portbind.bindBridges(s);
     for (s.units.items) |*u| try param.declare(s, u);
-    for (s.units.items) |*u| try discrete.declare(s, u);
+    for (std.enums.values(discrete.Kind)) |k| for (s.units.items) |*u| try discrete.declare(s, u, k);
+    try param.mfactorAlias(s, &s.units.items[0]);
     for (s.units.items[1..]) |*u| try @import("derive.zig").child(s, u);
     for (s.units.items) |*u| try @import("branch.zig").declare(s, u);
     for (s.units.items) |*u| try held.mark(s, u);
@@ -294,6 +296,7 @@ pub fn envOf(s: *Sema, unit: *Unit) Allocator.Error!eval.Env {
     errdefer env.deinit();
     if (builtin.mode == .debug) try checkLayout(s, unit, &env, elems);
     env.hier = zcu.instances.items(.hier)[@backingInt(unit.instance)];
+    env.given_flags = zcu.instances.items(.given)[@backingInt(unit.instance)];
     return env;
 }
 

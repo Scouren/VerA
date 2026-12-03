@@ -4,7 +4,10 @@
 //! charge sites and limit slots, held variables and prints), compared row
 //! for row by the caller. The old rows are read as the new side writes
 //! them: an instance's rows elaboration drops are left out, and an
-//! array's per-element held rows are one.
+//! array's per-element held rows are one. An old `held $rng.<k>.seed`/
+//! `.ready` pair, the §9.13 seed of a constant-seeded call site, is left
+//! out: the new device keeps that state per call site
+//! (`codegen/zig/random.zig`), and diff-codegen compares it.
 //! No LRM clause: this checks VerA's rewrite against VerA.
 //!
 //! Contents:
@@ -65,6 +68,8 @@ pub fn oldTables(arena: std.mem.Allocator, lw: *const Lowered, dropped: []const 
     try out.append(arena, try arena.print("charge_sites {d}", .{lw.charge_sites.items.len}));
     var last_held: []const u8 = "";
     for (lw.held_vars.items) |h| {
+        // No identifier starts with `$`: only the §9.13 seed rows match.
+        if (std.mem.startsWith(u8, h.name, "$rng.")) continue;
         const name = h.name[0 .. std.mem.findScalar(u8, h.name, '[') orelse h.name.len];
         if (under(name, dropped) or std.mem.eql(u8, name, last_held)) continue;
         last_held = name;

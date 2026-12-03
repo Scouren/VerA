@@ -1027,3 +1027,253 @@ test "§5.10.3.3 a timer's controls are read again at the end when its body move
     try std.testing.expectEqual(timers[2], a.device.timers.items[1].call);
     try std.testing.expectEqual(1, countTag(&o, .iadd));
 }
+
+test "§7.3.6.1 an event-assigned variable a digital process reads counts its assignments (`$assigned.<x>`)" {
+    // analog_event_variable_drives_continuous_assign.va: the digital
+    // `assign` sees an event at every analog assignment, changed or not;
+    // the old rows `held level`, `held $assigned.level`, and one increment
+    // per assignment.
+    var o = try lower(
+        \\module m(p);
+        \\  inout p; electrical p;
+        \\  real level;
+        \\  wire hi;
+        \\  assign hi = (level > 0.5);
+        \\  analog begin
+        \\    @(initial_step) level = 0.75;
+        \\    V(p) <+ hi;
+        \\  end
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    const a = &o.analysis.?;
+    const ip = &o.zcu.intern_pool;
+    const names = a.device.held.items(.name);
+    try std.testing.expectEqual(@as(usize, 2), names.len);
+    try std.testing.expectEqualStrings("level", ip.stringToSlice(names[0]));
+    try std.testing.expectEqualStrings("$assigned.level", ip.stringToSlice(names[1]));
+    try std.testing.expectEqual(@as(usize, 1), countTag(&o, .iadd));
+}
+
+test "§5.3.2 a named block's array read before written is held, with its initializer" {
+    // dynamic_multidim_scope.va's `inner.a` (the old `held inner.a`).
+    var o = try lower(
+        \\module m(p);
+        \\  inout p; electrical p;
+        \\  integer i;
+        \\  real r;
+        \\  analog begin
+        \\    begin : inner
+        \\      real a[0:1] = '{10.0, 11.0};
+        \\      i = 1;
+        \\      r = a[i];
+        \\      a[i] = 33.0;
+        \\    end
+        \\    I(p) <+ r * V(p);
+        \\  end
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    const a = &o.analysis.?;
+    const ip = &o.zcu.intern_pool;
+    const k = for (a.device.held.items(.name), 0..) |n, k| {
+        if (std.mem.eql(u8, ip.stringToSlice(n), "inner.a")) break k;
+    } else return error.TestUnexpectedResult;
+    try std.testing.expectEqual(@as(u32, 2), a.device.held.items(.count)[k]);
+    const elems = ip.indexToKey(a.device.held.items(.init)[k]).aggregate.elems;
+    try std.testing.expectEqual(@as(usize, 2), elems.len);
+    for (elems, [_]f64{ 10, 11 }) |e, want| try std.testing.expectEqual(want, ip.indexToKey(e).float);
+}
+
+test "§4.7.2.3 a string function's unassigned return is the empty string, an Air string" {
+    var o = try lower(
+        \\module m(p);
+        \\  inout p; electrical p;
+        \\  string t;
+        \\  analog function string f; input x; real x; begin end endfunction
+        \\  analog begin t = f(1.0); I(p) <+ V(p); end
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    const a = &o.analysis.?;
+    try std.testing.expect((try Air.Verify.verify(std.testing.allocator, a.air, &o.zcu.intern_pool)) == null);
+}
+
+/// The `net` rows of `body`, in order, against `want`.
+fn expectNets(comptime body: []const u8, want: []const []const u8) !void {
+    var o = try lower(body);
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    const d = &o.analysis.?.device;
+    var got: std.ArrayList([]const u8) = .empty;
+    for (d.nodes.items(.name), d.nodes.items(.kind)) |n, k| if (k == .net) try got.append(o.arena.allocator(), o.zcu.intern_pool.stringToSlice(n));
+    try std.testing.expectEqual(want.len, got.items.len);
+    for (want, got.items) |w, g| try std.testing.expectEqualStrings(w, g);
+}
+
+test "§2.7.1 an escaped name's `.` is no path: `u.\\x.y ` and `u.x.y` are two nodes" {
+    // escaped_period_is_not_a_path.va (the old parser's space for the `.`).
+    try expectNets(
+        \\module leaf(q); inout q; electrical q; electrical y;
+        \\  analog I(q, y) <+ V(q, y);
+        \\endmodule
+        \\module mid(p); inout p; electrical p; electrical \x.y ;
+        \\  leaf x(p);
+        \\  analog I(p, \x.y ) <+ V(p, \x.y );
+        \\endmodule
+        \\module top(a); inout a; electrical a;
+        \\  mid u(a);
+        \\  analog V(a) <+ 3.0;
+        \\endmodule
+    , &.{ "a", "u.x y", "u.x.y" });
+}
+
+test "§2.7.1 an escaped `\\bus[0] ` is no element of the vector `bus`" {
+    // escaped_name_vs_vector_element.va (the old `netKey` keeps its `\`).
+    try expectNets(
+        \\module top(a); inout a; electrical a;
+        \\  electrical [0:1] bus;
+        \\  electrical \bus[0] ;
+        \\  analog begin I(a, bus[0]) <+ V(a, bus[0]); I(a, \bus[0] ) <+ V(a, \bus[0] ); end
+        \\endmodule
+    , &.{ "a", "bus[0]", "bus[1]", "\\bus[0]" });
+}
+
+test "Annex F.2.1 an out-of-context declaration declares no net of its own" {
+    // out_of_context_declaration.va: `ca.p` is the child's port, no row here.
+    try expectNets(
+        \\module c(p); inout p; electrical p; endmodule
+        \\module top(a); inout a; electrical a;
+        \\  c ca(a);
+        \\  electrical ca.p;
+        \\  analog I(a) <+ V(a);
+        \\endmodule
+    , &.{"a"});
+}
+
+test "§7.2.2 a child port on a parent variable or a digital-owned net is no node" {
+    // specify_paths_design_runs.va's `reg a` and real_value_inout_port_accepted.va's
+    // `wreal w` (the old flattener renames the port to the parent's name).
+    try expectNets(
+        \\module kid(a); input a; endmodule
+        \\module top(p); inout p; electrical p;
+        \\  reg a;
+        \\  kid u(a);
+        \\  analog I(p) <+ V(p);
+        \\endmodule
+    , &.{"p"});
+    try expectNets(
+        \\module top(p); inout p; electrical p;
+        \\  wreal w;
+        \\  io u(w);
+        \\  analog I(p) <+ w * V(p);
+        \\endmodule
+        \\module io(p); inout wreal p; assign p = 2.25; endmodule
+    , &.{"p"});
+}
+
+test "§7.8.5.1 a primitive terminal's connect module has its discrete net" {
+    // digital_primitive_on_mixed_net_with_default_discipline.va: the old
+    // `insert.plan` adds the bridge's segment net after the declared ones.
+    // `default_discipline logic` over the whole source, as the fixture's.
+    var o = try lowerWith(
+        \\discipline logic; domain discrete; enddiscipline
+        \\connectmodule br(d, e); inout d, e; logic d; electrical e; endmodule
+        \\module top(p, n); inout p, n; electrical p, n;
+        \\  wire a, b;
+        \\  and g1(p, a, b);
+        \\  analog I(p, n) <+ 0.0;
+        \\endmodule
+        \\connectrules r; connect br; endconnectrules
+    , .{ .disciplines = &.{.{ .at = 0, .qualifier = null, .discipline = "logic" }} });
+    defer o.deinit();
+    const d = &(o.analysis orelse return error.TestUnexpectedResult).device;
+    var last: []const u8 = "";
+    for (d.nodes.items(.name), d.nodes.items(.kind)) |n, k| if (k == .net) {
+        last = o.zcu.intern_pool.stringToSlice(n);
+    };
+    try std.testing.expectEqualStrings("p__br__logic.d", last);
+}
+
+test "§3.6.5/Annex F an implicit net is a row where the first disciplined port reaches it" {
+    // The old binary's rows (`resolveDiscipline` adds the net while binding
+    // that port, depth first); research/plan/lower-numbers.md LN3.
+    try expectNets(
+        \\module top; leaf u1(n1); leaf u2(n2); endmodule
+        \\module leaf(out); inout out; electrical out, x;
+        \\  analog I(out, x) <+ V(out, x);
+        \\endmodule
+    , &.{ "n1", "u1.x", "n2", "u2.x" });
+    try expectNets(
+        \\module top; mid m(n1); endmodule
+        \\module mid(out); inout out; electrical y;
+        \\  leaf l(out);
+        \\  analog I(y) <+ V(y);
+        \\endmodule
+        \\module leaf(out); inout out; electrical out, x;
+        \\  analog I(out, x) <+ V(out, x);
+        \\endmodule
+    , &.{ "m.y", "n1", "m.l.x" });
+}
+
+/// The `param` rows of `body`'s tables, in order, against `want`.
+fn expectParams(comptime body: []const u8, want: []const []const u8) !void {
+    var o = try lower(body);
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    var got: std.ArrayList([]const u8) = .empty;
+    var lines = std.mem.tokenizeScalar(u8, o.tables, '\n');
+    while (lines.next()) |l| if (std.mem.cutPrefix(u8, l, "param ")) |n| try got.append(o.arena.allocator(), n);
+    try std.testing.expectEqual(want.len, got.items.len);
+    for (want, got.items) |w, g| try std.testing.expectEqualStrings(w, g);
+}
+
+test "§7.3.1 the digital rows come by owner kind over the whole design: assignments, then processes" {
+    // The old `declareDiscreteInputs` over the flattened design: `u.w`, `a`, `u.r`.
+    try expectParams(
+        \\module top(p); inout p; electrical p;
+        \\  reg a;
+        \\  initial #1 a = 1;
+        \\  kid u();
+        \\  analog I(p) <+ a * V(p);
+        \\endmodule
+        \\module kid;
+        \\  wire w; reg r; real x;
+        \\  assign w = r;
+        \\  initial #1 r = 1;
+        \\  analog x = w + r;
+        \\endmodule
+    , &.{ "u.w", "a", "u.r" });
+}
+
+test "§7.2.2/§6.6 an `always` inside a generate block makes the module mixed" {
+    // generate_block_event_declaration.va: `hits` is a digital row.
+    try expectParams(
+        \\module top(p); inout p; electrical p;
+        \\  integer hits;
+        \\  initial hits = 0;
+        \\  generate if (1) begin : g
+        \\    always #1 hits = hits + 1;
+        \\  end endgenerate
+        \\  analog I(p) <+ hits * V(p);
+        \\endmodule
+    , &.{"hits"});
+}
+
+test "A.6.2 an `initial` whose value is a `$clog2` call is a constant start value" {
+    // ieee_1364_system_functions_in_both_contexts.va: no row, k starts at 4.
+    var o = try lower(
+        \\module top(p); inout p; electrical p;
+        \\  integer k;
+        \\  initial k = $clog2(9);
+        \\  analog I(p) <+ k * V(p);
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    try std.testing.expect(std.mem.find(u8, o.tables, "param") == null);
+    try std.testing.expectEqual(@as(f64, 4.0), try o.value(0, 0, &.{1.0}));
+}

@@ -36,6 +36,7 @@ const Zcu = @import("../Zcu.zig");
 const cycle = @import("cycle.zig");
 const netlist = @import("netlist.zig");
 const eval = @import("eval.zig");
+const sign = @import("sign.zig");
 const paramset = @import("paramset.zig");
 const discipline = @import("discipline.zig");
 const library = @import("library.zig");
@@ -126,6 +127,7 @@ pub fn run(s: *Sema, roots: []const Zcu.Decl) Allocator.Error!defparams.Waiting 
         zcu.ports.shrinkRetainingCapacity(0);
         zcu.defparams.clearRetainingCapacity();
         zcu.defparam_sources.clearRetainingCapacity();
+        zcu.ps_levels.shrinkRetainingCapacity(0);
         zcu.failed.shrinkRetainingCapacity(failed_before);
         var w: Walk = .{ .s = s, .zcu = zcu, .late = &late, .went_up = &went_up };
         var k = roots.len;
@@ -190,6 +192,7 @@ pub fn applyGivens(s: *Sema, env: *Env, file: Zcu.File.Index, src: Inst.Ref, giv
         const gop = try env.given.getOrPut(s.gpa, p);
         if (gop.found_existing) try s.failRule(.{ .rule = .param_twice, .name = vir.string(payloadOf(vir, Inst.Param, p).name), .part = at }, .E0908, file, src, "`{s}` and its alias are both given a value", .{vir.string(payloadOf(vir, Inst.Param, p).name)});
         gop.value_ptr.* = g.value;
+        if (g.expr != .none) if (sign.clog2Width(s.zcu.fileVir(file), g.expr)) |w| try env.given_width.put(s.gpa, p, @intCast(@min(w, 255)));
         try env.spelling.put(s.gpa, p, if (g.name == .empty) vir.string(payloadOf(vir, Inst.Param, p).name) else ip.stringToSlice(g.name));
     }
 }
@@ -330,6 +333,7 @@ fn instantiate(w: *Walk, p: Pending) Allocator.Error!void {
     const ports = try bindPorts(s, p, vir, m, row.name);
     try zcu.instances.append(s.gpa, .{ .module = picked.module, .parent = p.parent, .name = p.name, .params = params, .paramset = picked.paramset, .paramset_params = picked.own, .given = given, .src = p.src, .hier = env.hier, .ports = ports });
     assert(zcu.instances.len == @backingInt(index) + 1);
+    for (picked.levels) |l| try zcu.ps_levels.append(s.gpa, .{ .instance = index, .paramset = l.paramset, .params = l.params, .hier = l.hier });
     const gop = try zcu.instance_map.getOrPut(s.gpa, key);
     if (!gop.found_existing) gop.value_ptr.* = index;
     // A defparam is used when its instance exists (E0907 otherwise).

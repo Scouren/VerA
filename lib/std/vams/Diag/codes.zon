@@ -55,11 +55,11 @@
         ,
     },
     .E0103 = .{
-        .key = "AMS-10a",
+        .key = "AMS-10.1a",
         .tag = "expected_directive_macro_name_after",
         .kind = .rule,
         .std = .ams,
-        .clause = "10",
+        .clause = "10.1",
         .title = "expected a directive or macro name after '`'",
         .lrm = "10",
         .explain =
@@ -236,6 +236,7 @@
         .kind = .rule,
         .std = .ams,
         .clause = "10.4",
+        .also = "V2005-19.3",
         .title = "undefined macro",
         .lrm = "10.4",
         .explain =
@@ -272,6 +273,7 @@
         .kind = .rule,
         .std = .ams,
         .clause = "10.4",
+        .also = "V2005-19.3",
         .title = "macro argument count mismatch",
         .lrm = "10.4",
         .explain =
@@ -287,6 +289,7 @@
         .kind = .rule,
         .std = .ams,
         .clause = "10.4",
+        .also = "V2005-19.3",
         .title = "recursive macro expansion",
         .lrm = "10.4",
         .explain =
@@ -569,6 +572,7 @@
         .kind = .rule,
         .std = .ams,
         .clause = "2.6",
+        .also = "V2005-3.5.1",
         .title = "invalid number literal",
         .lrm = "2.6",
         .explain =
@@ -604,6 +608,7 @@
         .kind = .rule,
         .std = .ams,
         .clause = "10.6",
+        .also = "V2005-19.11",
         .title = "unsupported keyword set",
         .lrm = "10.6",
         .explain =
@@ -645,6 +650,7 @@
         .kind = .rule,
         .std = .ams,
         .clause = "2.7",
+        .also = "V2005-3.6",
         .title = "a string literal may not span lines",
         .lrm = "2.7",
         .explain =
@@ -694,6 +700,7 @@
         .kind = .rule,
         .std = .v2005,
         .clause = "19.2",
+        .also = "AMS-10.1",
         .title = "`default_nettype takes one net type",
         .lrm = "10.1",
         .explain =
@@ -745,6 +752,7 @@
         .kind = .rule,
         .std = .v2005,
         .clause = "19.8",
+        .also = "AMS-10.1",
         .title = "malformed `timescale",
         .lrm = "10.1",
         .explain =
@@ -773,6 +781,7 @@
         .kind = .rule,
         .std = .ams,
         .clause = "10.4",
+        .also = "V2005-19.3",
         .title = "a compiler directive cannot be a macro name",
         .lrm = "10.4",
         .explain =
@@ -792,6 +801,7 @@
         .kind = .rule,
         .std = .v2005,
         .clause = "19.5",
+        .also = "AMS-10.1",
         .title = "text after the `include file name",
         .lrm = "10.1",
         .explain =
@@ -811,6 +821,7 @@
         .kind = .rule,
         .std = .ams,
         .clause = "10.4",
+        .also = "V2005-19.3",
         .title = "macro text splits a string literal",
         .lrm = "10.4",
         .explain =
@@ -1250,11 +1261,11 @@
         ,
     },
     .E0214 = .{
-        .key = "AMS-5.6a",
+        .key = "AMS-A-f",
         .tag = "expected_2",
-        .kind = .rule,
+        .kind = .syntax,
         .std = .ams,
-        .clause = "5.6",
+        .clause = "A",
         .title = "expected '<+' or '='",
         .lrm = "5.6",
         .explain =
@@ -1576,6 +1587,7 @@
         .kind = .rule,
         .std = .ams,
         .clause = "6.6",
+        .also = "V2005-A.4.2",
         .title = "a generate region inside another generate region",
         .lrm = "6.6",
         .explain =
@@ -1690,6 +1702,7 @@
         .kind = .rule,
         .std = .ams,
         .clause = "A.1.1",
+        .also = "V2005-A.1.2",
         .title = "library map text in a source file",
         .lrm = "A.1.1",
         .explain =
@@ -1724,6 +1737,7 @@
         .kind = .rule,
         .std = .ams,
         .clause = "A.5.3",
+        .also = "V2005-8.1.6",
         .title = "a UDP table symbol is outside the alphabet its column admits",
         .lrm = "A.5.3",
         .explain =
@@ -1821,6 +1835,7 @@
         .kind = .rule,
         .std = .v2005,
         .clause = "19.6",
+        .also = "AMS-10.1",
         .title = "`resetall inside a module",
         .lrm = "10.1",
         .explain =
@@ -1902,7 +1917,7 @@
         ,
     },
     .E0240 = .{
-        .key = "AMS-A-f",
+        .key = "AMS-A-g",
         .tag = "not_module_item",
         .kind = .syntax,
         .std = .ams,
@@ -2010,6 +2025,7 @@
         .kind = .rule,
         .std = .v2005,
         .clause = "13.2",
+        .also = "V2005-A.1.1",
         .title = "library map refused",
         .lrm = "IEEE 1364-2005 13.2",
         .explain =
@@ -2382,6 +2398,7 @@
         .kind = .rule,
         .std = .ams,
         .clause = "A.6.3",
+        .also = "V2005-9.8.3",
         .title = "a declaration in an unnamed block",
         .lrm = "A.6.3",
         .explain =
@@ -2985,11 +3002,11 @@
         ,
     },
     .E0318 = .{
-        .key = "AMS-4.2.9a",
+        .key = "AMS-4.2.1a",
         .tag = "bitwise_operator_requires_integer_operands",
         .kind = .rule,
         .std = .ams,
-        .clause = "4.2.9",
+        .clause = "4.2.1",
         .title = "bitwise operator requires integer operands",
         .lrm = "4.2.9",
         .explain =
@@ -3056,11 +3073,11 @@
         ,
     },
     .E0322 = .{
-        .key = "AMS-4.2.9b",
+        .key = "AMS-4.2.1b",
         .tag = "bitwise_shift_operators_require_integer",
         .kind = .rule,
         .std = .ams,
-        .clause = "4.2.9",
+        .clause = "4.2.1",
         .title = "bitwise and shift operators require integer operands",
         .lrm = "4.2.9",
         .explain =
@@ -3789,6 +3806,7 @@
         .kind = .rule,
         .std = .ams,
         .clause = "2.9",
+        .also = "V2005-3.8",
         .title = "illegal attribute value",
         .lrm = "2.9",
         .explain =
@@ -3906,6 +3924,7 @@
         .kind = .rule,
         .std = .ams,
         .clause = "3.4.2",
+        .also = "AMS-6.4.2",
         .title = "overridden parameter value is outside its range",
         .lrm = "3.4.2",
         .explain =
@@ -4098,7 +4117,7 @@
         ,
     },
     .E0369 = .{
-        .key = "AMS-4.2.1a",
+        .key = "AMS-4.2.1c",
         .tag = "case_equality_real_operand",
         .kind = .rule,
         .std = .ams,
@@ -4446,11 +4465,11 @@
         ,
     },
     .E0408 = .{
-        .key = "AMS-5.6b",
+        .key = "AMS-5.6.1a",
         .tag = "contribution_target_must_branch_access",
         .kind = .rule,
         .std = .ams,
-        .clause = "5.6",
+        .clause = "5.6.1",
         .title = "contribution target must be a branch access",
         .lrm = "5.6",
         .explain =
@@ -5191,11 +5210,11 @@
         ,
     },
     .E0502 = .{
-        .key = "AMS-4.5.3a",
+        .key = "AMS-4.5.15b",
         .tag = "ddt_requires_argument",
         .kind = .rule,
         .std = .ams,
-        .clause = "4.5.3",
+        .clause = "4.5.15",
         .title = "ddt() requires an argument",
         .lrm = "4.5.3",
         .explain = "`ddt(expr)` differentiates its operand with respect to time.",
@@ -5229,11 +5248,11 @@
         ,
     },
     .E0505 = .{
-        .key = "AMS-4.5.14a",
+        .key = "AMS-4.5.15c",
         .tag = "analog_operator_does_not_accept",
         .kind = .rule,
         .std = .ams,
-        .clause = "4.5.14",
+        .clause = "4.5.15",
         .title = "analog operator does not accept an empty argument",
         .lrm = "4.5.14",
         .explain =
@@ -5331,6 +5350,7 @@
         .kind = .rule,
         .std = .ams,
         .clause = "4.7.3",
+        .also = "AMS-4.7.2",
         .title = "wrong number of arguments to an analog function",
         .lrm = "4.7.2",
         .explain =
@@ -5381,6 +5401,7 @@
         .kind = .rule,
         .std = .ams,
         .clause = "5.8.1",
+        .also = "AMS-4.5.15",
         .title = "analog operator under a condition that can change during the solve",
         .lrm = "5.8.1",
         .explain =
@@ -5426,11 +5447,11 @@
         ,
     },
     .E0515 = .{
-        .key = "AMS-4.5a",
+        .key = "unsup-AMS-4.5.14a",
         .tag = "analog_operator_control_argument_not",
-        .kind = .rule,
+        .kind = .unsup,
         .std = .ams,
-        .clause = "4.5",
+        .clause = "4.5.14",
         .title = "analog operator control argument is not a constant or parameter expression",
         .lrm = "4.5",
         .explain =
@@ -5464,7 +5485,7 @@
         ,
     },
     .E0516 = .{
-        .key = "AMS-4.5b",
+        .key = "AMS-4.5a",
         .tag = "analog_operator_argument_outside_range",
         .kind = .rule,
         .std = .ams,
@@ -6052,11 +6073,12 @@
         ,
     },
     .E0540 = .{
-        .key = "AMS-4.5.11a",
+        .key = "AMS-4.5.11.1a",
         .tag = "filter_root_coefficient_vector_violates",
         .kind = .rule,
         .std = .ams,
-        .clause = "4.5.11",
+        .clause = "4.5.11.1",
+        .also = "AMS-4.5.11.3",
         .title = "filter root or coefficient vector violates a Laplace or Z-transform filter rule",
         .lrm = "4.5.11",
         .explain =
@@ -6105,11 +6127,11 @@
         ,
     },
     .E0573 = .{
-        .key = "AMS-4.6.4b",
+        .key = "AMS-4.6.4.1a",
         .tag = "noise_source_label_not_string",
         .kind = .rule,
         .std = .ams,
-        .clause = "4.6.4",
+        .clause = "4.6.4.1",
         .title = "noise source label is not a string",
         .lrm = "4.6.4",
         .explain =
@@ -6554,6 +6576,7 @@
         .kind = .rule,
         .std = .ams,
         .clause = "5.8",
+        .also = "AMS-5.10.3.1",
         .title = "event control statement under a runtime condition or in a loop",
         .lrm = "5.8",
         .explain =
@@ -6780,11 +6803,11 @@
         ,
     },
     .E0808 = .{
-        .key = "AMS-G.1a",
+        .key = "AMS-9a",
         .tag = "retired_verilog_v1_0_spelling",
         .kind = .rule,
         .std = .ams,
-        .clause = "G.1",
+        .clause = "9",
         .title = "retired Verilog-A v1.0 spelling",
         .lrm = "G.1",
         .explain =
@@ -7005,11 +7028,11 @@
         ,
     },
     .E0815 = .{
-        .key = "AMS-9.21a",
+        .key = "AMS-9.21.2a",
         .tag = "table_model_data_source_control",
         .kind = .rule,
         .std = .ams,
-        .clause = "9.21",
+        .clause = "9.21.2",
         .title = "$table_model data source or control string",
         .lrm = "9.21",
         .explain =
@@ -7403,6 +7426,7 @@
         .kind = .rule,
         .std = .ams,
         .clause = "6.2.2",
+        .also = "AMS-E.3.1",
         .title = "instance names no module",
         .lrm = "6.2.2",
         .explain =
@@ -8193,11 +8217,11 @@
         ,
     },
     .E1148 = .{
-        .key = "V2005-15.1a",
+        .key = "V2005-15.2a",
         .tag = "timing_check_limit_not_non",
         .kind = .rule,
         .std = .v2005,
-        .clause = "15.1",
+        .clause = "15.2",
         .title = "a timing check limit that is not a non-negative constant",
         .lrm = "IEEE 1364-2005 15.1",
         .explain =
@@ -8322,9 +8346,9 @@
         .explain = "A `$readmemb`/`$readmemh` call with no start or finish argument met an `@` address outside the memory's declared range. The clause's error for an address outside the load range applies only when the task gives addresses, so VerA does not stop the load: the words at addresses outside the memory are skipped, and loading continues at the next in-range address. The warning names the first such address (specification/Vague_Decisions.md VD-040).",
     },
     .W1157 = .{
-        .key = "lint-readmem-stopped",
+        .key = "V2005-17.2.9c",
         .tag = "lint_readmem_stopped",
-        .kind = .lint,
+        .kind = .rule,
         .std = .v2005,
         .clause = "17.2.9",
         .severity = .warning,
@@ -8374,7 +8398,7 @@
         .explain = "With --negative-timing, $setuphold and $recrem take negative limits through delayed copies of their signals, one delay per signal per instance, chosen so every adjusted limit is non-negative. A set of limits whose windows contradict each other (a setup and hold summing below zero around a cycle of signals) has no such delays. §15.5.1: \"the problem shall be resolved by changing the smallest negative limit value to 0\"; VerA does that, warns once per change, and solves again.",
     },
     .W1199 = .{
-        .key = "V2005-15.2a",
+        .key = "V2005-15.2b",
         .tag = "timing_violation",
         .kind = .rule,
         .std = .v2005,
@@ -9489,9 +9513,9 @@
         ,
     },
     .E1272 = .{
-        .key = "V2005-12.2.2.1a",
+        .key = "unsup-V2005-12.2.2.1b",
         .tag = "ordered_parameter_overrides_module_declares",
-        .kind = .rule,
+        .kind = .unsup,
         .std = .v2005,
         .clause = "12.2.2.1",
         .title = "more ordered parameter overrides than the module declares",
@@ -10310,11 +10334,11 @@
         ,
     },
     .E0887 = .{
-        .key = "AMS-9.5a",
+        .key = "AMS-9b",
         .tag = "wrong_number_arguments_system_task",
         .kind = .rule,
         .std = .ams,
-        .clause = "9.5",
+        .clause = "9",
         .title = "wrong number of arguments to a system task or function",
         .lrm = "9.5",
         .explain =
@@ -10667,6 +10691,7 @@
         .kind = .rule,
         .std = .ams,
         .clause = "9.4.2",
+        .also = "V2005-17.1.1.1",
         .title = "a flag, width or precision written on `%%`",
         .lrm = "9.4.2",
         .explain =
@@ -10691,6 +10716,7 @@
         .kind = .rule,
         .std = .ams,
         .clause = "9.4.7",
+        .also = "V2005-17.1.1.2",
         .title = "a C format flag on a digital-context conversion that is not a real one",
         .lrm = "9.4.7",
         .explain =

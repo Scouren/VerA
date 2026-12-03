@@ -259,7 +259,8 @@ fn worker(s: *Shared) void {
     while (true) {
         const k = s.next.fetchAdd(1, .monotonic);
         if (k >= s.fixtures.len) return;
-        _ = arena_state.reset(.retain_capacity);
+        // Cap retained arena per worker so one giant device/transcript does not pin tens of MiB across every thread.
+        _ = arena_state.reset(.{ .retain_with_limit = 4 << 20 });
         const out = one(arena_state.allocator(), s, k) catch |e| {
             s.lock.lockUncancelable(s.io);
             defer s.lock.unlock(s.io);

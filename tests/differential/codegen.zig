@@ -292,6 +292,7 @@ fn runAll() !void {
     const arena = arena_state.allocator();
     const xfail = try readList(arena, io, "tests/differential/codegen.xfail");
     const lower_listed = try readList(arena, io, "tests/differential/lower.xfail");
+    var decls: Decls = try .read(arena, io);
     const filter = options.codegen_filter;
     var rulings = try settle.Rulings.read(arena, io, repo_env.repoRoot(), "codegen");
     // A ruling on a fixture the filter leaves out is not stale.
@@ -329,6 +330,7 @@ fn runAll() !void {
                 tally.roots += n.roots;
                 const ruled: ?Ruled = if (rulings.get(rel)) |r| try .parse(arena, r.expected, try citedBy(arena, source)) else null;
                 try ready.append(arena, .{ .rel = rel, .old = old, .new = n.text, .ver = n.versioned, .card = n.card, .ruled = ruled });
+                if (try decls.differ(arena, try sides.declNames(arena, old), try sides.declNames(arena, n.text))) |why| try whys.put(arena, rel, why);
             },
         }
     }
@@ -358,7 +360,7 @@ fn runAll() !void {
         }
         const group = ready.items[at..end];
         at = end;
-        try runBatch(gpa, arena, io, &qs, work, batch, group, &rulings, &tally, &whys);
+        try runBatch(gpa, arena, io, &qs, work, batch, group, &rulings, &decls, &tally, &whys);
     }
     if (!options.codegen_keep) Io.Dir.cwd().deleteTree(io, work) catch {};
 
@@ -385,6 +387,11 @@ fn runAll() !void {
         try out.writer.print("{s} {s}: {s}\n", .{ if (agreed) "XPASS" else "STALE", rel, if (agreed) "agrees now; delete its codegen.xfail line" else "codegen.xfail names a fixture that was not compared" });
     }
     tally.failed += try rulings.finish(&out.writer);
+    // Under a filter a listed difference may sit in a fixture left out.
+    if (filter.len == 0) for (decls.listed.keys()) |key| if (!decls.seen.contains(key)) {
+        tally.failed += 1;
+        try out.writer.print("XPASS declaration {s}: no fixture differs so; delete its codegen.decls line\n", .{key});
+    };
     tally.agreed = tally.compared - countCompared(&whys, ready.items);
     // The measured fast-math bound per versioned fixture that moved.
     for (tally.ulps.items) |u| if (u.value != 0 or u.lane != 0) try out.writer.print("ulps {d} values, {d} lanes: {s}\n", .{ u.value, u.lane, u.rel });
@@ -452,7 +459,7 @@ fn cacheEntries(io: Io, cache_dir: ?[]const u8) u32 {
 /// Builds one library of `group`'s old and new devices, loads it, and
 /// compares each fixture's two at `points` points; a disagreement goes to
 /// `whys`.
-fn runBatch(gpa: Allocator, arena: Allocator, io: Io, qs: *[2]link.Queue, work: []const u8, batch: u32, group: []const Ready, rulings: *settle.Rulings, tally: *Tally, whys: *std.StringArrayHashMapUnmanaged([]const u8)) !void {
+fn runBatch(gpa: Allocator, arena: Allocator, io: Io, qs: *[2]link.Queue, work: []const u8, batch: u32, group: []const Ready, rulings: *settle.Rulings, decls: *Decls, tally: *Tally, whys: *std.StringArrayHashMapUnmanaged([]const u8)) !void {
     tally.compared += @intCast(group.len);
     const dir = try arena.print("{s}/b{d}", .{ work, batch });
     try Io.Dir.cwd().createDirPath(io, dir);
@@ -584,7 +591,14 @@ fn runBatch(gpa: Allocator, arena: Allocator, io: Io, qs: *[2]link.Queue, work: 
             const why = try compareIsolated(arena, rn, old_fn, new_fn, ver_fn, &cwds, tally, &seen) orelse
                 try filesDiffer(arena, io, &cwds, ver_fn != null) orelse
                 if (rn.ruled) |ru| try rulings.settle(arena, r.rel, ru.cited, try ru.got(arena, seen)) else null;
-            if (why) |w| try whys.put(arena, r.rel, w);
+            const FactsFn = *const fn (*[32]u64) callconv(.c) void;
+            const NameFn = *const fn (u32) callconv(.c) ?[*:0]const u8;
+            var facts: [2][32]u64 = @splat(@splat(0));
+            libs[0].lookup(FactsFn, try arena.printSentinel("cg_o{d}_facts", .{k}, 0)).?(&facts[0]);
+            libs[1].lookup(FactsFn, try arena.printSentinel("cg_n{d}_facts", .{k}, 0)).?(&facts[1]);
+            if (why orelse try decls.factsDiffer(arena, libs[0].lookup(NameFn, "cg_fact_name").?, facts)) |w|
+                // A declaration difference recorded before the build stays.
+                try whys.put(arena, r.rel, if (whys.get(r.rel)) |prev| try arena.print("{s}; {s}", .{ prev, w }) else w);
         };
         return;
     }
@@ -1091,6 +1105,78 @@ fn admits(x: f64, ranges: []const @import("air").Device.Range) bool {
     }
     return true;
 }
+
+/// `codegen.decls`: the contract declarations one side makes and the other
+/// does not (`<name> old-only|new-only <card>`), or whose values differ
+/// where both make them (`<name> value <card>`), across the corpus; each
+/// line keyed by its first two words. A difference no line names is its
+/// fixture's disagreement; a line no fixture shows fails an unfiltered run.
+const Decls = struct {
+    listed: std.StringArrayHashMapUnmanaged(void),
+    seen: std.StringHashMapUnmanaged(void) = .empty,
+
+    fn read(arena: Allocator, io: Io) !Decls {
+        const path = try std.fs.path.join(arena, &.{ repo_env.repoRoot(), "tests/differential/codegen.decls" });
+        const text = try Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(1 << 20));
+        var d: Decls = .{ .listed = .empty };
+        var lines = std.mem.splitScalar(u8, text, '\n');
+        while (lines.next()) |line| {
+            if (line.len == 0 or line[0] == '#') continue;
+            var words = std.mem.splitScalar(u8, line, ' ');
+            const name = words.first();
+            const kind = words.next() orelse return error.DeclsLineHasNoKind;
+            const known = for ([_][]const u8{ "old-only", "new-only", "value" }) |k| {
+                if (std.mem.eql(u8, kind, k)) break true;
+            } else false;
+            if (!known) return error.DeclsLineHasNoKind;
+            if (words.rest().len == 0) return error.ListLineHasNoReason;
+            try d.listed.put(arena, line[0 .. name.len + 1 + kind.len], {});
+        }
+        return d;
+    }
+
+    /// Why the name sets `old` and `new` (sorted, unique) disagree past
+    /// the listed differences, or null.
+    fn differ(d: *Decls, arena: Allocator, old: []const []const u8, new: []const []const u8) !?[]const u8 {
+        var why: std.ArrayList(u8) = .empty;
+        var i: usize = 0;
+        var j: usize = 0;
+        while (i < old.len or j < new.len) {
+            assert(i + j < old.len + new.len);
+            const order: std.math.Order = if (i == old.len) .gt else if (j == new.len) .lt else std.mem.order(u8, old[i], new[j]);
+            if (order == .eq) {
+                i += 1;
+                j += 1;
+                continue;
+            }
+            const name, const side = if (order == .lt) .{ old[i], "old-only" } else .{ new[j], "new-only" };
+            if (order == .lt) i += 1 else j += 1;
+            try d.judge(arena, &why, name, side);
+        }
+        assert(i == old.len);
+        assert(j == new.len);
+        return if (why.items.len == 0) null else why.items;
+    }
+
+    /// Why two devices' `facts` (`dyn.zig`, 0 for undeclared) disagree
+    /// where both declare a fact, past the listed ones, or null.
+    fn factsDiffer(d: *Decls, arena: Allocator, name_of: *const fn (u32) callconv(.c) ?[*:0]const u8, facts: [2][32]u64) !?[]const u8 {
+        var why: std.ArrayList(u8) = .empty;
+        for (facts[0], facts[1], 0..) |a, b, i| {
+            if (a == 0 or b == 0 or a == b) continue;
+            const name = std.mem.span(name_of(@intCast(i)) orelse unreachable); // unreachable: a nonzero fact has a name
+            try d.judge(arena, &why, name, "value");
+        }
+        return if (why.items.len == 0) null else why.items;
+    }
+
+    fn judge(d: *Decls, arena: Allocator, why: *std.ArrayList(u8), name: []const u8, kind: []const u8) !void {
+        const key = try arena.print("{s} {s}", .{ name, kind });
+        if (d.listed.contains(key)) return d.seen.put(arena, key, {});
+        if (why.items.len != 0) try why.appendSlice(arena, "; ");
+        try why.print(arena, "declaration {s}: {s}", .{ name, kind });
+    }
+};
 
 /// The fixture paths a list file names (`<path> <reason>` lines, `#`
 /// comments).

@@ -25,6 +25,10 @@
 //! Contents:
 //! - `pub const vera_validate_contract`
 //! - `pub fn exportDevice(comptime B: type, comptime name: []const u8) void`
+//!
+//! Each device also exports `cg_<decl>_facts`, a hash per `fact_names` entry
+//! of the declaration's value (0 when the device does not declare it), and
+//! the library `cg_fact_name(i)`, so diff-codegen names the fact that differs.
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -78,15 +82,56 @@ const stub_systf: contract.SystfHost = .{ .ctx = &stub_ctx, .call = stubCall, .o
 pub fn exportDevice(comptime B: type, comptime name: []const u8) void {
     _ = name;
     @export(&pinMath, .{ .name = "cg_pin_math" });
+    @export(&factName, .{ .name = "cg_fact_name" });
     const skips: [B.devices.len]u64 = if (@hasDecl(B, "fd_skip")) B.fd_skip else @splat(0);
     inline for (B.devices, B.names, skips) |D, n, skip| {
         @export(&Run(D, skip).run, .{ .name = "cg_" ++ n });
         @export(&Run(D, skip).unknowns, .{ .name = "cg_" ++ n ++ "_nu" });
         @export(&Run(D, skip).site, .{ .name = "cg_" ++ n ++ "_site" });
+        @export(&Facts(D).facts, .{ .name = "cg_" ++ n ++ "_facts" });
     }
 }
 
 // ---- private ----
+
+/// The contract declarations whose values diff-codegen compares when both
+/// sides declare them (research/plan/switch.md P13a).
+const fact_names = [_][:0]const u8{ "u_abstol", "u_kinds", "u_nodeset", "q_lte", "jac_const", "constant", "sim_reads", "limit_sim_reads", "lane_masks", "jac_rows", "q_rows", "q_pattern", "jac_pattern", "q_site_pattern", "deriv_reads", "ddx_reads", "state_class", "num_ports", "batch_ok" };
+const facts_n = fact_names.len;
+comptime {
+    assert(facts_n <= 32);
+}
+
+/// `fact_names[i]`, or null past the last.
+fn factName(i: u32) callconv(.c) ?[*:0]const u8 {
+    return if (i < facts_n) fact_names[i].ptr else null;
+}
+
+fn Facts(comptime D: type) type {
+    return struct {
+        /// Per `fact_names` entry: a hash of the value's `{any}` text, 0
+        /// when `D` does not declare it. Text, not bytes: a struct's padding
+        /// is undefined and `autoHash` refuses floats, while the text names
+        /// enum tags and prints an `f64` by its shortest round trip, so two
+        /// texts differ exactly when two values do.
+        fn facts(out: *[facts_n]u64) callconv(.c) void {
+            inline for (fact_names, out) |name, *o| {
+                o.* = if (@hasDecl(D, name)) hashOf(@field(D, name)) else 0;
+            }
+        }
+    };
+}
+
+fn hashOf(value: anytype) u64 {
+    const v = if (@typeInfo(@TypeOf(value)) == .pointer and @typeInfo(@TypeOf(value)).pointer.size == .one) value.* else value;
+    var buffer: [256]u8 = undefined;
+    var h: std.Io.Writer.Hashing(std.hash.Wyhash) = .initHasher(.init(0), &buffer);
+    h.writer.print("{any}", .{v}) catch unreachable; // unreachable: the hashing drain never fails
+    h.writer.flush() catch unreachable; // unreachable: as above
+    const got = h.hasher.final();
+    assert(h.writer.end == 0);
+    return got | 1; // never 0, which means "not declared"
+}
 
 /// Pins which libm both sides' libraries call. A shared library whose code
 /// needs any compiler_rt helper (an `i128` division, a stack probe) links

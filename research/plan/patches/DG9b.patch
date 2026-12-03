@@ -17,3 +17,121 @@ index 0000000..43e6648
 +  initial d = 1 / 0;
 +  analog I(p) <+ d * V(p);
 +endmodule
+diff --git a/tests/verilog/28_protected_envelopes/protected_envelope_wrong_key_rejected.v b/tests/verilog/28_protected_envelopes/protected_envelope_wrong_key_rejected.v
+new file mode 100644
+index 0000000..1aee822
+--- /dev/null
++++ b/tests/verilog/28_protected_envelopes/protected_envelope_wrong_key_rejected.v
+@@ -0,0 +1,19 @@
++// IEEE 1364-2005 §28.2: a tool decrypts an envelope "where the proper key is
++// supplied by the user". This is protected_des_base64.v under wrong_key.json:
++// the same owner and name (des-fixture), a different key_hex, so the
++// data_block does not decrypt. Legal neighbour: protected_des_base64.v.
++//@ protect-keys wrong_key.json
++//! inherited IEEE 1364-2005 28.2
++//! reject E0153
++`define PROTECTED_VALUE 42
++module protected_envelope_wrong_key_rejected;
++`pragma protect begin_protected
++`pragma protect data_keyowner="VerAConformance"
++`pragma protect data_keyname="des-fixture"
++`pragma protect data_method="des-cbc"
++`pragma protect encoding=(enctype="base64",line_length=64,bytes=80)
++`pragma protect data_block
++gHbCKL32373t8sEGvD15nckvxrVeIl860S8eWw2QhIG1ZVCMR+++LjLuTsN2m/dY
++N3sNtdQRLWi/uhem7bk4Jp0vCWN1q5BIQ0GHXjC9v7s=
++`pragma protect end_protected
++endmodule
+diff --git a/tests/verilog/28_protected_envelopes/wrong_key.json b/tests/verilog/28_protected_envelopes/wrong_key.json
+new file mode 100644
+index 0000000..af38d01
+--- /dev/null
++++ b/tests/verilog/28_protected_envelopes/wrong_key.json
+@@ -0,0 +1,86 @@
++{
++  "schema_version": 1,
++  "purpose": "Public test material only; a future protected-envelope host adapter must provision these keys.",
++  "profile": {
++    "data_method": "des-cbc",
++    "iv_hex": "1234567890abcdef",
++    "padding": "PKCS#7, block size 8",
++    "ciphertext": "CBC output only; IV is supplied by the test host, not prefixed",
++    "uuencode": "historical encoded lines plus zero-length terminator; no begin/end wrapper",
++    "key_block_key_serialization": "eight raw DES key bytes, encoded by the adjacent encoding pragma",
++    "digest_input": "decrypted data_block bytes, including final newline"
++  },
++  "keys": [
++    {
++      "owner": "VerAConformance",
++      "name": "des-fixture",
++      "key_hex": "fedcba9876543210"
++    },
++    {
++      "owner": "VerAConformance",
++      "name": "digest-fixture",
++      "key_hex": "133457799bbcdff1"
++    },
++    {
++      "owner": "VerAConformance",
++      "name": "exchange-fixture",
++      "key_hex": "133457799bbcdff1"
++    }
++  ],
++  "vectors": [
++    {
++      "source": "protected_des_base64.v",
++      "plaintext": "initial begin $display(\"decrypted=%0d\",`PROTECTED_VALUE); $finish(0); end\n",
++      "encoding": "base64",
++      "digest": null,
++      "session_key": false,
++      "depth": 1,
++      "plaintext_sha256": "c0145072cb6805d3394b72bb8946571a6bb011386bab454f721c019781b6526e"
++    },
++    {
++      "source": "protected_des_uuencode.v",
++      "plaintext": "initial begin $display(\"decrypted=%0d\",`PROTECTED_VALUE); $finish(0); end\n",
++      "encoding": "uuencode",
++      "digest": null,
++      "session_key": false,
++      "depth": 1,
++      "plaintext_sha256": "c0145072cb6805d3394b72bb8946571a6bb011386bab454f721c019781b6526e"
++    },
++    {
++      "source": "protected_sha1_digest.v",
++      "plaintext": "initial begin $display(\"decrypted=%0d\",`PROTECTED_VALUE); $finish(0); end\n",
++      "encoding": "base64",
++      "digest": "sha1",
++      "session_key": false,
++      "depth": 1,
++      "plaintext_sha256": "c0145072cb6805d3394b72bb8946571a6bb011386bab454f721c019781b6526e"
++    },
++    {
++      "source": "protected_md5_digest.v",
++      "plaintext": "initial begin $display(\"decrypted=%0d\",`PROTECTED_VALUE); $finish(0); end\n",
++      "encoding": "base64",
++      "digest": "md5",
++      "session_key": false,
++      "depth": 1,
++      "plaintext_sha256": "c0145072cb6805d3394b72bb8946571a6bb011386bab454f721c019781b6526e"
++    },
++    {
++      "source": "protected_session_key_block.v",
++      "plaintext": "initial begin $display(\"decrypted=%0d\",`PROTECTED_VALUE); $finish(0); end\n",
++      "encoding": "base64",
++      "digest": null,
++      "session_key": true,
++      "depth": 1,
++      "plaintext_sha256": "c0145072cb6805d3394b72bb8946571a6bb011386bab454f721c019781b6526e"
++    },
++    {
++      "source": "protected_eight_nested_envelopes.v",
++      "plaintext": "initial begin $display(\"decrypted=%0d\",`PROTECTED_VALUE); $finish(0); end\n",
++      "encoding": "base64",
++      "digest": null,
++      "session_key": false,
++      "depth": 8,
++      "plaintext_sha256": "c0145072cb6805d3394b72bb8946571a6bb011386bab454f721c019781b6526e"
++    }
++  ]
++}
+\ No newline at end of file

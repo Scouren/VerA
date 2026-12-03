@@ -292,6 +292,7 @@ pub fn envOf(s: *Sema, unit: *Unit) Allocator.Error!eval.Env {
     errdefer env.deinit();
     if (builtin.mode == .debug) try checkLayout(s, unit, &env, elems);
     env.hier = zcu.instances.items(.hier)[@backingInt(unit.instance)];
+    env.given_flags = zcu.instances.items(.given)[@backingInt(unit.instance)];
     return env;
 }
 

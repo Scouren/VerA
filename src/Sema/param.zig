@@ -20,6 +20,7 @@ const Air = @import("air");
 const Sema = @import("../Sema.zig");
 const decl = @import("decl.zig");
 const eval = @import("eval.zig");
+const fold = @import("std_kernels").fold;
 const Zcu = @import("../Zcu.zig");
 const Vir = vams.Vir;
 const Inst = Vir.Inst;
@@ -193,7 +194,8 @@ fn declareArray(s: *Sema, unit: *Unit, i: Inst.Index, p: Inst.Param, ty0: Device
     if (unit.binds.count() == before) return;
     const arr = unit.binds.get(decl.canonical(vir, i)).?.array;
     const values: []const InternPool.Index = switch (ip.indexToKey(value)) {
-        .aggregate => |a| a.elems,
+        // A copy: the pool's storage moves as `asType` interns.
+        .aggregate => |a| try s.arena.dupe(InternPool.Index, a.elems),
         else => &.{}, // else: no pattern folded; every element is undef
     };
     // T38: the root's rows, msb first, for `derive.array` below (the
@@ -230,12 +232,11 @@ fn asType(s: *Sema, ty: Device.Param.Type, v: InternPool.Index, zero: bool) Allo
     if (zero) return if (ty == .integer) .zero else .zero_real;
     const c = constOfIndex(s, v) orelse return v;
     return switch (ty) {
-        // §4.2.1.1 (I3/I4): `eval.toInteger` rounds and saturates at the
-        // 32-bit ceiling/floor instead of `lossyCast`'s 64-bit one, so an
-        // array element saturates the same way a scalar parameter's
-        // default does (`integer_conversion_saturates.va`); a NaN or an
-        // infinity (no literal folds to one) keeps `lossyCast`'s zero.
-        .integer => decl.intern(s, .{ .int = eval.toInteger(c) orelse 0 }),
+        // §4.2.1.1 (I3/I4): an element converts as a scalar `integer`
+        // parameter's default does (`eval.toInteger`, then §3.2's 32-bit
+        // wrap: the old `parameterConst`); a NaN or an infinity (no
+        // literal folds to one) is zero.
+        .integer => decl.intern(s, .{ .int = fold.wrap32(eval.toInteger(c) orelse 0) }),
         .real => decl.intern(s, .{ .real = c.asReal() }),
         .string, .unspecified => v,
     };

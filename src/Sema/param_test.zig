@@ -137,3 +137,37 @@ test "IEEE 1364-2005 §5.4.1/§17.11.1 (D1-G) `$clog2`'s argument keeps its own 
         \\endmodule
     , &.{ .{ "discard", 0 }, .{ "sized", 4 }, .{ "wide", 128 } });
 }
+
+test "§4.2.1.1/§3.4.1 a real an i64 holds rounds, then wraps to §3.2's 32 bits (the old `parameterValue`)" {
+    // integer_parameter_precision_derive.va: `realwide = 4294967297.0` is 1.
+    try expectDefaults(
+        \\module m(p); inout p; electrical p;
+        \\  parameter integer a = 4294967297.0;
+        \\  parameter integer n = 4294967295.0;
+        \\  analog I(p) <+ (a + n) * V(p);
+        \\endmodule
+    , &.{ .{ "a", 1 }, .{ "n", -1 } });
+}
+
+test "§3.4.4/§3.2 an `integer` array parameter's elements wrap to 32 bits" {
+    // 0x45464748 is 1162233672; 2^32 + 1 rounds and wraps to 1.
+    try expectDefaults(
+        \\module m(p); inout p; electrical p;
+        \\  parameter integer w[0:1] = '{64'h4142434445464748, 4294967297.0};
+        \\  analog I(p) <+ (w[0] + w[1]) * V(p);
+        \\endmodule
+    , &.{ .{ "w[0]", 1162233672 }, .{ "w[1]", 1 } });
+}
+
+test "IEEE 1364-2005 §12.2 `$clog2` of an untyped parameter reads its override's width" {
+    // clog2_inferred_parameter_width.va: 2^63 + 1 at 64 bits has ceiling log 64.
+    try expectDefaults(
+        \\module c; parameter code = 4'h1; localparam integer d = $clog2(code);
+        \\  analog begin end
+        \\endmodule
+        \\module m(p); inout p; electrical p;
+        \\  c #(.code(64'h8000000000000001)) u();
+        \\  analog I(p) <+ V(p);
+        \\endmodule
+    , &.{.{ "u.d", 64 }});
+}

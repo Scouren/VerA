@@ -28,12 +28,6 @@ verilog-a/ch03_data_types/dynamic_multidim_order.va codes: old {}, new E0313,E05
 verilog-a/ch03_data_types/dynamic_multidim_parameter_index.va codes: old {}, new E0512 (E0512: an array of more than 8 dimensions)
 verilog-a/ch03_data_types/dynamic_multidim_scope.va tables row 4: old `held inner.a`, new `limit_slots 0`
 verilog-a/ch03_data_types/forward_parameter_reference.va codes: old E0314, new {}
-verilog-a/ch03_data_types/integer_parameter_precision_derive.va tables row 12: old `param words[0] integer = 1162233672`, new `param words[0] integer = 4702394921427289928`
-verilog-a/ch03_data_types/integer_parameter_precision_host.va display 1 operand 2: old width 64, new 32
-verilog-a/ch03_data_types/integer_parameter_precision_override.va display 0 operand 2: old width 64, new 32
-verilog-a/ch03_data_types/integer_parameter_precision_real_dependents_host.va tables row 1: old `param a integer = 1`, new `param a integer = 2147483647`
-verilog-a/ch03_data_types/integer_parameter_precision_real_dependents.va tables row 0: old `param a integer = 1`, new `param a integer = 2147483647`
-verilog-a/ch03_data_types/integer_parameter_precision.va display 6 operand 2: old width 64, new 32
 verilog-a/ch03_data_types/natureless_net_behavioral.va codes: old E0501, new {}
 verilog-a/ch03_data_types/nodeset_hierarchical_declaration.va tables row 3: old `contrib flow direct br0 g u.w`, new `node 3 m.p net`
 verilog-a/ch03_data_types/nodeset_hierarchical_not_constant_rejected.va codes: old E0365, new {}
@@ -262,7 +256,6 @@ verilog-ams/ch07_mixed_signal/connect_module_manually_inserted.va codes: old {},
 verilog-ams/ch07_mixed_signal/continuous_net_resolution_modes_agree.va codes: old {}, new E0901 (E0901: `undec.potential.abstol` names nothing in the elaborated design)
 verilog-ams/ch07_mixed_signal/continuous_variable_read_from_digital.va tables row 8: old `held $assigned.h`, new `limit_slots 0`
 verilog-ams/ch07_mixed_signal/contribution_under_a_digital_event_rejected.va codes: old E0406, new E0704 (E0704: )
-verilog-ams/ch07_mixed_signal/ddiscrete_net_continuously_assigned.va display 0 operand 2: old width 32, new 4
 verilog-ams/ch07_mixed_signal/discipline_resolution_basic_figure_7_3.va tables row 1: old `node 1 m.out__f73_d2a__cmos2.d net`, new `node 1 netd net`
 verilog-ams/ch07_mixed_signal/discipline_resolution_detail_figure_7_4.va tables row 1: old `node 1 m.out__f74_d2a__cmos2.d net`, new `node 1 netd net`
 verilog-ams/ch07_mixed_signal/discrete_bus_over31_rejected.va codes: old E0222, new {}
@@ -282,7 +275,6 @@ verilog-ams/ch07_mixed_signal/merged_groups_per_connect_module.va codes: old {},
 verilog-ams/ch07_mixed_signal/named_event_from_digital_reaches_analog.va tables row 1: old `param __d2a0 integer = 0`, new `contrib flow direct br0 p gnd`
 verilog-ams/ch07_mixed_signal/nan_contribution_rejected.va codes: old E0424, new {}
 verilog-ams/ch07_mixed_signal/neg_inf_contribution_rejected.va codes: old E0424, new {}
-verilog-ams/ch07_mixed_signal/onebit_dac_reads_a_discrete_wire.va display 0 operand 2: old width 32, new 4
 verilog-ams/ch07_mixed_signal/posedge_in_an_analog_event_control.va codes: old {}, new E0704 (E0704: )
 verilog-ams/ch07_mixed_signal/prim_connect_enable_gate.va codes: old {}, new E0512 (E0512: an access of a name with no node)
 verilog-ams/ch07_mixed_signal/prim_connect_gate_array.va codes: old {}, new E0512 (E0512: an access of a name with no node)
@@ -320,7 +312,6 @@ verilog-ams/ch09_system_tasks/analog_node_alias.va codes: old {}, new E0315 (E03
 verilog-ams/ch09_system_tasks/analog_port_alias.va codes: old {}, new E0315 (E0315: a net or branch is not a value; read it through an access function)
 verilog-ams/ch09_system_tasks/arandom_constant_seed_stream.va tables row 3: old `held $rng.0.seed`, new `limit_slots 0`
 verilog-ams/ch09_system_tasks/arandom_execution_paths.va tables row 3: old `held $rng.0.seed`, new `limit_slots 0`
-verilog-ams/ch09_system_tasks/clog2_inferred_parameter_width.va tables row 6: old `param packed_tiny integer = 255`, new `param packed_tiny integer = 15`
 verilog-ams/ch09_system_tasks/clog2_reg_analog_conversion.va codes: old {}, new E0512 (E0512: a digital array the analog block reads is not lowered by Sema yet)
 verilog-ams/ch09_system_tasks/ieee_1364_system_functions_in_both_contexts.va tables row 2: old `contrib flow direct br0 p n`, new `param from_digital integer = 0`
 verilog-ams/ch09_system_tasks/kernel_control_in_digital_context_rejected.va codes: old E0484,E0821, new E0821 (E0821: `$bound_step` in an always block)

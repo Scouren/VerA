@@ -91,9 +91,9 @@ pub fn mark(s: *Sema, unit: *Unit) Allocator.Error!void {
     defer env.deinit();
     const top = unit.module.body;
     var owned: std.ArrayList(Inst.Index) = .empty;
-    try decl.eachItem(s, unit, &env, top, Owned{ .out = &owned }, 0);
+    try decl.eachItem(s, unit, &env, top, Owned{ .out = &owned }, .silent, 0);
     var reads: std.AutoArrayHashMapUnmanaged(Inst.Index, void) = .empty;
-    try decl.eachItem(s, unit, &env, top, Reads{ .out = &reads }, 0);
+    try decl.eachItem(s, unit, &env, top, Reads{ .out = &reads }, .silent, 0);
     // §7.3.1 a discrete net the analog block reads holds the kernel's value.
     for (reads.keys()) |d| if (vir.instructions.items(.tag)[@backingInt(d)] == .net and !try continuous(s, unit, d)) try owned.append(s.arena, d);
     for (owned.items) |d| {

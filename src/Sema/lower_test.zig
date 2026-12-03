@@ -844,3 +844,80 @@ test "§3.2/§4.6.4.6 a block-local variable declaration initializer runs and ca
     try std.testing.expectEqual(@as(usize, 2), o.analysis.?.device.noise.len);
     try std.testing.expectEqual(@as(f64, 6.0), try o.value(0, 0, &.{ 2.0, 0.0 }));
 }
+
+test "§6.6/§6.6.1 a generate scheme that is no constant expression, or never ends, is refused" {
+    // Oracle: the old analog/loop.zig `tryUnrollFor` and control.zig
+    // `checkGenScheme`, through the va/ch06 fixtures
+    // generate_mismatched_genvar, generate_nonconstant_init,
+    // generate_nonterminating, generate_nonconstant, genvar_set_to_x.
+    try expectCode(
+        \\module m(p); inout p; electrical p; genvar i, j;
+        \\  generate for (i = 0; i < 2; j = j + 1) begin end endgenerate
+        \\  analog I(p) <+ V(p);
+        \\endmodule
+    , .E0419);
+    try expectCode(
+        \\module m(p); inout p; electrical p; genvar i; integer rv;
+        \\  generate for (i = rv; i < 3; i = i + 1) begin end endgenerate
+        \\  analog I(p) <+ V(p);
+        \\endmodule
+    , .E0417);
+    try expectCode(
+        \\module m(p); inout p; electrical p; genvar i;
+        \\  generate for (i = 0; i < 3; i = (i + 1) % 3) begin end endgenerate
+        \\  analog I(p) <+ V(p);
+        \\endmodule
+    , .E0420);
+    try expectCode(
+        \\module m(p); inout p; electrical p; integer rv;
+        \\  generate if (rv) begin end endgenerate
+        \\  analog I(p) <+ V(p);
+        \\endmodule
+    , .E0428);
+    try expectCode(
+        \\module m(p); inout p; electrical p; genvar i;
+        \\  generate for (i = 1'bx; i < 1; i = i + 1) begin end endgenerate
+        \\  analog I(p) <+ V(p);
+        \\endmodule
+    , .E0486);
+    try expectCode(
+        \\module m(p); inout p; electrical p; genvar i;
+        \\  generate for (i = 0; i < 2; i = i + 1)
+        \\    for (i = 0; i < 2; i = i + 1) begin : inner analog I(p) <+ 0.0; end
+        \\  endgenerate
+        \\endmodule
+    , .E0419);
+    // Only the lowering walk reports: one scheme, one E0419.
+    var o = try lower(
+        \\module m(p); inout p; electrical p; genvar i, j;
+        \\  generate for (i = 0; i < 2; j = j + 1) begin end endgenerate
+        \\  analog I(p) <+ V(p);
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{.E0419}, o.codes);
+}
+
+test "§6.4/§6.4.1 no defparam below a paramset instance; no paramset variable or access function in its overrides" {
+    // Oracle: the va/ch06 fixtures paramset_defparam_direct_rejected and
+    // reject_6_4_1_paramset_{variable_assigns_parameter,access_function}
+    // (the old elab/paramset.zig `readsVar`, parser/paramset.zig).
+    try expectCode(
+        \\module top(p); inout p; electrical p; card u(p); endmodule
+        \\paramset card body; parameter real x = 0; .gain = 2.0; endparamset
+        \\module body(p); inout p; electrical p; parameter real gain = 1.0;
+        \\  leaf child(p); defparam child.gain = gain;
+        \\endmodule
+        \\module leaf(p); inout p; electrical p; parameter real gain = 1.0; analog I(p) <+ gain * V(p); endmodule
+    , .E0926);
+    try expectCode(
+        \\module top(p); inout p; electrical p; card #(.rr(3.0)) u(p); endmodule
+        \\paramset card res; parameter real rr = 2.0; real t; t = rr * 2.0; .r = t; endparamset
+        \\module res(p); inout p; electrical p; parameter real r = 1.0; analog I(p) <+ V(p) / r; endmodule
+    , .E0237);
+    try expectCode(
+        \\module top(p); inout p; electrical p; card #(.rr(3.0)) u(p); endmodule
+        \\paramset card res; parameter real rr = 2.0; real t; t = V(top.p); .r = rr; endparamset
+        \\module res(p); inout p; electrical p; parameter real r = 1.0; analog I(p) <+ V(p) / r; endmodule
+    , .E0237);
+}

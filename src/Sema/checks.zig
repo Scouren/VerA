@@ -2,7 +2,8 @@
 //! coded failures out, once per compilation and whether or not an instance
 //! reaches the declaration (A.1.2 puts no order on descriptions, so a name
 //! may be declared in any file). The disciplines net and reg declarations
-//! name (E0371), the range order of every paramset parameter (E0347), and
+//! name (E0371), the range order of every paramset parameter (E0347), a
+//! paramset's variables and access functions kept from its overrides (E0237), and
 //! the names and shapes §7.7 `connectrules` statements use (E0915, E0916,
 //! E0923, E0982), and each module's own net disciplines (`scope.zig`:
 //! E0902, E0355).
@@ -45,6 +46,7 @@ pub fn run(s: *Sema) Allocator.Error!void {
             .paramset => {
                 try paramsetRanges(s, file, d.inst);
                 try paramsetReach(s, file, d.inst);
+                try paramsetStatements(s, file, d.inst);
             },
             .connectrules => try connectRules(s, file, payloadOf(vir, Inst.ConnectRules, d.inst)),
             .primitive, .nature, .discipline, .config => {},
@@ -137,6 +139,41 @@ fn paramsetReach(s: *Sema, file: Zcu.File.Index, inst: Inst.Index) Allocator.Err
             try s.fail(.E0907, file, head.toRef(), "`{s}.{s}` is a parameter, and §6.4.1 allows a paramset to reach out of module only to a LOCAL parameter", .{ mname, vir.string(f.name) });
         }
     }
+}
+
+/// §6.4.1 "these variables shall not be used to assign values to the
+/// module's parameters": a `.name = expr` reading a paramset variable is
+/// E0237, and so is an access function in a paramset statement (the old
+/// parser's rule). ponytail: the paramset's top-level instructions only;
+/// a statement nested in an `if` or `case` arm is not searched.
+fn paramsetStatements(s: *Sema, file: Zcu.File.Index, inst: Inst.Index) Allocator.Error!void {
+    assert(s.zcu.fileVir(file).instructions.items(.tag)[@backingInt(inst)] == .paramset);
+    const before = s.zcu.failed.len;
+    defer assert(s.zcu.failed.len >= before);
+    const vir = s.zcu.fileVir(file);
+    const ps = payloadOf(vir, Inst.Paramset, inst);
+    for (vir.body(ps.body)) |i| {
+        if (try accessCall(s, vir, i)) |name| try s.fail(.E0237, file, i.toRef(), "an access function: found {s}", .{name});
+        if (vir.instructions.items(.tag)[@backingInt(i)] != .ps_override) continue;
+        const o = payloadOf(vir, Inst.Override, i);
+        for (vir.body(o.value)) |e| {
+            if (try accessCall(s, vir, e)) |name| try s.fail(.E0237, file, e.toRef(), "an access function: found {s}", .{name});
+            if (vir.instructions.items(.tag)[@backingInt(e)] != .decl_ref) continue;
+            const d = @import("decl.zig").canonical(vir, vir.instructions.items(.data)[@backingInt(e)].decl_tok.decl);
+            if (vir.instructions.items(.tag)[@backingInt(d)] != .variable) continue;
+            try s.fail(.E0237, file, e.toRef(), "`.{s} = ...` reads the paramset variable `{s}`, and paramset variables shall not assign the module's parameters", .{ vir.string(o.name), vir.string(payloadOf(vir, Inst.Variable, d).name) });
+        }
+    }
+}
+
+/// The access function instruction `i` calls (`V(...)`), or null.
+fn accessCall(s: *Sema, vir: *const Vir, i: Inst.Index) Allocator.Error!?[]const u8 {
+    if (vir.instructions.items(.tag)[@backingInt(i)] != .call) return null;
+    const callee = payloadOf(vir, Inst.Call, i).callee.toIndex() orelse return null;
+    if (vir.instructions.items(.tag)[@backingInt(callee)] != .str_ref) return null;
+    const name = vir.string(vir.instructions.items(.data)[@backingInt(callee)].str_tok.start);
+    try @import("access.zig").loadDisciplines(s);
+    return if (s.access_kind.contains(name)) name else null;
 }
 
 /// §7.7 the names a `connectrules` block uses: each insertion's connect

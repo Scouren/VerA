@@ -213,13 +213,13 @@ pub fn check(s: *Sema, unit: *Unit) Allocator.Error!void {
     defer env.deinit();
     const top = unit.module.body;
     var free: Set = .empty;
-    try decl.eachItem(s, unit, &env, top, Pass{ .free = &free, .vars = undefined, .owned = undefined, .phase = .free }, 0);
+    try decl.eachItem(s, unit, &env, top, Pass{ .free = &free, .vars = undefined, .owned = undefined, .phase = .free }, .silent, 0);
     var owned: std.ArrayList(Inst.Index) = .empty;
-    try decl.eachItem(s, unit, &env, top, Pass{ .free = &free, .vars = undefined, .owned = &owned, .phase = .digital }, 0);
+    try decl.eachItem(s, unit, &env, top, Pass{ .free = &free, .vars = undefined, .owned = &owned, .phase = .digital }, .silent, 0);
     var vars: Set = .empty;
     for (owned.items) |d| if (unit.vir.instructions.items(.tag)[@backingInt(d)] == .variable) try vars.put(s.arena, d, {});
     if (vars.count() == 0) return;
-    try decl.eachItem(s, unit, &env, top, Pass{ .free = &free, .vars = &vars, .owned = &owned, .phase = .analog }, 0);
+    try decl.eachItem(s, unit, &env, top, Pass{ .free = &free, .vars = &vars, .owned = &owned, .phase = .analog }, .silent, 0);
 }
 
 // ---- private ----

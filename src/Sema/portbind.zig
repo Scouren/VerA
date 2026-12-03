@@ -355,7 +355,7 @@ fn foldConn(s: *Sema, pu: *Unit, child: Zcu.Instance.Index, r: Inst.Ref) Allocat
         .ref = r,
         .at = &at,
         .out = &found,
-    }, 0);
+    }, .silent, 0);
     return found;
 }
 

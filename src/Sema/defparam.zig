@@ -163,6 +163,15 @@ pub fn collect(w: *Walk, env: *Env, index: Instance.Index, file: Zcu.File.Index,
     const a = payloadOf(vir, Inst.Assign, i);
     const lhs = vir.body(a.lhs);
     if (lhs.len == 0) return;
+    // §6.3.1/§6.4 no defparam in or below a paramset instance: it is
+    // reported and overrides nothing.
+    var above = index;
+    for (0..Zcu.instances_max) |_| {
+        if (w.zcu.instances.items(.paramset)[@backingInt(above)].file != Zcu.Decl.none.file)
+            return s.fail(.E0926, file, lhs[0].toRef(), "a defparam in the hierarchy of paramset instance `{f}`", .{w.zcu.fmtPathBelowRoot(above)});
+        above = w.zcu.instances.items(.parent)[@backingInt(above)];
+        if (above == .none) break;
+    }
     var text: std.ArrayList(u8) = .empty;
     const upward = (try render(w, env, lhs[lhs.len - 1].toRef(), &text)) orelse return;
     const origin: u32 = @intCast(w.origins.items.len);

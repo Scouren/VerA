@@ -266,8 +266,8 @@ verilog-a/ch04_expressions/discontinuity_string_degree_rejected.va rw-lower (ana
 verilog-a/ch04_expressions/divisor_unproven_accepted.va rw-zero (air passes) location: stderr: line 27: old `   |         - an expression of parameter `r` is not provably finite`, new `   |         - a computed expression is not provably finite`
 verilog-a/ch04_expressions/erfc_as_an_analog_function.va rw-zero (air passes) message: stderr: line 10: old `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,gnd) — compiles with @setFloatMode(.strict)`, new ``
 verilog-a/ch04_expressions/exp.va rw-zero (air passes) message: stderr: line 12: old `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,n) — compiles with @setFloatMode(.strict)`, new ``
-verilog-a/ch04_expressions/filter_null_zeros_argument.va rw-codegen (codegen): exit status old 0, new 1
-verilog-a/ch04_expressions/filter_parameter_arrays.va rw-codegen (codegen): exit status old 0, new 1
+verilog-a/ch04_expressions/filter_null_zeros_argument.va rw-zero (air passes) location: stderr: line 19: old `   |         - an expression of a probe of node `n` is not provably finite`, new `   |         - a computed expression is not provably finite`
+verilog-a/ch04_expressions/filter_parameter_arrays.va rw-zero (air passes) location: stderr: line 17: old `   |         - an expression of parameter `denominator[1]` is not provably finite`, new `   |         - a computed expression is not provably finite`
 verilog-a/ch04_expressions/filter_scalar_coefficient_rejected.va rw-lower (analog lowering): stderr: line 1: old `error[E0572]: filter coefficient argument is not an array: `laplace_nd()` argument 2 is a scalar`, new `error: verilog-a/ch04_expressions/filter_scalar_coefficient_rejected.va: codegen refused a construct; generated output is not usable`
 verilog-a/ch04_expressions/flicker_psd_frequency.va rw-zero (air passes) location: stderr: line 22: old `   |         - an expression of a probe of node `n` is not provably finite`, new `   |         - a computed expression is not provably finite`
 verilog-a/ch04_expressions/function_array_inout_pattern.va rw-lower (analog lowering): exit status old 0, new 1
@@ -298,26 +298,16 @@ verilog-a/ch04_expressions/idt_reset_rejected.va rw-zero (air passes) location: 
 verilog-a/ch04_expressions/idtmod.va rw-zero (air passes) location: stderr: line 48: old `   |         - an expression of a probe of node `flow(p,n)` is not provably finite`, new `   |         - a computed expression is not provably finite`
 verilog-a/ch04_expressions/idtmod_ic_forces_dc_solution.va rw-zero (air passes) location: stderr: line 20: old `   |         - an expression of a probe of node `n` is not provably finite`, new `   |         - a computed expression is not provably finite`
 verilog-a/ch04_expressions/idtmod_modulus_rejected.va rw-lower (analog lowering) location: stderr: line 2: old `  --> verilog-a/ch04_expressions/idtmod_modulus_rejected.va:28:49`, new `  --> verilog-a/ch04_expressions/idtmod_modulus_rejected.va:28:28`
-verilog-a/ch04_expressions/laplace_ac_response.va rw-codegen (codegen): exit status old 0, new 1
-verilog-a/ch04_expressions/laplace_dynamic_coefficient_sampled.va rw-codegen (codegen): exit status old 0, new 1
-verilog-a/ch04_expressions/laplace_filters.va rw-codegen (codegen): exit status old 0, new 1
-verilog-a/ch04_expressions/laplace_nd_dc_gain.va rw-codegen (codegen): exit status old 0, new 1
-verilog-a/ch04_expressions/laplace_nd_pole_at_origin.va rw-codegen (codegen): exit status old 0, new 1
-verilog-a/ch04_expressions/laplace_nd_ramp_response.va rw-codegen (codegen): exit status old 0, new 1
-verilog-a/ch04_expressions/laplace_nd_slow_pole_holds_dc_gain.va rw-codegen (codegen): exit status old 0, new 1
-verilog-a/ch04_expressions/laplace_nd_zero_padded_coefficients.va rw-codegen (codegen): exit status old 0, new 1
-verilog-a/ch04_expressions/laplace_np_dc_gain.va rw-codegen (codegen): exit status old 0, new 1
-verilog-a/ch04_expressions/laplace_np_parameter_roots_unpaired_is_nan.va rw-codegen (codegen): exit status old 0, new 1
-verilog-a/ch04_expressions/laplace_np_real_pole_zero_imaginary.va rw-codegen (codegen): exit status old 0, new 1
-verilog-a/ch04_expressions/laplace_transcendental_coefficient.va rw-codegen (codegen): exit status old 0, new 1
+verilog-a/ch04_expressions/laplace_ac_response.va rw-zero (air passes) location: stderr: line 3: old `acdyn[(a,in) f=0].re got=1e0 want=1e0 ok=1`, new `acdyn[(a,in) f=0].re got=0e0 want=1e0 ok=0`
+verilog-a/ch04_expressions/laplace_filters.va rw-zero (air passes) location: stderr: line 23: old `   |         - an expression of a probe of node `n` is not provably finite`, new `   |         - a computed expression is not provably finite`
+verilog-a/ch04_expressions/laplace_np_real_pole_zero_imaginary.va rw-zero (air passes) location: stderr: line 2: old `acdyn[(a,in) f=0].re got=2e0 want=2e0 ok=1`, new `acdyn[(a,in) f=0].re got=0e0 want=2e0 ok=0`
 verilog-a/ch04_expressions/laplace_unpaired_complex_root_rejected.va rw-codegen (codegen): stderr: line 2: old `error[E0540]: filter root or coefficient vector violates a Laplace or Z-transform filter rule: LRM 4.5.11/4.5.12: a complex filter root has no conjugate partner`, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 
-verilog-a/ch04_expressions/laplace_zd_conjugate_zeros.va rw-codegen (codegen): exit status old 0, new 1
+verilog-a/ch04_expressions/laplace_zd_conjugate_zeros.va rw-zero (air passes) location: stderr: line 17: old `   |         - an expression of a probe of node `n` is not provably finite`, new `   |         - a computed expression is not provably finite`
 verilog-a/ch04_expressions/laplace_zd_dc_gain.va rw-lower (analog lowering): exit status old 0, new 1
 verilog-a/ch04_expressions/laplace_zd_unpaired_zero_rejected.va rw-codegen (codegen): stderr: line 7: old `   |            - an expression of a probe of node `n` is not provably finite`, new `   |            - a computed expression is not provably finite`
-verilog-a/ch04_expressions/laplace_zp_dynamic_pole_sampled.va rw-codegen (codegen): exit status old 0, new 1
-verilog-a/ch04_expressions/laplace_zp_lrm_example.va rw-codegen (codegen): exit status old 0, new 1
-verilog-a/ch04_expressions/laplace_zp_parameter_roots_ac.va rw-codegen (codegen): exit status old 0, new 1
-verilog-a/ch04_expressions/laplace_zp_parameter_roots_step.va rw-codegen (codegen): exit status old 0, new 1
+verilog-a/ch04_expressions/laplace_zp_dynamic_pole_sampled.va rw-lower (analog lowering): exit status old 0, new 1
+verilog-a/ch04_expressions/laplace_zp_lrm_example.va rw-zero (air passes) location: stderr: line 22: old `   |         - an expression of a probe of node `n` is not provably finite`, new `   |         - a computed expression is not provably finite`
+verilog-a/ch04_expressions/laplace_zp_parameter_roots_ac.va rw-zero (air passes) location: stderr: line 2: old `acdyn[(a,in) f=0].re got=1e0 want=1e0 ok=1`, new `acdyn[(a,in) f=0].re got=0e0 want=1e0 ok=0`
 verilog-a/ch04_expressions/last_crossing.va rw-zero (air passes) location: stderr: line 16: old `   |         - an expression of a probe of node `n` is not provably finite`, new `   |         - a computed expression is not provably finite`
 verilog-a/ch04_expressions/last_crossing_direction_rejected.va rw-lower (analog lowering) location: stderr: line 2: old `  --> verilog-a/ch04_expressions/last_crossing_direction_rejected.va:28:37`, new `  --> verilog-a/ch04_expressions/last_crossing_direction_rejected.va:28:14`
 verilog-a/ch04_expressions/last_crossing_directions.va rw-zero (air passes) location: stderr: line 21: old `   |         - an expression of a probe of node `n` is not provably finite`, new `   |         - a computed expression is not provably finite`
@@ -329,12 +319,12 @@ verilog-a/ch04_expressions/logical_and.va rw-lower (analog lowering): exit statu
 verilog-a/ch04_expressions/logical_equal.va rw-lower (analog lowering): exit status old 0, new 1
 verilog-a/ch04_expressions/logical_not.va rw-lower (analog lowering): exit status old 0, new 1
 verilog-a/ch04_expressions/logical_unequal.va rw-lower (analog lowering): exit status old 0, new 1
-verilog-a/ch04_expressions/modulo_integer_display_zero.va rw-zero (air passes): stderr: line 2: old `error[E0601]: LRM 4.2.4: integer modulus divisor is zero`, new `Illegal instruction at address 0x1209ecb`
+verilog-a/ch04_expressions/modulo_integer_display_zero.va rw-zero (air passes): stderr: line 2: old `error[E0601]: LRM 4.2.4: integer modulus divisor is zero`, new `Illegal instruction at address 0x120a26b`
 verilog-a/ch04_expressions/modulo_integer_dynamic.va rw-zero (air passes) location: stderr: line 33: old `   |     - an expression of a probe of node `n` is not provably finite`, new `   |               --------- a computed expression is not provably finite`
 verilog-a/ch04_expressions/modulo_integer_dynamic_nonzero.va rw-zero (air passes) location: exit status old 0, new 1
 verilog-a/ch04_expressions/modulo_integer_dynamic_zero.va rw-zero (air passes): stderr: line 1: old `only the nonzero point completes got=          2 want=          2 ok=1`, new `narrow_check FAIL: dres[p]/dx[p]: a unit step moves the row by 1e0, jac_const says 0e0`
-verilog-a/ch04_expressions/modulo_integer_unused_zero.va rw-zero (air passes): stderr: line 2: old `error[E0601]: LRM 4.2.4: integer modulus divisor is zero`, new `Illegal instruction at address 0x120989b`
-verilog-a/ch04_expressions/modulo_real_dynamic_zero.va rw-zero (air passes): stderr: line 2: old `error[E0601]: LRM 4.2.4: real modulus divisor is zero`, new `Illegal instruction at address 0x11f94f4`
+verilog-a/ch04_expressions/modulo_integer_unused_zero.va rw-zero (air passes): stderr: line 2: old `error[E0601]: LRM 4.2.4: integer modulus divisor is zero`, new `Illegal instruction at address 0x1209c4b`
+verilog-a/ch04_expressions/modulo_real_dynamic_zero.va rw-zero (air passes): stderr: line 2: old `error[E0601]: LRM 4.2.4: real modulus divisor is zero`, new `Illegal instruction at address 0x11f9894`
 verilog-a/ch04_expressions/noise_anticorrelated_coefficient.va rw-zero (air passes) location: stderr: line 37: old `   |         - an expression of parameter `pwr` is not provably finite`, new `   |         - an expression of parameter `c1` is not provably finite`
 verilog-a/ch04_expressions/noise_coefficient_beside_a_loop.va rw-zero (air passes) location: stderr: line 23: old `   |         - an expression of a probe of node `b` is not provably finite`, new `   |         - a computed expression is not provably finite`
 verilog-a/ch04_expressions/noise_coefficient_through_a_conditional.va rw-zero (air passes) location: stderr: line 45: old `   |         - an expression of parameter `pwr` is not provably finite`, new `   |         - a computed expression is not provably finite`
@@ -378,7 +368,7 @@ verilog-a/ch04_expressions/punctured_divisor_accepted.va rw-zero (air passes) lo
 verilog-a/ch04_expressions/reduction_on_real_rejected.va rw-lower (analog lowering): stderr: line 1: old `error[E0319]: reduction operator requires an integer operand: got a real`, new `error[E0348]: reduction operators cannot be used inside the analog block`
 verilog-a/ch04_expressions/reject_4_5_11_1_laplace_zp_parameter_roots.va rw-codegen (codegen): stderr: line 7: old `   |          - an expression of parameter `p[4]` is not provably finite`, new `   |          - a computed expression is not provably finite`
 verilog-a/ch04_expressions/reject_4_5_11_3_laplace_np_unpaired_pole.va rw-codegen (codegen): stderr: line 7: old `   |          - an expression of a probe of node `n` is not provably finite`, new `   |          - a computed expression is not provably finite`
-verilog-a/ch04_expressions/reject_4_5_11_concatenation_coefficients.va rw-lower (analog lowering): stderr: line 1: old `error[E0572]: filter coefficient argument is not an array: `laplace_nd()` argument 2 is a concatenation `{...}`: write the assignment pattern `'{...}``, new `error: verilog-a/ch04_expressions/reject_4_5_11_concatenation_coefficients.va: codegen refuse
+verilog-a/ch04_expressions/reject_4_5_11_concatenation_coefficients.va rw-lower (analog lowering): exit status old 1, new 0
 verilog-a/ch04_expressions/reject_4_5_12_1_zi_zp_unpaired_zero.va rw-codegen (codegen): stderr: line 7: old `   |          - an expression of a probe of node `n` is not provably finite`, new `   |          - a computed expression is not provably finite`
 verilog-a/ch04_expressions/reject_4_5_12_2_zi_zd_unpaired_zero.va rw-codegen (codegen): stderr: line 7: old `   |          - an expression of a probe of node `n` is not provably finite`, new `   |          - a computed expression is not provably finite`
 verilog-a/ch04_expressions/reject_4_5_12_3_zi_np_unpaired_pole.va rw-codegen (codegen): stderr: line 7: old `   |          - an expression of a probe of node `n` is not provably finite`, new `   |          - a computed expression is not provably finite`
@@ -428,16 +418,10 @@ verilog-a/ch04_expressions/white_noise_declaration_initializer.va rw-zero (air p
 verilog-a/ch04_expressions/white_noise_numeric_label_rejected.va rw-lower (analog lowering) location: stderr: line 2: old `  --> verilog-a/ch04_expressions/white_noise_numeric_label_rejected.va:24:79`, new `  --> verilog-a/ch04_expressions/white_noise_numeric_label_rejected.va:24:38`
 verilog-a/ch04_expressions/wrong_discipline_access.va rw-lower (analog lowering) notes: stderr: line 8: old `   = help: did you mean `CustomV`?`, new `   = help: run `vera --explain E0501` for a detailed explanation`
 verilog-a/ch04_expressions/z_filter_period_rejected.va rw-codegen (codegen): stderr: line 2: old `error[E0540]: filter root or coefficient vector violates a Laplace or Z-transform filter rule: LRM 4.5.12: the sampling period T of a zi_* filter shall be posit`, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 
-verilog-a/ch04_expressions/z_filter_zero_transition_branch_rejected.va rw-lower (analog lowering): stderr: line 1: old `error[E0518]: a zero-transition-time Z-filter cannot be contributed to a branch: a Z-filter with zero (0) transition time shall not be directly assigned to a br`, new `error: verilog-a/ch04_expressions/z_filter_zero_transition_branch_rejected.va: code
-verilog-a/ch04_expressions/z_transform_filters.va rw-codegen (codegen): exit status old 0, new 1
-verilog-a/ch04_expressions/zi_ac_response.va rw-codegen (codegen): exit status old 0, new 1
-verilog-a/ch04_expressions/zi_dc_gains.va rw-codegen (codegen): exit status old 0, new 1
-verilog-a/ch04_expressions/zi_nd_dynamic_coefficient_sampled.va rw-codegen (codegen): exit status old 0, new 1
-verilog-a/ch04_expressions/zi_nd_output_at_sample_instant.va rw-codegen (codegen): exit status old 0, new 1
+verilog-a/ch04_expressions/z_filter_zero_transition_branch_rejected.va rw-lower (analog lowering): exit status old 1, new 0
+verilog-a/ch04_expressions/z_transform_filters.va rw-zero (air passes) location: stderr: line 26: old `    |         - an expression of a probe of node `n` is not provably finite`, new `    |         - a computed expression is not provably finite`
+verilog-a/ch04_expressions/zi_ac_response.va rw-zero (air passes) location: stderr: line 2: old `acdyn[(a,in) f=0].re got=2e0 want=2e0 ok=1`, new `acdyn[(a,in) f=0].re got=0e0 want=2e0 ok=0`
 verilog-a/ch04_expressions/zi_negative_transition_time_rejected.va rw-codegen (codegen): stderr: line 2: old `error[E0540]: filter root or coefficient vector violates a Laplace or Z-transform filter rule: LRM 4.5.12: the transition time τ of a zi_* filter shall be nonn`, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 
-verilog-a/ch04_expressions/zi_np_parameter_roots_dc_gain.va rw-codegen (codegen): exit status old 0, new 1
-verilog-a/ch04_expressions/zi_sampling_period.va rw-codegen (codegen): exit status old 0, new 1
-verilog-a/ch04_expressions/zi_transition_time_and_first_transition.va rw-codegen (codegen): exit status old 0, new 1
 verilog-a/ch05_analog_behavior/above_enable_integer.va rw-zero (air passes) message: stderr: line 25: old `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,gnd) — compiles with @setFloatMode(.strict)`, new `warning: 1 warning(s) emitted`
 verilog-a/ch05_analog_behavior/above_noninteger_enable_rejected.va rw-lower (analog lowering) location: stderr: line 2: old `  --> verilog-a/ch05_analog_behavior/above_noninteger_enable_rejected.va:21:33`, new `  --> verilog-a/ch05_analog_behavior/above_noninteger_enable_rejected.va:21:5`
 verilog-a/ch05_analog_behavior/absdelay_short_delay.va rw-zero (air passes) location: stderr: line 14: old `   |         - an expression of a probe of node `n` is not provably finite`, new `   |         - a computed expression is not provably finite`
@@ -815,7 +799,7 @@ verilog-a/ch09_system_tasks/file_output.va rw-lower (analog lowering): stderr: l
 verilog-a/ch09_system_tasks/file_output_real_descriptor_rejected.va rw-lower (analog lowering): exit status old 1, new 0
 verilog-a/ch09_system_tasks/file_position_status.va rw-lower (analog lowering): stderr: line 7: old `  res[p] = -1.000000e0`, new `  res[p] = 0.000000e0`
 verilog-a/ch09_system_tasks/file_read_scan.va rw-lower (analog lowering): stderr: line 9: old ``, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,n) — compiles with @setFloatMode(.strict)`
-verilog-a/ch09_system_tasks/finish_terminates.va rw-lower (analog lowering): stderr: line 6: old `$finish: p=1 memory=15968 kB cpu=0.001 s (ch09_finish_terminates)`, new `  res[p] = 1.000000e0`
+verilog-a/ch09_system_tasks/finish_terminates.va rw-lower (analog lowering): stderr: line 6: old `$finish: p=1 memory=15948 kB cpu=0.001 s (ch09_finish_terminates)`, new `  res[p] = 1.000000e0`
 verilog-a/ch09_system_tasks/finish_two_arguments_rejected.va rw-lower (analog lowering) message: stderr: line 1: old `error[E0887]: wrong number of arguments to a system task or function: `$finish` takes at most 1 argument, got 2`, new `error[E0887]: wrong number of arguments to a system task or function: `$finish` takes 0 to 1 arguments, got 2`
 verilog-a/ch09_system_tasks/floor.va rw-zero (air passes) message: stderr: line 13: old `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,n) — compiles with @setFloatMode(.strict)`, new ``
 verilog-a/ch09_system_tasks/fmonitor.va digital_exe (build remarks): the runs wrote 1 and 0 files
@@ -1026,7 +1010,6 @@ verilog-a/exhaustive/display_formats.va rw-lower (analog lowering): stderr: line
 verilog-a/exhaustive/idt_integral.va rw-zero (air passes) message: stderr: line 33: old `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 1 — I(idt$1,gnd) — compiles with @setFloatMode(.strict)`, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 2 — I
 verilog-a/exhaustive/indirect_contribution.va rw-zero (air passes) location: stderr: line 30: old `   |     ^`, new `   |     ^ an expression of parameter `gain` is not provably finite`
 verilog-a/exhaustive/internal_node.va rw-lower (analog lowering): stderr: line 34: old ``, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,mid) — compiles with @setFloatMode(.strict)`
-verilog-a/exhaustive/laplace_dc_gain.va rw-codegen (codegen): exit status old 0, new 1
 verilog-a/exhaustive/loop_two_units.va rw-zero (air passes) location: stderr: line 39: old `   |     - an expression of a probe of node `n` is not provably finite`, new `   |     - an expression of parameter `k` is not provably finite`
 verilog-a/exhaustive/mfactor.va rw-zero (air passes) location: stderr: line 18: old `   |     - an expression of a probe of node `n` is not provably finite`, new `   |     - an expression of parameter `g` is not provably finite`
 verilog-a/exhaustive/named_branch.va rw-zero (air passes) location: stderr: line 33: old `   |     - an expression of a probe of node `b` is not provably finite`, new `   |     - an expression of parameter `g` is not provably finite`
@@ -1034,7 +1017,6 @@ verilog-a/exhaustive/parameters.va rw-codegen (codegen): exit status old 0, new 
 verilog-a/exhaustive/resistor.va rw-lower (analog lowering): stderr: line 35: old ``, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,n) — compiles with @setFloatMode(.strict)`
 verilog-a/exhaustive/rounding_selection.va rw-lower (analog lowering): stderr: line 8: old `abs zero got=0 want=0 ok=1`, new `abs zero got=-0 want=0 ok=1`
 verilog-a/exhaustive/severity_tasks.va rw-lower (analog lowering): exit status old 1, new 0
-verilog-a/exhaustive/zi_sample_hold.va rw-codegen (codegen): exit status old 0, new 1
 verilog-ams/annex_a_syntax/analog_initial.va rw-zero (air passes) message: stderr: line 2: old `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,gnd) — compiles with @setFloatMode(.strict)`, new ``
 verilog-ams/annex_a_syntax/concatenation_as_switch_terminal.va rw-codegen (run): stderr: line 28: old `warning[W0252]: gate primitive accepted, and it computes nothing: pullup primitive`, new ``
 verilog-ams/annex_a_syntax/configuration_source_text.va rw-codegen (run): stderr: line 12: old `warning[W0253]: configuration read, and nothing binds through it`, new ``
@@ -1381,7 +1363,7 @@ verilog/03_lexical_conventions/forward_reference_reg_rejected.v rw-dlower (run):
 verilog/08_udp/definition_inside_module_rejected.v rw-comp (astgen): stderr: line 10: old `error[E0206]: identifier is not a port of this module: `q``, new `error[E0205]: unsupported module item: found table`
 verilog/09_behavioral_modeling/forever_without_timing_rejected.v rw-dlower (digital lowering) location: stderr: line 2: old `  --> verilog/09_behavioral_modeling/forever_without_timing_rejected.v:20:1`, new `  --> verilog/09_behavioral_modeling/forever_without_timing_rejected.v:22:21`
 verilog/09_behavioral_modeling/zero_delay_always_rejected.v rw-dlower (digital lowering) location: stderr: line 2: old `  --> verilog/09_behavioral_modeling/zero_delay_always_rejected.v:14:1`, new `  --> verilog/09_behavioral_modeling/zero_delay_always_rejected.v:19:15`
-verilog/10_tasks_functions/recursion_without_end_rejected.v rw-dlower (digital lowering) message: stderr: line 1: old `error[E1100]: digital source execution failed: nesting here exhausts the 1005 MiB stack VerA reserved for it`, new `error[E1100]: digital source execution failed: nesting here exhausts the 1024 MiB stack VerA reserved for it`
+verilog/10_tasks_functions/recursion_without_end_rejected.v rw-dlower (digital lowering) message: stderr: line 1: old `error[E1100]: digital source execution failed: nesting here exhausts the 971 MiB stack VerA reserved for it`, new `error[E1100]: digital source execution failed: nesting here exhausts the 1024 MiB stack VerA reserved for it`
 verilog/11_scheduling/zero_delay_loop_rejected.v rw-dlower (digital lowering) location: stderr: line 2: old `  --> verilog/11_scheduling/zero_delay_loop_rejected.v:16:1`, new `  --> verilog/11_scheduling/zero_delay_loop_rejected.v:19:10`
 verilog/17_system_tasks/native_sformat_dynamic.v rw-dlower (run) location: stderr: line 11: old `  --> verilog/17_system_tasks/native_sformat_dynamic.v:31:22`, new `  --> verilog/17_system_tasks/native_sformat_dynamic.v:31:17`
 verilog/17_system_tasks/sformat_excess_argument_warning.v rw-dlower (run) location: stderr: line 2: old `  --> verilog/17_system_tasks/sformat_excess_argument_warning.v:20:25`, new `  --> verilog/17_system_tasks/sformat_excess_argument_warning.v:20:17`

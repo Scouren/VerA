@@ -66,7 +66,7 @@ pub fn fields(dg: *DeclGen, k: usize, c: Cascade, z: bool, out: *std.ArrayList(o
         try out.append(a, .{ .name = try std.fmt.allocPrint(a, "op{d}__nk", .{k}) });
         try out.append(a, .{ .name = try std.fmt.allocPrint(a, "op{d}__out", .{k}) });
         // τ/t0: where the running transition starts from, and when.
-        if (c.tau != .none) {
+        if (c.has_ramp) {
             try out.append(a, .{ .name = try std.fmt.allocPrint(a, "op{d}__from", .{k}) });
             try out.append(a, .{ .name = try std.fmt.allocPrint(a, "op{d}__ts", .{k}), .default = "-std.math.inf(f64)" });
         }
@@ -215,13 +215,13 @@ pub fn genEval(f: *Function, k: usize, c_opt: ?Cascade, z: bool, args: []const R
     }
     // §4.5.12 "samples every T seconds and exhibits no delay": the held
     // output between samples, that sample's output at an instant.
-    try f.print("K.filter.{s}(F.zL(S, 0x{f}), {d}, {d}, ", .{ if (c.tau != .none) "zZiEvalRamp" else "zZiEval", m, c.ns, c.deg });
+    try f.print("K.filter.{s}(F.zL(S, 0x{f}), {d}, {d}, ", .{ if (c.has_ramp) "zZiEvalRamp" else "zZiEval", m, c.ns, c.deg });
     try input(f, c, m);
     try f.print(", zs, sim.dt, inst.op{0d}__out, ", .{k});
-    if (c.tau != .none) try f.print("inst.op{0d}__from, inst.op{0d}__ts, ", .{k});
+    if (c.has_ramp) try f.print("inst.op{0d}__from, inst.op{0d}__ts, ", .{k});
     try f.print("sim.t, inst.op{d}__nk, ", .{k});
     try zcontrol(f, c, k, 0);
-    if (c.tau != .none) {
+    if (c.has_ramp) {
         try f.print(", ", .{});
         try zcontrol(f, c, k, 2);
         try f.print(", ", .{});
@@ -256,7 +256,7 @@ pub fn genAccept(dg: *DeclGen, w: *std.Io.Writer, k: usize, c: Cascade, z: bool)
         return;
     }
     try dg.print(w, "        const period = m.o{d}c{d};\n", .{ k, ne });
-    if (c.tau != .none) {
+    if (c.has_ramp) {
         // §4.5.12 τ/t0: the samples fall on t0 + k·T, each the start of a
         // τ-long transition from where the last had reached (`zZiRamp`);
         // before a positive t0 the output holds H(1)·in.

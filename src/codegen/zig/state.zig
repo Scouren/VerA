@@ -73,8 +73,12 @@ pub fn genInstanceFields(dg: *DeclGen, w: *std.Io.Writer) DeclGen.Error!void {
         if (n != 0) dg.lay(.instance, 8 * @as(u64, n));
         w.print("    table_{d}: [{d}]f64 = @splat(0.0),\n", .{ k, n }) catch return error.OutOfMemory;
     }
-    if (dg.table_len.len != 0) dg.lay(.instance, 2 * dg.table_len.len);
-    if (dg.table_len.len != 0) w.print("    table_ready: [{0d}]bool = @splat(false),\n    table_kept: [{0d}]bool = @splat(false),\n", .{dg.table_len.len}) catch return error.OutOfMemory;
+    if (dg.table_len.len != 0) {
+        const flag_ty = try std.fmt.allocPrint(dg.arena, "[{d}]bool", .{dg.table_len.len});
+        try dg.layTerm(.instance, flag_ty);
+        try dg.layTerm(.instance, flag_ty);
+        w.print("    table_ready: {0s} = @splat(false),\n    table_kept: {0s} = @splat(false),\n", .{flag_ty}) catch return error.OutOfMemory;
+    }
     for (try ops.fields(dg)) |o| {
         try dg.layTerm(.instance, o.ty);
         w.print("    {s}: {s} = {s},\n", .{ o.name, o.ty, o.default }) catch return error.OutOfMemory;

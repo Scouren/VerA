@@ -13,12 +13,13 @@
 //! Cites: VAMS-2023 §4.5.11, §4.5.11.1, §4.5.12, §4.5.14.
 //!
 //! The planned call's operands (`Cascade`):
-//! `x, NS, D, NE, NL, T, τ, t0` (`header_len`; T, τ, t0 `.none` where
-//! absent, τ and t0 both set or both absent), then the NE elements, then
+//! `x, NS, D, NE, NL, has_ramp, T, τ, t0` (`header_len`; T, τ, t0 are
+//! `0.0` where absent so `Air.Verify` sees no `.none` operand, and
+//! `has_ramp` is 1 iff τ/t0 are active), then the NE elements, then
 //! NE sampled flags (§4.5.14: 1 where the element moves during the
 //! analysis), then NL `(start, M)` pairs (a root vector paired at run time
 //! by `zRootSecs`), then NS × 2 sections (numerator, denominator) of three
-//! operands each, `(form, a, b)` (`Form`).
+//! operands each, `(form, a, b)` (`Form`, unused `b` encoded as `0`).
 //!
 //! Contents:
 //! - `pub const Form = enum { one, poly, s_term, real_root, pair, roots }`
@@ -60,7 +61,7 @@ pub const Form = enum(u8) {
 };
 
 /// The operands before the elements.
-pub const header_len = 8;
+pub const header_len = 9;
 /// The most sections a cascade has: one per root of the longer side.
 pub const sections_max: u32 = 256;
 /// The most `zRootSecs` lets: one per side.
@@ -71,6 +72,7 @@ pub const Cascade = struct {
     x: Ref,
     ns: u32,
     deg: u32,
+    has_ramp: bool,
     period: Ref,
     tau: Ref,
     t0: Ref,
@@ -112,20 +114,26 @@ pub const Cascade = struct {
 /// The planned call `args`, or null for a refused one.
 pub fn decode(ip: *const InternPool, args: []const Ref) ?Cascade {
     if (args.len < header_len) return null;
+    for (args) |a| assert(a != .none);
     const ns = int(ip, args[1]);
     const ne = int(ip, args[3]);
     const nl = int(ip, args[4]);
+    const has_ramp = int(ip, args[5]);
     const end = header_len + 2 * ne + 2 * nl + 6 * ns;
     assert(end == args.len);
-    assert(ns >= 1 and ns <= sections_max and nl <= lets_max);
+    assert(ns >= 1);
+    assert(ns <= sections_max);
+    assert(nl <= lets_max);
+    assert(has_ramp <= 1);
     var at: usize = header_len;
     const c: Cascade = .{
         .x = args[0],
         .ns = ns,
         .deg = int(ip, args[2]),
-        .period = args[5],
-        .tau = args[6],
-        .t0 = args[7],
+        .has_ramp = has_ramp != 0,
+        .period = args[6],
+        .tau = args[7],
+        .t0 = args[8],
         .elems = args[at..][0..ne],
         .sampled = args[at + ne ..][0..ne],
         .lets = args[at + 2 * ne ..][0 .. 2 * nl],
@@ -134,7 +142,6 @@ pub fn decode(ip: *const InternPool, args: []const Ref) ?Cascade {
             break :blk args[at..][0 .. 6 * ns];
         },
     };
-    assert((c.tau == .none) == (c.t0 == .none));
     return c;
 }
 
@@ -249,8 +256,22 @@ const Plan = struct {
     fn encode(p: *Plan, x: Ref, ns: u32, deg: u32, period: Ref, tau: Ref, t0: Ref) Allocator.Error![]const Ref {
         const s = p.s;
         const ne: u32 = @intCast(p.elems.items.len);
+        const has_ramp = tau != .none;
+        assert(has_ramp == (t0 != .none));
+        const zero_real: Ref = .fromIntern(.zero_real);
+        const zero_int = try intRef(s, 0);
         var out: std.ArrayList(Ref) = .empty;
-        try out.appendSlice(s.arena, &.{ x, try intRef(s, ns), try intRef(s, deg), try intRef(s, ne), try intRef(s, @intCast(p.lets.items.len)), period, tau, t0 });
+        try out.appendSlice(s.arena, &.{
+            x,
+            try intRef(s, ns),
+            try intRef(s, deg),
+            try intRef(s, ne),
+            try intRef(s, @intCast(p.lets.items.len)),
+            try intRef(s, @intFromBool(has_ramp)),
+            if (period != .none) period else zero_real,
+            if (has_ramp) tau else zero_real,
+            if (has_ramp) t0 else zero_real,
+        });
         assert(out.items.len == header_len);
         try out.appendSlice(s.arena, p.elems.items);
         // §4.5.14 "the value of the dynamic expression at the start of the
@@ -259,7 +280,8 @@ const Plan = struct {
         for (p.lets.items) |l| try out.appendSlice(s.arena, &.{ try intRef(s, l[0]), try intRef(s, l[1]) });
         for (0..ns) |i| for (p.sides) |sd| {
             const sec: Sec = if (i < sd.items.len) sd.items[i] else .{ .form = .one };
-            try out.appendSlice(s.arena, &.{ try intRef(s, @backingInt(sec.form)), try intRef(s, sec.a), sec.b });
+            const b_ref = if (sec.b != .none) sec.b else zero_int;
+            try out.appendSlice(s.arena, &.{ try intRef(s, @backingInt(sec.form)), try intRef(s, sec.a), b_ref });
         };
         assert(out.items.len == header_len + 2 * ne + 2 * p.lets.items.len + 6 * ns);
         return out.items;

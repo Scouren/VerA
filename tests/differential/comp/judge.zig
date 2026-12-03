@@ -21,7 +21,7 @@
 //! - `pub fn owner(arena: Allocator, old: Run, new: Run, digital: bool, rel: []const u8) ![]const u8`
 //! - `pub fn withoutRemarks(arena: Allocator, text: []const u8, rel: []const u8) ![]const u8`
 //! - `pub fn remarkTiebreak(arena: Allocator, old: Run, new: Run, rel: []const u8) !?[]const u8`
-//! - `pub fn written(arena: Allocator, io: Io, work: []const u8) ![]const Run.File`
+//! - `pub fn written(arena: Allocator, io: Io, work: []const u8, skip: ?[]const u8) ![]const Run.File`
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -208,8 +208,9 @@ pub fn remarkTiebreak(arena: Allocator, old: Run, new: Run, rel: []const u8) !?[
     return null;
 }
 
-/// Every file under `work` outside `.zig-cache`, sorted, with its bytes.
-pub fn written(arena: Allocator, io: Io, work: []const u8) ![]const Run.File {
+/// Every file under `work` outside `.zig-cache` but the one named `skip`,
+/// sorted, with its bytes.
+pub fn written(arena: Allocator, io: Io, work: []const u8, skip: ?[]const u8) ![]const Run.File {
     var dir = try Io.Dir.cwd().openDir(io, work, .{ .iterate = true });
     defer dir.close(io);
     var walker = try dir.walk(arena);
@@ -218,6 +219,7 @@ pub fn written(arena: Allocator, io: Io, work: []const u8) ![]const Run.File {
     while (try walker.next(io)) |e| {
         if (e.kind != .file) continue;
         if (std.mem.startsWith(u8, e.path, ".zig-cache")) continue;
+        if (skip) |name| if (std.mem.eql(u8, e.path, name)) continue;
         if (list.items.len == files_max) return error.TooManyFiles;
         try list.append(arena, .{ .path = try arena.dupe(u8, e.path), .bytes = try dir.readFileAlloc(io, e.path, arena, .limited(1 << 26)) });
     }
@@ -263,7 +265,7 @@ fn runWith(arena: Allocator, io: Io, exe: []const u8, args: []const []const u8, 
             return .{ first, if (again) |e| try execBin(arena, io, bin, work, e, r.stderr) else first };
         }
     }
-    return @splat(.{ .status = status, .stdout = r.stdout, .stderr = try unthreaded(arena, r.stderr), .files = try written(arena, io, work) });
+    return @splat(.{ .status = status, .stdout = r.stdout, .stderr = try unthreaded(arena, r.stderr), .files = try written(arena, io, work, null) });
 }
 
 /// The built binary `bin` run in `work` under `env`: its status and
@@ -282,7 +284,7 @@ fn execBin(arena: Allocator, io: Io, bin: []const u8, work: []const u8, env: *co
         .exited => |c| c,
         else => 255,
     };
-    return .{ .status = x_status, .stdout = x.stdout, .stderr = try unthreaded(arena, try std.mem.concat(arena, u8, &.{ built, x.stderr })), .files = try written(arena, io, work) };
+    return .{ .status = x_status, .stdout = x.stdout, .stderr = try unthreaded(arena, try std.mem.concat(arena, u8, &.{ built, x.stderr })), .files = try written(arena, io, work, null) };
 }
 
 /// Of the codes in `a` and not `b` or in `b` and not `a` (as multisets),

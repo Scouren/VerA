@@ -44,6 +44,9 @@ comptime {
     assert(inputs.len != 0);
 }
 
+/// The emitted device's file in the work directory.
+const dev_name = "dev.zig";
+
 /// One child's exit status and output.
 const Out = struct { status: u8, stdout: []const u8, stderr: []const u8 };
 
@@ -63,17 +66,22 @@ pub fn agrees(arena: Allocator, io: Io, env: *const std.process.Environ.Map, exe
     try cwd.createDirPath(io, work);
     defer cwd.deleteTree(io, work) catch {};
 
-    const emit = try std.mem.concat(arena, []const u8, &.{ &.{ exe_new, "--emit-zig" }, args[1..], &.{ "-o", "dev.zig" } });
+    const emit = try std.mem.concat(arena, []const u8, &.{ &.{ exe_new, "--emit-zig" }, args[1..], &.{ "-o", dev_name } });
     const e = try child(arena, io, env, work, emit);
     if (e.status != 0) return try std.fmt.allocPrint(arena, "--emit-zig exited {d}: {s}", .{ e.status, e.stderr });
-    const dev = try cwd.readFileAlloc(io, try std.fs.path.join(arena, &.{ work, "dev.zig" }), arena, .limited(1 << 30));
+    // The device text can pass 64 MiB: it lives only until the key is made,
+    // never beside the host's build and run.
+    var text_arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+    defer text_arena.deinit();
+    const dev = try cwd.readFileAlloc(io, try std.fs.path.join(arena, &.{ work, dev_name }), text_arena.allocator(), .limited(1 << 30));
     if (std.mem.find(u8, dev, "num_ports: usize = 0;") == null)
         return "the device has pins: the transcript is no oracle for it (vdev_host is)";
 
     const run = try std.mem.concat(arena, []const u8, &.{ &.{ exe_new, "--run" }, args[1..] });
     const r = try child(arena, io, env, work, run);
     const paths = [_][]const u8{ work, cache.fixture_root, repo };
-    const key = try keyOf(arena, io, cache, dev, r, work, reject, &paths);
+    const key = try keyOf(text_arena.allocator(), io, cache, dev, r, work, reject, &paths);
+    _ = text_arena.reset(.free_all);
     if (key) |k| if (cache.memo.get(arena, io, k)) |stored| if (try decodeVerdict(arena, stored, &paths)) |hit| return hit.text;
     const v = try host(arena, io, env, repo, work, reject, r);
     const k = key orelse {
@@ -133,7 +141,7 @@ fn host(arena: Allocator, io: Io, env: *const std.process.Environ.Map, repo: []c
 }
 
 /// The memo key of one tiebreak: `cache.base`, the device text, `--run`'s
-/// result and every file in `work` after it, and `reject`; null when a
+/// result and every other file in `work` after it, and `reject`; null when a
 /// text holds a memo token or `--run` timed out (no memo then).
 fn keyOf(arena: Allocator, io: Io, cache: Cache, dev: []const u8, r: Out, work: []const u8, reject: bool, paths: []const []const u8) !?memo.Digest {
     assert(work.len != 0);
@@ -144,7 +152,7 @@ fn keyOf(arena: Allocator, io: Io, cache: Cache, dev: []const u8, r: Out, work: 
     h.update(if (reject) "reject\x00" else "accept\x00");
     h.update(&.{r.status});
     for ([_][]const u8{ dev, r.stdout, r.stderr }) |t| hashText(&h, (try memo.encodeText(arena, t, paths)) orelse return null);
-    const files = try judge.written(arena, io, work);
+    const files = try judge.written(arena, io, work, dev_name);
     h.update(std.mem.asBytes(&@as(u64, files.len)));
     for (files) |f| {
         hashText(&h, (try memo.encodeText(arena, f.path, paths)) orelse return null);

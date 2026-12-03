@@ -28,7 +28,7 @@
 //! Contents:
 //! - fields `nodes`, `num_ports`, `branches`, `params`, `ranges`, `contributions`, `charge_sites`, `arrays`, `held`, `limit_slots`, `limit_sites`, `limit_seed`, `flows`, `table_samples`, `noise`, `kernel`, `systf`, `displays`, `name`, `str_caps`
 //! - `pub const Instance`, `pub const Node` (`Index`, `Kind`), `pub const Branch` (`Index`), `pub const Param` (`Index`, `Type`), `pub const Range`
-//! - `pub const Access`, `pub const Contribution` (`Index`, `Kind`), `pub const ChargeSite`, `pub const Nodeset`, `pub const DeclMeta` (`Kind`), `pub const Array`, `pub const Held`, `pub const Flow` (`Kind`), `pub const LimitSlot`, `pub const LimitSite` (`Alg`, `Emit`), `pub const SeedStep`, `pub const Noise` (`Kind`), `pub const Kernel`, `pub const Display`
+//! - `pub const Access`, `pub const Contribution` (`Index`, `Kind`), `pub const ChargeSite`, `pub const Nodeset`, `pub const Alias`, `pub const DeclMeta` (`Kind`), `pub const Array`, `pub const Held`, `pub const Flow` (`Kind`), `pub const LimitSlot`, `pub const LimitSite` (`Alg`, `Emit`), `pub const SeedStep`, `pub const Noise` (`Kind`), `pub const Kernel`, `pub const Display`
 //! - `pub const rows_max: u32`, `pub const str_row: u64`, `pub const str_row_max: u64`
 //! - `pub fn deinit(d: *Device, gpa: Allocator) void`
 //! - `pub fn paramRanges(d: *const Device, p: Param.Index) []const Range`
@@ -86,6 +86,9 @@ kernel: Kernel = .{},
 /// §3.6.3.2 each net initializer's value (a nodeset), in declaration order;
 /// a later row for the same node wins (the clause leaves the race open).
 nodesets: std.MultiArrayList(Nodeset) = .empty,
+/// §3.4.7 the root's aliases of its own parameters, in declaration order:
+/// each another card name of `param`.
+aliases: std.MultiArrayList(Alias) = .empty,
 /// §2.9.2 `desc`/`units` of the root module's own declarations: its
 /// parameters, variables, ports, then nets (the old `collectDeclMeta`).
 decl_meta: std.MultiArrayList(DeclMeta) = .empty,
@@ -216,6 +219,9 @@ pub const Contribution = struct {
 /// `lte`: whether the site joins the host's local-truncation-error check
 /// (VerA's `vera_lte` attribute; true unless the source says otherwise).
 pub const ChargeSite = struct { contrib: Contribution.Index, sign: f64, slot: Air.Inst.Index, lte: bool = true };
+
+/// §3.4.7 `aliasparam name = <param>;`.
+pub const Alias = struct { name: String, param: Param.Index };
 
 /// §3.6.3.2 a node's initial guess.
 pub const Nodeset = struct { node: Node.Index, value: f64 };
@@ -381,6 +387,7 @@ comptime {
     assert(@sizeOf(Array) == 8);
     assert(@sizeOf(Timer) == 12);
     assert(@sizeOf(Nodeset) == 16);
+    assert(@sizeOf(Alias) == 8);
     assert(@sizeOf(DeclMeta) == 16);
 }
 
@@ -405,6 +412,7 @@ pub fn deinit(d: *Device, gpa: Allocator) void {
     d.displays.deinit(gpa);
     d.nodesets.deinit(gpa);
     d.decl_meta.deinit(gpa);
+    d.aliases.deinit(gpa);
     gpa.free(d.str_caps);
     d.* = undefined;
 }

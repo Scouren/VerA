@@ -62,6 +62,9 @@ failure: ?[]const u8 = null,
 /// Per parameter, its §9.19 `$param_given` bit in `Model.given__`, or
 /// `no_bit`: every parameter the body asks about or `derive` fills.
 given_bit: []u32 = &.{},
+/// §3.4.7 alias `k`'s bit in `Model.given__` is `alias_bit + k`: after
+/// every parameter's (the old device's order).
+alias_bit: u32 = 0,
 /// Every unknown's source spelling, `U`'s order: `nodes`, then the branch
 /// currents codegen mints (`stamps.unknowns`).
 u_names: []const []const u8 = &.{},
@@ -374,6 +377,21 @@ fn genModel(dg: *DeclGen, w: *std.Io.Writer) Error!void {
             else => return dg.fail("parameter `{s}` is not a number", .{dg.ip.stringToSlice(n)}), // else: a string, an array or an aggregate
         }
     }
+    // §3.4.7 each alias, a card field of its original's type (and default:
+    // nothing reads it unless the card wrote it, `derive`).
+    for (d.aliases.items(.name), d.aliases.items(.param)) |n, p| {
+        const ty = d.params.items(.ty)[@backingInt(p)];
+        if (ty == .string) dg.laySlices(.model, 1) else dg.lay(.model, 8);
+        try dg.print(w, "    {f}: {s}, // §3.4.7 alias of `{s}`\n", .{
+            Ident{ .name = dg.ip.stringToSlice(n) },
+            switch (ty) {
+                .integer => "i64 = 0",
+                .string => "[]const u8 = \"\"",
+                else => "f64 = 0", // else: a real, or one typed by its default
+            },
+            dg.ip.stringToSlice(d.params.items(.name)[@backingInt(p)]),
+        });
+    }
     for (calls.host_params, 0..) |h, k| if (dg.host_params & (@as(u8, 1) << @intCast(k)) != 0) {
         dg.lay(.model, 8);
         try dg.print(w, "    /// §9.15 `$simparam(\"{s}\")`, host-written.\n    {s}: f64 = {f},\n", .{ h.name, h.field, Real{ .x = h.default } });
@@ -416,6 +434,59 @@ fn genModel(dg: *DeclGen, w: *std.Io.Writer) Error!void {
     try dg.print(w, "}};\n", .{});
     try dg.genLayout(w);
     try dg.print(w, "{s}", .{derive_buf.written()});
+    try dg.genCheckRange(w);
+}
+
+/// `checkRange`, §3.4.2: the first card parameter the card (after `derive`)
+/// puts outside its declared ranges, or null: out when no `from` row admits
+/// the value or an `exclude` row does (the old `card_checks.zig`). Only
+/// when a parameter has a numeric range.
+fn genCheckRange(dg: *DeclGen, w: *std.Io.Writer) Error!void {
+    const d = dg.device;
+    var body: std.Io.Writer.Allocating = .init(dg.arena);
+    const b = &body.writer;
+    for (d.params.items(.local), d.params.items(.ty), 0..) |local, ty, k| {
+        // ponytail: a string parameter's ranges (§3.4.6) are not checked
+        // here; Sema judges the default, the card's would need the set.
+        if (local or ty == .string) continue;
+        const rows = d.paramRanges(@fromBackingInt(@intCast(k)));
+        if (rows.len == 0) continue;
+        const strings = for (rows) |r| {
+            if (r.strings) break true;
+        } else false;
+        if (strings) continue;
+        const name = dg.paramName(@intCast(k));
+        try dg.print(b, "    {{\n        const v: f64 = {s}model.{f}{s};\n        if (", .{ if (ty == .integer) "@floatFromInt(" else "", Ident{ .name = name }, if (ty == .integer) ")" else "" });
+        var froms: u32 = 0;
+        for (rows) |r| froms += @intFromBool(!r.exclude);
+        if (froms != 0) {
+            try dg.print(b, "!(", .{});
+            var first = true;
+            for (rows) |r| if (!r.exclude) {
+                try dg.print(b, "{s}", .{if (first) "" else " or "});
+                try rangeTest(dg, b, r);
+                first = false;
+            };
+            try dg.print(b, ")", .{});
+        } else try dg.print(b, "false", .{});
+        for (rows) |r| if (r.exclude) {
+            try dg.print(b, " or ", .{});
+            try rangeTest(dg, b, r);
+        };
+        try dg.print(b, ") return \"{f}\";\n    }}\n", .{std.zig.fmtString(name)});
+    }
+    if (body.written().len == 0) return;
+    try dg.print(w, "\n/// §3.4.2 the first card parameter outside its ranges, or null.\npub fn checkRange(model: *const Model) ?[]const u8 {{\n{s}    return null;\n}}\n", .{body.written()});
+}
+
+/// `(lo < v and v <= hi)`-style membership of `v` in range row `r`.
+fn rangeTest(dg: *DeclGen, w: *std.Io.Writer, r: Device.Range) Error!void {
+    assert(!r.strings);
+    try dg.print(w, "(", .{});
+    if (r.lo) |lo| try dg.print(w, "v {s} {f}", .{ if (r.lo_closed) ">=" else ">", Real{ .x = lo } }) else try dg.print(w, "true", .{});
+    try dg.print(w, " and ", .{});
+    if (r.hi) |hi| try dg.print(w, "v {s} {f}", .{ if (r.hi_closed) "<=" else "<", Real{ .x = hi } }) else try dg.print(w, "true", .{});
+    try dg.print(w, ")", .{});
 }
 
 /// K6: adds a field of `bytes` to struct `s`.
@@ -472,6 +543,8 @@ fn givenBits(dg: *DeclGen) Error!void {
         const i = arg.toIndex() orelse continue;
         if (tags[@backingInt(i)] == .arg) asked[datas[@backingInt(i)].ty_index.index] = true;
     }
+    // `derive` marks an alias's original given.
+    for (d.aliases.items(.param)) |p| asked[@backingInt(p)] = true;
     dg.given_bit = try dg.arena.alloc(u32, d.params.len);
     var next: u32 = 0;
     for (dg.given_bit, asked, d.params.items(.derive)) |*b, a, der| {
@@ -480,17 +553,20 @@ fn givenBits(dg: *DeclGen) Error!void {
         b.* = next;
         next += 1;
     }
+    dg.alias_bit = next;
 }
 
 /// `Model.given__`, `given_params` and `setGiven`: §9.19 which card entries
 /// the host named (the old device's names and layout).
 fn genGiven(dg: *DeclGen, w: *std.Io.Writer) Error!void {
-    var n: u32 = 0;
+    var n: u32 = @intCast(dg.device.aliases.len);
     for (dg.given_bit) |b| n += @intFromBool(b != no_bit);
     if (n == 0) return;
+    assert(dg.alias_bit + dg.device.aliases.len == n);
     try dg.layTerm(.model, try std.fmt.allocPrint(dg.arena, "std.StaticBitSet({d})", .{n}));
     try dg.print(w, "    /// §9.19 bit k: the host's card named `given_params[k]` (`setGiven`).\n    given__: std.StaticBitSet({d}) = .empty,\n    pub const given_params = [_][]const u8{{", .{n});
     for (dg.given_bit, dg.device.params.items(.name)) |b, name| if (b != no_bit) try dg.print(w, " \"{f}\",", .{Ident{ .name = dg.ip.stringToSlice(name) }});
+    for (dg.device.aliases.items(.name)) |name| try dg.print(w, " \"{f}\",", .{Ident{ .name = dg.ip.stringToSlice(name) }});
     try dg.print(w,
         \\ }};
         \\    /// Marks field `name` given; a name without a bit is a no-op.
@@ -507,12 +583,18 @@ fn genGiven(dg: *DeclGen, w: *std.Io.Writer) Error!void {
 fn genDerive(dg: *DeclGen, w: *std.Io.Writer) Error!void {
     const d = dg.device;
     const card_knots = noise.hasCardKnots(dg);
-    var any = card_knots;
+    var any = card_knots or d.aliases.len != 0;
     for (d.params.items(.local), d.params.items(.default), d.params.items(.derive)) |loc, def, der|
         any = any or der != .none or needsTrunc32(dg, loc, def);
     if (!any) return;
     var body: std.Io.Writer.Allocating = .init(dg.arena);
     var f: Function = .{ .dg = dg, .w = &body.writer };
+    // §3.4.7 a card value written through an alias is its original's, and
+    // names it given (the old `derive`: aliases first).
+    for (d.aliases.items(.name), d.aliases.items(.param), 0..) |n, p, k| {
+        const orig = Ident{ .name = dg.paramName(@backingInt(p)) };
+        try dg.print(&body.writer, "\n    if (model.given__.isSet({d})) {{\n        model.{f} = model.{f};\n        model.given__.set({d});\n    }}", .{ dg.alias_bit + k, orig, Ident{ .name = dg.ip.stringToSlice(n) }, dg.given_bit[@backingInt(p)] });
+    }
     for (d.params.items(.name), d.params.items(.local), d.params.items(.default)) |n, loc, def| {
         if (!needsTrunc32(dg, loc, def)) continue;
         const name = Ident{ .name = dg.ip.stringToSlice(n) };

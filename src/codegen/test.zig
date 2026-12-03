@@ -180,6 +180,42 @@ test "D2 the tables a host reads: u_abstol, u_nodeset, q_lte, decl_meta" {
     try std.testing.expect(std.mem.find(u8, t, ".{ .kind = .net, .name = \"p\", .desc = \"input\" },\n    .{ .kind = .net, .name = \"n\", .desc = \"input\" },") != null);
 }
 
+test "D7 §3.4.7 an aliasparam is a card field that writes its original" {
+    // Oracle: the old backend's text for this source (alias_card_write_
+    // sets_original_given.va's): `trise` a field, `derive` copying it to
+    // `dtemp` and marking `dtemp` given when the card named `trise`.
+    const gpa = std.testing.allocator;
+    var r = try emit(gpa,
+        \\module d(p, n); inout p, n; electrical p, n;
+        \\  parameter real dtemp = 0; aliasparam trise = dtemp;
+        \\  analog I(p, n) <+ dtemp * V(p, n);
+        \\endmodule
+    );
+    defer r.deinit(gpa);
+    try expectAstGen(gpa, r.ok.text);
+    const t = r.ok.text;
+    try std.testing.expect(std.mem.find(u8, t, "    trise: f64 = 0, // §3.4.7 alias of `dtemp`") != null);
+    try std.testing.expect(std.mem.find(u8, t, "pub const given_params = [_][]const u8{ \"dtemp\", \"trise\", };") != null);
+    try std.testing.expect(std.mem.find(u8, t, "    if (model.given__.isSet(1)) {\n        model.dtemp = model.trise;\n        model.given__.set(0);\n    }") != null);
+}
+
+test "D7 §3.4.2 checkRange refuses a card value outside its ranges" {
+    // Oracle: the old backend's text for range_card_value_below_from_
+    // rejected.va's declaration, by hand.
+    const gpa = std.testing.allocator;
+    var r = try emit(gpa,
+        \\module d(p, n); inout p, n; electrical p, n;
+        \\  parameter real r = 1.0 from (0:inf) exclude 2.0;
+        \\  analog I(p, n) <+ V(p, n) / r;
+        \\endmodule
+    );
+    defer r.deinit(gpa);
+    try expectAstGen(gpa, r.ok.text);
+    const t = r.ok.text;
+    try std.testing.expect(std.mem.find(u8, t, "pub fn checkRange(model: *const Model) ?[]const u8 {") != null);
+    try std.testing.expect(std.mem.find(u8, t, "if (!((v > 0e0 and v < @as(f64, @bitCast(@as(u64, 0x7ff0000000000000))))) or (v >= 2e0 and v <= 2e0)) return \"r\";") != null);
+}
+
 test "a print's operands are dead in the residual and live in `say`" {
     // §9.4 a `$strobe` runs in the display phase, so the value only it
     // reads is not emitted in `core` (Zig refuses an unused local), and

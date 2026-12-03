@@ -101,8 +101,9 @@ noise_rows: []const noise.Row = &.{},
 ac_rows: []const noise.Row = &.{},
 noise_tables: []const noise.Table = &.{},
 noise_table_idx: []const ?u16 = &.{},
-/// Per instruction: an untainted resist-slot accumulation omitted in `noiseCore`.
-noise_skip: []const bool = &.{},
+/// `air` as `noiseCore` computes it: deterministic addends are 0
+/// (`noise.linearAir`).
+noise_air: Air = undefined,
 noise_live: Liveness = undefined,
 /// §4.5.14 the lanes a `ddx` reads (`calls.zig`), in `core` or `say`:
 /// `live.mw` words.

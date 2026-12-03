@@ -20,7 +20,6 @@ const gmath = @import("gompute_math");
 const sk = @import("std_kernels");
 const ok = @import("kernels");
 const old = @import("old_text");
-const fold_device = @import("fold_device.zig");
 
 const R = g.AnyReal;
 
@@ -179,35 +178,16 @@ fn folds(rep: *g.Report) void {
 fn foldJudge(comptime f: ok.fold.MathFn, args: []const ok.fold.Const, a: ?ok.fold.Const, b: ?sk.fold.Const) ?g.Judgement {
     for (args) |c| if (c == .str) return null;
     const x = args[0].asReal();
-    const y = if (args.len > 1) args[1].asReal() else 0;
     const name = switch (f) {
         .cosh => "cosh",
         .sinh => "sinh",
         .log => "log10",
-        // A fold that now gives the device's value (lib/TODO.md §7).
-        .abs => return byDevice(.fabs, x, y, a, b),
         else => return null,
     };
     const av = a orelse return null;
     const bv = b orelse return null;
     if (av != .real or bv != .real) return null;
     return judgeAt(name, x, 0, av.real, bv.real);
-}
-
-/// A fold difference judged by the device (`fold_device.value`): the new
-/// fold settles it by equalling the device's value where the old does not
-/// (0 or 1 "ulp", bound 0); null for a non-real answer.
-fn byDevice(comptime t: @import("air").Inst.Tag, x: f64, y: f64, a: anytype, b: ?sk.fold.Const) ?g.Judgement {
-    const av = a orelse return null;
-    const bv = b orelse return null;
-    if (av != .real or bv != .real) return null;
-    const dev = fold_device.value(t, x, y);
-    const err = struct {
-        fn of(v: f64, want: f64) f64 {
-            return if (same(v, want) and std.math.signbit(v) == std.math.signbit(want)) 0 else 1;
-        }
-    }.of;
-    return .{ .old_err = err(av.real, dev), .new_err = err(bv.real, dev), .bound = 0 };
 }
 
 /// Equal, or both NaN.

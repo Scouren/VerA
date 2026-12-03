@@ -152,12 +152,13 @@ fn Run(comptime D: type, comptime fd_skip: u64) type {
             return n;
         }
 
-        /// §9.4 `say_sites[i]`'s format and its length in `fmt_len`, or
-        /// null past the last site.
-        fn site(i: u32, fmt_len: *usize) callconv(.c) ?[*]const u8 {
+        /// §9.4 `say_sites[i]`'s format, its length in `fmt_len` and the
+        /// values its records carry in `nargs`, or null past the last site.
+        fn site(i: u32, fmt_len: *usize, nargs: *u32) callconv(.c) ?[*]const u8 {
             const sites: []const contract.SaySite = if (@hasDecl(D, "say_sites")) &D.say_sites else &.{};
             if (i >= sites.len) return null;
             fmt_len.* = sites[i].fmt.len;
+            nargs.* = sites[i].nargs;
             return sites[i].fmt.ptr;
         }
 

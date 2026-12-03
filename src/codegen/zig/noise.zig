@@ -96,7 +96,7 @@ const knot_depth_max: u32 = 32;
 const Sign = enum(u8) { absent, pos, neg, complex };
 
 /// Fills `dg.noise_tables`, `dg.noise_table_idx`, `dg.noise_rows`,
-/// `dg.ac_rows` and `dg.noise_live`. Every `Device.noise` entry is placed
+/// `dg.ac_rows`, `dg.noise_air` and `dg.noise_live`. Every `Device.noise` entry is placed
 /// on every contribution its call's value reaches (`reachOf`); a
 /// contribution `stamps.plan` would have refused (an indirect or
 /// conditional potential row) reaches none, since its `resist` slot is
@@ -138,19 +138,18 @@ pub fn plan(dg: *DeclGen) Error!void {
     }
     dg.noise_rows = noise_rows.items;
     dg.ac_rows = ac_rows.items;
-    dg.noise_skip = try untaintedResistAssigns(dg, any_reach);
 
     const roots = try dg.arena.alloc(bool, n);
     @memset(roots, false);
     for (d.contributions.items(.resist)) |slot| {
         if (dg.live.assigned[@backingInt(slot)]) roots[@backingInt(slot)] = true;
     }
+    dg.noise_air = try linearAir(dg, any_reach, roots);
     // Over `dg.live`'s unknowns, so its masks have `dg.live.mw` words.
-    dg.noise_live = try Liveness.init(dg.arena, dg.air.*, dg.nU(), .{
+    dg.noise_live = try Liveness.init(dg.arena, dg.noise_air, dg.nU(), .{
         .phase = .noise,
         .ip = dg.ip,
         .roots = roots,
-        .skip = dg.noise_skip,
         .arrays = dg.device.arrays.items,
     });
     assert(dg.noise_table_idx.len == d.noise.len);
@@ -188,8 +187,9 @@ pub fn genModelField(dg: *DeclGen, w: *std.Io.Writer) Error!void {
     try dg.print(w, " }},\n", .{});
 }
 
-/// A second body over `dg.air.mainBody()`, like `say.genBody`: `dg.live`
-/// swaps to `dg.noise_live` (roots: every assigned resist slot) and
+/// A second body, like `say.genBody`: `dg.air` swaps to `dg.noise_air`
+/// (`linearAir`), `dg.live` to `dg.noise_live` (roots: every assigned
+/// resist slot) and
 /// `Function.Phase.noise` makes `calls.zig` capture each generator's PSD or
 /// phasor arguments at its call site while forcing one call to 1 at a time
 /// (`hot`).
@@ -198,6 +198,9 @@ pub fn genBody(dg: *DeclGen) Error!Body {
     const core_live = dg.live;
     dg.live = dg.noise_live;
     defer dg.live = core_live;
+    const core_air = dg.air;
+    dg.air = &dg.noise_air;
+    defer dg.air = core_air;
     var body: std.Io.Writer.Allocating = .init(dg.arena);
     var f: Function = .{ .dg = dg, .w = &body.writer, .phase = .noise };
     try f.genBody(dg.air.mainBody());
@@ -324,7 +327,7 @@ pub fn genEntries(dg: *DeclGen, w: *std.Io.Writer, b: Body) Error!void {
     const d = dg.device;
     if (d.noise.len == 0) return;
     assert(dg.noise_table_idx.len == d.noise.len);
-    assert(dg.noise_skip.len == dg.air.instructions.len);
+    assert(dg.noise_air.instructions.len == dg.air.instructions.len);
     // `r{k}` is the only field that reads `S` (`g{i}a`/`g{i}b` are plain
     // `f64`); discard it only when no row survives, or Zig's "pointless
     // discard of function parameter" rejects the usual case where it does.
@@ -333,7 +336,7 @@ pub fn genEntries(dg: *DeclGen, w: *std.Io.Writer, b: Body) Error!void {
     } else false;
     try dg.print(w, "\nfn NoiseCore(comptime S: type) type {{\n{s}    return struct {{", .{if (any_row) "" else "    _ = S;\n"});
     for (d.contributions.items(.resist), 0..) |slot, k| if (dg.live.assigned[@backingInt(slot)])
-        try dg.print(w, " r{d}: F.zOf(S, 0x{f}),", .{ k, dg.live.mask(@backingInt(slot)) });
+        try dg.print(w, " r{d}: F.zOf(S, 0x{f}),", .{ k, dg.noise_live.mask(@backingInt(slot)) });
     for (d.noise.items(.kind), 0..) |kind, i| switch (kind) {
         .thermal => try dg.print(w, " g{d}a: f64,", .{i}),
         .flicker, .ac_stim => try dg.print(w, " g{d}a: f64, g{d}b: f64,", .{ i, i }),
@@ -417,63 +420,101 @@ pub fn genEntries(dg: *DeclGen, w: *std.Io.Writer, b: Body) Error!void {
 
 // ---- private ----
 
-/// Marks every `.assign` of the form `slot = load(slot) + term` to a
-/// pure-accum resist slot whose `term` depends on no §4.6 call (`any_reach`).
-/// Omitting deterministic `<+` statements from `noiseCore` avoids catastrophic
-/// cancellation in `(D + coeff) - D` when a branch has separate deterministic
-/// and conditional noise contributions (e.g. `if (analysis("noise")) I(p,n) <+ ...`).
-fn untaintedResistAssigns(dg: *const DeclGen, any_reach: []const bool) Allocator.Error![]const bool {
-    const air = dg.air.*;
-    const n = air.instructions.len;
+/// `dg.air` with every deterministic addend of a §4.6.4.6 linear path
+/// replaced by 0: `noiseCore` then computes `c * n`, not `D + c * n`, and
+/// the probe's `hot - base` is `c` itself instead of `(D + c) - D`, which
+/// rounds (the old `noise_op.coeffAt` differentiates to the same `c`). An
+/// addend is an operand of `fadd`/`fsub`, an `assign`'s right side or a
+/// `br`'s value that no §4.6 call reaches (`any_reach`), where the sum it
+/// joins carries a call and goes only to linear readers (`linearOnly`).
+/// ponytail: a `select`'s arms keep their addends (Sema makes one only for
+/// a run-time array index); they cancel in the probe, to rounding.
+fn linearAir(dg: *const DeclGen, any_reach: []const bool, resist: []const bool) Allocator.Error!Air {
+    const n = dg.air.instructions.len;
     assert(any_reach.len == n);
-    assert(dg.reads.len == n);
-    const pure_resist = try dg.arena.alloc(bool, n);
-    @memset(pure_resist, false);
-    for (dg.device.contributions.items(.resist)) |slot| pure_resist[@backingInt(slot)] = true;
-    const tags = air.instructions.items(.tag);
-    const datas = air.instructions.items(.data);
-    // A resist slot is pure-accum only if nothing reads a `.load` of it
-    // outside a direct `slot = load(slot) + term` update.
-    const load_slot = try dg.arena.alloc(u32, n);
-    @memset(load_slot, branch_none);
-    for (tags, datas, 0..) |tag, data, i| {
-        if (tag != .load) continue;
-        const s = data.un_op.toIndex() orelse continue;
-        if (pure_resist[@backingInt(s)]) load_slot[i] = @backingInt(s);
-    }
-    const load_ok = try dg.arena.alloc(bool, n);
-    @memset(load_ok, false);
-    const skip = try dg.arena.alloc(bool, n);
-    @memset(skip, false);
-    for (tags, datas, 0..) |tag, data, i| {
-        if (tag != .assign) continue;
-        const slot_idx = data.bin_op.lhs.toIndex() orelse continue;
-        const s = @backingInt(slot_idx);
-        if (!pure_resist[s]) continue;
-        const rhs = data.bin_op.rhs.toIndex() orelse continue;
-        if (tags[@backingInt(rhs)] != .fadd or dg.reads[@backingInt(rhs)] != 1) continue;
-        const add = datas[@backingInt(rhs)].bin_op;
-        const lhs_self = if (add.lhs.toIndex()) |li| load_slot[@backingInt(li)] == s and dg.reads[@backingInt(li)] == 1 else false;
-        const rhs_self = if (add.rhs.toIndex()) |ri| load_slot[@backingInt(ri)] == s and dg.reads[@backingInt(ri)] == 1 else false;
-        if (lhs_self and !rhs_self) {
-            load_ok[@backingInt(add.lhs.toIndex().?)] = true;
-            if (!refReach(any_reach, add.rhs)) skip[i] = true;
-        } else if (rhs_self and !lhs_self) {
-            load_ok[@backingInt(add.rhs.toIndex().?)] = true;
-            if (!refReach(any_reach, add.lhs)) skip[i] = true;
+    assert(resist.len == n);
+    const linear = try linearOnly(dg, any_reach, resist);
+    var air = dg.air.*;
+    var list = air.instructions.toMultiArrayList();
+    air.instructions = (try list.clone(dg.arena)).slice();
+    const real_zero: Ref = .fromIntern(InternPool.Index.zero_real);
+    for (air.instructions.items(.tag), air.instructions.items(.data), 0..) |tag, *data, i| {
+        if (dg.fuse[i] != .none) continue;
+        switch (tag) {
+            .fadd, .fsub => {
+                if (!linear[i] or !any_reach[i]) continue;
+                const b = &data.bin_op;
+                assert(refReach(any_reach, b.lhs) or refReach(any_reach, b.rhs));
+                if (!refReach(any_reach, b.lhs)) b.lhs = real_zero;
+                if (!refReach(any_reach, b.rhs)) b.rhs = real_zero;
+            },
+            .assign => {
+                const slot = data.bin_op.lhs.toIndex().?;
+                const s = @backingInt(slot);
+                if (!linear[s] or refReach(any_reach, data.bin_op.rhs)) continue;
+                if (!any_reach[s] and !resist[s]) continue;
+                if (dg.air.typeOfIndex(dg.ip, slot) == InternPool.Index.real_type) data.bin_op.rhs = real_zero;
+            },
+            .br => {
+                if (data.br.operand == .none or refReach(any_reach, data.br.operand)) continue;
+                const b = @backingInt(data.br.block_inst);
+                if (!linear[b] or !any_reach[b]) continue;
+                if (dg.air.typeOfIndex(dg.ip, data.br.block_inst) == InternPool.Index.real_type) data.br.operand = real_zero;
+            },
+            else => {}, // else: no addend
         }
     }
-    // If any load of a resist slot was read elsewhere, disqualify that slot.
-    for (load_slot, load_ok) |s, ok| {
-        if (s != branch_none and !ok) pure_resist[s] = false;
+    assert(air.instructions.len == n);
+    return air;
+}
+
+/// Per instruction: every value `noiseCore` makes of it is linear in it, up
+/// to the resistive sums it returns (`resist`). A PSD argument, a condition,
+/// a factor or any other call or kernel is not linear, so what it reads
+/// keeps its whole value. The greatest fixpoint: each pass only clears
+/// marks, so it settles in at most one pass per instruction.
+fn linearOnly(dg: *const DeclGen, any_reach: []const bool, resist: []const bool) Allocator.Error![]const bool {
+    const air = dg.air.*;
+    const n = air.instructions.len;
+    // A reader another phase alone writes (a `$strobe`'s `ddx`) is none here.
+    const live = try Liveness.init(dg.arena, air, dg.nU(), .{ .phase = .noise, .ip = dg.ip, .roots = resist, .arrays = dg.device.arrays.items });
+    const tags = air.instructions.items(.tag);
+    const datas = air.instructions.items(.data);
+    const linear = try dg.arena.alloc(bool, n);
+    @memset(linear, true);
+    var changed = true;
+    var pass: usize = 0;
+    while (changed) : (pass += 1) {
+        assert(pass <= n + 1);
+        changed = false;
+        var i = n;
+        while (i > 0) {
+            i -= 1;
+            const tag = tags[i];
+            const data = datas[i];
+            if (!live.used[i] and !resist[i] and !Liveness.effect(air, tag, data)) continue;
+            var operands: Liveness.Operands = .{};
+            operands.collect(air, tag, data, .noise, dg.ip);
+            const refs = operands.slice();
+            for (refs, 0..) |r, k| {
+                const o = @backingInt(r.toIndex() orelse continue);
+                const keep = dg.fuse[i] == .none and switch (tag) {
+                    .load, .fneg, .opt_barrier, .dstop, .fadd, .fsub => linear[i],
+                    .fmul => linear[i] and !refReach(any_reach, refs[1 - k]),
+                    .fdiv => k == 0 and linear[i] and !refReach(any_reach, refs[1]),
+                    .select => k != 0 and linear[i],
+                    // Operand 0 is the slot: written, not read.
+                    .assign => k == 0 or linear[@backingInt(data.bin_op.lhs.toIndex().?)],
+                    .br => linear[@backingInt(data.br.block_inst)],
+                    else => false, // else: a call, a condition, a nonlinear function
+                };
+                if (keep or !linear[o]) continue;
+                linear[o] = false;
+                changed = true;
+            }
+        }
     }
-    for (tags, datas, 0..) |tag, data, i| {
-        if (!skip[i]) continue;
-        assert(tag == .assign);
-        const s = @backingInt(data.bin_op.lhs.toIndex().?);
-        if (!pure_resist[s]) skip[i] = false;
-    }
-    return skip;
+    return linear;
 }
 
 /// Contribution `k`'s (row, col): a potential source in series on its

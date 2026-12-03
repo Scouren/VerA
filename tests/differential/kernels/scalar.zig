@@ -198,7 +198,14 @@ fn mathText(rep: *g.Report) void {
 }
 
 fn familyText(rep: *g.Report) void {
-    cmp(rep, "family.zAbs", old.zAbs, Fam.zAbs, .{Ref}, .{RefSpec});
+    // Table 4-14's C `fabs` (research/codegen.md §10 Q2): the old -0 at +0 is
+    // judged by `@abs`, bit for bit, every lane kept.
+    g.cmpJudged(rep, "family.zAbs", old.zAbs, Fam.zAbs, .{Ref}, .{RefSpec}, struct {
+        fn judge(args: struct { RefV }, a: RefV, b: RefV) ?g.Judgement {
+            if (!g.lanesKept(.{ .v = a }, .{ .v = b })) return null;
+            return g.bySign(@abs(args[0].v), a.v, b.v);
+        }
+    }.judge);
     cmp(rep, "family.zV", old.zV, Fam.zV, .{}, .{RefSpec});
     inline for (.{ true, false }) |ve| {
         const pw = struct {
@@ -217,7 +224,7 @@ fn familyText(rep: *g.Report) void {
         }.judge);
     }
     // `zL`'s methods: the same family value as each `zL`.
-    inline for (.{ "neg", "exp", "log", "expm1", "log1p", "sqrt", "sin", "cos", "tanh", "sinh", "cosh", "atan", "abs" }) |m|
+    inline for (.{ "neg", "exp", "log", "expm1", "log1p", "sqrt", "sin", "cos", "tanh", "sinh", "cosh", "atan" }) |m|
         cmp(rep, "family.zL." ++ m, Method(m, 1).old, Method(m, 1).new, .{}, .{RefSpec});
     inline for (.{ "add", "sub", "mul", "div", "lt", "le", "eq", "min", "max" }) |m|
         cmp(rep, "family.zL." ++ m, Method(m, 2).old, Method(m, 2).new, .{}, .{ RefSpec, RefSpec });

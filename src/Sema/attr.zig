@@ -19,6 +19,7 @@ const Allocator = std.mem.Allocator;
 const vams = @import("vams");
 const Sema = @import("../Sema.zig");
 const decl = @import("decl.zig");
+const InternPool = @import("intern_pool");
 const Vir = vams.Vir;
 const Inst = Vir.Inst;
 const Unit = Sema.Unit;
@@ -45,8 +46,24 @@ pub fn check(s: *Sema, unit: *Unit) Allocator.Error!void {
             const name = vir.string(a.name);
             if (std.mem.eql(u8, name, "vera_scratch") and tag != .variable) try s.fail(.E0535, unit.file, i.toRef(), "", .{});
             try judge(s, unit, name, a.value, i.toRef(), @intCast(k));
+            if (tag == .net or tag == .io) try declAttr(s, unit, i, name, a.value);
         }
     };
+}
+
+/// `--emit-verilog`'s two attributes on a top-level net or port declaration
+/// (`Device.decl_attrs`); every other is no row.
+fn declAttr(s: *Sema, unit: *Unit, i: Inst.Index, name: []const u8, value: Vir.Body) Allocator.Error!void {
+    if (unit.instance != s.units.items[0].instance) return;
+    if (!std.mem.eql(u8, name, "vera_pin") and !std.mem.eql(u8, name, "vera_delay")) return;
+    const ip = &s.zcu.intern_pool;
+    // §2.9: an attribute with no value is 1.
+    const v: InternPool.Index = if (value.len == 0) try decl.intern(s, .{ .int = 1 }) else if (try decl.foldBody(s, unit, value)) |c| try decl.intern(s, c) else .none;
+    try s.device.decl_attrs.append(s.gpa, .{
+        .decl = try ip.getString(s.gpa, unit.vir.string(decl.nameOf(unit.vir, i))),
+        .name = try ip.getString(s.gpa, name),
+        .value = v,
+    });
 }
 
 /// Whether body `b` reads a parameter: a VerA attribute that picks the code

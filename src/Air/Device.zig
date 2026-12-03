@@ -88,6 +88,9 @@ kernel: Kernel = .{},
 systf: std.MultiArrayList(Display) = .empty,
 /// §9.4 the display and file tasks, in source order.
 displays: std.MultiArrayList(Display) = .empty,
+/// §2.9 `vera_pin` and `vera_delay` on the top module's net or port
+/// declarations, in source order (`--emit-verilog` reads them). Cold.
+decl_attrs: std.ArrayList(DeclAttr) = .empty,
 /// The top module's name: what §9.4.3's `%m` prints and `%l` names after
 /// `work.` (`.empty` before Sema sets it).
 name: String = .empty,
@@ -330,6 +333,10 @@ pub const Kernel = struct {
 /// reports in place of the time (§9.7.3).
 pub const Display = struct { name: String, call: Air.Inst.Index, file: String, line: u32, analog_initial: bool = false };
 
+/// One §2.9 attribute `--emit-verilog` reads: the declared name, the
+/// attribute's, and its value (`.none` when it does not fold).
+pub const DeclAttr = struct { decl: String, name: String, value: InternPool.Index };
+
 /// The row every run-time string had before rows were sized, and what a
 /// piece of run-time length counts (the old `cg_strcap.row`).
 pub const str_row: u64 = 4096;
@@ -366,6 +373,7 @@ pub fn deinit(d: *Device, gpa: Allocator) void {
     d.flows.deinit(gpa);
     d.table_samples.deinit(gpa);
     d.displays.deinit(gpa);
+    d.decl_attrs.deinit(gpa);
     gpa.free(d.str_caps);
     d.* = undefined;
 }

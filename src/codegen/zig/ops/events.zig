@@ -1,6 +1,6 @@
 //! §5.10.3 the monitored events `cross`, `above` and `timer` as `ops.zig`
 //! keeps them: each site's `Instance` fields (`op<k>__prev`; a timer's
-//! `__next`, `__start`, `__per`), its value in `core` (the event decided at
+//! `__next`, `__start`, `__per`, `__tol`), its value in `core` (the event decided at
 //! the point being evaluated), its accepted step in `updateState` (only the
 //! history moves there), `Instance.vera_cross_retry__` for a `cross` that
 //! gives its own tolerance box, and the host's timer hooks
@@ -62,19 +62,20 @@ pub fn fields(k: Kind) []const ops.Field {
         .cross, .above => &.{.{ .name = "prev" }},
         // §5.10.3.3 the pending deadline and the start and period it was
         // scheduled from; NaN differs from every control, so the first
-        // evaluation schedules both.
-        .timer => &.{ .{ .name = "next" }, .{ .name = "start", .default = nan }, .{ .name = "per", .default = nan } },
+        // evaluation schedules both; and the call's time_tol as
+        // `pendingBreakpoint` applies it (#136).
+        .timer => &.{ .{ .name = "next" }, .{ .name = "start", .default = nan }, .{ .name = "per", .default = nan }, .{ .name = "tol" } },
     };
 }
 
 /// The f64 controls `core` records for `updateState`: cross's direction,
-/// time_tol and expr_tol; timer's period. The input is `o<k>` (a timer's
-/// start_time).
+/// time_tol and expr_tol; timer's period and time_tol. The input is `o<k>`
+/// (a timer's start_time).
 pub fn controls(k: Kind) usize {
     return switch (k) {
         .cross => 3,
         .above => 0,
-        .timer => 1,
+        .timer => 2,
     };
 }
 
@@ -132,13 +133,15 @@ pub fn genValue(f: *Function, k: usize, kind: Kind, args: []const Ref) Error!voi
             try f.print(" > 0.0", .{});
         },
         // §5.10.3.3 a control changed before the test replaces the pending
-        // deadline (`zTimerPending`).
+        // deadline (`zTimerPending`); it is due within `zTimerTol` (#136).
         .timer => {
             try f.print("K.ops.zTimerDue(", .{});
             try ops.value(f, args, 0, "0.0");
             try f.print(", ", .{});
             try ops.value(f, args, 1, "0.0");
-            try f.print(", sim.t, inst.op{0d}__start, inst.op{0d}__per, inst.op{0d}__next)", .{k});
+            try f.print(", sim.t, contract.timeTol(sim.t, sim.dt), ", .{});
+            try ops.value(f, args, 2, "0.0");
+            try f.print(", inst.op{0d}__start, inst.op{0d}__per, inst.op{0d}__next)", .{k});
         },
     }
     // §5.10.3 "If enable argument is specified and it is zero, then
@@ -169,10 +172,12 @@ pub fn genAccept(dg: *DeclGen, w: *std.Io.Writer, k: usize, kind: Kind, loc: boo
         },
         // §5.10.3.3 the latest start and period define the absolute grid,
         // counted from start, advancing even while enable suppresses delivery.
+        // `zTimerNext` takes the deadline this point was judged by (#136).
         .timer => try dg.print(w,
+            \\    inst.op{0d}__next = K.ops.zTimerNext(m.o{0d}.val(), m.o{0d}c0, sim.t, contract.timeTol(sim.t, sim.dt), m.o{0d}c1, m.o{0d}.val(), m.o{0d}c0, K.ops.zTimerPending(m.o{0d}.val(), m.o{0d}c0, sim.t, inst.op{0d}__start, inst.op{0d}__per, inst.op{0d}__next));
+            \\    inst.op{0d}__tol = K.ops.zTimerSlack(inst.op{0d}__next, m.o{0d}c0, sim.t, m.o{0d}c1);
             \\    inst.op{0d}__start = m.o{0d}.val();
             \\    inst.op{0d}__per = m.o{0d}c0;
-            \\    inst.op{0d}__next = K.ops.zNextTimer(m.o{0d}.val(), m.o{0d}c0, sim.t) orelse std.math.inf(f64);
             \\
         , .{k}),
     }
@@ -186,8 +191,9 @@ pub fn genBreakpoints(dg: *DeclGen, w: *std.Io.Writer) Error!void {
     var timers: usize = 0;
     for (dg.op_sites) |s| timers += @intFromBool(s.kind == .timer);
     if (timers == 0) return;
+    // A `t` within a call's own time_tol of its deadline is at it (`zTimerSlack`).
     try dg.print(w, "\n/// §5.10.3.3 the earliest timer event this instance has scheduled\n/// strictly after `t`, re-armed start times included.\npub fn pendingBreakpoint(inst: *const Instance, t: f64) ?f64 {{\n    var best = std.math.inf(f64);\n", .{});
-    for (dg.op_sites, 0..) |s, k| if (s.kind == .timer) try dg.print(w, "    if (inst.op{0d}__next > t) best = @min(best, inst.op{0d}__next);\n", .{k});
+    for (dg.op_sites, 0..) |s, k| if (s.kind == .timer) try dg.print(w, "    if (inst.op{0d}__next > t + inst.op{0d}__tol) best = @min(best, inst.op{0d}__next);\n", .{k});
     try dg.print(w, "    return if (best == std.math.inf(f64)) null else best;\n}}\n", .{});
 
     // All or nothing: a subset would tell the host this device wants no
@@ -214,7 +220,7 @@ pub fn genBreakpoints(dg: *DeclGen, w: *std.Io.Writer) Error!void {
         var period: std.Io.Writer.Allocating = .init(dg.arena);
         if (args.len < 2 or args[1] == .none) period.writer.writeAll("0.0") catch return error.OutOfMemory else if (!try overModel(dg, &period.writer, args[1], &model)) return;
         if (guard) |g| try dg.print(&body.writer, "    if (({s}) != 0.0) {{\n    ", .{g});
-        try dg.print(&body.writer, "    if (K.ops.zNextTimer({s}, {s}, t)) |b| best = @min(best, b);\n", .{ start.written(), period.written() });
+        try dg.print(&body.writer, "    if (K.ops.zTimerAfter({s}, {s}, t)) |b| best = @min(best, b);\n", .{ start.written(), period.written() });
         if (guard != null) try dg.print(&body.writer, "    }}\n", .{});
         listed += 1;
     }

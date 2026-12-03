@@ -76,8 +76,8 @@ fn kFetlim(vnew: f64, vold: f64, vto: f64) callconv(.c) f64 {
     return k.limit.zFetlim(vnew, vold, vto);
 }
 
-fn kTimerDue(start: f64, period: f64, t: f64, os: f64, op: f64, pend: f64) callconv(.c) bool {
-    return k.ops.zTimerDue(start, period, t, os, op, pend);
+fn kTimerDue(start: f64, period: f64, t: f64, host: f64, ttol: f64, os: f64, op: f64, pend: f64) callconv(.c) bool {
+    return k.ops.zTimerDue(start, period, t, host, ttol, os, op, pend);
 }
 
 fn kTransFrac(target: f64, from: f64, t0: f64, t: f64, rise: f64, fall: f64) callconv(.c) f64 {

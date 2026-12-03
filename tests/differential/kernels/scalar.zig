@@ -299,17 +299,34 @@ fn lib(rep: *g.Report) void {
     cmp(rep, "timer.zNextTimer", OT.zNextTimer, sk.ops.zNextTimer, .{}, .{ R, R, R });
     cmp(rep, "timer.zTimerPending", OT.zTimerPending, sk.ops.zTimerPending, .{}, .{ Fin, R, Fin, R, R, R });
     const due = struct {
-        fn call(comptime f: anytype, back: f64, period: f64, t: f64, os: f64, op: f64, pend: f64) bool {
-            return f(t - @abs(back), period, t, os, op, pend);
+        fn call(comptime f: anytype, back: f64, period: f64, t: f64, host: f64, ttol: f64, os: f64, op: f64, pend: f64) bool {
+            return f(t - @abs(back), period, t, host, ttol, os, op, pend);
         }
-        fn o(back: f64, period: f64, t: f64, os: f64, op: f64, pend: f64) bool {
-            return call(OT.zTimerDue, back, period, t, os, op, pend);
+        fn o(back: f64, period: f64, t: f64, host: f64, ttol: f64, os: f64, op: f64, pend: f64) bool {
+            return call(OT.zTimerDue, back, period, t, host, ttol, os, op, pend);
         }
-        fn n(back: f64, period: f64, t: f64, os: f64, op: f64, pend: f64) bool {
-            return call(sk.ops.zTimerDue, back, period, t, os, op, pend);
+        fn n(back: f64, period: f64, t: f64, host: f64, ttol: f64, os: f64, op: f64, pend: f64) bool {
+            return call(sk.ops.zTimerDue, back, period, t, host, ttol, os, op, pend);
         }
     };
-    cmp(rep, "timer.zTimerDue", due.o, due.n, .{}, .{ Fin, R, Fin, R, R, R });
+    // The tolerance kernels draw from a copy of the stream, so every kernel
+    // after them keeps the draws it had without them.
+    const stream = rep.rng;
+    cmp(rep, "timer.zTimerTol", OT.zTimerTol, sk.ops.zTimerTol, .{}, .{ R, R, R });
+    cmp(rep, "timer.zTimerAfter", OT.zTimerAfter, sk.ops.zTimerAfter, .{}, .{ R, R, R });
+    cmp(rep, "timer.zTimerNext", OT.zTimerNext, sk.ops.zTimerNext, .{}, .{ R, R, Fin, R, R, R, R, R });
+    cmp(rep, "timer.zTimerSlack", OT.zTimerSlack, sk.ops.zTimerSlack, .{}, .{ R, R, R, R });
+    cmp(rep, "timer.zTimerDue tolerance", due.o, due.n, .{}, .{ Fin, R, Fin, R, R, R, R, R });
+    rep.rng = stream;
+    const exact = struct {
+        fn o(back: f64, period: f64, t: f64, os: f64, op: f64, pend: f64) bool {
+            return due.o(back, period, t, 0, 0, os, op, pend);
+        }
+        fn n(back: f64, period: f64, t: f64, os: f64, op: f64, pend: f64) bool {
+            return due.n(back, period, t, 0, 0, os, op, pend);
+        }
+    };
+    cmp(rep, "timer.zTimerDue", exact.o, exact.n, .{}, .{ Fin, R, Fin, R, R, R });
     // rng: inside each distribution's domain (outside it exits, E0816).
     const G = ok.rng_kernels;
     const N = sk.rng;

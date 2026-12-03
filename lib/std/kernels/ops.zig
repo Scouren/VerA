@@ -13,8 +13,12 @@
 //! Contents:
 //! - `pub const z_inf: f64`
 //! - `pub fn zNextTimer(start: f64, period: f64, t: f64) ?f64`
+//! - `pub fn zTimerTol(host: f64, period: f64, time_tol: f64) f64`
+//! - `pub fn zTimerAfter(start: f64, period: f64, t: f64) ?f64`
+//! - `pub fn zTimerNext(start: f64, period: f64, t: f64, host: f64, time_tol: f64, judged_start: f64, judged_period: f64, judged: f64) f64`
+//! - `pub fn zTimerSlack(next: f64, period: f64, t: f64, time_tol: f64) f64`
 //! - `pub fn zTimerPending(start: f64, period: f64, t: f64, old_start: f64, old_period: f64, pending: f64) f64`
-//! - `pub fn zTimerDue(start: f64, period: f64, t: f64, old_start: f64, old_period: f64, pending: f64) bool`
+//! - `pub fn zTimerDue(start: f64, period: f64, t: f64, host: f64, time_tol: f64, old_start: f64, old_period: f64, pending: f64) bool`
 //! - `pub fn zAbsdelay(comptime S: type, vin: S, ts: []const f64, vs: []const f64, head: u64, now: f64, dt: f64, td: f64) S`
 //! - `pub fn zHistAt(ts: []const f64, vs: []const f64, head: u64, t: f64) f64`
 //! - `pub fn zHistThin(comptime site: []const u8, ts: []f64, vs: []f64, head: *u64, now: f64, w: f64) void`
@@ -35,6 +39,7 @@
 //! - `pub fn zTransStep(in: f64, from: *f64, to: *f64, t0: *f64, t: f64, dt: f64, td: f64, rise: f64, fall: f64) void`
 
 const std = @import("std");
+const timeTol = @import("contract").timeTol; // Tests only.
 
 /// +inf, named once so an emitted timer site does no comptime work for it.
 pub const z_inf: f64 = std.math.inf(f64);
@@ -57,6 +62,46 @@ pub fn zNextTimer(start: f64, period: f64, t: f64) ?f64 {
     return next;
 }
 
+/// Returns how far short of a deadline a point may land and still be at it
+/// (§5.10.3.3, #136): the call's `time_tol` where it is wider than `host`
+/// (`contract.timeTol`, the resolution no time_tol can narrow), else `host`.
+/// At most a quarter of a positive `period`, so two deadlines are never one.
+pub fn zTimerTol(host: f64, period: f64, time_tol: f64) f64 {
+    const tol = if (time_tol > host and time_tol < z_inf) time_tol else host;
+    return if (period > 0) @min(tol, 0.25 * period) else tol;
+}
+
+/// Returns the first event past `t` that is not `t` itself rounded: the
+/// smallest tolerance `zTimerDue` fires within is skipped, so a point a few
+/// ulps short of a deadline, where it fired, is not told to step to it.
+pub fn zTimerAfter(start: f64, period: f64, t: f64) ?f64 {
+    return zNextTimer(start, period, t + zTimerTol(16 * std.math.floatEps(f64) * @abs(t), period, 0));
+}
+
+/// Returns the deadline to keep once the point at `t` is accepted, +inf for
+/// none. `judged` is the deadline `zTimerDue` tested at `t`, with the controls
+/// it was scheduled from. Not due, it stays while they do: scheduling again
+/// from a `t` still short of an event that fired early would repeat it. Due,
+/// it is never returned again. New controls then schedule a one-shot exactly
+/// (an event body may re-arm it any distance ahead), and a grid past its own
+/// rounding, since a new period re-rounds the time that just fired.
+pub fn zTimerNext(start: f64, period: f64, t: f64, host: f64, time_tol: f64, judged_start: f64, judged_period: f64, judged: f64) f64 {
+    const fired = t + zTimerTol(host, judged_period, time_tol) >= judged;
+    if (!fired and start == judged_start and period == judged_period) return judged;
+    const after = if (fired) @max(t, judged) else t;
+    const next = (if (period > 0) zTimerAfter(start, period, after) else zNextTimer(start, period, after)) orelse z_inf;
+    std.debug.assert(next > t or t == z_inf);
+    return next;
+}
+
+/// Returns how far short of `next` the accepted schedule counts as reached
+/// for `pendingBreakpoint`: the call's own `time_tol` as `zTimerDue` applies
+/// it, or 0 when `next` was armed within it of `t` and must be stepped to.
+pub fn zTimerSlack(next: f64, period: f64, t: f64, time_tol: f64) f64 {
+    const tol = zTimerTol(0, period, time_tol);
+    return if (next > t + tol) tol else 0;
+}
+
 /// Returns the deadline after a control change, evaluated before the event
 /// condition (§5.10.3.3). Unchanged controls keep `pending`, so a host that
 /// steps just past the scheduled event still observes it. Changed controls
@@ -75,10 +120,11 @@ pub fn zTimerPending(start: f64, period: f64, t: f64, old_start: f64, old_period
     return r;
 }
 
-/// Returns whether the timer fires at `t`. Enable gates delivery, never the
-/// absolute schedule's progress, so this reads the deadline only.
-pub fn zTimerDue(start: f64, period: f64, t: f64, old_start: f64, old_period: f64, pending: f64) bool {
-    return t >= zTimerPending(start, period, t, old_start, old_period, pending);
+/// Returns whether the timer fires at `t`: at its deadline, past it, or short
+/// of it within `zTimerTol`. Enable gates delivery, never the absolute
+/// schedule's progress, so this reads the deadline only.
+pub fn zTimerDue(start: f64, period: f64, t: f64, host: f64, time_tol: f64, old_start: f64, old_period: f64, pending: f64) bool {
+    return t + zTimerTol(host, period, time_tol) >= zTimerPending(start, period, t, old_start, old_period, pending);
 }
 
 /// Returns the delayed value as the residual sees it, Output(t) = Input(t - td)
@@ -461,4 +507,118 @@ fn zhRot(ts: []f64, vs: []f64, a: usize, len: usize, by: usize) void {
     std.debug.assert(by <= len);
     std.mem.rotate(f64, ts[a..][0..len], by);
     std.mem.rotate(f64, vs[a..][0..len], by);
+}
+
+/// A `timer()` site as an emitted device keeps it: judged in `eval`, then
+/// scheduled in `updateState`.
+const TimerSite = struct {
+    start: f64 = std.math.nan(f64),
+    per: f64 = std.math.nan(f64),
+    next: f64 = 0,
+    t: f64 = 0,
+
+    /// Accepts the point at `t`; whether the event fired there.
+    fn accept(s: *TimerSite, start: f64, per: f64, time_tol: f64, t: f64) bool {
+        const host = timeTol(t, t - s.t);
+        const fired = zTimerDue(start, per, t, host, time_tol, s.start, s.per, s.next);
+        const judged = zTimerPending(start, per, t, s.start, s.per, s.next);
+        s.* = .{ .start = start, .per = per, .next = zTimerNext(start, per, t, host, time_tol, start, per, judged), .t = t };
+        return fired;
+    }
+};
+
+/// `x` moved by `k` ulps.
+fn ulpsFrom(x: f64, k: i32) f64 {
+    var v = x;
+    const to: f64 = if (k < 0) -std.math.inf(f64) else std.math.inf(f64);
+    for (0..@abs(k)) |_| v = std.math.nextAfter(f64, v, to);
+    return v;
+}
+
+test "§5.10.3.3 timer: random steps landing within ulps of each deadline fire it once, on the first point at it (#136)" {
+    // Oracle: the ideal grid start + j*period in f128, and the generator's own
+    // knowledge of which point is the first at deadline j. Between deadlines
+    // it places points that are not at one; around each it places one to four
+    // points, a repeated time (dt = 0) among them, and only the first fires.
+    const Grid = struct { start: f64, per: f64, tol: f64 = 0, n: usize = 200 };
+    const grids = [_]Grid{
+        .{ .start = 0, .per = 1e-9 },
+        .{ .start = 0, .per = 3e-9 },
+        .{ .start = 2e-6, .per = 1e-3 },
+        .{ .start = 1.25e-9, .per = 0, .n = 1 },
+        .{ .start = 5, .per = -1, .n = 1 },
+        .{ .start = 1, .per = 1e-6 },
+        // Large absolute times: the step is short against the rounding of t.
+        .{ .start = 1e6, .per = 1e-6 },
+        .{ .start = 1e9, .per = 1e-3 },
+        // A period near the rounding: 1024 ulps of t.
+        .{ .start = 1, .per = 0x1p-42 },
+        // The call's own tolerance: inside the period, finer than the
+        // rounding of t, and wider than the period (a quarter of it counts).
+        .{ .start = 0, .per = 1e-9, .tol = 1e-12 },
+        .{ .start = 1e6, .per = 1e-3, .tol = 1e-12 },
+        .{ .start = 0, .per = 1e-9, .tol = 1e-6 },
+        .{ .start = 5, .per = 0, .tol = 1e-3, .n = 1 },
+    };
+    var prng: std.Random.DefaultPrng = .init(136);
+    const rand = prng.random();
+    for (grids) |g| for (0..20) |_| {
+        var s: TimerSite = .{};
+        var fires: usize = 0;
+        // The operating point, at t = 0 and dt = 0.
+        fires += @intFromBool(s.accept(g.start, g.per, g.tol, 0));
+        try std.testing.expectEqual(@intFromBool(g.start == 0), fires);
+        const span = if (g.per > 0) g.per else g.start;
+        for (@intFromBool(g.start == 0)..g.n) |j| {
+            const d: f64 = @floatCast(@as(f128, g.start) + @as(f128, @floatFromInt(j)) * @max(g.per, 0));
+            // Up to three points well short of it: past the last one's
+            // surroundings (0.1) and outside a quarter period (0.7).
+            const lo = d - 0.9 * span;
+            for (0..rand.uintLessThan(usize, 4)) |_| {
+                const t = lo + rand.float(f64) * 0.6 * span;
+                if (t <= s.t) continue;
+                try std.testing.expect(!s.accept(g.start, g.per, g.tol, t));
+            }
+            // The first point at it, up to 12 ulps either side or inside the
+            // call's tolerance.
+            const own = if (g.per > 0) @min(g.tol, 0.25 * g.per) else g.tol;
+            const first = if (own > timeTol(d, 0) and rand.boolean())
+                d - 0.99 * rand.float(f64) * own
+            else
+                ulpsFrom(d, rand.intRangeAtMost(i32, -12, 12));
+            try std.testing.expect(first > s.t);
+            try std.testing.expect(s.accept(g.start, g.per, g.tol, first));
+            fires += 1;
+            // More points at it: the same time, then on to 12 ulps past it,
+            // some of them between an early first point and the deadline.
+            var at = first;
+            for (0..rand.uintLessThan(usize, 4)) |_| {
+                try std.testing.expect(!s.accept(g.start, g.per, g.tol, at));
+                at = @max(at, if (rand.boolean()) at + rand.float(f64) * (d - at) else ulpsFrom(d, rand.intRangeAtMost(i32, -12, 12)));
+            }
+        }
+        try std.testing.expectEqual(g.n, fires);
+    };
+}
+
+test "§5.10.3.3 timer: what is armed and what is reported at a deadline (#136)" {
+    const inf = std.math.inf(f64);
+    const short = ulpsFrom(5, -3);
+    const host = timeTol(short, 1);
+    // A fired one-shot is spent though the point is short of it; one its body
+    // re-arms is kept exactly, even nearer than the step's tolerance.
+    try std.testing.expectEqual(inf, zTimerNext(5, 0, short, host, 0, 5, 0, 5));
+    try std.testing.expectEqual(5 + 2e-10, zTimerNext(5 + 2e-10, 0, short, host, 0, 5, 0, 5));
+    // A body's new period re-rounds the time that just fired: not again.
+    try std.testing.expect(3 * (0.1 + 0.2) > 0.9);
+    const p = 0.1 + 0.2;
+    try std.testing.expectEqual(4 * p, zTimerNext(0, p, 0.9, 0, 0, 0, 0.9, 0.9));
+    // The static schedule of a point that fired short goes past it too.
+    try std.testing.expectEqual(@as(?f64, 10), zTimerAfter(0, 5, short));
+    try std.testing.expectEqual(@as(?f64, null), zTimerAfter(5, 0, short));
+    // The call's time_tol counts as reached, unless the deadline was armed
+    // inside it and a host has yet to step there.
+    try std.testing.expectEqual(1e-3, zTimerSlack(5, 0, 1, 1e-3));
+    try std.testing.expectEqual(0, zTimerSlack(5, 0, 5 - 1e-4, 1e-3));
+    try std.testing.expectEqual(0, zTimerSlack(5, 0, 1, 0));
 }

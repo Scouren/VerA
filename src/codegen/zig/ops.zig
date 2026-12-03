@@ -114,6 +114,7 @@ pub fn genCoreFields(dg: *DeclGen, w: *std.Io.Writer) Error!void {
     for (dg.op_sites, 0..) |s, k| {
         try dg.print(w, " o{d}: F.zOf(S, 0x{f}),", .{ k, dg.live.mask(@backingInt(s.call)) });
         for (0..controls(s)) |j| try dg.print(w, " o{d}c{d}: f64,", .{ k, j });
+        if (events.latest(dg, s.call)) |t| try dg.print(w, " o{0d}s: F.zOf(S, 0x{1f}), o{0d}p: F.zOf(S, 0x{2f}),", .{ k, dg.live.mask(@backingInt(t.start)), dg.live.mask(@backingInt(t.period)) });
     }
     if (dg.device.kernel.bound_step) |a| try dg.print(w, " bound_step: F.zOf(S, 0x{f}),", .{dg.live.mask(@backingInt(a))});
 }
@@ -132,6 +133,7 @@ pub fn genReturn(dg: *DeclGen, w: *std.Io.Writer) Error!void {
     for (dg.op_sites, 0..) |s, k| {
         try dg.print(w, " .o{0d} = o{0d},", .{k});
         for (0..controls(s)) |j| try dg.print(w, " .o{0d}c{1d} = o{0d}c{1d},", .{ k, j });
+        if (events.latest(dg, s.call)) |t| try dg.print(w, " .o{0d}s = s{1d}, .o{0d}p = s{2d},", .{ k, @backingInt(t.start), @backingInt(t.period) });
     }
     if (dg.device.kernel.bound_step) |a| try dg.print(w, " .bound_step = s{d},", .{@backingInt(a)});
 }
@@ -250,7 +252,7 @@ pub fn genAccept(dg: *DeclGen, w: *std.Io.Writer) Error!void {
             .laplace, .zi => try filter.genAccept(dg, w, k, s.filter.?, s.kind == .zi),
             .cross => try events.genAccept(dg, w, k, .cross, events.located(dg, siteArgs(dg, s.call))),
             .above => try events.genAccept(dg, w, k, .above, false),
-            .timer => try events.genAccept(dg, w, k, .timer, false),
+            .timer => try events.genAccept(dg, w, k, .timer, events.latest(dg, s.call) != null),
         };
     }
     // T36: the device never wrote the `$bound_step()` calls' own running

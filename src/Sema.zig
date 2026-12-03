@@ -168,6 +168,10 @@ pub const Config = struct {
     /// discipline is E0250 (`Sema/subset.zig`), and nothing elaborates
     /// after one.
     verilog_a: bool = false,
+    /// §7.4.4 how an undeclared net's discipline resolves: Annex F.2.1
+    /// (basic) or F.2.2 (detail, step 5 pushes a continuous parent's
+    /// discipline down).
+    discipline_resolution: enum { basic, detail } = .basic,
 
     /// Which uninstantiated modules elaborate. A device has one root
     /// (VAMS §6.2.2: the first such module); a simulation has every one

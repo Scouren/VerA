@@ -1,13 +1,15 @@
 //! Annex F discipline resolution over the finished instance table:
 //! `Zcu.instances`, `Zcu.ports` and each instance's children in; the
 //! discipline of every port-connected net of every instance out
-//! (`Zcu.net_discipline`). F.2's basic mode, bottom up (a child follows its
+//! (`Zcu.net_discipline`). F.2.1, and F.2.2's step 5 when the
+//! configuration asks for detail. Bottom up (a child follows its
 //! parent in preorder, so the table is walked backwards): a net declared
 //! with a discipline has it; an undeclared one takes its child segments'
 //! disciplines (step 4: the level's domain, then one candidate, a §7.7.2
 //! resolution, or unknown). Also the net and port readers `connect.zig`
 //! shares.
-//! Cites: VAMS-2023 §3.6.2.2, §7.4.4.1, §7.7.2, Annex F.2.1.
+//! Cites: VAMS-2023 §3.6.2.2, §7.4.4.1, §7.4.4.2, §7.7.2, Annex F.2.1,
+//! Annex F.2.2.
 //!
 //! Contents:
 //! - `pub const Net`
@@ -63,6 +65,47 @@ pub fn run(s: *Sema, kids: []const std.ArrayList(Instance.Index)) Allocator.Erro
         try resolveInstance(s, kids, &ooc, @fromBackingInt(@intCast(k)));
     }
     assert(k == 0);
+    if (s.config.discipline_resolution == .detail) try down(s, kids, &ooc);
+}
+
+/// Annex F.2.2 step 5 (§7.4.4.2), top down: the net of a child port that
+/// step 4 left discrete or unknown takes its parent net's discipline when
+/// that is continuous, and when it is discrete and the net is unknown. A
+/// declared net, one the child's digital behavioural code uses and one
+/// step 4 made continuous keep their answer.
+fn down(s: *Sema, kids: []const std.ArrayList(Instance.Index), ooc: *const Oocs) Allocator.Error!void {
+    const zcu = s.zcu;
+    const ip = &zcu.intern_pool;
+    assert(kids.len == zcu.instances.len);
+    assert(s.config.discipline_resolution == .detail);
+    for (kids, 0..) |list, p| {
+        const pi: Instance.Index = @fromBackingInt(@intCast(p));
+        const vir = zcu.fileVir(zcu.instances.items(.module)[p].file);
+        for (list.items) |c| {
+            assert(@backingInt(c) > p); // preorder: the parent's nets are final
+            const cmod = zcu.instances.items(.module)[@backingInt(c)];
+            // A UDP has no nets; a shipped primitive's `electrical` is declared.
+            if (zcu.declRow(cmod).kind == .primitive or zcu.isBuiltin(cmod)) continue;
+            const cvir = zcu.fileVir(cmod.file);
+            const cdecls = try netsOf(s, cmod);
+            const digital = try behavioralNets(s, cmod);
+            const run_ = zcu.instances.items(.ports)[@backingInt(c)];
+            for (zcu.ports.items(.formal)[run_.start..][0..run_.len], zcu.ports.items(.actual)[run_.start..][0..run_.len]) |formal, actual| {
+                const sig = try netName(s, vir, actual) orelse continue;
+                const upper = zcu.net_discipline.get(.{ .instance = pi, .net = sig }) orelse continue;
+                const up = try discipline.domainOf(s, ip.stringToSlice(upper)) orelse continue;
+                const inner = try ip.getString(s.gpa, internalName(cvir, formal));
+                if (cdecls.get(inner)) |n| if (n.discipline.len != 0) continue;
+                const key: Zcu.NetKey = .{ .instance = c, .net = inner };
+                if (ooc.contains(key)) continue;
+                if (digital.contains(inner)) continue;
+                const low: ?discipline.Domain = if (zcu.net_discipline.get(key)) |l| try discipline.domainOf(s, ip.stringToSlice(l)) else null;
+                if (low == .continuous) continue;
+                if (up == .discrete and low == .discrete) continue;
+                try zcu.net_discipline.put(s.gpa, key, upper);
+            }
+        }
+    }
 }
 
 /// A module's net, port and port-direction declarations by name (header

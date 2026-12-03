@@ -37,6 +37,8 @@
 //! `-Dlower-filter=<a|b|...>` runs only the fixtures whose path holds one of them.
 //! `-Dlower-why` prints `LISTED <path> <reason>` for each fixture
 //! `lower.xfail` names that still differs: less the first word, the list's lines.
+//! A fixture's `//! discipline-resolution detail` sets Annex F.2.2 on both
+//! sides.
 //! No LRM clause: this checks VerA's rewrite against VerA.
 //!
 //! Contents:
@@ -265,7 +267,8 @@ fn checkFixture(arena: std.mem.Allocator, io: Io, rel: []const u8, show: bool, r
     };
     const text = try arena.dupeSentinel(u8, pp.text, 0);
     const builtins: u32 = frontend.annex_e.spice_module_count + pp.netlist_modules;
-    const old = (try oldSide(arena, pp, bag, &.{ dir, include }, files)) orelse return .old_refused;
+    const detail = settle.detailMode(source);
+    const old = (try oldSide(arena, pp, bag, &.{ dir, include }, files, detail)) orelse return .old_refused;
 
     const gpa = std.heap.smp_allocator;
     var tree = try vams.Ast.parse(gpa, text, .{ .keywords = .vams_2023 });
@@ -298,7 +301,7 @@ fn checkFixture(arena: std.mem.Allocator, io: Io, rel: []const u8, show: bool, r
     const file = try zcu.addFile(path, vir, @min(builtins, modules));
     zcu.files.items(.decl_files)[@backingInt(file)] = try declFiles(arena, &vir, old);
     zcu.files.items(.annex_d_included)[@backingInt(file)] = old.annex_d_included;
-    try Sema.elaborate(&zcu, .{ .roots = .first });
+    try Sema.elaborate(&zcu, .{ .roots = .first, .discipline_resolution = if (detail) .detail else .basic });
     const elab_failed = hasError(&zcu, &vir);
     var analysis: ?Sema.Analysis = if (elab_failed or zcu.instances.len == 0) null else try Sema.analyze(&zcu);
     // A data file is answered as the old side reads one: each include
@@ -392,7 +395,7 @@ fn hasError(zcu: *const Zcu, vir: *const vams.Vir) bool {
 
 /// The old analog route up to `Lower.lower`, as `Compilation/analyze.zig`
 /// runs it: null when a stage before lowering refuses the source.
-fn oldSide(arena: std.mem.Allocator, pp: frontend.preprocessor.Output, bag: *diag.Bag, include_dirs: []const []const u8, files: *frontend.Files) !?Old {
+fn oldSide(arena: std.mem.Allocator, pp: frontend.preprocessor.Output, bag: *diag.Bag, include_dirs: []const []const u8, files: *frontend.Files, detail: bool) !?Old {
     const std_defs = true;
     var tokens = try frontend.lexer.tokenize(arena, pp.text, try frontend.prelude.preludeTokens(std_defs));
     const starts = tokens.items(.start);
@@ -425,6 +428,7 @@ fn oldSide(arena: std.mem.Allocator, pp: frontend.preprocessor.Output, bag: *dia
         .directives = pp.directives,
         .include_dirs = include_dirs,
         .files = files,
+        .discipline_resolution = if (detail) .detail else .basic,
     }) catch |e| switch (e) {
         error.OutOfMemory => return e,
         error.NoModule, error.DiagnosticsReported => null,

@@ -60,6 +60,7 @@ test {
     _ = @import("Sema/param_check.zig");
     _ = @import("Sema/held_writes.zig");
     _ = @import("Sema/syscall.zig");
+    _ = @import("Sema/timer.zig");
     _ = @import("Sema/held.zig");
     _ = @import("Sema/func.zig");
     _ = @import("Sema/op.zig");

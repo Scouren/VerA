@@ -18,6 +18,7 @@
 //! - `pub fn binOp(s: *Sema, b: *Block, tag: Air.Inst.Tag, x: Air.Inst.Ref, y: Air.Inst.Ref) Allocator.Error!Air.Inst.Ref`
 //! - `pub fn constOf(s: *const Sema, r: Air.Inst.Ref) ?fold.Const`
 //! - `pub fn call(s: *Sema, b: *Block, callee: u32, ty: Sema.Ty, args: []const Air.Inst.Ref) Allocator.Error!Air.Inst.Ref`
+//! - `pub fn callOf(s: *Sema, b: *Block, i: Inst.Index) Allocator.Error!Value`
 //! - `pub const poison: Value`, `pub const user_callee: u32`
 
 const std = @import("std");
@@ -132,6 +133,13 @@ pub fn call(s: *Sema, b: *Block, callee: u32, ty: ?Sema.Ty, args: []const Ref) A
     return r;
 }
 
+/// Lowers `i`, a `call` or `call_sys` read as a value.
+pub fn callOf(s: *Sema, b: *Block, i: Inst.Index) Allocator.Error!Value {
+    const vir = b.unit.vir;
+    if (vir.instructions.items(.tag)[@backingInt(i)] == .call_sys) return syscall.lower(s, b, decl.payloadOf(vir, Inst.SysCall, i), i.toRef());
+    return callExpr(s, b, decl.payloadOf(vir, Inst.Call, i), i.toRef());
+}
+
 // ---- private ----
 
 fn inst(s: *Sema, b: *Block, i: Inst.Index) Allocator.Error!Value {
@@ -161,8 +169,7 @@ fn inst(s: *Sema, b: *Block, i: Inst.Index) Allocator.Error!Value {
         .add, .sub, .mul, .div, .mod, .pow, .shl, .shr, .ashl, .ashr, .lt, .gt, .lte, .gte, .eq, .neq, .case_eq, .case_neq, .bit_and, .bit_or, .bit_xor, .bit_xnor => binaryChain(s, b, i),
         .bool_and, .bool_or => shortCircuit(s, b, tag == .bool_and, decl.payloadOf(vir, Inst.Bin, i)),
         .ternary => ternary(s, b, decl.payloadOf(vir, Inst.Triple, i)),
-        .call_sys => syscall.lower(s, b, decl.payloadOf(vir, Inst.SysCall, i), src),
-        .call => callExpr(s, b, decl.payloadOf(vir, Inst.Call, i), src),
+        .call_sys, .call => if (s.timer_once != null) @import("timer.zig").call(s, b, i) else callOf(s, b, i),
         .mintypmax => lower(s, b, decl.payloadOf(vir, Inst.Triple, i).b),
         .elem => blk: {
             const e = (try array.element(s, b, src, src)) orelse break :blk poison;

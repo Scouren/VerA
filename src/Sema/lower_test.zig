@@ -844,3 +844,77 @@ test "§3.2/§4.6.4.6 a block-local variable declaration initializer runs and ca
     try std.testing.expectEqual(@as(usize, 2), o.analysis.?.device.noise.len);
     try std.testing.expectEqual(@as(f64, 6.0), try o.value(0, 0, &.{ 2.0, 0.0 }));
 }
+
+test "§7.3.6.1 an event-assigned variable a digital process reads counts its assignments (`$assigned.<x>`)" {
+    // analog_event_variable_drives_continuous_assign.va: the digital
+    // `assign` sees an event at every analog assignment, changed or not;
+    // the old rows `held level`, `held $assigned.level`, and one increment
+    // per assignment.
+    var o = try lower(
+        \\module m(p);
+        \\  inout p; electrical p;
+        \\  real level;
+        \\  wire hi;
+        \\  assign hi = (level > 0.5);
+        \\  analog begin
+        \\    @(initial_step) level = 0.75;
+        \\    V(p) <+ hi;
+        \\  end
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    const a = &o.analysis.?;
+    const ip = &o.zcu.intern_pool;
+    const names = a.device.held.items(.name);
+    try std.testing.expectEqual(@as(usize, 2), names.len);
+    try std.testing.expectEqualStrings("level", ip.stringToSlice(names[0]));
+    try std.testing.expectEqualStrings("$assigned.level", ip.stringToSlice(names[1]));
+    try std.testing.expectEqual(@as(usize, 1), countTag(&o, .iadd));
+}
+
+test "§5.3.2 a named block's array read before written is held, with its initializer" {
+    // dynamic_multidim_scope.va's `inner.a` (the old `held inner.a`).
+    var o = try lower(
+        \\module m(p);
+        \\  inout p; electrical p;
+        \\  integer i;
+        \\  real r;
+        \\  analog begin
+        \\    begin : inner
+        \\      real a[0:1] = '{10.0, 11.0};
+        \\      i = 1;
+        \\      r = a[i];
+        \\      a[i] = 33.0;
+        \\    end
+        \\    I(p) <+ r * V(p);
+        \\  end
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    const a = &o.analysis.?;
+    const ip = &o.zcu.intern_pool;
+    const k = for (a.device.held.items(.name), 0..) |n, k| {
+        if (std.mem.eql(u8, ip.stringToSlice(n), "inner.a")) break k;
+    } else return error.TestUnexpectedResult;
+    try std.testing.expectEqual(@as(u32, 2), a.device.held.items(.count)[k]);
+    const elems = ip.indexToKey(a.device.held.items(.init)[k]).aggregate.elems;
+    try std.testing.expectEqual(@as(usize, 2), elems.len);
+    for (elems, [_]f64{ 10, 11 }) |e, want| try std.testing.expectEqual(want, ip.indexToKey(e).float);
+}
+
+test "§4.7.2.3 a string function's unassigned return is the empty string, an Air string" {
+    var o = try lower(
+        \\module m(p);
+        \\  inout p; electrical p;
+        \\  string t;
+        \\  analog function string f; input x; real x; begin end endfunction
+        \\  analog begin t = f(1.0); I(p) <+ V(p); end
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    const a = &o.analysis.?;
+    try std.testing.expect((try Air.Verify.verify(std.testing.allocator, a.air, &o.zcu.intern_pool)) == null);
+}

@@ -257,6 +257,13 @@ pub const Unit = struct {
     /// §7.3.1 the digital-owned values the analog blocks read, each a card
     /// row (discrete.zig).
     discrete: std.ArrayList(Inst.Index) = .empty,
+    /// §7.3.6.1 the event-assigned variables a digital process reads:
+    /// declaration to its assignment counter's slot (variable.zig writes,
+    /// control.assignTo reads). Only a counted variable has an entry.
+    counted: std.AutoHashMapUnmanaged(Inst.Index, Air.Inst.Index) = .empty,
+    /// `discrete`'s runs by `discrete.Kind`, in the old flattened order:
+    /// run k is `discrete.items[ends[k-1]..ends[k]]` (discrete.zig).
+    discrete_ends: [5]u32 = @splat(0),
     /// Its analog blocks are lowered (decl.zig).
     lowered: bool = false,
     /// A paramset instance's paramset scope: its declarations bound to

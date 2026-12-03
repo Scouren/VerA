@@ -517,7 +517,9 @@ fn isDynCtrlArg(k: OpKind, ai: usize) bool {
         // reads all three; the enable is decided in `eval`).
         .last_crossing => ai == 1,
         .cross => ai >= 1 and ai <= 3,
-        .none, .transition, .slew, .above, .timer, .bound_step, .discontinuity => false,
+        // §5.10.3.3 `timer` time_tol (arg 2) is read in `eval` and `updateState` (#136).
+        .timer => ai == 2,
+        .none, .transition, .slew, .above, .bound_step, .discontinuity => false,
     };
     // Position 0 is the operator's input, a unit of its own, never a control.
     if (ai == 0) assert(!dyn);

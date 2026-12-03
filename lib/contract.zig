@@ -35,7 +35,7 @@
 //! - `contract/str_real.zig` as `str_real` (§9.4.3's real conversions), and its
 //!   text as `str_real_source`
 //! - from `contract/sim_state.zig`: `UpdateResult`, `StateClass`, `StateCtlOp`,
-//!   `AnalysisKind`, `SimState`, `SimReads`, `Constant`, `FieldUse`,
+//!   `AnalysisKind`, `SimState`, `timeTol`, `SimReads`, `Constant`, `FieldUse`,
 //!   `LimitResult`, `stateClass`, `simReads`, `limitSimReads`, `fieldUse`,
 //!   `nFields`, `InstancePtr`
 //! - from `contract/metadata.zig`: `UnknownKind`, `DeclMeta`
@@ -139,6 +139,7 @@ pub const StateClass = sim_state.StateClass;
 pub const StateCtlOp = sim_state.StateCtlOp;
 pub const AnalysisKind = sim_state.AnalysisKind;
 pub const SimState = sim_state.SimState;
+pub const timeTol = sim_state.timeTol;
 pub const SimReads = sim_state.SimReads;
 pub const Constant = sim_state.Constant;
 pub const FieldUse = sim_state.FieldUse;

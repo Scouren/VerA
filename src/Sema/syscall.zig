@@ -136,7 +136,7 @@ pub fn task(s: *Sema, b: *Block, c: Inst.SysCall, src: Inst.Ref) Allocator.Error
     const args = vir.list(Inst.Ref, c.args);
     const tag = SysFn.Tag.fromName(name) orelse {
         if (try refuseForeign(s, b, name, src)) return;
-        _ = try userCall(s, b, name, args, null);
+        try userTask(s, b, name, args, src);
         return;
     };
     // §9.7.3 (D2-L): `$error` in `analog initial` is a plain display (it
@@ -439,13 +439,46 @@ fn lowerArgs(s: *Sema, b: *Block, args: []const Inst.Ref) Allocator.Error![]cons
     return out;
 }
 
-/// §12 a user system function or task: a `call` of `user_callee`, its name
-/// in `device.systf` for the host's table.
+/// §12 a user system function: a `call` of `user_callee`, its name in
+/// `device.systf` for the host's table.
 fn userCall(s: *Sema, b: *Block, name: []const u8, args: []const Inst.Ref, ty: ?Sema.Ty) Allocator.Error!Value {
     const refs = try lowerArgs(s, b, args);
     const r = try expr.call(s, b, expr.user_callee, ty, refs);
     try s.device.systf.append(s.gpa, .{ .name = try s.zcu.intern_pool.getString(s.gpa, name), .call = r.toIndex().?, .file = .empty, .line = 0 });
     return .{ .ref = r, .ty = ty orelse .real };
+}
+
+/// §12.22.2 a user system task and its output arguments: every argument that
+/// names a scalar `real` or `integer` variable (not a `reg`) is read back
+/// after the call via `systf$out(k, j, args...)`, `j` 1-based, and written
+/// back to its slot (`src/analog/systask.zig`'s `systfOutputs`).
+fn userTask(s: *Sema, b: *Block, name: []const u8, args: []const Inst.Ref, src: Inst.Ref) Allocator.Error!void {
+    assert(name.len >= 2);
+    assert(name[0] == '$');
+    const refs = try lowerArgs(s, b, args);
+    const r = try expr.call(s, b, expr.user_callee, null, refs);
+    const k: u32 = @intCast(s.device.systf.len);
+    try s.device.systf.append(s.gpa, .{ .name = try s.zcu.intern_pool.getString(s.gpa, name), .call = r.toIndex().?, .file = .empty, .line = 0 });
+    assert(s.device.systf.len == k + 1);
+    const vir = b.unit.vir;
+    const discrete = @import("discrete.zig");
+    const control = @import("control.zig");
+    for (args, 0..) |a, j| {
+        const ai = a.toIndex() orelse continue;
+        if (vir.instructions.items(.tag)[@backingInt(ai)] != .decl_ref) continue;
+        if (discrete.base(vir, a)) |vd| {
+            if (vir.instructions.items(.tag)[@backingInt(vd)] == .variable and decl.payloadOf(vir, Inst.Variable, vd).flags.storage == .reg) continue;
+        }
+        const first = decl.canonical(vir, vir.instructions.items(.data)[@backingInt(ai)].decl_tok.decl);
+        const bind = b.unit.binds.get(first) orelse continue;
+        if (bind != .slot or bind.slot.ty == .string) continue;
+        const out_args = try s.arena.alloc(Ref, refs.len + 2);
+        out_args[0] = .fromIntern(try decl.intern(s, .{ .int = k }));
+        out_args[1] = .fromIntern(try decl.intern(s, .{ .int = @intCast(j + 1) }));
+        @memcpy(out_args[2..], refs);
+        const out = try expr.call(s, b, @backingInt(SysFn.Tag.@"systf$out"), .real, out_args);
+        try control.assignTo(s, b, a, .{ .ref = out, .ty = .real }, src);
+    }
 }
 
 /// §4.3 a Table 4-14/4-15 function over its operands (the old `analog/math.zig`).

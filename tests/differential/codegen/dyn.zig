@@ -64,11 +64,12 @@ const plusargs = [_][:0]const u8{ "plain", "+feature", "+HELLO", "+unused=3", "+
 /// connected at every other step, so `$port_connected` sees both answers.
 const port_mask: u64 = 0x5555_5555_5555_5555;
 
-/// §12.32 the host of every `systf_calls` entry: a fixed linear function,
-/// value k + Σ j·args[j−1] and partial j on argument j, so both sides of a
-/// fixture see one application and a finite difference can check the lanes.
+/// §12.32 the host of every `systf_calls` entry: fixed linear functions
+/// (`call`: k + Σ j·args[j−1], partial j; `out`: k + j + Σ (i + j)·args[i−1],
+/// partial i + j), so both sides of a fixture see one application and a finite
+/// difference checks both return and output-argument derivative lanes.
 var stub_ctx: u8 = 0;
-const stub_systf: contract.SystfHost = .{ .ctx = &stub_ctx, .call = stubCall };
+const stub_systf: contract.SystfHost = .{ .ctx = &stub_ctx, .call = stubCall, .out = stubOut };
 
 /// `link`'s hook: exports `Run(D, skip).run` as `cg_<decl>` for every device
 /// `D` of bundle `B`'s `devices`, named by its `names`, with the matching
@@ -104,6 +105,15 @@ fn stubCall(_: *anyopaque, k: usize, args: []const f64, partials: []f64) f64 {
     var v: f64 = @floatFromInt(k);
     for (args, partials, 1..) |a, *p, j| {
         p.* = @floatFromInt(j);
+        v += p.* * a;
+    }
+    return v;
+}
+
+fn stubOut(_: *anyopaque, k: usize, j: usize, args: []const f64, partials: []f64) f64 {
+    var v: f64 = @floatFromInt(k + j);
+    for (args, partials, 1..) |a, *p, i| {
+        p.* = @floatFromInt(i + j);
         v += p.* * a;
     }
     return v;

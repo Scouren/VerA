@@ -308,3 +308,78 @@ test "K5 a conditional accumulation: a select under .optimized, the branch as wr
     // The strict form: three branches, each on its comparison (DV3).
     try std.testing.expectEqual(@as(usize, 3), std.mem.count(u8, text, "if ((M.zCmp(S, .gt, s0, "));
 }
+
+test "T20 §12.32 user system functions: 0-arg, mixed args, repeated sites and say-only pass AstGen" {
+    // Oracle: `expectAstGen` catches any unused local/parameter or unmutated
+    // `var` (e.g. `var zsr` on a 0-arg call); `systf_calls` and `Instance.systf`
+    // shapes are held to `contract.host_callbacks.systfError`.
+    const gpa = std.testing.allocator;
+    var r = try emit(gpa,
+        \\module d(a, c);
+        \\  inout a, c;
+        \\  electrical a, c;
+        \\  integer n;
+        \\  analog begin
+        \\    n = 3;
+        \\    $strobe("%g", $say_only(V(a, c)));
+        \\    I(a, c) <+ $zero_arg() + $mixed(V(a, c), n, "ok") + $mixed(V(a, c), 1);
+        \\  end
+        \\endmodule
+    );
+    defer r.deinit(gpa);
+    const text = r.ok.text;
+    try expectAstGen(gpa, text);
+    for ([_][]const u8{
+        "systf: ?*const contract.SystfHost = null,",
+        "+ @sizeOf(?*const contract.SystfHost)",
+        "pub const systf_calls = [_]contract.Systf{",
+        ".{ .name = \"$say_only\" },",
+        ".{ .name = \"$zero_arg\" },",
+        ".{ .name = \"$mixed\" },",
+        "zsh.call(zsh.ctx, 0, &zsv, &zsp)",
+        "zsh.call(zsh.ctx, 1, &zsv, &zsp)",
+        "zsh.call(zsh.ctx, 2, &zsv, &zsp)",
+        "zsh.call(zsh.ctx, 3, &zsv, &zsp)",
+    }) |want| {
+        if (std.mem.find(u8, text, want) == null) {
+            std.debug.print("missing `{s}` in\n{s}\n", .{ want, text });
+            return error.TestExpectedText;
+        }
+    }
+}
+
+test "T20 §12.22.2 user system task: .task, .outs bitmask and zsh.output pass AstGen" {
+    // Oracle: `$task(curr, count, V(a, c), r)` reads back scalar real `curr`
+    // (arg 1 -> bit 0) and scalar integer `count` (arg 2 -> bit 1), so
+    // `.outs = 0x3, .task = true` and `zsh.output(0, 1|2, &zsv, &zsp)`.
+    const gpa = std.testing.allocator;
+    var r = try emit(gpa,
+        \\module d(a, c);
+        \\  inout a, c;
+        \\  electrical a, c;
+        \\  parameter real r = 1k;
+        \\  real curr;
+        \\  integer count;
+        \\  analog begin
+        \\    curr = 0.0;
+        \\    count = 0;
+        \\    $p_resistor(curr, count, V(a, c), r);
+        \\    I(a, c) <+ curr + count;
+        \\  end
+        \\endmodule
+    );
+    defer r.deinit(gpa);
+    const text = r.ok.text;
+    try expectAstGen(gpa, text);
+    for ([_][]const u8{
+        ".{ .name = \"$p_resistor\", .outs = 0x3, .task = true },",
+        "zsh.call(zsh.ctx, 0, &zsv, &zsp)",
+        "zsh.output(0, 1, &zsv, &zsp)",
+        "zsh.output(0, 2, &zsv, &zsp)",
+    }) |want| {
+        if (std.mem.find(u8, text, want) == null) {
+            std.debug.print("missing `{s}` in\n{s}\n", .{ want, text });
+            return error.TestExpectedText;
+        }
+    }
+}

@@ -2,9 +2,6 @@
 # old one (`zig build diff-codegen`, tests/differential/codegen.zig). One line
 # each: the fixture path under tests/conformance/tests, then why. A listed
 # fixture that agrees fails the run until its line goes.
-netlist/hdl/veriloga_vpi_app.assets/va_vpi_gain.va codegen: a call of a user function (callee 4294967295)
-netlist/hdl/veriloga_vpi_callbacks.assets/va_vpi_scaled.va codegen: a call of a user function (callee 4294967295)
-netlist/invalid/veriloga_systf.assets/va_systf_value.va codegen: a call of a user function (callee 4294967295)
 verilog-a/annex_d_standard_definitions/electrical_definitions.va point 0: row 2: old -1.455553325670242e0, new 1e0
 verilog-a/ch01_intro/flow_signal_flow.va point 0: row 1: old 2.000578565135318e0, new -3.5679308067735205e-1
 verilog-a/ch01_intro/signal_flow_single_nature_contributions.va point 0: row 2: old -1.1524062148530296e0, new -4.6680035262893504e-1
@@ -43,13 +40,6 @@ verilog-a/ch10_directives/compact_modeling_macro_implies_its_extensions.va the n
 verilog-a/combined/optional_port_environment.va the new device does not build: n20.zig:56: unused local constant
 verilog-ams/ch09_system_tasks/error_in_analog_initial_stops_after_initialization.va point 1: display record value 1: old 2e0, new 0e0
 verilog-ams/ch09_system_tasks/fatal_in_analog_initial_skips_simulation.va point 1: display record value 1: old 1e0, new 0e0
-verilog-ams/ch12_vpi_routines/analog_systf_sampler_call.va codegen: a call of a user function (callee 4294967295)
-verilog-ams/ch12_vpi_routines/env_probe.va codegen: a call of a user function (callee 4294967295)
-verilog-ams/ch12_vpi_routines/env_twin.va codegen: a call of a user function (callee 4294967295)
-verilog-ams/ch12_vpi_routines/functype.va codegen: a call of a user function (callee 4294967295)
-verilog-ams/ch12_vpi_routines/sampnhold.va codegen: a call of a user function (callee 4294967295)
-verilog-ams/ch12_vpi_routines/square_law.va codegen: a call of a user function (callee 4294967295)
-verilog-ams/ch12_vpi_routines/two_sites.va codegen: a call of a user function (callee 4294967295)
 netlist/hdl/veriloga_limit.assets/va_limit_state.va codegen: a §5.6.1.2 path latch (`path_prev`)
 verilog-a/ch05_analog_behavior/static_switch_port_probe.va point 0: row 0: old -2.765443252017439e-3, new 7.597277146521964e-1
 verilog-a/ch09_system_tasks/status_ops.va point 3: noise PSD at 1 Hz, branch 1: old 4e-21, new 3.999999999999999e-21

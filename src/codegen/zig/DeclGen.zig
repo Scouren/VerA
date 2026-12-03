@@ -35,6 +35,7 @@ const state = @import("state.zig");
 const calls = @import("calls.zig");
 const say = @import("say.zig");
 const status = @import("status.zig");
+const systf = @import("systf.zig");
 const ops = @import("ops.zig");
 const noise = @import("noise.zig");
 const array = @import("array.zig");
@@ -119,6 +120,8 @@ table_len: []u32 = &.{},
 op_sites: []const ops.Site = &.{},
 /// §9.7.3 the `$fatal`/`$error` status sites (`status.plan`).
 status_sites: []const status.Site = &.{},
+/// §12.32 the user system function and task sites (`systf.plan`).
+systf_sites: []const systf.Site = &.{},
 
 /// The two structs K6 sizes.
 pub const Struct = enum(u1) { model, instance };
@@ -230,6 +233,7 @@ pub fn genFile(dg: *DeclGen, w: *std.Io.Writer) Error!void {
     try state.plan(dg);
     try ops.plan(dg);
     try status.plan(dg);
+    try systf.plan(dg);
     try Function.planFlow(dg);
 
     // The body first: its uses decide `core`'s signature.
@@ -253,6 +257,7 @@ pub fn genFile(dg: *DeclGen, w: *std.Io.Writer) Error!void {
     try ops.genBreakpoints(dg, w);
     try status.genEntries(dg, w);
     try status.genSetupInstance(dg, w);
+    try systf.genTable(dg, w);
     try say.genEntries(dg, w, say_text);
     try noise.genTables(dg, w);
     try noise.genEntries(dg, w, noise_text);
@@ -375,6 +380,7 @@ fn genModel(dg: *DeclGen, w: *std.Io.Writer) Error!void {
     }
     try state.genInstanceFields(dg, w);
     try status.genInstanceFields(dg, w);
+    try systf.genInstanceFields(dg, w);
     try dg.print(w, "}};\n", .{});
     try dg.genLayout(w);
     try dg.genDerive(w);

@@ -1,0 +1,763 @@
+list	path	task
+lower	spice/primitive_segment_discipline.va	C13
+lower	spice/reject_limit_vera_seed_attr_not_constant.va	C3
+lower	spice/spice_passive_primitives.va	C13
+lower	verilog-a/annex_a_syntax/branch_array.va	C6
+lower	verilog-a/annex_a_syntax/jump_statements.va	C2
+lower	verilog-a/annex_a_syntax/pattern_empty_element_rejected.va	C16
+lower	verilog-a/annex_a_syntax/sum_chain_past_the_old_parser_limit.va	C2
+lower	verilog-a/annex_d_standard_definitions/discrete_disciplines.va	C7
+lower	verilog-a/annex_d_standard_definitions/literal_logic_discipline.va	C7
+lower	verilog-a/annex_d_standard_definitions/unbound_nature_charge_rejected.va	C7
+lower	verilog-a/annex_g_change_history/limexp_v1_spelling_rejected.va	C1
+lower	verilog-a/ch02_lexical/attribute_block_item_and_function_port.va	C15
+lower	verilog-a/ch03_data_types/access_name_shadow.va	C7
+lower	verilog-a/ch03_data_types/alias_identifier_collision.va	C4
+lower	verilog-a/ch03_data_types/aliasparam_target_must_be_a_parameter_rejected.va	C4
+lower	verilog-a/ch03_data_types/array_bound_not_constant_rejected.va	C18
+lower	verilog-a/ch03_data_types/array_extra_subscript_rejected.va	C18
+lower	verilog-a/ch03_data_types/array_past_2_20_elements.va	C18
+lower	verilog-a/ch03_data_types/assignment_pattern_replication.va	C16
+lower	verilog-a/ch03_data_types/assignment_pattern_variable.va	C16
+lower	verilog-a/ch03_data_types/desc_units_parameter_rows.va	C15
+lower	verilog-a/ch03_data_types/domainless_net_behavioral.va	C7
+lower	verilog-a/ch03_data_types/dynamic_multidim_order.va	C16
+lower	verilog-a/ch03_data_types/dynamic_multidim_parameter_index.va	C18
+lower	verilog-a/ch03_data_types/forward_parameter_reference.va	C4
+lower	verilog-a/ch03_data_types/natureless_net_behavioral.va	C7
+lower	verilog-a/ch03_data_types/nodeset_hierarchical_not_constant_rejected.va	C6
+lower	verilog-a/ch03_data_types/nodeset_not_constant.va	C6
+lower	verilog-a/ch03_data_types/nonconstant_array_dimension.va	C18
+lower	verilog-a/ch03_data_types/parameter_assigned_at_runtime.va	C4
+lower	verilog-a/ch03_data_types/parameter_units_are_documentation.va	C15
+lower	verilog-a/ch03_data_types/port_branch_on_internal_net_rejected.va	C6
+lower	verilog-a/ch03_data_types/real_scalar_is_not_indexable_rejected.va	C18
+lower	verilog-a/ch03_data_types/reject_vera_scratch_on_genvar.va	C3
+lower	verilog-a/ch03_data_types/string_variable_bitwise_rejected.va	C2
+lower	verilog-a/ch03_data_types/variable_in_parameter_initializer.va	C4
+lower	verilog-a/ch03_data_types/vector_branch_on_part_select.va	C6
+lower	verilog-a/ch03_data_types/vector_branch_part_select_reversed_rejected.va	C6
+lower	verilog-a/ch03_data_types/vector_branch_size_mismatch.va	C6
+lower	verilog-a/ch03_data_types/vector_branches.va	C6
+lower	verilog-a/ch03_data_types/vector_range_past_65535_elements.va	C6
+lower	verilog-a/ch04_expressions/13b_generic_access.va	C7
+lower	verilog-a/ch04_expressions/absdelay_missing_td_rejected.va	C3
+lower	verilog-a/ch04_expressions/access_bus_variable_index_rejected.va	C6
+lower	verilog-a/ch04_expressions/analysis_numeric_argument_rejected.va	C2
+lower	verilog-a/ch04_expressions/array_assignment.va	C16
+lower	verilog-a/ch04_expressions/assignment_pattern_as_scalar_operand_rejected.va	C16
+lower	verilog-a/ch04_expressions/assignment_pattern_group.va	C16
+lower	verilog-a/ch04_expressions/assignment_pattern_replication.va	C16
+lower	verilog-a/ch04_expressions/assignment_pattern_replication_count_over_parameter.va	C16
+lower	verilog-a/ch04_expressions/assignment_pattern_replication_count_variable_rejected.va	C16
+lower	verilog-a/ch04_expressions/concatenation_real_operand_rejected.va	C16
+lower	verilog-a/ch04_expressions/constant_expression_reads_a_probe_rejected.va	C7
+lower	verilog-a/ch04_expressions/filter_scalar_coefficient_rejected.va	C3
+lower	verilog-a/ch04_expressions/function_array_inout_pattern.va	C17
+lower	verilog-a/ch04_expressions/function_array_inout_pattern_actual.va	C17
+lower	verilog-a/ch04_expressions/function_array_inout_pattern_size_rejected.va	C17
+lower	verilog-a/ch04_expressions/function_array_inout_scalar_actual_rejected.va	C17
+lower	verilog-a/ch04_expressions/function_array_output_pattern.va	C17
+lower	verilog-a/ch04_expressions/function_array_output_pattern_size_rejected.va	C17
+lower	verilog-a/ch04_expressions/function_array_output_scalar_actual_rejected.va	C17
+lower	verilog-a/ch04_expressions/function_array_slice_actuals.va	C17
+lower	verilog-a/ch04_expressions/function_event_ban.va	C2
+lower	verilog-a/ch04_expressions/function_nonlocal_variable.va	C4
+lower	verilog-a/ch04_expressions/function_reads_genvar_rejected.va	C4
+lower	verilog-a/ch04_expressions/function_return.va	C20
+lower	verilog-a/ch04_expressions/laplace_zd_dc_gain.va	C3
+lower	verilog-a/ch04_expressions/noise_generator_without_branch_rejected.va	C7
+lower	verilog-a/ch04_expressions/noise_source_inside_array_pattern_argument.va	C17
+lower	verilog-a/ch04_expressions/noise_table_parameter_part_select.va	C16
+lower	verilog-a/ch04_expressions/noise_table_part_select_out_of_range_rejected.va	C16
+lower	verilog-a/ch04_expressions/nonfinite_array_subscript_rejected.va	C18
+lower	verilog-a/ch04_expressions/operator_missing_mandatory_argument.va	C3
+lower	verilog-a/ch04_expressions/partial_slice_assignment.va	C16
+lower	verilog-a/ch04_expressions/port_access_bus_genvar_index.va	C13
+lower	verilog-a/ch04_expressions/port_access_bus_variable_index_rejected.va	C13
+lower	verilog-a/ch04_expressions/port_access_wrong_discipline_rejected.va	C7
+lower	verilog-a/ch04_expressions/reduction_on_real_rejected.va	C2
+lower	verilog-a/ch04_expressions/reject_4_5_11_concatenation_coefficients.va	C3
+lower	verilog-a/ch04_expressions/reject_vera_nodiff_contribution.va	C3
+lower	verilog-a/ch04_expressions/replication_lhs_rejected.va	C16
+lower	verilog-a/ch04_expressions/replication_zero_effect.va	C16
+lower	verilog-a/ch04_expressions/select_on_probe_call_rejected.va	C2
+lower	verilog-a/ch04_expressions/slice_index_is_dynamic.va	C16
+lower	verilog-a/ch04_expressions/z_filter_zero_transition_branch_rejected.va	C3
+lower	verilog-a/ch05_analog_behavior/absdelta_digital_only.va	C2
+lower	verilog-a/ch05_analog_behavior/access_function_on_whole_vector_rejected.va	C6
+lower	verilog-a/ch05_analog_behavior/analysis_or_constant_primaries.va	C19
+lower	verilog-a/ch05_analog_behavior/array_assignment_compatible.va	C16
+lower	verilog-a/ch05_analog_behavior/array_assignment_element_types_differ_rejected.va	C16
+lower	verilog-a/ch05_analog_behavior/array_parameter_assigned_outside_default_rejected.va	C16
+lower	verilog-a/ch05_analog_behavior/assignment_array_mismatch_invalid.va	C16
+lower	verilog-a/ch05_analog_behavior/branch_flow_probe_includes_the_reactive_part.va	C19
+lower	verilog-a/ch05_analog_behavior/conditional_ddt_contribution_static.va	C19
+lower	verilog-a/ch05_analog_behavior/contribution_to_discrete_net_rejected.va	C7
+lower	verilog-a/ch05_analog_behavior/cross_used_as_a_value_rejected.va	C2
+lower	verilog-a/ch05_analog_behavior/ddt_inside_array_pattern_argument.va	C17
+lower	verilog-a/ch05_analog_behavior/event_control_undeclared_event_rejected.va	C2
+lower	verilog-a/ch05_analog_behavior/generic_access.va	C7
+lower	verilog-a/ch05_analog_behavior/hierarchical_contribution_closes_a_source_triangle_rejected.va	C14
+lower	verilog-a/ch05_analog_behavior/hierarchical_contribution_voltage_loop_rejected.va	C14
+lower	verilog-a/ch05_analog_behavior/hierarchical_reference_to_a_variable_rejected.va	C14
+lower	verilog-a/ch05_analog_behavior/hierarchical_switch_branch_rejected.va	C14
+lower	verilog-a/ch05_analog_behavior/hierarchical_unnamed_branch_reference.va	C14
+lower	verilog-a/ch05_analog_behavior/indirect_under_parameter_condition.va	C2
+lower	verilog-a/ch05_analog_behavior/jump_in_function_outside_loop_invalid.va	C2
+lower	verilog-a/ch05_analog_behavior/jump_outside_loop_invalid.va	C2
+lower	verilog-a/ch05_analog_behavior/monitored_event_timer_used_as_a_value_rejected.va	C2
+lower	verilog-a/ch05_analog_behavior/named_block_local_by_hierarchical_name.va	C14
+lower	verilog-a/ch05_analog_behavior/named_block_locals.va	C15
+lower	verilog-a/ch05_analog_behavior/one_unnamed_branch_under_every_spelling.va	C7
+lower	verilog-a/ch05_analog_behavior/parallel_instances_own_unnamed_branch.va	C14
+lower	verilog-a/ch05_analog_behavior/parameter_V_with_generic_access.va	C7
+lower	verilog-a/ch05_analog_behavior/port_access_hierarchical_instance.va	C13
+lower	verilog-a/ch05_analog_behavior/port_access_hierarchical_potential_source.va	C13
+lower	verilog-a/ch05_analog_behavior/port_access_own_port_inside_instance.va	C13
+lower	verilog-a/ch05_analog_behavior/port_branch_own_port_inside_instance.va	C13
+lower	verilog-a/ch05_analog_behavior/reactive_sum_under_a_factor.va	C19
+lower	verilog-a/ch05_analog_behavior/reject_5_5_1_parameter_V_hides_access_function.va	C7
+lower	verilog-a/ch05_analog_behavior/reject_5_5_1_probe_of_discrete_net.va	C7
+lower	verilog-a/ch05_analog_behavior/reject_charge_site_lte_parameter.va	C3
+lower	verilog-a/ch05_analog_behavior/reject_vera_timepoint_contribution.va	C3
+lower	verilog-a/ch05_analog_behavior/return_outside_analog_function_rejected.va	C2
+lower	verilog-a/ch05_analog_behavior/timer_body_array_function_controls.va	C17
+lower	verilog-a/ch05_analog_behavior/timer_changed_effectful_file_function_input_rejected.va	C2
+lower	verilog-a/ch05_analog_behavior/timer_changed_effectful_input_rejected.va	C2
+lower	verilog-a/ch05_analog_behavior/timer_changed_effectful_known_input_rejected.va	C2
+lower	verilog-a/ch05_analog_behavior/timer_changed_effectful_nested_function_input_rejected.va	C2
+lower	verilog-a/ch05_analog_behavior/timer_changed_effectful_random_function_input_rejected.va	C2
+lower	verilog-a/ch05_analog_behavior/vector_net_index_not_constant_rejected.va	C6
+lower	verilog-a/ch06_hierarchy/defparam_rhs_not_constant_rejected.va	C4
+lower	verilog-a/ch06_hierarchy/duplicate_parameter_rejected.va	C4
+lower	verilog-a/ch06_hierarchy/external_genblk_reference_unsupported.va	C14
+lower	verilog-a/ch06_hierarchy/generate_block_name_found_in_a_parent_module.va	C14
+lower	verilog-a/ch06_hierarchy/generate_blocks_same_localparam_name.va	C15
+lower	verilog-a/ch06_hierarchy/generate_mismatched_genvar_rejected.va	C5
+lower	verilog-a/ch06_hierarchy/generate_nonconstant_condition_rejected.va	C5
+lower	verilog-a/ch06_hierarchy/generate_nonconstant_init_rejected.va	C5
+lower	verilog-a/ch06_hierarchy/generate_nonconstant_rejected.va	C5
+lower	verilog-a/ch06_hierarchy/generate_nonterminating_rejected.va	C5
+lower	verilog-a/ch06_hierarchy/genvar_init_self_reference_rejected.va	C5
+lower	verilog-a/ch06_hierarchy/genvar_iteration_assigns_another_genvar_rejected.va	C5
+lower	verilog-a/ch06_hierarchy/genvar_outside_loop_rejected.va	C4
+lower	verilog-a/ch06_hierarchy/hierarchical_contributions_to_named_and_unnamed_branches.va	C14
+lower	verilog-a/ch06_hierarchy/implicit_net_hierarchical_reference_coerced.va	C14
+lower	verilog-a/ch06_hierarchy/nested_loop_generates_share_genvar_rejected.va	C5
+lower	verilog-a/ch06_hierarchy/oomr_function_unsupported.va	C14
+lower	verilog-a/ch06_hierarchy/oomr_in_parameter_declaration_rejected.va	C14
+lower	verilog-a/ch06_hierarchy/param_given_of_a_variable_rejected.va	C1
+lower	verilog-a/ch06_hierarchy/paramset_defparam_chain_rejected.va	C5
+lower	verilog-a/ch06_hierarchy/paramset_defparam_descendant_rejected.va	C5
+lower	verilog-a/ch06_hierarchy/paramset_defparam_direct_rejected.va	C5
+lower	verilog-a/ch06_hierarchy/paramset_defparam_generated_descendant_rejected.va	C5
+lower	verilog-a/ch06_hierarchy/paramset_defparam_generated_instance_rejected.va	C5
+lower	verilog-a/ch06_hierarchy/paramset_generate_localparam_out_of_scope_rejected.va	C4
+lower	verilog-a/ch06_hierarchy/paramset_outer_defparam_forbidden_body_rejected.va	C5
+lower	verilog-a/ch06_hierarchy/reject_6_4_1_paramset_variable_assigns_parameter.va	C5
+lower	verilog-a/ch06_hierarchy/unnamed_generate_instance_reference_rejected.va	C14
+lower	verilog-a/ch06_hierarchy/unnamed_generate_reference_from_within.va	C14
+lower	verilog-a/ch06_hierarchy/untyped_child_port_behavioral_use_rejected.va	C7
+lower	verilog-a/ch09_system_tasks/clog2_nested_contexts.va	C20
+lower	verilog-a/ch09_system_tasks/fatal_finish_number_3_rejected.va	C1
+lower	verilog-a/ch09_system_tasks/file_output_real_descriptor_rejected.va	C1
+lower	verilog-a/ch09_system_tasks/fopen_type_not_in_table_9_24_rejected.va	C1
+lower	verilog-a/ch09_system_tasks/fscanf_real_descriptor_rejected.va	C1
+lower	verilog-a/ch09_system_tasks/geometry_state_read_rejected.va	C4
+lower	verilog-a/ch09_system_tasks/limit_omitted_algorithm_rejected.va	C1
+lower	verilog-a/ch09_system_tasks/limit_user_function_output_arg_rejected.va	C1
+lower	verilog-a/ch09_system_tasks/node_alias_outside_initial_rejected.va	C8
+lower	verilog-a/ch09_system_tasks/param_given_variable_rejected.va	C1
+lower	verilog-a/ch09_system_tasks/reject_clog2_real.va	C1
+lower	verilog-a/ch09_system_tasks/reject_clog2_real_default.va	C1
+lower	verilog-a/ch09_system_tasks/reject_clog2_wide_arithmetic.va	C1
+lower	verilog-a/ch09_system_tasks/reject_clog2_wide_arithmetic_default.va	C1
+lower	verilog-a/ch09_system_tasks/reject_clog2_wide_widening.va	C1
+lower	verilog-a/ch09_system_tasks/reserved_system_function_name_rejected.va	C1
+lower	verilog-a/ch09_system_tasks/simprobe_runtime_name_resolves.va	C20
+lower	verilog-a/ch09_system_tasks/strobe_flow_read_inside_array_pattern_argument.va	C17
+lower	verilog-a/ch09_system_tasks/table_snapshot_function.va	C17
+lower	verilog-a/ch10_directives/default_nettype_crosses_a_file_boundary.va	C6
+lower	verilog-a/ch10_directives/default_nettype_none_rejects_an_implicit_net.va	C6
+lower	verilog-a/ch10_directives/default_nettype_none_rejects_an_undeclared_probe.va	C6
+lower	verilog-ams/annex_a_syntax/output_variable_port_written.va	C9
+lower	verilog-ams/annex_c_analog_subset/real_value_port_accepted.va	C9
+lower	verilog-ams/annex_c_analog_subset/xz_in_the_mixed_signal_context.va	C10
+lower	verilog-ams/ch02_lexical/xz_digit_width_and_padding.va	C10
+lower	verilog-ams/ch03_data_types/digital_primitive_on_mixed_net_rejected.va	C12
+lower	verilog-ams/ch03_data_types/ground_non_continuous.va	C6
+lower	verilog-ams/ch03_data_types/mixed_port_with_connect_statement.va	C9
+lower	verilog-ams/ch03_data_types/nodeset_non_continuous.va	C6
+lower	verilog-ams/ch03_data_types/wire_without_discipline_in_analog_rejected.va	C7
+lower	verilog-ams/ch03_data_types/wreal_wire_port_merge.va	C9
+lower	verilog-ams/ch05_analog_behavior/analog_initial_event_rejected.va	C2
+lower	verilog-ams/ch05_analog_behavior/array_assignment_from_packed_vector_rejected.va	C16
+lower	verilog-ams/ch05_analog_behavior/node_alias_reevaluated_when_a_parameter_changes.va	C8
+lower	verilog-ams/ch05_analog_behavior/timer_body_array_function_controls.va	C17
+lower	verilog-ams/ch06_hierarchy/digital_port_expression_actual.va	C9
+lower	verilog-ams/ch06_hierarchy/genvar_set_to_x_rejected.va	C5
+lower	verilog-ams/ch06_hierarchy/real_valued_wreal_port.va	C9
+lower	verilog-ams/ch07_mixed_signal/a2d_case_equality_over_x_and_z.va	C10
+lower	verilog-ams/ch07_mixed_signal/a2d_case_statement_four_state_labels.va	C10
+lower	verilog-ams/ch07_mixed_signal/a2d_example_undriven_dnet_equality_rejected.va	C10
+lower	verilog-ams/ch07_mixed_signal/a2d_example_undriven_dnet_reads_z.va	C10
+lower	verilog-ams/ch07_mixed_signal/analog_signal_is_never_segmented.va	C9
+lower	verilog-ams/ch07_mixed_signal/bare_signal_change_event_in_analog.va	C11
+lower	verilog-ams/ch07_mixed_signal/child_wrong_flow_rejected.va	C7
+lower	verilog-ams/ch07_mixed_signal/child_wrong_potential_rejected.va	C7
+lower	verilog-ams/ch07_mixed_signal/comparator_dac_feedback.va	C11
+lower	verilog-ams/ch07_mixed_signal/connect_insertion_upper_from_ooc_below.va	C20
+lower	verilog-ams/ch07_mixed_signal/connect_module_manually_inserted.va	C9
+lower	verilog-ams/ch07_mixed_signal/continuous_net_resolution_modes_agree.va	C14
+lower	verilog-ams/ch07_mixed_signal/contribution_under_a_digital_event_rejected.va	C11
+lower	verilog-ams/ch07_mixed_signal/discrete_bus_over31_rejected.va	C18
+lower	verilog-ams/ch07_mixed_signal/discrete_bus_part_select_31.va	C18
+lower	verilog-ams/ch07_mixed_signal/discrete_bus_part_select_32_rejected.va	C18
+lower	verilog-ams/ch07_mixed_signal/discrete_bus_part_select_above_31.va	C18
+lower	verilog-ams/ch07_mixed_signal/explicit_d2a_per_delta_cycle.va	C11
+lower	verilog-ams/ch07_mixed_signal/explicit_d2a_reads_post_active.va	C11
+lower	verilog-ams/ch07_mixed_signal/figure_7_2_resolveto_two_levels.va	C14
+lower	verilog-ams/ch07_mixed_signal/gate_connect_bridge_drives_gate_input.va	C12
+lower	verilog-ams/ch07_mixed_signal/gate_generated_connect_name_defparam.va	C12
+lower	verilog-ams/ch07_mixed_signal/glitch_absorbed_at_one_tick.va	C11
+lower	verilog-ams/ch07_mixed_signal/guarded_d2a_holds.va	C11
+lower	verilog-ams/ch07_mixed_signal/inf_contribution.va	C3
+lower	verilog-ams/ch07_mixed_signal/local_discipline_accessors_across_hierarchy.va	C7
+lower	verilog-ams/ch07_mixed_signal/merged_groups_per_connect_module.va	C9
+lower	verilog-ams/ch07_mixed_signal/nan_contribution_rejected.va	C3
+lower	verilog-ams/ch07_mixed_signal/neg_inf_contribution_rejected.va	C3
+lower	verilog-ams/ch07_mixed_signal/posedge_in_an_analog_event_control.va	C11
+lower	verilog-ams/ch07_mixed_signal/prim_connect_enable_gate.va	C12
+lower	verilog-ams/ch07_mixed_signal/prim_connect_gate_array.va	C12
+lower	verilog-ams/ch07_mixed_signal/prim_connect_mos_switch.va	C12
+lower	verilog-ams/ch07_mixed_signal/prim_connect_noutput_gate.va	C12
+lower	verilog-ams/ch07_mixed_signal/prim_connect_pass_switch.va	C12
+lower	verilog-ams/ch07_mixed_signal/prim_connect_pull.va	C12
+lower	verilog-ams/ch07_mixed_signal/prim_connect_unnamed.va	C12
+lower	verilog-ams/ch07_mixed_signal/probe_of_a_discrete_net_in_digital_rejected.va	C7
+lower	verilog-ams/ch07_mixed_signal/reject_vera_scratch_digital_variable.va	C3
+lower	verilog-ams/ch07_mixed_signal/split_segments_keep_own_state.va	C9
+lower	verilog-ams/ch07_mixed_signal/supply_sensitive_bridge_via_connect_rule.va	C8
+lower	verilog-ams/ch07_mixed_signal/unit_delay_tick_alignment.va	C11
+lower	verilog-ams/ch07_mixed_signal/wide_reg_part_select_above_31.va	C18
+lower	verilog-ams/ch07_mixed_signal/x_case_equality_compared.va	C10
+lower	verilog-ams/ch07_mixed_signal/x_case_equality_input_net.va	C10
+lower	verilog-ams/ch07_mixed_signal/xz_case_statement_compared.va	C10
+lower	verilog-ams/ch07_mixed_signal/xz_casex_statement_compared.va	C10
+lower	verilog-ams/ch07_mixed_signal/xz_casez_statement_compared.va	C10
+lower	verilog-ams/ch07_mixed_signal/xz_four_state_input_compared.va	C10
+lower	verilog-ams/ch07_mixed_signal/xz_ordinary_equality_rejected.va	C10
+lower	verilog-ams/ch07_mixed_signal/z_case_inequality_compared.va	C10
+lower	verilog-ams/ch07_mixed_signal/zero_delay_d2a_roundtrip.va	C11
+lower	verilog-ams/ch08_scheduling/default_discipline_primitive_bridge.va	C12
+lower	verilog-ams/ch08_scheduling/delayed_blocking_assignment_target_at_resume.va	C18
+lower	verilog-ams/ch08_scheduling/switch_terminal_is_a_variable_rejected.va	C12
+lower	verilog-ams/ch09_system_tasks/alias_incompatible_discipline_returns_zero.va	C8
+lower	verilog-ams/ch09_system_tasks/alias_to_vector_element_resolves.va	C8
+lower	verilog-ams/ch09_system_tasks/alias_to_whole_vector_returns_zero.va	C8
+lower	verilog-ams/ch09_system_tasks/analog_node_alias.va	C8
+lower	verilog-ams/ch09_system_tasks/analog_port_alias.va	C8
+lower	verilog-ams/ch09_system_tasks/clog2_reg_analog_conversion.va	C18
+lower	verilog-ams/ch09_system_tasks/kernel_control_in_digital_context_rejected.va	C1
+lower	verilog-ams/ch09_system_tasks/node_alias_bit_select_rejected.va	C8
+lower	verilog-ams/ch09_system_tasks/node_alias_calls.va	C8
+lower	verilog-ams/ch09_system_tasks/node_alias_duplicate_target_rejected.va	C8
+lower	verilog-ams/ch09_system_tasks/node_alias_last_call_wins.va	C8
+lower	verilog-ams/ch09_system_tasks/node_alias_nonconstant_conditional_rejected.va	C8
+lower	verilog-ams/ch09_system_tasks/node_alias_nonconstant_string_rejected.va	C8
+lower	verilog-ams/ch09_system_tasks/node_alias_port_reference_rejected.va	C8
+lower	verilog-ams/ch09_system_tasks/node_alias_resolves.va	C8
+lower	verilog-ams/ch09_system_tasks/node_alias_status_is_integer.va	C8
+lower	verilog-ams/ch09_system_tasks/node_alias_whole_vector_reference.va	C8
+lower	verilog-ams/ch09_system_tasks/port_alias_resolves.va	C8
+lower	verilog-ams/ch09_system_tasks/port_alias_to_a_net_returns_zero.va	C8
+lower	verilog-ams/ch09_system_tasks/r_format_in_the_digital_context_without_argument_rejected.va	C1
+lower	verilog-ams/ch09_system_tasks/reject_clog2_reg_width.va	C18
+lower	verilog-ams/ch09_system_tasks/stop_in_analog_initial_rejected.va	C1
+comp	spice/primitive_segment_discipline.va	C13
+comp	spice/reject_limit_vera_seed_attr_not_constant.va	C3
+comp	spice/spice_passive_primitives.va	C13
+comp	verilog-a/annex_a_syntax/branch_array.va	C6
+comp	verilog-a/annex_a_syntax/jump_statements.va	C2
+comp	verilog-a/annex_a_syntax/pattern_empty_element_rejected.va	C16
+comp	verilog-a/annex_a_syntax/sum_chain_past_the_old_parser_limit.va	C2
+comp	verilog-a/annex_d_standard_definitions/unbound_nature_charge_rejected.va	C7
+comp	verilog-a/annex_g_change_history/limexp_v1_spelling_rejected.va	C1
+comp	verilog-a/ch03_data_types/access_name_shadow.va	C7
+comp	verilog-a/ch03_data_types/alias_identifier_collision.va	C4
+comp	verilog-a/ch03_data_types/aliasparam_target_must_be_a_parameter_rejected.va	C4
+comp	verilog-a/ch03_data_types/annex_d_access_v_included_rejected.va	C21
+comp	verilog-a/ch03_data_types/array_bound_not_constant_rejected.va	C18
+comp	verilog-a/ch03_data_types/array_extra_subscript_rejected.va	C18
+comp	verilog-a/ch03_data_types/array_past_2_20_elements.va	C18
+comp	verilog-a/ch03_data_types/assignment_pattern_replication.va	C16
+comp	verilog-a/ch03_data_types/assignment_pattern_variable.va	C16
+comp	verilog-a/ch03_data_types/domainless_net_behavioral.va	C7
+comp	verilog-a/ch03_data_types/duplicate_access_name.va	C21
+comp	verilog-a/ch03_data_types/duplicate_discipline_name.va	C21
+comp	verilog-a/ch03_data_types/duplicate_nature_name.va	C21
+comp	verilog-a/ch03_data_types/dynamic_multidim_order.va	C16
+comp	verilog-a/ch03_data_types/dynamic_multidim_parameter_index.va	C18
+comp	verilog-a/ch03_data_types/forward_parameter_reference.va	C4
+comp	verilog-a/ch03_data_types/nature_discipline_namespace_collision.va	C21
+comp	verilog-a/ch03_data_types/natureless_net_behavioral.va	C7
+comp	verilog-a/ch03_data_types/nodeset_hierarchical_not_constant_rejected.va	C6
+comp	verilog-a/ch03_data_types/nodeset_not_constant.va	C6
+comp	verilog-a/ch03_data_types/nonconstant_array_dimension.va	C18
+comp	verilog-a/ch03_data_types/parameter_assigned_at_runtime.va	C4
+comp	verilog-a/ch03_data_types/port_branch_on_internal_net_rejected.va	C6
+comp	verilog-a/ch03_data_types/real_scalar_is_not_indexable_rejected.va	C18
+comp	verilog-a/ch03_data_types/reject_vera_scratch_on_genvar.va	C3
+comp	verilog-a/ch03_data_types/string_variable_bitwise_rejected.va	C2
+comp	verilog-a/ch03_data_types/variable_in_parameter_initializer.va	C4
+comp	verilog-a/ch03_data_types/vector_branch_on_part_select.va	C6
+comp	verilog-a/ch03_data_types/vector_branch_part_select_reversed_rejected.va	C6
+comp	verilog-a/ch03_data_types/vector_branch_size_mismatch.va	C6
+comp	verilog-a/ch03_data_types/vector_branches.va	C6
+comp	verilog-a/ch03_data_types/vector_range_past_65535_elements.va	C6
+comp	verilog-a/ch04_expressions/13b_generic_access.va	C7
+comp	verilog-a/ch04_expressions/absdelay_missing_td_rejected.va	C3
+comp	verilog-a/ch04_expressions/access_bus_variable_index_rejected.va	C6
+comp	verilog-a/ch04_expressions/analysis_numeric_argument_rejected.va	C2
+comp	verilog-a/ch04_expressions/array_assignment.va	C16
+comp	verilog-a/ch04_expressions/assignment_pattern_as_scalar_operand_rejected.va	C16
+comp	verilog-a/ch04_expressions/assignment_pattern_group.va	C16
+comp	verilog-a/ch04_expressions/assignment_pattern_replication.va	C16
+comp	verilog-a/ch04_expressions/assignment_pattern_replication_count_over_parameter.va	C16
+comp	verilog-a/ch04_expressions/assignment_pattern_replication_count_variable_rejected.va	C16
+comp	verilog-a/ch04_expressions/concatenation_real_operand_rejected.va	C16
+comp	verilog-a/ch04_expressions/concatenation_unsized_rejected.va	C16
+comp	verilog-a/ch04_expressions/constant_expression_reads_a_probe_rejected.va	C7
+comp	verilog-a/ch04_expressions/filter_scalar_coefficient_rejected.va	C3
+comp	verilog-a/ch04_expressions/function_array_inout_pattern.va	C17
+comp	verilog-a/ch04_expressions/function_array_inout_pattern_actual.va	C17
+comp	verilog-a/ch04_expressions/function_array_inout_pattern_size_rejected.va	C17
+comp	verilog-a/ch04_expressions/function_array_inout_scalar_actual_rejected.va	C17
+comp	verilog-a/ch04_expressions/function_array_output_pattern.va	C17
+comp	verilog-a/ch04_expressions/function_array_output_pattern_size_rejected.va	C17
+comp	verilog-a/ch04_expressions/function_array_output_scalar_actual_rejected.va	C17
+comp	verilog-a/ch04_expressions/function_array_slice_actuals.va	C17
+comp	verilog-a/ch04_expressions/function_event_ban.va	C2
+comp	verilog-a/ch04_expressions/function_nonlocal_variable.va	C4
+comp	verilog-a/ch04_expressions/function_reads_genvar_rejected.va	C4
+comp	verilog-a/ch04_expressions/laplace_zd_dc_gain.va	C3
+comp	verilog-a/ch04_expressions/noise_generator_without_branch_rejected.va	C7
+comp	verilog-a/ch04_expressions/noise_source_inside_array_pattern_argument.va	C17
+comp	verilog-a/ch04_expressions/noise_table_parameter_part_select.va	C16
+comp	verilog-a/ch04_expressions/noise_table_part_select_out_of_range_rejected.va	C16
+comp	verilog-a/ch04_expressions/nonfinite_array_subscript_rejected.va	C18
+comp	verilog-a/ch04_expressions/operator_missing_mandatory_argument.va	C3
+comp	verilog-a/ch04_expressions/partial_slice_assignment.va	C16
+comp	verilog-a/ch04_expressions/port_access_bus_genvar_index.va	C13
+comp	verilog-a/ch04_expressions/port_access_bus_variable_index_rejected.va	C13
+comp	verilog-a/ch04_expressions/port_access_wrong_discipline_rejected.va	C7
+comp	verilog-a/ch04_expressions/reduction_on_real_rejected.va	C2
+comp	verilog-a/ch04_expressions/reject_4_5_11_concatenation_coefficients.va	C3
+comp	verilog-a/ch04_expressions/reject_vera_nodiff_contribution.va	C3
+comp	verilog-a/ch04_expressions/replication_lhs_rejected.va	C16
+comp	verilog-a/ch04_expressions/replication_zero_effect.va	C16
+comp	verilog-a/ch04_expressions/select_on_probe_call_rejected.va	C2
+comp	verilog-a/ch04_expressions/slice_index_is_dynamic.va	C16
+comp	verilog-a/ch04_expressions/z_filter_zero_transition_branch_rejected.va	C3
+comp	verilog-a/ch05_analog_behavior/absdelta_digital_only.va	C2
+comp	verilog-a/ch05_analog_behavior/access_function_on_whole_vector_rejected.va	C6
+comp	verilog-a/ch05_analog_behavior/analysis_or_constant_primaries.va	C19
+comp	verilog-a/ch05_analog_behavior/array_assignment_compatible.va	C16
+comp	verilog-a/ch05_analog_behavior/array_assignment_element_types_differ_rejected.va	C16
+comp	verilog-a/ch05_analog_behavior/array_parameter_assigned_outside_default_rejected.va	C16
+comp	verilog-a/ch05_analog_behavior/assignment_array_mismatch_invalid.va	C16
+comp	verilog-a/ch05_analog_behavior/branch_flow_probe_includes_the_reactive_part.va	C19
+comp	verilog-a/ch05_analog_behavior/conditional_ddt_contribution_static.va	C19
+comp	verilog-a/ch05_analog_behavior/cross_used_as_a_value_rejected.va	C2
+comp	verilog-a/ch05_analog_behavior/ddt_inside_array_pattern_argument.va	C17
+comp	verilog-a/ch05_analog_behavior/event_control_undeclared_event_rejected.va	C2
+comp	verilog-a/ch05_analog_behavior/generic_access.va	C7
+comp	verilog-a/ch05_analog_behavior/hierarchical_contribution_closes_a_source_triangle_rejected.va	C14
+comp	verilog-a/ch05_analog_behavior/hierarchical_contribution_voltage_loop_rejected.va	C14
+comp	verilog-a/ch05_analog_behavior/hierarchical_reference_to_a_variable_rejected.va	C14
+comp	verilog-a/ch05_analog_behavior/hierarchical_switch_branch_rejected.va	C14
+comp	verilog-a/ch05_analog_behavior/hierarchical_unnamed_branch_reference.va	C14
+comp	verilog-a/ch05_analog_behavior/indirect_under_parameter_condition.va	C2
+comp	verilog-a/ch05_analog_behavior/jump_in_function_outside_loop_invalid.va	C2
+comp	verilog-a/ch05_analog_behavior/jump_outside_loop_invalid.va	C2
+comp	verilog-a/ch05_analog_behavior/monitored_event_timer_used_as_a_value_rejected.va	C2
+comp	verilog-a/ch05_analog_behavior/named_block_local_by_hierarchical_name.va	C14
+comp	verilog-a/ch05_analog_behavior/one_unnamed_branch_under_every_spelling.va	C7
+comp	verilog-a/ch05_analog_behavior/parallel_instances_own_unnamed_branch.va	C14
+comp	verilog-a/ch05_analog_behavior/parameter_V_with_generic_access.va	C7
+comp	verilog-a/ch05_analog_behavior/port_access_hierarchical_instance.va	C13
+comp	verilog-a/ch05_analog_behavior/port_access_hierarchical_potential_source.va	C13
+comp	verilog-a/ch05_analog_behavior/port_access_own_port_inside_instance.va	C13
+comp	verilog-a/ch05_analog_behavior/port_branch_own_port_inside_instance.va	C13
+comp	verilog-a/ch05_analog_behavior/reactive_sum_under_a_factor.va	C19
+comp	verilog-a/ch05_analog_behavior/reject_5_5_1_parameter_V_hides_access_function.va	C7
+comp	verilog-a/ch05_analog_behavior/reject_charge_site_lte_parameter.va	C3
+comp	verilog-a/ch05_analog_behavior/reject_vera_timepoint_contribution.va	C3
+comp	verilog-a/ch05_analog_behavior/return_outside_analog_function_rejected.va	C2
+comp	verilog-a/ch05_analog_behavior/timer_changed_effectful_file_function_input_rejected.va	C2
+comp	verilog-a/ch05_analog_behavior/timer_changed_effectful_input_rejected.va	C2
+comp	verilog-a/ch05_analog_behavior/timer_changed_effectful_known_input_rejected.va	C2
+comp	verilog-a/ch05_analog_behavior/timer_changed_effectful_nested_function_input_rejected.va	C2
+comp	verilog-a/ch05_analog_behavior/timer_changed_effectful_random_function_input_rejected.va	C2
+comp	verilog-a/ch05_analog_behavior/vector_net_index_not_constant_rejected.va	C6
+comp	verilog-a/ch06_hierarchy/defparam_rhs_not_constant_rejected.va	C4
+comp	verilog-a/ch06_hierarchy/duplicate_parameter_rejected.va	C4
+comp	verilog-a/ch06_hierarchy/external_genblk_reference_unsupported.va	C14
+comp	verilog-a/ch06_hierarchy/generate_block_name_found_in_a_parent_module.va	C14
+comp	verilog-a/ch06_hierarchy/generate_blocks_same_localparam_name.va	C15
+comp	verilog-a/ch06_hierarchy/generate_mismatched_genvar_rejected.va	C5
+comp	verilog-a/ch06_hierarchy/generate_nonconstant_condition_rejected.va	C5
+comp	verilog-a/ch06_hierarchy/generate_nonconstant_init_rejected.va	C5
+comp	verilog-a/ch06_hierarchy/generate_nonconstant_rejected.va	C5
+comp	verilog-a/ch06_hierarchy/generate_nonterminating_rejected.va	C5
+comp	verilog-a/ch06_hierarchy/genvar_init_self_reference_rejected.va	C5
+comp	verilog-a/ch06_hierarchy/genvar_iteration_assigns_another_genvar_rejected.va	C5
+comp	verilog-a/ch06_hierarchy/genvar_outside_loop_rejected.va	C4
+comp	verilog-a/ch06_hierarchy/hierarchical_contributions_to_named_and_unnamed_branches.va	C14
+comp	verilog-a/ch06_hierarchy/implicit_net_hierarchical_reference_coerced.va	C14
+comp	verilog-a/ch06_hierarchy/nested_loop_generates_share_genvar_rejected.va	C5
+comp	verilog-a/ch06_hierarchy/oomr_function_unsupported.va	C14
+comp	verilog-a/ch06_hierarchy/oomr_in_parameter_declaration_rejected.va	C14
+comp	verilog-a/ch06_hierarchy/param_given_of_a_variable_rejected.va	C1
+comp	verilog-a/ch06_hierarchy/paramset_defparam_chain_rejected.va	C5
+comp	verilog-a/ch06_hierarchy/paramset_defparam_descendant_rejected.va	C5
+comp	verilog-a/ch06_hierarchy/paramset_defparam_direct_rejected.va	C5
+comp	verilog-a/ch06_hierarchy/paramset_defparam_generated_descendant_rejected.va	C5
+comp	verilog-a/ch06_hierarchy/paramset_defparam_generated_instance_rejected.va	C5
+comp	verilog-a/ch06_hierarchy/paramset_generate_localparam_out_of_scope_rejected.va	C4
+comp	verilog-a/ch06_hierarchy/paramset_outer_defparam_forbidden_body_rejected.va	C5
+comp	verilog-a/ch06_hierarchy/reject_6_4_1_paramset_access_function.va	C5
+comp	verilog-a/ch06_hierarchy/reject_6_4_1_paramset_variable_assigns_parameter.va	C5
+comp	verilog-a/ch06_hierarchy/unnamed_generate_instance_reference_rejected.va	C14
+comp	verilog-a/ch06_hierarchy/unnamed_generate_reference_from_within.va	C14
+comp	verilog-a/ch06_hierarchy/untyped_child_port_behavioral_use_rejected.va	C7
+comp	verilog-a/ch09_system_tasks/fatal_finish_number_3_rejected.va	C1
+comp	verilog-a/ch09_system_tasks/file_output_real_descriptor_rejected.va	C1
+comp	verilog-a/ch09_system_tasks/fopen_type_not_in_table_9_24_rejected.va	C1
+comp	verilog-a/ch09_system_tasks/fscanf_real_descriptor_rejected.va	C1
+comp	verilog-a/ch09_system_tasks/geometry_state_read_rejected.va	C4
+comp	verilog-a/ch09_system_tasks/limit_omitted_algorithm_rejected.va	C1
+comp	verilog-a/ch09_system_tasks/limit_user_function_output_arg_rejected.va	C1
+comp	verilog-a/ch09_system_tasks/node_alias_outside_initial_rejected.va	C8
+comp	verilog-a/ch09_system_tasks/param_given_variable_rejected.va	C1
+comp	verilog-a/ch09_system_tasks/reject_clog2_real.va	C1
+comp	verilog-a/ch09_system_tasks/reject_clog2_real_default.va	C1
+comp	verilog-a/ch09_system_tasks/reject_clog2_wide_arithmetic.va	C1
+comp	verilog-a/ch09_system_tasks/reject_clog2_wide_arithmetic_default.va	C1
+comp	verilog-a/ch09_system_tasks/reject_clog2_wide_widening.va	C1
+comp	verilog-a/ch09_system_tasks/reserved_system_function_name_rejected.va	C1
+comp	verilog-a/ch09_system_tasks/simprobe_runtime_name_resolves.va	C20
+comp	verilog-a/ch09_system_tasks/strobe_flow_read_inside_array_pattern_argument.va	C17
+comp	verilog-a/ch09_system_tasks/table_snapshot_function.va	C17
+comp	verilog-a/ch10_directives/default_nettype_crosses_a_file_boundary.va	C6
+comp	verilog-a/ch10_directives/default_nettype_none_rejects_an_implicit_net.va	C6
+comp	verilog-a/ch10_directives/default_nettype_none_rejects_an_undeclared_probe.va	C6
+comp	verilog-ams/annex_a_syntax/output_variable_port_written.va	C9
+comp	verilog-ams/annex_c_analog_subset/real_value_port_accepted.va	C9
+comp	verilog-ams/annex_c_analog_subset/xz_in_the_mixed_signal_context.va	C10
+comp	verilog-ams/ch02_lexical/xz_digit_width_and_padding.va	C10
+comp	verilog-ams/ch03_data_types/digital_primitive_on_mixed_net_rejected.va	C12
+comp	verilog-ams/ch03_data_types/ground_non_continuous.va	C6
+comp	verilog-ams/ch03_data_types/mixed_port_with_connect_statement.va	C9
+comp	verilog-ams/ch03_data_types/nodeset_non_continuous.va	C6
+comp	verilog-ams/ch03_data_types/wire_without_discipline_in_analog_rejected.va	C7
+comp	verilog-ams/ch03_data_types/wreal_wire_port_merge.va	C9
+comp	verilog-ams/ch05_analog_behavior/analog_initial_event_rejected.va	C2
+comp	verilog-ams/ch05_analog_behavior/array_assignment_from_packed_vector_rejected.va	C16
+comp	verilog-ams/ch05_analog_behavior/node_alias_reevaluated_when_a_parameter_changes.va	C8
+comp	verilog-ams/ch06_hierarchy/digital_port_expression_actual.va	C9
+comp	verilog-ams/ch06_hierarchy/genvar_set_to_x_rejected.va	C5
+comp	verilog-ams/ch06_hierarchy/real_valued_wreal_port.va	C9
+comp	verilog-ams/ch07_mixed_signal/a2d_case_equality_over_x_and_z.va	C10
+comp	verilog-ams/ch07_mixed_signal/a2d_case_statement_four_state_labels.va	C10
+comp	verilog-ams/ch07_mixed_signal/a2d_example_undriven_dnet_equality_rejected.va	C10
+comp	verilog-ams/ch07_mixed_signal/a2d_example_undriven_dnet_reads_z.va	C10
+comp	verilog-ams/ch07_mixed_signal/analog_signal_is_never_segmented.va	C9
+comp	verilog-ams/ch07_mixed_signal/bare_signal_change_event_in_analog.va	C11
+comp	verilog-ams/ch07_mixed_signal/child_wrong_flow_rejected.va	C7
+comp	verilog-ams/ch07_mixed_signal/child_wrong_potential_rejected.va	C7
+comp	verilog-ams/ch07_mixed_signal/comparator_dac_feedback.va	C11
+comp	verilog-ams/ch07_mixed_signal/connect_insertion_upper_from_ooc_below.va	C20
+comp	verilog-ams/ch07_mixed_signal/connect_module_manually_inserted.va	C9
+comp	verilog-ams/ch07_mixed_signal/continuous_net_resolution_modes_agree.va	C14
+comp	verilog-ams/ch07_mixed_signal/contribution_under_a_digital_event_rejected.va	C11
+comp	verilog-ams/ch07_mixed_signal/discrete_bus_part_select_31.va	C18
+comp	verilog-ams/ch07_mixed_signal/discrete_bus_part_select_32_rejected.va	C18
+comp	verilog-ams/ch07_mixed_signal/discrete_bus_part_select_above_31.va	C18
+comp	verilog-ams/ch07_mixed_signal/explicit_d2a_per_delta_cycle.va	C11
+comp	verilog-ams/ch07_mixed_signal/explicit_d2a_reads_post_active.va	C11
+comp	verilog-ams/ch07_mixed_signal/figure_7_2_resolveto_two_levels.va	C14
+comp	verilog-ams/ch07_mixed_signal/gate_connect_bridge_drives_gate_input.va	C12
+comp	verilog-ams/ch07_mixed_signal/gate_generated_connect_name_defparam.va	C12
+comp	verilog-ams/ch07_mixed_signal/glitch_absorbed_at_one_tick.va	C11
+comp	verilog-ams/ch07_mixed_signal/guarded_d2a_holds.va	C11
+comp	verilog-ams/ch07_mixed_signal/inf_contribution.va	C3
+comp	verilog-ams/ch07_mixed_signal/local_discipline_accessors_across_hierarchy.va	C7
+comp	verilog-ams/ch07_mixed_signal/merged_groups_per_connect_module.va	C9
+comp	verilog-ams/ch07_mixed_signal/nan_contribution_rejected.va	C3
+comp	verilog-ams/ch07_mixed_signal/neg_inf_contribution_rejected.va	C3
+comp	verilog-ams/ch07_mixed_signal/posedge_in_an_analog_event_control.va	C11
+comp	verilog-ams/ch07_mixed_signal/prim_connect_enable_gate.va	C12
+comp	verilog-ams/ch07_mixed_signal/prim_connect_gate_array.va	C12
+comp	verilog-ams/ch07_mixed_signal/prim_connect_mos_switch.va	C12
+comp	verilog-ams/ch07_mixed_signal/prim_connect_noutput_gate.va	C12
+comp	verilog-ams/ch07_mixed_signal/prim_connect_pass_switch.va	C12
+comp	verilog-ams/ch07_mixed_signal/prim_connect_pull.va	C12
+comp	verilog-ams/ch07_mixed_signal/prim_connect_unnamed.va	C12
+comp	verilog-ams/ch07_mixed_signal/probe_of_a_discrete_net_in_digital_rejected.va	C7
+comp	verilog-ams/ch07_mixed_signal/reject_vera_scratch_digital_variable.va	C3
+comp	verilog-ams/ch07_mixed_signal/split_segments_keep_own_state.va	C9
+comp	verilog-ams/ch07_mixed_signal/supply_sensitive_bridge_via_connect_rule.va	C8
+comp	verilog-ams/ch07_mixed_signal/unit_delay_tick_alignment.va	C11
+comp	verilog-ams/ch07_mixed_signal/wide_reg_part_select_above_31.va	C18
+comp	verilog-ams/ch07_mixed_signal/x_case_equality_compared.va	C10
+comp	verilog-ams/ch07_mixed_signal/x_case_equality_input_net.va	C10
+comp	verilog-ams/ch07_mixed_signal/xz_case_statement_compared.va	C10
+comp	verilog-ams/ch07_mixed_signal/xz_casex_statement_compared.va	C10
+comp	verilog-ams/ch07_mixed_signal/xz_casez_statement_compared.va	C10
+comp	verilog-ams/ch07_mixed_signal/xz_four_state_input_compared.va	C10
+comp	verilog-ams/ch07_mixed_signal/xz_ordinary_equality_rejected.va	C10
+comp	verilog-ams/ch07_mixed_signal/z_case_inequality_compared.va	C10
+comp	verilog-ams/ch07_mixed_signal/zero_delay_d2a_roundtrip.va	C11
+comp	verilog-ams/ch08_scheduling/default_discipline_primitive_bridge.va	C12
+comp	verilog-ams/ch08_scheduling/delayed_blocking_assignment_target_at_resume.va	C18
+comp	verilog-ams/ch08_scheduling/switch_terminal_is_a_variable_rejected.va	C12
+comp	verilog-ams/ch09_system_tasks/alias_incompatible_discipline_returns_zero.va	C8
+comp	verilog-ams/ch09_system_tasks/alias_to_vector_element_resolves.va	C8
+comp	verilog-ams/ch09_system_tasks/alias_to_whole_vector_returns_zero.va	C8
+comp	verilog-ams/ch09_system_tasks/analog_node_alias.va	C8
+comp	verilog-ams/ch09_system_tasks/analog_port_alias.va	C8
+comp	verilog-ams/ch09_system_tasks/clog2_reg_analog_conversion.va	C18
+comp	verilog-ams/ch09_system_tasks/kernel_control_in_digital_context_rejected.va	C1
+comp	verilog-ams/ch09_system_tasks/node_alias_bit_select_rejected.va	C8
+comp	verilog-ams/ch09_system_tasks/node_alias_calls.va	C8
+comp	verilog-ams/ch09_system_tasks/node_alias_duplicate_target_rejected.va	C8
+comp	verilog-ams/ch09_system_tasks/node_alias_last_call_wins.va	C8
+comp	verilog-ams/ch09_system_tasks/node_alias_nonconstant_conditional_rejected.va	C8
+comp	verilog-ams/ch09_system_tasks/node_alias_nonconstant_string_rejected.va	C8
+comp	verilog-ams/ch09_system_tasks/node_alias_port_reference_rejected.va	C8
+comp	verilog-ams/ch09_system_tasks/node_alias_resolves.va	C8
+comp	verilog-ams/ch09_system_tasks/node_alias_status_is_integer.va	C8
+comp	verilog-ams/ch09_system_tasks/node_alias_whole_vector_reference.va	C8
+comp	verilog-ams/ch09_system_tasks/port_alias_resolves.va	C8
+comp	verilog-ams/ch09_system_tasks/port_alias_to_a_net_returns_zero.va	C8
+comp	verilog-ams/ch09_system_tasks/r_format_in_the_digital_context_without_argument_rejected.va	C1
+comp	verilog-ams/ch09_system_tasks/stop_in_analog_initial_rejected.va	C1
+comp	spice/cccs_inside_a_spice_subcircuit.va	not-lower-codes: exit 0->1, lint clean on both (build/run, codegen)
+comp	spice/mfactor_on_a_netlist_subckt.va	not-lower-codes: exit 0->1, lint clean on both (build/run, codegen)
+comp	spice/spice_name_shadow.va	not-lower-codes: extra-W0650 (air passes / zero)
+comp	verilog-a/annex_a_syntax/reject_A_4_1_module_instance_without_name.va	not-lower-codes: W0252 gate notice (frontend gate_notices)
+comp	verilog-a/annex_c_analog_subset/analog_only_device.va	not-lower-codes: extra-W0650 (air passes / zero)
+comp	verilog-a/annex_c_analog_subset/no_discipline_rejected.va	not-lower-codes: other (see path)
+comp	verilog-a/annex_c_analog_subset/parameter_range.va	not-lower-codes: extra-W0650 (air passes / zero)
+comp	verilog-a/annex_h_glossary/behavioral_model.va	not-lower-codes: extra-W0650 (air passes / zero)
+comp	verilog-a/ch01_intro/conservative_resistor.va	not-lower-codes: extra-W0650 (air passes / zero)
+comp	verilog-a/ch02_lexical/system_identifiers.va	not-lower-codes: extra-W0650 (air passes / zero)
+comp	verilog-a/ch03_data_types/annex_d_access_v_without_include.va	not-lower-codes: node meta: abstol/nodeset/desc (Air.Device node schema)
+comp	verilog-a/ch03_data_types/compatible_hierarchical_override.va	not-lower-codes: lower-numbers (tables line)
+comp	verilog-a/ch03_data_types/desc_net_rows.va	not-lower-codes: node meta: abstol/nodeset/desc (Air.Device node schema)
+comp	verilog-a/ch03_data_types/desc_units_output_variable_rows.va	not-lower-codes: node meta: abstol/nodeset/desc (Air.Device node schema)
+comp	verilog-a/ch03_data_types/dynamic_array_index.va	not-lower-codes: exit 0->1, lint clean on both (build/run, codegen)
+comp	verilog-a/ch03_data_types/integer_parameter_precision.va	not-lower-codes: lower-numbers (tables line)
+comp	verilog-a/ch03_data_types/integer_parameter_precision_conditional.va	not-lower-codes: other (see path)
+comp	verilog-a/ch03_data_types/integer_parameter_precision_derive.va	not-lower-codes: lower-numbers (tables line)
+comp	verilog-a/ch03_data_types/integer_parameter_precision_host.va	not-lower-codes: lower-numbers (values line)
+comp	verilog-a/ch03_data_types/integer_parameter_precision_override.va	not-lower-codes: lower-numbers (values line)
+comp	verilog-a/ch03_data_types/nodeset_01_nodeset_is_the_dc_initial_guess.va	not-lower-codes: node meta: abstol/nodeset/desc (Air.Device node schema)
+comp	verilog-a/ch03_data_types/nodeset_02_nodeset_bus_null_element.va	not-lower-codes: other (see path)
+comp	verilog-a/ch03_data_types/nodeset_hierarchical_declaration.va	not-lower-codes: lower-numbers (tables line)
+comp	verilog-a/ch03_data_types/parameter_range_legal_endpoints.va	not-lower-codes: extra-W0650 (air passes / zero)
+comp	verilog-a/ch03_data_types/range_card_value_inside.va	not-lower-codes: extra-W0650 (air passes / zero)
+comp	verilog-a/ch03_data_types/spice_nodeset_cubic.va	not-lower-codes: node meta: abstol/nodeset/desc (Air.Device node schema)
+comp	verilog-a/ch03_data_types/string_comparisons.va	not-lower-codes: extra-W0650 (air passes / zero)
+comp	verilog-a/ch03_data_types/string_replication_parameter_multiplier.va	not-lower-codes: other (see path)
+comp	verilog-a/ch03_data_types/vera_scratch_uninit_reads_nan_when_safe.va	not-lower-codes: other (see path)
+comp	verilog-a/ch04_expressions/conditional_operator.va	not-lower-codes: exit 0->1, lint clean on both (build/run, codegen)
+comp	verilog-a/ch04_expressions/ddt_of_a_ramp_held_in_a_variable.va	not-lower-codes: extra-W0650 (air passes / zero)
+comp	verilog-a/ch04_expressions/ddt_output_abstol.va	not-lower-codes: node meta: abstol/nodeset/desc (Air.Device node schema)
+comp	verilog-a/ch04_expressions/greater_equal.va	not-lower-codes: exit 0->1, lint clean on both (build/run, codegen)
+comp	verilog-a/ch04_expressions/greater_than.va	not-lower-codes: exit 0->1, lint clean on both (build/run, codegen)
+comp	verilog-a/ch04_expressions/idt_assert_release_resumes.va	not-lower-codes: exit 0->1, lint clean on both (build/run, codegen)
+comp	verilog-a/ch04_expressions/idt_is_a_charge_site.va	not-lower-codes: other (see path)
+comp	verilog-a/ch04_expressions/laplace_zp_dynamic_pole_sampled.va	not-lower-codes: exit 0->1, lint clean on both (build/run, codegen)
+comp	verilog-a/ch04_expressions/less_equal.va	not-lower-codes: exit 0->1, lint clean on both (build/run, codegen)
+comp	verilog-a/ch04_expressions/less_than.va	not-lower-codes: exit 0->1, lint clean on both (build/run, codegen)
+comp	verilog-a/ch04_expressions/logical_and.va	not-lower-codes: exit 0->1, lint clean on both (build/run, codegen)
+comp	verilog-a/ch04_expressions/logical_equal.va	not-lower-codes: exit 0->1, lint clean on both (build/run, codegen)
+comp	verilog-a/ch04_expressions/logical_not.va	not-lower-codes: exit 0->1, lint clean on both (build/run, codegen)
+comp	verilog-a/ch04_expressions/logical_unequal.va	not-lower-codes: exit 0->1, lint clean on both (build/run, codegen)
+comp	verilog-a/ch04_expressions/noise_table_duplicate_frequency_rejected.va	not-lower-codes: exit status at run (codegen run)
+comp	verilog-a/ch04_expressions/noise_table_file_name_variable_rejected.va	not-lower-codes: extra-W0650 (air passes / zero)
+comp	verilog-a/ch04_expressions/noise_table_resistor_device.va	not-lower-codes: extra-W0650 (air passes / zero)
+comp	verilog-a/ch04_expressions/reject_4_6_4_4_noise_table_log_duplicate_frequency.va	not-lower-codes: exit status at run (codegen run)
+comp	verilog-a/ch04_expressions/relational_logical.va	not-lower-codes: exit 0->1, lint clean on both (build/run, codegen)
+comp	verilog-a/ch05_analog_behavior/conditional_no_else.va	not-lower-codes: exit 0->1, lint clean on both (build/run, codegen)
+comp	verilog-a/ch05_analog_behavior/conditional_potential_open.va	not-lower-codes: exit 0->1, lint clean on both (build/run, codegen)
+comp	verilog-a/ch05_analog_behavior/double_throw_switch_topology.va	not-lower-codes: exit 0->1, lint clean on both (build/run, codegen)
+comp	verilog-a/ch05_analog_behavior/final_step_on_finish.va	not-lower-codes: §9.7 text (codegen run)
+comp	verilog-a/ch05_analog_behavior/implicit_flow_equation_is_solved.va	not-lower-codes: extra-W0650 (air passes / zero)
+comp	verilog-a/ch05_analog_behavior/inductor_dc_short.va	not-lower-codes: extra-W0650 (air passes / zero)
+comp	verilog-a/ch05_analog_behavior/nature_as_ddt_abstol_argument.va	not-lower-codes: node meta: abstol/nodeset/desc (Air.Device node schema)
+comp	verilog-a/ch05_analog_behavior/port_flow_includes_the_reactive_part.va	not-lower-codes: extra-W0650 (air passes / zero)
+comp	verilog-a/ch05_analog_behavior/resistor.va	not-lower-codes: extra-W0650 (air passes / zero)
+comp	verilog-a/ch05_analog_behavior/rlc.va	not-lower-codes: extra-W0650 (air passes / zero)
+comp	verilog-a/ch05_analog_behavior/static_switch_elision.va	not-lower-codes: extra-W0650 (air passes / zero)
+comp	verilog-a/ch05_analog_behavior/static_switch_port_probe.va	not-lower-codes: extra-W0650 (air passes / zero)
+comp	verilog-a/ch05_analog_behavior/switch_branch_solved.va	not-lower-codes: exit 0->1, lint clean on both (build/run, codegen)
+comp	verilog-a/ch05_analog_behavior/unassigned_switch_arm.va	not-lower-codes: exit 0->1, lint clean on both (build/run, codegen)
+comp	verilog-a/ch06_hierarchy/escaped_name_vs_vector_element.va	not-lower-codes: lower-numbers (tables line)
+comp	verilog-a/ch06_hierarchy/escaped_period_is_not_a_path.va	not-lower-codes: lower-numbers (tables line)
+comp	verilog-a/ch06_hierarchy/inherited_flow_tolerance_minimum.va	not-lower-codes: node meta: abstol/nodeset/desc (Air.Device node schema)
+comp	verilog-a/ch06_hierarchy/mfactor_conditional_only.va	not-lower-codes: extra-W0650 (air passes / zero)
+comp	verilog-a/ch06_hierarchy/mfactor_multiplies_a_flow_contribution.va	not-lower-codes: extra-W0650 (air passes / zero)
+comp	verilog-a/ch06_hierarchy/parameter_default.va	not-lower-codes: extra-W0650 (air passes / zero)
+comp	verilog-a/ch06_hierarchy/paramset_assigns_in_module_range.va	not-lower-codes: extra-W0650 (air passes / zero)
+comp	verilog-a/ch06_hierarchy/paramset_selection_by_paramset_ranges.va	not-lower-codes: extra-W0650 (air passes / zero)
+comp	verilog-a/ch09_system_tasks/append_writes_at_end_of_file.va	not-lower-codes: §9.4/§9.5 run output (TD1 --display=emit, codegen)
+comp	verilog-a/ch09_system_tasks/bound_step.va	not-lower-codes: extra-W0650 (air passes / zero)
+comp	verilog-a/ch09_system_tasks/display_formats.va	not-lower-codes: §9.4/§9.5 run output (TD1 --display=emit, codegen)
+comp	verilog-a/ch09_system_tasks/display_library_binding.va	not-lower-codes: extra-W0650 (air passes / zero)
+comp	verilog-a/ch09_system_tasks/fatal_finish_number_0_exit_status.va	not-lower-codes: §9.4/§9.5 run output (TD1 --display=emit, codegen)
+comp	verilog-a/ch09_system_tasks/fatal_finish_number_2_exit_status.va	not-lower-codes: §9.4/§9.5 run output (TD1 --display=emit, codegen)
+comp	verilog-a/ch09_system_tasks/fatal_terminates.va	not-lower-codes: §9.4/§9.5 run output (TD1 --display=emit, codegen)
+comp	verilog-a/ch09_system_tasks/fd_channels_past_30.va	not-lower-codes: §9.4/§9.5 run output (TD1 --display=emit, codegen)
+comp	verilog-a/ch09_system_tasks/fdisplay.va	not-lower-codes: §9.4/§9.5 run output (TD1 --display=emit, codegen)
+comp	verilog-a/ch09_system_tasks/feof.va	not-lower-codes: §9.4/§9.5 run output (TD1 --display=emit, codegen)
+comp	verilog-a/ch09_system_tasks/ferror.va	not-lower-codes: §9.4/§9.5 run output (TD1 --display=emit, codegen)
+comp	verilog-a/ch09_system_tasks/fflush.va	not-lower-codes: §9.4/§9.5 run output (TD1 --display=emit, codegen)
+comp	verilog-a/ch09_system_tasks/fgets.va	not-lower-codes: §9.4/§9.5 run output (TD1 --display=emit, codegen)
+comp	verilog-a/ch09_system_tasks/fgets_line_over_4096.va	not-lower-codes: §9.4/§9.5 run output (TD1 --display=emit, codegen)
+comp	verilog-a/ch09_system_tasks/fgets_on_write_only_fd_fails.va	not-lower-codes: §9.4/§9.5 run output (TD1 --display=emit, codegen)
+comp	verilog-a/ch09_system_tasks/file_io_categories_in_analog_context.va	not-lower-codes: §9.4/§9.5 run output (TD1 --display=emit, codegen)
+comp	verilog-a/ch09_system_tasks/file_open_close.va	not-lower-codes: §9.4/§9.5 run output (TD1 --display=emit, codegen)
+comp	verilog-a/ch09_system_tasks/file_output.va	not-lower-codes: §9.4/§9.5 run output (TD1 --display=emit, codegen)
+comp	verilog-a/ch09_system_tasks/file_position_status.va	not-lower-codes: §9.4/§9.5 run output (TD1 --display=emit, codegen)
+comp	verilog-a/ch09_system_tasks/file_read_scan.va	not-lower-codes: extra-W0650 (air passes / zero)
+comp	verilog-a/ch09_system_tasks/finish_terminates.va	not-lower-codes: §9.7 text (codegen run)
+comp	verilog-a/ch09_system_tasks/fopen_multichannel_descriptor.va	not-lower-codes: §9.4/§9.5 run output (TD1 --display=emit, codegen)
+comp	verilog-a/ch09_system_tasks/fscanf.va	not-lower-codes: §9.4/§9.5 run output (TD1 --display=emit, codegen)
+comp	verilog-a/ch09_system_tasks/fscanf_destination_preservation.va	not-lower-codes: §9.4/§9.5 run output (TD1 --display=emit, codegen)
+comp	verilog-a/ch09_system_tasks/fscanf_directive_spans_lines.va	not-lower-codes: §9.4/§9.5 run output (TD1 --display=emit, codegen)
+comp	verilog-a/ch09_system_tasks/fscanf_failed_match_leaves_input.va	not-lower-codes: §9.4/§9.5 run output (TD1 --display=emit, codegen)
+comp	verilog-a/ch09_system_tasks/fscanf_successive_scans_on_one_line.va	not-lower-codes: §9.4/§9.5 run output (TD1 --display=emit, codegen)
+comp	verilog-a/ch09_system_tasks/fscanf_window_over_4096.va	not-lower-codes: §9.4/§9.5 run output (TD1 --display=emit, codegen)
+comp	verilog-a/ch09_system_tasks/fseek.va	not-lower-codes: §9.4/§9.5 run output (TD1 --display=emit, codegen)
+comp	verilog-a/ch09_system_tasks/ftell.va	not-lower-codes: §9.4/§9.5 run output (TD1 --display=emit, codegen)
+comp	verilog-a/ch09_system_tasks/geometry_top_alias_host.va	not-lower-codes: lower-numbers (tables line)
+comp	verilog-a/ch09_system_tasks/info.va	not-lower-codes: §9.7 text (codegen run)
+comp	verilog-a/ch09_system_tasks/limit_constant_history.va	not-lower-codes: §9.4/§9.5 run output (TD1 --display=emit, codegen)
+comp	verilog-a/ch09_system_tasks/long_record_is_not_truncated.va	not-lower-codes: §9.4/§9.5 run output (TD1 --display=emit, codegen)
+comp	verilog-a/ch09_system_tasks/mcd_channels_exhausted_at_bit_31.va	not-lower-codes: §9.4/§9.5 run output (TD1 --display=emit, codegen)
+comp	verilog-a/ch09_system_tasks/monitor_ignores_abstime.va	not-lower-codes: §9.4/§9.5 run output (TD1 --display=emit, codegen)
+comp	verilog-a/ch09_system_tasks/monitor_reports_every_change.va	not-lower-codes: §9.4/§9.5 run output (TD1 --display=emit, codegen)
+comp	verilog-a/ch09_system_tasks/monitor_suppresses_an_unchanged_step.va	not-lower-codes: §9.4/§9.5 run output (TD1 --display=emit, codegen)
+comp	verilog-a/ch09_system_tasks/numeric_string.va	not-lower-codes: §9.4/§9.5 run output (TD1 --display=emit, codegen)
+comp	verilog-a/ch09_system_tasks/plusargs.va	not-lower-codes: extra-W0650 (air passes / zero)
+comp	verilog-a/ch09_system_tasks/rejected_iterations_leave_no_file_side_effects.va	not-lower-codes: §9.4/§9.5 run output (TD1 --display=emit, codegen)
+comp	verilog-a/ch09_system_tasks/rewind.va	not-lower-codes: §9.4/§9.5 run output (TD1 --display=emit, codegen)
+comp	verilog-a/ch09_system_tasks/severity_in_rejected_iteration_has_no_effect.va	not-lower-codes: §9.4/§9.5 run output (TD1 --display=emit, codegen)
+comp	verilog-a/ch09_system_tasks/severity_tasks.va	not-lower-codes: §9.7 text (codegen run)
+comp	verilog-a/ch09_system_tasks/sformat_33_conversions.va	not-lower-codes: §9.4/§9.5 run output (TD1 --display=emit, codegen)
+comp	verilog-a/ch09_system_tasks/simparam_str_cwd_host_table.va	not-lower-codes: extra-W0650 (air passes / zero)
+comp	verilog-a/ch09_system_tasks/simulation_control_in_analog_context.va	not-lower-codes: §9.7 text (codegen run)
+comp	verilog-a/ch09_system_tasks/spice_op_cubic_conductance.va	not-lower-codes: extra-W0650 (air passes / zero)
+comp	verilog-a/ch09_system_tasks/sscanf.va	not-lower-codes: extra-W0650 (air passes / zero)
+comp	verilog-a/ch09_system_tasks/sscanf_invalid_conversion_runtime_choice.va	not-lower-codes: extra-W0650 (air passes / zero)
+comp	verilog-a/ch09_system_tasks/sscanf_nul_is_whitespace.va	not-lower-codes: §9.4/§9.5 run output (TD1 --display=emit, codegen)
+comp	verilog-a/ch09_system_tasks/stop_terminates.va	not-lower-codes: §9.7 text (codegen run)
+comp	verilog-a/ch09_system_tasks/temperature_vt.va	not-lower-codes: extra-W0650 (air passes / zero)
+comp	verilog-a/ch09_system_tasks/two_instances_hold_distinct_channels.va	not-lower-codes: §9.4/§9.5 run output (TD1 --display=emit, codegen)
+comp	verilog-a/ch09_system_tasks/value_plusargs.va	not-lower-codes: extra-W0650 (air passes / zero)
+comp	verilog-a/ch09_system_tasks/warning.va	not-lower-codes: §9.7 text (codegen run)
+comp	verilog-a/ch09_system_tasks/write_mode_path_65_opens.va	not-lower-codes: §9.4/§9.5 run output (TD1 --display=emit, codegen)
+comp	verilog-a/ch09_system_tasks/write_mode_reopen_appends_across_analyses.va	not-lower-codes: §9.4/§9.5 run output (TD1 --display=emit, codegen)
+comp	verilog-a/combined/analysis_modes_and_severity.va	not-lower-codes: extra-W0650 (air passes / zero)
+comp	verilog-a/combined/controlled_source_named_branches.va	not-lower-codes: extra-W0650 (air passes / zero)
+comp	verilog-a/combined/electrothermal_dual_discipline.va	not-lower-codes: extra-W0650 (air passes / zero)
+comp	verilog-a/combined/file_and_display_side_effects.va	not-lower-codes: §9.4/§9.5 run output (TD1 --display=emit, codegen)
+comp	verilog-a/combined/file_display_diagnostics.va	not-lower-codes: §9.7 text (codegen run)
+comp	verilog-a/combined/resistor_with_directives.va	not-lower-codes: extra-W0650 (air passes / zero)
+comp	verilog-a/combined/three_terminal_piecewise_device.va	not-lower-codes: extra-W0650 (air passes / zero)
+comp	verilog-a/exhaustive/display_formats.va	not-lower-codes: §9.4/§9.5 run output (TD1 --display=emit, codegen)
+comp	verilog-a/exhaustive/internal_node.va	not-lower-codes: extra-W0650 (air passes / zero)
+comp	verilog-a/exhaustive/resistor.va	not-lower-codes: extra-W0650 (air passes / zero)
+comp	verilog-a/exhaustive/severity_tasks.va	not-lower-codes: exit status at run (codegen run)
+comp	verilog-ams/annex_a_syntax/drive_strength_unsupported.va	not-lower-codes: run values (codegen / lower-numbers)
+comp	verilog-ams/annex_a_syntax/reject_A_2_2_2_drive_strength_two_zero_sides.va	not-lower-codes: W0252 gate notice (frontend gate_notices)
+comp	verilog-ams/annex_a_syntax/reject_A_2_2_3_net_with_four_delays.va	not-lower-codes: W0252 gate notice (frontend gate_notices)
+comp	verilog-ams/annex_a_syntax/reject_A_3_1_buf_with_one_terminal.va	not-lower-codes: W0252 gate notice (frontend gate_notices)
+comp	verilog-ams/annex_a_syntax/reject_A_3_2_pullup_with_zero_strength.va	not-lower-codes: W0252 gate notice (frontend gate_notices)
+comp	verilog-ams/annex_a_syntax/reject_A_3_3_constant_output_terminal.va	not-lower-codes: W0252 gate notice (frontend gate_notices)
+comp	verilog-ams/annex_a_syntax/reject_A_3_4_gate_type_fixes_the_terminal_count.va	not-lower-codes: W0252 gate notice (frontend gate_notices)
+comp	verilog-ams/annex_a_syntax/reject_A_5_1_udp_without_table.va	not-lower-codes: W0252 gate notice (frontend gate_notices)
+comp	verilog-ams/annex_a_syntax/reject_A_5_2_udp_inout_port.va	not-lower-codes: W0252 gate notice (frontend gate_notices)
+comp	verilog-ams/annex_a_syntax/reject_A_7_1_gate_inside_specify.va	not-lower-codes: W0252 gate notice (frontend gate_notices)
+comp	verilog-ams/annex_a_syntax/reject_A_7_2_parallel_path_with_two_sources.va	not-lower-codes: W0252 gate notice (frontend gate_notices)
+comp	verilog-ams/annex_a_syntax/reject_A_7_3_expression_as_path_terminal.va	not-lower-codes: W0252 gate notice (frontend gate_notices)
+comp	verilog-ams/annex_a_syntax/reject_A_7_4_four_path_delays.va	not-lower-codes: W0252 gate notice (frontend gate_notices)
+comp	verilog-ams/annex_a_syntax/reject_A_7_5_2_numeric_notifier.va	not-lower-codes: W0252 gate notice (frontend gate_notices)
+comp	verilog-ams/annex_c_analog_subset/real_value_inout_port_accepted.va	not-lower-codes: lower-numbers (tables line)
+comp	verilog-ams/annex_c_analog_subset/real_value_output_port_accepted.va	not-lower-codes: lower-numbers (tables line)
+comp	verilog-ams/annex_f_resolution/detail_top_down_parent_before_child.va	not-lower-codes: lower-numbers (tables line)
+comp	verilog-ams/annex_f_resolution/elaborated_children_bridged_at_top.va	not-lower-codes: extra-W0650 (air passes / zero)
+comp	verilog-ams/annex_f_resolution/net_read_by_digital_code_resolves_digital.va	not-lower-codes: extra-W0650 (air passes / zero)
+comp	verilog-ams/annex_f_resolution/out_of_context_declaration.va	not-lower-codes: lower-numbers (tables line)
+comp	verilog-ams/annex_f_resolution/out_of_context_declaration_detail.va	not-lower-codes: lower-numbers (tables line)
+comp	verilog-ams/ch02_lexical/attributes_on_module_items.va	not-lower-codes: lower-numbers (tables line)
+comp	verilog-ams/ch06_hierarchy/connect_insertion_follows_paramset_selection.va	not-lower-codes: extra-W0650 (air passes / zero)
+comp	verilog-ams/ch06_hierarchy/generate_block_event_declaration.va	not-lower-codes: lower-numbers (tables line)
+comp	verilog-ams/ch07_mixed_signal/analog_event_variable_drives_continuous_assign.va	not-lower-codes: lower-numbers (tables line)
+comp	verilog-ams/ch07_mixed_signal/auto_insertion_figure_7_6_basic_merged.va	not-lower-codes: lower-numbers (tables line)
+comp	verilog-ams/ch07_mixed_signal/auto_insertion_figure_7_6_case2_detail_merged.va	not-lower-codes: lower-numbers (tables line)
+comp	verilog-ams/ch07_mixed_signal/auto_insertion_figure_7_6_detail_merged.va	not-lower-codes: lower-numbers (tables line)
+comp	verilog-ams/ch07_mixed_signal/auto_insertion_figure_7_6_detail_split.va	not-lower-codes: lower-numbers (tables line)
+comp	verilog-ams/ch07_mixed_signal/changed_analog_assignment_fires.va	not-lower-codes: lower-numbers (tables line)
+comp	verilog-ams/ch07_mixed_signal/connect_plain_discipline_override.va	not-lower-codes: extra-W0650 (air passes / zero)
+comp	verilog-ams/ch07_mixed_signal/connect_rule_parameter_is_applied.va	not-lower-codes: extra-W0650 (air passes / zero)
+comp	verilog-ams/ch07_mixed_signal/ddiscrete_net_continuously_assigned.va	not-lower-codes: lower-numbers (values line)
+comp	verilog-ams/ch07_mixed_signal/digital_value_has_zero_derivative.va	not-lower-codes: run values (codegen / lower-numbers)
+comp	verilog-ams/ch07_mixed_signal/direction_override_redirects_a_bridge.va	not-lower-codes: extra-W0650 (air passes / zero)
+comp	verilog-ams/ch07_mixed_signal/discipline_and_direction_overrides.va	not-lower-codes: extra-W0650 (air passes / zero)
+comp	verilog-ams/ch07_mixed_signal/discipline_resolution_basic_figure_7_3.va	not-lower-codes: lower-numbers (tables line)
+comp	verilog-ams/ch07_mixed_signal/discipline_resolution_detail_figure_7_4.va	not-lower-codes: lower-numbers (tables line)
+comp	verilog-ams/ch07_mixed_signal/driver_state_histogram.va	not-lower-codes: other (see path)
+comp	verilog-ams/ch07_mixed_signal/driver_update_without_resolved_change.va	not-lower-codes: other (see path)
+comp	verilog-ams/ch07_mixed_signal/gate_port_names_not_for_instantiation_rejected.va	not-lower-codes: W0252 gate notice (frontend gate_notices)
+comp	verilog-ams/ch07_mixed_signal/inserted_at_upper_connection_level.va	not-lower-codes: extra-W0650 (air passes / zero)
+comp	verilog-ams/ch07_mixed_signal/merged_generated_name_defparam.va	not-lower-codes: extra-W0650 (air passes / zero)
+comp	verilog-ams/ch07_mixed_signal/merged_is_the_default_one_instance.va	not-lower-codes: extra-W0650 (air passes / zero)
+comp	verilog-ams/ch07_mixed_signal/mixed_event_parameters_override.va	not-lower-codes: run values (codegen / lower-numbers)
+comp	verilog-ams/ch07_mixed_signal/mixed_event_parameters_sweep.va	not-lower-codes: run values (codegen / lower-numbers)
+comp	verilog-ams/ch07_mixed_signal/mixed_signal_smallest_abstol.va	not-lower-codes: node meta: abstol/nodeset/desc (Air.Device node schema)
+comp	verilog-ams/ch07_mixed_signal/named_event_from_analog_reaches_digital.va	not-lower-codes: run values (codegen / lower-numbers)
+comp	verilog-ams/ch07_mixed_signal/named_event_from_digital_reaches_analog.va	not-lower-codes: lower-numbers (tables line)
+comp	verilog-ams/ch07_mixed_signal/node_abstol_resolved_segment.va	not-lower-codes: node meta: abstol/nodeset/desc (Air.Device node schema)
+comp	verilog-ams/ch07_mixed_signal/node_abstol_vector_ports.va	not-lower-codes: node meta: abstol/nodeset/desc (Air.Device node schema)
+comp	verilog-ams/ch07_mixed_signal/onebit_dac_reads_a_discrete_wire.va	not-lower-codes: lower-numbers (values line)
+comp	verilog-ams/ch07_mixed_signal/prim_connect_vector_terminal_rejected.va	not-lower-codes: W0252 gate notice (frontend gate_notices)
+comp	verilog-ams/ch07_mixed_signal/primitive_generated_ports_unsupported.va	not-lower-codes: W0252 gate notice (frontend gate_notices)
+comp	verilog-ams/ch07_mixed_signal/receiver_reads_loaded_analog_state.va	not-lower-codes: lower-numbers (tables line)
+comp	verilog-ams/ch07_mixed_signal/receiver_value_set_by_connectmodule.va	not-lower-codes: other (see path)
+comp	verilog-ams/ch07_mixed_signal/resolution_precedes_insertion.va	not-lower-codes: extra-W0650 (air passes / zero)
+comp	verilog-ams/ch07_mixed_signal/same_value_analog_assignment_fires.va	not-lower-codes: lower-numbers (tables line)
+comp	verilog-ams/ch07_mixed_signal/split_generated_names_defparam.va	not-lower-codes: extra-W0650 (air passes / zero)
+comp	verilog-ams/ch07_mixed_signal/split_one_instance_per_port.va	not-lower-codes: extra-W0650 (air passes / zero)
+comp	verilog-ams/ch07_mixed_signal/timer_runtime_body_period.va	not-lower-codes: run values (codegen / lower-numbers)
+comp	verilog-ams/ch07_mixed_signal/timer_runtime_controls.va	not-lower-codes: run values (codegen / lower-numbers)
+comp	verilog-ams/ch07_mixed_signal/timer_runtime_drift.va	not-lower-codes: run values (codegen / lower-numbers)
+comp	verilog-ams/ch07_mixed_signal/timer_runtime_enable.va	not-lower-codes: run values (codegen / lower-numbers)
+comp	verilog-ams/ch08_scheduling/analog_initial_before_digital_initial.va	not-lower-codes: other (see path)
+comp	verilog-ams/ch08_scheduling/monitor_at_analog_only_solutions.va	not-lower-codes: other (see path)
+comp	verilog-ams/ch09_system_tasks/clog2_inferred_parameter_width.va	not-lower-codes: lower-numbers (tables line)
+comp	verilog-ams/ch09_system_tasks/error_in_analog_initial_stops_after_initialization.va	not-lower-codes: §9.4/§9.5 run output (TD1 --display=emit, codegen)
+comp	verilog-ams/ch09_system_tasks/fatal_in_analog_initial_skips_simulation.va	not-lower-codes: §9.4/§9.5 run output (TD1 --display=emit, codegen)
+comp	verilog-ams/ch09_system_tasks/fdebug_writes_in_rejected_iterations.va	not-lower-codes: §9.4/§9.5 run output (TD1 --display=emit, codegen)
+comp	verilog-ams/ch09_system_tasks/file_descriptor_shared_across_contexts.va	not-lower-codes: §9.4/§9.5 run output (TD1 --display=emit, codegen)
+comp	verilog-ams/ch09_system_tasks/finish_in_analog_initial_skips_simulation.va	not-lower-codes: §9.4/§9.5 run output (TD1 --display=emit, codegen)
+comp	verilog-ams/ch09_system_tasks/r_format_in_the_digital_context.va	not-lower-codes: §9.4/§9.5 run output (TD1 --display=emit, codegen)
+comp	verilog-ams/ch09_system_tasks/ungetc_cancelled_by_fseek_and_gap_reads_zero.va	not-lower-codes: §9.4/§9.5 run output (TD1 --display=emit, codegen)
+comp	verilog-ams/ch10_directives/default_discipline_reset_leaves_no_default.va	not-lower-codes: other (see path)
+comp	verilog-ams/ch10_directives/resetall_clears_default_discipline.va	not-lower-codes: other (see path)
+comp	verilog-ams/ch11_vpi/parameter_object.va	not-lower-codes: extra-W0650 (air passes / zero)
+comp	verilog-ams/ch12_vpi_routines/ramp_load.va	not-lower-codes: extra-W0650 (air passes / zero)

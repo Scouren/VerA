@@ -871,3 +871,17 @@ test "A.9.3 a defparam path's index is a constant_expression (E0231)" {
         \\endmodule
     , .E0231);
 }
+
+test "§4.2.13/§3.2.1 an integer concatenation is at most 32 bits (E0217)" {
+    try expectCode(
+        \\module m(p); inout p; electrical p;
+        \\  parameter integer k = {32'd1, 1'b1};
+        \\  analog I(p) <+ k * V(p);
+        \\endmodule
+    , .E0217);
+    try expectCode(
+        \\module m(p); inout p; electrical p; integer x;
+        \\  analog begin x = {32'd1, 1'b1}; I(p) <+ x * V(p); end
+        \\endmodule
+    , .E0217);
+}

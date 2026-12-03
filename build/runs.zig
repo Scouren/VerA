@@ -125,6 +125,24 @@ pub fn add(g: Graph, suite_exe: *Build.Step.Compile, check: *Build.Step, espice_
     diag_gaps_check.has_side_effects = true; // reads lib/, src/, tests/conformance and codes.zon
     test_step.dependOn(&diag_gaps_check.step);
 
+    // tests/refused/<mode>/*: VerA's own refusals, each by the code its
+    // `//! reject` line names (`vera --<mode>`); `selftest` is the judge's own.
+    const refused = b.addSystemCommand(&.{"python3"});
+    refused.addFileArg(b.path("tools/refused.py"));
+    refused.addArtifactArg(exe);
+    refused.addDirectoryArg(b.path("tests/refused"));
+    refused.setEnvironmentVariable("PYTHONUTF8", "1");
+    refused.expectExitCode(0);
+    refused.has_side_effects = true; // reads a directory
+    test_step.dependOn(&refused.step);
+    const refused_selftest = b.addSystemCommand(&.{"python3"});
+    refused_selftest.addFileArg(b.path("tools/refused.py"));
+    refused_selftest.addArg("selftest");
+    refused_selftest.setEnvironmentVariable("PYTHONUTF8", "1");
+    refused_selftest.expectExitCode(0);
+    refused_selftest.has_side_effects = true; // no inputs; cheap
+    test_step.dependOn(&refused_selftest.step);
+
     // tools/cache-budget.sh (research/builds.md R6): the build slots' cache
     // collector. Linux only, as the slots are (`flock`, `/proc`).
     if (b.graph.host.result.os.tag == .linux) {

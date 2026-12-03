@@ -26,6 +26,7 @@ const ops = @import("ops.zig");
 const Liveness = @import("Liveness.zig");
 const say = @import("say.zig");
 const emit = @import("emit.zig");
+const files = @import("files.zig");
 const status = @import("status.zig");
 const systf = @import("systf.zig");
 const random = @import("random.zig");
@@ -72,10 +73,16 @@ pub fn genCall(f: *Function, inst: Air.Inst.Index, data: Air.Inst.Data) Error!vo
             return;
         },
         // §9.5 a file task: a recording device performs none (`fileZero`).
-        .file_out => return if (used) f.dg.fail("the value of `{s}`", .{@tagName(tag)}),
+        .file_out => {
+            if (used) return f.dg.fail("the value of `{s}`", .{@tagName(tag)});
+            if (f.phase == .say and files.active(f.dg)) return files.task(f, inst, tag, args);
+            return;
+        },
         else => {}, // else: a value, by tag below
     }
-    if (!used and !Liveness.effect(air.*, .call, data)) return;
+    // A printing device's display body performs each §9.5 call.
+    const performed = f.phase == .say and info.family == .file_func and files.active(f.dg);
+    if (!used and !performed and !Liveness.effect(air.*, .call, data)) return;
     // A task with no value (a §9.5 file task) has no spelling here yet.
     if (air.typeOfIndex(f.dg.ip, inst) == .none) return f.dg.fail("the task `{s}`", .{@tagName(tag)});
     try f.line();
@@ -336,7 +343,7 @@ pub fn gen(f: *Function, inst: Air.Inst.Index, tag: SysFn.Tag, args: []const Ref
         .@"$rdist_erlang",
         => try random.gen(f, inst, tag, args),
         else => {
-            if (SysFn.get(tag).family == .file_func) return fileZero(f, inst);
+            if (SysFn.get(tag).family == .file_func) return if (files.active(f.dg)) files.value(f, inst, tag, args) else fileZero(f, inst);
             // §3.3/§9.5.3/§9.5.4.2/§9.15 the string calls (`strings.zig`).
             if (try strings.gen(f, inst, tag, args)) return;
             // rw-lower's `display$phase` guards a print's operands: `core`

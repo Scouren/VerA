@@ -315,6 +315,7 @@ pub fn genFile(dg: *DeclGen, w: *std.Io.Writer) Error!void {
     try systf.genTable(dg, w);
     try say.genEntries(dg, w, say_text);
     try emit.genEntries(dg, w, say_text);
+    try @import("files.zig").genEntries(dg, w);
     try noise.genTables(dg, w);
     try noise.genEntries(dg, w, noise_text);
     try host.genTables(dg, w, &p);

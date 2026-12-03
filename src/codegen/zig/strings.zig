@@ -233,6 +233,24 @@ fn scanItem(f: *Function, comptime kernel: []const u8, args: []const Ref) Error!
     // §9.5.4 a `$fgets`/`$fscanf`/§9.5.7 `$ferror` destination: a recording
     // device reads no file (`calls.fileZero`), so the item is the zero the
     // old device's dropped reader gave; the count is still read.
+    if (SysFn.get(scan).family == .file_func and @import("files.zig").active(f.dg)) {
+        const rx_args: []const Ref = @ptrCast(air.extra[rx.end..][0..rx.data.args_len]);
+        try f.print("{s}(if (v{d} > {d}) ", .{ if (real) "S.con" else "", @backingInt(r), k });
+        switch (scan) {
+            .@"$fgets" => try @import("files.zig").line(f, r),
+            // §9.5.7 the description of the code the call returned.
+            .@"$ferror" => try f.print("K.file.zFErrorStr(v{d}, 0)", .{@backingInt(r)}),
+            .@"$fscanf" => {
+                try f.print("K.str.zScan{s}(", .{kernel["zScanNul".len..]});
+                try @import("files.zig").line(f, r);
+                try f.print(", ", .{});
+                try raw(f, rx_args[1]);
+                try f.print(", {d})", .{k});
+            },
+            else => return f.dg.fail("a scan item of `{s}`", .{@tagName(scan)}),
+        }
+        return f.print(" else {s})", .{zero});
+    }
     if (SysFn.get(scan).family == .file_func) {
         const typed = comptime if (real) "@as(f64, 0.0)" else if (std.mem.eql(u8, kernel, "zScanNulI")) "@as(i64, 0)" else "@as([]const u8, \"\")";
         return f.print("{s}(if (v{d} > {d}) {s} else {s})", .{ if (real) "S.con" else "", @backingInt(r), k, typed, typed });

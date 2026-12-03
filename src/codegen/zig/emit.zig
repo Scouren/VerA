@@ -60,7 +60,7 @@ pub fn plan(dg: *DeclGen) Error!void {
     dg.monitors = monitors.items;
     dg.says = true;
     dg.say_live = try Liveness.init(dg.arena, dg.air.*, dg.nU(), .{
-        .phase = .say,
+        .phase = .display,
         .ip = dg.ip,
         .roots = roots,
         .arrays = dg.device.arrays.items,

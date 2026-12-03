@@ -18,3 +18,5 @@ reject_run_clean_exit.va	normal	holds "E0601"
 reject_run_wrong_code.va	normal	holds "E0816"
 meta_wrong_units.va	normal	assertion(s) reported ok=0
 noise_corr_wrong_sign.va	normal	assertion(s) reported ok=0
+warn_missing_at_run.va	normal	no warning matches
+warn_at_run.va	normal	pass

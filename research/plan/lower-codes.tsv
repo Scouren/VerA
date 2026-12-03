@@ -225,6 +225,7 @@ lower	verilog-ams/ch07_mixed_signal/guarded_d2a_holds.va	C11
 lower	verilog-ams/ch07_mixed_signal/inf_contribution.va	C3
 lower	verilog-ams/ch07_mixed_signal/local_discipline_accessors_across_hierarchy.va	C7
 lower	verilog-ams/ch07_mixed_signal/merged_groups_per_connect_module.va	C9
+lower	verilog-ams/ch07_mixed_signal/named_event_from_digital_reaches_analog.va	C11
 lower	verilog-ams/ch07_mixed_signal/nan_contribution_rejected.va	C3
 lower	verilog-ams/ch07_mixed_signal/neg_inf_contribution_rejected.va	C3
 lower	verilog-ams/ch07_mixed_signal/posedge_in_an_analog_event_control.va	C11
@@ -236,6 +237,7 @@ lower	verilog-ams/ch07_mixed_signal/prim_connect_pass_switch.va	C12
 lower	verilog-ams/ch07_mixed_signal/prim_connect_pull.va	C12
 lower	verilog-ams/ch07_mixed_signal/prim_connect_unnamed.va	C12
 lower	verilog-ams/ch07_mixed_signal/probe_of_a_discrete_net_in_digital_rejected.va	C7
+lower	verilog-ams/ch07_mixed_signal/receiver_reads_loaded_analog_state.va	C10
 lower	verilog-ams/ch07_mixed_signal/reject_vera_scratch_digital_variable.va	C3
 lower	verilog-ams/ch07_mixed_signal/split_segments_keep_own_state.va	C9
 lower	verilog-ams/ch07_mixed_signal/supply_sensitive_bridge_via_connect_rule.va	C8
@@ -495,6 +497,7 @@ comp	verilog-ams/ch07_mixed_signal/guarded_d2a_holds.va	C11
 comp	verilog-ams/ch07_mixed_signal/inf_contribution.va	C3
 comp	verilog-ams/ch07_mixed_signal/local_discipline_accessors_across_hierarchy.va	C7
 comp	verilog-ams/ch07_mixed_signal/merged_groups_per_connect_module.va	C9
+comp	verilog-ams/ch07_mixed_signal/named_event_from_digital_reaches_analog.va	C11
 comp	verilog-ams/ch07_mixed_signal/nan_contribution_rejected.va	C3
 comp	verilog-ams/ch07_mixed_signal/neg_inf_contribution_rejected.va	C3
 comp	verilog-ams/ch07_mixed_signal/posedge_in_an_analog_event_control.va	C11
@@ -506,6 +509,7 @@ comp	verilog-ams/ch07_mixed_signal/prim_connect_pass_switch.va	C12
 comp	verilog-ams/ch07_mixed_signal/prim_connect_pull.va	C12
 comp	verilog-ams/ch07_mixed_signal/prim_connect_unnamed.va	C12
 comp	verilog-ams/ch07_mixed_signal/probe_of_a_discrete_net_in_digital_rejected.va	C7
+comp	verilog-ams/ch07_mixed_signal/receiver_reads_loaded_analog_state.va	C10
 comp	verilog-ams/ch07_mixed_signal/reject_vera_scratch_digital_variable.va	C3
 comp	verilog-ams/ch07_mixed_signal/split_segments_keep_own_state.va	C9
 comp	verilog-ams/ch07_mixed_signal/supply_sensitive_bridge_via_connect_rule.va	C8
@@ -731,13 +735,11 @@ comp	verilog-ams/ch07_mixed_signal/mixed_event_parameters_override.va	not-lower-
 comp	verilog-ams/ch07_mixed_signal/mixed_event_parameters_sweep.va	not-lower-codes: run values (codegen / lower-numbers)
 comp	verilog-ams/ch07_mixed_signal/mixed_signal_smallest_abstol.va	not-lower-codes: node meta: abstol/nodeset/desc (Air.Device node schema)
 comp	verilog-ams/ch07_mixed_signal/named_event_from_analog_reaches_digital.va	not-lower-codes: run values (codegen / lower-numbers)
-comp	verilog-ams/ch07_mixed_signal/named_event_from_digital_reaches_analog.va	not-lower-codes: lower-numbers (tables line)
 comp	verilog-ams/ch07_mixed_signal/node_abstol_resolved_segment.va	not-lower-codes: node meta: abstol/nodeset/desc (Air.Device node schema)
 comp	verilog-ams/ch07_mixed_signal/node_abstol_vector_ports.va	not-lower-codes: node meta: abstol/nodeset/desc (Air.Device node schema)
 comp	verilog-ams/ch07_mixed_signal/onebit_dac_reads_a_discrete_wire.va	not-lower-codes: lower-numbers (values line)
 comp	verilog-ams/ch07_mixed_signal/prim_connect_vector_terminal_rejected.va	not-lower-codes: W0252 gate notice (frontend gate_notices)
 comp	verilog-ams/ch07_mixed_signal/primitive_generated_ports_unsupported.va	not-lower-codes: W0252 gate notice (frontend gate_notices)
-comp	verilog-ams/ch07_mixed_signal/receiver_reads_loaded_analog_state.va	not-lower-codes: lower-numbers (tables line)
 comp	verilog-ams/ch07_mixed_signal/receiver_value_set_by_connectmodule.va	not-lower-codes: other (see path)
 comp	verilog-ams/ch07_mixed_signal/resolution_precedes_insertion.va	not-lower-codes: extra-W0650 (air passes / zero)
 comp	verilog-ams/ch07_mixed_signal/same_value_analog_assignment_fires.va	not-lower-codes: lower-numbers (tables line)

@@ -349,6 +349,7 @@ pub fn encodeText(arena: Allocator, text: []const u8, paths: []const []const u8)
     var out = text;
     for (paths, tokens[0..paths.len]) |p, t| {
         assert(p.len != 0);
+        if (std.mem.find(u8, out, p) == null) continue;
         out = try std.mem.replaceOwned(u8, arena, out, p, t);
     }
     return out;
@@ -361,6 +362,7 @@ pub fn decodeText(arena: Allocator, text: []const u8, paths: []const []const u8)
     var k = paths.len;
     while (k > 0) {
         k -= 1;
+        if (std.mem.find(u8, out, tokens[k]) == null) continue;
         out = try std.mem.replaceOwned(u8, arena, out, tokens[k], paths[k]);
     }
     return out;

@@ -6558,9 +6558,9 @@
         ,
     },
     .E0706 = .{
-        .key = "unsup-AMS-5.10a",
+        .key = "AMS-5.10e",
         .tag = "unsupported_event_expression",
-        .kind = .unsup,
+        .kind = .rule,
         .std = .ams,
         .clause = "5.10",
         .title = "unsupported event expression",
@@ -6611,7 +6611,7 @@
         ,
     },
     .E0708 = .{
-        .key = "AMS-5.10e",
+        .key = "AMS-5.10f",
         .tag = "initial_step_final_step_digital",
         .kind = .rule,
         .std = .ams,

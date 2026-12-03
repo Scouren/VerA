@@ -30,7 +30,7 @@ untested W1160 # DG4
 untested W1162 # DG9
 untested W1199 # DG4
 unlisted E0437 # DG6
-unlisted E0706 # DG6
+untested E0706 # DG6 (re-kinded to rule; its fixture is in the suite patch)
 unlisted E0823 # DG6
 unlisted E0997 # DG9
 unlisted E1004 # DG9

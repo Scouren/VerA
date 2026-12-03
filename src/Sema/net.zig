@@ -11,6 +11,7 @@
 //! Contents:
 //! - `pub fn ports(s: *Sema, unit: *Unit) Allocator.Error!void`
 //! - `pub fn nets(s: *Sema, unit: *Unit) Allocator.Error!void`
+//! - `pub fn implicitNets(s: *Sema, unit: *Unit) Allocator.Error!void`
 //! - `pub fn pullDrives(s: *Sema) Allocator.Error!void`
 //! - `pub fn signalFlowPorts(s: *Sema) Allocator.Error!void`
 //! - `pub fn isSignalFlow(s: *Sema, disc: InternPool.String) Allocator.Error!bool`
@@ -76,6 +77,18 @@ pub fn nets(s: *Sema, unit: *Unit) Allocator.Error!void {
     const tags = vir.instructions.items(.tag);
     var child_ports: std.AutoHashMapUnmanaged(Inst.Index, void) = .empty;
     if (unit.prefix.len != 0) for (vir.body(unit.module.ports)) |p| if (portDecl(vir, p)) |d| try child_ports.put(s.arena, d, {});
+    // The old `resolveDiscipline`: a §3.6.5 implicit net is a row where the
+    // first port that declares a discipline reaches it, before this
+    // unit's own nets.
+    // ponytail: a port given its discipline only out of context
+    // (`ooc.oocDiscipline` on the old side) does not count here; add
+    // resolve.zig's Oocs lookup when a fixture needs it.
+    if (unit.prefix.len != 0) for (vir.body(unit.module.ports)) |p| {
+        const first = portDecl(vir, p) orelse continue;
+        if (disciplineOf(unit, first) == .empty) continue;
+        const n = (try implicitAbove(s, unit, first)) orelse continue;
+        try internImplicit(s, n.owner, n.name);
+    };
     for (vir.body(unit.module.body)) |i| {
         const tag = tags[@backingInt(i)];
         if (tag != .net and tag != .io) continue;
@@ -88,21 +101,100 @@ pub fn nets(s: *Sema, unit: *Unit) Allocator.Error!void {
         try declareNet(s, unit, first);
     }
     try @import("portbind.zig").bridgeNets(s, unit.instance);
-    // §6.5.4 (IEEE 1364-2005 §4.5) a name an instance connects that no
-    // declaration names is an implicit net of this instance.
+}
+
+/// §6.5.4 (IEEE 1364-2005 §4.5) a name an instance connects that no
+/// declaration names is an implicit net of `unit`: the ones no disciplined
+/// port reached in `nets`, after every unit's nets (the old side interns
+/// them at their first read, after every declared net).
+pub fn implicitNets(s: *Sema, unit: *Unit) Allocator.Error!void {
     const zcu = s.zcu;
+    const vir = unit.vir;
     for (0..zcu.instances.len) |k| {
         if (zcu.instances.items(.parent)[k] != unit.instance) continue;
         const list = zcu.instances.items(.ports)[k];
         for (zcu.ports.items(.actual)[list.start..][0..list.len]) |actual| {
             const a = actual.toIndex() orelse continue;
-            if (tags[@backingInt(a)] != .str_ref) continue;
-            const name = vir.string(vir.instructions.items(.data)[@backingInt(a)].str_tok.start);
-            const net = try zcu.intern_pool.getString(s.gpa, name);
-            const disc = zcu.net_discipline.get(.{ .instance = unit.instance, .net = net }) orelse .empty;
-            _ = try internNode(s, unit, try std.fmt.allocPrint(s.arena, "{s}{s}", .{ unit.prefix, name }), disc);
+            if (vir.instructions.items(.tag)[@backingInt(a)] != .str_ref) continue;
+            try internImplicit(s, unit, vir.string(vir.instructions.items(.data)[@backingInt(a)].str_tok.start));
         }
     }
+}
+
+/// The row of `unit`'s implicit net `name`, with its resolved discipline.
+fn internImplicit(s: *Sema, unit: *const Unit, name: []const u8) Allocator.Error!void {
+    const zcu = s.zcu;
+    const net = try zcu.intern_pool.getString(s.gpa, name);
+    const disc = zcu.net_discipline.get(.{ .instance = unit.instance, .net = net }) orelse .empty;
+    _ = try internNode(s, unit, try std.fmt.allocPrint(s.arena, "{s}{s}", .{ unit.prefix, name }), disc);
+}
+
+/// The first `zcu.inserts` row whose bridge is instance `i`, or null.
+fn insertOf(zcu: *const Zcu, i: Zcu.Instance.Index) ?Zcu.Insert {
+    for (0..zcu.inserts.len) |k| if (zcu.inserts.items(.bridge)[k] == i) return zcu.inserts.get(k);
+    return null;
+}
+
+/// An implicit net and the unit that owns it.
+const Implicit = struct { owner: *const Unit, name: []const u8 };
+
+/// The §3.6.5 implicit net port `formal` of `unit` reaches through its
+/// ancestors' undeclared ports, or null when the chain ends at a declared
+/// net, a bridged port (§7.8.4) or the root.
+fn implicitAbove(s: *Sema, unit: *const Unit, formal: Inst.Index) Allocator.Error!?Implicit {
+    const zcu = s.zcu;
+    var u = unit;
+    var f = formal;
+    for (0..s.units.items.len) |_| {
+        if (u.prefix.len == 0) return null;
+        if (s.bridged.contains(.{ u.instance, f })) return null;
+        const parent = zcu.instances.items(.parent)[@backingInt(u.instance)];
+        const pu = for (s.units.items) |*x| {
+            if (x.instance == parent) break x;
+        } else return null;
+        const actual = if (insertOf(zcu, u.instance)) |row| inserted: {
+            // An inserted connect instance (Annex F.2.2 detail bridges every
+            // digital leaf): its lower side was bound with the parent's
+            // nets; its upper side is the bridged port's connection.
+            // ponytail: the first insert row of a merged bridge; every port it merges is on one net.
+            if (u.binds.contains(f)) return null;
+            const cu = for (s.units.items) |*x| {
+                if (x.instance == row.instance) break x;
+            } else return null;
+            if (cu.vir.instructions.items(.tag)[@backingInt(row.port)] == .instance) {
+                const conns = cu.vir.list(Inst.Arg, payloadOf(cu.vir, Inst.Instance, row.port).conns);
+                if (row.terminal >= conns.len) return null;
+                const value = cu.vir.body(conns[row.terminal].value);
+                if (value.len == 0) return null;
+                break :inserted value[value.len - 1].toRef();
+            }
+            const clist = zcu.instances.items(.ports)[@backingInt(row.instance)];
+            break :inserted for (zcu.ports.items(.formal)[clist.start..][0..clist.len], zcu.ports.items(.actual)[clist.start..][0..clist.len]) |fk, ak| {
+                if (fk == row.port) break ak;
+            } else return null;
+        } else placed: {
+            const run_ = zcu.instances.items(.ports)[@backingInt(u.instance)];
+            break :placed for (zcu.ports.items(.formal)[run_.start..][0..run_.len], zcu.ports.items(.actual)[run_.start..][0..run_.len]) |fk, ak| {
+                if (portDecl(u.vir, fk) == f) break ak;
+            } else return null;
+        };
+        const a = actual.toIndex() orelse return null;
+        const data = pu.vir.instructions.items(.data)[@backingInt(a)];
+        switch (pu.vir.instructions.items(.tag)[@backingInt(a)]) {
+            .str_ref => return .{ .owner = pu, .name = pu.vir.string(data.str_tok.start) },
+            .decl_ref => {
+                const d = canonical(pu.vir, data.decl_tok.decl);
+                const header = for (pu.vir.body(pu.module.ports)) |p| {
+                    if (portDecl(pu.vir, p) == d) break true;
+                } else false;
+                if (!header) return null;
+                u = pu;
+                f = d;
+            },
+            else => return null, // else: a select or concatenation names declared nets
+        }
+    }
+    unreachable; // each pass moves one level up; a unit's ancestors are fewer than the units
 }
 
 /// §3.6.2 the discipline of net `first`: the one Annex F resolution gave

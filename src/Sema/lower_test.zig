@@ -1014,3 +1014,24 @@ test "§7.8.5.1 a primitive terminal's connect module has its discrete net" {
     };
     try std.testing.expectEqualStrings("p__br__logic.d", last);
 }
+
+test "§3.6.5/Annex F an implicit net is a row where the first disciplined port reaches it" {
+    // The old binary's rows (`resolveDiscipline` adds the net while binding
+    // that port, depth first); research/plan/lower-numbers.md LN3.
+    try expectNets(
+        \\module top; leaf u1(n1); leaf u2(n2); endmodule
+        \\module leaf(out); inout out; electrical out, x;
+        \\  analog I(out, x) <+ V(out, x);
+        \\endmodule
+    , &.{ "n1", "u1.x", "n2", "u2.x" });
+    try expectNets(
+        \\module top; mid m(n1); endmodule
+        \\module mid(out); inout out; electrical y;
+        \\  leaf l(out);
+        \\  analog I(y) <+ V(y);
+        \\endmodule
+        \\module leaf(out); inout out; electrical out, x;
+        \\  analog I(out, x) <+ V(out, x);
+        \\endmodule
+    , &.{ "m.y", "n1", "m.l.x" });
+}

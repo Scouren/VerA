@@ -1369,3 +1369,26 @@ test "§6.4/§7.8.4 a paramset instance keeps its level rows when connect insert
         \\connectrules r; connect d2a; endconnectrules
     , &.{ "u.fast.g", "u.k" });
 }
+
+test "C4: §3.4/§4.7.1/§6.3/§6.6.1/§6.8 parameter and name rules" {
+    // Oracle: the old analog/expr_name.zig, param.zig, assign.zig, var.zig
+    // and elab/override.zig rules, through the va/ch03, ch04, ch06 and ch09
+    // fixtures each case names by its code.
+    const head = "module m(p); inout p; electrical p;";
+    try expectCode(head ++ " parameter real slope = offset; parameter real offset = 1.0; analog I(p) <+ slope * V(p); endmodule", .E0314);
+    try expectCode(head ++ " real scratch; parameter real slope = scratch; analog begin scratch = 1.0; I(p) <+ slope * V(p); end endmodule", .E0314);
+    try expectCode(head ++ " parameter real gain = 1.0; analog begin gain = 3.0; I(p) <+ gain * V(p); end endmodule", .E0312);
+    try expectCode(head ++ " real outer; analog function real f; input x; real x; begin f = x + outer; end endfunction analog I(p) <+ f(V(p)); endmodule", .E0314);
+    try expectCode(head ++ " genvar i; analog I(p) <+ i * V(p); endmodule", .E0314);
+    try expectCode(head ++ " parameter real k = 1.0; parameter real k = 2.0; analog I(p) <+ k * V(p); endmodule", .E0362);
+    try expectCode(head ++ " parameter real dtemp = 0; parameter real trise = 1; aliasparam trise = dtemp; analog I(p) <+ dtemp * V(p); endmodule", .E0331);
+    try expectCode(head ++ " parameter real r = 1.0; aliasparam res = rr; analog I(p) <+ V(p) / r; endmodule", .E0303);
+    try expectCode(
+        \\module top(p); inout p; electrical p; leaf u(p); defparam u.g = $abstime; analog I(p) <+ V(p); endmodule
+        \\module leaf(a); inout a; electrical a; parameter real g = 1.0; analog I(a) <+ g * V(a); endmodule
+    , .E0363);
+    // The legal neighbours: an earlier parameter, a function's own local.
+    var o = try lower(head ++ " parameter real a = 1.0; parameter real b2 = a * 2; analog function real f; input x; real x, t; begin t = x; f = t + a; end endfunction analog I(p) <+ f(V(p)) * b2; endmodule");
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+}

@@ -134,7 +134,7 @@ pub fn checkRedeclared(s: *Sema, unit: *const Unit, i: Inst.Index) Allocator.Err
     const first = decl.canonical(vir, i);
     if (first == i) return;
     switch (vir.instructions.items(.tag)[@backingInt(first)]) {
-        .variable, .param, .net => try s.fail(.E0362, unit.file, i.toRef(), "`{s}`", .{vir.string(decl.nameOf(vir, i))}),
+        .variable, .param, .net => try s.failRule(.{ .note = "§6.8: one identifier declares one item in a scope — the earlier declaration is unreachable" }, .E0362, unit.file, i.toRef(), "`{s}`", .{vir.string(decl.nameOf(vir, i))}),
         else => {}, // else: a port's direction, or a formal
     }
 }

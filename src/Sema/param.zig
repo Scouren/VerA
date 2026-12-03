@@ -58,9 +58,12 @@ pub fn declare(s: *Sema, unit: *Unit) Allocator.Error!void {
             }
             continue;
         }
+        if (vir.instructions.items(.tag)[@backingInt(i)] == .aliasparam) try aliasRules(s, unit, i);
         if (vir.instructions.items(.tag)[@backingInt(i)] != .param) continue;
         defer at += 1;
         const p = decl.payloadOf(vir, Inst.Param, i);
+        // §6.8 one identifier, one item.
+        try @import("variable.zig").checkRedeclared(s, unit, i);
         // §9.14 a `$clog2` in a default is judged as in an analog block.
         for (vir.body(p.value)) |e| {
             if (vir.instructions.items(.tag)[@backingInt(e)] != .call_sys) continue;
@@ -82,7 +85,13 @@ pub fn declare(s: *Sema, unit: *Unit) Allocator.Error!void {
         try unit.binds.put(s.arena, decl.canonical(vir, i), .{ .param = row });
         try checkRange(s, unit, i, p, elems[at]);
         try checkType(s, unit, i, p);
-        if (try @import("param_check.zig").stateRead(s, unit, p.value)) |what| try s.fail(.E0363, unit.file, i.toRef(), "`{s}` reads `{s}`", .{ vir.string(p.name), what });
+        const check = @import("param_check.zig");
+        if (try check.stateRead(s, vir, p.value)) |what| {
+            try s.fail(.E0363, unit.file, i.toRef(), "`{s}` reads `{s}`", .{ vir.string(p.name), what.name });
+            // §3.4 a default sees only parameters: a variable is no name there.
+            if (what.variable) try s.fail(.E0314, unit.file, what.at, "`{s}`", .{what.name});
+        }
+        if (check.forwardRead(vir, p.value, decl.canonical(vir, i))) |later| try s.fail(.E0314, unit.file, later.at, "`{s}`", .{later.name});
         if (unit.prefix.len == 0) try derived.append(s.arena, .{ row, p.value });
     };
     // The old `cloneParams`: below the root, after the module's parameters,
@@ -152,6 +161,24 @@ fn systemAliases(s: *Sema, unit: *Unit, which: AliasKind) Allocator.Error!void {
     for ([_]Vir.Body{ unit.module.params, unit.module.body }) |b| for (vir.body(b)) |i| {
         if (vir.instructions.items(.tag)[@backingInt(i)] == .aliasparam) try systemAlias(s, unit, i, which);
     };
+}
+
+/// §3.4.7 `aliasparam a = t;`: "the alias_identifier shall not ...
+/// conflict with a different parameter_identifier" (E0331), and `t` names
+/// a parameter or a §9.18 system parameter (E0303). Located at the module,
+/// as the old side.
+fn aliasRules(s: *Sema, unit: *Unit, i: Inst.Index) Allocator.Error!void {
+    const vir = unit.vir;
+    const a = decl.payloadOf(vir, Inst.Aliasparam, i);
+    const at = s.zcu.declRow(s.zcu.instances.items(.module)[@backingInt(unit.instance)]).inst.toRef();
+    if (decl.canonical(vir, i) != i and vir.instructions.items(.tag)[@backingInt(decl.canonical(vir, i))] == .param) {
+        try s.failRule(.{ .help = try std.fmt.allocPrint(s.arena, "an `aliasparam` gives `{s}` a second NAME, it does not declare a second parameter", .{vir.string(a.target)}) }, .E0331, unit.file, at, "`{s}`", .{vir.string(a.name)});
+        return;
+    }
+    if (Zcu.SystemParam.fromName(vir.string(a.target)) != null) return;
+    const target = a.original.toIndex();
+    if (target) |t| if (vir.instructions.items(.tag)[@backingInt(decl.canonical(vir, t))] == .param) return;
+    try s.fail(.E0303, unit.file, at, "`{s}`", .{vir.string(a.target)});
 }
 
 /// §3.4.1 "the type of a string parameter ... is mandatory" (E0346), and

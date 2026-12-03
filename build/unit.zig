@@ -7,6 +7,7 @@
 //! Contents:
 //! - `pub const Added = struct { suite_exe, check }`
 //! - `pub fn add(g: Graph, ams: bool) Added`
+//! - `pub fn addDeviceProbe(g: Graph, next: *Build.Step.Compile) void`
 
 const std = @import("std");
 const common = @import("common.zig");
@@ -186,6 +187,41 @@ pub fn add(g: Graph, ams: bool) Added {
         check.dependOn(&b.addTest(.{ .name = "check", .root_module = r, .test_runner = runner, .use_llvm = false }).step);
     }
     return .{ .suite_exe = suite_exe, .check = check };
+}
+
+/// `test-probe`'s probe of emitted code (research/plan/switch.md P16):
+/// `tests/bench/diode.va` through `next --emit-zig`, its strict `eval`
+/// compiled by `tests/codegen_probe_device.zig` for the probe's target and
+/// held to that file's `expect:` lines. Called once `next` exists.
+pub fn addDeviceProbe(g: Graph, next: *Build.Step.Compile) void {
+    const b = g.b;
+    const gen = b.addRunArtifact(next);
+    gen.addArgs(&.{ "--emit-zig", "-I" });
+    gen.addDirectoryArg2(b.path("tests/conformance/tests/include"), .{});
+    gen.addFileArg(b.path("tests/bench/diode.va"));
+    gen.addArg("-o");
+    const device = gen.addOutputFileArg2("diode.zig", .{});
+    const target = probeTarget(b);
+    const mods = defineModules(b, target, false);
+    const kernel_imports: []const Import = &.{ .{ .name = "contract", .module = byName(mods, "contract") }, .{ .name = "std_kernels", .module = byName(mods, "std_kernels") } };
+    const obj = b.addObject(.{ .name = "codegen_probe_device", .root_module = b.createModule(.{
+        .root_source_file = b.path("tests/codegen_probe_device.zig"),
+        .target = target,
+        .optimize = .fast,
+        .strip = true,
+        .imports = &.{
+            kernel_imports[0],
+            kernel_imports[1],
+            .{ .name = "device", .module = b.createModule(.{ .root_source_file = device, .target = target, .optimize = .fast, .imports = kernel_imports }) },
+        },
+    }) });
+    const run = b.addSystemCommand(&.{"python3"});
+    run.addFileArg(b.path("tools/asm_probe.py"));
+    run.addFileArg(b.path("tests/codegen_probe_device.zig"));
+    run.addFileArg(obj.getEmittedAsm());
+    run.expectExitCode(0);
+    b.top_level_steps.get("test-probe").?.step.dependOn(&run.step);
+    g.all_step.dependOn(&obj.step);
 }
 
 // ---- private ----

@@ -91,6 +91,7 @@ pub fn build(b: *Build) void {
     runs.add(g, added.suite_exe, added.check, espice_path);
     vpi.add(g, vpi_host);
     const next = rewrite.add(g);
+    unit.addDeviceProbe(g, next);
     if (language != .ams) return;
     devices.add(g, va_gen, next);
     external.add(g);

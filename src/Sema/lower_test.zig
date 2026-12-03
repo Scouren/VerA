@@ -1298,3 +1298,34 @@ test "C3: §4.5 operator arguments, §7.3.2.1 finite contributions, §2.9 statem
     defer o.deinit();
     try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
 }
+
+test "§3.4.7/§9.18 the root's `$mfactor` alias row follows the digital rows" {
+    // The old `declareAliasParams` runs after `declareDiscreteInputs`.
+    try expectParams(
+        \\module top(p); inout p; electrical p;
+        \\  aliasparam m = $mfactor;
+        \\  reg a;
+        \\  initial #1 a = 1;
+        \\  analog I(p) <+ a * V(p);
+        \\endmodule
+    , &.{ "a", "m" });
+}
+
+test "§6.4/§7.8.4 a paramset instance keeps its level rows when connect insertion renumbers the instances" {
+    // The bridge under `m` is appended last and `connect.preorder` moves it
+    // before `u`: `Zcu.ps_levels` must follow `u` to its new index.
+    try expectParams(
+        \\module top(p); inout p; electrical p;
+        \\  mid m(p);
+        \\  fast u(p);
+        \\  analog I(p) <+ V(p);
+        \\endmodule
+        \\discipline logic; domain discrete; enddiscipline
+        \\connectmodule d2a(c, e); input c; output e; logic c; electrical e; endmodule
+        \\module dleaf(o); output o; logic o; endmodule
+        \\module mid(o); output o; electrical o; dleaf x(o); endmodule
+        \\paramset fast core; parameter real g = 2.0; .k = g; endparamset
+        \\module core(p); inout p; electrical p; parameter real k = 1.0; analog I(p) <+ k * V(p); endmodule
+        \\connectrules r; connect d2a; endconnectrules
+    , &.{ "u.fast.g", "u.k" });
+}

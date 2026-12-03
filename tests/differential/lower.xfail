@@ -126,7 +126,7 @@ verilog-a/ch05_analog_behavior/timer_changed_effectful_input_rejected.va codes: 
 verilog-a/ch05_analog_behavior/timer_changed_effectful_known_input_rejected.va codes: old E0528, new {}
 verilog-a/ch05_analog_behavior/timer_changed_effectful_nested_function_input_rejected.va codes: old E0528, new {}
 verilog-a/ch05_analog_behavior/timer_changed_effectful_random_function_input_rejected.va codes: old E0528, new {}
-verilog-a/ch05_analog_behavior/timer_effectful_file_leaf.va Air.Verify: operand at instruction 157
+verilog-a/ch05_analog_behavior/timer_effectful_file_leaf.va Air.Verify: operand at instruction 167
 verilog-a/ch05_analog_behavior/vector_net_index_not_constant_rejected.va codes: old E0352, new E0512 (E0512: an access of a vector element at a run-time index)
 verilog-a/ch06_hierarchy/defparam_rhs_not_constant_rejected.va codes: old E0363, new {}
 verilog-a/ch06_hierarchy/duplicate_parameter_rejected.va codes: old E0362, new {}

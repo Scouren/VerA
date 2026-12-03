@@ -1132,3 +1132,34 @@ test "§5.10.3.3 a timer's controls are read again at the end when its body move
     try std.testing.expectEqual(timers[2], a.device.timers.items[1].call);
     try std.testing.expectEqual(1, countTag(&o, .iadd));
 }
+
+test "§3.4.7/§9.18 the root's `$mfactor` alias row follows the digital rows" {
+    // The old `declareAliasParams` runs after `declareDiscreteInputs`.
+    try expectParams(
+        \\module top(p); inout p; electrical p;
+        \\  aliasparam m = $mfactor;
+        \\  reg a;
+        \\  initial #1 a = 1;
+        \\  analog I(p) <+ a * V(p);
+        \\endmodule
+    , &.{ "a", "m" });
+}
+
+test "§6.4/§7.8.4 a paramset instance keeps its level rows when connect insertion renumbers the instances" {
+    // The bridge under `m` is appended last and `connect.preorder` moves it
+    // before `u`: `Zcu.ps_levels` must follow `u` to its new index.
+    try expectParams(
+        \\module top(p); inout p; electrical p;
+        \\  mid m(p);
+        \\  fast u(p);
+        \\  analog I(p) <+ V(p);
+        \\endmodule
+        \\discipline logic; domain discrete; enddiscipline
+        \\connectmodule d2a(c, e); input c; output e; logic c; electrical e; endmodule
+        \\module dleaf(o); output o; logic o; endmodule
+        \\module mid(o); output o; electrical o; dleaf x(o); endmodule
+        \\paramset fast core; parameter real g = 2.0; .k = g; endparamset
+        \\module core(p); inout p; electrical p; parameter real k = 1.0; analog I(p) <+ k * V(p); endmodule
+        \\connectrules r; connect d2a; endconnectrules
+    , &.{ "u.fast.g", "u.k" });
+}

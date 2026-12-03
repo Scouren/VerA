@@ -139,6 +139,10 @@ pub fn run(s: *Sema) Allocator.Error![]const Air.Inst.Index {
     for (c.items(.hi), c.items(.lo), c.items(.access), c.items(.kind), c.items(.flow)) |hi, lo, access, kind, *flow| {
         flow.* = if (access == .potential or kind == .indirect) s.flow_rows.get(.{ hi, lo }) orelse .none else .none;
     }
+    // The tables a host reads by name: every node row exists now.
+    try net.tolerances(s);
+    try net.nodesets(s);
+    try @import("attr.zig").declMeta(s);
     assert(zcu.instances.len >= s.units.items.len);
     return finish(s, main.insts.items);
 }

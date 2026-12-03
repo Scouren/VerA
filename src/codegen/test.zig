@@ -152,6 +152,34 @@ test "D6 $vera_reject_step: updateState asks the host to reject the step" {
     try std.testing.expect(std.mem.find(u8, r.ok.text, "return .{ .request_reject_at = m.reject_step.val() };") != null);
 }
 
+test "D2 the tables a host reads: u_abstol, u_nodeset, q_lte, decl_meta" {
+    // Oracle: the old backend's text for the same source (codegen/device
+    // unknowns.zig, dispatch_q.zig), by hand: p's nature says 1e-3; the
+    // flow unknown of branch (q, n) Current's 1e-12; ddt's own 1e-9; q's
+    // nodeset 2.75; the second charge site out of the LTE check; p's desc.
+    const gpa = std.testing.allocator;
+    var r = try emit(gpa,
+        \\nature V3; access = VV; units = "V"; abstol = 1e-3; endnature
+        \\discipline e3; potential V3; flow Current; enddiscipline
+        \\module d(p, n); (* desc = "input" *) inout p, n; e3 p; electrical n; electrical q = 2.75;
+        \\  real x;
+        \\  analog begin
+        \\    x = ddt(V(n), 1e-9);
+        \\    I(p, n) <+ VV(p) + ddt(V(n)) + x;
+        \\    (* vera_lte = 0 *) I(n) <+ ddt(V(n));
+        \\    V(q, n) <+ 1.0;
+        \\  end
+        \\endmodule
+    );
+    defer r.deinit(gpa);
+    try expectAstGen(gpa, r.ok.text);
+    const t = r.ok.text;
+    try std.testing.expect(std.mem.find(u8, t, "pub const u_abstol = [n_u]f64{ 1e-3, 1e-6, 1e-6, 1e-9, 1e-12, };") != null);
+    try std.testing.expect(std.mem.find(u8, t, "pub const u_nodeset = [n_u]?f64{ null, null, 2.75e0, null, null, };") != null);
+    try std.testing.expect(std.mem.find(u8, t, "pub const q_lte = [n_q]bool{ true, true, false, };") != null);
+    try std.testing.expect(std.mem.find(u8, t, ".{ .kind = .net, .name = \"p\", .desc = \"input\" },\n    .{ .kind = .net, .name = \"n\", .desc = \"input\" },") != null);
+}
+
 test "a print's operands are dead in the residual and live in `say`" {
     // §9.4 a `$strobe` runs in the display phase, so the value only it
     // reads is not emitted in `core` (Zig refuses an unused local), and

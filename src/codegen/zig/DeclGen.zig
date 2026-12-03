@@ -271,6 +271,7 @@ pub fn genFile(dg: *DeclGen, w: *std.Io.Writer) Error!void {
     try dg.genUnknowns(w);
     try dg.genModel(w);
     try dg.genTables(w, p);
+    try dg.genHostTables(w);
     try dg.genCore(w, f.uses, body.written());
     try dg.genEntries(w, p);
     try collapse.genEntries(dg, w);
@@ -603,6 +604,43 @@ fn genTables(dg: *DeclGen, w: *std.Io.Writer, p: stamps.Plan) Error!void {
     try dg.print(w, " }};\n", .{});
     try dg.print(w, "pub const q_stamps = [_]contract.QStamp(U){{\n", .{});
     for (p.q) |s| try dg.print(w, "    .{{ .site = {d}, .row = .{f}, .sign = {f} }},\n", .{ s.site, Ident{ .name = dg.nodeName(s.row) }, Real{ .x = s.sign } });
+    try dg.print(w, "}};\n", .{});
+}
+
+/// The tables a host reads by name (`lib/contract`): §3.6.1.2 `u_abstol`,
+/// §3.6.3.2 `u_nodeset`, VerA's `q_lte` and §2.9.2 `decl_meta`, in the old
+/// backend's spelling (`codegen/device/codegen/unknowns.zig`, `dispatch_q.zig`).
+/// The last three only when a row says something the default does not.
+fn genHostTables(dg: *DeclGen, w: *std.Io.Writer) Error!void {
+    const d = dg.device;
+    assert(dg.nU() >= d.nodes.len);
+    try dg.print(w, "/// §3.6.1.2 `abstol` per unknown.\npub const u_abstol = [n_u]f64{{", .{});
+    for (d.nodes.items(.abstol)) |a| try dg.print(w, " {f},", .{Real{ .x = a }});
+    // `stamps.unknowns`' branch currents: annex D's `Current` 1e-12.
+    for (d.nodes.len..dg.nU()) |_| try dg.print(w, " 1e-12,", .{});
+    try dg.print(w, " }};\n", .{});
+    if (d.nodesets.len != 0) {
+        const set = try dg.arena.alloc(?f64, dg.nU());
+        @memset(set, null);
+        // §3.6.3.2 conflicting initializers race: the last row wins.
+        for (d.nodesets.items(.node), d.nodesets.items(.value)) |n, v| set[@backingInt(n)] = v;
+        try dg.print(w, "/// §3.6.3.2 nodeset: the initial guess per unknown.\npub const u_nodeset = [n_u]?f64{{", .{});
+        for (set) |v| if (v) |x| try dg.print(w, " {f},", .{Real{ .x = x }}) else try dg.print(w, " null,", .{});
+        try dg.print(w, " }};\n", .{});
+    }
+    if (std.mem.findScalar(bool, d.charge_sites.items(.lte), false) != null) {
+        try dg.print(w, "/// The charge sites in the host's truncation-error check (`vera_lte`).\npub const q_lte = [n_q]bool{{", .{});
+        for (d.charge_sites.items(.lte)) |l| try dg.print(w, " {},", .{l});
+        try dg.print(w, " }};\n", .{});
+    }
+    if (d.decl_meta.len == 0) return;
+    try dg.print(w, "/// §2.9.2 `desc`/`units` of the module's own declarations.\npub const decl_meta = [_]contract.DeclMeta{{\n", .{});
+    for (d.decl_meta.items(.kind), d.decl_meta.items(.name), d.decl_meta.items(.desc), d.decl_meta.items(.units)) |kind, name, desc, units| {
+        try dg.print(w, "    .{{ .kind = .{t}, .name = \"{f}\"", .{ kind, std.zig.fmtString(dg.ip.stringToSlice(name)) });
+        if (desc != .empty) try dg.print(w, ", .desc = \"{f}\"", .{std.zig.fmtString(dg.ip.stringToSlice(desc))});
+        if (units != .empty) try dg.print(w, ", .units = \"{f}\"", .{std.zig.fmtString(dg.ip.stringToSlice(units))});
+        try dg.print(w, " }},\n", .{});
+    }
     try dg.print(w, "}};\n", .{});
 }
 

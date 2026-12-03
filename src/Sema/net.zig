@@ -15,6 +15,8 @@
 //! - `pub fn signalFlowPorts(s: *Sema) Allocator.Error!void`
 //! - `pub fn isSignalFlow(s: *Sema, disc: InternPool.String) Allocator.Error!bool`
 //! - `pub fn inputPortOf(s: *Sema, n: Node.Index) ?[]const u8`
+//! - `pub fn tolerances(s: *Sema) Allocator.Error!void`
+//! - `pub fn nodesets(s: *Sema) Allocator.Error!void`
 //! - `pub fn netDiscipline(s: *Sema, unit: *const Unit, first: Inst.Index) Allocator.Error!InternPool.String`
 //! - `pub fn internNode(s: *Sema, unit: *const Unit, name: []const u8, discipline: InternPool.String) Allocator.Error!Node.Index`
 //! - `pub fn appendNode(s: *Sema, name: []const u8, kind: Node.Kind, of: Node.Index, discipline: InternPool.String, instance: Air.Device.Instance) Allocator.Error!Node.Index`
@@ -118,6 +120,76 @@ pub fn netDiscipline(s: *Sema, unit: *const Unit, first: Inst.Index) Allocator.E
     if (declared != .empty) return ip.getString(s.gpa, vir.string(declared));
     if (defaultOf(unit, first)) |dflt| return ip.getString(s.gpa, vir.string(dflt));
     return .empty;
+}
+
+/// §3.6.1.2 each net's and flow unknown's `Node.abstol`: the smallest over
+/// the disciplines its segments declare (§7.2.4; a flow §6.5.8's the same way,
+/// at its `of` node), annex D's 1e-6 and 1e-12 where none does. Runs after
+/// lowering, which mints the flow rows; an operator unknown keeps the
+/// tolerance `op.zig` gave it.
+pub fn tolerances(s: *Sema) Allocator.Error!void {
+    const n = s.device.nodes.len;
+    const mins = try s.arena.alloc(f64, 2 * n);
+    @memset(mins, std.math.inf(f64));
+    const pot = mins[0..n];
+    const flow = mins[n..];
+    for (s.device.nodes.items(.discipline), 0..) |d, row| try minInto(s, d, row, pot, flow);
+    for (s.units.items) |*u| {
+        var it = u.binds.iterator();
+        while (it.next()) |e| {
+            var one: [1]Node.Index = undefined;
+            const rows: []const Node.Index = switch (e.value_ptr.*) {
+                .node => |x| blk: {
+                    one[0] = x;
+                    break :blk &one;
+                },
+                .vector => |v| u.vec_rows.items[v.first..][0..v.len],
+                else => continue, // else: binds no node
+            };
+            const d = try netDiscipline(s, u, e.key_ptr.*);
+            for (rows) |r| if (r != .ground) try minInto(s, d, @backingInt(r), pot, flow);
+        }
+    }
+    const nodes = s.device.nodes.slice();
+    for (nodes.items(.kind), nodes.items(.of), nodes.items(.abstol), pot) |kind, of, *tol, p| switch (kind) {
+        .net => tol.* = if (p < std.math.inf(f64)) p else 1e-6,
+        .branch_flow, .port_flow => {
+            const f = if (of == .ground or of == .none) std.math.inf(f64) else flow[@backingInt(of)];
+            tol.* = if (f < std.math.inf(f64)) f else 1e-12;
+        },
+        .op_state => assert(tol.* >= 0),
+    };
+}
+
+/// §3.6.3.2 every net initializer of every instance (`electrical a = 5.0;`,
+/// a vector's `'{2.75, , 0.0}`, whose hole says nothing): a `nodesets` row
+/// per element that folds, in declaration order.
+pub fn nodesets(s: *Sema) Allocator.Error!void {
+    for (s.units.items) |*u| {
+        const vir = u.vir;
+        for ([_]Vir.Body{ u.module.ports, u.module.body }) |body| for (vir.body(body)) |i| {
+            if (vir.instructions.items(.tag)[@backingInt(i)] != .net) continue;
+            const init = vir.body(payloadOf(vir, Inst.Net, i).init);
+            if (init.len == 0) continue;
+            var one: [1]Node.Index = undefined;
+            const rows: []const Node.Index = switch (u.binds.get(canonical(vir, i)) orelse continue) {
+                .node => |x| blk: {
+                    one[0] = x;
+                    break :blk &one;
+                },
+                .vector => |v| u.vec_rows.items[v.first..][0..v.len],
+                else => continue, // else: binds no node
+            };
+            const last = init[init.len - 1];
+            const elems: []const Inst.Ref = if (vir.instructions.items(.tag)[@backingInt(last)] == .pattern) vir.list(Inst.Ref, payloadOf(vir, Inst.Refs, last)) else &.{last.toRef()};
+            if (elems.len != rows.len) continue;
+            for (rows, elems) |r, e| {
+                if (r == .ground or e == .none) continue;
+                const c = (try decl.foldRef(s, u, e)) orelse continue;
+                try s.device.nodesets.append(s.gpa, .{ .node = r, .value = c.asReal() });
+            }
+        };
+    }
 }
 
 /// §1.3.4 a signal-flow port (its discipline binds one nature) has the
@@ -312,6 +384,15 @@ pub fn partOf(decl_: [2]i64, r: [2]i64) bool {
 }
 
 // ---- private ----
+
+/// Lowers `pot[row]` and `flow[row]` to discipline `disc`'s potential and
+/// flow `abstol`s.
+fn minInto(s: *Sema, disc: InternPool.String, row: usize, pot: []f64, flow: []f64) Allocator.Error!void {
+    if (disc == .empty) return;
+    const hier = @import("hier.zig");
+    if (try hier.disciplineAttrOf(s, disc, 0, "abstol")) |c| pot[row] = @min(pot[row], c.asReal());
+    if (try hier.disciplineAttrOf(s, disc, 1, "abstol")) |c| flow[row] = @min(flow[row], c.asReal());
+}
 
 /// Whether discipline `disc` binds a potential nature and/or a flow nature.
 fn disciplineNatures(s: *Sema, disc: InternPool.String) Allocator.Error!struct { potential: bool, flow: bool } {

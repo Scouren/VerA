@@ -28,7 +28,7 @@
 //! Contents:
 //! - fields `nodes`, `num_ports`, `branches`, `params`, `ranges`, `contributions`, `charge_sites`, `arrays`, `held`, `limit_slots`, `limit_sites`, `limit_seed`, `flows`, `table_samples`, `noise`, `kernel`, `systf`, `displays`, `name`, `str_caps`
 //! - `pub const Instance`, `pub const Node` (`Index`, `Kind`), `pub const Branch` (`Index`), `pub const Param` (`Index`, `Type`), `pub const Range`
-//! - `pub const Access`, `pub const Contribution` (`Index`, `Kind`), `pub const ChargeSite`, `pub const Array`, `pub const Held`, `pub const Flow` (`Kind`), `pub const LimitSlot`, `pub const LimitSite` (`Alg`, `Emit`), `pub const SeedStep`, `pub const Noise` (`Kind`), `pub const Kernel`, `pub const Display`
+//! - `pub const Access`, `pub const Contribution` (`Index`, `Kind`), `pub const ChargeSite`, `pub const Nodeset`, `pub const DeclMeta` (`Kind`), `pub const Array`, `pub const Held`, `pub const Flow` (`Kind`), `pub const LimitSlot`, `pub const LimitSite` (`Alg`, `Emit`), `pub const SeedStep`, `pub const Noise` (`Kind`), `pub const Kernel`, `pub const Display`
 //! - `pub const rows_max: u32`, `pub const str_row: u64`, `pub const str_row_max: u64`
 //! - `pub fn deinit(d: *Device, gpa: Allocator) void`
 //! - `pub fn paramRanges(d: *const Device, p: Param.Index) []const Range`
@@ -83,6 +83,12 @@ table_samples: std.ArrayList(u32) = .empty,
 noise: std.MultiArrayList(Noise) = .empty,
 /// §9.17 the kernel-control slots the host reads after an accepted step.
 kernel: Kernel = .{},
+/// §3.6.3.2 each net initializer's value (a nodeset), in declaration order;
+/// a later row for the same node wins (the clause leaves the race open).
+nodesets: std.MultiArrayList(Nodeset) = .empty,
+/// §2.9.2 `desc`/`units` of the root module's own declarations: its
+/// parameters, variables, ports, then nets (the old `collectDeclMeta`).
+decl_meta: std.MultiArrayList(DeclMeta) = .empty,
 /// §5.10.3.3 the timers whose start or period something assigns after the
 /// event was judged.
 timers: std.ArrayList(Timer) = .empty,
@@ -117,6 +123,11 @@ pub const Node = struct {
     /// The instance that declared it (a flow or operator unknown: the one
     /// whose access or operator minted it).
     instance: Instance,
+    /// §3.6.1.2 the largest value of its quantity a host may treat as zero:
+    /// a net's smallest potential `abstol` over the disciplines its segments
+    /// declare (§7.2.4), a flow's smallest flow `abstol` at `of`, an
+    /// operator unknown's abstol argument; annex D's 1e-6 when none applies.
+    abstol: f64 = 1e-6,
     /// §1.3.4.2 true for a directional (`input`/`output`) root port whose
     /// discipline binds flow only (no potential): its single unknown carries
     /// its flow, so `I(out) <+ e` defines `x[n] - e = 0` rather than KCL.
@@ -202,7 +213,23 @@ pub const Contribution = struct {
 
 /// §5.6.1.2 one `ddt` whose argument charges `contrib`, `sign` its sign in
 /// the sum; `slot` holds the charge at the end of the body.
-pub const ChargeSite = struct { contrib: Contribution.Index, sign: f64, slot: Air.Inst.Index };
+/// `lte`: whether the site joins the host's local-truncation-error check
+/// (VerA's `vera_lte` attribute; true unless the source says otherwise).
+pub const ChargeSite = struct { contrib: Contribution.Index, sign: f64, slot: Air.Inst.Index, lte: bool = true };
+
+/// §3.6.3.2 a node's initial guess.
+pub const Nodeset = struct { node: Node.Index, value: f64 };
+
+/// §2.9.2 one declaration's `desc` and `units` (`.empty` when absent; a net
+/// has no `units`).
+pub const DeclMeta = struct {
+    kind: Kind,
+    name: String,
+    desc: String,
+    units: String,
+
+    pub const Kind = enum(u8) { parameter, variable, net };
+};
 
 /// §3.2.2 one declared array: `count` consecutive `alloc`s from `slot`, its
 /// elements in declaration order (`Sema/decl.zig`'s `declareArray`). Read
@@ -353,6 +380,8 @@ comptime {
     assert(@sizeOf(Branch.Index) == 4);
     assert(@sizeOf(Array) == 8);
     assert(@sizeOf(Timer) == 12);
+    assert(@sizeOf(Nodeset) == 16);
+    assert(@sizeOf(DeclMeta) == 16);
 }
 
 /// Frees every table.
@@ -374,6 +403,8 @@ pub fn deinit(d: *Device, gpa: Allocator) void {
     d.flows.deinit(gpa);
     d.table_samples.deinit(gpa);
     d.displays.deinit(gpa);
+    d.nodesets.deinit(gpa);
+    d.decl_meta.deinit(gpa);
     gpa.free(d.str_caps);
     d.* = undefined;
 }

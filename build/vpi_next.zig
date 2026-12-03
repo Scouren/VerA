@@ -1,0 +1,69 @@
+//! The new pipeline's VPI library (research/plan/vpi.md): `libvera-vpi-next.a`
+//! (`library`, rooted at `src/vpi_host.zig` over `vpi_rt`), its install step
+//! and its applications' runs (`add`). `build.zig` calls both once.
+//! Clauses: none (build wiring).
+//!
+//! Contents:
+//! - `pub fn library(g: Graph) *Build.Step.Compile`
+//! - `pub fn add(g: Graph, lib: *Build.Step.Compile) void`
+
+const std = @import("std");
+const common = @import("common.zig");
+const Build = std.Build;
+const Graph = common.Graph;
+const byName = common.byName;
+const checkoutWorkDir = common.checkoutWorkDir;
+const dropNixTmpKeys = common.dropNixTmpKeys;
+
+/// `libvera-vpi-next.a`: the simulator a VPI application links, `main` included.
+pub fn library(g: Graph) *Build.Step.Compile {
+    const b = g.b;
+    var imports: std.ArrayList(Build.Module.Import) = .empty;
+    for ([_][]const u8{ "comp", "codegen", "sema", "vams", "std_sim", "kernels", "contract", "dynlib", "vpi_table", "vpi_rt" }) |name|
+        imports.append(b.allocator, .{ .name = name, .module = byName(g.mods, name) }) catch @panic("OOM");
+    const mod = g.m.make("src/vpi_host.zig", imports.items);
+    mod.link_libc = true;
+    mod.addImport("sim_sources", common.simSources(b));
+    mod.addImport("gompute_sources", common.gomputeSources(b));
+    const o = b.addOptions();
+    o.addOption([]const u8, "version", @import("../build.zig.zon").version);
+    mod.addOptions("build_options", o);
+    return b.addLibrary(.{ .name = "vera-vpi-next", .linkage = .static, .root_module = mod });
+}
+
+/// Step `vera-vpi-next` (install), the header-identity check in `test`, and
+/// the escaped-name and negative-input applications against the library as
+/// `test-vpi-escaped-next` and `test-vpi-negative-next` (not in `test` yet).
+pub fn add(g: Graph, lib: *Build.Step.Compile) void {
+    const b = g.b;
+    const install = b.addInstallArtifact(lib, .{});
+    b.step("vera-vpi-next", "Build and install libvera-vpi-next.a, the new pipeline's VPI library (src/vpi_host.zig)").dependOn(&install.step);
+    g.all_step.dependOn(&lib.step);
+    // One header until the switch-over (V10 deletes the old one and this).
+    const same = b.addSystemCommand(&.{"cmp"});
+    same.addFileArg(b.path("src/vpi/vpi_user.h"));
+    same.addFileArg(b.path("lib/vpi/include/vpi_user.h"));
+    same.expectExitCode(0);
+    g.test_step.dependOn(&same.step);
+    for ([_]struct { step: []const u8, c: []const u8, design: []const u8, stdout: []const u8, what: []const u8 }{
+        .{ .step = "test-vpi-escaped-next", .c = "tests/vpi_escaped/roundtrip.c", .design = "tests/vpi_escaped/escaped.v", .stdout = "vpi-escaped=ok objects=32 ", .what = "The escaped-identifier vpi_handle_by_name round trip (tests/vpi_escaped) against libvera-vpi-next.a" },
+        .{ .step = "test-vpi-negative-next", .c = "tests/vpi_negative/negative.c", .design = "tests/vpi_negative/negative.v", .stdout = "vpi-negative=ok\n", .what = "The VPI negative-input table (tests/vpi_negative) against libvera-vpi-next.a" },
+    }) |row| {
+        const mod = b.createModule(.{ .target = g.m.target, .optimize = g.m.optimize, .link_libc = true });
+        mod.addCSourceFile(.{ .file = b.path(row.c), .flags = &.{ "-std=c99", "-Wall", "-Werror" } });
+        mod.addIncludePath(b.path("lib/vpi/include"));
+        mod.addIncludePath(b.path(std.fs.path.dirname(row.c).?));
+        mod.linkLibrary(lib);
+        const app = b.addExecutable(.{ .name = b.fmt("vpi-next-{s}", .{std.fs.path.stem(row.c)}), .root_module = mod });
+        g.all_step.dependOn(&app.step);
+        const run = b.addRunArtifact(app);
+        run.addFileArg2(b.path(row.design), .{ .make_absolute = true });
+        run.setCwd(b.tmpPath());
+        run.setEnvironmentVariable("VERA_ZIG", b.graph.zig_exe);
+        run.setEnvironmentVariable("VERA_VPI_WORK", checkoutWorkDir(b, "vera-vpi-next"));
+        dropNixTmpKeys(run);
+        run.expectExitCode(0);
+        run.expectStdOutMatch(row.stdout);
+        b.step(row.step, row.what).dependOn(&run.step);
+    }
+}

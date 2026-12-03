@@ -159,6 +159,19 @@ fn countTag(o: *const Out, tag: Air.Inst.Tag) usize {
     return n;
 }
 
+test "§12.32.3 W0852 at every function call of a $name the compiler does not define" {
+    // Oracle: the old backend's `emitUnregistered`, one report per function
+    // call site and none for a task statement (env_probe.va,
+    // systf_name_repeated_call_sites.va).
+    var o = try lower(
+        \\module d(p, n); inout p, n; electrical p, n; real x;
+        \\  analog begin x = $my_fn(V(p, n)) + $my_fn(1.0); $my_task(x); I(p, n) <+ x; end
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqual(@as(usize, 2), std.mem.count(Diag.Code, o.codes, &.{.W0852}));
+}
+
 test "§6.5 the ports are the first rows, in header order, a vector msb first; then the nets" {
     try expectTables(
         \\module m(a, b);

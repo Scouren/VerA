@@ -1070,7 +1070,6 @@ verilog-ams/ch12_vpi_routines/cb_fields.c not built: backend vpi
 verilog-ams/ch12_vpi_routines/convergence_test_rejection.c not built: backend vpi
 verilog-ams/ch12_vpi_routines/dc_divider.va rw-codegen (run): stderr: line 26: old `warning: 1 warning(s) emitted`, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 1 — I(a,gnd) — compiles with @setFloatMode(.strict)`
 verilog-ams/ch12_vpi_routines/derivtf_partials.c not built: backend vpi
-verilog-ams/ch12_vpi_routines/env_probe.va rw-codegen (run): stderr: line 19: old `warning[W0852]: unregistered system function is left to a VPI host: `$p03_env` is not a system function this compiler defines, so it is exported in `systf_calls`, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 1 —
 verilog-ams/ch12_vpi_routines/external_host_point.c not built: backend vpi
 verilog-ams/ch12_vpi_routines/fail_converge.c not built: backend vpi
 verilog-ams/ch12_vpi_routines/force_cb.c not built: backend vpi
@@ -1103,7 +1102,6 @@ verilog-ams/ch12_vpi_routines/sim_control_reset_every_run_rejected.c not built: 
 verilog-ams/ch12_vpi_routines/sim_control_reset_run.c not built: backend vpi
 verilog-ams/ch12_vpi_routines/sim_control_scope.c not built: backend vpi
 verilog-ams/ch12_vpi_routines/sim_control_stop.c not built: backend vpi
-verilog-ams/ch12_vpi_routines/square_law.va rw-codegen (run): stderr: line 4: old `  x[q] = 1.000000e0`, new `  x[q] = 0.000000e0`
 verilog-ams/ch12_vpi_routines/systf_devices.va rw-codegen (run): stderr: line 36: old `    |         - an expression of a probe of node `q` is not provably finite`, new `    |         - a computed expression is not provably finite`
 verilog-ams/ch12_vpi_routines/task_output_jacobian.c not built: backend vpi
 verilog-ams/ch12_vpi_routines/tchk_violation.c not built: backend vpi

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **A `timer()` fires on the point that lands a rounding error short of its
+  deadline, and no step is bounded by what is left** (VAMS-2023 §5.10.3.3):
+  the event was due at `t >= deadline` only, and an OSDI library then asked
+  for the residue as the next step, which ngspice refuses (`Timestep too
+  small`). The tolerance is `contract.timeTol`, 1e-9 of the step and at
+  least 16 epsilons of `t`, or the call's `time_tol` where that is wider, up
+  to a quarter of the period; the event test, the next deadline and the OSDI
+  bound share it, so a deadline fires once (#136).
 - **A device may carry its OSDI host's tables as data** (additive; a device
   without them still builds): `osdi_entries`, `osdi_param_fields`,
   `osdi_param_kinds`, `osdi_param_names`, `osdi_param_name_at` and

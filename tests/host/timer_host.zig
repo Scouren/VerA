@@ -114,6 +114,26 @@ const case_1 = struct {
 
 // Compiled only for the variants it applies to: skipped tests fail (tools/zrunner.zig).
 comptime {
+    if (!(!fixed)) _ = case_short;
+}
+const case_short = struct {
+    test "§5.10.3.3 a step landing an ulp short of each deadline fires it there, and neither hook reports the residue (#136)" {
+        var r = Run.init(.{ .start = 2e-6, .period = 1e-3 });
+        try std.testing.expectEqual(0.0, r.accept(0, 0));
+        for (0..512) |i| {
+            // The ideal grid, counted from the start and not from the hooks.
+            const ideal = 2e-6 + @as(f64, @floatFromInt(i)) * 1e-3;
+            const bp = D.pendingBreakpoint(&r.inst, r.time).?;
+            try std.testing.expectEqual(bp, D.nextBreakpoint(&r.model, r.time).?);
+            try std.testing.expectApproxEqRel(ideal, bp, 1e-15);
+            const short = std.math.nextAfter(f64, bp, -std.math.inf(f64));
+            try std.testing.expectEqual(@as(f64, @floatFromInt(i + 1)), r.accept(short, 0));
+        }
+    }
+};
+
+// Compiled only for the variants it applies to: skipped tests fail (tools/zrunner.zig).
+comptime {
     if (!(!fixed)) _ = case_2;
 }
 const case_2 = struct {

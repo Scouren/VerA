@@ -243,18 +243,23 @@ pub fn Eval(comptime D: type) type {
 
         /// OSDI has no breakpoint slot, so `pendingBreakpoint` becomes the step
         /// bound ngspice's OSDItrunc applies to the step after this point: the
-        /// distance to the device's next breakpoint after the accepted time.
-        /// One due at or before this point runs only when the point is
-        /// accepted (`accept`), so what it schedules next is not known yet:
-        /// the next step is held to this one's length. The device's own
-        /// `$bound_step` bounds it too.
+        /// distance to the device's next breakpoint that is not at this point
+        /// already, i.e. within `contract.timeTol` of it or within what the
+        /// device's own schedule allows: never a rounding residue, which is
+        /// under the simulator's smallest step (#136). One that is at this
+        /// point runs only when the point is accepted (`accept`), so what it
+        /// schedules next is not known yet: the next step is held to this
+        /// one's length too. The device's own `$bound_step` bounds it too.
         fn boundStep(self: *I, sim: contract.SimState) void {
             comptime assert(T.has_bp);
             self.bound = if (@hasField(D.Instance, "bound_step")) self.inst.bound_step else std.math.inf(f64);
             if (sim.kind != .tran) return;
             const bp = D.pendingBreakpoint(&self.inst, self.t_acc) orelse return;
-            const b = if (bp > sim.t) bp - sim.t else sim.t - self.t_acc;
-            if (b > 0) self.bound = @min(self.bound, b);
+            const next = D.pendingBreakpoint(&self.inst, sim.t + contract.timeTol(sim.t, sim.dt)) orelse std.math.inf(f64);
+            const step = sim.t - self.t_acc;
+            assert(next > sim.t);
+            self.bound = @min(self.bound, next - sim.t);
+            if (bp < next and step > 0) self.bound = @min(self.bound, step);
         }
     };
 }
@@ -366,4 +371,36 @@ test "under INIT_LIM the seed replaces the simulator's point, and the limit RHS 
     var neg_lim: [2]f64 = @splat(0);
     d.load_limit_rhs_resist(&b.inst, &b.model, &neg_lim);
     try testing.expectApproxEqRel(-0.6 * is * e / vt, neg_lim[0], 1e-12);
+}
+
+test "boundStep: a point short of a breakpoint by its rounding is at it, and bounds no step by the residue (#136)" {
+    // Oracle: `fixture.Ev`'s events at 5, 10, ... s, and the step the point was
+    // reached by, which is what a point exactly at 5 s is held to.
+    const tran = abi.analysis_tran | abi.calc_react_residual;
+    const x = [2]f64{ 1, 0 };
+    const bp: f64 = 5;
+    var short = bp;
+    for (0..16) |_| short = std.math.nextAfter(f64, short, -std.math.inf(f64));
+    const Case = struct { from: f64, to: f64, want: f64 };
+    for ([_]Case{
+        .{ .from = 1, .to = std.math.nextAfter(f64, bp, -std.math.inf(f64)), .want = std.math.nextAfter(f64, bp, -std.math.inf(f64)) - 1 },
+        .{ .from = 1, .to = bp, .want = 4 },
+        // 1e-9 of a 4 s step, far past the rounding of 5 s.
+        .{ .from = 1, .to = bp - 3e-9, .want = bp - 3e-9 - 1 },
+        // A step short against the time: only the rounding is left.
+        .{ .from = bp - 1e-9, .to = short, .want = short - (bp - 1e-9) },
+        // A distance a step can take is a step, landing on the breakpoint.
+        .{ .from = 1, .to = bp - 1e-7, .want = bp - (bp - 1e-7) },
+        .{ .from = bp - 1e-9, .to = bp - 1e-13, .want = bp - (bp - 1e-13) },
+    }) |c| {
+        var model = std.mem.zeroes(blobs.Model(fixture.Ev));
+        var inst = std.mem.zeroes(blobs.Instance(fixture.Ev));
+        inst.node_mapping = .{ 0, 1 };
+        inst.inst = .{};
+        for ([_]f64{ c.from, c.to }) |t| {
+            const si: abi.SimInfo = .{ .paras = fixture.no_paras, .abstime = t, .prev_solve = &x, .prev_state = null, .next_state = null, .flags = tran };
+            _ = Eval(fixture.Ev).eval(null, &inst, &model, &si);
+        }
+        try testing.expectEqual(c.want, inst.bound);
+    }
 }

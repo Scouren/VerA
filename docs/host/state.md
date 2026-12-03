@@ -142,7 +142,7 @@ for none) when the instance has those fields.
 | Hook | Meaning |
 |---|---|
 | `nextBreakpoint(&model, t) ?f64` | the next time after `t` the card alone schedules (a piecewise source) |
-| `pendingBreakpoint(&inst, t) ?f64` | the live per-instance schedule: LRM §5.10.3.3 timers, digital events, the corners of D2A ramps |
+| `pendingBreakpoint(&inst, t) ?f64` | the live per-instance schedule: LRM §5.10.3.3 timers, digital events, the corners of D2A ramps. A timer fires on a point within `contract.timeTol(t, dt)` short of its deadline, or within its own wider `time_tol`, and the deadline is not reported again |
 | `delays(&model) [k]f64` | the LRM §4.5.7 `absdelay` delays, from which a host echoes breakpoints |
 
 Land a step on each breakpoint. The SPICE runner takes the earlier of the

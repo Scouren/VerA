@@ -141,6 +141,8 @@ pub const table = std.EnumArray(OpKind, Row).init(.{
             // A changed period replaces the absolute grid, just as a changed
             // start does. NaN makes the first evaluation schedule both.
             .{ .suffix = "per", .default = kt.nan_lit },
+            // The call's time_tol as `pendingBreakpoint` applies it (#136).
+            .{ .suffix = "tol", .default = "0.0" },
         },
     },
     .bound_step = .{

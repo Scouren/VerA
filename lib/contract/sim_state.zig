@@ -14,6 +14,7 @@
 //! - `pub const StateCtlOp = enum(u8) { query, commit, revert }`
 //! - `pub const AnalysisKind = enum(u8) { static, ic, nodeset, dc, tran, ac, noise }`
 //! - `pub const SimState = extern struct`
+//! - `pub fn timeTol(t: f64, dt: f64) f64`
 //! - `pub const SimReads = struct { t: bool, dt: bool, iteration: bool }`
 //! - `pub const Constant = struct { g: bool, c: bool }`
 //! - `pub const FieldUse = packed struct(u8)`
@@ -86,6 +87,22 @@ pub const SimState = extern struct {
     analog_initial: bool = true,
     iteration: u32 = 1,
 };
+
+/// Returns the distance in time below which a point at `t`, reached by a step
+/// of `dt`, is at a deadline: the default tolerance of §5.10.3.3 `timer()`,
+/// and what `lib/osdi_dyn` bounds no step below (#136).
+///
+/// Tied to the step, 1e-9 of it: what is left of a step that meant to land on
+/// the deadline is a fraction of that step, while a fraction of `t` grows
+/// without limit over a long run and would move events. 1e-9 is above the
+/// floor a host puts under its own step (ngspice: 1e-11 of the maximum step,
+/// `dctran.c` `CKTdelmin`) until the step is under 1/100 of the maximum, and
+/// far below any step it integrates with. `t` enters only as its rounding:
+/// 16 epsilons of `t` (16 to 32 ulps), because `t + dt` cannot land closer
+/// when the step is short against `t`. 0 at `t` = 0 in a static solve.
+pub fn timeTol(t: f64, dt: f64) f64 {
+    return @max(1e-9 * dt, 16 * std.math.floatEps(f64) * @abs(t));
+}
 
 /// Which `SimState` fields `eval`, `q` and `evalQ` read (`D.sim_reads`).
 ///   t, dt: read outside the `then` arm of a §5.10.2 `initial_step` event,

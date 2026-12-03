@@ -214,6 +214,7 @@ The `bundle/*` branches on origin are inputs (`reconcile.md` §2), not work.
    - **L13 (`comp.xfail` `rw-zero` 398 + `rw-lower` text/locations):** Diagnostic culprit labels, messages, notes (`research/airpasses.md`, `research/zero.md`).
    - **L14 (VPI V0–V10):** 114 `not built` fixtures (`research/vpi.md`).
    - **L15 (Digital):** `digital_exe.xfail` (47), `digital_device.xfail` (29), `sim.xfail` (11), `rtlil.xfail` (5, in `nix develop .#external`).
+   - **L15b (ESPice session, 2026-12-03)**: a `.v` device of 2,000 one-flip-flop processes overflows the stack in `initState`: `State` holds two `[cap]u8` snapshot buffers and is returned by value (`lib/sim/rt/device.zig`, same shape in `lib/std/sim/Device.zig`). Reproducer: ESPice `dev/digital-bridge/v4_dff_procs.{sp,v}`. `State` must stay a plain value for hosts.
    - **L16 (`TD1`)**: `--display=emit` on new driver.
    - **L17 (`O1`)**: `vera-next --emit-osdi` over `lib/osdi_dyn` + 30/30 ngspice decks (`nix develop .#external`).
    - **L18**: Any remaining tail to 0 → **G0** (`research/g0.md`, conformance 6,818/6,818 + `measure` F5–F11) → **C1–C8** (delete old pipeline, Zig layout audit F12) → **F3** (`diag_gaps.xfail` 726) → **F13** (ESPice port) → release via `publish`.

@@ -115,9 +115,11 @@ pub fn genEntries(dg: *DeclGen, w: *std.Io.Writer) DeclGen.Error!void {
     const st = status.hasStatus(dg);
     const rng_state = random.hasState(dg);
     const rng_internal = random.hasInternal(dg);
-    // T36: `$bound_step` needs `run`'s `m` even with no held variable,
-    // table, limiter, operator or status (`ops.genAccept` writes it).
-    const bound_step = dg.device.kernel.bound_step != null;
+    // T36: `$bound_step` and `$vera_reject_step` need `run`'s `m` even with
+    // no held variable, table, limiter, operator or status (`ops.genAccept`
+    // writes the one, the reject request below reads the other).
+    const reject = dg.device.kernel.reject_step != null;
+    const bound_step = dg.device.kernel.bound_step != null or reject;
     const has_paths = dg.path_sites.len != 0;
     if (!held and !tables and limits == 0 and opf.len == 0 and !st and !bound_step and !rng_state and !has_paths) return;
     const p = struct {
@@ -171,6 +173,10 @@ pub fn genEntries(dg: *DeclGen, w: *std.Io.Writer) DeclGen.Error!void {
     try paths.genStage(dg, w);
     try ops.genAccept(dg, w);
     try random.genAccept(dg, w);
+    // VerA's `$vera_reject_step`: in a transient, a retry time before this
+    // point rejects it (the old backend's `state.zig`); the host undoes
+    // every write this call made (bench/step.zig `step`).
+    if (reject) try p(w, "    if (sim.kind == .tran and m.reject_step.val() < sim.t) return .{{ .request_reject_at = m.reject_step.val() }};\n", .{});
     for (dg.held_field, 0..) |field, i| if (field) |f| {
         if (isStr(dg, i))
             try p(w, "    inst.{s} = K.str.zStrHeldN({d}, m.h{d});\n", .{ f, try strings.capOf(dg, i), i })

@@ -702,7 +702,6 @@ fn genInst(f: *Function, inst: Inst.Index) Error!void {
             try f.print(" _ = &s{d};", .{i});
         },
         .assign => {
-            if (f.phase == .noise and f.dg.noise_skip[i]) return;
             const slot = data.bin_op.lhs.toIndex().?;
             if (f.arrayOf(f.dg.air.typeOfIndex(f.dg.ip, slot)) != null) return f.assignArray(slot, data.bin_op.rhs);
             try f.line();

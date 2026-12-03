@@ -52,9 +52,6 @@ pub const Options = struct {
     ip: ?*const InternPool = null,
     /// Per-instruction extra effect roots (`say` display calls, `noise` resist slots).
     roots: ?[]const bool = null,
-    /// Per-instruction effects omitted in this body (e.g. untainted resist
-    /// accumulates in `noiseCore`), so their operands are not kept alive.
-    skip: ?[]const bool = null,
     /// §3.2.2 declared arrays whose slots share one mask.
     arrays: []const Air.Device.Array = &.{},
 };
@@ -245,7 +242,6 @@ pub fn isKnownSimparamName(name: []const u8) bool {
 pub fn init(arena: Allocator, air: Air, n_u: u32, opts: Options) Allocator.Error!Liveness {
     assert(n_u <= unknowns_max);
     if (opts.roots) |r| assert(r.len == air.instructions.len);
-    if (opts.skip) |sk| assert(sk.len == air.instructions.len);
     const n = air.instructions.len;
     const mw = wordsOf(n_u);
     const zero = try arena.alloc(u64, mw);
@@ -389,7 +385,6 @@ fn markUsed(l: Liveness, air: Air, reach: []const bool, opts: Options) bool {
     while (i > 0) {
         i -= 1;
         if (!reach[i]) continue;
-        if (opts.skip) |sk| if (sk[i]) continue;
         const root = if (opts.roots) |r| r[i] else false;
         if (!l.used[i] and !root and !effect(air, tags[i], datas[i])) continue;
         var ops: Operands = .{};

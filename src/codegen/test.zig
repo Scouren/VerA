@@ -539,6 +539,26 @@ test "L10: noise inside analysis guard beside $strobe leaves no unused local" {
     try expectAstGen(gpa, r.ok.text);
 }
 
+test "§4.6.4.6: noiseCore drops a contribution's deterministic addend, and keeps the one a PSD reads" {
+    // Oracle: by hand. `V/r` is no part of the factor 2 of `n`, so the body
+    // that probes the factor must not read the unknowns: `(V/r + 2) - V/r`
+    // rounds (`va_noise.assets/coeff_res.va`, bit for bit in diff-codegen).
+    // In the second module the same sum is a PSD argument, where `V` counts.
+    const gpa = std.testing.allocator;
+    const bodies = [_]struct { text: []const u8, reads: bool }{
+        .{ .reads = false, .text = "I(p, n) <+ V(p, n) / r + 2.0 * white_noise(1e-18, \"a\");" },
+        .{ .reads = true, .text = "y = V(p, n) / r + 2.0 * white_noise(1e-18, \"a\"); I(p, n) <+ y + 3.0 * white_noise(y, \"b\");" },
+    };
+    inline for (bodies) |b| {
+        var r = try emit(gpa, "module d(p, n); inout p, n; electrical p, n; parameter real r = 1k; real y; analog begin " ++ b.text ++ " end endmodule");
+        defer r.deinit(gpa);
+        try expectAstGen(gpa, r.ok.text);
+        const at = std.mem.find(u8, r.ok.text, "fn noiseCore(").?;
+        const end = std.mem.find(u8, r.ok.text[at..], "\npub fn noisePsd(").? + at;
+        try std.testing.expectEqual(b.reads, std.mem.find(u8, r.ok.text[at..end], "x[0]") != null);
+    }
+}
+
 test "L10: $table_model beside noise/ac_stim does not mutate *const Instance in noiseCore" {
     const gpa = std.testing.allocator;
     var r = try emit(gpa,

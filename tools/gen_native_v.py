@@ -4,9 +4,10 @@ the corpus rarely hits: an operator inlined at a width/sign edge).
 
     tools/gen_native_v.py SEED > tests/differential/native/gen_SEED.v
 
-Oracle: the interpreter, diff-native (`zig build diff-native` runs the
-built `--emit-exe` binary twice, as built and with `VERA_INTERPRET=1`, and
-the two must agree byte for byte).
+Oracle: the interpreter, diff-native (list `native` of `zig build
+diff-digital-exe`, alias `diff-native`, runs the built `--emit-exe` binary
+twice, as built and with `VERA_INTERPRET=1`, and the two must agree byte
+for byte).
 
 Deterministic in `SEED` alone (`random.seed(SEED)`): regs of widths
 {1, 7, 8, 31, 32, 33, 63, 64, 65}, signed and unsigned, each initialised

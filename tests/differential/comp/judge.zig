@@ -21,6 +21,7 @@
 //! - `pub fn owner(arena: Allocator, old: Run, new: Run, digital: bool, rel: []const u8) ![]const u8`
 //! - `pub fn withoutRemarks(arena: Allocator, text: []const u8, rel: []const u8) ![]const u8`
 //! - `pub fn remarkTiebreak(arena: Allocator, old: Run, new: Run, rel: []const u8) !?[]const u8`
+//! - `pub fn written(arena: Allocator, io: Io, work: []const u8) ![]const Run.File`
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -205,6 +206,27 @@ pub fn remarkTiebreak(arena: Allocator, old: Run, new: Run, rel: []const u8) !?[
     const without = try withoutRemarks(arena, old.stderr, rel);
     if (!std.mem.eql(u8, without, new.stderr)) return try std.fmt.allocPrint(arena, "stderr differs beyond the build remarks: {s}", .{try firstDiff(arena, without, new.stderr)});
     return null;
+}
+
+/// Every file under `work` outside `.zig-cache`, sorted, with its bytes.
+pub fn written(arena: Allocator, io: Io, work: []const u8) ![]const Run.File {
+    var dir = try Io.Dir.cwd().openDir(io, work, .{ .iterate = true });
+    defer dir.close(io);
+    var walker = try dir.walk(arena);
+    defer walker.deinit();
+    var list: std.ArrayList(Run.File) = .empty;
+    while (try walker.next(io)) |e| {
+        if (e.kind != .file) continue;
+        if (std.mem.startsWith(u8, e.path, ".zig-cache")) continue;
+        if (list.items.len == files_max) return error.TooManyFiles;
+        try list.append(arena, .{ .path = try arena.dupe(u8, e.path), .bytes = try dir.readFileAlloc(io, e.path, arena, .limited(1 << 26)) });
+    }
+    std.mem.sort(Run.File, list.items, {}, struct {
+        fn lt(_: void, x: Run.File, y: Run.File) bool {
+            return std.mem.lessThan(u8, x.path, y.path);
+        }
+    }.lt);
+    return list.items;
 }
 
 // ---- private ----
@@ -446,27 +468,6 @@ fn undated(bytes: []const u8) []const u8 {
     const at = std.mem.find(u8, bytes, "$date") orelse return bytes;
     const end = std.mem.findPos(u8, bytes, at, "$end") orelse return bytes;
     return bytes[end..];
-}
-
-/// Every file under `work` outside `.zig-cache`, sorted, with its bytes.
-fn written(arena: Allocator, io: Io, work: []const u8) ![]const Run.File {
-    var dir = try Io.Dir.cwd().openDir(io, work, .{ .iterate = true });
-    defer dir.close(io);
-    var walker = try dir.walk(arena);
-    defer walker.deinit();
-    var list: std.ArrayList(Run.File) = .empty;
-    while (try walker.next(io)) |e| {
-        if (e.kind != .file) continue;
-        if (std.mem.startsWith(u8, e.path, ".zig-cache")) continue;
-        if (list.items.len == files_max) return error.TooManyFiles;
-        try list.append(arena, .{ .path = try arena.dupe(u8, e.path), .bytes = try dir.readFileAlloc(io, e.path, arena, .limited(1 << 26)) });
-    }
-    std.mem.sort(Run.File, list.items, {}, struct {
-        fn lt(_: void, x: Run.File, y: Run.File) bool {
-            return std.mem.lessThan(u8, x.path, y.path);
-        }
-    }.lt);
-    return list.items;
 }
 
 test "owner: matching blocks with a different transcript are the run's (J0)" {

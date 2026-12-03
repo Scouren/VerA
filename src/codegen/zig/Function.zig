@@ -609,14 +609,15 @@ fn treeInst(f: *Function, i: Inst.Index, rendered: []bool, n: *u32) Error!void {
         },
         .call => {
             const x = air.extraData(Air.Call, data.ty_pl.payload);
+            const args: []const Inst.Ref = @ptrCast(air.extra[x.end..][0..x.data.args_len]);
             if (x.data.callee > std.math.maxInt(@typeInfo(vams.SysFn.Tag).@"enum".tag_type))
                 return f.dg.fail("a derived parameter default that calls a user function", .{});
             const sys_tag: vams.SysFn.Tag = @fromBackingInt(@intCast(x.data.callee));
             // §3.3 a string comparison is as pure as the operators.
-            if (sys_tag != .@"str$cmp" and !isHostSimparam(sys_tag, ops.slice(), f.dg.ip)) return f.dg.fail("a derived parameter default that calls `{t}`", .{sys_tag});
+            if (sys_tag != .@"str$cmp" and !isHostSimparam(sys_tag, args, f.dg.ip)) return f.dg.fail("a derived parameter default that calls `{t}`", .{sys_tag});
             try f.line();
             try f.print("const v{d} = ", .{idx});
-            try calls.gen(f, i, sys_tag, ops.slice());
+            try calls.gen(f, i, sys_tag, args);
             try f.print(";", .{});
             n.* += 1;
         },

@@ -452,10 +452,10 @@ def write_ledger(rows, path, head=LEDGER_HEAD):
 
 def clause_kinds():
     """{(std, clause): kind} from every CLAUSES.tsv's non-`-` kind column
-    (`std` is "ams" or "ieee"; the ordinary-clause marker `-` is skipped)."""
+    (`std` is "ams" or "v2005", as a row's; the ordinary-clause marker `-` is skipped)."""
     out = {}
     for path in sorted(CLAUSES_DIR.rglob("CLAUSES.tsv")):
-        std = "ieee" if "ieee1364" in path.parts else "ams"
+        std = "v2005" if "ieee1364" in path.parts else "ams"
         for line in path.read_text().splitlines():
             if not line.strip() or line.startswith("#"):
                 continue
@@ -1117,6 +1117,7 @@ class ScanScope(unittest.TestCase):
                     ("E9003", "rule", "ams", "A.1"), ("W9001", "lint", "ams", "A.1"),
                     ("E9004", "rule", "v2005", "17.2"), ("E9005", "unsup", "ams", "A.1"),
                     ("E9006", "rule", "vera", "lte"), ("E9007", "unsup", "ams", "A.1"),
+                    ("E9008", "rule", "v2005", "19.3"),
                 )
             )
             + "}\n"
@@ -1141,6 +1142,9 @@ class ScanScope(unittest.TestCase):
         tools_xfail.write_text("verilog-a/y.va # needs E9007\n")
         (ledger_dir / "OBLIGATIONS.tsv").write_text(
             "# id\thash\tmodal\tpol\tkind\toracle\ttext\nA.1:1\th1\tshall\t-\t-\t?\tt1\n")
+        # g: an IEEE clause marked no-prohibition exempts its v2005 rows.
+        (clauses_dir / "ieee1364").mkdir()
+        (clauses_dir / "ieee1364" / "CLAUSES.tsv").write_text("19.3\tno-prohibition\t`define\n")
         (ledger_dir / "OBLIGATIONS-1364.tsv").write_text(
             "# id\thash\tmodal\tpol\tkind\toracle\ttext\n17.2:1\th1\tshall\t-\t-\t?\tt1\n")
         patched = {
@@ -1166,6 +1170,9 @@ class ScanScope(unittest.TestCase):
     def test_e_a_vera_row_is_judged_by_neither_cite_nor_nospec(self):
         self.assertNotIn(str(self.tests / "t.va"), self.gates["cite"])
         self.assertNotIn("E9006", self.gates["nospec"])
+
+    def test_g_an_ieee_no_prohibition_clause_exempts_its_rows(self):
+        self.assertNotIn("E9008", self.gates["nospec"])
 
     def test_f_both_xfail_lists_resolve_against_the_suite(self):
         self.assertNotIn("E9005", self.gates["unlisted"])

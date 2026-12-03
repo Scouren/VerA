@@ -951,3 +951,41 @@ test "C1: §9 system-call argument rules the old lowering judged" {
     defer o.deinit();
     try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
 }
+
+test "C2: §5.10/§5.11/§4.2 control, event and expression rules" {
+    // Oracle: the old analog/stmt.zig `lowerJump`, event.zig, expr.zig,
+    // expr_op.zig, expr_select.zig, indirect.zig and timer.zig, through the
+    // va/ch03, ch04, ch05 and annex_a fixtures each case names by its code.
+    const head = "module m(p); inout p; electrical p;";
+    try expectCode(head ++ " analog begin return; I(p) <+ V(p); end endmodule", .E0403);
+    try expectCode(head ++ " analog begin break; I(p) <+ V(p); end endmodule", .E0404);
+    try expectCode(head ++ " real y; analog begin y = cross(V(p), 1); I(p) <+ y; end endmodule", .E0701);
+    try expectCode(head ++ " analog function real f; input x; real x; begin @(cross(x, 1)) f = 1.0; end endfunction analog I(p) <+ f(V(p)); endmodule", .E0702);
+    try expectCode(head ++ " real y; analog initial begin @(initial_step) y = 1; end analog I(p) <+ V(p); endmodule", .E0702);
+    try expectCode(head ++ " real y; analog begin @(tick) y = 1.0; I(p) <+ y; end endmodule", .E0705);
+    try expectCode(head ++ " real y; analog begin @(absdelta(V(p), 0.1)) y = 1.0; I(p) <+ y; end endmodule", .E0513);
+    try expectCode(head ++ " string sv; integer k; analog begin sv = \"a\"; k = sv & 3; I(p) <+ k; end endmodule", .E0322);
+    try expectCode(head ++ " real r; integer k; analog begin r = V(p); k = &r; I(p) <+ k; end endmodule", .E0319);
+    try expectCode(head ++ " real y; analog begin y = V(p, p)[0]; I(p) <+ y; end endmodule", .E0330);
+    try expectCode(head ++
+        \\ analog function real effect; input x; real x; integer fd; begin fd = $fopen("t.log", "a"); $fclose(fd); effect = x; end endfunction
+        \\ real rate; analog begin @(initial_step) rate = 1; @(timer(0, 2 * effect(rate))) rate = 1.5; I(p) <+ rate; end endmodule
+    , .E0528);
+    // A pure control is recomputed freely: no code.
+    var t = try lower(head ++
+        \\ analog function real same; input x; real x; begin same = x; end endfunction
+        \\ real rate; analog begin @(initial_step) rate = 1; @(timer(0, 2 * same(rate))) rate = 1.5; I(p) <+ rate; end endmodule
+    );
+    defer t.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, t.codes);
+    // §5.6.7 an indirect contribution under a static (parameter) condition.
+    var h = try lower("module m(p, c); inout p, c; electrical p, c; parameter integer sel = 1; analog if (sel) V(p) : V(c) == 2.0 * V(p); endmodule");
+    defer h.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, h.codes);
+    // A 5,000-term left chain is no nesting (E0241 is the nesting cap).
+    const terms: [5000][5]u8 = @splat("+ 1.0".*);
+    const chain: [5000 * 5]u8 = @bitCast(terms);
+    var g = try lower(head ++ " real y; analog begin y = 0.0" ++ chain ++ "; I(p) <+ y * V(p); end endmodule");
+    defer g.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, g.codes);
+}

@@ -17,7 +17,7 @@
 //! - `pub fn noise(s: *Sema, b: *Block, tag: SysFn.Tag, args: []const Inst.Ref, src: Inst.Ref) Allocator.Error!Value`
 //! - `pub fn vectorArg(s: *Sema, b: *Block, r: Inst.Ref, out: *std.ArrayList(Ref)) Allocator.Error!bool`
 //! - `pub fn checkPlace(s: *Sema, b: *Block, tag: SysFn.Tag, src: Inst.Ref) Allocator.Error!bool`
-//! - `pub fn isStatic(s: *const Sema, r: Air.Inst.Ref, depth: u32) bool`
+//! - `pub fn isStatic(s: *const Sema, r: Air.Inst.Ref, depth: u32) bool`, `pub fn isParamStatic`
 //! - `pub fn interp(s: *Sema, b: *Block, attrs: Vir.List(Inst.Attr), src: Inst.Ref) Allocator.Error!?bool`
 //! - `pub fn abstolArg(s: *Sema, b: *Block, tag: SysFn.Tag, a: Inst.Ref, src: Inst.Ref) Allocator.Error!?Air.Inst.Ref`
 
@@ -255,6 +255,16 @@ pub fn checkPlace(s: *Sema, b: *Block, tag: SysFn.Tag, src: Inst.Ref) Allocator.
 /// Whether `r` keeps one value through the analysis: a constant, a
 /// parameter, or an operation on such (the old `static.isStaticValue`).
 pub fn isStatic(s: *const Sema, r: Ref, depth: u32) bool {
+    return staticOf(s, r, depth, true);
+}
+
+/// `isStatic` without §4.6.1's `analysis()` and §9.19's queries: a value of
+/// constants and parameters only, which elaboration folds.
+pub fn isParamStatic(s: *const Sema, r: Ref, depth: u32) bool {
+    return staticOf(s, r, depth, false);
+}
+
+fn staticOf(s: *const Sema, r: Ref, depth: u32, comptime queries: bool) bool {
     if (r.toInterned() != null) return true;
     const i = r.toIndex() orelse return true;
     if (depth > expr.depth_max) return false;
@@ -265,16 +275,17 @@ pub fn isStatic(s: *const Sema, r: Ref, depth: u32) bool {
         .load => s.static_loads.contains(i),
         .probe, .alloc, .path_prev, .path_acc, .block, .anew, .fload, .iload, .store => false,
         .call => blk: {
+            if (!queries) break :blk false;
             const x = s.air.extra.items[data.ty_pl.payload];
             break :blk x == @backingInt(SysFn.Tag.analysis) or x == @backingInt(SysFn.Tag.@"$param_given") or x == @backingInt(SysFn.Tag.@"$port_connected");
         },
         .select => blk: {
             const bin = s.air.extra.items[data.pl_op.payload..][0..2];
-            break :blk isStatic(s, data.pl_op.operand, depth + 1) and isStatic(s, @fromBackingInt(bin[0]), depth + 1) and isStatic(s, @fromBackingInt(bin[1]), depth + 1);
+            break :blk staticOf(s, data.pl_op.operand, depth + 1, queries) and staticOf(s, @fromBackingInt(bin[0]), depth + 1, queries) and staticOf(s, @fromBackingInt(bin[1]), depth + 1, queries);
         },
         else => switch (Air.tag_info.getPtrConst(tag).class) {
-            .un_op => isStatic(s, data.un_op, depth + 1),
-            .bin_op => isStatic(s, data.bin_op.lhs, depth + 1) and isStatic(s, data.bin_op.rhs, depth + 1),
+            .un_op => staticOf(s, data.un_op, depth + 1, queries),
+            .bin_op => staticOf(s, data.bin_op.lhs, depth + 1, queries) and staticOf(s, data.bin_op.rhs, depth + 1, queries),
             .pl_op, .ty_pl, .ty, .ty_index, .br, .repeat => false,
         },
     };

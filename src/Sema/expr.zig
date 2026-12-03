@@ -148,15 +148,17 @@ fn inst(s: *Sema, b: *Block, i: Inst.Index) Allocator.Error!Value {
         .decl_ref => declRef(s, b, data.decl_tok.decl, src),
         .pos => lower(s, b, data.un_node.operand),
         .neg, .not, .bit_not => unary(s, b, tag, data.un_node.operand, src),
-        .red_and, .red_nand, .red_or, .red_nor => {
-            try s.fail(.E0348, unit.file, src, "", .{});
+        .red_and, .red_nand, .red_or, .red_nor, .red_xor, .red_xnor => {
+            // §4.2.1: a real operand has no bits to fold (E0319 names it).
+            const v = try lower(s, b, data.un_node.operand);
+            if (v.ty != .integer) {
+                try s.fail(.E0319, unit.file, src, "got a {t}", .{v.ty});
+                return poison;
+            }
+            try s.fail(if (tag == .red_xor or tag == .red_xnor) .E0320 else .E0348, unit.file, src, "", .{});
             return poison;
         },
-        .red_xor, .red_xnor => {
-            try s.fail(.E0320, unit.file, src, "", .{});
-            return poison;
-        },
-        .add, .sub, .mul, .div, .mod, .pow, .shl, .shr, .ashl, .ashr, .lt, .gt, .lte, .gte, .eq, .neq, .case_eq, .case_neq, .bit_and, .bit_or, .bit_xor, .bit_xnor => binary(s, b, tag, decl.payloadOf(vir, Inst.Bin, i), src),
+        .add, .sub, .mul, .div, .mod, .pow, .shl, .shr, .ashl, .ashr, .lt, .gt, .lte, .gte, .eq, .neq, .case_eq, .case_neq, .bit_and, .bit_or, .bit_xor, .bit_xnor => binaryChain(s, b, i),
         .bool_and, .bool_or => shortCircuit(s, b, tag == .bool_and, decl.payloadOf(vir, Inst.Bin, i)),
         .ternary => ternary(s, b, decl.payloadOf(vir, Inst.Triple, i)),
         .call_sys => syscall.lower(s, b, decl.payloadOf(vir, Inst.SysCall, i), src),
@@ -293,10 +295,47 @@ fn unify(a: Sema.Ty, b: Sema.Ty) Sema.Ty {
     return if (a == .real or b == .real) .real else .integer;
 }
 
-fn binary(s: *Sema, b: *Block, tag: Inst.Tag, bin: Inst.Bin, src: Inst.Ref) Allocator.Error!Value {
+fn isBinary(tag: Inst.Tag) bool {
+    return switch (tag) {
+        .add, .sub, .mul, .div, .mod, .pow, .shl, .shr, .ashl, .ashr, .lt, .gt, .lte, .gte, .eq, .neq, .case_eq, .case_neq, .bit_and, .bit_or, .bit_xor, .bit_xnor => true,
+        else => false, // else: no two-operand operator `binaryOf` lowers
+    };
+}
+
+/// A binary operator `top` and the left-leaning chain under it
+/// (`a + b + c + ...`), lowered by a loop: the chain's length is the
+/// source's, not a nesting, and does not count toward `depth_max`.
+fn binaryChain(s: *Sema, b: *Block, top: Inst.Index) Allocator.Error!Value {
+    const vir = b.unit.vir;
+    assert(isBinary(vir.instructions.items(.tag)[@backingInt(top)]));
+    var spine: std.ArrayList(Inst.Index) = .empty;
+    var at = top;
+    for (0..vir.instructions.len) |_| {
+        try spine.append(s.arena, at);
+        const l = decl.payloadOf(vir, Inst.Bin, at).lhs.toIndex() orelse break;
+        if (!isBinary(vir.instructions.items(.tag)[@backingInt(l)])) break;
+        at = l;
+    }
+    assert(spine.items.len != 0);
+    var v = try lower(s, b, decl.payloadOf(vir, Inst.Bin, at).lhs);
+    const outer = s.expr_src;
+    defer s.expr_src = outer;
+    var k = spine.items.len;
+    while (k > 0) {
+        k -= 1;
+        const n = spine.items[k];
+        const bin = decl.payloadOf(vir, Inst.Bin, n);
+        const y = try lower(s, b, bin.rhs);
+        s.expr_src = n.toRef();
+        v = try binaryOf(s, b, vir.instructions.items(.tag)[@backingInt(n)], v, y, bin, n.toRef());
+    }
+    return v;
+}
+
+/// Binary operator `tag` over its lowered operands `lx` and `ly` (`bin`
+/// its Vir operands, which the comparisons read for their widths).
+fn binaryOf(s: *Sema, b: *Block, tag: Inst.Tag, lx: Value, ly: Value, bin: Inst.Bin, src: Inst.Ref) Allocator.Error!Value {
     const file = b.unit.file;
-    const lx = try lower(s, b, bin.lhs);
-    const ly = try lower(s, b, bin.rhs);
     // §3.3 Table 3-3: two strings compare as strings.
     if (lx.ty == .string and ly.ty == .string) switch (tag) {
         .lt, .gt, .lte, .gte, .eq, .neq, .case_eq, .case_neq => return @import("string.zig").compare(s, b, tag, lx, ly),
@@ -305,7 +344,10 @@ fn binary(s: *Sema, b: *Block, tag: Inst.Tag, bin: Inst.Bin, src: Inst.Ref) Allo
     const x = try strNum(s, lx);
     const y = try strNum(s, ly);
     if (x.ty == .string or y.ty == .string) {
-        try s.fail(.E0321, file, src, "a string is not a number; §3.3 Table 3-3 gives it no arithmetic", .{});
+        switch (tag) {
+            .bit_and, .bit_or, .bit_xor, .bit_xnor, .shl, .shr, .ashl, .ashr => try s.fail(.E0322, file, src, "got a string and {t}", .{if (x.ty == .string) y.ty else x.ty}),
+            else => try s.fail(.E0321, file, src, "a string is not a number; §3.3 Table 3-3 gives it no arithmetic", .{}),
+        }
         return poison;
     }
     const real = unify(x.ty, y.ty) == .real;

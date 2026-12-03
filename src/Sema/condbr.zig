@@ -34,13 +34,16 @@ pub fn lower(s: *Sema, b: *Block, x: Inst.CondBr) Allocator.Error!void {
     const c = try expr.toBool(s, b, try expr.lower(s, b, x.cond));
     if (expr.constOf(s, c)) |k| return control.body(s, b, if (k.isTrue()) x.then else x.@"else");
     const rt: u32 = @intFromBool(!op.isStatic(s, c, 0));
+    const ps: u32 = @intFromBool(op.isParamStatic(s, c, 0));
     var then_b = b.child();
     then_b.conditional += 1;
     then_b.runtime += rt;
+    then_b.param_static += ps;
     try control.body(s, &then_b, x.then);
     var else_b = b.child();
     else_b.conditional += 1;
     else_b.runtime += rt;
+    else_b.param_static += ps;
     try control.body(s, &else_b, x.@"else");
     try control.ifElse(s, b, c, &then_b, &else_b);
 }

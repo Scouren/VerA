@@ -8,6 +8,7 @@
 //! - `pub fn on(s: *const Sema, hi: Node.Index, lo: Node.Index) bool`
 
 const std = @import("std");
+const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
 const vams = @import("vams");
 const Air = @import("air");
@@ -33,7 +34,10 @@ pub fn lower(s: *Sema, b: *Block, x: Inst.Triple, src: Inst.Ref) Allocator.Error
     const file = unit.file;
     if (b.restricted()) |ctx| return s.fail(.E0410, file, src, "not allowed in {s}", .{ctx});
     if (b.in_event) return s.fail(.E0411, file, src, "", .{});
-    if (b.conditional != 0 or b.loop != null) return s.fail(.E0412, file, src, "the condition is not a constant expression", .{});
+    // §5.6.7 under a condition elaboration folds (constants, parameters):
+    // the old side's `cond_depth`, which a folded `if` never raised.
+    assert(b.param_static <= b.conditional);
+    if (b.conditional != b.param_static or b.loop != null) return s.fail(.E0412, file, src, "the condition is not a constant expression", .{});
     if (b.nodiff) return s.fail(.E0526, file, src, "", .{});
     const lhs = (try access.accessCall(s, unit, x.a)) orelse return s.fail(.E0413, file, src, "", .{});
     if (!try probeOk(s, unit, x.b)) return s.fail(.E0414, file, src, "", .{});

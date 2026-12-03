@@ -56,7 +56,7 @@ pub fn element(s: *Sema, b: *Block, r: Inst.Ref, src: Inst.Ref) Allocator.Error!
             },
             .decl_ref => break decl.canonical(vir, vir.instructions.items(.data)[@backingInt(i)].decl_tok.decl),
             else => {
-                try s.fail(.E0512, b.unit.file, src, "a select of this is not lowered by Sema yet", .{});
+                try s.fail(.E0330, b.unit.file, src, "only `name[<index>]` is supported", .{});
                 return null;
             },
         }

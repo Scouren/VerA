@@ -91,8 +91,9 @@ pub fn lower(s: *Sema, b: *Block, c: Inst.SysCall, src: Inst.Ref) Allocator.Erro
         },
         .analog_op => return @import("op.zig").lower(s, b, tag, args, src),
         .kernel => unreachable, // routed above
+        // An event function has a value only inside `@()`.
         .event => {
-            try s.fail(.E0512, b.unit.file, src, "`{s}` is not lowered by Sema yet", .{name});
+            try s.fail(.E0701, b.unit.file, src, "", .{});
             return expr.poison;
         },
         .query, .convert, .random, .file_func => {

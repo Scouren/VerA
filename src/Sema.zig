@@ -330,6 +330,9 @@ pub const Block = struct {
     /// Inside an unrolled analog `for` over a genvar, with no run-time loop
     /// nearer (genfor.zig): a jump is E0440.
     analog_for: bool = false,
+    /// How many of `conditional` read only constants and parameters, which
+    /// elaboration folds (`op.isParamStatic`; §5.6.7's test).
+    param_static: u32 = 0,
 
     /// A loop's targets: the `block` a `break` leaves and the one a
     /// `continue` leaves (the step follows it).
@@ -348,7 +351,7 @@ pub const Block = struct {
 
     /// A child of `parent`: the same instance and restrictions, no instructions.
     pub fn child(parent: *Block) Block {
-        return .{ .parent = parent, .unit = parent.unit, .loop = parent.loop, .conditional = parent.conditional, .runtime = parent.runtime, .analog_initial = parent.analog_initial, .in_event = parent.in_event, .path = parent.path, .function = parent.function, .label = parent.label, .nodiff = parent.nodiff, .timepoint = parent.timepoint, .interp = parent.interp, .analog_for = parent.analog_for };
+        return .{ .parent = parent, .unit = parent.unit, .loop = parent.loop, .conditional = parent.conditional, .runtime = parent.runtime, .analog_initial = parent.analog_initial, .in_event = parent.in_event, .path = parent.path, .function = parent.function, .label = parent.label, .nodiff = parent.nodiff, .timepoint = parent.timepoint, .interp = parent.interp, .analog_for = parent.analog_for, .param_static = parent.param_static };
     }
 };
 

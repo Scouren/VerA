@@ -252,7 +252,8 @@ fn stmt(s: *Sema, b: *Block, i: Inst.Index, tag: Inst.Tag) Allocator.Error!void 
             try assignTo(s, b, x.lhs, try expr.lower(s, b, x.rhs), src);
         },
         .ret => {
-            const target = b.function orelse return s.fail(.E0512, unit.file, src, "`return` outside a function", .{});
+            // §5.11 `return` belongs to an analog function.
+            const target = b.function orelse return s.fail(.E0403, unit.file, src, "", .{});
             const r = vir.instructions.items(.data)[@backingInt(i)].un_node.operand;
             // §4.7.1 `return e;` assigns the function's return value first.
             if (r != .none) {
@@ -269,7 +270,7 @@ fn stmt(s: *Sema, b: *Block, i: Inst.Index, tag: Inst.Tag) Allocator.Error!void 
         .brk, .cont => {
             // §5.11 a jump never leaves an unrolled analog `for`.
             if (b.loop == null and b.analog_for) return s.fail(.E0440, unit.file, src, "`{s}`", .{if (tag == .brk) "break" else "continue"});
-            const l = b.loop orelse return s.fail(.E0512, unit.file, src, "`{s}` outside a loop", .{if (tag == .brk) "break" else "continue"});
+            const l = b.loop orelse return s.fail(.E0404, unit.file, src, "`{s}`", .{if (tag == .brk) "break" else "continue"});
             try br(s, b, if (tag == .brk) l.exit else l.cont, .none);
             // What follows a jump in the same body never runs.
             b.dead = true;
@@ -382,6 +383,8 @@ fn disable(s: *Sema, b: *Block, target: Inst.Ref, src: Inst.Ref) Allocator.Error
 /// §5.10 `@(event) s`: the event's flag guards `s`.
 fn eventWait(s: *Sema, b: *Block, x: Inst.EventWait, src: Inst.Ref) Allocator.Error!void {
     const file = b.unit.file;
+    // §4.7.1/§5.2.1 no event control in an analog function or `analog initial`.
+    if (b.restricted()) |ctx| return s.fail(.E0702, file, x.event, "not allowed in {s}", .{ctx});
     if (b.in_event) return s.fail(.E0703, file, src, "", .{});
     if (b.conditional != 0) try s.fail(.E0707, file, src, "", .{});
     // A later stage's diagnostic about the event (the testbench's W0750)
@@ -391,6 +394,8 @@ fn eventWait(s: *Sema, b: *Block, x: Inst.EventWait, src: Inst.Ref) Allocator.Er
     const event = eventExpr(s, b, x.event, src);
     s.expr_src = outer;
     const c = (try event) orelse return;
+    if (try timerRepeatsEffect(s, b, x)) |at|
+        try s.failRule(.{ .note = "the call's input changes after it was evaluated; replay would repeat its effects" }, .E0528, file, at, "", .{});
     var then_b = b.child();
     then_b.conditional += 1;
     then_b.runtime += 1;
@@ -398,6 +403,116 @@ fn eventWait(s: *Sema, b: *Block, x: Inst.EventWait, src: Inst.Ref) Allocator.Er
     try body(s, &then_b, x.body);
     var else_b = b.child();
     try ifElse(s, b, c, &then_b, &else_b);
+}
+
+/// The functions whose purity a timer judgement follows at most, nested.
+const pure_depth_max: u32 = 64;
+
+/// System calls a timer control may recompute: no argument written, no
+/// file, random or simulator state moved (the old `timerSystemPure`).
+const pure_calls = std.StaticStringMap(void).initComptime(.{
+    .{"$rtoi"},        .{"$itor"},         .{"$realtobits"},  .{"$bitstoreal"},     .{"$clog2"},
+    .{"$temperature"}, .{"$vt"},           .{"$mfactor"},     .{"$abstime"},        .{"$realtime"},
+    .{"$simparam"},    .{"$simparam$str"}, .{"$param_given"}, .{"$port_connected"},
+});
+
+/// §5.10.3.3 a `timer` whose control is recomputed after its body changed
+/// an input of a side-effecting function call in that control: the
+/// recomputation would repeat the call's effects (the old `timer.zig`
+/// replay, E0528). The call, or null.
+/// ponytail: "changed" is "written in the event body", not the old SSA
+/// comparison, and a function returning a literal is not exempted.
+fn timerRepeatsEffect(s: *Sema, b: *Block, x: Inst.EventWait) Allocator.Error!?Inst.Ref {
+    const vir = b.unit.vir;
+    const i = x.event.toIndex() orelse return null;
+    if (vir.instructions.items(.tag)[@backingInt(i)] != .call_sys) return null;
+    const c = decl.payloadOf(vir, Inst.SysCall, i);
+    if (!std.mem.eql(u8, vir.string(c.name), "timer")) return null;
+    var written: std.ArrayList(Inst.Index) = .empty;
+    try @import("discrete.zig").writes(vir, x.body, &written, s.arena, 0);
+    if (written.items.len == 0) return null;
+    const args = vir.list(Inst.Ref, c.args);
+    for (args[0..@min(args.len, 2)]) |a| if (try effectChanged(s, vir, a, written.items, 0)) |at| return at;
+    return null;
+}
+
+/// The first call under `r` to an impure function one of whose read
+/// actuals names a variable in `written`.
+fn effectChanged(s: *Sema, vir: *const Vir, r: Inst.Ref, written: []const Inst.Index, depth: u32) Allocator.Error!?Inst.Ref {
+    if (depth > expr.depth_max) return null;
+    const i = r.toIndex() orelse return null;
+    if (vir.instructions.items(.tag)[@backingInt(i)] == .call) if (@import("func.zig").calleeOf(vir, i)) |f| if (!pure(vir, f, 0)) {
+        const formals = vir.body(decl.payloadOf(vir, Inst.Function, f).formals);
+        for (vir.list(Inst.Ref, decl.payloadOf(vir, Inst.Call, i).args), 0..) |a, k| {
+            if (k < formals.len and decl.payloadOf(vir, Inst.Io, formals[k]).flags.dir == .output) continue;
+            if (readsAny(vir, a, written, 0)) return r;
+        }
+        return null; // its effects are kept, not recomputed
+    };
+    var ops: std.AutoHashMapUnmanaged(Inst.Index, void) = .empty;
+    try operands(s.arena, vir, i, &ops);
+    var it = ops.keyIterator();
+    while (it.next()) |o| if (try effectChanged(s, vir, o.*.toRef(), written, depth + 1)) |at| return at;
+    return null;
+}
+
+/// Whether `r` reads a variable in `written`.
+fn readsAny(vir: *const Vir, r: Inst.Ref, written: []const Inst.Index, depth: u32) bool {
+    if (depth > expr.depth_max) return false;
+    const i = r.toIndex() orelse return false;
+    const data = vir.instructions.items(.data)[@backingInt(i)];
+    switch (vir.instructions.items(.tag)[@backingInt(i)]) {
+        .decl_ref => return std.mem.findScalar(Inst.Index, written, decl.canonical(vir, data.decl_tok.decl)) != null,
+        .pos, .neg, .not, .bit_not => return readsAny(vir, data.un_node.operand, written, depth + 1),
+        .add, .sub, .mul, .div, .mod, .pow, .lt, .gt, .lte, .gte, .eq, .neq, .bit_and, .bit_or, .bit_xor, .bool_and, .bool_or, .elem => {
+            const x = decl.payloadOf(vir, Inst.Bin, i);
+            return readsAny(vir, x.lhs, written, depth + 1) or readsAny(vir, x.rhs, written, depth + 1);
+        },
+        .ternary => {
+            const t = decl.payloadOf(vir, Inst.Triple, i);
+            return readsAny(vir, t.a, written, depth + 1) or readsAny(vir, t.b, written, depth + 1) or readsAny(vir, t.c, written, depth + 1);
+        },
+        else => return false, // else: a literal, or a call (judged on its own)
+    }
+}
+
+/// Whether analog function `f` has no observable effect: every formal an
+/// input, and its body free of event controls, contributions, system calls
+/// outside `pure_calls` (§4.3 math included) and calls of impure functions.
+fn pure(vir: *const Vir, f: Inst.Index, depth: u32) bool {
+    if (depth > pure_depth_max) return false;
+    const fd = decl.payloadOf(vir, Inst.Function, f);
+    if (!fd.flags.analog) return false;
+    for (vir.body(fd.formals)) |formal| if (decl.payloadOf(vir, Inst.Io, formal).flags.dir != .input) return false;
+    return pureBody(vir, fd.body, depth, 0);
+}
+
+fn pureBody(vir: *const Vir, body_: Vir.Body, fdepth: u32, depth: u32) bool {
+    if (depth > expr.depth_max) return false;
+    for (vir.body(body_)) |i| {
+        const data = vir.instructions.items(.data)[@backingInt(i)];
+        switch (vir.instructions.items(.tag)[@backingInt(i)]) {
+            .event_wait, .contrib, .contrib_indirect, .trigger => return false,
+            .call_sys => {
+                const name = vir.string(decl.payloadOf(vir, Inst.SysCall, i).name);
+                const math = if (vams.SysFn.Tag.fromName(name)) |t| vams.SysFn.get(t).family == .math else false;
+                if (!math and !pure_calls.has(name)) return false;
+            },
+            .call => if (@import("func.zig").calleeOf(vir, i)) |g| if (!pure(vir, g, fdepth + 1)) return false,
+            inline else => |t| if (comptime Inst.dataKind(t) == .pl_node) {
+                const P = Inst.Payload(t);
+                if (P != void) {
+                    const p = vir.extraData(P, data.pl_node.payload_index);
+                    inline for (@typeInfo(P).@"struct".field_names) |name| {
+                        const F = @FieldType(P, name);
+                        if (F == Vir.Body and !pureBody(vir, @field(p, name), fdepth, depth + 1)) return false;
+                        if (F == Vir.List(Inst.Arm)) for (vir.list(Inst.Arm, @field(p, name))) |arm| if (!pureBody(vir, arm.body, fdepth, depth + 1)) return false;
+                    }
+                }
+            },
+        }
+    }
+    return true;
 }
 
 /// An event expression's flag: §5.10.2 `initial_step`/`final_step`, a
@@ -426,6 +541,11 @@ fn eventExpr(s: *Sema, b: *Block, r: vams.Vir.Inst.Ref, src: Inst.Ref) Allocator
         .call_sys => {
             const c = decl.payloadOf(vir, Inst.SysCall, i);
             const name = vir.string(c.name);
+            // §5.10.3.4 "only allowed in an initial or always block".
+            if (std.mem.eql(u8, name, "absdelta")) {
+                try s.fail(.E0513, b.unit.file, r, "", .{});
+                return null;
+            }
             const tag = vams.SysFn.Tag.fromName(name) orelse {
                 try s.fail(.E0706, b.unit.file, src, "", .{});
                 return null;
@@ -466,6 +586,11 @@ fn eventExpr(s: *Sema, b: *Block, r: vams.Vir.Inst.Ref, src: Inst.Ref) Allocator
                 return null;
             }
             return try expr.toBool(s, b, try expr.lower(s, b, r));
+        },
+        // §5.10.4 a name no declaration gives (AstGen leaves it a `str_ref`).
+        .str_ref => {
+            try s.fail(.E0705, b.unit.file, r, "`{s}`", .{vir.string(vir.instructions.items(.data)[@backingInt(i)].str_tok.start)});
+            return null;
         },
         else => {
             try s.fail(.E0512, b.unit.file, src, "this event expression is not lowered by Sema yet", .{});

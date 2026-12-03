@@ -13,9 +13,7 @@ unlisted E1004 # DG9
 unlisted E1099 # DG9
 unlisted E1101 # DG9
 unlisted W0250 # DG9
-unlisted W1051 # DG6
 unlisted W1098 # DG9
-unlisted W1105 # DG6
 misuse tests/conformance/tests/spice/reject_spice_binned_model.va # DG7
 misuse tests/conformance/tests/spice/reject_spice_expression_value.va # DG7
 misuse tests/conformance/tests/spice/reject_spice_fet_card_model_has_no_behaviour.va # DG7

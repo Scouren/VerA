@@ -172,15 +172,21 @@ fn decodeVerdict(arena: Allocator, v: []const u8, paths: []const []const u8) !?V
     return .{ .text = try memo.decodeText(arena, v[1..], paths), .storable = true };
 }
 
+/// Most bytes captured from a tiebreaker child's stdout or stderr (matching `judge.written`).
+const output_max = 1 << 26;
+
 fn child(arena: Allocator, io: Io, env: *const std.process.Environ.Map, work: []const u8, argv: []const []const u8) !Out {
     assert(argv.len != 0);
     const r = std.process.run(arena, io, .{
         .argv = argv,
         .cwd = .{ .path = work },
         .environ_map = env,
+        .stdout_limit = .limited(output_max),
+        .stderr_limit = .limited(output_max),
         .timeout = .{ .duration = .{ .raw = .fromSeconds(timeout_s), .clock = .awake } },
     }) catch |e| switch (e) {
         error.Timeout => return .{ .status = 255, .stdout = "", .stderr = "timed out" },
+        error.StreamTooLong => return .{ .status = 255, .stdout = "", .stderr = "output limit exceeded" },
         else => return e,
     };
     return .{ .status = switch (r.term) {

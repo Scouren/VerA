@@ -7,35 +7,10 @@ verilog-a/ch01_intro/flow_signal_flow.va point 0: row 1: old 2.000578565135318e0
 verilog-a/ch01_intro/signal_flow_single_nature_contributions.va point 0: row 2: old -1.1524062148530296e0, new -4.6680035262893504e-1
 verilog-a/ch03_data_types/dependent_control_unknown_local.va codegen: parameter `amount`'s default does not fold
 verilog-a/ch05_analog_behavior/batch_per_instance_state.va codegen: a §5.6.1.2 path latch (`path_prev`)
-verilog-a/ch05_analog_behavior/held_through_output_actual_seed_and_scan.va codegen: a call of `$random`
 verilog-a/ch05_analog_behavior/static_switch_elision.va point 0: row 0: old -1.2127341526823923e0, new -2.7449707269606796e0
 verilog-a/ch06_hierarchy/generate_if_instantiates_one_arm.va the display sites differ in number: only the old has site 1
 verilog-a/ch06_hierarchy/if_generate_values_drive_paramset_selection.va the display sites differ in number: only the old has site 3
-verilog-a/ch09_system_tasks/arandom.va codegen: a call of `$arandom`
-verilog-a/ch09_system_tasks/arandom_no_seed.va codegen: a call of `$arandom`
 verilog-a/ch09_system_tasks/binding_detection.va the new device does not build: n8.zig:146: unused local constant
-verilog-a/ch09_system_tasks/dist_chi_square.va codegen: a call of `$dist_chi_square`
-verilog-a/ch09_system_tasks/dist_erlang.va codegen: a call of `$dist_erlang`
-verilog-a/ch09_system_tasks/dist_exponential.va codegen: a call of `$dist_exponential`
-verilog-a/ch09_system_tasks/dist_ieee1364_reference_digits.va codegen: a call of `$dist_normal`
-verilog-a/ch09_system_tasks/dist_poisson.va codegen: a call of `$dist_poisson`
-verilog-a/ch09_system_tasks/dist_t.va codegen: a call of `$dist_t`
-verilog-a/ch09_system_tasks/dist_uniform.va codegen: a call of `$dist_uniform`
-verilog-a/ch09_system_tasks/distribution.va codegen: a call of `$dist_normal`
-verilog-a/ch09_system_tasks/random.va codegen: a call of `$random`
-verilog-a/ch09_system_tasks/random_ieee1364_digits.va codegen: a call of `$random`
-verilog-a/ch09_system_tasks/random_no_seed.va codegen: a call of `$random`
-verilog-a/ch09_system_tasks/rdist_chi_square.va codegen: a call of `$rdist_chi_square`
-verilog-a/ch09_system_tasks/rdist_erlang.va codegen: a call of `$rdist_erlang`
-verilog-a/ch09_system_tasks/rdist_exponential.va codegen: a call of `$rdist_exponential`
-verilog-a/ch09_system_tasks/rdist_normal.va codegen: a call of `$rdist_normal`
-verilog-a/ch09_system_tasks/rdist_poisson.va codegen: a call of `$rdist_poisson`
-verilog-a/ch09_system_tasks/rdist_positive_mean_at_run_time.va codegen: a call of `$rdist_exponential`
-verilog-a/ch09_system_tasks/rdist_t.va codegen: a call of `$rdist_t`
-verilog-a/ch09_system_tasks/rdist_zero_mean_at_run_time_is_an_error.va codegen: a call of `$rdist_exponential`
-verilog-a/ch09_system_tasks/real_distribution.va codegen: a call of `$rdist_uniform`
-verilog-a/ch09_system_tasks/rng_reference_large_count.va codegen: a call of `$rdist_chi_square`
-verilog-a/ch09_system_tasks/rng_short_circuit.va codegen: a call of `$rdist_exponential`
 verilog-a/ch10_directives/compact_modeling_macro_implies_its_extensions.va the new device does not build: n6.zig:75: unused local constant
 verilog-a/combined/optional_port_environment.va the new device does not build: n20.zig:56: unused local constant
 verilog-ams/ch09_system_tasks/error_in_analog_initial_stops_after_initialization.va point 1: display record value 1: old 2e0, new 0e0

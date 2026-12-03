@@ -27,6 +27,7 @@ const Liveness = @import("Liveness.zig");
 const say = @import("say.zig");
 const status = @import("status.zig");
 const systf = @import("systf.zig");
+const random = @import("random.zig");
 const strings = @import("strings.zig");
 const Real = Function.Real;
 const Ref = Air.Inst.Ref;
@@ -311,6 +312,24 @@ pub fn gen(f: *Function, inst: Air.Inst.Index, tag: SysFn.Tag, args: []const Ref
         .cross => try ops.gen(f, inst, .cross, args),
         .above => try ops.gen(f, inst, .above, args),
         .timer => try ops.gen(f, inst, .timer, args),
+        // §9.13 random numbers and distributions (`random.zig`).
+        .@"$random",
+        .@"$arandom",
+        .@"$dist_uniform",
+        .@"$dist_normal",
+        .@"$dist_exponential",
+        .@"$dist_poisson",
+        .@"$dist_chi_square",
+        .@"$dist_t",
+        .@"$dist_erlang",
+        .@"$rdist_uniform",
+        .@"$rdist_normal",
+        .@"$rdist_exponential",
+        .@"$rdist_poisson",
+        .@"$rdist_chi_square",
+        .@"$rdist_t",
+        .@"$rdist_erlang",
+        => try random.gen(f, inst, tag, args),
         else => {
             if (SysFn.get(tag).family == .file_func) return fileZero(f, inst);
             // §3.3/§9.5.3/§9.5.4.2/§9.15 the string calls (`strings.zig`).

@@ -109,23 +109,21 @@ test "a diode and its junction charge: the device parses and imports its kernels
     try std.testing.expect(std.mem.find(u8, text, "fn zLog10") == null);
 }
 
-test "a construct the backend does not spell yet fails with its name, never writes a device" {
-    // §9.13 a draw moves the seed a later evaluation reads, so it is an
-    // effect `core` must run; this backend has no rng state yet.
+test "a construct the backend refuses fails with its reason, never writes a device" {
+    // §4.5.11 a filter whose denominator is identically zero is refused (`ops/filter.zig`).
     const gpa = std.testing.allocator;
     var r = try emit(gpa,
         \\module d(a, c);
         \\  inout a, c;
         \\  electrical a, c;
-        \\  integer seed;
         \\  analog begin
-        \\    I(a, c) <+ V(a, c) * $random(seed);
+        \\    I(a, c) <+ laplace_nd(V(a, c), '{1.0}, '{0.0});
         \\  end
         \\endmodule
     );
     defer r.deinit(gpa);
     try std.testing.expect(r == .fail);
-    try std.testing.expect(std.mem.find(u8, r.fail, "$random") != null);
+    try std.testing.expect(std.mem.find(u8, r.fail, "denominator") != null);
 }
 
 test "a print's operands are dead in the residual and live in `say`" {
@@ -381,5 +379,71 @@ test "T20 §12.22.2 user system task: .task, .outs bitmask and zsh.output pass A
             std.debug.print("missing `{s}` in\n{s}\n", .{ want, text });
             return error.TestExpectedText;
         }
+    }
+}
+
+test "§9.13 random: omitted, explicit variable, held-only, and constant/parameter seeds pass AstGen" {
+    const gpa = std.testing.allocator;
+    // Omitted seeds: per-site `rng<k>__seed` with 1 + 7919*ordinal and stateCtl commit/revert.
+    {
+        var r = try emit(gpa,
+            \\module d(a, c);
+            \\  inout a, c;
+            \\  electrical a, c;
+            \\  integer x, y;
+            \\  analog begin
+            \\    x = $random;
+            \\    y = $arandom;
+            \\    $strobe("%d %d", x, y);
+            \\    I(a, c) <+ V(a, c) + x + y;
+            \\  end
+            \\endmodule
+        );
+        defer r.deinit(gpa);
+        try expectAstGen(gpa, r.ok.text);
+        try std.testing.expect(std.mem.find(u8, r.ok.text, "rng0__seed: i32 = 1,") != null);
+        try std.testing.expect(std.mem.find(u8, r.ok.text, "rng1__seed: i32 = 7920,") != null);
+        try std.testing.expect(std.mem.find(u8, r.ok.text, "state.rng0__seed = inst.rng0__seed;") != null);
+        try std.testing.expect(std.mem.find(u8, r.ok.text, "inst.rng0__seed = state.rng0__seed;") != null);
+    }
+    // Held seed written ONLY by `$random(seed)` inside an event (must be `var`, not `const`).
+    {
+        var r = try emit(gpa,
+            \\module d(a, c);
+            \\  inout a, c;
+            \\  electrical a, c;
+            \\  integer seed = 7;
+            \\  integer r;
+            \\  analog begin
+            \\    @(timer(0, 1n)) r = $random(seed);
+            \\    $strobe("%d %d", r, seed);
+            \\    I(a, c) <+ V(a, c) + r;
+            \\  end
+            \\endmodule
+        );
+        defer r.deinit(gpa);
+        try expectAstGen(gpa, r.ok.text);
+        try std.testing.expect(std.mem.find(u8, r.ok.text, "K.rng.zRngRandNext(zr_s)") != null);
+    }
+    // Constant/parameter seed: internal seed + ready latch in Instance/State/Core/say.
+    {
+        var r = try emit(gpa,
+            \\module d(a, c);
+            \\  inout a, c;
+            \\  electrical a, c;
+            \\  parameter integer pseed = 7;
+            \\  integer x, y;
+            \\  analog begin
+            \\    x = $arandom(7);
+            \\    y = $arandom(pseed);
+            \\    $strobe("%d %d", x, y);
+            \\    I(a, c) <+ V(a, c) + x + y;
+            \\  end
+            \\endmodule
+        );
+        defer r.deinit(gpa);
+        try expectAstGen(gpa, r.ok.text);
+        try std.testing.expect(std.mem.find(u8, r.ok.text, "rng0__ready: bool = false,") != null);
+        try std.testing.expect(std.mem.find(u8, r.ok.text, "rng1__ready: bool = false,") != null);
     }
 }

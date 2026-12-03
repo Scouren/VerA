@@ -18,8 +18,9 @@
 //! - `pub fn fields(k: Kind) []const ops.Field`, `pub fn controls(k: Kind) usize`
 //! - `pub fn control(f: *Function, k: Kind, args: []const Air.Inst.Ref, j: usize) DeclGen.Error!void`
 //! - `pub fn located(dg: *const DeclGen, args: []const Air.Inst.Ref) bool`, `pub fn anyLocated(dg: *const DeclGen) bool`
+//! - `pub fn latest(dg: *const DeclGen, call: Air.Inst.Index) ?Air.Device.Timer`
 //! - `pub fn genValue(f: *Function, k: usize, kind: Kind, args: []const Air.Inst.Ref) DeclGen.Error!void`
-//! - `pub fn genAccept(dg: *DeclGen, w: *std.Io.Writer, k: usize, kind: Kind, located: bool) DeclGen.Error!void`
+//! - `pub fn genAccept(dg: *DeclGen, w: *std.Io.Writer, k: usize, kind: Kind, flag: bool) DeclGen.Error!void`
 //! - `pub fn genBreakpoints(dg: *DeclGen, w: *std.Io.Writer) DeclGen.Error!void`
 
 const std = @import("std");
@@ -102,6 +103,14 @@ pub fn located(dg: *const DeclGen, args: []const Ref) bool {
     };
 }
 
+/// §5.10.3.3 the slots of timer `call`'s controls as they are when the analog
+/// blocks end, or null when nothing assigns what they read after the event.
+pub fn latest(dg: *const DeclGen, call: Air.Inst.Index) ?Air.Device.Timer {
+    return for (dg.device.timers.items) |t| {
+        if (t.call == call) break t;
+    } else null;
+}
+
 /// Whether some `cross` site is `located`: then `Instance` has
 /// `vera_cross_retry__`.
 pub fn anyLocated(dg: *const DeclGen) bool {
@@ -156,13 +165,14 @@ pub fn genValue(f: *Function, k: usize, kind: Kind, args: []const Ref) Error!voi
 }
 
 /// Site `k`'s accepted step: only the history moves (`core` raised the
-/// event already); `enable` gates the event, not the record.
-pub fn genAccept(dg: *DeclGen, w: *std.Io.Writer, k: usize, kind: Kind, loc: bool) Error!void {
+/// event already); `enable` gates the event, not the record. `flag`: a
+/// `cross` is `located`, a `timer` has `latest` controls.
+pub fn genAccept(dg: *DeclGen, w: *std.Io.Writer, k: usize, kind: Kind, flag: bool) Error!void {
     switch (kind) {
         .cross, .above => {
             // §5.10.3.1 a crossing this step found outside its own box: the
             // earliest time inside it, read against `__prev` before it moves.
-            if (loc) try dg.print(w,
+            if (flag) try dg.print(w,
                 \\    if (sim.kind == .tran and sim.dt > 0.0 and K.ops.zCrossDir(m.o{0d}c0, inst.op{0d}__prev, m.o{0d}.val())) if (K.ops.zCrossRetry(inst.op{0d}__prev, m.o{0d}.val(), sim.t, sim.dt, m.o{0d}c1, m.o{0d}c2)) |r| {{
                 \\        inst.vera_cross_retry__ = @min(inst.vera_cross_retry__, r);
                 \\    }};
@@ -172,14 +182,17 @@ pub fn genAccept(dg: *DeclGen, w: *std.Io.Writer, k: usize, kind: Kind, loc: boo
         },
         // §5.10.3.3 the latest start and period define the absolute grid,
         // counted from start, advancing even while enable suppresses delivery.
-        // `zTimerNext` takes the deadline this point was judged by (#136).
+        // `zTimerNext` takes the deadline this point was judged by (#136)
+        // beside the controls as the body left them (`Air.Device.timers`).
         .timer => try dg.print(w,
-            \\    inst.op{0d}__next = K.ops.zTimerNext(m.o{0d}.val(), m.o{0d}c0, sim.t, contract.timeTol(sim.t, sim.dt), m.o{0d}c1, m.o{0d}.val(), m.o{0d}c0, K.ops.zTimerPending(m.o{0d}.val(), m.o{0d}c0, sim.t, inst.op{0d}__start, inst.op{0d}__per, inst.op{0d}__next));
-            \\    inst.op{0d}__tol = K.ops.zTimerSlack(inst.op{0d}__next, m.o{0d}c0, sim.t, m.o{0d}c1);
-            \\    inst.op{0d}__start = m.o{0d}.val();
-            \\    inst.op{0d}__per = m.o{0d}c0;
+            \\    const start{0d} = m.o{0d}{1s}.val();
+            \\    const per{0d} = m.o{0d}{2s};
+            \\    inst.op{0d}__next = K.ops.zTimerNext(start{0d}, per{0d}, sim.t, contract.timeTol(sim.t, sim.dt), m.o{0d}c1, m.o{0d}.val(), m.o{0d}c0, K.ops.zTimerPending(m.o{0d}.val(), m.o{0d}c0, sim.t, inst.op{0d}__start, inst.op{0d}__per, inst.op{0d}__next));
+            \\    inst.op{0d}__tol = K.ops.zTimerSlack(inst.op{0d}__next, per{0d}, sim.t, m.o{0d}c1);
+            \\    inst.op{0d}__start = start{0d};
+            \\    inst.op{0d}__per = per{0d};
             \\
-        , .{k}),
+        , .{ k, if (flag) "s" else "", if (flag) "p.val()" else "c0" }),
     }
 }
 

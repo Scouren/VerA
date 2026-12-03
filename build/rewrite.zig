@@ -186,6 +186,7 @@ fn codegenHosts(g: Graph, step: *Build.Step) void {
     const Host = struct { host: []const u8, va: []const u8 };
     const hosts = [_]Host{
         .{ .host = "tests/host/integer_param_host.zig", .va = "tests/conformance/tests/verilog-a/ch03_data_types/integer_param_low32.va" },
+        .{ .host = "tests/host/noise_psd_host.zig", .va = "tests/host/noise_psd.va" },
     };
     const names = [_][]const u8{ "sema", "air", "intern_pool", "vams", "codegen", "frontend", "diag", "vera" };
     var imports: [names.len]Build.Module.Import = undefined;

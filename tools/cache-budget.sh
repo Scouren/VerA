@@ -55,6 +55,11 @@ if [ "${1:-}" = selftest ]; then
   setup
   run || fail=1
   [ -e "$T/g/o/x/f" ] && [ -e "$T/g/vera-codegen/o/a/f" ] || { echo "FAIL: under budget, changed" >&2; fail=1; }
+  setup
+  head -c 4096 /dev/zero > "$T/root/.zig-cache/f"
+  VERA_BUDGET_ZIG_CACHE=1 run || fail=1
+  [ ! -e "$T/root/.zig-cache/f" ] || { echo "FAIL: .zig-cache over budget, not rotated" >&2; fail=1; }
+  [ -d "$T/root/.zig-cache" ] || { echo "FAIL: rotation left the worktrees' .zig-cache links dangling" >&2; fail=1; }
   rm -rf "$T"
   exit $fail
 fi
@@ -70,14 +75,14 @@ fi
 # under it, so one cwd prefix check covers the checkout and every worktree.
 root=$(dirname "$zig_cache")
 
-# Named capacities (bytes). .zig-cache's 80 GiB came from the lead (a full
-# gate from an empty cache, so one gate's own footprint never triggers a
-# rotation); global and vera-codegen are starting points, not fit to a
+# Named capacities (bytes). .zig-cache's 30 GiB is the user's call
+# (2026-12-03: the disk is shared, so clean often): past it the next idle
+# moment rotates, and the step after that builds cold; global and vera-codegen are starting points, not fit to a
 # measured growth curve. Retune here, never by hand on the box. The
 # VERA_BUDGET_* overrides exist only so a scratch-cache test can use a
 # small, fast-to-build tree instead of real-sized dummy data; build-slot.sh
 # never sets them.
-budget_zig_cache=${VERA_BUDGET_ZIG_CACHE:-$((80 * 1024 * 1024 * 1024))}
+budget_zig_cache=${VERA_BUDGET_ZIG_CACHE:-$((30 * 1024 * 1024 * 1024))}
 budget_global_cache=${VERA_BUDGET_GLOBAL_CACHE:-$((20 * 1024 * 1024 * 1024))}
 budget_codegen=${VERA_BUDGET_CODEGEN:-$((10 * 1024 * 1024 * 1024))}
 
@@ -135,6 +140,7 @@ rotate_if_over() {
     mv "$path.$keep.$$" "$path/$keep"
   else
     mv "$path" "$aside"
+    mkdir -p "$path" # the worktrees' `.zig-cache` links point here
   fi
   exec {ofd}>&-
   nohup rm -rf "$aside" >/dev/null 2>&1 &

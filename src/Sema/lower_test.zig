@@ -970,3 +970,47 @@ test "Annex F.2.1 an out-of-context declaration declares no net of its own" {
         \\endmodule
     , &.{"a"});
 }
+
+test "§7.2.2 a child port on a parent variable or a digital-owned net is no node" {
+    // specify_paths_design_runs.va's `reg a` and real_value_inout_port_accepted.va's
+    // `wreal w` (the old flattener renames the port to the parent's name).
+    try expectNets(
+        \\module kid(a); input a; endmodule
+        \\module top(p); inout p; electrical p;
+        \\  reg a;
+        \\  kid u(a);
+        \\  analog I(p) <+ V(p);
+        \\endmodule
+    , &.{"p"});
+    try expectNets(
+        \\module top(p); inout p; electrical p;
+        \\  wreal w;
+        \\  io u(w);
+        \\  analog I(p) <+ w * V(p);
+        \\endmodule
+        \\module io(p); inout wreal p; assign p = 2.25; endmodule
+    , &.{"p"});
+}
+
+test "§7.8.5.1 a primitive terminal's connect module has its discrete net" {
+    // digital_primitive_on_mixed_net_with_default_discipline.va: the old
+    // `insert.plan` adds the bridge's segment net after the declared ones.
+    // `default_discipline logic` over the whole source, as the fixture's.
+    var o = try lowerWith(
+        \\discipline logic; domain discrete; enddiscipline
+        \\connectmodule br(d, e); inout d, e; logic d; electrical e; endmodule
+        \\module top(p, n); inout p, n; electrical p, n;
+        \\  wire a, b;
+        \\  and g1(p, a, b);
+        \\  analog I(p, n) <+ 0.0;
+        \\endmodule
+        \\connectrules r; connect br; endconnectrules
+    , .{ .disciplines = &.{.{ .at = 0, .qualifier = null, .discipline = "logic" }} });
+    defer o.deinit();
+    const d = &(o.analysis orelse return error.TestUnexpectedResult).device;
+    var last: []const u8 = "";
+    for (d.nodes.items(.name), d.nodes.items(.kind)) |n, k| if (k == .net) {
+        last = o.zcu.intern_pool.stringToSlice(n);
+    };
+    try std.testing.expectEqualStrings("p__br__logic.d", last);
+}

@@ -151,6 +151,8 @@ pub fn assignTo(s: *Sema, b: *Block, lhs_ref: Inst.Ref, v: Sema.Value, src: Inst
     }
     const first = decl.canonical(vir, vir.instructions.items(.data)[@backingInt(lhs)].decl_tok.decl);
     const bind = b.unit.binds.get(first) orelse return s.fail(.E0512, b.unit.file, src, "an assignment to a name with no slot", .{});
+    // §3.4 a parameter is a constant: no statement assigns it.
+    if (bind == .param) return s.failRule(.{ .help = "declare a `real` variable if the value changes during the solve" }, .E0312, b.unit.file, lhs_ref, "`{s}`", .{vir.string(decl.nameOf(vir, first))});
     if (bind != .slot) return s.fail(.E0313, b.unit.file, src, "an assignment to a name that is not a variable", .{});
     if (try notIntegral(s, b, v, bind.slot.ty, src)) return;
     var r = try expr.coerce(s, b, v, bind.slot.ty);

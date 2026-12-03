@@ -112,6 +112,9 @@ timers: std.ArrayList(@import("Sema/timer.zig").Site) = .empty,
 timer_once: ?*@import("Sema/timer.zig").Once = null,
 /// The target of the `<+` whose right-hand side is being lowered (contrib.zig).
 contrib_target: ?@import("Sema/contrib.zig").Target = null,
+/// The `$limit` call of each `device.limit_sites` row, same index
+/// (limit.zig: `finish` and the seed plan report at it).
+limit_srcs: std.ArrayList(Analysis.Src) = .empty,
 /// §4.5.2 operator unknowns minted so far, the `<k>` of `ddt$<k>` (op.zig).
 op_states: u32 = 0,
 /// The slots whose last assignment so far is a static value, and the

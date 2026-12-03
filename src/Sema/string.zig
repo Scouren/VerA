@@ -14,6 +14,7 @@
 //! - `pub fn read(s: *Sema, b: *Block, tag: SysFn.Tag, first: usize, args: []const Inst.Ref, src: Inst.Ref) Allocator.Error!Value`
 //! - `pub fn simparamStr(s: *Sema, b: *Block, args: []const Inst.Ref) Allocator.Error!?Value`
 //! - `pub fn finish(s: *Sema, air: *const Air) Allocator.Error!void`: `Device.name` and `Device.str_caps`
+//! - `pub fn slotType(b: *Block, r: Inst.Ref) ?Sema.Ty`
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -523,7 +524,7 @@ fn badScanCode(fmt: []const u8) ?u8 {
 }
 
 /// The type of the variable (or array element) `r` names, or null.
-fn slotType(b: *Block, r: Inst.Ref) ?Sema.Ty {
+pub fn slotType(b: *Block, r: Inst.Ref) ?Sema.Ty {
     const vir = b.unit.vir;
     var at = r;
     for (0..64) |_| {

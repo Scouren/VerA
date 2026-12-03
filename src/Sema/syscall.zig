@@ -63,6 +63,12 @@ pub fn lower(s: *Sema, b: *Block, c: Inst.SysCall, src: Inst.Ref) Allocator.Erro
     };
     const info = SysFn.get(tag);
     if (try refuseContext(s, b, tag, src)) return expr.poison;
+    switch (info.family) {
+        // IEEE 1364 §17.1.1.1 gives a print's empty argument a meaning;
+        // operators and events judge their own.
+        .display, .file_out, .analog_op, .event => {},
+        else => if (!try writtenArgs(s, b, tag, args, src)) return expr.poison,
+    }
     // Each of these judges its own argument list, with its clause's codes.
     switch (tag) {
         .white_noise, .flicker_noise, .noise_table, .noise_table_log, .ac_stim => return @import("op.zig").noise(s, b, tag, args, src),
@@ -74,6 +80,7 @@ pub fn lower(s: *Sema, b: *Block, c: Inst.SysCall, src: Inst.Ref) Allocator.Erro
         try arity(s, b, tag, args.len, src);
         return expr.poison;
     }
+    if (try checkDescriptor(s, b, tag, args)) return expr.poison;
     // §9.5.4/§9.12 a reader assigns its destinations.
     if (readFrom(tag)) |first| return @import("string.zig").read(s, b, tag, first, args, src);
     switch (info.family) {
@@ -97,7 +104,21 @@ pub fn lower(s: *Sema, b: *Block, c: Inst.SysCall, src: Inst.Ref) Allocator.Erro
             // §3.4.7 the root reads an aliased system parameter's card row.
             if (@import("../Zcu.zig").SystemParam.fromName(name)) |k| if (s.sys_alias.get(k)) |row|
                 if (b.unit.instance == s.units.items[0].instance) return s.param_args.items[@backingInt(row)];
-            if (tag == .@"$param_given") if (try paramGiven(s, b, args)) |v| return v;
+            if (tag == .analysis and try refuseAnalysisArgs(s, b, args, src)) return expr.poison;
+            if (tag == .@"$param_given") {
+                // §9.19 the argument is a parameter identifier.
+                if (!isParamName(vir, args)) {
+                    try s.fail(.E0822, b.unit.file, if (args.len != 0 and args[0] != .none) args[0] else src, "$param_given requires a parameter identifier", .{});
+                    return expr.poison;
+                }
+                if (try paramGiven(s, b, args)) |v| return v;
+            }
+            // §9.5.1 Table 9-24: a literal type string names one of its forms.
+            if (tag == .@"$fopen" and args.len == 2 and args[1] != .none) if (try decl.foldRef(s, b.unit, args[1])) |ty| if (ty == .str and !@import("std_kernels").fopen_types.has(ty.str)) {
+                try s.failRule(.{ .part = .{ .arg = 1 } }, .E0889, b.unit.file, src, "`\"{s}\"`", .{ty.str});
+                return expr.poison;
+            };
+            if (tag == .@"$clog2" and try sign.clog2Check(s, b.unit, args[0], src)) return expr.poison;
             if ((tag == .@"$simparam" or tag == .@"$simparam$str") and try unknownSimparam(s, b, tag, args, src)) return expr.poison;
             if (tag == .@"$simparam") if (try simparamTimescale(s, b, args)) |v| return v;
             if (tag == .@"$simparam$str") if (try @import("string.zig").simparamStr(s, b, args)) |v| return v;
@@ -151,11 +172,19 @@ pub fn task(s: *Sema, b: *Block, c: Inst.SysCall, src: Inst.Ref) Allocator.Error
     if (tag == .@"$error" and b.analog_initial) try markInitError(s, b);
     const info = SysFn.get(tag);
     if (try refuseContext(s, b, tag, src)) return;
+    // §9.7.2 "The $stop task shall not be used within an analog initial block".
+    if (tag == .@"$stop" and b.analog_initial) return s.fail(.E0807, b.unit.file, src, "", .{});
     switch (info.family) {
         // Judged in `lower`, each with its clause's code.
         .math, .analog_op, .kernel, .random => {},
         else => if (!info.args.admits(args.len)) return arity(s, b, tag, args.len, src),
     }
+    if (try checkDescriptor(s, b, tag, args)) return;
+    // §9.7.3 `finish_number ::= 0 | 1 | 2`; `$fatal`'s leading string is its message.
+    if ((tag == .@"$fatal" or tag == .@"$finish") and args.len != 0 and args[0] != .none) if (try decl.foldRef(s, b.unit, args[0])) |fin| if (fin != .str) {
+        const n: i64 = fin.asIntExact() orelse -1;
+        if (n < 0 or n > 2) return s.failRule(.{ .part = .{ .arg = 0 } }, .E0824, b.unit.file, src, "`{t}`'s finish_number shall be 0, 1 or 2", .{tag});
+    };
     if (tag == .@"$sformat" or tag == .@"$swrite") return @import("string.zig").write(s, b, tag, args, src);
     if (readFrom(tag)) |first| {
         _ = try @import("string.zig").read(s, b, tag, first, args, src);
@@ -338,6 +367,79 @@ fn paramGiven(s: *Sema, b: *Block, args: []const Inst.Ref) Allocator.Error!?Valu
     return .{ .ref = .fromIntern(if (yes) InternPool.Index.one else InternPool.Index.zero), .ty = .integer };
 }
 
+/// A.8.2 an empty slot before a written argument would shift every later
+/// one (`$hypot(x, , y)`), and dropping trailing empty slots must leave an
+/// arity the row admits (E0894; the old `writtenArgs`). False after the
+/// diagnostic.
+fn writtenArgs(s: *Sema, b: *Block, tag: SysFn.Tag, args: []const Inst.Ref, src: Inst.Ref) Allocator.Error!bool {
+    var n = args.len;
+    while (n > 0 and args[n - 1] == .none) n -= 1;
+    assert(n <= args.len);
+    for (args[0..n], 1..) |a, pos| if (a == .none) {
+        try s.fail(.E0894, b.unit.file, src, "argument {d} of `{t}` is empty", .{ pos, tag });
+        return false;
+    };
+    if (n == args.len or SysFn.get(tag).args.admits(n)) return true;
+    try s.fail(.E0894, b.unit.file, src, "argument {d} of `{t}` is empty", .{ n + 1, tag });
+    return false;
+}
+
+/// §9.5.1/§9.5.2 a descriptor argument is "a 32-bit integer" (E0888): a
+/// real or string literal, or a variable of that type. True after the
+/// diagnostic.
+/// ponytail: a descriptor that is a real-valued expression (not a name or a literal) is not judged; thread the lowered Value if a fixture needs it
+fn checkDescriptor(s: *Sema, b: *Block, tag: SysFn.Tag, args: []const Inst.Ref) Allocator.Error!bool {
+    const k = SysFn.get(tag).fd;
+    if (k == SysFn.no_arg or k >= args.len) return false;
+    const i = args[k].toIndex() orelse return false;
+    const vir = b.unit.vir;
+    const ty: Sema.Ty = switch (vir.instructions.items(.tag)[@backingInt(i)]) {
+        .real => .real,
+        .str => .string,
+        else => @import("string.zig").slotType(b, args[k]) orelse return false,
+    };
+    const what = switch (ty) {
+        .integer => return false,
+        .real => "a real",
+        .string => "a string",
+    };
+    try s.fail(.E0888, b.unit.file, args[k], "`{t}`'s descriptor argument is {s}", .{ tag, what });
+    return true;
+}
+
+/// A.8.2 `analysis ( "id" {, "id"} )`: at least one argument, each a
+/// quoted name (E0574). True after the diagnostic.
+fn refuseAnalysisArgs(s: *Sema, b: *Block, args: []const Inst.Ref, src: Inst.Ref) Allocator.Error!bool {
+    const vir = b.unit.vir;
+    if (args.len == 0) {
+        try s.fail(.E0574, b.unit.file, src, "`analysis()` names no analysis", .{});
+        return true;
+    }
+    for (args, 0..) |a, k| {
+        const i = a.toIndex() orelse {
+            try s.failRule(.{ .part = .{ .arg = @intCast(k) } }, .E0574, b.unit.file, src, "each argument of `analysis()` is a quoted analysis name", .{});
+            return true;
+        };
+        if (vir.instructions.items(.tag)[@backingInt(i)] == .str) continue;
+        try s.failRule(.{ .part = .{ .arg = @intCast(k) } }, .E0574, b.unit.file, src, "each argument of `analysis()` is a quoted analysis name", .{});
+        return true;
+    }
+    return false;
+}
+
+/// Whether `args` is one name of a parameter (or genvar), §9.19's
+/// `$param_given` argument.
+fn isParamName(vir: *const Vir, args: []const Inst.Ref) bool {
+    if (args.len != 1) return false;
+    const i = args[0].toIndex() orelse return false;
+    if (vir.instructions.items(.tag)[@backingInt(i)] != .decl_ref) return false;
+    const d = decl.canonical(vir, vir.instructions.items(.data)[@backingInt(i)].decl_tok.decl);
+    return switch (vir.instructions.items(.tag)[@backingInt(d)]) {
+        .param, .aliasparam, .genvar => true,
+        else => false, // else: a variable, net or port is no parameter
+    };
+}
+
 /// A call of `tag` with `n` arguments, which its row does not admit: a
 /// §4.3 function or §4.5 operator is E0506, any other system call E0887
 /// (the old `checkArity`).
@@ -445,6 +547,16 @@ fn refuseContext(s: *Sema, b: *Block, tag: SysFn.Tag, src: Inst.Ref) Allocator.E
 
 /// `refuseContext` for a spelling of `SysFn.foreign`.
 fn refuseForeign(s: *Sema, b: *Block, name: []const u8, src: Inst.Ref) Allocator.Error!bool {
+    // Annex G Table G.1: the v1.0 spelling of `limexp`.
+    if (std.mem.eql(u8, name, "$limexp")) {
+        try s.failRule(.{ .help = "did you mean `limexp`?" }, .E0808, b.unit.file, src, "`$limexp`", .{});
+        return true;
+    }
+    // A name VerA mints for its own rewrites.
+    if (SysFn.reserved.has(name)) {
+        try s.fail(.E1014, b.unit.file, src, "`{s}`", .{name});
+        return true;
+    }
     return refuseIn(s, b, SysFn.foreign.get(name) orelse return false, name, src);
 }
 

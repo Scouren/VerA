@@ -11,6 +11,8 @@
 //! Contents:
 //! - `pub fn operands(s: *Sema, b: *Block, skip: usize, args: []const Inst.Ref, vals: []Value, src: Inst.Ref) Allocator.Error!void`
 //! - `pub fn skipOf(tag: SysFn.Tag, vals: []const Value) usize`
+//! - `pub fn shortfall(vir: *const Vir, args: []const Inst.Ref) ?[2]usize`
+//! - `pub fn rangeWidth(s: *Sema, unit: *Unit, range: Vir.Body) Allocator.Error!?u64`
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -142,6 +144,24 @@ fn pairing(s: *Sema, b: *Block, vals: []const Value, src: Inst.Ref) Allocator.Er
     while (nextConv(fmt, &i)) |c| need += @intFromBool(consumes(c.letter));
     const have = vals.len - (at + 1);
     if (have < need) try s.fail(.E0810, b.unit.file, src, "the format string has {d} consuming format specifiers but {d} arguments follow it", .{ need, have });
+}
+
+/// §9.4.3's pairing over a call's source arguments, in the digital
+/// context: the first string literal is the format; its consuming
+/// conversions against the arguments after it. Null when no literal is the
+/// format or the supply suffices; else `{ need, have }`.
+pub fn shortfall(vir: *const Vir, args: []const Inst.Ref) ?[2]usize {
+    const at, const fmt = for (args, 0..) |a, k| {
+        const i = a.toIndex() orelse continue;
+        if (vir.instructions.items(.tag)[@backingInt(i)] != .str) continue;
+        const d = vir.instructions.items(.data)[@backingInt(i)].str;
+        break .{ k, vir.string_bytes[@backingInt(d.start)..][0..d.len] };
+    } else return null;
+    var need: usize = 0;
+    var i: usize = 0;
+    while (nextConv(fmt, &i)) |c| need += @intFromBool(consumes(c.letter));
+    const have = args.len - (at + 1);
+    return if (have < need) .{ need, have } else null;
 }
 
 /// The constant string `v` is, or null.
@@ -276,7 +296,7 @@ fn declSize(s: *Sema, unit: *Unit, d: Inst.Index, depth: u32) Allocator.Error!?I
 }
 
 /// `[msb:lsb]`'s width, or null when a bound does not fold.
-fn rangeWidth(s: *Sema, unit: *Unit, range: Vir.Body) Allocator.Error!?u64 {
+pub fn rangeWidth(s: *Sema, unit: *Unit, range: Vir.Body) Allocator.Error!?u64 {
     const r = unit.vir.body(range);
     const bin = decl.payloadOf(unit.vir, Inst.Bin, r[r.len - 1]);
     const msb = ((try decl.foldRef(s, unit, bin.lhs)) orelse return null).asIntExact() orelse return null;

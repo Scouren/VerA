@@ -58,6 +58,13 @@ pub fn declare(s: *Sema, unit: *Unit) Allocator.Error!void {
         if (vir.instructions.items(.tag)[@backingInt(i)] != .param) continue;
         defer at += 1;
         const p = decl.payloadOf(vir, Inst.Param, i);
+        // §9.14 a `$clog2` in a default is judged as in an analog block.
+        for (vir.body(p.value)) |e| {
+            if (vir.instructions.items(.tag)[@backingInt(e)] != .call_sys) continue;
+            const c = decl.payloadOf(vir, Inst.SysCall, e);
+            const cargs = vir.list(Inst.Ref, c.args);
+            if (cargs.len == 1 and std.mem.eql(u8, vir.string(c.name), "$clog2")) _ = try @import("sign.zig").clog2Check(s, unit, cargs[0], e.toRef());
+        }
         const ty: Device.Param.Type = switch (p.flags.storage) {
             .real, .realtime => .real,
             .integer, .time => .integer,

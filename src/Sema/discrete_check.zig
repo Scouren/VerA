@@ -69,7 +69,15 @@ const Digital = struct {
                 const c = decl.payloadOf(vir, Inst.SysCall, i);
                 const name = vir.string(c.name);
                 const args = vir.list(Inst.Ref, c.args);
-                if (analogOnly(name)) try s.fail(.E0821, file, src, "`{s}` in {s}", .{ name, d.where });
+                if (analogOnly(name)) {
+                    try s.fail(.E0821, file, src, "`{s}` in {s}", .{ name, d.where });
+                } else if (SysFn.Tag.fromName(name)) |t| switch (SysFn.get(t).family) {
+                    // §9.4.3 the pairing rule is the format text's, so it
+                    // holds in the digital context too (§9.4.7 adds %r).
+                    .display, .file_out => if (@import("format.zig").shortfall(vir, args)) |nh|
+                        try s.fail(.E0810, file, src, "the format string has {d} consuming format specifiers but {d} arguments follow it", .{ nh[0], nh[1] }),
+                    else => {}, // else: no format argument
+                };
                 if (std.mem.eql(u8, name, "absdelta")) {
                     try absdelta(s, unit, args, src);
                     for (args) |a| try digitalCalls(s, unit, a, 0);

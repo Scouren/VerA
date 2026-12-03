@@ -921,3 +921,33 @@ test "§6.4/§6.4.1 no defparam below a paramset instance; no paramset variable 
         \\module res(p); inout p; electrical p; parameter real r = 1.0; analog I(p) <+ V(p) / r; endmodule
     , .E0237);
 }
+
+test "C1: §9 system-call argument rules the old lowering judged" {
+    // Oracle: the old analog/sysfunc.zig, sysfunc_args.zig, systask.zig,
+    // status.zig and clog2.zig rules, through the va/annex_g, va/ch04,
+    // va/ch06 and va/ch09 fixtures each case names by its code.
+    const head = "module m(p); inout p; electrical p;";
+    try expectCode(head ++ " analog I(p) <+ $limexp(V(p)); endmodule", .E0808);
+    try expectCode(head ++ " real r; analog begin r = $held_real(1.0); I(p) <+ r * V(p); end endmodule", .E1014);
+    try expectCode(head ++ " integer k; analog begin k = analysis(1); I(p) <+ k * V(p); end endmodule", .E0574);
+    try expectCode(head ++ " real x; analog I(p) <+ ($param_given(x) ? x : 1.0) * V(p); endmodule", .E0822);
+    try expectCode(head ++ " real w; analog begin $fwrite(w, \"%g\\n\", V(p)); I(p) <+ V(p); end endmodule", .E0888);
+    try expectCode(head ++ " integer fd; analog begin @(initial_step) fd = $fopen(\"f.dat\", \"x\"); I(p) <+ V(p); end endmodule", .E0889);
+    try expectCode(head ++ " analog begin $fatal(3, \"x\"); I(p) <+ V(p); end endmodule", .E0824);
+    try expectCode(head ++ " analog initial begin $stop; end analog I(p) <+ V(p); endmodule", .E0807);
+    try expectCode(head ++ " real vd; analog begin vd = $limit(V(p), , 0.025, 0.6); I(p) <+ vd; end endmodule", .E0894);
+    try expectCode(head ++ " integer r; analog begin r = $clog2(8.5); I(p) <+ r * V(p); end endmodule", .E0892);
+    try expectCode(head ++ " parameter [39:0] q = 1; integer r; analog begin r = $clog2(q + 40'h1); I(p) <+ r * V(p); end endmodule", .E0893);
+    try expectCode(head ++ " parameter [127:0] w = 64'h8000000000000000; integer r; analog begin r = $clog2(w); I(p) <+ r * V(p); end endmodule", .E0893);
+    try expectCode(head ++ " parameter integer bad = $clog2(8.0); analog I(p) <+ V(p); endmodule", .E0892);
+    try expectCode(head ++
+        \\ real lim; analog function real f; input vnew, vold; output vc; real vnew, vold, vc;
+        \\ begin f = vnew; vc = vnew; end endfunction
+        \\ analog begin lim = $limit(V(p), f, 0.7); I(p) <+ lim; end endmodule
+    , .E0814);
+    try expectCode(head ++ " integer fd; initial begin fd = $fopen(\"x.log\", \"w\"); $fwrite(fd, \"%r\"); end analog I(p) <+ V(p); endmodule", .E0810);
+    // The legal neighbours: no code.
+    var o = try lower(head ++ " integer r; analog begin r = $clog2((64'h100000000 ^ 64'h1) & 64'h1ffffffff); r = $clog2(~63'h0) + $clog2(33'h1ffffffff); $fatal(1, \"stop\"); I(p) <+ r * V(p); end endmodule");
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+}

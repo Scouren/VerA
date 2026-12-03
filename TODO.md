@@ -206,6 +206,11 @@ The `bundle/*` branches on origin are inputs (`reconcile.md` §2), not work.
    - Branch `l11b-timer-tol` ALREADY contains a 482-line WIP commit across 11 files (`lib/kernels/timer_kernels.zig`, `lib/osdi_dyn/eval.zig`, `lib/std/kernels/ops.zig`, old & new timer codegen, `tests/unit/kernel_tests.zig`, `tests/differential/kernels*`).
    - Rebase onto `claude/keen-brown-3l93e8`, audit against `zig-performance-fundamentals`, run red-first proofs for BOTH oracles in §3.2 L11b (OSDI `nextAfter(bp, -inf)` bound + ulp-jitter step-sequence generator), then run `test-std_kernels`, `test-codegen`, `diff-codegen -Dcodegen-filter='timer_'`, `diff-kernels`, and full gate.
 
+   - **Done 2026-12-03** (Steps 2 and 3, `cand7`): `codegen.xfail` 0; #136's tolerance is `contract.timeTol(t, dt)`. Found on the way:
+   - **L11c (in progress, `l11c-timer-rearm`, wrong numbers)**: the new `updateState` schedules a timer from the controls read before its event body; the old side re-reads them after it (`finishTimers`). Hidden because `diff-codegen` never ran a device with every parameter at its default: 18 `timer_body_*` and `va_tick.va` differ there.
+   - **`fold.math.sinh`**: old and new differ by 1 ulp on 4 of 100,000 draws `diff-kernels` does not make today; rule it or fix it with the draws that show it.
+   - The ngspice deck of #136 has not been run (`nix develop .#external`, with L17).
+
 4. **Step 4: Finish L11 remaining oracle holes (`T12b`, `T16b`)**
    - `SW1` and `SW2` are ALREADY DONE (`l9-paths-wn`). Remaining: `T12b` (`dt = 0` point and `stateCtl(.query)` comparison in `tests/differential/codegen/dyn.zig`) and `T16b` (format generator: flags × width × conversion, zero-fill).
 

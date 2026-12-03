@@ -859,3 +859,15 @@ test "§9.7.3 `$fatal`'s finish_number is 0, 1 or 2 (E0824); a message first is 
     defer o.deinit();
     try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
 }
+
+test "A.9.3 a defparam path's index is a constant_expression (E0231)" {
+    try expectCode(
+        \\module c(a); inout a; electrical a; parameter real r = 1.0;
+        \\  analog I(a) <+ V(a) / r;
+        \\endmodule
+        \\module m(p); inout p; electrical p; integer v;
+        \\  c u[1:0](p);
+        \\  defparam u[v].r = 2.0;
+        \\endmodule
+    , .E0231);
+}

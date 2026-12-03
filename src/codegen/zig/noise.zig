@@ -246,7 +246,7 @@ pub fn genCall(f: *Function, inst: Air.Inst.Index, tag: SysFn.Tag, args: []const
             try f.print("; break :ng{d} if (hot == {d}) S.con(1.0) else S.con(0.0); }}", .{ gi, idx });
         },
         .noise_table, .noise_table_log => try f.print("(if (hot == {d}) S.con(1.0) else S.con(0.0))", .{idx}),
-        else => unreachable, // `calls.zig` routes only the §4.6 family here
+        else => unreachable, // else: `calls.zig` routes only the §4.6 family here
     }
 }
 

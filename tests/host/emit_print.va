@@ -1,0 +1,12 @@
+// The device `emit_print_host.zig` drives: a print, a severity task and a
+// monitor, each performed by the device itself (`--display=emit`).
+`include "disciplines.vams"
+module emit_print(p, n);
+  inout p, n; electrical p, n;
+  analog begin
+    $strobe("v=%g", V(p, n));
+    $warning("w");
+    $monitor("m=%g", V(p, n));
+    I(p, n) <+ V(p, n);
+  end
+endmodule

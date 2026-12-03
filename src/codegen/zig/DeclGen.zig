@@ -35,6 +35,7 @@ const collapse = @import("collapse.zig");
 const state = @import("state.zig");
 const calls = @import("calls.zig");
 const say = @import("say.zig");
+const emit = @import("emit.zig");
 const status = @import("status.zig");
 const systf = @import("systf.zig");
 const random = @import("random.zig");
@@ -93,6 +94,15 @@ fused: []const array.Fused = &.{},
 /// of its body.
 say_sites: []const say.Site = &.{},
 say_live: Liveness = undefined,
+/// §9.4 the device performs its tasks (`emit.plan`): `say`'s body is the
+/// display body.
+says: bool = false,
+/// The display body runs once per `contract.SayPass` (`emit.gate`).
+passes: bool = false,
+/// The task calls an `analog initial` block makes (§5.2.1).
+init_calls: []const Air.Inst.Index = &.{},
+/// §9.4.1 the `$monitor`/`$fmonitor` calls, by latch.
+monitors: []const Air.Inst.Index = &.{},
 /// §4.6.4/§4.6.3 the noise generators and `ac_stim` placed on a branch
 /// (`noise.plan`), split by kind; the §4.6.4.3/.4 folded/parametric tables;
 /// and the liveness of `noise.genBody`'s second body (roots: every assigned
@@ -279,7 +289,8 @@ pub fn genFile(dg: *DeclGen, w: *std.Io.Writer) Error!void {
     var f: Function = .{ .dg = dg, .w = &body.writer };
     try f.genBody(dg.air.mainBody());
     switch (dg.options.display) {
-        .record, .emit => try say.plan(dg),
+        .record => try say.plan(dg),
+        .emit => try emit.plan(dg),
         .drop => {}, // no site: `say` is not written
     }
     // `say`'s body before the tables: its `ddx` lanes join `deriv_reads`.
@@ -303,6 +314,7 @@ pub fn genFile(dg: *DeclGen, w: *std.Io.Writer) Error!void {
     try status.genSetupInstance(dg, w);
     try systf.genTable(dg, w);
     try say.genEntries(dg, w, say_text);
+    try emit.genEntries(dg, w, say_text);
     try noise.genTables(dg, w);
     try noise.genEntries(dg, w, noise_text);
     try host.genTables(dg, w, &p);

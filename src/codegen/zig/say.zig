@@ -90,7 +90,7 @@ pub const Body = struct { text: []const u8 = "", uses: Function.Uses = .{} };
 
 /// `say`'s statements, empty when no task records.
 pub fn genBody(dg: *DeclGen) Error!Body {
-    if (dg.say_sites.len == 0) return .{};
+    if (dg.say_sites.len == 0 and !dg.says) return .{};
     const core_live = dg.live;
     dg.live = dg.say_live;
     defer dg.live = core_live;

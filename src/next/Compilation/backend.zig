@@ -443,6 +443,7 @@ fn testbench(comp: *Compilation) !?Job {
     };
     var facts = try bench.facts(a, &an.device);
     facts.validate_contract = c.validate_contract;
+    facts.report_domain = displayMode(comp) == .emit;
     if (an.mixed) {
         const low = &an.digital.?;
         // The mixed runner counts time in ticks of the finest precision, in a

@@ -25,6 +25,7 @@ const state = @import("state.zig");
 const ops = @import("ops.zig");
 const Liveness = @import("Liveness.zig");
 const say = @import("say.zig");
+const emit = @import("emit.zig");
 const status = @import("status.zig");
 const systf = @import("systf.zig");
 const random = @import("random.zig");
@@ -63,10 +64,11 @@ pub fn genCall(f: *Function, inst: Air.Inst.Index, data: Air.Inst.Data) Error!vo
         // residual: the device's display phase runs it.
         .display, .simctl => {
             if (used) return f.dg.fail("the value of `{s}`", .{@tagName(tag)});
+            if (f.phase == .say and f.dg.options.display == .emit) return emit.task(f, inst, tag, args);
             if (f.phase == .say) try say.record(f, inst);
             // §9.7.3 the status channel: `core` records the latch; `say`
             // only discards the arguments `Liveness.effect` keeps alive.
-            if (tag == .@"$fatal" or tag == .@"$error") try status.record(f, inst);
+            if (tag == .@"$fatal" or tag == .@"$error") try if (f.dg.options.display == .emit) status.discard(f, inst) else status.record(f, inst);
             return;
         },
         // §9.5 a file task: a recording device performs none (`fileZero`).

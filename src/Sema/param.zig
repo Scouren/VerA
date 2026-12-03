@@ -10,6 +10,9 @@
 //!
 //! Contents:
 //! - `pub fn declare(s: *Sema, unit: *Sema.Unit) Allocator.Error!void`
+//! - `pub fn mfactorAlias(s: *Sema, unit: *Sema.Unit) Allocator.Error!void`
+//! - `pub fn addAliasRow(s: *Sema, unit: *Sema.Unit, name: []const u8, value: InternPool.Index, local: bool, src: Inst.Ref) Allocator.Error!Device.Param.Index`
+//! - `pub fn levelAliases(s: *Sema, scope: *Sema.Unit, body: Vir.Body, prefix: []const u8, hier: Zcu.Hier) Allocator.Error!void`
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -75,11 +78,74 @@ pub fn declare(s: *Sema, unit: *Unit) Allocator.Error!void {
         if (try @import("param_check.zig").stateRead(s, unit, p.value)) |what| try s.fail(.E0363, unit.file, i.toRef(), "`{s}` reads `{s}`", .{ vir.string(p.name), what });
         if (unit.prefix.len == 0) try derived.append(s.arena, .{ row, p.value });
     };
+    // The old `cloneParams`: below the root, after the module's parameters,
+    // a local row per `aliasparam` of a §9.18 system parameter holding the
+    // instance's value (`$mfactor`'s included).
+    if (unit.prefix.len != 0) {
+        const hier = zcu.instances.items(.hier)[@backingInt(unit.instance)];
+        try levelAliases(s, unit, unit.module.params, unit.prefix, hier);
+        try levelAliases(s, unit, unit.module.body, unit.prefix, hier);
+    }
     assert(s.param_args.items.len == s.device.params.len);
     for (derived.items) |x| try @import("derive.zig").expression(s, unit, x[0], x[1]);
 }
 
+/// The `aliasparam`s of a system parameter in `body` (of `scope`'s file):
+/// local real rows `<prefix><alias>` of `hier`'s values, bound in `scope`.
+pub fn levelAliases(s: *Sema, scope: *Unit, body: Vir.Body, prefix: []const u8, hier: Zcu.Hier) Allocator.Error!void {
+    const vir = scope.vir;
+    for (vir.body(body)) |i| {
+        if (vir.instructions.items(.tag)[@backingInt(i)] != .aliasparam) continue;
+        const a = decl.payloadOf(vir, Inst.Aliasparam, i);
+        const k = Zcu.SystemParam.fromName(vir.string(a.target)) orelse continue;
+        const row = try addAliasRow(s, scope, try std.fmt.allocPrint(s.arena, "{s}{s}", .{ prefix, vir.string(a.name) }), hier.get(k), true, i.toRef());
+        try scope.binds.put(s.arena, decl.canonical(vir, i), .{ .param = row });
+    }
+}
+
+/// A real row `name` of value `value` with no ranges (a §9.18 system
+/// parameter's alias), and its `arg` in the prologue; `src` is in `unit`'s
+/// file.
+pub fn addAliasRow(s: *Sema, unit: *Unit, name: []const u8, value: InternPool.Index, local: bool, src: Inst.Ref) Allocator.Error!Device.Param.Index {
+    const row: Device.Param.Index = @fromBackingInt(@intCast(s.device.params.len));
+    try s.device.params.append(s.gpa, .{
+        .name = try s.zcu.intern_pool.getString(s.gpa, name),
+        .ty = .real,
+        .local = local,
+        .default = value,
+        .ranges_start = @intCast(s.device.ranges.items.len),
+        .ranges_len = 0,
+        .instance = decl.rowInstance(unit.instance),
+        .derive = .none,
+    });
+    const arg = try s.air.addInst(s.gpa, .{ .tag = .arg, .data = .{ .ty_index = .{ .ty = decl.typeIndex(.real), .index = @backingInt(row) } } });
+    try s.setSrc(arg, unit.file, src);
+    try s.prologue.append(s.arena, arg);
+    try s.param_args.append(s.arena, .{ .ref = .fromIndex(arg), .ty = .real });
+    assert(s.param_args.items.len == s.device.params.len);
+    return row;
+}
+
+/// §3.4.7/§9.18 the root's `aliasparam` of `$mfactor`: its card row after
+/// every digital row (the old `declareAliasParams`, after
+/// `declareDiscreteInputs`). Run after `discrete.declare`.
+pub fn mfactorAlias(s: *Sema, unit: *Unit) Allocator.Error!void {
+    try systemAliases(s, unit, .mfactor);
+    assert(s.param_args.items.len == s.device.params.len);
+}
+
 // ---- private ----
+
+/// The root's system aliases of one kind: `$mfactor`'s or the others.
+const AliasKind = enum { geometry, mfactor };
+
+fn systemAliases(s: *Sema, unit: *Unit, which: AliasKind) Allocator.Error!void {
+    const vir = unit.vir;
+    if (unit.prefix.len != 0) return;
+    for ([_]Vir.Body{ unit.module.params, unit.module.body }) |b| for (vir.body(b)) |i| {
+        if (vir.instructions.items(.tag)[@backingInt(i)] == .aliasparam) try systemAlias(s, unit, i, which);
+    };
+}
 
 /// §3.4.1 "the type of a string parameter ... is mandatory" (E0346), and
 /// "it shall be an error to assign a numeric value to a parameter declared
@@ -109,24 +175,9 @@ fn systemAlias(s: *Sema, unit: *Unit, i: Inst.Index, which: AliasKind) Allocator
     const vir = unit.vir;
     const a = decl.payloadOf(vir, Inst.Aliasparam, i);
     const k = Zcu.SystemParam.fromName(vir.string(a.target)) orelse return;
+    if ((k == .mfactor) != (which == .mfactor)) return;
     if (s.sys_alias.get(k) != null) return;
-    const ip = &s.zcu.intern_pool;
-    const row: Device.Param.Index = @fromBackingInt(@intCast(s.device.params.len));
-    try s.device.params.append(s.gpa, .{
-        .name = try ip.getString(s.gpa, vir.string(a.name)),
-        .ty = .real,
-        .local = false,
-        .default = try decl.intern(s, .{ .real = k.initial() }),
-        .ranges_start = @intCast(s.device.ranges.items.len),
-        .ranges_len = 0,
-        .instance = decl.rowInstance(unit.instance),
-        .derive = .none,
-    });
-    const arg = try s.air.addInst(s.gpa, .{ .tag = .arg, .data = .{ .ty_index = .{ .ty = decl.typeIndex(.real), .index = @backingInt(row) } } });
-    try s.setSrc(arg, unit.file, i.toRef());
-    try s.prologue.append(s.arena, arg);
-    try s.param_args.append(s.arena, .{ .ref = .fromIndex(arg), .ty = .real });
-    s.sys_alias.set(k, row);
+    s.sys_alias.set(k, try addAliasRow(s, unit, vir.string(a.name), try decl.intern(s, .{ .real = k.initial() }), false, i.toRef()));
 }
 
 /// Appends one card row named `name` (under the unit's prefix) of value

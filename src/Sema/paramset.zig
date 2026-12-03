@@ -34,7 +34,12 @@ const payloadOf = walk.payloadOf;
 /// What an instance elaborates: its module, the first paramset selected on
 /// the way (`Decl.none` for a module target), the module's given values and
 /// the last paramset level's §9.18 values (null for a module target).
-pub const Picked = struct { module: Zcu.Decl, paramset: Zcu.Decl, givens: walk.Run, base: ?Zcu.Hier, own: InternPool.Index = .none };
+/// `levels`: every paramset level, near to far (`Zcu.PsLevel`'s columns).
+pub const Picked = struct { module: Zcu.Decl, paramset: Zcu.Decl, givens: walk.Run, base: ?Zcu.Hier, own: InternPool.Index = .none, levels: []const Level = &.{} };
+
+/// One paramset level of a chain: the paramset, its parameters folded
+/// there, and its §9.18 values.
+pub const Level = struct { paramset: Zcu.Decl, params: InternPool.Index, hier: Zcu.Hier };
 
 /// §6.4.2's tie-breaking rules, in the clause's order.
 const TieRule = enum { un_overridden, ranged_locals, unconnected_ports };
@@ -55,13 +60,14 @@ pub fn resolve(s: *Sema, file: Zcu.File.Index, src: Inst.Ref, target: InternPool
     var own: InternPool.Index = .none;
     var base: ?Zcu.Hier = null;
     var prev: Zcu.Decl = .none;
+    var levels: std.ArrayList(Level) = .empty;
     // E.2.1: SPICE is case-insensitive, so a name no declaration spells
     // exactly names the netlist module it folds to.
     if (zcu.modules.get(name) == null and !try hasParamset(s, name)) name = try netlist.moduleNamed(s, name) orelse name;
     for (0..zcu.paramsets.items.len + 1) |_| {
         // Annex E: a user paramset shadows a shipped primitive of its name.
         if (zcu.modules.get(name)) |d| if (!zcu.isBuiltin(d) or !try hasParamset(s, name))
-            return .{ .module = d, .paramset = first, .givens = run, .base = base, .own = own };
+            return .{ .module = d, .paramset = first, .givens = run, .base = base, .own = own, .levels = levels.items };
         const level_dps = if (std.meta.eql(first, Zcu.Decl.none)) dps else &.{};
         const link: ?Zcu.Decl = if (std.meta.eql(first, Zcu.Decl.none)) null else prev;
         const ps = (try select(s, file, src, name, list.items[run.start..][0..run.len], level_dps, link)) orelse return null;
@@ -77,11 +83,11 @@ pub fn resolve(s: *Sema, file: Zcu.File.Index, src: Inst.Ref, target: InternPool
         // D2-J is unplanned at a paramset level: no instance exists yet to key a row on.
         env.hier = try walk.hierValues(s, &env, if (base) |*b| b else parent, list.items[run.start..][0..run.len], level_dps, file, src, null);
         base = env.hier;
-        // The first level's own parameters, kept for the instance's rows.
-        if (own == .none) {
-            for (env.positions.keys()) |param_inst| _ = try env.param(param_inst);
-            own = try zcu.intern_pool.get(s.gpa, .{ .aggregate = .{ .ty = .none, .elems = env.values.items } });
-        }
+        // Each level's own parameters, kept for the instance's rows.
+        for (env.positions.keys()) |param_inst| _ = try env.param(param_inst);
+        const folded = try zcu.intern_pool.get(s.gpa, .{ .aggregate = .{ .ty = .none, .elems = env.values.items } });
+        if (own == .none) own = folded;
+        try levels.append(s.arena, .{ .paramset = ps, .params = folded, .hier = env.hier });
         // §6.4.1 each `.name = expr ;` gives the next level a value.
         const start: u32 = @intCast(list.items.len);
         for (vir.body(decl.body)) |i| if (vir.instructions.items(.tag)[@backingInt(i)] == .ps_override) {

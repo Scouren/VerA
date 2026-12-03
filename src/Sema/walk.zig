@@ -127,6 +127,7 @@ pub fn run(s: *Sema, roots: []const Zcu.Decl) Allocator.Error!defparams.Waiting 
         zcu.ports.shrinkRetainingCapacity(0);
         zcu.defparams.clearRetainingCapacity();
         zcu.defparam_sources.clearRetainingCapacity();
+        zcu.ps_levels.shrinkRetainingCapacity(0);
         zcu.failed.shrinkRetainingCapacity(failed_before);
         var w: Walk = .{ .s = s, .zcu = zcu, .late = &late, .went_up = &went_up };
         var k = roots.len;
@@ -332,6 +333,7 @@ fn instantiate(w: *Walk, p: Pending) Allocator.Error!void {
     const ports = try bindPorts(s, p, vir, m, row.name);
     try zcu.instances.append(s.gpa, .{ .module = picked.module, .parent = p.parent, .name = p.name, .params = params, .paramset = picked.paramset, .paramset_params = picked.own, .given = given, .src = p.src, .hier = env.hier, .ports = ports });
     assert(zcu.instances.len == @backingInt(index) + 1);
+    for (picked.levels) |l| try zcu.ps_levels.append(s.gpa, .{ .instance = index, .paramset = l.paramset, .params = l.params, .hier = l.hier });
     const gop = try zcu.instance_map.getOrPut(s.gpa, key);
     if (!gop.found_existing) gop.value_ptr.* = index;
     // A defparam is used when its instance exists (E0907 otherwise).

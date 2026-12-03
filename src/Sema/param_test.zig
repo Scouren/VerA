@@ -243,3 +243,51 @@ test "§3.4.7/§9.18 the root's system aliases: `$mfactor`'s row last, the other
         \\endmodule
     , &.{ "x", "r", "m" });
 }
+
+test "§6.4 every level of a paramset chain has its rows, near to far, then the module's" {
+    // rc_h01_paramset_chain_far_link_parameter.va (the old `paramsetOverrides`,
+    // one `cloneParams` per link).
+    try expectRows(
+        \\module top(p, n); inout p, n; electrical p, n;
+        \\  fast u(p, n);
+        \\endmodule
+        \\paramset fast slow;
+        \\  real link_tag;
+        \\  link_tag = 1.0;
+        \\endparamset
+        \\paramset slow base;
+        \\  parameter real jval = 2.0;
+        \\  .j = jval;
+        \\endparamset
+        \\module base(a, b); inout a, b; electrical a, b;
+        \\  parameter real j = 0.0;
+        \\  analog I(a, b) <+ j * V(a, b);
+        \\endmodule
+    , &.{ "u.slow.jval local", "u.j local" });
+}
+
+test "§3.4.7/§9.18 a paramset's system alias is a local row of the level's value" {
+    // paramset_aliasparam_names_a_system_parameter.va.
+    try expectRows(
+        \\module top(a, b); inout a, b; electrical a, b;
+        \\  ps u(a, b);
+        \\endmodule
+        \\paramset ps core;
+        \\  aliasparam m = $mfactor;
+        \\  .tag = 1;
+        \\endparamset
+        \\module core(p, n); inout p, n; electrical p, n;
+        \\  parameter integer tag = 0;
+        \\  analog I(p, n) <+ V(p, n);
+        \\endmodule
+    , &.{ "u.ps.m local", "u.tag local" });
+}
+
+test "§9.18 Table 9-29 a child's system alias is a local row of its composed value" {
+    // geometry_defparam_alias.va: $xposition -3 above, 2 here, sums to -1.
+    try expectDefaults(
+        \\module top; mid #(.$xposition(-3)) o(); endmodule
+        \\module mid; leaf #(.$xposition(2)) l(); endmodule
+        \\module leaf; aliasparam placement_x = $xposition; analog begin end endmodule
+    , &.{.{ "o.l.placement_x", -1 }});
+}

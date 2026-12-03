@@ -224,8 +224,11 @@ pub fn task(s: *Sema, b: *Block, c: Inst.SysCall, src: Inst.Ref) Allocator.Error
     }
     const row: u32 = @intCast(s.device.displays.len);
     try s.device.displays.append(s.gpa, .{ .name = try s.zcu.intern_pool.getString(s.gpa, name), .call = undefined, .file = .empty, .line = 0 });
-    if (b.conditional != 0) {
-        // A guarded print is minted where it stands.
+    if (b.conditional != 0 or b.function != null) {
+        // A guarded print is minted where it stands; so is one in an
+        // inlined function, whose operands live in the function's `block`
+        // and do not reach the end (and whose file write precedes the
+        // caller's later file calls, §9.5).
         const vals = try s.arena.alloc(Value, args.len);
         for (args, vals) |a, *v| v.* = try printArg(s, b, a);
         const r = try expr.call(s, b, @backingInt(tag), null, try formatted(s, b, tag, args, vals, src));

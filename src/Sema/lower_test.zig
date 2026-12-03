@@ -882,3 +882,44 @@ test "§5.10.3.3 a timer's controls are read again at the end when its body move
     try std.testing.expectEqual(timers[2], a.device.timers.items[1].call);
     try std.testing.expectEqual(1, countTag(&o, .iadd));
 }
+
+test "§9.7.3 `$fatal`'s finish_number is 0, 1 or 2 (E0824); a message first is no number" {
+    try expectCode(
+        \\module m(p); inout p; electrical p;
+        \\  analog begin if (V(p) > 10.0) $fatal(3, "x"); I(p) <+ V(p); end
+        \\endmodule
+    , .E0824);
+    var o = try lower(
+        \\module m(p); inout p; electrical p;
+        \\  analog begin if (V(p) > 10.0) $fatal(2, "x"); if (V(p) > 20.0) $fatal("y"); I(p) <+ V(p); end
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+}
+
+test "A.9.3 a defparam path's index is a constant_expression (E0231)" {
+    try expectCode(
+        \\module c(a); inout a; electrical a; parameter real r = 1.0;
+        \\  analog I(a) <+ V(a) / r;
+        \\endmodule
+        \\module m(p); inout p; electrical p; integer v;
+        \\  c u[1:0](p);
+        \\  defparam u[v].r = 2.0;
+        \\endmodule
+    , .E0231);
+}
+
+test "§4.2.13/§3.2.1 an integer concatenation is at most 32 bits (E0217)" {
+    try expectCode(
+        \\module m(p); inout p; electrical p;
+        \\  parameter integer k = {32'd1, 1'b1};
+        \\  analog I(p) <+ k * V(p);
+        \\endmodule
+    , .E0217);
+    try expectCode(
+        \\module m(p); inout p; electrical p; integer x;
+        \\  analog begin x = {32'd1, 1'b1}; I(p) <+ x * V(p); end
+        \\endmodule
+    , .E0217);
+}

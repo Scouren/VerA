@@ -4,15 +4,12 @@
 # and a gate that names a subject not listed here fails until it is added.
 untested E0132 # DG9
 untested E0153 # DG4
-untested E0217 # DG9
-untested E0231 # DG9
 untested E0250 # DG4
 untested E0306 # DG9
 untested E0307 # DG9
 untested E0311 # DG9
 untested E0329 # DG9
 untested E0433 # DG9
-untested E0824 # DG9
 untested W1162 # DG9
 unlisted E0997 # DG9
 unlisted E1004 # DG9

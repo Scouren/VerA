@@ -764,7 +764,6 @@ verilog-a/ch09_system_tasks/exp.va rw-zero (air passes) message: stderr: line 13
 verilog-a/ch09_system_tasks/expm1.va rw-zero (air passes) message: stderr: line 13: old `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,n) — compiles with @setFloatMode(.strict)`, new ``
 verilog-a/ch09_system_tasks/fatal_finish_number_0_exit_status.va rw-lower (analog lowering): exit status old 1, new 0
 verilog-a/ch09_system_tasks/fatal_finish_number_2_exit_status.va rw-lower (analog lowering): exit status old 2, new 0
-verilog-a/ch09_system_tasks/fatal_finish_number_3_rejected.va rw-lower (analog lowering): exit status old 1, new 0
 verilog-a/ch09_system_tasks/fatal_in_iteration_terminates.va rw-zero (air passes) location: exit status old 1, new 0
 verilog-a/ch09_system_tasks/fatal_terminates.va rw-lower (analog lowering): exit status old 1, new 0
 verilog-a/ch09_system_tasks/fclose_two_descriptors_rejected.va rw-lower (analog lowering) message: stderr: line 1: old `error[E0887]: wrong number of arguments to a system task or function: `$fclose` takes 1 argument, got 2`, new `error[E0887]: wrong number of arguments to a system task or function: `$fclose` takes 1 to 1 arguments, got 2`

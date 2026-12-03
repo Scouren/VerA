@@ -94,9 +94,13 @@ pub fn lower(s: *Sema, b: *Block, c: Inst.SysCall, src: Inst.Ref) Allocator.Erro
                 return expr.poison;
             }
             if (tag == .@"$port_connected") return portConnected(s, b, args, src);
-            // §3.4.7 the root reads an aliased system parameter's card row.
-            if (@import("../Zcu.zig").SystemParam.fromName(name)) |k| if (s.sys_alias.get(k)) |row|
-                if (b.unit.instance == s.units.items[0].instance) return s.param_args.items[@backingInt(row)];
+            // §3.4.7 the root reads an aliased system parameter's card row,
+            // and a child composes its own value with it (§9.18 Table 9-29).
+            if (@import("../Zcu.zig").SystemParam.fromName(name)) |k| if (s.sys_alias.get(k)) |row| {
+                const top = s.param_args.items[@backingInt(row)];
+                if (b.unit.instance == s.units.items[0].instance) return top;
+                return .{ .ref = try hierRead(s, b, k, top.ref), .ty = .real };
+            };
             if (tag == .@"$param_given") if (try paramGiven(s, b, args)) |v| return v;
             if ((tag == .@"$simparam" or tag == .@"$simparam$str") and try unknownSimparam(s, b, tag, args, src)) return expr.poison;
             if (tag == .@"$simparam") if (try simparamTimescale(s, b, args)) |v| return v;

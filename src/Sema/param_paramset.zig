@@ -83,6 +83,7 @@ fn level(s: *Sema, unit: *Unit, ps: Zcu.Decl, own: InternPool.Index) Allocator.E
         }
         const value: InternPool.Index = if (at < values.len) values[at] else .undef;
         const r: Device.Param.Index = @fromBackingInt(@intCast(s.device.params.len));
+        if (p.flags.storage == .integer) try s.int32_rows.put(s.arena, r, {});
         try s.device.params.append(s.gpa, .{
             .name = try ip.getString(s.gpa, try std.fmt.allocPrint(s.arena, "{s}{s}.{s}", .{ unit.prefix, vir.string(row.name), vir.string(p.name) })),
             .ty = if (ty != .unspecified) ty else switch (ip.indexToKey(value)) {

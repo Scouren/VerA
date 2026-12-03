@@ -89,6 +89,9 @@ port_rows: std.AutoHashMapUnmanaged(Air.Device.Node.Index, Air.Device.Node.Index
 spellings: std.StringHashMapUnmanaged(void) = .empty,
 /// §5.6 a contribution target to its row (contrib.zig).
 contrib_rows: std.AutoHashMapUnmanaged(ContribKey, Air.Device.Contribution.Index) = .empty,
+/// §3.2 the `device.params` rows declared `integer` (param.zig,
+/// param_paramset.zig write; derive.zig wraps their run-time value to 32 bits).
+int32_rows: std.AutoHashMapUnmanaged(Air.Device.Param.Index, void) = .empty,
 /// Each `device.params` row's `arg` in the prologue, by row (decl.zig).
 param_args: std.ArrayList(Value) = .empty,
 /// How deep the expression being lowered nests (expr.zig).

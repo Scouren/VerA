@@ -165,7 +165,6 @@ verilog-a/ch09_system_tasks/fopen_type_not_in_table_9_24_rejected.va codes: old 
 verilog-a/ch09_system_tasks/fscanf_real_descriptor_rejected.va codes: old E0888, new {}
 verilog-a/ch09_system_tasks/geometry_paramset.va display 0 operand 2: old .{ .real = 4.8263169017423095 }, new .{ .real = 5 }
 verilog-a/ch09_system_tasks/geometry_state_read_rejected.va codes: old E0363, new {}
-verilog-a/ch09_system_tasks/geometry_top_alias_host.va display 0 operand 2: old .{ .real = 1.999560162310607 }, new .{ .real = 2 }
 verilog-a/ch09_system_tasks/limit_omitted_algorithm_rejected.va codes: old E0894, new {}
 verilog-a/ch09_system_tasks/limit_user_function_output_arg_rejected.va codes: old E0814, new E0316 (E0316: only `x` and `x[<constant>]` can be assigned to)
 verilog-a/ch09_system_tasks/node_alias_outside_initial_rejected.va codes: old E0812, new E0315 (E0315: a net or branch is not a value; read it through an access function)

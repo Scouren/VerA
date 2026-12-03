@@ -193,6 +193,7 @@ fn addRow(s: *Sema, unit: *Unit, name: []const u8, p: Inst.Param, declared: Devi
         else => .real, // else: a real, or a value that did not fold
     };
     const row: Device.Param.Index = @fromBackingInt(@intCast(s.device.params.len));
+    if (p.flags.storage == .integer) try s.int32_rows.put(s.arena, row, {});
     const ranges_start: u32 = @intCast(s.device.ranges.items.len);
     for (unit.vir.list(Inst.ValueRange, p.ranges)) |r| try s.device.ranges.append(s.gpa, try rangeOf(s, unit, r));
     try s.device.params.append(s.gpa, .{

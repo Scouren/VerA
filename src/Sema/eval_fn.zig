@@ -60,11 +60,30 @@ pub fn sysCall(env: *Env, call: Inst.SysCall) Allocator.Error!?Const {
 }
 
 /// `$clog2`'s argument `r`'s width when it is a bare parameter the
-/// instance gave a value (`givenWidth`), for the run-time call too
-/// (`syscall.zig`); null otherwise.
+/// instance gave a value (`givenWidth`) or a bare `reg` (IEEE 1364-2005
+/// §12.2/§5.4.1: its declared range, folded in the instance; the old
+/// `nameWidthFor`), for the run-time call too (`syscall.zig`); null
+/// otherwise. `sign.nameWidth` has no instance to fold `[BITS-1:0]` in.
 pub fn givenArgWidth(env: *Env, r: Inst.Ref) Allocator.Error!?u32 {
+    if (try regWidth(env, r)) |w| return w;
     const v = (try env.ref(r)) orelse return null;
     return givenWidth(env, r, v);
+}
+
+/// A bare `reg`'s width: its range's, 1 without one.
+fn regWidth(env: *Env, r: Inst.Ref) Allocator.Error!?u32 {
+    const i = r.toIndex() orelse return null;
+    if (env.vir.instructions.items(.tag)[@backingInt(i)] != .decl_ref) return null;
+    const d = env.vir.instructions.items(.data)[@backingInt(i)].decl_tok.decl;
+    if (env.vir.instructions.items(.tag)[@backingInt(d)] != .variable) return null;
+    const v = env.vir.extraData(Inst.Variable, env.vir.instructions.items(.data)[@backingInt(d)].pl_node.payload_index);
+    if (v.flags.storage != .reg) return null;
+    const range = env.vir.body(v.range);
+    if (range.len == 0) return 1;
+    const bin = env.vir.extraData(Inst.Bin, env.vir.instructions.items(.data)[@backingInt(range[range.len - 1])].pl_node.payload_index);
+    const msb = ((try env.ref(bin.lhs)) orelse return null).asIntExact() orelse return null;
+    const lsb = ((try env.ref(bin.rhs)) orelse return null).asIntExact() orelse return null;
+    return std.math.cast(u32, @abs(@as(i128, msb) - lsb) + 1);
 }
 
 /// The width of the instance's value of the parameter `r` names, when `r`

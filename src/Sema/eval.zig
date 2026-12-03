@@ -474,8 +474,41 @@ pub const Env = struct {
             // ponytail: selects, concatenations and constant functions do
             // not fold yet; each is an unfoldable value, which no fixture's
             // instance tree reads.
-            .str_ref, .elem, .slice, .slice_up, .slice_down, .call, .concat, .pattern, .replicate, .pattern_repl, .port_branch => null,
+            .elem => env.element(env.payload(Inst.Bin, i)),
+            .str_ref, .slice, .slice_up, .slice_down, .call, .concat, .pattern, .replicate, .pattern_repl, .port_branch => null,
             .module, .nature, .discipline, .paramset, .primitive, .connectrules, .config, .port, .io, .net, .variable, .param, .aliasparam, .genvar, .event, .branch, .instance, .assign, .defparam, .analog, .analog_initial, .initial, .always, .function, .gen_for, .gen_if, .gen_case, .gen_block, .specify, .path, .timing_check, .pulse_style, .timing_event, .ps_override, .connect_resolve, .connect_insert, .block, .condbr, .case, .loop, .repeat, .wait, .delay, .event_wait, .store, .store_nb, .contrib, .proc_assign, .force, .store_timed, .store_nb_timed, .contrib_indirect, .deassign, .release, .trigger, .disable, .ret, .brk, .cont, .delay_ctl, .event_ctl, .repeat_ctl, .event_or, .posedge, .negedge, .driver_update, .step_event, .paramset_output, .range, .pulse_limits => null,
+        };
+    }
+
+    /// §3.4.4 `p[k]` of a one-dimensional array parameter `p` at a constant
+    /// `k`, in `p`'s declared type (`param.zig`'s `asType`); null for any
+    /// other select.
+    fn element(env: *Env, x: Inst.Bin) Allocator.Error!?Const {
+        const li = x.lhs.toIndex() orelse return null;
+        if (env.vir.instructions.items(.tag)[@backingInt(li)] != .decl_ref) return null;
+        const p = env.vir.instructions.items(.data)[@backingInt(li)].decl_tok.decl;
+        if (env.vir.instructions.items(.tag)[@backingInt(p)] != .param) return null;
+        const decl = env.payload(Inst.Param, p);
+        const ranges = env.vir.body(decl.dims);
+        if (ranges.len == 0 or env.vir.instructions.items(.tag)[@backingInt(ranges[ranges.len - 1])] != .range) return null;
+        for (ranges[0 .. ranges.len - 1]) |r| if (env.vir.instructions.items(.tag)[@backingInt(r)] == .range) return null; // more than one dimension
+        const bin = env.payload(Inst.Bin, ranges[ranges.len - 1]);
+        const msb = ((try env.ref(bin.lhs)) orelse return null).asIntExact() orelse return null;
+        const lsb = ((try env.ref(bin.rhs)) orelse return null).asIntExact() orelse return null;
+        const k = ((try env.ref(x.rhs)) orelse return null).asIntExact() orelse return null;
+        if (k < @min(msb, lsb) or k > @max(msb, lsb)) return null;
+        _ = try env.param(p);
+        const pos = env.positions.get(p) orelse return null;
+        const agg = env.valueAt(pos);
+        if (agg == .none or agg == InternPool.Index.undef or env.ip.indexToKey(agg) != .aggregate) return null;
+        const elems = env.ip.indexToKey(agg).aggregate.elems;
+        const off: usize = @intCast(if (msb >= lsb) msb - k else k - msb);
+        if (off >= elems.len) return null;
+        const c = env.toConst(elems[off]) orelse return null;
+        return switch (decl.flags.storage) {
+            .real, .realtime => .{ .real = c.asReal() },
+            .integer => .{ .int = fold.wrap32(toInteger(c) orelse return null) },
+            else => c, // else: an untyped or string element keeps its value
         };
     }
 

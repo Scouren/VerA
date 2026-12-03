@@ -45,6 +45,11 @@
 //!   fixtures (build/rewrite.zig's `codegenHosts`).
 //! `-Dcodegen-filter=<a|b|...>` runs only the fixtures whose path holds one of them;
 //! `-Dcodegen-keep` keeps the devices (`zig-out/codegen-work/b<k>/{o,n}<j>.zig`).
+//! A difference the LRM settles for the new side is a line of
+//! `codegen.rulings` (`settle.Rulings`), which names the display records it
+//! is about and nothing else (`Ruled`): every other record, row, Jacobian,
+//! charge and file of the fixture is still held to the old side's at every
+//! point, and a ruled difference that does not occur fails the run.
 //! No LRM clause: this checks VerA's rewrite against VerA.
 //!
 //! Contents: tests only.
@@ -59,6 +64,7 @@ const options = @import("rewrite_options");
 const repo_env = @import("repo_env");
 const sides = @import("codegen/sides.zig");
 const ulps = @import("codegen/ulps.zig");
+const settle = @import("settle.zig");
 
 /// Seeded points per fixture.
 const points = 1000;
@@ -83,10 +89,11 @@ const batch_cap = 48;
 const jobs = 2;
 
 /// What a child counted: points compared, values within the libm bound,
-/// points inside a versioned unit's box, points outside it, and the most
-/// ulps a value inside moved: a row or charge, then a derivative lane.
+/// points inside a versioned unit's box, points outside it, the most
+/// ulps a value inside moved (a row or charge, then a derivative lane), and
+/// a bit per `Ruled.values` row seen.
 const Counts = [counts_len]u32;
-const counts_len = 6;
+const counts_len = 7;
 
 /// How far a value the fast-math body computed may move from the strict
 /// one: reassociation and contraction under `@setFloatMode(.optimized)`.
@@ -154,7 +161,95 @@ const Slow = struct { rel: []const u8, bytes: usize, ms: u64 };
 const Ulps = struct { rel: []const u8, value: u32, lane: u32 };
 
 /// A fixture both sides wrote a device for.
-const Ready = struct { rel: []const u8, old: []const u8, new: []const u8, ver: ?[]const u8, card: sides.Card };
+const Ready = struct { rel: []const u8, old: []const u8, new: []const u8, ver: ?[]const u8, card: sides.Card, ruled: ?Ruled = null };
+
+/// What a `codegen.rulings` line's expected result settles, its parts joined
+/// by `; `: `drops sites <i> <j> ...`, §9.4 sites only the old device has
+/// (ascending old indices, none of which it may run), and `value <i>: old
+/// <x>, new <y>`, the display record value `i` wherever it is `x` on the old
+/// side and `y` on the new, bit for bit.
+const Ruled = struct {
+    /// The clauses the fixture cites.
+    cited: []const []const u8,
+    drops_text: []const u8 = "",
+    drops: []const u32 = &.{},
+    /// Per old site, the values its records carry (`runBatch` reads it off
+    /// the device), when `drops` is not empty.
+    nargs: []u32 = &.{},
+    values: []const Value = &.{},
+
+    const Value = struct { at: u32, old: f64, new: f64, text: []const u8 };
+
+    fn parse(arena: Allocator, expected: []const u8, cited: []const []const u8) !Ruled {
+        var r: Ruled = .{ .cited = cited };
+        var values: std.ArrayList(Value) = .empty;
+        var parts = std.mem.splitSequence(u8, expected, "; ");
+        while (parts.next()) |part| {
+            if (std.mem.cutPrefix(u8, part, "drops sites ")) |rest| {
+                if (r.drops.len != 0) return error.RulingDropsSitesTwice;
+                var drops: std.ArrayList(u32) = .empty;
+                var it = std.mem.splitScalar(u8, rest, ' ');
+                while (it.next()) |x| {
+                    const site = try std.fmt.parseInt(u32, x, 10);
+                    if (drops.last()) |before| if (before >= site) return error.RulingDropsOutOfOrder;
+                    try drops.append(arena, site);
+                }
+                r.drops = drops.items;
+                r.drops_text = part;
+                continue;
+            }
+            const rest = std.mem.cutPrefix(u8, part, "value ") orelse return error.RulingNamesNoRecord;
+            const at, const pair = std.mem.cutScalar(u8, rest, ':') orelse return error.RulingNamesNoRecord;
+            const both = std.mem.cutPrefix(u8, pair, " old ") orelse return error.RulingNamesNoRecord;
+            const x, const y = std.mem.cut(u8, both, ", new ") orelse return error.RulingNamesNoRecord;
+            const v: Value = .{ .at = try std.fmt.parseInt(u32, at, 10), .old = try std.fmt.parseFloat(f64, x), .new = try std.fmt.parseFloat(f64, y), .text = part };
+            if (ulps.sameBits(v.old, v.new)) return error.RulingOfNoDifference;
+            try values.append(arena, v);
+        }
+        if (values.items.len > 32) return error.RulingOfTooManyValues; // `Counts` holds a bit each
+        r.values = values.items;
+        return r;
+    }
+
+    /// The bit of the `values` row that settles value `i`, `a` on the old
+    /// side and `b` on the other, or null.
+    fn settles(r: *const Ruled, i: usize, a: f64, b: f64) ?u32 {
+        assert(r.values.len <= 32);
+        for (r.values, 0..) |v, k| {
+            if (v.at == i and ulps.sameBits(v.old, a) and ulps.sameBits(v.new, b)) return @as(u32, 1) << @intCast(k);
+        }
+        return null;
+    }
+
+    /// Rewrites the old records `say` to the sites the new device has;
+    /// returns a dropped site the old device ran, or null.
+    fn renumber(r: *const Ruled, say: []f64) ?u32 {
+        if (r.drops.len == 0) return null;
+        assert(r.drops[r.drops.len - 1] < r.nargs.len);
+        var at: usize = 0;
+        while (at < say.len) {
+            const site: u32 = @intFromFloat(say[at]);
+            var below: u32 = 0;
+            for (r.drops) |d| {
+                if (d == site) return site;
+                below += @intFromBool(d < site);
+            }
+            say[at] = @floatFromInt(site - below);
+            at += 1 + r.nargs[site];
+        }
+        assert(at == say.len); // whole records
+        return null;
+    }
+
+    /// The parts that occurred, as the line spells them: the old device has
+    /// the dropped sites (`sitesDiffer`) and `seen` the values.
+    fn got(r: *const Ruled, arena: Allocator, seen: u32) ![]const u8 {
+        var parts: std.ArrayList([]const u8) = .empty;
+        if (r.drops.len != 0) try parts.append(arena, r.drops_text);
+        for (r.values, 0..) |v, k| if (seen >> @intCast(k) & 1 != 0) try parts.append(arena, v.text);
+        return std.mem.join(arena, "; ", parts.items);
+    }
+};
 
 /// Past `link.split_min_bytes`, where LLVM's cost is close to linear in a
 /// device's bytes (R3, research/builds.md): one of these pays as much
@@ -167,8 +262,8 @@ fn isGiant(r: Ready) bool {
 /// The C entry `dyn.zig` exports per device.
 const RunFn = *const fn ([*]const [*:0]const u8, [*]const f64, u32, [*]const f64, u32, f64, u32, [*]f64, u32, [*]f64, u32, *u32) callconv(.c) i32;
 
-/// `dyn.zig`'s `cg_<decl>_site`: a §9.4 site's format.
-const SiteFn = *const fn (u32, *usize) callconv(.c) ?[*]const u8;
+/// `dyn.zig`'s `cg_<decl>_site`: a §9.4 site's format and value count.
+const SiteFn = *const fn (u32, *usize, *u32) callconv(.c) ?[*]const u8;
 
 /// The f64s of display records one point may write.
 const say_cap = 1 << 14;
@@ -198,6 +293,13 @@ fn runAll() !void {
     const xfail = try readList(arena, io, "tests/differential/codegen.xfail");
     const lower_listed = try readList(arena, io, "tests/differential/lower.xfail");
     const filter = options.codegen_filter;
+    var rulings = try settle.Rulings.read(arena, io, repo_env.repoRoot(), "codegen");
+    // A ruling on a fixture the filter leaves out is not stale.
+    var nth = rulings.map.count();
+    while (nth > 0) {
+        nth -= 1;
+        if (!sides.picked(rulings.map.keys()[nth], filter)) rulings.map.orderedRemoveAt(nth);
+    }
 
     var tally: Tally = .{};
     var whys: std.StringArrayHashMapUnmanaged([]const u8) = .empty;
@@ -225,7 +327,8 @@ fn runAll() !void {
             } else {
                 tally.optimized += n.optimized;
                 tally.roots += n.roots;
-                try ready.append(arena, .{ .rel = rel, .old = old, .new = n.text, .ver = n.versioned, .card = n.card });
+                const ruled: ?Ruled = if (rulings.get(rel)) |r| try .parse(arena, r.expected, try citedBy(arena, source)) else null;
+                try ready.append(arena, .{ .rel = rel, .old = old, .new = n.text, .ver = n.versioned, .card = n.card, .ruled = ruled });
             },
         }
     }
@@ -255,7 +358,7 @@ fn runAll() !void {
         }
         const group = ready.items[at..end];
         at = end;
-        try runBatch(gpa, arena, io, &qs, work, batch, group, &tally, &whys);
+        try runBatch(gpa, arena, io, &qs, work, batch, group, &rulings, &tally, &whys);
     }
     if (!options.codegen_keep) Io.Dir.cwd().deleteTree(io, work) catch {};
 
@@ -281,6 +384,7 @@ fn runAll() !void {
         } else false;
         try out.writer.print("{s} {s}: {s}\n", .{ if (agreed) "XPASS" else "STALE", rel, if (agreed) "agrees now; delete its codegen.xfail line" else "codegen.xfail names a fixture that was not compared" });
     }
+    tally.failed += try rulings.finish(&out.writer);
     tally.agreed = tally.compared - countCompared(&whys, ready.items);
     // The measured fast-math bound per versioned fixture that moved.
     for (tally.ulps.items) |u| if (u.value != 0 or u.lane != 0) try out.writer.print("ulps {d} values, {d} lanes: {s}\n", .{ u.value, u.lane, u.rel });
@@ -291,10 +395,10 @@ fn runAll() !void {
         }
     }.lessThan);
     for (tally.slow.items[0..@min(5, tally.slow.items.len)]) |s| try out.writer.print("slow {d} ms, {d} B: {s}\n", .{ s.ms, s.bytes, s.rel });
-    std.debug.print("{s}diff-codegen: {d} fixtures ({d} named in lower.xfail, {d} the old side refused, {d} the new side refused), {d} built and compared at {d} points ({d} evaluations bit for bit, {d} values within the libm ulp bound), {d} agree, {d} in codegen.xfail, {d} failures; device text old {d} B, new {d} B (median per device old {d} B, new {d} B); build old {d} ms, new {d} ms; roots .optimized {d}/{d}; versioned units: {d} points inside the box (at most {d} ulps apart), {d} outside (bit for bit); {d} points where every side stopped alike; library cache {d} hit, {d} miss\n", .{
-        out.written(),    tally.fixtures,     tally.lower_listed,                   tally.old_refused,                    tally.new_refused,                 tally.compared,                    points,          tally.points, tally.values_libm, tally.agreed,    tally.xfailed, tally.failed,
-        tally.old_bytes,  tally.new_bytes,    try median(arena, ready.items, .old), try median(arena, ready.items, .new), tally.old_ns / std.time.ns_per_ms, tally.new_ns / std.time.ns_per_ms, tally.optimized, tally.roots,  tally.inside,      tally.fast_ulps, tally.outside, tally.stops,
-        tally.cache_hits, tally.cache_misses,
+    std.debug.print("{s}diff-codegen: {d} fixtures ({d} named in lower.xfail, {d} the old side refused, {d} the new side refused), {d} built and compared at {d} points ({d} evaluations bit for bit, {d} values within the libm ulp bound), {d} agree ({d} by a ruling), {d} in codegen.xfail, {d} failures; device text old {d} B, new {d} B (median per device old {d} B, new {d} B); build old {d} ms, new {d} ms; roots .optimized {d}/{d}; versioned units: {d} points inside the box (at most {d} ulps apart), {d} outside (bit for bit); {d} points where every side stopped alike; library cache {d} hit, {d} miss\n", .{
+        out.written(),      tally.fixtures,  tally.lower_listed,                   tally.old_refused,                    tally.new_refused,                 tally.compared,                    points,          tally.points, tally.values_libm, tally.agreed,    rulings.used.count(), tally.xfailed, tally.failed,
+        tally.old_bytes,    tally.new_bytes, try median(arena, ready.items, .old), try median(arena, ready.items, .new), tally.old_ns / std.time.ns_per_ms, tally.new_ns / std.time.ns_per_ms, tally.optimized, tally.roots,  tally.inside,      tally.fast_ulps, tally.outside,        tally.stops,   tally.cache_hits,
+        tally.cache_misses,
     });
     if (tally.failed != 0) return error.DiffCodegenFailed;
 }
@@ -348,7 +452,7 @@ fn cacheEntries(io: Io, cache_dir: ?[]const u8) u32 {
 /// Builds one library of `group`'s old and new devices, loads it, and
 /// compares each fixture's two at `points` points; a disagreement goes to
 /// `whys`.
-fn runBatch(gpa: Allocator, arena: Allocator, io: Io, qs: *[2]link.Queue, work: []const u8, batch: u32, group: []const Ready, tally: *Tally, whys: *std.StringArrayHashMapUnmanaged([]const u8)) !void {
+fn runBatch(gpa: Allocator, arena: Allocator, io: Io, qs: *[2]link.Queue, work: []const u8, batch: u32, group: []const Ready, rulings: *settle.Rulings, tally: *Tally, whys: *std.StringArrayHashMapUnmanaged([]const u8)) !void {
     tally.compared += @intCast(group.len);
     const dir = try arena.print("{s}/b{d}", .{ work, batch });
     try Io.Dir.cwd().createDirPath(io, dir);
@@ -459,11 +563,15 @@ fn runBatch(gpa: Allocator, arena: Allocator, io: Io, qs: *[2]link.Queue, work: 
                 try whys.put(arena, r.rel, try arena.print("the unknowns differ: old {d}, new {d}", .{ nu[0], nu[1] }));
                 continue;
             }
-            if (try sitesDiffer(arena, libs[0].lookup(SiteFn, try arena.printSentinel("cg_o{d}_site", .{k}, 0)).?, libs[1].lookup(SiteFn, try arena.printSentinel("cg_n{d}_site", .{k}, 0)).?)) |why| {
+            var rn = r;
+            const old_site = libs[0].lookup(SiteFn, try arena.printSentinel("cg_o{d}_site", .{k}, 0)).?;
+            if (rn.ruled) |*ru| if (ru.drops.len != 0) {
+                ru.nargs = try siteArgs(arena, old_site);
+            };
+            if (try sitesDiffer(arena, if (r.ruled) |ru| ru.drops else &.{}, old_site, libs[1].lookup(SiteFn, try arena.printSentinel("cg_n{d}_site", .{k}, 0)).?)) |why| {
                 try whys.put(arena, r.rel, why);
                 continue;
             }
-            var rn = r;
             rn.card.n_u = nu[0];
             // §9.5 each side runs in its own empty directory, so a file a
             // device writes lands under it by its relative path.
@@ -472,8 +580,10 @@ fn runBatch(gpa: Allocator, arena: Allocator, io: Io, qs: *[2]link.Queue, work: 
                 c.* = try arena.printSentinel("{s}/w{d}/{s}", .{ dir, k, side }, 0);
                 try Io.Dir.cwd().createDirPath(io, c.*);
             }
-            const why = try compareIsolated(arena, rn, old_fn, new_fn, ver_fn, &cwds, tally) orelse
-                try filesDiffer(arena, io, &cwds, ver_fn != null);
+            var seen: u32 = 0;
+            const why = try compareIsolated(arena, rn, old_fn, new_fn, ver_fn, &cwds, tally, &seen) orelse
+                try filesDiffer(arena, io, &cwds, ver_fn != null) orelse
+                if (rn.ruled) |ru| try rulings.settle(arena, r.rel, ru.cited, try ru.got(arena, seen)) else null;
             if (why) |w| try whys.put(arena, r.rel, w);
         };
         return;
@@ -598,8 +708,9 @@ fn blame(arena: Allocator, b: std.zig.ErrorBundle, group: []const Ready, left: [
 /// resumes past the point in a new child, every side from a fresh instance
 /// (`dyn.zig`), so each point is evaluated a bounded number of times. A
 /// side that stops alone is the fixture's disagreement. Bounded: each
-/// resume starts past a new point of `stops`.
-fn compareIsolated(arena: Allocator, r: Ready, old_fn: RunFn, new_fn: RunFn, ver_fn: ?RunFn, cwds: *const Cwds, tally: *Tally) !?[]const u8 {
+/// resume starts past a new point of `stops`. `seen` gets the bits of the
+/// `Ruled.values` rows that occurred.
+fn compareIsolated(arena: Allocator, r: Ready, old_fn: RunFn, new_fn: RunFn, ver_fn: ?RunFn, cwds: *const Cwds, tally: *Tally, seen: *u32) !?[]const u8 {
     const sides_n: u2 = if (ver_fn != null) 3 else 2;
     const side_names = [3][]const u8{ "old", "new", "versioned" };
     var stops: std.ArrayList(u32) = .empty;
@@ -615,6 +726,9 @@ fn compareIsolated(arena: Allocator, r: Ready, old_fn: RunFn, new_fn: RunFn, ver
                 tally.fast_ulps = @max(tally.fast_ulps, d.counts[4], d.counts[5]);
                 if (ver_fn != null) try tally.ulps.append(arena, .{ .rel = r.rel, .value = d.counts[4], .lane = d.counts[5] });
                 tally.stops += @intCast(stops.items.len);
+                // ponytail: the last child's alone; a row seen only before a
+                // stop reads as not seen, which fails.
+                seen.* = d.counts[6];
                 return d.why;
             },
             .stopped => |st| st,
@@ -812,6 +926,8 @@ fn compare(arena: Allocator, r: Ready, old_fn: RunFn, new_fn: RunFn, ver_fn: ?Ru
         // through every point, so a print never hides a wrong Jacobian.
         // ponytail: a child that stops later loses it; the resumed child
         // finds it again only past the stop.
+        if (r.ruled) |*ru| if (ru.renumber(says[0][0..say_lens[0]])) |site|
+            return try arena.print("point {d}: the old device ran display site {d}, which its ruling drops", .{ p, site });
         if (say_why == null) sides: for (1..sides_n) |s| {
             const a = says[0][0..say_lens[0]];
             const b = says[s][0..say_lens[s]];
@@ -824,6 +940,10 @@ fn compare(arena: Allocator, r: Ready, old_fn: RunFn, new_fn: RunFn, ver_fn: ?Ru
                 const apart = ulps.apart(va, vb);
                 if (libm and apart <= libm_ulps) continue;
                 if (s == 2 and inside and apart <= fast_ulps) continue;
+                if (r.ruled) |*ru| if (ru.settles(i, va, vb)) |bit| {
+                    counts[6] |= bit;
+                    continue;
+                };
                 say_why = try arena.print("point {d}: display record value {d}: old {e}, {s} {e}", .{ p, i, va, if (s == 1) "new" else "versioned", vb });
                 break :sides;
             }
@@ -884,19 +1004,61 @@ fn filesUnder(arena: Allocator, io: Io, root: []const u8) !std.StringArrayHashMa
     return out;
 }
 
-/// Why the two devices' §9.4 `say_sites` formats differ, or null.
-fn sitesDiffer(arena: Allocator, old: SiteFn, new: SiteFn) !?[]const u8 {
+/// Why the two devices' §9.4 `say_sites` formats differ, or null; `drops`
+/// (ascending) are old sites the new device is ruled not to have.
+fn sitesDiffer(arena: Allocator, drops: []const u32, old: SiteFn, new: SiteFn) !?[]const u8 {
     var i: u32 = 0;
+    var dropped: u32 = 0;
+    var nargs: u32 = 0;
     // Each pass reads one site of each; a device has finitely many.
     while (true) : (i += 1) {
         var la: usize = 0;
         var lb: usize = 0;
-        const a = old(i, &la);
-        const b = new(i, &lb);
-        if (a == null and b == null) return null;
-        if (a == null or b == null) return try arena.print("the display sites differ in number: {s} has site {d}", .{ if (a != null) "only the old" else "only the new", i });
+        const a = old(i, &la, &nargs);
+        if (dropped < drops.len and drops[dropped] == i) {
+            if (a == null) return try arena.print("its ruling drops display site {d}, which the old device does not have", .{i});
+            dropped += 1;
+            continue;
+        }
+        const b = new(i - dropped, &lb, &nargs);
+        if (a == null and b == null) {
+            assert(dropped == drops.len or drops[dropped] > i);
+            return if (dropped == drops.len) null else try arena.print("its ruling drops display site {d}, which the old device does not have", .{drops[dropped]});
+        }
+        if (a == null or b == null) return try arena.print("the display sites differ in number: {s} has site {d}", .{ if (a != null) "only the old" else "only the new", if (a != null) i else i - dropped });
         if (!std.mem.eql(u8, a.?[0..la], b.?[0..lb])) return try arena.print("display site {d}: old format \"{f}\", new \"{f}\"", .{ i, std.zig.fmtString(a.?[0..la]), std.zig.fmtString(b.?[0..lb]) });
     }
+}
+
+/// Per §9.4 site of a device, the values one of its records carries.
+fn siteArgs(arena: Allocator, site: SiteFn) ![]u32 {
+    var out: std.ArrayList(u32) = .empty;
+    var len: usize = 0;
+    var nargs: u32 = 0;
+    // One pass per site; a device has finitely many.
+    while (site(@intCast(out.items.len), &len, &nargs) != null) try out.append(arena, nargs);
+    return out.items;
+}
+
+/// The clauses a fixture cites: its `//! lrm` lines' (`settle.clauses`), or,
+/// when it has none (`exhaustive/*.va`), the `§` clauses its `//` comments
+/// name.
+fn citedBy(arena: Allocator, source: []const u8) ![]const []const u8 {
+    const cited = try settle.clauses(arena, source);
+    if (cited.len != 0) return cited;
+    var out: std.ArrayList([]const u8) = .empty;
+    var lines = std.mem.splitScalar(u8, source, '\n');
+    while (lines.next()) |line| {
+        if (!std.mem.startsWith(u8, line, "//")) continue;
+        var it = std.mem.splitSequence(u8, line, "§");
+        _ = it.next(); // before the first `§`
+        while (it.next()) |rest| {
+            const end = std.mem.findNone(u8, rest, "0123456789.") orelse rest.len;
+            const clause = std.mem.trimEnd(u8, rest[0..end], ".");
+            if (clause.len != 0) try out.append(arena, clause);
+        }
+    }
+    return out.items;
 }
 
 /// Whether every guard of `box` admits the point (`Float.Guard.admits`, the
@@ -1059,4 +1221,38 @@ test "picked: a `|`-separated filter picks a path holding any of its parts" {
     try std.testing.expect(sides.picked("ch04/abs.va", "cosh|abs"));
     try std.testing.expect(!sides.picked("ch04/abs.va", "cosh|fmod"));
     try std.testing.expect(!sides.picked("ch04/abs.va", "|"));
+}
+
+test "Ruled: a ruling settles its own difference and no other" {
+    // Oracle: by hand. Old sites 0 (one value), 1 (two) and 2 (none), of
+    // which 1 is dropped, so old site 2 is new site 1.
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const expected = "drops sites 1; value 1: old 0e0, new -0e0";
+    var r: Ruled = try .parse(arena, expected, &.{"4.2.4"});
+    var nargs = [_]u32{ 1, 2, 0 };
+    r.nargs = &nargs;
+    try std.testing.expectEqual(@as(?u32, 1), r.settles(1, 0.0, -0.0));
+    try std.testing.expectEqual(@as(?u32, null), r.settles(1, -0.0, 0.0)); // the other way round
+    try std.testing.expectEqual(@as(?u32, null), r.settles(2, 0.0, -0.0)); // another value
+    try std.testing.expectEqual(@as(?u32, null), r.settles(1, 1.0, -0.0)); // another old value
+    var ran = [_]f64{ 0, 5, 2 };
+    try std.testing.expectEqual(@as(?u32, null), r.renumber(&ran));
+    try std.testing.expectEqualSlices(f64, &.{ 0, 5, 1 }, &ran);
+    var dropped = [_]f64{ 0, 5, 1, 6, 7 };
+    try std.testing.expectEqual(@as(?u32, 1), r.renumber(&dropped));
+    try std.testing.expectEqualStrings(expected, try r.got(arena, 1));
+    try std.testing.expectEqualStrings("drops sites 1", try r.got(arena, 0));
+    for ([_][]const u8{ "codes E0101", "value 1: old 0e0", "drops sites 2 1", "value 1: old 1e0, new 1e0" }) |bad|
+        try std.testing.expect(if (Ruled.parse(arena, bad, &.{})) |_| false else |_| true);
+}
+
+test "citedBy: a fixture with no `//! lrm` line cites the clauses its comments name" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    try std.testing.expectEqualSlices(u8, "4.3.2", (try citedBy(arena, "// §4.3.2 hyperbolic, as §4.3.\nmodule m; // §9.9\n"))[0]);
+    try std.testing.expectEqual(@as(usize, 2), (try citedBy(arena, "// §4.3.2 hyperbolic, as §4.3.\nmodule m; // §9.9\n")).len);
+    try std.testing.expectEqual(@as(usize, 1), (try citedBy(arena, "// §4.3.2\n//! lrm 4.2.4\n")).len);
 }

@@ -40,6 +40,7 @@ const limit = @import("kernels").limit_kernels;
 const tab = @import("kernels").table_kernels;
 const rng = @import("kernels").rng_kernels;
 const timer = @import("kernels").timer_kernels;
+const std_ops = @import("std_kernels").ops;
 const str_scan = @import("kernels").str_scan;
 const str_real = @import("kernels").str_real;
 const str_format = @import("kernels").str_format;
@@ -976,16 +977,157 @@ test "§5.10.3.3 zTimerPending/zTimerDue: a changed control replaces the pending
     // Unchanged controls keep the scheduled event, even one already passed:
     // a host that stepped just beyond it still observes it.
     try std.testing.expectEqual(@as(f64, 2.0), timer.zTimerPending(1.0, 0.5, 2.25, 1.0, 0.5, 2.0));
-    try std.testing.expect(timer.zTimerDue(1.0, 0.5, 2.25, 1.0, 0.5, 2.0));
+    try std.testing.expect(timer.zTimerDue(1.0, 0.5, 2.25, 0.0, 0.0, 1.0, 0.5, 2.0));
     // A new start at or after now is the event.
     try std.testing.expectEqual(@as(f64, 5.0), timer.zTimerPending(5.0, 1.0, 2.0, 0.0, 0.0, 99.0));
     // A past one-shot is spent.
     try std.testing.expectEqual(inf, timer.zTimerPending(1.0, 0.0, 2.0, 0.0, 0.0, 99.0));
     // Now is on the new grid, so now is the event; off the grid, the next one.
     try std.testing.expectEqual(@as(f64, 2.0), timer.zTimerPending(1.0, 0.5, 2.0, 0.0, 0.0, 99.0));
-    try std.testing.expect(timer.zTimerDue(1.0, 0.5, 2.0, 0.0, 0.0, 99.0));
+    try std.testing.expect(timer.zTimerDue(1.0, 0.5, 2.0, 0.0, 0.0, 0.0, 0.0, 99.0));
     try std.testing.expectEqual(@as(f64, 2.5), timer.zTimerPending(1.0, 0.5, 2.25, 0.0, 0.0, 99.0));
-    try std.testing.expect(!timer.zTimerDue(1.0, 0.5, 2.25, 0.0, 0.0, 99.0));
+    try std.testing.expect(!timer.zTimerDue(1.0, 0.5, 2.25, 0.0, 0.0, 0.0, 0.0, 99.0));
+}
+
+fn shiftTimerUlps(x: f64, k: i32) f64 {
+    const inf = std.math.inf(f64);
+    var v = x;
+    if (k > 0) {
+        var i: i32 = 0;
+        while (i < k) : (i += 1) v = std.math.nextAfter(f64, v, inf);
+    } else {
+        var i: i32 = 0;
+        while (i > k) : (i -= 1) v = std.math.nextAfter(f64, v, -inf);
+    }
+    return v;
+}
+
+test "§5.10.3.3 (#136) ulp-jitter generator: exact count, first-point fire, no double fire, old == new bit for bit" {
+    // Oracle: random step sequences landing within +-k ulps of every ideal grid
+    // deadline D_j = start + j*period across scales. Both `kernels.timer_kernels`
+    // and `std_kernels.ops` must fire every deadline on the first point within
+    // tolerance, never twice, with total count == ideal grid count, and agree
+    // bit for bit on every tolerance, due decision, and next deadline.
+    var prng = std.Random.DefaultPrng.init(0x0136_0002);
+    const rand = prng.random();
+    const Grid = struct { start: f64, period: f64, time_tol: f64, count: usize };
+    const grids = [_]Grid{
+        .{ .start = 0.0, .period = 1e-9, .time_tol = 0.0, .count = 50 },
+        .{ .start = 2e-6, .period = 1e-3, .time_tol = 0.0, .count = 50 },
+        .{ .start = 1.0, .period = 1e-6, .time_tol = 0.0, .count = 50 },
+        .{ .start = 100.0, .period = 1e-4, .time_tol = 0.0, .count = 50 },
+        .{ .start = 0.0, .period = 3e-9, .time_tol = 0.0, .count = 50 },
+        .{ .start = 0.0, .period = 1e-9, .time_tol = 1e-12, .count = 50 },
+    };
+    const inf = std.math.inf(f64);
+    for (grids) |g| {
+        var old_start_o: f64 = std.math.nan(f64);
+        var old_period_o: f64 = std.math.nan(f64);
+        var pending_o: f64 = 0.0;
+        var old_start_n: f64 = std.math.nan(f64);
+        var old_period_n: f64 = std.math.nan(f64);
+        var pending_n: f64 = 0.0;
+        var prev_t: f64 = 0.0;
+        var fires: usize = 0;
+
+        if (g.start > 0.0) {
+            const due0_o = timer.zTimerDue(g.start, g.period, 0.0, 0.0, g.time_tol, old_start_o, old_period_o, pending_o);
+            const due0_n = std_ops.zTimerDue(g.start, g.period, 0.0, 0.0, g.time_tol, old_start_n, old_period_n, pending_n);
+            try std.testing.expectEqual(due0_o, due0_n);
+            try std.testing.expect(!due0_o);
+            old_start_o = g.start;
+            old_period_o = g.period;
+            pending_o = timer.zTimerNext(g.start, g.period, 0.0, 0.0, g.time_tol) orelse inf;
+            old_start_n = g.start;
+            old_period_n = g.period;
+            pending_n = std_ops.zTimerNext(g.start, g.period, 0.0, 0.0, g.time_tol) orelse inf;
+            try expectSameBits(pending_o, pending_n);
+        }
+
+        for (0..g.count) |j| {
+            const dj = g.start + @as(f64, @floatFromInt(j)) * g.period;
+            if (j > 0) {
+                const prev_d = g.start + @as(f64, @floatFromInt(j - 1)) * g.period;
+                const t_mid = prev_d + (0.2 + 0.6 * rand.float(f64)) * (dj - prev_d);
+                const dt_mid = @max(t_mid - prev_t, 0.0);
+                try expectSameBits(
+                    timer.zTimerTol(t_mid, dt_mid, g.period, g.time_tol),
+                    std_ops.zTimerTol(t_mid, dt_mid, g.period, g.time_tol),
+                );
+                const due_o = timer.zTimerDue(g.start, g.period, t_mid, dt_mid, g.time_tol, old_start_o, old_period_o, pending_o);
+                const due_n = std_ops.zTimerDue(g.start, g.period, t_mid, dt_mid, g.time_tol, old_start_n, old_period_n, pending_n);
+                try std.testing.expectEqual(due_o, due_n);
+                try std.testing.expect(!due_o);
+                old_start_o = g.start;
+                old_period_o = g.period;
+                pending_o = timer.zTimerNext(g.start, g.period, t_mid, dt_mid, g.time_tol) orelse inf;
+                old_start_n = g.start;
+                old_period_n = g.period;
+                pending_n = std_ops.zTimerNext(g.start, g.period, t_mid, dt_mid, g.time_tol) orelse inf;
+                try expectSameBits(pending_o, pending_n);
+                prev_t = t_mid;
+            }
+            const k: i32 = @intCast(rand.intRangeAtMost(u8, 1, 8));
+            const short_first = dj != 0.0 and (j % 2 == 1 or rand.boolean());
+            const t_first = if (dj == 0.0)
+                0.0
+            else if (short_first)
+                (if (g.time_tol > 0.0 and rand.boolean()) dj - 0.5 * g.time_tol else shiftTimerUlps(dj, -k))
+            else if (rand.boolean())
+                dj
+            else
+                shiftTimerUlps(dj, k);
+            const dt_first = @max(t_first - prev_t, 0.0);
+            try expectSameBits(
+                timer.zTimerTol(t_first, dt_first, g.period, g.time_tol),
+                std_ops.zTimerTol(t_first, dt_first, g.period, g.time_tol),
+            );
+            const due_o = timer.zTimerDue(g.start, g.period, t_first, dt_first, g.time_tol, old_start_o, old_period_o, pending_o);
+            const due_n = std_ops.zTimerDue(g.start, g.period, t_first, dt_first, g.time_tol, old_start_n, old_period_n, pending_n);
+            try std.testing.expectEqual(due_o, due_n);
+            try std.testing.expect(due_o);
+            fires += 1;
+            old_start_o = g.start;
+            old_period_o = g.period;
+            pending_o = timer.zTimerNext(g.start, g.period, t_first, dt_first, g.time_tol) orelse inf;
+            old_start_n = g.start;
+            old_period_n = g.period;
+            pending_n = std_ops.zTimerNext(g.start, g.period, t_first, dt_first, g.time_tol) orelse inf;
+            try expectSameBits(pending_o, pending_n);
+            prev_t = t_first;
+
+            if (short_first) {
+                const m: i32 = @intCast(rand.intRangeAtMost(u8, 0, 4));
+                const t_follow = if (m == 0) dj else shiftTimerUlps(dj, m);
+                const dt_follow = @max(t_follow - prev_t, 0.0);
+                const f_o = timer.zTimerDue(g.start, g.period, t_follow, dt_follow, g.time_tol, old_start_o, old_period_o, pending_o);
+                const f_n = std_ops.zTimerDue(g.start, g.period, t_follow, dt_follow, g.time_tol, old_start_n, old_period_n, pending_n);
+                try std.testing.expectEqual(f_o, f_n);
+                try std.testing.expect(!f_o);
+                old_start_o = g.start;
+                old_period_o = g.period;
+                pending_o = timer.zTimerNext(g.start, g.period, t_follow, dt_follow, g.time_tol) orelse inf;
+                old_start_n = g.start;
+                old_period_n = g.period;
+                pending_n = std_ops.zTimerNext(g.start, g.period, t_follow, dt_follow, g.time_tol) orelse inf;
+                try expectSameBits(pending_o, pending_n);
+                prev_t = t_follow;
+            }
+        }
+        try std.testing.expectEqual(g.count, fires);
+    }
+
+    // One-shot landing short within tolerance fires once and never again.
+    const os_d = 5.0;
+    const os_t = shiftTimerUlps(os_d, -4);
+    try std.testing.expect(timer.zTimerDue(os_d, 0.0, os_t, 1.0, 0.0, os_d, 0.0, os_d));
+    try std.testing.expect(std_ops.zTimerDue(os_d, 0.0, os_t, 1.0, 0.0, os_d, 0.0, os_d));
+    const os_next_o = timer.zTimerNext(os_d, 0.0, os_t, 1.0, 0.0) orelse inf;
+    const os_next_n = std_ops.zTimerNext(os_d, 0.0, os_t, 1.0, 0.0) orelse inf;
+    try expectSameBits(inf, os_next_o);
+    try expectSameBits(os_next_o, os_next_n);
+    try std.testing.expect(!timer.zTimerDue(os_d, 0.0, os_d, os_d - os_t, 0.0, os_d, 0.0, os_next_o));
+    try std.testing.expect(!std_ops.zTimerDue(os_d, 0.0, os_d, os_d - os_t, 0.0, os_d, 0.0, os_next_n));
 }
 
 // ---------------------------------------------------------------- held string

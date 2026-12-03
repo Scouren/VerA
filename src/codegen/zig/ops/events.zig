@@ -68,13 +68,13 @@ pub fn fields(k: Kind) []const ops.Field {
 }
 
 /// The f64 controls `core` records for `updateState`: cross's direction,
-/// time_tol and expr_tol; timer's period. The input is `o<k>` (a timer's
-/// start_time).
+/// time_tol and expr_tol; timer's period and time_tol. The input is `o<k>`
+/// (a timer's start_time).
 pub fn controls(k: Kind) usize {
     return switch (k) {
         .cross => 3,
         .above => 0,
-        .timer => 1,
+        .timer => 2,
     };
 }
 
@@ -132,13 +132,16 @@ pub fn genValue(f: *Function, k: usize, kind: Kind, args: []const Ref) Error!voi
             try f.print(" > 0.0", .{});
         },
         // §5.10.3.3 a control changed before the test replaces the pending
-        // deadline (`zTimerPending`).
+        // deadline (`zTimerPending`); tolerance is `time_tol` when given else
+        // the step-tied default (`zTimerTol`, #136).
         .timer => {
             try f.print("K.ops.zTimerDue(", .{});
             try ops.value(f, args, 0, "0.0");
             try f.print(", ", .{});
             try ops.value(f, args, 1, "0.0");
-            try f.print(", sim.t, inst.op{0d}__start, inst.op{0d}__per, inst.op{0d}__next)", .{k});
+            try f.print(", sim.t, sim.dt, ", .{});
+            try ops.value(f, args, 2, "0.0");
+            try f.print(", inst.op{0d}__start, inst.op{0d}__per, inst.op{0d}__next)", .{k});
         },
     }
     // §5.10.3 "If enable argument is specified and it is zero, then
@@ -169,10 +172,12 @@ pub fn genAccept(dg: *DeclGen, w: *std.Io.Writer, k: usize, kind: Kind, loc: boo
         },
         // §5.10.3.3 the latest start and period define the absolute grid,
         // counted from start, advancing even while enable suppresses delivery.
+        // Advance strictly past `sim.t + zTimerTol` so a deadline fired within
+        // tolerance never fires a second time (#136).
         .timer => try dg.print(w,
             \\    inst.op{0d}__start = m.o{0d}.val();
             \\    inst.op{0d}__per = m.o{0d}c0;
-            \\    inst.op{0d}__next = K.ops.zNextTimer(m.o{0d}.val(), m.o{0d}c0, sim.t) orelse std.math.inf(f64);
+            \\    inst.op{0d}__next = K.ops.zTimerNext(m.o{0d}.val(), m.o{0d}c0, sim.t, sim.dt, m.o{0d}c1) orelse std.math.inf(f64);
             \\
         , .{k}),
     }

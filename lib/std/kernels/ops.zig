@@ -12,9 +12,13 @@
 //!
 //! Contents:
 //! - `pub const z_inf: f64`
+//! - `pub const z_timer_step_rel: f64`
+//! - `pub const z_timer_ulp_mult: f64`
+//! - `pub fn zTimerTol(t: f64, dt: f64, period: f64, time_tol: f64) f64`
 //! - `pub fn zNextTimer(start: f64, period: f64, t: f64) ?f64`
+//! - `pub fn zTimerNext(start: f64, period: f64, t: f64, dt: f64, time_tol: f64) ?f64`
 //! - `pub fn zTimerPending(start: f64, period: f64, t: f64, old_start: f64, old_period: f64, pending: f64) f64`
-//! - `pub fn zTimerDue(start: f64, period: f64, t: f64, old_start: f64, old_period: f64, pending: f64) bool`
+//! - `pub fn zTimerDue(start: f64, period: f64, t: f64, dt: f64, time_tol: f64, old_start: f64, old_period: f64, pending: f64) bool`
 //! - `pub fn zAbsdelay(comptime S: type, vin: S, ts: []const f64, vs: []const f64, head: u64, now: f64, dt: f64, td: f64) S`
 //! - `pub fn zHistAt(ts: []const f64, vs: []const f64, head: u64, t: f64) f64`
 //! - `pub fn zHistThin(comptime site: []const u8, ts: []f64, vs: []f64, head: *u64, now: f64, w: f64) void`
@@ -39,11 +43,34 @@ const std = @import("std");
 /// +inf, named once so an emitted timer site does no comptime work for it.
 pub const z_inf: f64 = std.math.inf(f64);
 
+/// Default timer tolerance relative to the current step (`sim.dt`), issue #136.
+/// Mirrors `lib/kernels/timer_kernels.zig` and `lib/osdi_dyn/eval.zig`.
+pub const z_timer_step_rel: f64 = 1e-9;
+
+/// Default timer tolerance floor in ULPs of `|t|`, so a floating-point
+/// rounding residue in `t_prev + dt` is caught even when `dt << |t|`.
+pub const z_timer_ulp_mult: f64 = 16.0;
+
 /// A GPU target (`zSpec`'s test): `zHistThin` drops its host-only warning.
 const zh_device = switch (@import("builtin").target.cpu.arch) {
     .nvptx64, .amdgcn => true,
     else => false,
 };
+
+/// Returns the §5.10.3.3 timer deadline tolerance at `(t, dt)`: the explicit
+/// positive finite `time_tol` when given, else the step-tied default
+/// `max(1e-9 * dt, 16 * eps * |t|)`, capped at `0.25 * period` for a positive
+/// finite `period` so closely spaced grids never coalesce or skip a deadline.
+pub fn zTimerTol(t: f64, dt: f64, period: f64, time_tol: f64) f64 {
+    if (time_tol > 0.0 and std.math.isFinite(time_tol)) return time_tol;
+    const step = if (dt > 0.0 and std.math.isFinite(dt)) z_timer_step_rel * dt else 0.0;
+    const ulp = if (std.math.isFinite(t)) z_timer_ulp_mult * std.math.floatEps(f64) * @abs(t) else 0.0;
+    var tol = @max(step, ulp);
+    if (period > 0.0 and std.math.isFinite(period)) tol = @min(tol, 0.25 * period);
+    std.debug.assert(tol >= 0.0);
+    std.debug.assert(std.math.isFinite(tol));
+    return tol;
+}
 
 /// Returns the first representable event time strictly after `t` on the grid
 /// `start + k*period`, k >= 0. A non-positive or non-finite period has only
@@ -55,6 +82,13 @@ pub fn zNextTimer(start: f64, period: f64, t: f64) ?f64 {
     if (next) |n| std.debug.assert(n > t);
     if (next) |n| std.debug.assert(!std.math.isNan(n));
     return next;
+}
+
+/// Returns the next deadline after accepting `(t, dt)`, strictly past
+/// `t + zTimerTol(t, dt, period, time_tol)` so a deadline that fired within
+/// tolerance of `t` is never scheduled or fired a second time (#136).
+pub fn zTimerNext(start: f64, period: f64, t: f64, dt: f64, time_tol: f64) ?f64 {
+    return zNextTimer(start, period, t + zTimerTol(t, dt, period, time_tol));
 }
 
 /// Returns the deadline after a control change, evaluated before the event
@@ -75,10 +109,13 @@ pub fn zTimerPending(start: f64, period: f64, t: f64, old_start: f64, old_period
     return r;
 }
 
-/// Returns whether the timer fires at `t`. Enable gates delivery, never the
-/// absolute schedule's progress, so this reads the deadline only.
-pub fn zTimerDue(start: f64, period: f64, t: f64, old_start: f64, old_period: f64, pending: f64) bool {
-    return t >= zTimerPending(start, period, t, old_start, old_period, pending);
+/// Returns whether the timer fires at `(t, dt)` within `zTimerTol` (#136).
+/// Enable gates delivery, never the absolute schedule's progress, so this
+/// reads the deadline only. A non-finite (`+inf`) pending deadline never fires.
+pub fn zTimerDue(start: f64, period: f64, t: f64, dt: f64, time_tol: f64, old_start: f64, old_period: f64, pending: f64) bool {
+    const p = zTimerPending(start, period, t, old_start, old_period, pending);
+    if (!std.math.isFinite(p)) return false;
+    return t + zTimerTol(t, dt, period, time_tol) >= p;
 }
 
 /// Returns the delayed value as the residual sees it, Output(t) = Input(t - td)
@@ -461,4 +498,119 @@ fn zhRot(ts: []f64, vs: []f64, a: usize, len: usize, by: usize) void {
     std.debug.assert(by <= len);
     std.mem.rotate(f64, ts[a..][0..len], by);
     std.mem.rotate(f64, vs[a..][0..len], by);
+}
+
+fn shiftUlps(x: f64, k: i32) f64 {
+    var v = x;
+    if (k > 0) {
+        var i: i32 = 0;
+        while (i < k) : (i += 1) v = std.math.nextAfter(f64, v, z_inf);
+    } else {
+        var i: i32 = 0;
+        while (i > k) : (i -= 1) v = std.math.nextAfter(f64, v, -z_inf);
+    }
+    return v;
+}
+
+test "§5.10.3.3 (#136) timer ulp-jitter generator: exact grid count, first-point fire, no double fire" {
+    // Oracle: on a sequence of steps landing within +-k ulps of each ideal
+    // deadline D_j = start + j*period, every deadline fires exactly once, on
+    // the first point within tolerance, and never twice on the follow-up point.
+    var prng = std.Random.DefaultPrng.init(0x0136_5103);
+    const rand = prng.random();
+    const Grid = struct { start: f64, period: f64, count: usize };
+    const grids = [_]Grid{
+        .{ .start = 0.0, .period = 1e-9, .count = 40 },
+        .{ .start = 2e-6, .period = 1e-3, .count = 40 },
+        .{ .start = 1.0, .period = 1e-6, .count = 40 },
+        .{ .start = 100.0, .period = 1e-4, .count = 40 },
+        .{ .start = 0.0, .period = 3e-9, .count = 40 },
+    };
+    for (grids) |g| {
+        var old_start: f64 = std.math.nan(f64);
+        var old_period: f64 = std.math.nan(f64);
+        var pending: f64 = 0.0;
+        var prev_t: f64 = 0.0;
+        var total_fires: usize = 0;
+
+        // Operating point at t = 0 initializes controls (for start > 0 it is
+        // not due yet; for start == 0 it fires deadline j = 0 right at t = 0).
+        if (g.start > 0.0) {
+            try std.testing.expect(!zTimerDue(g.start, g.period, 0.0, 0.0, 0.0, old_start, old_period, pending));
+            old_start = g.start;
+            old_period = g.period;
+            pending = zTimerNext(g.start, g.period, 0.0, 0.0, 0.0) orelse z_inf;
+        }
+
+        for (0..g.count) |j| {
+            const dj = g.start + @as(f64, @floatFromInt(j)) * g.period;
+            // Visit an interior point well before dj when j > 0 (never due).
+            if (j > 0) {
+                const prev_d = g.start + @as(f64, @floatFromInt(j - 1)) * g.period;
+                const frac = 0.2 + 0.6 * rand.float(f64);
+                const t_mid = prev_d + frac * (dj - prev_d);
+                const dt_mid = @max(t_mid - prev_t, 0.0);
+                try std.testing.expect(!zTimerDue(g.start, g.period, t_mid, dt_mid, 0.0, old_start, old_period, pending));
+                old_start = g.start;
+                old_period = g.period;
+                pending = zTimerNext(g.start, g.period, t_mid, dt_mid, 0.0) orelse z_inf;
+                prev_t = t_mid;
+            }
+            // Land within +-k ulps (1..8) of dj (exact at t = 0); when landing
+            // short, also step onto dj and +m ulps afterward to catch double fires.
+            const k: i32 = @intCast(rand.intRangeAtMost(u8, 1, 8));
+            const short_first = dj != 0.0 and (j % 2 == 1 or rand.boolean());
+            const t_first = if (dj == 0.0)
+                0.0
+            else if (short_first)
+                shiftUlps(dj, -k)
+            else if (rand.boolean())
+                dj
+            else
+                shiftUlps(dj, k);
+            const dt_first = @max(t_first - prev_t, 0.0);
+            const fired_first = zTimerDue(g.start, g.period, t_first, dt_first, 0.0, old_start, old_period, pending);
+            try std.testing.expect(fired_first);
+            total_fires += @intFromBool(fired_first);
+            old_start = g.start;
+            old_period = g.period;
+            pending = zTimerNext(g.start, g.period, t_first, dt_first, 0.0) orelse z_inf;
+            prev_t = t_first;
+
+            if (short_first) {
+                const m: i32 = @intCast(rand.intRangeAtMost(u8, 0, 4));
+                const t_follow = if (m == 0) dj else shiftUlps(dj, m);
+                const dt_follow = @max(t_follow - prev_t, 0.0);
+                try std.testing.expect(!zTimerDue(g.start, g.period, t_follow, dt_follow, 0.0, old_start, old_period, pending));
+                old_start = g.start;
+                old_period = g.period;
+                pending = zTimerNext(g.start, g.period, t_follow, dt_follow, 0.0) orelse z_inf;
+                prev_t = t_follow;
+            }
+        }
+        try std.testing.expectEqual(g.count, total_fires);
+    }
+
+    // Explicit time_tol (§5.10.3.3): a point inside time_tol fires once on the
+    // first qualifying point and never again at the exact deadline; a one-shot
+    // never fires twice either.
+    {
+        const ttol = 1e-12;
+        const p = 1e-9;
+        const t0 = p - 0.5 * ttol;
+        try std.testing.expect(zTimerDue(0.0, p, t0, p, ttol, 0.0, p, p));
+        const next = zTimerNext(0.0, p, t0, p, ttol).?;
+        try std.testing.expectEqual(2.0 * p, next);
+        try std.testing.expect(!zTimerDue(0.0, p, p, 0.5 * ttol, ttol, 0.0, p, next));
+        // One-shot landing short within default tolerance fires once, then spent.
+        const os_d = 5.0;
+        const os_t = shiftUlps(os_d, -4);
+        try std.testing.expect(zTimerDue(os_d, 0.0, os_t, 1.0, 0.0, os_d, 0.0, os_d));
+        const os_next = zTimerNext(os_d, 0.0, os_t, 1.0, 0.0) orelse z_inf;
+        try std.testing.expectEqual(z_inf, os_next);
+        try std.testing.expect(!zTimerDue(os_d, 0.0, os_d, os_d - os_t, 0.0, os_d, 0.0, os_next));
+        // Tiny period (floatEps) never coalesces: next deadline stays 1 ULP ahead.
+        const eps = std.math.floatEps(f64);
+        try std.testing.expectEqual(std.math.nextAfter(f64, 1.0, z_inf), zTimerNext(1.0, eps, 1.0, 1.0, 0.0).?);
+    }
 }

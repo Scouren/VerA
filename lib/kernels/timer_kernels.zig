@@ -2,13 +2,27 @@
 //! deadline, VAMS §5.10.3.3. Device text (`text.timer`), and imported by the
 //! mixed coordinator, so both paths count from `start` rather than
 //! accumulating periods.
+//!
+//! Default tolerance decision (issue #136, VAMS-2023 §5.10.3.3): when the
+//! call gives a positive finite `time_tol`, that value is used directly. When
+//! `time_tol` is omitted or non-positive, the default is tied to the current
+//! step (`1e-9 * dt`), floored at `16 * floatEps(f64) * |t|` so a rounding
+//! residue in `t_prev + dt` (such as `nextAfter(bp, -inf)`) is caught even
+//! when `dt << |t|`, and capped at `0.25 * period` for positive finite
+//! `period` so closely spaced periodic grids never coalesce or skip events.
+//! The same tolerance governs due (`zTimerDue`), the next deadline at accept
+//! (`zTimerNext`), and the OSDI step bound (`lib/osdi_dyn/eval.zig`).
 //! Cites: VAMS §5.10.3.3.
 //!
 //! Contents:
 //! - `pub const z_inf: f64`
+//! - `pub const z_timer_step_rel: f64`
+//! - `pub const z_timer_ulp_mult: f64`
+//! - `pub fn zTimerTol(t: f64, dt: f64, period: f64, time_tol: f64) f64`
 //! - `pub fn zNextTimer(start: f64, period: f64, t: f64) ?f64`
+//! - `pub fn zTimerNext(start: f64, period: f64, t: f64, dt: f64, time_tol: f64) ?f64`
 //! - `pub fn zTimerPending(start: f64, period: f64, t: f64, old_start: f64, old_period: f64, pending: f64) f64`
-//! - `pub fn zTimerDue(start: f64, period: f64, t: f64, old_start: f64, old_period: f64, pending: f64) bool`
+//! - `pub fn zTimerDue(start: f64, period: f64, t: f64, dt: f64, time_tol: f64, old_start: f64, old_period: f64, pending: f64) bool`
 
 const ztm = @import("std");
 
@@ -16,6 +30,28 @@ const ztm = @import("std");
 
 /// +inf, named once so an emitted timer site does no comptime work for it.
 pub const z_inf: f64 = ztm.math.inf(f64);
+
+/// Default timer tolerance relative to the current step (`sim.dt`), issue #136.
+pub const z_timer_step_rel: f64 = 1e-9;
+
+/// Default timer tolerance floor in ULPs of `|t|`, so a floating-point
+/// rounding residue in `t_prev + dt` is caught even when `dt << |t|`.
+pub const z_timer_ulp_mult: f64 = 16.0;
+
+/// Returns the §5.10.3.3 timer deadline tolerance at `(t, dt)`: the explicit
+/// positive finite `time_tol` when given, else the step-tied default
+/// `max(1e-9 * dt, 16 * eps * |t|)`, capped at `0.25 * period` for a positive
+/// finite `period` so closely spaced grids never coalesce or skip a deadline.
+pub fn zTimerTol(t: f64, dt: f64, period: f64, time_tol: f64) f64 {
+    if (time_tol > 0.0 and ztm.math.isFinite(time_tol)) return time_tol;
+    const step = if (dt > 0.0 and ztm.math.isFinite(dt)) z_timer_step_rel * dt else 0.0;
+    const ulp = if (ztm.math.isFinite(t)) z_timer_ulp_mult * ztm.math.floatEps(f64) * @abs(t) else 0.0;
+    var tol = @max(step, ulp);
+    if (period > 0.0 and ztm.math.isFinite(period)) tol = @min(tol, 0.25 * period);
+    ztm.debug.assert(tol >= 0.0);
+    ztm.debug.assert(ztm.math.isFinite(tol));
+    return tol;
+}
 
 /// Returns the first representable event time strictly after `t` on the grid
 /// `start + k*period`, k >= 0. A non-positive or non-finite period has only
@@ -27,6 +63,13 @@ pub fn zNextTimer(start: f64, period: f64, t: f64) ?f64 {
     if (next) |n| ztm.debug.assert(n > t);
     if (next) |n| ztm.debug.assert(!ztm.math.isNan(n));
     return next;
+}
+
+/// Returns the next deadline after accepting `(t, dt)`, strictly past
+/// `t + zTimerTol(t, dt, period, time_tol)` so a deadline that fired within
+/// tolerance of `t` is never scheduled or fired a second time (#136).
+pub fn zTimerNext(start: f64, period: f64, t: f64, dt: f64, time_tol: f64) ?f64 {
+    return zNextTimer(start, period, t + zTimerTol(t, dt, period, time_tol));
 }
 
 /// Returns the deadline after a control change, evaluated before the event
@@ -47,10 +90,13 @@ pub fn zTimerPending(start: f64, period: f64, t: f64, old_start: f64, old_period
     return r;
 }
 
-/// Returns whether the timer fires at `t`. Enable gates delivery, never the
-/// absolute schedule's progress, so this reads the deadline only.
-pub fn zTimerDue(start: f64, period: f64, t: f64, old_start: f64, old_period: f64, pending: f64) bool {
-    return t >= zTimerPending(start, period, t, old_start, old_period, pending);
+/// Returns whether the timer fires at `(t, dt)` within `zTimerTol` (#136).
+/// Enable gates delivery, never the absolute schedule's progress, so this
+/// reads the deadline only. A non-finite (`+inf`) pending deadline never fires.
+pub fn zTimerDue(start: f64, period: f64, t: f64, dt: f64, time_tol: f64, old_start: f64, old_period: f64, pending: f64) bool {
+    const p = zTimerPending(start, period, t, old_start, old_period, pending);
+    if (!ztm.math.isFinite(p)) return false;
+    return t + zTimerTol(t, dt, period, time_tol) >= p;
 }
 
 // ---- private ----

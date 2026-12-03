@@ -19,6 +19,7 @@
 //! ngspice-45 `osdiload.c` (the flags) and `dctran.c`.
 //!
 //! Contents:
+//! - `pub fn breakpointTol(t: f64, dt: f64) f64`
 //! - `pub fn Eval(comptime D: type) type`
 //! - `pub fn Eval(D).eval(handle: ?*anyopaque, ip: *anyopaque, mp: *const anyopaque, info: *const abi.SimInfo) callconv(.c) u32`
 //! - `pub fn Eval(D).simState(self: *Instance(D), info: *const abi.SimInfo) contract.SimState`
@@ -32,6 +33,27 @@ const params = @import("params.zig");
 const tables = @import("tables.zig");
 const fixture = @import("fixture.zig"); // Tests only.
 const testing = std.testing;
+
+/// Default breakpoint tolerance relative to the current step (`dt`), matching
+/// `z_timer_step_rel` in `lib/kernels/timer_kernels.zig` and
+/// `lib/std/kernels/ops.zig` (issue #136).
+const bp_step_rel: f64 = 1e-9;
+
+/// Default breakpoint tolerance floor in ULPs of `|t|`, matching
+/// `z_timer_ulp_mult` so a rounding residue in `t_prev + dt` (e.g.
+/// `nextAfter(bp, -inf)`) is caught even when `dt << |t|`.
+const bp_ulp_mult: f64 = 16.0;
+
+/// Step-tied breakpoint tolerance at `(t, dt)`: `max(1e-9 * dt, 16 * eps * |t|)`.
+/// A breakpoint within this tolerance of `t` is due now, never a residual step.
+pub fn breakpointTol(t: f64, dt: f64) f64 {
+    const step = if (dt > 0.0 and std.math.isFinite(dt)) bp_step_rel * dt else 0.0;
+    const ulp = if (std.math.isFinite(t)) bp_ulp_mult * std.math.floatEps(f64) * @abs(t) else 0.0;
+    const tol = @max(step, ulp);
+    assert(tol >= 0.0);
+    assert(std.math.isFinite(tol));
+    return tol;
+}
 
 /// The evaluation of device `D`.
 // Generic over `D` (axis: the device; every device VerA emits is a case).
@@ -244,16 +266,19 @@ pub fn Eval(comptime D: type) type {
         /// OSDI has no breakpoint slot, so `pendingBreakpoint` becomes the step
         /// bound ngspice's OSDItrunc applies to the step after this point: the
         /// distance to the device's next breakpoint after the accepted time.
-        /// One due at or before this point runs only when the point is
-        /// accepted (`accept`), so what it schedules next is not known yet:
-        /// the next step is held to this one's length. The device's own
-        /// `$bound_step` bounds it too.
+        /// One due at, before, or within `breakpointTol` of this point runs
+        /// only when the point is accepted (`accept`), so what it schedules
+        /// next is not known yet: the next step is held to this one's length,
+        /// never collapsed to a sub-tolerance rounding residue (#136). The
+        /// device's own `$bound_step` bounds it too.
         fn boundStep(self: *I, sim: contract.SimState) void {
             comptime assert(T.has_bp);
             self.bound = if (@hasField(D.Instance, "bound_step")) self.inst.bound_step else std.math.inf(f64);
             if (sim.kind != .tran) return;
             const bp = D.pendingBreakpoint(&self.inst, self.t_acc) orelse return;
-            const b = if (bp > sim.t) bp - sim.t else sim.t - self.t_acc;
+            const step = sim.t - self.t_acc;
+            const tol = breakpointTol(sim.t, if (step > 0.0) step else sim.dt);
+            const b = if (bp > sim.t + tol) bp - sim.t else step;
             if (b > 0) self.bound = @min(self.bound, b);
         }
     };
@@ -366,4 +391,66 @@ test "under INIT_LIM the seed replaces the simulator's point, and the limit RHS 
     var neg_lim: [2]f64 = @splat(0);
     d.load_limit_rhs_resist(&b.inst, &b.model, &neg_lim);
     try testing.expectApproxEqRel(-0.6 * is * e / vt, neg_lim[0], 1e-12);
+}
+
+test "boundStep (#136): a point 1 ulp short of a breakpoint never collapses the bound to a rounding residue" {
+    // Oracle: fixture.Ev schedules breakpoints at 5, 10, ... s. Landing at
+    // nextAfter(5.0, -inf) is within the step tolerance of bp = 5.0, so the
+    // deadline is due now and boundStep holds the next step to the current
+    // step's length instead of collapsing to the 8.88e-16 s residue.
+    const tran = abi.analysis_tran | abi.calc_react_residual;
+    const bp: f64 = 5.0;
+    const short = std.math.nextAfter(f64, bp, -std.math.inf(f64));
+    const x = [2]f64{ 1, 0 };
+
+    // Case 1: normal step (dt ≈ 4 s from t_acc = 1 s) landing 1 ulp short of 5 s.
+    {
+        var model = std.mem.zeroes(blobs.Model(fixture.Ev));
+        var inst = std.mem.zeroes(blobs.Instance(fixture.Ev));
+        inst.node_mapping = .{ 0, 1 };
+        inst.inst = .{};
+        const si1: abi.SimInfo = .{ .paras = fixture.no_paras, .abstime = 1.0, .prev_solve = &x, .prev_state = null, .next_state = null, .flags = tran };
+        _ = Eval(fixture.Ev).eval(null, &inst, &model, &si1);
+        try testing.expectEqual(@as(f64, 4.0), inst.bound);
+
+        const si_short: abi.SimInfo = .{ .paras = fixture.no_paras, .abstime = short, .prev_solve = &x, .prev_state = null, .next_state = null, .flags = tran };
+        _ = Eval(fixture.Ev).eval(null, &inst, &model, &si_short);
+        try testing.expectEqual(short - 1.0, inst.bound);
+    }
+
+    // Case 2: tiny step (dt = 1e-9 s << |t|) landing 1 ulp short of 5 s.
+    // The ULP floor ensures boundStep still catches the rounding residue.
+    {
+        var model = std.mem.zeroes(blobs.Model(fixture.Ev));
+        var inst = std.mem.zeroes(blobs.Instance(fixture.Ev));
+        inst.node_mapping = .{ 0, 1 };
+        inst.inst = .{};
+        const t_prev = bp - 2e-9;
+        const si_prev: abi.SimInfo = .{ .paras = fixture.no_paras, .abstime = t_prev, .prev_solve = &x, .prev_state = null, .next_state = null, .flags = tran };
+        _ = Eval(fixture.Ev).eval(null, &inst, &model, &si_prev);
+
+        const t0 = bp - 1e-9;
+        const si0: abi.SimInfo = .{ .paras = fixture.no_paras, .abstime = t0, .prev_solve = &x, .prev_state = null, .next_state = null, .flags = tran };
+        _ = Eval(fixture.Ev).eval(null, &inst, &model, &si0);
+        try testing.expectApproxEqRel(@as(f64, 1e-9), inst.bound, 1e-6);
+
+        const si_short: abi.SimInfo = .{ .paras = fixture.no_paras, .abstime = short, .prev_solve = &x, .prev_state = null, .next_state = null, .flags = tran };
+        _ = Eval(fixture.Ev).eval(null, &inst, &model, &si_short);
+        try testing.expectEqual(short - t0, inst.bound);
+    }
+
+    // Case 3: a genuine distance (1e-4 s before 5 s) is NOT within tolerance
+    // and still bounds the step to reach bp = 5 s.
+    {
+        var model = std.mem.zeroes(blobs.Model(fixture.Ev));
+        var inst = std.mem.zeroes(blobs.Instance(fixture.Ev));
+        inst.node_mapping = .{ 0, 1 };
+        inst.inst = .{};
+        const si1: abi.SimInfo = .{ .paras = fixture.no_paras, .abstime = 1.0, .prev_solve = &x, .prev_state = null, .next_state = null, .flags = tran };
+        _ = Eval(fixture.Ev).eval(null, &inst, &model, &si1);
+        const t_far = bp - 1e-4;
+        const si_far: abi.SimInfo = .{ .paras = fixture.no_paras, .abstime = t_far, .prev_solve = &x, .prev_state = null, .next_state = null, .flags = tran };
+        _ = Eval(fixture.Ev).eval(null, &inst, &model, &si_far);
+        try testing.expectEqual(bp - t_far, inst.bound);
+    }
 }

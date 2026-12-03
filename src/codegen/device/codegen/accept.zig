@@ -238,14 +238,16 @@ pub fn emitAcceptBody(self: *Gen, acc: gen_state.Accept) Error!void {
             },
             // §5.10.3.3 the latest start and period define the absolute grid,
             // including changes BETWEEN fires. Count rather than accumulate,
-            // advancing even while enable suppresses delivery.
+            // advancing even while enable suppresses delivery. Advance strictly
+            // past `sim.t + zTimerTol` so a deadline fired within tolerance
+            // never fires a second time (#136).
             .timer => try self.w(
                 \\        const period = {1s};
                 \\        inst.{0s}__start = in;
                 \\        inst.{0s}__per = period;
-                \\        inst.{0s}__next = zNextTimer(in, period, sim.t) orelse z_inf;
+                \\        inst.{0s}__next = zTimerNext(in, period, sim.t, sim.dt, {2s}) orelse z_inf;
                 \\
-            , .{ n, try operator_ctrl.timerPeriod(self, args) }),
+            , .{ n, try operator_ctrl.timerPeriod(self, args), try operator_ctrl.ctrlStep(self, original_args, 2, "0.0") }),
             // §9.17.2 "no larger than the smallest $bound_step() argument
             // currently active". `in` is already the minimum over every
             // executed `$bound_step` (lowering accumulates it); `@min` folds

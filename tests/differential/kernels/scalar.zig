@@ -296,20 +296,22 @@ fn lib(rep: *g.Report) void {
     cmp(rep, "limit.zLimvds", L.zLimvds, sk.limit.zLimvds, .{}, .{ R, R });
     cmp(rep, "limit.zSteplim", L.zSteplim, sk.limit.zSteplim, .{}, .{ Fin, Fin, g.RealIn(0, 10) });
     const OT = ok.timer_kernels;
+    cmp(rep, "timer.zTimerTol", OT.zTimerTol, sk.ops.zTimerTol, .{}, .{ R, R, R, R });
     cmp(rep, "timer.zNextTimer", OT.zNextTimer, sk.ops.zNextTimer, .{}, .{ R, R, R });
+    cmp(rep, "timer.zTimerNext", OT.zTimerNext, sk.ops.zTimerNext, .{}, .{ R, R, R, R, R });
     cmp(rep, "timer.zTimerPending", OT.zTimerPending, sk.ops.zTimerPending, .{}, .{ Fin, R, Fin, R, R, R });
     const due = struct {
-        fn call(comptime f: anytype, back: f64, period: f64, t: f64, os: f64, op: f64, pend: f64) bool {
-            return f(t - @abs(back), period, t, os, op, pend);
+        fn call(comptime f: anytype, back: f64, period: f64, t: f64, dt: f64, ttol: f64, os: f64, op: f64, pend: f64) bool {
+            return f(t - @abs(back), period, t, dt, ttol, os, op, pend);
         }
-        fn o(back: f64, period: f64, t: f64, os: f64, op: f64, pend: f64) bool {
-            return call(OT.zTimerDue, back, period, t, os, op, pend);
+        fn o(back: f64, period: f64, t: f64, dt: f64, ttol: f64, os: f64, op: f64, pend: f64) bool {
+            return call(OT.zTimerDue, back, period, t, dt, ttol, os, op, pend);
         }
-        fn n(back: f64, period: f64, t: f64, os: f64, op: f64, pend: f64) bool {
-            return call(sk.ops.zTimerDue, back, period, t, os, op, pend);
+        fn n(back: f64, period: f64, t: f64, dt: f64, ttol: f64, os: f64, op: f64, pend: f64) bool {
+            return call(sk.ops.zTimerDue, back, period, t, dt, ttol, os, op, pend);
         }
     };
-    cmp(rep, "timer.zTimerDue", due.o, due.n, .{}, .{ Fin, R, Fin, R, R, R });
+    cmp(rep, "timer.zTimerDue", due.o, due.n, .{}, .{ Fin, R, Fin, R, R, R, R, R });
     // rng: inside each distribution's domain (outside it exits, E0816).
     const G = ok.rng_kernels;
     const N = sk.rng;

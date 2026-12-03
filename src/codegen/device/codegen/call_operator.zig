@@ -196,10 +196,11 @@ pub fn emitOperator(self: *Gen, inst: Mir.Inst, args: []const Mir.Value, k: OpKi
         // §5.10.3.3 a change BEFORE the event test replaces its pending
         // deadline using the latest absolute start + k*period. Changes in an
         // event body cannot retroactively cancel the event already evaluated.
-        .timer => try self.b("S.con(if (zTimerDue(({1s}).val(), {2s}, sim.t, inst.{0s}__start, inst.{0s}__per, inst.{0s}__next) and ({3s})) 1.0 else 0.0)", .{
+        .timer => try self.b("S.con(if (zTimerDue(({1s}).val(), {2s}, sim.t, sim.dt, {3s}, inst.{0s}__start, inst.{0s}__per, inst.{0s}__next) and ({4s})) 1.0 else 0.0)", .{
             n,
             in0,
             try operator_ctrl.ctrlEval(self, args, 1, "0.0"),
+            try operator_ctrl.ctrlEval(self, args, 2, "0.0"),
             try operator_ctrl.enableTest(self, .timer, args),
         }),
         // §5.10.3.2 fires "when the expression crosses zero (0) from below":

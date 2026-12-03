@@ -208,7 +208,7 @@ fn intSize(s: *Sema, unit: *Unit, r: Inst.Ref, depth: u32) Allocator.Error!?IntS
             if (then.bits != els.bits and nar.signed and !signed) break :blk null;
             break :blk .{ .bits = @max(then.bits, els.bits), .signed = signed };
         },
-        .decl_ref => declSize(s, unit, decl.canonical(vir, data.decl_tok.decl)),
+        .decl_ref => declSize(s, unit, decl.canonical(vir, data.decl_tok.decl), depth),
         .call_sys => if (std.mem.eql(u8, vir.string(decl.payloadOf(vir, Inst.SysCall, i).name), "$realtobits")) .{ .bits = 64, .signed = false } else integer,
         // §4.2.13 a concatenation of sized constants is as wide as its
         // operands together, and unsigned (IEEE 1364 §5.5.1).
@@ -230,7 +230,7 @@ fn narrow(s: *Sema, unit: *Unit, a: Inst.Ref, b: Inst.Ref, depth: u32) Allocator
 /// range; a parameter with no type or range a model card can set has the
 /// card value's width, known only at run time (null, VD-089). Anything
 /// else, and a width past 64, is `integer`.
-fn declSize(s: *Sema, unit: *Unit, d: Inst.Index) Allocator.Error!?IntSize {
+fn declSize(s: *Sema, unit: *Unit, d: Inst.Index, depth: u32) Allocator.Error!?IntSize {
     const vir = unit.vir;
     var w: u64 = 32;
     var signed = true;
@@ -255,9 +255,18 @@ fn declSize(s: *Sema, unit: *Unit, d: Inst.Index) Allocator.Error!?IntSize {
             if (p.range.len != 0) {
                 w = (try rangeWidth(s, unit, p.range)) orelse return integer;
                 signed = p.flags.signed;
-            } else if (p.flags.storage == .none and p.flags.kind == .parameter and !p.flags.local) {
+            } else if (p.flags.storage == .none) {
                 const b = vir.body(p.value);
-                if (b.len != 0) if (try decl.foldRef(s, unit, b[b.len - 1].toRef())) |c| if (c == .int) return null;
+                if (p.flags.kind == .parameter and !p.flags.local) {
+                    if (b.len != 0) if (try decl.foldRef(s, unit, b[b.len - 1].toRef())) |c| if (c == .int) return null;
+                } else if (b.len != 0) {
+                    // §3.4.1/§3.4.5 an untyped, unranged localparam keeps its
+                    // RHS value's width and sign (e.g. 64'h... for `%s`).
+                    if (try intSize(s, unit, b[b.len - 1].toRef(), depth + 1)) |sz| {
+                        w = sz.bits;
+                        signed = if (p.flags.signed) true else sz.signed;
+                    }
+                }
             }
         },
         else => {}, // else: an `integer`, a formal, a genvar
@@ -374,4 +383,53 @@ test "§7.3.1/Table 7-1 a mixed module's unranged discrete reg displays at integ
         break;
     }
     try std.testing.expectEqual(@as(?u64, 32), bits);
+}
+
+test "§3.4.1/§9.4.3 untyped localparam preserves 64-bit width for `%s`" {
+    // Oracle: VAMS-2023 §3.4.1, §9.4.3 (`numeric_string_local_width.va`):
+    // `localparam wide = 64'h4142434445464748;` must record 64 bits on
+    // `display$width`, not default to 32-bit `integer`.
+    const gpa = std.testing.allocator;
+    const Zcu = @import("../Zcu.zig");
+    const src: [:0]const u8 =
+        \\nature Voltage; access = V; units = "V"; abstol = 1e-6; endnature
+        \\nature Current; access = I; units = "A"; abstol = 1e-12; endnature
+        \\discipline electrical; potential Voltage; flow Current; enddiscipline
+        \\module m(p); inout p; electrical p;
+        \\  localparam wide = 64'h4142434445464748;
+        \\  string text;
+        \\  analog begin
+        \\    $sformat(text, "%s", wide);
+        \\    I(p) <+ V(p);
+        \\  end
+        \\endmodule
+        \\
+    ;
+    var ast = try vams.Ast.parse(gpa, src, .{});
+    defer ast.deinit(gpa);
+    try std.testing.expectEqual(@as(usize, 0), ast.errors.len);
+    var vir = try vams.AstGen.generate(gpa, &ast, .{});
+    defer vir.deinit(gpa);
+    var zcu: Zcu = try .init(gpa);
+    defer zcu.deinit();
+    _ = try zcu.addFile("test.va", vir, 0);
+    try Sema.elaborate(&zcu, .{ .roots = .first });
+    var analysis = try Sema.analyze(&zcu);
+    defer if (analysis) |*a| a.deinit(gpa);
+    try std.testing.expectEqualSlices(vams.Diag.Code, &.{}, zcu.failed.items(.code));
+    const a = &(analysis orelse return error.TestUnexpectedResult);
+    const callee_tag = @backingInt(SysFn.Tag.@"display$width");
+    var bits: ?u64 = null;
+    for (a.air.instructions.items(.tag), a.air.instructions.items(.data)) |t, data| {
+        if (t != .call) continue;
+        const x = a.air.extraData(Air.Call, data.ty_pl.payload);
+        if (x.data.callee != callee_tag) continue;
+        const args: []const Air.Inst.Ref = @ptrCast(a.air.extra[x.end..][0..x.data.args_len]);
+        const idx = args[1].toInterned() orelse continue;
+        const c = zcu.intern_pool.indexToKey(idx);
+        if (c != .int or c.int.storage != .small) continue;
+        bits = @intCast(c.int.storage.small);
+        break;
+    }
+    try std.testing.expectEqual(@as(?u64, 64), bits);
 }

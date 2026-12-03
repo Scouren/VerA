@@ -44,6 +44,10 @@ pub const Deferred = struct {
     row: u32,
     /// The statement, for §9.4.3's findings.
     src: Inst.Ref,
+    /// §9.15 Table 9-28 "path": the generate-block and named-block scopes
+    /// enclosing the deferred print.
+    gen_path: []const u8,
+    block_path: []const u8,
 };
 
 /// A system function call read as a value.
@@ -52,6 +56,7 @@ pub fn lower(s: *Sema, b: *Block, c: Inst.SysCall, src: Inst.Ref) Allocator.Erro
     const name = vir.string(c.name);
     const args = vir.list(Inst.Ref, c.args);
     if (std.mem.eql(u8, name, "$simprobe")) return @import("simprobe.zig").lower(s, b, args, src);
+    if (std.mem.eql(u8, name, "$prev")) return lowerPrev(s, b, args, src);
     const tag = SysFn.Tag.fromName(name) orelse {
         if (try refuseForeign(s, b, name, src)) return expr.poison;
         return userCall(s, b, name, args, .real);
@@ -94,6 +99,7 @@ pub fn lower(s: *Sema, b: *Block, c: Inst.SysCall, src: Inst.Ref) Allocator.Erro
                 if (b.unit.instance == s.units.items[0].instance) return s.param_args.items[@backingInt(row)];
             if (tag == .@"$param_given") if (try paramGiven(s, b, args)) |v| return v;
             if ((tag == .@"$simparam" or tag == .@"$simparam$str") and try unknownSimparam(s, b, tag, args, src)) return expr.poison;
+            if (tag == .@"$simparam") if (try simparamTimescale(s, b, args)) |v| return v;
             if (tag == .@"$simparam$str") if (try @import("string.zig").simparamStr(s, b, args)) |v| return v;
             const ty: Sema.Ty = switch (info.ty) {
                 .real => .real,
@@ -195,15 +201,23 @@ pub fn task(s: *Sema, b: *Block, c: Inst.SysCall, src: Inst.Ref) Allocator.Error
     // the converged sums; every other operand is its value here.
     const pre = try s.arena.alloc(?Value, args.len);
     for (args, pre) |a, *p| p.* = if (a == .none or readsFlow(s, b.unit, a, 0)) null else try expr.lower(s, b, a);
-    try s.deferred.append(s.arena, .{ .unit = b.unit, .tag = tag, .args = args, .pre = pre, .row = row, .src = src });
+    try s.deferred.append(s.arena, .{ .unit = b.unit, .tag = tag, .args = args, .pre = pre, .row = row, .src = src, .gen_path = s.gen_path, .block_path = b.path });
 }
 
 /// Mints every print `task` deferred, in source order, at the end of `b`
 /// (the main body).
 pub fn finishDisplays(s: *Sema, b: *Block) Allocator.Error!void {
     assert(b.parent == null);
+    const saved_gen = s.gen_path;
+    const saved_block = b.path;
+    defer {
+        s.gen_path = saved_gen;
+        b.path = saved_block;
+    }
     for (s.deferred.items) |d| {
         b.unit = d.unit;
+        s.gen_path = d.gen_path;
+        b.path = d.block_path;
         const vals = try s.arena.alloc(Value, d.args.len);
         for (d.args, d.pre, vals) |a, p, *v| v.* = p orelse try printArg(s, b, a);
         const call = try expr.call(s, b, @backingInt(d.tag), null, try formatted(s, b, d.tag, d.args, vals, d.src));
@@ -270,6 +284,23 @@ fn hierReadDynamic(s: *Sema, b: *Block, k: @import("../Zcu.zig").SystemParam, ho
             break :blk expr.binOp(s, b, .fmod, try expr.binOp(s, b, .fadd, host, delta), c360);
         },
     };
+}
+
+/// §9.15 Table 9-27 `timeUnit` / `timePrecision`: known from the module's
+/// `timescale` stamp in seconds; null without a `timescale` or for any other
+/// parameter name.
+fn simparamTimescale(s: *Sema, b: *Block, args: []const Inst.Ref) Allocator.Error!?Value {
+    if (!b.unit.module.stamp.flags.has_timescale) return null;
+    if (args.len == 0 or args[0] == .none) return null;
+    const c = (try decl.foldRef(s, b.unit, args[0])) orelse return null;
+    if (c != .str) return null;
+    const val: f64 = if (std.mem.eql(u8, c.str, "timeUnit"))
+        b.unit.module.stamp.unit.get()
+    else if (std.mem.eql(u8, c.str, "timePrecision"))
+        b.unit.module.stamp.precision.get()
+    else
+        return null;
+    return .{ .ref = .fromIntern(try decl.intern(s, .{ .real = val })), .ty = .real };
 }
 
 /// §9.15 "If param_name is not known, and the optional expression is not
@@ -437,6 +468,21 @@ fn lowerArgs(s: *Sema, b: *Block, args: []const Inst.Ref) Allocator.Error![]cons
     const out = try s.arena.alloc(Ref, args.len);
     for (args, out) |a, *o| o.* = if (a == .none) .fromIntern(.zero_real) else (try expr.lower(s, b, a)).ref;
     return out;
+}
+
+/// Engine extension (no LRM basis): `$prev(e)` is `e` at the last accepted
+/// solve through the §5.6.1.2 `path_prev` latch (0.0 before the first commit).
+fn lowerPrev(s: *Sema, b: *Block, args: []const Inst.Ref, src: Inst.Ref) Allocator.Error!Value {
+    if (args.len != 1 or args[0] == .none) {
+        try s.fail(.E0809, b.unit.file, src, "`$prev` takes exactly 1 argument, got {d}", .{args.len});
+        return expr.poison;
+    }
+    const v = try expr.coerce(s, b, try expr.lower(s, b, args[0]), .real);
+    const reactive = @import("reactive.zig");
+    return .{
+        .ref = if (reactive.coeffIsConst(s, v)) v else try expr.unOp(s, b, .path_prev, v),
+        .ty = .real,
+    };
 }
 
 /// §12 a user system function or task: a `call` of `user_callee`, its name

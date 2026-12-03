@@ -205,7 +205,7 @@ fn isPure(s: *Sema, insts: []const Air.Inst.Index, depth: u32) bool {
         const data = s.air.instructions.items(.data)[idx];
         switch (tag) {
             .arg, .select, .br => {},
-            .call => if (!isPureSimparam(s, data)) return false,
+            .call => if (!isPureCall(s, data)) return false,
             .block => {
                 const body_len = s.air.extra.items[data.ty_pl.payload];
                 if (!isPure(s, bodyOf(s, data.ty_pl.payload + 1, body_len), depth + 1)) return false;
@@ -231,16 +231,15 @@ fn bodyOf(s: *Sema, at: u32, len: u32) []const Air.Inst.Index {
     return @ptrCast(s.air.extra.items[at..][0..len]);
 }
 
-/// Whether `data` (a `call`) is a `$simparam` of any name but `"iteration"`
-/// or `"dt"` (Table 9-27's two run-time ones): `calls.zig`'s `simparam`
-/// renders every other name from `model` alone (a `host_params` field), a
-/// constant (`"scale"`/`"shrink"`), or its own fallback argument (an
-/// unknown name) — never `sim`. A literal fallback's purity needs no
-/// extra check: it is its own entry in the same `insts` this walks.
-fn isPureSimparam(s: *Sema, data: Air.Inst.Data) bool {
+/// Whether `data` (a `call`) is a pure call `genTree` can render from
+/// `model` and constants alone: `$clog2`, `str$cmp`, or `$simparam` of any
+/// name but `"iteration"` or `"dt"` (Table 9-27's two run-time ones).
+fn isPureCall(s: *Sema, data: Air.Inst.Data) bool {
     const head = s.air.extra.items[data.ty_pl.payload..][0..2];
     if (head[0] > std.math.maxInt(@typeInfo(SysFn.Tag).@"enum".tag_type)) return false;
-    if (@as(SysFn.Tag, @fromBackingInt(@intCast(head[0]))) != .@"$simparam") return false;
+    const tag: SysFn.Tag = @fromBackingInt(@intCast(head[0]));
+    if (tag == .@"$clog2" or tag == .@"str$cmp") return true;
+    if (tag != .@"$simparam") return false;
     if (head[1] == 0) return false;
     const arg0: Air.Inst.Ref = @fromBackingInt(@intCast(s.air.extra.items[data.ty_pl.payload + 2]));
     const idx = arg0.toInterned() orelse return false;

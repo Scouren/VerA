@@ -302,7 +302,22 @@ pub fn eachItem(s: *Sema, unit: *Unit, env: *eval.Env, body: Vir.Body, visitor: 
     const vir = unit.vir;
     if (depth > gen_depth_max) return;
     for (vir.body(body)) |i| switch (vir.instructions.items(.tag)[@backingInt(i)]) {
-        .gen_block => try eachItem(s, unit, env, payloadOf(vir, Inst.GenBlock, i).body, visitor, depth + 1),
+        .gen_block => {
+            const gb = payloadOf(vir, Inst.GenBlock, i);
+            const outer_path = s.gen_path;
+            const iter = s.gen_iter;
+            s.gen_iter = null;
+            defer {
+                s.gen_path = outer_path;
+                s.gen_iter = iter;
+            }
+            const seg = if (iter) |k|
+                try std.fmt.allocPrint(s.arena, "{s}[{d}]", .{ vir.string(gb.name), k })
+            else
+                vir.string(gb.name);
+            s.gen_path = if (outer_path.len == 0) seg else try std.fmt.allocPrint(s.arena, "{s}.{s}", .{ outer_path, seg });
+            try eachItem(s, unit, env, gb.body, visitor, depth + 1);
+        },
         .gen_if => {
             const g = payloadOf(vir, Inst.GenIf, i);
             const c = (try env.body(g.cond)) orelse continue;
@@ -336,11 +351,14 @@ pub fn eachItem(s: *Sema, unit: *Unit, env: *eval.Env, body: Vir.Body, visitor: 
             var v = ((try env.ref(init.rhs)) orelse continue).asIntExact() orelse continue;
             defer _ = env.genvars.remove(gv);
             defer _ = unit.binds.remove(gv);
+            const outer_iter = s.gen_iter;
+            defer s.gen_iter = outer_iter;
             for (0..gen_loop_max) |_| {
                 try env.genvars.put(s.gpa, gv, v);
                 try unit.binds.put(s.arena, gv, .{ .constant = try intern(s, .{ .int = v }) });
                 const c = (try env.body(g.cond)) orelse break;
                 if (!c.isTrue()) break;
+                s.gen_iter = v;
                 try eachItem(s, unit, env, g.body, visitor, depth + 1);
                 v = ((try env.ref(step.rhs)) orelse break).asIntExact() orelse break;
             }

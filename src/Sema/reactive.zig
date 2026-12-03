@@ -7,6 +7,7 @@
 //! Contents:
 //! - `pub const Split = struct`, `pub const Site = struct`
 //! - `pub fn split(s: *Sema, b: *Block, r: Inst.Ref, negate: bool, out: *Split) Allocator.Error!void`
+//! - `pub fn coeffIsConst(s: *const Sema, c: Ref) bool`
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -56,6 +57,13 @@ pub fn split(s: *Sema, b: *Block, r: Inst.Ref, negate: bool, out: *Split) Alloca
     }
     const v = try expr.coerce(s, b, try expr.lower(s, b, r), .real);
     try accumulate(s, b, &out.resist, v, negate);
+}
+
+/// A factor a solve cannot change: a constant or a parameter.
+pub fn coeffIsConst(s: *const Sema, c: Ref) bool {
+    if (c.toInterned() != null) return true;
+    const i = c.toIndex().?;
+    return s.air.instructions.items(.tag)[@backingInt(i)] == .arg;
 }
 
 // ---- private ----
@@ -173,13 +181,6 @@ fn mulCoeff(s: *Sema, b: *Block, t: *Reactive, c: Ref, tag: Air.Inst.Tag) Alloca
     else
         c;
     t.coeff_nonconst = t.coeff_nonconst or !coeffIsConst(s, c);
-}
-
-/// A factor a solve cannot change: a constant or a parameter.
-fn coeffIsConst(s: *const Sema, c: Ref) bool {
-    if (c.toInterned() != null) return true;
-    const i = c.toIndex().?;
-    return s.air.instructions.items(.tag)[@backingInt(i)] == .arg;
 }
 
 /// The charge `q` of a linear `ddt` term: `B` alone, `c·B` for a constant

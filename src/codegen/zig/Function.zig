@@ -34,6 +34,7 @@ const calls = @import("calls.zig");
 const array = @import("array.zig");
 const state = @import("state.zig");
 const strings = @import("strings.zig");
+const paths = @import("paths.zig");
 const Inst = Air.Inst;
 const Ref = Inst.Ref;
 const Error = DeclGen.Error;
@@ -607,8 +608,8 @@ fn treeInst(f: *Function, i: Inst.Index, rendered: []bool, n: *u32) Error!void {
             if (x.data.callee > std.math.maxInt(@typeInfo(vams.SysFn.Tag).@"enum".tag_type))
                 return f.dg.fail("a derived parameter default that calls a user function", .{});
             const sys_tag: vams.SysFn.Tag = @fromBackingInt(@intCast(x.data.callee));
-            // §3.3 a string comparison is as pure as the operators.
-            if (sys_tag != .@"str$cmp" and !isHostSimparam(sys_tag, ops.slice(), f.dg.ip)) return f.dg.fail("a derived parameter default that calls `{t}`", .{sys_tag});
+            // §3.3 string comparison and §9.14 `$clog2` are as pure as the operators.
+            if (sys_tag != .@"str$cmp" and sys_tag != .@"$clog2" and !isHostSimparam(sys_tag, ops.slice(), f.dg.ip)) return f.dg.fail("a derived parameter default that calls `{t}`", .{sys_tag});
             try f.line();
             try f.print("const v{d} = ", .{idx});
             try calls.gen(f, i, sys_tag, ops.slice());
@@ -766,6 +767,7 @@ fn genInst(f: *Function, inst: Inst.Index) Error!void {
         .anew => {},
         .load => if (f.arrayOf(air.typeOfIndex(f.dg.ip, inst)) == null) try f.genValueStmt(inst, tag, data),
         .store => try f.genStore(data),
+        .path_prev, .path_acc => try paths.genInst(f, inst, tag, data),
         else => try f.genValueStmt(inst, tag, data), // else: every other tag is a value: written when something reads it
     }
 }
@@ -1301,7 +1303,7 @@ fn genValue(f: *Function, inst: Inst.Index, tag: Inst.Tag, data: Inst.Data) Erro
                 else => "))", // else: the prong's tags
             }});
         },
-        .path_prev, .path_acc => return f.dg.fail("a §5.6.1.2 path latch (`{t}`)", .{tag}),
+        .path_prev, .path_acc => unreachable, // `genInst` routes them to `paths.genInst`
         .fload, .iload => return f.genLoad(inst, data),
         .anew, .store => unreachable, // `genInst` writes them as statements
         else => unreachable, // else: the control tags, `alloc`, `assign` and `call` are statements (`genInst`)

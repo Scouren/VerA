@@ -144,6 +144,12 @@ react_written: std.AutoHashMapUnmanaged(Air.Device.Contribution.Index, void) = .
 /// module variables an undescribed paramset variable hides (simprobe.zig).
 ps_outputs: std.StringHashMapUnmanaged(Slot) = .empty,
 ps_hidden: std.StringHashMapUnmanaged(void) = .empty,
+/// §9.15 Table 9-28 "path": enclosing generate-block scopes in `decl.eachItem`
+/// (`genblk1`, `g1[0].genblk1`).
+gen_path: []const u8 = "",
+/// §6.6.1 current `gen_for` iteration index, consumed by its immediate
+/// `gen_block` to form `name[i]`.
+gen_iter: ?i64 = null,
 
 /// What elaboration reads besides the files.
 pub const Config = struct {

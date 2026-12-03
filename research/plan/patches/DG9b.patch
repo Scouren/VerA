@@ -1,0 +1,19 @@
+diff --git a/tests/verilog-ams/ch07_mixed_signal/initial_value_does_not_fold_rejected.va b/tests/verilog-ams/ch07_mixed_signal/initial_value_does_not_fold_rejected.va
+new file mode 100644
+index 0000000..43e6648
+--- /dev/null
++++ b/tests/verilog-ams/ch07_mixed_signal/initial_value_does_not_fold_rejected.va
+@@ -0,0 +1,13 @@
++// IEEE 1364-2005 §5.1.5: an integer division by zero is x. §7.3.2: the analog
++// block reads a digital integer as a number, and an x has none, so reading
++// `d` after `initial d = 1 / 0;` is an error.
++//! lrm 7.2.2
++//! lrm 7.3.2
++//! reject-only E0433
++`include "disciplines.vams"
++module m(p);
++  inout p; electrical p;
++  integer d;
++  initial d = 1 / 0;
++  analog I(p) <+ d * V(p);
++endmodule

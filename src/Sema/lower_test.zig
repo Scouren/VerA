@@ -923,3 +923,12 @@ test "§4.2.13/§3.2.1 an integer concatenation is at most 32 bits (E0217)" {
         \\endmodule
     , .E0217);
 }
+
+test "§7.3.2 a digital initial value the analog block reads folds, or is E0433 (IEEE 5.1.5: 1 / 0 is x)" {
+    try expectCode(
+        \\module m(p); inout p; electrical p; integer d;
+        \\  initial d = 1 / 0;
+        \\  analog I(p) <+ d * V(p);
+        \\endmodule
+    , .E0433);
+}

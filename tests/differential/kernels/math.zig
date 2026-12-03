@@ -37,6 +37,26 @@ const bounds = std.StaticStringMap(f64).initComptime(.{
     .{ "atan2", 2.0 },
 });
 
+/// Where each one-argument function has a finite, varying value: `scalar`
+/// and `folds` both draw from it. Keyed by `std_kernels.math`'s name.
+const ranges = std.StaticStringMap(struct { f64, f64 }).initComptime(.{
+    .{ "exp", .{ -750, 750 } },
+    .{ "log", .{ 1e-300, 1e300 } },
+    .{ "sin", .{ -1e6, 1e6 } },
+    .{ "cos", .{ -1e6, 1e6 } },
+    .{ "tan", .{ -1e6, 1e6 } },
+    .{ "tanh", .{ -40, 40 } },
+    .{ "sinh", .{ -720, 720 } },
+    .{ "cosh", .{ -720, 720 } },
+    .{ "expm1", .{ -40, 710 } },
+    .{ "log1p", .{ -1, 1e10 } },
+    .{ "atan", .{ -1e10, 1e10 } },
+    .{ "log10", .{ 1e-300, 1e300 } },
+    .{ "asinh", .{ -1e300, 1e300 } },
+    .{ "acosh", .{ 1, 1e300 } },
+    .{ "atanh", .{ -1, 1 } },
+});
+
 pub fn run(rep: *g.Report) void {
     scalar(rep);
     vector(rep);
@@ -56,22 +76,12 @@ pub fn judgeAt(comptime name: []const u8, x: f64, y: f64, old_v: f64, new_v: f64
 
 fn scalar(rep: *g.Report) void {
     const m = sk.math;
-    cmpRef(rep, "exp", gm.exp, m.exp, .{g.Real(-750, 750)});
-    cmpRef(rep, "log", gm.log, m.log, .{g.Real(1e-300, 1e300)});
+    @setEvalBranchQuota(20_000);
+    inline for (comptime ranges.keys()) |name| {
+        const lo, const hi = comptime ranges.get(name).?;
+        cmpRef(rep, name, @field(gm, name), @field(m, name), .{g.Real(lo, hi)});
+    }
     cmpRef(rep, "pow", gm.pow, m.pow, .{ g.Real(-1e3, 1e3), g.Real(-40, 40) });
-    cmpRef(rep, "sin", gm.sin, m.sin, .{g.Real(-1e6, 1e6)});
-    cmpRef(rep, "cos", gm.cos, m.cos, .{g.Real(-1e6, 1e6)});
-    cmpRef(rep, "tan", gm.tan, m.tan, .{g.Real(-1e6, 1e6)});
-    cmpRef(rep, "tanh", gm.tanh, m.tanh, .{g.Real(-40, 40)});
-    cmpRef(rep, "sinh", gm.sinh, m.sinh, .{g.Real(-720, 720)});
-    cmpRef(rep, "cosh", gm.cosh, m.cosh, .{g.Real(-720, 720)});
-    cmpRef(rep, "expm1", gm.expm1, m.expm1, .{g.Real(-40, 710)});
-    cmpRef(rep, "log1p", gm.log1p, m.log1p, .{g.Real(-1, 1e10)});
-    cmpRef(rep, "atan", gm.atan, m.atan, .{g.Real(-1e10, 1e10)});
-    cmpRef(rep, "log10", gm.log10, m.log10, .{g.Real(1e-300, 1e300)});
-    cmpRef(rep, "asinh", gm.asinh, m.asinh, .{g.Real(-1e300, 1e300)});
-    cmpRef(rep, "acosh", gm.acosh, m.acosh, .{g.Real(1, 1e300)});
-    cmpRef(rep, "atanh", gm.atanh, m.atanh, .{g.Real(-1, 1)});
     cmpRef(rep, "atan2", gm.atan2, m.atan2, .{ g.Real(-1e3, 1e3), g.Real(-1e3, 1e3) });
 }
 
@@ -124,11 +134,17 @@ fn folds(rep: *g.Report) void {
     const n = g.random_per_fn;
     inline for (comptime std.enums.values(OF.MathFn)) |f| {
         const nf = @field(NF.MathFn, @tagName(f));
+        // `constDraw` overflows or leaves the domain of most functions on
+        // most draws, so every other draw is from the function's own range.
+        const range = comptime ranges.get(mathName(f));
         for (0..n) |i| {
             var oa: [OF.MathFn.arity_max]OF.Const = undefined;
             var na: [NF.MathFn.arity_max]NF.Const = undefined;
             for (0..f.arity()) |k| {
-                const c = constDraw(r, i *% 3 +% k);
+                const c: Draw = if (range != null and i % 2 == 1)
+                    .{ .real = g.Real(range.?[0], range.?[1]).gen(r, g.specials.len) }
+                else
+                    constDraw(r, i *% 3 +% k);
                 oa[k] = switch (c) {
                     .int => |v| .{ .int = v },
                     .real => |v| .{ .real = v },
@@ -172,22 +188,28 @@ fn folds(rep: *g.Report) void {
     g.cmp(rep, "fold.clog2", OF.clog2, NF.clog2, .{}, .{ g.Of(i64), g.Int(u32, 1, 200) });
 }
 
-/// A fold's difference judged as its function: VAMS `log` is base 10, and
-/// an integer operand is its real value; null for any other function or a
-/// non-real answer.
+/// A fold's difference judged as its function (`mathName`), an integer
+/// operand as its real value; null for a function without a documented
+/// bound or a non-real answer.
 fn foldJudge(comptime f: ok.fold.MathFn, args: []const ok.fold.Const, a: ?ok.fold.Const, b: ?sk.fold.Const) ?g.Judgement {
     for (args) |c| if (c == .str) return null;
     const x = args[0].asReal();
-    const name = switch (f) {
-        .cosh => "cosh",
-        .sinh => "sinh",
-        .log => "log10",
-        else => return null,
-    };
+    const name = comptime mathName(f);
+    if (comptime !bounds.has(name)) return null;
     const av = a orelse return null;
     const bv = b orelse return null;
     if (av != .real or bv != .real) return null;
-    return judgeAt(name, x, 0, av.real, bv.real);
+    return judgeAt(name, x, if (args.len > 1) args[1].asReal() else 0, av.real, bv.real);
+}
+
+/// `std_kernels.math`'s name for a §4.3 function: VAMS `log` is base 10.
+fn mathName(comptime f: ok.fold.MathFn) []const u8 {
+    return switch (f) {
+        .ln => "log",
+        .ln1p => "log1p",
+        .log => "log10",
+        else => @tagName(f), // else: the two spell it alike
+    };
 }
 
 /// Equal, or both NaN.

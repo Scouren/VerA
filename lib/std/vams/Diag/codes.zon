@@ -3172,9 +3172,9 @@
         ,
     },
     .E0329 = .{
-        .key = "AMS-7.3.1b",
+        .key = "unsup-AMS-7.3.1a",
         .tag = "select_operand_analog_context_cannot",
-        .kind = .rule,
+        .kind = .unsup,
         .std = .ams,
         .clause = "7.3.1",
         .title = "a select or operand the analog context cannot size",

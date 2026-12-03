@@ -1,3 +1,21 @@
+diff --git a/tests/verilog-ams/ch07_mixed_signal/indexed_part_select_read_in_analog.va b/tests/verilog-ams/ch07_mixed_signal/indexed_part_select_read_in_analog.va
+new file mode 100644
+index 0000000..73cc841
+--- /dev/null
++++ b/tests/verilog-ams/ch07_mixed_signal/indexed_part_select_read_in_analog.va
+@@ -0,0 +1,12 @@
++// §7.3.1: the analog context reads a digital `reg`, and a constant indexed
++// part-select of it (`d[0+:4]`, IEEE 1364-2005 §5.2.1) is an expression like
++// any other; 7.3.1's one prohibition is a reg wider than 31 bits. A tool
++// that cannot size the select refuses it as a limitation, never as a rule.
++//! lrm 7.3.1
++`include "disciplines.vams"
++module m(p);
++  inout p; electrical p;
++  reg [7:0] d;
++  initial d = 8'h5a;
++  analog I(p) <+ d[0+:4] * V(p);
++endmodule
 diff --git a/tests/verilog-ams/ch07_mixed_signal/initial_value_does_not_fold_rejected.va b/tests/verilog-ams/ch07_mixed_signal/initial_value_does_not_fold_rejected.va
 new file mode 100644
 index 0000000..43e6648

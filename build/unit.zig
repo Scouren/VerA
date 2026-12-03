@@ -39,7 +39,7 @@ pub fn add(g: Graph, ams: bool) Added {
     const runner = g.runner;
     const results_dir = g.results_dir;
     const contract = byName(g.mods, "contract");
-    const kernels = byName(g.mods, "kernels");
+    const std_kernels = byName(g.mods, "std_kernels");
     const vera = byName(g.mods, "vera");
     const sim = byName(g.mods, "sim");
 
@@ -94,12 +94,13 @@ pub fn add(g: Graph, ams: bool) Added {
     const fuzz_test = b.addTest(.{ .name = "fuzz", .root_module = m.make("tests/fuzz.zig", &.{ .{ .name = "vera", .module = vera }, .{ .name = "exe", .module = byName(mods, "exe") }, .{ .name = "sim", .module = sim } }), .use_llvm = true });
     b.step("fuzz", "The in-process fuzz targets on the stock runner (`zig build fuzz --fuzz[=N]`: coverage-guided)").dependOn(&b.addRunArtifact(fuzz_test).step);
 
-    const rng_ref = m.make("tests/rng_reference.zig", &.{.{ .name = "kernels", .module = kernels }});
+    const rng_ref = m.make("tests/rng_reference.zig", &.{.{ .name = "std_kernels", .module = std_kernels }});
     rng_ref.link_libc = true;
     rng_ref.addCSourceFile(.{ .file = b.path("tests/rng_reference.c"), .flags = &.{"-ffp-contract=off"} });
     const rng_run = testRun(b, "rng_reference", rng_ref, runner, results_dir);
     test_step.dependOn(&rng_run.step);
-    const rng_domains = b.addExecutable(.{ .name = "rng-domains", .root_module = m.make("tests/rng_reference.zig", &.{.{ .name = "kernels", .module = kernels }}) });
+    b.step("test-rng", "Hold std_kernels.rng to the IEEE 1364 §17.9.3 C listing (tests/rng_reference.zig) only").dependOn(&rng_run.step);
+    const rng_domains = b.addExecutable(.{ .name = "rng-domains", .root_module = m.make("tests/rng_reference.zig", &.{.{ .name = "std_kernels", .module = std_kernels }}) });
     for (0..46) |case| {
         const r = b.addRunArtifact(rng_domains);
         r.addArg(b.fmt("{d}", .{case}));
@@ -121,7 +122,7 @@ pub fn add(g: Graph, ams: bool) Added {
             .target = target,
             .optimize = .ReleaseSafe,
             .link_libc = true,
-            .imports = &.{ .{ .name = "kernels", .module = kernels }, .{ .name = "contract", .module = contract } },
+            .imports = &.{.{ .name = "contract", .module = contract }},
         });
         const printf_run = testRun(b, "printf_reference", printf_ref, runner, results_dir);
         test_step.dependOn(&printf_run.step);

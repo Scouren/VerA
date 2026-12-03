@@ -277,6 +277,7 @@ pub fn genFile(dg: *DeclGen, w: *std.Io.Writer) Error!void {
     try dg.genHostTables(w);
     try dg.genCore(w, f.uses, body.written());
     try dg.genEntries(w, p);
+    try dg.genAcDyn(w, p);
     try collapse.genEntries(dg, w);
     try state.genEntries(dg, w);
     try limit.genEntries(dg, w);
@@ -847,7 +848,7 @@ fn genEntries(dg: *DeclGen, w: *std.Io.Writer, p: stamps.Plan) Error!void {
     // set, then latch any `$fatal`/`$error` this evaluation newly reaches
     // and zero the rows it was about to stamp.
     if (st) try dg.print(w, "    if (inst.vera_status__ != 0) return D.zRowsZero(S);\n", .{});
-    try dg.genRun(w, p, false);
+    try dg.genRun(w, p, .eval);
     try dg.print(w, "    return res;\n}}\n", .{});
     try dg.print(w, "\n/// §5.6.1.2 the charges, one per site.\npub fn q(comptime S: type, x: *const [n_u]S.V, model: *const Model, inst: InstancePtr, sim: contract.SimState) contract.Sites(Self, S) {{\n", .{});
     if (d.charge_sites.len == 0) {
@@ -863,16 +864,50 @@ fn genEntries(dg: *DeclGen, w: *std.Io.Writer, p: stamps.Plan) Error!void {
     try dg.print(w, "\n/// `eval` and `q` from one evaluation.\npub fn evalQ(comptime S: type, x: *const [n_u]S.V, model: *const Model, inst: InstancePtr, sim: contract.SimState) struct {{ res: contract.Rows(Self, S), q: contract.Sites(Self, S) }} {{\n", .{});
     if (d.charge_sites.len == 0) return dg.print(w, "    return .{{ .res = eval(S, x, model, inst, sim), .q = .{{}} }};\n}}\n", .{});
     if (st) try dg.print(w, "    if (inst.vera_status__ != 0) return .{{ .res = D.zRowsZero(S), .q = {f} }};\n", .{Sites{ .dg = dg, .zero = true }});
-    try dg.genRun(w, p, true);
+    try dg.genRun(w, p, .eval_q);
     try dg.print(w, "    return .{{ .res = res, .q = {f} }};\n}}\n", .{Sites{ .dg = dg, .zero = false }});
 }
 
+/// §4.5.7/§4.5.11/§4.5.12 `ac_dyn_slots` and `acDyn` (`contract.acDynSlots`):
+/// every `jac_pattern` entry whose column a frequency-dependent operator
+/// reads (a superset, which the contract allows), and the part of it that
+/// flowed through one, from `run` over `K.ac.Ac` (the old backend's
+/// spelling). None when the device has no such operator or latches a
+/// status (`acDyn` is pure; ponytail: add the status path when one needs it).
+fn genAcDyn(dg: *DeclGen, w: *std.Io.Writer, p: stamps.Plan) Error!void {
+    const mw = dg.live.mw;
+    const cols = try dg.arena.alloc(u64, mw);
+    @memset(cols, 0);
+    for (dg.op_sites) |s| switch (s.kind) {
+        .absdelay, .laplace, .zi => for (cols, dg.live.mask(@backingInt(s.call)).words) |*c, m| {
+            c.* |= m;
+        },
+        else => {}, // else: its small-signal response does not depend on frequency
+    };
+    if (std.mem.allEqual(u64, cols, 0) or status.hasStatus(dg)) return;
+    const n = dg.nU();
+    try dg.print(w, "\n/// §4.5.7/§4.5.11/§4.5.12 the slots `row * n_u + col` whose small-signal\n/// value depends on frequency (`contract.acDynSlots`).\npub const ac_dyn_slots = [_]u32{{", .{});
+    for (0..n) |r| for (0..n) |c| {
+        const bit = @as(u64, 1) << @intCast(c % 64);
+        if (cols[c / 64] & bit != 0 and p.row(@intCast(r)).words[c / 64] & bit != 0) try dg.print(w, " {d},", .{r * n + c});
+    };
+    try dg.print(w, " }};\n\n/// Each `ac_dyn_slots` entry's frequency-dependent term at `omega`.\npub fn acDyn(comptime Fw: type, model: *const Model, inst: InstancePtr, x: *const [n_u]f64, sim: contract.SimState, omega: Fw, out: *[ac_dyn_slots.len]std.math.Complex(Fw)) void {{\n    const S = K.ac.Ac(n_u, Fw);\n", .{});
+    try dg.genRun(w, p, .ac_dyn);
+    try dg.print(w, "    inline for (ac_dyn_slots, 0..) |s, k| out[k] = .{{ .re = res[s / n_u].acRe(s % n_u), .im = res[s / n_u].acIm(s % n_u) }};\n}}\n", .{});
+}
+
 /// `run` at `x` into `m`, then `eval`'s rows into `res`; a status this
-/// evaluation latches returns the zero rows (and, `with_q`, zero charges).
-fn genRun(dg: *DeclGen, w: *std.Io.Writer, p: stamps.Plan, with_q: bool) Error!void {
+/// evaluation latches returns the zero rows (and, under `eval_q`, zero
+/// charges). Under `ac_dyn` every probe carries `acDyn`'s `omega`.
+fn genRun(dg: *DeclGen, w: *std.Io.Writer, p: stamps.Plan, entry: enum { eval, eval_q, ac_dyn }) Error!void {
     const d = dg.device;
     const st = status.hasStatus(dg);
-    try dg.print(w, "    const xs = D.zProbe(S, x);\n    const m = run(S, x, xs, model, inst, sim);\n", .{});
+    const with_q = entry == .eval_q;
+    assert(!st or entry != .ac_dyn);
+    if (entry == .ac_dyn)
+        try dg.print(w, "    var xs = D.zProbe(S, x);\n    inline for (0..n_u) |u| xs[u].w = &omega;\n    const m = run(S, x, xs, model, inst, sim);\n", .{})
+    else
+        try dg.print(w, "    const xs = D.zProbe(S, x);\n    const m = run(S, x, xs, model, inst, sim);\n", .{});
     if (st) try dg.print(w, "    inst.vera_status__ = m.st__;\n    inst.vera_status_args__ = m.sa__;\n", .{});
     try dg.print(w, "    var res = D.zRowsZero(S);\n    _ = .{{ &m, &res }};\n", .{});
     if (st and with_q) try dg.print(w, "    if (inst.vera_status__ != 0) return .{{ .res = res, .q = {f} }};\n", .{Sites{ .dg = dg, .zero = true }});

@@ -43,7 +43,7 @@ const per_line: u32 = 24;
 ///
 /// The entries follow from what this backend emits: `q` always and no
 /// `q_pattern`, so every column of every row has a reactive half; no
-/// `jac_const`, `ac_dyn_slots` or `collapse`, so no extra entry and no
+/// `jac_const` or `collapse`, and `ac_dyn_slots` lies inside `jac_pattern`, so no extra entry and no
 /// dropped flow. The parameters: every one is an instance parameter (no
 /// `instance_params`) and `Instance` has `mfactor`, so the records are the
 /// instance side, `$mfactor`, then the model side.

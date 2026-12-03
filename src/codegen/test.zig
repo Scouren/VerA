@@ -216,6 +216,21 @@ test "D7 §3.4.2 checkRange refuses a card value outside its ranges" {
     try std.testing.expect(std.mem.find(u8, t, "if (!((v > 0e0 and v < @as(f64, @bitCast(@as(u64, 0x7ff0000000000000))))) or (v >= 2e0 and v <= 2e0)) return \"r\";") != null);
 }
 
+test "D4 a laplace filter's slot is in ac_dyn_slots, and acDyn evaluates it" {
+    // Oracle: the old backend's text for laplace_ac_response.va's `I(a)`
+    // row, by hand: row a (1) column in (0) of n_u = 2 is slot 2.
+    const gpa = std.testing.allocator;
+    var r = try emit(gpa,
+        \\module d(in, a); inout in, a; electrical in, a;
+        \\  analog I(a) <+ laplace_nd(V(in), '{1.0}, '{1.0, 1e-7});
+        \\endmodule
+    );
+    defer r.deinit(gpa);
+    try expectAstGen(gpa, r.ok.text);
+    try std.testing.expect(std.mem.find(u8, r.ok.text, "pub const ac_dyn_slots = [_]u32{ 2, };") != null);
+    try std.testing.expect(std.mem.find(u8, r.ok.text, "pub fn acDyn(comptime Fw: type,") != null);
+}
+
 test "a print's operands are dead in the residual and live in `say`" {
     // §9.4 a `$strobe` runs in the display phase, so the value only it
     // reads is not emitted in `core` (Zig refuses an unused local), and

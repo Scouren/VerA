@@ -105,6 +105,11 @@ noise_table_idx: []const ?u16 = &.{},
 /// (`noise.linearAir`).
 noise_air: Air = undefined,
 noise_live: Liveness = undefined,
+/// `noise_air` with the addends a §4.6 call's argument reads kept: the
+/// body `noiseArgs` captures those arguments from; null where it is
+/// `noise_air` (`noise.plan`).
+noise_args_air: ?Air = null,
+noise_args_live: Liveness = undefined,
 /// §4.5.14 the lanes a `ddx` reads (`calls.zig`), in `core` or `say`:
 /// `live.mw` words.
 ddx_reads: []u64 = &.{},

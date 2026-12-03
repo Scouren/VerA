@@ -11,7 +11,7 @@
 //!
 //! Contents:
 //! - fields, each with a default
-//! - `pub const Sim`, `pub const Display`, `pub const Override`, `pub const Overlay`, `pub const Target`
+//! - `pub const Backend`, `pub const Sim`, `pub const Display`, `pub const Override`, `pub const Overlay`, `pub const Target`
 //! - `pub const stack_size: usize`
 //! - `pub fn digital(c: Config) bool`
 
@@ -69,6 +69,9 @@ contract: ?[]const u8 = null,
 /// `--dyn`: the `dyn` module root an `--emit-so` library exports through.
 dyn: ?[]const u8 = null,
 zig_exe: []const u8 = "zig",
+/// `--zig-backend=`: the backend every `zig` child builds with; null is
+/// `Backend.auto` for the optimize mode.
+zig_backend: ?Backend = null,
 optimize: std.lang.Optimize = .fast,
 debug_info: bool = false,
 jac_f32: bool = false,
@@ -82,6 +85,8 @@ check_pause: std.Io.Duration = .zero,
 /// borrowed.
 overlays: []const Overlay = &.{},
 
+/// The `zig` backends (`link.Backend`).
+pub const Backend = @import("link").Backend;
 /// `--sim=`: the language family.
 pub const Sim = enum { verilog_ams, verilog_a, verilog };
 /// §9.4's display modes.

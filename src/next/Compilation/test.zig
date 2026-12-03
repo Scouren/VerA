@@ -14,6 +14,7 @@ const Air = @import("air");
 const codegen = @import("codegen");
 const Compilation = @import("../Compilation.zig");
 const backend = @import("backend.zig");
+const frontend = @import("frontend.zig");
 
 const resistor =
     \\`include "disciplines.vams"
@@ -204,6 +205,16 @@ test "--display and --jac-f32 reach the device text" {
         try std.testing.expectEqual(jac, std.mem.find(u8, text, "pub const jac_f32 = true;") != null);
         try std.testing.expectEqual(host, std.mem.find(u8, text, "pub const jac_f32_host = true;") != null);
     }
+}
+
+test "§7.4.4 a testbench's `//! discipline-resolution detail` reaches Sema's option" {
+    // Oracle: the old spine's rule (src/Compilation.zig `compile`): the
+    // directive sets detail; without it the command line's mode stands.
+    const comp = try Compilation.create(std.testing.allocator, std.testing.io, .{ .paths = &.{"x.va"} });
+    defer comp.destroy();
+    try std.testing.expectEqual(.basic, frontend.disciplineResolution(comp));
+    comp.bench = try codegen.bench.Spec.parse(comp.arena(), "//! discipline-resolution detail\n//! time 0\n", null);
+    try std.testing.expectEqual(.detail, frontend.disciplineResolution(comp));
 }
 
 test "an error stops the queue and is located in the file the user wrote" {

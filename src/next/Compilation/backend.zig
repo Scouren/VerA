@@ -155,7 +155,7 @@ pub fn link(comp: *Compilation, task: @FieldType(Job, "link")) !?Job {
             };
             defer Io.Dir.cwd().deleteTree(comp.io, dir) catch {};
             var err: Io.Writer.Allocating = .init(a);
-            const f: link_mod.File = .{ .kind = .check, .work_dir = dir, .name = "check", .optimize = c.optimize, .modules = engine, .zig_exe = c.zig_exe, .check_pause = c.check_pause };
+            const f: link_mod.File = .{ .kind = .check, .work_dir = dir, .name = "check", .optimize = c.optimize, .modules = engine, .zig_exe = c.zig_exe, .check_pause = c.check_pause, .backend = c.zig_backend };
             const v = link_mod.typeCheck(f, comp.gpa, comp.io, &q, comp.device.?.text, c.paths[0], &err.writer) catch |e| {
                 try comp.outputs.err.print(a, "error: {s}: type check failed: {t}\n", .{ c.paths[0], e });
                 comp.outputs.status = 1;
@@ -175,7 +175,7 @@ pub fn link(comp: *Compilation, task: @FieldType(Job, "link")) !?Job {
             const dyn = c.dyn orelse return refuse(comp, 2, "error: --emit-so needs --dyn PATH\n");
             const top = comp.zcu.intern_pool.stringToSlice(comp.zcu.instances.items(.name)[0]);
             const mods = try std.mem.concat(a, link_mod.Module, &.{ engine, &.{.{ .name = "dyn", .root = dyn, .deps = &.{"contract"} }} });
-            const f: link_mod.File = .{ .kind = .so, .work_dir = wd, .name = try link_mod.fileStem(a, top), .optimize = c.optimize, .modules = mods, .zig_exe = c.zig_exe, .debug_info = c.debug_info };
+            const f: link_mod.File = .{ .kind = .so, .work_dir = wd, .name = try link_mod.fileStem(a, top), .optimize = c.optimize, .modules = mods, .zig_exe = c.zig_exe, .debug_info = c.debug_info, .backend = c.zig_backend };
             var built = f.flush(comp.gpa, comp.io, &q, comp.device.?, 1) catch |e| {
                 try comp.outputs.err.print(a, "error: {s}: building the device failed: {t}\n", .{ c.paths[0], e });
                 comp.outputs.status = 1;
@@ -277,7 +277,7 @@ fn digitalExe(comp: *Compilation) !?Job {
     const slots = try a.alloc(link_mod.Server, c.thread_limit);
     var q: link_mod.Queue = .init(slots);
     const mods = [_]link_mod.Module{.{ .name = "contract", .root = c.contract.? }} ++ try simModules(a, c.contract.?);
-    const f: link_mod.File = .{ .kind = .exe, .work_dir = c.work_dir orelse ".zig-cache/vera-tb", .name = std.fs.path.stem(c.paths[0]), .optimize = c.optimize, .modules = &mods, .zig_exe = c.zig_exe, .debug_info = c.debug_info, .out_path = c.out_path };
+    const f: link_mod.File = .{ .kind = .exe, .work_dir = c.work_dir orelse ".zig-cache/vera-tb", .name = std.fs.path.stem(c.paths[0]), .optimize = c.optimize, .modules = &mods, .zig_exe = c.zig_exe, .debug_info = c.debug_info, .out_path = c.out_path, .backend = c.zig_backend };
     var built = link_mod.buildExe(f, comp.gpa, comp.io, &q, null, root.written()) catch |e| {
         try comp.outputs.err.print(a, "error: {s}: building the executable failed: {t}\n", .{ c.paths[0], e });
         comp.outputs.status = 1;
@@ -445,6 +445,11 @@ fn testbench(comp: *Compilation) !?Job {
     facts.validate_contract = c.validate_contract;
     if (an.mixed) {
         const low = &an.digital.?;
+        // The mixed runner counts time in ticks of the finest precision, in a
+        // `u64` (the old `testbench.build`'s refusal, before the build).
+        const tick = std_sim.time.secondsAt(1, low.program.finest);
+        const last = spec.bench.times_s[spec.bench.times_s.len - 1];
+        if (!(last / tick < 0x1p64)) return refuse(comp, 2, try a.print("error: {s}: `//!` directive: the last time, {e} s, is at or past 2^64 ticks of the design's finest time precision, {e} s\n", .{ c.paths[0], last, tick }));
         const names = try a.alloc(bench.Digital.Name, low.names.len);
         for (names, low.names) |*n, x| n.* = .{ .path = x.path, .slot = x.slot, .real = x.ty.real };
         var unresolved: []const u8 = "";
@@ -464,7 +469,7 @@ fn testbench(comp: *Compilation) !?Job {
     // The runner is `std_sim.bench`, from the same tree as the contract.
     const sim_mods = engine ++ try simModules(a, c.contract.?);
     const top = comp.zcu.intern_pool.stringToSlice(comp.zcu.instances.items(.name)[0]);
-    const f: link_mod.File = .{ .kind = .exe, .work_dir = c.work_dir orelse ".zig-cache/vera-tb", .name = top, .optimize = c.optimize, .modules = &sim_mods, .zig_exe = c.zig_exe, .debug_info = c.debug_info, .out_path = c.out_path };
+    const f: link_mod.File = .{ .kind = .exe, .work_dir = c.work_dir orelse ".zig-cache/vera-tb", .name = top, .optimize = c.optimize, .modules = &sim_mods, .zig_exe = c.zig_exe, .debug_info = c.debug_info, .out_path = c.out_path, .backend = c.zig_backend };
     var built = link_mod.buildExe(f, comp.gpa, comp.io, &q, comp.device.?.text, runner.written()) catch |e| {
         try comp.outputs.err.print(a, "error: {s}: building the testbench failed: {t}\n", .{ c.paths[0], e });
         comp.outputs.status = 1;
@@ -615,7 +620,9 @@ fn checkTop(comp: *Compilation) !bool {
             return false;
         }
     }
-    if (c.expect_module) |want| if (!std.mem.eql(u8, top, want)) {
+    // The old spine returned before this check for a lint and for
+    // `--emit-verilog`.
+    if (c.target != .lint and c.target != .verilog) if (c.expect_module) |want| if (!std.mem.eql(u8, top, want)) {
         try comp.outputs.err.print(a, "error: {s}: Verilog-A module is `{s}` but `{s}` was expected — rename one of them\n", .{ c.paths[0], top, want });
         comp.outputs.status = 1;
         return false;

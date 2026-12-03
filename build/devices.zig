@@ -181,6 +181,20 @@ pub fn add(g: Graph, va_gen: Gen, next: *Build.Step.Compile) void {
         test_step.dependOn(&run.step);
     }
 
+    // A mixed testbench past 2^64 ticks of its finest precision is refused
+    // before the build, by both drivers (tests/host/mixed_time_past_ticks.va).
+    for ([_]*Build.Step.Compile{ exe, next }) |driver| {
+        const run = b.addRunArtifact(driver);
+        run.addArgs(&.{ "--run", "-I" });
+        run.addDirectoryArg2(b.path("tests/conformance/tests/include"), .{});
+        run.addArg("--work-dir");
+        _ = run.addOutputDirectoryArg2("tb", .{});
+        run.addFileArg(b.path("tests/host/mixed_time_past_ticks.va"));
+        run.expectExitCode(2);
+        run.addCheck(.{ .expect_stderr_match = "is at or past 2^64 ticks" });
+        test_step.dependOn(&run.step);
+    }
+
     for ([_][]const u8{ "--run", "--emit-exe" }) |mode| for ([_][]const u8{ "allow", "warn", "deny", "forbid" }) |level| {
         const rejected = std.mem.eql(u8, level, "deny") or std.mem.eql(u8, level, "forbid");
         const run = b.addRunArtifact(exe);

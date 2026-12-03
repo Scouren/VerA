@@ -217,7 +217,7 @@ pub fn semaTop(comp: *Compilation) !bool {
         else
             try ip.get(comp.gpa, .{ .float = typed.value }),
     };
-    try sema.Sema.elaborate(&comp.zcu, .{ .roots = if (comp.config.digital()) .all else .first, .overrides = overrides, .ieee1364 = comp.config.digital(), .verilog_a = comp.config.sim == .verilog_a });
+    try sema.Sema.elaborate(&comp.zcu, .{ .roots = if (comp.config.digital()) .all else .first, .overrides = overrides, .ieee1364 = comp.config.digital(), .verilog_a = comp.config.sim == .verilog_a, .discipline_resolution = disciplineResolution(comp) });
     for (comp.zcu.failed.items(.code)) |code| if (severity(comp, code) == .err) return false;
     if (comp.zcu.instances.len != 0) return true;
     // IEEE 1364-2005 §12.1.1: a simulation needs a top, a module no other
@@ -239,6 +239,13 @@ pub fn notBuilt(comp: *Compilation, b: Compilation.Backend, what: []const u8) !v
     try comp.outputs.err.print(comp.arena(), "error: {s}: {s} is not built in vera-next yet (backend `{t}`)\n", .{ comp.config.paths[0], what, b });
     comp.outputs.not_built = b;
     comp.outputs.status = Compilation.not_built_status;
+}
+
+/// §7.4.4 Annex F.2.2's mode Sema elaborates in: a testbench's
+/// `//! discipline-resolution detail`, else the command line's.
+pub fn disciplineResolution(comp: *const Compilation) @FieldType(sema.Sema.Config, "discipline_resolution") {
+    if (comp.bench) |spec| if (spec.harness.discipline_resolution == .detail) return .detail;
+    return if (comp.config.discipline_resolution == .detail) .detail else .basic;
 }
 
 // ---- private ----

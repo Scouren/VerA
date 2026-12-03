@@ -3,3 +3,4 @@
 # gold; tests/differential/comp.zig `tiebreak`). One line each: the fixture
 # path, then the //! lrm clause and why the old side is wrong.
 verilog/19_compiler_directives/macro_text_1800_forms_warn.v IEEE 1364-2005 §19.3.1: W0151 points at each `define; the old side points past the first body (11:34) and the second at 13:33, a line with no macro text
+verilog-ams/ch09_system_tasks/kernel_control_in_digital_context_rejected.va §9.2 Table 9-14: `$bound_step` in an always block is E0821 alone (the fixture's //! reject E0821); the old side adds E0484 saying the analog block assigns `clk` outside an event statement, and no analog statement assigns `clk`

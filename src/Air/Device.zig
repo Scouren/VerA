@@ -114,6 +114,10 @@ pub const Node = struct {
     /// The instance that declared it (a flow or operator unknown: the one
     /// whose access or operator minted it).
     instance: Instance,
+    /// §1.3.4.2 true for a directional (`input`/`output`) root port whose
+    /// discipline binds flow only (no potential): its single unknown carries
+    /// its flow, so `I(out) <+ e` defines `x[n] - e = 0` rather than KCL.
+    flow_only: bool = false,
 
     /// A row of `nodes`; `ground` is the reference node, never a row.
     pub const Index = enum(u32) { ground = std.math.maxInt(u32) - 1, none = std.math.maxInt(u32), _ };

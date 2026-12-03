@@ -756,3 +756,26 @@ test "§5.5.2 a genvar-indexed child port connection binds each unrolled instanc
         \\
     );
 }
+
+test "§3.2/§4.6.4.6 a block-local variable declaration initializer runs and carries noise generators" {
+    // §3.2: a declaration initializer inside a named block assigns its slot
+    // at the declaration site, so both a numeric initializer and a §4.6.4.6
+    // `white_noise` initializer take effect (previously `control.local`
+    // dropped `v.init` silently).
+    var o = try lower(
+        \\module m(p, n);
+        \\  inout p, n; electrical p, n;
+        \\  analog begin : b
+        \\    real k = 3.0;
+        \\    real w = white_noise(4e-21, "dec");
+        \\    real u;
+        \\    u = white_noise(2e-21, "asg");
+        \\    I(p, n) <+ k * V(p, n) + w + u;
+        \\  end
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    try std.testing.expectEqual(@as(usize, 2), o.analysis.?.device.noise.len);
+    try std.testing.expectEqual(@as(f64, 6.0), try o.value(0, 0, &.{ 2.0, 0.0 }));
+}

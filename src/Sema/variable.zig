@@ -11,6 +11,8 @@
 //! - `pub fn checkRedeclared(s: *Sema, unit: *const Unit, i: Inst.Index) Allocator.Error!void`
 //! - `pub fn localParam(s: *Sema, unit: *Unit, i: Inst.Index) Allocator.Error!void`
 //! - `pub fn addHeld(s: *Sema, name: []const u8, bind: Sema.Bind, init: InternPool.Index) Allocator.Error!void`
+//! - `pub fn initLocal(s: *Sema, b: *Block, v: Inst.Variable, slot: Sema.Slot) Allocator.Error!void`
+//! - `pub fn heldInit(s: *Sema, unit: *Unit, v: Inst.Variable, ty: Sema.Ty) Allocator.Error!InternPool.Index`
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -166,6 +168,42 @@ pub fn addHeld(s: *Sema, name: []const u8, bind: Sema.Bind, init: InternPool.Ind
     // `declareArray` mints the slots back to back.
     assert(@backingInt(slots[slots.len - 1]) - @backingInt(slots[0]) == slots.len - 1);
     try s.device.held.append(s.gpa, .{ .name = try s.zcu.intern_pool.getString(s.gpa, name), .slot = slots[0], .count = @intCast(slots.len), .init = init });
+}
+
+/// §3.2 the folded `InternPool.Index` initializer of a held block-local
+/// scalar variable (`.undef` when absent or non-constant).
+pub fn heldInit(s: *Sema, unit: *Unit, v: Inst.Variable, ty: Sema.Ty) Allocator.Error!InternPool.Index {
+    if (v.init.len == 0) return .undef;
+    const vir = unit.vir;
+    const init = vir.body(v.init);
+    assert(init.len != 0);
+    const literal: ?[]const u8 = if (ty == .integer) try literalBytes(s, vir, init[init.len - 1].toRef(), 0) else null;
+    const start: ?@import("eval.zig").Const = if (literal) |l| .{ .str = l } else try decl.foldBody(s, unit, v.init);
+    return if (start) |k| try decl.intern(s, k) else .undef;
+}
+
+/// §3.2 assigns a non-held block-local scalar variable's declaration
+/// initializer into `b` at the declaration point, lowering run-time
+/// initializers (such as §4.6.4.6 `white_noise(...)`) in `b`.
+pub fn initLocal(s: *Sema, b: *Block, v: Inst.Variable, slot: Sema.Slot) Allocator.Error!void {
+    assert(v.init.len != 0);
+    const vir = b.unit.vir;
+    const init = vir.body(v.init);
+    if (init.len == 0) return;
+    const expr = @import("expr.zig");
+    const literal: ?[]const u8 = if (slot.ty == .integer) try literalBytes(s, vir, init[init.len - 1].toRef(), 0) else null;
+    const start: ?@import("eval.zig").Const = if (literal) |l| .{ .str = l } else try decl.foldBody(s, b.unit, v.init);
+    const val: Sema.Value = if (start) |k| switch (k) {
+        .int => .{ .ref = .fromIntern(try decl.intern(s, k)), .ty = .integer },
+        .real => .{ .ref = .fromIntern(try decl.intern(s, k)), .ty = .real },
+        .str => if (slot.ty == .string)
+            .{ .ref = .fromIntern(try decl.intern(s, k)), .ty = .string }
+        else
+            .{ .ref = .fromIntern(try decl.intern(s, .{ .int = @import("std_kernels").fold.strToInt(k.str, if (v.flags.storage == .integer) 32 else 64) })), .ty = .integer },
+    } else try expr.lower(s, b, init[init.len - 1].toRef());
+    var r = try expr.coerce(s, b, val, slot.ty);
+    if (b.nodiff and slot.ty == .real) r = try expr.unOp(s, b, .dstop, r);
+    _ = try s.addInst(b, .{ .tag = .assign, .data = .{ .bin_op = .{ .lhs = .fromIndex(slot.alloc), .rhs = r } } });
 }
 
 // ---- private ----

@@ -122,39 +122,47 @@ pub fn netDiscipline(s: *Sema, unit: *const Unit, first: Inst.Index) Allocator.E
 
 /// §1.3.4 a signal-flow port (its discipline binds one nature) has the
 /// direction of its one quantity, so the root's `inout` one is E0360.
+/// §1.3.4.2 a directional (`input`/`output`) flow-only port has no potential,
+/// so its node row is marked `flow_only` for codegen's defining equation.
 pub fn signalFlowPorts(s: *Sema) Allocator.Error!void {
+    assert(s.units.items.len != 0);
     const unit = &s.units.items[0];
     const vir = unit.vir;
     for (vir.body(unit.module.ports)) |p| {
         const first = portDecl(vir, p) orelse continue;
-        if (dirOf(unit, first) != .inout) continue;
+        const dir = dirOf(unit, first);
         const bind = unit.binds.get(first) orelse continue;
-        const n: Node.Index = switch (bind) {
-            .node => |x| x,
-            .vector => |v| unit.vec_rows.items[v.first],
+        var one: [1]Node.Index = undefined;
+        const nodes: []const Node.Index = switch (bind) {
+            .node => |x| blk: {
+                one[0] = x;
+                break :blk &one;
+            },
+            .vector => |v| unit.vec_rows.items[v.first..][0..v.len],
             else => continue,
         };
-        if (n == .ground) continue;
-        const disc = s.device.nodes.items(.discipline)[@backingInt(n)];
-        if (!try isSignalFlow(s, disc)) continue;
-        try s.fail(.E0360, unit.file, first.toRef(), "`{s}` is an `inout` port of discipline `{s}`, which binds one nature only", .{ vir.string(nameOf(vir, first)), s.zcu.intern_pool.stringToSlice(disc) });
+        if (nodes.len == 0 or nodes[0] == .ground) continue;
+        const disc = s.device.nodes.items(.discipline)[@backingInt(nodes[0])];
+        const nat = try disciplineNatures(s, disc);
+        if (nat.potential == nat.flow) continue;
+        if (dir == .inout) {
+            try s.fail(.E0360, unit.file, first.toRef(), "`{s}` is an `inout` port of discipline `{s}`, which binds one nature only", .{ vir.string(nameOf(vir, first)), s.zcu.intern_pool.stringToSlice(disc) });
+            continue;
+        }
+        if (nat.flow and (dir == .input or dir == .output)) {
+            const flags = s.device.nodes.items(.flow_only);
+            for (nodes) |n| if (n != .ground) {
+                assert(@backingInt(n) < flags.len);
+                flags[@backingInt(n)] = true;
+            };
+        }
     }
 }
 
 /// §1.3.4 whether discipline `disc` binds exactly one of potential and flow.
 pub fn isSignalFlow(s: *Sema, disc: InternPool.String) Allocator.Error!bool {
-    if (disc == .empty) return false;
-    const zcu = s.zcu;
-    const d = zcu.disciplines.get(disc) orelse return false;
-    const dvir = zcu.fileVir(d.file);
-    var potential = false;
-    var flow = false;
-    for (dvir.list(Inst.DisciplineItem, payloadOf(dvir, Inst.Discipline, zcu.declRow(d).inst).items)) |it| switch (it.kind) {
-        .potential => potential = true,
-        .flow => flow = true,
-        .domain, .potential_attr, .flow_attr, .attr => {},
-    };
-    return potential != flow;
+    const nat = try disciplineNatures(s, disc);
+    return nat.potential != nat.flow;
 }
 
 /// The name of the root's `input` port whose node is `n`, or null.
@@ -304,6 +312,22 @@ pub fn partOf(decl_: [2]i64, r: [2]i64) bool {
 }
 
 // ---- private ----
+
+/// Whether discipline `disc` binds a potential nature and/or a flow nature.
+fn disciplineNatures(s: *Sema, disc: InternPool.String) Allocator.Error!struct { potential: bool, flow: bool } {
+    if (disc == .empty) return .{ .potential = false, .flow = false };
+    const zcu = s.zcu;
+    const d = zcu.disciplines.get(disc) orelse return .{ .potential = false, .flow = false };
+    const dvir = zcu.fileVir(d.file);
+    var potential = false;
+    var flow = false;
+    for (dvir.list(Inst.DisciplineItem, payloadOf(dvir, Inst.Discipline, zcu.declRow(d).inst).items)) |it| switch (it.kind) {
+        .potential => potential = true,
+        .flow => flow = true,
+        .domain, .potential_attr, .flow_attr, .attr => {},
+    };
+    return .{ .potential = potential, .flow = flow };
+}
 
 /// `name`, or the first `name#k` nobody has taken: `#` is not a §2.7
 /// identifier character, so a suffixed name cannot collide with a written

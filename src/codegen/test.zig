@@ -308,3 +308,76 @@ test "K5 a conditional accumulation: a select under .optimized, the branch as wr
     // The strict form: three branches, each on its comparison (DV3).
     try std.testing.expectEqual(@as(usize, 3), std.mem.count(u8, text, "if ((M.zCmp(S, .gt, s0, "));
 }
+
+test "§1.3.4.2 a flow-only signal-flow output port stamps its defining equation xs[u] - c" {
+    // §1.3.4.2: a flow-only discipline (`current`) has no potential, so its
+    // directional port's one unknown carries its flow and `I(out) <+ e`
+    // stamps `res[out] = xs[out] - e` (not a bare KCL injection `+= e`).
+    const gpa = std.testing.allocator;
+    var r = try emit(gpa,
+        \\discipline current; flow Current; enddiscipline
+        \\module currmir(in, out);
+        \\  input in;
+        \\  output out;
+        \\  current in, out;
+        \\  analog I(out) <+ -I(in);
+        \\endmodule
+    );
+    defer r.deinit(gpa);
+    try expectAstGen(gpa, r.ok.text);
+    try std.testing.expect(std.mem.find(u8, r.ok.text, "res[1] = D.zRow(S, .out, xs[1].sub(m.r0));") != null);
+}
+
+test "§5.6.5 collapsible zero-short switch branch emits collapse hooks and splits eval; probed or x-steered does not" {
+    const gpa = std.testing.allocator;
+    // Unprobed parameter-controlled 0 V short: collapsible.
+    var c = try emit(gpa,
+        \\module sw(p, n);
+        \\  inout p, n; electrical p, n, ai;
+        \\  parameter real rs = 1000.0 from [0:inf);
+        \\  analog begin
+        \\    I(ai, n) <+ V(ai, n) / 1000.0;
+        \\    if (rs > 0.0) I(p, ai) <+ V(p, ai) / rs;
+        \\    else V(p, ai) <+ 0.0;
+        \\  end
+        \\endmodule
+    );
+    defer c.deinit(gpa);
+    try expectAstGen(gpa, c.ok.text);
+    try std.testing.expect(std.mem.find(u8, c.ok.text, "pub fn collapse(") != null);
+    try std.testing.expect(std.mem.find(u8, c.ok.text, "pub const collapse_full: [n_u]?u8") != null);
+    try std.testing.expect(std.mem.find(u8, c.ok.text, "collapse_applied") != null);
+
+    // Probed branch current (`I(p, ai)` read): must NOT collapse.
+    var probed = try emit(gpa,
+        \\module swp(p, n);
+        \\  inout p, n; electrical p, n, ai;
+        \\  parameter real rs = 1000.0 from [0:inf);
+        \\  real obs;
+        \\  analog begin
+        \\    obs = I(p, ai);
+        \\    I(ai, n) <+ V(ai, n) / 1000.0 + 0.0 * obs;
+        \\    if (rs > 0.0) I(p, ai) <+ V(p, ai) / rs;
+        \\    else V(p, ai) <+ 0.0;
+        \\  end
+        \\endmodule
+    );
+    defer probed.deinit(gpa);
+    try expectAstGen(gpa, probed.ok.text);
+    try std.testing.expect(std.mem.find(u8, probed.ok.text, "pub fn collapse(") == null);
+
+    // Unknown-steered switch (`V(p, n) > 0`): must NOT collapse.
+    var xsteered = try emit(gpa,
+        \\module swx(p, n);
+        \\  inout p, n; electrical p, n, ai;
+        \\  analog begin
+        \\    I(ai, n) <+ V(ai, n) / 1000.0;
+        \\    if (V(p, n) > 0.0) I(p, ai) <+ V(p, ai) / 1000.0;
+        \\    else V(p, ai) <+ 0.0;
+        \\  end
+        \\endmodule
+    );
+    defer xsteered.deinit(gpa);
+    try expectAstGen(gpa, xsteered.ok.text);
+    try std.testing.expect(std.mem.find(u8, xsteered.ok.text, "pub fn collapse(") == null);
+}

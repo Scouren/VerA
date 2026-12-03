@@ -157,6 +157,10 @@ fn Run(comptime D: type, comptime fd_skip: u64) type {
         /// Whether this process ran a step: the oracle's child that
         /// resumes past a point where every side stopped starts there.
         var started = false;
+        /// Whether §5.2.1 `analog initial` completed without latching a
+        /// §9.7.3 status: while false, simulation has not proceeded past
+        /// initialization (§9.7.3).
+        var initialized = false;
         /// Whether a `settle` of this step's Jacobian check ran out of
         /// iterates: the step fails (-9), never skips.
         var unsettled = false;
@@ -195,13 +199,17 @@ fn Run(comptime D: type, comptime fd_skip: u64) type {
             if (@hasDecl(D, "setup")) D.setup(V, &m);
             if (step == 0 or !started) {
                 started = true;
+                initialized = false;
                 inst = .{};
                 if (@hasField(D.Instance, "systf")) inst.systf = &stub_systf;
                 if (@hasDecl(D, "initState")) state = D.initState(&m, &inst);
             }
             if (@hasField(D.Instance, "plusargs")) inst.plusargs = if (step % 2 == 1) &plusargs else &.{};
             if (@hasDecl(D, "setupInstance")) D.setupInstance(&m, &inst);
-            const sim: contract.SimState = .{ .t = t, .dt = 1e-9, .kind = .tran, .analog_initial = step == 0, .initial_step = step == 0, .iteration = 2 };
+            // §5.2.1: each parameter-sweep card change re-executes `analog
+            // initial`, and §9.7.3: while initialization aborted on a status
+            // latch, simulation has not proceeded past initialization.
+            const sim: contract.SimState = .{ .t = t, .dt = 1e-9, .kind = .tran, .analog_initial = !initialized or n_params != 0, .initial_step = step == 0, .iteration = 2 };
             const xv: [n]f64 = x[0..n].*;
             const before = inst;
             const r = rowsAt(&xv, &m, &inst, sim, false);
@@ -230,6 +238,7 @@ fn Run(comptime D: type, comptime fd_skip: u64) type {
                 _ = D.updateState(V, &m, &inst, xv, &state, sim);
                 if (@hasDecl(D, "stateCtl")) _ = D.stateCtl(&m, &inst, &state, .commit);
             }
+            if (!(@hasField(D.Instance, "vera_status__") and inst.vera_status__ != 0)) initialized = true;
             // §9.17.2 what a host reads after the accepted step: the next
             // breakpoints and the step bound, +inf for none.
             const inf = std.math.inf(f64);

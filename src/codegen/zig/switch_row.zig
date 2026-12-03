@@ -15,13 +15,16 @@
 //!
 //! Contents:
 //! - `pub fn gen(dg: *DeclGen, w: *std.Io.Writer, u: u32, pot: Contribution.Index, flow: ?Contribution.Index) DeclGen.Error!void`
+//! - `pub fn genCollapsed(dg: *DeclGen, w: *std.Io.Writer, cs: stamps.CollapsedSwitch) DeclGen.Error!void`
 
 const std = @import("std");
 const assert = std.debug.assert;
 const Air = @import("air");
 const DeclGen = @import("DeclGen.zig");
+const Ident = @import("Ident.zig");
 const stamps = @import("stamps.zig");
 const Contribution = Air.Device.Contribution;
+const Device = Air.Device;
 
 /// Writes row `u`'s value: `S.sel(m.w<pot>, V(hi).sub(V(lo)).sub(c),
 /// <else>)`, the else arm `flow`'s form when it is retained, the open
@@ -42,7 +45,49 @@ pub fn gen(dg: *DeclGen, w: *std.Io.Writer, u: u32, pot: Contribution.Index, flo
     try dg.print(w, ")", .{});
 }
 
+/// §5.6.5 collapsible zero-short switch branch: splits on `m.w<pot>.val() != 0.0`.
+/// Short arm stamps ±I_b and the branch row (omitted when `S.collapse_applied`);
+/// open arm stamps the partner's flow directly into KCL at hi/lo (no I_b).
+pub fn genCollapsed(dg: *DeclGen, w: *std.Io.Writer, cs: stamps.CollapsedSwitch) DeclGen.Error!void {
+    const p = @backingInt(cs.pot);
+    const gnd = @backingInt(Device.Node.Index.ground);
+    assert(p < dg.device.contributions.len);
+    assert(dg.switch_flag[p]);
+    assert(dg.branch_u[p] == cs.u);
+    try dg.print(w, "    if (m.w{d}.val() != 0.0) {{\n", .{p});
+    try dg.print(w, "        if (comptime !(@hasDecl(S, \"collapse_applied\") and S.collapse_applied)) {{\n", .{});
+    if (cs.hi != gnd) try dg.print(w, "            res[{d}] = D.zRow(S, .{f}, res[{d}].add(xs[{d}]));\n", .{ cs.hi, Ident{ .name = dg.u_names[cs.hi] }, cs.hi, cs.u });
+    if (cs.lo != gnd) try dg.print(w, "            res[{d}] = D.zRow(S, .{f}, res[{d}].sub(xs[{d}]));\n", .{ cs.lo, Ident{ .name = dg.u_names[cs.lo] }, cs.lo, cs.u });
+    try dg.print(w, "            res[{d}] = D.zRow(S, .{f}, ", .{ cs.u, Ident{ .name = dg.u_names[cs.u] } });
+    try gen(dg, w, cs.u, cs.pot, cs.flow);
+    try dg.print(w, ");\n        }}\n    }} else {{\n        const flow_{d} = ", .{p});
+    try switchOpen(dg, w, cs.flow);
+    try dg.print(w, ";\n", .{});
+    if (cs.hi != gnd) try dg.print(w, "        res[{d}] = D.zRow(S, .{f}, res[{d}].add(flow_{d}));\n", .{ cs.hi, Ident{ .name = dg.u_names[cs.hi] }, cs.hi, p });
+    if (cs.lo != gnd) try dg.print(w, "        res[{d}] = D.zRow(S, .{f}, res[{d}].sub(flow_{d}));\n", .{ cs.lo, Ident{ .name = dg.u_names[cs.lo] }, cs.lo, p });
+    try dg.print(w, "    }}\n", .{});
+}
+
 // ---- private ----
+
+/// The open-arm current of a collapsible switch branch (when I_b is dropped):
+/// the partner's retained flow, or 0.0 when open.
+fn switchOpen(dg: *DeclGen, w: *std.Io.Writer, flow: ?Contribution.Index) DeclGen.Error!void {
+    const f = @backingInt(flow orelse return dg.print(w, "S.con(0.0)", .{}));
+    const d = dg.device;
+    assert(f < d.contributions.len);
+    assert(d.contributions.items(.access)[f] == .flow);
+    switch (try stamps.retention(dg, d.contributions.items(.wrote)[f])) {
+        .off => try dg.print(w, "S.con(0.0)", .{}),
+        .on => try resist(dg, w, f),
+        .runtime => {
+            assert(dg.switch_flag[f]);
+            try dg.print(w, "S.sel(m.w{d}, ", .{f});
+            try resist(dg, w, f);
+            try dg.print(w, ", S.con(0.0))", .{});
+        },
+    }
+}
 
 /// The row when no potential is retained: `flow`'s `I_b - c_I` where it
 /// may be, else §5.6.1.3's open circuit, `I_b` (pins it to 0).

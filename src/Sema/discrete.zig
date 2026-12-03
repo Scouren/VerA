@@ -228,7 +228,7 @@ pub fn isMixed(s: *Sema, unit: *Unit) Allocator.Error!bool {
         // A generate scheme's items too (M1).
         var env = try decl.envOf(s, unit);
         defer env.deinit();
-        try decl.eachItem(s, unit, &env, unit.module.body, Mixed{ .hit = &hit }, 0);
+        try decl.eachItem(s, unit, &env, unit.module.body, Mixed{ .hit = &hit }, .silent, 0);
     }
     if (hit) return true;
     // Only a net of no continuous discipline can be a discrete read.

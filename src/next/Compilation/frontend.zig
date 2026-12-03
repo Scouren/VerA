@@ -195,6 +195,8 @@ pub fn semaTop(comp: *Compilation) !bool {
     for (comp.units.items) |*u| {
         if (u.vir.diag.failed()) return false;
         const file = try comp.zcu.addFile(comp.config.paths[0], u.vir, u.builtins);
+        comp.zcu.files.items(.decl_files)[@backingInt(file)] = try declFiles(comp, u);
+        comp.zcu.files.items(.annex_d_included)[@backingInt(file)] = comp.pp.output().annex_d_included;
         if (comp.unit_libs.len != 0) try assignLibraries(comp, file, u);
         for (u.vir.decls()[0..u.builtins], 0..) |d, k| if (d.kind == .module and std.mem.eql(u8, declSource(comp, u, d), netlist_unit))
             try netlist.append(comp.arena(), .{ .file = file, .index = @fromBackingInt(@intCast(k)) });
@@ -342,6 +344,26 @@ fn declSource(comp: *const Compilation, u: *const Compilation.Unit, d: vams.Vir.
     const out = comp.pp.output();
     const at = declStart(u, d);
     return out.files[@backingInt(out.resolve(at).file)].name;
+}
+
+/// §3.13.1 each declaration-table row's source file (`Zcu.File.decl_files`):
+/// 0 for the prelude the preprocessor ran before the first unit (annex D,
+/// Table E.1), else 1 + the file its main token was written in.
+fn declFiles(comp: *Compilation, u: *const Compilation.Unit) Allocator.Error![]const u32 {
+    const out = comp.pp.output();
+    const decls = u.vir.decls();
+    // The first unit is file 0 and its text follows the prelude's.
+    const prelude_end = for (out.source_map) |m| {
+        if (m.file == @as(vams.Preprocessor.File.Index, @fromBackingInt(0))) break m.out;
+    } else 0;
+    const files = try comp.arena().alloc(u32, decls.len);
+    for (decls, files) |d, *f| {
+        const at = declStart(u, d);
+        f.* = if (at < prelude_end) 0 else 1 + @backingInt(out.resolve(at).file);
+    }
+    assert(files.len == decls.len);
+    assert(prelude_end <= out.text.len);
+    return files;
 }
 
 /// IEEE 1364-2005 §13.2.1.1/§13.5.1: places every decl of `file` from

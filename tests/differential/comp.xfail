@@ -105,7 +105,6 @@ verilog-a/ch03_data_types/alias_override_outside_original_range_rejected.va rw-l
 verilog-a/ch03_data_types/aliasparam_hierarchical_read_rejected.va rw-lower (analog lowering) message: stderr: line 1: old `error[E0373]: aliasparam name used in an expression: `child.alternate` is an alias; reference the original parameter `child.gain``, new `error[E0373]: aliasparam name used in an expression: `$root.aliasparam_hierarchical_top.child.alternate` i
 verilog-a/ch03_data_types/aliasparam_hierarchical_system_rejected.va rw-lower (analog lowering) message: stderr: line 1: old `error[E0373]: aliasparam name used in an expression: `child.placement` is an alias; reference the original parameter `$xposition``, new `error[E0373]: aliasparam name used in an expression: `child.placement` is an alias; reference the original
 verilog-a/ch03_data_types/aliasparam_target_must_be_a_parameter_rejected.va rw-lower (analog lowering): exit status old 1, new 0
-verilog-a/ch03_data_types/annex_d_access_v_included_rejected.va rw-lower (analog lowering): exit status old 1, new 0
 verilog-a/ch03_data_types/annex_d_access_v_without_include.va rw-lower (analog lowering): stderr: line 2: old `abstol[p] got=1e-3 want=1e-3 ok=1`, new `abstol[p] got=1e-6 want=1e-3 ok=0`
 verilog-a/ch03_data_types/array_bound_not_constant_rejected.va rw-lower (analog lowering): stderr: line 1: old `error[E0308]: array bound is not a constant expression: in the bounds of `vals``, new `error[E0352]: vector index is not a constant inside the declared range: an array bound is not constant`
 verilog-a/ch03_data_types/array_extra_subscript_rejected.va rw-lower (analog lowering): stderr: line 1: old `error[E0356]: wrong number of array subscripts: `g` is declared with 1 dimension(s) and is indexed with 2`, new `error[E0309]: identifier is not an array: 2 subscripts for 1 dimensions`
@@ -130,9 +129,6 @@ verilog-a/ch03_data_types/desc_units_parameter_rows.va rw-zero (air passes) loca
 verilog-a/ch03_data_types/discipline_duplicate_user_attribute_rejected.va rw-lower (analog lowering) location: stderr: line 2: old `  --> verilog-a/ch03_data_types/discipline_duplicate_user_attribute_rejected.va:38:5`, new `  --> verilog-a/ch03_data_types/discipline_duplicate_user_attribute_rejected.va:34:1`
 verilog-a/ch03_data_types/discipline_nonconstant_user_attribute_rejected.va rw-lower (analog lowering) location: stderr: line 2: old `  --> verilog-a/ch03_data_types/discipline_nonconstant_user_attribute_rejected.va:34:5`, new `  --> verilog-a/ch03_data_types/discipline_nonconstant_user_attribute_rejected.va:31:1`
 verilog-a/ch03_data_types/domainless_net_behavioral.va rw-lower (analog lowering): stderr: line 1: old `error[E0501]: unknown access function: `V` is not an access function of `link``, new `error[E0512]: unknown function: an access of a name with no node`
-verilog-a/ch03_data_types/duplicate_access_name.va rw-lower (analog lowering): exit status old 1, new 0
-verilog-a/ch03_data_types/duplicate_discipline_name.va rw-lower (analog lowering): exit status old 1, new 0
-verilog-a/ch03_data_types/duplicate_nature_name.va rw-lower (analog lowering): exit status old 1, new 0
 verilog-a/ch03_data_types/duplicate_user_attribute.va rw-lower (analog lowering) location: stderr: line 2: old `  --> verilog-a/ch03_data_types/duplicate_user_attribute.va:18:74`, new `  --> verilog-a/ch03_data_types/duplicate_user_attribute.va:18:1`
 verilog-a/ch03_data_types/dynamic_array_index.va rw-lower (analog lowering): exit status old 0, new 1
 verilog-a/ch03_data_types/dynamic_multidim_order.va rw-lower (analog lowering): exit status old 0, new 1
@@ -157,7 +153,6 @@ verilog-a/ch03_data_types/integer_parameter_precision_real_dependents.va rw-code
 verilog-a/ch03_data_types/integer_parameter_precision_real_dependents_host.va rw-codegen (codegen): exit status old 0, new 1
 verilog-a/ch03_data_types/local_parameter.va rw-zero (air passes) location: stderr: line 18: old `   |         - an expression of a probe of node `n` is not provably finite`, new `   |         - an expression of parameter `doubled_gain` is not provably finite`
 verilog-a/ch03_data_types/nature_access_as_string.va rw-lower (analog lowering) location: stderr: line 2: old `  --> verilog-a/ch03_data_types/nature_access_as_string.va:22:38`, new `  --> verilog-a/ch03_data_types/nature_access_as_string.va:22:1`
-verilog-a/ch03_data_types/nature_discipline_namespace_collision.va rw-lower (analog lowering): exit status old 1, new 0
 verilog-a/ch03_data_types/nature_units_as_identifier.va rw-lower (analog lowering) location: stderr: line 2: old `  --> verilog-a/ch03_data_types/nature_units_as_identifier.va:24:25`, new `  --> verilog-a/ch03_data_types/nature_units_as_identifier.va:24:1`
 verilog-a/ch03_data_types/natureless_net_behavioral.va rw-lower (analog lowering): exit status old 1, new 0
 verilog-a/ch03_data_types/nodeset_01_nodeset_is_the_dc_initial_guess.va rw-lower (analog lowering): stderr: line 1: old `the nodeset seeds Newton, so it lands on the high root got=3 want=3 ok=1`, new `the nodeset seeds Newton, so it lands on the high root got=1 want=3 ok=0`

@@ -356,3 +356,36 @@ test "every --check scratch directory is its own, under -o's directory" {
     try std.testing.expectEqualStrings(out, std.fs.path.dirname(b).?);
     try Io.Dir.cwd().access(std.testing.io, a, .{});
 }
+
+test "§3.6.1/§3.13 the per-file nature rules are judged through the driver, annex D's only when included" {
+    // Oracle: the fixtures va/ch03_data_types duplicate_nature_name,
+    // duplicate_access_name, nature_discipline_namespace_collision and the
+    // VD-096 pair annex_d_access_v_{included_rejected,without_include}
+    // (each `//! reject-only` code, or none); the old driver refuses each.
+    const gpa = std.testing.allocator;
+    const nat = "nature a; units=\"V\"; access=Xa; abstol=1u; endnature\n";
+    const cases = [_]struct { src: []const u8, code: ?vams.Diag.Code }{
+        .{ .src = nat ++ nat ++ "module m; endmodule\n", .code = .E0342 },
+        .{ .src = nat ++ "nature b; units=\"A\"; access=Xa; abstol=1p; endnature\nmodule m; endmodule\n", .code = .E0335 },
+        .{ .src = nat ++ "discipline a; domain continuous; enddiscipline\nmodule m; endmodule\n", .code = .E0336 },
+        .{ .src = "`include \"disciplines.vams\"\nnature v2; units=\"V\"; access=V; abstol=1m; endnature\nmodule m; endmodule\n", .code = .E0335 },
+        .{ .src = "nature v2; units=\"V\"; access=V; abstol=1m; endnature\nmodule m; endmodule\n", .code = null },
+        .{ .src = resistor, .code = null },
+    };
+    for (cases) |c| {
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        var paths: std.heap.ArenaAllocator = .init(gpa);
+        defer paths.deinit();
+        const comp = try compileText(paths.allocator(), &tmp, "n.va", c.src, .{ .target = .lint });
+        defer comp.destroy();
+        var errors = try comp.getAllErrors();
+        defer errors.deinit(gpa);
+        const want = c.code orelse {
+            try std.testing.expect(!errors.failed());
+            continue;
+        };
+        try std.testing.expect(errors.failed());
+        try std.testing.expectEqual(want, errors.message(errors.messages()[0]).tag.code);
+    }
+}

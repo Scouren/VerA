@@ -205,6 +205,11 @@ fn slotNamed(lowered: *const digital.Lowered, name: []const u8) !u32 {
 /// successful `Lowered` (dlower.md T3's `pc_sites`/`Check.name` tests): a
 /// refusal or an elaboration error fails the test with its reason.
 fn lowerSource1364(a: std.mem.Allocator, src: []const u8) !digital.Lowered {
+    return lowerSource1364With(a, src, .{ .sources = &.{} });
+}
+
+/// `lowerSource1364` with `options` past its sources (which it sets).
+fn lowerSource1364With(a: std.mem.Allocator, src: []const u8, options: digital.Options) !digital.Lowered {
     var pp: vams.Preprocessor = .init(a, .{ .std_defs = false });
     try pp.addUnit("ieee1364.v", src);
     while (try pp.run()) |_| return error.UnexpectedInclude;
@@ -224,7 +229,9 @@ fn lowerSource1364(a: std.mem.Allocator, src: []const u8) !digital.Lowered {
         return error.TestUnexpectedResult;
     };
     var why: digital.Why = .{};
-    return digital.lower(a, &zcu, .{ .sources = &.{.{ .tree = tree, .pp = out }} }, &why) catch |e| {
+    var o = options;
+    o.sources = &.{.{ .tree = tree, .pp = out }};
+    return digital.lower(a, &zcu, o, &why) catch |e| {
         std.debug.print("lowering {t}: {s} (at {d})\n", .{ e, why.text, why.at });
         return error.TestUnexpectedResult;
     };
@@ -1193,4 +1200,81 @@ test "dlower T3: a $sformat blames arg 1, the format argument, even when it is a
     const call = std.mem.indexOf(u8, src, "$sformat(").?;
     const want: u32 = @intCast(std.mem.indexOfPos(u8, src, call, "fmt").?);
     try std.testing.expectEqual(want, lowered.pc_sites[row.pc]);
+}
+
+test "§15.5.3: with negative timing on, a shared delayed reference detects a violation late" {
+    // Oracle: lib/sim/digital/tchk.zig's test of the same name, source and
+    // both transcripts copied. Its derivation: `$setuphold(posedge clk, d,
+    // -2, 5, na)` needs clk's one delayed signal at least 2 ticks (1 more for
+    // the margin) after d's, so the second check, `$setuphold(posedge clk, e,
+    // 3, 3, nb)`, sees e's change at 99 against clk's edge at 100 only at the
+    // delayed edge, after 101. With the option off the limit is 0 and the
+    // violation is at 100.
+    const src =
+        \\`timescale 1ns/1ns
+        \\module c(input clk, input d, input e);
+        \\  reg na, nb;
+        \\  initial #1 begin na = 0; nb = 0; end
+        \\  specify
+        \\    $setuphold(posedge clk, d, -2, 5, na);
+        \\    $setuphold(posedge clk, e, 3, 3, nb);
+        \\  endspecify
+        \\endmodule
+        \\module t;
+        \\  reg clk = 0, d = 0, e = 0;
+        \\  c u(clk, d, e);
+        \\  initial begin
+        \\    #99 e = 1;
+        \\    #1 clk = 1;
+        \\    #1 $display("%0d %b %b", $time, u.na, u.nb);
+        \\    #39 $display("%0d %b %b", $time, u.na, u.nb);
+        \\  end
+        \\endmodule
+        \\
+    ;
+    for ([_]struct { on: bool, want: []const u8 }{
+        .{ .on = true, .want = "101 0 0\n140 0 1\n" },
+        .{ .on = false, .want = "101 0 1\n140 0 1\n" },
+    }) |case| {
+        var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const lowered = try lowerSource1364With(a, src, .{ .sources = &.{}, .negative_timing = case.on });
+        try std.testing.expectEqualStrings(case.want, try transcript(a, &lowered.program));
+        try std.testing.expectEqual(@as(usize, 0), lowered.tchk_relaxed.len);
+    }
+}
+
+test "§15.5.1: limits no delays can meet relax the most negative to 0 (W1162), as if written 0" {
+    // Oracle: §15.5.1 "changing the smallest negative limit value to 0", and
+    // the design with -5 written 0 (option off) as its transcript: S + H =
+    // -5 + 2 < 0, so no delay pair meets both limits.
+    const body =
+        \\`timescale 1ns/1ns
+        \\module c(input clk, input d);
+        \\  reg n;
+        \\  initial #1 n = 0;
+        \\  specify
+        \\    $setuphold(posedge clk, d, `SETUP, 2, n);
+        \\  endspecify
+        \\endmodule
+        \\module t;
+        \\  reg clk = 0, d = 0;
+        \\  c u(clk, d);
+        \\  initial begin
+        \\    #10 d = 1;
+        \\    #1 clk = 1;
+        \\    #1 d = 0;
+        \\    #5 $display("%0d %b", $time, u.n);
+        \\  end
+        \\endmodule
+        \\
+    ;
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const on = try lowerSource1364With(a, "`define SETUP -5\n" ++ body, .{ .sources = &.{}, .negative_timing = true });
+    const zero = try lowerSource1364With(a, "`define SETUP 0\n" ++ body, .{ .sources = &.{} });
+    try std.testing.expectEqualSlices(u32, &.{0}, on.tchk_relaxed);
+    try std.testing.expectEqualStrings(try transcript(a, &zero.program), try transcript(a, &on.program));
 }

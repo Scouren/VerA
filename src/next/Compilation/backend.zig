@@ -69,7 +69,7 @@ pub fn semaAnalog(comp: *Compilation) !bool {
         out.* = comp.pp.output();
         for (sources, comp.units.items) |*s, *u| s.* = .{ .tree = &u.tree, .pp = out };
         var why: sema.digital.Why = .{};
-        comp.analysis.?.digital = sema.digital.lower(comp.arena(), zcu, .{ .sources = sources, .mixed = true }, &why) catch |e| switch (e) {
+        comp.analysis.?.digital = sema.digital.lower(comp.arena(), zcu, .{ .sources = sources, .mixed = true, .negative_timing = comp.config.negative_timing }, &why) catch |e| switch (e) {
             // The §8 runner has no digital half to run: not built, named.
             error.Unsupported => {
                 try frontend.notBuilt(comp, .exe, try comp.arena().print("the mixed-signal testbench's digital half ({s})", .{why.text}));
@@ -228,7 +228,7 @@ pub fn semaDigital(comp: *Compilation) !?Job {
     for (sources, comp.units.items) |*s, *u| s.* = .{ .tree = &u.tree, .pp = out };
     if (comp.config.target == .rtlil and try rtlilRefused(comp, out.*)) return null;
     var why: sema.digital.Why = .{};
-    comp.lowered = sema.digital.lower(comp.arena(), &comp.zcu, .{ .sources = sources, .std_1364 = @backingInt(comp.config.language) < @backingInt(vams.Ast.KeywordSet.vams_2_3) }, &why) catch |e| switch (e) {
+    comp.lowered = sema.digital.lower(comp.arena(), &comp.zcu, .{ .sources = sources, .std_1364 = @backingInt(comp.config.language) < @backingInt(vams.Ast.KeywordSet.vams_2_3), .negative_timing = comp.config.negative_timing }, &why) catch |e| switch (e) {
         error.Unsupported => return notBuiltFmt(comp, "the digital lowering", why.text),
         error.Rejected => {
             // A refusal before the run: a compile error, under the summary.
@@ -237,6 +237,11 @@ pub fn semaDigital(comp: *Compilation) !?Job {
         },
         error.OutOfMemory => return error.OutOfMemory,
     };
+    // §15.5.1 the checks whose limits no delays could meet, relaxed (N1).
+    for (comp.lowered.?.tchk_relaxed) |i| {
+        const at = comp.lowered.?.check_sites[i];
+        try comp.wip.add(.lower, .W1162, errors.relocate(out.*, at, at), "the limits of the timing checks on this instance's signals cannot all be met by delayed signals; the most negative one is set to 0 (IEEE 1364-2005 §15.5.1)", .{});
+    }
     return switch (comp.config.target) {
         .run => .run_digital,
         .elab => null,

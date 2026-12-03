@@ -209,6 +209,22 @@ pub fn add(g: Graph, va_gen: Gen, next: *Build.Step.Compile) void {
         test_step.dependOn(&run.step);
     };
 
+    // §15.5.1 the suite's conditional `negative_timing_enabled.v.in`, run
+    // with the option it needs, by both drivers, against its expected text.
+    {
+        const nt = b.addWriteFiles();
+        const v = nt.addCopyFile(b.path("tests/conformance/tests/verilog/15_timing_checks/negative_timing_enabled.v.in"), "negative_timing_enabled.v");
+        const want = configText(b, "tests/conformance/tests/verilog/15_timing_checks/negative_timing_enabled.expected.txt.in");
+        for ([_]*Build.Step.Compile{ exe, next }) |driver| {
+            const run = b.addRunArtifact(driver);
+            run.addArgs(&.{ "--run", "--negative-timing" });
+            run.addFileArg(v);
+            run.expectExitCode(0);
+            run.expectStdOutEqual(want);
+            test_step.dependOn(&run.step);
+        }
+    }
+
     // A mixed testbench past 2^64 ticks of its finest precision is refused
     // before the build, by both drivers (tests/host/mixed_time_past_ticks.va).
     for ([_]*Build.Step.Compile{ exe, next }) |driver| {

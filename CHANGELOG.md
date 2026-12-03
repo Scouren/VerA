@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **A host that prints through an `--display=emit` device declares
+  `pub const vera_kernels: @import("std_kernels").Options = .{ .report_domain = true }`
+  in its root to get §4.3.2's run-time domain reports** (E0602-E0609 and a
+  real `%` by zero); the new backend's kernels read the option from the
+  root, where the old device carried the report itself. The testbench
+  (`--run`, `--emit-exe`) declares it; a `.record` device, what ESPice
+  builds, is not affected.
 - **A `timer()` fires on the point that lands a rounding error short of its
   deadline, and no step is bounded by what is left** (VAMS-2023 §5.10.3.3):
   the event was due at `t >= deadline` only, and an OSDI library then asked

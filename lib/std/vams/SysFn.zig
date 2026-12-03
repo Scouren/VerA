@@ -233,6 +233,9 @@ pub const Tag = enum(u8) {
     // §9.4.3 a print operand's IEEE 1364 width (and sign) for the
     // formatter: (value, bits[, signed]), the value itself.
     @"display$width",
+    // §9.4.1 a `$monitor`/`$fmonitor` statement ran: its ordinal among them,
+    // in source order. The task's own call is the report, at every point.
+    @"monitor$arm",
     // §12.22.2 output argument `j` (1-based) of user system task `k`
     // (`Device.systf[k]`): `(k, j, call_args...)`, read back through
     // `contract.SystfHost.output`.
@@ -557,6 +560,7 @@ pub const table = std.EnumArray(Tag, Info).init(.{
     .@"scan$item" = .{ .ty = .real, .args = .exactly(2), .family = .string },
     .@"scan$str" = .{ .ty = .str, .args = .exactly(2), .family = .string },
     .@"display$width" = .{ .ty = .int, .args = .{ .min = 2, .max = 3 }, .family = .convert },
+    .@"monitor$arm" = .{ .ty = .none, .args = .exactly(1), .family = .display },
     .@"systf$out" = .{ .ty = .real, .args = .{ .min = 2 }, .family = .kernel, .context = .analog },
 });
 

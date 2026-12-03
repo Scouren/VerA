@@ -117,6 +117,8 @@ deferred: std.ArrayList(@import("Sema/syscall.zig").Deferred) = .empty,
 /// calls that run once while one's start or period is lowered (timer.zig).
 timers: std.ArrayList(@import("Sema/timer.zig").Site) = .empty,
 timer_once: ?*@import("Sema/timer.zig").Once = null,
+/// §9.4.1 the `$monitor`/`$fmonitor` statements lowered so far (`monitor$arm`).
+monitors: u32 = 0,
 /// The target of the `<+` whose right-hand side is being lowered (contrib.zig).
 contrib_target: ?@import("Sema/contrib.zig").Target = null,
 /// §4.5.2 operator unknowns minted so far, the `<k>` of `ddt$<k>` (op.zig).

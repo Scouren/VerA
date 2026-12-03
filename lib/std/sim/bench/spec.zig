@@ -39,6 +39,9 @@ pub const Config = struct {
     certify: bool = false,
     /// Every contribution unit was proved finite, the claim `certify` tests.
     finite_proved: bool = false,
+    /// The runner declares `vera_kernels.report_domain`: a printing device's
+    /// §4.3.2/§4.2.4 run-time errors report and stop.
+    report_domain: bool = false,
 };
 
 /// A mixed design's digital half as the runner embeds it: the

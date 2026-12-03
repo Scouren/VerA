@@ -1035,3 +1035,62 @@ test "§3.6.5/Annex F an implicit net is a row where the first disciplined port 
         \\endmodule
     , &.{ "m.y", "n1", "m.l.x" });
 }
+
+/// The `param` rows of `body`'s tables, in order, against `want`.
+fn expectParams(comptime body: []const u8, want: []const []const u8) !void {
+    var o = try lower(body);
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    var got: std.ArrayList([]const u8) = .empty;
+    var lines = std.mem.tokenizeScalar(u8, o.tables, '\n');
+    while (lines.next()) |l| if (std.mem.cutPrefix(u8, l, "param ")) |n| try got.append(o.arena.allocator(), n);
+    try std.testing.expectEqual(want.len, got.items.len);
+    for (want, got.items) |w, g| try std.testing.expectEqualStrings(w, g);
+}
+
+test "§7.3.1 the digital rows come by owner kind over the whole design: assignments, then processes" {
+    // The old `declareDiscreteInputs` over the flattened design: `u.w`, `a`, `u.r`.
+    try expectParams(
+        \\module top(p); inout p; electrical p;
+        \\  reg a;
+        \\  initial #1 a = 1;
+        \\  kid u();
+        \\  analog I(p) <+ a * V(p);
+        \\endmodule
+        \\module kid;
+        \\  wire w; reg r; real x;
+        \\  assign w = r;
+        \\  initial #1 r = 1;
+        \\  analog x = w + r;
+        \\endmodule
+    , &.{ "u.w", "a", "u.r" });
+}
+
+test "§7.2.2/§6.6 an `always` inside a generate block makes the module mixed" {
+    // generate_block_event_declaration.va: `hits` is a digital row.
+    try expectParams(
+        \\module top(p); inout p; electrical p;
+        \\  integer hits;
+        \\  initial hits = 0;
+        \\  generate if (1) begin : g
+        \\    always #1 hits = hits + 1;
+        \\  end endgenerate
+        \\  analog I(p) <+ hits * V(p);
+        \\endmodule
+    , &.{"hits"});
+}
+
+test "A.6.2 an `initial` whose value is a `$clog2` call is a constant start value" {
+    // ieee_1364_system_functions_in_both_contexts.va: no row, k starts at 4.
+    var o = try lower(
+        \\module top(p); inout p; electrical p;
+        \\  integer k;
+        \\  initial k = $clog2(9);
+        \\  analog I(p) <+ k * V(p);
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    try std.testing.expect(std.mem.find(u8, o.tables, "param") == null);
+    try std.testing.expectEqual(@as(f64, 4.0), try o.value(0, 0, &.{1.0}));
+}

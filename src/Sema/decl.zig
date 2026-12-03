@@ -112,7 +112,8 @@ pub fn run(s: *Sema) Allocator.Error![]const Air.Inst.Index {
     try net.signalFlowPorts(s);
     try portbind.bindBridges(s);
     for (s.units.items) |*u| try param.declare(s, u);
-    for (s.units.items) |*u| try discrete.declare(s, u);
+    for (std.enums.values(discrete.Kind)) |k| for (s.units.items) |*u| try discrete.declare(s, u, k);
+    try param.mfactorAlias(s, &s.units.items[0]);
     for (s.units.items[1..]) |*u| try @import("derive.zig").child(s, u);
     for (s.units.items) |*u| try @import("branch.zig").declare(s, u);
     for (s.units.items) |*u| try held.mark(s, u);

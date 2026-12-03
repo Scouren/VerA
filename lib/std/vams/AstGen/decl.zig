@@ -435,7 +435,7 @@ fn lowerNets(ag: *AstGen, scope: *Scope, node: Node.Index) Error!void {
         try ag.fill(inst, d, Inst.Net{
             .name = name,
             .prev = if (dotted) .none else prevOf(scope, name, inst),
-            .flags = .{ .net = t.net, .signed = t.signed, .vectored = t.vectored, .scalared = t.scalared },
+            .flags = .{ .net = t.net, .signed = t.signed, .vectored = t.vectored, .scalared = t.scalared, .out_of_context = dotted },
             .discipline = try nameOr(ag, t.discipline),
             .strength = strength,
             .range = try exprBody(ag, scope, x.range),

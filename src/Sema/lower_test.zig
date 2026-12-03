@@ -918,3 +918,55 @@ test "§4.7.2.3 a string function's unassigned return is the empty string, an Ai
     const a = &o.analysis.?;
     try std.testing.expect((try Air.Verify.verify(std.testing.allocator, a.air, &o.zcu.intern_pool)) == null);
 }
+
+/// The `net` rows of `body`, in order, against `want`.
+fn expectNets(comptime body: []const u8, want: []const []const u8) !void {
+    var o = try lower(body);
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    const d = &o.analysis.?.device;
+    var got: std.ArrayList([]const u8) = .empty;
+    for (d.nodes.items(.name), d.nodes.items(.kind)) |n, k| if (k == .net) try got.append(o.arena.allocator(), o.zcu.intern_pool.stringToSlice(n));
+    try std.testing.expectEqual(want.len, got.items.len);
+    for (want, got.items) |w, g| try std.testing.expectEqualStrings(w, g);
+}
+
+test "§2.7.1 an escaped name's `.` is no path: `u.\\x.y ` and `u.x.y` are two nodes" {
+    // escaped_period_is_not_a_path.va (the old parser's space for the `.`).
+    try expectNets(
+        \\module leaf(q); inout q; electrical q; electrical y;
+        \\  analog I(q, y) <+ V(q, y);
+        \\endmodule
+        \\module mid(p); inout p; electrical p; electrical \x.y ;
+        \\  leaf x(p);
+        \\  analog I(p, \x.y ) <+ V(p, \x.y );
+        \\endmodule
+        \\module top(a); inout a; electrical a;
+        \\  mid u(a);
+        \\  analog V(a) <+ 3.0;
+        \\endmodule
+    , &.{ "a", "u.x y", "u.x.y" });
+}
+
+test "§2.7.1 an escaped `\\bus[0] ` is no element of the vector `bus`" {
+    // escaped_name_vs_vector_element.va (the old `netKey` keeps its `\`).
+    try expectNets(
+        \\module top(a); inout a; electrical a;
+        \\  electrical [0:1] bus;
+        \\  electrical \bus[0] ;
+        \\  analog begin I(a, bus[0]) <+ V(a, bus[0]); I(a, \bus[0] ) <+ V(a, \bus[0] ); end
+        \\endmodule
+    , &.{ "a", "bus[0]", "bus[1]", "\\bus[0]" });
+}
+
+test "Annex F.2.1 an out-of-context declaration declares no net of its own" {
+    // out_of_context_declaration.va: `ca.p` is the child's port, no row here.
+    try expectNets(
+        \\module c(p); inout p; electrical p; endmodule
+        \\module top(a); inout a; electrical a;
+        \\  c ca(a);
+        \\  electrical ca.p;
+        \\  analog I(a) <+ V(a);
+        \\endmodule
+    , &.{"a"});
+}

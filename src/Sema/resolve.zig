@@ -229,7 +229,7 @@ fn collectOoc(s: *Sema) Allocator.Error!Oocs {
             if (vir.instructions.items(.tag)[@backingInt(n)] != .net) continue;
             const net = payloadOf(vir, Inst.Net, n);
             const text = vir.string(net.name);
-            if (std.mem.findAny(u8, text, ".$") == null or net.discipline == .empty) continue;
+            if (!net.flags.out_of_context or net.discipline == .empty) continue;
             if (paths.count() == 0) for (0..zcu.instances.len) |j|
                 try paths.put(s.arena, try std.fmt.allocPrint(s.arena, "{f}", .{zcu.fmtPath(@fromBackingInt(@intCast(j)))}), @fromBackingInt(@intCast(j)));
             const abs = if (std.mem.startsWith(u8, text, "$root.")) text["$root.".len..] else try std.fmt.allocPrint(s.arena, "{f}.{s}", .{ zcu.fmtPath(i), text });

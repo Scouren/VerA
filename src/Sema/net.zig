@@ -79,6 +79,8 @@ pub fn nets(s: *Sema, unit: *Unit) Allocator.Error!void {
     for (vir.body(unit.module.body)) |i| {
         const tag = tags[@backingInt(i)];
         if (tag != .net and tag != .io) continue;
+        // Annex F.2.1 an out-of-context declaration names another scope's net.
+        if (tag == .net and payloadOf(vir, Inst.Net, i).flags.out_of_context) continue;
         const first = canonical(vir, i);
         if (unit.binds.contains(first) or child_ports.contains(first)) continue;
         if (std.mem.findScalar(Inst.Index, unit.discrete.items, first) != null) continue;
@@ -451,7 +453,7 @@ fn isGround(unit: *const Unit, first: Inst.Index) bool {
 /// §3.6.4 a `ground` net keeps its row, and its name reads the reference node.
 fn declareNet(s: *Sema, unit: *Unit, first: Inst.Index) Allocator.Error!void {
     const vir = unit.vir;
-    const name = vir.string(nameOf(vir, first));
+    const name = try leafName(s, vir.string(nameOf(vir, first)));
     const disc = try netDiscipline(s, unit, first);
     if (try vectorRange(s, unit, first)) |r| {
         const at: u32 = @intCast(unit.vec_rows.items.len);
@@ -465,6 +467,20 @@ fn declareNet(s: *Sema, unit: *Unit, first: Inst.Index) Allocator.Error!void {
     }
     const row = try internNode(s, unit, try std.fmt.allocPrint(s.arena, "{s}{s}", .{ unit.prefix, name }), disc);
     try unit.binds.put(s.arena, first, .{ .node = if (isGround(unit, first)) .ground else row });
+}
+
+/// A declared net's name as the old flat names spell it (the old parser's
+/// `internTok`, `node_ref.netKey`): only an escaped identifier can hold a
+/// `.` or end in `]` here, and its `.` is no hierarchy separator, so it
+/// becomes a space, and one ending in `]` keeps its `\` (no vector element).
+fn leafName(s: *Sema, name: []const u8) Allocator.Error![]const u8 {
+    assert(name.len != 0);
+    const bracket = name[name.len - 1] == ']';
+    if (!bracket and std.mem.findScalar(u8, name, '.') == null) return name;
+    const out = try std.mem.concat(s.arena, u8, &.{ if (bracket) "\\" else "", name });
+    std.mem.replaceScalar(u8, out, '.', ' ');
+    assert(out.len >= name.len);
+    return out;
 }
 
 /// Whether a `net` declares the name `first` (an `io`) names too.

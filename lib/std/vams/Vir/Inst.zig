@@ -391,7 +391,13 @@ pub const ValueRange = extern struct {
 pub const Aliasparam = extern struct { name: String, prev: Ref, target: String, original: Ref };
 
 /// A genvar or event.
-pub const Name = extern struct { name: String, prev: Ref, dims: Body };
+pub const Name = extern struct {
+    name: String,
+    prev: Ref,
+    dims: Body,
+    /// The §2.9 attribute specs prefixing the declaration.
+    attrs: List(Attr) = .empty,
+};
 
 /// §3.12 `branch (hi, lo) name [range]`.
 pub const Branch = extern struct { name: String, prev: Ref, range: Body, hi: Body, lo: Body };

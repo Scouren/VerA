@@ -448,7 +448,12 @@ fn arity(s: *Sema, b: *Block, tag: SysFn.Tag, n: usize, src: Inst.Ref) Allocator
     const a = SysFn.get(tag).args;
     assert(!a.admits(n));
     switch (SysFn.get(tag).family) {
-        .math, .analog_op => try s.fail(.E0506, b.unit.file, src, "`{t}` takes {d} to {d}, given {d}", .{ tag, a.min, a.max, n }),
+        // §4.5 an operator's mandatory arguments (the old `analog_op.zig`).
+        .analog_op => if (n < a.min)
+            try s.fail(.E0505, b.unit.file, src, "`{t}()` needs {d} argument(s), got {d}", .{ tag, a.min, n })
+        else
+            try s.fail(.E0506, b.unit.file, src, "`{t}()` takes at most {d} argument(s), got {d} (A.8.2)", .{ tag, a.max, n }),
+        .math => try s.fail(.E0506, b.unit.file, src, "`{t}` takes {d} to {d}, given {d}", .{ tag, a.min, a.max, n }),
         else => try s.fail(.E0887, b.unit.file, src, "`{t}` takes {d} to {d} arguments, got {d}", .{ tag, a.min, a.max, n }),
     }
 }

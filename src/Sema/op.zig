@@ -67,14 +67,25 @@ pub fn lower(s: *Sema, b: *Block, tag: SysFn.Tag, args: []const Inst.Ref, src: I
     var vals: std.ArrayList(Ref) = .empty;
     for (args, 0..) |a, k| {
         if (a == .none) {
-            if (k == 1 and (tag == .laplace_zp or tag == .laplace_np or tag == .zi_zp or tag == .zi_np)) {
+            // §4.5.11 "The zeros argument may be represented as a null argument".
+            if (k == 1 and (tag == .laplace_zp or tag == .laplace_zd or tag == .zi_zp or tag == .zi_zd)) {
                 try vals.append(s.arena, .fromIntern(.zero));
                 continue;
             }
             try s.fail(.E0505, file, src, "`{t}()`", .{tag});
             return expr.poison;
         }
-        if (coef and (k == 1 or k == 2)) if (try vectorArg(s, b, a, &vals)) continue;
+        if (coef and (k == 1 or k == 2)) {
+            // A.8.2 a coefficient is an array, a part of one or an
+            // assignment pattern (E0572).
+            const vtag = b.unit.vir.instructions.items(.tag)[@backingInt(a.toIndex() orelse return refuseScalar(s, b, tag, k, src))];
+            if (vtag == .concat or vtag == .replicate) {
+                try s.fail(.E0572, file, a, "`{t}()` argument {d} is a concatenation `{{...}}`: write the assignment pattern `'{{...}}`", .{ tag, k + 1 });
+                return expr.poison;
+            }
+            if (try vectorArg(s, b, a, &vals)) continue;
+            if (vtag != .elem) return refuseScalar(s, b, tag, k, a);
+        }
         if (abstolSlot(tag) == k) {
             try vals.append(s.arena, (try abstolArg(s, b, tag, a, src)) orelse return expr.poison);
             continue;
@@ -105,6 +116,11 @@ pub fn lower(s: *Sema, b: *Block, tag: SysFn.Tag, args: []const Inst.Ref, src: I
         },
         else => return .{ .ref = try expr.call(s, b, @backingInt(tag), .real, vals.items), .ty = .real },
     }
+}
+
+fn refuseScalar(s: *Sema, b: *Block, tag: SysFn.Tag, k: usize, src: Inst.Ref) Allocator.Error!Value {
+    try s.fail(.E0572, b.unit.file, src, "`{t}()` argument {d} is a scalar", .{ tag, k + 1 });
+    return expr.poison;
 }
 
 /// VerA's `vera_interp` (§2.9) among `attrs`: true for 2 (quadratic), false

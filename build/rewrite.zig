@@ -51,6 +51,8 @@ pub fn add(g: Graph) *Build.Step.Compile {
     const repo_env = g.m.make("tests/differential/repo_env.zig", &.{});
     const o = b.addOptions();
     o.addOption([]const u8, "lower_dump", b.option([]const u8, "lower-dump", "diff-lower: print both sides' tables of the fixtures whose path holds this") orelse "");
+    o.addOption([]const u8, "lower_filter", b.option([]const u8, "lower-filter", "diff-lower: only the fixtures whose path holds one of these `|`-separated substrings") orelse "");
+    o.addOption(bool, "lower_why", b.option(bool, "lower-why", "diff-lower: print why each fixture lower.xfail names still differs") orelse false);
     // The merge tier runs a generated-program oracle at a size inside its
     // budget; the nightly passes `-Dfull-oracles` for the whole sweep.
     o.addOption(bool, "full_oracles", b.option(bool, "full-oracles", "diff-air-passes: the nightly's full sweep (10^4 programs x 10^3 points) instead of the merge tier's") orelse false);

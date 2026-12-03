@@ -77,6 +77,11 @@ FAIL not listed in `tools/vera.xfail` and on any listed test that passes.
 - The CHANGELOG's measures equal the tree's (`conformance.py --check`).
 - Determinism holds on every fixture; native and wasm emit the same bytes.
 - Zero open crash bugs.
+- The OSDI decks that need the sky130 PDK, which no pinned shell has, pass
+  when run by hand: `nix develop .#external -c python3
+  tools/external_analog.py --pdk-root DIR` (DIR holds `sky130A`, open_pdks
+  8afc834; `tests/osdi/pdk/`, #136's `timer136.sp`). Without the flag the
+  summary says `pdk decks: not requested`.
 
 ## Not yet tested
 

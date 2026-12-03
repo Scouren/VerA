@@ -66,6 +66,9 @@ out_path: ?[]const u8 = null,
 work_dir: ?[]const u8 = null,
 /// The `contract` module root a `zig` child compiles the device against.
 contract: ?[]const u8 = null,
+/// `--emit-osdi`: a directory of finished `.osdi` libraries shared by every
+/// work directory (`vera-osdi` in Zig's global cache); null builds always.
+artifact_cache: ?[]const u8 = null,
 /// `--dyn`: the `dyn` module root an `--emit-so` library exports through.
 dyn: ?[]const u8 = null,
 zig_exe: []const u8 = "zig",

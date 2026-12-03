@@ -89,10 +89,9 @@ pub fn semaAnalog(comp: *Compilation) !bool {
 pub fn analogBackend(comp: *Compilation) !?Job {
     return switch (comp.config.target) {
         .lint => null,
-        .zig, .check, .so => .{ .codegen = .zig },
+        .zig, .check, .so, .osdi => .{ .codegen = .zig },
         .exe, .run => .{ .codegen = .exe },
         .verilog => .{ .codegen = .verilog },
-        .osdi => .{ .codegen = .osdi },
         .elab, .rtlil => unreachable, // `main` refuses these for a `.va`.
     };
 }
@@ -103,7 +102,6 @@ pub fn codegen(comp: *Compilation, b: Compilation.Backend) !?Job {
     switch (b) {
         .zig, .exe => {},
         .verilog => return notBuilt(comp, b, "the behavioural Verilog backend (--emit-verilog)"),
-        .osdi => return notBuilt(comp, b, "the OSDI backend (--emit-osdi)"),
         .rtlil => return rtlilText(comp),
         .digital_device => return digitalDevice(comp),
         .digital_exe => return digitalExe(comp),
@@ -112,12 +110,18 @@ pub fn codegen(comp: *Compilation, b: Compilation.Backend) !?Job {
     const an = &comp.analysis.?;
     // §8: the mixed runner needs the digital half Sema lowers beside it.
     if (b == .exe and an.mixed and an.digital == null) return notBuilt(comp, b, "the mixed-signal testbench (VAMS §8, a design with a digital half)");
+    // An OSDI 0.4 library has no slot for a step-rejection request.
+    if (c.target == .osdi and an.device.kernel.reject_step != null) {
+        try comp.wip.add(.codegen, .E1099, .none, "`$vera_reject_step` asks the host to reject a step, and an OSDI 0.4 library has no slot to carry the request", .{});
+        return null;
+    }
+    var facts: codegen_mod.Facts = .{};
     var r = try codegen_mod.generate(comp.gpa, .zig, .{
         .air = &an.air,
         .ip = &comp.zcu.intern_pool,
         .device = &an.device,
         .verdict = &comp.float.?.verdict,
-    }, .{ .display = displayMode(comp), .jac_f32 = c.jac_f32, .jac_f32_host = c.jac_f32_host });
+    }, .{ .display = displayMode(comp), .jac_f32 = c.jac_f32, .jac_f32_host = c.jac_f32_host, .facts = &facts });
     switch (r) {
         .fail => |why| {
             defer r.deinit(comp.gpa);
@@ -128,9 +132,14 @@ pub fn codegen(comp: *Compilation, b: Compilation.Backend) !?Job {
         },
         .ok => |out| comp.device = out,
     }
+    // VD-102: OSDI 0.4 has no slot for two rows' correlation.
+    if (c.target == .osdi and facts.shared_noise) {
+        try comp.wip.add(.codegen, .W1098, .none, "two noise rows share one generator (§4.6.4.6), and OSDI 0.4 has no slot for their correlation: this library's noise analysis treats them as independent sources", .{});
+        if (comp.wip.failed()) return null;
+    }
     if (b == .exe) return testbench(comp);
     if (c.check or c.target == .check) return .{ .link = .check };
-    if (c.target == .so) return .{ .link = .so };
+    if (c.target == .so or c.target == .osdi) return .{ .link = .so };
     try writeText(comp);
     return null;
 }
@@ -166,16 +175,20 @@ pub fn link(comp: *Compilation, task: @FieldType(Job, "link")) !?Job {
                 comp.outputs.status = 1;
                 return null;
             }
-            if (c.target == .so) return .{ .link = .so };
+            if (c.target == .so or c.target == .osdi) return .{ .link = .so };
             if (c.target == .zig) try writeText(comp);
             return null;
         },
         .so => {
-            const wd = c.work_dir orelse return refuse(comp, 2, "error: --emit-so needs --work-dir DIR\n");
+            // `--emit-osdi`: the library under `lib/osdi_dyn.zig`, built in
+            // the default work directory, its finished bytes cached for every
+            // work directory (`artifact_cache`), copied to `-o`.
+            const osdi = c.target == .osdi;
+            const wd = c.work_dir orelse if (osdi) ".zig-cache/vera-tb" else return refuse(comp, 2, "error: --emit-so needs --work-dir DIR\n");
             const dyn = c.dyn orelse return refuse(comp, 2, "error: --emit-so needs --dyn PATH\n");
             const top = comp.zcu.intern_pool.stringToSlice(comp.zcu.instances.items(.name)[0]);
             const mods = try std.mem.concat(a, link_mod.Module, &.{ engine, &.{.{ .name = "dyn", .root = dyn, .deps = &.{"contract"} }} });
-            const f: link_mod.File = .{ .kind = .so, .work_dir = wd, .name = try link_mod.fileStem(a, top), .optimize = c.optimize, .modules = mods, .zig_exe = c.zig_exe, .debug_info = c.debug_info, .backend = c.zig_backend };
+            const f: link_mod.File = .{ .kind = if (osdi) .osdi else .so, .work_dir = wd, .name = try link_mod.fileStem(a, top), .optimize = c.optimize, .modules = mods, .zig_exe = c.zig_exe, .debug_info = c.debug_info, .backend = c.zig_backend, .cache_dir = if (osdi and comp.lowered == null) c.artifact_cache else null };
             var built = f.flush(comp.gpa, comp.io, &q, comp.device.?, 1) catch |e| {
                 try comp.outputs.err.print(a, "error: {s}: building the device failed: {t}\n", .{ c.paths[0], e });
                 comp.outputs.status = 1;
@@ -183,7 +196,15 @@ pub fn link(comp: *Compilation, task: @FieldType(Job, "link")) !?Job {
             };
             defer built.deinit(comp.gpa);
             switch (built) {
-                .ok => |p| try comp.outputs.out.print(a, "{s}\n", .{p}),
+                .ok => |p| if (osdi) {
+                    const dest = c.out_path orelse try a.print("{s}.osdi", .{top});
+                    Io.Dir.cwd().copyFile(p, Io.Dir.cwd(), dest, comp.io, .{}) catch |e| {
+                        try comp.outputs.err.print(a, "error: cannot write `{s}`: {t}\n", .{ dest, e });
+                        comp.outputs.status = 1;
+                        return null;
+                    };
+                    try comp.outputs.out.print(a, "{s}\n", .{dest});
+                } else try comp.outputs.out.print(a, "{s}\n", .{p}),
                 .failed => |bundle| {
                     try comp.outputs.err.print(a, "error: {s}: the generated device did not compile:\n", .{c.paths[0]});
                     var w: Io.Writer.Allocating = .init(a);

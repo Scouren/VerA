@@ -18,7 +18,7 @@
 //! Contents:
 //! - `pub const zig`: the Zig backend; `pub const bench`: the analog testbench backend; `pub const digital_next`: the `.v` backends; `pub const rtlil`: the RTLIL backend; `pub const examples`: hand-built devices (test support)
 //! - `pub const Backend = enum { zig }`
-//! - `pub const Input = struct`, `pub const Options = struct`, `pub const Display = enum { record, drop, emit }`
+//! - `pub const Input = struct`, `pub const Options = struct`, `pub const Display = enum { record, drop, emit }`, `pub const Facts = struct`
 //! - `pub const Result = union(enum) { ok: link.Output, fail: []u8 }`, `Result.deinit`
 //! - `pub fn generate(gpa: Allocator, backend: Backend, in: Input, options: Options) Allocator.Error!Result`
 //! - `pub fn floatRoots(arena: Allocator, air: *const Air, device: *const Air.Device) Allocator.Error![]Air.Float.Root`
@@ -64,6 +64,14 @@ pub const Options = struct {
     jac_f32: bool = false,
     /// `--jac-f32-host`: and that a host should take it on its CPU path too.
     jac_f32_host: bool = false,
+    /// Filled on `.ok`: what the caller's host must know of the device.
+    facts: ?*Facts = null,
+};
+
+/// What `generate` learnt of a device that a host format must carry.
+pub const Facts = struct {
+    /// §4.6.4.6 two noise rows share one generator (correlated noise).
+    shared_noise: bool = false,
 };
 
 /// §9.4's modes: the device's `say` records the prints, nothing does, or

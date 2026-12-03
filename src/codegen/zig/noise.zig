@@ -66,6 +66,26 @@ comptime {
     assert(@sizeOf(Row) <= 20);
 }
 
+/// Whether two of `rows` take one generator: §4.6.4.6 correlated noise, which
+/// an OSDI 0.4 library cannot carry (W1098). `ac_stim` is no `noise_rows` row.
+// ponytail: O(n²) in the noise rows, a handful per model.
+pub fn sharesGenerator(rows: []const Row) bool {
+    for (rows, 0..) |r, i| for (rows[i + 1 ..]) |s| {
+        if (r.gen == s.gen) return true;
+    };
+    return false;
+}
+
+test sharesGenerator {
+    const r: Row = .{ .gen = 0, .contrib = 0, .row = 0, .col = 1, .neg = false };
+    var s = r;
+    s.contrib = 1;
+    try std.testing.expect(sharesGenerator(&.{ r, s }));
+    s.gen = 1;
+    try std.testing.expect(!sharesGenerator(&.{ r, s }));
+    try std.testing.expect(!sharesGenerator(&.{}));
+}
+
 /// One §4.6.4.3/.4 tabulated spectrum: its interpolation mode, its declared
 /// defaults sorted ascending in frequency (for `noise_tables` and the
 /// `Model.noise_table_points__` default), and the original knot refs (when

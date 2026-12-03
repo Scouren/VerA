@@ -28,6 +28,7 @@ const DeclGen = @import("DeclGen.zig");
 const Function = @import("Function.zig");
 const Ident = @import("Ident.zig");
 const ops = @import("ops.zig");
+const paths = @import("paths.zig");
 const status = @import("status.zig");
 const random = @import("random.zig");
 const array = @import("array.zig");
@@ -86,6 +87,7 @@ pub fn genInstanceFields(dg: *DeclGen, w: *std.Io.Writer) DeclGen.Error!void {
     }
     try ops.genInstance(dg, w);
     try random.genInstanceFields(dg, w);
+    try paths.genInstanceFields(dg, w);
     for (dg.held_field, 0..) |field, i| if (field) |f| {
         if (isStr(dg, i))
             try dg.layTerm(.instance, try std.fmt.allocPrint(dg.arena, "K.str.ZStrHeldN({d})", .{try strings.capOf(dg, i)}))
@@ -116,7 +118,8 @@ pub fn genEntries(dg: *DeclGen, w: *std.Io.Writer) DeclGen.Error!void {
     // T36: `$bound_step` needs `run`'s `m` even with no held variable,
     // table, limiter, operator or status (`ops.genAccept` writes it).
     const bound_step = dg.device.kernel.bound_step != null;
-    if (!held and !tables and limits == 0 and opf.len == 0 and !st and !bound_step and !rng_state) return;
+    const has_paths = dg.path_sites.len != 0;
+    if (!held and !tables and limits == 0 and opf.len == 0 and !st and !bound_step and !rng_state and !has_paths) return;
     const p = struct {
         fn f(out: *std.Io.Writer, comptime fmt: []const u8, args: anytype) DeclGen.Error!void {
             out.print(fmt, args) catch return error.OutOfMemory;
@@ -131,6 +134,7 @@ pub fn genEntries(dg: *DeclGen, w: *std.Io.Writer) DeclGen.Error!void {
     for (opf) |o| try p(w, "    {s}: {s} = {s},\n", .{ o.name, o.ty, o.default });
     try ops.genState(dg, w);
     try random.genStateFields(dg, w);
+    try paths.genStateFields(dg, w);
     for (dg.held_field, 0..) |field, i| if (field) |f| {
         try p(w, "    {s}: ", .{f});
         try writeType(dg, w, i);
@@ -138,9 +142,10 @@ pub fn genEntries(dg: *DeclGen, w: *std.Io.Writer) DeclGen.Error!void {
         try writeHeldInit(dg, w, i);
         try p(w, ",\n", .{});
     };
-    try p(w, "}};\n\n/// Every held value back to its initializer: the start of an analysis.\npub fn initState(_: *const Model, {s}: *Instance) State {{\n", .{if (held or opf.len != 0 or st or rng_state) "inst" else "_"});
+    try p(w, "}};\n\n/// Every held value back to its initializer: the start of an analysis.\npub fn initState(_: *const Model, {s}: *Instance) State {{\n", .{if (held or opf.len != 0 or st or rng_state or has_paths) "inst" else "_"});
     for (opf) |o| try p(w, "    inst.{s} = {s};\n", .{ o.name, o.default });
     try random.genInit(dg, w);
+    try paths.genInit(dg, w);
     for (dg.held_field, 0..) |field, i| if (field) |f| {
         try p(w, "    inst.{s} = ", .{f});
         try writeHeldInit(dg, w, i);
@@ -149,12 +154,12 @@ pub fn genEntries(dg: *DeclGen, w: *std.Io.Writer) DeclGen.Error!void {
     // §9.7.3 a latched status is re-initialized like any other variable
     // (§4.6.2: "re-initialized to zero ... at the start of each new analysis").
     if (st) try p(w, "    inst.vera_status__ = 0;\n    inst.vera_status_args__ = @splat(0.0);\n", .{});
-    try p(w, "    return .{{}};\n}}\n\n/// §5.10 an accepted point: the body's held values become the instance's.\npub fn updateState(comptime S: type, model: *const Model, inst: *Instance, x: [n_u]f64, _: *State, sim: contract.SimState) contract.UpdateResult {{\n", .{});
+    try p(w, "    return .{{}};\n}}\n\n/// §5.10 an accepted point: the body's held values become the instance's.\npub fn updateState(comptime S: type, model: *const Model, inst: *Instance, x: [n_u]f64, {s}: *State, sim: contract.SimState) contract.UpdateResult {{\n", .{if (has_paths) "state" else "_"});
     // A status-only or limiter-only device reads none of these in its own
-    // right; `run` (held values, table captures, operators, `$bound_step`)
-    // is what would otherwise, and the status latch reads `inst`. The
-    // parameter list stays the contract's either way.
-    const runs = tables or held or opf.len != 0 or bound_step or rng_internal;
+    // right; `run` (held values, table captures, operators, `$bound_step`,
+    // path latches) is what would otherwise, and the status latch reads
+    // `inst`. The parameter list stays the contract's either way.
+    const runs = tables or held or opf.len != 0 or bound_step or rng_internal or has_paths;
     assert(runs or st or limits != 0 or rng_state); // the early return above
     if (!runs) try p(w, "    _ = .{{ S, model, x, sim }};{s}\n", .{if (st or rng_state) "" else " _ = inst;"});
     // §9.7.3 a latched status: the device stopped, so its state stays put.
@@ -162,7 +167,8 @@ pub fn genEntries(dg: *DeclGen, w: *std.Io.Writer) DeclGen.Error!void {
     // §9.21.1 a capture an iterate made is kept only at an accepted point:
     // the body runs once more at `x` while a site is uncaptured.
     if (tables) try p(w, "    if (std.mem.findScalar(bool, &inst.table_kept, false) != null) {{\n        _ = run(S, &x, D.zProbe(S, &x), model, inst, sim);\n        inst.table_kept = inst.table_ready;\n    }}\n", .{});
-    if (held or opf.len != 0 or bound_step or rng_internal) try p(w, "    const m = run(S, &x, D.zProbe(S, &x), model, inst, sim);\n", .{});
+    if (held or opf.len != 0 or bound_step or rng_internal or has_paths) try p(w, "    const m = run(S, &x, D.zProbe(S, &x), model, inst, sim);\n", .{});
+    try paths.genStage(dg, w);
     try ops.genAccept(dg, w);
     try random.genAccept(dg, w);
     for (dg.held_field, 0..) |field, i| if (field) |f| {
@@ -175,9 +181,10 @@ pub fn genEntries(dg: *DeclGen, w: *std.Io.Writer) DeclGen.Error!void {
     };
     // A status-only device's `commit`/`revert` copy nothing: `inst` and
     // `state` would otherwise go unused.
-    const copies = tables or held or limits != 0 or opf.len != 0 or rng_state;
+    const copies = tables or held or limits != 0 or opf.len != 0 or rng_state or has_paths;
     try p(w, "    return .ok;\n}}\n\n/// `commit` keeps the instance's held values; `revert` restores them.\npub fn stateCtl(_: *const Model, {s}: *Instance, {s}: *State, op: contract.StateCtlOp) bool {{\n    switch (op) {{\n        .query => {{}},\n        .commit => {{\n", .{ if (copies) "inst" else "_", if (copies) "state" else "_" });
     if (tables) try p(w, "            state.table_kept = inst.table_kept;\n            inst.table_ready = inst.table_kept;\n", .{});
+    try paths.genCommit(dg, w);
     for (dg.held_field) |field| if (field) |f| try p(w, "            state.{s} = inst.{s};\n", .{ f, f });
     for (0..limits) |k| try p(w, "            state.limiter_previous__{0d} = inst.limiter_previous__{0d};\n", .{k});
     for (opf) |o| try p(w, "            state.{0s} = inst.{0s};\n", .{o.name});

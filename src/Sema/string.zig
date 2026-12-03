@@ -418,6 +418,14 @@ pub fn simparamStr(s: *Sema, b: *Block, args: []const Inst.Ref) Allocator.Error!
         return try str(s, zcu.fileVir(d.file).string(zcu.declRow(d).name));
     }
     if (std.mem.eql(u8, c.str, "instance")) return try str(s, try std.fmt.allocPrint(s.arena, "{f}", .{zcu.fmtPath(inst)}));
+    if (std.mem.eql(u8, c.str, "path")) {
+        const inst_path = try std.fmt.allocPrint(s.arena, "{f}", .{zcu.fmtPath(inst)});
+        const bpath = std.mem.trimEnd(u8, b.path, ".");
+        if (s.gen_path.len == 0 and bpath.len == 0) return try str(s, inst_path);
+        if (s.gen_path.len != 0 and bpath.len != 0)
+            return try str(s, try std.fmt.allocPrint(s.arena, "{s}.{s}.{s}", .{ inst_path, s.gen_path, bpath }));
+        return try str(s, try std.fmt.allocPrint(s.arena, "{s}.{s}", .{ inst_path, if (s.gen_path.len != 0) s.gen_path else bpath }));
+    }
     return null;
 }
 

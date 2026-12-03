@@ -77,10 +77,15 @@ pub fn element(s: *Sema, b: *Block, r: Inst.Ref, src: Inst.Ref) Allocator.Error!
     }
     var flat: u32 = 0;
     var runtime: ?Ref = null;
+    // §3.2.2 in a multidimensional array each runtime subscript must lie
+    // within its own dimension's bounds so an out-of-range index cannot carry
+    // into an adjacent row.
+    var in_bounds: ?Ref = null;
     for (subs[0..n], arr.dims) |sub, d| {
         const len: u32 = @intCast(@abs(d[0] - d[1]) + 1);
         const lo = @min(d[0], d[1]);
-        if (expr.constOf(s, (try expr.lower(s, b, sub)).ref)) |c| {
+        const sv = try expr.lower(s, b, sub);
+        if (expr.constOf(s, sv.ref)) |c| {
             const k = c.asIntExact() orelse return null;
             if (k < lo or k > @max(d[0], d[1])) {
                 try s.fail(.E0310, b.unit.file, src, "index {d} is outside [{d}:{d}]", .{ k, d[0], d[1] });
@@ -92,11 +97,25 @@ pub fn element(s: *Sema, b: *Block, r: Inst.Ref, src: Inst.Ref) Allocator.Error!
             if (runtime) |rt| runtime = try expr.binOp(s, b, .iadd, try expr.binOp(s, b, .imul, rt, .fromIntern(try decl.intern(s, .{ .int = len }))), .fromIntern(try decl.intern(s, .{ .int = off })));
             continue;
         }
-        const k = try expr.coerce(s, b, try expr.lower(s, b, sub), .integer);
+        const k = try expr.coerce(s, b, sv, .integer);
         const off = if (d[0] >= d[1]) try expr.binOp(s, b, .isub, .fromIntern(try decl.intern(s, .{ .int = d[0] })), k) else try expr.binOp(s, b, .isub, k, .fromIntern(try decl.intern(s, .{ .int = d[0] })));
+        if (n > 1) {
+            const ge0 = try expr.binOp(s, b, .ige, off, .fromIntern(.zero));
+            const lt_len = try expr.binOp(s, b, .ilt, off, .fromIntern(try decl.intern(s, .{ .int = len })));
+            const ok = try expr.binOp(s, b, .logand, ge0, lt_len);
+            in_bounds = if (in_bounds) |prev| try expr.binOp(s, b, .logand, prev, ok) else ok;
+        }
         const base_ref: Ref = if (runtime) |rt| rt else .fromIntern(try decl.intern(s, .{ .int = flat }));
         runtime = try expr.binOp(s, b, .iadd, try expr.binOp(s, b, .imul, base_ref, .fromIntern(try decl.intern(s, .{ .int = len }))), off);
     }
+    if (in_bounds) |ok| {
+        const at_bin = try s.air.addExtra(s.gpa, Air.Bin{
+            .lhs = runtime.?,
+            .rhs = .fromIntern(try decl.intern(s, .{ .int = -1 })),
+        });
+        runtime = try s.addInst(b, .{ .tag = .select, .data = .{ .pl_op = .{ .operand = ok, .payload = at_bin } } });
+    }
+    assert(in_bounds == null or runtime != null);
     return .{ .slots = arr.slots, .ty = arr.ty, .at = if (runtime) |rt| .{ .runtime = rt } else .{ .constant = flat } };
 }
 /// The element's value; a run-time index outside the array reads zero

@@ -326,7 +326,7 @@ pub fn maskOf(l: Liveness, ref: Inst.Ref) Mask {
 /// value is its type's zero, `calls.zig`'s `fileZero`).
 pub fn effect(air: Air, tag: Inst.Tag, data: Inst.Data) bool {
     return switch (tag) {
-        .block, .loop, .cond_br, .br, .repeat, .ret, .assign => true,
+        .block, .loop, .cond_br, .br, .repeat, .ret, .assign, .path_prev, .path_acc => true,
         .call => {
             const callee = air.extraData(Air.Call, data.ty_pl.payload).data.callee;
             // §12.32 a user system function or task crosses to the VPI host (`systf.zig`).

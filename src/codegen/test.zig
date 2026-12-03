@@ -346,6 +346,41 @@ test "T20 §12.32 user system functions: 0-arg, mixed args, repeated sites and s
     }
 }
 
+test "T19 §5.6.1.2 path latch: pb/pq fields, staged wb/wq, and accumulating commit" {
+    // Oracle: VAMS-2023 §5.6.1.2 (q = path_acc + A*(B - path_prev(B))), plus
+    // diff-codegen bit-for-bit against old device (red-checked with pq = wq).
+    const gpa = std.testing.allocator;
+    var r = try emit(gpa,
+        \\module d(a, c);
+        \\  inout a, c;
+        \\  electrical a, c;
+        \\  analog begin
+        \\    I(a, c) <+ (1.0 + V(a, c)) * ddt(V(a, c));
+        \\    I(a, c) <+ 1e-3 * $prev(V(a, c));
+        \\  end
+        \\endmodule
+    );
+    defer r.deinit(gpa);
+    const text = r.ok.text;
+    try expectAstGen(gpa, text);
+    for ([_][]const u8{
+        "pb__0: f64 = 0.0,",
+        "pq__0: f64 = 0.0,",
+        "wb__0: f64 = 0.0,",
+        "wq__0: f64 = 0.0,",
+        "state.wb__0 = m.pl",
+        "state.wq__0 = m.pl",
+        "inst.pb__0 = state.wb__0;",
+        "inst.pq__0 += state.wq__0;",
+        "state.wq__0 = 0.0;",
+    }) |want| {
+        if (std.mem.find(u8, text, want) == null) {
+            std.debug.print("missing `{s}` in\n{s}\n", .{ want, text });
+            return error.TestExpectedText;
+        }
+    }
+}
+
 test "T20 §12.22.2 user system task: .task, .outs bitmask and zsh.output pass AstGen" {
     // Oracle: `$task(curr, count, V(a, c), r)` reads back scalar real `curr`
     // (arg 1 -> bit 0) and scalar integer `count` (arg 2 -> bit 1), so
@@ -553,4 +588,44 @@ test "L10: §4.6.4.3 noise_table with array-parameter and card-knot patterns emi
     try std.testing.expect(std.mem.find(u8, text, "model.noise_table_points__ = noiseTablePoints(model);") != null);
     try std.testing.expect(std.mem.find(u8, text, "contract.sortNoiseTable(pts[0..2]);") != null);
     try std.testing.expect(std.mem.find(u8, text, "contract.sortNoiseTable(pts[2..4]);") != null);
+}
+
+test "§6.3.4/§9.15 derived `$simparam(\"gmin\")` and `$clog2` emit host field on Model" {
+    // Oracle: VAMS-2023 §3.4.5, §6.3.4, §9.15; `dependent_control_unknown_local.va`.
+    // `derive` must render before `Model` so `gmin__` lands on `Model` and K6's `@sizeOf`.
+    const gpa = std.testing.allocator;
+    var r = try emit(gpa,
+        \\module d(p);
+        \\  inout p; electrical p;
+        \\  parameter integer amount = $simparam("gmin");
+        \\  localparam integer size = $clog2(amount);
+        \\  analog I(p) <+ V(p) + size;
+        \\endmodule
+    );
+    defer r.deinit(gpa);
+    const text = r.ok.text;
+    try expectAstGen(gpa, text);
+    try std.testing.expect(std.mem.find(u8, text, "gmin__: f64 = 1e-12,") != null);
+    try std.testing.expect(std.mem.find(u8, text, "M.zClog2(") != null);
+}
+
+test "§3.4.1/§9.4.3 wide localparam keeps all 64 bits (not truncated to i32 in derive)" {
+    // Oracle: VAMS-2023 §3.4.1, §9.4.3; `numeric_string_local_width.va`.
+    const gpa = std.testing.allocator;
+    var r = try emit(gpa,
+        \\module d(p);
+        \\  inout p; electrical p;
+        \\  localparam wide = 64'h4142434445464748;
+        \\  string text;
+        \\  analog begin
+        \\    $sformat(text, "%s", wide);
+        \\    I(p) <+ V(p);
+        \\  end
+        \\endmodule
+    );
+    defer r.deinit(gpa);
+    const text = r.ok.text;
+    try expectAstGen(gpa, text);
+    try std.testing.expect(std.mem.find(u8, text, "wide: i64 = 4702394921427289928,") != null);
+    try std.testing.expect(std.mem.find(u8, text, "@truncate(model.wide)") == null);
 }

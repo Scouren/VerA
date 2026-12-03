@@ -5,26 +5,19 @@
 verilog-a/annex_d_standard_definitions/electrical_definitions.va point 0: row 2: old -1.455553325670242e0, new 1e0
 verilog-a/ch01_intro/flow_signal_flow.va point 0: row 1: old 2.000578565135318e0, new -3.5679308067735205e-1
 verilog-a/ch01_intro/signal_flow_single_nature_contributions.va point 0: row 2: old -1.1524062148530296e0, new -4.6680035262893504e-1
-verilog-a/ch03_data_types/dependent_control_unknown_local.va codegen: parameter `amount`'s default does not fold
-verilog-a/ch05_analog_behavior/batch_per_instance_state.va codegen: a §5.6.1.2 path latch (`path_prev`)
 verilog-a/ch05_analog_behavior/static_switch_elision.va point 0: row 0: old -1.2127341526823923e0, new -2.7449707269606796e0
 verilog-a/ch06_hierarchy/generate_if_instantiates_one_arm.va the display sites differ in number: only the old has site 1
 verilog-a/ch06_hierarchy/if_generate_values_drive_paramset_selection.va the display sites differ in number: only the old has site 3
 verilog-ams/ch09_system_tasks/error_in_analog_initial_stops_after_initialization.va point 1: display record value 1: old 2e0, new 0e0
 verilog-ams/ch09_system_tasks/fatal_in_analog_initial_skips_simulation.va point 1: display record value 1: old 1e0, new 0e0
-netlist/hdl/veriloga_limit.assets/va_limit_state.va codegen: a §5.6.1.2 path latch (`path_prev`)
 verilog-a/ch05_analog_behavior/static_switch_port_probe.va point 0: row 0: old -2.765443252017439e-3, new 7.597277146521964e-1
 verilog-a/ch09_system_tasks/table_snapshot_collapse.va point 0: row 0: old -8.335453916954151e3, new -5.416562952833606e-1
-verilog-a/ch03_data_types/dynamic_multidim_numeric.va point 0: display record value 69: old 0e0, new 1.2e1
-verilog-a/ch06_hierarchy/conditional_direct_nesting_is_not_a_scope.va point 0: display record value 1: old 1e0, new 0e0
 verilog-ams/ch08_scheduling/analog_initial_parameter_sweep.va point 1: display record value 1: old 1e1, new 1.7791493789195602e1
 verilog-a/ch04_expressions/abs.va point 0: display record value 9: old 0e0, new -0e0
 verilog-a/ch04_expressions/cosh.va point 0: display record value 9: old 1.543080634815244e0, new 1.5430806348152437e0
 verilog-a/ch04_expressions/hypot_fmod_extreme_magnitude.va point 0: display record value 13: old 0e0, new -0e0
 verilog-a/exhaustive/hyperbolic.va point 0: display record value 9: old 1.543080634815244e0, new 1.5430806348152437e0
 verilog-a/exhaustive/rounding_selection.va point 0: display record value 29: old 0e0, new -0e0
-verilog-a/ch09_system_tasks/numeric_string_local_width.va point 0: display record value 1: old 1e0, new 0e0
-verilog-a/ch09_system_tasks/simparam_timescale.va point 0: row 0: old -4.511869783264559e-1, new -4.511869793274559e-1
 netlist/noise/va_noise.assets/coeff_res.va point 10: noise PSD at 1 Hz, branch 1: old 4e-18, new 3.9999999999999995e-18
 verilog-a/ch04_expressions/noise_coefficient_through_a_conditional.va point 43: noise PSD at 1 Hz, branch 29: old 4.066867375861621e-5, new 4.066867375861622e-5
 verilog-a/ch04_expressions/noise_kinds_in_ternary.va point 7: noise PSD at 1 Hz, branch 1: old 1e-18, new 9.999999999999999e-19

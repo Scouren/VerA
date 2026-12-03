@@ -38,6 +38,7 @@ const status = @import("status.zig");
 const systf = @import("systf.zig");
 const random = @import("random.zig");
 const ops = @import("ops.zig");
+const paths = @import("paths.zig");
 const noise = @import("noise.zig");
 const array = @import("array.zig");
 const host = @import("host.zig");
@@ -123,6 +124,8 @@ layout: [2]Layout = .{ .{}, .{} },
 table_len: []u32 = &.{},
 /// §4.5 the operator call sites (`ops.plan`).
 op_sites: []const ops.Site = &.{},
+/// §5.6.1.2 the path-latch sites (`paths.plan`).
+path_sites: []const paths.Site = &.{},
 /// §9.7.3 the `$fatal`/`$error` status sites (`status.plan`).
 status_sites: []const status.Site = &.{},
 /// §12.32 the user system function and task sites (`systf.plan`).
@@ -243,6 +246,7 @@ pub fn genFile(dg: *DeclGen, w: *std.Io.Writer) Error!void {
     try array.plan(dg);
     try state.plan(dg);
     try ops.plan(dg);
+    try paths.plan(dg);
     try status.plan(dg);
     try systf.plan(dg);
     try random.plan(dg);
@@ -291,6 +295,7 @@ pub fn genReturn(dg: *DeclGen, f: *Function) Error!void {
     for (d.limit_slots.items(.slot), 0..) |slot, k| try dg.print(f.w, " .l{d} = s{d},", .{ k, @backingInt(slot) });
     try limit.genReturn(dg, f.w);
     try ops.genReturn(dg, f.w);
+    try paths.genReturn(dg, f.w);
     try status.genReturn(dg, f.w);
     try random.genReturn(dg, f.w);
     try dg.print(f.w, " }};", .{});
@@ -329,6 +334,10 @@ fn genUnknowns(dg: *DeclGen, w: *std.Io.Writer) Error!void {
 
 fn genModel(dg: *DeclGen, w: *std.Io.Writer) Error!void {
     const d = dg.device;
+    // Render `derive` first: a default reading `$simparam("gmin")` etc. sets
+    // `dg.host_params`, whose fields belong on `Model` and in K6's `@sizeOf`.
+    var derive_buf: std.Io.Writer.Allocating = .init(dg.arena);
+    try dg.genDerive(&derive_buf.writer);
     try dg.print(w, "\n/// §3.4 the card.\npub const Model = struct {{\n", .{});
     for (d.params.items(.name), d.params.items(.default), d.params.items(.derive), d.params.items(.ty)) |n, def, der, ty| {
         if ((def == InternPool.Index.undef or def == .none) and der != .none) {
@@ -399,7 +408,7 @@ fn genModel(dg: *DeclGen, w: *std.Io.Writer) Error!void {
     try systf.genInstanceFields(dg, w);
     try dg.print(w, "}};\n", .{});
     try dg.genLayout(w);
-    try dg.genDerive(w);
+    try dg.print(w, "{s}", .{derive_buf.written()});
 }
 
 /// K6: adds a field of `bytes` to struct `s`.
@@ -485,19 +494,20 @@ fn genGiven(dg: *DeclGen, w: *std.Io.Writer) Error!void {
     , .{});
 }
 
-/// `derive`: each `integer` parameter's low 32 bits (§3.4.1: the host
-/// writes an `i64`), then each default that reads another parameter
-/// (§6.3.4), in card order, unless the card named it.
+/// `derive`: each host-settable 32-bit `integer` parameter's low 32 bits
+/// (§3.4.1: the host writes an `i64`), then each default that reads another
+/// parameter (§6.3.4), in card order, unless the card named it.
 fn genDerive(dg: *DeclGen, w: *std.Io.Writer) Error!void {
     const d = dg.device;
     const card_knots = noise.hasCardKnots(dg);
     var any = card_knots;
-    for (d.params.items(.default), d.params.items(.derive)) |def, der| any = any or der != .none or dg.ip.indexToKey(def) == .int;
+    for (d.params.items(.local), d.params.items(.default), d.params.items(.derive)) |loc, def, der|
+        any = any or der != .none or needsTrunc32(dg, loc, def);
     if (!any) return;
     var body: std.Io.Writer.Allocating = .init(dg.arena);
     var f: Function = .{ .dg = dg, .w = &body.writer };
-    for (d.params.items(.name), d.params.items(.default)) |n, def| {
-        if (dg.ip.indexToKey(def) != .int) continue;
+    for (d.params.items(.name), d.params.items(.local), d.params.items(.default)) |n, loc, def| {
+        if (!needsTrunc32(dg, loc, def)) continue;
         const name = Ident{ .name = dg.ip.stringToSlice(n) };
         try dg.print(&body.writer, "\n    model.{f} = @as(i32, @truncate(model.{f}));", .{ name, name });
     }
@@ -515,6 +525,17 @@ fn genDerive(dg: *DeclGen, w: *std.Io.Writer) Error!void {
     if (card_knots) try dg.print(&body.writer, "\n    model.noise_table_points__ = noiseTablePoints(model);", .{});
 
     try dg.print(w, "\n/// §3.4.1 each `integer` parameter's low 32 bits; §6.3.4 each default\n/// over other parameters, unless the card named it.\npub fn derive(comptime S: type, model: *Model) void {{{s}{s}\n}}\n", .{ if (namesIdent(body.written(), "S")) "" else "\n    _ = S;", body.written() });
+}
+
+/// Whether a card row needs §3.4.1 32-bit truncation in `derive`: a
+/// `localparam` is never host-written, and a wide (64-bit) constant keeps all
+/// its bits (§3.4.1, §9.4.3).
+fn needsTrunc32(dg: *const DeclGen, local: bool, def: InternPool.Index) bool {
+    if (local) return false;
+    return switch (dg.ip.indexToKey(def)) {
+        .int => |i| i.storage == .small and std.math.cast(i32, i.storage.small) != null,
+        else => false,
+    };
 }
 
 /// Whether Zig text `text` spells identifier `id` as a whole token.
@@ -579,7 +600,7 @@ fn genCore(dg: *DeclGen, w: *std.Io.Writer, uses: Function.Uses, body: []const u
     for (dg.held_field, 0..) |h, i| reals += @intFromBool(h != null and dg.air.instructions.items(.data)[i].ty == InternPool.Index.real_type);
     for (d.contributions.items(.resist)) |slot| reals += @intFromBool(dg.live.assigned[@backingInt(slot)]);
     for (dg.switch_flag) |on| reals += @intFromBool(on);
-    reals += d.limit_slots.len + dg.op_sites.len + limit.coreReals(dg);
+    reals += d.limit_slots.len + dg.op_sites.len + dg.path_sites.len + limit.coreReals(dg);
     try dg.print(w, "\nfn Core(comptime S: type) type {{\n    {s}return struct {{", .{if (reals == 0) "_ = S;\n    " else ""});
     for (d.contributions.items(.resist), 0..) |slot, k| if (dg.live.assigned[@backingInt(slot)]) try dg.print(w, " r{d}: F.zOf(S, 0x{f}),", .{ k, dg.live.mask(@backingInt(slot)) });
     for (d.contributions.items(.wrote), dg.switch_flag, 0..) |slot, on, k| if (on) try dg.print(w, " w{d}: F.zOf(S, 0x{f}),", .{ k, dg.live.mask(@backingInt(slot)) });
@@ -594,6 +615,7 @@ fn genCore(dg: *DeclGen, w: *std.Io.Writer, uses: Function.Uses, body: []const u
     for (d.limit_slots.items(.slot), 0..) |slot, k| try dg.print(w, " l{d}: F.zOf(S, 0x{f}),", .{ k, dg.live.mask(@backingInt(slot)) });
     try limit.genCoreFields(dg, w);
     try ops.genCoreFields(dg, w);
+    try paths.genCoreFields(dg, w);
     try status.genCoreFields(dg, w);
     try random.genCoreFields(dg, w);
     try dg.print(w, " }};\n}}\n", .{});
@@ -601,6 +623,7 @@ fn genCore(dg: *DeclGen, w: *std.Io.Writer, uses: Function.Uses, body: []const u
     const tables = dg.table_len.len != 0;
     var decls: std.Io.Writer.Allocating = .init(dg.arena);
     try ops.genDecls(dg, &decls.writer);
+    try paths.genDecls(dg, &decls.writer);
     try status.genDecls(dg, &decls.writer);
     try random.genDecls(dg, &decls.writer);
     // `noalias` (K4): `model` and `inst` are distinct objects the host owns,

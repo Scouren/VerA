@@ -756,3 +756,68 @@ test "§5.5.2 a genvar-indexed child port connection binds each unrolled instanc
         \\
     );
 }
+
+test "§3.2.2 multidimensional runtime array write with out-of-bounds inner index preserves adjacent row" {
+    // Oracle: VAMS-2023 §3.2.2 (`dynamic_multidim_numeric.va`): `a[3][1] = 999`
+    // has inner index 1 outside `[-2:0]` and must not carry into `a[2][-2]`.
+    var out = try lower(
+        \\module m(p);
+        \\  inout p; electrical p;
+        \\  real a[3:2][-2:0];
+        \\  integer row, col;
+        \\  analog begin
+        \\    a[2][-2] = 20;
+        \\    row = 2 + V(p);
+        \\    col = V(p);
+        \\    a[row][col] = 999;
+        \\    I(p) <+ a[2][-2];
+        \\  end
+        \\endmodule
+    );
+    defer out.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, out.codes);
+    try std.testing.expectEqual(@as(f64, 20.0), try out.value(0, 0, &.{1.0}));
+}
+
+test "§6.6.2/§6.6.3/§9.15 `$simparam$str(\"path\")` tracks direct nesting, begin/end scopes and loop indices" {
+    // Oracle: VAMS-2023 §6.6.2, §6.6.3, §9.15 (`conditional_direct_nesting_is_not_a_scope.va`).
+    var out = try lower(
+        \\module top(p);
+        \\  inout p; electrical p;
+        \\  genvar i;
+        \\  real ok;
+        \\  if (1)
+        \\    if (1) analog ok = ok + ($simparam$str("path") == "top.genblk1");
+        \\  if (1) begin
+        \\    if (1) analog ok = ok + ($simparam$str("path") == "top.genblk2.genblk1");
+        \\  end
+        \\  if (0) analog ok = ok;
+        \\  else if (1) analog ok = ok + ($simparam$str("path") == "top.genblk3");
+        \\  for (i = 0; i < 1; i = i + 1) begin : g1
+        \\    analog ok = ok + ($simparam$str("path") == "top.g1[0]");
+        \\  end
+        \\  analog I(p) <+ ok;
+        \\endmodule
+    );
+    defer out.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, out.codes);
+    try std.testing.expectEqual(@as(f64, 4.0), try out.value(0, 0, &.{0.0}));
+}
+
+test "§9.15 Table 9-27 `$simparam(\"timeUnit\")` and `\"timePrecision\"` fold from `timescale" {
+    // Oracle: VAMS-2023 §9.15 Table 9-27 (`simparam_timescale.va`):
+    // `timescale 1ns/1ps -> timeUnit = 1e-9 s, timePrecision = 1e-12 s.
+    var out = try lowerWith(
+        \\module m(p, q);
+        \\  inout p, q; electrical p, q;
+        \\  analog begin
+        \\    I(p) <+ $simparam("timeUnit");
+        \\    I(q) <+ $simparam("timePrecision");
+        \\  end
+        \\endmodule
+    , .{ .timescales = &.{.{ .at = 0, .value = .{ .unit = 1e-9, .precision = 1e-12 } }} });
+    defer out.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, out.codes);
+    try std.testing.expectEqual(@as(f64, 1e-9), try out.value(0, 0, &.{ 0.0, 0.0 }));
+    try std.testing.expectEqual(@as(f64, 1e-12), try out.value(1, 0, &.{ 0.0, 0.0 }));
+}

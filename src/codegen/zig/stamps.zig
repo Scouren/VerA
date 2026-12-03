@@ -12,7 +12,7 @@
 //! §5.6.5, §5.6.6, §5.6.7.
 //!
 //! Contents:
-//! - `pub const Term = union(enum)`, `pub const Stamp = struct` (`Op`), `pub const QStamp = struct`, `pub const Plan = struct`
+//! - `pub const Term = union(enum)`, `pub const CollapsedSwitch = struct`, `pub const Stamp = struct` (`Op`), `pub const QStamp = struct`, `pub const Plan = struct`
 //! - `pub fn unknowns(dg: *DeclGen) DeclGen.Error!void`
 //! - `pub fn plan(dg: *DeclGen) DeclGen.Error!Plan`
 //! - `pub const Retention`, `pub fn retention(dg: *const DeclGen, slot: Air.Inst.Index) DeclGen.Error!Retention`
@@ -24,6 +24,7 @@ const Air = @import("air");
 const InternPool = @import("intern_pool");
 const DeclGen = @import("DeclGen.zig");
 const Liveness = @import("Liveness.zig");
+const collapse = @import("collapse.zig");
 const Device = Air.Device;
 /// What a stamp writes into its row.
 pub const Term = union(enum) {
@@ -35,10 +36,25 @@ pub const Term = union(enum) {
     branch: struct { hi: u32, lo: u32, k: u32 },
     /// `xs[u] - res[p]`: port `p`'s flow as KCL has summed it so far.
     port: struct { u: u32, p: u32 },
+    /// §1.3.4.2 a flow-only signal-flow port's defining equation: `xs[u] - m.r<k>`.
+    flow_eq: struct { u: u32, k: u32 },
     /// §5.6.1.3 a switch branch's row, picked per evaluation on `pot`'s
     /// retention flag: `V(hi) - V(lo) - r<pot>`, else `flow`'s `x[u] - r`
     /// (null or not retained: `x[u]`, the open circuit). `switch_row.zig`.
     @"switch": struct { pot: Device.Contribution.Index, flow: ?Device.Contribution.Index },
+    /// §5.6.5 a collapsible zero-short switch branch: splits on `pot`'s
+    /// retention flag, stamping ±I_b + branch row when short (unless
+    /// `collapse_applied`) and `flow` directly into KCL when open.
+    collapsed_switch: CollapsedSwitch,
+};
+
+/// Payload of `Term.collapsed_switch`.
+pub const CollapsedSwitch = struct {
+    hi: u32,
+    lo: u32,
+    u: u32,
+    pot: Device.Contribution.Index,
+    flow: ?Device.Contribution.Index,
 };
 
 /// §5.6.1.3 what is known before any evaluation of a retention flag's
@@ -164,6 +180,16 @@ pub fn plan(dg: *DeclGen) DeclGen.Error!Plan {
             // ±I_b is its KCL current; stamping it too would count it twice.
             .merged, .discarded => continue,
             .flow => {
+                if (flowOnlyNet(d, c)) |n| {
+                    // §1.3.4.2 a flow-only signal-flow port has no potential;
+                    // its one unknown is its flow, so `I(out) <+ e` writes
+                    // `xs[n] - c = 0` rather than a KCL injection.
+                    const has_r = dg.live.assigned[@backingInt(c.resist)];
+                    const has_q = dg.live.assigned[@backingInt(c.react)];
+                    if (!has_r and !has_q) continue;
+                    try add(a, &stamps, pattern, n, .set, .{ .flow_eq = .{ .u = n, .k = if (has_r) @intCast(k) else none } }, pattern.bitsOr(&.{n}, m));
+                    continue;
+                }
                 if (!dg.live.assigned[@backingInt(c.resist)]) continue; // a zero half stamps nothing
                 try add(a, &stamps, pattern, hi, .add, .{ .resist = @intCast(k) }, m);
                 try add(a, &stamps, pattern, lo, .sub, .{ .resist = @intCast(k) }, m);
@@ -171,6 +197,24 @@ pub fn plan(dg: *DeclGen) DeclGen.Error!Plan {
                 continue;
             },
             .branch, .switched, .indirect => {},
+        }
+        if (role == .switched and collapse.isCollapsible(dg, @intCast(k))) {
+            const j = partnerOf(d, @intCast(k));
+            const fm: []const u64 = if (j) |f| dg.live.mask(@backingInt(d.contributions.items(.resist)[@backingInt(f)])).words else pattern.bits(&.{});
+            const kcl_mask = try a.dupe(u64, pattern.bitsOr(&.{fl}, fm));
+            const gnd = @backingInt(Device.Node.Index.ground);
+            if (hi != gnd) for (pattern.words[hi * mw ..][0..mw], kcl_mask) |*x, y| {
+                x.* |= y;
+            };
+            if (lo != gnd) for (pattern.words[lo * mw ..][0..mw], kcl_mask) |*x, y| {
+                x.* |= y;
+            };
+            const both = try a.dupe(u64, m);
+            if (j) |f| for (both, dg.live.mask(@backingInt(d.contributions.items(.resist)[@backingInt(f)])).words) |*x, y| {
+                x.* |= y;
+            };
+            try add(a, &stamps, pattern, fl, .set, .{ .collapsed_switch = .{ .hi = hi, .lo = lo, .u = fl, .pot = @fromBackingInt(@intCast(k)), .flow = j } }, pattern.bitsOr(&.{ fl, hi, lo }, both));
+            continue;
         }
         try add(a, &stamps, pattern, hi, .add, .{ .x = fl }, pattern.bits(&.{fl}));
         try add(a, &stamps, pattern, lo, .sub, .{ .x = fl }, pattern.bits(&.{fl}));
@@ -200,6 +244,7 @@ pub fn plan(dg: *DeclGen) DeclGen.Error!Plan {
         const u: u32 = @backingInt(un);
         if (kind != .branch or std.mem.findScalar(u32, flows, u) != null) continue;
         const ends = [2]u32{ @backingInt(hi), @backingInt(lo) };
+        if (sourcedSignalFlow(dg, ends[0], ends[1])) continue;
         if (sourced(dg, ends[0], ends[1])) {
             try add(a, &stamps, pattern, u, .add, .{ .x = u }, pattern.bits(&.{u}));
         } else {
@@ -434,7 +479,18 @@ fn qPlan(dg: *DeclGen, flows: []const u32) DeclGen.Error![]const QStamp {
         const site: u32 = @intCast(k);
         const fl = flows[@backingInt(ci)];
         if (fl != none) {
+            // §5.6.5 a collapsible switch partner's reactive charge stamps at
+            // +hi/-lo (the open arm has no I_b; the short arm zeroes the site).
+            if (c.access == .flow) if (partnerOf(d, @backingInt(ci))) |pot| if (collapse.isCollapsible(dg, @backingInt(pot))) {
+                try qAdd(dg, &out, @backingInt(c.hi), site, sign);
+                try qAdd(dg, &out, @backingInt(c.lo), site, -sign);
+                continue;
+            };
             try qAdd(dg, &out, fl, site, -sign);
+            continue;
+        }
+        if (flowOnlyNet(d, c)) |n| {
+            try qAdd(dg, &out, n, site, -sign);
             continue;
         }
         try qAdd(dg, &out, @backingInt(c.hi), site, sign);
@@ -485,6 +541,32 @@ fn sourced(dg: *DeclGen, hi: u32, lo: u32) bool {
         if (acc == .flow and @backingInt(h) == hi and @backingInt(l) == lo) return true;
     }
     return false;
+}
+
+/// §1.3.4.2 whether a flow contribution on (hi, lo) drives a flow-only
+/// signal-flow port (whose own row already defines that flow).
+fn sourcedSignalFlow(dg: *const DeclGen, hi: u32, lo: u32) bool {
+    const d = dg.device;
+    for (0..d.contributions.len) |k| {
+        const c = d.contributions.get(k);
+        if (c.kind != .direct or c.access != .flow) continue;
+        if (@backingInt(c.hi) == hi and @backingInt(c.lo) == lo and flowOnlyNet(d, c) != null) return true;
+    }
+    return false;
+}
+
+/// §1.3.4.2 the flow-only signal-flow port touched by direct flow
+/// contribution `c`, or null.
+fn flowOnlyNet(d: *const Device, c: Device.Contribution) ?u32 {
+    if (c.kind != .direct or c.access != .flow) return null;
+    const flow_only = d.nodes.items(.flow_only);
+    for ([_]Device.Node.Index{ c.hi, c.lo }) |node| {
+        if (node == .ground or node == .none) continue;
+        const n = @backingInt(node);
+        assert(n < flow_only.len);
+        if (flow_only[n]) return n;
+    }
+    return null;
 }
 
 /// The `branch` flow unknown of pair (hi, lo) (`Device.flows`), or null.

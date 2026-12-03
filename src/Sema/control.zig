@@ -474,18 +474,35 @@ fn eventExpr(s: *Sema, b: *Block, r: vams.Vir.Inst.Ref, src: Inst.Ref) Allocator
     }
 }
 
-/// A §3.2 variable declared in a block: a slot of its own.
+/// A §3.2 variable declared in a block: a slot of its own, initialized at
+/// declaration (or, when §5.3.2 holds a named block's scalar local, seeded in
+/// `device.held`).
 fn local(s: *Sema, b: *Block, i: Inst.Index) Allocator.Error!void {
     const vir = b.unit.vir;
+    assert(vir.instructions.items(.tag)[@backingInt(i)] == .variable);
     const v = decl.payloadOf(vir, Inst.Variable, i);
     const first = decl.canonical(vir, i);
-    try @import("variable.zig").checkRedeclared(s, b.unit, i);
-    if (b.unit.binds.contains(first)) return;
-    if (v.dims.len != 0) return decl.declareArray(s, b.unit, first, v.dims, decl.tyOf(v.flags.storage));
+    const variable = @import("variable.zig");
+    try variable.checkRedeclared(s, b.unit, i);
+    const fresh = !b.unit.binds.contains(first);
     const ty = decl.tyOf(v.flags.storage);
-    const slot = try decl.addAlloc(s, ty);
-    try b.unit.binds.put(s.arena, first, .{ .slot = .{ .alloc = slot, .ty = ty } });
-    if (b.path.len != 0) try s.block_locals.put(s.arena, try std.fmt.allocPrint(s.arena, "{s}{s}{s}", .{ b.unit.prefix, b.path, vir.string(v.name) }), .{ .alloc = slot, .ty = ty });
-    // §5.3.2 a held local of a named block is named by the block path.
-    if (b.path.len != 0 and b.unit.held.contains(first)) try @import("variable.zig").addHeld(s, try std.fmt.allocPrint(s.arena, "{s}{s}{s}", .{ b.unit.prefix, b.path, vir.string(v.name) }), b.unit.binds.get(first).?, .undef);
+    if (v.dims.len != 0) {
+        if (!fresh) return;
+        return decl.declareArray(s, b.unit, first, v.dims, ty);
+    }
+    if (fresh) {
+        const slot = try decl.addAlloc(s, ty);
+        try b.unit.binds.put(s.arena, first, .{ .slot = .{ .alloc = slot, .ty = ty } });
+        if (b.path.len != 0) try s.block_locals.put(s.arena, try std.fmt.allocPrint(s.arena, "{s}{s}{s}", .{ b.unit.prefix, b.path, vir.string(v.name) }), .{ .alloc = slot, .ty = ty });
+    }
+    const bind = b.unit.binds.get(first) orelse return;
+    if (bind != .slot) return;
+    // §5.3.2 a held local of a named block is named by the block path and
+    // keeps its folded initializer once on `Instance`.
+    if (b.path.len != 0 and b.unit.held.contains(first)) {
+        if (!fresh) return;
+        const init = try variable.heldInit(s, b.unit, v, bind.slot.ty);
+        return variable.addHeld(s, try std.fmt.allocPrint(s.arena, "{s}{s}{s}", .{ b.unit.prefix, b.path, vir.string(v.name) }), bind, init);
+    }
+    if (v.init.len != 0) try variable.initLocal(s, b, v, bind.slot);
 }

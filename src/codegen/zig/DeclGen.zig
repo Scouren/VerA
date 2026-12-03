@@ -31,6 +31,7 @@ const Ident = @import("Ident.zig");
 const SysFn = @import("vams").SysFn;
 const stamps = @import("stamps.zig");
 const switch_row = @import("switch_row.zig");
+const collapse = @import("collapse.zig");
 const state = @import("state.zig");
 const calls = @import("calls.zig");
 const say = @import("say.zig");
@@ -69,6 +70,8 @@ branch_u: []u32 = &.{},
 /// Per contribution: `core` returns its §5.6.1.3 retention flag (`w<k>`),
 /// which a switch row selects on (`stamps.plan`, `switch_row.zig`).
 switch_flag: []bool = &.{},
+/// §5.6.5 collapsible zero-short switch branches (`collapse.plan`).
+collapse_pairs: []const collapse.Pair = &.{},
 /// Bit k: the body reads `calls.host_params[k]` (a `Model` field).
 host_params: u8 = 0,
 /// §9.15 the body reads the host's Table 9-28 strings (`strings.zig`).
@@ -241,10 +244,11 @@ pub fn genFile(dg: *DeclGen, w: *std.Io.Writer) Error!void {
     });
     dg.ddx_reads = try dg.arena.alloc(u64, dg.live.mw);
     @memset(dg.ddx_reads, 0);
-    const p = try stamps.plan(dg);
     try dg.givenBits();
     try array.plan(dg);
     try state.plan(dg);
+    try collapse.plan(dg);
+    const p = try stamps.plan(dg);
     try ops.plan(dg);
     try paths.plan(dg);
     try status.plan(dg);
@@ -268,6 +272,7 @@ pub fn genFile(dg: *DeclGen, w: *std.Io.Writer) Error!void {
     try dg.genTables(w, p);
     try dg.genCore(w, f.uses, body.written());
     try dg.genEntries(w, p);
+    try collapse.genEntries(dg, w);
     try state.genEntries(dg, w);
     try limit.genEntries(dg, w);
     try ops.genBreakpoints(dg, w);
@@ -742,6 +747,10 @@ fn genRun(dg: *DeclGen, w: *std.Io.Writer, p: stamps.Plan, with_q: bool) Error!v
     if (st and with_q) try dg.print(w, "    if (inst.vera_status__ != 0) return .{{ .res = res, .q = {f} }};\n", .{Sites{ .dg = dg, .zero = true }});
     if (st and !with_q) try dg.print(w, "    if (inst.vera_status__ != 0) return res;\n", .{});
     for (p.stamps) |s| {
+        if (s.term == .collapsed_switch) {
+            try switch_row.genCollapsed(dg, w, s.term.collapsed_switch);
+            continue;
+        }
         try dg.print(w, "    res[{d}] = D.zRow(S, .{f}, ", .{ s.row, Ident{ .name = dg.nodeName(s.row) } });
         if (s.op != .set) try dg.print(w, "res[{d}].{t}(", .{ s.row, s.op });
         switch (s.term) {
@@ -757,7 +766,12 @@ fn genRun(dg: *DeclGen, w: *std.Io.Writer, p: stamps.Plan, with_q: bool) Error!v
                 }
             },
             .port => |pp| try dg.print(w, "xs[{d}].sub(res[{d}])", .{ pp.u, pp.p }),
+            .flow_eq => |fe| {
+                try dg.print(w, "xs[{d}]", .{fe.u});
+                if (fe.k != std.math.maxInt(u32)) try dg.print(w, ".sub(m.r{d})", .{fe.k});
+            },
             .@"switch" => |sw| try switch_row.gen(dg, w, s.row, sw.pot, sw.flow),
+            .collapsed_switch => unreachable,
         }
         try dg.print(w, "{s});\n", .{if (s.op != .set) ")" else ""});
     }

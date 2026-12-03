@@ -201,14 +201,14 @@ pub fn add(g: Graph, ams: bool) Added {
 /// selftest: a judge that passes everything proves nothing). The target is
 /// fixed, so every host checks the same instructions.
 fn codegenProbe(b: *Build) *Run {
-    const target = b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = .linux, .cpu_model = .{ .explicit = &std.Target.x86.cpu.x86_64_v3 } });
+    const target = probeTarget(b);
     const mods = defineModules(b, target, false);
     const obj = b.addObject(.{ .name = "codegen_probe", .root_module = b.createModule(.{
         .root_source_file = b.path("tests/codegen_probe.zig"),
         .target = target,
         .optimize = .fast,
         .strip = true,
-        .imports = &.{.{ .name = "kernels", .module = byName(mods, "kernels") }},
+        .imports = &.{.{ .name = "std_kernels", .module = byName(mods, "std_kernels") }},
     }) });
     const selftest = b.addSystemCommand(&.{"python3"});
     selftest.addFileArg(b.path("tools/asm_probe.py"));
@@ -221,4 +221,9 @@ fn codegenProbe(b: *Build) *Run {
     run.expectExitCode(0);
     run.step.dependOn(&selftest.step);
     return run;
+}
+
+/// The probes' fixed target, so every host checks the same instructions.
+fn probeTarget(b: *Build) Build.ResolvedTarget {
+    return b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = .linux, .cpu_model = .{ .explicit = &std.Target.x86.cpu.x86_64_v3 } });
 }

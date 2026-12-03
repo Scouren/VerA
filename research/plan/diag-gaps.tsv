@@ -166,8 +166,8 @@ tools/diag_gaps.xfail	misuse	tests/conformance/tests/verilog-a/ch05_analog_behav
 tools/diag_gaps.xfail	misuse	tests/conformance/tests/verilog-a/ch05_analog_behavior/timer_changed_effectful_known_input_rejected.va	DG7	E0528
 tools/diag_gaps.xfail	misuse	tests/conformance/tests/verilog-a/ch05_analog_behavior/timer_changed_effectful_nested_function_input_rejected.va	DG7	E0528
 tools/diag_gaps.xfail	misuse	tests/conformance/tests/verilog-a/ch05_analog_behavior/timer_changed_effectful_random_function_input_rejected.va	DG7	E0528
-tools/diag_gaps.xfail	misuse	tests/conformance/tests/verilog-a/ch06_hierarchy/paramset_misspelled_item_rejected.va	DG7	E0205
-tools/diag_gaps.xfail	misuse	tests/conformance/tests/verilog-a/ch06_hierarchy/recover_to_paramset_after_error.va	DG7	E0205
+tools/diag_gaps.xfail	misuse	tests/conformance/tests/verilog-a/ch06_hierarchy/paramset_misspelled_item_rejected.va	DG10	E0205
+tools/diag_gaps.xfail	misuse	tests/conformance/tests/verilog-a/ch06_hierarchy/recover_to_paramset_after_error.va	DG10	E0205
 tools/diag_gaps.xfail	misuse	tests/conformance/tests/verilog-a/ch09_system_tasks/format_field_past_its_limit_rejected.va	DG7	E0828
 tools/diag_gaps.xfail	misuse	tests/conformance/tests/verilog-a/ch09_system_tasks/limit_flow_probe_returns_probe.va	DG1	W0853
 tools/diag_gaps.xfail	misuse	tests/conformance/tests/verilog-a/ch09_system_tasks/limit_too_few_arguments_returns_probe.va	DG1	W0853
@@ -234,7 +234,7 @@ tools/diag_gaps.xfail	misuse	tests/conformance/tests/verilog/07_gate_switch_leve
 tools/diag_gaps.xfail	misuse	tests/conformance/tests/verilog/07_gate_switch_level/terminal_width_mismatch_rejected.v	DG10	E1100
 tools/diag_gaps.xfail	misuse	tests/conformance/tests/verilog/07_gate_switch_level/unknown_gate_keyword_rejected.v	DG10	E1100
 tools/diag_gaps.xfail	misuse	tests/conformance/tests/verilog/08_udp/combinational_reg_rejected.v	DG10	E1100
-tools/diag_gaps.xfail	misuse	tests/conformance/tests/verilog/08_udp/definition_inside_module_rejected.v	DG7	E0205
+tools/diag_gaps.xfail	misuse	tests/conformance/tests/verilog/08_udp/definition_inside_module_rejected.v	DG10	E0205
 tools/diag_gaps.xfail	misuse	tests/conformance/tests/verilog/08_udp/initial_to_input_rejected.v	DG10	E1100
 tools/diag_gaps.xfail	misuse	tests/conformance/tests/verilog/08_udp/multibit_initial_rejected.v	DG10	E1100
 tools/diag_gaps.xfail	misuse	tests/conformance/tests/verilog/08_udp/output_not_first_rejected.v	DG10	E1100

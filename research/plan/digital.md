@@ -933,3 +933,312 @@ transcript and that is the bug. `look` forks the live run and frees it before re
 on the heap, never in `Instance`. No speed claim is made: report `test-vdev-next`'s and
 diff-digital-device's wall time before and after; the device has no bench row (DB1's was planned
 in TODO §3.5 and is not in `lib/std/sim/bench`).
+
+---
+
+### Correction to DG-A (A1): the same call lowered twice is one call
+
+Found after the card was written. `src/Sema/digital/sub.zig` inlines a task that can suspend at
+every enable (`compileBodies`: "a task that can is inlined where it is enabled"; the inline is
+`stmt.body(l, …Function….body, depth + 1)` under `l.frame = st.frame`). So one `$dumpports(u,
+"f.evcd")` inside a timed task enabled from two places reaches `vcd.ports` twice, and A1 as
+written rejects a legal design at the second visit. The old side compiles a task body once per
+instance scope (`lib/sim/digital/evcd.zig` `check` runs once) and fails only when the second
+call runs. Key the table on the call, not on the name alone:
+
+```zig
+// src/Sema/digital.zig, in `Lower` (replaces A1's `dumpports_files` field)
+/// §18.3.1 the literal file names `$dumpports` calls gave so far, each with
+/// the call that gave it: the `Program.scopes` row it runs in and its Vir
+/// instruction. ponytail: a linear scan, a design holds a handful of calls.
+dumpports_files: std.ArrayList(DumpportsFile) = .empty,
+// and with `Lower`'s other declarations, after its last field (beside `Implicit`):
+pub const DumpportsFile = struct { name: []const u8, scope: u32, call: Inst.Index };
+```
+```zig
+// src/Sema/digital/vcd.zig `ports`, replacing A1's `for … return l.rejectArg` and `append`
+const sc = l.frames.items[l.frame].scope;
+const again = for (l.dumpports_files.items) |seen| {
+    if (!std.mem.eql(u8, seen.name, name)) continue;
+    // The same call lowered again (a task that can suspend is inlined at
+    // each enable, sub.zig): one call; the run refuses a second execution.
+    if (seen.scope == sc and seen.call == i) break true;
+    return l.rejectArg(l.frame, i, k, "§18.3.1: the same file_pathname shall not be given to two $dumpports calls");
+} else false;
+if (!again) try l.dumpports_files.append(l.a, .{ .name = name, .scope = sc, .call = i });
+```
+The scope is the frame's `Program.scopes` row: two iterations of a generate loop have two rows
+(two calls, as the old side's two instance scopes), every inline of one task has the task's row.
+One more test in `src/Sema/digital_test.zig`, red on A1 as first written: `lowerSource1364`
+accepts
+```verilog
+module dev(a, y); input a; output y; assign y = ~a; endmodule
+module top;
+  reg a; wire y;
+  dev u(a, y);
+  task dump; begin #1 $dumpports(u, "t.evcd"); end endtask
+  initial begin a = 0; if (a) dump; else dump; end
+endmodule
+```
+
+### Addendum to DG-C: the copy test, written out
+
+The sketch in DG-C ("v_count: a byte copy …") is replaced by this, in
+`tests/host/vdev_host.zig`, over the file's own `Circuit`, `clockEdges` and `count` (`v_edge` is
+the 2-bit counter on `pulse`, whose rising crossings are at 5.5, 15.5 and 25.5 ns):
+
+```zig
+test "v_edge: a byte copy of the circuit is a deep copy of the device" {
+    // Metamorphic: a copy taken after the first edge and stepped alone sees the
+    // second edge exactly as the original did, and neither moves the other.
+    const C = Circuit(@import("v_edge"));
+    var a: C = .{};
+    const r = try clockEdges(C, &a); // to 13 ns: one rising edge
+    try expectEqual(@as(u2, 1), r.q[2]);
+    var b = a; // the host's byte copy: `Instance` and `State` together
+    while (a.t < 18e-9) try a.step(1e-9, 5e-14); // the original takes the edge at 15.5 ns
+    try expectEqual(@as(u2, 2), count(a.inst));
+    try expectEqual(@as(u2, 1), count(b.inst)); // the copy has not moved
+    while (b.t < 18e-9) try b.step(1e-9, 5e-14); // the copy takes it from its own boundary
+    try expectEqual(@as(u2, 2), count(b.inst)); // 3 if it started from the original's
+    while (a.t < 28e-9) try a.step(1e-9, 5e-14);
+    try expectEqual(@as(u2, 3), count(a.inst)); // the original did not see the copy's step
+}
+```
+Under `test-vdev` (old device) it is green before and after DG-C. Under `test-vdev-next` it is
+red before DG-D: the copy's `st.accepted` is the run the original freed at its next commit
+(`stateCtl`, `.commit`), so the copy forks freed memory (a crash, or the original's later state).
+`working(st)` in that file already accepts a `bool` `work`, which both devices have after DG-D.
+
+### Addendum to DG-D: the boundary, deepened
+
+Read with the card; where the two differ, this wins (the lead was told). Three things were
+settled after the card: the byte form, the bound, and a compile break that plan-vpi's V3 causes.
+
+**1. The byte form is `Device/Run.zig`'s `dupe` cut in two, not `serial.zig`'s.** A boundary never
+leaves the process, so it needs no portable form, and `serial.get` validates every `bool` and
+enum tag (`error.Corrupt`), which a state field left `undefined` fails in a Debug build
+(`Row.handle`, `ZfSlot.f`, `ZfSlot.back` are `undefined` by declaration; `dupe` copies them
+untouched, and so must the boundary). So `serial.zig` is NOT edited. `lib/std/sim/snapshot.zig`:
+
+```zig
+pub const LoadError = Allocator.Error || error{Corrupt}; // the bytes end early
+pub const pending_base: usize = 4096;   // the old device's allowance, lib/sim/rt/snapshot.zig `bound`
+pub const pending_each: usize = 256;    // per start, driver and net
+pub const io_extra: usize = 64 << 10;   // a design that runs a file or dump task (`!quiet`)
+pub fn save(s: *const State, w: *std.Io.Writer) std.Io.Writer.Error!void
+pub fn load(arena: Allocator, p: *const Program, out: *std.Io.Writer, bytes: []const u8) LoadError!State
+pub fn bound(gpa: Allocator, p: *const Program) Allocator.Error!usize
+pub fn quiet(p: *const Program) bool    // moved from `Device.zig` (its private `quiet`), body unchanged
+```
+
+`std_sim.State` has 75 fields. They fall in three classes, decided by one comptime list:
+
+| Class | Fields | `save` | `load` |
+|---|---|---|---|
+| not state | `p`, `arena`, `out`, `scratch`, `io`, `native`, `native_pcs`, `analog`, `failure`, `diags`, `diags_dropped` (11) | skipped; asserts `native == null`, `failure == null`, `analog.watch.len == 0`, `analog.sites.items.len == 0`, `analog.probe == null` | `p`, `arena`, `out` from the arguments; `scratch = .init(arena)`; the rest their declared defaults |
+| its own form | `scheduler` | `s.scheduler.save(w)` (exists, tested in `scheduler.zig`: every slot, so a `Handle` names the same event after) | `scheduler = .empty; try scheduler.restore(arena, &r)` |
+| generic | the other 63 | `put` | `get` |
+
+`const not_state = [_][]const u8{ … }` is the only name list; a field not in it and with no
+byte form is a compile error naming it, so a new `State` field is either saved or refused, never
+dropped. `diags` is left out on purpose (a device reports no run diagnostic; today each fork
+copies them all, up to 65,536): say so in its comment.
+
+`put(w, v)` / `get(T, arena, r)`, by the type, in this order (each case mirrors a case of `dupe`;
+move `isList` and `isHashMap` from `Device/Run.zig` to `snapshot.zig` as `pub` and import them
+back):
+1. `plain(T)`: the value's raw bytes (`std.mem.asBytes`). `plain` is true for int, float, bool,
+   enum, void, `std.Io.File` (an OS handle: valid for the process, which is a boundary's
+   lifetime), and an array, optional, struct or union of plain types. A pointer of any kind is
+   not plain.
+2. a slice: `u64` length, then the elements (one `writeAll` of `std.mem.sliceAsBytes` when the
+   child is plain); `get` allocates in `arena`. `u8` slices that are views of constants
+   (`Dump.name`, `TimeFormat.suffix`) are copied like any other.
+3. `isList(T)` (`std.ArrayList`): its `items` as a slice; `get` returns a list of exactly that
+   length and capacity.
+4. `isHashMap(T)`: `u32` count, then each key (keys are plain: `u32`, `i64`, `struct { join,
+   ctx }`) and value in iteration order; `get` does `ensureTotalCapacity(arena, n)` then
+   `putAssumeCapacityNoClobber`. No engine code iterates a map (checked: the only `iterator()`
+   under `lib/std/sim` is `dupe`'s own), so the insertion order cannot change a run.
+5. an optional, array, struct or tagged union that is not plain: a presence byte / each element
+   / each field / the tag's raw bytes then the active payload, recursing.
+6. anything else (a single pointer, a many-pointer, a function): `@compileError("snapshot: no
+   byte form for " ++ @typeName(T))`.
+
+Checked against the nested types today: `Row` (`Pending` and `Handle` are plain, `buf` a slice),
+`Susp`, `Term`, `Act` (`storage` a slice), `Hold`, `Monitor` (`values: [][]u64`), `PathEdge`,
+`resolve.Inertial` (`target` a slice), `net.Signal`/`Delay`/`TranState`/`Strength`, `tchk.Run`,
+`holds.Layers` (`parts` a list), `queues.Queue` (`jobs` a list), `vcd.Dump` (two maps, `codes` a
+list of `{ v, last: []u64, fired }`, `file: ?std.Io.File`), `evcd.File` (`last: [][]u8`,
+`file`), `kernels.file_table.ZfTable` (`slots` a list of `ZfSlot` holding a `std.Io.File`;
+`retired`, `written` lists), `Program.Path`, `fmt.TimeFormat`. None needs a special case beyond
+the six above. No `MultiArrayList` or priority queue sits outside `scheduler`.
+
+**2. The bound, and what happens past it.** No static bound exists (queued events, `$q_add`
+jobs, parked activations are the run's), which is why the old device has an allowance and fails
+the save. Same here, with the one term the new device's wider domain needs:
+```zig
+pub fn bound(gpa: Allocator, p: *const Program) Allocator.Error!usize {
+    // The time-0 state's bytes exactly: every per-slot, per-driver and per-net table at its length.
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    var none: std.Io.Writer.Discarding = .init(&.{});
+    var count: std.Io.Writer.Discarding = .init(&.{});
+    const s = State.init(arena.allocator(), p, &none.writer) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.SimFailed, error.WriteFailed => unreachable, // `init` lays out tables
+    };
+    save(&s, &count.writer) catch unreachable; // a discarding writer takes every byte
+    const pending = pending_base + pending_each * (p.starts.len + p.drivers.len + p.nets.len);
+    return @as(usize, @intCast(count.fullCount())) + pending + if (quiet(p)) 0 else io_extra;
+}
+```
+`io_extra` exists because the new device, unlike the old, runs designs with §17.2 file tasks and
+§18 dumps (the 664 ruled pinless fixtures of `digital_device.rulings`, 691 after DG-B): the
+descriptor table is 30 rows from the first `$fopen` (about 1.7 KB), a dump one code per dumped
+variable. Only a design that holds such a task pays it (`quiet(p)` is false: the device's slow
+path already, `inst.looks = false`); a pinned control-logic device pays the old allowance and
+nothing more. A boundary past the bound fails `keep`'s fixed writer; `keep` then prints one line
+and returns the error, which `updateState` turns into `poison(inst)` as today:
+`std.debug.print("error: a .v contract device's tick boundary passed its {d}-byte bound (std_sim.snapshot.bound); the device stops here\n", .{spec.cap});`
+Without the line a pinless design just ends early with a short transcript. The oracle for the
+allowance is command "`diff-digital-device` whole" of the card: every ruled fixture's tiebreak
+runs the device to its end and compares the transcript with `--run`'s, so one boundary past the
+bound is a named failure there. Fix a failure by raising `io_extra`, never `pending_base` (every
+instance of every device pays that one twice).
+
+**3. Details the card left open.**
+- `updateState` begins `st.work = false; st.say_len = 0;` (today's `drop`: a second
+  `updateState` with no revert between starts from the accepted boundary, not the stale one).
+- The program: `var program_ptr: std.atomic.Value(?*const Program)` at the device struct's
+  scope. `initState` loads `spec.program` once and publishes it; `initProgram(m, inst, p)` (the
+  test seam, kept) publishes `p` and asserts no other was published. `open` reads it. Two tests
+  in `Device.zig` build `Device(.{ … })` by hand: give them `.cap = 1 << 16` and drop their
+  `st.accepted.?.free()` lines; the first test's name loses "its next step forks".
+- `Run.load(p, bytes)` sets `r.s.io` as `Run.init` does. `look` is unchanged: it forks the
+  loaded run on the heap and frees the fork.
+- `say_cap = 4096` with the old cut marker is safe for every ruled fixture: of the 681 ruled
+  today only `verilog/17_system_tasks/field_width_past_4096.v` prints more than 4096 bytes
+  (23 KB), all of it at time 0, which `birth` flushes whole; the 13 with no gold print nothing
+  (each run with `vera-next --run`).
+- The reference-implementation test goes in `src/Sema/digital_test.zig` (`test-sema`), where
+  `lowerSource1364` makes real programs; `lib/std/sim` has only `Builder`. Oracle: the same
+  program run straight through, never saved. For each source below: run A with `Interp.run`;
+  run B one event tick at a time (`const k = s.scheduler.peekTime() orelse break; _ = try
+  Interp.runUntil(&s, k);`), and after every tick `save` into a list, assert its length is at
+  most `try snapshot.bound(gpa, &program)`, `load` it into a fresh arena with the same `out`
+  writer, and go on from the loaded state. A's and B's transcripts must be equal. Sources, one
+  per state family: a clock with a nonblocking assignment and an `@(posedge)` process
+  (`scheduler`, `susps`, `terms`, `rows`); `$monitor` with `$timeformat` and `%t`; `$random`
+  twice across a `#1` (`random_seed`); `repeat (3) @(posedge clk)` (`counters`); `q <= #2 d` and
+  `a = #1 b` (`holds`); `fork … join` with delays (`joins`); an automatic task with a `#1` that
+  enables itself (`acts`, `resident`); `force`/`release` across a tick (`holds_by_slot`);
+  `$q_initialize`/`$q_add` then `$q_remove` a tick later (`queues`); a trireg that decays
+  (`capacitive`, `decay_event`); a net with a `#(2,3)` continuous assignment (`drv_trans`).
+  Planted fault: add `"counters"` to `not_state`; the `repeat` source goes red.
+- Commits, each green: (1) `snapshot.zig`, `Run.load`, the test above, `quiet` moved; (2)
+  `Device.zig`, `digital_next.zig`'s `cap`, `vdev_run.zig`, the two `Device.zig` tests: DG-C's
+  copy test turns green here.
+
+**4. plan-vpi's V3 breaks `Device` at compile time as carded** (research/plan/vpi.md C6). V3
+adds `vpi_slots` and `vpi_pcs` to `std_sim.State` as `std.DynamicBitSetUnmanaged`, whose
+`masks` is a `[*]MaskInt`. `Device/Run.zig` `dupe` reaches it through `hasSlice`, whose `.many`
+arm is `@compileError("Device.dupe: a many-pointer in …")`: every instantiation of `Device`
+stops compiling (`test-std_sim`'s device test, `test-vdev-next`, every `.v --check`). Declare
+both as `[]u64 = &.{}` words, the form `native_pcs` has in the same struct; `dupe` then copies
+them as slices. For this card: `vpi`, `vpi_slots` and `vpi_pcs` join `not_state` (a device has
+no VPI application; `save` asserts `s.vpi == null`), added by whichever of V3 and DG-D lands
+second; the `@compileError` of case 6 names `vpi` if it is forgotten.
+
+## 3. File-conflict order
+
+Within this plan:
+
+| Cards | Shared | Rule |
+|---|---|---|
+| DG-A, DG-B | `tests/differential/{digital_exe,digital_device,sim}.xfail`, `comp.xfail` (different lines) | parallel; B1's two `sformat` lines wait for A3 |
+| DG-C, DG-D | `tests/host/vdev_host.zig`, `build/devices.zig`, the copy test | serial, C then D, one branch |
+| DG-A (A3), DG-D | `lib/std/sim.zig` (exports), `src/codegen/digital_next.zig` (A3: one assert in `writeExe`; D: `cap` in `writeDevice`) | either order |
+| {DG-A or DG-B} with DG-C | nothing | parallel: C builds `test-vdev` only, A and B filtered diffs (two corpus steps is the machine's ceiling) |
+
+Against the other plans (the function each side edits, so a rebase is mechanical):
+
+| File | This plan | Other plan | Order and what must hold |
+|---|---|---|---|
+| `lib/std/sim/State.zig` | A3: `warnAt` after `warn`; D: reads every field's type | vpi V3: three fields, `Vpi`, `watchInit`, a guard in `store` | either order; V3's two bit sets must be `[]u64` (Addendum 4); the second of V3 and DG-D adds three names to `not_state` |
+| `lib/std/sim/Program.zig` | A3: `Dynamic.sites` | vpi V4: `Systf`, `Task.Kind.user`, `Expr.Tag.systf` | either; different declarations |
+| `lib/std/sim/Device.zig`, `Device/Run.zig` | D rewrites `State`, `open`, `keep`, `stateCtl`; moves `quiet` out | vpi V4 says it needs no line there (its `.systf` falls in `quiet`'s `else`) | D alone |
+| `lib/std/sim/{Interp,holds,tchk,readmem,resolve,eval}.zig` | none | vpi V3, V4, V7 | no conflict |
+| `src/Sema/digital.zig` | A1: one `Lower` field and one type after `dumps`; A3: `lower`'s `pc_sites` | vpi V1 (`Options.vpi`, `Lowered.vpi`), V4; diag-gaps row b gives `Lower.reject`/`rejectArg` a code parameter (after the switch) | A first; diag-gaps then converts A1's and A2's two new calls with the other 130 |
+| `src/Sema/digital/decl.zig` | A2: one loop in `items` before the process loop, `attrValues` | vpi V1 (site lines), V7 (`vpi.attrs` calls for the same `attrs` lists) | A2 first: V7's root cause line "the digital lowering never reads a Vir `attrs` list" is then stale, and V7 calls `vpi.attrs` inside A2's loop, with `Process.attrs` added to its list of payloads |
+| `src/Sema/digital/task.zig` | A3: a comment in the `.swrite, .sformat` arm | vpi V4 (`user_systfs` lookup first) | either |
+| `lib/std/vams/Vir/Inst.zig`, `AstGen/stmt.zig` | A2: `Process.attrs`; `stmt.process` | lower-codes C3 (a statement's attribute instances: `stmt.lower`), lower-numbers LN6 (`Net.flags`) | any order; all three change Vir, so each reruns `diff-astgen` |
+| `src/Zcu.zig`, `src/Sema/walk.zig` | A4: `Part.scaled_point`; one expression at the E0247 `failRule` | diag-gaps (`Rule.code` exhaustive), lower-codes, lower-numbers, vpi V8 | additive on both sides |
+| `tests/differential/comp.zig` | B1: a constant, one arm in `compared`, `runFormTiebreak` | vpi V0b (the `.vpi` prong of `one`), switch P5a (`vera_build`) | either; different functions |
+| `tests/differential/comp/judge.zig` | B2 optional: `owner`'s remark fallback | switch C1 (`stages.zig`) | B2 first or drop the optional edit |
+| `comp.xfail`, `comp.rulings` | A: -5 lines; B2: -7 lines, +7 rulings | every plan | the lead's files: single-line edits only, never a regenerated file |
+| `build/devices.zig` | C: one name in the vdev list | drivers D2, D3, O1, B1; switch (`add(g, va_gen, next, flip)`) | additive; C first is simplest |
+| `lib/sim/rt/device.zig` | C | drivers' DB1 row is the `main` PR of the patch this tree already has | C's `main` PR stacks on DB1's |
+| `src/next/Compilation/backend.zig` | none | drivers O1 (`.v --emit-osdi` in `digitalDevice`), the 2^64-tick refusal in `testbench` | drivers' O1 `.v` half after DG-D (the device's `Instance`, `State`, `Spec` change) |
+
+## 4. Open questions, each with the decision recommended
+
+1. **`run form:` rulings (B1) are a new ruling kind.** 35 fixtures (37 after A3) differ only in
+   how the old native runtime prints a run diagnostic (one line; no title, site or summary).
+   The other ways to clear them are to port that one-line form into the new executable (the old
+   shape, and worse diagnostics) or to leave 37 lines forever. Recommended: accept; the
+   tiebreak (old `vera --run` equals the new executable on status, stdout, stderr and files) is
+   stricter than `build remark:`'s, which the user already accepted (vbackends.md Q1).
+2. **When DG-D lands.** It clears no list line, and it is the larger half of L15b: on the new
+   side `State` is not a plain value today (a host's byte copy shares heap runs; the first
+   commit frees them under the copy). ESPice makes exactly those copies (`batch.zig`
+   `duplicate`, `copyState`). Recommended: after DG-A, DG-B and DG-C, before G0 and F13 (the
+   ESPice port is the first host that copies a new-side `State`); not on the lists' path.
+3. **DG-C changes the frozen old side, and goes to `main`.** The crash is the old device's
+   (ESPice pins it), so the fix is the old side's too; the twin tests keep one shape on both
+   devices. It costs one cold run of the old-side memo (`lib/sim` is one of its inputs).
+   Recommended: land it on the trunk with its tests and open the `main` pull request stacked on
+   DB1's; the user files the issue its CHANGELOG line cites.
+4. **The new device's bound** (Addendum to DG-D, 2). Recommended: the old allowance plus 64 KiB
+   only for a design with a file or dump task; past the bound the device prints one line and
+   stops. The alternative, a flat larger allowance, is paid twice by every instance of every
+   device (a host with 10,000 small `.v` cells would hold 1.3 GB at 64 KiB).
+5. **`Instance` is O(design) after DG-C and DG-D** (megabytes at thousands of processes).
+   Checked in ESPice-dev: it makes `Instance` in place, passes pointers, copies with `@memcpy`,
+   and its bypass never arms for the device (`@sizeOf(D.Instance) <= 4096` fails). Not checked:
+   what `batch_params.zig` `appendParams` lists for the three new fields (`cur` is a scalar, as
+   `stopped` is). Recommended: accept; the F13 port checks the parameter listing of a `.v` device
+   is unchanged, and hides the three names if it is not.
+6. **§3.8 beyond module items (A2).** The old side judges every attr_spec of a module; A2
+   judges those on `initial`, `always`, ports, nets, variables, parameters and instances. Left
+   out: a statement's (`Inst.Block.attrs`), a call's (`Vir.callAttrs`), a continuous
+   assignment's (Vir keeps none). No fixture has one. Recommended: leave them; vpi V7 visits
+   `Block` and call attributes for vpiAttribute, and adds the §3.8 call there in one line each.
+7. **`--negative-timing`** (found by plan-drivers; no list line shows it). The new side parses
+   the flag and never reads it: `src/Sema/digital/tchk.zig` clamps a negative
+   `$setuphold`/`$recrem` limit to 0 and makes delayed signals zero-delay copies; the old side
+   solves the delays (`lib/sim/digital/tchk_build.zig` `solveNegative`, W1162). Its fixture is
+   `verilog/15_timing_checks/negative_timing_enabled.v.in`, which no diff step runs.
+   plan-drivers has since carded the whole port as its N1 (research/plan/drivers.md), so this
+   plan has no card for it. Recommended: N1 as carded; if it is put off past the switch, the
+   flag exits 2 as `--state=2` does (a silent clamp is a wrong answer with no crash). N1 edits
+   `src/Sema/digital.zig` `Options` and `src/Sema/digital/tchk.zig`: no card here touches
+   `tchk.zig`, and its `Options` field is additive beside A1's `Lower` field.
+8. **The four `.va` lines tagged `digital_exe (build remarks)` in `comp.xfail`** (`fdebug`,
+   `fmonitor`, `fstrobe`, `fwrite`: the old run writes a file, the new none) are L16/TD1's, not
+   a `.v` backend's. Recommended: take B2's optional `judge.owner` edit so the tag says
+   `rw-codegen (run)`; plan-drivers' display cards clear them.
+9. **Old E0206 on a tree that did not parse** (`definition_inside_module_rejected.v`, ruled in
+   B2; `keyword_function_name_rejected.va` and `reject_4_7_2_1_analog_function_with_range.va`
+   are plan-diag-text's, which did not answer). Recommended: rule all three; running AstGen on a
+   failed parse to reproduce a cascade is the old shape.
+10. **Explicit D2A terms have no runner half** (found answering plan-drivers' question 6).
+    `lib/std/sim/bench/mixed.zig` installs only `watchAnalog`; its `snapshot` and `latch` are
+    empty ("no §8.5.3.6 explicit D2A terms yet") and nothing calls `analog.watchEvent`.
+    lower-codes C11 owns the Sema rows (`__d2a<k>`) and does not name the runner. Recommended:
+    C11 takes the runner half too, and with it the old E0437 refusal of a 65th term
+    (`watchEvent`'s `site` is a `u6`, `Link.fired` a `u64`), before its `@intCast`. The other
+    half of that question, the 2^64-tick refusal, is kept by the new engine but late
+    (`mixed.zig` `checkTimeline`, `BadTimeline`, exit 1 after the build): plan-drivers ports the
+    driver's exit-2 check.

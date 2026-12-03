@@ -298,9 +298,25 @@ fn task(s: *Sema, b: *Block, i: Inst.Index) Allocator.Error!void {
         // §9.7.3 `$fatal`/`$error` set a sticky status a cache hit keeps.
         const name = vir.string(c.name);
         if (!std.mem.eql(u8, name, "$fatal") and !std.mem.eql(u8, name, "$error") and try @import("timepoint.zig").refuse(s, b, i.toRef(), "a system task")) return;
+        if (std.mem.eql(u8, name, "$fatal") and try badFinishNumber(s, b, vir.list(Inst.Ref, c.args)))
+            return s.failRule(.{ .part = .{ .arg = 0 } }, .E0824, b.unit.file, i.toRef(), "`$fatal`'s finish_number shall be 0, 1 or 2", .{});
         return syscall.task(s, b, c, i.toRef());
     }
     try s.fail(.E0512, b.unit.file, i.toRef(), "a user task enable is not lowered by Sema yet", .{});
+}
+
+/// §9.7.3 Syntax 9-7 `finish_number ::= 0 | 1 | 2`: true when `$fatal`'s
+/// first argument is a number other than those three, or does not fold;
+/// false when it is one of them, a string (the message, the number
+/// omitted), or absent.
+fn badFinishNumber(s: *Sema, b: *Block, args: []const Inst.Ref) Allocator.Error!bool {
+    if (args.len == 0 or args[0] == .none) return false;
+    const v = (try decl.foldRef(s, b.unit, args[0])) orelse return true;
+    return switch (v) {
+        .str => false,
+        .int => |n| n < 0 or n > 2,
+        .real => |x| x != 0 and x != 1 and x != 2,
+    };
 }
 
 /// A.6.3 `begin ... end`: its locals, then its statements. A named block

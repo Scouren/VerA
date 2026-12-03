@@ -844,3 +844,18 @@ test "§3.2/§4.6.4.6 a block-local variable declaration initializer runs and ca
     try std.testing.expectEqual(@as(usize, 2), o.analysis.?.device.noise.len);
     try std.testing.expectEqual(@as(f64, 6.0), try o.value(0, 0, &.{ 2.0, 0.0 }));
 }
+
+test "§9.7.3 `$fatal`'s finish_number is 0, 1 or 2 (E0824); a message first is no number" {
+    try expectCode(
+        \\module m(p); inout p; electrical p;
+        \\  analog begin if (V(p) > 10.0) $fatal(3, "x"); I(p) <+ V(p); end
+        \\endmodule
+    , .E0824);
+    var o = try lower(
+        \\module m(p); inout p; electrical p;
+        \\  analog begin if (V(p) > 10.0) $fatal(2, "x"); if (V(p) > 20.0) $fatal("y"); I(p) <+ V(p); end
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+}

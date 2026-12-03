@@ -12,7 +12,7 @@
 //! - `pub fn lower(s: *Sema, b: *Block, c: Inst.SysCall, src: Inst.Ref) Allocator.Error!Value`
 //! - `pub const Deferred = struct`
 //! - `pub fn task(s: *Sema, b: *Block, c: Inst.SysCall, src: Inst.Ref) Allocator.Error!void`
-//! - `pub fn fileRow(s: *Sema, tag: SysFn.Tag, call: Air.Inst.Ref) Allocator.Error!void`
+//! - `pub fn fileRow(s: *Sema, b: *const Block, tag: SysFn.Tag, call: Air.Inst.Ref) Allocator.Error!void`
 //! - `pub fn finishDisplays(s: *Sema, b: *Block) Allocator.Error!void`
 
 const std = @import("std");
@@ -48,7 +48,11 @@ pub const Deferred = struct {
     /// enclosing the deferred print.
     gen_path: []const u8,
     block_path: []const u8,
+    /// The genvars an operand lowered at the end may read, as the statement had them.
+    genvars: []const Genvar,
 };
+
+const Genvar = struct { decl: Inst.Index, value: @import("intern_pool").Index };
 
 /// A system function call read as a value.
 pub fn lower(s: *Sema, b: *Block, c: Inst.SysCall, src: Inst.Ref) Allocator.Error!Value {
@@ -118,7 +122,7 @@ pub fn lower(s: *Sema, b: *Block, c: Inst.SysCall, src: Inst.Ref) Allocator.Erro
                 break :blk try s.arena.dupe(Ref, &.{ refs[0], .fromIntern(try decl.intern(s, .{ .int = @as(i64, width) })) });
             } else refs;
             const host = try expr.call(s, b, @backingInt(tag), ty, call_args);
-            try fileRow(s, tag, host);
+            try fileRow(s, b, tag, host);
             if (@import("../Zcu.zig").SystemParam.fromName(name)) |k| return .{ .ref = try hierRead(s, b, k, host), .ty = .real };
             return .{ .ref = host, .ty = ty };
         },
@@ -128,10 +132,10 @@ pub fn lower(s: *Sema, b: *Block, c: Inst.SysCall, src: Inst.Ref) Allocator.Erro
 /// §9.5.9 a descriptor call (`$fopen`, `$fgets`, ...) is a `device.displays`
 /// row as well: its effect belongs to the accepted point's I/O phase, in
 /// order with the prints (the old `sequenceFileCall`).
-pub fn fileRow(s: *Sema, tag: SysFn.Tag, call: Ref) Allocator.Error!void {
+pub fn fileRow(s: *Sema, b: *const Block, tag: SysFn.Tag, call: Ref) Allocator.Error!void {
     if (SysFn.get(tag).family != .file_func) return;
     const i = call.toIndex() orelse return;
-    try s.device.displays.append(s.gpa, .{ .name = try s.zcu.intern_pool.getString(s.gpa, @tagName(tag)), .call = i, .file = .empty, .line = 0 });
+    try s.device.displays.append(s.gpa, .{ .name = try s.zcu.intern_pool.getString(s.gpa, @tagName(tag)), .call = i, .file = .empty, .line = 0, .analog_initial = b.analog_initial });
 }
 
 /// A system task enable (`$strobe(...)`): a `call` with no result; a
@@ -180,19 +184,34 @@ pub fn task(s: *Sema, b: *Block, c: Inst.SysCall, src: Inst.Ref) Allocator.Error
         return;
     }
     // §9.5.1/§9.5.2 `$fclose`/`$fflush`: a row (the old `systask` gives
-    // every file_out task one) over the plain call, no format.
-    if (info.family == .simctl or tag == .@"$fclose" or tag == .@"$fflush") {
+    // every file_out task one) over the plain call, no format; so a guarded
+    // simulation control. An unconditional one ends the run where it stands
+    // among the prints, which are minted at the end.
+    if (tag == .@"$fclose" or tag == .@"$fflush" or (info.family == .simctl and b.conditional != 0)) {
         const r = try expr.call(s, b, @backingInt(tag), null, try lowerArgs(s, b, args));
-        try s.device.displays.append(s.gpa, .{ .name = try s.zcu.intern_pool.getString(s.gpa, name), .call = r.toIndex().?, .file = .empty, .line = 0 });
+        try s.setSrc(r.toIndex().?, b.unit.file, src);
+        try s.device.displays.append(s.gpa, .{ .name = try s.zcu.intern_pool.getString(s.gpa, name), .call = r.toIndex().?, .file = .empty, .line = 0, .analog_initial = b.analog_initial });
         return;
     }
     const row: u32 = @intCast(s.device.displays.len);
-    try s.device.displays.append(s.gpa, .{ .name = try s.zcu.intern_pool.getString(s.gpa, name), .call = undefined, .file = .empty, .line = 0 });
-    if (b.conditional != 0) {
-        // A guarded print is minted where it stands.
+    try s.device.displays.append(s.gpa, .{ .name = try s.zcu.intern_pool.getString(s.gpa, name), .call = undefined, .file = .empty, .line = 0, .analog_initial = b.analog_initial });
+    // §9.4.1 a monitor is set up where the statement stands, under its
+    // guards, and reports at the end of every accepted step from then on:
+    // every operand is the end's (the old `armMonitor`). In a function or an
+    // `analog initial` block its operands end with the body, so it reports there.
+    const monitor = tag == .@"$monitor" or tag == .@"$fmonitor";
+    if (monitor) {
+        _ = try expr.call(s, b, @backingInt(SysFn.Tag.@"monitor$arm"), null, &.{.fromIntern(try decl.intern(s, .{ .int = s.monitors }))});
+        s.monitors += 1;
+    }
+    const at_end = monitor and b.function == null and !b.analog_initial;
+    if ((b.conditional != 0 or info.family == .file_out) and !at_end) {
+        // A guarded print is minted where it stands, and so is a §9.5.2 write:
+        // §9.5.9 sequences it against `$fclose`, `$fgets` and `$ftell`.
         const vals = try s.arena.alloc(Value, args.len);
         for (args, vals) |a, *v| v.* = try printArg(s, b, a);
         const r = try expr.call(s, b, @backingInt(tag), null, try formatted(s, b, tag, args, vals, src));
+        try s.setSrc(r.toIndex().?, b.unit.file, src);
         s.device.displays.items(.call)[row] = r.toIndex().?;
         return;
     }
@@ -200,11 +219,22 @@ pub fn task(s: *Sema, b: *Block, c: Inst.SysCall, src: Inst.Ref) Allocator.Error
     // blocks: an operand that reads a branch flow is lowered there, against
     // the converged sums; every other operand is its value here.
     const pre = try s.arena.alloc(?Value, args.len);
-    for (args, pre) |a, *p| p.* = if (a == .none or readsFlow(s, b.unit, a, 0)) null else try expr.lower(s, b, a);
-    try s.deferred.append(s.arena, .{ .unit = b.unit, .tag = tag, .args = args, .pre = pre, .row = row, .src = src, .gen_path = s.gen_path, .block_path = b.path });
+    var late = false;
+    for (args, pre) |a, *p| {
+        p.* = if (a == .none or at_end or readsFlow(s, b.unit, a, 0)) null else try expr.lower(s, b, a);
+        late = late or (p.* == null and a != .none);
+    }
+    // §6.6.1 an unrolled body's genvars are unbound by the end.
+    var genvars: std.ArrayList(Genvar) = .empty;
+    if (late) {
+        var it = b.unit.binds.iterator();
+        while (it.next()) |e| if (e.value_ptr.* == .constant and vir.instructions.items(.tag)[@backingInt(e.key_ptr.*)] == .genvar)
+            try genvars.append(s.arena, .{ .decl = e.key_ptr.*, .value = e.value_ptr.constant });
+    }
+    try s.deferred.append(s.arena, .{ .unit = b.unit, .tag = tag, .args = args, .pre = pre, .row = row, .src = src, .gen_path = s.gen_path, .block_path = b.path, .genvars = genvars.items });
 }
 
-/// Mints every print `task` deferred, in source order, at the end of `b`
+/// Mints every print (and simulation control) `task` deferred, in source order, at the end of `b`
 /// (the main body).
 pub fn finishDisplays(s: *Sema, b: *Block) Allocator.Error!void {
     assert(b.parent == null);
@@ -218,9 +248,15 @@ pub fn finishDisplays(s: *Sema, b: *Block) Allocator.Error!void {
         b.unit = d.unit;
         s.gen_path = d.gen_path;
         b.path = d.block_path;
+        for (d.genvars) |g| try d.unit.binds.put(s.arena, g.decl, .{ .constant = g.value });
+        defer for (d.genvars) |g| {
+            _ = d.unit.binds.remove(g.decl);
+        };
         const vals = try s.arena.alloc(Value, d.args.len);
         for (d.args, d.pre, vals) |a, p, *v| v.* = p orelse try printArg(s, b, a);
-        const call = try expr.call(s, b, @backingInt(d.tag), null, try formatted(s, b, d.tag, d.args, vals, d.src));
+        const call = try expr.call(s, b, @backingInt(d.tag), null, if (SysFn.get(d.tag).family == .simctl) try refsOf(s, vals) else try formatted(s, b, d.tag, d.args, vals, d.src));
+        // Where the user wrote the task: its diagnostics point at its name.
+        try s.setSrc(call.toIndex().?, d.unit.file, d.src);
         s.device.displays.items(.call)[d.row] = call.toIndex().?;
     }
     assert(s.deferred.items.len <= s.device.displays.len);
@@ -360,6 +396,10 @@ fn printArg(s: *Sema, b: *Block, a: Inst.Ref) Allocator.Error!Value {
 fn formatted(s: *Sema, b: *Block, tag: SysFn.Tag, args: []const Inst.Ref, vals: []Value, src: Inst.Ref) Allocator.Error![]const Ref {
     const format = @import("format.zig");
     try format.operands(s, b, format.skipOf(tag, vals), args, vals, src);
+    return refsOf(s, vals);
+}
+
+fn refsOf(s: *Sema, vals: []const Value) Allocator.Error![]const Ref {
     const refs = try s.arena.alloc(Ref, vals.len);
     for (vals, refs) |v, *r| r.* = v.ref;
     return refs;

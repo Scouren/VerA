@@ -474,6 +474,46 @@ test "§4.4 a net is no value (E0315); §9.2 a digital-only task is refused in a
     , .E0806);
 }
 
+test "§9.4/§9.5.9/§9.7 tasks are minted in the order a run performs them; a monitor reports at the end" {
+    // §9.5.9: the write comes between its `$fopen` and its `$fclose`; §9.7.1:
+    // the print before `$finish` comes first. §9.4.1: `$monitor` is set up
+    // under its guard (`monitor$arm`) and reports outside it.
+    var o = try lower(
+        \\module m(p); inout p; electrical p; integer fd;
+        \\  analog initial $strobe("i");
+        \\  analog begin
+        \\    @(initial_step) $monitor("%g", V(p));
+        \\    fd = $fopen("x"); $fwrite(fd, "y"); $fclose(fd);
+        \\    $strobe("a"); $finish(2);
+        \\    I(p) <+ V(p);
+        \\  end
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    const an = &o.analysis.?;
+    const air = &an.air;
+    const want = [_]vams.SysFn.Tag{ .@"$strobe", .@"monitor$arm", .@"$fopen", .@"$fwrite", .@"$fclose", .@"$monitor", .@"$strobe", .@"$finish" };
+    var n: usize = 0;
+    for (air.instructions.items(.tag), air.instructions.items(.data)) |t, d| {
+        if (t != .call) continue;
+        const callee = air.extraData(Air.Call, d.ty_pl.payload).data.callee;
+        if (std.mem.findScalar(vams.SysFn.Tag, &want, @fromBackingInt(@intCast(callee))) == null) continue;
+        try std.testing.expect(n < want.len);
+        try std.testing.expectEqual(want[n], @as(vams.SysFn.Tag, @fromBackingInt(@intCast(callee))));
+        n += 1;
+    }
+    try std.testing.expectEqual(want.len, n);
+    // The report is a statement of the main body, its arm is not.
+    const rows = an.device.displays.slice();
+    const main = air.mainBody();
+    for (rows.items(.name), rows.items(.call), rows.items(.analog_initial), 0..) |name, call, init, k| {
+        try std.testing.expectEqual(k == 0, init);
+        if (std.mem.eql(u8, o.zcu.intern_pool.stringToSlice(name), "$monitor"))
+            try std.testing.expect(std.mem.findScalar(Air.Inst.Index, main, call) != null);
+    }
+}
+
 test "§3.4.2 a parameter outside its declared range is E0361" {
     try expectCode(
         \\module m(p); inout p; electrical p;

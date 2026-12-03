@@ -25,7 +25,10 @@
 //! The old tables are read as the new side writes them: the rows of an
 //! instance `elab.rulings` `drops` (an unselected generate arm, §6.6.2)
 //! are left out, and an array's per-element held rows (`held x[0]`) are
-//! the one row `held x`.
+//! the one row `held x`. An old `held $rng.<k>.seed`/`.ready` pair, the
+//! §9.13 seed of a constant-seeded call site, is left out: the new device
+//! keeps that state per call site (`codegen/zig/random.zig`), and
+//! diff-codegen compares it.
 //! A codes or tables disagreement the LRM settles for the new side is a
 //! line of `lower.rulings` (`settle.Rulings`), whose expected result is
 //! the new side's codes, comma-separated, or its tables' difference:

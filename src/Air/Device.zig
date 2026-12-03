@@ -83,6 +83,9 @@ table_samples: std.ArrayList(u32) = .empty,
 noise: std.MultiArrayList(Noise) = .empty,
 /// §9.17 the kernel-control slots the host reads after an accepted step.
 kernel: Kernel = .{},
+/// §5.10.3.3 the timers whose start or period something assigns after the
+/// event was judged.
+timers: std.ArrayList(Timer) = .empty,
 /// §12 every user system function or task call (a VPI systf), in source
 /// order: its name and its `call` (whose callee is `user_callee`).
 systf: std.MultiArrayList(Display) = .empty,
@@ -310,6 +313,11 @@ pub const Noise = struct {
     pub const Kind = enum(u8) { thermal, flicker, table, table_log, ac_stim };
 };
 
+/// §5.10.3.3 one `timer()` `call`, and the real slots that hold its start and
+/// period as they are when the analog blocks end: what its next event is
+/// scheduled from. The call's own arguments are what the event was judged by.
+pub const Timer = struct { call: Air.Inst.Index, start: Air.Inst.Index, period: Air.Inst.Index };
+
 /// §9.17 each running request's slot, null when the design makes none:
 /// `$bound_step`'s smallest step and `$discontinuity`'s smallest degree
 /// (+inf when no call ran), VerA's `$vera_reject_step` retry time (+inf),
@@ -344,6 +352,7 @@ comptime {
     assert(@sizeOf(Node.Index) == 4);
     assert(@sizeOf(Branch.Index) == 4);
     assert(@sizeOf(Array) == 8);
+    assert(@sizeOf(Timer) == 12);
 }
 
 /// Frees every table.
@@ -360,6 +369,7 @@ pub fn deinit(d: *Device, gpa: Allocator) void {
     d.limit_sites.deinit(gpa);
     if (d.limit_seed) |t| gpa.free(t);
     d.noise.deinit(gpa);
+    d.timers.deinit(gpa);
     d.systf.deinit(gpa);
     d.flows.deinit(gpa);
     d.table_samples.deinit(gpa);

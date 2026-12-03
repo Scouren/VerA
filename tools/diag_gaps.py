@@ -11,7 +11,7 @@ In: `lib/std/vams/Diag/codes.zon` (the catalogue), `src/**` and `lib/**` (raise
 sites), `tests/conformance/tests/**` and `tests/conformance/vera/{rtlil,osdi,
 beh_verilog,host}` (fixture `//!` directives), `tests/conformance/vera/ledger/
 OBLIGATIONS*.tsv` (the AMS and IEEE 1364 requirement ledgers), `tools/vera.xfail`
-and `tests/conformance/vera/xfail` (named unsup evidence), `tools/diag_gaps.xfail`
+and `tests/suite.xfail` (named unsup evidence), `tools/diag_gaps.xfail`
 (this script's own known misses). Out: a per-clause verdict table (`report`), a
 gated pass/fail (`check`), or a refreshed `OBLIGATIONS-1364.tsv` seed (`ledger`).
 
@@ -37,11 +37,13 @@ SUBMODULE = ROOT / "tests/conformance"
 DEFAULT_LEDGER_DIR = SUBMODULE / "vera/ledger"
 CLAUSES_DIR = SUBMODULE / "vera/clauses"
 FIXTURE_ROOTS = (SUBMODULE / "tests", SUBMODULE / "vera/rtlil", SUBMODULE / "vera/osdi",
-                  SUBMODULE / "vera/beh_verilog", SUBMODULE / "vera/host")
+                  SUBMODULE / "vera/beh_verilog", SUBMODULE / "vera/host",
+                  ROOT / "tests/refused")  # VerA's own refusals; fixture_files skips a missing root
 CODES_ZON = ROOT / "lib/std/vams/Diag/codes.zon"
 RAISE_ROOTS = (ROOT / "lib", ROOT / "src")
-RAISE_SKIP = (ROOT / "lib/std/vams/Diag", ROOT / "lib/diag/codes")
-VERA_XFAIL = SUBMODULE / "vera/xfail"
+RAISE_SKIP = (ROOT / "lib/std/vams/Diag", ROOT / "lib/diag")  # both catalogues (the old one until C4)
+TEST_ROOT = re.compile(r"(?:^|_)tests?\.zig$")  # test.zig, tests.zig, x_test.zig: no raise sites
+VERA_XFAIL = ROOT / "tests/suite.xfail"  # suite-root paths: tests/verilog/16_sdf/x.v
 TOOLS_XFAIL = ROOT / "tools/vera.xfail"
 DIAG_XFAIL = ROOT / "tools/diag_gaps.xfail"
 LRM_PDF = ROOT / "docs/specification/VAMS-LRM-2023.pdf"
@@ -147,6 +149,8 @@ def source_files():
                 continue
             if any(skip in path.parents for skip in RAISE_SKIP):
                 continue
+            if TEST_ROOT.search(path.name):
+                continue
             yield path
 
 
@@ -197,7 +201,7 @@ def wording_hits(raises, codes):
 # (research/diagcodes.md §1.4)
 # ---------------------------------------------------------------------------
 
-NUMBERED = re.compile(r"^[0-9A-H](?:\.[0-9]+)*$")
+NUMBERED = re.compile(r"^(?:[0-9]+|[A-H])(?:\.[0-9]+)*$")
 
 
 def fixture_files():
@@ -215,11 +219,15 @@ def directive_lines(path):
 
 
 def scan_fixtures():
-    """(uses, cites): uses[spelling] = [path, ...] from reject/reject-only/
-    reject-run/warn; cites[path] = [(std, clause), ...] from lrm/inherited
-    (+ -reject variants). `std` is "ams" for `lrm`, "v2005" for `inherited`."""
+    """(uses, cites, demands): uses[spelling] = [path, ...] from reject/
+    reject-only/reject-run/warn; demands[spelling] the same from the three
+    verdict lines only (what `conform` judges; `warn` is VerA's alone);
+    cites[path] = [(std, clause), ...] from lrm/inherited (+ -reject
+    variants), every numbered clause of an `inherited` line. `std` is "ams"
+    for `lrm`, "v2005" for `inherited`."""
     uses = collections.defaultdict(list)
     cites = collections.defaultdict(list)
+    demands = collections.defaultdict(list)
     for path in fixture_files():
         rel = str(path.relative_to(ROOT)) if path.is_relative_to(ROOT) else str(path)
         for directive in directive_lines(path):
@@ -229,15 +237,18 @@ def scan_fixtures():
                 for token in rest.split():
                     if CODE_RE.match(token):
                         uses[token].append(rel)
+                        if word != "warn":
+                            demands[token].append(rel)
             elif word in ("lrm", "lrm-reject"):
                 clause = rest.split(":", 1)[0].strip()
                 if clause:
                     cites[rel].append(("ams", clause))
             elif word in ("inherited", "inherited-reject"):
-                tokens = [t for t in rest.split() if NUMBERED.match(t) and t != "1364"]
-                if tokens:
-                    cites[rel].append(("v2005", tokens[-1]))
-    return uses, cites
+                for token in rest.replace(",", " ").split():
+                    token = token.partition(":")[0]
+                    if NUMBERED.match(token) and token != "1364":
+                        cites[rel].append(("v2005", token))
+    return uses, cites, demands
 
 
 # ---------------------------------------------------------------------------
@@ -259,7 +270,7 @@ def read_path_xfail(path):
 
 def listed_unsup(name, vera_xfail, tools_xfail):
     """True when some xfail reason names `name` and that line's path exists."""
-    for xfail, base in ((vera_xfail, SUBMODULE), (tools_xfail, ROOT)):
+    for xfail, base in ((vera_xfail, SUBMODULE), (tools_xfail, SUBMODULE / "tests")):
         for path, reason in xfail.items():
             if name in reason and (base / path).exists():
                 return True
@@ -609,13 +620,14 @@ class Model:
     maps "ams"/"v2005" to a ledger dict (empty, never missing, when a
     standard's file does not exist yet)."""
 
-    def __init__(self, codes, raises, unknown, uses, cites, ledgers,
+    def __init__(self, codes, raises, unknown, uses, cites, demands, ledgers,
                  vera_xfail, tools_xfail, clause_kinds_map, ledger_missing):
         self.codes = codes
         self.raises = raises
         self.unknown = unknown
         self.uses = uses
         self.cites = cites
+        self.demands = demands
         self.ledgers = ledgers
         self.vera_xfail = vera_xfail
         self.tools_xfail = tools_xfail
@@ -627,7 +639,7 @@ class Model:
     def build(cls, ledger_dir=DEFAULT_LEDGER_DIR):
         codes = read_codes(CODES_ZON)
         raises, unknown = scan_raises(set(codes))
-        uses, cites = scan_fixtures()
+        uses, cites, demands = scan_fixtures()
         ledgers, missing = {}, set()
         for std, name in (("ams", "OBLIGATIONS.tsv"), ("v2005", "OBLIGATIONS-1364.tsv")):
             path = ledger_dir / name
@@ -636,7 +648,7 @@ class Model:
             else:
                 ledgers[std] = {}
                 missing.add(std)
-        return cls(codes, raises, unknown, uses, cites, ledgers,
+        return cls(codes, raises, unknown, uses, cites, demands, ledgers,
                     read_path_xfail(VERA_XFAIL), read_path_xfail(TOOLS_XFAIL),
                     clause_kinds(), missing)
 
@@ -735,7 +747,7 @@ class Model:
             if row.kind == "unsup" and name not in self.uses and not listed_unsup(name, self.vera_xfail, self.tools_xfail):
                 g["unlisted"].add(name)
         shared = SUBMODULE / "tests"
-        for name, paths in self.uses.items():
+        for name, paths in self.demands.items():
             row = self.codes.get(name)
             if row is None or row.kind not in ("unsup", "limit", "lint", "ice"):
                 continue
@@ -743,7 +755,7 @@ class Model:
                 if (ROOT / path).is_relative_to(shared):
                     g["misuse"].add(path)
         for name, row in live.items():
-            if row.kind != "rule" or name not in self.uses:
+            if row.kind != "rule" or name not in self.uses or row.std == "vera":
                 continue
             clauses = row_clauses(row)
             if not clauses:
@@ -754,7 +766,7 @@ class Model:
                     g["cite"].add(path)
         for name, row in live.items():
             for s, c in row_clauses(row):
-                if s in self.ledger_missing:
+                if s == "vera" or s in self.ledger_missing:  # VERA: no denominator (diagcodes §1.2)
                     continue
                 ledger = self.ledgers.get(s, {})
                 has_sentence = any(rid.partition(":")[0] == c and "-" in r["pol"] and r["kind"] != "non-normative"
@@ -1082,6 +1094,84 @@ class SyntheticWorld(unittest.TestCase):
         self.assertIn("dead", new)  # E0001 is still unlisted in this xfail
 
 
+class ScanScope(unittest.TestCase):
+    """DG1's corrections b-f (research/plan/diag-gaps.md DG1), one synthetic
+    world, every expected gate written by hand."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.tmp.cleanup)
+        root = Path(cls.tmp.name)
+        lib = root / "lib"; lib.mkdir()
+        fixtures = root / "tests"; fixtures.mkdir()
+        ledger_dir = root / "ledger"; ledger_dir.mkdir()
+        clauses_dir = root / "clauses"; clauses_dir.mkdir()
+        codes_zon = root / "codes.zon"
+        codes_zon.write_text(
+            ".{\n"
+            + "".join(
+                f'    .{n} = .{{\n        .kind = .{k},\n'
+                f'        .std = .{s},\n        .clause = "{c}",\n    }},\n'
+                for n, k, s, c in (
+                    ("E9003", "rule", "ams", "A.1"), ("W9001", "lint", "ams", "A.1"),
+                    ("E9004", "rule", "v2005", "17.2"), ("E9005", "unsup", "ams", "A.1"),
+                    ("E9006", "rule", "vera", "lte"), ("E9007", "unsup", "ams", "A.1"),
+                )
+            )
+            + "}\n"
+        )
+        # b: a file-scope table in a test root is not a raise site.
+        (lib / "x_test.zig").write_text("const owed = .{ .E9003 };\n")
+        (lib / "stage.zig").write_text("fn f() void { s.fail(.E9004); s.fail(.E9006); s.fail(.W9001); }\n")
+        # c: `warn` is not a verdict line; `reject` is.
+        (fixtures / "w.va").write_text("//! warn W9001\nmodule w; endmodule\n")
+        (fixtures / "w2.va").write_text("//! reject W9001\nmodule w2; endmodule\n")
+        # d: a two-digit IEEE chapter, and not only the line's last clause.
+        (fixtures / "v.v").write_text("//! inherited IEEE 1364-2005 17.2 19.4\n//! reject E9004\nmodule v; endmodule\n")
+        # e: a VERA row has no ledger and no citation word.
+        (fixtures / "t.va").write_text("//! lrm 2.9\n//! reject E9006\nmodule t; endmodule\n")
+        # f: both lists' paths resolve against the suite (the harness's base).
+        (fixtures / "u.va").write_text("module u; endmodule\n")
+        (fixtures / "verilog-a").mkdir()
+        (fixtures / "verilog-a" / "y.va").write_text("module y; endmodule\n")
+        suite_xfail = root / "suite.xfail"
+        suite_xfail.write_text("tests/u.va # needs E9005\n")
+        tools_xfail = root / "vera.xfail"
+        tools_xfail.write_text("verilog-a/y.va # needs E9007\n")
+        (ledger_dir / "OBLIGATIONS.tsv").write_text(
+            "# id\thash\tmodal\tpol\tkind\toracle\ttext\nA.1:1\th1\tshall\t-\t-\t?\tt1\n")
+        (ledger_dir / "OBLIGATIONS-1364.tsv").write_text(
+            "# id\thash\tmodal\tpol\tkind\toracle\ttext\n17.2:1\th1\tshall\t-\t-\t?\tt1\n")
+        patched = {
+            "CODES_ZON": codes_zon, "RAISE_ROOTS": (lib,), "RAISE_SKIP": (),
+            "FIXTURE_ROOTS": (fixtures,), "VERA_XFAIL": suite_xfail,
+            "TOOLS_XFAIL": tools_xfail, "CLAUSES_DIR": clauses_dir, "SUBMODULE": root,
+        }
+        saved = {k: globals()[k] for k in patched}
+        cls.addClassCleanup(globals().update, saved)
+        globals().update(patched)
+        cls.gates = Model.build(ledger_dir).gates()
+        cls.tests = fixtures
+
+    def test_b_a_test_root_table_is_not_a_raise_site(self):
+        self.assertIn("E9003", self.gates["dead"])
+
+    def test_c_misuse_counts_only_verdict_lines(self):
+        self.assertEqual(self.gates["misuse"], {str(self.tests / "w2.va")})
+
+    def test_d_a_two_digit_inherited_clause_is_cited(self):
+        self.assertNotIn(str(self.tests / "v.v"), self.gates["cite"])
+
+    def test_e_a_vera_row_is_judged_by_neither_cite_nor_nospec(self):
+        self.assertNotIn(str(self.tests / "t.va"), self.gates["cite"])
+        self.assertNotIn("E9006", self.gates["nospec"])
+
+    def test_f_both_xfail_lists_resolve_against_the_suite(self):
+        self.assertNotIn("E9005", self.gates["unlisted"])
+        self.assertNotIn("E9007", self.gates["unlisted"])
+
+
 class RealTreePlantedGaps(unittest.TestCase):
     """Layer 2 (§1.7): a planted gap on the real tree, in memory — never
     written to disk, never touching tests/conformance."""
@@ -1103,6 +1193,11 @@ class RealTreePlantedGaps(unittest.TestCase):
         model.codes = dict(model.codes)
         model.codes["planted_dead"] = Row(name="planted_dead", kind="rule", std="ams", clause="A.1", also="", severity="err")
         self.assertIn("planted_dead", model.gates()["dead"])
+
+    def test_no_retired_row_is_dead(self):
+        # DG1 a: the old catalogue table (lib/diag/code.zig) is not a raise site.
+        retired = {n for n, r in self.model.codes.items() if r.kind == "retired"}
+        self.assertEqual(self.model.gates()["dead"] & retired, set())
 
     def test_the_bag_add_raise_form_is_not_mistaken_for_dead(self):
         # red-first #2: narrow scan_raises to a specific call-form regex and
@@ -1129,7 +1224,7 @@ def load_tests(loader, standard_tests, pattern):
     # Only this module's own cases, never argparse's or conformance.py's
     # (the module's import at top of file would otherwise pull them in).
     suite = unittest.TestSuite()
-    for case in (LedgerHashReset, SyntheticWorld, RealTreePlantedGaps):
+    for case in (LedgerHashReset, SyntheticWorld, ScanScope, RealTreePlantedGaps):
         suite.addTests(loader.loadTestsFromTestCase(case))
     return suite
 

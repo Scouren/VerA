@@ -39,6 +39,9 @@ pub fn declare(s: *Sema, unit: *Unit) Allocator.Error!void {
     var at: usize = 0;
     // The root's rows whose default reads a parameter.
     var derived: std.ArrayList(struct { Device.Param.Index, Vir.Body }) = .empty;
+    // The old `lowerParams`: the root's system aliases other than
+    // `$mfactor`'s come first (`$mfactor`'s last, `mfactorAlias`).
+    try systemAliases(s, unit, .geometry);
     for ([_]Vir.Body{ unit.module.params, unit.module.body }) |b| for (vir.body(b)) |i| {
         // A.7.1 a specify block's specparams: local rows of their folded
         // values, in declaration order (the old flattener's).
@@ -50,10 +53,6 @@ pub fn declare(s: *Sema, unit: *Unit) Allocator.Error!void {
                 const row = try addRow(s, unit, vir.string(p.name), p, .unspecified, value, sp.toRef());
                 try unit.binds.put(s.arena, decl.canonical(vir, sp), .{ .param = row });
             }
-            continue;
-        }
-        if (vir.instructions.items(.tag)[@backingInt(i)] == .aliasparam) {
-            try systemAlias(s, unit, i);
             continue;
         }
         if (vir.instructions.items(.tag)[@backingInt(i)] != .param) continue;
@@ -105,7 +104,7 @@ fn checkType(s: *Sema, unit: *Unit, i: Inst.Index, p: Inst.Param) Allocator.Erro
 /// a hierarchical system parameter is a card row of Table 9-29's top-level
 /// value, and the root's reads of the parameter read it (the old
 /// `aliasSystemParam`); a later alias names the same row.
-fn systemAlias(s: *Sema, unit: *Unit, i: Inst.Index) Allocator.Error!void {
+fn systemAlias(s: *Sema, unit: *Unit, i: Inst.Index, which: AliasKind) Allocator.Error!void {
     if (unit.prefix.len != 0) return;
     const vir = unit.vir;
     const a = decl.payloadOf(vir, Inst.Aliasparam, i);
@@ -148,8 +147,10 @@ fn addRow(s: *Sema, unit: *Unit, name: []const u8, p: Inst.Param, declared: Devi
     try s.device.params.append(s.gpa, .{
         .name = try ip.getString(s.gpa, try std.fmt.allocPrint(s.arena, "{s}{s}", .{ unit.prefix, name })),
         .ty = ty,
-        // §3.4.5 a localparam and a specparam are no card value.
-        .local = p.flags.local or p.flags.kind != .parameter or unit.prefix.len != 0,
+        // §3.4.5 a localparam and a specparam are no card value; nor is a
+        // root parameter a defparam set (the old `applyTopDefparams`).
+        .local = p.flags.local or p.flags.kind != .parameter or unit.prefix.len != 0 or
+            s.zcu.defparams.contains(.{ .instance = unit.instance, .name = try ip.getString(s.gpa, unit.vir.string(p.name)) }),
         .default = value,
         .ranges_start = ranges_start,
         .ranges_len = @intCast(s.device.ranges.items.len - ranges_start),

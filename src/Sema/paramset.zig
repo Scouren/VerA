@@ -153,7 +153,7 @@ fn select(s: *Sema, file: Zcu.File.Index, src: Inst.Ref, name: InternPool.String
     }
     // "applied in order until a unique paramset has been selected".
     for ([_]TieRule{ .un_overridden, .ranged_locals, .unconnected_ports }) |rule|
-        if (live.items.len > 1) try tieBreak(s, file, src, givens, &live, rule);
+        if (live.items.len > 1) try tieBreak(s, file, src, givens, dps, &live, rule);
     if (live.items.len == 0) {
         try s.fail(.E0911, file, src, "`{s}`: no paramset named `{s}` admits these parameter values", .{ instanceName(s.zcu, file, src), shown });
         return null;
@@ -281,9 +281,37 @@ fn matches(env: *Env, v: Const, r: Inst.ValueRange) Allocator.Error!?bool {
     return above.isTrue() and below.isTrue();
 }
 
+/// §6.4.2 how many of a paramset's overridable parameters no value binds
+/// (the old `parameterBinding`): an ordered or named value that is there
+/// (an empty `.a()` binds nothing), a named one under an alias (§3.4.7),
+/// or a defparam.
+fn unOverridden(s: *Sema, vir: *const Vir, body: Vir.Body, givens: []const walk.Given, dps: []const defparam.Dp) Allocator.Error!i64 {
+    var env: Env = try .init(s.gpa, s.arena, &s.zcu.intern_pool, vir, &.{body});
+    defer env.deinit();
+    var bound: std.AutoHashMapUnmanaged(Inst.Index, void) = .empty;
+    var ordered: u32 = 0;
+    for (givens) |g| {
+        const p = if (g.name == .empty) ordered: {
+            defer ordered += 1;
+            var n: u32 = 0;
+            for (env.positions.keys()) |q| if (walk.isOverridable(vir, q)) {
+                if (n == ordered) break :ordered q;
+                n += 1;
+            };
+            continue;
+        } else env.named(s.zcu.intern_pool.stringToSlice(g.name)) orelse continue;
+        if (g.value != .none) try bound.put(s.arena, p, {});
+    }
+    for (dps) |dp| try bound.put(s.arena, env.named(dp.name) orelse continue, {});
+    var n: i64 = 0;
+    for (env.positions.keys()) |p| n += @intFromBool(walk.isOverridable(vir, p) and !bound.contains(p));
+    assert(n <= env.positions.count());
+    return n;
+}
+
 /// Applies one tie-breaking rule: scores each surviving candidate and keeps
 /// the minimum (a "greatest" rule negates its count).
-fn tieBreak(s: *Sema, file: Zcu.File.Index, src: Inst.Ref, givens: []const walk.Given, live: *std.ArrayList(Zcu.Decl), rule: TieRule) Allocator.Error!void {
+fn tieBreak(s: *Sema, file: Zcu.File.Index, src: Inst.Ref, givens: []const walk.Given, dps: []const defparam.Dp, live: *std.ArrayList(Zcu.Decl), rule: TieRule) Allocator.Error!void {
     assert(live.items.len <= s.zcu.paramsets.items.len);
     assert(live.items.len > 1);
     const zcu = s.zcu;
@@ -293,22 +321,7 @@ fn tieBreak(s: *Sema, file: Zcu.File.Index, src: Inst.Ref, givens: []const walk.
         const decl = payloadOf(vir, Inst.Paramset, zcu.declRow(ps).inst);
         score.* = switch (rule) {
             // "the fewest number of un-overridden parameters".
-            .un_overridden => blk: {
-                var n: i64 = 0;
-                var ordered: u32 = 0;
-                for (givens) |g| ordered += @intFromBool(g.name == .empty);
-                var k: u32 = 0;
-                for (vir.body(decl.body)) |p| {
-                    if (vir.instructions.items(.tag)[@backingInt(p)] != .param or !walk.isOverridable(vir, p)) continue;
-                    defer k += 1;
-                    const pn = vir.string(payloadOf(vir, Inst.Param, p).name);
-                    const given = k < ordered or for (givens) |g| {
-                        if (g.name != .empty and std.mem.eql(u8, zcu.intern_pool.stringToSlice(g.name), pn)) break true;
-                    } else false;
-                    n += @intFromBool(!given);
-                }
-                break :blk n;
-            },
+            .un_overridden => try unOverridden(s, vir, decl.body, givens, dps),
             // "the greatest number of local parameters with specified ranges".
             .ranged_locals => blk: {
                 var n: i64 = 0;

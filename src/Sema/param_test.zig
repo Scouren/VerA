@@ -58,6 +58,31 @@ fn paramDefault(comptime body: []const u8, name: []const u8) !f64 {
     return error.TestUnexpectedResult; // else: no parameter row of that name
 }
 
+/// The card rows of `body` in order, each as `name` or `name local`.
+fn expectRows(comptime body: []const u8, want: []const []const u8) !void {
+    const gpa = std.testing.allocator;
+    const src: [:0]const u8 = prelude ++ body;
+    var ast = try vams.Ast.parse(gpa, src, .{});
+    defer ast.deinit(gpa);
+    try std.testing.expectEqual(@as(usize, 0), ast.errors.len);
+    var vir = try vams.AstGen.generate(gpa, &ast, .{});
+    defer vir.deinit(gpa);
+    var zcu: Zcu = try .init(gpa);
+    defer zcu.deinit();
+    _ = try zcu.addFile("test.va", vir, 0);
+    try Sema.elaborate(&zcu, .{ .roots = .first });
+    var analysis = try Sema.analyze(&zcu);
+    defer if (analysis) |*a| a.deinit(gpa);
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, zcu.failed.items(.code));
+    const d = &(analysis orelse return error.TestUnexpectedResult).device;
+    try std.testing.expectEqual(want.len, d.params.len);
+    var buf: [64]u8 = undefined;
+    for (want, d.params.items(.name), d.params.items(.local)) |w, n, local| {
+        const got = try std.fmt.bufPrint(&buf, "{s}{s}", .{ zcu.intern_pool.stringToSlice(n), if (local) " local" else "" });
+        try std.testing.expectEqualStrings(w, got);
+    }
+}
+
 /// Every `(name, want)` row of one module checks against `paramDefault`.
 fn expectDefaults(comptime body: []const u8, want: []const struct { []const u8, f64 }) !void {
     for (want) |w| try std.testing.expectEqual(w[1], try paramDefault(body, w[0]));
@@ -170,4 +195,51 @@ test "IEEE 1364-2005 §12.2 `$clog2` of an untyped parameter reads its override'
         \\  analog I(p) <+ V(p);
         \\endmodule
     , &.{.{ "u.d", 64 }});
+}
+
+test "§6.4.2 an empty `.a()` overrides nothing: the tie-break picks the paramset with fewer un-overridden parameters" {
+    // hierarchy_empty_paramset_tie.va: counting `a` would pick the first (k = 10).
+    try expectDefaults(
+        \\module top(p); inout p; electrical p;
+        \\  bin #(.a(), .b(4.0)) u(p);
+        \\endmodule
+        \\paramset bin leaf;
+        \\  parameter real a = 1.0, b = 2.0;
+        \\  .k = 10.0;
+        \\endparamset
+        \\paramset bin leaf;
+        \\  parameter real b = 2.0, c = 3.0;
+        \\  aliasparam a = b;
+        \\  localparam integer selector = 1 from [0:2];
+        \\  .k = 20.0;
+        \\endparamset
+        \\module leaf(p); inout p; electrical p;
+        \\  parameter real k = 1.0;
+        \\  analog I(p) <+ k * V(p);
+        \\endmodule
+    , &.{.{ "u.k", 20 }});
+}
+
+test "IEEE 1364-2005 §12.2.1 a root parameter a defparam sets is no card value" {
+    // defparam_upward_collect_first.va's `gt` (the old `applyTopDefparams`).
+    try expectRows(
+        \\module top(p); inout p; electrical p;
+        \\  parameter real gt = 1.0;
+        \\  c u();
+        \\  analog I(p) <+ gt * V(p);
+        \\endmodule
+        \\module c; defparam top.gt = 2.0; analog begin end endmodule
+    , &.{"gt local"});
+}
+
+test "§3.4.7/§9.18 the root's system aliases: `$mfactor`'s row last, the others first" {
+    // operating_point_report_attributes.va (the old `lowerParams` order).
+    try expectRows(
+        \\module top(p); inout p; electrical p;
+        \\  aliasparam m = $mfactor;
+        \\  parameter real r = 1k;
+        \\  aliasparam x = $xposition;
+        \\  analog I(p) <+ V(p) / r;
+        \\endmodule
+    , &.{ "x", "r", "m" });
 }

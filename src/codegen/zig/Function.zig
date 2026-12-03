@@ -148,7 +148,7 @@ pub fn planFlow(dg: *DeclGen) Error!void {
     const datas = air.instructions.items(.data);
     for (tags, datas, 0..) |tag, data, i| {
         var ops: Liveness.Operands = .{};
-        ops.collect(air.*, tag, data, false);
+        ops.collect(air.*, tag, data, null, null);
         for (ops.slice()) |o| if (o.toIndex()) |oi| {
             const k = @backingInt(oi);
             dg.reads[k] = @min(dg.reads[k] + 1, 2);
@@ -545,7 +545,7 @@ fn hoistArgs(f: *Function, i: Inst.Index, seen: []bool, rendered: []bool, n: *u3
         return;
     }
     var ops: Liveness.Operands = .{};
-    ops.collect(air.*, tag, data, false);
+    ops.collect(air.*, tag, data, .core, f.dg.ip);
     for (ops.slice()) |o| if (o.toIndex()) |oi| try hoistArgs(f, oi, seen, rendered, n);
     if (tag == .cond_br) {
         const x = air.extraData(Air.CondBr, data.pl_op.payload);
@@ -581,7 +581,7 @@ fn treeInst(f: *Function, i: Inst.Index, rendered: []bool, n: *u32) Error!void {
         else => {}, // else: `ops.collect` below reads its operands by class
     }
     var ops: Liveness.Operands = .{};
-    ops.collect(air.*, tag, data, false);
+    ops.collect(air.*, tag, data, .core, f.dg.ip);
     for (ops.slice()) |o| if (o.toIndex()) |oi| try treeInst(f, oi, rendered, n);
     switch (tag) {
         .cond_br => {
@@ -700,6 +700,7 @@ fn genInst(f: *Function, inst: Inst.Index) Error!void {
             try f.print(" _ = &s{d};", .{i});
         },
         .assign => {
+            if (f.phase == .noise and f.dg.noise_skip[i]) return;
             const slot = data.bin_op.lhs.toIndex().?;
             if (f.arrayOf(f.dg.air.typeOfIndex(f.dg.ip, slot)) != null) return f.assignArray(slot, data.bin_op.rhs);
             try f.line();

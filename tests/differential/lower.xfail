@@ -2,19 +2,16 @@ spice/primitive_segment_discipline.va codes: old {}, new E0512 (E0512: a port ac
 spice/spice_passive_primitives.va codes: old {}, new E0512 (E0512: a port access of an instance's port (`<u.p>`) is not lowered by Sema yet)
 verilog-a/annex_a_syntax/branch_array.va codes: old {}, new E0351 (E0351: the net was not declared with a range)
 verilog-a/annex_a_syntax/pattern_empty_element_rejected.va codes: old E0894, new {}
-verilog-a/ch02_lexical/attribute_block_item_and_function_port.va tables row 2: old `param g real = 3e0`, new `contrib flow direct br0 p n`
 verilog-a/ch03_data_types/array_bound_not_constant_rejected.va codes: old E0308, new E0352 (E0352: an array bound is not constant)
 verilog-a/ch03_data_types/array_extra_subscript_rejected.va codes: old E0356, new E0309 (E0309: 2 subscripts for 1 dimensions)
 verilog-a/ch03_data_types/array_past_2_20_elements.va codes: old {}, new E0512,E1015 (E1015: the array has 1048577 elements, past 65536)
 verilog-a/ch03_data_types/assignment_pattern_replication.va codes: old {}, new E0349 (E0349: initialising array parameter `steps`)
 verilog-a/ch03_data_types/assignment_pattern_variable.va codes: old {}, new E0313,E0512 (E0512: `pattern` is not lowered by Sema yet)
-verilog-a/ch03_data_types/desc_units_parameter_rows.va tables row 8: old `param vb real = 5e-1`, new `contrib flow direct br0 p n`
 verilog-a/ch03_data_types/dynamic_multidim_order.va codes: old {}, new E0313,E0512 (E0512: `a whole array read as a value` is not lowered by Sema yet)
 verilog-a/ch03_data_types/dynamic_multidim_parameter_index.va codes: old {}, new E0512 (E0512: an array of more than 8 dimensions)
 verilog-a/ch03_data_types/nodeset_hierarchical_not_constant_rejected.va codes: old E0365, new {}
 verilog-a/ch03_data_types/nodeset_not_constant.va codes: old E0365, new {}
 verilog-a/ch03_data_types/nonconstant_array_dimension.va codes: old E0308,E0309, new E0352,E0512 (E0352: an array bound is not constant)
-verilog-a/ch03_data_types/parameter_units_are_documentation.va tables row 4: old `param vb real = 5e-1`, new `contrib flow direct br0 p n`
 verilog-a/ch03_data_types/port_branch_on_internal_net_rejected.va codes: old E0372, new {}
 verilog-a/ch03_data_types/real_scalar_is_not_indexable_rejected.va codes: old E0309, new E0512 (E0512: a bit or part select of a scalar is not lowered by Sema yet)
 verilog-a/ch03_data_types/vector_branches.va codes: old {}, new E0512 (E0512: an access of a name with no node)
@@ -65,7 +62,6 @@ verilog-a/ch05_analog_behavior/hierarchical_reference_to_a_variable_rejected.va 
 verilog-a/ch05_analog_behavior/hierarchical_switch_branch_rejected.va codes: old E0439, new {}
 verilog-a/ch05_analog_behavior/hierarchical_unnamed_branch_reference.va codes: old {}, new E0512 (E0512: an access of a select or a hierarchical name is not lowered by Sema yet)
 verilog-a/ch05_analog_behavior/named_block_local_by_hierarchical_name.va codes: old {}, new E0901 (E0901: `myscope.p2` names nothing in the elaborated design)
-verilog-a/ch05_analog_behavior/named_block_locals.va tables row 1: old `param scale real = 2e0`, new `contrib flow direct br0 p gnd`
 verilog-a/ch05_analog_behavior/parallel_instances_own_unnamed_branch.va codes: old {}, new E0512 (E0512: an access of a select or a hierarchical name is not lowered by Sema yet)
 verilog-a/ch05_analog_behavior/port_access_hierarchical_instance.va codes: old {}, new E0512 (E0512: a port access of an instance's port (`<u.p>`) is not lowered by Sema yet)
 verilog-a/ch05_analog_behavior/port_access_hierarchical_potential_source.va codes: old {}, new E0512 (E0512: a port access of an instance's port (`<u.p>`) is not lowered by Sema yet)
@@ -76,7 +72,6 @@ verilog-a/ch05_analog_behavior/timer_body_array_function_controls.va codes: old 
 verilog-a/ch05_analog_behavior/vector_net_index_not_constant_rejected.va codes: old E0352, new E0512 (E0512: an access of a vector element at a run-time index)
 verilog-a/ch06_hierarchy/external_genblk_reference_unsupported.va codes: old E0998, new E0901 (E0901: `genblk1.tag` names nothing in the elaborated design)
 verilog-a/ch06_hierarchy/generate_block_name_found_in_a_parent_module.va codes: old {}, new E0901 (E0901: `gb.k` names nothing in the elaborated design)
-verilog-a/ch06_hierarchy/generate_blocks_same_localparam_name.va codes: old {}, new E0512 (E0512: `a name with no analog binding` is not lowered by Sema yet)
 verilog-a/ch06_hierarchy/hierarchical_contributions_to_named_and_unnamed_branches.va codes: old {}, new E0512 (E0512: an access of a select or a hierarchical name is not lowered by Sema yet)
 verilog-a/ch06_hierarchy/implicit_net_hierarchical_reference_coerced.va codes: old {}, new E0901 (E0901: `ch6_implicit_probe_top.implicit_link` names nothing in the elaborated design)
 verilog-a/ch06_hierarchy/oomr_function_unsupported.va codes: old {}, new E0512 (E0512: `a call` is not lowered by Sema yet)

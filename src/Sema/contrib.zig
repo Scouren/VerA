@@ -55,7 +55,15 @@ pub fn contribute(s: *Sema, b: *Block, x: Inst.Bin, src: Inst.Ref) Allocator.Err
         const fname = vir.string(decl.nameOf(vir, f));
         if (try access.accessOf(s, b, fname)) |g| return s.failRule(.{ .help = if (g == .potential) "use the generic spelling, `potential(...)`" else "use the generic spelling, `flow(...)`" }, .E0501, file, src, "`{s}` is not an access function here: this module declares `{s}`, which hides it (§5.5.1)", .{ fname, fname });
     };
-    const ac = (try access.accessCall(s, b.unit, x.lhs)) orelse return s.fail(.E0408, file, src, "", .{});
+    // An access call (the generic spelling included), or `name(...)` for
+    // a name no discipline binds, which `access.target` judges (E0501).
+    const ac: access.AccessCall = (try access.accessCall(s, b.unit, x.lhs)) orelse blk: {
+        if (vir.instructions.items(.tag)[@backingInt(lhs)] != .call) return s.fail(.E0408, file, src, "", .{});
+        const c = decl.payloadOf(vir, Inst.Call, lhs);
+        const callee = c.callee.toIndex() orelse return;
+        if (vir.instructions.items(.tag)[@backingInt(callee)] != .str_ref) return s.fail(.E0408, file, src, "", .{});
+        break :blk .{ .name = vir.string(vir.instructions.items(.data)[@backingInt(callee)].str_tok.start), .args = vir.list(Inst.Ref, c.args) };
+    };
     const name = ac.name;
     if (b.restricted()) |ctx| return s.fail(.E0405, file, src, "not allowed in {s}", .{ctx});
     if (b.in_event) return s.fail(.E0406, file, src, "", .{});

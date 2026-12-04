@@ -1517,3 +1517,22 @@ test "C7: §4.4/§3.6.2/§5.5.1 access functions: generic spelling, discipline m
     defer g.deinit();
     try std.testing.expectEqualSlices(Diag.Code, &.{}, g.codes);
 }
+
+test "C15: §3.4/§6.6.2 a block parameter is a card row; a generate block's localparam a constant" {
+    // Oracle: the old side's rows (desc_units_parameter_rows: a block
+    // `parameter` prints after the module's, by its bare name) and §6.6.2
+    // (only the selected arm's localparam exists, no row).
+    try expectTables(
+        \\module m(p); inout p; electrical p;
+        \\  analog begin : calc parameter real scale = 2.0; I(p) <+ scale * V(p); end
+        \\endmodule
+    , "node p net\nparam scale\ncontrib flow p gnd\n");
+    var o = try lower(
+        \\module m(p); inout p; electrical p; parameter integer sel = 1;
+        \\  if (sel) begin : on localparam real ww = 2.0; analog I(p) <+ ww * V(p); end
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    try std.testing.expect(std.mem.find(u8, o.tables, "param ww") == null);
+}

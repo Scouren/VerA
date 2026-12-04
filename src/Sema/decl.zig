@@ -74,6 +74,9 @@ const Lowering = struct {
                 try control.body(s, &b, payloadOf(vir, Inst.Process, i).body);
                 try main.insts.appendSlice(s.arena, b.insts.items);
             },
+            // §6.6.2 a selected generate block's localparam: a constant in
+            // its scope (the module's own are `param.declare`'s rows).
+            .param => if (s.gen_path.len != 0) try @import("variable.zig").localParam(s, unit, i),
             // §5.2.1 an `analog initial` body runs on the analysis's first
             // evaluation only: guarded by `analog$initial`, which the host answers.
             .analog_initial => {

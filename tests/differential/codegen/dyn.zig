@@ -33,6 +33,7 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const contract = @import("contract");
+const osdi_tables = @import("osdi_dyn").tables;
 /// The family's transcendentals: Gompute's, the rewrite's (`RefOptions.math`).
 const math = @import("std_kernels").math;
 
@@ -90,6 +91,7 @@ pub fn exportDevice(comptime B: type, comptime name: []const u8) void {
         @export(&Run(D, skip).site, .{ .name = "cg_" ++ n ++ "_site" });
         @export(&Facts(D).facts, .{ .name = "cg_" ++ n ++ "_facts" });
         @export(&Facts(D).masks, .{ .name = "cg_" ++ n ++ "_masks" });
+        @export(&Literal(D).literal, .{ .name = "cg_" ++ n ++ "_literal" });
     }
 }
 
@@ -108,6 +110,20 @@ comptime {
 /// `fact_names[i]`, or null past the last.
 fn factName(i: u32) callconv(.c) ?[*:0]const u8 {
     return if (i < facts_n) fact_names[i].ptr else null;
+}
+
+/// `cg_<decl>_literal`: the first difference between the OSDI host tables
+/// `D` carries (`osdi_entries`, `osdi_param_fields`) and the ones the host
+/// derives from its patterns and `Model` (`Tables(D).literal_error`), or
+/// null when they agree or `D` carries neither.
+fn Literal(comptime D: type) type {
+    return struct {
+        // A device with no unknown is no OSDI device (`Tables` asserts one).
+        const text: ?[:0]const u8 = if (contract.nU(D) == 0 or (!@hasDecl(D, "osdi_entries") and !@hasDecl(D, "osdi_param_fields"))) null else if (osdi_tables.Tables(D).literal_error) |m| std.fmt.comptimePrint("{s}", .{m}) else null;
+        fn literal() callconv(.c) ?[*:0]const u8 {
+            return if (text) |t| t.ptr else null;
+        }
+    };
 }
 
 fn Facts(comptime D: type) type {

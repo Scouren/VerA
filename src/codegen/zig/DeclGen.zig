@@ -15,7 +15,7 @@
 //! - `pub fn genFile(dg: *DeclGen, w: *std.Io.Writer) Error!void`
 //! - `pub fn genReturn(dg: *DeclGen, f: *Function) Error!void`
 //! - `pub fn paramName(dg: *const DeclGen, k: u32) []const u8`
-//! - `pub fn nU(dg: *const DeclGen) u32`
+//! - `pub fn nU(dg: *const DeclGen) u32`, `pub fn acDynCols(dg: *DeclGen) Error!?[]const u64`
 //! - `pub fn voltage(dg: *DeclGen, w: *std.Io.Writer, u: u32) Error!void`
 //! - `pub fn fail(dg: *DeclGen, comptime fmt: []const u8, args: anytype) Error`, `pub fn failCode`
 
@@ -769,8 +769,8 @@ test namesIdent {
     try std.testing.expect(!namesIdent("", "S"));
 }
 
-/// The lane tables (`deriv_reads`, `jac_pattern`) and the §5.6.1.2 charge
-/// sites (`n_q`, `q_stamps`, `q_site_pattern`).
+/// The lane tables (`deriv_reads`, `jac_pattern`) and, with a charge site,
+/// the §5.6.1.2 charge sites (`n_q`, `q_stamps`, `q_site_pattern`).
 fn genTables(dg: *DeclGen, w: *std.Io.Writer, p: stamps.Plan) Error!void {
     const d = dg.device;
     const mw = dg.live.mw;
@@ -801,6 +801,8 @@ fn genTables(dg: *DeclGen, w: *std.Io.Writer, p: stamps.Plan) Error!void {
     for (0..p.pattern.len / mw) |r| try dg.print(w, " 0x{f},", .{p.row(@intCast(r))});
     try dg.print(w, " }};\n", .{});
 
+    // Switch Q6: the charge family only with a charge site.
+    if (d.charge_sites.len == 0) return;
     try dg.print(w, "/// §5.6.1.2 the charge sites `q` returns.\npub const n_q: usize = {d};\n", .{d.charge_sites.len});
     try dg.print(w, "pub const q_site_pattern = [n_q]u{d}{{", .{ty});
     for (d.charge_sites.items(.slot)) |slot| try dg.print(w, " 0x{f},", .{dg.live.mask(@backingInt(slot))});
@@ -987,7 +989,8 @@ fn transcendental(air: Air) bool {
     return false;
 }
 
-/// `eval` and `q`, each over one `run`, and `evalQ`, both over one.
+/// `eval` over one `run`; with a charge site `q` over one, and `evalQ`,
+/// both over one.
 fn genEntries(dg: *DeclGen, w: *std.Io.Writer, p: stamps.Plan) Error!void {
     const d = dg.device;
     const st = status.hasStatus(dg);
@@ -998,19 +1001,17 @@ fn genEntries(dg: *DeclGen, w: *std.Io.Writer, p: stamps.Plan) Error!void {
     if (st) try dg.print(w, "    if (inst.vera_status__ != 0) return D.zRowsZero(S);\n", .{});
     try dg.genRun(w, p, .eval);
     try dg.print(w, "    return res;\n}}\n", .{});
+    // Switch Q6: `q` and `evalQ` only with a charge site; a host takes the
+    // charge-free path by `@hasDecl(D, "q")`.
+    if (d.charge_sites.len == 0) return;
     try dg.print(w, "\n/// §5.6.1.2 the charges, one per site.\npub fn q(comptime S: type, x: *const [n_u]S.V, model: *const Model, inst: InstancePtr, sim: contract.SimState) contract.Sites(Self, S) {{\n", .{});
-    if (d.charge_sites.len == 0) {
-        try dg.print(w, "    _ = .{{ x, model, inst, sim }};\n    return .{{}};\n}}\n", .{});
-    } else {
-        if (st) try dg.print(w, "    if (inst.vera_status__ != 0) return {f};\n", .{Sites{ .dg = dg, .zero = true }});
-        try dg.print(w, "    const m = run(S, x, D.zProbe(S, x), model, inst, sim);\n", .{});
-        if (st) try dg.print(w, "    inst.vera_status__ = m.st__;\n    inst.vera_status_args__ = m.sa__;\n    if (inst.vera_status__ != 0) return {f};\n", .{Sites{ .dg = dg, .zero = true }});
-        try dg.print(w, "    return {f};\n}}\n", .{Sites{ .dg = dg, .zero = false }});
-    }
+    if (st) try dg.print(w, "    if (inst.vera_status__ != 0) return {f};\n", .{Sites{ .dg = dg, .zero = true }});
+    try dg.print(w, "    const m = run(S, x, D.zProbe(S, x), model, inst, sim);\n", .{});
+    if (st) try dg.print(w, "    inst.vera_status__ = m.st__;\n    inst.vera_status_args__ = m.sa__;\n    if (inst.vera_status__ != 0) return {f};\n", .{Sites{ .dg = dg, .zero = true }});
+    try dg.print(w, "    return {f};\n}}\n", .{Sites{ .dg = dg, .zero = false }});
     // §5.6.1.2 `evalQ`: `eval`'s rows and `q`'s charges from ONE `run`, so
     // a host never pays two evaluations nor pairs rows and charges of two.
     try dg.print(w, "\n/// `eval` and `q` from one evaluation.\npub fn evalQ(comptime S: type, x: *const [n_u]S.V, model: *const Model, inst: InstancePtr, sim: contract.SimState) struct {{ res: contract.Rows(Self, S), q: contract.Sites(Self, S) }} {{\n", .{});
-    if (d.charge_sites.len == 0) return dg.print(w, "    return .{{ .res = eval(S, x, model, inst, sim), .q = .{{}} }};\n}}\n", .{});
     if (st) try dg.print(w, "    if (inst.vera_status__ != 0) return .{{ .res = D.zRowsZero(S), .q = {f} }};\n", .{Sites{ .dg = dg, .zero = true }});
     try dg.genRun(w, p, .eval_q);
     try dg.print(w, "    return .{{ .res = res, .q = {f} }};\n}}\n", .{Sites{ .dg = dg, .zero = false }});
@@ -1087,16 +1088,7 @@ fn outputType(dg: *const DeclGen, slot: Air.Inst.Index) enum { real, int, other 
 }
 
 fn genAcDyn(dg: *DeclGen, w: *std.Io.Writer, p: stamps.Plan) Error!void {
-    const mw = dg.live.mw;
-    const cols = try dg.arena.alloc(u64, mw);
-    @memset(cols, 0);
-    for (dg.op_sites) |s| switch (s.kind) {
-        .absdelay, .laplace, .zi => for (cols, dg.live.mask(@backingInt(s.call)).words) |*c, m| {
-            c.* |= m;
-        },
-        else => {}, // else: its small-signal response does not depend on frequency
-    };
-    if (std.mem.allEqual(u64, cols, 0) or status.hasStatus(dg)) return;
+    const cols = try acDynCols(dg) orelse return;
     const n = dg.nU();
     var slots: std.Io.Writer.Allocating = .init(dg.arena);
     for (0..n) |r| for (0..n) |c| {
@@ -1109,6 +1101,22 @@ fn genAcDyn(dg: *DeclGen, w: *std.Io.Writer, p: stamps.Plan) Error!void {
     try dg.print(w, " }};\n\n/// Each `ac_dyn_slots` entry's frequency-dependent term at `omega`.\npub fn acDyn(comptime Fw: type, model: *const Model, inst: InstancePtr, x: *const [n_u]f64, sim: contract.SimState, omega: Fw, out: *[ac_dyn_slots.len]std.math.Complex(Fw)) void {{\n    const S = K.ac.Ac(n_u, Fw);\n", .{});
     try dg.genRun(w, p, .ac_dyn);
     try dg.print(w, "    inline for (ac_dyn_slots, 0..) |s, k| out[k] = .{{ .re = res[s / n_u].acRe(s % n_u), .im = res[s / n_u].acIm(s % n_u) }};\n}}\n", .{});
+}
+
+/// The columns a frequency-dependent operator reads (`mw` words), or null
+/// when none does or the device latches a status: `ac_dyn_slots` is every
+/// `jac_pattern` entry in these columns (`genAcDyn`, `host.genTables`).
+pub fn acDynCols(dg: *DeclGen) Error!?[]const u64 {
+    const cols = try dg.arena.alloc(u64, dg.live.mw);
+    @memset(cols, 0);
+    for (dg.op_sites) |s| switch (s.kind) {
+        .absdelay, .laplace, .zi => for (cols, dg.live.mask(@backingInt(s.call)).words) |*c, m| {
+            c.* |= m;
+        },
+        else => {}, // else: its small-signal response does not depend on frequency
+    };
+    if (std.mem.allEqual(u64, cols, 0) or status.hasStatus(dg)) return null;
+    return cols;
 }
 
 /// `run` at `x` into `m`, then `eval`'s rows into `res`; a status this

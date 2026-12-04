@@ -119,11 +119,13 @@ pub fn parseDelayControl(p: *Parse) Error!Node.Index {
 /// The terminal count and output lvalues are A.3.1/A.3.3's.
 pub fn parseGates(p: *Parse) Error!Node.Index {
     const kw = p.tok_i;
-    try p.notice(.gate, kw, 0);
     const tag = p.tokenTag(kw);
     p.tok_i += 1;
     const pull = tag == .keyword_pullup or tag == .keyword_pulldown;
     const shape = gateShape(tag);
+    // W0252 is the logic and pull gates' only: a switch (no strength) is
+    // modelled by the switch network.
+    if (shape.strength) try p.notice(.gate, kw, 0);
     // A.3.1: switches take no strength.
     if (shape.strength and p.tokenTag(p.tok_i) == .l_paren and strengthSide(p.peek(1)) != null) {
         if (pull and p.peek(2) != .comma) {

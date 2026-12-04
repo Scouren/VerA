@@ -195,7 +195,6 @@ verilog-a/ch06_hierarchy/variable_name_stops_at_a_module_boundary_rejected.va rw
 verilog-a/ch08_scheduling/above_initial_event.va rw-zero (air passes) message: stderr: line 25: old `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,gnd) — compiles with @setFloatMode(.strict)`, new `warning: 1 warning(s) emitted`
 verilog-a/ch08_scheduling/analog_event.va rw-zero (air passes) message: stderr: line 18: old `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,gnd) — compiles with @setFloatMode(.strict)`, new `warning: 1 warning(s) emitted`
 verilog-a/ch08_scheduling/cross_wakeup.va rw-zero (air passes) message: stderr: line 16: old `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,gnd) — compiles with @setFloatMode(.strict)`, new `warning: 1 warning(s) emitted`
-verilog-a/ch08_scheduling/elaboration_parameter_sweep.va rw-zero (air passes) location: stderr: line 14: old `   |     - an expression of parameter `g[1].u.scale` is not provably finite`, new `   |     - a computed expression is not provably finite`
 verilog-a/ch08_scheduling/event_state.va rw-zero (air passes) message: stderr: line 17: old `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,gnd) — compiles with @setFloatMode(.strict)`, new `warning: 1 warning(s) emitted`
 verilog-a/ch08_scheduling/explicit_guard.va rw-zero (air passes) message: stderr: line 18: old `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,gnd) — compiles with @setFloatMode(.strict)`, new `warning: 1 warning(s) emitted`
 verilog-a/ch09_system_tasks/acos.va rw-zero (air passes) message: stderr: line 12: old `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,n) — compiles with @setFloatMode(.strict)`, new ``
@@ -309,14 +308,8 @@ verilog-a/exhaustive/indirect_contribution.va rw-zero (air passes) location: std
 verilog-a/exhaustive/internal_node.va rw-lower (analog lowering): stderr: line 34: old ``, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,mid) — compiles with @setFloatMode(.strict)`
 verilog-a/exhaustive/resistor.va rw-lower (analog lowering): stderr: line 35: old ``, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,n) — compiles with @setFloatMode(.strict)`
 verilog-ams/annex_a_syntax/analog_initial.va rw-zero (air passes) message: stderr: line 2: old `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,gnd) — compiles with @setFloatMode(.strict)`, new ``
-verilog-ams/annex_a_syntax/concatenation_as_switch_terminal.va rw-codegen (run): stderr: line 28: old `warning[W0252]: gate primitive accepted, and it computes nothing: pullup primitive`, new ``
 verilog-ams/annex_a_syntax/drive_strength_unsupported.va rw-lower (analog lowering): stderr: line 5: old `  x[w] = 1.000000e0`, new `  x[w] = 0.000000e0`
 verilog-ams/annex_a_syntax/output_variable_port_written.va rw-lower (analog lowering): exit status old 0, new 1
-verilog-ams/annex_a_syntax/reject_A_3_4_gate_type_fixes_the_terminal_count.va rw-lower (analog lowering): stderr: line 1: old `warning[W0252]: gate primitive accepted, and it computes nothing: `bufif0` primitive`, new `error[E0209]: expected an expression: an enable gate takes an output, a data input and an enable`
-verilog-ams/annex_a_syntax/specify_path_delay_mintypmax_list.va rw-codegen (run): stderr: line 9: old `  res[p] = 0.000000e0`, new `  x[uZ2ec] = 0.000000e0`
-verilog-ams/annex_a_syntax/specify_path_delays_design_runs.va rw-codegen (run): stderr: line 23: old `  res[p] = 0.000000e0`, new `  x[uZ2ec] = 0.000000e0`
-verilog-ams/annex_a_syntax/specify_paths_design_runs.va rw-codegen (run): stderr: line 38: old `  res[p] = 0.000000e0`, new `  x[uZ2ea] = 0.000000e0`
-verilog-ams/annex_a_syntax/timing_checks_design_runs.va rw-codegen (run): stderr: line 15: old `  res[p] = 0.000000e0`, new `  x[uZ2eclk] = 0.000000e0`
 verilog-ams/annex_a_syntax/udp_declared_and_instantiated.va rw-codegen (run): stderr: line 45: old `warning[W0252]: gate primitive accepted, and it computes nothing: b8_udp_mux primitive`, new `warning[W0252]: gate primitive accepted, and it computes nothing: `b8_udp_dff` primitive`
 verilog-ams/annex_c_analog_subset/named_event_in_subset.va rw-zero (air passes) message: stderr: line 6: old `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,gnd) — compiles with @setFloatMode(.strict)`, new ``
 verilog-ams/annex_c_analog_subset/xz_in_the_mixed_signal_context.va rw-lower (analog lowering): exit status old 0, new 1
@@ -334,7 +327,6 @@ verilog-ams/ch06_hierarchy/connect_insertion_follows_paramset_selection.va rw-lo
 verilog-ams/ch06_hierarchy/genvar_loop_unknown_initial_rejected.va rw-lower (analog lowering) message: stderr: line 1: old `error[E0486]: genvar set to x or z: the initialization sets the genvar `i``, new `error[E0486]: genvar set to x or z: the initialization of `i``
 verilog-ams/ch07_mixed_signal/a2d_case_equality_over_x_and_z.va rw-lower (analog lowering): exit status old 0, new 1
 verilog-ams/ch07_mixed_signal/a2d_case_statement_four_state_labels.va rw-lower (analog lowering): exit status old 0, new 1
-verilog-ams/ch07_mixed_signal/a2d_example_undriven_dnet_equality_rejected.va rw-lower (analog lowering): stderr: line 1: old `error[E0130]: literal requires digital value support in the execution backend: `1'bz`: the analog backend cannot execute this 1-bit four-state literal`, new `error[E0315]: net must be read through an access function: a net or branch is not a value; re
 verilog-ams/ch07_mixed_signal/a2d_example_undriven_dnet_reads_z.va rw-lower (analog lowering): exit status old 0, new 1
 verilog-ams/ch07_mixed_signal/analog_event.va rw-zero (air passes) message: stderr: line 17: old `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,gnd) — compiles with @setFloatMode(.strict)`, new `warning: 1 warning(s) emitted`
 verilog-ams/ch07_mixed_signal/analog_event_variable_drives_continuous_assign.va rw-lower (analog lowering): stderr: line 1: old `§7.3.6.4 an event-assigned analog variable drives a continuous assign got=          1 want=          1 ok=1`, new `§7.3.6.4 an event-assigned analog variable drives a continuous assign got=          0 want=          1 ok=0`
@@ -343,7 +335,6 @@ verilog-ams/ch07_mixed_signal/analog_signal_is_never_segmented.va rw-lower (anal
 verilog-ams/ch07_mixed_signal/bare_signal_change_event_in_analog.va rw-lower (analog lowering): exit status old 0, new 1
 verilog-ams/ch07_mixed_signal/both_contexts_assignment_rejected.va rw-lower (analog lowering) message: stderr: line 1: old `error[E0432]: variable assigned in both contexts: `sampled``, new `error[E0432]: variable assigned in both contexts: `sampled` is also assigned in the discrete context`
 verilog-ams/ch07_mixed_signal/both_contexts_output_actual_rejected.va rw-lower (analog lowering) message: stderr: line 1: old `error[E0432]: variable assigned in both contexts: `sampled``, new `error[E0432]: variable assigned in both contexts: `sampled` is also assigned in the discrete context`
-verilog-ams/ch07_mixed_signal/both_halves_of_the_bridge_execute.va rw-zero (air passes) location: stderr: line 26: old `    |     - an expression of parameter `y1__m03_d2a__ddiscrete.rout` is not provably finite`, new `    |     - a computed expression is not provably finite`
 verilog-ams/ch07_mixed_signal/changed_analog_assignment_fires.va rw-lower (analog lowering): exit status old 0, new 1
 verilog-ams/ch07_mixed_signal/comparator_dac_feedback.va rw-lower (analog lowering): exit status old 0, new 1
 verilog-ams/ch07_mixed_signal/connect_module_manually_inserted.va rw-lower (analog lowering): exit status old 0, new 1
@@ -383,7 +374,6 @@ verilog-ams/ch07_mixed_signal/inserted_at_upper_connection_level.va rw-lower (an
 verilog-ams/ch07_mixed_signal/merged_generated_name_defparam.va rw-lower (analog lowering): stderr: line 9: old ``, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(a,gnd) — compiles with @setFloatMode(.strict)`
 verilog-ams/ch07_mixed_signal/merged_groups_per_connect_module.va rw-lower (analog lowering): exit status old 0, new 1
 verilog-ams/ch07_mixed_signal/merged_is_the_default_one_instance.va rw-lower (analog lowering): stderr: line 9: old ``, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(a,gnd) — compiles with @setFloatMode(.strict)`
-verilog-ams/ch07_mixed_signal/mixed_event_parameters_override.va rw-lower (analog lowering): stderr: line 6: old `  x[p] = 6.000005e-1`, new `  x[p] = 3.750005e-1`
 verilog-ams/ch07_mixed_signal/mixed_event_parameters_sweep.va rw-lower (analog lowering): stderr: line 21: old `  x[p] = 6.000005e-1`, new `  x[p] = 3.750005e-1`
 verilog-ams/ch07_mixed_signal/named_event_from_analog_reaches_digital.va rw-lower (analog lowering): stderr: line 9: old `  t = 5.000000e-9  dt = 5.000000e-9`, new `  t = 1.000000e-8  dt = 1.000000e-8`
 verilog-ams/ch07_mixed_signal/named_event_from_digital_reaches_analog.va rw-lower (analog lowering): stderr: line 9: old `  t = 1.000000e-8  dt = 5.000000e-9`, new `  t = 1.500000e-8  dt = 1.000000e-8`
@@ -417,7 +407,6 @@ verilog-ams/ch07_mixed_signal/xz_case_statement_compared.va rw-lower (analog low
 verilog-ams/ch07_mixed_signal/xz_casex_statement_compared.va rw-lower (analog lowering): exit status old 0, new 1
 verilog-ams/ch07_mixed_signal/xz_casez_statement_compared.va rw-lower (analog lowering): exit status old 0, new 1
 verilog-ams/ch07_mixed_signal/xz_four_state_input_compared.va rw-lower (analog lowering): exit status old 0, new 1
-verilog-ams/ch07_mixed_signal/xz_ordinary_equality_rejected.va rw-lower (analog lowering): stderr: line 1: old `error[E0130]: literal requires digital value support in the execution backend: `1'bx`: the analog backend cannot execute this 1-bit four-state literal`, new `error[E0315]: net must be read through an access function: a net or branch is not a value; re
 verilog-ams/ch07_mixed_signal/z_case_inequality_compared.va rw-lower (analog lowering): exit status old 0, new 1
 verilog-ams/ch07_mixed_signal/zero_delay_d2a_roundtrip.va rw-lower (analog lowering): exit status old 0, new 1
 verilog-ams/ch08_scheduling/a2d_event_on_a_probe_rejected.va rw-lower (analog lowering) message: stderr: line 1: old `error[E0484]: an A2D event must be an analog event control: `V(...)` in the event control of an always block`, new `error[E0484]: an A2D event must be an analog event control: a probe, or a variable the analog block assigns outside any event s

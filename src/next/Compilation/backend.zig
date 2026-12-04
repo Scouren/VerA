@@ -506,15 +506,19 @@ fn testbench(comp: *Compilation) !?Job {
 }
 
 /// Appends each `//! param` card naming one of the root's shape
-/// parameters (`Zcu.shape_params`) that no override names to the config's
-/// overrides; whether it appended one.
+/// parameters (`Zcu.shape_params`), or any card of a mixed design, that no
+/// override names to the config's overrides; whether it appended one.
 fn shapeCards(comp: *Compilation) Allocator.Error!bool {
     const spec = comp.bench orelse return false;
     const ip = &comp.zcu.intern_pool;
     var all: std.ArrayList(Compilation.Config.Override) = .empty;
     try all.appendSlice(comp.arena(), comp.config.overrides);
+    // VAMS §7: a mixed design's digital half reads its parameters folded
+    // (an A2D element's `cross`/`absdelta` arguments), so every card is a
+    // compile-time value there, as the old spine's mixed runner made it.
+    const mixed = if (comp.analysis) |*an| an.mixed else false;
     for (spec.bench.params) |card| {
-        const shape = for (comp.zcu.shape_params.keys()) |n| {
+        const shape = mixed or for (comp.zcu.shape_params.keys()) |n| {
             if (std.mem.eql(u8, ip.stringToSlice(n), card.name)) break true;
         } else false;
         if (!shape) continue;

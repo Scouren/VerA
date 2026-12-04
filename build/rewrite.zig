@@ -189,6 +189,7 @@ fn codegenHosts(g: Graph, step: *Build.Step) void {
     const hosts = [_]Host{
         .{ .host = "tests/host/integer_param_host.zig", .va = "tests/conformance/tests/verilog-a/ch03_data_types/integer_param_low32.va" },
         .{ .host = "tests/host/noise_psd_host.zig", .va = "tests/host/noise_psd.va" },
+        .{ .host = "tests/host/state_query_host.zig", .va = "tests/host/state_query.va" },
         .{ .host = "tests/host/timer_host.zig", .va = "tests/conformance/tests/verilog-a/ch05_analog_behavior/timer_fixed.va" },
         .{ .host = "tests/host/timer_host.zig", .va = "tests/conformance/tests/verilog-a/ch05_analog_behavior/timer_dynamic.va" },
         .{ .host = "tests/host/timer_host.zig", .va = "tests/conformance/tests/verilog-a/ch05_analog_behavior/timer_controls.va" },

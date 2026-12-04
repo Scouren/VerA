@@ -124,7 +124,7 @@ pub fn constStrArg(self: *Lower, e: Ast.ExprId) std.mem.Allocator.Error!?[]const
     const c = (try lower_constfold.constEval(self, e)) orelse return null;
     return switch (c) {
         .str => |s| s,
-        else => null,
+        else => null, // else: no other instruction has what `constStrArg` looks for
     };
 }
 

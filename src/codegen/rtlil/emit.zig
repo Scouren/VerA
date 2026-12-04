@@ -71,7 +71,7 @@ fn module(m: *Module) Error!void {
         switch (p.insts.items(.tag)[site.pc]) {
             .continuous => {},
             .wait_event => if (endsRestart(p, site.pc)) try alwayses.append(m.arena, site.pc) else try proc.initial(m, site.pc, &inits),
-            else => try proc.initial(m, site.pc, &inits),
+            else => try proc.initial(m, site.pc, &inits), // else: every other instruction row takes the general case
         }
     }
     const ports = l.specs[m.spec].ports;

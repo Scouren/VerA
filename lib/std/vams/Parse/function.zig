@@ -43,7 +43,7 @@ pub fn parseFunction(p: *Parse) Error!Node.Index {
             _ = p.eat(.keyword_signed);
             if (p.tokenTag(p.tok_i) == .l_bracket) range = (try decl.parseRange(p)).toOptional();
         },
-        else => {},
+        else => {}, // else: no other token has what `parseFunction` looks for
     }
     // Annex G.7 item 7780: models older than VAMS-2023 name functions
     // `expm1`/`ln1p`, now built-ins.
@@ -71,7 +71,7 @@ pub fn parseFunction(p: *Parse) Error!Node.Index {
                     if (input_only and d != .keyword_input) try p.warnSite(.invalid_port_declaration, .function_input_only, p.tok_i, 0);
                     try p.push(try decl.parsePortDecl(p, header));
                 },
-                else => {
+                else => { // else: every other token takes the general case
                     // A.2.6/A.2.7: a 1364 list opens with a direction.
                     if (p.discrete and !analog and entry == 0) try p.warnSite(.invalid_port_declaration, .tf_port_list_direction, p.tok_i, 0);
                     const name = try p.expectIdent();
@@ -102,7 +102,7 @@ pub fn parseFunction(p: *Parse) Error!Node.Index {
             .keyword_parameter, .keyword_localparam, .keyword_integer, .keyword_real, .keyword_string, .keyword_realtime, .keyword_time => decl.parseBlockDecl(p),
             // A.2.6's analog_function_item_declaration has no `reg` or event.
             .keyword_reg, .keyword_event => if (analog) stmt.parseStmtIn(p, .analog) else decl.parseBlockDecl(p),
-            else => stmt.parseStmtIn(p, if (analog) .analog else .null_ok),
+            else => stmt.parseStmtIn(p, if (analog) .analog else .null_ok), // else: every other token takes the general case
         };
         // A `task` and a digital (1364) `function` take the old parser's
         // `parseSubroutine`, which catches nothing here: a bad item
@@ -148,7 +148,7 @@ fn checkFunction(p: *Parse, first: Ast.TokenIndex, analog: bool, ports: []const 
             formals += p.extra_data.items[d + 2] - p.extra_data.items[d + 1];
         },
         .declarator => formals += 1,
-        else => {},
+        else => {}, // else: no other node has what `checkFunction` looks for
     };
     if (formals == 0) try p.warnAt(.invalid_function, first);
     if (!analog) return;

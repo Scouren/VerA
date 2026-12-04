@@ -336,7 +336,7 @@ const Walk = struct {
                     at = x.lhs;
                 },
                 .decl_ref => break decl.canonical(vir, vir.instructions.items(.data)[@backingInt(i)].decl_tok.decl),
-                else => return null,
+                else => return null, // else: no other instruction has what `elemOf` looks for
             }
         };
         std.mem.reverse(Inst.Ref, subs[0..n]);

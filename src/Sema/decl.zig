@@ -400,7 +400,7 @@ pub fn eachItem(s: *Sema, unit: *Unit, env: *eval.Env, body: Vir.Body, visitor: 
             if (arm_body) |ab| try eachItem(s, unit, env, ab, visitor, report, depth + 1);
         },
         .gen_for => try genFor(s, unit, env, i, visitor, report, depth),
-        else => try visitor.item(s, unit, i),
+        else => try visitor.item(s, unit, i), // else: every other instruction takes the general case
     };
 }
 

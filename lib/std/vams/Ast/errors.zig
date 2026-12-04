@@ -284,11 +284,11 @@ fn refined(tree: *const Ast, e: Ast.Error, loc: Diag.Loc, w: *Diag.Wip) Allocato
             var x = w.build(.parse, .E0246, loc);
             const header = tok >= 4 and tree.tokenTag(tok - 1) == .l_paren and tree.tokenTag(tok - 2) == .hash and switch (tree.tokenTag(tok - 4)) {
                 .keyword_module, .keyword_macromodule, .keyword_connectmodule => true,
-                else => false,
+                else => false, // else: no other token has what `refined` looks for
             };
             x.msg("{s}", .{switch (tag) {
                 .keyword_localparam => "a module parameter header requires `parameter`, not `localparam`",
-                else => if (header) "an empty module parameter header has no parameter declaration" else "an empty parameter value assignment has no expression or named assignment",
+                else => if (header) "an empty module parameter header has no parameter declaration" else "an empty parameter value assignment has no expression or named assignment", // else: every other token takes the general case
             }});
             break :blk x;
         },
@@ -333,7 +333,7 @@ fn refined(tree: *const Ast, e: Ast.Error, loc: Diag.Loc, w: *Diag.Wip) Allocato
                 x.help("remove the label", .{});
                 break :blk x;
             },
-            else => blk: {
+            else => blk: { // else: every other token takes the general case
                 var x = w.build(.parse, .E0224, loc);
                 x.msg("`{s}` has an empty formal list", .{tree.tokenSlice(functionName(tree, tok))});
                 break :blk x;
@@ -351,7 +351,7 @@ fn refined(tree: *const Ast, e: Ast.Error, loc: Diag.Loc, w: *Diag.Wip) Allocato
                     depth -= 1;
                 },
                 .comma => commas += @intFromBool(depth == 0),
-                else => {},
+                else => {}, // else: no other token has what `refined` looks for
             };
             var x = w.build(.parse, .E0289, loc);
             x.msg("argument {d} of `{s}` is empty", .{ commas + 1, if (k >= 2) tree.tokenSlice(k - 2) else "" });
@@ -387,7 +387,7 @@ fn enclosing(tree: *const Ast, i: Ast.TokenIndex) []const u8 {
         switch (tree.tokenTag(k)) {
             .keyword_paramset => return "paramset",
             .keyword_module, .keyword_macromodule, .keyword_connectmodule => return "module",
-            else => {},
+            else => {}, // else: no other token has what `enclosing` looks for
         }
     }
     return "module";

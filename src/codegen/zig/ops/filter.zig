@@ -369,7 +369,7 @@ fn input(f: *Function, c: Cascade, m: Liveness.Mask) Error!void {
 fn intOf(dg: *const DeclGen, r: Ref) u32 {
     return switch (dg.ip.indexToKey(r.toInterned().?)) {
         .int => |n| @intCast(n.storage.small),
-        else => unreachable, // Sema interns a section's count as an int
+        else => unreachable, // else: Sema interns a section's count as an int
     };
 }
 

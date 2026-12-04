@@ -94,6 +94,10 @@ optimize: std.lang.Optimize = .fast,
 debug_info: bool = false,
 /// Every unit `.strict`, ignoring the float verdict (`DeclGen.Options.strict`).
 strict_units: bool = false,
+/// `--certify`: an `--emit-exe`/`--run` runner runs its finite-difference,
+/// finite-value and state gates (`std_sim.bench`'s `fd_certify`), unless the
+/// fixture is `//! fd-exempt`.
+certify: bool = false,
 jac_f32: bool = false,
 jac_f32_host: bool = false,
 /// `-j`/`--jobs=`: sizes every `Io.Group` and the `link.Queue`.

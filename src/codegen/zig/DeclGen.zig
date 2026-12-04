@@ -742,7 +742,7 @@ fn needsTrunc32(dg: *const DeclGen, local: bool, def: InternPool.Index, int32: b
     if (local or !int32) return false;
     return switch (dg.ip.indexToKey(def)) {
         .int => |i| i.storage == .small and std.math.cast(i32, i.storage.small) != null,
-        else => false,
+        else => false, // else: no other instruction has what `needsTrunc32` looks for
     };
 }
 

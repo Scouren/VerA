@@ -48,7 +48,7 @@ pub fn checkPortDiscipline(self: *Flatten, module: *const Ast.ModuleDecl, inst: 
             (try constfold.fold(self.ctx.arena, self.ctx.file, a.value, fold.ParamEnv{ .self = self, .local = true })) orelse continue;
         const want = switch (c) {
             .str => |sv| sv,
-            else => {
+            else => { // else: every other instruction takes the general case
                 try self.err(a.main_tok, .E0358, "E.3.2.1: port_discipline requires a string naming a continuous discipline", .{});
                 continue;
             },

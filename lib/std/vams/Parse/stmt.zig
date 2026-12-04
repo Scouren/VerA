@@ -49,7 +49,7 @@ pub fn parseStmtIn(p: *Parse, mode: Mode) Error!Node.Index {
     const tok = p.tok_i;
     switch (p.tokenTag(tok)) {
         .hash, .keyword_wait, .keyword_forever, .keyword_fork, .keyword_assign, .keyword_force, .keyword_deassign, .keyword_release => if (!p.discrete) try p.warn(.digital_statement_in_analog),
-        else => {},
+        else => {}, // else: no other token has what `parseStmtIn` looks for
     }
     switch (p.tokenTag(tok)) {
         .semicolon => {
@@ -108,7 +108,7 @@ pub fn parseStmtIn(p: *Parse, mode: Mode) Error!Node.Index {
         },
         // IEEE 1364-2005 §15.1: "no timing check can appear in procedural code".
         .system_identifier => if (prim.timing_checks.has(p.tokenText(tok))) return p.failSite(.expected_statement, .timing_check_in_procedure, tok, 0) else return exprStmt(p),
-        else => return exprStmt(p),
+        else => return exprStmt(p), // else: every other token takes the general case
     }
 }
 
@@ -195,7 +195,7 @@ pub fn parseHierName(p: *Parse) Error!Node.Index {
             if (p.tokenTag(p.tok_i) == .system_identifier) p.tok_i += 1 else _ = try p.expectIdent();
             e = try p.addNode(.field_access, dot, .{ .node_and_token = .{ e, dot + 1 } });
         },
-        else => return e,
+        else => return e, // else: every other token takes the general case
     };
 }
 
@@ -251,7 +251,7 @@ fn parseBlock(p: *Parse, event: bool) Error!Node.Index {
         if (p.identLike(past) and !p.identLike(past + 1)) break;
         switch (p.tokenTag(past)) {
             .keyword_parameter, .keyword_localparam, .keyword_integer, .keyword_real, .keyword_string, .keyword_realtime, .keyword_time, .keyword_reg, .keyword_event => {},
-            else => break,
+            else => break, // else: no other token has what `parseBlock` looks for
         }
         // An IEEE 1364 design abandons the item there, and recovery reads
         // the block's rest as module items, as the old digital parse did.
@@ -289,7 +289,7 @@ fn parseEventControl(p: *Parse) Error!Node.OptionalIndex {
         .asterisk => 1,
         .l_paren_asterisk => if (p.peek(1) == .r_paren) 2 else 0,
         .l_paren => if (p.peek(1) == .asterisk_r_paren) 2 else if (p.peek(1) == .asterisk and p.peek(2) == .r_paren) 3 else 0,
-        else => 0,
+        else => 0, // else: no other token has what `parseEventControl` looks for
     };
     p.tok_i += star;
     if (star != 0) return .none;
@@ -330,7 +330,7 @@ fn parseIntraTiming(p: *Parse) Error!?Node.Index {
             _ = try p.expect(.at_sign);
             return try p.addNode(.repeat_control, tok, .{ .node_and_opt_node = .{ count, try parseEventControl(p) } });
         },
-        else => return null,
+        else => return null, // else: no other token has what `parseIntraTiming` looks for
     }
 }
 
@@ -362,7 +362,7 @@ fn exprStmt(p: *Parse) Error!Node.Index {
     if (p.tokenTag(p.tok_i) == .semicolon) {
         switch (p.nodes.items(.tag)[@backingInt(lhs)]) {
             .identifier, .field_access, .call => {},
-            else => return p.fail(.expected_statement),
+            else => return p.fail(.expected_statement), // else: any other node is refused here
         }
         p.tok_i += 1;
         return p.addNode(.task_enable, p.tok_i - 1, .{ .node = lhs });
@@ -378,7 +378,7 @@ fn analogStmt(p: *Parse, lhs: Node.Index) Error!Node.Index {
             if (t == .angle_bracket_left_equal and !p.discrete) return p.fail(.expected_statement);
             switch (p.nodes.items(.tag)[@backingInt(lhs)]) {
                 .number_literal, .string_literal => return p.fail(.literal_assignment_target),
-                else => {},
+                else => {}, // else: no other node has what `analogStmt` looks for
             }
             p.tok_i += 1;
             const timing = try parseIntraTiming(p);
@@ -402,7 +402,7 @@ fn analogStmt(p: *Parse, lhs: Node.Index) Error!Node.Index {
             _ = try p.expect(.semicolon);
             return p.addNode(.indirect_contribution, op, .{ .node_and_extra = .{ lhs, try p.addExtra(Node.Indirect{ .probe = probe, .eqn = eqn }) } });
         },
-        else => return p.fail(.expected_statement),
+        else => return p.fail(.expected_statement), // else: any other token is refused here
     }
 }
 
@@ -412,7 +412,7 @@ fn systemName(p: *const Parse, n: Node.Index) bool {
     const callee = switch (p.nodes.items(.tag)[i]) {
         .identifier => n,
         .call => p.nodes.items(.data)[i].node_and_extra[0],
-        else => return false,
+        else => return false, // else: no other node has what `systemName` looks for
     };
     const c = @backingInt(callee);
     return p.nodes.items(.tag)[c] == .identifier and p.tokenTag(p.nodes.items(.main_token)[c]) == .system_identifier;

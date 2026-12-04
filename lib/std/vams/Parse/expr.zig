@@ -90,7 +90,7 @@ pub fn parseUnary(p: *Parse) Error!Node.Index {
             _ = try p.skipAttributes();
             return p.addNode(.unary, op, .{ .node = try parsePostfix(p) });
         },
-        else => return parsePostfix(p),
+        else => return parsePostfix(p), // else: every other token takes the general case
     }
 }
 
@@ -127,7 +127,7 @@ pub fn parsePostfix(p: *Parse) Error!Node.Index {
                 if (p.tokenTag(past) != .l_paren) return e;
                 _ = try p.skipAttributes();
             },
-            else => return e,
+            else => return e, // else: every other token takes the general case
         }
     }
 }
@@ -181,7 +181,7 @@ pub fn parsePrimary(p: *Parse) Error!Node.Index {
             p.tok_i += 1;
             return p.addNode(.paramset_output, tok, .{ .token = try p.expectIdent() });
         },
-        else => return p.fail(.expected_expr),
+        else => return p.fail(.expected_expr), // else: any other token is refused here
     }
 }
 
@@ -243,7 +243,7 @@ pub fn parseCallArgs(p: *Parse, user: bool) Error!Node.SubRange {
                 _ = try p.expect(.angle_bracket_right);
                 try p.push(try p.addNode(.port_branch, lt, .{ .node = net }));
             },
-            else => try p.push(try parseExpr(p)),
+            else => try p.push(try parseExpr(p)), // else: every other token takes the general case
         }
         if (p.eat(.comma) == null) break;
     }
@@ -285,7 +285,7 @@ fn parseEventTerm(p: *Parse) Error!Node.Index {
             p.tok_i += 1;
             return p.addNode(.edge_event, kw, .{ .node = try parseExpr(p) });
         },
-        else => return parseExpr(p),
+        else => return parseExpr(p), // else: every other token takes the general case
     }
 }
 
@@ -328,7 +328,7 @@ fn parsePattern(p: *Parse) Error!Node.Index {
     } else try p.pushOpt(.none);
     while (p.eat(.comma) != null) switch (p.tokenTag(p.tok_i)) {
         .comma, .r_brace => try p.pushOpt(.none),
-        else => try p.push(try parseExpr(p)),
+        else => try p.push(try parseExpr(p)), // else: every other token takes the general case
     };
     _ = try p.expect(.r_brace);
     return p.addNode(.assign_pattern, lb, .{ .extra_range = try p.spanFrom(top) });
@@ -341,7 +341,7 @@ fn memberName(p: *const Parse, i: Ast.TokenIndex) bool {
     if (p.identLike(i)) return true;
     return switch (p.tokenTag(i)) {
         .system_identifier, .keyword_potential, .keyword_flow, .keyword_abstol, .keyword_access, .keyword_units, .keyword_ddt_nature, .keyword_idt_nature, .keyword_branch => true,
-        else => false,
+        else => false, // else: no other token has what `memberName` looks for
     };
 }
 
@@ -360,6 +360,6 @@ fn binaryPrec(tag: Token.Tag) ?u8 {
         .pipe => 4,
         .ampersand_ampersand => 3,
         .pipe_pipe => 2,
-        else => null,
+        else => null, // else: no other token has what `binaryPrec` looks for
     };
 }

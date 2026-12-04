@@ -398,7 +398,7 @@ fn instanceFieldNames(self: *Gen) Error![]const []const u8 {
                     }
                 }
             },
-            else => {},
+            else => {}, // else: no other token has what `instanceFieldNames` looks for
         }
     }
 }

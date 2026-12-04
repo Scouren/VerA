@@ -103,7 +103,7 @@ pub fn quiet(p: *const Program) bool {
     }
     for (p.exprs.items(.tag)) |tag| switch (tag) {
         .file, .scan, .fread, .systf => return false,
-        else => {},
+        else => {}, // else: no other expression row has what `quiet` looks for
     };
     return true;
 }

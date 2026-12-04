@@ -261,7 +261,7 @@ fn sized(s: *Sema, b: *Block, e: *E1364.Eval, r: Inst.Ref, t: E1364.Type, depth:
             // `y + c * (x - y)`: both arms are side-effect free integers here.
             break :blk try expr.binOp(s, b, .iadd, y, try expr.binOp(s, b, .imul, c, try expr.binOp(s, b, .isub, x, y)));
         },
-        else => blk: {
+        else => blk: { // else: every other instruction takes the general case
             // A name, a literal or a call: its own value, extended to `t`
             // by `t`'s signedness (§5.5.1).
             const ot = (try e.typeOf(r)) orelse return plain(s, b, r);

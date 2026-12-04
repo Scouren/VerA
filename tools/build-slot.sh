@@ -19,6 +19,7 @@ if [ "${1:-}" = selftest ]; then
   T=$(mktemp -d) || exit 1
   fail=0
   mkdir -p "$T/bin" "$T/.cache" "$T/wt/tools" "$T/sub"
+  : > "$T/started"
   printf '#!/bin/sh\nshift 2\nexec "$@"\n' > "$T/bin/nix"
   printf '#!/bin/sh\necho "$TAG" >> "%s/started"\necho "$TAG $*" >> "%s/args"\nsleep "${NAP:-0}"\n' "$T" "$T" > "$T/bin/zig"
   printf '#!/bin/sh\nexit 0\n' > "$T/wt/tools/cache-budget.sh"
@@ -29,16 +30,18 @@ if [ "${1:-}" = selftest ]; then
   g -C "$T/wt" commit -m w
   mkdir -p "$T/wt/tests" && ln -s "$T/sub" "$T/wt/tests/conformance"
   slot() { TAG=$1 NAP=$2 HOME=$T PATH="$T/bin:$PATH" bash "$0" "$T/wt" "${@:3}"; }
-  # Both heavy slots held by other processes, slot 0 for 1.7 s and slot 1 until the waiters are
-  # done: a filtered call still runs at once, and three heavy calls arriving in turn start in that
-  # order. Each polls once a second, so without the queue the last to arrive polls first after the
-  # release and runs first. One slot, so each waiter starts only once the one before has finished:
-  # with two free at once, the stub of the first to take one could log after the second's.
-  flock -n "$T/.cache/vera-heavy.0.lock" sleep 1.7 &
-  (exec {h}>"$T/.cache/vera-heavy.1.lock" && flock "$h" && until [ -e "$T/release" ]; do sleep 0.1; done) &
-  sleep 0.3
-  slot f 0 diff-codegen -Dcodegen-filter=x || fail=1
-  [ "$(cat "$T/started" 2>/dev/null)" = f ] && [ "$(jobs -rp | wc -l)" = 2 ] || { echo "FAIL: a filtered call waited for a heavy slot" >&2; fail=1; }
+  # Both heavy slots held by other processes until a file says so (never a fixed time: a loaded
+  # machine stretches every step): a filtered call still runs while both are held, and three heavy
+  # calls arriving in turn start in that order once slot 0 is free. Each polls once a second, so
+  # without the queue the last to arrive polls first after the release and runs first. Slot 1
+  # stays held, so each waiter starts only once the one before has finished: with two free at
+  # once, the stub of the first to take one could log after the second's.
+  hold() { (exec {h}>"$T/.cache/vera-heavy.$1.lock" && flock "$h" && touch "$T/held.$1" && until [ -e "$T/release.$1" ]; do sleep 0.1; done) & }
+  hold 0 && hold 1
+  until [ -e "$T/held.0" ] && [ -e "$T/held.1" ]; do sleep 0.05; done
+  # Bounded: a filtered call that waits for a heavy slot would wait for ever here.
+  TAG=f NAP=0 HOME=$T PATH="$T/bin:$PATH" timeout 60 bash "$0" "$T/wt" diff-codegen -Dcodegen-filter=x || fail=1
+  [ "$(cat "$T/started" 2>/dev/null)" = f ] || { echo "FAIL: a filtered call waited for a heavy slot" >&2; fail=1; }
   # Arrival order is the order each waiter reaches the queue lock, not the order the shell forks
   # it: on a loaded machine a fork can take longer than any fixed gap. So each waiter starts only
   # once the one before it is on the queue lock (holding or blocked: a line for the lock's inode in
@@ -52,8 +55,9 @@ if [ "${1:-}" = selftest ]; then
     k=$((k + 1)); n=0
     until [ $(( $(grep -c ":$ino " /proc/locks) + $(wc -l < "$T/started") - 1 )) -ge $k ] || [ $n -ge 400 ]; do sleep 0.05; n=$((n + 1)); done
   done
+  touch "$T/release.0"
   wait $waiters
-  touch "$T/release"
+  touch "$T/release.1"
   wait
   [ "$(tr -d '\n' < "$T/started")" = fabc ] || { echo "FAIL: heavy waiters ran out of arrival order: $(tr '\n' ' ' < "$T/started")" >&2; fail=1; }
   # `test` alone runs at -j8; with a corpus step beside it, or a value its flags take, at -j2.

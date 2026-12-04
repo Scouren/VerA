@@ -46,6 +46,14 @@
 //!   fixtures (build/rewrite.zig's `codegenHosts`).
 //! `-Dcodegen-filter=<a|b|...>` runs only the fixtures whose path holds one of them;
 //! `-Dcodegen-keep` keeps the devices (`zig-out/codegen-work/b<k>/{o,n}<j>.zig`).
+//! A batch's verdict is memoized (`comp/memo.zig`, `zig-out/codegen-memo/`):
+//! keyed on its fixtures' devices, cards and rulings (`batchKey`), this
+//! harness's own bytes, the spawned Zig, every file under the libraries'
+//! module directories, the child's build settings, the CPU and the fixture
+//! tree's pin (`baseKey`), a hit replays what the batch's builds and
+//! comparisons found; the lists and the rulings' verdicts are applied after
+//! it either way (`Verdict.apply`). An unfiltered run keeps only the
+//! entries it used; `-Dcodegen-memo=false` bypasses the memo.
 //! A difference the LRM settles for the new side is a line of
 //! `codegen.rulings` (`settle.Rulings`), which names the display records it
 //! is about and nothing else (`Ruled`): every other record, row, Jacobian,
@@ -66,6 +74,8 @@ const repo_env = @import("repo_env");
 const sides = @import("codegen/sides.zig");
 const ulps = @import("codegen/ulps.zig");
 const settle = @import("settle.zig");
+const memo = @import("comp/memo.zig");
+const builtin = @import("builtin");
 
 /// Seeded points per fixture.
 const points = 1000;
@@ -288,6 +298,108 @@ const ChildRun = union(enum) {
     stopped: struct { rec: u32, status: u32 },
 };
 
+/// What one batch's builds and comparisons found: all a memo entry holds
+/// (`encode`). The counters `compareIsolated` adds, and per fixture in
+/// group order its difference, the ruling text it gave (`Ruled.got`, held
+/// to `codegen.rulings` only in `apply`) and its fast-math ulps.
+const Verdict = struct {
+    points: u64 = 0,
+    values_libm: u64 = 0,
+    inside: u64 = 0,
+    outside: u64 = 0,
+    fast_ulps: u32 = 0,
+    stops: u32 = 0,
+    fixtures: []Fixture,
+
+    const Fixture = struct { why: ?[]const u8 = null, got: ?[]const u8 = null, ulps: ?[2]u32 = null };
+
+    fn init(arena: Allocator, n: usize) !Verdict {
+        const f = try arena.alloc(Fixture, n);
+        @memset(f, .{});
+        return .{ .fixtures = f };
+    }
+
+    /// `v` as a memo value, its texts with `paths` as tokens, or null when
+    /// a text says what the machine did (`memo.storable`) or holds a token.
+    fn encode(v: Verdict, arena: Allocator, paths: []const []const u8) !?[]const u8 {
+        var out: std.ArrayList(u8) = .empty;
+        for ([_]u64{ v.points, v.values_libm, v.inside, v.outside, v.fast_ulps, v.stops, v.fixtures.len }) |x| try out.appendSlice(arena, std.mem.asBytes(&x));
+        for (v.fixtures) |f| {
+            const flags: u8 = @as(u8, @intFromBool(f.why != null)) | @as(u8, @intFromBool(f.got != null)) << 1 | @as(u8, @intFromBool(f.ulps != null)) << 2;
+            try out.append(arena, flags);
+            for ([2]?[]const u8{ f.why, f.got }) |text| if (text) |t| {
+                if (!memo.storable(0, &.{t}) or std.mem.eql(u8, t, oom_why)) return null;
+                try memo.putText(arena, &out, (try memo.encodeText(arena, t, paths)) orelse return null);
+            };
+            if (f.ulps) |u| try out.appendSlice(arena, std.mem.asBytes(&u));
+        }
+        return out.items;
+    }
+
+    /// `encode`'s inverse for a batch of `n` fixtures, or null when `bytes`
+    /// is not one (a miss).
+    fn decode(arena: Allocator, bytes: []const u8, paths: []const []const u8, n: usize) !?Verdict {
+        var head: [7]u64 = undefined;
+        if (bytes.len < @sizeOf(@TypeOf(head))) return null;
+        @memcpy(std.mem.asBytes(&head), bytes[0..@sizeOf(@TypeOf(head))]);
+        if (head[6] != n or head[4] > std.math.maxInt(u32) or head[5] > std.math.maxInt(u32)) return null;
+        var v: Verdict = try .init(arena, n);
+        v.points, v.values_libm, v.inside, v.outside = head[0..4].*;
+        v.fast_ulps = @intCast(head[4]);
+        v.stops = @intCast(head[5]);
+        var at: usize = @sizeOf(@TypeOf(head));
+        for (v.fixtures) |*f| {
+            if (at == bytes.len) return null;
+            const flags = bytes[at];
+            at += 1;
+            if (flags >> 3 != 0) return null;
+            if (flags & 1 != 0) f.why = try memo.decodeText(arena, memo.takeText(bytes, &at) orelse return null, paths);
+            if (flags & 2 != 0) f.got = try memo.decodeText(arena, memo.takeText(bytes, &at) orelse return null, paths);
+            if (flags & 4 != 0) {
+                if (bytes.len - at < 8) return null;
+                var u: [2]u32 = undefined;
+                @memcpy(std.mem.asBytes(&u), bytes[at..][0..8]);
+                f.ulps = u;
+                at += 8;
+            }
+        }
+        if (at != bytes.len) return null;
+        return v;
+    }
+
+    /// Adds `v` to the run: its counters to `tally`, each difference to
+    /// `whys`, and each ruling text held to `codegen.rulings` now, so a
+    /// replayed batch meets today's rulings.
+    fn apply(v: Verdict, arena: Allocator, group: []const Ready, rulings: *settle.Rulings, tally: *Tally, whys: *std.StringArrayHashMapUnmanaged([]const u8)) !void {
+        assert(v.fixtures.len == group.len);
+        tally.points += v.points;
+        tally.values_libm += v.values_libm;
+        tally.inside += v.inside;
+        tally.outside += v.outside;
+        tally.fast_ulps = @max(tally.fast_ulps, v.fast_ulps);
+        tally.stops += v.stops;
+        for (group, v.fixtures) |r, f| {
+            if (f.ulps) |u| try tally.ulps.append(arena, .{ .rel = r.rel, .value = u[0], .lane = u[1] });
+            const why = f.why orelse if (f.got) |g| try rulings.settle(arena, r.rel, r.ruled.?.cited, g) else null;
+            if (why) |w| try whys.put(arena, r.rel, w);
+        }
+    }
+};
+
+/// A forked comparison that ran out of memory: the machine's, never stored.
+const oom_why = "the oracle ran out of memory";
+
+/// How the `zig` child builds each side's library: part of every memo key.
+const Child = struct { kind: link.File.Kind, optimize: std.lang.Optimize, backend: link.Backend, split: link.Split };
+const child_build: Child = .{ .kind = .so, .optimize = .fast, .backend = .llvm, .split = .whole };
+
+/// diff-codegen's batch memo and the key part every batch shares
+/// (`baseKey`); a memo with no directory is off.
+const BatchMemo = struct { m: memo.Memo, base: memo.Digest };
+
+/// Bytes the batch memo may hold; `keepOnly` keeps it to one run's entries.
+const memo_budget: u64 = 1 << 30;
+
 // ---- private ----
 
 fn run(result: *anyerror!void) void {
@@ -344,6 +456,13 @@ fn runAll() !void {
     }
 
     const work = try std.fs.path.join(arena, &.{ repo_env.repoRoot(), "zig-out", "codegen-work" });
+    const roots: Roots = .{
+        .contract = try std.fs.path.join(arena, &.{ repo_env.repoRoot(), "lib", "contract.zig" }),
+        .kernels = try std.fs.path.join(arena, &.{ repo_env.repoRoot(), "lib", "std", "kernels.zig" }),
+        .dyn = try std.fs.path.join(arena, &.{ repo_env.repoRoot(), "tests", "differential", "codegen", "dyn.zig" }),
+    };
+    var bm = try openBatchMemo(arena, io, roots);
+    var used: std.ArrayList(memo.Digest) = .empty;
     var slots: [jobs]link.Server = undefined;
     // Two exclusive one-slot queues over the same slots (R8,
     // research/builds.md): `runBatch` threads one side per queue instead of
@@ -368,8 +487,27 @@ fn runAll() !void {
         }
         const group = ready.items[at..end];
         at = end;
-        try runBatch(gpa, arena, io, &qs, work, batch, group, &rulings, &tally, &whys);
+        tally.compared += @intCast(group.len);
+        for (group) |r| {
+            tally.old_bytes += r.old.len;
+            tally.new_bytes += r.new.len;
+        }
+        // Every batch goes through the memo: a hit skips its builds and
+        // comparisons, and both ways the verdict meets the lists below.
+        const key = batchKey(bm.base, group);
+        try used.append(arena, key);
+        const dir = try arena.print("{s}/b{d}", .{ work, batch });
+        const paths = [_][]const u8{ dir, repo_env.repoRoot() };
+        const v = if (bm.m.get(arena, io, key)) |bytes| try Verdict.decode(arena, bytes, &paths, group.len) else null;
+        const verdict = v orelse fresh: {
+            var fresh: Verdict = try .init(arena, group.len);
+            try runBatch(gpa, arena, io, &qs, dir, roots, group, &tally, &fresh);
+            if (try fresh.encode(arena, &paths)) |bytes| bm.m.put(arena, io, key, bytes) else _ = bm.m.refused.fetchAdd(1, .monotonic);
+            break :fresh fresh;
+        };
+        try verdict.apply(arena, group, &rulings, &tally, &whys);
     }
+    if (filter.len == 0) bm.m.keepOnly(arena, io, used.items);
     if (!options.codegen_keep) Io.Dir.cwd().deleteTree(io, work) catch {};
 
     var out: Io.Writer.Allocating = .init(gpa);
@@ -405,12 +543,86 @@ fn runAll() !void {
         }
     }.lessThan);
     for (tally.slow.items[0..@min(5, tally.slow.items.len)]) |s| try out.writer.print("slow {d} ms, {d} B: {s}\n", .{ s.ms, s.bytes, s.rel });
-    std.debug.print("{s}diff-codegen: {d} fixtures ({d} named in lower.xfail, {d} the old side refused, {d} the new side refused), {d} built and compared at {d} points ({d} evaluations bit for bit, {d} values within the libm ulp bound), {d} agree ({d} by a ruling), {d} in codegen.xfail, {d} failures; device text old {d} B, new {d} B (median per device old {d} B, new {d} B); build old {d} ms, new {d} ms; roots .optimized {d}/{d}; versioned units: {d} points inside the box (at most {d} ulps apart), {d} outside (bit for bit); {d} points where every side stopped alike; library cache {d} hit, {d} miss\n", .{
-        out.written(),      tally.fixtures,  tally.lower_listed,                   tally.old_refused,                    tally.new_refused,                 tally.compared,                    points,          tally.points, tally.values_libm, tally.agreed,    rulings.used.count(), tally.xfailed, tally.failed,
-        tally.old_bytes,    tally.new_bytes, try median(arena, ready.items, .old), try median(arena, ready.items, .new), tally.old_ns / std.time.ns_per_ms, tally.new_ns / std.time.ns_per_ms, tally.optimized, tally.roots,  tally.inside,      tally.fast_ulps, tally.outside,        tally.stops,   tally.cache_hits,
-        tally.cache_misses,
+    std.debug.print("{s}diff-codegen: {d} fixtures ({d} named in lower.xfail, {d} the old side refused, {d} the new side refused), {d} built and compared at {d} points ({d} evaluations bit for bit, {d} values within the libm ulp bound), {d} agree ({d} by a ruling), {d} in codegen.xfail, {d} failures; device text old {d} B, new {d} B (median per device old {d} B, new {d} B); build old {d} ms, new {d} ms; roots .optimized {d}/{d}; versioned units: {d} points inside the box (at most {d} ulps apart), {d} outside (bit for bit); {d} points where every side stopped alike; library cache {d} hit, {d} miss; batch memo {d} hit, {d} miss, {d} not stored\n", .{
+        out.written(),      tally.fixtures,             tally.lower_listed,                   tally.old_refused,                    tally.new_refused,                 tally.compared,                    points,          tally.points, tally.values_libm, tally.agreed,    rulings.used.count(), tally.xfailed, tally.failed,
+        tally.old_bytes,    tally.new_bytes,            try median(arena, ready.items, .old), try median(arena, ready.items, .new), tally.old_ns / std.time.ns_per_ms, tally.new_ns / std.time.ns_per_ms, tally.optimized, tally.roots,  tally.inside,      tally.fast_ulps, tally.outside,        tally.stops,   tally.cache_hits,
+        tally.cache_misses, bm.m.hits.load(.monotonic), bm.m.misses.load(.monotonic),         bm.m.refused.load(.monotonic),
     });
     if (tally.failed != 0) return error.DiffCodegenFailed;
+}
+
+/// The library modules' roots every batch's `zig` child imports, besides
+/// the devices and Gompute (`options.gompute_math`).
+const Roots = struct { contract: []const u8, kernels: []const u8, dyn: []const u8 };
+
+/// Opens `zig-out/codegen-memo` (one per checkout, so `keepOnly` prunes
+/// only this checkout's runs) and reads the key part every batch shares,
+/// unless `-Dcodegen-memo=false` bypasses it.
+fn openBatchMemo(arena: Allocator, io: Io, roots: Roots) !BatchMemo {
+    var bm: BatchMemo = .{ .m = .{ .dir = null, .budget = memo_budget }, .base = @splat(0) };
+    if (!options.codegen_memo) return bm;
+    const env = try arena.create(std.process.Environ.Map);
+    env.* = try std.testing.environ.createMap(arena);
+    var zh: memo.Hasher = .init(.{});
+    try memo.hashZig(&zh, arena, io, env);
+    const fixture_root = repo_env.fixtureRoot();
+    // A device may read a data file under the fixture tree at run time.
+    const pin = (try memo.conformancePin(arena, io, env, std.fs.path.dirname(fixture_root).?, std.fs.path.basename(fixture_root))) orelse {
+        std.debug.print("diff-codegen batch memo: off: {s} is not a git checkout\n", .{fixture_root});
+        return bm;
+    };
+    // A Zig module imports nothing outside its root's directory: these
+    // trees hold every file the child reads besides the devices and Zig's own.
+    const dirs = [_][]const u8{ std.fs.path.dirname(roots.contract).?, std.fs.path.dirname(roots.kernels).?, std.fs.path.dirname(roots.dyn).?, std.fs.path.dirname(options.gompute_math).? };
+    bm.base = try baseKey(arena, io, env, "/proc/self/exe", zh.finalResult(), &dirs, child_build, pin);
+    bm.m.dir = try std.fs.path.join(arena, &.{ repo_env.repoRoot(), "zig-out", "codegen-memo" });
+    return bm;
+}
+
+/// The key part every batch shares: this harness's bytes (`exe`: the
+/// oracle, its constants and how it reads the lists), the spawned Zig
+/// (`zig_id`), every file under each of `dirs`, the child's build
+/// settings, the CPU the libraries are built for, and the fixture tree's
+/// pin. Absolute paths never enter it.
+fn baseKey(arena: Allocator, io: Io, env: *const std.process.Environ.Map, exe: []const u8, zig_id: memo.Digest, dirs: []const []const u8, build: Child, pin: []const u8) !memo.Digest {
+    var h: memo.Hasher = .init(.{});
+    h.update("diff-codegen batch 1\x00");
+    try memo.hashExe(&h, arena, io, env, exe);
+    h.update(&zig_id);
+    for (dirs) |d| try memo.hashPaths(&h, arena, io, d, &.{"."});
+    hashDeep(&h, build);
+    h.update(builtin.cpu.model.name);
+    h.update(std.mem.asBytes(&builtin.cpu.features.ints));
+    h.update(pin);
+    return h.finalResult();
+}
+
+/// `base` and every byte of `group` that reaches its builds or its
+/// comparisons: each fixture's name, device texts, card and ruling.
+fn batchKey(base: memo.Digest, group: []const Ready) memo.Digest {
+    var h: memo.Hasher = .init(.{});
+    h.update(&base);
+    hashDeep(&h, group);
+    return h.finalResult();
+}
+
+/// Feeds `h` `x` by value, field by field, never its padding or its pointers.
+fn hashDeep(h: *memo.Hasher, x: anytype) void {
+    const T = @TypeOf(x);
+    switch (@typeInfo(T)) {
+        .bool, .int, .float, .@"enum" => h.update(std.mem.asBytes(&x)),
+        .optional => if (x) |y| {
+            h.update("\x01");
+            hashDeep(h, y);
+        } else h.update("\x00"),
+        .pointer => |p| {
+            comptime assert(p.size == .slice);
+            h.update(std.mem.asBytes(&@as(u64, x.len)));
+            if (p.child == u8) h.update(x) else for (x) |e| hashDeep(h, e);
+        },
+        .@"struct" => |s| inline for (s.field_names) |name| hashDeep(h, @field(x, name)),
+        else => @compileError("hashDeep: " ++ @typeName(T)),
+    }
 }
 
 /// The deepest indentation codegen may write (DV2: 32 levels of four spaces,
@@ -459,24 +671,21 @@ fn cacheEntries(io: Io, cache_dir: ?[]const u8) u32 {
     return n;
 }
 
-/// Builds one library of `group`'s old and new devices, loads it, and
-/// compares each fixture's two at `points` points; a disagreement goes to
-/// `whys`.
-fn runBatch(gpa: Allocator, arena: Allocator, io: Io, qs: *[2]link.Queue, work: []const u8, batch: u32, group: []const Ready, rulings: *settle.Rulings, tally: *Tally, whys: *std.StringArrayHashMapUnmanaged([]const u8)) !void {
-    tally.compared += @intCast(group.len);
-    const dir = try arena.print("{s}/b{d}", .{ work, batch });
+/// Builds one library of `group`'s old and new devices in `dir`, loads
+/// it, and compares each fixture's two at `points` points into `v`;
+/// `tally` gets only the builds' times and cache counts.
+fn runBatch(gpa: Allocator, arena: Allocator, io: Io, qs: *[2]link.Queue, dir: []const u8, roots: Roots, group: []const Ready, tally: *Tally, v: *Verdict) !void {
+    assert(v.fixtures.len == group.len);
     try Io.Dir.cwd().createDirPath(io, dir);
     defer if (!options.codegen_keep) Io.Dir.cwd().deleteTree(io, dir) catch {};
-    const contract = try std.fs.path.join(arena, &.{ repo_env.repoRoot(), "lib", "contract.zig" });
-    const kernels = try std.fs.path.join(arena, &.{ repo_env.repoRoot(), "lib", "std", "kernels.zig" });
-    const dyn = try std.fs.path.join(arena, &.{ repo_env.repoRoot(), "tests", "differential", "codegen", "dyn.zig" });
+    const contract = roots.contract;
+    const kernels = roots.kernels;
+    const dyn = roots.dyn;
     var index: Io.Writer.Allocating = .init(arena);
     for (group, 0..) |r, k| {
         for ([3][]const u8{ "o", "n", "v" }, [3]?[]const u8{ r.old, r.new, r.ver }) |side, text| if (text) |t|
             try Io.Dir.cwd().writeFile(io, .{ .sub_path = try arena.print("{s}/{s}{d}.zig", .{ dir, side, k }), .data = t });
         try index.writer.print("{d} {s}\n", .{ k, r.rel });
-        tally.old_bytes += r.old.len;
-        tally.new_bytes += r.new.len;
     }
     try Io.Dir.cwd().writeFile(io, .{ .sub_path = try arena.print("{s}/index.txt", .{dir}), .data = index.written() });
     // A device that does not build is named by its file in the compiler's
@@ -533,10 +742,13 @@ fn runBatch(gpa: Allocator, arena: Allocator, io: Io, qs: *[2]link.Queue, work: 
         switch (builds[0].built) {
             .ok => |lp| paths[0] = try arena.dupe(u8, lp),
             .failed => |rep| {
-                if (!try blame(arena, rep, group, left, whys)) {
+                if (!try blame(arena, rep, left, v.fixtures)) {
                     var text: Io.Writer.Allocating = .init(arena);
                     try rep.renderToWriter(.{}, &text.writer);
-                    for (group, left) |r, l| if (l) try whys.put(arena, r.rel, try arena.print("the batch does not build: {s}", .{text.written()}));
+                    const why = try arena.print("the batch does not build: {s}", .{text.written()});
+                    for (left, v.fixtures) |l, *f| if (l) {
+                        f.why = why;
+                    };
                     builds[0].built.deinit(gpa);
                     builds[1].built.deinit(gpa);
                     return;
@@ -547,10 +759,13 @@ fn runBatch(gpa: Allocator, arena: Allocator, io: Io, qs: *[2]link.Queue, work: 
         if (!failed) switch (builds[1].built) {
             .ok => |lp| paths[1] = try arena.dupe(u8, lp),
             .failed => |rep| {
-                if (!try blame(arena, rep, group, left, whys)) {
+                if (!try blame(arena, rep, left, v.fixtures)) {
                     var text: Io.Writer.Allocating = .init(arena);
                     try rep.renderToWriter(.{}, &text.writer);
-                    for (group, left) |r, l| if (l) try whys.put(arena, r.rel, try arena.print("the batch does not build: {s}", .{text.written()}));
+                    const why = try arena.print("the batch does not build: {s}", .{text.written()});
+                    for (left, v.fixtures) |l, *f| if (l) {
+                        f.why = why;
+                    };
                     builds[0].built.deinit(gpa);
                     builds[1].built.deinit(gpa);
                     return;
@@ -570,7 +785,7 @@ fn runBatch(gpa: Allocator, arena: Allocator, io: Io, qs: *[2]link.Queue, work: 
             const NuFn = *const fn () callconv(.c) u32;
             const nu = [2]u32{ libs[0].lookup(NuFn, try arena.printSentinel("cg_o{d}_nu", .{k}, 0)).?(), libs[1].lookup(NuFn, try arena.printSentinel("cg_n{d}_nu", .{k}, 0)).?() };
             if (nu[0] != nu[1]) {
-                try whys.put(arena, r.rel, try arena.print("the unknowns differ: old {d}, new {d}", .{ nu[0], nu[1] }));
+                v.fixtures[k].why = try arena.print("the unknowns differ: old {d}, new {d}", .{ nu[0], nu[1] });
                 continue;
             }
             var rn = r;
@@ -579,7 +794,7 @@ fn runBatch(gpa: Allocator, arena: Allocator, io: Io, qs: *[2]link.Queue, work: 
                 ru.nargs = try siteArgs(arena, old_site);
             };
             if (try sitesDiffer(arena, if (r.ruled) |ru| ru.drops else &.{}, old_site, libs[1].lookup(SiteFn, try arena.printSentinel("cg_n{d}_site", .{k}, 0)).?)) |why| {
-                try whys.put(arena, r.rel, why);
+                v.fixtures[k].why = why;
                 continue;
             }
             rn.card.n_u = nu[0];
@@ -591,10 +806,11 @@ fn runBatch(gpa: Allocator, arena: Allocator, io: Io, qs: *[2]link.Queue, work: 
                 try Io.Dir.cwd().createDirPath(io, c.*);
             }
             var seen: u32 = 0;
-            const why = try compareIsolated(arena, rn, old_fn, new_fn, ver_fn, &cwds, tally, &seen) orelse
-                try filesDiffer(arena, io, &cwds, ver_fn != null) orelse
-                if (rn.ruled) |ru| try rulings.settle(arena, r.rel, ru.cited, try ru.got(arena, seen)) else null;
-            if (why) |w| try whys.put(arena, r.rel, w);
+            const why = try compareIsolated(arena, rn, old_fn, new_fn, ver_fn, &cwds, v, &v.fixtures[k], &seen) orelse
+                try filesDiffer(arena, io, &cwds, ver_fn != null);
+            if (why) |w| {
+                v.fixtures[k].why = w;
+            } else if (rn.ruled) |ru| v.fixtures[k].got = try ru.got(arena, seen);
         };
         return;
     }
@@ -680,7 +896,7 @@ fn buildOne(gpa: Allocator, io: Io, q: *link.Queue, dir: []const u8, contract: [
     }
     const bundle = try arena.print("pub const devices = .{{{s} }};\npub const names = .{{{s} }};\npub const fd_skip = .{{{s} }};\n", .{ devices.written(), names.written(), fd_skip.written() });
     const side_dir = try arena.print("{s}/{s}", .{ dir, side });
-    const f: link.File = .{ .kind = .so, .work_dir = side_dir, .name = try arena.print("cg{d}{s}", .{ attempt, side }), .optimize = .fast, .backend = .llvm, .modules = mods.items, .split = .whole, .cache_dir = cache_dir };
+    const f: link.File = .{ .kind = child_build.kind, .work_dir = side_dir, .name = try arena.print("cg{d}{s}", .{ attempt, side }), .optimize = child_build.optimize, .backend = child_build.backend, .modules = mods.items, .split = child_build.split, .cache_dir = cache_dir };
     const t0 = Io.Clock.awake.now(io);
     result.built = try f.flush(gpa, io, q, .{ .text = bundle }, 1);
     result.elapsed_ns = @intCast(t0.durationTo(Io.Clock.awake.now(io)).toNanoseconds());
@@ -691,7 +907,8 @@ fn buildOne(gpa: Allocator, io: Io, q: *link.Queue, dir: []const u8, contract: [
 /// Records each device the compiler's report names (`o<k>.zig`/`n<k>.zig`)
 /// as its fixture's disagreement and drops it from `left`; returns whether
 /// the report named any.
-fn blame(arena: Allocator, b: std.zig.ErrorBundle, group: []const Ready, left: []bool, whys: *std.StringArrayHashMapUnmanaged([]const u8)) !bool {
+fn blame(arena: Allocator, b: std.zig.ErrorBundle, left: []bool, fixtures: []Verdict.Fixture) !bool {
+    assert(left.len == fixtures.len);
     var named = false;
     for (b.getMessages()) |m| {
         const msg = b.getErrorMessage(m);
@@ -700,14 +917,14 @@ fn blame(arena: Allocator, b: std.zig.ErrorBundle, group: []const Ready, left: [
         const base = std.fs.path.basename(b.nullTerminatedString(loc.src_path));
         if (base.len < 2 or (base[0] != 'o' and base[0] != 'n' and base[0] != 'v')) continue;
         const k = std.fmt.parseInt(usize, std.fs.path.stem(base)[1..], 10) catch continue;
-        if (k >= group.len or !left[k]) continue;
+        if (k >= left.len or !left[k]) continue;
         left[k] = false;
         named = true;
-        try whys.put(arena, group[k].rel, try arena.print("the {s} device does not build: {s}:{d}: {s}", .{ switch (base[0]) {
+        fixtures[k].why = try arena.print("the {s} device does not build: {s}:{d}: {s}", .{ switch (base[0]) {
             'o' => "old",
             'n' => "new",
             else => "versioned",
-        }, base, loc.line + 1, b.nullTerminatedString(msg.msg) }));
+        }, base, loc.line + 1, b.nullTerminatedString(msg.msg) });
     }
     return named;
 }
@@ -719,8 +936,8 @@ fn blame(arena: Allocator, b: std.zig.ErrorBundle, group: []const Ready, left: [
 /// (`dyn.zig`), so each point is evaluated a bounded number of times. A
 /// side that stops alone is the fixture's disagreement. Bounded: each
 /// resume starts past a new point of `stops`. `seen` gets the bits of the
-/// `Ruled.values` rows that occurred.
-fn compareIsolated(arena: Allocator, r: Ready, old_fn: RunFn, new_fn: RunFn, ver_fn: ?RunFn, cwds: *const Cwds, tally: *Tally, seen: *u32) !?[]const u8 {
+/// `Ruled.values` rows that occurred; `tally` the counts, `f` the ulps.
+fn compareIsolated(arena: Allocator, r: Ready, old_fn: RunFn, new_fn: RunFn, ver_fn: ?RunFn, cwds: *const Cwds, tally: *Verdict, f: *Verdict.Fixture, seen: *u32) !?[]const u8 {
     const sides_n: u2 = if (ver_fn != null) 3 else 2;
     const side_names = [3][]const u8{ "old", "new", "versioned" };
     var stops: std.ArrayList(u32) = .empty;
@@ -734,7 +951,7 @@ fn compareIsolated(arena: Allocator, r: Ready, old_fn: RunFn, new_fn: RunFn, ver
                 tally.inside += d.counts[2];
                 tally.outside += d.counts[3];
                 tally.fast_ulps = @max(tally.fast_ulps, d.counts[4], d.counts[5]);
-                if (ver_fn != null) try tally.ulps.append(arena, .{ .rel = r.rel, .value = d.counts[4], .lane = d.counts[5] });
+                if (ver_fn != null) f.ulps = .{ d.counts[4], d.counts[5] };
                 tally.stops += @intCast(stops.items.len);
                 // ponytail: the last child's alone; a row seen only before a
                 // stop reads as not seen, which fails.
@@ -778,7 +995,7 @@ fn child(arena: Allocator, r: Ready, old_fn: RunFn, new_fn: RunFn, ver_fn: ?RunF
         const dfl: std.posix.Sigaction = .{ .handler = .{ .handler = std.posix.SIG.DFL }, .mask = std.posix.sigemptyset(), .flags = 0 };
         std.debug.updateSegfaultHandler(&dfl);
         var counts: Counts = @splat(0);
-        const why = compare(arena, r, old_fn, new_fn, ver_fn, cwds, fds[1], &counts, stops, start, probe) catch "the oracle ran out of memory";
+        const why = compare(arena, r, old_fn, new_fn, ver_fn, cwds, fds[1], &counts, stops, start, probe) catch oom_why;
         const tail = [_]u32{done} ++ counts;
         _ = linux.write(fds[1], @ptrCast(&tail), @sizeOf(@TypeOf(tail)));
         if (why) |w| _ = linux.write(fds[1], w.ptr, w.len);
@@ -1270,4 +1487,83 @@ test "citedBy: a fixture with no `//! lrm` line cites the clauses its comments n
     try std.testing.expectEqualSlices(u8, "4.3.2", (try citedBy(arena, "// §4.3.2 hyperbolic, as §4.3.\nmodule m; // §9.9\n"))[0]);
     try std.testing.expectEqual(@as(usize, 2), (try citedBy(arena, "// §4.3.2 hyperbolic, as §4.3.\nmodule m; // §9.9\n")).len);
     try std.testing.expectEqual(@as(usize, 1), (try citedBy(arena, "// §4.3.2\n//! lrm 4.2.4\n")).len);
+}
+
+test "the batch memo misses on a change to each key input and replays a verdict that did not change" {
+    // Oracle: the filesystem (an entry is there or not) and the verdict
+    // written by hand; each key input is changed by one byte in turn.
+    const io = std.testing.io;
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realPathFileAlloc(io, ".", arena);
+    try tmp.dir.createDirPath(io, "mod/sub");
+    try tmp.dir.writeFile(io, .{ .sub_path = "mod/sub/a.zig", .data = "pub const a = 1;\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "exe", .data = "harness 1" });
+    const exe = try std.fs.path.join(arena, &.{ root, "exe" });
+    const dirs = [_][]const u8{try std.fs.path.join(arena, &.{ root, "mod" })};
+    const env = try arena.create(std.process.Environ.Map);
+    env.* = try std.testing.environ.createMap(arena);
+    const zig_id: memo.Digest = @splat(7);
+    var m: memo.Memo = .{ .dir = try std.fs.path.join(arena, &.{ root, "memo" }), .budget = memo_budget };
+    const card: sides.Card = .{ .names = &.{"r"}, .defaults = &.{1.5}, .ranges = &.{&.{}}, .n_u = 2 };
+    var group = [_]Ready{.{ .rel = "a/b.va", .old = "old text", .new = "new text", .ver = null, .card = card }};
+    const paths = [_][]const u8{ "/w/b3", "/w" };
+
+    const base = try baseKey(arena, io, env, exe, zig_id, &dirs, child_build, "pin");
+    const key = batchKey(base, &group);
+    try std.testing.expect(m.get(arena, io, key) == null);
+    var v: Verdict = try .init(arena, 1);
+    v.points = 1000;
+    v.fast_ulps = 3;
+    v.fixtures[0] = .{ .why = "the batch does not build: /w/b3/o0.zig:1: x", .ulps = .{ 3, 4 } };
+    m.put(arena, io, key, (try v.encode(arena, &paths)).?);
+    // Nothing changed: a hit, and the verdict as it was stored, under
+    // another checkout's paths.
+    const again = (try Verdict.decode(arena, m.get(arena, io, key).?, &.{ "/x/b9", "/x" }, 1)).?;
+    try std.testing.expectEqual(@as(u64, 1000), again.points);
+    try std.testing.expectEqual(@as(u32, 3), again.fast_ulps);
+    try std.testing.expectEqualStrings("the batch does not build: /x/b9/o0.zig:1: x", again.fixtures[0].why.?);
+    try std.testing.expectEqual([2]u32{ 3, 4 }, again.fixtures[0].ulps.?);
+    try std.testing.expect(again.fixtures[0].got == null);
+    try std.testing.expect(try Verdict.decode(arena, m.get(arena, io, key).?, &paths, 2) == null);
+    try std.testing.expectEqual(@as(u32, 1), m.misses.load(.monotonic));
+    try std.testing.expectEqual(@as(u32, 2), m.hits.load(.monotonic));
+
+    // One device byte.
+    group[0].new = "new texT";
+    try std.testing.expect(m.get(arena, io, batchKey(base, &group)) == null);
+    group[0].new = "new text";
+    // One card value.
+    group[0].card.n_u = 3;
+    try std.testing.expect(m.get(arena, io, batchKey(base, &group)) == null);
+    group[0].card.n_u = 2;
+    try std.testing.expect(m.get(arena, io, batchKey(base, &group)) != null);
+    // One byte of a file the child imports, deep in a module directory.
+    try tmp.dir.writeFile(io, .{ .sub_path = "mod/sub/a.zig", .data = "pub const a = 2;\n" });
+    try std.testing.expect(m.get(arena, io, batchKey(try baseKey(arena, io, env, exe, zig_id, &dirs, child_build, "pin"), &group)) == null);
+    try tmp.dir.writeFile(io, .{ .sub_path = "mod/sub/a.zig", .data = "pub const a = 1;\n" });
+    // The harness's own bytes.
+    try tmp.dir.writeFile(io, .{ .sub_path = "exe", .data = "harness 2" });
+    try std.testing.expect(m.get(arena, io, batchKey(try baseKey(arena, io, env, exe, zig_id, &dirs, child_build, "pin"), &group)) == null);
+    try tmp.dir.writeFile(io, .{ .sub_path = "exe", .data = "harness 1" });
+    // The child's build settings (its argv), Zig and the fixture pin.
+    var other = child_build;
+    other.split = .parts;
+    try std.testing.expect(m.get(arena, io, batchKey(try baseKey(arena, io, env, exe, zig_id, &dirs, other, "pin"), &group)) == null);
+    try std.testing.expect(m.get(arena, io, batchKey(try baseKey(arena, io, env, exe, @splat(8), &dirs, child_build, "pin"), &group)) == null);
+    try std.testing.expect(m.get(arena, io, batchKey(try baseKey(arena, io, env, exe, zig_id, &dirs, child_build, "pin2"), &group)) == null);
+    // Restored, the first key again: a hit.
+    try std.testing.expect(m.get(arena, io, batchKey(try baseKey(arena, io, env, exe, zig_id, &dirs, child_build, "pin"), &group)) != null);
+
+    // A run keeps only the entries it used.
+    m.put(arena, io, batchKey(base, &.{}), "x");
+    m.keepOnly(arena, io, &.{key});
+    try std.testing.expect(m.get(arena, io, key) != null);
+    try std.testing.expect(m.get(arena, io, batchKey(base, &.{})) == null);
+    // A machine failure is never stored.
+    v.fixtures[0].why = oom_why;
+    try std.testing.expect(try v.encode(arena, &paths) == null);
 }

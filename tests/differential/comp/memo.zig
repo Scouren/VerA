@@ -14,7 +14,7 @@
 //!
 //! Contents:
 //! - `pub const Hasher`, `pub const Digest`, `pub const env_off`, `pub const env_dir`
-//! - `pub const Memo = struct` (`get`, `put`, `evict`)
+//! - `pub const Memo = struct` (`get`, `put`, `evict`, `keepOnly`)
 //! - `pub fn cacheDir(arena: Allocator, env: *const std.process.Environ.Map) !?[]const u8`
 //! - `pub fn memoRoot(arena: Allocator, env: *const std.process.Environ.Map) !?[]const u8`
 //! - `pub fn hashPaths(h: *Hasher, arena: Allocator, io: Io, repo: []const u8, rels: []const []const u8) !void`
@@ -25,6 +25,8 @@
 //! - `pub fn storable(status: u8, texts: []const []const u8) bool`
 //! - `pub fn encodeRun(arena: Allocator, r: Run, paths: []const []const u8) !?[]const u8`
 //! - `pub fn decodeRun(arena: Allocator, bytes: []const u8, paths: []const []const u8) !?Run`
+//! - `pub fn hashExe(h: *Hasher, arena: Allocator, io: Io, env: *const std.process.Environ.Map, path: []const u8) !void`
+//! - `pub fn putText(arena: Allocator, out: *std.ArrayList(u8), t: []const u8) !void`, `pub fn takeText(bytes: []const u8, at: *usize) ?[]const u8`
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -166,6 +168,28 @@ pub const Memo = struct {
             total -= e.size;
         }
         if (!skipped and seen < entries_max) assert(total <= m.budget);
+    }
+
+    /// Deletes every entry whose key is not in `used`: a memo one checkout
+    /// owns keeps what its last whole run read, and nothing it outgrew.
+    /// Errors leave the memo as it is: it is only a cache.
+    pub fn keepOnly(m: *Memo, arena: Allocator, io: Io, used: []const Digest) void {
+        const dir_path = m.dir orelse return;
+        assert(dir_path.len != 0);
+        var keep: std.StringHashMapUnmanaged(void) = .empty;
+        for (used) |k| keep.put(arena, arena.dupe(u8, &std.fmt.bytesToHex(k, .lower)) catch return, {}) catch return;
+        var dir = Io.Dir.cwd().openDir(io, dir_path, .{ .iterate = true }) catch return;
+        defer dir.close(io);
+        var doomed: std.ArrayList([]const u8) = .empty;
+        var it = dir.iterate();
+        var seen: u32 = 0;
+        // Bounded by `entries_max` on total directory entries visited.
+        while (seen < entries_max) : (seen += 1) {
+            const e = (it.next(io) catch return) orelse break;
+            if (e.kind != .file or keep.contains(e.name)) continue;
+            doomed.append(arena, arena.dupe(u8, e.name) catch return) catch return;
+        }
+        for (doomed.items) |name| dir.deleteFile(io, name) catch {};
     }
 
     fn entryPath(arena: Allocator, dir: []const u8, key: Digest) ![]const u8 {
@@ -419,14 +443,15 @@ pub fn decodeRun(arena: Allocator, bytes: []const u8, paths: []const []const u8)
     return .{ .status = status, .stdout = stdout, .stderr = stderr, .files = files };
 }
 
-// ---- private ----
-
-fn putText(arena: Allocator, out: *std.ArrayList(u8), t: []const u8) !void {
+/// Appends `t` to `out` as a length-prefixed text (`takeText` reads it back).
+pub fn putText(arena: Allocator, out: *std.ArrayList(u8), t: []const u8) !void {
     try out.appendSlice(arena, std.mem.asBytes(&@as(u64, t.len)));
     try out.appendSlice(arena, t);
 }
 
-fn takeText(bytes: []const u8, at: *usize) ?[]const u8 {
+/// The text `putText` wrote at `at.*`, moving `at` past it, or null when
+/// `bytes` is too short (a corrupt entry: a miss).
+pub fn takeText(bytes: []const u8, at: *usize) ?[]const u8 {
     if (bytes.len - at.* < 8) return null;
     const n = std.mem.readInt(u64, bytes[at.*..][0..8], .native);
     at.* += 8;
@@ -438,7 +463,7 @@ fn takeText(bytes: []const u8, at: *usize) ?[]const u8 {
 /// Feeds `h` the SHA-256 of the file at `path`: `sha256sum`'s when it
 /// runs (a Debug harness hashes a 185 MB Zig in about 30 s), else
 /// `hashFile`'s.
-fn hashExe(h: *Hasher, arena: Allocator, io: Io, env: *const std.process.Environ.Map, path: []const u8) !void {
+pub fn hashExe(h: *Hasher, arena: Allocator, io: Io, env: *const std.process.Environ.Map, path: []const u8) !void {
     if (std.process.run(arena, io, .{ .argv = &.{ "sha256sum", "-b", path }, .environ_map = env })) |r| {
         const hex = r.term == .exited and r.term.exited == 0 and r.stdout.len >= 64 and for (r.stdout[0..64]) |c| {
             if (!std.ascii.isHex(c)) break false;
@@ -452,6 +477,8 @@ fn hashExe(h: *Hasher, arena: Allocator, io: Io, env: *const std.process.Environ
     try hashFile(&inner, io, path);
     h.update(&std.fmt.bytesToHex(inner.finalResult(), .lower));
 }
+
+// ---- private ----
 
 /// Feeds `h` the exact bytes of the file at `path`, read in chunks (matches `sha256sum -b`).
 fn hashFile(h: *Hasher, io: Io, path: []const u8) !void {

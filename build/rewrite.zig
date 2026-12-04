@@ -59,6 +59,7 @@ pub fn add(g: Graph) *Build.Step.Compile {
     o.addOption(bool, "full_oracles", b.option(bool, "full-oracles", "diff-air-passes: the nightly's full sweep (10^4 programs x 10^3 points) instead of the merge tier's") orelse false);
     o.addOption([]const u8, "codegen_filter", b.option([]const u8, "codegen-filter", "diff-codegen: only the fixtures whose path holds one of these `|`-separated substrings") orelse "");
     o.addOption(bool, "codegen_keep", b.option(bool, "codegen-keep", "diff-codegen: keep the built devices under zig-out/codegen-work") orelse false);
+    o.addOption(bool, "codegen_memo", b.option(bool, "codegen-memo", "diff-codegen: replay a batch whose inputs did not change from zig-out/codegen-memo (default true)") orelse true);
     o.addOption(bool, "codegen_why", b.option(bool, "codegen-why", "diff-codegen: print why each fixture codegen.xfail names still differs") orelse false);
     // R2, research/builds.md: a directory per Zig store path (the flake's
     // `ZIG_GLOBAL_CACHE_DIR`), not this worktree's, so unlike the R5 fields

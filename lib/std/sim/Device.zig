@@ -592,7 +592,7 @@ pub fn Device(comptime spec: Spec) type {
                 }
             }
             for (p.exprs.items(.tag)) |tag| switch (tag) {
-                .file, .scan, .fread => return false,
+                .file, .scan, .fread, .systf => return false,
                 else => {},
             };
             return true;

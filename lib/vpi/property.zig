@@ -253,6 +253,8 @@ pub export fn vpi_get(prop: c_int, obj: abi.vpiHandle) c_int {
     const t = session.s.table.?;
     const r = @backingInt(o);
     const kind = kindName(t, o);
+    // §11.6.16 a system call's computed properties (its registration's).
+    if (prop != user.vpiType and prop != user.vpiLineNo) if (systf.callProp(o, prop)) |v| return v;
     switch (prop) {
         user.vpiType => return t.rows.items(.vtype)[r],
         user.vpiLineNo => return if (t.lineOf(o)) |l| @intCast(l.line) else propFail(prop, kind),

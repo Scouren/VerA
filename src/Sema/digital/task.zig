@@ -131,6 +131,13 @@ pub fn task(l: *Lower, i: Inst.Index) Error!void {
         _ = try l.b.inst(.spawn, start, 0, scope);
         return;
     }
+    // IEEE 1364-2005 §20.3 an application's task, before the built-in ones;
+    // a function called as a statement drops its value.
+    if (@import("vpi.zig").userOf(l, name)) |reg| {
+        const at_systf = try @import("vpi.zig").userCall(l, i, reg, null);
+        _ = try l.b.inst(.task, try l.b.extraOf(Program.Task{ .kind = .user, .a = at_systf }), 0, scope);
+        return;
+    }
     const kind = tasks.get(name) orelse return l.refuseFmt("the system task `{s}`", .{name});
     const t: Program.Task = switch (kind) {
         .show => |sh| .{ .kind = .show, .a = try format.show(l, i, args, sh, at, false) },

@@ -98,6 +98,7 @@ pub fn emit(arena: Allocator, in: Input) EmitError!Table {
         if (up != s) b.setScope(@fromBackingInt(@as(u32, @intCast(k))), e.scope_obj[up]);
     }
     for (0..n) |k| try e.moduleLists(@intCast(k));
+    try e.callRows();
 
     const mods = try arena.alloc(Obj, n);
     for (mods, 0..) |*m, k| m.* = @fromBackingInt(@as(u32, @intCast(k)));
@@ -180,6 +181,9 @@ const Emit = struct {
     /// The rows the vpi_handle_by_name index holds, in emission order;
     /// keyed once every scope is set (`nameIndex`).
     names: std.ArrayList(struct { obj: Obj, implicit: bool }) = .empty,
+    /// Each declared row, by the `names` row it was made from (a call's
+    /// argument naming it is that row).
+    named: std.AutoHashMapUnmanaged(*const digital.Name, Obj) = .empty,
     /// The instance being walked and its module row.
     k: u32 = 0,
     module: Obj = .none,
@@ -426,6 +430,7 @@ const Emit = struct {
         };
         const size = n.ty.width;
         const o = try e.row(vtype, .slot, scope, name, size, n.slot);
+        try e.named.put(e.arena, n, o);
         if (e.slot_obj[n.slot] == .none) e.slot_obj[n.slot] = o;
         try e.sized(o, size);
         try e.prop(o, user.vpiArray, false);
@@ -449,6 +454,7 @@ const Emit = struct {
     fn net(e: *Emit, scope: Obj, name: []const u8, n: *const digital.Name, implicit: bool) EmitError!Obj {
         const size = n.ty.width;
         const o = try e.row(user.vpiNet, .slot, scope, name, size, n.slot);
+        try e.named.put(e.arena, n, o);
         if (e.slot_obj[n.slot] == .none) e.slot_obj[n.slot] = o;
         if (netType(e.p, n)) |t| try e.prop(o, user.vpiNetType, t);
         try e.prop(o, user.vpiImplicitDecl, implicit);
@@ -493,6 +499,7 @@ const Emit = struct {
             .integer => user.vpiIntegerVar,
         };
         const a = try e.row(vtype, .none, scope, name, n.count, 0);
+        try e.named.put(e.arena, n, a);
         try e.prop(a, user.vpiArray, true);
         if (kind != .net) try e.prop(a, user.vpiIsMemory, kind == .reg);
         try e.line(a, i);
@@ -563,6 +570,7 @@ const Emit = struct {
         const n = e.ownName(f, i) orelse return;
         if (n.kind != .param) return;
         const o = try e.row(user.vpiParameter, .slot, scope, x.string(pm.name), 0, n.slot);
+        try e.named.put(e.arena, n, o);
         if (e.slot_obj[n.slot] == .none) e.slot_obj[n.slot] = o;
         try e.prop(o, user.vpiLocalParam, pm.flags.local or pm.flags.kind == .localparam);
         switch (pm.flags.storage) {
@@ -660,6 +668,87 @@ const Emit = struct {
         try e.b.list(a, @intCast(user.vpiModule), members);
         try e.nameable(a, false);
         try e.module_scopes[e.k].module_arrays.append(e.arena, a);
+    }
+
+    /// IEEE 1364-2005 §26.6.19-§26.6.20 one vpiSysTaskCall or vpiSysFuncCall
+    /// row per user call site (`Vpi.sites` `.systf`), numbered
+    /// (`k.systf_site`) by instance then source position, the order old
+    /// `buildCalls` runs compiletf in; its arguments (vpiArgument) the
+    /// declared object an identifier names, else an expression row over the
+    /// retained `exprs` row.
+    fn callRows(e: *Emit) EmitError!void {
+        const Call = struct { k: u32, at: u32, site: digital.VpiSite };
+        var calls: std.ArrayList(Call) = .empty;
+        for (e.v.sites) |site| {
+            if (site.kind != .systf) continue;
+            e.k = @backingInt(e.v.frames[site.frame].instance);
+            try calls.append(e.arena, .{ .k = e.k, .at = e.offsetOf(site.inst), .site = site });
+        }
+        std.mem.sort(Call, calls.items, {}, struct {
+            fn lt(_: void, a: Call, b: Call) bool {
+                if (a.k != b.k) return a.k < b.k;
+                return a.at < b.at;
+            }
+        }.lt);
+        for (calls.items, 0..) |c, order| {
+            e.k = c.k;
+            e.module = @fromBackingInt(c.k);
+            const x = e.vir();
+            const site = c.site;
+            const sys = Lower.payload(x, Inst.SysCall, site.inst);
+            const sf = e.p.extraData(Program.Systf, site.value);
+            const vtype: c_int = if (sf.result == none) user.vpiSysTaskCall else user.vpiSysFuncCall;
+            const scope = e.scope_obj[e.v.frames[site.frame].scope];
+            const o = try e.row(vtype, .systf, scope, x.string(sys.name), 0, site.value);
+            try e.prop(o, Table.k.systf_site, order);
+            try e.line(o, site.inst);
+            const args = x.list(Inst.Ref, sys.args);
+            const rows = e.p.list(sf.args);
+            var members: std.ArrayList(Obj) = .empty;
+            for (args, rows, 0..) |a, retained, ai| {
+                if (a == .none) continue;
+                const arg = try e.argument(site.frame, site.inst, ai, a, retained) orelse continue;
+                try members.append(e.arena, arg);
+            }
+            try e.b.list(o, @intCast(user.vpiArgument), members.items);
+        }
+    }
+
+    /// Argument `ai` (`a`, its retained row `retained`) of call `call` in frame
+    /// `f`: the declared row an identifier names, else an expression row
+    /// (vpiConstant for a literal, vpiOperation otherwise) over `row`, its
+    /// vpiDecompile the argument's source text; null for one with neither.
+    fn argument(e: *Emit, f: u32, call: Inst.Index, ai: usize, a: Inst.Ref, retained: u32) EmitError!?Obj {
+        const x = e.vir();
+        if (a.toIndex()) |i| if (Lower.tag(x, i) == .decl_ref) {
+            const d = x.instructions.items(.data)[@backingInt(i)].decl_tok.decl;
+            if (digital.vpi.lookup(e.v, x, f, d)) |n| {
+                if (n.kind == .scope) if (n.slot < e.scope_obj.len and e.scope_obj[n.slot] != .none) return e.scope_obj[n.slot];
+                if (e.named.get(n)) |o| return o;
+            }
+        };
+        if (retained == none) return null;
+        const literal = if (a.toIndex()) |i| switch (Inst.dataKind(Lower.tag(x, i))) {
+            .int, .float, .str => true,
+            else => false,
+        } else true;
+        const ty = e.p.exprs.items(.ty)[retained];
+        const o = try e.row(if (literal) user.vpiConstant else user.vpiOperation, .expr, .none, "", ty.width, retained);
+        // The call node's `ai`th argument node: its source text.
+        const tree = e.in.trees[@backingInt(e.file())];
+        const data = x.instructions.items(.data)[@backingInt(call)];
+        if (Inst.dataKind(Lower.tag(x, call)) == .pl_node) {
+            const cn = data.pl_node.src_node;
+            if (tree.nodeTag(cn) == .call) {
+                const slots = tree.extraDataSlice(tree.extraData(tree.nodeData(cn).node_and_extra[1], vams.Ast.Node.SubRange), vams.Ast.Node.OptionalIndex);
+                if (ai < slots.len) if (slots[ai].unwrap()) |an| {
+                    var w: std.Io.Writer.Allocating = .init(e.arena);
+                    vams.render.expr(&w.writer, tree, an) catch return error.OutOfMemory;
+                    try e.b.strProp(o, strKey(user.vpiDecompile), try e.b.str(w.written()));
+                };
+            }
+        }
+        return o;
     }
 
     /// Module `k`'s §11.6.1 double arrows, each emitted (an empty one is an

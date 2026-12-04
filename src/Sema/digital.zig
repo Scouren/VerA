@@ -470,6 +470,8 @@ pub const Lower = struct {
     compiling: bool = false,
     /// `Options.vpi`'s sites, in emission order (`digital/vpi.zig`).
     vpi_sites: std.ArrayList(VpiSite) = .empty,
+    /// The first registered task called as a function (`Vpi.misuse`).
+    vpi_misuse: []const u8 = "",
 
     /// Declaration `decl` of frame `frame`, bound to `count` slots from `slot`.
     pub const Declared = struct { frame: u32, decl: Inst.Index, slot: u32, count: u32, msb: i64, lsb: i64 };

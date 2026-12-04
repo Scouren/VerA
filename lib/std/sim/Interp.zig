@@ -486,6 +486,8 @@ fn task(s: *State, a: Allocator, at: u32, pc: u32) Error!Flow {
         .sdf => try sdf.annotate(s, a, t.a),
         .queue => try queues.task(s, a, t.a),
         .pla => try pla.task(s, a, t.a),
+        // §20.3 an application's task: its calltf, through the VPI seam.
+        .user => if (s.vpi) |h| try h.systf(h.ctx, s, t.a),
         .finish, .stop => {
             const verbose = t.a == @backingInt(Program.Ref.none) or ((try eval.eval(s, a, t.a)).asInt() orelse 1) != 0;
             if (verbose) {

@@ -22,6 +22,7 @@ const std_sim = @import("std_sim");
 const vpi = @import("vpi_rt");
 const Table = @import("vpi_table");
 const codegen = @import("codegen");
+const sema = @import("sema");
 const Diag = vams.Diag;
 
 /// The exit status of a design this library cannot run yet (as vera-next's
@@ -108,11 +109,27 @@ fn digitalHost(gpa: Allocator, io: Io, threaded: *Io.Threaded, path: []const u8,
         .refused => return 2,
     };
     const overlay = [_]Compilation.Config.Overlay{.{ .path = path, .bytes = source }};
+    // §20.4: the registered system tasks and functions, looked up before
+    // the built-in ones; a sized function's width asked through `width`.
+    const rows = try vpi.systf.userRows(arena);
+    const user_rows = try arena.alloc(sema.digital.UserSystf, rows.len);
+    for (rows, user_rows) |r, *u| u.* = .{
+        .name = r.name,
+        .kind = if (r.task) .task else .function,
+        .functype = switch (r.functype) {
+            1 => .real,
+            2 => .time,
+            3 => .sized,
+            4 => .sized_signed,
+            else => .int,
+        },
+    };
     const comp = try compile(gpa, threaded, .{
         .paths = &.{path},
         .include_dirs = &.{std.fs.path.dirname(path) orelse "."},
         .target = .elab,
         .vpi = true,
+        .user_systfs = .{ .rows = user_rows, .width = vpi.systf.width },
         .protect_keys = keys,
         .overlays = &overlay,
     });
@@ -131,6 +148,13 @@ fn digitalHost(gpa: Allocator, io: Io, threaded: *Io.Threaded, path: []const u8,
     // §12.31.4's "end of simulation data structure compilation or build",
     // then time 0.
     vpi.callback_fire.endOfCompile();
+    // IEEE 1364-2005 §20.3: a registered task called as a function; the
+    // run is refused where old `run.simulate` refused it.
+    if (l.vpi.?.misuse.len != 0) {
+        try out.flush();
+        try err.print("vpi_host: `{s}` is registered as a system task and called as a function (IEEE 1364-2005 §20.3)\n", .{l.vpi.?.misuse});
+        return 1;
+    }
     const result = vpi.run.simulate();
     try out.flush();
     try Compilation.reportRun(comp, &state, result);

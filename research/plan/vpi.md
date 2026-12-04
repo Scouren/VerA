@@ -448,7 +448,9 @@ pub fn site(l: *Lower, kind: VpiSite.Kind, inst: Inst.Index, value: u32) Error!v
 pub fn siteIn(l: *Lower, frame: u32, kind: VpiSite.Kind, inst: Inst.Index, value: u32) Error!void;
 /// Lowers `r` and every operand below it self-determined and records an `.expr`
 /// site for each; a form with no value on its own (Unsupported/Rejected) gets none.
-pub fn retain(l: *Lower, r: Inst.Ref) Error!void;
+pub fn retain(l: *Lower, r: Inst.Ref) Error!u32; // V4: the row, or `none` (Systf.args takes it)
+// V4: userOf(l, name) ?u32, userType(l, reg) Type, userCall(l, i, reg, ?ty) Error!u32 (the Systf's extra index);
+// a call in statement position has `Systf.result` none and is a vpiSysTaskCall row
 /// `Lowered.vpi`: the slices and the sorted sites. Called by `digital.lower` last.
 pub fn finish(l: *Lower) Error!?Vpi;
 // read side, used by the emitter:

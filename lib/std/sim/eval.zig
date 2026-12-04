@@ -237,6 +237,11 @@ pub fn evalRow(s: *State, a: Allocator, e: u32) Error!Literal {
             break :blk normalize(a, v, w, ty.signed);
         },
         .call => normalize(a, try calls.call(s, a, d.a), w, ty.signed),
+        // §20.3 an application's function: its calltf puts the value.
+        .systf => blk: {
+            if (s.vpi) |h| try h.systf(h.ctx, s, d.a);
+            break :blk normalize(a, try read(s, a, p.extraData(Program.Systf, d.a).result), w, ty.signed);
+        },
         .file => blk: {
             const raw: u64 = @bitCast(try files.call(s, a, d.a));
             const v = try filled(a, w, ty.signed, .zero);
@@ -280,6 +285,7 @@ pub fn real(s: *State, a: Allocator, e: u32) Error!f64 {
         .real_constant => @bitCast(@as(u64, d.a) | @as(u64, d.b) << 32),
         .slot, .elem => logic.realOf(try eval(s, a, e)),
         .call => logic.realOf(try calls.call(s, a, d.a)),
+        .systf => logic.realOf(try eval(s, a, e)),
         .real_of_int => logic.realOfInt(try eval(s, a, d.a)),
         .real_neg => -(try real(s, a, d.a)),
         .real_add => try real(s, a, d.a) + try real(s, a, d.b),

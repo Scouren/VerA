@@ -29,6 +29,7 @@ const none = digital.none;
 const Program = std_sim.Program;
 const Ty = Program.Ty;
 const Vir = vams.Vir;
+const vpi = @import("vpi.zig");
 const Inst = Vir.Inst;
 
 /// §17 the system functions `ctx` lowers, by name.
@@ -76,6 +77,7 @@ const sys_fns = std.StaticStringMap(SysFn).initComptime(.{
 
 pub fn sysType(l: *Lower, i: Inst.Index) Error!Type {
     const vir = l.virOf(l.frame);
+    if (userReg(l, vir, i)) |reg| return vpi.userType(l, reg);
     const s = try sysOf(l, vir, i);
     // §17.2.4.4 `$fread(mem, fd, , count)` omits its start.
     try argumentForms(l, i, s.f, s.args);
@@ -104,6 +106,10 @@ pub fn sysType(l: *Lower, i: Inst.Index) Error!Type {
 
 pub fn sysCall(l: *Lower, i: Inst.Index, t: Ty, nat: Type) Error!u32 {
     const vir = l.virOf(l.frame);
+    if (userReg(l, vir, i)) |reg| {
+        const natural = try l.tyOf(nat);
+        return l.b.expr(.convert, t, try l.b.expr(.systf, natural, try vpi.userCall(l, i, reg, natural), 0), 0);
+    }
     const s = try sysOf(l, vir, i);
     const natural = try l.tyOf(nat);
     const scope = l.frames.items[l.frame].scope;
@@ -155,6 +161,12 @@ pub fn sysCall(l: *Lower, i: Inst.Index, t: Ty, nat: Type) Error!u32 {
 
 pub fn sysReal(l: *Lower, i: Inst.Index) Error!u32 {
     const vir = l.virOf(l.frame);
+    if (userReg(l, vir, i)) |reg| {
+        const ty = vpi.userType(l, reg);
+        const natural = try l.tyOf(ty);
+        const row = try l.b.expr(.systf, natural, try vpi.userCall(l, i, reg, natural), 0);
+        return if (ty.real) row else l.b.expr(.real_of_int, Ty.real_ty, row, 0);
+    }
     const s = try sysOf(l, vir, i);
     const rt = Ty.real_ty;
     const scope = l.frames.items[l.frame].scope;
@@ -178,6 +190,12 @@ pub fn sysReal(l: *Lower, i: Inst.Index) Error!u32 {
 }
 
 // ---- private ----
+
+/// The user registration call `i` names, looked up before the built-in
+/// functions (an application may override one, IEEE 1364-2005 §20.3).
+fn userReg(l: *const Lower, vir: *const Vir, i: Inst.Index) ?u32 {
+    return vpi.userOf(l, vir.string(Lower.payload(vir, Inst.SysCall, i).name));
+}
 
 /// §17's argument forms lib/sim/digital checks before any process runs.
 fn argumentForms(l: *Lower, i: Inst.Index, f: SysFn, args: []const Inst.Ref) Error!void {

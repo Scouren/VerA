@@ -1648,3 +1648,13 @@ test "C9: §7.2/§7.3.1 a discrete, wreal or variable port read by an analog blo
     defer r.deinit();
     try std.testing.expectEqualSlices(Diag.Code, &.{}, r.codes);
 }
+
+test "§3.4.4 a multidimensional array parameter's nested pattern default is of its size" {
+    // Oracle: ch03_data_types/dynamic_multidim_parameter_index.va, which the
+    // old side elaborates (no E0921): the default's 2 x 2 elements fill
+    // `[5:4][0:1]` row-major.
+    var o = try lower("module m(p); inout p; electrical p; parameter real src[5:4][0:1] = '{'{10,11},'{20,21}}; analog I(p) <+ src[4][1] * V(p); endmodule");
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    try std.testing.expectEqual(@as(f64, 10.5), try o.value(0, 0, &.{0.5}));
+}

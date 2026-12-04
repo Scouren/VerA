@@ -52,6 +52,7 @@ pub fn add(g: Graph) *Build.Step.Compile {
     const o = b.addOptions();
     o.addOption([]const u8, "lower_dump", b.option([]const u8, "lower-dump", "diff-lower: print both sides' tables of the fixtures whose path holds this") orelse "");
     o.addOption([]const u8, "lower_filter", b.option([]const u8, "lower-filter", "diff-lower: only the fixtures whose path holds one of these `|`-separated substrings") orelse "");
+    o.addOption([]const u8, "elab_filter", b.option([]const u8, "elab-filter", "diff-elab: only the fixtures whose path holds one of these `|`-separated substrings") orelse "");
     o.addOption(bool, "lower_why", b.option(bool, "lower-why", "diff-lower: print why each fixture lower.xfail names still differs") orelse false);
     // The merge tier runs a generated-program oracle at a size inside its
     // budget; the nightly passes `-Dfull-oracles` for the whole sweep.

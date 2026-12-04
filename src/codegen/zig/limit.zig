@@ -60,6 +60,9 @@ pub fn genEntries(dg: *DeclGen, w: *std.Io.Writer) DeclGen.Error!void {
     if (sites.len == 0 and !rejects) return;
     assert(dg.nU() >= 1);
     const core = rejects or usesCore(d, false);
+    // What `limit` reads of `SimState`: `core`'s reads when it runs `core`.
+    const sr: @import("contract").SimReads = if (core) dg.live.simReads(dg.air.*, dg.ip) else .{ .t = false, .dt = false, .iteration = false };
+    try dg.print(w, "\n/// What `limit` reads of `SimState`.\npub const limit_sim_reads: contract.SimReads = .{{ .t = {}, .dt = {}, .iteration = {} }};\n", .{ sr.t, sr.dt, sr.iteration });
     var any_ok = false;
     for (sites.items(.alg)) |a| any_ok = any_ok or a == .pnjlim or a == .pnjlimds or a == .steplim;
     try dg.print(w, "\n/// §4.5.15 `$limit`: SPICE voltage limiting, applied by the host between\n/// the linear solve and the next `eval`, the clamps in source order, each\n/// reading the `x` the one before left; the arguments are `core`'s at `old`.\n", .{});

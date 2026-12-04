@@ -56,29 +56,29 @@ pub fn unroll(s: *Sema, b: *Block, init: Inst.Index, lp: ?Inst.Index) Allocator.
     if (conds.len == 0) return s.fail(.E0418, file, init.toRef(), "", .{});
     const cond = conds[conds.len - 1].toRef();
     defer _ = unit.binds.remove(gv);
-    const start = (try decl.foldRef(s, unit, first.rhs)) orelse
+    const start = (try decl.foldShape(s, unit, first.rhs)) orelse
         return s.fail(if (hasUnknown(vir, first.rhs, 0)) .E0486 else .E0417, file, init.toRef(), "the initialization of `{s}`", .{name});
     // §6.6.1 a scheme that never ends is refused before any body is lowered.
     var seen: std.AutoHashMapUnmanaged(i64, void) = .empty;
     var v = start.asIntExact() orelse return s.fail(.E0417, file, init.toRef(), "the initialization of `{s}`", .{name});
     for (0..values_max) |_| {
         try bind(s, b, gv, v);
-        const c = (try decl.foldRef(s, unit, cond)) orelse break;
+        const c = (try decl.foldShape(s, unit, cond)) orelse break;
         if (!c.isTrue()) break;
         if ((try seen.getOrPut(s.arena, v)).found_existing) return s.fail(.E0420, file, init.toRef(), "`{s}` repeats the value {d}, so the loop never ends", .{ name, v });
-        v = ((try decl.foldRef(s, unit, step.?.rhs)) orelse break).asIntExact() orelse break;
+        v = ((try decl.foldShape(s, unit, step.?.rhs)) orelse break).asIntExact() orelse break;
     }
     v = start.asIntExact().?;
     for (0..values_max) |_| {
         try bind(s, b, gv, v);
-        const c = (try decl.foldRef(s, unit, cond)) orelse return s.fail(.E0418, file, cond, "", .{});
+        const c = (try decl.foldShape(s, unit, cond)) orelse return s.fail(.E0418, file, cond, "", .{});
         if (!c.isTrue()) return;
         var inner = b.child();
         inner.loop = null;
         inner.analog_for = true;
         try @import("control.zig").body(s, &inner, loop.body);
         try b.insts.appendSlice(s.arena, inner.insts.items);
-        const next = (try decl.foldRef(s, unit, step.?.rhs)) orelse
+        const next = (try decl.foldShape(s, unit, step.?.rhs)) orelse
             return if (hasUnknown(vir, step.?.rhs, 0)) s.fail(.E0486, file, init.toRef(), "the iteration of `{s}`", .{name}) else s.fail(.E0419, file, init.toRef(), "", .{});
         v = next.asIntExact() orelse return s.fail(.E0419, file, init.toRef(), "", .{});
     }

@@ -555,8 +555,10 @@ pub fn vectorRange(s: *Sema, unit: *Unit, first: Inst.Index) Allocator.Error!?[2
         const bin = payloadOf(vir, Inst.Bin, insts[insts.len - 1]);
         var env = try decl.envOf(s, unit);
         defer env.deinit();
+        env.shaping = 1; // §3.4 the range lays the nets out: a shape
         const msb = ((try env.ref(bin.lhs)) orelse return found).asIntExact() orelse return found;
         const lsb = ((try env.ref(bin.rhs)) orelse return found).asIntExact() orelse return found;
+        if (s.zcu.instances.items(.parent)[@backingInt(unit.instance)] == .none) try @import("walk.zig").rootShapes(s, &env);
         if (found) |f| {
             if (f[0] == msb and f[1] == lsb) continue;
             // §6.5.2.2's own shape: a direction declaration's range against a

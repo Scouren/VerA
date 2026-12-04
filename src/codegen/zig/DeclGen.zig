@@ -319,6 +319,7 @@ pub fn genFile(dg: *DeclGen, w: *std.Io.Writer) Error!void {
     try dg.genHostTables(w);
     try dg.genCore(w, f.uses, body.written());
     try dg.genEntries(w, p);
+    try dg.genFacts(w, p);
     try dg.genOpVars(w);
     try dg.genAcDyn(w, p);
     try collapse.genEntries(dg, w);
@@ -818,6 +819,17 @@ fn genHostTables(dg: *DeclGen, w: *std.Io.Writer) Error!void {
     // `stamps.unknowns`' branch currents: annex D's `Current` 1e-12.
     for (d.nodes.len..dg.nU()) |_| try dg.print(w, " 1e-12,", .{});
     try dg.print(w, " }};\n", .{});
+    // A §5.4.2 branch flow, a §5.4.3 port flow, a §1.3.4.2 flow-only port and
+    // `stamps.unknowns`' branch currents are `.current`; only when one is
+    // (the old `unknowns.zig`).
+    var flows = dg.nU() > d.nodes.len;
+    for (d.nodes.items(.kind), d.nodes.items(.flow_only)) |kind, fo| flows = flows or isFlow(kind, fo);
+    if (flows) {
+        try dg.print(w, "/// Per unknown: a node potential or a branch flow.\npub const u_kinds = [n_u]contract.UnknownKind{{", .{});
+        for (d.nodes.items(.kind), d.nodes.items(.flow_only)) |kind, fo| try dg.print(w, " .{s},", .{if (isFlow(kind, fo)) "current" else "voltage"});
+        for (d.nodes.len..dg.nU()) |_| try dg.print(w, " .current,", .{});
+        try dg.print(w, " }};\n", .{});
+    }
     if (d.nodesets.len != 0) {
         const set = try dg.arena.alloc(?f64, dg.nU());
         @memset(set, null);
@@ -841,6 +853,15 @@ fn genHostTables(dg: *DeclGen, w: *std.Io.Writer) Error!void {
         try dg.print(w, " }},\n", .{});
     }
     try dg.print(w, "}};\n", .{});
+}
+
+/// Whether an unknown of `kind` carries a flow (`u_kinds`' `.current`).
+fn isFlow(kind: Device.Node.Kind, flow_only: bool) bool {
+    return switch (kind) {
+        .net => flow_only,
+        .branch_flow, .port_flow => true,
+        .op_state => false,
+    };
 }
 
 /// `Core(S)`, `core` and its entry `run`: a versioned unit when the verdict
@@ -998,6 +1019,38 @@ fn genEntries(dg: *DeclGen, w: *std.Io.Writer, p: stamps.Plan) Error!void {
 /// flowed through one, from `run` over `K.ac.Ac` (the old backend's
 /// spelling). None when the device has no such operator or latches a
 /// status (`acDyn` is pure; ponytail: add the status path when one needs it).
+/// The facts a host may take for speed, each a superset the contract
+/// checks: `sim_reads` (`Liveness.simReads` over `core`), `jac_rows` (the
+/// rows a stamp writes or the pattern holds live) and, with a charge site, `q_rows` and `q_pattern`
+/// (each row's sites' masks), from `stamps.plan` (the old `jac_tables.zig`).
+fn genFacts(dg: *DeclGen, w: *std.Io.Writer, p: stamps.Plan) Error!void {
+    const sr = dg.live.simReads(dg.air.*, dg.ip);
+    try dg.print(w, "\n/// What `eval`, `q` and `evalQ` read of `SimState`.\npub const sim_reads: contract.SimReads = .{{ .t = {}, .dt = {}, .iteration = {} }};\n", .{ sr.t, sr.dt, sr.iteration });
+    const mw = dg.live.mw;
+    const ty = @max(64, dg.nU());
+    const rows = try dg.arena.alloc(u64, mw);
+    @memset(rows, 0);
+    for (p.stamps) |st| rows[st.row / 64] |= @as(u64, 1) << @intCast(st.row % 64);
+    // A row a column of `jac_pattern` is live in is written (`rowMaskError`).
+    for (0..p.pattern.len / mw) |r| if (!p.row(@intCast(r)).isZero()) {
+        rows[r / 64] |= @as(u64, 1) << @intCast(r % 64);
+    };
+    try dg.print(w, "/// The rows `eval` writes.\npub const jac_rows: u{d} = 0x{f};\n", .{ ty, Liveness.Mask{ .words = rows } });
+    if (dg.device.charge_sites.len == 0) return;
+    @memset(rows, 0);
+    const pattern = try dg.arena.alloc(u64, dg.nU() * mw);
+    @memset(pattern, 0);
+    const sites = dg.device.charge_sites.items(.slot);
+    for (p.q) |q| {
+        assert(q.row < dg.nU());
+        rows[q.row / 64] |= @as(u64, 1) << @intCast(q.row % 64);
+        for (pattern[q.row * mw ..][0..mw], dg.live.mask(@backingInt(sites[q.site])).words) |*o, m| o.* |= m;
+    }
+    try dg.print(w, "/// The rows `q` writes.\npub const q_rows: u{d} = 0x{f};\n/// §5.6.1.2 bit `c` of row `r`: d q[r] / d x[c] may be nonzero.\npub const q_pattern = [n_u]u{d}{{", .{ ty, Liveness.Mask{ .words = rows }, ty });
+    for (0..dg.nU()) |r| try dg.print(w, " 0x{f},", .{Liveness.Mask{ .words = pattern[r * mw ..][0..mw] }});
+    try dg.print(w, " }};\n", .{});
+}
+
 /// §3.2.1 `op_vars` and `opVars`: the output variables a host reports
 /// (`Device.output_vars`, a number each), and their values at the end of
 /// `core` at `x` (the old `opvars.zig`). `S.V` is `f64`: a host's scalar
@@ -1042,11 +1095,14 @@ fn genAcDyn(dg: *DeclGen, w: *std.Io.Writer, p: stamps.Plan) Error!void {
     };
     if (std.mem.allEqual(u64, cols, 0) or status.hasStatus(dg)) return;
     const n = dg.nU();
-    try dg.print(w, "\n/// §4.5.7/§4.5.11/§4.5.12 the slots `row * n_u + col` whose small-signal\n/// value depends on frequency (`contract.acDynSlots`).\npub const ac_dyn_slots = [_]u32{{", .{});
+    var slots: std.Io.Writer.Allocating = .init(dg.arena);
     for (0..n) |r| for (0..n) |c| {
         const bit = @as(u64, 1) << @intCast(c % 64);
-        if (cols[c / 64] & bit != 0 and p.row(@intCast(r)).words[c / 64] & bit != 0) try dg.print(w, " {d},", .{r * n + c});
+        if (cols[c / 64] & bit != 0 and p.row(@intCast(r)).words[c / 64] & bit != 0) try dg.print(&slots.writer, " {d},", .{r * n + c});
     };
+    // Switch Q6: none when no slot is (an operator whose input reads no unknown).
+    if (slots.written().len == 0) return;
+    try dg.print(w, "\n/// §4.5.7/§4.5.11/§4.5.12 the slots `row * n_u + col` whose small-signal\n/// value depends on frequency (`contract.acDynSlots`).\npub const ac_dyn_slots = [_]u32{{{s}", .{slots.written()});
     try dg.print(w, " }};\n\n/// Each `ac_dyn_slots` entry's frequency-dependent term at `omega`.\npub fn acDyn(comptime Fw: type, model: *const Model, inst: InstancePtr, x: *const [n_u]f64, sim: contract.SimState, omega: Fw, out: *[ac_dyn_slots.len]std.math.Complex(Fw)) void {{\n    const S = K.ac.Ac(n_u, Fw);\n", .{});
     try dg.genRun(w, p, .ac_dyn);
     try dg.print(w, "    inline for (ac_dyn_slots, 0..) |s, k| out[k] = .{{ .re = res[s / n_u].acRe(s % n_u), .im = res[s / n_u].acIm(s % n_u) }};\n}}\n", .{});

@@ -6,18 +6,12 @@
 # fixture's disagreement; a line no fixture shows fails an unfiltered run.
 checkRange old-only P13b: behaviour, an out-of-range card is accepted (bench.zig shapeCheck, osdi_dyn/setup.zig)
 u_abstol old-only P13b: behaviour, the nature's abstol is lost (bench/solve.zig)
-u_kinds old-only P13b: behaviour, the unknowns' kinds a host reads
 q_lte old-only P13b: behaviour, a host's LTE step control
 acceptQ old-only P13b: behaviour, the accepted charge a host reads
-sim_reads old-only P13c: performance fact (contract default: the all-read superset)
-limit_sim_reads old-only P13c: performance fact
 field_use old-only P13c: performance fact (#134's field_use_check passes vacuously)
 lane_masks old-only P13c: performance fact
-jac_rows old-only P13c: performance fact
-q_rows old-only P13c: performance fact
 jac_const old-only P13c: performance fact
 constant old-only P13c: performance fact
-q_pattern old-only P13c: performance fact
 batch_ok old-only P13c: performance fact
 batch_inst old-only P13c: performance fact
 batch_lead old-only P13c: performance fact
@@ -103,3 +97,12 @@ verilog-ams/ch07_mixed_signal/absdelta_samples_an_analog_signal.va deriv_reads v
 verilog-ams/ch07_mixed_signal/digital_value_has_zero_derivative.va q_site_pattern value P13b: 1 site old, 2 new
 verilog-ams/ch11_vpi/port_node_objects.va deriv_reads value P13c: old over-declares, Jacobians agree
 verilog-a/ch03_data_types/spice_nodeset_cubic.va deriv_reads value P13c: old over-declares (V(p,n), which only the CHECK print reads); the Jacobians agree and checkAffine passes
+verilog-a/ch03_data_types/vector_branch_on_part_select.va deriv_reads value P13c: old over-declares (the lanes only its say reads), Jacobians agree
+verilog-a/ch05_analog_behavior/one_unnamed_branch_under_every_spelling.va deriv_reads value P13c: old over-declares, core reads x[0] and x[2] only, Jacobians agree
+verilog-ams/ch03_data_types/digital_primitive_on_mixed_net_with_default_discipline.va deriv_reads value P13c: old over-declares, core reads no unknown, Jacobians agree
+verilog-ams/ch08_scheduling/switch_primitive_accepted.va deriv_reads value P13c: old over-declares, core reads no unknown, Jacobians agree
+verilog-a/ch05_analog_behavior/vera_timepoint_cache.va sim_reads value ruling: the old reads what keys its vera_timepoint cache, which the new device does not keep (mutable_eval)
+verilog-a/ch05_analog_behavior/vera_timepoint_held_history.va sim_reads value ruling: as vera_timepoint_cache
+verilog-a/ch05_analog_behavior/indirect_under_parameter_condition.va checkShape old-only ruling: the new device reads `use_eq` at run time (its if is a cond_br over model.use_eq), so a card that moves it is honoured, not a shape
+verilog-a/ch04_expressions/noise_table_parameter_part_select.va acDyn new-only ruling: the laplace_nd feeds only a display, but its input shares rows p and n, so the new device lists them; acDyn evaluates those slots exactly at every omega (a superset, as the contract allows)
+verilog-a/ch04_expressions/noise_table_parameter_part_select.va ac_dyn_slots new-only ruling: as its acDyn

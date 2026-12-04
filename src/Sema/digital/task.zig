@@ -431,7 +431,8 @@ fn monitor(l: *Lower, call: Inst.Index, args: []const Inst.Ref, sh: Show, pc: u3
     });
 }
 
-/// `monitor.comparable`: no clock query or call anywhere in `e`.
+/// `monitor.comparable`: no clock query or call anywhere in `e` but a
+/// VAMS §7.3.6.3 `V()` probe.
 fn comparable(vir: *const Vir, e: Inst.Ref) bool {
     const i = e.toIndex() orelse return true;
     const data = vir.instructions.items(.data)[@backingInt(i)];
@@ -449,6 +450,14 @@ fn comparable(vir: *const Vir, e: Inst.Ref) bool {
         .concat => for (vir.list(Inst.Ref, Lower.payload(vir, Inst.Refs, i))) |x| {
             if (!comparable(vir, x)) break false;
         } else true,
+        // VAMS §7.3.6.3 a probe `V(...)` reads the analog solution and does
+        // nothing else (`domain.isProbe`'s test): compared like a name, so an
+        // analog solution that moves it is a change (`State.recheckMonitor`).
+        .call => blk: {
+            const callee = Lower.payload(vir, Inst.Call, i).callee.toIndex() orelse break :blk false;
+            if (Lower.tag(vir, callee) != .str_ref) break :blk false;
+            break :blk std.mem.eql(u8, vir.string(vir.instructions.items(.data)[@backingInt(callee)].str_tok.start), "V");
+        },
         else => false, // else: a system or user call
     };
 }

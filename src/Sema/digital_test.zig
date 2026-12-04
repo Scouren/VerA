@@ -898,6 +898,84 @@ test "§9.22.5 a driver_update waiter reads the driver's new state, not the one 
     try std.testing.expectEqualStrings("1\n0\n1\n", try transcript(a, &lowered.program));
 }
 
+test "§8.4.3.2/§17.1.3 a $monitor of V() reports at an analog-only solution (monitor_at_analog_only_solutions.va), through std_sim.mixed.run" {
+    // Oracle: a fake solver whose V(vo) is 2 V per ns of the solved time, by
+    // construction; no digital event after time 0, so only the analog
+    // solutions at 1 and 2 ns move what the monitor reads (VAMS §8.4.3.2
+    // "accept at wake-up time", IEEE 1364-2005 §17.1.3 "whenever ... changes").
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const lowered = try lowerSource(a, prelude ++
+        \\`timescale 1ns/1ns
+        \\module m(vo); inout vo; electrical vo;
+        \\  initial $monitor("t=%0t v=%g", $realtime, V(vo));
+        \\  analog V(vo) <+ 0.0;
+        \\endmodule
+        \\
+    , true);
+    const Fake = struct {
+        t: f64 = 0,
+        pub fn setInputs(_: *@This(), _: *std_sim.State, _: u64) !void {}
+        pub fn snapshot(_: *@This(), _: *std_sim.State) !void {}
+        pub fn latch(_: *@This()) !void {}
+        pub fn solveAt(f: *@This(), t: f64, _: f64, _: bool, _: bool) !void {
+            f.t = t;
+        }
+        pub fn finish(_: *@This()) !void {}
+        pub fn probe(f: *@This(), _: ?f64, _: []const u8, _: ?[]const u8) !f64 {
+            return @round(f.t * 2e9);
+        }
+    };
+    var out: std.Io.Writer.Allocating = .init(a);
+    var st: std_sim.State = try .init(a, &lowered.program, &out.writer);
+    var f: Fake = .{};
+    try std_sim.mixed.run(Fake, &f, &st, .{ .times = &.{ 0, 1e-9, 2e-9 }, .tick = 1e-9 });
+    try std.testing.expectEqualStrings("t=0 v=0\nt=1 v=2\nt=2 v=4\n", out.written());
+}
+
+test "§8.5.1 a $monitor of V() reports the re-solve a D2A event causes in its own tick (monitor_after_macro_process.va), through std_sim.mixed.run" {
+    // Oracle: a fake solver whose V(vo) is 7 V while `q` is 1, by
+    // construction: `#4 q = 1` re-solves at 4 ns in region 3b, which
+    // precedes the monitor region, so the report is at 4, not at the next
+    // analog point (6).
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const lowered = try lowerSource(a, prelude ++
+        \\`timescale 1ns/1ns
+        \\module m(vo); inout vo; electrical vo; reg q;
+        \\  initial begin q = 1'b0; $monitor("t=%0t v=%g", $realtime, V(vo)); #4 q = 1'b1; end
+        \\  analog V(vo) <+ (q ? 7.0 : 0.0);
+        \\endmodule
+        \\
+    , true);
+    const Fake = struct {
+        q: u32,
+        in: bool = false,
+        v: f64 = 0,
+        pub fn setInputs(f: *@This(), dig: *std_sim.State, _: u64) !void {
+            f.in = dig.v[dig.p.slots.items(.word)[f.q]] & 1 == 1;
+        }
+        pub fn snapshot(_: *@This(), _: *std_sim.State) !void {}
+        pub fn latch(_: *@This()) !void {}
+        pub fn solveAt(f: *@This(), _: f64, _: f64, _: bool, _: bool) !void {
+            f.v = if (f.in) 7 else 0;
+        }
+        pub fn finish(_: *@This()) !void {}
+        pub fn probe(f: *@This(), _: ?f64, _: []const u8, _: ?[]const u8) !f64 {
+            return f.v;
+        }
+    };
+    var out: std.Io.Writer.Allocating = .init(a);
+    var st: std_sim.State = try .init(a, &lowered.program, &out.writer);
+    const q = try slotNamed(&lowered, "q");
+    try std_sim.analog.watchAnalog(&st, q);
+    var f: Fake = .{ .q = q };
+    try std_sim.mixed.run(Fake, &f, &st, .{ .times = &.{ 0, 2e-9, 4e-9, 6e-9 }, .tick = 1e-9 });
+    try std.testing.expectEqualStrings("t=0 v=0\nt=4 v=7\n", out.written());
+}
+
 test "§12.3.2/§12.3.3 the root's ports for a device host: list-of-ports order, direction, slot, type, range and kind; top_at at `module`" {
     var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena_state.deinit();

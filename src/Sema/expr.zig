@@ -215,8 +215,23 @@ fn bigInt(s: *Sema, b: *Block, i: Inst.Index) Allocator.Error!Value {
 
 /// A name: a parameter's `arg`, a variable's slot, or a refusal.
 fn declRef(s: *Sema, b: *Block, d: Inst.Index, src: Inst.Ref) Allocator.Error!Value {
-    const first = decl.canonical(b.unit.vir, d);
-    const bind = b.unit.binds.get(first) orelse return refuse(s, b, src, "a name with no analog binding");
+    const vir = b.unit.vir;
+    const first = decl.canonical(vir, d);
+    const tag = vir.instructions.items(.tag)[@backingInt(first)];
+    // §4.7.1 an analog function reads its own formals and locals and the
+    // module's parameters, never a module variable or genvar.
+    if (b.function != null and (tag == .variable or tag == .genvar) and std.mem.findScalar(Inst.Index, vir.body(b.unit.module.body), first) != null) {
+        try s.fail(.E0314, b.unit.file, src, "`{s}`", .{vir.string(decl.nameOf(vir, first))});
+        return poison;
+    }
+    const bind = b.unit.binds.get(first) orelse {
+        // §6.6.1 a genvar has a value only inside its loop.
+        if (tag == .genvar) {
+            try s.fail(.E0314, b.unit.file, src, "`{s}`", .{vir.string(decl.nameOf(vir, first))});
+            return poison;
+        }
+        return refuse(s, b, src, "a name with no analog binding");
+    };
     return bindValue(s, b, bind, src);
 }
 

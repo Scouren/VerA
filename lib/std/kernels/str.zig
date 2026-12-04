@@ -39,6 +39,7 @@
 //! - `pub fn zStrCat(buf: anytype, parts: []const []const u8) []const u8`
 //! - `pub fn zStrRepeat(buf: anytype, count: i64, s: []const u8) []const u8`
 //! - `pub fn zSOver() noreturn`
+//! - `pub fn zWhen(t: f64, level: u8) void`, `pub fn zHalt(code: u8) noreturn`
 //! - `pub fn zMonitor(m: *const ZMon, vals: []const u64, text: []const u8) ?[]const u8`
 //! - `pub fn zMonitorArm(m: *const ZMon) f64`
 //! - `pub fn zScan(src: []const u8, fmt: []const u8, want: i64) ZScan`
@@ -237,6 +238,19 @@ pub fn zStrRepeat(buf: anytype, count: i64, s: []const u8) []const u8 {
 pub fn zSOver() noreturn {
     std.debug.print("error[E1011]: run-time text exceeds the row the compiler sized for it; see `vera --explain E1011`\n", .{});
     std.process.exit(1);
+}
+
+/// §9.7.1/§9.7.3 the moment a printing device's diagnostic reports, with no
+/// newline: the host's (`veraDiag` in the root: a dc sweep's variable in
+/// place of the time, Table 9-25 level 2's statistics), else `t=` the time.
+pub fn zWhen(t: f64, level: u8) void {
+    if (comptime @hasDecl(@import("root"), "veraDiag")) return @import("root").veraDiag(t, level);
+    std.debug.print("t={d}", .{t});
+}
+
+/// §9.7.1/§9.7.3 ends the run with exit status `code`.
+pub fn zHalt(code: u8) noreturn {
+    std.process.exit(code);
 }
 
 /// Returns `text` when latch `m`'s watched values differ from those it last

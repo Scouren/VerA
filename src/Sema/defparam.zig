@@ -177,6 +177,11 @@ pub fn collect(w: *Walk, env: *Env, index: Instance.Index, file: Zcu.File.Index,
     const origin: u32 = @intCast(w.origins.items.len);
     try w.origins.append(s.arena, .{ .file = file, .src = i.toRef(), .text = text.items, .writer = try std.fmt.allocPrint(s.arena, "{f}", .{w.zcu.fmtPath(index)}), .writer_instance = index });
     const value = try env.bodyValue(a.rhs);
+    // §6.3 a defparam's value is a constant expression.
+    if (!s.config.ieee1364) if (try @import("param_check.zig").stateRead(s, vir, a.rhs)) |what| {
+        w.origins.items[origin].used = true;
+        return s.fail(.E0363, file, i.toRef(), "`{s}` reads `{s}`", .{ text.items, what.name });
+    };
     const dot = std.mem.findScalarLast(u8, text.items, '.');
     const param = if (dot) |d| text.items[d + 1 ..] else text.items;
     var rel = if (dot) |d| text.items[0..d] else "";

@@ -152,7 +152,7 @@ const optimize_names = std.StaticStringMap(std.lang.Optimize).initComptime(.{
 const args_max: u32 = 1 << 20;
 
 /// A fixed command line, the iterator shape `parse` reads.
-const TestArgv = struct {
+pub const TestArgv = struct {
     items: []const []const u8,
     i: usize = 0,
 
@@ -338,6 +338,10 @@ pub fn config(cli: *const Options, paths: []const []const u8, thread_limit: u32)
         .search = cli.search.items,
         .event_budget = cli.event_budget,
         .negative_timing = cli.negative_timing,
+        .zig_backend = if (cli.zig_backend) |b| switch (b) {
+            .llvm => .llvm,
+            .self_hosted => .self_hosted,
+        } else null,
         .target = target,
         .check = cli.check,
         .validate_contract = cli.validate_contract,
@@ -439,7 +443,12 @@ fn takeSwitch(cli: *Cli, gpa: Allocator, s: Switch, arg: []const u8, args: anyty
         .work_dir => cli.work_dir = try pathValue(args, err, arg, "a directory") orelse return 2,
         .debug_info => cli.debug_info = true,
         .zig => cli.zig_exe = try pathValue(args, err, arg, "a path") orelse return 2,
-        .negative_timing => cli.negative_timing = true,
+        // §5 Q3 (research/plan/drivers.md): until the §15.5.1 solve lands
+        // (card N1), a negative limit would be read as 0: refuse instead.
+        .negative_timing => {
+            try err.print("error: `{s}`: IEEE 1364-2005 §15.5.1's delayed signals are not built yet; without them a negative limit would be read as 0\n", .{arg});
+            return 2;
+        },
         .two_state => {
             // Q2 (research/vbackends.md): the .v executable is IEEE 1364
             // §4.1 4-state throughout, with no 2-state mode to honour;
@@ -554,9 +563,17 @@ fn takeValued(cli: *Cli, v: Valued, arg: []const u8, value: []const u8, err: *Io
             };
             cli.sim_flag = arg;
         },
-        .discipline_resolution => cli.discipline_resolution = std.meta.stringToEnum(@FieldType(Config, "discipline_resolution"), value) orelse {
-            try err.print("error: `{s}`: not basic|detail\n", .{arg});
-            return 2;
+        .discipline_resolution => {
+            cli.discipline_resolution = std.meta.stringToEnum(@FieldType(Config, "discipline_resolution"), value) orelse {
+                try err.print("error: `{s}`: not basic|detail\n", .{arg});
+                return 2;
+            };
+            // §5 Q3: Annex F.2.2's detail mode is not lowered yet; the
+            // `//! discipline-resolution detail` directive is not refused.
+            if (cli.discipline_resolution == .detail) {
+                try err.print("error: `{s}`: Annex F.2.2's detail mode is not built yet; the basic mode would answer in its place\n", .{arg});
+                return 2;
+            }
         },
         .unknown_bound => {
             const b = std.fmt.parseFloat(f64, value) catch std.math.nan(f64);
@@ -616,7 +633,7 @@ test "the old driver's command lines settle to their targets" {
     // Oracle: src/cli/args.zig's `resolve` and the old compile spine's
     // target order (`--check` alone checks; `-o` implies `--emit-zig`).
     const gpa = std.testing.allocator;
-    const Case = struct { argv: []const []const u8, target: Config.Target, check: bool = false };
+    const Case = struct { argv: []const []const u8, target: Config.Target, check: bool = false, backend: ?Config.Backend = null };
     for ([_]Case{
         .{ .argv = &.{"a.va"}, .target = .lint },
         .{ .argv = &.{ "--check", "a.va" }, .target = .check, .check = true },
@@ -624,6 +641,8 @@ test "the old driver's command lines settle to their targets" {
         .{ .argv = &.{ "--run", "a.v" }, .target = .run },
         .{ .argv = &.{ "--elab", "a.v" }, .target = .elab },
         .{ .argv = &.{ "--emit-so", "a.va" }, .target = .so },
+        .{ .argv = &.{ "--zig-backend=native", "--emit-so", "a.va" }, .target = .so, .backend = .self_hosted },
+        .{ .argv = &.{ "--zig-backend=llvm", "a.va" }, .target = .lint, .backend = .llvm },
     }) |c| {
         var cli: Options = .{};
         defer cli.deinit(gpa);
@@ -635,6 +654,7 @@ test "the old driver's command lines settle to their targets" {
         try std.testing.expectEqual(c.target, cfg.target);
         try std.testing.expectEqual(c.check, cfg.check);
         try std.testing.expectEqual(@as(u32, 4), cfg.thread_limit);
+        try std.testing.expectEqual(c.backend, cfg.zig_backend);
     }
 }
 
@@ -657,8 +677,25 @@ test "--state=2 and --two-state are refused: the .v executable has no 2-state mo
         defer gpa.free(want);
         try std.testing.expectEqualStrings(want, err.written());
     }
-    // --state=auto, --state=4 and --schedule=static|fifo still parse clean.
-    for ([_][]const u8{ "--state=auto", "--state=4", "--schedule=static", "--schedule=fifo" }) |flag| {
+    // §5 Q3 (research/plan/drivers.md): a typed flag whose lowering is not
+    // built refuses, by name, rather than answer as if it were absent.
+    for ([_][2][]const u8{
+        .{ "--negative-timing", "error: `--negative-timing`: IEEE 1364-2005 §15.5.1's delayed signals are not built yet; without them a negative limit would be read as 0\n" },
+        .{ "--discipline-resolution=detail", "error: `--discipline-resolution=detail`: Annex F.2.2's detail mode is not built yet; the basic mode would answer in its place\n" },
+    }) |r| {
+        var cli: Options = .{};
+        defer cli.deinit(gpa);
+        var it: TestArgv = .{ .items = &.{ r[0], "a.v" } };
+        var out: Io.Writer.Allocating = .init(gpa);
+        defer out.deinit();
+        var err: Io.Writer.Allocating = .init(gpa);
+        defer err.deinit();
+        try std.testing.expectEqual(@as(?u8, 2), try parse(&cli, gpa, &it, &out.writer, &err.writer));
+        try std.testing.expectEqualStrings(r[1], err.written());
+    }
+    // --state=auto, --state=4, --schedule=static|fifo and
+    // --discipline-resolution=basic still parse clean.
+    for ([_][]const u8{ "--state=auto", "--state=4", "--schedule=static", "--schedule=fifo", "--discipline-resolution=basic" }) |flag| {
         var cli: Options = .{};
         defer cli.deinit(gpa);
         var it: TestArgv = .{ .items = &.{ flag, "a.v" } };

@@ -109,7 +109,8 @@ pub fn fields(dg: *const DeclGen) Error![]const Field {
 
 /// `Core(S)`'s operator fields: each site's input and control values; then
 /// §9.17.2 `$bound_step`'s own running minimum (`genAccept` reads it as
-/// `m.bound_step`, independent of any operator).
+/// `m.bound_step`, independent of any operator), and `$vera_reject_step`'s
+/// retry time (`state.genEntries` reads `m.reject_step`).
 pub fn genCoreFields(dg: *DeclGen, w: *std.Io.Writer) Error!void {
     for (dg.op_sites, 0..) |s, k| {
         try dg.print(w, " o{d}: F.zOf(S, 0x{f}),", .{ k, dg.live.mask(@backingInt(s.call)) });
@@ -117,6 +118,7 @@ pub fn genCoreFields(dg: *DeclGen, w: *std.Io.Writer) Error!void {
         if (events.latest(dg, s.call)) |t| try dg.print(w, " o{0d}s: F.zOf(S, 0x{1f}), o{0d}p: F.zOf(S, 0x{2f}),", .{ k, dg.live.mask(@backingInt(t.start)), dg.live.mask(@backingInt(t.period)) });
     }
     if (dg.device.kernel.bound_step) |a| try dg.print(w, " bound_step: F.zOf(S, 0x{f}),", .{dg.live.mask(@backingInt(a))});
+    if (dg.device.kernel.reject_step) |a| try dg.print(w, " reject_step: F.zOf(S, 0x{f}),", .{dg.live.mask(@backingInt(a))});
 }
 
 /// `core`'s locals the sites write, before the body.
@@ -128,7 +130,8 @@ pub fn genDecls(dg: *DeclGen, w: *std.Io.Writer) Error!void {
     }
 }
 
-/// `core`'s `return` entries of the sites, then `$bound_step`'s slot.
+/// `core`'s `return` entries of the sites, then `$bound_step`'s and
+/// `$vera_reject_step`'s slots.
 pub fn genReturn(dg: *DeclGen, w: *std.Io.Writer) Error!void {
     for (dg.op_sites, 0..) |s, k| {
         try dg.print(w, " .o{0d} = o{0d},", .{k});
@@ -136,6 +139,7 @@ pub fn genReturn(dg: *DeclGen, w: *std.Io.Writer) Error!void {
         if (events.latest(dg, s.call)) |t| try dg.print(w, " .o{0d}s = s{1d}, .o{0d}p = s{2d},", .{ k, @backingInt(t.start), @backingInt(t.period) });
     }
     if (dg.device.kernel.bound_step) |a| try dg.print(w, " .bound_step = s{d},", .{@backingInt(a)});
+    if (dg.device.kernel.reject_step) |a| try dg.print(w, " .reject_step = s{d},", .{@backingInt(a)});
 }
 
 /// Writes operator call `inst`'s value: in `core` a block that records the

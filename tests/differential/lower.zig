@@ -476,11 +476,17 @@ fn declFiles(arena: std.mem.Allocator, vir: *const vams.Vir, old: Old) ![]const 
     return out;
 }
 
-/// `codes` less elaboration's, sorted and deduplicated.
+/// The old side's codegen-stage codes the new Sema raises (it alone has the
+/// call's source and reason; `stages.zig` keeps the old attribution):
+/// diff-comp holds their text and place, so diff-lower leaves them out.
+const codegen_in_sema = [_][]const u8{ "W0852", "W0853", "W0854" };
+
+/// `codes` less elaboration's and `codegen_in_sema`, sorted and deduplicated.
 fn lowerCodes(arena: std.mem.Allocator, codes: []const []const u8) ![]const []const u8 {
     var keep: std.ArrayList([]const u8) = .empty;
     outer: for (codes) |c| {
         for (elab_codes) |e| if (std.mem.eql(u8, c, e)) continue :outer;
+        for (codegen_in_sema) |e| if (std.mem.eql(u8, c, e)) continue :outer;
         try keep.append(arena, c);
     }
     return setOf(arena, keep.items);

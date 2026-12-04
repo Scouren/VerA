@@ -373,7 +373,7 @@ pub fn read(s: *Sema, b: *Block, tag: SysFn.Tag, first: usize, args: []const Ins
         try ops.append(s.arena, v.ref);
     }
     const r = try expr.call(s, b, @backingInt(tag), .integer, ops.items);
-    try @import("syscall.zig").fileRow(s, tag, r);
+    try @import("syscall.zig").fileRow(s, b, tag, r);
     for (args, 0..) |a, k| {
         if (!(k == first or (many and k > first)) or a == .none) continue;
         const ty = slotType(b, a) orelse .real;

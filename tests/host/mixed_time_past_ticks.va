@@ -1,0 +1,15 @@
+// A mixed testbench (an `initial` block beside the analog one) whose last
+// `//! time` is past what its runner can count. The digital half counts time
+// in ticks of the finest precision, 1 fs here, in 64 bits: 2e4 s is 2e19
+// ticks, and 2^64 = 1.8447e19, so both drivers refuse it before the build
+// (exit 2), the new one where it used to build and fail at the first point.
+//! analysis tran
+//! time 0, 2e4
+`include "disciplines.vams"
+`timescale 1fs/1fs
+module mixed_time_past_ticks(p, n);
+  inout p, n; electrical p, n;
+  integer x;
+  initial x = 1;
+  analog I(p, n) <+ V(p, n);
+endmodule

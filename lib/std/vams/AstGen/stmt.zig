@@ -142,12 +142,11 @@ fn leftmost(tree: *const Ast, node: Node.Index) Ast.TokenIndex {
         const data = tree.nodeData(n);
         n = switch (tree.nodeTag(n)) {
             .assign, .nonblocking_assign, .contribution, .index, .range => data.node_and_node[0],
-            .assign_timed, .nonblocking_assign_timed, .indirect_contribution, .range_select, .indexed_select_up, .indexed_select_down => data.node_and_extra[0],
+            // A call's main token is its `(`: the callee comes first.
+            .assign_timed, .nonblocking_assign_timed, .indirect_contribution, .range_select, .indexed_select_up, .indexed_select_down, .call => data.node_and_extra[0],
             .field_access => data.node_and_token[0],
             .task_enable => data.node,
-            // `callee ( args )`: its main token is the `(`, the callee first.
-            .call => data.node_and_extra[0],
-            else => return tree.nodeMainToken(n), // else: a keyword, a name, a call or a `{`: its main token comes first
+            else => return tree.nodeMainToken(n), // else: a keyword, a name or a `{`: its main token comes first
         };
     }
     return tree.nodeMainToken(n);

@@ -291,6 +291,23 @@ pub fn rootShapes(s: *Sema, env: *const Env) Allocator.Error!void {
 
 // ---- private ----
 
+/// The first name in `b` no declaration in scope gives (a `str_ref` that is
+/// neither an `m.p` head nor a callee such as an access function), or null.
+/// ponytail: quadratic in the value's length; a value is a few tokens.
+fn unresolved(vir: *const Vir, b: Vir.Body) ?Inst.Ref {
+    const insts = vir.body(b);
+    for (insts) |i| {
+        if (vir.instructions.items(.tag)[@backingInt(i)] != .str_ref) continue;
+        const head = for (insts) |f| switch (vir.instructions.items(.tag)[@backingInt(f)]) {
+            .field => if (payloadOf(vir, Inst.Field, f).operand == i.toRef()) break true,
+            .call => if (payloadOf(vir, Inst.Call, f).callee == i.toRef()) break true,
+            else => {}, // else: no use that names something elsewhere
+        } else false;
+        if (!head) return i.toRef();
+    }
+    return null;
+}
+
 /// Creates the instance `p` names, then walks its body for its children.
 fn instantiate(w: *Walk, p: Pending) Allocator.Error!void {
     assert(p.name != .empty);
@@ -554,6 +571,13 @@ fn instance(w: *Walk, env: *Env, index: Instance.Index, file: Zcu.File.Index, i:
     for (vir.list(Inst.Arg, in.params)) |a| {
         // An empty `.name()` keeps the default but still names a parameter.
         const v = if (a.value.len == 0) InternPool.Index.none else try env.bodyValue(a.value);
+        // §6.3 an override is a constant expression (E0363); §6.6.2 a name
+        // out of scope here is no name (E0314).
+        if (!s.config.ieee1364) {
+            if (try @import("param_check.zig").stateRead(s, vir, a.value)) |what|
+                try s.fail(.E0363, file, what.at, "`{s}` override reads `{s}`", .{ vir.string(a.name), what.name });
+            if (unresolved(vir, a.value)) |r| try s.fail(.E0314, file, r, "`{s}`", .{vir.string(vir.instructions.items(.data)[@backingInt(r.toIndex().?)].str_tok.start)});
+        }
         // D2-J: kept alongside `v` so a hierarchical system parameter whose
         // value reads a parameter can still be lowered, in this unit's
         // scope, once the actual card value is known (Sema, not elaboration).

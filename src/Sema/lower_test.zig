@@ -159,6 +159,43 @@ fn countTag(o: *const Out, tag: Air.Inst.Tag) usize {
     return n;
 }
 
+test "§12.32.3 W0852 at every function call of a $name the compiler does not define" {
+    // Oracle: the old backend's `emitUnregistered`, one report per function
+    // call site and none for a task statement (env_probe.va,
+    // systf_name_repeated_call_sites.va).
+    var o = try lower(
+        \\module d(p, n); inout p, n; electrical p, n; real x;
+        \\  analog begin x = $my_fn(V(p, n)) + $my_fn(1.0); $my_task(x); I(p, n) <+ x; end
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqual(@as(usize, 2), std.mem.count(Diag.Code, o.codes, &.{.W0852}));
+}
+
+test "§9.17.3 a $limit the device does not honour says why (W0853), the algorithm first" {
+    // Oracle: the old `plan.limit`'s `Site.decline`: the algorithm is judged
+    // before the `if` (limit_unknown_algorithm_returns_probe.va's words).
+    var o = try lower(
+        \\module d(a, n); inout a, n; electrical a, n; real v, w;
+        \\  analog begin
+        \\    v = $limit(V(a, n), "nosuchlim", 1.0);
+        \\    if (V(a, n) > 0) w = $limit(V(a, n), "pnjlim", 0.025, 0.7);
+        \\    I(a, n) <+ v + w;
+        \\  end
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqual(@as(usize, 2), std.mem.count(Diag.Code, o.codes, &.{.W0853}));
+    const msgs = o.zcu.failed.items(.message);
+    var seen: u32 = 0;
+    for (o.codes, msgs) |c, m| if (c == .W0853) {
+        const text = o.zcu.intern_pool.stringToSlice(m);
+        if (std.mem.eql(u8, text, "$limit(V(a,n), \"nosuchlim\"): names no algorithm VerA implements, so VerA applies none")) seen += 1;
+        if (std.mem.eql(u8, text, "$limit(V(a,n), \"pnjlim\"): it is under an `if`, and the clamp list carries no control flow")) seen += 1;
+    };
+    try std.testing.expectEqual(@as(u32, 2), seen);
+}
+
 test "§6.5 the ports are the first rows, in header order, a vector msb first; then the nets" {
     try expectTables(
         \\module m(a, b);
@@ -472,6 +509,46 @@ test "§4.4 a net is no value (E0315); §9.2 a digital-only task is refused in a
         \\  analog begin $monitoron; I(p) <+ V(p); end
         \\endmodule
     , .E0806);
+}
+
+test "§9.4/§9.5.9/§9.7 tasks are minted in the order a run performs them; a monitor reports at the end" {
+    // §9.5.9: the write comes between its `$fopen` and its `$fclose`; §9.7.1:
+    // the print before `$finish` comes first. §9.4.1: `$monitor` is set up
+    // under its guard (`monitor$arm`) and reports outside it.
+    var o = try lower(
+        \\module m(p); inout p; electrical p; integer fd;
+        \\  analog initial $strobe("i");
+        \\  analog begin
+        \\    @(initial_step) $monitor("%g", V(p));
+        \\    fd = $fopen("x"); $fwrite(fd, "y"); $fclose(fd);
+        \\    $strobe("a"); $finish(2);
+        \\    I(p) <+ V(p);
+        \\  end
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    const an = &o.analysis.?;
+    const air = &an.air;
+    const want = [_]vams.SysFn.Tag{ .@"$strobe", .@"monitor$arm", .@"$fopen", .@"$fwrite", .@"$fclose", .@"$monitor", .@"$strobe", .@"$finish" };
+    var n: usize = 0;
+    for (air.instructions.items(.tag), air.instructions.items(.data)) |t, d| {
+        if (t != .call) continue;
+        const callee = air.extraData(Air.Call, d.ty_pl.payload).data.callee;
+        if (std.mem.findScalar(vams.SysFn.Tag, &want, @fromBackingInt(@intCast(callee))) == null) continue;
+        try std.testing.expect(n < want.len);
+        try std.testing.expectEqual(want[n], @as(vams.SysFn.Tag, @fromBackingInt(@intCast(callee))));
+        n += 1;
+    }
+    try std.testing.expectEqual(want.len, n);
+    // The report is a statement of the main body, its arm is not.
+    const rows = an.device.displays.slice();
+    const main = air.mainBody();
+    for (rows.items(.name), rows.items(.call), rows.items(.analog_initial), 0..) |name, call, init, k| {
+        try std.testing.expectEqual(k == 0, init);
+        if (std.mem.eql(u8, o.zcu.intern_pool.stringToSlice(name), "$monitor"))
+            try std.testing.expect(std.mem.findScalar(Air.Inst.Index, main, call) != null);
+    }
 }
 
 test "§3.4.2 a parameter outside its declared range is E0361" {
@@ -1356,4 +1433,65 @@ test "§6.4/§7.8.4 a paramset instance keeps its level rows when connect insert
         \\module core(p); inout p; electrical p; parameter real k = 1.0; analog I(p) <+ k * V(p); endmodule
         \\connectrules r; connect d2a; endconnectrules
     , &.{ "u.fast.g", "u.k" });
+}
+
+test "C4: §3.4/§4.7.1/§6.3/§6.6.1/§6.8 parameter and name rules" {
+    // Oracle: the old analog/expr_name.zig, param.zig, assign.zig, var.zig
+    // and elab/override.zig rules, through the va/ch03, ch04, ch06 and ch09
+    // fixtures each case names by its code.
+    const head = "module m(p); inout p; electrical p;";
+    try expectCode(head ++ " parameter real slope = offset; parameter real offset = 1.0; analog I(p) <+ slope * V(p); endmodule", .E0314);
+    try expectCode(head ++ " real scratch; parameter real slope = scratch; analog begin scratch = 1.0; I(p) <+ slope * V(p); end endmodule", .E0314);
+    try expectCode(head ++ " parameter real gain = 1.0; analog begin gain = 3.0; I(p) <+ gain * V(p); end endmodule", .E0312);
+    try expectCode(head ++ " real outer; analog function real f; input x; real x; begin f = x + outer; end endfunction analog I(p) <+ f(V(p)); endmodule", .E0314);
+    try expectCode(head ++ " genvar i; analog I(p) <+ i * V(p); endmodule", .E0314);
+    try expectCode(head ++ " parameter real k = 1.0; parameter real k = 2.0; analog I(p) <+ k * V(p); endmodule", .E0362);
+    try expectCode(head ++ " parameter real dtemp = 0; parameter real trise = 1; aliasparam trise = dtemp; analog I(p) <+ dtemp * V(p); endmodule", .E0331);
+    try expectCode(head ++ " parameter real r = 1.0; aliasparam res = rr; analog I(p) <+ V(p) / r; endmodule", .E0303);
+    try expectCode(
+        \\module top(p); inout p; electrical p; leaf u(p); defparam u.g = $abstime; analog I(p) <+ V(p); endmodule
+        \\module leaf(a); inout a; electrical a; parameter real g = 1.0; analog I(a) <+ g * V(a); endmodule
+    , .E0363);
+    // The legal neighbours: an earlier parameter, a function's own local.
+    var o = try lower(head ++ " parameter real a = 1.0; parameter real b2 = a * 2; analog function real f; input x; real x, t; begin t = x; f = t + a; end endfunction analog I(p) <+ f(V(p)) * b2; endmodule");
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+}
+
+test "§2.9 a `vera_scratch` array of a named block is no held state" {
+    // vera_scratch_starts_each_evaluation.va's `body.ct` (the old held.mark).
+    var o = try lower(
+        \\module m(p); inout p; electrical p;
+        \\  integer w; real r;
+        \\  analog begin : body
+        \\    (* vera_scratch *) integer ct[0:3];
+        \\    w = ($abstime < 0.5) ? 1 : 2;
+        \\    ct[w] = 3;
+        \\    r = ct[1];
+        \\    I(p) <+ r * V(p);
+        \\  end
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    try std.testing.expect(std.mem.find(u8, o.tables, "held body.ct") == null);
+}
+
+test "§3.4.4 a default over a constant array-parameter element re-derives from the element's row" {
+    // integer_parameter_precision_real_dependents_host.va's `c = aa[1] / 2`:
+    // a host card that moves `aa[1]` moves `c`.
+    var o = try lower(
+        \\module m(p); inout p; electrical p;
+        \\  parameter integer aa[1:0] = '{7, 9};
+        \\  parameter real c = aa[1] / 2;
+        \\  analog I(p) <+ c * V(p);
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    const d = &o.analysis.?.device;
+    for (d.params.items(.name), d.params.items(.derive)) |n, r| {
+        if (std.mem.eql(u8, o.zcu.intern_pool.stringToSlice(n), "c")) return std.testing.expect(r != .none);
+    }
+    return error.TestUnexpectedResult;
 }

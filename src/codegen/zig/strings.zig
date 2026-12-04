@@ -22,6 +22,7 @@
 //! - `pub fn gen(f: *Function, inst: Air.Inst.Index, tag: SysFn.Tag, args: []const Air.Inst.Ref) DeclGen.Error!bool`
 //! - `pub fn scanInt(f: *Function, ref: Air.Inst.Ref) DeclGen.Error!bool`
 //! - `pub fn capOf(dg: *DeclGen, i: usize) DeclGen.Error!u64`
+//! - `pub const Op`, `pub const Text`, `pub fn text`, `pub fn scratch`, `pub fn format`: a §9.4.1 argument list as one run-time format
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -51,8 +52,11 @@ const How = enum {
 };
 
 /// One operand of the run-time format: `ref`, or `.none` for a conversion
-/// with no operand left (the old `Mir.Value.f_zero`).
-const Op = struct { ref: Ref, how: How, bits: u7 = 64 };
+/// with no operand left (the old `Mir.Value.f_zero`); `width` its field's.
+pub const Op = struct { ref: Ref, how: How, bits: u7 = 64, width: u64 = 0 };
+
+/// A §9.4.1 argument list translated into one run-time format (`text`).
+pub const Text = struct { fmt: []const u8, ops: []const Op, cap: u64 };
 
 /// A parsed `%[flags][width][.precision]` prefix.
 const Spec = struct { flags: u8 = 0, width: u64 = 0, prec: ?u64 = null };
@@ -229,6 +233,24 @@ fn scanItem(f: *Function, comptime kernel: []const u8, args: []const Ref) Error!
     // §9.5.4 a `$fgets`/`$fscanf`/§9.5.7 `$ferror` destination: a recording
     // device reads no file (`calls.fileZero`), so the item is the zero the
     // old device's dropped reader gave; the count is still read.
+    if (SysFn.get(scan).family == .file_func and @import("files.zig").active(f.dg)) {
+        const rx_args: []const Ref = @ptrCast(air.extra[rx.end..][0..rx.data.args_len]);
+        try f.print("{s}(if (v{d} > {d}) ", .{ if (real) "S.con" else "", @backingInt(r), k });
+        switch (scan) {
+            .@"$fgets" => try @import("files.zig").line(f, r),
+            // §9.5.7 the description of the code the call returned.
+            .@"$ferror" => try f.print("K.file.zFErrorStr(v{d}, 0)", .{@backingInt(r)}),
+            .@"$fscanf" => {
+                try f.print("K.str.zScan{s}(", .{kernel["zScanNul".len..]});
+                try @import("files.zig").line(f, r);
+                try f.print(", ", .{});
+                try raw(f, rx_args[1]);
+                try f.print(", {d})", .{k});
+            },
+            else => return f.dg.fail("a scan item of `{s}`", .{@tagName(scan)}),
+        }
+        return f.print(" else {s})", .{zero});
+    }
     if (SysFn.get(scan).family == .file_func) {
         const typed = comptime if (real) "@as(f64, 0.0)" else if (std.mem.eql(u8, kernel, "zScanNulI")) "@as(i64, 0)" else "@as([]const u8, \"\")";
         return f.print("{s}(if (v{d} > {d}) {s} else {s})", .{ if (real) "S.con" else "", @backingInt(r), k, typed, typed });
@@ -331,8 +353,25 @@ fn formatRt(f: *Function, i: u32, args: []const Ref) Error!void {
 /// written out, then stored with its NULs removed (§3.3) in the call site's
 /// row.
 fn formatLiteral(f: *Function, i: u32, args: []const Ref) Error!void {
+    const t = try text(f, "", args, "");
+    try f.print("zs{d}: {{ ", .{i});
+    try scratch(f, t);
+    try f.print("break :zs{d} K.str.zStringStore(", .{i});
+    try format(f, i, .{ .fmt = t.fmt, .ops = t.ops, .cap = try capOf(f.dg, i) });
+    try f.print("); }}", .{});
+}
+
+/// `buildArgs`'s §9.4.1 walk over `args` (each constant string a format
+/// whose conversions take the arguments after it, any other argument its
+/// default conversion), between `lead` and `tail` (text with no `%`), and
+/// the bytes it can render to, never below `Device.str_row` (the old
+/// `cg_display.siteCap`).
+pub fn text(f: *Function, lead: []const u8, args: []const Ref, tail: []const u8) Error!Text {
+    assert(std.mem.findScalar(u8, lead, '%') == null);
+    assert(std.mem.findScalar(u8, tail, '%') == null);
     var fmt: std.ArrayList(u8) = .empty;
     var ops: std.ArrayList(Op) = .empty;
+    try fmt.appendSlice(f.dg.arena, lead);
     var k: usize = 0;
     // Each pass consumes at least one argument.
     while (k < args.len) {
@@ -345,16 +384,38 @@ fn formatLiteral(f: *Function, i: u32, args: []const Ref) Error!void {
         k += try translate(f, s, args[k..], &fmt, &ops);
     }
     assert(k == args.len);
-    try f.print("zs{d}: {{ ", .{i});
-    for (ops.items, 0..) |o, n| if (o.how == .shortest) try f.print("var zb{d}: [512]u8 = undefined; ", .{n});
-    try f.print("break :zs{d} K.str.zStringStore(K.printf.zSFormatRt(", .{i});
-    try row(f, i);
-    try f.print(", \"{f}\", \"{f}\", .{{", .{ std.zig.fmtString(fmt.items), std.zig.fmtString(f.dg.ip.stringToSlice(f.dg.device.name)) });
-    for (ops.items, 0..) |o, n| {
+    try fmt.appendSlice(f.dg.arena, tail);
+    var cap: u64 = fmt.items.len;
+    for (ops.items) |o| cap +|= @max(o.width, switch (o.how) {
+        .str => if (o.ref.toIndex()) |r| textCap(f.dg, @backingInt(r)) else if (strConst(f, o.ref)) |s| s.len else 0,
+        .int, .real, .shortest => 512, // %e/%f/%g/%r of f64 (`zCReal`), or 64 binary digits
+    });
+    return .{ .fmt = fmt.items, .ops = ops.items, .cap = @max(cap, Device.str_row) };
+}
+
+/// The most bytes string instruction `i` can hold when only printed: its
+/// `str_caps` row, or `Device.str_row` when Sema sized none (a value it
+/// counts as run-time length: past it is E1011 when the text is written).
+fn textCap(dg: *const DeclGen, i: usize) u64 {
+    const caps = dg.device.str_caps;
+    return if (i < caps.len and caps[i] != 0) caps[i] else Device.str_row;
+}
+
+/// The stack scratch `t`'s shortest reals render into, in the caller's block.
+pub fn scratch(f: *Function, t: Text) Error!void {
+    for (t.ops, 0..) |o, n| if (o.how == .shortest) try f.print("var zb{d}: [512]u8 = undefined; ", .{n});
+}
+
+/// `t` rendered into call site `site`'s row: a `[]u8` expression. Past the
+/// row is E1011 (`zSOver`).
+pub fn format(f: *Function, site: u32, t: Text) Error!void {
+    if (t.cap > Device.str_row_max) return f.dg.fail("a string row of {d} bytes, more than a device can address", .{t.cap});
+    try f.print("K.printf.zSFormatRt(K.str.zSRow({d}, 0, {d}), \"{f}\", \"{f}\", .{{", .{ site, t.cap, std.zig.fmtString(t.fmt), std.zig.fmtString(f.dg.ip.stringToSlice(f.dg.device.name)) });
+    for (t.ops, 0..) |o, n| {
         try f.print("{s}", .{if (n == 0) " " else ", "});
         try renderOp(f, o, n);
     }
-    try f.print(" }})); }}", .{});
+    try f.print(" }})", .{});
 }
 
 /// The old `translateFormat`: format literal `src` over `operands`,
@@ -441,23 +502,23 @@ fn conv(f: *Function, fmt: *std.ArrayList(u8), ops: *std.ArrayList(Op), v: Ref, 
         'e', 'f', 'g', 'r' => {
             if (kind == .str) return f.dg.fail("`%{c}` of a string", .{letter});
             try spell(a, fmt, spec, true, letter);
-            try ops.append(a, .{ .ref = v, .how = .real });
+            try ops.append(a, .{ .ref = v, .how = .real, .width = spec.width });
         },
         'b', 'o', 'h', 'x' => {
             try spell(a, fmt, .{ .flags = spec.flags & (zc.zc_zero | zc.zc_left), .width = spec.width }, false, lower);
-            try ops.append(a, .{ .ref = v, .how = .int, .bits = bits });
+            try ops.append(a, .{ .ref = v, .how = .int, .bits = bits, .width = spec.width });
         },
         'c' => {
             try spell(a, fmt, .{ .flags = spec.flags & zc.zc_left, .width = spec.width }, false, 'c');
-            try ops.append(a, .{ .ref = v, .how = .int });
+            try ops.append(a, .{ .ref = v, .how = .int, .width = spec.width });
         },
         's' => {
             try spell(a, fmt, .{ .flags = spec.flags & zc.zc_left, .width = spec.width }, false, 's');
-            try ops.append(a, .{ .ref = v, .how = if (kind == .str) .str else .int, .bits = bits });
+            try ops.append(a, .{ .ref = v, .how = if (kind == .str) .str else .int, .bits = bits, .width = spec.width });
         },
         'd' => {
             try spell(a, fmt, .{ .flags = spec.flags, .width = spec.width }, false, 'd');
-            try ops.append(a, .{ .ref = v, .how = .int });
+            try ops.append(a, .{ .ref = v, .how = .int, .width = spec.width });
         },
         0 => switch (kind) {
             .str => {

@@ -140,6 +140,10 @@ pub fn run(s: *Sema) Allocator.Error![]const Air.Inst.Index {
     for (c.items(.hi), c.items(.lo), c.items(.access), c.items(.kind), c.items(.flow)) |hi, lo, access, kind, *flow| {
         flow.* = if (access == .potential or kind == .indirect) s.flow_rows.get(.{ hi, lo }) orelse .none else .none;
     }
+    // The tables a host reads by name: every node row exists now.
+    try net.tolerances(s);
+    try net.nodesets(s);
+    try @import("attr.zig").declMeta(s);
     assert(zcu.instances.len >= s.units.items.len);
     return finish(s, main.insts.items);
 }
@@ -526,7 +530,10 @@ fn errorGuard(s: *Sema, b: *Block) Allocator.Error!void {
     const flag = try s.addInst(b, .{ .tag = .load, .data = .{ .un_op = s.init_error } });
     var then_b = b.child();
     then_b.conditional += 1;
-    const call = try @import("expr.zig").call(s, &then_b, @backingInt(vams.SysFn.Tag.@"$fatal"), null, &.{});
+    const call = try @import("expr.zig").call(s, &then_b, @backingInt(vams.SysFn.Tag.@"$fatal"), null, &.{
+        .fromIntern(try intern(s, .{ .int = 1 })),
+        .fromIntern(try intern(s, .{ .str = "an $error in analog initial: the simulation does not proceed past initialization" })),
+    });
     try s.device.displays.append(s.gpa, .{ .name = try s.zcu.intern_pool.getString(s.gpa, "$fatal"), .call = call.toIndex().?, .file = .empty, .line = 0 });
     var else_b = b.child();
     try control.ifElse(s, b, flag, &then_b, &else_b);

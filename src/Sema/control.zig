@@ -151,6 +151,8 @@ pub fn assignTo(s: *Sema, b: *Block, lhs_ref: Inst.Ref, v: Sema.Value, src: Inst
     }
     const first = decl.canonical(vir, vir.instructions.items(.data)[@backingInt(lhs)].decl_tok.decl);
     const bind = b.unit.binds.get(first) orelse return s.fail(.E0512, b.unit.file, src, "an assignment to a name with no slot", .{});
+    // §3.4 a parameter is a constant: no statement assigns it.
+    if (bind == .param) return s.failRule(.{ .help = "declare a `real` variable if the value changes during the solve" }, .E0312, b.unit.file, lhs_ref, "`{s}`", .{vir.string(decl.nameOf(vir, first))});
     if (bind != .slot) return s.fail(.E0313, b.unit.file, src, "an assignment to a name that is not a variable", .{});
     if (try notIntegral(s, b, v, bind.slot.ty, src)) return;
     var r = try expr.coerce(s, b, v, bind.slot.ty);
@@ -327,6 +329,9 @@ fn block(s: *Sema, b: *Block, x: Inst.Block, src: Inst.Ref) Allocator.Error!void
     const outer_interp = b.interp;
     defer b.interp = outer_interp;
     if (try @import("op.zig").interp(s, b, x.attrs, .none)) |q| b.interp = q;
+    const outer_lte = b.lte;
+    defer b.lte = outer_lte;
+    if (try @import("op.zig").lteOf(s, b, x.attrs, .none)) |q| b.lte = q;
     try @import("timepoint.zig").enter(s, b, x.attrs);
     for (b.unit.vir.list(Inst.Attr, x.attrs)) |a| if (std.mem.eql(u8, b.unit.vir.string(a.name), "vera_nodiff")) {
         if (a.value.len == 0) {
@@ -649,6 +654,9 @@ fn local(s: *Sema, b: *Block, i: Inst.Index) Allocator.Error!void {
     const variable = @import("variable.zig");
     try variable.checkRedeclared(s, b.unit, i);
     const fresh = !b.unit.binds.contains(first);
+    // VerA's `vera_scratch` (§2.9): no held state, as a module-level
+    // variable's (`variable.declare`); judged once, where it is declared.
+    if (fresh and try @import("attr.zig").scratch(s, b.unit, v.attrs, i.toRef()) != .off) _ = b.unit.held.remove(first);
     const ty = decl.tyOf(v.flags.storage);
     if (v.dims.len != 0) {
         if (!fresh) return;

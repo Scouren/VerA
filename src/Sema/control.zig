@@ -139,7 +139,7 @@ pub fn assignTo(s: *Sema, b: *Block, lhs_ref: Inst.Ref, v: Sema.Value, src: Inst
         // scope/module is not allowed."
         .field => return s.fail(.E0316, b.unit.file, src, "a hierarchical name is not an assignment target", .{}),
         // A.6.3 a concatenation target is not in the analog subset.
-        .concat => return s.fail(.E0317, b.unit.file, src, "", .{}),
+        .concat, .replicate => return s.fail(.E0317, b.unit.file, lhs_ref, "", .{}),
         else => return s.fail(.E0316, b.unit.file, src, "only `x` and `x[<constant>]` can be assigned to", .{}), // else: not an lvalue
     }
     if (vir.instructions.items(.tag)[@backingInt(lhs)] == .elem) {
@@ -260,6 +260,8 @@ fn stmt(s: *Sema, b: *Block, i: Inst.Index, tag: Inst.Tag) Allocator.Error!void 
         .repeat => try condbr.repeat(s, b, decl.payloadOf(vir, Inst.Repeat, i)),
         .store => {
             const x = decl.payloadOf(vir, Inst.Bin, i);
+            // §5.7 an array, a sub-array or a part-select assigned whole.
+            if (try @import("aggregate.zig").assign(s, b, x.lhs, x.rhs, src)) return;
             try assignTo(s, b, x.lhs, try expr.lower(s, b, x.rhs), src);
         },
         .ret => {

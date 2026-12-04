@@ -1608,3 +1608,25 @@ test "C6: §3.6.3/§3.6.4/§3.12 net and branch declarations" {
     try expectCode(head ++ " electrical [1:0] v; integer k; analog begin k = 1; I(v[k]) <+ V(p); end endmodule", .E0352);
     try expectCode(head ++ " electrical [1:0] v; analog I(p) <+ V(v); endmodule", .E0351);
 }
+
+test "C16: §3.2.2/§5.7/A.8.1 aggregates: whole arrays, patterns, sub-arrays, part-selects" {
+    // Oracle: the old analog/slice.zig, shape.zig, assign.zig and
+    // expr_concat.zig rules through the va/ch03-05 and annex_a fixtures each
+    // case names by its code; values by hand: the swap moves 2.0 into A[0].
+    const head = "module m(p); inout p; electrical p;";
+    var o = try lower(head ++ " real A[0:1], B[0:1]; analog begin B = '{1.0, 2.0}; A = B; A = '{A[1], A[0]}; I(p) <+ A[0] * V(p); end endmodule");
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    try std.testing.expectEqual(@as(f64, 1.0), try o.value(0, 0, &.{0.5}));
+    try expectCode(head ++ " real A[0:2]; analog begin A = '{1.0, 2.0}; I(p) <+ A[0] * V(p); end endmodule", .E0429);
+    try expectCode(head ++ " real A[0:2]; analog begin A = '{1.0, , 2.0}; I(p) <+ A[0] * V(p); end endmodule", .E0894);
+    try expectCode(head ++ " real A[0:3]; integer n; analog begin n = 2; A = '{n{1.0, 2.0}}; I(p) <+ A[0] * V(p); end endmodule", .E0223);
+    try expectCode(head ++ " analog I(p) <+ '{1.0, 2.0} * V(p); endmodule", .E0509);
+    try expectCode(head ++ " parameter real c[0:1] = '{1.0, 2.0}; analog begin c = '{3.0, 4.0}; I(p) <+ c[0] * V(p); end endmodule", .E0312);
+    try expectCode(head ++ " integer a, b; analog begin b = 1; {2{a}} = b; I(p) <+ a * V(p); end endmodule", .E0317);
+    try expectCode(head ++ " real x; integer k; analog begin x = 1.0; k = {x}; I(p) <+ k * V(p); end endmodule", .E0327);
+    // A replicated parameter initializer folds element by element.
+    var r = try lower(head ++ " parameter real c[0:2] = '{3{1.5}}; analog I(p) <+ c[2] * V(p); endmodule");
+    defer r.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, r.codes);
+}

@@ -293,6 +293,8 @@ pub fn concat(s: *Sema, b: *Block, i: Inst.Index, src: Inst.Ref) Allocator.Error
     var parts: std.ArrayList(Ref) = .empty;
     for (elems) |el| {
         const v = try expr.lower(s, b, el);
+        // §4.2.13 a real is no sized constant.
+        if (v.ty == .real) return fail(s, b, src, "only sized constants and strings can be concatenated");
         if (v.ty != .string) return refuse(s, b, src);
         if (expr.constOf(s, v.ref)) |c| {
             try run.appendSlice(s.arena, c.str);

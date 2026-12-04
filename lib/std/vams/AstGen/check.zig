@@ -325,7 +325,7 @@ fn name(tree: *const Ast, n: Node.Index) []const u8 {
 fn gateDriver(tag: @import("../tokenizer.zig").Token.Tag) bool {
     return switch (tag) {
         .keyword_and, .keyword_nand, .keyword_or, .keyword_nor, .keyword_xor, .keyword_xnor, .keyword_buf, .keyword_not, .keyword_bufif0, .keyword_bufif1, .keyword_notif0, .keyword_notif1 => true,
-        else => false,
+        else => false, // else: no other token has what `gateDriver` looks for
     };
 }
 

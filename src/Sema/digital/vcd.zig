@@ -279,7 +279,7 @@ fn instanceTarget(l: *Lower, r: Inst.Ref) ?u32 {
     const i = r.toIndex() orelse return null;
     switch (Lower.tag(vir, i)) {
         .str_ref, .decl_ref, .field => {},
-        else => return null,
+        else => return null, // else: no other instruction has what `instanceTarget` looks for
     }
     const t = target(l, r) catch return null;
     if (t.slot) return null;
@@ -320,7 +320,7 @@ fn portDir(l: *Lower, vir: *const Vir, p: Inst.Index) Error!Program.PortDir {
             if (v.len == 0 or Lower.tag(vir, v[0]) != .decl_ref) return .inout;
             break :blk vir.instructions.items(.data)[@backingInt(v[0])].decl_tok.decl;
         },
-        else => return l.refuse("a port of no declaration"),
+        else => return l.refuse("a port of no declaration"), // else: any other instruction is refused here
     };
     if (Lower.tag(vir, io) != .io) return .inout;
     var dir = Lower.payload(vir, Inst.Io, io).flags.dir;
@@ -358,7 +358,7 @@ fn instanceAt(l: *Lower, vir: *const Vir, r: Inst.Ref, depth: u32) Error!u32 {
             const k = try instanceAt(l, vir, fd.operand, depth + 1);
             return (try childNamed(l, l.instance_frame[k], vir.string(fd.name))) orelse l.refuse("a hierarchical name of an instance its parent does not hold");
         },
-        else => return l.refuse("a hierarchical name of no instance"),
+        else => return l.refuse("a hierarchical name of no instance"), // else: any other instruction is refused here
     }
 }
 

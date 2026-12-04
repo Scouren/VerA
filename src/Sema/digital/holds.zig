@@ -94,7 +94,7 @@ fn target(l: *Lower, r: Inst.Ref) Error!Target {
             const row = l.nets.items[k.net];
             return .{ .slot = row.slot, .lo = k.lo, .width = if (s.whole_elem) 0 else k.width, .net = true, .slot_width = row.width };
         },
-        else => return l.refuse("§9.3 a procedural continuous assignment of an expression"),
+        else => return l.refuse("§9.3 a procedural continuous assignment of an expression"), // else: any other instruction is refused here
     }
 }
 

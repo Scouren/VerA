@@ -26,6 +26,7 @@ const expr = @import("expr.zig");
 const decl = @import("decl.zig");
 const sign = @import("sign.zig");
 const mfactor = @import("mfactor.zig");
+const control = @import("control.zig");
 const Vir = vams.Vir;
 const Inst = Vir.Inst;
 const SysFn = vams.SysFn;
@@ -135,7 +136,13 @@ pub fn lower(s: *Sema, b: *Block, c: Inst.SysCall, src: Inst.Ref) Allocator.Erro
                 .str => .string,
                 .none => .real,
             };
-            const refs = try lowerArgs(s, b, args);
+            // IEEE 1364-2005 §5.4.1/§5.5: `$clog2`'s argument at its own
+            // width (`sign.clog2Arg`); one that lowers to a constant (it reads
+            // no card row) folds whole (`eval_fn.clog2Sized`, any width).
+            const sized_arg: struct { Ref, ?u32 } = if (tag == .@"$clog2") try sign.clog2Arg(s, b, args[0]) else .{ .none, null };
+            const refs = if (tag == .@"$clog2") try s.arena.dupe(Ref, &.{sized_arg[0]}) else try lowerArgs(s, b, args);
+            if (tag == .@"$clog2" and expr.constOf(s, refs[0]) != null) if (try clog2Fold(s, b, args[0])) |k|
+                return .{ .ref = .fromIntern(try decl.intern(s, .{ .int = k })), .ty = .integer };
             // §5.4.1/§17.11.1 (D1-G): `$clog2`'s own self-determined width
             // (`sign.clog2Width`, the fold's: `eval_fn.zig`) rides as a
             // second `Air.Call` argument codegen reads (`calls.zig`); a
@@ -144,8 +151,9 @@ pub fn lower(s: *Sema, b: *Block, c: Inst.SysCall, src: Inst.Ref) Allocator.Erro
             const call_args = if (tag == .@"$clog2") blk: {
                 var env = try decl.envOf(s, b.unit);
                 defer env.deinit();
-                const width = (try @import("eval_fn.zig").givenArgWidth(&env, args[0])) orelse sign.clog2Width(vir, args[0]) orelse 32;
-                break :blk try s.arena.dupe(Ref, &.{ refs[0], .fromIntern(try decl.intern(s, .{ .int = @as(i64, width) })) });
+                const width = sized_arg[1] orelse (try @import("eval_fn.zig").givenArgWidth(&env, args[0])) orelse sign.clog2Width(vir, args[0]) orelse 32;
+                const vw = try sign.clog2Host(s, b, args[0], refs[0], .fromIntern(try decl.intern(s, .{ .int = @as(i64, width) })));
+                break :blk try s.arena.dupe(Ref, &vw);
             } else refs;
             const host = try expr.call(s, b, @backingInt(tag), ty, call_args);
             try fileRow(s, b, tag, host);
@@ -258,6 +266,10 @@ pub fn task(s: *Sema, b: *Block, c: Inst.SysCall, src: Inst.Ref) Allocator.Error
     var late = false;
     for (args, pre) |a, *p| {
         p.* = if (a == .none or at_end or readsFlow(s, b.unit, a, 0)) null else try expr.lower(s, b, a);
+        // §9.4.3 a string operand whose value is a known constant prints it.
+        if (p.*) |*v| if (v.ty == .string) if (control.stringValue(s, b, v.ref)) |known| {
+            v.ref = known;
+        };
         late = late or (p.* == null and a != .none);
     }
     // §6.6.1 an unrolled body's genvars are unbound by the end.
@@ -442,7 +454,7 @@ fn checkDescriptor(s: *Sema, b: *Block, tag: SysFn.Tag, args: []const Inst.Ref) 
     const ty: Sema.Ty = switch (vir.instructions.items(.tag)[@backingInt(i)]) {
         .real => .real,
         .str => .string,
-        else => @import("string.zig").slotType(b, args[k]) orelse return false,
+        else => @import("string.zig").slotType(b, args[k]) orelse return false, // else: every other instruction takes the general case
     };
     const what = switch (ty) {
         .integer => return false,
@@ -653,6 +665,14 @@ fn refuseIn(s: *Sema, b: *Block, context: SysFn.Context, name: []const u8, src: 
 }
 
 /// Each argument lowered, in order; an omitted one is a real 0.
+/// `$clog2(arg)` folded at `arg`'s own width in `b`'s instance, or null
+/// when `arg` reads a run-time value.
+fn clog2Fold(s: *Sema, b: *Block, arg: Inst.Ref) Allocator.Error!?i64 {
+    var env = try decl.envOf(s, b.unit);
+    defer env.deinit();
+    return @import("eval_fn.zig").clog2Sized(&env, arg);
+}
+
 fn lowerArgs(s: *Sema, b: *Block, args: []const Inst.Ref) Allocator.Error![]const Ref {
     const out = try s.arena.alloc(Ref, args.len);
     for (args, out) |a, *o| o.* = if (a == .none) .fromIntern(.zero_real) else (try expr.lower(s, b, a)).ref;
@@ -709,7 +729,6 @@ fn userTask(s: *Sema, b: *Block, name: []const u8, args: []const Inst.Ref, src: 
     try @import("vpi.zig").call(s, b, src, true);
     const vir = b.unit.vir;
     const discrete = @import("discrete.zig");
-    const control = @import("control.zig");
     for (args, 0..) |a, j| {
         const ai = a.toIndex() orelse continue;
         if (vir.instructions.items(.tag)[@backingInt(ai)] != .decl_ref) continue;

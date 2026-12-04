@@ -372,7 +372,7 @@ const Run = struct {
             .anew, .fload, .iload, .store => run.refuse(.runtime_array),
             .call => run.d[i] = run.callDelay(data),
             .path_prev, .path_acc => run.d[i] = 0,
-            else => run.d[i] = switch (Air.tag_info.getPtrConst(tag).class) {
+            else => run.d[i] = switch (Air.tag_info.getPtrConst(tag).class) { // else: every other Air instruction takes the general case
                 .un_op => run.delayOf(data.un_op),
                 .bin_op => later(run.delayOf(data.bin_op.lhs), run.delayOf(data.bin_op.rhs)),
                 else => 0, // else: no operand (a class with a prong above)

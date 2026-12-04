@@ -184,6 +184,22 @@ test "§3.4.4/§3.2 an `integer` array parameter's elements wrap to 32 bits" {
     , &.{ .{ "w[0]", 1162233672 }, .{ "w[1]", 1 } });
 }
 
+test "IEEE 1364-2005 §5.4.1/§5.5 `$clog2`'s argument is evaluated at its own width, not only masked to it" {
+    // clog2_nested_contexts.va, by hand: at signed 4 bits 7 + 1 wraps to
+    // -8, / 2 is -4 = 1100b = 12, ceiling log 4 (masking 8 / 2 = 4 gives 2);
+    // a shift count is self-determined, so f + 1 wraps to 0 and 80 >> 0 =
+    // 128, ceiling log 7; the ternary's arms share the wider 8 bits, so
+    // f + 1 = 16, ceiling log 4.
+    try expectDefaults(
+        \\module m(p); inout p; electrical p;
+        \\  localparam integer wrap = $clog2((4'sh7 + 4'sh1) / 4'sh2);
+        \\  localparam integer count = $clog2(8'h80 >> (4'hf + 4'h1));
+        \\  localparam integer arms = $clog2(1'b1 ? (4'hf + 4'h1) : 8'h0);
+        \\  analog I(p) <+ (wrap + count + arms) * V(p);
+        \\endmodule
+    , &.{ .{ "wrap", 4 }, .{ "count", 7 }, .{ "arms", 4 } });
+}
+
 test "IEEE 1364-2005 §12.2 `$clog2` of an untyped parameter reads its override's width" {
     // clog2_inferred_parameter_width.va: 2^63 + 1 at 64 bits has ceiling log 64.
     try expectDefaults(

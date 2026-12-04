@@ -324,7 +324,7 @@ pub fn reads(a: Allocator, vir: *const Vir, b: Vir.Body, out: *std.AutoHashMapUn
         const data = vir.instructions.items(.data)[@backingInt(i)];
         switch (vir.instructions.items(.tag)[@backingInt(i)]) {
             .decl_ref => try out.put(a, decl.canonical(vir, data.decl_tok.decl), {}),
-            inline else => |t| switch (comptime Inst.dataKind(t)) {
+            inline else => |t| switch (comptime Inst.dataKind(t)) { // else: every other instruction by its own tag (comptime)
                 .un_node => if (data.un_node.operand.toIndex()) |o| try stack.append(a, o),
                 .pl_node => if (Inst.Payload(t) != void) try children(a, vir, Inst.Payload(t), vir.extraData(Inst.Payload(t), data.pl_node.payload_index), &stack),
                 .str_tok, .decl_tok, .int, .float, .str => {},

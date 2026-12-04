@@ -1,7 +1,7 @@
 //! IEEE 1364-2005 §5.1.5 `*`, `/`, `%` and `**` of two 4-state values wider
 //! than one word in, the result written into the caller's planes out, with
 //! no allocation (lib/TODO.md §9 bug 2): the bits come from
-//! `kernels.wide_kernels`' limb algorithms, instantiated over a ladder of
+//! `kernels.wide`' limb algorithms, instantiated over a ladder of
 //! widths each operand is extended to. An x or z bit, a division by zero
 //! and zero to a negative power give all x, as `kernels.Integer`'s do.
 //! Cites: IEEE 1364-2005 §5.1.5 (Table 5-6), §5.4, §5.5.
@@ -13,8 +13,8 @@
 
 const std = @import("std");
 const assert = std.debug.assert;
-const kernels = @import("kernels");
-const zw = kernels.wide_kernels;
+const kernels = @import("std_kernels");
+const zw = kernels.wide;
 const Literal = kernels.Integer.Literal;
 
 /// The four operators `kernels.Integer` would allocate for past one word.

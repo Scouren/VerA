@@ -166,7 +166,7 @@ const Caps = struct {
                     continue;
                 }
                 j += 1;
-                while (j < fmt.len and @import("kernels").str_real.zcFlag(fmt[j]) != null) j += 1;
+                while (j < fmt.len and @import("std_kernels").printf.str_real.zcFlag(fmt[j]) != null) j += 1;
                 var width: u64 = 0;
                 while (j < fmt.len and std.ascii.isDigit(fmt[j])) : (j += 1) width = width *| 10 +| (fmt[j] - '0');
                 var prec: ?u64 = null;

@@ -1,11 +1,1 @@
 # diff-render known failures: `<fixture> <why>`, one per line (tests/differential/render.zig).
-verilog-a/ch03_data_types/string_comparison_context.va old's VAMS parser dropped a string literal's NUL bytes; the new tree does not record a string's language, and IEEE 1364 keeps them
-verilog-a/ch03_data_types/string_literal_equality.va old's VAMS parser dropped a string literal's NUL bytes; the new tree does not record a string's language, and IEEE 1364 keeps them
-verilog-a/ch03_data_types/string_nul_removal.va old's VAMS parser dropped a string literal's NUL bytes; the new tree does not record a string's language, and IEEE 1364 keeps them
-verilog-a/ch09_system_tasks/numeric_string.va old's VAMS parser dropped a string literal's NUL bytes; the new tree does not record a string's language, and IEEE 1364 keeps them
-verilog-a/ch09_system_tasks/sscanf_nul_is_whitespace.va old's VAMS parser dropped a string literal's NUL bytes; the new tree does not record a string's language, and IEEE 1364 keeps them
-verilog-a/ch05_analog_behavior/parallel_instances_own_unnamed_branch.va old decompiled `I(r1.branch(p, n))` as `I(r1.p, r1.n)`, a different branch (§5.6.8.1, the fixture's own comment); new spells the source
-verilog-a/ch03_data_types/assignment_pattern_replication.va old expanded an assignment-pattern replication at parse; the tiebreak cannot evaluate an untyped pattern (no IEEE 1364 constant of that form)
-verilog-a/ch04_expressions/assignment_pattern_group.va old expanded an assignment-pattern replication at parse; the tiebreak cannot evaluate an untyped pattern, and `V(p, n)` is no constant
-verilog-a/ch04_expressions/assignment_pattern_replication.va old expanded an assignment-pattern replication at parse; the tiebreak cannot evaluate an untyped pattern (no IEEE 1364 constant of that form)
-verilog-a/ch04_expressions/replication_zero_alone_rejected.va old folded `{{0{1'b1}}}` to `{}`; the expression is the fixture's rejected one (§5.1.14: a zero replication alone), so no constant evaluates it

@@ -277,7 +277,7 @@ fn failWidth(s: *Sema, pu: *Unit, actual: Inst.Ref, got: usize, want: u32) Alloc
         .str_ref => {
             return failConn(s, pu, actual, .E0925, "`{s}` is {d} wide and the port it connects is {d}", .{ vir.string(vir.instructions.items(.data)[@backingInt(i)].str_tok.start), got, want });
         },
-        else => {},
+        else => {}, // else: no other instruction has what `failWidth` looks for
     };
     try failConn(s, pu, actual, .E0925, "the connection is {d} nets wide and the port it connects is {d}", .{ got, want });
 }

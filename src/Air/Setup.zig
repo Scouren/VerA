@@ -290,7 +290,9 @@ pub fn invariance(gpa: Allocator, air: Air, ip: *const InternPool, calls: []cons
 
 /// E0531: returns the first condition inside `region` (a `block`, the
 /// `vera_timepoint` statement) that moves between the Newton iterations of
-/// one timepoint, else the first such value defined inside it, else null.
+/// one timepoint, else the first such value computed inside it (a `load`
+/// only reads it: `w = y * 2.0` names the product, as the old driver did),
+/// else the first varying read, else null.
 /// Asserts that `region` is a `block`.
 pub fn timepoint(gpa: Allocator, air: Air, ip: *const InternPool, calls: []const Air.CallFacts, region: Inst.Index) Allocator.Error!?Inst.Index {
     var arena: std.heap.ArenaAllocator = .init(gpa);
@@ -301,8 +303,9 @@ pub fn timepoint(gpa: Allocator, air: Air, ip: *const InternPool, calls: []const
     assert(s.tags[@backingInt(region)] == .block);
     const x = air.extraData(Air.Block, s.datas[@backingInt(region)].ty_pl.payload);
     const insts = air.body(x.end, x.data.body_len);
-    if (firstIn(&s, insts, true, 0)) |c| return c;
-    return firstIn(&s, insts, false, 0);
+    if (firstIn(&s, insts, .cond, 0)) |c| return c;
+    if (firstIn(&s, insts, .computed, 0)) |c| return c;
+    return firstIn(&s, insts, .any, 0);
 }
 
 /// Returns, per `held` slot (an `alloc` whose slot starts each evaluation
@@ -361,7 +364,11 @@ fn orderOf(arena: Allocator, air: Air) Allocator.Error!Order {
 }
 
 /// The first varying condition (`conds`) or value inside `insts`, in walk order.
-fn firstIn(s: *const Scan, insts: []const Inst.Index, conds: bool, depth: u32) ?Inst.Index {
+/// What `firstIn` looks for: a varying condition, a varying value other than
+/// a `load`, or any varying value.
+const Pass = enum { cond, computed, any };
+
+fn firstIn(s: *const Scan, insts: []const Inst.Index, pass: Pass, depth: u32) ?Inst.Index {
     assert(depth <= Air.nesting_max);
     for (insts) |inst| {
         const i = @backingInt(inst);
@@ -369,15 +376,16 @@ fn firstIn(s: *const Scan, insts: []const Inst.Index, conds: bool, depth: u32) ?
         switch (s.tags[i]) {
             .block, .loop => {
                 const x = s.air.extraData(Air.Block, data.ty_pl.payload);
-                if (firstIn(s, s.air.body(x.end, x.data.body_len), conds, depth + 1)) |f| return f;
+                if (firstIn(s, s.air.body(x.end, x.data.body_len), pass, depth + 1)) |f| return f;
             },
             .cond_br => {
-                if (conds and s.varies(data.pl_op.operand)) return data.pl_op.operand.toIndex().?;
+                if (pass == .cond and s.varies(data.pl_op.operand)) return data.pl_op.operand.toIndex().?;
                 const x = s.air.extraData(Air.CondBr, data.pl_op.payload);
-                if (firstIn(s, s.air.body(x.end, x.data.then_body_len + x.data.else_body_len), conds, depth + 1)) |f| return f;
+                if (firstIn(s, s.air.body(x.end, x.data.then_body_len + x.data.else_body_len), pass, depth + 1)) |f| return f;
             },
             .alloc, .assign, .br, .repeat, .ret => {},
-            else => if (!conds and s.vary[i]) return inst, // else: the value tags
+            .load => if (pass == .any and s.vary[i]) return inst,
+            else => if (pass != .cond and s.vary[i]) return inst, // else: the value tags
         }
     }
     return null;

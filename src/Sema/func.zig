@@ -89,11 +89,14 @@ pub fn call(s: *Sema, b: *Block, f: Inst.Index, pre: []const Value, args: []cons
         else
             try expr.coerce(s, b, if (k < pre.len) pre[k] else try expr.lower(s, b, args[k - pre.len]), ty);
         _ = try s.addInst(b, .{ .tag = .assign, .data = .{ .bin_op = .{ .lhs = .fromIndex(slot.alloc), .rhs = v } } });
+        if (ty == .string) try control.noteString(s, b, slot.alloc, v);
     }
     // §4.7.1 "if unspecified, the default is real".
     const ret_ty: Sema.Ty = if (fd.flags.storage == .none) .real else decl.tyOf(fd.flags.storage);
     const ret: Sema.Slot = .{ .alloc = try decl.addAlloc(s, ret_ty), .ty = ret_ty };
-    _ = try s.addInst(b, .{ .tag = .assign, .data = .{ .bin_op = .{ .lhs = .fromIndex(ret.alloc), .rhs = try zeroOf(s, ret_ty) } } });
+    const ret0 = try zeroOf(s, ret_ty);
+    _ = try s.addInst(b, .{ .tag = .assign, .data = .{ .bin_op = .{ .lhs = .fromIndex(ret.alloc), .rhs = ret0 } } });
+    if (ret_ty == .string) try control.noteString(s, b, ret.alloc, ret0);
     for (formals, slots, arrays) |formal, slot, arr| if (arr == null) try unit.binds.put(s.arena, decl.canonical(vir, formal), .{ .slot = slot });
     try unit.binds.put(s.arena, decl.canonical(vir, f), .{ .slot = ret });
 
@@ -115,7 +118,9 @@ pub fn call(s: *Sema, b: *Block, f: Inst.Index, pre: []const Value, args: []cons
             try writeBack(s, b, a, cells, src);
             continue;
         }
-        const v = try s.addInst(b, .{ .tag = .load, .data = .{ .un_op = .fromIndex(slot.alloc) } });
+        // §9.4.3 an output string the body left a known constant copies it.
+        const known = if (slot.ty == .string) control.knownString(s, b, slot.alloc) else null;
+        const v = known orelse try s.addInst(b, .{ .tag = .load, .data = .{ .un_op = .fromIndex(slot.alloc) } });
         try control.assignTo(s, b, a, .{ .ref = v, .ty = slot.ty }, src);
     }
     return .{ .ref = result, .ty = ret_ty };
@@ -181,7 +186,7 @@ fn callees(s: *Sema, vir: *const Vir, b: Vir.Body, out: *std.ArrayList(Inst.Inde
                 if (vir.instructions.items(.tag)[@backingInt(g)] == .function) try out.append(s.arena, g);
             },
             .case => for (vir.list(Inst.Arm, decl.payloadOf(vir, Inst.Case, i).arms)) |arm| try callees(s, vir, arm.body, out, depth + 1),
-            inline else => |t| if (comptime Inst.dataKind(t) == .pl_node) {
+            inline else => |t| if (comptime Inst.dataKind(t) == .pl_node) { // else: every other instruction by its own tag (comptime)
                 const P = Inst.Payload(t);
                 if (P != void) {
                     const p = vir.extraData(P, data.pl_node.payload_index);

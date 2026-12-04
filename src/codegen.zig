@@ -19,7 +19,7 @@
 //! - `pub const zig`: the Zig backend; `pub const bench`: the analog testbench backend; `pub const digital_next`: the `.v` backends; `pub const rtlil`: the RTLIL backend; `pub const behavioural`: the `--emit-verilog` backend; `pub const vpi`: the VPI object model; `pub const examples`: hand-built devices (test support)
 //! - `pub const Backend = enum { zig }`
 //! - `pub const Input = struct`, `pub const Options = struct`, `pub const Display = enum { record, drop, emit }`, `pub const Facts = struct`
-//! - `pub const Result = union(enum) { ok: link.Output, fail: Failure }`, `Result.deinit`, `pub const Failure`
+//! - `pub const Result = union(enum) { ok: link.Output, fail: Failure }`, `Result.deinit`, `pub const Failure` (`Failure.Also`)
 //! - `pub fn generate(gpa: Allocator, backend: Backend, in: Input, options: Options) Allocator.Error!Result`
 //! - `pub fn floatRoots(arena: Allocator, air: *const Air, device: *const Air.Device) Allocator.Error![]Air.Float.Root`
 
@@ -96,7 +96,11 @@ pub const Result = union(enum) {
     pub fn deinit(r: *Result, gpa: Allocator) void {
         switch (r.*) {
             .ok => |o| gpa.free(o.text),
-            .fail => |f| gpa.free(f.msg),
+            .fail => |f| {
+                gpa.free(f.msg);
+                for (f.also) |a| gpa.free(a.msg);
+                gpa.free(f.also);
+            },
         }
         r.* = undefined;
     }
@@ -109,6 +113,11 @@ pub const Failure = struct {
     msg: []u8,
     code: ?Diag.Code = null,
     inst: ?Air.Inst.Index = null,
+    /// Further refusals of the same `code`, each at its own instruction, in
+    /// source order (§4.5.12: every `zi_*` call with a bad period, E0540).
+    also: []Also = &.{},
+
+    pub const Also = struct { inst: Air.Inst.Index, msg: []u8 };
 };
 
 /// Writes `in`'s device with `backend`.

@@ -180,7 +180,7 @@ pub fn patternCount(s: *Sema, b: *Block, r: Inst.Ref, depth: u32) Allocator.Erro
             if (c < 0) return null;
             return @as(u32, @intCast(c)) * ((try patternCount(s, b, x.rhs, depth + 1)) orelse return null);
         },
-        else => return if (depth == 0) null else 1,
+        else => return if (depth == 0) null else 1, // else: every other instruction takes the general case
     }
 }
 
@@ -287,7 +287,7 @@ fn flatten(s: *Sema, b: *Block, r: Inst.Ref, ty: Sema.Ty, out: *std.ArrayList(Re
             for (0..@intCast(n.?)) |_| try out.appendSlice(s.arena, one);
             return true;
         },
-        else => {
+        else => { // else: every other instruction takes the general case
             try out.append(s.arena, try expr.coerce(s, b, try expr.lower(s, b, r), ty));
             return true;
         },

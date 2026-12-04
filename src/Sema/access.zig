@@ -267,7 +267,7 @@ fn childNode(s: *Sema, b: *Block, cu: *Sema.Unit, r: Inst.Ref, src: Inst.Ref) Al
     const spelled = switch (vir.instructions.items(.tag)[@backingInt(i)]) {
         .str_ref => vir.string(data.str_tok.start),
         .decl_ref => vir.string(decl.nameOf(vir, decl.canonical(vir, data.decl_tok.decl))),
-        else => {
+        else => { // else: every other instruction takes the general case
             // ponytail: scalar terminals only; a vector element when a fixture needs it.
             try s.fail(.E0512, b.unit.file, src, "an access of a select in a hierarchical branch", .{});
             return null;
@@ -337,7 +337,7 @@ fn scanPortReads(s: *Sema, u: *Sema.Unit, body: Vir.Body, depth: u32) Allocator.
                 if (hi.len != 0 and vir.instructions.items(.tag)[@backingInt(hi[hi.len - 1])] == .port_branch)
                     try portRead(s, u, vir.instructions.items(.data)[@backingInt(hi[hi.len - 1])].un_node.operand);
             },
-            inline else => |t| if (comptime Inst.dataKind(t) == .pl_node) {
+            inline else => |t| if (comptime Inst.dataKind(t) == .pl_node) { // else: every other instruction by its own tag (comptime)
                 const P = Inst.Payload(t);
                 if (P != void) {
                     const p = vir.extraData(P, data.pl_node.payload_index);
@@ -561,7 +561,7 @@ fn terminalBind(s: *Sema, b: *Block, name: []const u8, r: Inst.Ref, src: Inst.Re
             try s.fail(.E0512, unit.file, src, "an access of a name with no node", .{});
             return null;
         },
-        else => {
+        else => { // else: every other instruction takes the general case
             try s.fail(.E0512, unit.file, src, "an access of a select or a hierarchical name is not lowered by Sema yet", .{});
             return null;
         },
@@ -671,7 +671,7 @@ fn portOf(s: *Sema, b: *Block, r: Inst.Ref, src: Inst.Ref) Allocator.Error!?Node
             try s.fail(.E0512, unit.file, src, "a port access of an instance's port (`<u.p>`) is not lowered by Sema yet", .{});
             return null;
         },
-        else => {
+        else => { // else: every other instruction takes the general case
             try s.fail(.E0512, unit.file, src, "a port access of an instance's port (`<u.p>`) is not lowered by Sema yet", .{});
             return null;
         },

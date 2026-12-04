@@ -1019,3 +1019,90 @@ test "§3.2 a string written before every read under card-fixed control is not h
     try expectAstGen(gpa, r.ok.text);
     try std.testing.expect(std.mem.find(u8, r.ok.text, "line__held") == null);
 }
+
+test "§9.4.3 a `%s` of a string variable whose value is a known constant records its text" {
+    // function_string_output_starts_empty.va's shape, by hand: `s` was last
+    // set to "abc" on every path; `f` copies its input "x" to `t`. The old
+    // device's two sites, `direct=abc` and `viafn=x`.
+    const gpa = std.testing.allocator;
+    var r = try emit(gpa,
+        \\module d(a);
+        \\  inout a; electrical a;
+        \\  analog function real f; input i; output o; string i, o; begin o = i; f = 1.0; end endfunction
+        \\  string s, t; real k;
+        \\  analog begin
+        \\    s = "abc"; k = f("x", t);
+        \\    $strobe("direct=%s", s); $strobe("viafn=%s", t);
+        \\    I(a) <+ k * V(a);
+        \\  end
+        \\endmodule
+    );
+    defer r.deinit(gpa);
+    if (r == .fail) std.debug.print("{s}\n", .{r.fail.msg});
+    try std.testing.expect(std.mem.find(u8, r.ok.text, ".fmt = \"direct=abc\\n\"") != null);
+    try std.testing.expect(std.mem.find(u8, r.ok.text, ".fmt = \"viafn=x\\n\"") != null);
+}
+
+test "§9.4.3 a string variable set on one path, or later in a loop, is no known constant" {
+    // `if (c) s = "a"; else s = "b";` has no one value; in the loop the
+    // second pass reads "b" (a read inside the loop is not the write before it).
+    const gpa = std.testing.allocator;
+    inline for (.{
+        \\    if (V(a) > 0) s = "a"; else s = "b";
+        \\    $strobe("%s", s);
+        ,
+        \\    s = "a";
+        \\    for (n = 0; n < 2; n = n + 1) begin $strobe("%s", s); s = "b"; end
+    }) |stmts| {
+        var r = try emit(gpa,
+            \\module d(a);
+            \\  inout a; electrical a;
+            \\  string s; integer n;
+            \\  analog begin
+            \\
+        ++ stmts ++
+            \\
+            \\    I(a) <+ V(a);
+            \\  end
+            \\endmodule
+        );
+        defer r.deinit(gpa);
+        if (r == .fail) std.debug.print("{s}\n", .{r.fail.msg});
+        try std.testing.expect(std.mem.find(u8, r.ok.text, "say_sites") == null);
+    }
+}
+
+test "§4.6.4 a noise generator on a ground-ground branch is refused as E0520 at the source" {
+    // Oracle: the old backend's `plan/noise.zig` (`refuseNoise(.E0520, ...)`):
+    // ground is no unknown (§1.3.1.1), so the PSD has no row or column.
+    const gpa = std.testing.allocator;
+    var r = try emit(gpa,
+        \\module d(p); inout p; electrical p;
+        \\  ground g1, g2; electrical g1, g2;
+        \\  analog begin I(p) <+ V(p); I(g1, g2) <+ white_noise(1.0e-20); end
+        \\endmodule
+    );
+    defer r.deinit(gpa);
+    try std.testing.expect(r == .fail);
+    try std.testing.expectEqual(vams.Diag.Code.E0520, r.fail.code.?);
+    try std.testing.expect(r.fail.inst != null);
+}
+
+test "§4.5.12 every `zi_*` call with a period that is not positive is refused, in source order" {
+    // Oracle: the old device's one E0540 per call (z_filter_period_rejected.va).
+    const gpa = std.testing.allocator;
+    var r = try emit(gpa,
+        \\module d(p, n); inout p, n; electrical p, n; real a, b;
+        \\  analog begin
+        \\    a = zi_zd(V(p, n), '{0.0, 0.0}, '{1.0, -0.5}, 0.0);
+        \\    b = zi_zd(V(p, n), '{0.0, 0.0}, '{1.0, -0.5}, -1.0);
+        \\    I(p, n) <+ a + b;
+        \\  end
+        \\endmodule
+    );
+    defer r.deinit(gpa);
+    try std.testing.expect(r == .fail);
+    try std.testing.expectEqual(vams.Diag.Code.E0540, r.fail.code.?);
+    try std.testing.expectEqual(@as(usize, 1), r.fail.also.len);
+    try std.testing.expect(@backingInt(r.fail.inst.?) < @backingInt(r.fail.also[0].inst));
+}

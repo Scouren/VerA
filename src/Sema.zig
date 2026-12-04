@@ -154,6 +154,10 @@ static_loads: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
 /// §7.3.2.1 each slot's last unconditional assignment, for finite.zig's
 /// constant walk (written by control.zig `assignTo`).
 slot_consts: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Ref) = .empty,
+/// §9.4.3 each string slot's last unconditional constant assignment
+/// (control.zig `assignTo`, func.zig's formals): `%s` of it records its
+/// text (`control.knownString`).
+str_consts: std.AutoHashMapUnmanaged(Air.Inst.Index, StrConst) = .empty,
 /// Assignments run at the main body's entry, after the prologue (op.zig).
 entry: std.ArrayList(Air.Inst.Index) = .empty,
 /// §5.3.2 every named block's local, by its flat name (`u1.blk.x`), for a
@@ -402,6 +406,11 @@ pub const Unit = struct {
     guarded: std.AutoHashMapUnmanaged(Vir.Inst.Index, bool) = .empty,
     /// A guarded value's region-1b snapshot row (`<name>__1b`).
     snaps: std.AutoHashMapUnmanaged(Vir.Inst.Index, Air.Device.Param.Index) = .empty,
+    /// §7.3.1 a digital `reg` the analog block reads: its packed range and
+    /// word rows (regsel.zig).
+    regs: std.AutoHashMapUnmanaged(Vir.Inst.Index, @import("Sema/regsel.zig").Reg) = .empty,
+    /// §7.3.1 a one-dimensional digital array's element rows (regsel.zig).
+    discrete_arrays: std.AutoHashMapUnmanaged(Vir.Inst.Index, @import("Sema/regsel.zig").Array) = .empty,
     /// §7.3.4 the variables a D2A-guarded statement writes: the runner
     /// flips their guard per tick, so none is a prunable held value.
     d2a_writes: std.AutoHashMapUnmanaged(Vir.Inst.Index, void) = .empty,
@@ -452,6 +461,11 @@ pub const ContribKey = struct {
 /// instructions it collects, the instance it reads, and what the statements
 /// around it restrict. A child is made for each nested body and dropped
 /// when it closes, so nothing is restored by hand.
+/// A string slot's constant (`str_consts`): the interned value, the Air
+/// length after its `assign` (a later write to the slot voids it), and
+/// whether the write was in an `analog initial` block.
+pub const StrConst = struct { ref: Air.Inst.Ref, at: u32, initial: bool };
+
 pub const Block = struct {
     parent: ?*Block,
     unit: *Unit,

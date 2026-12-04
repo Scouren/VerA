@@ -52,7 +52,7 @@ pub fn strengthSide(tag: Token.Tag) ?u2 {
         .keyword_supply0, .keyword_strong0, .keyword_pull0, .keyword_weak0, .keyword_highz0 => 0,
         .keyword_supply1, .keyword_strong1, .keyword_pull1, .keyword_weak1, .keyword_highz1 => 1,
         .keyword_small, .keyword_medium, .keyword_large => 2,
-        else => null,
+        else => null, // else: no other token has what `strengthSide` looks for
     };
 }
 
@@ -201,12 +201,12 @@ pub fn isNetLvalue(p: *const Parse, n: Node.Index) bool {
         .field_access, .index, .range_select, .indexed_select_up, .indexed_select_down => isNetLvalue(p, switch (p.nodes.items(.tag)[i]) {
             .field_access => p.nodes.items(.data)[i].node_and_token[0],
             .index => p.nodes.items(.data)[i].node_and_node[0],
-            else => p.nodes.items(.data)[i].node_and_extra[0],
+            else => p.nodes.items(.data)[i].node_and_extra[0], // else: every other node takes the general case
         }),
         .concat => for (@as([]const Node.Index, @ptrCast(p.extra_data.items[@backingInt(p.nodes.items(.data)[i].extra_range.start)..@backingInt(p.nodes.items(.data)[i].extra_range.end)]))) |c| {
             if (!isNetLvalue(p, c)) break false;
         } else true,
-        else => false,
+        else => false, // else: no other node has what `isNetLvalue` looks for
     };
 }
 
@@ -222,7 +222,7 @@ fn gateShape(tag: Token.Tag) Shape {
         .keyword_tran, .keyword_rtran => .{ .min = 2, .max = 2, .lvalues = 2, .delay = 0, .strength = false },
         .keyword_tranif0, .keyword_tranif1, .keyword_rtranif0, .keyword_rtranif1 => .{ .min = 3, .max = 3, .lvalues = 2, .delay = 3, .strength = false },
         .keyword_pullup, .keyword_pulldown => .{ .min = 1, .max = 1, .lvalues = 1, .delay = 0 },
-        else => unreachable,
+        else => unreachable, // else: `gateShape` is reached only with the tokens listed
     };
 }
 
@@ -250,7 +250,7 @@ fn checkScaleFactors(p: *Parse, from: TokenIndex, to: TokenIndex) Error!void {
             const text = p.tokenText(@intCast(i));
             if (std.mem.findScalar(u8, text, '\'') == null and number_literal.scaleExponent(text[text.len - 1]) != null) try p.warnAt(.scale_factor_in_delay, @intCast(i));
         },
-        else => {},
+        else => {}, // else: no other token has what `checkScaleFactors` looks for
     };
 }
 
@@ -289,7 +289,7 @@ fn parseSpecifyItem(p: *Parse) Error!Node.Index {
         },
         .l_paren => return parsePath(p, tok, .none),
         .system_identifier => return parseTimingCheck(p),
-        else => return p.failSite(.invalid_specify_item, .specify_item, tok, 0),
+        else => return p.failSite(.invalid_specify_item, .specify_item, tok, 0), // else: any other token is refused here
     }
 }
 
@@ -456,7 +456,7 @@ fn badOperator(p: *const Parse, n: Node.Index) ?TokenIndex {
         },
         .binary => return switch (p.tokenTag(main)) {
             .equal_equal, .bang_equal, .ampersand_ampersand, .pipe_pipe, .ampersand, .pipe, .caret, .tilde_caret, .caret_tilde => badOperator(p, data.node_and_node[0]) orelse badOperator(p, data.node_and_node[1]),
-            else => main,
+            else => main, // else: every other token takes the general case
         },
         .grouped => return badOperator(p, data.node_and_token[0]),
         .ternary => {
@@ -467,7 +467,7 @@ fn badOperator(p: *const Parse, n: Node.Index) ?TokenIndex {
                 badOperator(p, @fromBackingInt(p.extra_data.items[x + 1]));
         },
         .index => return badOperator(p, data.node_and_node[0]) orelse badOperator(p, data.node_and_node[1]),
-        else => return null,
+        else => return null, // else: no other node has what `badOperator` looks for
     }
 }
 

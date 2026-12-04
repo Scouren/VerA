@@ -11,6 +11,18 @@
   `vera_vpi_lib` table in place of eighteen `vera_vpi_*` symbols (its
   `systf_name`/`systf_tok` are gone: a call row's payload is its device
   call index).
+}
+
+- **`zig build test` after a one-line `src/Sema.zig` edit takes 44 s in its
+  build slot, where it took 145 s** (median of 3 each, 2026-12-04, on a
+  shared 16-core machine): `tests/unit.zig`'s artifact runs as 8 shards
+  (zrunner `--shard=i/n`, the same 778 test names), `tools/build-slot.sh`
+  runs `test` alone at `-j8` (1.6 GB peak from a cold cache), the 186 VPI
+  fixture runs cache on their inputs instead of rerunning every build, and
+  `tools/diag_gaps.py` scans each line once (11.0 to 1.9 s for `check` and
+  for `selftest`). New `tools/quick.sh` (`check` plus the touched modules'
+  `test-<module>`): 19 s for that edit. Two timing races in
+  `build-slot.sh selftest` that failed `test` under load are gone.
 - **A host that prints through an `--display=emit` device declares
   `pub const vera_kernels: @import("std_kernels").Options = .{ .report_domain = true }`
   in its root to get §4.3.2's run-time domain reports** (E0602-E0609 and a

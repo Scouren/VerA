@@ -169,7 +169,7 @@ pub fn cardValue(comptime T: type, name: []const u8, v: f64) T {
             std.debug.print("error[E0377]: LRM 3.4.2: the model card puts parameter `{s}` outside its declared range\n", .{name});
             std.process.exit(1);
         },
-        else => v,
+        else => v, // else: every other instruction takes the general case
     };
 }
 

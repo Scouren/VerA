@@ -6,8 +6,12 @@ another first code, or dies; exit 1 on any.
 Oracle: the clause each file cites; VerA refusing it is a recorded gap (an
 `unsup` row), or a rule only this backend checks.
 
-    refused.py <vera> <dir>
+    refused.py [--next] <vera> <dir>
     refused.py selftest
+
+`--next` (the new driver, before C2): a file's `//! reject-next CODE` line,
+when it has one, names the code instead (the same verdict, reached earlier
+by the new driver: rest.md NX8).
 """
 import re
 import subprocess
@@ -19,6 +23,13 @@ from pathlib import Path
 KNOWN = {}
 CODE = re.compile(r"(?:error|warning)\[([EW][0-9]{4})\]")
 WANT = re.compile(r"^//! reject ([EW][0-9]{4})$", re.M)
+WANT_NEXT = re.compile(r"^//! reject-next ([EW][0-9]{4})$", re.M)
+
+
+def wanted(text, nxt):
+    """The code a file must be refused with: its `reject-next` under `nxt`, else its `reject`."""
+    m = (nxt and WANT_NEXT.search(text)) or WANT.search(text)
+    return m.group(1) if m else None
 
 
 def verdict(want, returncode, stderr):
@@ -31,16 +42,16 @@ def verdict(want, returncode, stderr):
     return None
 
 
-def main(vera, root):
+def main(vera, root, nxt=False):
     bad = 0
     files = sorted(p for p in Path(root).glob("*/*") if p.suffix in (".v", ".sv", ".va", ".vams"))
     assert files, f"no fixture under {root}"
     for p in files:
         name = f"{p.parent.name}/{p.name}"
-        want = WANT.search(p.read_text())
+        want = wanted(p.read_text(), nxt)
         assert want, f"{name}: no `//! reject CODE` line"
         r = subprocess.run([vera, f"--{p.parent.name}", str(p)], capture_output=True, text=True, timeout=120)
-        why = verdict(want.group(1), r.returncode, r.stderr)
+        why = verdict(want, r.returncode, r.stderr)
         if (why is None) == (name in KNOWN):
             print(f"BAD {name}: {why or 'passes, drop its KNOWN row'}")
             bad += 1
@@ -57,9 +68,16 @@ def selftest():
     assert verdict("E1206", 0, "") is not None  # accepted
     assert verdict("E1206", 126, "error: not built") is not None  # no code
     assert verdict("E1104", 2, "error[E1104]: a SystemVerilog source") is None
+    both = "//! reject E1238\n//! reject-next E1100\n"
+    assert wanted(both, False) == "E1238" and wanted(both, True) == "E1100"
+    assert wanted("//! reject E1203\n", True) == "E1203"  # no reject-next: the reject line
     print("refused selftest: ok")
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(selftest() if sys.argv[1:] == ["selftest"] else main(*sys.argv[1:]))
+    args = sys.argv[1:]
+    if args == ["selftest"]:
+        sys.exit(selftest())
+    nxt = args[:1] == ["--next"]
+    sys.exit(main(*args[nxt:], nxt=nxt))

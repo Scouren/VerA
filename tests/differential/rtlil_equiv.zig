@@ -3,7 +3,11 @@
 //! through it. Oracle: Yosys (`comp/yosys.zig`) proves `vera-next`'s RTLIL
 //! of each input equivalent to `vera`'s; and the same check refuses a
 //! planted fault (the old text of `counter.v` with its `&q` turned into
-//! `|q`), so a check that passes everything fails here. Yosys is required:
+//! `|q`), so a check that passes everything fails here. The limits the old
+//! driver refused and the new one lifted (`lifted`, rest.md NX8/Q13) have
+//! no old text: their gold is Yosys's own `read_verilog` of the file from
+//! its first `module` (a nature or discipline carries no digital content,
+//! VAMS §3.6). Yosys is required:
 //! without it the step fails.
 //! Clauses: none (an equivalence of two netlists).
 //!
@@ -15,7 +19,30 @@ const options = @import("comp_options");
 const repo_env = @import("repo_env");
 const yosys = @import("comp/yosys.zig");
 
+/// tests/rtlil/lifted: the inputs only vera-next lowers: the old driver's E1243
+/// (an out-of-range constant select reads x, IEEE 1364-2005 §5.2.1), E1275
+/// (a fold limit) and E1200 (a file with natures and no analog content).
+const lifted = [_][]const u8{ "constant_select_out_of_range", "constant_wider_than_fold_limit", "mixed_signal_description" };
+
 // ---- private ----
+
+/// Yosys's RTLIL of `src` from its first `module`, read by its own
+/// Verilog frontend.
+fn yosysGold(arena: std.mem.Allocator, io: Io, src: []const u8, work: []const u8) ![]const u8 {
+    const text = try Io.Dir.cwd().readFileAlloc(io, src, arena, .limited(1 << 20));
+    const at = (std.mem.find(u8, text, "\nmodule ") orelse return error.NoModule) + 1; // a line's start, not a comment's word
+    try Io.Dir.cwd().createDirPath(io, work);
+    const v = try std.fs.path.join(arena, &.{ work, "gold.v" });
+    const il = try std.fs.path.join(arena, &.{ work, "gold_v.il" });
+    try Io.Dir.cwd().writeFile(io, .{ .sub_path = v, .data = text[at..] });
+    const r = try std.process.run(arena, io, .{ .argv = &.{ options.yosys, "-q", "-p", try std.fmt.allocPrint(arena, "read_verilog {s}; write_rtlil {s}", .{ v, il }) } });
+    switch (r.term) {
+        .exited => |c| if (c == 0) return Io.Dir.cwd().readFileAlloc(io, il, arena, .limited(1 << 24)),
+        else => {}, // else: a signal is a failure too
+    }
+    std.debug.print("yosys read_verilog {s} failed:\n{s}\n", .{ src, r.stderr });
+    return error.YosysReadFailed;
+}
 
 /// One driver's `--emit-rtlil` of `src`; fails unless it exits 0.
 fn emit(arena: std.mem.Allocator, io: Io, exe: []const u8, src: []const u8) ![]const u8 {
@@ -66,6 +93,15 @@ test "rtlil-equiv: vera-next's RTLIL of tests/rtlil is Yosys-equivalent to vera'
                 const swapped = try swapArms(a, text);
                 try std.testing.expect(try yosys.equivalent(a, io, options.yosys, work, old, swapped) != null);
             }
+        }
+    }
+    for (lifted) |stem| {
+        const src = try std.fmt.allocPrint(a, "{s}/tests/rtlil/lifted/{s}.v", .{ repo_env.repoRoot(), stem });
+        const gold = try yosysGold(a, io, src, work);
+        const new = try emit(a, io, new_exe, src);
+        if (try yosys.equivalent(a, io, options.yosys, work, gold, new)) |why| {
+            std.debug.print("tests/rtlil/lifted/{s}.v: not equivalent to Yosys's own reading:\n{s}\n", .{ stem, why });
+            failed += 1;
         }
     }
     try std.testing.expectEqual(@as(u32, 0), failed);

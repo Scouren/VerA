@@ -367,7 +367,7 @@ pub fn sink(l: *Lower, r: Inst.Ref) Error!Sink {
             if (ops.len != 1) return l.refuse("a continuous assignment to an expression");
             return sink(l, ops[0]);
         },
-        else => return if (l.sink_use == .port)
+        else => return if (l.sink_use == .port) // else: every other instruction takes the general case
             l.reject(l.frame, r, "§12.3.9.2: an output port connects to a net, a net array element, a constant bit-select or part-select of a vector net, or a concatenation of them")
         else
             l.refuse("a continuous assignment to an expression"),

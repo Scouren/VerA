@@ -11,7 +11,9 @@
 //! - `pub fn zSFormatRt(buf: anytype, fmt: []const u8, scope: []const u8, args: anytype) []u8`
 
 const std = @import("std");
-const zCReal = @import("contract").str_real.zCReal;
+/// The contract's C real conversions (`std_sim`'s and Sema's `%e`/`%f`/`%g`).
+pub const str_real = @import("contract").str_real;
+const zCReal = str_real.zCReal;
 const zcFlag = @import("contract").str_real.zcFlag;
 const zcAltOk = @import("contract").str_real.zcAltOk;
 const zc_left = @import("contract").str_real.zc_left;

@@ -156,7 +156,7 @@ const Run = struct {
                 .alloc => r.vals[i] = for (r.inputs.slots) |s| {
                     if (s.alloc == inst) break s.value;
                 } else try zeroOf(r, data.ty),
-                else => |tag| r.set(inst, try r.value(tag, data)),
+                else => |tag| r.set(inst, try r.value(tag, data)), // else: every other Air instruction by its own tag (comptime)
             }
         }
         unreachable; // a well-formed body ends in a noreturn tag
@@ -210,7 +210,7 @@ const Run = struct {
                 break :blk v;
             },
             .path_prev, .path_acc => if (r.inputs.paths_zero) .{ .real = 0 } else error.Unsupported,
-            else => switch (Air.tag_info.getPtrConst(tag).class) {
+            else => switch (Air.tag_info.getPtrConst(tag).class) { // else: every other Air instruction takes the general case
                 .un_op => blk: {
                     const a = try r.get(data.un_op);
                     if (r.inputs.math == .device and a == .real) if (deviceLib(tag, a.real, 0)) |v| break :blk .{ .real = v };

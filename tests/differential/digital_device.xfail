@@ -8,5 +8,3 @@
 # interpreted executable has none (a behaviour change the lead decides on).
 # A listed fixture that agrees fails the run until its line goes. Refresh:
 # -Dcomp-rebaseline writes zig-out/digital_device.xfail.new.
-verilog/12_hierarchy/port_joins_dissimilar_net_types_warns.v rw-dlower (run): exit status old 1, new 0
-verilog/17_system_tasks/dist_exponential_mean_not_positive_warns.v rw-dlower (run): exit status old 1, new 0

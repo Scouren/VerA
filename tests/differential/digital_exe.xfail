@@ -10,7 +10,3 @@
 # outside the `--emit-exe` contract — §2).
 # A listed fixture that agrees fails the run until its line goes. Refresh:
 # -Dcomp-rebaseline writes zig-out/digital_exe.xfail.new.
-verilog/12_hierarchy/port_joins_dissimilar_net_types_warns.v digital_exe (build remarks): stderr: line 11: old `note: verilog/12_hierarchy/port_joins_dissimilar_net_types_warns.v: 4-state: nothing delays, so the run never leaves time 0`, new ``
-verilog/16_sdf/sdf_instance_names_nothing_warns.v digital_exe (build remarks): stderr: line 1: old `note: verilog/16_sdf/sdf_instance_names_nothing_warns.v: not native (§17.2.10 $sdf_annotate, which the interpreter (`vera --run`) applies)`, new `warning[W1105]: an SDF construct the annotator does not apply: sdf_instance_names_nothing_warns.sdf:5: 
-verilog/17_system_tasks/dist_exponential_mean_not_positive_warns.v rw-dlower (run) location: stderr: line 1: old `note: verilog/17_system_tasks/dist_exponential_mean_not_positive_warns.v: 4-state: nothing delays, so the run never leaves time 0`, new `warning[W1151]: probabilistic distribution argument not positive: a $dist_ mean, degree of freedom or k_stage is not
-verilog/17_system_tasks/readmem_fewer_words_than_range_warns.v rw-dlower (run) location: stderr: line 1: old `note: verilog/17_system_tasks/readmem_fewer_words_than_range_warns.v: 4-state: nothing delays, so the run never leaves time 0`, new `warning[W1150]: memory file word count mismatch: memory file data word count does not match load range: found 2, expecte

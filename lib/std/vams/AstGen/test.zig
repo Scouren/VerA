@@ -264,6 +264,8 @@ test "Annex F.2.1 a dotted net declaration is out of context; an escaped name ho
         seen += 1;
     }
     try std.testing.expectEqual(@as(u32, 2), seen);
+}
+
 // Oracle: the source's own attribute instances, counted by hand: one on
 // each element below (IEEE 1364-2005 §3.8's elements: a module, an event,
 // a function, a continuous assignment, a connection, an operator, a call;

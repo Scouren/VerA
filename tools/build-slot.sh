@@ -29,10 +29,13 @@ if [ "${1:-}" = selftest ]; then
   g -C "$T/wt" commit -m w
   mkdir -p "$T/wt/tests" && ln -s "$T/sub" "$T/wt/tests/conformance"
   slot() { TAG=$1 NAP=$2 HOME=$T PATH="$T/bin:$PATH" bash "$0" "$T/wt" "${@:3}"; }
-  # Both heavy slots held by other processes for 1.7 s: a filtered call still runs at once, and
-  # three heavy calls arriving 0.2 s apart start in that order. Each polls once a second, so
-  # without the queue the last to arrive polls first after the release and runs first.
-  for s in 0 1; do flock -n "$T/.cache/vera-heavy.$s.lock" sleep 1.7 & done
+  # Both heavy slots held by other processes, slot 0 for 1.7 s and slot 1 until the waiters are
+  # done: a filtered call still runs at once, and three heavy calls arriving in turn start in that
+  # order. Each polls once a second, so without the queue the last to arrive polls first after the
+  # release and runs first. One slot, so each waiter starts only once the one before has finished:
+  # with two free at once, the stub of the first to take one could log after the second's.
+  flock -n "$T/.cache/vera-heavy.0.lock" sleep 1.7 &
+  (exec {h}>"$T/.cache/vera-heavy.1.lock" && flock "$h" && until [ -e "$T/release" ]; do sleep 0.1; done) &
   sleep 0.3
   slot f 0 diff-codegen -Dcodegen-filter=x || fail=1
   [ "$(cat "$T/started" 2>/dev/null)" = f ] && [ "$(jobs -rp | wc -l)" = 2 ] || { echo "FAIL: a filtered call waited for a heavy slot" >&2; fail=1; }
@@ -42,12 +45,15 @@ if [ "${1:-}" = selftest ]; then
   # /proc/locks) or has already started.
   touch "$T/.cache/vera-heavy.queue.lock"
   ino=$(stat -c %i "$T/.cache/vera-heavy.queue.lock")
-  k=0
+  k=0 waiters=
   for w in a b c; do
     slot "$w" 0.5 diff-parse &
+    waiters="$waiters $!"
     k=$((k + 1)); n=0
     until [ $(( $(grep -c ":$ino " /proc/locks) + $(wc -l < "$T/started") - 1 )) -ge $k ] || [ $n -ge 400 ]; do sleep 0.05; n=$((n + 1)); done
   done
+  wait $waiters
+  touch "$T/release"
   wait
   [ "$(tr -d '\n' < "$T/started")" = fabc ] || { echo "FAIL: heavy waiters ran out of arrival order: $(tr '\n' ' ' < "$T/started")" >&2; fail=1; }
   # `test` alone runs at -j8; with a corpus step beside it, or a value its flags take, at -j2.

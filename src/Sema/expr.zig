@@ -373,7 +373,7 @@ fn binaryOf(s: *Sema, b: *Block, tag: Inst.Tag, lx: Value, ly: Value, bin: Inst.
     if (x.ty == .string or y.ty == .string) {
         switch (tag) {
             .bit_and, .bit_or, .bit_xor, .bit_xnor, .shl, .shr, .ashl, .ashr => try s.fail(.E0322, file, src, "got a string and {t}", .{if (x.ty == .string) y.ty else x.ty}),
-            else => try s.fail(.E0321, file, src, "a string is not a number; §3.3 Table 3-3 gives it no arithmetic", .{}),
+            else => try s.fail(.E0321, file, src, "a string is not a number; §3.3 Table 3-3 gives it no arithmetic", .{}), // else: every other operator is arithmetic, which Table 3-3 refuses a string
         }
         return poison;
     }

@@ -57,16 +57,20 @@ pub fn decode(h: abi.vpiHandle) ?Handle {
     return @bitCast(bits);
 }
 
-/// One object, one handle value (generation 0).
+/// The generation every object handle carries: one object, one handle value,
+/// and a small integer cast to a handle (`(vpiHandle)1`) is never one.
+pub const object_gen: u32 = 0x5650_4930;
+
+/// One object, one handle value (generation `object_gen`).
 pub fn object(o: Table.Obj) abi.vpiHandle {
     assert(o != .none);
-    return encode(.object, @backingInt(o), 0);
+    return encode(.object, @backingInt(o), object_gen);
 }
 
 /// `h` as a row of the open table, or null.
 pub fn asObject(h: abi.vpiHandle) ?Table.Obj {
     const d = decode(h) orelse return null;
-    if (d.kind != .object or d.gen != 0) return null;
+    if (d.kind != .object or d.gen != object_gen) return null;
     const t = session.s.table orelse return null;
     if (d.index >= t.rows.len) return null;
     return @fromBackingInt(@as(u32, d.index));

@@ -136,7 +136,13 @@ pub fn planesOf(t: *const Table, o: Obj, a: Allocator) ?Source {
             return .{ .bits = .{ .width = lit.width, .val = lit.values(), .unk = lit.unknowns(), .signed = lit.signed } };
         },
         .systf => return systf.callValue(o, a),
-        .none, .scope, .stmt, .process, .sub, .driver, .tran, .path, .check, .node, .branch, .quantity => return null,
+        // IEEE 1364-2005 §26.6.24 a continuous assignment: what its driver drives now.
+        .driver => {
+            const st = session.s.state orelse return null;
+            const lit = std_sim.resolve.current(st, payload);
+            return .{ .bits = .{ .width = lit.width, .val = lit.values(), .unk = lit.unknowns(), .signed = false } };
+        },
+        .none, .scope, .stmt, .process, .sub, .tran, .path, .check, .node, .branch, .quantity => return null,
     }
 }
 

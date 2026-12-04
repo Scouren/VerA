@@ -364,6 +364,10 @@ vpi: ?*const Vpi = null,
 /// that slot / a cbStmt at that pc.
 vpi_slots: []u64 = &.{},
 vpi_pcs: []u64 = &.{},
+/// The `assign`/`force` a VPI application will hear of when its holding
+/// process first writes (`holds.doneFlush`): process start -> its
+/// `override_on` pc. Empty unless `vpi`.
+vpi_done: std.AutoHashMapUnmanaged(u32, u32) = .empty,
 
 const State = @This();
 

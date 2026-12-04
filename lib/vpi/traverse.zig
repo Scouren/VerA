@@ -107,9 +107,12 @@ pub export fn vpi_handle(obj_type: c_int, ref: abi.vpiHandle) abi.vpiHandle {
         status.fail("NOTRAVERSE", "vpi_handle: an iterator has no relationship {d}", .{obj_type});
         return null;
     };
-    // IEEE 1364-2005 §26.6.41's circled single arrow: no active $timeformat
-    // call has a source object before V6.
-    if (obj_type == user.vpiActiveTimeFormat and ref == null) return null;
+    // IEEE 1364-2005 §26.6.41's circled single arrow: the $timeformat call
+    // that ran last ("If $timeformat() has not been called ... NULL").
+    if (obj_type == user.vpiActiveTimeFormat and ref == null) {
+        const at = session.s.clock.active_format;
+        return if (at == .none) null else Handles.object(at);
+    }
     const o = status.object("vpi_handle", ref) orelse return null;
     const r = @backingInt(o);
     if (obj_type > 0 and obj_type < Table.k.array_low) {
@@ -214,7 +217,15 @@ pub export fn vpi_handle_by_index(obj: abi.vpiHandle, index: c_int) abi.vpiHandl
         status.fail("NOINDEX", "vpi_handle_by_index: `{s}` has no argument {d}", .{ t.string(t.rows.items(.name)[@backingInt(o)]), index });
         return null;
     }
+    if (vtype == user.vpiNamedEventArray) {
+        const ranges = t.listOf(o, @intCast(user.vpiRange)).len;
+        if (ranges != 1) {
+            status.fail("NOINDEX", "vpi_handle_by_index: `{s}` requires {d} event-array indices", .{ property.fullName(&buf, t, o), ranges });
+            return null;
+        }
+    }
     const elements: ?c_int = switch (vtype) {
+        user.vpiNamedEventArray => user.vpiNamedEvent,
         user.vpiRegArray => user.vpiReg,
         user.vpiNetArray => user.vpiNet,
         user.vpiModuleArray => user.vpiModule,
@@ -243,8 +254,22 @@ pub export fn vpi_handle_by_multi_index(obj: abi.vpiHandle, num_index: c_int, in
         status.fail("NOINDEX", "vpi_handle_by_multi_index: index_array is NULL", .{});
         return null;
     };
+    var buf: [property.name_buf_len]u8 = undefined;
+    // A named event array: one index per dimension, each element's vpiIndex
+    // list innermost first.
+    if (t.rows.items(.vtype)[@backingInt(o)] == user.vpiNamedEventArray) {
+        if (num_index > 0 and num_index == t.listOf(o, @intCast(user.vpiRange)).len) for (t.listOf(o, @intCast(user.vpiNamedEvent))) |m| {
+            const ixs = t.listOf(m, @intCast(user.vpiIndex));
+            assert(ixs.len == @as(usize, @intCast(num_index)));
+            const matches = for (ixs, 0..) |ix, k| {
+                if (constOf(t, ix) != idx[ixs.len - 1 - k]) break false;
+            } else true;
+            if (matches) return Handles.object(m);
+        };
+        status.fail("NOINDEX", "vpi_handle_by_multi_index: no event in `{s}` has the supplied indices", .{property.fullName(&buf, t, o)});
+        return null;
+    }
     if (num_index != 1) {
-        var buf: [property.name_buf_len]u8 = undefined;
         status.fail("NOINDEX", "vpi_handle_by_multi_index: `{s}` takes one index here, not {d} (a VerA limit)", .{ property.fullName(&buf, t, o), num_index });
         return null;
     }
@@ -324,8 +349,9 @@ fn iterate(obj_type: c_int, ref: abi.vpiHandle) abi.vpiHandle {
         return objectsIter(set);
     }
     const o = status.object("vpi_iterate", ref) orelse return null;
-    if (obj_type == user.vpiUse) {
-        status.notBuilt("vpi_iterate");
+    // IEEE 1364-2005 §26.6.43: the emitter lists every simple object's uses.
+    if (obj_type == user.vpiUse and !t.hasList(o, @intCast(user.vpiUse))) {
+        status.fail("NOTRAVERSE", "vpi_iterate: a {s} is no simple expression, so it has no vpiUse", .{property.typeName(t.rows.items(.vtype)[@backingInt(o)])});
         return null;
     }
     if (obj_type > 0 and obj_type < Table.k.array_low and t.hasList(o, @intCast(obj_type))) return objectsIter(t.listOf(o, @intCast(obj_type)));
@@ -388,6 +414,11 @@ fn lowConnPorts(t: *const Table, o: Obj) abi.vpiHandle {
 fn indexOf(t: *const Table, m: Obj) ?i64 {
     const c = t.edgeTo(m, @intCast(user.vpiIndex));
     if (c == .none) return null;
+    return constOf(t, c);
+}
+
+/// Constant row `c`'s value as a 32-bit integer.
+fn constOf(t: *const Table, c: Obj) i64 {
     assert(t.rows.items(.class)[@backingInt(c)] == .constant);
     const k = t.consts[t.rows.items(.payload)[@backingInt(c)]];
     const word = t.const_words[k.words.start];

@@ -282,8 +282,8 @@ pub const Handle = packed struct(u64) { kind: Kind, index: u28, gen: u32 };
 comptime { std.debug.assert(@bitSizeOf(usize) == 64); } // the library is not built for 32-bit or wasm targets
 pub fn encode(kind: Kind, index: u32, gen: u32) abi.vpiHandle;
 pub fn decode(h: abi.vpiHandle) ?Handle;              // null: NULL, or a kind outside the enum
-pub fn object(o: Table.Obj) abi.vpiHandle;            // gen 0: one object, one handle value
-pub fn asObject(h: abi.vpiHandle) ?Table.Obj;         // null unless kind == .object, gen == 0, index < rows.len
+pub fn object(o: Table.Obj) abi.vpiHandle;            // gen `object_gen` (V6: not 0, so `(vpiHandle)1` is no object): one object, one handle value
+pub fn asObject(h: abi.vpiHandle) ?Table.Obj;         // null unless kind == .object, gen == object_gen, index < rows.len
 /// A generation-checked table of `T` (iterators, callbacks, events, ...): a live row
 /// has an odd generation; `remove` makes it even and puts the row on the free list.
 pub fn Pool(comptime T: type) type; // .empty, add(gpa, T) Error!struct{ index: u32, gen: u32 } (error.TooManyHandles past `capacity` 1 << 20), get(index, gen) ?*T, remove(index) void, deinit(gpa)
@@ -547,6 +547,12 @@ changed store): `State.store`'s last line, after `tchk.changed` (old
 `lib/sim/digital/waiters.zig:262`; `State.trigger` gets none, as old; V3 put the tchk guard in `State.warnCheck`, the one
 violation path, and the `done` call at `.override_off` only: an assign/force's done at its
 first write is V6's, with the statement rows that name it);
+V6 settled it: `State.vpi_done` (a holding process's start -> its
+`override_on` pc) is filled at `.override_on` and flushed by
+`holds.doneFlush` at the process's `.override_eval` (its first write) or
+by `holds.doneBefore` when the hold is replaced or undone first (old
+`doneFlush`); `.disable_block` calls `done` too (cbDisable). All under
+`hooked`.
 `Interp.runFrom` (instantiated twice by a `comptime hooked: bool`, chosen once
 per process step: `if (s.vpi != null) loop(true) else loop(false)`, so the
 unhooked loop is the loop of today, byte for byte); `Interp.runFrom`'s

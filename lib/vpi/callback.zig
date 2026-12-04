@@ -14,7 +14,7 @@
 //! - `pub fn reset() void`
 //! - `pub fn sweep() void`
 //! - `pub fn isTimeReason(r: c_int) bool`, `pub fn all(a, ref) ![]abi.vpiHandle`, `pub fn rewatch(state) void`
-//! - `pub fn slotOf(t, o) ?u32`, `pub fn watchSlots(t, o) []const Table.Obj`
+//! - `pub fn isTimeFormat(t, o) bool`, `pub fn slotOf(t, o) ?u32`, `pub fn watchSlots(t, o) []const Table.Obj`
 //! - `pub fn vpi_register_cb`, `vpi_remove_cb`, `vpi_get_cb_info`, `vpi_get_data`, `vpi_put_data`
 
 const std = @import("std");
@@ -169,11 +169,19 @@ pub export fn vpi_register_cb(cb_data_p: ?*const CbData) abi.vpiHandle {
             }
             c.reference = d.obj;
         },
-        // IEEE 1364-2005 §27.33.1.1 a statement (V6 makes its rows).
+        // IEEE 1364-2005 §27.33.1.1 a statement, §27.33.1.3 a module (every
+        // statement in it).
         user.cbStmt => {
-            const o = Handles.asObject(d.obj);
-            if (o == null or session.s.table.?.rows.items(.class)[@backingInt(o.?)] != .stmt) {
-                status.notBuilt("vpi_register_cb");
+            const t = session.s.table.?;
+            const o = Handles.asObject(d.obj) orelse {
+                status.fail("BADHANDLE", "vpi_register_cb: cbStmt needs a statement or module handle in obj", .{});
+                return null;
+            };
+            const r = @backingInt(o);
+            const stmt = t.rows.items(.class)[r] == .stmt and t.rows.items(.vtype)[r] != user.vpiNullStmt;
+            if (!stmt and t.rows.items(.vtype)[r] != user.vpiModule) {
+                var buf: [property.name_buf_len]u8 = undefined;
+                status.fail("NOTSTMT", "vpi_register_cb: `{s}` is neither a statement Table 27-6 lists nor a module", .{property.fullName(&buf, t, o)});
                 return null;
             }
             c.reference = d.obj;
@@ -211,8 +219,20 @@ pub export fn vpi_register_cb(cb_data_p: ?*const CbData) abi.vpiHandle {
                 }
             }
         },
-        // §12.31.3 the analog reasons (V9b), and cbDisable (V6).
-        user.acbInitialStep, user.acbFinalStep, user.acbConvergenceTest, user.acbAcceptedPoint, user.acbAbsTime, user.acbElapsedTime, user.cbDisable => {
+        // §12.31.1 cbDisable "After a named block or task containing a system
+        // task/function has been disabled". ponytail: obj is a named begin or
+        // fork (old's rule); the block need not contain a system call.
+        user.cbDisable => {
+            const o = Handles.asObject(d.obj);
+            const vt: c_int = if (o) |x| session.s.table.?.rows.items(.vtype)[@backingInt(x)] else 0;
+            if (vt != user.vpiNamedBegin and vt != user.vpiNamedFork) {
+                status.fail("NOTSUPPORTED", "vpi_register_cb: cbDisable is delivered for a named begin or fork in obj", .{});
+                return null;
+            }
+            c.reference = d.obj;
+        },
+        // §12.31.3 the analog reasons (V9b).
+        user.acbInitialStep, user.acbFinalStep, user.acbConvergenceTest, user.acbAcceptedPoint, user.acbAbsTime, user.acbElapsedTime => {
             status.notBuilt("vpi_register_cb");
             return null;
         },
@@ -303,6 +323,16 @@ pub fn all(a: std.mem.Allocator, ref: abi.vpiHandle) std.mem.Allocator.Error![]a
             const q = queue orelse break :blk false;
             if (cb.reason == user.cbNextSimTime) break :blk next != null and q == next.? and q > cb.since;
             break :blk q == cb.due;
+        } else if (cb.reason == user.cbStmt) blk: {
+            // §27.33.1.3 a module's registration is one callback placed on
+            // each of its statements, reached from each (§26.6.39).
+            if (ref == null or queue != null) break :blk false;
+            if (cb.reference == ref) break :blk true;
+            const t = session.s.table.?;
+            const o = Handles.asObject(ref) orelse break :blk false;
+            const m = Handles.asObject(cb.reference) orelse break :blk false;
+            break :blk t.rows.items(.vtype)[@backingInt(m)] == user.vpiModule and t.rows.items(.class)[@backingInt(o)] == .stmt and
+                t.rows.items(.vtype)[@backingInt(o)] != user.vpiNullStmt and t.moduleOf(o) == m;
         } else queue == null and cb.reference == ref;
         if (matches) out.appendAssumeCapacity(Handles.encode(.cb, i, r.pool.gens.items[i]));
     }
@@ -312,11 +342,22 @@ pub fn all(a: std.mem.Allocator, ref: abi.vpiHandle) std.mem.Allocator.Error![]a
 /// Sets `state`'s watch bits for every live callback (after a reset made
 /// the state afresh).
 pub fn rewatch(state: *std_sim.State) void {
+    // IEEE 1364-2005 §26.6.41: each $timeformat statement, so the run
+    // notes the active one (`callback_fire.onStmt`).
+    if (session.s.table) |t| for (t.rows.items(.class), t.rows.items(.payload), 0..) |c, pc, i| {
+        if (c == .stmt and isTimeFormat(t, @fromBackingInt(@as(u32, @intCast(i))))) setBit(state.vpi_pcs, pc);
+    };
     const r = &session.s.cbs;
     for (r.order.items) |i| {
         const cb = r.pool.items.items[i];
         if (!cb.dead) watch(state, cb);
     }
+}
+
+/// Whether row `o` is a `$timeformat` system task call.
+pub fn isTimeFormat(t: *const Table, o: Table.Obj) bool {
+    const r = @backingInt(o);
+    return t.rows.items(.vtype)[r] == user.vpiSysTaskCall and std.mem.eql(u8, t.string(t.rows.items(.name)[r]), "$timeformat");
 }
 
 /// The slot row `o` holds, or null.
@@ -351,7 +392,13 @@ fn watch(state: *std_sim.State, cb: Cb) void {
             if (slotOf(t, o)) |slot| setBit(state.vpi_slots, slot);
             for (watchSlots(t, o)) |m| if (slotOf(t, m)) |slot| setBit(state.vpi_slots, slot);
         },
-        user.cbStmt => setBit(state.vpi_pcs, t.rows.items(.payload)[@backingInt(o)]),
+        user.cbStmt => {
+            if (t.rows.items(.class)[@backingInt(o)] == .stmt) return setBit(state.vpi_pcs, t.rows.items(.payload)[@backingInt(o)]);
+            // §27.33.1.3 a module: every statement row in it.
+            for (t.rows.items(.class), t.rows.items(.payload), 0..) |c, pc, i| {
+                if (c == .stmt and t.moduleOf(@fromBackingInt(@as(u32, @intCast(i)))) == o) setBit(state.vpi_pcs, pc);
+            }
+        },
         else => {},
     }
 }

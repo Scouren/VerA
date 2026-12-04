@@ -54,6 +54,8 @@ pub const Clock = struct {
     /// §12.36 vpiReset asked: go on after it (true) or end there.
     reset_request: ?bool = null,
     resets: u32 = 0,
+    /// IEEE 1364-2005 §26.6.41 the $timeformat call that ran last, or none.
+    active_format: Table.Obj = .none,
 };
 
 /// §11.6.25 a time queue: the pending time it stands for.

@@ -162,6 +162,7 @@ pub fn declareNet(l: *Lower, f: u32, first: Inst.Index, decls: []const Inst.Inde
     var range: Vir.Body = .empty;
     var dir: Inst.Direction = .none;
     var decl_net: ?Inst.Net = null;
+    var decl_inst: Inst.Index = first;
     for (decls) |d| switch (Lower.tag(vir, d)) {
         .io => {
             const io = Lower.payload(vir, Inst.Io, d);
@@ -180,6 +181,7 @@ pub fn declareNet(l: *Lower, f: u32, first: Inst.Index, decls: []const Inst.Inde
             // kernel's (`decl.analogNet` skipped every continuous one).
             if (n.discipline != .empty and !l.options.mixed) return l.refuse("a disciplined net");
             decl_net = n;
+            decl_inst = d;
         },
         else => unreachable, // else: `declare.items` groups only nets and ports here
     };
@@ -217,7 +219,10 @@ pub fn declareNet(l: *Lower, f: u32, first: Inst.Index, decls: []const Inst.Inde
             return l.reject(f, first.toRef(), "§6.5.7.1: the sizes of the port and the net connected to it shall match");
         if (merging or outer.ty.width == width) {
             // A port's net declaration assignment drives the merged net.
-            if (decl_net) |dn| if (dn.init.len != 0) try netOf(l, f, outer.net, nk, dn);
+            if (decl_net) |dn| if (dn.init.len != 0) {
+                try @import("vpi.zig").siteIn(l, f, .driver, decl_inst, @intCast(l.wires.items.len));
+                try netOf(l, f, outer.net, nk, dn);
+            };
             // §12.3.10.1 the merged net takes the dominating type (a `tri0`
             // inside a `wire` stays a tri0 and reads 0 undriven).
             if (merging) {
@@ -232,7 +237,10 @@ pub fn declareNet(l: *Lower, f: u32, first: Inst.Index, decls: []const Inst.Inde
     n.net = try nets.mintNet(l, nk, width, signed);
     n.slot = l.nets.items[n.net].slot;
     _ = try l.bind(f, first, n);
-    if (decl_net) |dn| try netOf(l, f, n.net, nk, dn);
+    if (decl_net) |dn| {
+        if (dn.init.len != 0) try @import("vpi.zig").siteIn(l, f, .driver, decl_inst, @intCast(l.wires.items.len));
+        try netOf(l, f, n.net, nk, dn);
+    }
     const c = conn orelse return;
     if (c.actual == .none) {
         // §19.9 an unconnected input under `unconnected_drive is pulled.

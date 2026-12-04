@@ -10,6 +10,7 @@
 //! - `pub fn on(s: *State, at: u32) Error!void`
 //! - `pub fn apply(s: *State, a: Allocator, at: u32) Error!void`
 //! - `pub fn off(s: *State, a: Allocator, at: u32) Error!void`
+//! - `pub fn doneFlush(s: *State, start: u32) Error!void`, `pub fn doneBefore(s: *State, at: u32) Error!void`
 //! - `pub fn forceValue(s: *State, slot: u32, value: Literal) Error!void`, `pub fn release(s: *State, a: Allocator, slot: u32, force: bool) Error!void`
 //! - `pub fn blocks(s: *const State, slot: u32) ?Layers`
 //! - `pub fn keepForced(dest_v: []u64, dest_x: []u64, value: Literal, parts: []const Part) bool`
@@ -62,6 +63,26 @@ pub fn on(s: *State, at: u32) Error!void {
     if (layer.*) |old| _ = try s.stopRange(old.start, old.end);
     layer.* = range;
     _ = try s.enqueue(.{ .run = o.start }, null, false);
+}
+
+/// VPI (`State.vpi_done`): the assign or force whose holding process starts
+/// at `start` is reported done, once, if it is still waiting to be.
+pub fn doneFlush(s: *State, start: u32) Error!void {
+    const h = s.vpi orelse return;
+    if (s.vpi_done.fetchRemove(start)) |kv| try h.done(h.ctx, s, kv.value);
+}
+
+/// VPI: before `.override_on`/`.override_off` (`Program.Override` at `at`)
+/// replaces or undoes a hold, the hold's assign or force is reported done
+/// if its process never ran (old `doneFlush` in `overrideOn`/`overrideOff`).
+pub fn doneBefore(s: *State, at: u32) Error!void {
+    const o = s.p.extraData(Program.Override, at);
+    const layers = s.holds_by_slot.get(o.slot) orelse return;
+    if (o.width != 0) {
+        for (layers.parts.items) |p| if (p.lo == o.lo and p.width == o.width) try doneFlush(s, p.range.start);
+        return;
+    }
+    if (if (o.force) layers.force else layers.assign) |r| try doneFlush(s, r.start);
 }
 
 /// `.override_eval` (`Program.OverrideEval` at `at`): the holding process

@@ -136,7 +136,27 @@ pub export fn vpi_put_value(obj: abi.vpiHandle, value_p: ?*Value, time_p: ?*cons
             return null;
         }
         const st = session.s.state orelse return engineFail();
-        if (t.rows.items(.class)[r] == .slot) st.trigger(t.rows.items(.payload)[r]) catch return engineFail();
+        switch (t.rows.items(.class)[r]) {
+            .slot => st.trigger(t.rows.items(.payload)[r]) catch return engineFail(),
+            // A source reference `a[e]`: the element `e` selects now.
+            .expr => {
+                var scratch: std.heap.ArenaAllocator = .init(session.s.gpa);
+                defer scratch.deinit();
+                const ix = std_sim.eval.eval(st, scratch.allocator(), t.rows.items(.payload)[r]) catch return engineFail();
+                if (ix.hasUnknown()) return null; // an unknown index selects no event
+                const want: i64 = @as(i32, @bitCast(@as(u32, @truncate(ix.values()[0]))));
+                const array = t.edgeTo(o, @intCast(user.vpiParent));
+                for (t.listOf(array, @intCast(user.vpiNamedEvent))) |m| {
+                    const c = t.edgeTo(m, @intCast(user.vpiIndex));
+                    if (c == .none or t.rows.items(.class)[@backingInt(c)] != .constant) continue;
+                    const k = t.consts[t.rows.items(.payload)[@backingInt(c)]];
+                    if (@as(i32, @bitCast(@as(u32, @truncate(t.const_words[k.words.start])))) != want) continue;
+                    if (t.rows.items(.class)[@backingInt(m)] == .slot) st.trigger(t.rows.items(.payload)[@backingInt(m)]) catch return engineFail();
+                    break;
+                }
+            },
+            else => {}, // else: no storage of its own
+        }
         return null;
     }
     const class = t.rows.items(.class)[r];

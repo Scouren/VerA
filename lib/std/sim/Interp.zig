@@ -332,14 +332,18 @@ fn loop(comptime hooked: bool, s: *State, scratch: *std.heap.ArenaAllocator, sta
                 pc += 1;
             },
             .override_on => {
+                if (hooked) try holds.doneBefore(s, d.a);
                 try holds.on(s, d.a);
+                if (hooked) try s.vpi_done.put(s.arena, s.p.extraData(Program.Override, d.a).start, pc);
                 pc += 1;
             },
             .override_eval => {
                 try holds.apply(s, a, d.a);
+                if (hooked) try holds.doneFlush(s, pc);
                 pc += 1;
             },
             .override_off => {
+                if (hooked) try holds.doneBefore(s, d.a);
                 try holds.off(s, a, d.a);
                 if (hooked) try s.vpi.?.done(s.vpi.?.ctx, s, pc);
                 pc += 1;
@@ -375,7 +379,9 @@ fn loop(comptime hooked: bool, s: *State, scratch: *std.heap.ArenaAllocator, sta
             },
             .disable_block => {
                 const inside = pc >= d.a and pc < d.b;
-                if (try disable(s, d.a, d.b) and inside) return;
+                const resumed = try disable(s, d.a, d.b) and inside;
+                if (hooked) try s.vpi.?.done(s.vpi.?.ctx, s, pc);
+                if (resumed) return;
                 pc = if (inside) d.b else pc + 1;
             },
         }

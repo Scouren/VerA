@@ -156,10 +156,11 @@ const front_end_ruling = "front end:";
 const build_remark_ruling = "build remark:";
 
 /// A ruling on a fixture with no gold whose two sides both pass its own
-/// rows and differ in digits below their tolerance: the test the clause
-/// names holds the new side's digits to a reference computed another way
-/// (`diff-codegen` runs it), and the fixture's own rows must still hold
-/// (`--run` exits 0).
+/// rows and differ in digits below their tolerance, spelled
+/// `reference test: <host> holds `<line>`; why`. The host (run in `test`)
+/// asserts the new device's value equals a reference computed another way,
+/// bit for bit; the tiebreak (`referenceTiebreak`) is that the new `--run`
+/// prints `<line>`, the reference's digits, and exits 0.
 const reference_test_ruling = "reference test:";
 
 /// What `one` judged of a fixture: its outcome on the run's own list, and
@@ -385,7 +386,7 @@ fn compared(arena: Allocator, s: *Shared, k: u32, f: Fixture, args: []const []co
         else if (std.mem.startsWith(u8, clause, build_remark_ruling))
             try remarkRuling(arena, s.io, f, old, new)
         else if (std.mem.startsWith(u8, clause, reference_test_ruling))
-            (if (new.status == 0) null else "the new side fails the fixture's own rows")
+            referenceTiebreak(clause, new)
         else if (try tiebreak(arena, s.io, f, new)) null else "the new side misses the fixture's own verdict";
         if (miss == null) return .{ .ruled = clause };
         return .{ .differ = .{ .owner = v_run.name ++ ".rulings", .why = try std.fmt.allocPrint(arena, "the ruling ({s}) does not hold: {s}; {s}", .{ clause, miss.?, why }) } };
@@ -464,6 +465,18 @@ fn report(comptime name: []const u8, arena: Allocator, io: Io, fixtures: []const
     for (by_owner.keys(), by_owner.values()) |k, v| try owners.writer.print("  {d} {s}\n", .{ v, k });
     std.debug.print("{s}" ++ name ++ ": {d} fixtures in {d} s: {d} agree ({d} by Yosys equivalence), {d} ruled (old-side bugs), {d} need a backend vera-next has not got, {d} differ; {d} in " ++ name ++ ".xfail, {d} failures. By owner:\n{s}", .{ out.written(), fixtures.len, secs, t.agree, t.equivalent, t.ruled, t.not_built, t.differ, t.listed, t.failed, owners.written() });
     return t.failed;
+}
+
+/// `reference_test_ruling`'s tiebreaker: the new run exits 0 and prints the
+/// clause's quoted line (the reference's digits, which the named host test
+/// holds the device to). Null when it holds, else why not.
+fn referenceTiebreak(clause: []const u8, new: judge.Run) ?[]const u8 {
+    const at = std.mem.find(u8, clause, " holds `") orelse return "the clause quotes no reference line";
+    const line = clause[at + " holds `".len ..];
+    const want = line[0 .. std.mem.findScalar(u8, line, '`') orelse return "the clause quotes no reference line"];
+    if (new.status != 0) return "the new side fails the fixture's own rows";
+    if (std.mem.find(u8, new.stdout, want) == null and std.mem.find(u8, new.stderr, want) == null) return "the new side does not print the reference";
+    return null;
 }
 
 /// The tiebreaker of a ruling: the fixture's own verdict, as conform

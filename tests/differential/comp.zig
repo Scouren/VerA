@@ -28,7 +28,9 @@
 //! it in the same pass (`v_run.native`): the binary it builds for the
 //! comparison with `vera` is the one both runs need, so it is built once
 //! and each list is reported on its own; `diff-native` is that step's alias.
-//! The old driver's runs (`vera` is a frozen reference: `oldRun`) and
+//! The old driver's runs (`vera` is a frozen reference: `oldRun`), the
+//! new driver's (`newRun`, keyed on `vera-next`'s own bytes, so any change
+//! to the compiler misses) and
 //! diff-digital-device's tiebreaker verdicts are memoized across runs
 //! (`comp/memo.zig`, `comp/device.zig`) under the global Zig cache's
 //! `vera-comp-memo/`, each memo within its byte budget;
@@ -115,6 +117,9 @@ const Memos = struct {
     /// The old driver's runs (`oldRun`).
     old: memo.Memo = .{ .dir = null, .budget = old_budget },
     old_base: memo.Digest = @splat(0),
+    /// The new driver's runs (`newRun`).
+    new: memo.Memo = .{ .dir = null, .budget = old_budget },
+    new_base: memo.Digest = @splat(0),
     /// diff-digital-device's tiebreaker verdicts (`comp/device.zig`).
     device: memo.Memo = .{ .dir = null, .budget = device_budget },
     device_base: memo.Digest = @splat(0),
@@ -321,7 +326,7 @@ fn one(arena: Allocator, s: *Shared, k: u32) !Judged {
         assert(v_run.native);
         assert(std.mem.startsWith(u8, f.rel, gen_prefix));
         const path = try std.fmt.allocPrint(arena, "{s}/tests/differential/native/{s}", .{ repo_env.repoRoot(), f.rel[gen_prefix.len..] });
-        const both = try judge.runTwice(arena, s.io, s.exe_new, &.{ "--emit-exe", path }, w_new, s.env, s.env_interp);
+        const both = try newRun(arena, s, &.{ "--emit-exe", path }, w_new, true, s.env_interp);
         return .{ .main = .pending, .native = try nativeOutcome(arena, both) };
     }
     const args = try arena.dupe([]const u8, try fixture.argv(arena, f, repo_env.fixtureRoot()));
@@ -330,10 +335,10 @@ fn one(arena: Allocator, s: *Shared, k: u32) !Judged {
     if (v_run.native) {
         comptime assert(std.mem.eql(u8, v_run.flag, "--emit-exe"));
         // `runTwice`'s first run is `judge.run`'s: the binary as built, under `env`.
-        const both = try judge.runTwice(arena, s.io, s.exe_new, args, w_new, s.env, s.env_interp);
+        const both = try newRun(arena, s, args, w_new, true, s.env_interp);
         return .{ .main = try compared(arena, s, k, f, args, exec, both[0]), .native = try nativeOutcome(arena, both) };
     }
-    return .{ .main = try compared(arena, s, k, f, args, exec, try judge.run(arena, s.io, s.exe_new, args, w_new, s.env, exec)) };
+    return .{ .main = try compared(arena, s, k, f, args, exec, (try newRun(arena, s, args, w_new, exec, null))[0]) };
 }
 
 /// A VPI fixture's outcome: its application built against the new library
@@ -571,29 +576,72 @@ fn deviceTiebreak(arena: Allocator, s: *Shared, f: Fixture, new: judge.Run, args
     return device.agrees(arena, s.io, s.env, s.exe_new, repo_env.repoRoot(), args, work, f.reject, .{ .memo = &s.memos.device, .base = s.memos.device_base, .fixture_root = repo_env.fixtureRoot() });
 }
 
-/// `judge.run` of the old driver, served from the old-side memo when a run
-/// with the same key stored it. The key: the inputs every old run shares
-/// (`Memos.old_base`), `exec`, and `args` with the fixture root as a
-/// token; the work directory, the fixture root and the checkout are
-/// tokens in the stored run, so it replays under any of them.
+/// `judge.run` of the old driver, served from the old-side memo
+/// (`memoRun`, `Memos.old_base`).
 fn oldRun(arena: Allocator, s: *Shared, args: []const []const u8, work: []const u8, exec: bool) !judge.Run {
+    return (try memoRun(arena, s, &s.memos.old, &s.memos.old_base, s.exe_old, args, work, exec, null))[0];
+}
+
+/// `judge.run` of the new driver, or with `again` `judge.runTwice`'s two
+/// runs (one run is both), served from the new-side memo (`memoRun`,
+/// `Memos.new_base`).
+fn newRun(arena: Allocator, s: *Shared, args: []const []const u8, work: []const u8, exec: bool, again: ?*const std.process.Environ.Map) ![2]judge.Run {
+    return memoRun(arena, s, &s.memos.new, &s.memos.new_base, s.exe_new, args, work, exec, again);
+}
+
+/// `exe`'s run of `args` (`runOnce`), served from `m` when a run with the
+/// same key stored it. The key: `base` (the inputs every run of `exe`
+/// shares), `exec`, whether it runs twice, and `args` with the fixture
+/// root as a token; the work directory, the fixture root and the checkout
+/// are tokens in the stored run, so it replays under any of them.
+fn memoRun(arena: Allocator, s: *Shared, m: *memo.Memo, base: *const memo.Digest, exe: []const u8, args: []const []const u8, work: []const u8, exec: bool, again: ?*const std.process.Environ.Map) ![2]judge.Run {
     assert(args.len != 0);
     assert(work.len != 0);
-    const m = &s.memos.old;
-    if (m.dir == null) return judge.run(arena, s.io, s.exe_old, args, work, s.env, exec);
+    if (m.dir == null) return runOnce(arena, s, exe, args, work, exec, again);
     const paths = [_][]const u8{ work, repo_env.fixtureRoot(), repo_env.repoRoot() };
     var h: memo.Hasher = .init(.{});
-    h.update(&s.memos.old_base);
+    h.update(base);
     h.update(if (exec) "exec\x00" else "no exec\x00");
+    // Only a second run moves the key: an old-side entry keeps its key.
+    if (again != null) h.update("twice\x00");
     for (args) |a| {
-        const t = (try memo.encodeText(arena, a, paths[1..])) orelse return judge.run(arena, s.io, s.exe_old, args, work, s.env, exec);
+        const t = (try memo.encodeText(arena, a, paths[1..])) orelse return runOnce(arena, s, exe, args, work, exec, again);
         h.update(std.mem.asBytes(&@as(u64, t.len)));
         h.update(t);
     }
     const key = h.finalResult();
-    if (m.get(arena, s.io, key)) |bytes| if (try memo.decodeRun(arena, bytes, &paths)) |r| return r;
-    const r = try judge.run(arena, s.io, s.exe_old, args, work, s.env, exec);
-    if (try memo.encodeRun(arena, r, &paths)) |bytes| m.put(arena, s.io, key, bytes) else _ = m.refused.fetchAdd(1, .monotonic);
+    if (m.get(arena, s.io, key)) |bytes| if (try decodeRuns(arena, bytes, &paths, again != null)) |r| return r;
+    const r = try runOnce(arena, s, exe, args, work, exec, again);
+    if (try encodeRuns(arena, r, &paths, again != null)) |bytes| m.put(arena, s.io, key, bytes) else _ = m.refused.fetchAdd(1, .monotonic);
+    return r;
+}
+
+/// `judge.run`, both halves the one run, or with `again` `judge.runTwice`.
+fn runOnce(arena: Allocator, s: *Shared, exe: []const u8, args: []const []const u8, work: []const u8, exec: bool, again: ?*const std.process.Environ.Map) ![2]judge.Run {
+    if (again) |env| return judge.runTwice(arena, s.io, exe, args, work, s.env, env);
+    const r = try judge.run(arena, s.io, exe, args, work, s.env, exec);
+    return .{ r, r };
+}
+
+/// `r` as a memo value: one run as `memo.encodeRun` writes it, two as two
+/// texts. Null when either is not to be stored.
+fn encodeRuns(arena: Allocator, r: [2]judge.Run, paths: []const []const u8, twice: bool) !?[]const u8 {
+    if (!twice) return memo.encodeRun(arena, r[0], paths);
+    var out: std.ArrayList(u8) = .empty;
+    for (r) |one_run| try memo.putText(arena, &out, (try memo.encodeRun(arena, one_run, paths)) orelse return null);
+    return out.items;
+}
+
+/// `encodeRuns`'s inverse, or null when `bytes` is not one (a miss).
+fn decodeRuns(arena: Allocator, bytes: []const u8, paths: []const []const u8, twice: bool) !?[2]judge.Run {
+    if (!twice) {
+        const r = (try memo.decodeRun(arena, bytes, paths)) orelse return null;
+        return .{ r, r };
+    }
+    var at: usize = 0;
+    var r: [2]judge.Run = undefined;
+    for (&r) |*one_run| one_run.* = (try memo.decodeRun(arena, memo.takeText(bytes, &at) orelse return null, paths)) orelse return null;
+    if (at != bytes.len) return null;
     return r;
 }
 
@@ -645,6 +693,20 @@ fn openMemos(arena: Allocator, io: Io, env: *const std.process.Environ.Map) !Mem
     h.update(std.mem.asBytes(&@as(u64, std.Thread.getCpuCount() catch 0)));
     m.old.dir = try std.fs.path.join(arena, &.{ memo_root, "old" });
     m.old_base = h.finalResult();
+    // The new driver embeds the whole of `lib/` and Gompute's sources and
+    // writes them out beside a build: its bytes cover what it reads but
+    // the fixture tree and Zig.
+    var nh: memo.Hasher = .init(.{});
+    nh.update("new vera\x00");
+    try memo.hashExe(&nh, arena, io, env, try Io.Dir.cwd().realPathFileAlloc(io, options.vera_next, arena));
+    nh.update(&zig_id);
+    nh.update(pin);
+    nh.update("\x00");
+    nh.update(env.get("VERA_INTERPRET") orelse "");
+    // The new driver's default `--jobs`.
+    nh.update(std.mem.asBytes(&@as(u64, std.Thread.getCpuCount() catch 0)));
+    m.new.dir = try std.fs.path.join(arena, &.{ memo_root, "new" });
+    m.new_base = nh.finalResult();
     return m;
 }
 
@@ -653,6 +715,10 @@ fn reportMemos(arena: Allocator, io: Io, m: *Memos) void {
     if (m.old.dir) |d| {
         std.debug.print("memo old-side: {d} hits, {d} misses, {d} not stored ({s})\n", .{ m.old.hits.load(.monotonic), m.old.misses.load(.monotonic), m.old.refused.load(.monotonic), d });
         m.old.evict(arena, io);
+    }
+    if (m.new.dir) |d| {
+        std.debug.print("memo new-side: {d} hits, {d} misses, {d} not stored ({s})\n", .{ m.new.hits.load(.monotonic), m.new.misses.load(.monotonic), m.new.refused.load(.monotonic), d });
+        m.new.evict(arena, io);
     }
     if (m.device.dir) |d| {
         std.debug.print("memo device-tiebreak: {d} hits, {d} misses, {d} not stored ({s})\n", .{ m.device.hits.load(.monotonic), m.device.misses.load(.monotonic), m.device.refused.load(.monotonic), d });
@@ -808,4 +874,26 @@ test "the harness's command lines are vera.conf's" {
     const want = [_][]const u8{ "--check", "--sim=verilogA", "--no-std-defs", "-I", "/r/include", "-I", "/r/verilog-a/ch04", "/r/verilog-a/ch04/x.va" };
     try std.testing.expectEqual(want.len, got.len);
     for (want, got) |w, g| try std.testing.expectEqualStrings(w, g);
+}
+
+test "a memoized run twice replays both runs in order, under another checkout's paths" {
+    // Oracle: the two runs written by hand; an old-side entry (one run)
+    // keeps `memo.encodeRun`'s own bytes, so its stored entries still hit.
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const here = [_][]const u8{ "/r/zig-out/w/3-n", "/r" };
+    const runs = [2]judge.Run{
+        .{ .status = 0, .stdout = "native /r/zig-out/w/3-n/a\n", .stderr = "", .files = &.{} },
+        .{ .status = 1, .stdout = "interp\n", .stderr = "err\n", .files = &.{.{ .path = "x.vcd", .bytes = "$end" }} },
+    };
+    const two = (try encodeRuns(arena, runs, &here, true)).?;
+    const back = (try decodeRuns(arena, two, &.{ "/s/zig-out/w/9-n", "/s" }, true)).?;
+    try std.testing.expectEqualStrings("native /s/zig-out/w/9-n/a\n", back[0].stdout);
+    try std.testing.expectEqual(@as(u8, 1), back[1].status);
+    try std.testing.expectEqualStrings("$end", back[1].files[0].bytes);
+    try std.testing.expectEqualStrings((try memo.encodeRun(arena, runs[0], &here)).?, (try encodeRuns(arena, runs, &here, false)).?);
+    // A single run's bytes are no twice entry, and a timed-out half stores nothing.
+    try std.testing.expect(try decodeRuns(arena, (try memo.encodeRun(arena, runs[0], &here)).?, &here, true) == null);
+    try std.testing.expect(try encodeRuns(arena, .{ runs[0], .{ .status = 255, .stdout = "", .stderr = "timed out", .files = &.{} } }, &here, true) == null);
 }

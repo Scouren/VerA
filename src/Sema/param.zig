@@ -308,6 +308,7 @@ fn declareArray(s: *Sema, unit: *Unit, i: Inst.Index, p: Inst.Param, ty0: Device
         // A parameter keeps its value through the analysis: so does its slot
         // (§4.5.14 samples none of a filter's parameter coefficients).
         try s.static_slots.put(s.arena, slot, {});
+        try s.param_slots.put(s.arena, slot, s.param_args.items[@backingInt(row)].ref);
         try rows.append(s.arena, row);
     }
     if (unit.prefix.len == 0) try @import("derive.zig").array(s, unit, rows.items, p.value);

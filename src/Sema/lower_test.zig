@@ -1392,3 +1392,41 @@ test "C4: §3.4/§4.7.1/§6.3/§6.6.1/§6.8 parameter and name rules" {
     defer o.deinit();
     try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
 }
+
+test "§2.9 a `vera_scratch` array of a named block is no held state" {
+    // vera_scratch_starts_each_evaluation.va's `body.ct` (the old held.mark).
+    var o = try lower(
+        \\module m(p); inout p; electrical p;
+        \\  integer w; real r;
+        \\  analog begin : body
+        \\    (* vera_scratch *) integer ct[0:3];
+        \\    w = ($abstime < 0.5) ? 1 : 2;
+        \\    ct[w] = 3;
+        \\    r = ct[1];
+        \\    I(p) <+ r * V(p);
+        \\  end
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    try std.testing.expect(std.mem.find(u8, o.tables, "held body.ct") == null);
+}
+
+test "§3.4.4 a default over a constant array-parameter element re-derives from the element's row" {
+    // integer_parameter_precision_real_dependents_host.va's `c = aa[1] / 2`:
+    // a host card that moves `aa[1]` moves `c`.
+    var o = try lower(
+        \\module m(p); inout p; electrical p;
+        \\  parameter integer aa[1:0] = '{7, 9};
+        \\  parameter real c = aa[1] / 2;
+        \\  analog I(p) <+ c * V(p);
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    const d = &o.analysis.?.device;
+    for (d.params.items(.name), d.params.items(.derive)) |n, r| {
+        if (std.mem.eql(u8, o.zcu.intern_pool.stringToSlice(n), "c")) return std.testing.expect(r != .none);
+    }
+    return error.TestUnexpectedResult;
+}

@@ -651,6 +651,9 @@ fn local(s: *Sema, b: *Block, i: Inst.Index) Allocator.Error!void {
     const variable = @import("variable.zig");
     try variable.checkRedeclared(s, b.unit, i);
     const fresh = !b.unit.binds.contains(first);
+    // VerA's `vera_scratch` (§2.9): no held state, as a module-level
+    // variable's (`variable.declare`); judged once, where it is declared.
+    if (fresh and try @import("attr.zig").scratch(s, b.unit, v.attrs, i.toRef()) != .off) _ = b.unit.held.remove(first);
     const ty = decl.tyOf(v.flags.storage);
     if (v.dims.len != 0) {
         if (!fresh) return;

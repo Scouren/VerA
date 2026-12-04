@@ -92,6 +92,10 @@ contrib_rows: std.AutoHashMapUnmanaged(ContribKey, Air.Device.Contribution.Index
 /// §3.2 the `device.params` rows declared `integer` (param.zig,
 /// param_paramset.zig write; derive.zig wraps their run-time value to 32 bits).
 int32_rows: std.AutoHashMapUnmanaged(Air.Device.Param.Index, void) = .empty,
+/// §3.4.4 each array parameter's element slot to its row's `arg`
+/// (param.zig writes; array.load reads a constant-index element as its
+/// row, so a default over it re-derives, derive.zig).
+param_slots: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Ref) = .empty,
 /// Each `device.params` row's `arg` in the prologue, by row (decl.zig).
 param_args: std.ArrayList(Value) = .empty,
 /// How deep the expression being lowered nests (expr.zig).

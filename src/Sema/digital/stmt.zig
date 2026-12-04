@@ -30,6 +30,7 @@ const tchk = @import("tchk.zig");
 const vcd = @import("vcd.zig");
 const sdf = @import("sdf.zig");
 const holds = @import("holds.zig");
+const domain = @import("domain.zig");
 const order_ = @import("order.zig");
 const Lower = digital.Lower;
 const Error = digital.Error;
@@ -57,6 +58,7 @@ pub fn compileAll(l: *Lower) Error!void {
     try nets.compileDrivers(l);
     try gates.compileTrans(l);
     try sub.compileBodies(l);
+    for (l.analogs.items) |a| try domain.analogTriggers(l, a.frame, a.inst);
     const order = try order_.processOrder(l);
     for (order) |s| {
         const procs = l.scopes.items[s].procs.items;

@@ -436,6 +436,53 @@ test "W0650's culprit inside an idt names its parameter, not a computed expressi
     try std.testing.expect(std.mem.indexOf(u8, body, "an expression of parameter `c`") != null);
 }
 
+/// The W0650 of `body` in a two-terminal module with `decls`: its label (or
+/// point) text and the source line its label stands on.
+fn w0650Of(arena: std.mem.Allocator, decls: []const u8, body: []const u8) !struct { text: []const u8, line: []const u8 } {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const src = try std.fmt.allocPrint(arena, "`include \"disciplines.vams\"\nmodule m(p, n); inout p, n; electrical p, n;\n{s}\n  analog begin\n{s}\n  end\nendmodule\n", .{ decls, body });
+    const comp = try compileText(arena, &tmp, "m.va", src, .{ .target = .zig });
+    defer comp.destroy();
+    var errors = try comp.getAllErrors();
+    defer errors.deinit(std.testing.allocator);
+    const i = for (errors.messages()) |i| {
+        if (errors.message(i).tag.code == .W0650) break i;
+    } else return error.TestExpectedW0650;
+    const m = errors.message(i);
+    const lbls = errors.labels(i);
+    const text = try arena.dupe(u8, if (m.point != .none) errors.string(m.point) else errors.string(lbls[0].text));
+    if (lbls.len == 0) return .{ .text = text, .line = "" };
+    const at = lbls[0].loc.start;
+    const from = if (std.mem.lastIndexOfScalar(u8, src[0..at], '\n')) |k| k + 1 else 0;
+    const to = std.mem.indexOfScalarPos(u8, src, at, '\n') orelse src.len;
+    return .{ .text = text, .line = src[from..to] };
+}
+
+test "W0650 names the parameter behind a variable" {
+    // Oracle: the old `src/prove/message.zig` `unboundedLeaf` walks SSA, so a
+    // variable is its value: `an expression of parameter `r``
+    // (annex_a_syntax/expressions.va, comp.xfail, Z2).
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const w = try w0650Of(arena.allocator(), "parameter real r = 1.0; real v;", "    v = V(p, n) / r;\n    I(p, n) <+ v;");
+    try std.testing.expect(std.mem.indexOf(u8, w.text, "an expression of parameter `r`") != null);
+    // Two writes under a branch are the old IR's phi: the search stops.
+    const phi = try w0650Of(arena.allocator(), "parameter real r = 1.0; real v;", "    if (V(p, n) > 0.0) v = V(p, n) / r; else v = 1.0 / r;\n    I(p, n) <+ v;");
+    try std.testing.expect(std.mem.indexOf(u8, phi.text, "a computed expression") != null);
+}
+
+test "W0650 points at the contribution, not at the condition around it" {
+    // Oracle: the old `src/prove/verdict.zig` `firstNotFinite` pops the
+    // unit's own value first (spice/primitive_ipulse.va: old labels the `<+`).
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    // `tanh` is bounded, so the unit's value is finite and the culprit is a
+    // member: its operand `V(p, n) / r2` is popped before the condition.
+    const w = try w0650Of(arena.allocator(), "parameter real r = 1.0; parameter real r2 = 1.0;", "    if (V(p, n) / r > 0.0)\n      I(p, n) <+ tanh(V(p, n) / r2);");
+    try std.testing.expect(std.mem.indexOf(u8, w.line, "<+") != null);
+}
+
 test "C2 a vera_timepoint statement reading the iterate is E0531 at the statement" {
     // Oracle: the old `prepare.reportTimepoints` (E0531, label "this value
     // can change between iterations"); reject_vera_timepoint_reads_iterate.va

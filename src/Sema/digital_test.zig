@@ -204,6 +204,34 @@ fn slotNamed(lowered: *const digital.Lowered, name: []const u8) !u32 {
 /// `src` through the IEEE 1364 route (one root, no analog half), to a
 /// successful `Lowered` (dlower.md T3's `pc_sites`/`Check.name` tests): a
 /// refusal or an elaboration error fails the test with its reason.
+fn lowerSource1364With(a: std.mem.Allocator, src: []const u8, options: digital.Options) !digital.Lowered {
+    var pp: vams.Preprocessor = .init(a, .{ .std_defs = false });
+    try pp.addUnit("ieee1364.v", src);
+    while (try pp.run()) |_| return error.UnexpectedInclude;
+    const out = try a.create(vams.Preprocessor.Output);
+    out.* = pp.output();
+    try std.testing.expect(!out.failed);
+    const text = try a.dupeSentinel(u8, out.text, 0);
+    const tree = try a.create(vams.Ast);
+    tree.* = try vams.Ast.parse(a, text, .{ .discrete = true });
+    try std.testing.expectEqual(@as(usize, 0), tree.errors.len);
+    const vir = try vams.AstGen.generate(a, tree, .{ .directives = out.directives, .ieee1364 = true });
+    var zcu: Zcu = try .init(a);
+    _ = try zcu.addFile("ieee1364.v", vir, 0);
+    try Sema.elaborate(&zcu, .{ .roots = .all, .ieee1364 = true });
+    for (zcu.failed.items(.code)) |code| if (@tagName(code)[0] == 'E') {
+        std.debug.print("elaboration refuses it: {t}\n", .{code});
+        return error.TestUnexpectedResult;
+    };
+    var why: digital.Why = .{};
+    var o = options;
+    o.sources = &.{.{ .tree = tree, .pp = out }};
+    return digital.lower(a, &zcu, o, &why) catch |e| {
+        std.debug.print("lowering {t}: {s} (at {d})\n", .{ e, why.text, why.at });
+        return error.TestUnexpectedResult;
+    };
+}
+
 fn lowerSource1364(a: std.mem.Allocator, src: []const u8) !digital.Lowered {
     var pp: vams.Preprocessor = .init(a, .{ .std_defs = false });
     try pp.addUnit("ieee1364.v", src);

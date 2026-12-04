@@ -82,6 +82,8 @@ pub fn declMeta(s: *Sema) Allocator.Error!void {
         if (d == .empty and u == .empty) continue;
         try s.device.decl_meta.append(s.gpa, .{ .kind = o.kind, .name = try ip.getString(s.gpa, name), .desc = d, .units = u });
     };
+}
+
 /// `--emit-verilog`'s two attributes on a top-level net or port declaration
 /// (`Device.decl_attrs`); every other is no row.
 fn declAttr(s: *Sema, unit: *Unit, i: Inst.Index, name: []const u8, value: Vir.Body) Allocator.Error!void {

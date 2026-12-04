@@ -32,7 +32,9 @@ pub const Split = struct {
 pub const Site = struct { charge: Ref, negate: bool, lte: bool };
 
 /// One linear `ddt` term: its argument `b` and the factor on it.
-const Reactive = struct { b: Ref, coeff: ?Ref = null, coeff_nonconst: bool = false, lte: bool = true };
+/// `lte_given`: a `ddt` of the term carries its own `vera_lte` suffix, which
+/// then decides the term's site (the first such, as the old `siteLte`).
+const Reactive = struct { b: Ref, coeff: ?Ref = null, coeff_nonconst: bool = false, lte: bool = true, lte_given: bool = false };
 
 /// The old `reactive.splitTerm`: a sum's terms, each a linear `ddt` term
 /// (into `react`, with a charge site) or a resistive one.
@@ -165,7 +167,9 @@ fn term(s: *Sema, b: *Block, r: Inst.Ref) Allocator.Error!?Reactive {
             return null;
         }
         if (args.len > 1) _ = (try @import("op.zig").abstolArg(s, b, .ddt, args[1])) orelse return null;
-        return .{ .b = try expr.coerce(s, b, try expr.lower(s, b, args[0]), .real), .lte = try @import("op.zig").siteLte(s, b, r) };
+        // `op.siteLte`, keeping whether the suffix was there.
+        const own = try @import("op.zig").lteOf(s, b, vir.callAttrs(i), r);
+        return .{ .b = try expr.coerce(s, b, try expr.lower(s, b, args[0]), .real), .lte = own orelse b.lte orelse true, .lte_given = own != null };
     }
     switch (vir.instructions.items(.tag)[@backingInt(i)]) {
         .pos => return term(s, b, vir.instructions.items(.data)[@backingInt(i)].un_node.operand),
@@ -191,6 +195,20 @@ fn term(s: *Sema, b: *Block, r: Inst.Ref) Allocator.Error!?Reactive {
             var t = (try term(s, b, bin.lhs)) orelse return null;
             try mulCoeff(s, b, &t, try expr.coerce(s, b, try expr.lower(s, b, bin.rhs), .real), .fdiv);
             return t;
+        },
+        // A sum of reactive terms under a factor, `c*(ddt(a) + ddt(b))` (the
+        // old `lowerReactive`): §4.5.3's ddt is linear, so the charge of the
+        // sum is the sum of the charges, each side finished to its own charge
+        // first so a side with its own moving factor keeps its path form.
+        // `linearDdt` sends a sum with a resistive side down the resistive path.
+        .add, .sub => |tag| {
+            const bin = decl.payloadOf(vir, Inst.Bin, i);
+            const l = (try term(s, b, bin.lhs)) orelse return null;
+            const lq = try finishReactive(s, b, l);
+            const rt = (try term(s, b, bin.rhs)) orelse return null;
+            const rq = try finishReactive(s, b, rt);
+            const first = if (l.lte_given or !rt.lte_given) l else rt;
+            return .{ .b = try expr.binOp(s, b, if (tag == .add) .fadd else .fsub, lq, rq), .lte = first.lte, .lte_given = l.lte_given or rt.lte_given };
         },
         else => { // else: every other instruction takes the general case
             try s.fail(.E0512, b.unit.file, r, "a reactive term of this shape is not lowered by Sema yet", .{});

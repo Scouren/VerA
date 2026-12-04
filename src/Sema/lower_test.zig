@@ -590,6 +590,23 @@ test "§5.8.1 an analog operator under a condition that moves is E0514; a static
     try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
 }
 
+test "§4.5.3 a sum of ddt terms under a factor is one charge site (ekv3.va:935, L_UTSOI_102_module.include:2564)" {
+    // Oracle: the old `reactive.lowerReactive` `.add, .sub` arm, by hand:
+    // ddt is linear, so `k * (g * ddt(V(p)) - ddt(V(n)))` is one reactive
+    // term whose charge is k·(g·V(p) − V(n)): one site, no E0512.
+    var o = try lower(
+        \\module m(p, n); inout p, n; electrical p, n; parameter real k = 2.0; real g;
+        \\  analog begin
+        \\    g = V(p, n);
+        \\    I(p, n) <+ k * (g * ddt(V(p)) - ddt(V(n))) * 3.0;
+        \\  end
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, o.tables, "charge "));
+}
+
 test "§5.8.1 an analog operator under `&&`/`||` of parameters is static; one operand that moves is E0514 (bsimcmg_body.include:3015)" {
     // Oracle: VAMS-2023 §5.8.1 / §4.5.15, by hand: `SHMOD != 0 && RTH0 > 0.0`
     // reads two parameters, fixed for the whole analysis (BSIM-CMG's

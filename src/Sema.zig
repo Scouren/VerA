@@ -22,6 +22,7 @@
 //! - `pub fn fail(s: *Sema, code: Diag.Code, file: Zcu.File.Index, src: Vir.Inst.Ref, comptime fmt: []const u8, args: anytype) Allocator.Error!void`
 //! - `pub const Why = struct`
 //! - `pub fn failRule(s: *Sema, why: Why, code: Diag.Code, file: Zcu.File.Index, src: Vir.Inst.Ref, comptime fmt: []const u8, args: anytype) Allocator.Error!void`
+//! - `pub fn failArg(s: *Sema, code: Diag.Code, file: Zcu.File.Index, call: Inst.Ref, args: []const Inst.Ref, k: usize, comptime fmt: []const u8, fmt_args: anytype) Allocator.Error!void`
 //! - `pub fn bound(s: *Sema, cell: InternPool.String, path: []const u8) InternPool.String`
 
 const std = @import("std");
@@ -532,6 +533,23 @@ pub fn failRule(s: *Sema, why: Why, code: Diag.Code, file: Zcu.File.Index, src: 
     s.zcu.failed.items(.note)[row] = try s.zcu.intern_pool.getString(s.gpa, why.note);
     s.zcu.failed.items(.help)[row] = try s.zcu.intern_pool.getString(s.gpa, why.help);
     s.zcu.failed.items(.suggest)[row] = try s.zcu.intern_pool.getString(s.gpa, why.suggest);
+}
+
+/// `fail` about argument `k` of call `call`, whose written arguments are
+/// `args`: at the argument's own instruction when it has one (its main
+/// token, the old `mainTok(arg)`), else at the call with `Part.arg` (a
+/// literal has no instruction; `locate.part` finds its token).
+pub fn failArg(s: *Sema, code: Diag.Code, file: Zcu.File.Index, call: Inst.Ref, args: []const Inst.Ref, k: usize, comptime fmt: []const u8, fmt_args: anytype) Allocator.Error!void {
+    if (k < args.len) if (args[k].toIndex()) |i| {
+        // A literal's instruction carries no token (`locate.inst`).
+        const vir = &s.zcu.files.items(.vir)[@backingInt(file)];
+        const literal = switch (Inst.dataKind(vir.instructions.items(.tag)[@backingInt(i)])) {
+            .int, .float, .str => true,
+            else => false, // else: a node or a name: its own token
+        };
+        if (!literal) return s.fail(code, file, args[k], fmt, fmt_args);
+    };
+    return s.failRule(.{ .part = .{ .arg = @intCast(k) } }, code, file, call, fmt, fmt_args);
 }
 
 /// The cell an instance of `cell` at absolute path `path` binds under the

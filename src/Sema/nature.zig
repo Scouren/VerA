@@ -207,7 +207,8 @@ fn disciplines(s: *Sema, t: *const Table) Allocator.Error!void {
             if (b != .empty and t.base(b) == .empty) try s.fail(.E0378, t.file, src, "`{s}` binds `{s}` as its {s}, and no nature `{s}` is declared", .{ name, vir.string(b), half, vir.string(b) });
         }
         // §3.6.2.5 an override needs its bound nature to define the attribute.
-        for (vir.list(Inst.DisciplineItem, d.items)) |it| {
+        for (vir.list(Inst.DisciplineItem, d.items), 0..) |it, k| {
+            const at: Sema.Why = .{ .part = .{ .item = @intCast(k) } };
             const half: Half = switch (it.kind) {
                 .potential_attr => .potential,
                 .flow_attr => .flow,
@@ -215,9 +216,9 @@ fn disciplines(s: *Sema, t: *const Table) Allocator.Error!void {
             };
             const b = if (half == .potential) potential else flow;
             if (b == .empty) {
-                try s.fail(.E0370, t.file, src, "`{t}.{s}` in `{s}`, which binds no {t} nature", .{ half, vir.string(it.name), name, half });
+                try s.failRule(at, .E0370, t.file, src, "`{t}.{s}` in `{s}`, which binds no {t} nature", .{ half, vir.string(it.name), name, half });
             } else if (t.attr(b, vir.string(it.name)) == null) {
-                try s.fail(.E0370, t.file, src, "`{t}.{s}` in `{s}`: the bound nature `{s}` does not define `{s}`", .{ half, vir.string(it.name), name, vir.string(b), vir.string(it.name) });
+                try s.failRule(at, .E0370, t.file, src, "`{t}.{s}` in `{s}`: the bound nature `{s}` does not define `{s}`", .{ half, vir.string(it.name), name, vir.string(b), vir.string(it.name) });
             }
         }
         // §3.6.2.7 a discipline's own attributes: unique and constant.
@@ -225,10 +226,10 @@ fn disciplines(s: *Sema, t: *const Table) Allocator.Error!void {
         for (items, 0..) |it, k| {
             if (it.kind != .attr) continue;
             for (items[0..k]) |prev| if (prev.kind == .attr and prev.name == it.name) {
-                try s.fail(.E0343, t.file, src, "`{s}` is already an attribute of discipline `{s}`", .{ vir.string(it.name), name });
+                try s.failRule(.{ .part = .{ .item = @intCast(k) } }, .E0343, t.file, src, "`{s}` is already an attribute of discipline `{s}`", .{ vir.string(it.name), name });
                 break;
             };
-            if (!try constant(s, vir, it.value)) try s.fail(.E0340, t.file, src, "`{s}` of discipline `{s}` is not a constant expression", .{ vir.string(it.name), name });
+            if (!try constant(s, vir, it.value)) try s.failRule(.{ .part = .{ .item = @intCast(k) } }, .E0340, t.file, src, "`{s}` of discipline `{s}` is not a constant expression", .{ vir.string(it.name), name });
         }
     }
 }
@@ -244,19 +245,20 @@ fn natures(s: *Sema, t: *const Table) Allocator.Error!void {
         var has: struct { abstol: bool = false, access: bool = false, units: bool = false } = .{};
         for (attrs, 0..) |a, k| {
             const an = vir.string(a.name);
+            const at: Sema.Why = .{ .part = .{ .item = @intCast(k) } };
             // §3.6.1.3 "The name of the attribute shall be unique".
             for (attrs[0..k]) |prev| if (prev.name == a.name) {
-                try s.fail(.E0343, t.file, src, "`{s}` is already an attribute of `{s}`", .{ an, name });
+                try s.failRule(at, .E0343, t.file, src, "`{s}` is already an attribute of `{s}`", .{ an, name });
                 break;
             };
             const v = valueOf(vir, a.value);
             if (std.mem.eql(u8, an, "access") or std.mem.eql(u8, an, "idt_nature") or std.mem.eql(u8, an, "ddt_nature")) {
                 // §3.6.1.2 "an identifier (by name, not as a string)".
-                if (v != .name) try s.fail(.E0340, t.file, src, "`{s}` of `{s}` must be an identifier, not a value", .{ an, name });
+                if (v != .name) try s.failRule(at, .E0340, t.file, src, "`{s}` of `{s}` must be an identifier, not a value", .{ an, name });
             } else if (std.mem.eql(u8, an, "units")) {
-                if (v != .string) try s.fail(.E0340, t.file, src, "`units` of `{s}` must be a string", .{name});
+                if (v != .string) try s.failRule(at, .E0340, t.file, src, "`units` of `{s}` must be a string", .{name});
             } else if (!try constant(s, vir, a.value)) {
-                try s.fail(.E0340, t.file, src, "`{s}` of `{s}` is not a constant expression", .{ an, name });
+                try s.failRule(at, .E0340, t.file, src, "`{s}` of `{s}` is not a constant expression", .{ an, name });
             }
             if (std.mem.eql(u8, an, "abstol")) has.abstol = true;
             if (std.mem.eql(u8, an, "access")) has.access = true;
@@ -269,8 +271,8 @@ fn natures(s: *Sema, t: *const Table) Allocator.Error!void {
             if (missing) |m| try s.fail(.E0332, t.file, src, "`{s}` has no `{s}`; or derive it from a base nature: `nature {s} : <parent>;`", .{ name, m, name });
         } else {
             // §3.6.1.2 a derived nature may not change units or access.
-            if (has.units) try s.fail(.E0333, t.file, src, "`{s}`", .{name});
-            if (has.access) try s.fail(.E0334, t.file, src, "`{s}`", .{name});
+            if (has.units) try s.failRule(.{ .part = .{ .item = attrIndex(vir, attrs, "units") } }, .E0333, t.file, src, "`{s}`", .{name});
+            if (has.access) try s.failRule(.{ .part = .{ .item = attrIndex(vir, attrs, "access") } }, .E0334, t.file, src, "`{s}`", .{name});
         }
         for ([_][]const u8{ "idt_nature", "ddt_nature" }) |which| try derivNature(s, t, n, src, which);
     }
@@ -283,16 +285,18 @@ fn natures(s: *Sema, t: *const Table) Allocator.Error!void {
 fn derivNature(s: *Sema, t: *const Table, n: Inst.Nature, src: Inst.Ref, which: []const u8) Allocator.Error!void {
     const vir = t.vir;
     const code: vams.Diag.Code = if (which[0] == 'i') .E0341 else .E0374;
-    const own = for (vir.list(Inst.Attr, n.attrs)) |a| {
+    const attrs = vir.list(Inst.Attr, n.attrs);
+    const own = for (attrs) |a| {
         if (std.mem.eql(u8, vir.string(a.name), which)) break a;
     } else return;
+    const at: Sema.Why = .{ .part = .{ .item = attrIndex(vir, attrs, which) } };
     // A value that is no name is E0340's report.
     const target = switch (valueOf(vir, own.value)) {
         .name => |x| x,
         .string, .other => return,
     };
     const target_base = t.base(target);
-    if (target_base == .empty) return s.fail(code, t.file, src, "`{s}` is not a declared nature", .{vir.string(target)});
+    if (target_base == .empty) return s.failRule(at, code, t.file, src, "`{s}` is not a declared nature", .{vir.string(target)});
     // The nature the parent uses: its own or inherited value, else itself.
     const parent = t.parentNature(n);
     if (parent == .empty) return;
@@ -302,7 +306,9 @@ fn derivNature(s: *Sema, t: *const Table, n: Inst.Nature, src: Inst.Ref, which: 
     } else parent;
     const inherited_base = t.base(inherited);
     if (inherited_base == .empty or inherited_base == target_base) return;
-    try s.fail(code, t.file, src, "`{s}` is not related to `{s}`", .{ vir.string(target), vir.string(inherited) });
+    var why = at;
+    why.note = try std.fmt.allocPrint(s.arena, "`{s}` derives from `{s}`, which uses `{s}` for its `{s}`; an override shares its base nature", .{ vir.string(n.name), vir.string(n.parent), vir.string(inherited), which });
+    try s.failRule(why, code, t.file, src, "`{s}` is not related to `{s}`", .{ vir.string(target), vir.string(inherited) });
 }
 
 /// §3.13.1/§3.13.2 the uniqueness rules, within one source file (and the
@@ -340,4 +346,11 @@ fn accessOf(t: *const Table, n: Inst.Nature) ?Vir.String {
         .string, .other => null,
     };
     return null;
+}
+
+/// The position of attribute `name` among `attrs` (a nature body's
+/// statements, in source order: `Part.item`).
+fn attrIndex(vir: *const Vir, attrs: []const Inst.Attr, name: []const u8) u32 {
+    for (attrs, 0..) |a, k| if (std.mem.eql(u8, vir.string(a.name), name)) return @intCast(k);
+    return 0;
 }

@@ -22,7 +22,7 @@
 //! - `pub fn parse(gpa: Allocator, source: [:0]const u8, options: ParseOptions) Allocator.Error!Ast`
 //! - `pub fn deinit(tree: *Ast, gpa: Allocator) void`
 //! - `pub fn tokenTag(tree: *const Ast, i: TokenIndex) Token.Tag`, `pub fn tokenStart(tree: *const Ast, i: TokenIndex) ByteOffset`
-//! - `pub fn nodeTag(tree: *const Ast, n: Node.Index) Node.Tag`, `pub fn nodeMainToken(tree: *const Ast, n: Node.Index) TokenIndex`, `pub fn nodeData(tree: *const Ast, n: Node.Index) Node.Data`
+//! - `pub fn nodeTag(tree: *const Ast, n: Node.Index) Node.Tag`, `pub fn nodeMainToken(tree: *const Ast, n: Node.Index) TokenIndex`, `pub fn nodeData(tree: *const Ast, n: Node.Index) Node.Data`, `pub fn firstToken(tree: *const Ast, n: Node.Index) TokenIndex`
 //! - `pub fn tokenSlice(tree: *const Ast, i: TokenIndex) []const u8`
 //! - `pub fn extraData(tree: *const Ast, index: ExtraIndex, comptime T: type) T`
 //! - `pub fn extraDataSlice(tree: *const Ast, range: Node.SubRange, comptime T: type) []const T`
@@ -744,6 +744,26 @@ pub fn tokenStart(tree: *const Ast, i: TokenIndex) ByteOffset {
 
 pub fn nodeTag(tree: *const Ast, n: Node.Index) Node.Tag {
     return tree.nodes.items(.tag)[@backingInt(n)];
+}
+
+/// The first token of statement or operand `n`: an assignment's is its
+/// target's, a call's its callee's, a select's or field's its base's; a
+/// keyword, a name or a `{` is its own main token. Bounded at 64 steps
+/// down the left spine (a deeper chain stops there).
+pub fn firstToken(tree: *const Ast, n: Node.Index) TokenIndex {
+    var at = n;
+    for (0..64) |_| {
+        const data = tree.nodeData(at);
+        at = switch (tree.nodeTag(at)) {
+            .assign, .nonblocking_assign, .contribution, .index, .range => data.node_and_node[0],
+            // A call's main token is its `(`: the callee comes first.
+            .assign_timed, .nonblocking_assign_timed, .indirect_contribution, .range_select, .indexed_select_up, .indexed_select_down, .call => data.node_and_extra[0],
+            .field_access => data.node_and_token[0],
+            .task_enable => data.node,
+            else => return tree.nodeMainToken(at), // else: a keyword, a name or a `{`: its main token comes first
+        };
+    }
+    return tree.nodeMainToken(at);
 }
 
 pub fn nodeMainToken(tree: *const Ast, n: Node.Index) TokenIndex {

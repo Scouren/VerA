@@ -40,7 +40,7 @@ pub fn lower(s: *Sema, b: *Block, x: Inst.Triple, src: Inst.Ref) Allocator.Error
     if (b.conditional != b.param_static or b.loop != null) return s.fail(.E0412, file, src, "the condition is not a constant expression", .{});
     if (b.nodiff) return s.fail(.E0526, file, src, "", .{});
     const lhs = (try access.accessCall(s, unit, x.a)) orelse return s.fail(.E0413, file, src, "", .{});
-    if (!try probeOk(s, unit, x.b)) return s.fail(.E0414, file, src, "", .{});
+    if (!try probeOk(s, unit, x.b)) return s.failRule(.{ .part = .whole, .help = "use an access function, or `ddt`/`idt`/`idtmod` applied to one" }, .E0414, file, x.b, "", .{});
     const t = (try access.target(s, b, lhs.name, lhs.args, src)) orelse return;
     for (0..s.device.contributions.len) |k| {
         const row = s.device.contributions.get(k);

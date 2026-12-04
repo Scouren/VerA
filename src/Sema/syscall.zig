@@ -88,7 +88,7 @@ pub fn lower(s: *Sema, b: *Block, c: Inst.SysCall, src: Inst.Ref) Allocator.Erro
     // §9.5.4/§9.12 a reader assigns its destinations.
     if (readFrom(tag)) |first| return @import("string.zig").read(s, b, tag, first, args, src);
     switch (info.family) {
-        .math => return math(s, b, info.math.?, args, src),
+        .math => return math(s, b, info.math.?, args),
         .display, .file_out, .simctl, .string => {
             try task(s, b, c, src);
             return .{ .ref = .fromIntern(.zero_real), .ty = .real };
@@ -601,7 +601,7 @@ fn portConnected(s: *Sema, b: *Block, args: []const Inst.Ref, src: Inst.Ref) All
         if (decl.portDecl(vir, f) == p) break @intCast(k);
     } else null else null;
     const k = ordinal orelse {
-        try s.fail(.E0822, unit.file, src, "$port_connected requires a port identifier", .{});
+        try s.failArg(.E0822, unit.file, src, args, 0, "$port_connected requires a port identifier", .{});
         return expr.poison;
     };
     if (unit.prefix.len == 0) return .{ .ref = try expr.call(s, b, @backingInt(SysFn.Tag.@"$port_connected"), .integer, &.{.fromIntern(try decl.intern(s, .{ .int = k }))}), .ty = .integer };
@@ -725,12 +725,12 @@ fn userTask(s: *Sema, b: *Block, name: []const u8, args: []const Inst.Ref, src: 
 }
 
 /// §4.3 a Table 4-14/4-15 function over its operands (the old `analog/math.zig`).
-fn math(s: *Sema, b: *Block, m: SysFn.Math, args: []const Inst.Ref, src: Inst.Ref) Allocator.Error!Value {
+fn math(s: *Sema, b: *Block, m: SysFn.Math, args: []const Inst.Ref) Allocator.Error!Value {
     var vals: [2]Value = undefined;
     for (args, vals[0..args.len]) |a, *v| {
         v.* = try expr.lower(s, b, a);
         if (v.ty == .string) {
-            try s.fail(.E0321, b.unit.file, src, "a §4.3 math function operand shall be numeric (integer or real); this one is a string", .{});
+            try s.fail(.E0321, b.unit.file, a, "a §4.3 math function operand shall be numeric (integer or real); this one is a string", .{});
             return expr.poison;
         }
     }

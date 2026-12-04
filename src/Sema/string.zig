@@ -323,7 +323,7 @@ pub fn concat(s: *Sema, b: *Block, i: Inst.Index, src: Inst.Ref) Allocator.Error
 pub fn write(s: *Sema, b: *Block, tag: SysFn.Tag, args: []const Inst.Ref, src: Inst.Ref) Allocator.Error!void {
     const file = b.unit.file;
     if (args.len == 0 or args[0] == .none) return s.fail(.E0813, file, src, "`{t}` needs a string variable to write into", .{tag});
-    if (slotType(b, args[0])) |t| if (t != .string) return s.fail(.E0813, file, src, "`{t}` writes into a `string` variable, and this one is {t}", .{ tag, t });
+    if (slotType(b, args[0])) |t| if (t != .string) return s.fail(.E0813, file, args[0], "`{t}` writes into a `string` variable, and this one is {t}", .{ tag, t });
     const ops = args[1..];
     const vals = try s.arena.alloc(Value, ops.len);
     for (ops, vals) |a, *v| v.* = if (a == .none) .{ .ref = .fromIntern(try decl.intern(s, .{ .str = " " })), .ty = .string } else try expr.lower(s, b, a);
@@ -358,7 +358,7 @@ pub fn read(s: *Sema, b: *Block, tag: SysFn.Tag, first: usize, args: []const Ins
         return zero;
     };
     if (tag == .@"$fgets" or tag == .@"$ferror") if (args.len > first) if (slotType(b, args[first])) |t| if (t != .string) {
-        try s.fail(.E0813, file, src, "`{t}` writes into a `string` variable, and this one is {t}", .{ tag, t });
+        try s.fail(.E0813, file, args[first], "`{t}` writes into a `string` variable, and this one is {t}", .{ tag, t });
         return zero;
     };
     var ops: std.ArrayList(Ref) = .empty;

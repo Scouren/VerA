@@ -136,6 +136,18 @@ pub fn plan(dg: *DeclGen) Error!void {
             if (kind == .ac_stim) try ac_rows.append(dg.arena, row) else try noise_rows.append(dg.arena, row);
         }
     }
+    // §4.6.4 rows in contribution order, generators in call order within
+    // one (old `plan/noise.zig` walks contributions outermost), so
+    // `noise_gens` lists what a branch stamps together.
+    // ponytail: call order stands in for old's first-appearance order inside
+    // one contribution; they differ only for `I <+ n2 + n1` with n1 called first.
+    const by_contrib = struct {
+        fn lt(_: void, a: Row, b: Row) bool {
+            return a.contrib < b.contrib;
+        }
+    }.lt;
+    std.sort.block(Row, noise_rows.items, {}, by_contrib);
+    std.sort.block(Row, ac_rows.items, {}, by_contrib);
     dg.noise_rows = noise_rows.items;
     dg.ac_rows = ac_rows.items;
 
@@ -273,9 +285,10 @@ pub fn genReturn(dg: *DeclGen, f: *Function) Error!void {
 /// §4.6.4/§4.6.3 `noise_tables`, `noiseTablePoints` (when any knot reads a
 /// `Model` parameter), `noise_gens` and `ac_gens`: `plan`'s rows placed on
 /// a branch, every thermal/flicker/table kind to `noise_gens`, every
-/// `ac_stim` to `ac_gens`. `source` is `Device.noise`'s own row index: one
-/// call is one generator (§4.6.4.6), so it is already dense and unique; a
-/// host that only sums independent PSDs never reads it.
+/// `ac_stim` to `ac_gens`. `source` is §4.6.4.6's generator identity (one
+/// call is one generator), renamed densely in row order as old
+/// `plan/noise.zig` does; a host that only sums independent PSDs never
+/// reads it.
 pub fn genTables(dg: *DeclGen, w: *std.Io.Writer) Error!void {
     const d = dg.device;
     if (d.noise.len == 0) return;
@@ -292,7 +305,14 @@ pub fn genTables(dg: *DeclGen, w: *std.Io.Writer) Error!void {
     if (hasCardKnots(dg)) try genNoiseTablePoints(dg, w);
 
     try dg.print(w, "\n/// §4.6.4 the noise generators `noisePsd` prices.\npub const noise_gens = [_]contract.NoiseGen(Self){{\n", .{});
+    const source = try dg.arena.alloc(u32, d.noise.len);
+    @memset(source, std.math.maxInt(u32));
+    var sources: u32 = 0;
     for (dg.noise_rows) |r| {
+        if (source[r.gen] == std.math.maxInt(u32)) {
+            source[r.gen] = sources;
+            sources += 1;
+        }
         const kind = switch (d.noise.items(.kind)[r.gen]) {
             .thermal => "thermal",
             .flicker => "flicker",
@@ -300,7 +320,7 @@ pub fn genTables(dg: *DeclGen, w: *std.Io.Writer) Error!void {
             .ac_stim => unreachable, // `plan` never routes `ac_stim` here
         };
         const name = dg.ip.stringToSlice(d.noise.items(.name)[r.gen]);
-        try dg.print(w, "    .{{ .row = {d}, .col = {d}, .kind = .{s}, .source = {d}, .table = ", .{ r.row, r.col, kind, r.gen });
+        try dg.print(w, "    .{{ .row = {d}, .col = {d}, .kind = .{s}, .source = {d}, .table = ", .{ r.row, r.col, kind, source[r.gen] });
         if (dg.noise_table_idx[r.gen]) |ti| try dg.print(w, "{d}", .{ti}) else try dg.print(w, "null", .{});
         try dg.print(w, ", .name = \"{f}\" }},\n", .{std.zig.fmtString(name)});
     }

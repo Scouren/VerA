@@ -59,11 +59,12 @@ const Fill = enum { number, text };
 /// does not know is written as is and still takes its value.
 /// A `%` that ends `fmt` is written as is; one cut off after its flags,
 /// width or precision writes nothing.
-/// `ints` is empty (every value a real) or one flag per value: a set flag
-/// says the value's 8 bytes are an i64 (`SaySite.ints`), which an integer
-/// conversion prints exactly and a real one converts to the nearest f64.
+/// `ints` flags the leading values (none: every value a real): a set flag
+/// says the value's 8 bytes are an i64 (`SaySite.ints`, `StatusSite.ints`),
+/// which an integer conversion prints exactly and a real one converts to
+/// the nearest f64; a value past `ints` is a real.
 pub fn formatC(fmt: []const u8, args: []const f64, ints: []const bool, name: []const u8, w: *Writer) Writer.Error!void {
-    assert(ints.len == 0 or ints.len == args.len);
+    assert(ints.len <= args.len);
     var next: usize = 0;
     var i: usize = 0;
     while (i < fmt.len) : (i += 1) {

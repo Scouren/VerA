@@ -10,8 +10,10 @@
   (`integer_parameter_precision_conditional.va`: 4702394921427289928, was
   4702394921427290112). `formatSay` decodes it; a host that reads records
   itself checks the flag (`Say`'s doc). `formatC` takes the flags after
-  its values (`&.{}` for all reals). A device without `ints` reads as
-  before. TODO.md §4.
+  its values (`&.{}` for all reals), flags for the leading ones. A device
+  without `ints` reads as before. `StatusSite` gains the same `ints` (at
+  most 4) for `$fatal`/`$error`'s `vera_status_args__`, which
+  `formatStatus` decodes. TODO.md §4.
 
 - **A `timer()` fires on the point that lands a rounding error short of its
   deadline, and no step is bounded by what is left** (VAMS-2023 §5.10.3.3):

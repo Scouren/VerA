@@ -118,6 +118,8 @@ pub fn displayError(comptime D: type) ?[]const u8 {
             return name ++ ".status_sites must be an array of contract.StatusSite";
         if (@FieldType(D.Instance, "vera_status__") != u32 or @FieldType(D.Instance, "vera_status_args__") != [4]f64)
             return name ++ ".status_sites needs Instance.vera_status__: u32 and vera_status_args__: [4]f64";
+        for (D.status_sites) |site| if (site.ints.len > 4)
+            return name ++ ".status_sites: a site's ints flags at most its 4 arguments";
     }
     return null;
 }

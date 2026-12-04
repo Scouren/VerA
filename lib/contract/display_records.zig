@@ -27,7 +27,8 @@ const mocks = @import("mock_devices.zig");
 /// §9.7.3 one `$fatal`/`$error` call of a device (`D.status_sites`, in source
 /// order). A device cannot print or stop its host, so the first one an
 /// evaluation reaches latches `Instance.vera_status__` = `statusCode(site)`,
-/// with up to four numeric arguments in `Instance.vera_status_args__`. While
+/// with up to four numeric arguments in `Instance.vera_status_args__` (an
+/// f64 each, or an i64's bits where the site's `ints` flags it). While
 /// it is latched (until `initState` or `setupInstance`), `eval`, `q` and `evalQ`
 /// return all-zero rows and charges (value and every derivative lane) and
 /// `updateState` changes nothing, so a host polls the field after a solve
@@ -40,6 +41,10 @@ pub const StatusSite = struct {
     /// Where the call is, for the message.
     file: []const u8,
     line: u32,
+    /// Flags for the leading `vera_status_args__` (none: all reals), a set
+    /// one saying that argument's 8 bytes are an i64 (`@bitCast`), so a
+    /// 64-bit integer past 2^53 prints exactly (`SaySite.ints`). At most 4.
+    ints: []const bool = &.{},
 };
 
 /// Which §9.7.3 task latched a status: the top byte of its code, 1 or 2.
@@ -193,7 +198,8 @@ pub fn formatStatus(comptime D: type, inst: *const D.Instance, w: *Writer) Write
     const s = statusSite(D, inst) orelse return;
     assert(inst.vera_status__ != 0);
     try w.print("{s}:{d}: {s}: ", .{ s.file, s.line, @tagName(s.severity) });
-    try c_format.formatC(s.fmt, &inst.vera_status_args__, &.{}, "", w);
+    assert(s.ints.len <= inst.vera_status_args__.len);
+    try c_format.formatC(s.fmt, &inst.vera_status_args__, s.ints, "", w);
 }
 
 /// Writes the records `D.say` put in `s`, each as its site's format renders

@@ -17,7 +17,7 @@
 //! or, for a line that cannot grow, E1011.
 //!
 //! Contents:
-//! - `pub const ZfTable = struct` (`mcd_max`, `open`, `put`, `gets`, `line`, `latch`, `window`, `take`, `more`, `tell`, `seek`, `getc`, `ungetc`, `eof`, `err`, `close`, `newAnalysis`, `freeAll`)
+//! - `pub const ZfTable = struct` (`mcd_max`, `reserve`, `open`, `put`, `gets`, `line`, `latch`, `window`, `take`, `more`, `tell`, `seek`, `getc`, `ungetc`, `eof`, `err`, `close`, `newAnalysis`, `freeAll`)
 
 const zfstd = @import("std");
 
@@ -70,7 +70,7 @@ pub const ZfTable = struct {
         // The first free row of the descriptor's kind.
         var k: usize = if (mcd) 0 else mcd_max;
         const end = if (mcd) mcd_max else self.slots.items.len;
-        while (k < end and self.slots.items[k].open) k += 1;
+        while (k < end and (self.slots.items[k].open or self.slots.items[k].reserved)) k += 1;
         if (k == mcd_max and mcd) {
             self.last_err = 24; // EMFILE: §9.5.1's 30 mcd channels
             return 0;
@@ -107,6 +107,18 @@ pub const ZfTable = struct {
             (@as(i64, 1) << 31) | @as(i64, @intCast(k - mcd_max + 3));
         zfstd.debug.assert(self.slot(d) == k); // pair of `slot`'s decode
         return d;
+    }
+
+    /// Keeps the first `n` mcd rows (mcd bits 1..n) out of `open`'s reach,
+    /// for a host that writes those bits itself (the VPI library: bit 1
+    /// stderr, bit 2 the product log, VAMS §12.24). Idempotent.
+    pub fn reserve(self: *ZfTable, gpa: zfstd.mem.Allocator, n: u32) zfstd.mem.Allocator.Error!void {
+        zfstd.debug.assert(n <= mcd_max);
+        if (self.slots.items.len < mcd_max) try self.slots.appendNTimes(gpa, .{}, mcd_max - self.slots.items.len);
+        for (self.slots.items[0..n]) |*s| {
+            zfstd.debug.assert(!s.open);
+            s.reserved = true;
+        }
     }
 
     /// §9.5.2's five output tasks, after the §9.4.3 formatter produced
@@ -571,6 +583,8 @@ const ZfSlot = struct {
     can_write: bool = false,
     /// Table 9-24 "a"/"a+": every write goes to the end of the file.
     append: bool = false,
+    /// Never opened: its mcd bit is the host's (`reserve`).
+    reserved: bool = false,
     /// The most recent §9.5.4.1/§9.5.4.2 line or window. §9.5.4.1 puts no
     /// length limit on a line and §3.3's `string` has no fixed width, so it
     /// grows to the longest read (`grow`).

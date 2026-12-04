@@ -42,7 +42,9 @@ pub fn plan(dg: *DeclGen) DeclGen.Error!void {
     try planTables(dg);
     dg.held_field = try dg.arena.alloc(?[]const u8, dg.air.instructions.len);
     @memset(dg.held_field, null);
-    for (d.held.items(.name), d.held.items(.slot), d.held.items(.count)) |n, slot, count| {
+    const keep = try observable(dg);
+    for (d.held.items(.name), d.held.items(.slot), d.held.items(.count), keep) |n, slot, count, kept| {
+        if (!kept) continue;
         const name = dg.ip.stringToSlice(n);
         const i = @backingInt(slot);
         if (i >= dg.air.instructions.len or dg.air.instructions.items(.tag)[i] != .alloc) return dg.fail("held variable `{s}`'s slot is not an alloc", .{name});
@@ -221,6 +223,50 @@ pub fn genEntries(dg: *DeclGen, w: *std.Io.Writer) DeclGen.Error!void {
 }
 
 // ---- private ----
+
+/// Per held row, whether it stays held: §3.2 a `prunable` row no
+/// evaluation can observe (`Air.Setup.pruneHeld`: written before every
+/// read, under card-fixed control) is a local instead. Its slot then starts
+/// each evaluation at its type's zero, so only a row whose initializer is
+/// that zero is dropped.
+/// ponytail: a row with a nonzero initializer stays held; emit the
+/// initializer at the local's declaration to drop it too.
+fn observable(dg: *DeclGen) DeclGen.Error![]const bool {
+    const d = dg.device;
+    const keep = try dg.arena.alloc(bool, d.held.len);
+    @memset(keep, true);
+    var slots: std.ArrayList(Air.Inst.Index) = .empty;
+    for (d.held.items(.slot), d.held.items(.count), d.held.items(.init), d.held.items(.prunable)) |slot, count, init, prunable| {
+        if (!prunable or !zeroInit(dg, init)) continue;
+        for (0..count) |k| try slots.append(dg.arena, @fromBackingInt(@backingInt(slot) + @as(u32, @intCast(k))));
+    }
+    if (slots.items.len == 0) return keep;
+    const seen = try Air.Setup.pruneHeld(dg.arena, dg.air.*, dg.ip, &@import("sema").call_facts.table, slots.items);
+    var at: usize = 0;
+    for (d.held.items(.count), d.held.items(.init), d.held.items(.prunable), keep) |count, init, prunable, *k| {
+        if (!prunable or !zeroInit(dg, init)) continue;
+        // An array stays whole when any element is observable.
+        k.* = std.mem.findScalar(bool, seen[at..][0..count], true) != null;
+        at += count;
+    }
+    assert(at == slots.items.len);
+    return keep;
+}
+
+/// Whether held initializer `init` is its type's zero: none, 0, "", or an
+/// aggregate of them.
+fn zeroInit(dg: *const DeclGen, init: InternPool.Index) bool {
+    if (init == InternPool.Index.undef or init == .none) return true;
+    return switch (dg.ip.indexToKey(init)) {
+        .float => |x| x == 0 and !std.math.signbit(x),
+        .int => |n| n.storage == .small and n.storage.small == 0,
+        .str => |t| dg.ip.stringToSlice(t).len == 0,
+        .aggregate => |agg| for (agg.elems) |e| {
+            if (!zeroInit(dg, e)) break false;
+        } else true,
+        else => false, // else: no other key is a held initializer
+    };
+}
 
 /// `dg.table_len`: each `$table_model` call's snapshot site (`args[5]`,
 /// 1-based; 0 for a file source) and its `NP * NCOL` samples.

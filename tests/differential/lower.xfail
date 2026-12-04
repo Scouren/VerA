@@ -153,3 +153,6 @@ verilog-ams/ch09_system_tasks/node_alias_whole_vector_reference.va codes: old {}
 verilog-ams/ch09_system_tasks/port_alias_resolves.va codes: old {}, new E0315,E0508 (E0315: a net or branch is not a value; read it through an access function)
 verilog-ams/ch09_system_tasks/port_alias_to_a_net_returns_zero.va codes: old {}, new E0315 (E0315: a net or branch is not a value; read it through an access function)
 verilog-ams/ch09_system_tasks/reject_clog2_reg_width.va codes: old E0222, new {}
+
+verilog-a/ch09_system_tasks/simprobe_name_from_string_variable.va codes: old E0817, new E0823 (legal source both refuse; suite.xfail E0823: a $simprobe name from a string variable resolves only at run time; lower-codes)
+verilog-ams/ch07_mixed_signal/indexed_part_select_read_in_analog.va codes: old E0329, new E0512 (legal source both refuse; suite.xfail E0329: an indexed part-select read in analog; lower-codes C18 selects)

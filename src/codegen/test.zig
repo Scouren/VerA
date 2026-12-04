@@ -887,3 +887,28 @@ test "§5.6.5 collapsible zero-short switch branch emits collapse hooks and spli
     try expectAstGen(gpa, xsteered.ok.text);
     try std.testing.expect(std.mem.find(u8, xsteered.ok.text, "pub fn collapse(") == null);
 }
+
+test "§3.2 a string written before every read under card-fixed control is not held" {
+    // fgets_line_over_4096.va: `line` is written by `$fgets` before its
+    // one read on every evaluation, so no evaluation can observe a held
+    // value (`Air.Setup.pruneHeld`, the old `prove.held.prune`): it is a
+    // local, not a `ZStrHeldN` field on `Instance`.
+    const gpa = std.testing.allocator;
+    var r = try emit(gpa,
+        \\module d(a, c);
+        \\  inout a, c;
+        \\  electrical a, c;
+        \\  integer fd, n, same;
+        \\  string line;
+        \\  analog begin
+        \\    @(initial_step) fd = $fopen("t.dat", "r");
+        \\    n = $fgets(line, fd);
+        \\    same = (line == "ab\n");
+        \\    I(a, c) <+ same * V(a, c);
+        \\  end
+        \\endmodule
+    );
+    defer r.deinit(gpa);
+    try expectAstGen(gpa, r.ok.text);
+    try std.testing.expect(std.mem.find(u8, r.ok.text, "line__held") == null);
+}

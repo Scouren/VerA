@@ -1496,6 +1496,56 @@ test "§3.4.4 a default over a constant array-parameter element re-derives from 
     return error.TestUnexpectedResult;
 }
 
+test "§9.7.3 `$fatal`'s finish_number is 0, 1 or 2 (E0824); a message first is no number" {
+    try expectCode(
+        \\module m(p); inout p; electrical p;
+        \\  analog begin if (V(p) > 10.0) $fatal(3, "x"); I(p) <+ V(p); end
+        \\endmodule
+    , .E0824);
+    var o = try lower(
+        \\module m(p); inout p; electrical p;
+        \\  analog begin if (V(p) > 10.0) $fatal(2, "x"); if (V(p) > 20.0) $fatal("y"); I(p) <+ V(p); end
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+}
+
+test "A.9.3 a defparam path's index is a constant_expression (E0231)" {
+    try expectCode(
+        \\module c(a); inout a; electrical a; parameter real r = 1.0;
+        \\  analog I(a) <+ V(a) / r;
+        \\endmodule
+        \\module m(p); inout p; electrical p; integer v;
+        \\  c u[1:0](p);
+        \\  defparam u[v].r = 2.0;
+        \\endmodule
+    , .E0231);
+}
+
+test "§4.2.13/§3.2.1 an integer concatenation is at most 32 bits (E0217)" {
+    try expectCode(
+        \\module m(p); inout p; electrical p;
+        \\  parameter integer k = {32'd1, 1'b1};
+        \\  analog I(p) <+ k * V(p);
+        \\endmodule
+    , .E0217);
+    try expectCode(
+        \\module m(p); inout p; electrical p; integer x;
+        \\  analog begin x = {32'd1, 1'b1}; I(p) <+ x * V(p); end
+        \\endmodule
+    , .E0217);
+}
+
+test "§7.3.2 a digital initial value the analog block reads folds, or is E0433 (IEEE 5.1.5: 1 / 0 is x)" {
+    try expectCode(
+        \\module m(p); inout p; electrical p; integer d;
+        \\  initial d = 1 / 0;
+        \\  analog I(p) <+ d * V(p);
+        \\endmodule
+    , .E0433);
+}
+
 test "C7: §4.4/§3.6.2/§5.5.1 access functions: generic spelling, discipline match, nets with no node" {
     // Oracle: the old analog/branch.zig (`generic_potential`/`generic_flow`,
     // `checkAccessMatch`, `branchOf`), through the va/ch03-05, annex_d and

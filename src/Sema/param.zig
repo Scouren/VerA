@@ -89,6 +89,7 @@ pub fn declare(s: *Sema, unit: *Unit) Allocator.Error!void {
         try unit.binds.put(s.arena, decl.canonical(vir, i), .{ .param = row });
         try checkRange(s, unit, i, p, elems[at]);
         try checkType(s, unit, i, p);
+        try @import("bits.zig").checkWidths(s, unit, p.value, i.toRef());
         const check = @import("param_check.zig");
         if (try check.stateRead(s, vir, p.value)) |what| {
             try s.fail(.E0363, unit.file, i.toRef(), "`{s}` reads `{s}`", .{ vir.string(p.name), what.name });

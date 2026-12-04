@@ -61,6 +61,16 @@ const gen_depth_max: u32 = 1 << 10;
 /// The most elements one array is lowered to (a slot each).
 const array_cells_max: u64 = 1 << 16;
 
+/// §6.6.2 a selected generate block's localparam: a constant in its scope,
+/// recorded for a hierarchical name of it.
+const GenParams = struct {
+    pub fn item(_: GenParams, s: *Sema, unit: *Unit, i: Inst.Index) Allocator.Error!void {
+        if (unit.vir.instructions.items(.tag)[@backingInt(i)] != .param or s.gen_path.len == 0) return;
+        try @import("variable.zig").localParam(s, unit, i);
+        try control.registerParam(s, unit, try std.fmt.allocPrint(s.arena, "{s}.", .{s.gen_path}), i);
+    }
+};
+
 /// The analog blocks of a body, in source order, generate schemes unrolled
 /// with their genvars bound (§6.6): each block lowered into `main`.
 const Lowering = struct {
@@ -143,6 +153,13 @@ pub fn run(s: *Sema) Allocator.Error![]const Air.Inst.Index {
     // `units`'s depth-first preorder (an inserted connect instance after its
     // siblings' subtrees, `connect.preorder`), then the top lowers last. The
     // old flattener's order: a node's contributions sum in it, bit for bit.
+    // §6.7 every generate block's localparam before any unit lowers: a
+    // child lowers first and may name its parent's (`gb.k`).
+    for (order) |u| {
+        var env = try envOf(s, u);
+        defer env.deinit();
+        try eachItem(s, u, &env, u.module.body, GenParams{}, .silent, 0);
+    }
     for (order) |u| try lowerUnit(s, &main, u, 0);
     try @import("timer.zig").finish(s, &main);
     try syscall.finishDisplays(s, &main);

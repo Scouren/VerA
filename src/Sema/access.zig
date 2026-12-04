@@ -85,6 +85,7 @@ pub fn access(s: *Sema, b: *Block, name: []const u8, args: []const Inst.Ref, src
     // VerA's `vera_timepoint` (§2.9): a probe is the iterate.
     if (try @import("timepoint.zig").refuse(s, b, src, "a probe (§4.4)")) return expr.poison;
     if (args.len == 1 and isPortBranch(b.unit, args[0])) {
+        if (try primitivePortFlow(s, b, name, args[0], src)) |v| return v;
         // A port access that `portOf` refused was reported there.
         const p = (try portOf(s, b, args[0], src)) orelse return expr.poison;
         return portFlow(s, b, name, p, src);
@@ -109,7 +110,8 @@ pub fn access(s: *Sema, b: *Block, name: []const u8, args: []const Inst.Ref, src
                     try s.fail(.E0512, b.unit.file, src, "a read of a reactive flow source is not lowered by Sema yet", .{});
                     return expr.poison;
                 }
-                const slot = s.device.contributions.items(.resist)[@backingInt(row)];
+                // §5.4.1 an instance's own share of a row several write.
+                const slot = s.unit_sums.get(.{ .row = row, .instance = (t.owner orelse b.unit).instance }) orelse s.device.contributions.items(.resist)[@backingInt(row)];
                 const v = try mfactor.scaled(s, b, try s.addInst(b, .{ .tag = .load, .data = .{ .un_op = .fromIndex(slot) } }), try mfactor.mfactorRef(s, b, b.unit), true);
                 return .{ .ref = if (t.neg) try expr.unOp(s, b, .fneg, v) else v, .ty = .real };
             };
@@ -183,6 +185,17 @@ pub fn target(s: *Sema, b: *Block, name: []const u8, args: []const Inst.Ref, src
         try s.fail(.E0512, unit.file, src, "`{s}` with {d} arguments", .{ name, args.len });
         return null;
     }
+    // §6.7.1 `u.branch(x, y)`: instance `u`'s unnamed branch, its
+    // terminals named in `u`'s scope.
+    if (args.len == 1) if (try instanceBranch(s, b, args[0], src)) |ib| {
+        const hi = (try childNode(s, b, ib.unit, ib.args[0], src)) orelse return null;
+        const lo: Node.Index = if (ib.args.len == 1) .ground else (try childNode(s, b, ib.unit, ib.args[1], src)) orelse return null;
+        const a = accessOn(s, name, global, hi, lo);
+        if (!try accessMatches(s, b, name, a, hi, .{}, src)) return null;
+        var t = canonical(a, hi, lo, .unnamed);
+        t.owner = ib.unit;
+        return t;
+    };
     var failed = false;
     if (args.len == 1) if (try branchOf(s, b, args[0], src, &failed)) |br| {
         const row = s.device.branches.get(@backingInt(br) - 1);
@@ -205,6 +218,55 @@ pub fn target(s: *Sema, b: *Block, name: []const u8, args: []const Inst.Ref, src
         return null;
     }
     return canonical(a, hi, lo, .unnamed);
+}
+
+/// The instance and terminals of `r` when it is `<inst path>.branch(x, y)`;
+/// null for any other shape. An instance path that names no instance is
+/// E0901 (and null).
+fn instanceBranch(s: *Sema, b: *Block, r: Inst.Ref, src: Inst.Ref) Allocator.Error!?struct { unit: *Sema.Unit, args: []const Inst.Ref } {
+    const vir = b.unit.vir;
+    const i = r.toIndex() orelse return null;
+    if (vir.instructions.items(.tag)[@backingInt(i)] != .call) return null;
+    const c = decl.payloadOf(vir, Inst.Call, i);
+    const callee = c.callee.toIndex() orelse return null;
+    if (vir.instructions.items(.tag)[@backingInt(callee)] != .field) return null;
+    const f = decl.payloadOf(vir, Inst.Field, callee);
+    if (!std.mem.eql(u8, vir.string(f.name), "branch")) return null;
+    const path = try hier.pathText(s, b.unit, f.operand);
+    const prefix = try std.fmt.allocPrint(s.arena, "{s}{s}.", .{ b.unit.prefix, path });
+    // ponytail: a child of the reader only, not §6.7's upward walk.
+    const args = vir.list(Inst.Ref, c.args);
+    if (args.len == 0 or args.len > 2) {
+        try s.fail(.E0512, b.unit.file, src, "`{s}.branch` with {d} arguments", .{ path, args.len });
+        return null;
+    }
+    for (s.units.items) |*u| if (std.mem.eql(u8, u.prefix, prefix)) return .{ .unit = u, .args = args };
+    try s.fail(.E0901, b.unit.file, src, "`{s}` names no instance in the elaborated design", .{path});
+    return null;
+}
+
+/// The node of terminal `r` of `u.branch(...)`: a scalar net of `cu` by
+/// the name the caller spelled (the caller's Vir resolves it, if at all,
+/// in its own scope).
+fn childNode(s: *Sema, b: *Block, cu: *Sema.Unit, r: Inst.Ref, src: Inst.Ref) Allocator.Error!?Node.Index {
+    const vir = b.unit.vir;
+    const i = r.toIndex() orelse return null;
+    const data = vir.instructions.items(.data)[@backingInt(i)];
+    const spelled = switch (vir.instructions.items(.tag)[@backingInt(i)]) {
+        .str_ref => vir.string(data.str_tok.start),
+        .decl_ref => vir.string(decl.nameOf(vir, decl.canonical(vir, data.decl_tok.decl))),
+        else => {
+            // ponytail: scalar terminals only; a vector element when a fixture needs it.
+            try s.fail(.E0512, b.unit.file, src, "an access of a select in a hierarchical branch", .{});
+            return null;
+        },
+    };
+    const bind = if (hier.findDecl(cu, spelled)) |d| cu.binds.get(d) else null;
+    if (bind == null or bind.? != .node) {
+        try s.fail(.E0901, b.unit.file, src, "`{s}{s}` names no net in the elaborated design", .{ cu.prefix, spelled });
+        return null;
+    }
+    return bind.?.node;
 }
 
 /// A node row's name; `gnd` for the reference node (one spelling of
@@ -322,6 +384,13 @@ fn portRead(s: *Sema, u: *Sema.Unit, operand: Inst.Ref) Allocator.Error!void {
 /// `unit`'s child instances, not a Table E.1 primitive, `p` its header
 /// port; null otherwise.
 fn childPort(s: *Sema, unit: *const Sema.Unit, o: Inst.Index) Allocator.Error!?struct { Zcu.Instance.Index, Inst.Index } {
+    const cp = (try childPortAny(s, unit, o)) orelse return null;
+    if (s.zcu.isBuiltin(s.zcu.instances.items(.module)[@backingInt(cp[0])])) return null;
+    return cp;
+}
+
+/// `childPort`, a Table E.1 primitive's port included.
+fn childPortAny(s: *Sema, unit: *const Sema.Unit, o: Inst.Index) Allocator.Error!?struct { Zcu.Instance.Index, Inst.Index } {
     const vir = unit.vir;
     const zcu = s.zcu;
     const f = decl.payloadOf(vir, Inst.Field, o);
@@ -335,7 +404,6 @@ fn childPort(s: *Sema, unit: *const Sema.Unit, o: Inst.Index) Allocator.Error!?s
         if (zcu.instances.items(.parent)[k] != unit.instance) continue;
         if (!std.mem.eql(u8, zcu.intern_pool.stringToSlice(zcu.instances.items(.name)[k]), inst_name)) continue;
         const m = zcu.instances.items(.module)[k];
-        if (zcu.isBuiltin(m)) return null;
         const cvir = zcu.fileVir(m.file);
         const mod = decl.payloadOf(cvir, Inst.Module, zcu.declRow(m).inst);
         for (cvir.body(mod.ports)) |p| if (decl.portDecl(cvir, p)) |d| if (std.mem.eql(u8, cvir.string(decl.nameOf(cvir, d)), vir.string(f.name)))
@@ -452,8 +520,12 @@ fn terminalBind(s: *Sema, b: *Block, name: []const u8, r: Inst.Ref, src: Inst.Re
         },
         .field => {
             const hit = (try hier.resolve(s, b, r, src)) orelse return null;
-            if (hit != .bind) {
-                try s.fail(.E0512, unit.file, src, "an access of a name with no node", .{});
+            // §6.7 a path to a variable or a parameter is no net.
+            if (hit != .bind or switch (hit.bind.bind) {
+                .node, .vector, .branch, .branches, .port => false,
+                else => true,
+            }) {
+                try s.fail(.E0901, unit.file, src, "`{s}` names no net in the elaborated design", .{try hier.pathText(s, unit, r)});
                 return null;
             }
             // §6.7 a child's net no discipline reaches (an uncoerced implicit
@@ -592,6 +664,89 @@ fn portOf(s: *Sema, b: *Block, r: Inst.Ref, src: Inst.Ref) Allocator.Error!?Node
         },
     };
     return nodeOf(s, b, "", operand, src);
+}
+
+/// §5.4.3/§6.7.1 `I(<u.p>)` on a Table E.1 primitive `u` (which has no
+/// ammeter, `markPortReads`): by KCL the flow `u`'s hierarchy conducts
+/// away from `p`'s net, the sum of its flow contributions to rows at that
+/// net, an instance's own share of a row several write (contrib.zig
+/// `unitShare`). Null when `r` is no primitive's port. E0997 when a block
+/// of the hierarchy is not lowered yet, or a branch of it at the net is
+/// no flow source (its current is a solver unknown).
+fn primitivePortFlow(s: *Sema, b: *Block, name: []const u8, r: Inst.Ref, src: Inst.Ref) Allocator.Error!?Value {
+    const unit = b.unit;
+    const vir = unit.vir;
+    const zcu = s.zcu;
+    const i = r.toIndex() orelse return null;
+    if (vir.instructions.items(.tag)[@backingInt(i)] != .port_branch) return null;
+    const o = vir.instructions.items(.data)[@backingInt(i)].un_node.operand.toIndex() orelse return null;
+    if (vir.instructions.items(.tag)[@backingInt(o)] != .field) return null;
+    const cp = (try childPortAny(s, unit, o)) orelse return null;
+    if (!zcu.isBuiltin(zcu.instances.items(.module)[@backingInt(cp[0])])) return null;
+    const cu = for (s.units.items) |*u| {
+        if (u.instance == cp[0]) break u;
+    } else return null;
+    const bind = cu.binds.get(cp[1]) orelse return null;
+    if (bind != .node) return null;
+    const p = bind.node;
+    const file = unit.file;
+    const global = (try accessOf(s, b, name)) orelse {
+        try s.fail(.E0501, file, src, "`{s}`", .{name});
+        return expr.poison;
+    };
+    if (accessOn(s, name, global, p, .ground) == .potential) {
+        try s.fail(.E0507, file, src, "`{s}` is a potential access function", .{name});
+        return expr.poison;
+    }
+    if (!try accessMatches(s, b, name, .flow, p, .{}, src)) return expr.poison;
+    const path = zcu.intern_pool.stringToSlice(zcu.instances.items(.name)[@backingInt(cp[0])]);
+    for (s.units.items) |*u| if (!u.lowered and inHierarchy(zcu, u.instance, cp[0])) {
+        try s.failRule(.{ .note = "VerA sums the instance's contributions at the port; read it from a module instantiated above it, after it" }, .E0997, file, src, "`{s}(<{s}.{s}>)` is read before `{s}`'s own analog blocks are lowered", .{ name, path, vir.string(decl.payloadOf(vir, Inst.Field, o).name), path });
+        return expr.poison;
+    };
+    var sum: Ref = .fromIntern(.zero_real);
+    const rows = s.device.contributions.slice();
+    for (0..rows.len) |k| {
+        const c = rows.get(k);
+        if (c.hi != p and c.lo != p) continue;
+        const row: Device.Contribution.Index = @fromBackingInt(@intCast(k));
+        const owner: Zcu.Instance.Index = @fromBackingInt(@backingInt(c.instance));
+        var shared = false;
+        var it = s.unit_sums.iterator();
+        while (it.next()) |e| if (e.key_ptr.row == row) {
+            shared = true;
+            if (inHierarchy(zcu, e.key_ptr.instance, cp[0])) sum = try addSigned(s, b, sum, e.value_ptr.*, c.lo == p);
+        };
+        if (shared or !inHierarchy(zcu, owner, cp[0])) continue;
+        if (c.kind != .direct or c.access != .flow) {
+            try s.failRule(.{ .note = "that branch's current is a solver unknown; VerA sums only flow contributions at a hierarchical port" }, .E0997, file, src, "`{s}` drives the port through a {s}", .{ path, if (c.kind != .direct) "§5.6.7 indirect branch" else "potential source" });
+            return expr.poison;
+        }
+        if (s.react_written.contains(row)) {
+            // ponytail: the reactive half (old: one `ddt` of the summed charges) when a fixture reads a primitive capacitor's port.
+            try s.fail(.E0512, file, src, "a port flow of a primitive with a reactive contribution is not lowered by Sema yet", .{});
+            return expr.poison;
+        }
+        sum = try addSigned(s, b, sum, c.resist, c.lo == p);
+    }
+    return .{ .ref = sum, .ty = .real };
+}
+
+/// `acc ± load(slot)`.
+fn addSigned(s: *Sema, b: *Block, acc: Ref, slot: Air.Inst.Index, neg: bool) Allocator.Error!Ref {
+    const v = try s.addInst(b, .{ .tag = .load, .data = .{ .un_op = .fromIndex(slot) } });
+    return expr.binOp(s, b, if (neg) .fsub else .fadd, acc, v);
+}
+
+/// Whether instance `i` is `top` or below it.
+fn inHierarchy(zcu: *const Zcu, i: Zcu.Instance.Index, top: Zcu.Instance.Index) bool {
+    var at = i;
+    for (0..zcu.instances.len + 1) |_| {
+        if (at == top) return true;
+        if (at == .none) return false;
+        at = zcu.instances.items(.parent)[@backingInt(at)];
+    }
+    return false;
 }
 
 /// §5.4.3 `I(<p>)`: the flow into the module's port `p`, its own unknown

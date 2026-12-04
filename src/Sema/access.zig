@@ -321,7 +321,7 @@ fn terminalBind(s: *Sema, b: *Block, name: []const u8, r: Inst.Ref, src: Inst.Re
         .str_ref => {
             // IEEE 1364 §19.2 `default_nettype none: an undeclared name is no net.
             if (unit.module.stamp.flags.nettype == .none) {
-                try net.noImplicitNet(s, unit, vir.string(vir.instructions.items(.data)[@backingInt(i)].str_tok.start), src);
+                try net.noImplicitNet(s, unit, vir.string(vir.instructions.items(.data)[@backingInt(i)].str_tok.start), r);
                 return null;
             }
             const flat = try std.fmt.allocPrint(s.arena, "{s}{s}", .{ unit.prefix, vir.string(vir.instructions.items(.data)[@backingInt(i)].str_tok.start) });
@@ -348,7 +348,7 @@ fn nodeOf(s: *Sema, b: *Block, name: []const u8, r: Inst.Ref, src: Inst.Ref) All
             .node => |n| return n,
             .vector => {
                 const v = bind.vector;
-                try s.fail(.E0351, unit.file, src, "`{s}` is a vector [{d}:{d}]; name one element of it", .{ vir.string(decl.nameOf(vir, decl.canonical(vir, vir.instructions.items(.data)[@backingInt(i)].decl_tok.decl))), v.msb, v.lsb });
+                try s.fail(.E0351, unit.file, r, "`{s}` is a vector [{d}:{d}]; name one element of it", .{ vir.string(decl.nameOf(vir, decl.canonical(vir, vir.instructions.items(.data)[@backingInt(i)].decl_tok.decl))), v.msb, v.lsb });
                 return null;
             },
             else => {
@@ -374,7 +374,7 @@ fn nodeOf(s: *Sema, b: *Block, name: []const u8, r: Inst.Ref, src: Inst.Ref) All
     }
     const v = bind.vector;
     const k = ((try decl.foldRef(s, unit, x.rhs)) orelse {
-        try s.fail(.E0352, unit.file, src, "index into `{s}` is not a constant expression", .{baseName(vir, x.lhs)});
+        try s.fail(.E0352, unit.file, x.lhs, "index into `{s}` is not a constant expression", .{baseName(vir, x.lhs)});
         return null;
     }).asIntExact() orelse return null;
     if (k < @min(v.msb, v.lsb) or k > @max(v.msb, v.lsb)) {

@@ -103,7 +103,7 @@ pub fn nets(s: *Sema, unit: *Unit) Allocator.Error!void {
         // §3.6.4 a ground node is the analog reference: a discrete net is none.
         if (isGround(unit, first)) {
             const d = try netDiscipline(s, unit, first);
-            if (try declaredDiscrete(s, d)) try s.fail(.E0344, unit.file, i.toRef(), "`{s}` is of discipline `{s}`, whose domain is discrete", .{ vir.string(nameOf(vir, first)), s.zcu.intern_pool.stringToSlice(d) });
+            if (try declaredDiscrete(s, d)) try s.fail(.E0344, unit.file, groundDecl(unit, first).toRef(), "`{s}` is of discipline `{s}`, whose domain is discrete", .{ vir.string(nameOf(vir, first)), s.zcu.intern_pool.stringToSlice(d) });
         }
         if (std.mem.findScalar(Inst.Index, unit.discrete.items, first) != null) continue;
         if (tag == .io and tags[@backingInt(first)] == .io and !hasNet(unit, first)) continue;
@@ -306,6 +306,9 @@ fn nodesetRules(s: *Sema, u: *Unit, i: Inst.Index) Allocator.Error!bool {
     const n = payloadOf(vir, Inst.Net, i);
     const name = try std.fmt.allocPrint(s.arena, "{s}{s}", .{ u.prefix, vir.string(n.name) });
     const d = try netDiscipline(s, u, canonical(vir, i));
+    // A wire of no declared discipline (`wire w = e;`) is IEEE 1364's net
+    // declaration assignment, no nodeset.
+    if (d == .empty or !s.zcu.disciplines.contains(d)) return false;
     if (try declaredDiscrete(s, d)) {
         try s.failRule(.{ .note = "a nodeset is an initial guess for a POTENTIAL, and §3.6.2.2 leaves a discrete discipline with no nature to have one" }, .E0366, u.file, i.toRef(), "`{s}` is of discipline `{s}`, whose domain is discrete", .{ name, s.zcu.intern_pool.stringToSlice(d) });
         return false;
@@ -668,6 +671,16 @@ pub fn disciplineOf(unit: *const Unit, first: Inst.Index) Vir.String {
         }
     }
     return .empty;
+}
+
+/// The `ground` declaration of `first`'s name (E0344's place), else `first`.
+fn groundDecl(unit: *const Unit, first: Inst.Index) Inst.Index {
+    const vir = unit.vir;
+    for (vir.body(unit.module.body)) |i| {
+        if (vir.instructions.items(.tag)[@backingInt(i)] != .net or canonical(vir, i) != first) continue;
+        if (payloadOf(vir, Inst.Net, i).flags.net == .ground) return i;
+    }
+    return first;
 }
 
 /// §3.6.4 whether any declaration of `first`'s name is `ground`.

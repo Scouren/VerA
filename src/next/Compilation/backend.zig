@@ -101,7 +101,7 @@ pub fn codegen(comp: *Compilation, b: Compilation.Backend) !?Job {
     const c = comp.config;
     switch (b) {
         .zig, .exe => {},
-        .verilog => return notBuilt(comp, b, "the behavioural Verilog backend (--emit-verilog)"),
+        .verilog => return behavioural(comp),
         .rtlil => return rtlilText(comp),
         .digital_device => return digitalDevice(comp),
         .digital_exe => return digitalExe(comp),
@@ -351,6 +351,50 @@ fn rtlilText(comp: *Compilation) !?Job {
     codegen_mod.rtlil.emit(&text.writer, a, .{ .lowered = &comp.lowered.?, .parent = parent, .name = name }) catch |e| switch (e) {
         error.Unsupported => return notBuilt(comp, .rtlil, "the RTLIL text of a shape outside the subset"),
         error.OutOfMemory, error.WriteFailed => |x| return x,
+    };
+    comp.device = .{ .text = try comp.gpa.dupe(u8, text.written()) };
+    try writeText(comp);
+    return null;
+}
+
+/// `--emit-verilog` (`codegen.behavioural`, the old `Compilation/
+/// verilog.zig` `emit`): `--digital-pins` names a file of pins when one
+/// exists, else is the list; a pin file that exists and cannot be read is
+/// status 2, a model the abstraction cannot take status 1 with nothing
+/// written; the module goes to `-o`, else stdout.
+fn behavioural(comp: *Compilation) !?Job {
+    const c = comp.config;
+    const v = c.verilog orelse Compilation.Config.Verilog{};
+    const a = comp.arena();
+    const an = &comp.analysis.?;
+    var digital: std.ArrayList([]const u8) = .empty;
+    if (v.digital_pins) |spec| {
+        const text = switch (try comp.read(spec)) {
+            .bytes => |bytes| bytes,
+            .failed => |e| if (e == error.FileNotFound) spec else {
+                try frontend.readFailed(comp, spec, e);
+                comp.outputs.status = 2;
+                return null;
+            },
+        };
+        var it = std.mem.tokenizeAny(u8, text, ", \t\r\n");
+        while (it.next()) |n| try digital.append(a, n);
+    }
+    var why: codegen_mod.behavioural.Refusal = undefined;
+    var text: Io.Writer.Allocating = .init(a);
+    codegen_mod.behavioural.emit(comp.gpa, .{ .air = &an.air, .ip = &comp.zcu.intern_pool, .device = &an.device }, .{
+        .digital = digital.items,
+        .power_pins = v.power_pins,
+        .vdd = v.vdd,
+        .source = std.fs.path.basename(c.paths[0]),
+    }, &text.writer, &why) catch |e| switch (e) {
+        error.Refused => {
+            try comp.outputs.err.print(a, "error: {s}: --emit-verilog: {f}\n", .{ c.paths[0], why });
+            comp.outputs.status = 1;
+            return null;
+        },
+        // `Allocating` reports its own allocation failure as `WriteFailed`.
+        error.OutOfMemory, error.WriteFailed => return error.OutOfMemory,
     };
     comp.device = .{ .text = try comp.gpa.dupe(u8, text.written()) };
     try writeText(comp);

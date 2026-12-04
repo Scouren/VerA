@@ -343,6 +343,7 @@ pub fn config(cli: *const Options, paths: []const []const u8, thread_limit: u32)
             .self_hosted => .self_hosted,
         } else null,
         .target = target,
+        .verilog = if (cli.emit_verilog) .{ .digital_pins = cli.digital_pins, .power_pins = cli.power_pins, .vdd = cli.vdd } else null,
         .check = cli.check,
         .validate_contract = cli.validate_contract,
         .zig = cli.emit_zig,

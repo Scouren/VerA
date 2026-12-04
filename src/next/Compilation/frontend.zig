@@ -399,7 +399,7 @@ fn severity(comp: *const Compilation, code: vams.Diag.Code) vams.Diag.Severity {
 }
 
 /// The old driver's line for a file that cannot be read.
-fn readFailed(comp: *Compilation, path: []const u8, e: anyerror) !void {
+pub fn readFailed(comp: *Compilation, path: []const u8, e: anyerror) !void {
     const w = &comp.outputs.err;
     if (e == error.StreamTooLong)
         try w.print(comp.arena(), "error[E1013]: `{s}` is larger than {d} bytes; see `vera --explain E1013`\n", .{ path, vams.Preprocessor.max_text_bytes })

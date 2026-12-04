@@ -11,7 +11,7 @@
 //!
 //! Contents:
 //! - fields, each with a default
-//! - `pub const Backend`, `pub const Sim`, `pub const Display`, `pub const Override`, `pub const Overlay`, `pub const Target`
+//! - `pub const Backend`, `pub const Sim`, `pub const Display`, `pub const Override`, `pub const Verilog`, `pub const Overlay`, `pub const Target`
 //! - `pub const stack_size: usize`
 //! - `pub fn digital(c: Config) bool`
 
@@ -51,6 +51,8 @@ event_budget: u64 = 10_000_000,
 negative_timing: bool = false,
 /// What the compilation builds.
 target: Target = .lint,
+/// `--emit-verilog`'s own flags; null for every other target.
+verilog: ?Verilog = null,
 /// `--validate-contract`: an `--emit-exe`/`--run` runner declares
 /// `vera_validate_contract`, which turns the contract's checks on.
 validate_contract: bool = false,
@@ -97,6 +99,10 @@ pub const Display = codegen.Display;
 /// One `--param NAME=VALUE`: its text (a string parameter's value) and the
 /// number, NaN when the text is not one.
 pub const Override = struct { name: []const u8, text: []const u8, value: f64 };
+
+/// `--emit-verilog`: `--digital-pins` (a file of port names when one exists,
+/// else the list), `--power-pins`, `--vdd=`.
+pub const Verilog = struct { digital_pins: ?[]const u8 = null, power_pins: bool = false, vdd: f64 = 1.8 };
 
 /// One file's bytes as an editor holds them.
 pub const Overlay = struct { path: []const u8, bytes: []const u8 };

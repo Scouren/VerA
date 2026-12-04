@@ -93,5 +93,5 @@ pub fn build(b: *Build) void {
     const next = rewrite.add(g);
     if (language != .ams) return;
     devices.add(g, va_gen, next);
-    external.add(g);
+    external.add(g, next);
 }

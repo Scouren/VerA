@@ -17,6 +17,8 @@ const vams = @import("vams");
 const frontend = @import("frontend");
 const diag = @import("diag");
 const decompile = @import("vpi").decompile;
+const sema = @import("sema");
+const std_sim = @import("std_sim");
 const options = @import("repo_env");
 const Ast = vams.Ast;
 
@@ -32,7 +34,7 @@ test "vpiDecompile: vams.render == old decompile on every fixture expression" {
 
 // ---- private ----
 
-const Tally = struct { fixtures: u32 = 0, skipped: u32 = 0, pairs: u64 = 0, differ: u32 = 0, xfailed: u32 = 0, failed: u32 = 0 };
+const Tally = struct { fixtures: u32 = 0, skipped: u32 = 0, pairs: u64 = 0, ruled: u32 = 0, differ: u32 = 0, xfailed: u32 = 0, failed: u32 = 0 };
 
 fn run(result: *anyerror!void) void {
     result.* = runAll();
@@ -81,7 +83,7 @@ fn runAll() !void {
         tally.failed += 1;
         try out.writer.print("STALE {s}: render.xfail names a fixture that was not compared\n", .{k.*});
     };
-    std.debug.print("{s}diff-render: {d} fixtures, {d} expression pairs, {d} fixtures differ ({d} listed), {d} skipped (a parser refused), {d} failures\n", .{ out.written(), tally.fixtures, tally.pairs, tally.differ, tally.xfailed, tally.skipped, tally.failed });
+    std.debug.print("{s}diff-render: {d} fixtures, {d} expression pairs ({d} ruled: old folded them), {d} fixtures differ ({d} listed), {d} skipped (a parser refused), {d} failures\n", .{ out.written(), tally.fixtures, tally.pairs, tally.ruled, tally.differ, tally.xfailed, tally.skipped, tally.failed });
     if (tally.failed != 0) return error.DiffRenderFailed;
 }
 
@@ -185,29 +187,115 @@ fn checkFixture(arena: std.mem.Allocator, io: Io, rel: []const u8, tally: *Tally
         else
             none;
     }
-    var why: Io.Writer.Allocating = .init(arena);
-    var shown: u32 = 0;
     // Old decompile writes into vpi_get_str's fixed buffer and bounds its
     // work stack by it (`Todo.init`): a fixed writer of that size, both sides.
     var want_buf: [4095]u8 = undefined;
     var got_buf: [4095]u8 = undefined;
-    var it = old_at.iterator();
-    while (it.next()) |e| {
-        if (e.value_ptr.* == none) continue;
-        const n = new_at.get(e.key_ptr.*) orelse continue;
+    const Pair = struct { at: u32, old: []const u8, new: []const u8 };
+    var differ: std.ArrayList(Pair) = .empty;
+    var keys: std.ArrayList(u32) = .empty;
+    var kit = old_at.keyIterator();
+    while (kit.next()) |k| try keys.append(arena, k.*);
+    std.mem.sort(u32, keys.items, {}, std.sort.asc(u32));
+    for (keys.items) |key| {
+        const o = old_at.get(key).?;
+        if (o == none) continue;
+        const n = new_at.get(key) orelse continue;
         if (n == none) continue;
         var want: Io.Writer = .fixed(&want_buf);
         var got: Io.Writer = .fixed(&got_buf);
         // An expression past the buffer is cut, as vpi_get_str cuts it.
-        decompile.decompile(&want, &file, @fromBackingInt(e.value_ptr.*)) catch continue;
+        decompile.decompile(&want, &file, @fromBackingInt(o)) catch continue;
         vams.render.expr(&got, &tree, @fromBackingInt(n)) catch continue;
         tally.pairs += 1;
         if (std.mem.eql(u8, want.buffered(), got.buffered())) continue;
-        shown += 1;
-        if (shown <= examples_max) try why.writer.print("  @{d}: old `{s}`, new `{s}`\n", .{ e.key_ptr.*, want.buffered(), got.buffered() });
+        try differ.append(arena, .{ .at = key, .old = try arena.dupe(u8, want.buffered()), .new = try arena.dupe(u8, got.buffered()) });
     }
-    if (shown > examples_max) try why.writer.print("  ... {d} more\n", .{shown - examples_max});
+    // Ruling: old's parser folded a constant expression (a concatenation,
+    // a replication, a mintypmax) before decompile saw it. A pair stands
+    // when the new front end evaluates both texts to the same value; a pair
+    // around one stands when the new text, each ruled operand's new text
+    // replaced by its old, is the old text. So a wrong render still differs.
+    var ruled: std.ArrayList(Pair) = .empty;
+    var left: std.ArrayList(Pair) = .empty;
+    for (differ.items) |d| (if (try sameValue(arena, d.old, d.new)) &ruled else &left).append(arena, d) catch return error.OutOfMemory;
+    var changed = true;
+    while (changed) {
+        changed = false;
+        var k: usize = 0;
+        while (k < left.items.len) {
+            const d = left.items[k];
+            var swapped: []const u8 = d.new;
+            for (ruled.items) |r| swapped = try std.mem.replaceOwned(u8, arena, swapped, r.new, r.old);
+            if (std.mem.eql(u8, swapped, d.old)) {
+                try ruled.append(arena, d);
+                _ = left.orderedRemove(k);
+                changed = true;
+            } else k += 1;
+        }
+    }
+    tally.ruled += @intCast(ruled.items.len);
+    var why: Io.Writer.Allocating = .init(arena);
+    for (left.items, 0..) |d, k| {
+        if (k == examples_max) {
+            try why.writer.print("  ... {d} more\n", .{left.items.len - examples_max});
+            break;
+        }
+        try why.writer.print("  @{d}: old `{s}`, new `{s}`\n", .{ d.at, d.old, d.new });
+    }
     return why.written();
+}
+
+/// Whether the new front end evaluates constant expressions `old` and
+/// `new` to one value: both the values of parameters of one module, through
+/// elaboration and the digital lowering (IEEE 1364 constant folding), then
+/// compared bit for bit as the run starts (their widths aside: old sized a
+/// folded constant its own way). False when either is no constant.
+fn sameValue(arena: std.mem.Allocator, old: []const u8, new: []const u8) !bool {
+    const src = try std.fmt.allocPrint(arena, "module m; parameter A = {s}; parameter B = {s}; endmodule\n", .{ old, new });
+    var pp: vams.Preprocessor = .init(arena, .{ .std_defs = false });
+    try pp.addUnit("ruling.v", src);
+    while (try pp.run()) |_| return false;
+    const out = try arena.create(vams.Preprocessor.Output);
+    out.* = pp.output();
+    if (out.failed) return false;
+    const tree = try arena.create(Ast);
+    tree.* = try Ast.parse(arena, try arena.dupeSentinel(u8, out.text, 0), .{});
+    if (tree.errors.len != 0) return false;
+    const vir = try vams.AstGen.generate(arena, tree, .{ .directives = out.directives });
+    if (vir.diag.failed()) return false;
+    var zcu: sema.Zcu = try .init(arena);
+    _ = try zcu.addFile("ruling.v", vir, 0);
+    try sema.Sema.elaborate(&zcu, .{ .roots = .first });
+    for (zcu.failed.items(.code)) |code| if (@tagName(code)[0] == 'E') return false;
+    if (zcu.instances.len == 0) return false;
+    var why: sema.digital.Why = .{};
+    const l = sema.digital.lower(arena, &zcu, .{ .sources = &.{.{ .tree = tree, .pp = out }} }, &why) catch return false;
+    var w: Io.Writer.Discarding = .init(&.{});
+    var st = std_sim.State.init(arena, &l.program, &w.writer) catch return false;
+    var planes: [2][]const u64 = undefined;
+    var found: u2 = 0;
+    for (l.slot_names, 0..) |name, slot| {
+        const k: usize = if (std.mem.eql(u8, name, "A")) 0 else if (std.mem.eql(u8, name, "B")) 1 else continue;
+        const lit = std_sim.eval.read(&st, arena, @intCast(slot)) catch return false;
+        planes[k] = lit.planes;
+        found += 1;
+    }
+    if (found != 2) return false;
+    // Zero-extended to the wider: a value's bits past its width are 0.
+    const n = @max(planes[0].len, planes[1].len) / 2;
+    for (0..n) |word| for (0..2) |plane| {
+        const a = wordOf(planes[0], plane, word);
+        const b = wordOf(planes[1], plane, word);
+        if (a != b) return false;
+    };
+    return true;
+}
+
+/// Word `word` of plane `plane` (0 value, 1 unknown) of `planes`, 0 past it.
+fn wordOf(planes: []const u64, plane: usize, word: usize) u64 {
+    const n = planes.len / 2;
+    return if (word < n) planes[plane * n + word] else 0;
 }
 
 /// The token old's parser keys `node` at: a call's callee name (its main

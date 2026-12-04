@@ -116,7 +116,11 @@ pub fn stepAdvance(model: *const D.Model, inst: *D.Instance, x: *const [n_u]f64,
             var next = inst.*;
             D.advanceIteration(Val, model, &next, x.*, hub.sim_state);
             const r = step(model, inst, x, state);
-            if (r == null and @hasField(D.Instance, "limiter_previous")) inst.limiter_previous = next.limiter_previous;
+            // The old device keeps one `limiter_previous` array, the new one
+            // a `limiter_previous__<k>` field per slot: every one advances.
+            if (r == null) inline for (@typeInfo(D.Instance).@"struct".field_names) |name| {
+                if (comptime std.mem.startsWith(u8, name, "limiter_previous")) @field(inst, name) = @field(next, name);
+            };
             return r;
         }
     }

@@ -1124,7 +1124,8 @@ fn admits(x: f64, ranges: []const @import("air").Device.Range) bool {
 /// `codegen.decls`: the contract declarations one side makes and the other
 /// does not (`<name> old-only|new-only <card>`), or whose values differ
 /// where both make them (`<name> value <card>`), across the corpus; each
-/// line keyed by its first two words. A difference no line names is its
+/// line keyed by its first two words; a name `*<suffix>` covers every name
+/// ending in `<suffix>`. A difference no line names is its
 /// fixture's disagreement; a line no fixture shows fails an unfiltered run.
 const Decls = struct {
     listed: std.StringArrayHashMapUnmanaged(void),
@@ -1188,6 +1189,9 @@ const Decls = struct {
     fn judge(d: *Decls, arena: Allocator, why: *std.ArrayList(u8), name: []const u8, kind: []const u8) !void {
         const key = try arena.print("{s} {s}", .{ name, kind });
         if (d.listed.contains(key)) return d.seen.put(arena, key, {});
+        // A line `*<suffix> <kind>` covers every per-device name ending so
+        // (`*__sec`: a filter's cascade coefficients, named by module).
+        for (d.listed.keys()) |k| if (k[0] == '*' and std.mem.endsWith(u8, key, k[1..])) return d.seen.put(arena, k, {});
         if (why.items.len != 0) try why.appendSlice(arena, "; ");
         try why.print(arena, "declaration {s}: {s}", .{ name, kind });
     }

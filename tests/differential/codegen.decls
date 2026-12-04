@@ -38,3 +38,31 @@ q_site_pattern new-only P13b: declared only with a charge site (switch.md Q6)
 acStim new-only P13b: read one such fixture's old device and say why it declares none
 ac_gens new-only P13b: read one such fixture's old device and say why it declares none
 noise_tables new-only P13b: read one such fixture's old device and say why it declares none
+derive old-only P13b: behaviour, the SPICE primitives' model derivation a host calls (128 fixtures, spice/)
+derive new-only P13b: read and rule: the new side derives on ranged parameters where the old does not (7)
+checkShape old-only P13b: behaviour, a card that moves a shape parameter is accepted
+checkCard old-only P13b: behaviour, a card the old device refuses is accepted
+delays old-only P13b: behaviour, the absdelay delays a host bounds its step by
+setupInstance old-only P13c: per-instance setup hoisting (switch.md Q4)
+mutable_eval old-only P13b: behaviour, a host may replay an eval that writes Instance
+opVars old-only P13b: behaviour, the §3.4.4 output variables a host reports
+op_vars old-only P13b: behaviour, the §3.4.4 output variables a host reports
+ac_dyn_slots old-only diag-text D4
+acDyn old-only diag-text D4
+u_nodeset old-only diag-text D2
+decl_meta old-only diag-text D2
+State old-only digital DG-D
+initState old-only digital DG-D
+updateState old-only digital DG-D
+stateCtl old-only digital DG-D
+state_class old-only digital DG-D
+State new-only digital DG-D: state the old device keeps elsewhere (disable, $dist in a paramset)
+initState new-only digital DG-D
+updateState new-only digital DG-D
+stateCtl new-only digital DG-D
+state_class new-only digital DG-D
+noisePsd new-only keep: declared by the new device on ac_stim fixtures where the old declares none (10)
+noise_gens new-only keep: as noisePsd
+systf_calls new-only keep: §12.32 the systf table a host binds; the old device declares none (3)
+nextBreakpoint new-only P13b: read and rule (event_timer_enable)
+*__sec old-only P13b: a §4.5.11/§4.5.12 filter's cascade coefficients a small-signal host reads (per-module names)

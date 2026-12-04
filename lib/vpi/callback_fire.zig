@@ -353,20 +353,95 @@ fn onChanged(_: *anyopaque, _: *State, slot: u32) State.Error!void {
 /// callback on the statement row starting there.
 fn onStmt(_: *anyopaque, _: *State, pc: u32) State.Error!void {
     const t = session.s.table.?;
+    // §26.6.41 the $timeformat call about to run becomes the active one.
+    // ponytail: a scan of the rows per firing, as the module-wide cbStmt.
+    for (t.rows.items(.class), t.rows.items(.payload), 0..) |c, at, k| {
+        const x: Obj = @fromBackingInt(@as(u32, @intCast(k)));
+        if (c == .stmt and at == pc and callback.isTimeFormat(t, x)) session.s.clock.active_format = x;
+    }
     const r = &session.s.cbs;
     const n = r.order.items.len;
     for (0..n) |i| {
         const cb = r.pool.items.items[r.order.items[i]];
         if (cb.dead or cb.reason != user.cbStmt) continue;
         const o = Handles.asObject(cb.reference) orelse continue;
-        if (t.rows.items(.payload)[@backingInt(o)] == pc) _ = call(cb, 0, o);
+        if (t.rows.items(.class)[@backingInt(o)] == .stmt) {
+            if (t.rows.items(.payload)[@backingInt(o)] == pc) _ = call(cb, 0, o);
+            continue;
+        }
+        // §27.33.1.3 a module: each of its statement rows starting at `pc`.
+        // ponytail: a scan of the rows per firing; an index by pc if a
+        // module-wide cbStmt is ever hot.
+        for (t.rows.items(.class), t.rows.items(.payload), 0..) |c, at, k| {
+            if (c != .stmt or at != pc) continue;
+            const x: Obj = @fromBackingInt(@as(u32, @intCast(k)));
+            if (t.moduleOf(x) == o) _ = call(cb, 0, x);
+        }
     }
     callback.sweep();
 }
 
-/// A §9.3 override finished (V6 places the statement rows it names).
-fn onDone(_: *anyopaque, _: *State, pc: u32) State.Error!void {
-    _ = pc;
+/// A design statement completed at `pc` (old `callback_fire.onDone`): a
+/// §9.3 `assign`/`force` (its first write) or `deassign`/`release` fires
+/// cbAssign, cbForce, cbDeassign or cbRelease with obj the statement, on
+/// each callback with a NULL obj or on a variable or net it overrides; a
+/// `disable` fires cbDisable on each callback whose named block it ends.
+fn onDone(_: *anyopaque, s: *State, pc: u32) State.Error!void {
+    const t = session.s.table.?;
+    const p = s.p;
+    assert(pc < p.insts.len);
+    const d = p.insts.items(.data)[pc];
+    const r = &session.s.cbs;
+    const n = r.order.items.len;
+    const tag = p.insts.items(.tag)[pc];
+    if (tag == .disable_block) {
+        for (0..n) |i| {
+            const cb = r.pool.items.items[r.order.items[i]];
+            if (cb.dead or cb.reason != user.cbDisable) continue;
+            const blk = Handles.asObject(cb.reference) orelse continue;
+            if (t.rows.items(.class)[@backingInt(blk)] != .stmt) continue;
+            const at = t.rows.items(.payload)[@backingInt(blk)];
+            if (at >= d.a and at < d.b) _ = call(cb, cb.index, .none);
+        }
+        callback.sweep();
+        return;
+    }
+    const o = p.extraData(std_sim.Program.Override, d.a);
+    const on = tag == .override_on;
+    assert(on or tag == .override_off);
+    const reason: c_int = if (on) (if (o.force) user.cbForce else user.cbAssign) else if (o.force) user.cbRelease else user.cbDeassign;
+    const want: c_int = switch (reason) {
+        user.cbForce => user.vpiForce,
+        user.cbRelease => user.vpiRelease,
+        user.cbAssign => user.vpiAssignStmt,
+        else => user.vpiDeassign,
+    };
+    const classes = t.rows.items(.class);
+    const payloads = t.rows.items(.payload);
+    const vtypes = t.rows.items(.vtype);
+    const stmt: Obj = for (classes, payloads, vtypes, 0..) |c, at, vt, i| {
+        if (c != .stmt or vt != want or at > pc) continue;
+        const x: Obj = @fromBackingInt(@as(u32, @intCast(i)));
+        const done = t.propOf(x, Table.k.done_pc) orelse continue;
+        if (pc <= done) break x;
+    } else return;
+    const first = payloads[@backingInt(stmt)];
+    for (0..n) |i| {
+        const cb = r.pool.items.items[r.order.items[i]];
+        if (cb.dead or cb.reason != reason) continue;
+        if (cb.reference != null) {
+            const target = callback.slotOf(t, Handles.asObject(cb.reference) orelse continue) orelse continue;
+            // The slots the statement's override instructions name so far
+            // (a concatenation overrides several).
+            const hit = for (first..pc + 1) |at| switch (p.insts.items(.tag)[at]) {
+                .override_on, .override_off => if (p.extraData(std_sim.Program.Override, p.insts.items(.data)[at].a).slot == target) break true,
+                else => {}, // else: only an override names a slot it overrides
+            } else false;
+            if (!hit) continue;
+        }
+        _ = call(cb, cb.index, stmt);
+    }
+    callback.sweep();
 }
 
 /// VAMS §12.31.4 cbTchkViolation: the vpiTchk row of check `check` (V7

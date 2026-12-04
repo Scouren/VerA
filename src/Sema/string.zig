@@ -14,6 +14,7 @@
 //! - `pub fn read(s: *Sema, b: *Block, tag: SysFn.Tag, first: usize, args: []const Inst.Ref, src: Inst.Ref) Allocator.Error!Value`
 //! - `pub fn simparamStr(s: *Sema, b: *Block, args: []const Inst.Ref) Allocator.Error!?Value`
 //! - `pub fn finish(s: *Sema, air: *const Air) Allocator.Error!void`: `Device.name` and `Device.str_caps`
+//! - `pub fn slotType(b: *Block, r: Inst.Ref) ?Sema.Ty`
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -292,6 +293,8 @@ pub fn concat(s: *Sema, b: *Block, i: Inst.Index, src: Inst.Ref) Allocator.Error
     var parts: std.ArrayList(Ref) = .empty;
     for (elems) |el| {
         const v = try expr.lower(s, b, el);
+        // §4.2.13 a real is no sized constant.
+        if (v.ty == .real) return fail(s, b, src, "only sized constants and strings can be concatenated");
         if (v.ty != .string) return refuse(s, b, src);
         if (expr.constOf(s, v.ref)) |c| {
             try run.appendSlice(s.arena, c.str);
@@ -372,7 +375,7 @@ pub fn read(s: *Sema, b: *Block, tag: SysFn.Tag, first: usize, args: []const Ins
         try ops.append(s.arena, v.ref);
     }
     const r = try expr.call(s, b, @backingInt(tag), .integer, ops.items);
-    try @import("syscall.zig").fileRow(s, tag, r);
+    try @import("syscall.zig").fileRow(s, b, tag, r);
     for (args, 0..) |a, k| {
         if (!(k == first or (many and k > first)) or a == .none) continue;
         const ty = slotType(b, a) orelse .real;
@@ -523,7 +526,7 @@ fn badScanCode(fmt: []const u8) ?u8 {
 }
 
 /// The type of the variable (or array element) `r` names, or null.
-fn slotType(b: *Block, r: Inst.Ref) ?Sema.Ty {
+pub fn slotType(b: *Block, r: Inst.Ref) ?Sema.Ty {
     const vir = b.unit.vir;
     var at = r;
     for (0..64) |_| {

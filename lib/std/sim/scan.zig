@@ -18,6 +18,7 @@ const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
 const Program = @import("Program.zig");
 const State = @import("State.zig");
+const files = @import("files.zig");
 const eval = @import("eval.zig");
 const logic = @import("logic.zig");
 const calls = @import("calls.zig");
@@ -313,8 +314,7 @@ pub fn fscanf(s: *State, a: Allocator, at: u32) Error!i64 {
     const c = s.p.extraData(Program.ScanCall, at);
     const format = try readmem.text(a, try eval.eval(s, a, c.format));
     const outs = c.outs.len / 3;
-    const io = s.io orelse return -1;
-    const t = &s.files;
+    const t = files.Table.of(s) orelse return -1;
     const d = ((try eval.eval(s, a, c.src)).asInt() orelse return Scan.init(null, format, outs).result) & 0xffff_ffff;
     const start = t.tell(d);
     if (start < 0) return Scan.init(null, format, outs).result;
@@ -322,22 +322,22 @@ pub fn fscanf(s: *State, a: Allocator, at: u32) Error!i64 {
     // does; a streaming scan when a model reads large files this way.
     var rest: std.ArrayList(u8) = .empty;
     while (true) {
-        const ch = t.getc(io, d);
+        const ch = t.getc(d);
         if (ch < 0) break;
         try rest.append(a, @intCast(ch));
     }
     // `$ungetc`'s characters came first: the file's own bytes under them
     // (at most 16) tell which ones to push back after repositioning.
-    _ = t.seek(io, d, start, 0);
+    _ = t.seek(d, start, 0);
     var pushed: usize = 0;
     for (rest.items[0..@min(rest.items.len, 16)], 0..) |ch, i| {
-        if (t.getc(io, d) != ch) pushed = i + 1;
+        if (t.getc(d) != ch) pushed = i + 1;
     }
     var sc: Scan = .init(rest.items, format, outs);
     try context(s, a, &sc, c);
     try assign(s, a, &sc, c);
     if (sc.at < pushed) {
-        _ = t.seek(io, d, start + @as(i64, @intCast(pushed)), 0);
+        _ = t.seek(d, start + @as(i64, @intCast(pushed)), 0);
         var k = pushed;
         while (k > sc.at) {
             k -= 1;
@@ -345,9 +345,9 @@ pub fn fscanf(s: *State, a: Allocator, at: u32) Error!i64 {
         }
         return sc.result;
     }
-    _ = t.seek(io, d, start + @as(i64, @intCast(sc.at)), 0);
+    _ = t.seek(d, start + @as(i64, @intCast(sc.at)), 0);
     // A scan that ran to the end met EOF, which the repositioning cleared.
-    if (sc.at == rest.items.len) _ = t.getc(io, d);
+    if (sc.at == rest.items.len) _ = t.getc(d);
     return sc.result;
 }
 
@@ -356,10 +356,10 @@ pub fn fscanf(s: *State, a: Allocator, at: u32) Error!i64 {
 pub fn fread(s: *State, a: Allocator, at: u32) Error!i64 {
     const p = s.p;
     const f = p.extraData(Program.Fread, at);
-    const io = s.io orelse return 0;
+    const t = files.Table.of(s) orelse return 0;
     const d = ((try eval.eval(s, a, f.fd)).asInt() orelse return 0) & 0xffff_ffff;
     if (f.base == absent) {
-        const w = try readWord(s, io, a, d, f.ty.width);
+        const w = try readWord(t, a, d, f.ty.width);
         if (w.value) |v| {
             const prior = try eval.eval(s, a, f.prior);
             try eval.put(s, a, f.place, try calls.convertValue(a, overWord(v, prior, w.n), false, f.ty), false, null);
@@ -371,7 +371,7 @@ pub fn fread(s: *State, a: Allocator, at: u32) Error!i64 {
     var read: i64 = 0;
     const width = p.slots.items(.ty)[f.base].width;
     while (here >= f.low and here <= f.high and left > 0) {
-        const w = try readWord(s, io, a, d, width);
+        const w = try readWord(t, a, d, width);
         read += w.n;
         const slot = f.base + @as(u32, @intCast(here - f.low));
         const v = w.value orelse break;
@@ -418,12 +418,12 @@ fn assign(s: *State, a: Allocator, sc: *Scan, c: Program.ScanCall) Error!void {
 
 /// One `$fread` word of `width` bits, big-endian; null with no byte read,
 /// a partial word when the file ends inside it.
-fn readWord(s: *State, io: std.Io, a: Allocator, d: i64, width: u32) Error!struct { value: ?Literal, n: i64 } {
+fn readWord(t: files.Table, a: Allocator, d: i64, width: u32) Error!struct { value: ?Literal, n: i64 } {
     const bytes = (width + 7) / 8;
     const v = try logic.filled(a, width, false, .zero);
     const vals = v.values();
     for (0..bytes) |k| {
-        const ch = s.files.getc(io, d);
+        const ch = t.getc(d);
         if (ch < 0) {
             if (k == 0) return .{ .value = null, .n = 0 };
             vals[vals.len - 1] &= logic.wordMask(width, vals.len - 1);

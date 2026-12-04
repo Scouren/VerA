@@ -45,8 +45,15 @@ pub const TranRow = struct {
     sensitivity: Program.List = .empty,
 };
 
-/// Gate-level instance `i` of frame `f`, by its keyword.
+/// Gate-level instance `i` of frame `f`, by its keyword; under `vpi`, the
+/// drivers and switches it made, its sites.
 pub fn instance(l: *Lower, f: u32, i: Inst.Index) Error!void {
+    const wires, const trans = .{ l.wires.items.len, l.trans.items.len };
+    try gateInstance(l, f, i);
+    try @import("vpi.zig").primitive(l, f, i, wires, trans);
+}
+
+fn gateInstance(l: *Lower, f: u32, i: Inst.Index) Error!void {
     l.sink_use = .gate;
     defer l.sink_use = .assign;
     const vir = l.virOf(f);
@@ -86,6 +93,12 @@ pub fn instance(l: *Lower, f: u32, i: Inst.Index) Error!void {
 /// one driver of its output net per instance, valued by the UDP's table.
 /// A.5.4: its `#( )` is a `delay2`.
 pub fn udp(l: *Lower, f: u32, i: Inst.Index, d: Zcu.Decl) Error!void {
+    const wires = l.wires.items.len;
+    try udpInstance(l, f, i, d);
+    try @import("vpi.zig").primitive(l, f, i, wires, l.trans.items.len);
+}
+
+fn udpInstance(l: *Lower, f: u32, i: Inst.Index, d: Zcu.Decl) Error!void {
     l.sink_use = .gate;
     defer l.sink_use = .assign;
     const vir = l.virOf(f);

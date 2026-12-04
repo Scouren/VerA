@@ -22,9 +22,9 @@
 //! (the last cell of a name).
 //!
 //! Contents:
-//! - fields `gpa`, `intern_pool`, `files`, `modules`, `paramsets`, `disciplines`, `natures`, `instances`, `instance_map`, `ports`, `defparams`, `defparam_sources`, `net_discipline`, `inserts`, `hier_srcs`, `failed`, `netlist_modules`, `netlist_unsupported`, `vpi`, `int_systfs`
+//! - fields `gpa`, `intern_pool`, `files`, `modules`, `paramsets`, `disciplines`, `natures`, `instances`, `instance_map`, `ports`, `defparams`, `defparam_sources`, `net_discipline`, `inserts`, `hier_srcs`, `ps_levels`, `failed`, `netlist_modules`, `netlist_unsupported`, `vpi`, `int_systfs`
 //! - `pub const File` (`File.Index`), `pub const Decl` (`none`), `pub const Instance` (`Index`, `Key`), `pub const Port`, `pub const Defparam`, `pub const DefparamSource`, `pub const NetKey`, `pub const Insert`, `pub const Failure`, `pub const Rule` (`code`), `pub const Part`
-//! - `pub const SystemParam` (`fromName`, `initial`, `allows`, `domain`), `pub const Hier`, `pub const HierSrc`, `pub const PathFormatter`
+//! - `pub const SystemParam` (`fromName`, `initial`, `allows`, `domain`), `pub const Hier`, `pub const HierSrc`, `pub const PsLevel`, `pub const PathFormatter`
 //! - `pub const instances_max: u32`
 //! - `pub fn init(gpa: Allocator) Allocator.Error!Zcu`
 //! - `pub fn deinit(zcu: *Zcu) void`
@@ -87,6 +87,13 @@ inserts: std.MultiArrayList(Insert) = .empty,
 /// parent's scope. An existence table (most instances have no row), not a
 /// column on every instance.
 hier_srcs: std.ArrayList(HierSrc) = .empty,
+/// §6.4 every paramset instance's chain levels, near to far, each
+/// instance's rows contiguous (`walk.zig` appends them with the instance):
+/// 0 rows for a module instance. Read once per unit at row declaration.
+/// ponytail: level 0 is stored twice (`Instance.paramset`,
+/// `.paramset_params`); drop the two Instance columns when their three
+/// readers move.
+ps_levels: std.MultiArrayList(PsLevel) = .empty,
 /// Every diagnostic elaboration raised, in the order raised.
 failed: std.MultiArrayList(Failure) = .empty,
 /// §9.21/§4.6.4.3 the data files the analysis asked for, by the name the
@@ -252,6 +259,15 @@ pub const SystemParam = enum(u8) {
 /// constants, or `undef` where a specified value does not fold).
 pub const Hier = std.EnumArray(SystemParam, InternPool.Index);
 
+/// §6.4 one level of an instance's paramset chain: the paramset §6.4.2
+/// selected there, its own parameters folded at that level (an aggregate
+/// with no type, declaration order) and the §9.18 values in force at it.
+pub const PsLevel = struct { instance: Instance.Index, paramset: Decl, params: InternPool.Index, hier: Hier };
+
+comptime {
+    assert(@sizeOf(PsLevel) == 40);
+}
+
 /// §9.18/§6.3.6 (D2-J): `instance`'s own specified value of `kind` did not
 /// fold at elaboration; `value` is that expression's own last instruction
 /// (`Vir.Inst.Ref`), in the file of `instance`'s parent (the module that
@@ -313,9 +329,10 @@ pub const Failure = struct {
 /// is located at its first token (`value`: a parameter value's expression,
 /// past a named one's `.name(`; `rhs`: a defparam's value; `rule`: a
 /// configuration's k-th rule after its `design` statement; `scaled`: the
-/// first Table 2-1 scaled literal of an instance's `#(...)`; `arg`: a
-/// call's k-th argument).
-pub const Part = union(enum) { whole, conn: u32, param: u32, value: u32, target, rhs, attr: u32, rule: u32, scaled, arg: u32 };
+/// first Table 2-1 scaled literal of an instance's `#(...)`;
+/// `scaled_point`: the same literal's first byte, as the IEEE 1364 route
+/// reports it; `arg`: a call's k-th argument, a literal included).
+pub const Part = union(enum) { whole, conn: u32, param: u32, value: u32, target, rhs, attr: u32, rule: u32, scaled, scaled_point, arg: u32 };
 
 /// The rules a catalogue code covers whose IEEE 1364 report lib/sim/digital
 /// wrote in its own words: the instance's ports (§12.3.6) and parameter
@@ -437,6 +454,7 @@ pub fn deinit(zcu: *Zcu) void {
     zcu.net_discipline.deinit(gpa);
     zcu.inserts.deinit(gpa);
     zcu.hier_srcs.deinit(gpa);
+    zcu.ps_levels.deinit(gpa);
     zcu.failed.deinit(gpa);
     zcu.decl_lib.deinit(gpa);
     var it = zcu.data_files.keyIterator();

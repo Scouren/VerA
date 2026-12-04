@@ -52,6 +52,7 @@ pub fn add(g: Graph) *Build.Step.Compile {
     const o = b.addOptions();
     o.addOption([]const u8, "lower_dump", b.option([]const u8, "lower-dump", "diff-lower: print both sides' tables of the fixtures whose path holds this") orelse "");
     o.addOption([]const u8, "lower_filter", b.option([]const u8, "lower-filter", "diff-lower: only the fixtures whose path holds one of these `|`-separated substrings") orelse "");
+    o.addOption([]const u8, "elab_filter", b.option([]const u8, "elab-filter", "diff-elab: only the fixtures whose path holds one of these `|`-separated substrings") orelse "");
     o.addOption(bool, "lower_why", b.option(bool, "lower-why", "diff-lower: print why each fixture lower.xfail names still differs") orelse false);
     // The merge tier runs a generated-program oracle at a size inside its
     // budget; the nightly passes `-Dfull-oracles` for the whole sweep.
@@ -196,6 +197,10 @@ fn codegenHosts(g: Graph, step: *Build.Step) void {
     const Host = struct { host: []const u8, va: []const u8 };
     const hosts = [_]Host{
         .{ .host = "tests/host/integer_param_host.zig", .va = "tests/conformance/tests/verilog-a/ch03_data_types/integer_param_low32.va" },
+        .{ .host = "tests/host/say_int_host.zig", .va = "tests/host/say_int.va" },
+        .{ .host = "tests/host/status_int_host.zig", .va = "tests/host/status_int.va" },
+        .{ .host = "tests/host/noise_psd_host.zig", .va = "tests/host/noise_psd.va" },
+        .{ .host = "tests/host/state_query_host.zig", .va = "tests/host/state_query.va" },
         .{ .host = "tests/host/timer_host.zig", .va = "tests/conformance/tests/verilog-a/ch05_analog_behavior/timer_fixed.va" },
         .{ .host = "tests/host/timer_host.zig", .va = "tests/conformance/tests/verilog-a/ch05_analog_behavior/timer_dynamic.va" },
         .{ .host = "tests/host/timer_host.zig", .va = "tests/conformance/tests/verilog-a/ch05_analog_behavior/timer_controls.va" },
@@ -204,6 +209,10 @@ fn codegenHosts(g: Graph, step: *Build.Step) void {
         .{ .host = "tests/host/timer_host.zig", .va = "tests/conformance/tests/verilog-a/ch05_analog_behavior/timer_body_function_controls.va" },
         .{ .host = "tests/host/timer_host.zig", .va = "tests/conformance/tests/verilog-a/ch05_analog_behavior/timer_body_effect_controls.va" },
         .{ .host = "tests/host/timer_host.zig", .va = "tests/conformance/tests/verilog-a/ch05_analog_behavior/timer_body_precomputed_controls.va" },
+        .{ .host = "tests/host/timer_host.zig", .va = "tests/conformance/tests/verilog-a/ch05_analog_behavior/timer_body_clog2_controls.va" },
+        .{ .host = "tests/host/timer_host.zig", .va = "tests/conformance/tests/verilog-a/ch05_analog_behavior/timer_body_array_controls.va" },
+        .{ .host = "tests/host/timer_host.zig", .va = "tests/conformance/tests/verilog-a/ch05_analog_behavior/timer_body_context_controls.va" },
+        .{ .host = "tests/host/timer_host.zig", .va = "tests/conformance/tests/verilog-a/ch05_analog_behavior/timer_body_constant_effect_controls.va" },
     };
     const names = [_][]const u8{ "sema", "air", "intern_pool", "vams", "codegen", "frontend", "diag", "vera" };
     var imports: [names.len]Build.Module.Import = undefined;

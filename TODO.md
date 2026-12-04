@@ -395,7 +395,7 @@ oracle, so both halves land together or the digital_device list grows):
 
 ## 4. External blockers and questions
 
-- **`.record` integers past 2^53** (found 2026-12-03, plan-drivers): `contract.Say.buf` is `[]f64` (`lib/contract/display_records.zig`), so every host of a `.record` device, old or new, sees a `%d` of a 64-bit integer rounded (`integer_parameter_precision_conditional.va`: ...289928 prints ...290112). The testbench stops showing it once it prints through `.emit` (drivers D2). A fix is a contract change (an integer record slot), versioned with its CHANGELOG line; not carded.
+- **`.record` integers past 2^53** (found 2026-12-03, plan-drivers): `contract.Say.buf` is `[]f64` (`lib/contract/display_records.zig`), so every host of a `.record` device, old or new, sees a `%d` of a 64-bit integer rounded (`integer_parameter_precision_conditional.va`: ...289928 prints ...290112). The testbench stops showing it once it prints through `.emit` (drivers D2). **Done** (impl-say-int): `SaySite.ints` flags a value whose 8 bytes are an i64; the new device records integers so, `formatSay` prints them exactly; the old device still rounds (codegen.rulings).
 - Gompute PR #5 (asinh/acosh/atanh/atan2, 2.1.0) waits on CI, blocked by the account's billing
   lock; the `v2.1.0` tag waits until every pending Gompute PR is merged.
 - The conformance-suite pushes queued in `research/README.md` "Waiting on the user" (fixture

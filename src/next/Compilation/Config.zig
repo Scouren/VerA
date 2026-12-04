@@ -11,12 +11,13 @@
 //!
 //! Contents:
 //! - fields, each with a default
-//! - `pub const Sim`, `pub const Display`, `pub const Override`, `pub const Overlay`, `pub const Target`
+//! - `pub const Backend`, `pub const Sim`, `pub const Display`, `pub const Override`, `pub const Verilog`, `pub const Overlay`, `pub const Target`
 //! - `pub const stack_size: usize`
 //! - `pub fn digital(c: Config) bool`
 
 const std = @import("std");
 const vams = @import("vams");
+const codegen = @import("codegen");
 
 /// The inputs; `paths[0]` is the one compiled, the rest are `.v` units
 /// after it in command-line order (IEEE 1364-2005 §13.4.1).
@@ -59,6 +60,8 @@ user_systfs: ?@import("sema").digital.UserSystfs = null,
 int_systfs: []const []const u8 = &.{},
 /// What the compilation builds.
 target: Target = .lint,
+/// `--emit-verilog`'s own flags; null for every other target.
+verilog: ?Verilog = null,
 /// `--validate-contract`: an `--emit-exe`/`--run` runner declares
 /// `vera_validate_contract`, which turns the contract's checks on.
 validate_contract: bool = false,
@@ -74,9 +77,15 @@ out_path: ?[]const u8 = null,
 work_dir: ?[]const u8 = null,
 /// The `contract` module root a `zig` child compiles the device against.
 contract: ?[]const u8 = null,
+/// `--emit-osdi`: a directory of finished `.osdi` libraries shared by every
+/// work directory (`vera-osdi` in Zig's global cache); null builds always.
+artifact_cache: ?[]const u8 = null,
 /// `--dyn`: the `dyn` module root an `--emit-so` library exports through.
 dyn: ?[]const u8 = null,
 zig_exe: []const u8 = "zig",
+/// `--zig-backend=`: the backend every `zig` child builds with; null is
+/// `Backend.auto` for the optimize mode.
+zig_backend: ?Backend = null,
 optimize: std.lang.Optimize = .fast,
 debug_info: bool = false,
 jac_f32: bool = false,
@@ -90,13 +99,19 @@ check_pause: std.Io.Duration = .zero,
 /// borrowed.
 overlays: []const Overlay = &.{},
 
+/// The `zig` backends (`link.Backend`).
+pub const Backend = @import("link").Backend;
 /// `--sim=`: the language family.
 pub const Sim = enum { verilog_ams, verilog_a, verilog };
 /// §9.4's display modes.
-pub const Display = enum { record, drop, emit };
+pub const Display = codegen.Display;
 /// One `--param NAME=VALUE`: its text (a string parameter's value) and the
 /// number, NaN when the text is not one.
 pub const Override = struct { name: []const u8, text: []const u8, value: f64 };
+
+/// `--emit-verilog`: `--digital-pins` (a file of port names when one exists,
+/// else the list), `--power-pins`, `--vdd=`.
+pub const Verilog = struct { digital_pins: ?[]const u8 = null, power_pins: bool = false, vdd: f64 = 1.8 };
 
 /// One file's bytes as an editor holds them.
 pub const Overlay = struct { path: []const u8, bytes: []const u8 };

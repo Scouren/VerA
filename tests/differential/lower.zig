@@ -25,7 +25,10 @@
 //! The old tables are read as the new side writes them: the rows of an
 //! instance `elab.rulings` `drops` (an unselected generate arm, §6.6.2)
 //! are left out, and an array's per-element held rows (`held x[0]`) are
-//! the one row `held x`.
+//! the one row `held x`. An old `held $rng.<k>.seed`/`.ready` pair, the
+//! §9.13 seed of a constant-seeded call site, is left out: the new device
+//! keeps that state per call site (`codegen/zig/random.zig`), and
+//! diff-codegen compares it.
 //! A codes or tables disagreement the LRM settles for the new side is a
 //! line of `lower.rulings` (`settle.Rulings`), whose expected result is
 //! the new side's codes, comma-separated, or its tables' difference:
@@ -37,6 +40,8 @@
 //! `-Dlower-filter=<a|b|...>` runs only the fixtures whose path holds one of them.
 //! `-Dlower-why` prints `LISTED <path> <reason>` for each fixture
 //! `lower.xfail` names that still differs: less the first word, the list's lines.
+//! A fixture's `//! discipline-resolution detail` sets Annex F.2.2 on both
+//! sides.
 //! No LRM clause: this checks VerA's rewrite against VerA.
 //!
 //! Contents:
@@ -265,7 +270,8 @@ fn checkFixture(arena: std.mem.Allocator, io: Io, rel: []const u8, show: bool, r
     };
     const text = try arena.dupeSentinel(u8, pp.text, 0);
     const builtins: u32 = frontend.annex_e.spice_module_count + pp.netlist_modules;
-    const old = (try oldSide(arena, pp, bag, &.{ dir, include }, files)) orelse return .old_refused;
+    const detail = settle.detailMode(source);
+    const old = (try oldSide(arena, pp, bag, &.{ dir, include }, files, detail)) orelse return .old_refused;
 
     const gpa = std.heap.smp_allocator;
     var tree = try vams.Ast.parse(gpa, text, .{ .keywords = .vams_2023 });
@@ -298,7 +304,7 @@ fn checkFixture(arena: std.mem.Allocator, io: Io, rel: []const u8, show: bool, r
     const file = try zcu.addFile(path, vir, @min(builtins, modules));
     zcu.files.items(.decl_files)[@backingInt(file)] = try declFiles(arena, &vir, old);
     zcu.files.items(.annex_d_included)[@backingInt(file)] = old.annex_d_included;
-    try Sema.elaborate(&zcu, .{ .roots = .first });
+    try Sema.elaborate(&zcu, .{ .roots = .first, .discipline_resolution = if (detail) .detail else .basic });
     const elab_failed = hasError(&zcu, &vir);
     var analysis: ?Sema.Analysis = if (elab_failed or zcu.instances.len == 0) null else try Sema.analyze(&zcu);
     // A data file is answered as the old side reads one: each include
@@ -392,7 +398,7 @@ fn hasError(zcu: *const Zcu, vir: *const vams.Vir) bool {
 
 /// The old analog route up to `Lower.lower`, as `Compilation/analyze.zig`
 /// runs it: null when a stage before lowering refuses the source.
-fn oldSide(arena: std.mem.Allocator, pp: frontend.preprocessor.Output, bag: *diag.Bag, include_dirs: []const []const u8, files: *frontend.Files) !?Old {
+fn oldSide(arena: std.mem.Allocator, pp: frontend.preprocessor.Output, bag: *diag.Bag, include_dirs: []const []const u8, files: *frontend.Files, detail: bool) !?Old {
     const std_defs = true;
     var tokens = try frontend.lexer.tokenize(arena, pp.text, try frontend.prelude.preludeTokens(std_defs));
     const starts = tokens.items(.start);
@@ -425,6 +431,7 @@ fn oldSide(arena: std.mem.Allocator, pp: frontend.preprocessor.Output, bag: *dia
         .directives = pp.directives,
         .include_dirs = include_dirs,
         .files = files,
+        .discipline_resolution = if (detail) .detail else .basic,
     }) catch |e| switch (e) {
         error.OutOfMemory => return e,
         error.NoModule, error.DiagnosticsReported => null,
@@ -469,11 +476,17 @@ fn declFiles(arena: std.mem.Allocator, vir: *const vams.Vir, old: Old) ![]const 
     return out;
 }
 
-/// `codes` less elaboration's, sorted and deduplicated.
+/// The old side's codegen-stage codes the new Sema raises (it alone has the
+/// call's source and reason; `stages.zig` keeps the old attribution):
+/// diff-comp holds their text and place, so diff-lower leaves them out.
+const codegen_in_sema = [_][]const u8{ "W0852", "W0853", "W0854" };
+
+/// `codes` less elaboration's and `codegen_in_sema`, sorted and deduplicated.
 fn lowerCodes(arena: std.mem.Allocator, codes: []const []const u8) ![]const []const u8 {
     var keep: std.ArrayList([]const u8) = .empty;
     outer: for (codes) |c| {
         for (elab_codes) |e| if (std.mem.eql(u8, c, e)) continue :outer;
+        for (codegen_in_sema) |e| if (std.mem.eql(u8, c, e)) continue :outer;
         try keep.append(arena, c);
     }
     return setOf(arena, keep.items);

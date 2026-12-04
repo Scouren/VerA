@@ -85,7 +85,8 @@ pub fn residualError(comptime D: type) ?[]const u8 {
 /// process, because both clauses tie the task to the accepted point, which
 /// is when a host calls it); `displayPass` comes with it (§9.4.1/§9.5.9);
 /// `fileIo` (an instance's `FileIo`) and `deinitInstance` come together;
-/// `say_sites` and `say` come together; and
+/// `say_sites` and `say` come together, a site's `ints` empty or `nargs`
+/// long; and
 /// `status_sites` comes with its two `Instance` fields.
 pub fn displayError(comptime D: type) ?[]const u8 {
     const name = @typeName(D);
@@ -108,6 +109,8 @@ pub fn displayError(comptime D: type) ?[]const u8 {
         return name ++ ": say_sites and say come together";
     if (@hasDecl(D, "say")) {
         if (shape.arrayError(D, "say_sites", display_records.SaySite)) |m| return m;
+        for (D.say_sites) |site| if (site.ints.len != 0 and site.ints.len != site.nargs)
+            return name ++ ".say_sites: a site's ints is empty or one flag per value";
         if (shape.genericError(D, "say", 6, "fn (comptime S: type, *const [n_u]S.V, *const Model, InstancePtr, SimState, *contract.Say) void")) |m| return m;
     }
     if (@hasDecl(D, "status_sites")) {
@@ -115,6 +118,8 @@ pub fn displayError(comptime D: type) ?[]const u8 {
             return name ++ ".status_sites must be an array of contract.StatusSite";
         if (@FieldType(D.Instance, "vera_status__") != u32 or @FieldType(D.Instance, "vera_status_args__") != [4]f64)
             return name ++ ".status_sites needs Instance.vera_status__: u32 and vera_status_args__: [4]f64";
+        for (D.status_sites) |site| if (site.ints.len > 4)
+            return name ++ ".status_sites: a site's ints flags at most its 4 arguments";
     }
     return null;
 }

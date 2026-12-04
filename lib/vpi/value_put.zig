@@ -156,9 +156,30 @@ pub export fn vpi_put_value(obj: abi.vpiHandle, value_p: ?*Value, time_p: ?*cons
             return null;
         }
         const st = session.s.state orelse return engineFail();
-        if (t.rows.items(.class)[r] == .slot) st.trigger(t.rows.items(.payload)[r]) catch return engineFail();
+        switch (t.rows.items(.class)[r]) {
+            .slot => st.trigger(t.rows.items(.payload)[r]) catch return engineFail(),
+            // A source reference `a[e]`: the element `e` selects now.
+            .expr => {
+                var scratch: std.heap.ArenaAllocator = .init(session.s.gpa);
+                defer scratch.deinit();
+                const ix = std_sim.eval.eval(st, scratch.allocator(), t.rows.items(.payload)[r]) catch return engineFail();
+                if (ix.hasUnknown()) return null; // an unknown index selects no event
+                const want: i64 = @as(i32, @bitCast(@as(u32, @truncate(ix.values()[0]))));
+                const array = t.edgeTo(o, @intCast(user.vpiParent));
+                for (t.listOf(array, @intCast(user.vpiNamedEvent))) |m| {
+                    const c = t.edgeTo(m, @intCast(user.vpiIndex));
+                    if (c == .none or t.rows.items(.class)[@backingInt(c)] != .constant) continue;
+                    const k = t.consts[t.rows.items(.payload)[@backingInt(c)]];
+                    if (@as(i32, @bitCast(@as(u32, @truncate(t.const_words[k.words.start])))) != want) continue;
+                    if (t.rows.items(.class)[@backingInt(m)] == .slot) st.trigger(t.rows.items(.payload)[@backingInt(m)]) catch return engineFail();
+                    break;
+                }
+            },
+            else => {}, // else: no storage of its own
+        }
         return null;
     }
+    if (vtype == user.vpiUdp) return putUdp(t, o, value_p, mode);
     const class = t.rows.items(.class)[r];
     if (class != .slot and class != .select) {
         status.fail("NOVALUE", "vpi_put_value: `{s}` has no value this process holds", .{property.fullName(&name_buf, t, o)});
@@ -372,6 +393,45 @@ fn prune() void {
 
 /// One put's planes, reused (§12.30 copies the value; no put keeps it).
 var put_buf: std.ArrayList(u64) = .empty;
+
+/// IEEE 1364-2005 §27.32 a sequential UDP instance takes a put with no
+/// delay (old `putUdp`); a combinational one, an instance array (several
+/// drivers) or a delayed put is refused.
+fn putUdp(t: *const Table, o: Table.Obj, value_p: ?*const Value, mode: c_int) abi.vpiHandle {
+    var buf: [property.name_buf_len]u8 = undefined;
+    const st = session.s.state orelse return engineFail();
+    const r = @backingInt(o);
+    if (t.rows.items(.class)[r] != .driver) return engineFail();
+    if ((t.propOf(o, Table.k.drivers) orelse 1) != 1) {
+        status.fail("NOPUT", "vpi_put_value: `{s}` is an instance array; put onto one element", .{property.fullName(&buf, t, o)});
+        return null;
+    }
+    const at = t.rows.items(.payload)[r];
+    if (!st.p.drivers[at].source.udp.sequential) {
+        status.fail("NOPUT", "vpi_put_value: `{s}` is a combinational UDP, and only a sequential UDP takes a put", .{property.fullName(&buf, t, o)});
+        return null;
+    }
+    if (mode != user.vpiNoDelay) {
+        status.fail("NOPUT", "vpi_put_value: a sequential UDP is set with vpiNoDelay; a delayed put onto one is not implemented", .{});
+        return null;
+    }
+    const v = value_p orelse {
+        status.fail("BADVALUE", "vpi_put_value: value_p is NULL", .{});
+        return null;
+    };
+    var planes: [2]u64 = undefined;
+    toPlanes(v, 1, &planes) catch return null;
+    // §8.1.4: a UDP's output is 0, 1 or x.
+    const bit: Bit = switch ((planes[0] & 1) | (planes[1] & 1) << 1) {
+        0 => .zero,
+        1 => .one,
+        else => .x,
+    };
+    var scratch: std.heap.ArenaAllocator = .init(session.s.gpa);
+    defer scratch.deinit();
+    std_sim.resolve.putUdp(st, scratch.allocator(), at, bit) catch return engineFail();
+    return null;
+}
 
 fn oom() abi.vpiHandle {
     status.fail("NOMEM", "vpi_put_value: out of memory", .{});

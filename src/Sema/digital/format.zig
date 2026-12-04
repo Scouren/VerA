@@ -42,7 +42,7 @@ pub fn show(l: *Lower, call: Inst.Index, args: []const Inst.Ref, sh: Show, pc: u
         const at = all.len - args.len + arg; // the format's argument position
         if (only_first and arg != 0) return l.refuse("a $sformat argument its format leaves over");
         if (only_first and (e.toIndex() == null or Lower.tag(vir, e.toIndex().?) != .str)) {
-            try pieces.append(l.a, try dynamic(l, args, pc));
+            try pieces.append(l.a, try dynamic(l, call, at, args, pc));
             break;
         }
         const ei = e.toIndex() orelse {
@@ -144,12 +144,14 @@ fn cellName(l: *Lower) Error![]const u8 {
 
 /// A `$sformat` format that is no literal: read at each call, its
 /// arguments' rows (and, for `%v`, nets) beside it.
-fn dynamic(l: *Lower, args: []const Inst.Ref, pc: u32) Error!u32 {
+fn dynamic(l: *Lower, call: Inst.Index, at: usize, args: []const Inst.Ref, pc: u32) Error!u32 {
     var rows: std.ArrayList(u32) = .empty;
     var nets: std.ArrayList(u32) = .empty;
-    for (args[1..]) |v| {
+    const sites: u32 = @intCast(l.b.arg_sites.items.len);
+    for (args[1..], 1..) |v, k| {
         try rows.append(l.a, if (v == .none) none else try expr.selfOrReal(l, v));
         try nets.append(l.a, if (v == .none) none else try netOf(l, v));
+        try l.b.arg_sites.append(l.a, l.argSite(l.frame, call, at + k));
     }
     const d = try l.b.extraOf(Program.Dynamic{
         .format = try expr.self_(l, args[0], 0),
@@ -157,6 +159,7 @@ fn dynamic(l: *Lower, args: []const Inst.Ref, pc: u32) Error!u32 {
         .nets = try l.b.listOf(nets.items),
         .pc = pc,
         .lib = try l.b.string(try cellName(l)),
+        .sites = sites,
     });
     return add(l, .{ .kind = .dynamic, .a = d });
 }

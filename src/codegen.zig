@@ -16,10 +16,10 @@
 //! Cites: VAMS-2023 §5.6 and §5.6.1.3 (a contribution is a float unit).
 //!
 //! Contents:
-//! - `pub const zig`: the Zig backend; `pub const bench`: the analog testbench backend; `pub const digital_next`: the `.v` backends; `pub const rtlil`: the RTLIL backend; `pub const vpi`: the VPI object model; `pub const examples`: hand-built devices (test support)
+//! - `pub const zig`: the Zig backend; `pub const bench`: the analog testbench backend; `pub const digital_next`: the `.v` backends; `pub const rtlil`: the RTLIL backend; `pub const behavioural`: the `--emit-verilog` backend; `pub const vpi`: the VPI object model; `pub const examples`: hand-built devices (test support)
 //! - `pub const Backend = enum { zig }`
-//! - `pub const Input = struct`, `pub const Options = struct`
-//! - `pub const Result = union(enum) { ok: link.Output, fail: []u8 }`, `Result.deinit`
+//! - `pub const Input = struct`, `pub const Options = struct`, `pub const Display = enum { record, drop, emit }`, `pub const Facts = struct`
+//! - `pub const Result = union(enum) { ok: link.Output, fail: Failure }`, `Result.deinit`, `pub const Failure`
 //! - `pub fn generate(gpa: Allocator, backend: Backend, in: Input, options: Options) Allocator.Error!Result`
 //! - `pub fn floatRoots(arena: Allocator, air: *const Air, device: *const Air.Device) Allocator.Error![]Air.Float.Root`
 
@@ -29,6 +29,7 @@ const Allocator = std.mem.Allocator;
 const Air = @import("air");
 const InternPool = @import("intern_pool");
 const link = @import("link");
+const Diag = @import("vams").Diag;
 /// The Zig backend.
 pub const zig = @import("codegen/zig.zig");
 /// Hand-built devices for shapes Sema does not lower yet (test support).
@@ -39,6 +40,8 @@ pub const bench = @import("codegen/bench.zig");
 pub const rtlil = @import("codegen/rtlil.zig");
 /// The `.v` backends over `std_sim.Program` (`--emit-exe` today).
 pub const digital_next = @import("codegen/digital_next.zig");
+/// The `--emit-verilog` backend: a behavioural IEEE 1364 module of a device.
+pub const behavioural = @import("codegen/behavioural.zig");
 /// A lowered design's VPI object model (`vpi_table`), for `src/vpi_host.zig`.
 pub const vpi = @import("codegen/vpi.zig");
 
@@ -60,25 +63,52 @@ pub const Options = struct {
     /// Every unit strict, whatever the verdict: the oracle's bit-identity
     /// mode (docs/rewrite/codegen.md, oracle step 3).
     strict: bool = false,
+    /// §9.4 what becomes of the display tasks.
+    display: Display = .record,
+    /// `--jac-f32`: the device declares that its derivative half may be f32.
+    jac_f32: bool = false,
+    /// `--jac-f32-host`: and that a host should take it on its CPU path too.
+    jac_f32_host: bool = false,
+    /// Filled on `.ok`: what the caller's host must know of the device.
+    facts: ?*Facts = null,
     /// Clause 12: the device publishes its contribution rows and each
     /// instance's share of a shared one (`zig/vpi.zig`), for the VPI host.
     vpi_contribs: bool = false,
 };
 
+/// What `generate` learnt of a device that a host format must carry.
+pub const Facts = struct {
+    /// §4.6.4.6 two noise rows share one generator (correlated noise).
+    shared_noise: bool = false,
+};
+
+/// §9.4's modes: the device's `say` records the prints, nothing does, or
+/// the device performs them itself (`display`).
+pub const Display = enum { record, drop, emit };
+
 /// A device's text, or why the backend cannot write it yet. Both payloads
 /// are the `gpa`'s passed to `generate`; free with `deinit`.
 pub const Result = union(enum) {
     ok: link.Output,
-    fail: []u8,
+    fail: Failure,
 
     /// Frees the payload.
     pub fn deinit(r: *Result, gpa: Allocator) void {
         switch (r.*) {
             .ok => |o| gpa.free(o.text),
-            .fail => |m| gpa.free(m),
+            .fail => |f| gpa.free(f.msg),
         }
         r.* = undefined;
     }
+};
+
+/// Why the backend refused: its words, and, for a refusal the catalogue
+/// names, the code and the instruction it is about (`Analysis.srcs`
+/// locates it).
+pub const Failure = struct {
+    msg: []u8,
+    code: ?Diag.Code = null,
+    inst: ?Air.Inst.Index = null,
 };
 
 /// Writes `in`'s device with `backend`.
@@ -121,6 +151,7 @@ test {
     _ = zig;
     _ = bench;
     _ = digital_next;
+    _ = behavioural;
     _ = vpi;
     _ = @import("codegen/test.zig");
 }

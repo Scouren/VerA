@@ -20,7 +20,10 @@ pub fn main(init: std.process.Init) !void {
     const source = try std.Io.Dir.cwd().readFileAlloc(init.io, args[1], arena, .limited(1 << 26));
     const dirs = [_][]const u8{ std.fs.path.dirname(args[1]).?, args[2] };
     switch (try sides.new(init.gpa, arena, init.io, args[1], source, &dirs)) {
-        .refused => return error.NewSideRefused,
+        .refused => |why| {
+            std.debug.print("codegen refused: {s}\n", .{why});
+            return error.NewSideRefused;
+        },
         .fail => |why| {
             std.debug.print("codegen: {s}\n", .{why});
             return error.CodegenFailed;

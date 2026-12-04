@@ -182,6 +182,8 @@ pub fn ix(comptime name: []const u8) usize {
 
 /// Index of the unknown spelled `name` in `u_names`, or null.
 pub fn uIndex(comptime name: []const u8) ?usize {
+    // A comparison per unknown, each a loop over the name's bytes.
+    @setEvalBranchQuota(1000 + 100 * u_names.len * (name.len + 1));
     for (u_names, 0..) |u, i| if (std.mem.eql(u8, u, name)) return i;
     return null;
 }

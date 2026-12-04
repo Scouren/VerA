@@ -66,13 +66,16 @@ fn caseFrom(s: *Sema, b: *Block, subject: Sema.Value, arms: []const Inst.Arm, de
         hit = if (hit) |h| try expr.binOp(s, b, .logor, h, eq) else eq;
     }
     const rt: u32 = @intFromBool(!op.isStatic(s, hit orelse .fromIntern(.zero), 0));
+    const ps: u32 = @intFromBool(op.isParamStatic(s, hit orelse .fromIntern(.zero), 0));
     var then_b = b.child();
     then_b.conditional += 1;
     then_b.runtime += rt;
+    then_b.param_static += ps;
     try control.body(s, &then_b, arm.body);
     var else_b = b.child();
     else_b.conditional += 1;
     else_b.runtime += rt;
+    else_b.param_static += ps;
     try caseFrom(s, &else_b, subject, arms, default, at + 1, kind);
     try control.ifElse(s, b, hit orelse .fromIntern(.zero), &then_b, &else_b);
 }

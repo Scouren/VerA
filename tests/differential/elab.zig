@@ -25,6 +25,7 @@
 //! A fixture the old front end refuses (preprocess, parse, the §3.7 and
 //! §8.1.1 rules) or the new parser refuses is skipped and counted; a `.v`
 //! the old digital route refuses is compared on nothing and counted.
+//! `-Delab-filter=<a|b|...>` runs only the fixtures whose path holds one of them.
 //! Not compared (elab.md checks 2-4): an analog instance's parameter values
 //! (the old flatten keeps them as unfolded expressions; `Lowered.params`
 //! needs lowering), net disciplines (the old `signal_disciplines` and
@@ -44,6 +45,7 @@ const diag = @import("diag");
 const elab = @import("elab");
 const sim = @import("sim");
 const options = @import("repo_env");
+const filter = @import("rewrite_options").elab_filter;
 const settle = @import("settle.zig");
 const Zcu = sema.Zcu;
 const Sema = sema.Sema;
@@ -98,6 +100,12 @@ fn runAll() !void {
     }
 
     var rulings = try settle.Rulings.read(arena, io, options.repoRoot(), "elab");
+    // A ruling on a fixture the filter leaves out is not stale.
+    var nth = rulings.map.count();
+    while (filter.len != 0 and nth != 0) {
+        nth -= 1;
+        if (!named(rulings.map.keys()[nth])) rulings.map.orderedRemoveAt(nth);
+    }
     var later: settle.Later = .{ .arena = arena };
     const fixtures = try collect(arena, io);
     var tally: Tally = .{};
@@ -107,6 +115,7 @@ fn runAll() !void {
     var per: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
     defer per.deinit();
     for (fixtures) |rel| {
+        if (filter.len != 0 and !named(rel)) continue;
         _ = per.reset(.retain_capacity);
         const v = switch (try checkFixture(per.allocator(), io, rel, &rulings, &later)) {
             .old_refused => {
@@ -139,7 +148,7 @@ fn runAll() !void {
         } else tally.agreed += 1;
     }
     var it = xfail.keyIterator();
-    while (it.next()) |k| if (!seen.contains(k.*)) {
+    while (it.next()) |k| if (!seen.contains(k.*) and (filter.len == 0 or named(k.*))) {
         tally.failed += 1;
         try out.writer.print("STALE {s}: elab.xfail names a fixture that was not compared\n", .{k.*});
     };
@@ -156,6 +165,13 @@ fn refusedLater(source: []const u8, old: []const []const u8, new: []const []cons
     if (!std.mem.startsWith(u8, source, "//! reject") and std.mem.find(u8, source, "\n//! reject") == null) return false;
     for (old) |c| if (c[0] == 'E') return false;
     for (new) |c| if (c[0] == 'E') return true;
+    return false;
+}
+
+/// Whether `-Delab-filter`'s `|`-separated substrings name fixture `rel`.
+fn named(rel: []const u8) bool {
+    var it = std.mem.tokenizeScalar(u8, filter, '|');
+    while (it.next()) |part| if (std.mem.find(u8, rel, part) != null) return true;
     return false;
 }
 
@@ -208,7 +224,7 @@ fn checkFixture(arena: std.mem.Allocator, io: Io, rel: []const u8, rulings: *set
     const old: Side = if (digital) (try oldDigital(arena, source, path, &.{ dir, include })) orelse blk: {
         // Compared on nothing, but the new side must still elaborate.
         break :blk .{ .tree = null, .codes = &.{} };
-    } else (try oldAnalog(arena, pp, bag)) orelse return .old_refused;
+    } else (try oldAnalog(arena, pp, bag, settle.detailMode(source))) orelse return .old_refused;
     // The old preprocessor's §10.2 events, as the new AstGen reads them.
     const defaults = try arena.alloc(vams.Preprocessor.events.DefaultDiscipline, pp.directives.disciplines.len);
     for (pp.directives.disciplines, defaults) |e, *d| d.* = .{
@@ -217,8 +233,9 @@ fn checkFixture(arena: std.mem.Allocator, io: Io, rel: []const u8, rulings: *set
         .discipline = e.discipline,
     };
     const directives: vams.Preprocessor.Directives = .{ .disciplines = defaults };
-    const new = (try newSide(arena, path, text, digital, builtins, directives)) orelse return .new_refused;
-    const again = (try newSide(arena, path, text, digital, builtins, directives)).?;
+    const detail = settle.detailMode(source);
+    const new = (try newSide(arena, path, text, digital, builtins, directives, detail)) orelse return .new_refused;
+    const again = (try newSide(arena, path, text, digital, builtins, directives, detail)).?;
     const refused = digital and old.tree == null;
     if (!sameLines(new.codes, again.codes) or !sameLines(new.tree.?, again.tree.?))
         return .{ .verdict = .{ .why = "determinism: two elaborations differ", .tree = false, .digital_refused = refused } };
@@ -244,7 +261,7 @@ fn checkFixture(arena: std.mem.Allocator, io: Io, rel: []const u8, rulings: *set
 
 /// The old analog route up to `elab.elaborate`, as `Compilation/analyze.zig`
 /// runs it: null when a stage before elaboration refuses the source.
-fn oldAnalog(arena: std.mem.Allocator, pp: frontend.preprocessor.Output, bag: *diag.Bag) !?Side {
+fn oldAnalog(arena: std.mem.Allocator, pp: frontend.preprocessor.Output, bag: *diag.Bag, detail: bool) !?Side {
     const std_defs = true;
     var tokens = try frontend.lexer.tokenize(arena, pp.text, try frontend.prelude.preludeTokens(std_defs));
     const starts = tokens.items(.start);
@@ -278,6 +295,7 @@ fn oldAnalog(arena: std.mem.Allocator, pp: frontend.preprocessor.Output, bag: *d
         .tok_starts = starts,
         .bag = bag,
         .default_disciplines = pp.directives.disciplines,
+        .discipline_resolution = if (detail) .detail else .basic,
     }) catch |e| switch (e) {
         error.OutOfMemory => return e,
         // No module: the old elaboration stops before its checks, so it
@@ -387,7 +405,7 @@ fn paramsDiffer(arena: std.mem.Allocator, old: *const std.StringHashMapUnmanaged
 
 /// The new side: parse, AstGen, elaborate. Null when the new parser
 /// refuses the text.
-fn newSide(arena: std.mem.Allocator, path: []const u8, text: [:0]const u8, digital: bool, builtins: u32, directives: vams.Preprocessor.Directives) !?Side {
+fn newSide(arena: std.mem.Allocator, path: []const u8, text: [:0]const u8, digital: bool, builtins: u32, directives: vams.Preprocessor.Directives, detail: bool) !?Side {
     const gpa = std.heap.smp_allocator;
     var tree = try vams.Ast.parse(gpa, text, .{ .keywords = if (digital) .v1364_2005 else .vams_2023 });
     defer tree.deinit(gpa);
@@ -399,7 +417,7 @@ fn newSide(arena: std.mem.Allocator, path: []const u8, text: [:0]const u8, digit
     var modules: u32 = 0;
     for (vir.decls()) |d| modules += @intFromBool(d.kind == .module);
     _ = try zcu.addFile(path, vir, @min(builtins, modules));
-    try Sema.elaborate(&zcu, .{ .roots = if (digital) .all else .first });
+    try Sema.elaborate(&zcu, .{ .roots = if (digital) .all else .first, .discipline_resolution = if (detail) .detail else .basic });
     var lines: std.ArrayList([]const u8) = .empty;
     for (0..zcu.instances.len) |k| {
         const d = zcu.instances.items(.module)[k];

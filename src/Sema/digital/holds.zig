@@ -18,6 +18,7 @@ const digital = @import("../digital.zig");
 const expr = @import("expr.zig");
 const place = @import("place.zig");
 const nets = @import("nets.zig");
+const vpi = @import("vpi.zig");
 const Lower = digital.Lower;
 const Error = digital.Error;
 const none = digital.none;
@@ -57,12 +58,14 @@ pub fn statement(l: *Lower, i: Inst.Index) Error!void {
             if (!force and t.net) return l.reject(l.frame, x, net_assign);
             lo -= widthOf(t);
             try override(l, t, value, force, lo, of);
+            try vpi.site(l, .stmt_done, i, @intCast(l.b.p.insts.len - 1));
         }
         return;
     }
     const t = try target(l, lhs);
     if (!force and t.net) return l.reject(l.frame, lhs, net_assign);
     try override(l, t, value, force, 0, 0);
+    try vpi.site(l, .stmt_done, i, @intCast(l.b.p.insts.len - 1));
 }
 
 // ---- private ----

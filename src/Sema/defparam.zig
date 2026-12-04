@@ -163,6 +163,15 @@ pub fn collect(w: *Walk, env: *Env, index: Instance.Index, file: Zcu.File.Index,
     const a = payloadOf(vir, Inst.Assign, i);
     const lhs = vir.body(a.lhs);
     if (lhs.len == 0) return;
+    // §6.3.1/§6.4 no defparam in or below a paramset instance: it is
+    // reported and overrides nothing.
+    var above = index;
+    for (0..Zcu.instances_max) |_| {
+        if (w.zcu.instances.items(.paramset)[@backingInt(above)].file != Zcu.Decl.none.file)
+            return s.fail(.E0926, file, lhs[0].toRef(), "a defparam in the hierarchy of paramset instance `{f}`", .{w.zcu.fmtPathBelowRoot(above)});
+        above = w.zcu.instances.items(.parent)[@backingInt(above)];
+        if (above == .none) break;
+    }
     var text: std.ArrayList(u8) = .empty;
     const upward = (try render(w, env, lhs[lhs.len - 1].toRef(), &text)) orelse {
         // A.9.3 `identifier [ constant_expression ]`: a path index that
@@ -174,6 +183,11 @@ pub fn collect(w: *Walk, env: *Env, index: Instance.Index, file: Zcu.File.Index,
     const origin: u32 = @intCast(w.origins.items.len);
     try w.origins.append(s.arena, .{ .file = file, .src = i.toRef(), .text = text.items, .writer = try std.fmt.allocPrint(s.arena, "{f}", .{w.zcu.fmtPath(index)}), .writer_instance = index });
     const value = try env.bodyValue(a.rhs);
+    // §6.3 a defparam's value is a constant expression.
+    if (!s.config.ieee1364) if (try @import("param_check.zig").stateRead(s, vir, a.rhs)) |what| {
+        w.origins.items[origin].used = true;
+        return s.fail(.E0363, file, i.toRef(), "`{s}` reads `{s}`", .{ text.items, what.name });
+    };
     const dot = std.mem.findScalarLast(u8, text.items, '.');
     const param = if (dot) |d| text.items[d + 1 ..] else text.items;
     var rel = if (dot) |d| text.items[0..d] else "";

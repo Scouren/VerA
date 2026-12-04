@@ -23,6 +23,7 @@
 //! - `pub fn genEntries(dg: *DeclGen, w: *std.Io.Writer) DeclGen.Error!void`
 //! - `pub fn genSetupInstance(dg: *DeclGen, w: *std.Io.Writer) DeclGen.Error!void`
 //! - `pub fn record(f: *Function, inst: Air.Inst.Index) DeclGen.Error!void`
+//! - `pub fn discard(f: *Function, inst: Air.Inst.Index) DeclGen.Error!void`
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -49,6 +50,9 @@ pub const Site = struct {
     fmt: []const u8,
     file: []const u8,
     line: u32,
+    /// Which of the first `arg_max` numeric arguments are integers
+    /// (`contract.StatusSite.ints`): latched as an i64's bits.
+    ints: []const bool,
 };
 
 /// Whether the device reports any §9.7.3 status: without one, no `Instance`
@@ -60,6 +64,10 @@ pub fn hasStatus(dg: *const DeclGen) bool {
 /// Fills `dg.status_sites`: every `$fatal`/`$error` row of `Device.displays`,
 /// in source order.
 pub fn plan(dg: *DeclGen) Error!void {
+    // A printing device reports and stops itself (`emit.zig`), as the old
+    // device's `.emit` text: no latch, so a rejected iterate's `$error` does
+    // not zero the rows of the solve.
+    if (dg.options.display == .emit) return;
     const d = dg.device;
     var sites: std.ArrayList(Site) = .empty;
     for (d.displays.items(.name), d.displays.items(.call), d.displays.items(.file), d.displays.items(.line)) |n, call, file, line| {
@@ -72,7 +80,12 @@ pub fn plan(dg: *DeclGen) Error!void {
         var fmt: std.ArrayList(u8) = .empty;
         var vals: std.ArrayList(Ref) = .empty;
         _ = try say.format(dg, messageArgs(dg, callArgs(dg.air, call)), &fmt, &vals);
-        try sites.append(dg.arena, .{ .call = call, .severity = severity, .fmt = fmt.items, .file = dg.ip.stringToSlice(file), .line = line });
+        const latched = vals.items[0..@min(vals.items.len, arg_max)];
+        const ints = try dg.arena.alloc(bool, latched.len);
+        for (ints, latched) |*int, v| int.* = Function.isInt(dg.ip, dg.air.typeOf(dg.ip, v));
+        // No integer: no flags, the table as before.
+        const any = std.mem.findScalar(bool, ints, true) != null;
+        try sites.append(dg.arena, .{ .call = call, .severity = severity, .fmt = fmt.items, .file = dg.ip.stringToSlice(file), .line = line, .ints = if (any) ints else &.{} });
     }
     dg.status_sites = sites.items;
 }
@@ -109,12 +122,20 @@ pub fn genInstanceFields(dg: *DeclGen, w: *std.Io.Writer) Error!void {
 pub fn genEntries(dg: *DeclGen, w: *std.Io.Writer) Error!void {
     if (!hasStatus(dg)) return;
     try dg.print(w, "\n/// §9.7.3 every `$fatal`/`$error` call, in source order: the first one\n/// an evaluation reaches latches `Instance.vera_status__`.\npub const status_sites = [_]contract.StatusSite{{\n", .{});
-    for (dg.status_sites) |s| try dg.print(w, "    .{{ .severity = .{s}, .fmt = \"{f}\", .file = \"{f}\", .line = {d} }},\n", .{
-        if (s.severity == .fatal) "fatal" else "@\"error\"",
-        std.zig.fmtString(s.fmt),
-        std.zig.fmtString(s.file),
-        s.line,
-    });
+    for (dg.status_sites) |s| {
+        try dg.print(w, "    .{{ .severity = .{s}, .fmt = \"{f}\", .file = \"{f}\", .line = {d}", .{
+            if (s.severity == .fatal) "fatal" else "@\"error\"",
+            std.zig.fmtString(s.fmt),
+            std.zig.fmtString(s.file),
+            s.line,
+        });
+        if (s.ints.len != 0) {
+            try dg.print(w, ", .ints = &.{{", .{});
+            for (s.ints, 0..) |int, i| try dg.print(w, "{s}{s}", .{ if (i == 0) " " else ", ", if (int) "true" else "false" });
+            try dg.print(w, " }}", .{});
+        }
+        try dg.print(w, " }},\n", .{});
+    }
     try dg.print(w, "}};\n", .{});
 }
 
@@ -141,20 +162,10 @@ pub fn record(f: *Function, inst: Air.Inst.Index) Error!void {
     const k = for (f.dg.status_sites, 0..) |s, j| {
         if (s.call == inst) break j;
     } else return; // not a status site: a plain display or file task
+    if (f.phase == .say) return discard(f, inst);
     var fmt: std.ArrayList(u8) = .empty;
     var vals: std.ArrayList(Ref) = .empty;
     _ = try say.format(f.dg, messageArgs(f.dg, callArgs(f.dg.air, inst)), &fmt, &vals);
-    if (f.phase == .say) {
-        if (vals.items.len == 0) return;
-        try f.line();
-        try f.print("_ = .{{", .{});
-        for (vals.items, 0..) |v, i| {
-            try f.print("{s}", .{if (i == 0) " " else ", "});
-            if (f.isIntRef(v)) try f.int(v) else try f.real(v);
-        }
-        try f.print(" }};", .{});
-        return;
-    }
     try f.line();
     try f.print("if (st__ == 0) {{ st__ = {d}; sa__ = .{{", .{contract.statusCode(f.dg.status_sites[k].severity, k)});
     for (0..arg_max) |i| {
@@ -165,9 +176,9 @@ pub fn record(f: *Function, inst: Air.Inst.Index) Error!void {
         }
         const v = vals.items[i];
         if (f.isIntRef(v)) {
-            try f.print("@as(f64, @floatFromInt(", .{});
+            try f.print("@as(f64, @bitCast(@as(i64, ", .{});
             try f.int(v);
-            try f.print("))", .{});
+            try f.print(")))", .{});
         } else {
             try f.print("(", .{});
             try f.real(v);
@@ -175,6 +186,25 @@ pub fn record(f: *Function, inst: Air.Inst.Index) Error!void {
         }
     }
     try f.print(" }}; }}", .{});
+}
+
+/// Reads `$fatal`/`$error` call `inst`'s message operands and drops them:
+/// `Liveness.effect` keeps them alive in a body that neither latches nor
+/// prints them (a recording device's `say`, a printing device's `core`).
+// ponytail: the operands are computed and dropped; a mode-aware
+// `Liveness.effect` if a testbench's eval time ever matters.
+pub fn discard(f: *Function, inst: Air.Inst.Index) Error!void {
+    var fmt: std.ArrayList(u8) = .empty;
+    var vals: std.ArrayList(Ref) = .empty;
+    _ = try say.format(f.dg, messageArgs(f.dg, callArgs(f.dg.air, inst)), &fmt, &vals);
+    if (vals.items.len == 0) return;
+    try f.line();
+    try f.print("_ = .{{", .{});
+    for (vals.items, 0..) |v, i| {
+        try f.print("{s}", .{if (i == 0) " " else ", "});
+        if (f.isIntRef(v)) try f.int(v) else try f.real(v);
+    }
+    try f.print(" }};", .{});
 }
 
 // ---- private ----

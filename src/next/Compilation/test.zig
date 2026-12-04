@@ -14,6 +14,7 @@ const Air = @import("air");
 const codegen = @import("codegen");
 const Compilation = @import("../Compilation.zig");
 const backend = @import("backend.zig");
+const frontend = @import("frontend.zig");
 
 const resistor =
     \\`include "disciplines.vams"
@@ -98,6 +99,147 @@ test "--emit-zig through the spine is the stages chained by hand, byte for byte"
     try std.testing.expect(std.mem.find(u8, got, "module res") == null);
 }
 
+test "§9.4 W0850 names each task the requested device drops, and no other" {
+    // Oracle: the old compiler's table of the same name (src/Compilation.zig),
+    // its sources and its counts.
+    const strobe =
+        \\`include "disciplines.vams"
+        \\module d(p, n); inout p, n; electrical p, n;
+        \\  analog begin
+        \\    I(p, n) <+ V(p, n);
+        \\    $strobe("v=%g", V(p, n));
+        \\  end
+        \\endmodule
+        \\
+    ;
+    const monitor =
+        \\`include "disciplines.vams"
+        \\module d(p, n); inout p, n; electrical p, n;
+        \\  analog begin
+        \\    I(p, n) <+ V(p, n);
+        \\    $monitor("%g", V(p));
+        \\  end
+        \\endmodule
+        \\
+    ;
+    const severity =
+        \\`include "disciplines.vams"
+        \\module d(p, n); inout p, n; electrical p, n;
+        \\  analog begin
+        \\    if (V(p, n) > 1.0) $error("v=%g", V(p, n));
+        \\    I(p, n) <+ V(p, n);
+        \\  end
+        \\endmodule
+        \\
+    ;
+    const file =
+        \\`include "disciplines.vams"
+        \\module d(p, n); inout p, n; electrical p, n;
+        \\  integer fd;
+        \\  analog begin
+        \\    fd = $fopen("vera_never_written.dat");
+        \\    I(p, n) <+ V(p, n);
+        \\  end
+        \\endmodule
+        \\
+    ;
+    const Row = struct { usize, []const u8, codegen.Display, []const u8 };
+    const rows = [_]Row{
+        .{ 1, strobe, .drop, "`$strobe`" },
+        .{ 0, strobe, .drop, "records" },
+        .{ 0, strobe, .record, "" },
+        .{ 1, monitor, .record, "records the printing tasks" },
+        .{ 0, strobe, .emit, "" },
+        .{ 0, monitor, .emit, "" },
+        // §9.7.3: the status channel, whatever the mode.
+        .{ 0, severity, .drop, "" },
+        .{ 0, severity, .record, "" },
+        // §9.5.1: no file table, the zero descriptor.
+        .{ 1, file, .drop, "zero descriptor" },
+        .{ 1, file, .record, "zero descriptor" },
+        .{ 0, file, .emit, "" },
+    };
+    for (rows) |r| {
+        const want, const src, const mode, const needle = r;
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        var paths: std.heap.ArenaAllocator = .init(std.testing.allocator);
+        defer paths.deinit();
+        const comp = try compileText(paths.allocator(), &tmp, "d.va", src, .{ .display = mode });
+        defer comp.destroy();
+        var errors = try comp.getAllErrors();
+        defer errors.deinit(std.testing.allocator);
+        try std.testing.expect(!errors.failed());
+        var n: usize = 0;
+        for (errors.messages()) |i| {
+            const m = errors.message(i);
+            if (m.tag.code != .W0850 or std.mem.find(u8, errors.string(m.msg), needle) == null) continue;
+            n += 1;
+            // The caret is the task's name.
+            try std.testing.expectEqual('$', src[m.loc.start]);
+        }
+        errdefer std.debug.print("{t} `{s}`:\n{s}", .{ mode, needle, src });
+        try std.testing.expectEqual(want, n);
+    }
+}
+
+test "--display and --jac-f32 reach the device text" {
+    // Oracle: §9.4 a `.drop` device has nothing to say; the old device's two
+    // permission declarations (device/codegen/unknowns.zig).
+    const src = "`include \"disciplines.vams\"\nmodule d(p); inout p; electrical p;\n  analog begin I(p) <+ V(p); $strobe(\"v=%g\", V(p)); end\nendmodule\n";
+    for ([_]struct { Compilation.Config, bool, bool, bool }{
+        .{ .{ .target = .zig }, true, false, false },
+        .{ .{ .target = .zig, .display = .drop, .jac_f32 = true }, false, true, false },
+        .{ .{ .target = .zig, .jac_f32_host = true }, true, true, true },
+    }) |r| {
+        const config, const say, const jac, const host = r;
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        var paths: std.heap.ArenaAllocator = .init(std.testing.allocator);
+        defer paths.deinit();
+        const comp = try compileText(paths.allocator(), &tmp, "d.va", src, config);
+        defer comp.destroy();
+        const text = comp.outputs.out.items;
+        try std.testing.expectEqual(say, std.mem.find(u8, text, "pub const say_sites") != null);
+        try std.testing.expectEqual(say, std.mem.find(u8, text, "pub fn say(") != null);
+        try std.testing.expectEqual(jac, std.mem.find(u8, text, "pub const jac_f32 = true;") != null);
+        try std.testing.expectEqual(host, std.mem.find(u8, text, "pub const jac_f32_host = true;") != null);
+    }
+}
+
+test "--emit-verilog: an RC's delay is tau·ln2, and a non-finite charge is refused by node" {
+    // Oracle: tests/beh_verilog/rc_charge.va's hand derivation (R = 1k,
+    // c = 1p: tau = R·c = 1 ns, each edge ln2 ns), the pinned lines of
+    // build/external.zig; under c = inf the charge at 0 V is NaN.
+    const src = "`include \"disciplines.vams\"\nmodule rc(a, y, vdd, vss); inout a, y, vdd, vss; electrical a, y, vdd, vss;\n" ++
+        "  parameter real c = 1p;\n  analog I(y, vss) <+ (V(y, vss) - V(a, vss)) / 1k + ddt(c * V(y, vss));\nendmodule\n";
+    for ([_]struct { []const Compilation.Config.Override, u8, []const u8 }{
+        .{ &.{}, 0, "parameter real vera_fall_y = 0.693147; // ns" },
+        .{ &.{.{ .name = "c", .text = "inf", .value = std.math.inf(f64) }}, 1, "--emit-verilog: node `y`: its delay is not finite" },
+    }) |r| {
+        const overrides, const status, const want = r;
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        var paths: std.heap.ArenaAllocator = .init(std.testing.allocator);
+        defer paths.deinit();
+        const comp = try compileText(paths.allocator(), &tmp, "rc.va", src, .{ .target = .verilog, .overrides = overrides, .verilog = .{ .digital_pins = "a,y" } });
+        defer comp.destroy();
+        try std.testing.expectEqual(status, comp.outputs.status);
+        const text = if (status == 0) comp.outputs.out.items else comp.outputs.err.items;
+        try std.testing.expect(std.mem.find(u8, text, want) != null);
+    }
+}
+
+test "§7.4.4 a testbench's `//! discipline-resolution detail` reaches Sema's option" {
+    // Oracle: the old spine's rule (src/Compilation.zig `compile`): the
+    // directive sets detail; without it the command line's mode stands.
+    const comp = try Compilation.create(std.testing.allocator, std.testing.io, .{ .paths = &.{"x.va"} });
+    defer comp.destroy();
+    try std.testing.expectEqual(.basic, frontend.disciplineResolution(comp));
+    comp.bench = try codegen.bench.Spec.parse(comp.arena(), "//! discipline-resolution detail\n//! time 0\n", null);
+    try std.testing.expectEqual(.detail, frontend.disciplineResolution(comp));
+}
+
 test "an error stops the queue and is located in the file the user wrote" {
     // Oracle: the text itself: the undeclared name sits on line 3 of the
     // source, after a 1-line `include whose expansion moves every
@@ -166,10 +308,10 @@ test "a backend that is not built is named, with not_built_status" {
     defer tmp.cleanup();
     var paths: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer paths.deinit();
-    const comp = try compileText(paths.allocator(), &tmp, "res.va", resistor, .{ .target = .verilog });
+    const comp = try compileText(paths.allocator(), &tmp, "inv.v", "module inv(input a, output y); assign y = ~a; endmodule\n", .{ .target = .osdi });
     defer comp.destroy();
     try std.testing.expectEqual(Compilation.not_built_status, comp.outputs.status);
-    try std.testing.expectEqual(Compilation.Backend.verilog, comp.outputs.not_built.?);
+    try std.testing.expectEqual(Compilation.Backend.digital_device, comp.outputs.not_built.?);
     try std.testing.expect(std.mem.find(u8, comp.outputs.err.items, "not built") != null);
 }
 
@@ -355,4 +497,37 @@ test "every --check scratch directory is its own, under -o's directory" {
     try std.testing.expectEqualStrings(out, std.fs.path.dirname(a).?);
     try std.testing.expectEqualStrings(out, std.fs.path.dirname(b).?);
     try Io.Dir.cwd().access(std.testing.io, a, .{});
+}
+
+test "§3.6.1/§3.13 the per-file nature rules are judged through the driver, annex D's only when included" {
+    // Oracle: the fixtures va/ch03_data_types duplicate_nature_name,
+    // duplicate_access_name, nature_discipline_namespace_collision and the
+    // VD-096 pair annex_d_access_v_{included_rejected,without_include}
+    // (each `//! reject-only` code, or none); the old driver refuses each.
+    const gpa = std.testing.allocator;
+    const nat = "nature a; units=\"V\"; access=Xa; abstol=1u; endnature\n";
+    const cases = [_]struct { src: []const u8, code: ?vams.Diag.Code }{
+        .{ .src = nat ++ nat ++ "module m; endmodule\n", .code = .E0342 },
+        .{ .src = nat ++ "nature b; units=\"A\"; access=Xa; abstol=1p; endnature\nmodule m; endmodule\n", .code = .E0335 },
+        .{ .src = nat ++ "discipline a; domain continuous; enddiscipline\nmodule m; endmodule\n", .code = .E0336 },
+        .{ .src = "`include \"disciplines.vams\"\nnature v2; units=\"V\"; access=V; abstol=1m; endnature\nmodule m; endmodule\n", .code = .E0335 },
+        .{ .src = "nature v2; units=\"V\"; access=V; abstol=1m; endnature\nmodule m; endmodule\n", .code = null },
+        .{ .src = resistor, .code = null },
+    };
+    for (cases) |c| {
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        var paths: std.heap.ArenaAllocator = .init(gpa);
+        defer paths.deinit();
+        const comp = try compileText(paths.allocator(), &tmp, "n.va", c.src, .{ .target = .lint });
+        defer comp.destroy();
+        var errors = try comp.getAllErrors();
+        defer errors.deinit(gpa);
+        const want = c.code orelse {
+            try std.testing.expect(!errors.failed());
+            continue;
+        };
+        try std.testing.expect(errors.failed());
+        try std.testing.expectEqual(want, errors.message(errors.messages()[0]).tag.code);
+    }
 }

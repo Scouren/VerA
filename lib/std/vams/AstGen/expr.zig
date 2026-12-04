@@ -51,12 +51,14 @@ pub fn lower(ag: *AstGen, scope: *Scope, node: Node.Index) Error!Inst.Ref {
         },
         .unary => {
             const operand = try lower(ag, scope, data.node);
-            return ag.addInst(unaryTag(tree.tokenTag(tree.nodeMainToken(node))), .{ .un_node = .{ .src_node = node, .operand = operand } });
+            const r = try ag.addInst(unaryTag(tree.tokenTag(tree.nodeMainToken(node))), .{ .un_node = .{ .src_node = node, .operand = operand } });
+            return opAttrs(ag, scope, r, tree.nodeMainToken(node));
         },
         .binary => binaryChain(ag, scope, node),
         .ternary => {
             const t = tree.extraData(data.node_and_extra[1], Node.Ternary);
-            return triple(ag, .ternary, node, try lower(ag, scope, data.node_and_extra[0]), try lower(ag, scope, t.then), try lower(ag, scope, t.@"else"));
+            const r = try triple(ag, .ternary, node, try lower(ag, scope, data.node_and_extra[0]), try lower(ag, scope, t.then), try lower(ag, scope, t.@"else"));
+            return opAttrs(ag, scope, r, tree.nodeMainToken(node));
         },
         .field_access => {
             const base = data.node_and_token[0];
@@ -201,6 +203,7 @@ fn binaryChain(ag: *AstGen, scope: *Scope, node: Node.Index) Error!Inst.Ref {
         const b = spine.items[k];
         const rhs = try lower(ag, scope, tree.nodeData(b).node_and_node[1]);
         acc = try bin(ag, binaryTag(tree.tokenTag(tree.nodeMainToken(b))), b, acc, rhs);
+        acc = try opAttrs(ag, scope, acc, tree.nodeMainToken(b));
     }
     return acc;
 }
@@ -233,7 +236,27 @@ fn call(ag: *AstGen, scope: *Scope, node: Node.Index) Error!Inst.Ref {
     }
     const f = try lower(ag, scope, callee);
     const args = try argRefs(ag, scope, slots);
-    return ag.addPl(.call, node, Inst.Call{ .callee = f, .args = args });
+    const r = try ag.addPl(.call, node, Inst.Call{ .callee = f, .args = args });
+    // §2.9 an attribute instance between the name and the `(` (main token).
+    const attrs = try attr_decl.prefixAttrs(ag, scope, tree.nodeMainToken(node));
+    if (attrs.len != 0) try ag.call_attrs.append(ag.arena, .{ .inst = r.toIndex().?, .attrs = attrs });
+    return r;
+}
+
+/// §2.9 the attribute instances after operator token `op` (`a + (* x *) b`),
+/// as operation `r`'s (`Vir.callAttrs`); returns `r`.
+fn opAttrs(ag: *AstGen, scope: *Scope, r: Inst.Ref, op: Ast.TokenIndex) Error!Inst.Ref {
+    const tree = ag.tree;
+    var tok = op + 1;
+    while (tree.tokenTag(tok) == .l_paren_asterisk) {
+        while (tree.tokenTag(tok) != .asterisk_r_paren and tree.tokenTag(tok) != .eof) tok += 1;
+        if (tree.tokenTag(tok) == .eof) return r;
+        tok += 1;
+    }
+    if (tok == op + 1) return r;
+    const attrs = try attr_decl.prefixAttrs(ag, scope, tok);
+    if (attrs.len != 0) try ag.call_attrs.append(ag.arena, .{ .inst = r.toIndex().?, .attrs = attrs });
+    return r;
 }
 
 fn argRefs(ag: *AstGen, scope: *Scope, slots: []const Node.OptionalIndex) Error!Vir.List(Inst.Ref) {

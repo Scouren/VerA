@@ -11,16 +11,21 @@
 //! Contents:
 //! - `pub fn ports(s: *Sema, unit: *Unit) Allocator.Error!void`
 //! - `pub fn nets(s: *Sema, unit: *Unit) Allocator.Error!void`
+//! - `pub fn implicitNets(s: *Sema, unit: *Unit) Allocator.Error!void`
 //! - `pub fn pullDrives(s: *Sema) Allocator.Error!void`
 //! - `pub fn signalFlowPorts(s: *Sema) Allocator.Error!void`
 //! - `pub fn isSignalFlow(s: *Sema, disc: InternPool.String) Allocator.Error!bool`
 //! - `pub fn inputPortOf(s: *Sema, n: Node.Index) ?[]const u8`
+//! - `pub fn tolerances(s: *Sema) Allocator.Error!void`
+//! - `pub fn nodesets(s: *Sema) Allocator.Error!void`
+//! - `pub fn noImplicitNet(s: *Sema, unit: *const Unit, name: []const u8, src: Inst.Ref) Allocator.Error!void`
 //! - `pub fn netDiscipline(s: *Sema, unit: *const Unit, first: Inst.Index) Allocator.Error!InternPool.String`
 //! - `pub fn internNode(s: *Sema, unit: *const Unit, name: []const u8, discipline: InternPool.String) Allocator.Error!Node.Index`
 //! - `pub fn appendNode(s: *Sema, name: []const u8, kind: Node.Kind, of: Node.Index, discipline: InternPool.String, instance: Air.Device.Instance) Allocator.Error!Node.Index`
 //! - `pub fn vectorRange(s: *Sema, unit: *Unit, first: Inst.Index) Allocator.Error!?[2]i64`
 //! - `pub fn indexedRange(decl_: [2]i64, base: i64, width: i64, down: bool) [2]i64`
 //! - `pub fn partOf(decl_: [2]i64, r: [2]i64) bool`
+//! - `pub fn disciplineOf(unit: *const Unit, first: Inst.Index) Vir.String`, `pub fn ownDiscipline`
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -52,6 +57,8 @@ pub fn ports(s: *Sema, unit: *Unit) Allocator.Error!void {
     const vir = unit.vir;
     for (vir.body(unit.module.ports), 0..) |p, pos| {
         if (portDecl(vir, p)) |first| {
+            // A discrete port is a host-written row (discrete.zig), no node.
+            if (std.mem.findScalar(Inst.Index, unit.discrete.items, first) != null) continue;
             try declareNet(s, unit, first);
             continue;
         }
@@ -76,31 +83,136 @@ pub fn nets(s: *Sema, unit: *Unit) Allocator.Error!void {
     const tags = vir.instructions.items(.tag);
     var child_ports: std.AutoHashMapUnmanaged(Inst.Index, void) = .empty;
     if (unit.prefix.len != 0) for (vir.body(unit.module.ports)) |p| if (portDecl(vir, p)) |d| try child_ports.put(s.arena, d, {});
+    // The old `resolveDiscipline`: a §3.6.5 implicit net is a row where the
+    // first port that declares a discipline reaches it, before this
+    // unit's own nets.
+    // ponytail: a port given its discipline only out of context
+    // (`ooc.oocDiscipline` on the old side) does not count here; add
+    // resolve.zig's Oocs lookup when a fixture needs it.
+    if (unit.prefix.len != 0) for (vir.body(unit.module.ports)) |p| {
+        const first = portDecl(vir, p) orelse continue;
+        if (disciplineOf(unit, first) == .empty) continue;
+        const n = (try implicitAbove(s, unit, first)) orelse continue;
+        try internImplicit(s, n.owner, n.name);
+    };
     for (vir.body(unit.module.body)) |i| {
         const tag = tags[@backingInt(i)];
         if (tag != .net and tag != .io) continue;
+        // Annex F.2.1 an out-of-context declaration names another scope's net.
+        if (tag == .net and payloadOf(vir, Inst.Net, i).flags.out_of_context) continue;
         const first = canonical(vir, i);
         if (unit.binds.contains(first) or child_ports.contains(first)) continue;
+        // §3.6.4 a ground node is the analog reference: a discrete net is none.
+        if (isGround(unit, first)) {
+            const d = try netDiscipline(s, unit, first);
+            if (try declaredDiscrete(s, d)) try s.fail(.E0344, unit.file, groundDecl(unit, first).toRef(), "`{s}` is of discipline `{s}`, whose domain is discrete", .{ vir.string(nameOf(vir, first)), s.zcu.intern_pool.stringToSlice(d) });
+        }
         if (std.mem.findScalar(Inst.Index, unit.discrete.items, first) != null) continue;
+        // §3.7 a `wreal` net is a real of the discrete domain: no node.
+        if (@import("discrete.zig").isWreal(unit, first)) continue;
         if (tag == .io and tags[@backingInt(first)] == .io and !hasNet(unit, first)) continue;
         try declareNet(s, unit, first);
     }
     try @import("portbind.zig").bridgeNets(s, unit.instance);
-    // §6.5.4 (IEEE 1364-2005 §4.5) a name an instance connects that no
-    // declaration names is an implicit net of this instance.
+}
+
+/// §6.5.4 (IEEE 1364-2005 §4.5) a name an instance connects that no
+/// declaration names is an implicit net of `unit`: the ones no disciplined
+/// port reached in `nets`, after every unit's nets (the old side interns
+/// them at their first read, after every declared net).
+pub fn implicitNets(s: *Sema, unit: *Unit) Allocator.Error!void {
     const zcu = s.zcu;
+    const vir = unit.vir;
     for (0..zcu.instances.len) |k| {
         if (zcu.instances.items(.parent)[k] != unit.instance) continue;
         const list = zcu.instances.items(.ports)[k];
         for (zcu.ports.items(.actual)[list.start..][0..list.len]) |actual| {
             const a = actual.toIndex() orelse continue;
-            if (tags[@backingInt(a)] != .str_ref) continue;
+            if (vir.instructions.items(.tag)[@backingInt(a)] != .str_ref) continue;
             const name = vir.string(vir.instructions.items(.data)[@backingInt(a)].str_tok.start);
-            const net = try zcu.intern_pool.getString(s.gpa, name);
-            const disc = zcu.net_discipline.get(.{ .instance = unit.instance, .net = net }) orelse .empty;
-            _ = try internNode(s, unit, try std.fmt.allocPrint(s.arena, "{s}{s}", .{ unit.prefix, name }), disc);
+            if (unit.module.stamp.flags.nettype == .none) {
+                try noImplicitNet(s, unit, name, actual);
+                continue;
+            }
+            try internImplicit(s, unit, name);
         }
     }
+}
+
+/// The row of `unit`'s implicit net `name`, with its resolved discipline.
+fn internImplicit(s: *Sema, unit: *const Unit, name: []const u8) Allocator.Error!void {
+    const zcu = s.zcu;
+    const net = try zcu.intern_pool.getString(s.gpa, name);
+    const disc = zcu.net_discipline.get(.{ .instance = unit.instance, .net = net }) orelse .empty;
+    _ = try internNode(s, unit, try std.fmt.allocPrint(s.arena, "{s}{s}", .{ unit.prefix, name }), disc);
+}
+
+/// The first `zcu.inserts` row whose bridge is instance `i`, or null.
+fn insertOf(zcu: *const Zcu, i: Zcu.Instance.Index) ?Zcu.Insert {
+    for (0..zcu.inserts.len) |k| if (zcu.inserts.items(.bridge)[k] == i) return zcu.inserts.get(k);
+    return null;
+}
+
+/// An implicit net and the unit that owns it.
+const Implicit = struct { owner: *const Unit, name: []const u8 };
+
+/// The §3.6.5 implicit net port `formal` of `unit` reaches through its
+/// ancestors' undeclared ports, or null when the chain ends at a declared
+/// net, a bridged port (§7.8.4) or the root.
+fn implicitAbove(s: *Sema, unit: *const Unit, formal: Inst.Index) Allocator.Error!?Implicit {
+    const zcu = s.zcu;
+    var u = unit;
+    var f = formal;
+    for (0..s.units.items.len) |_| {
+        if (u.prefix.len == 0) return null;
+        if (s.bridged.contains(.{ u.instance, f })) return null;
+        const parent = zcu.instances.items(.parent)[@backingInt(u.instance)];
+        const pu = for (s.units.items) |*x| {
+            if (x.instance == parent) break x;
+        } else return null;
+        const actual = if (insertOf(zcu, u.instance)) |row| inserted: {
+            // An inserted connect instance (Annex F.2.2 detail bridges every
+            // digital leaf): its lower side was bound with the parent's
+            // nets; its upper side is the bridged port's connection.
+            // ponytail: the first insert row of a merged bridge; every port it merges is on one net.
+            if (u.binds.contains(f)) return null;
+            const cu = for (s.units.items) |*x| {
+                if (x.instance == row.instance) break x;
+            } else return null;
+            if (cu.vir.instructions.items(.tag)[@backingInt(row.port)] == .instance) {
+                const conns = cu.vir.list(Inst.Arg, payloadOf(cu.vir, Inst.Instance, row.port).conns);
+                if (row.terminal >= conns.len) return null;
+                const value = cu.vir.body(conns[row.terminal].value);
+                if (value.len == 0) return null;
+                break :inserted value[value.len - 1].toRef();
+            }
+            const clist = zcu.instances.items(.ports)[@backingInt(row.instance)];
+            break :inserted for (zcu.ports.items(.formal)[clist.start..][0..clist.len], zcu.ports.items(.actual)[clist.start..][0..clist.len]) |fk, ak| {
+                if (fk == row.port) break ak;
+            } else return null;
+        } else placed: {
+            const run_ = zcu.instances.items(.ports)[@backingInt(u.instance)];
+            break :placed for (zcu.ports.items(.formal)[run_.start..][0..run_.len], zcu.ports.items(.actual)[run_.start..][0..run_.len]) |fk, ak| {
+                if (portDecl(u.vir, fk) == f) break ak;
+            } else return null;
+        };
+        const a = actual.toIndex() orelse return null;
+        const data = pu.vir.instructions.items(.data)[@backingInt(a)];
+        switch (pu.vir.instructions.items(.tag)[@backingInt(a)]) {
+            .str_ref => return .{ .owner = pu, .name = pu.vir.string(data.str_tok.start) },
+            .decl_ref => {
+                const d = canonical(pu.vir, data.decl_tok.decl);
+                const header = for (pu.vir.body(pu.module.ports)) |p| {
+                    if (portDecl(pu.vir, p) == d) break true;
+                } else false;
+                if (!header) return null;
+                u = pu;
+                f = d;
+            },
+            else => return null, // else: a select or concatenation names declared nets
+        }
+    }
+    unreachable; // each pass moves one level up; a unit's ancestors are fewer than the units
 }
 
 /// §3.6.2 the discipline of net `first`: the one Annex F resolution gave
@@ -118,6 +230,117 @@ pub fn netDiscipline(s: *Sema, unit: *const Unit, first: Inst.Index) Allocator.E
     if (declared != .empty) return ip.getString(s.gpa, vir.string(declared));
     if (defaultOf(unit, first)) |dflt| return ip.getString(s.gpa, vir.string(dflt));
     return .empty;
+}
+
+/// §3.6.1.2 each net's and flow unknown's `Node.abstol`: the smallest over
+/// the disciplines its segments declare (§7.2.4; a flow §6.5.8's the same way,
+/// at its `of` node), annex D's 1e-6 and 1e-12 where none does. Runs after
+/// lowering, which mints the flow rows; an operator unknown keeps the
+/// tolerance `op.zig` gave it.
+pub fn tolerances(s: *Sema) Allocator.Error!void {
+    const n = s.device.nodes.len;
+    const mins = try s.arena.alloc(f64, 2 * n);
+    @memset(mins, std.math.inf(f64));
+    const pot = mins[0..n];
+    const flow = mins[n..];
+    for (s.device.nodes.items(.discipline), 0..) |d, row| try minInto(s, d, row, pot, flow);
+    for (s.units.items) |*u| {
+        var it = u.binds.iterator();
+        while (it.next()) |e| {
+            var one: [1]Node.Index = undefined;
+            const rows: []const Node.Index = switch (e.value_ptr.*) {
+                .node => |x| blk: {
+                    one[0] = x;
+                    break :blk &one;
+                },
+                .vector => |v| u.vec_rows.items[v.first..][0..v.len],
+                else => continue, // else: binds no node
+            };
+            const d = try netDiscipline(s, u, e.key_ptr.*);
+            for (rows) |r| if (r != .ground) try minInto(s, d, @backingInt(r), pot, flow);
+        }
+    }
+    const nodes = s.device.nodes.slice();
+    for (nodes.items(.kind), nodes.items(.of), nodes.items(.abstol), pot) |kind, of, *tol, p| switch (kind) {
+        .net => tol.* = if (p < std.math.inf(f64)) p else 1e-6,
+        .branch_flow, .port_flow => {
+            const f = if (of == .ground or of == .none) std.math.inf(f64) else flow[@backingInt(of)];
+            tol.* = if (f < std.math.inf(f64)) f else 1e-12;
+        },
+        .op_state => assert(tol.* >= 0),
+    };
+}
+
+/// §3.6.3.2 every net initializer of every instance (`electrical a = 5.0;`,
+/// a vector's `'{2.75, , 0.0}`, whose hole says nothing): a `nodesets` row
+/// per element that folds, in declaration order.
+pub fn nodesets(s: *Sema) Allocator.Error!void {
+    for (s.units.items) |*u| {
+        const vir = u.vir;
+        for ([_]Vir.Body{ u.module.ports, u.module.body }) |body| for (vir.body(body)) |i| {
+            if (vir.instructions.items(.tag)[@backingInt(i)] != .net) continue;
+            const init = vir.body(payloadOf(vir, Inst.Net, i).init);
+            if (init.len == 0) continue;
+            if (!try nodesetRules(s, u, i)) continue;
+            var one: [1]Node.Index = undefined;
+            const rows: []const Node.Index = switch (u.binds.get(canonical(vir, i)) orelse continue) {
+                .node => |x| blk: {
+                    one[0] = x;
+                    break :blk &one;
+                },
+                .vector => |v| u.vec_rows.items[v.first..][0..v.len],
+                else => continue, // else: binds no node
+            };
+            const last = init[init.len - 1];
+            const elems: []const Inst.Ref = if (vir.instructions.items(.tag)[@backingInt(last)] == .pattern) vir.list(Inst.Ref, payloadOf(vir, Inst.Refs, last)) else &.{last.toRef()};
+            if (elems.len != rows.len) continue;
+            for (rows, elems) |r, e| {
+                if (r == .ground or e == .none) continue;
+                const c = (try decl.foldRef(s, u, e)) orelse continue;
+                try s.device.nodesets.append(s.gpa, .{ .node = r, .value = c.asReal() });
+            }
+        };
+    }
+}
+
+/// §3.6.3.2 net `i`'s initializer: on a continuous net (E0366), and a
+/// constant expression (E0365). False after a diagnostic.
+fn nodesetRules(s: *Sema, u: *Unit, i: Inst.Index) Allocator.Error!bool {
+    const vir = u.vir;
+    const n = payloadOf(vir, Inst.Net, i);
+    const name = try std.fmt.allocPrint(s.arena, "{s}{s}", .{ u.prefix, vir.string(n.name) });
+    const d = try netDiscipline(s, u, canonical(vir, i));
+    // A wire of no declared discipline (`wire w = e;`) is IEEE 1364's net
+    // declaration assignment, no nodeset.
+    if (d == .empty or !s.zcu.disciplines.contains(d)) return false;
+    if (try declaredDiscrete(s, d)) {
+        try s.failRule(.{ .note = "a nodeset is an initial guess for a POTENTIAL, and §3.6.2.2 leaves a discrete discipline with no nature to have one" }, .E0366, u.file, i.toRef(), "`{s}` is of discipline `{s}`, whose domain is discrete", .{ name, s.zcu.intern_pool.stringToSlice(d) });
+        return false;
+    }
+    const init = vir.body(n.init);
+    const last = init[init.len - 1];
+    const elems: []const Inst.Ref = if (vir.instructions.items(.tag)[@backingInt(last)] == .pattern) vir.list(Inst.Ref, payloadOf(vir, Inst.Refs, last)) else &.{last.toRef()};
+    for (elems) |e| {
+        if (e == .none or try decl.foldRef(s, u, e) != null) continue;
+        try s.failRule(.{ .note = try std.fmt.allocPrint(s.arena, "§3.6.3.2 gives it to the analog solver as a nodeset value for the potential of `{s}`, which is fixed before the solve starts", .{name}) }, .E0365, u.file, i.toRef(), "the initializer of `{s}` is not a constant expression", .{name});
+        return false;
+    }
+    return true;
+}
+
+/// Whether `d` is a declared discipline (not the tool's `$behavioral` of
+/// an undisciplined wire) whose domain is discrete.
+fn declaredDiscrete(s: *Sema, d: InternPool.String) Allocator.Error!bool {
+    if (d == .empty or !s.zcu.disciplines.contains(d)) return false;
+    return !try s.zcu.continuousDiscipline(s.zcu.intern_pool.stringToSlice(d));
+}
+
+/// IEEE 1364 §19.2 `default_nettype none: `name` would be an implicit net (E0367).
+pub fn noImplicitNet(s: *Sema, unit: *const Unit, name: []const u8, src: Inst.Ref) Allocator.Error!void {
+    try s.failRule(.{
+        .note = "§3.6.5 would make it an implicit net; IEEE 1364 §19.2's `none` is what withdraws that",
+        .help = try std.fmt.allocPrint(s.arena, "declare it — `electrical {s};` — or go back to `default_nettype wire", .{name}),
+    }, .E0367, unit.file, src, "`{s}` was never declared, and `default_nettype none is in force", .{name});
 }
 
 /// §1.3.4 a signal-flow port (its discipline binds one nature) has the
@@ -313,6 +536,15 @@ pub fn partOf(decl_: [2]i64, r: [2]i64) bool {
 
 // ---- private ----
 
+/// Lowers `pot[row]` and `flow[row]` to discipline `disc`'s potential and
+/// flow `abstol`s.
+fn minInto(s: *Sema, disc: InternPool.String, row: usize, pot: []f64, flow: []f64) Allocator.Error!void {
+    if (disc == .empty) return;
+    const hier = @import("hier.zig");
+    if (try hier.disciplineAttrOf(s, disc, 0, "abstol")) |c| pot[row] = @min(pot[row], c.asReal());
+    if (try hier.disciplineAttrOf(s, disc, 1, "abstol")) |c| flow[row] = @min(flow[row], c.asReal());
+}
+
 /// Whether discipline `disc` binds a potential nature and/or a flow nature.
 fn disciplineNatures(s: *Sema, disc: InternPool.String) Allocator.Error!struct { potential: bool, flow: bool } {
     if (disc == .empty) return .{ .potential = false, .flow = false };
@@ -413,7 +645,15 @@ fn defaultOf(unit: *const Unit, first: Inst.Index) ?Vir.String {
 }
 
 /// The discipline any declaration of `first`'s name in the module gives it.
-fn disciplineOf(unit: *const Unit, first: Inst.Index) Vir.String {
+/// The discipline the module itself gives `first`: declared, else the
+/// `default_discipline` in force; `.empty` for none (no resolution read).
+pub fn ownDiscipline(unit: *const Unit, first: Inst.Index) Vir.String {
+    const d = disciplineOf(unit, first);
+    if (d != .empty) return d;
+    return defaultOf(unit, first) orelse .empty;
+}
+
+pub fn disciplineOf(unit: *const Unit, first: Inst.Index) Vir.String {
     const vir = unit.vir;
     const tags = vir.instructions.items(.tag);
     if (tags[@backingInt(first)] == .net) {
@@ -437,6 +677,16 @@ fn disciplineOf(unit: *const Unit, first: Inst.Index) Vir.String {
     return .empty;
 }
 
+/// The `ground` declaration of `first`'s name (E0344's place), else `first`.
+fn groundDecl(unit: *const Unit, first: Inst.Index) Inst.Index {
+    const vir = unit.vir;
+    for (vir.body(unit.module.body)) |i| {
+        if (vir.instructions.items(.tag)[@backingInt(i)] != .net or canonical(vir, i) != first) continue;
+        if (payloadOf(vir, Inst.Net, i).flags.net == .ground) return i;
+    }
+    return first;
+}
+
 /// §3.6.4 whether any declaration of `first`'s name is `ground`.
 fn isGround(unit: *const Unit, first: Inst.Index) bool {
     const vir = unit.vir;
@@ -451,7 +701,7 @@ fn isGround(unit: *const Unit, first: Inst.Index) bool {
 /// §3.6.4 a `ground` net keeps its row, and its name reads the reference node.
 fn declareNet(s: *Sema, unit: *Unit, first: Inst.Index) Allocator.Error!void {
     const vir = unit.vir;
-    const name = vir.string(nameOf(vir, first));
+    const name = try leafName(s, vir.string(nameOf(vir, first)));
     const disc = try netDiscipline(s, unit, first);
     if (try vectorRange(s, unit, first)) |r| {
         const at: u32 = @intCast(unit.vec_rows.items.len);
@@ -465,6 +715,20 @@ fn declareNet(s: *Sema, unit: *Unit, first: Inst.Index) Allocator.Error!void {
     }
     const row = try internNode(s, unit, try std.fmt.allocPrint(s.arena, "{s}{s}", .{ unit.prefix, name }), disc);
     try unit.binds.put(s.arena, first, .{ .node = if (isGround(unit, first)) .ground else row });
+}
+
+/// A declared net's name as the old flat names spell it (the old parser's
+/// `internTok`, `node_ref.netKey`): only an escaped identifier can hold a
+/// `.` or end in `]` here, and its `.` is no hierarchy separator, so it
+/// becomes a space, and one ending in `]` keeps its `\` (no vector element).
+fn leafName(s: *Sema, name: []const u8) Allocator.Error![]const u8 {
+    assert(name.len != 0);
+    const bracket = name[name.len - 1] == ']';
+    if (!bracket and std.mem.findScalar(u8, name, '.') == null) return name;
+    const out = try std.mem.concat(s.arena, u8, &.{ if (bracket) "\\" else "", name });
+    std.mem.replaceScalar(u8, out, '.', ' ');
+    assert(out.len >= name.len);
+    return out;
 }
 
 /// Whether a `net` declares the name `first` (an `io`) names too.

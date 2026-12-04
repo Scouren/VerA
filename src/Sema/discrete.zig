@@ -8,12 +8,14 @@
 //! Cites: VAMS-2023 §3.7, §7.2, §7.2.2, §7.3.1, §7.3.6.5, Table 7-1.
 //!
 //! Contents:
+//! - `pub const Kind = enum`
 //! - `pub fn mark(s: *Sema, unit: *Unit) Allocator.Error!void`
-//! - `pub fn declare(s: *Sema, unit: *Unit) Allocator.Error!void`
+//! - `pub fn declare(s: *Sema, unit: *Unit, kind: Kind) Allocator.Error!void`
 //! - `pub fn base(vir: *const Vir, r: Inst.Ref) ?Inst.Index`
 //! - `pub fn writes(vir: *const Vir, b: Vir.Body, out: *std.ArrayList(Inst.Index), arena: Allocator, depth: u32) Allocator.Error!void`
 //! - `pub fn isMixed(s: *Sema, unit: *Unit) Allocator.Error!bool`
-//! - private `Owned`, `Reads` (`item`, `decl.eachItem`'s visitors)
+//! - `pub fn isWreal(unit: *const Unit, d: Inst.Index) bool`
+//! - private `Owned`, `Reads`, `Mixed` (`item`, `decl.eachItem`'s visitors)
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -31,15 +33,32 @@ const Unit = Sema.Unit;
 /// The deepest statement or expression nesting the walks follow.
 const depth_max: u32 = 1 << 12;
 
-/// `mark`'s digital-owned pass: a continuous assignment's target, a
-/// discrete process's or task's writes, and (M3, §8.5.3.5) a switch-level
-/// gate instance's terminal nets, whose value the switch kernel resolves.
+/// Who owns a digital value the analog block reads, in the old flattened
+/// design's order (`declareDiscreteInputs`): continuous assignments, then
+/// processes, then tasks, then switch terminals, then discrete nets read by
+/// name. Every unit's run of one kind is declared before the next kind's.
+pub const Kind = enum(u8) { assign, process, task, gate, read };
+
+/// `mark`'s digital-owned pass over one `kind`: a continuous assignment's
+/// target, a discrete process's or task's writes, and (M3, §8.5.3.5) a
+/// switch-level gate instance's terminal nets, whose value the switch
+/// kernel resolves.
 const Owned = struct {
     out: *std.ArrayList(Inst.Index),
+    kind: Kind,
 
     pub fn item(o: Owned, s: *Sema, unit: *Unit, i: Inst.Index) Allocator.Error!void {
         const vir = unit.vir;
-        switch (vir.instructions.items(.tag)[@backingInt(i)]) {
+        const tag = vir.instructions.items(.tag)[@backingInt(i)];
+        const kind: Kind = switch (tag) {
+            .assign => .assign,
+            .initial, .always => .process,
+            .function => .task,
+            .instance => .gate,
+            else => return, // else: no digital process
+        };
+        if (kind != o.kind) return;
+        switch (tag) {
             .assign => {
                 const a = decl.payloadOf(vir, Inst.Assign, i);
                 const lhs = vir.body(a.lhs);
@@ -78,37 +97,46 @@ const Reads = struct {
 };
 
 /// Fills `unit.discrete` with the digital-owned values the instance's
-/// analog blocks read, in the old order (continuous assignment targets,
-/// then the processes' writes, then discrete nets read by name). M1: a
-/// generate scheme's items are unrolled (`decl.eachItem`), not only the
-/// module's top-level ones.
+/// analog blocks read, one run per `Kind` in its order (`discrete_ends`);
+/// a value two kinds own keeps its first place. M1: a generate scheme's
+/// items are unrolled (`decl.eachItem`), not only the module's top-level
+/// ones.
 pub fn mark(s: *Sema, unit: *Unit) Allocator.Error!void {
     assert(unit.discrete.items.len == 0);
-    const vir = unit.vir;
     if (!try isMixed(s, unit)) return initial(s, unit);
     s.mixed = true;
     var env = try decl.envOf(s, unit);
     defer env.deinit();
     const top = unit.module.body;
-    var owned: std.ArrayList(Inst.Index) = .empty;
-    try decl.eachItem(s, unit, &env, top, Owned{ .out = &owned }, 0);
     var reads: std.AutoArrayHashMapUnmanaged(Inst.Index, void) = .empty;
-    try decl.eachItem(s, unit, &env, top, Reads{ .out = &reads }, 0);
-    // §7.3.1 a discrete net the analog block reads holds the kernel's value.
-    for (reads.keys()) |d| if (vir.instructions.items(.tag)[@backingInt(d)] == .net and !try continuous(s, unit, d)) try owned.append(s.arena, d);
-    for (owned.items) |d| {
-        if (!reads.contains(d)) continue;
-        if (std.mem.findScalar(Inst.Index, unit.discrete.items, d) != null) continue;
-        try unit.discrete.append(s.arena, d);
+    try decl.eachItem(s, unit, &env, top, Reads{ .out = &reads }, .silent, 0);
+    var owned: std.ArrayList(Inst.Index) = .empty;
+    for (std.enums.values(Kind)) |k| {
+        owned.clearRetainingCapacity();
+        if (k == .read) {
+            // §7.3.1 a discrete net the analog block reads holds the kernel's value.
+            for (reads.keys()) |d| if (unit.vir.instructions.items(.tag)[@backingInt(d)] != .variable and try discreteDecl(s, unit, d)) try owned.append(s.arena, d);
+        } else try decl.eachItem(s, unit, &env, top, Owned{ .out = &owned, .kind = k }, .silent, 0);
+        for (owned.items) |d| {
+            if (!reads.contains(d)) continue;
+            if (std.mem.findScalar(Inst.Index, unit.discrete.items, d) != null) continue;
+            try unit.discrete.append(s.arena, d);
+        }
+        unit.discrete_ends[@backingInt(k)] = @intCast(unit.discrete.items.len);
     }
 }
 
-/// One card row per value `mark` found, after every parameter (the old
-/// flattened module's order), bound so an analog read is its `arg`.
-pub fn declare(s: *Sema, unit: *Unit) Allocator.Error!void {
+/// One card row per value of `kind` `mark` found, after every parameter
+/// (the old flattened design's order: `decl.run` declares every unit's
+/// run of one kind before the next kind's), bound so an analog read is its
+/// `arg`.
+pub fn declare(s: *Sema, unit: *Unit, kind: Kind) Allocator.Error!void {
     const vir = unit.vir;
     const ip = &s.zcu.intern_pool;
-    for (unit.discrete.items) |d| {
+    const k = @backingInt(kind);
+    const start = if (k == 0) 0 else unit.discrete_ends[k - 1];
+    assert(start <= unit.discrete_ends[k]);
+    for (unit.discrete.items[start..unit.discrete_ends[k]]) |d| {
         const ty: Air.Device.Param.Type = switch (vir.instructions.items(.tag)[@backingInt(d)]) {
             .variable => switch (decl.payloadOf(vir, Inst.Variable, d).flags.storage) {
                 .real, .realtime => .real,
@@ -119,7 +147,20 @@ pub fn declare(s: *Sema, unit: *Unit) Allocator.Error!void {
                 },
             },
             .net => if (decl.payloadOf(vir, Inst.Net, d).flags.net == .wreal) .real else .integer,
-            else => .integer, // else: a port read as its implicit net
+            // A port: a `wreal`, or a `real` variable port, carries a real.
+            else => if (isWreal(unit, d) or chainStorage(unit, d) == .real or chainStorage(unit, d) == .realtime) .real else .integer,
+        };
+        // §7.2.2 a child's discrete port connected to a parent value that
+        // has its own row reads that row (the old flattener renames it).
+        var name: []const u8 = try std.fmt.allocPrint(s.arena, "{s}{s}", .{ unit.prefix, vir.string(decl.nameOf(vir, d)) });
+        if (unit.prefix.len != 0) switch (try parentRow(s, unit, d)) {
+            .row => |row| {
+                try unit.binds.put(s.arena, d, .{ .param = row });
+                continue;
+            },
+            // The row takes the parent's net's name.
+            .net => |n| name = n,
+            .none => {},
         };
         if (vir.instructions.items(.tag)[@backingInt(d)] == .variable and decl.payloadOf(vir, Inst.Variable, d).dims.len != 0) {
             try s.fail(.E0512, unit.file, d.toRef(), "a digital array the analog block reads is not lowered by Sema yet", .{});
@@ -128,7 +169,7 @@ pub fn declare(s: *Sema, unit: *Unit) Allocator.Error!void {
         const zero: InternPool.Index = if (ty == .real) .zero_real else .zero;
         const row: Air.Device.Param.Index = @fromBackingInt(@intCast(s.device.params.len));
         try s.device.params.append(s.gpa, .{
-            .name = try ip.getString(s.gpa, try std.fmt.allocPrint(s.arena, "{s}{s}", .{ unit.prefix, vir.string(decl.nameOf(vir, d)) })),
+            .name = try ip.getString(s.gpa, name),
             .ty = ty,
             .local = false,
             .default = zero,
@@ -195,15 +236,18 @@ pub fn writes(vir: *const Vir, b: Vir.Body, out: *std.ArrayList(Inst.Index), are
 /// never digital-read.
 pub fn isMixed(s: *Sema, unit: *Unit) Allocator.Error!bool {
     const vir = unit.vir;
-    for (vir.body(unit.module.body)) |i| switch (vir.instructions.items(.tag)[@backingInt(i)]) {
-        .assign, .always => return true,
-        .net => if (decl.payloadOf(vir, Inst.Net, i).flags.net == .wreal) return true,
-        .initial => if (!try plain(s, vir, decl.payloadOf(vir, Inst.Process, i).body, 0)) return true,
-        else => {}, // else: no digital half
-    };
-    // Only a net of no continuous discipline can be a discrete read.
+    var hit = false;
+    {
+        // A generate scheme's items too (M1).
+        var env = try decl.envOf(s, unit);
+        defer env.deinit();
+        try decl.eachItem(s, unit, &env, unit.module.body, Mixed{ .hit = &hit }, .silent, 0);
+    }
+    if (hit) return true;
+    // Only a net or port of no continuous discipline can be a discrete read.
     const any = for (vir.body(unit.module.body)) |i| {
-        if (vir.instructions.items(.tag)[@backingInt(i)] == .net and !try continuous(s, unit, i)) break true;
+        const tag = vir.instructions.items(.tag)[@backingInt(i)];
+        if ((tag == .net or tag == .io) and try discreteDecl(s, unit, decl.canonical(vir, i))) break true;
     } else false;
     if (!any) return false;
     var reads: std.AutoArrayHashMapUnmanaged(Inst.Index, void) = .empty;
@@ -211,11 +255,111 @@ pub fn isMixed(s: *Sema, unit: *Unit) Allocator.Error!bool {
         .analog, .analog_initial => try analogReads(s, unit, decl.payloadOf(vir, Inst.Process, i).body, &reads),
         else => {}, // else: not an analog block
     };
-    for (reads.keys()) |d| if (vir.instructions.items(.tag)[@backingInt(d)] == .net and !try continuous(s, unit, d)) return true;
+    for (reads.keys()) |d| if (vir.instructions.items(.tag)[@backingInt(d)] != .variable and try discreteDecl(s, unit, d)) return true;
     return false;
 }
 
 // ---- private ----
+
+/// Whether declaration `d` (its first instruction) is a value of the
+/// discrete domain (§7.2, §3.7): a variable; a `wreal` net or port; a port
+/// declared a variable; a net or port of a discipline that is not
+/// continuous. A port declared with no discipline is not (unless a
+/// digital process writes it: `mark`'s other passes).
+fn discreteDecl(s: *Sema, unit: *const Unit, d: Inst.Index) Allocator.Error!bool {
+    const vir = unit.vir;
+    switch (vir.instructions.items(.tag)[@backingInt(d)]) {
+        .variable => return true,
+        .net => return isWreal(unit, d) or !try continuous(s, unit, d),
+        .io => {
+            // ponytail: a connect module's ports stay its insertion's nodes
+            // (§7.8; C12 owns their bridging).
+            if (unit.module.flags.kind == .connectmodule) return false;
+            if (isWreal(unit, d) or chainStorage(unit, d) != .none) return true;
+            // The port's own declaration, not its segment's resolution.
+            const net = @import("net.zig");
+            const own = net.ownDiscipline(unit, d);
+            if (own != .empty) return !try s.zcu.continuousDiscipline(unit.vir.string(own));
+            const disc = try net.netDiscipline(s, unit, d);
+            if (disc == .empty) return false;
+            return !try s.zcu.continuousDiscipline(s.zcu.intern_pool.stringToSlice(disc));
+        },
+        else => return false, // else: no value of either domain
+    }
+}
+
+/// Whether any declaration of `d`'s name is `wreal`.
+pub fn isWreal(unit: *const Unit, d: Inst.Index) bool {
+    const vir = unit.vir;
+    for ([_]Vir.Body{ unit.module.ports, unit.module.body }) |body| for (vir.body(body)) |i| {
+        if (decl.canonical(vir, i) != d) continue;
+        switch (vir.instructions.items(.tag)[@backingInt(i)]) {
+            .net => if (decl.payloadOf(vir, Inst.Net, i).flags.net == .wreal) return true,
+            .io => if (decl.payloadOf(vir, Inst.Io, i).flags.net == .wreal) return true,
+            else => {}, // else: no net kind
+        }
+    };
+    return false;
+}
+
+/// The storage a port's declarations give it (`output integer o`, or
+/// `output o; real o;`), `.none` for none.
+fn chainStorage(unit: *const Unit, d: Inst.Index) Inst.Storage {
+    const vir = unit.vir;
+    for ([_]Vir.Body{ unit.module.ports, unit.module.body }) |body| for (vir.body(body)) |i| {
+        if (decl.canonical(vir, i) != d) continue;
+        switch (vir.instructions.items(.tag)[@backingInt(i)]) {
+            .io => if (decl.payloadOf(vir, Inst.Io, i).flags.storage != .none) return decl.payloadOf(vir, Inst.Io, i).flags.storage,
+            .variable => return decl.payloadOf(vir, Inst.Variable, i).flags.storage,
+            else => {}, // else: no storage
+        }
+    };
+    return .none;
+}
+
+/// What a child's port `d` reads in the parent: the parent's row when its
+/// connection is a plain name the parent gave one, or the flat name of a
+/// discrete parent net that has none; `.none` otherwise.
+const Parent = union(enum) { none, row: Air.Device.Param.Index, net: []const u8 };
+
+fn parentRow(s: *Sema, unit: *const Unit, d: Inst.Index) Allocator.Error!Parent {
+    const zcu = s.zcu;
+    const parent = zcu.instances.items(.parent)[@backingInt(unit.instance)];
+    const pu = for (s.units.items) |*u| {
+        if (u.instance == parent) break u;
+    } else return .none;
+    const list = zcu.instances.items(.ports)[@backingInt(unit.instance)];
+    for (zcu.ports.items(.formal)[list.start..][0..list.len], zcu.ports.items(.actual)[list.start..][0..list.len]) |f, a| {
+        if (decl.portDecl(unit.vir, f) != d) continue;
+        const ai = a.toIndex() orelse return .none;
+        if (pu.vir.instructions.items(.tag)[@backingInt(ai)] != .decl_ref) return .none;
+        const pd = decl.canonical(pu.vir, pu.vir.instructions.items(.data)[@backingInt(ai)].decl_tok.decl);
+        if (pu.binds.get(pd)) |bind| if (bind == .param) return .{ .row = bind.param };
+        if (pu.vir.instructions.items(.tag)[@backingInt(pd)] == .net and try discreteDecl(s, pu, pd))
+            return .{ .net = try std.fmt.allocPrint(s.arena, "{s}{s}", .{ pu.prefix, pu.vir.string(decl.nameOf(pu.vir, pd)) }) };
+        return .none;
+    }
+    return .none;
+}
+
+/// `isMixed`'s pass: an item that puts the digital half on the kernel.
+const Mixed = struct {
+    hit: *bool,
+
+    pub fn item(m: Mixed, s: *Sema, unit: *Unit, i: Inst.Index) Allocator.Error!void {
+        const vir = unit.vir;
+        switch (vir.instructions.items(.tag)[@backingInt(i)]) {
+            .assign, .always => m.hit.* = true,
+            .net => if (decl.payloadOf(vir, Inst.Net, i).flags.net == .wreal) {
+                m.hit.* = true;
+            },
+            .initial => if (!try plain(s, vir, decl.payloadOf(vir, Inst.Process, i).body, 0)) {
+                m.hit.* = true;
+            },
+            else => {}, // else: no digital half
+        }
+    }
+};
 
 /// §8.5.3.5 (M3): a gate-level instance's terminal nets are digital-owned,
 /// their value the switch kernel's to resolve.
@@ -235,7 +379,12 @@ fn switchTerminals(s: *Sema, unit: *Unit, i: Inst.Index, out: *std.ArrayList(Ins
 /// this constant for the whole analysis"; any other runs on the kernel.
 fn plain(s: *Sema, vir: *const Vir, b: Vir.Body, depth: u32) Allocator.Error!bool {
     if (depth > depth_max) return false;
+    // A call an expression reads is judged by `constant`; one nothing
+    // reads is a task enable, which the kernel runs.
+    var used: std.AutoHashMapUnmanaged(Inst.Index, void) = .empty;
+    for (vir.body(b)) |i| try @import("control.zig").operands(s.arena, vir, i, &used);
     for (vir.body(b)) |i| switch (vir.instructions.items(.tag)[@backingInt(i)]) {
+        .call, .call_sys => if (!used.contains(i)) return false,
         .store => {
             const x = decl.payloadOf(vir, Inst.Bin, i);
             const t = x.lhs.toIndex() orelse return false;
@@ -246,7 +395,7 @@ fn plain(s: *Sema, vir: *const Vir, b: Vir.Body, depth: u32) Allocator.Error!boo
         },
         .block => if (!try plain(s, vir, decl.payloadOf(vir, Inst.Block, i).body, depth + 1)) return false,
         // A local declaration, or a statement the kernel runs.
-        .variable, .param, .store_nb, .condbr, .case, .loop, .repeat, .wait, .delay, .event_wait, .store_timed, .store_nb_timed, .proc_assign, .force, .deassign, .release, .trigger, .disable, .delay_ctl, .event_ctl, .repeat_ctl, .call, .call_sys => return false,
+        .variable, .param, .store_nb, .condbr, .case, .loop, .repeat, .wait, .delay, .event_wait, .store_timed, .store_nb_timed, .proc_assign, .force, .deassign, .release, .trigger, .disable, .delay_ctl, .event_ctl, .repeat_ctl => return false,
         else => {}, // else: an operand of the statement that reads it
     };
     return true;
@@ -317,8 +466,9 @@ fn initialBody(s: *Sema, unit: *Unit, b: Vir.Body, depth: u32) Allocator.Error!v
 /// Whether net `d`'s discipline is of the continuous domain (§3.6.2.2: a
 /// `domain`, else a nature bound); no discipline is discrete.
 fn continuous(s: *Sema, unit: *const Unit, d: Inst.Index) Allocator.Error!bool {
-    const name = decl.payloadOf(unit.vir, Inst.Net, d).discipline;
-    return s.zcu.continuousDiscipline(if (name == .empty) "" else unit.vir.string(name));
+    // The whole declaration chain (`ground g; electrical g;`), not the first.
+    const name = try @import("net.zig").netDiscipline(s, unit, decl.canonical(unit.vir, d));
+    return s.zcu.continuousDiscipline(if (name == .empty) "" else s.zcu.intern_pool.stringToSlice(name));
 }
 
 /// Every variable or net the analog body `b` reads by name: an access
@@ -337,7 +487,7 @@ fn analogReads(s: *Sema, unit: *Unit, b: Vir.Body, out: *std.AutoArrayHashMapUnm
             .decl_ref => {
                 const d = decl.canonical(vir, vir.instructions.items(.data)[@backingInt(i)].decl_tok.decl);
                 switch (vir.instructions.items(.tag)[@backingInt(d)]) {
-                    .variable, .net => try out.put(s.arena, d, {}),
+                    .variable, .net, .io => try out.put(s.arena, d, {}),
                     else => {}, // else: a parameter, a function, a branch...
                 }
                 continue;

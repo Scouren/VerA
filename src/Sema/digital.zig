@@ -68,6 +68,9 @@ pub const Options = struct {
     /// to a net of another size is §12.3.9.2's continuous assignment, where
     /// VAMS 2023 §6.5.7.1 refuses it.
     std_1364: bool = false,
+    /// IEEE 1364-2005 §15.8's option: `$setuphold`/`$recrem` keep a negative
+    /// limit, met by §15.5.1's delayed signals (`tchk.finish`).
+    negative_timing: bool = false,
     /// A VPI application watches the design: `Lowered.vpi` is kept (§C5,
     /// `digital/vpi.zig`). Off, the lowering allocates nothing for it.
     vpi: bool = false,
@@ -147,6 +150,9 @@ pub const VpiSite = struct {
         systf,
         /// a UDP instance -> Program.udps row
         udp,
+        /// §3.8 one attribute spec of the item, in its list's order -> the
+        /// `exprs` row of its folded constant value (`none`: no constant)
+        attr,
     };
 };
 comptime {
@@ -160,11 +166,15 @@ comptime {
 pub const Lowered = struct {
     program: Program,
     check_sites: []const u32 = &.{},
+    /// §15.5.1 each check whose most negative limit the delay solve set to
+    /// 0 (W1162), an index into `checks`/`check_sites`, in the order it did.
+    tchk_relaxed: []const u32 = &.{},
     /// Per `Program.insts` row, the pp byte its run diagnostics blame
     /// (T3, research/dlower.md §2: `Builder.setSite`, Zig's `dbg_stmt`
     /// mirror): the statement's main token by default, an argument's for
     /// the system tasks the blame table names. Kept off `Program`, like
-    /// DWARF off `.text`.
+    /// DWARF off `.text`. Past the `insts.len` instruction rows, the
+    /// argument tail (`Program.Dynamic.sites`).
     pc_sites: []const u32 = &.{},
     names: []const Named = &.{},
     /// The root instance's ports, in its list of ports' order (`Port`).
@@ -373,6 +383,9 @@ pub const Lower = struct {
     sink_use: enum { assign, gate, port } = .assign,
     /// VAMS §7.3.5 a mixed design's analog events (`Program.monitors`).
     monitors: std.ArrayList(Program.A2d) = .empty,
+    /// A mixed design's analog blocks, each in its instance's frame, for
+    /// the triggers they carry to the digital half (`domain.analogTriggers`).
+    analogs: std.ArrayList(struct { frame: u32, inst: Inst.Index }) = .empty,
     /// VAMS §7.8 each bridge's segment net, by its `Zcu.instances` row,
     /// and the bridge each bridged primitive terminal (its instruction in
     /// its instance's module) reads and drives instead of its net.
@@ -431,8 +444,13 @@ pub const Lower = struct {
     /// filed at.
     checks: std.ArrayList(Program.Check) = .empty,
     check_sites: std.ArrayList(u32) = .empty,
+    tchk_relaxed: std.ArrayList(u32) = .empty,
     /// §18.1 a dump task was lowered: the catalog is written at the end.
     dumps: bool = false,
+    /// §18.3.1 the literal file names `$dumpports` calls gave so far, each with
+    /// the call that gave it: the `Program.scopes` row it runs in and its Vir
+    /// instruction. ponytail: a linear scan, a design holds a handful of calls.
+    dumpports_files: std.ArrayList(DumpportsFile) = .empty,
     /// §17.2.10 an `$sdf_annotate` was lowered: the scope table is written
     /// at the end.
     sdf: bool = false,
@@ -490,6 +508,9 @@ pub const Lower = struct {
     /// An implicit net's key: the instance frame it is declared in and its
     /// name (a `Vir.String` of that instance's file).
     pub const Implicit = struct { frame: u32, name: Vir.String };
+
+    /// A row of `dumpports_files`.
+    pub const DumpportsFile = struct { name: []const u8, scope: u32, call: Inst.Index };
 
     /// Records `why` and fails.
     pub fn refuse(l: *Lower, comptime why: []const u8) error{Unsupported} {
@@ -784,7 +805,8 @@ pub fn lower(arena: Allocator, zcu: *Zcu, options: Options, why: *Why) Error!Low
     return .{
         .program = program,
         .check_sites = l.check_sites.items,
-        .pc_sites = l.b.pc_sites.items,
+        .tchk_relaxed = l.tchk_relaxed.items,
+        .pc_sites = try std.mem.concat(l.a, u32, &.{ l.b.pc_sites.items, l.b.arg_sites.items }),
         .names = named,
         .ports = root_ports,
         .top_at = top.topAt(&l),

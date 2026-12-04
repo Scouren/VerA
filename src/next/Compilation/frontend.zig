@@ -195,6 +195,8 @@ pub fn semaTop(comp: *Compilation) !bool {
     for (comp.units.items) |*u| {
         if (u.vir.diag.failed()) return false;
         const file = try comp.zcu.addFile(comp.config.paths[0], u.vir, u.builtins);
+        comp.zcu.files.items(.decl_files)[@backingInt(file)] = try declFiles(comp, u);
+        comp.zcu.files.items(.annex_d_included)[@backingInt(file)] = comp.pp.output().annex_d_included;
         if (comp.unit_libs.len != 0) try assignLibraries(comp, file, u);
         for (u.vir.decls()[0..u.builtins], 0..) |d, k| if (d.kind == .module and std.mem.eql(u8, declSource(comp, u, d), netlist_unit))
             try netlist.append(comp.arena(), .{ .file = file, .index = @fromBackingInt(@intCast(k)) });
@@ -217,7 +219,7 @@ pub fn semaTop(comp: *Compilation) !bool {
         else
             try ip.get(comp.gpa, .{ .float = typed.value }),
     };
-    try sema.Sema.elaborate(&comp.zcu, .{ .roots = if (comp.config.digital()) .all else .first, .overrides = overrides, .ieee1364 = comp.config.digital(), .verilog_a = comp.config.sim == .verilog_a });
+    try sema.Sema.elaborate(&comp.zcu, .{ .roots = if (comp.config.digital()) .all else .first, .overrides = overrides, .ieee1364 = comp.config.digital(), .verilog_a = comp.config.sim == .verilog_a, .discipline_resolution = disciplineResolution(comp) });
     for (comp.zcu.failed.items(.code)) |code| if (severity(comp, code) == .err) return false;
     if (comp.zcu.instances.len != 0) return true;
     // IEEE 1364-2005 §12.1.1: a simulation needs a top, a module no other
@@ -239,6 +241,13 @@ pub fn notBuilt(comp: *Compilation, b: Compilation.Backend, what: []const u8) !v
     try comp.outputs.err.print(comp.arena(), "error: {s}: {s} is not built in vera-next yet (backend `{t}`)\n", .{ comp.config.paths[0], what, b });
     comp.outputs.not_built = b;
     comp.outputs.status = Compilation.not_built_status;
+}
+
+/// §7.4.4 Annex F.2.2's mode Sema elaborates in: a testbench's
+/// `//! discipline-resolution detail`, else the command line's.
+pub fn disciplineResolution(comp: *const Compilation) @FieldType(sema.Sema.Config, "discipline_resolution") {
+    if (comp.bench) |spec| if (spec.harness.discipline_resolution == .detail) return .detail;
+    return if (comp.config.discipline_resolution == .detail) .detail else .basic;
 }
 
 // ---- private ----
@@ -344,6 +353,26 @@ fn declSource(comp: *const Compilation, u: *const Compilation.Unit, d: vams.Vir.
     return out.files[@backingInt(out.resolve(at).file)].name;
 }
 
+/// §3.13.1 each declaration-table row's source file (`Zcu.File.decl_files`):
+/// 0 for the prelude the preprocessor ran before the first unit (annex D,
+/// Table E.1), else 1 + the file its main token was written in.
+fn declFiles(comp: *Compilation, u: *const Compilation.Unit) Allocator.Error![]const u32 {
+    const out = comp.pp.output();
+    const decls = u.vir.decls();
+    // The first unit is file 0 and its text follows the prelude's.
+    const prelude_end = for (out.source_map) |m| {
+        if (m.file == @as(vams.Preprocessor.File.Index, @fromBackingInt(0))) break m.out;
+    } else 0;
+    const files = try comp.arena().alloc(u32, decls.len);
+    for (decls, files) |d, *f| {
+        const at = declStart(u, d);
+        f.* = if (at < prelude_end) 0 else 1 + @backingInt(out.resolve(at).file);
+    }
+    assert(files.len == decls.len);
+    assert(prelude_end <= out.text.len);
+    return files;
+}
+
 /// IEEE 1364-2005 §13.2.1.1/§13.5.1: places every decl of `file` from
 /// `u.builtins` on (a shipped primitive carries no library) into
 /// `zcu.decl_lib`, keyed by the command-line unit its main token's offset
@@ -392,7 +421,7 @@ fn severity(comp: *const Compilation, code: vams.Diag.Code) vams.Diag.Severity {
 }
 
 /// The old driver's line for a file that cannot be read.
-fn readFailed(comp: *Compilation, path: []const u8, e: anyerror) !void {
+pub fn readFailed(comp: *Compilation, path: []const u8, e: anyerror) !void {
     const w = &comp.outputs.err;
     if (e == error.StreamTooLong)
         try w.print(comp.arena(), "error[E1013]: `{s}` is larger than {d} bytes; see `vera --explain E1013`\n", .{ path, vams.Preprocessor.max_text_bytes })

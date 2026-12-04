@@ -118,7 +118,7 @@ pub const Job = union(enum) {
 /// "not built" (`not_built_status`). `digital_lowering` is no backend: it
 /// names a `.v` construct Sema's digital lowering does not express yet,
 /// so its fixtures' lines say whose debt they are.
-pub const Backend = enum { zig, exe, verilog, osdi, rtlil, digital_device, digital_exe, digital_lowering };
+pub const Backend = enum { zig, exe, verilog, rtlil, digital_device, digital_exe, digital_lowering };
 
 /// The exit status of an input that needs a backend not built yet: above
 /// 125, which the conformance harness reads as "the tool could not run
@@ -219,6 +219,9 @@ pub fn destroy(comp: *Compilation) void {
 
 /// A run of the lowered program's diagnostics into the compilation's.
 pub const reportRun = backend.reportRun;
+/// A preprocessed byte range as a diagnostic's source location (a VPI
+/// host's own warnings, `src/vpi_host.zig`).
+pub const relocate = errors.relocate;
 
 /// The compilation's arena.
 pub fn arena(comp: *Compilation) Allocator {

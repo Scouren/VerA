@@ -93,6 +93,15 @@ pub fn add(g: Graph, all: *Build.Step) *Build.Step.Compile {
     b.step("rtlil-equiv", "tests/rtlil through vera and vera-next --emit-rtlil, held equivalent by Yosys (required: `nix develop .#external`), and a planted fault caught").dependOn(&eq.step);
     // Needs Yosys: the README's external gate line runs it, not `rewrite`.
 
+    // diff-behavioural: --emit-verilog on vera and vera-next, byte for byte.
+    const beh_mod = g.m.make("tests/differential/behavioural.zig", &.{.{ .name = "vams", .module = byName(g.mods, "vams") }});
+    beh_mod.addOptions("comp_options", o);
+    beh_mod.addImport("repo_env", repo_env);
+    const beh = testRun(b, "diff-behavioural", beh_mod, g.runner, g.results_dir);
+    setSuiteEnv(b, beh);
+    beh.has_side_effects = true; // Reads the fixture tree and runs both drivers.
+    b.step("diff-behavioural", "vera-next --emit-verilog against vera on every .va/.vams fixture and tests/beh_verilog: exit status, stdout, stderr").dependOn(&beh.step);
+
     // §12: concurrent --check runs of one model in one directory.
     const race_mod = g.m.make("tests/differential/comp_check.zig", &.{});
     race_mod.addOptions("comp_options", o);
@@ -108,6 +117,20 @@ pub fn add(g: Graph, all: *Build.Step) *Build.Step.Compile {
     bench.has_side_effects = true; // Spawns vera-next, which spawns zig.
     b.step("bench-run", "vera-next --run on a swept and re-carded resistor: every transcript line against Ohm's law").dependOn(&bench.step);
     all.dependOn(&bench.step);
+
+    // diff-format: every literal $swrite conversion, generated, through
+    // both drivers' --run (tests/differential/format.zig). Its own step:
+    // 27 devices each side, minutes.
+    const fo = b.addOptions();
+    fo.addOption([]const u8, "filter", b.option([]const u8, "format-filter", "diff-format: only these modules (`|` between numbers)") orelse "");
+    const format_mod = g.m.make("tests/differential/format.zig", &.{ .{ .name = "vams", .module = byName(g.mods, "vams") }, .{ .name = "air", .module = byName(g.mods, "air") } });
+    format_mod.addOptions("comp_options", o);
+    format_mod.addOptions("format_options", fo);
+    format_mod.addImport("repo_env", repo_env);
+    const format_run = testRun(b, "diff-format", format_mod, g.runner, g.results_dir);
+    setSuiteEnv(b, format_run);
+    format_run.has_side_effects = true; // Spawns both drivers, which spawn zig.
+    b.step("diff-format", "Every literal $swrite conversion (tests/differential/format_gen.zig) through vera --run and vera-next --run: stdout and files byte for byte").dependOn(&format_run.step);
 
     // DV0 (tools/bench/dv0.py): the gate's logic on planted rows, in `test`
     // (no compiler, well under a second). The gate's oracle on real devices

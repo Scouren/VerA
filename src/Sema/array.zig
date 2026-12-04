@@ -56,7 +56,7 @@ pub fn element(s: *Sema, b: *Block, r: Inst.Ref, src: Inst.Ref) Allocator.Error!
             },
             .decl_ref => break decl.canonical(vir, vir.instructions.items(.data)[@backingInt(i)].decl_tok.decl),
             else => {
-                try s.fail(.E0512, b.unit.file, src, "a select of this is not lowered by Sema yet", .{});
+                try s.fail(.E0330, b.unit.file, src, "only `name[<index>]` is supported", .{});
                 return null;
             },
         }
@@ -119,12 +119,20 @@ pub fn element(s: *Sema, b: *Block, r: Inst.Ref, src: Inst.Ref) Allocator.Error!
     return .{ .slots = arr.slots, .ty = arr.ty, .at = if (runtime) |rt| .{ .runtime = rt } else .{ .constant = flat } };
 }
 /// The element's value; a run-time index outside the array reads zero
-/// (§3.2.2, as the old `fload` does).
+/// (§3.2.2, as the old `fload` does), a string array's the empty string.
 pub fn load(s: *Sema, b: *Block, e: Element) Allocator.Error!Value {
     switch (e.at) {
-        .constant => |k| return .{ .ref = try s.addInst(b, .{ .tag = .load, .data = .{ .un_op = .fromIndex(e.slots[k]) } }), .ty = e.ty },
+        .constant => |k| {
+            // A parameter's element is its row (`Sema.param_slots`).
+            if (s.param_slots.get(e.slots[k])) |arg| return .{ .ref = arg, .ty = e.ty };
+            return .{ .ref = try s.addInst(b, .{ .tag = .load, .data = .{ .un_op = .fromIndex(e.slots[k]) } }), .ty = e.ty };
+        },
         .runtime => |k| {
-            var acc: Ref = .fromIntern(if (e.ty == .real) .zero_real else .zero);
+            var acc: Ref = .fromIntern(switch (e.ty) {
+                .real => .zero_real,
+                .integer => .zero,
+                .string => try decl.intern(s, .{ .str = "" }),
+            });
             var i = e.slots.len;
             while (i > 0) {
                 i -= 1;

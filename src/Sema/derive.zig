@@ -47,7 +47,10 @@ pub fn expression(s: *Sema, unit: *Unit, row: Device.Param.Index, value: Vir.Bod
     var pb: Sema.Block = .{ .parent = null, .unit = unit };
     const v = try expr.lower(s, &pb, insts[insts.len - 1].toRef());
     const want = s.param_args.items[@backingInt(row)].ty;
-    const r = try expr.coerce(s, &pb, v, want);
+    const coerced = try expr.coerce(s, &pb, v, want);
+    // §3.2 a declared `integer` keeps 32 bits, as its folded default does
+    // (the old `parameterValue`'s wrap32): `iadd` wraps to 32 bits.
+    const r = if (s.int32_rows.contains(row)) try expr.binOp(s, &pb, .iadd, coerced, .fromIntern(.zero)) else coerced;
     // Codegen renders the expression alone: arguments, constants, pure
     // operations, a `block`/`cond_br`/`br` (§4.2.12's ternary, `&&`/`||`)
     // whose own bodies are pure, and a `$simparam` of a `host_params` name.

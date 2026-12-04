@@ -33,6 +33,7 @@ const gates = @import("gates.zig");
 const specify = @import("specify.zig");
 const vars = @import("vars.zig");
 const domain_mod = @import("domain.zig");
+const constness = @import("constness.zig");
 const canonical = @import("../decl.zig").canonical;
 const vpi = @import("vpi.zig");
 const Lower = digital.Lower;
@@ -212,6 +213,7 @@ fn instance(w: *Walk, k: u32) Error!void {
     };
     const f = try newFrame(l, none, @fromBackingInt(k), scope, &.{});
     l.instance_frame[k] = f;
+    try vpi.attrs(l, f, row.inst, m.attrs);
     if (l.options.mixed) try domain_mod.primitiveTerminals(l, k, f);
     l.sites[k] = if (parent == .none) .{ .frame = none, .inst = row.inst } else .{ .frame = w.placed[k].frame, .inst = w.placed[k].inst };
     w.index = k;
@@ -308,6 +310,27 @@ fn externalName(vir: *const Vir, p: Inst.Index) ?Vir.String {
 /// One scope's items: header ports (ANSI) and declarations first, so a
 /// later item can name any of them, then processes, generate blocks and
 /// child instances in source order.
+// ponytail: a statement's attributes (`Inst.Block.attrs`), a call's
+// (`Vir.callAttrs`) and a continuous assignment's (Vir keeps none) are not
+// judged; add each with its fixture.
+/// IEEE 1364-2005 §3.8 `attr_spec ::= attr_name [ = constant_expression ]`:
+/// rejects the first spec of `attrs` whose value is no constant, at the
+/// value, as lib/sim/digital's `constness.checkAttributes`. A mixed
+/// design's are the analog compile's to judge.
+fn attrValues(l: *Lower, f: u32, vir: *const Vir, attrs: Vir.List(Inst.Attr)) Error!void {
+    if (l.options.mixed) return;
+    for (vir.list(Inst.Attr, attrs)) |a| {
+        const b = vir.body(a.value);
+        if (b.len == 0) continue;
+        const value = b[b.len - 1].toRef();
+        const o = (try constness.offender(l, vir, value, true)) orelse continue;
+        // A name no scope here holds is taken as constant, as the old
+        // side's attribute mode does.
+        if (Lower.tag(vir, o.inst) == .str_ref) continue;
+        return l.reject(f, value, "§3.8: an attribute value must be a constant expression");
+    }
+}
+
 fn items(w: *Walk, f: u32, scope: u32, header: Vir.Body, body: Vir.Body, prefix: []const u8) Error!void {
     const l = w.l;
     const vir = l.virOf(f);
@@ -343,6 +366,18 @@ fn items(w: *Walk, f: u32, scope: u32, header: Vir.Body, body: Vir.Body, prefix:
         .event => _ = try vars.event(l, f, i),
         else => {}, // else: declared above or below
     };
+    // §3.8, judged once the scope's names are bound, for every item Vir
+    // keeps attributes on.
+    for (all) |i| try attrValues(l, f, vir, switch (Lower.tag(vir, i)) {
+        .initial, .always => Lower.payload(vir, Inst.Process, i).attrs,
+        .io => Lower.payload(vir, Inst.Io, i).attrs,
+        .net => Lower.payload(vir, Inst.Net, i).attrs,
+        .variable => Lower.payload(vir, Inst.Variable, i).attrs,
+        .param => Lower.payload(vir, Inst.Param, i).attrs,
+        .instance => Lower.payload(vir, Inst.Instance, i).attrs,
+        else => continue, // else: an item Vir keeps no attributes on
+    });
+    try vpi.itemAttrs(l, f, all);
     for (all) |i| switch (Lower.tag(vir, i)) {
         .initial, .always => {
             try l.scopes.items[scope].procs.append(l.a, .{ .kind = if (Lower.tag(vir, i) == .initial) .initial else .always, .inst = i, .frame = f });
@@ -363,7 +398,8 @@ fn items(w: *Walk, f: u32, scope: u32, header: Vir.Body, body: Vir.Body, prefix:
         .specify => try specify.block(l, f, i),
         .defparam => try l.defparam_frames.put(l.a, .{ .instance = @backingInt(l.frames.items[f].instance), .inst = i }, f),
         .genvar, .param, .event, .port, .net => {},
-        .analog, .analog_initial => if (!l.options.mixed) return l.refuse("an analog block"),
+        .analog => if (l.options.mixed) try l.analogs.append(l.a, .{ .frame = f, .inst = i }) else return l.refuse("an analog block"),
+        .analog_initial => if (!l.options.mixed) return l.refuse("an analog block"),
         else => {}, // else: an expression of a range or a delay, read where it is used
     };
 }

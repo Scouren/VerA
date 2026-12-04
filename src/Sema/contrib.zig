@@ -49,11 +49,22 @@ pub fn contribute(s: *Sema, b: *Block, x: Inst.Bin, src: Inst.Ref) Allocator.Err
     const vir = b.unit.vir;
     const file = b.unit.file;
     const lhs = x.lhs.toIndex() orelse return;
-    if (vir.instructions.items(.tag)[@backingInt(lhs)] != .call) return s.fail(.E0408, file, src, "", .{});
-    const c = decl.payloadOf(vir, Inst.Call, lhs);
-    const callee = c.callee.toIndex() orelse return;
-    if (vir.instructions.items(.tag)[@backingInt(callee)] != .str_ref) return s.fail(.E0408, file, src, "", .{});
-    const name = vir.string(vir.instructions.items(.data)[@backingInt(callee)].str_tok.start);
+    // §5.5.1 a module name that hides the access function (E0501).
+    if (vir.instructions.items(.tag)[@backingInt(lhs)] == .call) if (decl.payloadOf(vir, Inst.Call, lhs).callee.toIndex()) |callee| if (vir.instructions.items(.tag)[@backingInt(callee)] == .decl_ref) {
+        const f = decl.canonical(vir, vir.instructions.items(.data)[@backingInt(callee)].decl_tok.decl);
+        const fname = vir.string(decl.nameOf(vir, f));
+        if (try access.accessOf(s, b, fname)) |g| return s.failRule(.{ .help = if (g == .potential) "use the generic spelling, `potential(...)`" else "use the generic spelling, `flow(...)`" }, .E0501, file, src, "`{s}` is not an access function here: this module declares `{s}`, which hides it (§5.5.1)", .{ fname, fname });
+    };
+    // An access call (the generic spelling included), or `name(...)` for
+    // a name no discipline binds, which `access.target` judges (E0501).
+    const ac: access.AccessCall = (try access.accessCall(s, b.unit, x.lhs)) orelse blk: {
+        if (vir.instructions.items(.tag)[@backingInt(lhs)] != .call) return s.fail(.E0408, file, src, "", .{});
+        const c = decl.payloadOf(vir, Inst.Call, lhs);
+        const callee = c.callee.toIndex() orelse return;
+        if (vir.instructions.items(.tag)[@backingInt(callee)] != .str_ref) return s.fail(.E0408, file, src, "", .{});
+        break :blk .{ .name = vir.string(vir.instructions.items(.data)[@backingInt(callee)].str_tok.start), .args = vir.list(Inst.Ref, c.args) };
+    };
+    const name = ac.name;
     if (b.restricted()) |ctx| return s.fail(.E0405, file, src, "not allowed in {s}", .{ctx});
     if (b.in_event) return s.fail(.E0406, file, src, "", .{});
     if (b.loop != null) return s.fail(.E0426, file, src, "", .{});
@@ -61,8 +72,8 @@ pub fn contribute(s: *Sema, b: *Block, x: Inst.Bin, src: Inst.Ref) Allocator.Err
     if (b.nodiff) return s.fail(.E0526, file, src, "", .{});
     // §5.4.3 a port access is read-only: it measures what the world outside
     // the module drives in.
-    for (vir.list(Inst.Ref, c.args)) |a| if (access.isPortBranch(b.unit, a)) return s.fail(.E0407, file, src, "a contribution to a port access", .{});
-    const t = (try access.target(s, b, name, vir.list(Inst.Ref, c.args), src)) orelse return;
+    for (ac.args) |a| if (access.isPortBranch(b.unit, a)) return s.fail(.E0407, file, src, "a contribution to a port access", .{});
+    const t = (try access.target(s, b, name, ac.args, src)) orelse return;
     // §1.3.4.1/§1.3.4.2 no contribution to a signal-flow `input` port.
     for ([_]Node.Index{ t.hi, t.lo }) |n| if (@import("net.zig").inputPortOf(s, n)) |port|
         if (try @import("net.zig").isSignalFlow(s, s.device.nodes.items(.discipline)[@backingInt(n)]))
@@ -91,7 +102,13 @@ pub fn contribute(s: *Sema, b: *Block, x: Inst.Bin, src: Inst.Ref) Allocator.Err
     const outer_src = s.expr_src;
     s.expr_src = src;
     defer s.expr_src = outer_src;
+    try zeroTransitionZFilter(s, b, x.rhs);
     try reactive.split(s, b, x.rhs, false, &split);
+    const finite = @import("finite.zig");
+    const non_finite = if (split.resist) |v| try finite.check(s, b, v, x.lhs) else false;
+    if (!non_finite) if (split.react) |q| {
+        _ = try finite.check(s, b, q, x.lhs);
+    };
     if (split.react != null) try s.react_written.put(s.arena, row, {});
     const slots = s.device.contributions.get(@backingInt(row));
     // §6.3.6 "All contributions to a branch flow quantity in the analog
@@ -110,7 +127,7 @@ pub fn contribute(s: *Sema, b: *Block, x: Inst.Bin, src: Inst.Ref) Allocator.Err
     for (split.sites.items) |site| {
         const slot = try decl.addAlloc(s, .real);
         _ = try s.addInst(b, .{ .tag = .assign, .data = .{ .bin_op = .{ .lhs = .fromIndex(slot), .rhs = try mfactor.scaled(s, b, site.charge, m, false) } } });
-        try s.device.charge_sites.append(s.gpa, .{ .contrib = row, .sign = if (site.negate != t.neg) -1.0 else 1.0, .slot = slot });
+        try s.device.charge_sites.append(s.gpa, .{ .contrib = row, .sign = if (site.negate != t.neg) -1.0 else 1.0, .slot = slot, .lte = site.lte });
     }
     _ = try s.addInst(b, .{ .tag = .assign, .data = .{ .bin_op = .{ .lhs = .fromIndex(slots.wrote), .rhs = .fromIntern(.one_real) } } });
 }
@@ -144,6 +161,21 @@ pub fn rowOf(s: *Sema, b: *const Block, t: Target, src: Inst.Ref) Allocator.Erro
 }
 
 // ---- private ----
+
+/// §4.5.12 "a Z-filter with zero (0) transition time shall not be directly
+/// assigned to a branch" (E0518; the contribution is still lowered).
+fn zeroTransitionZFilter(s: *Sema, b: *Block, rhs: Inst.Ref) Allocator.Error!void {
+    const vir = b.unit.vir;
+    const i = rhs.toIndex() orelse return;
+    if (vir.instructions.items(.tag)[@backingInt(i)] != .call_sys) return;
+    const c = decl.payloadOf(vir, Inst.SysCall, i);
+    if (!std.mem.startsWith(u8, vir.string(c.name), "zi_")) return;
+    const args = vir.list(Inst.Ref, c.args);
+    if (args.len < 5 or args[4] == .none) return;
+    const tau = (try decl.foldRef(s, b.unit, args[4])) orelse return;
+    if (tau == .str or tau.asReal() != 0.0) return;
+    try s.failRule(.{ .help = "read it into a variable first, then contribute the variable" }, .E0518, b.unit.file, rhs, "a Z-filter with zero (0) transition time shall not be directly assigned to a branch", .{});
+}
 
 /// §6.3.6 (C-P9's neighbour): "The first example, badres, misuses the
 /// $mfactor such that the contributed current would be multiplied by

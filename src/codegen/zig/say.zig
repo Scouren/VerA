@@ -17,6 +17,7 @@
 //! - `pub const Body = struct`, `pub fn genBody(dg: *DeclGen) DeclGen.Error!Body`
 //! - `pub fn genEntries(dg: *DeclGen, w: *std.Io.Writer, b: Body) DeclGen.Error!void`
 //! - `pub fn record(f: *Function, inst: Air.Inst.Index) DeclGen.Error!void`
+//! - `pub fn records(tag: SysFn.Tag) bool`
 //! - `pub fn strConst(dg: *DeclGen, ref: Ref) ?[]const u8`
 //! - `pub fn format(dg: *DeclGen, args: []const Ref, fmt: *std.ArrayList(u8), vals: *std.ArrayList(Ref)) DeclGen.Error!bool`
 
@@ -89,7 +90,7 @@ pub const Body = struct { text: []const u8 = "", uses: Function.Uses = .{} };
 
 /// `say`'s statements, empty when no task records.
 pub fn genBody(dg: *DeclGen) Error!Body {
-    if (dg.say_sites.len == 0) return .{};
+    if (dg.say_sites.len == 0 and !dg.says) return .{};
     const core_live = dg.live;
     dg.live = dg.say_live;
     defer dg.live = core_live;
@@ -103,7 +104,18 @@ pub fn genBody(dg: *DeclGen) Error!Body {
 pub fn genEntries(dg: *DeclGen, w: *std.Io.Writer, b: Body) Error!void {
     if (dg.say_sites.len == 0) return;
     try dg.print(w, "\n/// §9.4 the display tasks `say` records, in source order.\npub const say_sites = [_]contract.SaySite{{\n", .{});
-    for (dg.say_sites) |s| try dg.print(w, "    .{{ .fmt = \"{f}\", .file = \"\", .line = 0, .nargs = {d} }},\n", .{ std.zig.fmtString(s.fmt), s.vals.len });
+    for (dg.say_sites) |s| {
+        try dg.print(w, "    .{{ .fmt = \"{f}\", .file = \"\", .line = 0, .nargs = {d}", .{ std.zig.fmtString(s.fmt), s.vals.len });
+        // An integer travels as its i64's bits (`contract.SaySite.ints`).
+        if (for (s.vals) |v| {
+            if (isIntRef(dg, v)) break true;
+        } else false) {
+            try dg.print(w, ", .ints = &.{{", .{});
+            for (s.vals, 0..) |v, i| try dg.print(w, "{s}{s}", .{ if (i == 0) " " else ", ", if (isIntRef(dg, v)) "true" else "false" });
+            try dg.print(w, " }}", .{});
+        }
+        try dg.print(w, " }},\n", .{});
+    }
     try dg.print(w, "}};\n", .{});
     const f = b;
     const tables = dg.table_len.len != 0;
@@ -122,7 +134,8 @@ pub fn genEntries(dg: *DeclGen, w: *std.Io.Writer, b: Body) Error!void {
 }
 
 /// Writes display call `inst`'s record into `out`, or nothing when it is
-/// not a site.
+/// not a site: a real as its f64, an integer as its i64's bits (the site's
+/// `ints`).
 pub fn record(f: *Function, inst: Air.Inst.Index) Error!void {
     assert(f.phase == .say);
     const k = for (f.dg.say_sites, 0..) |s, j| {
@@ -134,9 +147,9 @@ pub fn record(f: *Function, inst: Air.Inst.Index) Error!void {
     for (s.vals, 0..) |v, i| {
         try f.print("{s}", .{if (i == 0) " " else ", "});
         if (f.isIntRef(v)) {
-            try f.print("@as(f64, @floatFromInt(", .{});
+            try f.print("@as(f64, @bitCast(@as(i64, ", .{});
             try f.int(v);
-            try f.print("))", .{});
+            try f.print(")))", .{});
         } else {
             try f.print("(", .{});
             try f.real(v);
@@ -222,18 +235,18 @@ pub fn format(dg: *DeclGen, args: []const Ref, fmt: *std.ArrayList(u8), vals: *s
     return true;
 }
 
-// ---- private ----
-
 /// Whether task `tag` is a record: §9.4.1's printing tasks and
 /// `$warning`/`$info`, not `$monitor` (its change detection is state a
 /// device does not keep) nor `$fatal`/`$error` (the status channel).
-fn records(tag: SysFn.Tag) bool {
+pub fn records(tag: SysFn.Tag) bool {
     if (SysFn.get(tag).family != .display) return false;
     return switch (tag) {
         .@"$monitor", .@"$fatal", .@"$error" => false,
         else => true, // else: a plain text record
     };
 }
+
+// ---- private ----
 
 /// `%d` with IEEE 1364 §17.1.1.3's automatic field, as wide as the
 /// operand's largest value (the old `decimalField`): a real's 64 signed

@@ -156,15 +156,17 @@ fn inst(s: *Sema, b: *Block, i: Inst.Index) Allocator.Error!Value {
         .decl_ref => declRef(s, b, data.decl_tok.decl, src),
         .pos => lower(s, b, data.un_node.operand),
         .neg, .not, .bit_not => unary(s, b, tag, data.un_node.operand, src),
-        .red_and, .red_nand, .red_or, .red_nor => {
-            try s.fail(.E0348, unit.file, src, "", .{});
+        .red_and, .red_nand, .red_or, .red_nor, .red_xor, .red_xnor => {
+            // §4.2.1: a real operand has no bits to fold (E0319 names it).
+            const v = try lower(s, b, data.un_node.operand);
+            if (v.ty != .integer) {
+                try s.fail(.E0319, unit.file, src, "got a {t}", .{v.ty});
+                return poison;
+            }
+            try s.fail(if (tag == .red_xor or tag == .red_xnor) .E0320 else .E0348, unit.file, src, "", .{});
             return poison;
         },
-        .red_xor, .red_xnor => {
-            try s.fail(.E0320, unit.file, src, "", .{});
-            return poison;
-        },
-        .add, .sub, .mul, .div, .mod, .pow, .shl, .shr, .ashl, .ashr, .lt, .gt, .lte, .gte, .eq, .neq, .case_eq, .case_neq, .bit_and, .bit_or, .bit_xor, .bit_xnor => binary(s, b, tag, decl.payloadOf(vir, Inst.Bin, i), src),
+        .add, .sub, .mul, .div, .mod, .pow, .shl, .shr, .ashl, .ashr, .lt, .gt, .lte, .gte, .eq, .neq, .case_eq, .case_neq, .bit_and, .bit_or, .bit_xor, .bit_xnor => binaryChain(s, b, i),
         .bool_and, .bool_or => shortCircuit(s, b, tag == .bool_and, decl.payloadOf(vir, Inst.Bin, i)),
         .ternary => ternary(s, b, decl.payloadOf(vir, Inst.Triple, i)),
         .call_sys, .call => if (s.timer_once != null) @import("timer.zig").call(s, b, i) else callOf(s, b, i),
@@ -180,7 +182,12 @@ fn inst(s: *Sema, b: *Block, i: Inst.Index) Allocator.Error!Value {
             try s.fail(.E0314, b.unit.file, src, "`{s}` is not declared here", .{vir.string(data.str_tok.start)});
             break :blk poison;
         },
-        .slice, .slice_up, .slice_down, .pattern, .pattern_repl, .port_branch, .event_or, .posedge, .negedge, .driver_update, .step_event, .range, .pulse_limits => refuse(s, b, src, @tagName(tag)),
+        // A.8.1 an assignment pattern stands only where an array is expected.
+        .pattern, .pattern_repl => blk: {
+            try s.fail(.E0509, b.unit.file, src, "", .{});
+            break :blk poison;
+        },
+        .slice, .slice_up, .slice_down, .port_branch, .event_or, .posedge, .negedge, .driver_update, .step_event, .range, .pulse_limits => refuse(s, b, src, @tagName(tag)),
         .paramset_output => @import("simprobe.zig").dotted(s, b, vir.string(data.str_tok.start), src),
         .module, .nature, .discipline, .paramset, .primitive, .connectrules, .config, .port, .io, .net, .variable, .param, .aliasparam, .genvar, .event, .branch, .instance, .assign, .defparam, .analog, .analog_initial, .initial, .always, .function, .gen_for, .gen_if, .gen_case, .gen_block, .specify, .path, .timing_check, .pulse_style, .timing_event, .ps_override, .connect_resolve, .connect_insert, .block, .condbr, .case, .loop, .repeat, .wait, .delay, .event_wait, .store, .store_nb, .contrib, .proc_assign, .force, .store_timed, .store_nb_timed, .contrib_indirect, .deassign, .release, .trigger, .disable, .ret, .brk, .cont, .delay_ctl, .event_ctl, .repeat_ctl => unreachable, // AstGen: an operand is an expression
     };
@@ -213,8 +220,23 @@ fn bigInt(s: *Sema, b: *Block, i: Inst.Index) Allocator.Error!Value {
 
 /// A name: a parameter's `arg`, a variable's slot, or a refusal.
 fn declRef(s: *Sema, b: *Block, d: Inst.Index, src: Inst.Ref) Allocator.Error!Value {
-    const first = decl.canonical(b.unit.vir, d);
-    const bind = b.unit.binds.get(first) orelse return refuse(s, b, src, "a name with no analog binding");
+    const vir = b.unit.vir;
+    const first = decl.canonical(vir, d);
+    const tag = vir.instructions.items(.tag)[@backingInt(first)];
+    // §4.7.1 an analog function reads its own formals and locals and the
+    // module's parameters, never a module variable or genvar.
+    if (b.function != null and (tag == .variable or tag == .genvar) and std.mem.findScalar(Inst.Index, vir.body(b.unit.module.body), first) != null) {
+        try s.fail(.E0314, b.unit.file, src, "`{s}`", .{vir.string(decl.nameOf(vir, first))});
+        return poison;
+    }
+    const bind = b.unit.binds.get(first) orelse {
+        // §6.6.1 a genvar has a value only inside its loop.
+        if (tag == .genvar) {
+            try s.fail(.E0314, b.unit.file, src, "`{s}`", .{vir.string(decl.nameOf(vir, first))});
+            return poison;
+        }
+        return refuse(s, b, src, "a name with no analog binding");
+    };
     return bindValue(s, b, bind, src);
 }
 
@@ -258,7 +280,7 @@ fn bindValue(s: *Sema, b: *Block, bind: Sema.Bind, src: Inst.Ref) Allocator.Erro
             },
         },
         .array => refuse(s, b, src, "a whole array read as a value"),
-        .node, .vector, .branch, .port => {
+        .node, .vector, .branch, .branches, .port => {
             try s.fail(.E0315, b.unit.file, src, "a net or branch is not a value; read it through an access function", .{});
             return poison;
         },
@@ -300,10 +322,47 @@ fn unify(a: Sema.Ty, b: Sema.Ty) Sema.Ty {
     return if (a == .real or b == .real) .real else .integer;
 }
 
-fn binary(s: *Sema, b: *Block, tag: Inst.Tag, bin: Inst.Bin, src: Inst.Ref) Allocator.Error!Value {
+fn isBinary(tag: Inst.Tag) bool {
+    return switch (tag) {
+        .add, .sub, .mul, .div, .mod, .pow, .shl, .shr, .ashl, .ashr, .lt, .gt, .lte, .gte, .eq, .neq, .case_eq, .case_neq, .bit_and, .bit_or, .bit_xor, .bit_xnor => true,
+        else => false, // else: no two-operand operator `binaryOf` lowers
+    };
+}
+
+/// A binary operator `top` and the left-leaning chain under it
+/// (`a + b + c + ...`), lowered by a loop: the chain's length is the
+/// source's, not a nesting, and does not count toward `depth_max`.
+fn binaryChain(s: *Sema, b: *Block, top: Inst.Index) Allocator.Error!Value {
+    const vir = b.unit.vir;
+    assert(isBinary(vir.instructions.items(.tag)[@backingInt(top)]));
+    var spine: std.ArrayList(Inst.Index) = .empty;
+    var at = top;
+    for (0..vir.instructions.len) |_| {
+        try spine.append(s.arena, at);
+        const l = decl.payloadOf(vir, Inst.Bin, at).lhs.toIndex() orelse break;
+        if (!isBinary(vir.instructions.items(.tag)[@backingInt(l)])) break;
+        at = l;
+    }
+    assert(spine.items.len != 0);
+    var v = try lower(s, b, decl.payloadOf(vir, Inst.Bin, at).lhs);
+    const outer = s.expr_src;
+    defer s.expr_src = outer;
+    var k = spine.items.len;
+    while (k > 0) {
+        k -= 1;
+        const n = spine.items[k];
+        const bin = decl.payloadOf(vir, Inst.Bin, n);
+        const y = try lower(s, b, bin.rhs);
+        s.expr_src = n.toRef();
+        v = try binaryOf(s, b, vir.instructions.items(.tag)[@backingInt(n)], v, y, bin, n.toRef());
+    }
+    return v;
+}
+
+/// Binary operator `tag` over its lowered operands `lx` and `ly` (`bin`
+/// its Vir operands, which the comparisons read for their widths).
+fn binaryOf(s: *Sema, b: *Block, tag: Inst.Tag, lx: Value, ly: Value, bin: Inst.Bin, src: Inst.Ref) Allocator.Error!Value {
     const file = b.unit.file;
-    const lx = try lower(s, b, bin.lhs);
-    const ly = try lower(s, b, bin.rhs);
     // §3.3 Table 3-3: two strings compare as strings.
     if (lx.ty == .string and ly.ty == .string) switch (tag) {
         .lt, .gt, .lte, .gte, .eq, .neq, .case_eq, .case_neq => return @import("string.zig").compare(s, b, tag, lx, ly),
@@ -312,7 +371,10 @@ fn binary(s: *Sema, b: *Block, tag: Inst.Tag, bin: Inst.Bin, src: Inst.Ref) Allo
     const x = try strNum(s, lx);
     const y = try strNum(s, ly);
     if (x.ty == .string or y.ty == .string) {
-        try s.fail(.E0321, file, src, "a string is not a number; §3.3 Table 3-3 gives it no arithmetic", .{});
+        switch (tag) {
+            .bit_and, .bit_or, .bit_xor, .bit_xnor, .shl, .shr, .ashl, .ashr => try s.fail(.E0322, file, src, "got a string and {t}", .{if (x.ty == .string) y.ty else x.ty}),
+            else => try s.fail(.E0321, file, src, "a string is not a number; §3.3 Table 3-3 gives it no arithmetic", .{}), // else: every other operator is arithmetic, which Table 3-3 refuses a string
+        }
         return poison;
     }
     const real = unify(x.ty, y.ty) == .real;
@@ -487,11 +549,24 @@ fn callExpr(s: *Sema, b: *Block, c: Inst.Call, src: Inst.Ref) Allocator.Error!Va
         .str_ref => {
             const name = vir.string(vir.instructions.items(.data)[@backingInt(callee)].str_tok.start);
             if (try access.accessOf(s, b, name)) |_| return access.access(s, b, name, vir.list(Inst.Ref, c.args), src);
+            // A nature's access name that no discipline binds (`Q` of Charge).
+            if (s.nature_access.contains(name)) {
+                try s.fail(.E0501, b.unit.file, src, "`{s}`", .{name});
+                return poison;
+            }
             return refuse(s, b, src, name);
         },
         .decl_ref => {
             const f = decl.canonical(vir, vir.instructions.items(.data)[@backingInt(callee)].decl_tok.decl);
-            if (vir.instructions.items(.tag)[@backingInt(f)] != .function) return refuse(s, b, src, "a call of a name that is no function");
+            if (vir.instructions.items(.tag)[@backingInt(f)] != .function) {
+                // §5.5.1 a module name hides the access function of its spelling.
+                const fname = vir.string(decl.nameOf(vir, f));
+                if (try access.accessOf(s, b, fname)) |g| {
+                    try s.failRule(.{ .help = if (g == .potential) "use the generic spelling, `potential(...)`" else "use the generic spelling, `flow(...)`" }, .E0501, b.unit.file, src, "`{s}` is not an access function here: this module declares `{s}`, which hides it (§5.5.1)", .{ fname, fname });
+                    return poison;
+                }
+                return refuse(s, b, src, "a call of a name that is no function");
+            }
             return @import("func.zig").call(s, b, f, &.{}, vir.list(Inst.Ref, c.args), src);
         },
         else => return refuse(s, b, src, "a call"),

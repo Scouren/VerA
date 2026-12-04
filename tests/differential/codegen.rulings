@@ -4,11 +4,15 @@
 # difference of the §9.4 display records, joined by `; `: `drops sites <i> ...`,
 # sites only the old device has (its indices) and never runs, and `value <i>:
 # old <x>, new <y>`, the record value that may be exactly <x> on the old side
-# where the new side has exactly <y>. All else the fixture computes is compared
+# where the new side has exactly <y> (an integer literal <y>: an integer value,
+# `contract.SaySite.ints`, held to that i64). All else the fixture computes is compared
 # as ever. The clause is one the fixture cites. A ruling that settles nothing,
 # or only a part of its line, fails the run.
+verilog-a/ch03_data_types/integer_parameter_precision_conditional.va | 9.4.3 | new | value 1: old 5.281116304131903e18, new 5281116304131903312; value 2: old 4.70239492142729e18, new 4702394921427289928 | IEEE 1364-2005 §17.1.1.3, `%d` prints the value's decimal digits: the first check's got (`code`, 64'h494a4b4c4d4e4f50 = 5281116304131903312) and want (4702394921427289928) are integers the new device records exactly (`contract.SaySite.ints`); the old device records f64s, and no f64 holds either (the nearest are 5281116304131903488 and 4702394921427290112)
 verilog-a/ch04_expressions/cosh.va | 4.3.2 | new | value 9: old 1.543080634815244e0, new 1.5430806348152437e0 | Table 4-15 `cosh`: cosh(-1) = 1.54308063481524377847... correctly rounds to 1.5430806348152437, the fixture's own expected value; the old fold's `std.math.cosh` is 1 ulp above (research/codegen.md §10 Q3b)
 verilog-a/ch04_expressions/hypot_fmod_extreme_magnitude.va | 4.2.4 | new | value 9: old 0e0, new -0e0; value 13: old 0e0, new -0e0 | §4.2.4 "operates similarly to the modulus operator in ... C", whose `fmod` gives a zero remainder the sign of its dividend (2^60 V in value 9, -2^60 V in value 13, over V of both signs); the old `zFmod` adds a +0 to it (research/codegen.md §10 Q3a)
 verilog-a/ch06_hierarchy/generate_if_instantiates_one_arm.va | 6.6.2 | new | drops sites 0 | §6.6 "At most one generate block instantiated from a set of alternatives": `sel = 0`, so `on.u_on` and its `$strobe` do not exist (elab.rulings, lower.rulings)
 verilog-a/ch06_hierarchy/if_generate_values_drive_paramset_selection.va | 6.9.2 | new | drops sites 2 3 4 | §6.9.2 "paramset selection is performed after the generate construct has been evaluated": `wide = 1`, so `g1.u2` (narrow, one `$strobe`) and `g2.u3` (wide, two) do not exist (elab.rulings, lower.rulings)
 verilog-a/exhaustive/hyperbolic.va | 4.3.2 | new | value 9: old 1.543080634815244e0, new 1.5430806348152437e0 | Table 4-15 `cosh`: cosh(1) = 1.54308063481524377847... correctly rounds to 1.5430806348152437, the fixture's own expected value; the old fold's `std.math.cosh` is 1 ulp above (research/codegen.md §10 Q3b)
+verilog-a/ch06_hierarchy/unnamed_generate_block_external_names.va | 6.6.2 | new | drops sites 0 2 | §6.6.2 instantiates only the selected arm: `genblk2 = 0`, so the two `if (genblk2)` then-arms and their `$strobe`s do not exist; the fixture's `//! checks 6` is one check per selected generate block (lower.rulings)
+verilog-a/ch06_hierarchy/generate_blocks_same_localparam_name.va | 6.6.3 | new | drops sites 1 2 | §6.6.3 a generate block is a scope of its own and only the selected arm exists (§6.6.2): the unselected arms' `$strobe`s do not exist (lower.rulings)

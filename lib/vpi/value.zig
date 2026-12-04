@@ -72,6 +72,8 @@ pub fn read(o: Obj, v: *Value, st: *Store) void {
         status.fail("NOVALUE", "vpi_get_value: `{s}` is a named event, which has no value", .{property.fullName(&buf, t, o)});
         return;
     }
+    // §26.6.14/§27.14 a table entry: its decompiled symbols.
+    if (vtype == user.vpiTableEntry) return tableEntry(t, o, v, st);
     if (v.format == user.vpiStrengthVal) return strength(t, o, v);
     var scratch: std.heap.ArenaAllocator = .init(gpa);
     defer scratch.deinit();
@@ -137,7 +139,13 @@ pub fn planesOf(t: *const Table, o: Obj, a: Allocator) ?Source {
             return .{ .bits = .{ .width = lit.width, .val = lit.values(), .unk = lit.unknowns(), .signed = lit.signed } };
         },
         .systf => return systf.callValue(o, a),
-        .none, .scope, .stmt, .process, .sub, .driver, .tran, .path, .check, .node, .branch, .quantity => return null,
+        // IEEE 1364-2005 §26.6.24 a continuous assignment: what its driver drives now.
+        .driver => {
+            const st = session.s.state orelse return null;
+            const lit = std_sim.resolve.current(st, payload);
+            return .{ .bits = .{ .width = lit.width, .val = lit.values(), .unk = lit.unknowns(), .signed = false } };
+        },
+        .none, .scope, .stmt, .process, .sub, .tran, .path, .check, .node, .branch, .quantity => return null,
     }
 }
 
@@ -155,10 +163,19 @@ pub export fn vpi_get_value(obj: abi.vpiHandle, value_p: ?*Value) void {
         v.value.real = dv.value;
         return;
     }
-    const o = Handles.asObject(obj) orelse {
+    var o = Handles.asObject(obj) orelse {
         status.fail("BADHANDLE", "vpi_get_value: that handle is not an object with a value", .{});
         return;
     };
+    const t = session.s.table.?;
+    // IEEE 1364-2005 §26.6.13: a prim term's value is its terminal's.
+    if (t.rows.items(.vtype)[@backingInt(o)] == user.vpiPrimTerm) {
+        o = t.edgeTo(o, @intCast(user.vpiExpr));
+        if (o == .none) {
+            status.fail("NOVALUE", "vpi_get_value: that terminal's expression is not one this model holds", .{});
+            return;
+        }
+    }
     read(o, v, &get_store);
 }
 
@@ -276,6 +293,49 @@ fn formatInto(gpa: Allocator, src: Source, v: *Value, st: *Store) Allocator.Erro
         },
         else => return badFormat(v.format, "any"),
     }
+}
+
+/// A table entry's value: its symbols as a string (vpiStringVal), or IEEE
+/// 1364-2005 §27.14's vector of two-byte ASCII symbols, four per vecval
+/// (first in aval's high half, then its low half, then bval's).
+fn tableEntry(t: *const Table, o: Obj, v: *Value, st: *Store) void {
+    const gpa = session.s.gpa;
+    const text = t.string(@fromBackingInt(t.propOf(o, Table.k.str_bit | Table.k.entry_text) orelse 0));
+    if (v.format == user.vpiObjTypeVal) v.format = user.vpiStringVal;
+    switch (v.format) {
+        user.vpiStringVal => {
+            st.str.clearRetainingCapacity();
+            st.str.appendSlice(gpa, text) catch return noMem();
+            st.str.append(gpa, 0) catch return noMem();
+            v.value.str = st.str.items.ptr;
+        },
+        user.vpiVectorVal => {
+            st.vec.clearRetainingCapacity();
+            var i: usize = 0;
+            var n: usize = 0;
+            while (i < text.len) {
+                const c = text[i];
+                if (c == ' ' or c == '\t' or c == ':') {
+                    i += 1;
+                    continue;
+                }
+                const symbol: u32 = if (c == '(' and i + 3 < text.len) (@as(u32, text[i + 1]) << 8) | text[i + 2] else @as(u32, c) << 8;
+                i += if (c == '(') @as(usize, 4) else 1;
+                if (n % 4 == 0) st.vec.append(gpa, .{ .aval = 0, .bval = 0 }) catch return noMem();
+                const row = &st.vec.items[n / 4];
+                const word = if (n % 4 < 2) &row.aval else &row.bval;
+                const shift: u5 = if (n % 2 == 0) 16 else 0;
+                word.* = @bitCast(@as(u32, @bitCast(word.*)) | (symbol << shift));
+                n += 1;
+            }
+            v.value.vector = st.vec.items.ptr;
+        },
+        else => badFormat(v.format, "string"),
+    }
+}
+
+fn noMem() void {
+    status.fail("NOMEM", "vpi_get_value: out of memory", .{});
 }
 
 fn badFormat(format: c_int, what: []const u8) void {

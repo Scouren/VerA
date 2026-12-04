@@ -84,6 +84,10 @@ const idiv_fn = "(struct { fn zd_f(zd_a: i64, zd_b: i64) i64 { " ++
 /// §4.2.4 integer `%`: a zero divisor traps in a solver device.
 const imod_fn = "(struct { fn zm_f(zm_a: i64, zm_b: i64) i64 { if (zm_b == 0) { @trap(); } " ++
     "return if (zm_b == -1) 0 else @rem(zm_a, zm_b); } }.zm_f)";
+/// The same in a printing device: E0601 and exit 1 (the old `imodFn`).
+const imod_report_fn = "(struct { fn zm_f(zm_a: i64, zm_b: i64) i64 { if (zm_b == 0) { " ++
+    "std.debug.print(\"error[E0601]: LRM 4.2.4: integer modulus divisor is zero\\n\", .{}); std.process.exit(1); } " ++
+    "return if (zm_b == -1) 0 else @rem(zm_a, zm_b); } }.zm_f)";
 /// IEEE 1364-2005 Table 5-6 `**` at 32 bits (`kernels/fold.zig`'s `ipow32`).
 const ipow_fn = "(struct { fn zp_f(zp_b: i64, zp_n: i64) i64 { " ++
     "if (zp_n < 0) return if (zp_b == 1) 1 else if (zp_b == -1) (if (@rem(zp_n, 2) == 0) 1 else -1) else 0; " ++
@@ -997,12 +1001,17 @@ fn genArraySlot(f: *Function, i: u32) Error!void {
     const ty = f.dg.air.instructions.items(.data)[i].ty;
     const is_int = isInt(f.dg.ip, ty);
     if (strings.isStrType(ty)) {
-        // §3.3 a string array: each element a `[]const u8`, "" until written.
-        if (f.dg.held_field[i] != null) return f.dg.fail("a held string array", .{});
+        // §3.3 a string array: each element a `[]const u8`, "" until written;
+        // §5.10 a held one starts from its field's elements.
         var written = false;
         for (live.assigned[i..][0..n]) |a| written = written or a;
         try f.line();
-        return f.print("{s} s{d}: [{d}][]const u8 = @splat(\"\"); _ = &s{d};", .{ if (written) "var" else "const", i, n, i });
+        const kw = if (written) "var" else "const";
+        if (f.dg.held_field[i]) |field| {
+            f.uses.inst = true;
+            return f.print("{s} s{d}: [{d}][]const u8 = h{d}: {{ var ha: [{d}][]const u8 = undefined; for (&ha, &inst.{s}) |*he, *e| he.* = e.get(); break :h{d} ha; }}; _ = &s{d};", .{ kw, i, n, i, n, field, i, i });
+        }
+        return f.print("{s} s{d}: [{d}][]const u8 = @splat(\"\"); _ = &s{d};", .{ kw, i, n, i });
     }
     if (!is_int and ty != InternPool.Index.real_type) return f.dg.fail("an array slot of type {d}", .{@backingInt(ty)});
     assert(live.mask(i).eql(live.mask(i + n - 1)));
@@ -1282,7 +1291,7 @@ fn genValue(f: *Function, inst: Inst.Index, tag: Inst.Tag, data: Inst.Data) Erro
         .isub => return f.intOp("@as(i64, @as(i32, @truncate((", data, ") -% (", "))))"),
         .imul => return f.intOp("@as(i64, @as(i32, @truncate((", data, ") *% (", "))))"),
         .idiv => return f.intOp("@as(i64, @as(i32, @truncate(" ++ idiv_fn ++ "(", data, ", ", "))))"),
-        .imod => return f.intOp(imod_fn ++ "(", data, ", ", ")"),
+        .imod => return if (f.dg.options.display == .emit) f.intOp(imod_report_fn ++ "(", data, ", ", ")") else f.intOp(imod_fn ++ "(", data, ", ", ")"),
         .imin => return f.intOp("@min(", data, ", ", ")"),
         .imax => return f.intOp("@max(", data, ", ", ")"),
         .ipow => return f.intOp(ipow_fn ++ "(", data, ", ", ")"),

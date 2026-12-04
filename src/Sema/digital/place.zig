@@ -263,7 +263,7 @@ pub fn terms(l: *Lower, r: Inst.Ref, out: *std.ArrayList(u32)) Error!void {
         }
     }
     const w = watched.toIndex() orelse return l.refuse("an omitted event expression");
-    if (try @import("domain.zig").monitor(l, w)) |event| {
+    if (try @import("domain.zig").monitor(l, w, null)) |event| {
         if (edge != .any) return l.refuse("an edge of an analog event");
         return out.appendSlice(l.a, &.{ event, @backingInt(Program.Edge.any), 0, 0, none });
     }

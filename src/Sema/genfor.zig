@@ -12,6 +12,7 @@
 //! Contents:
 //! - `pub fn genvarStore(vir: *const Vir, i: Inst.Index) ?Inst.Index`
 //! - `pub fn unroll(s: *Sema, b: *Block, init: Inst.Index, lp: ?Inst.Index) Allocator.Error!void`
+//! - `pub fn hasUnknown(vir: *const Vir, r: Inst.Ref, depth: u32) bool`
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -91,7 +92,7 @@ fn bind(s: *Sema, b: *Block, gv: Inst.Index, v: i64) Allocator.Error!void {
 
 /// §6.6.1 "It shall be an error if any bit of the genvar is set to x or z":
 /// whether `r` holds a literal with an x, z or `?` digit.
-fn hasUnknown(vir: *const Vir, r: Inst.Ref, depth: u32) bool {
+pub fn hasUnknown(vir: *const Vir, r: Inst.Ref, depth: u32) bool {
     const i = r.toIndex() orelse return false;
     if (depth > 64) return false;
     if (vir.instructions.items(.tag)[@backingInt(i)] == .big_int)

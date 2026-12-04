@@ -9,7 +9,10 @@
 //! Contents:
 //! - `pub fn site(l: *Lower, kind: VpiSite.Kind, inst: Inst.Index, value: u32) Error!void`
 //! - `pub fn siteIn(l: *Lower, frame: u32, kind: VpiSite.Kind, inst: Inst.Index, value: u32) Error!void`
-//! - `pub fn retain(l: *Lower, r: Inst.Ref) Error!u32`
+//! - `pub fn retain(l: *Lower, r: Inst.Ref) Error!u32`, `pub fn retainTree(l: *Lower, r: Inst.Ref) Error!void`
+//! - `pub fn attrs(l: *Lower, f: u32, key: Inst.Index, list: Vir.List(Inst.Attr)) Error!void`, `pub fn itemAttrs(l: *Lower, f: u32, all: []const Inst.Index) Error!void`
+//! - `pub fn primitive(l: *Lower, f: u32, i: Inst.Index, wires: usize, trans: usize) Error!void`
+//! - `pub fn operandsOf(vir: *const Vir, i: Inst.Index, buf: *[3]Inst.Ref) []const Inst.Ref`
 //! - `pub fn userOf(l: *const Lower, name: []const u8) ?u32`, `pub fn userType(l: *Lower, reg: u32) digital.Type`, `pub fn userCall(l: *Lower, i: Inst.Index, reg: u32, ty: ?Program.Ty) Error!u32`
 //! - `pub fn finish(l: *Lower) Error!?Vpi`
 //! - `pub fn lookup(v: *const Vpi, vir: *const Vir, from: u32, decl: Inst.Index) ?*const Name`
@@ -22,6 +25,7 @@ const vams = @import("vams");
 const digital = @import("../digital.zig");
 const canonical = @import("../decl.zig").canonical;
 const expr = @import("expr.zig");
+const eval = @import("../eval.zig");
 const Lower = digital.Lower;
 const Error = digital.Error;
 const Vpi = digital.Vpi;
@@ -61,6 +65,198 @@ pub fn retain(l: *Lower, r: Inst.Ref) Error!u32 {
     };
     try site(l, .expr, i, row);
     return row;
+}
+
+/// IEEE 1364-2005 §3.8/§26.6.42: each spec of `list`, written in frame `f`,
+/// folded there to a constant (no value is 1), as an `.attr` site keyed
+/// by item `key`, in list order; `none` for a value that does not fold.
+pub fn attrs(l: *Lower, f: u32, key: Inst.Index, list: Vir.List(Inst.Attr)) Error!void {
+    if (!l.options.vpi) return;
+    const vir = l.virOf(f);
+    for (vir.list(Inst.Attr, list)) |a| {
+        const b = vir.body(a.value);
+        const row = if (b.len == 0) try oneRow(l) else try foldRow(l, f, b[b.len - 1].toRef());
+        try siteIn(l, f, .attr, key, row);
+    }
+}
+
+/// `attrs` of every item of frame `f`'s `all` Vir keeps specs on: a
+/// process, a declaration, a module instance and its connections (in
+/// that order, one key), a continuous assignment, a function or task
+/// and its formals and locals (in its own frame).
+pub fn itemAttrs(l: *Lower, f: u32, all: []const Inst.Index) Error!void {
+    if (!l.options.vpi) return;
+    const vir = l.virOf(f);
+    for (all) |i| switch (Lower.tag(vir, i)) {
+        .initial, .always => try attrs(l, f, i, Lower.payload(vir, Inst.Process, i).attrs),
+        .io => try attrs(l, f, i, Lower.payload(vir, Inst.Io, i).attrs),
+        .net => try attrs(l, f, i, Lower.payload(vir, Inst.Net, i).attrs),
+        .variable => try attrs(l, f, i, Lower.payload(vir, Inst.Variable, i).attrs),
+        .param => try attrs(l, f, i, Lower.payload(vir, Inst.Param, i).attrs),
+        .event => try attrs(l, f, i, Lower.payload(vir, Inst.Name, i).attrs),
+        .assign => try attrs(l, f, i, Lower.payload(vir, Inst.Assign, i).attrs),
+        .instance => {
+            const in = Lower.payload(vir, Inst.Instance, i);
+            try attrs(l, f, i, in.attrs);
+            for (vir.list(Inst.Arg, in.conns)) |c| try attrs(l, f, i, c.attrs);
+        },
+        .function => {
+            try attrs(l, f, i, Lower.payload(vir, Inst.Function, i).attrs);
+            const s = Lower.payload(vir, Inst.Function, i);
+            const own = for (l.subs.items) |r| {
+                if (r.decl == i and r.outer == f) break r.own.frame;
+            } else continue;
+            try itemAttrs(l, own, vir.body(s.formals));
+            try itemAttrs(l, own, vir.body(s.body));
+        },
+        else => {}, // else: an item Vir keeps no attributes on
+    };
+}
+
+/// §3.8 "If the attribute value is not specified ... the value 1".
+fn oneRow(l: *Lower) Error!u32 {
+    const logic = @import("std_sim").logic;
+    const lit = try logic.filled(l.a, 32, true, .zero);
+    logic.setBit(lit, 0, .one);
+    return expr.constant(l, lit, .{ .width = 32, .signed = true });
+}
+
+/// Constant expression `r` of frame `f` (IEEE 1364 mode: any width, x and
+/// z, constant functions) as an `exprs` constant row, or `none`.
+fn foldRow(l: *Lower, f: u32, r: Inst.Ref) Error!u32 {
+    const v = (try eval.v1364.value(try l.envAt(f), r)) orelse return digital.none;
+    return switch (v) {
+        .int => |lit| expr.constant(l, lit, .{ .width = lit.width, .signed = lit.signed }),
+        .real => |x| blk: {
+            break :blk expr.constant(l, try @import("std_sim").logic.realLiteral(l.a, x), digital.Type.real_type);
+        },
+    };
+}
+
+/// IEEE 1364-2005 §26.6.13 primitive instance `i` of frame `f`: a `.driver`
+/// site per driver it made from `wires` on (its bridges onto a select are
+/// the net's, not its own) and a `.tran` site per switch from `trans` on.
+pub fn primitive(l: *Lower, f: u32, i: Inst.Index, wires: usize, trans: usize) Error!void {
+    if (!l.options.vpi) return;
+    for (l.wires.items[wires..], wires..) |w, k| if (w.source != .bridge) try siteIn(l, f, .driver, i, @intCast(k));
+    for (trans..l.trans.items.len) |k| try siteIn(l, f, .tran, i, @intCast(k));
+}
+
+/// IEEE 1364-2005 §26.6.19(e): `r` and every operand below it retained
+/// (`retain`) in `l.frame`, so each expression object the model makes of
+/// the statement reads its value; a name is the declared object, and a node
+/// holding a user system call is left to that call's own rows (`userCall`).
+/// A no-op unless `l.options.vpi`.
+pub fn retainTree(l: *Lower, r: Inst.Ref) Error!void {
+    if (!l.options.vpi) return;
+    _ = try retainBelow(l, r, 0);
+}
+
+/// `retainTree` of every expression statement `i` holds (old
+/// `code_stmt.stmtObj`'s vpiLhs, vpiRhs, vpiCondition, vpiDelay, vpiExpr
+/// and vpiArgument), in `l.frame`, after its own instructions.
+pub fn retainStmt(l: *Lower, i: Inst.Index) Error!void {
+    if (!l.options.vpi) return;
+    const vir = l.virOf(l.frame);
+    const data = vir.instructions.items(.data)[@backingInt(i)];
+    switch (Lower.tag(vir, i)) {
+        .store, .store_nb, .proc_assign, .force => {
+            const b = Lower.payload(vir, Inst.Bin, i);
+            try retainTree(l, b.lhs);
+            try retainTree(l, b.rhs);
+        },
+        .store_timed, .store_nb_timed => {
+            const t = Lower.payload(vir, Inst.Timed, i);
+            try retainTree(l, t.lhs);
+            try retainTree(l, t.rhs);
+            const ti = t.timing.toIndex() orelse return;
+            switch (Lower.tag(vir, ti)) {
+                .delay_ctl, .event_ctl => try retainTree(l, vir.instructions.items(.data)[@backingInt(ti)].un_node.operand),
+                .repeat_ctl => {
+                    const b = Lower.payload(vir, Inst.Bin, ti);
+                    try retainTree(l, b.lhs);
+                    if (b.rhs.toIndex()) |e| if (Lower.tag(vir, e) == .event_ctl) try retainTree(l, vir.instructions.items(.data)[@backingInt(e)].un_node.operand);
+                },
+                else => {}, // else: the lowering refused it
+            }
+        },
+        .deassign, .release => try retainTree(l, data.un_node.operand),
+        // §9.7.3 `-> a[e]`: the index, which a put onto the reference reads.
+        .trigger => if (data.un_node.operand.toIndex()) |e| if (Lower.tag(vir, e) == .elem) {
+            _ = try retain(l, Lower.payload(vir, Inst.Bin, e).rhs);
+        },
+        .condbr => try retainTree(l, Lower.payload(vir, Inst.CondBr, i).cond),
+        .case => {
+            const c = Lower.payload(vir, Inst.Case, i);
+            try retainTree(l, c.operand);
+            for (vir.list(Inst.Arm, c.arms)) |arm| for (vir.list(Inst.Ref, arm.values)) |x| try retainTree(l, x);
+        },
+        .loop => {
+            const cond = vir.body(Lower.payload(vir, Inst.Loop, i).cond);
+            if (cond.len != 0) try retainTree(l, cond[cond.len - 1].toRef());
+        },
+        .wait => {
+            const cond = vir.body(Lower.payload(vir, Inst.Wait, i).cond);
+            if (cond.len != 0) try retainTree(l, cond[cond.len - 1].toRef());
+        },
+        .repeat => try retainTree(l, Lower.payload(vir, Inst.Repeat, i).count),
+        .delay => try retainTree(l, Lower.payload(vir, Inst.Delay, i).value),
+        .event_wait => try retainTree(l, Lower.payload(vir, Inst.EventWait, i).event),
+        // §2.9 a block's specs (a statement's, when AstGen wrapped it).
+        .block => try attrs(l, l.frame, i, Lower.payload(vir, Inst.Block, i).attrs),
+        .call, .call_sys => {
+            try attrs(l, l.frame, i, vir.callAttrs(i));
+            var buf: [3]Inst.Ref = undefined;
+            if (Lower.tag(vir, i) == .call_sys and userOf(l, vir.string(Lower.payload(vir, Inst.SysCall, i).name)) != null) return;
+            for (operandsOf(vir, i, &buf)) |x| try retainTree(l, x);
+        },
+        else => {}, // else: a statement that holds no expression of its own
+    }
+}
+
+/// The operand refs of expression instruction `i` (none for a leaf), in order.
+pub fn operandsOf(vir: *const Vir, i: Inst.Index, buf: *[3]Inst.Ref) []const Inst.Ref {
+    const tg = Lower.tag(vir, i);
+    const data = vir.instructions.items(.data)[@backingInt(i)];
+    switch (tg) {
+        .pos, .neg, .not, .bit_not, .red_and, .red_nand, .red_or, .red_nor, .red_xor, .red_xnor, .posedge, .negedge => {
+            buf[0] = data.un_node.operand;
+            return buf[0..1];
+        },
+        .add, .sub, .mul, .div, .mod, .pow, .shl, .shr, .ashl, .ashr, .lt, .gt, .lte, .gte, .eq, .neq, .case_eq, .case_neq, .bit_and, .bit_or, .bit_xor, .bit_xnor, .bool_and, .bool_or, .elem, .replicate, .event_or => {
+            const b = Lower.payload(vir, Inst.Bin, i);
+            buf.* = .{ b.lhs, b.rhs, .none };
+            return buf[0..2];
+        },
+        .ternary, .mintypmax, .slice, .slice_up, .slice_down => {
+            const t = Lower.payload(vir, Inst.Triple, i);
+            buf.* = .{ t.a, t.b, t.c };
+            return buf[0..3];
+        },
+        .concat => return vir.list(Inst.Ref, Lower.payload(vir, Inst.Refs, i)),
+        .call => return vir.list(Inst.Ref, Lower.payload(vir, Inst.Call, i).args),
+        .call_sys => return vir.list(Inst.Ref, Lower.payload(vir, Inst.SysCall, i).args),
+        else => return &.{}, // else: a leaf, a name, or a form the model holds no operands of
+    }
+}
+
+/// `retainTree` below depth `depth`: whether `r`'s tree holds a user call.
+fn retainBelow(l: *Lower, r: Inst.Ref, depth: u32) Error!bool {
+    const i = r.toIndex() orelse return false;
+    if (depth >= 1 << 12) return true; // the lowering refused deeper trees already
+    const vir = l.virOf(l.frame);
+    switch (Lower.tag(vir, i)) {
+        .decl_ref, .str_ref, .field, .pattern, .pattern_repl, .port_branch, .driver_update, .step_event => return false,
+        .call_sys => if (userOf(l, vir.string(Lower.payload(vir, Inst.SysCall, i).name)) != null) return true,
+        else => {}, // else: an operation, a select, a literal or a call
+    }
+    // §2.9 an operator's or a call's specs.
+    try attrs(l, l.frame, i, vir.callAttrs(i));
+    var buf: [3]Inst.Ref = undefined;
+    var user_call = false;
+    for (operandsOf(vir, i, &buf)) |op| user_call = (try retainBelow(l, op, depth + 1)) or user_call;
+    if (!user_call) _ = try retain(l, r);
+    return user_call;
 }
 
 /// The registered user system task or function named `name`

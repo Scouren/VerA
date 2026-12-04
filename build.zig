@@ -95,5 +95,5 @@ pub fn build(b: *Build) void {
     if (target.result.os.tag != .wasi) vpi_next.add(g, vpi_next.library(g));
     if (language != .ams) return;
     devices.add(g, va_gen, next);
-    external.add(g);
+    external.add(g, next);
 }

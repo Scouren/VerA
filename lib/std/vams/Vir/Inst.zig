@@ -299,6 +299,8 @@ pub const Module = extern struct {
     params: Body,
     ports: Body,
     body: Body,
+    /// The §2.9 attribute specs of the instances prefixing the definition.
+    attrs: List(Attr) = .empty,
 
     /// The IEEE 1364 §19 directives in force at the `module` keyword.
     pub const Stamp = extern struct {
@@ -340,7 +342,10 @@ pub const Io = extern struct {
 pub const Net = extern struct {
     name: String,
     prev: Ref,
-    flags: packed struct(u32) { net: NetKind, signed: bool, vectored: bool, scalared: bool, _: u24 = 0 },
+    /// `out_of_context`: Annex F.2.1 step 3, the name is a hierarchical
+    /// path (`u.w`, `$root.top.u.q`): the declaration gives a segment below
+    /// a discipline and declares no net here.
+    flags: packed struct(u32) { net: NetKind, signed: bool, vectored: bool, scalared: bool, out_of_context: bool = false, _: u23 = 0 },
     discipline: String,
     strength: String,
     range: Body,
@@ -391,7 +396,13 @@ pub const ValueRange = extern struct {
 pub const Aliasparam = extern struct { name: String, prev: Ref, target: String, original: Ref };
 
 /// A genvar or event.
-pub const Name = extern struct { name: String, prev: Ref, dims: Body };
+pub const Name = extern struct {
+    name: String,
+    prev: Ref,
+    dims: Body,
+    /// The §2.9 attribute specs prefixing the declaration.
+    attrs: List(Attr) = .empty,
+};
 
 /// §3.12 `branch (hi, lo) name [range]`.
 pub const Branch = extern struct { name: String, prev: Ref, range: Body, hi: Body, lo: Body };
@@ -420,13 +431,16 @@ pub const Instance = extern struct {
 
 /// A parameter value or connection: named (`.name(value)`) or ordered
 /// (empty `name`); an empty `value` is unconnected.
-pub const Arg = extern struct { name: String, value: Body };
+/// `attrs`: the §2.9 specs prefixing a named connection (`(* a *) .p(x)`).
+pub const Arg = extern struct { name: String, value: Body, attrs: List(Attr) = .empty };
 
 /// A continuous assignment or defparam.
-pub const Assign = extern struct { strength: String, delay: Exprs, lhs: Body, rhs: Body };
+/// `attrs`: the §2.9 specs prefixing the `assign` (each assignment's).
+pub const Assign = extern struct { strength: String, delay: Exprs, lhs: Body, rhs: Body, attrs: List(Attr) = .empty };
 
-/// `analog`, `initial`, `always`, `specify`: one body.
-pub const Process = extern struct { body: Body };
+/// `analog`, `initial`, `always`, `specify`: one body. `attrs`: the §2.9
+/// attribute specs of the instances prefixing an `initial` or `always`.
+pub const Process = extern struct { body: Body, attrs: List(Attr) = .empty };
 
 /// A function or task: `formals` its `io`s in formal order, `body` its
 /// declarations and statements.
@@ -437,6 +451,8 @@ pub const Function = extern struct {
     range: Body,
     formals: Body,
     body: Body,
+    /// The §2.9 attribute specs of the instances prefixing the declaration.
+    attrs: List(Attr) = .empty,
 };
 
 /// `for (init; cond; step) block`: `init` and `step` are `store` bodies.
@@ -490,7 +506,8 @@ pub const Override = extern struct { name: String, value: Body };
 /// A named or unnamed `begin`/`fork` block.
 /// `attrs`: the §2.9 specs prefixing the block, or the one statement
 /// AstGen wrapped in an unnamed block to carry them (`(* vera_nodiff *) x = e;`).
-pub const Block = extern struct { name: String, flags: packed struct(u32) { fork: bool, _: u31 = 0 }, body: Body, attrs: List(Attr) = .empty };
+/// `flags.wrapper`: the unnamed block AstGen made to carry one statement's specs.
+pub const Block = extern struct { name: String, flags: packed struct(u32) { fork: bool, wrapper: bool = false, _: u30 = 0 }, body: Body, attrs: List(Attr) = .empty };
 
 pub const CondBr = extern struct { cond: Ref, then: Body, @"else": Body };
 pub const Case = extern struct { flags: packed struct(u32) { kind: enum(u2) { case, casex, casez }, _: u30 = 0 }, operand: Ref, arms: List(Arm) };

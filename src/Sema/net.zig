@@ -322,10 +322,7 @@ fn nodesetRules(s: *Sema, u: *Unit, i: Inst.Index) Allocator.Error!bool {
     const elems: []const Inst.Ref = if (vir.instructions.items(.tag)[@backingInt(last)] == .pattern) vir.list(Inst.Ref, payloadOf(vir, Inst.Refs, last)) else &.{last.toRef()};
     for (elems) |e| {
         if (e == .none or try decl.foldRef(s, u, e) != null) continue;
-        // Annex F.2.1 an out-of-context declaration's net is the child's: the
-        // old side reports at that net's own declaration.
-        const at: struct { Zcu.File.Index, Inst.Ref } = if (n.flags.out_of_context) oocTarget(s, u, vir.string(n.name)) orelse .{ u.file, i.toRef() } else .{ u.file, i.toRef() };
-        try s.failRule(.{ .note = try std.fmt.allocPrint(s.arena, "§3.6.3.2 gives it to the analog solver as a nodeset value for the potential of `{s}`, which is fixed before the solve starts", .{name}) }, .E0365, at[0], at[1], "the initializer of `{s}` is not a constant expression", .{name});
+        try s.failRule(.{ .note = try std.fmt.allocPrint(s.arena, "§3.6.3.2 gives it to the analog solver as a nodeset value for the potential of `{s}`, which is fixed before the solve starts", .{name}) }, .E0365, u.file, i.toRef(), "the initializer of `{s}` is not a constant expression", .{name});
         return false;
     }
     return true;
@@ -336,23 +333,6 @@ fn nodesetRules(s: *Sema, u: *Unit, i: Inst.Index) Allocator.Error!bool {
 fn declaredDiscrete(s: *Sema, d: InternPool.String) Allocator.Error!bool {
     if (d == .empty or !s.zcu.disciplines.contains(d)) return false;
     return !try s.zcu.continuousDiscipline(s.zcu.intern_pool.stringToSlice(d));
-}
-
-/// The declaration an out-of-context path `u.w` (below unit `u`) names in
-/// its child's module, as (file, instruction); null when none does.
-fn oocTarget(s: *Sema, u: *const Unit, path: []const u8) ?struct { Zcu.File.Index, Inst.Ref } {
-    const dot = std.mem.findScalarLast(u8, path, '.') orelse return null;
-    const leaf = path[dot + 1 ..];
-    for (s.units.items) |*cu| {
-        if (cu.prefix.len != u.prefix.len + dot + 1) continue;
-        if (!std.mem.startsWith(u8, cu.prefix, u.prefix) or !std.mem.eql(u8, cu.prefix[u.prefix.len..][0..dot], path[0..dot])) continue;
-        const cvir = cu.vir;
-        for (cvir.body(cu.module.body)) |k| switch (cvir.instructions.items(.tag)[@backingInt(k)]) {
-            .net, .io => if (std.mem.eql(u8, cvir.string(nameOf(cvir, k)), leaf)) return .{ cu.file, k.toRef() },
-            else => {}, // else: no net
-        };
-    }
-    return null;
 }
 
 /// IEEE 1364 §19.2 `default_nettype none: `name` would be an implicit net (E0367).

@@ -158,6 +158,14 @@ entry: std.ArrayList(Air.Inst.Index) = .empty,
 /// §5.3.2 every named block's local, by its flat name (`u1.blk.x`), for a
 /// hierarchical read (control.zig).
 block_locals: std.StringHashMapUnmanaged(Slot) = .empty,
+/// §6.7 a named block's or a generate block's parameter, by its flat name
+/// (`myscope.p2`, `gb.k`): what a hierarchical name of it binds.
+block_params: std.StringHashMapUnmanaged(struct { unit: *Unit, bind: Bind }) = .empty,
+/// §5.4.1 each instance's own share of an unnamed-branch flow row several
+/// instances write (contrib.zig `share`): its resistive slot.
+/// §5.6.8.1 every unnamed-branch potential source (source_check.zig).
+potential_edges: std.ArrayList(@import("Sema/source_check.zig").Edge) = .empty,
+unit_sums: std.AutoHashMapUnmanaged(struct { row: Air.Device.Contribution.Index, instance: Zcu.Instance.Index }, Air.Inst.Index) = .empty,
 /// The slot ordering §9.21 array-source snapshots (table.zig).
 table_effect: ?Air.Inst.Index = null,
 /// Each `device.limit_slots` row's `limit$old` seed, by row (kernel.zig).

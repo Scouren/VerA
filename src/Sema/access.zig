@@ -109,7 +109,8 @@ pub fn access(s: *Sema, b: *Block, name: []const u8, args: []const Inst.Ref, src
                     try s.fail(.E0512, b.unit.file, src, "a read of a reactive flow source is not lowered by Sema yet", .{});
                     return expr.poison;
                 }
-                const slot = s.device.contributions.items(.resist)[@backingInt(row)];
+                // §5.4.1 an instance's own share of a row several write.
+                const slot = s.unit_sums.get(.{ .row = row, .instance = (t.owner orelse b.unit).instance }) orelse s.device.contributions.items(.resist)[@backingInt(row)];
                 const v = try mfactor.scaled(s, b, try s.addInst(b, .{ .tag = .load, .data = .{ .un_op = .fromIndex(slot) } }), try mfactor.mfactorRef(s, b, b.unit), true);
                 return .{ .ref = if (t.neg) try expr.unOp(s, b, .fneg, v) else v, .ty = .real };
             };
@@ -177,6 +178,17 @@ pub fn target(s: *Sema, b: *Block, name: []const u8, args: []const Inst.Ref, src
         try s.fail(.E0512, unit.file, src, "`{s}` with {d} arguments", .{ name, args.len });
         return null;
     }
+    // §6.7.1 `u.branch(x, y)`: instance `u`'s unnamed branch, its
+    // terminals named in `u`'s scope.
+    if (args.len == 1) if (try instanceBranch(s, b, args[0], src)) |ib| {
+        const hi = (try childNode(s, b, ib.unit, ib.args[0], src)) orelse return null;
+        const lo: Node.Index = if (ib.args.len == 1) .ground else (try childNode(s, b, ib.unit, ib.args[1], src)) orelse return null;
+        const a = accessOn(s, name, global, hi, lo);
+        if (!try accessMatches(s, b, name, a, hi, .{}, src)) return null;
+        var t = canonical(a, hi, lo, .unnamed);
+        t.owner = ib.unit;
+        return t;
+    };
     var failed = false;
     if (args.len == 1) if (try branchOf(s, b, args[0], src, &failed)) |br| {
         const row = s.device.branches.get(@backingInt(br) - 1);
@@ -194,6 +206,55 @@ pub fn target(s: *Sema, b: *Block, name: []const u8, args: []const Inst.Ref, src
         return null;
     }
     return canonical(a, hi, lo, .unnamed);
+}
+
+/// The instance and terminals of `r` when it is `<inst path>.branch(x, y)`;
+/// null for any other shape. An instance path that names no instance is
+/// E0901 (and null).
+fn instanceBranch(s: *Sema, b: *Block, r: Inst.Ref, src: Inst.Ref) Allocator.Error!?struct { unit: *Sema.Unit, args: []const Inst.Ref } {
+    const vir = b.unit.vir;
+    const i = r.toIndex() orelse return null;
+    if (vir.instructions.items(.tag)[@backingInt(i)] != .call) return null;
+    const c = decl.payloadOf(vir, Inst.Call, i);
+    const callee = c.callee.toIndex() orelse return null;
+    if (vir.instructions.items(.tag)[@backingInt(callee)] != .field) return null;
+    const f = decl.payloadOf(vir, Inst.Field, callee);
+    if (!std.mem.eql(u8, vir.string(f.name), "branch")) return null;
+    const path = try hier.pathText(s, b.unit, f.operand);
+    const prefix = try std.fmt.allocPrint(s.arena, "{s}{s}.", .{ b.unit.prefix, path });
+    // ponytail: a child of the reader only, not §6.7's upward walk.
+    const args = vir.list(Inst.Ref, c.args);
+    if (args.len == 0 or args.len > 2) {
+        try s.fail(.E0512, b.unit.file, src, "`{s}.branch` with {d} arguments", .{ path, args.len });
+        return null;
+    }
+    for (s.units.items) |*u| if (std.mem.eql(u8, u.prefix, prefix)) return .{ .unit = u, .args = args };
+    try s.fail(.E0901, b.unit.file, src, "`{s}` names no instance in the elaborated design", .{path});
+    return null;
+}
+
+/// The node of terminal `r` of `u.branch(...)`: a scalar net of `cu` by
+/// the name the caller spelled (the caller's Vir resolves it, if at all,
+/// in its own scope).
+fn childNode(s: *Sema, b: *Block, cu: *Sema.Unit, r: Inst.Ref, src: Inst.Ref) Allocator.Error!?Node.Index {
+    const vir = b.unit.vir;
+    const i = r.toIndex() orelse return null;
+    const data = vir.instructions.items(.data)[@backingInt(i)];
+    const spelled = switch (vir.instructions.items(.tag)[@backingInt(i)]) {
+        .str_ref => vir.string(data.str_tok.start),
+        .decl_ref => vir.string(decl.nameOf(vir, decl.canonical(vir, data.decl_tok.decl))),
+        else => {
+            // ponytail: scalar terminals only; a vector element when a fixture needs it.
+            try s.fail(.E0512, b.unit.file, src, "an access of a select in a hierarchical branch", .{});
+            return null;
+        },
+    };
+    const bind = if (hier.findDecl(cu, spelled)) |d| cu.binds.get(d) else null;
+    if (bind == null or bind.? != .node) {
+        try s.fail(.E0901, b.unit.file, src, "`{s}{s}` names no net in the elaborated design", .{ cu.prefix, spelled });
+        return null;
+    }
+    return bind.?.node;
 }
 
 /// A node row's name; `gnd` for the reference node (one spelling of
@@ -441,8 +502,12 @@ fn terminalBind(s: *Sema, b: *Block, name: []const u8, r: Inst.Ref, src: Inst.Re
         },
         .field => {
             const hit = (try hier.resolve(s, b, r, src)) orelse return null;
-            if (hit != .bind) {
-                try s.fail(.E0512, unit.file, src, "an access of a name with no node", .{});
+            // §6.7 a path to a variable or a parameter is no net.
+            if (hit != .bind or switch (hit.bind.bind) {
+                .node, .vector, .branch, .branches, .port => false,
+                else => true,
+            }) {
+                try s.fail(.E0901, unit.file, src, "`{s}` names no net in the elaborated design", .{try hier.pathText(s, unit, r)});
                 return null;
             }
             // §6.7 a child's net no discipline reaches (an uncoerced implicit

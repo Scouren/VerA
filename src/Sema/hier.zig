@@ -11,6 +11,8 @@
 //! Contents:
 //! - `pub const Hit = union(enum)`
 //! - `pub fn resolve(s: *Sema, b: *Block, r: Inst.Ref, src: Inst.Ref) Allocator.Error!?Hit`
+//! - `pub fn pathText(s: *Sema, unit: *Unit, r: Inst.Ref) Allocator.Error![]const u8`
+//! - `pub fn findDecl(unit: *const Unit, name: []const u8) ?Inst.Index`
 //! - `pub fn isBranch(s: *Sema, b: *Block, r: Inst.Ref) Allocator.Error!bool`
 //! - `pub fn disciplineAttrOf(s: *Sema, disc_name: InternPool.String, half: u1, attr: []const u8) Allocator.Error!?eval.Const`
 //! - `pub fn natureAttrOf(s: *Sema, name: []const u8, attr: []const u8, depth: u32) Allocator.Error!?eval.Const`
@@ -52,6 +54,12 @@ pub fn resolve(s: *Sema, b: *Block, r: Inst.Ref, src: Inst.Ref) Allocator.Error!
         try s.fail(.E0512, unit.file, src, "a hierarchical name of this shape is not lowered by Sema yet", .{});
         return null;
     }
+    // §6.6.3 an unnamed generate block "has no name that can be used in a
+    // hierarchical name": `genblk<n>` from outside it.
+    if (unnamedGen(s, unit, parts.items)) |head| {
+        try s.failRule(.{ .help = "name the block (`begin : g`) and reach it as `g.<item>`" }, .E0998, unit.file, src, "`{s}` reaches into `{s}`, an unnamed generate block", .{ try std.mem.join(s.arena, ".", parts.items), head });
+        return null;
+    }
     const failed = s.zcu.failed.len;
     if (try natureAttr(s, b, parts.items, src)) |hit| return hit;
     if (s.zcu.failed.len != failed) return null;
@@ -65,6 +73,13 @@ pub fn resolve(s: *Sema, b: *Block, r: Inst.Ref, src: Inst.Ref) Allocator.Error!
     }
     try s.fail(.E0901, unit.file, src, "`{s}` names nothing in the elaborated design", .{try std.mem.join(s.arena, ".", parts.items)});
     return null;
+}
+
+/// The path `r` spelled with dots (`c.r`), for a diagnostic.
+pub fn pathText(s: *Sema, unit: *Unit, r: Inst.Ref) Allocator.Error![]const u8 {
+    var parts: std.ArrayList([]const u8) = .empty;
+    if (!try pathOf(s, unit, r, &parts, 0)) return "";
+    return std.mem.join(s.arena, ".", parts.items);
 }
 
 /// Whether the path `r` names a §3.12 branch (without a diagnostic when
@@ -119,6 +134,15 @@ fn find(s: *Sema, unit: *Unit, parts: []const []const u8) Allocator.Error!?Hit {
         absolute = true;
     }
     const tail = try std.mem.join(s.arena, ".", p);
+    // §6.7 from inside a generate block its own scope comes first: `u1`
+    // there is the instance `genblk1.u1`.
+    if (!absolute) {
+        var g = s.gen_path;
+        while (g.len != 0) {
+            if (try lookup(s, try std.fmt.allocPrint(s.arena, "{s}{s}.{s}", .{ unit.prefix, g, tail }))) |hit| return hit;
+            g = g[0 .. std.mem.findScalarLast(u8, g, '.') orelse 0];
+        }
+    }
     var scope: ?*Unit = if (absolute) root else unit;
     while (scope) |u| : (scope = parentOf(s, u)) {
         const flat = try std.fmt.allocPrint(s.arena, "{s}{s}", .{ u.prefix, tail });
@@ -154,6 +178,20 @@ fn pathOf(s: *Sema, unit: *Unit, r: Inst.Ref, out: *std.ArrayList([]const u8), d
     return true;
 }
 
+/// The head of `parts` when it is an unnamed generate block's `genblk<n>`
+/// the reader is not inside, else null.
+fn unnamedGen(s: *const Sema, unit: *const Unit, parts: []const []const u8) ?[]const u8 {
+    if (parts.len < 2) return null;
+    const head = parts[0];
+    const digits = std.mem.cutPrefix(u8, head, "genblk") orelse return null;
+    if (digits.len == 0) return null;
+    for (digits) |c| if (!std.ascii.isDigit(c)) return null;
+    if (findDecl(unit, head) != null) return null; // a declaration so named
+    const g = s.gen_path;
+    if (std.mem.eql(u8, g, head) or (std.mem.startsWith(u8, g, head) and g[head.len] == '.')) return null;
+    return head;
+}
+
 /// The unit of `u`'s parent instance; null for the root.
 fn parentOf(s: *Sema, u: *const Unit) ?*Unit {
     const parent = s.zcu.instances.items(.parent)[@backingInt(u.instance)];
@@ -166,12 +204,18 @@ fn parentOf(s: *Sema, u: *const Unit) ?*Unit {
 /// spells, or null.
 fn lookup(s: *Sema, flat: []const u8) Allocator.Error!?Hit {
     if (s.block_locals.get(flat)) |slot| return .{ .local = slot };
+    if (s.block_params.get(flat)) |p| return .{ .bind = .{ .unit = p.unit, .bind = p.bind } };
     const dot = std.mem.findScalarLast(u8, flat, '.');
     const prefix = if (dot) |d| flat[0 .. d + 1] else "";
     const name = if (dot) |d| flat[d + 1 ..] else flat;
     for (s.units.items) |*u| {
         if (!std.mem.eql(u8, u.prefix, prefix)) continue;
-        const d = findDecl(u, name) orelse return null;
+        const d = findDecl(u, name) orelse {
+            // §6.5.4 an implicit net an instance connection made: no
+            // declaration, a node by its flat name (net.zig).
+            const n = s.node_rows.get(try s.zcu.intern_pool.getString(s.gpa, flat)) orelse return null;
+            return .{ .bind = .{ .unit = u, .bind = .{ .node = n } } };
+        };
         if (u.vir.instructions.items(.tag)[@backingInt(d)] == .aliasparam) return .alias;
         const bind = u.binds.get(d) orelse return null;
         return .{ .bind = .{ .unit = u, .bind = bind } };
@@ -180,7 +224,7 @@ fn lookup(s: *Sema, flat: []const u8) Allocator.Error!?Hit {
 }
 
 /// The canonical declaration of `name` among `unit`'s module items.
-fn findDecl(unit: *const Unit, name: []const u8) ?Inst.Index {
+pub fn findDecl(unit: *const Unit, name: []const u8) ?Inst.Index {
     const vir = unit.vir;
     for ([_]Vir.Body{ unit.module.ports, unit.module.body }) |body| for (vir.body(body)) |i| {
         switch (vir.instructions.items(.tag)[@backingInt(i)]) {
@@ -199,8 +243,10 @@ fn findDecl(unit: *const Unit, name: []const u8) ?Inst.Index {
 fn natureAttr(s: *Sema, b: *Block, parts: []const []const u8, src: Inst.Ref) Allocator.Error!?Hit {
     if (parts.len != 3) return null;
     const half: u1 = if (std.mem.eql(u8, parts[1], "potential")) 0 else if (std.mem.eql(u8, parts[1], "flow")) 1 else return null;
-    const d = findDecl(b.unit, parts[0]) orelse return null;
-    const node: Sema.Bind = b.unit.binds.get(d) orelse return null;
+    const d = findDecl(b.unit, parts[0]);
+    // §6.5.4 an implicit net: its node, by flat name.
+    const implicit: ?Sema.Bind = if (d == null) if (s.node_rows.get(try s.zcu.intern_pool.getString(s.gpa, try std.fmt.allocPrint(s.arena, "{s}{s}", .{ b.unit.prefix, parts[0] })))) |n| .{ .node = n } else null else null;
+    const node: Sema.Bind = implicit orelse b.unit.binds.get(d orelse return null) orelse return null;
     const row = switch (node) {
         .node => |n| n,
         .vector => |v| b.unit.vec_rows.items[v.first],
@@ -219,7 +265,7 @@ fn natureAttr(s: *Sema, b: *Block, parts: []const []const u8, src: Inst.Ref) All
     };
     // §7.2.4 a net reads its own module's discipline (declared or resolved),
     // not that of the node it shares with its parent.
-    const local: InternPool.String = if (node == .branch) .empty else try @import("net.zig").netDiscipline(s, b.unit, d);
+    const local: InternPool.String = if (node == .branch or d == null) .empty else try @import("net.zig").netDiscipline(s, b.unit, d.?);
     const c = (try disciplineAttrOf(s, if (local != .empty) local else s.device.nodes.items(.discipline)[@backingInt(row)], half, attr)) orelse return null;
     return .{ .attr = c };
 }

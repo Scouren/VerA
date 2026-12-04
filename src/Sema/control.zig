@@ -291,7 +291,10 @@ fn stmt(s: *Sema, b: *Block, i: Inst.Index, tag: Inst.Tag) Allocator.Error!void 
         .variable => try local(s, b, i),
         // A paramset's `.name = value` was applied in elaboration.
         // §3.4.1/§4.7.2 a block's or function's own parameter: a constant.
-        .param => try @import("variable.zig").localParam(s, b.unit, i),
+        .param => {
+            try @import("variable.zig").localParam(s, b.unit, i);
+            if (b.path.len != 0) try registerParam(s, b.unit, b.path, i);
+        },
         .event, .ps_override, .aliasparam => {},
         .event_wait => try eventWait(s, b, decl.payloadOf(vir, Inst.EventWait, i), src),
         .contrib_indirect => try @import("indirect.zig").lower(s, b, decl.payloadOf(vir, Inst.Triple, i), src),
@@ -696,6 +699,15 @@ fn eventExpr(s: *Sema, b: *Block, r: vams.Vir.Inst.Ref, src: Inst.Ref) Allocator
             return null;
         },
     }
+}
+
+/// §6.7 records block parameter `i`'s bind under `<prefix><path><name>`
+/// (`path` ends in `.`), for a hierarchical name of it.
+pub fn registerParam(s: *Sema, unit: *Sema.Unit, path: []const u8, i: Inst.Index) Allocator.Error!void {
+    const vir = unit.vir;
+    const bind = unit.binds.get(decl.canonical(vir, i)) orelse return;
+    const name = vir.string(decl.payloadOf(vir, Inst.Param, i).name);
+    try s.block_params.put(s.arena, try std.fmt.allocPrint(s.arena, "{s}{s}{s}", .{ unit.prefix, path, name }), .{ .unit = unit, .bind = bind });
 }
 
 /// A §3.2 variable declared in a block: a slot of its own, initialized at

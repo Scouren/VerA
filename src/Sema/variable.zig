@@ -153,7 +153,12 @@ pub fn localParam(s: *Sema, unit: *Unit, i: Inst.Index) Allocator.Error!void {
     // side's); a `localparam`, or one of an analog function, is a constant.
     if (p.flags.kind == .parameter and !p.flags.local and s.inlining.items.len == 0 and s.gen_path.len == 0) {
         const param = @import("param.zig");
-        const value: InternPool.Index = if (try decl.foldBody(s, unit, p.value)) |c| try decl.intern(s, c) else .undef;
+        // §3.4 the default converts to the declared type (`real p2 = p1`).
+        const value: InternPool.Index = if (try decl.foldBody(s, unit, p.value)) |c| try decl.intern(s, switch (p.flags.storage) {
+            .real, .realtime => .{ .real = c.asReal() },
+            .integer, .time => if (c.asIntExact()) |n| .{ .int = n } else c,
+            .none, .reg, .string => c,
+        }) else .undef;
         const row = try param.addRow(s, unit, vir.string(p.name), p, param.declaredType(p), value, i.toRef());
         try unit.binds.put(s.arena, first, .{ .param = row });
         try param.checkRange(s, unit, i, p, value);
@@ -207,7 +212,7 @@ pub fn initLocal(s: *Sema, b: *Block, v: Inst.Variable, slot: Sema.Slot) Allocat
     if (init.len == 0) return;
     const expr = @import("expr.zig");
     const literal: ?[]const u8 = if (slot.ty == .integer) try literalBytes(s, vir, init[init.len - 1].toRef(), 0) else null;
-    const start: ?@import("eval.zig").Const = if (literal) |l| .{ .str = l } else try decl.foldBody(s, b.unit, v.init);
+    const start: ?@import("eval.zig").Const = if (literal) |l| .{ .str = l } else if (readsBlockParam(b.unit, v.init)) null else try decl.foldBody(s, b.unit, v.init);
     const val: Sema.Value = if (start) |k| switch (k) {
         .int => .{ .ref = .fromIntern(try decl.intern(s, k)), .ty = .integer },
         .real => .{ .ref = .fromIntern(try decl.intern(s, k)), .ty = .real },
@@ -219,6 +224,24 @@ pub fn initLocal(s: *Sema, b: *Block, v: Inst.Variable, slot: Sema.Slot) Allocat
     var r = try expr.coerce(s, b, val, slot.ty);
     if (b.nodiff and slot.ty == .real) r = try expr.unOp(s, b, .dstop, r);
     _ = try s.addInst(b, .{ .tag = .assign, .data = .{ .bin_op = .{ .lhs = .fromIndex(slot.alloc), .rhs = r } } });
+}
+
+/// Whether `init` reads a named block's `parameter`: a card row (its
+/// value is the card's, not the default a fold would take).
+fn readsBlockParam(unit: *const Unit, init: vams.Vir.Body) bool {
+    const vir = unit.vir;
+    for (vir.body(init)) |i| {
+        if (vir.instructions.items(.tag)[@backingInt(i)] != .decl_ref) continue;
+        const d = decl.canonical(vir, vir.instructions.items(.data)[@backingInt(i)].decl_tok.decl);
+        if (vir.instructions.items(.tag)[@backingInt(d)] != .param) continue;
+        const bind = unit.binds.get(d) orelse continue;
+        if (bind != .param) continue;
+        const top = for ([_]vams.Vir.Body{ unit.module.params, unit.module.body }) |body| {
+            if (std.mem.findScalar(Inst.Index, vir.body(body), d) != null) break true;
+        } else false;
+        if (!top) return true;
+    }
+    return false;
 }
 
 /// §3.2.2/§3.4.4 a non-held array's `'{...}` initializer (nested, for a

@@ -1802,3 +1802,138 @@ test "C11: §5.8.1 a contribution under a D2A site is E0406, not E0704" {
     try std.testing.expect(std.mem.findScalar(Diag.Code, o.codes, .E0406) != null);
     try std.testing.expect(std.mem.findScalar(Diag.Code, o.codes, .E0704) == null);
 }
+
+test "C14: §6.6.3 a path into an unnamed generate block from outside it is E0998" {
+    try expectCode(
+        \\module top(p); inout p; electrical p;
+        \\  parameter integer s = 1;
+        \\  if (s) begin localparam real tag = 2.0; end
+        \\  analog I(p) <+ genblk1.tag * V(p);
+        \\endmodule
+    , .E0998);
+}
+
+test "C14: §6.7 from inside an unnamed generate block its instance needs no block prefix; a block's parameter by path" {
+    try expectParams(
+        \\module top(p, n); inout p, n; electrical p, n;
+        \\  parameter integer big = 1;
+        \\  real r;
+        \\  if (big) begin
+        \\    leaf #(.gain(2.0)) u1(p, n);
+        \\    analog r = u1.gain;
+        \\  end
+        \\  analog begin
+        \\    begin : blk parameter real k = 3.0; end
+        \\    I(p, n) <+ r * blk.k * V(p, n);
+        \\  end
+        \\endmodule
+        \\module leaf(a, b); inout a, b; electrical a, b; parameter real gain = 1.0;
+        \\  analog I(a, b) <+ gain * V(a, b);
+        \\endmodule
+    , &.{ "big", "genblk1.u1.gain", "k" });
+}
+
+test "C14: §6.7 a child's analog function by hierarchical name inlines in the child's scope" {
+    var o = try lower(
+        \\module top(p); inout p; electrical p;
+        \\  kid u(p);
+        \\  analog I(p) <+ u.half(V(p));
+        \\endmodule
+        \\module kid(a); inout a; electrical a; parameter real bias = 0.25;
+        \\  analog function real half; input x; real x; half = x / 2 + bias; endfunction
+        \\  analog I(a) <+ 0.0;
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    try std.testing.expectEqual(@as(f64, 1.25), try o.value(0, 0, &.{2.0}));
+}
+
+test "C14: §6.7 a path to a variable is no net (E0901); one in a parameter default is E0924" {
+    try expectCode(
+        \\module top(p); inout p; electrical p;
+        \\  kid c(p);
+        \\  analog I(p) <+ V(c.r);
+        \\endmodule
+        \\module kid(a); inout a; electrical a; real r;
+        \\  analog begin r = 1.0; I(a) <+ V(a); end
+        \\endmodule
+    , .E0901);
+    try expectCode(
+        \\module top(p); inout p; electrical p;
+        \\  kid other(p);
+        \\  parameter real g = other.gain;
+        \\  analog I(p) <+ g * V(p);
+        \\endmodule
+        \\module kid(a); inout a; electrical a; parameter real gain = 2.0;
+        \\  analog I(a) <+ gain * V(a);
+        \\endmodule
+    , .E0924);
+}
+
+test "C14: §5.6.8.1 a hierarchical potential source in parallel with the child's own is E0477; §6.7.1 a switch branch E0439" {
+    try expectCode(
+        \\module top(g); inout g; electrical g;
+        \\  kid drv(g);
+        \\  analog begin V(drv.x) <+ 1.8; I(g) <+ 0.0; end
+        \\endmodule
+        \\module kid(t); inout t; electrical t, x;
+        \\  analog begin V(x) <+ 1.0; I(t) <+ 0.0; end
+        \\endmodule
+    , .E0477);
+    try expectCode(
+        \\module top(g); inout g; electrical g;
+        \\  kid drv(g);
+        \\  analog begin I(drv.br) <+ 1m; I(g) <+ 0.0; end
+        \\endmodule
+        \\module kid(b); inout b; electrical b, x; branch (x, b) br;
+        \\  analog begin V(br) <+ 1.0; I(b) <+ 0.0; end
+        \\endmodule
+    , .E0439);
+}
+
+test "C14: §5.6.8.1 two potential sources of one instance in a loop are no E0477" {
+    var o = try lower(
+        \\module top(g); inout g; electrical g;
+        \\  kid drv(g);
+        \\  analog I(g) <+ 0.0;
+        \\endmodule
+        \\module kid(t); inout t; electrical t, x;
+        \\  analog begin V(x) <+ 1.0; V(x, t) <+ 0.5; V(t) <+ 0.2; end
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expect(std.mem.findScalar(Diag.Code, o.codes, .E0477) == null);
+}
+
+test "C14: §5.4.1/§6.7.1 `I(u.branch(p, n))` reads instance `u`'s own share of a row two instances write" {
+    var o = try lower(
+        \\module top(a, b); inout a, b; electrical a, b;
+        \\  res1 r1(a, b);
+        \\  res2 r2(a, b);
+        \\  real one, two;
+        \\  analog begin one = I(r1.branch(p, n)); two = I(r2.branch(p, n)); I(a) <+ one + 10 * two; end
+        \\endmodule
+        \\module res1(p, n); inout p, n; electrical p, n; analog I(p, n) <+ 1.0; endmodule
+        \\module res2(p, n); inout p, n; electrical p, n; analog I(p, n) <+ 2.0; endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    // The (a, b) row sums both (3); the root's row is r1's 1 plus 10 x r2's 2.
+    try std.testing.expectEqual(@as(f64, 3.0), try o.value(0, 0, &.{ 0, 0 }));
+    try std.testing.expectEqual(@as(f64, 21.0), try o.value(1, 0, &.{ 0, 0 }));
+}
+
+test "C14: §6.5.4 a hierarchical name reaches an implicit net and its nature's attribute" {
+    var o = try lower(
+        \\module top(n); inout n; electrical n;
+        \\  kid u(link, n);
+        \\  analog I(n) <+ V(top.link, n) * link.potential.abstol;
+        \\endmodule
+        \\module kid(a, b); inout a, b; electrical a, b;
+        \\  analog V(a, b) <+ 1.25;
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+}

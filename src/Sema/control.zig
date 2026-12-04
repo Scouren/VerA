@@ -749,12 +749,11 @@ fn local(s: *Sema, b: *Block, i: Inst.Index) Allocator.Error!void {
         if (bind != .array) return;
         // §5.3.2 a held array of a named block keeps its initializer once
         // on `Instance`, as a held scalar local does.
-        if (b.path.len != 0 and b.unit.held.contains(first))
-            {
-                try variable.addHeld(s, try std.fmt.allocPrint(s.arena, "{s}{s}{s}", .{ b.unit.prefix, b.path, vir.string(v.name) }), bind, try variable.arrayPatternInit(s, b.unit, v.init, bind.array.slots.len), b.unit.held.get(first));
-                if (b.unit.d2a_writes.contains(first)) variable.keepHeld(s);
-                return;
-            }
+        if (b.path.len != 0 and b.unit.held.contains(first)) {
+            try variable.addHeld(s, try std.fmt.allocPrint(s.arena, "{s}{s}{s}", .{ b.unit.prefix, b.path, vir.string(v.name) }), bind, try variable.arrayPatternInit(s, b.unit, v.init, bind.array.slots.len), b.unit.held.get(first));
+            if (b.unit.d2a_writes.contains(first)) variable.keepHeld(s);
+            return;
+        }
         if (v.init.len != 0) try variable.initLocalArray(s, b, v, bind.array);
         return;
     }

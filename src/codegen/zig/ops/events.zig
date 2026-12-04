@@ -222,11 +222,10 @@ pub fn genBreakpoints(dg: *DeclGen, w: *std.Io.Writer) Error!void {
         // one keeps its breakpoints (a timepoint costs a step, never an answer).
         var guard: ?[]const u8 = null;
         if (3 < args.len and args[3] != .none) {
+            // A never-written variable is zero too (the old `foldConst`).
+            if (constZero(dg, args[3])) continue;
             var g: std.Io.Writer.Allocating = .init(dg.arena);
-            if (try overModel(dg, &g.writer, args[3], &model)) {
-                if (constZero(dg, args[3])) continue;
-                guard = g.written();
-            }
+            if (try overModel(dg, &g.writer, args[3], &model)) guard = g.written();
         }
         var start: std.Io.Writer.Allocating = .init(dg.arena);
         if (!try overModel(dg, &start.writer, args[0], &model)) return;
@@ -267,8 +266,10 @@ fn constZero(dg: *const DeclGen, ref: Ref) bool {
 /// Whether `ref` loads a scalar slot no `assign` writes and no held field
 /// starts: its value is the type's zero at every evaluation.
 fn unassigned(dg: *const DeclGen, ref: Ref) bool {
-    const i = ref.toIndex() orelse return false;
+    var i = ref.toIndex() orelse return false;
     const air = dg.air;
+    // §4.2.1.2 an integer read as a real is zero when the integer is.
+    if (air.instructions.items(.tag)[@backingInt(i)] == .if_cast) i = air.instructions.items(.data)[@backingInt(i)].un_op.toIndex() orelse return false;
     if (air.instructions.items(.tag)[@backingInt(i)] != .load) return false;
     const slot = air.instructions.items(.data)[@backingInt(i)].un_op.toIndex() orelse return false;
     const si = @backingInt(slot);

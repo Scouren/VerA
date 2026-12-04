@@ -1,0 +1,106 @@
+diff --git a/tests/verilog-a/ch05_analog_behavior/event_on_a_system_function_rejected.va b/tests/verilog-a/ch05_analog_behavior/event_on_a_system_function_rejected.va
+new file mode 100644
+index 0000000..301bff8
+--- /dev/null
++++ b/tests/verilog-a/ch05_analog_behavior/event_on_a_system_function_rejected.va
+@@ -0,0 +1,15 @@
++// §5.10: an analog event expression is a global event (initial_step,
++// final_step), a monitored event (cross, above, timer), a named event, or an
++// `or` of them. `$abstime` is a system function, not an event.
++//
++//! lrm 5.10
++//! reject-only E0706
++`include "disciplines.vams"
++module m(p);
++  inout p; electrical p;
++  real x;
++  analog begin
++    @($abstime) x = 1.0;
++    I(p) <+ x * V(p);
++  end
++endmodule
+diff --git a/tests/verilog-a/ch09_system_tasks/simprobe_name_from_string_variable.va b/tests/verilog-a/ch09_system_tasks/simprobe_name_from_string_variable.va
+new file mode 100644
+index 0000000..1d57154
+--- /dev/null
++++ b/tests/verilog-a/ch09_system_tasks/simprobe_name_from_string_variable.va
+@@ -0,0 +1,14 @@
++// §9.16: $simprobe's instance name is a string expression; a string
++// variable is one. A tool that resolves the name only at compile time
++// refuses this as a limitation, never as a rule.
++//
++//! lrm 9.16
++`include "disciplines.vams"
++module m(p);
++  inout p; electrical p;
++  string s;
++  analog begin
++    s = "x";
++    I(p) <+ $simprobe(s, "y") * V(p);
++  end
++endmodule
+diff --git a/tests/verilog-ams/annex_a_syntax/gate_instantiation_truth_table.va b/tests/verilog-ams/annex_a_syntax/gate_instantiation_truth_table.va
+index 349f6c5..56a134a 100644
+--- a/tests/verilog-ams/annex_a_syntax/gate_instantiation_truth_table.va
++++ b/tests/verilog-ams/annex_a_syntax/gate_instantiation_truth_table.va
+@@ -56,6 +56,7 @@
+ //! analysis tran
+ //! time 0, 40n
+ //! checks 4
++//! warn W0252
+ `timescale 1ns/1ns
+ `include "check.vh"
+ module b8_gate_instantiation_truth_table(p);
+diff --git a/tests/verilog-ams/ch07_mixed_signal/digital_string_read_in_analog.va b/tests/verilog-ams/ch07_mixed_signal/digital_string_read_in_analog.va
+new file mode 100644
+index 0000000..b540faa
+--- /dev/null
++++ b/tests/verilog-ams/ch07_mixed_signal/digital_string_read_in_analog.va
+@@ -0,0 +1,16 @@
++// §7.3.2: an analog block may read a digital variable; the read is legal
++// whatever the variable's type. A tool that has no conversion for a string
++// (Table 7-1 converts no string) refuses it as a limitation, never as a rule.
++//
++//! lrm 7.3.2
++`include "disciplines.vams"
++module m(p);
++  inout p; electrical p;
++  string s;
++  real x;
++  initial #1 s = "a";
++  analog begin
++    x = (s == "a") ? 1.0 : 0.0;
++    I(p) <+ x * V(p);
++  end
++endmodule
+diff --git a/vera/README.md b/vera/README.md
+index 9ef7761..fd0c3bc 100644
+--- a/vera/README.md
++++ b/vera/README.md
+@@ -16,17 +16,3 @@ suite out at `tests/conformance` and runs `tests/` through its own harness
+ | `osdi/` | ngspice decks over `--emit-osdi` models, described in `MANIFEST` |
+ | `external/` | The external analog suites' manifests and triage (`cmcqa`, `hicum-qa`, `va-models`, `vampyre`, `xyce`) |
+ | `ieee1364/` | Support scripts for a 1364 chapter (the protected-envelope vector check) |
+-| `xfail` | VerA's own expected failures under its harness |
+-
+-## xfail
+-
+-One test per line: its path relative to the suite root, then `#` and the
+-reason. Lines starting with `#` are comments.
+-
+-```
+-tests/verilog/28_protected_envelopes/protected_md5_digest.v # Protected-envelope decryption and its test key-provider adapter are unavailable (E0146).
+-```
+-
+-A listed test that passes fails the run, so remove its line once VerA meets
+-the rule. This list is VerA's harness's; `tools/vera.xfail` is the `conform`
+-baseline for the same tool and is kept separately.
+diff --git a/vera/xfail b/vera/xfail
+deleted file mode 100644
+index 2401222..0000000
+--- a/vera/xfail
++++ /dev/null
+@@ -1,3 +0,0 @@
+-# VerA's own expected failures under its fixture harness (zig build test-ams, test-devices):
+-# one suite-relative path per line, the reason after `#`. The suite dropped the fixtures'
+-# `//! xfail` lines (a tool's known failures are tools/<tool>.xfail); these are theirs.

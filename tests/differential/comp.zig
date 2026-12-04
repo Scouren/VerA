@@ -36,6 +36,8 @@
 //! (`comp/memo.zig`, `comp/device.zig`) under the global Zig cache's
 //! `vera-comp-memo/`, each memo within its byte budget;
 //! `-Dcomp-memo=false` or `VERA_COMP_MEMO=0` turns the memos off.
+//! The old driver also gets `--unknown-bound=` the new compiler's default
+//! box (`old_bound_flag`), so both W0650 rules read the same probe bound.
 //! No LRM clause: this checks VerA's rewrite against VerA.
 //!
 //! Contents: tests only.
@@ -55,10 +57,16 @@ const judge = @import("comp/judge.zig");
 const device = @import("comp/device.zig");
 const yosys = @import("comp/yosys.zig");
 const memo = @import("comp/memo.zig");
+const vpi = @import("comp/vpi.zig");
 /// The old driver's own build options (its version, `-Dlanguage`): part
 /// of the old-side memo's key.
 const vera_build = @import("vera_build");
 const Fixture = fixture.Fixture;
+/// The probe bound the old driver runs at: the new compiler's default box
+/// (`Air.Float.default_unknown_bound`, lib/TODO.md §11.9). `vera` leaves a
+/// probe unbounded unless told, so without it the two W0650 rules read
+/// different inputs (research/plan/diag-text.md Z1).
+const old_bound_flag = std.fmt.comptimePrint("--unknown-bound={d}", .{@import("air").Float.default_unknown_bound});
 
 /// One fixture's outcome.
 const Outcome = union(enum) {
@@ -131,7 +139,7 @@ const old_inputs = [_][]const u8{
     "src/elab",         "src/ir",              "src/analog",          "src/prove",           "src/codegen/device",
     "src/codegen/exe",  "src/codegen/digital", "src/codegen/verilog", "src/zigbuild",        "src/dynlib.zig",
     "lib/contract.zig", "lib/contract",        "lib/sim",             "lib/base",            "lib/diag",
-    "lib/frontend",     "lib/kernels",         "lib/osdi_dyn.zig",    "lib/osdi_dyn",
+    "lib/frontend",     "lib/kernels",         "lib/osdi_dyn.zig",    "lib/osdi_dyn",        "src/vpi",
 };
 
 comptime {
@@ -278,7 +286,7 @@ fn worker(s: *Shared) void {
         };
         // A fixture's directories go once it is judged: kept to the run's
         // end they peaked at tens of GB of child caches (ESPice, 2026-11-26).
-        for ([_][]const u8{ "n", "o", "y", "d", "r" }) |tag| {
+        for ([_][]const u8{ "n", "o", "y", "d", "r", "nb", "ob" }) |tag| {
             const dir = std.fmt.allocPrint(arena_state.allocator(), "{s}/{d}-{s}", .{ s.work, k, tag }) catch continue;
             Io.Dir.cwd().deleteTree(s.io, dir) catch {};
         }
@@ -309,7 +317,7 @@ fn kept(o: Outcome) Outcome {
 /// alone.
 fn one(arena: Allocator, s: *Shared, k: u32) !Judged {
     const f = s.fixtures[k];
-    if (f.lang == .vpi) return .{ .main = .{ .not_built = "backend vpi" } };
+    if (f.lang == .vpi) return .{ .main = try vpiOutcome(arena, s, k, f) };
     const w_new = try std.fmt.allocPrint(arena, "{s}/{d}-n", .{ s.work, k });
     if (k >= s.main_len) {
         assert(v_run.native);
@@ -328,6 +336,85 @@ fn one(arena: Allocator, s: *Shared, k: u32) !Judged {
         return .{ .main = try compared(arena, s, k, f, args, exec, both[0]), .native = try nativeOutcome(arena, both) };
     }
     return .{ .main = try compared(arena, s, k, f, args, exec, try judge.run(arena, s.io, s.exe_new, args, w_new, s.env, exec)) };
+}
+
+/// A VPI fixture's outcome: its application built against the new library
+/// and run, then against the old one (through the old-side memo), and the
+/// two runs compared. A new side that says `vpi_host: ... not built in
+/// vera-vpi-next yet` is not built, named by its phrase. No -j1 resample:
+/// the library takes no jobs.
+fn vpiOutcome(arena: Allocator, s: *Shared, k: u32, f: Fixture) !Outcome {
+    const env = s.env;
+    const zig_exe = env.get("VERA_ZIG_EXE") orelse return error.NoZigExe;
+    const a = try vpi.app(arena, s.io, repo_env.fixtureRoot(), f.rel);
+    const new_include = try std.fs.path.join(arena, &.{ repo_env.repoRoot(), "lib/vpi/include" });
+    var new = try vpi.run(arena, s.io, zig_exe, options.vpi_new_lib, new_include, a, try std.fmt.allocPrint(arena, "{s}/{d}-n", .{ s.work, k }), env);
+    if (std.mem.startsWith(u8, new.stderr, "vpi_host: ")) {
+        const line = new.stderr[0 .. std.mem.findScalar(u8, new.stderr, '\n') orelse new.stderr.len];
+        if (std.mem.find(u8, line, " not built in vera-vpi-next yet")) |end| {
+            const from = if (std.mem.find(u8, line, "`: ")) |at| at + "`: ".len else "vpi_host: ".len;
+            const said = line[from..end];
+            const phrase = std.mem.cutSuffix(u8, said, " is") orelse std.mem.cutSuffix(u8, said, " are") orelse said;
+            return .{ .not_built = try std.fmt.allocPrint(arena, "backend vpi ({s})", .{phrase}) };
+        }
+    }
+    var old = try vpiOld(arena, s, a, try std.fmt.allocPrint(arena, "{s}/{d}-o", .{ s.work, k }));
+    const root = try std.fmt.allocPrint(arena, "{s}/", .{repo_env.fixtureRoot()});
+    old.stderr = try std.mem.replaceOwned(u8, arena, old.stderr, root, "");
+    new.stderr = try std.mem.replaceOwned(u8, arena, new.stderr, root, "");
+    const why = (try judge.compare(arena, old, new, true)) orelse return .agree;
+    if (s.rulings.get(f.rel)) |clause| {
+        if (try vpiTiebreak(arena, s.io, a, new)) return .{ .ruled = clause };
+        return .{ .differ = .{ .owner = v_run.name ++ ".rulings", .why = try std.fmt.allocPrint(arena, "the ruling ({s}) does not hold: the new side misses the fixture's own verdict; {s}", .{ clause, why }) } };
+    }
+    const built = std.mem.startsWith(u8, old.stderr, vpi.cc_failed) or std.mem.startsWith(u8, new.stderr, vpi.cc_failed);
+    return .{ .differ = .{ .owner = if (built) "rw-vpi (build)" else "rw-vpi (run)", .why = why } };
+}
+
+/// The old library's run of `a`, served from the old-side memo when a run
+/// with the same key stored it. The key: `Memos.old_base` (which hashes
+/// `src/vpi`), "vpi", and the application's and design's paths relative
+/// to the fixture root.
+fn vpiOld(arena: Allocator, s: *Shared, a: vpi.App, work: []const u8) !judge.Run {
+    const env = s.env;
+    const zig_exe = env.get("VERA_ZIG_EXE") orelse return error.NoZigExe;
+    const include = env.get("VERA_VPI_INCLUDE") orelse return error.NoVpiInclude;
+    const m = &s.memos.old;
+    if (m.dir == null) return vpi.run(arena, s.io, zig_exe, options.vpi_old_lib, include, a, work, env);
+    const root = repo_env.fixtureRoot();
+    const paths = [_][]const u8{ work, root, repo_env.repoRoot() };
+    var h: memo.Hasher = .init(.{});
+    h.update(&s.memos.old_base);
+    h.update("vpi\x00");
+    for ([_][]const u8{ a.c, a.design, a.protect_keys }) |p| {
+        h.update(std.mem.cutPrefix(u8, p, root) orelse p);
+        h.update("\x00");
+    }
+    const key = h.finalResult();
+    if (m.get(arena, s.io, key)) |bytes| if (try memo.decodeRun(arena, bytes, &paths)) |r| return r;
+    const r = try vpi.run(arena, s.io, zig_exe, options.vpi_old_lib, include, a, work, env);
+    if (try memo.encodeRun(arena, r, &paths)) |bytes| m.put(arena, s.io, key, bytes) else _ = m.refused.fetchAdd(1, .monotonic);
+    return r;
+}
+
+/// A VPI ruling's tiebreaker: the application's own verdict, as conform
+/// judges it: exit 0 and stdout equal to the `.expected.txt` beside the
+/// `.c`, else to its `//! stdout` lines.
+fn vpiTiebreak(arena: Allocator, io: Io, a: vpi.App, new: judge.Run) !bool {
+    if (new.status != 0) return false;
+    const stem = a.c[0 .. a.c.len - 2];
+    if (Io.Dir.cwd().readFileAlloc(io, try std.fmt.allocPrint(arena, "{s}.expected.txt", .{stem}), arena, .limited(1 << 24))) |gold|
+        return std.mem.eql(u8, gold, new.stdout)
+    else |_| {}
+    var want: std.ArrayList(u8) = .empty;
+    var lines = std.mem.splitScalar(u8, try Io.Dir.cwd().readFileAlloc(io, a.c, arena, .limited(1 << 22)), '\n');
+    while (lines.next()) |raw| {
+        const line = std.mem.trimEnd(u8, raw, "\r");
+        const out = std.mem.cutPrefix(u8, line, "//! stdout ") orelse continue;
+        try want.appendSlice(arena, out);
+        try want.append(arena, '\n');
+    }
+    return std.mem.eql(u8, want.items, new.stdout);
 }
 
 /// List `native`'s outcome of one `--emit-exe` build run twice (`runTwice`):
@@ -355,7 +442,12 @@ fn compared(arena: Allocator, s: *Shared, k: u32, f: Fixture, args: []const []co
         if (try judge.compare(arena, new, again, f.lang == .verilog)) |why| return .{ .nondeterministic = why };
     }
     const w_old = try std.fmt.allocPrint(arena, "{s}/{d}-o", .{ s.work, k });
-    var old = try oldRun(arena, s, args, w_old, exec);
+    // A fixture that sets its own bound keeps it (none does today).
+    const own_bound = for (args) |a| {
+        if (std.mem.startsWith(u8, a, "--unknown-bound=")) break true;
+    } else false;
+    const old_args = if (f.lang == .verilog or own_bound) args else try std.mem.concat(arena, []const u8, &.{ &.{old_bound_flag}, args });
+    var old = try oldRun(arena, s, old_args, w_old, exec);
     // Paths under the fixture root read the same on both sides; the
     // reasons `comp.xfail` keeps name them relative, whatever checkout ran.
     const root = try std.fmt.allocPrint(arena, "{s}/", .{repo_env.fixtureRoot()});
@@ -678,6 +770,12 @@ test {
 
 test "diff-comp: vera-next does what vera does on every conformance test" {
     try runAll();
+}
+
+test "the old side runs at the new default bound" {
+    // Oracle: lib/TODO.md §11.9's settled box, by hand. Red when
+    // `default_unknown_bound` moves: the old-side memo is then stale.
+    try std.testing.expectEqualStrings("--unknown-bound=10", old_bound_flag);
 }
 
 test "the harness's command lines are vera.conf's" {

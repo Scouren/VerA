@@ -1389,3 +1389,18 @@ test "dlower T3: a $sformat blames arg 1, the format argument, even when it is a
     const want: u32 = @intCast(std.mem.indexOfPos(u8, src, call, "fmt").?);
     try std.testing.expectEqual(want, lowered.pc_sites[row.pc]);
 }
+
+test "IEEE 1364-2005 §15.3.6 a $nochange with a negative end edge offset is E1149, not an uncoded refusal" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const why = try rejection1364(arena_state.allocator(),
+        \\module t;
+        \\  reg clk, d;
+        \\  specify
+        \\    $nochange(posedge clk, d, 0, -1);
+        \\  endspecify
+        \\  initial begin clk = 0; d = 0; #5 clk = 1; #5 $finish; end
+        \\endmodule
+    );
+    try std.testing.expectEqual(vams.Diag.Code.E1149, why.code);
+}

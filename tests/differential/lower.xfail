@@ -11,8 +11,8 @@ verilog-a/annex_d_standard_definitions/discrete_disciplines.va codes: old E0501,
 verilog-a/annex_d_standard_definitions/literal_logic_discipline.va codes: old E0501, new {}
 verilog-a/annex_d_standard_definitions/unbound_nature_charge_rejected.va codes: old E0501, new E0512 (E0512: `Q` is not lowered by Sema yet)
 verilog-a/annex_g_change_history/limexp_v1_spelling_rejected.va codes: old E0808, new {}
-verilog-a/ch02_lexical/attribute_block_item_and_function_port.va codes: old {}, new E0512 (E0512: `a name with no analog binding` is not lowered by Sema yet)
-verilog-a/ch02_lexical/operating_point_report_attributes.va tables row 3: old `param m real = 1e0`, new `contrib flow direct br0 p n`
+verilog-a/ch02_lexical/attribute_block_item_and_function_port.va tables row 2: old `param g real = 3e0`, new `contrib flow direct br0 p n`
+verilog-a/ch02_lexical/operating_point_report_attributes.va tables row 2: old `param resistance real = 1e3`, new `param m real = 1e0`
 verilog-a/ch03_data_types/access_name_shadow.va codes: old {}, new E0408,E0512 (E0512: `potential` is not lowered by Sema yet)
 verilog-a/ch03_data_types/alias_identifier_collision.va codes: old E0331, new {}
 verilog-a/ch03_data_types/aliasparam_target_must_be_a_parameter_rejected.va codes: old E0303, new {}
@@ -20,32 +20,32 @@ verilog-a/ch03_data_types/array_bound_not_constant_rejected.va codes: old E0308,
 verilog-a/ch03_data_types/array_extra_subscript_rejected.va codes: old E0356, new E0309 (E0309: 2 subscripts for 1 dimensions)
 verilog-a/ch03_data_types/array_past_2_20_elements.va codes: old {}, new E0512,E1015 (E1015: the array has 1048577 elements, past 65536)
 verilog-a/ch03_data_types/assignment_pattern_replication.va codes: old {}, new E0349 (E0349: initialising array parameter `steps`)
-verilog-a/ch03_data_types/assignment_pattern_variable.va codes: old {}, new E0313,E0512 (E0512: a user task enable is not lowered by Sema yet)
+verilog-a/ch03_data_types/assignment_pattern_variable.va codes: old {}, new E0313,E0512 (E0512: `pattern` is not lowered by Sema yet)
 verilog-a/ch03_data_types/compatible_hierarchical_override.va tables row 2: old `contrib flow direct br0 a b`, new `node 2 ca.p net`
-verilog-a/ch03_data_types/desc_units_parameter_rows.va codes: old {}, new E0512 (E0512: `a name with no analog binding` is not lowered by Sema yet)
+verilog-a/ch03_data_types/desc_units_parameter_rows.va tables row 8: old `param vb real = 5e-1`, new `contrib flow direct br0 p n`
 verilog-a/ch03_data_types/domainless_net_behavioral.va codes: old E0501, new E0512 (E0512: an access of a name with no node)
 verilog-a/ch03_data_types/dynamic_multidim_order.va codes: old {}, new E0313,E0512 (E0512: `a whole array read as a value` is not lowered by Sema yet)
 verilog-a/ch03_data_types/dynamic_multidim_parameter_index.va codes: old {}, new E0512 (E0512: an array of more than 8 dimensions)
-verilog-a/ch03_data_types/dynamic_multidim_scope.va tables row 4: old `held inner.a`, new `limit_slots 0` (a named block's array with a declaration initializer, written in the block)
+verilog-a/ch03_data_types/dynamic_multidim_scope.va tables row 4: old `held inner.a`, new `limit_slots 0`
 verilog-a/ch03_data_types/forward_parameter_reference.va codes: old E0314, new {}
-verilog-a/ch03_data_types/integer_parameter_precision_derive.va tables row 0: old `param literal_quotient integer = 0`, new `param literal_quotient integer = ?`
-verilog-a/ch03_data_types/integer_parameter_precision_host.va values: display 1 operand 2: old width 64, new 32 (an untyped card-settable parameter copying a 64-bit one: the old side prints it at the source width, the new side at `integer` (format.declSize, VD-089))
-verilog-a/ch03_data_types/integer_parameter_precision_override.va values: display 0 operand 2: old width 64, new 32 (an untyped card-settable parameter copying a 64-bit one: the old side prints it at the source width, the new side at `integer` (format.declSize, VD-089))
-verilog-a/ch03_data_types/integer_parameter_precision_real_dependents_host.va tables row 4: old `param aa[1] integer = 1`, new `param aa[1] integer = 4294967297`
-verilog-a/ch03_data_types/integer_parameter_precision_real_dependents.va tables row 3: old `param aa[1] integer = 1`, new `param aa[1] integer = 4294967297`
-verilog-a/ch03_data_types/integer_parameter_precision.va tables row 0: old `param base integer = 9007199254740993`, new `param base unspecified = 9007199254740993`
+verilog-a/ch03_data_types/integer_parameter_precision_derive.va tables row 12: old `param words[0] integer = 1162233672`, new `param words[0] integer = 4702394921427289928`
+verilog-a/ch03_data_types/integer_parameter_precision_host.va display 1 operand 2: old width 64, new 32
+verilog-a/ch03_data_types/integer_parameter_precision_override.va display 0 operand 2: old width 64, new 32
+verilog-a/ch03_data_types/integer_parameter_precision_real_dependents_host.va tables row 1: old `param a integer = 1`, new `param a integer = 2147483647`
+verilog-a/ch03_data_types/integer_parameter_precision_real_dependents.va tables row 0: old `param a integer = 1`, new `param a integer = 2147483647`
+verilog-a/ch03_data_types/integer_parameter_precision.va display 6 operand 2: old width 64, new 32
 verilog-a/ch03_data_types/natureless_net_behavioral.va codes: old E0501, new {}
 verilog-a/ch03_data_types/nodeset_hierarchical_declaration.va tables row 3: old `contrib flow direct br0 g u.w`, new `node 3 m.p net`
 verilog-a/ch03_data_types/nodeset_hierarchical_not_constant_rejected.va codes: old E0365, new {}
 verilog-a/ch03_data_types/nodeset_not_constant.va codes: old E0365, new {}
 verilog-a/ch03_data_types/nonconstant_array_dimension.va codes: old E0308,E0309, new E0352,E0512 (E0352: an array bound is not constant)
 verilog-a/ch03_data_types/parameter_assigned_at_runtime.va codes: old E0312, new E0313 (E0313: an assignment to a name that is not a variable)
-verilog-a/ch03_data_types/parameter_units_are_documentation.va codes: old {}, new E0512 (E0512: `a name with no analog binding` is not lowered by Sema yet)
+verilog-a/ch03_data_types/parameter_units_are_documentation.va tables row 4: old `param vb real = 5e-1`, new `contrib flow direct br0 p n`
 verilog-a/ch03_data_types/port_branch_on_internal_net_rejected.va codes: old E0372, new {}
 verilog-a/ch03_data_types/real_scalar_is_not_indexable_rejected.va codes: old E0309, new E0512 (E0512: a bit or part select of a scalar is not lowered by Sema yet)
-verilog-a/ch03_data_types/reject_vera_scratch_on_genvar.va codes: old E0535, new E0426,E0512 (E0512: an assignment to a name with no slot)
+verilog-a/ch03_data_types/reject_vera_scratch_on_genvar.va codes: old E0535, new {}
 verilog-a/ch03_data_types/string_variable_bitwise_rejected.va codes: old E0322, new E0321 (E0321: a string is not a number; §3.3 Table 3-3 gives it no arithmetic)
-verilog-a/ch03_data_types/variable_in_parameter_initializer.va codes: old E0314,E0363, new {}
+verilog-a/ch03_data_types/variable_in_parameter_initializer.va codes: old E0314,E0363, new E0363 (E0363: `slope` reads `scratch`)
 verilog-a/ch03_data_types/vector_branches.va codes: old {}, new E0512 (E0512: an access of a name with no node)
 verilog-a/ch03_data_types/vector_branch_on_part_select.va codes: old {}, new E0512 (E0512: an access of a name with no node)
 verilog-a/ch03_data_types/vector_branch_part_select_reversed_rejected.va codes: old E0352, new {}
@@ -55,27 +55,27 @@ verilog-a/ch04_expressions/13b_generic_access.va codes: old {}, new E0512 (E0512
 verilog-a/ch04_expressions/absdelay_missing_td_rejected.va codes: old E0505, new E0506 (E0506: `absdelay` takes 2 to 3, given 1)
 verilog-a/ch04_expressions/access_bus_variable_index_rejected.va codes: old E0352, new E0512 (E0512: an access of a vector element at a run-time index)
 verilog-a/ch04_expressions/analysis_numeric_argument_rejected.va codes: old E0574, new {}
-verilog-a/ch04_expressions/array_assignment.va codes: old {}, new E0313,E0512 (E0512: a user task enable is not lowered by Sema yet)
+verilog-a/ch04_expressions/array_assignment.va codes: old {}, new E0313,E0512 (E0512: `pattern` is not lowered by Sema yet)
 verilog-a/ch04_expressions/assignment_pattern_as_scalar_operand_rejected.va codes: old E0509, new E0512 (E0512: `pattern` is not lowered by Sema yet)
 verilog-a/ch04_expressions/assignment_pattern_group.va codes: old {}, new E0313,E0349,E0512 (E0349: initialising array parameter `constants`)
 verilog-a/ch04_expressions/assignment_pattern_replication_count_over_parameter.va codes: old {}, new E0313,E0349,E0512 (E0349: initialising array parameter `steps`)
 verilog-a/ch04_expressions/assignment_pattern_replication_count_variable_rejected.va codes: old E0223, new E0313,E0512 (E0512: `pattern_repl` is not lowered by Sema yet)
 verilog-a/ch04_expressions/assignment_pattern_replication.va codes: old {}, new E0349 (E0349: initialising array parameter `data2`)
 verilog-a/ch04_expressions/concatenation_real_operand_rejected.va codes: old E0327, new E0512 (E0512: a concatenation of sized integers is not lowered by Sema yet)
-verilog-a/ch04_expressions/constant_expression_reads_a_probe_rejected.va codes: old E0337,E0363, new {}
+verilog-a/ch04_expressions/constant_expression_reads_a_probe_rejected.va codes: old E0337,E0363, new E0363 (E0363: `gain` reads `V`)
 verilog-a/ch04_expressions/filter_scalar_coefficient_rejected.va codes: old E0572, new {}
-verilog-a/ch04_expressions/function_array_inout_pattern_actual.va codes: old {}, new E0512 (E0512: `pattern` is not lowered by Sema yet)
-verilog-a/ch04_expressions/function_array_inout_pattern_size_rejected.va codes: old E0511, new E0512 (E0512: `pattern` is not lowered by Sema yet)
-verilog-a/ch04_expressions/function_array_inout_pattern.va codes: old {}, new E0313,E0512 (E0512: `a whole array read as a value` is not lowered by Sema yet)
+verilog-a/ch04_expressions/function_array_inout_pattern_actual.va codes: old {}, new E0316,E0512 (E0512: `pattern` is not lowered by Sema yet)
+verilog-a/ch04_expressions/function_array_inout_pattern_size_rejected.va codes: old E0511, new E0316,E0512 (E0512: `pattern` is not lowered by Sema yet)
+verilog-a/ch04_expressions/function_array_inout_pattern.va codes: old {}, new E0313,E0316,E0512 (E0512: `a whole array read as a value` is not lowered by Sema yet)
 verilog-a/ch04_expressions/function_array_inout_scalar_actual_rejected.va codes: old E0511, new E0512 (E0512: `pattern` is not lowered by Sema yet)
-verilog-a/ch04_expressions/function_array_output_pattern_size_rejected.va codes: old E0511, new E0512 (E0512: a bit or part select of a scalar is not lowered by Sema yet)
-verilog-a/ch04_expressions/function_array_output_pattern.va codes: old {}, new E0313,E0512 (E0512: a bit or part select of a scalar is not lowered by Sema yet)
+verilog-a/ch04_expressions/function_array_output_pattern_size_rejected.va codes: old E0511, new E0316,E0512 (E0512: a bit or part select of a scalar is not lowered by Sema yet)
+verilog-a/ch04_expressions/function_array_output_pattern.va codes: old {}, new E0313,E0316,E0512 (E0512: a bit or part select of a scalar is not lowered by Sema yet)
 verilog-a/ch04_expressions/function_array_output_scalar_actual_rejected.va codes: old E0511, new E0512 (E0512: a bit or part select of a scalar is not lowered by Sema yet)
 verilog-a/ch04_expressions/function_array_slice_actuals.va codes: old {}, new E0309,E0512 (E0309: 1 subscripts for 2 dimensions)
 verilog-a/ch04_expressions/function_event_ban.va codes: old E0702, new {}
 verilog-a/ch04_expressions/function_nonlocal_variable.va codes: old E0314, new {}
-verilog-a/ch04_expressions/function_reads_genvar_rejected.va codes: old E0314, new E0426,E0512 (E0512: an assignment to a name with no slot)
-verilog-a/ch04_expressions/function_return.va codes: old {}, new E0512 (E0512: `return` with a value is not lowered by Sema yet)
+verilog-a/ch04_expressions/function_reads_genvar_rejected.va codes: old E0314, new {}
+verilog-a/ch04_expressions/function_return.va Air.Verify: types at instruction 108
 verilog-a/ch04_expressions/function_string_output_starts_empty.va Air.Verify: types at instruction 8
 verilog-a/ch04_expressions/laplace_zd_dc_gain.va codes: old {}, new E0505 (E0505: `laplace_zd()`)
 verilog-a/ch04_expressions/noise_generator_without_branch_rejected.va codes: old {}, new E0512 (E0512: an access of a name with no node)
@@ -85,14 +85,14 @@ verilog-a/ch04_expressions/noise_table_part_select_out_of_range_rejected.va code
 verilog-a/ch04_expressions/nonfinite_array_subscript_rejected.va codes: old E0310, new {}
 verilog-a/ch04_expressions/operator_missing_mandatory_argument.va codes: old E0505, new E0506 (E0506: `ddt` takes 1 to 2, given 0)
 verilog-a/ch04_expressions/partial_slice_assignment.va codes: old {}, new E0309,E0313,E0512 (E0309: 1 subscripts for 2 dimensions)
-verilog-a/ch04_expressions/port_access_bus_genvar_index.va codes: old {}, new E0512 (E0512: an assignment to a name with no slot)
+verilog-a/ch04_expressions/port_access_bus_genvar_index.va codes: old {}, new E0512 (E0512: a port access of an instance's port (`<u.p>`) is not lowered by Sema yet)
 verilog-a/ch04_expressions/port_access_bus_variable_index_rejected.va codes: old E0352, new E0512 (E0512: a port access of an instance's port (`<u.p>`) is not lowered by Sema yet)
 verilog-a/ch04_expressions/port_access_wrong_discipline_rejected.va codes: old E0501, new {}
 verilog-a/ch04_expressions/reduction_on_real_rejected.va codes: old E0319, new E0348 (E0348: )
 verilog-a/ch04_expressions/reject_4_5_11_concatenation_coefficients.va codes: old E0572, new {}
 verilog-a/ch04_expressions/reject_vera_nodiff_contribution.va codes: old E0526, new {}
-verilog-a/ch04_expressions/replication_lhs_rejected.va codes: old E0317, new E0512 (E0512: an assignment to a select is not lowered by Sema yet)
-verilog-a/ch04_expressions/replication_zero_effect.va codes: old {}, new E0512 (E0512: a user task enable is not lowered by Sema yet)
+verilog-a/ch04_expressions/replication_lhs_rejected.va codes: old E0317, new E0316 (E0316: only `x` and `x[<constant>]` can be assigned to)
+verilog-a/ch04_expressions/replication_zero_effect.va codes: old {}, new E0512 (E0512: a concatenation of sized integers is not lowered by Sema yet)
 verilog-a/ch04_expressions/revert_ops.va tables row 34: old `held $rng.0.seed`, new `limit_slots 0`
 verilog-a/ch04_expressions/select_on_probe_call_rejected.va codes: old E0330, new E0512 (E0512: a select of this is not lowered by Sema yet)
 verilog-a/ch04_expressions/slice_index_is_dynamic.va codes: old {}, new E0309,E0313,E0512 (E0309: 1 subscripts for 2 dimensions)
@@ -108,7 +108,7 @@ verilog-a/ch05_analog_behavior/branch_flow_probe_includes_the_reactive_part.va c
 verilog-a/ch05_analog_behavior/conditional_ddt_contribution_static.va codes: old {}, new E0512,E0514 (E0514: `ddt`)
 verilog-a/ch05_analog_behavior/contribution_to_discrete_net_rejected.va codes: old E0501, new {}
 verilog-a/ch05_analog_behavior/cross_used_as_a_value_rejected.va codes: old E0701, new E0512 (E0512: `cross` is not lowered by Sema yet)
-verilog-a/ch05_analog_behavior/ddt_inside_array_pattern_argument.va codes: old {}, new E0512 (E0512: a user task enable is not lowered by Sema yet)
+verilog-a/ch05_analog_behavior/ddt_inside_array_pattern_argument.va codes: old {}, new E0512 (E0512: `pattern` is not lowered by Sema yet)
 verilog-a/ch05_analog_behavior/event_control_undeclared_event_rejected.va codes: old E0705, new E0512 (E0512: this event expression is not lowered by Sema yet)
 verilog-a/ch05_analog_behavior/generic_access.va codes: old {}, new E0408,E0512 (E0512: `potential` is not lowered by Sema yet)
 verilog-a/ch05_analog_behavior/hierarchical_contribution_closes_a_source_triangle_rejected.va codes: old E0477, new {}
@@ -121,7 +121,7 @@ verilog-a/ch05_analog_behavior/jump_in_function_outside_loop_invalid.va codes: o
 verilog-a/ch05_analog_behavior/jump_outside_loop_invalid.va codes: old E0404, new E0512 (E0512: `break` outside a loop)
 verilog-a/ch05_analog_behavior/monitored_event_timer_used_as_a_value_rejected.va codes: old E0701, new E0512 (E0512: `timer` is not lowered by Sema yet)
 verilog-a/ch05_analog_behavior/named_block_local_by_hierarchical_name.va codes: old {}, new E0901 (E0901: `myscope.p2` names nothing in the elaborated design)
-verilog-a/ch05_analog_behavior/named_block_locals.va codes: old {}, new E0512 (E0512: `a name with no analog binding` is not lowered by Sema yet)
+verilog-a/ch05_analog_behavior/named_block_locals.va tables row 1: old `param scale real = 2e0`, new `contrib flow direct br0 p gnd`
 verilog-a/ch05_analog_behavior/one_unnamed_branch_under_every_spelling.va codes: old {}, new E0408,E0512 (E0408: )
 verilog-a/ch05_analog_behavior/parallel_instances_own_unnamed_branch.va codes: old {}, new E0512 (E0512: an access of a select or a hierarchical name is not lowered by Sema yet)
 verilog-a/ch05_analog_behavior/parameter_V_with_generic_access.va codes: old {}, new E0512 (E0512: `potential` is not lowered by Sema yet)
@@ -141,7 +141,7 @@ verilog-a/ch05_analog_behavior/timer_changed_effectful_input_rejected.va codes: 
 verilog-a/ch05_analog_behavior/timer_changed_effectful_known_input_rejected.va codes: old E0528, new {}
 verilog-a/ch05_analog_behavior/timer_changed_effectful_nested_function_input_rejected.va codes: old E0528, new {}
 verilog-a/ch05_analog_behavior/timer_changed_effectful_random_function_input_rejected.va codes: old E0528, new {}
-verilog-a/ch05_analog_behavior/timer_effectful_file_leaf.va tables row 6: old `held line`, new `limit_slots 0`
+verilog-a/ch05_analog_behavior/timer_effectful_file_leaf.va Air.Verify: operand at instruction 157
 verilog-a/ch05_analog_behavior/vector_net_index_not_constant_rejected.va codes: old E0352, new E0512 (E0512: an access of a vector element at a run-time index)
 verilog-a/ch06_hierarchy/defparam_rhs_not_constant_rejected.va codes: old E0363, new {}
 verilog-a/ch06_hierarchy/defparam_upward_collect_first.va tables row 2: old `param gt real local = 2e0`, new `param gt real = 2e0`
@@ -184,17 +184,16 @@ verilog-a/ch06_hierarchy/untyped_child_port_behavioral_use_rejected.va codes: ol
 verilog-a/ch08_scheduling/continuous_variable_interpolation_host.va tables row 5: old `held $assigned.held`, new `limit_slots 0`
 verilog-a/ch09_system_tasks/arandom_negative_seed.va tables row 4: old `held $rng.0.seed`, new `limit_slots 0`
 verilog-a/ch09_system_tasks/arandom_parameter_seed.va tables row 5: old `held $rng.0.seed`, new `limit_slots 0`
-verilog-a/ch09_system_tasks/clog2_nested_contexts.va codes: old {}, new E0130 (E0130: the analog backend cannot execute this four-state or wide literal)
-verilog-a/ch09_system_tasks/fatal_finish_number_3_rejected.va codes: old E0824, new {}
+verilog-a/ch09_system_tasks/clog2_nested_contexts.va tables row 3: old `param folded integer local = 4`, new `param folded integer local = 2`
 verilog-a/ch09_system_tasks/file_output_real_descriptor_rejected.va codes: old E0888, new {}
 verilog-a/ch09_system_tasks/fopen_type_not_in_table_9_24_rejected.va codes: old E0889, new {}
 verilog-a/ch09_system_tasks/fscanf_real_descriptor_rejected.va codes: old E0888, new {}
 verilog-a/ch09_system_tasks/geometry_defparam_alias.va tables row 0: old `param outer.leaf.placement_x real local = -1e0`, new `charge_sites 0`
 verilog-a/ch09_system_tasks/geometry_paramset.va tables row 1: old `param leaf.geometry_ps.placement_x real local = 2e0`, new `param leaf.seen_x real local = 2e0`
 verilog-a/ch09_system_tasks/geometry_state_read_rejected.va codes: old E0363, new {}
-verilog-a/ch09_system_tasks/geometry_top_alias_host.va tables row 0: old `param placement_x real = 0e0`, new `charge_sites 0`
+verilog-a/ch09_system_tasks/geometry_top_alias_host.va display 0 operand 2: old .{ .real = 1.999560162310607 }, new .{ .real = 2 }
 verilog-a/ch09_system_tasks/limit_omitted_algorithm_rejected.va codes: old E0894, new {}
-verilog-a/ch09_system_tasks/limit_user_function_output_arg_rejected.va codes: old E0814, new E0512 (E0512: an assignment to a select is not lowered by Sema yet)
+verilog-a/ch09_system_tasks/limit_user_function_output_arg_rejected.va codes: old E0814, new E0316 (E0316: only `x` and `x[<constant>]` can be assigned to)
 verilog-a/ch09_system_tasks/node_alias_outside_initial_rejected.va codes: old E0812, new E0315 (E0315: a net or branch is not a value; read it through an access function)
 verilog-a/ch09_system_tasks/param_given_variable_rejected.va codes: old E0822, new {}
 verilog-a/ch09_system_tasks/reject_clog2_real_default.va codes: old E0892, new {}
@@ -203,12 +202,13 @@ verilog-a/ch09_system_tasks/reject_clog2_wide_arithmetic_default.va codes: old E
 verilog-a/ch09_system_tasks/reject_clog2_wide_arithmetic.va codes: old E0893, new {}
 verilog-a/ch09_system_tasks/reject_clog2_wide_widening.va codes: old E0893, new {}
 verilog-a/ch09_system_tasks/reserved_system_function_name_rejected.va codes: old E1014, new {}
+verilog-a/ch09_system_tasks/simprobe_name_from_string_variable.va codes: old E0817, new E0823 (legal source both refuse; suite.xfail E0823: a $simprobe name from a string variable resolves only at run time; lower-codes)
 verilog-a/ch09_system_tasks/simprobe_runtime_name_resolves.va codes: old {}, new E0823 (E0823: this `$simprobe` name has no value until the analog block runs; spell it as a string literal or a string parameter)
-verilog-a/ch09_system_tasks/strobe_flow_read_inside_array_pattern_argument.va codes: old {}, new E0512 (E0512: a user task enable is not lowered by Sema yet)
+verilog-a/ch09_system_tasks/strobe_flow_read_inside_array_pattern_argument.va codes: old {}, new E0512 (E0512: `pattern` is not lowered by Sema yet)
 verilog-a/ch09_system_tasks/table_snapshot_function.va codes: old {}, new E0512,E0815 (E0512: `a whole array read as a value` is not lowered by Sema yet)
 verilog-a/ch10_directives/default_nettype_crosses_a_file_boundary.va codes: old E0367, new {}
 verilog-a/ch10_directives/default_nettype_none_rejects_an_implicit_net.va codes: old E0367, new {}
-verilog-a/ch10_directives/default_nettype_none_rejects_an_undeclared_probe.va codes: old E0367, new E0512 (E0512: an access of a select or a hierarchical name is not lowered by Sema yet)
+verilog-a/ch10_directives/default_nettype_none_rejects_an_undeclared_probe.va codes: old E0367, new E0512 (E0512: an access of a name with no node)
 verilog-ams/annex_a_syntax/output_variable_port_written.va codes: old {}, new E0315 (E0315: a net or branch is not a value; read it through an access function)
 verilog-ams/annex_a_syntax/root_anchored_paths.va tables row 2: old `node 2 u.q net`, new `node 2 $root.root_anchored_paths.u.q net`
 verilog-ams/annex_a_syntax/specify_path_delay_mintypmax_list.va tables row 4: old `param u.tr integer local = 2`, new `node 4 u.c net`
@@ -223,7 +223,7 @@ verilog-ams/annex_f_resolution/detail_top_down_parent_before_child.va tables row
 verilog-ams/annex_f_resolution/out_of_context_declaration_detail.va tables row 2: old `contrib flow direct br0 a b`, new `node 2 ca.p net`
 verilog-ams/annex_f_resolution/out_of_context_declaration.va tables row 2: old `contrib flow direct br0 a b`, new `node 2 ca.p net`
 verilog-ams/ch02_lexical/attributes_on_module_items.va tables row 2: old `param gw integer = 0`, new `param q integer = 0`
-verilog-ams/ch02_lexical/operating_point_report_attributes.va tables row 3: old `param m real = 1e0`, new `contrib flow direct br0 p n`
+verilog-ams/ch02_lexical/operating_point_report_attributes.va tables row 2: old `param resistance real = 1e3`, new `param m real = 1e0`
 verilog-ams/ch02_lexical/xz_digit_width_and_padding.va codes: old {}, new E0130,E0369 (E0130: the analog backend cannot execute this four-state or wide literal)
 verilog-ams/ch03_data_types/digital_primitive_on_mixed_net_rejected.va codes: old E0960, new {}
 verilog-ams/ch03_data_types/digital_primitive_on_mixed_net_with_default_discipline.va tables row 4: old `node 4 p__ch03_and_bridge__logic.d net`, new `contrib flow direct br0 p n`
@@ -253,16 +253,16 @@ verilog-ams/ch07_mixed_signal/auto_insertion_figure_7_6_case2_detail_merged.va t
 verilog-ams/ch07_mixed_signal/auto_insertion_figure_7_6_detail_merged.va tables row 1: old `node 1 m.out__f76dm_d2a__cmos1.d net`, new `node 1 netd net`
 verilog-ams/ch07_mixed_signal/auto_insertion_figure_7_6_detail_split.va tables row 1: old `node 1 m.out__b2__out.d net`, new `node 1 netd net`
 verilog-ams/ch07_mixed_signal/bare_signal_change_event_in_analog.va codes: old {}, new E0706 (E0706: )
-verilog-ams/ch07_mixed_signal/changed_analog_assignment_fires.va tables row 5: old `held $assigned.smpl`, new `limit_slots 0`
+verilog-ams/ch07_mixed_signal/changed_analog_assignment_fires.va codes: old {}, new E0484 (E0484: a probe, or a variable the analog block assigns outside any event statement, in the event control of an always block)
 verilog-ams/ch07_mixed_signal/child_wrong_flow_rejected.va codes: old E0501, new E0408 (E0408: )
 verilog-ams/ch07_mixed_signal/child_wrong_potential_rejected.va codes: old E0501, new E0408 (E0408: )
 verilog-ams/ch07_mixed_signal/comparator_dac_feedback.va codes: old {}, new E0706 (E0706: )
-verilog-ams/ch07_mixed_signal/connect_insertion_upper_from_ooc_below.va codes: old {}, new E0512 (E0512: an access of a select or a hierarchical name is not lowered by Sema yet)
+verilog-ams/ch07_mixed_signal/connect_insertion_upper_from_ooc_below.va tables row 2: old `contrib flow direct br0 shared gnd`, new `node 2 m.l1.port net`
 verilog-ams/ch07_mixed_signal/connect_module_manually_inserted.va codes: old {}, new E0315 (E0315: a net or branch is not a value; read it through an access function)
-verilog-ams/ch07_mixed_signal/continuous_net_resolution_modes_agree.va codes: old {}, new E0512,E0901 (E0901: `undec.potential.abstol` names nothing in the elaborated design)
+verilog-ams/ch07_mixed_signal/continuous_net_resolution_modes_agree.va codes: old {}, new E0901 (E0901: `undec.potential.abstol` names nothing in the elaborated design)
 verilog-ams/ch07_mixed_signal/continuous_variable_read_from_digital.va tables row 8: old `held $assigned.h`, new `limit_slots 0`
 verilog-ams/ch07_mixed_signal/contribution_under_a_digital_event_rejected.va codes: old E0406, new E0704 (E0704: )
-verilog-ams/ch07_mixed_signal/ddiscrete_net_continuously_assigned.va values: display 0 operand 2: old width 32, new 4 (a ranged discrete net read in analog: the old side prints the Table 7-1 integer, the new side the net's own bits (format.declSize))
+verilog-ams/ch07_mixed_signal/ddiscrete_net_continuously_assigned.va display 0 operand 2: old width 32, new 4
 verilog-ams/ch07_mixed_signal/discipline_resolution_basic_figure_7_3.va tables row 1: old `node 1 m.out__f73_d2a__cmos2.d net`, new `node 1 netd net`
 verilog-ams/ch07_mixed_signal/discipline_resolution_detail_figure_7_4.va tables row 1: old `node 1 m.out__f74_d2a__cmos2.d net`, new `node 1 netd net`
 verilog-ams/ch07_mixed_signal/discrete_bus_over31_rejected.va codes: old E0222, new {}
@@ -271,18 +271,19 @@ verilog-ams/ch07_mixed_signal/discrete_bus_part_select_32_rejected.va codes: old
 verilog-ams/ch07_mixed_signal/discrete_bus_part_select_above_31.va codes: old {}, new E0512 (E0512: `slice` is not lowered by Sema yet)
 verilog-ams/ch07_mixed_signal/explicit_d2a_per_delta_cycle.va codes: old {}, new E0706 (E0706: )
 verilog-ams/ch07_mixed_signal/explicit_d2a_reads_post_active.va codes: old {}, new E0704 (E0704: )
-verilog-ams/ch07_mixed_signal/figure_7_2_resolveto_two_levels.va codes: old {}, new E0512,E0901 (E0901: `NetA.potential.abstol` names nothing in the elaborated design)
+verilog-ams/ch07_mixed_signal/figure_7_2_resolveto_two_levels.va codes: old {}, new E0901 (E0901: `NetA.potential.abstol` names nothing in the elaborated design)
 verilog-ams/ch07_mixed_signal/gate_connect_bridge_drives_gate_input.va codes: old {}, new E0512 (E0512: an access of a name with no node)
 verilog-ams/ch07_mixed_signal/gate_generated_connect_name_defparam.va codes: old {}, new E0512 (E0512: an access of a name with no node)
 verilog-ams/ch07_mixed_signal/glitch_absorbed_at_one_tick.va codes: old {}, new E0706 (E0706: )
 verilog-ams/ch07_mixed_signal/guarded_d2a_holds.va codes: old {}, new E0704 (E0704: )
+verilog-ams/ch07_mixed_signal/indexed_part_select_read_in_analog.va codes: old E0329, new E0512 (legal source both refuse; suite.xfail E0329: an indexed part-select read in analog; lower-codes C18 selects)
 verilog-ams/ch07_mixed_signal/inf_contribution.va codes: old E0424, new {}
-verilog-ams/ch07_mixed_signal/local_discipline_accessors_across_hierarchy.va codes: old {}, new E0501,E0512 (E0501: `V` is not an access function of `shared`)
+verilog-ams/ch07_mixed_signal/local_discipline_accessors_across_hierarchy.va codes: old {}, new E0501 (E0501: `V` is not an access function of `shared`)
 verilog-ams/ch07_mixed_signal/merged_groups_per_connect_module.va codes: old {}, new E0315 (E0315: a net or branch is not a value; read it through an access function)
 verilog-ams/ch07_mixed_signal/named_event_from_digital_reaches_analog.va tables row 1: old `param __d2a0 integer = 0`, new `contrib flow direct br0 p gnd`
 verilog-ams/ch07_mixed_signal/nan_contribution_rejected.va codes: old E0424, new {}
 verilog-ams/ch07_mixed_signal/neg_inf_contribution_rejected.va codes: old E0424, new {}
-verilog-ams/ch07_mixed_signal/onebit_dac_reads_a_discrete_wire.va values: display 0 operand 2: old width 32, new 4 (a ranged discrete net read in analog: the old side prints the Table 7-1 integer, the new side the net's own bits (format.declSize))
+verilog-ams/ch07_mixed_signal/onebit_dac_reads_a_discrete_wire.va display 0 operand 2: old width 32, new 4
 verilog-ams/ch07_mixed_signal/posedge_in_an_analog_event_control.va codes: old {}, new E0704 (E0704: )
 verilog-ams/ch07_mixed_signal/prim_connect_enable_gate.va codes: old {}, new E0512 (E0512: an access of a name with no node)
 verilog-ams/ch07_mixed_signal/prim_connect_gate_array.va codes: old {}, new E0512 (E0512: an access of a name with no node)
@@ -294,7 +295,7 @@ verilog-ams/ch07_mixed_signal/prim_connect_unnamed.va codes: old {}, new E0512 (
 verilog-ams/ch07_mixed_signal/probe_of_a_discrete_net_in_digital_rejected.va codes: old E0501, new {}
 verilog-ams/ch07_mixed_signal/receiver_reads_loaded_analog_state.va tables row 3: old `param node__loaded_state_bridge__ddiscrete.drive__xz integer = 0`, new `contrib flow direct br0 node gnd`
 verilog-ams/ch07_mixed_signal/reject_vera_scratch_digital_variable.va codes: old E0537, new {}
-verilog-ams/ch07_mixed_signal/same_value_analog_assignment_fires.va tables row 5: old `held $assigned.smpl`, new `limit_slots 0`
+verilog-ams/ch07_mixed_signal/same_value_analog_assignment_fires.va codes: old {}, new E0484 (E0484: a probe, or a variable the analog block assigns outside any event statement, in the event control of an always block)
 verilog-ams/ch07_mixed_signal/split_segments_keep_own_state.va codes: old {}, new E0315 (E0315: a net or branch is not a value; read it through an access function)
 verilog-ams/ch07_mixed_signal/supply_sensitive_bridge_via_connect_rule.va codes: old {}, new E0315 (E0315: a net or branch is not a value; read it through an access function)
 verilog-ams/ch07_mixed_signal/unit_delay_tick_alignment.va codes: old {}, new E0706 (E0706: )
@@ -302,8 +303,8 @@ verilog-ams/ch07_mixed_signal/wide_reg_part_select_above_31.va codes: old {}, ne
 verilog-ams/ch07_mixed_signal/x_case_equality_compared.va codes: old {}, new E0130,E0369 (E0130: the analog backend cannot execute this four-state or wide literal)
 verilog-ams/ch07_mixed_signal/x_case_equality_input_net.va codes: old {}, new E0130,E0315,E0369 (E0315: a net or branch is not a value; read it through an access function)
 verilog-ams/ch07_mixed_signal/xz_case_statement_compared.va codes: old {}, new E0130 (E0130: the analog backend cannot execute this four-state or wide literal)
-verilog-ams/ch07_mixed_signal/xz_casex_statement_compared.va codes: old {}, new E0512 (E0512: `casex`/`casez` in an analog body)
-verilog-ams/ch07_mixed_signal/xz_casez_statement_compared.va codes: old {}, new E0512 (E0512: `casex`/`casez` in an analog body)
+verilog-ams/ch07_mixed_signal/xz_casex_statement_compared.va tables row 2: old `param d__xz integer = 0`, new `contrib flow direct br0 p gnd`
+verilog-ams/ch07_mixed_signal/xz_casez_statement_compared.va tables row 2: old `param d__xz integer = 0`, new `contrib flow direct br0 p gnd`
 verilog-ams/ch07_mixed_signal/xz_four_state_input_compared.va codes: old {}, new E0130,E0369 (E0130: the analog backend cannot execute this four-state or wide literal)
 verilog-ams/ch07_mixed_signal/xz_ordinary_equality_rejected.va codes: old E0130, new E0130,E0315 (E0315: a net or branch is not a value; read it through an access function)
 verilog-ams/ch07_mixed_signal/z_case_inequality_compared.va codes: old {}, new E0130,E0369 (E0130: the analog backend cannot execute this four-state or wide literal)
@@ -323,7 +324,7 @@ verilog-ams/ch09_system_tasks/arandom_execution_paths.va tables row 3: old `held
 verilog-ams/ch09_system_tasks/clog2_inferred_parameter_width.va tables row 6: old `param packed_tiny integer = 255`, new `param packed_tiny integer = 15`
 verilog-ams/ch09_system_tasks/clog2_reg_analog_conversion.va codes: old {}, new E0512 (E0512: a digital array the analog block reads is not lowered by Sema yet)
 verilog-ams/ch09_system_tasks/ieee_1364_system_functions_in_both_contexts.va tables row 2: old `contrib flow direct br0 p n`, new `param from_digital integer = 0`
-verilog-ams/ch09_system_tasks/kernel_control_in_digital_context_rejected.va codes: old E0484,E0821, new {}
+verilog-ams/ch09_system_tasks/kernel_control_in_digital_context_rejected.va codes: old E0484,E0821, new E0821 (E0821: `$bound_step` in an always block)
 verilog-ams/ch09_system_tasks/node_alias_bit_select_rejected.va codes: old E0812, new E0512 (E0512: a bit or part select of a scalar is not lowered by Sema yet)
 verilog-ams/ch09_system_tasks/node_alias_calls.va codes: old {}, new E0315 (E0315: a net or branch is not a value; read it through an access function)
 verilog-ams/ch09_system_tasks/node_alias_duplicate_target_rejected.va codes: old E0812, new E0315 (E0315: a net or branch is not a value; read it through an access function)

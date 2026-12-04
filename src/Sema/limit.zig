@@ -39,31 +39,36 @@ const Ref = Air.Inst.Ref;
 pub fn site(s: *Sema, b: *Block, acall: access.AccessCall, args: []const Inst.Ref, vals: []const Ref, src: Inst.Ref) Allocator.Error!void {
     assert(args.len == vals.len);
     assert(args.len >= 1);
+    const call: Sema.Analysis.Src = .{ .file = b.unit.file, .src = src };
+    const p = try pairOf(s, b, acall, src);
+    // The old `plan.limit`'s order: the algorithm, the probe, the guard,
+    // the count.
+    if (args.len < 2 or args[1] == .none) return decline(s, call, p, "?", "names no algorithm, and VerA's own choice is no limiting", alg_help);
+    const c = (try decl.foldRef(s, b.unit, args[1])) orelse return decline(s, call, p, "?", "names no algorithm VerA implements, so VerA applies none", alg_help);
+    if (c != .str) return decline(s, call, p, "?", "names no algorithm VerA implements, so VerA applies none", alg_help);
+    const alg = std.meta.stringToEnum(Alg, c.str) orelse return decline(s, call, p, c.str, "names no algorithm VerA implements, so VerA applies none", alg_help);
+    const hi, const lo = p orelse return decline(s, call, null, c.str, "its first argument is not a §4.4 potential probe of one or two nets", "limit the potential `V(a,b)` the flow depends on: the host corrects node voltages");
     // A guard the clamp list cannot re-evaluate at the unlimited point.
-    if (b.conditional != 0 or b.function != null or b.loop != null) return;
-    if (args.len < 2 or args[1] == .none) return;
-    const c = (try decl.foldRef(s, b.unit, args[1])) orelse return;
-    if (c != .str) return;
-    const alg = std.meta.stringToEnum(Alg, c.str) orelse return;
-    for (acall.args) |a| if (access.isPortBranch(b.unit, a)) return;
-    const t = (try access.target(s, b, acall.name, acall.args, src)) orelse return;
-    if (t.access != .potential) return;
-    const hi, const lo = if (t.neg) .{ t.lo, t.hi } else .{ t.hi, t.lo };
-    // §5.4.2 a flow unknown is an ampere; these are voltage clamps.
-    for ([_]Node.Index{ hi, lo }) |u| if (u != .ground and s.device.nodes.items(.kind)[@backingInt(u)] != .net) return;
-    if (hi == .ground) return;
+    if (b.conditional != 0 or b.function != null or b.loop != null) return decline(s, call, p, c.str, "it is under an `if`, and the clamp list carries no control flow", "move the call out of the `if`; a polarity guard such as `if (type > 0)` is the trailing sign argument: `$limit(V(a,b), \"pnjlim\", vte, vcrit, type)`");
     const n = alg.arity();
-    if (vals.len < 2 + n or vals.len > 4 + n) return;
+    if (vals.len < 2 + n or vals.len > 4 + n) {
+        const help = try std.fmt.allocPrint(s.arena, "`{s}` takes {d} argument(s) after its name, then an optional sign, then an optional seed", .{ c.str, n });
+        return decline(s, call, p, c.str, if (vals.len < 2 + n) "too few arguments for the algorithm named" else "too many arguments for the algorithm named", help);
+    }
     var row: LimitSite = .{ .alg = alg, .hi = hi, .lo = lo, .argv = @splat(.none), .sign = .none, .seed = .none, .emit = .clamp, .trio = @splat(0) };
     for (2..vals.len) |k| {
         // An empty optional argument is absent (`limit`'s unsigned frame).
         if (k >= 2 + n and args[k] == .none) continue;
         const v = try slotted(s, b, vals[k]);
         if (k < 2 + n) row.argv[k - 2] = v else if (k == 2 + n) row.sign = v else row.seed = v;
+        // E0527 (codegen's `limit.genSeed`) points a moving seed at its call.
+        if (k > 2 + n) if (v.toIndex()) |slot| try s.setSrc(slot, b.unit.file, src);
     }
     const before = s.device.limit_sites.len;
     try s.device.limit_sites.append(s.gpa, row);
+    try s.limit_srcs.append(s.arena, call);
     assert(s.device.limit_sites.len == before + 1);
+    assert(s.limit_srcs.items.len == s.device.limit_sites.len);
 }
 
 /// Drops the sites that cannot be honoured with the others in hand (both
@@ -73,22 +78,34 @@ pub fn finish(s: *Sema) Allocator.Error!void {
     const d = &s.device;
     if (d.limit_sites.len == 0) return;
     assert(d.limit_seed == null);
+    assert(s.limit_srcs.items.len == d.limit_sites.len);
     var rows: std.ArrayList(LimitSite) = .empty;
-    for (0..d.limit_sites.len) |i| {
+    var srcs: std.ArrayList(Sema.Analysis.Src) = .empty;
+    for (0..d.limit_sites.len, s.limit_srcs.items) |i, call| {
         const r = d.limit_sites.get(i);
-        if (r.alg != .pnjlimds and !writable(d, r.hi) and !writable(d, r.lo)) continue;
+        if (r.alg != .pnjlimds and !writable(d, r.hi) and !writable(d, r.lo)) {
+            try decline(s, call, .{ r.hi, r.lo }, @tagName(r.alg), "both nets are §6.5 ports, which the host masks — there is nothing private to correct", "limit across an internal node, such as the one behind a series resistance");
+            continue;
+        }
         try rows.append(s.arena, r);
+        try srcs.append(s.arena, call);
     }
     // Validity is symmetric (both legs check both `lo`s), so dropping the
     // dangling legs never invalidates a surviving one.
     var keep: std.ArrayList(LimitSite) = .empty;
-    for (rows.items, 0..) |r, i| {
+    var keep_srcs: std.ArrayList(Sema.Analysis.Src) = .empty;
+    for (rows.items, srcs.items, 0..) |r, call, i| {
         const ok = switch (r.alg) {
             .fetlimds => ladderOf(d, rows.items, i) != null,
             .pnjlimds => rungOf(rows.items, i) != null,
             .pnjlim, .fetlim, .limvds, .steplim => true,
         };
-        if (ok) try keep.append(s.arena, r);
+        if (ok) {
+            try keep.append(s.arena, r);
+            try keep_srcs.append(s.arena, call);
+        } else if (r.alg == .fetlimds) {
+            try decline(s, call, .{ r.hi, r.lo }, "fetlimds", "no complete mode ladder", "write a second fetlimds site on the same gate node and a limvds site across the two channel nodes, both channel nodes internal");
+        } else try decline(s, call, .{ r.hi, r.lo }, "pnjlimds", "no complete bulk rung", "write a second pnjlimds site on the same bulk node and a limvds site across the two channel nodes");
     }
     const all = keep.items;
     for (all, 0..) |*r, i| switch (r.alg) {
@@ -102,10 +119,52 @@ pub fn finish(s: *Sema) Allocator.Error!void {
     d.limit_sites.shrinkRetainingCapacity(0);
     for (all) |r| try d.limit_sites.append(s.gpa, r);
     assert(d.limit_sites.len == all.len);
-    try planSeed(s, all);
+    try planSeed(s, all, keep_srcs.items);
 }
 
 // ---- private ----
+
+/// The algorithm names a W0853 help lists (`Alg`'s, in the old order).
+const alg_help = "name one of pnjlim, fetlim, limvds, fetlimds, pnjlimds, steplim";
+
+/// The call's (hi, lo) when its first argument is a §4.4 potential probe of
+/// one or two nets, `hi` no ground; else null.
+fn pairOf(s: *Sema, b: *Block, acall: access.AccessCall, src: Inst.Ref) Allocator.Error!?[2]Node.Index {
+    for (acall.args) |a| if (access.isPortBranch(b.unit, a)) return null;
+    const t = (try access.target(s, b, acall.name, acall.args, src)) orelse return null;
+    if (t.access != .potential) return null;
+    const hi, const lo = if (t.neg) .{ t.lo, t.hi } else .{ t.hi, t.lo };
+    // §5.4.2 a flow unknown is an ampere; these are voltage clamps.
+    for ([_]Node.Index{ hi, lo }) |u| if (u != .ground and s.device.nodes.items(.kind)[@backingInt(u)] != .net) return null;
+    if (hi == .ground) return null;
+    return .{ hi, lo };
+}
+
+/// W0853 at the call (the old `Site.decline` and `spell`): `$limit(V(hi,lo),
+/// "alg"): why`, `…` for a first argument that is no potential of nets, and
+/// `help` under it when there is one. §9.17.3 lets the simulator ignore the
+/// request; VerA says when it does.
+fn decline(s: *Sema, call: Sema.Analysis.Src, nets: ?[2]Node.Index, alg: []const u8, why: []const u8, help: []const u8) Allocator.Error!void {
+    const ip = &s.zcu.intern_pool;
+    const probe = if (nets) |p| try std.fmt.allocPrint(s.arena, "V({s},{s})", .{ spellNode(s, ip, p[0]), spellNode(s, ip, p[1]) }) else "…";
+    if (help.len == 0) return s.fail(.W0853, call.file, call.src, "$limit({s}, \"{s}\"): {s}", .{ probe, alg, why });
+    try s.failRule(.{ .help = help }, .W0853, call.file, call.src, "$limit({s}, \"{s}\"): {s}", .{ probe, alg, why });
+}
+
+/// A node as the old `plan.limit.uName` spells it: ground is `0`.
+fn spellNode(s: *const Sema, ip: *const @import("intern_pool"), n: Node.Index) []const u8 {
+    return if (n == .ground) "0" else s.device.nodeName(ip, n);
+}
+
+/// W0854 at the call of site `r`, whose seed the cold-start tree does not
+/// apply: `V(hi,lo) why`, `help` under it when there is one.
+fn unseeded(s: *Sema, call: Sema.Analysis.Src, r: LimitSite, why: []const u8, help: []const u8) Allocator.Error!void {
+    const ip = &s.zcu.intern_pool;
+    const hi = spellNode(s, ip, r.hi);
+    const lo = spellNode(s, ip, r.lo);
+    if (help.len == 0) return s.fail(.W0854, call.file, call.src, "V({s},{s}) {s}", .{ hi, lo, why });
+    try s.failRule(.{ .help = help }, .W0854, call.file, call.src, "V({s},{s}) {s}", .{ hi, lo, why });
+}
 
 /// `v` as `limit` reads it: a constant as it is, else a slot assigned `v`.
 fn slotted(s: *Sema, b: *Block, v: Ref) Allocator.Error!Ref {
@@ -192,7 +251,8 @@ fn claimed(d: *const Device, rows: []const LimitSite, k: usize) bool {
 /// explicit seed or an edge closing a loop is dropped. Each component's
 /// root is ground if it holds it, else its lowest port, else its lowest
 /// net, at 0 V.
-fn planSeed(s: *Sema, rows: []const LimitSite) Allocator.Error!void {
+fn planSeed(s: *Sema, rows: []const LimitSite, srcs: []const Sema.Analysis.Src) Allocator.Error!void {
+    assert(rows.len == srcs.len);
     const d = &s.device;
     var tree_wanted = false;
     for (rows) |r| tree_wanted = tree_wanted or r.seed != .none or r.alg == .pnjlimds;
@@ -203,7 +263,10 @@ fn planSeed(s: *Sema, rows: []const LimitSite) Allocator.Error!void {
             .fetlimds, .pnjlimds => r.trio[1] == i,
             .pnjlim, .fetlim, .limvds, .steplim => false,
         };
-        if (derived) continue;
+        if (derived) {
+            if (r.seed != .none) try unseeded(s, srcs[i], r, "is derived through vds, so it is not seeded on its own", "seed the leg on the channel's source side instead");
+            continue;
+        }
         const explicit = r.seed != .none;
         if (!explicit and !((r.alg == .pnjlim or r.alg == .pnjlimds) and r.argv[1] != .none)) continue;
         const k = for (edges.items, 0..) |e, k| {
@@ -213,7 +276,9 @@ fn planSeed(s: *Sema, rows: []const LimitSite) Allocator.Error!void {
             try edges.append(s.arena, @intCast(i));
             continue;
         };
-        if (explicit and rows[edges.items[k]].seed == .none) edges.items[k] = @intCast(i);
+        if (explicit and rows[edges.items[k]].seed == .none) {
+            edges.items[k] = @intCast(i);
+        } else if (explicit) try unseeded(s, srcs[i], r, "is already seeded by an earlier site", "");
     }
     // Union-find over the nets plus ground (`n`).
     const n: u32 = @intCast(d.nodes.len);
@@ -223,7 +288,10 @@ fn planSeed(s: *Sema, rows: []const LimitSite) Allocator.Error!void {
     for (edges.items) |e| {
         const a = find(up, at(rows[e].hi, n));
         const c = find(up, at(rows[e].lo, n));
-        if (a == c) continue;
+        if (a == c) {
+            if (rows[e].seed != .none) try unseeded(s, srcs[e], rows[e], "closes a loop of seeded branches", "the other branches of the loop already fix it; drop this seed or one of theirs");
+            continue;
+        }
         up[a] = c;
         try tree.append(s.arena, e);
     }

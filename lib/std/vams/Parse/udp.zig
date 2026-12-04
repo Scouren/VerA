@@ -105,6 +105,8 @@ pub fn parseUdpInst(p: *Parse) Error!Node.Index {
         const inst = p.tok_i;
         var range: Node.OptionalIndex = .none;
         const named = p.identLike(inst);
+        // A named one Sema reports (walk.zig `instance`), with its name.
+        if (!named) try p.notice(.gate, name_tok, 0);
         if (named) {
             p.tok_i += 1;
             if (p.tokenTag(p.tok_i) == .l_bracket) range = (try decl.parseRange(p)).toOptional();

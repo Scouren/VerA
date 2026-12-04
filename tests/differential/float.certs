@@ -1,0 +1,43 @@
+# diff-float certificates (research/plan/diag-text.md Z3): `<path> <unit> old|new`,
+# the side that prints a W0650 the other lacks, one line per unit, sorted.
+# Written by `zig build diff-float -Dfloat-rebaseline=true` (zig-out/float.certs.new),
+# never by hand; diff-float checks every line, diff-comp fails one it did not use.
+spice/spice_name_shadow.va 0 new
+verilog-a/ch04_expressions/analog_function_four_return_mechanisms.va 0 old
+verilog-a/ch04_expressions/erfc_as_an_analog_function.va 0 old
+verilog-a/ch04_expressions/function_return.va 0 old
+verilog-a/ch04_expressions/standard_math_system.va 0 old
+verilog-a/ch05_analog_behavior/above_enable_integer.va 0 old
+verilog-a/ch05_analog_behavior/case_first_matching_item_wins.va 0 old
+verilog-a/ch05_analog_behavior/disable_in_analog_for_does_not_exit_the_loop.va 0 old
+verilog-a/ch05_analog_behavior/disable_inner_versus_outer_named_block.va 0 old
+verilog-a/ch05_analog_behavior/disable_keeps_contributions_already_made.va 0 old
+verilog-a/ch05_analog_behavior/disable_keeps_contributions_already_made.va 1 old
+verilog-a/ch05_analog_behavior/disable_resumes_after_the_named_block.va 0 old
+verilog-a/ch05_analog_behavior/event_above.va 0 old
+verilog-a/ch05_analog_behavior/event_above_enable.va 0 old
+verilog-a/ch05_analog_behavior/event_above_tolerance.va 0 old
+verilog-a/ch05_analog_behavior/event_cross.va 0 old
+verilog-a/ch05_analog_behavior/event_cross_any.va 0 old
+verilog-a/ch05_analog_behavior/event_cross_enable.va 0 old
+verilog-a/ch05_analog_behavior/event_cross_falling.va 0 old
+verilog-a/ch05_analog_behavior/event_cross_fires.va 0 old
+verilog-a/ch05_analog_behavior/event_cross_param_direction.va 0 old
+verilog-a/ch05_analog_behavior/event_initial_or_cross.va 0 old
+verilog-a/ch05_analog_behavior/final_step.va 0 old
+verilog-a/ch05_analog_behavior/for_zero_iterations.va 0 old
+verilog-a/ch05_analog_behavior/implicit_flow_equation_is_solved.va 0 new
+verilog-a/ch05_analog_behavior/implicit_flow_equation_is_solved.va 1 new
+verilog-a/ch05_analog_behavior/inductor_dc_short.va 0 new
+verilog-a/ch05_analog_behavior/inductor_dc_short.va 1 new
+verilog-a/ch05_analog_behavior/initial_final_analysis_lists.va 0 old
+verilog-a/ch05_analog_behavior/initial_step.va 0 old
+verilog-a/ch05_analog_behavior/named_block_locals.va 0 old
+verilog-a/ch05_analog_behavior/port_flow_includes_the_reactive_part.va 0 new
+verilog-a/ch05_analog_behavior/resistor.va 0 new
+verilog-a/ch05_analog_behavior/return_expression_of_the_function_type.va 0 old
+verilog-a/ch05_analog_behavior/rlc.va 2 new
+verilog-a/ch05_analog_behavior/spice_cross_latch_device.va 0 old
+verilog-a/ch05_analog_behavior/while_false.va 0 old
+verilog-ams/ch05_analog_behavior/analog_initial_real.va 0 old
+verilog-ams/ch05_analog_behavior/named_event_unsupported.va 0 old

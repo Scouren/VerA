@@ -27,6 +27,7 @@ const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const vams = @import("vams");
+const Air = @import("air");
 const sema = @import("sema");
 const codegen_mod = @import("codegen");
 const link_mod = @import("link");
@@ -61,6 +62,7 @@ pub fn semaAnalog(comp: *Compilation) !bool {
         if (!try frontend.semaTop(comp)) return false;
         return semaAnalog(comp);
     }
+    try warnDropped(comp);
     // VAMS §7, §8: a mixed design's digital half, for the §8 runner.
     if (a.mixed and (comp.config.target == .exe or comp.config.target == .run)) {
         const sources = try comp.arena().alloc(sema.digital.Source, comp.units.items.len);
@@ -116,12 +118,16 @@ pub fn codegen(comp: *Compilation, b: Compilation.Backend) !?Job {
         .ip = &comp.zcu.intern_pool,
         .device = &an.device,
         .verdict = &comp.float.?.verdict,
-    }, .{ .strict = c.strict_units });
+    }, .{ .strict = c.strict_units, .display = displayMode(comp), .jac_f32 = c.jac_f32, .jac_f32_host = c.jac_f32_host });
     switch (r) {
         .fail => |why| {
             defer r.deinit(comp.gpa);
-            _ = why;
             try comp.outputs.err.print(comp.arena(), "error: {s}: codegen refused a construct; generated output is not usable\n", .{c.paths[0]});
+            // A refusal the catalogue names is reported with its code at
+            // the instruction (the old backend's `abort`).
+            if (why.code) |code| {
+                try comp.wip.add(.codegen, code, if (why.inst) |i| errors.airLoc(comp, an, i) else .none, "{s}", .{why.msg});
+            }
             comp.outputs.status = 1;
             return null;
         },
@@ -154,7 +160,7 @@ pub fn link(comp: *Compilation, task: @FieldType(Job, "link")) !?Job {
             };
             defer Io.Dir.cwd().deleteTree(comp.io, dir) catch {};
             var err: Io.Writer.Allocating = .init(a);
-            const f: link_mod.File = .{ .kind = .check, .work_dir = dir, .name = "check", .optimize = c.optimize, .modules = engine, .zig_exe = c.zig_exe, .check_pause = c.check_pause };
+            const f: link_mod.File = .{ .kind = .check, .work_dir = dir, .name = "check", .optimize = c.optimize, .modules = engine, .zig_exe = c.zig_exe, .check_pause = c.check_pause, .backend = c.zig_backend };
             const v = link_mod.typeCheck(f, comp.gpa, comp.io, &q, comp.device.?.text, c.paths[0], &err.writer) catch |e| {
                 try comp.outputs.err.print(a, "error: {s}: type check failed: {t}\n", .{ c.paths[0], e });
                 comp.outputs.status = 1;
@@ -174,7 +180,7 @@ pub fn link(comp: *Compilation, task: @FieldType(Job, "link")) !?Job {
             const dyn = c.dyn orelse return refuse(comp, 2, "error: --emit-so needs --dyn PATH\n");
             const top = comp.zcu.intern_pool.stringToSlice(comp.zcu.instances.items(.name)[0]);
             const mods = try std.mem.concat(a, link_mod.Module, &.{ engine, &.{.{ .name = "dyn", .root = dyn, .deps = &.{"contract"} }} });
-            const f: link_mod.File = .{ .kind = .so, .work_dir = wd, .name = try link_mod.fileStem(a, top), .optimize = c.optimize, .modules = mods, .zig_exe = c.zig_exe, .debug_info = c.debug_info };
+            const f: link_mod.File = .{ .kind = .so, .work_dir = wd, .name = try link_mod.fileStem(a, top), .optimize = c.optimize, .modules = mods, .zig_exe = c.zig_exe, .debug_info = c.debug_info, .backend = c.zig_backend };
             var built = f.flush(comp.gpa, comp.io, &q, comp.device.?, 1) catch |e| {
                 try comp.outputs.err.print(a, "error: {s}: building the device failed: {t}\n", .{ c.paths[0], e });
                 comp.outputs.status = 1;
@@ -283,7 +289,7 @@ fn digitalExe(comp: *Compilation) !?Job {
     const slots = try a.alloc(link_mod.Server, c.thread_limit);
     var q: link_mod.Queue = .init(slots);
     const mods = [_]link_mod.Module{.{ .name = "contract", .root = c.contract.? }} ++ try simModules(a, c.contract.?);
-    const f: link_mod.File = .{ .kind = .exe, .work_dir = c.work_dir orelse ".zig-cache/vera-tb", .name = std.fs.path.stem(c.paths[0]), .optimize = c.optimize, .modules = &mods, .zig_exe = c.zig_exe, .debug_info = c.debug_info, .out_path = c.out_path };
+    const f: link_mod.File = .{ .kind = .exe, .work_dir = c.work_dir orelse ".zig-cache/vera-tb", .name = std.fs.path.stem(c.paths[0]), .optimize = c.optimize, .modules = &mods, .zig_exe = c.zig_exe, .debug_info = c.debug_info, .out_path = c.out_path, .backend = c.zig_backend };
     var built = link_mod.buildExe(f, comp.gpa, comp.io, &q, null, root.written()) catch |e| {
         try comp.outputs.err.print(a, "error: {s}: building the executable failed: {t}\n", .{ c.paths[0], e });
         comp.outputs.status = 1;
@@ -443,16 +449,20 @@ fn testbench(comp: *Compilation) !?Job {
     const an = &comp.analysis.?;
     // The mixed runner places a point at each event; the fixed grid does not.
     if (!an.mixed) if (bench.gridEvent(&an.air)) |i| {
-        const s = an.srcs[@backingInt(i)];
-        const loc: vams.Diag.Loc = if (s.src == .none) .none else errors.instLoc(comp.pp.output(), &comp.units.items[@backingInt(s.file)], s.src);
-        try comp.wip.add(.codegen, .W0750, loc, "the testbench inserts no timepoint at it", .{});
+        try comp.wip.add(.codegen, .W0750, instLoc(comp, i), "the testbench inserts no timepoint at it", .{});
         // `--deny=W0750` refuses before anything is built.
         if (comp.wip.failed()) return null;
     };
     var facts = try bench.facts(a, &an.device);
     facts.validate_contract = c.validate_contract;
+    facts.report_domain = displayMode(comp) == .emit;
     if (an.mixed) {
         const low = &an.digital.?;
+        // The mixed runner counts time in ticks of the finest precision, in a
+        // `u64` (the old `testbench.build`'s refusal, before the build).
+        const tick = std_sim.time.secondsAt(1, low.program.finest);
+        const last = spec.bench.times_s[spec.bench.times_s.len - 1];
+        if (!(last / tick < 0x1p64)) return refuse(comp, 2, try a.print("error: {s}: `//!` directive: the last time, {e} s, is at or past 2^64 ticks of the design's finest time precision, {e} s\n", .{ c.paths[0], last, tick }));
         const names = try a.alloc(bench.Digital.Name, low.names.len);
         for (names, low.names) |*n, x| n.* = .{ .path = x.path, .slot = x.slot, .real = x.ty.real };
         var unresolved: []const u8 = "";
@@ -472,7 +482,7 @@ fn testbench(comp: *Compilation) !?Job {
     // The runner is `std_sim.bench`, from the same tree as the contract.
     const sim_mods = engine ++ try simModules(a, c.contract.?);
     const top = comp.zcu.intern_pool.stringToSlice(comp.zcu.instances.items(.name)[0]);
-    const f: link_mod.File = .{ .kind = .exe, .work_dir = c.work_dir orelse ".zig-cache/vera-tb", .name = top, .optimize = c.optimize, .modules = &sim_mods, .zig_exe = c.zig_exe, .debug_info = c.debug_info, .out_path = c.out_path };
+    const f: link_mod.File = .{ .kind = .exe, .work_dir = c.work_dir orelse ".zig-cache/vera-tb", .name = top, .optimize = c.optimize, .modules = &sim_mods, .zig_exe = c.zig_exe, .debug_info = c.debug_info, .out_path = c.out_path, .backend = c.zig_backend };
     var built = link_mod.buildExe(f, comp.gpa, comp.io, &q, comp.device.?.text, runner.written()) catch |e| {
         try comp.outputs.err.print(a, "error: {s}: building the testbench failed: {t}\n", .{ c.paths[0], e });
         comp.outputs.status = 1;
@@ -517,6 +527,46 @@ fn shapeCards(comp: *Compilation) Allocator.Error!bool {
     if (all.items.len == comp.config.overrides.len) return false;
     comp.config.overrides = all.items;
     return true;
+}
+
+/// §9.4 what the device does with its display tasks: a testbench file's
+/// `//! display record` beats the command line.
+fn displayMode(comp: *const Compilation) Compilation.Config.Display {
+    if (comp.bench) |spec| if (spec.harness.display_record) return .record;
+    return comp.config.display;
+}
+
+/// W0850 for every display or file task a device built for `displayMode`
+/// will not perform (the old `warnDroppedDisplays`); `.emit` drops none.
+fn warnDropped(comp: *Compilation) !void {
+    const mode = displayMode(comp);
+    if (mode == .emit) return;
+    const displays = comp.analysis.?.device.displays.slice();
+    for (displays.items(.name), displays.items(.call)) |n, call| {
+        const name = comp.zcu.intern_pool.stringToSlice(n);
+        const tag = vams.SysFn.Tag.fromName(name) orelse continue;
+        // §9.7.3: a device reports these through its status channel.
+        if (tag == .@"$fatal" or tag == .@"$error") continue;
+        // §9.4: a `.record` device's `say` records these.
+        if (mode == .record and codegen_mod.zig.say.records(tag)) continue;
+        const loc = instLoc(comp, call);
+        switch (vams.SysFn.get(tag).family) {
+            // §9.5: a file task keeps its place, and answers §9.5.1's zero descriptor.
+            .file_out, .file_func => try comp.wip.add(.lower, .W0850, loc, "`{s}` — a device has no host file table, so §9.5.1's zero descriptor is the answer", .{name}),
+            // else: a print, or a simulation control.
+            else => if (mode == .record)
+                try comp.wip.add(.lower, .W0850, loc, "`{s}` — a device's `say` records the printing tasks, not this one", .{name})
+            else
+                try comp.wip.add(.lower, .W0850, loc, "`{s}`", .{name}),
+        }
+    }
+}
+
+/// Where the user wrote what Sema lowered to Air instruction `i`.
+fn instLoc(comp: *Compilation, i: Air.Inst.Index) vams.Diag.Loc {
+    const s = comp.analysis.?.srcs[@backingInt(i)];
+    if (s.src == .none) return .none;
+    return errors.instLoc(comp.pp.output(), &comp.units.items[@backingInt(s.file)], s.src);
 }
 
 fn refuse(comp: *Compilation, status: u8, line: []const u8) !?Job {
@@ -583,7 +633,9 @@ fn checkTop(comp: *Compilation) !bool {
             return false;
         }
     }
-    if (c.expect_module) |want| if (!std.mem.eql(u8, top, want)) {
+    // The old spine returned before this check for a lint and for
+    // `--emit-verilog`.
+    if (c.target != .lint and c.target != .verilog) if (c.expect_module) |want| if (!std.mem.eql(u8, top, want)) {
         try comp.outputs.err.print(a, "error: {s}: Verilog-A module is `{s}` but `{s}` was expected — rename one of them\n", .{ c.paths[0], top, want });
         comp.outputs.status = 1;
         return false;

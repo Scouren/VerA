@@ -332,7 +332,7 @@ fn runAll() !void {
         };
         switch (try sides.new(gpa, arena, io, path, source, &dirs)) {
             .refused => tally.new_refused += 1,
-            .fail => |why| try whys.put(arena, rel, try arena.print("codegen: {s}", .{why})),
+            .fail => |why| try whys.put(arena, rel, try arena.print("codegen: {s}", .{why})), // `sides.new` copies `Failure.msg`
             .ok => |n| if (deepest(n.text) > indent_cap) {
                 try whys.put(arena, rel, try arena.print("codegen: a line indented {d} spaces, past DV2's cap of {d}", .{ deepest(n.text), indent_cap }));
             } else {

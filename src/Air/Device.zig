@@ -26,9 +26,9 @@
 //! §5.6.7, §5.10, §9.4, §9.17.3.
 //!
 //! Contents:
-//! - fields `nodes`, `num_ports`, `branches`, `params`, `ranges`, `contributions`, `charge_sites`, `arrays`, `held`, `limit_slots`, `limit_sites`, `limit_seed`, `nodesets`, `flows`, `table_samples`, `noise`, `kernel`, `systf`, `displays`, `name`, `str_caps`
+//! - fields `nodes`, `num_ports`, `branches`, `params`, `ranges`, `contributions`, `charge_sites`, `arrays`, `held`, `limit_slots`, `limit_sites`, `limit_seed`, `flows`, `table_samples`, `noise`, `kernel`, `systf`, `displays`, `name`, `str_caps`
 //! - `pub const Instance`, `pub const Node` (`Index`, `Kind`), `pub const Branch` (`Index`), `pub const Param` (`Index`, `Type`), `pub const Range`
-//! - `pub const Access`, `pub const Contribution` (`Index`, `Kind`), `pub const ChargeSite`, `pub const Array`, `pub const Held`, `pub const Flow` (`Kind`), `pub const LimitSlot`, `pub const LimitSite` (`Alg`, `Emit`), `pub const SeedStep`, `pub const Nodeset`, `pub const Noise` (`Kind`), `pub const Kernel`, `pub const Display`
+//! - `pub const Access`, `pub const Contribution` (`Index`, `Kind`), `pub const ChargeSite`, `pub const Nodeset`, `pub const Alias`, `pub const DeclMeta` (`Kind`), `pub const Array`, `pub const Held`, `pub const Flow` (`Kind`), `pub const LimitSlot`, `pub const LimitSite` (`Alg`, `Emit`), `pub const SeedStep`, `pub const Noise` (`Kind`), `pub const Kernel`, `pub const Display`
 //! - `pub const rows_max: u32`, `pub const str_row: u64`, `pub const str_row_max: u64`
 //! - `pub fn deinit(d: *Device, gpa: Allocator) void`
 //! - `pub fn paramRanges(d: *const Device, p: Param.Index) []const Range`
@@ -74,10 +74,6 @@ limit_sites: std.MultiArrayList(LimitSite) = .empty,
 /// node after the one it hangs off. `null` when no site does: then `seed`
 /// is the per-junction vcrit bias of each `pnjlim` site.
 limit_seed: ?[]const SeedStep = null,
-/// §3.6.3.2 the net initializers: each a nodeset, the solver's starting
-/// guess for that node's potential, in declaration order (the last of a
-/// node's wins, which the clause's race permits).
-nodesets: std.ArrayList(Nodeset) = .empty,
 /// §5.4.2.1/§5.4.3 every flow unknown and what it measures, in minting order.
 flows: std.MultiArrayList(Flow) = .empty,
 /// §9.21.1 each array-source `$table_model` site's sample count (its
@@ -87,6 +83,18 @@ table_samples: std.ArrayList(u32) = .empty,
 noise: std.MultiArrayList(Noise) = .empty,
 /// §9.17 the kernel-control slots the host reads after an accepted step.
 kernel: Kernel = .{},
+/// §3.6.3.2 each net initializer's value (a nodeset), in declaration order;
+/// a later row for the same node wins (the clause leaves the race open).
+nodesets: std.MultiArrayList(Nodeset) = .empty,
+/// §3.4.7 the root's aliases of its own parameters, in declaration order:
+/// each another card name of `param`.
+aliases: std.MultiArrayList(Alias) = .empty,
+/// VerA's `vera_timepoint` (§2.9): the `block` each such statement lowers
+/// into, in source order (E0531's regions, `Air.Setup.timepoint`).
+timepoints: std.ArrayList(Air.Inst.Index) = .empty,
+/// §2.9.2 `desc`/`units` of the root module's own declarations: its
+/// parameters, variables, ports, then nets (the old `collectDeclMeta`).
+decl_meta: std.MultiArrayList(DeclMeta) = .empty,
 /// §5.10.3.3 the timers whose start or period something assigns after the
 /// event was judged.
 timers: std.ArrayList(Timer) = .empty,
@@ -121,6 +129,11 @@ pub const Node = struct {
     /// The instance that declared it (a flow or operator unknown: the one
     /// whose access or operator minted it).
     instance: Instance,
+    /// §3.6.1.2 the largest value of its quantity a host may treat as zero:
+    /// a net's smallest potential `abstol` over the disciplines its segments
+    /// declare (§7.2.4), a flow's smallest flow `abstol` at `of`, an
+    /// operator unknown's abstol argument; annex D's 1e-6 when none applies.
+    abstol: f64 = 1e-6,
     /// §1.3.4.2 true for a directional (`input`/`output`) root port whose
     /// discipline binds flow only (no potential): its single unknown carries
     /// its flow, so `I(out) <+ e` defines `x[n] - e = 0` rather than KCL.
@@ -206,7 +219,26 @@ pub const Contribution = struct {
 
 /// §5.6.1.2 one `ddt` whose argument charges `contrib`, `sign` its sign in
 /// the sum; `slot` holds the charge at the end of the body.
-pub const ChargeSite = struct { contrib: Contribution.Index, sign: f64, slot: Air.Inst.Index };
+/// `lte`: whether the site joins the host's local-truncation-error check
+/// (VerA's `vera_lte` attribute; true unless the source says otherwise).
+pub const ChargeSite = struct { contrib: Contribution.Index, sign: f64, slot: Air.Inst.Index, lte: bool = true };
+
+/// §3.4.7 `aliasparam name = <param>;`.
+pub const Alias = struct { name: String, param: Param.Index };
+
+/// §3.6.3.2 a node's initial guess.
+pub const Nodeset = struct { node: Node.Index, value: f64 };
+
+/// §2.9.2 one declaration's `desc` and `units` (`.empty` when absent; a net
+/// has no `units`).
+pub const DeclMeta = struct {
+    kind: Kind,
+    name: String,
+    desc: String,
+    units: String,
+
+    pub const Kind = enum(u8) { parameter, variable, net };
+};
 
 /// §3.2.2 one declared array: `count` consecutive `alloc`s from `slot`, its
 /// elements in declaration order (`Sema/decl.zig`'s `declareArray`). Read
@@ -218,7 +250,10 @@ pub const Array = struct { slot: Air.Inst.Index, count: u32 };
 /// elements in declaration order (a scalar's `count` is 1). `init` is the
 /// §3.2 declaration initializer the host seeds before the first evaluation
 /// (`.undef` when there is none or it does not fold; the slot's zero then).
-pub const Held = struct { name: String, slot: Air.Inst.Index, count: u32, init: InternPool.Index };
+/// `prunable`: only the analog block observes it (no §7.3.6.4 digital read,
+/// no `$assigned` counter), so a backend may drop the row when
+/// `Setup.pruneHeld` finds no evaluation can (the old `prove.held.prune`).
+pub const Held = struct { name: String, slot: Air.Inst.Index, count: u32, init: InternPool.Index, prunable: bool = false };
 
 /// §5.4.2/§5.4.3 one flow unknown: a branch's (`hi`, `lo`) or a port's
 /// (`hi` the port, `lo` ground).
@@ -322,9 +357,6 @@ pub const Noise = struct {
 /// scheduled from. The call's own arguments are what the event was judged by.
 pub const Timer = struct { call: Air.Inst.Index, start: Air.Inst.Index, period: Air.Inst.Index };
 
-/// §3.6.3.2 one net initializer folded: `node`'s starting guess.
-pub const Nodeset = struct { node: Node.Index, value: f64 };
-
 /// §9.17 each running request's slot, null when the design makes none:
 /// `$bound_step`'s smallest step and `$discontinuity`'s smallest degree
 /// (+inf when no call ran), VerA's `$vera_reject_step` retry time (+inf),
@@ -340,8 +372,10 @@ pub const Kernel = struct {
 /// the source (W1 status latch, research/codegen.md T1): `codegen/zig/say.zig`
 /// and `status.zig` cite it in their records and, for `$fatal`/`$error`,
 /// in `contract.StatusSite`'s message. `""`/`0` when codegen runs with no
-/// diagnostic bag to look the token up in.
-pub const Display = struct { name: String, call: Air.Inst.Index, file: String, line: u32 };
+/// diagnostic bag to look the token up in. `analog_initial`: the call was
+/// made in an `analog initial` block (§5.2.1), which a printing device
+/// reports in place of the time (§9.7.3).
+pub const Display = struct { name: String, call: Air.Inst.Index, file: String, line: u32, analog_initial: bool = false };
 
 /// The row every run-time string had before rows were sized, and what a
 /// piece of run-time length counts (the old `cg_strcap.row`).
@@ -360,6 +394,9 @@ comptime {
     assert(@sizeOf(Branch.Index) == 4);
     assert(@sizeOf(Array) == 8);
     assert(@sizeOf(Timer) == 12);
+    assert(@sizeOf(Nodeset) == 16);
+    assert(@sizeOf(Alias) == 8);
+    assert(@sizeOf(DeclMeta) == 16);
 }
 
 /// Frees every table.
@@ -379,9 +416,12 @@ pub fn deinit(d: *Device, gpa: Allocator) void {
     d.timers.deinit(gpa);
     d.systf.deinit(gpa);
     d.flows.deinit(gpa);
-    d.nodesets.deinit(gpa);
     d.table_samples.deinit(gpa);
     d.displays.deinit(gpa);
+    d.nodesets.deinit(gpa);
+    d.decl_meta.deinit(gpa);
+    d.aliases.deinit(gpa);
+    d.timepoints.deinit(gpa);
     gpa.free(d.str_caps);
     d.* = undefined;
 }

@@ -30,12 +30,14 @@ pub fn lower(s: *Sema, b: *Block, x: Inst.Case) Allocator.Error!void {
     const subject = try expr.lower(s, b, x.operand);
     const arms = vir.list(Inst.Arm, x.arms);
     var default: ?Inst.Arm = null;
+    var defaults: u32 = 0;
     for (arms) |a| if (a.flags.default) {
-        // §5.8.3 "use of multiple default statements in one case statement
-        // shall be illegal".
-        if (default != null) try s.fail(.E0427, b.unit.file, .none, "", .{});
+        defaults += 1;
         default = a;
     };
+    // §5.8.3 "use of multiple default statements in one case statement
+    // shall be illegal".
+    if (defaults > 1) try s.fail(.E0427, b.unit.file, .none, "{d} `default` arms", .{defaults});
     try caseFrom(s, b, subject, arms, default, 0, x.flags.kind);
 }
 
@@ -66,13 +68,16 @@ fn caseFrom(s: *Sema, b: *Block, subject: Sema.Value, arms: []const Inst.Arm, de
         hit = if (hit) |h| try expr.binOp(s, b, .logor, h, eq) else eq;
     }
     const rt: u32 = @intFromBool(!op.isStatic(s, hit orelse .fromIntern(.zero), 0));
+    const ps: u32 = @intFromBool(op.isParamStatic(s, hit orelse .fromIntern(.zero), 0));
     var then_b = b.child();
     then_b.conditional += 1;
     then_b.runtime += rt;
+    then_b.param_static += ps;
     try control.body(s, &then_b, arm.body);
     var else_b = b.child();
     else_b.conditional += 1;
     else_b.runtime += rt;
+    else_b.param_static += ps;
     try caseFrom(s, &else_b, subject, arms, default, at + 1, kind);
     try control.ifElse(s, b, hit orelse .fromIntern(.zero), &then_b, &else_b);
 }

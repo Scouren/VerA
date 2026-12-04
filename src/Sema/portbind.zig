@@ -20,6 +20,7 @@
 //! - `Finder.item` (`decl.eachItem`'s visitor; `pub` for `foldConn`'s cross-file call)
 
 const std = @import("std");
+const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
 const InternPool = @import("intern_pool");
 const vams = @import("vams");
@@ -90,6 +91,18 @@ pub fn bindBridges(s: *Sema) Allocator.Error!void {
             if (!bu.binds.contains(first)) try bu.binds.put(s.arena, first, .{ .node = upper });
         }
     }
+    // §7.8.5.1 a primitive terminal's bridge: its continuous port joins the
+    // terminal's net.
+    for (s.prim_bridges.items) |row| {
+        const pu = unitOf(s, row.unit) orelse continue;
+        const bu = unitOf(s, row.bridge) orelse continue;
+        const b = pu.binds.get(row.net) orelse continue;
+        if (b != .node) continue;
+        for (bu.vir.body(bu.module.ports)) |p| {
+            const first = portDecl(bu.vir, p) orelse continue;
+            if (!bu.binds.contains(first)) try bu.binds.put(s.arena, first, .{ .node = b.node });
+        }
+    }
 }
 
 /// §7.8.4 the lower side of each connect module inserted in `parent`,
@@ -99,12 +112,31 @@ pub fn bindBridges(s: *Sema) Allocator.Error!void {
 /// names (`Sema.bridged`).
 pub fn bridgeNets(s: *Sema, parent: Zcu.Instance.Index) Allocator.Error!void {
     const zcu = s.zcu;
-    for (zcu.inserts.items(.instance), zcu.inserts.items(.port), zcu.inserts.items(.bridge)) |child, port, bridge| {
+    for (zcu.inserts.items(.instance), zcu.inserts.items(.port), zcu.inserts.items(.bridge), zcu.inserts.items(.terminal)) |child, port, bridge, terminal| {
         if (zcu.instances.items(.parent)[@backingInt(bridge)] != parent) continue;
         const cu = unitOf(s, child) orelse continue;
         const bu = unitOf(s, bridge) orelse continue;
-        // A primitive's terminal (its `instance` instruction) binds no port here.
-        if (cu.vir.instructions.items(.tag)[@backingInt(port)] == .instance) continue;
+        // §7.8.5.1 a primitive's terminal (its `instance` instruction): the
+        // bridge's discrete port is a net of its own (the old `insert.plan`'s
+        // segment net); its continuous port joins the terminal's net once
+        // every unit's ports are bound (`bindBridges`).
+        if (cu.vir.instructions.items(.tag)[@backingInt(port)] == .instance) {
+            const conns = cu.vir.list(Inst.Arg, payloadOf(cu.vir, Inst.Instance, port).conns);
+            assert(terminal < conns.len);
+            const value = cu.vir.body(conns[terminal].value);
+            assert(value.len != 0);
+            for (bu.vir.body(bu.module.ports)) |p| {
+                const first = portDecl(bu.vir, p) orelse continue;
+                const disc = try net.netDiscipline(s, bu, first);
+                if (try continuous(s, disc)) continue;
+                // A bridge two terminals share is bound by the first.
+                if (!bu.binds.contains(first)) try bu.binds.put(s.arena, first, .{ .node = try net.internNode(s, bu, try std.fmt.allocPrint(s.arena, "{s}{s}", .{ bu.prefix, bu.vir.string(nameOf(bu.vir, first)) }), disc) });
+                break;
+            }
+            if (@import("discrete.zig").base(cu.vir, value[value.len - 1].toRef())) |d|
+                try s.prim_bridges.append(s.arena, .{ .bridge = bridge, .unit = child, .net = canonical(cu.vir, d) });
+            continue;
+        }
         const formal = portDecl(cu.vir, port) orelse continue;
         const low_cont = try continuous(s, try net.netDiscipline(s, cu, formal));
         for (bu.vir.body(bu.module.ports)) |p| {
@@ -139,6 +171,13 @@ fn bindChild(s: *Sema, unit: *Unit, pu: *Unit, formal: Inst.Index, actual: Inst.
                     },
                     else => {},
                 };
+                // §7.2.2 the port is the parent's variable or digital-owned
+                // value, never a node (the old flattener renames it): it
+                // stays unbound; so is one on the parent's own port this
+                // rule left unbound one level up (parents bind first).
+                if (pu.vir.instructions.items(.tag)[@backingInt(d)] == .variable) return;
+                if (std.mem.findScalar(Inst.Index, pu.discrete.items, d) != null) return;
+                if (pu.prefix.len != 0 and !pu.binds.contains(d) and isHeaderPort(pu, d)) return;
             },
             // The parent's implicit net (`nets`).
             .str_ref => {
@@ -355,7 +394,7 @@ fn foldConn(s: *Sema, pu: *Unit, child: Zcu.Instance.Index, r: Inst.Ref) Allocat
         .ref = r,
         .at = &at,
         .out = &found,
-    }, 0);
+    }, .silent, 0);
     return found;
 }
 
@@ -374,6 +413,12 @@ fn ordinalOf(zcu: *const Zcu, child: Zcu.Instance.Index) u32 {
 fn unitOf(s: *Sema, i: Zcu.Instance.Index) ?*Unit {
     for (s.units.items) |*u| if (u.instance == i) return u;
     return null;
+}
+
+/// Whether `d` is a header port of `u`'s module.
+fn isHeaderPort(u: *const Unit, d: Inst.Index) bool {
+    for (u.vir.body(u.module.ports)) |p| if (portDecl(u.vir, p) == d) return true;
+    return false;
 }
 
 /// Whether discipline `name` is of the continuous domain.

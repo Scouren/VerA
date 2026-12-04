@@ -11,6 +11,8 @@
 //! Contents:
 //! - `pub fn operands(s: *Sema, b: *Block, skip: usize, args: []const Inst.Ref, vals: []Value, src: Inst.Ref) Allocator.Error!void`
 //! - `pub fn skipOf(tag: SysFn.Tag, vals: []const Value) usize`
+//! - `pub fn shortfall(vir: *const Vir, args: []const Inst.Ref) ?[2]usize`
+//! - `pub fn rangeWidth(s: *Sema, unit: *Unit, range: Vir.Body) Allocator.Error!?u64`
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -21,6 +23,8 @@ const Air = @import("air");
 const Sema = @import("../Sema.zig");
 const decl = @import("decl.zig");
 const expr = @import("expr.zig");
+const int_sign = @import("sign.zig");
+const InternPool = @import("intern_pool");
 const Vir = vams.Vir;
 const Inst = Vir.Inst;
 const SysFn = vams.SysFn;
@@ -144,6 +148,24 @@ fn pairing(s: *Sema, b: *Block, vals: []const Value, src: Inst.Ref) Allocator.Er
     if (have < need) try s.fail(.E0810, b.unit.file, src, "the format string has {d} consuming format specifiers but {d} arguments follow it", .{ need, have });
 }
 
+/// §9.4.3's pairing over a call's source arguments, in the digital
+/// context: the first string literal is the format; its consuming
+/// conversions against the arguments after it. Null when no literal is the
+/// format or the supply suffices; else `{ need, have }`.
+pub fn shortfall(vir: *const Vir, args: []const Inst.Ref) ?[2]usize {
+    const at, const fmt = for (args, 0..) |a, k| {
+        const i = a.toIndex() orelse continue;
+        if (vir.instructions.items(.tag)[@backingInt(i)] != .str) continue;
+        const d = vir.instructions.items(.data)[@backingInt(i)].str;
+        break .{ k, vir.string_bytes[@backingInt(d.start)..][0..d.len] };
+    } else return null;
+    var need: usize = 0;
+    var i: usize = 0;
+    while (nextConv(fmt, &i)) |c| need += @intFromBool(consumes(c.letter));
+    const have = args.len - (at + 1);
+    return if (have < need) .{ need, have } else null;
+}
+
 /// The constant string `v` is, or null.
 fn formatOf(s: *const Sema, v: Value) ?[]const u8 {
     if (v.ty != .string) return null;
@@ -226,10 +248,12 @@ fn narrow(s: *Sema, unit: *Unit, a: Inst.Ref, b: Inst.Ref, depth: u32) Allocator
 
 /// A name's width and sign (the old `identSize`): a `reg`'s range (1 bit
 /// with none, unless it is a §7.3.1 discrete read — `unit.discrete` — which
-/// Table 7-1 reads as `integer` when unranged), a net's or parameter's
-/// range; a parameter with no type or range a model card can set has the
-/// card value's width, known only at run time (null, VD-089). Anything
-/// else, and a width past 64, is `integer`.
+/// Table 7-1 reads as `integer` when unranged), a parameter's range; a
+/// root parameter with no type or range a model card can set has the card
+/// value's width, known only at run time (null, VD-089); any other untyped,
+/// unranged parameter has its final value's width (`untypedSize`). A net
+/// (Table 7-1 reads a discrete net as an `integer`), anything else, and a
+/// width past 64, is `integer`.
 fn declSize(s: *Sema, unit: *Unit, d: Inst.Index, depth: u32) Allocator.Error!?IntSize {
     const vir = unit.vir;
     var w: u64 = 32;
@@ -243,13 +267,6 @@ fn declSize(s: *Sema, unit: *Unit, d: Inst.Index, depth: u32) Allocator.Error!?I
                 signed = v.flags.signed;
             }
         },
-        .net => {
-            const n = decl.payloadOf(vir, Inst.Net, d);
-            if (n.range.len != 0) {
-                w = (try rangeWidth(s, unit, n.range)) orelse return integer;
-                signed = n.flags.signed;
-            }
-        },
         .param => {
             const p = decl.payloadOf(vir, Inst.Param, d);
             if (p.range.len != 0) {
@@ -257,16 +274,10 @@ fn declSize(s: *Sema, unit: *Unit, d: Inst.Index, depth: u32) Allocator.Error!?I
                 signed = p.flags.signed;
             } else if (p.flags.storage == .none) {
                 const b = vir.body(p.value);
-                if (p.flags.kind == .parameter and !p.flags.local) {
+                if (unit.prefix.len == 0 and p.flags.kind == .parameter and !p.flags.local) {
                     if (b.len != 0) if (try decl.foldRef(s, unit, b[b.len - 1].toRef())) |c| if (c == .int) return null;
-                } else if (b.len != 0) {
-                    // §3.4.1/§3.4.5 an untyped, unranged localparam keeps its
-                    // RHS value's width and sign (e.g. 64'h... for `%s`).
-                    if (try intSize(s, unit, b[b.len - 1].toRef(), depth + 1)) |sz| {
-                        w = sz.bits;
-                        signed = if (p.flags.signed) true else sz.signed;
-                    }
                 }
+                if (try untypedSize(s, unit, d, p, depth)) |sz| return sz;
             }
         },
         else => {}, // else: an `integer`, a formal, a genvar
@@ -275,8 +286,40 @@ fn declSize(s: *Sema, unit: *Unit, d: Inst.Index, depth: u32) Allocator.Error!?I
     return .{ .bits = @intCast(w), .signed = signed };
 }
 
+/// IEEE 1364-2005 §12.2/§5.4.1 (the old `source_width`, `clog2Width` of
+/// the declaration's final value): an untyped, unranged parameter `d` the
+/// instance gave a value is 64 bits when the value needs them, else 32;
+/// one whose default is another parameter's name is that one's size; else
+/// its default's self-determined width. Null leaves `integer`.
+/// ponytail: the override's value, not its expression's width
+/// (`#(.p(64'h1))` reads 32); carry `walk.Given.expr`'s `sign.clog2Width`
+/// on the instance when a fixture needs it.
+fn untypedSize(s: *Sema, unit: *Unit, d: Inst.Index, p: Inst.Param, depth: u32) Allocator.Error!?IntSize {
+    const vir = unit.vir;
+    const b = vir.body(p.value);
+    if (b.len == 0) return null;
+    var env = try decl.envOf(s, unit);
+    defer env.deinit();
+    const given = s.zcu.instances.items(.given)[@backingInt(unit.instance)];
+    if (unit.prefix.len != 0 and given != .none) if (env.positions.get(d)) |k| {
+        if (s.zcu.intern_pool.indexToKey(given).aggregate.elems[k] == InternPool.Index.one) {
+            const n = ((try env.param(d)) orelse return null).asIntExact() orelse return null;
+            const fits = std.math.cast(i32, n) != null or std.math.cast(u32, n) != null;
+            return .{ .bits = if (fits) 32 else 64, .signed = true };
+        }
+    };
+    const last = b[b.len - 1];
+    if (vir.instructions.items(.tag)[@backingInt(last)] == .decl_ref) {
+        const to = decl.canonical(vir, vir.instructions.items(.data)[@backingInt(last)].decl_tok.decl);
+        if (vir.instructions.items(.tag)[@backingInt(to)] == .param) return if (depth > depth_max) integer else declSize(s, unit, to, depth + 1);
+    }
+    const w = int_sign.clog2Width(vir, last.toRef()) orelse 32;
+    if (w == 0 or w > 64) return integer;
+    return .{ .bits = @intCast(w), .signed = if (p.flags.signed) true else (int_sign.signed(vir, last.toRef()) orelse true) };
+}
+
 /// `[msb:lsb]`'s width, or null when a bound does not fold.
-fn rangeWidth(s: *Sema, unit: *Unit, range: Vir.Body) Allocator.Error!?u64 {
+pub fn rangeWidth(s: *Sema, unit: *Unit, range: Vir.Body) Allocator.Error!?u64 {
     const r = unit.vir.body(range);
     const bin = decl.payloadOf(unit.vir, Inst.Bin, r[r.len - 1]);
     const msb = ((try decl.foldRef(s, unit, bin.lhs)) orelse return null).asIntExact() orelse return null;
@@ -327,25 +370,53 @@ test "§9.4.3 nextConv: flags, width and the letter" {
     try std.testing.expectEqual(@as(?Conv, null), nextConv("%#", &i));
 }
 
-// §7.3.1/Table 7-1 oracle (hand derivation, the LRM table), for `declSize`:
-// a scalar `reg` kept as a §7.2.2 discrete read (a mixed module's
-// digital-owned value an analog block reads, `unit.discrete`) has no range
-// to size it from, so it is a generic 32-bit `integer`, never its own 1
-// bit (T8's bug: `declSize` returned `one_bit` for it before this fix).
-// Builds `flag` through the real pipeline (parse, AstGen, elaborate,
-// analyze) so `discrete.mark` populates `unit.discrete` itself, then reads
-// the `$display` lowering's own `display$width(value, bits, signed)` call
-// out of the finished `Air` for the bits it actually recorded. (A planted
-// 1-bit `declSize` makes this go red with no call at all: a 1-bit
-// unsigned value needs no width record, so `decimalWidth` never emits
-// one.)
-test "§7.3.1/Table 7-1 a mixed module's unranged discrete reg displays at integer width" {
+/// The bits the first `display$width` call of `body` (after the
+/// electrical prelude) records, through the whole pipeline; null for none.
+fn recordedBits(comptime body: []const u8) !?u64 {
     const gpa = std.testing.allocator;
     const Zcu = @import("../Zcu.zig");
     const src: [:0]const u8 =
         \\nature Voltage; access = V; units = "V"; abstol = 1e-6; endnature
         \\nature Current; access = I; units = "A"; abstol = 1e-12; endnature
         \\discipline electrical; potential Voltage; flow Current; enddiscipline
+        \\discipline ddiscrete; domain discrete; enddiscipline
+        \\
+    ++ body;
+    var ast = try vams.Ast.parse(gpa, src, .{});
+    defer ast.deinit(gpa);
+    try std.testing.expectEqual(@as(usize, 0), ast.errors.len);
+    var vir = try vams.AstGen.generate(gpa, &ast, .{});
+    defer vir.deinit(gpa);
+    var zcu: Zcu = try .init(gpa);
+    defer zcu.deinit();
+    _ = try zcu.addFile("test.va", vir, 0);
+    try Sema.elaborate(&zcu, .{ .roots = .first });
+    var analysis = try Sema.analyze(&zcu);
+    defer if (analysis) |*a| a.deinit(gpa);
+    try std.testing.expectEqualSlices(vams.Diag.Code, &.{}, zcu.failed.items(.code));
+    const a = &(analysis orelse return error.TestUnexpectedResult);
+    const callee_tag = @backingInt(SysFn.Tag.@"display$width");
+    for (a.air.instructions.items(.tag), a.air.instructions.items(.data)) |t, data| {
+        if (t != .call) continue;
+        const x = a.air.extraData(Air.Call, data.ty_pl.payload);
+        if (x.data.callee != callee_tag) continue;
+        const args: []const Air.Inst.Ref = @ptrCast(a.air.extra[x.end..][0..x.data.args_len]);
+        const idx = args[1].toInterned() orelse continue;
+        const c = zcu.intern_pool.indexToKey(idx);
+        if (c != .int or c.int.storage != .small) continue;
+        return @intCast(c.int.storage.small);
+    }
+    return null;
+}
+
+// §7.3.1/Table 7-1 oracle (hand derivation, the LRM table), for `declSize`:
+// a scalar `reg` kept as a §7.2.2 discrete read (a mixed module's
+// digital-owned value an analog block reads, `unit.discrete`) has no range
+// to size it from, so it is a generic 32-bit `integer`, never its own 1
+// bit. A planted 1-bit `declSize` makes this go red with no call at all: a
+// 1-bit unsigned value needs no width record.
+test "§7.3.1/Table 7-1 a mixed module's unranged discrete reg displays at integer width" {
+    try std.testing.expectEqual(@as(?u64, 32), try recordedBits(
         \\module m(p); inout p; electrical p;
         \\  reg flag;
         \\  initial flag <= 1'b1;
@@ -355,46 +426,12 @@ test "§7.3.1/Table 7-1 a mixed module's unranged discrete reg displays at integ
         \\  end
         \\endmodule
         \\
-    ;
-    var ast = try vams.Ast.parse(gpa, src, .{});
-    defer ast.deinit(gpa);
-    try std.testing.expectEqual(@as(usize, 0), ast.errors.len);
-    var vir = try vams.AstGen.generate(gpa, &ast, .{});
-    defer vir.deinit(gpa);
-    var zcu: Zcu = try .init(gpa);
-    defer zcu.deinit();
-    _ = try zcu.addFile("test.va", vir, 0);
-    try Sema.elaborate(&zcu, .{ .roots = .first });
-    var analysis = try Sema.analyze(&zcu);
-    defer if (analysis) |*a| a.deinit(gpa);
-    try std.testing.expectEqualSlices(vams.Diag.Code, &.{}, zcu.failed.items(.code));
-    const a = &(analysis orelse return error.TestUnexpectedResult);
-    const callee_tag = @backingInt(SysFn.Tag.@"display$width");
-    var bits: ?u64 = null;
-    for (a.air.instructions.items(.tag), a.air.instructions.items(.data)) |t, data| {
-        if (t != .call) continue;
-        const x = a.air.extraData(Air.Call, data.ty_pl.payload);
-        if (x.data.callee != callee_tag) continue;
-        const args: []const Air.Inst.Ref = @ptrCast(a.air.extra[x.end..][0..x.data.args_len]);
-        const idx = args[1].toInterned() orelse continue;
-        const c = zcu.intern_pool.indexToKey(idx);
-        if (c != .int or c.int.storage != .small) continue;
-        bits = @intCast(c.int.storage.small);
-        break;
-    }
-    try std.testing.expectEqual(@as(?u64, 32), bits);
+    ));
 }
 
 test "§3.4.1/§9.4.3 untyped localparam preserves 64-bit width for `%s`" {
-    // Oracle: VAMS-2023 §3.4.1, §9.4.3 (`numeric_string_local_width.va`):
-    // `localparam wide = 64'h4142434445464748;` must record 64 bits on
-    // `display$width`, not default to 32-bit `integer`.
-    const gpa = std.testing.allocator;
-    const Zcu = @import("../Zcu.zig");
-    const src: [:0]const u8 =
-        \\nature Voltage; access = V; units = "V"; abstol = 1e-6; endnature
-        \\nature Current; access = I; units = "A"; abstol = 1e-12; endnature
-        \\discipline electrical; potential Voltage; flow Current; enddiscipline
+    // `numeric_string_local_width.va`: 64 bits, not the 32-bit `integer`.
+    try std.testing.expectEqual(@as(?u64, 64), try recordedBits(
         \\module m(p); inout p; electrical p;
         \\  localparam wide = 64'h4142434445464748;
         \\  string text;
@@ -404,32 +441,37 @@ test "§3.4.1/§9.4.3 untyped localparam preserves 64-bit width for `%s`" {
         \\  end
         \\endmodule
         \\
-    ;
-    var ast = try vams.Ast.parse(gpa, src, .{});
-    defer ast.deinit(gpa);
-    try std.testing.expectEqual(@as(usize, 0), ast.errors.len);
-    var vir = try vams.AstGen.generate(gpa, &ast, .{});
-    defer vir.deinit(gpa);
-    var zcu: Zcu = try .init(gpa);
-    defer zcu.deinit();
-    _ = try zcu.addFile("test.va", vir, 0);
-    try Sema.elaborate(&zcu, .{ .roots = .first });
-    var analysis = try Sema.analyze(&zcu);
-    defer if (analysis) |*a| a.deinit(gpa);
-    try std.testing.expectEqualSlices(vams.Diag.Code, &.{}, zcu.failed.items(.code));
-    const a = &(analysis orelse return error.TestUnexpectedResult);
-    const callee_tag = @backingInt(SysFn.Tag.@"display$width");
-    var bits: ?u64 = null;
-    for (a.air.instructions.items(.tag), a.air.instructions.items(.data)) |t, data| {
-        if (t != .call) continue;
-        const x = a.air.extraData(Air.Call, data.ty_pl.payload);
-        if (x.data.callee != callee_tag) continue;
-        const args: []const Air.Inst.Ref = @ptrCast(a.air.extra[x.end..][0..x.data.args_len]);
-        const idx = args[1].toInterned() orelse continue;
-        const c = zcu.intern_pool.indexToKey(idx);
-        if (c != .int or c.int.storage != .small) continue;
-        bits = @intCast(c.int.storage.small);
-        break;
-    }
-    try std.testing.expectEqual(@as(?u64, 64), bits);
+    ));
+}
+
+test "IEEE 1364-2005 §5.4.1 an untyped localparam over a 64-bit operand displays at 64 bits" {
+    // integer_parameter_precision_host.va's `low` (the old `source_width`).
+    try std.testing.expectEqual(@as(?u64, 64), try recordedBits(
+        \\module m(p); inout p; electrical p;
+        \\  parameter base = 64'h0020000000000001;
+        \\  localparam low = base & 64'h00000000ffffffff;
+        \\  analog begin
+        \\    $display("%d", low);
+        \\    I(p) <+ V(p);
+        \\  end
+        \\endmodule
+        \\
+    ));
+}
+
+test "§7.3.1/Table 7-1 a discrete bus read in the analog block displays at integer width" {
+    // ddiscrete_net_continuously_assigned.va: a net is no `reg` (the old `identSize`).
+    try std.testing.expectEqual(@as(?u64, 32), try recordedBits(
+        \\module m(p); inout p; electrical p;
+        \\  reg [3:0] b;
+        \\  ddiscrete [3:0] code;
+        \\  assign code = b;
+        \\  initial b = 4'b1100;
+        \\  analog begin
+        \\    $display("%d", code);
+        \\    I(p) <+ V(p);
+        \\  end
+        \\endmodule
+        \\
+    ));
 }

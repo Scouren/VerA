@@ -36,12 +36,26 @@ pub fn run(comp: *Compilation) !bool {
     const locs = try a.alloc(vams.Diag.Loc, an.srcs.len);
     for (locs, an.srcs) |*l, s| l.* = if (s.src == .none) .none else errors.instLoc(comp.pp.output(), &comp.units.items[@backingInt(s.file)], s.src);
 
+    // VerA's `vera_timepoint` (§2.9): a region that reads a value moving
+    // between the Newton iterations of one timepoint is E0531 (the old
+    // `prepare.reportTimepoints`).
+    for (device.timepoints.items) |region| {
+        const v = try Air.Setup.timepoint(comp.gpa, an.air, ip, &sema.call_facts.table, region) orelse continue;
+        // The old backend refused here, after its codegen line (`backend.codegen`'s).
+        if (comp.outputs.status == 0) try comp.outputs.err.print(a, "error: {s}: codegen refused a construct; generated output is not usable\n", .{comp.config.paths[0]});
+        comp.outputs.status = 1;
+        var d = comp.wip.build(.codegen, .E0531, locs[@backingInt(region)]);
+        if (!locs[@backingInt(v)].isNone()) d.label(locs[@backingInt(v)], "this value can change between iterations", .{});
+        try d.emit();
+    }
     try nameRoots(a, roots, device, ip, locs);
     const params = try paramsOf(a, &an.air, device, ip, locs);
     const probe_names = try a.alloc([]const u8, device.nodes.len);
     for (probe_names, 0..) |*n, k| n.* = Device.nodeName(device, ip, @fromBackingInt(@as(u32, @intCast(k))));
 
     assert(sema.call_facts.table.len == @typeInfo(vams.SysFn.Tag).@"enum".field_names.len);
+    const w0650_before = comp.wip.countOf(.W0650);
+    const deduped_before = comp.wip.deduped;
     comp.float = try Air.Float.analyze(comp.gpa, an.air, ip, .{
         .params = params,
         .roots = roots,
@@ -50,6 +64,15 @@ pub fn run(comp: *Compilation) !bool {
         .unknown_bound = comp.config.unknown_bound,
         .calls = &sema.call_facts.table,
     }, &comp.wip);
+    // The block and the device agree (diag-text Z3): one W0650 per unit
+    // compiled `.strict`, when the warning is on and the model is accepted.
+    const f = &comp.float.?;
+    // A deduplicated row (two units at one place) or a full table drops one.
+    if (comp.wip.enabled(.W0650) and f.error_count == 0 and comp.wip.deduped == deduped_before and comp.wip.roots.items.len < vams.Diag.max_entries) {
+        var strict: u32 = 0;
+        for (f.verdict.modes) |m| strict += @intFromBool(m == .strict);
+        assert(comp.wip.countOf(.W0650) - w0650_before == strict);
+    }
     return !comp.wip.failed();
 }
 

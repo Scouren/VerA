@@ -63,7 +63,12 @@ pub fn part(tree: *const Ast, vir: *const Vir, src: Inst.Ref, p: Zcu.Part) ?Span
         .attr => |k| return .{ .token = attr(tree, vir, src, k) orelse return inst(tree, vir, src) },
         .conn => |k| .{ k, connOpen(tree, vir, src) },
         .param, .value => |k| .{ k, paramOpen(tree, vir, src) },
-        .arg => |k| .{ k, callOpen(tree, vir, src) },
+        .arg => |k| .{ k, argOpen(tree, vir, src) },
+        // The token before argument k: the `,` that opened it.
+        .before_arg => |k| {
+            const t = itemStart(tree, argOpen(tree, vir, src) orelse return inst(tree, vir, src), k) orelse return inst(tree, vir, src);
+            return .{ .token = t - 1 };
+        },
     };
     var t = itemStart(tree, list_open orelse return inst(tree, vir, src), k) orelse return inst(tree, vir, src);
     if (p == .value and tree.tokenTag(t) == .period) t += 3;
@@ -224,12 +229,13 @@ fn paramOpen(tree: *const Ast, vir: *const Vir, src: Inst.Ref) ?Token {
 
 /// The first token of item `k` of the comma list that `open` opens, past
 /// its attribute instances; null past the list's end.
-/// The `(` of the call `src`; null when `src` is no call written with one.
-fn callOpen(tree: *const Ast, vir: *const Vir, src: Inst.Ref) ?Token {
+/// The `(` of call `src`'s argument list, or null.
+fn argOpen(tree: *const Ast, vir: *const Vir, src: Inst.Ref) ?Token {
     const i = src.toIndex() orelse return null;
     if (Inst.dataKind(vir.instructions.items(.tag)[@backingInt(i)]) != .pl_node) return null;
     const t = tree.nodeMainToken(vir.instructions.items(.data)[@backingInt(i)].pl_node.src_node);
-    return if (tree.tokenTag(t) == .l_paren) t else null;
+    if (tree.tokenTag(t) == .l_paren) return t;
+    return if (tree.tokenTag(t + 1) == .l_paren) t + 1 else null;
 }
 
 fn itemStart(tree: *const Ast, open: Token, k: u32) ?Token {

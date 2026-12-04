@@ -11,12 +11,13 @@
 //!
 //! Contents:
 //! - fields, each with a default
-//! - `pub const Sim`, `pub const Display`, `pub const Override`, `pub const Overlay`, `pub const Target`
+//! - `pub const Backend`, `pub const Sim`, `pub const Display`, `pub const Override`, `pub const Overlay`, `pub const Target`
 //! - `pub const stack_size: usize`
 //! - `pub fn digital(c: Config) bool`
 
 const std = @import("std");
 const vams = @import("vams");
+const codegen = @import("codegen");
 
 /// The inputs; `paths[0]` is the one compiled, the rest are `.v` units
 /// after it in command-line order (IEEE 1364-2005 §13.4.1).
@@ -68,6 +69,9 @@ contract: ?[]const u8 = null,
 /// `--dyn`: the `dyn` module root an `--emit-so` library exports through.
 dyn: ?[]const u8 = null,
 zig_exe: []const u8 = "zig",
+/// `--zig-backend=`: the backend every `zig` child builds with; null is
+/// `Backend.auto` for the optimize mode.
+zig_backend: ?Backend = null,
 optimize: std.lang.Optimize = .fast,
 debug_info: bool = false,
 /// Every unit `.strict`, ignoring the float verdict (`DeclGen.Options.strict`).
@@ -83,10 +87,12 @@ check_pause: std.Io.Duration = .zero,
 /// borrowed.
 overlays: []const Overlay = &.{},
 
+/// The `zig` backends (`link.Backend`).
+pub const Backend = @import("link").Backend;
 /// `--sim=`: the language family.
 pub const Sim = enum { verilog_ams, verilog_a, verilog };
 /// §9.4's display modes.
-pub const Display = enum { record, drop, emit };
+pub const Display = codegen.Display;
 /// One `--param NAME=VALUE`: its text (a string parameter's value) and the
 /// number, NaN when the text is not one.
 pub const Override = struct { name: []const u8, text: []const u8, value: f64 };

@@ -82,6 +82,15 @@ const Outcome = union(enum) {
     equivalent,
 };
 
+/// `float.certs` read once: each fixture's certificates, and per line
+/// whether a run used it (one fixture's lines are one worker's to set).
+const Certs = struct {
+    rows: std.StringHashMapUnmanaged(Row) = .empty,
+    used: []bool = &.{},
+
+    const Row = struct { first: u32, certs: []const judge.Cert };
+};
+
 /// The shared state of one run, read by every worker.
 const Shared = struct {
     io: Io,
@@ -106,6 +115,8 @@ const Shared = struct {
     failed: ?anyerror = null,
     /// `comp.rulings`: fixture to the clause that settles it.
     rulings: std.StringHashMapUnmanaged([]const u8),
+    /// `float.certs` (diff-comp itself only): fixture to its certificates.
+    certs: Certs,
     memos: Memos,
 };
 
@@ -155,6 +166,21 @@ const front_end_ruling = "front end:";
 /// the `--emit-exe` contract — exit status, stdout, diagnostics about the
 /// design, files written).
 const build_remark_ruling = "build remark:";
+
+/// A ruling on a fixture with no gold whose two sides both pass its own
+/// rows and differ in digits below their tolerance, spelled
+/// `reference test: <host> holds `<line>`; why`. The host (run in `test`)
+/// asserts the new device's value equals a reference computed another way,
+/// bit for bit; the tiebreak (`referenceTiebreak`) is that the new `--run`
+/// prints `<line>`, the reference's digits, and exits 0.
+const reference_test_ruling = "reference test:";
+
+/// A comp.rulings clause whose two sides differ only in how many times a
+/// run-time warning repeats (once per internal evaluation, a count the LRM
+/// does not fix). Its tiebreaker: the new side runs to the end (status 0),
+/// its checks pass (`ok=1`, never `ok=0`), and every `warning: ` line the
+/// old side prints is present in each of its points (`eachPointWarns`).
+const warns_each_point_ruling = "warns each point:";
 
 /// What `one` judged of a fixture: its outcome on the run's own list, and
 /// on list `native` when this pass grades it (else `.pending`).
@@ -212,6 +238,7 @@ fn runAll() !void {
         .exe_old = try Io.Dir.cwd().realPathFileAlloc(io, options.vera, arena),
         .exe_new = try Io.Dir.cwd().realPathFileAlloc(io, options.vera_next, arena),
         .rulings = try readRulings(arena, io),
+        .certs = if (v_run.flag.len == 0) try readCerts(arena, io) else .{},
         .memos = memos,
         .j1_every = if (options.j1_sample == 0 or v_run.flag.len != 0) std.math.maxInt(u32) else @max(1, @as(u32, @intCast(picked.items.len)) / options.j1_sample),
     };
@@ -223,6 +250,7 @@ fn runAll() !void {
     Io.Dir.cwd().deleteTree(io, work) catch {};
     const secs = @divTrunc(t0.durationTo(Io.Clock.awake.now(io)).toNanoseconds(), std.time.ns_per_s);
     var failures = try report(v_run.name, arena, io, picked.items[0..main_len], outcomes[0..main_len], @intCast(secs));
+    failures += staleCerts(&shared.certs, picked.items[0..main_len]);
     if (v_run.native) failures += try report("native", arena, io, picked.items, native, @intCast(secs));
     reportMemos(arena, io, &shared.memos);
     if (failures != 0 and !options.rebaseline) return error.DiffCompFailed;
@@ -444,6 +472,10 @@ fn compared(arena: Allocator, s: *Shared, k: u32, f: Fixture, args: []const []co
     const root = try std.fmt.allocPrint(arena, "{s}/", .{repo_env.fixtureRoot()});
     old.stderr = try std.mem.replaceOwned(u8, arena, old.stderr, root, "");
     new.stderr = try std.mem.replaceOwned(u8, arena, new.stderr, root, "");
+    // A W0650 only one side prints leaves the comparison only for the
+    // (unit, side) `float.certs` names, which diff-float checks (Z3).
+    if (f.lang != .verilog) if (s.certs.rows.get(f.rel)) |row|
+        try judge.dropCertified(arena, &old.stderr, &new.stderr, row.certs, s.certs.used[row.first..][0..row.certs.len]);
     const why = (try judge.compare(arena, old, new, f.lang == .verilog)) orelse return .agree;
     // Two RTLIL texts of one circuit agree: Yosys is the judge.
     if (std.mem.eql(u8, v_run.flag, "--emit-rtlil") and old.status == 0 and new.status == 0 and old.stdout.len != 0 and new.stdout.len != 0 and std.mem.eql(u8, old.stderr, new.stderr)) {
@@ -457,6 +489,10 @@ fn compared(arena: Allocator, s: *Shared, k: u32, f: Fixture, args: []const []co
             try frontEndTiebreak(arena, s, f, new, try std.fmt.allocPrint(arena, "{s}/{d}-r", .{ s.work, k }))
         else if (std.mem.startsWith(u8, clause, build_remark_ruling))
             try remarkRuling(arena, s.io, f, old, new)
+        else if (std.mem.startsWith(u8, clause, reference_test_ruling))
+            referenceTiebreak(clause, new)
+        else if (std.mem.startsWith(u8, clause, warns_each_point_ruling))
+            (if (new.status != 0) "the new side does not run to the end" else eachPointWarns(old.stderr, new.stderr))
         else if (try tiebreak(arena, s.io, f, new)) null else "the new side misses the fixture's own verdict";
         if (miss == null) return .{ .ruled = clause };
         return .{ .differ = .{ .owner = v_run.name ++ ".rulings", .why = try std.fmt.allocPrint(arena, "the ruling ({s}) does not hold: {s}; {s}", .{ clause, miss.?, why }) } };
@@ -535,6 +571,18 @@ fn report(comptime name: []const u8, arena: Allocator, io: Io, fixtures: []const
     for (by_owner.keys(), by_owner.values()) |k, v| try owners.writer.print("  {d} {s}\n", .{ v, k });
     std.debug.print("{s}" ++ name ++ ": {d} fixtures in {d} s: {d} agree ({d} by Yosys equivalence), {d} ruled (old-side bugs), {d} need a backend vera-next has not got, {d} differ; {d} in " ++ name ++ ".xfail, {d} failures. By owner:\n{s}", .{ out.written(), fixtures.len, secs, t.agree, t.equivalent, t.ruled, t.not_built, t.differ, t.listed, t.failed, owners.written() });
     return t.failed;
+}
+
+/// `reference_test_ruling`'s tiebreaker: the new run exits 0 and prints the
+/// clause's quoted line (the reference's digits, which the named host test
+/// holds the device to). Null when it holds, else why not.
+fn referenceTiebreak(clause: []const u8, new: judge.Run) ?[]const u8 {
+    const at = std.mem.find(u8, clause, " holds `") orelse return "the clause quotes no reference line";
+    const line = clause[at + " holds `".len ..];
+    const want = line[0 .. std.mem.findScalar(u8, line, '`') orelse return "the clause quotes no reference line"];
+    if (new.status != 0) return "the new side fails the fixture's own rows";
+    if (std.mem.find(u8, new.stdout, want) == null and std.mem.find(u8, new.stderr, want) == null) return "the new side does not print the reference";
+    return null;
 }
 
 /// The tiebreaker of a ruling: the fixture's own verdict, as conform
@@ -678,6 +726,43 @@ fn remarkRuling(arena: Allocator, io: Io, f: Fixture, old: judge.Run, new: judge
     return null;
 }
 
+/// `warns_each_point_ruling`'s check of the two stderr texts: a check
+/// passes and none fails (`ok=0`), the old side warns, and each of `new`'s points (from a
+/// `--- point ` line to the next) prints every distinct `warning: ` line
+/// `old` prints. Null when it holds, else why not.
+fn eachPointWarns(old: []const u8, new: []const u8) ?[]const u8 {
+    if (std.mem.find(u8, new, "ok=0") != null) return "a check of the fixture fails";
+    if (std.mem.find(u8, new, "ok=1") == null) return "no check of the fixture ran";
+    if (std.mem.find(u8, old, "\nwarning: ") == null and !std.mem.startsWith(u8, old, "warning: ")) return "the old side prints no warning";
+    var points: usize = 0;
+    var sections = std.mem.splitSequence(u8, new, "--- point ");
+    _ = sections.next(); // the text before the first point
+    while (sections.next()) |section| : (points += 1) {
+        var lines = std.mem.splitScalar(u8, old, '\n');
+        while (lines.next()) |w| {
+            if (!std.mem.startsWith(u8, w, "warning: ")) continue;
+            const at = std.mem.find(u8, section, w) orelse return "a point of the new side prints none of an old-side warning";
+            // A whole line: it starts one and ends one.
+            if ((at != 0 and section[at - 1] != '\n') or (at + w.len < section.len and section[at + w.len] != '\n'))
+                return "a point of the new side prints none of an old-side warning";
+        }
+    }
+    if (points == 0) return "the new side runs no point";
+    return null;
+}
+
+test "a warns-each-point ruling holds only when every point warns and every check passes" {
+    const w = "warning: $sformat: LRM 9.5.3: too many arguments";
+    const old = "=== m ===\n--- point 0 ---\n" ++ w ++ "\n" ++ w ++ "\n" ++ w ++ "\nc got=7 want=7 ok=1\n";
+    try std.testing.expectEqual(@as(?[]const u8, null), eachPointWarns(old, "=== m ===\n--- point 0 ---\n" ++ w ++ "\nc got=7 want=7 ok=1\n--- point 1 ---\n" ++ w ++ "\n"));
+    // Red without the warning, at any point; or with a failed check.
+    try std.testing.expect(eachPointWarns(old, "=== m ===\n--- point 0 ---\nc got=7 want=7 ok=1\n") != null);
+    try std.testing.expect(eachPointWarns(old, "=== m ===\n--- point 0 ---\n" ++ w ++ "\n--- point 1 ---\nc ok=1\n") != null);
+    try std.testing.expect(eachPointWarns(old, "=== m ===\n--- point 0 ---\n" ++ w ++ "\nc got=0 want=7 ok=0\n") != null);
+    try std.testing.expect(eachPointWarns(old, "=== m ===\n--- point 0 ---\n" ++ w ++ "X\nc ok=1\n") != null);
+    try std.testing.expect(eachPointWarns(old, "=== m ===\n--- point 0 ---\n" ++ w ++ "\n") != null);
+}
+
 /// The `[E01xx]`/`[W01xx]` codes of `stderr`'s headlines, in order.
 fn preprocessCodes(arena: Allocator, stderr: []const u8) ![]const u8 {
     var out: Io.Writer.Allocating = .init(arena);
@@ -708,6 +793,54 @@ fn readRulings(arena: Allocator, io: Io) !std.StringHashMapUnmanaged([]const u8)
         try map.put(arena, line[0..sp], line[sp + 1 ..]);
     }
     return map;
+}
+
+/// `tests/differential/float.certs`: `<path> <unit> old|new` per line,
+/// `#` comments; a missing file is no certificate.
+fn readCerts(arena: Allocator, io: Io) !Certs {
+    const path = try std.fs.path.join(arena, &.{ repo_env.repoRoot(), "tests/differential/float.certs" });
+    const text = Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(1 << 24)) catch |e| switch (e) {
+        error.FileNotFound => return .{},
+        else => return e,
+    };
+    var rows: std.StringArrayHashMapUnmanaged(std.ArrayList(judge.Cert)) = .empty;
+    var n: u32 = 0;
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |line| {
+        if (line.len == 0 or line[0] == '#') continue;
+        var f = std.mem.tokenizeScalar(u8, line, ' ');
+        const rel = f.next() orelse return error.CertLineMalformed;
+        const unit = try std.fmt.parseInt(u32, f.next() orelse return error.CertLineMalformed, 10);
+        const side = std.meta.stringToEnum(judge.Side, f.next() orelse return error.CertLineMalformed) orelse return error.CertLineMalformed;
+        const gop = try rows.getOrPut(arena, rel);
+        if (!gop.found_existing) gop.value_ptr.* = .empty;
+        try gop.value_ptr.append(arena, .{ .unit = unit, .side = side });
+        n += 1;
+    }
+    var out: Certs = .{ .used = try arena.alloc(bool, n) };
+    @memset(out.used, false);
+    var first: u32 = 0;
+    for (rows.keys(), rows.values()) |rel, list| {
+        try out.rows.put(arena, rel, .{ .first = first, .certs = list.items });
+        first += @intCast(list.items.len);
+    }
+    assert(first == n);
+    return out;
+}
+
+/// Each `float.certs` line of a fixture this run compared that dropped no
+/// block: printed and counted, as a stale `comp.xfail` line is.
+fn staleCerts(c: *const Certs, fixtures: []const Fixture) u32 {
+    var failed: u32 = 0;
+    for (fixtures) |f| {
+        const row = c.rows.get(f.rel) orelse continue;
+        for (row.certs, c.used[row.first..][0..row.certs.len]) |cert, used| {
+            if (used) continue;
+            failed += 1;
+            std.debug.print("STALE {s} {d} {t}: a float.certs line no block of this run needed\n", .{ f.rel, cert.unit, cert.side });
+        }
+    }
+    return failed;
 }
 
 /// `l` on one line: newlines and tabs as spaces, at most 300 bytes.

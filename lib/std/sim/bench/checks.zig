@@ -182,6 +182,8 @@ pub fn acStim(comptime rows: []const AcWant, x: *const [n_u]f64, card: *const D.
 
 /// `acDyn`'s term at each named slot and frequency, at the point.
 pub fn acDyn(comptime rows: []const AcDynWant, x: *const [n_u]f64, card: *const D.Model, inst: *D.Instance) void {
+    // Each frequency's `comptimePrint` costs a few thousand branches.
+    @setEvalBranchQuota(10000 * (rows.len + 1));
     inline for (rows) |r| {
         const ad = hub.acDynAt(hub.ix(r.row), hub.ix(r.col), 2.0 * std.math.pi * r.f_hz, x, card, inst);
         // The frequency as the directive's literal: `{d}`, or `{e}` past 2^53.

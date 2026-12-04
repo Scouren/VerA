@@ -14,6 +14,7 @@
 //! - `pub fn read(s: *Sema, b: *Block, tag: SysFn.Tag, first: usize, args: []const Inst.Ref, src: Inst.Ref) Allocator.Error!Value`
 //! - `pub fn simparamStr(s: *Sema, b: *Block, args: []const Inst.Ref) Allocator.Error!?Value`
 //! - `pub fn finish(s: *Sema, air: *const Air) Allocator.Error!void`: `Device.name` and `Device.str_caps`
+//! - `pub fn slotType(b: *Block, r: Inst.Ref) ?Sema.Ty`
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -273,10 +274,10 @@ pub fn concat(s: *Sema, b: *Block, i: Inst.Index, src: Inst.Ref) Allocator.Error
         const x = decl.payloadOf(vir, Inst.Bin, i);
         if (try decl.foldRef(s, b.unit, x.lhs)) |n| {
             copies = n.asIntExact() orelse return fail(s, b, src, "a replication constant shall be a finite integer after conversion");
-            if (copies < 0) return fail(s, b, src, "a replication constant shall be non-negative");
+            if (copies < 0) return fail(s, b, src, try std.fmt.allocPrint(s.arena, "a replication constant shall be non-negative, got {d}", .{copies}));
         } else {
             const n = try expr.lower(s, b, x.lhs);
-            if (n.ty != .integer) return fail(s, b, src, "a nonconstant replication multiplier shall be of integral type");
+            if (n.ty != .integer) return fail(s, b, src, try std.fmt.allocPrint(s.arena, "a nonconstant replication multiplier shall be of integral type, got {t}", .{n.ty}));
             count = n.ref;
         }
         list = x.rhs.toIndex() orelse return expr.poison;
@@ -372,7 +373,7 @@ pub fn read(s: *Sema, b: *Block, tag: SysFn.Tag, first: usize, args: []const Ins
         try ops.append(s.arena, v.ref);
     }
     const r = try expr.call(s, b, @backingInt(tag), .integer, ops.items);
-    try @import("syscall.zig").fileRow(s, tag, r);
+    try @import("syscall.zig").fileRow(s, b, tag, r);
     for (args, 0..) |a, k| {
         if (!(k == first or (many and k > first)) or a == .none) continue;
         const ty = slotType(b, a) orelse .real;
@@ -523,7 +524,7 @@ fn badScanCode(fmt: []const u8) ?u8 {
 }
 
 /// The type of the variable (or array element) `r` names, or null.
-fn slotType(b: *Block, r: Inst.Ref) ?Sema.Ty {
+pub fn slotType(b: *Block, r: Inst.Ref) ?Sema.Ty {
     const vir = b.unit.vir;
     var at = r;
     for (0..64) |_| {

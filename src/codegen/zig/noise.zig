@@ -111,8 +111,7 @@ pub fn plan(dg: *DeclGen) Error!void {
     try tables.ensureTotalCapacity(dg.arena, d.noise.len);
     for (d.noise.items(.kind), d.noise.items(.call), 0..) |kind, call, i| {
         if (kind != .table and kind != .table_log) continue;
-        const t = (try foldTable(dg, call, kind == .table_log)) orelse
-            return dg.fail("a §4.6.4.3/.4 noise table whose knots are not constant or model parameters", .{});
+        const t = try foldTable(dg, call, kind == .table_log);
         table_idx[i] = @intCast(tables.items.len);
         tables.appendAssumeCapacity(t);
     }
@@ -124,30 +123,23 @@ pub fn plan(dg: *DeclGen) Error!void {
     @memset(any_reach, false);
     var noise_rows: std.ArrayList(Row) = .empty;
     var ac_rows: std.ArrayList(Row) = .empty;
-    for (d.noise.items(.call), d.noise.items(.kind), 0..) |call, kind, gi| {
-        const reach = try reachOf(dg.arena, dg.air.*, call);
-        for (any_reach, reach) |*a, r| a.* = a.* or r;
-        for (d.contributions.items(.resist), 0..) |slot, k| {
-            if (!dg.live.assigned[@backingInt(slot)]) continue;
+    const reaches = try dg.arena.alloc([]const bool, d.noise.len);
+    for (d.noise.items(.call), reaches) |call, *reach| {
+        reach.* = try reachOf(dg.arena, dg.air.*, call);
+        for (any_reach, reach.*) |*a, r| a.* = a.* or r;
+    }
+    // Contribution order first, then source order: the old `plan/noise.zig`'s
+    // row order, which `noise_gens` indices name.
+    for (d.contributions.items(.resist), 0..) |slot, k| {
+        if (!dg.live.assigned[@backingInt(slot)]) continue;
+        const c = d.contributions.get(k);
+        const p = placeOf(dg, @intCast(k), c) orelse continue;
+        for (d.noise.items(.kind), reaches, 0..) |kind, reach, gi| {
             if (!reach[@backingInt(slot)]) continue;
-            const c = d.contributions.get(k);
-            const p = placeOf(dg, @intCast(k), c) orelse continue;
             const row: Row = .{ .gen = @intCast(gi), .contrib = @intCast(k), .row = p.row, .col = p.col, .neg = c.access == .potential };
             if (kind == .ac_stim) try ac_rows.append(dg.arena, row) else try noise_rows.append(dg.arena, row);
         }
     }
-    // §4.6.4 rows in contribution order, generators in call order within
-    // one (old `plan/noise.zig` walks contributions outermost), so
-    // `noise_gens` lists what a branch stamps together.
-    // ponytail: call order stands in for old's first-appearance order inside
-    // one contribution; they differ only for `I <+ n2 + n1` with n1 called first.
-    const by_contrib = struct {
-        fn lt(_: void, a: Row, b: Row) bool {
-            return a.contrib < b.contrib;
-        }
-    }.lt;
-    std.sort.block(Row, noise_rows.items, {}, by_contrib);
-    std.sort.block(Row, ac_rows.items, {}, by_contrib);
     dg.noise_rows = noise_rows.items;
     dg.ac_rows = ac_rows.items;
 
@@ -285,10 +277,9 @@ pub fn genReturn(dg: *DeclGen, f: *Function) Error!void {
 /// §4.6.4/§4.6.3 `noise_tables`, `noiseTablePoints` (when any knot reads a
 /// `Model` parameter), `noise_gens` and `ac_gens`: `plan`'s rows placed on
 /// a branch, every thermal/flicker/table kind to `noise_gens`, every
-/// `ac_stim` to `ac_gens`. `source` is §4.6.4.6's generator identity (one
-/// call is one generator), renamed densely in row order as old
-/// `plan/noise.zig` does; a host that only sums independent PSDs never
-/// reads it.
+/// `ac_stim` to `ac_gens`. `source` is `Device.noise`'s own row index: one
+/// call is one generator (§4.6.4.6), so it is already dense and unique; a
+/// host that only sums independent PSDs never reads it.
 pub fn genTables(dg: *DeclGen, w: *std.Io.Writer) Error!void {
     const d = dg.device;
     if (d.noise.len == 0) return;
@@ -305,14 +296,16 @@ pub fn genTables(dg: *DeclGen, w: *std.Io.Writer) Error!void {
     if (hasCardKnots(dg)) try genNoiseTablePoints(dg, w);
 
     try dg.print(w, "\n/// §4.6.4 the noise generators `noisePsd` prices.\npub const noise_gens = [_]contract.NoiseGen(Self){{\n", .{});
-    const source = try dg.arena.alloc(u32, d.noise.len);
-    @memset(source, std.math.maxInt(u32));
-    var sources: u32 = 0;
+    // §4.6.4.6 a row's `source` (its correlation identity) numbers the
+    // sources in the order the rows first use them (the old numbering).
+    const ordinal = try dg.arena.alloc(?u16, d.noise.len);
+    @memset(ordinal, null);
+    var next: u16 = 0;
+    for (dg.noise_rows) |r| if (ordinal[r.gen] == null) {
+        ordinal[r.gen] = next;
+        next += 1;
+    };
     for (dg.noise_rows) |r| {
-        if (source[r.gen] == std.math.maxInt(u32)) {
-            source[r.gen] = sources;
-            sources += 1;
-        }
         const kind = switch (d.noise.items(.kind)[r.gen]) {
             .thermal => "thermal",
             .flicker => "flicker",
@@ -320,7 +313,7 @@ pub fn genTables(dg: *DeclGen, w: *std.Io.Writer) Error!void {
             .ac_stim => unreachable, // `plan` never routes `ac_stim` here
         };
         const name = dg.ip.stringToSlice(d.noise.items(.name)[r.gen]);
-        try dg.print(w, "    .{{ .row = {d}, .col = {d}, .kind = .{s}, .source = {d}, .table = ", .{ r.row, r.col, kind, source[r.gen] });
+        try dg.print(w, "    .{{ .row = {d}, .col = {d}, .kind = .{s}, .source = {d}, .table = ", .{ r.row, r.col, kind, ordinal[r.gen].? });
         if (dg.noise_table_idx[r.gen]) |ti| try dg.print(w, "{d}", .{ti}) else try dg.print(w, "null", .{});
         try dg.print(w, ", .name = \"{f}\" }},\n", .{std.zig.fmtString(name)});
     }
@@ -841,21 +834,23 @@ fn knotExpr(dg: *DeclGen, w: *std.Io.Writer, ref: Ref, reads_model: *bool, depth
 /// §4.6.4.3/.4 `noise_table`/`noise_table_log`'s call: `count, f0, p0, ...`
 /// (`src/Sema/op.zig`'s own shape), defaults sorted ascending by frequency.
 /// Accepts literal knots and `Model`-parameter knots (array parameters or
-/// patterns of scalar parameters); returns null if any knot moves with the
-/// solve.
-fn foldTable(dg: *DeclGen, call: Air.Inst.Index, log: bool) Error!?Table {
-    const flat = foldCount(dg, argRef(dg, call, 0) orelse return null) orelse return null;
+/// patterns of scalar parameters); refuses (E0519) a table with a knot that
+/// moves with the solve or one the old planner refused.
+fn foldTable(dg: *DeclGen, call: Air.Inst.Index, log: bool) Error!Table {
+    const flat = foldCount(dg, argRef(dg, call, 0) orelse return noVector(dg, call)) orelse return noVector(dg, call);
     assert(flat % 2 == 0); // one frequency, one power per knot
     const count = flat / 2;
+    if (count == 0) return noVector(dg, call);
     const pts = try dg.arena.alloc([2]f64, count);
     const refs = try dg.arena.alloc([2]Ref, count);
     var is_param = false;
     for (0..count) |k| {
-        const fr = argRef(dg, call, 1 + k * 2) orelse return null;
-        const pr = argRef(dg, call, 2 + k * 2) orelse return null;
-        const f = knotDefault(dg, fr, &is_param, 0) orelse return null;
-        const p = knotDefault(dg, pr, &is_param, 0) orelse return null;
-        pts[k] = .{ f, p };
+        const fr = argRef(dg, call, 1 + k * 2) orelse return noVector(dg, call);
+        const pr = argRef(dg, call, 2 + k * 2) orelse return noVector(dg, call);
+        const f = knotDefault(dg, fr, &is_param, 0);
+        const p = knotDefault(dg, pr, &is_param, 0);
+        if (f == null or p == null) return dg.failCode(.E0519, call, "the table has no value at compile time: a knot is computed during the solve, and 4.6.4.3's input is a vector, a file or a parameter", .{});
+        pts[k] = .{ f.?, p.? };
         refs[k] = .{ fr, pr };
     }
     std.mem.sort([2]f64, pts, {}, struct {
@@ -863,12 +858,26 @@ fn foldTable(dg: *DeclGen, call: Air.Inst.Index, log: bool) Error!?Table {
             return a[0] < b[0];
         }
     }.lt);
+    // The old `plan/noise.zig` `foldTable`'s checks, in its order and words.
+    for (pts, 0..) |p, k| {
+        if (!(p[0] > 0) or !std.math.isFinite(p[0])) return dg.failCode(.E0519, call, "frequency {d} is not a positive number of hertz", .{p[0]});
+        if (!(p[1] >= 0) or !std.math.isFinite(p[1])) return dg.failCode(.E0519, call, "power {d} is not a non-negative spectral density", .{p[1]});
+        // §4.6.4.4 interpolates log(power): log(0) is no point on its line.
+        if (log and p[1] == 0) return dg.failCode(.E0519, call, "noise_table_log interpolates log(power), so a zero power at {d} Hz has no logarithm", .{p[0]});
+        if (k != 0 and pts[k - 1][0] == p[0]) return dg.failCode(.E0519, call, "frequency {d} Hz appears twice, and LRM 4.6.4.3 requires each frequency value to be unique", .{p[0]});
+    }
+    for (pts[1..], pts[0 .. pts.len - 1]) |p, q| assert(q[0] < p[0]);
     return .{
         .interp = if (log) .log else .linear,
         .points = pts,
         .refs = refs,
         .parametric = is_param,
     };
+}
+
+/// §4.6.4.3 E0519: the table argument is no vector of pairs.
+fn noVector(dg: *DeclGen, call: Air.Inst.Index) Error {
+    return dg.failCode(.E0519, call, "the argument is not a vector of (frequency, power) pairs", .{});
 }
 
 /// Emits `noiseTablePoints(model)`: every §4.6.4.3/.4 table's knots at the

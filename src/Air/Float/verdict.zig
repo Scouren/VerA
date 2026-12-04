@@ -78,6 +78,20 @@ const Slice = struct {
             const tag = tags[i];
             const data = datas[i];
             if (tag != .alloc and s.air.typeOfIndex(s.ip, inst) != .none and !s.f.finite(i)) return ref;
+            // The control around `i`, pushed before its operands so they pop
+            // first: a member's value is examined before the conditions
+            // around it, as the old `firstNotFinite` did. Each stamp stops
+            // the climb where an earlier member's climb went on.
+            var p = s.tree.parent[i];
+            while (p != none and s.around[p] != s.gen) : (p = s.tree.parent[p]) {
+                s.around[p] = s.gen;
+                switch (tags[p]) {
+                    .cond_br => try s.stack.append(s.arena, datas[p].pl_op.operand),
+                    .loop => try s.pushConds(@fromBackingInt(p), 0),
+                    .block => {},
+                    else => unreachable, // else: `buildTree` makes a parent only of a block, loop or cond_br
+                }
+            }
             switch (tag) {
                 .load => try s.pushUsers(@backingInt(data.un_op.toIndex().?)),
                 .block => try s.pushUsers(i),
@@ -99,18 +113,6 @@ const Slice = struct {
                     .bin_op => try s.stack.appendSlice(s.arena, &.{ data.bin_op.lhs, data.bin_op.rhs }),
                     .pl_op, .ty_pl, .ty, .ty_index, .br, .repeat => unreachable, // each has its prong above; control is never a member
                 },
-            }
-            // The control around `i`: each stamp stops the climb where an
-            // earlier member's climb went on.
-            var p = s.tree.parent[i];
-            while (p != none and s.around[p] != s.gen) : (p = s.tree.parent[p]) {
-                s.around[p] = s.gen;
-                switch (tags[p]) {
-                    .cond_br => try s.stack.append(s.arena, datas[p].pl_op.operand),
-                    .loop => try s.pushConds(@fromBackingInt(p), 0),
-                    .block => {},
-                    else => unreachable, // else: `buildTree` makes a parent only of a block, loop or cond_br
-                }
             }
         }
         return null;
@@ -147,6 +149,9 @@ const Who = struct {
     ip: *const InternPool,
     in: Float.Input,
     f: *const Float,
+    /// The nesting `unboundedLeaf` follows a variable through; null where
+    /// no walk built one (a domain report), which stops at a `load`.
+    tree: ?Tree = null,
     ref: Inst.Ref,
 
     pub fn format(who: Who, w: *std.Io.Writer) std.Io.Writer.Error!void {
@@ -173,10 +178,10 @@ const Who = struct {
                 return w.writeAll("the result of a call");
             },
             else => { // else: a computed value, named by its leaf
-                const leaf = unboundedLeaf(who.air, who.f, inst) orelse return w.writeAll("a computed expression");
+                const leaf = unboundedLeaf(who.air, who.f, who.tree, inst) orelse return w.writeAll("a computed expression");
                 try w.writeAll("an expression of ");
                 // A leaf is an `arg` or a `probe`, so this recursion is one deep.
-                return (Who{ .air = who.air, .ip = who.ip, .in = who.in, .f = who.f, .ref = .fromIndex(leaf) }).format(w);
+                return (Who{ .air = who.air, .ip = who.ip, .in = who.in, .f = who.f, .tree = who.tree, .ref = .fromIndex(leaf) }).format(w);
             },
         }
     }
@@ -248,7 +253,7 @@ pub fn rate(gpa: Allocator, arena: Allocator, air: Air, ip: *const InternPool, i
         const culprit = try s.firstNotFinite();
         mode.* = if (culprit == null and f.error_count == 0) .optimized else .strict;
         if (mode.* == .optimized) try appendBox(arena, &guards, air, f, leaves.items);
-        if (culprit) |c| if (f.error_count == 0) try warnNotFinite(wip, air, ip, in, f, u, root, c);
+        if (culprit) |c| if (f.error_count == 0) try warnNotFinite(wip, air, ip, in, f, tree, u, root, c);
     }
     f.verdict.guard_start[in.roots.len] = @intCast(guards.items.len);
     f.verdict.guards = try gpa.dupe(Float.Guard, guards.items);
@@ -398,8 +403,10 @@ fn refLoc(air: Air, in: Float.Input, ref: Inst.Ref) Diag.Loc {
 /// W0650: a root that is not provably finite. Legal, but it compiles
 /// `.strict`, which costs reassociation, fusion and vectorisation, so it
 /// names the value that broke the proof and the way to constrain it.
-fn warnNotFinite(wip: *Diag.Wip, air: Air, ip: *const InternPool, in: Float.Input, f: *const Float, unit: usize, root: Float.Root, culprit: Inst.Ref) Allocator.Error!void {
+fn warnNotFinite(wip: *Diag.Wip, air: Air, ip: *const InternPool, in: Float.Input, f: *const Float, tree: Tree, unit: usize, root: Float.Root, culprit: Inst.Ref) Allocator.Error!void {
     if (!wip.enabled(.W0650)) return;
+    // The old side's contract: the value named is one the proof lost.
+    if (culprit.toIndex()) |i| assert(!f.finite(@backingInt(i)));
     assert(f.error_count == 0); // a rejected model warns nothing
     // A caller that locates instructions (research/airpasses.md §0's bug
     // class) must locate and name its roots too: `codegen.floatRoots`
@@ -409,7 +416,7 @@ fn warnNotFinite(wip: *Diag.Wip, air: Air, ip: *const InternPool, in: Float.Inpu
     if (in.locs.len != 0) assert(root.name.len != 0);
     var b = wip.build(.proof, .W0650, root.loc);
     b.msg("unit {d} — {s} — compiles with @setFloatMode(.strict)", .{ unit, root.name });
-    const who: Who = .{ .air = air, .ip = ip, .in = in, .f = f, .ref = culprit };
+    const who: Who = .{ .air = air, .ip = ip, .in = in, .f = f, .tree = tree, .ref = culprit };
     const def = refLoc(air, in, culprit);
     if (!def.isNone()) b.label(def, "{f} is not provably finite", .{who}) else b.point("{f} is not provably finite", .{who});
     if (culprit.toIndex()) |i| switch (air.instructions.items(.tag)[@backingInt(i)]) {
@@ -438,10 +445,10 @@ fn warnNotFinite(wip: *Diag.Wip, air: Air, ip: *const InternPool, in: Float.Inpu
 /// held/initial-condition choice to a `select`, e.g. the capacitor
 /// `idt(I(p,n)/c, ic)`, so a `.pl_op` dead end here named the division's
 /// unbounded divisor "a computed expression" instead of recursing to it).
-/// `call` is left a dead end: without T2's callee facts, descending into
-/// every argument would misname a call whose own range does not depend on
-/// them (`sin`, `$vt`).
-fn unboundedLeaf(air: Air, f: *const Float, root: Inst.Index) ?Inst.Index {
+/// A `load` follows the write that reaches it (`reaching`) and a `call` its
+/// arguments, as the old SSA search walked through a variable and a call's
+/// operands (`src/prove/message.zig` `unboundedLeaf`, `Prover.operands`).
+fn unboundedLeaf(air: Air, f: *const Float, tree: ?Tree, root: Inst.Index) ?Inst.Index {
     var stack: [leaf_stack_max]Inst.Index = undefined;
     stack[0] = root;
     var n: usize = 1;
@@ -455,8 +462,17 @@ fn unboundedLeaf(air: Air, f: *const Float, root: Inst.Index) ?Inst.Index {
             if (!f.iv[i].bounded()) return stack[n];
             continue;
         }
-        const ops: [3]Inst.Ref = switch (Air.tag_info.getPtrConst(tag).class) {
-            .un_op => if (tag == .load) .{ .none, .none, .none } else .{ data.un_op, .none, .none },
+        if (tag == .call) {
+            // The old IR's `operands` of a call: every argument.
+            const x = air.extraData(Air.Call, data.ty_pl.payload);
+            for (air.extra[x.end..][0..x.data.args_len]) |a| if ((@as(Inst.Ref, @fromBackingInt(a))).toIndex()) |oi| if (n < stack.len) {
+                stack[n] = oi;
+                n += 1;
+            };
+            continue;
+        }
+        const ops: [3]Inst.Ref = if (tag == .load) .{ reaching(air, tree, @intCast(i), data.un_op), .none, .none } else switch (Air.tag_info.getPtrConst(tag).class) {
+            .un_op => .{ data.un_op, .none, .none },
             .bin_op => .{ data.bin_op.lhs, data.bin_op.rhs, .none },
             .pl_op => if (tag == .select or tag == .store) blk: {
                 const bin = air.extraData(Air.Bin, data.pl_op.payload).data;
@@ -471,4 +487,25 @@ fn unboundedLeaf(air: Air, f: *const Float, root: Inst.Index) ?Inst.Index {
     }
     assert(n == 0 or budget == 0); // the slice ran out, or the budget did
     return null;
+}
+
+/// The value a `load` of `slot` at instruction `at` reads when one write
+/// reaches it, the old IR's SSA value: the last `assign` to the slot before
+/// `at`, when it stands in `at`'s own body or one around it. A write under
+/// a branch or a loop `at` is outside of is the old IR's phi: `.none`.
+fn reaching(air: Air, tree: ?Tree, at: u32, slot: Inst.Ref) Inst.Ref {
+    const t = tree orelse return .none;
+    const s = @backingInt(slot.toIndex() orelse return .none);
+    var last: u32 = none;
+    for (t.users[t.off[s]..t.off[s + 1]]) |a| {
+        if (a < at and (last == none or a > last)) last = a;
+    }
+    if (last == none) return .none;
+    var p = t.parent[at];
+    for (0..Air.nesting_max + 2) |_| {
+        if (p == t.parent[last]) return air.instructions.items(.data)[last].bin_op.rhs;
+        if (p == none) return .none;
+        p = t.parent[p];
+    }
+    unreachable; // a body nests at most `Air.nesting_max` deep
 }

@@ -10,6 +10,7 @@
 //! Contents:
 //! - `pub const Scratch = enum`
 //! - `pub fn check(s: *Sema, unit: *Unit) Allocator.Error!void`
+//! - `pub fn declMeta(s: *Sema) Allocator.Error!void`
 //! - `pub fn readsParam(vir: *const Vir, b: Vir.Body) bool`
 //! - `pub fn scratch(s: *Sema, unit: *Unit, attrs: Vir.List(Inst.Attr), src: Inst.Ref) Allocator.Error!Scratch`
 
@@ -17,6 +18,8 @@ const std = @import("std");
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
 const vams = @import("vams");
+const InternPool = @import("intern_pool");
+const Air = @import("air");
 const Sema = @import("../Sema.zig");
 const decl = @import("decl.zig");
 const Vir = vams.Vir;
@@ -33,19 +36,49 @@ pub fn check(s: *Sema, unit: *Unit) Allocator.Error!void {
     const vir = unit.vir;
     for ([_]Vir.Body{ unit.module.ports, unit.module.params, unit.module.body }) |body| for (vir.body(body)) |i| {
         const tag = vir.instructions.items(.tag)[@backingInt(i)];
-        const attrs: Vir.List(Inst.Attr) = switch (tag) {
-            .variable => decl.payloadOf(vir, Inst.Variable, i).attrs,
-            .param => decl.payloadOf(vir, Inst.Param, i).attrs,
-            .net => decl.payloadOf(vir, Inst.Net, i).attrs,
-            .io => decl.payloadOf(vir, Inst.Io, i).attrs,
-            .instance => decl.payloadOf(vir, Inst.Instance, i).attrs,
-            else => continue, // else: carries no attributes
-        };
+        const attrs = attrsOf(vir, i);
         for (vir.list(Inst.Attr, attrs), 0..) |a, k| {
             const name = vir.string(a.name);
-            if (std.mem.eql(u8, name, "vera_scratch") and tag != .variable) try s.fail(.E0535, unit.file, i.toRef(), "", .{});
+            if (std.mem.eql(u8, name, "vera_scratch") and tag != .variable) try s.failRule(.{ .part = .{ .attr = @intCast(k) } }, .E0535, unit.file, i.toRef(), "", .{});
             try judge(s, unit, name, a.value, i.toRef(), @intCast(k));
         }
+    };
+}
+
+/// §2.9.2 the root module's `desc` and `units` into `Device.decl_meta`
+/// (the old `collectDeclMeta`): its parameters, variables, ports, then nets,
+/// one row per name whose declarations carry either; the last spec in the
+/// source wins (§2.9), a net has no `units`, and a named block's locals are
+/// not the module's (§3.2.1, §3.4.3).
+pub fn declMeta(s: *Sema) Allocator.Error!void {
+    const unit = &s.units.items[0];
+    const vir = unit.vir;
+    const ip = &s.zcu.intern_pool;
+    const Kind = Air.Device.DeclMeta.Kind;
+    var seen: std.StringHashMapUnmanaged(void) = .empty;
+    const order = [_]struct { kind: Kind, tag: Inst.Tag }{ .{ .kind = .parameter, .tag = .param }, .{ .kind = .variable, .tag = .variable }, .{ .kind = .net, .tag = .io }, .{ .kind = .net, .tag = .net } };
+    for (order) |o| for ([_]Vir.Body{ unit.module.ports, unit.module.params, unit.module.body }) |body| for (vir.body(body)) |i| {
+        if (vir.instructions.items(.tag)[@backingInt(i)] != o.tag) continue;
+        const name = vir.string(decl.nameOf(vir, i));
+        if (o.kind == .net and (try seen.getOrPut(s.arena, name)).found_existing) continue;
+        // ponytail: every declaration rescanned per name; a map by name when
+        // a module declares thousands.
+        var desc: ?Inst.Attr = null;
+        var units: ?Inst.Attr = null;
+        for ([_]Vir.Body{ unit.module.ports, unit.module.params, unit.module.body }) |b2| for (vir.body(b2)) |j| {
+            const tag = vir.instructions.items(.tag)[@backingInt(j)];
+            const same = if (o.kind == .net) tag == .io or tag == .net else j == i;
+            assert(!same or tag != .instance);
+            if (!same or !std.mem.eql(u8, vir.string(decl.nameOf(vir, j)), name)) continue;
+            for (vir.list(Inst.Attr, attrsOf(vir, j))) |a| {
+                if (std.mem.eql(u8, vir.string(a.name), "desc")) desc = a;
+                if (std.mem.eql(u8, vir.string(a.name), "units")) units = a;
+            }
+        };
+        const d = try metaString(s, unit, desc);
+        const u = if (o.kind == .net) .empty else try metaString(s, unit, units);
+        if (d == .empty and u == .empty) continue;
+        try s.device.decl_meta.append(s.gpa, .{ .kind = o.kind, .name = try ip.getString(s.gpa, name), .desc = d, .units = u });
     };
 }
 
@@ -84,6 +117,31 @@ pub fn scratch(s: *Sema, unit: *Unit, attrs: Vir.List(Inst.Attr), src: Inst.Ref)
 }
 
 // ---- private ----
+
+/// The §2.9 attribute specs prefixing declaration or instance `i`; empty
+/// for any other instruction.
+fn attrsOf(vir: *const Vir, i: Inst.Index) Vir.List(Inst.Attr) {
+    return switch (vir.instructions.items(.tag)[@backingInt(i)]) {
+        .variable => decl.payloadOf(vir, Inst.Variable, i).attrs,
+        .param => decl.payloadOf(vir, Inst.Param, i).attrs,
+        .net => decl.payloadOf(vir, Inst.Net, i).attrs,
+        .io => decl.payloadOf(vir, Inst.Io, i).attrs,
+        .instance => decl.payloadOf(vir, Inst.Instance, i).attrs,
+        .genvar, .event => decl.payloadOf(vir, Inst.Name, i).attrs,
+        else => .empty, // else: carries no attributes
+    };
+}
+
+/// The interned string spec `a` folds to; `.empty` when absent, valueless
+/// or no string (E0358, `judge`'s, already refused that).
+fn metaString(s: *Sema, unit: *Unit, a: ?Inst.Attr) Allocator.Error!InternPool.String {
+    const spec = a orelse return .empty;
+    if (spec.value.len == 0) return .empty;
+    return switch ((try decl.foldBody(s, unit, spec.value)) orelse return .empty) {
+        .str => |t| s.zcu.intern_pool.getString(s.gpa, t),
+        else => .empty, // else: not a string
+    };
+}
 
 /// §2.9 one spec: a value folds (E0357); §2.9.2 fixes four names' values,
 /// with a "must" each (E0358); every other name has no stated domain.

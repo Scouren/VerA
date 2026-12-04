@@ -72,9 +72,10 @@ pub fn writeRunner(w: *std.Io.Writer, title: []const u8, bench: *const Bench, fa
         \\/// kernels' §4.3.2 report stays quiet (`zDomain`).
         \\pub var vera_domain_muted: bool = false;
         \\pub const veraDiag = bench.veraDiag;
+        \\pub const vera_kernels: @import("std_kernels").Options = .{{ .report_domain = {} }};
         \\pub const main = bench.main;
         \\pub const vera_bench: bench.Config =
-    , .{facts_.validate_contract});
+    , .{ facts_.validate_contract, facts_.report_domain });
     try literal(w, cfg);
     try w.writeAll(";\n");
 }

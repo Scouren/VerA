@@ -53,7 +53,7 @@ const Digital = struct {
                 try s.fail(.E0708, file, src, "`{s}` in {s}, the digital context", .{ if (final) "final_step" else "initial_step", d.where });
             },
             .call => if (func.calleeOf(vir, i)) |f| if (decl.payloadOf(vir, Inst.Function, f).flags.analog)
-                try s.fail(.E0430, file, src, "`{s}`: an analog function shall only be called from an analog block or from another analog function", .{vir.string(decl.payloadOf(vir, Inst.Function, f).name)}),
+                try s.failRule(.{ .note = "an analog function shall only be called from an analog block or from another analog function" }, .E0430, file, src, "`{s}`", .{vir.string(decl.payloadOf(vir, Inst.Function, f).name)}),
             .contrib, .contrib_indirect => try s.fail(.E0435, file, src, "contributed from {s}", .{d.where}),
             // A.6.2: a blocking, nonblocking or procedural `assign`/`deassign`
             // writes a `variable_lvalue`; only `force`/`release` take a net.
@@ -69,7 +69,15 @@ const Digital = struct {
                 const c = decl.payloadOf(vir, Inst.SysCall, i);
                 const name = vir.string(c.name);
                 const args = vir.list(Inst.Ref, c.args);
-                if (analogOnly(name)) try s.fail(.E0821, file, src, "`{s}` in {s}", .{ name, d.where });
+                if (analogOnly(name)) {
+                    try s.fail(.E0821, file, src, "`{s}` in {s}", .{ name, d.where });
+                } else if (SysFn.Tag.fromName(name)) |t| switch (SysFn.get(t).family) {
+                    // §9.4.3 the pairing rule is the format text's, so it
+                    // holds in the digital context too (§9.4.7 adds %r).
+                    .display, .file_out => if (@import("format.zig").shortfall(vir, args)) |nh|
+                        try s.fail(.E0810, file, src, "the format string has {d} consuming format specifiers but {d} arguments follow it", .{ nh[0], nh[1] }),
+                    else => {}, // else: no format argument
+                };
                 if (std.mem.eql(u8, name, "absdelta")) {
                     try absdelta(s, unit, args, src);
                     for (args) |a| try digitalCalls(s, unit, a, 0);
@@ -171,7 +179,7 @@ const Initial = struct {
         const vir = unit.vir;
         if (vir.instructions.items(.tag)[@backingInt(i)] != .decl_ref or n.targets.contains(i)) return;
         const d = decl.canonical(vir, vir.instructions.items(.data)[@backingInt(i)].decl_tok.decl);
-        if (n.vars.contains(d)) try s.fail(.E0431, unit.file, i.toRef(), "`{s}` is assigned in the discrete context", .{vir.string(decl.nameOf(vir, d))});
+        if (n.vars.contains(d)) try s.fail(.E0431, unit.file, i.toRef(), "`{s}`", .{vir.string(decl.nameOf(vir, d))});
     }
 };
 
@@ -202,7 +210,7 @@ const Analog = struct {
 
     fn write(a: Analog, s: *Sema, unit: *Unit, lhs: Inst.Ref) Allocator.Error!void {
         const d = discrete.base(unit.vir, lhs) orelse return;
-        if (a.vars.contains(d)) try s.fail(.E0432, unit.file, lhs, "`{s}` is also assigned in the discrete context", .{unit.vir.string(decl.nameOf(unit.vir, d))});
+        if (a.vars.contains(d)) try s.fail(.E0432, unit.file, lhs, "`{s}`", .{unit.vir.string(decl.nameOf(unit.vir, d))});
     }
 };
 
@@ -213,13 +221,13 @@ pub fn check(s: *Sema, unit: *Unit) Allocator.Error!void {
     defer env.deinit();
     const top = unit.module.body;
     var free: Set = .empty;
-    try decl.eachItem(s, unit, &env, top, Pass{ .free = &free, .vars = undefined, .owned = undefined, .phase = .free }, 0);
+    try decl.eachItem(s, unit, &env, top, Pass{ .free = &free, .vars = undefined, .owned = undefined, .phase = .free }, .silent, 0);
     var owned: std.ArrayList(Inst.Index) = .empty;
-    try decl.eachItem(s, unit, &env, top, Pass{ .free = &free, .vars = undefined, .owned = &owned, .phase = .digital }, 0);
+    try decl.eachItem(s, unit, &env, top, Pass{ .free = &free, .vars = undefined, .owned = &owned, .phase = .digital }, .silent, 0);
     var vars: Set = .empty;
     for (owned.items) |d| if (unit.vir.instructions.items(.tag)[@backingInt(d)] == .variable) try vars.put(s.arena, d, {});
     if (vars.count() == 0) return;
-    try decl.eachItem(s, unit, &env, top, Pass{ .free = &free, .vars = &vars, .owned = &owned, .phase = .analog }, 0);
+    try decl.eachItem(s, unit, &env, top, Pass{ .free = &free, .vars = &vars, .owned = &owned, .phase = .analog }, .silent, 0);
 }
 
 // ---- private ----
@@ -227,6 +235,8 @@ pub fn check(s: *Sema, unit: *Unit) Allocator.Error!void {
 /// `body`'s instructions, and those of every body nested in one, each
 /// handed to `v.inst` (a body under an instruction `v.skips` is not).
 fn walk(s: *Sema, unit: *Unit, b: Vir.Body, v: anytype, depth: u32) Allocator.Error!void {
+    // One comptime field walk per payload type, every tag's.
+    @setEvalBranchQuota(4000);
     if (depth > depth_max) return;
     const vir = unit.vir;
     for (vir.body(b)) |i| {

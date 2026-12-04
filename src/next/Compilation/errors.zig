@@ -12,6 +12,7 @@
 //! - `pub fn bundle(comp: *Compilation) Allocator.Error!Diag`
 //! - `pub fn sources(comp: *Compilation) Allocator.Error![]const Diag.Source`
 //! - `pub fn relocate(out: vams.Preprocessor.Output, start: u32, end: u32) Diag.Loc`
+//! - `pub fn airLoc(comp: *Compilation, an: *const sema.Sema.Analysis, i: Air.Inst.Index) Diag.Loc`
 //! - `pub fn instLoc(out: vams.Preprocessor.Output, u: *const Compilation.Unit, src: Inst.Ref) Diag.Loc`
 
 const std = @import("std");
@@ -48,9 +49,13 @@ pub fn bundle(comp: *Compilation) Allocator.Error!Diag {
     // map files start at index 0.
     if (comp.libmap) |m| try m.report(&w, @fromBackingInt(pp_files + net_files));
     for (comp.units.items) |*u| {
-        if (u.tree.errors.len != 0) {
+        // The old parser's notices (W0252, W0251, W0253, W0259, W0149), an
+        // analog compile's only: the IEEE 1364 route models them all.
+        const notices = !comp.config.digital() and u.tree.notices.len != 0;
+        if (u.tree.errors.len != 0 or notices) {
             var pw: Diag.Wip = .init(comp.gpa);
             defer pw.deinit();
+            if (notices) try vams.Ast.parse_errors.reportNotices(&u.tree, &pw);
             try vams.Ast.parse_errors.report(&u.tree, &pw);
             var parsed = try pw.toOwnedBundle();
             defer parsed.deinit(comp.gpa);
@@ -65,7 +70,7 @@ pub fn bundle(comp: *Compilation) Allocator.Error!Diag {
     // lib/sim/digital stopped at its first refusal: the 1364 route reports
     // elaboration's first error and every warning.
     var refused = false;
-    for (zf.items(.code), zf.items(.file), zf.items(.src), zf.items(.message), zf.items(.rule), zf.items(.name), zf.items(.nums), zf.items(.part), zf.items(.note), zf.items(.help)) |code, file, src, message, rule, name, nums, part, note, help| {
+    for (zf.items(.code), zf.items(.file), zf.items(.src), zf.items(.message), zf.items(.rule), zf.items(.name), zf.items(.nums), zf.items(.part), zf.items(.note), zf.items(.help), zf.items(.suggest)) |code, file, src, message, rule, name, nums, part, note, help, suggest| {
         const u = &comp.units.items[@backingInt(file)];
         const is_error = @tagName(code)[0] == 'E';
         // The old `--emit-rtlil` parsed and never elaborated: no warning of elaboration's.
@@ -80,6 +85,17 @@ pub fn bundle(comp: *Compilation) Allocator.Error!Diag {
         } else {
             var b = w.build(.lower, code, loc);
             b.msg("{s}", .{ip.stringToSlice(message)});
+            // The old `suggestHere` came before the note under it.
+            if (suggest != .empty) {
+                // The rewrite replaces the report's whole token, even where
+                // the report points at its first byte (a contribution).
+                const text = ip.stringToSlice(suggest);
+                const fix: Diag.Loc = if (sema.locate.part(&u.tree, &u.vir, src, part)) |sp| whole: {
+                    const r = (sema.locate.Span{ .token = sp.token }).bytes(&u.tree);
+                    break :whole relocate(out, r.start, r.end);
+                } else loc;
+                b.suggest(.{ .loc = fix, .replacement = text }, "did you mean `{s}`?", .{text});
+            }
             if (note != .empty) b.note("{s}", .{ip.stringToSlice(note)});
             if (help != .empty) b.help("{s}", .{ip.stringToSlice(help)});
             try b.emit();
@@ -116,6 +132,13 @@ pub fn relocate(out: vams.Preprocessor.Output, start: u32, end: u32) Diag.Loc {
     const from = source(out, s.file, s.offset);
     const to = source(out, s.file, s.offset +| (@max(start, end) - start));
     return .{ .file = @fromBackingInt(@backingInt(s.file)), .start = from, .end = @max(from, to) };
+}
+
+/// Where Air instruction `i`'s diagnostic points: the expression Sema
+/// lowered it from (`Analysis.srcs`), or `.none`.
+pub fn airLoc(comp: *Compilation, an: *const sema.Sema.Analysis, i: @import("air").Inst.Index) Diag.Loc {
+    const at = an.srcs[@backingInt(i)];
+    return if (at.src == .none) .none else instLoc(comp.pp.output(), &comp.units.items[@backingInt(at.file)], at.src);
 }
 
 /// Where Vir instruction `src` of unit `u` was written, as the old

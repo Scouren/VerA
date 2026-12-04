@@ -34,7 +34,12 @@ const payloadOf = walk.payloadOf;
 /// What an instance elaborates: its module, the first paramset selected on
 /// the way (`Decl.none` for a module target), the module's given values and
 /// the last paramset level's §9.18 values (null for a module target).
-pub const Picked = struct { module: Zcu.Decl, paramset: Zcu.Decl, givens: walk.Run, base: ?Zcu.Hier, own: InternPool.Index = .none };
+/// `levels`: every paramset level, near to far (`Zcu.PsLevel`'s columns).
+pub const Picked = struct { module: Zcu.Decl, paramset: Zcu.Decl, givens: walk.Run, base: ?Zcu.Hier, own: InternPool.Index = .none, levels: []const Level = &.{} };
+
+/// One paramset level of a chain: the paramset, its parameters folded
+/// there, and its §9.18 values.
+pub const Level = struct { paramset: Zcu.Decl, params: InternPool.Index, hier: Zcu.Hier };
 
 /// §6.4.2's tie-breaking rules, in the clause's order.
 const TieRule = enum { un_overridden, ranged_locals, unconnected_ports };
@@ -55,13 +60,14 @@ pub fn resolve(s: *Sema, file: Zcu.File.Index, src: Inst.Ref, target: InternPool
     var own: InternPool.Index = .none;
     var base: ?Zcu.Hier = null;
     var prev: Zcu.Decl = .none;
+    var levels: std.ArrayList(Level) = .empty;
     // E.2.1: SPICE is case-insensitive, so a name no declaration spells
     // exactly names the netlist module it folds to.
     if (zcu.modules.get(name) == null and !try hasParamset(s, name)) name = try netlist.moduleNamed(s, name) orelse name;
     for (0..zcu.paramsets.items.len + 1) |_| {
         // Annex E: a user paramset shadows a shipped primitive of its name.
         if (zcu.modules.get(name)) |d| if (!zcu.isBuiltin(d) or !try hasParamset(s, name))
-            return .{ .module = d, .paramset = first, .givens = run, .base = base, .own = own };
+            return .{ .module = d, .paramset = first, .givens = run, .base = base, .own = own, .levels = levels.items };
         const level_dps = if (std.meta.eql(first, Zcu.Decl.none)) dps else &.{};
         const link: ?Zcu.Decl = if (std.meta.eql(first, Zcu.Decl.none)) null else prev;
         const ps = (try select(s, file, src, name, list.items[run.start..][0..run.len], level_dps, link)) orelse return null;
@@ -74,20 +80,31 @@ pub fn resolve(s: *Sema, file: Zcu.File.Index, src: Inst.Ref, target: InternPool
         try resolveOomrs(s, &env, vir, decl.body);
         try walk.applyGivens(s, &env, file, src, list.items[run.start..][0..run.len], false, decl.name);
         try defparam.applyDefparams(s, &env, level_dps, decl.name);
-        // D2-J is unplanned at a paramset level: no instance exists yet to key a row on.
+        // D2-J is unplanned at a paramset level (no instance exists yet to
+        // key a row on): a value read from a parameter folds to its default.
         env.hier = try walk.hierValues(s, &env, if (base) |*b| b else parent, list.items[run.start..][0..run.len], level_dps, file, src, null);
         base = env.hier;
-        // The first level's own parameters, kept for the instance's rows.
-        if (own == .none) {
-            for (env.positions.keys()) |param_inst| _ = try env.param(param_inst);
-            own = try zcu.intern_pool.get(s.gpa, .{ .aggregate = .{ .ty = .none, .elems = env.values.items } });
-        }
+        // Each level's own parameters, kept for the instance's rows.
+        for (env.positions.keys()) |param_inst| _ = try env.param(param_inst);
+        const folded = try zcu.intern_pool.get(s.gpa, .{ .aggregate = .{ .ty = .none, .elems = env.values.items } });
+        if (own == .none) own = folded;
+        try levels.append(s.arena, .{ .paramset = ps, .params = folded, .hier = env.hier });
         // §6.4.1 each `.name = expr ;` gives the next level a value.
         const start: u32 = @intCast(list.items.len);
         for (vir.body(decl.body)) |i| if (vir.instructions.items(.tag)[@backingInt(i)] == .ps_override) {
             const o = payloadOf(vir, Inst.Override, i);
             const v = try dist.fold(s, &env, ps.file, o.value) orelse if (try env.body(o.value)) |c| try env.intern(c) else InternPool.Index.undef;
-            try list.append(s.arena, .{ .name = try zcu.intern_pool.getString(s.gpa, vir.string(o.name)), .value = v, .stmt = i.toRef(), .stmt_file = ps.file });
+            // D2-J: a value reading a paramset parameter (`.$xposition = dx`)
+            // is lowered against that parameter's row at the module level.
+            const body = vir.body(o.value);
+            try list.append(s.arena, .{
+                .name = try zcu.intern_pool.getString(s.gpa, vir.string(o.name)),
+                .value = v,
+                .stmt = i.toRef(),
+                .stmt_file = ps.file,
+                .expr = if (body.len == 0) .none else body[body.len - 1].toRef(),
+                .reads_param = @import("attr.zig").readsParam(vir, o.value),
+            });
         };
         run = .{ .start = start, .len = @intCast(list.items.len - start) };
         name = try zcu.intern_pool.getString(s.gpa, vir.string(decl.module));
@@ -153,7 +170,7 @@ fn select(s: *Sema, file: Zcu.File.Index, src: Inst.Ref, name: InternPool.String
     }
     // "applied in order until a unique paramset has been selected".
     for ([_]TieRule{ .un_overridden, .ranged_locals, .unconnected_ports }) |rule|
-        if (live.items.len > 1) try tieBreak(s, file, src, givens, &live, rule);
+        if (live.items.len > 1) try tieBreak(s, file, src, givens, dps, &live, rule);
     if (live.items.len == 0) {
         try s.fail(.E0911, file, src, "`{s}`: no paramset named `{s}` admits these parameter values", .{ instanceName(s.zcu, file, src), shown });
         return null;
@@ -281,9 +298,37 @@ fn matches(env: *Env, v: Const, r: Inst.ValueRange) Allocator.Error!?bool {
     return above.isTrue() and below.isTrue();
 }
 
+/// §6.4.2 how many of a paramset's overridable parameters no value binds
+/// (the old `parameterBinding`): an ordered or named value that is there
+/// (an empty `.a()` binds nothing), a named one under an alias (§3.4.7),
+/// or a defparam.
+fn unOverridden(s: *Sema, vir: *const Vir, body: Vir.Body, givens: []const walk.Given, dps: []const defparam.Dp) Allocator.Error!i64 {
+    var env: Env = try .init(s.gpa, s.arena, &s.zcu.intern_pool, vir, &.{body});
+    defer env.deinit();
+    var bound: std.AutoHashMapUnmanaged(Inst.Index, void) = .empty;
+    var ordered: u32 = 0;
+    for (givens) |g| {
+        const p = if (g.name == .empty) ordered: {
+            defer ordered += 1;
+            var n: u32 = 0;
+            for (env.positions.keys()) |q| if (walk.isOverridable(vir, q)) {
+                if (n == ordered) break :ordered q;
+                n += 1;
+            };
+            continue;
+        } else env.named(s.zcu.intern_pool.stringToSlice(g.name)) orelse continue;
+        if (g.value != .none) try bound.put(s.arena, p, {});
+    }
+    for (dps) |dp| try bound.put(s.arena, env.named(dp.name) orelse continue, {});
+    var n: i64 = 0;
+    for (env.positions.keys()) |p| n += @intFromBool(walk.isOverridable(vir, p) and !bound.contains(p));
+    assert(n <= env.positions.count());
+    return n;
+}
+
 /// Applies one tie-breaking rule: scores each surviving candidate and keeps
 /// the minimum (a "greatest" rule negates its count).
-fn tieBreak(s: *Sema, file: Zcu.File.Index, src: Inst.Ref, givens: []const walk.Given, live: *std.ArrayList(Zcu.Decl), rule: TieRule) Allocator.Error!void {
+fn tieBreak(s: *Sema, file: Zcu.File.Index, src: Inst.Ref, givens: []const walk.Given, dps: []const defparam.Dp, live: *std.ArrayList(Zcu.Decl), rule: TieRule) Allocator.Error!void {
     assert(live.items.len <= s.zcu.paramsets.items.len);
     assert(live.items.len > 1);
     const zcu = s.zcu;
@@ -293,22 +338,7 @@ fn tieBreak(s: *Sema, file: Zcu.File.Index, src: Inst.Ref, givens: []const walk.
         const decl = payloadOf(vir, Inst.Paramset, zcu.declRow(ps).inst);
         score.* = switch (rule) {
             // "the fewest number of un-overridden parameters".
-            .un_overridden => blk: {
-                var n: i64 = 0;
-                var ordered: u32 = 0;
-                for (givens) |g| ordered += @intFromBool(g.name == .empty);
-                var k: u32 = 0;
-                for (vir.body(decl.body)) |p| {
-                    if (vir.instructions.items(.tag)[@backingInt(p)] != .param or !walk.isOverridable(vir, p)) continue;
-                    defer k += 1;
-                    const pn = vir.string(payloadOf(vir, Inst.Param, p).name);
-                    const given = k < ordered or for (givens) |g| {
-                        if (g.name != .empty and std.mem.eql(u8, zcu.intern_pool.stringToSlice(g.name), pn)) break true;
-                    } else false;
-                    n += @intFromBool(!given);
-                }
-                break :blk n;
-            },
+            .un_overridden => try unOverridden(s, vir, decl.body, givens, dps),
             // "the greatest number of local parameters with specified ranges".
             .ranged_locals => blk: {
                 var n: i64 = 0;

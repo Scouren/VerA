@@ -12,6 +12,7 @@
 //! Contents:
 //! - `pub fn genvarStore(vir: *const Vir, i: Inst.Index) ?Inst.Index`
 //! - `pub fn unroll(s: *Sema, b: *Block, init: Inst.Index, lp: ?Inst.Index) Allocator.Error!void`
+//! - `pub fn hasUnknown(vir: *const Vir, r: Inst.Ref, depth: u32) bool`
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -44,7 +45,7 @@ pub fn unroll(s: *Sema, b: *Block, init: Inst.Index, lp: ?Inst.Index) Allocator.
     const file = unit.file;
     const gv = genvarStore(vir, init).?;
     const name = vir.string(decl.nameOf(vir, gv));
-    const loop = decl.payloadOf(vir, Inst.Loop, lp orelse return s.fail(.E0313, file, init.toRef(), "`{s}` is a genvar: only an analog `for` assigns it", .{name}));
+    const loop = decl.payloadOf(vir, Inst.Loop, lp orelse return s.fail(.E0313, file, init.toRef(), "`{s}`", .{name}));
     const first = decl.payloadOf(vir, Inst.Bin, init);
     // §6.6.1 "Both the initialization and iteration assignments shall
     // assign to the same genvar".
@@ -78,8 +79,8 @@ pub fn unroll(s: *Sema, b: *Block, init: Inst.Index, lp: ?Inst.Index) Allocator.
         try @import("control.zig").body(s, &inner, loop.body);
         try b.insts.appendSlice(s.arena, inner.insts.items);
         const next = (try decl.foldRef(s, unit, step.?.rhs)) orelse
-            return s.fail(if (hasUnknown(vir, step.?.rhs, 0)) .E0486 else .E0419, file, init.toRef(), "the iteration of `{s}`", .{name});
-        v = next.asIntExact() orelse return s.fail(.E0419, file, init.toRef(), "the iteration of `{s}`", .{name});
+            return if (hasUnknown(vir, step.?.rhs, 0)) s.fail(.E0486, file, init.toRef(), "the iteration of `{s}`", .{name}) else s.fail(.E0419, file, init.toRef(), "", .{});
+        v = next.asIntExact() orelse return s.fail(.E0419, file, init.toRef(), "", .{});
     }
 }
 
@@ -91,7 +92,7 @@ fn bind(s: *Sema, b: *Block, gv: Inst.Index, v: i64) Allocator.Error!void {
 
 /// §6.6.1 "It shall be an error if any bit of the genvar is set to x or z":
 /// whether `r` holds a literal with an x, z or `?` digit.
-fn hasUnknown(vir: *const Vir, r: Inst.Ref, depth: u32) bool {
+pub fn hasUnknown(vir: *const Vir, r: Inst.Ref, depth: u32) bool {
     const i = r.toIndex() orelse return false;
     if (depth > 64) return false;
     if (vir.instructions.items(.tag)[@backingInt(i)] == .big_int)

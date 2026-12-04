@@ -22,6 +22,8 @@
 //! - `pub fn withoutRemarks(arena: Allocator, text: []const u8, rel: []const u8) ![]const u8`
 //! - `pub fn remarkTiebreak(arena: Allocator, old: Run, new: Run, rel: []const u8) !?[]const u8`
 //! - `pub fn written(arena: Allocator, io: Io, work: []const u8, skip: ?[]const u8) ![]const Run.File`
+//! - `pub const W0650 = struct`, `pub fn w0650Blocks(arena: Allocator, text: []const u8) ![]const W0650`
+//! - `pub const Cert = struct`, `pub fn dropCertified(arena: Allocator, old: *[]const u8, new: *[]const u8, certs: []const Cert, used: []bool) !void`
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -81,6 +83,90 @@ const Blocks = struct {
         return null;
     }
 };
+
+/// One W0650 block of a stream: the unit its headline names, and its bytes
+/// (headline through the line before its blank line).
+pub const W0650 = struct { unit: u32, text: []const u8 };
+
+/// A `float.certs` line of one fixture: `diff-float` certified that only
+/// `side` rates `unit` `.strict` (research/plan/diag-text.md Z3).
+pub const Cert = struct { unit: u32, side: Side };
+
+pub const Side = enum(u8) { old, new };
+
+const w0650_head = "warning[W0650]: ";
+
+/// Every W0650 block of `text`, in order (`unit N —` in the headline).
+pub fn w0650Blocks(arena: Allocator, text: []const u8) ![]const W0650 {
+    var out: std.ArrayList(W0650) = .empty;
+    var it: Blocks = .{ .text = text };
+    while (it.next()) |b| {
+        if (!std.mem.startsWith(u8, b, w0650_head)) continue;
+        const line = b[0 .. std.mem.findScalar(u8, b, '\n') orelse b.len];
+        // The last `: unit N`: the headline's message also says "unit is".
+        const at = std.mem.findLast(u8, line, ": unit ") orelse continue;
+        const digits = line[at + ": unit ".len ..];
+        const end = std.mem.findNone(u8, digits, "0123456789") orelse digits.len;
+        const unit = std.fmt.parseInt(u32, digits[0..end], 10) catch continue;
+        try out.append(arena, .{ .unit = unit, .text = b });
+    }
+    return out.items;
+}
+
+/// `old` and `new` without each W0650 block whose unit the other stream
+/// has no W0650 for, when `certs` holds that (unit, side); and, when a
+/// block went, without the warning count of either summary (`warning: N
+/// warning(s) emitted`, the `; N warning(s) emitted` tail). `used[k]` is
+/// set for each line of `certs` that dropped a block. A lone block with no
+/// certificate stays; a block for a unit both streams have is never touched.
+pub fn dropCertified(arena: Allocator, old: *[]const u8, new: *[]const u8, certs: []const Cert, used: []bool) !void {
+    assert(certs.len == used.len);
+    const blocks = [2][]const W0650{ try w0650Blocks(arena, old.*), try w0650Blocks(arena, new.*) };
+    var gone = [2]std.ArrayList([]const u8){ .empty, .empty };
+    for (blocks, 0..) |own, s| for (own) |b| {
+        const other = for (blocks[1 - s]) |o| {
+            if (o.unit == b.unit) break true;
+        } else false;
+        if (other) continue;
+        for (certs, used) |c, *u| if (c.unit == b.unit and @backingInt(c.side) == s) {
+            try gone[s].append(arena, b.text);
+            u.* = true;
+        };
+    };
+    if (gone[0].items.len + gone[1].items.len == 0) return;
+    for ([2]*[]const u8{ old, new }, gone) |stream, g| stream.* = try withoutBlocks(arena, stream.*, g.items);
+}
+
+/// `text` less each of `blocks` (slices of it) with its blank line, and
+/// less the summary's warning count.
+fn withoutBlocks(arena: Allocator, text: []const u8, blocks: []const []const u8) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    var at: usize = 0;
+    for (blocks) |b| {
+        const start = @intFromPtr(b.ptr) - @intFromPtr(text.ptr);
+        assert(start >= at and start + b.len <= text.len);
+        try out.appendSlice(arena, text[at..start]);
+        at = start + b.len;
+        if (std.mem.startsWith(u8, text[at..], "\n\n")) at += 2;
+    }
+    try out.appendSlice(arena, text[at..]);
+    // The summary's count: the whole `warning: N warning(s) emitted` line,
+    // or the `; N warning(s) emitted` tail of the error summary.
+    var lines: std.ArrayList(u8) = .empty;
+    var it = std.mem.splitScalar(u8, out.items, '\n');
+    var first = true;
+    while (it.next()) |line| {
+        const tail = "warning(s) emitted";
+        const keep: []const u8 = if (std.mem.endsWith(u8, line, tail) and std.mem.startsWith(u8, line, "warning: "))
+            ""
+        else if (std.mem.endsWith(u8, line, tail)) if (std.mem.findLast(u8, line, "; ")) |k| line[0..k] else line else line;
+        if (keep.len == 0 and line.len != 0) continue;
+        if (!first) try lines.append(arena, '\n');
+        first = false;
+        try lines.appendSlice(arena, keep);
+    }
+    return lines.items;
+}
 
 /// One headline's code, and whether it came after the run banner
 /// (`=== <name> ===`): a code the run printed is the run stage's,
@@ -548,4 +634,49 @@ test "buildFailed: the engine-bug marker is a failure, a clean run and a design 
 test "dropped: a missing note line is not the display phase's" {
     try std.testing.expect(dropped("a\nb\n", "a\n"));
     try std.testing.expect(!dropped("a\n   = note: n\n", "a\n"));
+}
+
+test "dropCertified: a lone block with a certificate goes, with the count" {
+    // Oracle: the streams written by hand.
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var old: []const u8 = "warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 1 — I(p,n) — x\n  -->  f.va:3:5\n\nwarning: 1 warning(s) emitted\n";
+    var new: []const u8 = "";
+    var used = [_]bool{false};
+    try dropCertified(a, &old, &new, &.{.{ .unit = 1, .side = .old }}, &used);
+    try std.testing.expectEqualStrings("", old);
+    try std.testing.expect(used[0]);
+    var e_old: []const u8 = "error[E0001]: x\n\nwarning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — V(a) — y\n\nerror: could not compile due to 1 previous error(s); 1 warning(s) emitted\n";
+    var e_new: []const u8 = "error[E0001]: x\n\nerror: could not compile due to 1 previous error(s)\n";
+    var used2 = [_]bool{false};
+    try dropCertified(a, &e_old, &e_new, &.{.{ .unit = 0, .side = .old }}, &used2);
+    try std.testing.expectEqualStrings(e_new, e_old);
+}
+
+test "dropCertified: without a certificate a lone block stays" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const text = "warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 2 — I(p,n) — x\n\nwarning: 1 warning(s) emitted\n";
+    var old: []const u8 = "";
+    var new: []const u8 = text;
+    var used = [_]bool{false};
+    // A certificate for another unit, and one for this unit on the other side.
+    try dropCertified(arena.allocator(), &old, &new, &.{.{ .unit = 2, .side = .old }}, &used);
+    try std.testing.expectEqualStrings(text, new);
+    try std.testing.expect(!used[0]);
+}
+
+test "dropCertified: a block both streams have stays, bytes equal" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const o = "warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,n) — x\n  | - a\n\nwarning: 1 warning(s) emitted\n";
+    const n = "warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,n) — x\n  | - b\n\nwarning: 1 warning(s) emitted\n";
+    var old: []const u8 = o;
+    var new: []const u8 = n;
+    var used = [_]bool{ false, false };
+    try dropCertified(arena.allocator(), &old, &new, &.{ .{ .unit = 0, .side = .old }, .{ .unit = 0, .side = .new } }, &used);
+    try std.testing.expectEqualStrings(o, old);
+    try std.testing.expectEqualStrings(n, new);
+    try std.testing.expect(!used[0] and !used[1]);
 }

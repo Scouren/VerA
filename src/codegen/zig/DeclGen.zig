@@ -11,13 +11,13 @@
 //!
 //! Contents:
 //! - fields `gpa`, `arena`, `air`, `ip`, `device`, `verdict`, `live`, `options`, `failure`
-//! - `pub const Options = struct { strict }`, `pub const Error = error{ OutOfMemory, CodegenFail }`
+//! - `pub const Options = codegen.Options`, `pub const Error = error{ OutOfMemory, CodegenFail }`
 //! - `pub fn genFile(dg: *DeclGen, w: *std.Io.Writer) Error!void`
 //! - `pub fn genReturn(dg: *DeclGen, f: *Function) Error!void`
 //! - `pub fn paramName(dg: *const DeclGen, k: u32) []const u8`
 //! - `pub fn nU(dg: *const DeclGen) u32`
 //! - `pub fn voltage(dg: *DeclGen, w: *std.Io.Writer, u: u32) Error!void`
-//! - `pub fn fail(dg: *DeclGen, comptime fmt: []const u8, args: anytype) Error`
+//! - `pub fn fail(dg: *DeclGen, comptime fmt: []const u8, args: anytype) Error`, `pub fn failCode`
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -35,6 +35,7 @@ const collapse = @import("collapse.zig");
 const state = @import("state.zig");
 const calls = @import("calls.zig");
 const say = @import("say.zig");
+const emit = @import("emit.zig");
 const status = @import("status.zig");
 const systf = @import("systf.zig");
 const random = @import("random.zig");
@@ -59,9 +60,15 @@ live: Liveness,
 options: Options,
 /// Why `generate` failed, once it has (`fail`).
 failure: ?[]const u8 = null,
+/// The catalogue code and instruction of that failure (`failCode`).
+failure_code: ?@import("vams").Diag.Code = null,
+failure_inst: ?Air.Inst.Index = null,
 /// Per parameter, its §9.19 `$param_given` bit in `Model.given__`, or
 /// `no_bit`: every parameter the body asks about or `derive` fills.
 given_bit: []u32 = &.{},
+/// §3.4.7 alias `k`'s bit in `Model.given__` is `alias_bit + k`: after
+/// every parameter's (the old device's order).
+alias_bit: u32 = 0,
 /// Every unknown's source spelling, `U`'s order: `nodes`, then the branch
 /// currents codegen mints (`stamps.unknowns`).
 u_names: []const []const u8 = &.{},
@@ -93,6 +100,15 @@ fused: []const array.Fused = &.{},
 /// of its body.
 say_sites: []const say.Site = &.{},
 say_live: Liveness = undefined,
+/// §9.4 the device performs its tasks (`emit.plan`): `say`'s body is the
+/// display body.
+says: bool = false,
+/// The display body runs once per `contract.SayPass` (`emit.gate`).
+passes: bool = false,
+/// The task calls an `analog initial` block makes (§5.2.1).
+init_calls: []const Air.Inst.Index = &.{},
+/// §9.4.1 the `$monitor`/`$fmonitor` calls, by latch.
+monitors: []const Air.Inst.Index = &.{},
 /// §4.6.4/§4.6.3 the noise generators and `ac_stim` placed on a branch
 /// (`noise.plan`), split by kind; the §4.6.4.3/.4 folded/parametric tables;
 /// and the liveness of `noise.genBody`'s second body (roots: every assigned
@@ -152,10 +168,7 @@ pub const Layout = struct {
 pub const no_bit: u32 = std.math.maxInt(u32);
 
 /// The choices the caller makes beyond the inputs.
-pub const Options = struct {
-    /// Every unit strict, ignoring the verdict: the oracle's bit-identity mode.
-    strict: bool = false,
-};
+pub const Options = @import("../../codegen.zig").Options;
 
 /// `CodegenFail`: the body holds something this backend does not spell;
 /// `failure` says what.
@@ -232,6 +245,26 @@ const header =
     \\
 ;
 
+/// `--jac-f32`'s declaration.
+const jac_f32 =
+    \\
+    \\/// This device permits a single-precision DERIVATIVE half in the
+    \\/// host's scalar S. The residual stays f64 — see `--jac-f32`.
+    \\/// Permission, not order: a host may take it on one instantiation
+    \\/// (its GPU kernel) and decline it on another (its CPU path).
+    \\pub const jac_f32 = true;
+    \\
+;
+
+/// `--jac-f32-host`'s declaration, after `jac_f32`.
+const jac_f32_host =
+    \\
+    \\/// ...and the host should take that permission on its CPU path too,
+    \\/// not only where f32 is free. See `--jac-f32-host`.
+    \\pub const jac_f32_host = true;
+    \\
+;
+
 const DeclGen = @This();
 
 /// Writes the whole device to `w`.
@@ -261,18 +294,26 @@ pub fn genFile(dg: *DeclGen, w: *std.Io.Writer) Error!void {
     var body: std.Io.Writer.Allocating = .init(dg.arena);
     var f: Function = .{ .dg = dg, .w = &body.writer };
     try f.genBody(dg.air.mainBody());
-    try say.plan(dg);
+    switch (dg.options.display) {
+        .record => try say.plan(dg),
+        .emit => try emit.plan(dg),
+        .drop => {}, // no site: `say` is not written
+    }
     // `say`'s body before the tables: its `ddx` lanes join `deriv_reads`.
     const say_text = try say.genBody(dg);
     try noise.plan(dg);
     const noise_text = try noise.genBody(dg);
 
     try dg.print(w, "{s}", .{header});
+    if (dg.options.jac_f32 or dg.options.jac_f32_host) try dg.print(w, "{s}", .{jac_f32});
+    if (dg.options.jac_f32_host) try dg.print(w, "{s}", .{jac_f32_host});
     try dg.genUnknowns(w);
     try dg.genModel(w);
     try dg.genTables(w, p);
+    try dg.genHostTables(w);
     try dg.genCore(w, f.uses, body.written());
     try dg.genEntries(w, p);
+    try dg.genAcDyn(w, p);
     try collapse.genEntries(dg, w);
     try state.genEntries(dg, w);
     try limit.genEntries(dg, w);
@@ -281,6 +322,8 @@ pub fn genFile(dg: *DeclGen, w: *std.Io.Writer) Error!void {
     try status.genSetupInstance(dg, w);
     try systf.genTable(dg, w);
     try say.genEntries(dg, w, say_text);
+    try emit.genEntries(dg, w, say_text);
+    try @import("files.zig").genEntries(dg, w);
     try noise.genTables(dg, w);
     try noise.genEntries(dg, w, noise_text);
     try host.genTables(dg, w, &p);
@@ -327,6 +370,14 @@ pub fn fail(dg: *DeclGen, comptime fmt: []const u8, args: anytype) Error {
     return error.CodegenFail;
 }
 
+/// `fail` for a refusal the catalogue names: `code`, at instruction `inst`.
+pub fn failCode(dg: *DeclGen, code: @import("vams").Diag.Code, inst: Air.Inst.Index, comptime fmt: []const u8, args: anytype) Error {
+    assert(dg.failure_code == null);
+    dg.failure_code = code;
+    dg.failure_inst = inst;
+    return dg.fail(fmt, args);
+}
+
 // ---- private ----
 
 fn genUnknowns(dg: *DeclGen, w: *std.Io.Writer) Error!void {
@@ -336,16 +387,6 @@ fn genUnknowns(dg: *DeclGen, w: *std.Io.Writer) Error!void {
     // §6.2 a module with no ports or nets: Zig spells the empty `U` `_`.
     if (dg.u_names.len == 0) try dg.print(w, "    _,\n", .{});
     try dg.print(w, "}};\npub const num_ports: usize = {d};\n", .{d.num_ports});
-    // §3.6.3.2 the nets' initializers, only when one is declared: absent is
-    // "no opinion", and null per unknown is "no nodeset" (zero is a value).
-    if (d.nodesets.items.len == 0) return;
-    const v = try dg.arena.alloc(?f64, dg.u_names.len);
-    @memset(v, null);
-    // The last of a node's wins (§3.6.3.2's race, as the old backend).
-    for (d.nodesets.items) |ns| v[@backingInt(ns.node)] = ns.value;
-    try dg.print(w, "/// §3.6.3.2 each unknown's nodeset: the solver's starting guess, not a constraint.\npub const u_nodeset = [n_u]?f64{{", .{});
-    for (v) |x| if (x) |y| try dg.print(w, " {f},", .{Real{ .x = y }}) else try dg.print(w, " null,", .{});
-    try dg.print(w, " }};\n", .{});
 }
 
 fn genModel(dg: *DeclGen, w: *std.Io.Writer) Error!void {
@@ -382,6 +423,21 @@ fn genModel(dg: *DeclGen, w: *std.Io.Writer) Error!void {
             },
             else => return dg.fail("parameter `{s}` is not a number", .{dg.ip.stringToSlice(n)}), // else: a string, an array or an aggregate
         }
+    }
+    // §3.4.7 each alias, a card field of its original's type (and default:
+    // nothing reads it unless the card wrote it, `derive`).
+    for (d.aliases.items(.name), d.aliases.items(.param)) |n, p| {
+        const ty = d.params.items(.ty)[@backingInt(p)];
+        if (ty == .string) dg.laySlices(.model, 1) else dg.lay(.model, 8);
+        try dg.print(w, "    {f}: {s}, // §3.4.7 alias of `{s}`\n", .{
+            Ident{ .name = dg.ip.stringToSlice(n) },
+            switch (ty) {
+                .integer => "i64 = 0",
+                .string => "[]const u8 = \"\"",
+                else => "f64 = 0", // else: a real, or one typed by its default
+            },
+            dg.ip.stringToSlice(d.params.items(.name)[@backingInt(p)]),
+        });
     }
     for (calls.host_params, 0..) |h, k| if (dg.host_params & (@as(u8, 1) << @intCast(k)) != 0) {
         dg.lay(.model, 8);
@@ -425,6 +481,59 @@ fn genModel(dg: *DeclGen, w: *std.Io.Writer) Error!void {
     try dg.print(w, "}};\n", .{});
     try dg.genLayout(w);
     try dg.print(w, "{s}", .{derive_buf.written()});
+    try dg.genCheckRange(w);
+}
+
+/// `checkRange`, §3.4.2: the first card parameter the card (after `derive`)
+/// puts outside its declared ranges, or null: out when no `from` row admits
+/// the value or an `exclude` row does (the old `card_checks.zig`). Only
+/// when a parameter has a numeric range.
+fn genCheckRange(dg: *DeclGen, w: *std.Io.Writer) Error!void {
+    const d = dg.device;
+    var body: std.Io.Writer.Allocating = .init(dg.arena);
+    const b = &body.writer;
+    for (d.params.items(.local), d.params.items(.ty), 0..) |local, ty, k| {
+        // ponytail: a string parameter's ranges (§3.4.6) are not checked
+        // here; Sema judges the default, the card's would need the set.
+        if (local or ty == .string) continue;
+        const rows = d.paramRanges(@fromBackingInt(@intCast(k)));
+        if (rows.len == 0) continue;
+        const strings = for (rows) |r| {
+            if (r.strings) break true;
+        } else false;
+        if (strings) continue;
+        const name = dg.paramName(@intCast(k));
+        try dg.print(b, "    {{\n        const v: f64 = {s}model.{f}{s};\n        if (", .{ if (ty == .integer) "@floatFromInt(" else "", Ident{ .name = name }, if (ty == .integer) ")" else "" });
+        var froms: u32 = 0;
+        for (rows) |r| froms += @intFromBool(!r.exclude);
+        if (froms != 0) {
+            try dg.print(b, "!(", .{});
+            var first = true;
+            for (rows) |r| if (!r.exclude) {
+                try dg.print(b, "{s}", .{if (first) "" else " or "});
+                try rangeTest(dg, b, r);
+                first = false;
+            };
+            try dg.print(b, ")", .{});
+        } else try dg.print(b, "false", .{});
+        for (rows) |r| if (r.exclude) {
+            try dg.print(b, " or ", .{});
+            try rangeTest(dg, b, r);
+        };
+        try dg.print(b, ") return \"{f}\";\n    }}\n", .{std.zig.fmtString(name)});
+    }
+    if (body.written().len == 0) return;
+    try dg.print(w, "\n/// §3.4.2 the first card parameter outside its ranges, or null.\npub fn checkRange(model: *const Model) ?[]const u8 {{\n{s}    return null;\n}}\n", .{body.written()});
+}
+
+/// `(lo < v and v <= hi)`-style membership of `v` in range row `r`.
+fn rangeTest(dg: *DeclGen, w: *std.Io.Writer, r: Device.Range) Error!void {
+    assert(!r.strings);
+    try dg.print(w, "(", .{});
+    if (r.lo) |lo| try dg.print(w, "v {s} {f}", .{ if (r.lo_closed) ">=" else ">", Real{ .x = lo } }) else try dg.print(w, "true", .{});
+    try dg.print(w, " and ", .{});
+    if (r.hi) |hi| try dg.print(w, "v {s} {f}", .{ if (r.hi_closed) "<=" else "<", Real{ .x = hi } }) else try dg.print(w, "true", .{});
+    try dg.print(w, ")", .{});
 }
 
 /// K6: adds a field of `bytes` to struct `s`.
@@ -481,6 +590,8 @@ fn givenBits(dg: *DeclGen) Error!void {
         const i = arg.toIndex() orelse continue;
         if (tags[@backingInt(i)] == .arg) asked[datas[@backingInt(i)].ty_index.index] = true;
     }
+    // `derive` marks an alias's original given.
+    for (d.aliases.items(.param)) |p| asked[@backingInt(p)] = true;
     dg.given_bit = try dg.arena.alloc(u32, d.params.len);
     var next: u32 = 0;
     for (dg.given_bit, asked, d.params.items(.derive)) |*b, a, der| {
@@ -489,17 +600,20 @@ fn givenBits(dg: *DeclGen) Error!void {
         b.* = next;
         next += 1;
     }
+    dg.alias_bit = next;
 }
 
 /// `Model.given__`, `given_params` and `setGiven`: §9.19 which card entries
 /// the host named (the old device's names and layout).
 fn genGiven(dg: *DeclGen, w: *std.Io.Writer) Error!void {
-    var n: u32 = 0;
+    var n: u32 = @intCast(dg.device.aliases.len);
     for (dg.given_bit) |b| n += @intFromBool(b != no_bit);
     if (n == 0) return;
+    assert(dg.alias_bit + dg.device.aliases.len == n);
     try dg.layTerm(.model, try std.fmt.allocPrint(dg.arena, "std.StaticBitSet({d})", .{n}));
     try dg.print(w, "    /// §9.19 bit k: the host's card named `given_params[k]` (`setGiven`).\n    given__: std.StaticBitSet({d}) = .empty,\n    pub const given_params = [_][]const u8{{", .{n});
     for (dg.given_bit, dg.device.params.items(.name)) |b, name| if (b != no_bit) try dg.print(w, " \"{f}\",", .{Ident{ .name = dg.ip.stringToSlice(name) }});
+    for (dg.device.aliases.items(.name)) |name| try dg.print(w, " \"{f}\",", .{Ident{ .name = dg.ip.stringToSlice(name) }});
     try dg.print(w,
         \\ }};
         \\    /// Marks field `name` given; a name without a bit is a no-op.
@@ -516,12 +630,18 @@ fn genGiven(dg: *DeclGen, w: *std.Io.Writer) Error!void {
 fn genDerive(dg: *DeclGen, w: *std.Io.Writer) Error!void {
     const d = dg.device;
     const card_knots = noise.hasCardKnots(dg);
-    var any = card_knots;
+    var any = card_knots or d.aliases.len != 0;
     for (d.params.items(.local), d.params.items(.default), d.params.items(.derive)) |loc, def, der|
         any = any or der != .none or needsTrunc32(dg, loc, def);
     if (!any) return;
     var body: std.Io.Writer.Allocating = .init(dg.arena);
     var f: Function = .{ .dg = dg, .w = &body.writer };
+    // §3.4.7 a card value written through an alias is its original's, and
+    // names it given (the old `derive`: aliases first).
+    for (d.aliases.items(.name), d.aliases.items(.param), 0..) |n, p, k| {
+        const orig = Ident{ .name = dg.paramName(@backingInt(p)) };
+        try dg.print(&body.writer, "\n    if (model.given__.isSet({d})) {{\n        model.{f} = model.{f};\n        model.given__.set({d});\n    }}", .{ dg.alias_bit + k, orig, Ident{ .name = dg.ip.stringToSlice(n) }, dg.given_bit[@backingInt(p)] });
+    }
     for (d.params.items(.name), d.params.items(.local), d.params.items(.default)) |n, loc, def| {
         if (!needsTrunc32(dg, loc, def)) continue;
         const name = Ident{ .name = dg.ip.stringToSlice(n) };
@@ -615,6 +735,43 @@ fn genTables(dg: *DeclGen, w: *std.Io.Writer, p: stamps.Plan) Error!void {
     try dg.print(w, " }};\n", .{});
     try dg.print(w, "pub const q_stamps = [_]contract.QStamp(U){{\n", .{});
     for (p.q) |s| try dg.print(w, "    .{{ .site = {d}, .row = .{f}, .sign = {f} }},\n", .{ s.site, Ident{ .name = dg.nodeName(s.row) }, Real{ .x = s.sign } });
+    try dg.print(w, "}};\n", .{});
+}
+
+/// The tables a host reads by name (`lib/contract`): §3.6.1.2 `u_abstol`,
+/// §3.6.3.2 `u_nodeset`, VerA's `q_lte` and §2.9.2 `decl_meta`, in the old
+/// backend's spelling (`codegen/device/codegen/unknowns.zig`, `dispatch_q.zig`).
+/// The last three only when a row says something the default does not.
+fn genHostTables(dg: *DeclGen, w: *std.Io.Writer) Error!void {
+    const d = dg.device;
+    assert(dg.nU() >= d.nodes.len);
+    try dg.print(w, "/// §3.6.1.2 `abstol` per unknown.\npub const u_abstol = [n_u]f64{{", .{});
+    for (d.nodes.items(.abstol)) |a| try dg.print(w, " {f},", .{Real{ .x = a }});
+    // `stamps.unknowns`' branch currents: annex D's `Current` 1e-12.
+    for (d.nodes.len..dg.nU()) |_| try dg.print(w, " 1e-12,", .{});
+    try dg.print(w, " }};\n", .{});
+    if (d.nodesets.len != 0) {
+        const set = try dg.arena.alloc(?f64, dg.nU());
+        @memset(set, null);
+        // §3.6.3.2 conflicting initializers race: the last row wins.
+        for (d.nodesets.items(.node), d.nodesets.items(.value)) |n, v| set[@backingInt(n)] = v;
+        try dg.print(w, "/// §3.6.3.2 nodeset: the initial guess per unknown.\npub const u_nodeset = [n_u]?f64{{", .{});
+        for (set) |v| if (v) |x| try dg.print(w, " {f},", .{Real{ .x = x }}) else try dg.print(w, " null,", .{});
+        try dg.print(w, " }};\n", .{});
+    }
+    if (std.mem.findScalar(bool, d.charge_sites.items(.lte), false) != null) {
+        try dg.print(w, "/// The charge sites in the host's truncation-error check (`vera_lte`).\npub const q_lte = [n_q]bool{{", .{});
+        for (d.charge_sites.items(.lte)) |l| try dg.print(w, " {},", .{l});
+        try dg.print(w, " }};\n", .{});
+    }
+    if (d.decl_meta.len == 0) return;
+    try dg.print(w, "/// §2.9.2 `desc`/`units` of the module's own declarations.\npub const decl_meta = [_]contract.DeclMeta{{\n", .{});
+    for (d.decl_meta.items(.kind), d.decl_meta.items(.name), d.decl_meta.items(.desc), d.decl_meta.items(.units)) |kind, name, desc, units| {
+        try dg.print(w, "    .{{ .kind = .{t}, .name = \"{f}\"", .{ kind, std.zig.fmtString(dg.ip.stringToSlice(name)) });
+        if (desc != .empty) try dg.print(w, ", .desc = \"{f}\"", .{std.zig.fmtString(dg.ip.stringToSlice(desc))});
+        if (units != .empty) try dg.print(w, ", .units = \"{f}\"", .{std.zig.fmtString(dg.ip.stringToSlice(units))});
+        try dg.print(w, " }},\n", .{});
+    }
     try dg.print(w, "}};\n", .{});
 }
 
@@ -739,7 +896,7 @@ fn genEntries(dg: *DeclGen, w: *std.Io.Writer, p: stamps.Plan) Error!void {
     // set, then latch any `$fatal`/`$error` this evaluation newly reaches
     // and zero the rows it was about to stamp.
     if (st) try dg.print(w, "    if (inst.vera_status__ != 0) return D.zRowsZero(S);\n", .{});
-    try dg.genRun(w, p, false);
+    try dg.genRun(w, p, .eval);
     try dg.print(w, "    return res;\n}}\n", .{});
     try dg.print(w, "\n/// §5.6.1.2 the charges, one per site.\npub fn q(comptime S: type, x: *const [n_u]S.V, model: *const Model, inst: InstancePtr, sim: contract.SimState) contract.Sites(Self, S) {{\n", .{});
     if (d.charge_sites.len == 0) {
@@ -755,16 +912,50 @@ fn genEntries(dg: *DeclGen, w: *std.Io.Writer, p: stamps.Plan) Error!void {
     try dg.print(w, "\n/// `eval` and `q` from one evaluation.\npub fn evalQ(comptime S: type, x: *const [n_u]S.V, model: *const Model, inst: InstancePtr, sim: contract.SimState) struct {{ res: contract.Rows(Self, S), q: contract.Sites(Self, S) }} {{\n", .{});
     if (d.charge_sites.len == 0) return dg.print(w, "    return .{{ .res = eval(S, x, model, inst, sim), .q = .{{}} }};\n}}\n", .{});
     if (st) try dg.print(w, "    if (inst.vera_status__ != 0) return .{{ .res = D.zRowsZero(S), .q = {f} }};\n", .{Sites{ .dg = dg, .zero = true }});
-    try dg.genRun(w, p, true);
+    try dg.genRun(w, p, .eval_q);
     try dg.print(w, "    return .{{ .res = res, .q = {f} }};\n}}\n", .{Sites{ .dg = dg, .zero = false }});
 }
 
+/// §4.5.7/§4.5.11/§4.5.12 `ac_dyn_slots` and `acDyn` (`contract.acDynSlots`):
+/// every `jac_pattern` entry whose column a frequency-dependent operator
+/// reads (a superset, which the contract allows), and the part of it that
+/// flowed through one, from `run` over `K.ac.Ac` (the old backend's
+/// spelling). None when the device has no such operator or latches a
+/// status (`acDyn` is pure; ponytail: add the status path when one needs it).
+fn genAcDyn(dg: *DeclGen, w: *std.Io.Writer, p: stamps.Plan) Error!void {
+    const mw = dg.live.mw;
+    const cols = try dg.arena.alloc(u64, mw);
+    @memset(cols, 0);
+    for (dg.op_sites) |s| switch (s.kind) {
+        .absdelay, .laplace, .zi => for (cols, dg.live.mask(@backingInt(s.call)).words) |*c, m| {
+            c.* |= m;
+        },
+        else => {}, // else: its small-signal response does not depend on frequency
+    };
+    if (std.mem.allEqual(u64, cols, 0) or status.hasStatus(dg)) return;
+    const n = dg.nU();
+    try dg.print(w, "\n/// §4.5.7/§4.5.11/§4.5.12 the slots `row * n_u + col` whose small-signal\n/// value depends on frequency (`contract.acDynSlots`).\npub const ac_dyn_slots = [_]u32{{", .{});
+    for (0..n) |r| for (0..n) |c| {
+        const bit = @as(u64, 1) << @intCast(c % 64);
+        if (cols[c / 64] & bit != 0 and p.row(@intCast(r)).words[c / 64] & bit != 0) try dg.print(w, " {d},", .{r * n + c});
+    };
+    try dg.print(w, " }};\n\n/// Each `ac_dyn_slots` entry's frequency-dependent term at `omega`.\npub fn acDyn(comptime Fw: type, model: *const Model, inst: InstancePtr, x: *const [n_u]f64, sim: contract.SimState, omega: Fw, out: *[ac_dyn_slots.len]std.math.Complex(Fw)) void {{\n    const S = K.ac.Ac(n_u, Fw);\n", .{});
+    try dg.genRun(w, p, .ac_dyn);
+    try dg.print(w, "    inline for (ac_dyn_slots, 0..) |s, k| out[k] = .{{ .re = res[s / n_u].acRe(s % n_u), .im = res[s / n_u].acIm(s % n_u) }};\n}}\n", .{});
+}
+
 /// `run` at `x` into `m`, then `eval`'s rows into `res`; a status this
-/// evaluation latches returns the zero rows (and, `with_q`, zero charges).
-fn genRun(dg: *DeclGen, w: *std.Io.Writer, p: stamps.Plan, with_q: bool) Error!void {
+/// evaluation latches returns the zero rows (and, under `eval_q`, zero
+/// charges). Under `ac_dyn` every probe carries `acDyn`'s `omega`.
+fn genRun(dg: *DeclGen, w: *std.Io.Writer, p: stamps.Plan, entry: enum { eval, eval_q, ac_dyn }) Error!void {
     const d = dg.device;
     const st = status.hasStatus(dg);
-    try dg.print(w, "    const xs = D.zProbe(S, x);\n    const m = run(S, x, xs, model, inst, sim);\n", .{});
+    const with_q = entry == .eval_q;
+    assert(!st or entry != .ac_dyn);
+    if (entry == .ac_dyn)
+        try dg.print(w, "    var xs = D.zProbe(S, x);\n    inline for (0..n_u) |u| xs[u].w = &omega;\n    const m = run(S, x, xs, model, inst, sim);\n", .{})
+    else
+        try dg.print(w, "    const xs = D.zProbe(S, x);\n    const m = run(S, x, xs, model, inst, sim);\n", .{});
     if (st) try dg.print(w, "    inst.vera_status__ = m.st__;\n    inst.vera_status_args__ = m.sa__;\n", .{});
     try dg.print(w, "    var res = D.zRowsZero(S);\n    _ = .{{ &m, &res }};\n", .{});
     if (st and with_q) try dg.print(w, "    if (inst.vera_status__ != 0) return .{{ .res = res, .q = {f} }};\n", .{Sites{ .dg = dg, .zero = true }});

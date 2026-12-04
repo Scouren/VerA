@@ -27,7 +27,7 @@ pub fn main(init: std.process.Init) !void {
     switch (r) {
         .ok => |o| try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = out, .data = o.text }),
         .fail => |why| {
-            std.debug.print("codegen-scratch: {s}\n", .{why});
+            std.debug.print("codegen-scratch: {s}\n", .{why.msg});
             return error.CodegenFailed;
         },
     }

@@ -13,6 +13,7 @@
 //! - `pub const Kind = enum`, `pub const Stats = struct`, `pub const Plant = enum`
 //! - `pub fn sweep(gpa: Allocator, plant: Plant, n_programs: u32, n_points: u32) !Stats`
 //! - `pub fn report(name: []const u8, s: Stats) void`
+//! - `pub fn oracleSlice(arena: Allocator, air: Air, roots: []const Inst.Ref) ![]bool`
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -196,7 +197,7 @@ pub fn sweep(gpa: Allocator, plant: Plant, n_programs: u32, n_points: u32) !Stat
             },
             .overflow_contract, .inward, .wide_box => {},
         }
-        const slice = try oracleSlice(a, p.air, p.root);
+        const slice = try oracleSlice(a, p.air, &.{p.root});
         switch (plant) {
             .none, .all_finite, .all_optimized, .point_iv, .all_violated => {},
             .overflow_contract => claims.optimized = try plantOverflowContract(a, &ip, p.air, f.error_count, slice, &claims),
@@ -212,6 +213,61 @@ pub fn sweep(gpa: Allocator, plant: Plant, n_programs: u32, n_points: u32) !Stat
 
 pub fn report(name: []const u8, s: Stats) void {
     std.debug.print("air_passes {s}: {d} programs ({d} rated .optimized), {d} runs ({d} inside the box; of .optimized roots {d} inside the guard box, {d} outside), {d} overflowed ({d} on the fast path), failures: interval {d}, finite {d}, slice {d}, violation {d}\n", .{ name, s.programs, s.optimized, s.runs, s.inside, s.fast, s.guarded_out, s.overflowed, s.overflowed_fast, s.failed.get(.interval), s.failed.get(.finite), s.failed.get(.slice), s.failed.get(.violation) });
+}
+
+/// The slice of `roots` as the oracle reads it, a subset of what any sound
+/// verdict must cover: operands, a loaded slot's writes, a block's `br`s,
+/// and the condition of every `cond_br` around a member. A plain fixpoint
+/// over the instruction table, sharing nothing with `Float/verdict.zig`;
+/// diff-float reads it too (a W0650 certificate's slice).
+pub fn oracleSlice(arena: Allocator, air: Air, roots: []const Inst.Ref) ![]bool {
+    const n = air.instructions.len;
+    const tags = air.instructions.items(.tag);
+    const datas = air.instructions.items(.data);
+    const parent = try arena.alloc(u32, n);
+    @memset(parent, std.math.maxInt(u32));
+    try parents(air, air.mainBody(), std.math.maxInt(u32), parent);
+    const member = try arena.alloc(bool, n);
+    @memset(member, false);
+    for (roots) |root| if (root.toIndex()) |r| {
+        member[@backingInt(r)] = true;
+    };
+    var changed = true;
+    while (changed) {
+        changed = false;
+        for (0..n) |i| {
+            if (!member[i]) continue;
+            var refs: [3]Inst.Ref = @splat(.none);
+            switch (tags[i]) {
+                .load => for (0..n) |j| {
+                    if (tags[j] == .assign and datas[j].bin_op.lhs == datas[i].un_op) refs[0] = .fromIndex(@fromBackingInt(@intCast(j)));
+                    if (refs[0] != .none) changed = mark(member, refs[0]) or changed;
+                    refs[0] = .none;
+                },
+                .block => for (0..n) |j| {
+                    if (tags[j] == .br and datas[j].br.block_inst == @as(Inst.Index, @fromBackingInt(@intCast(i)))) changed = mark(member, .fromIndex(@fromBackingInt(@intCast(j)))) or changed;
+                },
+                .assign => refs[0] = datas[i].bin_op.rhs,
+                .br => refs[0] = datas[i].br.operand,
+                .select => {
+                    const bin = air.extraData(Air.Bin, datas[i].pl_op.payload).data;
+                    refs = .{ datas[i].pl_op.operand, bin.lhs, bin.rhs };
+                },
+                .arg, .probe, .alloc => {},
+                else => switch (Air.tag_info.get(tags[i]).class) { // else: the rest read their operands by class
+                    .un_op => refs[0] = datas[i].un_op,
+                    .bin_op => refs[0..2].* = .{ datas[i].bin_op.lhs, datas[i].bin_op.rhs },
+                    .pl_op, .ty_pl, .ty, .ty_index, .br, .repeat => {},
+                },
+            }
+            for (refs) |r| changed = mark(member, r) or changed;
+            var p = parent[i];
+            while (p != std.math.maxInt(u32)) : (p = parent[p]) {
+                if (tags[p] == .cond_br) changed = mark(member, datas[p].pl_op.operand) or changed;
+            }
+        }
+    }
+    return member;
 }
 
 // ---- private ----
@@ -321,58 +377,6 @@ fn plantInward(arena: Allocator, air: Air, iv: []const Interval) ![]const Interv
         }
     }
     return out;
-}
-
-/// The root's slice as the oracle reads it, a subset of what any sound
-/// verdict must cover: operands, a loaded slot's writes, a block's `br`s,
-/// and the condition of every `cond_br` around a member. A plain fixpoint
-/// over the instruction table, sharing nothing with `Float/verdict.zig`.
-fn oracleSlice(arena: Allocator, air: Air, root: Inst.Ref) ![]bool {
-    const n = air.instructions.len;
-    const tags = air.instructions.items(.tag);
-    const datas = air.instructions.items(.data);
-    const parent = try arena.alloc(u32, n);
-    @memset(parent, std.math.maxInt(u32));
-    try parents(air, air.mainBody(), std.math.maxInt(u32), parent);
-    const member = try arena.alloc(bool, n);
-    @memset(member, false);
-    if (root.toIndex()) |r| member[@backingInt(r)] = true;
-    var changed = true;
-    while (changed) {
-        changed = false;
-        for (0..n) |i| {
-            if (!member[i]) continue;
-            var refs: [3]Inst.Ref = @splat(.none);
-            switch (tags[i]) {
-                .load => for (0..n) |j| {
-                    if (tags[j] == .assign and datas[j].bin_op.lhs == datas[i].un_op) refs[0] = .fromIndex(@fromBackingInt(@intCast(j)));
-                    if (refs[0] != .none) changed = mark(member, refs[0]) or changed;
-                    refs[0] = .none;
-                },
-                .block => for (0..n) |j| {
-                    if (tags[j] == .br and datas[j].br.block_inst == @as(Inst.Index, @fromBackingInt(@intCast(i)))) changed = mark(member, .fromIndex(@fromBackingInt(@intCast(j)))) or changed;
-                },
-                .assign => refs[0] = datas[i].bin_op.rhs,
-                .br => refs[0] = datas[i].br.operand,
-                .select => {
-                    const bin = air.extraData(Air.Bin, datas[i].pl_op.payload).data;
-                    refs = .{ datas[i].pl_op.operand, bin.lhs, bin.rhs };
-                },
-                .arg, .probe, .alloc => {},
-                else => switch (Air.tag_info.get(tags[i]).class) { // else: the rest read their operands by class
-                    .un_op => refs[0] = datas[i].un_op,
-                    .bin_op => refs[0..2].* = .{ datas[i].bin_op.lhs, datas[i].bin_op.rhs },
-                    .pl_op, .ty_pl, .ty, .ty_index, .br, .repeat => {},
-                },
-            }
-            for (refs) |r| changed = mark(member, r) or changed;
-            var p = parent[i];
-            while (p != std.math.maxInt(u32)) : (p = parent[p]) {
-                if (tags[p] == .cond_br) changed = mark(member, datas[p].pl_op.operand) or changed;
-            }
-        }
-    }
-    return member;
 }
 
 fn mark(member: []bool, ref: Inst.Ref) bool {

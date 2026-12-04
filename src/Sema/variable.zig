@@ -10,9 +10,11 @@
 //! - `pub fn declare(s: *Sema, unit: *Unit) Allocator.Error!void`
 //! - `pub fn checkRedeclared(s: *Sema, unit: *const Unit, i: Inst.Index) Allocator.Error!void`
 //! - `pub fn localParam(s: *Sema, unit: *Unit, i: Inst.Index) Allocator.Error!void`
-//! - `pub fn addHeld(s: *Sema, name: []const u8, bind: Sema.Bind, init: InternPool.Index) Allocator.Error!void`
+//! - `pub fn addHeld(s: *Sema, name: []const u8, bind: Sema.Bind, init: InternPool.Index, prunable: bool) Allocator.Error!void`
 //! - `pub fn initLocal(s: *Sema, b: *Block, v: Inst.Variable, slot: Sema.Slot) Allocator.Error!void`
 //! - `pub fn heldInit(s: *Sema, unit: *Unit, v: Inst.Variable, ty: Sema.Ty) Allocator.Error!InternPool.Index`
+//! - `pub fn initLocalArray(s: *Sema, b: *Block, v: Inst.Variable, a: ArrayBind) Allocator.Error!void`
+//! - `pub fn arrayPatternInit(s: *Sema, unit: *Unit, init: vams.Vir.Body, want: usize) Allocator.Error!InternPool.Index`
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -26,12 +28,15 @@ const attr = @import("attr.zig");
 const Inst = vams.Vir.Inst;
 const Unit = Sema.Unit;
 const Block = Sema.Block;
+/// A `Sema.Bind.array`'s payload.
+const ArrayBind = @FieldType(Sema.Bind, "array");
 
 /// §3.2 the instance's module-level variables: one slot each. §5.10.4 a
 /// named event is an integer flag (one per element of an event array), 0 at
 /// entry to every evaluation.
 pub fn declare(s: *Sema, unit: *Unit) Allocator.Error!void {
     const vir = unit.vir;
+    const a2d = try @import("held_writes.zig").a2dReads(s, unit);
     for (vir.body(unit.module.body)) |i| {
         if (vir.instructions.items(.tag)[@backingInt(i)] == .event) {
             const first = decl.canonical(vir, i);
@@ -72,7 +77,8 @@ pub fn declare(s: *Sema, unit: *Unit) Allocator.Error!void {
             try s.fail(.E0539, unit.file, i.toRef(), "`{s}`", .{vir.string(v.name)});
             mode = .zero;
         }
-        if (mode != .off and std.mem.findScalar(Inst.Index, unit.discrete.items, first) != null) try s.fail(.E0537, unit.file, i.toRef(), "`{s}`", .{vir.string(v.name)});
+        // A constant `initial` assignment is a digital process's write too.
+        if (mode != .off and (std.mem.findScalar(Inst.Index, unit.discrete.items, first) != null or unit.initial.contains(first))) try s.failRule(.{ .part = .{ .attr = scratchSpec(vir, v.attrs) } }, .E0537, unit.file, i.toRef(), "`{s}`", .{vir.string(v.name)});
         if (mode != .off) {
             _ = unit.held.remove(first);
             if (mode == .zero and !has_init and bind == .slot) try s.entry.append(s.arena, try s.air.addInst(s.gpa, .{ .tag = .assign, .data = .{ .bin_op = .{ .lhs = .fromIndex(bind.slot.alloc), .rhs = .fromIntern(if (ty == .real) .zero_real else .zero) } } }));
@@ -85,7 +91,16 @@ pub fn declare(s: *Sema, unit: *Unit) Allocator.Error!void {
                 .array => |a| try arrayPatternInit(s, unit, v.init, a.slots.len),
                 else => if (start) |k| try decl.intern(s, k) else .undef,
             };
-            try addHeld(s, try std.fmt.allocPrint(s.arena, "{s}{s}", .{ unit.prefix, vir.string(v.name) }), bind, init);
+            try addHeld(s, try std.fmt.allocPrint(s.arena, "{s}{s}", .{ unit.prefix, vir.string(v.name) }), bind, init, unit.held.get(first).? != .a2d);
+            // §7.3.6.1 a digital process sees an event at every analog
+            // assignment of an event-held variable it reads, changed or
+            // not: a hidden counter, held right after it (the old
+            // `hiddenHeldInt`, `$assigned.<flat name>`).
+            if (bind == .slot and unit.held.get(first).? == .event and std.mem.findScalar(Inst.Index, a2d, first) != null) {
+                const c = try decl.addAlloc(s, .integer);
+                try addHeld(s, try std.fmt.allocPrint(s.arena, "$assigned.{s}{s}", .{ unit.prefix, vir.string(v.name) }), .{ .slot = .{ .alloc = c, .ty = .integer } }, .zero, false);
+                try unit.counted.put(s.arena, first, c);
+            }
         } else if (has_init and bind == .slot) {
             // §3.2 a variable no evaluation leaves for the next starts each
             // one from its initializer (its folded value when it folds).
@@ -103,25 +118,10 @@ pub fn declare(s: *Sema, unit: *Unit) Allocator.Error!void {
             const r = try expr.coerce(s, &eb, val, bind.slot.ty);
             _ = try s.addInst(&eb, .{ .tag = .assign, .data = .{ .bin_op = .{ .lhs = .fromIndex(bind.slot.alloc), .rhs = r } } });
             try s.entry.appendSlice(s.arena, eb.insts.items);
-        } else if (has_init and bind == .array) {
-            // §3.2.2/§3.4.4 a non-held array's `'{...}` initializer (nested,
-            // for a multi-dimensional array): one store per element, redone
-            // every evaluation, exactly as a scalar's initializer above.
+        } else if (v.init.len != 0 and bind == .array) {
             var eb: Block = .{ .parent = null, .unit = unit };
-            const expr = @import("expr.zig");
-            var elems: std.ArrayList(Inst.Ref) = .empty;
-            const init = vir.body(v.init);
-            if (init.len != 0) try flattenPattern(vir, init[init.len - 1].toRef(), &elems, s.arena, 0);
-            // ponytail: a shape mismatch (the parser/elaborator's to refuse,
-            // not Sema's) drops the initializer rather than mis-assigning.
-            if (elems.items.len == bind.array.slots.len) {
-                for (elems.items, bind.array.slots) |el, slot| {
-                    const val = try expr.lower(s, &eb, el);
-                    const r = try expr.coerce(s, &eb, val, bind.array.ty);
-                    _ = try s.addInst(&eb, .{ .tag = .assign, .data = .{ .bin_op = .{ .lhs = .fromIndex(slot), .rhs = r } } });
-                }
-                try s.entry.appendSlice(s.arena, eb.insts.items);
-            }
+            try initLocalArray(s, &eb, v, bind.array);
+            try s.entry.appendSlice(s.arena, eb.insts.items);
         }
     }
 }
@@ -134,7 +134,7 @@ pub fn checkRedeclared(s: *Sema, unit: *const Unit, i: Inst.Index) Allocator.Err
     const first = decl.canonical(vir, i);
     if (first == i) return;
     switch (vir.instructions.items(.tag)[@backingInt(first)]) {
-        .variable, .param, .net => try s.fail(.E0362, unit.file, i.toRef(), "`{s}`", .{vir.string(decl.nameOf(vir, i))}),
+        .variable, .param, .net => try s.failRule(.{ .note = "§6.8: one identifier declares one item in a scope — the earlier declaration is unreachable" }, .E0362, unit.file, i.toRef(), "`{s}`", .{vir.string(decl.nameOf(vir, i))}),
         else => {}, // else: a port's direction, or a formal
     }
 }
@@ -146,9 +146,23 @@ pub fn checkRedeclared(s: *Sema, unit: *const Unit, i: Inst.Index) Allocator.Err
 pub fn localParam(s: *Sema, unit: *Unit, i: Inst.Index) Allocator.Error!void {
     const vir = unit.vir;
     // A paramset's own parameter is already its card row (param.zig).
-    if (unit.binds.contains(decl.canonical(vir, i))) return;
+    const first = decl.canonical(vir, i);
+    if (unit.binds.contains(first)) return;
     const p = decl.payloadOf(vir, Inst.Param, i);
-    const c = (try decl.foldBody(s, unit, p.value)) orelse return;
+    // A block's own `parameter` is a card row after the module's (the old
+    // side's); a `localparam`, or one of an analog function, is a constant.
+    if (p.flags.kind == .parameter and !p.flags.local and s.inlining.items.len == 0 and s.gen_path.len == 0) {
+        const param = @import("param.zig");
+        const value: InternPool.Index = if (try decl.foldBody(s, unit, p.value)) |c| try decl.intern(s, c) else .undef;
+        const row = try param.addRow(s, unit, vir.string(p.name), p, param.declaredType(p), value, i.toRef());
+        try unit.binds.put(s.arena, first, .{ .param = row });
+        try param.checkRange(s, unit, i, p, value);
+        return;
+    }
+    // The fold sees an enclosing generate loop's genvar (`foldRef`).
+    const body = vir.body(p.value);
+    if (body.len == 0) return;
+    const c = (try decl.foldRef(s, unit, body[body.len - 1].toRef())) orelse return;
     const typed: @import("eval.zig").Const = switch (p.flags.storage) {
         .real, .realtime => .{ .real = c.asReal() },
         .integer, .time => .{ .int = c.asIntExact() orelse return },
@@ -158,7 +172,8 @@ pub fn localParam(s: *Sema, unit: *Unit, i: Inst.Index) Allocator.Error!void {
 }
 
 /// A §5.10 held row named `name` for a variable's (or array's) slots.
-pub fn addHeld(s: *Sema, name: []const u8, bind: Sema.Bind, init: InternPool.Index) Allocator.Error!void {
+/// `prunable`: no digital process reads it (`held.Why` not `a2d`, `Device.Held`).
+pub fn addHeld(s: *Sema, name: []const u8, bind: Sema.Bind, init: InternPool.Index, prunable: bool) Allocator.Error!void {
     const slots: []const Air.Inst.Index = switch (bind) {
         .slot => |x| &.{x.alloc},
         .array => |a| a.slots,
@@ -167,7 +182,7 @@ pub fn addHeld(s: *Sema, name: []const u8, bind: Sema.Bind, init: InternPool.Ind
     if (slots.len == 0) return;
     // `declareArray` mints the slots back to back.
     assert(@backingInt(slots[slots.len - 1]) - @backingInt(slots[0]) == slots.len - 1);
-    try s.device.held.append(s.gpa, .{ .name = try s.zcu.intern_pool.getString(s.gpa, name), .slot = slots[0], .count = @intCast(slots.len), .init = init });
+    try s.device.held.append(s.gpa, .{ .name = try s.zcu.intern_pool.getString(s.gpa, name), .slot = slots[0], .count = @intCast(slots.len), .init = init, .prunable = prunable });
 }
 
 /// §3.2 the folded `InternPool.Index` initializer of a held block-local
@@ -206,6 +221,26 @@ pub fn initLocal(s: *Sema, b: *Block, v: Inst.Variable, slot: Sema.Slot) Allocat
     _ = try s.addInst(b, .{ .tag = .assign, .data = .{ .bin_op = .{ .lhs = .fromIndex(slot.alloc), .rhs = r } } });
 }
 
+/// §3.2.2/§3.4.4 a non-held array's `'{...}` initializer (nested, for a
+/// multi-dimensional array) into `b`: one store per element, redone every
+/// time `b` runs, exactly as a scalar's initializer.
+pub fn initLocalArray(s: *Sema, b: *Block, v: Inst.Variable, a: ArrayBind) Allocator.Error!void {
+    assert(v.init.len != 0);
+    const vir = b.unit.vir;
+    const expr = @import("expr.zig");
+    var elems: std.ArrayList(Inst.Ref) = .empty;
+    const init = vir.body(v.init);
+    if (init.len != 0) try flattenPattern(vir, init[init.len - 1].toRef(), &elems, s.arena, 0);
+    // ponytail: a shape mismatch (the parser/elaborator's to refuse, not
+    // Sema's) drops the initializer rather than mis-assigning.
+    if (elems.items.len != a.slots.len) return;
+    for (elems.items, a.slots) |el, slot| {
+        const val = try expr.lower(s, b, el);
+        const r = try expr.coerce(s, b, val, a.ty);
+        _ = try s.addInst(b, .{ .tag = .assign, .data = .{ .bin_op = .{ .lhs = .fromIndex(slot), .rhs = r } } });
+    }
+}
+
 // ---- private ----
 
 /// Flattens a §3.4.4 assignment pattern `'{...}` (nested, for a
@@ -226,7 +261,7 @@ fn flattenPattern(vir: *const vams.Vir, r: Inst.Ref, out: *std.ArrayList(Inst.Re
 /// (the array's own slot count), each folded (`.undef` when it does not).
 /// `.undef` for an empty body or a shape `want` does not match, same as no
 /// initializer at all.
-fn arrayPatternInit(s: *Sema, unit: *Unit, init: vams.Vir.Body, want: usize) Allocator.Error!InternPool.Index {
+pub fn arrayPatternInit(s: *Sema, unit: *Unit, init: vams.Vir.Body, want: usize) Allocator.Error!InternPool.Index {
     const vir = unit.vir;
     const body = vir.body(init);
     if (body.len == 0) return .undef;
@@ -257,4 +292,14 @@ fn literalBytes(s: *Sema, vir: *const vams.Vir, r: Inst.Ref, depth: u32) Allocat
         },
         else => return null, // else: not a literal, so no compile-time bytes
     }
+}
+
+/// The position of the last `vera_scratch` spec among `attrs` (the one
+/// `attr.scratch` reads), for E0537's place.
+fn scratchSpec(vir: *const vams.Vir, attrs: vams.Vir.List(Inst.Attr)) u32 {
+    var at: u32 = 0;
+    for (vir.list(Inst.Attr, attrs), 0..) |a, k| if (std.mem.eql(u8, vir.string(a.name), "vera_scratch")) {
+        at = @intCast(k);
+    };
+    return at;
 }

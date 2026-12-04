@@ -60,7 +60,7 @@ const evcd = @import("evcd.zig");
 const net = @import("net.zig");
 const sched = @import("scheduler.zig");
 const analog_link = @import("analog.zig");
-const kernels = @import("kernels");
+const kernels = @import("std_kernels");
 const fmt = kernels.fmt;
 const Literal = logic.Literal;
 const Bit = logic.Bit;
@@ -289,7 +289,7 @@ queues: queue.Queues = .empty,
 /// §17.9.1 the seedless `$random`'s seed.
 random_seed: i32 = 0,
 /// §17.2 the run's descriptor table (`files.zig`).
-files: kernels.file_table.ZfTable = .{},
+files: kernels.file.ZfTable = .{},
 /// VAMS §9.5.1.2 a mixed simulation's one descriptor table, the device
 /// instance's (`contract.fileIo`): set, every file task goes through it and
 /// `files` is not used.

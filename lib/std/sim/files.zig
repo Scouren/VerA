@@ -17,7 +17,7 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
-const kernels = @import("kernels");
+const kernels = @import("std_kernels");
 const contract = @import("contract");
 const Program = @import("Program.zig");
 const State = @import("State.zig");
@@ -67,7 +67,7 @@ pub fn call(s: *State, a: Allocator, at: u32) Error!i64 {
         },
         .ferror => {
             const code = t.err((try descriptor(s, a, c.x)) orelse 0);
-            try assignText(s, a, c.place, c.ty, kernels.file_kernels.zFErrorStr(code, 0));
+            try assignText(s, a, c.place, c.ty, kernels.file.zFErrorStr(code, 0));
             return code;
         },
         .fgetc => return t.getc((try descriptor(s, a, c.x)) orelse return eof),

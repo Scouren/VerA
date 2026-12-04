@@ -23,7 +23,7 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
-pub const Int = @import("kernels").Integer;
+pub const Int = @import("std_kernels").Integer;
 pub const Literal = Int.Literal;
 pub const Bit = Int.Bit;
 

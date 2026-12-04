@@ -22,7 +22,7 @@
 //! - `pub const Backend`, `Module`, `Split`, `Piece`, `Command`, `argv`, `strip` (from `link/Zig.zig`)
 //! - `pub const Output`, `Tree`, `TreeError`, `writeTree`, `fileStem` (from `link/tree.zig`)
 //! - `pub const runtime_modules`, `treeOf`, `batch_argv0`, `Staged`, `StageError`, `buildExe`, `stage`, `buildBatch` (from `link/exe.zig`)
-//! - `pub const Verdict`, `CheckError`, `typeCheck` (from `link/check.zig`)
+//! - `pub const Verdict`, `CheckError`, `typeCheck`, `printDoesNotCompile` (from `link/check.zig`)
 
 const Zig = @import("link/Zig.zig");
 const tree = @import("link/tree.zig");
@@ -95,6 +95,8 @@ pub const Verdict = check.Verdict;
 pub const CheckError = check.CheckError;
 /// `--check`: type-checks device text against the contract.
 pub const typeCheck = check.typeCheck;
+/// The sentence that heads a generated device's compile errors.
+pub const printDoesNotCompile = check.printDoesNotCompile;
 
 test {
     @import("std").testing.refAllDecls(@This());

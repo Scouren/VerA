@@ -215,8 +215,8 @@ pub fn link(comp: *Compilation, task: @FieldType(Job, "link")) !?Job {
                     try comp.outputs.out.print(a, "{s}\n", .{dest});
                 } else try comp.outputs.out.print(a, "{s}\n", .{p}),
                 .failed => |bundle| {
-                    try comp.outputs.err.print(a, "error: {s}: the generated device did not compile:\n", .{c.paths[0]});
                     var w: Io.Writer.Allocating = .init(a);
+                    try link_mod.printDoesNotCompile(&w.writer, c.paths[0]);
                     try bundle.renderToWriter(.{}, &w.writer);
                     try comp.outputs.err.appendSlice(a, w.written());
                     comp.outputs.status = 1;
@@ -326,7 +326,7 @@ fn digitalExe(comp: *Compilation) !?Job {
     try codegen_mod.digital_next.writeExe(&root.writer, a, &comp.lowered.?.program, sources, sites.pc, sites.check, c.event_budget);
     const slots = try a.alloc(link_mod.Server, c.thread_limit);
     var q: link_mod.Queue = .init(slots);
-    const mods = [_]link_mod.Module{.{ .name = "contract", .root = c.contract.? }} ++ try simModules(a, c.contract.?);
+    const mods = try engineModules(a, c) ++ try simModules(a, c);
     const f: link_mod.File = .{ .kind = .exe, .work_dir = c.work_dir orelse ".zig-cache/vera-tb", .name = std.fs.path.stem(c.paths[0]), .optimize = c.optimize, .modules = &mods, .zig_exe = c.zig_exe, .debug_info = c.debug_info, .out_path = c.out_path, .backend = c.zig_backend };
     var built = link_mod.buildExe(f, comp.gpa, comp.io, &q, null, root.written()) catch |e| {
         try comp.outputs.err.print(a, "error: {s}: building the executable failed: {t}\n", .{ c.paths[0], e });
@@ -475,20 +475,19 @@ fn topLoc(comp: *Compilation) vams.Diag.Loc {
 /// one `std_sim` and what it imports, from the same tree.
 fn deviceModules(comp: *Compilation) ![]const link_mod.Module {
     const a = comp.arena();
-    const contract = comp.config.contract.?;
-    const engine = try engineModules(a, contract);
+    const engine = try engineModules(a, comp.config);
     if (comp.lowered == null) return a.dupe(link_mod.Module, &engine);
-    return a.dupe(link_mod.Module, &([_]link_mod.Module{engine[0]} ++ try simModules(a, contract)));
+    return a.dupe(link_mod.Module, &(engine ++ try simModules(a, comp.config)));
 }
 
-/// `std_sim` and the modules it imports besides `contract`, from the VerA
-/// tree `contract` sits in. Every build that links `std_sim` takes this one
-/// list, so an import `std_sim` gains reaches each of them.
-fn simModules(a: Allocator, contract: []const u8) ![3]link_mod.Module {
-    const tree = std.fs.path.dirname(std.fs.path.dirname(contract) orelse ".") orelse ".";
+/// `std_sim` and the module it imports besides `engineModules`' (`contract`,
+/// `std_kernels`), from the compiler's runtime tree (`runtimeTree`). Every
+/// build that links `std_sim` takes `engineModules` and this list, so an
+/// import `std_sim` gains reaches each of them.
+fn simModules(a: Allocator, c: Compilation.Config) ![2]link_mod.Module {
+    const tree = runtimeTree(c);
     return .{
-        .{ .name = "std_sim", .root = try std.fs.path.join(a, &.{ tree, "lib", "std", "sim.zig" }), .deps = &.{ "kernels", "contract", "vams" } },
-        .{ .name = "kernels", .root = try std.fs.path.join(a, &.{ tree, "lib", "kernels", "root.zig" }), .deps = &.{"contract"} },
+        .{ .name = "std_sim", .root = try std.fs.path.join(a, &.{ tree, "lib", "std", "sim.zig" }), .deps = &.{ "std_kernels", "contract", "vams" } },
         .{ .name = "vams", .root = try std.fs.path.join(a, &.{ tree, "lib", "std", "vams.zig" }) },
     };
 }
@@ -506,14 +505,20 @@ fn runSites(comp: *Compilation) !struct { pc: []const vams.Diag.Loc, check: []co
     return .{ .pc = pc, .check = check };
 }
 
-/// The modules a device compiles against, from the tree its `contract`
-/// root sits in (`<tree>/lib/contract.zig`, `main`'s written tree):
-/// `contract` first, then `std_kernels` and the Gompute math it imports
-/// (`<tree>/gompute/math.zig`).
-fn engineModules(a: Allocator, contract: []const u8) ![3]link_mod.Module {
-    const tree = std.fs.path.dirname(std.fs.path.dirname(contract) orelse ".") orelse ".";
+/// The modules a device compiles against: the caller's `contract` first,
+/// then `std_kernels` and the Gompute math it imports, from the compiler's
+/// runtime tree (`runtimeTree`): the emitted device calls `std_kernels` by
+/// name, so they are the compiler's, as `compiler_rt` is Zig's.
+/// `Config.runtime`, or the tree `contract` sits in (`<tree>/lib/contract.zig`).
+fn runtimeTree(c: Compilation.Config) []const u8 {
+    const contract = c.contract.?;
+    return c.runtime orelse std.fs.path.dirname(std.fs.path.dirname(contract) orelse ".") orelse ".";
+}
+
+fn engineModules(a: Allocator, c: Compilation.Config) ![3]link_mod.Module {
+    const tree = runtimeTree(c);
     return .{
-        .{ .name = "contract", .root = contract },
+        .{ .name = "contract", .root = c.contract.? },
         .{ .name = "std_kernels", .root = try std.fs.path.join(a, &.{ tree, "lib", "std", "kernels.zig" }), .deps = &.{ "contract", "gompute_math" } },
         .{ .name = "gompute_math", .root = try std.fs.path.join(a, &.{ tree, "gompute", "math.zig" }) },
     };
@@ -584,9 +589,9 @@ fn testbench(comp: *Compilation) !?Job {
     };
     const slots = try a.alloc(link_mod.Server, c.thread_limit);
     var q: link_mod.Queue = .init(slots);
-    const engine = try engineModules(a, c.contract.?);
+    const engine = try engineModules(a, c);
     // The runner is `std_sim.bench`, from the same tree as the contract.
-    const sim_mods = engine ++ try simModules(a, c.contract.?);
+    const sim_mods = engine ++ try simModules(a, c);
     const top = comp.zcu.intern_pool.stringToSlice(comp.zcu.instances.items(.name)[0]);
     const f: link_mod.File = .{ .kind = .exe, .work_dir = c.work_dir orelse ".zig-cache/vera-tb", .name = top, .optimize = c.optimize, .modules = &sim_mods, .zig_exe = c.zig_exe, .debug_info = c.debug_info, .out_path = c.out_path, .backend = c.zig_backend };
     var built = link_mod.buildExe(f, comp.gpa, comp.io, &q, comp.device.?.text, runner.written()) catch |e| {
@@ -628,7 +633,7 @@ fn vpiLib(comp: *Compilation) !?Job {
     };
     const slots = try a.alloc(link_mod.Server, c.thread_limit);
     var q: link_mod.Queue = .init(slots);
-    const sim_mods = try engineModules(a, c.contract.?) ++ try simModules(a, c.contract.?);
+    const sim_mods = try engineModules(a, c) ++ try simModules(a, c);
     const top = comp.zcu.intern_pool.stringToSlice(comp.zcu.instances.items(.name)[0]);
     const wd = c.work_dir orelse ".zig-cache/vera-vpi";
     const t = @import("builtin").target;

@@ -7,7 +7,9 @@
 //! paused one fails with `unable to load "res.check.zig": FileNotFound`,
 //! ESPice's symptom; with a path per invocation both succeed. The second
 //! runs `runs` staggered at once, each printing the same device and leaving
-//! no scratch behind.
+//! no scratch behind. The third holds `--contract PATH` to naming the
+//! contract only: the device's `std_kernels` and Gompute math are the
+//! compiler's own, never read from beside the caller's contract (P14).
 //! No LRM clause: this checks the driver.
 //!
 //! Contents: tests only.
@@ -15,6 +17,7 @@
 const std = @import("std");
 const Io = std.Io;
 const options = @import("comp_options");
+const repo_env = @import("repo_env");
 
 /// Concurrent invocations (the spec asks for at least 8).
 const runs = 16;
@@ -132,4 +135,23 @@ test "§12 sixteen concurrent --emit-zig --check runs of one model in one direct
     defer tb.close(io);
     var it = tb.iterate();
     while (try it.next(io)) |e| try std.testing.expectEqualStrings("vera-src", e.name);
+}
+
+test "--contract PATH names the contract only: a checkout's lib/contract.zig builds the device" {
+    // Oracle: the device builds (`--check` exits 0) and nothing looks for
+    // Gompute beside the caller's contract, where a checkout has none.
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "res.va", .data = resistor });
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const cwd = try tmp.dir.realPathFileAlloc(io, ".", a);
+    const exe = try Io.Dir.cwd().realPathFileAlloc(io, options.vera_next, a);
+    const contract = try std.fs.path.join(a, &.{ repo_env.repoRoot(), "lib", "contract.zig" });
+    const r = try std.process.run(a, io, .{ .argv = &.{ exe, "--emit-zig", "--check", "--contract", contract, "res.va", "-o", "r.zig" }, .cwd = .{ .path = cwd } });
+    if (!r.term.success()) std.debug.print("--contract {s} failed ({any}):\n{s}\n", .{ contract, r.term, r.stderr });
+    try std.testing.expect(r.term.success());
+    try std.testing.expect(std.mem.find(u8, r.stderr, "gompute") == null);
 }

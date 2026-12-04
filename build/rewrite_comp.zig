@@ -93,6 +93,15 @@ pub fn add(g: Graph, all: *Build.Step) *Build.Step.Compile {
     b.step("rtlil-equiv", "tests/rtlil through vera and vera-next --emit-rtlil, held equivalent by Yosys (required: `nix develop .#external`), and a planted fault caught").dependOn(&eq.step);
     // Needs Yosys: the README's external gate line runs it, not `rewrite`.
 
+    // diff-behavioural: --emit-verilog on vera and vera-next, byte for byte.
+    const beh_mod = g.m.make("tests/differential/behavioural.zig", &.{.{ .name = "vams", .module = byName(g.mods, "vams") }});
+    beh_mod.addOptions("comp_options", o);
+    beh_mod.addImport("repo_env", repo_env);
+    const beh = testRun(b, "diff-behavioural", beh_mod, g.runner, g.results_dir);
+    setSuiteEnv(b, beh);
+    beh.has_side_effects = true; // Reads the fixture tree and runs both drivers.
+    b.step("diff-behavioural", "vera-next --emit-verilog against vera on every .va/.vams fixture and tests/beh_verilog: exit status, stdout, stderr").dependOn(&beh.step);
+
     // §12: concurrent --check runs of one model in one directory.
     const race_mod = g.m.make("tests/differential/comp_check.zig", &.{});
     race_mod.addOptions("comp_options", o);

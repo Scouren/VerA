@@ -207,6 +207,29 @@ test "--display and --jac-f32 reach the device text" {
     }
 }
 
+test "--emit-verilog: an RC's delay is tau·ln2, and a non-finite charge is refused by node" {
+    // Oracle: tests/beh_verilog/rc_charge.va's hand derivation (R = 1k,
+    // c = 1p: tau = R·c = 1 ns, each edge ln2 ns), the pinned lines of
+    // build/external.zig; under c = inf the charge at 0 V is NaN.
+    const src = "`include \"disciplines.vams\"\nmodule rc(a, y, vdd, vss); inout a, y, vdd, vss; electrical a, y, vdd, vss;\n" ++
+        "  parameter real c = 1p;\n  analog I(y, vss) <+ (V(y, vss) - V(a, vss)) / 1k + ddt(c * V(y, vss));\nendmodule\n";
+    for ([_]struct { []const Compilation.Config.Override, u8, []const u8 }{
+        .{ &.{}, 0, "parameter real vera_fall_y = 0.693147; // ns" },
+        .{ &.{.{ .name = "c", .text = "inf", .value = std.math.inf(f64) }}, 1, "--emit-verilog: node `y`: its delay is not finite" },
+    }) |r| {
+        const overrides, const status, const want = r;
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        var paths: std.heap.ArenaAllocator = .init(std.testing.allocator);
+        defer paths.deinit();
+        const comp = try compileText(paths.allocator(), &tmp, "rc.va", src, .{ .target = .verilog, .overrides = overrides, .verilog = .{ .digital_pins = "a,y" } });
+        defer comp.destroy();
+        try std.testing.expectEqual(status, comp.outputs.status);
+        const text = if (status == 0) comp.outputs.out.items else comp.outputs.err.items;
+        try std.testing.expect(std.mem.find(u8, text, want) != null);
+    }
+}
+
 test "§7.4.4 a testbench's `//! discipline-resolution detail` reaches Sema's option" {
     // Oracle: the old spine's rule (src/Compilation.zig `compile`): the
     // directive sets detail; without it the command line's mode stands.
@@ -285,10 +308,10 @@ test "a backend that is not built is named, with not_built_status" {
     defer tmp.cleanup();
     var paths: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer paths.deinit();
-    const comp = try compileText(paths.allocator(), &tmp, "res.va", resistor, .{ .target = .verilog });
+    const comp = try compileText(paths.allocator(), &tmp, "inv.v", "module inv(input a, output y); assign y = ~a; endmodule\n", .{ .target = .osdi });
     defer comp.destroy();
     try std.testing.expectEqual(Compilation.not_built_status, comp.outputs.status);
-    try std.testing.expectEqual(Compilation.Backend.verilog, comp.outputs.not_built.?);
+    try std.testing.expectEqual(Compilation.Backend.digital_device, comp.outputs.not_built.?);
     try std.testing.expect(std.mem.find(u8, comp.outputs.err.items, "not built") != null);
 }
 

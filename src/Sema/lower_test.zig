@@ -551,6 +551,30 @@ test "§9.4/§9.5.9/§9.7 tasks are minted in the order a run performs them; a m
     }
 }
 
+test "§2.9 vera_pin and vera_delay on a top-level port or net reach Device.decl_attrs, in source order" {
+    // Oracle: the old lowering's `decl_attrs` rule (src/codegen/verilog/
+    // ports.zig `readAttrs` reads only these two names), written by hand:
+    // two rows, the delay folded to its seconds, a value that does not fold
+    // `.none`, every other attribute no row.
+    var o = try lower(
+        \\module m(a, y); (* vera_pin = "digital" *) inout a; (* desc = "out" *) inout y;
+        \\  electrical a, y; (* vera_delay = 2n *) electrical n;
+        \\  analog begin V(n) <+ V(a); I(y) <+ V(n); end
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    const ip = &o.zcu.intern_pool;
+    const rows = o.analysis.?.device.decl_attrs.items;
+    try std.testing.expectEqual(@as(usize, 2), rows.len);
+    try std.testing.expectEqualStrings("a", ip.stringToSlice(rows[0].decl));
+    try std.testing.expectEqualStrings("vera_pin", ip.stringToSlice(rows[0].name));
+    try std.testing.expectEqualStrings("digital", ip.stringToSlice(ip.indexToKey(rows[0].value).str));
+    try std.testing.expectEqualStrings("n", ip.stringToSlice(rows[1].decl));
+    try std.testing.expectEqualStrings("vera_delay", ip.stringToSlice(rows[1].name));
+    try std.testing.expectEqual(@as(f64, 2e-9), ip.indexToKey(rows[1].value).float);
+}
+
 test "§3.4.2 a parameter outside its declared range is E0361" {
     try expectCode(
         \\module m(p); inout p; electrical p;

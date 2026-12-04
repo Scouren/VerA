@@ -185,13 +185,16 @@ pub fn add(g: Graph, va_gen: Gen, next: *Build.Step.Compile) void {
         test_step.dependOn(&run.step);
     }
 
+    // `--emit-osdi`, by both drivers. vera-next's `.v` half (v_seconds.v)
+    // waits for plan-digital's DG-C/DG-D (research/plan/drivers.md O1).
     for ([_]struct { []const u8, u8, []const u8 }{
         .{ "verilog-a/ch05_analog_behavior/vera_reject_step_retry.va", 1, "error[E1099]" },
         .{ "verilog-a/ch04_expressions/noise_anticorrelated_coefficient.va", 0, "warning[W1098]" },
         .{ "verilog-ams/ch07_mixed_signal/v_seconds.v", 0, "warning[W1155]" },
         .{ "verilog-a/ch03_data_types/module_without_parameters.va", 0, "" },
-    }) |r| {
-        const run = b.addRunArtifact(exe);
+    }) |r| for ([_]*Build.Step.Compile{ exe, next }) |driver| {
+        if (driver == next and std.mem.endsWith(u8, r[0], ".v")) continue;
+        const run = b.addRunArtifact(driver);
         run.addArgs(&.{ "--emit-osdi", "-I" });
         run.addDirectoryArg2(b.path("tests/conformance/tests/include"), .{});
         run.addArg("--work-dir");
@@ -204,6 +207,22 @@ pub fn add(g: Graph, va_gen: Gen, next: *Build.Step.Compile) void {
         run.expectExitCode(r[1]);
         run.addCheck(.{ .expect_stderr_match = r[2] });
         test_step.dependOn(&run.step);
+    };
+
+    // §15.5.1 the suite's conditional `negative_timing_enabled.v.in`, run
+    // with the option it needs, by both drivers, against its expected text.
+    {
+        const nt = b.addWriteFiles();
+        const v = nt.addCopyFile(b.path("tests/conformance/tests/verilog/15_timing_checks/negative_timing_enabled.v.in"), "negative_timing_enabled.v");
+        const want = configText(b, "tests/conformance/tests/verilog/15_timing_checks/negative_timing_enabled.expected.txt.in");
+        for ([_]*Build.Step.Compile{ exe, next }) |driver| {
+            const run = b.addRunArtifact(driver);
+            run.addArgs(&.{ "--run", "--negative-timing" });
+            run.addFileArg(v);
+            run.expectExitCode(0);
+            run.expectStdOutEqual(want);
+            test_step.dependOn(&run.step);
+        }
     }
 
     // A mixed testbench past 2^64 ticks of its finest precision is refused

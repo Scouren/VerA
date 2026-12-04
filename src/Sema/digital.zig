@@ -65,6 +65,9 @@ pub const Options = struct {
     /// to a net of another size is §12.3.9.2's continuous assignment, where
     /// VAMS 2023 §6.5.7.1 refuses it.
     std_1364: bool = false,
+    /// IEEE 1364-2005 §15.8's option: `$setuphold`/`$recrem` keep a negative
+    /// limit, met by §15.5.1's delayed signals (`tchk.finish`).
+    negative_timing: bool = false,
 };
 
 /// The program, per timing check (`Program.checks` order) and per
@@ -74,6 +77,9 @@ pub const Options = struct {
 pub const Lowered = struct {
     program: Program,
     check_sites: []const u32 = &.{},
+    /// §15.5.1 each check whose most negative limit the delay solve set to
+    /// 0 (W1162), an index into `checks`/`check_sites`, in the order it did.
+    tchk_relaxed: []const u32 = &.{},
     /// Per `Program.insts` row, the pp byte its run diagnostics blame
     /// (T3, research/dlower.md §2: `Builder.setSite`, Zig's `dbg_stmt`
     /// mirror): the statement's main token by default, an argument's for
@@ -346,6 +352,7 @@ pub const Lower = struct {
     /// filed at.
     checks: std.ArrayList(Program.Check) = .empty,
     check_sites: std.ArrayList(u32) = .empty,
+    tchk_relaxed: std.ArrayList(u32) = .empty,
     /// §18.1 a dump task was lowered: the catalog is written at the end.
     dumps: bool = false,
     /// §17.2.10 an `$sdf_annotate` was lowered: the scope table is written
@@ -695,6 +702,7 @@ pub fn lower(arena: Allocator, zcu: *Zcu, options: Options, why: *Why) Error!Low
     return .{
         .program = program,
         .check_sites = l.check_sites.items,
+        .tchk_relaxed = l.tchk_relaxed.items,
         .pc_sites = l.b.pc_sites.items,
         .names = named,
         .ports = root_ports,

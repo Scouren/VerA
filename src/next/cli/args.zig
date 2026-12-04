@@ -343,6 +343,7 @@ pub fn config(cli: *const Options, paths: []const []const u8, thread_limit: u32)
             .self_hosted => .self_hosted,
         } else null,
         .target = target,
+        .verilog = if (cli.emit_verilog) .{ .digital_pins = cli.digital_pins, .power_pins = cli.power_pins, .vdd = cli.vdd } else null,
         .check = cli.check,
         .validate_contract = cli.validate_contract,
         .zig = cli.emit_zig,
@@ -443,12 +444,7 @@ fn takeSwitch(cli: *Cli, gpa: Allocator, s: Switch, arg: []const u8, args: anyty
         .work_dir => cli.work_dir = try pathValue(args, err, arg, "a directory") orelse return 2,
         .debug_info => cli.debug_info = true,
         .zig => cli.zig_exe = try pathValue(args, err, arg, "a path") orelse return 2,
-        // §5 Q3 (research/plan/drivers.md): until the §15.5.1 solve lands
-        // (card N1), a negative limit would be read as 0: refuse instead.
-        .negative_timing => {
-            try err.print("error: `{s}`: IEEE 1364-2005 §15.5.1's delayed signals are not built yet; without them a negative limit would be read as 0\n", .{arg});
-            return 2;
-        },
+        .negative_timing => cli.negative_timing = true,
         .two_state => {
             // Q2 (research/vbackends.md): the .v executable is IEEE 1364
             // §4.1 4-state throughout, with no 2-state mode to honour;
@@ -680,7 +676,6 @@ test "--state=2 and --two-state are refused: the .v executable has no 2-state mo
     // §5 Q3 (research/plan/drivers.md): a typed flag whose lowering is not
     // built refuses, by name, rather than answer as if it were absent.
     for ([_][2][]const u8{
-        .{ "--negative-timing", "error: `--negative-timing`: IEEE 1364-2005 §15.5.1's delayed signals are not built yet; without them a negative limit would be read as 0\n" },
         .{ "--discipline-resolution=detail", "error: `--discipline-resolution=detail`: Annex F.2.2's detail mode is not built yet; the basic mode would answer in its place\n" },
     }) |r| {
         var cli: Options = .{};

@@ -3,9 +3,10 @@
 //! events bound to the slots they name, its limits in ticks, its notifier,
 //! conditions and flags) and the byte its W1199 report is filed at, out; at
 //! the end, per slot the check codes its change reaches (`tchk.arm`'s
-//! order). As lib/sim/digital builds them, the negative timing option off:
-//! a negative `$setuphold`/`$recrem` limit is 0 and their delayed signals
-//! are zero-delay copies (§15.5.4).
+//! order). As lib/sim/digital builds them: with the negative timing option
+//! off a negative `$setuphold`/`$recrem` limit is 0 (§15.5.4); with it on,
+//! each instance's signals get §15.5.1's delays (`solveNegative`). The
+//! explicit delayed nets are zero-delay copies either way.
 //! Cites: IEEE 1364-2005 §15.1-§15.6, A.7.5.
 //!
 //! Contents:
@@ -91,9 +92,10 @@ pub fn check(l: *Lower, f: u32, i: Inst.Index) Error!void {
             try event(l, &c, 1, arg(args, 1));
             c.stamp_cond = try cond(l, arg(args, 5));
             c.check_cond = try cond(l, arg(args, 6));
-            // §15.5.4 the negative timing option off: a negative limit is 0.
-            const a: u64 = @intCast(@max(try limitTicks(l, f, arg(args, 2), name), 0));
-            const b: u64 = @intCast(@max(try limitTicks(l, f, arg(args, 3), name), 0));
+            // §15.5.4 the negative timing option off: a negative limit is 0;
+            // on, the signed ticks (an i64's bits) until `solveNegative`.
+            const a = signedLimit(l, try limitTicks(l, f, arg(args, 2), name));
+            const b = signedLimit(l, try limitTicks(l, f, arg(args, 3), name));
             c.lim = if (kind == .setuphold) .{ a, b } else .{ b, a };
             c.notifier = try notifier(l, arg(args, 4));
             try delayed(l, f, args[0], arg(args, 7));
@@ -138,6 +140,7 @@ pub fn check(l: *Lower, f: u32, i: Inst.Index) Error!void {
 pub fn finish(l: *Lower) Error!void {
     const checks = l.checks.items;
     if (checks.len == 0) return;
+    if (l.options.negative_timing) try solveNegative(l);
     l.b.p.checks = checks;
     const n = l.b.p.slots.len;
     const start = try l.a.alloc(u32, n + 1);
@@ -158,6 +161,133 @@ pub fn finish(l: *Lower) Error!void {
 }
 
 // ---- private ----
+
+/// A `$setuphold`/`$recrem` limit as `Program.Check.lim` holds it until
+/// `solveNegative`: the signed ticks' bits with the option on, else at least 0.
+fn signedLimit(l: *const Lower, v: i64) u64 {
+    return if (l.options.negative_timing) @bitCast(v) else @intCast(@max(v, 0));
+}
+
+/// IEEE 1364-2005 §15.5.1 with the negative timing option on (the old
+/// `tchk_build.solveNegative`): in each instance whose `$setuphold`/`$recrem`
+/// checks have a negative limit, every signal those checks name gets one
+/// delay ("a single delayed signal", Example 2), the least non-negative ones
+/// that leave every adjusted limit at least one tick: a check with a window
+/// `S` before its reference and `H` after it, its reference delayed `dR` and
+/// data `dD`, keeps the window over the delayed signals with `S + dR - dD` and
+/// `H - dR + dD`, the tick keeping §15.5.1 a)'s end points exclusive. When no
+/// delays exist, "changing the smallest negative limit value to 0" and
+/// solving again (W1162, `tchk_relaxed`), then once without the tick. The
+/// delays land in `Check.delay`, which the run time honours.
+fn solveNegative(l: *Lower) Error!void {
+    const checks = l.checks.items;
+    const window = struct {
+        fn of(c: Program.Check) bool {
+            return c.kind == .setuphold or c.kind == .recrem;
+        }
+        fn signed(v: u64) i64 {
+            return @bitCast(v);
+        }
+        fn negative(c: Program.Check) bool {
+            return of(c) and (signed(c.lim[0]) < 0 or signed(c.lim[1]) < 0);
+        }
+    };
+    var done: std.AutoHashMapUnmanaged(u32, void) = .empty;
+    for (checks) |c0| {
+        if (!window.of(c0) or done.contains(c0.scope)) continue;
+        try done.put(l.a, c0.scope, {});
+        const scope = c0.scope;
+        if (!for (checks) |c| {
+            if (c.scope == scope and window.negative(c)) break true;
+        } else false) continue;
+        // The scope's signals, one per (slot, select).
+        const Key = struct { slot: u32, lo: u32, width: u32 };
+        var sigs: std.ArrayList(Key) = .empty;
+        var at: std.ArrayList([2]u32) = .empty; // per check of the scope: its two signals
+        var rows: std.ArrayList(u32) = .empty; // the scope's checks
+        for (checks, 0..) |c, i| {
+            if (c.scope != scope or !window.of(c)) continue;
+            var pair: [2]u32 = undefined;
+            for (c.ev, 0..) |ev, k| {
+                const key: Key = .{ .slot = ev.slot, .lo = ev.lo, .width = ev.width };
+                pair[k] = for (sigs.items, 0..) |s, j| {
+                    if (std.meta.eql(s, key)) break @intCast(j);
+                } else blk: {
+                    try sigs.append(l.a, key);
+                    break :blk @intCast(sigs.items.len - 1);
+                };
+            }
+            try at.append(l.a, pair);
+            try rows.append(l.a, @intCast(i));
+        }
+        // In i128: a limit is any i64 and a delay sums one per signal.
+        const d = try l.a.alloc(i128, sigs.items.len);
+        // One retry per negative limit at most, each zeroing one, then one
+        // without the margin, which a set with no negative limit always meets.
+        var eps: i128 = 1;
+        var tries: usize = 2 * rows.items.len + 2;
+        while (tries > 0) : (tries -= 1) {
+            @memset(d, 0);
+            // Bellman-Ford over `dR - dD >= -S` and `dD - dR >= -H`: a
+            // feasible system settles within one round per signal.
+            var settled = false;
+            var round: usize = 0;
+            while (round <= sigs.items.len) : (round += 1) {
+                var moved = false;
+                for (rows.items, at.items) |i, pair| {
+                    const s = window.signed(checks[i].lim[0]);
+                    const h = window.signed(checks[i].lim[1]);
+                    if (d[pair[1]] - s + eps > d[pair[0]]) {
+                        d[pair[0]] = d[pair[1]] - s + eps;
+                        moved = true;
+                    }
+                    if (d[pair[0]] - h + eps > d[pair[1]]) {
+                        d[pair[1]] = d[pair[0]] - h + eps;
+                        moved = true;
+                    }
+                }
+                if (!moved) {
+                    settled = true;
+                    break;
+                }
+            }
+            if (settled) break;
+            // §15.5.1: "changing the smallest negative limit value to 0".
+            var low: ?struct { i: u32, k: usize, v: i64 } = null;
+            for (rows.items) |i| for (0..2) |k| {
+                const v = window.signed(checks[i].lim[k]);
+                if (v < 0 and (low == null or v < low.?.v)) low = .{ .i = i, .k = k, .v = v };
+            };
+            const lo = low orelse {
+                assert(eps != 0); // with no margin and no negative limit, d = 0 settles
+                eps = 0;
+                continue;
+            };
+            checks[lo.i].lim[lo.k] = 0;
+            try l.tchk_relaxed.append(l.a, lo.i);
+        }
+        for (rows.items, at.items) |i, pair| {
+            const s: i128 = window.signed(checks[i].lim[0]);
+            const h: i128 = window.signed(checks[i].lim[1]);
+            const dr = d[pair[0]];
+            const dd = d[pair[1]];
+            assert(s + dr - dd >= 0); // The system settled: dR - dD >= -S.
+            assert(h - dr + dd >= 0); // And dD - dR >= -H.
+            const lim = [2]?u64{ std.math.cast(u64, s + dr - dd), std.math.cast(u64, h - dr + dd) };
+            const delay = [2]?u64{ std.math.cast(u64, dr), std.math.cast(u64, dd) };
+            if (lim[0] == null or lim[1] == null or delay[0] == null or delay[1] == null) {
+                l.why_code = .E1148;
+                l.why = "the limits of this timing check need delayed signals or limits past 2^64 ticks (IEEE 1364-2005 §15.5.1)";
+                l.why_at = l.check_sites.items[i];
+                return error.Rejected;
+            }
+            checks[i].lim = .{ lim[0].?, lim[1].? };
+            checks[i].delay = .{ delay[0].?, delay[1].? };
+        }
+    }
+    // Every other check is non-negative already; its bits are its value.
+    for (checks) |c| assert(!window.negative(c));
+}
 
 fn watched(kind: Program.Check.Kind) usize {
     return if (kind == .width or kind == .period) 1 else 2;

@@ -1272,3 +1272,86 @@ test "IEEE 1364-2005 §15.3.6 a $nochange with a negative end edge offset is E11
     );
     try std.testing.expectEqual(vams.Diag.Code.E1149, why.code);
 }
+
+test "§15.5.3: with negative timing on, a shared delayed reference detects a violation late" {
+    // Oracle: lib/sim/digital/tchk.zig's test of the same name, source and
+    // both transcripts copied. Its derivation: `$setuphold(posedge clk, d,
+    // -2, 5, na)` needs clk's one delayed signal at least 2 ticks (1 more for
+    // the margin) after d's, so the second check, `$setuphold(posedge clk, e,
+    // 3, 3, nb)`, sees e's change at 99 against clk's edge at 100 only at the
+    // delayed edge, after 101. With the option off the limit is 0 and the
+    // violation is at 100.
+    const src =
+        \\`timescale 1ns/1ns
+        \\module c(input clk, input d, input e);
+        \\  reg na, nb;
+        \\  initial #1 begin na = 0; nb = 0; end
+        \\  specify
+        \\    $setuphold(posedge clk, d, -2, 5, na);
+        \\    $setuphold(posedge clk, e, 3, 3, nb);
+        \\  endspecify
+        \\endmodule
+        \\module t;
+        \\  reg clk = 0, d = 0, e = 0;
+        \\  c u(clk, d, e);
+        \\  initial begin
+        \\    #99 e = 1;
+        \\    #1 clk = 1;
+        \\    #1 $display("%0d %b %b", $time, u.na, u.nb);
+        \\    #39 $display("%0d %b %b", $time, u.na, u.nb);
+        \\  end
+        \\endmodule
+        \\
+    ;
+    for ([_]struct { on: bool, want: []const u8 }{
+        .{ .on = true, .want = "101 0 0\n140 0 1\n" },
+        .{ .on = false, .want = "101 0 1\n140 0 1\n" },
+    }) |case| {
+        var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const lowered = try lowerSource1364With(a, src, .{ .sources = &.{}, .negative_timing = case.on });
+        try std.testing.expectEqualStrings(case.want, try transcript(a, &lowered.program));
+        try std.testing.expectEqual(@as(usize, 0), lowered.tchk_relaxed.len);
+    }
+}
+
+test "§15.5.1: limits no delays can meet relax the most negative to 0 (W1162), as if written 0" {
+    // Oracle: §15.5.1 "changing the smallest negative limit value to 0", and
+    // the design with the negative limit written 0 (option off) as its
+    // transcript: S + H = -5 + 2 < 0, so no delay pair meets both limits;
+    // and -3 + 3 = 0, limits that meet exactly: delays put the window's two
+    // ends on one tick, which §15.5.1 a)'s exclusive end points leave empty,
+    // so the solve's one-tick margin rejects it too (the old
+    // tchk_build.solveNegative's answer).
+    const body =
+        \\`timescale 1ns/1ns
+        \\module c(input clk, input d);
+        \\  reg n;
+        \\  initial #1 n = 0;
+        \\  specify
+        \\    $setuphold(posedge clk, d, `SETUP, `HOLD, n);
+        \\  endspecify
+        \\endmodule
+        \\module t;
+        \\  reg clk = 0, d = 0;
+        \\  c u(clk, d);
+        \\  initial begin
+        \\    #10 d = 1;
+        \\    #1 clk = 1;
+        \\    #1 d = 0;
+        \\    #5 $display("%0d %b", $time, u.n);
+        \\  end
+        \\endmodule
+        \\
+    ;
+    for ([_][]const u8{ "`define SETUP -5\n`define HOLD 2\n", "`define SETUP -3\n`define HOLD 3\n" }, [_][]const u8{ "`define SETUP 0\n`define HOLD 2\n", "`define SETUP 0\n`define HOLD 3\n" }) |limits, written| {
+        var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const on = try lowerSource1364With(a, try std.mem.concat(a, u8, &.{ limits, body }), .{ .sources = &.{}, .negative_timing = true });
+        const zero = try lowerSource1364With(a, try std.mem.concat(a, u8, &.{ written, body }), .{ .sources = &.{} });
+        try std.testing.expectEqualSlices(u32, &.{0}, on.tchk_relaxed);
+        try std.testing.expectEqualStrings(try transcript(a, &zero.program), try transcript(a, &on.program));
+    }
+}

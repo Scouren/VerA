@@ -1,0 +1,13 @@
+// #136's t.va, verbatim: a timer re-armed by a crossing, whose step bound
+// collapsed to a rounding residue in ngspice (tests/osdi/pdk/timer136.sp).
+`include "disciplines.vams"
+module t(a, q);
+  inout a, q; electrical a, q;
+  real v, tn;
+  analog begin
+    @(initial_step) begin v = 0; tn = 1.0; end
+    @(cross(V(a) - 0.9, +1)) tn = $abstime + 200p;
+    @(timer(tn)) begin v = 0.7; tn = 1.0; end
+    I(q) <+ V(q) - v;
+  end
+endmodule

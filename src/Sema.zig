@@ -259,6 +259,10 @@ pub const Bind = union(enum) {
     slot: Slot,
     /// A §3.12 named branch.
     branch: Air.Device.Branch.Index,
+    /// §3.12 a vector branch or a branch array: `len` rows from `first`
+    /// (the 1-based `Device.Branch.Index`) in `device.branches`, element
+    /// `msb` first.
+    branches: struct { first: u32, len: u32, msb: i64, lsb: i64 },
     /// A §3.12.1 port branch (`branch (<p>) pb;`): its port's node.
     port: Air.Device.Node.Index,
     /// A §6.6.1 genvar's current value, or another name with one constant.

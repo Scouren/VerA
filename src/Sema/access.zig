@@ -171,12 +171,14 @@ pub fn target(s: *Sema, b: *Block, name: []const u8, args: []const Inst.Ref, src
         try s.fail(.E0512, unit.file, src, "`{s}` with {d} arguments", .{ name, args.len });
         return null;
     }
-    if (args.len == 1) if (try branchOf(s, b, args[0], src)) |br| {
+    var failed = false;
+    if (args.len == 1) if (try branchOf(s, b, args[0], src, &failed)) |br| {
         const row = s.device.branches.get(@backingInt(br) - 1);
         const a = accessOn(s, name, global, row.hi, row.lo);
         if (!try accessMatches(s, b, name, a, row.hi, .{}, src)) return null;
         return canonical(a, row.hi, row.lo, br);
     };
+    if (failed) return null;
     const hi = (try nodeOf(s, b, name, args[0], src)) orelse return null;
     const lo: Node.Index = if (args.len == 1) .ground else (try nodeOf(s, b, name, args[1], src)) orelse return null;
     const a = accessOn(s, name, global, hi, lo);
@@ -237,11 +239,46 @@ fn natureAccess(s: *Sema, name: []const u8, depth: u32) Allocator.Error!?[]const
 }
 
 /// The named branch `r` names (`br`, or §6.7's `x1.br`), or null.
-fn branchOf(s: *Sema, b: *Block, r: Inst.Ref, src: Inst.Ref) Allocator.Error!?Device.Branch.Index {
+fn branchOf(s: *Sema, b: *Block, r: Inst.Ref, src: Inst.Ref, failed: *bool) Allocator.Error!?Device.Branch.Index {
     const vir = b.unit.vir;
     const i = r.toIndex() orelse return null;
     return switch (vir.instructions.items(.tag)[@backingInt(i)]) {
-        .decl_ref => if (b.unit.binds.get(decl.canonical(vir, vir.instructions.items(.data)[@backingInt(i)].decl_tok.decl))) |x| (if (x == .branch) x.branch else null) else null,
+        .decl_ref => blk: {
+            const d = decl.canonical(vir, vir.instructions.items(.data)[@backingInt(i)].decl_tok.decl);
+            const x = b.unit.binds.get(d) orelse break :blk null;
+            if (x == .branches) {
+                try s.fail(.E0351, b.unit.file, src, "`{s}` is a vector [{d}:{d}]; name one element of it", .{ vir.string(decl.nameOf(vir, d)), x.branches.msb, x.branches.lsb });
+                failed.* = true;
+                return null;
+            }
+            break :blk if (x == .branch) x.branch else null;
+        },
+        // §3.12 an element of a vector branch or branch array.
+        .elem => blk: {
+            const e = decl.payloadOf(vir, Inst.Bin, i);
+            const base = e.lhs.toIndex() orelse break :blk null;
+            if (vir.instructions.items(.tag)[@backingInt(base)] != .decl_ref) break :blk null;
+            const d = decl.canonical(vir, vir.instructions.items(.data)[@backingInt(base)].decl_tok.decl);
+            const x = b.unit.binds.get(d) orelse break :blk null;
+            if (x != .branches) break :blk null;
+            const v = x.branches;
+            const name = vir.string(decl.nameOf(vir, d));
+            const k = ((try decl.foldRef(s, b.unit, e.rhs)) orelse {
+                try s.fail(.E0352, b.unit.file, src, "index into `{s}` is not a constant expression", .{name});
+                failed.* = true;
+                return null;
+            }).asIntExact() orelse {
+                failed.* = true;
+                return null;
+            };
+            if (k < @min(v.msb, v.lsb) or k > @max(v.msb, v.lsb)) {
+                try s.fail(.E0352, b.unit.file, src, "`{s}` is [{d}:{d}], so {d} is not one of its elements", .{ name, v.msb, v.lsb, k });
+                failed.* = true;
+                return null;
+            }
+            const off: u32 = @intCast(if (v.msb >= v.lsb) v.msb - k else k - v.msb);
+            break :blk @fromBackingInt(v.first + off);
+        },
         .field => blk: {
             if (!try hier.isBranch(s, b, r)) break :blk null;
             const hit = (try hier.resolve(s, b, r, src)) orelse break :blk null;
@@ -282,6 +319,11 @@ fn terminalBind(s: *Sema, b: *Block, name: []const u8, r: Inst.Ref, src: Inst.Re
         },
         // §6.5.4 an implicit net an instance connection made (net.zig).
         .str_ref => {
+            // IEEE 1364 §19.2 `default_nettype none: an undeclared name is no net.
+            if (unit.module.stamp.flags.nettype == .none) {
+                try net.noImplicitNet(s, unit, vir.string(vir.instructions.items(.data)[@backingInt(i)].str_tok.start), src);
+                return null;
+            }
             const flat = try std.fmt.allocPrint(s.arena, "{s}{s}", .{ unit.prefix, vir.string(vir.instructions.items(.data)[@backingInt(i)].str_tok.start) });
             if (s.node_rows.get(try s.zcu.intern_pool.getString(s.gpa, flat))) |n| return .{ .{ .node = n }, unit };
             try s.fail(.E0512, unit.file, src, "an access of a name with no node", .{});
@@ -305,7 +347,8 @@ fn nodeOf(s: *Sema, b: *Block, name: []const u8, r: Inst.Ref, src: Inst.Ref) All
         switch (bind) {
             .node => |n| return n,
             .vector => {
-                try s.fail(.E0512, unit.file, src, "an access of a whole vector", .{});
+                const v = bind.vector;
+                try s.fail(.E0351, unit.file, src, "`{s}` is a vector [{d}:{d}]; name one element of it", .{ vir.string(decl.nameOf(vir, decl.canonical(vir, vir.instructions.items(.data)[@backingInt(i)].decl_tok.decl))), v.msb, v.lsb });
                 return null;
             },
             else => {
@@ -331,7 +374,7 @@ fn nodeOf(s: *Sema, b: *Block, name: []const u8, r: Inst.Ref, src: Inst.Ref) All
     }
     const v = bind.vector;
     const k = ((try decl.foldRef(s, unit, x.rhs)) orelse {
-        try s.fail(.E0512, unit.file, src, "an access of a vector element at a run-time index", .{});
+        try s.fail(.E0352, unit.file, src, "index into `{s}` is not a constant expression", .{baseName(vir, x.lhs)});
         return null;
     }).asIntExact() orelse return null;
     if (k < @min(v.msb, v.lsb) or k > @max(v.msb, v.lsb)) {
@@ -464,6 +507,16 @@ fn accessMatches(s: *Sema, b: *Block, name: []const u8, a: Device.Access, node: 
     }
     try s.failRule(.{ .note = try std.fmt.allocPrint(s.arena, "`{s}` is of discipline `{s}`, whose {s} nature declares `access = {s}`", .{ where, dname, half, want }) }, .E0501, file, src, "`{s}` is not an access function of `{s}`", .{ name, where });
     return false;
+}
+
+/// The name a select's base spells (`a` of `a[k]`), for a message.
+fn baseName(vir: *const Vir, r: Inst.Ref) []const u8 {
+    const i = r.toIndex() orelse return "";
+    return switch (vir.instructions.items(.tag)[@backingInt(i)]) {
+        .decl_ref => vir.string(decl.nameOf(vir, decl.canonical(vir, vir.instructions.items(.data)[@backingInt(i)].decl_tok.decl))),
+        .field => vir.string(decl.payloadOf(vir, Inst.Field, i).name),
+        else => "", // else: no name to give
+    };
 }
 
 /// What the declaring module says of an access's net: its discipline and

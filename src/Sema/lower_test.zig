@@ -1536,3 +1536,25 @@ test "C15: §3.4/§6.6.2 a block parameter is a card row; a generate block's loc
     try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
     try std.testing.expect(std.mem.find(u8, o.tables, "param ww") == null);
 }
+
+test "C6: §3.6.3/§3.6.4/§3.12 net and branch declarations" {
+    // Oracle: the old analog/node.zig, node_discipline.zig and node_ref.zig
+    // rules, through the va/ch03, ch04, ch05, ch10, annex_a and ams/ch03
+    // fixtures each case names by its code; a branch array's elements are
+    // distinct branches (two contribution rows over one pair).
+    var o = try lower(
+        \\module m(p, n); inout p, n; electrical p, n; branch (p, n) pair[0:1];
+        \\  analog begin I(pair[0]) <+ V(pair[0]); I(pair[1]) <+ 2 * V(pair[1]); end
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, o.tables, "contrib flow"));
+    const head = "module m(p); inout p; electrical p;";
+    try expectCode(head ++ " electrical [3:0] a; electrical z; branch (a[1:2], z) bad; analog I(p) <+ V(p); endmodule", .E0352);
+    try expectCode(head ++ " electrical [3:0] a; electrical [1:0] c; branch (a, c) bad; analog I(p) <+ V(p); endmodule", .E0353);
+    try expectCode(head ++ " electrical mid; branch (<mid>) pb; analog I(p) <+ V(p); endmodule", .E0372);
+    try expectCode(head ++ " real v; electrical q = v; analog I(p) <+ V(p); endmodule", .E0365);
+    try expectCode(head ++ " electrical [1:0] v; integer k; analog begin k = 1; I(v[k]) <+ V(p); end endmodule", .E0352);
+    try expectCode(head ++ " electrical [1:0] v; analog I(p) <+ V(v); endmodule", .E0351);
+}

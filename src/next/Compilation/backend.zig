@@ -326,7 +326,7 @@ fn digitalExe(comp: *Compilation) !?Job {
     try codegen_mod.digital_next.writeExe(&root.writer, a, &comp.lowered.?.program, sources, sites.pc, sites.check, c.event_budget);
     const slots = try a.alloc(link_mod.Server, c.thread_limit);
     var q: link_mod.Queue = .init(slots);
-    const mods = [_]link_mod.Module{.{ .name = "contract", .root = c.contract.? }} ++ try simModules(a, c.contract.?);
+    const mods = try engineModules(a, c.contract.?) ++ try simModules(a, c.contract.?);
     const f: link_mod.File = .{ .kind = .exe, .work_dir = c.work_dir orelse ".zig-cache/vera-tb", .name = std.fs.path.stem(c.paths[0]), .optimize = c.optimize, .modules = &mods, .zig_exe = c.zig_exe, .debug_info = c.debug_info, .out_path = c.out_path, .backend = c.zig_backend };
     var built = link_mod.buildExe(f, comp.gpa, comp.io, &q, null, root.written()) catch |e| {
         try comp.outputs.err.print(a, "error: {s}: building the executable failed: {t}\n", .{ c.paths[0], e });
@@ -478,17 +478,17 @@ fn deviceModules(comp: *Compilation) ![]const link_mod.Module {
     const contract = comp.config.contract.?;
     const engine = try engineModules(a, contract);
     if (comp.lowered == null) return a.dupe(link_mod.Module, &engine);
-    return a.dupe(link_mod.Module, &([_]link_mod.Module{engine[0]} ++ try simModules(a, contract)));
+    return a.dupe(link_mod.Module, &(engine ++ try simModules(a, contract)));
 }
 
-/// `std_sim` and the modules it imports besides `contract`, from the VerA
-/// tree `contract` sits in. Every build that links `std_sim` takes this one
-/// list, so an import `std_sim` gains reaches each of them.
-fn simModules(a: Allocator, contract: []const u8) ![3]link_mod.Module {
+/// `std_sim` and the module it imports besides `engineModules`' (`contract`,
+/// `std_kernels`), from the VerA tree `contract` sits in. Every build that
+/// links `std_sim` takes `engineModules` and this list, so an import
+/// `std_sim` gains reaches each of them.
+fn simModules(a: Allocator, contract: []const u8) ![2]link_mod.Module {
     const tree = std.fs.path.dirname(std.fs.path.dirname(contract) orelse ".") orelse ".";
     return .{
-        .{ .name = "std_sim", .root = try std.fs.path.join(a, &.{ tree, "lib", "std", "sim.zig" }), .deps = &.{ "kernels", "contract", "vams" } },
-        .{ .name = "kernels", .root = try std.fs.path.join(a, &.{ tree, "lib", "kernels", "root.zig" }), .deps = &.{"contract"} },
+        .{ .name = "std_sim", .root = try std.fs.path.join(a, &.{ tree, "lib", "std", "sim.zig" }), .deps = &.{ "std_kernels", "contract", "vams" } },
         .{ .name = "vams", .root = try std.fs.path.join(a, &.{ tree, "lib", "std", "vams.zig" }) },
     };
 }

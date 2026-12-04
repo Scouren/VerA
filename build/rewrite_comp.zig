@@ -39,6 +39,8 @@ pub fn add(g: Graph, all: *Build.Step) *Build.Step.Compile {
     const o = b.addOptions();
     o.addOptionPath("vera", g.exe.getEmittedBin());
     o.addOptionPath("vera_next", next.getEmittedBin());
+    // tests/differential/comp/device.zig builds hosts over std_kernels, which imports Gompute's math.
+    o.addOptionPath("gompute_math", b.dependency("gompute", .{}).module("math").root_source_file.?);
     // A VPI fixture's application links each library in turn (comp/vpi.zig);
     // the include directories and `zig` come from `setSuiteEnv`.
     o.addOptionPath("vpi_old_lib", g.vpi_host.getEmittedBin());

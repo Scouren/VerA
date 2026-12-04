@@ -6,7 +6,7 @@
 //! Cites: VAMS-2023 §12.24-§12.28; IEEE 1364-2005 §17.2.1, §27.22-§27.26.
 //!
 //! Channels: mcd bit 0 is stdout (fd 1, unbuffered), bit 1 stderr, bit 2 the
-//! product log; bits 3..30 are rows 2..29 of one `kernels.file_table.ZfTable`,
+//! product log; bits 3..30 are rows 2..29 of one `kernels.file.ZfTable`,
 //! the attached run's own (`State.files`) once a digital design runs, so an
 //! HDL `$fopen` mcd and a `vpi_mcd_open` one share numbering (§27.25).
 //!
@@ -29,7 +29,7 @@ const std = @import("std");
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
-const ZfTable = @import("kernels").file_table.ZfTable;
+const ZfTable = @import("std_kernels").file.ZfTable;
 const session = @import("session.zig");
 const status = @import("status.zig");
 

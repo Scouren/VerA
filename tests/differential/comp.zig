@@ -155,6 +155,13 @@ const front_end_ruling = "front end:";
 /// design, files written).
 const build_remark_ruling = "build remark:";
 
+/// A comp.rulings clause whose two sides differ only in how many times a
+/// run-time warning repeats (once per internal evaluation, a count the LRM
+/// does not fix). Its tiebreaker: the new side runs to the end (status 0),
+/// its checks pass (`ok=1`, never `ok=0`), and every `warning: ` line the
+/// old side prints is present in each of its points (`eachPointWarns`).
+const warns_each_point_ruling = "warns each point:";
+
 /// What `one` judged of a fixture: its outcome on the run's own list, and
 /// on list `native` when this pass grades it (else `.pending`).
 const Judged = struct { main: Outcome, native: Outcome = .pending };
@@ -377,6 +384,8 @@ fn compared(arena: Allocator, s: *Shared, k: u32, f: Fixture, args: []const []co
             try frontEndTiebreak(arena, s, f, new, try std.fmt.allocPrint(arena, "{s}/{d}-r", .{ s.work, k }))
         else if (std.mem.startsWith(u8, clause, build_remark_ruling))
             try remarkRuling(arena, s.io, f, old, new)
+        else if (std.mem.startsWith(u8, clause, warns_each_point_ruling))
+            (if (new.status != 0) "the new side does not run to the end" else eachPointWarns(old.stderr, new.stderr))
         else if (try tiebreak(arena, s.io, f, new)) null else "the new side misses the fixture's own verdict";
         if (miss == null) return .{ .ruled = clause };
         return .{ .differ = .{ .owner = v_run.name ++ ".rulings", .why = try std.fmt.allocPrint(arena, "the ruling ({s}) does not hold: {s}; {s}", .{ clause, miss.?, why }) } };
@@ -596,6 +605,43 @@ fn remarkRuling(arena: Allocator, io: Io, f: Fixture, old: judge.Run, new: judge
     const want = gold orelse old.stdout;
     if (!std.mem.eql(u8, want, new.stdout)) return "stdout does not meet the fixture's own transcript";
     return null;
+}
+
+/// `warns_each_point_ruling`'s check of the two stderr texts: a check
+/// passes and none fails (`ok=0`), the old side warns, and each of `new`'s points (from a
+/// `--- point ` line to the next) prints every distinct `warning: ` line
+/// `old` prints. Null when it holds, else why not.
+fn eachPointWarns(old: []const u8, new: []const u8) ?[]const u8 {
+    if (std.mem.find(u8, new, "ok=0") != null) return "a check of the fixture fails";
+    if (std.mem.find(u8, new, "ok=1") == null) return "no check of the fixture ran";
+    if (std.mem.find(u8, old, "\nwarning: ") == null and !std.mem.startsWith(u8, old, "warning: ")) return "the old side prints no warning";
+    var points: usize = 0;
+    var sections = std.mem.splitSequence(u8, new, "--- point ");
+    _ = sections.next(); // the text before the first point
+    while (sections.next()) |section| : (points += 1) {
+        var lines = std.mem.splitScalar(u8, old, '\n');
+        while (lines.next()) |w| {
+            if (!std.mem.startsWith(u8, w, "warning: ")) continue;
+            const at = std.mem.find(u8, section, w) orelse return "a point of the new side prints none of an old-side warning";
+            // A whole line: it starts one and ends one.
+            if ((at != 0 and section[at - 1] != '\n') or (at + w.len < section.len and section[at + w.len] != '\n'))
+                return "a point of the new side prints none of an old-side warning";
+        }
+    }
+    if (points == 0) return "the new side runs no point";
+    return null;
+}
+
+test "a warns-each-point ruling holds only when every point warns and every check passes" {
+    const w = "warning: $sformat: LRM 9.5.3: too many arguments";
+    const old = "=== m ===\n--- point 0 ---\n" ++ w ++ "\n" ++ w ++ "\n" ++ w ++ "\nc got=7 want=7 ok=1\n";
+    try std.testing.expectEqual(@as(?[]const u8, null), eachPointWarns(old, "=== m ===\n--- point 0 ---\n" ++ w ++ "\nc got=7 want=7 ok=1\n--- point 1 ---\n" ++ w ++ "\n"));
+    // Red without the warning, at any point; or with a failed check.
+    try std.testing.expect(eachPointWarns(old, "=== m ===\n--- point 0 ---\nc got=7 want=7 ok=1\n") != null);
+    try std.testing.expect(eachPointWarns(old, "=== m ===\n--- point 0 ---\n" ++ w ++ "\n--- point 1 ---\nc ok=1\n") != null);
+    try std.testing.expect(eachPointWarns(old, "=== m ===\n--- point 0 ---\n" ++ w ++ "\nc got=0 want=7 ok=0\n") != null);
+    try std.testing.expect(eachPointWarns(old, "=== m ===\n--- point 0 ---\n" ++ w ++ "X\nc ok=1\n") != null);
+    try std.testing.expect(eachPointWarns(old, "=== m ===\n--- point 0 ---\n" ++ w ++ "\n") != null);
 }
 
 /// The `[E01xx]`/`[W01xx]` codes of `stderr`'s headlines, in order.

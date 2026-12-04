@@ -170,4 +170,3 @@ fn isMulti(comptime T: type) bool {
 fn isQueue(comptime T: type) bool {
     return @typeInfo(T) == .@"struct" and @hasField(T, "items") and @hasField(T, "cap");
 }
-

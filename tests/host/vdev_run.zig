@@ -18,15 +18,17 @@ const steps_max: u32 = 1 << 20;
 /// cut at `steps_max`.
 pub fn main() u8 {
     const m: device.Model = .{};
-    var inst: device.Instance = .{};
-    var st = device.initState(&m, &inst);
+    // On the heap: an `Instance` holds two tick boundaries, O(design).
+    const inst = std.heap.page_allocator.create(device.Instance) catch return 1;
+    inst.* = .{};
+    var st = device.initState(&m, inst);
     const x: [device.num_ports]f64 = @splat(0);
     var t: f64 = 0;
     for (0..steps_max) |_| {
         if (inst.stopped) return 0;
-        t = device.pendingBreakpoint(&inst, t) orelse return 0;
-        _ = device.updateState(void, &m, &inst, x, &st, .{ .kind = .tran, .t = t });
-        _ = device.stateCtl(&m, &inst, &st, .commit);
+        t = device.pendingBreakpoint(inst, t) orelse return 0;
+        _ = device.updateState(void, &m, inst, x, &st, .{ .kind = .tran, .t = t });
+        _ = device.stateCtl(&m, inst, &st, .commit);
     }
     return 1;
 }

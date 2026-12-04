@@ -1,0 +1,15 @@
+// Two instances of one .SUBCKT whose internal node `m` is a divider tap:
+// §6.2.2 gives each instance its own `m`. The reference for the
+// spice_subcircuit ruling (tests/differential/comp.rulings), held by
+// tests/host/subckt_instances_host.zig.
+//! spice .SUBCKT HALF A B
+//! spice R1 A M 1K
+//! spice R2 M B 1K
+//! spice .ENDS HALF
+`include "disciplines.vams"
+module subckt_instances(p, q, gnd);
+  inout p, q, gnd; electrical p, q, gnd;
+  half x1(p, gnd);
+  half x2(q, gnd);
+  analog I(p, gnd) <+ 0.0;
+endmodule

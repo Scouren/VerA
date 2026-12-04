@@ -353,7 +353,7 @@ fn runAll() !void {
             tally.old_refused += 1;
             continue;
         };
-        switch (try sides.new(gpa, arena, io, path, source, &dirs)) {
+        switch (try sides.new(gpa, arena, io, path, source, &dirs, .none)) {
             // The old side built it: a refusal is a regression unless listed.
             .refused => |why| {
                 tally.new_refused += 1;

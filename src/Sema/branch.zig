@@ -121,6 +121,15 @@ fn terminalNodes(s: *Sema, unit: *Unit, b: Vir.Body, out: *std.ArrayList(Node.In
     if (insts.len == 0) return null;
     const last = insts[insts.len - 1];
     const tag = vir.instructions.items(.tag)[@backingInt(last)];
+    // §3.6.5 an undeclared name an instance connects is an implicit net
+    // (`net.implicitNets`); a branch on it is a branch on that node, its
+    // discipline the one resolution gave it (the old `resolveDiscipline`).
+    if (tag == .str_ref) {
+        const name = vir.string(vir.instructions.items(.data)[@backingInt(last)].str_tok.start);
+        const key = try s.zcu.intern_pool.getString(s.gpa, try std.fmt.allocPrint(s.arena, "{s}{s}", .{ unit.prefix, name }));
+        try out.append(s.arena, s.node_rows.get(key) orelse return null);
+        return false;
+    }
     const base_ref: Inst.Ref = switch (tag) {
         .decl_ref => last.toRef(),
         .elem => decl.payloadOf(vir, Inst.Bin, last).lhs,

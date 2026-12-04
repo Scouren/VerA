@@ -63,6 +63,9 @@ codegen_flag: ?[]const u8 = null,
 /// `--emit-exe` or `--run`, whichever was typed last.
 exe_flag: ?[]const u8 = null,
 contract_path: ?[]const u8 = null,
+/// The tree `simTree` wrote (`<work-dir>/vera-src`): the runtime a build
+/// reads, whatever `--contract` names (`Config.runtime`).
+runtime_tree: ?[]const u8 = null,
 dyn_path: ?[]const u8 = null,
 work_dir: ?[]const u8 = null,
 zig_exe: []const u8 = "zig",

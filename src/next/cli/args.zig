@@ -354,6 +354,7 @@ pub fn config(cli: *const Options, paths: []const []const u8, thread_limit: u32)
         .out_path = cli.out_path,
         .work_dir = cli.work_dir,
         .contract = cli.contract_path,
+        .runtime = cli.runtime_tree,
         .dyn = cli.dyn_path,
         .zig_exe = cli.zig_exe,
         .optimize = cli.optimize orelse if (cli.exe_flag != null) .debug else .fast,

@@ -125,7 +125,9 @@ pub fn add(g: Graph, all: *Build.Step) *Build.Step.Compile {
     // §12: concurrent --check runs of one model in one directory.
     const race_mod = g.m.make("tests/differential/comp_check.zig", &.{});
     race_mod.addOptions("comp_options", o);
+    race_mod.addImport("repo_env", repo_env);
     const race = testRun(b, "comp-check-race", race_mod, g.runner, g.results_dir);
+    setSuiteEnv(b, race); // VERA_REPO_ROOT: the checkout's lib/contract.zig
     race.has_side_effects = true; // Spawns vera-next, which spawns zig.
     b.step("comp-check-race", "Eight concurrent `vera-next --emit-zig --check` runs of one model in one directory all succeed (lib/TODO.md §12)").dependOn(&race.step);
     all.dependOn(&race.step);

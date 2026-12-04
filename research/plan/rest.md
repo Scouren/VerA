@@ -57,6 +57,10 @@ log). One corpus step per call. Stage explicit paths, never `git add -A`.
    (deferred, needs four decisions), DG9 11, DG4 1, lower-codes C2 1.
 10. **The 11:35 gate's `test` step was red** (`zig-out/gate/test.log`, since overwritten by the
     gate now running): the lead's first card.
+11. **`test -Dnext=true` at 5392db1b fails 10 of 876 steps** (§3.6a): one wrong small-signal
+    result (`acDyn` drops a delay under `ddt`), one wrong refusal (E0531), #82 back (32 KiB of
+    held history on the GPU stack), `say_sites` without file and line, no `field_use`, 13 of 80
+    `tests/refused` files (one of them RTLIL for a `wreal` port), three build rows.
 
 ## 1. The schedule
 
@@ -80,14 +84,15 @@ worktree; cards inside a lane are serial, lanes run side by side.
 |---|---|---|---|
 | A lowering | impl-lower-codes (has the context) | MX2 (a wrong refusal, S) → C18 → C19 → C12 with C12b → C8 → C20 → C9b → CX1 → F2a | diff-lower filtered, one full diff-lower and diff-comp at the end of each card |
 | B float and text | one implementer | FC1+FC2 (one commit) → ZL → TX1 → TX2 | diff-float (3 min), diff-comp filtered |
-| C codegen and run | one implementer | WN1 → CG2 → CG1 → MX1 | diff-codegen filtered, diff-comp filtered |
-| D switch prerequisites | one implementer | SW0 → P1 → P14 → RR1 → P2+P3 → P12b → P7 → P9+P10 → P5a → P4 → P5b → P6c → P6a → P6b → P8e → the `.v` half of `--emit-osdi` (§5 Q6) → DG4's last line, DG9's 11 → R1 → P11 last | `test`, `check`, no diff step until P5a |
+| C codegen and run | one implementer | NX3 → NX2 → WN1 → CG2 with NX1 → CG1 → NX4 → NX5 → MX1 (NX*: §3.6a, the `-Dnext` rehearsal) | diff-codegen filtered, diff-comp filtered, `test -Dnext` |
+| D switch prerequisites | one implementer | SW0 → P1 → P14 with NX7 → NX6 → NX8 → RR1 → P2+P3 → P12b → P7 → P9+P10 → P5a → P4 → P5b → P6c → P6a → P6b → P8e → the `.v` half of `--emit-osdi` (§5 Q6) → DG4's last line, DG9's 11 → R1 → P11 last | `test`, `check`, no diff step until P5a |
 
 Lead cards that interleave: RR1 (lane D, it touches `tests/differential/render.zig` only), then
 the lead writes L3's ten lines. L4 (one ruling) any time. After each lane's merge the lead runs the comp rebaseline;
 after FC1+FC2 the lead reruns L1.
 
-Phase 1 ends when `python3` counts 0 entries in every `tests/differential/*.xfail`. P11 (every
+Phase 1 ends when `python3` counts 0 entries in every `tests/differential/*.xfail` **and**
+`test -Dnext=true` exits 0 (§3.6a: ten steps failed at 5392db1b; eight cards). P11 (every
 "not built" a coded refusal) runs last in lane D, when lanes A-C have merged.
 
 ### Phase 2: G0 (the lead, with lane D's implementer for fixes)
@@ -290,6 +295,9 @@ branches off `origin/main`, each through `test`, `cross`, `conformance`, `extern
 with its one CHANGELOG line under `## Unreleased`.
 
 #### L6. The speed-only declarations of `codegen.decls` (lead; decided by G0c's F9 row)
+
+(After the `-Dnext` run: `field_use` is recommended out of this rule and built by card NX5,
+§5 Q12; the text below then covers the other nine names.)
 
 Ten names are `old-only P13c: performance fact` or `setup hoisting` in
 `tests/differential/codegen.decls`: `field_use`, `lane_masks`, `jac_const`, `constant`,
@@ -975,7 +983,7 @@ are still working. Run on the trunk checkout after a merge, log kept under `zig-
 | Run | Command | What it tells | Gap to expect |
 |---|---|---|---|
 | the suite on the new driver | `tools/build-slot.sh W conformance > c-old.log 2>&1; tools/build-slot.sh W conformance-next > c-new.log 2>&1`; then `comm -3 <(cut -f1,2 zig-out/conformance.tsv \| sort) <(cut -f1,2 zig-out/conformance-next.tsv \| sort) > zig-out/g0-early/conformance.diff` | every suite row whose status differs between the drivers, **by name** | The differential steps cover the suite's own `tests/` tree (4,260 HDL files, the 111 `.c` applications). They do **not** run the seven `external/*.manifest` suites (2,771 rows: ivtest 1,853, ispras-1364 327, gnucap-modelgen 195, sv-tests 131, ngspice 108, va-models 92, openvaf 65) nor the 965 `.sp` decks on the new driver. Every row of the diff under `external/` is new information; expect the digital ones (ivtest, ispras, sv-tests) to follow `digital_exe`'s old classes and the analog ones (va-models, openvaf, gnucap) to show big-model build time (`-T 300`) before wrong results |
-| the tree's own tests on the new driver | `tools/build-slot.sh W test -Dnext --summary failures > next.log 2>&1; echo $?` | the flip checklist of switch.md G0 condition 4, refreshed (it was 43 of 811 steps on 12-03) | Rows that should be gone since: the four `ac_dyn_slots` hosts (D4 landed), `fileio`/`fmonitor`/`opvars`/`paramset` hosts (P13b), `nodeset_metadata_host` (D2), the ten `timer_host` rows (L11c, `d87f605a`). Rows that stay until their card: `q_only_latch_host` (`field_use`, L6), `vera-next (so)` (P14), the `--emit-verilog`/`.v --emit-osdi` rows (P11), `say_host`, `status_host` (codegen: read the first error, card per row) |
+| the tree's own tests on the new driver | `tools/build-slot.sh W test -Dnext=true --summary failures > next.log 2>&1; echo $?` | the flip checklist of switch.md G0 condition 4 | **Run at 5392db1b: 10 of 876 steps fail** (43 of 811 on 12-03). §3.6a cards every one: NX1-NX8, and `paramset_host` fixed since by f019eb65. Rerun after each NX merge; a step that fails and is not in §3.6a's table is a new card |
 | the doc transcripts | `tools/build-slot.sh W doctest-next` | P15's table (`research/plan/doctest-next.tsv`) refreshed | the W0650-on-a-finite-expression class (the docs' resistor with `r from (0:inf)`) is by design (the new prover's IEEE 754 intervals): its transcripts are re-blessed at C2 as `intended`, and the CHANGELOG says so |
 
 Who fixes what: a row under `external/` or in `next.log` gets the lane whose file its first
@@ -1033,6 +1041,266 @@ The report goes to the user as one table (L7); "go" is the user's.
 
 Conditions 9 and 10 of switch.md (P5a's `golden`, P5b's `golden-devices`; F13 steps 1-6 green
 with `--fork`). The snapshot is recorded **after** L6 and any FAIL fix of G0c, never before.
+
+### 3.6a The `-Dnext` rehearsal at 5392db1b: ten failing steps, eight cards, all before C2
+
+`tools/build-slot.sh W test -Dnext=true` (the lead's run; log `lb-test-next.log`, binary
+`.zig-cache/o/c727d46f…/vera-next`): `858/876 steps succeeded (10 failed)`. The ten, from the
+log's Build Summary: `run python3` (`tools/refused.py`), `absdelay_ac_phase_host`,
+`fmonitor_host` (its compile), `paramset_host`, `q_only_latch_host`, `say_host`, `vera-next
+(device.zig)` for `status_ops.va` (which takes `status_host` and two `status_gpu` objects with
+it), `tphist_host`, `run exe vera-next`, `run exe vera-next (so)`. Every root cause below was
+reproduced today with the same binary on the step's own input (text emits), unless marked.
+They are G0 condition 4, so they land in Phase 1, in the lanes named; C2 only removes the
+`-Dnext` flag over a tree where these are green.
+
+| Step | Root cause | Card | Lane, order |
+|---|---|---|---|
+| `absdelay_ac_phase_host` | **wrong small-signal numbers**: `acDyn` has no slot for a delay under `ddt` | NX3 | C, first |
+| `vera-next (device.zig)` on `status_ops.va` (+ `status_host`, 2 × `status_gpu`) | **wrong refusal**: E0531 on a `vera_timepoint` statement that assigns nothing | NX2 | C, after NX3 |
+| `say_host` | `say_sites` carry `.file = ""`, `.line = 0` | NX1 | C, with CG2 (same file) |
+| `tphist_host` | #82 is back: `core` copies each held array to the stack | NX4 | C, after CG1 |
+| `q_only_latch_host` | no `field_use`; the test also hard-codes the old `Instance` | NX5 | C, after NX4 (decision §5 Q12) |
+| `fmonitor_host` (compile) | the host hands a batch family to a device with no `batch_ok` | NX6 | D |
+| `run exe vera-next`, `run exe vera-next (so)` | an old-driver row (`--state=auto`); P14, and a sentence | NX7 | D, with P14 |
+| `run python3` (`tools/refused.py`) | 13 of 80 `tests/refused` files answer differently | NX8 | D (4 rows are P11's) |
+| `paramset_host` | `checkShape` froze `drive` | none: fixed by f019eb65 (12:38, after the run) | rerun |
+
+`paramset_host` (VERIFIED in the binary of the run: `checkShape` had `if (model.drive != 3e0)
+return "drive";`, the old device has no such line). f019eb65 files a value that reaches a
+single-member paramset as `Env.picking` (a shape for the driver's cards, not a
+`Zcu.layout_params` row), which is the old rule; its message names this host. The third test of
+that host (an integer shape's low 32 bits) already passes: the new `derive` truncates
+`model.choice` first. HYPOTHESIS that the step is green now: the next `test -Dnext` says.
+
+#### NX3. `acDyn` supplies the frequency-dependent part of a charge too (M; lane C, first: wrong numbers under `.ac`)
+
+- **Step.** `absdelay_ac_phase_host--absdelay_ac_phase`: `unreachable` in the host's `slot(d, in)`.
+- **Root cause (VERIFIED).** Device `absdelay_ac_phase.va`, row `d`:
+  `I(d) <+ ddt(1n * absdelay(V(in), 1n));`. Old: `pub const ac_dyn_slots = [_]u32{ 5, 10, 15, 20 };`
+  (rows a, b, c, d against column `in`, `n_u` = 5). New: `{ 5, 10, 15 }`: slot 20 is missing.
+  `src/codegen/zig/DeclGen.zig` `genAcDyn` lists a slot only where the **resistive** pattern has
+  the column (`p.row(r).words[c]`), and its body fills `out[k]` from `res[...]`'s `acRe`/`acIm`
+  alone. A delay (or `laplace_*`, `zi_*`) inside a charge site reaches its row through `q`, so it
+  gets no slot, and under `.ac` its partial is in neither G, C nor `acDyn`: the row's small-signal
+  response through the delay is lost (§4.5.7: Output(ω) = Input(ω)·e^(−jω·td)).
+- **Edit** in `genAcDyn`:
+  1. Slots: also `r * n + c` when a charge site of row `r` reads column `c` and `cols` has `c`:
+     the site masks are `dg.live.mask(@backingInt(sites[q.site]))` for `p.q` (as `genFacts` builds
+     `q_pattern`); merge the two sets in ascending slot order.
+  2. Body: run the charge rows over `K.ac.Ac` as well (`genRun(w, p, .eval_q)`'s form) and add
+     jω·q to each slot: `out[k] = .{ .re = res[r].acRe(c) - omega * q[r].acIm(c), .im = res[r].acIm(c) + omega * q[r].acRe(c) }`
+     (`q[r]` the row's summed sites, as `contract.qRows` sums them; zero for a row with none).
+  3. `eval`/`q` under `.ac` must leave the delay's partial out of C as they leave it out of G
+     (the host asserts `q_ac[d].ddxAt(in) == 0` and `q_dc[d].ddxAt(in) == 1e-9`): check with the
+     host; if `q` keeps 1n under `.ac`, the operator's `.ac` branch in `src/codegen/zig/ops/`
+     (the `absdelay` kind) is not applied on the `q` path: apply it there.
+- **Old-side oracle.** The old device's `acDyn` for this fixture (`src/codegen/device/codegen/`,
+  `grep -rn ac_dyn_slots`); `tests/host/absdelay_ac_phase_host.zig`'s hand derivation
+  (A[d, in] = jω·1n·e^(−jπ/4) at 125 MHz); `tests/host/absdelay_ac_reference_host.zig` holds
+  row (a, in) to an 80-digit reference.
+- **Oracle hole to close in the same commit.** No list saw this: `diff-codegen`'s `Decls`
+  compares the declarations' names, and `ac_dyn_slots`' value is not among the compared values.
+  Add it (`tests/differential/codegen.zig` `Decls`, the value rule already used for masks: new ⊇
+  old passes by itself, anything else needs a `codegen.decls` line), and in
+  `tests/differential/codegen/dyn.zig` compare `acDyn`'s output on the shared slots at two ω.
+- **Red first.** The host step itself (red today). Planted fault after the fix: drop the `- omega
+  * q.acIm` term: the host's `dd.re` assertion goes red.
+- **Commands.** `test -Dnext` narrowed: `tools/build-slot.sh W test-codegen`; then
+  `tools/build-slot.sh W test -Dnext=true` (the host rows have no step of their own);
+  `diff-codegen -Dcodegen-filter='absdelay|laplace|zi_|ac_'`.
+- **Traps.** `status.hasStatus(dg)` returns before any slot (a device that latches a status has
+  no `acDyn`): unchanged. A slot only the charge side has must still lie inside `jac_pattern` ∪
+  `q_pattern` (`host.zig`'s comment says `ac_dyn_slots` lies inside `jac_pattern`: widen that
+  sentence and the contract check it describes).
+
+#### NX2. A `vera_timepoint` statement that assigns nothing is no E0531 region (S; lane C)
+
+- **Step.** `vera-next --emit-zig tests/conformance/tests/verilog-a/ch09_system_tasks/status_ops.va`
+  exits 1: E0531 at 21:26, label on `$error` ("this value can change between iterations"). The
+  file has no `//!` line, so no differential step compiles it; only the hosts do.
+- **Root cause (VERIFIED, ten probes on both drivers).** `(* vera_timepoint *) if (mode == 3)
+  $error("…", lim);` and the same with `$fatal`: old accepts, new E0531.
+  `(* vera_timepoint *) begin y = lim; if (mode == 3) $error("e"); end`: **both** E0531. Any
+  other task there (`$strobe`, `$warning`, `$display`, `$finish`, `$bound_step`): both E0530.
+  The old rule is in `src/analog/timepoint.zig` `lowerTimepoint`: "Nothing assigned, nothing to
+  cache: the statement has no effect a later iteration could read. Lowered anyway so its
+  refusals still fire": a statement that assigns no variable is lowered as a plain statement
+  and never reaches the E0531 check. New: `src/Sema/control.zig` `block` wraps every
+  `vera_timepoint` statement in an Air `block` and appends it to `Device.timepoints`;
+  `src/next/Compilation/air_passes.zig` `run` judges each with `Air.Setup.timepoint`, where a
+  `call` with `CallFacts.timepoint == false` varies, and `$error` is such a call.
+- **Edit.** `control.zig` `block`, before `try s.device.timepoints.append(s.gpa, region);`:
+  append only when the region assigns: `if (assignsOutside(s.air, inner.insts.items, 0))`, a new
+  private `fn assignsOutside(air: *const Air, insts: []const Air.Inst.Index, depth: u32) bool`
+  that returns true at the first `.assign` in `insts` or in a nested `block`/`loop`/`cond_br`
+  body (bounded by `Air.nesting_max`; the walk `Air/Setup.zig` `firstIn` shows the three body
+  shapes). The `block` instruction itself stays (its statements' E0530 refusals already fired
+  in Sema).
+- **Red first.** `lower_test.zig`: the first probe has no code (fails today with E0531); the
+  second keeps E0531; `$strobe` keeps E0530. Planted fault: return false always (the second
+  probe loses its E0531).
+- **Commands.** `test-sema`; `test -Dnext=true` (`status_host--status_ops` and the two
+  `status_gpu` CheckFiles build); `diff-codegen -Dcodegen-filter='vera_timepoint|timepoint'`
+  (no fixture may change: a region with no assignment has nothing a host caches).
+- **Traps.** Once the device builds, `status_host`'s own tests run for the first time on the new
+  device: a failure there is a new row for this card's implementer, with its first error.
+
+#### NX1. A display site carries its file and line (S; lane C, with CG2)
+
+- **Step.** `say_host--say_ops`: "say_sites: one C-style format per recorded task, in source
+  order" (`got.file` must end `say_ops.va`, `say_sites[0].line` must be 19).
+- **Root cause (VERIFIED).** New device: `.{ .fmt = "v = %g\n", .file = "", .line = 0, .nargs = 1 }`
+  for all five sites (the formats and counts agree with the old device's). `src/codegen/zig/say.zig`
+  `genEntries` prints the literal `.file = \"\", .line = 0`. The row has both:
+  `Air.Device.Display{ name, call, file, line, … }`, and `src/codegen/zig/status.zig` `plan`
+  already reads `d.displays.items(.file)`/`(.line)` for `status_sites`.
+- **Edit.** `say.zig`: `Site` gains `file: []const u8, line: u32`; `plan` iterates
+  `d.displays.items(.file), d.displays.items(.line)` too and fills them
+  (`dg.ip.stringToSlice(file)`); `genEntries` prints `.file = "{f}"` with `std.zig.fmtString`
+  and `.line = {d}`, as `status.zig` `genEntries` does.
+- **Red first.** The host step. `src/codegen/test.zig`: a device with one `$strobe` on line 7
+  has `.line = 7`. Planted fault: print the call's line + 1.
+- **Commands.** `test-codegen`; `test -Dnext=true`; `diff-codegen -Dcodegen-filter='say|strobe|display'`.
+- **Traps.** CG2 edits `say.zig` `format`: one implementer, one rebase. The path is the one the
+  driver was given (the old device prints it as given too), so two runs from two directories
+  emit different text: the determinism test compares runs from one directory, keep it so.
+
+#### NX4. A held array is read in place and written back by element (#82) (L; lane C, after CG1)
+
+- **Step.** `tphist_host--vera_timepoint_held_history`: "largest NVPTX .local depot 32768 B"
+  (the bound is a quarter of one 16,384 B history).
+- **Root cause (VERIFIED in the emitted text).** `vera_timepoint_held_history.va` holds
+  `real ht[0:2047], hv[0:2047]` and writes one element of each per accepted point. New `core`:
+  `var s3: [2048]F.zOf(S, 0x0) = h3: { var ha: [2048]… = undefined; for (&ha, 0..) |*he, hk| he.* = F.zTo(S, 0x0, M.zInstA(S, inst, "ht__held", hk)); break :h3 ha; };`
+  (`src/codegen/zig/Function.zig`, the held-array slot's initial value, the line that prints
+  `M.zInstA`), twice (2 × 16,384 B = the depot), and `Core(S)` returns both arrays by value
+  (`h3: [2048]F.zOf(S, 0x0), h2051: [2048]…`) for `updateState` to copy back
+  (`for (&inst.ht__held, m.h3) |*e, v| e.* = v.val();`). The old device does neither (its #82 fix,
+  `534bb814`: "writes a cached held array into its slot, and updateState stores it in place").
+- **Edit (the simplest form that removes both copies).** For a held array slot whose every
+  write in the body is an element `store` outside any loop (count the static store sites `n`,
+  `n ≤ 8`):
+  1. No local copy. A read `a[k]` prints
+     `ld: { const k = …; break :ld if (w0 and k == k0) v0 else … else if (k >= 0 and k < N) M.zInstA(S, inst, "<field>", @intCast(k)) else zero; }`
+     over the store sites that precede it (latest first).
+  2. Each store site `j` becomes three locals: `var w<j> = false; var k<j>: i64 = 0; var v<j>: T = zero;`
+     set at the store.
+  3. `Core(S)` carries, per site, `(w, k, v)` instead of the array; `state.zig`'s accept code
+     writes `if (m.w<j>) inst.<field>[@intCast(m.k<j>)] = m.v<j>.val();` in site order.
+  Any other shape (a store in a loop, a whole-array assignment, more than 8 sites) keeps today's
+  copy, with a `ponytail:` comment naming the ceiling. `Liveness`'s masks for the slot are the
+  union of the sites' value masks.
+- **Old-side oracle.** `src/codegen/device/codegen/state.zig` and the unit that emits a
+  `vera_timepoint` cache write (`534bb814`'s diff); the host's hand derivation (`sumAt`).
+- **Red first.** The host's #82 test (red today); its value test must stay green (the miss and
+  the hit). Planted fault: read `inst` before checking the patch: "newest value hv[nh-1]" in the
+  fixture's own `CHECKEQ` lines goes wrong in `diff-codegen`.
+- **Commands.** `test-codegen`; `test -Dnext=true` (the PTX is built by `test`);
+  `diff-codegen -Dcodegen-filter='held|history|timepoint|array'`; then the full `diff-codegen`
+  once (device text shrinks: F7 moves in the right direction; no row may change).
+- **Traps.** `src/codegen/zig/state.zig` is P13d's and NX5's too. DG-D made `std_sim.Device`'s
+  `State` plain bytes: unrelated (that is the `.v` device). An array read by `say` uses the same
+  slot: the `say` phase reads `inst` after the accept, so it needs no patch.
+
+#### NX5. `field_use` on the new device, and the host stops counting the old `Instance` (M; lane C, after NX4)
+
+- **Step.** `q_only_latch_host--q_only_latch`: "field_use (#134): the $prev latch is jac/q and
+  w_commit — never res": `expected 4, found 2`.
+- **Root cause (VERIFIED).** Two things. (1) The test asserts `uses.len == 4`: the old
+  `Instance` is `{ mfactor, bound_step, discontinuity_order, pb__0 }`; the new one is
+  `{ mfactor, pb__0 }` (this model has no `$bound_step` or `$discontinuity`): the count is the
+  old layout's, not the contract's. (2) The new device declares no `field_use`
+  (`codegen.decls`: `field_use old-only P13c: performance fact`), so `contract.fieldUse(D)` is
+  the all-read superset and `!pb0.res` cannot hold.
+- **Decision this card needs (§5 Q12; recommended: build it, not conditional on F9).**
+  `research/switchover.md` P13 requires `field_use` parity before G0 ("so switching does not
+  drop a contract fact ESPice's N6 limit stage reads"), and two hosts hold it. This is the
+  `field_use` item of card P13d, taken out of L6's "only on a FAIL" rule.
+- **Edit.**
+  1. `tests/host/q_only_latch_host.zig`: `try std.testing.expectEqual(contract.nFields(D), uses.len);`
+     (the field is still found by name, `pb__0`, which both devices use).
+  2. `src/codegen/zig/`: `field_use`, one `contract.FieldUse` per `Instance` field in
+     declaration order (`lib/contract/sim_state.zig` `FieldUse` documents each bit). Source of
+     the bits: today `Function.Uses.inst` is one `bool` per emitted function; make it a bit set
+     over the `Instance` fields (`std.DynamicBitSetUnmanaged`, sized once from the field count),
+     set wherever `Function` prints `inst.<field>` or `M.zInst*(S, inst, "<field>"…)`. Then per
+     field: `q` = the charge-site functions read it; `limit` = `limit` reads it; `state` =
+     `updateState`/`acceptQ`'s staged values read it; `w_update`/`w_commit` = `state.zig` writes
+     it in `updateState`/`acceptQ` or in `stateCtl`'s `.commit` arm (it knows which, per field
+     class); `res` and `jac`: `eval` reads it, split by the liveness masks the backend already
+     has: `jac` when a value that reads the field has a nonzero derivative mask
+     (`dg.live.mask(i)` of some reader is not zero) or multiplies one, `res` when it reaches a
+     residual value. A superset is legal (a set bit costs a host a stale replay, never a wrong
+     number): when the split is not certain set both.
+  3. `codegen.decls`: delete the `field_use old-only` line; `diff-codegen`'s `Decls` then compares
+     the values where both declare: per field name, new ⊇ old passes.
+- **Oracle.** `tests/host/field_use_check.zig` `checkClearBits` (a clear bit perturbs nothing:
+  it runs in 20 hosts and is vacuous today on the new device, since no bit is clear), and this
+  host's exact row for `pb__0` (`!res`, `jac`, `q`, `!w_update`, `w_commit`).
+- **Red first.** The host step. Planted fault: clear `q` for `pb__0`: `checkClearBits` goes red.
+- **Commands.** `test-codegen`; `test -Dnext=true`; `diff-codegen` full (the declaration is on
+  every device).
+- **Traps.** If the lead rules the other way (no `field_use` on new devices), this card is two
+  lines instead: edit 1, and the `!pb0.res`… assertions move under
+  `if (comptime @hasDecl(D, "field_use"))` with the superset asserted otherwise; that is a
+  contract statement, not a skip, but #134's precision is then untested on the new backend.
+
+#### NX6. `fmonitor_host` hands a batch only to a `batch_ok` device (S; lane D)
+
+- **Step.** `compile test fmonitor_host--fmonitor_lines`: `lib/contract/lead.zig`: "this device
+  reads per-instance state (`batch_inst`): a batch family needs `instLane(T, w)`", from
+  `lib/std/kernels/math.zig` `zInst`.
+- **Root cause (VERIFIED).** The host's last-but-one test builds a two-point family `Batch`
+  (`Inner = Core`, `instLane` on `Core`) and calls `D.eval(Batch, …)`. The old device declares
+  `batch_ok`, `batch_lead`, `batch_inst` and its `eval` runs the lead protocol on `S.Inner`
+  (`S.leadBegin(); … eval(S.Inner, …); while (S.leadNext()) …`). The new device declares none of
+  the three and has no protocol: `eval` calls `core` with `Batch` itself, which has a vector `V`
+  and no `instLane`. The contract's rule is that a batch family is instantiated "only for a
+  device that declares `batch_ok`" (`lib/std/sim/bench/batch.zig`:
+  `if (comptime !(@hasDecl(D, "batch_ok") and D.batch_ok)) return;`): the host breaks it.
+- **Edit.** `tests/host/fmonitor_host.zig`, the test "§9.5.5 a batch of two instances…": first
+  line `if (comptime !(@hasDecl(D, "batch_ok") and D.batch_ok)) return;` with a comment citing
+  the contract rule; the scalar half of the test (each point's own `eval`, the two currents
+  differ) moves above that line so it runs on both devices.
+- **This is L6's batch trio seen from a host.** If F9 fails and P13d builds `batch_ok`/
+  `batch_lead`/`batch_inst`, the guard lets the batch half run again by itself.
+- **Red first.** The compile step. Planted fault: none (a guard); instead add the same guard's
+  positive check to `tests/host/` for the mock device (`lib/contract/mock_devices.zig` declares
+  `batch_ok`): it must still run the batch.
+- **Commands.** `tools/build-slot.sh W test` (old device: the batch half still runs) and
+  `test -Dnext=true`.
+
+#### NX7. Two driver rows of the build (S; lane D, in P14's commit)
+
+| Row | Root cause (VERIFIED) | Edit |
+|---|---|---|
+| `run exe vera-next`: `--emit-zig --state=auto …/v_inv.v`, expects exit 1 and "E1103 … a contract device is 4-state: --state=auto" (`build/devices.zig`, the refusal table) | the old driver's `auto` may pick 2-state, so a contract device refuses it (`src/cli/digital.zig`); the new driver has one mode: `--state=auto` and `--state=4` build the device (exit 0), `--state=2` and `--two-state` exit 2 with "error: `--state=2`: the .v executable is IEEE 1364 §4.1 4-state; it has no 2-state mode" (drivers.md B1, intended) | in that table: `if (flip)` the row is `.{ &.{ "--emit-zig", "--state=2" }, "verilog-ams/ch07_mixed_signal/v_inv.v", 2, "error: `--state=2`: the .v executable is IEEE 1364 §4.1 4-state; it has no 2-state mode" }`, else today's row; C2 deletes the `else` |
+| `run exe vera-next (so)`: `--emit-so --contract <a contract that is one @compileError> … vpi_design.va`, expects "vpi_design.va: codegen produced Zig that does not compile" and "broken contract" (`build/external.zig`) | (1) P14: the device fails on `.zig-cache/o/lib/std/kernels.zig … FileNotFound` before it ever reads the contract, because `engineModules` looks for the kernels beside the caller's contract; (2) the new driver's sentence is "the generated device did not compile:" (`src/next/Compilation/backend.zig`, the `.failed` arm of the `--emit-so` job), where `src/link/check.zig` prints the old one | P14 as written (this row is one of its listed callers and becomes its red-first); and in `backend.zig` print the same sentence as `link/check.zig` ("codegen produced Zig that does not compile — this is an engine bug, not a problem with the model:"): export that `print` from `link/check.zig` as one `pub fn` and call it from both places |
+
+Commands: `test -Dnext=true`; `tools/build-slot.sh W test` (the old rows unchanged).
+
+#### NX8. `tests/refused` on the new driver: 13 of 80 (M; lane D; four rows are P11's)
+
+- **Step.** `python3 tools/refused.py <vera-next> tests/refused`: exit 1. Replayed today with
+  both binaries: the old driver passes 80 of 80, the new one fails 13, all under `emit-rtlil/`.
+- **Rows.**
+
+  | Class | Files (`//! reject`) | New driver | Action |
+  |---|---|---|---|
+  | not built, exit 126 | `concatenation_too_wide` (E1278), `replication_too_wide` (E1235), `variable_bit_select_ascending` (E1242) ("the digital lowering …"), `real_parameter_read` (E1232) ("the RTLIL text of a shape outside the subset") | no code | P11: each prong raises the file's code at the construct (`src/Sema/digital/sites/` already walks the refusal sites for the other 67 files: add these four shapes there, so the emitter never sees them) |
+  | refused earlier, by the engine's code | `connect_module` (E1203), `indexed_width_zero` (E1238), `ordered_override_of_undeclared_module` (E1271), `ordered_ports_of_undeclared_module` (E1274), `replication_count_zero` (E1234) | E1100 with the rule's own sentence (for example "§5.2.1: an indexed part-select's width is a positive constant") | the same verdict at elaboration, as `rtlil.rulings`' second kind. Until C2 the file needs both codes: `tools/refused.py` accepts an optional second line `//! reject-next CODE` and takes it when called with `--next` (one regex, one flag; `build/runs.zig` passes `--next` under `flip`). At C2 `reject-next` becomes `reject`; DG10 (the E1100 split) re-keys them |
+  | accepted, and right to | `constant_select_out_of_range` (E1243; new emits `$shiftx`: an out-of-range constant select reads x, IEEE 1364-2005 §5.2.1), `constant_wider_than_fold_limit` (E1275; the new fold has no such limit), `mixed_signal_description` (E1200; the file declares a nature and a discipline and a module with no analog content) | RTLIL, exit 0 | lifted limits: the files leave `tests/refused/` for `tests/rtlil/` as positive cases of `rtlil-equiv` (Yosys reads them; needs `.#external`), and their `codes.zon` rows are retired with DG9's (E1243, E1275 raised nowhere after C4; E1200 stays for a file that has an analog block: `analog_block.v` holds it) |
+  | accepted, and **wrong** | `wreal_port` (E1214): `module m(a); input a; wreal a;` | `wire width 64 signed input 1 \a`: a real-valued net emitted as a 64-bit wire | a fix: the port's net kind comes from its later `wreal a;` declaration; the site walk checks the `.net` form (`wreal_net.v` passes) and not a port completed by a second declaration. Look the kind up through the declaration chain, as `src/Sema/discrete.zig` `isWreal` does for the analog side, and raise E1214 |
+
+- **Red first.** `tools/refused.py selftest` gains the `reject-next` case; the step itself for
+  the rest. Planted fault: accept `wreal_net.v` (drop its check): the step goes red on the old
+  and the new driver.
+- **Commands.** `tools/build-slot.sh W test` and `test -Dnext=true`; for the three lifted
+  limits `nix develop .#external -c zig build rtlil-equiv` under a heavy slot.
+- **Traps.** `tests/refused/` was DG5's way out of 72 `diag_gaps` lines: a file that moves or
+  changes code changes `tools/diag_gaps.py check`: run it; an `unlisted` line that appears names
+  the `codes.zon` row to retire or re-point.
 
 ### 3.7 The switch: P cards, C1-C8 (pointers into `research/plan/switch.md`, each re-checked today)
 
@@ -1142,10 +1410,15 @@ end of the struct; those merges are mechanical.
 |---|---|
 | `tests/differential/float.zig` | FC1+FC2 → ZL |
 | `tests/differential/comp.zig`, `comp/judge.zig` | ZL → merge of impl-gate-cache's GC2 → P5a |
-| `tests/differential/codegen.zig` | merge of GC1 → P5b |
 | `tests/differential/render.zig` | RR1 only (deleted at C1) |
+| `src/codegen/zig/say.zig` | NX1 only (CG2 changes what reaches `format`, not the file) |
+| `src/codegen/zig/DeclGen.zig` | NX3 (`genAcDyn`) → NX5 (`field_use`) → P13d |
+| `src/codegen/zig/Function.zig`, `state.zig` | NX4 (held arrays) → NX5 (`Uses.inst` as a bit set) |
+| `tests/differential/codegen.zig`, `codegen/dyn.zig` | NX3 (`ac_dyn_slots`, `acDyn` compared) → merge of GC1 → P5b |
+| `build/devices.zig`, `build/external.zig`, `build/runs.zig` | NX7, NX8 (`--next`), then C2 |
+| `tools/refused.py`, `tests/refused/` | NX8 only |
 | `src/next/Compilation/air_passes.zig` | ZL (`instLocs`) → CG1 row c (one line of `run`) |
-| `src/next/Compilation/backend.zig` | P14 → P2+P3 → P11 |
+| `src/next/Compilation/backend.zig` | P14 with NX7 (the `.failed` arm's sentence) → P2+P3 → P11 |
 | `src/next/Compilation/errors.zig`, `src/Zcu.zig` (`failed`), `src/Sema.zig` (`Why`) | TX2 step 0 only |
 | `src/Sema/discrete_check.zig` | MX2 (`Free`, `Digital.inst`) → TX1 rows 23, 24 → TX2 rows n, q → CX1 row d |
 | `src/Sema/discrete.zig` | C18 → C12b (`discreteDecl`) → C9b (`declare`) → F2a; TX2 rows p and r are one `fail` each, any time |
@@ -1154,7 +1427,7 @@ end of the struct; those merges are mechanical.
 | `src/Sema/string.zig` | P1 (an import line) → CX1 rows a, b → TX1 row 19 → TX2 rows d, m |
 | `src/Sema/eval_1364.zig`, `eval_fn.zig` | WN1 and P1 in either order (P1 changes one import line) |
 | `src/Sema/syscall.zig` | WN1 → C8 (alias dispatch) → CG1 row d |
-| `src/Sema/control.zig` | CG2 (`assignTo`'s map) → CG1 row d (the task arm) → TX1 rows 5, 9 → TX2 rows b, i |
+| `src/Sema/control.zig` | NX2 (`block`, the region) → CG2 (`assignTo`'s map) → CG1 row d (the task arm) → TX1 rows 5, 9 → TX2 rows b, i |
 | `src/Sema/func.zig` | CG2 (copy-out) → C9b step 6 → TX2 row o |
 | `src/Sema/op.zig` | C19 → C20 (`select` pub) → TX1 row 8 → TX2 row g |
 | `src/Sema/portbind.zig` | C12b → TX1 row 15 |
@@ -1233,6 +1506,16 @@ filtered steps).
     as the old one does, its `lower.xfail` and `comp.xfail` lines go by themselves and no
     ruling is needed; C20's delta in §3.3 asks for a ruling only if the codes still differ.
     Recommended: land CG2 before C20's rebaseline so the question answers itself.
+12. **`field_use` on the new device: speed fact or contract parity?** L6 put it with the ten
+    speed-only declarations F9 decides. `q_only_latch_host` fails on it under `-Dnext`, 20 hosts'
+    `checkClearBits` are vacuous without it, and `research/switchover.md` P13 required it before
+    G0. Recommended: build it now (card NX5), and leave only the other nine names to L6's rule.
+    The batch trio stays L6's: no host needs it once NX6 applies the contract's own `batch_ok`
+    guard.
+13. **Three `tests/refused` files the new driver accepts with correct RTLIL** (NX8:
+    `constant_select_out_of_range`, `constant_wider_than_fold_limit`, `mixed_signal_description`).
+    Recommended: lifted limits, moved to `tests/rtlil` under Yosys; the fourth accepted file
+    (`wreal_port`) is a wrong output and is fixed, never moved.
 
 ## Appendix. How the coverage was computed (scratch, not committed)
 

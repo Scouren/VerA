@@ -464,7 +464,7 @@ fn timerRepeatsEffect(s: *Sema, b: *Block, x: Inst.EventWait) Allocator.Error!?I
 fn effectChanged(s: *Sema, vir: *const Vir, r: Inst.Ref, written: []const Inst.Index, depth: u32) Allocator.Error!?Inst.Ref {
     if (depth > expr.depth_max) return null;
     const i = r.toIndex() orelse return null;
-    if (vir.instructions.items(.tag)[@backingInt(i)] == .call) if (@import("func.zig").calleeOf(vir, i)) |f| if (!pure(vir, f, 0)) {
+    if (vir.instructions.items(.tag)[@backingInt(i)] == .call) if (@import("func.zig").calleeOf(vir, i)) |f| if (!pure(vir, f, 0) and !constantReturn(vir, f)) {
         const formals = vir.body(decl.payloadOf(vir, Inst.Function, f).formals);
         for (vir.list(Inst.Ref, decl.payloadOf(vir, Inst.Call, i).args), 0..) |a, k| {
             if (k < formals.len and decl.payloadOf(vir, Inst.Io, formals[k]).flags.dir == .output) continue;
@@ -477,6 +477,39 @@ fn effectChanged(s: *Sema, vir: *const Vir, r: Inst.Ref, written: []const Inst.I
     var it = ops.keyIterator();
     while (it.next()) |o| if (try effectChanged(s, vir, o.*.toRef(), written, depth + 1)) |at| return at;
     return null;
+}
+
+/// Whether function `f`'s last statement gives its result a literal (the
+/// old `timerFunctionConstant`): recomputing the control cannot move it.
+/// ponytail: an earlier `return` that bypasses that statement is not looked for.
+fn constantReturn(vir: *const Vir, f: Inst.Index) bool {
+    var body_ = decl.payloadOf(vir, Inst.Function, f).body;
+    for (0..pure_depth_max) |_| {
+        const insts = vir.body(body_);
+        if (insts.len == 0) return false;
+        const last = insts[insts.len - 1];
+        const value: Inst.Ref = switch (vir.instructions.items(.tag)[@backingInt(last)]) {
+            .block => {
+                body_ = decl.payloadOf(vir, Inst.Block, last).body;
+                continue;
+            },
+            .store => blk: {
+                const x = decl.payloadOf(vir, Inst.Bin, last);
+                const t = x.lhs.toIndex() orelse return false;
+                if (vir.instructions.items(.tag)[@backingInt(t)] != .decl_ref) return false;
+                if (decl.canonical(vir, vir.instructions.items(.data)[@backingInt(t)].decl_tok.decl) != decl.canonical(vir, f)) return false;
+                break :blk x.rhs;
+            },
+            .ret => vir.instructions.items(.data)[@backingInt(last)].un_node.operand,
+            else => return false, // else: no final result established
+        };
+        const v = value.toIndex() orelse return value != .none;
+        return switch (vir.instructions.items(.tag)[@backingInt(v)]) {
+            .int, .real, .big_int => true,
+            else => false, // else: a result that can change
+        };
+    }
+    return false;
 }
 
 /// Whether `r` reads a variable in `written`.

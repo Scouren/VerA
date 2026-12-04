@@ -47,6 +47,13 @@ pub const AccessCall = struct { name: []const u8, args: []const Inst.Ref };
 pub fn accessCall(s: *Sema, unit: *const Sema.Unit, r: Inst.Ref) Allocator.Error!?AccessCall {
     const vir = unit.vir;
     const i = r.toIndex() orelse return null;
+    // §4.4 the generic `potential(...)`/`flow(...)` reach Vir as system calls.
+    if (vir.instructions.items(.tag)[@backingInt(i)] == .call_sys) {
+        const sc = decl.payloadOf(vir, Inst.SysCall, i);
+        const name = vir.string(sc.name);
+        if (!std.mem.eql(u8, name, "potential") and !std.mem.eql(u8, name, "flow")) return null;
+        return .{ .name = name, .args = vir.list(Inst.Ref, sc.args) };
+    }
     if (vir.instructions.items(.tag)[@backingInt(i)] != .call) return null;
     const c = decl.payloadOf(vir, Inst.Call, i);
     const callee = c.callee.toIndex() orelse return null;
@@ -61,6 +68,8 @@ pub fn accessCall(s: *Sema, unit: *const Sema.Unit, r: Inst.Ref) Allocator.Error
 /// attribute), or null when no nature names it.
 pub fn accessOf(s: *Sema, b: *Block, name: []const u8) Allocator.Error!?Device.Access {
     _ = b;
+    if (std.mem.eql(u8, name, "potential")) return .potential;
+    if (std.mem.eql(u8, name, "flow")) return .flow;
     try loadDisciplines(s);
     return s.access_kind.get(name);
 }
@@ -125,6 +134,10 @@ pub fn loadDisciplines(s: *Sema) Allocator.Error!void {
     if (s.disciplines_loaded) return;
     s.disciplines_loaded = true;
     const zcu = s.zcu;
+    // Every nature's access name, bound by a discipline or not (callExpr's
+    // E0501 for an access no discipline binds).
+    var nit = zcu.natures.iterator();
+    while (nit.next()) |e| if (try natureAccess(s, zcu.intern_pool.stringToSlice(e.key_ptr.*), 0)) |a| try s.nature_access.put(s.arena, a, {});
     var it = zcu.disciplines.iterator();
     while (it.next()) |e| {
         const vir = zcu.fileVir(e.value_ptr.file);
@@ -161,13 +174,13 @@ pub fn target(s: *Sema, b: *Block, name: []const u8, args: []const Inst.Ref, src
     if (args.len == 1) if (try branchOf(s, b, args[0], src)) |br| {
         const row = s.device.branches.get(@backingInt(br) - 1);
         const a = accessOn(s, name, global, row.hi, row.lo);
-        if (!try accessMatches(s, b, name, a, row.hi, src)) return null;
+        if (!try accessMatches(s, b, name, a, row.hi, .{}, src)) return null;
         return canonical(a, row.hi, row.lo, br);
     };
-    const hi = (try nodeOf(s, b, args[0], src)) orelse return null;
-    const lo: Node.Index = if (args.len == 1) .ground else (try nodeOf(s, b, args[1], src)) orelse return null;
+    const hi = (try nodeOf(s, b, name, args[0], src)) orelse return null;
+    const lo: Node.Index = if (args.len == 1) .ground else (try nodeOf(s, b, name, args[1], src)) orelse return null;
     const a = accessOn(s, name, global, hi, lo);
-    if (!try accessMatches(s, b, name, a, hi, src)) return null;
+    if (!try accessMatches(s, b, name, a, hi, try declaredDiscipline(s, b, args[0]), src)) return null;
     if (args.len == 2 and hi == lo and hi != .ground) {
         try s.fail(.E0315, unit.file, src, "`{s}` names one signal twice", .{name});
         return null;
@@ -240,14 +253,15 @@ fn branchOf(s: *Sema, b: *Block, r: Inst.Ref, src: Inst.Ref) Allocator.Error!?De
 
 /// The bind a terminal's name has (`p`, or §6.7's `x1.p`) and the unit it
 /// is in; null after a diagnostic.
-fn terminalBind(s: *Sema, b: *Block, r: Inst.Ref, src: Inst.Ref) Allocator.Error!?struct { Sema.Bind, *Sema.Unit } {
+fn terminalBind(s: *Sema, b: *Block, name: []const u8, r: Inst.Ref, src: Inst.Ref) Allocator.Error!?struct { Sema.Bind, *Sema.Unit } {
     const unit = b.unit;
     const vir = unit.vir;
     const i = r.toIndex() orelse return null;
     switch (vir.instructions.items(.tag)[@backingInt(i)]) {
         .decl_ref => {
-            const bind = unit.binds.get(decl.canonical(vir, vir.instructions.items(.data)[@backingInt(i)].decl_tok.decl)) orelse {
-                try s.fail(.E0512, unit.file, src, "an access of a name with no node", .{});
+            const first = decl.canonical(vir, vir.instructions.items(.data)[@backingInt(i)].decl_tok.decl);
+            const bind = unit.binds.get(first) orelse {
+                try failNoNode(s, unit, first, name, src);
                 return null;
             };
             return .{ bind, unit };
@@ -282,12 +296,12 @@ fn terminalBind(s: *Sema, b: *Block, r: Inst.Ref, src: Inst.Ref) Allocator.Error
 
 /// The node a terminal names: a scalar net, or an element of a vector by
 /// a constant index (§3.6.3); null after a diagnostic.
-fn nodeOf(s: *Sema, b: *Block, r: Inst.Ref, src: Inst.Ref) Allocator.Error!?Node.Index {
+fn nodeOf(s: *Sema, b: *Block, name: []const u8, r: Inst.Ref, src: Inst.Ref) Allocator.Error!?Node.Index {
     const unit = b.unit;
     const vir = unit.vir;
     const i = r.toIndex() orelse return null;
     if (vir.instructions.items(.tag)[@backingInt(i)] != .elem) {
-        const bind, _ = (try terminalBind(s, b, r, src)) orelse return null;
+        const bind, _ = (try terminalBind(s, b, name, r, src)) orelse return null;
         switch (bind) {
             .node => |n| return n,
             .vector => {
@@ -295,7 +309,11 @@ fn nodeOf(s: *Sema, b: *Block, r: Inst.Ref, src: Inst.Ref) Allocator.Error!?Node
                 return null;
             },
             else => {
-                try s.fail(.E0512, unit.file, src, "an access of a name with no node", .{});
+                // A variable or parameter is no net: the old `branchOf`'s E0501.
+                const tag = vir.instructions.items(.tag)[@backingInt(i)];
+                if (tag == .decl_ref) {
+                    try failNoNode(s, unit, decl.canonical(vir, vir.instructions.items(.data)[@backingInt(i)].decl_tok.decl), name, src);
+                } else try s.fail(.E0512, unit.file, src, "an access of a name with no node", .{});
                 return null;
             },
         }
@@ -306,7 +324,7 @@ fn nodeOf(s: *Sema, b: *Block, r: Inst.Ref, src: Inst.Ref) Allocator.Error!?Node
         try s.fail(.E0512, unit.file, src, "an access of a select of a select", .{});
         return null;
     }
-    const bind, const owner = (try terminalBind(s, b, x.lhs, src)) orelse return null;
+    const bind, const owner = (try terminalBind(s, b, name, x.lhs, src)) orelse return null;
     if (bind != .vector) {
         try s.fail(.E0351, unit.file, src, "the net was not declared with a range", .{});
         return null;
@@ -375,7 +393,7 @@ fn portOf(s: *Sema, b: *Block, r: Inst.Ref, src: Inst.Ref) Allocator.Error!?Node
         try s.fail(.E0512, unit.file, src, "a port access of an instance's port (`<u.p>`) is not lowered by Sema yet", .{});
         return null;
     };
-    return nodeOf(s, b, operand, src);
+    return nodeOf(s, b, "", operand, src);
 }
 
 /// §5.4.3 `I(<p>)`: the flow into the module's port `p`, its own unknown
@@ -391,6 +409,7 @@ fn portFlow(s: *Sema, b: *Block, name: []const u8, p: Node.Index, src: Inst.Ref)
         try s.fail(.E0507, file, src, "`{s}` is a potential access function", .{name});
         return expr.poison;
     }
+    if (!try accessMatches(s, b, name, .flow, p, .{}, src)) return expr.poison;
     if (p == .ground or @backingInt(p) >= s.device.num_ports) {
         try s.fail(.E0508, file, src, "`{s}(<{s}>)`", .{ name, nodeName(s, p) });
         return expr.poison;
@@ -415,24 +434,97 @@ fn portFlow(s: *Sema, b: *Block, name: []const u8, p: Node.Index, src: Inst.Ref)
 /// generic `potential`/`flow`): E0501 when the discipline binds no such
 /// nature or another name; E0337 when the node has none (§3.6.2.4 reads a
 /// net with no discipline in behavioral code as discrete).
-fn accessMatches(s: *Sema, b: *Block, name: []const u8, a: Device.Access, node: Node.Index, src: Inst.Ref) Allocator.Error!bool {
+fn accessMatches(s: *Sema, b: *Block, name: []const u8, a: Device.Access, node: Node.Index, own: Declared, src: Inst.Ref) Allocator.Error!bool {
     if (node == .ground) return true;
     // A Table E.1 primitive reads its ports with Annex D's names, whatever
     // the source binds `electrical` to.
     if (s.zcu.isBuiltin(s.zcu.instances.items(.module)[@backingInt(b.unit.instance)])) return true;
-    const dname = s.zcu.intern_pool.stringToSlice(s.device.nodes.items(.discipline)[@backingInt(node)]);
+    const file = b.unit.file;
+    const where = if (own.net.len != 0) own.net else nodeName(s, node);
+    // §3.6.2 the module's own declaration of the net decides, not the
+    // discipline resolution gave the node (the old `portDiscipline`).
+    const dname = if (own.none) "" else if (own.disc.len != 0) own.disc else s.zcu.intern_pool.stringToSlice(s.device.nodes.items(.discipline)[@backingInt(node)]);
     if (dname.len == 0) {
-        try s.fail(.E0337, b.unit.file, src, "`{s}` has no discipline, so `{s}` names nothing on it", .{ nodeName(s, node), name });
+        try s.failRule(.{ .note = try std.fmt.allocPrint(s.arena, "§3.6.2.4 treats a net with no discipline that is referenced in behavioral code as discrete; declare one, e.g. `electrical {s};`", .{where}) }, .E0337, file, src, "`{s}` has no discipline, so `{s}` names nothing on it", .{ where, name });
         return false;
     }
     const pair = s.disc_access.get(dname) orelse return true;
-    // A discipline that binds no nature is judged nowhere (the old side
-    // keeps no access table for it).
-    if (pair[0].len == 0 and pair[1].len == 0) return true;
     const want = pair[@backingInt(a)];
+    const half = if (a == .potential) "potential" else "flow";
+    // §3.6.2 a discipline that binds no nature for this half (a discrete
+    // one, or one with no `flow`) has no access function for it.
+    if (want.len == 0) {
+        try s.failRule(.{ .note = try std.fmt.allocPrint(s.arena, "`{s}` is of discipline `{s}`, which binds no {s} nature, so `{s}` has no {s} to access", .{ where, dname, half, where, half }) }, .E0501, file, src, "`{s}` is not an access function of `{s}`", .{ name, where });
+        return false;
+    }
     if (std.mem.eql(u8, want, name) or std.mem.eql(u8, name, "potential") or std.mem.eql(u8, name, "flow")) return true;
-    try s.fail(.E0501, b.unit.file, src, "`{s}` is not an access function of `{s}`", .{ name, nodeName(s, node) });
+    if (own.disc.len != 0 and own.net.len != 0) {
+        try s.fail(.E0501, file, src, "`{s}` is not an access function of `{s}`, which this module declares `{s}`", .{ name, where, dname });
+        return false;
+    }
+    try s.failRule(.{ .note = try std.fmt.allocPrint(s.arena, "`{s}` is of discipline `{s}`, whose {s} nature declares `access = {s}`", .{ where, dname, half, want }) }, .E0501, file, src, "`{s}` is not an access function of `{s}`", .{ name, where });
     return false;
+}
+
+/// What the declaring module says of an access's net: its discipline and
+/// its own name (empty: the node's discipline decides), or that a port was
+/// declared with none (E0337).
+const Declared = struct { disc: []const u8 = "", net: []const u8 = "", none: bool = false };
+
+/// The discipline the declaring module gives the scalar net `r` names
+/// (`p`, or a child's `u.p` through §6.7), or "" (a select, a net declared
+/// with none). Called after `nodeOf` resolved `r`, so it raises nothing.
+fn declaredDiscipline(s: *Sema, b: *Block, r: Inst.Ref) Allocator.Error!Declared {
+    const vir = b.unit.vir;
+    const i = r.toIndex() orelse return .{};
+    switch (vir.instructions.items(.tag)[@backingInt(i)]) {
+        .decl_ref => {
+            const first = decl.canonical(vir, vir.instructions.items(.data)[@backingInt(i)].decl_tok.decl);
+            // §3.6.2.4 a child's port this module declares with no
+            // discipline names nothing, whatever the parent connects to it.
+            if (b.unit.prefix.len != 0 and vir.instructions.items(.tag)[@backingInt(first)] == .io and net.ownDiscipline(b.unit, first) == .empty) return .{ .net = vir.string(decl.nameOf(vir, first)), .none = true };
+            const d = try net.netDiscipline(s, b.unit, first);
+            if (d == .empty) return .{};
+            return .{ .disc = s.zcu.intern_pool.stringToSlice(d), .net = if (b.unit.prefix.len != 0) vir.string(decl.nameOf(vir, first)) else "" };
+        },
+        .field => {
+            const hit = (try hier.resolve(s, b, r, r)) orelse return .{};
+            if (hit != .bind) return .{};
+            const owner = hit.bind.unit;
+            // A Table E.1 primitive's ports take `port_discipline` (Annex E).
+            if (s.zcu.isBuiltin(s.zcu.instances.items(.module)[@backingInt(owner.instance)])) return .{};
+            const want = vir.string(decl.payloadOf(vir, Inst.Field, i).name);
+            const ov = owner.vir;
+            for (ov.body(owner.module.body)) |k| switch (ov.instructions.items(.tag)[@backingInt(k)]) {
+                .net, .io => if (std.mem.eql(u8, ov.string(decl.nameOf(ov, k)), want)) {
+                    const d = net.disciplineOf(owner, decl.canonical(ov, k));
+                    if (d != .empty) return .{ .disc = ov.string(d) };
+                },
+                else => {}, // else: no net declaration
+            };
+            return .{};
+        },
+        else => return .{}, // else: a select or an implicit net: the node's
+    }
+}
+
+/// An access of declaration `first`, which is no node: E0337 for a net no
+/// discipline reaches, E0501 for one whose discipline is discrete or binds
+/// no such nature, and for a name that is no net.
+fn failNoNode(s: *Sema, unit: *const Sema.Unit, first: Inst.Index, name: []const u8, src: Inst.Ref) Allocator.Error!void {
+    const vir = unit.vir;
+    assert(@backingInt(first) < vir.instructions.len);
+    const what = vir.string(decl.nameOf(vir, first));
+    switch (vir.instructions.items(.tag)[@backingInt(first)]) {
+        .net, .io => {
+            const d = try net.netDiscipline(s, unit, first);
+            if (d == .empty) return s.failRule(.{ .note = try std.fmt.allocPrint(s.arena, "§3.6.2.4 treats a net with no discipline that is referenced in behavioral code as discrete; declare one, e.g. `electrical {s};`", .{what}) }, .E0337, unit.file, src, "`{s}` has no discipline, so `{s}` names nothing on it", .{ what, name });
+            const half = if ((s.access_kind.get(name) orelse .potential) == .potential) "potential" else "flow";
+            return s.failRule(.{ .note = try std.fmt.allocPrint(s.arena, "`{s}` is of discipline `{s}`, which binds no {s} nature, so `{s}` has no {s} to access", .{ what, s.zcu.intern_pool.stringToSlice(d), half, what, half }) }, .E0501, unit.file, src, "`{s}` is not an access function of `{s}`", .{ name, what });
+        },
+        else => {}, // else: a variable or parameter is no net at all
+    }
+    try s.fail(.E0501, unit.file, src, "`{s}` is not an access function of `{s}`", .{ name, what });
 }
 
 /// Whether this instance has a potential source on `t`'s branch.

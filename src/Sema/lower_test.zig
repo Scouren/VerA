@@ -1392,3 +1392,25 @@ test "C4: §3.4/§4.7.1/§6.3/§6.6.1/§6.8 parameter and name rules" {
     defer o.deinit();
     try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
 }
+
+test "C7: §4.4/§3.6.2/§5.5.1 access functions: generic spelling, discipline match, nets with no node" {
+    // Oracle: the old analog/branch.zig (`generic_potential`/`generic_flow`,
+    // `checkAccessMatch`, `branchOf`), through the va/ch03-05, annex_d and
+    // ams/ch07 fixtures each case names by its code; the generic spelling
+    // against the `I`/`V` spelling of the same resistor (a metamorphic pair).
+    var named = try lower("module m(p, n); inout p, n; electrical p, n; analog I(p, n) <+ V(p, n) / 1e3; endmodule");
+    defer named.deinit();
+    var generic = try lower("module m(p, n); inout p, n; electrical p, n; analog flow(p, n) <+ potential(p, n) / 1e3; endmodule");
+    defer generic.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, generic.codes);
+    try std.testing.expectEqualStrings(named.tables, generic.tables);
+    try expectCode("discipline dd; domain discrete; enddiscipline module m(p); inout p; electrical p; dd n; analog begin V(n) <+ 0.0; I(p) <+ V(p); end endmodule", .E0501);
+    try expectCode("module m(p); inout p; electrical p; wire w; analog I(p) <+ V(w); endmodule", .E0337);
+    try expectCode("module m(p); inout p; electrical p; parameter real V = 1.0; analog I(p) <+ V(p); endmodule", .E0501);
+    try expectCode("nature Charge; access = Q; units = \"C\"; abstol = 1e-14; endnature module m(p); inout p; electrical p; analog I(p) <+ Q(p); endmodule", .E0501);
+    try expectCode("module m(p); inout p; electrical p; analog I(p) <+ foo(p); endmodule", .E0512);
+    // `ground g;` before `electrical g;` is one continuous net.
+    var g = try lower("module m(p); inout p; electrical p; ground g; electrical g; analog I(p) <+ V(p, g); endmodule");
+    defer g.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, g.codes);
+}

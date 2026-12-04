@@ -49,11 +49,14 @@ pub fn contribute(s: *Sema, b: *Block, x: Inst.Bin, src: Inst.Ref) Allocator.Err
     const vir = b.unit.vir;
     const file = b.unit.file;
     const lhs = x.lhs.toIndex() orelse return;
-    if (vir.instructions.items(.tag)[@backingInt(lhs)] != .call) return s.fail(.E0408, file, src, "", .{});
-    const c = decl.payloadOf(vir, Inst.Call, lhs);
-    const callee = c.callee.toIndex() orelse return;
-    if (vir.instructions.items(.tag)[@backingInt(callee)] != .str_ref) return s.fail(.E0408, file, src, "", .{});
-    const name = vir.string(vir.instructions.items(.data)[@backingInt(callee)].str_tok.start);
+    // §5.5.1 a module name that hides the access function (E0501).
+    if (vir.instructions.items(.tag)[@backingInt(lhs)] == .call) if (decl.payloadOf(vir, Inst.Call, lhs).callee.toIndex()) |callee| if (vir.instructions.items(.tag)[@backingInt(callee)] == .decl_ref) {
+        const f = decl.canonical(vir, vir.instructions.items(.data)[@backingInt(callee)].decl_tok.decl);
+        const fname = vir.string(decl.nameOf(vir, f));
+        if (try access.accessOf(s, b, fname)) |g| return s.failRule(.{ .help = if (g == .potential) "use the generic spelling, `potential(...)`" else "use the generic spelling, `flow(...)`" }, .E0501, file, src, "`{s}` is not an access function here: this module declares `{s}`, which hides it (§5.5.1)", .{ fname, fname });
+    };
+    const ac = (try access.accessCall(s, b.unit, x.lhs)) orelse return s.fail(.E0408, file, src, "", .{});
+    const name = ac.name;
     if (b.restricted()) |ctx| return s.fail(.E0405, file, src, "not allowed in {s}", .{ctx});
     if (b.in_event) return s.fail(.E0406, file, src, "", .{});
     if (b.loop != null) return s.fail(.E0426, file, src, "", .{});
@@ -61,8 +64,8 @@ pub fn contribute(s: *Sema, b: *Block, x: Inst.Bin, src: Inst.Ref) Allocator.Err
     if (b.nodiff) return s.fail(.E0526, file, src, "", .{});
     // §5.4.3 a port access is read-only: it measures what the world outside
     // the module drives in.
-    for (vir.list(Inst.Ref, c.args)) |a| if (access.isPortBranch(b.unit, a)) return s.fail(.E0407, file, src, "a contribution to a port access", .{});
-    const t = (try access.target(s, b, name, vir.list(Inst.Ref, c.args), src)) orelse return;
+    for (ac.args) |a| if (access.isPortBranch(b.unit, a)) return s.fail(.E0407, file, src, "a contribution to a port access", .{});
+    const t = (try access.target(s, b, name, ac.args, src)) orelse return;
     // §1.3.4.1/§1.3.4.2 no contribution to a signal-flow `input` port.
     for ([_]Node.Index{ t.hi, t.lo }) |n| if (@import("net.zig").inputPortOf(s, n)) |port|
         if (try @import("net.zig").isSignalFlow(s, s.device.nodes.items(.discipline)[@backingInt(n)]))

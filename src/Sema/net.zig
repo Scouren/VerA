@@ -22,6 +22,7 @@
 //! - `pub fn vectorRange(s: *Sema, unit: *Unit, first: Inst.Index) Allocator.Error!?[2]i64`
 //! - `pub fn indexedRange(decl_: [2]i64, base: i64, width: i64, down: bool) [2]i64`
 //! - `pub fn partOf(decl_: [2]i64, r: [2]i64) bool`
+//! - `pub fn disciplineOf(unit: *const Unit, first: Inst.Index) Vir.String`, `pub fn ownDiscipline`
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -507,7 +508,15 @@ fn defaultOf(unit: *const Unit, first: Inst.Index) ?Vir.String {
 }
 
 /// The discipline any declaration of `first`'s name in the module gives it.
-fn disciplineOf(unit: *const Unit, first: Inst.Index) Vir.String {
+/// The discipline the module itself gives `first`: declared, else the
+/// `default_discipline` in force; `.empty` for none (no resolution read).
+pub fn ownDiscipline(unit: *const Unit, first: Inst.Index) Vir.String {
+    const d = disciplineOf(unit, first);
+    if (d != .empty) return d;
+    return defaultOf(unit, first) orelse .empty;
+}
+
+pub fn disciplineOf(unit: *const Unit, first: Inst.Index) Vir.String {
     const vir = unit.vir;
     const tags = vir.instructions.items(.tag);
     if (tags[@backingInt(first)] == .net) {

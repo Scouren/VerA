@@ -618,8 +618,10 @@ fn treeInst(f: *Function, i: Inst.Index, rendered: []bool, n: *u32) Error!void {
             if (x.data.callee > std.math.maxInt(@typeInfo(vams.SysFn.Tag).@"enum".tag_type))
                 return f.dg.fail("a derived parameter default that calls a user function", .{});
             const sys_tag: vams.SysFn.Tag = @fromBackingInt(@intCast(x.data.callee));
-            // §3.3 string comparison and §9.14 `$clog2` are as pure as the operators.
-            if (sys_tag != .@"str$cmp" and sys_tag != .@"$clog2" and !isHostSimparam(sys_tag, args, f.dg.ip)) return f.dg.fail("a derived parameter default that calls `{t}`", .{sys_tag});
+            // §3.3 string comparison and §9.14 `$clog2` are as pure as the
+            // operators; §9.19 `$param_given` reads the card `derive` reads
+            // (`$clog2`'s card-sized width, `Sema/sign.zig` `clog2Host`).
+            if (sys_tag != .@"str$cmp" and sys_tag != .@"$clog2" and sys_tag != .@"$param_given" and !isHostSimparam(sys_tag, args, f.dg.ip)) return f.dg.fail("a derived parameter default that calls `{t}`", .{sys_tag});
             try f.line();
             try f.print("const v{d} = ", .{idx});
             try calls.gen(f, i, sys_tag, args);

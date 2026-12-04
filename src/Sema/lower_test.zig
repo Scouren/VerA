@@ -112,8 +112,11 @@ const Watch = struct {
         if (w.air.instructions.items(.tag)[i] != .assign) return;
         w.finals[@backingInt(w.air.instructions.items(.data)[i].bin_op.lhs.toIndex().?)] = v;
     }
-    fn call(_: *anyopaque, callee: u32, _: []const Air.interp.Value) Air.interp.Error!Air.interp.Value {
+    fn call(_: *anyopaque, callee: u32, args: []const Air.interp.Value) Air.interp.Error!Air.interp.Value {
         if (callee > std.math.maxInt(@typeInfo(vams.SysFn.Tag).@"enum".tag_type)) return .{ .real = 0 };
+        // The host's §17.11.1 `$clog2`: its value read at its width argument.
+        if (callee == @backingInt(vams.SysFn.Tag.@"$clog2") and args.len == 2)
+            return .{ .int = @import("std_kernels").fold.clog2(args[0].int, @intCast(args[1].int)) };
         return switch (vams.SysFn.get(@fromBackingInt(@intCast(callee))).ty) {
             .int => .{ .int = 0 },
             .str => .{ .str = "" },
@@ -1505,6 +1508,25 @@ test "§7.2.2/§6.6 an `always` inside a generate block makes the module mixed" 
     , &.{"hits"});
 }
 
+test "IEEE 1364-2005 §5.4.1/§5.5 a run-time `$clog2` argument is evaluated at its own width" {
+    // clog2_nested_contexts.va with `a` a card value, by hand: at signed 4
+    // bits 7 + 1 wraps to -8, / 2 is -4 = 1100b, ceiling log 4 (32-bit
+    // arithmetic masked after gives 8 / 2 = 4, ceiling log 2). A shift count
+    // is self-determined: with `c = 4'hf`, c + 1 wraps to 0 at 4 bits, so
+    // 80 >> 0 = 128, ceiling log 7 (at the parent's 8 bits it is 16: 0).
+    var o = try lower(
+        \\module m(p); inout p; electrical p;
+        \\  parameter signed [3:0] a = 4'sh6;
+        \\  parameter [3:0] c = 4'h1;
+        \\  integer r, k;
+        \\  analog begin r = $clog2((a + 4'sh1) / 4'sh2); k = $clog2(8'h80 >> (c + 4'h1)); I(p) <+ (100 * r + k) * V(p); end
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    try std.testing.expectEqual(@as(f64, 407.0), try o.valueWith(0, 0, &.{1.0}, &.{ .{ "a", .{ .int = 7 } }, .{ "c", .{ .int = 15 } } }));
+}
+
 test "A.6.2 an `initial` whose value is a `$clog2` call is a constant start value" {
     // ieee_1364_system_functions_in_both_contexts.va: no row, k starts at 4.
     var o = try lower(
@@ -2082,4 +2104,41 @@ test "C13b: §5.4.3/§6.7.1 `I(<r.p>)` on a Table E.1 primitive is its own share
     try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
     try std.testing.expectEqual(@as(f64, 3.0), try o.value(0, 0, &.{ 1, 0 }));
     try std.testing.expectEqual(@as(f64, -19.0), try o.value(1, 0, &.{ 1, 0 }));
+}
+
+test "C18: §3.2.2 array declaration and subscript codes" {
+    // Oracle: the old analog/shape.zig, lvalue.zig and expr_select.zig, by
+    // the va/ch03-04 fixtures each case names.
+    try expectCode("module m(p); inout p; electrical p; real n; real a[0:n]; analog begin n = 2; I(p) <+ a[0]; end endmodule", .E0308);
+    try expectCode("module m(p); inout p; electrical p; real a[0:1]; analog begin a[0] = 1; I(p) <+ a[0][1]; end endmodule", .E0356);
+    try expectCode("module m(p); inout p; electrical p; real r; analog begin r = 1; I(p) <+ r[0]; end endmodule", .E0309);
+    try expectCode("module m(p); inout p; electrical p; real a[0:1]; analog begin a[0] = 1; I(p) <+ a[1.0/0.0]; end endmodule", .E0310);
+}
+
+test "C18: §3.2.2 a nine-dimensional array element reads its slot" {
+    var o = try lower(
+        \\module m(p); inout p; electrical p;
+        \\  parameter real a[0:1][0:0][0:0][0:0][0:0][0:0][0:0][0:0][0:1] = '{'{'{'{'{'{'{'{'{1.0, 2.0}}}}}}}}, '{'{'{'{'{'{'{'{3.0, 4.0}}}}}}}}};
+        \\  analog I(p) <+ a[1][0][0][0][0][0][0][0][1] * V(p);
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    try std.testing.expectEqual(@as(f64, 8.0), try o.value(0, 0, &.{2.0}));
+}
+
+test "C18: §7.3.1 a select of a digital reg past 32 bits reads its word rows; a grouping past 31 bits is E0222" {
+    var o = try lower(
+        \\module m(p); inout p; electrical p;
+        \\  reg [39:0] w;
+        \\  always #1 w = w + 1;
+        \\  analog I(p) <+ w[35:33] * V(p);
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    try std.testing.expect(std.mem.find(u8, o.tables, "param w\nparam w__w1\n") != null);
+    // Bits 35:33 are bits 3:1 of word 1: word 1 = 0b1010 reads 0b101 = 5.
+    try std.testing.expectEqual(@as(f64, 10.0), try o.valueWith(0, 0, &.{2.0}, &.{.{ "w__w1", .{ .int = 0b1010 } }}));
+    try expectCode("module m(p); inout p; electrical p; reg [31:0] r; always #1 r = r + 1; analog I(p) <+ r; endmodule", .E0222);
 }

@@ -375,7 +375,7 @@ pub fn declare(s: *Sema, unit: *Unit, kind: Kind) Allocator.Error!void {
             .none => {},
         };
         if (vir.instructions.items(.tag)[@backingInt(d)] == .variable and decl.payloadOf(vir, Inst.Variable, d).dims.len != 0) {
-            try s.fail(.E0512, unit.file, d.toRef(), "a digital array the analog block reads is not lowered by Sema yet", .{});
+            try @import("regsel.zig").declareArray(s, unit, d, name);
             _ = unit.xz.remove(d);
             continue;
         }
@@ -392,6 +392,8 @@ pub fn declare(s: *Sema, unit: *Unit, kind: Kind) Allocator.Error!void {
         }
         const row = try addRow(s, unit, d, name, ty);
         try unit.binds.put(s.arena, d, .{ .param = row });
+        // §7.3.1 a wide reg's further words, before its unknown plane.
+        if (ty == .integer) try @import("regsel.zig").declare(s, unit, d, name);
         // §7.3.2 its unknown plane, right after it; a real has none.
         if (unit.xz.getPtr(d)) |p| {
             if (ty == .integer) p.* = try addRow(s, unit, d, try std.fmt.allocPrint(s.arena, "{s}__xz", .{name}), .integer) else _ = unit.xz.remove(d);
@@ -522,6 +524,7 @@ pub fn addRow(s: *Sema, unit: *Unit, src: Inst.Index, name: []const u8, ty: Air.
         .ranges_len = 0,
         .instance = decl.rowInstance(unit.instance),
         .derive = .none,
+        .int32 = ty == .integer,
     });
     const vty: Sema.Ty = if (ty == .real) .real else .integer;
     const arg = try s.air.addInst(s.gpa, .{ .tag = .arg, .data = .{ .ty_index = .{ .ty = decl.typeIndex(vty), .index = @backingInt(row) } } });

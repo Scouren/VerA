@@ -19,6 +19,8 @@
 //! - `pub fn signed(vir: *const Vir, r: Inst.Ref) ?bool`
 //! - `pub fn clog2Width(vir: *const Vir, r: Inst.Ref) ?u32`, `pub fn clog2WidthGiven(vir: *const Vir, r: Inst.Ref, given: anytype) ?u32`
 //! - `pub fn clog2Check(s: *Sema, unit: *Sema.Unit, arg: Inst.Ref, src: Inst.Ref) Allocator.Error!bool`
+//! - `pub fn clog2Arg(s: *Sema, b: *Block, arg: Inst.Ref) Allocator.Error!struct { Air.Inst.Ref, ?u32 }`
+//! - `pub fn clog2Host(s: *Sema, b: *Block, arg: Inst.Ref, v: Air.Inst.Ref, w: Air.Inst.Ref) Allocator.Error![2]Air.Inst.Ref`
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -124,7 +126,199 @@ pub fn clog2Check(s: *Sema, unit: *Sema.Unit, arg: Inst.Ref, src: Inst.Ref) Allo
     return true;
 }
 
+/// IEEE 1364-2005 §5.4.1/§5.5 `$clog2`'s run-time argument `arg` lowered
+/// at its own type: every context-determined operator wraps to the
+/// argument's width (sign-extending when it is signed), a shift or power
+/// count, a logical operand, a comparison's operands and a ternary's
+/// condition at their own (Table 5-22), so `(a + 4'sh1) / 4'sh2` with
+/// `a = 7` is -8 / 2 = -4 = 1100b. A width of 32 bits or more is §3.2's
+/// carrier, lowered as any integer expression (`expr.lower`). Returns the
+/// value and, when it was sized, the width it is exact at (null: the
+/// caller's width stands).
+pub fn clog2Arg(s: *Sema, b: *Block, arg: Inst.Ref) Allocator.Error!struct { Ref, ?u32 } {
+    var env = try decl.envOf(s, b.unit);
+    defer env.deinit();
+    var e: E1364.Eval = .{ .env = &env, .a = s.arena };
+    const t = (try e.typeOf(arg)) orelse return .{ try plain(s, b, arg), null };
+    const v = try sized(s, b, &e, arg, t, 0);
+    return .{ v, if (t.real or t.width >= 32) null else t.width };
+}
+
+/// VD-089 (the old `analog/clog2.zig` `hostSized`): `$clog2`'s value `v`
+/// and width `w` once a card may set an untyped integer parameter `arg`
+/// reads. A card value is an unsized integer, 32 bits, or 64 when a value
+/// needs them, and the operand is read as plain integer arithmetic, so
+/// where the card sets one (`$param_given`) those replace `v` and `w`.
+/// `[v, w]` unchanged when `arg` reads no such parameter.
+pub fn clog2Host(s: *Sema, b: *Block, arg: Inst.Ref, v: Ref, w: Ref) Allocator.Error![2]Ref {
+    var given: ?Ref = null;
+    var fits: Ref = .fromIntern(.one);
+    try hostSized(s, b, arg, &given, &fits, 0);
+    const g = given orelse return .{ v, w };
+    // ponytail: one `given` and one `fits` for all of them, as the old side.
+    const whole = try plain(s, b, arg);
+    const m = try expr.unOp(s, b, .ineg, g);
+    const value = try expr.binOp(s, b, .bitor, try expr.binOp(s, b, .bitand, whole, m), try expr.binOp(s, b, .bitand, v, try expr.unOp(s, b, .bitnot, m)));
+    // 64 - 32 * fits, then w + given * (that - w): small integers.
+    const host_w = try expr.binOp(s, b, .isub, try int(s, 64), try expr.binOp(s, b, .imul, try int(s, 32), fits));
+    const width = try expr.binOp(s, b, .iadd, w, try expr.binOp(s, b, .imul, g, try expr.binOp(s, b, .isub, host_w, w)));
+    return .{ value, width };
+}
+
 // ---- private ----
+
+const E1364 = @import("eval_1364.zig");
+
+fn plain(s: *Sema, b: *Block, r: Inst.Ref) Allocator.Error!Ref {
+    return expr.coerce(s, b, try expr.lower(s, b, r), .integer);
+}
+
+fn int(s: *Sema, v: i64) Allocator.Error!Ref {
+    return .fromIntern(try decl.intern(s, .{ .int = v }));
+}
+
+/// `x`, a value on §3.2's carrier, as the `w`-bit value of a `signed` or
+/// unsigned type (sign- or zero-extended from bit `w - 1`). `w < 32`.
+fn wrap(s: *Sema, b: *Block, x: Ref, w: u32, is_signed: bool) Allocator.Error!Ref {
+    assert(w >= 1 and w < 32);
+    const low = try expr.binOp(s, b, .bitand, x, try int(s, (@as(i64, 1) << @intCast(w)) - 1));
+    if (!is_signed) return low;
+    const m = try int(s, @as(i64, 1) << @intCast(w - 1));
+    return expr.binOp(s, b, .isub, try expr.binOp(s, b, .bitxor, low, m), m);
+}
+
+/// `r` lowered at type `t` (`clog2Arg`).
+fn sized(s: *Sema, b: *Block, e: *E1364.Eval, r: Inst.Ref, t: E1364.Type, depth: u32) Allocator.Error!Ref {
+    // ponytail: a 32-bit or wider context is today's carrier arithmetic;
+    // the narrow contexts are the ones a carrier operator gets wrong.
+    if (t.real or t.width >= 32 or depth >= depth_max) return plain(s, b, r);
+    const vir = b.unit.vir;
+    const i = r.toIndex() orelse return plain(s, b, r);
+    const data = vir.instructions.items(.data)[@backingInt(i)];
+    const tag = vir.instructions.items(.tag)[@backingInt(i)];
+    const d = depth + 1;
+    const v: Ref = switch (tag) {
+        .add, .sub, .mul, .div, .mod, .bit_and, .bit_or, .bit_xor, .bit_xnor => blk: {
+            const bin = decl.payloadOf(vir, Inst.Bin, i);
+            const x = try sized(s, b, e, bin.lhs, t, d);
+            const y = try sized(s, b, e, bin.rhs, t, d);
+            break :blk try expr.binOp(s, b, switch (tag) {
+                .add => .iadd,
+                .sub => .isub,
+                .mul => .imul,
+                .div => .idiv,
+                .mod => .imod,
+                .bit_and => .bitand,
+                .bit_or => .bitor,
+                .bit_xor => .bitxor,
+                else => .bitxnor, // else: `~^`, the prong's last
+            }, x, y);
+        },
+        .pos => return sized(s, b, e, data.un_node.operand, t, d),
+        .neg => try expr.unOp(s, b, .ineg, try sized(s, b, e, data.un_node.operand, t, d)),
+        .bit_not => try expr.unOp(s, b, .bitnot, try sized(s, b, e, data.un_node.operand, t, d)),
+        .shl, .shr, .pow => blk: {
+            const bin = decl.payloadOf(vir, Inst.Bin, i);
+            // A count is self-determined (Table 5-22).
+            const n = try own(s, b, e, bin.rhs, d);
+            var x = try sized(s, b, e, bin.lhs, t, d);
+            // `>>` shifts the `w`-bit pattern, not the carrier's sign bits.
+            if (tag == .shr) x = try wrap(s, b, x, t.width, false);
+            break :blk try expr.binOp(s, b, switch (tag) {
+                .shl => .shl,
+                .shr => .shr,
+                else => .ipow, // else: `**`, the prong's last
+            }, x, n);
+        },
+        .not => return expr.unOp(s, b, .lognot, try truth(s, b, e, data.un_node.operand, d)),
+        .bool_and, .bool_or => {
+            const bin = decl.payloadOf(vir, Inst.Bin, i);
+            return expr.binOp(s, b, if (tag == .bool_and) .bitand else .bitor, try truth(s, b, e, bin.lhs, d), try truth(s, b, e, bin.rhs, d));
+        },
+        .lt, .gt, .lte, .gte, .eq, .neq => {
+            const bin = decl.payloadOf(vir, Inst.Bin, i);
+            const lt = (try e.typeOf(bin.lhs)) orelse return plain(s, b, r);
+            const rt = (try e.typeOf(bin.rhs)) orelse return plain(s, b, r);
+            // The operands share their own context, apart from the parent's.
+            const ct = E1364.common(lt, rt);
+            if (ct.real or ct.width >= 32) return plain(s, b, r);
+            const x = try sized(s, b, e, bin.lhs, ct, d);
+            const y = try sized(s, b, e, bin.rhs, ct, d);
+            return expr.binOp(s, b, switch (tag) {
+                .lt => .ilt,
+                .gt => .igt,
+                .lte => .ile,
+                .gte => .ige,
+                .eq => .ieq,
+                else => .ine, // else: `!=`, the prong's last
+            }, x, y);
+        },
+        .ternary => blk: {
+            const tr = decl.payloadOf(vir, Inst.Triple, i);
+            const c = try truth(s, b, e, tr.a, d);
+            const x = try sized(s, b, e, tr.b, t, d);
+            const y = try sized(s, b, e, tr.c, t, d);
+            // `y + c * (x - y)`: both arms are side-effect free integers here.
+            break :blk try expr.binOp(s, b, .iadd, y, try expr.binOp(s, b, .imul, c, try expr.binOp(s, b, .isub, x, y)));
+        },
+        else => blk: {
+            // A name, a literal or a call: its own value, extended to `t`
+            // by `t`'s signedness (§5.5.1).
+            const ot = (try e.typeOf(r)) orelse return plain(s, b, r);
+            const x = try plain(s, b, r);
+            break :blk if (!ot.real and ot.width < t.width) try wrap(s, b, x, ot.width, t.signed) else x;
+        },
+    };
+    return wrap(s, b, v, t.width, t.signed);
+}
+
+/// ORs into `given` each card-set flag and ANDs into `fits` each 32-bit
+/// fit of a card-settable untyped integer parameter `r` reads (`clog2Host`).
+fn hostSized(s: *Sema, b: *Block, r: Inst.Ref, given: *?Ref, fits: *Ref, depth: u32) Allocator.Error!void {
+    if (depth >= depth_max) return;
+    const vir = b.unit.vir;
+    const i = r.toIndex() orelse return;
+    const data = vir.instructions.items(.data)[@backingInt(i)];
+    switch (vir.instructions.items(.tag)[@backingInt(i)]) {
+        .decl_ref => {
+            const d = decl.canonical(vir, data.decl_tok.decl);
+            if (vir.instructions.items(.tag)[@backingInt(d)] != .param) return;
+            const p = decl.payloadOf(vir, Inst.Param, d);
+            if (p.flags.kind != .parameter or p.flags.local or p.flags.storage != .none or p.range.len != 0) return;
+            const bind = b.unit.binds.get(d) orelse return;
+            if (bind != .param) return;
+            const val = s.param_args.items[@backingInt(bind.param)];
+            if (val.ty != .integer) return;
+            const set = try expr.binOp(s, b, .ine, try expr.call(s, b, @backingInt(vams.SysFn.Tag.@"$param_given"), .integer, &.{val.ref}), .fromIntern(.zero));
+            const lo = try expr.binOp(s, b, .ige, val.ref, try int(s, std.math.minInt(i32)));
+            const hi = try expr.binOp(s, b, .ile, val.ref, try int(s, std.math.maxInt(i32)));
+            given.* = if (given.*) |g| try expr.binOp(s, b, .bitor, g, set) else set;
+            fits.* = try expr.binOp(s, b, .bitand, fits.*, try expr.binOp(s, b, .bitand, lo, hi));
+        },
+        .pos, .neg, .not, .bit_not => try hostSized(s, b, data.un_node.operand, given, fits, depth + 1),
+        .add, .sub, .mul, .div, .mod, .pow, .shl, .shr, .ashl, .ashr, .lt, .gt, .lte, .gte, .eq, .neq, .bit_and, .bit_or, .bit_xor, .bit_xnor, .bool_and, .bool_or => {
+            const bin = decl.payloadOf(vir, Inst.Bin, i);
+            try hostSized(s, b, bin.lhs, given, fits, depth + 1);
+            try hostSized(s, b, bin.rhs, given, fits, depth + 1);
+        },
+        .ternary => {
+            const t = decl.payloadOf(vir, Inst.Triple, i);
+            for ([_]Inst.Ref{ t.a, t.b, t.c }) |x| try hostSized(s, b, x, given, fits, depth + 1);
+        },
+        else => {}, // else: a literal or a call: no parameter read here
+    }
+}
+
+/// `r` at its own self-determined type.
+fn own(s: *Sema, b: *Block, e: *E1364.Eval, r: Inst.Ref, depth: u32) Allocator.Error!Ref {
+    const t = (try e.typeOf(r)) orelse return plain(s, b, r);
+    return sized(s, b, e, r, t, depth);
+}
+
+/// `r != 0` at `r`'s own type, as 0 or 1.
+fn truth(s: *Sema, b: *Block, e: *E1364.Eval, r: Inst.Ref, depth: u32) Allocator.Error!Ref {
+    return expr.binOp(s, b, .ine, try own(s, b, e, r, depth), .fromIntern(.zero));
+}
 
 /// An intermediate of `$clog2`'s argument too wide for its operator.
 const Wide = struct { at: Inst.Ref, width: u64 };

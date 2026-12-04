@@ -242,7 +242,8 @@ fn isPureCall(s: *Sema, data: Air.Inst.Data) bool {
     const head = s.air.extra.items[data.ty_pl.payload..][0..2];
     if (head[0] > std.math.maxInt(@typeInfo(SysFn.Tag).@"enum".tag_type)) return false;
     const tag: SysFn.Tag = @fromBackingInt(@intCast(head[0]));
-    if (tag == .@"$clog2" or tag == .@"str$cmp") return true;
+    // `$param_given`: `$clog2`'s card-sized width (`sign.clog2Host`).
+    if (tag == .@"$clog2" or tag == .@"str$cmp" or tag == .@"$param_given") return true;
     if (tag != .@"$simparam") return false;
     if (head[1] == 0) return false;
     const arg0: Air.Inst.Ref = @fromBackingInt(@intCast(s.air.extra.items[data.ty_pl.payload + 2]));

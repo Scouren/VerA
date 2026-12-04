@@ -315,6 +315,10 @@ pub const Failure = struct {
     /// A `note:` and a `help:` row under the message; `.empty` for none.
     note: InternPool.String = .empty,
     help: InternPool.String = .empty,
+    /// The old `suggestHere`: "did you mean `X`?", rewriting the report's
+    /// own span to `X` (the renderer shows the patched line), before the
+    /// note; `.empty` for none.
+    suggest: InternPool.String = .empty,
 };
 
 /// A connection or parameter value of an instance, by position in its

@@ -516,7 +516,7 @@ fn accessMatches(s: *Sema, b: *Block, name: []const u8, a: Device.Access, node: 
         try s.fail(.E0501, file, src, "`{s}` is not an access function of `{s}`, which this module declares `{s}`", .{ name, where, dname });
         return false;
     }
-    try s.failRule(.{ .note = try std.fmt.allocPrint(s.arena, "`{s}` is of discipline `{s}`, whose {s} nature declares `access = {s}`", .{ where, dname, half, want }) }, .E0501, file, src, "`{s}` is not an access function of `{s}`", .{ name, where });
+    try s.failRule(.{ .suggest = want, .note = try std.fmt.allocPrint(s.arena, "`{s}` is of discipline `{s}`, whose {s} nature declares `access = {s}`", .{ where, dname, half, want }) }, .E0501, file, src, "`{s}` is not an access function of `{s}`", .{ name, where });
     return false;
 }
 

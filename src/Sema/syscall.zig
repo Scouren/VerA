@@ -626,7 +626,7 @@ fn refuseContext(s: *Sema, b: *Block, tag: SysFn.Tag, src: Inst.Ref) Allocator.E
 fn refuseForeign(s: *Sema, b: *Block, name: []const u8, src: Inst.Ref) Allocator.Error!bool {
     // Annex G Table G.1: the v1.0 spelling of `limexp`.
     if (std.mem.eql(u8, name, "$limexp")) {
-        try s.failRule(.{ .help = "did you mean `limexp`?" }, .E0808, b.unit.file, src, "`$limexp`", .{});
+        try s.failRule(.{ .suggest = "limexp" }, .E0808, b.unit.file, src, "`$limexp`", .{});
         return true;
     }
     // A name VerA mints for its own rewrites.

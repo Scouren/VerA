@@ -217,6 +217,23 @@ test "T2 the old words: an unknown call, a literal, an arity, a child's paramete
     , .E0315, "`I(p, p)` names one signal twice");
 }
 
+test "a did-you-mean carries its rewrite: E0314 names the nearest variable" {
+    // Oracle: the old `expr_name.zig` (`suggestHere` over `self.vars`):
+    // `voltge` -> `voltage`.
+    var o = try lower(
+        \\module d(p, n); inout p, n; electrical p, n; real voltage, x;
+        \\  analog begin voltage = V(p, n); x = voltge; I(p, n) <+ x; end
+        \\endmodule
+    );
+    defer o.deinit();
+    for (o.zcu.failed.items(.code), o.zcu.failed.items(.suggest)) |c, sug| {
+        if (c != .E0314) continue;
+        try std.testing.expectEqualStrings("voltage", o.zcu.intern_pool.stringToSlice(sug));
+        return;
+    }
+    return error.TestExpectedE0314;
+}
+
 test "§12.32.3 W0852 at every function call of a $name the compiler does not define" {
     // Oracle: the old backend's `emitUnregistered`, one report per function
     // call site and none for a task statement (env_probe.va,

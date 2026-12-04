@@ -179,7 +179,8 @@ fn inst(s: *Sema, b: *Block, i: Inst.Index) Allocator.Error!Value {
         .concat, .replicate => @import("string.zig").concat(s, b, i, src),
         // §6.8 a name no declaration in scope gives.
         .str_ref => blk: {
-            try s.fail(.E0314, b.unit.file, src, "`{s}`", .{vir.string(data.str_tok.start)});
+            const name = vir.string(data.str_tok.start);
+            try failUnknown(s, b.unit, name, src);
             break :blk poison;
         },
         .slice, .slice_up, .slice_down, .pattern, .pattern_repl, .port_branch, .event_or, .posedge, .negedge, .driver_update, .step_event, .range, .pulse_limits => refuse(s, b, src, @tagName(tag)),
@@ -233,13 +234,13 @@ fn declRef(s: *Sema, b: *Block, d: Inst.Index, src: Inst.Ref) Allocator.Error!Va
     // §4.7.1 an analog function reads its own formals and locals and the
     // module's parameters, never a module variable or genvar.
     if (b.function != null and (tag == .variable or tag == .genvar) and std.mem.findScalar(Inst.Index, vir.body(b.unit.module.body), first) != null) {
-        try s.fail(.E0314, b.unit.file, src, "`{s}`", .{vir.string(decl.nameOf(vir, first))});
+        try failUnknown(s, b.unit, vir.string(decl.nameOf(vir, first)), src);
         return poison;
     }
     const bind = b.unit.binds.get(first) orelse {
         // §6.6.1 a genvar has a value only inside its loop.
         if (tag == .genvar) {
-            try s.fail(.E0314, b.unit.file, src, "`{s}`", .{vir.string(decl.nameOf(vir, first))});
+            try failUnknown(s, b.unit, vir.string(decl.nameOf(vir, first)), src);
             return poison;
         }
         return refuse(s, b, src, "a name with no analog binding");
@@ -559,7 +560,15 @@ fn callExpr(s: *Sema, b: *Block, c: Inst.Call, src: Inst.Ref) Allocator.Error!Va
             if (try access.accessOf(s, b, name)) |_| return access.access(s, b, name, vir.list(Inst.Ref, c.args), src);
             // A nature's access name that no discipline binds (`Q` of Charge).
             if (s.nature_access.contains(name)) {
-                try s.fail(.E0501, b.unit.file, src, "`{s}`", .{name});
+                // The old `branch.zig`'s did-you-mean over the access names
+                // the disciplines bind.
+                var names: std.ArrayList([]const u8) = .empty;
+                var it = s.access_kind.keyIterator();
+                while (it.next()) |k| try names.append(s.arena, k.*);
+                if (vams.Diag.didYouMean(name, names.items)) |near|
+                    try s.failRule(.{ .suggest = near }, .E0501, b.unit.file, src, "`{s}`", .{name})
+                else
+                    try s.fail(.E0501, b.unit.file, src, "`{s}`", .{name});
                 return poison;
             }
             // No system function, operator or declared function: the old
@@ -599,4 +608,34 @@ fn srcName(arena: Allocator, vir: *const Vir, src: Inst.Ref) Allocator.Error![]c
         },
         else => "", // else: no plain name
     };
+}
+
+/// E0314 for `name`, with the old `expr_name.zig`'s did-you-mean: the
+/// nearest variable, else parameter, else net, else named branch the unit
+/// binds (`vams.Diag.didYouMean`).
+fn failUnknown(s: *Sema, unit: *const Sema.Unit, name: []const u8, src: Inst.Ref) Allocator.Error!void {
+    if (try nearName(s.arena, unit, name)) |near|
+        try s.failRule(.{ .suggest = near }, .E0314, unit.file, src, "`{s}`", .{name})
+    else
+        try s.fail(.E0314, unit.file, src, "`{s}`", .{name});
+}
+
+/// The name `unit` binds nearest `name`, by tier: variables, parameters,
+/// nets, named branches; null when none is close.
+fn nearName(arena: Allocator, unit: *const Sema.Unit, name: []const u8) Allocator.Error!?[]const u8 {
+    const Tier = enum { variable, param, net, branch };
+    var tiers: [4]std.ArrayList([]const u8) = @splat(.empty);
+    var it = unit.binds.iterator();
+    while (it.next()) |e| {
+        const tier: Tier = switch (e.value_ptr.*) {
+            .slot, .array => .variable,
+            .param => .param,
+            .node, .vector, .port => .net,
+            .branch, .branches => .branch,
+            .constant => continue,
+        };
+        try tiers[@backingInt(tier)].append(arena, unit.vir.string(decl.nameOf(unit.vir, e.key_ptr.*)));
+    }
+    for (tiers) |t| if (vams.Diag.didYouMean(name, t.items)) |near| return near;
+    return null;
 }

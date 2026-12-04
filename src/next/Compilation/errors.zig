@@ -70,7 +70,7 @@ pub fn bundle(comp: *Compilation) Allocator.Error!Diag {
     // lib/sim/digital stopped at its first refusal: the 1364 route reports
     // elaboration's first error and every warning.
     var refused = false;
-    for (zf.items(.code), zf.items(.file), zf.items(.src), zf.items(.message), zf.items(.rule), zf.items(.name), zf.items(.nums), zf.items(.part), zf.items(.note), zf.items(.help)) |code, file, src, message, rule, name, nums, part, note, help| {
+    for (zf.items(.code), zf.items(.file), zf.items(.src), zf.items(.message), zf.items(.rule), zf.items(.name), zf.items(.nums), zf.items(.part), zf.items(.note), zf.items(.help), zf.items(.suggest)) |code, file, src, message, rule, name, nums, part, note, help, suggest| {
         const u = &comp.units.items[@backingInt(file)];
         const is_error = @tagName(code)[0] == 'E';
         // The old `--emit-rtlil` parsed and never elaborated: no warning of elaboration's.
@@ -85,6 +85,17 @@ pub fn bundle(comp: *Compilation) Allocator.Error!Diag {
         } else {
             var b = w.build(.lower, code, loc);
             b.msg("{s}", .{ip.stringToSlice(message)});
+            // The old `suggestHere` came before the note under it.
+            if (suggest != .empty) {
+                // The rewrite replaces the report's whole token, even where
+                // the report points at its first byte (a contribution).
+                const text = ip.stringToSlice(suggest);
+                const fix: Diag.Loc = if (sema.locate.part(&u.tree, &u.vir, src, part)) |sp| whole: {
+                    const r = (sema.locate.Span{ .token = sp.token }).bytes(&u.tree);
+                    break :whole relocate(out, r.start, r.end);
+                } else loc;
+                b.suggest(.{ .loc = fix, .replacement = text }, "did you mean `{s}`?", .{text});
+            }
             if (note != .empty) b.note("{s}", .{ip.stringToSlice(note)});
             if (help != .empty) b.help("{s}", .{ip.stringToSlice(help)});
             try b.emit();

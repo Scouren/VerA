@@ -192,7 +192,14 @@ fn aliasRules(s: *Sema, unit: *Unit, i: Inst.Index) Allocator.Error!void {
     if (Zcu.SystemParam.fromName(vir.string(a.target)) != null) return;
     const target = a.original.toIndex();
     if (target) |t| if (vir.instructions.items(.tag)[@backingInt(decl.canonical(vir, t))] == .param) return;
-    try s.fail(.E0303, unit.file, at, "`{s}`", .{vir.string(a.target)});
+    // The old `param.zig`'s did-you-mean, over the module's parameters.
+    var params: std.ArrayList([]const u8) = .empty;
+    var it = unit.binds.iterator();
+    while (it.next()) |e| if (e.value_ptr.* == .param) try params.append(s.arena, vir.string(decl.nameOf(vir, e.key_ptr.*)));
+    if (vams.Diag.didYouMean(vir.string(a.target), params.items)) |near|
+        try s.failRule(.{ .help = try std.fmt.allocPrint(s.arena, "did you mean `{s}`?", .{near}) }, .E0303, unit.file, at, "`{s}`", .{vir.string(a.target)})
+    else
+        try s.fail(.E0303, unit.file, at, "`{s}`", .{vir.string(a.target)});
 }
 
 /// §3.4.1 a parameter's declared type: its storage, an untyped ranged one

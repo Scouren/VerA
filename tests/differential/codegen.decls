@@ -5,7 +5,6 @@
 # sides declare with different values. A difference no line names is its
 # fixture's disagreement; a line no fixture shows fails an unfiltered run.
 checkRange old-only P13b: behaviour, an out-of-range card is accepted (bench.zig shapeCheck, osdi_dyn/setup.zig)
-u_abstol old-only P13b: behaviour, the nature's abstol is lost (bench/solve.zig)
 q_lte old-only P13b: behaviour, a host's LTE step control
 acceptQ old-only P13b: behaviour, the accepted charge a host reads
 field_use old-only P13c: performance fact (#134's field_use_check passes vacuously)
@@ -36,10 +35,7 @@ derive old-only ruling: the old derive re-writes each folded localparam and chil
 derive new-only ruling: §3.4.1 the new Model keeps a ranged integer parameter in the i64 carrier and derive takes its low 32 bits, where the old narrows the field by the range (u8); and it derives a `$simparam` fallback default (simparam_minr_hicum_l2_default) the old folds into Model. Equal values after derive, which the contract calls first
 setupInstance old-only ruling: it drops the old vera_timepoint cache, which the new device does not keep (as mutable_eval)
 mutable_eval old-only ruling: the new device recomputes a vera_timepoint statement every evaluation (§2.9: it reads the time, the card and held history, E0531, none of which an iteration moves), so eval writes no Instance; the old cache is speed (F9)
-ac_dyn_slots old-only diag-text D4
-acDyn old-only diag-text D4
 u_nodeset old-only diag-text D2
-decl_meta old-only diag-text D2
 State old-only digital DG-D
 initState old-only digital DG-D
 updateState old-only digital DG-D
@@ -94,9 +90,7 @@ verilog-a/ch06_hierarchy/vector_ports_range_equal.va deriv_reads value P13c: old
 verilog-a/ch10_directives/warning_macro_statement_use.va deriv_reads value P13c: old over-declares, Jacobians agree
 verilog-ams/ch05_analog_behavior/absdelta_samples_analog_changes.va deriv_reads value P13c: old over-declares, Jacobians agree
 verilog-ams/ch07_mixed_signal/absdelta_samples_an_analog_signal.va deriv_reads value P13c: old over-declares, Jacobians agree
-verilog-ams/ch07_mixed_signal/digital_value_has_zero_derivative.va q_site_pattern value P13b: 1 site old, 2 new
 verilog-ams/ch11_vpi/port_node_objects.va deriv_reads value P13c: old over-declares, Jacobians agree
-verilog-a/ch03_data_types/spice_nodeset_cubic.va deriv_reads value P13c: old over-declares (V(p,n), which only the CHECK print reads); the Jacobians agree and checkAffine passes
 verilog-a/ch03_data_types/vector_branch_on_part_select.va deriv_reads value P13c: old over-declares (the lanes only its say reads), Jacobians agree
 verilog-a/ch05_analog_behavior/one_unnamed_branch_under_every_spelling.va deriv_reads value P13c: old over-declares, core reads x[0] and x[2] only, Jacobians agree
 verilog-ams/ch03_data_types/digital_primitive_on_mixed_net_with_default_discipline.va deriv_reads value P13c: old over-declares, core reads no unknown, Jacobians agree
@@ -106,3 +100,7 @@ verilog-a/ch05_analog_behavior/vera_timepoint_held_history.va sim_reads value ru
 verilog-a/ch05_analog_behavior/indirect_under_parameter_condition.va checkShape old-only ruling: the new device reads `use_eq` at run time (its if is a cond_br over model.use_eq), so a card that moves it is honoured, not a shape
 verilog-a/ch04_expressions/noise_table_parameter_part_select.va acDyn new-only ruling: the laplace_nd feeds only a display, but its input shares rows p and n, so the new device lists them; acDyn evaluates those slots exactly at every omega (a superset, as the contract allows)
 verilog-a/ch04_expressions/noise_table_parameter_part_select.va ac_dyn_slots new-only ruling: as its acDyn
+verilog-a/ch06_hierarchy/instance_array_range_over_parameter.va checkShape new-only ruling: N sizes the instance array `u[N-1:0]` (§6.7.1), so the new device refuses a card that moves it where the old would keep three instances against the card's N: the safe direction
+verilog-a/ch06_hierarchy/paramset_under_parameter_sweep.va checkShape new-only ruling: k decides the §6.4.2 paramset selection (`w` = 2k against its range), so the new device refuses a card that moves it where the old would keep the paramset chosen at the default: the safe direction
+verilog-a/ch03_data_types/string_comparison_in_a_constant_expression.va checkShape old-only ruling: `mode` is a localparam with a constant default (§3.4.5), so no card can move it; the old compares a string shape before its localparam skip
+verilog-a/ch09_system_tasks/simparam_dt_is_the_host_step.va sim_reads value ruling: as vera_timepoint_cache: the old cache's key reads `iteration`; the new device reads `t` and `dt` only

@@ -819,14 +819,14 @@ fn genHostTables(dg: *DeclGen, w: *std.Io.Writer) Error!void {
     // `stamps.unknowns`' branch currents: annex D's `Current` 1e-12.
     for (d.nodes.len..dg.nU()) |_| try dg.print(w, " 1e-12,", .{});
     try dg.print(w, " }};\n", .{});
-    // A §5.4.2 branch flow, a §5.4.3 port flow, a §1.3.4.2 flow-only port and
+    // A §5.4.2 branch flow, a §5.4.3 port flow, a §1.3.4.2 flow-only net and
     // `stamps.unknowns`' branch currents are `.current`; only when one is
     // (the old `unknowns.zig`).
     var flows = dg.nU() > d.nodes.len;
-    for (d.nodes.items(.kind), d.nodes.items(.flow_only)) |kind, fo| flows = flows or isFlow(kind, fo);
+    for (d.nodes.items(.kind), d.nodes.items(.flow_net)) |kind, fo| flows = flows or isFlow(kind, fo);
     if (flows) {
         try dg.print(w, "/// Per unknown: a node potential or a branch flow.\npub const u_kinds = [n_u]contract.UnknownKind{{", .{});
-        for (d.nodes.items(.kind), d.nodes.items(.flow_only)) |kind, fo| try dg.print(w, " .{s},", .{if (isFlow(kind, fo)) "current" else "voltage"});
+        for (d.nodes.items(.kind), d.nodes.items(.flow_net)) |kind, fo| try dg.print(w, " .{s},", .{if (isFlow(kind, fo)) "current" else "voltage"});
         for (d.nodes.len..dg.nU()) |_| try dg.print(w, " .current,", .{});
         try dg.print(w, " }};\n", .{});
     }
@@ -856,9 +856,9 @@ fn genHostTables(dg: *DeclGen, w: *std.Io.Writer) Error!void {
 }
 
 /// Whether an unknown of `kind` carries a flow (`u_kinds`' `.current`).
-fn isFlow(kind: Device.Node.Kind, flow_only: bool) bool {
+fn isFlow(kind: Device.Node.Kind, flow_net: bool) bool {
     return switch (kind) {
-        .net => flow_only,
+        .net => flow_net,
         .branch_flow, .port_flow => true,
         .op_state => false,
     };

@@ -61,7 +61,7 @@ pub fn scaled(s: *Sema, b: *Block, v: Ref, m: Ref, div: bool) Allocator.Error!Re
 /// §9.18 `Device.card_checks`: each instance's own specified `$angle`,
 /// `$hflip`, `$mfactor` or `$vflip` that reads a parameter (`hier_srcs`,
 /// lowered as `ownRef` lowers it, into the prologue), then the root's
-/// alias of one: what a card can move outside Table 9-29's domain, which
+/// alias of one but `$mfactor`: what a card can move outside Table 9-29's domain, which
 /// a constant value meets at compile time (E0890). A value `genTree`
 /// cannot render alone is left out, its diagnostics dropped. Run after
 /// every unit's parameters are declared.
@@ -85,6 +85,9 @@ pub fn cardChecks(s: *Sema) Allocator.Error!void {
         try s.device.card_checks.append(s.gpa, .{ .name = try ip.getString(s.gpa, name), .kind = kind, .value = v });
     }
     for (std.enums.values(Zcu.SystemParam)) |k| {
+        // The root's own `$mfactor` stays with the host (`mfactorRef`), and
+        // its alias with it: the old device checks none.
+        if (k == .mfactor) continue;
         const kind = checkKind(k) orelse continue;
         const row = s.sys_alias.get(k) orelse continue;
         const r = @backingInt(row);

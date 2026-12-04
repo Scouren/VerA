@@ -165,6 +165,9 @@ pub const Node = struct {
     /// discipline binds flow only (no potential): its single unknown carries
     /// its flow, so `I(out) <+ e` defines `x[n] - e = 0` rather than KCL.
     flow_only: bool = false,
+    /// §1.3.4.2 a net whose discipline binds flow only: its unknown is that
+    /// flow (`u_kinds`' `.current`, the old `isFlowUnknown`).
+    flow_net: bool = false,
 
     /// A row of `nodes`; `ground` is the reference node, never a row.
     pub const Index = enum(u32) { ground = std.math.maxInt(u32) - 1, none = std.math.maxInt(u32), _ };

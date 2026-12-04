@@ -261,12 +261,13 @@ pub fn tolerances(s: *Sema) Allocator.Error!void {
         }
     }
     const nodes = s.device.nodes.slice();
-    for (nodes.items(.kind), nodes.items(.of), nodes.items(.abstol), nodes.items(.discipline), pot, flow) |kind, of, *tol, d, p, fl| switch (kind) {
+    for (nodes.items(.kind), nodes.items(.of), nodes.items(.abstol), nodes.items(.discipline), nodes.items(.flow_net), pot, flow) |kind, of, *tol, d, *fnet, p, fl| switch (kind) {
         .net => {
             // §3.6.2 a flow-only discipline's net is a signal-flow flow: its
             // unknown is the flow, so its tolerance is the flow nature's
             // (the old `abstolOf`'s `isFlowUnknown`).
             const halves = try disciplineNatures(s, d);
+            fnet.* = halves.flow and !halves.potential;
             tol.* = if (halves.flow and !halves.potential) (if (fl < std.math.inf(f64)) fl else 1e-12) else if (p < std.math.inf(f64)) p else 1e-6;
         },
         .branch_flow, .port_flow => {

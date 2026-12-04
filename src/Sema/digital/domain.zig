@@ -16,7 +16,8 @@
 //! - `pub fn names(l: *Lower) Error![]const digital.Named`
 //! - `pub fn isProbe(l: *Lower, i: Inst.Index) bool`
 //! - `pub fn probe(l: *Lower, i: Inst.Index) Error!u32`
-//! - `pub fn monitor(l: *Lower, i: Inst.Index) Error!?u32`
+//! - `pub fn monitor(l: *Lower, i: Inst.Index, wakes: ?u32) Error!?u32`
+//! - `pub fn analogTriggers(l: *Lower, f: u32, i: Inst.Index) Error!void`
 //! - `pub const Bridge = struct`, `pub fn bridgeOf(l: *Lower, k: u32) Error!?Bridge`
 //! - `pub fn primitiveTerminals(l: *Lower, k: u32, f: u32) Error!void`
 //! - `pub fn segmented(l: *Lower, w_placed_frame: u32, k: u32) Error!std.AutoHashMapUnmanaged(Inst.Index, u32)`
@@ -150,7 +151,9 @@ pub fn probe(l: *Lower, i: Inst.Index) Error!u32 {
 /// The event slot of a VAMS §7.3.5 analog event term `i` (`cross`,
 /// `above`, `timer`, `absdelta`) of a mixed design's digital event
 /// control, its `Program.A2d` row appended; null for any other term.
-pub fn monitor(l: *Lower, i: Inst.Index) Error!?u32 {
+/// `wakes`: the named event its occurrence triggers (`analogTriggers`),
+/// else an anonymous one minted here.
+pub fn monitor(l: *Lower, i: Inst.Index, wakes: ?u32) Error!?u32 {
     if (!l.options.mixed) return null;
     const vir = l.virOf(l.frame);
     if (Lower.tag(vir, i) != .call_sys) return null;
@@ -160,10 +163,71 @@ pub fn monitor(l: *Lower, i: Inst.Index) Error!?u32 {
     const rows = try l.a.alloc(u32, args.len);
     for (args, rows) |x, *row| row.* = if (x == .none) digital.none else try expr.real(l, x);
     // An anonymous named event: the host triggers it, its waiters wake.
-    const event = try vars.slots(l, .{ .width = 1, .signed = false }, 1, .x);
+    const event = wakes orelse try vars.slots(l, .{ .width = 1, .signed = false }, 1, .x);
     try l.monitors.append(l.a, .{ .kind = kind, .args = try l.b.listOf(rows), .event = event });
     assert(l.monitors.items.len != 0);
     return event;
+}
+
+/// VAMS §5.10.4 / §7.3.6.1: `@(timer(..)) -> ev;` (or `cross`, `above`,
+/// `absdelta`) in analog block `i` of frame `f`, with `ev` a named event a
+/// discrete process of the module names. The statement runs exactly when
+/// its analog event occurs, so that event, monitored, is the A2D: its
+/// delivery wakes `ev`'s digital waiters (lib/sim/digital `analogTriggers`).
+/// Only a trigger that is the event statement itself, or a top-level
+/// statement of its block, is carried (lowering refuses the rest, E0437).
+pub fn analogTriggers(l: *Lower, f: u32, i: Inst.Index) Error!void {
+    assert(l.options.mixed);
+    const vir = l.virOf(f);
+    // The names the module's discrete processes mention.
+    var named: std.AutoHashMapUnmanaged(Inst.Index, void) = .empty;
+    for (l.scopes.items[l.frames.items[f].scope].procs.items) |p| if (p.frame == f and p.kind != .init_var) {
+        try reads(l.a, vir, Lower.payload(vir, Inst.Process, p.inst).body, &named);
+    };
+    const saved = l.frame;
+    defer l.frame = saved;
+    l.frame = f;
+    const before = l.monitors.items.len;
+    var stack: std.ArrayList(Inst.Index) = .empty;
+    try stack.appendSlice(l.a, vir.body(Lower.payload(vir, Inst.Process, i).body));
+    var visits: usize = 0;
+    while (stack.pop()) |x| : (visits += 1) {
+        assert(visits <= vir.instructions.len);
+        switch (Lower.tag(vir, x)) {
+            .event_wait => {
+                const e = Lower.payload(vir, Inst.EventWait, x);
+                try stack.appendSlice(l.a, vir.body(e.body));
+                const term = e.event.toIndex() orelse continue;
+                for (vir.body(e.body)) |t| switch (Lower.tag(vir, t)) {
+                    .trigger => try trigger(l, vir, term, t, &named),
+                    .block => for (vir.body(Lower.payload(vir, Inst.Block, t).body)) |u| {
+                        if (Lower.tag(vir, u) == .trigger) try trigger(l, vir, term, u, &named);
+                    },
+                    else => {}, // else: only a trigger crosses to the digital context
+                };
+            },
+            .block => try stack.appendSlice(l.a, vir.body(Lower.payload(vir, Inst.Block, x).body)),
+            .condbr => {
+                const c = Lower.payload(vir, Inst.CondBr, x);
+                try stack.appendSlice(l.a, vir.body(c.then));
+                try stack.appendSlice(l.a, vir.body(c.@"else"));
+            },
+            .case => for (vir.list(Inst.Arm, Lower.payload(vir, Inst.Case, x).arms)) |arm| try stack.appendSlice(l.a, vir.body(arm.body)),
+            else => {}, // else: no statement nests an event statement
+        }
+    }
+    assert(l.monitors.items.len >= before);
+}
+
+/// `analogTriggers`' one trigger `t` under analog event term `term`.
+fn trigger(l: *Lower, vir: *const Vir, term: Inst.Index, t: Inst.Index, named: *const std.AutoHashMapUnmanaged(Inst.Index, void)) Error!void {
+    const target = vir.instructions.items(.data)[@backingInt(t)].un_node.operand.toIndex() orelse return;
+    if (Lower.tag(vir, target) != .decl_ref) return;
+    const d = decl.canonical(vir, vir.instructions.items(.data)[@backingInt(target)].decl_tok.decl);
+    if (!named.contains(d)) return;
+    const n = l.names.items[l.lookup(l.frame, d) orelse return];
+    if (n.kind != .event or n.dims.len != 0) return;
+    _ = try monitor(l, term, n.slot);
 }
 
 /// The bridge instance `k` is (`Zcu.inserts`), or null when it is none.

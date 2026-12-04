@@ -7,13 +7,14 @@
 //!
 //! Contents:
 //! - `pub const points_max: u32`
-//! - `pub const Config = struct`, `pub const Digital = struct` (`Digital.Name`, `Digital.Probe`)
+//! - `pub const Config = struct`, `pub const Digital = struct` (`Digital.Name`, `Digital.Probe`, `Digital.Event`)
 //! - `pub const Bench = struct`, `pub const Binding = struct`, `pub const Sweep = struct`, `pub const LimitCase = struct`
 //! - `pub const Analysis = enum`, `pub const Print = enum`
 //! - `pub const NoiseWant = struct` (`Interp`, `Corr`, `needsPoint`), `pub const AcWant = struct` (`needsPoint`), `pub const AcDynWant = struct`
 //! - `pub const Row = struct` (`init`, `next`), `pub fn pointCount(bench: *const Bench) error{TooManyPoints}!u32`, `pub fn columnCount(bench: *const Bench) usize`, `pub fn column(bench: *const Bench, k: usize) Sweep`
 
 const std = @import("std");
+const Edge = @import("../Program.zig").Edge;
 const assert = std.debug.assert;
 
 /// Most operating points one bench may expand to: the product of every
@@ -54,7 +55,17 @@ pub const Digital = struct {
     /// One row per distinct probe terminal name in `program`; every name
     /// its probes read has one (`codegen.bench.digital` checks).
     probes: []const Probe = &.{},
+    /// VAMS §7.3.4 / §8.5 the explicit D2A terms, in site order: term `k`
+    /// raises the device's card row `__d2a<k>` (Sema, plan lower-codes C11)
+    /// for the solve that follows its digital event, `edge` of `slot`. At
+    /// most 64 (E0437, `std_sim.analog.watchEvent`'s `u6` site).
+    events: []const Event = &.{},
+    /// §8.5.3.6 the held variables only explicit D2A event statements
+    /// assign, by name: a region-1b evaluation commits these and nothing else.
+    d2a_held: []const []const u8 = &.{},
 
+    /// One explicit D2A term: the digital event it waits on.
+    pub const Event = struct { slot: u32, edge: Edge };
     /// One named digital value: its path, its slot, whether it is a `real`.
     pub const Name = struct { path: []const u8, slot: u32, real: bool };
     /// A probe terminal (`name` as the program spells it, `u.sense`) and

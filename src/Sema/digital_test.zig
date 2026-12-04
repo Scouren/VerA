@@ -331,6 +331,40 @@ test "§7.3.5 an analog event in a digital event control: one monitor row, its e
     try std.testing.expectEqual(m.event, p.list(p.extraData(Program.List, waits))[0]);
 }
 
+test "§5.10.4 an analog `@(timer) -> ev` of a digitally waited event: one monitor row waking `ev` itself" {
+    // Oracle: VAMS §5.10.4 / §7.3.6.1 and the old lib/sim/digital
+    // `analogTriggers`: the trigger runs exactly when its analog event
+    // occurs, so that event, monitored, wakes `ev`'s waiters. An event no
+    // discrete process names (`quiet`) gets no row, so the analog grid of a
+    // design that never reads it does not move.
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const lowered = try lowerSource(arena_state.allocator(), prelude ++
+        \\module mx(p); inout p; electrical p;
+        \\  event ev, quiet;
+        \\  integer hits;
+        \\  initial hits = 0;
+        \\  always @(ev) hits = hits + 1;
+        \\  analog begin
+        \\    @(timer(1n, 2n)) -> ev;
+        \\    @(timer(0, 3n)) begin -> quiet; end
+        \\    I(p) <+ 0.0;
+        \\  end
+        \\endmodule
+        \\
+    , true);
+    const p = &lowered.program;
+    try std.testing.expectEqual(@as(usize, 1), p.monitors.len);
+    const m = p.monitors[0];
+    try std.testing.expectEqual(Program.A2d.Kind.timer, m.kind);
+    try std.testing.expectEqual(@as(usize, 2), p.list(m.args).len);
+    const insts = p.insts.items(.tag);
+    const waits = for (insts, 0..) |t, k| {
+        if (t == .wait_event) break p.insts.items(.data)[k].a;
+    } else return error.TestUnexpectedResult;
+    try std.testing.expectEqual(m.event, p.list(p.extraData(Program.List, waits))[0]);
+}
+
 test "VAMS §7.3.6.3 a hierarchical probe terminal lowers to its dotted name" {
     var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena_state.deinit();

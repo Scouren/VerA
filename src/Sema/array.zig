@@ -38,7 +38,16 @@ pub const Element = struct {
 /// after a diagnostic. A constant index outside the array is E0310.
 pub fn element(s: *Sema, b: *Block, r: Inst.Ref, src: Inst.Ref) Allocator.Error!?Element {
     const vir = b.unit.vir;
-    var subs: [8]Inst.Ref = undefined;
+    // The chain's length first: 8 subscripts on the stack, more in the arena.
+    var depth: usize = 0;
+    var walk = r;
+    while (depth < expr.depth_max) : (depth += 1) {
+        const i = walk.toIndex() orelse break;
+        if (vir.instructions.items(.tag)[@backingInt(i)] != .elem) break;
+        walk = decl.payloadOf(vir, Inst.Bin, i).lhs;
+    }
+    var stack: [8]Inst.Ref = undefined;
+    const subs: []Inst.Ref = if (depth <= stack.len) &stack else try s.arena.alloc(Inst.Ref, depth);
     var n: usize = 0;
     var at = r;
     const base = while (true) {
@@ -62,15 +71,35 @@ pub fn element(s: *Sema, b: *Block, r: Inst.Ref, src: Inst.Ref) Allocator.Error!
         }
     };
     std.mem.reverse(Inst.Ref, subs[0..n]);
+    const name = vir.string(decl.nameOf(vir, base));
     const bind = b.unit.binds.get(base) orelse {
+        // §3.2.2 an array whose declaration failed (E0308) is no array.
+        if (declaredDims(vir, base) != 0) {
+            try s.fail(.E0309, b.unit.file, src, "`{s}`", .{name});
+            return null;
+        }
         try s.fail(.E0512, b.unit.file, src, "a select of a name with no slot", .{});
         return null;
     };
     if (bind != .array) {
+        // §3.2.2 a real, a string or a real parameter "is not an array".
+        const scalar = switch (bind) {
+            .slot => |x| x.ty != .integer,
+            .param, .constant => vir.instructions.items(.tag)[@backingInt(base)] == .param and decl.payloadOf(vir, Inst.Param, base).flags.storage != .integer and decl.payloadOf(vir, Inst.Param, base).flags.storage != .reg,
+            else => false,
+        };
+        if (scalar) {
+            try s.fail(.E0309, b.unit.file, src, "`{s}`", .{name});
+            return null;
+        }
         try s.fail(.E0512, b.unit.file, src, "a bit or part select of a scalar is not lowered by Sema yet", .{});
         return null;
     }
     const arr = bind.array;
+    if (n > arr.dims.len) {
+        try s.fail(.E0356, b.unit.file, src, "`{s}` is declared with {d} dimension(s) and is indexed with {d}", .{ name, arr.dims.len, n });
+        return null;
+    }
     if (n != arr.dims.len) {
         try s.fail(.E0309, b.unit.file, src, "{d} subscripts for {d} dimensions", .{ n, arr.dims.len });
         return null;
@@ -86,7 +115,10 @@ pub fn element(s: *Sema, b: *Block, r: Inst.Ref, src: Inst.Ref) Allocator.Error!
         const lo = @min(d[0], d[1]);
         const sv = try expr.lower(s, b, sub);
         if (expr.constOf(s, sv.ref)) |c| {
-            const k = c.asIntExact() orelse return null;
+            const k = c.asIntExact() orelse {
+                try s.fail(.E0310, b.unit.file, sub, "subscript {e} of `{s}` has no integer value, so it lies outside every dimension", .{ c.asReal(), name });
+                return null;
+            };
             if (k < lo or k > @max(d[0], d[1])) {
                 try s.fail(.E0310, b.unit.file, src, "index {d} is outside [{d}:{d}]", .{ k, d[0], d[1] });
                 return null;
@@ -158,4 +190,14 @@ pub fn store(s: *Sema, b: *Block, e: Element, v: Ref) Allocator.Error!void {
             _ = try s.addInst(b, .{ .tag = .assign, .data = .{ .bin_op = .{ .lhs = .fromIndex(slot), .rhs = nv } } });
         },
     }
+}
+
+/// How many unpacked dimensions declaration `d` (a variable or parameter)
+/// declares.
+fn declaredDims(vir: *const Vir, d: Inst.Index) usize {
+    return switch (vir.instructions.items(.tag)[@backingInt(d)]) {
+        .variable => decl.payloadOf(vir, Inst.Variable, d).dims.len,
+        .param => decl.payloadOf(vir, Inst.Param, d).dims.len,
+        else => 0,
+    };
 }

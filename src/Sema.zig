@@ -399,6 +399,11 @@ pub const Unit = struct {
     guarded: std.AutoHashMapUnmanaged(Vir.Inst.Index, bool) = .empty,
     /// A guarded value's region-1b snapshot row (`<name>__1b`).
     snaps: std.AutoHashMapUnmanaged(Vir.Inst.Index, Air.Device.Param.Index) = .empty,
+    /// §7.3.1 a digital `reg` the analog block reads: its packed range and
+    /// word rows (regsel.zig).
+    regs: std.AutoHashMapUnmanaged(Vir.Inst.Index, @import("Sema/regsel.zig").Reg) = .empty,
+    /// §7.3.1 a one-dimensional digital array's element rows (regsel.zig).
+    discrete_arrays: std.AutoHashMapUnmanaged(Vir.Inst.Index, @import("Sema/regsel.zig").Array) = .empty,
     /// §7.3.4 the variables a D2A-guarded statement writes: the runner
     /// flips their guard per tick, so none is a prunable held value.
     d2a_writes: std.AutoHashMapUnmanaged(Vir.Inst.Index, void) = .empty,

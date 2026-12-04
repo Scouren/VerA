@@ -334,11 +334,11 @@ fn declareArray(s: *Sema, unit: *Unit, i: Inst.Index, p: Inst.Param, ty0: Device
     // T38: the root's rows, msb first, for `derive.array` below (the
     // array counterpart of `declare`'s own `derived` list for a scalar).
     var rows: std.ArrayList(Device.Param.Index) = .empty;
+    const subs = try s.arena.alloc(i64, arr.dims.len);
     for (arr.slots, 0..) |slot, k| {
         var label: std.ArrayList(u8) = .empty;
         try label.appendSlice(s.arena, name);
         var rest = k;
-        var subs: [8]i64 = undefined;
         var d = arr.dims.len;
         while (d > 0) {
             d -= 1;
@@ -347,7 +347,7 @@ fn declareArray(s: *Sema, unit: *Unit, i: Inst.Index, p: Inst.Param, ty0: Device
             rest /= len;
             subs[d] = if (arr.dims[d][0] >= arr.dims[d][1]) arr.dims[d][0] - off else arr.dims[d][0] + off;
         }
-        for (subs[0..arr.dims.len]) |x| try label.print(s.arena, "[{d}]", .{x});
+        for (subs) |x| try label.print(s.arena, "[{d}]", .{x});
         const elem = try asType(s, ty, if (k < values.len) values[k] else .undef, k >= values.len and vb.len != 0);
         const row = try addRow(s, unit, label.items, p, ty, elem, i.toRef());
         try s.entry.append(s.arena, try s.air.addInst(s.gpa, .{ .tag = .assign, .data = .{ .bin_op = .{ .lhs = .fromIndex(slot), .rhs = s.param_args.items[@backingInt(row)].ref } } }));

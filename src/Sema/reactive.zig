@@ -27,11 +27,12 @@ pub const Split = struct {
     react: ?Ref = null,
     sites: std.ArrayList(Site) = .empty,
 };
-/// One charge site of a split: its charge and its sign in the sum.
-pub const Site = struct { charge: Ref, negate: bool };
+/// One charge site of a split: its charge, its sign in the sum, and
+/// whether it joins the truncation-error check (`op.siteLte`).
+pub const Site = struct { charge: Ref, negate: bool, lte: bool };
 
 /// One linear `ddt` term: its argument `b` and the factor on it.
-const Reactive = struct { b: Ref, coeff: ?Ref = null, coeff_nonconst: bool = false };
+const Reactive = struct { b: Ref, coeff: ?Ref = null, coeff_nonconst: bool = false, lte: bool = true };
 
 /// The old `reactive.splitTerm`: a sum's terms, each a linear `ddt` term
 /// (into `react`, with a charge site) or a resistive one.
@@ -52,7 +53,7 @@ pub fn split(s: *Sema, b: *Block, r: Inst.Ref, negate: bool, out: *Split) Alloca
         const t = (try term(s, b, r)) orelse return;
         const q = try finishReactive(s, b, t);
         try accumulate(s, b, &out.react, q, negate);
-        try out.sites.append(s.arena, .{ .charge = q, .negate = negate });
+        try out.sites.append(s.arena, .{ .charge = q, .negate = negate, .lte = t.lte });
         return;
     }
     const v = try expr.coerce(s, b, try expr.lower(s, b, r), .real);
@@ -139,7 +140,7 @@ fn term(s: *Sema, b: *Block, r: Inst.Ref) Allocator.Error!?Reactive {
             return null;
         }
         if (args.len > 1) _ = (try @import("op.zig").abstolArg(s, b, .ddt, args[1], r)) orelse return null;
-        return .{ .b = try expr.coerce(s, b, try expr.lower(s, b, args[0]), .real) };
+        return .{ .b = try expr.coerce(s, b, try expr.lower(s, b, args[0]), .real), .lte = try @import("op.zig").siteLte(s, b, r) };
     }
     switch (vir.instructions.items(.tag)[@backingInt(i)]) {
         .pos => return term(s, b, vir.instructions.items(.data)[@backingInt(i)].un_node.operand),

@@ -159,6 +159,43 @@ fn countTag(o: *const Out, tag: Air.Inst.Tag) usize {
     return n;
 }
 
+test "§12.32.3 W0852 at every function call of a $name the compiler does not define" {
+    // Oracle: the old backend's `emitUnregistered`, one report per function
+    // call site and none for a task statement (env_probe.va,
+    // systf_name_repeated_call_sites.va).
+    var o = try lower(
+        \\module d(p, n); inout p, n; electrical p, n; real x;
+        \\  analog begin x = $my_fn(V(p, n)) + $my_fn(1.0); $my_task(x); I(p, n) <+ x; end
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqual(@as(usize, 2), std.mem.count(Diag.Code, o.codes, &.{.W0852}));
+}
+
+test "§9.17.3 a $limit the device does not honour says why (W0853), the algorithm first" {
+    // Oracle: the old `plan.limit`'s `Site.decline`: the algorithm is judged
+    // before the `if` (limit_unknown_algorithm_returns_probe.va's words).
+    var o = try lower(
+        \\module d(a, n); inout a, n; electrical a, n; real v, w;
+        \\  analog begin
+        \\    v = $limit(V(a, n), "nosuchlim", 1.0);
+        \\    if (V(a, n) > 0) w = $limit(V(a, n), "pnjlim", 0.025, 0.7);
+        \\    I(a, n) <+ v + w;
+        \\  end
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqual(@as(usize, 2), std.mem.count(Diag.Code, o.codes, &.{.W0853}));
+    const msgs = o.zcu.failed.items(.message);
+    var seen: u32 = 0;
+    for (o.codes, msgs) |c, m| if (c == .W0853) {
+        const text = o.zcu.intern_pool.stringToSlice(m);
+        if (std.mem.eql(u8, text, "$limit(V(a,n), \"nosuchlim\"): names no algorithm VerA implements, so VerA applies none")) seen += 1;
+        if (std.mem.eql(u8, text, "$limit(V(a,n), \"pnjlim\"): it is under an `if`, and the clamp list carries no control flow")) seen += 1;
+    };
+    try std.testing.expectEqual(@as(u32, 2), seen);
+}
+
 test "§6.5 the ports are the first rows, in header order, a vector msb first; then the nets" {
     try expectTables(
         \\module m(a, b);

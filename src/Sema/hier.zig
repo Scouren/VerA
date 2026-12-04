@@ -12,6 +12,7 @@
 //! - `pub const Hit = union(enum)`
 //! - `pub fn resolve(s: *Sema, b: *Block, r: Inst.Ref, src: Inst.Ref) Allocator.Error!?Hit`
 //! - `pub fn isBranch(s: *Sema, b: *Block, r: Inst.Ref) Allocator.Error!bool`
+//! - `pub fn disciplineAttrOf(s: *Sema, disc_name: InternPool.String, half: u1, attr: []const u8) Allocator.Error!?eval.Const`
 //! - `pub fn natureAttrOf(s: *Sema, name: []const u8, attr: []const u8, depth: u32) Allocator.Error!?eval.Const`
 
 const std = @import("std");
@@ -216,11 +217,18 @@ fn natureAttr(s: *Sema, b: *Block, parts: []const []const u8, src: Inst.Ref) All
         try s.fail(.E0359, b.unit.file, src, "`{s}`", .{attr});
         return null;
     };
-    const zcu = s.zcu;
     // §7.2.4 a net reads its own module's discipline (declared or resolved),
     // not that of the node it shares with its parent.
     const local: InternPool.String = if (node == .branch) .empty else try @import("net.zig").netDiscipline(s, b.unit, d);
-    const disc = zcu.disciplines.get(if (local != .empty) local else s.device.nodes.items(.discipline)[@backingInt(row)]) orelse return null;
+    const c = (try disciplineAttrOf(s, if (local != .empty) local else s.device.nodes.items(.discipline)[@backingInt(row)], half, attr)) orelse return null;
+    return .{ .attr = c };
+}
+
+/// Attribute `attr` of discipline `disc`'s potential (`half` 0) or flow (1)
+/// nature, after the discipline's §3.6.2.3 override; null when none.
+pub fn disciplineAttrOf(s: *Sema, disc_name: InternPool.String, half: u1, attr: []const u8) Allocator.Error!?eval.Const {
+    const zcu = s.zcu;
+    const disc = zcu.disciplines.get(disc_name) orelse return null;
     const vir = zcu.fileVir(disc.file);
     const dp = decl.payloadOf(vir, Inst.Discipline, zcu.declRow(disc).inst);
     var nature: []const u8 = "";
@@ -234,10 +242,9 @@ fn natureAttr(s: *Sema, b: *Block, parts: []const []const u8, src: Inst.Ref) All
         if (item.kind == .potential or item.kind == .flow) nature = vir.string(item.name);
         // §3.6.2.3 a discipline's override of its nature's attribute.
         if ((item.kind == .potential_attr or item.kind == .flow_attr) and std.mem.eql(u8, vir.string(item.name), attr))
-            if (try foldIn(s, vir, item.value)) |c| return .{ .attr = c };
+            if (try foldIn(s, vir, item.value)) |c| return c;
     }
-    if (try natureAttrOf(s, nature, attr, 0)) |c| return .{ .attr = c };
-    return null;
+    return natureAttrOf(s, nature, attr, 0);
 }
 
 /// The constant value of body `b` of file `vir` (no parameters in scope).

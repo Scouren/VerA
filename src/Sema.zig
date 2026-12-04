@@ -125,6 +125,9 @@ timer_once: ?*@import("Sema/timer.zig").Once = null,
 monitors: u32 = 0,
 /// The target of the `<+` whose right-hand side is being lowered (contrib.zig).
 contrib_target: ?@import("Sema/contrib.zig").Target = null,
+/// The `$limit` call of each `device.limit_sites` row, same index
+/// (limit.zig: `finish` and the seed plan report at it).
+limit_srcs: std.ArrayList(Analysis.Src) = .empty,
 /// §4.5.2 operator unknowns minted so far, the `<k>` of `ddt$<k>` (op.zig).
 op_states: u32 = 0,
 /// The slots whose last assignment so far is a static value, and the
@@ -368,6 +371,10 @@ pub const Block = struct {
     /// has one: true for 2 (quadratic `absdelay`), false for 1, null for
     /// none (op.zig).
     interp: ?bool = null,
+    /// VerA's `vera_lte` (§2.9) of the nearest enclosing statement that has
+    /// one: whether its charge sites join the host's truncation-error check
+    /// (op.zig `siteLte`); null for none.
+    lte: ?bool = null,
     /// Inside an unrolled analog `for` over a genvar, with no run-time loop
     /// nearer (genfor.zig): a jump is E0440.
     analog_for: bool = false,
@@ -392,7 +399,7 @@ pub const Block = struct {
 
     /// A child of `parent`: the same instance and restrictions, no instructions.
     pub fn child(parent: *Block) Block {
-        return .{ .parent = parent, .unit = parent.unit, .loop = parent.loop, .conditional = parent.conditional, .runtime = parent.runtime, .analog_initial = parent.analog_initial, .in_event = parent.in_event, .path = parent.path, .function = parent.function, .label = parent.label, .nodiff = parent.nodiff, .timepoint = parent.timepoint, .interp = parent.interp, .analog_for = parent.analog_for, .param_static = parent.param_static };
+        return .{ .parent = parent, .unit = parent.unit, .loop = parent.loop, .conditional = parent.conditional, .runtime = parent.runtime, .analog_initial = parent.analog_initial, .in_event = parent.in_event, .path = parent.path, .function = parent.function, .label = parent.label, .nodiff = parent.nodiff, .timepoint = parent.timepoint, .interp = parent.interp, .lte = parent.lte, .analog_for = parent.analog_for, .param_static = parent.param_static };
     }
 };
 

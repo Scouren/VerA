@@ -568,9 +568,15 @@ fn instance(w: *Walk, env: *Env, index: Instance.Index, file: Zcu.File.Index, i:
     };
     try w.prefixes.put(s.arena, i, prefix);
     const start: u32 = @intCast(w.givens.items.len);
+    const picks = try paramset.hasParamset(s, target);
     for (vir.list(Inst.Arg, in.params)) |a| {
         // An empty `.name()` keeps the default but still names a parameter.
+        // §6.4.2 a paramset selects at elaboration: a value it is given is
+        // a §3.4 shape (a card that sets a parameter the value reads is a
+        // compile-time value).
+        env.shaping += @intFromBool(picks);
         const v = if (a.value.len == 0) InternPool.Index.none else try env.bodyValue(a.value);
+        env.shaping -= @intFromBool(picks);
         // §6.3 an override is a constant expression (E0363); §6.6.2 a name
         // out of scope here is no name (E0314).
         if (!s.config.ieee1364) {

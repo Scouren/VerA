@@ -1,0 +1,4 @@
+# diff-float certificates (research/plan/diag-text.md Z3): `<path> <unit> old|new`,
+# the side that prints a W0650 the other lacks, one line per unit, sorted.
+# Written by `zig build diff-float -Dfloat-rebaseline=true` (zig-out/float.certs.new),
+# never by hand; diff-float checks every line, diff-comp fails one it did not use.

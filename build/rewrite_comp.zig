@@ -78,6 +78,24 @@ pub fn add(g: Graph, all: *Build.Step) *Build.Step.Compile {
         if (!std.mem.eql(u8, run_row.list, "rtlil")) all.dependOn(&r.step);
     }
 
+    // diff-float (research/plan/diag-text.md Z3): every float.certs line
+    // checked against the new compiler in process (and, rebaselining, the
+    // old driver's W0650s). In `rewrite`, so in the merge gate.
+    const fo = b.addOptions();
+    fo.addOption([]const u8, "filter", b.option([]const u8, "float-filter", "diff-float: only the fixtures whose path holds this (`|` between alternatives)") orelse "");
+    fo.addOption(bool, "rebaseline", b.option(bool, "float-rebaseline", "diff-float: write every unit vera and vera-next rate differently, whose certificate holds, to zig-out/float.certs.new") orelse false);
+    var float_imports: [6]Build.Module.Import = undefined;
+    for (&float_imports, [_][]const u8{ "comp", "air", "codegen", "intern_pool", "vams", "sema" }) |*i, n| i.* = .{ .name = n, .module = byName(g.mods, n) };
+    const float_mod = g.m.make("tests/differential/float.zig", &float_imports);
+    float_mod.addOptions("float_options", fo);
+    float_mod.addOptions("comp_options", o);
+    float_mod.addImport("repo_env", repo_env);
+    const float_run = testRun(b, "diff-float", float_mod, g.runner, g.results_dir);
+    setSuiteEnv(b, float_run);
+    float_run.has_side_effects = true; // Reads the fixture tree and float.certs; rebaselining runs vera.
+    b.step("diff-float", "every tests/differential/float.certs line: a new-only W0650 has a witness input, an old-only one survives falsification in its guard box (Z3)").dependOn(&float_run.step);
+    all.dependOn(&float_run.step);
+
     // rtlil-equiv: diff-rtlil's Yosys tiebreaker on its canary and on tests/rtlil.
     const eq_mod = g.m.make("tests/differential/rtlil_equiv.zig", &.{});
     eq_mod.addOptions("comp_options", o);

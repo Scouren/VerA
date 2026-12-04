@@ -81,6 +81,15 @@ const Outcome = union(enum) {
     equivalent,
 };
 
+/// `float.certs` read once: each fixture's certificates, and per line
+/// whether a run used it (one fixture's lines are one worker's to set).
+const Certs = struct {
+    rows: std.StringHashMapUnmanaged(Row) = .empty,
+    used: []bool = &.{},
+
+    const Row = struct { first: u32, certs: []const judge.Cert };
+};
+
 /// The shared state of one run, read by every worker.
 const Shared = struct {
     io: Io,
@@ -105,6 +114,8 @@ const Shared = struct {
     failed: ?anyerror = null,
     /// `comp.rulings`: fixture to the clause that settles it.
     rulings: std.StringHashMapUnmanaged([]const u8),
+    /// `float.certs` (diff-comp itself only): fixture to its certificates.
+    certs: Certs,
     memos: Memos,
 };
 
@@ -219,6 +230,7 @@ fn runAll() !void {
         .exe_old = try Io.Dir.cwd().realPathFileAlloc(io, options.vera, arena),
         .exe_new = try Io.Dir.cwd().realPathFileAlloc(io, options.vera_next, arena),
         .rulings = try readRulings(arena, io),
+        .certs = if (v_run.flag.len == 0) try readCerts(arena, io) else .{},
         .memos = memos,
         .j1_every = if (options.j1_sample == 0 or v_run.flag.len != 0) std.math.maxInt(u32) else @max(1, @as(u32, @intCast(picked.items.len)) / options.j1_sample),
     };
@@ -230,6 +242,7 @@ fn runAll() !void {
     Io.Dir.cwd().deleteTree(io, work) catch {};
     const secs = @divTrunc(t0.durationTo(Io.Clock.awake.now(io)).toNanoseconds(), std.time.ns_per_s);
     var failures = try report(v_run.name, arena, io, picked.items[0..main_len], outcomes[0..main_len], @intCast(secs));
+    failures += staleCerts(&shared.certs, picked.items[0..main_len]);
     if (v_run.native) failures += try report("native", arena, io, picked.items, native, @intCast(secs));
     reportMemos(arena, io, &shared.memos);
     if (failures != 0 and !options.rebaseline) return error.DiffCompFailed;
@@ -372,6 +385,10 @@ fn compared(arena: Allocator, s: *Shared, k: u32, f: Fixture, args: []const []co
     const root = try std.fmt.allocPrint(arena, "{s}/", .{repo_env.fixtureRoot()});
     old.stderr = try std.mem.replaceOwned(u8, arena, old.stderr, root, "");
     new.stderr = try std.mem.replaceOwned(u8, arena, new.stderr, root, "");
+    // A W0650 only one side prints leaves the comparison only for the
+    // (unit, side) `float.certs` names, which diff-float checks (Z3).
+    if (f.lang != .verilog) if (s.certs.rows.get(f.rel)) |row|
+        try judge.dropCertified(arena, &old.stderr, &new.stderr, row.certs, s.certs.used[row.first..][0..row.certs.len]);
     const why = (try judge.compare(arena, old, new, f.lang == .verilog)) orelse return .agree;
     // Two RTLIL texts of one circuit agree: Yosys is the judge.
     if (std.mem.eql(u8, v_run.flag, "--emit-rtlil") and old.status == 0 and new.status == 0 and old.stdout.len != 0 and new.stdout.len != 0 and std.mem.eql(u8, old.stderr, new.stderr)) {
@@ -650,6 +667,54 @@ fn readRulings(arena: Allocator, io: Io) !std.StringHashMapUnmanaged([]const u8)
         try map.put(arena, line[0..sp], line[sp + 1 ..]);
     }
     return map;
+}
+
+/// `tests/differential/float.certs`: `<path> <unit> old|new` per line,
+/// `#` comments; a missing file is no certificate.
+fn readCerts(arena: Allocator, io: Io) !Certs {
+    const path = try std.fs.path.join(arena, &.{ repo_env.repoRoot(), "tests/differential/float.certs" });
+    const text = Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(1 << 24)) catch |e| switch (e) {
+        error.FileNotFound => return .{},
+        else => return e,
+    };
+    var rows: std.StringArrayHashMapUnmanaged(std.ArrayList(judge.Cert)) = .empty;
+    var n: u32 = 0;
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |line| {
+        if (line.len == 0 or line[0] == '#') continue;
+        var f = std.mem.tokenizeScalar(u8, line, ' ');
+        const rel = f.next() orelse return error.CertLineMalformed;
+        const unit = try std.fmt.parseInt(u32, f.next() orelse return error.CertLineMalformed, 10);
+        const side = std.meta.stringToEnum(judge.Side, f.next() orelse return error.CertLineMalformed) orelse return error.CertLineMalformed;
+        const gop = try rows.getOrPut(arena, rel);
+        if (!gop.found_existing) gop.value_ptr.* = .empty;
+        try gop.value_ptr.append(arena, .{ .unit = unit, .side = side });
+        n += 1;
+    }
+    var out: Certs = .{ .used = try arena.alloc(bool, n) };
+    @memset(out.used, false);
+    var first: u32 = 0;
+    for (rows.keys(), rows.values()) |rel, list| {
+        try out.rows.put(arena, rel, .{ .first = first, .certs = list.items });
+        first += @intCast(list.items.len);
+    }
+    assert(first == n);
+    return out;
+}
+
+/// Each `float.certs` line of a fixture this run compared that dropped no
+/// block: printed and counted, as a stale `comp.xfail` line is.
+fn staleCerts(c: *const Certs, fixtures: []const Fixture) u32 {
+    var failed: u32 = 0;
+    for (fixtures) |f| {
+        const row = c.rows.get(f.rel) orelse continue;
+        for (row.certs, c.used[row.first..][0..row.certs.len]) |cert, used| {
+            if (used) continue;
+            failed += 1;
+            std.debug.print("STALE {s} {d} {t}: a float.certs line no block of this run needed\n", .{ f.rel, cert.unit, cert.side });
+        }
+    }
+    return failed;
 }
 
 /// `l` on one line: newlines and tabs as spaces, at most 300 bytes.

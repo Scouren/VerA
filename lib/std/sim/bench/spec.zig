@@ -60,6 +60,10 @@ pub const Digital = struct {
     /// for the solve that follows its digital event, `edge` of `slot`. At
     /// most 64 (E0437, `std_sim.analog.watchEvent`'s `u6` site).
     events: []const Event = &.{},
+    /// VAMS §6.3.4 the root's parameters as digital rows, by name: each
+    /// one the device's card has is written from the point's derived card
+    /// before the digital half runs.
+    params: []const Name = &.{},
     /// §8.5.3.6 the held variables only explicit D2A event statements
     /// assign, by name: a region-1b evaluation commits these and nothing else.
     d2a_held: []const []const u8 = &.{},

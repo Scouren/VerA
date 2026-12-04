@@ -177,6 +177,9 @@ pub const Lowered = struct {
     /// argument tail (`Program.Dynamic.sites`).
     pc_sites: []const u32 = &.{},
     names: []const Named = &.{},
+    /// VAMS §6.3.4 the root's parameters by name (`domain.params`): rows a
+    /// mixed host writes from each sweep point's derived card.
+    params: []const Named = &.{},
     /// The root instance's ports, in its list of ports' order (`Port`).
     ports: []const Port = &.{},
     /// The source offset of the root module's `module` keyword, in
@@ -798,6 +801,7 @@ pub fn lower(arena: Allocator, zcu: *Zcu, options: Options, why: *Why) Error!Low
         why.* = .{ .text = l.why, .at = l.why_at, .code = l.why_code };
         return e;
     } else &.{};
+    const params = if (options.mixed) try @import("digital/domain.zig").params(&l) else &.{};
     const top = @import("digital/top.zig");
     const root_ports = top.ports(&l, 0) catch |e| {
         why.* = .{ .text = l.why, .at = l.why_at, .code = l.why_code };
@@ -814,6 +818,7 @@ pub fn lower(arena: Allocator, zcu: *Zcu, options: Options, why: *Why) Error!Low
         .tchk_relaxed = l.tchk_relaxed.items,
         .pc_sites = try std.mem.concat(l.a, u32, &.{ l.b.pc_sites.items, l.b.arg_sites.items }),
         .names = named,
+        .params = params,
         .ports = root_ports,
         .top_at = top.topAt(&l),
         .specs = specs.rows,

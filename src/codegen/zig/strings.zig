@@ -20,6 +20,7 @@
 //! - `pub fn operand(f: *Function, ref: Air.Inst.Ref) DeclGen.Error!void`
 //! - `pub fn strToInt(bytes: []const u8) i64`
 //! - `pub fn gen(f: *Function, inst: Air.Inst.Index, tag: SysFn.Tag, args: []const Air.Inst.Ref) DeclGen.Error!bool`
+//! - `pub fn hostStrings(f: *Function) void`
 //! - `pub fn scanInt(f: *Function, ref: Air.Inst.Ref) DeclGen.Error!bool`
 //! - `pub fn capOf(dg: *DeclGen, i: usize) DeclGen.Error!u64`
 //! - `pub const Op`, `pub const Text`, `pub fn text`, `pub fn scratch`, `pub fn format`: a §9.4.1 argument list as one run-time format
@@ -184,6 +185,14 @@ pub fn capOf(dg: *DeclGen, i: usize) Error!u64 {
     return caps[i];
 }
 
+/// The body reads the host's Table 9-28 strings: `Model.cwd_idx__` and
+/// `analysis_name_idx__`, `Instance.cwd` and `analysis_name` exist.
+pub fn hostStrings(f: *Function) void {
+    f.uses.model = true;
+    f.uses.inst = true;
+    f.dg.host_strings = true;
+}
+
 // ---- private ----
 
 /// Writes a string operand with a literal's bytes as written: a format's
@@ -311,14 +320,6 @@ fn simparamStr(f: *Function, args: []const Ref) Error!void {
         try f.print(", \"{0s}\")) contract.hostString(model.{0s}_idx__, inst.{0s}) else ", .{field});
     }
     try f.print("\"\")", .{});
-}
-
-/// The body reads the host's Table 9-28 strings: `Model.cwd_idx__` and
-/// `analysis_name_idx__`, `Instance.cwd` and `analysis_name` exist.
-fn hostStrings(f: *Function) void {
-    f.uses.model = true;
-    f.uses.inst = true;
-    f.dg.host_strings = true;
 }
 
 /// §9.5.3 `$sformat` whose format_string is a string variable: its content

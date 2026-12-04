@@ -98,13 +98,18 @@ pub fn operands(s: *Sema, b: *Block, skip: usize, args: []const Inst.Ref, vals: 
                 else => false,
             };
             if (bad) {
-                try s.fail(.E0819, file, src, "`%{c}` on a {t} operand", .{ conv, ty });
+                const help = switch (conv) {
+                    's' => "print the number with `%g` or `%d`",
+                    'c' => "`%c` takes a character code; use `%s` for the text",
+                    else => "use `%s` for the text, or `%d` for the string's integer value",
+                };
+                try s.failRule(.{ .help = help }, .E0819, file, if (args[k].toIndex() != null) args[k] else src, "`%{c}` on a {t} operand", .{ conv, ty });
                 continue;
             }
             if (conv == 's') {
                 if (ty == .integer) {
                     const size = (try intSize(s, b.unit, args[k], 0)) orelse {
-                        try s.fail(.E0819, file, src, "numeric `%s` needs a preserved integral width; this expression's sizing is not implemented", .{});
+                        try s.fail(.E0819, file, if (args[k].toIndex() != null) args[k] else src, "numeric `%s` needs a preserved integral width; this expression's sizing is not implemented", .{});
                         continue;
                     };
                     vals[k].ref = try mark(s, b, vals[k], size, false);

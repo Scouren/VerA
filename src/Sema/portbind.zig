@@ -168,7 +168,7 @@ fn bindChild(s: *Sema, unit: *Unit, pu: *Unit, formal: Inst.Index, actual: Inst.
                     .node => |n| break :blk n,
                     // §6.5.7.1 a vector net or port onto a scalar port.
                     .vector => |v| {
-                        try s.fail(.E0925, pu.file, actual, "`{s}` is {d} wide and the port it connects is 1", .{ pu.vir.string(nameOf(pu.vir, d)), v.len });
+                        try failConn(s, pu, actual, .E0925, "`{s}` is {d} wide and the port it connects is 1", .{ pu.vir.string(nameOf(pu.vir, d)), v.len });
                         break :blk .ground;
                     },
                     else => {},
@@ -193,7 +193,7 @@ fn bindChild(s: *Sema, unit: *Unit, pu: *Unit, formal: Inst.Index, actual: Inst.
                 defer bits.deinit(s.arena);
                 const ok = try connNodes(s, pu, unit.instance, actual, &bits);
                 if (ok and bits.items.len == 1) break :blk bits.items[0];
-                if (ok) try s.fail(.E0925, pu.file, actual, "the connection is {d} nets wide and the port it connects is scalar", .{bits.items.len});
+                if (ok) try failConn(s, pu, actual, .E0925, "the connection is {d} nets wide and the port it connects is scalar", .{bits.items.len});
                 break :blk .ground; // a refused connection binds the port to ground
             },
             else => {}, // else: not a net reference, falls through as unconnected
@@ -272,14 +272,14 @@ fn failWidth(s: *Sema, pu: *Unit, actual: Inst.Ref, got: usize, want: u32) Alloc
     if (actual.toIndex()) |i| switch (vir.instructions.items(.tag)[@backingInt(i)]) {
         .decl_ref => {
             const d = canonical(vir, vir.instructions.items(.data)[@backingInt(i)].decl_tok.decl);
-            return s.fail(.E0925, pu.file, actual, "`{s}` is {d} wide and the port it connects is {d}", .{ vir.string(nameOf(vir, d)), got, want });
+            return failConn(s, pu, actual, .E0925, "`{s}` is {d} wide and the port it connects is {d}", .{ vir.string(nameOf(vir, d)), got, want });
         },
         .str_ref => {
-            return s.fail(.E0925, pu.file, actual, "`{s}` is {d} wide and the port it connects is {d}", .{ vir.string(vir.instructions.items(.data)[@backingInt(i)].str_tok.start), got, want });
+            return failConn(s, pu, actual, .E0925, "`{s}` is {d} wide and the port it connects is {d}", .{ vir.string(vir.instructions.items(.data)[@backingInt(i)].str_tok.start), got, want });
         },
         else => {},
     };
-    try s.fail(.E0925, pu.file, actual, "the connection is {d} nets wide and the port it connects is {d}", .{ got, want });
+    try failConn(s, pu, actual, .E0925, "the connection is {d} nets wide and the port it connects is {d}", .{ got, want });
 }
 
 /// §6.5.7.1 the nodes `r` (a port connection in `pu`, bound for `child`)
@@ -324,7 +324,7 @@ fn memberNodes(s: *Sema, pu: *Unit, child: Zcu.Instance.Index, r: Inst.Ref, src:
             const v = vb.v;
             const k = ((try foldConn(s, pu, child, x.rhs)) orelse return false).asIntExact() orelse return false;
             if (k < @min(v.msb, v.lsb) or k > @max(v.msb, v.lsb)) {
-                try s.fail(.E0352, pu.file, src, "`{s}` is [{d}:{d}], so {d} is not one of its elements", .{ vb.name, v.msb, v.lsb, k });
+                try failConn(s, pu, src, .E0352, "`{s}` is [{d}:{d}], so {d} is not one of its elements", .{ vb.name, v.msb, v.lsb, k });
                 return false;
             }
             const off: u32 = @intCast(if (v.msb >= v.lsb) v.msb - k else k - v.msb);
@@ -344,13 +344,13 @@ fn memberNodes(s: *Sema, pu: *Unit, child: Zcu.Instance.Index, r: Inst.Ref, src:
                 const base = ((try foldConn(s, pu, child, t.b)) orelse return false).asIntExact() orelse return false;
                 const w = ((try foldConn(s, pu, child, t.c)) orelse return false).asIntExact() orelse return false;
                 if (w < 1) {
-                    try s.fail(.E0352, pu.file, src, "the indexed part-select of `{s}` is {d} wide", .{ vb.name, w });
+                    try failConn(s, pu, src, .E0352, "the indexed part-select of `{s}` is {d} wide", .{ vb.name, w });
                     return false;
                 }
                 break :blk net.indexedRange(decl_r, base, w, tag == .slice_down);
             };
             if (!net.partOf(decl_r, r2)) {
-                try s.fail(.E0352, pu.file, src, "`{s}` is [{d}:{d}], so [{d}:{d}] is not a part of it", .{ vb.name, decl_r[0], decl_r[1], r2[0], r2[1] });
+                try failConn(s, pu, src, .E0352, "`{s}` is [{d}:{d}], so [{d}:{d}] is not a part of it", .{ vb.name, decl_r[0], decl_r[1], r2[0], r2[1] });
                 return false;
             }
             const n: u32 = @intCast(@abs(r2[0] - r2[1]) + 1);
@@ -375,7 +375,7 @@ fn vectorBase(s: *Sema, pu: *const Unit, r: Inst.Ref, src: Inst.Ref) Allocator.E
     const name = vir.string(nameOf(vir, d));
     const bind = pu.binds.get(d) orelse return null;
     if (bind != .vector) {
-        try s.fail(.E0351, pu.file, src, "`{s}` was not declared with a range", .{name});
+        try failConn(s, pu, src, .E0351, "`{s}` was not declared with a range", .{name});
         return null;
     }
     return .{ .v = bind.vector, .name = name };
@@ -436,4 +436,22 @@ fn isHeaderPort(u: *const Unit, d: Inst.Index) bool {
 fn continuous(s: *Sema, name: InternPool.String) Allocator.Error!bool {
     if (name == .empty) return false;
     return try @import("discipline.zig").domainOf(s, s.zcu.intern_pool.stringToSlice(name)) == .continuous;
+}
+
+/// `fail` about connection expression `src` of an instance `pu` holds, at
+/// the first token of its connection (`Part.conn`: a named one's `.`), as
+/// the old flattener placed it; at `src` itself when no instance holds it.
+fn failConn(s: *Sema, pu: *const Unit, src: Inst.Ref, code: vams.Diag.Code, comptime fmt: []const u8, args: anytype) Allocator.Error!void {
+    const vir = pu.vir;
+    const at = src.toIndex() orelse return s.fail(code, pu.file, src, fmt, args);
+    // Bounded by the instruction count; a refusal's location only.
+    for (vir.instructions.items(.tag), 0..) |t, j| {
+        if (t != .instance) continue;
+        const inst: Inst.Index = @fromBackingInt(@as(u32, @intCast(j)));
+        for (vir.list(Inst.Arg, payloadOf(vir, Inst.Instance, inst).conns), 0..) |c, k| {
+            if (std.mem.findScalar(Inst.Index, vir.body(c.value), at) == null) continue;
+            return s.failRule(.{ .part = .{ .conn = @intCast(k) } }, code, pu.file, inst.toRef(), fmt, args);
+        }
+    }
+    try s.fail(code, pu.file, src, fmt, args);
 }

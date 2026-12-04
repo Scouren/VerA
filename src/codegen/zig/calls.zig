@@ -225,7 +225,11 @@ pub fn gen(f: *Function, inst: Air.Inst.Index, tag: SysFn.Tag, args: []const Ref
             // pattern), which conservatively covers `mag`'s (Liveness's
             // call mask is the union of what a call may read, §5.6).
             const m = f.dg.live.mask(@backingInt(inst));
-            try f.print("(if (contract.acStimActive(\"{f}\", sim.kind, \"\")) F.zTo(S, 0x{f}, (", .{ std.zig.fmtString(name), m });
+            // §4.6.3 a name other than a Table 4-21 kind is the host's
+            // Table 9-28 `analysis_name` label (the old `acStimMatch`).
+            const kind = std.mem.eql(u8, name, "ac") or std.mem.eql(u8, name, "noise");
+            if (!kind) strings.hostStrings(f);
+            try f.print("(if (contract.acStimActive(\"{f}\", sim.kind, {s})) F.zTo(S, 0x{f}, (", .{ std.zig.fmtString(name), if (kind) "\"\"" else "contract.hostString(model.analysis_name_idx__, inst.analysis_name)", m });
             if (args.len > 1) try f.real(args[1]) else try f.print("S.con(1.0)", .{});
             try f.print(").mul((", .{});
             if (args.len > 2) try f.real(args[2]) else try f.print("S.con(0.0)", .{});

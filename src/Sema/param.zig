@@ -307,7 +307,8 @@ fn declareArray(s: *Sema, unit: *Unit, i: Inst.Index, p: Inst.Param, ty0: Device
     const ty: Device.Param.Type = if (ty0 == .unspecified) .real else ty0;
     const vb = vir.body(p.value);
     if (vb.len != 0 and vir.instructions.items(.tag)[@backingInt(vb[vb.len - 1])] != .pattern and vir.instructions.items(.tag)[@backingInt(vb[vb.len - 1])] != .pattern_repl)
-        try s.fail(.E0349, unit.file, i.toRef(), "initialising array parameter `{s}`", .{name});
+        // At the initializer, the old side's place (`{` of a concatenation).
+        try s.failRule(.{ .help = "write the list as an assignment pattern: `'{ ... }`" }, .E0349, unit.file, vb[vb.len - 1].toRef(), "initialising array parameter `{s}`", .{name});
     // A.8.1 every element of an assignment pattern is written.
     if (vb.len != 0 and hasEmpty(vir, vb[vb.len - 1].toRef(), 0)) try s.fail(.E0894, unit.file, vb[vb.len - 1].toRef(), "an element of this assignment pattern is empty (A.8.1)", .{});
     const before = unit.binds.count();

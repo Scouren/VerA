@@ -212,7 +212,7 @@ const Scan = struct {
             .call => blk: {
                 const x = s.air.extraData(Air.Call, data.ty_pl.payload);
                 const facts: Air.CallFacts = if (x.data.callee < s.calls.len) s.calls[x.data.callee] else .{};
-                const fixed = facts.invariant or (s.mode == .timepoint and facts.timepoint);
+                const fixed = facts.invariant or (s.mode == .timepoint and (facts.timepoint or s.strArg(x.end, x.data.args_len, facts.timepoint_arg)));
                 if (!fixed) break :blk true;
                 for (s.air.extra[x.end..][0..x.data.args_len]) |a| if (s.varies(@fromBackingInt(a))) break :blk true;
                 break :blk false;
@@ -226,6 +226,18 @@ const Scan = struct {
                 .bin_op => s.varies(data.bin_op.lhs) or s.varies(data.bin_op.rhs),
                 .pl_op, .ty_pl, .ty, .ty_index, .br, .repeat => true,
             },
+        };
+    }
+
+    /// Whether a call's first argument (its arguments at `extra[at..]`) is
+    /// the interned string `want` (never for an empty `want`).
+    fn strArg(s: *const Scan, at: u32, len: u32, want: []const u8) bool {
+        if (want.len == 0 or len == 0) return false;
+        const r: Inst.Ref = @fromBackingInt(s.air.extra[at]);
+        const index = r.toInterned() orelse return false;
+        return switch (s.ip.indexToKey(index)) {
+            .str => |t| std.mem.eql(u8, s.ip.stringToSlice(t), want),
+            else => false, // else: a number has no name
         };
     }
 

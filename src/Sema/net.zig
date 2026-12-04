@@ -567,9 +567,9 @@ pub fn vectorRange(s: *Sema, unit: *Unit, first: Inst.Index) Allocator.Error!?[2
             if (is_io != found_io) {
                 const dir_r: [2]i64 = if (found_io) f else .{ msb, lsb };
                 const disc_r: [2]i64 = if (found_io) .{ msb, lsb } else f;
-                try s.fail(.E0350, unit.file, i.toRef(), "`{s}` is [{d}:{d}] where it is given a direction and [{d}:{d}] where it is given a discipline", .{ vir.string(nameOf(vir, first)), dir_r[0], dir_r[1], disc_r[0], disc_r[1] });
+                try s.fail(.E0350, unit.file, headerPort(vir, unit.module.ports, first), "`{s}` is [{d}:{d}] where it is given a direction and [{d}:{d}] where it is given a discipline", .{ vir.string(nameOf(vir, first)), dir_r[0], dir_r[1], disc_r[0], disc_r[1] });
             } else {
-                try s.fail(.E0350, unit.file, i.toRef(), "`{s}`'s declarations disagree: [{d}:{d}] against [{d}:{d}]", .{ vir.string(nameOf(vir, first)), f[0], f[1], msb, lsb });
+                try s.fail(.E0350, unit.file, headerPort(vir, unit.module.ports, first), "`{s}`'s declarations disagree: [{d}:{d}] against [{d}:{d}]", .{ vir.string(nameOf(vir, first)), f[0], f[1], msb, lsb });
             }
         } else {
             found = .{ msb, lsb };
@@ -855,4 +855,14 @@ test partOf {
     try std.testing.expect(!partOf(desc, .{ 3, 4 }));
     try std.testing.expect(!partOf(desc, .{ 8, 7 }));
     try std.testing.expect(!partOf(desc, .{ 0, -1 }));
+}
+
+/// The module header's `port` that declaration `first` declares (E0350's place,
+/// the old side's), else `first` itself.
+fn headerPort(vir: *const Vir, header: Vir.Body, first: Inst.Index) Inst.Ref {
+    for (vir.body(header)) |i| {
+        if (vir.instructions.items(.tag)[@backingInt(i)] != .port) continue;
+        if (decl.portDecl(vir, i) == first) return i.toRef();
+    }
+    return first.toRef();
 }

@@ -265,6 +265,8 @@ test "E.3.1 the four controlled sources inside a .SUBCKT, and the V card an F or
     defer n.deinit();
     const s = n.output();
     try expectHas(s.text, &.{
+        // §3.6.3 the internal node a branch names is declared electrical.
+        "   electrical x;\n",
         "branch (a, x) vs;",
         "V(vs) <+ $simparam(\"sourceScaleFactor\") * 0;",
         "V(b, \\0 ) <+ 2 * V(a, x);",

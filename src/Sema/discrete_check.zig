@@ -332,7 +332,7 @@ fn digitalCalls(s: *Sema, unit: *Unit, r: Inst.Ref, depth: u32) Allocator.Error!
     const vir = unit.vir;
     if (vir.instructions.items(.tag)[@backingInt(i)] == .call) if (func.calleeOf(vir, i)) |f| {
         if (!decl.payloadOf(vir, Inst.Function, f).flags.analog)
-            try s.fail(.E0436, unit.file, r, "`{s}`", .{vir.string(decl.payloadOf(vir, Inst.Function, f).name)});
+            try s.fail(.E0436, unit.file, f.toRef(), "`{s}`", .{vir.string(decl.payloadOf(vir, Inst.Function, f).name)});
     };
     var ops: std.AutoHashMapUnmanaged(Inst.Index, void) = .empty;
     try control.operands(s.arena, vir, i, &ops);

@@ -114,18 +114,20 @@ pub fn readsParam(vir: *const Vir, b: Vir.Body) bool {
 pub fn scratch(s: *Sema, unit: *Unit, attrs: Vir.List(Inst.Attr), src: Inst.Ref) Allocator.Error!Scratch {
     const vir = unit.vir;
     var spec: ?Inst.Attr = null;
-    for (vir.list(Inst.Attr, attrs)) |a| if (std.mem.eql(u8, vir.string(a.name), "vera_scratch")) {
+    var at: u32 = 0;
+    for (vir.list(Inst.Attr, attrs), 0..) |a, k| if (std.mem.eql(u8, vir.string(a.name), "vera_scratch")) {
         spec = a;
+        at = @intCast(k);
     };
     const a = spec orelse return .off;
     if (a.value.len == 0) return .zero;
     const c = (if (readsParam(vir, a.value)) null else try decl.foldBody(s, unit, a.value)) orelse {
-        try s.fail(.E0534, unit.file, src, "", .{});
+        try s.failRule(.{ .part = .{ .attr = at } }, .E0534, unit.file, src, "", .{});
         return .off;
     };
     return switch (c) {
         .str => |t| if (std.mem.eql(u8, t, "uninit")) .uninit else {
-            try s.fail(.E0538, unit.file, src, "`\"{s}\"`", .{t});
+            try s.failRule(.{ .part = .{ .attr = at } }, .E0538, unit.file, src, "`\"{s}\"`", .{t});
             return .off;
         },
         .int, .real => if (c.isTrue()) .zero else .off,

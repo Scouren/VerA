@@ -71,7 +71,7 @@ pub fn unroll(s: *Sema, b: *Block, init: Inst.Index, lp: ?Inst.Index) Allocator.
     v = start.asIntExact().?;
     for (0..values_max) |_| {
         try bind(s, b, gv, v);
-        const c = (try decl.foldRef(s, unit, cond)) orelse return s.fail(.E0418, file, init.toRef(), "", .{});
+        const c = (try decl.foldRef(s, unit, cond)) orelse return s.fail(.E0418, file, cond, "", .{});
         if (!c.isTrue()) return;
         var inner = b.child();
         inner.loop = null;

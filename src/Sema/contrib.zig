@@ -73,7 +73,8 @@ pub fn contribute(s: *Sema, b: *Block, x: Inst.Bin, src: Inst.Ref) Allocator.Err
     // §5.4.3 a port access is read-only: it measures what the world outside
     // the module drives in.
     for (ac.args) |a| if (access.isPortBranch(b.unit, a)) return s.failRule(.{ .help = "contribute to the branch instead: `I(p, gnd) <+ ...`" }, .E0407, file, src, "", .{});
-    const t = (try access.target(s, b, name, ac.args, src)) orelse {
+    // The access call, not the `<+`: a report about it spans its name.
+    const t = (try access.target(s, b, name, ac.args, x.lhs)) orelse {
         // The old side lowered the value too, so its accesses report as well
         // (`I(p) <+ V(p)` on a net with no discipline: both E0337).
         _ = try expr.lower(s, b, x.rhs);

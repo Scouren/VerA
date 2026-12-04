@@ -99,7 +99,13 @@ pub fn genEval(f: *Function, k: usize, d: Delay, args: []const Ref, m: Liveness.
 /// keep the window, latch td and maxdelay at the first point, and bound
 /// the next step at td.
 pub fn genAccept(dg: *DeclGen, w: *std.Io.Writer, k: usize, d: Delay) Error!void {
-    try dg.print(w, "    K.ops.zHistThin(\"op{0d}\", &inst.op{0d}__t, &inst.op{0d}__v, &inst.op{0d}__head, sim.t, inst.op{0d}__w);\n", .{k});
+    // W1051 names the site as the old backend did: `<module>.<module>__analog_op__absdelay`,
+    // `__<n>` for the module's n-th absdelay after the first (`names.unitName`).
+    var nth: usize = 0;
+    for (dg.op_sites[0..k]) |o| nth += @intFromBool(o.kind == .absdelay);
+    const module = dg.ip.stringToSlice(dg.device.name);
+    const site = if (nth == 0) try std.fmt.allocPrint(dg.arena, "{s}.{s}__analog_op__absdelay", .{ module, module }) else try std.fmt.allocPrint(dg.arena, "{s}.{s}__analog_op__absdelay__{d}", .{ module, module, nth });
+    try dg.print(w, "    K.ops.zHistThin(\"{0f}\", &inst.op{1d}__t, &inst.op{1d}__v, &inst.op{1d}__head, sim.t, inst.op{1d}__w);\n", .{ std.zig.fmtString(site), k });
     try dg.print(w, "    K.ops.zHistPush(&inst.op{0d}__t, &inst.op{0d}__v, &inst.op{0d}__head, sim.t, m.o{0d}.val());\n", .{k});
     // §4.5.7 maxdelay bounds every lookback; without one, td is the lookback.
     try dg.print(w, "    inst.op{d}__w = ", .{k});

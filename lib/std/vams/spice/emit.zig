@@ -211,7 +211,20 @@ fn emitSubckt(
     }
     try out.appendSlice(arena, decls.items);
     var inner: std.ArrayList(u8) = .empty;
-    try emitBody(arena, &inner, body, models, params.items, refusals);
+    var nets: std.ArrayList([]const u8) = .empty;
+    try emitBody(arena, &inner, &nets, body, models, params.items, refusals);
+    // §3.6.3 a node an analog statement or a branch names needs a
+    // discipline; a SPICE node is electrical (an implicit net has none).
+    for (nets.items, 0..) |net, k| {
+        if (std.mem.eql(u8, net, "\\0 ")) continue;
+        if (for (ports.items) |pt| {
+            if (std.mem.eql(u8, pt, net)) break true;
+        } else false) continue;
+        if (for (nets.items[0..k]) |seen| {
+            if (std.mem.eql(u8, seen, net)) break true;
+        } else false) continue;
+        try out.print(arena, "   electrical {s};\n", .{net});
+    }
     // SPICE's node 0 is the global ground inside a subcircuit too. Spelled
     // `\0 ` it would be a local implicit net and every card on it an open;
     // declared `ground`, it is §3.6.4's "global reference node".
@@ -236,6 +249,7 @@ fn emitSubckt(
 fn emitBody(
     arena: Allocator,
     out: *std.ArrayList(u8),
+    nets: *std.ArrayList([]const u8),
     body: []const Card,
     models: []const ModelCard,
     scope: []const []const u8,
@@ -267,7 +281,7 @@ fn emitBody(
         if (for (controlled) |c| {
             if (inst[0] == c.letter) break c;
         } else null) |c| {
-            try emitControlled(arena, &analog, at, inst, &it, c, body, scope, refusals);
+            try emitControlled(arena, &analog, nets, at, inst, &it, c, body, scope, refusals);
             continue;
         }
         if (for (model_cards) |m| {
@@ -301,6 +315,7 @@ fn emitBody(
             // An independent source, so §9.15's source-stepping factor scales
             // it, as it does the Annex E sources.
             const name = try spell(arena, inst);
+            try nets.appendSlice(arena, &.{ try spell(arena, p), try spell(arena, n) });
             try out.print(arena, "   branch ({s}, {s}) {s};\n", .{ try spell(arena, p), try spell(arena, n), name });
             try analog.print(arena, "      V({s}) <+ $simparam(\"sourceScaleFactor\") * {f};\n", .{ name, value });
             continue;
@@ -317,6 +332,7 @@ fn emitBody(
 fn emitControlled(
     arena: Allocator,
     analog: *std.ArrayList(u8),
+    nets: *std.ArrayList([]const u8),
     at: Card,
     inst: []const u8,
     it: *Tokens,
@@ -343,11 +359,14 @@ fn emitControlled(
         if (v[0] != 'v' or !declares(body, v))
             return refusals.add(at, "`{s}` reads the current of `{s}`, which is not a V card of this subcircuit", .{ inst, v });
         break :blk try spell(arena, v);
-    } else try arena.print("{s}, {s}", .{
-        try spell(arena, it.next() orelse return refusals.add(at, short, .{inst})),
-        try spell(arena, it.next() orelse return refusals.add(at, short, .{inst})),
-    });
+    } else blk: {
+        const cp = try spell(arena, it.next() orelse return refusals.add(at, short, .{inst}));
+        const cn = try spell(arena, it.next() orelse return refusals.add(at, short, .{inst}));
+        try nets.appendSlice(arena, &.{ cp, cn });
+        break :blk try arena.print("{s}, {s}", .{ cp, cn });
+    };
     const gain = try model.cardValue(arena, it.next(), it, inst, at, refusals, scope) orelse return;
+    try nets.appendSlice(arena, &.{ p, n });
     try analog.print(arena, "      {s}({s}, {s}) <+ {f} * {s}({s});\n", .{ c.lhs, p, n, gain, c.rhs, ctl });
 }
 

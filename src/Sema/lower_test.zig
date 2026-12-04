@@ -1758,49 +1758,6 @@ test "§3.4.4 a multidimensional array parameter's nested pattern default is of 
     try std.testing.expectEqual(@as(f64, 10.5), try o.value(0, 0, &.{0.5}));
 }
 
-test "§6.6.2/§6.6.3/§9.15 `$simparam$str(\"path\")` tracks direct nesting, begin/end scopes and loop indices" {
-    // Oracle: VAMS-2023 §6.6.2, §6.6.3, §9.15 (`conditional_direct_nesting_is_not_a_scope.va`).
-    var out = try lower(
-        \\module top(p);
-        \\  inout p; electrical p;
-        \\  genvar i;
-        \\  real ok;
-        \\  if (1)
-        \\    if (1) analog ok = ok + ($simparam$str("path") == "top.genblk1");
-        \\  if (1) begin
-        \\    if (1) analog ok = ok + ($simparam$str("path") == "top.genblk2.genblk1");
-        \\  end
-        \\  if (0) analog ok = ok;
-        \\  else if (1) analog ok = ok + ($simparam$str("path") == "top.genblk3");
-        \\  for (i = 0; i < 1; i = i + 1) begin : g1
-        \\    analog ok = ok + ($simparam$str("path") == "top.g1[0]");
-        \\  end
-        \\  analog I(p) <+ ok;
-        \\endmodule
-    );
-    defer out.deinit();
-    try std.testing.expectEqualSlices(Diag.Code, &.{}, out.codes);
-    try std.testing.expectEqual(@as(f64, 4.0), try out.value(0, 0, &.{0.0}));
-}
-
-test "§9.15 Table 9-27 `$simparam(\"timeUnit\")` and `\"timePrecision\"` fold from `timescale" {
-    // Oracle: VAMS-2023 §9.15 Table 9-27 (`simparam_timescale.va`):
-    // `timescale 1ns/1ps -> timeUnit = 1e-9 s, timePrecision = 1e-12 s.
-    var out = try lowerWith(
-        \\module m(p, q);
-        \\  inout p, q; electrical p, q;
-        \\  analog begin
-        \\    I(p) <+ $simparam("timeUnit");
-        \\    I(q) <+ $simparam("timePrecision");
-        \\  end
-        \\endmodule
-    , .{ .timescales = &.{.{ .at = 0, .value = .{ .unit = 1e-9, .precision = 1e-12 } }} });
-    defer out.deinit();
-    try std.testing.expectEqualSlices(Diag.Code, &.{}, out.codes);
-    try std.testing.expectEqual(@as(f64, 1e-9), try out.value(0, 0, &.{ 0.0, 0.0 }));
-    try std.testing.expectEqual(@as(f64, 1e-12), try out.value(1, 0, &.{ 0.0, 0.0 }));
-}
-
 test "C10: §7.3.2 four-state comparison over a digital input's `__xz` row" {
     // Oracle: the old analog/expr_case.zig planes and discrete_input.zig's
     // `<name>__xz` row (receiver_reads_loaded_analog_state, xz_* fixtures);

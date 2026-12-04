@@ -1,0 +1,14 @@
+// noise_psd_host.zig's device: a factor beside a deterministic addend,
+// once where the sum also feeds a PSD (y) and once where it does not (q).
+`include "disciplines.vams"
+module noise_psd(p, q, n);
+  inout p, q, n;
+  electrical p, q, n;
+  parameter real r = 1k;
+  real y;
+  analog begin
+    y = V(p, n) / r + 2.0 * white_noise(1e-18, "a");
+    I(p, n) <+ y + 3.0 * white_noise(y, "b");
+    I(q, n) <+ V(q, n) / r + 5.0 * white_noise(4e-18, "c");
+  end
+endmodule

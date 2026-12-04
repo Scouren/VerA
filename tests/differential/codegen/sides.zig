@@ -96,14 +96,25 @@ pub fn releases(p: usize) bool {
 
 /// The new side's outcome.
 pub const New = union(enum) {
-    /// A stage before codegen refused the source, or lowered no device.
-    refused,
+    /// A stage before codegen refused the source, or lowered no device:
+    /// the first error code, or the stage (static text).
+    refused: []const u8,
     /// Codegen does not spell something yet: why.
     fail: []const u8,
     /// `text` every unit strict; `versioned` the verdict's versioned units,
     /// null when no root is `.optimized` (the same device).
     ok: struct { text: []const u8, versioned: ?[]const u8, card: Card, optimized: u32, roots: u32 },
 };
+
+/// The most data files one fixture's analysis asks for (a fixture names a
+/// handful).
+const data_files_max = 64;
+
+/// The name of the first error code `zcu` recorded, or null.
+fn firstError(zcu: *const Zcu) ?[]const u8 {
+    for (zcu.failed.items(.code)) |c| if (@tagName(c)[0] == 'E') return @tagName(c);
+    return null;
+}
 
 /// Instruction tags VerA's Jacobian defines by rule rather than as the
 /// calculus limit a central difference measures: §2.9 `vera_nodiff`
@@ -150,13 +161,13 @@ pub fn new(gpa: Allocator, arena: Allocator, io: Io, path: []const u8, source: [
         .files = files,
     }) catch |e| switch (e) {
         error.OutOfMemory => return e,
-        error.PreprocessFailed => return .refused,
+        error.PreprocessFailed => return .{ .refused = "the preprocessor" },
     };
     const text = try arena.dupeSentinel(u8, pp.text, 0);
     const builtins: u32 = frontend.annex_e.spice_module_count + pp.netlist_modules;
     var tree = try vams.Ast.parse(gpa, text, .{ .keywords = .vams_2023 });
     defer tree.deinit(gpa);
-    if (tree.errors.len != 0) return .refused;
+    if (tree.errors.len != 0) return .{ .refused = "the parser" };
     // The old preprocessor's directives, as the new AstGen reads them
     // (diff-lower does the same): an `unconnected_drive fixture otherwise
     // lowers different unknowns.
@@ -168,10 +179,23 @@ pub fn new(gpa: Allocator, arena: Allocator, io: Io, path: []const u8, source: [
     for (vir.decls()) |d| modules += @intFromBool(d.kind == .module);
     _ = try zcu.addFile(path, vir, @min(builtins, modules));
     try Sema.elaborate(&zcu, .{ .roots = .first });
-    for (zcu.failed.items(.code)) |c| if (@tagName(c)[0] == 'E') return .refused;
-    for (vir.diag.messages()) |m| if (@tagName(vir.diag.message(m).tag.code)[0] == 'E') return .refused;
-    if (zcu.instances.len == 0) return .refused;
-    var a = (try Sema.analyze(&zcu)) orelse return .refused;
+    if (firstError(&zcu)) |c| return .{ .refused = c };
+    for (vir.diag.messages()) |m| if (@tagName(vir.diag.message(m).tag.code)[0] == 'E') return .{ .refused = @tagName(vir.diag.message(m).tag.code) };
+    if (zcu.instances.len == 0) return .{ .refused = "no instance" };
+    var analysis = try Sema.analyze(&zcu);
+    // §4.6.4.3/§9.21 a data file is answered as the old side reads one
+    // (diff-lower's loop): each include directory, then the name itself.
+    var asked: u32 = 0;
+    while (zcu.data_want) |name| : (asked += 1) {
+        if (asked == data_files_max) return .{ .refused = "more than 64 data files" };
+        const bytes: ?[]const u8 = for (include) |base| {
+            const full = try std.fs.path.join(arena, &.{ base, name });
+            break Io.Dir.cwd().readFileAlloc(io, full, arena, .unlimited) catch continue;
+        } else Io.Dir.cwd().readFileAlloc(io, name, arena, .unlimited) catch null;
+        try zcu.answerData(bytes);
+        analysis = try Sema.analyze(&zcu);
+    }
+    var a = analysis orelse return .{ .refused = firstError(&zcu) orelse "Sema.analyze" };
     defer a.deinit(gpa);
     const ip = &zcu.intern_pool;
 

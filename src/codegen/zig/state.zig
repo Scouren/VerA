@@ -197,7 +197,9 @@ pub fn genEntries(dg: *DeclGen, w: *std.Io.Writer) DeclGen.Error!void {
     // A status-only device's `commit`/`revert` copy nothing: `inst` and
     // `state` would otherwise go unused.
     const copies = tables or held or limits != 0 or opf.len != 0 or rng_state or has_paths;
-    try p(w, "    return .ok;\n}}\n\n/// `commit` keeps the instance's held values; `revert` restores them.\npub fn stateCtl(_: *const Model, {s}: *Instance, {s}: *State, op: contract.StateCtlOp) bool {{\n    switch (op) {{\n        .query => {{}},\n        .commit => {{\n", .{ if (copies) "inst" else "_", if (copies) "state" else "_" });
+    try p(w, "    return .ok;\n}}\n\n/// `commit` keeps the instance's held values; `revert` restores them;\n/// `query` is true when the point flipped a `cross`/`above` latch: an\n/// event-held value differs from the accepted one.\npub fn stateCtl(_: *const Model, {s}: *Instance, {s}: *State, op: contract.StateCtlOp) bool {{\n    switch (op) {{\n        .query => return false", .{ if (copies) "inst" else "_", if (copies) "state" else "_" });
+    try genQuery(dg, w);
+    try p(w, ",\n        .commit => {{\n", .{});
     if (tables) try p(w, "            state.table_kept = inst.table_kept;\n            inst.table_ready = inst.table_kept;\n", .{});
     try paths.genCommit(dg, w);
     for (dg.held_field) |field| if (field) |f| try p(w, "            state.{s} = inst.{s};\n", .{ f, f });
@@ -324,6 +326,29 @@ fn heldCap(dg: *DeclGen, i: usize) DeclGen.Error!u64 {
 }
 
 /// Writes held slot `i`'s field type: a scalar, or an array's `[n]` of them.
+/// The `or` terms of `stateCtl(.query)` (the old `fsmStateCtl`): each
+/// event-held value against its accepted twin, only in a device with a
+/// `cross` or `above`, whose latches those values are. Strings by text.
+fn genQuery(dg: *DeclGen, w: *std.Io.Writer) DeclGen.Error!void {
+    const latches = for (dg.op_sites) |site| {
+        if (site.kind == .cross or site.kind == .above) break true;
+    } else false;
+    if (!latches) return;
+    const d = dg.device;
+    for (d.held.items(.slot), d.held.items(.event)) |slot, event| {
+        if (!event) continue;
+        const i = @backingInt(slot);
+        // A row `pruneHeld` dropped is no field: no evaluation observes it.
+        const f = dg.held_field[i] orelse continue;
+        if (isStr(dg, i))
+            try dg.print(w, " or !std.mem.eql(u8, inst.{s}.get(), state.{s}.get())", .{ f, f })
+        else if (arrayLen(dg, i) != null)
+            try dg.print(w, " or !std.meta.eql(inst.{s}, state.{s})", .{ f, f })
+        else
+            try dg.print(w, " or inst.{s} != state.{s}", .{ f, f });
+    }
+}
+
 fn writeType(dg: *DeclGen, w: *std.Io.Writer, i: usize) DeclGen.Error!void {
     if (isStr(dg, i)) {
         if (arrayLen(dg, i)) |n| w.print("[{d}]", .{n}) catch return error.OutOfMemory;

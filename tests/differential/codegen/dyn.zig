@@ -134,10 +134,11 @@ fn Run(comptime D: type, comptime fd_skip: u64) type {
         const V = contract.RefFamily(f64, &@as([n]u32, @splat(std.math.maxInt(u32))), .{ .math = math });
         /// The rows, their Jacobian, the reactive rows and theirs.
         const len = 2 * n + 2 * n * n;
-        /// The reals past `len`: 3 breakpoint values, the noise PSD per
+        /// The reals past `len`: 3 breakpoint values, `stateCtl(.query)`'s
+        /// answer after `updateState` (1 or 0), the noise PSD per
         /// (row, col) at each of `noise_freqs`, the AC stimuli's real
         /// and imaginary parts per (row, col), then `limiting`'s.
-        const extras = 3 + (noise_freqs.len + 2) * n * n + limit_len;
+        const extras = 4 + (noise_freqs.len + 2) * n * n + limit_len;
         /// `limiting`'s reals: `limit`'s `x`, its `converged` (2 without a
         /// `limit`), `seed` (`seed_none` for null) and `limit_writes`' bits.
         const limit_len = 3 * n + 1;
@@ -184,7 +185,7 @@ fn Run(comptime D: type, comptime fd_skip: u64) type {
         /// Step `step` of a transient: sets the card (`names[k]` =
         /// `vals[k]`), evaluates at `x` and time `t`, writes `len + extras`
         /// reals to `out` (`rowsAt`'s, then the breakpoints after the
-        /// accept and `smallSignal`'s), then accepts the point
+        /// accept, `stateCtl(.query)` and `smallSignal`'s), then accepts the point
         /// (`updateState`, `stateCtl .commit`), as a host does. Step 0
         /// starts a fresh instance (`initState`) in `analog initial`
         /// (§5.2.1), and so does a process's first step; a fresh instance
@@ -214,7 +215,13 @@ fn Run(comptime D: type, comptime fd_skip: u64) type {
             if (@hasField(D.Model, "port_connected__")) m.port_connected__ = std.math.rotl(u64, port_mask, step);
             if (@hasDecl(D, "derive")) D.derive(V, &m);
             if (@hasDecl(D, "setup")) D.setup(V, &m);
-            if (step == 0 or !started) {
+            // A fresh instance's first point is a transient's operating
+            // point, which a host solves at dt = 0; so is every eighth
+            // point from 5 on, with history present: what each device's
+            // `dt > 0` and `dt == 0` guards tell apart (L11 T12b).
+            const fresh = step == 0 or !started;
+            const dt: f64 = if (fresh or step % 8 == 5) 0 else 1e-9;
+            if (fresh) {
                 started = true;
                 initialized = false;
                 inst = .{};
@@ -226,7 +233,7 @@ fn Run(comptime D: type, comptime fd_skip: u64) type {
             // §5.2.1: each parameter-sweep card change re-executes `analog
             // initial`, and §9.7.3: while initialization aborted on a status
             // latch, simulation has not proceeded past initialization.
-            const sim: contract.SimState = .{ .t = t, .dt = 1e-9, .kind = .tran, .analog_initial = !initialized or n_params != 0, .initial_step = step == 0, .iteration = 2 };
+            const sim: contract.SimState = .{ .t = t, .dt = dt, .kind = .tran, .analog_initial = !initialized or n_params != 0, .initial_step = step == 0, .iteration = 2 };
             const xv: [n]f64 = x[0..n].*;
             const before = inst;
             const r = rowsAt(&xv, &m, &inst, sim, false);
@@ -240,7 +247,8 @@ fn Run(comptime D: type, comptime fd_skip: u64) type {
                 if (unsettled) return -9;
             }
             const e = out[len..][0..extras];
-            smallSignal(e[3..][0 .. extras - 3 - limit_len], &xv, &m, sim);
+            e[3] = 0;
+            smallSignal(e[4..][0 .. extras - 4 - limit_len], &xv, &m, sim);
             if (!limiting(e[extras - limit_len ..], &xv, &m, sim, out)) return -8;
             // §9.4.6 the display records at the accepted point, before
             // its state moves (as the runner's `sayPoint`).
@@ -269,6 +277,8 @@ fn Run(comptime D: type, comptime fd_skip: u64) type {
             }
             if (@hasDecl(D, "updateState")) {
                 _ = D.updateState(V, &m, &inst, xv, &state, sim);
+                // A host asks before it accepts: a flipped latch rejects.
+                if (@hasDecl(D, "stateCtl")) e[3] = @floatFromInt(@intFromBool(D.stateCtl(&m, &inst, &state, .query)));
                 if (@hasDecl(D, "stateCtl")) _ = D.stateCtl(&m, &inst, &state, .commit);
             }
             if (!(@hasField(D.Instance, "vera_status__") and inst.vera_status__ != 0)) initialized = true;

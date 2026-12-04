@@ -11,8 +11,10 @@
 //!   old one bit for bit outside its box, within `fast_ulps` or `fast_rel` inside it,
 //!   every value finite there (the box's promise), and red when no point
 //!   lands inside; the most ulps a fixture's fast body moved a value and a
-//!   lane is printed per fixture that moved; a side that refuses the source is
-//!   skipped and counted; codegen failing on the new side is a disagreement;
+//!   lane is printed per fixture that moved; a source the old side refuses
+//!   is skipped and counted; one it builds and the new side refuses, or
+//!   codegen failing on the new side, is a disagreement (`codegen refused:
+//!   <first error code or stage>`);
 //! - both devices are built by `link` (ReleaseFast, LLVM), each side's
 //!   devices of a batch to one library, under `codegen/dyn.zig` (which holds
 //!   every device to `contract.validate`), loaded, and evaluated in a forked
@@ -23,11 +25,13 @@
 //!   parameter near its default inside its ranges; a time in [0, 1 ms],
 //!   at uneven steps when the device calls a §4.5.11/§4.5.12 filter,
 //!   `sides.timeOf`; the last `card_points` of them a second transient on a
-//!   fresh instance whose host gives no parameter):
+//!   fresh instance whose host gives no parameter; `dt = 0` at each
+//!   instance's first point, a transient's operating point, and at every
+//!   eighth step from 5 on, with history present, `dt = 1e-9` elsewhere):
 //!   the residual rows, their Jacobian (with `jac_const`), the reactive rows
 //!   and theirs, bit for bit (NaN as NaN), save the named libm and fast-math
-//!   ulp bounds below; after the accept, the §9.17.2 breakpoints and step
-//!   bound, and the §4.6.3/§4.6.4 AC phasors and noise PSDs per branch;
+//!   ulp bounds below; `stateCtl(.query)` before the accept; after it,
+//!   the §9.17.2 breakpoints and step bound, and the §4.6.3/§4.6.4 AC phasors and noise PSDs per branch;
 //!   each device against itself (dyn.zig): every 7th step is first
 //!   rejected and its rows must come back bit for bit after
 //!   `stateCtl(.revert)`, and every lane must match a central difference
@@ -349,7 +353,11 @@ fn runAll() !void {
             continue;
         };
         switch (try sides.new(gpa, arena, io, path, source, &dirs)) {
-            .refused => tally.new_refused += 1,
+            // The old side built it: a refusal is a regression unless listed.
+            .refused => |why| {
+                tally.new_refused += 1;
+                try whys.put(arena, rel, try arena.print("codegen refused: {s}", .{why}));
+            },
             .fail => |why| try whys.put(arena, rel, try arena.print("codegen: {s}", .{why})), // `sides.new` copies `Failure.msg`
             .ok => |n| if (deepest(n.text) > indent_cap) {
                 try whys.put(arena, rel, try arena.print("codegen: a line indented {d} spaces, past DV2's cap of {d}", .{ deepest(n.text), indent_cap }));
@@ -840,10 +848,10 @@ fn compare(arena: Allocator, r: Ready, old_fn: RunFn, new_fn: RunFn, ver_fn: ?Ru
     } else false;
     const n = r.card.n_u;
     // dyn.zig's `len + extras`: the rows, Jacobians and charges, then the
-    // breakpoints, the noise PSDs at 3 frequencies, the AC phasors and the
+    // breakpoints, `stateCtl(.query)`, the noise PSDs at 3 frequencies, the AC phasors and the
     // limiting hooks (`limit`'s x and verdict, `seed`, `limit_writes`).
     const rows_len = 2 * n + 2 * n * n;
-    const len = rows_len + 3 + 5 * n * n + 3 * n + 1;
+    const len = rows_len + 4 + 5 * n * n + 3 * n + 1;
     const outs = [3][]f64{ try arena.alloc(f64, len), try arena.alloc(f64, len), try arena.alloc(f64, len) };
     const says = [3][]f64{ try arena.alloc(f64, say_cap), try arena.alloc(f64, say_cap), try arena.alloc(f64, say_cap) };
     const kinds = try arena.alloc(Cell, say_cap);

@@ -253,7 +253,9 @@ pub const Array = struct { slot: Air.Inst.Index, count: u32 };
 /// `prunable`: only the analog block observes it (no §7.3.6.4 digital read,
 /// no `$assigned` counter), so a backend may drop the row when
 /// `Setup.pruneHeld` finds no evaluation can (the old `prove.held.prune`).
-pub const Held = struct { name: String, slot: Air.Inst.Index, count: u32, init: InternPool.Index, prunable: bool = false };
+/// `event`: an `@(...)` body writes it, so a `cross`/`above` that flips it
+/// rejects the step (`stateCtl(.query)`).
+pub const Held = struct { name: String, slot: Air.Inst.Index, count: u32, init: InternPool.Index, prunable: bool = false, event: bool = false };
 
 /// §5.4.2/§5.4.3 one flow unknown: a branch's (`hi`, `lo`) or a port's
 /// (`hi` the port, `lo` ground).

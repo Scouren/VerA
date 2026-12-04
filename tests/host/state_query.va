@@ -1,0 +1,12 @@
+// state_query_host.zig's device: a cross whose event body moves a held
+// variable (VAMS §5.10.3.1), the latch `stateCtl(.query)` reports.
+`include "disciplines.vams"
+module state_query(p, n);
+  inout p, n;
+  electrical p, n;
+  real count;
+  analog begin
+    @(cross(V(p, n), +1)) count = count + 1;
+    I(p, n) <+ V(p, n) + count;
+  end
+endmodule

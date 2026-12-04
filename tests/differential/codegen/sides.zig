@@ -6,13 +6,13 @@
 //! No LRM clause: this checks VerA's rewrite against VerA.
 //!
 //! Contents:
-//! - `pub const Card = struct`, `pub const New = union(enum)`
+//! - `pub const Card = struct`, `pub const New = union(enum)`, `pub const Spice = enum`
 //! - `pub fn old(gpa: Allocator, arena: Allocator, path: []const u8, source: []const u8, include: []const []const u8) !?[]const u8`
 //! - `pub fn releases(p: usize) bool`
 //! - `pub fn timeOf(p: usize, uneven: bool) f64`
 //! - `pub fn picked(rel: []const u8, filter: []const u8) bool`
 //! - `pub fn declNames(arena: Allocator, text: []const u8) Allocator.Error![]const []const u8`
-//! - `pub fn new(gpa: Allocator, arena: Allocator, io: Io, path: []const u8, source: []const u8, include: []const []const u8) !New`
+//! - `pub fn new(gpa: Allocator, arena: Allocator, io: Io, path: []const u8, source: []const u8, include: []const []const u8, spice: Spice) !New`
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -147,8 +147,13 @@ pub fn old(gpa: Allocator, arena: Allocator, path: []const u8, source: []const u
     return try arena.dupe(u8, d.output.text);
 }
 
+/// Whether `new` reads the source's `//! spice` cards as its netlist: a
+/// host's device does (`device_gen.zig`); diff-codegen's does not, as its
+/// old side does not.
+pub const Spice = enum { cards, none };
+
 /// The new device's text and card, in `arena`.
-pub fn new(gpa: Allocator, arena: Allocator, io: Io, path: []const u8, source: []const u8, include: []const []const u8) !New {
+pub fn new(gpa: Allocator, arena: Allocator, io: Io, path: []const u8, source: []const u8, include: []const []const u8, spice: Spice) !New {
     const bag = try arena.create(diag.Bag);
     bag.* = .init(arena);
     const files = try arena.create(frontend.Files);
@@ -158,6 +163,9 @@ pub fn new(gpa: Allocator, arena: Allocator, io: Io, path: []const u8, source: [
         .file_name = path,
         .std_defs = true,
         .spice_primitives = true,
+        // E.1.1: a testbench's own `//! spice` cards are its netlist, as
+        // `vera-next` reads them (Compilation/frontend.zig `spiceCards`).
+        .spice_netlist = if (spice == .cards) try spiceCards(arena, source) else "",
         .bag = bag,
         .files = files,
     }) catch |e| switch (e) {
@@ -494,6 +502,21 @@ fn floatRanges(arena: Allocator, ranges: []const Air.Device.Range) ![]const Air.
             .lo_inclusive = r.lo_closed,
             .hi_inclusive = r.hi_closed,
         });
+    }
+    return out.items;
+}
+
+/// The `//! spice CARD` lines of `source`, joined with `\n` in source order.
+fn spiceCards(arena: Allocator, source: []const u8) Allocator.Error![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    var lines = std.mem.splitScalar(u8, source, '\n');
+    while (lines.next()) |raw| {
+        const line = std.mem.trim(u8, raw, " \t\r");
+        const rest = std.mem.trimStart(u8, std.mem.cutPrefix(u8, line, "//!") orelse continue, " \t");
+        const card = std.mem.cutPrefix(u8, rest, "spice") orelse continue;
+        if (card.len == 0 or (card[0] != ' ' and card[0] != '\t')) continue;
+        if (out.items.len != 0) try out.append(arena, '\n');
+        try out.appendSlice(arena, std.mem.trim(u8, card, " \t"));
     }
     return out.items;
 }

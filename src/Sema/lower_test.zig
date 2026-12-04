@@ -1690,3 +1690,24 @@ test "C13: §5.4.3 a port's flow below the root reads its ammeter" {
         try std.testing.expect(std.mem.find(u8, o.tables, row) != null);
     try expectCode("module m(p); inout [1:0] p; electrical [1:0] p; integer k; analog begin k = 1; I(p[0]) <+ V(p[0]); $strobe(\"%g\", I(<p[k]>)); end endmodule", .E0352);
 }
+
+test "C17: §4.7.2.3 array formals take an array or a pattern, and write an output back" {
+    // Oracle: the old analog/func.zig `inlineUserFuncPre` (one cell per
+    // element, copied in and back); values by hand: sum2 of {1, 2} is a
+    // conductance of 3, read at V(p) = 0.5 as 1.5.
+    const fns = "module m(p); inout p; electrical p; analog function real sum2; input a; real a[0:1]; sum2 = a[0] + a[1]; endfunction ";
+    var o = try lower(fns ++ "real v[0:1]; analog begin v[0] = 1; v[1] = 2; I(p) <+ sum2(v) * V(p); end endmodule");
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    try std.testing.expectEqual(@as(f64, 1.5), try o.value(0, 0, &.{0.5}));
+    var q = try lower(fns ++ "analog I(p) <+ sum2('{1.0, 2.0}) * V(p); endmodule");
+    defer q.deinit();
+    try std.testing.expectEqual(@as(f64, 1.5), try q.value(0, 0, &.{0.5}));
+    // An output array formal written back to the caller's array.
+    var w = try lower("module m(p); inout p; electrical p; analog function real fill; input x; output a; real x, a[0:1]; begin a[0] = x; a[1] = 2 * x; fill = 0; end endfunction real v[0:1], d; analog begin d = fill(1.0, v); I(p) <+ v[1] * V(p); end endmodule");
+    defer w.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, w.codes);
+    try std.testing.expectEqual(@as(f64, 1.0), try w.value(0, 0, &.{0.5}));
+    try expectCode(fns ++ "real x; analog begin x = 1; I(p) <+ sum2(x) * V(p); end endmodule", .E0511);
+    try expectCode(fns ++ "analog I(p) <+ sum2('{1.0, 2.0, 3.0}) * V(p); endmodule", .E0511);
+}

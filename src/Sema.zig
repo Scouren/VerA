@@ -85,6 +85,9 @@ port_rows: std.AutoHashMapUnmanaged(Air.Device.Node.Index, Air.Device.Node.Index
 /// §5.4.3 the (child instance, port declaration) pairs whose port flow is
 /// read, below the root (access.zig `markPortReads`): each keeps a node of
 /// its own, an ammeter to the net it binds.
+/// §9.21 an array-source `$table_model` site's snapshot number, by
+/// (instance, call): a function's site is one site at every call.
+table_sites: std.AutoHashMapUnmanaged(struct { Zcu.Instance.Index, Vir.Inst.Ref }, usize) = .empty,
 port_reads: std.AutoHashMapUnmanaged(struct { Zcu.Instance.Index, Vir.Inst.Index }, void) = .empty,
 /// The ammeters `portbind.bindChild` made: the port's own node, the net it
 /// binds, and the child's unit (by position in `units`).

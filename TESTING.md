@@ -60,6 +60,7 @@ with safety checks on, so a broken invariant is a crash the fuzzer sees.
 | Tier | Budget | Command | Measured |
 |---|---|---|---|
 | Pre-commit | under 10 s | `nix develop -c zig build check` | 7 s cold, under 1 s with `--watch -fincremental` |
+| Edit loop | under 60 s | `tools/quick.sh [<worktree>] [<base>]`: `check`, the `test-<module>` of every module root that reaches a changed file by relative `@import`/`@embedFile`, and, when only fixture sources changed, `diff-comp`, `diff-lower`, `diff-elab` and `diff-codegen` filtered to those fixtures and their includers; a source change leaves the diffs to the gate (`quick.sh plan` prints the build) | after a one-line edit, median of 3 in the build slot (2026-12-04): `src/Sema.zig` (`check test-sema`) 19 s, `src/elab/design.zig` (`check test-elab`) 25 s; `test` alone after the same `src/Sema.zig` edit 44 s (145 s before the shards and `-j8`) |
 | Merge (required) | under 15 min | `test.yaml` (`zig build test` on Linux, macOS, Windows), `cross.yaml` (`build-all` on five targets, wasm), `conformance.yaml` (`suite -- ams`, `devices`, `vpi`, `--native`), `external.yaml`, `nix.yaml` | `test` 73 s locally, 9-12 min in CI; `conformance` 13-21 min; `nix` 14-18 min |
 | Rewrite gate (`refactor`, until G0) | the merge tier, then the diff stage | `tools/gate.sh <worktree>`: `test`, then every `diff-*` but `diff-rtlil` (the external shell's) as its own `tools/build-slot.sh` call, two at a time (research/finish.md G1) | |
 | Nightly | hours | `nightly.yaml`: perturb, certify, fuzz, determinism, sweep | 19-31 min |

@@ -1,0 +1,9 @@
+# diff-link rulings (tests/differential/link.zig): a case where the old
+# zigbuild is wrong. One line: <case id> <reason>. A ruled case passes only
+# when the old build fails, the new one builds at 1 and N jobs, and its
+# OSDI descriptor's checksum equals the whole (all-LLVM) build's
+# (`osdiTiebreak`); a ruled case that agrees, or whose new side fails too,
+# fails the run.
+osdi/resistor OSDI 0.4 osdi_dyn exports vera_osdi_fill_params in .init_array (lib/osdi_dyn.zig): the old zigbuild builds the .setup part with the self-hosted backend (cold_self_hosted), which has no ExportOptions.section; link builds only setup chunks self-hosted (P8c, 69c39e05)
+osdi/diode OSDI 0.4 osdi_dyn exports vera_osdi_fill_params in .init_array (lib/osdi_dyn.zig): the old zigbuild builds the .setup part with the self-hosted backend (cold_self_hosted), which has no ExportOptions.section; link builds only setup chunks self-hosted (P8c, 69c39e05)
+osdi/mixed OSDI 0.4 osdi_dyn exports vera_osdi_fill_params in .init_array (lib/osdi_dyn.zig): the old zigbuild builds the .setup part with the self-hosted backend (cold_self_hosted), which has no ExportOptions.section; link builds only setup chunks self-hosted (P8c, 69c39e05)

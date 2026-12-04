@@ -411,7 +411,7 @@ fn render(w: *Walk, env: *Env, r: Inst.Ref, out: *std.ArrayList(u8)) Allocator.E
     }
 }
 
-/// The index of a `[k]` segment of the defparam path `r` that does not
+/// The `[k]` segment (its select) of the defparam path `r` whose index does not
 /// fold, or null when every index does (or `r` is no such path).
 fn unfoldedIndex(env: *Env, r: Inst.Ref) Allocator.Error!?Inst.Ref {
     const vir = env.vir;
@@ -422,7 +422,9 @@ fn unfoldedIndex(env: *Env, r: Inst.Ref) Allocator.Error!?Inst.Ref {
             .field => at = payloadOf(vir, Inst.Field, i).operand,
             .elem => {
                 const x = payloadOf(vir, Inst.Bin, i);
-                if ((try env.ref(x.rhs)) == null) return x.rhs;
+                // The select itself: its main token is the `[`, the old
+                // side's place for E0231.
+                if ((try env.ref(x.rhs)) == null) return i.toRef();
                 at = x.lhs;
             },
             else => return null, // else: the path's head

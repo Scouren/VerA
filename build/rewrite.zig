@@ -175,6 +175,19 @@ pub fn add(g: Graph) *Build.Step.Compile {
     kd.dependOn(&kr.step);
     kd.dependOn(kt);
     all.dependOn(kd);
+    // kernels-ref: the kernels' oracles that outlive lib/kernels (research/plan/switch.md P8b).
+    const kref = g.m.make("tests/differential/kernels_ref.zig", &.{
+        .{ .name = "std_kernels", .module = byName(mods, "std_kernels") },
+        .{ .name = "contract", .module = byName(mods, "contract") },
+        .{ .name = "gompute_math", .module = b.dependency("gompute", .{}).module("math") },
+        .{ .name = "sema", .module = byName(mods, "sema") },
+        .{ .name = "air", .module = byName(mods, "air") },
+    });
+    const kref_run = testRun(b, "test-kernels-ref", kref, g.runner, g.results_dir);
+    const kref_step = b.step("test-kernels-ref", "Fold equals device, each library function inside Interval.libErr, and Gompute's vector exp/log/pow lane for lane against the scalar call; kernels-targets");
+    kref_step.dependOn(&kref_run.step);
+    kref_step.dependOn(kt);
+    all.dependOn(kref_step);
     return comp.add(g, all);
 }
 

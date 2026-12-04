@@ -504,7 +504,7 @@ fn literalReal(x: *const Vir, r: Inst.Ref) ?f64 {
     const i = r.toIndex() orelse return null;
     return switch (Lower.tag(x, i)) {
         .real => x.instructions.items(.data)[@backingInt(i)].float,
-        else => if (code.literalValue(x, r)) |v| @floatFromInt(v) else null,
+        else => if (code.literalValue(x, r)) |v| @floatFromInt(v) else null, // else: every other literal type is an integer one, whose value literalValue reads
     };
 }
 

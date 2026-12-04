@@ -105,6 +105,7 @@ pub fn run(s: *Sema) Allocator.Error![]const Air.Inst.Index {
     try @import("nature.zig").check(s);
     try units(s);
     if (s.units.items.len == 0) return finish(s, &.{});
+    try @import("access.zig").markPortReads(s);
     try @import("access.zig").loadDisciplines(s);
     for (s.units.items) |*u| try discrete.mark(s, u);
     for (s.units.items) |*u| try @import("discrete_check.zig").check(s, u);
@@ -123,6 +124,8 @@ pub fn run(s: *Sema) Allocator.Error![]const Air.Inst.Index {
     for (s.units.items) |*u| try held.mark(s, u);
     for (s.units.items) |*u| try @import("attr.zig").check(s, u);
     for (s.units.items) |*u| try variable.declare(s, u);
+    // §5.4.2 each ammeter's flow unknown, before any block's.
+    for (s.ammeters.items) |am| _ = try @import("access.zig").ammeterUnknown(s, am.internal);
     for (s.units.items) |*u| try @import("func.zig").checkRecursion(s, u);
     try net.pullDrives(s);
     var main: Block = .{ .parent = null, .unit = &s.units.items[0] };

@@ -120,9 +120,14 @@ pub fn lower(s: *Sema, b: *Block, all: []const Inst.Ref, src: Inst.Ref) Allocato
     for (0..np) |r| for (keep, 0..) |c, j| {
         proj[r * (nd + 1) + j] = rows[r * ncol + c];
     };
-    const site: usize = if (cols.items.len == 0) 0 else s.device.table_samples.items.len + 1;
+    // One source site, one snapshot, however often its function is inlined.
+    const known = if (cols.items.len == 0) null else s.table_sites.get(.{ b.unit.instance, src });
+    const site: usize = if (cols.items.len == 0) 0 else known orelse s.device.table_samples.items.len + 1;
     const previous: Ref = if (site == 0) .fromIntern(.zero_real) else try s.addInst(b, .{ .tag = .load, .data = .{ .un_op = .fromIndex(try effectSlot(s)) } });
-    if (site != 0) try s.device.table_samples.append(s.gpa, @intCast(proj.len));
+    if (site != 0 and known == null) {
+        try s.device.table_samples.append(s.gpa, @intCast(proj.len));
+        try s.table_sites.put(s.arena, .{ b.unit.instance, src }, site);
+    }
     var vals: std.ArrayList(Ref) = .empty;
     for ([_]usize{ nd, np, nd + 1, nd }) |x| try vals.append(s.arena, .fromIntern(try decl.intern(s, .{ .int = @intCast(x) })));
     try vals.append(s.arena, .fromIntern(try decl.intern(s, .{ .str = ext })));

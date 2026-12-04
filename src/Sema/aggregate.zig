@@ -11,7 +11,8 @@
 //! - `pub const Cells = struct`
 //! - `pub fn cellsOf(s: *Sema, b: *Block, r: Inst.Ref, src: Inst.Ref) Allocator.Error!?Cells`
 //! - `pub fn assign(s: *Sema, b: *Block, lhs: Inst.Ref, rhs: Inst.Ref, src: Inst.Ref) Allocator.Error!bool`
-//! - `pub fn loadCell(s: *Sema, b: *Block, c: Cells, k: u32) Allocator.Error!Air.Inst.Ref`
+//! - `pub fn loadCell(s: *Sema, b: *Block, c: Cells, k: u32) Allocator.Error!Air.Inst.Ref`, `pub fn storeCell`
+//! - `pub fn valuesOf`, `pub fn ofArray`, `pub fn patternCount`
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -154,9 +155,38 @@ pub fn loadCell(s: *Sema, b: *Block, c: Cells, k: u32) Allocator.Error!Ref {
     return (try array.load(s, b, e)).ref;
 }
 
+/// The cells of a whole array bind `a`, named `name`.
+pub fn ofArray(a: @FieldType(Sema.Bind, "array"), name: []const u8) Cells {
+    return .{ .slots = a.slots, .ty = a.ty, .at = .{ .constant = 0 }, .count = @intCast(a.slots.len), .dims = a.dims, .name = name, .param = false };
+}
+
+/// How many values pattern `r` (nested, replicated) holds; null when it
+/// is no pattern or a count does not fold.
+pub fn patternCount(s: *Sema, b: *Block, r: Inst.Ref, depth: u32) Allocator.Error!?u32 {
+    if (depth > depth_max) return null;
+    const vir = b.unit.vir;
+    const i = r.toIndex() orelse return if (depth == 0) null else 1;
+    switch (vir.instructions.items(.tag)[@backingInt(i)]) {
+        .pattern, .concat => {
+            if (depth == 0 and vir.instructions.items(.tag)[@backingInt(i)] == .concat) return null;
+            var n: u32 = 0;
+            for (vir.list(Inst.Ref, decl.payloadOf(vir, Inst.Refs, i))) |el| n += (try patternCount(s, b, el, depth + 1)) orelse return null;
+            return n;
+        },
+        .pattern_repl, .replicate => {
+            if (depth == 0 and vir.instructions.items(.tag)[@backingInt(i)] == .replicate) return null;
+            const x = decl.payloadOf(vir, Inst.Bin, i);
+            const c = ((try decl.foldRef(s, b.unit, x.lhs)) orelse return null).asIntExact() orelse return null;
+            if (c < 0) return null;
+            return @as(u32, @intCast(c)) * ((try patternCount(s, b, x.rhs, depth + 1)) orelse return null);
+        },
+        else => return if (depth == 0) null else 1,
+    }
+}
+
 // ---- private ----
 
-fn storeCell(s: *Sema, b: *Block, c: Cells, k: u32, v: Ref) Allocator.Error!void {
+pub fn storeCell(s: *Sema, b: *Block, c: Cells, k: u32, v: Ref) Allocator.Error!void {
     assert(k < c.count);
     const e: array.Element = switch (c.at) {
         .constant => |off| .{ .slots = c.slots, .ty = c.ty, .at = .{ .constant = off + k } },
@@ -189,7 +219,7 @@ fn wholeOf(s: *Sema, b: *Block, r: Inst.Ref) Allocator.Error!?Cells {
 /// The values of an aggregate right-hand side for `want`, row-major,
 /// coerced to `want.ty`: an assignment pattern (nested, replicated) or
 /// another run of cells. Null after a diagnostic.
-fn valuesOf(s: *Sema, b: *Block, rhs: Inst.Ref, want: Cells, src: Inst.Ref) Allocator.Error!?[]const Ref {
+pub fn valuesOf(s: *Sema, b: *Block, rhs: Inst.Ref, want: Cells, src: Inst.Ref) Allocator.Error!?[]const Ref {
     const vir = b.unit.vir;
     if (try cellsOf(s, b, rhs, src)) |from| {
         if (from.ty != want.ty) {

@@ -82,6 +82,16 @@ bridged: std.AutoHashMapUnmanaged(struct { Zcu.Instance.Index, Vir.Inst.Index },
 prim_bridges: std.ArrayList(PrimBridge) = .empty,
 /// §5.4.3 a port's row to its port flow unknown (access.zig).
 port_rows: std.AutoHashMapUnmanaged(Air.Device.Node.Index, Air.Device.Node.Index) = .empty,
+/// §5.4.3 the (child instance, port declaration) pairs whose port flow is
+/// read, below the root (access.zig `markPortReads`): each keeps a node of
+/// its own, an ammeter to the net it binds.
+/// §9.21 an array-source `$table_model` site's snapshot number, by
+/// (instance, call): a function's site is one site at every call.
+table_sites: std.AutoHashMapUnmanaged(struct { Zcu.Instance.Index, Vir.Inst.Ref }, usize) = .empty,
+port_reads: std.AutoHashMapUnmanaged(struct { Zcu.Instance.Index, Vir.Inst.Index }, void) = .empty,
+/// The ammeters `portbind.bindChild` made: the port's own node, the net it
+/// binds, and the child's unit (by position in `units`).
+ammeters: std.ArrayList(struct { internal: Air.Device.Node.Index, bound: Air.Device.Node.Index, unit: u32 }) = .empty,
 /// Every spelling handed to a `device.nodes` row, so `net.appendNode` can
 /// keep them unique (a net literally named `gnd` against the reference
 /// node's own spelling, §2.7). Not an identity table: two different
@@ -298,6 +308,9 @@ pub const Unit = struct {
     /// `discrete`'s runs by `discrete.Kind`, in the old flattened order:
     /// run k is `discrete.items[ends[k-1]..ends[k]]` (discrete.zig).
     discrete_ends: [5]u32 = @splat(0),
+    /// §7.3.2 the digital inputs read only four-state ways, each to its
+    /// `<name>__xz` row (`discrete.xz_pending` until `declare` makes it).
+    xz: std.AutoHashMapUnmanaged(Vir.Inst.Index, Air.Device.Param.Index) = .empty,
     /// Its analog blocks are lowered (decl.zig).
     lowered: bool = false,
     /// A paramset instance's paramset scope: its declarations bound to

@@ -1757,3 +1757,109 @@ test "§3.4.4 a multidimensional array parameter's nested pattern default is of 
     try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
     try std.testing.expectEqual(@as(f64, 10.5), try o.value(0, 0, &.{0.5}));
 }
+
+test "§6.6.2/§6.6.3/§9.15 `$simparam$str(\"path\")` tracks direct nesting, begin/end scopes and loop indices" {
+    // Oracle: VAMS-2023 §6.6.2, §6.6.3, §9.15 (`conditional_direct_nesting_is_not_a_scope.va`).
+    var out = try lower(
+        \\module top(p);
+        \\  inout p; electrical p;
+        \\  genvar i;
+        \\  real ok;
+        \\  if (1)
+        \\    if (1) analog ok = ok + ($simparam$str("path") == "top.genblk1");
+        \\  if (1) begin
+        \\    if (1) analog ok = ok + ($simparam$str("path") == "top.genblk2.genblk1");
+        \\  end
+        \\  if (0) analog ok = ok;
+        \\  else if (1) analog ok = ok + ($simparam$str("path") == "top.genblk3");
+        \\  for (i = 0; i < 1; i = i + 1) begin : g1
+        \\    analog ok = ok + ($simparam$str("path") == "top.g1[0]");
+        \\  end
+        \\  analog I(p) <+ ok;
+        \\endmodule
+    );
+    defer out.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, out.codes);
+    try std.testing.expectEqual(@as(f64, 4.0), try out.value(0, 0, &.{0.0}));
+}
+
+test "§9.15 Table 9-27 `$simparam(\"timeUnit\")` and `\"timePrecision\"` fold from `timescale" {
+    // Oracle: VAMS-2023 §9.15 Table 9-27 (`simparam_timescale.va`):
+    // `timescale 1ns/1ps -> timeUnit = 1e-9 s, timePrecision = 1e-12 s.
+    var out = try lowerWith(
+        \\module m(p, q);
+        \\  inout p, q; electrical p, q;
+        \\  analog begin
+        \\    I(p) <+ $simparam("timeUnit");
+        \\    I(q) <+ $simparam("timePrecision");
+        \\  end
+        \\endmodule
+    , .{ .timescales = &.{.{ .at = 0, .value = .{ .unit = 1e-9, .precision = 1e-12 } }} });
+    defer out.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, out.codes);
+    try std.testing.expectEqual(@as(f64, 1e-9), try out.value(0, 0, &.{ 0.0, 0.0 }));
+    try std.testing.expectEqual(@as(f64, 1e-12), try out.value(1, 0, &.{ 0.0, 0.0 }));
+}
+
+test "C10: §7.3.2 four-state comparison over a digital input's `__xz` row" {
+    // Oracle: the old analog/expr_case.zig planes and discrete_input.zig's
+    // `<name>__xz` row (receiver_reads_loaded_analog_state, xz_* fixtures);
+    // values by hand: `drive === 1'b1` takes 2.0 when drive = 1 and its
+    // unknown plane is 0, and 0.0 when the plane says x.
+    const head = "module m(p); inout p; electrical p; reg drive; initial drive = 0; always #1 drive = ~drive; ";
+    var o = try lower(head ++ "analog I(p) <+ (V(p) - ((drive === 1'b1) ? 2.0 : 0.0)) / 1000.0; endmodule");
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    const at = std.mem.find(u8, o.tables, "param drive\n") orelse return error.TestUnexpectedResult;
+    try std.testing.expect(std.mem.startsWith(u8, o.tables[at..], "param drive\nparam drive__xz\n"));
+    // Read another way too: no unknown plane.
+    var t = try lower(head ++ "analog I(p) <+ ((drive === 1'b1) ? 1.0 : 0.0) * drive * V(p); endmodule");
+    defer t.deinit();
+    try std.testing.expect(std.mem.find(u8, t.tables, "drive__xz") == null);
+    // `!==` counts too.
+    var n = try lower(head ++ "analog I(p) <+ ((drive !== 1'bz) ? 1.0 : 0.0) * V(p); endmodule");
+    defer n.deinit();
+    try std.testing.expect(std.mem.find(u8, n.tables, "drive__xz") != null);
+    try expectCode(head ++ "analog I(p) <+ ((drive == 1'bx) ? 1.0 : 0.0) * V(p); endmodule", .E0130);
+    var c = try lower(head ++ "analog case (drive) 1'bx: I(p) <+ V(p); 1'bz: I(p) <+ 2 * V(p); default: I(p) <+ 3 * V(p); endcase endmodule");
+    defer c.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, c.codes);
+}
+
+test "C13: §5.4.3 a port's flow below the root reads its ammeter" {
+    // Oracle: the old elab/ports.zig `PortAmmeter` and analog/expr_access.zig
+    // `ammeterFlow`: each instance's read port keeps a node of its own, and
+    // the pair (net, port) gets a flow unknown.
+    var o = try lower(
+        \\module top(p); inout p; electrical p; kid u1(p); kid u2(p); endmodule
+        \\module kid(a); inout a; electrical a; parameter real r = 1k;
+        \\  analog begin I(a) <+ V(a) / r; $strobe("%g", I(<a>)); end
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    inline for (.{ "node u1.a", "node u2.a", "node flow(p,u1.a)", "node flow(p,u2.a)" }) |row|
+        try std.testing.expect(std.mem.find(u8, o.tables, row) != null);
+    try expectCode("module m(p); inout [1:0] p; electrical [1:0] p; integer k; analog begin k = 1; I(p[0]) <+ V(p[0]); $strobe(\"%g\", I(<p[k]>)); end endmodule", .E0352);
+}
+
+test "C17: §4.7.2.3 array formals take an array or a pattern, and write an output back" {
+    // Oracle: the old analog/func.zig `inlineUserFuncPre` (one cell per
+    // element, copied in and back); values by hand: sum2 of {1, 2} is a
+    // conductance of 3, read at V(p) = 0.5 as 1.5.
+    const fns = "module m(p); inout p; electrical p; analog function real sum2; input a; real a[0:1]; sum2 = a[0] + a[1]; endfunction ";
+    var o = try lower(fns ++ "real v[0:1]; analog begin v[0] = 1; v[1] = 2; I(p) <+ sum2(v) * V(p); end endmodule");
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    try std.testing.expectEqual(@as(f64, 1.5), try o.value(0, 0, &.{0.5}));
+    var q = try lower(fns ++ "analog I(p) <+ sum2('{1.0, 2.0}) * V(p); endmodule");
+    defer q.deinit();
+    try std.testing.expectEqual(@as(f64, 1.5), try q.value(0, 0, &.{0.5}));
+    // An output array formal written back to the caller's array.
+    var w = try lower("module m(p); inout p; electrical p; analog function real fill; input x; output a; real x, a[0:1]; begin a[0] = x; a[1] = 2 * x; fill = 0; end endfunction real v[0:1], d; analog begin d = fill(1.0, v); I(p) <+ v[1] * V(p); end endmodule");
+    defer w.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, w.codes);
+    try std.testing.expectEqual(@as(f64, 1.0), try w.value(0, 0, &.{0.5}));
+    try expectCode(fns ++ "real x; analog begin x = 1; I(p) <+ sum2(x) * V(p); end endmodule", .E0511);
+    try expectCode(fns ++ "analog I(p) <+ sum2('{1.0, 2.0, 3.0}) * V(p); endmodule", .E0511);
+}

@@ -17,7 +17,7 @@
 //! - `pub fn compareOperands(s: *Sema, b: *Block, vir: *const Vir, l: Inst.Ref, r: Inst.Ref, x: Air.Inst.Ref, y: Air.Inst.Ref) Allocator.Error![2]Air.Inst.Ref`
 //! - `pub fn compareConsts(vir: *const Vir, l: Inst.Ref, r: Inst.Ref, x: i64, y: i64) [2]i64`
 //! - `pub fn signed(vir: *const Vir, r: Inst.Ref) ?bool`
-//! - `pub fn clog2Width(vir: *const Vir, r: Inst.Ref) ?u32`
+//! - `pub fn clog2Width(vir: *const Vir, r: Inst.Ref) ?u32`, `pub fn clog2WidthGiven(vir: *const Vir, r: Inst.Ref, given: anytype) ?u32`
 //! - `pub fn clog2Check(s: *Sema, unit: *Sema.Unit, arg: Inst.Ref, src: Inst.Ref) Allocator.Error!bool`
 
 const std = @import("std");
@@ -89,7 +89,13 @@ pub fn signed(vir: *const Vir, r: Inst.Ref) ?bool {
 /// widest operand's (never floored to §3.2's 32 bits, unlike
 /// `compareOperands`'s operands) (D1-G).
 pub fn clog2Width(vir: *const Vir, r: Inst.Ref) ?u32 {
-    return widthOf(vir, r, 0, true);
+    return widthOf(vir, r, 0, true, {});
+}
+
+/// `clog2Width` in an instance: IEEE 1364-2005 §12.2, each overridden
+/// parameter at the width `given.width(decl)` returns (null: its default's).
+pub fn clog2WidthGiven(vir: *const Vir, r: Inst.Ref, given: anytype) ?u32 {
+    return widthOf(vir, r, 0, true, given);
 }
 
 /// §9.14 / IEEE 1364 §17.11.1 `$clog2`'s argument `arg` (the old
@@ -272,7 +278,7 @@ fn wideCarrier(s: *Sema, unit: *Sema.Unit, r: Inst.Ref, depth: u32) Allocator.Er
 
 fn plan(vir: *const Vir, l: Inst.Ref, r: Inst.Ref) ?Plan {
     if ((signedOf(vir, l, 0) orelse true) and (signedOf(vir, r, 0) orelse true)) return null;
-    const widths = [2]?u32{ widthOf(vir, l, 0, false), widthOf(vir, r, 0, false) };
+    const widths = [2]?u32{ widthOf(vir, l, 0, false, {}), widthOf(vir, r, 0, false, {}) };
     var flip = false;
     for (widths) |w| flip = flip or (w orelse 0) >= 64;
     return .{ .widths = widths, .flip = flip };
@@ -347,7 +353,7 @@ fn untypedDefault(vir: *const Vir, p: Inst.Param) ?Inst.Ref {
 /// operator passed it on (`self_determined = false`, `compareOperands`'s
 /// use), or exactly as written (`self_determined = true`, `clog2Width`'s:
 /// IEEE 1364-2005 §5.4.1). Null when a name's width is unknown.
-fn widthOf(vir: *const Vir, root: Inst.Ref, depth0: u32, comptime self_determined: bool) ?u32 {
+fn widthOf(vir: *const Vir, root: Inst.Ref, depth0: u32, comptime self_determined: bool, given: anytype) ?u32 {
     var stack: [64]struct { r: Inst.Ref, depth: u32 } = undefined;
     var n: usize = 1;
     stack[0] = .{ .r = root, .depth = depth0 };
@@ -365,7 +371,11 @@ fn widthOf(vir: *const Vir, root: Inst.Ref, depth0: u32, comptime self_determine
                 const x = decl.payloadOf(vir, Inst.BigInt, i);
                 break :size if (x.size != 0) x.size else 32;
             },
-            .decl_ref => nameWidth(vir, decl.canonical(vir, data.decl_tok.decl), at.depth, self_determined) orelse return null,
+            .decl_ref => blk: {
+                const d = decl.canonical(vir, data.decl_tok.decl);
+                if (@TypeOf(given) != void) if (given.width(d)) |gw| break :blk gw;
+                break :blk nameWidth(vir, d, at.depth, self_determined, given) orelse return null;
+            },
             .pos, .neg, .bit_not => blk: {
                 push[0] = data.un_node.operand;
                 break :blk 0;
@@ -420,7 +430,7 @@ fn widthFloor(w: u32, comptime self_determined: bool) u32 {
 /// A name's bit length: 32 for an `integer`, an untyped local parameter's
 /// default's (any untyped parameter's, self-determined: IEEE 1364-2005
 /// §12.2); null when nothing states it.
-fn nameWidth(vir: *const Vir, d: Inst.Index, depth: u32, comptime self_determined: bool) ?u32 {
+fn nameWidth(vir: *const Vir, d: Inst.Index, depth: u32, comptime self_determined: bool, given: anytype) ?u32 {
     switch (vir.instructions.items(.tag)[@backingInt(d)]) {
         .variable => return if (decl.payloadOf(vir, Inst.Variable, d).flags.storage == .integer) 32 else null,
         .io => return if (decl.payloadOf(vir, Inst.Io, d).flags.storage == .integer) 32 else null,
@@ -429,7 +439,7 @@ fn nameWidth(vir: *const Vir, d: Inst.Index, depth: u32, comptime self_determine
             if (p.flags.storage == .integer) return 32;
             if (depth > depth_max) return null;
             const default = if (self_determined) untypedDefault(vir, p) else untypedLocalDefault(vir, p);
-            return widthOf(vir, default orelse return null, depth + 1, self_determined);
+            return widthOf(vir, default orelse return null, depth + 1, self_determined, given);
         },
         else => return null, // else: no declared integer
     }

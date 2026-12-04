@@ -202,6 +202,11 @@ const run_form_ruling = "run form:";
 /// source line the new side's first `<code>` report quotes under its
 /// `-->` holds `<text>`, the construct the code is about.
 const location_holds_ruling = "location holds:";
+/// A comp.rulings clause whose two sides differ only in the sign of a zero
+/// (IEEE 754 -0 vs +0, which compare equal). Its tiebreaker: the new side
+/// runs to the end (status 0) and its stdout and stderr equal the old
+/// side's once every zero's sign is dropped (`sameButZeroSign`).
+const signed_zero_ruling = "signed zero:";
 
 /// What `one` judged of a fixture: its outcome on the run's own list, and
 /// on list `native` when this pass grades it (else `.pending`).
@@ -520,6 +525,8 @@ fn compared(arena: Allocator, s: *Shared, k: u32, f: Fixture, args: []const []co
             try runFormTiebreak(arena, s, f, new, try std.fmt.allocPrint(arena, "{s}/{d}-r", .{ s.work, k }))
         else if (std.mem.startsWith(u8, clause, location_holds_ruling))
             locationHolds(clause, old.stderr, new.stderr)
+        else if (std.mem.startsWith(u8, clause, signed_zero_ruling))
+            (if (new.status != 0) "the new side does not run to the end" else if (try sameButZeroSign(arena, old.stdout, new.stdout) and try sameButZeroSign(arena, old.stderr, new.stderr)) null else "the two sides differ in more than a zero's sign")
         else if (try tiebreak(arena, s.io, f, new)) null else "the new side misses the fixture's own verdict";
         if (miss == null) return .{ .ruled = clause };
         return .{ .differ = .{ .owner = v_run.name ++ ".rulings", .why = try std.fmt.allocPrint(arena, "the ruling ({s}) does not hold: {s}; {s}", .{ clause, miss.?, why }) } };
@@ -868,6 +875,42 @@ test "a location-holds ruling holds only when the new report quotes the ruled te
     try std.testing.expect(locationHolds(clause, old, "error[E0366]: x\n  --> a.va:20:14\n20 |   electrical u.w = V(g);\n") != null);
     try std.testing.expect(locationHolds(clause, "error[E0366]: x\n", new) != null);
     try std.testing.expect(locationHolds("location holds: E0365 no quote", old, new) != null);
+}
+
+/// `signed_zero_ruling`'s check: `a` and `b` are equal once the `-` of every
+/// number token that reads as zero (`-0`, `-0.000000e0`) is dropped.
+fn sameButZeroSign(arena: Allocator, a: []const u8, b: []const u8) Allocator.Error!bool {
+    return std.mem.eql(u8, try unsignZeros(arena, a), try unsignZeros(arena, b));
+}
+
+fn unsignZeros(arena: Allocator, text: []const u8) Allocator.Error![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    var k: usize = 0;
+    while (k < text.len) : (k += 1) {
+        const c = text[k];
+        const starts = c == '-' and k + 1 < text.len and std.ascii.isDigit(text[k + 1]) and (k == 0 or !(std.ascii.isAlphanumeric(text[k - 1]) or text[k - 1] == '.'));
+        if (starts) {
+            var end = k + 1;
+            while (end < text.len and (std.ascii.isAlphanumeric(text[end]) or text[end] == '.' or ((text[end] == '-' or text[end] == '+') and (text[end - 1] == 'e' or text[end - 1] == 'E')))) end += 1;
+            const x = std.fmt.parseFloat(f64, text[k + 1 .. end]) catch 1.0;
+            if (x == 0.0) continue; // the zero's sign: dropped
+        }
+        try out.append(arena, c);
+    }
+    return out.items;
+}
+
+test "a signed-zero ruling holds only when the two sides differ in a zero's sign" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    try std.testing.expect(try sameButZeroSign(a, "v got=-0 want=0 ok=1\n  x = -0.000000e0\n", "v got=0 want=0 ok=1\n  x = 0.000000e0\n"));
+    // Red when a magnitude differs, or a nonzero's sign does.
+    try std.testing.expect(!try sameButZeroSign(a, "v got=-0 want=0", "v got=0.5 want=0"));
+    try std.testing.expect(!try sameButZeroSign(a, "v got=-1 want=0", "v got=1 want=0"));
+    try std.testing.expect(!try sameButZeroSign(a, "x = -1.0e-3", "x = 1.0e-3"));
+    // A name's dash is no sign.
+    try std.testing.expect(!try sameButZeroSign(a, "a-0", "a0"));
 }
 
 /// The `[E01xx]`/`[W01xx]` codes of `stderr`'s headlines, in order.

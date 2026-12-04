@@ -10,8 +10,6 @@ spice/primitive_vexp.va rw-zero (air passes) location: stderr: line 40: old `211
 spice/primitive_vpulse.va rw-zero (air passes) location: stderr: line 68: old `    |          ^ a computed expression is not provably finite`, new `    |          ^`
 spice/primitive_vpwl.va rw-zero (air passes) location: stderr: line 39: old `    |          ^ a computed expression is not provably finite`, new `    |          ^`
 spice/primitive_vsine.va rw-zero (air passes) location: stderr: line 41: old `    |          ^ a computed expression is not provably finite`, new `    |          ^`
-spice/spice_binned_model_selects_by_l_and_w.va rw-codegen (codegen): exit status old 0, new 1
-spice/spice_fet_card_instantiates_model_module.va rw-zero (air passes) location: stderr: line 7: old `M1 = 3 * KP 2e-3 (model) * W/L 2/0.25 (card) * Vgs 0.5 * Vds 0.75 got=0.018 want=0.018 ok=1`, new `  res[d] = 3.750000e-4`
 spice/spice_passive_primitives.va rw-lower (analog lowering): exit status old 0, new 1
 spice/spice_source_primitives.va rw-zero (air passes) location: stderr: line 32: old `    |          ^ a computed expression is not provably finite`, new `    |          ^`
 spice/spice_subcircuit.va rw-zero (air passes) location: stderr: line 5: old `  x[vcc] = 0.000000e0`, new `  x[osc1Z2evcc] = 0.000000e0`
@@ -77,7 +75,6 @@ verilog-a/ch04_expressions/noise_table_parameter_part_select.va rw-zero (air pas
 verilog-a/ch04_expressions/noise_table_part_select_out_of_range_rejected.va rw-lower (analog lowering) location: stderr: line 2: old `  --> verilog-a/ch04_expressions/noise_table_part_select_out_of_range_rejected.va:16:60`, new `  = note: LRM 3.2`
 verilog-a/ch04_expressions/noise_table_resistor_device.va rw-lower (analog lowering): stderr: line 14: old ``, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,n) — compiles with @setFloatMode(.strict)`
 verilog-a/ch04_expressions/nonfinite_array_subscript_rejected.va rw-lower (analog lowering): exit status old 1, new 0
-verilog-a/ch04_expressions/pow_parameter_derivative.va rw-zero (air passes) location: stderr: line 7: old `zero-base value got=-0 want=0 ok=1`, new `zero-base value got=0 want=0 ok=1`
 verilog-a/ch04_expressions/reject_4_5_11_1_laplace_zp_parameter_roots.va rw-codegen (codegen): stderr: line 7: old `   |          - an expression of parameter `p[4]` is not provably finite`, new `   |          - a computed expression is not provably finite`
 verilog-a/ch04_expressions/reject_absdelay_vera_interp_parameter.va rw-lower (analog lowering) location: stderr: line 2: old `  --> verilog-a/ch04_expressions/reject_absdelay_vera_interp_parameter.va:15:8`, new `  = note: LRM 2.9`
 verilog-a/ch04_expressions/reject_absdelay_vera_interp_value.va rw-lower (analog lowering) location: stderr: line 2: old `  --> verilog-a/ch04_expressions/reject_absdelay_vera_interp_value.va:11:21`, new `  --> verilog-a/ch04_expressions/reject_absdelay_vera_interp_value.va:11:37`
@@ -142,7 +139,6 @@ verilog-a/ch06_hierarchy/parameter_default.va rw-lower (analog lowering): stderr
 verilog-a/ch06_hierarchy/parameter_in_ternary_else_arm.va rw-zero (air passes) location: stderr: line 19: old `   |     - an expression of parameter `u.gain` is not provably finite`, new `   |     - a computed expression is not provably finite`
 verilog-a/ch06_hierarchy/parameter_port_list.va rw-zero (air passes) location: stderr: line 20: old `   |     - an expression of parameter `gain` is not provably finite`, new `   |     - a computed expression is not provably finite`
 verilog-a/ch06_hierarchy/paramset_assigns_in_module_range.va rw-lower (analog lowering): stderr: line 13: old ``, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,n) — compiles with @setFloatMode(.strict)`
-verilog-a/ch06_hierarchy/paramset_outer_defparam_wide_card.va rw-codegen (run): stderr: line 4: old `inferred wide host value survives got=4.29497e+09 want=4.29497e+09 ok=1`, new `inferred wide host value survives got=0 want=4.29497e+09 ok=0`
 verilog-a/ch06_hierarchy/paramset_selected_after_generate.va rw-zero (air passes) location: stderr: line 20: old `   |     - an expression of parameter `g1.u1.gain` is not provably finite`, new `   |     - a computed expression is not provably finite`
 verilog-a/ch06_hierarchy/paramset_selected_by_generate_localparam.va rw-zero (air passes) location: stderr: line 20: old `   |     - an expression of parameter `g1.u1.gain` is not provably finite`, new `   |     - a computed expression is not provably finite`
 verilog-a/ch06_hierarchy/paramset_selection_by_paramset_ranges.va rw-lower (analog lowering): stderr: line 13: old ``, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,n) — compiles with @setFloatMode(.strict)`

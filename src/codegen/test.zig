@@ -123,7 +123,7 @@ test "a construct the backend refuses fails with its reason, never writes a devi
     );
     defer r.deinit(gpa);
     try std.testing.expect(r == .fail);
-    try std.testing.expect(std.mem.find(u8, r.fail, "denominator") != null);
+    try std.testing.expect(std.mem.find(u8, r.fail.msg, "denominator") != null);
 }
 
 test "D1 a probe read through a comparison keeps its lane" {
@@ -229,6 +229,21 @@ test "D4 a laplace filter's slot is in ac_dyn_slots, and acDyn evaluates it" {
     try expectAstGen(gpa, r.ok.text);
     try std.testing.expect(std.mem.find(u8, r.ok.text, "pub const ac_dyn_slots = [_]u32{ 2, };") != null);
     try std.testing.expect(std.mem.find(u8, r.ok.text, "pub fn acDyn(comptime Fw: type,") != null);
+}
+
+test "C2 a filter root with no conjugate is refused as E0540 at the call" {
+    // Oracle: the old backend's `call_operator.zig` (`abort(.E0540, ...)`),
+    // LRM §4.5.11 "If a root is complex, its conjugate shall also be present".
+    const gpa = std.testing.allocator;
+    var r = try emit(gpa,
+        \\module d(p, n); inout p, n; electrical p, n;
+        \\  analog I(p, n) <+ laplace_zp(V(p, n), '{-1.0, 0.0}, '{-1.0, 1.0});
+        \\endmodule
+    );
+    defer r.deinit(gpa);
+    try std.testing.expect(r == .fail);
+    try std.testing.expectEqual(vams.Diag.Code.E0540, r.fail.code.?);
+    try std.testing.expect(r.fail.inst != null);
 }
 
 test "a print's operands are dead in the residual and live in `say`" {

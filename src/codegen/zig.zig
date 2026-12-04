@@ -40,7 +40,7 @@ pub fn generate(gpa: Allocator, in: codegen.Input, options: codegen.Options) All
     defer out.deinit();
     dg.genFile(&out.writer) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
-        error.CodegenFail => return .{ .fail = try gpa.dupe(u8, dg.failure.?) },
+        error.CodegenFail => return .{ .fail = .{ .msg = try gpa.dupe(u8, dg.failure.?), .code = dg.failure_code, .inst = dg.failure_inst } },
     };
     const text = try out.toOwnedSlice();
     assert(text.len != 0);

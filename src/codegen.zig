@@ -19,7 +19,7 @@
 //! - `pub const zig`: the Zig backend; `pub const bench`: the analog testbench backend; `pub const digital_next`: the `.v` backends; `pub const rtlil`: the RTLIL backend; `pub const examples`: hand-built devices (test support)
 //! - `pub const Backend = enum { zig }`
 //! - `pub const Input = struct`, `pub const Options = struct`
-//! - `pub const Result = union(enum) { ok: link.Output, fail: []u8 }`, `Result.deinit`
+//! - `pub const Result = union(enum) { ok: link.Output, fail: Failure }`, `Result.deinit`, `pub const Failure`
 //! - `pub fn generate(gpa: Allocator, backend: Backend, in: Input, options: Options) Allocator.Error!Result`
 //! - `pub fn floatRoots(arena: Allocator, air: *const Air, device: *const Air.Device) Allocator.Error![]Air.Float.Root`
 
@@ -29,6 +29,7 @@ const Allocator = std.mem.Allocator;
 const Air = @import("air");
 const InternPool = @import("intern_pool");
 const link = @import("link");
+const Diag = @import("vams").Diag;
 /// The Zig backend.
 pub const zig = @import("codegen/zig.zig");
 /// Hand-built devices for shapes Sema does not lower yet (test support).
@@ -64,16 +65,25 @@ pub const Options = struct {
 /// are the `gpa`'s passed to `generate`; free with `deinit`.
 pub const Result = union(enum) {
     ok: link.Output,
-    fail: []u8,
+    fail: Failure,
 
     /// Frees the payload.
     pub fn deinit(r: *Result, gpa: Allocator) void {
         switch (r.*) {
             .ok => |o| gpa.free(o.text),
-            .fail => |m| gpa.free(m),
+            .fail => |f| gpa.free(f.msg),
         }
         r.* = undefined;
     }
+};
+
+/// Why the backend refused: its words, and, for a refusal the catalogue
+/// names, the code and the instruction it is about (`Analysis.srcs`
+/// locates it).
+pub const Failure = struct {
+    msg: []u8,
+    code: ?Diag.Code = null,
+    inst: ?Air.Inst.Index = null,
 };
 
 /// Writes `in`'s device with `backend`.

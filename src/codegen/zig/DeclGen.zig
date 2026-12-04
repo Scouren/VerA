@@ -17,7 +17,7 @@
 //! - `pub fn paramName(dg: *const DeclGen, k: u32) []const u8`
 //! - `pub fn nU(dg: *const DeclGen) u32`
 //! - `pub fn voltage(dg: *DeclGen, w: *std.Io.Writer, u: u32) Error!void`
-//! - `pub fn fail(dg: *DeclGen, comptime fmt: []const u8, args: anytype) Error`
+//! - `pub fn fail(dg: *DeclGen, comptime fmt: []const u8, args: anytype) Error`, `pub fn failCode`
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -59,6 +59,9 @@ live: Liveness,
 options: Options,
 /// Why `generate` failed, once it has (`fail`).
 failure: ?[]const u8 = null,
+/// The catalogue code and instruction of that failure (`failCode`).
+failure_code: ?@import("vams").Diag.Code = null,
+failure_inst: ?Air.Inst.Index = null,
 /// Per parameter, its §9.19 `$param_given` bit in `Model.given__`, or
 /// `no_bit`: every parameter the body asks about or `derive` fills.
 given_bit: []u32 = &.{},
@@ -330,6 +333,14 @@ pub fn fail(dg: *DeclGen, comptime fmt: []const u8, args: anytype) Error {
     assert(dg.failure == null);
     dg.failure = try std.fmt.allocPrint(dg.arena, fmt, args);
     return error.CodegenFail;
+}
+
+/// `fail` for a refusal the catalogue names: `code`, at instruction `inst`.
+pub fn failCode(dg: *DeclGen, code: @import("vams").Diag.Code, inst: Air.Inst.Index, comptime fmt: []const u8, args: anytype) Error {
+    assert(dg.failure_code == null);
+    dg.failure_code = code;
+    dg.failure_inst = inst;
+    return dg.fail(fmt, args);
 }
 
 // ---- private ----

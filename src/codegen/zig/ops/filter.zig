@@ -169,7 +169,12 @@ pub fn genSec(dg: *DeclGen, w: *std.Io.Writer, k: usize, c: Cascade, z: bool) Er
 /// `op<k>__sec`; in `say` the kernel alone.
 pub fn genEval(f: *Function, k: usize, c_opt: ?Cascade, z: bool, args: []const Ref, m: Liveness.Mask) Error!void {
     const dg = f.dg;
-    const c = c_opt orelse return dg.fail("{s}", .{sema_filter.refusal(dg.ip, args) orelse "a malformed filter call"});
+    // §4.5.11/§4.5.12 a rule the call breaks is E0540 at the call (the old
+    // `call_operator.zig`); a shape Sema let through is not spelled yet.
+    const c = c_opt orelse if (sema_filter.refusal(dg.ip, args)) |why|
+        return dg.failCode(.E0540, dg.op_sites[k].call, "{s}", .{why})
+    else
+        return dg.fail("a malformed filter call", .{});
     const core = f.phase == .core;
     assert(controls(c, z) >= c.elems.len);
     if (core) {

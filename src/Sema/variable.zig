@@ -10,7 +10,7 @@
 //! - `pub fn declare(s: *Sema, unit: *Unit) Allocator.Error!void`
 //! - `pub fn checkRedeclared(s: *Sema, unit: *const Unit, i: Inst.Index) Allocator.Error!void`
 //! - `pub fn localParam(s: *Sema, unit: *Unit, i: Inst.Index) Allocator.Error!void`
-//! - `pub fn addHeld(s: *Sema, name: []const u8, bind: Sema.Bind, init: InternPool.Index) Allocator.Error!void`
+//! - `pub fn addHeld(s: *Sema, name: []const u8, bind: Sema.Bind, init: InternPool.Index, prunable: bool) Allocator.Error!void`
 //! - `pub fn initLocal(s: *Sema, b: *Block, v: Inst.Variable, slot: Sema.Slot) Allocator.Error!void`
 //! - `pub fn heldInit(s: *Sema, unit: *Unit, v: Inst.Variable, ty: Sema.Ty) Allocator.Error!InternPool.Index`
 //! - `pub fn initLocalArray(s: *Sema, b: *Block, v: Inst.Variable, a: ArrayBind) Allocator.Error!void`
@@ -91,14 +91,14 @@ pub fn declare(s: *Sema, unit: *Unit) Allocator.Error!void {
                 .array => |a| try arrayPatternInit(s, unit, v.init, a.slots.len),
                 else => if (start) |k| try decl.intern(s, k) else .undef,
             };
-            try addHeld(s, try std.fmt.allocPrint(s.arena, "{s}{s}", .{ unit.prefix, vir.string(v.name) }), bind, init);
+            try addHeld(s, try std.fmt.allocPrint(s.arena, "{s}{s}", .{ unit.prefix, vir.string(v.name) }), bind, init, unit.held.get(first).? != .a2d);
             // §7.3.6.1 a digital process sees an event at every analog
             // assignment of an event-held variable it reads, changed or
             // not: a hidden counter, held right after it (the old
             // `hiddenHeldInt`, `$assigned.<flat name>`).
             if (bind == .slot and unit.held.get(first).? == .event and std.mem.findScalar(Inst.Index, a2d, first) != null) {
                 const c = try decl.addAlloc(s, .integer);
-                try addHeld(s, try std.fmt.allocPrint(s.arena, "$assigned.{s}{s}", .{ unit.prefix, vir.string(v.name) }), .{ .slot = .{ .alloc = c, .ty = .integer } }, .zero);
+                try addHeld(s, try std.fmt.allocPrint(s.arena, "$assigned.{s}{s}", .{ unit.prefix, vir.string(v.name) }), .{ .slot = .{ .alloc = c, .ty = .integer } }, .zero, false);
                 try unit.counted.put(s.arena, first, c);
             }
         } else if (has_init and bind == .slot) {
@@ -158,7 +158,8 @@ pub fn localParam(s: *Sema, unit: *Unit, i: Inst.Index) Allocator.Error!void {
 }
 
 /// A §5.10 held row named `name` for a variable's (or array's) slots.
-pub fn addHeld(s: *Sema, name: []const u8, bind: Sema.Bind, init: InternPool.Index) Allocator.Error!void {
+/// `prunable`: no digital process reads it (`held.Why` not `a2d`, `Device.Held`).
+pub fn addHeld(s: *Sema, name: []const u8, bind: Sema.Bind, init: InternPool.Index, prunable: bool) Allocator.Error!void {
     const slots: []const Air.Inst.Index = switch (bind) {
         .slot => |x| &.{x.alloc},
         .array => |a| a.slots,
@@ -167,7 +168,7 @@ pub fn addHeld(s: *Sema, name: []const u8, bind: Sema.Bind, init: InternPool.Ind
     if (slots.len == 0) return;
     // `declareArray` mints the slots back to back.
     assert(@backingInt(slots[slots.len - 1]) - @backingInt(slots[0]) == slots.len - 1);
-    try s.device.held.append(s.gpa, .{ .name = try s.zcu.intern_pool.getString(s.gpa, name), .slot = slots[0], .count = @intCast(slots.len), .init = init });
+    try s.device.held.append(s.gpa, .{ .name = try s.zcu.intern_pool.getString(s.gpa, name), .slot = slots[0], .count = @intCast(slots.len), .init = init, .prunable = prunable });
 }
 
 /// §3.2 the folded `InternPool.Index` initializer of a held block-local

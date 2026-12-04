@@ -171,7 +171,17 @@ const Slow = struct { rel: []const u8, bytes: usize, ms: u64 };
 const Ulps = struct { rel: []const u8, value: u32, lane: u32 };
 
 /// A fixture both sides wrote a device for.
-const Ready = struct { rel: []const u8, old: []const u8, new: []const u8, ver: ?[]const u8, card: sides.Card, ruled: ?Ruled = null };
+const Ready = struct {
+    rel: []const u8,
+    old: []const u8,
+    new: []const u8,
+    ver: ?[]const u8,
+    card: sides.Card,
+    ruled: ?Ruled = null,
+    /// Per new §9.4 site, one flag per value its records carry: set where
+    /// the value is an i64's bits (`contract.SaySite.ints`, `newInts`).
+    new_ints: []const []const bool = &.{},
+};
 
 /// What a `codegen.rulings` line's expected result settles, its parts joined
 /// by `; `: `drops sites <i> <j> ...`, §9.4 sites only the old device has
@@ -188,6 +198,8 @@ const Ruled = struct {
     nargs: []u32 = &.{},
     values: []const Value = &.{},
 
+    /// `new` is an integer record value's i64 bits when the line spells it
+    /// as an integer literal, which is that value exactly.
     const Value = struct { at: u32, old: f64, new: f64, text: []const u8 };
 
     fn parse(arena: Allocator, expected: []const u8, cited: []const []const u8) !Ruled {
@@ -212,7 +224,8 @@ const Ruled = struct {
             const at, const pair = std.mem.cutScalar(u8, rest, ':') orelse return error.RulingNamesNoRecord;
             const both = std.mem.cutPrefix(u8, pair, " old ") orelse return error.RulingNamesNoRecord;
             const x, const y = std.mem.cut(u8, both, ", new ") orelse return error.RulingNamesNoRecord;
-            const v: Value = .{ .at = try std.fmt.parseInt(u32, at, 10), .old = try std.fmt.parseFloat(f64, x), .new = try std.fmt.parseFloat(f64, y), .text = part };
+            const new: f64 = if (std.fmt.parseInt(i64, y, 10)) |n| @bitCast(n) else |_| try std.fmt.parseFloat(f64, y);
+            const v: Value = .{ .at = try std.fmt.parseInt(u32, at, 10), .old = try std.fmt.parseFloat(f64, x), .new = new, .text = part };
             if (ulps.sameBits(v.old, v.new)) return error.RulingOfNoDifference;
             try values.append(arena, v);
         }
@@ -238,6 +251,11 @@ const Ruled = struct {
         assert(r.drops[r.drops.len - 1] < r.nargs.len);
         var at: usize = 0;
         while (at < say.len) {
+            // The status record (`dyn.zig`), last: no site to renumber.
+            if (say[at] < 0) {
+                assert(at + 7 == say.len);
+                return null;
+            }
             const site: u32 = @intFromFloat(say[at]);
             var below: u32 = 0;
             for (r.drops) |d| {
@@ -272,8 +290,9 @@ fn isGiant(r: Ready) bool {
 /// The C entry `dyn.zig` exports per device.
 const RunFn = *const fn ([*]const [*:0]const u8, [*]const f64, u32, [*]const f64, u32, f64, u32, [*]f64, u32, [*]f64, u32, *u32) callconv(.c) i32;
 
-/// `dyn.zig`'s `cg_<decl>_site`: a §9.4 site's format and value count.
-const SiteFn = *const fn (u32, *usize, *u32) callconv(.c) ?[*]const u8;
+/// `dyn.zig`'s `cg_<decl>_site`: a §9.4 site's format, value count and
+/// integer flags.
+const SiteFn = *const fn (u32, *usize, *u32, *?[*]const bool) callconv(.c) ?[*]const u8;
 
 /// The f64s of display records one point may write.
 const say_cap = 1 << 14;
@@ -578,10 +597,12 @@ fn runBatch(gpa: Allocator, arena: Allocator, io: Io, qs: *[2]link.Queue, work: 
             if (rn.ruled) |*ru| if (ru.drops.len != 0) {
                 ru.nargs = try siteArgs(arena, old_site);
             };
-            if (try sitesDiffer(arena, if (r.ruled) |ru| ru.drops else &.{}, old_site, libs[1].lookup(SiteFn, try arena.printSentinel("cg_n{d}_site", .{k}, 0)).?)) |why| {
+            const new_site = libs[1].lookup(SiteFn, try arena.printSentinel("cg_n{d}_site", .{k}, 0)).?;
+            if (try sitesDiffer(arena, if (r.ruled) |ru| ru.drops else &.{}, old_site, new_site)) |why| {
                 try whys.put(arena, r.rel, why);
                 continue;
             }
+            rn.new_ints = try newInts(arena, new_site);
             rn.card.n_u = nu[0];
             // §9.5 each side runs in its own empty directory, so a file a
             // device writes lands under it by its relative path.
@@ -825,6 +846,7 @@ fn compare(arena: Allocator, r: Ready, old_fn: RunFn, new_fn: RunFn, ver_fn: ?Ru
     const len = rows_len + 3 + 5 * n * n + 3 * n + 1;
     const outs = [3][]f64{ try arena.alloc(f64, len), try arena.alloc(f64, len), try arena.alloc(f64, len) };
     const says = [3][]f64{ try arena.alloc(f64, say_cap), try arena.alloc(f64, say_cap), try arena.alloc(f64, say_cap) };
+    const kinds = try arena.alloc(Cell, say_cap);
     var say_lens: [3]u32 = @splat(0);
     var say_why: ?[]const u8 = null;
     const x = try arena.alloc(f64, n);
@@ -950,16 +972,27 @@ fn compare(arena: Allocator, r: Ready, old_fn: RunFn, new_fn: RunFn, ver_fn: ?Ru
                 say_why = try arena.print("point {d}: the old device recorded {d} display values, the {s} {d}", .{ p, a.len, if (s == 1) "new" else "versioned", b.len });
                 break :sides;
             }
-            for (a, b, 0..) |va, vb, i| {
-                if (ulps.sameBits(va, vb)) continue;
-                const apart = ulps.apart(va, vb);
+            markCells(r.new_ints, b, kinds);
+            for (a, b, kinds[0..b.len], 0..) |va, vb, kind, i| {
+                // The new side's int mask, which the old side does not have.
+                if (kind == .mask) continue;
+                const int = kind == .int or kind == .status_int;
+                // An integer is held to its exact value, never an ulp off.
+                if (int and exactInt(va, @bitCast(vb))) continue;
+                if (!int and ulps.sameBits(va, vb)) continue;
+                const apart = if (int) std.math.maxInt(u64) else ulps.apart(va, vb);
                 if (libm and apart <= libm_ulps) continue;
                 if (s == 2 and inside and apart <= fast_ulps) continue;
                 if (r.ruled) |*ru| if (ru.settles(i, va, vb)) |bit| {
                     counts[6] |= bit;
                     continue;
                 };
-                say_why = try arena.print("point {d}: display record value {d}: old {e}, {s} {e}", .{ p, i, va, if (s == 1) "new" else "versioned", vb });
+                const side = if (s == 1) "new" else "versioned";
+                const what = if (kind == .status_real or kind == .status_int) "status (§9.7.3) record" else "display record";
+                say_why = if (int)
+                    try arena.print("point {d}: {s} value {d}: old {e}, {s} {d}", .{ p, what, i, va, side, @as(i64, @bitCast(vb)) })
+                else
+                    try arena.print("point {d}: {s} value {d}: old {e}, {s} {e}", .{ p, what, i, va, side, vb });
                 break :sides;
             }
         };
@@ -1029,13 +1062,14 @@ fn sitesDiffer(arena: Allocator, drops: []const u32, old: SiteFn, new: SiteFn) !
     while (true) : (i += 1) {
         var la: usize = 0;
         var lb: usize = 0;
-        const a = old(i, &la, &nargs);
+        var ints: ?[*]const bool = null;
+        const a = old(i, &la, &nargs, &ints);
         if (dropped < drops.len and drops[dropped] == i) {
             if (a == null) return try arena.print("its ruling drops display site {d}, which the old device does not have", .{i});
             dropped += 1;
             continue;
         }
-        const b = new(i - dropped, &lb, &nargs);
+        const b = new(i - dropped, &lb, &nargs, &ints);
         if (a == null and b == null) {
             assert(dropped == drops.len or drops[dropped] > i);
             return if (dropped == drops.len) null else try arena.print("its ruling drops display site {d}, which the old device does not have", .{drops[dropped]});
@@ -1050,9 +1084,62 @@ fn siteArgs(arena: Allocator, site: SiteFn) ![]u32 {
     var out: std.ArrayList(u32) = .empty;
     var len: usize = 0;
     var nargs: u32 = 0;
+    var ints: ?[*]const bool = null;
     // One pass per site; a device has finitely many.
-    while (site(@intCast(out.items.len), &len, &nargs) != null) try out.append(arena, nargs);
+    while (site(@intCast(out.items.len), &len, &nargs, &ints) != null) try out.append(arena, nargs);
     return out.items;
+}
+
+/// Per §9.4 site of a device, one flag per value its records carry, set
+/// where the value is an i64's bits.
+fn newInts(arena: Allocator, site: SiteFn) ![]const []const bool {
+    var out: std.ArrayList([]const bool) = .empty;
+    var len: usize = 0;
+    var nargs: u32 = 0;
+    var ints: ?[*]const bool = null;
+    // One pass per site; a device has finitely many.
+    while (site(@intCast(out.items.len), &len, &nargs, &ints) != null) {
+        const flags = try arena.alloc(bool, nargs);
+        if (ints) |p| @memcpy(flags, p[0..nargs]) else @memset(flags, false);
+        try out.append(arena, flags);
+    }
+    return out.items;
+}
+
+/// What one cell of a side's records is (`dyn.zig`'s `run`): a value of
+/// a §9.4 record or of the §9.7.3 status record, a real or an i64's bits,
+/// or the status record's int mask.
+const Cell = enum { real, int, status_real, status_int, mask };
+
+/// Labels each cell of `say`, the new side's records (sites per
+/// `new_ints`) and its status record (`-1`, code, 4 arguments, mask); a
+/// site past the table ends the walk (its cells stay real).
+fn markCells(new_ints: []const []const bool, say: []const f64, kinds: []Cell) void {
+    assert(kinds.len >= say.len);
+    @memset(kinds[0..say.len], .real);
+    var at: usize = 0;
+    // Each pass moves past one whole record.
+    while (at < say.len) {
+        if (say[at] < 0) {
+            if (at + 7 > say.len) return;
+            const mask: u32 = @intFromFloat(say[at + 6]);
+            kinds[at + 1] = .status_real;
+            for (0..4) |j| kinds[at + 2 + j] = if (mask >> @intCast(j) & 1 != 0) .status_int else .status_real;
+            kinds[at + 6] = .mask;
+            at += 7;
+            continue;
+        }
+        const site: usize = @intFromFloat(say[at]);
+        if (site >= new_ints.len or at + 1 + new_ints[site].len > say.len) return;
+        for (kinds[at + 1 ..][0..new_ints[site].len], new_ints[site]) |*k, int| k.* = if (int) .int else .real;
+        at += 1 + new_ints[site].len;
+    }
+}
+
+/// Whether old record value `v` is integer `n` exactly: the old device
+/// rounds a 64-bit integer to an f64, so past 2^53 it may not be.
+fn exactInt(v: f64, n: i64) bool {
+    return v == @trunc(v) and @abs(v) < 0x1p63 and @as(i64, @intFromFloat(v)) == n;
 }
 
 /// The clauses a fixture cites: its `//! lrm` lines' (`settle.clauses`), or,
@@ -1261,6 +1348,35 @@ test "Ruled: a ruling settles its own difference and no other" {
     try std.testing.expectEqualStrings("drops sites 1", try r.got(arena, 0));
     for ([_][]const u8{ "codes E0101", "value 1: old 0e0", "drops sites 2 1", "value 1: old 1e0, new 1e0" }) |bad|
         try std.testing.expect(if (Ruled.parse(arena, bad, &.{})) |_| false else |_| true);
+}
+
+test "an integer record value is held to its exact i64; a ruling spells it as an integer" {
+    // Oracle: by hand. 64'h4142434445464748 = 4702394921427289928, which
+    // the old device rounds to the f64 4702394921427290112 (2^62's ulp is
+    // 1024); 2^53 + 1 likewise rounds to 2^53.
+    const n: i64 = 4702394921427289928;
+    const rounded: f64 = @floatFromInt(n);
+    try std.testing.expect(!exactInt(rounded, n));
+    try std.testing.expect(exactInt(3.0, 3));
+    try std.testing.expect(!exactInt(0x1p53, (1 << 53) + 1));
+    try std.testing.expect(!exactInt(std.math.nan(f64), 0));
+    try std.testing.expect(!exactInt(std.math.inf(f64), std.math.maxInt(i64)));
+    // Site 0 carries a real then an integer, site 1 nothing.
+    const sites = [_][]const bool{ &.{ false, true }, &.{} };
+    const say = [_]f64{ 0, 0.5, @bitCast(n), 1, 0, 0.5, @bitCast(@as(i64, 7)) };
+    var kinds: [say.len]Cell = undefined;
+    markCells(&sites, &say, &kinds);
+    try std.testing.expectEqualSlices(Cell, &.{ .real, .real, .int, .real, .real, .real, .int }, &kinds);
+    // A status record after them: its second argument an integer.
+    const both = say ++ [_]f64{ -1, 0x0100_0001, 0.5, @bitCast(n), 0, 0, 2 };
+    var all: [both.len]Cell = undefined;
+    markCells(&sites, &both, &all);
+    try std.testing.expectEqualSlices(Cell, &.{ .real, .status_real, .status_real, .status_int, .status_real, .status_real, .mask }, all[say.len..]);
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const r: Ruled = try .parse(arena_state.allocator(), "value 2: old 4.70239492142729e18, new 4702394921427289928", &.{"9.4.3"});
+    try std.testing.expectEqual(@as(?u32, 1), r.settles(2, rounded, @bitCast(n)));
+    try std.testing.expectEqual(@as(?u32, null), r.settles(2, rounded, rounded));
 }
 
 test "citedBy: a fixture with no `//! lrm` line cites the clauses its comments name" {

@@ -126,7 +126,8 @@ pub const statusCode = display_records.statusCode;
 pub const statusSite = display_records.statusSite;
 pub const formatStatus = display_records.formatStatus;
 pub const formatSay = display_records.formatSay;
-/// A C format over f64 arguments, as a host prints a recorded `Say` or status.
+/// A C format over 8-byte arguments (f64s, or i64 bits where flagged), as a
+/// host prints a recorded `Say` or status.
 pub const formatC = c_format.formatC;
 /// §9.4.3's real conversions (`zCReal`): the contract's, so a host's
 /// `formatC` and a device print one text; `kernels` re-exports it.

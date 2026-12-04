@@ -75,7 +75,7 @@ const Tally = struct {
             .zCReal => zCReal(&zb, v, s.conv, s.flags, s.width, s.prec),
             .formatC => blk: {
                 var w: std.Io.Writer = .fixed(&zb);
-                try formatC(f, &.{v}, "", &w);
+                try formatC(f, &.{v}, &.{}, "", &w);
                 break :blk w.buffered();
             },
         };

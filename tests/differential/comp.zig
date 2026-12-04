@@ -185,11 +185,6 @@ const reference_test_ruling = "reference test:";
 /// old side prints is present in each of its points (`eachPointWarns`).
 const warns_each_point_ruling = "warns each point:";
 
-/// A comp.rulings clause whose two sides differ only in the sign of a zero
-/// (IEEE 754 -0 vs +0, which compare equal). Its tiebreaker: the new side
-/// runs to the end (status 0) and its stdout and stderr equal the old
-/// side's once every zero's sign is dropped (`sameButZeroSign`).
-const signed_zero_ruling = "signed zero:";
 /// A comp.rulings clause whose two sides differ only where the old side is
 /// wrong about something the fixture's checks do not grade (its analog
 /// point grid, say). Its tiebreaker: the new side runs to the end (status
@@ -207,6 +202,11 @@ const run_form_ruling = "run form:";
 /// source line the new side's first `<code>` report quotes under its
 /// `-->` holds `<text>`, the construct the code is about.
 const location_holds_ruling = "location holds:";
+/// A comp.rulings clause whose two sides differ only in the sign of a zero
+/// (IEEE 754 -0 vs +0, which compare equal). Its tiebreaker: the new side
+/// runs to the end (status 0) and its stdout and stderr equal the old
+/// side's once every zero's sign is dropped (`sameButZeroSign`).
+const signed_zero_ruling = "signed zero:";
 
 /// What `one` judged of a fixture: its outcome on the run's own list, and
 /// on list `native` when this pass grades it (else `.pending`).
@@ -519,14 +519,14 @@ fn compared(arena: Allocator, s: *Shared, k: u32, f: Fixture, args: []const []co
             referenceTiebreak(clause, new)
         else if (std.mem.startsWith(u8, clause, warns_each_point_ruling))
             (if (new.status != 0) "the new side does not run to the end" else eachPointWarns(old.stderr, new.stderr))
-        else if (std.mem.startsWith(u8, clause, signed_zero_ruling))
-            (if (new.status != 0) "the new side does not run to the end" else if (try sameButZeroSign(arena, old.stdout, new.stdout) and try sameButZeroSign(arena, old.stderr, new.stderr)) null else "the two sides differ in more than a zero's sign")
         else if (std.mem.startsWith(u8, clause, checks_pass_ruling))
             (if (new.status != 0) "the new side does not run to the end" else checksPass(old.stderr, new.stderr))
         else if (std.mem.startsWith(u8, clause, run_form_ruling))
             try runFormTiebreak(arena, s, f, new, try std.fmt.allocPrint(arena, "{s}/{d}-r", .{ s.work, k }))
         else if (std.mem.startsWith(u8, clause, location_holds_ruling))
             locationHolds(clause, old.stderr, new.stderr)
+        else if (std.mem.startsWith(u8, clause, signed_zero_ruling))
+            (if (new.status != 0) "the new side does not run to the end" else if (try sameButZeroSign(arena, old.stdout, new.stdout) and try sameButZeroSign(arena, old.stderr, new.stderr)) null else "the two sides differ in more than a zero's sign")
         else if (try tiebreak(arena, s.io, f, new)) null else "the new side misses the fixture's own verdict";
         if (miss == null) return .{ .ruled = clause };
         return .{ .differ = .{ .owner = v_run.name ++ ".rulings", .why = try std.fmt.allocPrint(arena, "the ruling ({s}) does not hold: {s}; {s}", .{ clause, miss.?, why }) } };

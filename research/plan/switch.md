@@ -966,6 +966,43 @@ The measure report (condition 8), ReleaseFast, both slots idle for absolute numb
 A FAIL row is a task for its lane (finish.md decision 8 fixes what an F10 fail triggers), not
 a number to explain. After the user's go, nothing merges to the trunk but the C series.
 
+**Condition 4's flip checklist** (`test -Dnext --summary failures` on impl-switch 9dc4e76b,
+2026-12-03: 43 of 811 steps fail). One line per failing step, the first error, the owner; a line
+goes when its step passes under `-Dnext`.
+
+| Step | First error | Owner |
+|---|---|---|
+| `python3` (`tests/host.py diagnostic_observations`) | 7 `$finish`/`$info` observations: the file stem missing from the output | diag text lane |
+| `vera-argv (argv)` | 1 BAD row: `--emit-verilog` exits 126 (not built) | P11 / `--emit-verilog` backend |
+| `absdelay_ac_phase_host--absdelay_ac_phase` | compile: no `ac_dyn_slots` | diag-text D4 |
+| `ac_dyn_host--absdelay_ac_phase` | compile: no `ac_dyn_slots` | diag-text D4 |
+| `ac_dyn_host--laplace_ac_response` | compile: no `ac_dyn_slots` | diag-text D4 |
+| `ac_dyn_host--zi_ac_response` | compile: no `ac_dyn_slots` | diag-text D4 |
+| `fileio_threads_host--fileio_lines` | compile: no `display`, `deinitInstance` | P13b |
+| `fmonitor_host--fmonitor_lines` | compile: no `display`, `deinitInstance` | P13b |
+| `nodeset_metadata_host--nodeset_02_nodeset_bus_null_element` | compile: no `u_nodeset` | diag-text D2 |
+| `opvars_host--output_variables_reported` | compile: no `op_vars`, `opVars` | P13b |
+| `paramset_host--paramset_outer_defparam_shape` | compile: no `checkShape` | P13b |
+| `q_only_latch_host--q_only_latch` | `field_use` (#134): expected 4, found 2 | P13c |
+| `say_host--say_ops` | `say_sites`: one C-style format per task, in source order | codegen (display) |
+| `status_host--status_ops` | the `$error` site prints `:0` for `status_ops.va:23` (3 tests) | codegen (status sites) |
+| `timer_host--timer_body_controls` | wrong number: §5.10.3.3 event-body reschedule 4e-9, want 3e-9 | lowering lane (timer) |
+| `timer_host--timer_body_clog2_controls` | the same | lowering lane (timer) |
+| `timer_host--timer_body_array_controls` | the same, and case 12 (final controls repeat effects) | lowering lane (timer) |
+| `timer_host--timer_body_index_controls` | the same | lowering lane (timer) |
+| `timer_host--timer_body_function_controls` | the same, and case 11 (16e-9 for 12e-9) | lowering lane (timer) |
+| `timer_host--timer_body_context_controls` | the same | lowering lane (timer) |
+| `timer_host--timer_body_array_function_controls` | `vera-next --emit-zig`: E0512 bit select of a scalar, whole array read | lowering lane (E0512) |
+| `timer_host--timer_body_effect_controls` | as timer_body_controls | lowering lane (timer) |
+| `timer_host--timer_body_constant_effect_controls` | as timer_body_controls | lowering lane (timer) |
+| `timer_host--timer_body_precomputed_controls` | as timer_body_controls | lowering lane (timer) |
+| `tphist_host--vera_timepoint_held_history` | #82: eval keeps a copy of a cached history on the stack | codegen |
+| `vera-next (tq_chain.v)`, `(strongarm.v)`, `(async_ctrl.v)`, `(attrs.v)` | beh_verilog `--emit-verilog` not built (exit 126) | P11 / `--emit-verilog` backend |
+| `vera-next (osdi)` ×4 | `--emit-osdi` not built (`osdi`, and `digital_device` for `v_seconds.v`) | P11 / OSDI and digital-device backends |
+| `vera-next (tb)` ×2 | `--run`/`--emit-exe` W0750 rows: the clk-edge line missing from stderr | exe lane |
+| `vera-next (so)` | `.v --emit-so --contract lib/contract.zig` | P14 |
+| `vera-next` ×6 unnamed rows | the beh_verilog stdout checks (`rc_charge`, `async_ctrl`, `tq_chain`, `attrs`: not built) and refusal rows; read each in the log | P11 / the owning backend lane |
+
 ### C1. Retire the old-side oracles
 
 - **Size** M. **Depends on** G0. **Skill** `test-plan`. Branch `switch` off the G0 commit; one

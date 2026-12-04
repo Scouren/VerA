@@ -38,3 +38,74 @@ q_site_pattern new-only P13b: declared only with a charge site (switch.md Q6)
 acStim new-only P13b: read one such fixture's old device and say why it declares none
 ac_gens new-only P13b: read one such fixture's old device and say why it declares none
 noise_tables new-only P13b: read one such fixture's old device and say why it declares none
+derive old-only P13b: behaviour, the SPICE primitives' model derivation a host calls (128 fixtures, spice/)
+derive new-only P13b: read and rule: the new side derives on ranged parameters where the old does not (7)
+checkShape old-only P13b: behaviour, a card that moves a shape parameter is accepted
+checkCard old-only P13b: behaviour, a card the old device refuses is accepted
+delays old-only P13b: behaviour, the absdelay delays a host bounds its step by
+setupInstance old-only P13c: per-instance setup hoisting (switch.md Q4)
+mutable_eval old-only P13b: behaviour, a host may replay an eval that writes Instance
+opVars old-only P13b: behaviour, the §3.4.4 output variables a host reports
+op_vars old-only P13b: behaviour, the §3.4.4 output variables a host reports
+ac_dyn_slots old-only diag-text D4
+acDyn old-only diag-text D4
+u_nodeset old-only diag-text D2
+decl_meta old-only diag-text D2
+State old-only digital DG-D
+initState old-only digital DG-D
+updateState old-only digital DG-D
+stateCtl old-only digital DG-D
+state_class old-only digital DG-D
+State new-only digital DG-D: state the old device keeps elsewhere (disable, $dist in a paramset)
+initState new-only digital DG-D
+updateState new-only digital DG-D
+stateCtl new-only digital DG-D
+state_class new-only digital DG-D
+noisePsd new-only keep: declared by the new device on ac_stim fixtures where the old declares none (10)
+noise_gens new-only keep: as noisePsd
+systf_calls new-only keep: §12.32 the systf table a host binds; the old device declares none (3)
+nextBreakpoint new-only P13b: read and rule (event_timer_enable)
+*__sec old-only P13b: a §4.5.11/§4.5.12 filter's cascade coefficients a small-signal host reads (per-module names)
+# One fixture's value difference (`<fixture> <name> value <card>`): a deriv_reads or
+# jac_pattern where the old side declares a lane the new does not (new ⊇ old passes by itself).
+spice/primitive_bjt_substrate_omitted.va deriv_reads value P13b: the spice primitive is a stub on the new side
+spice/primitive_bjt.va deriv_reads value P13b: the spice primitive is a stub on the new side
+spice/primitive_diode.va deriv_reads value P13b: the spice primitive is a stub on the new side
+spice/primitive_jfet.va deriv_reads value P13b: the spice primitive is a stub on the new side
+spice/primitive_mesfet.va deriv_reads value P13b: the spice primitive is a stub on the new side
+spice/primitive_named_ports.va deriv_reads value P13b: the spice primitive is a stub on the new side
+spice/primitive_tline.va deriv_reads value P13b: the spice primitive is a stub on the new side
+spice/spice_binning.va deriv_reads value P13b: the spice primitive is a stub on the new side
+spice/spice_semiconductor_primitives.va deriv_reads value P13b: the spice primitive is a stub on the new side
+verilog-a/annex_d_standard_definitions/electrical_definitions.va deriv_reads value P13c: crossed (old 0x3, new 0x5), Jacobians agree
+verilog-a/annex_d_standard_definitions/literal_electrical_disciplines.va deriv_reads value P13c: old over-declares, Jacobians agree
+verilog-a/annex_d_standard_definitions/nature_attribute_defaults.va deriv_reads value P13c: old over-declares, Jacobians agree
+verilog-a/annex_g_change_history/generate_replaced_by_analog_for.va jac_pattern value P13c: old counts a structurally zero partial
+verilog-a/ch01_intro/kpl_loop.va deriv_reads value P13c: old over-declares, Jacobians agree
+verilog-a/ch03_data_types/analog_primitive_port_discipline.va deriv_reads value P13c: old over-declares, Jacobians agree
+verilog-a/ch03_data_types/compatible_flow_units.va deriv_reads value P13c: old over-declares, Jacobians agree
+verilog-a/ch04_expressions/custom_discipline_access.va deriv_reads value P13c: old over-declares, Jacobians agree
+verilog-a/ch04_expressions/greater_equal.va jac_pattern value P13c: old counts a structurally zero partial
+verilog-a/ch04_expressions/greater_than.va jac_pattern value P13c: old counts a structurally zero partial
+verilog-a/ch04_expressions/less_equal.va jac_pattern value P13c: old counts a structurally zero partial
+verilog-a/ch04_expressions/less_than.va jac_pattern value P13c: old counts a structurally zero partial
+verilog-a/ch04_expressions/logical_and.va jac_pattern value P13c: old counts a structurally zero partial
+verilog-a/ch04_expressions/logical_equal.va jac_pattern value P13c: old counts a structurally zero partial
+verilog-a/ch04_expressions/logical_not.va jac_pattern value P13c: old counts a structurally zero partial
+verilog-a/ch04_expressions/logical_or.va jac_pattern value P13c: old counts a structurally zero partial
+verilog-a/ch04_expressions/logical_unequal.va jac_pattern value P13c: old counts a structurally zero partial
+verilog-a/ch04_expressions/modulo_integer_dynamic_nonzero.va jac_pattern value P13c: old counts a structurally zero partial
+verilog-a/ch04_expressions/modulo_integer_dynamic_zero.va jac_pattern value P13c: old counts a structurally zero partial
+verilog-a/ch04_expressions/port_access.va deriv_reads value P13c: old over-declares, Jacobians agree
+verilog-a/ch04_expressions/relational_logical.va jac_pattern value P13c: old counts a structurally zero partial
+verilog-a/ch04_expressions/transition.va jac_pattern value P13c: old counts a structurally zero partial
+verilog-a/ch05_analog_behavior/two_named_branches.va deriv_reads value P13c: old over-declares, Jacobians agree
+verilog-a/ch06_hierarchy/compatible_port_disciplines_share_potential.va deriv_reads value P13c: old over-declares, Jacobians agree
+verilog-a/ch06_hierarchy/ordered_port_binding.va deriv_reads value P13c: old over-declares, Jacobians agree
+verilog-a/ch06_hierarchy/vector_ports_range_equal.va deriv_reads value P13c: old over-declares, Jacobians agree
+verilog-a/ch10_directives/warning_macro_statement_use.va deriv_reads value P13c: old over-declares, Jacobians agree
+verilog-ams/ch05_analog_behavior/absdelta_samples_analog_changes.va deriv_reads value P13c: old over-declares, Jacobians agree
+verilog-ams/ch07_mixed_signal/absdelta_samples_an_analog_signal.va deriv_reads value P13c: old over-declares, Jacobians agree
+verilog-ams/ch07_mixed_signal/digital_value_has_zero_derivative.va q_site_pattern value P13b: 1 site old, 2 new
+verilog-ams/ch11_vpi/port_node_objects.va deriv_reads value P13c: old over-declares, Jacobians agree
+verilog-a/ch03_data_types/spice_nodeset_cubic.va deriv_reads value P13c: old over-declares (V(p,n), which only the CHECK print reads); the Jacobians agree and checkAffine passes

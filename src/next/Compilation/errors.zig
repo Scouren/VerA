@@ -12,6 +12,7 @@
 //! - `pub fn bundle(comp: *Compilation) Allocator.Error!Diag`
 //! - `pub fn sources(comp: *Compilation) Allocator.Error![]const Diag.Source`
 //! - `pub fn relocate(out: vams.Preprocessor.Output, start: u32, end: u32) Diag.Loc`
+//! - `pub fn airLoc(comp: *Compilation, an: *const sema.Sema.Analysis, i: Air.Inst.Index) Diag.Loc`
 //! - `pub fn instLoc(out: vams.Preprocessor.Output, u: *const Compilation.Unit, src: Inst.Ref) Diag.Loc`
 
 const std = @import("std");
@@ -116,6 +117,13 @@ pub fn relocate(out: vams.Preprocessor.Output, start: u32, end: u32) Diag.Loc {
     const from = source(out, s.file, s.offset);
     const to = source(out, s.file, s.offset +| (@max(start, end) - start));
     return .{ .file = @fromBackingInt(@backingInt(s.file)), .start = from, .end = @max(from, to) };
+}
+
+/// Where Air instruction `i`'s diagnostic points: the expression Sema
+/// lowered it from (`Analysis.srcs`), or `.none`.
+pub fn airLoc(comp: *Compilation, an: *const sema.Sema.Analysis, i: @import("air").Inst.Index) Diag.Loc {
+    const at = an.srcs[@backingInt(i)];
+    return if (at.src == .none) .none else instLoc(comp.pp.output(), &comp.units.items[@backingInt(at.file)], at.src);
 }
 
 /// Where Vir instruction `src` of unit `u` was written, as the old

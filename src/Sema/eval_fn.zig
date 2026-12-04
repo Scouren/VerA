@@ -7,11 +7,13 @@
 //!
 //! Contents:
 //! - `pub fn sysCall(env: *Env, call: Inst.SysCall) Allocator.Error!?Const`
+//! - `pub fn givenArgWidth(env: *Env, r: Inst.Ref) Allocator.Error!?u32`
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const vams = @import("vams");
 const fold = @import("std_kernels").fold;
+const InternPool = @import("intern_pool");
 const Zcu = @import("../Zcu.zig");
 const eval = @import("eval.zig");
 const sign = @import("sign.zig");
@@ -36,7 +38,10 @@ pub fn sysCall(env: *Env, call: Inst.SysCall) Allocator.Error!?Const {
         // D1-G: the argument's own IEEE 1364-2005 §5.4.1 self-determined
         // width, not a flat 32 bits (`clog2_unsigned_width.va`'s
         // `4'hf + 4'h1`, self-determined at 4 bits, discards the carry).
-        const width = sign.clog2Width(env.vir, args[0]) orelse 32;
+        // §12.2: a bare overridden parameter is as wide as its given value's expression.
+        // ponytail: a bare parameter name only; an expression over an
+        // overridden parameter reads the Vir default's width.
+        const width = givenWidth(env, args[0], vals[0]) orelse sign.clog2Width(env.vir, args[0]) orelse 32;
         return .{ .int = fold.clog2(vals[0].asIntExact() orelse return null, width) };
     }
     // §4.2.1.1 / §9.11: `$rtoi` truncates toward zero into §3.2's
@@ -52,4 +57,47 @@ pub fn sysCall(env: *Env, call: Inst.SysCall) Allocator.Error!?Const {
     }
     const f = fold.MathFn.fromName(if (std.mem.eql(u8, name, "log10")) "log" else name) orelse return null;
     return fold.math(f, vals[0..args.len]);
+}
+
+/// `$clog2`'s argument `r`'s width when it is a bare parameter the
+/// instance gave a value (`givenWidth`) or a bare `reg` (IEEE 1364-2005
+/// §12.2/§5.4.1: its declared range, folded in the instance; the old
+/// `nameWidthFor`), for the run-time call too (`syscall.zig`); null
+/// otherwise. `sign.nameWidth` has no instance to fold `[BITS-1:0]` in.
+pub fn givenArgWidth(env: *Env, r: Inst.Ref) Allocator.Error!?u32 {
+    if (try regWidth(env, r)) |w| return w;
+    const v = (try env.ref(r)) orelse return null;
+    return givenWidth(env, r, v);
+}
+
+/// A bare `reg`'s width: its range's, 1 without one.
+fn regWidth(env: *Env, r: Inst.Ref) Allocator.Error!?u32 {
+    const i = r.toIndex() orelse return null;
+    if (env.vir.instructions.items(.tag)[@backingInt(i)] != .decl_ref) return null;
+    const d = env.vir.instructions.items(.data)[@backingInt(i)].decl_tok.decl;
+    if (env.vir.instructions.items(.tag)[@backingInt(d)] != .variable) return null;
+    const v = env.vir.extraData(Inst.Variable, env.vir.instructions.items(.data)[@backingInt(d)].pl_node.payload_index);
+    if (v.flags.storage != .reg) return null;
+    const range = env.vir.body(v.range);
+    if (range.len == 0) return 1;
+    const bin = env.vir.extraData(Inst.Bin, env.vir.instructions.items(.data)[@backingInt(range[range.len - 1])].pl_node.payload_index);
+    const msb = ((try env.ref(bin.lhs)) orelse return null).asIntExact() orelse return null;
+    const lsb = ((try env.ref(bin.rhs)) orelse return null).asIntExact() orelse return null;
+    return std.math.cast(u32, @abs(@as(i128, msb) - lsb) + 1);
+}
+
+/// The width of the instance's value of the parameter `r` names, when `r`
+/// is a bare name the instance gave a value: its expression's
+/// (`given_width`, during the walk), else (after it, `given_flags`) 64
+/// bits when the value needs them, else 32 (`format.zig`'s `untypedSize`).
+fn givenWidth(env: *Env, r: Inst.Ref, value: Const) ?u32 {
+    const i = r.toIndex() orelse return null;
+    if (env.vir.instructions.items(.tag)[@backingInt(i)] != .decl_ref) return null;
+    const d = env.vir.instructions.items(.data)[@backingInt(i)].decl_tok.decl;
+    if (env.given_width.get(d)) |w| return w;
+    if (env.given_flags == .none) return null;
+    const k = env.positions.get(d) orelse return null;
+    if (env.ip.indexToKey(env.given_flags).aggregate.elems[k] != InternPool.Index.one) return null;
+    const n = value.asIntExact() orelse return null;
+    return if (std.math.cast(i32, n) != null or std.math.cast(u32, n) != null) 32 else 64;
 }

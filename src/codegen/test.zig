@@ -30,6 +30,11 @@ fn emit(gpa: std.mem.Allocator, comptime body: []const u8) !codegen.Result {
 /// `emit`, with the units versioned by `Air.Float`'s verdict over
 /// `codegen.floatRoots` when `strict` is false.
 fn emitWith(gpa: std.mem.Allocator, comptime body: []const u8, strict: bool) !codegen.Result {
+    return emitOpts(gpa, body, .{ .strict = strict });
+}
+
+/// `emit` with `options` (`strict` false versions the units).
+fn emitOpts(gpa: std.mem.Allocator, comptime body: []const u8, options: codegen.Options) !codegen.Result {
     const src: [:0]const u8 = prelude ++ body;
     var ast = try vams.Ast.parse(gpa, src, .{});
     defer ast.deinit(gpa);
@@ -54,7 +59,7 @@ fn emitWith(gpa: std.mem.Allocator, comptime body: []const u8, strict: bool) !co
     defer wip.deinit();
     var f = try Air.Float.analyze(gpa, a.air, &zcu.intern_pool, .{ .params = params, .roots = roots }, &wip);
     defer f.deinit(gpa);
-    return codegen.generate(gpa, .zig, .{ .air = &a.air, .ip = &zcu.intern_pool, .device = &a.device, .verdict = &f.verdict }, .{ .strict = strict });
+    return codegen.generate(gpa, .zig, .{ .air = &a.air, .ip = &zcu.intern_pool, .device = &a.device, .verdict = &f.verdict }, options);
 }
 
 /// Fails unless `text` parses as a Zig file and passes `std.zig.AstGen`:
@@ -109,6 +114,46 @@ test "a diode and its junction charge: the device parses and imports its kernels
     try std.testing.expect(std.mem.find(u8, text, "fn zLog10") == null);
 }
 
+test "§9.4/§9.5 a printing device performs its tasks: prints, severities, a monitor, file I/O" {
+    // The shapes `--display=emit` writes (the old device's: `cg_display.zig`,
+    // `cg_file_io.zig`); what they print is held by `diff-comp` and
+    // tests/host/emit_print_host.zig. Each source passes AstGen.
+    const gpa = std.testing.allocator;
+    inline for (.{
+        // §4.7.2.3 strings a function wrote, printed under `%s`
+        // (ch04_expressions/function_string_output_starts_empty.va).
+        \\module d(a); inout a; electrical a;
+        \\  analog function real relabel; input kind; output label, spare; string kind, label, spare;
+        \\    begin label = kind; relabel = 1.0; end
+        \\  endfunction
+        \\  analog function string blank; input x; real x; begin end endfunction
+        \\  string label, spare, b; real r;
+        \\  analog begin
+        \\    spare = "stale"; r = relabel("x", label, spare); b = blank(1.0);
+        \\    $strobe("label=%s spare=[%s] blank=[%s]", label, spare, b);
+        \\    I(a) <+ r * V(a);
+        \\  end
+        \\endmodule
+        ,
+        \\module d(a); inout a; electrical a; integer fd, c; string line;
+        \\  analog begin
+        \\    @(initial_step) fd = $fopen("x", "r");
+        \\    c = $fgets(line, fd);
+        \\    $fdisplay(fd, "%d %s", c, line);
+        \\    $debug("d=%g", V(a)); $warning("w"); $monitor("%g", V(a));
+        \\    if (V(a) > 1) $finish(2);
+        \\    I(a) <+ c * V(a);
+        \\  end
+        \\endmodule
+    }) |src| {
+        var r = try emitOpts(gpa, src, .{ .strict = true, .display = .emit });
+        defer r.deinit(gpa);
+        if (r == .fail) std.debug.print("{s}\n", .{r.fail.msg});
+        try expectAstGen(gpa, r.ok.text);
+        try std.testing.expect(std.mem.find(u8, r.ok.text, "pub fn display(") != null);
+    }
+}
+
 test "a construct the backend refuses fails with its reason, never writes a device" {
     // §4.5.11 a filter whose denominator is identically zero is refused (`ops/filter.zig`).
     const gpa = std.testing.allocator;
@@ -123,7 +168,7 @@ test "a construct the backend refuses fails with its reason, never writes a devi
     );
     defer r.deinit(gpa);
     try std.testing.expect(r == .fail);
-    try std.testing.expect(std.mem.find(u8, r.fail, "denominator") != null);
+    try std.testing.expect(std.mem.find(u8, r.fail.msg, "denominator") != null);
 }
 
 test "D1 a probe read through a comparison keeps its lane" {
@@ -136,6 +181,114 @@ test "D1 a probe read through a comparison keeps its lane" {
     );
     defer r.deinit(gpa);
     try std.testing.expect(std.mem.find(u8, r.ok.text, "pub const deriv_reads: u64 = 0x3;") != null);
+}
+
+test "D6 $vera_reject_step: updateState asks the host to reject the step" {
+    // Oracle: the old backend's state.zig (`request_reject_at` when the
+    // retry time is before this transient point); lib/contract/sim_state.zig.
+    const gpa = std.testing.allocator;
+    var r = try emit(gpa,
+        \\module d(p, n); inout p, n; electrical p, n;
+        \\  analog begin I(p, n) <+ V(p, n); if ($abstime > 1.5) $vera_reject_step(1.5); end
+        \\endmodule
+    );
+    defer r.deinit(gpa);
+    try expectAstGen(gpa, r.ok.text);
+    try std.testing.expect(std.mem.find(u8, r.ok.text, "return .{ .request_reject_at = m.reject_step.val() };") != null);
+}
+
+test "D2 the tables a host reads: u_abstol, u_nodeset, q_lte, decl_meta" {
+    // Oracle: the old backend's text for the same source (codegen/device
+    // unknowns.zig, dispatch_q.zig), by hand: p's nature says 1e-3; the
+    // flow unknown of branch (q, n) Current's 1e-12; ddt's own 1e-9; q's
+    // nodeset 2.75; the second charge site out of the LTE check; p's desc.
+    const gpa = std.testing.allocator;
+    var r = try emit(gpa,
+        \\nature V3; access = VV; units = "V"; abstol = 1e-3; endnature
+        \\discipline e3; potential V3; flow Current; enddiscipline
+        \\module d(p, n); (* desc = "input" *) inout p, n; e3 p; electrical n; electrical q = 2.75;
+        \\  real x;
+        \\  analog begin
+        \\    x = ddt(V(n), 1e-9);
+        \\    I(p, n) <+ VV(p) + ddt(V(n)) + x;
+        \\    (* vera_lte = 0 *) I(n) <+ ddt(V(n));
+        \\    V(q, n) <+ 1.0;
+        \\  end
+        \\endmodule
+    );
+    defer r.deinit(gpa);
+    try expectAstGen(gpa, r.ok.text);
+    const t = r.ok.text;
+    try std.testing.expect(std.mem.find(u8, t, "pub const u_abstol = [n_u]f64{ 1e-3, 1e-6, 1e-6, 1e-9, 1e-12, };") != null);
+    try std.testing.expect(std.mem.find(u8, t, "pub const u_nodeset = [n_u]?f64{ null, null, 2.75e0, null, null, };") != null);
+    try std.testing.expect(std.mem.find(u8, t, "pub const q_lte = [n_q]bool{ true, true, false, };") != null);
+    try std.testing.expect(std.mem.find(u8, t, ".{ .kind = .net, .name = \"p\", .desc = \"input\" },\n    .{ .kind = .net, .name = \"n\", .desc = \"input\" },") != null);
+}
+
+test "D7 §3.4.7 an aliasparam is a card field that writes its original" {
+    // Oracle: the old backend's text for this source (alias_card_write_
+    // sets_original_given.va's): `trise` a field, `derive` copying it to
+    // `dtemp` and marking `dtemp` given when the card named `trise`.
+    const gpa = std.testing.allocator;
+    var r = try emit(gpa,
+        \\module d(p, n); inout p, n; electrical p, n;
+        \\  parameter real dtemp = 0; aliasparam trise = dtemp;
+        \\  analog I(p, n) <+ dtemp * V(p, n);
+        \\endmodule
+    );
+    defer r.deinit(gpa);
+    try expectAstGen(gpa, r.ok.text);
+    const t = r.ok.text;
+    try std.testing.expect(std.mem.find(u8, t, "    trise: f64 = 0, // §3.4.7 alias of `dtemp`") != null);
+    try std.testing.expect(std.mem.find(u8, t, "pub const given_params = [_][]const u8{ \"dtemp\", \"trise\", };") != null);
+    try std.testing.expect(std.mem.find(u8, t, "    if (model.given__.isSet(1)) {\n        model.dtemp = model.trise;\n        model.given__.set(0);\n    }") != null);
+}
+
+test "D7 §3.4.2 checkRange refuses a card value outside its ranges" {
+    // Oracle: the old backend's text for range_card_value_below_from_
+    // rejected.va's declaration, by hand.
+    const gpa = std.testing.allocator;
+    var r = try emit(gpa,
+        \\module d(p, n); inout p, n; electrical p, n;
+        \\  parameter real r = 1.0 from (0:inf) exclude 2.0;
+        \\  analog I(p, n) <+ V(p, n) / r;
+        \\endmodule
+    );
+    defer r.deinit(gpa);
+    try expectAstGen(gpa, r.ok.text);
+    const t = r.ok.text;
+    try std.testing.expect(std.mem.find(u8, t, "pub fn checkRange(model: *const Model) ?[]const u8 {") != null);
+    try std.testing.expect(std.mem.find(u8, t, "if (!((v > 0e0 and v < @as(f64, @bitCast(@as(u64, 0x7ff0000000000000))))) or (v >= 2e0 and v <= 2e0)) return \"r\";") != null);
+}
+
+test "D4 a laplace filter's slot is in ac_dyn_slots, and acDyn evaluates it" {
+    // Oracle: the old backend's text for laplace_ac_response.va's `I(a)`
+    // row, by hand: row a (1) column in (0) of n_u = 2 is slot 2.
+    const gpa = std.testing.allocator;
+    var r = try emit(gpa,
+        \\module d(in, a); inout in, a; electrical in, a;
+        \\  analog I(a) <+ laplace_nd(V(in), '{1.0}, '{1.0, 1e-7});
+        \\endmodule
+    );
+    defer r.deinit(gpa);
+    try expectAstGen(gpa, r.ok.text);
+    try std.testing.expect(std.mem.find(u8, r.ok.text, "pub const ac_dyn_slots = [_]u32{ 2, };") != null);
+    try std.testing.expect(std.mem.find(u8, r.ok.text, "pub fn acDyn(comptime Fw: type,") != null);
+}
+
+test "C2 a filter root with no conjugate is refused as E0540 at the call" {
+    // Oracle: the old backend's `call_operator.zig` (`abort(.E0540, ...)`),
+    // LRM §4.5.11 "If a root is complex, its conjugate shall also be present".
+    const gpa = std.testing.allocator;
+    var r = try emit(gpa,
+        \\module d(p, n); inout p, n; electrical p, n;
+        \\  analog I(p, n) <+ laplace_zp(V(p, n), '{-1.0, 0.0}, '{-1.0, 1.0});
+        \\endmodule
+    );
+    defer r.deinit(gpa);
+    try std.testing.expect(r == .fail);
+    try std.testing.expectEqual(vams.Diag.Code.E0540, r.fail.code.?);
+    try std.testing.expect(r.fail.inst != null);
 }
 
 test "a print's operands are dead in the residual and live in `say`" {
@@ -733,4 +886,29 @@ test "§5.6.5 collapsible zero-short switch branch emits collapse hooks and spli
     defer xsteered.deinit(gpa);
     try expectAstGen(gpa, xsteered.ok.text);
     try std.testing.expect(std.mem.find(u8, xsteered.ok.text, "pub fn collapse(") == null);
+}
+
+test "§3.2 a string written before every read under card-fixed control is not held" {
+    // fgets_line_over_4096.va: `line` is written by `$fgets` before its
+    // one read on every evaluation, so no evaluation can observe a held
+    // value (`Air.Setup.pruneHeld`, the old `prove.held.prune`): it is a
+    // local, not a `ZStrHeldN` field on `Instance`.
+    const gpa = std.testing.allocator;
+    var r = try emit(gpa,
+        \\module d(a, c);
+        \\  inout a, c;
+        \\  electrical a, c;
+        \\  integer fd, n, same;
+        \\  string line;
+        \\  analog begin
+        \\    @(initial_step) fd = $fopen("t.dat", "r");
+        \\    n = $fgets(line, fd);
+        \\    same = (line == "ab\n");
+        \\    I(a, c) <+ same * V(a, c);
+        \\  end
+        \\endmodule
+    );
+    defer r.deinit(gpa);
+    try expectAstGen(gpa, r.ok.text);
+    try std.testing.expect(std.mem.find(u8, r.ok.text, "line__held") == null);
 }

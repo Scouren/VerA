@@ -18,8 +18,8 @@
 //! Contents:
 //! - `pub const zig`: the Zig backend; `pub const bench`: the analog testbench backend; `pub const digital_next`: the `.v` backends; `pub const rtlil`: the RTLIL backend; `pub const examples`: hand-built devices (test support)
 //! - `pub const Backend = enum { zig }`
-//! - `pub const Input = struct`, `pub const Options = struct`
-//! - `pub const Result = union(enum) { ok: link.Output, fail: []u8 }`, `Result.deinit`
+//! - `pub const Input = struct`, `pub const Options = struct`, `pub const Display = enum { record, drop, emit }`
+//! - `pub const Result = union(enum) { ok: link.Output, fail: Failure }`, `Result.deinit`, `pub const Failure`
 //! - `pub fn generate(gpa: Allocator, backend: Backend, in: Input, options: Options) Allocator.Error!Result`
 //! - `pub fn floatRoots(arena: Allocator, air: *const Air, device: *const Air.Device) Allocator.Error![]Air.Float.Root`
 
@@ -29,6 +29,7 @@ const Allocator = std.mem.Allocator;
 const Air = @import("air");
 const InternPool = @import("intern_pool");
 const link = @import("link");
+const Diag = @import("vams").Diag;
 /// The Zig backend.
 pub const zig = @import("codegen/zig.zig");
 /// Hand-built devices for shapes Sema does not lower yet (test support).
@@ -58,22 +59,41 @@ pub const Options = struct {
     /// Every unit strict, whatever the verdict: the oracle's bit-identity
     /// mode (docs/rewrite/codegen.md, oracle step 3).
     strict: bool = false,
+    /// §9.4 what becomes of the display tasks.
+    display: Display = .record,
+    /// `--jac-f32`: the device declares that its derivative half may be f32.
+    jac_f32: bool = false,
+    /// `--jac-f32-host`: and that a host should take it on its CPU path too.
+    jac_f32_host: bool = false,
 };
+
+/// §9.4's modes: the device's `say` records the prints, nothing does, or
+/// the device performs them itself (`display`).
+pub const Display = enum { record, drop, emit };
 
 /// A device's text, or why the backend cannot write it yet. Both payloads
 /// are the `gpa`'s passed to `generate`; free with `deinit`.
 pub const Result = union(enum) {
     ok: link.Output,
-    fail: []u8,
+    fail: Failure,
 
     /// Frees the payload.
     pub fn deinit(r: *Result, gpa: Allocator) void {
         switch (r.*) {
             .ok => |o| gpa.free(o.text),
-            .fail => |m| gpa.free(m),
+            .fail => |f| gpa.free(f.msg),
         }
         r.* = undefined;
     }
+};
+
+/// Why the backend refused: its words, and, for a refusal the catalogue
+/// names, the code and the instruction it is about (`Analysis.srcs`
+/// locates it).
+pub const Failure = struct {
+    msg: []u8,
+    code: ?Diag.Code = null,
+    inst: ?Air.Inst.Index = null,
 };
 
 /// Writes `in`'s device with `backend`.

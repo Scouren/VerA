@@ -17,7 +17,9 @@
 //! - `pub fn noise(s: *Sema, b: *Block, tag: SysFn.Tag, args: []const Inst.Ref, src: Inst.Ref) Allocator.Error!Value`
 //! - `pub fn vectorArg(s: *Sema, b: *Block, r: Inst.Ref, out: *std.ArrayList(Ref)) Allocator.Error!bool`
 //! - `pub fn checkPlace(s: *Sema, b: *Block, tag: SysFn.Tag, src: Inst.Ref) Allocator.Error!bool`
-//! - `pub fn isStatic(s: *const Sema, r: Air.Inst.Ref, depth: u32) bool`
+//! - `pub fn isStatic(s: *const Sema, r: Air.Inst.Ref, depth: u32) bool`, `pub fn isParamStatic`
+//! - `pub fn siteLte(s: *Sema, b: *Block, src: Inst.Ref) Allocator.Error!bool`
+//! - `pub fn lteOf(s: *Sema, b: *Block, attrs: Vir.List(Inst.Attr), src: Inst.Ref) Allocator.Error!?bool`
 //! - `pub fn interp(s: *Sema, b: *Block, attrs: Vir.List(Inst.Attr), src: Inst.Ref) Allocator.Error!?bool`
 //! - `pub fn abstolArg(s: *Sema, b: *Block, tag: SysFn.Tag, a: Inst.Ref, src: Inst.Ref) Allocator.Error!?Air.Inst.Ref`
 
@@ -67,14 +69,25 @@ pub fn lower(s: *Sema, b: *Block, tag: SysFn.Tag, args: []const Inst.Ref, src: I
     var vals: std.ArrayList(Ref) = .empty;
     for (args, 0..) |a, k| {
         if (a == .none) {
-            if (k == 1 and (tag == .laplace_zp or tag == .laplace_np or tag == .zi_zp or tag == .zi_np)) {
+            // §4.5.11 "The zeros argument may be represented as a null argument".
+            if (k == 1 and (tag == .laplace_zp or tag == .laplace_zd or tag == .zi_zp or tag == .zi_zd)) {
                 try vals.append(s.arena, .fromIntern(.zero));
                 continue;
             }
             try s.fail(.E0505, file, src, "`{t}()`", .{tag});
             return expr.poison;
         }
-        if (coef and (k == 1 or k == 2)) if (try vectorArg(s, b, a, &vals)) continue;
+        if (coef and (k == 1 or k == 2)) {
+            // A.8.2 a coefficient is an array, a part of one or an
+            // assignment pattern (E0572).
+            const vtag = b.unit.vir.instructions.items(.tag)[@backingInt(a.toIndex() orelse return refuseScalar(s, b, tag, k, src))];
+            if (vtag == .concat or vtag == .replicate) {
+                try s.fail(.E0572, file, a, "`{t}()` argument {d} is a concatenation `{{...}}`: write the assignment pattern `'{{...}}`", .{ tag, k + 1 });
+                return expr.poison;
+            }
+            if (try vectorArg(s, b, a, &vals)) continue;
+            if (vtag != .elem) return refuseScalar(s, b, tag, k, a);
+        }
         if (abstolSlot(tag) == k) {
             try vals.append(s.arena, (try abstolArg(s, b, tag, a, src)) orelse return expr.poison);
             continue;
@@ -85,8 +98,8 @@ pub fn lower(s: *Sema, b: *Block, tag: SysFn.Tag, args: []const Inst.Ref, src: I
     // §4.5.11/§4.5.12 the cascade's sections (`filter.zig`).
     if (coef) return .{ .ref = try expr.call(s, b, @backingInt(tag), .real, try @import("filter.zig").plan(s, tag, vals.items)), .ty = .real };
     switch (tag) {
-        .ddt => return .{ .ref = try ddt(s, b, vals.items[0]), .ty = .real },
-        .idt => return .{ .ref = try idt(s, b, vals.items), .ty = .real },
+        .ddt => return .{ .ref = try ddt(s, b, vals.items, src), .ty = .real },
+        .idt => return .{ .ref = try idt(s, b, vals.items, src), .ty = .real },
         .transition => {
             try defaultTransition(s, b, src, &vals);
             return .{ .ref = try expr.call(s, b, @backingInt(tag), .real, vals.items), .ty = .real };
@@ -105,6 +118,11 @@ pub fn lower(s: *Sema, b: *Block, tag: SysFn.Tag, args: []const Inst.Ref, src: I
         },
         else => return .{ .ref = try expr.call(s, b, @backingInt(tag), .real, vals.items), .ty = .real },
     }
+}
+
+fn refuseScalar(s: *Sema, b: *Block, tag: SysFn.Tag, k: usize, src: Inst.Ref) Allocator.Error!Value {
+    try s.fail(.E0572, b.unit.file, src, "`{t}()` argument {d} is a scalar", .{ tag, k + 1 });
+    return expr.poison;
 }
 
 /// VerA's `vera_interp` (§2.9) among `attrs`: true for 2 (quadratic), false
@@ -255,6 +273,16 @@ pub fn checkPlace(s: *Sema, b: *Block, tag: SysFn.Tag, src: Inst.Ref) Allocator.
 /// Whether `r` keeps one value through the analysis: a constant, a
 /// parameter, or an operation on such (the old `static.isStaticValue`).
 pub fn isStatic(s: *const Sema, r: Ref, depth: u32) bool {
+    return staticOf(s, r, depth, true);
+}
+
+/// `isStatic` without §4.6.1's `analysis()` and §9.19's queries: a value of
+/// constants and parameters only, which elaboration folds.
+pub fn isParamStatic(s: *const Sema, r: Ref, depth: u32) bool {
+    return staticOf(s, r, depth, false);
+}
+
+fn staticOf(s: *const Sema, r: Ref, depth: u32, comptime queries: bool) bool {
     if (r.toInterned() != null) return true;
     const i = r.toIndex() orelse return true;
     if (depth > expr.depth_max) return false;
@@ -265,16 +293,17 @@ pub fn isStatic(s: *const Sema, r: Ref, depth: u32) bool {
         .load => s.static_loads.contains(i),
         .probe, .alloc, .path_prev, .path_acc, .block, .anew, .fload, .iload, .store => false,
         .call => blk: {
+            if (!queries) break :blk false;
             const x = s.air.extra.items[data.ty_pl.payload];
             break :blk x == @backingInt(SysFn.Tag.analysis) or x == @backingInt(SysFn.Tag.@"$param_given") or x == @backingInt(SysFn.Tag.@"$port_connected");
         },
         .select => blk: {
             const bin = s.air.extra.items[data.pl_op.payload..][0..2];
-            break :blk isStatic(s, data.pl_op.operand, depth + 1) and isStatic(s, @fromBackingInt(bin[0]), depth + 1) and isStatic(s, @fromBackingInt(bin[1]), depth + 1);
+            break :blk staticOf(s, data.pl_op.operand, depth + 1, queries) and staticOf(s, @fromBackingInt(bin[0]), depth + 1, queries) and staticOf(s, @fromBackingInt(bin[1]), depth + 1, queries);
         },
         else => switch (Air.tag_info.getPtrConst(tag).class) {
-            .un_op => isStatic(s, data.un_op, depth + 1),
-            .bin_op => isStatic(s, data.bin_op.lhs, depth + 1) and isStatic(s, data.bin_op.rhs, depth + 1),
+            .un_op => staticOf(s, data.un_op, depth + 1, queries),
+            .bin_op => staticOf(s, data.bin_op.lhs, depth + 1, queries) and staticOf(s, data.bin_op.rhs, depth + 1, queries),
             .pl_op, .ty_pl, .ty, .ty_index, .br, .repeat => false,
         },
     };
@@ -344,25 +373,26 @@ fn ddx(s: *Sema, b: *Block, args: []const Inst.Ref, src: Inst.Ref) Allocator.Err
     return .{ .ref = if (t.neg) try expr.unOp(s, b, .fneg, d) else d, .ty = .real };
 }
 
-/// §4.5.3 `ddt(x)` outside a contribution's linear spine.
-fn ddt(s: *Sema, b: *Block, x: Ref) Allocator.Error!Ref {
-    const n = try opNode(s, b, "ddt");
+/// §4.5.3 `ddt(x[, abstol])` outside a contribution's linear spine.
+fn ddt(s: *Sema, b: *Block, vals: []const Ref, src: Inst.Ref) Allocator.Error!Ref {
+    const x = vals[0];
+    const n = try opNode(s, b, "ddt", if (vals.len > 1) vals[1] else null);
     const v = try access.probe(s, n);
-    try stampOpRow(s, b, n, v, x, true);
+    try stampOpRow(s, b, n, v, x, true, try siteLte(s, b, src));
     return v;
 }
 
 /// §4.5.4 `idt(x[, ic[, assert[, abstol]]])`.
-fn idt(s: *Sema, b: *Block, vals: []const Ref) Allocator.Error!Ref {
+fn idt(s: *Sema, b: *Block, vals: []const Ref, src: Inst.Ref) Allocator.Error!Ref {
     const x = vals[0];
-    const n = try opNode(s, b, "idt");
+    const n = try opNode(s, b, "idt", if (vals.len > 3) vals[3] else null);
     const v = try access.probe(s, n);
     const ic: ?Ref = if (vals.len > 1) vals[1] else if (!readsUnknown(s, x, 0)) .fromIntern(.zero_real) else null;
     const hold: ?Ref = if (vals.len > 2) try expr.binOp(s, b, .fne, vals[2], .fromIntern(.zero_real)) else null;
     var f = try expr.unOp(s, b, .fneg, x);
     if (hold) |h| f = try select(s, b, h, .fromIntern(.zero_real), f);
     if (ic) |c| f = try select(s, b, try expr.call(s, b, @backingInt(SysFn.Tag.@"op$static"), .integer, &.{}), try expr.binOp(s, b, .fsub, v, c), f);
-    try stampOpRow(s, b, n, f, v, false);
+    try stampOpRow(s, b, n, f, v, false, try siteLte(s, b, src));
     if (hold != null) return expr.call(s, b, @backingInt(SysFn.Tag.@"idt$hold"), .real, &.{ v, ic.?, vals[2] });
     return v;
 }
@@ -396,20 +426,50 @@ fn orWhenZero(s: *Sema, b: *Block, x: Ref, y: Ref) Allocator.Error!Ref {
     return select(s, b, try expr.binOp(s, b, .fne, x, .fromIntern(.zero_real)), x, y);
 }
 
-/// A §4.5.2 operator unknown, `<op>$<k>`.
-fn opNode(s: *Sema, b: *const Block, op: []const u8) Allocator.Error!Node.Index {
+/// A §4.5.2 operator unknown, `<op>$<k>`, its tolerance the call's abstol
+/// argument (`abstolArg`'s constant), else the 1e-6 of an undisciplined net.
+fn opNode(s: *Sema, b: *const Block, op: []const u8, abstol: ?Ref) Allocator.Error!Node.Index {
     const ip = &s.zcu.intern_pool;
     const row: Node.Index = @fromBackingInt(@intCast(s.device.nodes.len));
     const name = try std.fmt.allocPrint(s.arena, "{s}${d}", .{ op, s.op_states });
     s.op_states += 1;
-    try s.device.nodes.append(s.gpa, .{ .name = try ip.getString(s.gpa, name), .kind = .op_state, .of = .none, .discipline = .empty, .instance = decl.rowInstance(b.unit.instance) });
+    const tol: f64 = if (abstol) |a| if (expr.constOf(s, a)) |c| switch (c) {
+        .str => 1e-6, // a string argument names no tolerance
+        else => c.asReal(),
+    } else 1e-6 else 1e-6;
+    try s.device.nodes.append(s.gpa, .{ .name = try ip.getString(s.gpa, name), .kind = .op_state, .of = .none, .discipline = .empty, .instance = decl.rowInstance(b.unit.instance), .abstol = tol });
     return row;
+}
+
+/// Whether the charge site of operator call `src` joins the host's
+/// local-truncation-error check: VerA's `vera_lte` on the call, else on the
+/// nearest enclosing statement (`Block.lte`), else true.
+pub fn siteLte(s: *Sema, b: *Block, src: Inst.Ref) Allocator.Error!bool {
+    const call = src.toIndex() orelse return b.lte orelse true;
+    return (try lteOf(s, b, b.unit.vir.callAttrs(call), src)) orelse b.lte orelse true;
+}
+
+/// VerA's `vera_lte` among `attrs`: no value is true, else the folded
+/// value's truth; null when absent. A value that does not fold is E0523.
+pub fn lteOf(s: *Sema, b: *Block, attrs: Vir.List(Inst.Attr), src: Inst.Ref) Allocator.Error!?bool {
+    const vir = b.unit.vir;
+    var out: ?bool = null;
+    for (vir.list(Inst.Attr, attrs)) |a| if (std.mem.eql(u8, vir.string(a.name), "vera_lte")) {
+        out = true;
+        if (a.value.len == 0) continue;
+        const c = (try decl.foldBody(s, b.unit, a.value)) orelse {
+            try s.fail(.E0523, b.unit.file, src, "", .{});
+            continue;
+        };
+        out = c.isTrue();
+    };
+    return out;
 }
 
 /// The old `reactive.stampOpRow`: the operator unknown's own row, a flow
 /// contribution on (`n`, ground) whose resistive part is `f` (the unknown
 /// itself before the operator runs) and whose charge is `q`.
-fn stampOpRow(s: *Sema, b: *Block, n: Node.Index, f: Ref, q: Ref, q_neg: bool) Allocator.Error!void {
+fn stampOpRow(s: *Sema, b: *Block, n: Node.Index, f: Ref, q: Ref, q_neg: bool, lte: bool) Allocator.Error!void {
     // W0650's headline points at the operator call being lowered
     // (`expr.lower` sets `expr_src` for it): the old `idt`/`ddt` token.
     const row = try contrib.rowOf(s, b, .{ .access = .flow, .branch = .unnamed, .hi = n, .lo = .ground, .neg = false }, s.expr_src);
@@ -424,7 +484,7 @@ fn stampOpRow(s: *Sema, b: *Block, n: Node.Index, f: Ref, q: Ref, q_neg: bool) A
     try s.react_written.put(s.arena, row, {});
     const site = try decl.addAlloc(s, .real);
     _ = try s.addInst(b, .{ .tag = .assign, .data = .{ .bin_op = .{ .lhs = .fromIndex(site), .rhs = q } } });
-    try s.device.charge_sites.append(s.gpa, .{ .contrib = row, .sign = if (q_neg) -1.0 else 1.0, .slot = site });
+    try s.device.charge_sites.append(s.gpa, .{ .contrib = row, .sign = if (q_neg) -1.0 else 1.0, .slot = site, .lte = lte });
 }
 
 /// §4.5.5-§4.5.10 the control arguments' bounds, judged when they fold

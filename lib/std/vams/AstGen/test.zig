@@ -87,7 +87,7 @@ test "a local name resolves to its declaration; another file's name stays a stri
         \\  })
         \\}, body={
         \\  %1 = io(name="p", prev=none, flags=.{dir=.inout, net=.none, storage=.none, signed=false, header=false}, discipline="", range={}, dims={}, init={}, defaults=[], attrs=[])
-        \\  %2 = net(name="p", prev=%1, flags=.{net=.none, signed=false, vectored=false, scalared=false}, discipline="electrical", strength="", range={}, dims={}, delay=.{body={}, values=[]}, init={}, defaults=[], attrs=[])
+        \\  %2 = net(name="p", prev=%1, flags=.{net=.none, signed=false, vectored=false, scalared=false, out_of_context=false}, discipline="electrical", strength="", range={}, dims={}, delay=.{body={}, values=[]}, init={}, defaults=[], attrs=[])
         \\  %11 = analog(body={
         \\    %6 = str_ref("V")
         \\    %7 = decl_ref(%1)
@@ -238,4 +238,19 @@ test "IEEE 1364-2005 §12.3.3 one direction declaration covers every port refere
     try expectCodes("module m(a, a); input a; endmodule", &.{});
     try expectCodes("module m({c, d}, .e(f)); input [1:0] c, d; output [3:0] f; endmodule", &.{});
     try expectCodes("module m(a, a); endmodule", &.{ .E0376, .E0376 });
+}
+
+test "Annex F.2.1 a dotted net declaration is out of context; an escaped name holding a `.` is not" {
+    const gpa = std.testing.allocator;
+    var vir = try gen("module m; electrical u.w; electrical \\u.v ; endmodule");
+    defer vir.deinit(gpa);
+    var seen: u32 = 0;
+    for (vir.instructions.items(.tag), vir.instructions.items(.data)) |t, d| {
+        if (t != .net) continue;
+        const n = vir.extraData(Vir.Inst.Net, d.pl_node.payload_index);
+        const name = vir.string(n.name);
+        try std.testing.expectEqual(std.mem.eql(u8, name, "u.w"), n.flags.out_of_context);
+        seen += 1;
+    }
+    try std.testing.expectEqual(@as(u32, 2), seen);
 }

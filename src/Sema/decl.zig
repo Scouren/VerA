@@ -24,7 +24,8 @@
 //! - `pub fn rowInstance(i: Zcu.Instance.Index) Device.Instance`
 //! - `pub fn nameOf(vir: *const Vir, i: Inst.Index) Vir.String`
 //! - `pub fn envOf(s: *Sema, unit: *Unit) Allocator.Error!eval.Env`
-//! - `pub fn eachItem(s: *Sema, unit: *Unit, env: *eval.Env, body: Vir.Body, visitor: anytype, depth: u32) Allocator.Error!void`
+//! - `pub const Report = enum(u1)`
+//! - `pub fn eachItem(s: *Sema, unit: *Unit, env: *eval.Env, body: Vir.Body, visitor: anytype, report: Report, depth: u32) Allocator.Error!void`
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -107,11 +108,13 @@ pub fn run(s: *Sema) Allocator.Error![]const Air.Inst.Index {
     try net.ports(s, &s.units.items[0]);
     s.device.num_ports = @intCast(s.device.nodes.len);
     for (s.units.items) |*u| try net.nets(s, u);
+    for (s.units.items) |*u| try net.implicitNets(s, u);
     for (s.units.items[1..]) |*u| try portbind.bindChildren(s, u);
     try net.signalFlowPorts(s);
     try portbind.bindBridges(s);
     for (s.units.items) |*u| try param.declare(s, u);
-    for (s.units.items) |*u| try discrete.declare(s, u);
+    for (std.enums.values(discrete.Kind)) |k| for (s.units.items) |*u| try discrete.declare(s, u, k);
+    try param.mfactorAlias(s, &s.units.items[0]);
     for (s.units.items[1..]) |*u| try @import("derive.zig").child(s, u);
     for (s.units.items) |*u| try @import("branch.zig").declare(s, u);
     for (s.units.items) |*u| try held.mark(s, u);
@@ -122,13 +125,11 @@ pub fn run(s: *Sema) Allocator.Error![]const Air.Inst.Index {
     var main: Block = .{ .parent = null, .unit = &s.units.items[0] };
     // (D2-I) §5.4.2.2 a parent reads a child's flow after its contribution,
     // and an inserted connect module's upper connection can be the top's own
-    // net (§7.8.2's merged node): every placed instance lowers in source
-    // order (unchanged: `units`'s depth-first preorder), then every inserted
-    // connect instance (`instances.src == .none`) in insertion order (the
-    // same table order, restricted to them, already groups a parent's
-    // bridges together), then the top lowers last.
-    for (s.units.items[1..]) |*u| if (zcu.instances.items(.src)[@backingInt(u.instance)] != .none) try lowerUnit(s, &main, u, 0);
-    for (s.units.items) |*u| if (!u.lowered and u.instance != s.units.items[0].instance) try lowerUnit(s, &main, u, 0);
+    // net (§7.8.2's merged node): every instance under the top lowers in
+    // `units`'s depth-first preorder (an inserted connect instance after its
+    // siblings' subtrees, `connect.preorder`), then the top lowers last. The
+    // old flattener's order: a node's contributions sum in it, bit for bit.
+    for (s.units.items[1..]) |*u| try lowerUnit(s, &main, u, 0);
     try lowerUnit(s, &main, &s.units.items[0], 0);
     try @import("timer.zig").finish(s, &main);
     try syscall.finishDisplays(s, &main);
@@ -139,6 +140,10 @@ pub fn run(s: *Sema) Allocator.Error![]const Air.Inst.Index {
     for (c.items(.hi), c.items(.lo), c.items(.access), c.items(.kind), c.items(.flow)) |hi, lo, access, kind, *flow| {
         flow.* = if (access == .potential or kind == .indirect) s.flow_rows.get(.{ hi, lo }) orelse .none else .none;
     }
+    // The tables a host reads by name: every node row exists now.
+    try net.tolerances(s);
+    try net.nodesets(s);
+    try @import("attr.zig").declMeta(s);
     assert(zcu.instances.len >= s.units.items.len);
     return finish(s, main.insts.items);
 }
@@ -293,13 +298,21 @@ pub fn envOf(s: *Sema, unit: *Unit) Allocator.Error!eval.Env {
     errdefer env.deinit();
     if (builtin.mode == .debug) try checkLayout(s, unit, &env, elems);
     env.hier = zcu.instances.items(.hier)[@backingInt(unit.instance)];
+    env.given_flags = zcu.instances.items(.given)[@backingInt(unit.instance)];
     return env;
 }
+
+/// Whether `eachItem` reports a generate scheme it cannot follow (§6.6):
+/// the lowering walk reports, once per unit; every other walk of the same
+/// body is silent.
+pub const Report = enum(u1) { silent, report };
 
 /// Calls `visitor.item(s, unit, i)` on each item of `body` in source order, with
 /// generate schemes (§6.6) evaluated under `env` and unrolled, their
 /// genvars bound in `env` and `unit.binds` while their bodies are visited.
-pub fn eachItem(s: *Sema, unit: *Unit, env: *eval.Env, body: Vir.Body, visitor: anytype, depth: u32) Allocator.Error!void {
+/// A scheme that is not a constant expression is skipped (reported under
+/// `.report`: E0428, and the loop rules E0417-E0420, E0486).
+pub fn eachItem(s: *Sema, unit: *Unit, env: *eval.Env, body: Vir.Body, visitor: anytype, report: Report, depth: u32) Allocator.Error!void {
     const vir = unit.vir;
     if (depth > gen_depth_max) return;
     for (vir.body(body)) |i| switch (vir.instructions.items(.tag)[@backingInt(i)]) {
@@ -317,16 +330,22 @@ pub fn eachItem(s: *Sema, unit: *Unit, env: *eval.Env, body: Vir.Body, visitor: 
             else
                 vir.string(gb.name);
             s.gen_path = if (outer_path.len == 0) seg else try std.fmt.allocPrint(s.arena, "{s}.{s}", .{ outer_path, seg });
-            try eachItem(s, unit, env, gb.body, visitor, depth + 1);
+            try eachItem(s, unit, env, gb.body, visitor, report, depth + 1);
         },
         .gen_if => {
             const g = payloadOf(vir, Inst.GenIf, i);
-            const c = (try env.body(g.cond)) orelse continue;
-            try eachItem(s, unit, env, if (c.isTrue()) g.then else g.@"else", visitor, depth + 1);
+            const c = (try env.body(g.cond)) orelse {
+                try nonConstantScheme(s, unit, i, report);
+                continue;
+            };
+            try eachItem(s, unit, env, if (c.isTrue()) g.then else g.@"else", visitor, report, depth + 1);
         },
         .gen_case => {
             const g = payloadOf(vir, Inst.GenCase, i);
-            const operand = (try env.body(g.operand)) orelse continue;
+            const operand = (try env.body(g.operand)) orelse {
+                try nonConstantScheme(s, unit, i, report);
+                continue;
+            };
             var arm_body: ?Vir.Body = null;
             for (vir.list(Inst.Arm, g.arms)) |arm| {
                 if (arm.flags.default and arm_body == null) arm_body = arm.body;
@@ -340,35 +359,105 @@ pub fn eachItem(s: *Sema, unit: *Unit, env: *eval.Env, body: Vir.Body, visitor: 
                 } else continue;
                 break;
             }
-            if (arm_body) |ab| try eachItem(s, unit, env, ab, visitor, depth + 1);
+            if (arm_body) |ab| try eachItem(s, unit, env, ab, visitor, report, depth + 1);
         },
-        .gen_for => {
-            const g = payloadOf(vir, Inst.GenFor, i);
-            const init = lastStore(vir, g.init) orelse continue;
-            const step = lastStore(vir, g.step) orelse continue;
-            const gvi = init.lhs.toIndex() orelse continue;
-            if (vir.instructions.items(.tag)[@backingInt(gvi)] != .decl_ref) continue;
-            const gv = canonical(vir, vir.instructions.items(.data)[@backingInt(gvi)].decl_tok.decl);
-            var v = ((try env.ref(init.rhs)) orelse continue).asIntExact() orelse continue;
-            defer _ = env.genvars.remove(gv);
-            defer _ = unit.binds.remove(gv);
-            const outer_iter = s.gen_iter;
-            defer s.gen_iter = outer_iter;
-            for (0..gen_loop_max) |_| {
-                try env.genvars.put(s.gpa, gv, v);
-                try unit.binds.put(s.arena, gv, .{ .constant = try intern(s, .{ .int = v }) });
-                const c = (try env.body(g.cond)) orelse break;
-                if (!c.isTrue()) break;
-                s.gen_iter = v;
-                try eachItem(s, unit, env, g.body, visitor, depth + 1);
-                v = ((try env.ref(step.rhs)) orelse break).asIntExact() orelse break;
-            }
-        },
+        .gen_for => try genFor(s, unit, env, i, visitor, report, depth),
         else => try visitor.item(s, unit, i),
     };
 }
 
 // ---- private ----
+
+/// §6.6 "All expressions in generate schemes shall be constant
+/// expressions": an if or case scheme that does not fold (E0428).
+fn nonConstantScheme(s: *Sema, unit: *Unit, i: Inst.Index, report: Report) Allocator.Error!void {
+    assert(@backingInt(i) < unit.vir.instructions.len);
+    assert(unit.vir.instructions.items(.tag)[@backingInt(i)] != .gen_for);
+    if (report == .report) try s.failRule(.{ .help = "a generate scheme may read parameters and genvars, not variables" }, .E0428, unit.file, i.toRef(), "", .{});
+}
+
+/// The declaration a `decl_ref` operand names (`canonical`), or null.
+fn refDecl(vir: *const Vir, r: Inst.Ref) ?Inst.Index {
+    const i = r.toIndex() orelse return null;
+    if (vir.instructions.items(.tag)[@backingInt(i)] != .decl_ref) return null;
+    return canonical(vir, vir.instructions.items(.data)[@backingInt(i)].decl_tok.decl);
+}
+
+/// §6.6.1 a loop generate scheme `i` (the old `analog/loop.zig`
+/// `tryUnrollFor`): both assignments to one genvar (E0419), an
+/// initialization that folds (E0417, E0486 for an x or z), a scheme that
+/// ends (E0420, judged before any body is visited), a condition (E0418)
+/// and an iteration (E0419, E0486) that fold. Each failure ends the scheme;
+/// only `.report` names it.
+fn genFor(s: *Sema, unit: *Unit, env: *eval.Env, i: Inst.Index, visitor: anytype, report: Report, depth: u32) Allocator.Error!void {
+    const vir = unit.vir;
+    const file = unit.file;
+    const loud = report == .report;
+    const g = payloadOf(vir, Inst.GenFor, i);
+    const init = lastStore(vir, g.init) orelse return;
+    const step = lastStore(vir, g.step) orelse return;
+    const gv = refDecl(vir, init.lhs) orelse return;
+    const name = vir.string(nameOf(vir, gv));
+    // The old side's place for E0417-E0420: the condition's operator.
+    const conds = vir.body(g.cond);
+    const cond: Inst.Ref = if (conds.len != 0) conds[conds.len - 1].toRef() else i.toRef();
+    const stepped = refDecl(vir, step.lhs);
+    if (stepped == null or stepped.? != gv) {
+        const other = if (stepped) |d| vir.string(nameOf(vir, d)) else "";
+        if (loud) try s.fail(.E0419, file, step.lhs, "the iteration assigns `{s}`, and the initialization the genvar `{s}`: both shall assign the same genvar", .{ other, name });
+        return;
+    }
+    // An enclosing scheme's value of the same genvar is no initial value.
+    _ = env.genvars.remove(gv);
+    _ = unit.binds.remove(gv);
+    defer _ = env.genvars.remove(gv);
+    defer _ = unit.binds.remove(gv);
+    const genfor = @import("genfor.zig");
+    const start = if (genfor.hasUnknown(vir, init.rhs, 0)) null else if (try env.ref(init.rhs)) |c| c.asIntExact() else null;
+    if (start == null) {
+        if (!loud) return;
+        if (genfor.hasUnknown(vir, init.rhs, 0)) return s.fail(.E0486, file, init.rhs, "the initialization sets the genvar `{s}`", .{name});
+        return s.fail(.E0417, file, cond, "initial value of `{s}`", .{name});
+    }
+    const step_x = genfor.hasUnknown(vir, step.rhs, 0);
+    // §6.6.1 a scheme that never ends is refused before any body is visited.
+    var seen: std.AutoHashMapUnmanaged(i64, void) = .empty;
+    defer seen.deinit(s.gpa);
+    var v = start.?;
+    for (0..gen_loop_max) |_| {
+        try bindGenvar(s, unit, env, gv, v);
+        const c = (try env.body(g.cond)) orelse break;
+        if (!c.isTrue()) break;
+        if ((try seen.getOrPut(s.gpa, v)).found_existing) {
+            if (loud) try s.fail(.E0420, file, cond, "`{s}` repeats the value {d}, so the loop never ends", .{ name, v });
+            return;
+        }
+        v = (if (step_x) null else if (try env.ref(step.rhs)) |n| n.asIntExact() else null) orelse break;
+    }
+    const outer_iter = s.gen_iter;
+    defer s.gen_iter = outer_iter;
+    v = start.?;
+    for (0..gen_loop_max) |_| {
+        try bindGenvar(s, unit, env, gv, v);
+        const c = (try env.body(g.cond)) orelse {
+            if (loud) try s.fail(.E0418, file, cond, "", .{});
+            return;
+        };
+        if (!c.isTrue()) return;
+        s.gen_iter = v;
+        try eachItem(s, unit, env, g.body, visitor, report, depth + 1);
+        v = (if (step_x) null else if (try env.ref(step.rhs)) |n| n.asIntExact() else null) orelse {
+            if (!loud) return;
+            if (step_x) return s.fail(.E0486, file, step.rhs, "the iteration sets the genvar `{s}`", .{name});
+            return s.fail(.E0419, file, cond, "", .{});
+        };
+    }
+}
+
+fn bindGenvar(s: *Sema, unit: *Unit, env: *eval.Env, gv: Inst.Index, v: i64) Allocator.Error!void {
+    try env.genvars.put(s.gpa, gv, v);
+    try unit.binds.put(s.arena, gv, .{ .constant = try intern(s, .{ .int = v }) });
+}
 
 /// Debug's oracle for `Unit.layout` and `Unit.values`: the environment
 /// built afresh from the module's bodies, as every fold built it before
@@ -441,7 +530,10 @@ fn errorGuard(s: *Sema, b: *Block) Allocator.Error!void {
     const flag = try s.addInst(b, .{ .tag = .load, .data = .{ .un_op = s.init_error } });
     var then_b = b.child();
     then_b.conditional += 1;
-    const call = try @import("expr.zig").call(s, &then_b, @backingInt(vams.SysFn.Tag.@"$fatal"), null, &.{});
+    const call = try @import("expr.zig").call(s, &then_b, @backingInt(vams.SysFn.Tag.@"$fatal"), null, &.{
+        .fromIntern(try intern(s, .{ .int = 1 })),
+        .fromIntern(try intern(s, .{ .str = "an $error in analog initial: the simulation does not proceed past initialization" })),
+    });
     try s.device.displays.append(s.gpa, .{ .name = try s.zcu.intern_pool.getString(s.gpa, "$fatal"), .call = call.toIndex().?, .file = .empty, .line = 0 });
     var else_b = b.child();
     try control.ifElse(s, b, flag, &then_b, &else_b);
@@ -457,7 +549,7 @@ fn lowerUnit(s: *Sema, main: *Block, u: *Unit, depth: u32) Allocator.Error!void 
     main.unit = u;
     var env = try envOf(s, u);
     defer env.deinit();
-    try eachItem(s, u, &env, u.module.body, Lowering{ .main = main }, depth);
+    try eachItem(s, u, &env, u.module.body, Lowering{ .main = main }, .report, depth);
     try @import("simprobe.zig").statements(s, main, u);
 }
 

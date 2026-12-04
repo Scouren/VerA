@@ -91,7 +91,13 @@ pub fn contribute(s: *Sema, b: *Block, x: Inst.Bin, src: Inst.Ref) Allocator.Err
     const outer_src = s.expr_src;
     s.expr_src = src;
     defer s.expr_src = outer_src;
+    try zeroTransitionZFilter(s, b, x.rhs);
     try reactive.split(s, b, x.rhs, false, &split);
+    const finite = @import("finite.zig");
+    const non_finite = if (split.resist) |v| try finite.check(s, b, v, x.lhs) else false;
+    if (!non_finite) if (split.react) |q| {
+        _ = try finite.check(s, b, q, x.lhs);
+    };
     if (split.react != null) try s.react_written.put(s.arena, row, {});
     const slots = s.device.contributions.get(@backingInt(row));
     // §6.3.6 "All contributions to a branch flow quantity in the analog
@@ -108,7 +114,7 @@ pub fn contribute(s: *Sema, b: *Block, x: Inst.Bin, src: Inst.Ref) Allocator.Err
     for (split.sites.items) |site| {
         const slot = try decl.addAlloc(s, .real);
         _ = try s.addInst(b, .{ .tag = .assign, .data = .{ .bin_op = .{ .lhs = .fromIndex(slot), .rhs = try mfactor.scaled(s, b, site.charge, m, false) } } });
-        try s.device.charge_sites.append(s.gpa, .{ .contrib = row, .sign = if (site.negate != t.neg) -1.0 else 1.0, .slot = slot });
+        try s.device.charge_sites.append(s.gpa, .{ .contrib = row, .sign = if (site.negate != t.neg) -1.0 else 1.0, .slot = slot, .lte = site.lte });
     }
     _ = try s.addInst(b, .{ .tag = .assign, .data = .{ .bin_op = .{ .lhs = .fromIndex(slots.wrote), .rhs = .fromIntern(.one_real) } } });
 }
@@ -142,6 +148,21 @@ pub fn rowOf(s: *Sema, b: *const Block, t: Target, src: Inst.Ref) Allocator.Erro
 }
 
 // ---- private ----
+
+/// §4.5.12 "a Z-filter with zero (0) transition time shall not be directly
+/// assigned to a branch" (E0518; the contribution is still lowered).
+fn zeroTransitionZFilter(s: *Sema, b: *Block, rhs: Inst.Ref) Allocator.Error!void {
+    const vir = b.unit.vir;
+    const i = rhs.toIndex() orelse return;
+    if (vir.instructions.items(.tag)[@backingInt(i)] != .call_sys) return;
+    const c = decl.payloadOf(vir, Inst.SysCall, i);
+    if (!std.mem.startsWith(u8, vir.string(c.name), "zi_")) return;
+    const args = vir.list(Inst.Ref, c.args);
+    if (args.len < 5 or args[4] == .none) return;
+    const tau = (try decl.foldRef(s, b.unit, args[4])) orelse return;
+    if (tau == .str or tau.asReal() != 0.0) return;
+    try s.failRule(.{ .help = "read it into a variable first, then contribute the variable" }, .E0518, b.unit.file, rhs, "a Z-filter with zero (0) transition time shall not be directly assigned to a branch", .{});
+}
 
 /// §6.3.6 (C-P9's neighbour): "The first example, badres, misuses the
 /// $mfactor such that the contributed current would be multiplied by

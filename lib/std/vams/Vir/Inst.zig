@@ -340,7 +340,10 @@ pub const Io = extern struct {
 pub const Net = extern struct {
     name: String,
     prev: Ref,
-    flags: packed struct(u32) { net: NetKind, signed: bool, vectored: bool, scalared: bool, _: u24 = 0 },
+    /// `out_of_context`: Annex F.2.1 step 3, the name is a hierarchical
+    /// path (`u.w`, `$root.top.u.q`): the declaration gives a segment below
+    /// a discipline and declares no net here.
+    flags: packed struct(u32) { net: NetKind, signed: bool, vectored: bool, scalared: bool, out_of_context: bool = false, _: u23 = 0 },
     discipline: String,
     strength: String,
     range: Body,
@@ -391,7 +394,13 @@ pub const ValueRange = extern struct {
 pub const Aliasparam = extern struct { name: String, prev: Ref, target: String, original: Ref };
 
 /// A genvar or event.
-pub const Name = extern struct { name: String, prev: Ref, dims: Body };
+pub const Name = extern struct {
+    name: String,
+    prev: Ref,
+    dims: Body,
+    /// The §2.9 attribute specs prefixing the declaration.
+    attrs: List(Attr) = .empty,
+};
 
 /// §3.12 `branch (hi, lo) name [range]`.
 pub const Branch = extern struct { name: String, prev: Ref, range: Body, hi: Body, lo: Body };

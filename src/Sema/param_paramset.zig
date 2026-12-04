@@ -1,8 +1,9 @@
 //! §6.4.1 a paramset instance's own parameters (the old flattener's
-//! paramset rows): the selected paramset's declarations, folded at its
-//! level, in; local rows `u.<paramset>.<name>` with their ranges out,
-//! ahead of the module's, each read by an `arg` in the prologue, and the
-//! paramset's scope bound to them.
+//! paramset rows): each chain level's paramset declarations, folded at its
+//! level, in (`Zcu.ps_levels`, near to far); local rows
+//! `u.<paramset>.<name>` with their ranges, then the level's §9.18 system
+//! aliases, out, ahead of the module's, each read by an `arg` in the
+//! prologue, and each level's scope bound to them (the old `cloneParams`).
 //! Cites: VAMS-2023 §3.4.2, §6.4.1.
 //!
 //! Contents:
@@ -22,17 +23,32 @@ const Inst = Vir.Inst;
 const Device = Air.Device;
 const Unit = Sema.Unit;
 
-/// §6.4.1 a paramset instance's own parameters (the selected paramset's,
-/// folded at its level): local rows `u.<paramset>.<name>` with their
-/// ranges, ahead of the module's, as the old flattener names them. No
-/// statement of the module reads one.
+/// §6.4.1 a paramset instance's own parameters, level by level near to
+/// far (each folded at its level): local rows `u.<paramset>.<name>` with
+/// their ranges, then `u.<paramset>.<alias>` per §9.18 system alias, ahead
+/// of the module's, as the old flattener names them. No statement of the
+/// module reads one. `unit.paramset` is the first level's scope.
 pub fn rows(s: *Sema, unit: *Unit) Allocator.Error!void {
     const zcu = s.zcu;
+    const levels = zcu.ps_levels.slice();
+    for (levels.items(.instance), levels.items(.paramset), levels.items(.params), levels.items(.hier)) |inst, ps, own, hier| {
+        if (inst != unit.instance or own == .none) continue;
+        const scope = try level(s, unit, ps, own);
+        if (unit.paramset == null) unit.paramset = scope;
+        unit.paramset_last = scope;
+        const vir = zcu.fileVir(ps.file);
+        const prefix = try std.fmt.allocPrint(s.arena, "{s}{s}.", .{ unit.prefix, vir.string(zcu.declRow(ps).name) });
+        try @import("param.zig").levelAliases(s, scope, decl.payloadOf(vir, Inst.Paramset, zcu.declRow(ps).inst).body, prefix, hier);
+    }
+}
+
+// ---- private ----
+
+/// One level's parameter rows, bound in a new scope for paramset `ps`,
+/// which it returns.
+fn level(s: *Sema, unit: *Unit, ps: Zcu.Decl, own: InternPool.Index) Allocator.Error!*Unit {
+    const zcu = s.zcu;
     const ip = &zcu.intern_pool;
-    const k = @backingInt(unit.instance);
-    const ps = zcu.instances.items(.paramset)[k];
-    const own = zcu.instances.items(.paramset_params)[k];
-    if (std.meta.eql(ps, Zcu.Decl.none) or own == .none) return;
     const vir = zcu.fileVir(ps.file);
     const row = zcu.declRow(ps);
     const decl_ps = decl.payloadOf(vir, Inst.Paramset, row.inst);
@@ -40,7 +56,6 @@ pub fn rows(s: *Sema, unit: *Unit) Allocator.Error!void {
     // The paramset's scope: its own declarations bound to their rows.
     const scope = try s.arena.create(Unit);
     scope.* = .{ .instance = unit.instance, .file = ps.file, .vir = vir, .module = unit.module, .prefix = unit.prefix, .owner = unit };
-    unit.paramset = scope;
     var env: eval.Env = try .init(s.gpa, s.arena, ip, vir, &.{});
     defer env.deinit();
     var at: usize = 0;
@@ -69,6 +84,7 @@ pub fn rows(s: *Sema, unit: *Unit) Allocator.Error!void {
         }
         const value: InternPool.Index = if (at < values.len) values[at] else .undef;
         const r: Device.Param.Index = @fromBackingInt(@intCast(s.device.params.len));
+        if (p.flags.storage == .integer) try s.int32_rows.put(s.arena, r, {});
         try s.device.params.append(s.gpa, .{
             .name = try ip.getString(s.gpa, try std.fmt.allocPrint(s.arena, "{s}{s}.{s}", .{ unit.prefix, vir.string(row.name), vir.string(p.name) })),
             .ty = if (ty != .unspecified) ty else switch (ip.indexToKey(value)) {
@@ -94,9 +110,8 @@ pub fn rows(s: *Sema, unit: *Unit) Allocator.Error!void {
         try s.param_args.append(s.arena, .{ .ref = .fromIndex(arg), .ty = vty });
         try scope.binds.put(s.arena, decl.canonical(vir, i), .{ .param = r });
     }
+    return scope;
 }
-
-// ---- private ----
 
 /// A range bound of the paramset's file when it reads no name.
 fn boundIn(env: *eval.Env, vir: *const Vir, b: Vir.Body) Allocator.Error!?f64 {

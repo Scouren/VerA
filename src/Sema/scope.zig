@@ -57,12 +57,12 @@ pub fn run(s: *Sema, file: Zcu.File.Index) Allocator.Error!void {
                 },
                 .net => net: {
                     const n = payloadOf(vir, Inst.Net, i);
+                    // An out-of-context declaration names another scope's net (resolve.zig).
+                    if (n.flags.out_of_context) continue;
                     break :net .{ n.name, n.discipline, n.flags.net == .ground };
                 },
                 else => continue, // else: only net and port declarations declare a discipline
             };
-            // An out-of-context declaration names another scope's net (resolve.zig).
-            if (std.mem.findAny(u8, vir.string(name), ".$") != null) continue;
             const key: Key = .{ .module = @intCast(k), .name = name };
             try nets.put(s.arena, i, key);
             if (ground) try grounds.put(s.arena, key, {});

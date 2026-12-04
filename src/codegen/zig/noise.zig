@@ -126,14 +126,19 @@ pub fn plan(dg: *DeclGen) Error!void {
     @memset(any_reach, false);
     var noise_rows: std.ArrayList(Row) = .empty;
     var ac_rows: std.ArrayList(Row) = .empty;
-    for (d.noise.items(.call), d.noise.items(.kind), 0..) |call, kind, gi| {
-        const reach = try reachOf(dg.arena, dg.air.*, call);
-        for (any_reach, reach) |*a, r| a.* = a.* or r;
-        for (d.contributions.items(.resist), 0..) |slot, k| {
-            if (!dg.live.assigned[@backingInt(slot)]) continue;
+    const reaches = try dg.arena.alloc([]const bool, d.noise.len);
+    for (d.noise.items(.call), reaches) |call, *reach| {
+        reach.* = try reachOf(dg.arena, dg.air.*, call);
+        for (any_reach, reach.*) |*a, r| a.* = a.* or r;
+    }
+    // Contribution order first, then source order: the old `plan/noise.zig`'s
+    // row order, which `noise_gens` indices name.
+    for (d.contributions.items(.resist), 0..) |slot, k| {
+        if (!dg.live.assigned[@backingInt(slot)]) continue;
+        const c = d.contributions.get(k);
+        const p = placeOf(dg, @intCast(k), c) orelse continue;
+        for (d.noise.items(.kind), reaches, 0..) |kind, reach, gi| {
             if (!reach[@backingInt(slot)]) continue;
-            const c = d.contributions.get(k);
-            const p = placeOf(dg, @intCast(k), c) orelse continue;
             const row: Row = .{ .gen = @intCast(gi), .contrib = @intCast(k), .row = p.row, .col = p.col, .neg = c.access == .potential };
             if (kind == .ac_stim) try ac_rows.append(dg.arena, row) else try noise_rows.append(dg.arena, row);
         }
@@ -314,6 +319,15 @@ pub fn genTables(dg: *DeclGen, w: *std.Io.Writer) Error!void {
     if (hasCardKnots(dg)) try genNoiseTablePoints(dg, w);
 
     try dg.print(w, "\n/// §4.6.4 the noise generators `noisePsd` prices.\npub const noise_gens = [_]contract.NoiseGen(Self){{\n", .{});
+    // §4.6.4.6 a row's `source` (its correlation identity) numbers the
+    // sources in the order the rows first use them (the old numbering).
+    const ordinal = try dg.arena.alloc(?u16, d.noise.len);
+    @memset(ordinal, null);
+    var next: u16 = 0;
+    for (dg.noise_rows) |r| if (ordinal[r.gen] == null) {
+        ordinal[r.gen] = next;
+        next += 1;
+    };
     for (dg.noise_rows) |r| {
         const kind = switch (d.noise.items(.kind)[r.gen]) {
             .thermal => "thermal",
@@ -322,7 +336,7 @@ pub fn genTables(dg: *DeclGen, w: *std.Io.Writer) Error!void {
             .ac_stim => unreachable, // `plan` never routes `ac_stim` here
         };
         const name = dg.ip.stringToSlice(d.noise.items(.name)[r.gen]);
-        try dg.print(w, "    .{{ .row = {d}, .col = {d}, .kind = .{s}, .source = {d}, .table = ", .{ r.row, r.col, kind, r.gen });
+        try dg.print(w, "    .{{ .row = {d}, .col = {d}, .kind = .{s}, .source = {d}, .table = ", .{ r.row, r.col, kind, ordinal[r.gen].? });
         if (dg.noise_table_idx[r.gen]) |ti| try dg.print(w, "{d}", .{ti}) else try dg.print(w, "null", .{});
         try dg.print(w, ", .name = \"{f}\" }},\n", .{std.zig.fmtString(name)});
     }

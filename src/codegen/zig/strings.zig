@@ -506,7 +506,9 @@ fn conv(f: *Function, fmt: *std.ArrayList(u8), ops: *std.ArrayList(Op), v: Ref, 
         },
         'b', 'o', 'h', 'x' => {
             try spell(a, fmt, .{ .flags = spec.flags & (zc.zc_zero | zc.zc_left), .width = spec.width }, false, lower);
-            try ops.append(a, .{ .ref = v, .how = .int, .bits = bits, .width = spec.width });
+            // IEEE 1364-2005 §2.7, §17.1.1.3: a string is a vector of
+            // 8-bit ASCII; the kernel reads a `[]const u8` as its bytes.
+            try ops.append(a, .{ .ref = v, .how = if (kind == .str) .str else .int, .bits = bits, .width = spec.width });
         },
         'c' => {
             try spell(a, fmt, .{ .flags = spec.flags & zc.zc_left, .width = spec.width }, false, 'c');
@@ -518,7 +520,7 @@ fn conv(f: *Function, fmt: *std.ArrayList(u8), ops: *std.ArrayList(Op), v: Ref, 
         },
         'd' => {
             try spell(a, fmt, .{ .flags = spec.flags, .width = spec.width }, false, 'd');
-            try ops.append(a, .{ .ref = v, .how = .int, .width = spec.width });
+            try ops.append(a, .{ .ref = v, .how = if (kind == .str) .str else .int, .width = spec.width });
         },
         0 => switch (kind) {
             .str => {

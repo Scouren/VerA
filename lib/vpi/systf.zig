@@ -6,7 +6,7 @@
 //! Contents:
 //! - `pub const Registry` (`empty`)
 //! - `pub fn live(index: u32, gen: u32) bool`
-//! - `pub fn buildCalls() void`, `pub fn activeCall() ?Table.Obj`, `pub fn activeAnalog() ?Table.Obj`, `pub fn userSystfOf(o: Table.Obj) ?abi.vpiHandle`
+//! - `pub fn buildCalls() void`, `pub fn activeCall() ?Table.Obj`, `pub fn activeAnalog() ?Table.Obj`, `pub fn userSystfOf(o: Table.Obj) ?abi.vpiHandle`, `pub fn callValue`, `pub fn putResult`
 //! - `pub fn reset() void`
 //! - `pub fn vpi_register_systf`
 //! - `pub fn vpi_get_systf_info`
@@ -47,6 +47,21 @@ pub fn activeCall() ?Table.Obj {
 /// The analog call row whose calltf is running, or null (V9d).
 pub fn activeAnalog() ?Table.Obj {
     return null;
+}
+
+/// The returned value a call row reads while its calltf runs, or null (V4).
+pub fn callValue(o: Table.Obj, a: std.mem.Allocator) ?@import("value.zig").Source {
+    _ = o;
+    _ = a;
+    return null;
+}
+
+/// IEEE 1364-2005 §20.3 a put onto the call whose calltf runs: its
+/// returned value; false when `o` is no such call (V4).
+pub fn putResult(o: Table.Obj, value_p: ?*abi.Value) bool {
+    _ = o;
+    _ = value_p;
+    return false;
 }
 
 /// §11.6.16 a system call row's vpiUserSystf handle, or null (V4).

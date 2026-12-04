@@ -25,7 +25,7 @@
 //! - `pub const handle = @import("handle.zig")`
 //! - `pub const iterate = @import("iterate.zig")`
 //! - `pub const property = @import("property.zig")`
-//! - `pub const value = @import("value.zig")`
+//! - `pub const value = @import("value.zig")`, `pub const value_text`
 //! - `pub const value_put = @import("value_put.zig")`
 //! - `pub const delays = @import("delays.zig")`
 //! - `pub const callback = @import("callback.zig")`
@@ -49,6 +49,8 @@ pub const handle = @import("handle.zig");
 pub const iterate = @import("iterate.zig");
 pub const property = @import("property.zig");
 pub const value = @import("value.zig");
+/// Table 12-4's text, for diff-vpi-value (the new library's oracle).
+pub const value_text = @import("value_text.zig");
 pub const value_put = @import("value_put.zig");
 pub const delays = @import("delays.zig");
 pub const callback = @import("callback.zig");

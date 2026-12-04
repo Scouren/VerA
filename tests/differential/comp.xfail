@@ -1350,7 +1350,6 @@ verilog/18_vcd/dumpports_same_file_rejected.v rw-dlower (run): stderr: line 10: 
 verilog/pli/analog_attributes.c not built: backend vpi
 verilog/pli/argument_handle_delays_evaluation.c not built: backend vpi
 verilog/pli/argument_handle_delays_evaluation.v not built: backend vpi
-verilog/pli/array_object_kinds.c not built: backend vpi
 verilog/pli/attributes.c not built: backend vpi
 verilog/pli/b_G_vpi_user.c not built: backend vpi
 verilog/pli/behaviour.c not built: backend vpi
@@ -1385,5 +1384,3 @@ verilog/pli/vpi_event_handles.c not built: backend vpi
 verilog/pli/vpi_event_handles.v not built: backend vpi
 verilog/pli/vpi_invalid_time_callback.c not built: backend vpi
 verilog/pli/vpi_invalid_time_callback.v not built: backend vpi
-verilog/pli/vpi_value_formats.c not built: backend vpi
-verilog/pli/vpi_value_formats.v not built: backend vpi

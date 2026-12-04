@@ -20,8 +20,18 @@ const std_sim = @import("std_sim");
 const va = @import("va.zig");
 const callback_fire = @import("callback_fire.zig");
 
-/// The run's control state (`session.s.clock`); filled by V3.
-pub const Clock = struct {};
+/// The run's control state (`session.s.clock`).
+pub const Clock = struct {
+    /// The current time in the design's finest ticks.
+    now: u64 = 0,
+    /// Time 0's first step has begun.
+    started: bool = false,
+    /// Inside a cbReadOnlySynch callback: no write, no event (§12.31.2).
+    read_only: bool = false,
+    /// §12.36 vpiReset asked: keep the values (true) or not.
+    reset_request: ?bool = null,
+    resets: u32 = 0,
+};
 
 /// Whether row `index` at generation `gen` is a live handle of this kind
 /// (`Handles.vpi_compare_objects`, `vpi_free_object`). None before the card.

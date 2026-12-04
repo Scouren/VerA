@@ -465,8 +465,7 @@ pub fn store(s: *State, slot: u32, value: Literal) Error!void {
         @memcpy(x, value.unknowns());
     }
     // VAMS §9.22.5 an update need not change the value.
-    if (s.p.driver_updates.len != 0) try driver_access.stored(s, slot, changed);
-    if (!changed) return;
+    if (!changed) return if (s.p.driver_updates.len != 0) driver_access.stored(s, slot, false);
     if (s.p.path_source.len != 0 and s.p.path_source[slot]) {
         s.path_edge[slot] = .{ .time = s.scheduler.now, .before = before_words, .after = .{ v[0], x[0] } };
         s.path_changed[slot] = true;
@@ -475,6 +474,9 @@ pub fn store(s: *State, slot: u32, value: Literal) Error!void {
     if (s.dumped[slot] or s.port_slots[slot]) try vcd.request(s);
     const after = logic.planeBit(v[0], x[0]);
     try wake(s, slot, before, after);
+    // After `wake`: the drivers `slot` feeds are queued first, so a
+    // `driver_update` waiter reads the driver's new state (§9.22.3).
+    if (s.p.driver_updates.len != 0) try driver_access.stored(s, slot, true);
     // §15: a timing check whose event this slot is.
     if (s.p.checks.len != 0) try tchk.changed(s, slot, before, after);
 }

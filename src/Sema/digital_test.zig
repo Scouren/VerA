@@ -841,6 +841,35 @@ test "§9.22.5 driver_update fires on every assignment of a port's reg, a change
     try std.testing.expectEqualStrings("1\n2\n2\n3\n", try transcript(a, &lowered.program));
 }
 
+test "§9.22.5 a driver_update waiter reads the driver's new state, not the one before the update (receiver_value_set_by_connectmodule.va)" {
+    // Oracle: VAMS §9.22.5 "an update is defined as the addition of a new
+    // pending value to the driver" and §9.22.3 `$driver_state` is "the
+    // current state of the driver": with no delay the new value is current
+    // when the waiter runs. o = 1 at 10 gives out = 0; o = 0 at 30, out = 1.
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const lowered = try lowerSource(a, prelude ++
+        \\connectmodule c2e(d, a);
+        \\  input d; output a; ddiscrete d; electrical a;
+        \\  reg out; assign d = out;
+        \\  initial out = 1'b1;
+        \\  always @(driver_update d) out = ($driver_state(d, 0) === 1'b1) ? 1'b0 : 1'b1;
+        \\  analog V(a) <+ 0.0;
+        \\endmodule
+        \\module drv(o); output o; ddiscrete o; reg o;
+        \\  initial begin #10 o = 1'b1; #20 o = 1'b0; end
+        \\endmodule
+        \\module ear(i); input i; ddiscrete i;
+        \\  initial begin #5 $display("%b", i); #15 $display("%b", i); #20 $display("%b", i); end
+        \\endmodule
+        \\module top; electrical n; drv dr(.o(n)); ear e(.i(n)); endmodule
+        \\connectrules r; connect c2e merged inout ddiscrete, inout electrical; endconnectrules
+        \\
+    , true);
+    try std.testing.expectEqualStrings("1\n0\n1\n", try transcript(a, &lowered.program));
+}
+
 test "§12.3.2/§12.3.3 the root's ports for a device host: list-of-ports order, direction, slot, type, range and kind; top_at at `module`" {
     var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena_state.deinit();

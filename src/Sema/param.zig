@@ -10,6 +10,7 @@
 //!
 //! Contents:
 //! - `pub fn declare(s: *Sema, unit: *Sema.Unit) Allocator.Error!void`
+//! - `pub fn addRow`, `pub fn checkRange`, `pub fn declaredType(p: Inst.Param) Device.Param.Type`
 //! - `pub fn mfactorAlias(s: *Sema, unit: *Sema.Unit) Allocator.Error!void`
 //! - `pub fn addAliasRow(s: *Sema, unit: *Sema.Unit, name: []const u8, value: InternPool.Index, local: bool, src: Inst.Ref) Allocator.Error!Device.Param.Index`
 //! - `pub fn levelAliases(s: *Sema, scope: *Sema.Unit, body: Vir.Body, prefix: []const u8, hier: Zcu.Hier) Allocator.Error!void`
@@ -79,12 +80,7 @@ pub fn declare(s: *Sema, unit: *Unit) Allocator.Error!void {
             const cargs = vir.list(Inst.Ref, c.args);
             if (cargs.len == 1 and std.mem.eql(u8, vir.string(c.name), "$clog2")) _ = try @import("sign.zig").clog2Check(s, unit, cargs[0], e.toRef());
         }
-        const ty: Device.Param.Type = switch (p.flags.storage) {
-            .real, .realtime => .real,
-            .integer, .time => .integer,
-            .string => .string,
-            .none, .reg => if (p.range.len != 0) .integer else .unspecified,
-        };
+        const ty = declaredType(p);
         if (p.dims.len != 0) {
             try declareArray(s, unit, i, p, ty, elems[at]);
             continue;
@@ -199,6 +195,17 @@ fn aliasRules(s: *Sema, unit: *Unit, i: Inst.Index) Allocator.Error!void {
     try s.fail(.E0303, unit.file, at, "`{s}`", .{vir.string(a.target)});
 }
 
+/// §3.4.1 a parameter's declared type: its storage, an untyped ranged one
+/// integer, an untyped one its value's (`.unspecified`).
+pub fn declaredType(p: Inst.Param) Device.Param.Type {
+    return switch (p.flags.storage) {
+        .real, .realtime => .real,
+        .integer, .time => .integer,
+        .string => .string,
+        .none, .reg => if (p.range.len != 0) .integer else .unspecified,
+    };
+}
+
 /// §3.4.1 "the type of a string parameter ... is mandatory" (E0346), and
 /// "it shall be an error to assign a numeric value to a parameter declared
 /// as string or to assign a string value to a real parameter" (E0345).
@@ -235,7 +242,7 @@ fn systemAlias(s: *Sema, unit: *Unit, i: Inst.Index, which: AliasKind) Allocator
 /// Appends one card row named `name` (under the unit's prefix) of value
 /// `value`, its ranges, and its `arg` in the prologue; `src` is its
 /// declaration, where a W0650/E06xx culprit message about it points.
-fn addRow(s: *Sema, unit: *Unit, name: []const u8, p: Inst.Param, declared: Device.Param.Type, value: InternPool.Index, src: Inst.Ref) Allocator.Error!Device.Param.Index {
+pub fn addRow(s: *Sema, unit: *Unit, name: []const u8, p: Inst.Param, declared: Device.Param.Type, value: InternPool.Index, src: Inst.Ref) Allocator.Error!Device.Param.Index {
     const ip = &s.zcu.intern_pool;
     // §3.4.1 an untyped parameter takes its value's type; one that does
     // not fold is real (the old `lowerParam`).
@@ -353,7 +360,7 @@ fn asType(s: *Sema, ty: Device.Param.Type, v: InternPool.Index, zero: bool) Allo
 /// whose first bound is not below its second is E0347 ("The first
 /// expression in the range shall be numerically smaller than the second"),
 /// and the value is then not judged.
-fn checkRange(s: *Sema, unit: *Unit, i: Inst.Index, p: Inst.Param, value: InternPool.Index) Allocator.Error!void {
+pub fn checkRange(s: *Sema, unit: *Unit, i: Inst.Index, p: Inst.Param, value: InternPool.Index) Allocator.Error!void {
     const vir = unit.vir;
     const ip = &s.zcu.intern_pool;
     const name = vir.string(p.name);

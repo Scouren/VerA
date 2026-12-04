@@ -371,8 +371,9 @@ fn initialBody(s: *Sema, unit: *Unit, b: Vir.Body, depth: u32) Allocator.Error!v
 /// Whether net `d`'s discipline is of the continuous domain (§3.6.2.2: a
 /// `domain`, else a nature bound); no discipline is discrete.
 fn continuous(s: *Sema, unit: *const Unit, d: Inst.Index) Allocator.Error!bool {
-    const name = decl.payloadOf(unit.vir, Inst.Net, d).discipline;
-    return s.zcu.continuousDiscipline(if (name == .empty) "" else unit.vir.string(name));
+    // The whole declaration chain (`ground g; electrical g;`), not the first.
+    const name = try @import("net.zig").netDiscipline(s, unit, decl.canonical(unit.vir, d));
+    return s.zcu.continuousDiscipline(if (name == .empty) "" else s.zcu.intern_pool.stringToSlice(name));
 }
 
 /// Every variable or net the analog body `b` reads by name: an access

@@ -146,9 +146,23 @@ pub fn checkRedeclared(s: *Sema, unit: *const Unit, i: Inst.Index) Allocator.Err
 pub fn localParam(s: *Sema, unit: *Unit, i: Inst.Index) Allocator.Error!void {
     const vir = unit.vir;
     // A paramset's own parameter is already its card row (param.zig).
-    if (unit.binds.contains(decl.canonical(vir, i))) return;
+    const first = decl.canonical(vir, i);
+    if (unit.binds.contains(first)) return;
     const p = decl.payloadOf(vir, Inst.Param, i);
-    const c = (try decl.foldBody(s, unit, p.value)) orelse return;
+    // A block's own `parameter` is a card row after the module's (the old
+    // side's); a `localparam`, or one of an analog function, is a constant.
+    if (p.flags.kind == .parameter and !p.flags.local and s.inlining.items.len == 0 and s.gen_path.len == 0) {
+        const param = @import("param.zig");
+        const value: InternPool.Index = if (try decl.foldBody(s, unit, p.value)) |c| try decl.intern(s, c) else .undef;
+        const row = try param.addRow(s, unit, vir.string(p.name), p, param.declaredType(p), value, i.toRef());
+        try unit.binds.put(s.arena, first, .{ .param = row });
+        try param.checkRange(s, unit, i, p, value);
+        return;
+    }
+    // The fold sees an enclosing generate loop's genvar (`foldRef`).
+    const body = vir.body(p.value);
+    if (body.len == 0) return;
+    const c = (try decl.foldRef(s, unit, body[body.len - 1].toRef())) orelse return;
     const typed: @import("eval.zig").Const = switch (p.flags.storage) {
         .real, .realtime => .{ .real = c.asReal() },
         .integer, .time => .{ .int = c.asIntExact() orelse return },

@@ -115,6 +115,9 @@ disc_access: std.StringHashMapUnmanaged([2][]const u8) = .empty,
 disciplines_loaded: bool = false,
 /// Access names more than one discipline binds, to different quantities.
 access_both: std.StringHashMapUnmanaged(void) = .empty,
+/// Every nature's `access` name, whether a discipline binds it or not
+/// (access.zig `loadDisciplines`).
+nature_access: std.StringHashMapUnmanaged(void) = .empty,
 /// §9.4.1 the unconditional prints, minted at the end (syscall.zig).
 deferred: std.ArrayList(@import("Sema/syscall.zig").Deferred) = .empty,
 /// §5.10.3.3 the timers whose controls are read again at the end, and the
@@ -256,6 +259,10 @@ pub const Bind = union(enum) {
     slot: Slot,
     /// A §3.12 named branch.
     branch: Air.Device.Branch.Index,
+    /// §3.12 a vector branch or a branch array: `len` rows from `first`
+    /// (the 1-based `Device.Branch.Index`) in `device.branches`, element
+    /// `msb` first.
+    branches: struct { first: u32, len: u32, msb: i64, lsb: i64 },
     /// A §3.12.1 port branch (`branch (<p>) pb;`): its port's node.
     port: Air.Device.Node.Index,
     /// A §6.6.1 genvar's current value, or another name with one constant.

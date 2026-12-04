@@ -18,12 +18,14 @@
 //! - `pub fn inputPortOf(s: *Sema, n: Node.Index) ?[]const u8`
 //! - `pub fn tolerances(s: *Sema) Allocator.Error!void`
 //! - `pub fn nodesets(s: *Sema) Allocator.Error!void`
+//! - `pub fn noImplicitNet(s: *Sema, unit: *const Unit, name: []const u8, src: Inst.Ref) Allocator.Error!void`
 //! - `pub fn netDiscipline(s: *Sema, unit: *const Unit, first: Inst.Index) Allocator.Error!InternPool.String`
 //! - `pub fn internNode(s: *Sema, unit: *const Unit, name: []const u8, discipline: InternPool.String) Allocator.Error!Node.Index`
 //! - `pub fn appendNode(s: *Sema, name: []const u8, kind: Node.Kind, of: Node.Index, discipline: InternPool.String, instance: Air.Device.Instance) Allocator.Error!Node.Index`
 //! - `pub fn vectorRange(s: *Sema, unit: *Unit, first: Inst.Index) Allocator.Error!?[2]i64`
 //! - `pub fn indexedRange(decl_: [2]i64, base: i64, width: i64, down: bool) [2]i64`
 //! - `pub fn partOf(decl_: [2]i64, r: [2]i64) bool`
+//! - `pub fn disciplineOf(unit: *const Unit, first: Inst.Index) Vir.String`, `pub fn ownDiscipline`
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -98,6 +100,11 @@ pub fn nets(s: *Sema, unit: *Unit) Allocator.Error!void {
         if (tag == .net and payloadOf(vir, Inst.Net, i).flags.out_of_context) continue;
         const first = canonical(vir, i);
         if (unit.binds.contains(first) or child_ports.contains(first)) continue;
+        // §3.6.4 a ground node is the analog reference: a discrete net is none.
+        if (isGround(unit, first)) {
+            const d = try netDiscipline(s, unit, first);
+            if (try declaredDiscrete(s, d)) try s.fail(.E0344, unit.file, groundDecl(unit, first).toRef(), "`{s}` is of discipline `{s}`, whose domain is discrete", .{ vir.string(nameOf(vir, first)), s.zcu.intern_pool.stringToSlice(d) });
+        }
         if (std.mem.findScalar(Inst.Index, unit.discrete.items, first) != null) continue;
         if (tag == .io and tags[@backingInt(first)] == .io and !hasNet(unit, first)) continue;
         try declareNet(s, unit, first);
@@ -118,7 +125,12 @@ pub fn implicitNets(s: *Sema, unit: *Unit) Allocator.Error!void {
         for (zcu.ports.items(.actual)[list.start..][0..list.len]) |actual| {
             const a = actual.toIndex() orelse continue;
             if (vir.instructions.items(.tag)[@backingInt(a)] != .str_ref) continue;
-            try internImplicit(s, unit, vir.string(vir.instructions.items(.data)[@backingInt(a)].str_tok.start));
+            const name = vir.string(vir.instructions.items(.data)[@backingInt(a)].str_tok.start);
+            if (unit.module.stamp.flags.nettype == .none) {
+                try noImplicitNet(s, unit, name, actual);
+                continue;
+            }
+            try internImplicit(s, unit, name);
         }
     }
 }
@@ -265,6 +277,7 @@ pub fn nodesets(s: *Sema) Allocator.Error!void {
             if (vir.instructions.items(.tag)[@backingInt(i)] != .net) continue;
             const init = vir.body(payloadOf(vir, Inst.Net, i).init);
             if (init.len == 0) continue;
+            if (!try nodesetRules(s, u, i)) continue;
             var one: [1]Node.Index = undefined;
             const rows: []const Node.Index = switch (u.binds.get(canonical(vir, i)) orelse continue) {
                 .node => |x| blk: {
@@ -284,6 +297,46 @@ pub fn nodesets(s: *Sema) Allocator.Error!void {
             }
         };
     }
+}
+
+/// §3.6.3.2 net `i`'s initializer: on a continuous net (E0366), and a
+/// constant expression (E0365). False after a diagnostic.
+fn nodesetRules(s: *Sema, u: *Unit, i: Inst.Index) Allocator.Error!bool {
+    const vir = u.vir;
+    const n = payloadOf(vir, Inst.Net, i);
+    const name = try std.fmt.allocPrint(s.arena, "{s}{s}", .{ u.prefix, vir.string(n.name) });
+    const d = try netDiscipline(s, u, canonical(vir, i));
+    // A wire of no declared discipline (`wire w = e;`) is IEEE 1364's net
+    // declaration assignment, no nodeset.
+    if (d == .empty or !s.zcu.disciplines.contains(d)) return false;
+    if (try declaredDiscrete(s, d)) {
+        try s.failRule(.{ .note = "a nodeset is an initial guess for a POTENTIAL, and §3.6.2.2 leaves a discrete discipline with no nature to have one" }, .E0366, u.file, i.toRef(), "`{s}` is of discipline `{s}`, whose domain is discrete", .{ name, s.zcu.intern_pool.stringToSlice(d) });
+        return false;
+    }
+    const init = vir.body(n.init);
+    const last = init[init.len - 1];
+    const elems: []const Inst.Ref = if (vir.instructions.items(.tag)[@backingInt(last)] == .pattern) vir.list(Inst.Ref, payloadOf(vir, Inst.Refs, last)) else &.{last.toRef()};
+    for (elems) |e| {
+        if (e == .none or try decl.foldRef(s, u, e) != null) continue;
+        try s.failRule(.{ .note = try std.fmt.allocPrint(s.arena, "§3.6.3.2 gives it to the analog solver as a nodeset value for the potential of `{s}`, which is fixed before the solve starts", .{name}) }, .E0365, u.file, i.toRef(), "the initializer of `{s}` is not a constant expression", .{name});
+        return false;
+    }
+    return true;
+}
+
+/// Whether `d` is a declared discipline (not the tool's `$behavioral` of
+/// an undisciplined wire) whose domain is discrete.
+fn declaredDiscrete(s: *Sema, d: InternPool.String) Allocator.Error!bool {
+    if (d == .empty or !s.zcu.disciplines.contains(d)) return false;
+    return !try s.zcu.continuousDiscipline(s.zcu.intern_pool.stringToSlice(d));
+}
+
+/// IEEE 1364 §19.2 `default_nettype none: `name` would be an implicit net (E0367).
+pub fn noImplicitNet(s: *Sema, unit: *const Unit, name: []const u8, src: Inst.Ref) Allocator.Error!void {
+    try s.failRule(.{
+        .note = "§3.6.5 would make it an implicit net; IEEE 1364 §19.2's `none` is what withdraws that",
+        .help = try std.fmt.allocPrint(s.arena, "declare it — `electrical {s};` — or go back to `default_nettype wire", .{name}),
+    }, .E0367, unit.file, src, "`{s}` was never declared, and `default_nettype none is in force", .{name});
 }
 
 /// §1.3.4 a signal-flow port (its discipline binds one nature) has the
@@ -588,7 +641,15 @@ fn defaultOf(unit: *const Unit, first: Inst.Index) ?Vir.String {
 }
 
 /// The discipline any declaration of `first`'s name in the module gives it.
-fn disciplineOf(unit: *const Unit, first: Inst.Index) Vir.String {
+/// The discipline the module itself gives `first`: declared, else the
+/// `default_discipline` in force; `.empty` for none (no resolution read).
+pub fn ownDiscipline(unit: *const Unit, first: Inst.Index) Vir.String {
+    const d = disciplineOf(unit, first);
+    if (d != .empty) return d;
+    return defaultOf(unit, first) orelse .empty;
+}
+
+pub fn disciplineOf(unit: *const Unit, first: Inst.Index) Vir.String {
     const vir = unit.vir;
     const tags = vir.instructions.items(.tag);
     if (tags[@backingInt(first)] == .net) {
@@ -610,6 +671,16 @@ fn disciplineOf(unit: *const Unit, first: Inst.Index) Vir.String {
         }
     }
     return .empty;
+}
+
+/// The `ground` declaration of `first`'s name (E0344's place), else `first`.
+fn groundDecl(unit: *const Unit, first: Inst.Index) Inst.Index {
+    const vir = unit.vir;
+    for (vir.body(unit.module.body)) |i| {
+        if (vir.instructions.items(.tag)[@backingInt(i)] != .net or canonical(vir, i) != first) continue;
+        if (payloadOf(vir, Inst.Net, i).flags.net == .ground) return i;
+    }
+    return first;
 }
 
 /// §3.6.4 whether any declaration of `first`'s name is `ground`.

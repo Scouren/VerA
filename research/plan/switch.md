@@ -997,11 +997,11 @@ goes when its step passes under `-Dnext`.
 | `timer_host--timer_body_constant_effect_controls` | as timer_body_controls | lowering lane (timer) |
 | `timer_host--timer_body_precomputed_controls` | as timer_body_controls | lowering lane (timer) |
 | `tphist_host--vera_timepoint_held_history` | #82: eval keeps a copy of a cached history on the stack | codegen |
-| `vera-next` ×6 (beh_verilog `tq_chain`, `strongarm`, `async_ctrl`, `attrs`, `rc_charge`, …) | `--emit-verilog` not built (exit 126) | P11 / `--emit-verilog` backend |
+| `vera-next (tq_chain.v)`, `(strongarm.v)`, `(async_ctrl.v)`, `(attrs.v)` | beh_verilog `--emit-verilog` not built (exit 126) | P11 / `--emit-verilog` backend |
 | `vera-next (osdi)` ×4 | `--emit-osdi` not built (`osdi`, and `digital_device` for `v_seconds.v`) | P11 / OSDI and digital-device backends |
 | `vera-next (tb)` ×2 | `--run`/`--emit-exe` W0750 rows: the clk-edge line missing from stderr | exe lane |
 | `vera-next (so)` | `.v --emit-so --contract lib/contract.zig` | P14 |
-| the other `vera-next` rows (×5) | refusal rows whose expected stderr differs (`--emit-zig` E1103/E1104/W1155 wording) | parity statement: the owning backend lane |
+| `vera-next` ×6 unnamed rows | the beh_verilog stdout checks (`rc_charge`, `async_ctrl`, `tq_chain`, `attrs`: not built) and refusal rows; read each in the log | P11 / the owning backend lane |
 
 ### C1. Retire the old-side oracles
 

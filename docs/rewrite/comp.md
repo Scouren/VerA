@@ -76,7 +76,9 @@ debt that the backend agents pay off, not results.
 1. **`zig build diff-comp`** runs every fixture in the corpus with the command
    line its harness uses: the `//!` headers the old `suite`/conformance runner
    reads. Read `tests/suite/*.zig` and the conformance `conform` harness to find
-   it. Run `vera` and `vera-next`, and compare:
+   it. Run `vera` and `vera-next` (the old driver also gets `--unknown-bound=`
+   the new compiler's default probe box, so both W0650 rules read one bound),
+   and compare:
    - the exit code;
    - the full diagnostic stream, byte for byte (codes, locations, text, order);
    - stdout;

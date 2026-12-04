@@ -126,6 +126,18 @@ test "a construct the backend refuses fails with its reason, never writes a devi
     try std.testing.expect(std.mem.find(u8, r.fail, "denominator") != null);
 }
 
+test "D1 a probe read through a comparison keeps its lane" {
+    // Oracle: lib/std/sim/bench/gates.zig `narrowAssert` steps every unknown
+    // outside `deriv_reads` and requires the row to move by `jac_const`
+    // only (none here); the comparison moves the row with no derivative.
+    const gpa = std.testing.allocator;
+    var r = try emit(gpa,
+        \\module d(p, n); inout p, n; electrical p, n; analog I(p, n) <+ (V(p, n) >= 1.0); endmodule
+    );
+    defer r.deinit(gpa);
+    try std.testing.expect(std.mem.find(u8, r.ok.text, "pub const deriv_reads: u64 = 0x3;") != null);
+}
+
 test "a print's operands are dead in the residual and live in `say`" {
     // §9.4 a `$strobe` runs in the display phase, so the value only it
     // reads is not emitted in `core` (Zig refuses an unused local), and

@@ -318,6 +318,18 @@ const case_10 = struct {
         try std.testing.expectEqual(3.0, r.accept(next, 0));
         try std.testing.expectEqual(3 * p, D.pendingBreakpoint(&r.inst, r.time).?);
     }
+
+    test "§5.10.3.3 a body that moves its controls on a point short of the deadline schedules past it (#136)" {
+        var r = Run.init(.{});
+        const p = r.model.period;
+        try std.testing.expectEqual(1.0, r.accept(0, 0));
+        // The second fire, an ulp short of p, makes the grid 0, 1.5p, 3p.
+        try std.testing.expectEqual(2.0, r.accept(std.math.nextAfter(f64, p, 0), 0));
+        try std.testing.expectEqual(1.5 * p, D.pendingBreakpoint(&r.inst, r.time).?);
+        // The deadline that fired early does not fire again at its own time.
+        try std.testing.expectEqual(2.0, r.accept(p, 0));
+        try std.testing.expectEqual(3.0, r.accept(1.5 * p, 0));
+    }
 };
 
 // Compiled only for the variants it applies to: skipped tests fail (tools/zrunner.zig).

@@ -33,6 +33,8 @@
 //! (`comp/memo.zig`, `comp/device.zig`) under the global Zig cache's
 //! `vera-comp-memo/`, each memo within its byte budget;
 //! `-Dcomp-memo=false` or `VERA_COMP_MEMO=0` turns the memos off.
+//! The old driver also gets `--unknown-bound=` the new compiler's default
+//! box (`old_bound_flag`), so both W0650 rules read the same probe bound.
 //! No LRM clause: this checks VerA's rewrite against VerA.
 //!
 //! Contents: tests only.
@@ -56,6 +58,11 @@ const memo = @import("comp/memo.zig");
 /// of the old-side memo's key.
 const vera_build = @import("vera_build");
 const Fixture = fixture.Fixture;
+/// The probe bound the old driver runs at: the new compiler's default box
+/// (`Air.Float.default_unknown_bound`, lib/TODO.md §11.9). `vera` leaves a
+/// probe unbounded unless told, so without it the two W0650 rules read
+/// different inputs (research/plan/diag-text.md Z1).
+const old_bound_flag = std.fmt.comptimePrint("--unknown-bound={d}", .{@import("air").Float.default_unknown_bound});
 
 /// One fixture's outcome.
 const Outcome = union(enum) {
@@ -346,7 +353,12 @@ fn compared(arena: Allocator, s: *Shared, k: u32, f: Fixture, args: []const []co
         if (try judge.compare(arena, new, again, f.lang == .verilog)) |why| return .{ .nondeterministic = why };
     }
     const w_old = try std.fmt.allocPrint(arena, "{s}/{d}-o", .{ s.work, k });
-    var old = try oldRun(arena, s, args, w_old, exec);
+    // A fixture that sets its own bound keeps it (none does today).
+    const own_bound = for (args) |a| {
+        if (std.mem.startsWith(u8, a, "--unknown-bound=")) break true;
+    } else false;
+    const old_args = if (f.lang == .verilog or own_bound) args else try std.mem.concat(arena, []const u8, &.{ &.{old_bound_flag}, args });
+    var old = try oldRun(arena, s, old_args, w_old, exec);
     // Paths under the fixture root read the same on both sides; the
     // reasons `comp.xfail` keeps name them relative, whatever checkout ran.
     const root = try std.fmt.allocPrint(arena, "{s}/", .{repo_env.fixtureRoot()});
@@ -652,6 +664,12 @@ test {
 
 test "diff-comp: vera-next does what vera does on every conformance test" {
     try runAll();
+}
+
+test "the old side runs at the new default bound" {
+    // Oracle: lib/TODO.md §11.9's settled box, by hand. Red when
+    // `default_unknown_bound` moves: the old-side memo is then stale.
+    try std.testing.expectEqualStrings("--unknown-bound=10", old_bound_flag);
 }
 
 test "the harness's command lines are vera.conf's" {

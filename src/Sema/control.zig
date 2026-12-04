@@ -519,7 +519,7 @@ fn local(s: *Sema, b: *Block, i: Inst.Index) Allocator.Error!void {
     if (b.path.len != 0 and b.unit.held.contains(first)) {
         if (!fresh) return;
         const init = try variable.heldInit(s, b.unit, v, bind.slot.ty);
-        return variable.addHeld(s, try std.fmt.allocPrint(s.arena, "{s}{s}{s}", .{ b.unit.prefix, b.path, vir.string(v.name) }), bind, init);
+        return variable.addHeld(s, try std.fmt.allocPrint(s.arena, "{s}{s}{s}", .{ b.unit.prefix, b.path, vir.string(v.name) }), bind, init, b.unit.held.get(first) == .event);
     }
     if (v.init.len != 0) try variable.initLocal(s, b, v, bind.slot);
 }

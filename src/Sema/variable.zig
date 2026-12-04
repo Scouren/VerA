@@ -10,7 +10,7 @@
 //! - `pub fn declare(s: *Sema, unit: *Unit) Allocator.Error!void`
 //! - `pub fn checkRedeclared(s: *Sema, unit: *const Unit, i: Inst.Index) Allocator.Error!void`
 //! - `pub fn localParam(s: *Sema, unit: *Unit, i: Inst.Index) Allocator.Error!void`
-//! - `pub fn addHeld(s: *Sema, name: []const u8, bind: Sema.Bind, init: InternPool.Index) Allocator.Error!void`
+//! - `pub fn addHeld(s: *Sema, name: []const u8, bind: Sema.Bind, init: InternPool.Index, event: bool) Allocator.Error!void`
 //! - `pub fn initLocal(s: *Sema, b: *Block, v: Inst.Variable, slot: Sema.Slot) Allocator.Error!void`
 //! - `pub fn heldInit(s: *Sema, unit: *Unit, v: Inst.Variable, ty: Sema.Ty) Allocator.Error!InternPool.Index`
 
@@ -85,7 +85,7 @@ pub fn declare(s: *Sema, unit: *Unit) Allocator.Error!void {
                 .array => |a| try arrayPatternInit(s, unit, v.init, a.slots.len),
                 else => if (start) |k| try decl.intern(s, k) else .undef,
             };
-            try addHeld(s, try std.fmt.allocPrint(s.arena, "{s}{s}", .{ unit.prefix, vir.string(v.name) }), bind, init);
+            try addHeld(s, try std.fmt.allocPrint(s.arena, "{s}{s}", .{ unit.prefix, vir.string(v.name) }), bind, init, unit.held.get(first) == .event);
         } else if (has_init and bind == .slot) {
             // §3.2 a variable no evaluation leaves for the next starts each
             // one from its initializer (its folded value when it folds).
@@ -158,7 +158,7 @@ pub fn localParam(s: *Sema, unit: *Unit, i: Inst.Index) Allocator.Error!void {
 }
 
 /// A §5.10 held row named `name` for a variable's (or array's) slots.
-pub fn addHeld(s: *Sema, name: []const u8, bind: Sema.Bind, init: InternPool.Index) Allocator.Error!void {
+pub fn addHeld(s: *Sema, name: []const u8, bind: Sema.Bind, init: InternPool.Index, event: bool) Allocator.Error!void {
     const slots: []const Air.Inst.Index = switch (bind) {
         .slot => |x| &.{x.alloc},
         .array => |a| a.slots,
@@ -167,7 +167,7 @@ pub fn addHeld(s: *Sema, name: []const u8, bind: Sema.Bind, init: InternPool.Ind
     if (slots.len == 0) return;
     // `declareArray` mints the slots back to back.
     assert(@backingInt(slots[slots.len - 1]) - @backingInt(slots[0]) == slots.len - 1);
-    try s.device.held.append(s.gpa, .{ .name = try s.zcu.intern_pool.getString(s.gpa, name), .slot = slots[0], .count = @intCast(slots.len), .init = init });
+    try s.device.held.append(s.gpa, .{ .name = try s.zcu.intern_pool.getString(s.gpa, name), .slot = slots[0], .count = @intCast(slots.len), .init = init, .event = event });
 }
 
 /// §3.2 the folded `InternPool.Index` initializer of a held block-local

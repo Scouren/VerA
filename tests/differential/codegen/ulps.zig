@@ -42,7 +42,7 @@ pub fn sameBits(a: f64, b: f64) bool {
 /// What value `j` past the rows of `dyn.zig`'s output is, and its index in
 /// its table (a (row, col) branch is row·n + col).
 pub fn extra(j: usize, n: usize) struct { []const u8, usize } {
-    const names = [_][]const u8{ "nextBreakpoint", "pendingBreakpoint", "bound_step" };
+    const names = [_][]const u8{ "nextBreakpoint", "pendingBreakpoint", "bound_step", "stateCtl(.query)" };
     if (j < names.len) return .{ names[j], 0 };
     const k = j - names.len;
     const tables = [_][]const u8{ "noise PSD at 1 Hz, branch", "noise PSD at 1 kHz, branch", "noise PSD at 1 MHz, branch", "AC stimulus re, branch", "AC stimulus im, branch" };

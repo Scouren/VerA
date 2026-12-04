@@ -25,6 +25,7 @@ const InternPool = @import("intern_pool");
 const Table = @import("vpi_table");
 const user = @import("vpi_user");
 const vpi = @import("../vpi.zig");
+const code = @import("code.zig");
 const Zcu = sema.Zcu;
 const Vir = vams.Vir;
 const Inst = Vir.Inst;
@@ -76,6 +77,9 @@ pub fn design(arena: Allocator, in: vpi.Input) vpi.EmitError!Table {
     for (0..n) |k| try e.highConns(@intCast(k));
     for (0..n) |k| try e.moduleLists(@intCast(k));
     try e.calls();
+    for (0..n) |k| try e.processes(@intCast(k));
+    for (0..n) |k| try e.declAttrs(@intCast(k));
+    try e.attributeRows();
     try e.nameIndex();
     return b.finish(.{
         .n_modules = n,
@@ -145,6 +149,12 @@ const Emit = struct {
     branch_row: std.AutoHashMapUnmanaged(Obj, u32) = .empty,
     branch_disc: std.AutoHashMapUnmanaged(Obj, Obj) = .empty,
     names: std.ArrayList(Obj) = .empty,
+    /// §4.4 each nature's access function name (`access = Vp`).
+    nature_access: std.AutoHashMapUnmanaged(Obj, []const u8) = .empty,
+    /// Each user call's row (`calls`), by (unit, its `call_sys`).
+    call_obj: std.AutoHashMapUnmanaged(DeclKey, Obj) = .empty,
+    /// §26.6.42 each decorated object's specs, made rows by `attributeRows`.
+    attrs_of: std.AutoArrayHashMapUnmanaged(Obj, std.ArrayList(Pending)) = .empty,
 
     fn row(e: *Emit, vtype: c_int, class: Table.Class, scope: Obj, name: []const u8, size: u32, pl: u32) vpi.EmitError!Obj {
         return e.b.row(.{ .vtype = @intCast(vtype), .class = class, .scope = scope, .name = try e.b.str(name), .size = size, .payload = pl });
@@ -198,6 +208,276 @@ const Emit = struct {
         try e.names.append(e.arena, o);
     }
 
+    /// §11.6.21 unit `k`'s analog blocks: a vpiAnalog process each, its
+    /// statement and (§11.6.16-§11.6.20) the statements and expressions
+    /// under it (old `code_module.analogBlocks`, `code_stmt.contrib`).
+    fn processes(e: *Emit, k: u32) vpi.EmitError!void {
+        const x = e.unitVir(k);
+        const zcu = e.in.zcu;
+        const d = zcu.instances.items(.module)[@backingInt(e.v.units[k].instance)];
+        const mod = payload(x, Inst.Module, zcu.declRow(d).inst);
+        const m: Obj = @fromBackingInt(k);
+        var procs: std.ArrayList(Obj) = .empty;
+        for (x.body(mod.body)) |i| {
+            if (tag(x, i) != .analog) continue;
+            const p = payload(x, Inst.Process, i);
+            const body = try e.one(k, x, p.body, 0);
+            const o = try e.row(user.vpiAnalog, .none, m, "", 0, 0);
+            try e.edge(o, user.vpiStmt, body);
+            try e.attach(o, k, i, x, p.attrs, false);
+            try procs.append(e.arena, o);
+        }
+        try e.b.list(m, @intCast(user.vpiProcess), procs.items);
+    }
+
+    /// The statements of body `b`: a call another instruction reads is an
+    /// operand, not a statement.
+    fn statements(e: *Emit, x: *const Vir, b: Vir.Body) vpi.EmitError![]const Inst.Index {
+        const insts = x.body(b);
+        var used: std.AutoHashMapUnmanaged(Inst.Index, void) = .empty;
+        for (insts) |i| {
+            var buf: [3]Inst.Ref = undefined;
+            for (sema.digital.vpi.operandsOf(x, i, &buf)) |r| if (r.toIndex()) |o| try used.put(e.arena, o, {});
+            switch (tag(x, i)) {
+                .store, .contrib => {
+                    const bn = payload(x, Inst.Bin, i);
+                    for ([_]Inst.Ref{ bn.lhs, bn.rhs }) |r| if (r.toIndex()) |o| try used.put(e.arena, o, {});
+                },
+                .condbr => if (payload(x, Inst.CondBr, i).cond.toIndex()) |o| try used.put(e.arena, o, {}),
+                else => {},
+            }
+        }
+        var out: std.ArrayList(Inst.Index) = .empty;
+        for (insts) |i| switch (tag(x, i)) {
+            .call_sys, .call => if (!used.contains(i)) try out.append(e.arena, i),
+            .block, .condbr, .store, .contrib => try out.append(e.arena, i),
+            else => {}, // else: an expression or a declaration
+        };
+        return out.items;
+    }
+
+    fn one(e: *Emit, k: u32, x: *const Vir, b: Vir.Body, depth: u32) vpi.EmitError!Obj {
+        const items = try e.statements(x, b);
+        return if (items.len == 0) .none else e.stmt(k, x, items[0], depth);
+    }
+
+    /// Statement `i`'s row and its children's; none for a form this model
+    /// holds no object for.
+    fn stmt(e: *Emit, k: u32, x: *const Vir, i: Inst.Index, depth: u32) vpi.EmitError!Obj {
+        if (depth >= 1 << 12) return error.Unsupported;
+        const m: Obj = @fromBackingInt(k);
+        switch (tag(x, i)) {
+            .block => {
+                const blk = payload(x, Inst.Block, i);
+                // AstGen's block carrying one statement's specs is that statement.
+                const o = if (blk.flags.wrapper) try e.one(k, x, blk.body, depth + 1) else blk: {
+                    const named = blk.name != .empty;
+                    const o = try e.row(if (named) user.vpiNamedBegin else user.vpiBegin, .none, m, if (named) x.string(blk.name) else "", 0, 0);
+                    var items: std.ArrayList(Obj) = .empty;
+                    for (try e.statements(x, blk.body)) |s| {
+                        const so = try e.stmt(k, x, s, depth + 1);
+                        if (so != .none) try items.append(e.arena, so);
+                    }
+                    try e.b.list(o, @intCast(user.vpiStmt), items.items);
+                    break :blk o;
+                };
+                try e.attach(o, k, i, x, blk.attrs, false);
+                return o;
+            },
+            .store => {
+                const bn = payload(x, Inst.Bin, i);
+                const lhs = try e.expr(k, x, bn.lhs, depth + 1);
+                const rhs = try e.expr(k, x, bn.rhs, depth + 1);
+                const o = try e.row(user.vpiAssignment, .none, m, "", 0, 0);
+                try e.edge(o, user.vpiLhs, lhs);
+                try e.edge(o, user.vpiRhs, rhs);
+                try e.prop(o, user.vpiBlocking, true);
+                return o;
+            },
+            // §11.6.20 a contribution: its branch when the access names a
+            // declared one, and whether that is its discipline's flow access.
+            .contrib => {
+                const bn = payload(x, Inst.Bin, i);
+                const rhs = try e.expr(k, x, bn.rhs, depth + 1);
+                var branch: Obj = .none;
+                var flow = false;
+                if (bn.lhs.toIndex()) |li| if (tag(x, li) == .call) {
+                    const c = payload(x, Inst.Call, li);
+                    const args = x.list(Inst.Ref, c.args);
+                    if (args.len == 1) if (args[0].toIndex()) |ai| if (tag(x, ai) == .decl_ref) {
+                        const br = e.decl_obj.get(.{ .k = k, .first = @backingInt(canonical(x, x.instructions.items(.data)[@backingInt(ai)].decl_tok.decl)) }) orelse .none;
+                        if (br != .none and e.b.rows.items(.vtype)[@backingInt(br)] == user.vpiBranch) {
+                            branch = br;
+                            const callee = c.callee.toIndex().?;
+                            const name = if (tag(x, callee) == .str_ref) x.string(x.instructions.items(.data)[@backingInt(callee)].str_tok.start) else "";
+                            const disc = e.branch_disc.get(br) orelse .none;
+                            if (disc != .none) if (e.nature_access.get(e.disc_flow.get(disc) orelse .none)) |acc| {
+                                flow = std.mem.eql(u8, acc, name);
+                            };
+                        }
+                    };
+                };
+                const o = try e.row(user.vpiContrib, .none, m, "", 0, 0);
+                if (branch != .none) try e.edge(o, user.vpiBranch, branch);
+                try e.edge(o, user.vpiRhs, rhs);
+                try e.prop(o, user.vpiFlow, flow);
+                try e.prop(o, user.vpiDirect, true);
+                return o;
+            },
+            .condbr => {
+                const c = payload(x, Inst.CondBr, i);
+                const cond = try e.expr(k, x, c.cond, depth + 1);
+                const then = try e.one(k, x, c.then, depth + 1);
+                const has_else = c.@"else".len != 0;
+                const els = if (has_else) try e.one(k, x, c.@"else", depth + 1) else Obj.none;
+                const o = try e.row(if (has_else) user.vpiIfElse else user.vpiIf, .none, m, "", 0, 0);
+                try e.edge(o, user.vpiCondition, cond);
+                try e.edge(o, user.vpiStmt, then);
+                if (has_else) try e.edge(o, user.vpiElseStmt, els);
+                return o;
+            },
+            .call_sys => return e.sysCall(k, x, i, user.vpiSysTaskCall, depth),
+            else => return .none, // else: no statement this model holds
+        }
+    }
+
+    /// A system call: the user call's row (`calls`), else a built-in's.
+    fn sysCall(e: *Emit, k: u32, x: *const Vir, i: Inst.Index, vtype: c_int, depth: u32) vpi.EmitError!Obj {
+        if (e.call_obj.get(.{ .k = k, .first = @backingInt(i) })) |o| return o;
+        const m: Obj = @fromBackingInt(k);
+        const sc = payload(x, Inst.SysCall, i);
+        var args: std.ArrayList(Obj) = .empty;
+        for (x.list(Inst.Ref, sc.args)) |a| {
+            const ao = try e.expr(k, x, a, depth + 1);
+            if (ao != .none) try args.append(e.arena, ao);
+        }
+        const o = try e.row(vtype, .none, m, x.string(sc.name), 0, 0);
+        try e.b.list(o, @intCast(user.vpiArgument), args.items);
+        try e.line(o, e.unitFile(k), i);
+        try e.attach(o, k, i, x, x.callAttrs(i), false);
+        return o;
+    }
+
+    /// Expression `r`'s object: `argument`'s forms, an operation over its
+    /// operands, a string constant, a system function call.
+    fn expr(e: *Emit, k: u32, x: *const Vir, r: Inst.Ref, depth: u32) vpi.EmitError!Obj {
+        if (depth >= 1 << 12) return error.Unsupported;
+        const i = r.toIndex() orelse return .none;
+        const m: Obj = @fromBackingInt(k);
+        const tg = tag(x, i);
+        const data = x.instructions.items(.data)[@backingInt(i)];
+        const ops: []const Inst.Ref, const op: c_int = switch (tg) {
+            .decl_ref, .int, .real, .call => return e.argument(k, x, m, r),
+            .str => {
+                const o = try e.row(user.vpiConstant, .none, .none, "", 0, 0);
+                try e.prop(o, user.vpiConstType, user.vpiStringConst);
+                return o;
+            },
+            .call_sys => return e.sysCall(k, x, i, user.vpiSysFuncCall, depth),
+            .pos, .neg, .not, .bit_not, .red_and, .red_nand, .red_or, .red_nor, .red_xor, .red_xnor => .{ &.{data.un_node.operand}, code.opType(tg) },
+            .add, .sub, .mul, .div, .mod, .pow, .shl, .shr, .ashl, .ashr, .lt, .gt, .lte, .gte, .eq, .neq, .case_eq, .case_neq, .bit_and, .bit_or, .bit_xor, .bit_xnor, .bool_and, .bool_or => blk: {
+                const bn = payload(x, Inst.Bin, i);
+                break :blk .{ try e.arena.dupe(Inst.Ref, &.{ bn.lhs, bn.rhs }), code.opType(tg) };
+            },
+            .ternary => blk: {
+                const t = payload(x, Inst.Triple, i);
+                break :blk .{ try e.arena.dupe(Inst.Ref, &.{ t.a, t.b, t.c }), user.vpiConditionOp };
+            },
+            else => return .none, // else: a form this model holds no object for
+        };
+        var items: std.ArrayList(Obj) = .empty;
+        for (ops) |o_ref| {
+            const o = try e.expr(k, x, o_ref, depth + 1);
+            if (o != .none) try items.append(e.arena, o);
+        }
+        const o = try e.row(user.vpiOperation, .none, .none, "", 0, 0);
+        try e.b.list(o, @intCast(user.vpiOperand), items.items);
+        try e.prop(o, user.vpiOpType, op);
+        try e.attach(o, k, i, x, x.callAttrs(i), false);
+        return o;
+    }
+
+    /// §26.6.42 `list`'s specs as attributes of `o`, their values unit
+    /// `k`'s folded ones for item `key`, in order; a name repeated keeps
+    /// the later value (§3.8).
+    fn attach(e: *Emit, o: Obj, k: u32, key: Inst.Index, x: *const Vir, list: Vir.List(Inst.Attr), def: bool) vpi.EmitError!void {
+        const specs = x.list(Inst.Attr, list);
+        if (specs.len == 0 or o == .none) return;
+        var values: std.ArrayList(@FieldType(sema.Sema.VpiAttr, "value")) = .empty;
+        for (e.v.units[k].attrs) |a| if (a.key == key) try values.append(e.arena, a.value);
+        const gop = try e.attrs_of.getOrPut(e.arena, o);
+        if (!gop.found_existing) gop.value_ptr.* = .empty;
+        next: for (specs, 0..) |a, j| {
+            const value = if (j < values.items.len) values.items[j] else null;
+            const name = try e.b.str(x.string(a.name));
+            for (gop.value_ptr.items) |*p| if (p.name == name and p.def == def) {
+                p.value = value;
+                continue :next;
+            };
+            try gop.value_ptr.append(e.arena, .{ .name = name, .def = def, .value = value });
+        }
+    }
+
+    /// Unit `k`'s module's and its declarations' specs, and (in its parent)
+    /// the instance's.
+    fn declAttrs(e: *Emit, k: u32) vpi.EmitError!void {
+        const zcu = e.in.zcu;
+        const i = @backingInt(e.v.units[k].instance);
+        const d = zcu.instances.items(.module)[i];
+        const x = zcu.fileVir(d.file);
+        const decl = zcu.declRow(d);
+        const mod = payload(x, Inst.Module, decl.inst);
+        const m: Obj = @fromBackingInt(k);
+        try e.attach(m, k, decl.inst, x, mod.attrs, true);
+        const parent = zcu.instances.items(.parent)[i];
+        if (parent != .none) if (e.unit_of.get(@backingInt(parent))) |pk| if (zcu.instances.items(.src)[i].toIndex()) |src| {
+            const px = e.unitVir(pk);
+            if (tag(px, src) == .instance) try e.attach(m, pk, src, px, payload(px, Inst.Instance, src).attrs, false);
+        };
+        for ([_]Vir.Body{ mod.ports, mod.params, mod.body }) |b| for (x.body(b)) |it| {
+            const list: Vir.List(Inst.Attr) = switch (tag(x, it)) {
+                .io => payload(x, Inst.Io, it).attrs,
+                .net => payload(x, Inst.Net, it).attrs,
+                .variable => payload(x, Inst.Variable, it).attrs,
+                .param => payload(x, Inst.Param, it).attrs,
+                else => continue, // else: specs Vir keeps elsewhere, or none
+            };
+            const o = e.decl_obj.get(.{ .k = k, .first = @backingInt(canonical(x, it)) }) orelse continue;
+            try e.attach(o, k, it, x, list, false);
+        };
+    }
+
+    /// §26.6.42's vpiAttribute rows, each with vpiParent and
+    /// vpiDefAttribute, and every decorated class's list (empty when none).
+    fn attributeRows(e: *Emit) vpi.EmitError!void {
+        const n = e.b.rows.len;
+        for (0..n) |r| {
+            const o: Obj = @fromBackingInt(@as(u32, @intCast(r)));
+            if (!code.decoratedType(e.b.rows.items(.vtype)[r])) continue;
+            const pending: []const Pending = if (e.attrs_of.get(o)) |l| l.items else &.{};
+            const rows = try e.arena.alloc(Obj, pending.len);
+            for (pending, rows) |p, *at| {
+                var class: Table.Class = .none;
+                var pl: u32 = 0;
+                if (p.value) |v| switch (v) {
+                    .int => |iv| {
+                        class = .constant;
+                        pl = try e.b.constant(@bitCast(std_sim.Program.Ty.int(32, true)), &.{@as(u32, @truncate(@as(u64, @bitCast(iv))))}, &.{0});
+                    },
+                    .real => |rv| {
+                        class = .constant;
+                        pl = try e.b.constant(@bitCast(std_sim.Program.Ty.real_ty), &.{@bitCast(rv)}, &.{0});
+                    },
+                    .str => {}, // ponytail: a string attribute value reads as none here
+                };
+                at.* = try e.b.row(.{ .vtype = @intCast(user.vpiAttribute), .class = class, .scope = .none, .name = p.name, .size = 0, .payload = pl });
+                try e.b.edge(at.*, @intCast(user.vpiParent), o);
+                try e.prop(at.*, user.vpiDefAttribute, p.def);
+            }
+            try e.b.list(o, @intCast(user.vpiAttribute), rows);
+        }
+    }
+
     /// One object per (scope, name), the later declaration winning.
     fn nameIndex(e: *Emit) vpi.EmitError!void {
         var index: std.AutoArrayHashMapUnmanaged(struct { Obj, Table.Str }, Obj) = .empty;
@@ -217,7 +497,13 @@ const Emit = struct {
             const o = try e.row(user.vpiNature, .none, .none, name, 0, 0);
             try e.nature_objs.append(e.arena, o);
             try e.nature_by.put(e.arena, name, o);
-            _ = d;
+            const x = zcu.fileVir(d.file);
+            for (x.list(Inst.Attr, payload(x, Inst.Nature, zcu.declRow(d).inst).attrs)) |a| {
+                if (!std.mem.eql(u8, x.string(a.name), "access")) continue;
+                const b = x.body(a.value);
+                if (b.len == 0 or tag(x, b[b.len - 1]) != .str_ref) continue;
+                try e.nature_access.put(e.arena, o, x.string(x.instructions.items(.data)[@backingInt(b[b.len - 1])].str_tok.start));
+            }
         }
         for (zcu.disciplines.keys(), zcu.disciplines.values()) |name_s, d| {
             const name = ip.stringToSlice(name_s);
@@ -674,6 +960,7 @@ const Emit = struct {
             const x = e.unitVir(k);
             const sc = payload(x, Inst.SysCall, c.src);
             const o = try e.row(if (c.task) user.vpiSysTaskCall else user.vpiSysFuncCall, .systf, m, x.string(sc.name), 0, row_k);
+            try e.call_obj.put(e.arena, .{ .k = k, .first = @backingInt(c.src) }, o);
             try e.line(o, e.unitFile(k), c.src);
             var args: std.ArrayList(Obj) = .empty;
             for (x.list(Inst.Ref, sc.args)) |a| {
@@ -722,6 +1009,9 @@ const Emit = struct {
         }
     }
 };
+
+/// One §3.8 spec: its name, provenance and folded value.
+const Pending = struct { name: Table.Str, def: bool, value: @FieldType(sema.Sema.VpiAttr, "value") };
 
 /// Records contribution row `idx` as `at`'s potential or flow; a flow's
 /// `share`, its `Device.shares` row (`Table.none`: the row is the branch's own).

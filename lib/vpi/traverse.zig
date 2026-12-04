@@ -255,9 +255,8 @@ pub export fn vpi_handle_by_multi_index(obj: abi.vpiHandle, num_index: c_int, in
 
 /// Stub: NOTBUILT (V7's inter-module path, V9d's derivative).
 pub export fn vpi_handle_multi(obj_type: c_int, ref1: abi.vpiHandle, ref2: abi.vpiHandle, ...) callconv(.c) abi.vpiHandle {
-    _ = obj_type;
-    _ = ref1;
-    _ = ref2;
+    // §12.22.1 a derivative of the running analog call (V9d).
+    if (obj_type == user.vpiDerivative) return if (status.refused("vpi_handle_multi")) null else @import("analog_call.zig").derivative(ref1, ref2);
     status.notBuilt("vpi_handle_multi");
     return null;
 }

@@ -25,6 +25,7 @@ const Table = @import("vpi_table");
 const codegen = @import("codegen");
 const sema = @import("sema");
 const Diag = vams.Diag;
+const DynLib = @import("dynlib").DynLib;
 
 /// The exit status of a design this library cannot run yet (as vera-next's
 /// `Compilation.not_built_status`).
@@ -168,11 +169,13 @@ fn digitalHost(gpa: Allocator, io: Io, threaded: *Io.Threaded, path: []const u8,
 }
 
 /// A `.va` design (old `host.zig` `analogHost`): compiled (`.lint`, its
-/// bindings kept), its object model opened, the application's banner read,
-/// its startup routines run, then cbEndOfCompile. With no analysis and no
-/// external point that is all; a run is V9a/V9b's (until then refused by
-/// name). The include path is the design's directory and the corpus's
-/// `include/` two above it, where the suite keeps `check.vh`.
+/// bindings kept), its object model opened, the application's banner read
+/// and its startup routines run. When the banner asks for analyses (or
+/// `*! external` points), the device is built as a shared library
+/// (`.vpi_lib`, after the registrations: a vpiIntFunc call's type is
+/// compiled in) and bound (`vpi.Binding`); then cbEndOfCompile, and each
+/// analysis walked. The include path is the design's directory and the
+/// corpus's `include/` two above it, where the suite keeps `check.vh`.
 fn analogHost(gpa: Allocator, io: Io, threaded: *Io.Threaded, path: []const u8, app: ?[]const u8, err: *Io.Writer) !u8 {
     assert(vpi.session.s.table == null);
     var arena_state: std.heap.ArenaAllocator = .init(gpa);
@@ -180,14 +183,9 @@ fn analogHost(gpa: Allocator, io: Io, threaded: *Io.Threaded, path: []const u8, 
     const arena = arena_state.allocator();
     const dir = std.fs.path.dirname(path) orelse ".";
     const up = try std.fs.path.join(arena, &.{ dir, "..", "..", "include" });
-    const comp = try compile(gpa, threaded, .{ .paths = &.{path}, .include_dirs = &.{ dir, up }, .target = .lint, .vpi = true });
+    const include: []const []const u8 = &.{ dir, up };
+    const comp = (try compileAnalog(gpa, threaded, path, include, err)) orelse return 1;
     defer comp.destroy();
-    // Old passed no diagnostic bag: a design that compiles prints nothing.
-    if (comp.outputs.not_built != null or comp.analysis == null or comp.analysis.?.vpi == null) {
-        if (try refused(comp, path, err, "did not compile: AnalogFailed")) |c| return c;
-        try err.print("vpi_host: `{s}` did not compile: AnalogFailed\n", .{path});
-        return 1;
-    }
     var table = try emitAnalog(arena, comp);
     try vpi.session.open(gpa, &table);
     defer vpi.session.close();
@@ -201,15 +199,171 @@ fn analogHost(gpa: Allocator, io: Io, threaded: *Io.Threaded, path: []const u8, 
     const instances = if (app) |c| (if (try bannerWord(arena, io, c, "*! instances")) |w| try std.fmt.parseInt(usize, w, 10) else 1) else 1;
     // A second library and several instances are the external host's shape.
     if ((second != null or instances != 1) and points.len == 0) return error.BadAnalysis;
+    // ponytail: research/plan/vpi.md Q5, every mixed-signal design refused by
+    // name (old ran a transient-only one through `Binding.runMixed`, which
+    // no fixture uses); port it when one does.
+    if (analyses.len != 0 and comp.analysis.?.mixed) {
+        try err.print("vpi_host: `{s}` is a mixed-signal design, and only a transient analysis runs a mixed-signal design here; VerA's VPI host does not run that yet\n", .{path});
+        return 1;
+    }
     // §12.33.2 the registrations come before the device is built: a call's
     // type is its function's sysfunctype (§12.32.1), which compiling needs.
     vpi.session.runStartupRoutines();
+    var loaded: ?DynLib = null;
+    defer if (loaded) |*l| l.close();
+    var loaded2: ?DynLib = null;
+    defer if (loaded2) |*l| l.close();
+    // Detached before the libraries close and the table does: these defers run first.
+    var ext: vpi.analog.Lib = undefined;
+    var ext2: vpi.analog.Lib = undefined;
+    var table2: Table = undefined;
+    var binding: vpi.Binding = .{};
+    defer binding.detach();
+    var binding2: vpi.Binding = .{};
+    defer binding2.detach();
     if (analyses.len != 0 or points.len != 0) {
-        try err.print("vpi_host: `{s}`: analog analyses are not built in vera-vpi-next yet\n", .{path});
-        return not_built;
+        const app_stem = std.fs.path.stem(app.?);
+        const real = (try loadLib(gpa, arena, threaded, path, app_stem, include, &loaded, err)) orelse return 1;
+        ext = External.lib(real.*);
+        try binding.attach(if (points.len != 0) &ext else real, null);
+        if (second) |name| {
+            const path2 = try std.fs.path.join(arena, &.{ dir, name });
+            const comp2 = (try compileAnalog(gpa, threaded, path2, include, err)) orelse return 1;
+            defer comp2.destroy();
+            table2 = try emitAnalog(arena, comp2);
+            // Its own work directory: two libraries built into one race.
+            const real2 = (try loadLib(gpa, arena, threaded, path2, try std.fmt.allocPrint(arena, "{s}-library", .{app_stem}), include, &loaded2, err)) orelse return 1;
+            ext2 = External.lib(real2.*);
+            try binding2.attach(&ext2, &table2);
+        }
     }
     vpi.callback_fire.endOfCompile();
+    if (points.len != 0) {
+        const all = [_]*vpi.Binding{ &binding, &binding2 };
+        return External.run(points, all[0..if (second != null) 2 else 1], instances);
+    }
+    if (analyses.len == 0) return 0;
+    vpi.callback_fire.startOfSimulation();
+    for (analyses) |a| binding.run(a) catch |e| {
+        try err.print("vpi_host: the {t} analysis of `{s}` failed: {t}\n", .{ a.kind, path, e });
+        return 1;
+    };
+    vpi.callback_fire.endOfSimulation();
     return 0;
+}
+
+/// ESPice's shape (VerA #83, #84): a host that solves the circuit itself
+/// and binds VerA only to run the application's calltf. Each `Lib` is a
+/// built library's call table with no solution (`n_u = n_rows = n_shares =
+/// 0`), so `vpi_get_analog_value` refuses NOSOLUTION; its hop is unused,
+/// since this host calls `Binding.call` directly. It sets each point with
+/// `analog.setPoint`, then, per library and instance, calls every call once
+/// with no arguments.
+const External = struct {
+    const none = [0]f64{};
+
+    fn zero() callconv(.c) usize {
+        return 0;
+    }
+    fn x() callconv(.c) [*]const f64 {
+        return &none;
+    }
+    fn ignore(_: ?*anyopaque, _: ?vpi.analog.HostCall, _: ?vpi.analog.HostOut) callconv(.c) void {}
+
+    /// `real` with no solution, and the device's own call table.
+    fn lib(real: vpi.analog.Lib) vpi.analog.Lib {
+        var l = real;
+        l.n_u = zero;
+        l.n_rows = zero;
+        l.n_shares = zero;
+        l.x = x;
+        l.systf = ignore;
+        return l;
+    }
+
+    fn run(points: []const ExternalPoint, bindings: []const *vpi.Binding, instances: usize) u8 {
+        assert(bindings.len >= 1);
+        assert(bindings.len <= 2); // the design's library and one `*! library`
+        vpi.callback_fire.startOfSimulation();
+        for (points) |p| {
+            vpi.analog.setPoint(.{ .kind = p.kind }, p.t, p.dt, p.freq);
+            for (bindings) |b| for (0..instances) |i| for (0..b.lib.?.n_systf()) |k| {
+                _ = b.call(i, k, &.{}, &.{});
+            };
+        }
+        vpi.analog.setPoint(null, 0, 0, 0);
+        vpi.callback_fire.endOfSimulation();
+        return 0;
+    }
+};
+
+/// The `.lint` compilation of `path` with its VPI bindings kept, or null
+/// with the old host's line on `err` (a design that compiles prints nothing:
+/// old passed no diagnostic bag).
+fn compileAnalog(gpa: Allocator, threaded: *Io.Threaded, path: []const u8, include: []const []const u8, err: *Io.Writer) !?*Compilation {
+    const comp = try compile(gpa, threaded, .{ .paths = &.{path}, .include_dirs = include, .target = .lint, .vpi = true });
+    if (comp.outputs.not_built == null and comp.analysis != null and comp.analysis.?.vpi != null) return comp;
+    defer comp.destroy();
+    if (try refused(comp, path, err, "did not compile: AnalogFailed") == null)
+        try err.print("vpi_host: `{s}` did not compile: AnalogFailed\n", .{path});
+    return null;
+}
+
+/// Builds `path`'s device as the analog library (old `buildAnalogLib`):
+/// target `.vpi_lib` under `$VERA_VPI_WORK` (else `.zig-cache/vera-vpi`)
+/// `/<stem>`, against the `lib/` tree this host embeds, with `$VERA_ZIG`
+/// (else `zig`); loads it into `slot` and returns its table, or null with
+/// the old host's line on `err`.
+fn loadLib(gpa: Allocator, arena: Allocator, threaded: *Io.Threaded, path: []const u8, stem: []const u8, include: []const []const u8, slot: *?DynLib, err: *Io.Writer) !?*const vpi.analog.Lib {
+    const io = threaded.io();
+    const root = if (std.c.getenv("VERA_VPI_WORK")) |w| std.mem.span(w) else ".zig-cache/vera-vpi"; // os: the host links libc
+    const zig_exe = if (std.c.getenv("VERA_ZIG")) |z| std.mem.span(z) else "zig"; // os: the host links libc
+    const contract = try simTree(io, arena, root);
+    const work = try std.fs.path.join(arena, &.{ root, stem });
+    const lib_path = built: {
+        const comp = try compile(gpa, threaded, .{
+            .paths = &.{path},
+            .include_dirs = include,
+            .target = .vpi_lib,
+            .vpi = true,
+            .int_systfs = try vpi.systf.intAnalogNames(arena),
+            .contract = contract,
+            .work_dir = work,
+            .zig_exe = zig_exe,
+        });
+        defer comp.destroy();
+        var bundle = try comp.getAllErrors();
+        defer bundle.deinit(comp.gpa);
+        if (comp.outputs.exe) |p| if (comp.outputs.status == 0 and !bundle.failed()) break :built try arena.dupe(u8, p);
+        var text: Io.Writer.Allocating = .init(arena);
+        try text.writer.writeAll(comp.outputs.err.items);
+        if (bundle.count() != 0) try Diag.render(bundle, try comp.sources(), &text.writer, .{ .palette = .off });
+        try err.print("vpi_host: the analog library for `{s}` did not compile:\n{s}\n", .{ path, text.written() });
+        try err.print("vpi_host: `{s}` has no analog library: LibraryFailed\n", .{path});
+        return null;
+    };
+    slot.* = DynLib.open(lib_path) catch |e| {
+        try err.print("vpi_host: `{s}` has no analog library: {t}\n", .{ path, e });
+        return null;
+    };
+    return slot.*.?.lookup(*const vpi.analog.Lib, "vera_vpi_lib") orelse error.MissingSymbol;
+}
+
+/// Writes the embedded `lib/` and Gompute trees under `<dir>/vera-src`,
+/// each file atomically (another application writing the same tree never
+/// exposes half a file); returns the `contract` root (`src/next/main.zig`'s).
+fn simTree(io: Io, arena: Allocator, dir: []const u8) ![]const u8 {
+    const root = try std.fs.path.join(arena, &.{ dir, "vera-src" });
+    var d = try Io.Dir.cwd().createDirPathOpen(io, root, .{});
+    defer d.close(io);
+    const files = @import("sim_sources").files ++ @import("gompute_sources").files;
+    for (files) |f| {
+        var af = try d.createFileAtomic(io, f[0], .{ .make_path = true, .replace = true });
+        defer af.deinit(io);
+        try af.file.writeStreamingAll(io, f[1]);
+        try af.replace(io);
+    }
+    return std.fs.path.join(arena, &.{ root, "lib", "contract.zig" });
 }
 
 /// The banner's `*! analysis <op | tran <start> <stop> [<max step>] |
@@ -233,7 +387,7 @@ fn readAnalyses(arena: Allocator, io: Io, c_path: []const u8) ![]const vpi.analo
             const step = if (words.next()) |w| try spiceNumber(w) else 0;
             // A window forward from 0, and no more steps than a run's grid holds.
             if (start < 0 or stop <= start or step < 0) return error.BadAnalysis;
-            if (step > 0 and (stop - start) / step > tran_steps_max) return error.BadAnalysis;
+            if (step > 0 and (stop - start) / step > vpi.analog.tran_steps_max) return error.BadAnalysis;
             try out.append(arena, .{ .kind = .tran, .start = start, .stop = stop, .max_step = step });
         } else if (std.mem.eql(u8, kind, "ac")) {
             const fstart = try spiceNumber(words.next() orelse return error.BadAnalysis);
@@ -245,9 +399,6 @@ fn readAnalyses(arena: Allocator, io: Io, c_path: []const u8) ![]const vpi.analo
     }
     return out.items;
 }
-
-/// The most steps a transient's grid takes (old `analog.tran_steps_max`).
-const tran_steps_max = 1 << 24;
 
 /// One `*! external <op | tran | ac> <t> <dt> <freq>` line: a point
 /// `External.run` stands a calltf on.

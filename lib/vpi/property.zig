@@ -33,6 +33,7 @@ const value_put = @import("value_put.zig");
 const systf = @import("systf.zig");
 const run = @import("run.zig");
 const delays = @import("delays.zig");
+const analog = @import("analog.zig");
 const Obj = Table.Obj;
 
 /// §12.12's buffer, and the bound on a §6.7 name everywhere.
@@ -282,18 +283,45 @@ pub export fn vpi_get(prop: c_int, obj: abi.vpiHandle) c_int {
 }
 
 /// "shall return the value of object properties, for properties of type
-/// real ... This function is available to analog tasks and functions only."
-/// Answered by V9d (analog calltf); before it, no analog call ever runs.
+/// real ... This function is available to analog tasks and functions only.
+/// Should an error occur, vpi_get_real() shall return vpiUndefined." So it
+/// answers only inside an analog system task or function's callback: the
+/// §12.18 properties are the analysis's (`analog.analysis`), asked of NULL.
 pub export fn vpi_get_real(prop: c_int, obj: abi.vpiHandle) f64 {
-    _ = obj;
     const undef: f64 = @floatFromInt(user.vpiUndefined);
     if (status.refused("vpi_get_real")) return undef;
     if (systf.activeAnalog() == null) {
-        status.fail("NOTANALOG", "vpi_get_real: available to analog tasks and functions only, and none is running", .{});
+        if (systf.activeCall() != null) {
+            status.fail("NOTANALOG", "vpi_get_real: the running system task or function is a digital one", .{});
+        } else status.fail("NOTANALOG", "vpi_get_real: available to analog tasks and functions only, and none is running", .{});
         return undef;
     }
-    status.fail("NOPROP", "vpi_get_real: {d} is not a real property", .{prop});
-    return undef;
+    switch (prop) {
+        user.vpiStartTime, user.vpiEndTime, user.vpiTransientMaxStep, user.vpiStartFrequency, user.vpiEndFrequency => {
+            if (obj != null) {
+                status.fail("BADHANDLE", "vpi_get_real: property {d} is the analysis's, asked of NULL", .{prop});
+                return undef;
+            }
+            const a = analog.analysis() orelse {
+                status.fail("NOANALYSIS", "vpi_get_real: no analysis is set up in this process", .{});
+                return undef;
+            };
+            return switch (prop) {
+                user.vpiStartTime => a.start,
+                user.vpiEndTime => a.stop,
+                user.vpiTransientMaxStep => a.max_step,
+                // §12.18 "for the start/end frequency of AC analysis".
+                else => if (a.kind == .ac) (if (prop == user.vpiStartFrequency) a.fstart else a.fstop) else {
+                    status.fail("NOANALYSIS", "vpi_get_real: property {d} is an AC analysis's, and none is running", .{prop});
+                    return undef;
+                },
+            };
+        },
+        else => {
+            status.fail("NOPROP", "vpi_get_real: {d} is not a real property", .{prop});
+            return undef;
+        },
+    }
 }
 
 /// "The string shall be placed in a temporary buffer which shall be used by

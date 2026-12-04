@@ -22,6 +22,7 @@
 //! - `pub fn fireNext(now: u64) void`
 //! - `pub fn fireSlot(slot: u32) void`
 //! - `pub fn fireOverride(reason: c_int, o: Table.Obj) void`
+//! - `pub fn fireAnalog(reason: c_int) void`, `pub fn convergenceRejected() bool`, `pub fn fireTimed(t: f64) void`, `pub fn nextForced(after: f64, until: f64) ?f64`
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -36,6 +37,7 @@ const Handles = @import("Handles.zig");
 const callback = @import("callback.zig");
 const systf = @import("systf.zig");
 const run = @import("run.zig");
+const analog = @import("analog.zig");
 const value = @import("value.zig");
 const property = @import("property.zig");
 const State = std_sim.State;
@@ -220,6 +222,68 @@ pub fn fireOverride(reason: c_int, o: Obj) void {
 // ---- private ----
 
 /// `fireAll` with `from` the callbacks' obj and `keep` a filter.
+/// acbInitialStep, acbFinalStep or acbAcceptedPoint: every live callback of
+/// `reason` registered before this dispatch began. These persist: §12.31.3
+/// ties them to a kind of solution, not to one.
+pub fn fireAnalog(reason: c_int) void {
+    assert(reason == user.acbInitialStep or reason == user.acbFinalStep or reason == user.acbAcceptedPoint);
+    fireAll(reason);
+}
+
+/// acbConvergenceTest, "prior acceptance of the analog solution for the
+/// given time (this callback allows rejection ... and backup to an earlier
+/// time)": every callback runs; the solution is rejected if ANY returned
+/// non-zero (implementation-defined: 0 accepts, as every other callback's
+/// uneventful return).
+pub fn convergenceRejected() bool {
+    const r = &session.s.cbs;
+    var rejected = false;
+    const n = r.order.items.len;
+    for (0..n) |i| {
+        const cb = r.pool.items.items[r.order.items[i]];
+        if (cb.dead or cb.reason != user.acbConvergenceTest) continue;
+        if (call(cb, cb.index, .none) != 0) rejected = true;
+    }
+    callback.sweep();
+    return rejected;
+}
+
+/// acbAbsTime / acbElapsedTime due upon the solution accepted at `t`: each
+/// is delivered once and then retired, after its routine returns.
+pub fn fireTimed(t: f64) void {
+    assert(std.math.isFinite(t));
+    const r = &session.s.cbs;
+    const n = r.order.items.len;
+    for (0..n) |i| {
+        const at = r.order.items[i];
+        const cb = r.pool.items.items[at];
+        if (cb.dead or (cb.reason != user.acbAbsTime and cb.reason != user.acbElapsedTime)) continue;
+        if (!analog.sameTime(cb.due_real, t)) continue;
+        _ = call(cb, cb.index, .none);
+        r.pool.items.items[at].dead = true;
+    }
+    callback.sweep();
+}
+
+/// The earliest acbAbsTime/acbElapsedTime instant strictly after `after`
+/// and at most `until`: the next solution §12.31.3 says "shall" be forced.
+pub fn nextForced(after: f64, until: f64) ?f64 {
+    assert(after <= until);
+    const r = &session.s.cbs;
+    var best: ?f64 = null;
+    for (r.order.items) |i| {
+        const cb = r.pool.items.items[i];
+        if (cb.dead or (cb.reason != user.acbAbsTime and cb.reason != user.acbElapsedTime)) continue;
+        if (cb.due_real <= after or analog.sameTime(cb.due_real, after) or cb.due_real > until) continue;
+        best = @min(best orelse cb.due_real, cb.due_real);
+    }
+    return best;
+}
+
+fn isAnalogReason(reason: c_int) bool {
+    return reason >= user.acbInitialStep and reason <= user.acbAcceptedPoint;
+}
+
 fn fireWhere(reason: c_int, from: Obj, comptime keep: fn (callback.Cb) bool) void {
     const r = &session.s.cbs;
     const n = r.order.items.len;
@@ -250,8 +314,15 @@ fn call(cb: callback.Cb, index: c_int, from: Obj) c_int {
         .user_data = cb.user_data,
     };
     if (cb.time_type != user.vpiSuppressTime) {
-        t.type = cb.time_type;
-        run.timeNow(cb.obj, &t);
+        if (isAnalogReason(cb.reason)) {
+            // §12.31.3's time is the analog clock's, in seconds.
+            t = cb.time;
+            t.type = user.vpiScaledRealTime;
+            t.real = analog.time();
+        } else {
+            t.type = cb.time_type;
+            run.timeNow(cb.obj, &t);
+        }
         data.time = &t;
     }
     var v: abi.Value = std.mem.zeroes(abi.Value);

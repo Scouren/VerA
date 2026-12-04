@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **The new pipeline's VPI library (`libvera-vpi-next.a`) runs analog
+  designs** (VAMS-2023 Clause 12): the object model of a `.va` design, its
+  analyses walked over a device library built for it, and analog calltf,
+  derivtf and the external host. For ESPice's port, two names change:
+  `session.open(gpa, table)` takes the emitted `vpi_table` rather than an
+  analysis result, and `analog.Lib` is `contract.VpiLib`, one exported
+  `vera_vpi_lib` table in place of eighteen `vera_vpi_*` symbols (its
+  `systf_name`/`systf_tok` are gone: a call row's payload is its device
+  call index).
 - **A `timer()` fires on the point that lands a rounding error short of its
   deadline, and no step is bounded by what is left** (VAMS-2023 §5.10.3.3):
   the event was due at `t >= deadline` only, and an OSDI library then asked

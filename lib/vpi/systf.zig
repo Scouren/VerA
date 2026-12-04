@@ -9,7 +9,7 @@
 //! §26.1.1, §27.13, §27.31.
 //!
 //! Contents:
-//! - `pub const Domain`, `pub const Reg`, `pub const Registry` (`empty`), `pub const UserRow`
+//! - `pub const Domain`, `pub const Reg`, `pub const Registry` (`empty`), `pub const UserRow`, `pub const UserKey`
 //! - `pub fn live(index: u32, gen: u32) bool`
 //! - `pub fn reset() void`
 //! - `pub fn find(name: []const u8, domain: Domain) ?u32`
@@ -70,7 +70,9 @@ pub const Registry = struct {
     /// its value is readable and writable (§12.30 NOTE).
     calling: bool = false,
     /// §27.31 each call row's user data.
-    userdata: std.AutoHashMapUnmanaged(Obj, ?*anyopaque) = .empty,
+    userdata: std.AutoHashMapUnmanaged(UserKey, ?*anyopaque) = .empty,
+    /// The host instance an analog calltf runs for (`Binding.call`).
+    active_inst: usize = 0,
     /// Per `Program.Systf` (its `extra` index), the call row.
     by_extra: std.AutoHashMapUnmanaged(u32, Obj) = .empty,
     /// §12.32.2 the partials each analog call's derivtf declared (owned).
@@ -78,6 +80,11 @@ pub const Registry = struct {
 
     pub const empty: Registry = .{};
 };
+
+/// §27.31 user data's key: the call row, the table it is a row of (a
+/// `*! library` binding has its own), and the host instance whose call is
+/// running (an analog call's per-instance state; 0 elsewhere).
+pub const UserKey = struct { o: Obj, table: usize, inst: usize };
 
 /// §12.32.2 one declared partial: d(argument `of`)/d(argument `wrt`), 0 the result.
 pub const Pair = struct { of: c_int, wrt: c_int };
@@ -406,7 +413,7 @@ pub export fn vpi_get_analog_systf_info(obj: abi.vpiHandle, systf_data_p: ?*Anal
 pub export fn vpi_put_userdata(obj: abi.vpiHandle, data: ?*anyopaque) c_int {
     if (status.refused("vpi_put_userdata")) return 0;
     const o = callOf("vpi_put_userdata", obj) orelse return 0;
-    session.s.systfs.userdata.put(session.s.gpa, o, data) catch {
+    session.s.systfs.userdata.put(session.s.gpa, userKey(o), data) catch {
         status.fail("NOMEM", "vpi_put_userdata: out of memory", .{});
         return 0;
     };
@@ -417,10 +424,15 @@ pub export fn vpi_put_userdata(obj: abi.vpiHandle, data: ?*anyopaque) c_int {
 pub export fn vpi_get_userdata(obj: abi.vpiHandle) ?*anyopaque {
     if (status.refused("vpi_get_userdata")) return null;
     const o = callOf("vpi_get_userdata", obj) orelse return null;
-    return session.s.systfs.userdata.get(o) orelse null;
+    return session.s.systfs.userdata.get(userKey(o)) orelse null;
 }
 
 // ---- private ----
+
+fn userKey(o: Obj) UserKey {
+    const r = &session.s.systfs;
+    return .{ .o = o, .table = @intFromPtr(session.s.table), .inst = if (o == r.active) r.active_inst else 0 };
+}
 
 /// §12.32.1-§12.32.2 each analog call site's compiletf, then its derivtf,
 /// in row order (instance, then source), handed the registration's

@@ -645,6 +645,19 @@ pub const VpiLib = extern struct {
 `payload` = its `Air.Device.systf` index `k`, so the runtime needs no name or
 token to pair call `k` with its object.
 
+V9a/V9b/V9d (settled from the code): `contract.vpi_lib` holds `VpiLib`,
+`HostCall`, `HostOut` (`contract.VpiLib` re-exported); `analog.Lib` is
+`contract.VpiLib`; `writeVpiLib` sits beside `writeRunner` in
+`src/codegen/bench.zig` (it shares the private `literal`), not in a
+`bench/vpi.zig` of its own; `Binding.attach(b, l: *const analog.Lib, own:
+?*const Table)` (a `*! library` binding owns a second `Table`, swapped into
+`session.s.table` while entered); derivative handles are a `Handles.Pool` in
+`analog_call.zig` (kind `.deriv`); `systf` user data is keyed by
+`UserKey{ o, table, inst }` (an analog call's per-instance state); the host
+builds the library with a second `Compilation` (`target = .vpi_lib`,
+`int_systfs` from `systf.intAnalogNames`) against the embedded `lib/` tree it
+writes under `$VERA_VPI_WORK/vera-src`.
+
 ### C9. Old engine fact -> new fact (for every port)
 
 | Old (`sim.digital.Run r`, `frontend.Ast`) | New |

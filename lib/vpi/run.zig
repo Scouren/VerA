@@ -375,11 +375,13 @@ export fn vera_vpi_control(operation: c_int, ap: *va.List) c_int {
             return 1;
         },
         user.vpiRejectTransientStep => {
-            _ = va.arg(ap, f64);
+            _ = va.arg(ap, f64); // the current timestep, as vpi_get_analog_delta
+            if (@import("analog.zig").rejectStep()) return 1;
             status.fail("NOSTEP", "vpi_sim_control(vpiRejectTransientStep): no analog solution after the first is awaiting acceptance", .{});
             return 0;
         },
         user.vpiTransientFailConverge => {
+            if (@import("analog.zig").failConverge()) return 1;
             status.fail("NOSTEP", "vpi_sim_control(vpiTransientFailConverge): no analog solution is awaiting acceptance", .{});
             return 0;
         },

@@ -33,7 +33,7 @@ pub fn library(g: Graph) *Build.Step.Compile {
 
 /// Step `vera-vpi-next` (install), the header-identity check in `test`, and
 /// the escaped-name and negative-input applications against the library as
-/// `test-vpi-escaped-next` and `test-vpi-negative-next` (not in `test` yet).
+/// `test-vpi-escaped-next`, `test-vpi-negative-next` and `test-vpi-mem-next` (not in `test` yet).
 pub fn add(g: Graph, lib: *Build.Step.Compile) void {
     const b = g.b;
     const install = b.addInstallArtifact(lib, .{});
@@ -66,4 +66,25 @@ pub fn add(g: Graph, lib: *Build.Step.Compile) void {
         run.expectStdOutMatch(row.stdout);
         b.step(row.step, row.what).dependOn(&run.step);
     }
+    // The analog library (V9a): `tests/vpi_mem`'s application runs an
+    // operating point on a device with a memory-backed array, so the
+    // library is built, loaded and walked; its exit code is the check (the
+    // old step's `mem_bytes` grep read the runner's text; `Facts.mem_bytes`
+    // is `bench.facts`'s now).
+    const mod = b.createModule(.{ .target = g.m.target, .optimize = g.m.optimize, .link_libc = true });
+    mod.addCSourceFile(.{ .file = b.path("tests/vpi_mem/memory_array_library.c"), .flags = &.{ "-std=c99", "-Wall", "-Werror" } });
+    mod.addIncludePath(b.path("lib/vpi/include"));
+    mod.linkLibrary(lib);
+    const app = b.addExecutable(.{ .name = "vpi-next-memory_array_library", .root_module = mod });
+    g.all_step.dependOn(&app.step);
+    const run = b.addRunArtifact(app);
+    run.addFileArg2(b.path("tests/vpi_mem/memory_array_library.va"), .{ .make_absolute = true });
+    run.addFileArg2(b.path("tests/vpi_mem/memory_array_library.c"), .{ .make_absolute = true });
+    run.setCwd(b.tmpPath());
+    run.setEnvironmentVariable("VERA_ZIG", b.graph.zig_exe);
+    run.setEnvironmentVariable("VERA_VPI_WORK", checkoutWorkDir(b, "vera-vpi-next"));
+    dropNixTmpKeys(run);
+    run.has_side_effects = true; // builds and loads a library under the work dir
+    run.expectExitCode(0);
+    b.step("test-vpi-mem-next", "The VPI analog library over a memory-backed array (tests/vpi_mem) against libvera-vpi-next.a").dependOn(&run.step);
 }

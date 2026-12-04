@@ -117,6 +117,9 @@ pub const Target = enum {
     run,
     verilog,
     rtlil,
+    /// The Clause 12 analog host library a VPI host loads (`src/vpi_host.zig`):
+    /// the device with its contribution rows, and `std_sim.bench.vpi`.
+    vpi_lib,
 };
 
 /// Every worker's stack, lazily committed (Zig's `main.zig` thread stack;

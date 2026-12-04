@@ -7,7 +7,7 @@
 //! Cites: §2.8.3, §3.4.1, §4.2.1.1, §9.7.1, §12.32; each part cites its own.
 //!
 //! Contents:
-//! - `Config`, `D`, `cfg`, `n_u`, `title`, `times`, `mem_bytes`, `print_residual`, `fd_certify`, `finite_proved`, `analysis_name`, `main`, `run`, `no_vpi_app`, `iteration_hooks`, `mutable_eval`, `noise_table_points`, `shape_check`, `calls_setup`, `calls_ac_dyn`, `sim_state`, `diag_sweep`, `run_kind`, `big_stack_bytes`, `big_stack`, `noVpiApp`, `plusargs`, `cwdPath`, `acDynAt`, `shapeCheck`, `systf`, `cardValue`, `ix`, `uIndex`, `near`, `veraDiag`, `muteDomain`, `atPoint`, `bigStack`, `pwl`
+//! - `Config`, `D`, `cfg`, `n_u`, `title`, `times`, `mem_bytes`, `print_residual`, `fd_certify`, `finite_proved`, `analysis_name`, `main`, `run`, `vpi`, `no_vpi_app`, `iteration_hooks`, `mutable_eval`, `noise_table_points`, `shape_check`, `calls_setup`, `calls_ac_dyn`, `sim_state`, `diag_sweep`, `run_kind`, `big_stack_bytes`, `big_stack`, `noVpiApp`, `plusargs`, `cwdPath`, `acDynAt`, `shapeCheck`, `systf`, `cardValue`, `ix`, `uIndex`, `near`, `veraDiag`, `muteDomain`, `atPoint`, `bigStack`, `pwl`
 
 const std = @import("std");
 const contract = @import("contract");
@@ -38,6 +38,9 @@ pub const analysis_name = if (cfg.bench.analysis_name.len != 0) cfg.bench.analys
 /// The spine: the §8 mixed runner for a design with a digital half.
 pub const main = (if (cfg.mixed != null) @import("bench/mixed.zig") else @import("bench/run.zig")).main;
 pub const run = (if (cfg.mixed != null) @import("bench/mixed.zig") else @import("bench/run.zig")).run;
+/// The Clause 12 analog host library a VPI host loads (`bench/vpi.zig`):
+/// a library root exports `vpi.lib` instead of taking `main`.
+pub const vpi = @import("bench/vpi.zig");
 
 pub var no_vpi_app: contract.SystfHost = .{ .ctx = undefined, .call = noVpiApp };
 

@@ -47,6 +47,8 @@ pub const Cb = struct {
     /// A time callback's due time, and the time it was registered at.
     due: u64 = 0,
     since: u64 = 0,
+    /// acbAbsTime / acbElapsedTime: the analog time, in seconds, it is due at.
+    due_real: f64 = 0,
     /// Removed: its handle is stale; it leaves `order` at the next sweep.
     dead: bool = false,
 };
@@ -211,8 +213,27 @@ pub export fn vpi_register_cb(cb_data_p: ?*const CbData) abi.vpiHandle {
                 }
             }
         },
-        // §12.31.3 the analog reasons (V9b), and cbDisable (V6).
-        user.acbInitialStep, user.acbFinalStep, user.acbConvergenceTest, user.acbAcceptedPoint, user.acbAbsTime, user.acbElapsedTime, user.cbDisable => {
+        // §12.31.3. The four step reasons carry no time; acbAbsTime names an
+        // absolute analog time and acbElapsedTime an interval "advanced from
+        // the current solution". Both are seconds: only vpiScaledRealTime.
+        user.acbInitialStep, user.acbFinalStep, user.acbConvergenceTest, user.acbAcceptedPoint => {},
+        user.acbAbsTime, user.acbElapsedTime => {
+            const t = d.time orelse {
+                status.fail("BADTIME", "vpi_register_cb: reason {d} needs a vpiScaledRealTime time", .{d.reason});
+                return null;
+            };
+            if (t.type != user.vpiScaledRealTime) {
+                status.fail("BADTIME", "vpi_register_cb: an analog time is in seconds; time type {d} is not vpiScaledRealTime", .{t.type});
+                return null;
+            }
+            if (!std.math.isFinite(t.real) or t.real < 0) {
+                status.fail("BADTIME", "vpi_register_cb: {e} is not a time an analysis reaches", .{t.real});
+                return null;
+            }
+            c.due_real = if (d.reason == user.acbAbsTime) t.real else @import("analog.zig").acceptedTime() + t.real;
+        },
+        // cbDisable (V6).
+        user.cbDisable => {
             status.notBuilt("vpi_register_cb");
             return null;
         },

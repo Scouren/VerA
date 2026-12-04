@@ -24,6 +24,7 @@ const abi = @import("abi.zig");
 const status = @import("status.zig");
 const session = @import("session.zig");
 const Handles = @import("Handles.zig");
+const analog_call = @import("analog_call.zig");
 const property = @import("property.zig");
 const value_text = @import("value_text.zig");
 const systf = @import("systf.zig");
@@ -74,7 +75,7 @@ pub fn read(o: Obj, v: *Value, st: *Store) void {
     if (v.format == user.vpiStrengthVal) return strength(t, o, v);
     var scratch: std.heap.ArenaAllocator = .init(gpa);
     defer scratch.deinit();
-    const src = planesOf(t, o, scratch.allocator()) orelse {
+    const src = planesOf(t, o, scratch.allocator()) orelse if (analog_call.argValue(o)) |f| Source{ .real = f } else {
         if (status.vpi_chk_error(null) == 0) status.fail("NOVALUE", "vpi_get_value: `{s}` has no value this process can read", .{property.fullName(&buf, t, o)});
         return;
     };
@@ -148,6 +149,12 @@ pub export fn vpi_get_value(obj: abi.vpiHandle, value_p: ?*Value) void {
         status.fail("BADVALUE", "vpi_get_value: value_p is NULL", .{});
         return;
     };
+    // §12.22.1 a derivative object reads back what calltf put on it.
+    if (analog_call.asDeriv(obj)) |dv| {
+        v.format = user.vpiRealVal;
+        v.value.real = dv.value;
+        return;
+    }
     const o = Handles.asObject(obj) orelse {
         status.fail("BADHANDLE", "vpi_get_value: that handle is not an object with a value", .{});
         return;

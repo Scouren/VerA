@@ -99,6 +99,20 @@ pub fn analogBackend(comp: *Compilation) !?Job {
     };
 }
 
+/// `sema.locate.placeDisplays`' answer for the driver: the call's
+/// diagnostic location (`errors.instLoc`) in the preprocessor's files.
+const DriverPlace = struct {
+    comp: *Compilation,
+
+    pub fn place(d: DriverPlace, file: sema.Zcu.File.Index, src: vams.Vir.Inst.Ref) ?sema.locate.Place {
+        const out = d.comp.pp.output();
+        const loc = errors.instLoc(out, &d.comp.units.items[@backingInt(file)], src);
+        if (loc.isNone() or @backingInt(loc.file) >= out.files.len) return null;
+        const f = out.files[@backingInt(loc.file)];
+        return .{ .name = f.name, .text = f.source, .offset = loc.start };
+    }
+};
+
 /// One backend over the analysed device; only `zig` is merged.
 pub fn codegen(comp: *Compilation, b: Compilation.Backend) !?Job {
     const c = comp.config;
@@ -120,6 +134,7 @@ pub fn codegen(comp: *Compilation, b: Compilation.Backend) !?Job {
         try comp.wip.add(.codegen, .E1099, .none, "`$vera_reject_step` asks the host to reject a step, and an OSDI 0.4 library has no slot to carry the request", .{});
         return null;
     }
+    try sema.locate.placeDisplays(comp.gpa, &comp.zcu.intern_pool, &an.device, an.srcs, DriverPlace{ .comp = comp });
     var facts: codegen_mod.Facts = .{};
     var r = try codegen_mod.generate(comp.gpa, .zig, .{
         .air = &an.air,
@@ -142,6 +157,16 @@ pub fn codegen(comp: *Compilation, b: Compilation.Backend) !?Job {
         },
         .ok => |out| comp.device = out,
     }
+    // §12.32.3 a user task the device keeps is left to a VPI host, as a
+    // function call is (Sema's W0852), where the old device warned of it.
+    defer comp.gpa.free(facts.live_tasks);
+    for (facts.live_tasks) |call| {
+        const name = for (an.device.systf.items(.call), an.device.systf.items(.name)) |site, n| {
+            if (site == call) break comp.zcu.intern_pool.stringToSlice(n);
+        } else unreachable; // a live task is a `Device.systf` row
+        try comp.wip.add(.codegen, .W0852, errors.airLoc(comp, an, call), "`{s}` is not a system function this compiler defines, so it is exported in `systf_calls` for a VPI application to supply; a host that binds none will not build", .{name});
+    }
+    if (comp.wip.failed()) return null;
     // VD-102: OSDI 0.4 has no slot for two rows' correlation.
     if (c.target == .osdi and facts.shared_noise) {
         try comp.wip.add(.codegen, .W1098, .none, "two noise rows share one generator (§4.6.4.6), and OSDI 0.4 has no slot for their correlation: this library's noise analysis treats them as independent sources", .{});

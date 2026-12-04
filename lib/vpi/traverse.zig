@@ -120,6 +120,8 @@ pub export fn vpi_handle(obj_type: c_int, ref: abi.vpiHandle) abi.vpiHandle {
     if (obj_type == user.vpiUserSystf) if (systf.userSystfOf(o)) |h| return h;
     const kind = property.kindName(t, o);
     const vtype: c_int = t.rows.items(.vtype)[r];
+    // An analog arrow the class draws, to no object (old `analogEdge`).
+    if (analogEdge(vtype, obj_type)) return null;
     switch (obj_type) {
         user.vpiScope, user.vpiModule => {
             if (vtype == user.vpiDiscipline or vtype == user.vpiNature or vtype == user.vpiQuantity) return noEdge(obj_type, kind);
@@ -392,6 +394,22 @@ fn indexOf(t: *const Table, m: Obj) ?i64 {
     const k = t.consts[t.rows.items(.payload)[@backingInt(c)]];
     const word = t.const_words[k.words.start];
     return @as(i32, @bitCast(@as(u32, @truncate(word))));
+}
+
+/// Whether class `vtype` draws the analog single arrow `obj_type`
+/// (§11.6.2-§11.6.7, old `handle.analogEdge`): one with no target is
+/// "no such object", NULL with no error.
+fn analogEdge(vtype: c_int, obj_type: c_int) bool {
+    return switch (vtype) {
+        user.vpiNet => obj_type == user.vpiNode or obj_type == user.vpiDiscipline,
+        user.vpiPort => obj_type == user.vpiNode,
+        user.vpiNode => obj_type == user.vpiDiscipline,
+        user.vpiBranch => obj_type == user.vpiPosNode or obj_type == user.vpiNegNode or obj_type == user.vpiDiscipline or obj_type == user.vpiFlow or obj_type == user.vpiPotential,
+        user.vpiQuantity => obj_type == user.vpiBranch or obj_type == user.vpiNature,
+        user.vpiDiscipline => obj_type == user.vpiFlowNature or obj_type == user.vpiPotentialNature,
+        user.vpiNature => obj_type == user.vpiParent,
+        else => false,
+    };
 }
 
 fn noEdge(obj_type: c_int, kind: []const u8) abi.vpiHandle {

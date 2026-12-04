@@ -477,6 +477,9 @@ pub const EmitError = Table.Error || error{Unsupported};
 pub fn emit(arena: Allocator, in: Input) EmitError!Table;
 // the three halves, each `pub fn emit(b: *Table.Builder, cx: *Ctx) EmitError!void`, called by vpi.zig in this order:
 //   vpi/structure.zig (V7), vpi/code.zig (V6), vpi/analog.zig (V8)
+// V8 (settled from the code): a `.va` design (`lowered == null`) is `vpi/analog.zig`'s
+//   `pub fn design(arena, in) EmitError!Table` whole: no `Program`, so none of the digital
+//   `Emit`'s scope/slot tables apply; module row k is `Analysis.vpi.units[k]`.
 pub const Ctx = struct { in: Input, arena: Allocator, module_of_instance: []const Table.Obj, scope_obj: []const Table.Obj, slot_obj: []const Table.Obj };
 ```
 
@@ -495,13 +498,18 @@ int_systfs: []const []const u8 = &.{},
 
 // src/Sema.zig, in Analysis (freed by Analysis.deinit); written by src/Sema/vpi.zig when zcu.vpi
 vpi: ?Vpi = null,
-pub const Vpi = struct { units: []const VpiUnit }; // one per Zcu.instances row lowered, in that order
+pub const Vpi = struct { arena: std.heap.ArenaAllocator.State, units: []const VpiUnit, calls: []const VpiCall }; // units: one per Zcu.instances row lowered, in that order
 pub const VpiUnit = struct {
     instance: Zcu.Instance.Index,
     decls: []const Inst.Index, // each declaration's first instruction (its `prev` chain's root), ascending
     binds: []const Bind,       // parallel to `decls`: Sema's own `Bind` (node, vector, param, slot, branch, port, constant, array), deep-copied
     vec_rows: []const Air.Device.Node.Index,
+    pub fn bindOf(u: *const VpiUnit, first: Inst.Index) ?Bind; // binary search
 };
+/// V8 (settled from the code): one per `Device.systf` row, written by `syscall.zig`'s
+/// `userCall`/`userTask` through `Sema/vpi.zig` `call` (a Device.systf row keeps no source,
+/// and an Air call's `srcs` row is its last argument's for a task).
+pub const VpiCall = struct { instance: Zcu.Instance.Index, src: Inst.Index, task: bool };
 
 // src/Air/Device.zig (V9c; written only when zcu.vpi)
 /// §5.4.1 one instance's own share of a contribution row that several instances wrote.

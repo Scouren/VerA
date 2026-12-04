@@ -4,7 +4,8 @@
 //! libvera-vpi-next.a -o app`, then `./app <design.v | design.va [app.c]>`.
 //! A `.v` design compiles through `comp.Compilation` (target `.elab`), its
 //! object model is emitted into a `vpi_rt.Table` and its lowered `Program`
-//! runs under the session; a `.va` design is not built here yet.
+//! runs under the session; a `.va` design's object model is emitted from
+//! its analysis (`analogHost`).
 //! The old host's messages and exit codes (`src/vpi/host.zig`): 2 for usage
 //! and unreadable inputs, 1 for a design that fails, 126 for one this
 //! library cannot run yet.
@@ -51,10 +52,11 @@ export fn main(argc: c_int, argv: [*]const [*:0]const u8) c_int {
         return 1;
     };
     const design = std.mem.span(argv[1]);
+    const app: ?[]const u8 = if (argc > 2) std.mem.span(argv[2]) else null;
     // The compile recurses on the source's nesting and the run on the
     // design's activations: one thread with the run's stack for both.
     var code: u8 = 1;
-    const t = std.Thread.spawn(.{ .stack_size = std_sim.State.stack_size }, host, .{ gpa, design, &code }) catch |e| {
+    const t = std.Thread.spawn(.{ .stack_size = std_sim.State.stack_size }, host, .{ gpa, design, app, &code }) catch |e| {
         std.debug.print("vpi_host: {t}\n", .{e});
         return 1;
     };
@@ -63,7 +65,7 @@ export fn main(argc: c_int, argv: [*]const [*:0]const u8) c_int {
     return code;
 }
 
-fn host(gpa: Allocator, design: []const u8, code: *u8) void {
+fn host(gpa: Allocator, design: []const u8, app: ?[]const u8, code: *u8) void {
     var threaded: Io.Threaded = .init(gpa, .{
         .stack_size = Compilation.Config.stack_size,
         .environ = .{
@@ -78,7 +80,7 @@ fn host(gpa: Allocator, design: []const u8, code: *u8) void {
     var ebuf: [4096]u8 = undefined;
     var ew = Io.File.stderr().writerStreaming(io, &ebuf);
     const err = &ew.interface;
-    code.* = (if (std.mem.endsWith(u8, design, ".va")) analogHost(gpa, io, &threaded, design, err) else digitalHost(gpa, io, &threaded, design, err)) catch |e| fail: {
+    code.* = (if (std.mem.endsWith(u8, design, ".va")) analogHost(gpa, io, &threaded, design, app, err) else digitalHost(gpa, io, &threaded, design, err)) catch |e| fail: {
         err.print("vpi_host: {t}\n", .{e}) catch {};
         break :fail 1;
     };
@@ -165,17 +167,147 @@ fn digitalHost(gpa: Allocator, io: Io, threaded: *Io.Threaded, path: []const u8,
     }
 }
 
-/// A `.va` design: compiled, then refused by name until V8/V9a.
-fn analogHost(gpa: Allocator, io: Io, threaded: *Io.Threaded, path: []const u8, err: *Io.Writer) !u8 {
-    _ = io;
+/// A `.va` design (old `host.zig` `analogHost`): compiled (`.lint`, its
+/// bindings kept), its object model opened, the application's banner read,
+/// its startup routines run, then cbEndOfCompile. With no analysis and no
+/// external point that is all; a run is V9a/V9b's (until then refused by
+/// name). The include path is the design's directory and the corpus's
+/// `include/` two above it, where the suite keeps `check.vh`.
+fn analogHost(gpa: Allocator, io: Io, threaded: *Io.Threaded, path: []const u8, app: ?[]const u8, err: *Io.Writer) !u8 {
+    assert(vpi.session.s.table == null);
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
     const dir = std.fs.path.dirname(path) orelse ".";
-    var up_buf: [Io.Dir.max_path_bytes]u8 = undefined;
-    const up = try std.fmt.bufPrint(&up_buf, "{s}/../../include", .{dir});
-    const comp = try compile(gpa, threaded, .{ .paths = &.{path}, .include_dirs = &.{ dir, up }, .target = .lint });
+    const up = try std.fs.path.join(arena, &.{ dir, "..", "..", "include" });
+    const comp = try compile(gpa, threaded, .{ .paths = &.{path}, .include_dirs = &.{ dir, up }, .target = .lint, .vpi = true });
     defer comp.destroy();
-    if (try refused(comp, path, err, "did not compile: AnalogFailed")) |c| return c;
-    try err.print("vpi_host: `{s}`: analog designs are not built in vera-vpi-next yet\n", .{path});
-    return not_built;
+    // Old passed no diagnostic bag: a design that compiles prints nothing.
+    if (comp.outputs.not_built != null or comp.analysis == null or comp.analysis.?.vpi == null) {
+        if (try refused(comp, path, err, "did not compile: AnalogFailed")) |c| return c;
+        try err.print("vpi_host: `{s}` did not compile: AnalogFailed\n", .{path});
+        return 1;
+    }
+    var table = try emitAnalog(arena, comp);
+    try vpi.session.open(gpa, &table);
+    defer vpi.session.close();
+
+    // The analyses the application asks for (`*! analysis` lines in its
+    // banner, grammar at `readAnalyses`). None: declarations only.
+    const analyses = if (app) |c| try readAnalyses(arena, io, c) else &.{};
+    const points = if (app) |c| try readPoints(arena, io, c) else &.{};
+    if (analyses.len != 0 and points.len != 0) return error.BadAnalysis;
+    const second = if (app) |c| try bannerWord(arena, io, c, "*! library") else null;
+    const instances = if (app) |c| (if (try bannerWord(arena, io, c, "*! instances")) |w| try std.fmt.parseInt(usize, w, 10) else 1) else 1;
+    // A second library and several instances are the external host's shape.
+    if ((second != null or instances != 1) and points.len == 0) return error.BadAnalysis;
+    // §12.33.2 the registrations come before the device is built: a call's
+    // type is its function's sysfunctype (§12.32.1), which compiling needs.
+    vpi.session.runStartupRoutines();
+    if (analyses.len != 0 or points.len != 0) {
+        try err.print("vpi_host: `{s}`: analog analyses are not built in vera-vpi-next yet\n", .{path});
+        return not_built;
+    }
+    vpi.callback_fire.endOfCompile();
+    return 0;
+}
+
+/// The banner's `*! analysis <op | tran <start> <stop> [<max step>] |
+/// ac <fstart> <fstop> <points>>`, one per line, run in order. Numbers take
+/// SPICE's scale suffixes, as the banners write them (`tran 0 5m`). An `ac`
+/// sweep's points are evenly spaced, both ends included.
+fn readAnalyses(arena: Allocator, io: Io, c_path: []const u8) ![]const vpi.analog.Analysis {
+    const text = try Io.Dir.cwd().readFileAlloc(io, c_path, arena, .limited(1 << 20));
+    var out: std.ArrayList(vpi.analog.Analysis) = .empty;
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |raw| {
+        const line = std.mem.trim(u8, raw, " \t\r");
+        if (!std.mem.startsWith(u8, line, "*! analysis")) continue;
+        var words = std.mem.tokenizeAny(u8, line["*! analysis".len..], " \t");
+        const kind = words.next() orelse return error.BadAnalysis;
+        if (std.mem.eql(u8, kind, "op")) {
+            try out.append(arena, .{ .kind = .op });
+        } else if (std.mem.eql(u8, kind, "tran")) {
+            const start = try spiceNumber(words.next() orelse return error.BadAnalysis);
+            const stop = try spiceNumber(words.next() orelse return error.BadAnalysis);
+            const step = if (words.next()) |w| try spiceNumber(w) else 0;
+            // A window forward from 0, and no more steps than a run's grid holds.
+            if (start < 0 or stop <= start or step < 0) return error.BadAnalysis;
+            if (step > 0 and (stop - start) / step > tran_steps_max) return error.BadAnalysis;
+            try out.append(arena, .{ .kind = .tran, .start = start, .stop = stop, .max_step = step });
+        } else if (std.mem.eql(u8, kind, "ac")) {
+            const fstart = try spiceNumber(words.next() orelse return error.BadAnalysis);
+            const fstop = try spiceNumber(words.next() orelse return error.BadAnalysis);
+            const n = try std.fmt.parseInt(u32, words.next() orelse return error.BadAnalysis, 10);
+            if (n == 0 or fstart <= 0 or fstop < fstart) return error.BadAnalysis;
+            try out.append(arena, .{ .kind = .ac, .fstart = fstart, .fstop = fstop, .points = n });
+        } else return error.UnsupportedAnalysis;
+    }
+    return out.items;
+}
+
+/// The most steps a transient's grid takes (old `analog.tran_steps_max`).
+const tran_steps_max = 1 << 24;
+
+/// One `*! external <op | tran | ac> <t> <dt> <freq>` line: a point
+/// `External.run` stands a calltf on.
+const ExternalPoint = struct { kind: vpi.analog.Kind, t: f64, dt: f64, freq: f64 };
+
+/// The banner's `*! external` lines, in order.
+fn readPoints(arena: Allocator, io: Io, c_path: []const u8) ![]const ExternalPoint {
+    const text = try Io.Dir.cwd().readFileAlloc(io, c_path, arena, .limited(1 << 20));
+    var out: std.ArrayList(ExternalPoint) = .empty;
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |raw| {
+        const line = std.mem.trim(u8, raw, " \t\r");
+        if (!std.mem.startsWith(u8, line, "*! external")) continue;
+        var words = std.mem.tokenizeAny(u8, line["*! external".len..], " \t");
+        const kind = std.meta.stringToEnum(vpi.analog.Kind, words.next() orelse return error.BadAnalysis) orelse return error.UnsupportedAnalysis;
+        var v: [3]f64 = undefined;
+        for (&v) |*x| x.* = try spiceNumber(words.next() orelse return error.BadAnalysis);
+        // `analog.setPoint`'s contract: no negative step, and only an AC
+        // point has a frequency.
+        if (v[1] < 0 or v[2] < 0 or (v[2] != 0 and kind != .ac)) return error.BadAnalysis;
+        try out.append(arena, .{ .kind = kind, .t = v[0], .dt = v[1], .freq = v[2] });
+    }
+    return out.items;
+}
+
+/// The first word after `key` on the banner's first line opening with it,
+/// or null when no line does (`*! library <file.va>`, `*! instances <n>`).
+fn bannerWord(arena: Allocator, io: Io, c_path: []const u8, key: []const u8) !?[]const u8 {
+    assert(std.mem.startsWith(u8, key, "*! "));
+    const text = try Io.Dir.cwd().readFileAlloc(io, c_path, arena, .limited(1 << 20));
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |raw| {
+        const line = std.mem.trim(u8, raw, " \t\r");
+        if (!std.mem.startsWith(u8, line, key)) continue;
+        var words = std.mem.tokenizeAny(u8, line[key.len..], " \t");
+        return words.next() orelse error.BadAnalysis;
+    }
+    return null;
+}
+
+/// A SPICE number: a float with an optional scale suffix (`5m`, `1meg`).
+fn spiceNumber(w: []const u8) !f64 {
+    assert(w.len != 0);
+    const scales = [_]struct { s: []const u8, v: f64 }{
+        .{ .s = "meg", .v = 1e6 }, .{ .s = "f", .v = 1e-15 }, .{ .s = "p", .v = 1e-12 },
+        .{ .s = "n", .v = 1e-9 },  .{ .s = "u", .v = 1e-6 },  .{ .s = "m", .v = 1e-3 },
+        .{ .s = "k", .v = 1e3 },   .{ .s = "g", .v = 1e9 },   .{ .s = "t", .v = 1e12 },
+    };
+    const v = for (scales) |sc| {
+        if (std.ascii.endsWithIgnoreCase(w, sc.s)) break (try std.fmt.parseFloat(f64, w[0 .. w.len - sc.s.len])) * sc.v;
+    } else try std.fmt.parseFloat(f64, w);
+    // `nan`, `inf` and an overflowing scale are no time or frequency.
+    if (!std.math.isFinite(v)) return error.BadAnalysis;
+    return v;
+}
+
+test "spiceNumber: scale suffixes, and no infinity" {
+    try std.testing.expectEqual(@as(f64, 5e-3), try spiceNumber("5m"));
+    try std.testing.expectEqual(@as(f64, 2e6), try spiceNumber("2MEG"));
+    try std.testing.expectError(error.BadAnalysis, spiceNumber("inf"));
 }
 
 /// One compilation of `config` on a thread limit of the CPU count, as
@@ -233,6 +365,13 @@ fn protectKeys(io: Io, arena: Allocator, err: *Io.Writer) !union(enum) { none, p
         return .refused;
     };
     return .{ .path = kpath };
+}
+
+/// An analysed design's object model (`codegen.vpi.emit`'s `.va` half).
+fn emitAnalog(arena: Allocator, comp: *Compilation) !Table {
+    const trees = try arena.alloc(*const vams.Ast, comp.units.items.len);
+    for (trees, comp.units.items) |*t, *u| t.* = &u.tree;
+    return codegen.vpi.emit(arena, .{ .zcu = &comp.zcu, .lowered = null, .analysis = &comp.analysis.?, .trees = trees, .pp = comp.pp.output() });
 }
 
 /// The design's object model: `codegen.vpi.emit` over the compilation's

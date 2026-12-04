@@ -1058,22 +1058,16 @@ verilog-ams/ch09_system_tasks/ungetc_cancelled_by_fseek_and_gap_reads_zero.va rw
 verilog-ams/ch10_directives/default_discipline_reset_leaves_no_default.va rw-lower (analog lowering): stderr: line 8: old `   = note: §3.6.2.4 treats a net with no discipline that is referenced in behavioral code as discrete; declare one, e.g. `electrical p;``, new `   = help: run `vera --explain E0337` for a detailed explanation`
 verilog-ams/ch10_directives/resetall_clears_default_discipline.va rw-lower (analog lowering): stderr: line 8: old `   = note: §3.6.2.4 treats a net with no discipline that is referenced in behavioral code as discrete; declare one, e.g. `electrical p;``, new `   = help: run `vera --explain E0337` for a detailed explanation`
 verilog-ams/ch11_vpi/analog_behaviour.c not built: backend vpi (analog designs)
-verilog-ams/ch11_vpi/analog_objects.c not built: backend vpi (analog designs)
 verilog-ams/ch11_vpi/analog_system_task_registration.va rw-codegen (run): stderr: line 11: old `warning[W0852]: unregistered system function is left to a VPI host: `$p02_resistor` is not a system function this compiler defines, so it is exported in `systf_`, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 —
 verilog-ams/ch11_vpi/behaviour_objects.c rw-vpi (run): exit status old 0, new 1
 verilog-ams/ch11_vpi/c_vpi_get_not_va.va rw-lower (analog lowering) message: stderr: line 1: old `error[E0512]: unknown function: `vpi_get``, new `error[E0512]: unknown function: `vpi_get` is not lowered by Sema yet`
 verilog-ams/ch11_vpi/c_vpi_register_cb_not_va.va rw-lower (analog lowering) message: stderr: line 1: old `error[E0512]: unknown function: `vpi_register_cb``, new `error[E0512]: unknown function: `vpi_register_cb` is not lowered by Sema yet`
-verilog-ams/ch11_vpi/empty_analog_port_relation.c not built: backend vpi (analog designs)
-verilog-ams/ch11_vpi/indexed_analog_net_bit.c not built: backend vpi (analog designs)
-verilog-ams/ch11_vpi/instance_source_line.c not built: backend vpi (analog designs)
 verilog-ams/ch11_vpi/parameter_object.va rw-lower (analog lowering): stderr: line 13: old ``, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,n) — compiles with @setFloatMode(.strict)`
 verilog-ams/ch11_vpi/parameters_variables.va rw-zero (air passes) location: stderr: line 18: old `   |     - an expression of parameter `gain` is not provably finite`, new `   |     - a computed expression is not provably finite`
 verilog-ams/ch11_vpi/primitives.c rw-vpi (run): exit status old 0, new 1
 verilog-ams/ch11_vpi/put_delays.c rw-vpi (run): stdout: line 1: old `p05-01: w=2/12/32 y=3/11/33`, new ``
 verilog-ams/ch11_vpi/specify_objects.c rw-vpi (run): exit status old 0, new 1
 verilog-ams/ch11_vpi/systf_analog.c not built: backend vpi (analog designs)
-verilog-ams/ch11_vpi/systf_build.c not built: backend vpi (analog designs)
-verilog-ams/ch11_vpi/systf_domains.c not built: backend vpi (analog designs)
 verilog-ams/ch12_vpi_routines/ac_freq_and_imaginary.c not built: backend vpi (analog designs)
 verilog-ams/ch12_vpi_routines/accepted_point_sequence.c not built: backend vpi (analog designs)
 verilog-ams/ch12_vpi_routines/analog_systf_resistor_call.va rw-codegen (run): stderr: line 8: old `warning[W0852]: unregistered system function is left to a VPI host: `$resistor` is not a system function this compiler defines, so it is exported in `systf_call`, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — 

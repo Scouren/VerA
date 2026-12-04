@@ -59,7 +59,7 @@ pub fn lower(s: *Sema, b: *Block, c: Inst.SysCall, src: Inst.Ref) Allocator.Erro
     if (std.mem.eql(u8, name, "$prev")) return lowerPrev(s, b, args, src);
     const tag = SysFn.Tag.fromName(name) orelse {
         if (try refuseForeign(s, b, name, src)) return expr.poison;
-        return userCall(s, b, name, args, .real);
+        return userCall(s, b, name, args, .real, src);
     };
     const info = SysFn.get(tag);
     if (try refuseContext(s, b, tag, src)) return expr.poison;
@@ -487,10 +487,11 @@ fn lowerPrev(s: *Sema, b: *Block, args: []const Inst.Ref, src: Inst.Ref) Allocat
 
 /// §12 a user system function: a `call` of `user_callee`, its name in
 /// `device.systf` for the host's table.
-fn userCall(s: *Sema, b: *Block, name: []const u8, args: []const Inst.Ref, ty: ?Sema.Ty) Allocator.Error!Value {
+fn userCall(s: *Sema, b: *Block, name: []const u8, args: []const Inst.Ref, ty: ?Sema.Ty, src: Inst.Ref) Allocator.Error!Value {
     const refs = try lowerArgs(s, b, args);
     const r = try expr.call(s, b, expr.user_callee, ty, refs);
     try s.device.systf.append(s.gpa, .{ .name = try s.zcu.intern_pool.getString(s.gpa, name), .call = r.toIndex().?, .file = .empty, .line = 0 });
+    try @import("vpi.zig").call(s, b, src, false);
     return .{ .ref = r, .ty = ty orelse .real };
 }
 
@@ -506,6 +507,7 @@ fn userTask(s: *Sema, b: *Block, name: []const u8, args: []const Inst.Ref, src: 
     const k: u32 = @intCast(s.device.systf.len);
     try s.device.systf.append(s.gpa, .{ .name = try s.zcu.intern_pool.getString(s.gpa, name), .call = r.toIndex().?, .file = .empty, .line = 0 });
     assert(s.device.systf.len == k + 1);
+    try @import("vpi.zig").call(s, b, src, true);
     const vir = b.unit.vir;
     const discrete = @import("discrete.zig");
     const control = @import("control.zig");

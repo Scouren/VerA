@@ -3,7 +3,8 @@
 //! compiletf at each call site, `callDigital`'s calltf through the engine
 //! seam), the per-call value a calltf puts and reads (IEEE 1364-2005 §20.3)
 //! and its user data (§27.31). The digital half of old `src/vpi/systf.zig`;
-//! the analog calls are V8/V9d's (registered here, called there).
+//! the analog half's build-time compiletf and derivtf (`buildAnalog`); the
+//! analog calltf is `analog_call.zig`'s.
 //! Cites: VAMS-2023 §11.6.16, §12.18, §12.32, §12.33; IEEE 1364-2005 §20.3,
 //! §26.1.1, §27.13, §27.31.
 //!
@@ -17,6 +18,7 @@
 //! - `pub fn buildCalls() void`
 //! - `pub fn callDigital(s: *State, at: u32) State.Error!void`
 //! - `pub fn activeCall() ?Table.Obj`, `pub fn activeAnalog() ?Table.Obj`
+//! - `pub const Pair`, `pub fn intAnalogNames(a: Allocator) Allocator.Error![]const []const u8`, `pub fn partialsOf(call: Table.Obj) []const Pair`
 //! - `pub fn callValue(o: Table.Obj, a: Allocator) ?value.Source`
 //! - `pub fn putResult(o: Table.Obj, value_p: ?*abi.Value) bool`
 //! - `pub fn callProp(o: Table.Obj, prop: c_int) ?c_int`
@@ -71,9 +73,14 @@ pub const Registry = struct {
     userdata: std.AutoHashMapUnmanaged(Obj, ?*anyopaque) = .empty,
     /// Per `Program.Systf` (its `extra` index), the call row.
     by_extra: std.AutoHashMapUnmanaged(u32, Obj) = .empty,
+    /// §12.32.2 the partials each analog call's derivtf declared (owned).
+    partials: std.AutoHashMapUnmanaged(Obj, []const Pair) = .empty,
 
     pub const empty: Registry = .{};
 };
+
+/// §12.32.2 one declared partial: d(argument `of`)/d(argument `wrt`), 0 the result.
+pub const Pair = struct { of: c_int, wrt: c_int };
 
 /// A digital registration as the compile reads it (`sema.digital.UserSystf`);
 /// `functype` 0 int, 1 real, 2 time, 3 sized, 4 sized signed.
@@ -96,6 +103,9 @@ pub fn reset() void {
     r.digital_rows.deinit(gpa);
     r.userdata.deinit(gpa);
     r.by_extra.deinit(gpa);
+    var it = r.partials.valueIterator();
+    while (it.next()) |p| gpa.free(p.*);
+    r.partials.deinit(gpa);
     session.s.systfs = .empty;
 }
 
@@ -147,6 +157,7 @@ pub fn width(ctx: ?*anyopaque, reg: u32) u32 {
 /// (`vpi_handle(vpiSysTfCall, NULL)`).
 pub fn buildCalls() void {
     const t = session.s.table orelse return;
+    if (t.analog) return buildAnalog(t);
     const p = session.s.program orelse return;
     const r = &session.s.systfs;
     var calls: std.ArrayList(struct { site: u32, o: Obj }) = .empty;
@@ -202,9 +213,29 @@ pub fn activeCall() ?Obj {
     return if (a == .none) null else a;
 }
 
-/// The analog call row whose calltf is running, or null (V9d).
+/// The analog call row whose compiletf, derivtf or calltf is running, or null.
 pub fn activeAnalog() ?Obj {
-    return null;
+    const r = &session.s.systfs;
+    if (r.active == .none or r.active_reg == none) return null;
+    return if (r.pool.items.items[r.active_reg].domain == .analog) r.active else null;
+}
+
+/// The analog system functions registered vpiIntFunc (§12.32.1): the names
+/// a device is compiled to call as integers (`Config.int_systfs`). The
+/// slice is `a`'s; the names are the registrations' until `reset`.
+pub fn intAnalogNames(a: Allocator) Allocator.Error![]const []const u8 {
+    const r = &session.s.systfs;
+    var out: std.ArrayList([]const u8) = .empty;
+    for (r.order.items) |i| {
+        const g = r.pool.items.items[i];
+        if (g.domain == .analog and g.analog.type == user.vpiAnalogSysFunc and g.analog.sysfunctype == user.vpiIntFunc) try out.append(a, g.name);
+    }
+    return out.items;
+}
+
+/// The partials derivtf declared for analog call row `call`.
+pub fn partialsOf(call: Obj) []const Pair {
+    return session.s.systfs.partials.get(call) orelse &.{};
 }
 
 /// §26.6.19(b): the running function call's own handle reads its current
@@ -262,6 +293,7 @@ pub fn callProp(o: Obj, prop: c_int) ?c_int {
     const reg = regOf(o);
     if (prop == user.vpiUserDefn) return @intFromBool(reg != null);
     const g = &session.s.systfs.pool.items.items[reg orelse return null];
+    if (g.domain == .analog) return if (vtype == user.vpiSysFuncCall and prop == user.vpiSysFuncType) g.analog.sysfunctype else null;
     if (vtype != user.vpiSysFuncCall or g.digital.type != user.vpiSysFunc) return null;
     if (prop == user.vpiSysFuncType) return g.digital.sysfunctype;
     if (prop == user.vpiSize) return @intCast(switch (g.digital.sysfunctype) {
@@ -390,6 +422,43 @@ pub export fn vpi_get_userdata(obj: abi.vpiHandle) ?*anyopaque {
 
 // ---- private ----
 
+/// §12.32.1-§12.32.2 each analog call site's compiletf, then its derivtf,
+/// in row order (instance, then source), handed the registration's
+/// user_data and the call (old `buildCalls`' analog arm).
+fn buildAnalog(t: *const Table) void {
+    const r = &session.s.systfs;
+    for (t.rows.items(.class), t.rows.items(.name), 0..) |c, name, i| {
+        if (c != .systf) continue;
+        const o: Obj = @fromBackingInt(@as(u32, @intCast(i)));
+        const reg = find(t.string(name), .analog) orelse continue;
+        const g = r.pool.items.items[reg].analog;
+        const outer = .{ r.active, r.active_reg, r.calling };
+        r.active, r.active_reg, r.calling = .{ o, reg, false };
+        defer r.active, r.active_reg, r.calling = outer;
+        var cb: abi.CbData = .{ .reason = 0, .cb_rtn = null, .obj = Handles.object(o), .time = null, .value = null, .index = 0, .user_data = g.user_data };
+        if (g.compiletf) |f| _ = f(&cb);
+        // §12.32.2: derivtf "returns a pointer to a t_vpi_stf_partials data
+        // structure"; copied, the application's structure is its own.
+        if (g.derivtf) |f| if (f(&cb)) |p| declarePartials(o, p);
+    }
+}
+
+/// Copies the partials a derivtf returned for `call`; a positive count
+/// with a NULL array is the application's error, refused, not read.
+fn declarePartials(call: Obj, p: *const abi.Partials) void {
+    const n: usize = @intCast(@max(p.count, 0));
+    if (n != 0 and (p.derivative_of == null or p.derivative_wrt == null)) {
+        status.fail("BADPARTIALS", "derivtf: {d} partials declared with a NULL derivative_of or derivative_wrt array", .{n});
+        return;
+    }
+    const gpa = session.s.gpa;
+    const pairs = gpa.alloc(Pair, n) catch return;
+    for (pairs, 0..) |*q, k| q.* = .{ .of = p.derivative_of[k], .wrt = p.derivative_wrt[k] };
+    const g = session.s.systfs.partials.getOrPut(gpa, call) catch return gpa.free(pairs);
+    if (g.found_existing) gpa.free(g.value_ptr.*);
+    g.value_ptr.* = pairs;
+}
+
 fn widthOf(g: *Reg) u32 {
     if (g.size) |w| return w;
     const w: u32 = if (g.digital.sizetf) |f| @intCast(@max(f(g.digital.user_data), 1)) else 32;
@@ -400,9 +469,14 @@ fn widthOf(g: *Reg) u32 {
 /// A call row's registration (by its Program.Systf), or null.
 fn regOf(o: Obj) ?u32 {
     const t = session.s.table orelse return null;
-    const p = session.s.program orelse return null;
     const r = @backingInt(o);
     if (t.rows.items(.class)[r] != .systf) return null;
+    if (t.analog) {
+        const s = &session.s.systfs;
+        if (o == s.active and s.active_reg != none) return s.active_reg;
+        return find(t.string(t.rows.items(.name)[r]), .analog);
+    }
+    const p = session.s.program orelse return null;
     const reg = p.extraData(Program.Systf, t.rows.items(.payload)[r]).reg;
     const rows = session.s.systfs.digital_rows.items;
     return if (reg < rows.len) rows[reg] else null;

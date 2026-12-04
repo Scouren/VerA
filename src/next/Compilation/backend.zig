@@ -41,6 +41,7 @@ const Job = Compilation.Job;
 /// include directory. Checks `--param` and `--expect-module` against it.
 pub fn semaAnalog(comp: *Compilation) !bool {
     const zcu = &comp.zcu;
+    zcu.vpi = comp.config.vpi;
     var asked: u32 = 0;
     const a = while (asked <= frontend.requests_max) : (asked += 1) {
         if (try sema.Sema.analyze(zcu)) |a| break a;

@@ -12,6 +12,7 @@
 //! Contents:
 //! - `pub const Input`, `pub const EmitError`, `pub const Ctx`
 //! - `pub fn emit(arena: Allocator, in: Input) EmitError!Table`
+//! - `pub const code_tags`, `pub fn strKey(prop: c_int) u16`
 //! - `pub fn locate(b: *Table.Builder, cx: *Ctx, obj: Table.Obj, file: Zcu.File.Index, offset: u32) EmitError!void`
 
 const std = @import("std");
@@ -65,7 +66,7 @@ pub const Ctx = struct {
 
 /// The table of `in`'s design. Asserts a digital design lowered under `vpi`.
 pub fn emit(arena: Allocator, in: Input) EmitError!Table {
-    const l = in.lowered orelse return error.Unsupported; // V8: the analog half
+    const l = in.lowered orelse return analog.design(arena, in);
     const v = &l.vpi.?;
     const p = &l.program;
     const zcu = in.zcu;
@@ -163,7 +164,7 @@ const ModuleLists = struct {
 
 /// The behavioural double arrows of a module (old `code_tables.ScopeLists`):
 /// emitted empty here so each is an answered empty set; V6/V7 append.
-const code_tags = [_]c_int{ user.vpiContAssign, user.vpiProcess, user.vpiTask, user.vpiFunction, user.vpiNamedEvent, user.vpiNamedEventArray, user.vpiPrimitive, user.vpiModPath, user.vpiTchk, user.vpiParamAssign };
+pub const code_tags = [_]c_int{ user.vpiContAssign, user.vpiProcess, user.vpiTask, user.vpiFunction, user.vpiNamedEvent, user.vpiNamedEventArray, user.vpiPrimitive, user.vpiModPath, user.vpiTchk, user.vpiParamAssign };
 
 const NameKey = struct { scope: Obj, name: Table.Str };
 

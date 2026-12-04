@@ -1820,3 +1820,73 @@ test "C17: §4.7.2.3 array formals take an array or a pattern, and write an outp
     try expectCode(fns ++ "real x; analog begin x = 1; I(p) <+ sum2(x) * V(p); end endmodule", .E0511);
     try expectCode(fns ++ "analog I(p) <+ sum2('{1.0, 2.0, 3.0}) * V(p); endmodule", .E0511);
 }
+
+test "C11: §7.3.4 a named event a digital process triggers is a D2A site: its `__d2a0` row runs the body" {
+    var o = try lower(
+        \\module top(p); inout p; electrical p;
+        \\  event e; integer n;
+        \\  initial begin #10 -> e; end
+        \\  analog begin @(e) n = n + 1; I(p) <+ 1m * n; end
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    try std.testing.expect(std.mem.find(u8, o.tables, "param __d2a0\n") != null);
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, o.tables, "param "));
+    try std.testing.expectEqual(@as(f64, 1e-3), try o.valueWith(0, 0, &.{0}, &.{.{ "__d2a0", .{ .int = 1 } }}));
+    try std.testing.expectEqual(@as(f64, 0), try o.valueWith(0, 0, &.{0}, &.{.{ "__d2a0", .{ .int = 0 } }}));
+    // The runner flips `__d2a0` per tick: `n` is no held value codegen may prune.
+    try std.testing.expectEqualSlices(bool, &.{false}, o.analysis.?.device.held.items(.prunable));
+}
+
+test "C11: §7.3.4 `@(posedge clk)` over a digital reg is a site; the body reads `d`'s region-1b snapshot" {
+    try expectParams(
+        \\module top(p); inout p; electrical p;
+        \\  reg clk, d; real x;
+        \\  initial begin clk = 0; d = 0; end
+        \\  always #1 clk = ~clk;
+        \\  analog begin @(posedge clk) x = d; I(p) <+ x; end
+        \\endmodule
+    , &.{ "__d2a0", "d__1b" });
+}
+
+test "C11: §7.3.4 sites number in lowering order (child first), value rows in unit order" {
+    var o = try lower(
+        \\module top(p); inout p; electrical p;
+        \\  parameter real g = 1.0; reg c1, q; integer n; real x, z;
+        \\  initial begin c1 = 0; n = 5; q = 0; end
+        \\  always #1 c1 = ~c1;
+        \\  kid u(p);
+        \\  analog begin @(posedge c1) x = n; @(negedge c1) x = 2 * n; z = (q === 1'b1) ? g : 0.0; I(p) <+ x * 1e-3 + n * 1e-6 + z; end
+        \\endmodule
+        \\module kid(a); inout a; electrical a;
+        \\  parameter real h = 2.0; reg c2; integer m; real y;
+        \\  initial begin c2 = 0; m = 3; end
+        \\  always #2 c2 = ~c2;
+        \\  analog begin @(posedge c2) y = m; I(a) <+ y * 1e-3; end
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    var got: std.ArrayList(u8) = .empty;
+    var lines = std.mem.tokenizeScalar(u8, o.tables, '\n');
+    while (lines.next()) |l| if (std.mem.cutPrefix(u8, l, "param ")) |n| try got.print(o.arena.allocator(), "{s} ", .{n});
+    try std.testing.expectEqualStrings("g u.h __d2a0 __d2a1 __d2a2 n__1b n q q__xz u.m__1b ", got.items);
+    // `__d2a0` guards the child's body: `y` takes `u.m__1b`, the root's `x` stays 0.
+    const v = try o.valueWith(0, 0, &.{0}, &.{ .{ "__d2a0", .{ .int = 1 } }, .{ "u.m__1b", .{ .int = 3 } }, .{ "n", .{ .int = 0 } } });
+    try std.testing.expectApproxEqAbs(@as(f64, 3e-3), v, 1e-15);
+}
+
+test "C11: §5.8.1 a contribution under a D2A site is E0406, not E0704" {
+    var o = try lower(
+        \\module top(p); inout p; electrical p;
+        \\  reg clk;
+        \\  initial clk = 0;
+        \\  always #1 clk = ~clk;
+        \\  analog @(posedge clk) I(p) <+ 1m;
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expect(std.mem.findScalar(Diag.Code, o.codes, .E0406) != null);
+    try std.testing.expect(std.mem.findScalar(Diag.Code, o.codes, .E0704) == null);
+}

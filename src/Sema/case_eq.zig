@@ -42,6 +42,7 @@ pub fn fourState(s: *Sema, b: *Block, r: Inst.Ref) Allocator.Error!?Planes {
             return .{ .value = try int(s, p[0]), .unknown = try int(s, p[1]) };
         },
         .decl_ref => {
+            if (b.in_d2a) return null; // a snapshot reads two-state
             const d = decl.canonical(vir, vir.instructions.items(.data)[@backingInt(i)].decl_tok.decl);
             const row = b.unit.xz.get(d) orelse return null;
             assert(row != @import("discrete.zig").xz_pending);

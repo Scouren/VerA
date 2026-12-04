@@ -11,6 +11,7 @@
 //! - `pub fn checkRedeclared(s: *Sema, unit: *const Unit, i: Inst.Index) Allocator.Error!void`
 //! - `pub fn localParam(s: *Sema, unit: *Unit, i: Inst.Index) Allocator.Error!void`
 //! - `pub fn addHeld(s: *Sema, name: []const u8, bind: Sema.Bind, init: InternPool.Index, why: ?held.Why) Allocator.Error!void`
+//! - `pub fn keepHeld(s: *Sema) void`
 //! - `pub fn initLocal(s: *Sema, b: *Block, v: Inst.Variable, slot: Sema.Slot) Allocator.Error!void`
 //! - `pub fn heldInit(s: *Sema, unit: *Unit, v: Inst.Variable, ty: Sema.Ty) Allocator.Error!InternPool.Index`
 //! - `pub fn initLocalArray(s: *Sema, b: *Block, v: Inst.Variable, a: ArrayBind) Allocator.Error!void`
@@ -98,6 +99,7 @@ pub fn declare(s: *Sema, unit: *Unit) Allocator.Error!void {
                 else => if (start) |k| try decl.intern(s, k) else .undef,
             };
             try addHeld(s, try std.fmt.allocPrint(s.arena, "{s}{s}", .{ unit.prefix, vir.string(v.name) }), bind, init, unit.held.get(first));
+            if (unit.d2a_writes.contains(first)) keepHeld(s);
             // §7.3.6.1 a digital process sees an event at every analog
             // assignment of an event-held variable it reads, changed or
             // not: a hidden counter, held right after it (the old
@@ -191,6 +193,15 @@ pub fn addHeld(s: *Sema, name: []const u8, bind: Sema.Bind, init: InternPool.Ind
     // `declareArray` mints the slots back to back.
     assert(@backingInt(slots[slots.len - 1]) - @backingInt(slots[0]) == slots.len - 1);
     try s.device.held.append(s.gpa, .{ .name = try s.zcu.intern_pool.getString(s.gpa, name), .slot = slots[0], .count = @intCast(slots.len), .init = init, .prunable = why != null and why.? != .a2d, .event = why == .event });
+}
+
+/// §7.3.4 a held variable an explicit D2A event writes is no prunable row:
+/// the card fixes `__d2a<k>`, so the analog block alone does not decide it
+/// (C11). Applies to the row `addHeld` just appended.
+pub fn keepHeld(s: *Sema) void {
+    const p = s.device.held.items(.prunable);
+    assert(p.len != 0);
+    p[p.len - 1] = false;
 }
 
 /// §3.2 the folded `InternPool.Index` initializer of a held block-local

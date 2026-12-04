@@ -88,6 +88,9 @@ port_rows: std.AutoHashMapUnmanaged(Air.Device.Node.Index, Air.Device.Node.Index
 /// its own, an ammeter to the net it binds.
 /// §9.21 an array-source `$table_model` site's snapshot number, by
 /// (instance, call): a function's site is one site at every call.
+/// §7.3.4 one `__d2a<k>` card row per explicit D2A site, by (instance,
+/// event term); its count is the next site number (discrete.zig `sites`).
+d2a_sites: std.AutoArrayHashMapUnmanaged(D2aKey, Air.Device.Param.Index) = .empty,
 table_sites: std.AutoHashMapUnmanaged(struct { Zcu.Instance.Index, Vir.Inst.Ref }, usize) = .empty,
 port_reads: std.AutoHashMapUnmanaged(struct { Zcu.Instance.Index, Vir.Inst.Index }, void) = .empty,
 /// The ammeters `portbind.bindChild` made: the port's own node, the net it
@@ -216,6 +219,12 @@ pub const Config = struct {
 
 /// One analysed analog design: its body and its device tables. The caller
 /// frees both with `deinit`.
+/// An explicit D2A site: an instance and its event term.
+pub const D2aKey = struct { instance: Zcu.Instance.Index, term: Vir.Inst.Index };
+comptime {
+    assert(@sizeOf(D2aKey) == 8);
+}
+
 pub const Analysis = struct {
     air: Air,
     device: Air.Device,
@@ -232,11 +241,22 @@ pub const Analysis = struct {
     /// in mixed mode (the driver fills it: the lowering reads the trees);
     /// arena-owned, so `deinit` leaves it.
     digital: ?@import("Sema/digital.zig").Lowered = null,
+    /// §7.3.4 the explicit D2A sites in `__d2a<k>` order: the digital
+    /// value each waits on (its flat path) and the edge; gpa-owned.
+    d2a_events: []const D2aEvent = &.{},
+    /// §8.5.3.6 the held variables only explicit D2A event statements
+    /// assign, by flat name; gpa-owned (the names in the intern pool).
+    d2a_held: []const InternPool.String = &.{},
+
+    /// One explicit D2A site for the mixed runner.
+    pub const D2aEvent = struct { path: InternPool.String, edge: enum(u2) { any, posedge, negedge } };
 
     /// A source: a file and a Vir instruction in it.
     pub const Src = struct { file: Zcu.File.Index, src: Inst.Ref };
 
     pub fn deinit(a: *Analysis, gpa: Allocator) void {
+        gpa.free(a.d2a_events);
+        gpa.free(a.d2a_held);
         a.air.deinit(gpa);
         a.device.deinit(gpa);
         gpa.free(a.srcs);
@@ -312,6 +332,19 @@ pub const Unit = struct {
     /// §7.3.2 the digital inputs read only four-state ways, each to its
     /// `<name>__xz` row (`discrete.xz_pending` until `declare` makes it).
     xz: std.AutoHashMapUnmanaged(Vir.Inst.Index, Air.Device.Param.Index) = .empty,
+    /// §7.3.4 the unit's digital set: every digital-owned value and every
+    /// event a digital process triggers (discrete.zig `mark`).
+    owned: std.AutoHashMapUnmanaged(Vir.Inst.Index, void) = .empty,
+    /// Its explicit D2A site terms, in source order.
+    d2a_terms: std.ArrayList(Vir.Inst.Index) = .empty,
+    /// A declaration read inside a D2A-guarded body, to whether it is also
+    /// read outside one.
+    guarded: std.AutoHashMapUnmanaged(Vir.Inst.Index, bool) = .empty,
+    /// A guarded value's region-1b snapshot row (`<name>__1b`).
+    snaps: std.AutoHashMapUnmanaged(Vir.Inst.Index, Air.Device.Param.Index) = .empty,
+    /// §7.3.4 the variables a D2A-guarded statement writes: the runner
+    /// flips their guard per tick, so none is a prunable held value.
+    d2a_writes: std.AutoHashMapUnmanaged(Vir.Inst.Index, void) = .empty,
     /// Its analog blocks are lowered (decl.zig).
     lowered: bool = false,
     /// A paramset instance's paramset scope: its declarations bound to
@@ -376,6 +409,9 @@ pub const Block = struct {
     dead: bool = false,
     /// Inside an `@(...)` body (§5.10).
     in_event: bool = false,
+    /// Inside a statement an explicit D2A site guards (§7.3.4): a digital
+    /// value reads its region-1b snapshot.
+    in_d2a: bool = false,
     /// The enclosing named blocks' names, each with a `.` (§5.3.2).
     path: []const u8 = "",
     /// Inside an inlined function: the `block` a `return` leaves (func.zig).
@@ -420,7 +456,7 @@ pub const Block = struct {
 
     /// A child of `parent`: the same instance and restrictions, no instructions.
     pub fn child(parent: *Block) Block {
-        return .{ .parent = parent, .unit = parent.unit, .loop = parent.loop, .conditional = parent.conditional, .runtime = parent.runtime, .analog_initial = parent.analog_initial, .in_event = parent.in_event, .path = parent.path, .function = parent.function, .label = parent.label, .nodiff = parent.nodiff, .timepoint = parent.timepoint, .interp = parent.interp, .lte = parent.lte, .analog_for = parent.analog_for, .param_static = parent.param_static };
+        return .{ .parent = parent, .unit = parent.unit, .loop = parent.loop, .conditional = parent.conditional, .runtime = parent.runtime, .analog_initial = parent.analog_initial, .in_event = parent.in_event, .path = parent.path, .function = parent.function, .label = parent.label, .nodiff = parent.nodiff, .timepoint = parent.timepoint, .interp = parent.interp, .lte = parent.lte, .analog_for = parent.analog_for, .param_static = parent.param_static, .in_d2a = parent.in_d2a };
     }
 };
 
@@ -497,7 +533,8 @@ pub fn analyze(zcu: *Zcu) Allocator.Error!?Analysis {
     @memset(srcs, .{ .file = @fromBackingInt(0), .src = .none });
     const n = @min(srcs.len, s.inst_srcs.items.len);
     @memcpy(srcs[0..n], s.inst_srcs.items[0..n]);
-    return .{ .air = air, .device = s.device, .srcs = srcs, .mixed = s.mixed };
+    const d2a = try @import("Sema/discrete.zig").exportD2a(&s);
+    return .{ .air = air, .device = s.device, .srcs = srcs, .mixed = s.mixed, .d2a_events = d2a.events, .d2a_held = d2a.held };
 }
 
 /// Appends `inst` to `b`'s body and returns it as an operand.

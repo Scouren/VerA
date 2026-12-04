@@ -41,25 +41,16 @@ verilog-ams/ch03_data_types/wreal_wire_port_merge.va tables row 1: old `param li
 verilog-ams/ch05_analog_behavior/node_alias_reevaluated_when_a_parameter_changes.va codes: old {}, new E0315 (E0315: a net or branch is not a value; read it through an access function)
 verilog-ams/ch07_mixed_signal/a2d_example_undriven_dnet_reads_z.va tables row 0: old `node 0 dnet net port`, new `node 0 anet net port`
 verilog-ams/ch07_mixed_signal/analog_signal_is_never_segmented.va tables row 0: old `node 0 d__m03_d2a__electrical.el net`, new `node 0 d net`
-verilog-ams/ch07_mixed_signal/bare_signal_change_event_in_analog.va codes: old {}, new E0706 (E0706: )
 verilog-ams/ch07_mixed_signal/changed_analog_assignment_fires.va codes: old {}, new E0484 (E0484: a probe, or a variable the analog block assigns outside any event statement, in the event control of an always block)
-verilog-ams/ch07_mixed_signal/comparator_dac_feedback.va codes: old {}, new E0706 (E0706: )
 verilog-ams/ch07_mixed_signal/connect_module_manually_inserted.va tables row 1: old `param u.rin real local = 1e3 from(0e0:inf)`, new `node 1 d net`
 verilog-ams/ch07_mixed_signal/continuous_net_resolution_modes_agree.va codes: old {}, new E0901 (E0901: `undec.potential.abstol` names nothing in the elaborated design)
-verilog-ams/ch07_mixed_signal/contribution_under_a_digital_event_rejected.va codes: old E0406, new E0704 (E0704: )
 verilog-ams/ch07_mixed_signal/discrete_bus_over31_rejected.va codes: old E0222, new {}
 verilog-ams/ch07_mixed_signal/discrete_bus_part_select_31.va codes: old {}, new E0512 (E0512: `slice` is not lowered by Sema yet)
 verilog-ams/ch07_mixed_signal/discrete_bus_part_select_32_rejected.va codes: old E0222, new E0512 (E0512: `slice` is not lowered by Sema yet)
 verilog-ams/ch07_mixed_signal/discrete_bus_part_select_above_31.va codes: old {}, new E0512 (E0512: `slice` is not lowered by Sema yet)
-verilog-ams/ch07_mixed_signal/explicit_d2a_per_delta_cycle.va codes: old {}, new E0706 (E0706: )
-verilog-ams/ch07_mixed_signal/explicit_d2a_reads_post_active.va codes: old {}, new E0704 (E0704: )
 verilog-ams/ch07_mixed_signal/figure_7_2_resolveto_two_levels.va codes: old {}, new E0901 (E0901: `NetA.potential.abstol` names nothing in the elaborated design)
 verilog-ams/ch07_mixed_signal/gate_connect_bridge_drives_gate_input.va codes: old {}, new E0512 (E0512: an access of a name with no node)
-verilog-ams/ch07_mixed_signal/glitch_absorbed_at_one_tick.va codes: old {}, new E0706 (E0706: )
-verilog-ams/ch07_mixed_signal/guarded_d2a_holds.va codes: old {}, new E0704 (E0704: )
 verilog-ams/ch07_mixed_signal/merged_groups_per_connect_module.va tables row 2: old `param a__m03_a2d__ddiscrete.rin real local = 1e3 from(0e0:inf)`, new `node 2 a__m03_d2a__ddiscrete.cm net`
-verilog-ams/ch07_mixed_signal/named_event_from_digital_reaches_analog.va tables row 1: old `param __d2a0 integer = 0`, new `contrib flow direct br0 p gnd`
-verilog-ams/ch07_mixed_signal/posedge_in_an_analog_event_control.va codes: old {}, new E0704 (E0704: )
 verilog-ams/ch07_mixed_signal/prim_connect_enable_gate.va codes: old {}, new E0512 (E0512: an access of a name with no node)
 verilog-ams/ch07_mixed_signal/prim_connect_gate_array.va codes: old {}, new E0512 (E0512: an access of a name with no node)
 verilog-ams/ch07_mixed_signal/prim_connect_mos_switch.va codes: old {}, new E0512 (E0512: an access of a name with no node)
@@ -71,10 +62,8 @@ verilog-ams/ch07_mixed_signal/probe_of_a_discrete_net_in_digital_rejected.va cod
 verilog-ams/ch07_mixed_signal/same_value_analog_assignment_fires.va codes: old {}, new E0484 (E0484: a probe, or a variable the analog block assigns outside any event statement, in the event control of an always block)
 verilog-ams/ch07_mixed_signal/split_segments_keep_own_state.va codes: old {}, new E0501 (E0501: `I` is not an access function of `el`)
 verilog-ams/ch07_mixed_signal/supply_sensitive_bridge_via_connect_rule.va codes: old {}, new E0315 (E0315: a net or branch is not a value; read it through an access function)
-verilog-ams/ch07_mixed_signal/unit_delay_tick_alignment.va codes: old {}, new E0706 (E0706: )
 verilog-ams/ch07_mixed_signal/wide_reg_part_select_above_31.va codes: old {}, new E0512 (E0512: `slice` is not lowered by Sema yet)
 verilog-ams/ch07_mixed_signal/x_case_equality_input_net.va tables row 2: old `param d integer = 0`, new `param u.dnet integer = 0`
-verilog-ams/ch07_mixed_signal/zero_delay_d2a_roundtrip.va codes: old {}, new E0706 (E0706: )
 verilog-ams/ch08_scheduling/default_discipline_primitive_bridge.va codes: old {}, new E0512 (E0512: an access of a name with no node)
 verilog-ams/ch08_scheduling/delayed_blocking_assignment_target_at_resume.va codes: old {}, new E0512 (E0512: a bit or part select of a scalar is not lowered by Sema yet)
 verilog-ams/ch08_scheduling/switch_terminal_is_a_variable_rejected.va codes: old E0483, new {}

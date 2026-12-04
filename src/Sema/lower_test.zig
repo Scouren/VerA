@@ -42,6 +42,38 @@ const Out = struct {
 
     /// Contribution `k`'s resistive (`half` 0) or reactive (1) sum with the
     /// unknowns at `probes` and the parameters at their defaults.
+    fn valueWith(o: *Out, k: usize, half: u1, probes: []const f64, sets: []const struct { []const u8, Air.interp.Value }) !f64 {
+        const a = &o.analysis.?;
+        const gpa = std.testing.allocator;
+        var arena: std.heap.ArenaAllocator = .init(gpa);
+        defer arena.deinit();
+        const args = try arena.allocator().alloc(Air.interp.Value, a.device.params.len);
+        for (args, a.device.params.items(.default)) |*x, d| x.* = switch (o.zcu.intern_pool.indexToKey(d)) {
+            .float => |f| .{ .real = f },
+            .int => |i| .{ .int = i.storage.small },
+            else => unreachable, // the examples' defaults fold
+        };
+        for (sets) |set| {
+            const row = for (a.device.params.items(.name), 0..) |n, i| {
+                if (std.mem.eql(u8, o.zcu.intern_pool.stringToSlice(n), set[0])) break i;
+            } else return error.TestUnexpectedResult;
+            args[row] = set[1];
+        }
+        const finals = try arena.allocator().alloc(?Air.interp.Value, a.air.instructions.len);
+        @memset(finals, null);
+        var obs: Watch = .{ .finals = finals, .air = &a.air };
+        _ = try Air.interp.run(arena.allocator(), a.air, &o.zcu.intern_pool, .{
+            .args = args,
+            .probes = probes,
+            .loop_cap = 1000,
+            .observe = .{ .ctx = &obs, .seen = Watch.seen },
+            .calls = .{ .ctx = &obs, .value = Watch.call },
+        });
+        const slot = if (half == 0) a.device.contributions.items(.resist)[k] else a.device.contributions.items(.react)[k];
+        const v = finals[@backingInt(slot)] orelse return 0;
+        return v.real;
+    }
+
     fn value(o: *Out, k: usize, half: u1, probes: []const f64) !f64 {
         const a = &o.analysis.?;
         const gpa = std.testing.allocator;

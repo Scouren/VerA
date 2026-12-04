@@ -132,7 +132,9 @@ pub fn buildFailed(new: Run) ?[]const u8 {
 pub fn compare(arena: Allocator, old: Run, new: Run, digital: bool) !?[]const u8 {
     _ = digital;
     if (old.status != new.status) return try std.fmt.allocPrint(arena, "exit status old {d}, new {d}", .{ old.status, new.status });
-    if (!std.mem.eql(u8, old.stderr, new.stderr)) return try std.fmt.allocPrint(arena, "stderr: {s}", .{try firstDiff(arena, old.stderr, new.stderr)});
+    const old_err = try unmeasured(arena, old.stderr);
+    const new_err = try unmeasured(arena, new.stderr);
+    if (!std.mem.eql(u8, old_err, new_err)) return try std.fmt.allocPrint(arena, "stderr: {s}", .{try firstDiff(arena, old_err, new_err)});
     if (!std.mem.eql(u8, old.stdout, new.stdout)) return try std.fmt.allocPrint(arena, "stdout: {s}", .{try firstDiff(arena, old.stdout, new.stdout)});
     if (old.files.len != new.files.len) return try std.fmt.allocPrint(arena, "the runs wrote {d} and {d} files", .{ old.files.len, new.files.len });
     for (old.files, new.files) |a, b| {
@@ -465,6 +467,42 @@ fn unthreaded(arena: Allocator, text: []const u8) ![]const u8 {
     return std.mem.concat(arena, u8, &.{ text[0 .. at + "thread".len], text[k..] });
 }
 
+/// `text` with the numbers of §9.7.1 Table 9-25's level-2 statistics
+/// (`bench.veraDiag`'s ` memory=<n> kB cpu=<x> s`) as `#`: the run's memory
+/// and CPU time differ run to run, the line itself is compared.
+fn unmeasured(arena: Allocator, text: []const u8) ![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    var rest = text;
+    while (std.mem.find(u8, rest, " memory=")) |at| {
+        const mem = at + " memory=".len;
+        const mem_end = digitsEnd(rest, mem);
+        const cpu = mem_end + " kB cpu=".len;
+        if (mem_end == mem or !std.mem.startsWith(u8, rest[mem_end..], " kB cpu=")) {
+            try out.appendSlice(arena, rest[0..mem]);
+            rest = rest[mem..];
+            continue;
+        }
+        const cpu_end = digitsEnd(rest, cpu);
+        if (cpu_end == cpu or !std.mem.startsWith(u8, rest[cpu_end..], " s")) {
+            try out.appendSlice(arena, rest[0..mem]);
+            rest = rest[mem..];
+            continue;
+        }
+        try out.appendSlice(arena, rest[0..mem]);
+        try out.appendSlice(arena, "# kB cpu=# s");
+        rest = rest[cpu_end + " s".len ..];
+    }
+    try out.appendSlice(arena, rest);
+    return out.items;
+}
+
+/// The end of the run of digits and dots in `text` from `from`.
+fn digitsEnd(text: []const u8, from: usize) usize {
+    var k = from;
+    while (k < text.len and (std.ascii.isDigit(text[k]) or text[k] == '.')) k += 1;
+    return k;
+}
+
 /// A dump past its `$date ... $end` section; any other file whole.
 fn undated(bytes: []const u8) []const u8 {
     const at = std.mem.find(u8, bytes, "$date") orelse return bytes;
@@ -548,4 +586,21 @@ test "buildFailed: the engine-bug marker is a failure, a clean run and a design 
 test "dropped: a missing note line is not the display phase's" {
     try std.testing.expect(dropped("a\nb\n", "a\n"));
     try std.testing.expect(!dropped("a\n   = note: n\n", "a\n"));
+}
+
+test "compare: level-2 statistics agree whatever their numbers, and a missing statistics line still differs" {
+    // Oracle: §9.7.1 Table 9-25 level 2 "prints simulation time, location,
+    // and statistics about the memory and CPU time used"; the numbers are
+    // the run's, the line is the driver's.
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const old: Run = .{ .status = 0, .stdout = "", .stderr = "$finish: t=1 memory=15912 kB cpu=0.001 s (m)\n", .files = &.{} };
+    const same: Run = .{ .status = 0, .stdout = "", .stderr = "$finish: t=1 memory=16040 kB cpu=0.012 s (m)\n", .files = &.{} };
+    try std.testing.expectEqual(null, try compare(a, old, same, false));
+    const missing: Run = .{ .status = 0, .stdout = "", .stderr = "$finish: t=1 (m)\n", .files = &.{} };
+    try std.testing.expect((try compare(a, old, missing, false)) != null);
+    // The time beside the statistics is still compared.
+    const later: Run = .{ .status = 0, .stdout = "", .stderr = "$finish: t=2 memory=15912 kB cpu=0.001 s (m)\n", .files = &.{} };
+    try std.testing.expect((try compare(a, old, later, false)) != null);
 }

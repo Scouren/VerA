@@ -64,6 +64,8 @@ failure: ?[]const u8 = null,
 /// The catalogue code and instruction of that failure (`failCode`).
 failure_code: ?@import("vams").Diag.Code = null,
 failure_inst: ?Air.Inst.Index = null,
+/// Further refusals of `failure_code` (`codegen.Failure.also`), arena-owned.
+failure_also: []const struct { inst: Air.Inst.Index, msg: []const u8 } = &.{},
 /// Per parameter, its §9.19 `$param_given` bit in `Model.given__`, or
 /// `no_bit`: every parameter the body asks about or `derive` fills.
 given_bit: []u32 = &.{},

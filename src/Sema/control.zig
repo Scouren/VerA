@@ -400,13 +400,23 @@ fn block(s: *Sema, b: *Block, x: Inst.Block, src: Inst.Ref) Allocator.Error!void
     b.insts.shrinkRetainingCapacity(start);
     try br(s, &inner, region, .none);
     try s.air.setBody(s.gpa, region, .none, inner.insts.items);
-    try s.setSrc(region, b.unit.file, src);
+    // E0531's primary is the statement's target, as the old driver put it.
+    try s.setSrc(region, b.unit.file, targetOf(b.unit.vir, x.body) orelse src);
     try b.insts.append(s.arena, region);
     try s.device.timepoints.append(s.gpa, region);
 }
 
 /// `block`'s statement lowering; true when this block's own
 /// `vera_timepoint` turned the region on.
+/// The assigned name of the first assignment in `body`, or null.
+fn targetOf(vir: *const Vir, stmts: Vir.Body) ?Inst.Ref {
+    for (vir.body(stmts)) |i| switch (vir.instructions.items(.tag)[@backingInt(i)]) {
+        .store, .store_nb => return decl.payloadOf(vir, Inst.Bin, i).lhs,
+        else => {}, // else: not an assignment
+    };
+    return null;
+}
+
 fn blockBody(s: *Sema, b: *Block, x: Inst.Block, src: Inst.Ref) Allocator.Error!bool {
     if (x.flags.fork) {
         try s.fail(.E0512, b.unit.file, .none, "a `fork` block in an analog body", .{});

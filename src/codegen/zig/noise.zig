@@ -155,6 +155,12 @@ pub fn plan(dg: *DeclGen) Error!void {
     for (d.contributions.items(.resist), 0..) |slot, k| {
         if (!dg.live.assigned[@backingInt(slot)]) continue;
         const c = d.contributions.get(k);
+        // §1.3.1.1 ground is not an unknown, so a generator on a
+        // ground-ground branch is a PSD no host can ask for (the old
+        // `plan/noise.zig`'s E0520, at the branch's first source).
+        if (c.hi == .ground and c.lo == .ground) for (d.noise.items(.call), reaches) |call, reach| {
+            if (reach[@backingInt(slot)]) return dg.failCode(.E0520, call, "this small-signal source is on a ground-ground branch, which has no row or column to export it in", .{});
+        };
         const p = placeOf(dg, @intCast(k), c) orelse continue;
         for (d.noise.items(.kind), reaches, 0..) |kind, reach, gi| {
             if (!reach[@backingInt(slot)]) continue;

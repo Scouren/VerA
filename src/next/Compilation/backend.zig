@@ -135,6 +135,7 @@ pub fn codegen(comp: *Compilation, b: Compilation.Backend) !?Job {
             // the instruction (the old backend's `abort`).
             if (why.code) |code| {
                 try comp.wip.add(.codegen, code, if (why.inst) |i| errors.airLoc(comp, an, i) else .none, "{s}", .{why.msg});
+                for (why.also) |a| try comp.wip.add(.codegen, code, errors.airLoc(comp, an, a.inst), "{s}", .{a.msg});
             }
             comp.outputs.status = 1;
             return null;

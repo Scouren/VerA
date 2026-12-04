@@ -140,6 +140,12 @@ pub const Env = struct {
     shaping: u32 = 0,
     /// The parameters a shape read (`shaping`), by declaration.
     shapes: std.AutoArrayHashMapUnmanaged(Inst.Index, void) = .empty,
+    /// While nonzero, a parameter read picks a §6.4.2 paramset: a shape
+    /// (`shapes`) that lays nothing out (not in `layout`).
+    picking: u32 = 0,
+    /// The parameters a shape read outside a paramset pick: what lays the
+    /// device out (an array bound, a generate scheme, an instance range).
+    layout: std.AutoArrayHashMapUnmanaged(Inst.Index, void) = .empty,
     /// §6.4.1 a paramset's out-of-module `module.localparam` reads
     /// (C-P6/D2-M), keyed by the `field` instruction: `paramset.zig`
     /// resolves them before the body is evaluated, since only it (not
@@ -345,7 +351,8 @@ pub const Env = struct {
     /// records the cycle (IEEE 1364-2005 §12.8.1) instead of only flagging it.
     pub fn param(env: *Env, p: Inst.Index) Allocator.Error!?Const {
         assert(env.vir.instructions.items(.tag)[@backingInt(p)] == .param);
-        if (env.shaping != 0) try env.shapes.put(env.arena, p, {});
+        if (env.shaping != 0 or env.picking != 0) try env.shapes.put(env.arena, p, {});
+        if (env.shaping != 0 and env.picking == 0) try env.layout.put(env.arena, p, {});
         const pos = env.positions.get(p);
         if (pos) |k| if (env.valueAt(k) != .none) return env.toConst(env.valueAt(k));
         if (env.busy.contains(p)) {

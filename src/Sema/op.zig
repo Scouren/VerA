@@ -372,7 +372,9 @@ fn abstolSlot(tag: SysFn.Tag) ?usize {
 fn ddx(s: *Sema, b: *Block, args: []const Inst.Ref, src: Inst.Ref) Allocator.Error!Value {
     const f = try expr.coerce(s, b, try expr.lower(s, b, args[0]), .real);
     const acall = (try access.accessCall(s, b.unit, args[1])) orelse {
-        try s.failArg(.E0504, b.unit.file, src, args, 1, "", .{});
+        // At the call, as the old `analog_op.zig` points: the argument is
+        // what is missing, not a place.
+        try s.fail(.E0504, b.unit.file, src, "", .{});
         return expr.poison;
     };
     const t = (try access.target(s, b, acall.name, acall.args, src)) orelse return expr.poison;

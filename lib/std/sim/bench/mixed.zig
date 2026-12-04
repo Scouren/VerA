@@ -211,7 +211,9 @@ const a2d_ports = blk: {
     var out: []const A2dPort = &.{};
     for (digital.names) |d| {
         const field = fieldName(d.path) ++ "__held";
-        if (!@hasField(D.Instance, field) or @hasField(D.Model, fieldName(d.path))) continue;
+        // A value no digital process reads is no A2D (an analog-only
+        // `integer` the digital half declares too, ungetc_cancelled_by_fseek).
+        if (!d.a2d or !@hasField(D.Instance, field) or @hasField(D.Model, fieldName(d.path))) continue;
         const c = fieldName("$assigned." ++ d.path) ++ "__held";
         out = out ++ [_]A2dPort{.{ .name = d, .field = field, .count = if (@hasField(D.Instance, c)) c else null }};
     }

@@ -546,7 +546,7 @@ fn testbench(comp: *Compilation) !?Job {
         const last = spec.bench.times_s[spec.bench.times_s.len - 1];
         if (!(last / tick < 0x1p64)) return refuse(comp, 2, try a.print("error: {s}: `//!` directive: the last time, {e} s, is at or past 2^64 ticks of the design's finest time precision, {e} s\n", .{ c.paths[0], last, tick }));
         const names = try a.alloc(bench.Digital.Name, low.names.len);
-        for (names, low.names) |*n, x| n.* = .{ .path = x.path, .slot = x.slot, .real = x.ty.real };
+        for (names, low.names) |*n, x| n.* = .{ .path = x.path, .slot = x.slot, .real = x.ty.real, .a2d = x.a2d };
         var unresolved: []const u8 = "";
         facts.mixed = bench.digital(a, &low.program, names, &an.device, &comp.zcu.intern_pool, &unresolved) catch |e| {
             if (e == error.UnknownProbe) try comp.wip.add(.lower, .E0901, .none, "`{s}` names no net or branch in the elaborated design", .{unresolved});

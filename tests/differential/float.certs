@@ -32,7 +32,6 @@ verilog-a/ch05_analog_behavior/inductor_dc_short.va 0 new
 verilog-a/ch05_analog_behavior/inductor_dc_short.va 1 new
 verilog-a/ch05_analog_behavior/initial_final_analysis_lists.va 0 old
 verilog-a/ch05_analog_behavior/initial_step.va 0 old
-verilog-a/ch05_analog_behavior/named_block_locals.va 0 old
 verilog-a/ch05_analog_behavior/port_flow_includes_the_reactive_part.va 0 new
 verilog-a/ch05_analog_behavior/resistor.va 0 new
 verilog-a/ch05_analog_behavior/return_expression_of_the_function_type.va 0 old

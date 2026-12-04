@@ -180,6 +180,9 @@ pub const Lowered = struct {
     /// VAMS §6.3.4 the root's parameters by name (`domain.params`): rows a
     /// mixed host writes from each sweep point's derived card.
     params: []const Named = &.{},
+    /// The `params` rows a fold at elaboration read (`domain.folded`): a
+    /// sweep point whose card moves one is refused.
+    folded: []const Named = &.{},
     /// The root instance's ports, in its list of ports' order (`Port`).
     ports: []const Port = &.{},
     /// The source offset of the root module's `module` keyword, in
@@ -424,6 +427,12 @@ pub const Lower = struct {
     defparam_frames: std.AutoHashMapUnmanaged(struct { instance: u32, inst: Inst.Index }, u32) = .empty,
     /// Per instance, its `eval.Env` (its module's parameters as folded).
     envs: []eval.Env = &.{},
+    /// VAMS §6.3.4 the root's parameters a fold read (a range, a width, a
+    /// constant select): values the digital half fixed at elaboration, which
+    /// a sweep point's card must leave alone (`Lowered.folded`). Off while a
+    /// parameter's own slot value is folded (`vars.param`).
+    folded: std.AutoArrayHashMapUnmanaged(Inst.Index, void) = .empty,
+    record_folds: bool = true,
     /// The roots' scopes, in order.
     roots: std.ArrayList(u32) = .empty,
     /// Per `times` row, the module time it was given from.
@@ -678,6 +687,7 @@ pub const Lower = struct {
     /// the frame's.
     pub fn envAt(l: *Lower, f: u32) Error!*eval.Env {
         const env = &l.envs[@backingInt(l.frames.items[f].instance)];
+        env.folded = if (l.options.mixed and l.record_folds and @backingInt(l.frames.items[f].instance) == 0) &l.folded else null;
         env.genvars.clearRetainingCapacity();
         for (l.frames.items[f].genvars) |g| try env.genvars.put(env.gpa, g.decl, g.value);
         return env;
@@ -802,6 +812,7 @@ pub fn lower(arena: Allocator, zcu: *Zcu, options: Options, why: *Why) Error!Low
         return e;
     } else &.{};
     const params = if (options.mixed) try @import("digital/domain.zig").params(&l) else &.{};
+    const folded = if (options.mixed) try @import("digital/domain.zig").folded(&l, params) else &.{};
     const top = @import("digital/top.zig");
     const root_ports = top.ports(&l, 0) catch |e| {
         why.* = .{ .text = l.why, .at = l.why_at, .code = l.why_code };
@@ -819,6 +830,7 @@ pub fn lower(arena: Allocator, zcu: *Zcu, options: Options, why: *Why) Error!Low
         .pc_sites = try std.mem.concat(l.a, u32, &.{ l.b.pc_sites.items, l.b.arg_sites.items }),
         .names = named,
         .params = params,
+        .folded = folded,
         .ports = root_ports,
         .top_at = top.topAt(&l),
         .specs = specs.rows,

@@ -15,6 +15,7 @@
 //! - `pub fn of(a: Allocator, vir: *const Vir, body: Vir.Body, root: bool) Allocator.Error!Domain`
 //! - `pub fn names(l: *Lower) Error![]const digital.Named`
 //! - `pub fn params(l: *Lower) Error![]const digital.Named`
+//! - `pub fn folded(l: *Lower, params_: []const digital.Named) Error![]const digital.Named`
 //! - `pub fn isProbe(l: *Lower, i: Inst.Index) bool`
 //! - `pub fn probe(l: *Lower, i: Inst.Index) Error!u32`
 //! - `pub fn monitor(l: *Lower, i: Inst.Index, wakes: ?u32) Error!?u32`
@@ -131,8 +132,9 @@ pub fn names(l: *Lower) Error![]const digital.Named {
 /// derived card at every sweep point (`Lowered.params`), so a swept or
 /// overridden card reaches a digital expression (an analog event's
 /// arguments) that the fold at elaboration would have fixed at the default.
-// ponytail: only a slot read sees the card; a parameter folded into a
-// constant context (a delay, a range) keeps its elaborated value.
+// Only a slot read sees the card: a parameter folded into a constant (a
+// range, a width) keeps its elaborated value, so the runner refuses a point
+// that moves one (`folded`).
 pub fn params(l: *Lower) Error![]const digital.Named {
     var out: std.ArrayList(digital.Named) = .empty;
     const vir = l.virOf(0);
@@ -147,6 +149,23 @@ pub fn params(l: *Lower) Error![]const digital.Named {
             return std.mem.lessThan(u8, x.path, y.path);
         }
     }.lt);
+    return out.items;
+}
+
+/// The rows of `params` (`domain.params`) whose parameter a fold at
+/// elaboration read (`Lower.folded`): a range, a width, a constant select
+/// fixed by the elaborated card.
+pub fn folded(l: *Lower, params_: []const digital.Named) Error![]const digital.Named {
+    var out: std.ArrayList(digital.Named) = .empty;
+    const vir = l.virOf(0);
+    for (l.folded.keys()) |d| {
+        const name = vir.string(decl.nameOf(vir, d));
+        for (params_) |p| if (std.mem.eql(u8, p.path, name)) {
+            try out.append(l.a, p);
+            break;
+        };
+    }
+    assert(out.items.len <= params_.len);
     return out.items;
 }
 

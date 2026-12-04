@@ -9,7 +9,7 @@
 //! Contents:
 //! - `pub fn main(init: std.process.Init.Minimal) void`, `pub fn run(init: std.process.Init.Minimal) void`
 //! - `pub const Analog = struct` (`std_sim.mixed.run`'s analog side: `setInputs`, `breakpoint`, `snapshot`, `latch`, `solveAt`, `finish`, `probe`)
-//! - VAMS §6.3.4 the card's parameters into the digital half: `param_ports`
+//! - VAMS §6.3.4 the card's parameters into the digital half: `param_ports`, `folded_ports`
 //! - VAMS §7.3.6.4 the A2D reads: `a2d_ports`, `has_free_reads`, `a2dPut`; §8.5 the explicit D2A rows: `snap_ports`, `snapField`, `d2aField`
 
 const std = @import("std");
@@ -169,6 +169,17 @@ const param_ports = blk: {
     @setEvalBranchQuota(1000 + 100 * digital.params.len);
     var out: []const Name = &.{};
     for (digital.params) |d| {
+        if (@hasField(D.Model, fieldName(d.path))) out = out ++ [_]Name{d};
+    }
+    break :blk out;
+};
+
+/// The card's parameters the digital half folded into a constant (a range,
+/// a width) at elaboration: a point whose derived card moves one is refused.
+const folded_ports = blk: {
+    @setEvalBranchQuota(1000 + 100 * digital.folded.len);
+    var out: []const Name = &.{};
+    for (digital.folded) |d| {
         if (@hasField(D.Model, fieldName(d.path))) out = out ++ [_]Name{d};
     }
     break :blk out;
@@ -365,6 +376,18 @@ fn runMixed(model: *D.Model, inst: *D.Instance, x: *[n_u]f64, forced: *[n_u]?f64
     dig.io = std.Io.Threaded.global_single_threaded.io();
     if (contract.fileIo(D, inst)) |f| dig.file_io = f;
     var a: Analog = .{ .model = model, .inst = inst, .x = x, .forced = forced, .state = state, .dout = &dout, .n = n, .dig = &dig };
+    // §6.3.4 a parameter folded into a constant keeps its elaborated value:
+    // a card that moves one would run the digital half stale, so refuse it,
+    // as `shapeCheck` refuses a card that moves a §3.4 shape parameter.
+    inline for (folded_ports) |fp| {
+        const card = std.math.lossyCast(f64, @field(model, fieldName(fp.path)));
+        const was = sim.eval.read(&dig, arena, fp.slot) catch |e| mixedFail(&dig, e);
+        const elaborated: f64 = if (fp.real) @bitCast(was.values()[0]) else @floatFromInt(was.asInt() orelse 0);
+        if (card != elaborated) {
+            std.debug.print("error: LRM 6.3.4: the model card sets parameter `{s}` to {d}, but the digital half folded it into a constant (a range, a width) at {d}; this point is refused\n", .{ fp.path, card, elaborated });
+            std.process.exit(1);
+        }
+    }
     // §6.3.4 this point's card, as the device derived it, before any digital
     // process reads a parameter (an analog event's `delta`, `threshold`).
     inline for (param_ports) |pp| sim.analog.a2dWrite(&dig, pp.slot, std.math.lossyCast(f64, @field(model, fieldName(pp.path))), false) catch |e| mixedFail(&dig, e);

@@ -64,6 +64,9 @@ pub const Digital = struct {
     /// one the device's card has is written from the point's derived card
     /// before the digital half runs.
     params: []const Name = &.{},
+    /// The `params` rows the digital half also folded into a constant at
+    /// elaboration (a range, a width): a point whose card moves one is refused.
+    folded: []const Name = &.{},
     /// §8.5.3.6 the held variables only explicit D2A event statements
     /// assign, by name: a region-1b evaluation commits these and nothing else.
     d2a_held: []const []const u8 = &.{},

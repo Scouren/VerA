@@ -262,6 +262,19 @@ pub fn add(g: Graph, va_gen: Gen, next: *Build.Step.Compile, flip: bool) void {
         test_step.dependOn(&run.step);
     }
 
+    // VAMS §6.3.4 a swept card that moves a parameter the digital half
+    // folded into a range is refused at that point, never run stale
+    // (tests/host/mixed_swept_folded_param.va); the old driver runs it stale.
+    {
+        const run = b.addRunArtifact(next);
+        run.addArgs(&.{ "--run", "--allow=W0650", "--work-dir" });
+        _ = run.addOutputDirectoryArg2("tb", .{});
+        run.addFileArg(b.path("tests/host/mixed_swept_folded_param.va"));
+        run.expectExitCode(1);
+        run.addCheck(.{ .expect_stderr_match = "LRM 6.3.4: the model card sets parameter `w` to 8" });
+        test_step.dependOn(&run.step);
+    }
+
     for ([_][]const u8{ "--run", "--emit-exe" }) |mode| for ([_][]const u8{ "allow", "warn", "deny", "forbid" }) |level| {
         const rejected = std.mem.eql(u8, level, "deny") or std.mem.eql(u8, level, "forbid");
         const run = b.addRunArtifact(exe);

@@ -10,8 +10,6 @@ spice/primitive_vexp.va rw-zero (air passes) location: stderr: line 40: old `211
 spice/primitive_vpulse.va rw-zero (air passes) location: stderr: line 68: old `    |          ^ a computed expression is not provably finite`, new `    |          ^`
 spice/primitive_vpwl.va rw-zero (air passes) location: stderr: line 39: old `    |          ^ a computed expression is not provably finite`, new `    |          ^`
 spice/primitive_vsine.va rw-zero (air passes) location: stderr: line 41: old `    |          ^ a computed expression is not provably finite`, new `    |          ^`
-spice/spice_binned_model_selects_by_l_and_w.va rw-codegen (codegen): exit status old 0, new 1
-spice/spice_fet_card_instantiates_model_module.va rw-zero (air passes) location: stderr: line 7: old `M1 = 3 * KP 2e-3 (model) * W/L 2/0.25 (card) * Vgs 0.5 * Vds 0.75 got=0.018 want=0.018 ok=1`, new `  res[d] = 3.750000e-4`
 spice/spice_passive_primitives.va rw-lower (analog lowering): exit status old 0, new 1
 spice/spice_source_primitives.va rw-zero (air passes) location: stderr: line 32: old `    |          ^ a computed expression is not provably finite`, new `    |          ^`
 spice/spice_subcircuit.va rw-zero (air passes) location: stderr: line 5: old `  x[vcc] = 0.000000e0`, new `  x[osc1Z2evcc] = 0.000000e0`

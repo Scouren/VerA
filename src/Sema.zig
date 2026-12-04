@@ -664,6 +664,11 @@ fn pickRoots(s: *Sema) Allocator.Error![]const Zcu.Decl {
             const target = try zcu.intern_pool.getString(s.gpa, vir.string(inst.target));
             try named.put(s.arena, target, {});
             try paramset.chainEnds(s, target, &named);
+            // E.2.1 a netlist card names a module regardless of case (the
+            // walk's `netlist.moduleNamed`); an exact match wins.
+            // ponytail: any file's instance, not only a netlist module's; a
+            // mis-cased Verilog instance is E0904 in the walk anyway.
+            if (zcu.modules.get(target) == null) if (netlist.userModuleNamed(s, vir.string(inst.target))) |m| try named.put(s.arena, m, {});
         }
     }
     var roots: std.ArrayList(Zcu.Decl) = .empty;

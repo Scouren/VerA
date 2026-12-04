@@ -549,7 +549,12 @@ fn instance(w: *Walk, env: *Env, index: Instance.Index, file: Zcu.File.Index, i:
     const vir = env.vir;
     const in = payloadOf(vir, Inst.Instance, i);
     if (in.flags.kind != .module) return;
-    const target = try ip.getString(s.gpa, vir.string(in.target));
+    const written = try ip.getString(s.gpa, vir.string(in.target));
+    // E.2.1 a netlist card names a user module regardless of case.
+    const target = if (w.zcu.modules.get(written) == null and netlist.inNetlist(w.zcu, index) and !try paramset.hasParamset(s, written))
+        netlist.userModuleNamed(s, vir.string(in.target)) orelse written
+    else
+        written;
     if (w.zcu.modules.get(target)) |d| if (w.zcu.declRow(d).kind == .primitive) {
         // A.5.4: a named UDP instance parses as a module instance, so its
         // `#( … )` is A.2.2.3's `delay2`: at most two values, in order.

@@ -67,6 +67,8 @@ dyn_path: ?[]const u8 = null,
 work_dir: ?[]const u8 = null,
 zig_exe: []const u8 = "zig",
 debug_info: bool = false,
+/// `--strict-units` (internal): every unit strict, ignoring the verdict.
+strict_units: bool = false,
 /// Null: Debug for a testbench, ReleaseFast otherwise.
 optimize: ?std.lang.Optimize = null,
 /// `--zig-backend=`: null is `auto`.

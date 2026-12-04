@@ -115,7 +115,7 @@ pub fn codegen(comp: *Compilation, b: Compilation.Backend) !?Job {
         .ip = &comp.zcu.intern_pool,
         .device = &an.device,
         .verdict = &comp.float.?.verdict,
-    }, .{});
+    }, .{ .strict = c.strict_units });
     switch (r) {
         .fail => |why| {
             defer r.deinit(comp.gpa);

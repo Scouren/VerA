@@ -196,7 +196,7 @@ pub fn add(g: Graph, ams: bool) Added {
 pub fn addDeviceProbe(g: Graph, next: *Build.Step.Compile) void {
     const b = g.b;
     const gen = b.addRunArtifact(next);
-    gen.addArgs(&.{ "--emit-zig", "-I" });
+    gen.addArgs(&.{ "--emit-zig", "--strict-units", "-I" });
     gen.addDirectoryArg2(b.path("tests/conformance/tests/include"), .{});
     gen.addFileArg(b.path("tests/bench/diode.va"));
     gen.addArg("-o");

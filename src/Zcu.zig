@@ -107,6 +107,10 @@ data_want: ?[]const u8 = null,
 /// scheme, an instance array's range): a testbench card of one of these is
 /// a compile-time value, so the driver elaborates again with it.
 shape_params: std.AutoArrayHashMapUnmanaged(InternPool.String, void) = .empty,
+/// The `shape_params` that lay the device out: every one but a value that
+/// only picks a §6.4.2 paramset, which a device's `derive` follows at run
+/// time (codegen's `checkShape` refuses a card that moves one of these).
+layout_params: std.AutoArrayHashMapUnmanaged(InternPool.String, void) = .empty,
 /// IEEE 1364-2005 §13.2.3 the library each design unit maps into, from
 /// the caller's library map; a unit it lacks is in `work`. Empty: no map,
 /// and cells bind by name alone.
@@ -459,6 +463,7 @@ pub fn deinit(zcu: *Zcu) void {
     zcu.ports.deinit(gpa);
     zcu.defparams.deinit(gpa);
     zcu.shape_params.deinit(gpa);
+    zcu.layout_params.deinit(gpa);
     zcu.defparam_sources.deinit(gpa);
     zcu.net_discipline.deinit(gpa);
     zcu.inserts.deinit(gpa);

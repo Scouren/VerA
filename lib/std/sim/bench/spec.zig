@@ -66,8 +66,10 @@ pub const Digital = struct {
 
     /// One explicit D2A term: the digital event it waits on.
     pub const Event = struct { slot: u32, edge: Edge };
-    /// One named digital value: its path, its slot, whether it is a `real`.
-    pub const Name = struct { path: []const u8, slot: u32, real: bool };
+    /// One named digital value: its path, its slot, whether it is a `real`,
+    /// and whether a digital process reads it and none writes it (VAMS
+    /// §7.3.6.4: an analog block's value of it is an A2D).
+    pub const Name = struct { path: []const u8, slot: u32, real: bool, a2d: bool = false };
     /// A probe terminal (`name` as the program spells it, `u.sense`) and
     /// the unknowns its potential is `x[hi] - x[lo]` of; null is ground.
     pub const Probe = struct { name: []const u8, hi: ?u32, lo: ?u32 };

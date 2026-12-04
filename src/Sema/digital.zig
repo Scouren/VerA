@@ -254,7 +254,9 @@ pub const Port = struct {
 /// VAMS §7.3 one variable or net a mixed host reads (D2A) or writes (A2D):
 /// its path below the root as Sema's discrete card rows spell it (`n`,
 /// `u.clk`), its `Program.slots` row and type.
-pub const Named = struct { path: []const u8, slot: u32, ty: Program.Ty };
+/// `a2d`: a root variable a discrete process reads and none writes (VAMS
+/// §7.3.6.4, `domain.Domain.a2d`): an analog block's value of it is an A2D.
+pub const Named = struct { path: []const u8, slot: u32, ty: Program.Ty, a2d: bool = false };
 
 /// VAMS §7.8.5.1 a bridged primitive terminal: its instance, its
 /// instruction and (in an instance array) its lane's bit; `lane` is 0 for a
@@ -367,6 +369,10 @@ pub const Lower = struct {
     a: Allocator,
     b: *Builder,
     options: Options,
+    /// VAMS §7.3.6.4 the root's `domain.Domain.a2d` (mixed only), for `names`.
+    root_a2d: std.AutoHashMapUnmanaged(Inst.Index, void) = .empty,
+    /// The frame `root_a2d` is the domain of.
+    root_a2d_frame: u32 = none,
     why: []const u8 = "",
     /// `reject`'s source offset.
     why_at: u32 = none,

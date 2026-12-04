@@ -354,6 +354,10 @@ fn items(w: *Walk, f: u32, scope: u32, header: Vir.Body, body: Vir.Body, prefix:
     for (later.values()) |decls| try redecl.check(l, f, decls.items, .module, w.list);
     const top = l.frames.items[f].parent == none;
     if (top and l.options.mixed) w.domain = try domain_mod.of(l.a, vir, body, w.index == 0);
+    if (top and l.options.mixed and w.index == 0) {
+        l.root_a2d = w.domain.a2d;
+        l.root_a2d_frame = f;
+    }
     w.deferred.clearRetainingCapacity();
     for (later.keys(), later.values()) |first, decls| try signal(w, f, first, decls.items, if (top) w.conns.get(first) else null);
     if (top) for (w.groups.items) |g| try ports.group(l, f, g, &w.deferred);

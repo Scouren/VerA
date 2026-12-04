@@ -112,7 +112,8 @@ pub fn names(l: *Lower) Error![]const digital.Named {
             path.clearRetainingCapacity();
             try below(l, fr.scope, &path);
             try path.appendSlice(l.a, vir.string(decl.nameOf(vir, e.key_ptr.*)));
-            try out.append(l.a, .{ .path = try l.a.dupe(u8, path.items), .slot = n.slot, .ty = try l.tyOf(n.ty) });
+            const a2d = f == l.root_a2d_frame and l.root_a2d.contains(decl.canonical(vir, e.key_ptr.*));
+            try out.append(l.a, .{ .path = try l.a.dupe(u8, path.items), .slot = n.slot, .ty = try l.tyOf(n.ty), .a2d = a2d });
         }
     }
     std.mem.sort(digital.Named, out.items, {}, struct {

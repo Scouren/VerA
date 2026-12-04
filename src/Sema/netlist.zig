@@ -7,6 +7,7 @@
 //!
 //! Contents:
 //! - `pub fn moduleNamed(s: *Sema, name: InternPool.String) Allocator.Error!?InternPool.String`
+//! - `pub fn userModuleNamed(s: *Sema, name: []const u8) ?InternPool.String`
 //! - `pub fn inNetlist(zcu: *const Zcu, i: Zcu.Instance.Index) bool`
 //! - `pub fn respell(s: *Sema, env: *const Env, givens: []walk.Given) Allocator.Error!void`
 //! - `pub fn shadows(s: *Sema) Allocator.Error!void`
@@ -33,6 +34,15 @@ pub fn moduleNamed(s: *Sema, name: InternPool.String) Allocator.Error!?InternPoo
         const spelled = zcu.fileVir(d.file).string(zcu.declRow(d).name);
         if (std.ascii.eqlIgnoreCase(spelled, want)) return try zcu.intern_pool.getString(s.gpa, spelled);
     }
+    return null;
+}
+
+/// E.2.1 the user module a netlist card's `name` names regardless of case
+/// (`.model n linfet` and `module LinFet`), or null. An exact match is the
+/// caller's.
+pub fn userModuleNamed(s: *Sema, name: []const u8) ?InternPool.String {
+    assert(name.len != 0);
+    for (s.zcu.modules.keys()) |m| if (std.ascii.eqlIgnoreCase(s.zcu.intern_pool.stringToSlice(m), name)) return m;
     return null;
 }
 

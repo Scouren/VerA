@@ -6,12 +6,13 @@
 //! No LRM clause: this checks VerA's rewrite against VerA.
 //!
 //! Contents:
-//! - `pub const Card = struct`, `pub const New = union(enum)`
+//! - `pub const Card = struct`, `pub const New = union(enum)`, `pub const Spice = enum`
 //! - `pub fn old(gpa: Allocator, arena: Allocator, path: []const u8, source: []const u8, include: []const []const u8) !?[]const u8`
 //! - `pub fn releases(p: usize) bool`
 //! - `pub fn timeOf(p: usize, uneven: bool) f64`
 //! - `pub fn picked(rel: []const u8, filter: []const u8) bool`
-//! - `pub fn new(gpa: Allocator, arena: Allocator, io: Io, path: []const u8, source: []const u8, include: []const []const u8) !New`
+//! - `pub fn declNames(arena: Allocator, text: []const u8) Allocator.Error![]const []const u8`
+//! - `pub fn new(gpa: Allocator, arena: Allocator, io: Io, path: []const u8, source: []const u8, include: []const []const u8, spice: Spice) !New`
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -96,14 +97,25 @@ pub fn releases(p: usize) bool {
 
 /// The new side's outcome.
 pub const New = union(enum) {
-    /// A stage before codegen refused the source, or lowered no device.
-    refused,
+    /// A stage before codegen refused the source, or lowered no device:
+    /// the first error code, or the stage (static text).
+    refused: []const u8,
     /// Codegen does not spell something yet: why.
     fail: []const u8,
     /// `text` every unit strict; `versioned` the verdict's versioned units,
     /// null when no root is `.optimized` (the same device).
     ok: struct { text: []const u8, versioned: ?[]const u8, card: Card, optimized: u32, roots: u32 },
 };
+
+/// The most data files one fixture's analysis asks for (a fixture names a
+/// handful).
+const data_files_max = 64;
+
+/// The name of the first error code `zcu` recorded, or null.
+fn firstError(zcu: *const Zcu) ?[]const u8 {
+    for (zcu.failed.items(.code)) |c| if (@tagName(c)[0] == 'E') return @tagName(c);
+    return null;
+}
 
 /// Instruction tags VerA's Jacobian defines by rule rather than as the
 /// calculus limit a central difference measures: §2.9 `vera_nodiff`
@@ -135,8 +147,13 @@ pub fn old(gpa: Allocator, arena: Allocator, path: []const u8, source: []const u
     return try arena.dupe(u8, d.output.text);
 }
 
+/// Whether `new` reads the source's `//! spice` cards as its netlist: a
+/// host's device does (`device_gen.zig`); diff-codegen's does not, as its
+/// old side does not.
+pub const Spice = enum { cards, none };
+
 /// The new device's text and card, in `arena`.
-pub fn new(gpa: Allocator, arena: Allocator, io: Io, path: []const u8, source: []const u8, include: []const []const u8) !New {
+pub fn new(gpa: Allocator, arena: Allocator, io: Io, path: []const u8, source: []const u8, include: []const []const u8, spice: Spice) !New {
     const bag = try arena.create(diag.Bag);
     bag.* = .init(arena);
     const files = try arena.create(frontend.Files);
@@ -146,17 +163,20 @@ pub fn new(gpa: Allocator, arena: Allocator, io: Io, path: []const u8, source: [
         .file_name = path,
         .std_defs = true,
         .spice_primitives = true,
+        // E.1.1: a testbench's own `//! spice` cards are its netlist, as
+        // `vera-next` reads them (Compilation/frontend.zig `spiceCards`).
+        .spice_netlist = if (spice == .cards) try spiceCards(arena, source) else "",
         .bag = bag,
         .files = files,
     }) catch |e| switch (e) {
         error.OutOfMemory => return e,
-        error.PreprocessFailed => return .refused,
+        error.PreprocessFailed => return .{ .refused = "the preprocessor" },
     };
     const text = try arena.dupeSentinel(u8, pp.text, 0);
     const builtins: u32 = frontend.annex_e.spice_module_count + pp.netlist_modules;
     var tree = try vams.Ast.parse(gpa, text, .{ .keywords = .vams_2023 });
     defer tree.deinit(gpa);
-    if (tree.errors.len != 0) return .refused;
+    if (tree.errors.len != 0) return .{ .refused = "the parser" };
     // The old preprocessor's directives, as the new AstGen reads them
     // (diff-lower does the same): an `unconnected_drive fixture otherwise
     // lowers different unknowns.
@@ -168,10 +188,23 @@ pub fn new(gpa: Allocator, arena: Allocator, io: Io, path: []const u8, source: [
     for (vir.decls()) |d| modules += @intFromBool(d.kind == .module);
     _ = try zcu.addFile(path, vir, @min(builtins, modules));
     try Sema.elaborate(&zcu, .{ .roots = .first });
-    for (zcu.failed.items(.code)) |c| if (@tagName(c)[0] == 'E') return .refused;
-    for (vir.diag.messages()) |m| if (@tagName(vir.diag.message(m).tag.code)[0] == 'E') return .refused;
-    if (zcu.instances.len == 0) return .refused;
-    var a = (try Sema.analyze(&zcu)) orelse return .refused;
+    if (firstError(&zcu)) |c| return .{ .refused = c };
+    for (vir.diag.messages()) |m| if (@tagName(vir.diag.message(m).tag.code)[0] == 'E') return .{ .refused = @tagName(vir.diag.message(m).tag.code) };
+    if (zcu.instances.len == 0) return .{ .refused = "no instance" };
+    var analysis = try Sema.analyze(&zcu);
+    // §4.6.4.3/§9.21 a data file is answered as the old side reads one
+    // (diff-lower's loop): each include directory, then the name itself.
+    var asked: u32 = 0;
+    while (zcu.data_want) |name| : (asked += 1) {
+        if (asked == data_files_max) return .{ .refused = "more than 64 data files" };
+        const bytes: ?[]const u8 = for (include) |base| {
+            const full = try std.fs.path.join(arena, &.{ base, name });
+            break Io.Dir.cwd().readFileAlloc(io, full, arena, .unlimited) catch continue;
+        } else Io.Dir.cwd().readFileAlloc(io, name, arena, .unlimited) catch null;
+        try zcu.answerData(bytes);
+        analysis = try Sema.analyze(&zcu);
+    }
+    var a = analysis orelse return .{ .refused = firstError(&zcu) orelse "Sema.analyze" };
     defer a.deinit(gpa);
     const ip = &zcu.intern_pool;
 
@@ -241,7 +274,49 @@ pub fn picked(rel: []const u8, filter: []const u8) bool {
     return false;
 }
 
+/// The names a device text declares at file scope: every `NAME` of a line
+/// that starts (column 0) `pub const NAME`, `pub fn NAME` or `pub var NAME`,
+/// sorted and unique, slices of `text`. Text, not `@hasDecl`: the two sides
+/// are built into different libraries, and both texts are in hand.
+pub fn declNames(arena: Allocator, text: []const u8) Allocator.Error![]const []const u8 {
+    var names: std.ArrayList([]const u8) = .empty;
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    var bound: usize = 0;
+    while (lines.next()) |line| : (bound += 1) {
+        assert(bound <= text.len);
+        const rest = for ([_][]const u8{ "pub const ", "pub fn ", "pub var " }) |head| {
+            if (std.mem.startsWith(u8, line, head)) break line[head.len..];
+        } else continue;
+        var end: usize = 0;
+        while (end < rest.len and (std.ascii.isAlphanumeric(rest[end]) or rest[end] == '_')) end += 1;
+        if (end != 0) try names.append(arena, rest[0..end]);
+    }
+    std.mem.sort([]const u8, names.items, {}, lessThan);
+    var kept: usize = 0;
+    for (names.items) |name| {
+        if (kept != 0 and std.mem.eql(u8, names.items[kept - 1], name)) continue;
+        names.items[kept] = name;
+        kept += 1;
+    }
+    for (names.items[0..kept], 0..) |name, i| if (i != 0) assert(lessThan({}, names.items[i - 1], name));
+    return names.items[0..kept];
+}
+
 // ---- private ----
+
+fn lessThan(_: void, a: []const u8, b: []const u8) bool {
+    return std.mem.order(u8, a, b) == .lt;
+}
+
+test declNames {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const got = try declNames(arena_state.allocator(), "pub const U = enum {};\npub fn eval(x) void {}\n    pub const inner = 1;\nconst priv = 2;\npub var v_2: u8 = 0;\npub const U = 3;\npub fn");
+    try std.testing.expectEqual(3, got.len);
+    try std.testing.expectEqualStrings("U", got[0]);
+    try std.testing.expectEqualStrings("eval", got[1]);
+    try std.testing.expectEqualStrings("v_2", got[2]);
+}
 
 /// `src`, the old preprocessor's §10.2/§10.3 and IEEE 1364 §19 directive
 /// events, in the new `events.Directives` shape (each region's value by
@@ -427,6 +502,21 @@ fn floatRanges(arena: Allocator, ranges: []const Air.Device.Range) ![]const Air.
             .lo_inclusive = r.lo_closed,
             .hi_inclusive = r.hi_closed,
         });
+    }
+    return out.items;
+}
+
+/// The `//! spice CARD` lines of `source`, joined with `\n` in source order.
+fn spiceCards(arena: Allocator, source: []const u8) Allocator.Error![]const u8 {
+    var out: std.ArrayList(u8) = .empty;
+    var lines = std.mem.splitScalar(u8, source, '\n');
+    while (lines.next()) |raw| {
+        const line = std.mem.trim(u8, raw, " \t\r");
+        const rest = std.mem.trimStart(u8, std.mem.cutPrefix(u8, line, "//!") orelse continue, " \t");
+        const card = std.mem.cutPrefix(u8, rest, "spice") orelse continue;
+        if (card.len == 0 or (card[0] != ' ' and card[0] != '\t')) continue;
+        if (out.items.len != 0) try out.append(arena, '\n');
+        try out.appendSlice(arena, std.mem.trim(u8, card, " \t"));
     }
     return out.items;
 }

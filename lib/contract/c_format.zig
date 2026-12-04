@@ -9,7 +9,7 @@
 //! precision, `%e %f %g`, `#`).
 //!
 //! Contents:
-//! - `pub fn formatC(fmt: []const u8, args: []const f64, name: []const u8, w: *std.Io.Writer) std.Io.Writer.Error!void`
+//! - `pub fn formatC(fmt: []const u8, args: []const f64, ints: []const bool, name: []const u8, w: *std.Io.Writer) std.Io.Writer.Error!void`
 
 const std = @import("std");
 const str_real = @import("str_real.zig");
@@ -59,7 +59,12 @@ const Fill = enum { number, text };
 /// does not know is written as is and still takes its value.
 /// A `%` that ends `fmt` is written as is; one cut off after its flags,
 /// width or precision writes nothing.
-pub fn formatC(fmt: []const u8, args: []const f64, name: []const u8, w: *Writer) Writer.Error!void {
+/// `ints` flags the leading values (none: every value a real): a set flag
+/// says the value's 8 bytes are an i64 (`SaySite.ints`, `StatusSite.ints`),
+/// which an integer conversion prints exactly and a real one converts to
+/// the nearest f64; a value past `ints` is a real.
+pub fn formatC(fmt: []const u8, args: []const f64, ints: []const bool, name: []const u8, w: *Writer) Writer.Error!void {
+    assert(ints.len <= args.len);
     var next: usize = 0;
     var i: usize = 0;
     while (i < fmt.len) : (i += 1) {
@@ -77,10 +82,11 @@ pub fn formatC(fmt: []const u8, args: []const f64, name: []const u8, w: *Writer)
             .string => try writePadded(w, "", "?", spec.flags, .text),
             .integer, .real, .unknown => |class| {
                 const v: f64 = if (next < args.len) args[next] else 0.0;
+                const int: ?i64 = if (next < ints.len and ints[next]) @bitCast(v) else null;
                 next += 1;
                 switch (class) {
-                    .integer => try writeInteger(w, conv, v, spec.flags),
-                    .real => try writeReal(w, conv, v, spec.flags),
+                    .integer => try writeInteger(w, conv, int orelse roundToInt(v), spec.flags),
+                    .real => try writeReal(w, conv, if (int) |n| @floatFromInt(n) else v, spec.flags),
                     .unknown => {
                         try w.writeByte('%');
                         try w.writeByte(conv);
@@ -131,13 +137,16 @@ fn classOf(conv: u8) Class {
     };
 }
 
-/// `v` rounded to an i64 (NaN as 0, clamped into range), in conversion
-/// `conv`: signed decimal, or the 64-bit two's complement in hex, octal or
-/// binary, or its low byte.
-fn writeInteger(w: *Writer, conv: u8, v: f64, f: Flags) Writer.Error!void {
-    assert(classOf(conv) == .integer);
+/// `v` rounded to an i64 (§4.2.1.1), NaN as 0, clamped into range.
+fn roundToInt(v: f64) i64 {
     // 2^63 - 1024 is the largest double below 2^63.
-    const n: i64 = if (std.math.isNan(v)) 0 else @intFromFloat(@round(std.math.clamp(v, -0x1p63, 0x1p63 - 1024)));
+    return if (std.math.isNan(v)) 0 else @intFromFloat(@round(std.math.clamp(v, -0x1p63, 0x1p63 - 1024)));
+}
+
+/// `n` in conversion `conv`: signed decimal, or the 64-bit two's
+/// complement in hex, octal or binary, or its low byte.
+fn writeInteger(w: *Writer, conv: u8, n: i64, f: Flags) Writer.Error!void {
+    assert(classOf(conv) == .integer);
     const u: u64 = @bitCast(n);
     // SAFETY: `print` writes the digits it returns; nothing else is read.
     var buf: [64]u8 = undefined;
@@ -229,7 +238,7 @@ test "formatC: §9.4.3's conversions as C11 7.21.6.1 prints them" {
     for (cases) |c| {
         var buf: [128]u8 = undefined;
         var w: Writer = .fixed(&buf);
-        try formatC(c.fmt, &.{c.v}, "top.x1", &w);
+        try formatC(c.fmt, &.{c.v}, &.{}, "top.x1", &w);
         std.testing.expectEqualStrings(c.want, w.buffered()) catch |e| {
             std.debug.print("format \"{s}\" of {d}\n", .{ c.fmt, c.v });
             return e;
@@ -290,7 +299,7 @@ test "formatC: the C11 7.21.6.1 corners a model's format can reach" {
     for (cases) |c| {
         var buf: [256]u8 = undefined;
         var w: Writer = .fixed(&buf);
-        try formatC(c.fmt, c.args, "x", &w);
+        try formatC(c.fmt, c.args, &.{}, "x", &w);
         std.testing.expectEqualStrings(c.want, w.buffered()) catch |e| {
             std.debug.print("format \"{s}\"\n", .{c.fmt});
             return e;
@@ -328,10 +337,28 @@ test "formatC %r: §2.6.2 engineering notation, as the display kernels print it"
     for (cases) |c| {
         var buf: [128]u8 = undefined;
         var w: Writer = .fixed(&buf);
-        try formatC(c.fmt, &.{c.v}, "", &w);
+        try formatC(c.fmt, &.{c.v}, &.{}, "", &w);
         std.testing.expectEqualStrings(c.want, w.buffered()) catch |e| {
             std.debug.print("format \"{s}\" of {e}\n", .{ c.fmt, c.v });
             return e;
         };
+    }
+}
+
+test "formatC: an integer operand prints its exact digits; a real one rounds past 2^53" {
+    // IEEE 1364-2005 §17.1.1.3: %d prints the value's decimal digits.
+    // 4702394921427289928 is 64'h4142434445464748, which no f64 holds:
+    // the nearest is 4702394921427290112.
+    const n: i64 = 4702394921427289928;
+    const cases = [_]struct { ints: []const bool, want: []const u8 }{
+        .{ .ints = &.{ true, true, true, false }, .want = "4702394921427289928 4142434445464748 4.70239e+18 0.5" },
+        .{ .ints = &.{}, .want = "4702394921427290112 4142434445464800 4.70239e+18 0.5" },
+    };
+    for (cases) |c| {
+        const cell: f64 = if (c.ints.len != 0) @bitCast(n) else @floatFromInt(n);
+        var buf: [128]u8 = undefined;
+        var w: Writer = .fixed(&buf);
+        try formatC("%d %h %g %g", &.{ cell, cell, cell, 0.5 }, c.ints, "", &w);
+        try std.testing.expectEqualStrings(c.want, w.buffered());
     }
 }

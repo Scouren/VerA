@@ -42,6 +42,8 @@ const Job = Compilation.Job;
 /// include directory. Checks `--param` and `--expect-module` against it.
 pub fn semaAnalog(comp: *Compilation) !bool {
     const zcu = &comp.zcu;
+    zcu.vpi = comp.config.vpi;
+    zcu.int_systfs = comp.config.int_systfs;
     var asked: u32 = 0;
     const a = while (asked <= frontend.requests_max) : (asked += 1) {
         if (try sema.Sema.analyze(zcu)) |a| break a;
@@ -70,7 +72,7 @@ pub fn semaAnalog(comp: *Compilation) !bool {
         out.* = comp.pp.output();
         for (sources, comp.units.items) |*s, *u| s.* = .{ .tree = &u.tree, .pp = out };
         var why: sema.digital.Why = .{};
-        comp.analysis.?.digital = sema.digital.lower(comp.arena(), zcu, .{ .sources = sources, .mixed = true }, &why) catch |e| switch (e) {
+        comp.analysis.?.digital = sema.digital.lower(comp.arena(), zcu, .{ .sources = sources, .mixed = true, .negative_timing = comp.config.negative_timing }, &why) catch |e| switch (e) {
             // The §8 runner has no digital half to run: not built, named.
             error.Unsupported => {
                 try frontend.notBuilt(comp, .exe, try comp.arena().print("the mixed-signal testbench's digital half ({s})", .{why.text}));
@@ -90,10 +92,9 @@ pub fn semaAnalog(comp: *Compilation) !bool {
 pub fn analogBackend(comp: *Compilation) !?Job {
     return switch (comp.config.target) {
         .lint => null,
-        .zig, .check, .so => .{ .codegen = .zig },
-        .exe, .run => .{ .codegen = .exe },
+        .zig, .check, .so, .osdi => .{ .codegen = .zig },
+        .exe, .run, .vpi_lib => .{ .codegen = .exe },
         .verilog => .{ .codegen = .verilog },
-        .osdi => .{ .codegen = .osdi },
         .elab, .rtlil => unreachable, // `main` refuses these for a `.va`.
     };
 }
@@ -103,22 +104,29 @@ pub fn codegen(comp: *Compilation, b: Compilation.Backend) !?Job {
     const c = comp.config;
     switch (b) {
         .zig, .exe => {},
-        .verilog => return notBuilt(comp, b, "the behavioural Verilog backend (--emit-verilog)"),
-        .osdi => return notBuilt(comp, b, "the OSDI backend (--emit-osdi)"),
+        .verilog => return behavioural(comp),
         .rtlil => return rtlilText(comp),
         .digital_device => return digitalDevice(comp),
         .digital_exe => return digitalExe(comp),
         .digital_lowering => unreachable, // A stage, not a backend: `semaDigital` names it.
     }
     const an = &comp.analysis.?;
+    // VAMS §8 under a VPI host: refused by name (research/plan/vpi.md Q5).
+    if (c.target == .vpi_lib and an.mixed) return notBuilt(comp, b, "a mixed-signal design under a VPI host");
     // §8: the mixed runner needs the digital half Sema lowers beside it.
     if (b == .exe and an.mixed and an.digital == null) return notBuilt(comp, b, "the mixed-signal testbench (VAMS §8, a design with a digital half)");
+    // An OSDI 0.4 library has no slot for a step-rejection request.
+    if (c.target == .osdi and an.device.kernel.reject_step != null) {
+        try comp.wip.add(.codegen, .E1099, .none, "`$vera_reject_step` asks the host to reject a step, and an OSDI 0.4 library has no slot to carry the request", .{});
+        return null;
+    }
+    var facts: codegen_mod.Facts = .{};
     var r = try codegen_mod.generate(comp.gpa, .zig, .{
         .air = &an.air,
         .ip = &comp.zcu.intern_pool,
         .device = &an.device,
         .verdict = &comp.float.?.verdict,
-    }, .{ .display = displayMode(comp), .jac_f32 = c.jac_f32, .jac_f32_host = c.jac_f32_host });
+    }, .{ .strict = c.strict_units, .display = displayMode(comp), .jac_f32 = c.jac_f32, .jac_f32_host = c.jac_f32_host, .facts = &facts, .vpi_contribs = c.target == .vpi_lib });
     switch (r) {
         .fail => |why| {
             defer r.deinit(comp.gpa);
@@ -133,9 +141,14 @@ pub fn codegen(comp: *Compilation, b: Compilation.Backend) !?Job {
         },
         .ok => |out| comp.device = out,
     }
-    if (b == .exe) return testbench(comp);
+    // VD-102: OSDI 0.4 has no slot for two rows' correlation.
+    if (c.target == .osdi and facts.shared_noise) {
+        try comp.wip.add(.codegen, .W1098, .none, "two noise rows share one generator (§4.6.4.6), and OSDI 0.4 has no slot for their correlation: this library's noise analysis treats them as independent sources", .{});
+        if (comp.wip.failed()) return null;
+    }
+    if (b == .exe) return if (c.target == .vpi_lib) vpiLib(comp) else testbench(comp);
     if (c.check or c.target == .check) return .{ .link = .check };
-    if (c.target == .so) return .{ .link = .so };
+    if (c.target == .so or c.target == .osdi) return .{ .link = .so };
     try writeText(comp);
     return null;
 }
@@ -171,16 +184,20 @@ pub fn link(comp: *Compilation, task: @FieldType(Job, "link")) !?Job {
                 comp.outputs.status = 1;
                 return null;
             }
-            if (c.target == .so) return .{ .link = .so };
+            if (c.target == .so or c.target == .osdi) return .{ .link = .so };
             if (c.target == .zig) try writeText(comp);
             return null;
         },
         .so => {
-            const wd = c.work_dir orelse return refuse(comp, 2, "error: --emit-so needs --work-dir DIR\n");
+            // `--emit-osdi`: the library under `lib/osdi_dyn.zig`, built in
+            // the default work directory, its finished bytes cached for every
+            // work directory (`artifact_cache`), copied to `-o`.
+            const osdi = c.target == .osdi;
+            const wd = c.work_dir orelse if (osdi) ".zig-cache/vera-tb" else return refuse(comp, 2, "error: --emit-so needs --work-dir DIR\n");
             const dyn = c.dyn orelse return refuse(comp, 2, "error: --emit-so needs --dyn PATH\n");
             const top = comp.zcu.intern_pool.stringToSlice(comp.zcu.instances.items(.name)[0]);
             const mods = try std.mem.concat(a, link_mod.Module, &.{ engine, &.{.{ .name = "dyn", .root = dyn, .deps = &.{"contract"} }} });
-            const f: link_mod.File = .{ .kind = .so, .work_dir = wd, .name = try link_mod.fileStem(a, top), .optimize = c.optimize, .modules = mods, .zig_exe = c.zig_exe, .debug_info = c.debug_info, .backend = c.zig_backend };
+            const f: link_mod.File = .{ .kind = if (osdi) .osdi else .so, .work_dir = wd, .name = try link_mod.fileStem(a, top), .optimize = c.optimize, .modules = mods, .zig_exe = c.zig_exe, .debug_info = c.debug_info, .backend = c.zig_backend, .cache_dir = if (osdi and comp.lowered == null) c.artifact_cache else null };
             var built = f.flush(comp.gpa, comp.io, &q, comp.device.?, 1) catch |e| {
                 try comp.outputs.err.print(a, "error: {s}: building the device failed: {t}\n", .{ c.paths[0], e });
                 comp.outputs.status = 1;
@@ -188,7 +205,15 @@ pub fn link(comp: *Compilation, task: @FieldType(Job, "link")) !?Job {
             };
             defer built.deinit(comp.gpa);
             switch (built) {
-                .ok => |p| try comp.outputs.out.print(a, "{s}\n", .{p}),
+                .ok => |p| if (osdi) {
+                    const dest = c.out_path orelse try a.print("{s}.osdi", .{top});
+                    Io.Dir.cwd().copyFile(p, Io.Dir.cwd(), dest, comp.io, .{}) catch |e| {
+                        try comp.outputs.err.print(a, "error: cannot write `{s}`: {t}\n", .{ dest, e });
+                        comp.outputs.status = 1;
+                        return null;
+                    };
+                    try comp.outputs.out.print(a, "{s}\n", .{dest});
+                } else try comp.outputs.out.print(a, "{s}\n", .{p}),
                 .failed => |bundle| {
                     try comp.outputs.err.print(a, "error: {s}: the generated device did not compile:\n", .{c.paths[0]});
                     var w: Io.Writer.Allocating = .init(a);
@@ -212,7 +237,7 @@ pub fn semaDigital(comp: *Compilation) !?Job {
     for (sources, comp.units.items) |*s, *u| s.* = .{ .tree = &u.tree, .pp = out };
     if (comp.config.target == .rtlil and try rtlilRefused(comp, out.*)) return null;
     var why: sema.digital.Why = .{};
-    comp.lowered = sema.digital.lower(comp.arena(), &comp.zcu, .{ .sources = sources, .std_1364 = @backingInt(comp.config.language) < @backingInt(vams.Ast.KeywordSet.vams_2_3) }, &why) catch |e| switch (e) {
+    comp.lowered = sema.digital.lower(comp.arena(), &comp.zcu, .{ .sources = sources, .std_1364 = @backingInt(comp.config.language) < @backingInt(vams.Ast.KeywordSet.vams_2_3), .negative_timing = comp.config.negative_timing, .vpi = comp.config.vpi, .user_systfs = comp.config.user_systfs }, &why) catch |e| switch (e) {
         error.Unsupported => return notBuiltFmt(comp, "the digital lowering", why.text),
         error.Rejected => {
             // A refusal before the run: a compile error, under the summary.
@@ -221,13 +246,18 @@ pub fn semaDigital(comp: *Compilation) !?Job {
         },
         error.OutOfMemory => return error.OutOfMemory,
     };
+    // §15.5.1 the checks whose limits no delays could meet, relaxed (N1).
+    for (comp.lowered.?.tchk_relaxed) |i| {
+        const at = comp.lowered.?.check_sites[i];
+        try comp.wip.add(.lower, .W1162, errors.relocate(out.*, at, at), "the limits of the timing checks on this instance's signals cannot all be met by delayed signals; the most negative one is set to 0 (IEEE 1364-2005 §15.5.1)", .{});
+    }
     return switch (comp.config.target) {
         .run => .run_digital,
         .elab => null,
         .exe => .{ .codegen = .digital_exe },
         .zig, .check, .so, .osdi => .{ .codegen = .digital_device },
         .rtlil => .{ .codegen = .rtlil },
-        .lint, .verilog => unreachable, // `main` refuses these for a `.v`.
+        .lint, .verilog, .vpi_lib => unreachable, // `main` (and the VPI host) refuse these for a `.v`.
     };
 }
 
@@ -254,6 +284,14 @@ pub fn runDigital(comp: *Compilation) !?Job {
 /// lowered program (`src/vpi_host.zig`).
 pub fn reportRun(comp: *Compilation, s: *const std_sim.State, result: std_sim.State.Error!void) !void {
     const sites = try runSites(comp);
+    // A failure no instruction raised (`State.pc` none: a VPI host's own
+    // refusal of the run) is the design's, blamed at its `module` keyword.
+    if (s.failure) |f| if (f.of == .pc and f.at == std.math.maxInt(u32)) {
+        try std_sim.exe.report(s, {}, &comp.wip, sites.pc, sites.check);
+        const at = comp.lowered.?.top_at;
+        try comp.wip.add(.run, f.code, errors.relocate(comp.pp.output(), at, at), "{s}", .{f.text});
+        return;
+    };
     try std_sim.exe.report(s, result, &comp.wip, sites.pc, sites.check);
 }
 
@@ -337,6 +375,50 @@ fn rtlilText(comp: *Compilation) !?Job {
     codegen_mod.rtlil.emit(&text.writer, a, .{ .lowered = &comp.lowered.?, .parent = parent, .name = name }) catch |e| switch (e) {
         error.Unsupported => return notBuilt(comp, .rtlil, "the RTLIL text of a shape outside the subset"),
         error.OutOfMemory, error.WriteFailed => |x| return x,
+    };
+    comp.device = .{ .text = try comp.gpa.dupe(u8, text.written()) };
+    try writeText(comp);
+    return null;
+}
+
+/// `--emit-verilog` (`codegen.behavioural`, the old `Compilation/
+/// verilog.zig` `emit`): `--digital-pins` names a file of pins when one
+/// exists, else is the list; a pin file that exists and cannot be read is
+/// status 2, a model the abstraction cannot take status 1 with nothing
+/// written; the module goes to `-o`, else stdout.
+fn behavioural(comp: *Compilation) !?Job {
+    const c = comp.config;
+    const v = c.verilog orelse Compilation.Config.Verilog{};
+    const a = comp.arena();
+    const an = &comp.analysis.?;
+    var digital: std.ArrayList([]const u8) = .empty;
+    if (v.digital_pins) |spec| {
+        const text = switch (try comp.read(spec)) {
+            .bytes => |bytes| bytes,
+            .failed => |e| if (e == error.FileNotFound) spec else {
+                try frontend.readFailed(comp, spec, e);
+                comp.outputs.status = 2;
+                return null;
+            },
+        };
+        var it = std.mem.tokenizeAny(u8, text, ", \t\r\n");
+        while (it.next()) |n| try digital.append(a, n);
+    }
+    var why: codegen_mod.behavioural.Refusal = undefined;
+    var text: Io.Writer.Allocating = .init(a);
+    codegen_mod.behavioural.emit(comp.gpa, .{ .air = &an.air, .ip = &comp.zcu.intern_pool, .device = &an.device }, .{
+        .digital = digital.items,
+        .power_pins = v.power_pins,
+        .vdd = v.vdd,
+        .source = std.fs.path.basename(c.paths[0]),
+    }, &text.writer, &why) catch |e| switch (e) {
+        error.Refused => {
+            try comp.outputs.err.print(a, "error: {s}: --emit-verilog: {f}\n", .{ c.paths[0], why });
+            comp.outputs.status = 1;
+            return null;
+        },
+        // `Allocating` reports its own allocation failure as `WriteFailed`.
+        error.OutOfMemory, error.WriteFailed => return error.OutOfMemory,
     };
     comp.device = .{ .text = try comp.gpa.dupe(u8, text.written()) };
     try writeText(comp);
@@ -529,16 +611,61 @@ fn testbench(comp: *Compilation) !?Job {
     return null;
 }
 
+/// The Clause 12 analog host library (`testbench`'s sibling, old
+/// `host.zig` `buildAnalogLib`): `writeVpiLib`'s root over the device,
+/// built as a shared library at `<work>/<libPrefix><top><dynamicLibSuffix>`,
+/// its path in `outputs.exe`.
+fn vpiLib(comp: *Compilation) !?Job {
+    const c = comp.config;
+    const a = comp.arena();
+    const bench = codegen_mod.bench;
+    var facts = try bench.facts(a, &comp.analysis.?.device);
+    facts.validate_contract = true;
+    var root: Io.Writer.Allocating = .init(a);
+    bench.writeVpiLib(&root.writer, std.fs.path.stem(c.paths[0]), &comp.bench.?.bench, facts) catch |e| switch (e) {
+        error.TooManyPoints => return refuse(comp, 2, try a.print("error: {s}: `//!` directive: the sweeps expand to more than {d} points\n", .{ c.paths[0], bench.points_max })),
+        error.OutOfMemory, error.WriteFailed => return error.OutOfMemory,
+    };
+    const slots = try a.alloc(link_mod.Server, c.thread_limit);
+    var q: link_mod.Queue = .init(slots);
+    const sim_mods = try engineModules(a, c.contract.?) ++ try simModules(a, c.contract.?);
+    const top = comp.zcu.intern_pool.stringToSlice(comp.zcu.instances.items(.name)[0]);
+    const wd = c.work_dir orelse ".zig-cache/vera-vpi";
+    const t = @import("builtin").target;
+    const out = try a.print("{s}/{s}{s}{s}", .{ wd, t.libPrefix(), top, t.dynamicLibSuffix() });
+    const f: link_mod.File = .{ .kind = .so, .work_dir = wd, .name = top, .optimize = c.optimize, .modules = &sim_mods, .zig_exe = c.zig_exe, .debug_info = c.debug_info, .out_path = out };
+    var built = link_mod.buildExe(f, comp.gpa, comp.io, &q, comp.device.?.text, root.written()) catch |e| {
+        try comp.outputs.err.print(a, "error: {s}: building the analog library failed: {t}\n", .{ c.paths[0], e });
+        comp.outputs.status = 1;
+        return null;
+    };
+    defer built.deinit(comp.gpa);
+    switch (built) {
+        .ok => |p| comp.outputs.exe = try a.dupe(u8, p),
+        .failed => |bundle| {
+            var w: Io.Writer.Allocating = .init(a);
+            try bundle.renderToWriter(.{}, &w.writer);
+            try comp.outputs.err.appendSlice(a, w.written());
+            comp.outputs.status = 1;
+        },
+    }
+    return null;
+}
+
 /// Appends each `//! param` card naming one of the root's shape
-/// parameters (`Zcu.shape_params`) that no override names to the config's
-/// overrides; whether it appended one.
+/// parameters (`Zcu.shape_params`), or any card of a mixed design, that no
+/// override names to the config's overrides; whether it appended one.
 fn shapeCards(comp: *Compilation) Allocator.Error!bool {
     const spec = comp.bench orelse return false;
     const ip = &comp.zcu.intern_pool;
     var all: std.ArrayList(Compilation.Config.Override) = .empty;
     try all.appendSlice(comp.arena(), comp.config.overrides);
+    // VAMS §7: a mixed design's digital half reads its parameters folded
+    // (an A2D element's `cross`/`absdelta` arguments), so every card is a
+    // compile-time value there, as the old spine's mixed runner made it.
+    const mixed = if (comp.analysis) |*an| an.mixed else false;
     for (spec.bench.params) |card| {
-        const shape = for (comp.zcu.shape_params.keys()) |n| {
+        const shape = mixed or for (comp.zcu.shape_params.keys()) |n| {
             if (std.mem.eql(u8, ip.stringToSlice(n), card.name)) break true;
         } else false;
         if (!shape) continue;

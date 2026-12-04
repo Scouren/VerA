@@ -113,6 +113,7 @@ pub fn runUntil(s: *State, limit: u64) Error!Stop {
                 try s.store(w.slot, .{ .width = w.width, .signed = false, .sized = true, .planes = try a.dupe(u64, row.buf[0 .. 2 * n]) });
             },
             .a2d => |slot| try s.trigger(slot),
+            .analog_point => try s.recheckMonitor(),
             .analog_mark => {
                 try s.free_rows.append(s.arena, event.payload);
                 s.analog.pending = false;
@@ -153,8 +154,15 @@ pub fn step(s: *State, start: u32) Error!void {
 }
 
 /// `step` over `scratch`, reset before each instruction: a nested §10
-/// activation runs its body on a scratch of its own.
+/// activation runs its body on a scratch of its own. Under a VPI
+/// application (`State.vpi`) the loop is the `hooked` instantiation, which
+/// tests the cbStmt bit before each instruction; chosen once per call, so
+/// an unwatched run's loop is the plain one.
 pub fn runFrom(s: *State, scratch: *std.heap.ArenaAllocator, start: u32) Error!void {
+    return if (s.vpi != null) loop(true, s, scratch, start) else loop(false, s, scratch, start);
+}
+
+fn loop(comptime hooked: bool, s: *State, scratch: *std.heap.ArenaAllocator, start: u32) Error!void {
     const p = s.p;
     const tags = p.insts.items(.tag);
     const datas = p.insts.items(.data);
@@ -176,6 +184,7 @@ pub fn runFrom(s: *State, scratch: *std.heap.ArenaAllocator, start: u32) Error!v
             assert(!bitSet(s.native_pcs, pc)); // native stops only at an uncompiled pc.
             s.pc = pc; // The blame moves with it: native rows never set it.
         };
+        if (hooked) if (bitSet(s.vpi_pcs, pc)) try s.vpi.?.stmt(s.vpi.?.ctx, s, pc);
         const a = scratch.allocator();
         const d = datas[pc];
         switch (tags[pc]) {
@@ -324,15 +333,20 @@ pub fn runFrom(s: *State, scratch: *std.heap.ArenaAllocator, start: u32) Error!v
                 pc += 1;
             },
             .override_on => {
+                if (hooked) try holds.doneBefore(s, d.a);
                 try holds.on(s, d.a);
+                if (hooked) try s.vpi_done.put(s.arena, s.p.extraData(Program.Override, d.a).start, pc);
                 pc += 1;
             },
             .override_eval => {
                 try holds.apply(s, a, d.a);
+                if (hooked) try holds.doneFlush(s, pc);
                 pc += 1;
             },
             .override_off => {
+                if (hooked) try holds.doneBefore(s, d.a);
                 try holds.off(s, a, d.a);
+                if (hooked) try s.vpi.?.done(s.vpi.?.ctx, s, pc);
                 pc += 1;
             },
             .call => {
@@ -366,7 +380,9 @@ pub fn runFrom(s: *State, scratch: *std.heap.ArenaAllocator, start: u32) Error!v
             },
             .disable_block => {
                 const inside = pc >= d.a and pc < d.b;
-                if (try disable(s, d.a, d.b) and inside) return;
+                const resumed = try disable(s, d.a, d.b) and inside;
+                if (hooked) try s.vpi.?.done(s.vpi.?.ctx, s, pc);
+                if (resumed) return;
                 pc = if (inside) d.b else pc + 1;
             },
         }
@@ -477,6 +493,8 @@ fn task(s: *State, a: Allocator, at: u32, pc: u32) Error!Flow {
         .sdf => try sdf.annotate(s, a, t.a),
         .queue => try queues.task(s, a, t.a),
         .pla => try pla.task(s, a, t.a),
+        // §20.3 an application's task: its calltf, through the VPI seam.
+        .user => if (s.vpi) |h| try h.systf(h.ctx, s, t.a),
         .finish, .stop => {
             const verbose = t.a == @backingInt(Program.Ref.none) or ((try eval.eval(s, a, t.a)).asInt() orelse 1) != 0;
             if (verbose) {

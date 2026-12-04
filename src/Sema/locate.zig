@@ -55,6 +55,7 @@ pub fn part(tree: *const Ast, vir: *const Vir, src: Inst.Ref, p: Zcu.Part) ?Span
         .whole => return inst(tree, vir, src),
         .target => return .{ .token = target(tree, vir, src) orelse return inst(tree, vir, src) },
         .scaled => return .{ .token = scaled(tree, vir, src) orelse return inst(tree, vir, src) },
+        .scaled_point => return .{ .token = scaled(tree, vir, src) orelse return inst(tree, vir, src), .point = true },
         .rule => |k| return .{ .token = rule(tree, vir, src, k) orelse return inst(tree, vir, src), .point = true },
         .rhs => {
             const eq = instToken(tree, vir, src) orelse return null;
@@ -64,6 +65,25 @@ pub fn part(tree: *const Ast, vir: *const Vir, src: Inst.Ref, p: Zcu.Part) ?Span
         .conn => |k| .{ k, connOpen(tree, vir, src) },
         .param, .value => |k| .{ k, paramOpen(tree, vir, src) },
         .arg => |k| .{ k, argOpen(tree, vir, src) },
+        .event => {
+            const t = instToken(tree, vir, src) orelse return null;
+            return if (tree.tokenTag(t) == .at_sign and tree.tokenTag(t + 1) == .l_paren) .{ .token = t + 2 } else inst(tree, vir, src);
+        },
+        .item => |k| return .{ .token = item(tree, vir, src, k) orelse return inst(tree, vir, src) },
+        .first => {
+            const i = src.toIndex() orelse return null;
+            const data = vir.instructions.items(.data)[@backingInt(i)];
+            return switch (Inst.dataKind(vir.instructions.items(.tag)[@backingInt(i)])) {
+                .pl_node => .{ .token = tree.firstToken(data.pl_node.src_node) },
+                .un_node => .{ .token = tree.firstToken(data.un_node.src_node) },
+                else => inst(tree, vir, src),
+            };
+        },
+        // The token before argument k: the `,` that opened it.
+        .before_arg => |k| {
+            const t = itemStart(tree, argOpen(tree, vir, src) orelse return inst(tree, vir, src), k) orelse return inst(tree, vir, src);
+            return .{ .token = t - 1 };
+        },
     };
     var t = itemStart(tree, list_open orelse return inst(tree, vir, src), k) orelse return inst(tree, vir, src);
     if (p == .value and tree.tokenTag(t) == .period) t += 3;
@@ -222,17 +242,20 @@ fn paramOpen(tree: *const Ast, vir: *const Vir, src: Inst.Ref) ?Token {
     return null;
 }
 
-/// The first token of item `k` of the comma list that `open` opens, past
-/// its attribute instances; null past the list's end.
 /// The `(` of call `src`'s argument list, or null.
 fn argOpen(tree: *const Ast, vir: *const Vir, src: Inst.Ref) ?Token {
     const i = src.toIndex() orelse return null;
     if (Inst.dataKind(vir.instructions.items(.tag)[@backingInt(i)]) != .pl_node) return null;
     const t = tree.nodeMainToken(vir.instructions.items(.data)[@backingInt(i)].pl_node.src_node);
     if (tree.tokenTag(t) == .l_paren) return t;
-    return if (tree.tokenTag(t + 1) == .l_paren) t + 1 else null;
+    if (tree.tokenTag(t + 1) == .l_paren and tree.tokenTag(t) != .at_sign) return t + 1;
+    // An `@( fn(...) )` statement: the event function's own `(`.
+    if (tree.tokenTag(t) == .at_sign and tree.tokenTag(t + 1) == .l_paren and tree.tokenTag(t + 3) == .l_paren) return t + 3;
+    return null;
 }
 
+/// The first token of item `k` of the comma list that `open` opens, past
+/// its attribute instances; null past the list's end.
 fn itemStart(tree: *const Ast, open: Token, k: u32) ?Token {
     assert(tree.tokenTag(open) == .l_paren);
     var t = open + 1;
@@ -259,4 +282,54 @@ fn itemStart(tree: *const Ast, open: Token, k: u32) ?Token {
         }
     }
     return null;
+}
+
+/// The name of statement `k` of the nature or discipline body whose keyword
+/// is `src`'s token: the token after the `k + 1`-th `;` (the header's is the
+/// first), past `potential.`/`flow.` (`flow.abstol = ...` is `abstol`);
+/// null past the body's end.
+fn item(tree: *const Ast, vir: *const Vir, src: Inst.Ref, k: u32) ?Token {
+    var t = instToken(tree, vir, src) orelse return null;
+    var semis: u32 = 0;
+    // Bounded by the token count: each turn moves one token on.
+    while (true) : (t += 1) switch (tree.tokenTag(t)) {
+        .eof, .keyword_endnature, .keyword_enddiscipline => return null,
+        .semicolon => {
+            semis += 1;
+            if (semis != k + 1) continue;
+            const at = t + 1;
+            const dotted = (tree.tokenTag(at) == .keyword_potential or tree.tokenTag(at) == .keyword_flow) and tree.tokenTag(at + 1) == .period;
+            return if (dotted) at + 2 else at;
+        },
+        else => {},
+    };
+}
+
+/// The token text `part` gives for the first instruction of `tag` in `src`.
+fn partText(src: [:0]const u8, tag: Inst.Tag, p: Zcu.Part) ![]const u8 {
+    const gpa = std.testing.allocator;
+    var tree = try Ast.parse(gpa, src, .{});
+    defer tree.deinit(gpa);
+    var vir = try vams.AstGen.generate(gpa, &tree, .{});
+    defer vir.deinit(gpa);
+    for (vir.instructions.items(.tag), 0..) |t, i| {
+        if (t != tag) continue;
+        const idx: Inst.Index = @fromBackingInt(@as(u32, @intCast(i)));
+        const span = part(&tree, &vir, idx.toRef(), p) orelse return error.TestNoSpan;
+        // The token's text outlives `tree`: the source is the caller's.
+        return src[tree.tokenStart(span.token)..][0..tree.tokenSlice(span.token).len];
+    }
+    return error.TestNoInstruction;
+}
+
+test "Part.arg, .event, .item and .first point at the old side's token" {
+    // Oracle: the old `src/analog` reports' `mainTok(arg)` and the
+    // attribute's or target's first token, by hand on each text.
+    const m = "module m(p, n); inout p, n; electrical p, n; real x; ";
+    try std.testing.expectEqualStrings("-", try partText(m ++ "analog I(p, n) <+ absdelay(V(p, n), -2n); endmodule", .call_sys, .{ .arg = 1 }));
+    try std.testing.expectEqualStrings("0.0", try partText(m ++ "analog I(p, n) <+ absdelay(V(p, n), 0.0); endmodule", .call_sys, .{ .arg = 1 }));
+    try std.testing.expectEqualStrings("cross", try partText(m ++ "analog @(cross(V(p), 0.5)) x = 1; endmodule", .event_wait, .event));
+    try std.testing.expectEqualStrings("0.5", try partText(m ++ "analog @(cross(V(p), 0.5)) x = 1; endmodule", .event_wait, .{ .arg = 1 }));
+    try std.testing.expectEqualStrings("abstol", try partText("nature n; units = \"V\"; access = Vn; abstol = 1u; endnature", .nature, .{ .item = 2 }));
+    try std.testing.expectEqualStrings("top", try partText(m ++ "analog top.x = 1; endmodule", .field, .first));
 }

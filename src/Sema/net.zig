@@ -261,8 +261,15 @@ pub fn tolerances(s: *Sema) Allocator.Error!void {
         }
     }
     const nodes = s.device.nodes.slice();
-    for (nodes.items(.kind), nodes.items(.of), nodes.items(.abstol), pot) |kind, of, *tol, p| switch (kind) {
-        .net => tol.* = if (p < std.math.inf(f64)) p else 1e-6,
+    for (nodes.items(.kind), nodes.items(.of), nodes.items(.abstol), nodes.items(.discipline), nodes.items(.flow_net), pot, flow) |kind, of, *tol, d, *fnet, p, fl| switch (kind) {
+        .net => {
+            // §3.6.2 a flow-only discipline's net is a signal-flow flow: its
+            // unknown is the flow, so its tolerance is the flow nature's
+            // (the old `abstolOf`'s `isFlowUnknown`).
+            const halves = try disciplineNatures(s, d);
+            fnet.* = halves.flow and !halves.potential;
+            tol.* = if (halves.flow and !halves.potential) (if (fl < std.math.inf(f64)) fl else 1e-12) else if (p < std.math.inf(f64)) p else 1e-6;
+        },
         .branch_flow, .port_flow => {
             const f = if (of == .ground or of == .none) std.math.inf(f64) else flow[@backingInt(of)];
             tol.* = if (f < std.math.inf(f64)) f else 1e-12;
@@ -273,7 +280,9 @@ pub fn tolerances(s: *Sema) Allocator.Error!void {
 
 /// §3.6.3.2 every net initializer of every instance (`electrical a = 5.0;`,
 /// a vector's `'{2.75, , 0.0}`, whose hole says nothing): a `nodesets` row
-/// per element that folds, in declaration order.
+/// per element that folds, in declaration order; then the out-of-context
+/// ones (`electrical u.w = 2.75;`, `oocNodesets`), which a host reads last
+/// and so win.
 pub fn nodesets(s: *Sema) Allocator.Error!void {
     for (s.units.items) |*u| {
         const vir = u.vir;
@@ -301,6 +310,73 @@ pub fn nodesets(s: *Sema) Allocator.Error!void {
             }
         };
     }
+    try oocNodesets(s);
+}
+
+/// Annex F.2.1 step 3 with §3.6.3.2 (the old `elab/ooc.zig`'s
+/// `applyOocInits`): an out-of-context declaration's initializer
+/// (`electrical u.w = 2.75;`) replaces the local one of the net it reaches,
+/// through port connections. Of two on one net, the one declared nearer the
+/// root wins, then the first in instance order. A scalar initializer only;
+/// one that does not fold was refused by `nodesetRules` above.
+fn oocNodesets(s: *Sema) Allocator.Error!void {
+    const zcu = s.zcu;
+    const Cand = struct { row: Node.Index, depth: u32, value: f64 };
+    var cands: std.ArrayList(Cand) = .empty;
+    var paths: std.StringHashMapUnmanaged(*Unit) = .empty;
+    for (s.units.items) |*u| try paths.put(s.arena, try std.fmt.allocPrint(s.arena, "{f}", .{zcu.fmtPath(u.instance)}), u);
+    for (s.units.items) |*u| {
+        const vir = u.vir;
+        for (vir.body(u.module.body)) |i| {
+            if (vir.instructions.items(.tag)[@backingInt(i)] != .net) continue;
+            const n = payloadOf(vir, Inst.Net, i);
+            if (!n.flags.out_of_context) continue;
+            const init = vir.body(n.init);
+            if (init.len == 0) continue;
+            const text = vir.string(n.name);
+            const abs = if (std.mem.startsWith(u8, text, "$root.")) text["$root.".len..] else try std.fmt.allocPrint(s.arena, "{f}.{s}", .{ zcu.fmtPath(u.instance), text });
+            const dot = std.mem.findScalarLast(u8, abs, '.') orelse continue;
+            const owner = paths.get(abs[0..dot]) orelse continue;
+            const row = netRow(owner, abs[dot + 1 ..]) orelse continue;
+            if (row == .ground) continue;
+            const c = (try decl.foldRef(s, u, init[init.len - 1].toRef())) orelse continue;
+            try cands.append(s.arena, .{ .row = row, .depth = depthOf(zcu, u.instance), .value = c.asReal() });
+        }
+    }
+    for (cands.items, 0..) |o, k| {
+        const beaten = for (cands.items, 0..) |q, j| {
+            if (j == k or q.row != o.row) continue;
+            if (q.depth < o.depth or (q.depth == o.depth and j < k)) break true;
+        } else false;
+        if (!beaten) try s.device.nodesets.append(s.gpa, .{ .node = o.row, .value = o.value });
+    }
+}
+
+/// The row unit `u`'s scalar net or port `name` is bound to, or null.
+fn netRow(u: *const Unit, name: []const u8) ?Node.Index {
+    const vir = u.vir;
+    for ([_]Vir.Body{ u.module.ports, u.module.body }) |body| for (vir.body(body)) |i| {
+        const tag = vir.instructions.items(.tag)[@backingInt(i)];
+        if (tag != .net and tag != .io) continue;
+        const first = canonical(vir, i);
+        if (!std.mem.eql(u8, vir.string(nameOf(vir, first)), name)) continue;
+        return switch (u.binds.get(first) orelse continue) {
+            .node => |x| x,
+            else => null, // else: a vector or no node; a scalar initializer names one row
+        };
+    };
+    return null;
+}
+
+/// How many parents instance `i` has (0 for a root).
+fn depthOf(zcu: *const Zcu, i: Zcu.Instance.Index) u32 {
+    var d: u32 = 0;
+    var at = i;
+    while (zcu.instances.items(.parent)[@backingInt(at)] != .none) : (d += 1) {
+        assert(d < zcu.instances.len);
+        at = zcu.instances.items(.parent)[@backingInt(at)];
+    }
+    return d;
 }
 
 /// §3.6.3.2 net `i`'s initializer: on a continuous net (E0366), and a
@@ -369,7 +445,7 @@ pub fn signalFlowPorts(s: *Sema) Allocator.Error!void {
         const nat = try disciplineNatures(s, disc);
         if (nat.potential == nat.flow) continue;
         if (dir == .inout) {
-            try s.fail(.E0360, unit.file, first.toRef(), "`{s}` is an `inout` port of discipline `{s}`, which binds one nature only", .{ vir.string(nameOf(vir, first)), s.zcu.intern_pool.stringToSlice(disc) });
+            try s.fail(.E0360, unit.file, first.toRef(), "`{s}` is an `inout` port of discipline `{s}`, which binds a {s} nature only", .{ vir.string(nameOf(vir, first)), s.zcu.intern_pool.stringToSlice(disc), if (nat.potential) "potential" else "flow" });
             continue;
         }
         if (nat.flow and (dir == .input or dir == .output)) {
@@ -486,8 +562,10 @@ pub fn vectorRange(s: *Sema, unit: *Unit, first: Inst.Index) Allocator.Error!?[2
         const bin = payloadOf(vir, Inst.Bin, insts[insts.len - 1]);
         var env = try decl.envOf(s, unit);
         defer env.deinit();
+        env.shaping = 1; // §3.4 the range lays the nets out: a shape
         const msb = ((try env.ref(bin.lhs)) orelse return found).asIntExact() orelse return found;
         const lsb = ((try env.ref(bin.rhs)) orelse return found).asIntExact() orelse return found;
+        if (s.zcu.instances.items(.parent)[@backingInt(unit.instance)] == .none) try @import("walk.zig").rootShapes(s, &env);
         if (found) |f| {
             if (f[0] == msb and f[1] == lsb) continue;
             // §6.5.2.2's own shape: a direction declaration's range against a
@@ -498,9 +576,9 @@ pub fn vectorRange(s: *Sema, unit: *Unit, first: Inst.Index) Allocator.Error!?[2
             if (is_io != found_io) {
                 const dir_r: [2]i64 = if (found_io) f else .{ msb, lsb };
                 const disc_r: [2]i64 = if (found_io) .{ msb, lsb } else f;
-                try s.fail(.E0350, unit.file, i.toRef(), "`{s}` is [{d}:{d}] where it is given a direction and [{d}:{d}] where it is given a discipline", .{ vir.string(nameOf(vir, first)), dir_r[0], dir_r[1], disc_r[0], disc_r[1] });
+                try s.fail(.E0350, unit.file, headerPort(vir, unit.module.ports, first), "`{s}` is [{d}:{d}] where it is given a direction and [{d}:{d}] where it is given a discipline", .{ vir.string(nameOf(vir, first)), dir_r[0], dir_r[1], disc_r[0], disc_r[1] });
             } else {
-                try s.fail(.E0350, unit.file, i.toRef(), "`{s}`'s declarations disagree: [{d}:{d}] against [{d}:{d}]", .{ vir.string(nameOf(vir, first)), f[0], f[1], msb, lsb });
+                try s.fail(.E0350, unit.file, headerPort(vir, unit.module.ports, first), "`{s}`'s declarations disagree: [{d}:{d}] against [{d}:{d}]", .{ vir.string(nameOf(vir, first)), f[0], f[1], msb, lsb });
             }
         } else {
             found = .{ msb, lsb };
@@ -786,4 +864,14 @@ test partOf {
     try std.testing.expect(!partOf(desc, .{ 3, 4 }));
     try std.testing.expect(!partOf(desc, .{ 8, 7 }));
     try std.testing.expect(!partOf(desc, .{ 0, -1 }));
+}
+
+/// The module header's `port` that declaration `first` declares (E0350's place,
+/// the old side's), else `first` itself.
+fn headerPort(vir: *const Vir, header: Vir.Body, first: Inst.Index) Inst.Ref {
+    for (vir.body(header)) |i| {
+        if (vir.instructions.items(.tag)[@backingInt(i)] != .port) continue;
+        if (decl.portDecl(vir, i) == first) return i.toRef();
+    }
+    return first.toRef();
 }

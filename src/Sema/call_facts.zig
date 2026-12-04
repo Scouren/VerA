@@ -14,8 +14,9 @@
 //! as fresh:
 //! - `$simparam`'s old `invariant`/`timepoint` answer depends on its string
 //!   argument (`"dt"`, `"iteration"`, a published homotopy knob); a table
-//!   keyed on the tag alone cannot see it, so `$simparam`/`$simparam$str`
-//!   stay at today's default (never cached) rather than guess the name.
+//!   keyed on the tag alone cannot see it, so `$simparam` names the one
+//!   timepoint-stable argument (`timepoint_arg`, `"dt"`) and every other
+//!   name, and `$simparam$str`, stays never cached.
 //! - Old's `$held_*`, `$tp_*`, `$idx*`, `$wide*`, `$str$cat`, `$str$repeat`
 //!   timepoint-true synthetic callees have no `SysFn.Tag` counterpart here
 //!   (lowering mints a dedicated `Air` tag for them, not a `call`), so this
@@ -104,6 +105,9 @@ fn facts(t: SysFn.Tag) Air.CallFacts {
         .range = range,
         .invariant = invariant,
         .timepoint = timepoint,
+        // Old `callTimepoint`: §9.15 `dt` moves with the timepoint, never
+        // within one; `iteration` does.
+        .timepoint_arg = if (t == .@"$simparam") "dt" else "",
         .first_point = t == .@"analog$initial", // old `initCond`: unconditional for this tag alone
         .name = @tagName(t),
     };

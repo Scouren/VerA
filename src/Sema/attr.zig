@@ -41,13 +41,15 @@ pub fn check(s: *Sema, unit: *Unit) Allocator.Error!void {
             const name = vir.string(a.name);
             if (std.mem.eql(u8, name, "vera_scratch") and tag != .variable) try s.failRule(.{ .part = .{ .attr = @intCast(k) } }, .E0535, unit.file, i.toRef(), "", .{});
             try judge(s, unit, name, a.value, i.toRef(), @intCast(k));
+            if (tag == .net or tag == .io) try declAttr(s, unit, i, name, a.value);
         }
     };
 }
 
 /// §2.9.2 the root module's `desc` and `units` into `Device.decl_meta`
 /// (the old `collectDeclMeta`): its parameters, variables, ports, then nets,
-/// one row per name whose declarations carry either; the last spec in the
+/// one row per name whose declarations carry either, and each scalar
+/// variable's slot into `Device.output_vars`; the last spec in the
 /// source wins (§2.9), a net has no `units`, and a named block's locals are
 /// not the module's (§3.2.1, §3.4.3).
 pub fn declMeta(s: *Sema) Allocator.Error!void {
@@ -78,8 +80,27 @@ pub fn declMeta(s: *Sema) Allocator.Error!void {
         const d = try metaString(s, unit, desc);
         const u = if (o.kind == .net) .empty else try metaString(s, unit, units);
         if (d == .empty and u == .empty) continue;
-        try s.device.decl_meta.append(s.gpa, .{ .kind = o.kind, .name = try ip.getString(s.gpa, name), .desc = d, .units = u });
+        const interned = try ip.getString(s.gpa, name);
+        try s.device.decl_meta.append(s.gpa, .{ .kind = o.kind, .name = interned, .desc = d, .units = u });
+        // §3.2.1 an output variable: a scalar the host reports (`opVars`).
+        if (o.kind == .variable) if (unit.binds.get(decl.canonical(vir, i))) |b| if (b == .slot)
+            try s.device.output_vars.append(s.gpa, .{ .name = interned, .slot = b.slot.alloc });
     };
+}
+
+/// `--emit-verilog`'s two attributes on a top-level net or port declaration
+/// (`Device.decl_attrs`); every other is no row.
+fn declAttr(s: *Sema, unit: *Unit, i: Inst.Index, name: []const u8, value: Vir.Body) Allocator.Error!void {
+    if (unit.instance != s.units.items[0].instance) return;
+    if (!std.mem.eql(u8, name, "vera_pin") and !std.mem.eql(u8, name, "vera_delay")) return;
+    const ip = &s.zcu.intern_pool;
+    // §2.9: an attribute with no value is 1.
+    const v: InternPool.Index = if (value.len == 0) try decl.intern(s, .{ .int = 1 }) else if (try decl.foldBody(s, unit, value)) |c| try decl.intern(s, c) else .none;
+    try s.device.decl_attrs.append(s.gpa, .{
+        .decl = try ip.getString(s.gpa, unit.vir.string(decl.nameOf(unit.vir, i))),
+        .name = try ip.getString(s.gpa, name),
+        .value = v,
+    });
 }
 
 /// Whether body `b` reads a parameter: a VerA attribute that picks the code
@@ -98,18 +119,20 @@ pub fn readsParam(vir: *const Vir, b: Vir.Body) bool {
 pub fn scratch(s: *Sema, unit: *Unit, attrs: Vir.List(Inst.Attr), src: Inst.Ref) Allocator.Error!Scratch {
     const vir = unit.vir;
     var spec: ?Inst.Attr = null;
-    for (vir.list(Inst.Attr, attrs)) |a| if (std.mem.eql(u8, vir.string(a.name), "vera_scratch")) {
+    var at: u32 = 0;
+    for (vir.list(Inst.Attr, attrs), 0..) |a, k| if (std.mem.eql(u8, vir.string(a.name), "vera_scratch")) {
         spec = a;
+        at = @intCast(k);
     };
     const a = spec orelse return .off;
     if (a.value.len == 0) return .zero;
     const c = (if (readsParam(vir, a.value)) null else try decl.foldBody(s, unit, a.value)) orelse {
-        try s.fail(.E0534, unit.file, src, "", .{});
+        try s.failRule(.{ .part = .{ .attr = at } }, .E0534, unit.file, src, "", .{});
         return .off;
     };
     return switch (c) {
         .str => |t| if (std.mem.eql(u8, t, "uninit")) .uninit else {
-            try s.fail(.E0538, unit.file, src, "`\"{s}\"`", .{t});
+            try s.failRule(.{ .part = .{ .attr = at } }, .E0538, unit.file, src, "`\"{s}\"`", .{t});
             return .off;
         },
         .int, .real => if (c.isTrue()) .zero else .off,

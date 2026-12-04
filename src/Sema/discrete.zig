@@ -68,8 +68,8 @@ const Owned = struct {
                 const t = base(vir, lhs[lhs.len - 1].toRef()) orelse return;
                 switch (vir.instructions.items(.tag)[@backingInt(t)]) {
                     // A.6.1 a continuous assignment drives a net, never a variable.
-                    .variable => try s.fail(.E0438, unit.file, i.toRef(), "", .{}),
-                    .net => if (try continuous(s, unit, t)) try s.fail(.E0435, unit.file, i.toRef(), "`{s}` is driven by a continuous assignment", .{vir.string(decl.nameOf(vir, t))}) else try o.out.append(s.arena, t),
+                    .variable => try s.failRule(.{ .part = .first }, .E0438, unit.file, lhs[lhs.len - 1].toRef(), "", .{}),
+                    .net => if (try continuous(s, unit, t)) try s.failRule(.{ .part = .first }, .E0435, unit.file, lhs[lhs.len - 1].toRef(), "`{s}` is driven by a continuous assignment", .{vir.string(decl.nameOf(vir, t))}) else try o.out.append(s.arena, t),
                     else => try o.out.append(s.arena, t),
                 }
             },

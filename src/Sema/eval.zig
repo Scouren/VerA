@@ -192,7 +192,8 @@ pub const Env = struct {
     }
 
     /// Parameter `k`'s value: `base`'s until the environment owns `values`.
-    fn valueAt(env: *const Env, k: u32) InternPool.Index {
+    /// Position `k`'s value: this environment's own, else the shared base's.
+    pub fn valueAt(env: *const Env, k: u32) InternPool.Index {
         assert(k < env.positions.count());
         return if (env.values.items.len != 0) env.values.items[k] else env.base[k];
     }

@@ -132,15 +132,15 @@ pub fn assignTo(s: *Sema, b: *Block, lhs_ref: Inst.Ref, v: Sema.Value, src: Inst
     // §5.7 a `reg` (or a bit or part of one) is the discrete domain's: no
     // analog procedural assignment target.
     if (@import("discrete.zig").base(vir, lhs_ref)) |d| if (vir.instructions.items(.tag)[@backingInt(d)] == .variable and decl.payloadOf(vir, Inst.Variable, d).flags.storage == .reg)
-        return s.fail(.E0316, b.unit.file, src, "`{s}` is a reg: an analog procedural assignment targets an integer, real or string (§5.7)", .{vir.string(decl.nameOf(vir, d))});
+        return s.failRule(.{ .part = .first }, .E0316, b.unit.file, lhs_ref, "`{s}` is a reg: an analog procedural assignment targets an integer, real or string (§5.7)", .{vir.string(decl.nameOf(vir, d))});
     switch (vir.instructions.items(.tag)[@backingInt(lhs)]) {
         .decl_ref, .elem => {},
         // §5.7 "Hierarchical assignment of a variable from another
         // scope/module is not allowed."
-        .field => return s.fail(.E0316, b.unit.file, src, "a hierarchical name is not an assignment target", .{}),
+        .field => return s.failRule(.{ .part = .first, .note = "§5.7: \"Hierarchical assignment of a variable from another scope/module is not allowed\"" }, .E0316, b.unit.file, lhs_ref, "a hierarchical name is not an assignment target", .{}),
         // A.6.3 a concatenation target is not in the analog subset.
-        .concat, .replicate => return s.fail(.E0317, b.unit.file, lhs_ref, "", .{}),
-        else => return s.fail(.E0316, b.unit.file, src, "only `x` and `x[<constant>]` can be assigned to", .{}), // else: not an lvalue
+        .concat, .replicate => return s.failRule(.{ .part = .first }, .E0317, b.unit.file, lhs_ref, "", .{}),
+        else => return s.failRule(.{ .part = .first }, .E0316, b.unit.file, lhs_ref, "only `x` and `x[<constant>]` can be assigned to", .{}), // else: not an lvalue
     }
     if (vir.instructions.items(.tag)[@backingInt(lhs)] == .elem) {
         const array = @import("array.zig");
@@ -186,30 +186,30 @@ pub fn eventArgs(s: *Sema, unit: *Sema.Unit, tag: vams.SysFn.Tag, args: []const 
     };
     var complete = true;
     for (0..required) |k| if (k >= args.len or args[k] == .none) {
-        try s.fail(.E0517, file, src, "`{t}()` requires its {s} argument", .{ tag, if (tag == .timer) "start_time" else "expr" });
+        try s.failRule(.{ .part = .event }, .E0517, file, src, "`{t}()` requires its {s} argument", .{ tag, if (tag == .timer) "start_time" else "expr" });
         complete = false;
     };
     if (enable) |k| {
         if (k < args.len and args[k] == .none) {
-            try s.fail(.E0517, file, src, "`{t}()` has a comma before its enable and no enable", .{tag});
+            try s.failRule(.{ .part = .event }, .E0517, file, src, "`{t}()` has a comma before its enable and no enable", .{tag});
             complete = false;
         }
         if (args.len > k + 1) {
-            try s.fail(.E0517, file, src, "`{t}()` takes at most {d} arguments, got {d} (A.6.5)", .{ tag, k + 1, args.len });
+            try s.failRule(.{ .part = .event }, .E0517, file, src, "`{t}()` takes at most {d} arguments, got {d} (A.6.5)", .{ tag, k + 1, args.len });
             complete = false;
         }
     }
     if (!complete) return false;
     if (enable) |k| if (k < args.len) if (try decl.foldRef(s, unit, args[k])) |c| {
-        if (c != .str and c.asReal() != @round(c.asReal())) try s.fail(.E0517, file, src, "`{t}()` enable shall evaluate to an integer, got {d}", .{ tag, c.asReal() });
+        if (c != .str and c.asReal() != @round(c.asReal())) try s.failArg(.E0517, file, src, args, k, "`{t}()` enable shall evaluate to an integer, got {d}", .{ tag, c.asReal() });
     };
     switch (tag) {
         .timer => if (args.len >= 3 and args[2] != .none) if (try decl.foldRef(s, unit, args[2])) |c| {
-            if (c != .str and c.asReal() < 0) try s.fail(.E0517, file, src, "`timer()` time_tol shall be non-negative, got {d}", .{c.asReal()});
+            if (c != .str and c.asReal() < 0) try s.failArg(.E0517, file, src, args, 2, "`timer()` time_tol shall be non-negative, got {d}", .{c.asReal()});
         },
         .cross, .above => {
             if (tag == .cross and args.len > 1 and args[1] != .none) if (try decl.foldRef(s, unit, args[1])) |c| {
-                if (c != .str and c.asReal() != @round(c.asReal())) try s.fail(.E0517, file, src, "`cross()` direction shall evaluate to an integer, got {d}", .{c.asReal()});
+                if (c != .str and c.asReal() != @round(c.asReal())) try s.failArg(.E0517, file, src, args, 1, "`cross()` direction shall evaluate to an integer, got {d}", .{c.asReal()});
             };
             const first: usize = if (tag == .cross) 2 else 1;
             var tol_given = false;
@@ -217,13 +217,13 @@ pub fn eventArgs(s: *Sema, unit: *Sema.Unit, tag: vams.SysFn.Tag, args: []const 
                 if (args[k] == .none) continue;
                 tol_given = true;
                 const c = (try decl.foldRef(s, unit, args[k])) orelse continue;
-                if (c != .str and c.asReal() < 0) try s.fail(.E0517, file, src, "`{t}()` tolerance shall be non-negative, got {d}", .{ tag, c.asReal() });
+                if (c != .str and c.asReal() < 0) try s.failArg(.E0517, file, src, args, k, "`{t}()` tolerance shall be non-negative, got {d}", .{ tag, c.asReal() });
             }
             // "If either or both tolerances are defined, then the direction
             // shall also be defined"; "If expr_tol is specified, time_tol shall
             // also be specified" (§5.10.3.1).
-            if (tag == .cross and tol_given and (args.len < 2 or args[1] == .none)) try s.fail(.E0517, file, src, "a tolerance is given but the direction slot is empty", .{});
-            if (tag == .cross and args.len > 3 and args[3] != .none and args[2] == .none) try s.fail(.E0517, file, src, "`cross()` expr_tol is given but the time_tol slot is empty", .{});
+            if (tag == .cross and tol_given and (args.len < 2 or args[1] == .none)) try s.failRule(.{ .part = .event, .help = "write the direction explicitly; `0` is \"either edge\"" }, .E0517, file, src, "a tolerance is given but the direction slot is empty", .{});
+            if (tag == .cross and args.len > 3 and args[3] != .none and args[2] == .none) try s.failRule(.{ .part = .event, .help = "specify time_tol before expr_tol, or omit both tolerances" }, .E0517, file, src, "`cross()` expr_tol is given but the time_tol slot is empty", .{});
         },
         else => {}, // else: no bound to check
     }
@@ -340,7 +340,28 @@ fn badFinishNumber(s: *Sema, b: *Block, args: []const Inst.Ref) Allocator.Error!
 /// (§5.3.2) that a `disable` leaves is an Air `block`; any other is its
 /// statements, in place (a value lowered there stays readable after it).
 fn block(s: *Sema, b: *Block, x: Inst.Block, src: Inst.Ref) Allocator.Error!void {
-    if (x.flags.fork) return s.fail(.E0512, b.unit.file, .none, "a `fork` block in an analog body", .{});
+    const start = b.insts.items.len;
+    if (!try blockBody(s, b, x, src)) return;
+    // VerA's `vera_timepoint` (§2.9) statement: its instructions in a `block`
+    // of their own, the region E0531 judges (`air_passes.run`).
+    const region = try s.air.addInst(s.gpa, .{ .tag = .block, .data = undefined });
+    var inner = b.child();
+    try inner.insts.appendSlice(s.arena, b.insts.items[start..]);
+    b.insts.shrinkRetainingCapacity(start);
+    try br(s, &inner, region, .none);
+    try s.air.setBody(s.gpa, region, .none, inner.insts.items);
+    try s.setSrc(region, b.unit.file, src);
+    try b.insts.append(s.arena, region);
+    try s.device.timepoints.append(s.gpa, region);
+}
+
+/// `block`'s statement lowering; true when this block's own
+/// `vera_timepoint` turned the region on.
+fn blockBody(s: *Sema, b: *Block, x: Inst.Block, src: Inst.Ref) Allocator.Error!bool {
+    if (x.flags.fork) {
+        try s.fail(.E0512, b.unit.file, .none, "a `fork` block in an analog body", .{});
+        return false;
+    }
     // VerA's `vera_nodiff` (§2.9): every assignment inside, unless a nearer
     // spec says otherwise; a value that does not fold is E0525.
     const outer_nodiff = b.nodiff;
@@ -349,17 +370,18 @@ fn block(s: *Sema, b: *Block, x: Inst.Block, src: Inst.Ref) Allocator.Error!void
     defer b.timepoint = outer_timepoint;
     const outer_interp = b.interp;
     defer b.interp = outer_interp;
-    if (try @import("op.zig").interp(s, b, x.attrs, .none)) |q| b.interp = q;
+    if (try @import("op.zig").interp(s, b, x.attrs, src)) |q| b.interp = q;
     const outer_lte = b.lte;
     defer b.lte = outer_lte;
     if (try @import("op.zig").lteOf(s, b, x.attrs, .none)) |q| b.lte = q;
-    try @import("timepoint.zig").enter(s, b, x.attrs);
-    for (b.unit.vir.list(Inst.Attr, x.attrs)) |a| if (std.mem.eql(u8, b.unit.vir.string(a.name), "vera_nodiff")) {
+    try @import("timepoint.zig").enter(s, b, x.attrs, src);
+    const region = b.timepoint and !outer_timepoint;
+    for (b.unit.vir.list(Inst.Attr, x.attrs), 0..) |a, k| if (std.mem.eql(u8, b.unit.vir.string(a.name), "vera_nodiff")) {
         if (a.value.len == 0) {
             b.nodiff = true;
         } else if (if (@import("attr.zig").readsParam(b.unit.vir, a.value)) null else try decl.foldBody(s, b.unit, a.value)) |c| {
             b.nodiff = c.isTrue();
-        } else try s.fail(.E0525, b.unit.file, .none, "", .{});
+        } else if (src == .none) try s.fail(.E0525, b.unit.file, .none, "", .{}) else try s.failRule(.{ .part = .{ .attr = @intCast(k) } }, .E0525, b.unit.file, src, "", .{});
     };
     for (b.unit.vir.list(Inst.Attr, x.attrs), 0..) |a, k| {
         const name = b.unit.vir.string(a.name);
@@ -373,7 +395,10 @@ fn block(s: *Sema, b: *Block, x: Inst.Block, src: Inst.Ref) Allocator.Error!void
         if (std.mem.eql(u8, name, "vera_seed") and try decl.foldBody(s, b.unit, a.value) == null)
             try s.failRule(.{ .part = at.part, .note = "§2.9 Syntax 2-4: `attr_spec ::= attr_name [ = constant_expression ]`" }, .E0357, b.unit.file, src, "`{s}`", .{name});
     }
-    if (x.name == .empty) return body(s, b, x.body);
+    if (x.name == .empty) {
+        try body(s, b, x.body);
+        return region;
+    }
     const name = b.unit.vir.string(x.name);
     const exit = try s.air.addInst(s.gpa, .{ .tag = .block, .data = undefined });
     var disabled = false;
@@ -386,11 +411,12 @@ fn block(s: *Sema, b: *Block, x: Inst.Block, src: Inst.Ref) Allocator.Error!void
         try s.air.setBody(s.gpa, exit, .none, &.{});
         try b.insts.appendSlice(s.arena, inner.insts.items);
         b.dead = inner.dead;
-        return;
+        return region;
     }
     try br(s, &inner, exit, .none);
     try s.air.setBody(s.gpa, exit, .none, inner.insts.items);
     try b.insts.append(s.arena, exit);
+    return region;
 }
 
 /// §5.10.4 `-> ev`: the event's flag set for this evaluation. A.6.4 lists
@@ -401,21 +427,24 @@ fn trigger(s: *Sema, b: *Block, target: Inst.Ref, src: Inst.Ref) Allocator.Error
     const i = target.toIndex() orelse return;
     const tag = vir.instructions.items(.tag)[@backingInt(i)];
     if (tag != .decl_ref and tag != .elem) return s.fail(.E0235, b.unit.file, src, "§5.10.4: a hierarchical named event trigger in an analog block", .{});
-    if (!b.in_event) return s.fail(.E0434, b.unit.file, src, "", .{});
+    if (!b.in_event) return s.failRule(.{ .help = "only `@(<event>) -> ev;` is legal" }, .E0434, b.unit.file, src, "", .{});
     try assignTo(s, b, target, .{ .ref = .fromIntern(.one), .ty = .integer }, src);
 }
+
+/// E0402's help: what `disable` names.
+const disable_help = "`disable` takes the label of an enclosing named block";
 
 /// A.6.5 `disable blk`: leaves the enclosing named block `blk`; legal only
 /// as an event statement (E0401), naming an enclosing block (E0402).
 fn disable(s: *Sema, b: *Block, target: Inst.Ref, src: Inst.Ref) Allocator.Error!void {
     const vir = b.unit.vir;
-    if (!b.in_event) return s.fail(.E0401, b.unit.file, src, "", .{});
+    if (!b.in_event) return s.failRule(.{ .help = "only `@(<event>) disable <block>;` is legal" }, .E0401, b.unit.file, src, "", .{});
     const i = target.toIndex() orelse return;
     const data = vir.instructions.items(.data)[@backingInt(i)];
     const name = switch (vir.instructions.items(.tag)[@backingInt(i)]) {
         .str_ref => vir.string(data.str_tok.start),
         .decl_ref => vir.string(decl.nameOf(vir, decl.canonical(vir, data.decl_tok.decl))),
-        else => return s.fail(.E0402, b.unit.file, src, "a hierarchical block name", .{}),
+        else => return s.failRule(.{ .help = disable_help }, .E0402, b.unit.file, src, "a hierarchical block name", .{}),
     };
     var l = b.label;
     while (l) |label| : (l = label.up) if (std.mem.eql(u8, label.name, name)) {
@@ -424,7 +453,7 @@ fn disable(s: *Sema, b: *Block, target: Inst.Ref, src: Inst.Ref) Allocator.Error
         b.dead = true;
         return;
     };
-    return s.fail(.E0402, b.unit.file, src, "`{s}` names no named block in scope", .{name});
+    return s.failRule(.{ .help = disable_help }, .E0402, b.unit.file, src, "`{s}` names no named block in scope", .{name});
 }
 
 /// §5.10 `@(event) s`: the event's flag guards `s`.
@@ -432,8 +461,8 @@ fn eventWait(s: *Sema, b: *Block, x: Inst.EventWait, src: Inst.Ref) Allocator.Er
     const file = b.unit.file;
     // §4.7.1/§5.2.1 no event control in an analog function or `analog initial`.
     if (b.restricted()) |ctx| return s.fail(.E0702, file, x.event, "not allowed in {s}", .{ctx});
-    if (b.in_event) return s.fail(.E0703, file, src, "", .{});
-    if (b.conditional != 0) try s.fail(.E0707, file, src, "", .{});
+    if (b.in_event) return s.failRule(.{ .part = .event }, .E0703, file, src, "", .{});
+    if (b.conditional != 0) try s.failRule(.{ .part = .event, .help = "put `@(...)` on the spine and make the statement it guards conditional" }, .E0707, file, src, "", .{});
     // A later stage's diagnostic about the event (the testbench's W0750)
     // points at the statement, as the old driver's did.
     const outer = s.expr_src;
@@ -654,7 +683,7 @@ fn eventExpr(s: *Sema, b: *Block, r: vams.Vir.Inst.Ref, src: Inst.Ref) Allocator
                 }
                 const v = try expr.lower(s, b, a);
                 if (v.ty == .string and expr.constOf(s, v.ref) == null) {
-                    try s.fail(.E0517, b.unit.file, src, "`{t}()` argument {d} is a string", .{ tag, k });
+                    try s.fail(.E0517, b.unit.file, a, "`{t}()` argument {d} is a string", .{ tag, k });
                     return null;
                 }
                 o.* = try expr.coerce(s, b, v, .real);
@@ -674,7 +703,7 @@ fn eventExpr(s: *Sema, b: *Block, r: vams.Vir.Inst.Ref, src: Inst.Ref) Allocator
             return r2;
         },
         .posedge, .negedge => {
-            try s.fail(.E0704, b.unit.file, src, "", .{});
+            try s.fail(.E0704, b.unit.file, r, "", .{});
             return null;
         },
         // §5.10.4 a named event: its flag this evaluation.
@@ -732,8 +761,11 @@ fn local(s: *Sema, b: *Block, i: Inst.Index) Allocator.Error!void {
         if (bind != .array) return;
         // §5.3.2 a held array of a named block keeps its initializer once
         // on `Instance`, as a held scalar local does.
-        if (b.path.len != 0 and b.unit.held.contains(first))
-            return variable.addHeld(s, try std.fmt.allocPrint(s.arena, "{s}{s}{s}", .{ b.unit.prefix, b.path, vir.string(v.name) }), bind, try variable.arrayPatternInit(s, b.unit, v.init, bind.array.slots.len), b.unit.held.get(first).? != .a2d and !b.unit.d2a_writes.contains(first));
+        if (b.path.len != 0 and b.unit.held.contains(first)) {
+            try variable.addHeld(s, try std.fmt.allocPrint(s.arena, "{s}{s}{s}", .{ b.unit.prefix, b.path, vir.string(v.name) }), bind, try variable.arrayPatternInit(s, b.unit, v.init, bind.array.slots.len), b.unit.held.get(first));
+            if (b.unit.d2a_writes.contains(first)) variable.keepHeld(s);
+            return;
+        }
         if (v.init.len != 0) try variable.initLocalArray(s, b, v, bind.array);
         return;
     }
@@ -749,7 +781,11 @@ fn local(s: *Sema, b: *Block, i: Inst.Index) Allocator.Error!void {
     if (b.path.len != 0 and b.unit.held.contains(first)) {
         if (!fresh) return;
         const init = try variable.heldInit(s, b.unit, v, bind.slot.ty);
-        return variable.addHeld(s, try std.fmt.allocPrint(s.arena, "{s}{s}{s}", .{ b.unit.prefix, b.path, vir.string(v.name) }), bind, init, b.unit.held.get(first).? != .a2d and !b.unit.d2a_writes.contains(first));
+        {
+            try variable.addHeld(s, try std.fmt.allocPrint(s.arena, "{s}{s}{s}", .{ b.unit.prefix, b.path, vir.string(v.name) }), bind, init, b.unit.held.get(first));
+            if (b.unit.d2a_writes.contains(first)) variable.keepHeld(s);
+            return;
+        }
     }
     if (v.init.len != 0) try variable.initLocal(s, b, v, bind.slot);
 }

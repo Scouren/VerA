@@ -18,6 +18,7 @@
 //! - `pub fn typeIndex(ty: Sema.Ty) InternPool.Index`
 //! - `pub fn foldBody(s: *Sema, unit: *Sema.Unit, b: Vir.Body) Allocator.Error!?eval.Const`
 //! - `pub fn foldRef(s: *Sema, unit: *Sema.Unit, r: Inst.Ref) Allocator.Error!?eval.Const`
+//! - `pub fn foldShape(s: *Sema, unit: *Sema.Unit, r: Inst.Ref) Allocator.Error!?eval.Const`
 //! - `pub fn intern(s: *Sema, c: eval.Const) Allocator.Error!InternPool.Index`
 //! - `pub fn declareArray(s: *Sema, unit: *Sema.Unit, first: Inst.Index, dims_body: Vir.Body, ty: Sema.Ty) Allocator.Error!void`
 //! - `pub fn portDecl(vir: *const Vir, p: Inst.Index) ?Inst.Index`
@@ -136,6 +137,7 @@ pub fn run(s: *Sema) Allocator.Error![]const Air.Inst.Index {
     for (std.enums.values(discrete.Kind)) |k| for (s.units.items) |*u| try discrete.declare(s, u, k);
     try param.mfactorAlias(s, &s.units.items[0]);
     for (s.units.items[1..]) |*u| try @import("derive.zig").child(s, u);
+    try @import("mfactor.zig").cardChecks(s);
     for (s.units.items) |*u| try @import("branch.zig").declare(s, u);
     for (s.units.items) |*u| try held.mark(s, u);
     for (s.units.items) |*u| try @import("attr.zig").check(s, u);
@@ -172,6 +174,13 @@ pub fn run(s: *Sema) Allocator.Error![]const Air.Inst.Index {
     try net.tolerances(s);
     try net.nodesets(s);
     try @import("attr.zig").declMeta(s);
+    // §3.4 the card rows an elaboration-time value read (`Zcu.shape_params`,
+    // every reader filed by now); a localparam that reads no row cannot move.
+    const rows = s.device.params.slice();
+    for (rows.items(.name), rows.items(.local), rows.items(.derive), 0..) |n, local, der, k| {
+        if (local and der == .none) continue;
+        if (zcu.shape_params.contains(n)) try s.device.shapes.append(s.gpa, @fromBackingInt(@intCast(k)));
+    }
     assert(zcu.instances.len >= s.units.items.len);
     return finish(s, main.insts.items);
 }
@@ -225,14 +234,13 @@ pub fn foldBody(s: *Sema, unit: *Unit, b: Vir.Body) Allocator.Error!?eval.Const 
 /// The constant value of `r` in `unit`'s instance (genvars bound as the
 /// lowering has them), or null.
 pub fn foldRef(s: *Sema, unit: *Unit, r: Inst.Ref) Allocator.Error!?eval.Const {
-    var env = try envOf(s, unit);
-    defer env.deinit();
-    var it = unit.binds.iterator();
-    while (it.next()) |e| if (e.value_ptr.* == .constant and unit.vir.instructions.items(.tag)[@backingInt(e.key_ptr.*)] == .genvar) {
-        const c = s.zcu.intern_pool.indexToKey(e.value_ptr.constant);
-        if (c == .int and c.int.storage == .small) try env.genvars.put(s.gpa, e.key_ptr.*, c.int.storage.small);
-    };
-    return env.ref(r);
+    return foldIn(s, unit, r, false);
+}
+
+/// `foldRef` read as a §3.4 shape: the root parameters it reads are filed
+/// in `Zcu.shape_params`, so a card that sets one is a compile-time value.
+pub fn foldShape(s: *Sema, unit: *Unit, r: Inst.Ref) Allocator.Error!?eval.Const {
+    return foldIn(s, unit, r, true);
 }
 
 /// Interns a folded constant.
@@ -395,6 +403,20 @@ pub fn eachItem(s: *Sema, unit: *Unit, env: *eval.Env, body: Vir.Body, visitor: 
 }
 
 // ---- private ----
+
+fn foldIn(s: *Sema, unit: *Unit, r: Inst.Ref, shape: bool) Allocator.Error!?eval.Const {
+    var env = try envOf(s, unit);
+    defer env.deinit();
+    env.shaping = @intFromBool(shape);
+    var it = unit.binds.iterator();
+    while (it.next()) |e| if (e.value_ptr.* == .constant and unit.vir.instructions.items(.tag)[@backingInt(e.key_ptr.*)] == .genvar) {
+        const c = s.zcu.intern_pool.indexToKey(e.value_ptr.constant);
+        if (c == .int and c.int.storage == .small) try env.genvars.put(s.gpa, e.key_ptr.*, c.int.storage.small);
+    };
+    const v = try env.ref(r);
+    if (shape and s.zcu.instances.items(.parent)[@backingInt(unit.instance)] == .none) try @import("walk.zig").rootShapes(s, &env);
+    return v;
+}
 
 /// §6.6 "All expressions in generate schemes shall be constant
 /// expressions": an if or case scheme that does not fold (E0428).

@@ -222,9 +222,9 @@ pub const MockAll = struct {
     };
     pub const Setup = struct { r: [1]f64 = @splat(std.math.nan(f64)) };
     pub const status_sites = [_]StatusSite{.{ .severity = .@"error", .fmt = "g = %g%% of %s", .file = "m.va", .line = 3 }};
-    pub const say_sites = [_]SaySite{.{ .fmt = "%s v = %.3f ok=%d\n", .file = "m.va", .line = 4, .nargs = 2 }};
+    pub const say_sites = [_]SaySite{.{ .fmt = "%s v = %.3f ok=%d\n", .file = "m.va", .line = 4, .nargs = 2, .ints = &.{ false, true } }};
     pub fn say(comptime _: type, x: *const [n_u]f64, _: *const Model, _: *const Instance, _: SimState, out: *Say) void {
-        out.put(0, &.{ x[0] - x[1], 1 });
+        out.put(0, &.{ x[0] - x[1], @bitCast(@as(i64, 1)) });
     }
     pub const setup_simparams = [_][]const u8{"tnom"};
     pub fn setup(comptime V: type, m: *Model) void {

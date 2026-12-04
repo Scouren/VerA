@@ -208,7 +208,12 @@ pub fn assign(l: *Lower, f: u32, i: Inst.Index) Error!void {
     const s = strengths(vir.string(a.strength));
     const lhs = vir.body(a.lhs);
     const rhs = vir.body(a.rhs);
+    // VAMS §7.3.6.3 an analog probe has no operand the engine could wake a
+    // continuous assignment on (lib/sim/digital's `wait_lists` refusal).
+    for (rhs) |r| if (isProbeIn(l, vir, r))
+        return l.reject(f, r.toRef(), "VAMS §7.3.6.3: an analog probe is re-read here only when this process runs, never when the analog solution changes; read it in a procedural statement or `$monitor`");
     const target = try drivenNet(l, f, lhs[lhs.len - 1].toRef(), s);
+    try @import("vpi.zig").siteIn(l, f, .driver, i, @intCast(l.wires.items.len));
     try l.wires.append(l.a, .{ .net = target, .frame = f, .source = .{ .expr = .{ .value = rhs[rhs.len - 1].toRef() } }, .s0 = s[0], .s1 = s[1], .delay = try delay3(l, f, a.delay) });
 }
 
@@ -256,6 +261,7 @@ pub fn compileDrivers(l: *Lower) Error!void {
                 try expr.reads(l, x.value, &sensitivity);
                 const nt = l.b.p.slots.items(.ty)[n.slot];
                 const value = if (x.slice) try expr.self_(l, x.value, x.total) else try expr.evalFor(l, x.value, .{ .width = nt.width, .signed = nt.signed, .real = nt.real });
+                try @import("vpi.zig").retainTree(l, x.value);
                 break :blk .{ .expr = .{ .value = value, .slice = x.slice, .lo = x.lo, .total = x.total } };
             },
             .bridge => |b| blk: {
@@ -493,4 +499,12 @@ fn elementNet(l: *Lower, s: place.Sel) Error!u32 {
     }
     assert(at < s.name.count);
     return s.name.net + @as(u32, @intCast(at));
+}
+
+/// `domain.isProbe` over frame `vir`'s instruction `i` (a mixed run's `V(...)`).
+fn isProbeIn(l: *const Lower, vir: *const Vir, i: Inst.Index) bool {
+    if (!l.options.mixed or Lower.tag(vir, i) != .call) return false;
+    const callee = Lower.payload(vir, Inst.Call, i).callee.toIndex() orelse return false;
+    if (Lower.tag(vir, callee) != .str_ref) return false;
+    return std.mem.eql(u8, vir.string(vir.instructions.items(.data)[@backingInt(callee)].str_tok.start), "V");
 }

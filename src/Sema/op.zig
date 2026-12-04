@@ -21,7 +21,7 @@
 //! - `pub fn siteLte(s: *Sema, b: *Block, src: Inst.Ref) Allocator.Error!bool`
 //! - `pub fn lteOf(s: *Sema, b: *Block, attrs: Vir.List(Inst.Attr), src: Inst.Ref) Allocator.Error!?bool`
 //! - `pub fn interp(s: *Sema, b: *Block, attrs: Vir.List(Inst.Attr), src: Inst.Ref) Allocator.Error!?bool`
-//! - `pub fn abstolArg(s: *Sema, b: *Block, tag: SysFn.Tag, a: Inst.Ref, src: Inst.Ref) Allocator.Error!?Air.Inst.Ref`
+//! - `pub fn abstolArg(s: *Sema, b: *Block, tag: SysFn.Tag, a: Inst.Ref) Allocator.Error!?Air.Inst.Ref`
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -49,7 +49,7 @@ pub fn lower(s: *Sema, b: *Block, tag: SysFn.Tag, args: []const Inst.Ref, src: I
     if (!try checkPlace(s, b, tag, src)) return expr.poison;
     // VerA's `vera_timepoint` (§2.9): an operator with history advances
     // per accepted step and reads its input every iterate.
-    if (tag != .ddx and tag != .limexp and try @import("timepoint.zig").refuse(s, b, src, "an analog operator (§4.5)")) return expr.poison;
+    if (tag != .ddx and tag != .limexp and try @import("timepoint.zig").refuse(s, b, src, try std.fmt.allocPrint(s.arena, "the analog operator `{t}` (§4.5)", .{tag}))) return expr.poison;
     if (tag == .ddx) return ddx(s, b, args, src);
     const min: usize = switch (tag) {
         .absdelay => 2,
@@ -92,7 +92,7 @@ pub fn lower(s: *Sema, b: *Block, tag: SysFn.Tag, args: []const Inst.Ref, src: I
             }
         }
         if (abstolSlot(tag) == k) {
-            try vals.append(s.arena, (try abstolArg(s, b, tag, a, src)) orelse return expr.poison);
+            try vals.append(s.arena, (try abstolArg(s, b, tag, a)) orelse return expr.poison);
             continue;
         }
         const v = try expr.lower(s, b, a);
@@ -160,7 +160,7 @@ pub fn interp(s: *Sema, b: *Block, attrs: Vir.List(Inst.Attr), src: Inst.Ref) Al
 /// A `ddt`/`idt`/`idtmod` abstol argument: §4.5 "a nature ... the abstol
 /// of the nature is used" when it names one (no local of the name), else a
 /// constant expression (E0515 for one that moves, Table 4-20).
-pub fn abstolArg(s: *Sema, b: *Block, tag: SysFn.Tag, a: Inst.Ref, src: Inst.Ref) Allocator.Error!?Ref {
+pub fn abstolArg(s: *Sema, b: *Block, tag: SysFn.Tag, a: Inst.Ref) Allocator.Error!?Ref {
     const vir = b.unit.vir;
     if (a.toIndex()) |i| if (vir.instructions.items(.tag)[@backingInt(i)] == .str_ref) {
         const name = vir.string(vir.instructions.items(.data)[@backingInt(i)].str_tok.start);
@@ -172,7 +172,7 @@ pub fn abstolArg(s: *Sema, b: *Block, tag: SysFn.Tag, a: Inst.Ref, src: Inst.Ref
     const v = try expr.lower(s, b, a);
     if (v.ty == .string) return v.ref;
     if (!isStatic(s, v.ref, 0)) {
-        try s.fail(.E0515, b.unit.file, src, "`{t}()` abstol is a constant expression argument (Table 4-20), and this one moves during the analysis", .{tag});
+        try s.fail(.E0515, b.unit.file, a, "`{t}()` abstol is a constant expression argument (Table 4-20), and this one moves during the analysis", .{tag});
         return null;
     }
     return try expr.coerce(s, b, v, .real);
@@ -199,7 +199,7 @@ pub fn noise(s: *Sema, b: *Block, tag: SysFn.Tag, args: []const Inst.Ref, src: I
     }
     // A.8.2 quotes `ac_stim`'s analysis name: a string literal.
     if (tag == .ac_stim and args.len != 0 and vir.instructions.items(.tag)[@backingInt(args[0].toIndex().?)] != .str) {
-        try s.fail(.E0521, file, src, "", .{});
+        try s.failArg(.E0521, file, src, args, 0, "", .{});
         return expr.poison;
     }
     // §4.6.4.2 `1/f^exp` has no default exponent.
@@ -217,7 +217,7 @@ pub fn noise(s: *Sema, b: *Block, tag: SysFn.Tag, args: []const Inst.Ref, src: I
     if (label_at) |k| if (k < args.len) {
         const c = try decl.foldRef(s, b.unit, args[k]);
         if (c == null or c.? != .str) {
-            try s.fail(.E0573, file, src, "`{t}()` argument {d} is its label", .{ tag, k + 1 });
+            try s.failArg(.E0573, file, src, args, k, "`{t}()` argument {d} is its label", .{ tag, k + 1 });
             return expr.poison;
         }
         label = try s.zcu.intern_pool.getString(s.gpa, c.?.str);
@@ -269,7 +269,7 @@ pub fn checkPlace(s: *Sema, b: *Block, tag: SysFn.Tag, src: Inst.Ref) Allocator.
         try s.fail(.E0422, b.unit.file, src, "not allowed in {s}", .{ctx});
         return false;
     }
-    if (b.runtime != 0 and !historyless) try s.fail(.E0514, b.unit.file, src, "`{t}`", .{tag});
+    if (b.runtime != 0 and !historyless) try s.failRule(.{ .help = try std.fmt.allocPrint(s.arena, "hoist `{t}(...)` onto the spine and make only its USE conditional", .{tag}) }, .E0514, b.unit.file, src, "`{t}`", .{tag});
     return true;
 }
 
@@ -372,14 +372,14 @@ fn abstolSlot(tag: SysFn.Tag) ?usize {
 fn ddx(s: *Sema, b: *Block, args: []const Inst.Ref, src: Inst.Ref) Allocator.Error!Value {
     const f = try expr.coerce(s, b, try expr.lower(s, b, args[0]), .real);
     const acall = (try access.accessCall(s, b.unit, args[1])) orelse {
-        try s.fail(.E0504, b.unit.file, src, "", .{});
+        try s.failArg(.E0504, b.unit.file, src, args, 1, "", .{});
         return expr.poison;
     };
     const t = (try access.target(s, b, acall.name, acall.args, src)) orelse return expr.poison;
     // §4.5.14: the potential of a scalar net or the flow through a branch;
     // `V(p, n)` is two unknowns.
     if (t.access == .potential and t.lo != .ground) {
-        try s.fail(.E0504, b.unit.file, src, "a potential across two nets is not one unknown", .{});
+        try s.fail(.E0504, b.unit.file, args[1], "a potential across two nets is not one unknown", .{});
         return expr.poison;
     }
     const u: Node.Index = switch (t.access) {
@@ -536,12 +536,12 @@ fn checkBounds(s: *Sema, b: *Block, tag: SysFn.Tag, args: []const Inst.Ref, src:
             .non_negative => v >= 0,
             .negative => v < 0,
         };
-        if (!holds) try s.fail(.E0516, b.unit.file, src, "`{t}()` argument `{s}` shall be {t}, got {d}", .{ tag, r.arg, r.want, v });
+        if (!holds) try s.failArg(.E0516, b.unit.file, src, args, r.i, "`{t}()` argument `{s}` shall be {t}, got {d}", .{ tag, r.arg, r.want, v });
     }
     // §4.5.10 the direction indicator is +1, -1 or 0.
     if (tag == .last_crossing and args.len > 1 and args[1] != .none) if (try decl.foldRef(s, b.unit, args[1])) |c| {
         const v = c.asReal();
-        if (c != .str and (v != @round(v) or @abs(v) > 1)) try s.fail(.E0516, b.unit.file, src, "`last_crossing()` direction indicator shall be +1, -1 or 0, got {d}", .{v});
+        if (c != .str and (v != @round(v) or @abs(v) > 1)) try s.failArg(.E0516, b.unit.file, src, args, 1, "`last_crossing()` direction indicator shall be +1, -1 or 0, got {d}", .{v});
     };
 }
 
@@ -569,4 +569,10 @@ fn readsUnknown(s: *const Sema, r: Ref, depth: u32) bool {
             .pl_op, .ty_pl, .ty, .ty_index, .br, .repeat => true,
         },
     };
+}
+
+/// `fail` at `why`'s part of `src`, or with no place when `src` is none.
+fn failAt(s: *Sema, why: Sema.Why, code: vams.Diag.Code, file: @import("../Zcu.zig").File.Index, src: Inst.Ref, msg: []const u8) Allocator.Error!void {
+    if (src == .none) return s.fail(code, file, src, "{s}", .{msg});
+    try s.failRule(why, code, file, src, "{s}", .{msg});
 }

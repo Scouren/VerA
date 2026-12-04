@@ -14,6 +14,7 @@
 //! - `pub fn changed(s: *State, slot: u32, before: Bit, after: Bit) Error!void`
 //! - `pub fn requestAnalog(s: *State) Error!void`
 //! - `pub fn a2dWrite(s: *State, slot: u32, v: f64, assigned: bool) Error!void`
+//! - `pub fn analogPoint(s: *State, k: u64) Error!bool`
 //! - `pub fn deliverA2d(s: *State, event: u32, tick: u64) Error!void`
 //! - `pub const A2d`, `pub fn monitors(s: *const State) []const A2d`, `pub fn monitorArg(s: *State, j: usize, k: usize) Error!?f64`, `pub fn deliverMonitor(s: *State, j: usize, tick: u64) Error!void`
 
@@ -135,6 +136,21 @@ pub fn deliverA2d(s: *State, event: u32, tick: u64) Error!void {
     assert(event < s.p.slots.len);
     const now = s.scheduler.now;
     _ = try s.enqueue(.{ .a2d = event }, if (tick > now) tick - now else null, false);
+}
+
+/// VAMS §8.4, IEEE 1364-2005 §17.1.3: the mixed kernel accepted an analog
+/// solution at tick `k`, which no digital event has reached. A standing
+/// monitor's probes may read a new value there, and a probe has no slot to
+/// wake it, so `k` becomes a time step whose event compares the monitor's
+/// arguments again. False, with nothing queued, when no monitor stands, the
+/// program probes nothing, or `k` has run.
+// ponytail: any probe in the program, not one in the monitor's own
+// arguments; an extra empty step reports nothing (`recheckMonitor`).
+pub fn analogPoint(s: *State, k: u64) Error!bool {
+    if (s.monitor == null or !s.monitor_on or !s.p.has_probes or k <= s.scheduler.now) return false;
+    _ = try s.enqueue(.analog_point, k - s.scheduler.now, false);
+    assert(k > s.scheduler.now);
+    return true;
 }
 
 /// The program's monitored analog events, in their order.

@@ -38,12 +38,12 @@ pub fn lower(ag: *AstGen, scope: *Scope, node: Node.Index) Error!void {
         .block => return block(ag, scope, node, try decl.prefixAttrs(ag, scope, tree.nodeMainToken(node))),
         else => {}, // else: a statement, which an attribute instance may prefix
     }
-    const attrs = try decl.prefixAttrs(ag, scope, leftmost(tree, node));
+    const attrs = try decl.prefixAttrs(ag, scope, tree.firstToken(node));
     if (attrs.len == 0) return lowerBare(ag, scope, node);
     const top = ag.scratch.items.len;
     try lowerBare(ag, scope, node);
     const b = try ag.bodyFrom(top);
-    _ = try ag.addPl(.block, node, Inst.Block{ .name = .empty, .flags = .{ .fork = false }, .body = b, .attrs = attrs });
+    _ = try ag.addPl(.block, node, Inst.Block{ .name = .empty, .flags = .{ .fork = false, .wrapper = true }, .body = b, .attrs = attrs });
 }
 
 /// A body holding statement `node`.
@@ -62,11 +62,12 @@ pub fn process(ag: *AstGen, scope: *Scope, node: Node.Index) Error!void {
         .initial => .initial,
         else => .always, // else: the caller passes these four tags
     };
+    const attrs: Vir.List(Inst.Attr) = if (tag != .analog_initial) try decl.prefixAttrs(ag, scope, tree.nodeMainToken(node)) else .empty;
     const analog = ag.analog;
     ag.analog = tag == .analog or tag == .analog_initial;
     defer ag.analog = analog;
     const b = try body(ag, scope, tree.nodeData(node).node);
-    _ = try ag.addPl(tag, node, Inst.Process{ .body = b });
+    _ = try ag.addPl(tag, node, Inst.Process{ .body = b, .attrs = attrs });
 }
 
 /// A function or task, its formals and locals in their own scope; fills
@@ -103,6 +104,7 @@ pub fn function(ag: *AstGen, scope: *Scope, node: Node.Index) Error!void {
         .range = range,
         .formals = formals,
         .body = b,
+        .attrs = try decl.prefixAttrs(ag, scope, tree.nodeMainToken(node)),
     });
 }
 
@@ -134,23 +136,6 @@ pub fn caseArms(ag: *AstGen, scope: *Scope, items: []const Node.Index, comptime 
 }
 
 // ---- private ----
-
-/// The first token of statement `node` (an assignment's is its target's).
-fn leftmost(tree: *const Ast, node: Node.Index) Ast.TokenIndex {
-    var n = node;
-    for (0..64) |_| {
-        const data = tree.nodeData(n);
-        n = switch (tree.nodeTag(n)) {
-            .assign, .nonblocking_assign, .contribution, .index, .range => data.node_and_node[0],
-            // A call's main token is its `(`: the callee comes first.
-            .assign_timed, .nonblocking_assign_timed, .indirect_contribution, .range_select, .indexed_select_up, .indexed_select_down, .call => data.node_and_extra[0],
-            .field_access => data.node_and_token[0],
-            .task_enable => data.node,
-            else => return tree.nodeMainToken(n), // else: a keyword, a name or a `{`: its main token comes first
-        };
-    }
-    return tree.nodeMainToken(n);
-}
 
 /// Lowers statement `node` itself.
 fn lowerBare(ag: *AstGen, scope: *Scope, node: Node.Index) Error!void {

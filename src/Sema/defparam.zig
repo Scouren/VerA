@@ -27,6 +27,7 @@ const Sema = @import("../Sema.zig");
 const Zcu = @import("../Zcu.zig");
 const eval = @import("eval.zig");
 const walk = @import("walk.zig");
+const paramset = @import("paramset.zig");
 const Vir = vams.Vir;
 const Inst = Vir.Inst;
 const Env = eval.Env;
@@ -182,7 +183,12 @@ pub fn collect(w: *Walk, env: *Env, index: Instance.Index, file: Zcu.File.Index,
     };
     const origin: u32 = @intCast(w.origins.items.len);
     try w.origins.append(s.arena, .{ .file = file, .src = i.toRef(), .text = text.items, .writer = try std.fmt.allocPrint(s.arena, "{f}", .{w.zcu.fmtPath(index)}), .writer_instance = index });
+    // §6.4.2 a paramset selects at elaboration: a value that reaches a
+    // sibling paramset instance is a §3.4 shape.
+    const picks = try reachesParamset(w, text.items, prefix);
+    env.shaping += @intFromBool(picks);
     const value = try env.bodyValue(a.rhs);
+    env.shaping -= @intFromBool(picks);
     // §6.3 a defparam's value is a constant expression.
     if (!s.config.ieee1364) if (try @import("param_check.zig").stateRead(s, vir, a.rhs)) |what| {
         w.origins.items[origin].used = true;
@@ -290,6 +296,21 @@ pub fn ownTargets(w: *Walk, env: *Env, index: Instance.Index, insts: []const Ins
 }
 
 // ---- private ----
+
+/// Whether the head of defparam path `text` names a child of the instance
+/// being walked whose target is a paramset.
+/// ponytail: the head only; a path through a module instance into a
+/// paramset below it keeps its run-time value (lower the head's
+/// grandchildren if a fixture needs it).
+fn reachesParamset(w: *Walk, text: []const u8, prefix: []const u8) Allocator.Error!bool {
+    const head = text[0 .. std.mem.findScalar(u8, text, '.') orelse return false];
+    for (w.kids.items) |k| {
+        const name = w.zcu.intern_pool.stringToSlice(k.name);
+        const hit = std.mem.eql(u8, name, head) or (name.len == prefix.len + head.len and std.mem.startsWith(u8, name, prefix) and std.mem.endsWith(u8, name, head));
+        if (hit) return paramset.hasParamset(w.s, k.target);
+    }
+    return false;
+}
 
 fn later(a: Dp, b: Dp) bool {
     assert(a.name.len != 0);
@@ -411,7 +432,7 @@ fn render(w: *Walk, env: *Env, r: Inst.Ref, out: *std.ArrayList(u8)) Allocator.E
     }
 }
 
-/// The index of a `[k]` segment of the defparam path `r` that does not
+/// The `[k]` segment (its select) of the defparam path `r` whose index does not
 /// fold, or null when every index does (or `r` is no such path).
 fn unfoldedIndex(env: *Env, r: Inst.Ref) Allocator.Error!?Inst.Ref {
     const vir = env.vir;
@@ -422,7 +443,9 @@ fn unfoldedIndex(env: *Env, r: Inst.Ref) Allocator.Error!?Inst.Ref {
             .field => at = payloadOf(vir, Inst.Field, i).operand,
             .elem => {
                 const x = payloadOf(vir, Inst.Bin, i);
-                if ((try env.ref(x.rhs)) == null) return x.rhs;
+                // The select itself: its main token is the `[`, the old
+                // side's place for E0231.
+                if ((try env.ref(x.rhs)) == null) return i.toRef();
                 at = x.lhs;
             },
             else => return null, // else: the path's head

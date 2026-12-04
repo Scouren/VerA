@@ -344,6 +344,12 @@ fn runMixed(model: *D.Model, inst: *D.Instance, x: *[n_u]f64, forced: *[n_u]?f64
         std.debug.print("FAIL {s}: the digital half did not start: {t}\n", .{ hub.title, e });
         std.process.exit(1);
     };
+    // VAMS §9.5.1.2: one descriptor table per simulation, the instance's,
+    // as the old runner's mixed tail installs it (`dig.tasks.file_io`); a
+    // device with none (no §9.5 call in its analog half) leaves the
+    // digital half its own table, beside the runner's cwd.
+    dig.io = std.Io.Threaded.global_single_threaded.io();
+    if (contract.fileIo(D, inst)) |f| dig.file_io = f;
     var a: Analog = .{ .model = model, .inst = inst, .x = x, .forced = forced, .state = state, .dout = &dout, .n = n, .dig = &dig };
     // §7.3.6.3 a free variable is an analog primary like a probe: read at
     // the promoted digital time, so the analog steps to each digital event.

@@ -22,6 +22,7 @@
 //! - `pub fn genValue(f: *Function, k: usize, kind: Kind, args: []const Air.Inst.Ref) DeclGen.Error!void`
 //! - `pub fn genAccept(dg: *DeclGen, w: *std.Io.Writer, k: usize, kind: Kind, flag: bool) DeclGen.Error!void`
 //! - `pub fn genBreakpoints(dg: *DeclGen, w: *std.Io.Writer) DeclGen.Error!void`
+//! - `pub fn overModel(dg: *const DeclGen, w: *std.Io.Writer, ref: Air.Inst.Ref, model: *bool) DeclGen.Error!bool`
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -222,11 +223,10 @@ pub fn genBreakpoints(dg: *DeclGen, w: *std.Io.Writer) Error!void {
         // one keeps its breakpoints (a timepoint costs a step, never an answer).
         var guard: ?[]const u8 = null;
         if (3 < args.len and args[3] != .none) {
+            // A never-written variable is zero too (the old `foldConst`).
+            if (constZero(dg, args[3])) continue;
             var g: std.Io.Writer.Allocating = .init(dg.arena);
-            if (try overModel(dg, &g.writer, args[3], &model)) {
-                if (constZero(dg, args[3])) continue;
-                guard = g.written();
-            }
+            if (try overModel(dg, &g.writer, args[3], &model)) guard = g.written();
         }
         var start: std.Io.Writer.Allocating = .init(dg.arena);
         if (!try overModel(dg, &start.writer, args[0], &model)) return;
@@ -267,8 +267,10 @@ fn constZero(dg: *const DeclGen, ref: Ref) bool {
 /// Whether `ref` loads a scalar slot no `assign` writes and no held field
 /// starts: its value is the type's zero at every evaluation.
 fn unassigned(dg: *const DeclGen, ref: Ref) bool {
-    const i = ref.toIndex() orelse return false;
+    var i = ref.toIndex() orelse return false;
     const air = dg.air;
+    // §4.2.1.2 an integer read as a real is zero when the integer is.
+    if (air.instructions.items(.tag)[@backingInt(i)] == .if_cast) i = air.instructions.items(.data)[@backingInt(i)].un_op.toIndex() orelse return false;
     if (air.instructions.items(.tag)[@backingInt(i)] != .load) return false;
     const slot = air.instructions.items(.data)[@backingInt(i)].un_op.toIndex() orelse return false;
     const si = @backingInt(slot);
@@ -281,7 +283,7 @@ fn unassigned(dg: *const DeclGen, ref: Ref) bool {
 /// Writes `ref` as an `f64` over `model` alone (a constant, a parameter,
 /// and arithmetic over them), setting `model.*` when it reads one; false
 /// (nothing usable written) when it reads anything else.
-fn overModel(dg: *const DeclGen, w: *std.Io.Writer, ref: Ref, model: *bool) Error!bool {
+pub fn overModel(dg: *const DeclGen, w: *std.Io.Writer, ref: Ref, model: *bool) Error!bool {
     return overModelDepth(dg, w, ref, model, 0);
 }
 
@@ -318,7 +320,19 @@ fn overModelDepth(dg: *const DeclGen, w: *std.Io.Writer, ref: Ref, model: *bool,
             if (Function.isInt(dg.ip, data.ty_index.ty)) try p(w, "@as(f64, @floatFromInt(model.{f}))", .{name}) else try p(w, "model.{f}", .{name});
             return true;
         },
-        .if_cast, .opt_barrier => return overModelDepth(dg, w, data.un_op, model, depth + 1),
+        .if_cast => {
+            // §4.2.1.2 an integer read as a real: its 32-bit arithmetic, then
+            // the conversion (the old `delays`' `@floatFromInt`).
+            var int: std.Io.Writer.Allocating = .init(dg.arena);
+            var reads = false;
+            if (try overModelInt(dg, &int.writer, data.un_op, &reads, depth + 1)) {
+                model.* = model.* or reads;
+                try p(w, "@as(f64, @floatFromInt({s}))", .{int.written()});
+                return true;
+            }
+            return overModelDepth(dg, w, data.un_op, model, depth + 1);
+        },
+        .opt_barrier => return overModelDepth(dg, w, data.un_op, model, depth + 1),
         .fneg => {
             try p(w, "(-", .{});
             if (!try overModelDepth(dg, w, data.un_op, model, depth + 1)) return false;
@@ -339,5 +353,48 @@ fn overModelDepth(dg: *const DeclGen, w: *std.Io.Writer, ref: Ref, model: *bool,
             return true;
         },
         else => return false, // else: a value that moves with the solve, or one not spelled here
+    }
+}
+
+/// Writes integer `ref` as an `i64` over `model` alone: a literal, an
+/// `integer` parameter, and `iadd`/`isub`/`imul` over them with §4.2's
+/// 32-bit wrap (`Function.intOp`'s spelling); false for anything else.
+fn overModelInt(dg: *const DeclGen, w: *std.Io.Writer, ref: Ref, model: *bool, depth: u32) Error!bool {
+    if (depth > model_depth_max) return false;
+    const i = ref.toIndex() orelse {
+        const c = ref.toInterned() orelse return false;
+        return switch (dg.ip.indexToKey(c)) {
+            .int => |n| switch (n.storage) {
+                .small => |v| blk: {
+                    w.print("@as(i64, {d})", .{v}) catch return error.OutOfMemory;
+                    break :blk true;
+                },
+                .big => false,
+            },
+            else => false, // else: no integer
+        };
+    };
+    const tag = dg.air.instructions.items(.tag)[@backingInt(i)];
+    const data = dg.air.instructions.items(.data)[@backingInt(i)];
+    switch (tag) {
+        .arg => {
+            if (!Function.isInt(dg.ip, data.ty_index.ty)) return false;
+            model.* = true;
+            w.print("model.{f}", .{Ident{ .name = dg.paramName(data.ty_index.index) }}) catch return error.OutOfMemory;
+            return true;
+        },
+        .iadd, .isub, .imul => {
+            w.writeAll("@as(i64, @as(i32, @truncate((") catch return error.OutOfMemory;
+            if (!try overModelInt(dg, w, data.bin_op.lhs, model, depth + 1)) return false;
+            w.print(") {s} (", .{switch (tag) {
+                .iadd => "+%",
+                .isub => "-%",
+                else => "*%", // else: imul
+            }}) catch return error.OutOfMemory;
+            if (!try overModelInt(dg, w, data.bin_op.rhs, model, depth + 1)) return false;
+            w.writeAll("))))") catch return error.OutOfMemory;
+            return true;
+        },
+        else => return false, // else: a value this renderer does not spell
     }
 }

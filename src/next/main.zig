@@ -81,7 +81,11 @@ fn drive(gpa: Allocator, io: Io, threaded: *Io.Threaded, init: std.process.Init.
     const arena = arena_state.allocator();
     if (try contractTree(io, arena, &cli, digital, err)) |code| return code;
     const threads: u32 = @intCast(@max(1, std.Thread.getCpuCount() catch 1));
-    const config = args.config(&cli, cli.paths.items, threads);
+    var config = args.config(&cli, cli.paths.items, threads);
+    if (cli.emit_osdi) {
+        var env = try init.environ.createMap(arena);
+        config.artifact_cache = try @import("cli/global_cache.zig").globalCache(arena, &env, "vera-osdi");
+    }
     // Zig's `setThreadLimit`: `thread_limit` threads, the main one included.
     threaded.setAsyncLimit(.limited(config.thread_limit - 1));
     threaded.concurrent_limit = .limited(config.thread_limit - 1);
@@ -259,6 +263,7 @@ test backendWarning {
 
 test {
     _ = args;
+    _ = @import("cli/global_cache.zig");
     _ = lsp;
     _ = @import("lsp_diagnostics.zig");
 }

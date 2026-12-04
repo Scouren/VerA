@@ -123,6 +123,9 @@ pub fn parseGates(p: *Parse) Error!Node.Index {
     p.tok_i += 1;
     const pull = tag == .keyword_pullup or tag == .keyword_pulldown;
     const shape = gateShape(tag);
+    // W0252 is the logic and pull gates' only: a switch (no strength) is
+    // modelled by the switch network.
+    if (shape.strength) try p.notice(.gate, kw, 0);
     // A.3.1: switches take no strength.
     if (shape.strength and p.tokenTag(p.tok_i) == .l_paren and strengthSide(p.peek(1)) != null) {
         if (pull and p.peek(2) != .comma) {
@@ -185,6 +188,7 @@ pub fn parseSpecify(p: *Parse) Error!Node.Index {
         if (p.tokenTag(p.tok_i) == .eof or p.tokenTag(p.tok_i) == .keyword_endmodule) return p.fail(.invalid_specify_item);
         try p.push(try parseSpecifyItem(p));
     }
+    try p.notice(.specify, kw, 0);
     return p.addNode(.specify_block, kw, .{ .extra_range = try p.spanFrom(top) });
 }
 

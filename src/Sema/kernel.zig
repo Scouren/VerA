@@ -64,7 +64,7 @@ fn limit(s: *Sema, b: *Block, args: []const Inst.Ref, src: Inst.Ref) Allocator.E
     }
     // Syntax 9-12 spells the first argument access_function_reference.
     const acall = (try access.accessCall(s, unit, args[0])) orelse {
-        try s.fail(.E0891, file, src, "its first argument is not an access function reference", .{});
+        try s.failRule(.{ .help = "scale the result, not the probe: `type * $limit(V(a,b), ...)`, or pass the polarity as the trailing sign argument" }, .E0891, file, src, "its first argument is not an access function reference", .{});
         return expr.poison;
     };
     if (args.len >= 2) if (try decl.foldRef(s, unit, args[1])) |c| if (c == .str) {
@@ -86,7 +86,7 @@ fn limit(s: *Sema, b: *Block, args: []const Inst.Ref, src: Inst.Ref) Allocator.E
         const x = try expr.lower(s, b, a);
         // §9.17.3: a second argument is a string or an analog function.
         if (k == 1 and x.ty != .string) {
-            try s.fail(.E0891, file, src, "its second argument is neither a string nor an analog function", .{});
+            try s.failArg(.E0891, file, src, args, 1, "its second argument is neither a string nor an analog function", .{});
             return expr.poison;
         }
         if (k >= 2 and x.ty == .string) stringy = true;
@@ -174,7 +174,7 @@ fn slotOf(s: *Sema, t: contrib.Target) Allocator.Error!usize {
 fn boundStep(s: *Sema, b: *Block, args: []const Inst.Ref, src: Inst.Ref) Allocator.Error!void {
     if (args.len != 1 or args[0] == .none) return s.fail(.E0802, b.unit.file, src, "got {d}", .{args.len});
     // "The expression argument shall be non-negative".
-    if (try decl.foldRef(s, b.unit, args[0])) |c| if (c.asReal() < 0) return s.fail(.E0803, b.unit.file, src, "got {d}", .{c.asReal()});
+    if (try decl.foldRef(s, b.unit, args[0])) |c| if (c.asReal() < 0) return s.failArg(.E0803, b.unit.file, src, args, 0, "got {d}", .{c.asReal()});
     const v = try expr.coerce(s, b, try expr.lower(s, b, args[0]), .real);
     try runningMin(s, b, &s.device.kernel.bound_step, v);
 }
@@ -198,15 +198,17 @@ fn discontinuity(s: *Sema, b: *Block, args: []const Inst.Ref, src: Inst.Ref) All
     if (given.len > 1) return s.fail(.E0804, file, src, "got {d}", .{given.len});
     var degree: i64 = 0;
     if (given.len == 1) {
-        const c = (try decl.foldRef(s, b.unit, given[0])) orelse return s.fail(.E0805, file, src, "", .{});
+        const c = (try decl.foldRef(s, b.unit, given[0])) orelse return s.failArg(.E0805, file, src, given, 0, "", .{});
         if (c == .str) {
             // §3.3: a string literal is its packed bytes; a string
             // parameter has no integer to be.
             const i = given[0].toIndex().?;
-            if (b.unit.vir.instructions.items(.tag)[@backingInt(i)] != .str) return s.fail(.E0820, file, src, "got a `string` value, \"{s}\", which is not an integer", .{c.str});
+            if (b.unit.vir.instructions.items(.tag)[@backingInt(i)] != .str) return s.failArg(.E0820, file, src, given, 0, "got a `string` value, \"{s}\", which is not an integer", .{c.str});
             degree = fold.strToInt(c.str, 32);
         } else degree = c.asIntExact() orelse return s.fail(.E0820, file, src, "got {e}", .{c.asReal()});
     }
+    // The value checks are the call's (the old ones point there), the
+    // string check above the argument's.
     if (degree < -1) return s.fail(.E0820, file, src, "got {d}", .{degree});
     if (degree == -1) {
         const slot = s.device.kernel.reject_iteration orelse blk: {

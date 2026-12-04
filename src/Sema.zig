@@ -14,7 +14,7 @@
 //! Contents:
 //! - `pub const Config = struct` (`Roots`, `Override`)
 //! - `pub fn elaborate(zcu: *Zcu, config: Config) Allocator.Error!void`
-//! - `pub const Analysis = struct` (`Src`, `deinit`)
+//! - `pub const Analysis = struct` (`Src`, `deinit`), `pub const Vpi`, `pub const VpiUnit` (`bindOf`), `pub const VpiCall`
 //! - lowering's types: `pub const Ty`, `pub const Value`, `pub const Slot`, `pub const Bind`, `pub const Unit`, `pub const Bridged`, `pub const PrimBridge`, `pub const ContribKey`, `pub const Block` (`Loop`, `Label`, `restricted`, `child`)
 //! - `pub fn analyze(zcu: *Zcu) Allocator.Error!?Analysis`
 //! - `pub fn addInst(s: *Sema, b: *Block, inst: Air.Inst) Allocator.Error!Air.Inst.Ref`
@@ -22,6 +22,7 @@
 //! - `pub fn fail(s: *Sema, code: Diag.Code, file: Zcu.File.Index, src: Vir.Inst.Ref, comptime fmt: []const u8, args: anytype) Allocator.Error!void`
 //! - `pub const Why = struct`
 //! - `pub fn failRule(s: *Sema, why: Why, code: Diag.Code, file: Zcu.File.Index, src: Vir.Inst.Ref, comptime fmt: []const u8, args: anytype) Allocator.Error!void`
+//! - `pub fn failArg(s: *Sema, code: Diag.Code, file: Zcu.File.Index, call: Inst.Ref, args: []const Inst.Ref, k: usize, comptime fmt: []const u8, fmt_args: anytype) Allocator.Error!void`
 //! - `pub fn bound(s: *Sema, cell: InternPool.String, path: []const u8) InternPool.String`
 
 const std = @import("std");
@@ -162,7 +163,7 @@ block_locals: std.StringHashMapUnmanaged(Slot) = .empty,
 /// (`myscope.p2`, `gb.k`): what a hierarchical name of it binds.
 block_params: std.StringHashMapUnmanaged(struct { unit: *Unit, bind: Bind }) = .empty,
 /// §5.4.1 each instance's own share of an unnamed-branch flow row several
-/// instances write (contrib.zig `share`): its resistive slot.
+/// instances write (contrib.zig `unitShare`): its resistive slot.
 /// §5.6.8.1 every unnamed-branch potential source (source_check.zig).
 potential_edges: std.ArrayList(@import("Sema/source_check.zig").Edge) = .empty,
 unit_sums: std.AutoHashMapUnmanaged(struct { row: Air.Device.Contribution.Index, instance: Zcu.Instance.Index }, Air.Inst.Index) = .empty,
@@ -197,6 +198,9 @@ gen_path: []const u8 = "",
 /// §6.6.1 current `gen_for` iteration index, consumed by its immediate
 /// `gen_block` to form `name[i]`.
 gen_iter: ?i64 = null,
+/// §12 each user system task or function call, in `device.systf` order,
+/// when `zcu.vpi` (syscall.zig; `Analysis.vpi.calls`).
+vpi_calls: std.ArrayList(VpiCall) = .empty,
 
 /// What elaboration reads besides the files.
 pub const Config = struct {
@@ -254,6 +258,9 @@ pub const Analysis = struct {
     /// §8.5.3.6 the held variables only explicit D2A event statements
     /// assign, by flat name; gpa-owned (the names in the intern pool).
     d2a_held: []const InternPool.String = &.{},
+    /// What a VPI object model reads beside the device (`zcu.vpi` only):
+    /// each instance's bindings and each user call's source.
+    vpi: ?Vpi = null,
 
     /// One explicit D2A site for the mixed runner.
     pub const D2aEvent = struct { path: InternPool.String, edge: enum(u2) { any, posedge, negedge } };
@@ -267,9 +274,52 @@ pub const Analysis = struct {
         a.air.deinit(gpa);
         a.device.deinit(gpa);
         gpa.free(a.srcs);
+        if (a.vpi) |v| v.arena.promote(gpa).deinit();
         a.* = undefined;
     }
 };
+
+/// The bindings a VPI object model reads (`src/Sema/vpi.zig` writes them):
+/// one unit per instance lowered, in `zcu.instances` order, and one call
+/// per `device.systf` row. Every slice lives in `arena`.
+pub const Vpi = struct {
+    arena: std.heap.ArenaAllocator.State,
+    units: []const VpiUnit,
+    calls: []const VpiCall,
+};
+
+/// One instance's declarations and what each binds to (`Unit.binds`,
+/// sorted by declaration).
+pub const VpiUnit = struct {
+    instance: Zcu.Instance.Index,
+    /// Each declaration's first instruction (its `prev` chain's root), ascending.
+    decls: []const Inst.Index,
+    /// Parallel to `decls`.
+    binds: []const Bind,
+    vec_rows: []const Air.Device.Node.Index,
+    /// §2.9 the unit's attribute specs folded in its scope, each with the
+    /// item it decorates, in source order (`Sema/vpi.zig` `unitAttrs`).
+    attrs: []const VpiAttr = &.{},
+
+    /// What declaration `first` binds to, or null.
+    pub fn bindOf(u: *const VpiUnit, first: Inst.Index) ?Bind {
+        const at = std.sort.binarySearch(Inst.Index, u.decls, first, struct {
+            fn order(key: Inst.Index, d: Inst.Index) std.math.Order {
+                return std.math.order(@backingInt(key), @backingInt(d));
+            }
+        }.order) orelse return null;
+        return u.binds[at];
+    }
+};
+
+/// §2.9 one attribute spec of item `key` (a module's declaration, an
+/// instance, a declaration, a process or statement block): its value
+/// folded, null when it does not fold. A spec with no value is 1.
+pub const VpiAttr = struct { key: Inst.Index, value: ?@import("Sema/eval.zig").Const };
+
+/// §12 one user system task or function call: the instance that calls it,
+/// its `call_sys` instruction, and whether it is a task enable.
+pub const VpiCall = struct { instance: Zcu.Instance.Index, src: Inst.Index, task: bool };
 
 /// A §3.2 value type as lowering tracks it (the `Air` operand types plus
 /// §2.7 strings, which only system tasks read).
@@ -475,6 +525,8 @@ pub const Why = struct {
     part: Zcu.Part = .whole,
     note: []const u8 = "",
     help: []const u8 = "",
+    /// The did-you-mean that rewrites the report's span (`Failure.suggest`).
+    suggest: []const u8 = "",
 };
 
 const Sema = @This();
@@ -535,11 +587,13 @@ pub fn analyze(zcu: *Zcu) Allocator.Error!?Analysis {
     assert(air.mainBody().len == main.len);
     try @import("Sema/string.zig").finish(&s, &air);
     const srcs = try zcu.gpa.alloc(Analysis.Src, air.instructions.len);
+    errdefer zcu.gpa.free(srcs);
     @memset(srcs, .{ .file = @fromBackingInt(0), .src = .none });
     const n = @min(srcs.len, s.inst_srcs.items.len);
     @memcpy(srcs[0..n], s.inst_srcs.items[0..n]);
     const d2a = try @import("Sema/discrete.zig").exportD2a(&s);
-    return .{ .air = air, .device = s.device, .srcs = srcs, .mixed = s.mixed, .d2a_events = d2a.events, .d2a_held = d2a.held };
+    const vpi = if (zcu.vpi) try @import("Sema/vpi.zig").exportUnits(&s, zcu.gpa) else null;
+    return .{ .air = air, .device = s.device, .srcs = srcs, .mixed = s.mixed, .d2a_events = d2a.events, .d2a_held = d2a.held, .vpi = vpi };
 }
 
 /// Appends `inst` to `b`'s body and returns it as an operand.
@@ -578,7 +632,7 @@ pub fn fail(s: *Sema, code: Diag.Code, file: Zcu.File.Index, src: Inst.Ref, comp
 /// `fail` naming the rule that refused, what its old words quote, and the
 /// part of the instance it is about.
 pub fn failRule(s: *Sema, why: Why, code: Diag.Code, file: Zcu.File.Index, src: Inst.Ref, comptime fmt: []const u8, args: anytype) Allocator.Error!void {
-    assert(why.rule != .none or why.part != .whole or why.note.len + why.help.len != 0);
+    assert(why.rule != .none or why.part != .whole or why.note.len + why.help.len + why.suggest.len != 0);
     try s.fail(code, file, src, fmt, args);
     const row = s.zcu.failed.len - 1;
     s.zcu.failed.items(.rule)[row] = why.rule;
@@ -587,6 +641,24 @@ pub fn failRule(s: *Sema, why: Why, code: Diag.Code, file: Zcu.File.Index, src: 
     s.zcu.failed.items(.part)[row] = why.part;
     s.zcu.failed.items(.note)[row] = try s.zcu.intern_pool.getString(s.gpa, why.note);
     s.zcu.failed.items(.help)[row] = try s.zcu.intern_pool.getString(s.gpa, why.help);
+    s.zcu.failed.items(.suggest)[row] = try s.zcu.intern_pool.getString(s.gpa, why.suggest);
+}
+
+/// `fail` about argument `k` of call `call`, whose written arguments are
+/// `args`: at the argument's own instruction when it has one (its main
+/// token, the old `mainTok(arg)`), else at the call with `Part.arg` (a
+/// literal has no instruction; `locate.part` finds its token).
+pub fn failArg(s: *Sema, code: Diag.Code, file: Zcu.File.Index, call: Inst.Ref, args: []const Inst.Ref, k: usize, comptime fmt: []const u8, fmt_args: anytype) Allocator.Error!void {
+    if (k < args.len) if (args[k].toIndex()) |i| {
+        // A literal's instruction carries no token (`locate.inst`).
+        const vir = &s.zcu.files.items(.vir)[@backingInt(file)];
+        const literal = switch (Inst.dataKind(vir.instructions.items(.tag)[@backingInt(i)])) {
+            .int, .float, .str => true,
+            else => false, // else: a node or a name: its own token
+        };
+        if (!literal) return s.fail(code, file, args[k], fmt, fmt_args);
+    };
+    return s.failRule(.{ .part = .{ .arg = @intCast(k) } }, code, file, call, fmt, fmt_args);
 }
 
 /// The cell an instance of `cell` at absolute path `path` binds under the
@@ -701,6 +773,11 @@ fn pickRoots(s: *Sema) Allocator.Error![]const Zcu.Decl {
             const target = try zcu.intern_pool.getString(s.gpa, vir.string(inst.target));
             try named.put(s.arena, target, {});
             try paramset.chainEnds(s, target, &named);
+            // E.2.1 a netlist card names a module regardless of case (the
+            // walk's `netlist.moduleNamed`); an exact match wins.
+            // ponytail: any file's instance, not only a netlist module's; a
+            // mis-cased Verilog instance is E0904 in the walk anyway.
+            if (zcu.modules.get(target) == null) if (netlist.userModuleNamed(s, vir.string(inst.target))) |m| try named.put(s.arena, m, {});
         }
     }
     var roots: std.ArrayList(Zcu.Decl) = .empty;

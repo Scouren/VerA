@@ -36,7 +36,7 @@ pub fn checkProbes(s: *Sema) Allocator.Error!void {
         if (f[0] == none or f[1] == none or @min(f[0], f[1]) != k) continue;
         if (contributed.contains(pairKey(r.hi, r.lo))) continue;
         const at = s.branch_reads.items[@max(f[0], f[1])];
-        return s.fail(.E0423, at.file, at.src, "both quantities of the probe branch (`{s}`, `{s}`) are read", .{ nodeName(s, r.hi), nodeName(s, r.lo) });
+        return s.failRule(.{ .note = "nothing is contributed to that branch, so §1.3.1 makes it a probe; contribute to it to make it a source, or read only one quantity" }, .E0423, at.file, at.src, "both quantities of the probe branch (`{s}`, `{s}`) are read", .{ nodeName(s, r.hi), nodeName(s, r.lo) });
     }
 }
 

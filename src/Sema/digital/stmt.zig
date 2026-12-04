@@ -32,6 +32,7 @@ const sdf = @import("sdf.zig");
 const holds = @import("holds.zig");
 const domain = @import("domain.zig");
 const order_ = @import("order.zig");
+const vpi = @import("vpi.zig");
 const Lower = digital.Lower;
 const Error = digital.Error;
 const Type = digital.Type;
@@ -88,8 +89,15 @@ pub fn compileAll(l: *Lower) Error!void {
     assert(l.b.starts.items.len == l.term_starts.items.len + early.items.len + l.driver_pcs.items.len + switches + queued.items.len);
 }
 
-/// Appends statement `i`'s instructions, compiled in `Lower.frame`.
+/// Appends statement `i`'s instructions, compiled in `Lower.frame`; under
+/// `vpi`, its `.stmt` site (its first pc) and its expressions retained.
 pub fn compileStmt(l: *Lower, i: Inst.Index, depth: u32) Error!void {
+    try vpi.site(l, .stmt, i, pc(l));
+    try lowerStmt(l, i, depth);
+    try vpi.retainStmt(l, i);
+}
+
+fn lowerStmt(l: *Lower, i: Inst.Index, depth: u32) Error!void {
     if (depth >= depth_max) return l.refuse("statements nested past 4096 levels");
     const vir = l.virOf(l.frame);
     const scope = l.frames.items[l.frame].scope;
@@ -420,6 +428,7 @@ fn process(l: *Lower, p: Proc) Error!u32 {
     const scope = l.frames.items[p.frame].scope;
     const start = pc(l);
     try l.proc_sites.append(l.a, .{ .pc = start, .at = l.srcOffset(p.frame, p.inst) });
+    try vpi.site(l, .process, p.inst, start);
     switch (p.kind) {
         .init_var => {
             // The name is bound to its first declaration (`output q; reg q = 1;`).
@@ -465,6 +474,7 @@ fn block(l: *Lower, i: Inst.Index, depth: u32) Error!void {
     const start = pc(l);
     if (blk.flags.fork and !l.in_function) try fork(l, blk.body, depth + 1) else try body(l, blk.body, depth + 1);
     if (name.len == 0) return;
+    try vpi.siteIn(l, outer, .block, i, @intCast(l.b.blocks.items.len));
     try l.b.blocks.append(l.a, .{ .scope = outer_scope, .name = try l.b.string(name), .start = start, .end = pc(l), .depth = depth });
     try l.block_ranges.put(l.a, try link.blockKey(l, outer, name), .{ start, pc(l) });
 }

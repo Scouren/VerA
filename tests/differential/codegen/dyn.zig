@@ -25,6 +25,10 @@
 //! Contents:
 //! - `pub const vera_validate_contract`
 //! - `pub fn exportDevice(comptime B: type, comptime name: []const u8) void`
+//!
+//! Each device also exports `cg_<decl>_facts`, a hash per `fact_names` entry
+//! of the declaration's value (0 when the device does not declare it), and
+//! the library `cg_fact_name(i)`, so diff-codegen names the fact that differs.
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -78,15 +82,82 @@ const stub_systf: contract.SystfHost = .{ .ctx = &stub_ctx, .call = stubCall, .o
 pub fn exportDevice(comptime B: type, comptime name: []const u8) void {
     _ = name;
     @export(&pinMath, .{ .name = "cg_pin_math" });
+    @export(&factName, .{ .name = "cg_fact_name" });
     const skips: [B.devices.len]u64 = if (@hasDecl(B, "fd_skip")) B.fd_skip else @splat(0);
     inline for (B.devices, B.names, skips) |D, n, skip| {
         @export(&Run(D, skip).run, .{ .name = "cg_" ++ n });
         @export(&Run(D, skip).unknowns, .{ .name = "cg_" ++ n ++ "_nu" });
         @export(&Run(D, skip).site, .{ .name = "cg_" ++ n ++ "_site" });
+        @export(&Facts(D).facts, .{ .name = "cg_" ++ n ++ "_facts" });
+        @export(&Facts(D).masks, .{ .name = "cg_" ++ n ++ "_masks" });
     }
 }
 
 // ---- private ----
+
+/// The contract declarations whose values diff-codegen compares when both
+/// sides declare them (research/plan/switch.md P13a).
+const fact_names = [_][:0]const u8{ "u_abstol", "u_kinds", "u_nodeset", "q_lte", "jac_const", "constant", "sim_reads", "limit_sim_reads", "lane_masks", "jac_rows", "q_rows", "q_pattern", "jac_pattern", "q_site_pattern", "deriv_reads", "ddx_reads", "state_class", "num_ports", "batch_ok" };
+const facts_n = fact_names.len;
+/// `masks`' room: `deriv_reads` and 64 `jac_pattern` rows.
+const masks_cap = 65;
+comptime {
+    assert(facts_n <= 32);
+}
+
+/// `fact_names[i]`, or null past the last.
+fn factName(i: u32) callconv(.c) ?[*:0]const u8 {
+    return if (i < facts_n) fact_names[i].ptr else null;
+}
+
+fn Facts(comptime D: type) type {
+    return struct {
+        /// Per `fact_names` entry: a hash of the value's `{any}` text, 0
+        /// when `D` does not declare it. Text, not bytes: a struct's padding
+        /// is undefined and `autoHash` refuses floats, while the text names
+        /// enum tags and prints an `f64` by its shortest round trip, so two
+        /// texts differ exactly when two values do.
+        /// `deriv_reads` then each `jac_pattern` row into `out`, and their
+        /// count; 0 when `D` declares either one not at all or past 64
+        /// unknowns (diff-codegen then judges them by `facts` alone).
+        fn masks(out: *[masks_cap]u64) callconv(.c) u32 {
+            if (comptime (!@hasDecl(D, "deriv_reads") or !@hasDecl(D, "jac_pattern"))) return 0;
+            if (comptime @TypeOf(D.deriv_reads) != u64) return 0;
+            const n = D.jac_pattern.len;
+            comptime assert(n + 1 <= masks_cap);
+            out[0] = D.deriv_reads;
+            for (D.jac_pattern, out[1..][0..n]) |row, *o| o.* = row;
+            return n + 1;
+        }
+
+        /// `sim_reads` and `limit_sim_reads` are their bits instead
+        /// (`simBits`): diff-codegen holds the new set to the old as a
+        /// superset, not equal.
+        fn facts(out: *[facts_n]u64) callconv(.c) void {
+            inline for (fact_names, out) |name, *o| {
+                const bits = comptime std.mem.eql(u8, name, "sim_reads") or std.mem.eql(u8, name, "limit_sim_reads");
+                o.* = if (!@hasDecl(D, name)) 0 else if (bits) simBits(@field(D, name)) else hashOf(@field(D, name));
+            }
+        }
+    };
+}
+
+/// A `contract.SimReads` as bits (`t` 1, `dt` 2, `iteration` 4) under bit
+/// 63, so it is never 0 ("not declared").
+fn simBits(r: anytype) u64 {
+    return @as(u64, 1) << 63 | @as(u64, @intFromBool(r.t)) | @as(u64, @intFromBool(r.dt)) << 1 | @as(u64, @intFromBool(r.iteration)) << 2;
+}
+
+fn hashOf(value: anytype) u64 {
+    const v = if (@typeInfo(@TypeOf(value)) == .pointer and @typeInfo(@TypeOf(value)).pointer.size == .one) value.* else value;
+    var buffer: [256]u8 = undefined;
+    var h: std.Io.Writer.Hashing(std.hash.Wyhash) = .initHasher(.init(0), &buffer);
+    h.writer.print("{any}", .{v}) catch unreachable; // unreachable: the hashing drain never fails
+    h.writer.flush() catch unreachable; // unreachable: as above
+    const got = h.hasher.final();
+    assert(h.writer.end == 0);
+    return got | 1; // never 0, which means "not declared"
+}
 
 /// Pins which libm both sides' libraries call. A shared library whose code
 /// needs any compiler_rt helper (an `i128` division, a stack probe) links
@@ -134,10 +205,11 @@ fn Run(comptime D: type, comptime fd_skip: u64) type {
         const V = contract.RefFamily(f64, &@as([n]u32, @splat(std.math.maxInt(u32))), .{ .math = math });
         /// The rows, their Jacobian, the reactive rows and theirs.
         const len = 2 * n + 2 * n * n;
-        /// The reals past `len`: 3 breakpoint values, the noise PSD per
+        /// The reals past `len`: 3 breakpoint values, `stateCtl(.query)`'s
+        /// answer after `updateState` (1 or 0), the noise PSD per
         /// (row, col) at each of `noise_freqs`, the AC stimuli's real
         /// and imaginary parts per (row, col), then `limiting`'s.
-        const extras = 3 + (noise_freqs.len + 2) * n * n + limit_len;
+        const extras = 4 + (noise_freqs.len + 2) * n * n + limit_len;
         /// `limiting`'s reals: `limit`'s `x`, its `converged` (2 without a
         /// `limit`), `seed` (`seed_none` for null) and `limit_writes`' bits.
         const limit_len = 3 * n + 1;
@@ -152,15 +224,20 @@ fn Run(comptime D: type, comptime fd_skip: u64) type {
             return n;
         }
 
-        /// §9.4 `say_sites[i]`'s format, its length in `fmt_len` and the
-        /// values its records carry in `nargs`, or null past the last site.
-        fn site(i: u32, fmt_len: *usize, nargs: *u32) callconv(.c) ?[*]const u8 {
+        /// §9.4 `say_sites[i]`'s format, its length in `fmt_len`, the
+        /// values its records carry in `nargs` and which are i64s in `ints`
+        /// (`nargs` flags, null when none is), or null past the last site.
+        fn site(i: u32, fmt_len: *usize, nargs: *u32, ints: *?[*]const bool) callconv(.c) ?[*]const u8 {
             const sites: []const contract.SaySite = if (@hasDecl(D, "say_sites")) &D.say_sites else &.{};
             if (i >= sites.len) return null;
             fmt_len.* = sites[i].fmt.len;
             nargs.* = sites[i].nargs;
+            ints.* = if (sites[i].ints.len != 0) sites[i].ints.ptr else null;
             return sites[i].fmt.ptr;
         }
+
+        /// A status record's cells: marker, code, 4 arguments, int mask.
+        const status_cells = 7;
 
         /// The instance and state a transient carries from one step to the next.
         var inst: D.Instance = .{};
@@ -179,7 +256,7 @@ fn Run(comptime D: type, comptime fd_skip: u64) type {
         /// Step `step` of a transient: sets the card (`names[k]` =
         /// `vals[k]`), evaluates at `x` and time `t`, writes `len + extras`
         /// reals to `out` (`rowsAt`'s, then the breakpoints after the
-        /// accept and `smallSignal`'s), then accepts the point
+        /// accept, `stateCtl(.query)` and `smallSignal`'s), then accepts the point
         /// (`updateState`, `stateCtl .commit`), as a host does. Step 0
         /// starts a fresh instance (`initState`) in `analog initial`
         /// (§5.2.1), and so does a process's first step; a fresh instance
@@ -193,8 +270,11 @@ fn Run(comptime D: type, comptime fd_skip: u64) type {
         /// is not `eval` and `q` (`checkFused`) and -8 when `limit` reads
         /// an unknown outside `limit_reads` (`checkReads`), the why in
         /// `out[0..5]`; -9 when the point's limiters did not settle in
-        /// `settle_max` iterates (`settle`).
-        /// `say_buf[0..say_len]` holds the point's §9.4 records (`D.say`).
+        /// `settle_max` iterates (`settle`); -10 when a unit step on a
+        /// column outside `deriv_reads` moves a row by other than its
+        /// `jac_const` partial (`checkAffine`).
+        /// `say_buf[0..say_len]` holds the point's §9.4 records (`D.say`),
+        /// then its §9.7.3 status latch when one is set (`status_cells`).
         fn run(names: [*]const [*:0]const u8, vals: [*]const f64, n_params: u32, x: [*]const f64, n_x: u32, t: f64, step: u32, out: [*]f64, out_len: u32, say_buf: [*]f64, say_cap: u32, say_len: *u32) callconv(.c) i32 {
             if (n_x != n) return -1;
             if (out_len < len + extras) return -2;
@@ -208,7 +288,13 @@ fn Run(comptime D: type, comptime fd_skip: u64) type {
             if (@hasField(D.Model, "port_connected__")) m.port_connected__ = std.math.rotl(u64, port_mask, step);
             if (@hasDecl(D, "derive")) D.derive(V, &m);
             if (@hasDecl(D, "setup")) D.setup(V, &m);
-            if (step == 0 or !started) {
+            // A fresh instance's first point is a transient's operating
+            // point, which a host solves at dt = 0; so is every eighth
+            // point from 5 on, with history present: what each device's
+            // `dt > 0` and `dt == 0` guards tell apart (L11 T12b).
+            const fresh = step == 0 or !started;
+            const dt: f64 = if (fresh or step % 8 == 5) 0 else 1e-9;
+            if (fresh) {
                 started = true;
                 initialized = false;
                 inst = .{};
@@ -220,7 +306,7 @@ fn Run(comptime D: type, comptime fd_skip: u64) type {
             // §5.2.1: each parameter-sweep card change re-executes `analog
             // initial`, and §9.7.3: while initialization aborted on a status
             // latch, simulation has not proceeded past initialization.
-            const sim: contract.SimState = .{ .t = t, .dt = 1e-9, .kind = .tran, .analog_initial = !initialized or n_params != 0, .initial_step = step == 0, .iteration = 2 };
+            const sim: contract.SimState = .{ .t = t, .dt = dt, .kind = .tran, .analog_initial = !initialized or n_params != 0, .initial_step = step == 0, .iteration = 2 };
             const xv: [n]f64 = x[0..n].*;
             const before = inst;
             const r = rowsAt(&xv, &m, &inst, sim, false);
@@ -232,9 +318,11 @@ fn Run(comptime D: type, comptime fd_skip: u64) type {
                 unsettled = false;
                 if (!checkJacobian(&r, &xv, &m, sim, out)) return -6;
                 if (unsettled) return -9;
+                if (!checkAffine(&r, &xv, &m, sim, out)) return -10;
             }
             const e = out[len..][0..extras];
-            smallSignal(e[3..][0 .. extras - 3 - limit_len], &xv, &m, sim);
+            e[3] = 0;
+            smallSignal(e[4..][0 .. extras - 4 - limit_len], &xv, &m, sim);
             if (!limiting(e[extras - limit_len ..], &xv, &m, sim, out)) return -8;
             // §9.4.6 the display records at the accepted point, before
             // its state moves (as the runner's `sayPoint`).
@@ -245,8 +333,26 @@ fn Run(comptime D: type, comptime fd_skip: u64) type {
                 if (s.lost != 0) return -4;
                 say_len.* = @intCast(s.len);
             }
+            // §9.7.3 the point's status latch, after the records: `-1`,
+            // the code, the 4 arguments and the mask of those that are
+            // i64 bits (`contract.StatusSite.ints`), so the oracle compares
+            // a `$fatal`/`$error` argument as it does a record value.
+            if (@hasField(D.Instance, "vera_status__") and inst.vera_status__ != 0) {
+                if (say_cap - say_len.* < status_cells) return -4;
+                const latched = contract.statusSite(D, &inst) orelse unreachable; // a code `D` latched names its site
+                var mask: u32 = 0;
+                for (latched.ints, 0..) |int, j| mask |= @as(u32, @intFromBool(int)) << @intCast(j);
+                const cells = say_buf[say_len.*..][0..status_cells];
+                cells[0] = -1;
+                cells[1] = @floatFromInt(inst.vera_status__);
+                cells[2..6].* = inst.vera_status_args__;
+                cells[6] = @floatFromInt(mask);
+                say_len.* += status_cells;
+            }
             if (@hasDecl(D, "updateState")) {
                 _ = D.updateState(V, &m, &inst, xv, &state, sim);
+                // A host asks before it accepts: a flipped latch rejects.
+                if (@hasDecl(D, "stateCtl")) e[3] = @floatFromInt(@intFromBool(D.stateCtl(&m, &inst, &state, .query)));
                 if (@hasDecl(D, "stateCtl")) _ = D.stateCtl(&m, &inst, &state, .commit);
             }
             if (!(@hasField(D.Instance, "vera_status__") and inst.vera_status__ != 0)) initialized = true;
@@ -362,6 +468,40 @@ fn Run(comptime D: type, comptime fd_skip: u64) type {
                     if (@abs(a.fd[k] - b.fd[k]) > tol) continue;
                     if (@abs(fd - d) <= tol) continue;
                     out[0..5].* = .{ @floatFromInt(k), @floatFromInt(j), d, fd, h };
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        /// Whether every column outside `deriv_reads` is what
+        /// `contract.derivReads` promises: each row affine in it, with
+        /// `jac_const`'s partial as the slope. Certificate: a unit step on
+        /// that column, from the point, must move every row (resistive, then
+        /// reactive) by exactly the partial `r` already holds (`rowsAt`
+        /// added `jac_const`), to the rows' rounding; no lane is read, so a
+        /// jump or a kink the lanes cannot see is caught too (gates.zig's
+        /// `narrowCheck`, run at every drawn point instead of a testbench's).
+        /// A device with §9.17.3 limiters is not stepped: its rows at an
+        /// unsettled iterate are a clamp's. A non-finite row passes. On a
+        /// miss `out[0..5]` is the row (from `n` on, reactive row k − n), the
+        /// column, the declared partial, the move and 1.
+        fn checkAffine(r: *const [len]f64, xv: *const [n]f64, m: *const D.Model, sim: contract.SimState, out: [*]f64) bool {
+            if (comptime @hasDecl(D, "advanceIteration")) return true;
+            const reads = contract.derivReads(D);
+            for (0..n) |j| {
+                if ((reads >> @intCast(j)) & 1 != 0) continue;
+                var xs = xv.*;
+                xs[j] += 1;
+                var c = inst;
+                const b = rowsAt(&xs, m, &c, sim, false);
+                for (0..2 * n) |k| {
+                    const v = if (k < n) k else n + n * n + (k - n);
+                    const partial = if (k < n) r[n + k * n + j] else r[2 * n + n * n + (k - n) * n + j];
+                    const moved = b[v] - r[v];
+                    if (!std.math.isFinite(moved) or !std.math.isFinite(partial)) continue;
+                    if (@abs(moved - partial) <= 1e-9 * @max(@abs(r[v]), @abs(b[v])) + 1e-300) continue;
+                    out[0..5].* = .{ @floatFromInt(k), @floatFromInt(j), partial, moved, 1 };
                     return false;
                 }
             }

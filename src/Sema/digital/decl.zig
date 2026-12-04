@@ -33,7 +33,9 @@ const gates = @import("gates.zig");
 const specify = @import("specify.zig");
 const vars = @import("vars.zig");
 const domain_mod = @import("domain.zig");
+const constness = @import("constness.zig");
 const canonical = @import("../decl.zig").canonical;
+const vpi = @import("vpi.zig");
 const Lower = digital.Lower;
 const Error = digital.Error;
 const Name = digital.Name;
@@ -127,6 +129,7 @@ pub fn blockFrame(l: *Lower, outer: u32, i: Inst.Index) Error!u32 {
     // they are laid out with its storage, never after it.
     l.frames.items[f].automatic = l.frames.items[outer].automatic;
     gop.value_ptr.* = f;
+    try vpi.siteIn(l, outer, .frame, i, f);
     const slots_before = l.b.p.slots.len;
     try vars.locals(l, f, blk.body);
     if (l.frames.items[outer].automatic and !l.laying_out and l.b.p.slots.len != slots_before) return l.refuse("a named block declaring storage outside its automatic subroutine's activation");
@@ -210,6 +213,7 @@ fn instance(w: *Walk, k: u32) Error!void {
     };
     const f = try newFrame(l, none, @fromBackingInt(k), scope, &.{});
     l.instance_frame[k] = f;
+    try vpi.attrs(l, f, row.inst, m.attrs);
     if (l.options.mixed) try domain_mod.primitiveTerminals(l, k, f);
     l.sites[k] = if (parent == .none) .{ .frame = none, .inst = row.inst } else .{ .frame = w.placed[k].frame, .inst = w.placed[k].inst };
     w.index = k;
@@ -306,6 +310,27 @@ fn externalName(vir: *const Vir, p: Inst.Index) ?Vir.String {
 /// One scope's items: header ports (ANSI) and declarations first, so a
 /// later item can name any of them, then processes, generate blocks and
 /// child instances in source order.
+// ponytail: a statement's attributes (`Inst.Block.attrs`), a call's
+// (`Vir.callAttrs`) and a continuous assignment's (Vir keeps none) are not
+// judged; add each with its fixture.
+/// IEEE 1364-2005 §3.8 `attr_spec ::= attr_name [ = constant_expression ]`:
+/// rejects the first spec of `attrs` whose value is no constant, at the
+/// value, as lib/sim/digital's `constness.checkAttributes`. A mixed
+/// design's are the analog compile's to judge.
+fn attrValues(l: *Lower, f: u32, vir: *const Vir, attrs: Vir.List(Inst.Attr)) Error!void {
+    if (l.options.mixed) return;
+    for (vir.list(Inst.Attr, attrs)) |a| {
+        const b = vir.body(a.value);
+        if (b.len == 0) continue;
+        const value = b[b.len - 1].toRef();
+        const o = (try constness.offender(l, vir, value, true)) orelse continue;
+        // A name no scope here holds is taken as constant, as the old
+        // side's attribute mode does.
+        if (Lower.tag(vir, o.inst) == .str_ref) continue;
+        return l.reject(f, value, "§3.8: an attribute value must be a constant expression");
+    }
+}
+
 fn items(w: *Walk, f: u32, scope: u32, header: Vir.Body, body: Vir.Body, prefix: []const u8) Error!void {
     const l = w.l;
     const vir = l.virOf(f);
@@ -341,6 +366,18 @@ fn items(w: *Walk, f: u32, scope: u32, header: Vir.Body, body: Vir.Body, prefix:
         .event => _ = try vars.event(l, f, i),
         else => {}, // else: declared above or below
     };
+    // §3.8, judged once the scope's names are bound, for every item Vir
+    // keeps attributes on.
+    for (all) |i| try attrValues(l, f, vir, switch (Lower.tag(vir, i)) {
+        .initial, .always => Lower.payload(vir, Inst.Process, i).attrs,
+        .io => Lower.payload(vir, Inst.Io, i).attrs,
+        .net => Lower.payload(vir, Inst.Net, i).attrs,
+        .variable => Lower.payload(vir, Inst.Variable, i).attrs,
+        .param => Lower.payload(vir, Inst.Param, i).attrs,
+        .instance => Lower.payload(vir, Inst.Instance, i).attrs,
+        else => continue, // else: an item Vir keeps no attributes on
+    });
+    try vpi.itemAttrs(l, f, all);
     for (all) |i| switch (Lower.tag(vir, i)) {
         .initial, .always => {
             try l.scopes.items[scope].procs.append(l.a, .{ .kind = if (Lower.tag(vir, i) == .initial) .initial else .always, .inst = i, .frame = f });
@@ -411,6 +448,7 @@ fn genBlock(w: *Walk, f: u32, scope: u32, b: Inst.Index, index: ?i64, genvars: [
     // §12.4 a conditional arm's block sees the genvars of the iteration around it.
     const inner = try newFrame(l, f, l.frames.items[f].instance, inner_scope, if (index == null) l.frames.items[f].genvars else genvars);
     _ = try l.bind(f, b, .{ .kind = .scope, .slot = inner_scope });
+    try vpi.siteIn(l, f, .frame, b, inner);
     // §12.4.1 the iteration's genvar reads as a localparam integer.
     if (index) |v| {
         const gv = genvars[genvars.len - 1];
@@ -526,6 +564,7 @@ fn place(w: *Walk, f: u32, scope: u32, i: Inst.Index, prefix: []const u8, name: 
     const key: Child = .{ .parent = w.index, .name = try l.zcu.intern_pool.getString(l.a, full) };
     const child = w.children.get(key) orelse return l.refuse("an instance the elaboration did not make");
     w.placed[child] = .{ .scope = scope, .frame = f, .inst = i, .index = index, .lane = lane, .at = at, .name = name };
+    try vpi.siteIn(l, f, .instance, i, child);
 }
 
 /// VAMS §7.2.1 whether a net or port's declarations `decls` make it the

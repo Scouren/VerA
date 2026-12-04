@@ -51,6 +51,11 @@ pub fn split(s: *Sema, b: *Block, r: Inst.Ref, negate: bool, out: *Split) Alloca
     }
     if (linearDdt(b.unit, r, 0)) {
         const t = (try term(s, b, r)) orelse return;
+        // §7.2.1 "the derivative with respect to time of a digital value is
+        // always zero", and a parameter's is too: a `ddt` operand built of
+        // constants, parameters and digital reads (all `arg`s) changes only
+        // between solves, so it has no charge (the old side drops the term).
+        if (solveConst(s, t.b, 0)) return;
         const q = try finishReactive(s, b, t);
         try accumulate(s, b, &out.react, q, negate);
         try out.sites.append(s.arena, .{ .charge = q, .negate = negate, .lte = t.lte });
@@ -68,6 +73,26 @@ pub fn coeffIsConst(s: *const Sema, c: Ref) bool {
 }
 
 // ---- private ----
+
+/// Deepest operand chain `solveConst` follows before it answers no.
+const solve_const_depth_max: u32 = 32;
+
+/// Whether `r` is constant within a solve: a constant, an `arg` (a
+/// parameter, or a §7.3.6.5 digital value the host writes between
+/// solves), or pure arithmetic on such. A probe, a variable, a call
+/// (`$abstime` among them) or a chain past `solve_const_depth_max` is not.
+fn solveConst(s: *const Sema, r: Ref, depth: u32) bool {
+    if (r.toInterned() != null) return true;
+    if (depth >= solve_const_depth_max) return false;
+    const i = r.toIndex().?;
+    const data = s.air.instructions.items(.data)[@backingInt(i)];
+    return switch (s.air.instructions.items(.tag)[@backingInt(i)]) {
+        .arg => true,
+        .fadd, .fsub, .fmul, .fdiv, .iadd, .isub, .imul => solveConst(s, data.bin_op.lhs, depth + 1) and solveConst(s, data.bin_op.rhs, depth + 1),
+        .fneg, .ineg, .if_cast, .fi_cast => solveConst(s, data.un_op, depth + 1),
+        else => false, // else: a probe, a load, a call or an operator moves within a solve
+    };
+}
 
 fn accumulate(s: *Sema, b: *Block, slot: *?Ref, v: Ref, negate: bool) Allocator.Error!void {
     slot.* = if (slot.*) |old|
@@ -139,7 +164,7 @@ fn term(s: *Sema, b: *Block, r: Inst.Ref) Allocator.Error!?Reactive {
             try s.fail(.E0502, b.unit.file, r, "", .{});
             return null;
         }
-        if (args.len > 1) _ = (try @import("op.zig").abstolArg(s, b, .ddt, args[1], r)) orelse return null;
+        if (args.len > 1) _ = (try @import("op.zig").abstolArg(s, b, .ddt, args[1])) orelse return null;
         return .{ .b = try expr.coerce(s, b, try expr.lower(s, b, args[0]), .real), .lte = try @import("op.zig").siteLte(s, b, r) };
     }
     switch (vir.instructions.items(.tag)[@backingInt(i)]) {

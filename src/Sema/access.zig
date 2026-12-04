@@ -174,7 +174,13 @@ pub fn target(s: *Sema, b: *Block, name: []const u8, args: []const Inst.Ref, src
         try s.fail(.E0501, unit.file, src, "`{s}`", .{name});
         return null;
     };
-    if (args.len == 0 or args.len > 2) {
+    // A.8.9 a branch has at most two terminals: the old parser stopped at
+    // the `,` that opens a third.
+    if (args.len > 2) {
+        try s.failRule(.{ .part = .{ .before_arg = 2 } }, .E0207, unit.file, src, "found `,`", .{});
+        return null;
+    }
+    if (args.len == 0) {
         try s.fail(.E0512, unit.file, src, "`{s}` with {d} arguments", .{ name, args.len });
         return null;
     }
@@ -202,7 +208,12 @@ pub fn target(s: *Sema, b: *Block, name: []const u8, args: []const Inst.Ref, src
     const a = accessOn(s, name, global, hi, lo);
     if (!try accessMatches(s, b, name, a, hi, try declaredDiscipline(s, b, args[0]), src)) return null;
     if (args.len == 2 and hi == lo and hi != .ground) {
-        try s.fail(.E0315, unit.file, src, "`{s}` names one signal twice", .{name});
+        const msg = "`{s}({s}, {s})` names one signal twice";
+        const margs = .{ name, nodeName(s, hi), nodeName(s, lo) };
+        if (a == .flow)
+            try s.failRule(.{ .help = try std.fmt.allocPrint(s.arena, "the flow into a port is `{s}(<{s}>)` (5.4.3)", .{ name, nodeName(s, hi) }) }, .E0315, unit.file, src, msg, margs)
+        else
+            try s.fail(.E0315, unit.file, src, msg, margs);
         return null;
     }
     return canonical(a, hi, lo, .unnamed);
@@ -717,7 +728,7 @@ fn accessMatches(s: *Sema, b: *Block, name: []const u8, a: Device.Access, node: 
         try s.fail(.E0501, file, src, "`{s}` is not an access function of `{s}`, which this module declares `{s}`", .{ name, where, dname });
         return false;
     }
-    try s.failRule(.{ .note = try std.fmt.allocPrint(s.arena, "`{s}` is of discipline `{s}`, whose {s} nature declares `access = {s}`", .{ where, dname, half, want }) }, .E0501, file, src, "`{s}` is not an access function of `{s}`", .{ name, where });
+    try s.failRule(.{ .suggest = want, .note = try std.fmt.allocPrint(s.arena, "`{s}` is of discipline `{s}`, whose {s} nature declares `access = {s}`", .{ where, dname, half, want }) }, .E0501, file, src, "`{s}` is not an access function of `{s}`", .{ name, where });
     return false;
 }
 

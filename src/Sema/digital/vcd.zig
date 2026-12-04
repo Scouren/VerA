@@ -94,6 +94,24 @@ pub fn ports(l: *Lower, i: Inst.Index, op: Program.PortsOp, all: []const Inst.Re
             l.reject(l.frame, e, "§18.3.1: a $dumpports scope is a module instance: only modules are allowed, not variables")
         else
             l.reject(l.frame, e, "§18.3.1: a $dumpports scope is a module instance");
+        // §18.3.1 "Specifying the same file_pathname multiple times is not
+        // allowed": a literal name is judged here, before any process runs
+        // (lib/sim/digital's `evcd.check`); a computed one when it runs.
+        if (e.toIndex()) |ei| if (Lower.tag(l.virOf(l.frame), ei) == .str) {
+            const vir = l.virOf(l.frame);
+            const sd = vir.instructions.items(.data)[@backingInt(ei)].str;
+            const name = vir.string_bytes[@backingInt(sd.start)..][0..sd.len];
+            const sc = l.frames.items[l.frame].scope;
+            const again = for (l.dumpports_files.items) |seen| {
+                if (!std.mem.eql(u8, seen.name, name)) continue;
+                // The same call lowered again (a task that can suspend is
+                // inlined at each enable, sub.zig): one call; the run
+                // refuses a second execution.
+                if (seen.scope == sc and seen.call == i) break true;
+                return l.rejectArg(l.frame, i, k, "§18.3.1: the same file_pathname shall not be given to two $dumpports calls");
+            } else false;
+            if (!again) try l.dumpports_files.append(l.a, .{ .name = name, .scope = sc, .call = i });
+        };
         // evcd.zig:231 (28:19): a run-time E1100 blames the file name
         // argument, not the call.
         l.b.setSite(l.argSite(l.frame, i, k));

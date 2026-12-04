@@ -11,6 +11,7 @@
 //! - `pub const Inertial = struct`
 //! - `pub fn continuous(s: *State, a: Allocator, at: u32, pc: u32) Error!void`
 //! - `pub fn resolve(s: *State, a: Allocator, net: u32) Error!void`
+//! - `pub fn putUdp(s: *State, a: Allocator, at: u32, bit: Bit) Error!void`
 //! - `pub fn drive(s: *State, a: Allocator, at: u32) Error!void`
 //! - `pub fn netUpdate(s: *State, net: u32) Error!void`
 //! - `pub fn decay(s: *State, a: Allocator, net: u32) Error!void`
@@ -291,6 +292,24 @@ pub fn tranSwitch(s: *State, a: Allocator, at: u32) Error!void {
     try resolve(s, a, s.p.trans[at].b);
 }
 
+/// IEEE 1364-2005 §27.32 / VAMS §12.30: "Sequential UDPs shall be set to
+/// the indicated value with no delay regardless of any delay on the
+/// primitive instance." Driver `at` (a sequential UDP's) takes `bit` as its
+/// state and output now; a transition in flight is cancelled and the net
+/// re-resolves (old `lib/sim/digital/vpi.zig` `vpiPutUdp`).
+pub fn putUdp(s: *State, a: Allocator, at: u32, bit: Bit) Error!void {
+    const d = s.p.drivers[at];
+    const u = d.source.udp;
+    s.udp_state[at] = bit;
+    s.udp_started[at] = true;
+    const st = &s.drv_trans[at];
+    if (st.in_flight) |h| try s.cancel(h);
+    st.in_flight = null;
+    logic.setBit(current(s, at), u.out_bit orelse 0, bit);
+    s.drv_or_z[at] = false;
+    try resolve(s, a, d.net);
+}
+
 /// A delayed driver's transition lands (`.drive`).
 pub fn drive(s: *State, a: Allocator, at: u32) Error!void {
     const st = &s.drv_trans[at];
@@ -493,7 +512,7 @@ fn pulse(s: *State, net: u32, td: Timed, resolved: Literal) Error!bool {
         if (!n.showcancelled) return false;
         try s.cancel(st.in_flight.?);
         st.in_flight = null;
-        if (n.ondetect) try s.store(n.slot, xs) else try s.schedulePut(n.slot, xs, trailing - now);
+        if (n.ondetect) try s.store(n.slot, xs) else _ = try s.schedulePut(n.slot, xs, trailing - now);
         try land(s, net, resolved, leading);
         return true;
     }
@@ -503,11 +522,11 @@ fn pulse(s: *State, net: u32, td: Timed, resolved: Literal) Error!bool {
     st.in_flight = null;
     if (width >= td.err) {
         const target: Literal = .{ .width = resolved.width, .signed = false, .sized = true, .planes = st.target };
-        try s.schedulePut(n.slot, target, leading - now);
+        _ = try s.schedulePut(n.slot, target, leading - now);
     } else if (n.ondetect) {
         try s.store(n.slot, xs);
     } else {
-        try s.schedulePut(n.slot, xs, leading - now);
+        _ = try s.schedulePut(n.slot, xs, leading - now);
     }
     try land(s, net, resolved, trailing);
     return true;

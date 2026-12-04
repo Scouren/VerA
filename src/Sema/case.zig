@@ -32,12 +32,14 @@ pub fn lower(s: *Sema, b: *Block, x: Inst.Case) Allocator.Error!void {
     const four = try @import("case_eq.zig").fourState(s, b, x.operand);
     const arms = vir.list(Inst.Arm, x.arms);
     var default: ?Inst.Arm = null;
+    var defaults: u32 = 0;
     for (arms) |a| if (a.flags.default) {
-        // §5.8.3 "use of multiple default statements in one case statement
-        // shall be illegal".
-        if (default != null) try s.fail(.E0427, b.unit.file, .none, "", .{});
+        defaults += 1;
         default = a;
     };
+    // §5.8.3 "use of multiple default statements in one case statement
+    // shall be illegal".
+    if (defaults > 1) try s.fail(.E0427, b.unit.file, .none, "{d} `default` arms", .{defaults});
     const planes: Planes = four orelse .{ .value = if (subject.ty == .real) subject.ref else try expr.coerce(s, b, subject, .integer), .unknown = .fromIntern(.zero) };
     try caseFrom(s, b, subject, .{ .planes = planes, .four = four != null }, arms, default, 0, x.flags.kind);
 }

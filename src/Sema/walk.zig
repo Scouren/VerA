@@ -549,14 +549,19 @@ fn instance(w: *Walk, env: *Env, index: Instance.Index, file: Zcu.File.Index, i:
     const vir = env.vir;
     const in = payloadOf(vir, Inst.Instance, i);
     if (in.flags.kind != .module) return;
-    const target = try ip.getString(s.gpa, vir.string(in.target));
+    const written = try ip.getString(s.gpa, vir.string(in.target));
+    // E.2.1 a netlist card names a user module regardless of case.
+    const target = if (w.zcu.modules.get(written) == null and netlist.inNetlist(w.zcu, index) and !try paramset.hasParamset(s, written))
+        netlist.userModuleNamed(s, vir.string(in.target)) orelse written
+    else
+        written;
     if (w.zcu.modules.get(target)) |d| if (w.zcu.declRow(d).kind == .primitive) {
         // A.5.4: a named UDP instance parses as a module instance, so its
         // `#( … )` is A.2.2.3's `delay2`: at most two values, in order.
         const params = vir.list(Inst.Arg, in.params);
         // §2.6.2: a scale factor is a real literal's, and a digital delay
         // is no real.
-        if (in.flags.scaled) try s.failRule(.{ .part = .scaled }, .E0247, file, i.toRef(), "a scaled literal in `{s}`'s UDP delay", .{vir.string(in.target)});
+        if (in.flags.scaled) try s.failRule(.{ .part = if (s.config.ieee1364) .scaled_point else .scaled }, .E0247, file, i.toRef(), "a scaled literal in `{s}`'s UDP delay", .{vir.string(in.target)});
         if (params.len > 2 or (params.len != 0 and params[0].name != .empty))
             try s.failRule(.{ .rule = .udp_delay }, .E0239, file, i.toRef(), "`{s} #(…) {s}`: {d} value(s)", .{ vir.string(in.target), vir.string(in.name), params.len })
         else if (!s.config.ieee1364)
@@ -568,9 +573,15 @@ fn instance(w: *Walk, env: *Env, index: Instance.Index, file: Zcu.File.Index, i:
     };
     try w.prefixes.put(s.arena, i, prefix);
     const start: u32 = @intCast(w.givens.items.len);
+    const picks = try paramset.hasParamset(s, target);
     for (vir.list(Inst.Arg, in.params)) |a| {
         // An empty `.name()` keeps the default but still names a parameter.
+        // §6.4.2 a paramset selects at elaboration: a value it is given is
+        // a §3.4 shape (a card that sets a parameter the value reads is a
+        // compile-time value).
+        env.shaping += @intFromBool(picks);
         const v = if (a.value.len == 0) InternPool.Index.none else try env.bodyValue(a.value);
+        env.shaping -= @intFromBool(picks);
         // §6.3 an override is a constant expression (E0363); §6.6.2 a name
         // out of scope here is no name (E0314).
         if (!s.config.ieee1364) {

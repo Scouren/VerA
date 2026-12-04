@@ -207,6 +207,29 @@ test "--display and --jac-f32 reach the device text" {
     }
 }
 
+test "--emit-verilog: an RC's delay is tau·ln2, and a non-finite charge is refused by node" {
+    // Oracle: tests/beh_verilog/rc_charge.va's hand derivation (R = 1k,
+    // c = 1p: tau = R·c = 1 ns, each edge ln2 ns), the pinned lines of
+    // build/external.zig; under c = inf the charge at 0 V is NaN.
+    const src = "`include \"disciplines.vams\"\nmodule rc(a, y, vdd, vss); inout a, y, vdd, vss; electrical a, y, vdd, vss;\n" ++
+        "  parameter real c = 1p;\n  analog I(y, vss) <+ (V(y, vss) - V(a, vss)) / 1k + ddt(c * V(y, vss));\nendmodule\n";
+    for ([_]struct { []const Compilation.Config.Override, u8, []const u8 }{
+        .{ &.{}, 0, "parameter real vera_fall_y = 0.693147; // ns" },
+        .{ &.{.{ .name = "c", .text = "inf", .value = std.math.inf(f64) }}, 1, "--emit-verilog: node `y`: its delay is not finite" },
+    }) |r| {
+        const overrides, const status, const want = r;
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        var paths: std.heap.ArenaAllocator = .init(std.testing.allocator);
+        defer paths.deinit();
+        const comp = try compileText(paths.allocator(), &tmp, "rc.va", src, .{ .target = .verilog, .overrides = overrides, .verilog = .{ .digital_pins = "a,y" } });
+        defer comp.destroy();
+        try std.testing.expectEqual(status, comp.outputs.status);
+        const text = if (status == 0) comp.outputs.out.items else comp.outputs.err.items;
+        try std.testing.expect(std.mem.find(u8, text, want) != null);
+    }
+}
+
 test "§7.4.4 a testbench's `//! discipline-resolution detail` reaches Sema's option" {
     // Oracle: the old spine's rule (src/Compilation.zig `compile`): the
     // directive sets detail; without it the command line's mode stands.
@@ -285,10 +308,10 @@ test "a backend that is not built is named, with not_built_status" {
     defer tmp.cleanup();
     var paths: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer paths.deinit();
-    const comp = try compileText(paths.allocator(), &tmp, "res.va", resistor, .{ .target = .verilog });
+    const comp = try compileText(paths.allocator(), &tmp, "inv.v", "module inv(input a, output y); assign y = ~a; endmodule\n", .{ .target = .osdi });
     defer comp.destroy();
     try std.testing.expectEqual(Compilation.not_built_status, comp.outputs.status);
-    try std.testing.expectEqual(Compilation.Backend.verilog, comp.outputs.not_built.?);
+    try std.testing.expectEqual(Compilation.Backend.digital_device, comp.outputs.not_built.?);
     try std.testing.expect(std.mem.find(u8, comp.outputs.err.items, "not built") != null);
 }
 
@@ -434,6 +457,117 @@ test "W0650's culprit inside an idt names its parameter, not a computed expressi
     const lbls = errors.labels(found.?);
     const body = if (m.point != .none) errors.string(m.point) else errors.string(lbls[0].text);
     try std.testing.expect(std.mem.indexOf(u8, body, "an expression of parameter `c`") != null);
+}
+
+/// The W0650 of `body` in a two-terminal module with `decls`: its label (or
+/// point) text and the source line its label stands on.
+fn w0650Of(arena: std.mem.Allocator, decls: []const u8, body: []const u8) !struct { text: []const u8, line: []const u8 } {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const src = try std.fmt.allocPrint(arena, "`include \"disciplines.vams\"\nmodule m(p, n); inout p, n; electrical p, n;\n{s}\n  analog begin\n{s}\n  end\nendmodule\n", .{ decls, body });
+    const comp = try compileText(arena, &tmp, "m.va", src, .{ .target = .zig });
+    defer comp.destroy();
+    var errors = try comp.getAllErrors();
+    defer errors.deinit(std.testing.allocator);
+    const i = for (errors.messages()) |i| {
+        if (errors.message(i).tag.code == .W0650) break i;
+    } else return error.TestExpectedW0650;
+    const m = errors.message(i);
+    const lbls = errors.labels(i);
+    const text = try arena.dupe(u8, if (m.point != .none) errors.string(m.point) else errors.string(lbls[0].text));
+    if (lbls.len == 0) return .{ .text = text, .line = "" };
+    const at = lbls[0].loc.start;
+    const from = if (std.mem.lastIndexOfScalar(u8, src[0..at], '\n')) |k| k + 1 else 0;
+    const to = std.mem.indexOfScalarPos(u8, src, at, '\n') orelse src.len;
+    return .{ .text = text, .line = src[from..to] };
+}
+
+test "W0650 names the parameter behind a variable" {
+    // Oracle: the old `src/prove/message.zig` `unboundedLeaf` walks SSA, so a
+    // variable is its value: `an expression of parameter `r``
+    // (annex_a_syntax/expressions.va, comp.xfail, Z2).
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const w = try w0650Of(arena.allocator(), "parameter real r = 1.0; real v;", "    v = V(p, n) / r;\n    I(p, n) <+ v;");
+    try std.testing.expect(std.mem.indexOf(u8, w.text, "an expression of parameter `r`") != null);
+    // Two writes under a branch are the old IR's phi: the search stops.
+    const phi = try w0650Of(arena.allocator(), "parameter real r = 1.0; real v;", "    if (V(p, n) > 0.0) v = V(p, n) / r; else v = 1.0 / r;\n    I(p, n) <+ v;");
+    try std.testing.expect(std.mem.indexOf(u8, phi.text, "a computed expression") != null);
+}
+
+test "W0650 points at the contribution, not at the condition around it" {
+    // Oracle: the old `src/prove/verdict.zig` `firstNotFinite` pops the
+    // unit's own value first (spice/primitive_ipulse.va: old labels the `<+`).
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    // `tanh` is bounded, so the unit's value is finite and the culprit is a
+    // member: its operand `V(p, n) / r2` is popped before the condition.
+    const w = try w0650Of(arena.allocator(), "parameter real r = 1.0; parameter real r2 = 1.0;", "    if (V(p, n) / r > 0.0)\n      I(p, n) <+ tanh(V(p, n) / r2);");
+    try std.testing.expect(std.mem.indexOf(u8, w.line, "<+") != null);
+}
+
+test "C2 a vera_timepoint statement reading the iterate is E0531 at the statement" {
+    // Oracle: the old `prepare.reportTimepoints` (E0531, label "this value
+    // can change between iterations"); reject_vera_timepoint_reads_iterate.va
+    // and its legal neighbour vera_timepoint_cache.va (a value of the
+    // timepoint, `$abstime` and a timer's counter, is no iterate).
+    const gpa = std.testing.allocator;
+    const cases = [_]struct { body: []const u8, rejected: bool }{
+        .{ .body = "    if (V(p) > 0.0) y = 1.0; else y = 2.0;\n    (* vera_timepoint *) w = y * 2.0;", .rejected = true },
+        .{ .body = "    (* vera_timepoint *) begin w = 10.0 * k + $abstime; y = 2.0 * w; end\n    @(timer(0, 1.0)) k = k + 1;", .rejected = false },
+    };
+    for (cases) |c| {
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        var paths: std.heap.ArenaAllocator = .init(gpa);
+        defer paths.deinit();
+        const src = try std.fmt.allocPrint(paths.allocator(), "`include \"disciplines.vams\"\nmodule m(p, n); inout p, n; electrical p, n; real w, y; integer k;\n  analog begin\n{s}\n    I(p, n) <+ V(p, n) / 1k + 1u * w;\n  end\nendmodule\n", .{c.body});
+        const comp = try compileText(paths.allocator(), &tmp, "m.va", src, .{ .target = .zig });
+        defer comp.destroy();
+        var errors = try comp.getAllErrors();
+        defer errors.deinit(gpa);
+        var n: u32 = 0;
+        for (errors.messages()) |i| {
+            const m = errors.message(i);
+            if (m.tag.code != .E0531) continue;
+            n += 1;
+            try std.testing.expect(!m.loc.isNone());
+            try std.testing.expectEqual(@as(usize, 1), errors.labels(i).len);
+        }
+        try std.testing.expectEqual(@as(u32, @intFromBool(c.rejected)), n);
+    }
+}
+
+test "T3 E0514 under a run-time condition carries the old help line" {
+    // Oracle: the old `src/analog` builder's `b.help` on E0514
+    // (operator_in_conditional.va's line: `= help: hoist `transition(...)`
+    // onto the spine and make only its USE conditional`).
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var paths: std.heap.ArenaAllocator = .init(gpa);
+    defer paths.deinit();
+    const src =
+        \\`include "disciplines.vams"
+        \\module m(p, n); inout p, n; electrical p, n; real x;
+        \\  analog begin
+        \\    if (V(p, n) > 0.0) x = transition(V(p, n), 0, 1n);
+        \\    I(p, n) <+ x;
+        \\  end
+        \\endmodule
+        \\
+    ;
+    const comp = try compileText(paths.allocator(), &tmp, "m.va", src, .{ .target = .lint });
+    defer comp.destroy();
+    var errors = try comp.getAllErrors();
+    defer errors.deinit(gpa);
+    const i = for (errors.messages()) |i| {
+        if (errors.message(i).tag.code == .E0514) break i;
+    } else return error.TestExpectedE0514;
+    const found = for (errors.notes(i)) |n| {
+        if (n.kind == .help and std.mem.eql(u8, errors.string(n.text), "hoist `transition(...)` onto the spine and make only its USE conditional")) break true;
+    } else false;
+    try std.testing.expect(found);
 }
 
 test "a call's modelled range lets its root rate .optimized" {

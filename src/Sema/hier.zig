@@ -71,7 +71,7 @@ pub fn resolve(s: *Sema, b: *Block, r: Inst.Ref, src: Inst.Ref) Allocator.Error!
         }
         return hit;
     }
-    try s.fail(.E0901, unit.file, src, "`{s}` names nothing in the elaborated design", .{try std.mem.join(s.arena, ".", parts.items)});
+    try s.failRule(.{ .part = .first }, .E0901, unit.file, src, "`{s}` names nothing in the elaborated design", .{try std.mem.join(s.arena, ".", parts.items)});
     return null;
 }
 
@@ -260,7 +260,7 @@ fn natureAttr(s: *Sema, b: *Block, parts: []const []const u8, src: Inst.Ref) All
     const attr = parts[2];
     // "shall not be used for the access, ddt_nature, or idt_nature attributes".
     for ([_][]const u8{ "access", "ddt_nature", "idt_nature" }) |banned| if (std.mem.eql(u8, attr, banned)) {
-        try s.fail(.E0359, b.unit.file, src, "`{s}`", .{attr});
+        try s.failRule(.{ .part = .first, .note = "§5.5.3: \"This syntax shall not be used for the access, ddt_nature, or idt_nature attributes of a nature, nor any other attribute whose value is not a constant expression\"" }, .E0359, b.unit.file, src, "`{s}`", .{attr});
         return null;
     };
     // §7.2.4 a net reads its own module's discipline (declared or resolved),

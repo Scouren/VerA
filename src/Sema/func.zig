@@ -42,7 +42,7 @@ pub fn call(s: *Sema, b: *Block, f: Inst.Index, pre: []const Value, args: []cons
         try s.fail(.E0510, file, src, "`{s}`", .{name});
         return expr.poison;
     };
-    if (!fd.flags.analog) try s.fail(.E0436, file, src, "`{s}`", .{name});
+    if (!fd.flags.analog) try s.fail(.E0436, file, f.toRef(), "`{s}`", .{name});
     const formals = vir.body(fd.formals);
     if (formals.len != pre.len + args.len) {
         try s.fail(.E0511, file, src, "`{s}()` takes {d}, got {d}", .{ name, formals.len, pre.len + args.len });
@@ -147,7 +147,7 @@ pub fn checkRecursion(s: *Sema, unit: *const Sema.Unit) Allocator.Error!void {
             const k = std.mem.findScalar(Inst.Index, fns.items, g) orelse continue;
             for (edges[k].items) |h| {
                 if (h == f) {
-                    try s.fail(.E0510, unit.file, f.toRef(), "`{s}` calls itself", .{vir.string(fd.name)});
+                    try s.fail(.E0510, unit.file, f.toRef(), "`{s}`", .{vir.string(fd.name)});
                     break :walk;
                 }
                 if ((try seen.getOrPut(s.arena, h)).found_existing) continue;

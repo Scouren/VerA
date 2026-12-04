@@ -44,6 +44,7 @@ pub fn generate(gpa: Allocator, in: codegen.Input, options: codegen.Options) All
         error.OutOfMemory => return error.OutOfMemory,
         error.CodegenFail => return .{ .fail = .{ .msg = try gpa.dupe(u8, dg.failure.?), .code = dg.failure_code, .inst = dg.failure_inst } },
     };
+    if (options.facts) |x| x.shared_noise = @import("zig/noise.zig").sharesGenerator(dg.noise_rows);
     const text = try out.toOwnedSlice();
     assert(text.len != 0);
     return .{ .ok = .{ .text = text } };
@@ -59,4 +60,5 @@ test {
     _ = say;
     _ = @import("zig/calls.zig");
     _ = @import("zig/host.zig");
+    _ = @import("zig/vpi.zig");
 }

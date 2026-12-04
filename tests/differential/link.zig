@@ -11,7 +11,12 @@
 //! new library's bytes are equal at 1 and N jobs (a Debug one's DWARF names
 //! its own work directory). A case that disagrees passes
 //! only when a line of `link.xfail` names it, and a listed case that agrees
-//! fails the run (an unexpected pass).
+//! fails the run (an unexpected pass). A line of `link.rulings` names a case
+//! where the old side is wrong: the old build fails, and the new one holds
+//! only when its tiebreak does (`osdiTiebreak`: the split library loads and
+//! its OSDI descriptor's checksum equals the whole, all-LLVM build's, the
+//! `--emit-so` of that device under `osdi_dyn`); a ruled case that agrees,
+//! or whose new side fails too, fails the run.
 //! Cites: §8.3's device-side ABI; OSDI 0.4 (`lib/osdi_dyn.zig`'s exports).
 //!
 //! Contents: none public; tests only.
@@ -25,6 +30,7 @@ const zigbuild = @import("zigbuild");
 const DynLib = @import("dynlib").DynLib;
 const options = @import("rewrite_options");
 const repo_env = @import("repo_env");
+const osdi = @import("osdi_abi");
 
 /// The parallel job count, against 1. Each child holds a whole device's
 /// analysis; the machine is shared.
@@ -200,6 +206,61 @@ fn compare(arena: Allocator, c: Case, old: Outcome, new: [2]Outcome, old_path: ?
     }
 }
 
+/// A ruled case's tiebreak: the new split build succeeded at 1 and N jobs,
+/// its library loads, and its OSDI descriptor's checksum (`osdiChecksum`)
+/// equals that of the same device built whole (`link.File` `.whole`, no cold
+/// piece: `--emit-so` under `osdi_dyn`) into `work`. Null when it holds,
+/// else why not.
+fn osdiTiebreak(gpa: Allocator, io: Io, c: Case, mods: []const link.Module, device: link.Output, name: []const u8, work: []const u8, new: [2]Outcome, split_path: ?[]const u8) !?[]const u8 {
+    if (c.dyn != .osdi) return "not an OSDI case";
+    for (new) |n| if (n != .ok) return "the new side fails too";
+    var slot: [1]link.Server = undefined;
+    var q: link.Queue = .init(&slot);
+    const f: link.File = .{ .kind = .osdi, .work_dir = work, .name = name, .optimize = c.optimize, .backend = c.backend, .modules = mods, .split = .whole };
+    var r = try f.flush(gpa, io, &q, device, 1);
+    defer r.deinit(gpa);
+    if (r != .ok) return "the whole build fails";
+    const whole = (try osdiChecksum(r.ok)) orelse return "the whole library has no OSDI descriptor";
+    const split = (try osdiChecksum(split_path.?)) orelse return "the split library has no OSDI descriptor";
+    if (whole != split) return "the split library's OSDI checksum differs from the whole build's";
+    return null;
+}
+
+/// A hash of what an OSDI host reads off the library at `path`'s first
+/// descriptor before it calls anything: its name, node and Jacobian
+/// tables, parameter names and kinds, noise sources and sizes. Null when
+/// the library exports none; fails when it does not load.
+fn osdiChecksum(path: []const u8) !?u64 {
+    var lib = try DynLib.open(path);
+    defer lib.close();
+    const n = (lib.lookup(*const u32, "OSDI_NUM_DESCRIPTORS") orelse return null).*;
+    if (n == 0) return null;
+    const d = lib.lookup(*const osdi.Descriptor, "OSDI_DESCRIPTORS") orelse return null;
+    var h: std.hash.Wyhash = .init(0);
+    const str = struct {
+        fn add(hh: *std.hash.Wyhash, s: osdi.Str) void {
+            hh.update(if (s) |p| std.mem.span(p) else "");
+            hh.update("\x00");
+        }
+    }.add;
+    str(&h, d.name);
+    h.update(std.mem.asBytes(&[_]u32{ d.num_nodes, d.num_terminals, d.num_jacobian_entries, d.num_collapsible, d.num_noise_src, d.num_params, d.num_instance_params, d.num_opvars, d.num_states, d.instance_size, d.model_size }));
+    for (d.nodes[0..d.num_nodes]) |node| {
+        str(&h, node.name);
+        h.update(std.mem.asBytes(&[_]u32{ node.resist_residual_off, node.react_residual_off, @intFromBool(node.is_flow) }));
+    }
+    for (d.jacobian_entries[0..d.num_jacobian_entries]) |e| h.update(std.mem.asBytes(&e));
+    for (d.param_opvar[0 .. d.num_params + d.num_opvars]) |p| {
+        for (p.name[0 .. p.num_alias + 1]) |s| str(&h, s);
+        h.update(std.mem.asBytes(&[_]u32{ p.flags, p.len }));
+    }
+    if (d.noise_sources) |ns| for (ns[0..d.num_noise_src]) |s| {
+        str(&h, s.name);
+        h.update(std.mem.asBytes(&s.nodes));
+    };
+    return h.final();
+}
+
 /// An ELF symbol's `st_info`: binding in the high nibble, type in the low.
 fn info(bind: u8, kind: u8) u8 {
     return bind << 4 | kind;
@@ -283,6 +344,7 @@ test "diff-link: link agrees with zigbuild on every case" {
     defer tmp.cleanup();
     const base = try arena.print(".zig-cache/tmp/{s}", .{tmp.sub_path});
     const allowed = try parseXfail(arena, @embedFile("link.xfail"));
+    const ruled = try parseXfail(arena, @embedFile("link.rulings"));
 
     var slots: [jobs_n]link.Server = undefined;
     var differ: u32 = 0;
@@ -351,6 +413,16 @@ test "diff-link: link agrees with zigbuild on every case" {
             });
         }
         const why = try compare(arena, c, old, new, old_path, paths[1]);
+        if (for (ruled) |*a| {
+            if (std.mem.eql(u8, a.id, c.id)) break a;
+        } else null) |_| {
+            const miss: ?[]const u8 = if (why == null) "it agrees: the ruling settles nothing" else if (old != .failed) "the old side builds" else try osdiTiebreak(gpa, io, c, mods, device, name, try arena.print("{s}/whole{d}", .{ base, i }), new, paths[1]);
+            if (miss) |m| {
+                std.debug.print("diff-link: {s}: the link.rulings ruling does not hold: {s}\n", .{ c.id, m });
+                differ += 1;
+            } else std.debug.print("diff-link: {s}: ruled (link.rulings): the old side fails, the new library's OSDI checksum is the whole build's\n", .{c.id});
+            continue;
+        }
         const listed = for (allowed) |*a| {
             if (std.mem.eql(u8, a.id, c.id)) break a;
         } else null;

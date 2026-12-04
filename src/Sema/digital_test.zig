@@ -204,6 +204,34 @@ fn slotNamed(lowered: *const digital.Lowered, name: []const u8) !u32 {
 /// `src` through the IEEE 1364 route (one root, no analog half), to a
 /// successful `Lowered` (dlower.md T3's `pc_sites`/`Check.name` tests): a
 /// refusal or an elaboration error fails the test with its reason.
+fn lowerSource1364With(a: std.mem.Allocator, src: []const u8, options: digital.Options) !digital.Lowered {
+    var pp: vams.Preprocessor = .init(a, .{ .std_defs = false });
+    try pp.addUnit("ieee1364.v", src);
+    while (try pp.run()) |_| return error.UnexpectedInclude;
+    const out = try a.create(vams.Preprocessor.Output);
+    out.* = pp.output();
+    try std.testing.expect(!out.failed);
+    const text = try a.dupeSentinel(u8, out.text, 0);
+    const tree = try a.create(vams.Ast);
+    tree.* = try vams.Ast.parse(a, text, .{ .discrete = true });
+    try std.testing.expectEqual(@as(usize, 0), tree.errors.len);
+    const vir = try vams.AstGen.generate(a, tree, .{ .directives = out.directives, .ieee1364 = true });
+    var zcu: Zcu = try .init(a);
+    _ = try zcu.addFile("ieee1364.v", vir, 0);
+    try Sema.elaborate(&zcu, .{ .roots = .all, .ieee1364 = true });
+    for (zcu.failed.items(.code)) |code| if (@tagName(code)[0] == 'E') {
+        std.debug.print("elaboration refuses it: {t}\n", .{code});
+        return error.TestUnexpectedResult;
+    };
+    var why: digital.Why = .{};
+    var o = options;
+    o.sources = &.{.{ .tree = tree, .pp = out }};
+    return digital.lower(a, &zcu, o, &why) catch |e| {
+        std.debug.print("lowering {t}: {s} (at {d})\n", .{ e, why.text, why.at });
+        return error.TestUnexpectedResult;
+    };
+}
+
 fn lowerSource1364(a: std.mem.Allocator, src: []const u8) !digital.Lowered {
     var pp: vams.Preprocessor = .init(a, .{ .std_defs = false });
     try pp.addUnit("ieee1364.v", src);
@@ -841,6 +869,113 @@ test "§9.22.5 driver_update fires on every assignment of a port's reg, a change
     try std.testing.expectEqualStrings("1\n2\n2\n3\n", try transcript(a, &lowered.program));
 }
 
+test "§9.22.5 a driver_update waiter reads the driver's new state, not the one before the update (receiver_value_set_by_connectmodule.va)" {
+    // Oracle: VAMS §9.22.5 "an update is defined as the addition of a new
+    // pending value to the driver" and §9.22.3 `$driver_state` is "the
+    // current state of the driver": with no delay the new value is current
+    // when the waiter runs. o = 1 at 10 gives out = 0; o = 0 at 30, out = 1.
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const lowered = try lowerSource(a, prelude ++
+        \\connectmodule c2e(d, a);
+        \\  input d; output a; ddiscrete d; electrical a;
+        \\  reg out; assign d = out;
+        \\  initial out = 1'b1;
+        \\  always @(driver_update d) out = ($driver_state(d, 0) === 1'b1) ? 1'b0 : 1'b1;
+        \\  analog V(a) <+ 0.0;
+        \\endmodule
+        \\module drv(o); output o; ddiscrete o; reg o;
+        \\  initial begin #10 o = 1'b1; #20 o = 1'b0; end
+        \\endmodule
+        \\module ear(i); input i; ddiscrete i;
+        \\  initial begin #5 $display("%b", i); #15 $display("%b", i); #20 $display("%b", i); end
+        \\endmodule
+        \\module top; electrical n; drv dr(.o(n)); ear e(.i(n)); endmodule
+        \\connectrules r; connect c2e merged inout ddiscrete, inout electrical; endconnectrules
+        \\
+    , true);
+    try std.testing.expectEqualStrings("1\n0\n1\n", try transcript(a, &lowered.program));
+}
+
+test "§8.4.3.2/§17.1.3 a $monitor of V() reports at an analog-only solution (monitor_at_analog_only_solutions.va), through std_sim.mixed.run" {
+    // Oracle: a fake solver whose V(vo) is 2 V per ns of the solved time, by
+    // construction; no digital event after time 0, so only the analog
+    // solutions at 1 and 2 ns move what the monitor reads (VAMS §8.4.3.2
+    // "accept at wake-up time", IEEE 1364-2005 §17.1.3 "whenever ... changes").
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const lowered = try lowerSource(a, prelude ++
+        \\`timescale 1ns/1ns
+        \\module m(vo); inout vo; electrical vo;
+        \\  initial $monitor("t=%0t v=%g", $realtime, V(vo));
+        \\  analog V(vo) <+ 0.0;
+        \\endmodule
+        \\
+    , true);
+    const Fake = struct {
+        t: f64 = 0,
+        pub fn setInputs(_: *@This(), _: *std_sim.State, _: u64) !void {}
+        pub fn snapshot(_: *@This(), _: *std_sim.State) !void {}
+        pub fn latch(_: *@This()) !void {}
+        pub fn solveAt(f: *@This(), t: f64, _: f64, _: bool, _: bool) !void {
+            f.t = t;
+        }
+        pub fn finish(_: *@This()) !void {}
+        pub fn probe(f: *@This(), _: ?f64, _: []const u8, _: ?[]const u8) !f64 {
+            return @round(f.t * 2e9);
+        }
+    };
+    var out: std.Io.Writer.Allocating = .init(a);
+    var st: std_sim.State = try .init(a, &lowered.program, &out.writer);
+    var f: Fake = .{};
+    try std_sim.mixed.run(Fake, &f, &st, .{ .times = &.{ 0, 1e-9, 2e-9 }, .tick = 1e-9 });
+    try std.testing.expectEqualStrings("t=0 v=0\nt=1 v=2\nt=2 v=4\n", out.written());
+}
+
+test "§8.5.1 a $monitor of V() reports the re-solve a D2A event causes in its own tick (monitor_after_macro_process.va), through std_sim.mixed.run" {
+    // Oracle: a fake solver whose V(vo) is 7 V while `q` is 1, by
+    // construction: `#4 q = 1` re-solves at 4 ns in region 3b, which
+    // precedes the monitor region, so the report is at 4, not at the next
+    // analog point (6).
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const lowered = try lowerSource(a, prelude ++
+        \\`timescale 1ns/1ns
+        \\module m(vo); inout vo; electrical vo; reg q;
+        \\  initial begin q = 1'b0; $monitor("t=%0t v=%g", $realtime, V(vo)); #4 q = 1'b1; end
+        \\  analog V(vo) <+ (q ? 7.0 : 0.0);
+        \\endmodule
+        \\
+    , true);
+    const Fake = struct {
+        q: u32,
+        in: bool = false,
+        v: f64 = 0,
+        pub fn setInputs(f: *@This(), dig: *std_sim.State, _: u64) !void {
+            f.in = dig.v[dig.p.slots.items(.word)[f.q]] & 1 == 1;
+        }
+        pub fn snapshot(_: *@This(), _: *std_sim.State) !void {}
+        pub fn latch(_: *@This()) !void {}
+        pub fn solveAt(f: *@This(), _: f64, _: f64, _: bool, _: bool) !void {
+            f.v = if (f.in) 7 else 0;
+        }
+        pub fn finish(_: *@This()) !void {}
+        pub fn probe(f: *@This(), _: ?f64, _: []const u8, _: ?[]const u8) !f64 {
+            return f.v;
+        }
+    };
+    var out: std.Io.Writer.Allocating = .init(a);
+    var st: std_sim.State = try .init(a, &lowered.program, &out.writer);
+    const q = try slotNamed(&lowered, "q");
+    try std_sim.analog.watchAnalog(&st, q);
+    var f: Fake = .{ .q = q };
+    try std_sim.mixed.run(Fake, &f, &st, .{ .times = &.{ 0, 2e-9, 4e-9, 6e-9 }, .tick = 1e-9 });
+    try std.testing.expectEqualStrings("t=0 v=0\nt=4 v=7\n", out.written());
+}
+
 test "§12.3.2/§12.3.3 the root's ports for a device host: list-of-ports order, direction, slot, type, range and kind; top_at at `module`" {
     var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena_state.deinit();
@@ -1083,6 +1218,201 @@ test "§18.3.1 a $dumpports scope named twice is rejected (dumpports_duplicate_s
     try std.testing.expect(std.mem.indexOf(u8, why.text, "unique") != null);
 }
 
+/// `src` run straight through (the oracle, never saved) and run again one
+/// event tick at a time, saved, checked against `snapshot.bound` and
+/// loaded after every tick: the two transcripts must be equal.
+fn snapshotRun(src: []const u8) !void {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    errdefer std.debug.print("snapshotRun failed on:\n{s}\n", .{src});
+    const lowered = try lowerSource1364(a, src);
+    const p = &lowered.program;
+    const cap = try std_sim.snapshot.bound(std.testing.allocator, p);
+    var want: std.Io.Writer.Allocating = .init(a);
+    var straight: std_sim.State = try .init(a, p, &want.writer);
+    try std_sim.Interp.run(&straight);
+    var got: std.Io.Writer.Allocating = .init(a);
+    var s: std_sim.State = try .init(a, p, &got.writer);
+    var bytes: std.Io.Writer.Allocating = .init(a);
+    var ticks: u32 = 0;
+    while (s.scheduler.peekTime()) |k| : (ticks += 1) {
+        try std.testing.expect(ticks < 10_000);
+        _ = try std_sim.Interp.runUntil(&s, k);
+        if (s.scheduler.phase == .stopped) break;
+        bytes.clearRetainingCapacity();
+        try std_sim.snapshot.save(&s, &bytes.writer);
+        try std.testing.expect(bytes.written().len <= cap);
+        s = try std_sim.snapshot.load(a, p, &got.writer, bytes.written());
+    }
+    try std.testing.expect(ticks > 1);
+    try std.testing.expectEqualStrings(want.written(), got.written());
+}
+
+test "std_sim.snapshot: a run saved and loaded at every tick prints what the run straight through prints, each boundary within bound" {
+    // Oracle: the same program run straight through (L15b, DG-D). One
+    // source per family of `State` fields.
+    // scheduler, susps, terms, rows
+    try snapshotRun(
+        \\module top; reg clk; reg [3:0] q, d;
+        \\  initial begin clk = 0; d = 3; q = 0; end
+        \\  always #5 clk = ~clk;
+        \\  always @(posedge clk) begin q <= d; d <= d + 1; $display("%0t q=%0d", $time, q); end
+        \\  initial #47 $finish;
+        \\endmodule
+    );
+    // monitor, time_format
+    try snapshotRun(
+        \\`timescale 1ns/1ps
+        \\module top; reg [3:0] q;
+        \\  initial begin $timeformat(-9, 2, " ns", 10); $monitor("%t q=%0d", $realtime, q); q = 0; #3 q = 1; #4 q = 2; end
+        \\endmodule
+    );
+    // random_seed
+    try snapshotRun(
+        \\module top; integer seed, r;
+        \\  initial begin seed = 7; r = $random(seed); $display("%0d", r); #1 r = $random(seed); $display("%0d", r); end
+        \\endmodule
+    );
+    // counters
+    try snapshotRun(
+        \\module top; reg clk;
+        \\  initial begin clk = 0; forever #2 clk = ~clk; end
+        \\  initial begin repeat (3) @(posedge clk); $display("third at %0t", $time); $finish; end
+        \\endmodule
+    );
+    // holds (intra-assignment delays)
+    try snapshotRun(
+        \\module top; reg a, b, q, d;
+        \\  initial begin b = 1; d = 1; q <= #2 d; a = #1 b; $display("%0t a=%b", $time, a); #3 $display("%0t q=%b", $time, q); end
+        \\endmodule
+    );
+    // joins
+    try snapshotRun(
+        \\module top;
+        \\  initial begin fork #3 $display("a %0t", $time); #1 $display("b %0t", $time); join $display("joined %0t", $time); end
+        \\endmodule
+    );
+    // acts, resident
+    try snapshotRun(
+        \\module top;
+        \\  task automatic down(input integer n); begin #1 $display("n=%0d at %0t", n, $time); if (n > 0) down(n - 1); end endtask
+        \\  initial down(3);
+        \\endmodule
+    );
+    // holds_by_slot
+    try snapshotRun(
+        \\module top; reg r;
+        \\  initial begin r = 0; #1 force r = 1; #1 r = 0; $display("%0t r=%b", $time, r); #1 release r; r = 0; #1 $display("%0t r=%b", $time, r); end
+        \\endmodule
+    );
+    // queues
+    try snapshotRun(
+        \\module top; integer st, job, info;
+        \\  initial begin
+        \\    $q_initialize(1, 1, 4, st);
+        \\    $q_add(1, 5, 6, st);
+        \\    #1 $q_remove(1, job, info, st);
+        \\    $display("%0d %0d %0d", job, info, st);
+        \\  end
+        \\endmodule
+    );
+    // capacitive, decay_event
+    try snapshotRun(
+        \\module top; reg en, d; trireg (small) #(0, 0, 5) t;
+        \\  bufif1 g(t, d, en);
+        \\  initial begin en = 1; d = 1; #1 en = 0; #2 $display("%0t t=%b", $time, t); #6 $display("%0t t=%b", $time, t); end
+        \\endmodule
+    );
+    // drv_trans
+    try snapshotRun(
+        \\module top; reg a; wire #(2, 3) w = a;
+        \\  initial begin a = 0; #4 a = 1; #1 $display("%0t w=%b", $time, w); #3 $display("%0t w=%b", $time, w); end
+        \\endmodule
+    );
+}
+
+test "W1153: arguments left over blame the first leftover, a format short of arguments blames the format" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const src =
+        \\module top;
+        \\  reg [8*8:1] s;
+        \\  reg [8*5:1] fmt;
+        \\  initial begin
+        \\    fmt = "%0d";
+        \\    $sformat(s, fmt, 1, 22);
+        \\    fmt = "%h+%h";
+        \\    $sformat(s, fmt, 4'hc);
+        \\  end
+        \\endmodule
+    ;
+    const lowered = try lowerSource1364(a, src);
+    var out: std.Io.Writer.Allocating = .init(a);
+    var st: std_sim.State = try .init(a, &lowered.program, &out.writer);
+    try std_sim.Interp.run(&st);
+    try std.testing.expectEqual(@as(usize, 2), st.diags.items.len);
+    try std.testing.expectEqual(@as(u32, @intCast(std.mem.indexOf(u8, src, "22").?)), lowered.pc_sites[st.diags.items[0].at]);
+    try std.testing.expectEqual(@as(u32, @intCast(std.mem.indexOf(u8, src, "fmt, 4'hc").?)), lowered.pc_sites[st.diags.items[1].at]);
+}
+
+test "§3.8: an attribute value naming a variable is rejected at the value on a process, a declaration and an instance" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const rows = [_][]const u8{
+        "module m; integer N; (* a = N *) initial $display(N); endmodule",
+        "module m; integer N; (* a = N *) always @(N) ; endmodule",
+        "module m; integer N; (* a = N *) reg r; endmodule",
+        "module c; endmodule module m; integer N; (* a = N *) c u(); endmodule",
+    };
+    for (rows) |src| {
+        const why = try rejection1364(a, src);
+        try std.testing.expectEqualStrings("§3.8: an attribute value must be a constant expression", why.text);
+        try std.testing.expectEqual(@as(u32, @intCast(std.mem.indexOf(u8, src, "= N *)").? + 2)), why.at);
+    }
+    _ = try lowerSource1364(a, "module m; parameter P = 1; (* a = P + 1 *) initial $finish; endmodule");
+    _ = try lowerSource1364(a, "module m; (* a = nowhere *) initial $finish; endmodule");
+}
+
+test "§18.3.1: a literal file_pathname given to two $dumpports calls is rejected at the second, before the run" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const src =
+        \\module dev(a, y); input a; output y; assign y = ~a; endmodule
+        \\module top;
+        \\  reg a; wire y, w;
+        \\  dev u(a, y);
+        \\  dev v(a, w);
+        \\  initial begin
+        \\    $dumpports(u, "same.evcd");
+        \\    $dumpports(v, "same.evcd");
+        \\  end
+        \\endmodule
+    ;
+    const why = try rejection1364(a, src);
+    try std.testing.expectEqualStrings("§18.3.1: the same file_pathname shall not be given to two $dumpports calls", why.text);
+    try std.testing.expectEqual(@as(u32, @intCast(std.mem.lastIndexOf(u8, src, "\"same.evcd\"").?)), why.at);
+    const other = try std.mem.replaceOwned(u8, a, src, "(v, \"same.evcd\")", "(v, \"other.evcd\")");
+    _ = try lowerSource1364(a, other);
+}
+
+test "§18.3.1: one $dumpports call in a task inlined at two enables is one call, not two" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    _ = try lowerSource1364(arena_state.allocator(),
+        \\module dev(a, y); input a; output y; assign y = ~a; endmodule
+        \\module top;
+        \\  reg a; wire y;
+        \\  dev u(a, y);
+        \\  task dump; begin #1 $dumpports(u, "t.evcd"); end endtask
+        \\  initial begin a = 0; if (a) dump; else dump; end
+        \\endmodule
+    );
+}
+
 test "§18.3.1 a $dumpports scope naming a variable is rejected (dumpports_variable_scope)" {
     var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena_state.deinit();
@@ -1242,4 +1572,87 @@ test "IEEE 1364-2005 §15.3.6 a $nochange with a negative end edge offset is E11
         \\endmodule
     );
     try std.testing.expectEqual(vams.Diag.Code.E1149, why.code);
+}
+
+test "§15.5.3: with negative timing on, a shared delayed reference detects a violation late" {
+    // Oracle: lib/sim/digital/tchk.zig's test of the same name, source and
+    // both transcripts copied. Its derivation: `$setuphold(posedge clk, d,
+    // -2, 5, na)` needs clk's one delayed signal at least 2 ticks (1 more for
+    // the margin) after d's, so the second check, `$setuphold(posedge clk, e,
+    // 3, 3, nb)`, sees e's change at 99 against clk's edge at 100 only at the
+    // delayed edge, after 101. With the option off the limit is 0 and the
+    // violation is at 100.
+    const src =
+        \\`timescale 1ns/1ns
+        \\module c(input clk, input d, input e);
+        \\  reg na, nb;
+        \\  initial #1 begin na = 0; nb = 0; end
+        \\  specify
+        \\    $setuphold(posedge clk, d, -2, 5, na);
+        \\    $setuphold(posedge clk, e, 3, 3, nb);
+        \\  endspecify
+        \\endmodule
+        \\module t;
+        \\  reg clk = 0, d = 0, e = 0;
+        \\  c u(clk, d, e);
+        \\  initial begin
+        \\    #99 e = 1;
+        \\    #1 clk = 1;
+        \\    #1 $display("%0d %b %b", $time, u.na, u.nb);
+        \\    #39 $display("%0d %b %b", $time, u.na, u.nb);
+        \\  end
+        \\endmodule
+        \\
+    ;
+    for ([_]struct { on: bool, want: []const u8 }{
+        .{ .on = true, .want = "101 0 0\n140 0 1\n" },
+        .{ .on = false, .want = "101 0 1\n140 0 1\n" },
+    }) |case| {
+        var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const lowered = try lowerSource1364With(a, src, .{ .sources = &.{}, .negative_timing = case.on });
+        try std.testing.expectEqualStrings(case.want, try transcript(a, &lowered.program));
+        try std.testing.expectEqual(@as(usize, 0), lowered.tchk_relaxed.len);
+    }
+}
+
+test "§15.5.1: limits no delays can meet relax the most negative to 0 (W1162), as if written 0" {
+    // Oracle: §15.5.1 "changing the smallest negative limit value to 0", and
+    // the design with the negative limit written 0 (option off) as its
+    // transcript: S + H = -5 + 2 < 0, so no delay pair meets both limits;
+    // and -3 + 3 = 0, limits that meet exactly: delays put the window's two
+    // ends on one tick, which §15.5.1 a)'s exclusive end points leave empty,
+    // so the solve's one-tick margin rejects it too (the old
+    // tchk_build.solveNegative's answer).
+    const body =
+        \\`timescale 1ns/1ns
+        \\module c(input clk, input d);
+        \\  reg n;
+        \\  initial #1 n = 0;
+        \\  specify
+        \\    $setuphold(posedge clk, d, `SETUP, `HOLD, n);
+        \\  endspecify
+        \\endmodule
+        \\module t;
+        \\  reg clk = 0, d = 0;
+        \\  c u(clk, d);
+        \\  initial begin
+        \\    #10 d = 1;
+        \\    #1 clk = 1;
+        \\    #1 d = 0;
+        \\    #5 $display("%0d %b", $time, u.n);
+        \\  end
+        \\endmodule
+        \\
+    ;
+    for ([_][]const u8{ "`define SETUP -5\n`define HOLD 2\n", "`define SETUP -3\n`define HOLD 3\n" }, [_][]const u8{ "`define SETUP 0\n`define HOLD 2\n", "`define SETUP 0\n`define HOLD 3\n" }) |limits, written| {
+        var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const on = try lowerSource1364With(a, try std.mem.concat(a, u8, &.{ limits, body }), .{ .sources = &.{}, .negative_timing = true });
+        const zero = try lowerSource1364With(a, try std.mem.concat(a, u8, &.{ written, body }), .{ .sources = &.{} });
+        try std.testing.expectEqualSlices(u32, &.{0}, on.tchk_relaxed);
+        try std.testing.expectEqualStrings(try transcript(a, &zero.program), try transcript(a, &on.program));
+    }
 }

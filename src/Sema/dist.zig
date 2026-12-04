@@ -86,12 +86,13 @@ pub fn fold(s: *Sema, env: *eval.Env, file: Zcu.File.Index, value: Vir.Body) All
         if (std.mem.eql(u8, d.name, name)) break d;
     } else return null;
     assert(d.nparam <= 2);
-    var args = vir.list(Inst.Ref, call.args);
+    const written = vir.list(Inst.Ref, call.args);
+    var args = written;
     var bad = false;
     if (args.len != 0) if (args[args.len - 1].toIndex()) |last| if (tags[@backingInt(last)] == .str) {
         const ts = (try env.ref(args[args.len - 1])).?.str;
         if (!std.mem.eql(u8, ts, "global") and !std.mem.eql(u8, ts, "instance")) {
-            try s.fail(.E0816, file, last.toRef(), "`{s}`'s `type_string` shall be \"global\" or \"instance\", got \"{s}\"", .{ name, ts });
+            try s.failArg(.E0816, file, call_inst.toRef(), written, written.len - 1, "`{s}`'s `type_string` shall be \"global\" or \"instance\", got \"{s}\"", .{ name, ts });
             bad = true;
         }
         args = args[0 .. args.len - 1];
@@ -103,18 +104,17 @@ pub fn fold(s: *Sema, env: *eval.Env, file: Zcu.File.Index, value: Vir.Body) All
     var p = [2]f64{ 0, 0 };
     for (args[1..], 0..) |arg, i| {
         p[i] = ((try env.ref(arg)) orelse return .undef).asReal();
-        const src = arg.toIndex().?.toRef();
         if (d.positive & (@as(u8, 1) << @intCast(i)) != 0 and !(p[i] > 0)) {
-            try s.fail(.E0816, file, src, "`{s}`'s parameter {d} shall be greater than zero, got {d}", .{ name, i + 1, p[i] });
+            try s.failArg(.E0816, file, call_inst.toRef(), written, i + 1, "`{s}`'s parameter {d} shall be greater than zero, got {d}", .{ name, i + 1, p[i] });
             bad = true;
         }
         if (d.count and i == 0 and p[i] > 0 and (!(p[i] <= 2147483647.0) or p[i] != @trunc(p[i]))) {
-            try s.fail(.E0816, file, src, "`{s}`'s fractional or out-of-range count is unsupported; the reference count domain is 1..2147483647", .{name});
+            try s.failArg(.E0816, file, call_inst.toRef(), written, i + 1, "`{s}`'s fractional or out-of-range count is unsupported; the reference count domain is 1..2147483647", .{name});
             bad = true;
         }
     }
     if (d.ordered and !d.integer and !(p[0] < p[1])) {
-        try s.fail(.E0816, file, args[1].toIndex().?.toRef(), "the start value shall be smaller than the end value, got {d} and {d}", .{ p[0], p[1] });
+        try failArgNote(s, file, call_inst.toRef(), written, 1, "the start value shall be smaller than the end value, got {d} and {d}", .{ p[0], p[1] });
         bad = true;
     }
     if (bad) return .undef;
@@ -156,7 +156,7 @@ pub fn lower(s: *Sema, b: *Block, tag: vams.SysFn.Tag, args: []const Inst.Ref, s
     var given: std.ArrayList(Inst.Ref) = .empty;
     for (args) |a| if (a != .none) try given.append(s.arena, a);
     if (given.getLastOrNull()) |last| if (last.toIndex()) |li| if (vir.instructions.items(.tag)[@backingInt(li)] == .str) {
-        try s.fail(.E0816, file, last, "`{s}`'s `type_string` argument is only meaningful within a paramset (§6.4)", .{name});
+        try s.failArg(.E0816, file, src, args, argIndex(args, last), "`{s}`'s `type_string` argument is only meaningful within a paramset (§6.4)", .{name});
         return expr.poison;
     };
     const want: usize = @as(usize, d.nparam) + 1;
@@ -165,14 +165,14 @@ pub fn lower(s: *Sema, b: *Block, tag: vams.SysFn.Tag, args: []const Inst.Ref, s
         try s.fail(.E0816, file, src, "`{s}` takes {s}{d} argument{s}, got {d}", .{ name, if (min < want) "at most " else "", want, if (want == 1) "" else "s", given.items.len });
         return expr.poison;
     }
-    return lowerCall(s, b, tag, d, args);
+    return lowerCall(s, b, tag, d, args, src);
 }
 
 // ---- private ----
 
 /// The `call` of `tag` over `args` (an empty slot a real zero), each
 /// operand judged by `d`'s rules as it is lowered.
-fn lowerCall(s: *Sema, b: *Block, tag: vams.SysFn.Tag, d: *const Dist, args: []const Inst.Ref) Allocator.Error!Sema.Value {
+fn lowerCall(s: *Sema, b: *Block, tag: vams.SysFn.Tag, d: *const Dist, args: []const Inst.Ref, src: Inst.Ref) Allocator.Error!Sema.Value {
     const file = b.unit.file;
     const name = @tagName(tag);
     const eager = b.conditional == 0 and b.function == null;
@@ -191,7 +191,7 @@ fn lowerCall(s: *Sema, b: *Block, tag: vams.SysFn.Tag, d: *const Dist, args: []c
         if (k == 0) {
             // §9.13.2 "the seed argument shall be an integer".
             if (v.ty != .integer) {
-                try s.fail(.E0816, file, a, "the seed argument shall be an integer, and this one is {s}", .{@tagName(v.ty)});
+                try s.failArg(.E0816, file, src, args, argIndex(args, a), "the seed argument shall be an integer, and this one is {s}", .{@tagName(v.ty)});
                 return expr.poison;
             }
             continue;
@@ -202,12 +202,12 @@ fn lowerCall(s: *Sema, b: *Block, tag: vams.SysFn.Tag, d: *const Dist, args: []c
         p[i] = c.asReal();
         at[i] = a;
         if (d.positive & (@as(u8, 1) << @intCast(i)) != 0 and !(p[i].? > 0))
-            try s.fail(.E0816, file, a, "`{s}`'s parameter {d} shall be greater than zero, got {d}", .{ name, i + 1, p[i].? });
+            try s.failArg(.E0816, file, src, args, argIndex(args, a), "`{s}`'s parameter {d} shall be greater than zero, got {d}", .{ name, i + 1, p[i].? });
         if (d.count and i == 0 and p[i].? > 0 and (!(p[i].? <= 2147483647.0) or p[i].? != @trunc(p[i].?)))
-            try s.fail(.E0816, file, a, "`{s}`'s fractional or out-of-range count is unsupported; the reference count domain is 1..2147483647", .{name});
+            try s.failArg(.E0816, file, src, args, argIndex(args, a), "`{s}`'s fractional or out-of-range count is unsupported; the reference count domain is 1..2147483647", .{name});
     }
     if (d.ordered and !d.integer) if (p[0]) |lo| if (p[1]) |hi| if (!(lo < hi))
-        try s.fail(.E0816, file, at[0], "the start value shall be smaller than the end value, got {d} and {d}", .{ lo, hi });
+        try failArgNote(s, file, src, args, argIndex(args, at[0]), "the start value shall be smaller than the end value, got {d} and {d}", .{ lo, hi });
     const ty: Sema.Ty = if (d.integer) .integer else .real;
     return .{ .ref = try expr.call(s, b, @backingInt(tag), ty, refs), .ty = ty };
 }
@@ -232,4 +232,15 @@ fn literalSeed(vir: *const Vir, r: Inst.Ref) ?i64 {
         }
     }
     return null;
+}
+
+/// Where `a` stands among the written arguments `args`.
+fn argIndex(args: []const Inst.Ref, a: Inst.Ref) usize {
+    return std.mem.findScalar(Inst.Ref, args, a) orelse args.len;
+}
+
+/// E0816 for an empty interval, with the old `random.zig`'s note.
+fn failArgNote(s: *Sema, file: Zcu.File.Index, call: Inst.Ref, args: []const Inst.Ref, k: usize, comptime fmt: []const u8, fmt_args: anytype) Allocator.Error!void {
+    try s.failArg(.E0816, file, call, args, k, fmt, fmt_args);
+    s.zcu.failed.items(.note)[s.zcu.failed.len - 1] = try s.zcu.intern_pool.getString(s.gpa, "§9.13.2: start and end \"bound the values returned\", and an interval with start above end is empty");
 }

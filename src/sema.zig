@@ -33,6 +33,7 @@ test {
     _ = digital;
     _ = call_facts;
     _ = filter;
+    _ = locate;
     _ = @import("Sema/eval.zig");
     _ = @import("Sema/eval_fn.zig");
     _ = @import("Sema/sign.zig");

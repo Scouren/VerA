@@ -49,6 +49,7 @@ pub fn parseFunction(p: *Parse) Error!Node.Index {
     // `expm1`/`ln1p`, now built-ins.
     const own = p.tokenTag(p.tok_i) == .keyword_builtin and
         (std.mem.eql(u8, p.tokenText(p.tok_i), "expm1") or std.mem.eql(u8, p.tokenText(p.tok_i), "ln1p"));
+    if (own) try p.notice(.own_math_fn, p.tok_i, @backingInt(p.kw_set));
     if (own) p.tok_i += 1 else _ = try p.expectIdent();
     const header: decl.PortWhere = if (analog) .analog_header else .tf_header;
     // A Verilog-AMS digital function takes inputs only (IEEE 1364-2005

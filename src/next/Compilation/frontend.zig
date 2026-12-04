@@ -88,7 +88,7 @@ pub fn readInputs(comp: *Compilation) !bool {
     }
     // The testbench's `//!` directives, read up front as the old spine
     // does: a malformed one refuses before anything is analysed.
-    if ((c.target == .exe or c.target == .run) and !c.digital()) {
+    if ((c.target == .exe or c.target == .run or c.target == .vpi_lib) and !c.digital()) {
         comp.bench = bench.Spec.parse(comp.arena(), (try comp.read(c.paths[0])).bytes, null) catch |e| {
             if (e == error.OutOfMemory) return error.OutOfMemory;
             try comp.outputs.err.print(comp.arena(), "error: {s}: `//!` directive: {t}\n", .{ c.paths[0], e });
@@ -214,9 +214,13 @@ pub fn semaTop(comp: *Compilation) !bool {
     const ip = &comp.zcu.intern_pool;
     for (overrides, comp.config.overrides) |*o, typed| o.* = .{
         .name = typed.name,
+        // IEEE 1364-2005 §12.2: an untyped parameter takes its final
+        // value's type, so a card written as an integer is an integer.
         .value = if (std.math.isNan(typed.value))
             try ip.get(comp.gpa, .{ .str = try ip.getString(comp.gpa, typed.text) })
-        else
+        else if (std.fmt.parseInt(i64, typed.text, 10)) |n|
+            try ip.get(comp.gpa, .{ .int = .{ .ty = .integer_type, .storage = .{ .small = n } } })
+        else |_|
             try ip.get(comp.gpa, .{ .float = typed.value }),
     };
     try sema.Sema.elaborate(&comp.zcu, .{ .roots = if (comp.config.digital()) .all else .first, .overrides = overrides, .ieee1364 = comp.config.digital(), .verilog_a = comp.config.sim == .verilog_a, .discipline_resolution = disciplineResolution(comp) });
@@ -421,7 +425,7 @@ fn severity(comp: *const Compilation, code: vams.Diag.Code) vams.Diag.Severity {
 }
 
 /// The old driver's line for a file that cannot be read.
-fn readFailed(comp: *Compilation, path: []const u8, e: anyerror) !void {
+pub fn readFailed(comp: *Compilation, path: []const u8, e: anyerror) !void {
     const w = &comp.outputs.err;
     if (e == error.StreamTooLong)
         try w.print(comp.arena(), "error[E1013]: `{s}` is larger than {d} bytes; see `vera --explain E1013`\n", .{ path, vams.Preprocessor.max_text_bytes })

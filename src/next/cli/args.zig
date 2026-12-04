@@ -68,6 +68,7 @@ const Switch = enum {
     dyn,
     work_dir,
     debug_info,
+    strict_units,
     zig,
     negative_timing,
     two_state,
@@ -86,27 +87,29 @@ const Switch = enum {
 };
 
 const switches = std.StaticStringMap(Switch).initComptime(.{
-    .{ "--help", .help },                       .{ "-h", .help },
-    .{ "--version", .version },                 .{ "-v", .version },
-    .{ "-V", .version },                        .{ "--explain", .explain },
-    .{ "--lint", .lint },                       .{ "--elab", .elab },
-    .{ "--lsp", .lsp },                         .{ "--emit-zig", .emit_zig },
-    .{ "--emit-verilog", .emit_verilog },       .{ "--emit-rtlil", .emit_rtlil },
-    .{ "--digital-pins", .digital_pins },       .{ "--power-pins", .power_pins },
-    .{ "--check", .check },                     .{ "--emit-so", .emit_so },
-    .{ "--emit-osdi", .emit_osdi },             .{ "--emit-exe", .emit_exe },
-    .{ "--run", .run },                         .{ "--validate-contract", .validate_contract },
-    .{ "--jac-f32", .jac_f32 },                 .{ "--jac-f32-host", .jac_f32_host },
-    .{ "--contract", .contract },               .{ "--param", .param },
-    .{ "--dyn", .dyn },                         .{ "--work-dir", .work_dir },
-    .{ "--debug-info", .debug_info },           .{ "--zig", .zig },
-    .{ "--negative-timing", .negative_timing }, .{ "--two-state", .two_state },
-    .{ "-o", .out },                            .{ "--spice", .spice },
-    .{ "--libmap", .libmap },                   .{ "--protect-keys", .protect_keys },
-    .{ "-L", .library },                        .{ "-I", .include },
-    .{ "--no-std-defs", .no_std_defs },         .{ "--diagnostics=json", .json },
-    .{ "--diagnostics=text", .text },           .{ "--color=always", .color_always },
-    .{ "--color=never", .color_never },         .{ "--color=auto", .color_auto },
+    .{ "--help", .help },                 .{ "-h", .help },
+    .{ "--version", .version },           .{ "-v", .version },
+    .{ "-V", .version },                  .{ "--explain", .explain },
+    .{ "--lint", .lint },                 .{ "--elab", .elab },
+    .{ "--lsp", .lsp },                   .{ "--emit-zig", .emit_zig },
+    .{ "--emit-verilog", .emit_verilog }, .{ "--emit-rtlil", .emit_rtlil },
+    .{ "--digital-pins", .digital_pins }, .{ "--power-pins", .power_pins },
+    .{ "--check", .check },               .{ "--emit-so", .emit_so },
+    .{ "--emit-osdi", .emit_osdi },       .{ "--emit-exe", .emit_exe },
+    .{ "--run", .run },                   .{ "--validate-contract", .validate_contract },
+    .{ "--jac-f32", .jac_f32 },           .{ "--jac-f32-host", .jac_f32_host },
+    .{ "--contract", .contract },         .{ "--param", .param },
+    .{ "--dyn", .dyn },                   .{ "--work-dir", .work_dir },
+    .{ "--debug-info", .debug_info },     .{ "--zig", .zig },
+    // Internal, not in `usage`: every unit strict (`DeclGen.Options.strict`), for test-probe's strict eval.
+    .{ "--strict-units", .strict_units }, .{ "--negative-timing", .negative_timing },
+    .{ "--two-state", .two_state },       .{ "-o", .out },
+    .{ "--spice", .spice },               .{ "--libmap", .libmap },
+    .{ "--protect-keys", .protect_keys }, .{ "-L", .library },
+    .{ "-I", .include },                  .{ "--no-std-defs", .no_std_defs },
+    .{ "--diagnostics=json", .json },     .{ "--diagnostics=text", .text },
+    .{ "--color=always", .color_always }, .{ "--color=never", .color_never },
+    .{ "--color=auto", .color_auto },
 });
 
 /// A `--name=value` flag, keyed by its text through the `=`.
@@ -343,6 +346,7 @@ pub fn config(cli: *const Options, paths: []const []const u8, thread_limit: u32)
             .self_hosted => .self_hosted,
         } else null,
         .target = target,
+        .verilog = if (cli.emit_verilog) .{ .digital_pins = cli.digital_pins, .power_pins = cli.power_pins, .vdd = cli.vdd } else null,
         .check = cli.check,
         .validate_contract = cli.validate_contract,
         .zig = cli.emit_zig,
@@ -354,6 +358,7 @@ pub fn config(cli: *const Options, paths: []const []const u8, thread_limit: u32)
         .zig_exe = cli.zig_exe,
         .optimize = cli.optimize orelse if (cli.exe_flag != null) .debug else .fast,
         .debug_info = cli.debug_info,
+        .strict_units = cli.strict_units,
         .jac_f32 = cli.jac_f32,
         .jac_f32_host = cli.jac_f32_host,
         .thread_limit = cli.jobs orelse thread_limit,
@@ -442,13 +447,9 @@ fn takeSwitch(cli: *Cli, gpa: Allocator, s: Switch, arg: []const u8, args: anyty
         .dyn => cli.dyn_path = try pathValue(args, err, arg, "a path") orelse return 2,
         .work_dir => cli.work_dir = try pathValue(args, err, arg, "a directory") orelse return 2,
         .debug_info => cli.debug_info = true,
+        .strict_units => cli.strict_units = true,
         .zig => cli.zig_exe = try pathValue(args, err, arg, "a path") orelse return 2,
-        // §5 Q3 (research/plan/drivers.md): until the §15.5.1 solve lands
-        // (card N1), a negative limit would be read as 0: refuse instead.
-        .negative_timing => {
-            try err.print("error: `{s}`: IEEE 1364-2005 §15.5.1's delayed signals are not built yet; without them a negative limit would be read as 0\n", .{arg});
-            return 2;
-        },
+        .negative_timing => cli.negative_timing = true,
         .two_state => {
             // Q2 (research/vbackends.md): the .v executable is IEEE 1364
             // §4.1 4-state throughout, with no 2-state mode to honour;
@@ -680,7 +681,6 @@ test "--state=2 and --two-state are refused: the .v executable has no 2-state mo
     // §5 Q3 (research/plan/drivers.md): a typed flag whose lowering is not
     // built refuses, by name, rather than answer as if it were absent.
     for ([_][2][]const u8{
-        .{ "--negative-timing", "error: `--negative-timing`: IEEE 1364-2005 §15.5.1's delayed signals are not built yet; without them a negative limit would be read as 0\n" },
         .{ "--discipline-resolution=detail", "error: `--discipline-resolution=detail`: Annex F.2.2's detail mode is not built yet; the basic mode would answer in its place\n" },
     }) |r| {
         var cli: Options = .{};

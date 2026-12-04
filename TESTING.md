@@ -22,6 +22,7 @@ names the clause behind it.
 | | wrong number, no crash | hand-derived values; ngspice | `//!` checks in fixtures; `tools/external_analog.py` (`tests/osdi` in ngspice) |
 | | a check too loose to see an error | the same check with its expected value moved 0.1% must fail | `suite -- --perturb` (L2b) |
 | | a domain proof that is wrong (`.optimized` on a slice that can produce a non-finite value, a refusal no point justifies) | 400 random MIR programs evaluated at 48 points inside their ranges with the device's own math (`contract.gm`), sharing none of the prover's reasoning | `src/prove/falsify.zig` (`test-prove`) |
+| | a W0650 only one side prints, hidden from diff-comp without cause | a certificate per unit (`tests/differential/float.certs`): a new-only W0650 has a legal input at which `Air.interp` sees ±inf or NaN on the unit's slice; an old-only one stays finite at 1,000 points of its guard box | `diff-float` (rewrite gate, budget 3 min); diff-comp drops a W0650 block only for a line it names, and a line no run used fails |
 | Every pass | a stack overflow on wide input: a walk one call per statement, arm or term, which no parse nesting measures (case_5000, chainNext) | the 1 MiB stack itself: N = 5000 statement chains, `case` arms, sum terms and else-if chains, and N-deep nesting to compare, as a `.va` through `--lint`, `--emit-zig`, the `--emit-so` tree and `--emit-verilog` and as a `.v` through `--elab`, `--run` and `--emit-rtlil`, one child per row; an emitter's text must hold the last element | `tests/generators.zig` `wide` (`test-generators`, in `test`; known rows in its `known`) |
 | Front end (`lib/frontend`, `lib/diag`) | a crash past the 65535-file table (every location's file id is 16 bits; each `include registers its file again) | the coded refusal: 65535 `include lines (with the source, one file past the table) are E0154 under `vera.compile` and `digital.elaborate`, and one fewer is not | `tests/generators.zig` `files` (`test-generators`, in `test`) |
 | VPI analog library (`src/vpi/host.zig`) | its runner sizing a device's arrays differently from `--emit-exe`'s (`mem_bytes = 0`: Facts without `compileFacts`) | the hand count: `tbl`'s 4096 reals are 32768 bytes, read from the library's own `.tb.zig` | `tests/vpi_mem/` (`test-vpi-mem`, in `test`) |
@@ -78,6 +79,11 @@ FAIL not listed in `tools/vera.xfail` and on any listed test that passes.
 - The CHANGELOG's measures equal the tree's (`conformance.py --check`).
 - Determinism holds on every fixture; native and wasm emit the same bytes.
 - Zero open crash bugs.
+- The OSDI decks that need the sky130 PDK, which no pinned shell has, pass
+  when run by hand: `nix develop .#external -c python3
+  tools/external_analog.py --pdk-root DIR` (DIR holds `sky130A`, open_pdks
+  8afc834; `tests/osdi/pdk/`, #136's `timer136.sp`). Without the flag the
+  summary says `pdk decks: not requested`.
 
 ## Not yet tested
 

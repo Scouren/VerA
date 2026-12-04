@@ -131,6 +131,13 @@ pub fn task(l: *Lower, i: Inst.Index) Error!void {
         _ = try l.b.inst(.spawn, start, 0, scope);
         return;
     }
+    // IEEE 1364-2005 §20.3 an application's task, before the built-in ones;
+    // a function called as a statement drops its value.
+    if (@import("vpi.zig").userOf(l, name)) |reg| {
+        const at_systf = try @import("vpi.zig").userCall(l, i, reg, null);
+        _ = try l.b.inst(.task, try l.b.extraOf(Program.Task{ .kind = .user, .a = at_systf }), 0, scope);
+        return;
+    }
     const kind = tasks.get(name) orelse return l.refuseFmt("the system task `{s}`", .{name});
     const t: Program.Task = switch (kind) {
         .show => |sh| .{ .kind = .show, .a = try format.show(l, i, args, sh, at, false) },
@@ -158,15 +165,10 @@ pub fn task(l: *Lower, i: Inst.Index) Error!void {
             if (args.len < 2) return l.refuse("a $swrite/$sformat with no text");
             const sh: Show = if (kind == .swrite) kind.swrite else .{ .radix = .decimal, .newline = false };
             // §17.2.3 display.zig:485: W1153 (the format mismatch) blames
-            // arg 1, the format argument, not the call. This matches old's
-            // "too few arguments" sub-case exactly (`short`'s
-            // `sformatMismatch(self, e)` with `e = args[0]`, the format
-            // expression). old's "too many" (excess argument) sub-case
-            // instead blames the first leftover argument, a byte that is
-            // runtime-content-dependent for a non-literal format and that
-            // one static site cannot reproduce either way -- overriding or
-            // not. Keep the override unconditional: it is right for "too
-            // few" and no worse than the default for "too many".
+            // arg 1, the format argument, when the format runs short of
+            // arguments (old's `short`). Arguments left over blame the
+            // first leftover, a byte known only when the format is read:
+            // `Program.Dynamic.sites`, the argument tail of `pc_sites`.
             l.b.setSite(l.argSite(l.frame, i, 1));
             const w = try l.b.extraOf(Program.SWrite{ .show = try format.show(l, i, args[1..], sh, at, kind == .sformat), .place = try place.place(l, args[0]), .ty = try l.tyOf(try place.targetType(l, args[0])) });
             break :blk .{ .kind = .swrite, .a = w };
@@ -429,7 +431,8 @@ fn monitor(l: *Lower, call: Inst.Index, args: []const Inst.Ref, sh: Show, pc: u3
     });
 }
 
-/// `monitor.comparable`: no clock query or call anywhere in `e`.
+/// `monitor.comparable`: no clock query or call anywhere in `e` but a
+/// VAMS §7.3.6.3 `V()` probe.
 fn comparable(vir: *const Vir, e: Inst.Ref) bool {
     const i = e.toIndex() orelse return true;
     const data = vir.instructions.items(.data)[@backingInt(i)];
@@ -447,6 +450,14 @@ fn comparable(vir: *const Vir, e: Inst.Ref) bool {
         .concat => for (vir.list(Inst.Ref, Lower.payload(vir, Inst.Refs, i))) |x| {
             if (!comparable(vir, x)) break false;
         } else true,
+        // VAMS §7.3.6.3 a probe `V(...)` reads the analog solution and does
+        // nothing else (`domain.isProbe`'s test): compared like a name, so an
+        // analog solution that moves it is a change (`State.recheckMonitor`).
+        .call => blk: {
+            const callee = Lower.payload(vir, Inst.Call, i).callee.toIndex() orelse break :blk false;
+            if (Lower.tag(vir, callee) != .str_ref) break :blk false;
+            break :blk std.mem.eql(u8, vir.string(vir.instructions.items(.data)[@backingInt(callee)].str_tok.start), "V");
+        },
         else => false, // else: a system or user call
     };
 }

@@ -203,7 +203,14 @@ fn aliasRules(s: *Sema, unit: *Unit, i: Inst.Index) Allocator.Error!void {
     if (Zcu.SystemParam.fromName(vir.string(a.target)) != null) return;
     const target = a.original.toIndex();
     if (target) |t| if (vir.instructions.items(.tag)[@backingInt(decl.canonical(vir, t))] == .param) return;
-    try s.fail(.E0303, unit.file, at, "`{s}`", .{vir.string(a.target)});
+    // The old `param.zig`'s did-you-mean, over the module's parameters.
+    var params: std.ArrayList([]const u8) = .empty;
+    var it = unit.binds.iterator();
+    while (it.next()) |e| if (e.value_ptr.* == .param) try params.append(s.arena, vir.string(decl.nameOf(vir, e.key_ptr.*)));
+    if (vams.Diag.didYouMean(vir.string(a.target), params.items)) |near|
+        try s.failRule(.{ .help = try std.fmt.allocPrint(s.arena, "did you mean `{s}`?", .{near}) }, .E0303, unit.file, at, "`{s}`", .{vir.string(a.target)})
+    else
+        try s.fail(.E0303, unit.file, at, "`{s}`", .{vir.string(a.target)});
 }
 
 /// §3.4.1 a parameter's declared type: its storage, an untyped ranged one
@@ -311,7 +318,8 @@ fn declareArray(s: *Sema, unit: *Unit, i: Inst.Index, p: Inst.Param, ty0: Device
     const ty: Device.Param.Type = if (ty0 == .unspecified) .real else ty0;
     const vb = vir.body(p.value);
     if (vb.len != 0 and vir.instructions.items(.tag)[@backingInt(vb[vb.len - 1])] != .pattern and vir.instructions.items(.tag)[@backingInt(vb[vb.len - 1])] != .pattern_repl)
-        try s.fail(.E0349, unit.file, i.toRef(), "initialising array parameter `{s}`", .{name});
+        // At the initializer, the old side's place (`{` of a concatenation).
+        try s.failRule(.{ .help = "write the list as an assignment pattern: `'{ ... }`" }, .E0349, unit.file, vb[vb.len - 1].toRef(), "initialising array parameter `{s}`", .{name});
     // A.8.1 every element of an assignment pattern is written.
     if (vb.len != 0 and hasEmpty(vir, vb[vb.len - 1].toRef(), 0)) try s.fail(.E0894, unit.file, vb[vb.len - 1].toRef(), "an element of this assignment pattern is empty (A.8.1)", .{});
     const before = unit.binds.count();
@@ -389,6 +397,9 @@ pub fn checkRange(s: *Sema, unit: *Unit, i: Inst.Index, p: Inst.Param, value: In
     const vir = unit.vir;
     const ip = &s.zcu.intern_pool;
     const name = vir.string(p.name);
+    // E0361 names a child's parameter by its path below the root (`u.r`),
+    // as the old flattener's prefixed row did.
+    const path = try std.fmt.allocPrint(s.arena, "{s}{s}", .{ unit.prefix, name });
     const before = s.zcu.failed.len;
     for (vir.list(Inst.ValueRange, p.ranges)) |r| {
         if (r.flags.set or !r.flags.interval) continue;
@@ -411,13 +422,13 @@ pub fn checkRange(s: *Sema, unit: *Unit, i: Inst.Index, p: Inst.Param, value: In
                     if (std.mem.eql(u8, vir.string_bytes[@backingInt(d.start)..][0..d.len], text)) contains = true;
                 };
                 if (r.flags.exclude) {
-                    if (contains) return s.fail(.E0361, unit.file, i.toRef(), "`{s}` is \"{s}\", which the declared range excludes", .{ name, text });
+                    if (contains) return s.fail(.E0361, unit.file, i.toRef(), "`{s}` is \"{s}\", which the declared range excludes", .{ path, text });
                 } else {
                     has_from = true;
                     in_from = in_from or contains;
                 }
             }
-            if (has_from and !in_from) try s.fail(.E0361, unit.file, i.toRef(), "`{s}` is \"{s}\", outside the declared range", .{ name, text });
+            if (has_from and !in_from) try s.fail(.E0361, unit.file, i.toRef(), "`{s}` is \"{s}\", outside the declared range", .{ path, text });
             return;
         },
         .float, .int => {},
@@ -435,13 +446,13 @@ pub fn checkRange(s: *Sema, unit: *Unit, i: Inst.Index, p: Inst.Param, value: In
         const above = if (lo_closed) v >= lo.asReal() else v > lo.asReal();
         const below = if (hi_closed) v <= hi.asReal() else v < hi.asReal();
         if (r.flags.exclude) {
-            if (above and below) return s.fail(.E0361, unit.file, i.toRef(), "`{s}` is {d}, which the declared range excludes", .{ name, v });
+            if (above and below) return s.fail(.E0361, unit.file, i.toRef(), "`{s}` is {d}, which the declared range excludes", .{ path, v });
         } else {
             has_from = true;
             if (above and below) in_from = true;
         }
     }
-    if (has_from and !in_from) try s.fail(.E0361, unit.file, i.toRef(), "`{s}` is {d}, outside the declared range", .{ name, v });
+    if (has_from and !in_from) try s.fail(.E0361, unit.file, i.toRef(), "`{s}` is {d}, outside the declared range", .{ path, v });
 }
 fn constOfIndex(s: *const Sema, index: InternPool.Index) ?eval.Const {
     return switch (s.zcu.intern_pool.indexToKey(index)) {

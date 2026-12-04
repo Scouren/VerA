@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """VerA's `--emit-osdi` devices in ngspice, against hand-derived values.
 
-    tools/external_analog.py [--vera PATH] [--out DIR]
+    tools/external_analog.py [--vera PATH] [--out DIR] [--pdk-root DIR]
 
 Run it in `nix develop .#external` (ngspice). Each `tests/osdi/<name>.sp`
 beside `<name>.va` carries `*! expect <vector> <value> <reltol>` lines: the
@@ -9,6 +9,11 @@ oracle is the hand derivation, checked against ngspice's `print` of that
 vector with `{osdi}` replaced by VerA's library. Every simulator run is killed
 after $VERA_EXTERNAL_TIMEOUT seconds (default 120): a deck that never
 converges FAILs by name.
+
+`--pdk-root DIR` adds `tests/osdi/pdk/<name>.sp` (their `.va` in
+`tests/osdi`), `{pdk}` replaced by DIR and the sky130 `.spiceinit` written
+beside them: decks that need a PDK no pinned shell has, run by hand at
+release time. Without it they are not run, and the summary says so.
 
 Prints one `PASS <name>` or `FAIL <name>: <why>` line per expectation, writes
 the sorted FAIL names to `<out>/fail.txt` and exits 1 on any FAIL.
@@ -69,6 +74,9 @@ class Compiler:
         return out, None
 
 
+SPICEINIT = "set ngbehavior=hsa\nset skywaterpdk\nset ng_nomodcheck\nset num_threads=1\noption noinit\noption klu\n"
+
+
 def ngspice(deck, workdir):
     """Runs `deck`; returns (stdout+stderr, ok)."""
     path = workdir / "deck.sp"
@@ -82,17 +90,26 @@ def ngspice(deck, workdir):
     return out, r.returncode == 0 and not bad
 
 
-def suite_osdi(ctx):
+def suite_osdi(ctx, pdk=None):
     """Hand-derived decks: each `<name>.sp` beside `<name>.va` carries
     `*! expect <vector> <value> <reltol>` lines, checked against ngspice's
     `print` of that vector with `{osdi}` replaced by VerA's library, and
-    `{osdi_v}` by its library of a `<name>.v` beside it."""
+    `{osdi_v}` by its library of a `<name>.v` beside it. With `pdk`, the
+    decks of `pdk/` too, `{pdk}` replaced by it."""
     d = OSDI
+    decks = sorted(d.glob("*.sp")) + (sorted((d / "pdk").glob("*.sp")) if pdk else [])
     with tempfile.TemporaryDirectory(prefix="vera-osdi-") as tmp:
-        for sp in sorted(d.glob("*.sp")):
-            name = f"osdi/{sp.stem}"
-            osdi, err = ctx.cc.osdi(sp.with_suffix(".va"))
+        # The PDK's `.spiceinit` would change every other deck's run: its
+        # decks run in a directory of their own.
+        (Path(tmp) / "pdk").mkdir()
+        (Path(tmp) / "pdk" / ".spiceinit").write_text(SPICEINIT)
+        for sp in decks:
+            in_pdk = sp.parent != d
+            name = f"osdi/{'pdk/' if in_pdk else ''}{sp.stem}"
+            osdi, err = ctx.cc.osdi(d / f"{sp.stem}.va")
             text = sp.read_text()
+            if in_pdk:
+                text = text.replace("{pdk}", str(Path(pdk).resolve()))
             if not err and sp.with_suffix(".v").exists():
                 osdi_v, err = ctx.cc.osdi(sp.with_suffix(".v"))
                 text = text.replace("{osdi_v}", str(osdi_v))
@@ -101,7 +118,7 @@ def suite_osdi(ctx):
                 for v, _, _ in expects:
                     record(f"{name}/{v}", False, f"vera --emit-osdi: {err}")
                 continue
-            log, _ = ngspice(text.replace("{osdi}", str(osdi)), Path(tmp))
+            log, _ = ngspice(text.replace("{osdi}", str(osdi)), Path(tmp) / "pdk" if in_pdk else Path(tmp))
             got = dict(re.findall(r"(?m)^(\w+) = (\S+)", log))
             for v, want, tol in expects:
                 if v not in got:
@@ -120,11 +137,12 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--vera", default=str(ROOT / "zig-out" / "bin" / "vera"))
     ap.add_argument("--out", default=str(ROOT / ".zig-cache" / "external-out"))
+    ap.add_argument("--pdk-root", default=None, help="the directory holding sky130A: run tests/osdi/pdk's decks too")
     a = ap.parse_args()
     ctx = Ctx()
     ctx.cc = Compiler(a.vera, Path(os.environ.get("VERA_EXTERNAL_CACHE", ROOT / ".zig-cache" / "external")).resolve())
     if shutil.which("ngspice"):
-        suite_osdi(ctx)
+        suite_osdi(ctx, a.pdk_root)
     else:
         record("osdi/harness", False, "ngspice not on PATH: run in `nix develop .#external`")
     out = Path(a.out)
@@ -132,6 +150,8 @@ def main():
     fails = sorted(n for n, ok, _ in results if not ok)
     (out / "fail.txt").write_text("".join(n + "\n" for n in fails))
     print(f"external-analog: {len(results) - len(fails)} PASS, {len(fails)} FAIL ({out / 'fail.txt'})")
+    if not a.pdk_root:
+        print("pdk decks: not requested")
     return 1 if fails else 0
 
 

@@ -179,7 +179,8 @@ fn inst(s: *Sema, b: *Block, i: Inst.Index) Allocator.Error!Value {
         .concat, .replicate => @import("string.zig").concat(s, b, i, src),
         // §6.8 a name no declaration in scope gives.
         .str_ref => blk: {
-            try s.fail(.E0314, b.unit.file, src, "`{s}` is not declared here", .{vir.string(data.str_tok.start)});
+            const name = vir.string(data.str_tok.start);
+            try failUnknown(s, b.unit, name, src);
             break :blk poison;
         },
         // A.8.1 an assignment pattern stands only where an array is expected.
@@ -212,7 +213,19 @@ fn bigInt(s: *Sema, b: *Block, i: Inst.Index) Allocator.Error!Value {
     var env: @import("eval.zig").Env = try .init(s.gpa, s.arena, &s.zcu.intern_pool, b.unit.vir, &.{});
     defer env.deinit();
     const c = (try env.ref(i.toRef())) orelse {
-        try s.fail(.E0130, b.unit.file, i.toRef(), "the analog backend cannot execute this four-state or wide literal", .{});
+        // The old `src/analog` words: the literal as written, its width.
+        const vir = b.unit.vir;
+        const x = decl.payloadOf(vir, Inst.BigInt, i);
+        const digits = vir.string(x.digits);
+        const four = std.mem.findAny(u8, digits, "xz?") != null;
+        const base: u8 = switch (x.flags.radix) {
+            2 => 'b',
+            8 => 'o',
+            16 => 'h',
+            else => 'd', // else: decimal
+        };
+        const width = if (x.size != 0) x.size else 32;
+        try s.fail(.E0130, b.unit.file, i.toRef(), "`{d}'{s}{c}{s}`: the analog backend cannot execute this {d}-bit {s} literal", .{ width, if (x.flags.signed and x.size != 0) "s" else "", base, digits, width, if (four) "four-state" else "wide" });
         return poison;
     };
     return constant(s, c);
@@ -228,13 +241,13 @@ fn declRef(s: *Sema, b: *Block, d: Inst.Index, src: Inst.Ref) Allocator.Error!Va
     // §4.7.1 an analog function reads its own formals and locals and the
     // module's parameters, never a module variable or genvar.
     if (b.function != null and (tag == .variable or tag == .genvar) and std.mem.findScalar(Inst.Index, vir.body(b.unit.module.body), first) != null) {
-        try s.fail(.E0314, b.unit.file, src, "`{s}`", .{vir.string(decl.nameOf(vir, first))});
+        try failUnknown(s, b.unit, vir.string(decl.nameOf(vir, first)), src);
         return poison;
     }
     const bind = b.unit.binds.get(first) orelse {
         // §6.6.1 a genvar has a value only inside its loop.
         if (tag == .genvar) {
-            try s.fail(.E0314, b.unit.file, src, "`{s}`", .{vir.string(decl.nameOf(vir, first))});
+            try failUnknown(s, b.unit, vir.string(decl.nameOf(vir, first)), src);
             return poison;
         }
         return refuse(s, b, src, "a name with no analog binding");
@@ -256,7 +269,7 @@ fn hierRead(s: *Sema, b: *Block, src: Inst.Ref) Allocator.Error!Value {
         .alias => unreachable, // `resolve` reports an aliasparam (E0373)
         .bind => |x| {
             if (x.bind == .slot or x.bind == .array) {
-                try s.fail(.E0910, b.unit.file, src, "a variable read through a hierarchical name", .{});
+                try s.fail(.E0910, b.unit.file, src, "`{s}`", .{try srcName(s.arena, b.unit.vir, src)});
                 return poison;
             }
             return bindValue(s, b, x.bind, src);
@@ -283,7 +296,8 @@ fn bindValue(s: *Sema, b: *Block, bind: Sema.Bind, src: Inst.Ref) Allocator.Erro
         },
         .array => refuse(s, b, src, "a whole array read as a value"),
         .node, .vector, .branch, .branches, .port => {
-            try s.fail(.E0315, b.unit.file, src, "a net or branch is not a value; read it through an access function", .{});
+            const name = try srcName(s.arena, b.unit.vir, src);
+            try s.failRule(.{ .help = try std.fmt.allocPrint(s.arena, "probe it: `V({s})` or `I({s})`", .{ name, name }) }, .E0315, b.unit.file, src, "`{s}`", .{name});
             return poison;
         },
     };
@@ -408,7 +422,7 @@ fn binaryOf(s: *Sema, b: *Block, tag: Inst.Tag, lx: Value, ly: Value, bin: Inst.
         },
         .lt, .gt, .lte, .gte, .eq, .neq, .case_eq, .case_neq => {
             if ((tag == .case_eq or tag == .case_neq) and real) {
-                try s.fail(.E0369, file, src, "", .{});
+                try s.failRule(.{ .help = "use `==`; for reals prefer `abs(a - b) < tol`" }, .E0369, file, src, "", .{});
                 return poison;
             }
             const t: Air.Inst.Tag = switch (tag) {
@@ -440,7 +454,7 @@ fn binaryOf(s: *Sema, b: *Block, tag: Inst.Tag, lx: Value, ly: Value, bin: Inst.
             return .{ .ref = try binOp(s, b, t, x.ref, y.ref), .ty = .integer };
         },
         .ashl, .ashr => {
-            try s.fail(.E0324, file, src, "", .{});
+            try s.failRule(.{ .help = "use `<<` and `>>`" }, .E0324, file, src, "", .{});
             return poison;
         },
         else => unreachable, // else: `inst` routes the binary operators here
@@ -600,10 +614,21 @@ fn callExpr(s: *Sema, b: *Block, c: Inst.Call, src: Inst.Ref) Allocator.Error!Va
             if (try access.accessOf(s, b, name)) |_| return access.access(s, b, name, vir.list(Inst.Ref, c.args), src);
             // A nature's access name that no discipline binds (`Q` of Charge).
             if (s.nature_access.contains(name)) {
-                try s.fail(.E0501, b.unit.file, src, "`{s}`", .{name});
+                // The old `branch.zig`'s did-you-mean over the access names
+                // the disciplines bind.
+                var names: std.ArrayList([]const u8) = .empty;
+                var it = s.access_kind.keyIterator();
+                while (it.next()) |k| try names.append(s.arena, k.*);
+                if (vams.Diag.didYouMean(name, names.items)) |near|
+                    try s.failRule(.{ .suggest = near }, .E0501, b.unit.file, src, "`{s}`", .{name})
+                else
+                    try s.fail(.E0501, b.unit.file, src, "`{s}`", .{name});
                 return poison;
             }
-            return refuse(s, b, src, name);
+            // No system function, operator or declared function: the old
+            // unknown-call report names it alone.
+            try s.fail(.E0512, b.unit.file, src, "`{s}`", .{name});
+            return poison;
         },
         .decl_ref => {
             const f = decl.canonical(vir, vir.instructions.items(.data)[@backingInt(callee)].decl_tok.decl);
@@ -621,4 +646,51 @@ fn callExpr(s: *Sema, b: *Block, c: Inst.Call, src: Inst.Ref) Allocator.Error!Va
         .field => return hierCall(s, b, callee, vir.list(Inst.Ref, c.args), src),
         else => return refuse(s, b, src, "a call"),
     }
+}
+
+/// The name `src` spells as written (`p`, `u.x`): a reference or a field
+/// chain; "" for anything else.
+// tidy: allow-fn(recursion) bounded by the chain's depth, one call per `.`
+fn srcName(arena: Allocator, vir: *const Vir, src: Inst.Ref) Allocator.Error![]const u8 {
+    const i = src.toIndex() orelse return "";
+    const data = vir.instructions.items(.data)[@backingInt(i)];
+    return switch (vir.instructions.items(.tag)[@backingInt(i)]) {
+        .str_ref => vir.string(data.str_tok.start),
+        .decl_ref => vir.string(decl.nameOf(vir, decl.canonical(vir, data.decl_tok.decl))),
+        .field => blk: {
+            const f = decl.payloadOf(vir, Inst.Field, i);
+            break :blk std.fmt.allocPrint(arena, "{s}.{s}", .{ try srcName(arena, vir, f.operand), vir.string(f.name) });
+        },
+        else => "", // else: no plain name
+    };
+}
+
+/// E0314 for `name`, with the old `expr_name.zig`'s did-you-mean: the
+/// nearest variable, else parameter, else net, else named branch the unit
+/// binds (`vams.Diag.didYouMean`).
+fn failUnknown(s: *Sema, unit: *const Sema.Unit, name: []const u8, src: Inst.Ref) Allocator.Error!void {
+    if (try nearName(s.arena, unit, name)) |near|
+        try s.failRule(.{ .suggest = near }, .E0314, unit.file, src, "`{s}`", .{name})
+    else
+        try s.fail(.E0314, unit.file, src, "`{s}`", .{name});
+}
+
+/// The name `unit` binds nearest `name`, by tier: variables, parameters,
+/// nets, named branches; null when none is close.
+fn nearName(arena: Allocator, unit: *const Sema.Unit, name: []const u8) Allocator.Error!?[]const u8 {
+    const Tier = enum { variable, param, net, branch };
+    var tiers: [4]std.ArrayList([]const u8) = @splat(.empty);
+    var it = unit.binds.iterator();
+    while (it.next()) |e| {
+        const tier: Tier = switch (e.value_ptr.*) {
+            .slot, .array => .variable,
+            .param => .param,
+            .node, .vector, .port => .net,
+            .branch, .branches => .branch,
+            .constant => continue,
+        };
+        try tiers[@backingInt(tier)].append(arena, unit.vir.string(decl.nameOf(unit.vir, e.key_ptr.*)));
+    }
+    for (tiers) |t| if (vams.Diag.didYouMean(name, t.items)) |near| return near;
+    return null;
 }

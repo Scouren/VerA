@@ -272,12 +272,12 @@ pub fn concat(s: *Sema, b: *Block, i: Inst.Index, src: Inst.Ref) Allocator.Error
     var list = i;
     if (repl) {
         const x = decl.payloadOf(vir, Inst.Bin, i);
-        if (try decl.foldRef(s, b.unit, x.lhs)) |n| {
+        if (try decl.foldShape(s, b.unit, x.lhs)) |n| {
             copies = n.asIntExact() orelse return fail(s, b, src, "a replication constant shall be a finite integer after conversion");
-            if (copies < 0) return fail(s, b, src, "a replication constant shall be non-negative");
+            if (copies < 0) return fail(s, b, src, try std.fmt.allocPrint(s.arena, "a replication constant shall be non-negative, got {d}", .{copies}));
         } else {
             const n = try expr.lower(s, b, x.lhs);
-            if (n.ty != .integer) return fail(s, b, src, "a nonconstant replication multiplier shall be of integral type");
+            if (n.ty != .integer) return fail(s, b, src, try std.fmt.allocPrint(s.arena, "a nonconstant replication multiplier shall be of integral type, got {t}", .{n.ty}));
             count = n.ref;
         }
         list = x.rhs.toIndex() orelse return expr.poison;
@@ -325,7 +325,7 @@ pub fn concat(s: *Sema, b: *Block, i: Inst.Index, src: Inst.Ref) Allocator.Error
 pub fn write(s: *Sema, b: *Block, tag: SysFn.Tag, args: []const Inst.Ref, src: Inst.Ref) Allocator.Error!void {
     const file = b.unit.file;
     if (args.len == 0 or args[0] == .none) return s.fail(.E0813, file, src, "`{t}` needs a string variable to write into", .{tag});
-    if (slotType(b, args[0])) |t| if (t != .string) return s.fail(.E0813, file, src, "`{t}` writes into a `string` variable, and this one is {t}", .{ tag, t });
+    if (slotType(b, args[0])) |t| if (t != .string) return s.fail(.E0813, file, args[0], "`{t}` writes into a `string` variable, and this one is {t}", .{ tag, t });
     const ops = args[1..];
     const vals = try s.arena.alloc(Value, ops.len);
     for (ops, vals) |a, *v| v.* = if (a == .none) .{ .ref = .fromIntern(try decl.intern(s, .{ .str = " " })), .ty = .string } else try expr.lower(s, b, a);
@@ -360,7 +360,7 @@ pub fn read(s: *Sema, b: *Block, tag: SysFn.Tag, first: usize, args: []const Ins
         return zero;
     };
     if (tag == .@"$fgets" or tag == .@"$ferror") if (args.len > first) if (slotType(b, args[first])) |t| if (t != .string) {
-        try s.fail(.E0813, file, src, "`{t}` writes into a `string` variable, and this one is {t}", .{ tag, t });
+        try s.fail(.E0813, file, args[first], "`{t}` writes into a `string` variable, and this one is {t}", .{ tag, t });
         return zero;
     };
     var ops: std.ArrayList(Ref) = .empty;

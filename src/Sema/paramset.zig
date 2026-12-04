@@ -10,6 +10,7 @@
 //! Contents:
 //! - `pub const Picked = struct`
 //! - `pub fn resolve(s: *Sema, file: Zcu.File.Index, src: Inst.Ref, target: InternPool.String, givens: walk.Run, list: *std.ArrayList(walk.Given), dps: []const defparam.Dp, parent: ?*const Zcu.Hier) Allocator.Error!?Picked`
+//! - `pub fn hasParamset(s: *Sema, name: InternPool.String) Allocator.Error!bool`
 //! - `pub fn chainEnds(s: *Sema, name: InternPool.String, out: *std.AutoHashMapUnmanaged(InternPool.String, void)) Allocator.Error!void`
 
 const std = @import("std");
@@ -136,6 +137,13 @@ pub fn chainEnds(s: *Sema, name: InternPool.String, out: *std.AutoHashMapUnmanag
     }
 }
 
+/// Whether a paramset is named `name` (an instance target that selects).
+pub fn hasParamset(s: *Sema, name: InternPool.String) Allocator.Error!bool {
+    assert(name != .empty);
+    for (s.zcu.paramsets.items) |d| if (try nameIs(s, d, name)) return true;
+    return false;
+}
+
 // ---- private ----
 
 /// §6.4.2 the one paramset named `name` that admits `givens`, after the
@@ -181,12 +189,6 @@ fn select(s: *Sema, file: Zcu.File.Index, src: Inst.Ref, name: InternPool.String
     }
     assert(live.items.len == 1);
     return live.items[0];
-}
-
-fn hasParamset(s: *Sema, name: InternPool.String) Allocator.Error!bool {
-    assert(name != .empty);
-    for (s.zcu.paramsets.items) |d| if (try nameIs(s, d, name)) return true;
-    return false;
 }
 
 fn nameIs(s: *Sema, d: Zcu.Decl, name: InternPool.String) Allocator.Error!bool {

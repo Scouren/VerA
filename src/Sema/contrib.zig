@@ -76,15 +76,21 @@ pub fn contribute(s: *Sema, b: *Block, x: Inst.Bin, src: Inst.Ref) Allocator.Err
     if (b.nodiff) return s.fail(.E0526, file, src, "", .{});
     // §5.4.3 a port access is read-only: it measures what the world outside
     // the module drives in.
-    for (ac.args) |a| if (access.isPortBranch(b.unit, a)) return s.fail(.E0407, file, src, "a contribution to a port access", .{});
-    const t = (try access.target(s, b, name, ac.args, src)) orelse return;
+    for (ac.args) |a| if (access.isPortBranch(b.unit, a)) return s.failRule(.{ .help = "contribute to the branch instead: `I(p, gnd) <+ ...`" }, .E0407, file, src, "", .{});
+    // The access call, not the `<+`: a report about it spans its name.
+    const t = (try access.target(s, b, name, ac.args, x.lhs)) orelse {
+        // The old side lowered the value too, so its accesses report as well
+        // (`I(p) <+ V(p)` on a net with no discipline: both E0337).
+        _ = try expr.lower(s, b, x.rhs);
+        return;
+    };
     // §1.3.4.1/§1.3.4.2 no contribution to a signal-flow `input` port.
     for ([_]Node.Index{ t.hi, t.lo }) |n| if (@import("net.zig").inputPortOf(s, n)) |port|
         if (try @import("net.zig").isSignalFlow(s, s.device.nodes.items(.discipline)[@backingInt(n)]))
-            return s.fail(.E0425, file, src, "`{s}` is an `input` port of a signal-flow discipline", .{port});
+            return s.fail(.E0425, file, src, "`{s}` is an `input` port of discipline `{s}`", .{ port, s.zcu.intern_pool.stringToSlice(s.device.nodes.items(.discipline)[@backingInt(n)]) });
     // §5.6.7.2 "Once a value is indirectly assigned to a branch, it cannot
     // be contributed to using the branch contribution operator <+."
-    if (indirect.on(s, t.hi, t.lo)) return s.fail(.E0409, file, src, "`({s},{s})`", .{ access.nodeName(s, t.hi), access.nodeName(s, t.lo) });
+    if (indirect.on(s, t.hi, t.lo)) return s.failRule(.{ .note = "a branch is defined either by accumulated `<+` or by one indirect assignment, never both" }, .E0409, file, src, "`{s}({s},{s})`", .{ name, access.nodeName(s, t.hi), access.nodeName(s, t.lo) });
     // W0650's headline points at the access call that opened the row
     // (the old `mainTok(lhs)`): `x.lhs` is `I(p,n)`/`V(p,n)`'s own call.
     // A terminal through a hierarchical name: §5.6.8.1's new branch in the
@@ -130,6 +136,7 @@ pub fn contribute(s: *Sema, b: *Block, x: Inst.Bin, src: Inst.Ref) Allocator.Err
     // §6.3.6 "All contributions to a branch flow quantity in the analog
     // block shall be multiplied by $mfactor".
     const m: Ref = if (t.access == .flow) try mfactor.mfactorRef(s, b, b.unit) else .fromIntern(.one_real);
+    const share = try @import("vpi.zig").share(s, b, row);
     inline for (.{ "resist", "react" }) |half| if (@field(split, half)) |v1| {
         const v0 = try mfactor.scaled(s, b, v1, m, false);
         const v = if (t.neg) try expr.unOp(s, b, .fneg, v0) else v0;
@@ -137,7 +144,8 @@ pub fn contribute(s: *Sema, b: *Block, x: Inst.Bin, src: Inst.Ref) Allocator.Err
         const old = try s.addInst(b, .{ .tag = .load, .data = .{ .un_op = .fromIndex(slot) } });
         const sum = try expr.binOp(s, b, .fadd, old, v);
         _ = try s.addInst(b, .{ .tag = .assign, .data = .{ .bin_op = .{ .lhs = .fromIndex(slot), .rhs = sum } } });
-        if (comptime std.mem.eql(u8, half, "resist")) if (t.access == .flow and t.branch == .unnamed) try share(s, b, row, (t.owner orelse b.unit).instance, old, v);
+        if (comptime std.mem.eql(u8, half, "resist")) if (t.access == .flow and t.branch == .unnamed) try unitShare(s, b, row, (t.owner orelse b.unit).instance, old, v);
+        if (share) |sh| try @import("vpi.zig").accumulate(s, b, @field(sh, half), v);
     };
     for (split.sites.items) |site| {
         const slot = try decl.addAlloc(s, .real);
@@ -183,7 +191,7 @@ pub fn rowOf(s: *Sema, b: *const Block, t: Target, src: Inst.Ref) Allocator.Erro
 /// a second instance writes the row; the first writer's share is then
 /// seeded with all the row held, which was its.
 /// `before` is the row's sum ahead of this `<+` of `v`.
-fn share(s: *Sema, b: *Block, row: Device.Contribution.Index, instance: Zcu.Instance.Index, before: Ref, v: Ref) Allocator.Error!void {
+fn unitShare(s: *Sema, b: *Block, row: Device.Contribution.Index, instance: Zcu.Instance.Index, before: Ref, v: Ref) Allocator.Error!void {
     const first: Zcu.Instance.Index = @fromBackingInt(@backingInt(s.device.contributions.items(.instance)[@backingInt(row)]));
     if (!s.unit_sums.contains(.{ .row = row, .instance = first })) {
         if (first == instance) return; // the row is still its one writer's

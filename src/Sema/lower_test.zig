@@ -42,11 +42,6 @@ const Out = struct {
 
     /// Contribution `k`'s resistive (`half` 0) or reactive (1) sum with the
     /// unknowns at `probes` and the parameters at their defaults.
-    fn value(o: *Out, k: usize, half: u1, probes: []const f64) !f64 {
-        return o.valueWith(k, half, probes, &.{});
-    }
-
-    /// `value` with the card rows `sets` names at their values instead.
     fn valueWith(o: *Out, k: usize, half: u1, probes: []const f64, sets: []const struct { []const u8, Air.interp.Value }) !f64 {
         const a = &o.analysis.?;
         const gpa = std.testing.allocator;
@@ -64,6 +59,32 @@ const Out = struct {
             } else return error.TestUnexpectedResult;
             args[row] = set[1];
         }
+        const finals = try arena.allocator().alloc(?Air.interp.Value, a.air.instructions.len);
+        @memset(finals, null);
+        var obs: Watch = .{ .finals = finals, .air = &a.air };
+        _ = try Air.interp.run(arena.allocator(), a.air, &o.zcu.intern_pool, .{
+            .args = args,
+            .probes = probes,
+            .loop_cap = 1000,
+            .observe = .{ .ctx = &obs, .seen = Watch.seen },
+            .calls = .{ .ctx = &obs, .value = Watch.call },
+        });
+        const slot = if (half == 0) a.device.contributions.items(.resist)[k] else a.device.contributions.items(.react)[k];
+        const v = finals[@backingInt(slot)] orelse return 0;
+        return v.real;
+    }
+
+    fn value(o: *Out, k: usize, half: u1, probes: []const f64) !f64 {
+        const a = &o.analysis.?;
+        const gpa = std.testing.allocator;
+        var arena: std.heap.ArenaAllocator = .init(gpa);
+        defer arena.deinit();
+        const args = try arena.allocator().alloc(Air.interp.Value, a.device.params.len);
+        for (args, a.device.params.items(.default)) |*x, d| x.* = switch (o.zcu.intern_pool.indexToKey(d)) {
+            .float => |f| .{ .real = f },
+            .int => |i| .{ .int = i.storage.small },
+            else => unreachable, // the examples' defaults fold
+        };
         const finals = try arena.allocator().alloc(?Air.interp.Value, a.air.instructions.len);
         @memset(finals, null);
         var obs: Watch = .{ .finals = finals, .air = &a.air };
@@ -163,11 +184,86 @@ fn expectCode(comptime body: []const u8, want: Diag.Code) !void {
     }
 }
 
+/// Lowers `body` and expects one report of `want` whose message (the text
+/// after the catalogue title) is `text`.
+fn expectMessage(comptime body: []const u8, want: Diag.Code, text: []const u8) !void {
+    var o = try lower(body);
+    defer o.deinit();
+    for (o.zcu.failed.items(.code), o.zcu.failed.items(.message)) |c, m| {
+        if (c != want) continue;
+        try std.testing.expectEqualStrings(text, o.zcu.intern_pool.stringToSlice(m));
+        return;
+    }
+    std.debug.print("want {t}, got {any}\n", .{ want, o.codes });
+    return error.TestUnexpectedResult;
+}
+
 /// How many instructions of `tag` the body holds.
 fn countTag(o: *const Out, tag: Air.Inst.Tag) usize {
     var n: usize = 0;
     for (o.analysis.?.air.instructions.items(.tag)) |t| n += @intFromBool(t == tag);
     return n;
+}
+
+test "A.8.9 an access function of three nets is E0207 at the `,` that opens the third" {
+    // Oracle: the old parser's `E0207 unexpected token: found `,`` at the
+    // second comma of `V(a, b, c)` (access_three_nets_rejected.va).
+    try expectCode(
+        \\module d(p, n, q); inout p, n, q; electrical p, n, q;
+        \\  analog I(p, n) <+ V(p, n, q);
+        \\endmodule
+    , .E0207);
+}
+
+test "T2 the old words: an unknown call, a literal, an arity, a child's parameter, a signal twice" {
+    // Oracle: the old src/analog reports, by fixture (comp.xfail's old
+    // column): delay_v1_spelling_rejected, four_state_literal_rejected,
+    // sysfn_arity, range_override_rejected, branch_same_node.
+    try expectMessage(
+        \\module d(p, n); inout p, n; electrical p, n;
+        \\  analog I(p, n) <+ delay(V(p, n), 1n);
+        \\endmodule
+    , .E0512, "`delay`");
+    try expectMessage(
+        \\module d(p, n); inout p, n; electrical p, n;
+        \\  analog I(p, n) <+ 4'b0x1z;
+        \\endmodule
+    , .E0130, "`4'b0x1z`: the analog backend cannot execute this 4-bit four-state literal");
+    try expectMessage(
+        \\module d(p, n); inout p, n; electrical p, n; integer f;
+        \\  analog begin f = $fopen("x"); $fclose(f, 1); I(p, n) <+ 0; end
+        \\endmodule
+    , .E0887, "`$fclose` takes 1 argument, got 2");
+    try expectMessage(
+        \\module d(p, n); inout p, n; electrical p, n;
+        \\  kid #(.r(-1)) u(p, n);
+        \\endmodule
+        \\module kid(p, n); inout p, n; electrical p, n; parameter real r = 1 from (0:inf);
+        \\  analog I(p, n) <+ V(p, n) / r;
+        \\endmodule
+    , .E0361, "`u.r` is -1, outside the declared range");
+    try expectMessage(
+        \\module d(p, n); inout p, n; electrical p, n;
+        \\  analog I(p, p) <+ 1.0;
+        \\endmodule
+    , .E0315, "`I(p, p)` names one signal twice");
+}
+
+test "a did-you-mean carries its rewrite: E0314 names the nearest variable" {
+    // Oracle: the old `expr_name.zig` (`suggestHere` over `self.vars`):
+    // `voltge` -> `voltage`.
+    var o = try lower(
+        \\module d(p, n); inout p, n; electrical p, n; real voltage, x;
+        \\  analog begin voltage = V(p, n); x = voltge; I(p, n) <+ x; end
+        \\endmodule
+    );
+    defer o.deinit();
+    for (o.zcu.failed.items(.code), o.zcu.failed.items(.suggest)) |c, sug| {
+        if (c != .E0314) continue;
+        try std.testing.expectEqualStrings("voltage", o.zcu.intern_pool.stringToSlice(sug));
+        return;
+    }
+    return error.TestExpectedE0314;
 }
 
 test "§12.32.3 W0852 at every function call of a $name the compiler does not define" {
@@ -560,6 +656,30 @@ test "§9.4/§9.5.9/§9.7 tasks are minted in the order a run performs them; a m
         if (std.mem.eql(u8, o.zcu.intern_pool.stringToSlice(name), "$monitor"))
             try std.testing.expect(std.mem.findScalar(Air.Inst.Index, main, call) != null);
     }
+}
+
+test "§2.9 vera_pin and vera_delay on a top-level port or net reach Device.decl_attrs, in source order" {
+    // Oracle: the old lowering's `decl_attrs` rule (src/codegen/verilog/
+    // ports.zig `readAttrs` reads only these two names), written by hand:
+    // two rows, the delay folded to its seconds, a value that does not fold
+    // `.none`, every other attribute no row.
+    var o = try lower(
+        \\module m(a, y); (* vera_pin = "digital" *) inout a; (* desc = "out" *) inout y;
+        \\  electrical a, y; (* vera_delay = 2n *) electrical n;
+        \\  analog begin V(n) <+ V(a); I(y) <+ V(n); end
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    const ip = &o.zcu.intern_pool;
+    const rows = o.analysis.?.device.decl_attrs.items;
+    try std.testing.expectEqual(@as(usize, 2), rows.len);
+    try std.testing.expectEqualStrings("a", ip.stringToSlice(rows[0].decl));
+    try std.testing.expectEqualStrings("vera_pin", ip.stringToSlice(rows[0].name));
+    try std.testing.expectEqualStrings("digital", ip.stringToSlice(ip.indexToKey(rows[0].value).str));
+    try std.testing.expectEqualStrings("n", ip.stringToSlice(rows[1].decl));
+    try std.testing.expectEqualStrings("vera_delay", ip.stringToSlice(rows[1].name));
+    try std.testing.expectEqual(@as(f64, 2e-9), ip.indexToKey(rows[1].value).float);
 }
 
 test "§3.4.2 a parameter outside its declared range is E0361" {
@@ -1660,6 +1780,16 @@ test "C9: §7.2/§7.3.1 a discrete, wreal or variable port read by an analog blo
     try std.testing.expectEqualSlices(Diag.Code, &.{}, r.codes);
 }
 
+test "§3.4.4 a multidimensional array parameter's nested pattern default is of its size" {
+    // Oracle: ch03_data_types/dynamic_multidim_parameter_index.va, which the
+    // old side elaborates (no E0921): the default's 2 x 2 elements fill
+    // `[5:4][0:1]` row-major.
+    var o = try lower("module m(p); inout p; electrical p; parameter real src[5:4][0:1] = '{'{10,11},'{20,21}}; analog I(p) <+ src[4][1] * V(p); endmodule");
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    try std.testing.expectEqual(@as(f64, 10.5), try o.value(0, 0, &.{0.5}));
+}
+
 test "C10: §7.3.2 four-state comparison over a digital input's `__xz` row" {
     // Oracle: the old analog/expr_case.zig planes and discrete_input.zig's
     // `<name>__xz` row (receiver_reads_loaded_analog_state, xz_* fixtures);
@@ -1721,16 +1851,6 @@ test "C17: §4.7.2.3 array formals take an array or a pattern, and write an outp
     try std.testing.expectEqual(@as(f64, 1.0), try w.value(0, 0, &.{0.5}));
     try expectCode(fns ++ "real x; analog begin x = 1; I(p) <+ sum2(x) * V(p); end endmodule", .E0511);
     try expectCode(fns ++ "analog I(p) <+ sum2('{1.0, 2.0, 3.0}) * V(p); endmodule", .E0511);
-}
-
-test "§3.4.4 a multidimensional array parameter's nested pattern default is of its size" {
-    // Oracle: ch03_data_types/dynamic_multidim_parameter_index.va, which the
-    // old side elaborates (no E0921): the default's 2 x 2 elements fill
-    // `[5:4][0:1]` row-major.
-    var o = try lower("module m(p); inout p; electrical p; parameter real src[5:4][0:1] = '{'{10,11},'{20,21}}; analog I(p) <+ src[4][1] * V(p); endmodule");
-    defer o.deinit();
-    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
-    try std.testing.expectEqual(@as(f64, 10.5), try o.value(0, 0, &.{0.5}));
 }
 
 test "C11: §7.3.4 a named event a digital process triggers is a D2A site: its `__d2a0` row runs the body" {

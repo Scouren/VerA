@@ -101,6 +101,8 @@ pub fn declare(l: *Lower, f: u32, scope: u32, i: Inst.Index) Error!void {
     try l.subs.append(l.a, .{ .decl = i, .outer = f, .scope = sc, .own = own, .result_ty = result_ty, .function = !s.flags.task, .automatic = s.flags.automatic });
     _ = try l.bind(f, i, .{ .kind = .sub, .slot = row });
     assert(l.subs.items.len == row + 1);
+    try @import("vpi.zig").siteIn(l, f, .frame, i, own.frame);
+    try @import("vpi.zig").siteIn(l, f, .sub, i, row);
 }
 
 /// §10.4.1 the type of function call `i`: its result's.

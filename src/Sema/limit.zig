@@ -61,6 +61,8 @@ pub fn site(s: *Sema, b: *Block, acall: access.AccessCall, args: []const Inst.Re
         if (k >= 2 + n and args[k] == .none) continue;
         const v = try slotted(s, b, vals[k]);
         if (k < 2 + n) row.argv[k - 2] = v else if (k == 2 + n) row.sign = v else row.seed = v;
+        // E0527 (codegen's `limit.genSeed`) points a moving seed at its call.
+        if (k > 2 + n) if (v.toIndex()) |slot| try s.setSrc(slot, b.unit.file, src);
     }
     const before = s.device.limit_sites.len;
     try s.device.limit_sites.append(s.gpa, row);

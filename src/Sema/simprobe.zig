@@ -94,7 +94,7 @@ pub fn lower(s: *Sema, b: *Block, args: []const Inst.Ref, src: Inst.Ref) Allocat
     const path = try std.fmt.allocPrint(s.arena, "{s}{s}.{s}", .{ parentPrefix(unit.prefix), inst.?.str, param.?.str });
     if (try resolve(s, b, path)) |v| return v;
     if (args.len >= 3 and args[2] != .none) return expr.lower(s, b, args[2]);
-    try s.fail(.E0817, unit.file, src, "`$simprobe(\"{s}\", \"{s}\")` names no parameter of the elaborated design", .{ inst.?.str, param.?.str });
+    try s.failRule(.{ .note = "§9.16: with no third argument, an unresolvable probe \"shall generate an error\"", .help = "supply the fallback expression §9.16 defines for this case: `$simprobe(inst, param, <value>)`" }, .E0817, unit.file, src, "`$simprobe(\"{s}\", \"{s}\")` names no parameter of the elaborated design", .{ inst.?.str, param.?.str });
     return expr.poison;
 }
 

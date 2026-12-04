@@ -53,7 +53,7 @@ const Digital = struct {
                 try s.fail(.E0708, file, src, "`{s}` in {s}, the digital context", .{ if (final) "final_step" else "initial_step", d.where });
             },
             .call => if (func.calleeOf(vir, i)) |f| if (decl.payloadOf(vir, Inst.Function, f).flags.analog)
-                try s.fail(.E0430, file, src, "`{s}`: an analog function shall only be called from an analog block or from another analog function", .{vir.string(decl.payloadOf(vir, Inst.Function, f).name)}),
+                try s.failRule(.{ .note = "an analog function shall only be called from an analog block or from another analog function" }, .E0430, file, src, "`{s}`", .{vir.string(decl.payloadOf(vir, Inst.Function, f).name)}),
             .contrib, .contrib_indirect => try s.fail(.E0435, file, src, "contributed from {s}", .{d.where}),
             // A.6.2: a blocking, nonblocking or procedural `assign`/`deassign`
             // writes a `variable_lvalue`; only `force`/`release` take a net.
@@ -179,7 +179,7 @@ const Initial = struct {
         const vir = unit.vir;
         if (vir.instructions.items(.tag)[@backingInt(i)] != .decl_ref or n.targets.contains(i)) return;
         const d = decl.canonical(vir, vir.instructions.items(.data)[@backingInt(i)].decl_tok.decl);
-        if (n.vars.contains(d)) try s.fail(.E0431, unit.file, i.toRef(), "`{s}` is assigned in the discrete context", .{vir.string(decl.nameOf(vir, d))});
+        if (n.vars.contains(d)) try s.fail(.E0431, unit.file, i.toRef(), "`{s}`", .{vir.string(decl.nameOf(vir, d))});
     }
 };
 
@@ -210,7 +210,7 @@ const Analog = struct {
 
     fn write(a: Analog, s: *Sema, unit: *Unit, lhs: Inst.Ref) Allocator.Error!void {
         const d = discrete.base(unit.vir, lhs) orelse return;
-        if (a.vars.contains(d)) try s.fail(.E0432, unit.file, lhs, "`{s}` is also assigned in the discrete context", .{unit.vir.string(decl.nameOf(unit.vir, d))});
+        if (a.vars.contains(d)) try s.fail(.E0432, unit.file, lhs, "`{s}`", .{unit.vir.string(decl.nameOf(unit.vir, d))});
     }
 };
 
@@ -235,7 +235,7 @@ pub fn check(s: *Sema, unit: *Unit) Allocator.Error!void {
 /// `body`'s instructions, and those of every body nested in one, each
 /// handed to `v.inst` (a body under an instruction `v.skips` is not).
 fn walk(s: *Sema, unit: *Unit, b: Vir.Body, v: anytype, depth: u32) Allocator.Error!void {
-    // One comptime field walk per payload type, every tag's.
+    // One comptime `dataKind` per instruction tag below.
     @setEvalBranchQuota(4000);
     if (depth > depth_max) return;
     const vir = unit.vir;
@@ -332,7 +332,7 @@ fn digitalCalls(s: *Sema, unit: *Unit, r: Inst.Ref, depth: u32) Allocator.Error!
     const vir = unit.vir;
     if (vir.instructions.items(.tag)[@backingInt(i)] == .call) if (func.calleeOf(vir, i)) |f| {
         if (!decl.payloadOf(vir, Inst.Function, f).flags.analog)
-            try s.fail(.E0436, unit.file, r, "`{s}`", .{vir.string(decl.payloadOf(vir, Inst.Function, f).name)});
+            try s.fail(.E0436, unit.file, f.toRef(), "`{s}`", .{vir.string(decl.payloadOf(vir, Inst.Function, f).name)});
     };
     var ops: std.AutoHashMapUnmanaged(Inst.Index, void) = .empty;
     try control.operands(s.arena, vir, i, &ops);

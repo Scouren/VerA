@@ -26,8 +26,9 @@
 //! - `pub fn gen(f: *Function, inst: Air.Inst.Index, kind: Kind, args: []const Air.Inst.Ref) DeclGen.Error!void`
 //! - `pub fn genAccept(dg: *DeclGen, w: *std.Io.Writer) DeclGen.Error!void`
 //! - `pub fn genInstance`, `pub fn genState`, `pub fn genCommit`, `pub fn genRevertPre`, `pub fn genRevertPost`: what `state.zig` adds past the fields
-//! - `pub fn genBreakpoints(dg: *DeclGen, w: *std.Io.Writer) DeclGen.Error!void`: the timers' host hooks, the filters' `op<k>__sec`
+//! - `pub fn genBreakpoints(dg: *DeclGen, w: *std.Io.Writer) DeclGen.Error!void`: the timers' host hooks, `delays`, the filters' `op<k>__sec`
 //! - `pub fn value(f: *Function, args: []const Air.Inst.Ref, i: usize, dflt: []const u8) DeclGen.Error!void`
+//! - `pub fn siteArgs(dg: *const DeclGen, inst: Air.Inst.Index) []const Air.Inst.Ref`
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -283,10 +284,12 @@ pub fn genState(dg: *DeclGen, w: *std.Io.Writer) Error!void {
     for (dg.op_sites, 0..) |s, k| if (s.kind == .absdelay) try delay.genState(dg, w, k);
 }
 
-/// The timers' host hooks (`events.genBreakpoints`), then each filter's
+/// The timers' host hooks (`events.genBreakpoints`), the delays
+/// (`delay.genDelays`), then each filter's
 /// sections (`filter.genSec`).
 pub fn genBreakpoints(dg: *DeclGen, w: *std.Io.Writer) Error!void {
     try events.genBreakpoints(dg, w);
+    try delay.genDelays(dg, w);
     for (dg.op_sites, 0..) |s, k| if (s.filter) |c| try filter.genSec(dg, w, k, c, s.kind == .zi);
 }
 
@@ -318,14 +321,14 @@ pub fn value(f: *Function, args: []const Ref, i: usize, dflt: []const u8) Error!
     try f.print(").val()", .{});
 }
 
-// ---- private ----
-
 /// The arguments of call `inst`.
-fn siteArgs(dg: *const DeclGen, inst: Air.Inst.Index) []const Ref {
+pub fn siteArgs(dg: *const DeclGen, inst: Air.Inst.Index) []const Ref {
     const data = dg.air.instructions.items(.data)[@backingInt(inst)];
     const x = dg.air.extraData(Air.Call, data.ty_pl.payload);
     return @ptrCast(dg.air.extra[x.end..][0..x.data.args_len]);
 }
+
+// ---- private ----
 
 /// Whether some site bounds the step (§9.17.2): an `absdelay` at td, a
 /// `zi_*` at T.

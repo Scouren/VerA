@@ -44,9 +44,10 @@ const per_line: u32 = 24;
 /// The entries follow from what this backend emits: `q` always and no
 /// `q_pattern`, so every column of every row has a reactive half; no
 /// `jac_const` or `collapse`, and `ac_dyn_slots` lies inside `jac_pattern`, so no extra entry and no
-/// dropped flow. The parameters: every one is an instance parameter (no
-/// `instance_params`) and `Instance` has `mfactor`, so the records are the
-/// instance side, `$mfactor`, then the model side.
+/// dropped flow. The parameters: the instance side is the ones the source
+/// marks `(* type = "instance" *)` (`instance_params`), or every one when
+/// none is marked; `Instance` has `mfactor`, so the records are the
+/// instance side, `$mfactor`, then the model side (`osdi_dyn`'s order).
 pub fn genTables(dg: *DeclGen, w: *std.Io.Writer, p: *const stamps.Plan) DeclGen.Error!void {
     const n: u32 = @intCast(dg.u_names.len);
     assert(p.pattern.len == n * p.mw);
@@ -72,49 +73,92 @@ fn resist(row: Liveness.Mask, c: usize) bool {
     return (row.words[c / 64] >> @intCast(c % 64)) & 1 != 0;
 }
 
-/// `osdi_param_fields`, `osdi_param_kinds` and the three record tables.
+/// `osdi_param_fields`, `osdi_param_kinds`, `instance_params` and the three
+/// record tables.
 fn genParams(dg: *DeclGen, w: *std.Io.Writer) DeclGen.Error!void {
     const d = dg.device;
     const np: u32 = @intCast(d.params.len);
-    const records = 2 * np + 1;
+    const inst = try instSide(dg);
+    // §3.4.7 an aliasparam is a `Model` field after the parameters, a card
+    // name of its own (the old device's record, `osdi_dyn`'s `derived_params`).
+    const nm: u32 = np + @as(u32, @intCast(d.aliases.len));
+    const records: u32 = @intCast(inst.len + 1 + nm);
+    if (d.instance_params.items.len != 0) {
+        try dg.print(w, "/// The parameters marked `(* type = \"instance\" *)`: an OSDI host lists\n/// only these as instance parameters.\npub const instance_params = [_][]const u8{{\n", .{});
+        for (inst) |k| try dg.print(w, "    \"{f}\",\n", .{Ident{ .name = dg.ip.stringToSlice(d.params.items(.name)[k]) }});
+        try dg.print(w, "}};\n", .{});
+    }
     try dg.print(w, "/// The host's §3.4 parameter list as data: `Model` field, and kind (0 real, 1 integer, 2 string).\npub const osdi_param_fields = [_][]const u8{{\n", .{});
-    for (d.params.items(.name)) |name| try dg.print(w, "    \"{f}\",\n", .{Ident{ .name = dg.ip.stringToSlice(name) }});
+    for (0..nm) |j| try dg.print(w, "    \"{f}\",\n", .{Ident{ .name = modelName(dg, @intCast(j)) }});
     try dg.print(w, "}};\npub const osdi_param_kinds = [_]u8{{", .{});
-    for (0..np) |k| try dg.print(w, "{s}{d},", .{ sep(k), kindOf(dg, @intCast(k)) });
+    for (0..nm) |j| try dg.print(w, "{s}{d},", .{ sep(j), modelKind(dg, @intCast(j)) });
     try dg.print(w, "\n}};\n", .{});
 
     try dg.print(w, "/// The descriptor's parameter records as data: C names end to end, each record's start, its flags.\npub const osdi_param_names = \"", .{});
     var at: u32 = 0;
-    for (0..records) |i| at += try cString(dg, w, recordName(dg, @intCast(i)));
+    for (0..records) |i| at += try cString(dg, w, recordName(dg, inst, @intCast(i)));
     try dg.print(w, "\";\npub const osdi_param_name_at = [_]u32{{", .{});
     var start: u32 = 0;
     for (0..records) |i| {
         try dg.print(w, "{s}{d},", .{ sep(i), start });
-        start += @intCast(recordName(dg, @intCast(i)).len + 1);
+        start += @intCast(recordName(dg, inst, @intCast(i)).len + 1);
     }
     assert(start == at);
     try dg.print(w, "\n}};\npub const osdi_param_flags = [_]u32{{", .{});
-    for (0..records) |i| try dg.print(w, "{s}{d},", .{ sep(i), recordFlags(dg, @intCast(i)) });
+    for (0..records) |i| try dg.print(w, "{s}{d},", .{ sep(i), recordFlags(dg, inst, @intCast(i)) });
     try dg.print(w, "\n}};\n", .{});
 }
 
-/// Record `i`'s C name: parameter `i`, then `$mfactor`, then parameter
-/// `i - np - 1`. The source spelling, which is what the host's `cName`
-/// recovers from the sanitized field.
-fn recordName(dg: *const DeclGen, i: u32) []const u8 {
-    const np: u32 = @intCast(dg.device.params.len);
-    assert(i < 2 * np + 1);
-    if (i == np) return "$mfactor";
-    return dg.ip.stringToSlice(dg.device.params.items(.name)[if (i < np) i else i - np - 1]);
+/// The instance side's parameter indices: those `instance_params` names,
+/// in parameter order (`osdi_dyn`'s `inst_idx`), or every parameter when
+/// none is marked.
+fn instSide(dg: *DeclGen) DeclGen.Error![]const u32 {
+    const d = dg.device;
+    const names = d.params.items(.name);
+    var out: std.ArrayList(u32) = .empty;
+    for (names, 0..) |n, k| {
+        const marked = d.instance_params.items.len == 0 or std.mem.findScalar(InternPool.String, d.instance_params.items, n) != null;
+        if (marked) try out.append(dg.arena, @intCast(k));
+    }
+    assert(out.items.len <= names.len);
+    return out.items;
+}
+
+/// Model-side parameter `j`'s source name: parameter `j`, then the
+/// aliasparams.
+fn modelName(dg: *const DeclGen, j: u32) []const u8 {
+    const d = dg.device;
+    const np: u32 = @intCast(d.params.len);
+    assert(j < np + d.aliases.len);
+    return dg.ip.stringToSlice(if (j < np) d.params.items(.name)[j] else d.aliases.items(.name)[j - np]);
+}
+
+/// Model-side parameter `j`'s OSDI type: an alias's is its original's.
+fn modelKind(dg: *const DeclGen, j: u32) u32 {
+    const d = dg.device;
+    const np: u32 = @intCast(d.params.len);
+    assert(j < np + d.aliases.len);
+    return kindOf(dg, if (j < np) j else @backingInt(d.aliases.items(.param)[j - np]));
+}
+
+/// Record `i`'s C name: instance parameter `inst[i]`, then `$mfactor`, then
+/// model-side parameter `i - inst.len - 1`. The source spelling, which is
+/// what the host's `cName` recovers from the sanitized field.
+fn recordName(dg: *const DeclGen, inst: []const u32, i: u32) []const u8 {
+    const ni: u32 = @intCast(inst.len);
+    assert(i < ni + 1 + dg.device.params.len + dg.device.aliases.len);
+    if (i == ni) return "$mfactor";
+    if (i < ni) return dg.ip.stringToSlice(dg.device.params.items(.name)[inst[i]]);
+    return modelName(dg, i - ni - 1);
 }
 
 /// Record `i`'s flags: its type, and `PARA_KIND_INST` on the instance side.
-fn recordFlags(dg: *const DeclGen, i: u32) u32 {
-    const np: u32 = @intCast(dg.device.params.len);
-    assert(i < 2 * np + 1);
-    if (i == np) return para_ty_real | para_kind_inst;
-    if (i < np) return kindOf(dg, i) | para_kind_inst;
-    return kindOf(dg, i - np - 1);
+fn recordFlags(dg: *const DeclGen, inst: []const u32, i: u32) u32 {
+    const ni: u32 = @intCast(inst.len);
+    assert(i < ni + 1 + dg.device.params.len + dg.device.aliases.len);
+    if (i == ni) return para_ty_real | para_kind_inst;
+    if (i < ni) return kindOf(dg, inst[i]) | para_kind_inst;
+    return modelKind(dg, i - ni - 1);
 }
 
 /// Parameter `k`'s OSDI type, as `genModel` types its field: an `i64`

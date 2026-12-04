@@ -280,6 +280,28 @@ test "D2 the tables a host reads: u_abstol, u_nodeset, q_lte, decl_meta" {
     try std.testing.expect(std.mem.find(u8, t, ".{ .kind = .net, .name = \"p\", .desc = \"input\" },\n    .{ .kind = .net, .name = \"n\", .desc = \"input\" },") != null);
 }
 
+test "OSDI instance parameters: only the `(* type = \"instance\" *)` ones are on the instance side (EKV 2.6: 92 records, not 159)" {
+    // Oracle: the old backend's `instance_params` (codegen/device
+    // unknowns.zig `emitInstanceParams`) and osdi_dyn's record order
+    // (`inst_idx`, `$mfactor`, then every parameter), by hand: `w` marked,
+    // `k` not, `kk` an aliasparam of `k` (a card name of its own, after the
+    // parameters): records w, $mfactor, w, k, kk.
+    const gpa = std.testing.allocator;
+    var r = try emit(gpa,
+        \\module d(p, n); inout p, n; electrical p, n;
+        \\  (* type = "instance" *) parameter real w = 1.0;
+        \\  parameter real k = 2.0;
+        \\  aliasparam kk = k;
+        \\  analog I(p, n) <+ w * k * V(p, n);
+        \\endmodule
+    );
+    defer r.deinit(gpa);
+    try expectAstGen(gpa, r.ok.text);
+    const t = r.ok.text;
+    try std.testing.expect(std.mem.find(u8, t, "pub const instance_params = [_][]const u8{\n    \"w\",\n};") != null);
+    try std.testing.expect(std.mem.find(u8, t, "pub const osdi_param_names = \"w\\x00$mfactor\\x00w\\x00k\\x00kk\\x00\";") != null);
+}
+
 test "D7 §3.4.7 an aliasparam is a card field that writes its original" {
     // Oracle: the old backend's text for this source (alias_card_write_
     // sets_original_given.va's): `trise` a field, `derive` copying it to

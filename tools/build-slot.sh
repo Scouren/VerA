@@ -5,7 +5,9 @@
 #   filtered  any call with `-D<x>-filter=<something>` (peak 0.55 GB measured): one of two small
 #             locks, never a heavy slot, so a filtered diff never waits behind a whole corpus.
 #   heavy     a whole corpus step (diff-*, rewrite, test-comp, test-unit, bench-*, suite, ...):
-#             near 7.5 GB, one of two heavy slots, at -j2 unless the caller passes -j.
+#             near 7.5 GB, one of two heavy slots, at -j2 unless the caller passes -j. `test`
+#             alone takes a heavy slot at -j8: its peak there, from a cold cache, was 1.6 GB
+#             (2026-12-04), and at -j2 its 40-odd test runs queued behind each other.
 # Waiters of one class take turns through that class's queue lock: only its holder polls for a
 # slot, so the first to wait is the first to run (flock wakes its waiters in arrival order).
 # Usage: tools/build-slot.sh <worktree> <zig build args...>
@@ -18,7 +20,7 @@ if [ "${1:-}" = selftest ]; then
   fail=0
   mkdir -p "$T/bin" "$T/.cache" "$T/wt/tools" "$T/sub"
   printf '#!/bin/sh\nshift 2\nexec "$@"\n' > "$T/bin/nix"
-  printf '#!/bin/sh\necho "$TAG" >> "%s/started"\nsleep "${NAP:-0}"\n' "$T" > "$T/bin/zig"
+  printf '#!/bin/sh\necho "$TAG" >> "%s/started"\necho "$TAG $*" >> "%s/args"\nsleep "${NAP:-0}"\n' "$T" "$T" > "$T/bin/zig"
   printf '#!/bin/sh\nexit 0\n' > "$T/wt/tools/cache-budget.sh"
   chmod +x "$T/bin/nix" "$T/bin/zig" "$T/wt/tools/cache-budget.sh"
   g() { git -c user.name=t -c user.email=t@t -c init.defaultBranch=main "$@" > /dev/null 2>&1; }
@@ -48,20 +50,25 @@ if [ "${1:-}" = selftest ]; then
   done
   wait
   [ "$(tr -d '\n' < "$T/started")" = fabc ] || { echo "FAIL: heavy waiters ran out of arrival order: $(tr '\n' ' ' < "$T/started")" >&2; fail=1; }
+  # `test` alone runs at -j8; with a corpus step beside it, or a value its flags take, at -j2.
+  slot t 0 test --summary all && slot u 0 test diff-comp && slot v 0 test -j3 || fail=1
+  [ "$(grep -E '^(t|u|v) ' "$T/args" | tr '\n' ';')" = "t build -j8 test --summary all;u build -j2 test diff-comp;v build test -j3;" ] || { echo "FAIL: test's -j: $(tr '\n' ';' < "$T/args")" >&2; fail=1; }
   rm -rf "$T"
   exit $fail
 fi
 wt=$1; shift
 cd "$wt" || exit 2
-light=1 filtered=0 jobs=-j2
+light=1 filtered=0 jobs=-j2 corpus=0
 for a in "$@"; do
   case $a in
     -j*) jobs= ;;
     -D*-filter=?*) filtered=1 ;;
     -*|check|check-*|test-sema|test-vams|test-air|test-std_sim|test-std_kernels|test-intern_pool|test-link|test-codegen) ;;
-    *) light=0 ;;
+    test|all|none|failures|new) light=0 ;; # the last four: `--summary`'s values
+    *) light=0 corpus=1 ;;
   esac
 done
+[ $corpus = 0 ] && [ -n "$jobs" ] && jobs=-j8
 if [ $light = 1 ]; then nix develop -c zig build "$@"; exit $?; fi
 # A corpus step reads tests/conformance, which a worktree symlinks to the main checkout's: a list
 # graded against any other suite commit than the one HEAD pins is graded against other fixtures.

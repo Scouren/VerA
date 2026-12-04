@@ -11,8 +11,10 @@
 //!   old one bit for bit outside its box, within `fast_ulps` or `fast_rel` inside it,
 //!   every value finite there (the box's promise), and red when no point
 //!   lands inside; the most ulps a fixture's fast body moved a value and a
-//!   lane is printed per fixture that moved; a side that refuses the source is
-//!   skipped and counted; codegen failing on the new side is a disagreement;
+//!   lane is printed per fixture that moved; a source the old side refuses
+//!   is skipped and counted; one it builds and the new side refuses, or
+//!   codegen failing on the new side, is a disagreement (`codegen refused:
+//!   <first error code or stage>`);
 //! - both devices are built by `link` (ReleaseFast, LLVM), each side's
 //!   devices of a batch to one library, under `codegen/dyn.zig` (which holds
 //!   every device to `contract.validate`), loaded, and evaluated in a forked
@@ -332,7 +334,11 @@ fn runAll() !void {
             continue;
         };
         switch (try sides.new(gpa, arena, io, path, source, &dirs)) {
-            .refused => tally.new_refused += 1,
+            // The old side built it: a refusal is a regression unless listed.
+            .refused => |why| {
+                tally.new_refused += 1;
+                try whys.put(arena, rel, try arena.print("codegen refused: {s}", .{why}));
+            },
             .fail => |why| try whys.put(arena, rel, try arena.print("codegen: {s}", .{why})), // `sides.new` copies `Failure.msg`
             .ok => |n| if (deepest(n.text) > indent_cap) {
                 try whys.put(arena, rel, try arena.print("codegen: a line indented {d} spaces, past DV2's cap of {d}", .{ deepest(n.text), indent_cap }));

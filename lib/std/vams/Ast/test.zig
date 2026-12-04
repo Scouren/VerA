@@ -470,3 +470,32 @@ test "IEEE 1364-2005 annex B: a strength keyword names no instance; a name that 
         ok.deinit(testing.allocator);
     }
 }
+
+test "a gate is a notice, not an error, and a later syntax error keeps it (W0252)" {
+    // Oracle: the old parser's `gateNotModelled`, which warns while it
+    // parses, so the warning survives a later parse error.
+    const gpa = testing.allocator;
+    var ok = try Ast.parse(gpa, "module m; wire o, a, b; and g(o, a, b); endmodule", .{});
+    defer ok.deinit(gpa);
+    try testing.expectEqual(@as(usize, 0), ok.errors.len);
+    try testing.expectEqual(@as(usize, 1), ok.notices.len);
+    try testing.expectEqual(Ast.Notice.Tag.gate, ok.notices[0].tag);
+    try testing.expectEqualStrings("and", ok.tokenSlice(ok.notices[0].token));
+    var bad = try Ast.parse(gpa, "module m; wire o, a, b; and g(o, a, b); real = ; endmodule", .{});
+    defer bad.deinit(gpa);
+    try testing.expect(bad.errors.len != 0);
+    try testing.expectEqual(@as(usize, 1), bad.notices.len);
+}
+
+test "an escape Table 2-2 does not list is a notice at its own bytes (W0149)" {
+    // Oracle: the old `checkEscapes`: `\q` is W0149 over its two bytes,
+    // `\n`, `\t`, `\\`, `\"` and `\101` are the table's.
+    const gpa = testing.allocator;
+    var t = try Ast.parse(gpa, "module m; parameter string s = \"a\\q\\n\\101\\\\\\z\"; endmodule", .{});
+    defer t.deinit(gpa);
+    try testing.expectEqual(@as(usize, 2), t.notices.len);
+    for (t.notices, [_][]const u8{ "\\q", "\\z" }) |n, want| {
+        try testing.expectEqual(Ast.Notice.Tag.string_escape, n.tag);
+        try testing.expectEqualStrings(want, t.tokenSlice(n.token)[n.extra..][0..2]);
+    }
+}

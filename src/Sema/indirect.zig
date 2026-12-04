@@ -46,7 +46,7 @@ pub fn lower(s: *Sema, b: *Block, x: Inst.Triple, src: Inst.Ref) Allocator.Error
         const row = s.device.contributions.get(k);
         if (row.kind != .direct) continue;
         if (!((row.hi == t.hi and row.lo == t.lo) or (row.hi == t.lo and row.lo == t.hi))) continue;
-        return s.fail(.E0415, file, src, "`({s},{s})`", .{ access.nodeName(s, t.hi), access.nodeName(s, t.lo) });
+        return s.failRule(.{ .note = "a branch is defined either by accumulated `<+` or by one indirect assignment, never both" }, .E0415, file, src, "`({s},{s})`", .{ access.nodeName(s, t.hi), access.nodeName(s, t.lo) });
     }
     const p = try expr.coerce(s, b, try expr.lower(s, b, x.b), .real);
     const e = try expr.coerce(s, b, try expr.lower(s, b, x.c), .real);

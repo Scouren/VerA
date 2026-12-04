@@ -11,6 +11,7 @@
 //! - `pub fn releases(p: usize) bool`
 //! - `pub fn timeOf(p: usize, uneven: bool) f64`
 //! - `pub fn picked(rel: []const u8, filter: []const u8) bool`
+//! - `pub fn declNames(arena: Allocator, text: []const u8) Allocator.Error![]const []const u8`
 //! - `pub fn new(gpa: Allocator, arena: Allocator, io: Io, path: []const u8, source: []const u8, include: []const []const u8) !New`
 
 const std = @import("std");
@@ -265,7 +266,49 @@ pub fn picked(rel: []const u8, filter: []const u8) bool {
     return false;
 }
 
+/// The names a device text declares at file scope: every `NAME` of a line
+/// that starts (column 0) `pub const NAME`, `pub fn NAME` or `pub var NAME`,
+/// sorted and unique, slices of `text`. Text, not `@hasDecl`: the two sides
+/// are built into different libraries, and both texts are in hand.
+pub fn declNames(arena: Allocator, text: []const u8) Allocator.Error![]const []const u8 {
+    var names: std.ArrayList([]const u8) = .empty;
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    var bound: usize = 0;
+    while (lines.next()) |line| : (bound += 1) {
+        assert(bound <= text.len);
+        const rest = for ([_][]const u8{ "pub const ", "pub fn ", "pub var " }) |head| {
+            if (std.mem.startsWith(u8, line, head)) break line[head.len..];
+        } else continue;
+        var end: usize = 0;
+        while (end < rest.len and (std.ascii.isAlphanumeric(rest[end]) or rest[end] == '_')) end += 1;
+        if (end != 0) try names.append(arena, rest[0..end]);
+    }
+    std.mem.sort([]const u8, names.items, {}, lessThan);
+    var kept: usize = 0;
+    for (names.items) |name| {
+        if (kept != 0 and std.mem.eql(u8, names.items[kept - 1], name)) continue;
+        names.items[kept] = name;
+        kept += 1;
+    }
+    for (names.items[0..kept], 0..) |name, i| if (i != 0) assert(lessThan({}, names.items[i - 1], name));
+    return names.items[0..kept];
+}
+
 // ---- private ----
+
+fn lessThan(_: void, a: []const u8, b: []const u8) bool {
+    return std.mem.order(u8, a, b) == .lt;
+}
+
+test declNames {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const got = try declNames(arena_state.allocator(), "pub const U = enum {};\npub fn eval(x) void {}\n    pub const inner = 1;\nconst priv = 2;\npub var v_2: u8 = 0;\npub const U = 3;\npub fn");
+    try std.testing.expectEqual(3, got.len);
+    try std.testing.expectEqualStrings("U", got[0]);
+    try std.testing.expectEqualStrings("eval", got[1]);
+    try std.testing.expectEqualStrings("v_2", got[2]);
+}
 
 /// `src`, the old preprocessor's §10.2/§10.3 and IEEE 1364 §19 directive
 /// events, in the new `events.Directives` shape (each region's value by

@@ -65,6 +65,11 @@ pub fn part(tree: *const Ast, vir: *const Vir, src: Inst.Ref, p: Zcu.Part) ?Span
         .conn => |k| .{ k, connOpen(tree, vir, src) },
         .param, .value => |k| .{ k, paramOpen(tree, vir, src) },
         .arg => |k| .{ k, argOpen(tree, vir, src) },
+        // The token before argument k: the `,` that opened it.
+        .before_arg => |k| {
+            const t = itemStart(tree, argOpen(tree, vir, src) orelse return inst(tree, vir, src), k) orelse return inst(tree, vir, src);
+            return .{ .token = t - 1 };
+        },
     };
     var t = itemStart(tree, list_open orelse return inst(tree, vir, src), k) orelse return inst(tree, vir, src);
     if (p == .value and tree.tokenTag(t) == .period) t += 3;

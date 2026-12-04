@@ -25,6 +25,10 @@
 //! Contents:
 //! - `pub const vera_validate_contract`
 //! - `pub fn exportDevice(comptime B: type, comptime name: []const u8) void`
+//!
+//! Each device also exports `cg_<decl>_facts`, a hash per `fact_names` entry
+//! of the declaration's value (0 when the device does not declare it), and
+//! the library `cg_fact_name(i)`, so diff-codegen names the fact that differs.
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -78,15 +82,56 @@ const stub_systf: contract.SystfHost = .{ .ctx = &stub_ctx, .call = stubCall, .o
 pub fn exportDevice(comptime B: type, comptime name: []const u8) void {
     _ = name;
     @export(&pinMath, .{ .name = "cg_pin_math" });
+    @export(&factName, .{ .name = "cg_fact_name" });
     const skips: [B.devices.len]u64 = if (@hasDecl(B, "fd_skip")) B.fd_skip else @splat(0);
     inline for (B.devices, B.names, skips) |D, n, skip| {
         @export(&Run(D, skip).run, .{ .name = "cg_" ++ n });
         @export(&Run(D, skip).unknowns, .{ .name = "cg_" ++ n ++ "_nu" });
         @export(&Run(D, skip).site, .{ .name = "cg_" ++ n ++ "_site" });
+        @export(&Facts(D).facts, .{ .name = "cg_" ++ n ++ "_facts" });
     }
 }
 
 // ---- private ----
+
+/// The contract declarations whose values diff-codegen compares when both
+/// sides declare them (research/plan/switch.md P13a).
+const fact_names = [_][:0]const u8{ "u_abstol", "u_kinds", "u_nodeset", "q_lte", "jac_const", "constant", "sim_reads", "limit_sim_reads", "lane_masks", "jac_rows", "q_rows", "q_pattern", "jac_pattern", "q_site_pattern", "deriv_reads", "ddx_reads", "state_class", "num_ports", "batch_ok" };
+const facts_n = fact_names.len;
+comptime {
+    assert(facts_n <= 32);
+}
+
+/// `fact_names[i]`, or null past the last.
+fn factName(i: u32) callconv(.c) ?[*:0]const u8 {
+    return if (i < facts_n) fact_names[i].ptr else null;
+}
+
+fn Facts(comptime D: type) type {
+    return struct {
+        /// Per `fact_names` entry: a hash of the value's `{any}` text, 0
+        /// when `D` does not declare it. Text, not bytes: a struct's padding
+        /// is undefined and `autoHash` refuses floats, while the text names
+        /// enum tags and prints an `f64` by its shortest round trip, so two
+        /// texts differ exactly when two values do.
+        fn facts(out: *[facts_n]u64) callconv(.c) void {
+            inline for (fact_names, out) |name, *o| {
+                o.* = if (@hasDecl(D, name)) hashOf(@field(D, name)) else 0;
+            }
+        }
+    };
+}
+
+fn hashOf(value: anytype) u64 {
+    const v = if (@typeInfo(@TypeOf(value)) == .pointer and @typeInfo(@TypeOf(value)).pointer.size == .one) value.* else value;
+    var buffer: [256]u8 = undefined;
+    var h: std.Io.Writer.Hashing(std.hash.Wyhash) = .initHasher(.init(0), &buffer);
+    h.writer.print("{any}", .{v}) catch unreachable; // unreachable: the hashing drain never fails
+    h.writer.flush() catch unreachable; // unreachable: as above
+    const got = h.hasher.final();
+    assert(h.writer.end == 0);
+    return got | 1; // never 0, which means "not declared"
+}
 
 /// Pins which libm both sides' libraries call. A shared library whose code
 /// needs any compiler_rt helper (an `i128` division, a stack probe) links
@@ -199,7 +244,9 @@ fn Run(comptime D: type, comptime fd_skip: u64) type {
         /// is not `eval` and `q` (`checkFused`) and -8 when `limit` reads
         /// an unknown outside `limit_reads` (`checkReads`), the why in
         /// `out[0..5]`; -9 when the point's limiters did not settle in
-        /// `settle_max` iterates (`settle`).
+        /// `settle_max` iterates (`settle`); -10 when a unit step on a
+        /// column outside `deriv_reads` moves a row by other than its
+        /// `jac_const` partial (`checkAffine`).
         /// `say_buf[0..say_len]` holds the point's §9.4 records (`D.say`),
         /// then its §9.7.3 status latch when one is set (`status_cells`).
         fn run(names: [*]const [*:0]const u8, vals: [*]const f64, n_params: u32, x: [*]const f64, n_x: u32, t: f64, step: u32, out: [*]f64, out_len: u32, say_buf: [*]f64, say_cap: u32, say_len: *u32) callconv(.c) i32 {
@@ -245,6 +292,7 @@ fn Run(comptime D: type, comptime fd_skip: u64) type {
                 unsettled = false;
                 if (!checkJacobian(&r, &xv, &m, sim, out)) return -6;
                 if (unsettled) return -9;
+                if (!checkAffine(&r, &xv, &m, sim, out)) return -10;
             }
             const e = out[len..][0..extras];
             e[3] = 0;
@@ -394,6 +442,40 @@ fn Run(comptime D: type, comptime fd_skip: u64) type {
                     if (@abs(a.fd[k] - b.fd[k]) > tol) continue;
                     if (@abs(fd - d) <= tol) continue;
                     out[0..5].* = .{ @floatFromInt(k), @floatFromInt(j), d, fd, h };
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        /// Whether every column outside `deriv_reads` is what
+        /// `contract.derivReads` promises: each row affine in it, with
+        /// `jac_const`'s partial as the slope. Certificate: a unit step on
+        /// that column, from the point, must move every row (resistive, then
+        /// reactive) by exactly the partial `r` already holds (`rowsAt`
+        /// added `jac_const`), to the rows' rounding; no lane is read, so a
+        /// jump or a kink the lanes cannot see is caught too (gates.zig's
+        /// `narrowCheck`, run at every drawn point instead of a testbench's).
+        /// A device with §9.17.3 limiters is not stepped: its rows at an
+        /// unsettled iterate are a clamp's. A non-finite row passes. On a
+        /// miss `out[0..5]` is the row (from `n` on, reactive row k − n), the
+        /// column, the declared partial, the move and 1.
+        fn checkAffine(r: *const [len]f64, xv: *const [n]f64, m: *const D.Model, sim: contract.SimState, out: [*]f64) bool {
+            if (comptime @hasDecl(D, "advanceIteration")) return true;
+            const reads = contract.derivReads(D);
+            for (0..n) |j| {
+                if ((reads >> @intCast(j)) & 1 != 0) continue;
+                var xs = xv.*;
+                xs[j] += 1;
+                var c = inst;
+                const b = rowsAt(&xs, m, &c, sim, false);
+                for (0..2 * n) |k| {
+                    const v = if (k < n) k else n + n * n + (k - n);
+                    const partial = if (k < n) r[n + k * n + j] else r[2 * n + n * n + (k - n) * n + j];
+                    const moved = b[v] - r[v];
+                    if (!std.math.isFinite(moved) or !std.math.isFinite(partial)) continue;
+                    if (@abs(moved - partial) <= 1e-9 * @max(@abs(r[v]), @abs(b[v])) + 1e-300) continue;
+                    out[0..5].* = .{ @floatFromInt(k), @floatFromInt(j), partial, moved, 1 };
                     return false;
                 }
             }

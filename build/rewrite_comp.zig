@@ -83,6 +83,24 @@ pub fn add(g: Graph, all: *Build.Step) *Build.Step.Compile {
         if (!std.mem.eql(u8, run_row.list, "rtlil")) all.dependOn(&r.step);
     }
 
+    // diff-float (research/plan/diag-text.md Z3): every float.certs line
+    // checked against the new compiler in process (and, rebaselining, the
+    // old driver's W0650s). In `rewrite`, so in the merge gate.
+    const fo = b.addOptions();
+    fo.addOption([]const u8, "filter", b.option([]const u8, "float-filter", "diff-float: only the fixtures whose path holds this (`|` between alternatives)") orelse "");
+    fo.addOption(bool, "rebaseline", b.option(bool, "float-rebaseline", "diff-float: write every unit vera and vera-next rate differently, whose certificate holds, to zig-out/float.certs.new") orelse false);
+    var float_imports: [6]Build.Module.Import = undefined;
+    for (&float_imports, [_][]const u8{ "comp", "air", "codegen", "intern_pool", "vams", "sema" }) |*i, n| i.* = .{ .name = n, .module = byName(g.mods, n) };
+    const float_mod = g.m.make("tests/differential/float.zig", &float_imports);
+    float_mod.addOptions("float_options", fo);
+    float_mod.addOptions("comp_options", o);
+    float_mod.addImport("repo_env", repo_env);
+    const float_run = testRun(b, "diff-float", float_mod, g.runner, g.results_dir);
+    setSuiteEnv(b, float_run);
+    float_run.has_side_effects = true; // Reads the fixture tree and float.certs; rebaselining runs vera.
+    b.step("diff-float", "every tests/differential/float.certs line: a new-only W0650 has a witness input, an old-only one survives falsification in its guard box (Z3)").dependOn(&float_run.step);
+    all.dependOn(&float_run.step);
+
     // rtlil-equiv: diff-rtlil's Yosys tiebreaker on its canary and on tests/rtlil.
     const eq_mod = g.m.make("tests/differential/rtlil_equiv.zig", &.{});
     eq_mod.addOptions("comp_options", o);
@@ -157,6 +175,15 @@ pub fn add(g: Graph, all: *Build.Step) *Build.Step.Compile {
     tidy.has_side_effects = true; // Reads tests/bench/*.va, tools/perf_tidy.py and tools/bench/perf_tidy.allow.
     b.step("tidy-devices", "tools/perf_tidy.py over vera-next --emit-zig of tests/bench/*.va as hot files, against tools/bench/perf_tidy.allow, and a planted allocation and print caught").dependOn(&tidy.step);
 
+    // doctest-next: the documentation's transcripts on vera-next (research/plan/switch.md P15).
+    const doctest = b.addSystemCommand(&.{ "python3", "-I" });
+    doctest.addFileArg(b.path("tools/doctest.py"));
+    doctest.addArg("--vera");
+    doctest.addArtifactArg(next);
+    doctest.expectExitCode(0);
+    doctest.has_side_effects = true; // Reads docs/**/*.out and runs their commands.
+    b.step("doctest-next", "tools/doctest.py over every docs transcript with vera-next as `vera` (not in `test` before C2)").dependOn(&doctest.step);
+
     // exe-run: a `.v --emit-exe` binary against vera-next's own `--run`.
     const exe_mod = g.m.make("tests/differential/exe_run.zig", &.{});
     exe_mod.addOptions("comp_options", o);
@@ -164,6 +191,17 @@ pub fn add(g: Graph, all: *Build.Step) *Build.Step.Compile {
     exe_run.has_side_effects = true; // Spawns vera-next, which spawns zig.
     b.step("exe-run", "A .v --emit-exe binary prints what vera-next --run prints, byte for byte").dependOn(&exe_run.step);
     all.dependOn(&exe_run.step);
+
+    // vdev-run: every pinless `.v` device stepped by tests/host/vdev_run.zig
+    // against vera-next --run (research/plan/switch.md P8d). Nightly size.
+    const vdev_run_mod = g.m.make("tests/differential/vdev_run.zig", &.{.{ .name = "vams", .module = byName(g.mods, "vams") }});
+    vdev_run_mod.addOptions("comp_options", o);
+    vdev_run_mod.addImport("repo_env", repo_env);
+    const vrun = testRun(b, "test-vdev-run", vdev_run_mod, g.runner, g.results_dir);
+    setSuiteEnv(b, vrun);
+    vrun.has_side_effects = true; // Reads the fixture tree, spawns vera-next and zig.
+    b.step("test-vdev-run", "Every pinless .v fixture's vera-next device, stepped by tests/host/vdev_run.zig, prints what vera-next --run prints").dependOn(&vrun.step);
+    all.dependOn(&vrun.step);
 
     // vdev-next: tests/host/vdev_host.zig's hand-derived host oracles over
     // the `.v` devices vera-next writes (`std_sim.Device`), as `devices`

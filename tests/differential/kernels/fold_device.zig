@@ -18,10 +18,11 @@ const g = @import("gen.zig");
 const sk = @import("std_kernels");
 const sema = @import("sema");
 const Tag = @import("air").Inst.Tag;
-const scalar = @import("scalar.zig");
 const M = sk.math;
 const Const = sk.fold.Const;
-const S = scalar.Ref;
+/// Two unknowns, both carried (`scalar.zig`'s `Ref`, which imports the old
+/// kernels; this file outlives them, research/plan/switch.md P8b).
+const S = @import("contract").RefFamily(f64, &[2]u8{ 0, 1 }, .{ .math = sk.math });
 
 const Fam = sk.family.Family(2, ~@as(u64, 0));
 const m = 3;

@@ -387,7 +387,10 @@ fn unknownSimparam(s: *Sema, b: *Block, tag: SysFn.Tag, args: []const Inst.Ref, 
     // `timeUnit`/`timePrecision` are known only under a `timescale.
     const timescale = std.mem.eql(u8, c.str, "timeUnit") or std.mem.eql(u8, c.str, "timePrecision");
     if (known.has(c.str) and (!timescale or b.unit.module.stamp.flags.has_timescale)) return false;
-    try s.fail(.E0811, b.unit.file, src, "`\"{s}\"` is not a §9.15 simulation parameter VerA knows", .{c.str});
+    if (tag == .@"$simparam")
+        try s.failRule(.{ .note = try std.fmt.allocPrint(s.arena, "$simparam(\"{s}\", <expression>) supplies the value to use instead, and §9.15 makes that form legal for any name", .{c.str}) }, .E0811, b.unit.file, src, "`\"{s}\"`", .{c.str})
+    else
+        try s.failRule(.{ .note = "$simparam$str supports \"analysis_name\", \"analysis_type\", \"cwd\", \"module\", \"instance\" and \"path\"" }, .E0811, b.unit.file, src, "`\"{s}\"` is not a Table 9-28 string parameter", .{c.str});
     return true;
 }
 
@@ -495,10 +498,32 @@ fn arity(s: *Sema, b: *Block, tag: SysFn.Tag, n: usize, src: Inst.Ref) Allocator
             try s.fail(.E0505, b.unit.file, src, "`{t}()` needs {d} argument(s), got {d}", .{ tag, a.min, n })
         else
             try s.fail(.E0506, b.unit.file, src, "`{t}()` takes at most {d} argument(s), got {d} (A.8.2)", .{ tag, a.max, n }),
-        .math => try s.fail(.E0506, b.unit.file, src, "`{t}` takes {d} to {d}, given {d}", .{ tag, a.min, a.max, n }),
-        else => try s.fail(.E0887, b.unit.file, src, "`{t}` takes {d} to {d} arguments, got {d}", .{ tag, a.min, a.max, n }),
+        .math => try s.fail(.E0506, b.unit.file, src, "`{t}()` takes {f}", .{ tag, Count{ .a = a, .noun = false } }),
+        else => try s.fail(.E0887, b.unit.file, src, "`{t}` takes {f}, got {d}", .{ tag, Count{ .a = a }, n }),
     }
 }
+
+/// An arity in the old `checkArity`'s words: `1 argument`, `3 arguments`,
+/// `at most 1 argument`, `0 to 2 arguments` (no noun after a §4.3
+/// function's count: `takes 2`).
+const Count = struct {
+    a: SysFn.Arity,
+    noun: bool = true,
+
+    pub fn format(c: Count, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        const open = c.a.max == std.math.maxInt(u8);
+        if (c.a.min == c.a.max) {
+            try w.print("{d}", .{c.a.min});
+        } else if (c.a.min == 0 and !open) {
+            try w.print("at most {d}", .{c.a.max});
+        } else if (open) {
+            try w.print("at least {d}", .{c.a.min});
+        } else try w.print("{d} to {d}", .{ c.a.min, c.a.max });
+        if (!c.noun) return;
+        const last = if (c.a.min == c.a.max or open) c.a.min else c.a.max;
+        try w.writeAll(if (last == 1) " argument" else " arguments");
+    }
+};
 
 /// A print operand's value; a null argument is §9.4.1's space.
 fn printArg(s: *Sema, b: *Block, a: Inst.Ref) Allocator.Error!Value {
@@ -601,7 +626,7 @@ fn refuseContext(s: *Sema, b: *Block, tag: SysFn.Tag, src: Inst.Ref) Allocator.E
 fn refuseForeign(s: *Sema, b: *Block, name: []const u8, src: Inst.Ref) Allocator.Error!bool {
     // Annex G Table G.1: the v1.0 spelling of `limexp`.
     if (std.mem.eql(u8, name, "$limexp")) {
-        try s.failRule(.{ .help = "did you mean `limexp`?" }, .E0808, b.unit.file, src, "`$limexp`", .{});
+        try s.failRule(.{ .suggest = "limexp" }, .E0808, b.unit.file, src, "`$limexp`", .{});
         return true;
     }
     // A name VerA mints for its own rewrites.
@@ -619,9 +644,9 @@ fn refuseIn(s: *Sema, b: *Block, context: SysFn.Context, name: []const u8, src: 
         .connect => {
             const in_cm = b.unit.module.flags.kind == .connectmodule;
             if (in_cm and !std.mem.eql(u8, name, "$receiver_count"))
-                try s.fail(.E0806, b.unit.file, src, "`{s}` in the analog block of a connect module", .{name})
+                try s.failRule(.{ .note = "§9.2 Tables 9-19/9-20: \"Supported in analog context of connectmodule: No\"; call it from an `always` or `initial` block of the connect module" }, .E0806, b.unit.file, src, "`{s}` in the analog block of a connect module", .{name})
             else
-                try s.fail(.E0818, b.unit.file, src, "`{s}` can only be called from a connect module", .{name});
+                try s.failRule(.{ .note = try std.fmt.allocPrint(s.arena, "§9.22: \"Driver access functions can only be called from connect modules.\" This is a `{t}`", .{b.unit.module.flags.kind}) }, .E0818, b.unit.file, src, "`{s}` can only be called from a connect module", .{name});
         },
     }
     return true;

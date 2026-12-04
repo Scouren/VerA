@@ -122,7 +122,7 @@ pub fn codegen(comp: *Compilation, b: Compilation.Backend) !?Job {
         .ip = &comp.zcu.intern_pool,
         .device = &an.device,
         .verdict = &comp.float.?.verdict,
-    }, .{ .display = displayMode(comp), .jac_f32 = c.jac_f32, .jac_f32_host = c.jac_f32_host, .facts = &facts });
+    }, .{ .strict = c.strict_units, .display = displayMode(comp), .jac_f32 = c.jac_f32, .jac_f32_host = c.jac_f32_host, .facts = &facts });
     switch (r) {
         .fail => |why| {
             defer r.deinit(comp.gpa);

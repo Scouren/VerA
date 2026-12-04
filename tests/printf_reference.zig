@@ -30,7 +30,7 @@
 //! to C here.
 
 const std = @import("std");
-const zCReal = @import("kernels").str_real.zCReal;
+const zCReal = @import("contract").str_real.zCReal;
 const formatC = @import("contract").formatC;
 
 extern "c" fn snprintf(buf: [*]u8, n: usize, format: [*:0]const u8, ...) c_int;

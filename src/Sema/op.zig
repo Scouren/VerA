@@ -49,7 +49,7 @@ pub fn lower(s: *Sema, b: *Block, tag: SysFn.Tag, args: []const Inst.Ref, src: I
     if (!try checkPlace(s, b, tag, src)) return expr.poison;
     // VerA's `vera_timepoint` (§2.9): an operator with history advances
     // per accepted step and reads its input every iterate.
-    if (tag != .ddx and tag != .limexp and try @import("timepoint.zig").refuse(s, b, src, "an analog operator (§4.5)")) return expr.poison;
+    if (tag != .ddx and tag != .limexp and try @import("timepoint.zig").refuse(s, b, src, try std.fmt.allocPrint(s.arena, "the analog operator `{t}` (§4.5)", .{tag}))) return expr.poison;
     if (tag == .ddx) return ddx(s, b, args, src);
     const min: usize = switch (tag) {
         .absdelay => 2,
@@ -269,7 +269,7 @@ pub fn checkPlace(s: *Sema, b: *Block, tag: SysFn.Tag, src: Inst.Ref) Allocator.
         try s.fail(.E0422, b.unit.file, src, "not allowed in {s}", .{ctx});
         return false;
     }
-    if (b.runtime != 0 and !historyless) try s.fail(.E0514, b.unit.file, src, "`{t}`", .{tag});
+    if (b.runtime != 0 and !historyless) try s.failRule(.{ .help = try std.fmt.allocPrint(s.arena, "hoist `{t}(...)` onto the spine and make only its USE conditional", .{tag}) }, .E0514, b.unit.file, src, "`{t}`", .{tag});
     return true;
 }
 

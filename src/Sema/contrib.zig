@@ -72,15 +72,20 @@ pub fn contribute(s: *Sema, b: *Block, x: Inst.Bin, src: Inst.Ref) Allocator.Err
     if (b.nodiff) return s.fail(.E0526, file, src, "", .{});
     // §5.4.3 a port access is read-only: it measures what the world outside
     // the module drives in.
-    for (ac.args) |a| if (access.isPortBranch(b.unit, a)) return s.fail(.E0407, file, src, "a contribution to a port access", .{});
-    const t = (try access.target(s, b, name, ac.args, src)) orelse return;
+    for (ac.args) |a| if (access.isPortBranch(b.unit, a)) return s.failRule(.{ .help = "contribute to the branch instead: `I(p, gnd) <+ ...`" }, .E0407, file, src, "", .{});
+    const t = (try access.target(s, b, name, ac.args, src)) orelse {
+        // The old side lowered the value too, so its accesses report as well
+        // (`I(p) <+ V(p)` on a net with no discipline: both E0337).
+        _ = try expr.lower(s, b, x.rhs);
+        return;
+    };
     // §1.3.4.1/§1.3.4.2 no contribution to a signal-flow `input` port.
     for ([_]Node.Index{ t.hi, t.lo }) |n| if (@import("net.zig").inputPortOf(s, n)) |port|
         if (try @import("net.zig").isSignalFlow(s, s.device.nodes.items(.discipline)[@backingInt(n)]))
-            return s.fail(.E0425, file, src, "`{s}` is an `input` port of a signal-flow discipline", .{port});
+            return s.fail(.E0425, file, src, "`{s}` is an `input` port of discipline `{s}`", .{ port, s.zcu.intern_pool.stringToSlice(s.device.nodes.items(.discipline)[@backingInt(n)]) });
     // §5.6.7.2 "Once a value is indirectly assigned to a branch, it cannot
     // be contributed to using the branch contribution operator <+."
-    if (indirect.on(s, t.hi, t.lo)) return s.fail(.E0409, file, src, "`({s},{s})`", .{ access.nodeName(s, t.hi), access.nodeName(s, t.lo) });
+    if (indirect.on(s, t.hi, t.lo)) return s.failRule(.{ .note = "a branch is defined either by accumulated `<+` or by one indirect assignment, never both" }, .E0409, file, src, "`{s}({s},{s})`", .{ name, access.nodeName(s, t.hi), access.nodeName(s, t.lo) });
     // W0650's headline points at the access call that opened the row
     // (the old `mainTok(lhs)`): `x.lhs` is `I(p,n)`/`V(p,n)`'s own call.
     const row = try rowOf(s, b, t, x.lhs);

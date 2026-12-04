@@ -133,8 +133,7 @@ pub fn plan(dg: *DeclGen) Error!void {
     try tables.ensureTotalCapacity(dg.arena, d.noise.len);
     for (d.noise.items(.kind), d.noise.items(.call), 0..) |kind, call, i| {
         if (kind != .table and kind != .table_log) continue;
-        const t = (try foldTable(dg, call, kind == .table_log)) orelse
-            return dg.fail("a §4.6.4.3/.4 noise table whose knots are not constant or model parameters", .{});
+        const t = try foldTable(dg, call, kind == .table_log);
         table_idx[i] = @intCast(tables.items.len);
         tables.appendAssumeCapacity(t);
     }
@@ -901,21 +900,23 @@ fn knotExpr(dg: *DeclGen, w: *std.Io.Writer, ref: Ref, reads_model: *bool, depth
 /// §4.6.4.3/.4 `noise_table`/`noise_table_log`'s call: `count, f0, p0, ...`
 /// (`src/Sema/op.zig`'s own shape), defaults sorted ascending by frequency.
 /// Accepts literal knots and `Model`-parameter knots (array parameters or
-/// patterns of scalar parameters); returns null if any knot moves with the
-/// solve.
-fn foldTable(dg: *DeclGen, call: Air.Inst.Index, log: bool) Error!?Table {
-    const flat = foldCount(dg, argRef(dg, call, 0) orelse return null) orelse return null;
+/// patterns of scalar parameters); refuses (E0519) a table with a knot that
+/// moves with the solve or one the old planner refused.
+fn foldTable(dg: *DeclGen, call: Air.Inst.Index, log: bool) Error!Table {
+    const flat = foldCount(dg, argRef(dg, call, 0) orelse return noVector(dg, call)) orelse return noVector(dg, call);
     assert(flat % 2 == 0); // one frequency, one power per knot
     const count = flat / 2;
+    if (count == 0) return noVector(dg, call);
     const pts = try dg.arena.alloc([2]f64, count);
     const refs = try dg.arena.alloc([2]Ref, count);
     var is_param = false;
     for (0..count) |k| {
-        const fr = argRef(dg, call, 1 + k * 2) orelse return null;
-        const pr = argRef(dg, call, 2 + k * 2) orelse return null;
-        const f = knotDefault(dg, fr, &is_param, 0) orelse return null;
-        const p = knotDefault(dg, pr, &is_param, 0) orelse return null;
-        pts[k] = .{ f, p };
+        const fr = argRef(dg, call, 1 + k * 2) orelse return noVector(dg, call);
+        const pr = argRef(dg, call, 2 + k * 2) orelse return noVector(dg, call);
+        const f = knotDefault(dg, fr, &is_param, 0);
+        const p = knotDefault(dg, pr, &is_param, 0);
+        if (f == null or p == null) return dg.failCode(.E0519, call, "the table has no value at compile time: a knot is computed during the solve, and 4.6.4.3's input is a vector, a file or a parameter", .{});
+        pts[k] = .{ f.?, p.? };
         refs[k] = .{ fr, pr };
     }
     std.mem.sort([2]f64, pts, {}, struct {
@@ -923,12 +924,26 @@ fn foldTable(dg: *DeclGen, call: Air.Inst.Index, log: bool) Error!?Table {
             return a[0] < b[0];
         }
     }.lt);
+    // The old `plan/noise.zig` `foldTable`'s checks, in its order and words.
+    for (pts, 0..) |p, k| {
+        if (!(p[0] > 0) or !std.math.isFinite(p[0])) return dg.failCode(.E0519, call, "frequency {d} is not a positive number of hertz", .{p[0]});
+        if (!(p[1] >= 0) or !std.math.isFinite(p[1])) return dg.failCode(.E0519, call, "power {d} is not a non-negative spectral density", .{p[1]});
+        // §4.6.4.4 interpolates log(power): log(0) is no point on its line.
+        if (log and p[1] == 0) return dg.failCode(.E0519, call, "noise_table_log interpolates log(power), so a zero power at {d} Hz has no logarithm", .{p[0]});
+        if (k != 0 and pts[k - 1][0] == p[0]) return dg.failCode(.E0519, call, "frequency {d} Hz appears twice, and LRM 4.6.4.3 requires each frequency value to be unique", .{p[0]});
+    }
+    for (pts[1..], pts[0 .. pts.len - 1]) |p, q| assert(q[0] < p[0]);
     return .{
         .interp = if (log) .log else .linear,
         .points = pts,
         .refs = refs,
         .parametric = is_param,
     };
+}
+
+/// §4.6.4.3 E0519: the table argument is no vector of pairs.
+fn noVector(dg: *DeclGen, call: Air.Inst.Index) Error {
+    return dg.failCode(.E0519, call, "the argument is not a vector of (frequency, power) pairs", .{});
 }
 
 /// Emits `noiseTablePoints(model)`: every §4.6.4.3/.4 table's knots at the

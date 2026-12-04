@@ -102,6 +102,10 @@ pub fn add(g: Graph) *Build.Step.Compile {
         .{ .step = "diff-codegen", .root = "tests/differential/codegen.zig", .what = "codegen's Zig backend against src/codegen/device: both devices built and run, rows, Jacobians and charges bit for bit", .imports = &.{ "sema", "air", "intern_pool", "vams", "codegen", "link", "dynlib", "frontend", "diag", "vera", "contract" }, .libc = true, .reads = &.{ "tests/differential/codegen.xfail", "tests/differential/codegen.rulings", "tests/differential/lower.xfail" }, .tree = .side_effects },
         .{ .step = "diff-vpi-value", .root = "tests/differential/vpi_value.zig", .what = "lib/vpi's Table 12-4 text against src/vpi's: seeded random four-state values in every string format", .imports = &.{ "vpi", "new_value_text", "vpi_user" }, .libc = true, .tree = .none },
         .{ .step = "diff-render", .root = "tests/differential/render.zig", .what = "vams.render (vpiDecompile text) against src/vpi/decompile.zig on every fixture expression", .imports = &.{ "vams", "frontend", "diag", "vpi", "sema", "std_sim" }, .libc = true, .reads = &.{"tests/differential/render.xfail"} },
+        .{ .step = "diff-codegen", .root = "tests/differential/codegen.zig", .what = "codegen's Zig backend against src/codegen/device: both devices built and run, rows, Jacobians and charges bit for bit", .imports = &.{ "sema", "air", "intern_pool", "vams", "codegen", "link", "dynlib", "frontend", "diag", "vera", "contract" }, .libc = true, .reads = &.{ "tests/differential/codegen.xfail", "tests/differential/codegen.decls", "tests/differential/codegen.rulings", "tests/differential/lower.xfail" }, .tree = .side_effects },
+        // The oracles that outlive the old side, each its own root (research/plan/switch.md P8).
+        .{ .step = "test-air-ref", .root = "tests/differential/air_ref.zig", .what = "Air's interpreter against the f128 reference (exp, pow, tan, log10) and structured control against independent models", .imports = &.{ "air", "intern_pool" }, .tree = .none },
+        .{ .step = "test-link-jobs", .root = "tests/differential/link_jobs.zig", .what = "link.File.flush at 1 job and at N: the same stripped bytes, the same failure texts, every export resolved", .imports = &.{ "link", "dynlib", "contract" }, .libc = true, .emit_zig = &.{ "tests/osdi/resistor.va", "tests/osdi/diode.va", "tests/osdi/mixed.va" }, .tree = .side_effects },
         .{ .step = "diff-link", .root = "tests/differential/link.zig", .what = "link against src/zigbuild: the same devices built by both, at 1 and N jobs", .imports = &.{ "link", "zigbuild", "dynlib", "contract" }, .libc = true, .emit_zig = &.{ "tests/osdi/resistor.va", "tests/osdi/diode.va", "tests/osdi/mixed.va" }, .tree = .side_effects },
     };
     const fixtures = globFiles(b, "tests/conformance/tests", "");
@@ -184,6 +188,19 @@ pub fn add(g: Graph) *Build.Step.Compile {
     kd.dependOn(&kr.step);
     kd.dependOn(kt);
     all.dependOn(kd);
+    // kernels-ref: the kernels' oracles that outlive lib/kernels (research/plan/switch.md P8b).
+    const kref = g.m.make("tests/differential/kernels_ref.zig", &.{
+        .{ .name = "std_kernels", .module = byName(mods, "std_kernels") },
+        .{ .name = "contract", .module = byName(mods, "contract") },
+        .{ .name = "gompute_math", .module = b.dependency("gompute", .{}).module("math") },
+        .{ .name = "sema", .module = byName(mods, "sema") },
+        .{ .name = "air", .module = byName(mods, "air") },
+    });
+    const kref_run = testRun(b, "test-kernels-ref", kref, g.runner, g.results_dir);
+    const kref_step = b.step("test-kernels-ref", "Fold equals device, each library function inside Interval.libErr, and Gompute's vector exp/log/pow lane for lane against the scalar call; kernels-targets");
+    kref_step.dependOn(&kref_run.step);
+    kref_step.dependOn(kt);
+    all.dependOn(kref_step);
     return comp.add(g, all);
 }
 
@@ -194,13 +211,15 @@ pub fn add(g: Graph) *Build.Step.Compile {
 /// and the host reads only what the Zig backend writes.
 fn codegenHosts(g: Graph, step: *Build.Step) void {
     const b = g.b;
-    const Host = struct { host: []const u8, va: []const u8 };
+    // `in_test`: also in `test` (a host a comp.rulings tiebreak names).
+    const Host = struct { host: []const u8, va: []const u8, in_test: bool = false };
     const hosts = [_]Host{
         .{ .host = "tests/host/integer_param_host.zig", .va = "tests/conformance/tests/verilog-a/ch03_data_types/integer_param_low32.va" },
         .{ .host = "tests/host/say_int_host.zig", .va = "tests/host/say_int.va" },
         .{ .host = "tests/host/status_int_host.zig", .va = "tests/host/status_int.va" },
         .{ .host = "tests/host/noise_psd_host.zig", .va = "tests/host/noise_psd.va" },
         .{ .host = "tests/host/state_query_host.zig", .va = "tests/host/state_query.va" },
+        .{ .host = "tests/host/absdelay_ac_reference_host.zig", .va = "tests/conformance/tests/verilog-a/ch04_expressions/absdelay_ac_phase.va", .in_test = true },
         .{ .host = "tests/host/timer_host.zig", .va = "tests/conformance/tests/verilog-a/ch05_analog_behavior/timer_fixed.va" },
         .{ .host = "tests/host/timer_host.zig", .va = "tests/conformance/tests/verilog-a/ch05_analog_behavior/timer_dynamic.va" },
         .{ .host = "tests/host/timer_host.zig", .va = "tests/conformance/tests/verilog-a/ch05_analog_behavior/timer_controls.va" },
@@ -235,7 +254,9 @@ fn codegenHosts(g: Graph, step: *Build.Step) void {
             .{ .name = "contract", .module = byName(g.mods, "contract") },
             .{ .name = "device", .module = device },
         });
-        step.dependOn(&testRun(b, b.fmt("codegen-{s}-{s}", .{ std.fs.path.stem(h.host), std.fs.path.stem(h.va) }), host, g.runner, g.results_dir).step);
+        const run_host = testRun(b, b.fmt("codegen-{s}-{s}", .{ std.fs.path.stem(h.host), std.fs.path.stem(h.va) }), host, g.runner, g.results_dir);
+        step.dependOn(&run_host.step);
+        if (h.in_test) g.test_step.dependOn(&run_host.step);
     }
 }
 

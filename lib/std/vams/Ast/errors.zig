@@ -11,6 +11,7 @@
 //! Contents:
 //! - `pub fn report(tree: *const Ast, w: *Diag.Wip) Allocator.Error!void`
 //! - `pub fn code(tag: Ast.Error.Tag) Diag.Code`
+//! - `pub fn reportNotices(tree: *const Ast, w: *Diag.Wip) Allocator.Error!void`
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -28,6 +29,70 @@ const Runaway = enum { none, unterminated, line_continuation };
 pub fn report(tree: *const Ast, w: *Diag.Wip) Allocator.Error!void {
     for (tree.errors) |e| try one(tree, e, w);
 }
+
+/// Every notice of `tree` (`Ast.notices`) as the old parser's warning, in
+/// parse order: W0252 a gate or an unnamed UDP instance, W0251 a specify
+/// block (its timing checks), W0253 a config, W0259 a function named as a
+/// built-in, W0149 an escape §2.7 Table 2-2 does not list.
+pub fn reportNotices(tree: *const Ast, w: *Diag.Wip) Allocator.Error!void {
+    for (tree.notices) |n| {
+        const at = tree.tokenStart(n.token);
+        const text = tree.tokenSlice(n.token);
+        var loc: Diag.Loc = .{ .file = .root, .start = at, .end = at + @as(u32, @intCast(text.len)) };
+        switch (n.tag) {
+            .gate => {
+                var b = w.build(.parse, .W0252, loc);
+                b.msg("{s} primitive", .{found(tree, n.token)});
+                try b.emit();
+            },
+            .specify => {
+                var b = w.build(.parse, .W0251, loc);
+                b.msg("{f}", .{TimingChecks{ .tree = tree, .open = n.token }});
+                try b.emit();
+            },
+            .config => {
+                var b = w.build(.parse, .W0253, loc);
+                try b.emit();
+            },
+            .own_math_fn => {
+                const set: Ast.KeywordSet = @fromBackingInt(@intCast(n.extra));
+                var b = w.build(.parse, .W0259, loc);
+                b.msg("`{s}` is a built-in under \"{s}\"; calls in this file reach the declared function", .{ text, set.specifier() });
+                try b.emit();
+            },
+            .string_escape => {
+                assert(n.extra + 2 <= text.len);
+                loc = .{ .file = .root, .start = at + n.extra, .end = at + n.extra + 2 };
+                var b = w.build(.parse, .W0149, loc);
+                b.msg("`{s}`", .{text[n.extra..][0..2]});
+                try b.emit();
+            },
+        }
+    }
+}
+
+/// W0251's words: the specify block's timing checks (each a system name
+/// opening an item), then ` never evaluated by the analog solver`; empty
+/// when it has none.
+const TimingChecks = struct {
+    tree: *const Ast,
+    open: Ast.TokenIndex,
+
+    pub fn format(t: TimingChecks, wr: *std.Io.Writer) std.Io.Writer.Error!void {
+        var any = false;
+        var i = t.open + 1;
+        // Bounded by the tokens: the block parsed, so `endspecify` closes it.
+        while (t.tree.tokenTag(i) != .keyword_endspecify) : (i += 1) {
+            if (t.tree.tokenTag(i) != .system_identifier) continue;
+            const prev = t.tree.tokenTag(i - 1);
+            if (prev != .semicolon and prev != .keyword_specify) continue;
+            if (any) try wr.writeAll(", ");
+            try wr.writeAll(t.tree.tokenSlice(i));
+            any = true;
+        }
+        if (any) try wr.writeAll(" never evaluated by the analog solver");
+    }
+};
 
 /// The code a refusal is reported under.
 pub fn code(tag: Ast.Error.Tag) Diag.Code {

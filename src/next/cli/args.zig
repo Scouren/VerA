@@ -68,6 +68,7 @@ const Switch = enum {
     dyn,
     work_dir,
     debug_info,
+    strict_units,
     zig,
     negative_timing,
     two_state,
@@ -100,6 +101,8 @@ const switches = std.StaticStringMap(Switch).initComptime(.{
     .{ "--contract", .contract },               .{ "--param", .param },
     .{ "--dyn", .dyn },                         .{ "--work-dir", .work_dir },
     .{ "--debug-info", .debug_info },           .{ "--zig", .zig },
+    // Internal, not in `usage`: every unit strict (`DeclGen.Options.strict`), for test-probe's strict eval.
+    .{ "--strict-units", .strict_units },
     .{ "--negative-timing", .negative_timing }, .{ "--two-state", .two_state },
     .{ "-o", .out },                            .{ "--spice", .spice },
     .{ "--libmap", .libmap },                   .{ "--protect-keys", .protect_keys },
@@ -355,6 +358,7 @@ pub fn config(cli: *const Options, paths: []const []const u8, thread_limit: u32)
         .zig_exe = cli.zig_exe,
         .optimize = cli.optimize orelse if (cli.exe_flag != null) .debug else .fast,
         .debug_info = cli.debug_info,
+        .strict_units = cli.strict_units,
         .jac_f32 = cli.jac_f32,
         .jac_f32_host = cli.jac_f32_host,
         .thread_limit = cli.jobs orelse thread_limit,
@@ -443,6 +447,7 @@ fn takeSwitch(cli: *Cli, gpa: Allocator, s: Switch, arg: []const u8, args: anyty
         .dyn => cli.dyn_path = try pathValue(args, err, arg, "a path") orelse return 2,
         .work_dir => cli.work_dir = try pathValue(args, err, arg, "a directory") orelse return 2,
         .debug_info => cli.debug_info = true,
+        .strict_units => cli.strict_units = true,
         .zig => cli.zig_exe = try pathValue(args, err, arg, "a path") orelse return 2,
         .negative_timing => cli.negative_timing = true,
         .two_state => {

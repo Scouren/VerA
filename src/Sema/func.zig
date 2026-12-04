@@ -114,7 +114,7 @@ pub fn checkRecursion(s: *Sema, unit: *const Sema.Unit) Allocator.Error!void {
             const k = std.mem.findScalar(Inst.Index, fns.items, g) orelse continue;
             for (edges[k].items) |h| {
                 if (h == f) {
-                    try s.fail(.E0510, unit.file, f.toRef(), "`{s}` calls itself", .{vir.string(fd.name)});
+                    try s.fail(.E0510, unit.file, f.toRef(), "`{s}`", .{vir.string(fd.name)});
                     break :walk;
                 }
                 if ((try seen.getOrPut(s.arena, h)).found_existing) continue;

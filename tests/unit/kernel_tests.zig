@@ -1,9 +1,7 @@
-//! The kernel files' own tests: root.zig's `test` block pulls this file in,
-//! so `zig build test-kernels` (and `zig build test`) run it. They sit here and
-//! not beside the kernels because a kernel file's bytes are spliced verbatim
-//! into every device that uses it (`codegen/kernel_text.zig`), and a test block
-//! there shipped in every device's text. They still call the kernels through
-//! the files the devices embed, so what they check is what a device runs.
+//! The device kernels' own tests (`std_kernels`, lib/std/kernels/), pulled
+//! into `zig build test-unit` by tests/unit.zig. They are the kernels'
+//! hand-derived oracle: none recomputes a kernel's answer the way the kernel
+//! does, and they call the functions a new device calls.
 //! LRM: §2.6.2, §4.5.11, §4.5.12, §4.5.15, §5.10.3.3, §9.4.1, §9.4.3, §9.5.1,
 //! §9.5.1.1, §9.5.3, §9.5.4.2, §9.5.5, §9.5.7, §9.13, §9.17.3, §9.21;
 //! IEEE 1364-2005 §17.2.4, §17.9.3.
@@ -36,22 +34,22 @@
 const std = @import("std");
 const gm = @import("contract").gm;
 const timeTol = @import("contract").timeTol;
-const filt = @import("kernels").filter_kernels;
-const limit = @import("kernels").limit_kernels;
-const tab = @import("kernels").table_kernels;
-const rng = @import("kernels").rng_kernels;
-const timer = @import("kernels").timer_kernels;
-const str_scan = @import("kernels").str_scan;
-const str_real = @import("kernels").str_real;
-const str_format = @import("kernels").str_format;
-const str_store = @import("kernels").str_store;
-const file_k = @import("kernels").file_kernels;
-const hist_k = @import("kernels").hist_kernels;
-const wide = @import("kernels").wide_kernels;
+const filt = @import("std_kernels").filter;
+const limit = @import("std_kernels").limit;
+const tab = @import("std_kernels").table;
+const rng = @import("std_kernels").rng;
+const timer = @import("std_kernels").ops;
+const str_scan = @import("std_kernels").str;
+const str_real = @import("contract").str_real;
+const str_format = @import("std_kernels").printf;
+const str_store = @import("std_kernels").str;
+const file_k = @import("std_kernels").file;
+const hist_k = @import("std_kernels").ops;
+const wide = @import("std_kernels").wide;
 
 /// The table the file kernel tests share, as a device instance's or a
 /// digital run's (`file_kernels.zFCtx`).
-var file_table: @import("kernels").file_table.ZfTable = .{};
+var file_table: @import("std_kernels").file.ZfTable = .{};
 const zc: *anyopaque = &file_table;
 
 /// A one-derivative stand-in for the device's scalar family: the slice of the
@@ -1106,7 +1104,7 @@ test "§5.10.3.3 timer: what is armed and what is reported at a deadline (#136)"
 // ---------------------------------------------------------------- held string
 
 test "zStrHeld: a held string owns its bytes, so rewriting the source leaves it (#19)" {
-    const str = @import("kernels").str_store;
+    const str = @import("std_kernels").str;
     var site: [8]u8 = "t=10    ".*;
     const held = str.zStrHeld(site[0..4]);
     @memcpy(site[0..4], "t=20");
@@ -1810,8 +1808,8 @@ test "§9.5.1 two tables number their descriptors alike and share no channel" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     var pb: [256]u8 = undefined;
-    var a: @import("kernels").file_table.ZfTable = .{};
-    var b: @import("kernels").file_table.ZfTable = .{};
+    var a: @import("std_kernels").file.ZfTable = .{};
+    var b: @import("std_kernels").file.ZfTable = .{};
     defer file_k.zFFreeAll(&a);
     defer file_k.zFFreeAll(&b);
     const fd3: i64 = (1 << 31) | 3;

@@ -12,7 +12,7 @@
 //! - `pub fn init(gpa: Allocator) Wip`, `pub fn deinit(wip: *Wip) void`
 //! - `pub fn build(wip: *Wip, stage: Stage, c: Code, loc: Loc) Builder`
 //! - `pub fn add(wip: *Wip, stage: Stage, c: Code, loc: Loc, comptime fmt: []const u8, args: anytype) Allocator.Error!void`
-//! - `pub fn enabled(wip: *const Wip, c: Code) bool`, `pub fn failed(wip: *const Wip) bool`
+//! - `pub fn enabled(wip: *const Wip, c: Code) bool`, `pub fn failed(wip: *const Wip) bool`, `pub fn countOf(wip: *const Wip, c: Code) u32`
 //! - `pub fn toOwnedBundle(wip: *Wip) Allocator.Error!Diag`
 //! - `pub const Builder = struct`, `State`, with `msg`, `point`, `label`,
 //!   `note`, `help`, `suggest`, `suggestHere`, `emit`
@@ -280,6 +280,14 @@ pub fn enabled(wip: *const Wip, c: Code) bool {
 
 /// Returns true when anything at `deny` or `forbid` was collected, kept or
 /// not.
+/// How many kept messages carry code `c`.
+pub fn countOf(wip: *const Wip, c: Code) u32 {
+    var n: u32 = 0;
+    const d = wip.bundle();
+    for (wip.roots.items) |i| n += @intFromBool(d.message(i).tag.code == c);
+    return n;
+}
+
 pub fn failed(wip: *const Wip) bool {
     assert(wip.run_err_count <= wip.err_count);
     return wip.err_count != 0;

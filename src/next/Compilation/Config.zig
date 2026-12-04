@@ -85,6 +85,8 @@ zig_exe: []const u8 = "zig",
 zig_backend: ?Backend = null,
 optimize: std.lang.Optimize = .fast,
 debug_info: bool = false,
+/// Every unit `.strict`, ignoring the float verdict (`DeclGen.Options.strict`).
+strict_units: bool = false,
 jac_f32: bool = false,
 jac_f32_host: bool = false,
 /// `-j`/`--jobs=`: sizes every `Io.Group` and the `link.Queue`.

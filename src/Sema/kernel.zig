@@ -64,7 +64,7 @@ fn limit(s: *Sema, b: *Block, args: []const Inst.Ref, src: Inst.Ref) Allocator.E
     }
     // Syntax 9-12 spells the first argument access_function_reference.
     const acall = (try access.accessCall(s, unit, args[0])) orelse {
-        try s.fail(.E0891, file, src, "its first argument is not an access function reference", .{});
+        try s.failRule(.{ .help = "scale the result, not the probe: `type * $limit(V(a,b), ...)`, or pass the polarity as the trailing sign argument" }, .E0891, file, src, "its first argument is not an access function reference", .{});
         return expr.poison;
     };
     if (args.len >= 2) if (try decl.foldRef(s, unit, args[1])) |c| if (c == .str) {

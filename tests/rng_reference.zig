@@ -12,7 +12,7 @@
 //! Clauses: 1364-2005 §17.9.3 (Table 17-17); VAMS §9.13.1-§9.13.3.
 
 const std = @import("std");
-const k = @import("kernels").rng_kernels;
+const k = @import("std_kernels").rng;
 
 extern fn rng_reference(seed: *u32, op: u8, a: f64, b: f64) f64;
 

@@ -557,7 +557,14 @@ fn renderOp(f: *Function, o: Op, n: usize) Error!void {
 /// rounded (`zRoundI`), a string literal's §2.7 value, any other string 0.
 fn intOf(f: *Function, ref: Ref) Error!void {
     if (ref == .none) return f.print("@as(i64, 0)", .{});
-    if (isStr(f, ref)) return f.print("@as(i64, {d})", .{if (strConst(f, ref)) |s| strToInt(s) else 0});
+    if (isStr(f, ref)) {
+        if (strConst(f, ref)) |s| return f.print("@as(i64, {d})", .{strToInt(s)});
+        // A run-time string is 0, as the old `renderVal`; its value was
+        // still computed for this read, so it is discarded here (a local
+        // nothing reads does not build).
+        const i = @backingInt(ref.toIndex() orelse return f.print("@as(i64, 0)", .{}));
+        return f.print("(zi{d}: {{ _ = v{d}; break :zi{d} @as(i64, 0); }})", .{ i, i, i });
+    }
     if (f.isIntRef(ref)) return f.int(ref);
     try f.print("M.zRoundI(S, ", .{});
     try f.real(ref);

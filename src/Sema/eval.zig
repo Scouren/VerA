@@ -109,6 +109,15 @@ pub const Env = struct {
     /// The name each `given` value was given under (an alias's, or the
     /// parameter's own), for §3.4.7's E0908.
     spelling: std.AutoHashMapUnmanaged(Inst.Index, []const u8) = .empty,
+    /// IEEE 1364-2005 §12.2: the self-determined width of the expression
+    /// each `given` value was written as, when the instance wrote one
+    /// (`walk.applyGivens`); `$clog2` of the bare parameter reads it.
+    given_width: std.AutoHashMapUnmanaged(Inst.Index, u8) = .empty,
+    /// The instance's `Zcu.Instance.given` (an aggregate of `one`/`zero`
+    /// per parameter, `positions` order; `.none` when nothing was given),
+    /// for an environment built after the walk (`decl.envOf`), which has
+    /// no `given_width`.
+    given_flags: InternPool.Index = .none,
     /// §6.6.1 the genvars the generate walk has bound.
     genvars: std.AutoHashMapUnmanaged(Inst.Index, i64) = .empty,
     /// Parameters being folded: a read of one of these closes a cycle.
@@ -171,6 +180,7 @@ pub const Env = struct {
         env.values.deinit(env.gpa);
         env.given.deinit(env.gpa);
         env.spelling.deinit(env.gpa);
+        env.given_width.deinit(env.gpa);
         env.genvars.deinit(env.gpa);
         env.busy.deinit(env.gpa);
         env.trail.deinit(env.gpa);
@@ -464,8 +474,41 @@ pub const Env = struct {
             // ponytail: selects, concatenations and constant functions do
             // not fold yet; each is an unfoldable value, which no fixture's
             // instance tree reads.
-            .str_ref, .elem, .slice, .slice_up, .slice_down, .call, .concat, .pattern, .replicate, .pattern_repl, .port_branch => null,
+            .elem => env.element(env.payload(Inst.Bin, i)),
+            .str_ref, .slice, .slice_up, .slice_down, .call, .concat, .pattern, .replicate, .pattern_repl, .port_branch => null,
             .module, .nature, .discipline, .paramset, .primitive, .connectrules, .config, .port, .io, .net, .variable, .param, .aliasparam, .genvar, .event, .branch, .instance, .assign, .defparam, .analog, .analog_initial, .initial, .always, .function, .gen_for, .gen_if, .gen_case, .gen_block, .specify, .path, .timing_check, .pulse_style, .timing_event, .ps_override, .connect_resolve, .connect_insert, .block, .condbr, .case, .loop, .repeat, .wait, .delay, .event_wait, .store, .store_nb, .contrib, .proc_assign, .force, .store_timed, .store_nb_timed, .contrib_indirect, .deassign, .release, .trigger, .disable, .ret, .brk, .cont, .delay_ctl, .event_ctl, .repeat_ctl, .event_or, .posedge, .negedge, .driver_update, .step_event, .paramset_output, .range, .pulse_limits => null,
+        };
+    }
+
+    /// §3.4.4 `p[k]` of a one-dimensional array parameter `p` at a constant
+    /// `k`, in `p`'s declared type (`param.zig`'s `asType`); null for any
+    /// other select.
+    fn element(env: *Env, x: Inst.Bin) Allocator.Error!?Const {
+        const li = x.lhs.toIndex() orelse return null;
+        if (env.vir.instructions.items(.tag)[@backingInt(li)] != .decl_ref) return null;
+        const p = env.vir.instructions.items(.data)[@backingInt(li)].decl_tok.decl;
+        if (env.vir.instructions.items(.tag)[@backingInt(p)] != .param) return null;
+        const decl = env.payload(Inst.Param, p);
+        const ranges = env.vir.body(decl.dims);
+        if (ranges.len == 0 or env.vir.instructions.items(.tag)[@backingInt(ranges[ranges.len - 1])] != .range) return null;
+        for (ranges[0 .. ranges.len - 1]) |r| if (env.vir.instructions.items(.tag)[@backingInt(r)] == .range) return null; // more than one dimension
+        const bin = env.payload(Inst.Bin, ranges[ranges.len - 1]);
+        const msb = ((try env.ref(bin.lhs)) orelse return null).asIntExact() orelse return null;
+        const lsb = ((try env.ref(bin.rhs)) orelse return null).asIntExact() orelse return null;
+        const k = ((try env.ref(x.rhs)) orelse return null).asIntExact() orelse return null;
+        if (k < @min(msb, lsb) or k > @max(msb, lsb)) return null;
+        _ = try env.param(p);
+        const pos = env.positions.get(p) orelse return null;
+        const agg = env.valueAt(pos);
+        if (agg == .none or agg == InternPool.Index.undef or env.ip.indexToKey(agg) != .aggregate) return null;
+        const elems = env.ip.indexToKey(agg).aggregate.elems;
+        const off: usize = @intCast(if (msb >= lsb) msb - k else k - msb);
+        if (off >= elems.len) return null;
+        const c = env.toConst(elems[off]) orelse return null;
+        return switch (decl.flags.storage) {
+            .real, .realtime => .{ .real = c.asReal() },
+            .integer => .{ .int = fold.wrap32(toInteger(c) orelse return null) },
+            else => c, // else: an untyped or string element keeps its value
         };
     }
 
@@ -493,12 +536,9 @@ pub const Env = struct {
         const c: Const = if (value == .str and numeric) .{ .int = fold.strToInt(value.str, 64) } else value;
         const typed: Const = switch (decl.flags.storage) {
             .real, .realtime => .{ .real = c.asReal() },
-            // §4.2.1.1/§3.4.1 (I3/I4): an already-integer value wraps to
-            // §3.2's 32 bits exactly; a real rounds and saturates there
-            // instead of declining past `i64` (the old side keeps the
-            // unrounded real, which is the bug `integer_conversion_saturates.va`
-            // names: VerA's defined answer, where the LRM is silent, is
-            // saturation, never a crash).
+            // §4.2.1.1/§3.4.1 (I3/I4): an integer, or a real rounded to
+            // one, wraps to §3.2's 32 bits; a real past `i64` saturates
+            // (`toInteger`, `integer_conversion_saturates.va`'s ruling).
             .integer => .{ .int = fold.wrap32(toInteger(c) orelse return null) },
             .time => .{ .int = toInteger(c) orelse return null },
             .none, .reg, .string => c,
@@ -524,9 +564,10 @@ const max_alias_chain = 64;
 
 /// §4.2.1.1/§3.4.1 (I3/I4): `c` as an integer, exact for an already-integer
 /// value, rounded to nearest (ties away from zero) and saturated at the
-/// 32-bit ceiling/floor for a real too large or small to hold (VerA's
-/// defined answer where the LRM states only the rounding and is silent past
-/// it: never UB, never a crash). Null for a NaN or an infinity, which no
+/// 32-bit ceiling/floor for a real no i64 holds (VerA's defined answer
+/// where the LRM states only the rounding and is silent past it: never UB,
+/// never a crash). A real an i64 holds is exact here, and a caller's
+/// `wrap32` keeps its low 32 bits, as the old `parameterValue` does. Null for a NaN or an infinity, which no
 /// literal folds to, and for a string.
 pub fn toInteger(c: Const) ?i64 {
     return switch (c) {
@@ -534,8 +575,9 @@ pub fn toInteger(c: Const) ?i64 {
         .real => |r| blk: {
             if (!std.math.isFinite(r)) break :blk null;
             const v = @round(r);
-            if (v >= 2147483648.0) break :blk std.math.maxInt(i32);
-            if (v <= -2147483649.0) break :blk std.math.minInt(i32);
+            // No i64 holds it: `integer_conversion_saturates.va`'s ruling.
+            if (v >= 9223372036854775808.0) break :blk std.math.maxInt(i32);
+            if (v < -9223372036854775808.0) break :blk std.math.minInt(i32);
             break :blk @intFromFloat(v);
         },
         .str => null,

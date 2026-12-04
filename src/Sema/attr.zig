@@ -39,7 +39,7 @@ pub fn check(s: *Sema, unit: *Unit) Allocator.Error!void {
         const attrs = attrsOf(vir, i);
         for (vir.list(Inst.Attr, attrs), 0..) |a, k| {
             const name = vir.string(a.name);
-            if (std.mem.eql(u8, name, "vera_scratch") and tag != .variable) try s.fail(.E0535, unit.file, i.toRef(), "", .{});
+            if (std.mem.eql(u8, name, "vera_scratch") and tag != .variable) try s.failRule(.{ .part = .{ .attr = @intCast(k) } }, .E0535, unit.file, i.toRef(), "", .{});
             try judge(s, unit, name, a.value, i.toRef(), @intCast(k));
         }
     };
@@ -127,6 +127,7 @@ fn attrsOf(vir: *const Vir, i: Inst.Index) Vir.List(Inst.Attr) {
         .net => decl.payloadOf(vir, Inst.Net, i).attrs,
         .io => decl.payloadOf(vir, Inst.Io, i).attrs,
         .instance => decl.payloadOf(vir, Inst.Instance, i).attrs,
+        .genvar, .event => decl.payloadOf(vir, Inst.Name, i).attrs,
         else => .empty, // else: carries no attributes
     };
 }

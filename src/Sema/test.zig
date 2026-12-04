@@ -644,3 +644,29 @@ test "IEEE 1364-2005 §13.2.3 under a library map, a config's design cell no lib
     try std.testing.expectEqualSlices(Diag.Code, &.{.E0904}, zcu.failed.items(.code));
     try std.testing.expectEqualStrings("undeclared module in instantiation: library `gateLib` holds no cell `top`", zcu.intern_pool.stringToSlice(zcu.failed.items(.message)[0]));
 }
+
+test "Annex F.2.2 step 5 pushes a continuous parent's discipline down an undeclared port" {
+    // Hand-derived from F.2.2 step 5 (§7.4.4.2 Figure 7-4, "Continuous
+    // down"); the old binary places the bridges the same way on this source.
+    const head =
+        \\nature V; access = V; endnature
+        \\discipline el; potential V; enddiscipline
+        \\discipline dd; domain discrete; enddiscipline
+        \\connectmodule d2a(c, e); input c; output e; dd c; el e; endmodule
+        \\module dleaf(o); output o; dd o; endmodule
+        \\module aleaf(o); output o; el o; endmodule
+        \\
+    ;
+    const tail =
+        \\module top; dblk d(n); aleaf a(n); endmodule
+        \\connectrules r; connect d2a; endconnectrules
+        \\
+    ;
+    const plain = head ++ "module dblk(o); output o; dleaf b1(o); endmodule\n" ++ tail;
+    const basic = "top top\ntop.d dblk\ntop.d.b1 dleaf\ntop.a aleaf\ntop.n__d2a__dd d2a\n";
+    try expectTree(plain, .{}, basic);
+    try expectTree(plain, .{ .discipline_resolution = .detail }, "top top\ntop.d dblk\ntop.d.b1 dleaf\ntop.d.o__d2a__dd d2a\ntop.a aleaf\n");
+    // Kept: a port the child declares, and one its digital behavioural code uses.
+    try expectTree(head ++ "module dblk(o); output o; dd o; dleaf b1(o); endmodule\n" ++ tail, .{ .discipline_resolution = .detail }, basic);
+    try expectTree(head ++ "module dblk(o); output o; reg r; initial r = o; dleaf b1(o); endmodule\n" ++ tail, .{ .discipline_resolution = .detail }, basic);
+}

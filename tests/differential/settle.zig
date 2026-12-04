@@ -21,6 +21,7 @@
 //! - `pub const Ruling = struct { clause, expected, why }`
 //! - `pub const Rulings = struct` (`read`, `get`, `settle`, `finish`)
 //! - `pub fn clauses(arena: Allocator, text: []const u8) Allocator.Error![]const []const u8`
+//! - `pub fn detailMode(source: []const u8) bool`
 //! - `pub fn codesDiffer(arena: Allocator, old: []const []const u8, new: []const []const u8, window: Window, cited: []const []const u8) !Codes`
 
 const std = @import("std");
@@ -135,6 +136,14 @@ pub const Rulings = struct {
         return unused;
     }
 };
+
+/// Whether a line of `source` is `//! discipline-resolution detail`, the
+/// line the old driver's bench spec reads (Annex F.2.2 for both sides).
+pub fn detailMode(source: []const u8) bool {
+    var lines = std.mem.splitScalar(u8, source, '\n');
+    while (lines.next()) |l| if (std.mem.startsWith(u8, l, "//! discipline-resolution detail")) return true;
+    return false;
+}
 
 /// A fixture's `//! lrm` clauses (`4.4`, `4.4:1`) and its `//! inherited`
 /// IEEE 1364-2005 ones (`IEEE 1364-2005 12.3.3`), in file order.

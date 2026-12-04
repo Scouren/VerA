@@ -18,6 +18,7 @@
 //! - `pub fn compareConsts(vir: *const Vir, l: Inst.Ref, r: Inst.Ref, x: i64, y: i64) [2]i64`
 //! - `pub fn signed(vir: *const Vir, r: Inst.Ref) ?bool`
 //! - `pub fn clog2Width(vir: *const Vir, r: Inst.Ref) ?u32`
+//! - `pub fn clog2Check(s: *Sema, unit: *Sema.Unit, arg: Inst.Ref, src: Inst.Ref) Allocator.Error!bool`
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -91,7 +92,183 @@ pub fn clog2Width(vir: *const Vir, r: Inst.Ref) ?u32 {
     return widthOf(vir, r, 0, true);
 }
 
+/// §9.14 / IEEE 1364 §17.11.1 `$clog2`'s argument `arg` (the old
+/// `analog/clog2.zig` `lowerClog2`): integral (E0892), every intermediate
+/// within the carrier its operator lowers on (E0893, the old
+/// `constfold_size.measuredPlan`), and wider than 64 bits only as a
+/// literal or a parameter that holds one exactly (E0893). True after a
+/// diagnostic.
+pub fn clog2Check(s: *Sema, unit: *Sema.Unit, arg: Inst.Ref, src: Inst.Ref) Allocator.Error!bool {
+    assert(@backingInt(unit.file) < s.zcu.files.len);
+    const before = s.zcu.failed.len;
+    defer assert(s.zcu.failed.len >= before);
+    if (arg == .none) return false; // the arity is judged by the caller
+    const vir = unit.vir;
+    if (staticType(vir, arg)) |t| if (t != .integer) {
+        try s.fail(.E0892, unit.file, src, "got {t}", .{t});
+        return true;
+    };
+    if (try intermediate(s, unit, arg, 0, 0)) |bad| {
+        try s.fail(.E0893, unit.file, bad.at, "this intermediate needs {d} bits", .{bad.width});
+        return true;
+    }
+    const w = (try ownWidth(s, unit, arg, 0)) orelse return false;
+    if (w <= 64 or try wideCarrier(s, unit, arg, 0)) return false;
+    try s.fail(.E0893, unit.file, src, "the {d}-bit operand has no exact wide carrier", .{w});
+    return true;
+}
+
 // ---- private ----
+
+/// An intermediate of `$clog2`'s argument too wide for its operator.
+const Wide = struct { at: Inst.Ref, width: u64 };
+
+/// The type `r` has from its text alone: a literal's, or a declared
+/// variable's or parameter's; null when only lowering knows.
+fn staticType(vir: *const Vir, r: Inst.Ref) ?Sema.Ty {
+    const i = r.toIndex() orelse return null;
+    const storage = switch (vir.instructions.items(.tag)[@backingInt(i)]) {
+        .real => return .real,
+        .str => return .string,
+        .int, .big_int => return .integer,
+        .decl_ref => blk: {
+            const d = decl.canonical(vir, vir.instructions.items(.data)[@backingInt(i)].decl_tok.decl);
+            break :blk switch (vir.instructions.items(.tag)[@backingInt(d)]) {
+                .variable => decl.payloadOf(vir, Inst.Variable, d).flags.storage,
+                .param => decl.payloadOf(vir, Inst.Param, d).flags.storage,
+                else => return null, // else: no declared type here
+            };
+        },
+        else => return null, // else: an operator's type is lowering's
+    };
+    return switch (storage) {
+        .real, .realtime => .real,
+        .string => .string,
+        .integer, .time => .integer,
+        .none, .reg => null,
+    };
+}
+
+/// The first node under `r`, sized in context `parent`, whose operator
+/// lowers on a narrower carrier than its width (IEEE 1364-2005 Table 5-22
+/// for the contexts; 32 bits for arithmetic, shifts, `**` and negation, 64
+/// for the bitwise operators, `+`, `~` and `?:`), or null.
+fn intermediate(s: *Sema, unit: *Sema.Unit, r: Inst.Ref, parent: u64, depth: u32) Allocator.Error!?Wide {
+    if (depth > depth_max) return null;
+    const i = r.toIndex() orelse return null;
+    const vir = unit.vir;
+    const w = @max(parent, (try ownWidth(s, unit, r, 0)) orelse return null);
+    const data = vir.instructions.items(.data)[@backingInt(i)];
+    const tag = vir.instructions.items(.tag)[@backingInt(i)];
+    const bad: Wide = .{ .at = r, .width = w };
+    switch (tag) {
+        .neg, .pos, .bit_not => {
+            if (w > @as(u64, if (tag == .neg) 32 else 64)) return bad;
+            return intermediate(s, unit, data.un_node.operand, w, depth + 1);
+        },
+        .not, .red_and, .red_nand, .red_or, .red_nor, .red_xor, .red_xnor => return intermediate(s, unit, data.un_node.operand, 0, depth + 1),
+        .add, .sub, .mul, .div, .mod, .bit_and, .bit_or, .bit_xor, .bit_xnor => {
+            const bitwise = switch (tag) {
+                .bit_and, .bit_or, .bit_xor, .bit_xnor => true,
+                else => false, // else: the arithmetic operators wrap at 32
+            };
+            if (w > @as(u64, if (bitwise) 64 else 32)) return bad;
+            const x = decl.payloadOf(vir, Inst.Bin, i);
+            return (try intermediate(s, unit, x.lhs, w, depth + 1)) orelse intermediate(s, unit, x.rhs, w, depth + 1);
+        },
+        .pow, .shl, .shr, .ashl, .ashr => {
+            if (w > 32) return bad;
+            const x = decl.payloadOf(vir, Inst.Bin, i);
+            return (try intermediate(s, unit, x.lhs, w, depth + 1)) orelse intermediate(s, unit, x.rhs, 0, depth + 1);
+        },
+        .lt, .gt, .lte, .gte, .eq, .neq, .case_eq, .case_neq => {
+            const x = decl.payloadOf(vir, Inst.Bin, i);
+            const c = @max((try ownWidth(s, unit, x.lhs, 0)) orelse return null, (try ownWidth(s, unit, x.rhs, 0)) orelse return null);
+            if (c > 64) return .{ .at = r, .width = c };
+            return (try intermediate(s, unit, x.lhs, c, depth + 1)) orelse intermediate(s, unit, x.rhs, c, depth + 1);
+        },
+        .bool_and, .bool_or => {
+            const x = decl.payloadOf(vir, Inst.Bin, i);
+            return (try intermediate(s, unit, x.lhs, 0, depth + 1)) orelse intermediate(s, unit, x.rhs, 0, depth + 1);
+        },
+        .ternary => {
+            if (w > 64) return bad;
+            const t = decl.payloadOf(vir, Inst.Triple, i);
+            if (try intermediate(s, unit, t.a, 0, depth + 1)) |x| return x;
+            return (try intermediate(s, unit, t.b, w, depth + 1)) orelse intermediate(s, unit, t.c, w, depth + 1);
+        },
+        else => return null, // else: a primary keeps its own width
+    }
+}
+
+/// IEEE 1364-2005 §5.4.1's self-determined width of `r`, a ranged
+/// parameter or reg by its folded range; null when unknown.
+fn ownWidth(s: *Sema, unit: *Sema.Unit, r: Inst.Ref, depth: u32) Allocator.Error!?u64 {
+    if (depth > depth_max) return null;
+    const i = r.toIndex() orelse return null;
+    const vir = unit.vir;
+    const data = vir.instructions.items(.data)[@backingInt(i)];
+    const format = @import("format.zig");
+    switch (vir.instructions.items(.tag)[@backingInt(i)]) {
+        .decl_ref => {
+            const d = decl.canonical(vir, data.decl_tok.decl);
+            switch (vir.instructions.items(.tag)[@backingInt(d)]) {
+                .param => {
+                    const p = decl.payloadOf(vir, Inst.Param, d);
+                    if (p.range.len != 0) return format.rangeWidth(s, unit, p.range);
+                    if (p.flags.storage != .none) return 32;
+                    const body = vir.body(p.value);
+                    if (body.len == 0) return null;
+                    return ownWidth(s, unit, body[body.len - 1].toRef(), depth + 1);
+                },
+                .variable => {
+                    const v = decl.payloadOf(vir, Inst.Variable, d);
+                    if (v.range.len != 0) return format.rangeWidth(s, unit, v.range);
+                    return if (v.flags.storage == .reg) 1 else 32;
+                },
+                else => return 32, // else: a genvar or an integer form is §3.2's 32 bits
+            }
+        },
+        .pos, .neg, .bit_not => return ownWidth(s, unit, data.un_node.operand, depth + 1),
+        .add, .sub, .mul, .div, .mod, .bit_and, .bit_or, .bit_xor, .bit_xnor => {
+            const x = decl.payloadOf(vir, Inst.Bin, i);
+            return @max((try ownWidth(s, unit, x.lhs, depth + 1)) orelse return null, (try ownWidth(s, unit, x.rhs, depth + 1)) orelse return null);
+        },
+        .pow, .shl, .shr, .ashl, .ashr => return ownWidth(s, unit, decl.payloadOf(vir, Inst.Bin, i).lhs, depth + 1),
+        .ternary => {
+            const t = decl.payloadOf(vir, Inst.Triple, i);
+            return @max((try ownWidth(s, unit, t.b, depth + 1)) orelse return null, (try ownWidth(s, unit, t.c, depth + 1)) orelse return null);
+        },
+        else => return if (clog2Width(vir, r)) |w| w else null, // else: a literal, a one-bit result or a call: the plain walk's
+    }
+}
+
+/// The old `clog2WideCarrier`: whether a wide `r` keeps every bit on the
+/// way to `$clog2` — a literal with no x or z, or a parameter whose range
+/// is exactly its default's width and whose default is such a carrier.
+fn wideCarrier(s: *Sema, unit: *Sema.Unit, r: Inst.Ref, depth: u32) Allocator.Error!bool {
+    if (depth > depth_max) return false;
+    const i = r.toIndex() orelse return false;
+    const vir = unit.vir;
+    switch (vir.instructions.items(.tag)[@backingInt(i)]) {
+        .int => return true,
+        .big_int => return std.mem.findAny(u8, vir.string(decl.payloadOf(vir, Inst.BigInt, i).digits), "xzXZ?") == null,
+        .decl_ref => {
+            const d = decl.canonical(vir, vir.instructions.items(.data)[@backingInt(i)].decl_tok.decl);
+            if (vir.instructions.items(.tag)[@backingInt(d)] != .param) return false;
+            const p = decl.payloadOf(vir, Inst.Param, d);
+            const body = vir.body(p.value);
+            if (body.len == 0) return false;
+            const default = body[body.len - 1].toRef();
+            if (p.range.len != 0) {
+                const declared = (try @import("format.zig").rangeWidth(s, unit, p.range)) orelse return false;
+                if (declared != ((try ownWidth(s, unit, default, depth + 1)) orelse return false)) return false;
+            }
+            return wideCarrier(s, unit, default, depth + 1);
+        },
+        else => return false, // else: no proof the carrier keeps every high bit
+    }
+}
 
 fn plan(vir: *const Vir, l: Inst.Ref, r: Inst.Ref) ?Plan {
     if ((signedOf(vir, l, 0) orelse true) and (signedOf(vir, r, 0) orelse true)) return null;

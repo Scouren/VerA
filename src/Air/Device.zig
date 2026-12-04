@@ -366,8 +366,10 @@ pub const Kernel = struct {
 /// the source (W1 status latch, research/codegen.md T1): `codegen/zig/say.zig`
 /// and `status.zig` cite it in their records and, for `$fatal`/`$error`,
 /// in `contract.StatusSite`'s message. `""`/`0` when codegen runs with no
-/// diagnostic bag to look the token up in.
-pub const Display = struct { name: String, call: Air.Inst.Index, file: String, line: u32 };
+/// diagnostic bag to look the token up in. `analog_initial`: the call was
+/// made in an `analog initial` block (§5.2.1), which a printing device
+/// reports in place of the time (§9.7.3).
+pub const Display = struct { name: String, call: Air.Inst.Index, file: String, line: u32, analog_initial: bool = false };
 
 /// The row every run-time string had before rows were sized, and what a
 /// piece of run-time length counts (the old `cg_strcap.row`).

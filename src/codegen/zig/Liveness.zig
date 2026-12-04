@@ -21,7 +21,7 @@
 //!
 //! Contents:
 //! - fields `mw`, `words`, `used`, `assigned`, `targeted`
-//! - `pub const Phase = enum(u8) { core, say, noise }`, `pub const Options = struct`
+//! - `pub const Phase = enum(u8) { core, say, noise, display }`, `pub const Options = struct`
 //! - `pub const Mask = struct` (`eql`, `isZero`, `format`), `pub const unknowns_max: u32`
 //! - `pub fn wordsOf(n_u: u32) u32`
 //! - `pub fn init(arena: Allocator, air: Air, n_u: u32, opts: Options) Allocator.Error!Liveness`
@@ -43,7 +43,9 @@ const SysFn = @import("vams").SysFn;
 /// Which emitted body `Liveness` serves: each body renders a different
 /// subset of call arguments (`core` records operator controls, `say` runs
 /// display tasks without operator `td`, `noise` reads §4.6.4.1/.2 PSD args).
-pub const Phase = enum(u8) { core, say, noise };
+/// `display` is a printing device's display body, which performs the §9.5
+/// calls `say` leaves out.
+pub const Phase = enum(u8) { core, say, noise, display };
 
 /// Inputs beyond `air` and `n_u` for `init`.
 pub const Options = struct {
@@ -193,8 +195,11 @@ pub const Operands = struct {
             .idtmod => o.rest = args[0..@min(args.len, 4)],
             .last_crossing => o.rest = args[0..@min(args.len, 2)],
             else => switch (SysFn.get(fn_tag).family) {
-                // §9.5 a descriptor call renders its type's zero (`calls.fileZero`).
-                .file_out, .file_func => return,
+                // §9.5 a descriptor call renders its type's zero (`calls.fileZero`)
+                // in every body but the one that performs it (`files.zig`).
+                .file_out, .file_func => if (phase == .display) {
+                    o.rest = args;
+                },
                 else => o.rest = args, // else: every other call, `ac_stim` included
             },
         }

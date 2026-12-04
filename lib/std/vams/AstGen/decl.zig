@@ -166,7 +166,7 @@ pub fn lower(ag: *AstGen, scope: *Scope, node: Node.Index) Error!void {
         .genvar_decl, .event_decl => for (full.list(tree, node)) |x| {
             const inst = ag.reserved(x);
             const name = try ag.identString(tree.nodeMainToken(x));
-            try ag.fill(inst, x, Inst.Name{ .name = name, .prev = prevOf(scope, name, inst), .dims = try rangeBody(ag, scope, declaratorDims(tree, x)) });
+            try ag.fill(inst, x, Inst.Name{ .name = name, .prev = prevOf(scope, name, inst), .dims = try rangeBody(ag, scope, declaratorDims(tree, x)), .attrs = try prefixAttrs(ag, scope, tree.nodeMainToken(node)) });
         },
         .aliasparam_decl => {
             const inst = ag.reserved(node);
@@ -435,7 +435,7 @@ fn lowerNets(ag: *AstGen, scope: *Scope, node: Node.Index) Error!void {
         try ag.fill(inst, d, Inst.Net{
             .name = name,
             .prev = if (dotted) .none else prevOf(scope, name, inst),
-            .flags = .{ .net = t.net, .signed = t.signed, .vectored = t.vectored, .scalared = t.scalared },
+            .flags = .{ .net = t.net, .signed = t.signed, .vectored = t.vectored, .scalared = t.scalared, .out_of_context = dotted },
             .discipline = try nameOr(ag, t.discipline),
             .strength = strength,
             .range = try exprBody(ag, scope, x.range),

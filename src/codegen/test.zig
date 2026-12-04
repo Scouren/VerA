@@ -30,6 +30,11 @@ fn emit(gpa: std.mem.Allocator, comptime body: []const u8) !codegen.Result {
 /// `emit`, with the units versioned by `Air.Float`'s verdict over
 /// `codegen.floatRoots` when `strict` is false.
 fn emitWith(gpa: std.mem.Allocator, comptime body: []const u8, strict: bool) !codegen.Result {
+    return emitOpts(gpa, body, .{ .strict = strict });
+}
+
+/// `emit` with `options` (`strict` false versions the units).
+fn emitOpts(gpa: std.mem.Allocator, comptime body: []const u8, options: codegen.Options) !codegen.Result {
     const src: [:0]const u8 = prelude ++ body;
     var ast = try vams.Ast.parse(gpa, src, .{});
     defer ast.deinit(gpa);
@@ -54,7 +59,7 @@ fn emitWith(gpa: std.mem.Allocator, comptime body: []const u8, strict: bool) !co
     defer wip.deinit();
     var f = try Air.Float.analyze(gpa, a.air, &zcu.intern_pool, .{ .params = params, .roots = roots }, &wip);
     defer f.deinit(gpa);
-    return codegen.generate(gpa, .zig, .{ .air = &a.air, .ip = &zcu.intern_pool, .device = &a.device, .verdict = &f.verdict }, .{ .strict = strict });
+    return codegen.generate(gpa, .zig, .{ .air = &a.air, .ip = &zcu.intern_pool, .device = &a.device, .verdict = &f.verdict }, options);
 }
 
 /// Fails unless `text` parses as a Zig file and passes `std.zig.AstGen`:
@@ -107,6 +112,46 @@ test "a diode and its junction charge: the device parses and imports its kernels
     try std.testing.expect(std.mem.find(u8, text, "@import(\"std_kernels\")") != null);
     // No kernel text: no device-local transcendental.
     try std.testing.expect(std.mem.find(u8, text, "fn zLog10") == null);
+}
+
+test "§9.4/§9.5 a printing device performs its tasks: prints, severities, a monitor, file I/O" {
+    // The shapes `--display=emit` writes (the old device's: `cg_display.zig`,
+    // `cg_file_io.zig`); what they print is held by `diff-comp` and
+    // tests/host/emit_print_host.zig. Each source passes AstGen.
+    const gpa = std.testing.allocator;
+    inline for (.{
+        // §4.7.2.3 strings a function wrote, printed under `%s`
+        // (ch04_expressions/function_string_output_starts_empty.va).
+        \\module d(a); inout a; electrical a;
+        \\  analog function real relabel; input kind; output label, spare; string kind, label, spare;
+        \\    begin label = kind; relabel = 1.0; end
+        \\  endfunction
+        \\  analog function string blank; input x; real x; begin end endfunction
+        \\  string label, spare, b; real r;
+        \\  analog begin
+        \\    spare = "stale"; r = relabel("x", label, spare); b = blank(1.0);
+        \\    $strobe("label=%s spare=[%s] blank=[%s]", label, spare, b);
+        \\    I(a) <+ r * V(a);
+        \\  end
+        \\endmodule
+        ,
+        \\module d(a); inout a; electrical a; integer fd, c; string line;
+        \\  analog begin
+        \\    @(initial_step) fd = $fopen("x", "r");
+        \\    c = $fgets(line, fd);
+        \\    $fdisplay(fd, "%d %s", c, line);
+        \\    $debug("d=%g", V(a)); $warning("w"); $monitor("%g", V(a));
+        \\    if (V(a) > 1) $finish(2);
+        \\    I(a) <+ c * V(a);
+        \\  end
+        \\endmodule
+    }) |src| {
+        var r = try emitOpts(gpa, src, .{ .strict = true, .display = .emit });
+        defer r.deinit(gpa);
+        if (r == .fail) std.debug.print("{s}\n", .{r.fail.msg});
+        try expectAstGen(gpa, r.ok.text);
+        try std.testing.expect(std.mem.find(u8, r.ok.text, "pub fn display(") != null);
+    }
 }
 
 test "a construct the backend refuses fails with its reason, never writes a device" {

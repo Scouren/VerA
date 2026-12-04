@@ -84,6 +84,10 @@ const idiv_fn = "(struct { fn zd_f(zd_a: i64, zd_b: i64) i64 { " ++
 /// §4.2.4 integer `%`: a zero divisor traps in a solver device.
 const imod_fn = "(struct { fn zm_f(zm_a: i64, zm_b: i64) i64 { if (zm_b == 0) { @trap(); } " ++
     "return if (zm_b == -1) 0 else @rem(zm_a, zm_b); } }.zm_f)";
+/// The same in a printing device: E0601 and exit 1 (the old `imodFn`).
+const imod_report_fn = "(struct { fn zm_f(zm_a: i64, zm_b: i64) i64 { if (zm_b == 0) { " ++
+    "std.debug.print(\"error[E0601]: LRM 4.2.4: integer modulus divisor is zero\\n\", .{}); std.process.exit(1); } " ++
+    "return if (zm_b == -1) 0 else @rem(zm_a, zm_b); } }.zm_f)";
 /// IEEE 1364-2005 Table 5-6 `**` at 32 bits (`kernels/fold.zig`'s `ipow32`).
 const ipow_fn = "(struct { fn zp_f(zp_b: i64, zp_n: i64) i64 { " ++
     "if (zp_n < 0) return if (zp_b == 1) 1 else if (zp_b == -1) (if (@rem(zp_n, 2) == 0) 1 else -1) else 0; " ++
@@ -1282,7 +1286,7 @@ fn genValue(f: *Function, inst: Inst.Index, tag: Inst.Tag, data: Inst.Data) Erro
         .isub => return f.intOp("@as(i64, @as(i32, @truncate((", data, ") -% (", "))))"),
         .imul => return f.intOp("@as(i64, @as(i32, @truncate((", data, ") *% (", "))))"),
         .idiv => return f.intOp("@as(i64, @as(i32, @truncate(" ++ idiv_fn ++ "(", data, ", ", "))))"),
-        .imod => return f.intOp(imod_fn ++ "(", data, ", ", ")"),
+        .imod => return if (f.dg.options.display == .emit) f.intOp(imod_report_fn ++ "(", data, ", ", ")") else f.intOp(imod_fn ++ "(", data, ", ", ")"),
         .imin => return f.intOp("@min(", data, ", ", ")"),
         .imax => return f.intOp("@max(", data, ", ", ")"),
         .ipow => return f.intOp(ipow_fn ++ "(", data, ", ", ")"),

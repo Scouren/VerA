@@ -11,7 +11,7 @@
 //!
 //! Contents:
 //! - fields `gpa`, `arena`, `air`, `ip`, `device`, `verdict`, `live`, `options`, `failure`
-//! - `pub const Options = struct { strict }`, `pub const Error = error{ OutOfMemory, CodegenFail }`
+//! - `pub const Options = codegen.Options`, `pub const Error = error{ OutOfMemory, CodegenFail }`
 //! - `pub fn genFile(dg: *DeclGen, w: *std.Io.Writer) Error!void`
 //! - `pub fn genReturn(dg: *DeclGen, f: *Function) Error!void`
 //! - `pub fn paramName(dg: *const DeclGen, k: u32) []const u8`
@@ -35,6 +35,7 @@ const collapse = @import("collapse.zig");
 const state = @import("state.zig");
 const calls = @import("calls.zig");
 const say = @import("say.zig");
+const emit = @import("emit.zig");
 const status = @import("status.zig");
 const systf = @import("systf.zig");
 const random = @import("random.zig");
@@ -99,6 +100,15 @@ fused: []const array.Fused = &.{},
 /// of its body.
 say_sites: []const say.Site = &.{},
 say_live: Liveness = undefined,
+/// §9.4 the device performs its tasks (`emit.plan`): `say`'s body is the
+/// display body.
+says: bool = false,
+/// The display body runs once per `contract.SayPass` (`emit.gate`).
+passes: bool = false,
+/// The task calls an `analog initial` block makes (§5.2.1).
+init_calls: []const Air.Inst.Index = &.{},
+/// §9.4.1 the `$monitor`/`$fmonitor` calls, by latch.
+monitors: []const Air.Inst.Index = &.{},
 /// §4.6.4/§4.6.3 the noise generators and `ac_stim` placed on a branch
 /// (`noise.plan`), split by kind; the §4.6.4.3/.4 folded/parametric tables;
 /// and the liveness of `noise.genBody`'s second body (roots: every assigned
@@ -158,10 +168,7 @@ pub const Layout = struct {
 pub const no_bit: u32 = std.math.maxInt(u32);
 
 /// The choices the caller makes beyond the inputs.
-pub const Options = struct {
-    /// Every unit strict, ignoring the verdict: the oracle's bit-identity mode.
-    strict: bool = false,
-};
+pub const Options = @import("../../codegen.zig").Options;
 
 /// `CodegenFail`: the body holds something this backend does not spell;
 /// `failure` says what.
@@ -238,6 +245,26 @@ const header =
     \\
 ;
 
+/// `--jac-f32`'s declaration.
+const jac_f32 =
+    \\
+    \\/// This device permits a single-precision DERIVATIVE half in the
+    \\/// host's scalar S. The residual stays f64 — see `--jac-f32`.
+    \\/// Permission, not order: a host may take it on one instantiation
+    \\/// (its GPU kernel) and decline it on another (its CPU path).
+    \\pub const jac_f32 = true;
+    \\
+;
+
+/// `--jac-f32-host`'s declaration, after `jac_f32`.
+const jac_f32_host =
+    \\
+    \\/// ...and the host should take that permission on its CPU path too,
+    \\/// not only where f32 is free. See `--jac-f32-host`.
+    \\pub const jac_f32_host = true;
+    \\
+;
+
 const DeclGen = @This();
 
 /// Writes the whole device to `w`.
@@ -267,13 +294,19 @@ pub fn genFile(dg: *DeclGen, w: *std.Io.Writer) Error!void {
     var body: std.Io.Writer.Allocating = .init(dg.arena);
     var f: Function = .{ .dg = dg, .w = &body.writer };
     try f.genBody(dg.air.mainBody());
-    try say.plan(dg);
+    switch (dg.options.display) {
+        .record => try say.plan(dg),
+        .emit => try emit.plan(dg),
+        .drop => {}, // no site: `say` is not written
+    }
     // `say`'s body before the tables: its `ddx` lanes join `deriv_reads`.
     const say_text = try say.genBody(dg);
     try noise.plan(dg);
     const noise_text = try noise.genBody(dg);
 
     try dg.print(w, "{s}", .{header});
+    if (dg.options.jac_f32 or dg.options.jac_f32_host) try dg.print(w, "{s}", .{jac_f32});
+    if (dg.options.jac_f32_host) try dg.print(w, "{s}", .{jac_f32_host});
     try dg.genUnknowns(w);
     try dg.genModel(w);
     try dg.genTables(w, p);
@@ -289,6 +322,8 @@ pub fn genFile(dg: *DeclGen, w: *std.Io.Writer) Error!void {
     try status.genSetupInstance(dg, w);
     try systf.genTable(dg, w);
     try say.genEntries(dg, w, say_text);
+    try emit.genEntries(dg, w, say_text);
+    try @import("files.zig").genEntries(dg, w);
     try noise.genTables(dg, w);
     try noise.genEntries(dg, w, noise_text);
     try host.genTables(dg, w, &p);

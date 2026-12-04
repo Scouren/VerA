@@ -112,6 +112,16 @@ fn userFunction(unit: *const Sema.Unit, r: Inst.Ref) ?Inst.Index {
 /// function's derivative (`limit$uf(vnew, vlim)`), so the host stamps
 /// `I(vlim) + g·(v - vlim)`.
 fn limitUser(s: *Sema, b: *Block, f: Inst.Index, acall: access.AccessCall, args: []const Inst.Ref, src: Inst.Ref) Allocator.Error!Value {
+    // §9.17.3 "The arguments of the user-defined function shall all be
+    // declared input": the simulator supplies every one.
+    const vir = b.unit.vir;
+    const fd = decl.payloadOf(vir, Inst.Function, f);
+    for (vir.body(fd.formals)) |formal| {
+        const io = decl.payloadOf(vir, Inst.Io, formal);
+        if (io.flags.dir == .input) continue;
+        try s.failRule(.{ .note = "§9.17.3: \"The arguments of the user-defined function shall all be declared input\"" }, .E0814, b.unit.file, src, "formal `{s}` of the `$limit` limiter `{s}` is declared `{t}`", .{ vir.string(io.name), vir.string(fd.name), io.flags.dir });
+        return expr.poison;
+    }
     const vnew: Value = .{ .ref = try expr.coerce(s, b, try expr.lower(s, b, args[0]), .real), .ty = .real };
     // A port access (`I(<p>)`) keys no state: §4.5.15 lets the simulator
     // decline the request, the one answer that invents nothing.

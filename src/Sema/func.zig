@@ -56,7 +56,7 @@ pub fn call(s: *Sema, b: *Block, f: Inst.Index, pre: []const Value, args: []cons
         const ty = formalTy(vir, fd, formal, io);
         slot.* = .{ .alloc = try decl.addAlloc(s, ty), .ty = ty };
         const v: Air.Inst.Ref = if (dir.* == .output)
-            zeroOf(ty)
+            try zeroOf(s, ty)
         else
             try expr.coerce(s, b, if (k < pre.len) pre[k] else try expr.lower(s, b, args[k - pre.len]), ty);
         _ = try s.addInst(b, .{ .tag = .assign, .data = .{ .bin_op = .{ .lhs = .fromIndex(slot.alloc), .rhs = v } } });
@@ -64,7 +64,7 @@ pub fn call(s: *Sema, b: *Block, f: Inst.Index, pre: []const Value, args: []cons
     // §4.7.1 "if unspecified, the default is real".
     const ret_ty: Sema.Ty = if (fd.flags.storage == .none) .real else decl.tyOf(fd.flags.storage);
     const ret: Sema.Slot = .{ .alloc = try decl.addAlloc(s, ret_ty), .ty = ret_ty };
-    _ = try s.addInst(b, .{ .tag = .assign, .data = .{ .bin_op = .{ .lhs = .fromIndex(ret.alloc), .rhs = zeroOf(ret_ty) } } });
+    _ = try s.addInst(b, .{ .tag = .assign, .data = .{ .bin_op = .{ .lhs = .fromIndex(ret.alloc), .rhs = try zeroOf(s, ret_ty) } } });
     for (formals, slots) |formal, slot| try unit.binds.put(s.arena, decl.canonical(vir, formal), .{ .slot = slot });
     try unit.binds.put(s.arena, decl.canonical(vir, f), .{ .slot = ret });
 
@@ -177,10 +177,12 @@ fn formalTy(vir: *const Vir, fd: Inst.Function, formal: Inst.Index, io: Inst.Io)
     return .real;
 }
 
-fn zeroOf(ty: Sema.Ty) Air.Inst.Ref {
+/// The value a function's return or `output` formal starts as: §4.7.2.3
+/// an unassigned string is the empty string.
+fn zeroOf(s: *Sema, ty: Sema.Ty) Allocator.Error!Air.Inst.Ref {
     return .fromIntern(switch (ty) {
         .real => .zero_real,
         .integer => .zero,
-        .string => .zero,
+        .string => try decl.intern(s, .{ .str = "" }),
     });
 }

@@ -57,6 +57,7 @@ fn drive(gpa: Allocator, io: Io, threaded: *Io.Threaded, init: std.process.Init.
     defer argv.deinit();
     _ = argv.skip();
     if (try args.parse(&cli, gpa, &argv, out, err)) |code| return code;
+    try backendWarning(&cli, err);
     if (try args.resolve(&cli, err)) |code| return code;
     if (cli.lsp) {
         var stdin_buf: [1 << 16]u8 = undefined;
@@ -218,6 +219,42 @@ fn simTree(io: Io, arena: Allocator, dir: []const u8) ![]const u8 {
         try af.replace(io);
     }
     return std.fs.path.join(arena, &.{ root, "lib", "contract.zig" });
+}
+
+/// The old driver's warning: the self-hosted backend takes `-O` and does not
+/// optimise, so a Release testbench or library built with it is only as fast
+/// as Debug minus the safety checks.
+fn backendWarning(cli: *const args.Options, err: *Io.Writer) Io.Writer.Error!void {
+    const opt = cli.optimize orelse if (cli.exe_flag != null) std.lang.Optimize.debug else .fast;
+    const backend: Config.Backend = if (cli.zig_backend) |b| switch (b) {
+        .llvm => .llvm,
+        .self_hosted => .self_hosted,
+    } else .auto(opt, @import("builtin").target.cpu.arch);
+    if ((cli.exe_flag != null or cli.emit_so) and backend == .self_hosted and opt != .debug)
+        try err.print("warning: --zig-backend=native does not optimise; the {t} artifact is unoptimised\n", .{opt});
+}
+
+test backendWarning {
+    // Oracle: src/main.zig's text and condition (a testbench or library,
+    // self-hosted, above Debug).
+    const gpa = std.testing.allocator;
+    for ([_]struct { []const []const u8, []const u8 }{
+        .{ &.{ "--zig-backend=native", "--optimize=ReleaseFast", "--emit-so", "a.va" }, "warning: --zig-backend=native does not optimise; the fast artifact is unoptimised\n" },
+        .{ &.{ "--zig-backend=native", "--emit-so", "a.va" }, "warning: --zig-backend=native does not optimise; the fast artifact is unoptimised\n" },
+        .{ &.{ "--zig-backend=llvm", "--emit-so", "a.va" }, "" },
+        .{ &.{ "--zig-backend=native", "--run", "a.va" }, "" },
+        .{ &.{ "--zig-backend=native", "--optimize=ReleaseFast", "a.va" }, "" },
+    }) |r| {
+        var cli: args.Options = .{};
+        defer cli.deinit(gpa);
+        var it: args.TestArgv = .{ .items = r[0] };
+        var discard: Io.Writer.Discarding = .init(&.{});
+        try std.testing.expectEqual(@as(?u8, null), try args.parse(&cli, gpa, &it, &discard.writer, &discard.writer));
+        var err: Io.Writer.Allocating = .init(gpa);
+        defer err.deinit();
+        try backendWarning(&cli, &err.writer);
+        try std.testing.expectEqualStrings(r[1], err.written());
+    }
 }
 
 test {

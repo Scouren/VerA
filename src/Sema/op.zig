@@ -18,6 +18,7 @@
 //! - `pub fn vectorArg(s: *Sema, b: *Block, r: Inst.Ref, out: *std.ArrayList(Ref)) Allocator.Error!bool`
 //! - `pub fn checkPlace(s: *Sema, b: *Block, tag: SysFn.Tag, src: Inst.Ref) Allocator.Error!bool`
 //! - `pub fn isStatic(s: *const Sema, r: Air.Inst.Ref, depth: u32) bool`, `pub fn isParamStatic`
+//! - `pub fn ddtOfCharge(s: *Sema, b: *Block, q: Ref, abstol: f64) Allocator.Error!Ref`
 //! - `pub fn siteLte(s: *Sema, b: *Block, src: Inst.Ref) Allocator.Error!bool`
 //! - `pub fn lteOf(s: *Sema, b: *Block, attrs: Vir.List(Inst.Attr), src: Inst.Ref) Allocator.Error!?bool`
 //! - `pub fn interp(s: *Sema, b: *Block, attrs: Vir.List(Inst.Attr), src: Inst.Ref) Allocator.Error!?bool`
@@ -399,6 +400,17 @@ fn ddt(s: *Sema, b: *Block, vals: []const Ref, src: Inst.Ref) Allocator.Error!Re
     const n = try opNode(s, b, "ddt", if (vals.len > 1) vals[1] else null);
     const v = try access.probe(s, n);
     try stampOpRow(s, b, n, v, x, true, try siteLte(s, b, src));
+    return v;
+}
+
+/// §5.6.1.2 a retained reactive half read back as a flow: charge `q`
+/// differentiated by a `ddt` of its own on an operator unknown whose
+/// tolerance is `abstol`, its site out of the truncation check (the
+/// charge's own sites carry it; the old `opDdt(..., false)`).
+pub fn ddtOfCharge(s: *Sema, b: *Block, q: Ref, abstol: f64) Allocator.Error!Ref {
+    const n = try opNode(s, b, "ddt", .fromIntern(try decl.intern(s, .{ .real = abstol })));
+    const v = try access.probe(s, n);
+    try stampOpRow(s, b, n, v, q, true, false);
     return v;
 }
 

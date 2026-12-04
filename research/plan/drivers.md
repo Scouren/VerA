@@ -34,8 +34,9 @@ device performs them itself (`display`), a `.drop` device has neither.
 - **`--emit-verilog` exits 126 on NEW and no plan names it.** A switch blocker found here.
   Card V1.
 - **Five more flags are parsed and dropped**: `--jac-f32`, `--jac-f32-host` (D1),
-  `--zig-backend=`, `--discipline-resolution=`, `--negative-timing` (B1; the last two need a
-  Sema half that is another category's).
+  `--zig-backend=`, `--discipline-resolution=` (B1; the Sema half of the last is the lowering
+  lane's), `--negative-timing` (N1: the run time already honours a check's delays, only the
+  §15.5.1 solve in Sema is missing).
 - **The three PRs**: DB1's patch applies to `origin/main` as it is; `eea0677d` applies once
   its new-side file is left out; `d557c6c8` needs two one-line hand fixes (CHANGELOG position,
   one doc-comment line of `lib/contract.zig`). Card PR.
@@ -47,7 +48,8 @@ device performs them itself (`display`), a `.drop` device has neither.
 | D3 | the `.emit` device does §9.5 file I/O | 47 | L | D2 |
 | O1 | `--emit-osdi` (`.va` and `.v`), the ngspice decks, #136's deck | 0 (F2) | M | - |
 | V1 | `--emit-verilog` over Air | 0 (switch) | L | - |
-| B1 | dropped flags and two driver differences | 0 | S | D1 (shared files) |
+| N1 | `--negative-timing`: §15.5.1's delayed signals in the digital lowering | 0 (switch) | M | - |
+| B1 | dropped flags and three driver differences | 0 | S | D1 (shared files) |
 | PR | three pull requests to `main` | 0 | S | lead files 2 issues |
 
 D3 holds the wrong numbers (`got=0 want=1 ok=0`) and the most lines, but its statements run
@@ -383,7 +385,12 @@ XPASSes in the comp rebaseline after D2 and D3; accept them with the usual `comm
 
 - **Clears:** no list line (no differential step passes `--emit-osdi`). F2: 30/30
   `*! expect` lines; the switch (P11 of `research/plan/switch.md` cannot remove the last
-  `notBuilt` sites before this). **Size:** M. **Depends on:** nothing.
+  `notBuilt` sites before this). **Size:** M. **Depends on:** nothing for the `.va` half
+  (18 of the 30 expectations); the `.v` half (`mixed.sp`, 12) lands after plan-digital's
+  DG-C/DG-D (L15b), which change the `.v` device's layout on both pipelines (`Instance` gains
+  `bufs: [2][cap]u8`, `lens`, `cur` and becomes O(design), never a stack local; `State`
+  becomes `{ work, acc, say: [4096]u8, say_len }`; `std_sim.Device`'s `Spec` gains `cap`).
+  `lib/osdi_dyn/eval.zig`'s `inst.inst = .{}` stays valid there (plan-digital, 2026-12-03).
 - **Root cause (VERIFIED):** `src/next/Compilation/backend.zig` `analogBackend` maps `.osdi`
   to `.{ .codegen = .osdi }` and `codegen` answers `notBuilt(comp, b, "the OSDI backend
   (--emit-osdi)")` (exit 126; run: `vera-next --emit-osdi module_without_parameters.va`);
@@ -545,7 +552,81 @@ XPASSes in the comp rebaseline after D2 and D3; accept them with the usual `comm
   `diff-lower` print `Device` tables: `decl_attrs` is not printed unless added to that dump;
   do not add it. Nothing here may import `ir` or `vera` (the old modules).
 
-### B1. Dropped flags and two driver differences (one batch: `backend.zig`, `main.zig`, `args.zig`)
+### N1. `--negative-timing`: §15.5.1's delayed signals in the digital lowering
+
+- **Clears:** no list line (no differential step passes the flag; the suite's fixture is the
+  conditional `verilog/15_timing_checks/negative_timing_enabled.v.in`, which no tool
+  configuration runs). Switch blocker: the option is in `--help` and NEW reads a negative
+  limit as 0 with it on, a wrong answer with no crash. **Size:** M. **Depends on:** nothing.
+  plan-digital has no card on `tchk.zig` (2026-12-03), so the whole of it is here.
+- **Root cause (VERIFIED):** `src/Sema/digital/tchk.zig` `check`, arm `.setuphold, .recrem`:
+  `@max(try limitTicks(...), 0)` for both limits, whatever the option; `Program.Check.delay`
+  is written `{ 0, 0 }` and nothing else writes it. `sema.digital.Options` has no
+  `negative_timing`; `src/next/Compilation/backend.zig` `semaDigital` does not pass
+  `comp.config.negative_timing`. The run time is already there: `lib/std/sim/tchk.zig`
+  (`const delay = p.checks[i].delay[k]; if (delay != 0) ... s.enqueue(.{ .tchk_event = ... }, delay, false)`,
+  then the delivered event is judged), the same shape as OLD's `changed`/`delivered`.
+- **Old-side oracle:** `lib/sim/digital/tchk_build.zig` `signedLimit` (with the option the
+  signed limit is kept; without it `@max(v, 0)`) and `solveNegative` (the whole rule, 120
+  lines: per instance scope with a negative `$setuphold`/`$recrem` limit, one delay per signal,
+  Bellman-Ford over `dR - dD >= -S + eps` and `dD - dR >= -H + eps` with `eps = 1` tick, in
+  `i128`; when it does not settle, "changing the smallest negative limit value to 0" and W1162,
+  then once more with `eps = 0`; adjusted limits `S + dR - dD`, `H - dR + dD`; E1148 when a
+  delay or limit leaves `u64`). The explicit delayed nets (arguments 8 and 9) stay zero-delay
+  copies on OLD too (its `ponytail:` note), so `delayed` in NEW's `tchk.zig` does not change.
+- **Edit:**
+  1. `src/Sema/digital.zig` `Options`: `negative_timing: bool = false` ("IEEE 1364-2005
+     §15.8's option: `$setuphold`/`$recrem` keep a negative limit"). `Lowered` gains
+     `tchk_relaxed: []const u32 = &.{}` (indices into `checks`/`check_sites`: each check whose
+     most negative limit the solve set to 0, in the order it did).
+  2. `src/Sema/digital/tchk.zig` `check`, arm `.setuphold, .recrem`: with the option, store
+     the signed ticks (`@bitCast(@as(i64, v))`, OLD's encoding, turned into a `u64` limit by
+     `finish`); without it, today's `@max(v, 0)`.
+  3. `tchk.zig` `finish`, first thing when `l.options.negative_timing`: new private
+     `fn solveNegative(l: *Lower) Error!void`, OLD's function over `l.checks.items`
+     (`Program.Check` has the same `kind`, `scope`, `ev[k].{slot, lo, width}`, `lim`, `delay`
+     fields OLD's `Tchk` rows have). Keep: the `i128` arithmetic, the loop bounds
+     (`round <= sigs.len`, `tries = 2 * rows.len + 2`), the two assertions after settling, the
+     closing assertion that every window check's limits are non-negative. E1148's text is
+     OLD's `too_far`; raise it through `l.why_code = .E1148` and `l.rejectFmt` at the check's
+     site, as `limitTicks` does. W1162: append the check's index to `l.tchk_relaxed`.
+  4. `backend.zig` `semaDigital`: pass `.negative_timing = comp.config.negative_timing`; after
+     `lower` returns, for each `i` of `lowered.tchk_relaxed` add W1162 at `check_sites[i]`
+     (relocated as `runSites` does) with OLD's text: "the limits of the timing checks on this
+     instance's signals cannot all be met by delayed signals; the most negative one is set to
+     0 (IEEE 1364-2005 §15.5.1)". The mixed path (`semaAnalog`) passes the option too.
+  5. Delete B1 d's interim refusal in `args.zig`; `tchk.zig`'s header comment loses "the
+     negative timing option off".
+- **Red first** (oracles derived by hand, none recomputes the solve):
+  - `src/Sema/digital_test.zig` (or the run-level twin in `lib/std/sim/test.zig`, whichever
+    runs a source through `lower` and `std_sim.exe.run`): OLD's test "§15.5.3: with negative
+    timing on, a shared delayed reference detects a violation late" (`lib/sim/digital/tchk.zig`),
+    source and both expectations copied: option on `101 0 0\n140 0 1\n`, off
+    `101 0 1\n140 0 1\n`. Its header derives them: `$setuphold(posedge clk, d, -2, 5, na)`
+    needs clk's delayed signal 2 ticks (1 more for the margin) after d's, so the second check
+    sees e's change at 99 against clk's edge at 100 only at the delayed edge. Red today: the
+    "on" case prints the "off" text.
+  - the suite's `negative_timing_enabled.v.in` with `negative_timing_enabled.expected.txt.in`
+    (`before=0,0` / `after=1,0`): a `build/devices.zig` row over `next`: `--run
+    --negative-timing` on a copy made by the build (`b.addWriteFiles` of the `.v.in` as `.v`),
+    `expectStdOutEqual` the `.expected.txt.in` bytes. HYPOTHESIS: OLD prints exactly those two
+    lines for it (run the same row over `exe` first; if OLD differs, the fixture's `.in`
+    status is the reason and only the copied unit test gates).
+  - an infeasible pair in one scope (`$setuphold(posedge clk, d, -5, 2, n)`: S + H < 0):
+    W1162 once, and the run equals the same design with the -5 written as 0.
+  - planted faults: `eps = 0` from the start (the "on" case prints a violation on the
+    reference edge); skip the adjusted limits (the 140 line differs).
+- **Commands:** `test-sema`, `test-std_sim`, `test-vera-next`; `tools/build-slot.sh <wt> test`;
+  `diff-digital-exe -Dcomp-filter='15_timing_checks'` and `diff-comp -Dcomp-filter='15_timing_checks'`
+  (no list changes: without the flag every row is as before).
+- **Traps:** without the option nothing may move: the limit clamp and `delay = { 0, 0 }` are
+  what `diff-digital-exe`, `diff-sim` and `diff-digital-device` compare today. `Program.Check`
+  is serialized into the `--emit-exe` root (`codegen.digital_next.writeExe`): `delay` is
+  already a field of it, so the layout does not change. `src/Sema/digital/tchk.zig` and
+  `src/Sema/digital.zig` are plan-digital's lanes' files for other cards: this card touches
+  `Options`, one arm of `check`, and `finish`'s first lines.
+
+### B1. Dropped flags and three driver differences (one batch: `backend.zig`, `main.zig`, `args.zig`)
 
 - **Clears:** no list line. **Size:** S. **Depends on:** D1 (same files); after O1 and V1 if
   they are in flight.
@@ -555,21 +636,33 @@ XPASSes in the comp rebaseline after D2 and D3; accept them with the usual `comm
 | a | `--zig-backend=llvm\|native` is parsed (`Options.zig_backend`) and never read; the warning is gone | `src/main.zig` `drive`: `backend = cli.zig_backend orelse Backend.auto(opt, arch)`; prints `warning: --zig-backend=native does not optimise; the {t} artifact is unoptimised\n` when a testbench or library is built self-hosted above Debug, before `resolve` | `Config.zig`: `zig_backend: ?link.Backend = null` (the type `link.File.backend` takes); `args.config` maps `.llvm`/`.self_hosted`; every `link_mod.File` literal in `backend.zig` (`link`, `digitalExe`, `testbench`) gets `.backend = c.zig_backend`; `main.zig` `drive` prints OLD's warning at OLD's place (`(cli.exe_flag != null or cli.emit_so) and backend == .self_hosted and opt != .debug`, `backend` = the flag or `link.Backend.auto`) |
 | b | `--expect-module=NAME` fails a `--lint` (exit 1); OLD checks it only before codegen (run: `vera --expect-module=zz rs.va` 0, `vera-next` 1) | `src/Compilation.zig` `compile`: `if (req.lints()) return;` and the `--emit-verilog` return both precede the check | `backend.zig` `checkTop`: `if (c.expect_module) \|want\| if (c.target != .lint and c.target != .verilog and ...)` |
 | c | `--discipline-resolution=detail` and `//! discipline-resolution detail` are parsed and never read | `src/Compilation.zig` `compile` (`spec.harness.discipline_resolution`), `src/Compilation/analyze.zig` (`.discipline_resolution = settings.discipline_resolution`), `src/elab/segment.zig` (`ctx.discipline_resolution`) | driver half only: `frontend.zig` `semaTop` passes `comp.config.discipline_resolution`, or `.detail` when `comp.bench` has it, into the options it builds for Sema (`sema.Sema.Config`, where it already passes `overrides`): new field `discipline_resolution: enum { basic, detail } = .basic`. The Annex F.2.2 rule itself is the lowering lane's (6 fixtures: 6 `lower.xfail` `tables row` lines and 6 comp lines, see §5 Q2) |
-| d | `--negative-timing` is parsed and never read; `src/Sema/digital/tchk.zig` clamps a negative `$setuphold`/`$recrem` limit to 0 always | `src/cli/digital.zig` `run` (`.negative_timing = cli.negative_timing`), `lib/sim/digital/tchk_build.zig` (`r.opts.negative_timing`: the signed limit kept, the delayed signals built) | driver half only: `backend.zig` `semaDigital` passes `comp.config.negative_timing` in `sema.digital.lower`'s options (new field `negative_timing: bool = false`). The §15.5.4 half is plan-digital's (fixture `verilog/15_timing_checks/negative_timing_enabled.v.in`) |
+| d | `--negative-timing` is parsed and never read | - | card N1; until N1 lands, `args.zig` `takeSwitch` prong `.negative_timing` refuses as `.two_state` does: ``error: `--negative-timing`: IEEE 1364-2005 §15.5.1's delayed signals are not built yet; without them a negative limit would be read as 0\n``, exit 2 (see §5 Q3). N1 deletes the refusal |
 | e | usage text still says "1364-2005 under -Dlanguage=verilog" | `-Dlanguage=verilog` builds a 1364-only `vera` | none here: `research/switchover.md` Q3 drops the option at C2; the line goes with it |
+| f | a mixed testbench whose last `//! time` is at or past 2^64 ticks of the finest precision is built, and the runner then prints `FAIL <title>: the digital half did not run: BadTimeline` and exits 1 (`lib/std/sim/mixed.zig` `checkTimeline`, `lib/std/sim/bench/mixed.zig` `runMixed`; plan-digital, VERIFIED in the code) | `src/Compilation/testbench.zig` `build`: refused before the build, exit 2 | `backend.zig` `testbench`, inside `if (an.mixed)` after `low` is bound: `const tick = std_sim.time.secondsAt(1, low.program.finest); const last = spec.bench.times_s[spec.bench.times_s.len - 1]; if (!(last / tick < 0x1p64)) return refuse(comp, 2, try a.print("error: {s}: `//!` directive: the last time, {e} s, is at or past 2^64 ticks of the design's finest time precision, {e} s\n", .{ c.paths[0], last, tick }));` (`writeRunner` asserts `times_s.len != 0`) |
 
 - **Red first:** `src/next/cli/args.zig` test "the old driver's command lines settle to their
   targets" gains rows: `--zig-backend=native --emit-so` gives `cfg.zig_backend == .self_hosted`;
   a `main`-level test (the `TestArgv` shape) that `--zig-backend=native --optimize=ReleaseFast
   --emit-so` prints OLD's warning. For b: a row in `build/devices.zig` over `next`:
   `--expect-module=zz <module_without_parameters.va>` exits 0 with empty stderr, and
-  `--emit-zig --expect-module=zz` exits 1. For c and d: a `test.zig` case that the option
-  reaches `sema` (a `Config` with `.detail` gives `comp.zcu`'s or Sema's option `.detail`):
-  the plumbing only; the behaviour's tests are the other lanes'.
+  `--emit-zig --expect-module=zz` exits 1. For c: a `test.zig` case that the `//!` directive
+  reaches `sema` (a bench spec with `discipline-resolution detail` gives Sema's option
+  `.detail`): the plumbing only; the behaviour's tests are the lowering lane's. For c and d's
+  interim refusals: two rows in `args.zig`'s test "`--state=2` and `--two-state` are refused"
+  (`--negative-timing` and `--discipline-resolution=detail`: exit 2 and the exact line;
+  `--discipline-resolution=basic` parses clean). For f: a new fixture
+  `tests/host/mixed_time_past_ticks.va` (a module with one `initial` block, so the design is
+  mixed, an analog block, `` `timescale 1fs/1fs ``, and `//! time 0, 2e4`: 2e4 s is 2e19
+  ticks of 1 fs, above 2^64 = 1.8447e19, the arithmetic written in its header) and a
+  `build/devices.zig` row over `exe` and over `next`: `--run`, exit 2, stderr matches
+  "is at or past 2^64 ticks". Green on `exe` today, red on `next` (it builds, then exits 1).
 - **Commands:** `test-vera-next`, `test-comp`, `tools/build-slot.sh <wt> check`.
-- **Traps:** c and d add a field to `sema`'s options: agree the field name with plan-lower-*
-  and plan-digital before editing, so their cards read the same field. Until the Sema halves
-  land, the flags stay silently without effect: this card does not make them refuse (see Q3).
+- **Traps:** c adds a field to `sema`'s options: agree its name with plan-lower-numbers
+  before editing, so that card reads the same field. E0437 (more than 64 explicit D2A terms)
+  is NOT ported here: the new mixed runner numbers no explicit D2A term yet
+  (`lib/std/sim/bench/mixed.zig`: "no §8.5.3.6 explicit D2A terms yet"), so nothing can pass
+  64; the refusal belongs to whoever writes that runner half, before its `@intCast` to
+  `watchEvent`'s `u6` (plan-digital has raised it to the lead).
 
 ### PR. Three pull requests to `main`
 
@@ -618,8 +711,8 @@ for the rows marked), and by reading the spine for the rest.
 | `--state=auto\|4` | accepted; `--emit-zig --state=auto x.v` is accepted where OLD refuses E1103 | ruled by Q2 (auto is 4-state); `build/devices.zig`'s row `--emit-zig --state=auto v_inv.v` goes at C2 |
 | `--state=2`, `--two-state` | exit 2, "the .v executable is IEEE 1364 §4.1 4-state; it has no 2-state mode" (OLD: a 2-state build, E1101, a `note:`) | ruled: Q2 |
 | `--schedule=static\|fifo` | parsed, unread | ruled: Q2 (the order is fixed) |
-| `--negative-timing` | parsed, unread | B1 d + plan-digital |
-| `--discipline-resolution=` | parsed, unread | B1 c + lowering |
+| `--negative-timing` | parsed, unread: a negative `$setuphold`/`$recrem` limit is 0 with it on | N1 (B1 d refuses meanwhile) |
+| `--discipline-resolution=` | parsed, unread | B1 c (driver half; `=detail` typed refuses meanwhile, §5 Q3) + the lowering lane |
 | `--zig-backend=` | parsed, unread; warning missing | B1 a |
 | `--lsp` | ported with its fix-its (`src/next/lsp.zig`, `lsp_diagnostics.zig`); the texts differ where the diagnostics do | (diag-text) |
 | `--test-check-pause-ms=` | NEW only, a test hook outside `--help` | keep |
@@ -627,7 +720,8 @@ for the rows marked), and by reading the spine for the rest.
 | a missing input together with a flag its language refuses | OLD reads the file first (`cannot read`), NEW refuses the flag first; both exit 2 | accept NEW |
 | `.sv`, `.vhd` inputs | same (E1104; "no enabled compilation path") | - |
 | `-Dlanguage=verilog` (build option) | NEW has none | `switchover.md` Q3: dropped at C2 |
-| mixed testbench: E0437 (more than 64 explicit D2A terms), "`//!` directive: the last time ... 2^64 ticks" | NEW has neither refusal (`src/Compilation/testbench.zig` `build` has both) | OLD's runner limits (`watchEvent`'s u6, a u64 tick count); whether `lib/std/sim/bench/mixed.zig` has the same limits is plan-digital's to say, Q6 |
+| mixed testbench: "`//!` directive: the last time ... 2^64 ticks" | NEW builds, the runner fails with `BadTimeline`, exit 1 (OLD: refused before the build, exit 2) | B1 f |
+| mixed testbench: E0437 (more than 64 explicit D2A terms) | NEW has no such refusal and cannot reach the limit: its runner numbers no explicit D2A term yet | not carded; goes with the runner half of explicit D2A (plan-digital raised it) |
 | engine-bug texts ("the generated executable does not compile — this is an engine bug[, not a problem with the design]:") | reworded | accept NEW (`judge.zig` `buildFailed` keys on "is an engine bug") |
 
 ## 4. File-conflict order
@@ -640,7 +734,8 @@ for the rows marked), and by reading the spine for the rest.
 | `src/codegen/zig/DeclGen.zig`, `calls.zig`, `state.zig` | D1, D2, D3 |
 | `src/codegen/zig/strings.zig` | D2, D3 |
 | `build/devices.zig` | D2, D3, O1, B1 |
-| `src/Air/Device.zig`, `src/Sema/attr.zig` | V1 (and the lowering lanes) |
+| `src/Air/Device.zig`, `src/Sema/attr.zig` | V1, D2 (`Display.analog_initial`), and the lowering lanes |
+| `src/Sema/digital.zig`, `src/Sema/digital/tchk.zig` | N1 (and plan-digital's lanes) |
 
 - **Serialize:** D1 -> D2 -> D3 (one lane). O1 -> B1 on the driver files. V1's driver edit
   (30 lines in `backend.zig`/`Config.zig`/`args.zig`) lands last of whichever of O1/B1 is open.
@@ -648,6 +743,9 @@ for the rows marked), and by reading the spine for the rest.
   fields each, different lines) and `backend.zig` `codegen` (D1 edits the `generate` call's
   options literal, O1 the lines around it): merge the second by hand. {V1's
   `src/codegen/behavioural/` and its `diff-behavioural` step} runs beside either.
+- **N1** meets the others only in `backend.zig` `semaDigital` (two lines) and `args.zig`
+  (B1 d's refusal, which it deletes): parallel with D*, O1's `.va` half and V1; after B1.
+- **O1's `.v` half** after plan-digital's DG-C/DG-D (the `.v` device layout).
 - **PR** touches only `main`: parallel with everything.
 - With the other categories: `src/codegen/zig/*` is also `switch.md` P13b/c's (contract
   declarations); `calls.zig` and `Function.zig` are any codegen lane's. D2 and D3 add new
@@ -666,11 +764,15 @@ for the rows marked), and by reading the spine for the rest.
    `auto_insertion_figure_7_6_{detail_split,detail_merged,case2_detail_merged}`,
    `out_of_context_declaration_detail`). Recommended: plan-lower-numbers (told); B1 c is the
    one-field driver half.
-3. **Should a flag whose Sema half is missing refuse (exit 2) until it lands?**
-   (`--negative-timing`, `--discipline-resolution=detail`.) Recommended: no; G0 already needs
-   both halves, and a refusal would turn 10 conformance fixtures that pass
-   `//! discipline-resolution detail` from "agree" (4 of them agree today) to red. They are
-   switch prerequisites: add both to G0's list by name.
+3. **Should a typed flag whose Sema half is missing refuse (exit 2) until it lands?**
+   Decided yes, by `research/vbackends.md` Q2's rule ("silently running 4-state when 2-state
+   was asked is a wrong answer with no crash; unsupported fails") and plan-digital's
+   recommendation: `--negative-timing` (B1 d, until N1) and `--discipline-resolution=detail`
+   typed on the command line (same two lines in `args.zig` `takeValued`, until the lowering
+   lane's detail mode lands: ``error: `--discipline-resolution=detail`: Annex F.2.2's detail
+   mode is not built yet\n``). No gate passes either flag, so no list moves. The `//!
+   discipline-resolution detail` directive is NOT refused: its 10 fixtures are judged by the
+   lists (6 differ and are listed, 4 agree), and a refusal would turn the 4 red.
 4. **`--display=drop`: must the device also lose the operators only a print reads**, as OLD's
    lowering does (`displays_dropped`)? Recommended: no. A print never feeds a residual, so the
    rows are the same; only the state a host allocates differs. If the lead wants parity, it is
@@ -680,10 +782,11 @@ for the rows marked), and by reading the spine for the rest.
    declares it (D2). Recommended: accept, with a CHANGELOG line ("a host that prints through
    an `--display=emit` device declares `pub const vera_kernels = .{ .report_domain = true }` to
    get §4.3.2's reports"); ESPice builds `.record` devices and is not affected.
-6. **E0437 and the 2^64-tick `//!` refusal on a mixed testbench**: port them only if the new
-   mixed runner has the limits they guard. The answer is in `lib/std/sim/bench/mixed.zig` (how
-   many explicit D2A sites it numbers, and the tick type). Recommended: plan-digital answers;
-   if the limits are gone, the two refusals go with the old runner.
+6. **E0437 and the 2^64-tick `//!` refusal on a mixed testbench.** Answered by plan-digital:
+   the tick limit is still real (`lib/std/sim/mixed.zig` `checkTimeline`), so the driver
+   refusal is ported (B1 f). E0437's limit is in the engine's types (`watchEvent`'s `u6`) but
+   the new runner numbers no explicit D2A term, so there is nothing to refuse today; it is not
+   carded here and waits for the runner half of explicit D2A, whose owner the lead names.
 7. **`$vera_reject_step` is not written by `src/codegen/zig`** (found on the way; not a
    driver matter). Comp lines `vera_reject_step_retry.va` and
    `held_sformat_string_survives_rejected_step.va` (`rw-codegen (run)`, old `--- point 2

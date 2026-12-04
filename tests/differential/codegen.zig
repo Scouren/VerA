@@ -22,7 +22,8 @@
 //!   `idt` with an assert, so the assert is held and released; every real
 //!   parameter near its default inside its ranges; a time in [0, 1 ms],
 //!   at uneven steps when the device calls a §4.5.11/§4.5.12 filter,
-//!   `sides.timeOf`):
+//!   `sides.timeOf`; the last `card_points` of them a second transient on a
+//!   fresh instance whose host gives no parameter):
 //!   the residual rows, their Jacobian (with `jac_const`), the reactive rows
 //!   and theirs, bit for bit (NaN as NaN), save the named libm and fast-math
 //!   ulp bounds below; after the accept, the §9.17.2 breakpoints and step
@@ -74,9 +75,18 @@ const points = 1000;
 /// array the fixture states.
 const defaults_every = 8;
 const defaults_at = 2;
+/// The last `card_points` points are a second transient, from a fresh
+/// instance at t = 0, whose host gives no parameter: every one at its
+/// declared default for the whole run. A draw that moves each parameter at
+/// each point reschedules what a design schedules from them, and hides a
+/// device that keeps the old schedule (L11c: `timer_body_controls.va`).
+const card_points = 32;
 comptime {
     assert(defaults_at < defaults_every);
     assert(points >= defaults_every);
+    assert(card_points < points);
+    // `sides.releases` and the box points keep their phase in the second run.
+    assert((points - card_points) % 8 == 0);
 }
 /// Fixtures per library, on average: each `zig` child analyses them all.
 /// Batches are cut by `hash(rel) % batch_target == 0` (R2,
@@ -873,13 +883,18 @@ fn compare(arena: Allocator, r: Ready, old_fn: RunFn, new_fn: RunFn, ver_fn: ?Ru
                 if (el) v.* = def;
             }
         }
+        // The default run draws as every point does and gives none of it.
+        const given = p < points - card_points;
+        if (!given) @memcpy(vals, r.card.defaults);
+        const n_given: u32 = if (given) @intCast(vals.len) else 0;
+        const step: u32 = @intCast(if (given) p else p - (points - card_points));
         for (r.card.arg_of, vals) |k, v| args[k] = v;
         // §4.5.4 an assert read off an unknown is released here and held
         // at the other points (the draws above still run, so the other
         // points stay as they were).
         if (r.card.holds and sides.releases(p)) @memset(x, 0.0);
         // A transient: the points in time order, each accepted.
-        const t = sides.timeOf(p, r.card.filters);
+        const t = sides.timeOf(step, r.card.filters);
         _ = rand.float(f64);
         // The versioned device's fast body runs inside the box: its values
         // may move by fast-math's reassociation, bounded by `fast_ulps`;
@@ -898,14 +913,14 @@ fn compare(arena: Allocator, r: Ready, old_fn: RunFn, new_fn: RunFn, ver_fn: ?Ru
             const rec: u32 = @intCast(p << 2 | pr.side);
             _ = std.os.linux.write(fd, @ptrCast(&rec), 4);
             enter(cwds, pr.side);
-            _ = fns[pr.side].?(names.ptr, vals.ptr, @intCast(vals.len), x.ptr, n, t, @intCast(p), outs[pr.side].ptr, @intCast(len), says[pr.side].ptr, say_cap, &say_lens[pr.side]);
+            _ = fns[pr.side].?(names.ptr, vals.ptr, n_given, x.ptr, n, t, step, outs[pr.side].ptr, @intCast(len), says[pr.side].ptr, say_cap, &say_lens[pr.side]);
             return null;
         };
         for (fns[0..sides_n], outs[0..sides_n], ([3][]const u8{ "old", "new", "versioned" })[0..sides_n], 0..) |f, out, side, s| {
             const rec: u32 = @intCast(p << 2 | s);
             _ = std.os.linux.write(fd, @ptrCast(&rec), 4);
             enter(cwds, s);
-            const rc = f.?(names.ptr, vals.ptr, @intCast(vals.len), x.ptr, n, t, @intCast(p), out.ptr, @intCast(len), says[s].ptr, say_cap, &say_lens[s]);
+            const rc = f.?(names.ptr, vals.ptr, n_given, x.ptr, n, t, step, out.ptr, @intCast(len), says[s].ptr, say_cap, &say_lens[s]);
             switch (rc) {
                 0 => {},
                 -5 => return try arena.print("point {d}: the {s} device's rejected step moved value {d}: {e} after stateCtl(.revert), {e} before the step", .{ p, side, @as(u32, @intFromFloat(out[0])), out[2], out[1] }),

@@ -580,11 +580,12 @@ fn genTables(dg: *DeclGen, w: *std.Io.Writer, p: stamps.Plan) Error!void {
     for (d.charge_sites.items(.slot)) |slot| for (all, dg.live.mask(@backingInt(slot)).words) |*x, y| {
         x.* |= y;
     };
-    // `contract.derivReads`: outside the mask a row is affine in the column
-    // (`jac_const`'s slope). An unknown read only through a comparison (§5.6.5
-    // a switch's condition, §5.10.3 an event's) moves a row with a zero
-    // partial, so every probe `core` reads keeps its lane, as OLD's
-    // `plan/jac.zig` keeps every `x[u]` it spells.
+    // `contract.derivReads`: outside the mask a row may move only by its
+    // `jac_const` entry (bench/gates.zig `narrowAssert`, diff-codegen's
+    // `checkAffine`). An unknown read only through a comparison (§5.6.5 a
+    // switch's condition, §5.10.3 an event's) or an integer conversion moves
+    // a row with no derivative lane, so every probe `core` reads keeps its
+    // lane, as the old backend did (`renderValue`, `plan/jac.zig`).
     for (dg.air.instructions.items(.tag), dg.air.instructions.items(.data), dg.live.used) |tag, data, used| {
         if (tag != .probe or !used) continue;
         const u = data.ty_index.index;

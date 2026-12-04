@@ -130,6 +130,7 @@ pub fn run(s: *Sema) Allocator.Error![]const Air.Inst.Index {
     for (s.units.items[1..]) |*u| if (zcu.instances.items(.src)[@backingInt(u.instance)] != .none) try lowerUnit(s, &main, u, 0);
     for (s.units.items) |*u| if (!u.lowered and u.instance != s.units.items[0].instance) try lowerUnit(s, &main, u, 0);
     try lowerUnit(s, &main, &s.units.items[0], 0);
+    try @import("timer.zig").finish(s, &main);
     try syscall.finishDisplays(s, &main);
     try @import("probe.zig").checkProbes(s);
     // §5.4.2 a potential or indirect row's branch current, wherever

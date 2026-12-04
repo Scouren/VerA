@@ -4,10 +4,11 @@ Planner: plan-lower-codes, 2026-12-03, tree `cand7` @ 60db6428. No build was run
 "Fresh" below means: `vera --lint` (old) and `vera-next --lint` (new) on the fixture, one at a
 time, 2026-12-03. Sidecar: `research/plan/lower-codes.tsv` (list, path, task).
 
-Scope: the 276 `codes:` lines of `tests/differential/lower.xfail`, and the `comp.xfail` lines
-tagged `rw-lower (analog lowering):` with no `location`/`message`/`notes` suffix that the same
-fixes clear. Out of scope: `tables row N`, `values`, `Air.Verify` lines (plan lower-numbers);
-comp.xfail text and locations (plan diag-text).
+Scope: the 276 `codes:` lines of `tests/differential/lower.xfail`, two `tables` lines that came
+over with their features (lead, 2026-12-03: C10 takes plan lower-numbers' LN12, C11 its LN11),
+and the `comp.xfail` lines tagged `rw-lower (analog lowering):` with no `location`/`message`/`notes`
+suffix that the same fixes clear. Out of scope: every other `tables row N`, `values`, `Air.Verify`
+line (plan lower-numbers); comp.xfail text and locations (plan diag-text).
 
 ## 0. What every card shares
 
@@ -71,8 +72,9 @@ a `comptime { assert(@sizeOf(T) == N); }`; handles are `u32` enums with a sentin
 ## 1. Coverage
 
 Computed by `scratchpad/lc/map.py` from `lower.xfail`, `comp.xfail` and the fresh runs.
-**276 of 276 `codes:` lines are assigned; nothing is left over.** Comp column: `rw-lower`
-plain lines whose path a card owns (269 of the 486 plain lines; the other 217 are in §5).
+**276 of 276 `codes:` lines are assigned; nothing is left over.** With the two `tables` lines of
+C10 and C11 the plan covers 278 lines of `lower.xfail`. Comp column: `rw-lower` plain lines whose
+path a card owns (271 of the 486 plain lines; the other 215 are in §5).
 
 | card | root cause (one line) | lower | comp | size | kind |
 |---|---|---:|---:|---|---|
@@ -85,8 +87,8 @@ plain lines whose path a card owns (269 of the 486 plain lines; the other 217 ar
 | C7 | access functions: generic `potential`/`flow`, discipline-relative access names, discrete or natureless nets (E0501), E0337, a `ground` net in an access | 22 | 18 | M | mixed |
 | C8 | §9.20 `$analog_node_alias` / `$analog_port_alias` not lowered | 20 | 20 | L | refuses legal |
 | C9 | a discrete, `wreal` or variable **port** read in an analog block is bound as a node (E0315) | 10 | 10 | L | refuses legal |
-| C10 | §7.3.2 four-state: `===`/`!==` and `case`/`casex`/`casez` over x/z, the `<name>__xz` plane row | 14 | 14 | L | refuses legal |
-| C11 | §7.3.4 explicit D2A: a digital term in an analog event control (`@(d)`, `@(posedge clk)`), rows `__d2a<k>` and `<name>__1b` (one task with plan lower-numbers' LN11) | 10 | 10 | L | refuses legal |
+| C10 | §7.3.2 four-state: `===`/`!==` and `case`/`casex`/`casez` over x/z, the `<name>__xz` plane row (absorbs plan lower-numbers' LN12: +1 `tables` line) | 15 | 15 | L | refuses legal |
+| C11 | §7.3.4 explicit D2A: a digital term in an analog event control (`@(d)`, `@(posedge clk)`, a digitally triggered event), rows `__d2a<k>` and `<name>__1b` (absorbs plan lower-numbers' LN11: +1 `tables` line) | 11 | 11 | L | refuses legal |
 | C12 | §7.8.5.1 a connect module inserted on a gate terminal gets no nodes (the edit is plan lower-numbers' LN4(b)); E0960, E0483 | 12 | 12 | M | refuses legal |
 | C13 | §5.4.3 port flow of an instance port (`I(<u.p>)`), of a child's own port, of a port-bus element | 8 | 8 | L | refuses legal |
 | C14 | hierarchical names: unnamed branch of an instance, block/generate scope names, E0998, hierarchical function call, nature attribute of an implicit net, E0477, E0439, E0924 | 17 | 17 | L | mixed |
@@ -97,7 +99,7 @@ plain lines whose path a card owns (269 of the 486 plain lines; the other 217 ar
 | C19 | reactive flow source read back; reactive sum under a factor | 4 | 4 | M | refuses legal |
 | C20 | three lines whose codes agree today (re-measure after plan lower-numbers' LN2/LN6/LN8); run-time `$simprobe` names refused | 4 | 2 | S | stale / refuses legal |
 | C21 | (comp only) the new driver never fills `Zcu.File.decl_files`, so E0335/E0336/E0342 are never judged | 0 | 5 | S | accepts illegal |
-| | **total** | **276** | **269** | | |
+| | **total** | **278** | **271** | | |
 
 Fixtures that need more than one card are counted once, at the last card they need; the
 dependency is on the card ("depends on"). The per-fixture mapping is the TSV.
@@ -589,134 +591,253 @@ The digital lowering (`src/Sema/digital/*.zig`) reads module ports itself; it mu
 
 ---
 
-### C10. §7.3.2 four-state comparison (14 lower, 14 comp; size L; depends on: C9, C2)
+### C10. §7.3.2 four-state comparison and the `<name>__xz` row (15 lower, 15 comp; size L; depends on: C2, C9; plan lower-numbers' LN5; absorbs its LN12)
 
-**Lines.** ams/annex_c `xz_in_the_mixed_signal_context`; ams/ch02 `xz_digit_width_and_padding`; ams/ch07
+**Lines.** 14 `codes` lines: ams/annex_c `xz_in_the_mixed_signal_context`; ams/ch02 `xz_digit_width_and_padding`; ams/ch07
 `a2d_case_equality_over_x_and_z`, `a2d_case_statement_four_state_labels`, `a2d_example_undriven_dnet_equality_rejected`
 (old E0130; new E0130+E0315), `a2d_example_undriven_dnet_reads_z`, `x_case_equality_compared`, `x_case_equality_input_net`,
 `xz_case_statement_compared`, `xz_casex_statement_compared`, `xz_casez_statement_compared` (codes equal today; the
-`d__xz` row is missing: fresh `--emit-zig` shows the old `Model` field `d__xz` and no new one), `xz_four_state_input_compared`,
-`xz_ordinary_equality_rejected` (old E0130; new E0130+E0315), `z_case_inequality_compared`.
+`d__xz` row is missing), `xz_four_state_input_compared`, `xz_ordinary_equality_rejected` (old E0130; new E0130+E0315),
+`z_case_inequality_compared`. One `tables` line, taken over from plan lower-numbers (its LN12, which that plan no longer
+implements): ams/ch07 `receiver_reads_loaded_analog_state` (`tables row 3: old param node__loaded_state_bridge__ddiscrete.drive__xz integer = 0`).
 
 **Root cause (VERIFIED).** `src/Sema/expr.zig` `binary`, arm `.lt ... .case_neq`: `===`/`!==` lower as `==`/`!=`; a real operand
-is E0369; an x/z literal goes through `bigInt`, whose `eval.Env` returns null for an x/z digit -> E0130. `src/Sema/case.zig` `lower`
-compares labels with `==`. No `<name>__xz` row exists. The four fixtures with E0315 read a discrete **port** (C9).
+is E0369; an x/z literal goes through `bigInt`, whose `eval.Env` returns null for an x/z digit -> E0130. `src/Sema/case.zig`
+`caseFrom` compares a label with `==`, except a `casez`/`casex` label with x/z digits against a **two-state** subject, which its
+private `wild` already masks correctly (so `xz_casex/casez_statement_compared` raise no code today). No `<name>__xz` row exists
+anywhere under `src/Sema`. The four fixtures with E0315 read a discrete **port** (C9).
+`receiver_reads_loaded_analog_state`: a connect module's `reg drive`, written by an `always`, is read by its analog block only as
+`drive === 1'b1` (no x/z literal at all). Fresh `--emit-zig`: old `Model` fields `<bridge>.drive`, `<bridge>.drive__xz`; new
+`<bridge>.drive` only.
 
-**Old design (the oracle): `src/analog/expr_case.zig` (112 lines), `src/analog/discrete_mark.zig` `Reads`, `src/analog/discrete_input.zig` lines 219-226.**
+**Old design (the oracle): `src/analog/expr_case.zig` (112 lines), `src/analog/discrete_mark.zig` `Reads` (`caseOperand`, `fourStateOnly`), `src/analog/discrete_input.zig` (the last block of `declareDiscreteInputs`).**
 A four-state operand is two integers, `Planes{ value, unknown }` (IEEE 1364 §5.1.8: z is value 0 / unknown 1, x is 1 / 1):
 - an x/z literal of width <= 63: `value` = its 0/1 bits with each x bit set and each z bit clear, `unknown` = the mask of x and z bits
   (a wider one keeps E0130);
-- a discrete input **all of whose unguarded reads** are operands of `===`/`!==` or a `case`/`casex`/`casez` subject
-  (`fourStateOnly`: the count of such reads equals the count of all reads by name): `value` = its card row, `unknown` = a second
-  card row `<name>__xz` (integer, default 0), declared right after the name's own row and its `__w<k>` word rows;
+- a digital input that is not real and **all of whose unguarded analog reads** are an operand of `===`/`!==` or the subject of a
+  `case`/`casex`/`casez` (`fourStateOnly`: the count of such reads equals the count of all its reads by name, and is not zero):
+  `value` = its card row, `unknown` = a second card row `<name>__xz` (integer, default 0, not local), declared right after the
+  name's own row (and after its `__w<k>` word rows, C18). An x or z in it is then a value, not §7.3.2's error;
 - anything else is two-state: `value` = its integer value, `unknown` = 0; a real there is E0369 (as today).
 `a === b` when either side is four-state = `(a.value == b.value) && (a.unknown == b.unknown)`; `!==` is its `lognot`.
 When neither is four-state, the ordinary `==` path (today's code).
 `case` item match = `===`. `casez`: `dont_care = (a.unknown & ~a.value) | (b.unknown & ~b.value)`; `casex`:
 `dont_care = a.unknown | b.unknown`; match = `((a.value ^ b.value) | (a.unknown ^ b.unknown)) & ~dont_care == 0`.
 `==` (not `===`) against an x/z literal stays E0130 (`xz_ordinary_equality_rejected`, `a2d_example_undriven_dnet_equality_rejected`: old E0130 only).
+Row order, VERIFIED with the old binary (`vera --emit-zig`, 2026-12-03) on a two-module design (root: `parameter g`, `reg q` read
+only as `q === 1'b1`, `integer n` read under `@(posedge c1)` and outside it; child `u`: `parameter h`, `integer m` read only under
+`@(posedge c2)`): `g, u.h, __d2a0, __d2a1, __d2a2, n__1b, n, q, q__xz, u.m__1b`.
 
 **The edit.**
-1. New file `src/Sema/case_eq.zig` (register it in `src/sema.zig`'s file list if the module enumerates files):
+1. New file `src/Sema/case_eq.zig` (register it where `src/sema.zig` or `Sema.zig` lists its files, as `case.zig` is):
    ```zig
    pub const Planes = struct { value: Air.Inst.Ref, unknown: Air.Inst.Ref };
+   pub const Kind = @FieldType(@FieldType(Inst.Case, "flags"), "kind"); // case, casex, casez
    /// The planes of Vir operand `r` when it is four-state, else null.
    pub fn fourState(s: *Sema, b: *Block, r: Inst.Ref) Allocator.Error!?Planes
    /// `l === r` as an integer 0/1 when either side is four-state, else null (the caller lowers `==`).
    pub fn equality(s: *Sema, b: *Block, l: Inst.Ref, r: Inst.Ref, src: Inst.Ref) Allocator.Error!?Air.Inst.Ref
-   /// One `case`/`casez`/`casex` item against the subject; null when neither is four-state.
-   pub fn match(s: *Sema, b: *Block, kind: Kind, subject: Inst.Ref, label: Inst.Ref, src: Inst.Ref) Allocator.Error!?Air.Inst.Ref
-   pub const Kind = @FieldType(@FieldType(Inst.Case, "flags"), "kind"); // case, casex, casez
+   /// One `case`/`casez`/`casex` item: `subject` is the subject's planes (a two-state subject: its integer value and a
+   /// zero unknown plane), `four` whether the subject is four-state. Null when `label` has no x/z digit and `!four`,
+   /// and for a `casez`/`casex` label against a two-state subject (`case.zig`'s `wild` already matches those).
+   pub fn match(s: *Sema, b: *Block, kind: Kind, subject: Planes, four: bool, label: Inst.Ref, src: Inst.Ref) Allocator.Error!?Air.Inst.Ref
    ```
-   `fourState`: a `.big_int` (`Inst.BigInt{ size: u32, flags: { signed, radix: u8 }, digits: String }`) whose digits hold
-   `x`, `z` or `?` (as `genfor.hasUnknown` tests) and whose `size` is <= 63: build the two i64 planes from the digit string and
-   `flags.radix` (2, 8, 16: each digit expands to 1, 3 or 4 bits; a decimal x/z literal is all-x or all-z; `?` is z; a size wider than the digits pads with the leftmost digit when it is x or z, else 0; IEEE 1364
-   §3.5.1) and intern them with `decl.intern`. A `.decl_ref` whose canonical declaration is in `unit.xz`
-   (below): `value = s.param_args.items[row].ref`, `unknown = s.param_args.items[xz_row].ref`. Else null.
-   Two-state side: `expr.lower` then, if real, E0369 (message as today) and a zero; else `expr.coerce(..., .integer)`.
-   Combine with `expr.binOp(s, b, .ieq, ...)`, `.logand`, `.bitand`, `.bitor`, `.bitxor`, and `expr.unOp(s, b, .bitnot, ...)`.
-2. `expr.zig` `binary`: at the top of the arm, `if (tag == .case_eq or tag == .case_neq) if (try case_eq.equality(s, b, bin.lhs, bin.rhs, src)) |eq| return .{ .ref = if (tag == .case_eq) eq else try unOp(s, b, .lognot, eq), .ty = .integer };`
-   **before** `lower(bin.lhs)`/`lower(bin.rhs)` run (they would raise E0130 on the literal). With C2's row g the operands arrive
-   already lowered for the left spine: keep `bin` in `binaryOf` and make this test the first statement of the driver for these two tags.
-3. `src/Sema/case.zig` `lower`: where a label is compared with the subject, first `case_eq.match(s, b, kind, subject_ref, label_ref, src)`;
-   null -> today's `==`. `kind` is the payload's `Inst.Case.flags.kind` (`enum(u2) { case, casex, casez }`, already in Vir; map it
-   to `case_eq.Kind` by name, or use that enum type directly and drop `Kind`).
-4. `discrete.zig`: `Unit` gains `xz: std.AutoHashMapUnmanaged(Inst.Index, Air.Device.Param.Index) = .empty` (the discrete inputs
-   read four-state only, to their `__xz` row). `mark`'s `Reads` pass counts, per declaration, all unguarded reads by name
-   (`analogReads` already visits every `decl_ref`: make it count instead of set) and the reads that are an operand of
-   `.case_eq`/`.case_neq` or the subject of a `.case`; `declare`, after appending a name's row: if its type is integer and the
-   two counts are equal and non-zero, append a second row named `<prefix><name>__xz` (integer, default `.zero`, not local, no
-   ranges), its `arg` in the prologue, and `unit.xz.put(d, row)`. The name is the old `ir.names.xzField` = `"{s}__xz"`.
+   `fourState`: (a) a `.big_int` (`Inst.BigInt{ size: u32, flags: { signed, radix: u8 }, digits: String }`) whose digits hold
+   `x`, `z` or `?` (the test `genfor.zig` `hasUnknown` makes) and whose `size` is <= 63: build the two i64 planes from the digit
+   string and `flags.radix` (2, 8, 16: each digit is 1, 3 or 4 bits; a decimal x/z literal is all-x or all-z over `size` bits;
+   `?` is z; a `size` wider than the digits pads with the leftmost digit when it is x or z, else with 0: IEEE 1364 §3.5.1) and
+   intern both with `decl.intern`. (b) a `.decl_ref` whose `decl.canonical` declaration is a key of `b.unit.xz` (step 4):
+   `value = s.param_args.items[<the name's own row>].ref` (the bind is `.param`: `b.unit.binds.get(d).?.param`),
+   `unknown = s.param_args.items[@backingInt(b.unit.xz.get(d).?)].ref`; assert the row is not `discrete.xz_pending`. Else null.
+   A two-state side: `expr.lower`; real -> E0369 (today's message) and a zero; else `expr.coerce(s, b, v, .integer)`, unknown `.zero`.
+   Combine with `expr.binOp(s, b, .ieq, ...)`, `.logand`, `.bitand`, `.bitor`, `.bitxor` and `expr.unOp(s, b, .bitnot, ...)`
+   (constants fold in `binOp`, so a two-state value against an x/z literal folds to 0).
+2. `src/Sema/expr.zig` `binary`: `if (tag == .case_eq or tag == .case_neq) if (try case_eq.equality(s, b, bin.lhs, bin.rhs, src)) |eq| return .{ .ref = if (tag == .case_eq) eq else try unOp(s, b, .lognot, eq), .ty = .integer };`
+   **before** `lower(bin.lhs)`/`lower(bin.rhs)` run (they would raise E0130 on the literal). C2's row g splits `binary` into a
+   left-spine driver and `binaryOf`: make this test the driver's first statement for these two tags (a `===` node is then lowered
+   by `equality` alone, never pushed on the spine stack).
+3. `src/Sema/case.zig`: `lower`: after `const subject = try expr.lower(s, b, x.operand);` add
+   `const four = try case_eq.fourState(s, b, x.operand);` and pass to `caseFrom` (new parameter) the planes
+   `four orelse Planes{ .value = <subject coerced to integer, when it is not real>, .unknown = .fromIntern(.zero) }` and
+   `four != null`. `caseFrom`, first statement of the label loop:
+   `if (subject.ty != .real) if (try case_eq.match(s, b, kind, planes, is_four, label, src)) |eq| { hit = if (hit) |h| try expr.binOp(s, b, .logor, h, eq) else eq; continue; }`.
+   The existing `wild` branch and the `==` path stay for what `match` returns null on. `src` is the `case` statement's ref
+   (`lower` has no `src` today: pass `x.operand` as the diagnostic site).
+4. `src/Sema/discrete.zig` (the shape plan lower-numbers' LN5 leaves: `mark` fills `unit.discrete` in per-kind runs,
+   `declare(s, unit, kind)` declares one run, `decl.run` calls `for kinds: for units`):
+   - `analogReads`' `out` becomes `*std.AutoArrayHashMapUnmanaged(Inst.Index, ReadCount)` with
+     `const ReadCount = struct { n: u32 = 0, xz: u32 = 0 };` (8 bytes): at a `.decl_ref` of a `.variable`/`.net` (`.io` after C9)
+     `n += 1` (each `decl_ref` instruction is visited once: the `seen` set); at a `.case_eq`/`.case_neq`, for each of
+     `Inst.Bin.lhs`/`.rhs` that is itself a `.decl_ref` instruction, `xz += 1` on its declaration; at a `.case`, the same for
+     `Inst.Case.operand`. Both callers (`mark`'s `Reads`, `isMixed`) only ask `contains`/`keys` otherwise.
+   - `src/Sema.zig` `Unit`: `xz: std.AutoHashMapUnmanaged(Inst.Index, Air.Device.Param.Index) = .empty` ("§7.3.2 the digital
+     inputs read four-state only, each to its `<name>__xz` row; `discrete.xz_pending` until `declare` makes the row").
+     `pub const xz_pending: Air.Device.Param.Index = @fromBackingInt(std.math.maxInt(u32));` in `discrete.zig`.
+     `mark`, after the reads are known: for each declaration of `unit.discrete` with `n != 0 and n == xz`:
+     `try unit.xz.put(s.arena, d, xz_pending)`.
+   - `declare`: factor its row-append block (the `s.device.params.append(...)` with `.local = false`, the type's zero default,
+     no ranges, `.derive = .none`; the `arg` instruction; `s.setSrc`; `s.prologue.append`; `s.param_args.append`) into
+     `fn addRow(s: *Sema, unit: *Unit, src: Inst.Index, name: []const u8, ty: Air.Device.Param.Type) Allocator.Error!Air.Device.Param.Index`
+     (`name` is the whole row name; it asserts `s.param_args.items.len == s.device.params.len` on exit). `declare` calls it for
+     the name's own row (`<prefix><name>`), binds `.{ .param = row }` as today, then
+     `if (ty == .integer) if (unit.xz.getPtr(d)) |p| p.* = try addRow(s, unit, d, <prefix><name> ++ "__xz", .integer);`
+     and for a real one `_ = unit.xz.remove(d)` (the old `!real` test). C11 and C18 reuse `addRow`.
 
-**Red first.** `expectTables`: a mixed module `reg d; initial d = 1'bx; real r; analog begin r = (d === 1'bx) ? 1.0 : 0.0; I(p) <+ r; end`
--> rows `param d`, `param d__xz`. `expectCode` for `(d == 1'bx)` (.E0130, unchanged). A value test with the existing `Out` helper:
-set `d = 1`, `d__xz = 1` (x) and assert the `===` result 1; `d__xz = 0` gives 0. A `casez` test: label `1'b?` matches any `d`.
-Planted fault: drop the `same_unknown` conjunct (x then equals 1: the value test goes red).
+**Red first** (`src/Sema/lower_test.zig`). `expectTables`: mixed module
+`reg d; initial d = 1'bx; always #1 d = ~d; real r; analog begin r = (d === 1'bx) ? 1.0 : 0.0; I(p) <+ r; end` -> param rows `d`, `d__xz` in
+that order. The absorbed fixture's shape: `reg drive; initial drive = 0; always #1 drive = ~drive; analog I(p) <+ (V(p) - ((drive === 1'b1) ? 2.0 : 0.0))/1000.0;`
+-> rows `drive`, `drive__xz`; value test with the file's `Out` helper: `drive = 1, drive__xz = 0` takes the 2.0 arm,
+`drive = 1, drive__xz = 1` (an x) takes the 0.0 arm. A name read both ways (`q === 1'b1` and `q * 1.0`) -> a `q` row and **no**
+`q__xz`. `expectCode` for `(d == 1'bx)` (.E0130, unchanged). A `casez` test: label `1'b?` matches any `d`; a `case` test with labels
+`1'bx`, `1'bz` raises no code. Planted faults: drop the `same_unknown` conjunct (the x value test goes red); count `.case_eq`
+only and not `.case_neq` (a `d !== 1'bz` module loses its `__xz` row).
 
-**Commands.** `test-sema`; `test-vams` and `diff-astgen` if `Inst.Case` gains a flag; `diff-lower -Dlower-dump='xz_|a2d_case|a2d_example|x_case_equality|z_case_inequality'`; `diff-digital-exe`.
+**Commands.** `test-sema`; `diff-lower -Dlower-filter='xz_|a2d_case|a2d_example|x_case_equality|z_case_inequality|receiver_reads_loaded_analog_state' -Dlower-why=true`
+(15 lines; the four that read a discrete port also need C9); the whole `diff-lower` once (the read counts touch every mixed
+design: no agreeing fixture may gain a row); `diff-digital-exe`. Lists: `lower.xfail` only.
 
-**Traps.** A discrete input read both ways (once by `===`, once plainly) gets **no** `__xz` row and compares two-state (the old
-comment: "A name also read any other way keeps the x/z error at every solve"). Reads inside a D2A event body (C11's "guarded"
-reads) are not counted in either total (`Reads.in_d2a`): C11 lands after and must keep that. `ams/ch09 clog2_*` and the digital
-route also parse x/z literals: `eval.zig`'s refusal of an x/z `big_int` stays as it is for every other context.
+**Traps.** A discrete input read both ways gets **no** `__xz` row and compares two-state (the old comment: "A name also read any
+other way keeps the x/z error at every solve"). Reads inside a D2A event body (C11) count in neither total: C11's site walk keeps
+`analogReads` out of such a body, so nothing here changes then; C11 also adds `if (b.in_d2a) return null;` to `fourState`'s
+`.decl_ref` arm (old `in_d2a_body`). `ams/ch09 clog2_*` and the digital route also parse x/z literals: `eval.zig`'s refusal of an
+x/z `big_int` stays for every other context. `src/Sema/format.zig` `declSize` (plan lower-numbers' LN8 edits it) needs nothing
+here: a plane row is never a display operand. The host must write the plane row; if the mixed runner of the new driver does not
+know `__xz`, `receiver_reads_loaded_analog_state`'s comp line (`exit status old 0, new 1`) stays: report it to plan `digital`.
+`discrete.zig` `mark`/`declare`: after LN5 and C9, before C11 and C18.
 
 ---
 
-### C11. §7.3.4 explicit D2A event sites (10 lower, 10 comp; size L; depends on: C9, C10, C2; same feature as plan lower-numbers' LN11)
+### C11. §7.3.4 explicit D2A event sites (11 lower, 11 comp; size L; depends on: C2, C10 (and C9 for file order); plan lower-numbers' LN5; absorbs its LN11)
 
-**Lines.** ams/ch07 `bare_signal_change_event_in_analog`, `comparator_dac_feedback`, `explicit_d2a_per_delta_cycle`,
-`glitch_absorbed_at_one_tick`, `unit_delay_tick_alignment`, `zero_delay_d2a_roundtrip` (new E0706), `explicit_d2a_reads_post_active`,
-`guarded_d2a_holds`, `posedge_in_an_analog_event_control` (new E0704), `contribution_under_a_digital_event_rejected`
-(old E0406, new E0704).
+**Lines.** 10 `codes` lines: ams/ch07 `bare_signal_change_event_in_analog`, `comparator_dac_feedback`,
+`explicit_d2a_per_delta_cycle`, `glitch_absorbed_at_one_tick`, `unit_delay_tick_alignment`, `zero_delay_d2a_roundtrip` (new E0706),
+`explicit_d2a_reads_post_active`, `guarded_d2a_holds`, `posedge_in_an_analog_event_control` (new E0704),
+`contribution_under_a_digital_event_rejected` (old E0406, new E0704). One `tables` line, taken over from plan lower-numbers (its
+LN11, which that plan no longer implements): ams/ch07 `named_event_from_digital_reaches_analog`
+(`tables row 1: old param __d2a0 integer = 0`).
 
-Plan lower-numbers lists LN11 for the one `tables` line of this feature and names four of these `codes` lines: C11 and LN11 are
-**one task for one implementer**; this card is the design, LN11's line is one more fixture in its dump.
+**Root cause (VERIFIED).** `src/Sema/control.zig` `eventExpr`: `.posedge, .negedge` are E0704; a `.decl_ref` that is not a named
+event is E0706; a named event is read as its analog flag whatever triggers it. No `__d2a` anywhere under `src/Sema`.
+Syntax 7-2 lets an analog event control name a digital value: `@(d)`, `@(posedge clk)`, `@(negedge clk)`, and a named event a
+digital process triggers. In `named_event_from_digital_reaches_analog`, `event dig_event;` is triggered by an `initial`
+(`#10 -> dig_event;`) and the analog block waits `@(dig_event) n = n + 1;`: fresh `--emit-zig`: the old `Model` has `__d2a0`, the
+new one no field, and the new `n` never counts. In the ten `codes` fixtures every term names a `reg` or `integer` an
+`initial`/`always` writes.
 
-**Root cause (VERIFIED).** `src/Sema/control.zig` `eventExpr`: `.posedge, .negedge => E0704`; a `.decl_ref` that is not a named event
--> E0706. Syntax 7-2 lets an analog event control name a digital value: `@(d)`, `@(posedge clk)`, `@(negedge clk)`.
-
-**Old design (oracle): `src/analog/discrete_mark.zig` `Reads.stmt`/`eventTerms`, `src/analog/discrete_input.zig` lines 156-190, `src/analog/context.zig` `d2aTerm`, `src/analog/event.zig` (the event term arm).**
-- A *D2A term* is an event-control term (after splitting `or`) that is a digital-owned value `d`, or `posedge d`/`negedge d`, where
-  `d` is in the unit's digital set (the owned names, plus named events a digital process triggers).
-- Each term, in source order over the unit's analog blocks, is site `k` (0-based per unit): a host-set integer card row named
-  `__d2a<k>` (with the unit's prefix), default 0. **All** `__d2a` rows of a unit come before its discrete input rows.
-- The body of an event control with at least one D2A term is a *guarded* context: a digital value read there is read from its
-  region-1b snapshot `<name>__1b` (old `ir.names.snapField`; confirm the spelling in `src/ir/names.zig`), a second card row of the
-  value's type declared **before** the name's own row; such a read does not count as an ordinary read (a value only ever read
-  guarded gets the snapshot row and no plain row).
-- The event's flag is the `__d2a<k>` row's value `!= 0`, or-ed with the other terms.
-- A contribution in the body is E0406 (already so: `contrib.zig` checks `b.in_event`).
+**Old design (oracle): `src/analog/discrete_mark.zig` `Reads.stmt`/`eventTerms`/`expr`, `src/analog/context.zig` `d2aTerm` and `EventRefs` (`triggers_only`), `src/analog/discrete_input.zig` (the `reads.sites` loop and the `owned_names` loop), `src/analog/event.zig` `lowerEventExpr` (its first statement), `src/ir/Lowered.zig` `DiscreteEvent`, `discrete_snaps`.**
+- A term of an analog event control (an `or` list is searched term by term) is a **D2A site** when it is `posedge d`, `negedge d`
+  or a bare `d`, and `d` is in the module's *digital set*: every digital-owned value (a continuous assignment's target, a
+  process's or task's write, a switch terminal, a discrete net the analog block reads, a `wreal`: before any "is it read" filter)
+  and every named event an `initial`/`always` triggers (`-> e`).
+- Sites are numbered over the **whole flattened design**, in the order its analog blocks are lowered (children before the root),
+  source order inside a block. Site `k` is a card row `__d2a<k>`: **no instance prefix**, integer, not local, default 0. All
+  `__d2a` rows come after every parameter of every instance and before every digital input row. The host sets the row nonzero
+  for the solve at the tick the event occurred; the term's value is the row's value.
+- The statement a site guards is a *guarded* context: a digital value read there is read from its region-1b snapshot, a second
+  card row `<prefix><name>__1b` of the value's type (old `ir.names.snapField`), declared just **before** the value's own row.
+  A guarded read is not an ordinary read: a value read only under a guard has the snapshot row and no row of its own; the
+  site's own term (`clk` in `@(posedge clk)`) is not a read at all.
+- A contribution in the body is E0406 (already so: `contrib.zig` `contribute` tests `b.in_event`).
+VERIFIED with the old binary on the two-module design of C10's row-order note: rows
+`g, u.h, __d2a0, __d2a1, __d2a2, n__1b, n, q, q__xz, u.m__1b`; in the device text `__d2a0` selects the **child's**
+`@(posedge c2)` body and `__d2a1`, `__d2a2` the root's `@(posedge c1)`, `@(negedge c1)` in source order; `c1`, `c2` have no row.
+So the sites follow the lowering order (child first) while the value rows follow the unit order (root first).
 
 **The edit.**
-1. `discrete.zig`: `Unit` gains two tables, both written only here:
-   `d2a: std.ArrayList(struct { term: Inst.Index, row: Air.Device.Param.Index })` (site order) and
-   `snaps: std.AutoHashMapUnmanaged(Inst.Index, Air.Device.Param.Index)` (declaration -> its `__1b` row).
-   `mark`: a new visitor pass over the analog blocks (like `Reads`) that walks statements: at an `.event_wait`, split its event on
-   `.event_or`; a term whose Vir tag is `.posedge`/`.negedge` over a `decl_ref`, or a bare `decl_ref`, whose declaration is in
-   `owned` -> a site; if the statement has a site, every `decl_ref` to an owned declaration in its body goes to a `guarded` set
-   instead of the ordinary reads. `unit.discrete` keeps the declarations with an ordinary read; a new `unit.guarded` list keeps the
-   guarded ones (a declaration may be in both).
-   `declare`: first the `__d2a<k>` rows (integer, 0), then per declaration in the old order: `[<name>__1b if guarded]`,
-   `[<name> if read]`, `[<name>__xz if four-state only]` (C10).
-2. `control.zig` `eventExpr`: `.posedge, .negedge` and the non-event `.decl_ref`: look the term's instruction up in `b.unit.d2a`;
-   found -> `return try expr.binOp(s, b, .ine, s.param_args.items[@backingInt(row)].ref, .fromIntern(.zero));`; not found -> today's
-   E0704 / E0706. `eventWait`: when the event held a D2A term set `then_b.d2a = true` (new `Block` field `d2a: bool = false`,
-   copied by `Block.child`).
-3. `expr.zig` `bindValue`, arm `.param`: `if (b.d2a) if (b.unit.snaps.get(first)) |row| return s.param_args.items[@backingInt(row)];`
-   (`bindValue` needs the declaration: pass `first` from `declRef`).
+1. `src/Sema.zig`:
+   - `d2a_sites: std.AutoArrayHashMapUnmanaged(D2aKey, Air.Device.Param.Index) = .empty` with
+     `pub const D2aKey = struct { instance: Zcu.Instance.Index, term: Inst.Index };` and `comptime { assert(@sizeOf(D2aKey) == 8); }`
+     (one row per site; written by `discrete.sites`, read by `control.eventExpr`/`discrete.hasSite`; an array hash map, so its
+     count is the next site number).
+   - `Unit`: `owned: std.AutoHashMapUnmanaged(Inst.Index, void) = .empty` (the unit's digital set), `d2a_terms: std.ArrayList(Inst.Index) = .empty`
+     (its site terms in source order), `guarded: std.AutoHashMapUnmanaged(Inst.Index, bool) = .empty` (a declaration read inside
+     a D2A body, to whether it is also read outside one), `snaps: std.AutoHashMapUnmanaged(Inst.Index, Air.Device.Param.Index) = .empty`
+     (a guarded value to its `__1b` row). `mark` writes the first three, `declare` the last.
+   - `Block`: `in_d2a: bool = false` ("inside a statement a D2A site guards"), added to `Block.child`'s field list.
+2. `src/Sema/discrete.zig` `mark` (after LN5's per-kind owned lists are computed, before the reads):
+   a. `unit.owned`: every declaration of every kind's owned list, unfiltered, plus the digitally triggered events: a private
+      visitor `Triggers` through `decl.eachItem`: for an `.initial`/`.always` item walk its body with the nested-body recursion
+      `writes` uses (bound `depth_max`); a `.trigger` instruction (`un_node`; `lib/std/vams/AstGen/stmt.zig` lowers `-> e` to it)
+      whose operand's `base(vir, operand)` is an `.event` declaration puts that declaration.
+   b. The site walk, a private visitor `Sites` through `decl.eachItem` for `.analog`/`.analog_initial` items, calling
+      `fn siteWalk(s: *Sema, unit: *Unit, body: Vir.Body, skip: *std.AutoHashMapUnmanaged(Inst.Index, void), depth: u32) Allocator.Error!void`:
+      the instructions of `body` **in order**; `.block`, `.condbr` (then, else), `.case` (arms in order), `.loop`, `.repeat`
+      recurse into their bodies (`depth + 1`, return past `depth_max`); an `.event_wait` `x`: split `x.event` at `.event_or`
+      (`Inst.Bin`, left before right, an explicit stack bounded by 4096 terms); for a term `t`: `o` is
+      `un_node.operand` when `t` is `.posedge`/`.negedge`, else `t`; when `o` is a `.decl_ref` whose `decl.canonical`
+      declaration is in `unit.owned`: a site: append `t` to `unit.d2a_terms` unless it is already there
+      (`// ponytail: one site per Vir term per instance; an analog block a loop generate unrolls shares its sites across iterations, where the old flattener has one per copy. Key the site on (term, gen_iter) when a fixture needs it.`),
+      and put `t` and `o` in `skip`. When the wait has a site: put the wait's own instruction in `skip`, and collect its body
+      with `fn guardedReads(unit: *Unit, arena: Allocator, body: Vir.Body, depth: u32) Allocator.Error!void`: every `.decl_ref`
+      instruction of the body and of its nested bodies whose declaration is a `.variable`, `.net` or `.io`:
+      `unit.guarded.put(arena, d, false)`. (A Vir body lists its statements' operand instructions too, so walking the body lists
+      reaches every read.)
+   c. `Reads` and `analogReads` take `skip: *const std.AutoHashMapUnmanaged(Inst.Index, void)`: an instruction in `skip` is not
+      a read (`continue` at the top of the loop), except an `.event_wait` in `skip`: its operands (the event expression, whose
+      non-site terms are ordinary reads) are still pushed, its **body is not**. `isMixed` passes an empty map.
+   d. After the reads: for each key `d` of `unit.guarded`, set its value to `reads.contains(d)`. LN5's per-kind filter
+      ("the declaration is in `reads`") becomes "in `reads` or in `unit.guarded`", so a value read only under a guard keeps its
+      place in `unit.discrete`; a discrete net read only under a guard joins the `.read` kind's run as an unguarded one does.
+3. `src/Sema/discrete.zig`, new:
+   ```zig
+   /// §7.3.4 the `__d2a<k>` rows: every unit's site terms, units in lowering order, numbered over the design.
+   pub fn sites(s: *Sema, order: []const *Unit) Allocator.Error!void
+   /// Whether a term of event expression `event` is a D2A site of `unit`.
+   pub fn hasSite(s: *const Sema, unit: *const Unit, event: Inst.Ref) bool
+   ```
+   `sites`: `for (order) |u| for (u.d2a_terms.items) |t| { const k = s.d2a_sites.count(); const row = try addRow(s, u, t, try std.fmt.allocPrint(s.arena, "__d2a{d}", .{k}), .integer); try s.d2a_sites.put(s.arena, .{ .instance = u.instance, .term = t }, row); }`
+   (`addRow` is C10's; the name carries no prefix). `hasSite`: split at `.event_or` as in 2b, `s.d2a_sites.contains(...)`.
+4. `src/Sema/decl.zig` `run`: build the lowering order once, `order: []*Unit` in `s.arena`: the non-root units whose
+   `zcu.instances.items(.src)` is not `.none` in `s.units` order, then the other non-root units (the inserted connect
+   instances), then the root: the three loops at the end of `run` today. Replace those loops by
+   `for (order) |u| try lowerUnit(s, &main, u, 0);`, and call `try discrete.sites(s, order);` right before the
+   `discrete.declare` loops (after every unit's `param.declare`). Assert `order.len == s.units.items.len`.
+5. `discrete.declare(s, unit, kind)`, per declaration `d` of the kind's run, after its type is known (the E0437 tests stay first):
+   ```zig
+   if (unit.guarded.get(d)) |also_plain| {
+       const snap = try addRow(s, unit, d, <prefix><name> ++ "__1b", ty);
+       try unit.snaps.put(s.arena, d, snap);
+       if (!also_plain) { try unit.binds.put(s.arena, d, .{ .param = snap }); continue; } // read only under a guard: no row of its own
+   }
+   ```
+   then the own row and C10's `__xz` row as before. Row order per name: `[__1b]`, name, `[__w<k>]` (C18), `[__xz]`.
+6. `src/Sema/control.zig` `eventExpr`, first statement once `i` is known:
+   `if (s.d2a_sites.get(.{ .instance = b.unit.instance, .term = i })) |row| return try expr.toBool(s, b, s.param_args.items[@backingInt(row)]);`
+   The `.posedge, .negedge` arm keeps E0704 and the non-event `.decl_ref` keeps E0706 for a term that is no site.
+   `eventWait`: `then_b.in_d2a = @import("discrete.zig").hasSite(s, b.unit, x.event);`.
+7. `src/Sema/expr.zig` `declRef`, after `first` is computed:
+   `if (b.in_d2a) if (b.unit.snaps.get(first)) |row| return s.param_args.items[@backingInt(row)];`
+   (a value read only under a guard is bound to its snapshot row already, step 5).
+8. `src/Sema/case_eq.zig` `fourState`, `.decl_ref` arm: `if (b.in_d2a) return null;`.
 
-**Red first.** `expectTables`: mixed module `reg clk; integer n; initial clk = 0; always #1 clk = ~clk; real s; analog begin @(posedge clk) s = n; I(p) <+ s; end`
--> param rows in the order `__d2a0`, then `n__1b` (and no plain `n` row when `n` is read only in the body), held row `s`.
-`expectCode`: a `<+` inside `@(posedge clk)` (.E0406, not E0704). Planted fault: number sites per event control instead of per
-unit (two controls both get `__d2a0`: the two-site test goes red).
+**Red first** (`src/Sema/lower_test.zig`; each fails today with E0704/E0706 or a missing row).
+(1) The absorbed fixture's module: `event e; integer n; initial begin #10 -> e; end analog begin @(e) n = n + 1; I(p) <+ 1m * n; end`
+-> exactly one param row, `__d2a0`, no code; with the `Out` helper: `__d2a0 = 1` adds 1 to `n`, `__d2a0 = 0` leaves it.
+(2) `reg clk, d; initial begin clk = 0; d = 0; end always #1 clk = ~clk; real x; analog begin @(posedge clk) x = d; I(p) <+ x; end`
+-> param rows `__d2a0`, `d__1b`; no `clk` row, no `d` row; no E0704.
+(3) The two-module design of the VERIFIED note (root `top(p)`: `parameter real g = 1.0; reg c1, q; integer n; real x, z;`
+`initial begin c1 = 0; n = 5; q = 0; end always #1 c1 = ~c1; kid u(p);`
+`analog begin @(posedge c1) x = n; @(negedge c1) x = 2 * n; z = (q === 1'b1) ? g : 0.0; I(p) <+ x * 1e-3 + n * 1e-6 + z; end`;
+`kid(a)`: `parameter real h = 2.0; reg c2; integer m; real y; initial begin c2 = 0; m = 3; end always #2 c2 = ~c2;`
+`analog begin @(posedge c2) y = m; I(a) <+ y * 1e-3; end`) -> param rows, in order,
+`g, u.h, __d2a0, __d2a1, __d2a2, n__1b, n, q, q__xz, u.m__1b`; and with only `__d2a0` set and `u.m__1b = 3` the child's `y`
+becomes 3 while the root's `x` keeps its value.
+(4) `@(posedge clk) I(p) <+ 1m;` -> `expectCode` .E0406, and E0704 is not among the codes.
+Planted faults: number sites per unit (test 3 has two rows `__d2a0`); walk `s.units` order in `sites` (test 3's value
+assertion: `__d2a0` then guards the root's body); read the live row under the guard (test 2 gains a `d` row).
 
-**Commands.** `test-sema`; `diff-lower -Dlower-dump='bare_signal_change|comparator_dac|explicit_d2a|glitch_absorbed|guarded_d2a|posedge_in_an_analog|unit_delay_tick|zero_delay_d2a|contribution_under_a_digital_event'`;
-`diff-digital-exe`, `diff-sim` (the mixed runner sets these rows; if codegen or `lib/std/sim` does not know the names, the fixture
-moves to `digital_exe.xfail` territory: report, do not fix here).
+**Commands.** `test-sema`;
+`diff-lower -Dlower-filter='named_event_from_digital_reaches_analog|bare_signal_change|comparator_dac|explicit_d2a|glitch_absorbed|guarded_d2a|posedge_in_an_analog|unit_delay_tick|zero_delay_d2a|contribution_under_a_digital_event' -Dlower-why=true`
+(11 lines), then the whole `diff-lower` once (step 2c changes which names count as read in a design with a digital event term;
+none of those lowered before, so no agreeing fixture should move); `diff-digital-exe`, `diff-sim`. Lists: `lower.xfail` only.
 
-**Traps.** The held analysis (`src/Sema/held.zig`) treats an `@(...)` body's writes as held: a D2A body is an event body like any
-other (`then_b.in_event = true` stays). Row order is the whole point of the tables check: confirm it on
-`explicit_d2a_reads_post_active` with the dump before deleting lines. `control.zig` `eventExpr` was edited by C2 (rows e, f).
+**Traps.** The devices of these fixtures then need their host to set `__d2a<k>` and `<name>__1b`: `diff-codegen` draws every card
+value, so both sides see the same flags; the mixed runner of the new driver is plan `digital`'s, so a comp line that is run output
+(`named_event_from_digital_reaches_analog`: `t = ... dt = ...`) may stay: report it, do not fix it here. The held analysis
+(`src/Sema/held.zig`) treats an `@(...)` body's writes as held: a D2A body is an event body like any other (`then_b.in_event = true`
+stays). An element of an event array as a term (`@(ev[2])`) is not a site (`// ponytail:` scalar names only, as `d2aTerm`'s
+`.ident` test). `decl.zig` `run` is also edited by plan lower-numbers' LN7a, LN3, LN5 (all before this card) and by C13, C14
+(after). `control.zig` `eventExpr` was edited by C2 (rows e, f): the site test goes above them.
 
 ---
 
@@ -935,7 +1056,11 @@ Fixture headers that still say E0997 for the instance form are stale (lead's con
 
 ---
 
-### C14. Hierarchical names (17 lower, 17 comp; size L; depends on: C7, C13, C15)
+### C14. Hierarchical names (17 lower, 17 comp; size L; depends on: C7, C13, C15; plan lower-numbers' LN6 for rows e and h)
+
+Rows e and h (E0901 on an implicit or out-of-context net, E0924; old T26b/T27) are written on top of plan lower-numbers' **LN6**
+(an out-of-context declaration is no node; an escaped name interned whole): start them after LN6 has landed and re-run the two
+binaries on their fixtures first, because LN6 changes which names resolve.
 
 **Lines and root causes** (fresh codes in brackets; each new site VERIFIED by the message it prints):
 
@@ -1024,7 +1149,7 @@ to see the device still builds and agrees. Paramset-scope parameters (`unit.para
 
 ---
 
-### C6. Net and branch declarations (17 lower, 17 comp; size L; depends on: C7)
+### C6. Net and branch declarations (17 lower, 17 comp; size L; depends on: C7; plan lower-numbers' LN6, LN4, LN3 for `net.zig`)
 
 **Lines.** nodeset and net rules (7): va/ch03 `nodeset_not_constant`, `nodeset_hierarchical_not_constant_rejected` (E0365);
 ams/ch03 `nodeset_non_continuous` (E0366), `ground_non_continuous` (E0344); va/ch10 `default_nettype_crosses_a_file_boundary`,
@@ -1034,6 +1159,10 @@ Branch declarations (7): va/annex_a `branch_array`, va/ch03 `vector_range_past_6
 `vector_branch_size_mismatch` (E0353), `port_branch_on_internal_net_rejected` (E0372).
 Vector index codes (3): va/ch04 `access_bus_variable_index_rejected`, va/ch05 `vector_net_index_not_constant_rejected` (old E0352,
 new E0512), `access_function_on_whole_vector_rejected` (old E0351, new E0512).
+
+Plan lower-numbers' **LN6** lands `Inst.Net.flags.out_of_context` and the escaped-name spelling and rewrites the head of
+`net.zig` `nets`; LN4 and LN3 follow it in the same function. This card's E0367 rule (old T26b) sits in that function's
+implicit-net loop, which LN3 moves into `net.implicitNets`: write site (1) of E0367 there, after all three have landed.
 
 **Root causes and edits.**
 
@@ -1362,22 +1491,22 @@ of the struct and rebase; those merges are mechanical.
 | file | order |
 |---|---|
 | `src/Sema/syscall.zig` | C1 -> C2 (one arm, row c) -> C3 (`arity`) -> C7 (`potential`/`flow`) -> C8 (alias dispatch) |
-| `src/Sema/control.zig` | C2 -> C3 (`assignTo` slot_consts, `block` attributes) -> C4 (`assignTo` E0312) -> C11 (`eventExpr`, `eventWait`) -> C16 (`stmt` `.store`) |
-| `src/Sema/expr.zig` | C2 (`binary` split, reductions) -> C4 (`declRef`) -> C7 (`callExpr`) -> C10 (`===` hook) -> C11 (`bindValue`) -> C14 (`callExpr` `.field`) -> C16 (`inst` patterns) -> C18 (`inst` selects) -> C19 (`shortCircuit`, `ternary`) |
+| `src/Sema/control.zig` | LN2 (`assignTo`, `local`) -> C2 (`stmt`, `eventWait`, `eventExpr`: no function of LN2's) -> C3 (`assignTo` slot_consts, `block` attributes) -> C4 (`assignTo` E0312) -> C11 (`eventExpr`, `eventWait`) -> C16 (`stmt` `.store`) |
+| `src/Sema/expr.zig` | C2 (`binary` split, reductions) -> C4 (`declRef`) -> C7 (`callExpr`) -> C10 (`===` hook) -> C11 (`declRef`, one line) -> C14 (`callExpr` `.field`) -> C16 (`inst` patterns) -> C18 (`inst` selects) -> C19 (`shortCircuit`, `ternary`) |
 | `src/Sema/access.zig` | C7 -> C6 (`nodeOf` codes, `branchOf`) -> C13 (`portOf`, `portFlow`) -> C14 (`target`) -> C19 (`access` flow arm) -> C8 (`probeOf`) |
 | `src/Sema/contrib.zig` | C3 -> C7 -> C14 (row j) -> C8 (step 2) |
-| `src/Sema/discrete.zig` | LN5 -> C7 (`continuous`) -> C9 -> C10 -> C11 -> C12 (`switchTerminals`) -> C18 (words, digital arrays) |
+| `src/Sema/discrete.zig` | LN5 (`mark`, `declare`, `isMixed`, `plain`) -> C9 -> C10 -> C11 -> C18 (words, digital arrays), all in `mark`/`declare`; C7 (`continuous`) and C12 (`switchTerminals`) are functions of their own and merge either way |
 | `src/Sema/portbind.zig` | LN4 -> C9 -> C13 |
 | `src/Sema/net.zig` | LN6 -> LN4 -> LN3 -> C6 (`declareNet`, `nets`) -> C9 (`ports`) |
 | `src/Sema/param.zig` | LN8, LN7a -> C1 (row k) -> C4 -> C7 (item 7) -> C14 (row h) -> C15 (`addRow` pub) -> C16 (`declareArray`) |
-| `src/Sema/decl.zig` | LN7a -> C5 (`eachItem`) -> C13 (`run`) -> C14 (`run`) -> C15 (`Lowering.item`) -> C18 (`declareArray`) |
+| `src/Sema/decl.zig` | `run`: LN7a -> LN3 -> LN5 -> C11 (the lowering order, `discrete.sites`) -> C13 -> C14; other functions, any time: C5 (`eachItem`), C15 (`Lowering.item`, after C5), C18 (`declareArray`) |
 | `src/Sema/variable.zig` | LN2 -> C3 (row j) -> C15 |
 | `src/Sema/func.zig` | LN2 (`zeroOf`) -> C17 -> C14 (row f) |
 | `src/Sema/array.zig` | C2 (row k) -> C16 -> C18 |
 | `src/Sema/op.zig` | C3 -> C16 (`vectorArg`) -> C19 (`ddt` pub, `isStatic`) -> C20 (`select` pub) |
 | `src/Sema/string.zig` | C1 (`slotType` pub) -> C16 (`concat`) |
 | `lib/std/vams/` (`AstGen/stmt.zig`, `AstGen/decl.zig`, `Vir/Inst.zig`) | C3 only; LN6 edits `AstGen/decl.zig` and `Inst.Net.flags`: LN6 -> C3 |
-| single-owner files | `hier.zig` C14; `paramset.zig`, `defparam.zig`, `genfor.zig` C5; `kernel.zig`, `sign.zig`, `discrete_check.zig` C1; `indirect.zig` C2; `reactive.zig` C19; `case.zig`, new `case_eq.zig` C10; `branch.zig` C6; `connect.zig` C12 (C8 makes `compat` pub); `condbr.zig` C8; `simprobe.zig` C20; new `alias.zig` C8, `aggregate.zig` C16, `regsel.zig` C18, `finite.zig` C3, `source_check.zig` C14; `tests/differential/stages.zig` C18; `tests/differential/lower.rulings` C15; `src/next/Compilation/frontend.zig` C21 |
+| single-owner files | `hier.zig` C14; `paramset.zig`, `defparam.zig`, `genfor.zig` C5; `kernel.zig`, `sign.zig`, `discrete_check.zig` C1; `indirect.zig` C2; `reactive.zig` C19; `case.zig`, new `case_eq.zig` C10 (C11 adds one line to `case_eq.zig`); `branch.zig` C6; `connect.zig` C12 (C8 makes `compat` pub); `condbr.zig` C8; `simprobe.zig` C20; new `alias.zig` C8, `aggregate.zig` C16, `regsel.zig` C18, `finite.zig` C3, `source_check.zig` C14; `tests/differential/stages.zig` C18; `tests/differential/lower.rulings` C15; `src/next/Compilation/frontend.zig` C21 |
 
 **Waves** (cards in one wave touch disjoint functions and can run in parallel, one worktree each; a wave starts when the cards it
 depends on have merged):
@@ -1387,14 +1516,29 @@ depends on have merged):
 | 1 | C1, C2, C5, C21 | C1 and C2 both touch `syscall.zig`: C2's row c is one line in the `.event` arm; let C1's implementer apply it, then the two are disjoint |
 | 2 | C3, then C4 | both edit `control.zig` `assignTo`: serialize; C15 may start beside C4 (it needs C4's `param.zig` and C5's `decl.zig`) |
 | 3 | C7, C15 | |
-| 4 | C6, C16, C9 | C9 needs LN4(a), LN5 and C7's `continuous`; C6 and C9 touch different functions of `net.zig` |
+| 4 | C6, C16, C9 | C9 needs LN4(a), LN5 and C7's `continuous`; C6 needs LN6, LN4, LN3 (`net.zig` `nets`); C6 and C9 touch different functions of `net.zig` |
 | 5 | C10, C13, C17 | |
-| 6 | C11 (+LN11), C14, C18, C19 | C14 needs C13, C15, C17; C18 needs C10's row order in `discrete.declare` |
+| 6 | C11, C14, C18, C19 | C11 needs LN5 and C10; C14 needs C13, C15, C17 and LN6; C18 needs C10's row order in `discrete.declare` |
 | 7 | C12 (needs LN4(b), C9, C10), C8 (needs C7, C13), C20 (needs LN0, LN2, LN6, LN8) | |
 
 Two cards that are always safe together: **C21** with anything (the driver only); **C5** with **C1** (elaboration and generate
 walk against system calls: no shared file). The pair to keep apart: **C9/C10/C11** (one lane, `discrete.zig` `mark`/`declare`,
 whose row order is the oracle's subject).
+
+**Against plan lower-numbers' implementer** (its order: LN0, LN8, LN2, LN7a, LN6, LN4, LN3, LN1, LN7b, LN5, LN13; it no longer
+has LN11 or LN12). Its files: `tests/differential/lower.zig`, `lower/tables.zig`, `build/rewrite.zig`, and under `src/Sema/`:
+`net.zig`, `portbind.zig`, `decl.zig` (`run`), `param.zig`, `paramset.zig`, `param_paramset.zig`, `format.zig`, `eval.zig`,
+`eval_fn.zig`, `walk.zig`, `control.zig` (`assignTo`, `local`), `variable.zig`, `func.zig` (`zeroOf`), `discrete.zig`,
+`resolve.zig`; `src/Zcu.zig`, `connect.zig` (`preorder`), `lib/std/vams/Vir/Inst.zig`, `AstGen/decl.zig`.
+- Touches none of them: **C21**. Start at once.
+- Share a file but no function, so they also start at once and rebase mechanically: **C1** (`param.zig`: a `$clog2` walk in
+  `declare`; LN8 edits `asType`, LN7a the alias rows), **C2** (`control.zig` `stmt`/`eventWait`/`eventExpr`), **C5** (`decl.zig`
+  `eachItem`; `paramset.zig` `resolve`'s `ps_override` loop, which LN7b's `Picked.levels` change also passes through: whichever
+  lands second re-reads that loop), **C7** (`discrete.zig` `continuous` only), **C19**, **C16**, **C17** (`func.zig` `call`, not
+  `zeroOf`) once their own dependencies are in.
+- Wait for a named lower-numbers card: **C3** and **C4** for LN2 (`control.zig` `assignTo`), **C15** for LN2 (`variable.zig`),
+  **C6** for LN6, LN4, LN3, **C13** for LN4, **C14** rows e, h for LN6, **C9**, **C10**, **C11**, **C18** for LN5 (C9 also LN4),
+  **C12** for LN4(b), **C20** for LN0, LN2, LN6, LN8. Every card uses LN0's `-Dlower-filter`/`-Dlower-why` once it is in.
 
 ## 4. Open questions (each with the recommended decision)
 
@@ -1413,25 +1557,33 @@ whose row order is the oracle's subject).
 4. **Generate-block localparams have no card row (C15).** The old side prints a `param` row for every arm's localparam, selected or
    not. `lower.rulings` already rules this for `paramset_selected_by_generate_localparam.va` (§6.6.2). Recommendation: the same
    ruling line for `generate_blocks_same_localparam_name.va`; no new rows.
-5. **D2A ownership.** C11 (10 `codes` lines) and plan lower-numbers' LN11 (1 `tables` line, and it names 4 of the 10) are one
-   feature. Recommendation: one implementer, C11's text as the design, LN11's fixture in the same dump; `lower-numbers` keeps
-   LN4, LN5 (row order in `discrete.mark`) and LN12 as written.
-6. **217 `rw-lower` plain comp lines are not lowering-code lines (§5).** Recommendation: the lead retags them at the next
+5. **D2A and four-state ownership: decided (lead, 2026-12-03).** C11 is the whole D2A feature and C10 the whole four-state
+   feature; plan lower-numbers' LN11 and LN12 are absorbed (their fixtures `named_event_from_digital_reaches_analog.va` and
+   `receiver_reads_loaded_analog_state.va` are in C11's and C10's lines) and are not implemented from that plan. LN4, LN5,
+   LN6, LN7a, LN7b stay there. Two facts the cards now carry from experiments with the old binary: site numbers follow the
+   lowering order over the whole design (child before root) and carry no instance prefix; value rows follow the unit order.
+6. **215 `rw-lower` plain comp lines are not lowering-code lines (§5).** Recommendation: the lead retags them at the next
    rebaseline (the classes and owners are in §5 and in the TSV), so the `rw-lower` count means what it says.
 7. **C21 is the driver's.** `Zcu.File.decl_files` is filled only by a test harness. Recommendation: give C21 to the driver lane
    (plan `drivers`), first wave; it clears 5 comp lines and closes a silent-accept hole (duplicate natures and disciplines compile).
 8. **`E0222` owner stage (C18 row h).** Already decided (research/lower.md §10 Q10: `.sema`); listed so the `stages.zig` edit is
    not a surprise in review.
 
-## 5. The `rw-lower` comp lines this plan does not clear (217 of 486 plain lines)
+## 5. The `rw-lower` comp lines this plan does not clear (215 of 486 plain lines)
 
 Classified by the line's own text and a fresh `--lint` of a sample; paths are in the TSV with task `not-lower-codes: <class>`.
+Partition agreed with plan diag-text: a comp line whose path has a `codes:` line in `lower.xfail` is this plan's; a path in
+`lower.xfail` without `codes:` is plan lower-numbers' (except the two fixtures of C10 and C11); every other path is plan
+diag-text's to route, and the owner column below names the lane the fix lives in. Seven comp lines whose path is **not** in
+`lower.xfail` are nevertheless cleared by cards here and are not in the 215: the five of C21 (E0335 x2, E0342 x2, E0336),
+`reject_6_4_1_paramset_access_function` (C5, E0237) and `concatenation_unsized_rejected` (C16, E0216). Plan diag-text's
+batch S1 keeps the E0337 x3 and E0519 x3 lines.
 
 | n | class | evidence | suggested owner |
 |---:|---|---|---|
 | 56 | the new side prints a W0650 the old does not (`old ``, new `warning[W0650]: unit is not provably finite...``) | the line itself | plan diag-text / air passes (`rw-zero`) |
 | 50 | §9.4/§9.5 run output differs (`$fopen`, `$fgets`, `$fscanf`, `$fwrite`, monitor, `%h` padding): the device is built with the recording display mode; real I/O is the emit mode | the lines print `got=0 want=...` for descriptors and counts | codegen: TD1 `--display=emit` (TODO.md L16) |
-| 30 | the fixture has a `tables` (26) or `values` (4) line in `lower.xfail` | by path | plan lower-numbers |
+| 28 | the fixture has a `tables` (24) or `values` (4) line in `lower.xfail` that plan lower-numbers owns (the two `tables` fixtures of C10 and C11 are counted in §1) | by path | plan lower-numbers |
 | 20 | `exit status old 0, new 1` where `--lint` is clean on both sides (12 are `ch04` relational/logical fixtures, 2 SPICE decks, switch-branch fixtures) | fresh lint: no code on either side | codegen (build or run) |
 | 17 | `W0252` gate notice missing because the new parser stops at the gate statement | the line itself (`old warning[W0252] ..., new error[E0207/E0209]`) | front end (`gate_notices`) |
 | 11 | per-node `abstol`, nodeset values, `desc`/`units` meta rows (`abstol[p] got=1e-6 want=1e-3`, `meta count got=0 want=3`) | the line itself | `Air.Device` node schema + codegen (research/lower.md T33): unowned today, the lead assigns |

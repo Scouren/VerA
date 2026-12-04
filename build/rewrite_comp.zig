@@ -129,6 +129,15 @@ pub fn add(g: Graph, all: *Build.Step) *Build.Step.Compile {
     tidy.has_side_effects = true; // Reads tests/bench/*.va, tools/perf_tidy.py and tools/bench/perf_tidy.allow.
     b.step("tidy-devices", "tools/perf_tidy.py over vera-next --emit-zig of tests/bench/*.va as hot files, against tools/bench/perf_tidy.allow, and a planted allocation and print caught").dependOn(&tidy.step);
 
+    // doctest-next: the documentation's transcripts on vera-next (research/plan/switch.md P15).
+    const doctest = b.addSystemCommand(&.{ "python3", "-I" });
+    doctest.addFileArg(b.path("tools/doctest.py"));
+    doctest.addArg("--vera");
+    doctest.addArtifactArg(next);
+    doctest.expectExitCode(0);
+    doctest.has_side_effects = true; // Reads docs/**/*.out and runs their commands.
+    b.step("doctest-next", "tools/doctest.py over every docs transcript with vera-next as `vera` (not in `test` before C2)").dependOn(&doctest.step);
+
     // exe-run: a `.v --emit-exe` binary against vera-next's own `--run`.
     const exe_mod = g.m.make("tests/differential/exe_run.zig", &.{});
     exe_mod.addOptions("comp_options", o);

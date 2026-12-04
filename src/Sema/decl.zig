@@ -126,6 +126,8 @@ pub fn run(s: *Sema) Allocator.Error![]const Air.Inst.Index {
     for (s.units.items) |*u| try net.implicitNets(s, u);
     for (s.units.items[1..]) |*u| try portbind.bindChildren(s, u);
     try net.signalFlowPorts(s);
+    // Every node and its discipline exist: which reads are flow reads.
+    s.flow_read = try @import("contrib.zig").flowRead(s);
     try portbind.bindBridges(s);
     for (s.units.items) |*u| try param.declare(s, u);
     // The lowering order: every instance under the top in `units`'s

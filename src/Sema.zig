@@ -151,6 +151,10 @@ op_states: u32 = 0,
 /// `load`s of them (op.zig's `isStatic`).
 static_slots: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
 static_loads: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
+/// §5.8.1 a short-circuit `&&`/`||` block (`expr.shortCircuit`) whose two
+/// operands are fixed for the analysis: true when both are param-static too
+/// (`op.isParamStatic`), false when one reads a §4.6.1/§9.19 query.
+static_blocks: std.AutoHashMapUnmanaged(Air.Inst.Index, bool) = .empty,
 /// §7.3.2.1 each slot's last unconditional assignment, for finite.zig's
 /// constant walk (written by control.zig `assignTo`).
 slot_consts: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Ref) = .empty,

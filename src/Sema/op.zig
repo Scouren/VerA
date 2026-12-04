@@ -294,7 +294,8 @@ fn staticOf(s: *const Sema, r: Ref, depth: u32, comptime queries: bool) bool {
     return switch (tag) {
         .arg => true,
         .load => s.static_loads.contains(i),
-        .probe, .alloc, .path_prev, .path_acc, .block, .anew, .fload, .iload, .store => false,
+        .block => if (s.static_blocks.get(i)) |param_static| queries or param_static else false,
+        .probe, .alloc, .path_prev, .path_acc, .anew, .fload, .iload, .store => false,
         .call => blk: {
             if (!queries) break :blk false;
             const x = s.air.extra.items[data.ty_pl.payload];

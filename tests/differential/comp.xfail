@@ -277,7 +277,6 @@ verilog-ams/ch07_mixed_signal/inserted_at_upper_connection_level.va rw-lower (an
 verilog-ams/ch07_mixed_signal/merged_generated_name_defparam.va rw-lower (analog lowering): stderr: line 9: old ``, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(a,gnd) — compiles with @setFloatMode(.strict)`
 verilog-ams/ch07_mixed_signal/merged_groups_per_connect_module.va rw-lower (analog lowering): exit status old 0, new 1
 verilog-ams/ch07_mixed_signal/merged_is_the_default_one_instance.va rw-lower (analog lowering): stderr: line 9: old ``, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(a,gnd) — compiles with @setFloatMode(.strict)`
-verilog-ams/ch07_mixed_signal/mixed_event_parameters_sweep.va rw-lower (analog lowering): stderr: line 21: old `  x[p] = 6.000005e-1`, new `  x[p] = 3.750005e-1`
 verilog-ams/ch07_mixed_signal/named_event_from_digital_reaches_analog.va rw-lower (analog lowering): exit status old 0, new 255
 verilog-ams/ch07_mixed_signal/posedge_in_an_analog_event_control.va rw-zero (air passes) message: stderr: line 50: old `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — V(out,gnd) — compiles with @setFloatMode(.strict)`, new ``
 verilog-ams/ch07_mixed_signal/prim_connect_enable_gate.va rw-lower (analog lowering): exit status old 0, new 1

@@ -251,6 +251,11 @@ const Ruled = struct {
         assert(r.drops[r.drops.len - 1] < r.nargs.len);
         var at: usize = 0;
         while (at < say.len) {
+            // The status record (`dyn.zig`), last: no site to renumber.
+            if (say[at] < 0) {
+                assert(at + 7 == say.len);
+                return null;
+            }
             const site: u32 = @intFromFloat(say[at]);
             var below: u32 = 0;
             for (r.drops) |d| {
@@ -841,7 +846,7 @@ fn compare(arena: Allocator, r: Ready, old_fn: RunFn, new_fn: RunFn, ver_fn: ?Ru
     const len = rows_len + 3 + 5 * n * n + 3 * n + 1;
     const outs = [3][]f64{ try arena.alloc(f64, len), try arena.alloc(f64, len), try arena.alloc(f64, len) };
     const says = [3][]f64{ try arena.alloc(f64, say_cap), try arena.alloc(f64, say_cap), try arena.alloc(f64, say_cap) };
-    const is_int = try arena.alloc(bool, say_cap);
+    const kinds = try arena.alloc(Cell, say_cap);
     var say_lens: [3]u32 = @splat(0);
     var say_why: ?[]const u8 = null;
     const x = try arena.alloc(f64, n);
@@ -967,8 +972,11 @@ fn compare(arena: Allocator, r: Ready, old_fn: RunFn, new_fn: RunFn, ver_fn: ?Ru
                 say_why = try arena.print("point {d}: the old device recorded {d} display values, the {s} {d}", .{ p, a.len, if (s == 1) "new" else "versioned", b.len });
                 break :sides;
             }
-            markInts(r.new_ints, b, is_int);
-            for (a, b, is_int[0..b.len], 0..) |va, vb, int, i| {
+            markCells(r.new_ints, b, kinds);
+            for (a, b, kinds[0..b.len], 0..) |va, vb, kind, i| {
+                // The new side's int mask, which the old side does not have.
+                if (kind == .mask) continue;
+                const int = kind == .int or kind == .status_int;
                 // An integer is held to its exact value, never an ulp off.
                 if (int and exactInt(va, @bitCast(vb))) continue;
                 if (!int and ulps.sameBits(va, vb)) continue;
@@ -980,10 +988,11 @@ fn compare(arena: Allocator, r: Ready, old_fn: RunFn, new_fn: RunFn, ver_fn: ?Ru
                     continue;
                 };
                 const side = if (s == 1) "new" else "versioned";
+                const what = if (kind == .status_real or kind == .status_int) "status (§9.7.3) record" else "display record";
                 say_why = if (int)
-                    try arena.print("point {d}: display record value {d}: old {e}, {s} {d}", .{ p, i, va, side, @as(i64, @bitCast(vb)) })
+                    try arena.print("point {d}: {s} value {d}: old {e}, {s} {d}", .{ p, what, i, va, side, @as(i64, @bitCast(vb)) })
                 else
-                    try arena.print("point {d}: display record value {d}: old {e}, {s} {e}", .{ p, i, va, side, vb });
+                    try arena.print("point {d}: {s} value {d}: old {e}, {s} {e}", .{ p, what, i, va, side, vb });
                 break :sides;
             }
         };
@@ -1097,18 +1106,32 @@ fn newInts(arena: Allocator, site: SiteFn) ![]const []const bool {
     return out.items;
 }
 
-/// Marks in `is_int` the values of records `say` (sites per `new_ints`)
-/// that are i64 bits; a site past the table ends the walk (its values
-/// stay real).
-fn markInts(new_ints: []const []const bool, say: []const f64, is_int: []bool) void {
-    assert(is_int.len >= say.len);
-    @memset(is_int[0..say.len], false);
+/// What one cell of a side's records is (`dyn.zig`'s `run`): a value of
+/// a §9.4 record or of the §9.7.3 status record, a real or an i64's bits,
+/// or the status record's int mask.
+const Cell = enum { real, int, status_real, status_int, mask };
+
+/// Labels each cell of `say`, the new side's records (sites per
+/// `new_ints`) and its status record (`-1`, code, 4 arguments, mask); a
+/// site past the table ends the walk (its cells stay real).
+fn markCells(new_ints: []const []const bool, say: []const f64, kinds: []Cell) void {
+    assert(kinds.len >= say.len);
+    @memset(kinds[0..say.len], .real);
     var at: usize = 0;
     // Each pass moves past one whole record.
     while (at < say.len) {
+        if (say[at] < 0) {
+            if (at + 7 > say.len) return;
+            const mask: u32 = @intFromFloat(say[at + 6]);
+            kinds[at + 1] = .status_real;
+            for (0..4) |j| kinds[at + 2 + j] = if (mask >> @intCast(j) & 1 != 0) .status_int else .status_real;
+            kinds[at + 6] = .mask;
+            at += 7;
+            continue;
+        }
         const site: usize = @intFromFloat(say[at]);
         if (site >= new_ints.len or at + 1 + new_ints[site].len > say.len) return;
-        @memcpy(is_int[at + 1 ..][0..new_ints[site].len], new_ints[site]);
+        for (kinds[at + 1 ..][0..new_ints[site].len], new_ints[site]) |*k, int| k.* = if (int) .int else .real;
         at += 1 + new_ints[site].len;
     }
 }
@@ -1341,9 +1364,14 @@ test "an integer record value is held to its exact i64; a ruling spells it as an
     // Site 0 carries a real then an integer, site 1 nothing.
     const sites = [_][]const bool{ &.{ false, true }, &.{} };
     const say = [_]f64{ 0, 0.5, @bitCast(n), 1, 0, 0.5, @bitCast(@as(i64, 7)) };
-    var is_int: [say.len]bool = undefined;
-    markInts(&sites, &say, &is_int);
-    try std.testing.expectEqualSlices(bool, &.{ false, false, true, false, false, false, true }, &is_int);
+    var kinds: [say.len]Cell = undefined;
+    markCells(&sites, &say, &kinds);
+    try std.testing.expectEqualSlices(Cell, &.{ .real, .real, .int, .real, .real, .real, .int }, &kinds);
+    // A status record after them: its second argument an integer.
+    const both = say ++ [_]f64{ -1, 0x0100_0001, 0.5, @bitCast(n), 0, 0, 2 };
+    var all: [both.len]Cell = undefined;
+    markCells(&sites, &both, &all);
+    try std.testing.expectEqualSlices(Cell, &.{ .real, .status_real, .status_real, .status_int, .status_real, .status_real, .mask }, all[say.len..]);
     var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena_state.deinit();
     const r: Ruled = try .parse(arena_state.allocator(), "value 2: old 4.70239492142729e18, new 4702394921427289928", &.{"9.4.3"});

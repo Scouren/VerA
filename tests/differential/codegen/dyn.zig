@@ -164,6 +164,9 @@ fn Run(comptime D: type, comptime fd_skip: u64) type {
             return sites[i].fmt.ptr;
         }
 
+        /// A status record's cells: marker, code, 4 arguments, int mask.
+        const status_cells = 7;
+
         /// The instance and state a transient carries from one step to the next.
         var inst: D.Instance = .{};
         var state: if (@hasDecl(D, "State")) D.State else void = undefined;
@@ -196,7 +199,8 @@ fn Run(comptime D: type, comptime fd_skip: u64) type {
         /// an unknown outside `limit_reads` (`checkReads`), the why in
         /// `out[0..5]`; -9 when the point's limiters did not settle in
         /// `settle_max` iterates (`settle`).
-        /// `say_buf[0..say_len]` holds the point's §9.4 records (`D.say`).
+        /// `say_buf[0..say_len]` holds the point's §9.4 records (`D.say`),
+        /// then its §9.7.3 status latch when one is set (`status_cells`).
         fn run(names: [*]const [*:0]const u8, vals: [*]const f64, n_params: u32, x: [*]const f64, n_x: u32, t: f64, step: u32, out: [*]f64, out_len: u32, say_buf: [*]f64, say_cap: u32, say_len: *u32) callconv(.c) i32 {
             if (n_x != n) return -1;
             if (out_len < len + extras) return -2;
@@ -246,6 +250,22 @@ fn Run(comptime D: type, comptime fd_skip: u64) type {
                 D.say(S, &xv, &m, &inst, sim, &s);
                 if (s.lost != 0) return -4;
                 say_len.* = @intCast(s.len);
+            }
+            // §9.7.3 the point's status latch, after the records: `-1`,
+            // the code, the 4 arguments and the mask of those that are
+            // i64 bits (`contract.StatusSite.ints`), so the oracle compares
+            // a `$fatal`/`$error` argument as it does a record value.
+            if (@hasField(D.Instance, "vera_status__") and inst.vera_status__ != 0) {
+                if (say_cap - say_len.* < status_cells) return -4;
+                const latched = contract.statusSite(D, &inst) orelse unreachable; // a code `D` latched names its site
+                var mask: u32 = 0;
+                for (latched.ints, 0..) |int, j| mask |= @as(u32, @intFromBool(int)) << @intCast(j);
+                const cells = say_buf[say_len.*..][0..status_cells];
+                cells[0] = -1;
+                cells[1] = @floatFromInt(inst.vera_status__);
+                cells[2..6].* = inst.vera_status_args__;
+                cells[6] = @floatFromInt(mask);
+                say_len.* += status_cells;
             }
             if (@hasDecl(D, "updateState")) {
                 _ = D.updateState(V, &m, &inst, xv, &state, sim);

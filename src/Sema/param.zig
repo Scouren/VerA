@@ -306,8 +306,10 @@ fn declareArray(s: *Sema, unit: *Unit, i: Inst.Index, p: Inst.Param, ty0: Device
     if (ty0 == .unspecified) try s.fail(.E0346, unit.file, i.toRef(), "array parameter `{s}` has no declared type", .{name});
     const ty: Device.Param.Type = if (ty0 == .unspecified) .real else ty0;
     const vb = vir.body(p.value);
-    if (vb.len != 0 and vir.instructions.items(.tag)[@backingInt(vb[vb.len - 1])] != .pattern)
+    if (vb.len != 0 and vir.instructions.items(.tag)[@backingInt(vb[vb.len - 1])] != .pattern and vir.instructions.items(.tag)[@backingInt(vb[vb.len - 1])] != .pattern_repl)
         try s.fail(.E0349, unit.file, i.toRef(), "initialising array parameter `{s}`", .{name});
+    // A.8.1 every element of an assignment pattern is written.
+    if (vb.len != 0 and hasEmpty(vir, vb[vb.len - 1].toRef(), 0)) try s.fail(.E0894, unit.file, vb[vb.len - 1].toRef(), "an element of this assignment pattern is empty (A.8.1)", .{});
     const before = unit.binds.count();
     try decl.declareArray(s, unit, decl.canonical(vir, i), p.dims, if (ty == .integer) .integer else .real);
     if (unit.binds.count() == before) return;
@@ -344,6 +346,18 @@ fn declareArray(s: *Sema, unit: *Unit, i: Inst.Index, p: Inst.Param, ty0: Device
         try rows.append(s.arena, row);
     }
     if (unit.prefix.len == 0) try @import("derive.zig").array(s, unit, rows.items, p.value);
+}
+
+/// Whether pattern `r` (nested) has an empty element.
+fn hasEmpty(vir: *const Vir, r: Inst.Ref, depth: u32) bool {
+    const i = r.toIndex() orelse return r == .none;
+    if (depth > 64) return false;
+    switch (vir.instructions.items(.tag)[@backingInt(i)]) {
+        .pattern, .concat => for (vir.list(Inst.Ref, decl.payloadOf(vir, Inst.Refs, i))) |el| if (hasEmpty(vir, el, depth + 1)) return true,
+        .pattern_repl, .replicate => return hasEmpty(vir, decl.payloadOf(vir, Inst.Bin, i).rhs, depth + 1),
+        else => {}, // else: a value, written
+    }
+    return false;
 }
 
 /// An element's value as the declared type: §3.4.1 converts it; an

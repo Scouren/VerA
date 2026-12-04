@@ -57,6 +57,8 @@ pub fn ports(s: *Sema, unit: *Unit) Allocator.Error!void {
     const vir = unit.vir;
     for (vir.body(unit.module.ports), 0..) |p, pos| {
         if (portDecl(vir, p)) |first| {
+            // A discrete port is a host-written row (discrete.zig), no node.
+            if (std.mem.findScalar(Inst.Index, unit.discrete.items, first) != null) continue;
             try declareNet(s, unit, first);
             continue;
         }
@@ -106,6 +108,8 @@ pub fn nets(s: *Sema, unit: *Unit) Allocator.Error!void {
             if (try declaredDiscrete(s, d)) try s.fail(.E0344, unit.file, groundDecl(unit, first).toRef(), "`{s}` is of discipline `{s}`, whose domain is discrete", .{ vir.string(nameOf(vir, first)), s.zcu.intern_pool.stringToSlice(d) });
         }
         if (std.mem.findScalar(Inst.Index, unit.discrete.items, first) != null) continue;
+        // §3.7 a `wreal` net is a real of the discrete domain: no node.
+        if (@import("discrete.zig").isWreal(unit, first)) continue;
         if (tag == .io and tags[@backingInt(first)] == .io and !hasNet(unit, first)) continue;
         try declareNet(s, unit, first);
     }

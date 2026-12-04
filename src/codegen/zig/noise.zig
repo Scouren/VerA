@@ -395,7 +395,34 @@ pub fn genEntries(dg: *DeclGen, w: *std.Io.Writer, bodies: Bodies) Error!void {
     const any_row = for (d.contributions.items(.resist)) |slot| {
         if (dg.live.assigned[@backingInt(slot)]) break true;
     } else false;
-    for ([2][]const u8{ "NoiseCore", "NoiseArgs" }, [2]?*const Liveness{ &dg.noise_live, if (dg.noise_args_air != null) &dg.noise_args_live else null }) |ty, l| {
+    // Where the PSD and phasor arguments are read: `noiseArgs` when it exists.
+    const has_args = bodies.args != null;
+    const src = if (has_args) "args" else "base";
+
+    // `base` (`noiseCore` at no call hot) is read by a row whose `rowSign`
+    // stays null (the probe's baseline), and for the arguments when there
+    // is no `noiseArgs`. With no reader, `NoiseCore` and `noiseCore` are not
+    // written at all: the probe is the only reason the body exists.
+    const psd_signs = try dg.arena.alloc(?i2, dg.noise_rows.len);
+    var psd_base_used = false;
+    var psd_args_used = false;
+    for (dg.noise_rows, 0..) |r, i| {
+        psd_signs[i] = try rowSign(dg, r);
+        const kind = d.noise.items(.kind)[r.gen];
+        const reads_g = kind == .thermal or kind == .flicker;
+        if (psd_signs[i] == null or (reads_g and !has_args)) psd_base_used = true;
+        if (reads_g and has_args) psd_args_used = true;
+    }
+    const ac_signs = try dg.arena.alloc(?i2, dg.ac_rows.len);
+    var ac_base_used = false;
+    for (dg.ac_rows, 0..) |r, i| {
+        ac_signs[i] = try rowSign(dg, r);
+        if (ac_signs[i] == null or !has_args) ac_base_used = true;
+    }
+    const ac_args_used = has_args and dg.ac_rows.len != 0;
+    const core_used = psd_base_used or ac_base_used;
+
+    for ([2][]const u8{ "NoiseCore", "NoiseArgs" }, [2]?*const Liveness{ if (core_used) &dg.noise_live else null, if (dg.noise_args_air != null) &dg.noise_args_live else null }) |ty, l| {
         const live = l orelse continue;
         try dg.print(w, "\nfn {s}(comptime S: type) type {{\n{s}    return struct {{", .{ ty, if (any_row) "" else "    _ = S;\n" });
         for (d.contributions.items(.resist), 0..) |slot, k| if (dg.live.assigned[@backingInt(slot)])
@@ -430,7 +457,7 @@ pub fn genEntries(dg: *DeclGen, w: *std.Io.Writer, bodies: Bodies) Error!void {
     // `status_site_beside_noise.va` names. `noiseCore` is only ever called
     // from those two, so it takes `*const Instance` too.
     // `noiseArgs`: the same, for the PSD and phasor arguments only.
-    for ([2][]const u8{ "noiseCore", "noiseArgs" }, [2][]const u8{ "NoiseCore", "NoiseArgs" }, [2]?Body{ bodies.core, bodies.args }) |name, ty, body| {
+    for ([2][]const u8{ "noiseCore", "noiseArgs" }, [2][]const u8{ "NoiseCore", "NoiseArgs" }, [2]?Body{ if (core_used) bodies.core else null, bodies.args }) |name, ty, body| {
         const b = body orelse continue;
         try dg.print(w, "\n/// §4.6.3/§4.6.4 the body once more, `hot` forcing one §4.6 call to 1\n/// (`hot_none` for none), so a host that needs its linear factor reads\n/// the difference from the same evaluation with no call forced.\nfn {s}(comptime S: type, {s}: D.zX(S), {s}: *const Model, {s}: *const Instance, {s}: contract.SimState, hot: u32) {s}(S) {{\n    @setFloatMode(.strict);{s}{s}\n}}\n", .{
             name,
@@ -443,31 +470,11 @@ pub fn genEntries(dg: *DeclGen, w: *std.Io.Writer, bodies: Bodies) Error!void {
             b.text,
         });
     }
-    // Where the PSD and phasor arguments are read: `noiseArgs` when it exists.
-    const has_args = bodies.args != null;
-    const src = if (has_args) "args" else "base";
-
-    // `base.r{d}` only reaches text when some row's `genCoeff` still
-    // falls back to the probe; `base.g{d}a` only for a thermal/flicker
-    // row (never a table's). A device whose every noise row is a table
-    // all `rowSign` resolves, so `base` would go wholly unread: the same
-    // "pointless discard of function parameter" `NoiseCore`'s `S` above
-    // gives, if the empty-row discard below did not also cover it.
-    const psd_signs = try dg.arena.alloc(?i2, dg.noise_rows.len);
-    var psd_base_used = false;
-    var psd_args_used = false;
-    for (dg.noise_rows, 0..) |r, i| {
-        psd_signs[i] = try rowSign(dg, r);
-        const kind = d.noise.items(.kind)[r.gen];
-        const reads_g = kind == .thermal or kind == .flicker;
-        if (psd_signs[i] == null or (reads_g and !has_args)) psd_base_used = true;
-        if (reads_g and has_args) psd_args_used = true;
-    }
     // `out` is only ever written by a row below; with none, Zig's "local
-    // variable is never mutated" rejects `var` the same way it rejects the
-    // pointless discard above.
-    try dg.print(w, "\n/// §4.6.4 one PSD term per `noise_gens` row.\npub fn noisePsd(comptime S: type, x: [n_u]f64, model: *const Model, inst: *const Instance, sim: contract.SimState) [noise_gens.len]contract.PsdTerm {{\n    const xs = D.zProbe(S, &x);\n    const base = noiseCore(S, xs, model, inst, sim, {d});\n{s}    {s} out: [noise_gens.len]contract.PsdTerm = undefined;\n", .{ hot_none, if (!psd_base_used) "    _ = base;\n" else "", if (dg.noise_rows.len == 0) "const" else "var" });
-    if (psd_args_used) try dg.print(w, "    const args = noiseArgs(S, xs, model, inst, sim, {d});\n", .{hot_none});
+    // variable is never mutated" rejects `var`.
+    try dg.print(w, "\n/// §4.6.4 one PSD term per `noise_gens` row.\npub fn noisePsd(comptime S: type, x: [n_u]f64, model: *const Model, inst: *const Instance, sim: contract.SimState) [noise_gens.len]contract.PsdTerm {{\n", .{});
+    try genReads(dg, w, psd_base_used, psd_args_used);
+    try dg.print(w, "    {s} out: [noise_gens.len]contract.PsdTerm = undefined;\n", .{if (dg.noise_rows.len == 0) "const" else "var"});
     for (dg.noise_rows, 0..) |r, k| {
         const kind = d.noise.items(.kind)[r.gen];
         try dg.print(w, "    {{\n", .{});
@@ -482,16 +489,9 @@ pub fn genEntries(dg: *DeclGen, w: *std.Io.Writer, bodies: Bodies) Error!void {
     }
     try dg.print(w, "    return out;\n}}\n", .{});
 
-    // Unlike `base.r{d}`, `base.g{d}a`/`b` (an `ac_stim`'s own `mag`/`phase`)
-    // is always read below, so the empty-row discard alone still covers it.
-    const ac_signs = try dg.arena.alloc(?i2, dg.ac_rows.len);
-    var ac_base_used = false;
-    for (dg.ac_rows, 0..) |r, i| {
-        ac_signs[i] = try rowSign(dg, r);
-        if (ac_signs[i] == null or !has_args) ac_base_used = true;
-    }
-    try dg.print(w, "\n/// §4.6.3 one phasor per `ac_gens` row.\npub fn acStim(comptime S: type, x: [n_u]f64, model: *const Model, inst: *const Instance, sim: contract.SimState) [ac_gens.len]contract.AcPhasor {{\n    const xs = D.zProbe(S, &x);\n    const base = noiseCore(S, xs, model, inst, sim, {d});\n{s}    {s} out: [ac_gens.len]contract.AcPhasor = undefined;\n", .{ hot_none, if (!ac_base_used) "    _ = base;\n" else "", if (dg.ac_rows.len == 0) "const" else "var" });
-    if (has_args and dg.ac_rows.len != 0) try dg.print(w, "    const args = noiseArgs(S, xs, model, inst, sim, {d});\n", .{hot_none});
+    try dg.print(w, "\n/// §4.6.3 one phasor per `ac_gens` row.\npub fn acStim(comptime S: type, x: [n_u]f64, model: *const Model, inst: *const Instance, sim: contract.SimState) [ac_gens.len]contract.AcPhasor {{\n", .{});
+    try genReads(dg, w, ac_base_used, ac_args_used);
+    try dg.print(w, "    {s} out: [ac_gens.len]contract.AcPhasor = undefined;\n", .{if (dg.ac_rows.len == 0) "const" else "var"});
     for (dg.ac_rows, 0..) |r, k| {
         try dg.print(w, "    {{\n", .{});
         try genCoeff(dg, w, r, ac_signs[k]);
@@ -501,6 +501,15 @@ pub fn genEntries(dg: *DeclGen, w: *std.Io.Writer, bodies: Bodies) Error!void {
 }
 
 // ---- private ----
+
+/// `noisePsd`'s or `acStim`'s opening reads: `base` and `args` only when a
+/// row reads them, and a discard of every parameter when neither is.
+fn genReads(dg: *DeclGen, w: *std.Io.Writer, base: bool, args: bool) Error!void {
+    if (!base and !args) return dg.print(w, "    _ = S;\n    _ = x;\n    _ = model;\n    _ = inst;\n    _ = sim;\n", .{});
+    try dg.print(w, "    const xs = D.zProbe(S, &x);\n", .{});
+    if (base) try dg.print(w, "    const base = noiseCore(S, xs, model, inst, sim, {d});\n", .{hot_none});
+    if (args) try dg.print(w, "    const args = noiseArgs(S, xs, model, inst, sim, {d});\n", .{hot_none});
+}
 
 /// `dg.air` with every deterministic addend of a §4.6.4.6 linear path
 /// replaced by 0: `noiseCore` then computes `c * n`, not `D + c * n`, and
@@ -762,17 +771,60 @@ fn negateSign(a: Sign) Sign {
 /// Whether resist slot `slot`'s value is call `gen`'s own result added,
 /// subtracted or negated in with nothing else along the path: an exact
 /// §4.6.4.6 factor of ±1, read off the structure instead of probed (avoids
-/// catastrophic cancellation in `(D + 1.0) - D`).
+/// catastrophic cancellation in `(D + 1.0) - D`). A slot written more than
+/// once (a branch with two `<+`) qualifies when every write accumulates
+/// (`accumulated`) and exactly one carries the call; a reset, a second
+/// carrier or a scale keeps the probe.
 fn additiveSign(dg: *DeclGen, reach: []const bool, slot: Air.Inst.Index, gen: Air.Inst.Index) Error!?i2 {
-    const rhs = assignedValue(dg.air.*, slot) orelse return null;
-    const visiting = try dg.arena.alloc(bool, dg.air.instructions.len);
+    const air = dg.air.*;
+    const visiting = try dg.arena.alloc(bool, air.instructions.len);
     @memset(visiting, false);
-    visiting[@backingInt(slot)] = true;
-    return switch (signOf(dg.air.*, reach, rhs, gen, visiting)) {
+    // One write: its own `load(slot)` is the untouched baseline. Several:
+    // `visiting[slot]` stays clear, so a term that reads the slot again
+    // (`s = s + s`, a doubling) is `.complex` through `assignedValue`.
+    const sign: Sign = if (assignedValue(air, slot)) |rhs| one: {
+        visiting[@backingInt(slot)] = true;
+        break :one signOf(air, reach, rhs, gen, visiting);
+    } else blk: {
+        var sum: Sign = .absent;
+        var writes: u32 = 0;
+        for (air.instructions.items(.tag), air.instructions.items(.data)) |tag, data| {
+            if (tag != .assign) continue;
+            const lhs = data.bin_op.lhs.toIndex() orelse continue;
+            if (@backingInt(lhs) != @backingInt(slot)) continue;
+            const acc = accumulated(air, data.bin_op.rhs, slot) orelse return null; // a reset or a select
+            const term = signOf(air, reach, acc.term, gen, visiting);
+            sum = combineSign(sum, if (acc.neg) negateSign(term) else term);
+            writes += 1;
+        }
+        break :blk if (writes == 0) .absent else sum;
+    };
+    return switch (sign) {
         .absent, .complex => null,
         .pos => 1,
         .neg => -1,
     };
+}
+
+/// `rhs`'s added term when it accumulates into `slot`: `load(slot) + t`
+/// and `t + load(slot)` give `t`, `load(slot) - t` gives `t` negated;
+/// null for any other write.
+fn accumulated(air: Air, rhs: Ref, slot: Air.Inst.Index) ?struct { term: Ref, neg: bool } {
+    const i = rhs.toIndex() orelse return null;
+    const tag = air.instructions.items(.tag)[@backingInt(i)];
+    const op = air.instructions.items(.data)[@backingInt(i)].bin_op;
+    return switch (tag) {
+        .fadd => if (isLoadOf(air, op.lhs, slot)) .{ .term = op.rhs, .neg = false } else if (isLoadOf(air, op.rhs, slot)) .{ .term = op.lhs, .neg = false } else null,
+        .fsub => if (isLoadOf(air, op.lhs, slot)) .{ .term = op.rhs, .neg = true } else null,
+        else => null, // else: not an accumulation (a reset, a select, a scale)
+    };
+}
+
+/// Whether `ref` is `load(slot)`.
+fn isLoadOf(air: Air, ref: Ref, slot: Air.Inst.Index) bool {
+    const i = ref.toIndex() orelse return false;
+    if (air.instructions.items(.tag)[@backingInt(i)] != .load) return false;
+    return air.instructions.items(.data)[@backingInt(i)].un_op == Ref.fromIndex(slot);
 }
 
 /// Call `call`'s argument `k`, or null past its length.

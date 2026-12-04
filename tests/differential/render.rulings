@@ -1,0 +1,3 @@
+# diff-render rulings: one line per differing expression pair the in-code rulings cannot settle,
+# `<fixture> <clause>: old `<old text>` new `<new text>``, both texts byte for byte
+# (tests/differential/render.zig). A line no pair uses fails (STALE).

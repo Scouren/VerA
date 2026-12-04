@@ -43,6 +43,10 @@
 //!   where a side stops the process (§4.2.4's zero divisor), every side
 //!   must stop there by the same signal, and the run goes on past the
 //!   point;
+//! - the fixtures are the suite's `.va`/`.vams` files and the generated
+//!   `gen:format<k>` (`codegen/format_gen.zig`: every §9.4.3 conversion a
+//!   literal `$swrite` format spells, by operand type and flags; its text
+//!   is not observed yet, see there);
 //! - the bsource stack (`codegen.examples.stack`) against `Air.interp`, and
 //!   the contract's hosts (`tests/host`) on the new devices of their
 //!   fixtures (build/rewrite.zig's `codegenHosts`).
@@ -66,6 +70,7 @@ const DynLib = @import("dynlib").DynLib;
 const options = @import("rewrite_options");
 const repo_env = @import("repo_env");
 const sides = @import("codegen/sides.zig");
+const format_gen = @import("codegen/format_gen.zig");
 const ulps = @import("codegen/ulps.zig");
 const settle = @import("settle.zig");
 
@@ -319,14 +324,18 @@ fn runAll() !void {
     const include = try std.fs.path.join(arena, &.{ repo_env.fixtureRoot(), "include" });
     for (try collect(arena, io)) |rel| {
         if (!sides.picked(rel, filter)) continue;
+        const gen = std.mem.startsWith(u8, rel, format_gen.prefix);
         tally.fixtures += 1;
         if (lower_listed.contains(rel)) {
             tally.lower_listed += 1;
             continue;
         }
-        const path = try std.fs.path.join(arena, &.{ repo_env.fixtureRoot(), rel });
-        const dirs = [_][]const u8{ std.fs.path.dirname(path).?, include };
-        const source = try Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(1 << 26));
+        const path = if (gen) rel else try std.fs.path.join(arena, &.{ repo_env.fixtureRoot(), rel });
+        const dirs = [_][]const u8{ if (gen) include else std.fs.path.dirname(path).?, include };
+        const source = if (gen)
+            try format_gen.source(arena, try std.fmt.parseInt(u32, rel[format_gen.prefix.len..], 10))
+        else
+            try Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(1 << 26));
         const old = (try sides.old(gpa, arena, path, source, &dirs)) orelse {
             tally.old_refused += 1;
             continue;
@@ -1137,6 +1146,7 @@ fn collect(arena: Allocator, io: Io) ![]const []const u8 {
         if (!std.mem.eql(u8, ext, ".va") and !std.mem.eql(u8, ext, ".vams")) continue;
         try list.append(arena, try arena.dupe(u8, entry.path));
     }
+    for (0..format_gen.count) |k| try list.append(arena, try arena.print("{s}{d}", .{ format_gen.prefix, k }));
     std.mem.sort([]const u8, list.items, {}, struct {
         fn lt(_: void, a: []const u8, b: []const u8) bool {
             return std.mem.order(u8, a, b) == .lt;

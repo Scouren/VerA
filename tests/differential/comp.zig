@@ -823,6 +823,8 @@ test "a checks-pass ruling holds only when the new side passes every check the o
     try std.testing.expect(checksPass(old, "a got=1 want=1 ok=1\nb got=2 want=2 ok=1\nc got=3 want=2 ok=0\n") != null);
     try std.testing.expect(checksPass(old, "a got=1 want=1 ok=1\n") != null);
     try std.testing.expect(checksPass("--- point 0 ---\n", "--- point 0 ---\n") != null);
+}
+
 /// `location_holds_ruling`'s check: `clause`'s code is reported by both
 /// sides, and the first source line quoted after the new side's first
 /// report of it (`NN | text`) holds `clause`'s backquoted text. Null when

@@ -403,11 +403,34 @@ fn block(s: *Sema, b: *Block, x: Inst.Block, src: Inst.Ref) Allocator.Error!void
     // E0531's primary is the statement's target, as the old driver put it.
     try s.setSrc(region, b.unit.file, targetOf(b.unit.vir, x.body) orelse src);
     try b.insts.append(s.arena, region);
-    try s.device.timepoints.append(s.gpa, region);
+    // A statement that assigns nothing has nothing a later iteration could
+    // read (the old `lowerTimepoint`): it is lowered, never judged (E0531).
+    if (assignsIn(s, inner.insts.items, 0)) try s.device.timepoints.append(s.gpa, region);
 }
 
-/// `block`'s statement lowering; true when this block's own
-/// `vera_timepoint` turned the region on.
+/// Whether `insts`, or a `block`, `loop` or `cond_br` body inside them,
+/// holds an `assign`.
+fn assignsIn(s: *const Sema, insts: []const Air.Inst.Index, depth: u32) bool {
+    assert(depth <= Air.nesting_max);
+    const extra = s.air.extra.items;
+    for (insts) |i| {
+        const data = s.air.instructions.items(.data)[@backingInt(i)];
+        switch (s.air.instructions.items(.tag)[@backingInt(i)]) {
+            .assign => return true,
+            .block, .loop => {
+                const len = extra[data.ty_pl.payload];
+                if (assignsIn(s, @ptrCast(extra[data.ty_pl.payload + 1 ..][0..len]), depth + 1)) return true;
+            },
+            .cond_br => {
+                const lens = extra[data.pl_op.payload..][0..2];
+                if (assignsIn(s, @ptrCast(extra[data.pl_op.payload + 2 ..][0 .. lens[0] + lens[1]]), depth + 1)) return true;
+            },
+            else => {}, // else: no body of its own
+        }
+    }
+    return false;
+}
+
 /// The assigned name of the first assignment in `body`, or null.
 fn targetOf(vir: *const Vir, stmts: Vir.Body) ?Inst.Ref {
     for (vir.body(stmts)) |i| switch (vir.instructions.items(.tag)[@backingInt(i)]) {
@@ -417,6 +440,8 @@ fn targetOf(vir: *const Vir, stmts: Vir.Body) ?Inst.Ref {
     return null;
 }
 
+/// `block`'s statement lowering; true when this block's own
+/// `vera_timepoint` turned the region on.
 fn blockBody(s: *Sema, b: *Block, x: Inst.Block, src: Inst.Ref) Allocator.Error!bool {
     if (x.flags.fork) {
         try s.fail(.E0512, b.unit.file, .none, "a `fork` block in an analog body", .{});

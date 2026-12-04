@@ -147,9 +147,23 @@ pub fn checkRedeclared(s: *Sema, unit: *const Unit, i: Inst.Index) Allocator.Err
 pub fn localParam(s: *Sema, unit: *Unit, i: Inst.Index) Allocator.Error!void {
     const vir = unit.vir;
     // A paramset's own parameter is already its card row (param.zig).
-    if (unit.binds.contains(decl.canonical(vir, i))) return;
+    const first = decl.canonical(vir, i);
+    if (unit.binds.contains(first)) return;
     const p = decl.payloadOf(vir, Inst.Param, i);
-    const c = (try decl.foldBody(s, unit, p.value)) orelse return;
+    // A block's own `parameter` is a card row after the module's (the old
+    // side's); a `localparam`, or one of an analog function, is a constant.
+    if (p.flags.kind == .parameter and !p.flags.local and s.inlining.items.len == 0 and s.gen_path.len == 0) {
+        const param = @import("param.zig");
+        const value: InternPool.Index = if (try decl.foldBody(s, unit, p.value)) |c| try decl.intern(s, c) else .undef;
+        const row = try param.addRow(s, unit, vir.string(p.name), p, param.declaredType(p), value, i.toRef());
+        try unit.binds.put(s.arena, first, .{ .param = row });
+        try param.checkRange(s, unit, i, p, value);
+        return;
+    }
+    // The fold sees an enclosing generate loop's genvar (`foldRef`).
+    const body = vir.body(p.value);
+    if (body.len == 0) return;
+    const c = (try decl.foldRef(s, unit, body[body.len - 1].toRef())) orelse return;
     const typed: @import("eval.zig").Const = switch (p.flags.storage) {
         .real, .realtime => .{ .real = c.asReal() },
         .integer, .time => .{ .int = c.asIntExact() orelse return },
@@ -219,7 +233,7 @@ pub fn initLocalArray(s: *Sema, b: *Block, v: Inst.Variable, a: ArrayBind) Alloc
     const expr = @import("expr.zig");
     var elems: std.ArrayList(Inst.Ref) = .empty;
     const init = vir.body(v.init);
-    if (init.len != 0) try flattenPattern(vir, init[init.len - 1].toRef(), &elems, s.arena, 0);
+    if (init.len != 0) try flattenPattern(s, b.unit, init[init.len - 1].toRef(), &elems, 0);
     // ponytail: a shape mismatch (the parser/elaborator's to refuse, not
     // Sema's) drops the initializer rather than mis-assigning.
     if (elems.items.len != a.slots.len) return;
@@ -238,11 +252,24 @@ pub fn initLocalArray(s: *Sema, b: *Block, v: Inst.Variable, a: ArrayBind) Alloc
 /// bound of each dimension is element 0), so `out[k]` is `arr.slots[k]`'s
 /// initializer. A non-pattern `r` is one leaf. Bounded like every other
 /// Vir walk here (`depth_max`-class recursion on input-controlled nesting).
-fn flattenPattern(vir: *const vams.Vir, r: Inst.Ref, out: *std.ArrayList(Inst.Ref), arena: Allocator, depth: u32) Allocator.Error!void {
+fn flattenPattern(s: *Sema, unit: *Unit, r: Inst.Ref, out: *std.ArrayList(Inst.Ref), depth: u32) Allocator.Error!void {
+    const vir = unit.vir;
     if (depth > 64) return;
-    const i = r.toIndex() orelse return out.append(arena, r);
-    if (vir.instructions.items(.tag)[@backingInt(i)] != .pattern) return out.append(arena, r);
-    for (vir.list(Inst.Ref, decl.payloadOf(vir, Inst.Refs, i))) |el| try flattenPattern(vir, el, out, arena, depth + 1);
+    const i = r.toIndex() orelse return out.append(s.arena, r);
+    switch (vir.instructions.items(.tag)[@backingInt(i)]) {
+        // A.8.1 inside a pattern `{a, b}` groups and `{n{...}}` replicates.
+        .pattern, .concat => for (vir.list(Inst.Ref, decl.payloadOf(vir, Inst.Refs, i))) |el| try flattenPattern(s, unit, el, out, depth + 1),
+        .pattern_repl, .replicate => {
+            const x = decl.payloadOf(vir, Inst.Bin, i);
+            const n = if (try decl.foldRef(s, unit, x.lhs)) |c| c.asIntExact() orelse 0 else 0;
+            const start = out.items.len;
+            try flattenPattern(s, unit, x.rhs, out, depth + 1);
+            const one = try s.arena.dupe(Inst.Ref, out.items[start..]);
+            out.shrinkRetainingCapacity(start);
+            for (0..@intCast(@max(n, 0))) |_| try out.appendSlice(s.arena, one);
+        },
+        else => try out.append(s.arena, r),
+    }
 }
 
 /// A held array's `'{...}` initializer as the flat `.aggregate`
@@ -255,7 +282,7 @@ pub fn arrayPatternInit(s: *Sema, unit: *Unit, init: vams.Vir.Body, want: usize)
     const body = vir.body(init);
     if (body.len == 0) return .undef;
     var refs: std.ArrayList(Inst.Ref) = .empty;
-    try flattenPattern(vir, body[body.len - 1].toRef(), &refs, s.arena, 0);
+    try flattenPattern(s, unit, body[body.len - 1].toRef(), &refs, 0);
     if (refs.items.len != want) return .undef;
     const elems = try s.arena.alloc(InternPool.Index, refs.items.len);
     for (refs.items, elems) |r, *e| e.* = if (try decl.foldRef(s, unit, r)) |c| try decl.intern(s, c) else .undef;

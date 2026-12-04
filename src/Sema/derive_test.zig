@@ -103,16 +103,27 @@ test "T38: an array parameter's dependent element re-derives, same as a scalar's
 test "T38 regression: a §3.6.3.2 pattern hole in a parameter array does not crash array()" {
     // `pattern_empty_element_rejected.va`'s own shape: a hole has no value
     // for a parameter (A.8.1 derives none; only a bus nodeset reads one).
-    // The old `src/analog` pipeline's shape.zig raises E0894 for this; the
-    // new Sema pipeline under test here does not yet (a separate, pre-
-    // existing gap — not this fix's concern). What matters here: AstGen
-    // lowers the hole `.none`, and `array()` must leave that row at its
-    // folded default rather than index through a missing instruction.
-    try std.testing.expect(!try hasDerive(
+    // The old `src/analog` pipeline's shape.zig raises E0894 for this, and
+    // since C16 so does Sema (param.zig `declareArray`); what this guards
+    // stays: AstGen lowers the hole `.none`, and the analysis reports the
+    // code rather than index through a missing instruction.
+    const gpa = std.testing.allocator;
+    const src: [:0]const u8 = prelude ++
         \\module m(p, n);
         \\  inout p, n; electrical p, n;
         \\  parameter real a[0:2] = '{1.0, , 3.0};
         \\  analog I(p, n) <+ a[1] * V(p, n);
         \\endmodule
-    , "a[1]"));
+    ;
+    var ast = try vams.Ast.parse(gpa, src, .{});
+    defer ast.deinit(gpa);
+    var vir = try vams.AstGen.generate(gpa, &ast, .{});
+    defer vir.deinit(gpa);
+    var zcu: Zcu = try .init(gpa);
+    defer zcu.deinit();
+    _ = try zcu.addFile("test.va", vir, 0);
+    try Sema.elaborate(&zcu, .{ .roots = .first });
+    var analysis = try Sema.analyze(&zcu);
+    defer if (analysis) |*an| an.deinit(gpa);
+    try std.testing.expectEqualSlices(Diag.Code, &.{.E0894}, zcu.failed.items(.code));
 }

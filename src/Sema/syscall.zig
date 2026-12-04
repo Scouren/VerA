@@ -101,10 +101,8 @@ pub fn lower(s: *Sema, b: *Block, c: Inst.SysCall, src: Inst.Ref) Allocator.Erro
             return expr.poison;
         },
         .query, .convert, .random, .file_func => {
-            if (tag == .potential or tag == .flow) {
-                try s.fail(.E0512, b.unit.file, src, "`{s}` is not lowered by Sema yet", .{name});
-                return expr.poison;
-            }
+            // §4.4 the generic access functions.
+            if (tag == .potential or tag == .flow) return @import("access.zig").access(s, b, name, args, src);
             if (tag == .@"$port_connected") return portConnected(s, b, args, src);
             // §3.4.7 the root reads an aliased system parameter's card row,
             // and a child composes its own value with it (§9.18 Table 9-29).

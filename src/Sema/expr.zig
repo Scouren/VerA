@@ -182,7 +182,12 @@ fn inst(s: *Sema, b: *Block, i: Inst.Index) Allocator.Error!Value {
             try s.fail(.E0314, b.unit.file, src, "`{s}` is not declared here", .{vir.string(data.str_tok.start)});
             break :blk poison;
         },
-        .slice, .slice_up, .slice_down, .pattern, .pattern_repl, .port_branch, .event_or, .posedge, .negedge, .driver_update, .step_event, .range, .pulse_limits => refuse(s, b, src, @tagName(tag)),
+        // A.8.1 an assignment pattern stands only where an array is expected.
+        .pattern, .pattern_repl => blk: {
+            try s.fail(.E0509, b.unit.file, src, "", .{});
+            break :blk poison;
+        },
+        .slice, .slice_up, .slice_down, .port_branch, .event_or, .posedge, .negedge, .driver_update, .step_event, .range, .pulse_limits => refuse(s, b, src, @tagName(tag)),
         .paramset_output => @import("simprobe.zig").dotted(s, b, vir.string(data.str_tok.start), src),
         .module, .nature, .discipline, .paramset, .primitive, .connectrules, .config, .port, .io, .net, .variable, .param, .aliasparam, .genvar, .event, .branch, .instance, .assign, .defparam, .analog, .analog_initial, .initial, .always, .function, .gen_for, .gen_if, .gen_case, .gen_block, .specify, .path, .timing_check, .pulse_style, .timing_event, .ps_override, .connect_resolve, .connect_insert, .block, .condbr, .case, .loop, .repeat, .wait, .delay, .event_wait, .store, .store_nb, .contrib, .proc_assign, .force, .store_timed, .store_nb_timed, .contrib_indirect, .deassign, .release, .trigger, .disable, .ret, .brk, .cont, .delay_ctl, .event_ctl, .repeat_ctl => unreachable, // AstGen: an operand is an expression
     };
@@ -275,7 +280,7 @@ fn bindValue(s: *Sema, b: *Block, bind: Sema.Bind, src: Inst.Ref) Allocator.Erro
             },
         },
         .array => refuse(s, b, src, "a whole array read as a value"),
-        .node, .vector, .branch, .port => {
+        .node, .vector, .branch, .branches, .port => {
             try s.fail(.E0315, b.unit.file, src, "a net or branch is not a value; read it through an access function", .{});
             return poison;
         },
@@ -368,7 +373,7 @@ fn binaryOf(s: *Sema, b: *Block, tag: Inst.Tag, lx: Value, ly: Value, bin: Inst.
     if (x.ty == .string or y.ty == .string) {
         switch (tag) {
             .bit_and, .bit_or, .bit_xor, .bit_xnor, .shl, .shr, .ashl, .ashr => try s.fail(.E0322, file, src, "got a string and {t}", .{if (x.ty == .string) y.ty else x.ty}),
-            else => try s.fail(.E0321, file, src, "a string is not a number; §3.3 Table 3-3 gives it no arithmetic", .{}),
+            else => try s.fail(.E0321, file, src, "a string is not a number; §3.3 Table 3-3 gives it no arithmetic", .{}), // else: every other operator is arithmetic, which Table 3-3 refuses a string
         }
         return poison;
     }
@@ -544,11 +549,24 @@ fn callExpr(s: *Sema, b: *Block, c: Inst.Call, src: Inst.Ref) Allocator.Error!Va
         .str_ref => {
             const name = vir.string(vir.instructions.items(.data)[@backingInt(callee)].str_tok.start);
             if (try access.accessOf(s, b, name)) |_| return access.access(s, b, name, vir.list(Inst.Ref, c.args), src);
+            // A nature's access name that no discipline binds (`Q` of Charge).
+            if (s.nature_access.contains(name)) {
+                try s.fail(.E0501, b.unit.file, src, "`{s}`", .{name});
+                return poison;
+            }
             return refuse(s, b, src, name);
         },
         .decl_ref => {
             const f = decl.canonical(vir, vir.instructions.items(.data)[@backingInt(callee)].decl_tok.decl);
-            if (vir.instructions.items(.tag)[@backingInt(f)] != .function) return refuse(s, b, src, "a call of a name that is no function");
+            if (vir.instructions.items(.tag)[@backingInt(f)] != .function) {
+                // §5.5.1 a module name hides the access function of its spelling.
+                const fname = vir.string(decl.nameOf(vir, f));
+                if (try access.accessOf(s, b, fname)) |g| {
+                    try s.failRule(.{ .help = if (g == .potential) "use the generic spelling, `potential(...)`" else "use the generic spelling, `flow(...)`" }, .E0501, b.unit.file, src, "`{s}` is not an access function here: this module declares `{s}`, which hides it (§5.5.1)", .{ fname, fname });
+                    return poison;
+                }
+                return refuse(s, b, src, "a call of a name that is no function");
+            }
             return @import("func.zig").call(s, b, f, &.{}, vir.list(Inst.Ref, c.args), src);
         },
         else => return refuse(s, b, src, "a call"),

@@ -225,17 +225,40 @@ pub const Env = struct {
     /// The value of a body as an interned constant: a §3.4.4 assignment
     /// pattern `'{...}` is an untyped aggregate of its elements' values, any
     /// other value as `intern`s, `undef` when it does not fold.
+    /// Appends `r`'s values, row-major: a pattern's elements (nested), a
+    /// replication's inner pattern its folded count of times; a value
+    /// that does not fold, or a count that does not, is `.undef`.
+    fn flattenPattern(env: *Env, r: Inst.Ref, out: *std.ArrayList(InternPool.Index), depth: u32) Allocator.Error!void {
+        const i = r.toIndex() orelse return out.append(env.arena, if (try env.ref(r)) |c| try env.intern(c) else .undef);
+        if (depth > 64) return out.append(env.arena, .undef);
+        switch (env.vir.instructions.items(.tag)[@backingInt(i)]) {
+            // Inside a pattern `{a, b}` groups and `{n{...}}` replicates (A.8.1).
+            .pattern, .concat => for (env.vir.list(Inst.Ref, env.payload(Inst.Refs, i))) |el| try env.flattenPattern(el, out, depth + 1),
+            .pattern_repl, .replicate => {
+                const x = env.payload(Inst.Bin, i);
+                const n = if (try env.ref(x.lhs)) |c| c.asIntExact() orelse 0 else 0;
+                const start = out.items.len;
+                try env.flattenPattern(x.rhs, out, depth + 1);
+                const one = try env.arena.dupe(InternPool.Index, out.items[start..]);
+                out.shrinkRetainingCapacity(start);
+                for (0..@intCast(@max(n, 0))) |_| try out.appendSlice(env.arena, one);
+            },
+            else => try out.append(env.arena, if (try env.ref(r)) |c| try env.intern(c) else .undef),
+        }
+    }
+
     pub fn bodyValue(env: *Env, b: Vir.Body) Allocator.Error!InternPool.Index {
         const insts = env.vir.body(b);
         if (insts.len == 0) return .undef;
         const last = insts[insts.len - 1];
-        if (env.vir.instructions.items(.tag)[@backingInt(last)] != .pattern) {
+        const tag = env.vir.instructions.items(.tag)[@backingInt(last)];
+        if (tag != .pattern and tag != .pattern_repl) {
             return if (try env.body(b)) |c| env.intern(c) else .undef;
         }
-        const refs = env.vir.list(Inst.Ref, env.payload(Inst.Refs, last));
-        const elems = try env.arena.alloc(InternPool.Index, refs.len);
-        for (refs, elems) |r, *e| e.* = if (try env.ref(r)) |c| try env.intern(c) else .undef;
-        const out = try env.ip.get(env.gpa, .{ .aggregate = .{ .ty = .none, .elems = elems } });
+        // A.8.1 nested and replicated patterns, flattened row-major.
+        var elems: std.ArrayList(InternPool.Index) = .empty;
+        try env.flattenPattern(last.toRef(), &elems, 0);
+        const out = try env.ip.get(env.gpa, .{ .aggregate = .{ .ty = .none, .elems = elems.items } });
         assert(out != .none);
         return out;
     }

@@ -2,4 +2,3 @@
 # old one (`zig build diff-codegen`, tests/differential/codegen.zig). One line
 # each: the fixture path under tests/conformance/tests, then why. A listed
 # fixture that agrees fails the run until its line goes.
-verilog-a/ch04_expressions/function_string_output_starts_empty.va drivers D2: the display sites differ in number: only the old has site 3 (say.zig `plan`/`format` records no `%s` of a string variable; the old device folds them to "label=x spare=[] blank=[]")

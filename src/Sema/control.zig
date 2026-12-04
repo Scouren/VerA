@@ -14,6 +14,7 @@
 //! - `pub fn br(s: *Sema, b: *Block, target: Air.Inst.Index, operand: Air.Inst.Ref) Allocator.Error!void`
 //! - `pub fn ifElse(s: *Sema, b: *Block, cond: Air.Inst.Ref, then_b: *Block, else_b: *Block) Allocator.Error!void`
 //! - `pub fn assignTo(s: *Sema, b: *Block, lhs_ref: Inst.Ref, v: Sema.Value, src: Inst.Ref) Allocator.Error!void`
+//! - `pub fn noteString(s: *Sema, b: *const Block, alloc: Air.Inst.Index, r: Air.Inst.Ref) Allocator.Error!void`, `pub fn stringValue(s: *const Sema, b: *const Block, r: Air.Inst.Ref) ?Air.Inst.Ref`, `pub fn knownString(s: *const Sema, b: *const Block, alloc: Air.Inst.Index) ?Air.Inst.Ref`
 //! - `pub fn operands(a: Allocator, vir: *const Vir, i: Inst.Index, out: *std.AutoHashMapUnmanaged(Inst.Index, void)) Allocator.Error!void`
 //! - `pub fn eventArgs(s: *Sema, unit: *Sema.Unit, tag: vams.SysFn.Tag, args: []const Inst.Ref, src: Inst.Ref) Allocator.Error!bool`
 
@@ -64,6 +65,54 @@ pub fn body(s: *Sema, b: *Block, vb: Vir.Body) Allocator.Error!void {
         }
         try stmt(s, b, i, tag);
     }
+}
+
+/// Records string slot `alloc`'s value `r`, just assigned in `b`: a known
+/// constant when it is an interned string and `b` runs unconditionally
+/// (§9.4.3 `knownString`), else none.
+pub fn noteString(s: *Sema, b: *const Block, alloc: Air.Inst.Index, r: Air.Inst.Ref) Allocator.Error!void {
+    const known = (if (b.conditional == 0) stringValue(s, b, r) else null) orelse {
+        _ = s.str_consts.remove(alloc);
+        return;
+    };
+    try s.str_consts.put(s.arena, alloc, .{ .ref = known, .at = @intCast(s.air.instructions.len), .initial = b.analog_initial });
+}
+
+/// String value `r`'s constant when it is one: an interned string, or a
+/// `load` of a string slot whose value is known (`knownString`). Only a
+/// print reads it so (§9.4.3, syscall.zig): an operator keeps §3.3's
+/// variable, which a string literal's §2.7 integer is not.
+pub fn stringValue(s: *const Sema, b: *const Block, r: Air.Inst.Ref) ?Air.Inst.Ref {
+    if (expr.constOf(s, r)) |c| return if (c == .str) r else null;
+    const i = r.toIndex() orelse return null;
+    if (s.air.instructions.items(.tag)[@backingInt(i)] != .load) return null;
+    const slot = s.air.instructions.items(.data)[@backingInt(i)].un_op.toIndex() orelse return null;
+    return knownString(s, b, slot);
+}
+
+/// String slot `alloc`'s value at a read in `b`, when it is a known
+/// constant: `b` runs unconditionally (not in an `if`, loop or event,
+/// where an earlier pass or path may have written another), in the same
+/// kind of block as the write, and nothing assigned the slot since.
+pub fn knownString(s: *const Sema, b: *const Block, alloc: Air.Inst.Index) ?Air.Inst.Ref {
+    if (b.conditional != 0) return null;
+    const c = s.str_consts.get(alloc) orelse return null;
+    if (c.initial != b.analog_initial) return null;
+    const tags = s.air.instructions.items(.tag);
+    const datas = s.air.instructions.items(.data);
+    assert(c.at <= tags.len);
+    // ponytail: a scan per read of a known string; a write index per slot if a design reads thousands.
+    for (tags[c.at..], datas[c.at..]) |t, d| switch (t) {
+        .assign => if (d.bin_op.lhs == Air.Inst.Ref.fromIndex(alloc)) return null,
+        .call => {
+            // `Call` is the callee then the argument count, then the arguments.
+            const n = s.air.extra.items[d.ty_pl.payload + 1];
+            const args: []const Air.Inst.Ref = @ptrCast(s.air.extra.items[d.ty_pl.payload + 2 ..][0..n]);
+            if (std.mem.findScalar(Air.Inst.Ref, args, .fromIndex(alloc)) != null) return null;
+        },
+        else => {}, // else: no other instruction writes a slot
+    };
+    return c.ref;
 }
 
 /// Appends `br` out of `target` with `operand` (`.none` for none).
@@ -160,6 +209,7 @@ pub fn assignTo(s: *Sema, b: *Block, lhs_ref: Inst.Ref, v: Sema.Value, src: Inst
     if (op.isStatic(s, r, 0)) try s.static_slots.put(s.arena, bind.slot.alloc, {}) else _ = s.static_slots.remove(bind.slot.alloc);
     if (b.conditional == 0) try s.slot_consts.put(s.arena, bind.slot.alloc, r) else _ = s.slot_consts.remove(bind.slot.alloc);
     _ = try s.addInst(b, .{ .tag = .assign, .data = .{ .bin_op = .{ .lhs = .fromIndex(bind.slot.alloc), .rhs = r } } });
+    if (bind.slot.ty == .string) try noteString(s, b, bind.slot.alloc, r);
     // §7.3.6.1 "an event occurs whenever a value is assigned": one more
     // on the variable's counter (the old `countAssign`).
     if (b.unit.counted.get(first)) |c| {

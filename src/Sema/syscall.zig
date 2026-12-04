@@ -26,6 +26,7 @@ const expr = @import("expr.zig");
 const decl = @import("decl.zig");
 const sign = @import("sign.zig");
 const mfactor = @import("mfactor.zig");
+const control = @import("control.zig");
 const Vir = vams.Vir;
 const Inst = Vir.Inst;
 const SysFn = vams.SysFn;
@@ -265,6 +266,10 @@ pub fn task(s: *Sema, b: *Block, c: Inst.SysCall, src: Inst.Ref) Allocator.Error
     var late = false;
     for (args, pre) |a, *p| {
         p.* = if (a == .none or at_end or readsFlow(s, b.unit, a, 0)) null else try expr.lower(s, b, a);
+        // §9.4.3 a string operand whose value is a known constant prints it.
+        if (p.*) |*v| if (v.ty == .string) if (control.stringValue(s, b, v.ref)) |known| {
+            v.ref = known;
+        };
         late = late or (p.* == null and a != .none);
     }
     // §6.6.1 an unrolled body's genvars are unbound by the end.
@@ -724,7 +729,6 @@ fn userTask(s: *Sema, b: *Block, name: []const u8, args: []const Inst.Ref, src: 
     try @import("vpi.zig").call(s, b, src, true);
     const vir = b.unit.vir;
     const discrete = @import("discrete.zig");
-    const control = @import("control.zig");
     for (args, 0..) |a, j| {
         const ai = a.toIndex() orelse continue;
         if (vir.instructions.items(.tag)[@backingInt(ai)] != .decl_ref) continue;

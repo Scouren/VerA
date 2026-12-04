@@ -104,7 +104,7 @@ pub fn contribute(s: *Sema, b: *Block, x: Inst.Bin, src: Inst.Ref) Allocator.Err
     // another instance's branch, through a hierarchical name.
     if (hier_name and t.branch != .unnamed) if (s.contrib_rows.get(.{ .access = if (t.access == .potential) .flow else .potential, .branch = t.branch, .hi = t.hi, .lo = t.lo })) |opp|
         if (s.device.contributions.items(.instance)[@backingInt(opp)] != decl.rowInstance(b.unit.instance))
-            return s.fail(.E0439, file, x.lhs, "hierarchical contribution changes the branch into a switch branch", .{});
+            return s.fail(.E0439, file, x.lhs, "", .{});
     const row = try rowOf(s, b, t, x.lhs);
     try discardOpposite(s, b, t);
     // §6.3.6 every flow contribution is already scaled by $mfactor, and

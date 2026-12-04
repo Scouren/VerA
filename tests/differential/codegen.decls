@@ -66,3 +66,6 @@ noise_gens new-only keep: as noisePsd
 systf_calls new-only keep: §12.32 the systf table a host binds; the old device declares none (3)
 nextBreakpoint new-only P13b: read and rule (event_timer_enable)
 *__sec old-only P13b: a §4.5.11/§4.5.12 filter's cascade coefficients a small-signal host reads (per-module names)
+deriv_reads value P13c: old over-declares (24, 9 of them the spice/ stubs) or new declares more (191); no lane the new core reads is undeclared: the Jacobians agree bit for bit (crossed: annex_d electrical_definitions)
+jac_pattern value P13c: old over-declares structurally zero partials (14, ch04 comparisons); new declares more on idt_no_ic_dc_feedback
+q_site_pattern value P13b: digital_value_has_zero_derivative, 1 site old, 2 new

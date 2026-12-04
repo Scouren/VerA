@@ -63,7 +63,7 @@ pub fn cellsOf(s: *Sema, b: *Block, r: Inst.Ref, src: Inst.Ref) Allocator.Error!
             const part: [2]i64 = if (tag == .slice) .{ f1, f2 } else @import("net.zig").indexedRange(d, f1, f2, tag == .slice_down);
             for (part, [_]Inst.Ref{ x.b, x.c }) |k, at| if (k < @min(d[0], d[1]) or k > @max(d[0], d[1])) {
                 // At the bound that left the range (a `+:`/`-:` width: the slice).
-                try s.fail(.E0310, b.unit.file, if (tag == .slice) at else src, "index {d} is outside `{s}[{d}:{d}]`", .{ k, whole.name, d[0], d[1] });
+                try s.fail(.E0310, b.unit.file, if (tag == .slice and at.toIndex() != null) at else src, "index {d} is outside `{s}[{d}:{d}]`", .{ k, whole.name, d[0], d[1] });
                 return null;
             };
             const off: u32 = @intCast(if (d[0] >= d[1]) d[0] - part[0] else part[0] - d[0]);
@@ -197,7 +197,7 @@ fn valuesOf(s: *Sema, b: *Block, rhs: Inst.Ref, want: Cells, src: Inst.Ref) Allo
             return null;
         }
         if (from.count != want.count) {
-            try s.fail(.E0429, b.unit.file, src, "dimension 0 of array `{s}` holds {d} elements and `{s}` holds {d}", .{ want.name, want.count, from.name, from.count });
+            try s.failRule(.{ .note = "§5.7 counts elements, not indices: `A[10:1] = B[0:9]` is legal" }, .E0429, b.unit.file, src, "dimension 0 of array `{s}` holds {d} elements and `{s}` holds {d}", .{ want.name, want.count, from.name, from.count });
             return null;
         }
         const out = try s.arena.alloc(Ref, from.count);
@@ -219,7 +219,7 @@ fn valuesOf(s: *Sema, b: *Block, rhs: Inst.Ref, want: Cells, src: Inst.Ref) Allo
 }
 
 fn refuseScalar(s: *Sema, b: *Block, want: Cells, src: Inst.Ref) Allocator.Error!?[]const Ref {
-    try s.fail(.E0429, b.unit.file, src, "`{s}` is an unpacked array and the right-hand side is not", .{want.name});
+    try s.failRule(.{ .help = "assign an unpacked array, a slice of one or an assignment pattern `'{ ... }`" }, .E0429, b.unit.file, src, "`{s}` is an unpacked array and the right-hand side is not", .{want.name});
     return null;
 }
 
@@ -247,7 +247,7 @@ fn flatten(s: *Sema, b: *Block, r: Inst.Ref, ty: Sema.Ty, out: *std.ArrayList(Re
             const x = decl.payloadOf(vir, Inst.Bin, i);
             const n = if (try decl.foldRef(s, b.unit, x.lhs)) |c| c.asIntExact() else null;
             if (n == null or n.? < 0) {
-                try s.fail(.E0223, b.unit.file, src, "", .{});
+                try s.fail(.E0223, b.unit.file, x.lhs, "", .{});
                 return false;
             }
             const start = out.items.len;

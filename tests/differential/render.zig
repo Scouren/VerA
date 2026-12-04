@@ -24,6 +24,7 @@ const sema = @import("sema");
 const std_sim = @import("std_sim");
 const options = @import("repo_env");
 const Ast = vams.Ast;
+const clause = @import("clause.zig");
 
 /// Differences printed per fixture.
 const examples_max = 3;
@@ -40,7 +41,7 @@ test "vpiDecompile: vams.render == old decompile on every fixture expression" {
 const Tally = struct { fixtures: u32 = 0, skipped: u32 = 0, pairs: u64 = 0, ruled: u32 = 0, by_file: u32 = 0, differ: u32 = 0, xfailed: u32 = 0, failed: u32 = 0 };
 
 /// One `render.rulings` line: a differing pair's two texts, byte for byte.
-const Rule = struct { line: u32, old: []const u8, new: []const u8, used: bool = false };
+const Rule = struct { line: u32, clause: []const u8, old: []const u8, new: []const u8, used: bool = false };
 
 /// `render.rulings` by fixture: `<fixture> <clause>: old `<old>` new `<new>``,
 /// `#` comments and blank lines skipped.
@@ -57,7 +58,7 @@ fn readRulings(arena: std.mem.Allocator, text: []const u8) !std.StringArrayHashM
         if (m < o or line[line.len - 1] != '`') return error.RulingMalformed;
         const gop = try map.getOrPut(arena, line[0..sp]);
         if (!gop.found_existing) gop.value_ptr.* = .empty;
-        try gop.value_ptr.append(arena, .{ .line = n, .old = line[o + ": old `".len .. m], .new = line[m + "` new `".len .. line.len - 1] });
+        try gop.value_ptr.append(arena, .{ .line = n, .clause = line[sp + 1 .. o + 1], .old = line[o + ": old `".len .. m], .new = line[m + "` new `".len .. line.len - 1] });
     }
     return map;
 }
@@ -93,6 +94,14 @@ fn runAll() !void {
     }
     const rulings_path = try std.fs.path.join(arena, &.{ options.repoRoot(), "tests/differential/render.rulings" });
     var rulings = try readRulings(arena, try Io.Dir.cwd().readFileAlloc(io, rulings_path, arena, .limited(1 << 20)));
+    // A ruling's clause must be one its fixture cites (`clause.uncited`).
+    for (rulings.keys(), rulings.values()) |rel, l| {
+        const fx = try Io.Dir.cwd().readFileAlloc(io, try std.fs.path.join(arena, &.{ options.fixtureRoot(), rel }), arena, .limited(1 << 26));
+        for (l.items) |r| if (clause.uncited(r.clause, fx)) |c| {
+            std.debug.print("RULING render.rulings:{d} {s} cites {s}, which the fixture's //! lrm and //! inherited lines do not\n", .{ r.line, rel, c });
+            return error.RulingCitesAnotherClause;
+        };
+    }
     var out: Io.Writer.Allocating = .init(arena);
     var tally: Tally = .{};
     var seen: std.StringHashMapUnmanaged(void) = .empty;

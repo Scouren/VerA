@@ -84,7 +84,8 @@ pub const Lowered = struct {
     /// (T3, research/dlower.md §2: `Builder.setSite`, Zig's `dbg_stmt`
     /// mirror): the statement's main token by default, an argument's for
     /// the system tasks the blame table names. Kept off `Program`, like
-    /// DWARF off `.text`.
+    /// DWARF off `.text`. Past the `insts.len` instruction rows, the
+    /// argument tail (`Program.Dynamic.sites`).
     pc_sites: []const u32 = &.{},
     names: []const Named = &.{},
     /// The root instance's ports, in its list of ports' order (`Port`).
@@ -355,6 +356,10 @@ pub const Lower = struct {
     tchk_relaxed: std.ArrayList(u32) = .empty,
     /// §18.1 a dump task was lowered: the catalog is written at the end.
     dumps: bool = false,
+    /// §18.3.1 the literal file names `$dumpports` calls gave so far, each with
+    /// the call that gave it: the `Program.scopes` row it runs in and its Vir
+    /// instruction. ponytail: a linear scan, a design holds a handful of calls.
+    dumpports_files: std.ArrayList(DumpportsFile) = .empty,
     /// §17.2.10 an `$sdf_annotate` was lowered: the scope table is written
     /// at the end.
     sdf: bool = false,
@@ -408,6 +413,9 @@ pub const Lower = struct {
     /// An implicit net's key: the instance frame it is declared in and its
     /// name (a `Vir.String` of that instance's file).
     pub const Implicit = struct { frame: u32, name: Vir.String };
+
+    /// A row of `dumpports_files`.
+    pub const DumpportsFile = struct { name: []const u8, scope: u32, call: Inst.Index };
 
     /// Records `why` and fails.
     pub fn refuse(l: *Lower, comptime why: []const u8) error{Unsupported} {
@@ -703,7 +711,7 @@ pub fn lower(arena: Allocator, zcu: *Zcu, options: Options, why: *Why) Error!Low
         .program = program,
         .check_sites = l.check_sites.items,
         .tchk_relaxed = l.tchk_relaxed.items,
-        .pc_sites = l.b.pc_sites.items,
+        .pc_sites = try std.mem.concat(l.a, u32, &.{ l.b.pc_sites.items, l.b.arg_sites.items }),
         .names = named,
         .ports = root_ports,
         .top_at = top.topAt(&l),

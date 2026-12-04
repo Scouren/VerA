@@ -1140,6 +1140,201 @@ test "§18.3.1 a $dumpports scope named twice is rejected (dumpports_duplicate_s
     try std.testing.expect(std.mem.indexOf(u8, why.text, "unique") != null);
 }
 
+/// `src` run straight through (the oracle, never saved) and run again one
+/// event tick at a time, saved, checked against `snapshot.bound` and
+/// loaded after every tick: the two transcripts must be equal.
+fn snapshotRun(src: []const u8) !void {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    errdefer std.debug.print("snapshotRun failed on:\n{s}\n", .{src});
+    const lowered = try lowerSource1364(a, src);
+    const p = &lowered.program;
+    const cap = try std_sim.snapshot.bound(std.testing.allocator, p);
+    var want: std.Io.Writer.Allocating = .init(a);
+    var straight: std_sim.State = try .init(a, p, &want.writer);
+    try std_sim.Interp.run(&straight);
+    var got: std.Io.Writer.Allocating = .init(a);
+    var s: std_sim.State = try .init(a, p, &got.writer);
+    var bytes: std.Io.Writer.Allocating = .init(a);
+    var ticks: u32 = 0;
+    while (s.scheduler.peekTime()) |k| : (ticks += 1) {
+        try std.testing.expect(ticks < 10_000);
+        _ = try std_sim.Interp.runUntil(&s, k);
+        if (s.scheduler.phase == .stopped) break;
+        bytes.clearRetainingCapacity();
+        try std_sim.snapshot.save(&s, &bytes.writer);
+        try std.testing.expect(bytes.written().len <= cap);
+        s = try std_sim.snapshot.load(a, p, &got.writer, bytes.written());
+    }
+    try std.testing.expect(ticks > 1);
+    try std.testing.expectEqualStrings(want.written(), got.written());
+}
+
+test "std_sim.snapshot: a run saved and loaded at every tick prints what the run straight through prints, each boundary within bound" {
+    // Oracle: the same program run straight through (L15b, DG-D). One
+    // source per family of `State` fields.
+    // scheduler, susps, terms, rows
+    try snapshotRun(
+        \\module top; reg clk; reg [3:0] q, d;
+        \\  initial begin clk = 0; d = 3; q = 0; end
+        \\  always #5 clk = ~clk;
+        \\  always @(posedge clk) begin q <= d; d <= d + 1; $display("%0t q=%0d", $time, q); end
+        \\  initial #47 $finish;
+        \\endmodule
+    );
+    // monitor, time_format
+    try snapshotRun(
+        \\`timescale 1ns/1ps
+        \\module top; reg [3:0] q;
+        \\  initial begin $timeformat(-9, 2, " ns", 10); $monitor("%t q=%0d", $realtime, q); q = 0; #3 q = 1; #4 q = 2; end
+        \\endmodule
+    );
+    // random_seed
+    try snapshotRun(
+        \\module top; integer seed, r;
+        \\  initial begin seed = 7; r = $random(seed); $display("%0d", r); #1 r = $random(seed); $display("%0d", r); end
+        \\endmodule
+    );
+    // counters
+    try snapshotRun(
+        \\module top; reg clk;
+        \\  initial begin clk = 0; forever #2 clk = ~clk; end
+        \\  initial begin repeat (3) @(posedge clk); $display("third at %0t", $time); $finish; end
+        \\endmodule
+    );
+    // holds (intra-assignment delays)
+    try snapshotRun(
+        \\module top; reg a, b, q, d;
+        \\  initial begin b = 1; d = 1; q <= #2 d; a = #1 b; $display("%0t a=%b", $time, a); #3 $display("%0t q=%b", $time, q); end
+        \\endmodule
+    );
+    // joins
+    try snapshotRun(
+        \\module top;
+        \\  initial begin fork #3 $display("a %0t", $time); #1 $display("b %0t", $time); join $display("joined %0t", $time); end
+        \\endmodule
+    );
+    // acts, resident
+    try snapshotRun(
+        \\module top;
+        \\  task automatic down(input integer n); begin #1 $display("n=%0d at %0t", n, $time); if (n > 0) down(n - 1); end endtask
+        \\  initial down(3);
+        \\endmodule
+    );
+    // holds_by_slot
+    try snapshotRun(
+        \\module top; reg r;
+        \\  initial begin r = 0; #1 force r = 1; #1 r = 0; $display("%0t r=%b", $time, r); #1 release r; r = 0; #1 $display("%0t r=%b", $time, r); end
+        \\endmodule
+    );
+    // queues
+    try snapshotRun(
+        \\module top; integer st, job, info;
+        \\  initial begin
+        \\    $q_initialize(1, 1, 4, st);
+        \\    $q_add(1, 5, 6, st);
+        \\    #1 $q_remove(1, job, info, st);
+        \\    $display("%0d %0d %0d", job, info, st);
+        \\  end
+        \\endmodule
+    );
+    // capacitive, decay_event
+    try snapshotRun(
+        \\module top; reg en, d; trireg (small) #(0, 0, 5) t;
+        \\  bufif1 g(t, d, en);
+        \\  initial begin en = 1; d = 1; #1 en = 0; #2 $display("%0t t=%b", $time, t); #6 $display("%0t t=%b", $time, t); end
+        \\endmodule
+    );
+    // drv_trans
+    try snapshotRun(
+        \\module top; reg a; wire #(2, 3) w = a;
+        \\  initial begin a = 0; #4 a = 1; #1 $display("%0t w=%b", $time, w); #3 $display("%0t w=%b", $time, w); end
+        \\endmodule
+    );
+}
+
+test "W1153: arguments left over blame the first leftover, a format short of arguments blames the format" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const src =
+        \\module top;
+        \\  reg [8*8:1] s;
+        \\  reg [8*5:1] fmt;
+        \\  initial begin
+        \\    fmt = "%0d";
+        \\    $sformat(s, fmt, 1, 22);
+        \\    fmt = "%h+%h";
+        \\    $sformat(s, fmt, 4'hc);
+        \\  end
+        \\endmodule
+    ;
+    const lowered = try lowerSource1364(a, src);
+    var out: std.Io.Writer.Allocating = .init(a);
+    var st: std_sim.State = try .init(a, &lowered.program, &out.writer);
+    try std_sim.Interp.run(&st);
+    try std.testing.expectEqual(@as(usize, 2), st.diags.items.len);
+    try std.testing.expectEqual(@as(u32, @intCast(std.mem.indexOf(u8, src, "22").?)), lowered.pc_sites[st.diags.items[0].at]);
+    try std.testing.expectEqual(@as(u32, @intCast(std.mem.indexOf(u8, src, "fmt, 4'hc").?)), lowered.pc_sites[st.diags.items[1].at]);
+}
+
+test "§3.8: an attribute value naming a variable is rejected at the value on a process, a declaration and an instance" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const rows = [_][]const u8{
+        "module m; integer N; (* a = N *) initial $display(N); endmodule",
+        "module m; integer N; (* a = N *) always @(N) ; endmodule",
+        "module m; integer N; (* a = N *) reg r; endmodule",
+        "module c; endmodule module m; integer N; (* a = N *) c u(); endmodule",
+    };
+    for (rows) |src| {
+        const why = try rejection1364(a, src);
+        try std.testing.expectEqualStrings("§3.8: an attribute value must be a constant expression", why.text);
+        try std.testing.expectEqual(@as(u32, @intCast(std.mem.indexOf(u8, src, "= N *)").? + 2)), why.at);
+    }
+    _ = try lowerSource1364(a, "module m; parameter P = 1; (* a = P + 1 *) initial $finish; endmodule");
+    _ = try lowerSource1364(a, "module m; (* a = nowhere *) initial $finish; endmodule");
+}
+
+test "§18.3.1: a literal file_pathname given to two $dumpports calls is rejected at the second, before the run" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const src =
+        \\module dev(a, y); input a; output y; assign y = ~a; endmodule
+        \\module top;
+        \\  reg a; wire y, w;
+        \\  dev u(a, y);
+        \\  dev v(a, w);
+        \\  initial begin
+        \\    $dumpports(u, "same.evcd");
+        \\    $dumpports(v, "same.evcd");
+        \\  end
+        \\endmodule
+    ;
+    const why = try rejection1364(a, src);
+    try std.testing.expectEqualStrings("§18.3.1: the same file_pathname shall not be given to two $dumpports calls", why.text);
+    try std.testing.expectEqual(@as(u32, @intCast(std.mem.lastIndexOf(u8, src, "\"same.evcd\"").?)), why.at);
+    const other = try std.mem.replaceOwned(u8, a, src, "(v, \"same.evcd\")", "(v, \"other.evcd\")");
+    _ = try lowerSource1364(a, other);
+}
+
+test "§18.3.1: one $dumpports call in a task inlined at two enables is one call, not two" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    _ = try lowerSource1364(arena_state.allocator(),
+        \\module dev(a, y); input a; output y; assign y = ~a; endmodule
+        \\module top;
+        \\  reg a; wire y;
+        \\  dev u(a, y);
+        \\  task dump; begin #1 $dumpports(u, "t.evcd"); end endtask
+        \\  initial begin a = 0; if (a) dump; else dump; end
+        \\endmodule
+    );
+}
+
 test "§18.3.1 a $dumpports scope naming a variable is rejected (dumpports_variable_scope)" {
     var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena_state.deinit();

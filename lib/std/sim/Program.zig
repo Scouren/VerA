@@ -447,7 +447,19 @@ pub const Piece = struct {
 /// §17.2.3 a format row read when the task runs, the argument rows it
 /// takes from (`none`: a null argument), each one's net for `%v` (`none`:
 /// not a net), the pc whose named blocks `%m` names, and `%l`'s text.
-pub const Dynamic = struct { format: u32, args: List, nets: List, pc: u32, lib: List };
+/// `sites`: the row of its first argument's blame byte in the argument
+/// tail of `pc_sites` (row `insts.len + sites + k` for `args[k]`),
+/// `no_sites` when none was written.
+pub const Dynamic = struct {
+    format: u32,
+    args: List,
+    nets: List,
+    pc: u32,
+    lib: List,
+    sites: u32 = no_sites,
+
+    pub const no_sites: u32 = std.math.maxInt(u32);
+};
 
 /// §9.4.1 the default radix of a display task (`Piece.bare`).
 pub const Radix = enum(u8) { binary = 2, octal = 8, decimal = 10, hex = 16 };

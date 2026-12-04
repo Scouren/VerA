@@ -62,11 +62,12 @@ pub fn process(ag: *AstGen, scope: *Scope, node: Node.Index) Error!void {
         .initial => .initial,
         else => .always, // else: the caller passes these four tags
     };
+    const attrs: Vir.List(Inst.Attr) = if (tag == .initial or tag == .always) try decl.prefixAttrs(ag, scope, tree.nodeMainToken(node)) else .empty;
     const analog = ag.analog;
     ag.analog = tag == .analog or tag == .analog_initial;
     defer ag.analog = analog;
     const b = try body(ag, scope, tree.nodeData(node).node);
-    _ = try ag.addPl(tag, node, Inst.Process{ .body = b });
+    _ = try ag.addPl(tag, node, Inst.Process{ .body = b, .attrs = attrs });
 }
 
 /// A function or task, its formals and locals in their own scope; fills

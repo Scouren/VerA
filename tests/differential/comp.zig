@@ -20,7 +20,10 @@
 //! the binary it built), `--emit-rtlil` or `--check` in place of `--run`,
 //! each against its own list (`tests/differential/<name>.xfail`) and
 //! rulings (`<name>.rulings`); a `--check` ruling's tiebreaker runs the
-//! device the new side builds (`comp/device.zig`).
+//! device the new side builds (`comp/device.zig`); a `run form:` ruling of
+//! diff-digital-exe holds the new executable to old `vera --run` on the
+//! fixture's own line, where only the old executable's one-line form of a
+//! run diagnostic differs.
 //! List `native` is no comparison with `vera`: each `.v` fixture's
 //! `--emit-exe` binary runs twice, as built (its native step) and with
 //! `VERA_INTERPRET=1` (the interpreter alone), and the two runs must agree
@@ -169,6 +172,11 @@ const warns_each_point_ruling = "warns each point:";
 /// 0) and passes as many checks as the old side ran, none failing
 /// (`checksPass`).
 const checks_pass_ruling = "checks pass:";
+/// A digital_exe.rulings clause whose old side differs by the form of its
+/// run diagnostics: the old native runtime prints each as one line
+/// (lib/sim/rt/diagnostics.zig `diagnose`), the new executable prints what
+/// `--run` prints. Held to old `vera --run` (`runFormTiebreak`).
+const run_form_ruling = "run form:";
 
 /// What `one` judged of a fixture: its outcome on the run's own list, and
 /// on list `native` when this pass grades it (else `.pending`).
@@ -475,6 +483,8 @@ fn compared(arena: Allocator, s: *Shared, k: u32, f: Fixture, args: []const []co
             (if (new.status != 0) "the new side does not run to the end" else eachPointWarns(old.stderr, new.stderr))
         else if (std.mem.startsWith(u8, clause, checks_pass_ruling))
             (if (new.status != 0) "the new side does not run to the end" else checksPass(old.stderr, new.stderr))
+        else if (std.mem.startsWith(u8, clause, run_form_ruling))
+            try runFormTiebreak(arena, s, f, new, try std.fmt.allocPrint(arena, "{s}/{d}-r", .{ s.work, k }))
         else if (try tiebreak(arena, s.io, f, new)) null else "the new side misses the fixture's own verdict";
         if (miss == null) return .{ .ruled = clause };
         return .{ .differ = .{ .owner = v_run.name ++ ".rulings", .why = try std.fmt.allocPrint(arena, "the ruling ({s}) does not hold: {s}; {s}", .{ clause, miss.?, why }) } };
@@ -679,6 +689,21 @@ fn frontEndTiebreak(arena: Allocator, s: *Shared, f: Fixture, new: judge.Run, wo
     const got = try preprocessCodes(arena, new.stderr);
     if (std.mem.eql(u8, want, got)) return null;
     return try std.fmt.allocPrint(arena, "old --run's preprocessor reports `{s}`, the new side `{s}`", .{ want, got });
+}
+
+/// `run_form_ruling`'s tiebreaker: old `vera` on the fixture's own `--run`
+/// line and the new executable agree on everything `judge.compare`
+/// compares (status, stderr, stdout, files). Null when it holds, else why
+/// not.
+fn runFormTiebreak(arena: Allocator, s: *Shared, f: Fixture, new: judge.Run, work: []const u8) !?[]const u8 {
+    if (comptime !std.mem.eql(u8, v_run.flag, "--emit-exe")) return "a `run form:` ruling outside diff-digital-exe";
+    const run_args = try fixture.argv(arena, f, repo_env.fixtureRoot());
+    if (!std.mem.eql(u8, run_args[0], "--run")) return "the fixture's own line is no --run";
+    var ref = try oldRun(arena, s, run_args, work, false);
+    const root = try std.fmt.allocPrint(arena, "{s}/", .{repo_env.fixtureRoot()});
+    ref.stderr = try std.mem.replaceOwned(u8, arena, ref.stderr, root, "");
+    const why = (try judge.compare(arena, ref, new, true)) orelse return null;
+    return try std.fmt.allocPrint(arena, "old --run and the new executable differ: {s}", .{why});
 }
 
 /// `build_remark_ruling`'s tiebreaker (T1): `judge.remarkTiebreak`'s

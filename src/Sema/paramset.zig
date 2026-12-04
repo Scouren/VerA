@@ -10,7 +10,7 @@
 //! Contents:
 //! - `pub const Picked = struct`
 //! - `pub fn resolve(s: *Sema, file: Zcu.File.Index, src: Inst.Ref, target: InternPool.String, givens: walk.Run, list: *std.ArrayList(walk.Given), dps: []const defparam.Dp, parent: ?*const Zcu.Hier) Allocator.Error!?Picked`
-//! - `pub fn hasParamset(s: *Sema, name: InternPool.String) Allocator.Error!bool`
+//! - `pub fn hasParamset(s: *Sema, name: InternPool.String) Allocator.Error!bool`, `pub fn members`
 //! - `pub fn chainEnds(s: *Sema, name: InternPool.String, out: *std.AutoHashMapUnmanaged(InternPool.String, void)) Allocator.Error!void`
 
 const std = @import("std");
@@ -139,9 +139,17 @@ pub fn chainEnds(s: *Sema, name: InternPool.String, out: *std.AutoHashMapUnmanag
 
 /// Whether a paramset is named `name` (an instance target that selects).
 pub fn hasParamset(s: *Sema, name: InternPool.String) Allocator.Error!bool {
+    return try members(s, name) != 0;
+}
+
+/// §6.4.2 how many paramsets are named `name`: past one, a value they read
+/// can change which is selected, so it lays the device out.
+pub fn members(s: *Sema, name: InternPool.String) Allocator.Error!u32 {
     assert(name != .empty);
-    for (s.zcu.paramsets.items) |d| if (try nameIs(s, d, name)) return true;
-    return false;
+    var n: u32 = 0;
+    for (s.zcu.paramsets.items) |d| n += @intFromBool(try nameIs(s, d, name));
+    assert(n <= s.zcu.paramsets.items.len);
+    return n;
 }
 
 // ---- private ----

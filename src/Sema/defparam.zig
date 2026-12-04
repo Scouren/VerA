@@ -185,10 +185,14 @@ pub fn collect(w: *Walk, env: *Env, index: Instance.Index, file: Zcu.File.Index,
     try w.origins.append(s.arena, .{ .file = file, .src = i.toRef(), .text = text.items, .writer = try std.fmt.allocPrint(s.arena, "{f}", .{w.zcu.fmtPath(index)}), .writer_instance = index });
     // §6.4.2 a paramset selects at elaboration: a value that reaches a
     // sibling paramset instance is a §3.4 shape.
-    const picks = try reachesParamset(w, text.items, prefix);
-    env.shaping += @intFromBool(picks);
+    const members = try reachesParamset(w, text.items, prefix);
+    const chooses = members > 1;
+    const picks = members == 1;
+    env.shaping += @intFromBool(chooses);
+    env.picking += @intFromBool(picks);
     const value = try env.bodyValue(a.rhs);
-    env.shaping -= @intFromBool(picks);
+    env.picking -= @intFromBool(picks);
+    env.shaping -= @intFromBool(chooses);
     // §6.3 a defparam's value is a constant expression.
     if (!s.config.ieee1364) if (try @import("param_check.zig").stateRead(s, vir, a.rhs)) |what| {
         w.origins.items[origin].used = true;
@@ -297,19 +301,20 @@ pub fn ownTargets(w: *Walk, env: *Env, index: Instance.Index, insts: []const Ins
 
 // ---- private ----
 
-/// Whether the head of defparam path `text` names a child of the instance
-/// being walked whose target is a paramset.
+/// How many paramsets share the target of the child of the instance being
+/// walked that the head of defparam path `text` names (0: no such child,
+/// or its target is no paramset).
 /// ponytail: the head only; a path through a module instance into a
 /// paramset below it keeps its run-time value (lower the head's
 /// grandchildren if a fixture needs it).
-fn reachesParamset(w: *Walk, text: []const u8, prefix: []const u8) Allocator.Error!bool {
-    const head = text[0 .. std.mem.findScalar(u8, text, '.') orelse return false];
+fn reachesParamset(w: *Walk, text: []const u8, prefix: []const u8) Allocator.Error!u32 {
+    const head = text[0 .. std.mem.findScalar(u8, text, '.') orelse return 0];
     for (w.kids.items) |k| {
         const name = w.zcu.intern_pool.stringToSlice(k.name);
         const hit = std.mem.eql(u8, name, head) or (name.len == prefix.len + head.len and std.mem.startsWith(u8, name, prefix) and std.mem.endsWith(u8, name, head));
-        if (hit) return paramset.hasParamset(w.s, k.target);
+        if (hit) return paramset.members(w.s, k.target);
     }
-    return false;
+    return 0;
 }
 
 fn later(a: Dp, b: Dp) bool {

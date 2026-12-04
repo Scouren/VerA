@@ -157,12 +157,12 @@ pub fn run(s: *Sema) Allocator.Error![]const Air.Inst.Index {
     try net.tolerances(s);
     try net.nodesets(s);
     try @import("attr.zig").declMeta(s);
-    // §3.4 the card rows an elaboration-time value read (`Zcu.shape_params`,
+    // §3.4 the card rows an elaboration-time value read (`Zcu.layout_params`,
     // every reader filed by now); a localparam that reads no row cannot move.
     const rows = s.device.params.slice();
     for (rows.items(.name), rows.items(.local), rows.items(.derive), 0..) |n, local, der, k| {
         if (local and der == .none) continue;
-        if (zcu.shape_params.contains(n)) try s.device.shapes.append(s.gpa, @fromBackingInt(@intCast(k)));
+        if (zcu.layout_params.contains(n)) try s.device.shapes.append(s.gpa, @fromBackingInt(@intCast(k)));
     }
     assert(zcu.instances.len >= s.units.items.len);
     return finish(s, main.insts.items);

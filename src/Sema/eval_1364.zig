@@ -470,7 +470,7 @@ pub const Eval = struct {
                 const w = std.math.cast(u32, @abs(@as(i128, m) - l_) + 1) orelse return null;
                 return .{ .base = base, .first = @min(pos(m, msb, lsb, asc), pos(l_, msb, lsb, asc)), .width = w };
             },
-            else => {
+            else => { // else: every other instruction takes the general case
                 const t = e.payload(Inst.Triple, i);
                 const start = (try e.intOf(t.b)) orelse return null;
                 const w = std.math.cast(u32, (try e.intOf(t.c)) orelse return null) orelse return null;

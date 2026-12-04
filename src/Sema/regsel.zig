@@ -115,7 +115,7 @@ pub fn read(s: *Sema, b: *Block, r: Inst.Ref, src: Inst.Ref) Allocator.Error!?Va
             const x = decl.payloadOf(vir, Inst.Triple, i);
             break :blk .{ x.a, x.b, x.c };
         },
-        else => return null,
+        else => return null, // else: no other instruction has what `read` looks for
     };
     const bi = base_ref.toIndex() orelse return null;
     if (vir.instructions.items(.tag)[@backingInt(bi)] != .decl_ref) return null;
@@ -170,7 +170,7 @@ pub fn read(s: *Sema, b: *Block, r: Inst.Ref, src: Inst.Ref) Allocator.Error!?Va
             const v = if (lo == 0) raw else try expr.binOp(s, b, .shr, raw, try int(s, lo));
             return .{ .ref = try expr.binOp(s, b, .bitand, v, try int(s, mask)), .ty = .integer };
         },
-        else => {},
+        else => {}, // else: no other expression row has what `read` looks for
     }
     const k0 = lo / 32;
     const k1 = (lo + width - 1) / 32;

@@ -174,7 +174,7 @@ fn parsePorts(p: *Parse) Error!Node.SubRange {
                 _ = try p.expect(.r_paren);
                 try p.push(try p.addNode(.named_port, tok, .{ .opt_node = e }));
             },
-            else => {
+            else => { // else: every other token takes the general case
                 plain = plain or !ansi;
                 try p.push(try p.addNode(.port, tok, .{ .opt_node = (try portExpr(p)).toOptional() }));
             },
@@ -226,7 +226,7 @@ fn parseItem(p: *Parse) Error!?Node.Index {
             return switch (tag) {
                 .keyword_for => try stmt.parseFor(p, true),
                 .keyword_if => try stmt.parseIf(p, true),
-                else => try stmt.parseCase(p, true),
+                else => try stmt.parseCase(p, true), // else: every other token takes the general case
             };
         },
         .keyword_begin => p.fail(.begin_at_module_scope),
@@ -295,11 +295,11 @@ fn parseItem(p: *Parse) Error!?Node.Index {
                         return null;
                     }
                 },
-                else => {},
+                else => {}, // else: no other token has what `parseItem` looks for
             };
         },
         .identifier, .escaped_identifier => try parseIdentItem(p),
-        else => p.fail(.expected_module_item),
+        else => p.fail(.expected_module_item), // else: any other token is refused here
     };
 }
 

@@ -1175,7 +1175,7 @@ pub const W = struct {
                 const b = Lower.payload(x, Inst.Bin, i);
                 break :blk .{ b.lhs, b.rhs, Inst.Ref.none };
             },
-            else => blk: {
+            else => blk: { // else: every other instruction takes the general case
                 const t = Lower.payload(x, Inst.Triple, i);
                 break :blk .{ t.a, t.b, t.c };
             },
@@ -1205,7 +1205,7 @@ pub const W = struct {
                 try w.edge(o, user.vpiRightRange, re);
                 break :blk o;
             },
-            else => blk: {
+            else => blk: { // else: every other instruction takes the general case
                 const ie = try w.expr(a_ref);
                 const vt: c_int = if (base != .none and w.b.rows.items(.vtype)[@backingInt(base)] == user.vpiNamedEventArray)
                     user.vpiNamedEvent
@@ -1558,7 +1558,7 @@ pub fn opType(tg: Inst.Tag) c_int {
         .bool_and => user.vpiLogAndOp,
         .bool_or => user.vpiLogOrOp,
         .event_or => user.vpiEventOrOp,
-        else => unreachable, // `expr` passes operators only
+        else => unreachable, // else: `expr` passes operators only
     };
 }
 

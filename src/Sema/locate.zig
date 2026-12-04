@@ -119,7 +119,7 @@ fn target(tree: *const Ast, vir: *const Vir, src: Inst.Ref) ?Token {
         .r_bracket => depth += 1,
         .l_bracket => depth -|= 1,
         .comma, .keyword_defparam => if (depth == 0) break,
-        else => {},
+        else => {}, // else: no other token has what `target` looks for
     };
     return t;
 }
@@ -153,7 +153,7 @@ fn attr(tree: *const Ast, vir: *const Vir, src: Inst.Ref, k: u32) ?Token {
             n += 1;
             if (n == k) return i + 1;
         },
-        else => {},
+        else => {}, // else: no other token has what `attr` looks for
     };
     return null;
 }
@@ -188,7 +188,7 @@ fn scaled(tree: *const Ast, vir: *const Vir, src: Inst.Ref) ?Token {
             const text = tree.tokenSlice(t);
             if (std.mem.findScalar(u8, "TGMKkmunpfa", text[text.len - 1]) != null and std.mem.findScalar(u8, text, '\'') == null) return t;
         },
-        else => {},
+        else => {}, // else: no other token has what `scaled` looks for
     };
     return null;
 }
@@ -211,7 +211,7 @@ fn connOpen(tree: *const Ast, vir: *const Vir, src: Inst.Ref) ?Token {
         .l_bracket => depth += 1,
         .r_bracket => depth -|= 1,
         .l_paren => if (depth == 0) return t,
-        else => {},
+        else => {}, // else: no other token has what `connOpen` looks for
     };
     return null;
 }
@@ -278,7 +278,7 @@ fn itemStart(tree: *const Ast, open: Token, k: u32) ?Token {
                 depth -= 1;
             },
             .comma => n += @intFromBool(depth == 0),
-            else => {},
+            else => {}, // else: no other token has what `itemStart` looks for
         }
     }
     return null;
@@ -301,7 +301,7 @@ fn item(tree: *const Ast, vir: *const Vir, src: Inst.Ref, k: u32) ?Token {
             const dotted = (tree.tokenTag(at) == .keyword_potential or tree.tokenTag(at) == .keyword_flow) and tree.tokenTag(at + 1) == .period;
             return if (dotted) at + 2 else at;
         },
-        else => {},
+        else => {}, // else: no other token has what `item` looks for
     };
 }
 

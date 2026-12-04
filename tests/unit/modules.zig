@@ -19,6 +19,7 @@
 //! - `pub const digital`
 //! - `pub const vera`
 //! - `pub const vpi`
+//! - `pub const vams`, `intern_pool`, `air`, `std_kernels`, `std_sim`, `sema`, `link`, `codegen`, `comp`: the new modules (switch.md P2)
 
 pub const contract = @import("contract");
 pub const base = @import("base");
@@ -37,3 +38,12 @@ pub const sim = @import("sim");
 pub const digital = @import("digital");
 pub const vera = @import("vera");
 pub const vpi = @import("vpi");
+pub const vams = @import("vams");
+pub const intern_pool = @import("intern_pool");
+pub const air = @import("air");
+pub const std_kernels = @import("std_kernels");
+pub const std_sim = @import("std_sim");
+pub const sema = @import("sema");
+pub const link = @import("link");
+pub const codegen = @import("codegen");
+pub const comp = @import("comp");

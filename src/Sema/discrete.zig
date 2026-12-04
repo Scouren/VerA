@@ -70,7 +70,7 @@ const Owned = struct {
                     // A.6.1 a continuous assignment drives a net, never a variable.
                     .variable => try s.failRule(.{ .part = .first }, .E0438, unit.file, lhs[lhs.len - 1].toRef(), "", .{}),
                     .net => if (try continuous(s, unit, t)) try s.failRule(.{ .part = .first }, .E0435, unit.file, lhs[lhs.len - 1].toRef(), "`{s}` is driven by a continuous assignment", .{vir.string(decl.nameOf(vir, t))}) else try o.out.append(s.arena, t),
-                    else => try o.out.append(s.arena, t),
+                    else => try o.out.append(s.arena, t), // else: every other instruction takes the general case
                 }
             },
             .initial, .always => try writes(vir, decl.payloadOf(vir, Inst.Process, i).body, o.out, s.arena, 0),
@@ -176,7 +176,7 @@ fn triggers(s: *Sema, unit: *Unit, body: Vir.Body, depth: u32) Allocator.Error!v
         const data = vir.instructions.items(.data)[@backingInt(i)];
         switch (vir.instructions.items(.tag)[@backingInt(i)]) {
             .trigger => if (base(vir, data.un_node.operand)) |d| if (vir.instructions.items(.tag)[@backingInt(d)] == .event) try unit.owned.put(s.arena, d, {}),
-            inline else => |t| if (comptime Inst.dataKind(t) == .pl_node) {
+            inline else => |t| if (comptime Inst.dataKind(t) == .pl_node) { // else: every other instruction by its own tag (comptime)
                 const P = Inst.Payload(t);
                 if (P != void) {
                     const p = vir.extraData(P, data.pl_node.payload_index);
@@ -357,7 +357,7 @@ pub fn declare(s: *Sema, unit: *Unit, kind: Kind) Allocator.Error!void {
             },
             .net => if (decl.payloadOf(vir, Inst.Net, d).flags.net == .wreal) .real else .integer,
             // A port: a `wreal`, or a `real` variable port, carries a real.
-            else => if (isWreal(unit, d) or chainStorage(unit, d) == .real or chainStorage(unit, d) == .realtime) .real else .integer,
+            else => if (isWreal(unit, d) or chainStorage(unit, d) == .real or chainStorage(unit, d) == .realtime) .real else .integer, // else: every other instruction takes the general case
         };
         // §7.2.2 a child's discrete port connected to a parent value that
         // has its own row reads that row (the old flattener renames it).
@@ -456,7 +456,7 @@ pub fn exportD2a(s: *Sema) Allocator.Error!struct { events: []const Sema.Analysi
             .edge = switch (tag) {
                 .posedge => .posedge,
                 .negedge => .negedge,
-                else => .any,
+                else => .any, // else: every other instruction takes the general case
             },
         };
     }
@@ -494,7 +494,7 @@ fn d2aWrites(s: *Sema, u: *const Unit, body: Vir.Body, out: *std.ArrayList(Inst.
                 const x = decl.payloadOf(vir, Inst.EventWait, i);
                 if (hasSite(s, u, x.event)) try writes(vir, x.body, out, s.arena, 0) else try d2aWrites(s, u, x.body, out, depth + 1);
             },
-            inline else => |t| if (comptime Inst.dataKind(t) == .pl_node) {
+            inline else => |t| if (comptime Inst.dataKind(t) == .pl_node) { // else: every other instruction by its own tag (comptime)
                 const P = Inst.Payload(t);
                 if (P != void) {
                     const p = vir.extraData(P, data.pl_node.payload_index);

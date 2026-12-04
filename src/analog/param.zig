@@ -348,7 +348,7 @@ pub fn checkAttributes(self: *Lower, attrs: []const Ast.NatureAttr) Oom!void {
         const got = switch (c) {
             .str => |sv| sv,
             // `desc = 7` fails on this arm: not a string at all.
-            else => {
+            else => { // else: every other instruction takes the general case
                 try self.err(a.main_tok, .E0358, "`{s}` must be assigned a string", .{name});
                 continue;
             },

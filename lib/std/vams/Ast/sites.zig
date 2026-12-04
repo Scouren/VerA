@@ -176,7 +176,7 @@ pub fn found(tree: *const Ast, i: Ast.TokenIndex) []const u8 {
         .invalid => "invalid token",
         .identifier, .system_identifier, .number_literal, .string_literal => text,
         .escaped_identifier => std.mem.trimEnd(u8, text[@min(1, text.len)..], " \t\r\n"),
-        else => if (!Token.Tag.isKeyword(tag) and tag != .keyword_builtin)
+        else => if (!Token.Tag.isKeyword(tag) and tag != .keyword_builtin) // else: every other token takes the general case
             desc(tag)
         else if (quoted_keywords.has(text))
             quote(text)
@@ -194,7 +194,7 @@ pub fn desc(tag: Token.Tag) []const u8 {
         .system_identifier => "a system task or function name",
         .number_literal => "an integer literal",
         .string_literal => "a string literal",
-        else => quotedLexeme(tag),
+        else => quotedLexeme(tag), // else: every other token takes the general case
     };
 }
 

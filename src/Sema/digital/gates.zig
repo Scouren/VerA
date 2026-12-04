@@ -293,7 +293,7 @@ fn initial(l: *Lower, pvir: *const Vir, prim: Inst.Primitive) Error!std_sim.logi
             '1' => .one,
             else => .x,
         },
-        else => l.refuse("a UDP initial value other than a literal"),
+        else => l.refuse("a UDP initial value other than a literal"), // else: any other instruction is refused here
     };
 }
 

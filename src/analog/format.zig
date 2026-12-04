@@ -64,7 +64,7 @@ pub fn checkFormatPairing(self: *Lower, tok: u32, args: []const Ast.ExprId) Oom!
         if (try lower_sysfunc_args.outputLiteral(self, a)) |text| break .{ i, text };
         if (try lower_constfold.constEval(self, a)) |c| switch (c) {
             .str => |s| break .{ i, s },
-            else => {},
+            else => {}, // else: no other instruction has what `checkFormatPairing` looks for
         };
     } else return;
 
@@ -102,7 +102,7 @@ pub fn prepareFormatArgs(self: *Lower, tok: u32, live: []const Ast.ExprId, tys: 
         const lowered = self.mir.valueDef(vals[at]);
         const fmt_or: ?[]const u8 = if (lowered == .str_const) lowered.str_const else if (try lower_constfold.constEval(self, live[at])) |c| switch (c) {
             .str => |str| str,
-            else => null,
+            else => null, // else: no other instruction has what `prepareFormatArgs` looks for
         } else null;
         const fmt = fmt_or orelse {
             // §9.4.3 a bare operand takes "the default decimal format" — `%d`'s field.

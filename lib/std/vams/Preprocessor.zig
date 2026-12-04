@@ -21,6 +21,7 @@
 //!
 //! Contents:
 //! - fields `gpa`, `options`, `units`, `answers`, `want`, `arena`, `result`
+//! - `pub const directive` (the directive kinds)
 //! - `pub const Options = struct`
 //! - `pub const Request = union(enum)`
 //! - `pub const Output = struct`, `Output.resolve(out: Output, offset: u32) Location`
@@ -46,6 +47,8 @@ const Allocator = std.mem.Allocator;
 const Pass = @import("Preprocessor/Pass.zig");
 pub const events = @import("Preprocessor/events.zig");
 pub const protect = @import("Preprocessor/protect.zig");
+/// The directive kinds (`Directive`), for the exhaustiveness guard and its peers.
+pub const directive = @import("Preprocessor/directive.zig");
 pub const Directives = events.Directives;
 
 gpa: Allocator,

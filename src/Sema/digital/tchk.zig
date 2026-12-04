@@ -354,7 +354,7 @@ fn event(l: *Lower, c: *Program.Check, k: usize, r: Inst.Ref) Error!void {
             c.v[k] = bitsOf(l.b.init_v.items[word..], e.lo, e.width);
             c.x[k] = bitsOf(l.b.init_x.items[word..], e.lo, e.width);
         },
-        else => return l.refuse("a timing check event that is no name or constant select (A.7.3)"),
+        else => return l.refuse("a timing check event that is no name or constant select (A.7.3)"), // else: any other instruction is refused here
     }
     c.ev[k] = e;
 }
@@ -437,7 +437,7 @@ fn literalBit(l: *Lower, r: Inst.Ref) Error!?Bit {
             const v = std.fmt.charToDigit(last, 16) catch return l.refuse("a malformed literal in a timing check condition");
             return if (v & 1 == 1) .one else .zero;
         },
-        else => return null,
+        else => return null, // else: no other instruction has what `literalBit` looks for
     }
 }
 
@@ -524,7 +524,7 @@ fn terminal(l: *Lower, r: Inst.Ref) Error!struct { slot: u32, lo: u32, width: u3
             const first = try selectFirst(l, s);
             return .{ .slot = s.name.slot, .lo = std.math.cast(u32, first) orelse return l.refuse("a timing check terminal select outside its signal"), .width = s.count };
         },
-        else => return l.refuse("a timing check terminal that is no name or select (A.7.3)"),
+        else => return l.refuse("a timing check terminal that is no name or select (A.7.3)"), // else: any other instruction is refused here
     }
 }
 

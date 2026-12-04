@@ -449,7 +449,7 @@ fn checkDescriptor(s: *Sema, b: *Block, tag: SysFn.Tag, args: []const Inst.Ref) 
     const ty: Sema.Ty = switch (vir.instructions.items(.tag)[@backingInt(i)]) {
         .real => .real,
         .str => .string,
-        else => @import("string.zig").slotType(b, args[k]) orelse return false,
+        else => @import("string.zig").slotType(b, args[k]) orelse return false, // else: every other instruction takes the general case
     };
     const what = switch (ty) {
         .integer => return false,

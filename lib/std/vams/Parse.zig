@@ -305,7 +305,7 @@ pub fn skipAttributes(p: *Parse) Allocator.Error!bool {
                     p.tok_i += 1;
                     break;
                 },
-                else => {},
+                else => {}, // else: no other token has what `skipAttributes` looks for
             },
         };
     }
@@ -338,7 +338,7 @@ pub fn recoverItem(p: *Parse, before: TokenIndex) void {
             p.tok_i += 1;
             return;
         },
-        else => {},
+        else => {}, // else: no other token has what `recoverItem` looks for
     };
 }
 
@@ -427,7 +427,7 @@ fn parseDescription(p: *Parse) Error!?Node.Index {
             return null;
         },
         .keyword_specify => p.fail(.specify_outside_module),
-        else => p.fail(.expected_description),
+        else => p.fail(.expected_description), // else: any other token is refused here
     };
 }
 
@@ -456,7 +456,7 @@ fn recoverTopLevel(p: *Parse, before: TokenIndex) void {
             return;
         },
         .keyword_primitive, .keyword_config => if (p.tok_i != before) return,
-        else => {},
+        else => {}, // else: no other token has what `recoverTopLevel` looks for
     };
 }
 

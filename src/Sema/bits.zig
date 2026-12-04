@@ -64,7 +64,7 @@ pub fn checkWidths(s: *Sema, unit: *Sema.Unit, body: Vir.Body, src: Inst.Ref) Al
     for (vir.body(body)) |i| switch (vir.instructions.items(.tag)[@backingInt(i)]) {
         .concat, .replicate => if (try width(s, unit, i)) |w| if (w > 32)
             return s.fail(.E0217, unit.file, src, "at least {d} bits wide", .{w}),
-        else => {},
+        else => {}, // else: no other instruction has what `checkWidths` looks for
     };
 }
 

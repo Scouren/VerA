@@ -9,7 +9,6 @@ verilog-a/ch05_analog_behavior/conditional_ddt_contribution_static.va codes: old
 verilog-a/ch05_analog_behavior/named_block_local_by_hierarchical_name.va codes: old {}, new E0901 (E0901: `myscope.p2` names nothing in the elaborated design)
 verilog-a/ch05_analog_behavior/reactive_sum_under_a_factor.va codes: old {}, new E0512 (E0512: a reactive term of this shape is not lowered by Sema yet)
 verilog-a/ch06_hierarchy/generate_block_name_found_in_a_parent_module.va codes: old {}, new E0901 (E0901: `gb.k` names nothing in the elaborated design)
-verilog-a/ch09_system_tasks/clog2_nested_contexts.va tables row 3: old `param folded integer local = 4`, new `param folded integer local = 2`
 verilog-a/ch09_system_tasks/node_alias_outside_initial_rejected.va codes: old E0812, new E0315 (E0315: a net or branch is not a value; read it through an access function)
 verilog-a/ch09_system_tasks/simprobe_runtime_name_resolves.va codes: old {}, new E0823 (E0823: this `$simprobe` name has no value until the analog block runs; spell it as a string literal or a string parameter)
 verilog-a/ch09_system_tasks/strobe_flow_read_inside_array_pattern_argument.va tables row 2: old `contrib flow direct br1 p n`, new `node 2 flow(p,n) branch_flow`

@@ -8,6 +8,7 @@
 //! Contents:
 //! - `pub fn sysCall(env: *Env, call: Inst.SysCall) Allocator.Error!?Const`
 //! - `pub fn givenArgWidth(env: *Env, r: Inst.Ref) Allocator.Error!?u32`
+//! - `pub fn clog2Sized(env: *Env, r: Inst.Ref) Allocator.Error!?i64`
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -32,6 +33,7 @@ pub fn sysCall(env: *Env, call: Inst.SysCall) Allocator.Error!?Const {
     if (args.len == 0) if (Zcu.SystemParam.fromName(raw)) |k| return env.toConst(env.hier.get(k));
     var vals: [fold.MathFn.arity_max]Const = undefined;
     if (args.len == 0 or args.len > vals.len) return null;
+    if (std.mem.eql(u8, name, "clog2") and args.len == 1) if (try clog2Sized(env, args[0])) |k| return .{ .int = k };
     for (args, vals[0..args.len]) |a, *v| v.* = (try env.ref(a)) orelse return null;
     if (std.mem.eql(u8, name, "clog2")) {
         if (args.len != 1) return null;
@@ -65,6 +67,21 @@ pub fn sysCall(env: *Env, call: Inst.SysCall) Allocator.Error!?Const {
 pub fn givenArgWidth(env: *Env, r: Inst.Ref) Allocator.Error!?u32 {
     if (try regWidth(env, r)) |w| return w;
     return sign.clog2WidthGiven(env.vir, r, Given{ .env = env });
+}
+
+/// IEEE 1364-2005 §5.4.1/§5.5: `$clog2` of `r` evaluated at `r`'s own
+/// width, every context-determined operator inside it at that width
+/// (`eval_1364`'s sizing), so `(4'sh7 + 4'sh1) / 4'sh2` wraps to -4 =
+/// 1100b and gives 4. Null for a real, an x or z bit, or a value past 64
+/// bits: `sysCall`'s masked path decides those.
+pub fn clog2Sized(env: *Env, r: Inst.Ref) Allocator.Error!?i64 {
+    const v = (try @import("eval_1364.zig").value(env, r)) orelse return null;
+    const l = switch (v) {
+        .int => |l| l,
+        .real => return null, // E0892 is raised where the call is lowered
+    };
+    if (l.width > 64 or l.hasUnknown()) return null;
+    return fold.clog2(@bitCast(l.planes[0]), l.width);
 }
 
 /// A bare `reg`'s width: its range's, 1 without one.

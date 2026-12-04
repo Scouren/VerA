@@ -112,8 +112,11 @@ const Watch = struct {
         if (w.air.instructions.items(.tag)[i] != .assign) return;
         w.finals[@backingInt(w.air.instructions.items(.data)[i].bin_op.lhs.toIndex().?)] = v;
     }
-    fn call(_: *anyopaque, callee: u32, _: []const Air.interp.Value) Air.interp.Error!Air.interp.Value {
+    fn call(_: *anyopaque, callee: u32, args: []const Air.interp.Value) Air.interp.Error!Air.interp.Value {
         if (callee > std.math.maxInt(@typeInfo(vams.SysFn.Tag).@"enum".tag_type)) return .{ .real = 0 };
+        // The host's §17.11.1 `$clog2`: its value read at its width argument.
+        if (callee == @backingInt(vams.SysFn.Tag.@"$clog2") and args.len == 2)
+            return .{ .int = @import("std_kernels").fold.clog2(args[0].int, @intCast(args[1].int)) };
         return switch (vams.SysFn.get(@fromBackingInt(@intCast(callee))).ty) {
             .int => .{ .int = 0 },
             .str => .{ .str = "" },
@@ -1503,6 +1506,25 @@ test "§7.2.2/§6.6 an `always` inside a generate block makes the module mixed" 
         \\  analog I(p) <+ hits * V(p);
         \\endmodule
     , &.{"hits"});
+}
+
+test "IEEE 1364-2005 §5.4.1/§5.5 a run-time `$clog2` argument is evaluated at its own width" {
+    // clog2_nested_contexts.va with `a` a card value, by hand: at signed 4
+    // bits 7 + 1 wraps to -8, / 2 is -4 = 1100b, ceiling log 4 (32-bit
+    // arithmetic masked after gives 8 / 2 = 4, ceiling log 2). A shift count
+    // is self-determined: with `c = 4'hf`, c + 1 wraps to 0 at 4 bits, so
+    // 80 >> 0 = 128, ceiling log 7 (at the parent's 8 bits it is 16: 0).
+    var o = try lower(
+        \\module m(p); inout p; electrical p;
+        \\  parameter signed [3:0] a = 4'sh6;
+        \\  parameter [3:0] c = 4'h1;
+        \\  integer r, k;
+        \\  analog begin r = $clog2((a + 4'sh1) / 4'sh2); k = $clog2(8'h80 >> (c + 4'h1)); I(p) <+ (100 * r + k) * V(p); end
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    try std.testing.expectEqual(@as(f64, 407.0), try o.valueWith(0, 0, &.{1.0}, &.{ .{ "a", .{ .int = 7 } }, .{ "c", .{ .int = 15 } } }));
 }
 
 test "A.6.2 an `initial` whose value is a `$clog2` call is a constant start value" {

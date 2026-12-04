@@ -201,6 +201,15 @@ fn bindChild(s: *Sema, unit: *Unit, pu: *Unit, formal: Inst.Index, actual: Inst.
         const name = unit.vir.string(nameOf(unit.vir, first));
         break :blk try net.internNode(s, unit, try std.fmt.allocPrint(s.arena, "{s}{s}", .{ unit.prefix, name }), try net.netDiscipline(s, unit, first));
     };
+    // §5.4.3 a port whose flow is read keeps its own node: an ammeter to
+    // the net it binds (the old `PortAmmeter`).
+    if (s.port_reads.contains(.{ unit.instance, first })) {
+        const own = try net.internNode(s, unit, try std.fmt.allocPrint(s.arena, "{s}{s}", .{ unit.prefix, unit.vir.string(nameOf(unit.vir, first)) }), try net.netDiscipline(s, unit, first));
+        const at: u32 = @intCast((@intFromPtr(unit) - @intFromPtr(s.units.items.ptr)) / @sizeOf(Sema.Unit));
+        try s.ammeters.append(s.arena, .{ .internal = own, .bound = node, .unit = at });
+        try unit.binds.put(s.arena, first, .{ .node = own });
+        return;
+    }
     // §7.8.4 a bridged port names the bridge's lower net; its
     // connection is the bridge's upper side.
     if (s.bridged.getPtr(.{ unit.instance, first })) |br| {

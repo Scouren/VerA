@@ -17,6 +17,7 @@
 //! - `pub fn target(s: *Sema, b: *Block, name: []const u8, args: []const Inst.Ref, src: Inst.Ref) Allocator.Error!?contrib.Target`
 //! - `pub fn nodeName(s: *const Sema, n: Node.Index) []const u8`
 //! - `pub fn isPortBranch(unit: *const Sema.Unit, r: Inst.Ref) bool`
+//! - `pub fn markPortReads(s: *Sema) Allocator.Error!void`, `pub fn ammeterUnknown(s: *Sema, internal: Node.Index) Allocator.Error!?Ammeter`
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -24,6 +25,7 @@ const Allocator = std.mem.Allocator;
 const vams = @import("vams");
 const Air = @import("air");
 const Sema = @import("../Sema.zig");
+const Zcu = @import("../Zcu.zig");
 const decl = @import("decl.zig");
 const expr = @import("expr.zig");
 const hier = @import("hier.zig");
@@ -82,7 +84,11 @@ pub fn access(s: *Sema, b: *Block, name: []const u8, args: []const Inst.Ref, src
     }
     // VerA's `vera_timepoint` (§2.9): a probe is the iterate.
     if (try @import("timepoint.zig").refuse(s, b, src, "a probe (§4.4)")) return expr.poison;
-    if (args.len == 1) if (try portOf(s, b, args[0], src)) |p| return portFlow(s, b, name, p, src);
+    if (args.len == 1 and isPortBranch(b.unit, args[0])) {
+        // A port access that `portOf` refused was reported there.
+        const p = (try portOf(s, b, args[0], src)) orelse return expr.poison;
+        return portFlow(s, b, name, p, src);
+    }
     const t = (try target(s, b, name, args, src)) orelse return expr.poison;
     try s.branch_reads.append(s.arena, .{ .access = t.access, .hi = t.hi, .lo = t.lo, .file = b.unit.file, .src = src });
     switch (t.access) {
@@ -206,6 +212,136 @@ pub fn isPortBranch(unit: *const Sema.Unit, r: Inst.Ref) bool {
         .decl_ref => if (unit.binds.get(decl.canonical(vir, vir.instructions.items(.data)[@backingInt(i)].decl_tok.decl))) |x| x == .port else false,
         else => false, // else: a net or a branch
     };
+}
+
+/// An ammeter's flow unknown, and whether the port's flow is its negation.
+pub const Ammeter = struct { unknown: Node.Index, neg: bool };
+
+/// Fills `Sema.port_reads` (§5.4.3): below the root, a port whose flow its
+/// own module reads (`I(<a>)`, `branch (<a>) pb;`), and a child's port
+/// its parent reads (`I(<u.a>)`; never a Table E.1 primitive's).
+pub fn markPortReads(s: *Sema) Allocator.Error!void {
+    for (s.units.items) |*u| try scanPortReads(s, u, u.module.body, 0);
+}
+
+/// The flow unknown of the ammeter whose own node is `internal`, minted
+/// on first use; null when `internal` is no ammeter's. The pair is ordered
+/// by row, `neg` when the port's own node has the lower one.
+pub fn ammeterUnknown(s: *Sema, internal: Node.Index) Allocator.Error!?Ammeter {
+    const am = for (s.ammeters.items) |a| {
+        if (a.internal == internal) break a;
+    } else return null;
+    const unit = &s.units.items[am.unit];
+    const neg = @backingInt(am.internal) < @backingInt(am.bound);
+    const unknown = if (neg) try flowUnknown(s, unit, am.internal, am.bound) else try flowUnknown(s, unit, am.bound, am.internal);
+    return .{ .unknown = unknown, .neg = neg };
+}
+
+fn scanPortReads(s: *Sema, u: *Sema.Unit, body: Vir.Body, depth: u32) Allocator.Error!void {
+    @setEvalBranchQuota(4000);
+    if (depth > expr.depth_max) return;
+    const vir = u.vir;
+    for (vir.body(body)) |i| {
+        const data = vir.instructions.items(.data)[@backingInt(i)];
+        try operandPortReads(s, u, i, 0);
+        switch (vir.instructions.items(.tag)[@backingInt(i)]) {
+            .port_branch => try portRead(s, u, data.un_node.operand),
+            .branch => {
+                const br = decl.payloadOf(vir, Inst.Branch, i);
+                const hi = vir.body(br.hi);
+                if (hi.len != 0 and vir.instructions.items(.tag)[@backingInt(hi[hi.len - 1])] == .port_branch)
+                    try portRead(s, u, vir.instructions.items(.data)[@backingInt(hi[hi.len - 1])].un_node.operand);
+            },
+            inline else => |t| if (comptime Inst.dataKind(t) == .pl_node) {
+                const P = Inst.Payload(t);
+                if (P != void) {
+                    const p = vir.extraData(P, data.pl_node.payload_index);
+                    inline for (@typeInfo(P).@"struct".field_names) |name| {
+                        const F = @FieldType(P, name);
+                        if (F == Vir.Body) try scanPortReads(s, u, @field(p, name), depth + 1);
+                        if (F == Vir.List(Inst.Arm)) for (vir.list(Inst.Arm, @field(p, name))) |arm| try scanPortReads(s, u, arm.body, depth + 1);
+                    }
+                }
+            },
+        }
+    }
+}
+
+/// The `<...>` port accesses among instruction `i`'s operands, deep.
+fn operandPortReads(s: *Sema, u: *Sema.Unit, top: Inst.Index, depth: u32) Allocator.Error!void {
+    _ = depth;
+    const vir = u.vir;
+    var stack: std.ArrayList(Inst.Index) = .empty;
+    defer stack.deinit(s.gpa);
+    var ops: std.AutoHashMapUnmanaged(Inst.Index, void) = .empty;
+    defer ops.deinit(s.gpa);
+    try stack.append(s.gpa, top);
+    // Bounded by the instructions: each is an operand of one parent.
+    for (0..vir.instructions.len) |_| {
+        const i = stack.pop() orelse return;
+        if (vir.instructions.items(.tag)[@backingInt(i)] == .port_branch) {
+            try portRead(s, u, vir.instructions.items(.data)[@backingInt(i)].un_node.operand);
+            continue;
+        }
+        ops.clearRetainingCapacity();
+        try @import("control.zig").operands(s.gpa, vir, i, &ops);
+        var it = ops.keyIterator();
+        while (it.next()) |o| try stack.append(s.gpa, o.*);
+    }
+}
+
+/// Records the port `<operand>` names when it is below the root.
+fn portRead(s: *Sema, u: *Sema.Unit, operand: Inst.Ref) Allocator.Error!void {
+    const vir = u.vir;
+    const o = operand.toIndex() orelse return;
+    switch (vir.instructions.items(.tag)[@backingInt(o)]) {
+        .decl_ref => if (u.prefix.len != 0) {
+            const d = decl.canonical(vir, vir.instructions.items(.data)[@backingInt(o)].decl_tok.decl);
+            for (vir.body(u.module.ports)) |p| if (decl.portDecl(vir, p) == d) {
+                try s.port_reads.put(s.arena, .{ u.instance, d }, {});
+                return;
+            };
+        },
+        .field => if (try childPort(s, u, o)) |cp| try s.port_reads.put(s.arena, cp, {}),
+        else => {}, // else: an element, judged where it is read
+    }
+}
+
+/// The (child, port declaration) `<u.p>`'s `.field` `o` names: `u` one of
+/// `unit`'s child instances, not a Table E.1 primitive, `p` its header
+/// port; null otherwise.
+fn childPort(s: *Sema, unit: *const Sema.Unit, o: Inst.Index) Allocator.Error!?struct { Zcu.Instance.Index, Inst.Index } {
+    const vir = unit.vir;
+    const zcu = s.zcu;
+    const f = decl.payloadOf(vir, Inst.Field, o);
+    const head = f.operand.toIndex() orelse return null;
+    const inst_name = switch (vir.instructions.items(.tag)[@backingInt(head)]) {
+        .str_ref => vir.string(vir.instructions.items(.data)[@backingInt(head)].str_tok.start),
+        .decl_ref => vir.string(decl.nameOf(vir, decl.canonical(vir, vir.instructions.items(.data)[@backingInt(head)].decl_tok.decl))),
+        else => return null, // else: a deeper path
+    };
+    for (0..zcu.instances.len) |k| {
+        if (zcu.instances.items(.parent)[k] != unit.instance) continue;
+        if (!std.mem.eql(u8, zcu.intern_pool.stringToSlice(zcu.instances.items(.name)[k]), inst_name)) continue;
+        const m = zcu.instances.items(.module)[k];
+        if (zcu.isBuiltin(m)) return null;
+        const cvir = zcu.fileVir(m.file);
+        const mod = decl.payloadOf(cvir, Inst.Module, zcu.declRow(m).inst);
+        for (cvir.body(mod.ports)) |p| if (decl.portDecl(cvir, p)) |d| if (std.mem.eql(u8, cvir.string(decl.nameOf(cvir, d)), vir.string(f.name)))
+            return .{ @fromBackingInt(@intCast(k)), d };
+        return null;
+    }
+    return null;
+}
+
+/// The node of the child's port `<u.p>` names, when its flow is read.
+fn childPortNode(s: *Sema, unit: *const Sema.Unit, o: Inst.Index) Allocator.Error!?Node.Index {
+    const cp = (try childPort(s, unit, o)) orelse return null;
+    for (s.units.items) |*cu| if (cu.instance == cp[0]) {
+        const bind = cu.binds.get(cp[1]) orelse return null;
+        return if (bind == .node) bind.node else null;
+    };
+    return null;
 }
 
 // ---- private ----
@@ -432,9 +568,17 @@ fn portOf(s: *Sema, b: *Block, r: Inst.Ref, src: Inst.Ref) Allocator.Error!?Node
     if (vir.instructions.items(.tag)[@backingInt(i)] == .decl_ref)
         return unit.binds.get(decl.canonical(vir, vir.instructions.items(.data)[@backingInt(i)].decl_tok.decl)).?.port;
     const operand = vir.instructions.items(.data)[@backingInt(i)].un_node.operand;
-    if (operand.toIndex()) |o| if (vir.instructions.items(.tag)[@backingInt(o)] != .decl_ref) {
-        try s.fail(.E0512, unit.file, src, "a port access of an instance's port (`<u.p>`) is not lowered by Sema yet", .{});
-        return null;
+    if (operand.toIndex()) |o| switch (vir.instructions.items(.tag)[@backingInt(o)]) {
+        .decl_ref, .elem => {},
+        // §5.4.3 `<u.p>`: a child's port whose flow is read has its node.
+        .field => if (try childPortNode(s, unit, o)) |n| return n else {
+            try s.fail(.E0512, unit.file, src, "a port access of an instance's port (`<u.p>`) is not lowered by Sema yet", .{});
+            return null;
+        },
+        else => {
+            try s.fail(.E0512, unit.file, src, "a port access of an instance's port (`<u.p>`) is not lowered by Sema yet", .{});
+            return null;
+        },
     };
     return nodeOf(s, b, "", operand, src);
 }
@@ -453,12 +597,15 @@ fn portFlow(s: *Sema, b: *Block, name: []const u8, p: Node.Index, src: Inst.Ref)
         return expr.poison;
     }
     if (!try accessMatches(s, b, name, .flow, p, .{}, src)) return expr.poison;
+    // §5.4.3 a port below the root: its ammeter's flow unknown.
+    if (try ammeterUnknown(s, p)) |u| {
+        const v = try probe(s, u.unknown);
+        return .{ .ref = if (u.neg) try expr.unOp(s, b, .fneg, v) else v, .ty = .real };
+    }
     if (p == .ground or @backingInt(p) >= s.device.num_ports) {
         try s.fail(.E0508, file, src, "`{s}(<{s}>)`", .{ name, nodeName(s, p) });
         return expr.poison;
     }
-    // ponytail: a child's port is the parent's net it binds; its flow is
-    // the old flattener's ammeter split, which Sema does not make yet.
     if (b.unit.prefix.len != 0) {
         try s.fail(.E0512, file, src, "a port access in an instance below the root is not lowered by Sema yet", .{});
         return expr.poison;

@@ -1673,3 +1673,20 @@ test "C10: §7.3.2 four-state comparison over a digital input's `__xz` row" {
     defer c.deinit();
     try std.testing.expectEqualSlices(Diag.Code, &.{}, c.codes);
 }
+
+test "C13: §5.4.3 a port's flow below the root reads its ammeter" {
+    // Oracle: the old elab/ports.zig `PortAmmeter` and analog/expr_access.zig
+    // `ammeterFlow`: each instance's read port keeps a node of its own, and
+    // the pair (net, port) gets a flow unknown.
+    var o = try lower(
+        \\module top(p); inout p; electrical p; kid u1(p); kid u2(p); endmodule
+        \\module kid(a); inout a; electrical a; parameter real r = 1k;
+        \\  analog begin I(a) <+ V(a) / r; $strobe("%g", I(<a>)); end
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    inline for (.{ "node u1.a", "node u2.a", "node flow(p,u1.a)", "node flow(p,u2.a)" }) |row|
+        try std.testing.expect(std.mem.find(u8, o.tables, row) != null);
+    try expectCode("module m(p); inout [1:0] p; electrical [1:0] p; integer k; analog begin k = 1; I(p[0]) <+ V(p[0]); $strobe(\"%g\", I(<p[k]>)); end endmodule", .E0352);
+}

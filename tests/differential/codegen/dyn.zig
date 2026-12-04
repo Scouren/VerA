@@ -89,6 +89,7 @@ pub fn exportDevice(comptime B: type, comptime name: []const u8) void {
         @export(&Run(D, skip).unknowns, .{ .name = "cg_" ++ n ++ "_nu" });
         @export(&Run(D, skip).site, .{ .name = "cg_" ++ n ++ "_site" });
         @export(&Facts(D).facts, .{ .name = "cg_" ++ n ++ "_facts" });
+        @export(&Facts(D).masks, .{ .name = "cg_" ++ n ++ "_masks" });
     }
 }
 
@@ -98,6 +99,8 @@ pub fn exportDevice(comptime B: type, comptime name: []const u8) void {
 /// sides declare them (research/plan/switch.md P13a).
 const fact_names = [_][:0]const u8{ "u_abstol", "u_kinds", "u_nodeset", "q_lte", "jac_const", "constant", "sim_reads", "limit_sim_reads", "lane_masks", "jac_rows", "q_rows", "q_pattern", "jac_pattern", "q_site_pattern", "deriv_reads", "ddx_reads", "state_class", "num_ports", "batch_ok" };
 const facts_n = fact_names.len;
+/// `masks`' room: `deriv_reads` and 64 `jac_pattern` rows.
+const masks_cap = 65;
 comptime {
     assert(facts_n <= 32);
 }
@@ -114,6 +117,19 @@ fn Facts(comptime D: type) type {
         /// is undefined and `autoHash` refuses floats, while the text names
         /// enum tags and prints an `f64` by its shortest round trip, so two
         /// texts differ exactly when two values do.
+        /// `deriv_reads` then each `jac_pattern` row into `out`, and their
+        /// count; 0 when `D` declares either one not at all or past 64
+        /// unknowns (diff-codegen then judges them by `facts` alone).
+        fn masks(out: *[masks_cap]u64) callconv(.c) u32 {
+            if (comptime (!@hasDecl(D, "deriv_reads") or !@hasDecl(D, "jac_pattern"))) return 0;
+            if (comptime @TypeOf(D.deriv_reads) != u64) return 0;
+            const n = D.jac_pattern.len;
+            comptime assert(n + 1 <= masks_cap);
+            out[0] = D.deriv_reads;
+            for (D.jac_pattern, out[1..][0..n]) |row, *o| o.* = row;
+            return n + 1;
+        }
+
         fn facts(out: *[facts_n]u64) callconv(.c) void {
             inline for (fact_names, out) |name, *o| {
                 o.* = if (@hasDecl(D, name)) hashOf(@field(D, name)) else 0;

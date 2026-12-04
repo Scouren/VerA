@@ -340,7 +340,7 @@ fn runAll() !void {
                 tally.roots += n.roots;
                 const ruled: ?Ruled = if (rulings.get(rel)) |r| try .parse(arena, r.expected, try citedBy(arena, source)) else null;
                 try ready.append(arena, .{ .rel = rel, .old = old, .new = n.text, .ver = n.versioned, .card = n.card, .ruled = ruled });
-                if (try decls.differ(arena, try sides.declNames(arena, old), try sides.declNames(arena, n.text))) |why| try whys.put(arena, rel, why);
+                if (try decls.differ(arena, rel, try sides.declNames(arena, old), try sides.declNames(arena, n.text))) |why| try whys.put(arena, rel, why);
             },
         }
     }
@@ -419,6 +419,9 @@ fn runAll() !void {
     });
     if (tally.failed != 0) return error.DiffCodegenFailed;
 }
+
+/// `dyn.zig`'s `masks_cap`: 1 + the most unknowns a u64 mask holds.
+const masks_cap = 65;
 
 /// The deepest indentation codegen may write (DV2: 32 levels of four spaces,
 /// research/finish.md M3), stated here and not read from codegen.
@@ -606,7 +609,13 @@ fn runBatch(gpa: Allocator, arena: Allocator, io: Io, qs: *[2]link.Queue, work: 
             var facts: [2][32]u64 = @splat(@splat(0));
             libs[0].lookup(FactsFn, try arena.printSentinel("cg_o{d}_facts", .{k}, 0)).?(&facts[0]);
             libs[1].lookup(FactsFn, try arena.printSentinel("cg_n{d}_facts", .{k}, 0)).?(&facts[1]);
-            if (why orelse try decls.factsDiffer(arena, libs[0].lookup(NameFn, "cg_fact_name").?, facts)) |w|
+            const MasksFn = *const fn (*[masks_cap]u64) callconv(.c) u32;
+            var mask_buf: [2][masks_cap]u64 = undefined;
+            const masks = [2][]const u64{
+                mask_buf[0][0..libs[0].lookup(MasksFn, try arena.printSentinel("cg_o{d}_masks", .{k}, 0)).?(&mask_buf[0])],
+                mask_buf[1][0..libs[1].lookup(MasksFn, try arena.printSentinel("cg_n{d}_masks", .{k}, 0)).?(&mask_buf[1])],
+            };
+            if (why orelse try decls.factsDiffer(arena, r.rel, libs[0].lookup(NameFn, "cg_fact_name").?, facts, masks)) |w|
                 // A declaration difference recorded before the build stays.
                 try whys.put(arena, r.rel, if (whys.get(r.rel)) |prev| try arena.print("{s}; {s}", .{ prev, w }) else w);
         };
@@ -1139,21 +1148,24 @@ const Decls = struct {
         while (lines.next()) |line| {
             if (line.len == 0 or line[0] == '#') continue;
             var words = std.mem.splitScalar(u8, line, ' ');
-            const name = words.first();
+            // `<fixture> <name> value <card>`: one fixture's difference.
+            const fixture = std.mem.findScalar(u8, words.first(), '/') != null;
+            if (!fixture) words.reset();
+            _ = words.next().?; // the name
             const kind = words.next() orelse return error.DeclsLineHasNoKind;
             const known = for ([_][]const u8{ "old-only", "new-only", "value" }) |k| {
                 if (std.mem.eql(u8, kind, k)) break true;
             } else false;
             if (!known) return error.DeclsLineHasNoKind;
             if (words.rest().len == 0) return error.ListLineHasNoReason;
-            try d.listed.put(arena, line[0 .. name.len + 1 + kind.len], {});
+            try d.listed.put(arena, line[0 .. words.index.? - 1], {});
         }
         return d;
     }
 
     /// Why the name sets `old` and `new` (sorted, unique) disagree past
     /// the listed differences, or null.
-    fn differ(d: *Decls, arena: Allocator, old: []const []const u8, new: []const []const u8) !?[]const u8 {
+    fn differ(d: *Decls, arena: Allocator, rel: []const u8, old: []const []const u8, new: []const []const u8) !?[]const u8 {
         var why: std.ArrayList(u8) = .empty;
         var i: usize = 0;
         var j: usize = 0;
@@ -1167,7 +1179,7 @@ const Decls = struct {
             }
             const name, const side = if (order == .lt) .{ old[i], "old-only" } else .{ new[j], "new-only" };
             if (order == .lt) i += 1 else j += 1;
-            try d.judge(arena, &why, name, side);
+            try d.judge(arena, &why, rel, name, side);
         }
         assert(i == old.len);
         assert(j == new.len);
@@ -1175,20 +1187,27 @@ const Decls = struct {
     }
 
     /// Why two devices' `facts` (`dyn.zig`, 0 for undeclared) disagree
-    /// where both declare a fact, past the listed ones, or null.
-    fn factsDiffer(d: *Decls, arena: Allocator, name_of: *const fn (u32) callconv(.c) ?[*:0]const u8, facts: [2][32]u64) !?[]const u8 {
+    /// where both declare a fact, past the listed ones, or null. A
+    /// `deriv_reads` or `jac_pattern` whose new mask holds every bit of the
+    /// old (`masks`, `dyn.zig`'s `cg_<dev>_masks`) passes by itself: the
+    /// new device then computes every lane the old one does. The other
+    /// direction is how an undeclared lane reads as a wrong number (D1).
+    fn factsDiffer(d: *Decls, arena: Allocator, rel: []const u8, name_of: *const fn (u32) callconv(.c) ?[*:0]const u8, facts: [2][32]u64, masks: [2][]const u64) !?[]const u8 {
         var why: std.ArrayList(u8) = .empty;
         for (facts[0], facts[1], 0..) |a, b, i| {
             if (a == 0 or b == 0 or a == b) continue;
             const name = std.mem.span(name_of(@intCast(i)) orelse unreachable); // unreachable: a nonzero fact has a name
-            try d.judge(arena, &why, name, "value");
+            if (newCovers(name, masks)) continue;
+            try d.judge(arena, &why, rel, name, "value");
         }
         return if (why.items.len == 0) null else why.items;
     }
 
-    fn judge(d: *Decls, arena: Allocator, why: *std.ArrayList(u8), name: []const u8, kind: []const u8) !void {
+    fn judge(d: *Decls, arena: Allocator, why: *std.ArrayList(u8), rel: []const u8, name: []const u8, kind: []const u8) !void {
         const key = try arena.print("{s} {s}", .{ name, kind });
         if (d.listed.contains(key)) return d.seen.put(arena, key, {});
+        const own = try arena.print("{s} {s}", .{ rel, key });
+        if (d.listed.contains(own)) return d.seen.put(arena, own, {});
         // A line `*<suffix> <kind>` covers every per-device name ending so
         // (`*__sec`: a filter's cascade coefficients, named by module).
         for (d.listed.keys()) |k| if (k[0] == '*' and std.mem.endsWith(u8, key, k[1..])) return d.seen.put(arena, k, {});
@@ -1196,6 +1215,28 @@ const Decls = struct {
         try why.print(arena, "declaration {s}: {s}", .{ name, kind });
     }
 };
+
+/// Whether `name` is `deriv_reads` or `jac_pattern` and the new side's
+/// value holds every bit of the old's. `masks` per side (`dyn.zig`
+/// `masks`): `deriv_reads` then the `jac_pattern` rows, empty when a side
+/// declares either one past 64 unknowns or not at all.
+fn newCovers(name: []const u8, masks: [2][]const u64) bool {
+    const old, const new = masks;
+    if (old.len == 0 or old.len != new.len) return false;
+    const range: [2]usize = if (std.mem.eql(u8, name, "deriv_reads")) .{ 0, 1 } else if (std.mem.eql(u8, name, "jac_pattern")) .{ 1, old.len } else return false;
+    for (old[range[0]..range[1]], new[range[0]..range[1]]) |o, n| if (o & ~n != 0) return false;
+    return true;
+}
+
+test newCovers {
+    const old = [_]u64{ 0b011, 0b01, 0b10 };
+    try std.testing.expect(newCovers("deriv_reads", .{ &old, &.{ 0b111, 0b01, 0b10 } }));
+    try std.testing.expect(!newCovers("deriv_reads", .{ &old, &.{ 0b101, 0b11, 0b11 } }));
+    try std.testing.expect(newCovers("jac_pattern", .{ &old, &.{ 0b001, 0b11, 0b10 } }));
+    try std.testing.expect(!newCovers("jac_pattern", .{ &old, &.{ 0b111, 0b01, 0b00 } }));
+    try std.testing.expect(!newCovers("q_site_pattern", .{ &old, &old }));
+    try std.testing.expect(!newCovers("deriv_reads", .{ &.{}, &.{} }));
+}
 
 /// The fixture paths a list file names (`<path> <reason>` lines, `#`
 /// comments).

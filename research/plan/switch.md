@@ -54,53 +54,53 @@ lane edits it). **Wait:** P11 (every backend merged), G0 (lists empty), C*, F13,
 ## 1. Coverage: every file
 
 Computed by the script in Appendix A over `git ls-files src lib build tests tools` minus
-`tests/conformance`: **1,219 files, none left over** (the script exits 1 on a path no rule matches).
+`tests/conformance`: **1,393 files, none left over** (SW0, research/plan/rest.md, on 6b208cc0) (the script exits 1 on a path no rule matches).
 
 | Fate | Files | Lines | By step |
 |---|---:|---:|---|
-| keep | 463 | 133,908 | — |
-| move | 102 | 39,926 | C3 17 (Z5: test files out of `src/`, `lib/`), C5 44, C6 41 (`tests/differential` → `tests/oracles`) |
-| merge | 14 | 5,503 | C1 3 (the old half goes, P8 wrote the new root), C5 8 (Z1-Z3), C6 2 (`build/rewrite*.zig`), C7 1 (`lib/TODO.md`) |
-| delete | 640 | 236,285 | P5a 1, C1 43, C3 16, C4 573, C6 1, C6c 6 |
+| keep | 619 | 161,915 | — |
+| move | 109 | 44,828 | C3 17 (Z5: test files out of `src/`, `lib/`), C5 45, C6 47 (`tests/differential` → `tests/oracles`) |
+| merge | 15 | 6,044 | C1 3 (the old half goes, P8 wrote the new root), C5 9 (Z1-Z3, `src/next/cli/global_cache.zig`), C6 2 (`build/rewrite*.zig`), C7 1 (`lib/TODO.md`) |
+| delete | 650 | 236,725 | P5a 1, C1 53, C3 16, C4 573, C6 1, C6c 6 |
 
-Per directory (lines kept+moved+merged / deleted): `src` 60,923 / 118,676; `lib` 69,890 / 87,061;
-`tests` 37,409 / 30,315; `build` 1,918 / 0; `tools` 9,197 / 233.
+Per directory (lines kept+moved+merged / deleted): `src` 78,529 / 118,680; `lib` 82,320 / 87,158;
+`tests` 40,553 / 30,654; `build` 2,331 / 0; `tools` 9,054 / 233.
 
 **The check (nothing kept imports anything deleted).** For every kept, moved or merged `.zig`
 file the script resolves each `@import`/`@embedFile`: a relative path must not be a deleted file,
 a module name must not be a deleted module (`base`, `kernels`, `diag`, `frontend`, `elab`, `ir`,
 `analog`, `prove`, `zigbuild`, `verilog`, `exe`, `sim`, `digital`, `old_interp`, `old_text`,
-`vera_build`, and `vera` in its OLD meaning). Today 46 kept files do; each is owned by exactly one
+`vera_build`, and `vera` in its OLD meaning). Today (SW0, 6b208cc0) 41 kept files do; each is owned by exactly one
 card, and the script fails on an import with no owner. Result: **exit 0, every one owned**:
 
 | Card | Kept files that must stop importing a deleted module or file |
 |---|---|
-| P1 | 16: `lib/std/sim/{State,display,eval,files,logic,wide}.zig`, `lib/std/sim/mixed/monitors.zig`, `src/Sema/{eval_1364,eval_1364_fn,format,string}.zig`, `src/Sema/digital/{decl,expr,format,sysfn,task}.zig` (`kernels`) |
-| P1b | 4: `tests/{printf_reference,rng_reference}.zig`, `tests/unit/{integer,kernel}_tests.zig` (`kernels`) |
-| P16 | 1: `tests/codegen_probe.zig` (`kernels`) |
+| P1 | 17: `lib/std/sim/{State,display,eval,files,logic,wide}.zig`, `lib/std/sim/mixed/monitors.zig`, `lib/vpi/print.zig`, `src/Sema/{eval_1364,eval_1364_fn,format,string}.zig`, `src/Sema/digital/{decl,expr,format,sysfn,task}.zig` (`kernels`) |
+| P1b | done (3ee6a016) |
+| P16 | done (1c4bf98e) |
 | P2 | 2: `tests/unit/exhaustive_tests.zig` (`frontend`, `ir`), `tests/unit/modules.zig` (15 old modules) |
 | P5a | 3: `tests/differential/comp.zig` (`vera_build`), `tests/suite.zig` and `tests/suite/Suite.zig` (`Golden.zig`) |
 | P5b | 1: `tests/differential/codegen/sides.zig` (`diag`, `frontend`, old `vera`) |
 | P6a | 3: `tests/suite/{Analog,Fixtures,Suite}.zig` (`exe`, `zigbuild`, old `vera`) |
 | P6b | 2: `tests/suite/{Reject,SizeSweep}.zig` (`exe`, `frontend`, `zigbuild`, old `vera`) |
 | P6c | 6: `tests/fuzz.zig`, `tests/runners.zig`, `tests/generators/{escaped,files,wide}.zig`, `tests/unit/oom_tests.zig` |
-| P8b | 1: `tests/differential/kernels/fold_device.zig` (`scalar.zig`, for `scalar.Ref` only) |
+| P8b | done (0354d760) |
 | C1 | 2: `tests/differential/codegen.zig` (`settle.zig`), `tests/differential/comp/judge.zig` (`stages.zig`) |
 | C3 | 1: `tests/unit.zig` (16 deleted namespaces) |
 | C4b | 1: `src/link/Zig.zig` (`@import("sim")` inside the `engine_root` text) |
 | C6c | 3: `lib/contract.zig`, `lib/contract/{family,family_check}.zig` (`gm`) |
-| plan-vpi | 1: `tests/unit/vpi_negative_tests.zig` (old `vpi`) |
+| plan-vpi | none left today (`tests/unit/vpi_negative_tests.zig` imports no old module) |
 
 **Stale references that are not imports** (path strings, step names, prose) in files that
 stay, counted by Appendix A's second pass; the count must be 0 at C8:
 
 | Pattern | References | Kept files | Cleared by |
 |---|---:|---:|---|
-| an old directory (`lib/{base,diag,frontend,kernels,sim}`, `src/{analog,elab,ir,prove,zigbuild,cli,vpi}`, `src/codegen/{device,verilog}`) | 626 | 113 | C4 and C4b (code: `build/` 46, `src/link/exe.zig` 5, `tests/` 28), C7 (prose: comments in `src/Sema` 82 and `lib/std` 28, `docs/specification/Vague_Decisions.md` 349, `TESTING.md` 24) |
-| `lib/contract`, `lib/osdi_dyn` | 115 | 51 | C5 (`build/` 14, `tools/` 31, `tests/` 10), R1 (`packaging/`, `flake.nix`, `tools/install.sh`), C7 (docs 38) |
-| `src/next`, `codegen/bench`, `digital_next` | 26 | 12 | C5 |
-| `vera-next`, `vera_next`, `conformance-next`, `vdev-next`, `vera-verilog` | 119 | 28 | C2 (`build/` 56), C6 (`tests/differential` 25, `tools/` 22) |
-| a `diff-*` step, `tests/differential`, `build/rewrite*`, `tools/gate.sh` | 270 | 66 | C1, C6 (`build/` 113, `tests/differential` 97), C7 |
+| an old directory (`lib/{base,diag,frontend,kernels,sim}`, `src/{analog,elab,ir,prove,zigbuild,cli,vpi}`, `src/codegen/{device,verilog}`) | 666 | 140 | C4 and C4b (code: `build/` 46, `src/link/exe.zig` 5, `tests/` 28), C7 (prose: comments in `src/Sema` 82 and `lib/std` 28, `docs/specification/Vague_Decisions.md` 349, `TESTING.md` 24) |
+| `lib/contract`, `lib/osdi_dyn` | 121 | 56 | C5 (`build/` 14, `tools/` 31, `tests/` 10), R1 (`packaging/`, `flake.nix`, `tools/install.sh`), C7 (docs 38) |
+| `src/next`, `codegen/bench`, `digital_next` | 28 | 14 | C5 |
+| `vera-next`, `vera_next`, `conformance-next`, `vdev-next`, `vera-verilog` | 148 | 36 | C2 (`build/` 56), C6 (`tests/differential` 25, `tools/` 22) |
+| a `diff-*` step, `tests/differential`, `build/rewrite*`, `tools/gate.sh` | 316 | 74 | C1, C6 (`build/` 113, `tests/differential` 97), C7 |
 
 ## 2. What was measured for this plan
 
@@ -1013,9 +1013,10 @@ goes when its step passes under `-Dnext`.
   diag 3, astgen 1, comp 1) and, per file, `awk '{ $1=""; print }' | sort | uniq -c | sort -rn`
   for the clauses. Put both tables in the commit message.
 - **Add** `tools/switch_audit.py`: Appendix A, verbatim (C4, C5, C7 and C8 gate on it).
-- **Delete** every `switch.tsv` row with step `C1` (46 files): the roots `tests/differential/{parse,preprocess,diag,spice,astgen,sim,elab,lower,air,kernels,link,kernels_text,stages,settle}.zig`,
-  `lower/`, `kernels/{math,scalar,state}.zig`, every `*.xfail` and `*.rulings` except
-  `air_passes.xfail` and `native.xfail`, `codegen.decls`, `tools/xfail_classes.py`.
+- **Delete** every `switch.tsv` row with step `C1` (53 files): the roots `tests/differential/{parse,preprocess,diag,spice,astgen,sim,elab,lower,air,kernels,link,kernels_text,stages,settle}.zig`,
+  the old-against-new roots SW0 added (`render`, `float`, `format`, `format_gen`, `behavioural`,
+  `vpi_value`), `lower/`, `kernels/{math,scalar,state}.zig`, every `*.xfail` and `*.rulings` except
+  `air_passes.xfail` and `native.xfail`, every `*.decls` and `*.certs`, `tools/xfail_classes.py`.
 - **Edit.**
   - `build/rewrite.zig`: delete the `diffs` rows `diff-parse`, `diff-pp`, `diff-diag`, `diff-air`,
     `diff-spice`, `diff-astgen`, `diff-sim`, `diff-elab`, `diff-lower`, `diff-link`; `old_interp`;
@@ -1034,7 +1035,9 @@ goes when its step passes under `-Dnext`.
     `native` (the built binary against `VERA_INTERPRET=1`), the `-Dcomp-j1` rerun.
     `comp/judge.zig`: delete `owner`, `ownerOf`, `stageOf`, `runOwner` and the `stages.zig` import.
   - `build/rewrite_comp.zig`: the steps `diff-comp`, `diff-digital-exe`, `diff-rtlil`,
-    `diff-digital-device` go (their rows remain as `golden`'s four runs); `diff-native` stays;
+    `diff-digital-device` go (their rows remain as `golden`'s four runs), and so do SW0's
+    `diff-render`, `diff-float`, `diff-format`, `diff-behavioural`, `diff-vpi-value` (in
+    `build/rewrite.zig` or here, wherever each is defined); `diff-native` stays;
     `o.addOptionPath("vera", …)` goes; `rtlil-equiv` compares the new text with the recorded `.il` only.
 - **Gate.** `tools/build-slot.sh W test`; `golden -Dgolden-against=.zig-cache/vera-golden/g0` exit 0;
   `golden-devices -Dcodegen-golden-against=…/g0/devices.tsv` exit 0; `test-air-ref`,
@@ -1445,8 +1448,8 @@ agent, on branch `switch`; F13 runs beside it in another repository.
 
 ## Appendix A. `tools/switch_audit.py` (C1 commits it verbatim; it produced `switch.tsv`)
 
-Run: `python3 -I tools/switch_audit.py . research/plan/switch.tsv; echo $?`. At 60db6428 it
-prints `1219 files: delete 640, keep 463, merge 14, move 102`, the per-card edit list of §1,
+Run: `python3 -I tools/switch_audit.py . research/plan/switch.tsv; echo $?`. At 6b208cc0 (SW0) it
+prints `1393 files: delete 650, keep 619, merge 15, move 109`, the per-card edit list of §1,
 `OK: every import … has an owning card`, the five stale-reference rows of §1, and exits 0.
 
 ```python
@@ -1483,6 +1486,7 @@ R = [
     (r"lib/std/vams/(Diag|Preprocessor|spice)/tests\.zig", "move", r"tests/unit/vams_\1_tests.zig", "C3", "C3b", "Z5"),
     (r"lib/std/sim/test\.zig", "move", "tests/unit/std_sim_tests.zig", "C3", "C3b", "Z5"),
     (r"lib/std/sim/mixed/test\.zig", "move", "tests/unit/std_sim_mixed_tests.zig", "C3", "C3b", "Z5"),
+    (r"lib/vpi/.*", "keep", "", "", "", "plan-vpi's library (V0a-V10); C5 does not move it"),
     (r"lib/std/.*", "keep", "", "", "", ""),
     # ---- src, old ----
     (r"src/(analog|elab|ir|prove|zigbuild|cli)/.*", "delete", "", "C4", "C4", OLD),
@@ -1510,8 +1514,11 @@ R = [
     (r"src/Sema/(test|lower_test|param_test|derive_test|digital_test)\.zig", "move", r"tests/unit/sema_\1s.zig", "C3", "C3b", "Z5"),
     (r"src/Sema/digital/sites_test\.zig", "move", "tests/unit/sema_sites_tests.zig", "C3", "C3b", "Z5; goes with sites/ if plan-digital's T8 removes the walk (vbackends Z4)"),
     (r"src/Sema/digital/sites(\.zig|/.*)", "keep", "", "", "", "plan-digital's T8 removes this walk when the RTLIL emitter owns its refusal sites (vbackends Z4); not a switch step"),
+    (r"src/vpi_host\.zig", "keep", "", "", "", "plan-vpi's host"),
+    (r"src/next/cli/global_cache\.zig", "merge", "src/main.zig", "C5", "C5", "Z1, with args/Options/usage"),
     (r"src/(Air|InternPool|Sema|Zcu|codegen|dynlib|link|sema)\.zig", "keep", "", "", "", ""),
     (r"src/(Air|Sema|link)/.*", "keep", "", "", "", ""),
+    (r"src/codegen/(behavioural|vpi)(\.zig|/.*)", "keep", "", "", "", "--emit-verilog over Air; the VPI tables"),
     (r"src/codegen/(zig|rtlil)(\.zig|/.*)", "keep", "", "", "", ""),
     (r"src/codegen/examples\.zig", "keep", "", "", "", "exported test support (AGENTS.md Layout)"),
     # ---- build ----
@@ -1526,6 +1533,8 @@ R = [
     (r"tests/differential/kernels\.zig", "merge", "tests/oracles/kernels_ref.zig", "C1", "P8b", "P8b writes kernels_ref.zig; C1 deletes this file"),
     (r"tests/differential/link\.zig", "merge", "tests/oracles/link_jobs.zig", "C1", "P8c", "P8c writes link_jobs.zig (1 job = N jobs); C1 deletes this file"),
     (r"tests/differential/(air_passes|native)\.xfail", "move", r"tests/oracles/\1.xfail", "C6", "C6", "a kept oracle keeps its list"),
+    (r"tests/differential/(render|float|format|behavioural|vpi_value)\.zig", "delete", "", "C1", "C1", "old against new; nothing independent to keep"),
+    (r"tests/differential/.*\.(decls|certs)", "delete", "", "C1", "C1", "old-against-new lists"),
     (r"tests/differential/.*\.(xfail|rulings)", "delete", "", "C1", "C1", "empty at G0; rulings are summarized by clause in CHANGELOG first"),
     (r"tests/differential/(.*)", "move", r"tests/oracles/\1", "C6", "C6", "survivor; C1 edits out its old side where it has one"),
     # ---- tests/unit ----
@@ -1563,7 +1572,7 @@ def device_is_old(f): return f.startswith("tests/unit/") or f == "tests/differen
 
 def owner(f, mod):
     """The card that removes kept file `f`'s import of deleted module `mod`."""
-    if f.startswith(("src/Sema/", "lib/std/sim/")) or f in ("src/Sema.zig",): return "P1"
+    if f.startswith(("src/Sema/", "lib/std/sim/")) or f in ("src/Sema.zig", "lib/vpi/print.zig"): return "P1"
     if f == "tests/codegen_probe.zig": return "P16"
     if f in ("tests/rng_reference.zig", "tests/printf_reference.zig",
              "tests/unit/integer_tests.zig", "tests/unit/kernel_tests.zig"): return "P1b"

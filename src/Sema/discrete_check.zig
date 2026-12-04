@@ -268,7 +268,6 @@ pub fn walk(s: *Sema, unit: *Unit, b: Vir.Body, v: anytype, depth: u32) Allocato
 
 // ---- private ----
 
-
 /// E0482 when procedural assignment target `lhs` of statement `tag` is a
 /// net: a blocking, nonblocking or procedural `assign` at the target, in
 /// the old words for its kind; any other at the statement.

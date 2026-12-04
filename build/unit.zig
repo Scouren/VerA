@@ -25,7 +25,7 @@ const defineModules = common.defineModules;
 const dropNixTmpKeys = common.dropNixTmpKeys;
 
 /// How many processes run `tests/unit.zig`'s artifact (`test_all`).
-const unit_shards = 4;
+const unit_shards = 8;
 
 /// What later phases build on: the fixture runner and the `check` step.
 pub const Added = struct { suite_exe: *Build.Step.Compile, check: *Build.Step };

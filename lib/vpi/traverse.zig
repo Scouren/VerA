@@ -176,6 +176,32 @@ pub export fn vpi_handle_by_name(name: [*c]const u8, scope: abi.vpiHandle) abi.v
             return null;
         }
     }
+    // VAMS §12.21 (§6.7): a name not found in the scope is looked for in
+    // its parent, and so on to the top, where a hierarchical name is an
+    // absolute one; a `.v` design searches the scope alone (IEEE §27.19).
+    const up = scope != null and t.search_up;
+    var base = at;
+    var hops: usize = 0;
+    while (true) : (hops += 1) {
+        assert(hops <= t.rows.len);
+        const found = walk(t, base, text);
+        if (found != .none and text.len != 0) return Handles.object(found);
+        if (!up or base == .none) break;
+        base = t.rows.items(.scope)[@backingInt(base)];
+    }
+    if (up)
+        status.fail("NONAME", "vpi_handle_by_name: `{s}` names no object from that scope", .{want})
+    else if (scope != null)
+        status.fail("NONAME", "vpi_handle_by_name: `{s}` names no object in that scope", .{want})
+    else
+        status.fail("NONAME", "vpi_handle_by_name: `{s}` names no object in the design", .{want});
+    return null;
+}
+
+/// The object `text`'s segments name from `base` down (`.none`: from the
+/// top), or `.none`. An escaped segment (`\m.1 `) is one name.
+fn walk(t: *const Table, base: Obj, text: []const u8) Obj {
+    var at = base;
     var i: usize = 0;
     var steps: usize = 0;
     while (i < text.len) : (steps += 1) {
@@ -192,14 +218,9 @@ pub export fn vpi_handle_by_name(name: [*c]const u8, scope: abi.vpiHandle) abi.v
         }
         if (i < text.len) i += 1; // the `.`
         at = t.byName(at, seg);
-        if (at == .none) break;
+        if (at == .none) return .none;
     }
-    if (at != .none and text.len != 0) return Handles.object(at);
-    if (scope != null)
-        status.fail("NONAME", "vpi_handle_by_name: `{s}` names no object in that scope", .{want})
-    else
-        status.fail("NONAME", "vpi_handle_by_name: `{s}` names no object in the design", .{want});
-    return null;
+    return at;
 }
 
 /// §12.20: element `index` of an array, bit `index` of a vector, or
@@ -253,7 +274,7 @@ pub export fn vpi_handle_by_multi_index(obj: abi.vpiHandle, num_index: c_int, in
     return vpi_handle_by_index(obj, idx[0]);
 }
 
-/// Stub: NOTBUILT (V7's inter-module path, V9d's derivative).
+/// §12.22.1's derivative (V9d); the inter-module path is NOTBUILT until V7.
 pub export fn vpi_handle_multi(obj_type: c_int, ref1: abi.vpiHandle, ref2: abi.vpiHandle, ...) callconv(.c) abi.vpiHandle {
     // §12.22.1 a derivative of the running analog call (V9d).
     if (obj_type == user.vpiDerivative) return if (status.refused("vpi_handle_multi")) null else @import("analog_call.zig").derivative(ref1, ref2);

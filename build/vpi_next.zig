@@ -33,7 +33,8 @@ pub fn library(g: Graph) *Build.Step.Compile {
 
 /// Step `vera-vpi-next` (install), the header-identity check in `test`, and
 /// the escaped-name and negative-input applications against the library as
-/// `test-vpi-escaped-next`, `test-vpi-negative-next` and `test-vpi-mem-next` (not in `test` yet).
+/// `test-vpi-escaped-next`, `test-vpi-negative-next`, `test-vpi-mem-next` and
+/// the acceptance application's `test-vpi-app-next`, each in `test` (V10).
 pub fn add(g: Graph, lib: *Build.Step.Compile) void {
     const b = g.b;
     const install = b.addInstallArtifact(lib, .{});
@@ -64,6 +65,7 @@ pub fn add(g: Graph, lib: *Build.Step.Compile) void {
         dropNixTmpKeys(run);
         run.expectExitCode(0);
         run.expectStdOutMatch(row.stdout);
+        g.test_step.dependOn(&run.step);
         b.step(row.step, row.what).dependOn(&run.step);
     }
     // The analog library (V9a): `tests/vpi_mem`'s application runs an
@@ -86,5 +88,33 @@ pub fn add(g: Graph, lib: *Build.Step.Compile) void {
     dropNixTmpKeys(run);
     run.has_side_effects = true; // builds and loads a library under the work dir
     run.expectExitCode(0);
+    g.test_step.dependOn(&run.step);
     b.step("test-vpi-mem-next", "The VPI analog library over a memory-backed array (tests/vpi_mem) against libvera-vpi-next.a").dependOn(&run.step);
+    // V10: the acceptance application on its design, with the old
+    // expectation (`build/vpi.zig`): its census line, and each `// evidence:`
+    // check's PASS or XFAIL line.
+    const acc_c = "tests/conformance/tests/verilog-ams/ch11_vpi/vpi_app.c";
+    const acc_mod = b.createModule(.{ .target = g.m.target, .optimize = g.m.optimize, .link_libc = true });
+    acc_mod.addCSourceFile(.{ .file = b.path(acc_c), .flags = &.{ "-std=c99", "-Wall", "-Werror" } });
+    acc_mod.addIncludePath(b.path("lib/vpi/include"));
+    acc_mod.addIncludePath(b.path(std.fs.path.dirname(acc_c).?));
+    acc_mod.linkLibrary(lib);
+    const acc = b.addExecutable(.{ .name = "vpi-next-vpi_app", .root_module = acc_mod });
+    g.all_step.dependOn(&acc.step);
+    const acc_run = b.addRunArtifact(acc);
+    acc_run.addFileArg2(b.path("tests/conformance/tests/verilog-ams/ch11_vpi/vpi_design.va"), .{ .make_absolute = true });
+    acc_run.setCwd(b.tmpPath());
+    acc_run.setEnvironmentVariable("VERA_ZIG", b.graph.zig_exe);
+    acc_run.setEnvironmentVariable("VERA_VPI_WORK", checkoutWorkDir(b, "vera-vpi-next"));
+    dropNixTmpKeys(acc_run);
+    acc_run.expectExitCode(0);
+    acc_run.expectStdOutEqual("vpi: scopes=5 ports=11 nets=6 regs=2 params=8 checks=702\n");
+    var lines = std.mem.splitScalar(u8, common.configText(b, acc_c), '\n');
+    while (lines.next()) |raw| {
+        const rest = std.mem.cutPrefix(u8, std.mem.trim(u8, raw, " \t\r"), "// evidence: ") orelse continue;
+        const status, const name = std.mem.cutScalar(u8, rest, ' ') orelse @panic("bad C evidence declaration");
+        acc_run.expectStdErrMatch(b.fmt("{s} {s}:", .{ if (std.mem.eql(u8, status, "xfail")) "XFAIL" else "PASS", name }));
+    }
+    g.test_step.dependOn(&acc_run.step);
+    b.step("test-vpi-app-next", "The VPI acceptance application (ch11_vpi/vpi_app.c) against libvera-vpi-next.a").dependOn(&acc_run.step);
 }

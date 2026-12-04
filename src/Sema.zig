@@ -14,7 +14,7 @@
 //! Contents:
 //! - `pub const Config = struct` (`Roots`, `Override`)
 //! - `pub fn elaborate(zcu: *Zcu, config: Config) Allocator.Error!void`
-//! - `pub const Analysis = struct` (`Src`, `deinit`)
+//! - `pub const Analysis = struct` (`Src`, `deinit`), `pub const Vpi`, `pub const VpiUnit` (`bindOf`), `pub const VpiCall`
 //! - lowering's types: `pub const Ty`, `pub const Value`, `pub const Slot`, `pub const Bind`, `pub const Unit`, `pub const Bridged`, `pub const PrimBridge`, `pub const ContribKey`, `pub const Block` (`Loop`, `Label`, `restricted`, `child`)
 //! - `pub fn analyze(zcu: *Zcu) Allocator.Error!?Analysis`
 //! - `pub fn addInst(s: *Sema, b: *Block, inst: Air.Inst) Allocator.Error!Air.Inst.Ref`
@@ -83,6 +83,19 @@ bridged: std.AutoHashMapUnmanaged(struct { Zcu.Instance.Index, Vir.Inst.Index },
 prim_bridges: std.ArrayList(PrimBridge) = .empty,
 /// §5.4.3 a port's row to its port flow unknown (access.zig).
 port_rows: std.AutoHashMapUnmanaged(Air.Device.Node.Index, Air.Device.Node.Index) = .empty,
+/// §5.4.3 the (child instance, port declaration) pairs whose port flow is
+/// read, below the root (access.zig `markPortReads`): each keeps a node of
+/// its own, an ammeter to the net it binds.
+/// §9.21 an array-source `$table_model` site's snapshot number, by
+/// (instance, call): a function's site is one site at every call.
+/// §7.3.4 one `__d2a<k>` card row per explicit D2A site, by (instance,
+/// event term); its count is the next site number (discrete.zig `sites`).
+d2a_sites: std.AutoArrayHashMapUnmanaged(D2aKey, Air.Device.Param.Index) = .empty,
+table_sites: std.AutoHashMapUnmanaged(struct { Zcu.Instance.Index, Vir.Inst.Ref }, usize) = .empty,
+port_reads: std.AutoHashMapUnmanaged(struct { Zcu.Instance.Index, Vir.Inst.Index }, void) = .empty,
+/// The ammeters `portbind.bindChild` made: the port's own node, the net it
+/// binds, and the child's unit (by position in `units`).
+ammeters: std.ArrayList(struct { internal: Air.Device.Node.Index, bound: Air.Device.Node.Index, unit: u32 }) = .empty,
 /// Every spelling handed to a `device.nodes` row, so `net.appendNode` can
 /// keep them unique (a net literally named `gnd` against the reference
 /// node's own spelling, §2.7). Not an identity table: two different
@@ -177,6 +190,9 @@ gen_path: []const u8 = "",
 /// §6.6.1 current `gen_for` iteration index, consumed by its immediate
 /// `gen_block` to form `name[i]`.
 gen_iter: ?i64 = null,
+/// §12 each user system task or function call, in `device.systf` order,
+/// when `zcu.vpi` (syscall.zig; `Analysis.vpi.calls`).
+vpi_calls: std.ArrayList(VpiCall) = .empty,
 
 /// What elaboration reads besides the files.
 pub const Config = struct {
@@ -206,6 +222,12 @@ pub const Config = struct {
 
 /// One analysed analog design: its body and its device tables. The caller
 /// frees both with `deinit`.
+/// An explicit D2A site: an instance and its event term.
+pub const D2aKey = struct { instance: Zcu.Instance.Index, term: Vir.Inst.Index };
+comptime {
+    assert(@sizeOf(D2aKey) == 8);
+}
+
 pub const Analysis = struct {
     air: Air,
     device: Air.Device,
@@ -222,17 +244,66 @@ pub const Analysis = struct {
     /// in mixed mode (the driver fills it: the lowering reads the trees);
     /// arena-owned, so `deinit` leaves it.
     digital: ?@import("Sema/digital.zig").Lowered = null,
+    /// §7.3.4 the explicit D2A sites in `__d2a<k>` order: the digital
+    /// value each waits on (its flat path) and the edge; gpa-owned.
+    d2a_events: []const D2aEvent = &.{},
+    /// §8.5.3.6 the held variables only explicit D2A event statements
+    /// assign, by flat name; gpa-owned (the names in the intern pool).
+    d2a_held: []const InternPool.String = &.{},
+    /// What a VPI object model reads beside the device (`zcu.vpi` only):
+    /// each instance's bindings and each user call's source.
+    vpi: ?Vpi = null,
+
+    /// One explicit D2A site for the mixed runner.
+    pub const D2aEvent = struct { path: InternPool.String, edge: enum(u2) { any, posedge, negedge } };
 
     /// A source: a file and a Vir instruction in it.
     pub const Src = struct { file: Zcu.File.Index, src: Inst.Ref };
 
     pub fn deinit(a: *Analysis, gpa: Allocator) void {
+        gpa.free(a.d2a_events);
+        gpa.free(a.d2a_held);
         a.air.deinit(gpa);
         a.device.deinit(gpa);
         gpa.free(a.srcs);
+        if (a.vpi) |v| v.arena.promote(gpa).deinit();
         a.* = undefined;
     }
 };
+
+/// The bindings a VPI object model reads (`src/Sema/vpi.zig` writes them):
+/// one unit per instance lowered, in `zcu.instances` order, and one call
+/// per `device.systf` row. Every slice lives in `arena`.
+pub const Vpi = struct {
+    arena: std.heap.ArenaAllocator.State,
+    units: []const VpiUnit,
+    calls: []const VpiCall,
+};
+
+/// One instance's declarations and what each binds to (`Unit.binds`,
+/// sorted by declaration).
+pub const VpiUnit = struct {
+    instance: Zcu.Instance.Index,
+    /// Each declaration's first instruction (its `prev` chain's root), ascending.
+    decls: []const Inst.Index,
+    /// Parallel to `decls`.
+    binds: []const Bind,
+    vec_rows: []const Air.Device.Node.Index,
+
+    /// What declaration `first` binds to, or null.
+    pub fn bindOf(u: *const VpiUnit, first: Inst.Index) ?Bind {
+        const at = std.sort.binarySearch(Inst.Index, u.decls, first, struct {
+            fn order(key: Inst.Index, d: Inst.Index) std.math.Order {
+                return std.math.order(@backingInt(key), @backingInt(d));
+            }
+        }.order) orelse return null;
+        return u.binds[at];
+    }
+};
+
+/// §12 one user system task or function call: the instance that calls it,
+/// its `call_sys` instruction, and whether it is a task enable.
+pub const VpiCall = struct { instance: Zcu.Instance.Index, src: Inst.Index, task: bool };
 
 /// A §3.2 value type as lowering tracks it (the `Air` operand types plus
 /// §2.7 strings, which only system tasks read).
@@ -299,6 +370,22 @@ pub const Unit = struct {
     /// `discrete`'s runs by `discrete.Kind`, in the old flattened order:
     /// run k is `discrete.items[ends[k-1]..ends[k]]` (discrete.zig).
     discrete_ends: [5]u32 = @splat(0),
+    /// §7.3.2 the digital inputs read only four-state ways, each to its
+    /// `<name>__xz` row (`discrete.xz_pending` until `declare` makes it).
+    xz: std.AutoHashMapUnmanaged(Vir.Inst.Index, Air.Device.Param.Index) = .empty,
+    /// §7.3.4 the unit's digital set: every digital-owned value and every
+    /// event a digital process triggers (discrete.zig `mark`).
+    owned: std.AutoHashMapUnmanaged(Vir.Inst.Index, void) = .empty,
+    /// Its explicit D2A site terms, in source order.
+    d2a_terms: std.ArrayList(Vir.Inst.Index) = .empty,
+    /// A declaration read inside a D2A-guarded body, to whether it is also
+    /// read outside one.
+    guarded: std.AutoHashMapUnmanaged(Vir.Inst.Index, bool) = .empty,
+    /// A guarded value's region-1b snapshot row (`<name>__1b`).
+    snaps: std.AutoHashMapUnmanaged(Vir.Inst.Index, Air.Device.Param.Index) = .empty,
+    /// §7.3.4 the variables a D2A-guarded statement writes: the runner
+    /// flips their guard per tick, so none is a prunable held value.
+    d2a_writes: std.AutoHashMapUnmanaged(Vir.Inst.Index, void) = .empty,
     /// Its analog blocks are lowered (decl.zig).
     lowered: bool = false,
     /// A paramset instance's paramset scope: its declarations bound to
@@ -363,6 +450,9 @@ pub const Block = struct {
     dead: bool = false,
     /// Inside an `@(...)` body (§5.10).
     in_event: bool = false,
+    /// Inside a statement an explicit D2A site guards (§7.3.4): a digital
+    /// value reads its region-1b snapshot.
+    in_d2a: bool = false,
     /// The enclosing named blocks' names, each with a `.` (§5.3.2).
     path: []const u8 = "",
     /// Inside an inlined function: the `block` a `return` leaves (func.zig).
@@ -407,7 +497,7 @@ pub const Block = struct {
 
     /// A child of `parent`: the same instance and restrictions, no instructions.
     pub fn child(parent: *Block) Block {
-        return .{ .parent = parent, .unit = parent.unit, .loop = parent.loop, .conditional = parent.conditional, .runtime = parent.runtime, .analog_initial = parent.analog_initial, .in_event = parent.in_event, .path = parent.path, .function = parent.function, .label = parent.label, .nodiff = parent.nodiff, .timepoint = parent.timepoint, .interp = parent.interp, .lte = parent.lte, .analog_for = parent.analog_for, .param_static = parent.param_static };
+        return .{ .parent = parent, .unit = parent.unit, .loop = parent.loop, .conditional = parent.conditional, .runtime = parent.runtime, .analog_initial = parent.analog_initial, .in_event = parent.in_event, .path = parent.path, .function = parent.function, .label = parent.label, .nodiff = parent.nodiff, .timepoint = parent.timepoint, .interp = parent.interp, .lte = parent.lte, .analog_for = parent.analog_for, .param_static = parent.param_static, .in_d2a = parent.in_d2a };
     }
 };
 
@@ -481,10 +571,13 @@ pub fn analyze(zcu: *Zcu) Allocator.Error!?Analysis {
     assert(air.mainBody().len == main.len);
     try @import("Sema/string.zig").finish(&s, &air);
     const srcs = try zcu.gpa.alloc(Analysis.Src, air.instructions.len);
+    errdefer zcu.gpa.free(srcs);
     @memset(srcs, .{ .file = @fromBackingInt(0), .src = .none });
     const n = @min(srcs.len, s.inst_srcs.items.len);
     @memcpy(srcs[0..n], s.inst_srcs.items[0..n]);
-    return .{ .air = air, .device = s.device, .srcs = srcs, .mixed = s.mixed };
+    const d2a = try @import("Sema/discrete.zig").exportD2a(&s);
+    const vpi = if (zcu.vpi) try @import("Sema/vpi.zig").exportUnits(&s, zcu.gpa) else null;
+    return .{ .air = air, .device = s.device, .srcs = srcs, .mixed = s.mixed, .d2a_events = d2a.events, .d2a_held = d2a.held, .vpi = vpi };
 }
 
 /// Appends `inst` to `b`'s body and returns it as an operand.

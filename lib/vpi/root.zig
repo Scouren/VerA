@@ -17,7 +17,7 @@
 //! - one `pub const` per file of the library: `Table`, `user`, `abi`, `va`, `Handles`, `session`, `status`, `print`, `traverse`, `property`, `callback`, `callback_fire`, `value`, `value_text`, `value_put`, `run`, `systf`, `delays`, `analog`, `analog_value`, `analog_walk`, `analog_call`, `Binding`
 
 pub const Table = @import("vpi_table");
-pub const user = @import("user.zig");
+pub const user = @import("vpi_user");
 pub const abi = @import("abi.zig");
 pub const va = @import("va.zig");
 pub const Handles = @import("Handles.zig");

@@ -213,6 +213,7 @@ const Digit = struct { digit: u32 = 0, fill: ?logic.Bit = null };
 /// W1157: the load stops, the run goes on.
 fn loadEnded(s: *State, comptime why: []const u8, args: anytype) Error!void {
     try s.warn(.W1157, why ++ load_ended, args);
+    if (s.vpi) |h| h.err(h.ctx, s);
 }
 
 /// The `Program.ReadMem` at `at` in `extra`, run: the file beside the

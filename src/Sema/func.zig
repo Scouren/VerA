@@ -23,6 +23,7 @@ const Sema = @import("../Sema.zig");
 const decl = @import("decl.zig");
 const expr = @import("expr.zig");
 const control = @import("control.zig");
+const aggregate = @import("aggregate.zig");
 const Vir = vams.Vir;
 const Inst = Vir.Inst;
 const Block = Sema.Block;
@@ -50,10 +51,38 @@ pub fn call(s: *Sema, b: *Block, f: Inst.Index, pre: []const Value, args: []cons
     // The actuals, in the caller's scope, before any formal is bound.
     const slots = try s.arena.alloc(Sema.Slot, formals.len);
     const dirs = try s.arena.alloc(Inst.Direction, formals.len);
-    for (formals, slots, dirs, 0..) |formal, *slot, *dir, k| {
+    const arrays = try s.arena.alloc(?aggregate.Cells, formals.len);
+    for (formals, slots, dirs, arrays, 0..) |formal, *slot, *dir, *arr, k| {
         const io = decl.payloadOf(vir, Inst.Io, formal);
         dir.* = io.flags.dir;
         const ty = formalTy(vir, fd, formal, io);
+        arr.* = null;
+        // §4.7.2.3 an array formal: one cell per element, from an array
+        // or an assignment pattern of its size.
+        const dims = formalDims(vir, fd, formal);
+        if (dims.len != 0 and k >= pre.len) {
+            const actual = args[k - pre.len];
+            const key = decl.canonical(vir, formal);
+            try decl.declareArray(s, unit, key, dims, ty);
+            const bind = unit.binds.get(key) orelse return expr.poison;
+            if (bind != .array) return expr.poison;
+            const cells = aggregate.ofArray(bind.array, vir.string(decl.nameOf(vir, key)));
+            const from = try aggregate.cellsOf(s, b, actual, src);
+            const have: ?u32 = if (from) |c| c.count else try aggregate.patternCount(s, b, actual, 0);
+            if (have == null or have.? != cells.count) {
+                try s.fail(.E0511, file, actual, "`{s}()` argument `{s}` needs {d} elements", .{ name, cells.name, cells.count });
+                return expr.poison;
+            }
+            if (dir.* == .output) {
+                for (0..cells.count) |c| try aggregate.storeCell(s, b, cells, @intCast(c), try zeroOf(s, ty));
+            } else {
+                const vals = (try aggregate.valuesOf(s, b, actual, cells, src)) orelse return expr.poison;
+                for (vals, 0..) |v, c| try aggregate.storeCell(s, b, cells, @intCast(c), v);
+            }
+            arr.* = cells;
+            slot.* = .{ .alloc = cells.slots[0], .ty = ty };
+            continue;
+        }
         slot.* = .{ .alloc = try decl.addAlloc(s, ty), .ty = ty };
         const v: Air.Inst.Ref = if (dir.* == .output)
             try zeroOf(s, ty)
@@ -65,7 +94,7 @@ pub fn call(s: *Sema, b: *Block, f: Inst.Index, pre: []const Value, args: []cons
     const ret_ty: Sema.Ty = if (fd.flags.storage == .none) .real else decl.tyOf(fd.flags.storage);
     const ret: Sema.Slot = .{ .alloc = try decl.addAlloc(s, ret_ty), .ty = ret_ty };
     _ = try s.addInst(b, .{ .tag = .assign, .data = .{ .bin_op = .{ .lhs = .fromIndex(ret.alloc), .rhs = try zeroOf(s, ret_ty) } } });
-    for (formals, slots) |formal, slot| try unit.binds.put(s.arena, decl.canonical(vir, formal), .{ .slot = slot });
+    for (formals, slots, arrays) |formal, slot, arr| if (arr == null) try unit.binds.put(s.arena, decl.canonical(vir, formal), .{ .slot = slot });
     try unit.binds.put(s.arena, decl.canonical(vir, f), .{ .slot = ret });
 
     try s.inlining.append(s.arena, f);
@@ -80,8 +109,12 @@ pub fn call(s: *Sema, b: *Block, f: Inst.Index, pre: []const Value, args: []cons
     try b.insts.append(s.arena, exit);
 
     const result = try s.addInst(b, .{ .tag = .load, .data = .{ .un_op = .fromIndex(ret.alloc) } });
-    for (args, slots[pre.len..], dirs[pre.len..]) |a, slot, dir| {
+    for (args, slots[pre.len..], dirs[pre.len..], arrays[pre.len..]) |a, slot, dir, arr| {
         if (dir != .output and dir != .inout) continue;
+        if (arr) |cells| {
+            try writeBack(s, b, a, cells, src);
+            continue;
+        }
         const v = try s.addInst(b, .{ .tag = .load, .data = .{ .un_op = .fromIndex(slot.alloc) } });
         try control.assignTo(s, b, a, .{ .ref = v, .ty = slot.ty }, src);
     }
@@ -163,6 +196,36 @@ fn callees(s: *Sema, vir: *const Vir, b: Vir.Body, out: *std.ArrayList(Inst.Inde
 
 /// A formal's type: its own declaration's, or a variable of its name in the
 /// body (`input x; real x;`); real when none says.
+/// An array formal's write-back (§4.7.2.3): to the actual's cells, or
+/// element by element to a pattern of lvalues (`'{x, y}`).
+fn writeBack(s: *Sema, b: *Block, actual: Inst.Ref, cells: aggregate.Cells, src: Inst.Ref) Allocator.Error!void {
+    const vir = b.unit.vir;
+    if (try aggregate.cellsOf(s, b, actual, src)) |to| {
+        for (0..cells.count) |c| try aggregate.storeCell(s, b, to, @intCast(c), try aggregate.loadCell(s, b, cells, @intCast(c)));
+        return;
+    }
+    const i = actual.toIndex() orelse return;
+    if (vir.instructions.items(.tag)[@backingInt(i)] != .pattern) return;
+    for (vir.list(Inst.Ref, decl.payloadOf(vir, Inst.Refs, i)), 0..) |el, c| {
+        if (c >= cells.count) break;
+        try control.assignTo(s, b, el, .{ .ref = try aggregate.loadCell(s, b, cells, @intCast(c)), .ty = cells.ty }, src);
+    }
+}
+
+/// An array formal's dimensions: its own declaration's, else those of the
+/// function's variable that declares its type (`input a; real a[0:1];`).
+fn formalDims(vir: *const Vir, fd: Inst.Function, formal: Inst.Index) Vir.Body {
+    const io = decl.payloadOf(vir, Inst.Io, formal);
+    if (io.dims.len != 0) return io.dims;
+    const first = decl.canonical(vir, formal);
+    for ([_]Vir.Body{ fd.body, fd.formals }) |body| for (vir.body(body)) |i| {
+        if (vir.instructions.items(.tag)[@backingInt(i)] != .variable or decl.canonical(vir, i) != first) continue;
+        const d = decl.payloadOf(vir, Inst.Variable, i).dims;
+        if (d.len != 0) return d;
+    };
+    return .empty;
+}
+
 fn formalTy(vir: *const Vir, fd: Inst.Function, formal: Inst.Index, io: Inst.Io) Sema.Ty {
     if (io.flags.storage != .none) return decl.tyOf(io.flags.storage);
     const first = decl.canonical(vir, formal);

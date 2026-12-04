@@ -22,7 +22,7 @@
 //! (the last cell of a name).
 //!
 //! Contents:
-//! - fields `gpa`, `intern_pool`, `files`, `modules`, `paramsets`, `disciplines`, `natures`, `instances`, `instance_map`, `ports`, `defparams`, `defparam_sources`, `net_discipline`, `inserts`, `hier_srcs`, `ps_levels`, `failed`, `netlist_modules`, `netlist_unsupported`
+//! - fields `gpa`, `intern_pool`, `files`, `modules`, `paramsets`, `disciplines`, `natures`, `instances`, `instance_map`, `ports`, `defparams`, `defparam_sources`, `net_discipline`, `inserts`, `hier_srcs`, `ps_levels`, `failed`, `netlist_modules`, `netlist_unsupported`, `vpi`, `int_systfs`
 //! - `pub const File` (`File.Index`), `pub const Decl` (`none`), `pub const Instance` (`Index`, `Key`), `pub const Port`, `pub const Defparam`, `pub const DefparamSource`, `pub const NetKey`, `pub const Insert`, `pub const Failure`, `pub const Rule` (`code`), `pub const Part`
 //! - `pub const SystemParam` (`fromName`, `initial`, `allows`, `domain`), `pub const Hier`, `pub const HierSrc`, `pub const PsLevel`, `pub const PathFormatter`
 //! - `pub const instances_max: u32`
@@ -120,6 +120,12 @@ netlist_modules: []const Decl = &.{},
 /// E.1.2 the netlist's `.MODEL`s of an unsupported type, `name type` each
 /// (borrowed): an instance of one is E0952, not E0904.
 netlist_unsupported: []const []const u8 = &.{},
+/// The compilation feeds a VPI object model: the analog Sema keeps its
+/// binding tables (`Analysis.vpi`, `src/Sema/vpi.zig`).
+vpi: bool = false,
+/// VAMS §12.32.1: the analog system functions registered vpiIntFunc, with
+/// their `$`: a call of one is an `integer` (`Sema/syscall.zig`).
+int_systfs: []const []const u8 = &.{},
 
 /// One source file's analysis: its path and its Vir, which the caller
 /// owns and keeps alive as long as the `Zcu`.
@@ -327,13 +333,15 @@ pub const Failure = struct {
 /// is located at its first token (`value`: a parameter value's expression,
 /// past a named one's `.name(`; `rhs`: a defparam's value; `rule`: a
 /// configuration's k-th rule after its `design` statement; `scaled`: the
-/// first Table 2-1 scaled literal of an instance's `#(...)`; `arg`: a
-/// call's k-th argument, a literal included, or of the event function of an
-/// `@( )` statement; `before_arg`: the token before it; `event`: the first
-/// token inside an event control's parentheses; `item`: statement k of a
-/// nature or discipline body (its attribute's name); `first`: the first
-/// token of the instruction's syntax, an assignment target's base).
-pub const Part = union(enum) { whole, conn: u32, param: u32, value: u32, target, rhs, attr: u32, rule: u32, scaled, arg: u32, before_arg: u32, event, item: u32, first };
+/// first Table 2-1 scaled literal of an instance's `#(...)`;
+/// `scaled_point`: the same literal's first byte, as the IEEE 1364 route
+/// reports it; `arg`: a call's k-th argument, a literal included, or of the
+/// event function of an `@( )` statement; `before_arg`: the token before it;
+/// `event`: the first token inside an event control's parentheses; `item`:
+/// statement k of a nature or discipline body (its attribute's name);
+/// `first`: the first token of the instruction's syntax, an assignment
+/// target's base).
+pub const Part = union(enum) { whole, conn: u32, param: u32, value: u32, target, rhs, attr: u32, rule: u32, scaled, scaled_point, arg: u32, before_arg: u32, event, item: u32, first };
 
 /// The rules a catalogue code covers whose IEEE 1364 report lib/sim/digital
 /// wrote in its own words: the instance's ports (§12.3.6) and parameter

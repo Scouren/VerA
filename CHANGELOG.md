@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **The new pipeline's VPI library (`libvera-vpi-next.a`) runs analog
+  designs** (VAMS-2023 Clause 12): the object model of a `.va` design, its
+  analyses walked over a device library built for it, and analog calltf,
+  derivtf and the external host. For ESPice's port, two names change:
+  `session.open(gpa, table)` takes the emitted `vpi_table` rather than an
+  analysis result, and `analog.Lib` is `contract.VpiLib`, one exported
+  `vera_vpi_lib` table in place of eighteen `vera_vpi_*` symbols (its
+  `systf_name`/`systf_tok` are gone: a call row's payload is its device
+  call index).
 - **A host that prints through an `--display=emit` device declares
   `pub const vera_kernels: @import("std_kernels").Options = .{ .report_domain = true }`
   in its root to get §4.3.2's run-time domain reports** (E0602-E0609 and a
@@ -9,6 +18,19 @@
   root, where the old device carried the report itself. The testbench
   (`--run`, `--emit-exe`) declares it; a `.record` device, what ESPice
   builds, is not affected.
+- **A `.record` device's 64-bit integer reaches the host exactly**
+  (IEEE 1364-2005 §17.1.1.3, VAMS-2023 §9.4.3; contract change):
+  `SaySite` gains `ints`, empty or one flag per value, and a flagged value
+  in `Say.buf` is an i64's bits rather than an f64, so a `%d`/`%h`/`%o`/`%b`
+  of an integer past 2^53 no longer prints rounded
+  (`integer_parameter_precision_conditional.va`: 4702394921427289928, was
+  4702394921427290112). `formatSay` decodes it; a host that reads records
+  itself checks the flag (`Say`'s doc). `formatC` takes the flags after
+  its values (`&.{}` for all reals), flags for the leading ones. A device
+  without `ints` reads as before. `StatusSite` gains the same `ints` (at
+  most 4) for `$fatal`/`$error`'s `vera_status_args__`, which
+  `formatStatus` decodes. TODO.md §4.
+
 - **A `timer()` fires on the point that lands a rounding error short of its
   deadline, and no step is bounded by what is left** (VAMS-2023 §5.10.3.3):
   the event was due at `t >= deadline` only, and an OSDI library then asked

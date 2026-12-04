@@ -183,6 +183,61 @@ test "D1 a probe read through a comparison keeps its lane" {
     try std.testing.expect(std.mem.find(u8, r.ok.text, "pub const deriv_reads: u64 = 0x3;") != null);
 }
 
+test "§3.6.3.2 a net initializer is the unknown's nodeset" {
+    // Oracle: the old backend's `u_nodeset` (diff-codegen compares the
+    // declaration, conformance square_law.va's x[q]). `q`'s 1.0 and `r`'s
+    // parameter fold; the port without one stays null.
+    const gpa = std.testing.allocator;
+    var r = try emit(gpa,
+        \\module d(p); inout p; electrical p; electrical q = 1.0; parameter real k = 2.5; electrical r = k;
+        \\  analog begin I(p) <+ V(p); I(q) <+ V(q); I(r) <+ V(r); end
+        \\endmodule
+    );
+    defer r.deinit(gpa);
+    try std.testing.expect(std.mem.find(u8, r.ok.text, "pub const u_nodeset = [n_u]?f64{ null, 1e0, 2.5e0, };") != null);
+}
+
+test "§3.6.3.2 a bus initializer seeds each element; a hole seeds none" {
+    // Oracle: the old backend's `u_nodeset` (conformance
+    // nodeset_02_nodeset_bus_null_element.va): `n[1]`'s hole is null, an
+    // explicit 0.0 is a nodeset.
+    const gpa = std.testing.allocator;
+    var r = try emit(gpa,
+        \\module d(g); inout g; electrical g; electrical [0:2] n = '{2.75, , 0.0};
+        \\  analog begin I(n[0], g) <+ V(n[0], g); I(n[1], g) <+ V(n[1], g); I(n[2], g) <+ V(n[2], g); end
+        \\endmodule
+    );
+    defer r.deinit(gpa);
+    try std.testing.expect(std.mem.find(u8, r.ok.text, "pub const u_nodeset = [n_u]?f64{ null, 2.75e0, null, 0e0, };") != null);
+}
+
+test "Annex F.2.1 an out-of-context initializer is the child net's nodeset, folded in the parent's scope" {
+    // Oracle: the old elaborator's `applyOocInits` (conformance
+    // nodeset_hierarchical_declaration.va): `u.w = k` replaces the child's
+    // own 1.25, and `k` is the parent's parameter.
+    const gpa = std.testing.allocator;
+    var r = try emit(gpa,
+        \\module c(g); inout g; electrical g; electrical w = 1.25; analog I(w, g) <+ V(w, g); endmodule
+        \\module t(g); inout g; electrical g; parameter real k = 2.75; c u(g); electrical u.w = k; endmodule
+    );
+    defer r.deinit(gpa);
+    try std.testing.expect(std.mem.find(u8, r.ok.text, "pub const u_nodeset = [n_u]?f64{ null, 2.75e0, };") != null);
+}
+
+test "§7.2.1 a ddt of a value constant within a solve has no charge; a ddt of time keeps one" {
+    // Oracle: the old backend drops `ddt(p)` (no `n_q`) and keeps
+    // `ddt($abstime)`'s site; conformance digital_value_has_zero_derivative.va
+    // holds the digital-read case (a digital value is an `arg` too).
+    const gpa = std.testing.allocator;
+    var r = try emit(gpa,
+        \\module d(k); inout k; electrical k; parameter real p = 2.0;
+        \\  analog I(k) <+ V(k) / 1k - 1p * ddt(p) + 1p * ddt($abstime);
+        \\endmodule
+    );
+    defer r.deinit(gpa);
+    try std.testing.expect(std.mem.find(u8, r.ok.text, "pub const n_q: usize = 1;") != null);
+}
+
 test "D6 $vera_reject_step: updateState asks the host to reject the step" {
     // Oracle: the old backend's state.zig (`request_reject_at` when the
     // retry time is before this transient point); lib/contract/sim_state.zig.

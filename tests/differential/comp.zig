@@ -20,7 +20,10 @@
 //! the binary it built), `--emit-rtlil` or `--check` in place of `--run`,
 //! each against its own list (`tests/differential/<name>.xfail`) and
 //! rulings (`<name>.rulings`); a `--check` ruling's tiebreaker runs the
-//! device the new side builds (`comp/device.zig`).
+//! device the new side builds (`comp/device.zig`); a `run form:` ruling of
+//! diff-digital-exe holds the new executable to old `vera --run` on the
+//! fixture's own line, where only the old executable's one-line form of a
+//! run diagnostic differs.
 //! List `native` is no comparison with `vera`: each `.v` fixture's
 //! `--emit-exe` binary runs twice, as built (its native step) and with
 //! `VERA_INTERPRET=1` (the interpreter alone), and the two runs must agree
@@ -187,6 +190,23 @@ const warns_each_point_ruling = "warns each point:";
 /// runs to the end (status 0) and its stdout and stderr equal the old
 /// side's once every zero's sign is dropped (`sameButZeroSign`).
 const signed_zero_ruling = "signed zero:";
+/// A comp.rulings clause whose two sides differ only where the old side is
+/// wrong about something the fixture's checks do not grade (its analog
+/// point grid, say). Its tiebreaker: the new side runs to the end (status
+/// 0) and passes as many checks as the old side ran, none failing
+/// (`checksPass`).
+const checks_pass_ruling = "checks pass:";
+/// A digital_exe.rulings clause whose old side differs by the form of its
+/// run diagnostics: the old native runtime prints each as one line
+/// (lib/sim/rt/diagnostics.zig `diagnose`), the new executable prints what
+/// `--run` prints. Held to old `vera --run` (`runFormTiebreak`).
+const run_form_ruling = "run form:";
+/// A comp.rulings clause whose two sides report one diagnostic at
+/// different places, spelled `location holds: <code> `<text>`; why`. Its
+/// tiebreaker (`locationHolds`): both sides report `<code>`, and the
+/// source line the new side's first `<code>` report quotes under its
+/// `-->` holds `<text>`, the construct the code is about.
+const location_holds_ruling = "location holds:";
 
 /// What `one` judged of a fixture: its outcome on the run's own list, and
 /// on list `native` when this pass grades it (else `.pending`).
@@ -501,6 +521,12 @@ fn compared(arena: Allocator, s: *Shared, k: u32, f: Fixture, args: []const []co
             (if (new.status != 0) "the new side does not run to the end" else eachPointWarns(old.stderr, new.stderr))
         else if (std.mem.startsWith(u8, clause, signed_zero_ruling))
             (if (new.status != 0) "the new side does not run to the end" else if (try sameButZeroSign(arena, old.stdout, new.stdout) and try sameButZeroSign(arena, old.stderr, new.stderr)) null else "the two sides differ in more than a zero's sign")
+        else if (std.mem.startsWith(u8, clause, checks_pass_ruling))
+            (if (new.status != 0) "the new side does not run to the end" else checksPass(old.stderr, new.stderr))
+        else if (std.mem.startsWith(u8, clause, run_form_ruling))
+            try runFormTiebreak(arena, s, f, new, try std.fmt.allocPrint(arena, "{s}/{d}-r", .{ s.work, k }))
+        else if (std.mem.startsWith(u8, clause, location_holds_ruling))
+            locationHolds(clause, old.stderr, new.stderr)
         else if (try tiebreak(arena, s.io, f, new)) null else "the new side misses the fixture's own verdict";
         if (miss == null) return .{ .ruled = clause };
         return .{ .differ = .{ .owner = v_run.name ++ ".rulings", .why = try std.fmt.allocPrint(arena, "the ruling ({s}) does not hold: {s}; {s}", .{ clause, miss.?, why }) } };
@@ -719,6 +745,21 @@ fn frontEndTiebreak(arena: Allocator, s: *Shared, f: Fixture, new: judge.Run, wo
     return try std.fmt.allocPrint(arena, "old --run's preprocessor reports `{s}`, the new side `{s}`", .{ want, got });
 }
 
+/// `run_form_ruling`'s tiebreaker: old `vera` on the fixture's own `--run`
+/// line and the new executable agree on everything `judge.compare`
+/// compares (status, stderr, stdout, files). Null when it holds, else why
+/// not.
+fn runFormTiebreak(arena: Allocator, s: *Shared, f: Fixture, new: judge.Run, work: []const u8) !?[]const u8 {
+    if (comptime !std.mem.eql(u8, v_run.flag, "--emit-exe")) return "a `run form:` ruling outside diff-digital-exe";
+    const run_args = try fixture.argv(arena, f, repo_env.fixtureRoot());
+    if (!std.mem.eql(u8, run_args[0], "--run")) return "the fixture's own line is no --run";
+    var ref = try oldRun(arena, s, run_args, work, false);
+    const root = try std.fmt.allocPrint(arena, "{s}/", .{repo_env.fixtureRoot()});
+    ref.stderr = try std.mem.replaceOwned(u8, arena, ref.stderr, root, "");
+    const why = (try judge.compare(arena, ref, new, true)) orelse return null;
+    return try std.fmt.allocPrint(arena, "old --run and the new executable differ: {s}", .{why});
+}
+
 /// `build_remark_ruling`'s tiebreaker (T1): `judge.remarkTiebreak`'s
 /// status/files/stderr-without-the-remark agreement, then `new`'s stdout
 /// against the fixture's own transcript (its `.expected.txt` gold when it
@@ -769,6 +810,71 @@ test "a warns-each-point ruling holds only when every point warns and every chec
     try std.testing.expect(eachPointWarns(old, "=== m ===\n--- point 0 ---\n" ++ w ++ "\nc got=0 want=7 ok=0\n") != null);
     try std.testing.expect(eachPointWarns(old, "=== m ===\n--- point 0 ---\n" ++ w ++ "X\nc ok=1\n") != null);
     try std.testing.expect(eachPointWarns(old, "=== m ===\n--- point 0 ---\n" ++ w ++ "\n") != null);
+}
+
+/// `checks_pass_ruling`'s check of the two stderr texts: `new` prints no
+/// failed check (`ok=0`) and as many passed ones (`ok=1`) as `old` prints
+/// checks (`ok=`), at least one. Null when it holds, else why not.
+fn checksPass(old: []const u8, new: []const u8) ?[]const u8 {
+    if (std.mem.find(u8, new, " ok=0") != null) return "a check of the fixture fails";
+    const want = std.mem.count(u8, old, " ok=");
+    if (want == 0) return "the old side runs no check";
+    if (std.mem.count(u8, new, " ok=1") != want) return "the new side runs another number of checks";
+    return null;
+}
+
+test "a checks-pass ruling holds only when the new side passes every check the old side ran" {
+    const old = "--- point 0 ---\na got=1 want=1 ok=1\n--- point 1 ---\nb got=2 want=2 ok=1\n";
+    try std.testing.expectEqual(@as(?[]const u8, null), checksPass(old, "a got=1 want=1 ok=1\nb got=2 want=2 ok=1\n--- point 0 ---\n"));
+    // Red on a failed check, a missing check, or nothing to grade.
+    try std.testing.expect(checksPass(old, "a got=1 want=1 ok=1\nb got=2 want=2 ok=1\nc got=3 want=2 ok=0\n") != null);
+    try std.testing.expect(checksPass(old, "a got=1 want=1 ok=1\n") != null);
+    try std.testing.expect(checksPass("--- point 0 ---\n", "--- point 0 ---\n") != null);
+}
+
+/// `location_holds_ruling`'s check: `clause`'s code is reported by both
+/// sides, and the first source line quoted after the new side's first
+/// report of it (`NN | text`) holds `clause`'s backquoted text. Null when
+/// it holds, else why not.
+fn locationHolds(clause: []const u8, old: []const u8, new: []const u8) ?[]const u8 {
+    const rest = std.mem.trimStart(u8, clause[location_holds_ruling.len..], " ");
+    const sp = std.mem.findScalar(u8, rest, ' ') orelse return "the ruling names no code";
+    const code = rest[0..sp];
+    const open = std.mem.findScalar(u8, rest, '`') orelse return "the ruling quotes no text";
+    const close = std.mem.findScalarPos(u8, rest, open + 1, '`') orelse return "the ruling quotes no text";
+    const text = rest[open + 1 .. close];
+    if (code.len == 0 or text.len == 0) return "the ruling names no code or text";
+    var head_buf: [16]u8 = undefined;
+    const head = std.fmt.bufPrint(&head_buf, "[{s}]:", .{code}) catch return "the ruling's code is too long";
+    if (std.mem.find(u8, old, head) == null) return "the old side does not report the code";
+    const at = std.mem.find(u8, new, head) orelse return "the new side does not report the code";
+    var lines = std.mem.splitScalar(u8, new[at..], '\n');
+    _ = lines.next(); // the headline
+    var arrow = false;
+    while (lines.next()) |line| {
+        if (!arrow) {
+            arrow = std.mem.startsWith(u8, std.mem.trimStart(u8, line, " "), "--> ");
+            continue;
+        }
+        const bar = std.mem.find(u8, line, " | ") orelse continue;
+        const num = std.mem.trim(u8, line[0..bar], " ");
+        if (num.len == 0 or std.mem.trimStart(u8, num, "0123456789").len != 0) continue;
+        return if (std.mem.find(u8, line[bar + 3 ..], text) != null) null else "the new side's location quotes a line without the ruled text";
+    }
+    return "the new side's report quotes no source line";
+}
+
+test "a location-holds ruling holds only when the new report quotes the ruled text" {
+    const clause = "location holds: E0365 `V(`; why";
+    const old = "error[E0365]: x\n  --> a.va:14:14\n   |\n14 |   electrical w;\n";
+    const new = "error[E0365]: x\n  --> a.va:20:14\n   |\n20 |   electrical u.w = V(g);\n   |              ^\n";
+    try std.testing.expectEqual(@as(?[]const u8, null), locationHolds(clause, old, new));
+    // Red: the new side points at the old side's line, reports another
+    // code, or the old side does not report the code at all.
+    try std.testing.expect(locationHolds(clause, old, old) != null);
+    try std.testing.expect(locationHolds(clause, old, "error[E0366]: x\n  --> a.va:20:14\n20 |   electrical u.w = V(g);\n") != null);
+    try std.testing.expect(locationHolds(clause, "error[E0366]: x\n", new) != null);
+    try std.testing.expect(locationHolds("location holds: E0365 no quote", old, new) != null);
 }
 
 /// `signed_zero_ruling`'s check: `a` and `b` are equal once the `-` of every

@@ -26,9 +26,9 @@
 //! §5.6.7, §5.10, §9.4, §9.17.3.
 //!
 //! Contents:
-//! - fields `nodes`, `num_ports`, `branches`, `params`, `ranges`, `contributions`, `charge_sites`, `arrays`, `held`, `limit_slots`, `limit_sites`, `limit_seed`, `flows`, `table_samples`, `noise`, `kernel`, `systf`, `displays`, `name`, `str_caps`
+//! - fields `nodes`, `num_ports`, `branches`, `params`, `ranges`, `contributions`, `charge_sites`, `arrays`, `held`, `limit_slots`, `limit_sites`, `limit_seed`, `flows`, `table_samples`, `shares`, `noise`, `kernel`, `systf`, `displays`, `name`, `str_caps`
 //! - `pub const Instance`, `pub const Node` (`Index`, `Kind`), `pub const Branch` (`Index`), `pub const Param` (`Index`, `Type`), `pub const Range`
-//! - `pub const Access`, `pub const Contribution` (`Index`, `Kind`), `pub const ChargeSite`, `pub const Nodeset`, `pub const Alias`, `pub const DeclMeta` (`Kind`), `pub const Array`, `pub const Held`, `pub const Flow` (`Kind`), `pub const LimitSlot`, `pub const LimitSite` (`Alg`, `Emit`), `pub const SeedStep`, `pub const Noise` (`Kind`), `pub const Kernel`, `pub const Display`
+//! - `pub const Access`, `pub const Contribution` (`Index`, `Kind`), `pub const Share`, `pub const ChargeSite`, `pub const Nodeset`, `pub const Alias`, `pub const DeclMeta` (`Kind`), `pub const Array`, `pub const Held`, `pub const Flow` (`Kind`), `pub const LimitSlot`, `pub const LimitSite` (`Alg`, `Emit`), `pub const SeedStep`, `pub const Noise` (`Kind`), `pub const Kernel`, `pub const Display`
 //! - `pub const rows_max: u32`, `pub const str_row: u64`, `pub const str_row_max: u64`
 //! - `pub fn deinit(d: *Device, gpa: Allocator) void`
 //! - `pub fn paramRanges(d: *const Device, p: Param.Index) []const Range`
@@ -57,6 +57,11 @@ params: std.MultiArrayList(Param) = .empty,
 ranges: std.ArrayList(Range) = .empty,
 /// §5.6 one row per (access, branch) target, in first-contribution order.
 contributions: std.MultiArrayList(Contribution) = .empty,
+/// §5.4.1 each instance's own share of a contribution row several
+/// instances wrote (an unnamed branch over one node pair), in first-write
+/// order; written only when `zcu.vpi` (`Sema/vpi.zig`): a VPI quantity's
+/// flow is its own instance's branch (VAMS §11.6.7).
+shares: std.MultiArrayList(Share) = .empty,
 /// §5.6.1.2 every `ddt` that charges a contribution, in source order.
 charge_sites: std.MultiArrayList(ChargeSite) = .empty,
 /// §3.2.2 every declared array of two or more elements, in declaration
@@ -108,6 +113,9 @@ timers: std.ArrayList(Timer) = .empty,
 systf: std.MultiArrayList(Display) = .empty,
 /// §9.4 the display and file tasks, in source order.
 displays: std.MultiArrayList(Display) = .empty,
+/// §2.9 `vera_pin` and `vera_delay` on the top module's net or port
+/// declarations, in source order (`--emit-verilog` reads them). Cold.
+decl_attrs: std.ArrayList(DeclAttr) = .empty,
 /// The top module's name: what §9.4.3's `%m` prints and `%l` names after
 /// `work.` (`.empty` before Sema sets it).
 name: String = .empty,
@@ -222,6 +230,10 @@ pub const Contribution = struct {
     pub const Kind = enum(u8) { direct, indirect };
 };
 
+/// One instance's share of contribution row `row`: the slots its own `<+`s
+/// to the row accumulate into (resistive, reactive), beside the row's.
+pub const Share = struct { row: Contribution.Index, instance: Instance, resist: Air.Inst.Index, react: Air.Inst.Index };
+
 /// §5.6.1.2 one `ddt` whose argument charges `contrib`, `sign` its sign in
 /// the sum; `slot` holds the charge at the end of the body.
 /// `lte`: whether the site joins the host's local-truncation-error check
@@ -258,7 +270,9 @@ pub const Array = struct { slot: Air.Inst.Index, count: u32 };
 /// `prunable`: only the analog block observes it (no §7.3.6.4 digital read,
 /// no `$assigned` counter), so a backend may drop the row when
 /// `Setup.pruneHeld` finds no evaluation can (the old `prove.held.prune`).
-pub const Held = struct { name: String, slot: Air.Inst.Index, count: u32, init: InternPool.Index, prunable: bool = false };
+/// `event`: an `@(...)` body writes it, so a `cross`/`above` that flips it
+/// rejects the step (`stateCtl(.query)`).
+pub const Held = struct { name: String, slot: Air.Inst.Index, count: u32, init: InternPool.Index, prunable: bool = false, event: bool = false };
 
 /// §5.4.2/§5.4.3 one flow unknown: a branch's (`hi`, `lo`) or a port's
 /// (`hi` the port, `lo` ground).
@@ -382,6 +396,10 @@ pub const Kernel = struct {
 /// reports in place of the time (§9.7.3).
 pub const Display = struct { name: String, call: Air.Inst.Index, file: String, line: u32, analog_initial: bool = false };
 
+/// One §2.9 attribute `--emit-verilog` reads: the declared name, the
+/// attribute's, and its value (`.none` when it does not fold).
+pub const DeclAttr = struct { decl: String, name: String, value: InternPool.Index };
+
 /// The row every run-time string had before rows were sized, and what a
 /// piece of run-time length counts (the old `cg_strcap.row`).
 pub const str_row: u64 = 4096;
@@ -411,6 +429,7 @@ pub fn deinit(d: *Device, gpa: Allocator) void {
     d.params.deinit(gpa);
     d.ranges.deinit(gpa);
     d.contributions.deinit(gpa);
+    d.shares.deinit(gpa);
     d.charge_sites.deinit(gpa);
     d.arrays.deinit(gpa);
     d.held.deinit(gpa);
@@ -426,6 +445,7 @@ pub fn deinit(d: *Device, gpa: Allocator) void {
     d.nodesets.deinit(gpa);
     d.decl_meta.deinit(gpa);
     d.aliases.deinit(gpa);
+    d.decl_attrs.deinit(gpa);
     d.timepoints.deinit(gpa);
     d.uninit.deinit(gpa);
     gpa.free(d.str_caps);

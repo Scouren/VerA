@@ -42,6 +42,38 @@ const Out = struct {
 
     /// Contribution `k`'s resistive (`half` 0) or reactive (1) sum with the
     /// unknowns at `probes` and the parameters at their defaults.
+    fn valueWith(o: *Out, k: usize, half: u1, probes: []const f64, sets: []const struct { []const u8, Air.interp.Value }) !f64 {
+        const a = &o.analysis.?;
+        const gpa = std.testing.allocator;
+        var arena: std.heap.ArenaAllocator = .init(gpa);
+        defer arena.deinit();
+        const args = try arena.allocator().alloc(Air.interp.Value, a.device.params.len);
+        for (args, a.device.params.items(.default)) |*x, d| x.* = switch (o.zcu.intern_pool.indexToKey(d)) {
+            .float => |f| .{ .real = f },
+            .int => |i| .{ .int = i.storage.small },
+            else => unreachable, // the examples' defaults fold
+        };
+        for (sets) |set| {
+            const row = for (a.device.params.items(.name), 0..) |n, i| {
+                if (std.mem.eql(u8, o.zcu.intern_pool.stringToSlice(n), set[0])) break i;
+            } else return error.TestUnexpectedResult;
+            args[row] = set[1];
+        }
+        const finals = try arena.allocator().alloc(?Air.interp.Value, a.air.instructions.len);
+        @memset(finals, null);
+        var obs: Watch = .{ .finals = finals, .air = &a.air };
+        _ = try Air.interp.run(arena.allocator(), a.air, &o.zcu.intern_pool, .{
+            .args = args,
+            .probes = probes,
+            .loop_cap = 1000,
+            .observe = .{ .ctx = &obs, .seen = Watch.seen },
+            .calls = .{ .ctx = &obs, .value = Watch.call },
+        });
+        const slot = if (half == 0) a.device.contributions.items(.resist)[k] else a.device.contributions.items(.react)[k];
+        const v = finals[@backingInt(slot)] orelse return 0;
+        return v.real;
+    }
+
     fn value(o: *Out, k: usize, half: u1, probes: []const f64) !f64 {
         const a = &o.analysis.?;
         const gpa = std.testing.allocator;
@@ -624,6 +656,30 @@ test "§9.4/§9.5.9/§9.7 tasks are minted in the order a run performs them; a m
         if (std.mem.eql(u8, o.zcu.intern_pool.stringToSlice(name), "$monitor"))
             try std.testing.expect(std.mem.findScalar(Air.Inst.Index, main, call) != null);
     }
+}
+
+test "§2.9 vera_pin and vera_delay on a top-level port or net reach Device.decl_attrs, in source order" {
+    // Oracle: the old lowering's `decl_attrs` rule (src/codegen/verilog/
+    // ports.zig `readAttrs` reads only these two names), written by hand:
+    // two rows, the delay folded to its seconds, a value that does not fold
+    // `.none`, every other attribute no row.
+    var o = try lower(
+        \\module m(a, y); (* vera_pin = "digital" *) inout a; (* desc = "out" *) inout y;
+        \\  electrical a, y; (* vera_delay = 2n *) electrical n;
+        \\  analog begin V(n) <+ V(a); I(y) <+ V(n); end
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    const ip = &o.zcu.intern_pool;
+    const rows = o.analysis.?.device.decl_attrs.items;
+    try std.testing.expectEqual(@as(usize, 2), rows.len);
+    try std.testing.expectEqualStrings("a", ip.stringToSlice(rows[0].decl));
+    try std.testing.expectEqualStrings("vera_pin", ip.stringToSlice(rows[0].name));
+    try std.testing.expectEqualStrings("digital", ip.stringToSlice(ip.indexToKey(rows[0].value).str));
+    try std.testing.expectEqualStrings("n", ip.stringToSlice(rows[1].decl));
+    try std.testing.expectEqualStrings("vera_delay", ip.stringToSlice(rows[1].name));
+    try std.testing.expectEqual(@as(f64, 2e-9), ip.indexToKey(rows[1].value).float);
 }
 
 test "§3.4.2 a parameter outside its declared range is E0361" {
@@ -1732,4 +1788,137 @@ test "§3.4.4 a multidimensional array parameter's nested pattern default is of 
     defer o.deinit();
     try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
     try std.testing.expectEqual(@as(f64, 10.5), try o.value(0, 0, &.{0.5}));
+}
+
+test "C10: §7.3.2 four-state comparison over a digital input's `__xz` row" {
+    // Oracle: the old analog/expr_case.zig planes and discrete_input.zig's
+    // `<name>__xz` row (receiver_reads_loaded_analog_state, xz_* fixtures);
+    // values by hand: `drive === 1'b1` takes 2.0 when drive = 1 and its
+    // unknown plane is 0, and 0.0 when the plane says x.
+    const head = "module m(p); inout p; electrical p; reg drive; initial drive = 0; always #1 drive = ~drive; ";
+    var o = try lower(head ++ "analog I(p) <+ (V(p) - ((drive === 1'b1) ? 2.0 : 0.0)) / 1000.0; endmodule");
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    const at = std.mem.find(u8, o.tables, "param drive\n") orelse return error.TestUnexpectedResult;
+    try std.testing.expect(std.mem.startsWith(u8, o.tables[at..], "param drive\nparam drive__xz\n"));
+    // Read another way too: no unknown plane.
+    var t = try lower(head ++ "analog I(p) <+ ((drive === 1'b1) ? 1.0 : 0.0) * drive * V(p); endmodule");
+    defer t.deinit();
+    try std.testing.expect(std.mem.find(u8, t.tables, "drive__xz") == null);
+    // `!==` counts too.
+    var n = try lower(head ++ "analog I(p) <+ ((drive !== 1'bz) ? 1.0 : 0.0) * V(p); endmodule");
+    defer n.deinit();
+    try std.testing.expect(std.mem.find(u8, n.tables, "drive__xz") != null);
+    try expectCode(head ++ "analog I(p) <+ ((drive == 1'bx) ? 1.0 : 0.0) * V(p); endmodule", .E0130);
+    var c = try lower(head ++ "analog case (drive) 1'bx: I(p) <+ V(p); 1'bz: I(p) <+ 2 * V(p); default: I(p) <+ 3 * V(p); endcase endmodule");
+    defer c.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, c.codes);
+}
+
+test "C13: §5.4.3 a port's flow below the root reads its ammeter" {
+    // Oracle: the old elab/ports.zig `PortAmmeter` and analog/expr_access.zig
+    // `ammeterFlow`: each instance's read port keeps a node of its own, and
+    // the pair (net, port) gets a flow unknown.
+    var o = try lower(
+        \\module top(p); inout p; electrical p; kid u1(p); kid u2(p); endmodule
+        \\module kid(a); inout a; electrical a; parameter real r = 1k;
+        \\  analog begin I(a) <+ V(a) / r; $strobe("%g", I(<a>)); end
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    inline for (.{ "node u1.a", "node u2.a", "node flow(p,u1.a)", "node flow(p,u2.a)" }) |row|
+        try std.testing.expect(std.mem.find(u8, o.tables, row) != null);
+    try expectCode("module m(p); inout [1:0] p; electrical [1:0] p; integer k; analog begin k = 1; I(p[0]) <+ V(p[0]); $strobe(\"%g\", I(<p[k]>)); end endmodule", .E0352);
+}
+
+test "C17: §4.7.2.3 array formals take an array or a pattern, and write an output back" {
+    // Oracle: the old analog/func.zig `inlineUserFuncPre` (one cell per
+    // element, copied in and back); values by hand: sum2 of {1, 2} is a
+    // conductance of 3, read at V(p) = 0.5 as 1.5.
+    const fns = "module m(p); inout p; electrical p; analog function real sum2; input a; real a[0:1]; sum2 = a[0] + a[1]; endfunction ";
+    var o = try lower(fns ++ "real v[0:1]; analog begin v[0] = 1; v[1] = 2; I(p) <+ sum2(v) * V(p); end endmodule");
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    try std.testing.expectEqual(@as(f64, 1.5), try o.value(0, 0, &.{0.5}));
+    var q = try lower(fns ++ "analog I(p) <+ sum2('{1.0, 2.0}) * V(p); endmodule");
+    defer q.deinit();
+    try std.testing.expectEqual(@as(f64, 1.5), try q.value(0, 0, &.{0.5}));
+    // An output array formal written back to the caller's array.
+    var w = try lower("module m(p); inout p; electrical p; analog function real fill; input x; output a; real x, a[0:1]; begin a[0] = x; a[1] = 2 * x; fill = 0; end endfunction real v[0:1], d; analog begin d = fill(1.0, v); I(p) <+ v[1] * V(p); end endmodule");
+    defer w.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, w.codes);
+    try std.testing.expectEqual(@as(f64, 1.0), try w.value(0, 0, &.{0.5}));
+    try expectCode(fns ++ "real x; analog begin x = 1; I(p) <+ sum2(x) * V(p); end endmodule", .E0511);
+    try expectCode(fns ++ "analog I(p) <+ sum2('{1.0, 2.0, 3.0}) * V(p); endmodule", .E0511);
+}
+
+test "C11: §7.3.4 a named event a digital process triggers is a D2A site: its `__d2a0` row runs the body" {
+    var o = try lower(
+        \\module top(p); inout p; electrical p;
+        \\  event e; integer n;
+        \\  initial begin #10 -> e; end
+        \\  analog begin @(e) n = n + 1; I(p) <+ 1m * n; end
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    try std.testing.expect(std.mem.find(u8, o.tables, "param __d2a0\n") != null);
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, o.tables, "param "));
+    try std.testing.expectEqual(@as(f64, 1e-3), try o.valueWith(0, 0, &.{0}, &.{.{ "__d2a0", .{ .int = 1 } }}));
+    try std.testing.expectEqual(@as(f64, 0), try o.valueWith(0, 0, &.{0}, &.{.{ "__d2a0", .{ .int = 0 } }}));
+    // The runner flips `__d2a0` per tick: `n` is no held value codegen may prune.
+    try std.testing.expectEqualSlices(bool, &.{false}, o.analysis.?.device.held.items(.prunable));
+}
+
+test "C11: §7.3.4 `@(posedge clk)` over a digital reg is a site; the body reads `d`'s region-1b snapshot" {
+    try expectParams(
+        \\module top(p); inout p; electrical p;
+        \\  reg clk, d; real x;
+        \\  initial begin clk = 0; d = 0; end
+        \\  always #1 clk = ~clk;
+        \\  analog begin @(posedge clk) x = d; I(p) <+ x; end
+        \\endmodule
+    , &.{ "__d2a0", "d__1b" });
+}
+
+test "C11: §7.3.4 sites number in lowering order (child first), value rows in unit order" {
+    var o = try lower(
+        \\module top(p); inout p; electrical p;
+        \\  parameter real g = 1.0; reg c1, q; integer n; real x, z;
+        \\  initial begin c1 = 0; n = 5; q = 0; end
+        \\  always #1 c1 = ~c1;
+        \\  kid u(p);
+        \\  analog begin @(posedge c1) x = n; @(negedge c1) x = 2 * n; z = (q === 1'b1) ? g : 0.0; I(p) <+ x * 1e-3 + n * 1e-6 + z; end
+        \\endmodule
+        \\module kid(a); inout a; electrical a;
+        \\  parameter real h = 2.0; reg c2; integer m; real y;
+        \\  initial begin c2 = 0; m = 3; end
+        \\  always #2 c2 = ~c2;
+        \\  analog begin @(posedge c2) y = m; I(a) <+ y * 1e-3; end
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    var got: std.ArrayList(u8) = .empty;
+    var lines = std.mem.tokenizeScalar(u8, o.tables, '\n');
+    while (lines.next()) |l| if (std.mem.cutPrefix(u8, l, "param ")) |n| try got.print(o.arena.allocator(), "{s} ", .{n});
+    try std.testing.expectEqualStrings("g u.h __d2a0 __d2a1 __d2a2 n__1b n q q__xz u.m__1b ", got.items);
+    // `__d2a0` guards the child's body: `y` takes `u.m__1b`, the root's `x` stays 0.
+    const v = try o.valueWith(0, 0, &.{0}, &.{ .{ "__d2a0", .{ .int = 1 } }, .{ "u.m__1b", .{ .int = 3 } }, .{ "n", .{ .int = 0 } } });
+    try std.testing.expectApproxEqAbs(@as(f64, 3e-3), v, 1e-15);
+}
+
+test "C11: §5.8.1 a contribution under a D2A site is E0406, not E0704" {
+    var o = try lower(
+        \\module top(p); inout p; electrical p;
+        \\  reg clk;
+        \\  initial clk = 0;
+        \\  always #1 clk = ~clk;
+        \\  analog @(posedge clk) I(p) <+ 1m;
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expect(std.mem.findScalar(Diag.Code, o.codes, .E0406) != null);
+    try std.testing.expect(std.mem.findScalar(Diag.Code, o.codes, .E0704) == null);
 }

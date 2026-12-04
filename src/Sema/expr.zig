@@ -235,6 +235,8 @@ fn bigInt(s: *Sema, b: *Block, i: Inst.Index) Allocator.Error!Value {
 fn declRef(s: *Sema, b: *Block, d: Inst.Index, src: Inst.Ref) Allocator.Error!Value {
     const vir = b.unit.vir;
     const first = decl.canonical(vir, d);
+    // §7.3.4 under a D2A guard a digital value reads its snapshot.
+    if (b.in_d2a) if (b.unit.snaps.get(first)) |row| return s.param_args.items[@backingInt(row)];
     const tag = vir.instructions.items(.tag)[@backingInt(first)];
     // §4.7.1 an analog function reads its own formals and locals and the
     // module's parameters, never a module variable or genvar.
@@ -349,12 +351,22 @@ fn isBinary(tag: Inst.Tag) bool {
 fn binaryChain(s: *Sema, b: *Block, top: Inst.Index) Allocator.Error!Value {
     const vir = b.unit.vir;
     assert(isBinary(vir.instructions.items(.tag)[@backingInt(top)]));
+    // §7.3.2 `===`/`!==` over a four-state operand: two planes, before an
+    // x/z literal is lowered (it is E0130 as a value).
+    const top_tag = vir.instructions.items(.tag)[@backingInt(top)];
+    if (top_tag == .case_eq or top_tag == .case_neq) {
+        const bin = decl.payloadOf(vir, Inst.Bin, top);
+        if (try @import("case_eq.zig").equality(s, b, bin.lhs, bin.rhs, top.toRef())) |eq|
+            return .{ .ref = if (top_tag == .case_eq) eq else try unOp(s, b, .lognot, eq), .ty = .integer };
+    }
     var spine: std.ArrayList(Inst.Index) = .empty;
     var at = top;
     for (0..vir.instructions.len) |_| {
         try spine.append(s.arena, at);
         const l = decl.payloadOf(vir, Inst.Bin, at).lhs.toIndex() orelse break;
-        if (!isBinary(vir.instructions.items(.tag)[@backingInt(l)])) break;
+        const ltag = vir.instructions.items(.tag)[@backingInt(l)];
+        // A `===` is its own chain's top (its four-state test first).
+        if (!isBinary(ltag) or ltag == .case_eq or ltag == .case_neq) break;
         at = l;
     }
     assert(spine.items.len != 0);

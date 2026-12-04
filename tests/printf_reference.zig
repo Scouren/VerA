@@ -30,7 +30,7 @@
 //! to C here.
 
 const std = @import("std");
-const zCReal = @import("kernels").str_real.zCReal;
+const zCReal = @import("contract").str_real.zCReal;
 const formatC = @import("contract").formatC;
 
 extern "c" fn snprintf(buf: [*]u8, n: usize, format: [*:0]const u8, ...) c_int;
@@ -75,7 +75,7 @@ const Tally = struct {
             .zCReal => zCReal(&zb, v, s.conv, s.flags, s.width, s.prec),
             .formatC => blk: {
                 var w: std.Io.Writer = .fixed(&zb);
-                try formatC(f, &.{v}, "", &w);
+                try formatC(f, &.{v}, &.{}, "", &w);
                 break :blk w.buffered();
             },
         };

@@ -12,7 +12,7 @@
 //! Cites: IEEE 1364-2005 §9.9, §11.4, §12.4, §12.5, §19.8.
 //!
 //! Contents:
-//! - `pub const sites`, `pub const Source = struct`, `pub const Options = struct`, `pub const Lowered = struct`, `pub const Port = struct`, `pub const Named = struct`, `pub const SegmentRef = struct`, `pub const Why = struct`, `pub const Spec = struct`, `pub const ProcSite = struct`
+//! - `pub const sites`, `pub const vpi`, `pub const Source = struct`, `pub const Options = struct`, `pub const UserSystf`, `pub const UserSystfs`, `pub const Vpi`, `pub const ImplicitNet`, `pub const VpiSite` (`Kind`), `pub const Lowered = struct`, `pub const Port = struct`, `pub const Named = struct`, `pub const SegmentRef = struct`, `pub const Why = struct`, `pub const Spec = struct`, `pub const ProcSite = struct`
 //! - `pub const Error`, `pub const Type = struct` (`real_type`), `pub const Name = struct` (`Kind`), `pub const Span = struct`
 //! - `pub const Frame = struct` (`Genvar`), `pub const Proc = struct` (`Kind`), `pub const ScopeInfo = struct`
 //! - `pub const Lower = struct` (`Implicit`, `Site`, `Disable`, `LateParam`, `Declared`, `refuse`, `refuseFmt`, `reject`, `rejectFmt`, `rejectOperand`, `argSite`, `rejectArg`, `rejectArgFmt`, `lookup`, `readsSignal`, `bind`, `rootFrame`, `virOf`, `fileOf`, `envAt`, `constOf`, `intOf`, `tyOf`, `payload`, `tag`, `srcOffset`)
@@ -45,6 +45,9 @@ const Inst = Vir.Inst;
 /// from the Vir alone, before any lowering.
 pub const sites = @import("digital/sites.zig");
 
+/// The VPI side tables' writer and readers (`Options.vpi`).
+pub const vpi = @import("digital/vpi.zig");
+
 /// Where one `Zcu` file came from: its tree (token offsets) and the
 /// preprocessor's output (source locations of `$finish` and timing checks).
 pub const Source = struct {
@@ -65,7 +68,96 @@ pub const Options = struct {
     /// to a net of another size is §12.3.9.2's continuous assignment, where
     /// VAMS 2023 §6.5.7.1 refuses it.
     std_1364: bool = false,
+    /// IEEE 1364-2005 §15.8's option: `$setuphold`/`$recrem` keep a negative
+    /// limit, met by §15.5.1's delayed signals (`tchk.finish`).
+    negative_timing: bool = false,
+    /// A VPI application watches the design: `Lowered.vpi` is kept (§C5,
+    /// `digital/vpi.zig`). Off, the lowering allocates nothing for it.
+    vpi: bool = false,
+    /// IEEE 1364-2005 §26.1.1 the system tasks and functions an
+    /// application registered, looked up before the built-in ones.
+    user_systfs: ?UserSystfs = null,
 };
+
+/// One registered user system task or function: its name with its `$`.
+pub const UserSystf = struct {
+    name: []const u8,
+    kind: enum(u8) { task, function },
+    functype: enum(u8) { int, real, time, sized, sized_signed },
+};
+
+/// The registered user system tasks and functions (`Options.user_systfs`).
+pub const UserSystfs = struct {
+    rows: []const UserSystf,
+    ctx: ?*anyopaque = null,
+    /// IEEE 1364-2005 §26.1.1: the width of sized function `reg`, asked when its
+    /// first call is typed and at most once per registration (the host caches it).
+    width: *const fn (ctx: ?*anyopaque, reg: u32) u32,
+};
+
+/// What a VPI object model reads of the lowering (`Options.vpi`): the
+/// frames and names that bind each declaration, and the sites that place
+/// each construct's rows (`digital/vpi.zig`).
+pub const Vpi = struct {
+    frames: []const Frame,
+    names: []const Name,
+    /// Per `Zcu.instances` row, its frame.
+    instance_frame: []const u32,
+    /// §4.5 the implicit nets, by frame, in the order they were made.
+    implicit: []const ImplicitNet,
+    /// Sorted by (frame, inst, kind); equal keys keep emission order.
+    sites: []const VpiSite,
+    /// A registered system task the design calls as a function (§20.3): the first, "" for none.
+    misuse: []const u8 = "",
+};
+
+/// A §4.5 implicit net: its instance frame, its name and its `names` row.
+pub const ImplicitNet = struct { frame: u32, name: Vir.String, row: u32 };
+
+/// One fact about Vir instruction `inst` as compiled in frame `frame`.
+pub const VpiSite = struct {
+    frame: u32,
+    inst: Inst.Index,
+    kind: Kind,
+    value: u32,
+
+    pub const Kind = enum(u8) {
+        /// gen_block (one row per iteration, in order), named block, function, task -> its `frames` row
+        frame,
+        /// `instance` -> Zcu.instances row (an instance array: one row per element, in index order)
+        instance,
+        /// initial / always / a §6.2.1 declaration assignment -> first pc
+        process,
+        /// a statement -> first pc
+        stmt,
+        /// assign / force / deassign / release -> the pc of its override_on / override_off
+        stmt_done,
+        /// an expression -> a Program.exprs row lowered self-determined
+        expr,
+        /// assign, gate, UDP instance -> Program.drivers row (one per driven terminal, in order)
+        driver,
+        /// a §7.6 switch instance -> Program.trans row
+        tran,
+        /// a specify path -> Program.paths row (one per source/destination pair, in order)
+        path,
+        /// a timing check -> Program.checks row
+        check,
+        /// function / task -> Program.subs row
+        sub,
+        /// a named block -> Program.blocks row
+        block,
+        /// a user call_sys -> the `extra` index of its Program.Systf
+        systf,
+        /// a UDP instance -> Program.udps row
+        udp,
+        /// §3.8 one attribute spec of the item, in its list's order -> the
+        /// `exprs` row of its folded constant value (`none`: no constant)
+        attr,
+    };
+};
+comptime {
+    assert(@sizeOf(VpiSite) == 16);
+}
 
 /// The program, per timing check (`Program.checks` order) and per
 /// instruction (`Program.insts` order, `pc_sites`) the byte of the
@@ -74,11 +166,15 @@ pub const Options = struct {
 pub const Lowered = struct {
     program: Program,
     check_sites: []const u32 = &.{},
+    /// §15.5.1 each check whose most negative limit the delay solve set to
+    /// 0 (W1162), an index into `checks`/`check_sites`, in the order it did.
+    tchk_relaxed: []const u32 = &.{},
     /// Per `Program.insts` row, the pp byte its run diagnostics blame
     /// (T3, research/dlower.md §2: `Builder.setSite`, Zig's `dbg_stmt`
     /// mirror): the statement's main token by default, an argument's for
     /// the system tasks the blame table names. Kept off `Program`, like
-    /// DWARF off `.text`.
+    /// DWARF off `.text`. Past the `insts.len` instruction rows, the
+    /// argument tail (`Program.Dynamic.sites`).
     pc_sites: []const u32 = &.{},
     names: []const Named = &.{},
     /// The root instance's ports, in its list of ports' order (`Port`).
@@ -117,6 +213,8 @@ pub const Lowered = struct {
     /// its `specs` row.
     instance_ports: []const []const Port = &.{},
     instance_spec: []const u32 = &.{},
+    /// Kept only under `Options.vpi` (`Vpi`).
+    vpi: ?Vpi = null,
 };
 
 /// One module specialization: its name, its `Zcu` key (the module and its
@@ -285,6 +383,9 @@ pub const Lower = struct {
     sink_use: enum { assign, gate, port } = .assign,
     /// VAMS §7.3.5 a mixed design's analog events (`Program.monitors`).
     monitors: std.ArrayList(Program.A2d) = .empty,
+    /// A mixed design's analog blocks, each in its instance's frame, for
+    /// the triggers they carry to the digital half (`domain.analogTriggers`).
+    analogs: std.ArrayList(struct { frame: u32, inst: Inst.Index }) = .empty,
     /// VAMS §7.8 each bridge's segment net, by its `Zcu.instances` row,
     /// and the bridge each bridged primitive terminal (its instruction in
     /// its instance's module) reads and drives instead of its net.
@@ -343,8 +444,13 @@ pub const Lower = struct {
     /// filed at.
     checks: std.ArrayList(Program.Check) = .empty,
     check_sites: std.ArrayList(u32) = .empty,
+    tchk_relaxed: std.ArrayList(u32) = .empty,
     /// §18.1 a dump task was lowered: the catalog is written at the end.
     dumps: bool = false,
+    /// §18.3.1 the literal file names `$dumpports` calls gave so far, each with
+    /// the call that gave it: the `Program.scopes` row it runs in and its Vir
+    /// instruction. ponytail: a linear scan, a design holds a handful of calls.
+    dumpports_files: std.ArrayList(DumpportsFile) = .empty,
     /// §17.2.10 an `$sdf_annotate` was lowered: the scope table is written
     /// at the end.
     sdf: bool = false,
@@ -380,6 +486,10 @@ pub const Lower = struct {
     /// Processes and drivers are being compiled (lib/sim/digital's pass
     /// two), where a name is visible only from its binding on.
     compiling: bool = false,
+    /// `Options.vpi`'s sites, in emission order (`digital/vpi.zig`).
+    vpi_sites: std.ArrayList(VpiSite) = .empty,
+    /// The first registered task called as a function (`Vpi.misuse`).
+    vpi_misuse: []const u8 = "",
 
     /// Declaration `decl` of frame `frame`, bound to `count` slots from `slot`.
     pub const Declared = struct { frame: u32, decl: Inst.Index, slot: u32, count: u32, msb: i64, lsb: i64 };
@@ -398,6 +508,9 @@ pub const Lower = struct {
     /// An implicit net's key: the instance frame it is declared in and its
     /// name (a `Vir.String` of that instance's file).
     pub const Implicit = struct { frame: u32, name: Vir.String };
+
+    /// A row of `dumpports_files`.
+    pub const DumpportsFile = struct { name: []const u8, scope: u32, call: Inst.Index };
 
     /// Records `why` and fails.
     pub fn refuse(l: *Lower, comptime why: []const u8) error{Unsupported} {
@@ -692,7 +805,8 @@ pub fn lower(arena: Allocator, zcu: *Zcu, options: Options, why: *Why) Error!Low
     return .{
         .program = program,
         .check_sites = l.check_sites.items,
-        .pc_sites = l.b.pc_sites.items,
+        .tchk_relaxed = l.tchk_relaxed.items,
+        .pc_sites = try std.mem.concat(l.a, u32, &.{ l.b.pc_sites.items, l.b.arg_sites.items }),
         .names = named,
         .ports = root_ports,
         .top_at = top.topAt(&l),
@@ -707,6 +821,7 @@ pub fn lower(arena: Allocator, zcu: *Zcu, options: Options, why: *Why) Error!Low
         .scope_instance = specs.scope_instance,
         .instance_ports = specs.instance_ports,
         .instance_spec = specs.of_instance,
+        .vpi = try vpi.finish(&l),
     };
 }
 

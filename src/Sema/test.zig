@@ -9,6 +9,7 @@ const std = @import("std");
 const vams = @import("vams");
 const Zcu = @import("../Zcu.zig");
 const Sema = @import("../Sema.zig");
+const locate = @import("locate.zig");
 const Diag = vams.Diag;
 
 /// What one elaboration gave: the tree as text and the codes, in order.
@@ -570,6 +571,28 @@ test "§2.6.2 the IEEE 1364 route runs a UDP's instance (no W0252: it computes s
         \\primitive buf1(q, a); output q; input a; table 0 : 0; 1 : 1; endtable endprimitive
         \\module top; wire q; buf1 #(0 ? 2u : 0.25) g(q, 1'b0); endmodule
     , .{ .ieee1364 = true }, &.{.E0247});
+}
+
+test "§2.6.2 E0247 on a UDP delay: one caret (the literal's first byte) on the IEEE 1364 route, the whole literal otherwise" {
+    const gpa = std.testing.allocator;
+    const src =
+        \\primitive buf1(q, a); output q; input a; table 0 : 0; 1 : 1; endtable endprimitive
+        \\module top; wire q; buf1 #(0 ? 2u : 0.25) g(q, 1'b0); endmodule
+    ;
+    for ([_]bool{ true, false }) |ieee1364| {
+        var ast = try vams.Ast.parse(gpa, src, .{});
+        defer ast.deinit(gpa);
+        var vir = try vams.AstGen.generate(gpa, &ast, .{});
+        defer vir.deinit(gpa);
+        var zcu: Zcu = try .init(gpa);
+        defer zcu.deinit();
+        _ = try zcu.addFile("test.va", vir, 0);
+        try Sema.elaborate(&zcu, .{ .ieee1364 = ieee1364 });
+        const row = std.mem.findScalar(Diag.Code, zcu.failed.items(.code), .E0247).?;
+        const span = locate.part(&ast, &vir, zcu.failed.items(.src)[row], zcu.failed.items(.part)[row]).?.bytes(&ast);
+        try std.testing.expectEqual(@as(u32, @intCast(std.mem.indexOf(u8, src, "2u").?)), span.start);
+        try std.testing.expectEqual(span.start + @as(u32, if (ieee1364) 0 else 2), span.end);
+    }
 }
 
 test "§2.7.1 an escaped instance name is one path segment" {

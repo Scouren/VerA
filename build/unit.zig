@@ -7,6 +7,7 @@
 //! Contents:
 //! - `pub const Added = struct { suite_exe, check }`
 //! - `pub fn add(g: Graph, ams: bool) Added`
+//! - `pub fn addDeviceProbe(g: Graph, next: *Build.Step.Compile) void`
 
 const std = @import("std");
 const common = @import("common.zig");
@@ -39,7 +40,7 @@ pub fn add(g: Graph, ams: bool) Added {
     const runner = g.runner;
     const results_dir = g.results_dir;
     const contract = byName(g.mods, "contract");
-    const kernels = byName(g.mods, "kernels");
+    const std_kernels = byName(g.mods, "std_kernels");
     const vera = byName(g.mods, "vera");
     const sim = byName(g.mods, "sim");
 
@@ -97,12 +98,13 @@ pub fn add(g: Graph, ams: bool) Added {
     const fuzz_test = b.addTest(.{ .name = "fuzz", .root_module = m.make("tests/fuzz.zig", &.{ .{ .name = "vera", .module = vera }, .{ .name = "exe", .module = byName(mods, "exe") }, .{ .name = "sim", .module = sim } }), .use_llvm = true });
     b.step("fuzz", "The in-process fuzz targets on the stock runner (`zig build fuzz --fuzz[=N]`: coverage-guided)").dependOn(&b.addRunArtifact(fuzz_test).step);
 
-    const rng_ref = m.make("tests/rng_reference.zig", &.{.{ .name = "kernels", .module = kernels }});
+    const rng_ref = m.make("tests/rng_reference.zig", &.{.{ .name = "std_kernels", .module = std_kernels }});
     rng_ref.link_libc = true;
     rng_ref.addCSourceFile(.{ .file = b.path("tests/rng_reference.c"), .flags = &.{"-ffp-contract=off"} });
     const rng_run = testRun(b, "rng_reference", rng_ref, runner, results_dir);
     test_step.dependOn(&rng_run.step);
-    const rng_domains = b.addExecutable(.{ .name = "rng-domains", .root_module = m.make("tests/rng_reference.zig", &.{.{ .name = "kernels", .module = kernels }}) });
+    b.step("test-rng", "Hold std_kernels.rng to the IEEE 1364 §17.9.3 C listing (tests/rng_reference.zig) only").dependOn(&rng_run.step);
+    const rng_domains = b.addExecutable(.{ .name = "rng-domains", .root_module = m.make("tests/rng_reference.zig", &.{.{ .name = "std_kernels", .module = std_kernels }}) });
     for (0..46) |case| {
         const r = b.addRunArtifact(rng_domains);
         r.addArg(b.fmt("{d}", .{case}));
@@ -124,7 +126,7 @@ pub fn add(g: Graph, ams: bool) Added {
             .target = target,
             .optimize = .ReleaseSafe,
             .link_libc = true,
-            .imports = &.{ .{ .name = "kernels", .module = kernels }, .{ .name = "contract", .module = contract } },
+            .imports = &.{.{ .name = "contract", .module = contract }},
         });
         const printf_run = testRun(b, "printf_reference", printf_ref, runner, results_dir);
         test_step.dependOn(&printf_run.step);
@@ -190,6 +192,41 @@ pub fn add(g: Graph, ams: bool) Added {
     return .{ .suite_exe = suite_exe, .check = check };
 }
 
+/// `test-probe`'s probe of emitted code (research/plan/switch.md P16):
+/// `tests/bench/diode.va` through `next --emit-zig`, its strict `eval`
+/// compiled by `tests/codegen_probe_device.zig` for the probe's target and
+/// held to that file's `expect:` lines. Called once `next` exists.
+pub fn addDeviceProbe(g: Graph, next: *Build.Step.Compile) void {
+    const b = g.b;
+    const gen = b.addRunArtifact(next);
+    gen.addArgs(&.{ "--emit-zig", "--strict-units", "-I" });
+    gen.addDirectoryArg2(b.path("tests/conformance/tests/include"), .{});
+    gen.addFileArg(b.path("tests/bench/diode.va"));
+    gen.addArg("-o");
+    const device = gen.addOutputFileArg2("diode.zig", .{});
+    const target = probeTarget(b);
+    const mods = defineModules(b, target, false);
+    const kernel_imports: []const Import = &.{ .{ .name = "contract", .module = byName(mods, "contract") }, .{ .name = "std_kernels", .module = byName(mods, "std_kernels") } };
+    const obj = b.addObject(.{ .name = "codegen_probe_device", .root_module = b.createModule(.{
+        .root_source_file = b.path("tests/codegen_probe_device.zig"),
+        .target = target,
+        .optimize = .fast,
+        .strip = true,
+        .imports = &.{
+            kernel_imports[0],
+            kernel_imports[1],
+            .{ .name = "device", .module = b.createModule(.{ .root_source_file = device, .target = target, .optimize = .fast, .imports = kernel_imports }) },
+        },
+    }) });
+    const run = b.addSystemCommand(&.{"python3"});
+    run.addFileArg(b.path("tools/asm_probe.py"));
+    run.addFileArg(b.path("tests/codegen_probe_device.zig"));
+    run.addFileArg(obj.getEmittedAsm());
+    run.expectExitCode(0);
+    b.top_level_steps.get("test-probe").?.step.dependOn(&run.step);
+    g.all_step.dependOn(&obj.step);
+}
+
 // ---- private ----
 
 /// A run of the generating vera on `src` (build-root relative). Cached, vera
@@ -203,14 +240,14 @@ pub fn add(g: Graph, ams: bool) Added {
 /// selftest: a judge that passes everything proves nothing). The target is
 /// fixed, so every host checks the same instructions.
 fn codegenProbe(b: *Build) *Run {
-    const target = b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = .linux, .cpu_model = .{ .explicit = &std.Target.x86.cpu.x86_64_v3 } });
+    const target = probeTarget(b);
     const mods = defineModules(b, target, false);
     const obj = b.addObject(.{ .name = "codegen_probe", .root_module = b.createModule(.{
         .root_source_file = b.path("tests/codegen_probe.zig"),
         .target = target,
         .optimize = .fast,
         .strip = true,
-        .imports = &.{.{ .name = "kernels", .module = byName(mods, "kernels") }},
+        .imports = &.{.{ .name = "std_kernels", .module = byName(mods, "std_kernels") }},
     }) });
     const selftest = b.addSystemCommand(&.{"python3"});
     selftest.addFileArg(b.path("tools/asm_probe.py"));
@@ -223,4 +260,9 @@ fn codegenProbe(b: *Build) *Run {
     run.expectExitCode(0);
     run.step.dependOn(&selftest.step);
     return run;
+}
+
+/// The probes' fixed target, so every host checks the same instructions.
+fn probeTarget(b: *Build) Build.ResolvedTarget {
+    return b.resolveTargetQuery(.{ .cpu_arch = .x86_64, .os_tag = .linux, .cpu_model = .{ .explicit = &std.Target.x86.cpu.x86_64_v3 } });
 }

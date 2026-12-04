@@ -12,11 +12,13 @@
 //! - `pub fn write(s: *State, a: Allocator, d: i64, at: u32) Error!void`
 //! - `pub fn fclose(s: *State, a: Allocator, row: u32) Error!void`
 //! - `pub fn closeAll(s: *State) void`
+//! - `pub const Table = struct` (`of`)
 
 const std = @import("std");
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
 const kernels = @import("kernels");
+const contract = @import("contract");
 const Program = @import("Program.zig");
 const State = @import("State.zig");
 const eval = @import("eval.zig");
@@ -32,11 +34,10 @@ pub fn call(s: *State, a: Allocator, at: u32) Error!i64 {
     const p = s.p;
     const c = p.extraData(Program.FileCall, at);
     const none = @backingInt(Program.Ref.none);
-    const io = s.io orelse return switch (c.op) {
+    const t = Table.of(s) orelse return switch (c.op) {
         .fopen, .fgets, .ferror => 0,
         else => -1, // else: EOF, the error answer of the rest
     };
-    const t = &s.files;
     const eof: i64 = -1;
     switch (c.op) {
         .fopen => {
@@ -46,17 +47,17 @@ pub fn call(s: *State, a: Allocator, at: u32) Error!i64 {
             if (!kernels.fopen_types.has(ty)) return 0;
             // A file read is looked for beside the source first.
             if (ty[0] == 'r') if (std.Io.Dir.path.dirname(p.str(p.file_name))) |dir| {
-                const d = t.open(s.arena, io, try std.Io.Dir.path.join(a, &.{ dir, name }), ty, mcd);
+                const d = t.open(try std.Io.Dir.path.join(a, &.{ dir, name }), ty, mcd);
                 if (d != 0) return d;
             };
-            return t.open(s.arena, io, name, ty, mcd);
+            return t.open(name, ty, mcd);
         },
         .fgets => {
             const d = try descriptor(s, a, c.x) orelse return 0;
             const room = c.ty.width / 8;
             var line: std.ArrayList(u8) = .empty;
             while (line.items.len < room) {
-                const ch = t.getc(io, d);
+                const ch = t.getc(d);
                 if (ch < 0) break;
                 try line.append(a, @intCast(ch));
                 if (ch == '\n') break;
@@ -69,19 +70,19 @@ pub fn call(s: *State, a: Allocator, at: u32) Error!i64 {
             try assignText(s, a, c.place, c.ty, kernels.file_kernels.zFErrorStr(code, 0));
             return code;
         },
-        .fgetc => return t.getc(io, (try descriptor(s, a, c.x)) orelse return eof),
+        .fgetc => return t.getc((try descriptor(s, a, c.x)) orelse return eof),
         .ungetc => {
             const ch = (try eval.eval(s, a, c.x)).asInt() orelse return eof;
             return t.ungetc(ch, (try descriptor(s, a, c.y)) orelse return eof);
         },
         .ftell => return t.tell((try descriptor(s, a, c.x)) orelse return eof),
-        .rewind => return t.seek(io, (try descriptor(s, a, c.x)) orelse return eof, 0, 0),
+        .rewind => return t.seek((try descriptor(s, a, c.x)) orelse return eof, 0, 0),
         .fseek => {
             const d = (try descriptor(s, a, c.x)) orelse return eof;
             const offset = (try eval.eval(s, a, c.y)).asInt() orelse return eof;
             const whence = (try eval.eval(s, a, c.z)).asInt() orelse return eof;
             if (whence < 0 or whence > 2) return eof;
-            return t.seek(io, d, offset, whence);
+            return t.seek(d, offset, whence);
         },
         .feof => return t.eof((try descriptor(s, a, c.x)) orelse return eof),
     }
@@ -119,15 +120,78 @@ pub fn fclose(s: *State, a: Allocator, row: u32) Error!void {
         const hit = if (mcd and fd & (1 << 31) == 0) fd & d != 0 else fd == d;
         if (hit) _ = s.fmonitors.orderedRemove(k) else k += 1;
     }
-    const io = s.io orelse return;
-    _ = s.files.close(io, d);
+    const t = Table.of(s) orelse return;
+    _ = t.close(d);
 }
 
-/// Closes every channel the run opened: the run is over.
+/// Closes every channel the run opened: the run is over. A host's table
+/// (`State.file_io`) is the host's to close.
 pub fn closeAll(s: *State) void {
+    if (s.file_io != null) return;
     const io = s.io orelse return;
     s.files.freeAll(s.arena, io);
 }
+
+/// VAMS §9.5.1.2: one descriptor table per simulation, the host's
+/// (`State.file_io`: a mixed simulation's device instance's), else the
+/// run's own (`State.files`), which only a run given filesystem access
+/// (`State.io`) opens files through; `of` is null with neither.
+pub const Table = struct {
+    s: *State,
+    host: ?contract.FileIo,
+    io: std.Io,
+
+    pub fn of(s: *State) ?Table {
+        if (s.file_io) |h| return .{ .s = s, .host = h, .io = undefined };
+        return .{ .s = s, .host = null, .io = s.io orelse return null };
+    }
+
+    pub fn open(t: Table, path: []const u8, ty: []const u8, mcd: bool) i64 {
+        if (t.host) |h| return h.open(h.ctx, path, ty, mcd);
+        return t.s.files.open(t.s.arena, t.io, path, ty, mcd);
+    }
+
+    pub fn close(t: Table, d: i64) i64 {
+        if (t.host) |h| return h.close(h.ctx, d);
+        return t.s.files.close(t.io, d);
+    }
+
+    pub fn put(t: Table, d: i64, text: []const u8) i64 {
+        if (t.host) |h| return h.put(h.ctx, d, text);
+        return t.s.files.put(t.io, d, text);
+    }
+
+    pub fn getc(t: Table, d: i64) i64 {
+        if (t.host) |h| return h.getc(h.ctx, d);
+        return t.s.files.getc(t.io, d);
+    }
+
+    pub fn ungetc(t: Table, c: i64, d: i64) i64 {
+        if (t.host) |h| return h.ungetc(h.ctx, c, d);
+        return t.s.files.ungetc(c, d);
+    }
+
+    pub fn tell(t: Table, d: i64) i64 {
+        if (t.host) |h| return h.tell(h.ctx, d);
+        return t.s.files.tell(d);
+    }
+
+    pub fn seek(t: Table, d: i64, off: i64, op: i64) i64 {
+        if (t.host) |h| return h.seek(h.ctx, d, off, op);
+        return t.s.files.seek(t.io, d, off, op);
+    }
+
+    pub fn eof(t: Table, d: i64) i64 {
+        if (t.host) |h| return h.eof(h.ctx, d);
+        return t.s.files.eof(d);
+    }
+
+    /// §17.2.7 `$ferror`'s code; a host table without `err` answers 0.
+    pub fn err(t: Table, d: i64) i64 {
+        if (t.host) |h| return if (h.err) |f| f(h.ctx, d) else 0;
+        return t.s.files.err(d);
+    }
+};
 
 // ---- private ----
 
@@ -147,8 +211,8 @@ fn channels(s: *State, d: i64, bytes: []const u8) Error!bool {
     if (fd and ch == 2) if (s.io) |i| std.Io.File.stderr().writeStreamingAll(i, bytes) catch {};
     const rest = if (fd) (if (ch > 2) d else 0) else d & ~@as(i64, 1);
     if (rest == 0 or bytes.len == 0) return false;
-    const io = s.io orelse return false;
-    return s.files.put(io, rest, bytes) == 0;
+    const t = Table.of(s) orelse return false;
+    return t.put(rest, bytes) == 0;
 }
 
 /// A §3.6 string assigned to a place of type `ty`.

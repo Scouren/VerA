@@ -445,21 +445,18 @@ fn linkArgv(arena: Allocator, f: File, objects: []const []const u8) Allocator.Er
     });
 }
 
-/// Whether piece `p` builds self-hosted in an `.osdi` flush: a piece other
-/// than `eval` and `state` (they run once per instance or card, so
-/// unoptimized code costs the simulation nothing, and they leave LLVM's
-/// critical path: psp103's three setup chunks, 1.35 s each under LLVM, take
-/// 0.7 s), in an LLVM build for the native x86_64 Linux target, the one
-/// place this compiler's self-hosted ELF objects link beside its LLVM ones.
-/// Sound only for a `dyn` that keeps every per-iterate entry point out of
-/// `.setup`, as `osdi_dyn` does.
+/// Whether piece `p` builds self-hosted in an `.osdi` flush: a setup chunk
+/// (it runs once per card, so unoptimized code costs the simulation
+/// nothing, and it leaves LLVM's critical path: psp103's three setup
+/// chunks, 1.35 s each under LLVM, take 0.7 s), in an LLVM build for the
+/// native x86_64 Linux target, the one place this compiler's self-hosted
+/// ELF objects link beside its LLVM ones. Never the `.setup` part: it
+/// holds `osdi_dyn`'s `.init_array` export, and the self-hosted backend
+/// has no `ExportOptions.section` (P8c, test-link-jobs).
 fn coldSelfHosted(f: File, p: Piece) bool {
     if (f.kind != .osdi or backendOf(f).forHost() != .llvm or f.target != null) return false;
     if (builtin.target.cpu.arch != .x86_64 or builtin.target.os.tag != .linux) return false; // os: the self-hosted backend's ELF objects link beside LLVM's here
-    return switch (p) {
-        .part => |which| which == .setup,
-        .chunk => true,
-    };
+    return p == .chunk;
 }
 
 /// The object a piece's child wrote, in the work directory's compiler cache.

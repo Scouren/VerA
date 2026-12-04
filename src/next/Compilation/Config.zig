@@ -11,7 +11,7 @@
 //!
 //! Contents:
 //! - fields, each with a default
-//! - `pub const Backend`, `pub const Sim`, `pub const Display`, `pub const Override`, `pub const Overlay`, `pub const Target`
+//! - `pub const Backend`, `pub const Sim`, `pub const Display`, `pub const Override`, `pub const Verilog`, `pub const Overlay`, `pub const Target`
 //! - `pub const stack_size: usize`
 //! - `pub fn digital(c: Config) bool`
 
@@ -49,8 +49,19 @@ search: []const []const u8 = &.{},
 /// refused (`--event-budget=`).
 event_budget: u64 = 10_000_000,
 negative_timing: bool = false,
+/// A VPI application watches the design (`src/vpi_host.zig`): the digital
+/// lowering keeps its object model's side tables (`sema.digital.Vpi`).
+vpi: bool = false,
+/// IEEE 1364-2005 §26.1.1 the application's registered system tasks and
+/// functions, looked up before the built-in ones.
+user_systfs: ?@import("sema").digital.UserSystfs = null,
+/// VAMS §12.32.1 the analog system functions an application registered
+/// vpiIntFunc (`src/vpi_host.zig`): a call of one is an `integer`.
+int_systfs: []const []const u8 = &.{},
 /// What the compilation builds.
 target: Target = .lint,
+/// `--emit-verilog`'s own flags; null for every other target.
+verilog: ?Verilog = null,
 /// `--validate-contract`: an `--emit-exe`/`--run` runner declares
 /// `vera_validate_contract`, which turns the contract's checks on.
 validate_contract: bool = false,
@@ -66,6 +77,9 @@ out_path: ?[]const u8 = null,
 work_dir: ?[]const u8 = null,
 /// The `contract` module root a `zig` child compiles the device against.
 contract: ?[]const u8 = null,
+/// `--emit-osdi`: a directory of finished `.osdi` libraries shared by every
+/// work directory (`vera-osdi` in Zig's global cache); null builds always.
+artifact_cache: ?[]const u8 = null,
 /// `--dyn`: the `dyn` module root an `--emit-so` library exports through.
 dyn: ?[]const u8 = null,
 zig_exe: []const u8 = "zig",
@@ -74,6 +88,8 @@ zig_exe: []const u8 = "zig",
 zig_backend: ?Backend = null,
 optimize: std.lang.Optimize = .fast,
 debug_info: bool = false,
+/// Every unit `.strict`, ignoring the float verdict (`DeclGen.Options.strict`).
+strict_units: bool = false,
 jac_f32: bool = false,
 jac_f32_host: bool = false,
 /// `-j`/`--jobs=`: sizes every `Io.Group` and the `link.Queue`.
@@ -95,6 +111,10 @@ pub const Display = codegen.Display;
 /// number, NaN when the text is not one.
 pub const Override = struct { name: []const u8, text: []const u8, value: f64 };
 
+/// `--emit-verilog`: `--digital-pins` (a file of port names when one exists,
+/// else the list), `--power-pins`, `--vdd=`.
+pub const Verilog = struct { digital_pins: ?[]const u8 = null, power_pins: bool = false, vdd: f64 = 1.8 };
+
 /// One file's bytes as an editor holds them.
 pub const Overlay = struct { path: []const u8, bytes: []const u8 };
 
@@ -114,6 +134,9 @@ pub const Target = enum {
     run,
     verilog,
     rtlil,
+    /// The Clause 12 analog host library a VPI host loads (`src/vpi_host.zig`):
+    /// the device with its contribution rows, and `std_sim.bench.vpi`.
+    vpi_lib,
 };
 
 /// Every worker's stack, lazily committed (Zig's `main.zig` thread stack;

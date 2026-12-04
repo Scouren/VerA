@@ -38,6 +38,7 @@ const say = @import("say.zig");
 const emit = @import("emit.zig");
 const status = @import("status.zig");
 const systf = @import("systf.zig");
+const vpi = @import("vpi.zig");
 const random = @import("random.zig");
 const ops = @import("ops.zig");
 const paths = @import("paths.zig");
@@ -121,6 +122,11 @@ noise_table_idx: []const ?u16 = &.{},
 /// (`noise.linearAir`).
 noise_air: Air = undefined,
 noise_live: Liveness = undefined,
+/// `noise_air` with the addends a §4.6 call's argument reads kept: the
+/// body `noiseArgs` captures those arguments from; null where it is
+/// `noise_air` (`noise.plan`).
+noise_args_air: ?Air = null,
+noise_args_live: Liveness = undefined,
 /// §4.5.14 the lanes a `ddx` reads (`calls.zig`), in `core` or `say`:
 /// `live.mw` words.
 ddx_reads: []u64 = &.{},
@@ -321,6 +327,7 @@ pub fn genFile(dg: *DeclGen, w: *std.Io.Writer) Error!void {
     try status.genEntries(dg, w);
     try status.genSetupInstance(dg, w);
     try systf.genTable(dg, w);
+    if (dg.options.vpi_contribs) try vpi.gen(dg, w);
     try say.genEntries(dg, w, say_text);
     try emit.genEntries(dg, w, say_text);
     try @import("files.zig").genEntries(dg, w);
@@ -340,6 +347,7 @@ pub fn genReturn(dg: *DeclGen, f: *Function) Error!void {
     for (d.contributions.items(.resist), 0..) |slot, k| if (dg.live.assigned[@backingInt(slot)]) try dg.print(f.w, " .r{d} = s{d},", .{ k, @backingInt(slot) });
     for (d.contributions.items(.wrote), dg.switch_flag, 0..) |slot, on, k| if (on) try dg.print(f.w, " .w{d} = s{d},", .{ k, @backingInt(slot) });
     for (d.charge_sites.items(.slot), 0..) |slot, k| try dg.print(f.w, " .c{d} = s{d},", .{ k, @backingInt(slot) });
+    if (dg.options.vpi_contribs) try vpi.genReturn(dg, f.w);
     for (dg.held_field, 0..) |h, i| if (h != null) try dg.print(f.w, " .h{d} = s{d},", .{ i, i });
     for (d.limit_slots.items(.slot), 0..) |slot, k| try dg.print(f.w, " .l{d} = s{d},", .{ k, @backingInt(slot) });
     try limit.genReturn(dg, f.w);
@@ -710,10 +718,12 @@ fn genTables(dg: *DeclGen, w: *std.Io.Writer, p: stamps.Plan) Error!void {
     for (d.charge_sites.items(.slot)) |slot| for (all, dg.live.mask(@backingInt(slot)).words) |*x, y| {
         x.* |= y;
     };
-    // Every probe `core` reads keeps its lane, as the old backend's
-    // `renderValue` did: outside `deriv_reads` a row may move only by its
-    // `jac_const` entry (bench/gates.zig `narrowAssert`), and a comparison or
-    // an integer conversion moves a row with no derivative lane.
+    // `contract.derivReads`: outside the mask a row may move only by its
+    // `jac_const` entry (bench/gates.zig `narrowAssert`, diff-codegen's
+    // `checkAffine`). An unknown read only through a comparison (§5.6.5 a
+    // switch's condition, §5.10.3 an event's) or an integer conversion moves
+    // a row with no derivative lane, so every probe `core` reads keeps its
+    // lane, as the old backend did (`renderValue`, `plan/jac.zig`).
     for (dg.air.instructions.items(.tag), dg.air.instructions.items(.data), dg.live.used) |tag, data, used| {
         if (tag != .probe or !used) continue;
         const u = data.ty_index.index;
@@ -784,10 +794,12 @@ fn genCore(dg: *DeclGen, w: *std.Io.Writer, uses: Function.Uses, body: []const u
     for (d.contributions.items(.resist)) |slot| reals += @intFromBool(dg.live.assigned[@backingInt(slot)]);
     for (dg.switch_flag) |on| reals += @intFromBool(on);
     reals += d.limit_slots.len + dg.op_sites.len + dg.path_sites.len + limit.coreReals(dg);
+    if (dg.options.vpi_contribs) reals += vpi.coreReals(dg);
     try dg.print(w, "\nfn Core(comptime S: type) type {{\n    {s}return struct {{", .{if (reals == 0) "_ = S;\n    " else ""});
     for (d.contributions.items(.resist), 0..) |slot, k| if (dg.live.assigned[@backingInt(slot)]) try dg.print(w, " r{d}: F.zOf(S, 0x{f}),", .{ k, dg.live.mask(@backingInt(slot)) });
     for (d.contributions.items(.wrote), dg.switch_flag, 0..) |slot, on, k| if (on) try dg.print(w, " w{d}: F.zOf(S, 0x{f}),", .{ k, dg.live.mask(@backingInt(slot)) });
     for (d.charge_sites.items(.slot), 0..) |slot, k| try dg.print(w, " c{d}: F.zOf(S, 0x{f}),", .{ k, dg.live.mask(@backingInt(slot)) });
+    if (dg.options.vpi_contribs) try vpi.genCoreFields(dg, w);
     for (dg.held_field, 0..) |h, i| if (h != null) {
         // A held array returns whole: one `[n]` field.
         try dg.print(w, " h{d}: ", .{i});

@@ -6,7 +6,7 @@
 //!
 //! Contents:
 //! - `pub const Gen = struct { exe, copy, cached }`
-//! - `pub fn add(g: Graph, va_gen: Gen, next: *Build.Step.Compile) void`
+//! - `pub fn add(g: Graph, va_gen: Gen, next: *Build.Step.Compile, flip: bool) void`
 
 const std = @import("std");
 const common = @import("common.zig");
@@ -30,7 +30,9 @@ pub const Gen = struct { exe: *Build.Step.Compile, copy: *Build.Step.UpdateSourc
 /// `//! display emit` line builds the devices `--display=emit`.
 const HostTest = struct { host: []const u8, va: []const u8, emit: bool };
 
-pub fn add(g: Graph, va_gen: Gen, next: *Build.Step.Compile) void {
+/// `flip` (`-Dnext`, research/plan/switch.md P0): `g.exe` is `next`, every
+/// device is `next`'s and imports `std_kernels` (a `.v` device `std_sim`).
+pub fn add(g: Graph, va_gen: Gen, next: *Build.Step.Compile, flip: bool) void {
     const b = g.b;
     const m = g.m;
     const target = g.m.target;
@@ -42,9 +44,14 @@ pub fn add(g: Graph, va_gen: Gen, next: *Build.Step.Compile) void {
     const contract = byName(g.mods, "contract");
     const sim = byName(g.mods, "sim");
     const dynlib = byName(g.mods, "dynlib");
+    const std_kernels = byName(g.mods, "std_kernels");
+    const gen_at: GenAt = .{ .va_gen = va_gen, .next = if (flip) g.exe else null };
+    // Under `flip`, one check that the devices are `next`'s, so the flag
+    // cannot be vacuous.
+    var flip_checked = !flip;
 
     for (hostTests(b)) |h| {
-        const gen = genRun(b, va_gen, h.va);
+        const gen = gen_at.run(b, h.va);
         gen.addArg("--emit-zig");
         if (h.emit) gen.addArg("--display=emit");
         gen.addArg("-I"); // its directory is the next argument
@@ -53,9 +60,16 @@ pub fn add(g: Graph, va_gen: Gen, next: *Build.Step.Compile) void {
         gen.addArg("-o");
         const device = gen.addOutputFileArg2("device.zig", .{});
         _ = gen.captureStdErr(.{});
+        if (!flip_checked) {
+            const flipped = b.step("test-next-flip", "Under -Dnext: the first host's device is vera-next's (it imports std_kernels)");
+            flipped.dependOn(&b.addCheckFile(device, .{ .expected_matches = &.{"@import(\"std_kernels\")"} }).step);
+            test_step.dependOn(flipped);
+            flip_checked = true;
+        }
+        const device_imports: []const Import = if (flip) &.{ .{ .name = "contract", .module = contract }, .{ .name = "std_kernels", .module = std_kernels } } else &.{.{ .name = "contract", .module = contract }};
         const host = m.make(h.host, &.{
             .{ .name = "contract", .module = contract },
-            .{ .name = "device", .module = b.createModule(.{ .root_source_file = device, .target = target, .optimize = optimize, .imports = &.{.{ .name = "contract", .module = contract }} }) },
+            .{ .name = "device", .module = b.createModule(.{ .root_source_file = device, .target = target, .optimize = optimize, .imports = device_imports }) },
         });
         const ptx_opts: ?*Build.Step.Options = if (std.mem.find(u8, configText(b, h.host), "@import(\"ptx\")") != null) b.addOptions() else null;
         if (ptx_opts) |po| host.addOptions("ptx", po);
@@ -70,12 +84,15 @@ pub fn add(g: Graph, va_gen: Gen, next: *Build.Step.Compile) void {
         for ([_][2][]const u8{ .{ "nvptx64-cuda", "sm_70" }, .{ "amdgcn-amdhsa", "gfx906" } }) |gpu| {
             const gt = b.resolveTargetQuery(std.Target.Query.parse(.{ .arch_os_abi = gpu[0], .cpu_features = gpu[1] }) catch unreachable);
             const gc: Import = .{ .name = "contract", .module = b.createModule(.{ .root_source_file = b.path("lib/contract.zig"), .target = gt, .optimize = .fast }) };
+            // As build/rewrite.zig's `kernelTargets` builds one per target.
+            const gk: Import = .{ .name = "std_kernels", .module = b.createModule(.{ .root_source_file = b.path("lib/std/kernels.zig"), .target = gt, .optimize = .fast, .imports = &.{ gc, .{ .name = "gompute_math", .module = b.dependency("gompute", .{}).module("math") } } }) };
+            const gpu_device_imports: []const Import = if (flip) &.{ gc, gk } else &.{gc};
             const obj = b.addObject(.{ .name = std.fs.path.stem(gpu_src), .root_module = b.createModule(.{
                 .root_source_file = b.path(gpu_src),
                 .target = gt,
                 .optimize = .fast,
                 .strip = true,
-                .imports = &.{ gc, .{ .name = "device", .module = b.createModule(.{ .root_source_file = device, .target = gt, .optimize = .fast, .imports = &.{gc} }) } },
+                .imports = &.{ gc, .{ .name = "device", .module = b.createModule(.{ .root_source_file = device, .target = gt, .optimize = .fast, .imports = gpu_device_imports }) } },
             }) });
             const nvptx = gt.result.cpu.arch == .nvptx64;
             const out = if (!nvptx) obj.getEmittedBin() else if (ptx_opts != null) obj.getEmittedAsm() else obj.getEmittedLlvmIr();
@@ -121,11 +138,11 @@ pub fn add(g: Graph, va_gen: Gen, next: *Build.Step.Compile) void {
     // `lib/std/sim/Device.zig`): one host, two devices, each its oracle's twin.
     const vdev_next_host = m.make("tests/host/vdev_host.zig", &.{.{ .name = "contract", .module = contract }});
     // The suite's `.v` devices, then those only this host judges (tests/host/vdev/).
-    for ([_][]const u8{ "v_inv", "v_buf", "v_count", "v_a2d", "v_edge", "v_any", "v_wide", "v_huge", "v_say", "v_edge_clock", "v_skew", "v_tell", "v_stop" }) |name| {
-        const own = std.mem.eql(u8, name, "v_edge_clock") or std.mem.eql(u8, name, "v_skew") or std.mem.eql(u8, name, "v_tell") or std.mem.eql(u8, name, "v_stop");
+    for ([_][]const u8{ "v_inv", "v_buf", "v_count", "v_a2d", "v_edge", "v_any", "v_wide", "v_huge", "v_say", "v_edge_clock", "v_skew", "v_tell", "v_stop", "v_dff_procs" }) |name| {
+        const own = std.mem.eql(u8, name, "v_edge_clock") or std.mem.eql(u8, name, "v_skew") or std.mem.eql(u8, name, "v_tell") or std.mem.eql(u8, name, "v_stop") or std.mem.eql(u8, name, "v_dff_procs");
         const src_path = if (own) b.fmt("tests/host/vdev/{s}.v", .{name}) else b.fmt("tests/conformance/tests/verilog-ams/ch07_mixed_signal/{s}.v", .{name});
         const src = b.path(src_path);
-        const gen = genRun(b, va_gen, src_path);
+        const gen = gen_at.run(b, src_path);
         gen.addArg("--emit-zig");
         gen.addFileArg(src);
         gen.addArg("-o");
@@ -133,22 +150,25 @@ pub fn add(g: Graph, va_gen: Gen, next: *Build.Step.Compile) void {
             .root_source_file = gen.addOutputFileArg2(b.fmt("{s}.zig", .{name}), .{}),
             .target = target,
             .optimize = optimize,
-            .imports = &.{ .{ .name = "contract", .module = contract }, .{ .name = "sim", .module = sim } },
+            .imports = if (flip) &.{ .{ .name = "contract", .module = contract }, .{ .name = "std_sim", .module = byName(g.mods, "std_sim") } } else &.{ .{ .name = "contract", .module = contract }, .{ .name = "sim", .module = sim } },
         });
         vdev_host.addImport(name, dev_mod);
-        const next_gen = b.addRunArtifact(next);
-        next_gen.addArg("--emit-zig");
-        next_gen.addFileArg(src);
-        next_gen.addArg("-o");
-        vdev_next_host.addImport(name, b.createModule(.{
-            .root_source_file = next_gen.addOutputFileArg2(b.fmt("{s}.zig", .{name}), .{}),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{ .{ .name = "contract", .module = contract }, .{ .name = "std_sim", .module = byName(g.mods, "std_sim") } },
-        }));
+        // Under `flip` `vdev_host` already runs `next`'s devices.
+        if (!flip) {
+            const next_gen = b.addRunArtifact(next);
+            next_gen.addArg("--emit-zig");
+            next_gen.addFileArg(src);
+            next_gen.addArg("-o");
+            vdev_next_host.addImport(name, b.createModule(.{
+                .root_source_file = next_gen.addOutputFileArg2(b.fmt("{s}.zig", .{name}), .{}),
+                .target = target,
+                .optimize = optimize,
+                .imports = &.{ .{ .name = "contract", .module = contract }, .{ .name = "std_sim", .module = byName(g.mods, "std_sim") } },
+            }));
+        }
         if (!std.mem.eql(u8, name, "v_count") and !std.mem.eql(u8, name, "v_a2d") and !std.mem.eql(u8, name, "v_buf")) continue;
         vdev_so_host.addImport(name, dev_mod);
-        const so = genRun(b, va_gen, src_path);
+        const so = gen_at.run(b, src_path);
         so.addArgs(&.{ "--emit-so", "--contract" });
         so.addFileArg(b.path("lib/contract.zig"));
         for (globFiles(b, "lib/contract", ".zig")) |f| so.addFileInput(b.path(f));
@@ -163,9 +183,11 @@ pub fn add(g: Graph, va_gen: Gen, next: *Build.Step.Compile) void {
     const vdev_run = testRun(b, "vdev_host", vdev_host, runner, results_dir);
     test_step.dependOn(&vdev_run.step);
     b.step("test-vdev", "Run tests/host/vdev_host.zig (the `.v` contract devices, lib/sim/rt/device.zig) only").dependOn(&vdev_run.step);
-    const vdev_next_run = testRun(b, "vdev_next_host", vdev_next_host, runner, results_dir);
-    test_step.dependOn(&vdev_next_run.step);
-    b.step("test-vdev-next", "Run tests/host/vdev_host.zig over vera-next's `.v` devices (lib/std/sim/Device.zig) only").dependOn(&vdev_next_run.step);
+    if (!flip) {
+        const vdev_next_run = testRun(b, "vdev_next_host", vdev_next_host, runner, results_dir);
+        test_step.dependOn(&vdev_next_run.step);
+        b.step("test-vdev-next", "Run tests/host/vdev_host.zig over vera-next's `.v` devices (lib/std/sim/Device.zig) only").dependOn(&vdev_next_run.step);
+    }
     test_step.dependOn(&testRun(b, "vdev_so_host", vdev_so_host, runner, results_dir).step);
 
     for ([_]struct { []const []const u8, []const u8, u8, []const u8 }{
@@ -185,13 +207,16 @@ pub fn add(g: Graph, va_gen: Gen, next: *Build.Step.Compile) void {
         test_step.dependOn(&run.step);
     }
 
+    // `--emit-osdi`, by both drivers. vera-next's `.v` half (v_seconds.v)
+    // waits for plan-digital's DG-C/DG-D (research/plan/drivers.md O1).
     for ([_]struct { []const u8, u8, []const u8 }{
         .{ "verilog-a/ch05_analog_behavior/vera_reject_step_retry.va", 1, "error[E1099]" },
         .{ "verilog-a/ch04_expressions/noise_anticorrelated_coefficient.va", 0, "warning[W1098]" },
         .{ "verilog-ams/ch07_mixed_signal/v_seconds.v", 0, "warning[W1155]" },
         .{ "verilog-a/ch03_data_types/module_without_parameters.va", 0, "" },
-    }) |r| {
-        const run = b.addRunArtifact(exe);
+    }) |r| for ([_]*Build.Step.Compile{ exe, next }) |driver| {
+        if (driver == next and std.mem.endsWith(u8, r[0], ".v")) continue;
+        const run = b.addRunArtifact(driver);
         run.addArgs(&.{ "--emit-osdi", "-I" });
         run.addDirectoryArg2(b.path("tests/conformance/tests/include"), .{});
         run.addArg("--work-dir");
@@ -204,6 +229,22 @@ pub fn add(g: Graph, va_gen: Gen, next: *Build.Step.Compile) void {
         run.expectExitCode(r[1]);
         run.addCheck(.{ .expect_stderr_match = r[2] });
         test_step.dependOn(&run.step);
+    };
+
+    // §15.5.1 the suite's conditional `negative_timing_enabled.v.in`, run
+    // with the option it needs, by both drivers, against its expected text.
+    {
+        const nt = b.addWriteFiles();
+        const v = nt.addCopyFile(b.path("tests/conformance/tests/verilog/15_timing_checks/negative_timing_enabled.v.in"), "negative_timing_enabled.v");
+        const want = configText(b, "tests/conformance/tests/verilog/15_timing_checks/negative_timing_enabled.expected.txt.in");
+        for ([_]*Build.Step.Compile{ exe, next }) |driver| {
+            const run = b.addRunArtifact(driver);
+            run.addArgs(&.{ "--run", "--negative-timing" });
+            run.addFileArg(v);
+            run.expectExitCode(0);
+            run.expectStdOutEqual(want);
+            test_step.dependOn(&run.step);
+        }
     }
 
     // A mixed testbench past 2^64 ticks of its finest precision is refused
@@ -259,6 +300,17 @@ fn hostTests(b: *Build) []const HostTest {
     }
     return found.items;
 }
+
+/// The generating driver: `g.exe` (vera-next) uncached under `-Dnext`, else `va_gen`.
+const GenAt = struct {
+    va_gen: Gen,
+    next: ?*Build.Step.Compile,
+
+    fn run(at: GenAt, b: *Build, src: []const u8) *Run {
+        if (at.next) |next| return b.addRunArtifact(next);
+        return genRun(b, at.va_gen, src);
+    }
+};
 
 fn genRun(b: *Build, gen: Gen, src: []const u8) *Run {
     if (!gen.cached) return b.addRunArtifact(gen.exe);

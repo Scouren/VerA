@@ -17,7 +17,7 @@
 //! or, for a line that cannot grow, E1011.
 //!
 //! Contents:
-//! - `pub const ZfTable = struct` (`mcd_max`, `reserve`, `open`, `put`, `gets`, `line`, `latch`, `window`, `take`, `more`, `tell`, `seek`, `getc`, `ungetc`, `eof`, `err`, `close`, `newAnalysis`, `freeAll`)
+//! - `pub const ZfTable = struct` (`mcd_max`, `reserve`, `open`, `put`, `gets`, `line`, `latch`, `window`, `take`, `more`, `tell`, `seek`, `getc`, `ungetc`, `eof`, `err`, `close`, `newAnalysis`, `freeAll`, `pathOf`)
 
 const zfstd = @import("std");
 
@@ -40,6 +40,11 @@ pub const ZfTable = struct {
     retired: zfstd.ArrayList([]u8) = .empty,
     /// §9.5.1.1's write-mode paths, by hash, one row each for the run.
     written: zfstd.ArrayList(ZfWritten) = .empty,
+    /// Per row of `slots` (or fewer), the path its last `open` named, kept
+    /// past a close until the row is reused: IEEE 1364-2005 §27.24
+    /// vpi_mcd_name and §27.25 vpi_mcd_open of a file the HDL opened. Cold,
+    /// so not in `ZfSlot`.
+    paths: zfstd.ArrayList([]u8) = .empty,
     /// §9.5.1.1 the current analysis of the simulation process.
     analysis: u32 = 0,
     /// §9.5.1 the cause of the most recent error with no descriptor to hang
@@ -85,7 +90,21 @@ pub const ZfTable = struct {
         };
         const mode: u8 = if (zfstd.mem.findAny(u8, ty, "rwa")) |at| ty[at] else 'w';
         const plus = zfstd.mem.findScalar(u8, ty, '+') != null;
-        const f = self.openFile(gpa, io, path, mode, plus) orelse return 0;
+        self.paths.ensureTotalCapacity(gpa, k + 1) catch {
+            self.last_err = 12;
+            return 0;
+        };
+        const name = gpa.dupe(u8, path) catch {
+            self.last_err = 12;
+            return 0;
+        };
+        const f = self.openFile(gpa, io, path, mode, plus) orelse {
+            gpa.free(name);
+            return 0;
+        };
+        while (self.paths.items.len <= k) self.paths.appendAssumeCapacity(&.{});
+        gpa.free(self.paths.items[k]);
+        self.paths.items[k] = name;
         if (k == self.slots.items.len) self.slots.appendAssumeCapacity(.{});
         // A reused row keeps its line buffer: a string may still view it.
         const line_buf = self.slots.items[k].line;
@@ -427,6 +446,14 @@ pub const ZfTable = struct {
         self.analysis += 1;
     }
 
+    /// The path the open channel `d` (one mcd bit, or an fd) was opened by,
+    /// or null when `d` names no open channel.
+    pub fn pathOf(self: *const ZfTable, d: i64) ?[]const u8 {
+        const k = self.slot(d) orelse return null;
+        if (k >= self.slots.items.len or !self.slots.items[k].open or k >= self.paths.items.len) return null;
+        return self.paths.items[k];
+    }
+
     /// Closes every channel and frees everything the table owns, with the
     /// `gpa` every growing call was given: the run is over. Invalidates every
     /// view the table returned. Leaves the table empty, as `.{}`.
@@ -438,6 +465,8 @@ pub const ZfTable = struct {
         self.slots.clearAndFree(gpa);
         for (self.retired.items) |b| gpa.free(b);
         self.retired.clearAndFree(gpa);
+        for (self.paths.items) |n| gpa.free(n);
+        self.paths.clearAndFree(gpa);
         self.written.clearAndFree(gpa);
         self.analysis = 0;
         self.last_err = 0;

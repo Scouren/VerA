@@ -106,6 +106,7 @@ pub fn run(s: *Sema) Allocator.Error![]const Air.Inst.Index {
     try @import("nature.zig").check(s);
     try units(s);
     if (s.units.items.len == 0) return finish(s, &.{});
+    try @import("access.zig").markPortReads(s);
     try @import("access.zig").loadDisciplines(s);
     for (s.units.items) |*u| try discrete.mark(s, u);
     for (s.units.items) |*u| try @import("discrete_check.zig").check(s, u);
@@ -117,6 +118,12 @@ pub fn run(s: *Sema) Allocator.Error![]const Air.Inst.Index {
     try net.signalFlowPorts(s);
     try portbind.bindBridges(s);
     for (s.units.items) |*u| try param.declare(s, u);
+    // The lowering order: every instance under the top in `units`'s
+    // preorder, then the top (D2-I below); §7.3.4 numbers its sites in it.
+    const order = try s.arena.alloc(*Unit, s.units.items.len);
+    for (s.units.items[1..], order[0 .. order.len - 1]) |*u, *o| o.* = u;
+    order[order.len - 1] = &s.units.items[0];
+    try discrete.sites(s, order);
     for (std.enums.values(discrete.Kind)) |k| for (s.units.items) |*u| try discrete.declare(s, u, k);
     try param.mfactorAlias(s, &s.units.items[0]);
     for (s.units.items[1..]) |*u| try @import("derive.zig").child(s, u);
@@ -124,6 +131,8 @@ pub fn run(s: *Sema) Allocator.Error![]const Air.Inst.Index {
     for (s.units.items) |*u| try held.mark(s, u);
     for (s.units.items) |*u| try @import("attr.zig").check(s, u);
     for (s.units.items) |*u| try variable.declare(s, u);
+    // §5.4.2 each ammeter's flow unknown, before any block's.
+    for (s.ammeters.items) |am| _ = try @import("access.zig").ammeterUnknown(s, am.internal);
     for (s.units.items) |*u| try @import("func.zig").checkRecursion(s, u);
     try net.pullDrives(s);
     var main: Block = .{ .parent = null, .unit = &s.units.items[0] };
@@ -133,8 +142,7 @@ pub fn run(s: *Sema) Allocator.Error![]const Air.Inst.Index {
     // `units`'s depth-first preorder (an inserted connect instance after its
     // siblings' subtrees, `connect.preorder`), then the top lowers last. The
     // old flattener's order: a node's contributions sum in it, bit for bit.
-    for (s.units.items[1..]) |*u| try lowerUnit(s, &main, u, 0);
-    try lowerUnit(s, &main, &s.units.items[0], 0);
+    for (order) |u| try lowerUnit(s, &main, u, 0);
     try @import("timer.zig").finish(s, &main);
     try syscall.finishDisplays(s, &main);
     try @import("probe.zig").checkProbes(s);

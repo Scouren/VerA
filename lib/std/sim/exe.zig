@@ -69,7 +69,7 @@ pub fn run(s: *State) State.Error!void {
 /// while `pc_sites` is empty, not yet wired by Sema) or `check_sites`
 /// (`Diag.Of.check`).
 pub fn report(s: *const State, result: State.Error!void, wip: *Diag.Wip, pc_sites: []const Diag.Loc, check_sites: []const Diag.Loc) error{ OutOfMemory, WriteFailed }!void {
-    assert(pc_sites.len == 0 or pc_sites.len == s.p.insts.len);
+    assert(pc_sites.len == 0 or pc_sites.len >= s.p.insts.len);
     assert(check_sites.len == s.p.checks.len);
     for (s.diags.items) |d| try wip.add(.run, d.code, locOf(d, pc_sites, check_sites), "{s}", .{d.text});
     result catch |e| switch (e) {

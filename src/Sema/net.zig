@@ -273,7 +273,9 @@ pub fn tolerances(s: *Sema) Allocator.Error!void {
 
 /// §3.6.3.2 every net initializer of every instance (`electrical a = 5.0;`,
 /// a vector's `'{2.75, , 0.0}`, whose hole says nothing): a `nodesets` row
-/// per element that folds, in declaration order.
+/// per element that folds, in declaration order; then the out-of-context
+/// ones (`electrical u.w = 2.75;`, `oocNodesets`), which a host reads last
+/// and so win.
 pub fn nodesets(s: *Sema) Allocator.Error!void {
     for (s.units.items) |*u| {
         const vir = u.vir;
@@ -301,6 +303,73 @@ pub fn nodesets(s: *Sema) Allocator.Error!void {
             }
         };
     }
+    try oocNodesets(s);
+}
+
+/// Annex F.2.1 step 3 with §3.6.3.2 (the old `elab/ooc.zig`'s
+/// `applyOocInits`): an out-of-context declaration's initializer
+/// (`electrical u.w = 2.75;`) replaces the local one of the net it reaches,
+/// through port connections. Of two on one net, the one declared nearer the
+/// root wins, then the first in instance order. A scalar initializer only;
+/// one that does not fold was refused by `nodesetRules` above.
+fn oocNodesets(s: *Sema) Allocator.Error!void {
+    const zcu = s.zcu;
+    const Cand = struct { row: Node.Index, depth: u32, value: f64 };
+    var cands: std.ArrayList(Cand) = .empty;
+    var paths: std.StringHashMapUnmanaged(*Unit) = .empty;
+    for (s.units.items) |*u| try paths.put(s.arena, try std.fmt.allocPrint(s.arena, "{f}", .{zcu.fmtPath(u.instance)}), u);
+    for (s.units.items) |*u| {
+        const vir = u.vir;
+        for (vir.body(u.module.body)) |i| {
+            if (vir.instructions.items(.tag)[@backingInt(i)] != .net) continue;
+            const n = payloadOf(vir, Inst.Net, i);
+            if (!n.flags.out_of_context) continue;
+            const init = vir.body(n.init);
+            if (init.len == 0) continue;
+            const text = vir.string(n.name);
+            const abs = if (std.mem.startsWith(u8, text, "$root.")) text["$root.".len..] else try std.fmt.allocPrint(s.arena, "{f}.{s}", .{ zcu.fmtPath(u.instance), text });
+            const dot = std.mem.findScalarLast(u8, abs, '.') orelse continue;
+            const owner = paths.get(abs[0..dot]) orelse continue;
+            const row = netRow(owner, abs[dot + 1 ..]) orelse continue;
+            if (row == .ground) continue;
+            const c = (try decl.foldRef(s, u, init[init.len - 1].toRef())) orelse continue;
+            try cands.append(s.arena, .{ .row = row, .depth = depthOf(zcu, u.instance), .value = c.asReal() });
+        }
+    }
+    for (cands.items, 0..) |o, k| {
+        const beaten = for (cands.items, 0..) |q, j| {
+            if (j == k or q.row != o.row) continue;
+            if (q.depth < o.depth or (q.depth == o.depth and j < k)) break true;
+        } else false;
+        if (!beaten) try s.device.nodesets.append(s.gpa, .{ .node = o.row, .value = o.value });
+    }
+}
+
+/// The row unit `u`'s scalar net or port `name` is bound to, or null.
+fn netRow(u: *const Unit, name: []const u8) ?Node.Index {
+    const vir = u.vir;
+    for ([_]Vir.Body{ u.module.ports, u.module.body }) |body| for (vir.body(body)) |i| {
+        const tag = vir.instructions.items(.tag)[@backingInt(i)];
+        if (tag != .net and tag != .io) continue;
+        const first = canonical(vir, i);
+        if (!std.mem.eql(u8, vir.string(nameOf(vir, first)), name)) continue;
+        return switch (u.binds.get(first) orelse continue) {
+            .node => |x| x,
+            else => null, // else: a vector or no node; a scalar initializer names one row
+        };
+    };
+    return null;
+}
+
+/// How many parents instance `i` has (0 for a root).
+fn depthOf(zcu: *const Zcu, i: Zcu.Instance.Index) u32 {
+    var d: u32 = 0;
+    var at = i;
+    while (zcu.instances.items(.parent)[@backingInt(at)] != .none) : (d += 1) {
+        assert(d < zcu.instances.len);
+        at = zcu.instances.items(.parent)[@backingInt(at)];
+    }
+    return d;
 }
 
 /// §3.6.3.2 net `i`'s initializer: on a continuous net (E0366), and a

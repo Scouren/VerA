@@ -76,6 +76,12 @@ pub fn add(g: Graph) *Build.Step.Compile {
     // `old_interp`: `src/codegen/verilog/Interp.zig` as a module of its
     // own, the old concrete MIR interpreter diff-lower holds Air's against.
     const old_interp = g.m.make("src/codegen/verilog/Interp.zig", &.{.{ .name = "ir", .module = byName(mods, "ir") }});
+    // diff-vpi-value's new side: `lib/vpi/value_text.zig` alone (no
+    // export), so its file set meets none of the old library's `vpi_*`.
+    const new_value_text = g.m.make("lib/vpi/value_text.zig", &.{
+        .{ .name = "vpi_user", .module = byName(mods, "vpi_user") },
+        .{ .name = "std_sim", .module = byName(mods, "std_sim") },
+    });
     // What a step reads at run time, beyond its binary and environment:
     // `tree` (every file under it, so an added or removed file changes the
     // key too) and `reads` (single files). `.side_effects` marks a step
@@ -93,13 +99,18 @@ pub fn add(g: Graph) *Build.Step.Compile {
         .{ .step = "diff-sim", .root = "tests/differential/sim.zig", .what = "sema's digital lowering run in std_sim against lib/sim/digital: every .v fixture's transcript from source", .imports = &.{ "sema", "vams", "std_sim", "sim", "frontend", "diag", "intern_pool" }, .reads = &.{ "tests/differential/sim.xfail", "tests/differential/sim.rulings" } },
         .{ .step = "diff-elab", .root = "tests/differential/elab.zig", .what = "sema's elaboration against src/elab and the digital route's elaboration on every fixture", .imports = &.{ "sema", "vams", "frontend", "diag", "elab", "sim" }, .reads = &.{ "tests/differential/elab.xfail", "tests/differential/elab.rulings" } },
         .{ .step = "diff-lower", .root = "tests/differential/lower.zig", .what = "sema's analog lowering against src/analog: tables, codes, and every contribution's value by both interpreters", .imports = &.{ "sema", "air", "intern_pool", "vams", "frontend", "diag", "elab", "analog", "ir", "old_interp" }, .reads = &.{ "tests/differential/lower.xfail", "tests/differential/lower.rulings", "tests/differential/elab.rulings" }, .tree = .side_effects },
-        .{ .step = "diff-codegen", .root = "tests/differential/codegen.zig", .what = "codegen's Zig backend against src/codegen/device: both devices built and run, rows, Jacobians and charges bit for bit", .imports = &.{ "sema", "air", "intern_pool", "vams", "codegen", "link", "dynlib", "frontend", "diag", "vera", "contract" }, .libc = true, .reads = &.{ "tests/differential/codegen.xfail", "tests/differential/codegen.rulings", "tests/differential/lower.xfail" }, .tree = .side_effects },
+        .{ .step = "diff-vpi-value", .root = "tests/differential/vpi_value.zig", .what = "lib/vpi's Table 12-4 text against src/vpi's: seeded random four-state values in every string format", .imports = &.{ "vpi", "new_value_text", "vpi_user" }, .libc = true, .tree = .none },
+        .{ .step = "diff-render", .root = "tests/differential/render.zig", .what = "vams.render (vpiDecompile text) against src/vpi/decompile.zig on every fixture expression", .imports = &.{ "vams", "frontend", "diag", "vpi", "sema", "std_sim" }, .libc = true, .reads = &.{"tests/differential/render.xfail"} },
+        .{ .step = "diff-codegen", .root = "tests/differential/codegen.zig", .what = "codegen's Zig backend against src/codegen/device: both devices built and run, rows, Jacobians and charges bit for bit", .imports = &.{ "sema", "air", "intern_pool", "vams", "codegen", "link", "dynlib", "frontend", "diag", "vera", "contract" }, .libc = true, .reads = &.{ "tests/differential/codegen.xfail", "tests/differential/codegen.decls", "tests/differential/codegen.rulings", "tests/differential/lower.xfail" }, .tree = .side_effects },
+        // The oracles that outlive the old side, each its own root (research/plan/switch.md P8).
+        .{ .step = "test-air-ref", .root = "tests/differential/air_ref.zig", .what = "Air's interpreter against the f128 reference (exp, pow, tan, log10) and structured control against independent models", .imports = &.{ "air", "intern_pool" }, .tree = .none },
+        .{ .step = "test-link-jobs", .root = "tests/differential/link_jobs.zig", .what = "link.File.flush at 1 job and at N: the same stripped bytes, the same failure texts, every export resolved", .imports = &.{ "link", "dynlib", "contract" }, .libc = true, .emit_zig = &.{ "tests/osdi/resistor.va", "tests/osdi/diode.va", "tests/osdi/mixed.va" }, .tree = .side_effects },
         .{ .step = "diff-link", .root = "tests/differential/link.zig", .what = "link against src/zigbuild: the same devices built by both, at 1 and N jobs", .imports = &.{ "link", "zigbuild", "dynlib", "contract" }, .libc = true, .emit_zig = &.{ "tests/osdi/resistor.va", "tests/osdi/diode.va", "tests/osdi/mixed.va" }, .tree = .side_effects },
     };
     const fixtures = globFiles(b, "tests/conformance/tests", "");
     for (diffs) |d| {
         const imports = b.allocator.alloc(Build.Module.Import, d.imports.len) catch @panic("OOM");
-        for (imports, d.imports) |*i, name| i.* = .{ .name = name, .module = if (std.mem.eql(u8, name, "old_interp")) old_interp else byName(mods, name) };
+        for (imports, d.imports) |*i, name| i.* = .{ .name = name, .module = if (std.mem.eql(u8, name, "old_interp")) old_interp else if (std.mem.eql(u8, name, "new_value_text")) new_value_text else byName(mods, name) };
         const mod = g.m.make(d.root, imports);
         if (d.libc and g.m.target.result.os.tag == .linux) mod.link_libc = true;
         const opts = if (d.emit_zig.len == 0) o else emitted: {
@@ -176,6 +187,19 @@ pub fn add(g: Graph) *Build.Step.Compile {
     kd.dependOn(&kr.step);
     kd.dependOn(kt);
     all.dependOn(kd);
+    // kernels-ref: the kernels' oracles that outlive lib/kernels (research/plan/switch.md P8b).
+    const kref = g.m.make("tests/differential/kernels_ref.zig", &.{
+        .{ .name = "std_kernels", .module = byName(mods, "std_kernels") },
+        .{ .name = "contract", .module = byName(mods, "contract") },
+        .{ .name = "gompute_math", .module = b.dependency("gompute", .{}).module("math") },
+        .{ .name = "sema", .module = byName(mods, "sema") },
+        .{ .name = "air", .module = byName(mods, "air") },
+    });
+    const kref_run = testRun(b, "test-kernels-ref", kref, g.runner, g.results_dir);
+    const kref_step = b.step("test-kernels-ref", "Fold equals device, each library function inside Interval.libErr, and Gompute's vector exp/log/pow lane for lane against the scalar call; kernels-targets");
+    kref_step.dependOn(&kref_run.step);
+    kref_step.dependOn(kt);
+    all.dependOn(kref_step);
     return comp.add(g, all);
 }
 
@@ -190,6 +214,10 @@ fn codegenHosts(g: Graph, step: *Build.Step) void {
     const Host = struct { host: []const u8, va: []const u8, in_test: bool = false };
     const hosts = [_]Host{
         .{ .host = "tests/host/integer_param_host.zig", .va = "tests/conformance/tests/verilog-a/ch03_data_types/integer_param_low32.va" },
+        .{ .host = "tests/host/say_int_host.zig", .va = "tests/host/say_int.va" },
+        .{ .host = "tests/host/status_int_host.zig", .va = "tests/host/status_int.va" },
+        .{ .host = "tests/host/noise_psd_host.zig", .va = "tests/host/noise_psd.va" },
+        .{ .host = "tests/host/state_query_host.zig", .va = "tests/host/state_query.va" },
         .{ .host = "tests/host/absdelay_ac_reference_host.zig", .va = "tests/conformance/tests/verilog-a/ch04_expressions/absdelay_ac_phase.va", .in_test = true },
         .{ .host = "tests/host/timer_host.zig", .va = "tests/conformance/tests/verilog-a/ch05_analog_behavior/timer_fixed.va" },
         .{ .host = "tests/host/timer_host.zig", .va = "tests/conformance/tests/verilog-a/ch05_analog_behavior/timer_dynamic.va" },
@@ -199,6 +227,10 @@ fn codegenHosts(g: Graph, step: *Build.Step) void {
         .{ .host = "tests/host/timer_host.zig", .va = "tests/conformance/tests/verilog-a/ch05_analog_behavior/timer_body_function_controls.va" },
         .{ .host = "tests/host/timer_host.zig", .va = "tests/conformance/tests/verilog-a/ch05_analog_behavior/timer_body_effect_controls.va" },
         .{ .host = "tests/host/timer_host.zig", .va = "tests/conformance/tests/verilog-a/ch05_analog_behavior/timer_body_precomputed_controls.va" },
+        .{ .host = "tests/host/timer_host.zig", .va = "tests/conformance/tests/verilog-a/ch05_analog_behavior/timer_body_clog2_controls.va" },
+        .{ .host = "tests/host/timer_host.zig", .va = "tests/conformance/tests/verilog-a/ch05_analog_behavior/timer_body_array_controls.va" },
+        .{ .host = "tests/host/timer_host.zig", .va = "tests/conformance/tests/verilog-a/ch05_analog_behavior/timer_body_context_controls.va" },
+        .{ .host = "tests/host/timer_host.zig", .va = "tests/conformance/tests/verilog-a/ch05_analog_behavior/timer_body_constant_effect_controls.va" },
     };
     const names = [_][]const u8{ "sema", "air", "intern_pool", "vams", "codegen", "frontend", "diag", "vera" };
     var imports: [names.len]Build.Module.Import = undefined;

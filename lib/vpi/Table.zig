@@ -143,6 +143,25 @@ pub const k = struct {
     pub const net_slot: u16 = 0x7003;
     /// A tf-call row: its call index in source order (compiletf order).
     pub const systf_site: u16 = 0x7004;
+    /// A list tag: an object's written delays (old `Obj.delays`), as real
+    /// vpiConstant rows; absent when one is not a literal (V7).
+    pub const delays: u16 = 0x7005;
+    /// A primitive or continuous assignment: how many `Program.drivers`
+    /// rows from its payload on it drives (V7).
+    pub const drivers: u16 = 0x7006;
+    /// A vpiTableEntry: its symbols, a string prop at `str_bit | entry_text` (V7).
+    pub const entry_text: u16 = 0x7007;
+    /// A vpiPort row: the preprocessed offset of its header port, where a
+    /// diagnostic about it points (V7: W0251 of an inter-module path).
+    pub const src_offset: u16 = 0x7008;
+    /// Prop `absent + tag` (tag < `absent_max`): the row draws one-to-one
+    /// relationship `tag` and it is absent here, so vpi_handle answers NULL
+    /// with no error (old's edge to none; V7).
+    pub const absent: u16 = 0x7400;
+    pub const absent_max: u16 = 0x0400;
+    /// A string prop is written and read at `str_bit | prop`, so an int
+    /// prop of the same number never reads a string's offset.
+    pub const str_bit: u16 = 0x8000;
 };
 
 pub const Error = Allocator.Error || error{TooManyObjects};

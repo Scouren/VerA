@@ -43,7 +43,7 @@ pub fn lower(ag: *AstGen, scope: *Scope, node: Node.Index) Error!void {
     const top = ag.scratch.items.len;
     try lowerBare(ag, scope, node);
     const b = try ag.bodyFrom(top);
-    _ = try ag.addPl(.block, node, Inst.Block{ .name = .empty, .flags = .{ .fork = false }, .body = b, .attrs = attrs });
+    _ = try ag.addPl(.block, node, Inst.Block{ .name = .empty, .flags = .{ .fork = false, .wrapper = true }, .body = b, .attrs = attrs });
 }
 
 /// A body holding statement `node`.
@@ -62,11 +62,12 @@ pub fn process(ag: *AstGen, scope: *Scope, node: Node.Index) Error!void {
         .initial => .initial,
         else => .always, // else: the caller passes these four tags
     };
+    const attrs: Vir.List(Inst.Attr) = if (tag == .initial or tag == .always) try decl.prefixAttrs(ag, scope, tree.nodeMainToken(node)) else .empty;
     const analog = ag.analog;
     ag.analog = tag == .analog or tag == .analog_initial;
     defer ag.analog = analog;
     const b = try body(ag, scope, tree.nodeData(node).node);
-    _ = try ag.addPl(tag, node, Inst.Process{ .body = b });
+    _ = try ag.addPl(tag, node, Inst.Process{ .body = b, .attrs = attrs });
 }
 
 /// A function or task, its formals and locals in their own scope; fills
@@ -103,6 +104,7 @@ pub fn function(ag: *AstGen, scope: *Scope, node: Node.Index) Error!void {
         .range = range,
         .formals = formals,
         .body = b,
+        .attrs = try decl.prefixAttrs(ag, scope, tree.nodeMainToken(node)),
     });
 }
 

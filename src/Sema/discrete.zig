@@ -15,6 +15,8 @@
 //! - `pub fn writes(vir: *const Vir, b: Vir.Body, out: *std.ArrayList(Inst.Index), arena: Allocator, depth: u32) Allocator.Error!void`
 //! - `pub fn isMixed(s: *Sema, unit: *Unit) Allocator.Error!bool`
 //! - `pub fn isWreal(unit: *const Unit, d: Inst.Index) bool`
+//! - `pub fn sites(s: *Sema, order: []const *Unit) Allocator.Error!void`, `pub fn hasSite`, `pub fn exportD2a`
+//! - `pub fn addRow(s: *Sema, unit: *Unit, src: Inst.Index, name: []const u8, ty: Air.Device.Param.Type) Allocator.Error!Air.Device.Param.Index`, `pub const xz_pending`
 //! - private `Owned`, `Reads`, `Mixed` (`item`, `decl.eachItem`'s visitors)
 
 const std = @import("std");
@@ -86,11 +88,12 @@ const Owned = struct {
 
 /// `mark`'s analog-reads pass: every variable and net an analog block reads.
 const Reads = struct {
-    out: *std.AutoArrayHashMapUnmanaged(Inst.Index, void),
+    out: *std.AutoArrayHashMapUnmanaged(Inst.Index, ReadCount),
+    skip: *const Skip,
 
     pub fn item(r: Reads, s: *Sema, unit: *Unit, i: Inst.Index) Allocator.Error!void {
         switch (unit.vir.instructions.items(.tag)[@backingInt(i)]) {
-            .analog, .analog_initial => try analogReads(s, unit, decl.payloadOf(unit.vir, Inst.Process, i).body, r.out),
+            .analog, .analog_initial => try analogReads(s, unit, decl.payloadOf(unit.vir, Inst.Process, i).body, r.out, r.skip),
             else => {}, // else: not an analog block
         }
     }
@@ -108,22 +111,228 @@ pub fn mark(s: *Sema, unit: *Unit) Allocator.Error!void {
     var env = try decl.envOf(s, unit);
     defer env.deinit();
     const top = unit.module.body;
-    var reads: std.AutoArrayHashMapUnmanaged(Inst.Index, void) = .empty;
-    try decl.eachItem(s, unit, &env, top, Reads{ .out = &reads }, .silent, 0);
     var owned: std.ArrayList(Inst.Index) = .empty;
+    // §7.3.4 the digital set: every owned value, unfiltered, every discrete
+    // net or port, and every event a digital process triggers.
+    for (std.enums.values(Kind)) |k| if (k != .read) {
+        owned.clearRetainingCapacity();
+        try decl.eachItem(s, unit, &env, top, Owned{ .out = &owned, .kind = k }, .silent, 0);
+        for (owned.items) |d| try unit.owned.put(s.arena, d, {});
+    };
+    for (unit.vir.body(top)) |i| switch (unit.vir.instructions.items(.tag)[@backingInt(i)]) {
+        .net, .io => if (try discreteDecl(s, unit, decl.canonical(unit.vir, i))) try unit.owned.put(s.arena, decl.canonical(unit.vir, i), {}),
+        else => {}, // else: no net
+    };
+    try decl.eachItem(s, unit, &env, top, Triggers{}, .silent, 0);
+    var skip: Skip = .empty;
+    try decl.eachItem(s, unit, &env, top, Sites{ .skip = &skip }, .silent, 0);
+    var reads: std.AutoArrayHashMapUnmanaged(Inst.Index, ReadCount) = .empty;
+    try decl.eachItem(s, unit, &env, top, Reads{ .out = &reads, .skip = &skip }, .silent, 0);
+    var it = unit.guarded.iterator();
+    while (it.next()) |e| e.value_ptr.* = reads.contains(e.key_ptr.*);
     for (std.enums.values(Kind)) |k| {
         owned.clearRetainingCapacity();
         if (k == .read) {
             // §7.3.1 a discrete net the analog block reads holds the kernel's value.
             for (reads.keys()) |d| if (unit.vir.instructions.items(.tag)[@backingInt(d)] != .variable and try discreteDecl(s, unit, d)) try owned.append(s.arena, d);
+            var g = unit.guarded.keyIterator();
+            while (g.next()) |d| if (!reads.contains(d.*) and unit.vir.instructions.items(.tag)[@backingInt(d.*)] != .variable and try discreteDecl(s, unit, d.*)) try owned.append(s.arena, d.*);
         } else try decl.eachItem(s, unit, &env, top, Owned{ .out = &owned, .kind = k }, .silent, 0);
         for (owned.items) |d| {
-            if (!reads.contains(d)) continue;
+            if (!reads.contains(d) and !unit.guarded.contains(d)) continue;
             if (std.mem.findScalar(Inst.Index, unit.discrete.items, d) != null) continue;
             try unit.discrete.append(s.arena, d);
         }
         unit.discrete_ends[@backingInt(k)] = @intCast(unit.discrete.items.len);
     }
+    // §7.3.2 a digital input read only four-state ways gets an unknown plane.
+    for (unit.discrete.items) |d| {
+        const c = reads.get(d) orelse continue;
+        if (c.n != 0 and c.n == c.xz) try unit.xz.put(s.arena, d, xz_pending);
+    }
+}
+
+/// The instructions `analogReads` passes over (§7.3.4: a D2A site's term,
+/// its operand, and the wait it guards, whose body is not read).
+const Skip = std.AutoHashMapUnmanaged(Inst.Index, void);
+const no_skip: Skip = .empty;
+
+/// `mark`'s pass for the events a digital process triggers (`-> e`).
+const Triggers = struct {
+    pub fn item(_: Triggers, s: *Sema, unit: *Unit, i: Inst.Index) Allocator.Error!void {
+        const vir = unit.vir;
+        switch (vir.instructions.items(.tag)[@backingInt(i)]) {
+            .initial, .always => try triggers(s, unit, decl.payloadOf(vir, Inst.Process, i).body, 0),
+            else => {}, // else: no digital process
+        }
+    }
+};
+
+fn triggers(s: *Sema, unit: *Unit, body: Vir.Body, depth: u32) Allocator.Error!void {
+    @setEvalBranchQuota(4000);
+    if (depth > depth_max) return;
+    const vir = unit.vir;
+    for (vir.body(body)) |i| {
+        const data = vir.instructions.items(.data)[@backingInt(i)];
+        switch (vir.instructions.items(.tag)[@backingInt(i)]) {
+            .trigger => if (base(vir, data.un_node.operand)) |d| if (vir.instructions.items(.tag)[@backingInt(d)] == .event) try unit.owned.put(s.arena, d, {}),
+            inline else => |t| if (comptime Inst.dataKind(t) == .pl_node) {
+                const P = Inst.Payload(t);
+                if (P != void) {
+                    const p = vir.extraData(P, data.pl_node.payload_index);
+                    inline for (@typeInfo(P).@"struct".field_names) |name| {
+                        const F = @FieldType(P, name);
+                        if (F == Vir.Body) try triggers(s, unit, @field(p, name), depth + 1);
+                        if (F == Vir.List(Inst.Arm)) for (vir.list(Inst.Arm, @field(p, name))) |arm| try triggers(s, unit, arm.body, depth + 1);
+                    }
+                }
+            },
+        }
+    }
+}
+
+/// `mark`'s pass for the explicit D2A sites of the analog blocks.
+const Sites = struct {
+    skip: *Skip,
+
+    pub fn item(x: Sites, s: *Sema, unit: *Unit, i: Inst.Index) Allocator.Error!void {
+        const vir = unit.vir;
+        switch (vir.instructions.items(.tag)[@backingInt(i)]) {
+            .analog, .analog_initial => try siteWalk(s, unit, decl.payloadOf(vir, Inst.Process, i).body, x.skip, 0),
+            else => {}, // else: not an analog block
+        }
+    }
+};
+
+/// §7.3.4 the event controls of `body`, in order: a term `d`, `posedge d`
+/// or `negedge d` over a value of the digital set is a site.
+fn siteWalk(s: *Sema, unit: *Unit, body: Vir.Body, skip: *Skip, depth: u32) Allocator.Error!void {
+    if (depth > depth_max) return;
+    const vir = unit.vir;
+    for (vir.body(body)) |i| switch (vir.instructions.items(.tag)[@backingInt(i)]) {
+        .block => try siteWalk(s, unit, decl.payloadOf(vir, Inst.Block, i).body, skip, depth + 1),
+        .condbr => {
+            const x = decl.payloadOf(vir, Inst.CondBr, i);
+            try siteWalk(s, unit, x.then, skip, depth + 1);
+            try siteWalk(s, unit, x.@"else", skip, depth + 1);
+        },
+        .case => for (vir.list(Inst.Arm, decl.payloadOf(vir, Inst.Case, i).arms)) |arm| try siteWalk(s, unit, arm.body, skip, depth + 1),
+        .loop => {
+            const x = decl.payloadOf(vir, Inst.Loop, i);
+            try siteWalk(s, unit, x.body, skip, depth + 1);
+        },
+        .repeat => try siteWalk(s, unit, decl.payloadOf(vir, Inst.Repeat, i).body, skip, depth + 1),
+        .event_wait => {
+            const x = decl.payloadOf(vir, Inst.EventWait, i);
+            var stack: [64]Inst.Ref = undefined;
+            var sp: usize = 1;
+            stack[0] = x.event;
+            var any = false;
+            for (0..4096) |_| {
+                if (sp == 0) break;
+                sp -= 1;
+                const r = stack[sp];
+                const t = r.toIndex() orelse continue;
+                if (vir.instructions.items(.tag)[@backingInt(t)] == .event_or and sp + 2 <= stack.len) {
+                    const o = decl.payloadOf(vir, Inst.Bin, t);
+                    stack[sp] = o.rhs; // left before right: the left on top
+                    stack[sp + 1] = o.lhs;
+                    sp += 2;
+                    continue;
+                }
+                const tag = vir.instructions.items(.tag)[@backingInt(t)];
+                const o: Inst.Ref = if (tag == .posedge or tag == .negedge) vir.instructions.items(.data)[@backingInt(t)].un_node.operand else r;
+                const oi = o.toIndex() orelse continue;
+                if (vir.instructions.items(.tag)[@backingInt(oi)] != .decl_ref) continue;
+                const d = decl.canonical(vir, vir.instructions.items(.data)[@backingInt(oi)].decl_tok.decl);
+                if (!unit.owned.contains(d)) continue;
+                // ponytail: one site per Vir term per instance; an analog block
+                // a loop generate unrolls shares its sites across iterations,
+                // where the old flattener has one per copy.
+                if (std.mem.findScalar(Inst.Index, unit.d2a_terms.items, t) == null) try unit.d2a_terms.append(s.arena, t);
+                try skip.put(s.arena, t, {});
+                try skip.put(s.arena, oi, {});
+                any = true;
+            }
+            if (any) {
+                try skip.put(s.arena, i, {});
+                try guardedReads(s, unit, x.body, 0);
+                var w: std.ArrayList(Inst.Index) = .empty;
+                try writes(vir, x.body, &w, s.arena, 0);
+                for (w.items) |v| try unit.d2a_writes.put(s.arena, decl.canonical(vir, v), {});
+            }
+            try siteWalk(s, unit, x.body, skip, depth + 1);
+        },
+        else => {}, // else: no statement body
+    };
+}
+
+/// Every declaration a guarded body reads by name (its nested bodies too).
+fn guardedReads(s: *Sema, unit: *Unit, body: Vir.Body, depth: u32) Allocator.Error!void {
+    @setEvalBranchQuota(4000);
+    if (depth > depth_max) return;
+    const vir = unit.vir;
+    for (vir.body(body)) |i| {
+        const data = vir.instructions.items(.data)[@backingInt(i)];
+        try guardedOperands(s, unit, i, 0);
+        switch (vir.instructions.items(.tag)[@backingInt(i)]) {
+            inline else => |t| if (comptime Inst.dataKind(t) == .pl_node) {
+                const P = Inst.Payload(t);
+                if (P != void) {
+                    const p = vir.extraData(P, data.pl_node.payload_index);
+                    inline for (@typeInfo(P).@"struct".field_names) |name| {
+                        const F = @FieldType(P, name);
+                        if (F == Vir.Body) try guardedReads(s, unit, @field(p, name), depth + 1);
+                        if (F == Vir.List(Inst.Arm)) for (vir.list(Inst.Arm, @field(p, name))) |arm| try guardedReads(s, unit, arm.body, depth + 1);
+                    }
+                }
+            },
+        }
+    }
+}
+
+/// The names an instruction reads, through its operands.
+fn guardedOperands(s: *Sema, unit: *Unit, top: Inst.Index, depth: u32) Allocator.Error!void {
+    _ = depth;
+    const vir = unit.vir;
+    var stack: std.ArrayList(Inst.Index) = .empty;
+    var ops: std.AutoHashMapUnmanaged(Inst.Index, void) = .empty;
+    try stack.append(s.arena, top);
+    for (0..vir.instructions.len) |_| {
+        const i = stack.pop() orelse return;
+        const tag = vir.instructions.items(.tag)[@backingInt(i)];
+        if (tag == .decl_ref) {
+            const d = decl.canonical(vir, vir.instructions.items(.data)[@backingInt(i)].decl_tok.decl);
+            switch (vir.instructions.items(.tag)[@backingInt(d)]) {
+                .variable, .net, .io => if (!unit.guarded.contains(d)) try unit.guarded.put(s.arena, d, false),
+                else => {}, // else: no value
+            }
+            continue;
+        }
+        // An assignment's target is written, not read.
+        if (tag == .store or tag == .store_nb) {
+            if (decl.payloadOf(vir, Inst.Bin, i).rhs.toIndex()) |r| try stack.append(s.arena, r);
+            continue;
+        }
+        ops.clearRetainingCapacity();
+        try @import("control.zig").operands(s.arena, vir, i, &ops);
+        var it = ops.keyIterator();
+        while (it.next()) |o| try stack.append(s.arena, o.*);
+    }
+}
+/// How often the analog blocks read a declaration by name, and how many of
+/// those reads are a `===`/`!==` operand or a `case` subject.
+const ReadCount = struct { n: u32 = 0, xz: u32 = 0 };
+
+/// A `Unit.xz` row not declared yet.
+pub const xz_pending: Air.Device.Param.Index = @fromBackingInt(std.math.maxInt(u32));
+
+/// Counts `r` as a four-state read when it is a name.
+fn fourStateRead(vir: *const Vir, r: Inst.Ref, out: *std.AutoArrayHashMapUnmanaged(Inst.Index, ReadCount), arena: Allocator) Allocator.Error!void {
+    const i = r.toIndex() orelse return;
+    if (vir.instructions.items(.tag)[@backingInt(i)] != .decl_ref) return;
+    const d = decl.canonical(vir, vir.instructions.items(.data)[@backingInt(i)].decl_tok.decl);
+    (try out.getOrPutValue(arena, d, .{})).value_ptr.xz += 1;
 }
 
 /// One card row per value of `kind` `mark` found, after every parameter
@@ -132,7 +341,6 @@ pub fn mark(s: *Sema, unit: *Unit) Allocator.Error!void {
 /// `arg`.
 pub fn declare(s: *Sema, unit: *Unit, kind: Kind) Allocator.Error!void {
     const vir = unit.vir;
-    const ip = &s.zcu.intern_pool;
     const k = @backingInt(kind);
     const start = if (k == 0) 0 else unit.discrete_ends[k - 1];
     assert(start <= unit.discrete_ends[k]);
@@ -143,6 +351,7 @@ pub fn declare(s: *Sema, unit: *Unit, kind: Kind) Allocator.Error!void {
                 .integer, .time, .reg, .none => .integer,
                 .string => {
                     try s.fail(.E0437, unit.file, d.toRef(), "`{s}` is a digital `string`, and Table 7-1 converts only integer, bit and real values", .{vir.string(decl.nameOf(vir, d))});
+                    _ = unit.xz.remove(d);
                     continue;
                 },
             },
@@ -156,6 +365,9 @@ pub fn declare(s: *Sema, unit: *Unit, kind: Kind) Allocator.Error!void {
         if (unit.prefix.len != 0) switch (try parentRow(s, unit, d)) {
             .row => |row| {
                 try unit.binds.put(s.arena, d, .{ .param = row });
+                // ponytail: a renamed port reads two-state; the parent's own
+                // `__xz` row is not followed.
+                _ = unit.xz.remove(d);
                 continue;
             },
             // The row takes the parent's net's name.
@@ -164,28 +376,160 @@ pub fn declare(s: *Sema, unit: *Unit, kind: Kind) Allocator.Error!void {
         };
         if (vir.instructions.items(.tag)[@backingInt(d)] == .variable and decl.payloadOf(vir, Inst.Variable, d).dims.len != 0) {
             try s.fail(.E0512, unit.file, d.toRef(), "a digital array the analog block reads is not lowered by Sema yet", .{});
+            _ = unit.xz.remove(d);
             continue;
         }
-        const zero: InternPool.Index = if (ty == .real) .zero_real else .zero;
-        const row: Air.Device.Param.Index = @fromBackingInt(@intCast(s.device.params.len));
-        try s.device.params.append(s.gpa, .{
-            .name = try ip.getString(s.gpa, name),
-            .ty = ty,
-            .local = false,
-            .default = zero,
-            .ranges_start = @intCast(s.device.ranges.items.len),
-            .ranges_len = 0,
-            .instance = decl.rowInstance(unit.instance),
-            .derive = .none,
-        });
-        const vty: Sema.Ty = if (ty == .real) .real else .integer;
-        const arg = try s.air.addInst(s.gpa, .{ .tag = .arg, .data = .{ .ty_index = .{ .ty = decl.typeIndex(vty), .index = @backingInt(row) } } });
-        try s.setSrc(arg, unit.file, d.toRef());
-        try s.prologue.append(s.arena, arg);
-        try s.param_args.append(s.arena, .{ .ref = .fromIndex(arg), .ty = vty });
+        // §7.3.4 a value a D2A site's statement reads: its region-1b
+        // snapshot row first; read only there, no row of its own.
+        if (unit.guarded.get(d)) |also_plain| {
+            const snap = try addRow(s, unit, d, try std.fmt.allocPrint(s.arena, "{s}__1b", .{name}), ty);
+            try unit.snaps.put(s.arena, d, snap);
+            if (!also_plain) {
+                try unit.binds.put(s.arena, d, .{ .param = snap });
+                _ = unit.xz.remove(d);
+                continue;
+            }
+        }
+        const row = try addRow(s, unit, d, name, ty);
         try unit.binds.put(s.arena, d, .{ .param = row });
+        // §7.3.2 its unknown plane, right after it; a real has none.
+        if (unit.xz.getPtr(d)) |p| {
+            if (ty == .integer) p.* = try addRow(s, unit, d, try std.fmt.allocPrint(s.arena, "{s}__xz", .{name}), .integer) else _ = unit.xz.remove(d);
+        }
     }
     assert(s.param_args.items.len == s.device.params.len);
+}
+
+/// §7.3.4 the `__d2a<k>` rows: every unit's site terms, units in lowering
+/// order, numbered over the whole design (no instance prefix).
+pub fn sites(s: *Sema, order: []const *Unit) Allocator.Error!void {
+    for (order) |u| for (u.d2a_terms.items) |t| {
+        const k = s.d2a_sites.count();
+        const row = try addRow(s, u, t, try std.fmt.allocPrint(s.arena, "__d2a{d}", .{k}), .integer);
+        try s.d2a_sites.put(s.arena, .{ .instance = u.instance, .term = t }, row);
+    };
+}
+
+/// Whether a term of event expression `event` is a D2A site of `unit`.
+pub fn hasSite(s: *const Sema, unit: *const Unit, event: Inst.Ref) bool {
+    const vir = unit.vir;
+    var stack: [64]Inst.Ref = undefined;
+    var sp: usize = 1;
+    stack[0] = event;
+    for (0..4096) |_| {
+        if (sp == 0) return false;
+        sp -= 1;
+        const t = stack[sp].toIndex() orelse continue;
+        if (vir.instructions.items(.tag)[@backingInt(t)] == .event_or and sp + 2 <= stack.len) {
+            const o = decl.payloadOf(vir, Inst.Bin, t);
+            stack[sp] = o.lhs;
+            stack[sp + 1] = o.rhs;
+            sp += 2;
+            continue;
+        }
+        if (s.d2a_sites.contains(.{ .instance = unit.instance, .term = t })) return true;
+    }
+    return false;
+}
+
+/// The mixed runner's half of the D2A sites (gpa-owned): per site, the
+/// flat path of the value it waits on and its edge; and the variables only
+/// D2A statements assign (§8.5.3.6), by flat name.
+pub fn exportD2a(s: *Sema) Allocator.Error!struct { events: []const Sema.Analysis.D2aEvent, held: []const InternPool.String } {
+    const ip = &s.zcu.intern_pool;
+    const events = try s.gpa.alloc(Sema.Analysis.D2aEvent, s.d2a_sites.count());
+    errdefer s.gpa.free(events);
+    var held: std.ArrayList(InternPool.String) = .empty;
+    defer held.deinit(s.gpa);
+    for (s.d2a_sites.keys(), events) |key, *e| {
+        const u = for (s.units.items) |*u| {
+            if (u.instance == key.instance) break u;
+        } else unreachable; // every site's unit is lowered
+        const vir = u.vir;
+        const tag = vir.instructions.items(.tag)[@backingInt(key.term)];
+        const o: Inst.Ref = if (tag == .posedge or tag == .negedge) vir.instructions.items(.data)[@backingInt(key.term)].un_node.operand else key.term.toRef();
+        const d = decl.canonical(vir, vir.instructions.items(.data)[@backingInt(o.toIndex().?)].decl_tok.decl);
+        e.* = .{
+            .path = try ip.getString(s.gpa, try std.fmt.allocPrint(s.arena, "{s}{s}", .{ u.prefix, vir.string(decl.nameOf(vir, d)) })),
+            .edge = switch (tag) {
+                .posedge => .posedge,
+                .negedge => .negedge,
+                else => .any,
+            },
+        };
+    }
+    // A variable every analog write of which is in a D2A statement.
+    for (s.units.items) |*u| {
+        if (u.d2a_terms.items.len == 0) continue;
+        var all: std.ArrayList(Inst.Index) = .empty;
+        var in_d2a: std.ArrayList(Inst.Index) = .empty;
+        for (u.vir.body(u.module.body)) |i| switch (u.vir.instructions.items(.tag)[@backingInt(i)]) {
+            .analog, .analog_initial => {
+                const body = decl.payloadOf(u.vir, Inst.Process, i).body;
+                try writes(u.vir, body, &all, s.arena, 0);
+                try d2aWrites(s, u, body, &in_d2a, 0);
+            },
+            else => {}, // else: not an analog block
+        };
+        for (in_d2a.items, 0..) |d, k| {
+            if (std.mem.findScalar(Inst.Index, in_d2a.items[0..k], d) != null) continue;
+            if (std.mem.count(Inst.Index, all.items, &.{d}) != std.mem.count(Inst.Index, in_d2a.items, &.{d})) continue;
+            try held.append(s.gpa, try ip.getString(s.gpa, try std.fmt.allocPrint(s.arena, "{s}{s}", .{ u.prefix, u.vir.string(decl.nameOf(u.vir, d)) })));
+        }
+    }
+    return .{ .events = events, .held = try held.toOwnedSlice(s.gpa) };
+}
+
+/// The writes of every D2A-guarded statement under `body`.
+fn d2aWrites(s: *Sema, u: *const Unit, body: Vir.Body, out: *std.ArrayList(Inst.Index), depth: u32) Allocator.Error!void {
+    @setEvalBranchQuota(4000);
+    if (depth > depth_max) return;
+    const vir = u.vir;
+    for (vir.body(body)) |i| {
+        const data = vir.instructions.items(.data)[@backingInt(i)];
+        switch (vir.instructions.items(.tag)[@backingInt(i)]) {
+            .event_wait => {
+                const x = decl.payloadOf(vir, Inst.EventWait, i);
+                if (hasSite(s, u, x.event)) try writes(vir, x.body, out, s.arena, 0) else try d2aWrites(s, u, x.body, out, depth + 1);
+            },
+            inline else => |t| if (comptime Inst.dataKind(t) == .pl_node) {
+                const P = Inst.Payload(t);
+                if (P != void) {
+                    const p = vir.extraData(P, data.pl_node.payload_index);
+                    inline for (@typeInfo(P).@"struct".field_names) |name| {
+                        const F = @FieldType(P, name);
+                        if (F == Vir.Body) try d2aWrites(s, u, @field(p, name), out, depth + 1);
+                        if (F == Vir.List(Inst.Arm)) for (vir.list(Inst.Arm, @field(p, name))) |arm| try d2aWrites(s, u, arm.body, out, depth + 1);
+                    }
+                }
+            },
+        }
+    }
+}
+
+/// One host-written card row `name` of type `ty`, zero by default, and its
+/// `arg` in the prologue (src: declaration `src`).
+pub fn addRow(s: *Sema, unit: *Unit, src: Inst.Index, name: []const u8, ty: Air.Device.Param.Type) Allocator.Error!Air.Device.Param.Index {
+    const ip = &s.zcu.intern_pool;
+    const zero: InternPool.Index = if (ty == .real) .zero_real else .zero;
+    const row: Air.Device.Param.Index = @fromBackingInt(@intCast(s.device.params.len));
+    try s.device.params.append(s.gpa, .{
+        .name = try ip.getString(s.gpa, name),
+        .ty = ty,
+        .local = false,
+        .default = zero,
+        .ranges_start = @intCast(s.device.ranges.items.len),
+        .ranges_len = 0,
+        .instance = decl.rowInstance(unit.instance),
+        .derive = .none,
+    });
+    const vty: Sema.Ty = if (ty == .real) .real else .integer;
+    const arg = try s.air.addInst(s.gpa, .{ .tag = .arg, .data = .{ .ty_index = .{ .ty = decl.typeIndex(vty), .index = @backingInt(row) } } });
+    try s.setSrc(arg, unit.file, src.toRef());
+    try s.prologue.append(s.arena, arg);
+    try s.param_args.append(s.arena, .{ .ref = .fromIndex(arg), .ty = vty });
+    assert(s.param_args.items.len == s.device.params.len);
+    return row;
 }
 
 /// The declaration an assignment target names (through its selects).
@@ -250,9 +594,9 @@ pub fn isMixed(s: *Sema, unit: *Unit) Allocator.Error!bool {
         if ((tag == .net or tag == .io) and try discreteDecl(s, unit, decl.canonical(vir, i))) break true;
     } else false;
     if (!any) return false;
-    var reads: std.AutoArrayHashMapUnmanaged(Inst.Index, void) = .empty;
+    var reads: std.AutoArrayHashMapUnmanaged(Inst.Index, ReadCount) = .empty;
     for (vir.body(unit.module.body)) |i| switch (vir.instructions.items(.tag)[@backingInt(i)]) {
-        .analog, .analog_initial => try analogReads(s, unit, decl.payloadOf(vir, Inst.Process, i).body, &reads),
+        .analog, .analog_initial => try analogReads(s, unit, decl.payloadOf(vir, Inst.Process, i).body, &reads, &no_skip),
         else => {}, // else: not an analog block
     };
     for (reads.keys()) |d| if (vir.instructions.items(.tag)[@backingInt(d)] != .variable and try discreteDecl(s, unit, d)) return true;
@@ -474,7 +818,7 @@ fn continuous(s: *Sema, unit: *const Unit, d: Inst.Index) Allocator.Error!bool {
 /// Every variable or net the analog body `b` reads by name: an access
 /// function's operands are nodes, and an assignment's target is written.
 /// One worklist, so a deep expression costs no stack and no per-level map.
-fn analogReads(s: *Sema, unit: *Unit, b: Vir.Body, out: *std.AutoArrayHashMapUnmanaged(Inst.Index, void)) Allocator.Error!void {
+fn analogReads(s: *Sema, unit: *Unit, b: Vir.Body, out: *std.AutoArrayHashMapUnmanaged(Inst.Index, ReadCount), skip: *const Skip) Allocator.Error!void {
     const vir = unit.vir;
     var stack: std.ArrayList(Inst.Index) = .empty;
     var seen: std.AutoHashMapUnmanaged(Inst.Index, void) = .empty;
@@ -483,11 +827,17 @@ fn analogReads(s: *Sema, unit: *Unit, b: Vir.Body, out: *std.AutoArrayHashMapUnm
     while (stack.pop()) |i| {
         if ((try seen.getOrPut(s.arena, i)).found_existing) continue;
         const tag = vir.instructions.items(.tag)[@backingInt(i)];
+        // §7.3.4 a D2A site's term is no read, and its guarded body's reads
+        // are snapshots (`unit.guarded`); a guarded wait's other terms are.
+        if (skip.contains(i)) {
+            if (tag == .event_wait) if (decl.payloadOf(vir, Inst.EventWait, i).event.toIndex()) |e| try stack.append(s.arena, e);
+            continue;
+        }
         switch (tag) {
             .decl_ref => {
                 const d = decl.canonical(vir, vir.instructions.items(.data)[@backingInt(i)].decl_tok.decl);
                 switch (vir.instructions.items(.tag)[@backingInt(d)]) {
-                    .variable, .net, .io => try out.put(s.arena, d, {}),
+                    .variable, .net, .io => (try out.getOrPutValue(s.arena, d, .{})).value_ptr.n += 1,
                     else => {}, // else: a parameter, a function, a branch...
                 }
                 continue;
@@ -497,6 +847,13 @@ fn analogReads(s: *Sema, unit: *Unit, b: Vir.Body, out: *std.AutoArrayHashMapUnm
                 if (decl.payloadOf(vir, Inst.Bin, i).rhs.toIndex()) |r| try stack.append(s.arena, r);
                 continue;
             },
+            // §7.3.2 a read as an operand of `===`/`!==` or a `case` subject.
+            .case_eq, .case_neq => {
+                const x = decl.payloadOf(vir, Inst.Bin, i);
+                try fourStateRead(vir, x.lhs, out, s.arena);
+                try fourStateRead(vir, x.rhs, out, s.arena);
+            },
+            .case => try fourStateRead(vir, decl.payloadOf(vir, Inst.Case, i).operand, out, s.arena),
             else => {}, // else: its operands and bodies, below
         }
         ops.clearRetainingCapacity();

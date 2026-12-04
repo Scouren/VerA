@@ -275,8 +275,12 @@ pub fn object(o: Table.Obj) abi.vpiHandle;            // gen 0: one object, one 
 pub fn asObject(h: abi.vpiHandle) ?Table.Obj;         // null unless kind == .object, gen == 0, index < rows.len
 /// A generation-checked table of `T` (iterators, callbacks, events, ...): a live row
 /// has an odd generation; `remove` makes it even and puts the row on the free list.
-pub fn Pool(comptime T: type) type; // .empty, add(gpa, T) !struct{ index: u32, gen: u32 }, get(index, gen) ?*T, remove(index) void, capacity `1 << 20` asserted
+pub fn Pool(comptime T: type) type; // .empty, add(gpa, T) Error!struct{ index: u32, gen: u32 } (error.TooManyHandles past `capacity` 1 << 20), get(index, gen) ?*T, remove(index) void, deinit(gpa)
 // exports here: vpi_compare_objects, vpi_free_object, vpi_release_handle (old trust.zig:88,127,151)
+// V0a: the owner of each kind answers for its rows, so this file never changes:
+//   iter traverse.live / traverse.freeIter, cb callback.live, event value_put.live / value_put.freeEvent,
+//   systf systf.live, queue run.live, impath delays.live, deriv analog_call.live
+//   (each `pub fn live(index: u32, gen: u32) bool`, `pub fn freeX(index: u32) void`)
 ```
 
 ### C4. The runtime: one session, file ownership, the C ABI
@@ -341,8 +345,20 @@ Zig spellings as in `src/vpi/<old file>`):
 | `src/vpi_host.zig` | `main` | `host.zig:96` |
 
 V0a's stub of a routine not yet built returns its failure value after
-`status.fail("NOTBUILT", "<routine>: not built in vera-vpi-next yet", .{})`, so
+`status.notBuilt("<routine>")` (= `status.fail("NOTBUILT", "<routine>: not built in vera-vpi-next yet", .{})`), so
 an unported path is a visible first difference, never a crash or a silent 0.
+
+Added by V0a so `session.zig`, `Handles.zig` and `print.zig` never change again:
+`session.close` calls `traverse.reset`, `callback.reset`, `value_put.reset`,
+`systf.reset`, `delays.reset`, `analog.reset`, `print.reset` (each owner frees
+its own state); `session.attachDigital` calls `print.attach(&state.files, state.arena)`
+then `run.attach(state)` (V3 sets `State.vpi` there) and `close` calls `run.detach`
+then `print.detach`; `callback_fire.pliError()` (status.fail calls it);
+`session.version` (the host sets it from its `build_options`, Q7). `varargs.c`
+formats and calls `vera_vpi_emit(mcd, text, len)`, or `vera_vpi_emit_refused(mcd, why)`
+(why 0: NULL format, 1: `%n`) or `vera_vpi_emit_nomem()` (print.zig).
+`comp.Compilation.reportRun(comp, state, result)` (backend.reportRun) puts a run's
+diagnostics into the compilation's, blamed through `pc_sites`/`check_sites`.
 
 Names ESPice imports (module `vpi` after V10) keep their spelling and
 signature: `abi.StartupFn`, `user`, `analog.{HostCall, HostOut, Kind, setPoint, time}`,
@@ -1773,12 +1789,20 @@ Every VPI path there sits behind `Options.vpi`, `State.vpi != null`,
    new engine has no file hook; one `ZfTable` shared by the State and the
    library gives §27.25's shared descriptors (the one fixture that needs
    them, `pli/mcd`, opens files) with a 6-line `reserve` instead of a seam.
+   **Open until G0** (lead, 2026-12-03): the old side writes these bits; until a
+   fixture or G0 decides, the drop is the `ponytail:` in `lib/vpi/print.zig`.
+   Also open: the names of files the HDL's `$fopen` opened are not kept, so
+   `vpi_mcd_name` of one, and `vpi_mcd_open` of its path, differ from old
+   (`pli/mcd`, V3's fixture: V3 records them or the line stays).
 5. **Q5. Mixed-signal designs under the VPI host.** Old runs the
    transient-only case (`Binding.runMixed`, `host.zig:240 mixedHost`) and
    refuses the rest by name; none of the 114 fixtures is mixed.
    Decision: V9b refuses every mixed design with old's line; porting
    `runMixed` over `std_sim.mixed` is a card of its own if a fixture or
    ESPice asks (research/vpi.md Q5's decision was the same refusal).
+   **Open until G0** (lead, 2026-12-03): the refusal is a named error
+   (`vpi_host: ... is a mixed-signal design ...`, exit 1), never a silent
+   wrong answer, while the old side runs the transient case.
 6. **Q6. `display = .emit` for the analog library** (old builds it so;
    the new driver has no emit mode until L16).
    Decision: record mode + `sayPoint` at `accept`, as `--run`. None of the

@@ -11,6 +11,7 @@
 //! - `pub fn defineModules(b: *Build, target: Build.ResolvedTarget, exported: bool) []const Import`
 //! - `pub fn cliExe(b: *Build, target: Build.ResolvedTarget, optimize: std.lang.Optimize, mods: []const Import, name: []const u8, ams: bool) *Build.Step.Compile`
 //! - `pub fn simSources(b: *Build) *Module`
+//! - `pub fn gomputeSources(b: *Build) *Module`
 //! - `pub fn testRoot(b: *Build, mod: Import) *Module`
 //! - `pub fn testRun(b: *Build, name: []const u8, mod: *Module, runner: Build.Step.Compile.TestRunner, results_dir: ?[]const u8) *Run`
 //! - `pub fn dropNixTmpKeys(r: *Run) void`
@@ -34,8 +35,12 @@ pub const module_specs = [_]struct {
     path: []const u8,
     imports: []const []const u8 = &.{},
     c: ?[]const u8 = null,
+    /// Links libc (a C source that includes <stdio.h>).
+    libc: bool = false,
 }{
     .{ .name = "contract", .path = "lib/contract.zig" },
+    // The VPI object model the new emitter writes and `vpi_rt` reads (research/plan/vpi.md §C2).
+    .{ .name = "vpi_table", .path = "lib/vpi/Table.zig" },
     // The device kernels shipped once (docs/rewrite/kernels.md). `gompute_math`
     // is the pinned Gompute dependency's `math` module (build.zig.zon), not a row.
     .{ .name = "std_kernels", .path = "lib/std/kernels.zig", .imports = &.{ "contract", "gompute_math" } },
@@ -47,6 +52,8 @@ pub const module_specs = [_]struct {
     .{ .name = "base", .path = "lib/base/root.zig" },
     .{ .name = "kernels", .path = "lib/kernels/root.zig", .imports = &.{"contract"} },
     .{ .name = "std_sim", .path = "lib/std/sim.zig", .imports = &.{ "kernels", "contract", "vams" } },
+    // The new VPI library's routines (`libvera-vpi-next.a`, build/vpi_next.zig).
+    .{ .name = "vpi_rt", .path = "lib/vpi/root.zig", .imports = &.{ "vpi_table", "std_sim", "kernels", "contract", "vams" }, .c = "lib/vpi/varargs.c", .libc = true },
     .{ .name = "sema", .path = "src/sema.zig", .imports = &.{ "vams", "intern_pool", "air", "kernels", "std_sim", "std_kernels" } },
     .{ .name = "diag", .path = "lib/diag/root.zig" },
     .{ .name = "dynlib", .path = "src/dynlib.zig" },
@@ -87,6 +94,8 @@ pub const Graph = struct {
     m: M,
     mods: []const Import,
     exe: *Build.Step.Compile,
+    /// The old VPI library (`libvera-vpi.a`, build/vpi.zig): diff-comp's old side of a VPI fixture.
+    vpi_host: *Build.Step.Compile,
     test_step: *Build.Step,
     all_step: *Build.Step,
     runner: Build.Step.Compile.TestRunner,
@@ -102,7 +111,7 @@ pub fn defineModules(b: *Build, target: Build.ResolvedTarget, exported: bool) []
     for (module_specs) |spec| {
         const deps = b.allocator.alloc(Import, spec.imports.len) catch @panic("OOM");
         for (deps, spec.imports) |*d, name| d.* = .{ .name = name, .module = if (std.mem.eql(u8, name, "gompute_math")) gompute_math else byName(created.items, name) };
-        const opts: Module.CreateOptions = .{ .root_source_file = b.path(spec.path), .target = target, .imports = deps };
+        const opts: Module.CreateOptions = .{ .root_source_file = b.path(spec.path), .target = target, .imports = deps, .link_libc = if (spec.libc) true else null };
         const mod = if (exported) b.addModule(spec.name, opts) else b.createModule(opts);
         if (spec.c) |c| {
             mod.addCSourceFile(.{ .file = b.path(c), .flags = &.{ "-std=c99", "-Wall", "-Werror" } });
@@ -118,7 +127,8 @@ pub fn cliExe(b: *Build, target: Build.ResolvedTarget, optimize: std.lang.Optimi
     o.addOption(bool, "ams", ams);
     o.addOption([]const u8, "version", @import("../build.zig.zon").version);
     var imports: std.ArrayList(Import) = .empty;
-    for (mods) |m| if (!std.mem.eql(u8, m.name, "vpi")) imports.append(b.allocator, m) catch @panic("OOM");
+    // The VPI libraries' C halves call back into their Zig: only a host links them.
+    for (mods) |m| if (!std.mem.eql(u8, m.name, "vpi") and !std.mem.eql(u8, m.name, "vpi_rt")) imports.append(b.allocator, m) catch @panic("OOM");
     const mod = b.createModule(.{ .root_source_file = b.path("src/main.zig"), .target = target, .optimize = optimize, .imports = imports.items });
     mod.addOptions("build_options", o);
     mod.addImport("sim_sources", simSources(b));
@@ -136,6 +146,8 @@ pub fn simSources(b: *Build) *Module {
     // `.zon` too: `vams.Diag`'s code catalogue, which a `.v` executable
     // renders its diagnostics with (`std_sim.exe`).
     for ([_][]const u8{ ".zig", ".zon" }) |suffix| for (globFiles(b, "lib", suffix)) |path| {
+        // The VPI library is linked by a host, never compiled by a `zig` child.
+        if (std.mem.startsWith(u8, path, "lib/vpi/")) continue;
         b.dependOnFileContents(b.path(path));
         // By contents: addCopyFile hashes the absolute source path, so every worktree missed the cache.
         _ = wf.add(path, configText(b, path));
@@ -143,6 +155,21 @@ pub fn simSources(b: *Build) *Module {
     };
     root.writer.writeAll("};\n") catch @panic("OOM");
     return b.createModule(.{ .root_source_file = wf.add("sim_sources.zig", root.written()) });
+}
+
+/// `files`: Gompute's math (the pinned dependency's `math` module) as
+/// `gompute/<file>`, written beside a build that compiles `std_kernels`.
+pub fn gomputeSources(b: *Build) *Module {
+    const gm = b.dependency("gompute", .{}).module("math").root_source_file.?;
+    const wf = b.addWriteFiles();
+    var list: std.Io.Writer.Allocating = .init(b.allocator);
+    list.writer.writeAll("pub const files = [_][2][]const u8{\n") catch @panic("OOM");
+    for ([_][]const u8{ "math.zig", "math_data.zig", "math_pio2.zig" }) |f| {
+        _ = wf.addCopyFile(gm.dirname().path(b, f), b.fmt("gompute/{s}", .{f}));
+        list.writer.print("    .{{ \"gompute/{s}\", @embedFile(\"gompute/{s}\") }},\n", .{ f, f }) catch @panic("OOM");
+    }
+    list.writer.writeAll("};\n") catch @panic("OOM");
+    return b.createModule(.{ .root_source_file = wf.add("gompute_sources.zig", list.written()) });
 }
 
 /// The root a module's tests compile from: the module, or a twin with the

@@ -35,6 +35,7 @@ pub fn rows(s: *Sema, unit: *Unit) Allocator.Error!void {
         if (inst != unit.instance or own == .none) continue;
         const scope = try level(s, unit, ps, own);
         if (unit.paramset == null) unit.paramset = scope;
+        unit.paramset_last = scope;
         const vir = zcu.fileVir(ps.file);
         const prefix = try std.fmt.allocPrint(s.arena, "{s}{s}.", .{ unit.prefix, vir.string(zcu.declRow(ps).name) });
         try @import("param.zig").levelAliases(s, scope, decl.payloadOf(vir, Inst.Paramset, zcu.declRow(ps).inst).body, prefix, hier);

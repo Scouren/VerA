@@ -11,6 +11,7 @@
 
 const std = @import("std");
 const common = @import("common.zig");
+const vpi_next = @import("vpi_next.zig");
 const Build = std.Build;
 const Graph = common.Graph;
 const byName = common.byName;
@@ -38,6 +39,10 @@ pub fn add(g: Graph, all: *Build.Step) *Build.Step.Compile {
     const o = b.addOptions();
     o.addOptionPath("vera", g.exe.getEmittedBin());
     o.addOptionPath("vera_next", next.getEmittedBin());
+    // A VPI fixture's application links each library in turn (comp/vpi.zig);
+    // the include directories and `zig` come from `setSuiteEnv`.
+    o.addOptionPath("vpi_old_lib", g.vpi_host.getEmittedBin());
+    o.addOptionPath("vpi_new_lib", vpi_next.library(g).getEmittedBin());
     o.addOption([]const u8, "filter", b.option([]const u8, "comp-filter", "diff-comp: only the fixtures whose path holds this (`|` between alternatives)") orelse "");
     o.addOption(u32, "jobs", b.option(u32, "comp-jobs", "diff-comp: fixtures compared at once (default 4; the machine is shared)") orelse 4);
     o.addOption(u32, "j1_sample", b.option(u32, "comp-j1", "diff-comp: also run this many fixtures' new side at -j1 and compare the bytes with -jN (default 200)") orelse 200);
@@ -218,22 +223,12 @@ pub fn add(g: Graph, all: *Build.Step) *Build.Step.Compile {
 /// contract), on a `Config.stack_size` main stack.
 fn nextExe(g: Graph) *Build.Step.Compile {
     const b = g.b;
-    const gm = b.dependency("gompute", .{}).module("math").root_source_file.?;
-    const wf = b.addWriteFiles();
-    var list: std.Io.Writer.Allocating = .init(b.allocator);
-    list.writer.writeAll("pub const files = [_][2][]const u8{\n") catch @panic("OOM");
-    for ([_][]const u8{ "math.zig", "math_data.zig", "math_pio2.zig" }) |f| {
-        _ = wf.addCopyFile(gm.dirname().path(b, f), b.fmt("gompute/{s}", .{f}));
-        list.writer.print("    .{{ \"gompute/{s}\", @embedFile(\"gompute/{s}\") }},\n", .{ f, f }) catch @panic("OOM");
-    }
-    list.writer.writeAll("};\n") catch @panic("OOM");
-    const gompute_sources = b.createModule(.{ .root_source_file = wf.add("gompute_sources.zig", list.written()) });
     const mod = g.m.make("src/next/main.zig", &.{
         .{ .name = "comp", .module = byName(g.mods, "comp") },
         .{ .name = "vams", .module = byName(g.mods, "vams") },
         .{ .name = "contract", .module = byName(g.mods, "contract") },
         .{ .name = "sim_sources", .module = common.simSources(b) },
-        .{ .name = "gompute_sources", .module = gompute_sources },
+        .{ .name = "gompute_sources", .module = common.gomputeSources(b) },
     });
     const exe = b.addExecutable(.{ .name = "vera-next", .root_module = mod });
     exe.stack_size = 256 << 20;

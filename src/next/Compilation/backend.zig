@@ -20,6 +20,7 @@
 //! - `pub fn semaDigital(comp: *Compilation) !?Job`
 //! - `pub fn runDigital(comp: *Compilation) !?Job`
 //! - `pub fn scratchDir(comp: *Compilation) ![]const u8`
+//! - `pub fn reportRun(comp: *Compilation, s: *const std_sim.State, result: std_sim.State.Error!void) !void`
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -244,9 +245,16 @@ pub fn runDigital(comp: *Compilation) !?Job {
     s.io = comp.io;
     const result = std_sim.exe.run(&s);
     try comp.outputs.out.appendSlice(comp.arena(), out.written());
-    const sites = try runSites(comp);
-    try std_sim.exe.report(&s, result, &comp.wip, sites.pc, sites.check);
+    try reportRun(comp, &s, result);
     return null;
+}
+
+/// A run's diagnostics (`std_sim.exe.report`) into the compilation's, each
+/// blamed where the user wrote it: `--run`'s, and a VPI host's run of the
+/// lowered program (`src/vpi_host.zig`).
+pub fn reportRun(comp: *Compilation, s: *const std_sim.State, result: std_sim.State.Error!void) !void {
+    const sites = try runSites(comp);
+    try std_sim.exe.report(s, result, &comp.wip, sites.pc, sites.check);
 }
 
 /// A directory no other invocation uses: `<base>/vera-<16 hex>`, under the

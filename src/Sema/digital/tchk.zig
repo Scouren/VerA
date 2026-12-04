@@ -120,7 +120,10 @@ pub fn check(l: *Lower, f: u32, i: Inst.Index) Error!void {
             if (c.ev[0].mask == 0) return l.refuse("§15.3.6 a $nochange reference event that is no edge");
             c.lim[0] = @bitCast(try limitTicks(l, f, arg(args, 2), name));
             const end = try limitTicks(l, f, arg(args, 3), name);
-            if (end < 0) return l.refuse("§15.3.6 a $nochange with a negative end edge offset");
+            if (end < 0) {
+                l.why_code = .E1149;
+                return l.reject(f, arg(args, 3), "a negative end edge offset of `$nochange` (IEEE 1364-2005 §15.3.6, a window ending before its trailing reference edge) is not evaluated by VerA's digital engine");
+            }
             c.lim[1] = @intCast(end);
             c.notifier = try notifier(l, arg(args, 4));
         },

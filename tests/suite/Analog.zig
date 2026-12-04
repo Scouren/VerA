@@ -459,6 +459,7 @@ fn runAndCheck(
         return .unmet;
     };
     defer gpa.free(got);
+    if (!try Reject.runWarningsMet(&diags, f, d, got, w)) return .unmet;
 
     // THE ASSERTION, and the only one there is.
     const tally = countVerdicts(got);

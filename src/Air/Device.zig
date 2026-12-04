@@ -250,7 +250,10 @@ pub const Array = struct { slot: Air.Inst.Index, count: u32 };
 /// elements in declaration order (a scalar's `count` is 1). `init` is the
 /// §3.2 declaration initializer the host seeds before the first evaluation
 /// (`.undef` when there is none or it does not fold; the slot's zero then).
-pub const Held = struct { name: String, slot: Air.Inst.Index, count: u32, init: InternPool.Index };
+/// `prunable`: only the analog block observes it (no §7.3.6.4 digital read,
+/// no `$assigned` counter), so a backend may drop the row when
+/// `Setup.pruneHeld` finds no evaluation can (the old `prove.held.prune`).
+pub const Held = struct { name: String, slot: Air.Inst.Index, count: u32, init: InternPool.Index, prunable: bool = false };
 
 /// §5.4.2/§5.4.3 one flow unknown: a branch's (`hi`, `lo`) or a port's
 /// (`hi` the port, `lo` ground).

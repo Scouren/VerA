@@ -173,7 +173,13 @@ pub fn collect(w: *Walk, env: *Env, index: Instance.Index, file: Zcu.File.Index,
         if (above == .none) break;
     }
     var text: std.ArrayList(u8) = .empty;
-    const upward = (try render(w, env, lhs[lhs.len - 1].toRef(), &text)) orelse return;
+    const upward = (try render(w, env, lhs[lhs.len - 1].toRef(), &text)) orelse {
+        // A.9.3 `identifier [ constant_expression ]`: a path index that
+        // does not fold names no instance (the old parser's E0231; 1364
+        // source keeps its old silence).
+        if (!s.config.ieee1364) if (try unfoldedIndex(env, lhs[lhs.len - 1].toRef())) |at| try s.fail(.E0231, file, at, "", .{});
+        return;
+    };
     const origin: u32 = @intCast(w.origins.items.len);
     try w.origins.append(s.arena, .{ .file = file, .src = i.toRef(), .text = text.items, .writer = try std.fmt.allocPrint(s.arena, "{f}", .{w.zcu.fmtPath(index)}), .writer_instance = index });
     const value = try env.bodyValue(a.rhs);
@@ -403,6 +409,26 @@ fn render(w: *Walk, env: *Env, r: Inst.Ref, out: *std.ArrayList(u8)) Allocator.E
         },
         else => return null, // else: no other expression is a hierarchical name
     }
+}
+
+/// The index of a `[k]` segment of the defparam path `r` that does not
+/// fold, or null when every index does (or `r` is no such path).
+fn unfoldedIndex(env: *Env, r: Inst.Ref) Allocator.Error!?Inst.Ref {
+    const vir = env.vir;
+    var at = r;
+    for (0..64) |_| { // ponytail: a path deeper than 64 segments goes unchecked
+        const i = at.toIndex() orelse return null;
+        switch (vir.instructions.items(.tag)[@backingInt(i)]) {
+            .field => at = payloadOf(vir, Inst.Field, i).operand,
+            .elem => {
+                const x = payloadOf(vir, Inst.Bin, i);
+                if ((try env.ref(x.rhs)) == null) return x.rhs;
+                at = x.lhs;
+            },
+            else => return null, // else: the path's head
+        }
+    }
+    return null;
 }
 
 /// The generate block a defparam target's head names (`blk` of

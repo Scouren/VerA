@@ -110,7 +110,6 @@ verilog-a/ch06_hierarchy/unnamed_generate_instance_reference_rejected.va codes: 
 verilog-a/ch06_hierarchy/unnamed_generate_reference_from_within.va codes: old {}, new E0901 (E0901: `u1.gain` names nothing in the elaborated design)
 verilog-a/ch06_hierarchy/untyped_child_port_behavioral_use_rejected.va codes: old E0337, new {}
 verilog-a/ch09_system_tasks/clog2_nested_contexts.va tables row 3: old `param folded integer local = 4`, new `param folded integer local = 2`
-verilog-a/ch09_system_tasks/geometry_paramset.va display 0 operand 2: old .{ .real = 4.8263169017423095 }, new .{ .real = 5 }
 verilog-a/ch09_system_tasks/geometry_state_read_rejected.va codes: old E0363, new {}
 verilog-a/ch09_system_tasks/node_alias_outside_initial_rejected.va codes: old E0812, new E0315 (E0315: a net or branch is not a value; read it through an access function)
 verilog-a/ch09_system_tasks/simprobe_runtime_name_resolves.va codes: old {}, new E0823 (E0823: this `$simprobe` name has no value until the analog block runs; spell it as a string literal or a string parameter)

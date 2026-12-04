@@ -287,6 +287,9 @@ pub const Unit = struct {
     /// A paramset instance's paramset scope: its declarations bound to
     /// their rows (param.zig).
     paramset: ?*Unit = null,
+    /// The last (far) level's scope, whose `.name = expr` statements give
+    /// the module its values (param_paramset.zig, mfactor.zig).
+    paramset_last: ?*Unit = null,
     /// A.6.2 a non-mixed instance's constant `initial` values, by variable
     /// (discrete.zig).
     initial: std.AutoHashMapUnmanaged(Inst.Index, @import("Sema/eval.zig").Const) = .empty,

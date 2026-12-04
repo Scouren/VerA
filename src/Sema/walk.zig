@@ -262,7 +262,7 @@ pub fn hierValues(s: *Sema, env: *Env, base: ?*const Zcu.Hier, givens: []const G
         // written default, but Sema lowers every parameter read dynamically
         // (`expr.zig`'s `.param`), so baking the default here would go stale
         // the moment the host's card overrides it.
-        const own: ?f64 = if (specified.get(k)) |sp| (if (sp.reads_param) null else if (env.toConst(sp.value)) |c| c.asReal() else null) else k.initial();
+        const own: ?f64 = if (specified.get(k)) |sp| (if (sp.reads_param and inst != null) null else if (env.toConst(sp.value)) |c| c.asReal() else null) else k.initial();
         if (specified.get(k)) |sp| if (own) |v| if (!k.allows(v)) {
             const why = "`${s}` is {d}, and Table 9-29 allows only {s}";
             const args = .{ @tagName(k), v, k.domain() };

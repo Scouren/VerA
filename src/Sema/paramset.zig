@@ -80,7 +80,8 @@ pub fn resolve(s: *Sema, file: Zcu.File.Index, src: Inst.Ref, target: InternPool
         try resolveOomrs(s, &env, vir, decl.body);
         try walk.applyGivens(s, &env, file, src, list.items[run.start..][0..run.len], false, decl.name);
         try defparam.applyDefparams(s, &env, level_dps, decl.name);
-        // D2-J is unplanned at a paramset level: no instance exists yet to key a row on.
+        // D2-J is unplanned at a paramset level (no instance exists yet to
+        // key a row on): a value read from a parameter folds to its default.
         env.hier = try walk.hierValues(s, &env, if (base) |*b| b else parent, list.items[run.start..][0..run.len], level_dps, file, src, null);
         base = env.hier;
         // Each level's own parameters, kept for the instance's rows.
@@ -93,7 +94,17 @@ pub fn resolve(s: *Sema, file: Zcu.File.Index, src: Inst.Ref, target: InternPool
         for (vir.body(decl.body)) |i| if (vir.instructions.items(.tag)[@backingInt(i)] == .ps_override) {
             const o = payloadOf(vir, Inst.Override, i);
             const v = try dist.fold(s, &env, ps.file, o.value) orelse if (try env.body(o.value)) |c| try env.intern(c) else InternPool.Index.undef;
-            try list.append(s.arena, .{ .name = try zcu.intern_pool.getString(s.gpa, vir.string(o.name)), .value = v, .stmt = i.toRef(), .stmt_file = ps.file });
+            // D2-J: a value reading a paramset parameter (`.$xposition = dx`)
+            // is lowered against that parameter's row at the module level.
+            const body = vir.body(o.value);
+            try list.append(s.arena, .{
+                .name = try zcu.intern_pool.getString(s.gpa, vir.string(o.name)),
+                .value = v,
+                .stmt = i.toRef(),
+                .stmt_file = ps.file,
+                .expr = if (body.len == 0) .none else body[body.len - 1].toRef(),
+                .reads_param = @import("attr.zig").readsParam(vir, o.value),
+            });
         };
         run = .{ .start = start, .len = @intCast(list.items.len - start) };
         name = try zcu.intern_pool.getString(s.gpa, vir.string(decl.module));

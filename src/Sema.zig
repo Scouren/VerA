@@ -298,6 +298,9 @@ pub const Unit = struct {
     /// `discrete`'s runs by `discrete.Kind`, in the old flattened order:
     /// run k is `discrete.items[ends[k-1]..ends[k]]` (discrete.zig).
     discrete_ends: [5]u32 = @splat(0),
+    /// §7.3.2 the digital inputs read only four-state ways, each to its
+    /// `<name>__xz` row (`discrete.xz_pending` until `declare` makes it).
+    xz: std.AutoHashMapUnmanaged(Vir.Inst.Index, Air.Device.Param.Index) = .empty,
     /// Its analog blocks are lowered (decl.zig).
     lowered: bool = false,
     /// A paramset instance's paramset scope: its declarations bound to

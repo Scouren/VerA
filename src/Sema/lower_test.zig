@@ -1648,3 +1648,28 @@ test "C9: §7.2/§7.3.1 a discrete, wreal or variable port read by an analog blo
     defer r.deinit();
     try std.testing.expectEqualSlices(Diag.Code, &.{}, r.codes);
 }
+
+test "C10: §7.3.2 four-state comparison over a digital input's `__xz` row" {
+    // Oracle: the old analog/expr_case.zig planes and discrete_input.zig's
+    // `<name>__xz` row (receiver_reads_loaded_analog_state, xz_* fixtures);
+    // values by hand: `drive === 1'b1` takes 2.0 when drive = 1 and its
+    // unknown plane is 0, and 0.0 when the plane says x.
+    const head = "module m(p); inout p; electrical p; reg drive; initial drive = 0; always #1 drive = ~drive; ";
+    var o = try lower(head ++ "analog I(p) <+ (V(p) - ((drive === 1'b1) ? 2.0 : 0.0)) / 1000.0; endmodule");
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    const at = std.mem.find(u8, o.tables, "param drive\n") orelse return error.TestUnexpectedResult;
+    try std.testing.expect(std.mem.startsWith(u8, o.tables[at..], "param drive\nparam drive__xz\n"));
+    // Read another way too: no unknown plane.
+    var t = try lower(head ++ "analog I(p) <+ ((drive === 1'b1) ? 1.0 : 0.0) * drive * V(p); endmodule");
+    defer t.deinit();
+    try std.testing.expect(std.mem.find(u8, t.tables, "drive__xz") == null);
+    // `!==` counts too.
+    var n = try lower(head ++ "analog I(p) <+ ((drive !== 1'bz) ? 1.0 : 0.0) * V(p); endmodule");
+    defer n.deinit();
+    try std.testing.expect(std.mem.find(u8, n.tables, "drive__xz") != null);
+    try expectCode(head ++ "analog I(p) <+ ((drive == 1'bx) ? 1.0 : 0.0) * V(p); endmodule", .E0130);
+    var c = try lower(head ++ "analog case (drive) 1'bx: I(p) <+ V(p); 1'bz: I(p) <+ 2 * V(p); default: I(p) <+ 3 * V(p); endcase endmodule");
+    defer c.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, c.codes);
+}

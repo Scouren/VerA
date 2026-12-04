@@ -15,6 +15,7 @@
 //! - `pub fn writes(vir: *const Vir, b: Vir.Body, out: *std.ArrayList(Inst.Index), arena: Allocator, depth: u32) Allocator.Error!void`
 //! - `pub fn isMixed(s: *Sema, unit: *Unit) Allocator.Error!bool`
 //! - `pub fn isWreal(unit: *const Unit, d: Inst.Index) bool`
+//! - `pub fn addRow(s: *Sema, unit: *Unit, src: Inst.Index, name: []const u8, ty: Air.Device.Param.Type) Allocator.Error!Air.Device.Param.Index`, `pub const xz_pending`
 //! - private `Owned`, `Reads`, `Mixed` (`item`, `decl.eachItem`'s visitors)
 
 const std = @import("std");
@@ -86,7 +87,7 @@ const Owned = struct {
 
 /// `mark`'s analog-reads pass: every variable and net an analog block reads.
 const Reads = struct {
-    out: *std.AutoArrayHashMapUnmanaged(Inst.Index, void),
+    out: *std.AutoArrayHashMapUnmanaged(Inst.Index, ReadCount),
 
     pub fn item(r: Reads, s: *Sema, unit: *Unit, i: Inst.Index) Allocator.Error!void {
         switch (unit.vir.instructions.items(.tag)[@backingInt(i)]) {
@@ -108,7 +109,7 @@ pub fn mark(s: *Sema, unit: *Unit) Allocator.Error!void {
     var env = try decl.envOf(s, unit);
     defer env.deinit();
     const top = unit.module.body;
-    var reads: std.AutoArrayHashMapUnmanaged(Inst.Index, void) = .empty;
+    var reads: std.AutoArrayHashMapUnmanaged(Inst.Index, ReadCount) = .empty;
     try decl.eachItem(s, unit, &env, top, Reads{ .out = &reads }, .silent, 0);
     var owned: std.ArrayList(Inst.Index) = .empty;
     for (std.enums.values(Kind)) |k| {
@@ -124,6 +125,26 @@ pub fn mark(s: *Sema, unit: *Unit) Allocator.Error!void {
         }
         unit.discrete_ends[@backingInt(k)] = @intCast(unit.discrete.items.len);
     }
+    // §7.3.2 a digital input read only four-state ways gets an unknown plane.
+    for (unit.discrete.items) |d| {
+        const c = reads.get(d) orelse continue;
+        if (c.n != 0 and c.n == c.xz) try unit.xz.put(s.arena, d, xz_pending);
+    }
+}
+
+/// How often the analog blocks read a declaration by name, and how many of
+/// those reads are a `===`/`!==` operand or a `case` subject.
+const ReadCount = struct { n: u32 = 0, xz: u32 = 0 };
+
+/// A `Unit.xz` row not declared yet.
+pub const xz_pending: Air.Device.Param.Index = @fromBackingInt(std.math.maxInt(u32));
+
+/// Counts `r` as a four-state read when it is a name.
+fn fourStateRead(vir: *const Vir, r: Inst.Ref, out: *std.AutoArrayHashMapUnmanaged(Inst.Index, ReadCount), arena: Allocator) Allocator.Error!void {
+    const i = r.toIndex() orelse return;
+    if (vir.instructions.items(.tag)[@backingInt(i)] != .decl_ref) return;
+    const d = decl.canonical(vir, vir.instructions.items(.data)[@backingInt(i)].decl_tok.decl);
+    (try out.getOrPutValue(arena, d, .{})).value_ptr.xz += 1;
 }
 
 /// One card row per value of `kind` `mark` found, after every parameter
@@ -132,7 +153,6 @@ pub fn mark(s: *Sema, unit: *Unit) Allocator.Error!void {
 /// `arg`.
 pub fn declare(s: *Sema, unit: *Unit, kind: Kind) Allocator.Error!void {
     const vir = unit.vir;
-    const ip = &s.zcu.intern_pool;
     const k = @backingInt(kind);
     const start = if (k == 0) 0 else unit.discrete_ends[k - 1];
     assert(start <= unit.discrete_ends[k]);
@@ -143,6 +163,7 @@ pub fn declare(s: *Sema, unit: *Unit, kind: Kind) Allocator.Error!void {
                 .integer, .time, .reg, .none => .integer,
                 .string => {
                     try s.fail(.E0437, unit.file, d.toRef(), "`{s}` is a digital `string`, and Table 7-1 converts only integer, bit and real values", .{vir.string(decl.nameOf(vir, d))});
+                    _ = unit.xz.remove(d);
                     continue;
                 },
             },
@@ -156,6 +177,9 @@ pub fn declare(s: *Sema, unit: *Unit, kind: Kind) Allocator.Error!void {
         if (unit.prefix.len != 0) switch (try parentRow(s, unit, d)) {
             .row => |row| {
                 try unit.binds.put(s.arena, d, .{ .param = row });
+                // ponytail: a renamed port reads two-state; the parent's own
+                // `__xz` row is not followed.
+                _ = unit.xz.remove(d);
                 continue;
             },
             // The row takes the parent's net's name.
@@ -164,28 +188,42 @@ pub fn declare(s: *Sema, unit: *Unit, kind: Kind) Allocator.Error!void {
         };
         if (vir.instructions.items(.tag)[@backingInt(d)] == .variable and decl.payloadOf(vir, Inst.Variable, d).dims.len != 0) {
             try s.fail(.E0512, unit.file, d.toRef(), "a digital array the analog block reads is not lowered by Sema yet", .{});
+            _ = unit.xz.remove(d);
             continue;
         }
-        const zero: InternPool.Index = if (ty == .real) .zero_real else .zero;
-        const row: Air.Device.Param.Index = @fromBackingInt(@intCast(s.device.params.len));
-        try s.device.params.append(s.gpa, .{
-            .name = try ip.getString(s.gpa, name),
-            .ty = ty,
-            .local = false,
-            .default = zero,
-            .ranges_start = @intCast(s.device.ranges.items.len),
-            .ranges_len = 0,
-            .instance = decl.rowInstance(unit.instance),
-            .derive = .none,
-        });
-        const vty: Sema.Ty = if (ty == .real) .real else .integer;
-        const arg = try s.air.addInst(s.gpa, .{ .tag = .arg, .data = .{ .ty_index = .{ .ty = decl.typeIndex(vty), .index = @backingInt(row) } } });
-        try s.setSrc(arg, unit.file, d.toRef());
-        try s.prologue.append(s.arena, arg);
-        try s.param_args.append(s.arena, .{ .ref = .fromIndex(arg), .ty = vty });
+        const row = try addRow(s, unit, d, name, ty);
         try unit.binds.put(s.arena, d, .{ .param = row });
+        // §7.3.2 its unknown plane, right after it; a real has none.
+        if (unit.xz.getPtr(d)) |p| {
+            if (ty == .integer) p.* = try addRow(s, unit, d, try std.fmt.allocPrint(s.arena, "{s}__xz", .{name}), .integer) else _ = unit.xz.remove(d);
+        }
     }
     assert(s.param_args.items.len == s.device.params.len);
+}
+
+/// One host-written card row `name` of type `ty`, zero by default, and its
+/// `arg` in the prologue (src: declaration `src`).
+pub fn addRow(s: *Sema, unit: *Unit, src: Inst.Index, name: []const u8, ty: Air.Device.Param.Type) Allocator.Error!Air.Device.Param.Index {
+    const ip = &s.zcu.intern_pool;
+    const zero: InternPool.Index = if (ty == .real) .zero_real else .zero;
+    const row: Air.Device.Param.Index = @fromBackingInt(@intCast(s.device.params.len));
+    try s.device.params.append(s.gpa, .{
+        .name = try ip.getString(s.gpa, name),
+        .ty = ty,
+        .local = false,
+        .default = zero,
+        .ranges_start = @intCast(s.device.ranges.items.len),
+        .ranges_len = 0,
+        .instance = decl.rowInstance(unit.instance),
+        .derive = .none,
+    });
+    const vty: Sema.Ty = if (ty == .real) .real else .integer;
+    const arg = try s.air.addInst(s.gpa, .{ .tag = .arg, .data = .{ .ty_index = .{ .ty = decl.typeIndex(vty), .index = @backingInt(row) } } });
+    try s.setSrc(arg, unit.file, src.toRef());
+    try s.prologue.append(s.arena, arg);
+    try s.param_args.append(s.arena, .{ .ref = .fromIndex(arg), .ty = vty });
+    assert(s.param_args.items.len == s.device.params.len);
+    return row;
 }
 
 /// The declaration an assignment target names (through its selects).
@@ -250,7 +288,7 @@ pub fn isMixed(s: *Sema, unit: *Unit) Allocator.Error!bool {
         if ((tag == .net or tag == .io) and try discreteDecl(s, unit, decl.canonical(vir, i))) break true;
     } else false;
     if (!any) return false;
-    var reads: std.AutoArrayHashMapUnmanaged(Inst.Index, void) = .empty;
+    var reads: std.AutoArrayHashMapUnmanaged(Inst.Index, ReadCount) = .empty;
     for (vir.body(unit.module.body)) |i| switch (vir.instructions.items(.tag)[@backingInt(i)]) {
         .analog, .analog_initial => try analogReads(s, unit, decl.payloadOf(vir, Inst.Process, i).body, &reads),
         else => {}, // else: not an analog block
@@ -474,7 +512,7 @@ fn continuous(s: *Sema, unit: *const Unit, d: Inst.Index) Allocator.Error!bool {
 /// Every variable or net the analog body `b` reads by name: an access
 /// function's operands are nodes, and an assignment's target is written.
 /// One worklist, so a deep expression costs no stack and no per-level map.
-fn analogReads(s: *Sema, unit: *Unit, b: Vir.Body, out: *std.AutoArrayHashMapUnmanaged(Inst.Index, void)) Allocator.Error!void {
+fn analogReads(s: *Sema, unit: *Unit, b: Vir.Body, out: *std.AutoArrayHashMapUnmanaged(Inst.Index, ReadCount)) Allocator.Error!void {
     const vir = unit.vir;
     var stack: std.ArrayList(Inst.Index) = .empty;
     var seen: std.AutoHashMapUnmanaged(Inst.Index, void) = .empty;
@@ -487,7 +525,7 @@ fn analogReads(s: *Sema, unit: *Unit, b: Vir.Body, out: *std.AutoArrayHashMapUnm
             .decl_ref => {
                 const d = decl.canonical(vir, vir.instructions.items(.data)[@backingInt(i)].decl_tok.decl);
                 switch (vir.instructions.items(.tag)[@backingInt(d)]) {
-                    .variable, .net, .io => try out.put(s.arena, d, {}),
+                    .variable, .net, .io => (try out.getOrPutValue(s.arena, d, .{})).value_ptr.n += 1,
                     else => {}, // else: a parameter, a function, a branch...
                 }
                 continue;
@@ -497,6 +535,13 @@ fn analogReads(s: *Sema, unit: *Unit, b: Vir.Body, out: *std.AutoArrayHashMapUnm
                 if (decl.payloadOf(vir, Inst.Bin, i).rhs.toIndex()) |r| try stack.append(s.arena, r);
                 continue;
             },
+            // §7.3.2 a read as an operand of `===`/`!==` or a `case` subject.
+            .case_eq, .case_neq => {
+                const x = decl.payloadOf(vir, Inst.Bin, i);
+                try fourStateRead(vir, x.lhs, out, s.arena);
+                try fourStateRead(vir, x.rhs, out, s.arena);
+            },
+            .case => try fourStateRead(vir, decl.payloadOf(vir, Inst.Case, i).operand, out, s.arena),
             else => {}, // else: its operands and bodies, below
         }
         ops.clearRetainingCapacity();

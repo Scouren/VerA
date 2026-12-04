@@ -159,6 +159,16 @@ fn countTag(o: *const Out, tag: Air.Inst.Tag) usize {
     return n;
 }
 
+test "A.8.9 an access function of three nets is E0207 at the `,` that opens the third" {
+    // Oracle: the old parser's `E0207 unexpected token: found `,`` at the
+    // second comma of `V(a, b, c)` (access_three_nets_rejected.va).
+    try expectCode(
+        \\module d(p, n, q); inout p, n, q; electrical p, n, q;
+        \\  analog I(p, n) <+ V(p, n, q);
+        \\endmodule
+    , .E0207);
+}
+
 test "§12.32.3 W0852 at every function call of a $name the compiler does not define" {
     // Oracle: the old backend's `emitUnregistered`, one report per function
     // call site and none for a task statement (env_probe.va,

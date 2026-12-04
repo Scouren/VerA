@@ -325,7 +325,7 @@ pub const Failure = struct {
 /// configuration's k-th rule after its `design` statement; `scaled`: the
 /// first Table 2-1 scaled literal of an instance's `#(...)`; `arg`: a
 /// call's k-th argument, a literal included).
-pub const Part = union(enum) { whole, conn: u32, param: u32, value: u32, target, rhs, attr: u32, rule: u32, scaled, arg: u32 };
+pub const Part = union(enum) { whole, conn: u32, param: u32, value: u32, target, rhs, attr: u32, rule: u32, scaled, arg: u32, before_arg: u32 };
 
 /// The rules a catalogue code covers whose IEEE 1364 report lib/sim/digital
 /// wrote in its own words: the instance's ports (§12.3.6) and parameter

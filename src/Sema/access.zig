@@ -154,7 +154,13 @@ pub fn target(s: *Sema, b: *Block, name: []const u8, args: []const Inst.Ref, src
         try s.fail(.E0501, unit.file, src, "`{s}`", .{name});
         return null;
     };
-    if (args.len == 0 or args.len > 2) {
+    // A.8.9 a branch has at most two terminals: the old parser stopped at
+    // the `,` that opens a third.
+    if (args.len > 2) {
+        try s.failRule(.{ .part = .{ .before_arg = 2 } }, .E0207, unit.file, src, "found `,`", .{});
+        return null;
+    }
+    if (args.len == 0) {
         try s.fail(.E0512, unit.file, src, "`{s}` with {d} arguments", .{ name, args.len });
         return null;
     }

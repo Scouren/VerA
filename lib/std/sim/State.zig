@@ -19,6 +19,7 @@
 //! - `pub fn fail(s: *State, code: vams.Diag.Code, comptime f: []const u8, args: anytype) Error`
 //! - `pub fn netOf(s: *const State, slot: u32) ?u32`
 //! - `pub fn warn(s: *State, code: vams.Diag.Code, comptime f: []const u8, args: anytype) Error!void`
+//! - `pub fn warnAt(s: *State, code: vams.Diag.Code, at: u32, comptime f: []const u8, args: anytype) Error!void`
 //! - `pub fn warnCheck(s: *State, i: u32, comptime f: []const u8, args: anytype) Error!void`
 //! - `pub fn store(s: *State, slot: u32, value: Literal) Error!void`
 //! - `pub fn trigger(s: *State, slot: u32) Error!void`
@@ -77,8 +78,9 @@ pub const Diag = struct {
     of: Of,
     text: []const u8,
 
-    /// What `at` indexes: an instruction's pc (`Program.insts` order) or a
-    /// check's index (`Program.checks` order).
+    /// What `at` indexes: a `pc_sites` row (an instruction's pc, or a row
+    /// of its argument tail, `warnAt`) or a check's index (`Program.checks`
+    /// order).
     pub const Of = enum(u8) { pc, check };
 };
 
@@ -429,6 +431,14 @@ pub fn warn(s: *State, code: vams.Diag.Code, comptime f: []const u8, args: anyty
     assert(@tagName(code)[0] == 'W');
     assert(s.failure == null);
     try s.record(code, .pc, s.pc, try std.fmt.allocPrint(s.arena, f, args));
+}
+
+/// `warn` blamed at row `at` of `pc_sites`' argument tail, not at the
+/// current pc (asserts `at >= p.insts.len`).
+pub fn warnAt(s: *State, code: vams.Diag.Code, at: u32, comptime f: []const u8, args: anytype) Error!void {
+    assert(@tagName(code)[0] == 'W');
+    assert(at >= s.p.insts.len);
+    try s.record(code, .pc, at, try std.fmt.allocPrint(s.arena, f, args));
 }
 
 /// Records check `i`'s W1199 (asserts `i < p.checks.len`): one per check,

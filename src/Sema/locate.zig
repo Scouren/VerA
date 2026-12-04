@@ -55,6 +55,7 @@ pub fn part(tree: *const Ast, vir: *const Vir, src: Inst.Ref, p: Zcu.Part) ?Span
         .whole => return inst(tree, vir, src),
         .target => return .{ .token = target(tree, vir, src) orelse return inst(tree, vir, src) },
         .scaled => return .{ .token = scaled(tree, vir, src) orelse return inst(tree, vir, src) },
+        .scaled_point => return .{ .token = scaled(tree, vir, src) orelse return inst(tree, vir, src), .point = true },
         .rule => |k| return .{ .token = rule(tree, vir, src, k) orelse return inst(tree, vir, src), .point = true },
         .rhs => {
             const eq = instToken(tree, vir, src) orelse return null;

@@ -1049,6 +1049,87 @@ test "§18.3.1 a $dumpports scope named twice is rejected (dumpports_duplicate_s
     try std.testing.expect(std.mem.indexOf(u8, why.text, "unique") != null);
 }
 
+test "W1153: arguments left over blame the first leftover, a format short of arguments blames the format" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const src =
+        \\module top;
+        \\  reg [8*8:1] s;
+        \\  reg [8*5:1] fmt;
+        \\  initial begin
+        \\    fmt = "%0d";
+        \\    $sformat(s, fmt, 1, 22);
+        \\    fmt = "%h+%h";
+        \\    $sformat(s, fmt, 4'hc);
+        \\  end
+        \\endmodule
+    ;
+    const lowered = try lowerSource1364(a, src);
+    var out: std.Io.Writer.Allocating = .init(a);
+    var st: std_sim.State = try .init(a, &lowered.program, &out.writer);
+    try std_sim.Interp.run(&st);
+    try std.testing.expectEqual(@as(usize, 2), st.diags.items.len);
+    try std.testing.expectEqual(@as(u32, @intCast(std.mem.indexOf(u8, src, "22").?)), lowered.pc_sites[st.diags.items[0].at]);
+    try std.testing.expectEqual(@as(u32, @intCast(std.mem.indexOf(u8, src, "fmt, 4'hc").?)), lowered.pc_sites[st.diags.items[1].at]);
+}
+
+test "§3.8: an attribute value naming a variable is rejected at the value on a process, a declaration and an instance" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const rows = [_][]const u8{
+        "module m; integer N; (* a = N *) initial $display(N); endmodule",
+        "module m; integer N; (* a = N *) always @(N) ; endmodule",
+        "module m; integer N; (* a = N *) reg r; endmodule",
+        "module c; endmodule module m; integer N; (* a = N *) c u(); endmodule",
+    };
+    for (rows) |src| {
+        const why = try rejection1364(a, src);
+        try std.testing.expectEqualStrings("§3.8: an attribute value must be a constant expression", why.text);
+        try std.testing.expectEqual(@as(u32, @intCast(std.mem.indexOf(u8, src, "= N *)").? + 2)), why.at);
+    }
+    _ = try lowerSource1364(a, "module m; parameter P = 1; (* a = P + 1 *) initial $finish; endmodule");
+    _ = try lowerSource1364(a, "module m; (* a = nowhere *) initial $finish; endmodule");
+}
+
+test "§18.3.1: a literal file_pathname given to two $dumpports calls is rejected at the second, before the run" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const src =
+        \\module dev(a, y); input a; output y; assign y = ~a; endmodule
+        \\module top;
+        \\  reg a; wire y, w;
+        \\  dev u(a, y);
+        \\  dev v(a, w);
+        \\  initial begin
+        \\    $dumpports(u, "same.evcd");
+        \\    $dumpports(v, "same.evcd");
+        \\  end
+        \\endmodule
+    ;
+    const why = try rejection1364(a, src);
+    try std.testing.expectEqualStrings("§18.3.1: the same file_pathname shall not be given to two $dumpports calls", why.text);
+    try std.testing.expectEqual(@as(u32, @intCast(std.mem.lastIndexOf(u8, src, "\"same.evcd\"").?)), why.at);
+    const other = try std.mem.replaceOwned(u8, a, src, "(v, \"same.evcd\")", "(v, \"other.evcd\")");
+    _ = try lowerSource1364(a, other);
+}
+
+test "§18.3.1: one $dumpports call in a task inlined at two enables is one call, not two" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    _ = try lowerSource1364(arena_state.allocator(),
+        \\module dev(a, y); input a; output y; assign y = ~a; endmodule
+        \\module top;
+        \\  reg a; wire y;
+        \\  dev u(a, y);
+        \\  task dump; begin #1 $dumpports(u, "t.evcd"); end endtask
+        \\  initial begin a = 0; if (a) dump; else dump; end
+        \\endmodule
+    );
+}
+
 test "§18.3.1 a $dumpports scope naming a variable is rejected (dumpports_variable_scope)" {
     var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena_state.deinit();

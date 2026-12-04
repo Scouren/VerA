@@ -255,15 +255,21 @@ fn dynamic(s: *State, a: Allocator, sh: Program.Show, at: u32) Error!void {
         }
         try piece(s, a, sh, one);
     }
-    if (next != args.len) try mismatch(s);
+    if (next != args.len) {
+        // W1153 points at the first leftover, or at the format past a null one.
+        if (args[next] == none or d.sites == Program.Dynamic.no_sites) return mismatch(s);
+        try s.warnAt(.W1153, @intCast(p.insts.len + d.sites + next), mismatch_text, .{});
+    }
 }
 
 /// W1153 §17.2.3: "If not enough arguments are supplied for the format
 /// specifiers or too many are supplied, then the application shall issue a
 /// warning and continue execution."
 fn mismatch(s: *State) Error!void {
-    try s.warn(.W1153, "$sformat: the format's specifiers and the arguments after it do not pair up", .{});
+    try s.warn(.W1153, mismatch_text, .{});
 }
+
+const mismatch_text = "$sformat: the format's specifiers and the arguments after it do not pair up";
 
 /// §17.1.1.6 `%m`: the scope's path from the root, then every named block
 /// around pc `pc` in it, outermost first.

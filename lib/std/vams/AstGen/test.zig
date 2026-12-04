@@ -94,11 +94,22 @@ test "a local name resolves to its declaration; another file's name stays a stri
         \\    %8 = call(callee=%6, args=[%7])
         \\    %9 = decl_ref(%3)
         \\    %10 = contrib(lhs=%8, rhs=%9)
-        \\  })
+        \\  }, attrs=[])
         \\  %3 = variable(name="x", prev=none, flags=.{storage=.real, signed=false}, discipline="", range={}, dims={}, init={}, attrs=[])
         \\})
         \\
     , out);
+}
+
+test "IEEE 1364-2005 §2.9 the attribute instances prefixing an initial or always ride on its process" {
+    const out = try dump(
+        \\module m; integer N; (* a = N *) initial N = 0; endmodule
+    );
+    defer std.testing.allocator.free(out);
+    const at = std.mem.indexOf(u8, out, "= initial(").?;
+    const rest = out[at..];
+    const k = std.mem.indexOf(u8, rest, "attrs=[").? + "attrs=[".len;
+    try std.testing.expect(rest[k] != ']');
 }
 
 test "IEEE 1364-2005 Annex B `string` is a variable's name under 1364-2005, not its type" {

@@ -92,6 +92,11 @@ aliases: std.MultiArrayList(Alias) = .empty,
 /// VerA's `vera_timepoint` (§2.9): the `block` each such statement lowers
 /// into, in source order (E0531's regions, `Air.Setup.timepoint`).
 timepoints: std.ArrayList(Air.Inst.Index) = .empty,
+/// VerA's `vera_scratch = "uninit"` (§2.9): each such variable's first
+/// slot. Under runtime safety it starts every evaluation as NaN (minInt for
+/// an integer), value and every derivative lane, so a read before a write
+/// shows.
+uninit: std.ArrayList(Air.Inst.Index) = .empty,
 /// §2.9.2 `desc`/`units` of the root module's own declarations: its
 /// parameters, variables, ports, then nets (the old `collectDeclMeta`).
 decl_meta: std.MultiArrayList(DeclMeta) = .empty,
@@ -422,6 +427,7 @@ pub fn deinit(d: *Device, gpa: Allocator) void {
     d.decl_meta.deinit(gpa);
     d.aliases.deinit(gpa);
     d.timepoints.deinit(gpa);
+    d.uninit.deinit(gpa);
     gpa.free(d.str_caps);
     d.* = undefined;
 }

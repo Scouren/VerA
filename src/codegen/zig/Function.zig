@@ -693,9 +693,11 @@ fn genInst(f: *Function, inst: Inst.Index) Error!void {
                 else
                     try f.print("{s} s{d}: F.zOf(S, 0x{f}) = F.zTo(S, 0x{f}, M.zInst(S, inst, \"{s}\"));", .{ kw, i, live.mask(i), live.mask(i), field });
             } else if (isInt(f.dg.ip, data.ty)) {
-                try f.print("{s} s{d}: i64 = 0;", .{ kw, i });
+                try f.print("{s} s{d}: i64 = {s};", .{ kw, i, if (f.uninit(i)) uninit_int else "0" });
             } else if (data.ty == InternPool.Index.real_type) {
-                try f.print("{s} s{d}: F.zOf(S, 0x{f}) = F.zTo(S, 0x{f}, S.con(0.0));", .{ kw, i, live.mask(i), live.mask(i) });
+                try f.print("{s} s{d}: F.zOf(S, 0x{f}) = ", .{ kw, i, live.mask(i) });
+                try f.realStart(i);
+                try f.print(";", .{});
             } else if (f.arrayOf(data.ty)) |a| {
                 // §11.10 a scratch array: its storage is never zeroed; the
                 // written-element mask `_m` says which elements hold a value.
@@ -995,6 +997,24 @@ fn slotName(f: *const Function, slot: Inst.Index) SlotName {
 /// §3.2.2 a declared array's one slot, at its first element's `alloc`: a
 /// `[n]` of the element type, each element from its §5.10 held field (DV1:
 /// a loop, not a line per element), else zero.
+/// VerA's `vera_scratch = "uninit"` (§2.9): whether slot `i` starts each
+/// evaluation unwritten (`Device.uninit`).
+fn uninit(f: *const Function, i: u32) bool {
+    return std.mem.findScalar(Air.Inst.Index, f.dg.device.uninit.items, @fromBackingInt(i)) != null;
+}
+
+/// An unwritten integer under runtime safety (the old `render_array`).
+const uninit_int = "if (std.debug.runtime_safety) std.math.minInt(i64) else 0";
+
+/// A real slot's value at evaluation start: zero, or for an `uninit`
+/// scratch slot under runtime safety NaN in the value and every lane
+/// (`scale` carries the NaN into each), so a read before a write shows.
+fn realStart(f: *Function, i: u32) Error!void {
+    const m = f.dg.live.mask(i);
+    if (!f.uninit(i)) return f.print("F.zTo(S, 0x{f}, S.con(0.0))", .{m});
+    try f.print("if (std.debug.runtime_safety) F.zTo(S, 0x{0f}, S.con(std.math.nan(f64))).scale(std.math.nan(f64)) else F.zTo(S, 0x{0f}, S.con(0.0))", .{m});
+}
+
 fn genArraySlot(f: *Function, i: u32) Error!void {
     const n = state.arrayLen(f.dg, i).?;
     const live = f.dg.live;
@@ -1027,8 +1047,12 @@ fn genArraySlot(f: *Function, i: u32) Error!void {
         if (is_int) try f.print("M.zInstIA(S, inst, \"{s}\", hk)", .{field}) else try f.print("F.zTo(S, 0x{f}, M.zInstA(S, inst, \"{s}\", hk))", .{ live.mask(i), field });
         try f.print("; break :h{d} ha; }};", .{i});
     } else if (is_int) {
-        try f.print("{s} s{d}: [{d}]i64 = @splat(0);", .{ kw, i, n });
-    } else try f.print("{s} s{d}: [{d}]{f} = @splat(F.zTo(S, 0x{f}, S.con(0.0)));", .{ kw, i, n, elem, live.mask(i) });
+        try f.print("{s} s{d}: [{d}]i64 = @splat({s});", .{ kw, i, n, if (f.uninit(i)) uninit_int else "0" });
+    } else {
+        try f.print("{s} s{d}: [{d}]{f} = @splat(", .{ kw, i, n, elem });
+        try f.realStart(i);
+        try f.print(");", .{});
+    }
     try f.print(" _ = &s{d};", .{i});
 }
 

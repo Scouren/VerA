@@ -81,6 +81,11 @@ pub fn declare(s: *Sema, unit: *Unit) Allocator.Error!void {
         if (mode != .off and (std.mem.findScalar(Inst.Index, unit.discrete.items, first) != null or unit.initial.contains(first))) try s.failRule(.{ .part = .{ .attr = scratchSpec(vir, v.attrs) } }, .E0537, unit.file, i.toRef(), "`{s}`", .{vir.string(v.name)});
         if (mode != .off) {
             _ = unit.held.remove(first);
+            if (mode == .uninit) switch (bind) {
+                .array => |a| try s.device.uninit.append(s.gpa, a.slots[0]),
+                .slot => |sl| try s.device.uninit.append(s.gpa, sl.alloc),
+                else => {}, // else: no storage to fill
+            };
             if (mode == .zero and !has_init and bind == .slot) try s.entry.append(s.arena, try s.air.addInst(s.gpa, .{ .tag = .assign, .data = .{ .bin_op = .{ .lhs = .fromIndex(bind.slot.alloc), .rhs = .fromIntern(if (ty == .real) .zero_real else .zero) } } }));
         }
         if (unit.held.contains(first)) {

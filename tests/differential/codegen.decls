@@ -102,3 +102,4 @@ verilog-ams/ch05_analog_behavior/absdelta_samples_analog_changes.va deriv_reads 
 verilog-ams/ch07_mixed_signal/absdelta_samples_an_analog_signal.va deriv_reads value P13c: old over-declares, Jacobians agree
 verilog-ams/ch07_mixed_signal/digital_value_has_zero_derivative.va q_site_pattern value P13b: 1 site old, 2 new
 verilog-ams/ch11_vpi/port_node_objects.va deriv_reads value P13c: old over-declares, Jacobians agree
+verilog-a/ch03_data_types/spice_nodeset_cubic.va deriv_reads value P13c: old over-declares (V(p,n), which only the CHECK print reads); the Jacobians agree and checkAffine passes

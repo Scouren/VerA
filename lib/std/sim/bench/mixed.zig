@@ -9,11 +9,13 @@
 //! Contents:
 //! - `pub fn main(init: std.process.Init.Minimal) void`, `pub fn run(init: std.process.Init.Minimal) void`
 //! - `pub const Analog = struct` (`std_sim.mixed.run`'s analog side: `setInputs`, `breakpoint`, `snapshot`, `latch`, `solveAt`, `finish`, `probe`)
+//! - VAMS §7.3.6.4 the A2D reads: `a2d_ports`, `has_free_reads`, `a2dPut`
 
 const std = @import("std");
 const contract = @import("contract");
 const hub = @import("../bench.zig");
 const Dual = @import("batch.zig").Dual;
+const Val = @import("batch.zig").Val;
 const State = @import("step.zig").State;
 const fieldName = @import("report.zig").fieldName;
 const newState = @import("step.zig").newState;
@@ -45,6 +47,8 @@ pub const Analog = struct {
     /// The last finished solution, for §7.3.6.3's interpolation.
     x_prev: [n_u]f64 = @splat(0.0),
     t_prev: ?f64 = null,
+    /// §7.3.6.1 each `a2d_ports` count as the last finished solution left it.
+    counts: [a2d_ports.len]i64 = @splat(0),
 
     /// §7.3.6.5 / Table 7-1: every input as the digital engine holds it for
     /// the latest tick. The fields are parameters to the device, so its
@@ -77,12 +81,38 @@ pub const Analog = struct {
         inline for (bench.waves) |wv| set(a.x, a.forced, wv.name, hub.pwl(wv.values, t));
         a.solved = solve(a.x, a.forced, a.model, a.inst);
         a.t = t;
+        try a.publish();
+    }
+
+    /// VAMS §7.3.3 / §7.3.6.3 a continuous variable no event statement
+    /// assigns, read by a digital expression: its value on the tentative
+    /// solution, which `sim.mixed.run` steps to every digital event time
+    /// (`has_probes`) before the digital engine runs it.
+    // ponytail: the solution's value, not one interpolated to the tick:
+    // they differ only where an A2D crossing rounds to a tick.
+    fn publish(a: *Analog) !void {
+        if (comptime State == void or !has_free_reads) return;
+        var inst = a.inst.*;
+        var state = a.state.*;
+        _ = D.updateState(Val, a.model, &inst, a.x.*, &state, hub.sim_state);
+        inline for (a2d_ports) |p| if (p.count == null) try a2dPut(a.dig, p.name.slot, @field(inst, p.field), false);
     }
 
     pub fn finish(a: *Analog) !void {
         a.flush();
         point(a.n.*, a.x, a.model, a.inst);
         if (stepPost(a.model, a.inst, a.x, a.state, a.solved)) |r| retryUnsupported(r);
+        // §7.3.6.4: what the accepted solution left in each held variable;
+        // §7.3.6.1 an event statement's assignment is an event even when
+        // the value does not change.
+        inline for (a2d_ports, &a.counts) |p, *last| {
+            const assigned = if (p.count) |c| blk: {
+                const n = std.math.lossyCast(i64, @field(a.inst, c));
+                defer last.* = n;
+                break :blk n != last.*;
+            } else false;
+            try a2dPut(a.dig, p.name.slot, @field(a.inst, p.field), assigned);
+        }
         a.n.* += 1;
         a.x_prev = a.x.*;
         a.t_prev = a.t;
@@ -124,6 +154,35 @@ const input_ports = blk: {
     }
     break :blk out;
 };
+
+/// VAMS §7.3.6.4 an analog variable a digital expression reads: its digital
+/// name, the held `Instance` field the device keeps it in (`<name>__held`,
+/// kept because a digital process reads it) and, when an event statement
+/// assigns it, its §7.3.6.1 assignment count's field (`$assigned.<name>`).
+const A2dPort = struct { name: Name, field: []const u8, count: ?[]const u8 };
+
+const a2d_ports = blk: {
+    @setEvalBranchQuota(1000 + 200 * digital.names.len);
+    var out: []const A2dPort = &.{};
+    for (digital.names) |d| {
+        const field = fieldName(d.path) ++ "__held";
+        if (!@hasField(D.Instance, field) or @hasField(D.Model, fieldName(d.path))) continue;
+        const c = fieldName("$assigned." ++ d.path) ++ "__held";
+        out = out ++ [_]A2dPort{.{ .name = d, .field = field, .count = if (@hasField(D.Instance, c)) c else null }};
+    }
+    break :blk out;
+};
+
+/// Some digital expression reads a free continuous variable.
+const has_free_reads = for (a2d_ports) |p| {
+    if (p.count == null) break true;
+} else false;
+
+/// VAMS §7.3.6.4 / Table 7-1 in reverse: a held value into its digital
+/// slot; `assigned`: an event statement assigned it (§7.3.6.1).
+fn a2dPut(dig: *sim.State, slot: u32, v: anytype, assigned: bool) !void {
+    try sim.analog.a2dWrite(dig, slot, std.math.lossyCast(f64, v), assigned);
+}
 
 /// Each VAMS §7.3.6.3 probe terminal by the name the program spells it.
 const probes = std.StaticStringMap(spec.Digital.Probe).initComptime(blk: {
@@ -241,6 +300,9 @@ fn runMixed(model: *D.Model, inst: *D.Instance, x: *[n_u]f64, forced: *[n_u]?f64
         std.process.exit(1);
     };
     var a: Analog = .{ .model = model, .inst = inst, .x = x, .forced = forced, .state = state, .dout = &dout, .n = n, .dig = &dig };
+    // §7.3.6.3 a free variable is an analog primary like a probe: read at
+    // the promoted digital time, so the analog steps to each digital event.
+    if (has_free_reads) dig.analog.has_probes = true;
     // §8.4.3.2: an unguarded read makes the block implicitly sensitive.
     inline for (input_ports) |port| sim.analog.watchAnalog(&dig, port.slot) catch |e| mixedFail(&dig, e);
     // IEEE 1364 §19.8 the digital half's tick: the finest precision of all.

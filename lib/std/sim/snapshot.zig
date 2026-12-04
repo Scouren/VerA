@@ -36,9 +36,11 @@ pub const io_extra: usize = 64 << 10;
 
 /// Every field of `s` that is state: the scheduler in its own form
 /// (`Scheduler.save`), the rest by type. `s` is at a tick boundary, with
-/// no native code, no failure and no analog link (a device has none).
+/// no native code, no host file table, no failure and no analog link (a
+/// device has none).
 pub fn save(s: *const State, w: *std.Io.Writer) std.Io.Writer.Error!void {
     assert(s.native == null);
+    assert(s.file_io == null);
     assert(s.failure == null);
     assert(s.analog.watch.len == 0);
     assert(s.analog.sites.items.len == 0);
@@ -119,11 +121,11 @@ pub fn isHashMap(comptime T: type) bool {
 
 /// `State`'s fields that are not state: bound to the process (`p`,
 /// `arena`, `out`, `scratch`, `io`), a mixed or native run's (`native`,
-/// `native_pcs`, `analog`), or a report a device never makes (`failure`;
-/// `diags`, left out on purpose: a device reports no run diagnostic, and a
+/// `native_pcs`, `analog`, `file_io` the host's descriptor table), or a
+/// report a device never makes (`failure`; `diags`, left out on purpose: a device reports no run diagnostic, and a
 /// fork once copied all of them, up to 65,536). `scheduler` has its own
 /// form. A field in neither list is saved by type, or fails to compile.
-const not_state = [_][]const u8{ "p", "arena", "out", "scratch", "io", "native", "native_pcs", "analog", "failure", "diags", "diags_dropped" };
+const not_state = [_][]const u8{ "p", "arena", "out", "scratch", "io", "native", "native_pcs", "analog", "failure", "diags", "diags_dropped", "file_io" };
 
 /// `State`'s fields `put`/`get` write, in declaration order.
 const kept = blk: {

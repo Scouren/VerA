@@ -43,6 +43,7 @@ const std = @import("std");
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
 const vams = @import("vams");
+const contract = @import("contract");
 const Program = @import("Program.zig");
 const logic = @import("logic.zig");
 const eval = @import("eval.zig");
@@ -250,6 +251,10 @@ queues: queue.Queues = .empty,
 random_seed: i32 = 0,
 /// §17.2 the run's descriptor table (`files.zig`).
 files: kernels.file_table.ZfTable = .{},
+/// VAMS §9.5.1.2 a mixed simulation's one descriptor table, the device
+/// instance's (`contract.fileIo`): set, every file task goes through it and
+/// `files` is not used.
+file_io: ?contract.FileIo = null,
 /// §6.1 every driver's value now (`resolve.current`), its §7.10.2 H/L
 /// flag and its transition in flight; per net, its own transition, §3.8
 /// capacitive state and decay countdown; §8 UDP inputs and states.

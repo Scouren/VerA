@@ -590,6 +590,27 @@ test "§5.8.1 an analog operator under a condition that moves is E0514; a static
     try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
 }
 
+test "§5.8.1 an analog operator under `&&`/`||` of parameters is static; one operand that moves is E0514 (bsimcmg_body.include:3015)" {
+    // Oracle: VAMS-2023 §5.8.1 / §4.5.15, by hand: `SHMOD != 0 && RTH0 > 0.0`
+    // reads two parameters, fixed for the whole analysis (BSIM-CMG's
+    // self-heating branch); `&&` with a probe operand can change.
+    var o = try lower(
+        \\module m(p); inout p; electrical p; parameter integer sh = 1; parameter real r = 1.0;
+        \\  analog begin
+        \\    if (sh != 0 && r > 0.0) I(p) <+ ddt(V(p));
+        \\    if (sh == 0 || r <= 0.0) I(p) <+ ddt(2 * V(p));
+        \\  end
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    try expectCode(
+        \\module m(p); inout p; electrical p; parameter integer sh = 1;
+        \\  analog if (sh != 0 && V(p) > 0.0) I(p) <+ ddt(V(p));
+        \\endmodule
+    , .E0514);
+}
+
 test "§7.2.2/§6.6 a digital process a generate scheme brings in is judged; one it leaves out is not" {
     // §4.5.15 an analog operator "can not be used inside an initial or
     // always block": the old checker saw the flattened design, every

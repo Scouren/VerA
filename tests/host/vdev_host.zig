@@ -351,23 +351,26 @@ test "v_count: the host lands on every edge, the ramps start there, and a reject
     const dt_max = 1e-9;
     const eps = 5e-5 * dt_max;
     var edges: u32 = 0;
-    // The rejection below ran: an exact `== edge` once left it dead (the
-    // landing is `edge` to the last ulp only).
-    var rejected: u32 = 0;
+    // The rejections below ran: an exact `== edge` once left them dead (the
+    // landing is `edge` to the last ulp only). One at 15 ns (q 1 -> 2) and
+    // one at 35 ns (q 3 -> 0), where the accepted ramps are not their
+    // defaults, so a revert that restores a default is seen.
+    var rejected: [2]bool = .{ false, false };
     while (c.t < 42e-9) {
         const edge = 5e-9 + 10e-9 * @as(f64, @floatFromInt(edges));
         const pb = C.Dev.pendingBreakpoint(&c.inst, c.t) orelse std.math.inf(f64);
-        if (edges == 1 and rejected == 0 and @abs(pb - edge) <= 1e-20) {
-            // The step onto 15 ns runs its event, and is rejected.
-            rejected += 1;
+        if ((edges == 1 or edges == 3) and !rejected[edges / 2] and @abs(pb - edge) <= 1e-20) {
+            // The step onto the edge runs its event, and is rejected.
+            rejected[edges / 2] = true;
+            const before = c.inst.lvl_to;
             var sim = C.at(edge);
             sim.dt = edge - c.t;
             try c.solve(sim);
             _ = C.Dev.updateState(C.Fam, &c.m, &c.inst, c.x, &c.st, sim);
-            try expectEqual(@as(f64, 5), c.inst.lvl_to[0]);
+            try expect(c.inst.lvl_to[0] != before[0]); // q[1] moves at both edges
             _ = C.Dev.stateCtl(&c.m, &c.inst, &c.st, .revert);
             try expectEqual(@as(?f64, pb), C.Dev.pendingBreakpoint(&c.inst, c.t));
-            try expectEqual(@as(f64, 0), c.inst.lvl_to[0]);
+            try std.testing.expectEqualSlices(f64, &before, &c.inst.lvl_to);
         }
         try c.step(dt_max, eps);
         if (@abs(c.t - edge) > 1e-20) continue;
@@ -382,7 +385,7 @@ test "v_count: the host lands on every edge, the ramps start there, and a reject
         try expectEqual(@as(?f64, c.t + 1e-9), C.Dev.pendingBreakpoint(&c.inst, c.t));
     }
     try expectEqual(@as(u32, 4), edges);
-    try expectEqual(@as(u32, 1), rejected);
+    try expect(rejected[0] and rejected[1]);
 }
 
 test "v_edge: a byte copy of the circuit is a deep copy of the device" {

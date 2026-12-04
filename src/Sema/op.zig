@@ -17,6 +17,7 @@
 //! - `pub fn noise(s: *Sema, b: *Block, tag: SysFn.Tag, args: []const Inst.Ref, src: Inst.Ref) Allocator.Error!Value`
 //! - `pub fn vectorArg(s: *Sema, b: *Block, r: Inst.Ref, out: *std.ArrayList(Ref)) Allocator.Error!bool`
 //! - `pub fn checkPlace(s: *Sema, b: *Block, tag: SysFn.Tag, src: Inst.Ref) Allocator.Error!bool`
+//! - `pub fn ddt(s: *Sema, b: *Block, vals: []const Ref, src: Inst.Ref) Allocator.Error!Ref`
 //! - `pub fn isStatic(s: *const Sema, r: Air.Inst.Ref, depth: u32) bool`, `pub fn isParamStatic`
 //! - `pub fn siteLte(s: *Sema, b: *Block, src: Inst.Ref) Allocator.Error!bool`
 //! - `pub fn lteOf(s: *Sema, b: *Block, attrs: Vir.List(Inst.Attr), src: Inst.Ref) Allocator.Error!?bool`
@@ -285,6 +286,10 @@ pub fn isParamStatic(s: *const Sema, r: Ref, depth: u32) bool {
     return staticOf(s, r, depth, false);
 }
 
+/// The calls whose value is fixed for the analysis (the old
+/// `analog/static.zig` `static_calls`).
+const static_calls: std.EnumSet(SysFn.Tag) = .initMany(&.{ .analysis, .@"$param_given", .@"$port_connected", .@"$temperature", .@"$vt", .@"$mfactor", .@"$xposition", .@"$yposition", .@"$angle", .@"$hflip", .@"$vflip" });
+
 fn staticOf(s: *const Sema, r: Ref, depth: u32, comptime queries: bool) bool {
     if (r.toInterned() != null) return true;
     const i = r.toIndex() orelse return true;
@@ -294,11 +299,14 @@ fn staticOf(s: *const Sema, r: Ref, depth: u32, comptime queries: bool) bool {
     return switch (tag) {
         .arg => true,
         .load => s.static_loads.contains(i),
-        .probe, .alloc, .path_prev, .path_acc, .block, .anew, .fload, .iload, .store => false,
+        // `a && b`, `c ? x : y` of static operands (expr.zig).
+        .block => s.static_blocks.contains(i),
+        .probe, .alloc, .path_prev, .path_acc, .anew, .fload, .iload, .store => false,
         .call => blk: {
             if (!queries) break :blk false;
             const x = s.air.extra.items[data.ty_pl.payload];
-            break :blk x == @backingInt(SysFn.Tag.analysis) or x == @backingInt(SysFn.Tag.@"$param_given") or x == @backingInt(SysFn.Tag.@"$port_connected");
+            if (x > std.math.maxInt(@typeInfo(SysFn.Tag).@"enum".tag_type)) break :blk false;
+            break :blk static_calls.contains(@fromBackingInt(@as(@typeInfo(SysFn.Tag).@"enum".tag_type, @intCast(x))));
         },
         .select => blk: {
             const bin = s.air.extra.items[data.pl_op.payload..][0..2];
@@ -391,7 +399,8 @@ fn ddx(s: *Sema, b: *Block, args: []const Inst.Ref, src: Inst.Ref) Allocator.Err
 }
 
 /// §4.5.3 `ddt(x[, abstol])` outside a contribution's linear spine.
-fn ddt(s: *Sema, b: *Block, vals: []const Ref, src: Inst.Ref) Allocator.Error!Ref {
+/// §4.5.3 `ddt(vals[0][, abstol])`: its operator unknown, row stamped.
+pub fn ddt(s: *Sema, b: *Block, vals: []const Ref, src: Inst.Ref) Allocator.Error!Ref {
     const x = vals[0];
     const n = try opNode(s, b, "ddt", if (vals.len > 1) vals[1] else null);
     const v = try access.probe(s, n);

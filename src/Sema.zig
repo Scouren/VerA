@@ -164,6 +164,9 @@ block_locals: std.StringHashMapUnmanaged(Slot) = .empty,
 block_params: std.StringHashMapUnmanaged(struct { unit: *Unit, bind: Bind }) = .empty,
 /// §5.4.1 each instance's own share of an unnamed-branch flow row several
 /// instances write (contrib.zig `unitShare`): its resistive slot.
+/// §5.8.1 the `&&`/`||`/`?:` blocks whose operands are all static (op.zig
+/// `isStatic`).
+static_blocks: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
 /// §5.6.8.1 every unnamed-branch potential source (source_check.zig).
 potential_edges: std.ArrayList(@import("Sema/source_check.zig").Edge) = .empty,
 unit_sums: std.AutoHashMapUnmanaged(struct { row: Air.Device.Contribution.Index, instance: Zcu.Instance.Index }, Air.Inst.Index) = .empty,

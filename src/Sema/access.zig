@@ -106,13 +106,16 @@ pub fn access(s: *Sema, b: *Block, name: []const u8, args: []const Inst.Ref, src
             // value retained there (§5.4.2.2, §5.6.1.2).
             const implicit = if (s.contrib_target) |ct| ct.access == .flow and ct.hi == t.hi and ct.lo == t.lo and ct.branch == t.branch else false;
             if (!implicit and !potentialSourceHere(s, b, t)) if (s.contrib_rows.get(.{ .access = .flow, .branch = t.branch, .hi = t.hi, .lo = t.lo })) |row| {
-                if (s.react_written.contains(row)) {
-                    try s.fail(.E0512, b.unit.file, src, "a read of a reactive flow source is not lowered by Sema yet", .{});
-                    return expr.poison;
-                }
                 // §5.4.1 an instance's own share of a row several write.
                 const slot = s.unit_sums.get(.{ .row = row, .instance = (t.owner orelse b.unit).instance }) orelse s.device.contributions.items(.resist)[@backingInt(row)];
-                const v = try mfactor.scaled(s, b, try s.addInst(b, .{ .tag = .load, .data = .{ .un_op = .fromIndex(slot) } }), try mfactor.mfactorRef(s, b, b.unit), true);
+                var flow = try s.addInst(b, .{ .tag = .load, .data = .{ .un_op = .fromIndex(slot) } });
+                // §5.4.2.2 a source branch's flow is its whole value: the
+                // reactive half through one `ddt` of the retained charge.
+                if (s.react_written.contains(row)) {
+                    const q = try s.addInst(b, .{ .tag = .load, .data = .{ .un_op = .fromIndex(s.device.contributions.items(.react)[@backingInt(row)]) } });
+                    flow = try expr.binOp(s, b, .fadd, flow, try @import("op.zig").ddt(s, b, &.{q}, src));
+                }
+                const v = try mfactor.scaled(s, b, flow, try mfactor.mfactorRef(s, b, b.unit), true);
                 return .{ .ref = if (t.neg) try expr.unOp(s, b, .fneg, v) else v, .ty = .real };
             };
             // §6.3.6 "The value returned by any branch flow probe ... shall

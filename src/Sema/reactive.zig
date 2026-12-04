@@ -37,16 +37,44 @@ const Reactive = struct { b: Ref, coeff: ?Ref = null, coeff_nonconst: bool = fal
 /// The old `reactive.splitTerm`: a sum's terms, each a linear `ddt` term
 /// (into `react`, with a charge site) or a resistive one.
 pub fn split(s: *Sema, b: *Block, r: Inst.Ref, negate: bool, out: *Split) Allocator.Error!void {
+    return splitDepth(s, b, r, negate, out, 0);
+}
+
+fn splitDepth(s: *Sema, b: *Block, r: Inst.Ref, negate: bool, out: *Split, depth: u32) Allocator.Error!void {
     const i = r.toIndex() orelse return;
+    if (depth > expr.depth_max) return;
     const vir = b.unit.vir;
     switch (vir.instructions.items(.tag)[@backingInt(i)]) {
         .add, .sub => |tag| {
             const bin = decl.payloadOf(vir, Inst.Bin, i);
-            try split(s, b, bin.lhs, negate, out);
-            return split(s, b, bin.rhs, if (tag == .sub) !negate else negate, out);
+            try splitDepth(s, b, bin.lhs, negate, out, depth + 1);
+            return splitDepth(s, b, bin.rhs, if (tag == .sub) !negate else negate, out, depth + 1);
         },
-        .pos => return split(s, b, vir.instructions.items(.data)[@backingInt(i)].un_node.operand, negate, out),
-        .neg => return split(s, b, vir.instructions.items(.data)[@backingInt(i)].un_node.operand, !negate, out),
+        .pos => return splitDepth(s, b, vir.instructions.items(.data)[@backingInt(i)].un_node.operand, negate, out, depth + 1),
+        .neg => return splitDepth(s, b, vir.instructions.items(.data)[@backingInt(i)].un_node.operand, !negate, out, depth + 1),
+        // `c * (ddt(a) + ddt(b))`: the factor over the sum's own split, its
+        // charges one site (the old `reactive.zig`'s scaled sum).
+        .mul, .div => |tag| {
+            const bin = decl.payloadOf(vir, Inst.Bin, i);
+            const sum_left = isSum(vir, bin.lhs) and containsDdt(b.unit, bin.lhs, 0) and !containsDdt(b.unit, bin.rhs, 0);
+            const sum_right = tag == .mul and isSum(vir, bin.rhs) and containsDdt(b.unit, bin.rhs, 0) and !containsDdt(b.unit, bin.lhs, 0);
+            if (sum_left or sum_right) {
+                const c = try expr.coerce(s, b, try expr.lower(s, b, if (sum_left) bin.rhs else bin.lhs), .real);
+                var inner: Split = .{};
+                try splitDepth(s, b, if (sum_left) bin.lhs else bin.rhs, false, &inner, depth + 1);
+                const op: Air.Inst.Tag = if (tag == .div) .fdiv else .fmul;
+                if (inner.resist) |v| try accumulate(s, b, &out.resist, if (tag == .div) try expr.binOp(s, b, .fdiv, v, c) else try expr.binOp(s, b, .fmul, c, v), negate);
+                if (inner.react) |q| {
+                    var t: Reactive = .{ .b = q };
+                    for (inner.sites.items) |site| t.lte = t.lte and site.lte;
+                    try mulCoeff(s, b, &t, c, op);
+                    const charge = try finishReactive(s, b, t);
+                    try accumulate(s, b, &out.react, charge, negate);
+                    try out.sites.append(s.arena, .{ .charge = charge, .negate = negate, .lte = t.lte });
+                }
+                return;
+            }
+        },
         else => {}, // else: one term
     }
     if (linearDdt(b.unit, r, 0)) {
@@ -63,6 +91,15 @@ pub fn split(s: *Sema, b: *Block, r: Inst.Ref, negate: bool, out: *Split) Alloca
     }
     const v = try expr.coerce(s, b, try expr.lower(s, b, r), .real);
     try accumulate(s, b, &out.resist, v, negate);
+}
+
+/// Whether `r` is a sum, a difference or a sign over one.
+fn isSum(vir: *const @import("vams").Vir, r: Inst.Ref) bool {
+    const i = r.toIndex() orelse return false;
+    return switch (vir.instructions.items(.tag)[@backingInt(i)]) {
+        .add, .sub, .neg, .pos => true,
+        else => false,
+    };
 }
 
 /// A factor a solve cannot change: a constant or a parameter.

@@ -519,6 +519,8 @@ fn shortCircuit(s: *Sema, b: *Block, is_and: bool, bin: Inst.Bin) Allocator.Erro
         try s.air.addCondBr(s.gpa, a, short_b.insts.items, rhs_b.insts.items);
     try s.air.setBody(s.gpa, blk, .integer_type, &.{cb});
     try b.insts.append(s.arena, blk);
+    // §5.8.1 of two static operands the result is static too.
+    if (@import("op.zig").isStatic(s, a, 0) and @import("op.zig").isStatic(s, r, 0)) try s.static_blocks.put(s.arena, blk, {});
     return .{ .ref = .fromIndex(blk), .ty = .integer };
 }
 
@@ -567,10 +569,11 @@ fn ternary(s: *Sema, b: *Block, t: Inst.Triple) Allocator.Error!Value {
         .string => .string_type,
     }, &.{cb});
     try b.insts.append(s.arena, blk);
+    const op = @import("op.zig");
+    if (rt == 0 and op.isStatic(s, x.ref, 0) and op.isStatic(s, y.ref, 0)) try s.static_blocks.put(s.arena, blk, {});
     return .{ .ref = .fromIndex(blk), .ty = ty };
 }
 
-/// A `call` whose callee is a name: an access function (`V(p)`), or a
 /// §6.7 a child's analog function by hierarchical name (`u.half(x)`): the
 /// arguments lowered in the caller, the body inlined in the child's scope.
 fn hierCall(s: *Sema, b: *Block, callee: Inst.Index, args: []const Inst.Ref, src: Inst.Ref) Allocator.Error!Value {
@@ -608,6 +611,7 @@ fn hierCall(s: *Sema, b: *Block, callee: Inst.Index, args: []const Inst.Ref, src
     return v;
 }
 
+/// A `call` whose callee is a name: an access function (`V(p)`), or a
 /// user function.
 fn callExpr(s: *Sema, b: *Block, c: Inst.Call, src: Inst.Ref) Allocator.Error!Value {
     const vir = b.unit.vir;

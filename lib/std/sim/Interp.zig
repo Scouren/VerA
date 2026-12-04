@@ -113,6 +113,7 @@ pub fn runUntil(s: *State, limit: u64) Error!Stop {
                 try s.store(w.slot, .{ .width = w.width, .signed = false, .sized = true, .planes = try a.dupe(u64, row.buf[0 .. 2 * n]) });
             },
             .a2d => |slot| try s.trigger(slot),
+            .analog_point => try s.recheckMonitor(),
             .analog_mark => {
                 try s.free_rows.append(s.arena, event.payload);
                 s.analog.pending = false;

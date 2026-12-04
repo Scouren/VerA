@@ -290,9 +290,12 @@ pub fn Coordinator(comptime A: type) type {
             _ = try s.refreshTimers(s.acc.?);
             const k = tickAtOrBefore(s.acc.?, s.opts.tick);
             try s.drainAbsdelta(base, k);
-            // ponytail: §8.4 / IEEE 1364-2005 §17.1.3 a `$monitor` that
-            // probes the solution is not re-checked at an analog-only point
-            // (the old `analogPoint`); add it with `std_sim`'s monitor probes.
+            // §8.4, IEEE 1364-2005 §17.1.3: this solution may move what a
+            // probing `$monitor` reads although no digital event shares its
+            // tick, so the tick is a time step of its own (`analogPoint`).
+            // ponytail: a solution between ticks whose lower tick has run
+            // is reported at the next tick a solution reaches.
+            if (try analog.analogPoint(s.dig, k)) try s.runDigital(k);
             assert(s.acc.? >= base);
         }
 
@@ -318,7 +321,12 @@ pub fn Coordinator(comptime A: type) type {
                     break;
                 },
                 .explicit_d2a => try s.explicitD2a(),
-                .analog => try s.accept(s.acc.?),
+                .analog => {
+                    try s.accept(s.acc.?);
+                    // §8.5.1 region 3b precedes the monitor region: the
+                    // re-solve may move what a probing `$monitor` reads.
+                    try s.dig.recheckMonitor();
+                },
             };
         }
 

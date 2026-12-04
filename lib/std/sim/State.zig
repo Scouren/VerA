@@ -36,6 +36,7 @@
 //! - `pub fn stopRange(s: *State, start: u32, end: u32) Error!bool`
 //! - `pub fn resumption(pc: u32, ctx: u32) Pending`
 //! - `pub fn requestMonitor(s: *State, file: bool) Error!void`
+//! - `pub fn recheckMonitor(s: *State) Error!void`
 //! - `pub fn termBits(s: *const State, slot: u32, lo: u32, width: u32) [2]u64`
 //! - `pub fn monitorValue(s: *State, a: Allocator, e: u32) Error![]u64`
 //! - `pub fn matches(edge: Program.Edge, before: Bit, after: Bit) bool`
@@ -131,6 +132,9 @@ pub const Pending = union(enum) {
     /// VAMS §7.3.6.1 an analog event's A2D: wake what waits on named-event
     /// slot `a2d` (`analog.deliverA2d`).
     a2d: u32,
+    /// VAMS §8.4 / §17.1.3 an analog solution no digital event shares: the
+    /// standing monitor's arguments are compared again (`analog.analogPoint`).
+    analog_point,
 };
 
 /// One payload row, recycled once its event dispatches or is cancelled.
@@ -650,7 +654,7 @@ pub fn stopRange(s: *State, start: u32, end: u32) Error!bool {
             try cancel(s, row.handle);
             hit = true;
         },
-        .write, .strobe, .fstrobe, .monitor_tick, .vcd_tick, .tchk_expiry, .tchk_event, .drive, .net_update, .decay, .put, .tran_switch, .analog_mark, .d2a_mark, .a2d => {},
+        .write, .strobe, .fstrobe, .monitor_tick, .vcd_tick, .tchk_expiry, .tchk_event, .drive, .net_update, .decay, .put, .tran_switch, .analog_mark, .d2a_mark, .a2d, .analog_point => {},
     };
     return hit;
 }
@@ -667,6 +671,21 @@ pub fn requestMonitor(s: *State, file: bool) Error!void {
     if (s.monitor_pending) return;
     s.monitor_pending = true;
     try enqueueMonitor(s, .monitor_tick);
+}
+
+/// §17.1.3 the standing monitor's compared arguments read again (an analog
+/// solution moved what a probe in them reads): a report is due when one
+/// moved.
+pub fn recheckMonitor(s: *State) Error!void {
+    const m = s.monitor orelse return;
+    if (!s.monitor_on or s.monitor_evaluating) return;
+    s.monitor_evaluating = true;
+    defer s.monitor_evaluating = false;
+    var tmp: std.heap.ArenaAllocator = .init(s.arena);
+    defer tmp.deinit();
+    if (!try moved(s, tmp.allocator(), m, std.math.maxInt(u32))) return;
+    s.monitor_hit = true;
+    try requestMonitor(s, false);
 }
 
 /// A compared monitor argument's value as the planes compared: a real by

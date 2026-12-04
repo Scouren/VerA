@@ -425,8 +425,9 @@ pub const Arg = extern struct { name: String, value: Body };
 /// A continuous assignment or defparam.
 pub const Assign = extern struct { strength: String, delay: Exprs, lhs: Body, rhs: Body };
 
-/// `analog`, `initial`, `always`, `specify`: one body.
-pub const Process = extern struct { body: Body };
+/// `analog`, `initial`, `always`, `specify`: one body. `attrs`: the §2.9
+/// attribute specs of the instances prefixing an `initial` or `always`.
+pub const Process = extern struct { body: Body, attrs: List(Attr) = .empty };
 
 /// A function or task: `formals` its `io`s in formal order, `body` its
 /// declarations and statements.

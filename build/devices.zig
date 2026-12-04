@@ -96,8 +96,8 @@ pub fn add(g: Graph, va_gen: Gen, next: *Build.Step.Compile) void {
     // `lib/std/sim/Device.zig`): one host, two devices, each its oracle's twin.
     const vdev_next_host = m.make("tests/host/vdev_host.zig", &.{.{ .name = "contract", .module = contract }});
     // The suite's `.v` devices, then those only this host judges (tests/host/vdev/).
-    for ([_][]const u8{ "v_inv", "v_buf", "v_count", "v_a2d", "v_edge", "v_any", "v_wide", "v_huge", "v_say", "v_edge_clock", "v_skew", "v_tell", "v_stop" }) |name| {
-        const own = std.mem.eql(u8, name, "v_edge_clock") or std.mem.eql(u8, name, "v_skew") or std.mem.eql(u8, name, "v_tell") or std.mem.eql(u8, name, "v_stop");
+    for ([_][]const u8{ "v_inv", "v_buf", "v_count", "v_a2d", "v_edge", "v_any", "v_wide", "v_huge", "v_say", "v_edge_clock", "v_skew", "v_tell", "v_stop", "v_dff_procs" }) |name| {
+        const own = std.mem.eql(u8, name, "v_edge_clock") or std.mem.eql(u8, name, "v_skew") or std.mem.eql(u8, name, "v_tell") or std.mem.eql(u8, name, "v_stop") or std.mem.eql(u8, name, "v_dff_procs");
         const src_path = if (own) b.fmt("tests/host/vdev/{s}.v", .{name}) else b.fmt("tests/conformance/tests/verilog-ams/ch07_mixed_signal/{s}.v", .{name});
         const src = b.path(src_path);
         const gen = genRun(b, va_gen, src_path);

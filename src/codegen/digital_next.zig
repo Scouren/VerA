@@ -81,6 +81,7 @@ pub fn writeDevice(w: *std.Io.Writer, arena: Allocator, program: *const std_sim.
     assert(deviceRefusal(program, ports) == null);
     var bytes: std.Io.Writer.Allocating = .init(arena);
     std_sim.serial.save(program, &bytes.writer) catch return error.OutOfMemory;
+    const cap = try std_sim.snapshot.bound(arena, program);
     var names: std.Io.Writer.Allocating = .init(arena);
     var pins: std.Io.Writer.Allocating = .init(arena);
     var n: u32 = 0;
@@ -108,7 +109,7 @@ pub fn writeDevice(w: *std.Io.Writer, arena: Allocator, program: *const std_sim.
         \\pub const vera_version = "{s}";
         \\pub const U = enum(u{d}) {{{s} }};
         \\pub const num_ports: usize = {d};
-        \\const Dev = std_sim.Device(.{{ .U = U, .units = {d}, .program = "{f}", .pins = &.{{{s}
+        \\const Dev = std_sim.Device(.{{ .U = U, .units = {d}, .cap = {d}, .program = "{f}", .pins = &.{{{s}
         \\}} }});
         \\pub const Model = Dev.Model;
         \\pub const Instance = Dev.Instance;
@@ -127,7 +128,7 @@ pub fn writeDevice(w: *std.Io.Writer, arena: Allocator, program: *const std_sim.
         \\    @import("contract").validate(@This());
         \\}}
         \\
-    , .{ contract.vera_version, tag_bits, members, n, program.finest, std.zig.fmtString(bytes.written()), pins.written() });
+    , .{ contract.vera_version, tag_bits, members, n, program.finest, cap, std.zig.fmtString(bytes.written()), pins.written() });
 }
 
 /// Writes the executable's root for `program` to `w`: `vera_digital` (the
@@ -139,7 +140,7 @@ pub fn writeDevice(w: *std.Io.Writer, arena: Allocator, program: *const std_sim.
 /// (`native.zig`), and `std_sim.exe.main`. Asserts one site per
 /// instruction (or none) and one per timing check.
 pub fn writeExe(w: *std.Io.Writer, arena: Allocator, program: *const std_sim.Program, sources: []const std_sim.exe.Source, pc_sites: []const Diag.Loc, check_sites: []const Diag.Loc, budget: u64) (Allocator.Error || std.Io.Writer.Error)!void {
-    assert(pc_sites.len == 0 or pc_sites.len == program.insts.len);
+    assert(pc_sites.len == 0 or pc_sites.len >= program.insts.len);
     assert(check_sites.len == program.checks.len);
     var bytes: std.Io.Writer.Allocating = .init(arena);
     std_sim.serial.save(program, &bytes.writer) catch return error.OutOfMemory;

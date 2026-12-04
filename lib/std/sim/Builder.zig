@@ -37,6 +37,9 @@ inst_scope: std.ArrayList(u32) = .empty,
 /// caller reads it straight from the spent builder (`Lower.b.pc_sites`).
 site: u32 = 0,
 pc_sites: std.ArrayList(u32) = .empty,
+/// The argument tail of `pc_sites` (`Program.Dynamic.sites`): Sema
+/// appends, `digital.lower` concatenates.
+arg_sites: std.ArrayList(u32) = .empty,
 extra: std.ArrayList(u32) = .empty,
 consts: std.ArrayList(u64) = .empty,
 string_bytes: std.ArrayList(u8) = .empty,

@@ -11,8 +11,9 @@
 //!          a static solve reads 1 above the band, 0 below, x inside it
 //!
 //! The engine is `State.zig` rebuilt from a saved tick boundary
-//! (`snapshot.save`) whenever it has work, run, and saved again: `State`
-//! holds two boundaries, the accepted one and the one this step made.
+//! (`snapshot.save`) whenever it has work, run, and saved again:
+//! `Instance` holds two boundaries, the accepted one and the one this step
+//! made.
 //! Only a visible event synchronizes: after each save the engine runs on
 //! with its inputs held (`look`) to the first tick an output's level or
 //! drive changes or the transcript grows, and the host lands there, not on an internal tick. The
@@ -199,19 +200,69 @@ pub fn Device(comptime spec: Spec) type {
             late_cross: bool = false,
             /// `$finish` or `$stop` ran: the outputs hold from then on.
             stopped: bool = false,
-        };
-
-        /// Two tick boundaries (`snapshot.save`), the accepted one `bufs[cur]`
-        /// and, while `work` is set, the one this step's `updateState` made,
-        /// and the accepted `Instance`. `say[0..say_len]` is what this
-        /// step's run printed: `commit` writes it to stderr, `revert` drops
-        /// it, so a rejected step prints nothing and its retry prints once.
-        pub const State = struct {
+            /// The engine's two tick boundaries (`snapshot.save`): the
+            /// accepted one `bufs[cur]` and, while `State.work` is set, the
+            /// one this step's `updateState` made. Here and not in `State`:
+            /// `initState` returns a `State` by value, which costs its size
+            /// in the caller's stack, and a boundary is 256 bytes per
+            /// process. Plain bytes: a byte copy of an `Instance` and its
+            /// `State` is a deep copy.
             bufs: [2][cap]u8 = undefined,
             lens: [2]u32 = .{ 0, 0 },
             cur: u1 = 0,
+        };
+
+        /// What `stateCtl(.commit)` keeps of `Instance` and `.revert`
+        /// restores: every field but the boundaries, with `Instance`'s
+        /// defaults.
+        pub const Accepted = struct {
+            lvl_from: [n_out]f64 = @splat(0),
+            lvl_to: [n_out]f64 = @splat(0),
+            lvl_t0: [n_out]f64 = @splat(0),
+            lvl_t1: [n_out]f64 = @splat(0),
+            g_from: [n_out]f64 = @splat(0),
+            g_to: [n_out]f64 = @splat(0),
+            g_t0: [n_out]f64 = @splat(0),
+            g_t1: [n_out]f64 = @splat(0),
+            dc_lvl: [n_out]f64 = @splat(0),
+            dc_g: [n_out]f64 = @splat(0),
+            a2d_v: [n_in]f64 = @splat(nan),
+            a2d_t: f64 = 0,
+            wakes: [n_in]u2 = @splat(3),
+            next_ev: f64 = inf,
+            land: f64 = inf,
+            seen: u64 = never,
+            late_cross: bool = false,
+            stopped: bool = false,
+        };
+
+        comptime {
+            const acc = @typeInfo(Accepted).@"struct";
+            // Pair of `accept`/`restore`: `Instance` is `Accepted` plus
+            // `bufs`, `lens`, `cur`.
+            assert(@typeInfo(Instance).@"struct".field_names.len == acc.field_names.len + 3);
+            for (acc.field_names, acc.field_types) |name, T| assert(@FieldType(Instance, name) == T);
+            // `State` is returned by value: its size is stack in every caller.
+            assert(@sizeOf(State) <= @sizeOf(Accepted) + say_cap + 64);
+        }
+
+        fn accept(st: *State, inst: *const Instance) void {
+            inline for (@typeInfo(Accepted).@"struct".field_names) |name| @field(st.acc, name) = @field(inst.*, name);
+        }
+
+        fn restore(inst: *Instance, st: *const State) void {
+            inline for (@typeInfo(Accepted).@"struct".field_names) |name| @field(inst.*, name) = @field(st.acc, name);
+        }
+
+        /// The working flag (`Instance.bufs[cur ^ 1]` holds this step's
+        /// boundary) and the accepted `Instance` (`Accepted`); the
+        /// boundaries themselves live in `Instance`. `say[0..say_len]` is
+        /// what this step's run printed: `commit` writes it to stderr,
+        /// `revert` drops it, so a rejected step prints nothing and its
+        /// retry prints once.
+        pub const State = struct {
             work: bool = false,
-            inst: Instance = .{},
+            acc: Accepted = .{},
             say: [say_cap]u8 = undefined,
             say_len: u32 = 0,
         };
@@ -259,25 +310,28 @@ pub fn Device(comptime spec: Spec) type {
         /// static and the ramp levels.
         pub fn initState(m: *const Model, inst: *Instance) State {
             var st: State = .{};
+            // Each analysis calls `initState` again: a fresh boundary.
+            inst.lens = .{ 0, 0 };
+            inst.cur = 0;
             var arena: std.heap.ArenaAllocator = .init(std.heap.smp_allocator);
             defer arena.deinit();
             birth(arena.allocator(), m, inst, &st) catch poison(inst);
-            st.inst = inst.*;
+            accept(&st, inst);
             // No step is in flight; a live engine has an accepted boundary.
             assert(!st.work);
-            if (!inst.stopped) assert(st.lens[st.cur] != 0);
+            if (!inst.stopped) assert(inst.lens[inst.cur] != 0);
             return st;
         }
 
         fn birth(a: std.mem.Allocator, m: *const Model, inst: *Instance, st: *State) !void {
             assert(!st.work); // A fresh `State`.
-            assert(st.lens[st.cur] == 0);
+            assert(inst.lens[inst.cur] == 0);
             const s = try open(a, null);
             for (ins) |u| try drive(s, spec.pins[u], .x);
             try run(s, 0);
             outputs(m, inst, s, 0, true);
             try keep(m, inst, st, s);
-            st.cur ^= 1;
+            inst.cur ^= 1;
             st.work = false;
             // Time 0 is never rejected.
             flush(st);
@@ -297,8 +351,8 @@ pub fn Device(comptime spec: Spec) type {
         pub fn updateState(comptime S: type, m: *const Model, inst: *Instance, x: [n_u]f64, st: *State, sim: contract.SimState) contract.UpdateResult {
             _ = S;
             // Pair of `keep`: each boundary fits its buffer.
-            assert(st.lens[0] <= cap);
-            assert(st.lens[1] <= cap);
+            assert(inst.lens[0] <= cap);
+            assert(inst.lens[1] <= cap);
             st.say_len = 0;
             if (inst.stopped) return .ok;
             var arena: std.heap.ArenaAllocator = .init(std.heap.smp_allocator);
@@ -322,8 +376,8 @@ pub fn Device(comptime spec: Spec) type {
         fn static(a: std.mem.Allocator, m: *const Model, inst: *Instance, x: [n_u]f64, st: *State, t: f64) !bool {
             // A running engine has an accepted boundary (`birth`, `keep`).
             assert(!inst.stopped);
-            assert(st.lens[st.cur] != 0);
-            const s = try open(a, st.bufs[st.cur][0..st.lens[st.cur]]);
+            assert(inst.lens[inst.cur] != 0);
+            const s = try open(a, inst.bufs[inst.cur][0..inst.lens[inst.cur]]);
             for (ins, 0..) |u, i| {
                 try drive(s, spec.pins[u], threshold(m, x[u]));
                 inst.a2d_v[i] = x[u];
@@ -343,7 +397,7 @@ pub fn Device(comptime spec: Spec) type {
         fn transient(a: std.mem.Allocator, m: *const Model, inst: *Instance, x: [n_u]f64, st: *State, t: f64) !?f64 {
             // A running engine has an accepted boundary (`birth`, `keep`).
             assert(!inst.stopped);
-            assert(st.lens[st.cur] != 0);
+            assert(inst.lens[inst.cur] != 0);
             const horizon = time.tickAtOrBefore(t, tick);
             const hi = vth(m) + m.vhys / 2;
             const lo = vth(m) - m.vhys / 2;
@@ -392,7 +446,7 @@ pub fn Device(comptime spec: Spec) type {
                     return l.tick < r.tick;
                 }
             }.lt);
-            const s = try open(a, st.bufs[st.cur][0..st.lens[st.cur]]);
+            const s = try open(a, inst.bufs[inst.cur][0..inst.lens[inst.cur]]);
             const t_run = clock();
             for (edges[0..n]) |e| {
                 if (e.tick > s.sched.now) {
@@ -496,17 +550,17 @@ pub fn Device(comptime spec: Spec) type {
             inst.seen = never;
             // A stopped engine is never run again, so its state is not kept.
             if (inst.stopped) return;
-            const into = st.cur ^ 1;
+            const into = inst.cur ^ 1;
             const t0 = clock();
-            st.lens[into] = @intCast(try snapshot.saveTo(s, &st.bufs[into]));
+            inst.lens[into] = @intCast(try snapshot.saveTo(s, &inst.bufs[into]));
             const t1 = clock();
             st.work = true;
-            assert(st.lens[into] != 0);
-            assert(st.lens[into] <= cap);
+            assert(inst.lens[into] != 0);
+            assert(inst.lens[into] <= cap);
             look(m, inst, s);
             if (profile) prof.save += t1 - t0;
             if (profile) prof.look += clock() - t1;
-            if (profile) prof.saved += st.lens[into];
+            if (profile) prof.saved += inst.lens[into];
         }
 
         /// The most event ticks `look` runs past a saved boundary before it
@@ -597,22 +651,22 @@ pub fn Device(comptime spec: Spec) type {
         /// `Instance` are the accepted ones; `revert`: the accepted ones are
         /// restored, the static levels excepted (see `Instance`).
         pub fn stateCtl(_: *const Model, inst: *Instance, st: *State, op: contract.StateCtlOp) bool {
-            assert(st.lens[0] <= cap);
-            assert(st.lens[1] <= cap);
+            assert(inst.lens[0] <= cap);
+            assert(inst.lens[1] <= cap);
             switch (op) {
                 .query => return inst.late_cross,
                 .commit => {
                     flush(st);
-                    if (st.work) st.cur ^= 1;
+                    if (st.work) inst.cur ^= 1;
                     st.work = false;
                     inst.late_cross = false;
-                    st.inst = inst.*;
+                    accept(st, inst);
                     assert(st.say_len == 0); // `flush` wrote it.
                 },
                 .revert => {
                     const lvl = inst.dc_lvl;
                     const g = inst.dc_g;
-                    inst.* = st.inst;
+                    restore(inst, st);
                     inst.dc_lvl = lvl;
                     inst.dc_g = g;
                     st.work = false;

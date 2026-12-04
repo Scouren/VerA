@@ -12,14 +12,15 @@
 //!     A2D: rising through vth + vhys/2 -> 1, falling through vth - vhys/2 -> 0;
 //!          a static solve reads 1 above the band, 0 below, x inside it
 //!
-//! The engine is two runs: the accepted one, at the last accepted tick
-//! boundary, and the one a step works on, a deep copy of it (`fork`) made
-//! whenever the step has work. Commit keeps the working run, revert drops
-//! it. Only a visible event synchronizes: after each kept run a third copy
-//! runs on with the inputs held (`look`) to the first tick an output's
-//! level or drive changes or the transcript grows, and the host lands there, not on an internal
-//! tick; the working run catches up from the kept boundary when that time
-//! or an input edge comes. Clauses: VAMS §7.3.6 (synchronization), §7.8, §8.4.3.3 (an A2D event
+//! The engine is rebuilt from a saved tick boundary (`snapshot.save`)
+//! whenever a step has work, run, and saved again: `Instance` holds two
+//! boundaries, the accepted one and the one this step made, as plain bytes,
+//! so a host's byte copy of an `Instance` and its `State` is a deep copy.
+//! A run lives inside one call. Only a visible event synchronizes: after
+//! each save a copy of the run runs on with the inputs held (`look`) to the
+//! first tick an output's level or drive changes or the transcript grows,
+//! and the host lands there, not on an internal tick; the engine catches up
+//! from the saved boundary when that time or an input edge comes. Clauses: VAMS §7.3.6 (synchronization), §7.8, §8.4.3.3 (an A2D event
 //! at the nearest tick), §4.5.8 (the ramps), §5.10.3.1 (`cross`); IEEE
 //! 1364-2005 §9.7.2 (which edges wake a process), §11.4 (a tick boundary).
 //!
@@ -43,6 +44,7 @@ const Program = @import("Program.zig");
 const SimState = @import("State.zig");
 const Interp = @import("Interp.zig");
 const serial = @import("serial.zig");
+const snapshot = @import("snapshot.zig");
 const exe = @import("exe.zig");
 const Run = @import("Device/Run.zig");
 const logic = @import("logic.zig");
@@ -64,10 +66,13 @@ pub const Spec = struct {
     pins: []const Pin,
     /// The design's finest precision: a tick is 10^`units` s.
     units: i32,
+    /// The most bytes one tick boundary saves (`snapshot.bound`).
+    cap: usize,
 };
 
 /// The contract device (`contract.validate`'s decls) of the design in
-/// `spec`. Each instance loads the program once and keeps two runs of it.
+/// `spec`. The program is loaded once per process; each instance keeps
+/// two tick boundaries of it.
 ///
 /// Its cost grows with the pins, never with their square: output row u
 /// reads unknown u alone, so `jac_pattern` gives a sparse family one lane
@@ -192,29 +197,104 @@ pub fn Device(comptime spec: Spec) type {
             late_cross: bool = false,
             /// `$finish` ran or the run failed: the outputs hold from then on.
             stopped: bool = false,
+            /// The engine's two tick boundaries (`snapshot.save`): the
+            /// accepted one `bufs[cur]` and, while `State.work` is set, the
+            /// one this step's `updateState` made. Here and not in `State`:
+            /// `initState` returns a `State` by value, which costs its size
+            /// in the caller's stack, and a boundary grows with the design.
+            /// Plain bytes: a byte copy of an `Instance` and its `State` is
+            /// a deep copy.
+            bufs: [2][spec.cap]u8 = undefined,
+            lens: [2]u32 = .{ 0, 0 },
+            cur: u1 = 0,
         };
 
-        /// The accepted run, the run this step works on (null while the
-        /// step has done no work), and the accepted `Instance`. The working
-        /// run's transcript goes to stderr when the host commits it, so a
-        /// rejected step prints nothing and its retry prints once. The runs
-        /// live on the heap, at most two at once (`runs`), and `look`'s
-        /// copy while it runs: a step frees the run it replaces, so memory
-        /// never grows per step. Move a `State`,
-        /// never copy it. The old device kept its two boundaries inline; this
-        /// one's last accepted run and its program outlive the instance, as
-        /// the contract has no teardown.
-        pub const State = struct {
-            accepted: ?*Run = null,
-            work: ?*Run = null,
-            inst: Instance = .{},
-            /// What this step's run printed, held until commit (the old
-            /// device's fields, which hosts read): `say[0..say_len]`.
-            say: []const u8 = "",
-            say_len: u32 = 0,
-            /// Runs alive now: the accepted one and the working one.
-            runs: u8 = 0,
+        /// What `stateCtl(.commit)` keeps of `Instance` and `.revert`
+        /// restores: every field but the boundaries, with `Instance`'s
+        /// defaults.
+        pub const Accepted = struct {
+            lvl_from: [n_out]f64 = @splat(0),
+            lvl_to: [n_out]f64 = @splat(0),
+            lvl_t0: [n_out]f64 = @splat(0),
+            lvl_t1: [n_out]f64 = @splat(0),
+            g_from: [n_out]f64 = @splat(0),
+            g_to: [n_out]f64 = @splat(0),
+            g_t0: [n_out]f64 = @splat(0),
+            g_t1: [n_out]f64 = @splat(0),
+            dc_lvl: [n_out]f64 = @splat(0),
+            dc_g: [n_out]f64 = @splat(0),
+            a2d_v: [n_in]f64 = @splat(nan),
+            a2d_t: f64 = 0,
+            wakes: [n_in]u2 = @splat(3),
+            next_ev: f64 = inf,
+            land: f64 = inf,
+            seen: u64 = never,
+            looks: bool = true,
+            late_cross: bool = false,
+            stopped: bool = false,
         };
+
+        comptime {
+            const acc = @typeInfo(Accepted).@"struct";
+            // Pair of `accept`/`restore`: `Instance` is `Accepted` plus
+            // `bufs`, `lens`, `cur`.
+            assert(@typeInfo(Instance).@"struct".field_names.len == acc.field_names.len + 3);
+            for (acc.field_names, acc.field_types) |name, T| assert(@FieldType(Instance, name) == T);
+            // `State` is returned by value: its size is stack in every caller.
+            assert(@sizeOf(State) <= @sizeOf(Accepted) + say_cap + 64);
+        }
+
+        fn accept(st: *State, inst: *const Instance) void {
+            inline for (@typeInfo(Accepted).@"struct".field_names) |name| @field(st.acc, name) = @field(inst.*, name);
+        }
+
+        fn restore(inst: *Instance, st: *const State) void {
+            inline for (@typeInfo(Accepted).@"struct".field_names) |name| @field(inst.*, name) = @field(st.acc, name);
+        }
+
+        /// The working flag (`Instance.bufs[cur ^ 1]` holds this step's
+        /// boundary) and the accepted `Instance` (`Accepted`); the
+        /// boundaries themselves live in `Instance`. `say[0..say_len]` is
+        /// what this step's run printed: `commit` writes it to stderr,
+        /// `revert` drops it, so a rejected step prints nothing and its
+        /// retry prints once. A plain value: copy it with its `Instance`.
+        pub const State = struct {
+            work: bool = false,
+            acc: Accepted = .{},
+            say: [say_cap]u8 = undefined,
+            say_len: u32 = 0,
+        };
+
+        /// A step's transcript past this many bytes keeps its head and ends
+        /// in `say_cut` (the old device's cut, which the twin tests compare).
+        const say_cap = 4096;
+        const say_cut = "...[device transcript cut at 4096 bytes]\n";
+
+        /// The program, loaded from `spec.program` once per process (or
+        /// handed to `initProgram`) and never freed: the contract has no
+        /// teardown.
+        var loaded: std.atomic.Value(?*const Program) = .init(null);
+
+        /// `loaded`, loading it on the first call; a loser of the race
+        /// frees its own copy.
+        fn program() !*const Program {
+            if (loaded.load(.acquire)) |p| return p;
+            const gpa = std.heap.smp_allocator;
+            const arena = try gpa.create(std.heap.ArenaAllocator);
+            arena.* = .init(gpa);
+            errdefer {
+                arena.deinit();
+                gpa.destroy(arena);
+            }
+            const p = try arena.allocator().create(Program);
+            p.* = try serial.load(arena.allocator(), spec.program);
+            if (loaded.cmpxchgStrong(null, p, .acq_rel, .acquire)) |won| {
+                arena.deinit();
+                gpa.destroy(arena);
+                return won.?;
+            }
+            return p;
+        }
 
         /// The digital engine keeps history across accepted steps.
         pub const state_class: contract.StateClass = .history;
@@ -250,41 +330,44 @@ pub fn Device(comptime spec: Spec) type {
         }
 
         /// Time 0 of `spec.program`: `initProgram` over it, loaded once
-        /// per instance (never freed: the contract has no teardown).
+        /// per process (never freed: the contract has no teardown).
         pub fn initState(m: *const Model, inst: *Instance) State {
-            const p = std.heap.smp_allocator.create(Program) catch return dead(inst);
-            p.* = serial.load(std.heap.smp_allocator, spec.program) catch return dead(inst);
-            return initProgram(m, inst, p);
+            return initProgram(m, inst, program() catch return dead(inst));
         }
 
-        /// Time 0 of `p`, which must outlive the instance: every input x,
-        /// then the tick-0 events (initial blocks, continuous assignments);
-        /// the outputs as they stand are both the static and the ramp levels.
+        /// Time 0 of `p`, which must outlive every instance and be the
+        /// one program of this device type: every input x, then the tick-0
+        /// events (initial blocks, continuous assignments); the outputs as
+        /// they stand are both the static and the ramp levels.
         pub fn initProgram(m: *const Model, inst: *Instance, p: *const Program) State {
+            _ = loaded.cmpxchgStrong(null, p, .acq_rel, .acquire);
+            assert(loaded.load(.acquire) == p);
             var st: State = .{};
-            birth(m, inst, &st, p) catch {
-                poison(inst);
-                st.inst = inst.*;
-                return st;
-            };
-            st.inst = inst.*;
-            assert(st.work == null); // No step is in flight.
-            assert(st.accepted != null);
+            // Each analysis calls `initState` again: a fresh boundary.
+            inst.lens = .{ 0, 0 };
+            inst.cur = 0;
+            birth(m, inst, &st, p) catch poison(inst);
+            accept(&st, inst);
+            assert(!st.work); // No step is in flight.
+            if (!inst.stopped) assert(inst.lens[inst.cur] != 0);
             return st;
         }
 
         fn birth(m: *const Model, inst: *Instance, st: *State, p: *const Program) !void {
+            assert(!st.work); // A fresh `State`.
+            assert(inst.lens[inst.cur] == 0);
             const r = try Run.init(p);
-            errdefer r.free();
-            inst.looks = quiet(p);
+            defer r.free();
+            inst.looks = snapshot.quiet(p);
             // A design with no pins of a direction never indexes them.
             if (n_in != 0) for (ins) |u| try drive(&r.s, spec.pins[u], .x);
             try run(&r.s, 0);
             outputs(m, inst, &r.s, 0, true);
-            try keep(m, inst, r);
-            st.accepted = r;
-            st.runs = 1;
-            // Time 0 is never rejected.
+            try keep(m, inst, st, r);
+            inst.cur ^= 1;
+            st.work = false;
+            // Time 0 is never rejected: printed now, whole.
+            st.say_len = 0;
             r.flush();
         }
 
@@ -300,8 +383,11 @@ pub fn Device(comptime spec: Spec) type {
         /// sets `late_cross` for a host that queries instead.
         pub fn updateState(comptime S: type, m: *const Model, inst: *Instance, x: [n_u]f64, st: *State, sim: contract.SimState) contract.UpdateResult {
             _ = S;
-            drop(st);
-            defer held(st);
+            // Pair of `keep`: each boundary fits its buffer.
+            assert(inst.lens[0] <= spec.cap);
+            assert(inst.lens[1] <= spec.cap);
+            st.work = false;
+            st.say_len = 0;
             if (inst.stopped) return .ok;
             if (sim.kind != .tran) {
                 const moved = static(m, inst, x, st, sim.t) catch {
@@ -317,25 +403,11 @@ pub fn Device(comptime spec: Spec) type {
             return if (retry) |r| .{ .request_reject_at = r } else .ok;
         }
 
-        /// Frees the working run, if any.
-        fn drop(st: *State) void {
-            const w = st.work orelse return;
-            assert(st.runs == 2);
-            w.free();
-            st.work = null;
-            st.runs = 1;
-        }
-
-        /// `State.say`: the working run's transcript, or nothing.
-        fn held(st: *State) void {
-            st.say = if (st.work) |w| w.say.written() else "";
-            st.say_len = @intCast(st.say.len);
-            assert(st.say.len == st.say_len);
-        }
-
         fn static(m: *const Model, inst: *Instance, x: [n_u]f64, st: *State, t: f64) !bool {
             assert(!inst.stopped);
-            const s = try open(st);
+            const r = try open(inst);
+            defer r.free();
+            const s = &r.s;
             if (n_in != 0) for (ins, 0..) |u, i| {
                 try drive(s, spec.pins[u], threshold(m, x[u]));
                 inst.a2d_v[i] = x[u];
@@ -344,7 +416,7 @@ pub fn Device(comptime spec: Spec) type {
             try run(s, s.scheduler.now);
             const before = inst.dc_lvl ++ inst.dc_g;
             outputs(m, inst, s, t, true);
-            try keep(m, inst, st.work.?);
+            try keep(m, inst, st, r);
             return !std.mem.eql(f64, &before, &(inst.dc_lvl ++ inst.dc_g));
         }
 
@@ -401,7 +473,9 @@ pub fn Device(comptime spec: Spec) type {
                     return l.tick < r.tick;
                 }
             }.lt);
-            const s = try open(st);
+            const r = try open(inst);
+            defer r.free();
+            const s = &r.s;
             if (n_in != 0) for (edges[0..n]) |e| {
                 if (e.tick > s.scheduler.now) {
                     try run(s, e.tick - 1);
@@ -412,18 +486,17 @@ pub fn Device(comptime spec: Spec) type {
             };
             try run(s, @max(horizon, s.scheduler.now));
             outputs(m, inst, s, t, false);
-            try keep(m, inst, st.work.?);
+            try keep(m, inst, st, r);
             return retry;
         }
 
-        /// This step's run: a copy of the accepted one.
-        fn open(st: *State) !*SimState {
-            assert(st.work == null); // `updateState` dropped the last one.
-            assert(st.runs == 1);
-            const r = try st.accepted.?.fork();
-            st.work = r;
-            st.runs = 2;
-            return &r.s;
+        /// This step's run, loaded from the accepted boundary; the caller
+        /// frees it.
+        fn open(inst: *const Instance) !*Run {
+            // A running engine has an accepted boundary (`birth`, `keep`).
+            assert(!inst.stopped);
+            assert(inst.lens[inst.cur] != 0);
+            return Run.load(loaded.load(.acquire).?, inst.bufs[inst.cur][0..inst.lens[inst.cur]]);
         }
 
         /// Every event at a tick up to `limit`, on a `exe.stack_size`
@@ -484,18 +557,41 @@ pub fn Device(comptime spec: Spec) type {
             };
         }
 
-        /// Whether the run `r` kept stopped and which input edges wake a
-        /// process now; then `look` from its boundary.
-        fn keep(m: *const Model, inst: *Instance, r: *Run) !void {
+        /// This step's transcript (`State.say`), whether the run `r` stopped
+        /// and which input edges wake a process now, and its boundary as
+        /// this step's work; then `look` from it. A boundary longer than
+        /// `spec.cap` fails.
+        fn keep(m: *const Model, inst: *Instance, st: *State, r: *Run) !void {
             const s = &r.s;
             assert(s.v.len == s.x.len);
+            const said = r.say.written();
+            if (said.len <= say_cap) {
+                @memcpy(st.say[0..said.len], said);
+                st.say_len = @intCast(said.len);
+            } else {
+                @memcpy(st.say[0 .. say_cap - say_cut.len], said[0 .. say_cap - say_cut.len]);
+                @memcpy(st.say[say_cap - say_cut.len ..], say_cut);
+                st.say_len = say_cap;
+            }
+            assert(st.say_len <= say_cap);
             inst.stopped = s.scheduler.phase == .stopped;
             inst.wakes = wakeBits(s);
             inst.next_ev = inf;
             inst.land = inf;
             inst.seen = never;
-            // A stopped engine is never run again: nothing is ahead of it.
+            // A stopped engine is never run again: nothing is ahead of it,
+            // and its state is not kept.
             if (inst.stopped) return;
+            const into = inst.cur ^ 1;
+            var w: std.Io.Writer = .fixed(&inst.bufs[into]);
+            snapshot.save(s, &w) catch |e| {
+                std.debug.print("error: a .v contract device's tick boundary passed its {d}-byte bound (std_sim.snapshot.bound); the device stops here\n", .{spec.cap});
+                return e;
+            };
+            inst.lens[into] = @intCast(w.end);
+            st.work = true;
+            assert(inst.lens[into] != 0);
+            assert(inst.lens[into] <= spec.cap);
             if (!inst.looks) {
                 // Every internal event is a landing: no crossing passes one.
                 inst.next_ev = if (s.scheduler.peekTime()) |k| seconds(k) else inf;
@@ -579,25 +675,6 @@ pub fn Device(comptime spec: Spec) type {
             assert(inst.land >= inst.next_ev);
         }
 
-        /// Whether `p` runs no file or dump task or function (§17.2,
-        /// §18): `look` may run it ahead on a copy.
-        fn quiet(p: *const Program) bool {
-            assert(p.insts.len == p.inst_scope.len);
-            assert(p.init_v.len == p.init_x.len);
-            for (p.insts.items(.tag), p.insts.items(.data)) |tag, d| {
-                if (tag != .task) continue;
-                switch (p.extraData(Program.Task, d.a).kind) {
-                    .fshow, .fstrobe, .fclose, .fflush, .dump, .ports, .readmem, .sdf => return false,
-                    else => {},
-                }
-            }
-            for (p.exprs.items(.tag)) |tag| switch (tag) {
-                .file, .scan, .fread, .systf => return false,
-                else => {},
-            };
-            return true;
-        }
-
         /// Each output pin's (v, x) bits in the engine: 0 = 00, 1 = 10,
         /// z = 01, x = 11.
         fn levels(s: *const SimState) [n_out]u2 {
@@ -649,29 +726,24 @@ pub fn Device(comptime spec: Spec) type {
             switch (op) {
                 .query => return inst.late_cross,
                 .commit => {
-                    if (st.work) |w| {
-                        assert(st.runs == 2);
-                        w.flush();
-                        st.accepted.?.free();
-                        st.accepted = w;
-                        st.runs = 1;
-                    }
-                    st.work = null;
+                    flush(st);
+                    if (st.work) inst.cur ^= 1;
+                    st.work = false;
                     inst.late_cross = false;
-                    st.inst = inst.*;
+                    accept(st, inst);
+                    assert(st.say_len == 0); // `flush` wrote it.
                 },
                 .revert => {
                     const lvl = inst.dc_lvl;
                     const g = inst.dc_g;
-                    inst.* = st.inst;
+                    restore(inst, st);
                     inst.dc_lvl = lvl;
                     inst.dc_g = g;
-                    drop(st);
+                    st.work = false;
+                    st.say_len = 0;
                 },
             }
-            assert(st.work == null);
-            assert(st.runs <= 1);
-            held(st);
+            assert(!st.work);
             assert(st.say_len == 0);
             return false;
         }
@@ -753,13 +825,23 @@ pub fn Device(comptime spec: Spec) type {
 
         fn dead(inst: *Instance) State {
             poison(inst);
-            return .{ .inst = inst.* };
+            var st: State = .{};
+            accept(&st, inst);
+            return st;
+        }
+
+        /// The held transcript of an accepted step, to stderr: a host's
+        /// stdout may carry its own results.
+        fn flush(st: *State) void {
+            assert(st.say_len <= say_cap);
+            if (st.say_len != 0) std.debug.print("{s}", .{st.say[0..st.say_len]});
+            st.say_len = 0;
         }
     };
 }
 
-test "Device: a step over a one-slot design keeps a run its next step forks" {
-    // Oracle: the asserts above, which pair `open`'s fork with `keep`.
+test "Device: a step over a one-slot design keeps a boundary its next step loads" {
+    // Oracle: the asserts above, which pair `open`'s load with `keep`'s save.
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     var b: @import("Builder.zig") = .init(arena.allocator());
@@ -770,6 +852,7 @@ test "Device: a step over a one-slot design keeps a run its next step forks" {
         .program = "",
         .pins = &.{ .{ .out = false, .slot = 0, .bit = 0 }, .{ .out = true, .slot = 0, .bit = 1 } },
         .units = -9,
+        .cap = 1 << 16,
     });
     const m: Dev.Model = .{};
     var inst: Dev.Instance = .{};
@@ -781,14 +864,13 @@ test "Device: a step over a one-slot design keeps a run its next step forks" {
     _ = Dev.updateState(void, &m, &inst, .{ 0, 0 }, &st, .{ .kind = .tran, .t = 1e-9 });
     _ = Dev.stateCtl(&m, &inst, &st, .revert);
     try std.testing.expectEqual(@as(?f64, null), Dev.pendingBreakpoint(&inst, 1));
-    st.accepted.?.free();
+    try std.testing.expect(inst.lens[inst.cur] <= try snapshot.bound(std.testing.allocator, &p));
     // No pins: every bridge loop is empty and never indexes a pin.
-    const None = Device(.{ .U = enum(u8) { _ }, .program = "", .pins = &.{}, .units = 0 });
+    const None = Device(.{ .U = enum(u8) { _ }, .program = "", .pins = &.{}, .units = 0, .cap = 1 << 16 });
     const m0: None.Model = .{};
     var inst0: None.Instance = .{};
     var st0 = None.initProgram(&m0, &inst0, &p);
     _ = None.updateState(void, &m0, &inst0, .{}, &st0, .{ .kind = .tran, .t = 2 });
     _ = None.stateCtl(&m0, &inst0, &st0, .commit);
     try std.testing.expect(!inst0.stopped);
-    st0.accepted.?.free();
 }

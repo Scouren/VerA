@@ -1054,7 +1054,6 @@ verilog-ams/ch09_system_tasks/r_format_in_the_digital_context_without_argument_r
 verilog-ams/ch09_system_tasks/reject_clog2_reg_width.va rw-codegen (codegen): exit status old 1, new 0
 verilog-ams/ch09_system_tasks/stop_in_analog_initial_rejected.va rw-lower (analog lowering): exit status old 1, new 0
 verilog-ams/ch09_system_tasks/strobe_writes_once_per_accepted_solution.va rw-codegen (run): stderr: line 1: old `§9.4.6 $fstrobe wrote once for the one accepted solution, not per iteration got=          2 want=          2 ok=1`, new `§9.4.6 $fstrobe wrote once for the one accepted solution, not per iteration got=          0 want=          2 ok=0`
-verilog-ams/ch09_system_tasks/ungetc_cancelled_by_fseek_and_gap_reads_zero.va rw-lower (analog lowering): stderr: line 2: old `the seek past the end succeeds got=          0 want=          0 ok=1`, new `the seek past the end succeeds got=         -1 want=          0 ok=0`
 verilog-ams/ch10_directives/default_discipline_reset_leaves_no_default.va rw-lower (analog lowering): stderr: line 8: old `   = note: §3.6.2.4 treats a net with no discipline that is referenced in behavioral code as discrete; declare one, e.g. `electrical p;``, new `   = help: run `vera --explain E0337` for a detailed explanation`
 verilog-ams/ch10_directives/resetall_clears_default_discipline.va rw-lower (analog lowering): stderr: line 8: old `   = note: §3.6.2.4 treats a net with no discipline that is referenced in behavioral code as discrete; declare one, e.g. `electrical p;``, new `   = help: run `vera --explain E0337` for a detailed explanation`
 verilog-ams/ch11_vpi/analog_behaviour.c not built: backend vpi (analog designs)
@@ -1106,17 +1105,5 @@ verilog-ams/ch12_vpi_routines/time_delta_freq_at_zero.c not built: backend vpi (
 verilog-ams/ch12_vpi_routines/two_libraries_two_instances.c not built: backend vpi (analog designs)
 verilog-ams/ch12_vpi_routines/vpi_routines_not_va_functions.va rw-lower (analog lowering) message: stderr: line 1: old `error[E0512]: unknown function: `vpi_chk_error``, new `error[E0512]: unknown function: `vpi_chk_error` is not lowered by Sema yet`
 verilog-ams/digital/bare_event_trigger_in_analog_rejected.va rw-lower (analog lowering) notes: stderr: line 8: old `   = help: only `@(<event>) -> ev;` is legal`, new `   = help: run `vera --explain E0434` for a detailed explanation`
-verilog-ams/digital/scaled_delay_udp_rejected.v rw-comp (elab) location: stderr: line 5: old `   |                         ^`, new `   |                         ^^`
-verilog/03_lexical_conventions/attribute_value_is_constant_rejected.v rw-dlower (digital lowering): exit status old 1, new 0
-verilog/03_lexical_conventions/forward_reference_reg_rejected.v rw-dlower (run): stderr: line 10: old ``, new `error: could not compile due to 1 previous error(s)`
-verilog/08_udp/definition_inside_module_rejected.v rw-comp (astgen): stderr: line 10: old `error[E0206]: identifier is not a port of this module: `q``, new `error[E0205]: unsupported module item: found table`
-verilog/09_behavioral_modeling/forever_without_timing_rejected.v rw-dlower (digital lowering) location: stderr: line 2: old `  --> verilog/09_behavioral_modeling/forever_without_timing_rejected.v:20:1`, new `  --> verilog/09_behavioral_modeling/forever_without_timing_rejected.v:22:21`
-verilog/09_behavioral_modeling/zero_delay_always_rejected.v rw-dlower (digital lowering) location: stderr: line 2: old `  --> verilog/09_behavioral_modeling/zero_delay_always_rejected.v:14:1`, new `  --> verilog/09_behavioral_modeling/zero_delay_always_rejected.v:19:15`
-verilog/10_tasks_functions/recursion_without_end_rejected.v rw-dlower (digital lowering) message: stderr: line 1: old `error[E1100]: digital source execution failed: nesting here exhausts the 971 MiB stack VerA reserved for it`, new `error[E1100]: digital source execution failed: nesting here exhausts the 1024 MiB stack VerA reserved for it`
-verilog/11_scheduling/zero_delay_loop_rejected.v rw-dlower (digital lowering) location: stderr: line 2: old `  --> verilog/11_scheduling/zero_delay_loop_rejected.v:16:1`, new `  --> verilog/11_scheduling/zero_delay_loop_rejected.v:19:10`
-verilog/17_system_tasks/native_sformat_dynamic.v rw-dlower (run) location: stderr: line 11: old `  --> verilog/17_system_tasks/native_sformat_dynamic.v:31:22`, new `  --> verilog/17_system_tasks/native_sformat_dynamic.v:31:17`
-verilog/17_system_tasks/sformat_excess_argument_warning.v rw-dlower (run) location: stderr: line 2: old `  --> verilog/17_system_tasks/sformat_excess_argument_warning.v:20:25`, new `  --> verilog/17_system_tasks/sformat_excess_argument_warning.v:20:17`
-verilog/17_system_tasks/stop_suspends.v rw-dlower (digital lowering): stderr: line 1: old `$stop at tick 1, verilog/17_system_tasks/stop_suspends.v byte 107`, new `$stop at tick 1, verilog/17_system_tasks/stop_suspends.v byte 797`
-verilog/18_vcd/dumpports_same_file_rejected.v rw-dlower (run): stderr: line 10: old `error: could not compile due to 1 previous error(s)`, new ``
 verilog/pli/analog_attributes.c not built: backend vpi (analog designs)
 verilog/pli/attributes.c rw-vpi (run): exit status old 0, new 1

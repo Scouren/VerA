@@ -18,7 +18,9 @@
 //! its message at its byte, or the run failing as the old run does; a crash,
 //! or a lowering that refuses it as unsupported, is a difference. A known difference is a line of `sim.xfail` (`<path
 //! under the fixture root> <reason>`); a listed fixture that agrees, or
-//! that is not in the corpus, fails the run until its line goes.
+//! that is not in the corpus, fails the run until its line goes. A
+//! `driver:` ruling (`driver_ruling`) runs neither side: it holds while the
+//! fixture's own verdict is the driver's E0244.
 //! Cites: IEEE 1364-2005 §9, §11, §13, §17 (through both implementations).
 //!
 //! Contents: tests only.
@@ -618,6 +620,11 @@ fn escaped(a: Allocator, s: []const u8) ![]const u8 {
     return out.items;
 }
 
+/// A sim.rulings clause for a fixture the driver refuses before Sema and
+/// std_sim (E0244: a library map or `-L`): diff-sim has no driver, so it
+/// runs neither side; diff-comp holds vera-next to vera on the whole line.
+const driver_ruling = "driver:";
+
 test "diff-sim: Sema's digital Program runs every .v fixture as lib/sim/digital does" {
     const gpa = std.testing.allocator;
     const io = std.testing.io;
@@ -648,7 +655,19 @@ test "diff-sim: Sema's digital Program runs every .v fixture as lib/sim/digital 
         _ = fixture_arena.reset(.retain_capacity);
         const a = fixture_arena.allocator();
         try seen.put(ra, rel, {});
-        const ruling = rulings.get(rel) != null;
+        const clause = rulings.get(rel);
+        if (clause) |c| if (std.mem.startsWith(u8, c, driver_ruling)) {
+            // Held by the fixture's own verdict: the refusal is the driver's.
+            const text = try std.Io.Dir.cwd().readFileAlloc(io, try std.fs.path.join(a, &.{ root, rel }), a, .limited(1 << 22));
+            if (negative(text) and std.mem.find(u8, text, "//! reject E0244") != null) {
+                ruled += 1;
+            } else {
+                bad += 1;
+                std.debug.print("diff-sim: RULING {s} does not hold: a `driver:` ruling needs the fixture's own `//! reject E0244`\n", .{rel});
+            }
+            continue;
+        };
+        const ruling = clause != null;
         const why = try isolated(a, io, root, rel, ruling);
         const reason = xfail.get(rel);
         if (why.len != 0) {

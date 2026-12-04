@@ -137,6 +137,17 @@ pub fn add(g: Graph, all: *Build.Step) *Build.Step.Compile {
     b.step("exe-run", "A .v --emit-exe binary prints what vera-next --run prints, byte for byte").dependOn(&exe_run.step);
     all.dependOn(&exe_run.step);
 
+    // vdev-run: every pinless `.v` device stepped by tests/host/vdev_run.zig
+    // against vera-next --run (research/plan/switch.md P8d). Nightly size.
+    const vdev_run_mod = g.m.make("tests/differential/vdev_run.zig", &.{.{ .name = "vams", .module = byName(g.mods, "vams") }});
+    vdev_run_mod.addOptions("comp_options", o);
+    vdev_run_mod.addImport("repo_env", repo_env);
+    const vrun = testRun(b, "test-vdev-run", vdev_run_mod, g.runner, g.results_dir);
+    setSuiteEnv(b, vrun);
+    vrun.has_side_effects = true; // Reads the fixture tree, spawns vera-next and zig.
+    b.step("test-vdev-run", "Every pinless .v fixture's vera-next device, stepped by tests/host/vdev_run.zig, prints what vera-next --run prints").dependOn(&vrun.step);
+    all.dependOn(&vrun.step);
+
     // vdev-next: tests/host/vdev_host.zig's hand-derived host oracles over
     // the `.v` devices vera-next writes (`std_sim.Device`), as `devices`
     // runs them over the old ones (build/devices.zig).

@@ -1247,15 +1247,19 @@ test "§15.5.3: with negative timing on, a shared delayed reference detects a vi
 
 test "§15.5.1: limits no delays can meet relax the most negative to 0 (W1162), as if written 0" {
     // Oracle: §15.5.1 "changing the smallest negative limit value to 0", and
-    // the design with -5 written 0 (option off) as its transcript: S + H =
-    // -5 + 2 < 0, so no delay pair meets both limits.
+    // the design with the negative limit written 0 (option off) as its
+    // transcript: S + H = -5 + 2 < 0, so no delay pair meets both limits;
+    // and -3 + 3 = 0, limits that meet exactly: delays put the window's two
+    // ends on one tick, which §15.5.1 a)'s exclusive end points leave empty,
+    // so the solve's one-tick margin rejects it too (the old
+    // tchk_build.solveNegative's answer).
     const body =
         \\`timescale 1ns/1ns
         \\module c(input clk, input d);
         \\  reg n;
         \\  initial #1 n = 0;
         \\  specify
-        \\    $setuphold(posedge clk, d, `SETUP, 2, n);
+        \\    $setuphold(posedge clk, d, `SETUP, `HOLD, n);
         \\  endspecify
         \\endmodule
         \\module t;
@@ -1270,11 +1274,13 @@ test "§15.5.1: limits no delays can meet relax the most negative to 0 (W1162), 
         \\endmodule
         \\
     ;
-    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    const on = try lowerSource1364With(a, "`define SETUP -5\n" ++ body, .{ .sources = &.{}, .negative_timing = true });
-    const zero = try lowerSource1364With(a, "`define SETUP 0\n" ++ body, .{ .sources = &.{} });
-    try std.testing.expectEqualSlices(u32, &.{0}, on.tchk_relaxed);
-    try std.testing.expectEqualStrings(try transcript(a, &zero.program), try transcript(a, &on.program));
+    for ([_][]const u8{ "`define SETUP -5\n`define HOLD 2\n", "`define SETUP -3\n`define HOLD 3\n" }, [_][]const u8{ "`define SETUP 0\n`define HOLD 2\n", "`define SETUP 0\n`define HOLD 3\n" }) |limits, written| {
+        var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const on = try lowerSource1364With(a, try std.mem.concat(a, u8, &.{ limits, body }), .{ .sources = &.{}, .negative_timing = true });
+        const zero = try lowerSource1364With(a, try std.mem.concat(a, u8, &.{ written, body }), .{ .sources = &.{} });
+        try std.testing.expectEqualSlices(u32, &.{0}, on.tchk_relaxed);
+        try std.testing.expectEqualStrings(try transcript(a, &zero.program), try transcript(a, &on.program));
+    }
 }

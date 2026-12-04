@@ -18,6 +18,7 @@ const Air = @import("air");
 const Sema = @import("../Sema.zig");
 const decl = @import("decl.zig");
 const expr = @import("expr.zig");
+const eval = @import("eval.zig");
 const Device = Air.Device;
 const Vir = vams.Vir;
 const Inst = Vir.Inst;
@@ -50,11 +51,75 @@ pub fn exportUnits(s: *Sema, gpa: Allocator) Allocator.Error!Sema.Vpi {
                 .ty = b.array.ty,
             };
         }
-        out.* = .{ .instance = u.instance, .decls = decls, .binds = binds, .vec_rows = try arena.dupe(@TypeOf(u.vec_rows.items[0]), u.vec_rows.items) };
+        out.* = .{ .instance = u.instance, .decls = decls, .binds = binds, .vec_rows = try arena.dupe(@TypeOf(u.vec_rows.items[0]), u.vec_rows.items), .attrs = try unitAttrs(s, u, arena) };
     }
     const calls = try arena.dupe(Sema.VpiCall, s.vpi_calls.items);
     assert(calls.len == s.device.systf.len);
     return .{ .arena = arena_state.state, .units = units, .calls = calls };
+}
+
+/// §2.9 every attribute spec of unit `u` folded in its scope (no value is
+/// 1): the module's own, each instance's (folded here, in the parent),
+/// each declaration's, each analog block's and each statement's.
+fn unitAttrs(s: *Sema, u: *Sema.Unit, arena: Allocator) Allocator.Error![]const Sema.VpiAttr {
+    var out: std.ArrayList(Sema.VpiAttr) = .empty;
+    var env = try decl.envOf(s, u);
+    defer env.deinit();
+    const x = u.vir;
+    const zcu = s.zcu;
+    const d = zcu.instances.items(.module)[@backingInt(u.instance)];
+    try specs(&env, x, zcu.declRow(d).inst, pl(x, Inst.Module, zcu.declRow(d).inst).attrs, &out, arena);
+    for ([_]Vir.Body{ u.module.ports, u.module.params, u.module.body }) |b| for (x.body(b)) |i| {
+        const list: Vir.List(Inst.Attr) = switch (x.instructions.items(.tag)[@backingInt(i)]) {
+            .io => pl(x, Inst.Io, i).attrs,
+            .net => pl(x, Inst.Net, i).attrs,
+            .variable => pl(x, Inst.Variable, i).attrs,
+            .param => pl(x, Inst.Param, i).attrs,
+            .instance => pl(x, Inst.Instance, i).attrs,
+            .analog => {
+                const p = pl(x, Inst.Process, i);
+                try specs(&env, x, i, p.attrs, &out, arena);
+                try blockSpecs(&env, x, p.body, &out, arena, 0);
+                continue;
+            },
+            else => continue, // else: an item Vir keeps no specs on
+        };
+        try specs(&env, x, i, list, &out, arena);
+    };
+    return out.items;
+}
+
+/// A block's specs in `b` and below (an AstGen wrapper's: its statement's).
+fn blockSpecs(env: *eval.Env, x: *const Vir, b: Vir.Body, out: *std.ArrayList(Sema.VpiAttr), arena: Allocator, depth: u32) Allocator.Error!void {
+    if (depth >= eval.eval_depth_max) return;
+    for (x.body(b)) |i| switch (x.instructions.items(.tag)[@backingInt(i)]) {
+        .block => {
+            const blk = pl(x, Inst.Block, i);
+            try specs(env, x, i, blk.attrs, out, arena);
+            try blockSpecs(env, x, blk.body, out, arena, depth + 1);
+        },
+        .condbr => {
+            const c = pl(x, Inst.CondBr, i);
+            try blockSpecs(env, x, c.then, out, arena, depth + 1);
+            try blockSpecs(env, x, c.@"else", out, arena, depth + 1);
+        },
+        else => {}, // else: no block below it here
+    };
+}
+
+fn pl(x: *const Vir, comptime T: type, i: Inst.Index) T {
+    return x.extraData(T, x.instructions.items(.data)[@backingInt(i)].pl_node.payload_index);
+}
+
+fn specs(env: *eval.Env, x: *const Vir, key: Inst.Index, list: Vir.List(Inst.Attr), out: *std.ArrayList(Sema.VpiAttr), arena: Allocator) Allocator.Error!void {
+    for (x.list(Inst.Attr, list)) |a| {
+        const b = x.body(a.value);
+        var value: ?eval.Const = if (b.len == 0) .{ .int = 1 } else try env.ref(b[b.len - 1].toRef());
+        if (value) |v| if (v == .str) {
+            value = .{ .str = try arena.dupe(u8, v.str) };
+        };
+        try out.append(arena, .{ .key = key, .value = value });
+    }
 }
 
 /// Records the user call `device.systf` just gained (its row is the last),

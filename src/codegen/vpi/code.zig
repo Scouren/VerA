@@ -1397,12 +1397,17 @@ pub const W = struct {
 /// IEEE 1364-2005 §26.6.42's decorated elements (old `attribute.supports`):
 /// vpi_iterate(vpiAttribute) is a relationship of theirs, empty when none.
 fn decorated(w: *const W, o: Obj) bool {
-    const r = @backingInt(o);
-    return switch (w.b.rows.items(.vtype)[r]) {
-        user.vpiModule, user.vpiPort, user.vpiNet, user.vpiIntegerVar, user.vpiRealVar, user.vpiTimeVar, user.vpiRegArray, user.vpiNetArray => true,
-        // A memory word (an element of an array) is not one.
-        user.vpiReg => !w.parent_of.contains(o),
-        user.vpiAlways, user.vpiInitial, user.vpiAssignStmt, user.vpiAssignment, user.vpiBegin, user.vpiCase, user.vpiContAssign, user.vpiDeassign, user.vpiDelayControl, user.vpiDisable, user.vpiEventControl, user.vpiEventStmt, user.vpiFor, user.vpiForce, user.vpiForever, user.vpiFork, user.vpiIf, user.vpiIfElse, user.vpiNamedBegin, user.vpiNamedFork, user.vpiNullStmt, user.vpiRelease, user.vpiRepeat, user.vpiRepeatControl, user.vpiWait, user.vpiWhile, user.vpiTaskCall, user.vpiSysTaskCall, user.vpiOperation, user.vpiFuncCall, user.vpiSysFuncCall, user.vpiTask, user.vpiFunction, user.vpiNamedEvent, user.vpiNamedEventArray, user.vpiGate, user.vpiSwitch, user.vpiUdp, user.vpiPrimTerm, user.vpiModPath, user.vpiPathTerm, user.vpiTchk, user.vpiTchkTerm, user.vpiParamAssign, user.vpiTableEntry => true,
+    const vtype = w.b.rows.items(.vtype)[@backingInt(o)];
+    // A memory word (an element of an array) is not one.
+    if (vtype == user.vpiReg) return !w.parent_of.contains(o);
+    return decoratedType(vtype);
+}
+
+/// `decorated` by type alone (a reg counted as one).
+pub fn decoratedType(vtype: u16) bool {
+    return switch (vtype) {
+        user.vpiModule, user.vpiPort, user.vpiNet, user.vpiReg, user.vpiIntegerVar, user.vpiRealVar, user.vpiTimeVar, user.vpiRegArray, user.vpiNetArray => true,
+        user.vpiAnalog, user.vpiContrib, user.vpiAccessFunc, user.vpiAlways, user.vpiInitial, user.vpiAssignStmt, user.vpiAssignment, user.vpiBegin, user.vpiCase, user.vpiContAssign, user.vpiDeassign, user.vpiDelayControl, user.vpiDisable, user.vpiEventControl, user.vpiEventStmt, user.vpiFor, user.vpiForce, user.vpiForever, user.vpiFork, user.vpiIf, user.vpiIfElse, user.vpiNamedBegin, user.vpiNamedFork, user.vpiNullStmt, user.vpiRelease, user.vpiRepeat, user.vpiRepeatControl, user.vpiWait, user.vpiWhile, user.vpiTaskCall, user.vpiSysTaskCall, user.vpiOperation, user.vpiFuncCall, user.vpiSysFuncCall, user.vpiTask, user.vpiFunction, user.vpiNamedEvent, user.vpiNamedEventArray, user.vpiGate, user.vpiSwitch, user.vpiUdp, user.vpiPrimTerm, user.vpiModPath, user.vpiPathTerm, user.vpiTchk, user.vpiTchkTerm, user.vpiParamAssign, user.vpiTableEntry => true,
         else => false, // else: helper objects, selects and constants are no decorated element
     };
 }
@@ -1514,7 +1519,7 @@ fn constIndex(x: *const Vir, r: Inst.Ref) ?i64 {
 }
 
 /// Annex G vpiOpType of an operator instruction.
-fn opType(tg: Inst.Tag) c_int {
+pub fn opType(tg: Inst.Tag) c_int {
     return switch (tg) {
         .pos => user.vpiPlusOp,
         .neg => user.vpiMinusOp,

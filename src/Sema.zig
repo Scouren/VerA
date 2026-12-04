@@ -289,6 +289,9 @@ pub const VpiUnit = struct {
     /// Parallel to `decls`.
     binds: []const Bind,
     vec_rows: []const Air.Device.Node.Index,
+    /// §2.9 the unit's attribute specs folded in its scope, each with the
+    /// item it decorates, in source order (`Sema/vpi.zig` `unitAttrs`).
+    attrs: []const VpiAttr = &.{},
 
     /// What declaration `first` binds to, or null.
     pub fn bindOf(u: *const VpiUnit, first: Inst.Index) ?Bind {
@@ -300,6 +303,11 @@ pub const VpiUnit = struct {
         return u.binds[at];
     }
 };
+
+/// §2.9 one attribute spec of item `key` (a module's declaration, an
+/// instance, a declaration, a process or statement block): its value
+/// folded, null when it does not fold. A spec with no value is 1.
+pub const VpiAttr = struct { key: Inst.Index, value: ?@import("Sema/eval.zig").Const };
 
 /// §12 one user system task or function call: the instance that calls it,
 /// its `call_sys` instruction, and whether it is a task enable.

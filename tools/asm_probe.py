@@ -10,6 +10,7 @@ this on it. An `expect:` line is `// expect: <function> <metric><op><N>`:
     vector     instructions with a packed `ymm` operand
     branches   conditional jumps (`j<cc>`; a `jmp` is not one)
     calls      `call` instructions (a helper that did not fold, a libcall)
+    fadd       `vaddsd`, `vaddpd`, `vsubsd`, `vsubpd` (an add `.strict` kept)
 
 `<function>` is the label's tail: `fill_f64` matches `.Lcodegen_probe.fill_f64`,
 `limit_kernels.zFetlimClamp` the ladder that file keeps out of line. A function
@@ -19,7 +20,7 @@ import operator
 import re
 import sys
 
-EXPECT = re.compile(r"//\s*expect:\s*(\S+)\s+(vector|branches|calls)(>=|==|<=)(\d+)")
+EXPECT = re.compile(r"//\s*expect:\s*(\S+)\s+(vector|branches|calls|fadd)(>=|==|<=)(\d+)")
 LABEL = re.compile(r"^(?:\.L)?([A-Za-z_][\w.$]*):")
 OPS = {">=": operator.ge, "==": operator.eq, "<=": operator.le}
 
@@ -43,6 +44,8 @@ def metric(body, name):
         return sum("ymm" in i for i in body)
     if name == "calls":
         return sum(bool(re.match(r"call[a-z]*\s", i)) for i in body)
+    if name == "fadd":
+        return sum(bool(re.match(r"v(add|sub)[sp]d\s", i)) for i in body)
     return sum(bool(re.match(r"j(?!mp)[a-z]+\s", i)) for i in body)
 
 
@@ -64,7 +67,7 @@ def judge(source, asm):
 
 
 def selftest():
-    asm = ".Lp.f:\n\tvaddpd\tymm0, ymm1, ymm2\n\tjne\t.LBB0_1\n\tjmp\tg\n\tcall\texp\n\tcallq\tlog\n.Lfunc_end0:\n"
+    asm = ".Lp.f:\n\tvaddpd\tymm0, ymm1, ymm2\n\tvaddpd\txmm0, xmm1, xmm2\n\tjne\t.LBB0_1\n\tjmp\tg\n\tcall\texp\n\tcallq\tlog\n.Lfunc_end0:\n"
     cases = [
         ("// expect: f branches==0", False),
         ("// expect: f branches==1", True),
@@ -72,6 +75,8 @@ def selftest():
         ("// expect: f vector>=2", False),
         ("// expect: f calls<=1", False),
         ("// expect: f calls==2", True),
+        ("// expect: f fadd<=1", False),
+        ("// expect: f fadd==2", True),
         ("// expect: missing branches==0", False),
         ("no expectation", False),
     ]

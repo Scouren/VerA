@@ -1,0 +1,11 @@
+// The constant add of `tests/codegen_probe_device.zig`'s `probe_addc_eval`
+// (research/plan/codegen-perf.md CP5): one unknown, a value whose lane is
+// not a constant (`2x`, possibly −0) plus a constant, inside a product so
+// the sum does not feed the +0 accumulator directly: `addC` writes it
+// without the lane add `.strict` keeps.
+`include "disciplines.vams"
+module bench_addc(a);
+  inout a;
+  electrical a;
+  analog I(a) <+ (V(a) * V(a) + 1.0) * V(a);
+endmodule

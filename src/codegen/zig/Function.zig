@@ -1163,6 +1163,69 @@ fn elemText(f: *Function, elem: InternPool.Index, slot: u32) TypeText {
     return .{ .int = isInt(f.dg.ip, elem), .mask = f.dg.live.mask(slot), .str = strings.isStrType(elem) };
 }
 
+/// `a + k`, `a - k`, `k·a` (and `k + b`, `k - b`, `k·b`) with `k` free of
+/// lanes, as the old device spells them (`render_op.zig` `arithOpen`):
+/// `addC` and `scale` skip the zero-lane add and multiply `.strict` will
+/// not fold. The value is the same IEEE operation with its operands
+/// swapped; `addC` copies the lanes where `add` adds `+0.0`. Taken when
+/// the other side carries lanes (the residue), or when `k` is a literal or
+/// a card parameter (shorter text, no `S.con`); two lane-free values that
+/// would need `.val()` stay `add`/`mul`, which have no lanes to skip.
+/// False, and nothing written, when not taken, or when writing `b` first
+/// would move a sunk `a` that can stop the process after it.
+fn genOneSided(f: *Function, tag: Inst.Tag, a: Ref, b: Ref) Error!bool {
+    assert(tag == .fadd or tag == .fsub or tag == .fmul);
+    const live = f.dg.live;
+    const free_a = live.maskOf(a).isZero();
+    const free_b = live.maskOf(b).isZero();
+    if (free_b and (!free_a or f.isLiteral(b))) {
+        try f.print("(", .{});
+        try f.real(a);
+        try f.print(").{s}(", .{if (tag == .fmul) "scale" else "addC"});
+        try f.constOf(b, tag == .fsub);
+        try f.print(")", .{});
+        return true;
+    }
+    if (!free_a or !(!free_b or f.isLiteral(a))) return false;
+    if (f.isSunk(a)) |i| if (!quiet(f.dg.air.instructions.items(.tag)[@backingInt(i)])) return false;
+    try f.print("(", .{});
+    try f.real(b);
+    try f.print("){s}.{s}(", .{ if (tag == .fsub) ".neg()" else "", if (tag == .fmul) "scale" else "addC" });
+    try f.constOf(a, false);
+    try f.print(")", .{});
+    return true;
+}
+
+/// Whether `constOf` writes `ref` without `.val()`: a constant, or a sunk
+/// card parameter.
+fn isLiteral(f: *const Function, ref: Ref) bool {
+    const i = f.isSunk(ref) orelse return ref.toInterned() != null;
+    return f.dg.air.instructions.items(.tag)[@backingInt(i)] == .arg;
+}
+
+/// Lane-free real operand `ref` as an `f64` expression, negated when
+/// `neg`: a constant as its literal (negated in the literal), a card
+/// parameter as `model.<name>`, anything else as `(<value>).val()`
+/// (`render_op.zig` `writeConst`, `writeNegConst`).
+fn constOf(f: *Function, ref: Ref, neg: bool) Error!void {
+    assert(f.dg.live.maskOf(ref).isZero());
+    const sign: f64 = if (neg) -1.0 else 1.0;
+    if (ref.toInterned()) |ii| return switch (f.dg.ip.indexToKey(ii)) {
+        .float => |x| f.print("{f}", .{Real{ .x = sign * x }}),
+        .int => |n| f.print("{f}", .{Real{ .x = sign * @as(f64, @floatFromInt(n.storage.small)) }}),
+        .str => |t| f.print("{f}", .{Real{ .x = sign * @as(f64, @floatFromInt(strings.strToInt(f.dg.ip.stringToSlice(t)))) }}),
+        else => f.dg.fail("a real operand that is not a number", .{}), // else: Verify types every real operand
+    };
+    const i = ref.toIndex().?;
+    if (f.isSunk(ref) != null and f.dg.air.instructions.items(.tag)[@backingInt(i)] == .arg) {
+        f.uses.model = true;
+        return f.print("{s}model.{f}", .{ if (neg) "-" else "", Ident{ .name = f.dg.paramName(f.dg.air.instructions.items(.data)[@backingInt(i)].ty_index.index) } });
+    }
+    try f.print("{s}", .{if (neg) "-((" else "("});
+    try f.real(ref);
+    try f.print(").val(){s}", .{if (neg) ")" else ""});
+}
+
 /// Writes a value instruction's expression.
 fn genValue(f: *Function, inst: Inst.Index, tag: Inst.Tag, data: Inst.Data) Error!void {
     const i = @backingInt(inst);
@@ -1182,6 +1245,7 @@ fn genValue(f: *Function, inst: Inst.Index, tag: Inst.Tag, data: Inst.Data) Erro
         .load => return f.print("{f}", .{f.slotName(data.un_op.toIndex().?)}),
         // §4.2.4 real arithmetic over the family's methods.
         .fadd, .fsub, .fmul, .fdiv => {
+            if (tag != .fdiv and try f.genOneSided(tag, data.bin_op.lhs, data.bin_op.rhs)) return;
             try f.print("(", .{});
             try f.real(data.bin_op.lhs);
             try f.print(").{s}(", .{switch (tag) {

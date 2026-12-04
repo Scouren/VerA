@@ -1,0 +1,82 @@
+//! User system tasks and functions: §12.32 vpi_register_systf and its analog twin, §12.18 vpi_get_systf_info, §27.31 vpi_put_userdata and vpi_get_userdata.
+//! Stub until card V4, V8, V9d (research/plan/vpi.md): every export returns its
+//! failure value after a NOTBUILT error (`status.notBuilt`).
+//! Cites: VAMS-2023 §12.18, §12.32; IEEE 1364-2005 §27.31, §27.36.
+//!
+//! Contents:
+//! - `pub const Registry` (`empty`)
+//! - `pub fn live(index: u32, gen: u32) bool`
+//! - `pub fn reset() void`
+//! - `pub fn vpi_register_systf`
+//! - `pub fn vpi_get_systf_info`
+//! - `pub fn vpi_put_userdata`
+//! - `pub fn vpi_get_userdata`
+//! - `pub fn vpi_register_analog_systf`
+//! - `pub fn vpi_get_analog_systf_info`
+
+const std = @import("std");
+const abi = @import("abi.zig");
+const status = @import("status.zig");
+const session = @import("session.zig");
+const Handles = @import("Handles.zig");
+
+/// The session's registry (`session.s`); filled by its card.
+pub const Registry = struct {
+    pub const empty: Registry = .{};
+};
+
+/// Whether row `index` at generation `gen` is a live handle of this kind
+/// (`Handles.vpi_compare_objects`, `vpi_free_object`). None before the card.
+pub fn live(index: u32, gen: u32) bool {
+    _ = index;
+    _ = gen;
+    return false;
+}
+
+/// `session.close`: frees this file's state and every handle it issued.
+pub fn reset() void {
+    session.s.systfs = .empty;
+}
+
+/// Stub: NOTBUILT.
+pub export fn vpi_register_systf(systf_data_p: ?*const abi.SystfData) abi.vpiHandle {
+    _ = systf_data_p;
+    status.notBuilt("vpi_register_systf");
+    return null;
+}
+
+/// Stub: NOTBUILT.
+pub export fn vpi_get_systf_info(obj: abi.vpiHandle, systf_data_p: ?*abi.SystfData) void {
+    _ = obj;
+    _ = systf_data_p;
+    status.notBuilt("vpi_get_systf_info");
+}
+
+/// Stub: NOTBUILT.
+pub export fn vpi_put_userdata(obj: abi.vpiHandle, data: ?*anyopaque) c_int {
+    _ = obj;
+    _ = data;
+    status.notBuilt("vpi_put_userdata");
+    return 0;
+}
+
+/// Stub: NOTBUILT.
+pub export fn vpi_get_userdata(obj: abi.vpiHandle) ?*anyopaque {
+    _ = obj;
+    status.notBuilt("vpi_get_userdata");
+    return null;
+}
+
+/// Stub: NOTBUILT.
+pub export fn vpi_register_analog_systf(systf_data_p: ?*const abi.AnalogSystfData) abi.vpiHandle {
+    _ = systf_data_p;
+    status.notBuilt("vpi_register_analog_systf");
+    return null;
+}
+
+/// Stub: NOTBUILT.
+pub export fn vpi_get_analog_systf_info(obj: abi.vpiHandle, systf_data_p: ?*abi.AnalogSystfData) void {
+    _ = obj;
+    _ = systf_data_p;
+    status.notBuilt("vpi_get_analog_systf_info");
+}

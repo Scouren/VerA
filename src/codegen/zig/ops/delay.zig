@@ -13,6 +13,7 @@
 //! - `pub fn plan(dg: *const DeclGen, args: []const Air.Inst.Ref) Delay`
 //! - `pub fn fields(dg: *DeclGen, k: usize, d: Delay, out: *std.ArrayList(ops.Field)) DeclGen.Error!void`
 //! - `pub fn dynamic(dg: *const DeclGen, ref: Air.Inst.Ref) bool`
+//! - `pub fn genDelays(dg: *DeclGen, w: *std.Io.Writer) DeclGen.Error!void`
 //! - `pub fn genRing`, `pub fn genEval`, `pub fn genAccept`, `pub fn genState`, `pub fn genCommit`, `pub fn genRevertPre`, `pub fn genRevertPost`
 
 const std = @import("std");
@@ -22,6 +23,7 @@ const DeclGen = @import("../DeclGen.zig");
 const Function = @import("../Function.zig");
 const Liveness = @import("../Liveness.zig");
 const ops = @import("../ops.zig");
+const events = @import("events.zig");
 const Ref = Air.Inst.Ref;
 const Error = DeclGen.Error;
 
@@ -121,6 +123,36 @@ pub fn genAccept(dg: *DeclGen, w: *std.Io.Writer, k: usize, d: Delay) Error!void
     try dg.print(w, "    {{\n        const zad_td = ", .{});
     try stepTd(dg, w, k, d);
     try dg.print(w, ";\n        if (zad_td > 0.0) inst.bound_step = @min(inst.bound_step, zad_td);\n    }}\n", .{});
+}
+
+/// `delays`: each site's §4.5.7 transport delay over `Model` alone, td
+/// clamped by a maxdelay that is one too (§4.5.7 "maxdelay will be used as
+/// a substitute for td"), in site order; the host echoes a breakpoint at
+/// t + td and bounds its step under the shortest. A site whose td moves
+/// with the solve is left out (the old `breakpoints.zig` `emitDelays`).
+pub fn genDelays(dg: *DeclGen, w: *std.Io.Writer) Error!void {
+    var body: std.Io.Writer.Allocating = .init(dg.arena);
+    var model = false;
+    var n: u32 = 0;
+    for (dg.op_sites) |s| {
+        if (s.kind != .absdelay) continue;
+        const args = ops.siteArgs(dg, s.call);
+        assert(args.len >= 2);
+        // A site's reads of `model` count only when its td renders.
+        var reads = false;
+        var td: std.Io.Writer.Allocating = .init(dg.arena);
+        if (!try events.overModel(dg, &td.writer, args[1], &reads)) continue;
+        var maxd: std.Io.Writer.Allocating = .init(dg.arena);
+        var maxd_reads = false;
+        const clamped = s.delay.maxd and try events.overModel(dg, &maxd.writer, args[2], &maxd_reads);
+        model = model or reads or (clamped and maxd_reads);
+        try dg.print(&body.writer, "{s} ", .{if (n == 0) "" else ","});
+        if (clamped) try dg.print(&body.writer, "@min({s}, {s})", .{ td.written(), maxd.written() }) else try dg.print(&body.writer, "{s}", .{td.written()});
+        n += 1;
+    }
+    assert(n <= dg.op_sites.len);
+    if (n == 0) return;
+    try dg.print(w, "\n/// §4.5.7 the transport delay of each absdelay site over `Model`: the host\n/// lands a breakpoint at t + td and bounds its step under the shortest.\npub fn delays({s}: *const Model) [{d}]f64 {{\n    return .{{{s} }};\n}}\n", .{ if (model) "model" else "_", n, body.written() });
 }
 
 /// Site `k`'s `State` fields: the two samples a rejected push may have

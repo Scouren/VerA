@@ -38,15 +38,10 @@ q_site_pattern new-only P13b: declared only with a charge site (switch.md Q6)
 acStim new-only P13b: read one such fixture's old device and say why it declares none
 ac_gens new-only P13b: read one such fixture's old device and say why it declares none
 noise_tables new-only P13b: read one such fixture's old device and say why it declares none
-derive old-only P13b: behaviour, the SPICE primitives' model derivation a host calls (128 fixtures, spice/)
-derive new-only P13b: read and rule: the new side derives on ranged parameters where the old does not (7)
-checkShape old-only P13b: behaviour, a card that moves a shape parameter is accepted
-checkCard old-only P13b: behaviour, a card the old device refuses is accepted
-delays old-only P13b: behaviour, the absdelay delays a host bounds its step by
-setupInstance old-only P13c: per-instance setup hoisting (switch.md Q4)
-mutable_eval old-only P13b: behaviour, a host may replay an eval that writes Instance
-opVars old-only P13b: behaviour, the §3.4.4 output variables a host reports
-op_vars old-only P13b: behaviour, the §3.4.4 output variables a host reports
+derive old-only ruling: the old derive re-writes each folded localparam and child instance parameter (§3.4.5, not on the card) to the constant its Model default already holds; the new device has nothing to derive there (primitive_diode: x1.area = 1.0 on both sides)
+derive new-only ruling: §3.4.1 the new Model keeps a ranged integer parameter in the i64 carrier and derive takes its low 32 bits, where the old narrows the field by the range (u8); and it derives a `$simparam` fallback default (simparam_minr_hicum_l2_default) the old folds into Model. Equal values after derive, which the contract calls first
+setupInstance old-only ruling: it drops the old vera_timepoint cache, which the new device does not keep (as mutable_eval)
+mutable_eval old-only ruling: the new device recomputes a vera_timepoint statement every evaluation (§2.9: it reads the time, the card and held history, E0531, none of which an iteration moves), so eval writes no Instance; the old cache is speed (F9)
 ac_dyn_slots old-only diag-text D4
 acDyn old-only diag-text D4
 u_nodeset old-only diag-text D2
@@ -64,7 +59,6 @@ state_class new-only digital DG-D
 noisePsd new-only keep: declared by the new device on ac_stim fixtures where the old declares none (10)
 noise_gens new-only keep: as noisePsd
 systf_calls new-only keep: §12.32 the systf table a host binds; the old device declares none (3)
-nextBreakpoint new-only P13b: read and rule (event_timer_enable)
 *__sec old-only P13b: a §4.5.11/§4.5.12 filter's cascade coefficients a small-signal host reads (per-module names)
 # One fixture's value difference (`<fixture> <name> value <card>`): a deriv_reads or
 # jac_pattern where the old side declares a lane the new does not (new ⊇ old passes by itself).

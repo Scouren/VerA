@@ -22,6 +22,7 @@
 //! - `pub fn genValue(f: *Function, k: usize, kind: Kind, args: []const Air.Inst.Ref) DeclGen.Error!void`
 //! - `pub fn genAccept(dg: *DeclGen, w: *std.Io.Writer, k: usize, kind: Kind, flag: bool) DeclGen.Error!void`
 //! - `pub fn genBreakpoints(dg: *DeclGen, w: *std.Io.Writer) DeclGen.Error!void`
+//! - `pub fn overModel(dg: *const DeclGen, w: *std.Io.Writer, ref: Air.Inst.Ref, model: *bool) DeclGen.Error!bool`
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -282,7 +283,7 @@ fn unassigned(dg: *const DeclGen, ref: Ref) bool {
 /// Writes `ref` as an `f64` over `model` alone (a constant, a parameter,
 /// and arithmetic over them), setting `model.*` when it reads one; false
 /// (nothing usable written) when it reads anything else.
-fn overModel(dg: *const DeclGen, w: *std.Io.Writer, ref: Ref, model: *bool) Error!bool {
+pub fn overModel(dg: *const DeclGen, w: *std.Io.Writer, ref: Ref, model: *bool) Error!bool {
     return overModelDepth(dg, w, ref, model, 0);
 }
 

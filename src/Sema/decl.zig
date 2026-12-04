@@ -127,6 +127,7 @@ pub fn run(s: *Sema) Allocator.Error![]const Air.Inst.Index {
     for (std.enums.values(discrete.Kind)) |k| for (s.units.items) |*u| try discrete.declare(s, u, k);
     try param.mfactorAlias(s, &s.units.items[0]);
     for (s.units.items[1..]) |*u| try @import("derive.zig").child(s, u);
+    try @import("mfactor.zig").cardChecks(s);
     for (s.units.items) |*u| try @import("branch.zig").declare(s, u);
     for (s.units.items) |*u| try held.mark(s, u);
     for (s.units.items) |*u| try @import("attr.zig").check(s, u);
@@ -156,6 +157,13 @@ pub fn run(s: *Sema) Allocator.Error![]const Air.Inst.Index {
     try net.tolerances(s);
     try net.nodesets(s);
     try @import("attr.zig").declMeta(s);
+    // §3.4 the card rows an elaboration-time value read (`Zcu.shape_params`,
+    // every reader filed by now); a localparam that reads no row cannot move.
+    const rows = s.device.params.slice();
+    for (rows.items(.name), rows.items(.local), rows.items(.derive), 0..) |n, local, der, k| {
+        if (local and der == .none) continue;
+        if (zcu.shape_params.contains(n)) try s.device.shapes.append(s.gpa, @fromBackingInt(@intCast(k)));
+    }
     assert(zcu.instances.len >= s.units.items.len);
     return finish(s, main.insts.items);
 }

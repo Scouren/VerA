@@ -26,9 +26,9 @@
 //! §5.6.7, §5.10, §9.4, §9.17.3.
 //!
 //! Contents:
-//! - fields `nodes`, `num_ports`, `branches`, `params`, `ranges`, `contributions`, `charge_sites`, `arrays`, `held`, `limit_slots`, `limit_sites`, `limit_seed`, `flows`, `table_samples`, `shares`, `noise`, `kernel`, `systf`, `displays`, `name`, `str_caps`
+//! - fields `nodes`, `num_ports`, `branches`, `params`, `ranges`, `shapes`, `card_checks`, `output_vars`, `contributions`, `charge_sites`, `arrays`, `held`, `limit_slots`, `limit_sites`, `limit_seed`, `flows`, `table_samples`, `shares`, `noise`, `kernel`, `systf`, `displays`, `name`, `str_caps`
 //! - `pub const Instance`, `pub const Node` (`Index`, `Kind`), `pub const Branch` (`Index`), `pub const Param` (`Index`, `Type`), `pub const Range`
-//! - `pub const Access`, `pub const Contribution` (`Index`, `Kind`), `pub const Share`, `pub const ChargeSite`, `pub const Nodeset`, `pub const Alias`, `pub const DeclMeta` (`Kind`), `pub const Array`, `pub const Held`, `pub const Flow` (`Kind`), `pub const LimitSlot`, `pub const LimitSite` (`Alg`, `Emit`), `pub const SeedStep`, `pub const Noise` (`Kind`), `pub const Kernel`, `pub const Display`
+//! - `pub const Access`, `pub const Contribution` (`Index`, `Kind`), `pub const Share`, `pub const ChargeSite`, `pub const Nodeset`, `pub const Alias`, `pub const DeclMeta` (`Kind`), `pub const CardCheck` (`Kind`), `pub const OutputVar`, `pub const Array`, `pub const Held`, `pub const Flow` (`Kind`), `pub const LimitSlot`, `pub const LimitSite` (`Alg`, `Emit`), `pub const SeedStep`, `pub const Noise` (`Kind`), `pub const Kernel`, `pub const Display`
 //! - `pub const rows_max: u32`, `pub const str_row: u64`, `pub const str_row_max: u64`
 //! - `pub fn deinit(d: *Device, gpa: Allocator) void`
 //! - `pub fn paramRanges(d: *const Device, p: Param.Index) []const Range`
@@ -55,6 +55,16 @@ branches: std.MultiArrayList(Branch) = .empty,
 params: std.MultiArrayList(Param) = .empty,
 /// §3.4.2 every parameter's value ranges, a run per parameter.
 ranges: std.ArrayList(Range) = .empty,
+/// §3.4 the root parameters an elaboration-time value read (a generate
+/// scheme, an array bound: `Zcu.shape_params`), in card order: the device
+/// is laid out for their defaults, so a card that moves one is refused
+/// (codegen's `checkShape`).
+shapes: std.ArrayList(Param.Index) = .empty,
+/// §9.18 Table 9-29 each system parameter value a card can move out of
+/// its domain: an instance's specified `$angle`, `$hflip`, `$mfactor` or
+/// `$vflip` that reads a parameter (its instructions in the prologue),
+/// then the root's alias of one (its `arg`), for codegen's `checkCard`.
+card_checks: std.MultiArrayList(CardCheck) = .empty,
 /// §5.6 one row per (access, branch) target, in first-contribution order.
 contributions: std.MultiArrayList(Contribution) = .empty,
 /// §5.4.1 each instance's own share of a contribution row several
@@ -105,6 +115,10 @@ uninit: std.ArrayList(Air.Inst.Index) = .empty,
 /// §2.9.2 `desc`/`units` of the root module's own declarations: its
 /// parameters, variables, ports, then nets (the old `collectDeclMeta`).
 decl_meta: std.MultiArrayList(DeclMeta) = .empty,
+/// §3.2.1 the output variables: each scalar module variable with a `desc`
+/// or `units` (a `decl_meta` variable row), and its slot, whose value at the
+/// end of the body a host reports (codegen's `opVars`).
+output_vars: std.MultiArrayList(OutputVar) = .empty,
 /// §5.10.3.3 the timers whose start or period something assigns after the
 /// event was judged.
 timers: std.ArrayList(Timer) = .empty,
@@ -255,6 +269,20 @@ pub const DeclMeta = struct {
     units: String,
 
     pub const Kind = enum(u8) { parameter, variable, net };
+};
+
+/// §3.2.1 one `output_vars` row: the variable's name and its `alloc`.
+pub const OutputVar = struct { name: String, slot: Air.Inst.Index };
+
+/// §9.18 one `card_checks` row: the name a refusal gives (`<path>.$<kind>`
+/// or the alias), the kind whose domain judges it, and its value (real).
+pub const CardCheck = struct {
+    name: String,
+    kind: Kind,
+    value: Air.Inst.Ref,
+
+    /// Table 9-29's constrained kinds.
+    pub const Kind = enum(u8) { angle, hflip, mfactor, vflip };
 };
 
 /// §3.2.2 one declared array: `count` consecutive `alloc`s from `slot`, its
@@ -420,6 +448,8 @@ comptime {
     assert(@sizeOf(Nodeset) == 16);
     assert(@sizeOf(Alias) == 8);
     assert(@sizeOf(DeclMeta) == 16);
+    assert(@sizeOf(CardCheck) == 12);
+    assert(@sizeOf(OutputVar) == 8);
 }
 
 /// Frees every table.
@@ -428,6 +458,8 @@ pub fn deinit(d: *Device, gpa: Allocator) void {
     d.branches.deinit(gpa);
     d.params.deinit(gpa);
     d.ranges.deinit(gpa);
+    d.shapes.deinit(gpa);
+    d.card_checks.deinit(gpa);
     d.contributions.deinit(gpa);
     d.shares.deinit(gpa);
     d.charge_sites.deinit(gpa);
@@ -444,6 +476,7 @@ pub fn deinit(d: *Device, gpa: Allocator) void {
     d.displays.deinit(gpa);
     d.nodesets.deinit(gpa);
     d.decl_meta.deinit(gpa);
+    d.output_vars.deinit(gpa);
     d.aliases.deinit(gpa);
     d.decl_attrs.deinit(gpa);
     d.timepoints.deinit(gpa);

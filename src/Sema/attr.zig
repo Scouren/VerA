@@ -48,7 +48,8 @@ pub fn check(s: *Sema, unit: *Unit) Allocator.Error!void {
 
 /// §2.9.2 the root module's `desc` and `units` into `Device.decl_meta`
 /// (the old `collectDeclMeta`): its parameters, variables, ports, then nets,
-/// one row per name whose declarations carry either; the last spec in the
+/// one row per name whose declarations carry either, and each scalar
+/// variable's slot into `Device.output_vars`; the last spec in the
 /// source wins (§2.9), a net has no `units`, and a named block's locals are
 /// not the module's (§3.2.1, §3.4.3).
 pub fn declMeta(s: *Sema) Allocator.Error!void {
@@ -79,7 +80,11 @@ pub fn declMeta(s: *Sema) Allocator.Error!void {
         const d = try metaString(s, unit, desc);
         const u = if (o.kind == .net) .empty else try metaString(s, unit, units);
         if (d == .empty and u == .empty) continue;
-        try s.device.decl_meta.append(s.gpa, .{ .kind = o.kind, .name = try ip.getString(s.gpa, name), .desc = d, .units = u });
+        const interned = try ip.getString(s.gpa, name);
+        try s.device.decl_meta.append(s.gpa, .{ .kind = o.kind, .name = interned, .desc = d, .units = u });
+        // §3.2.1 an output variable: a scalar the host reports (`opVars`).
+        if (o.kind == .variable) if (unit.binds.get(decl.canonical(vir, i))) |b| if (b == .slot)
+            try s.device.output_vars.append(s.gpa, .{ .name = interned, .slot = b.slot.alloc });
     };
 }
 

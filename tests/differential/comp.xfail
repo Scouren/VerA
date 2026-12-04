@@ -1063,34 +1063,17 @@ verilog-ams/ch11_vpi/analog_system_task_registration.va rw-codegen (run): stderr
 verilog-ams/ch11_vpi/behaviour_objects.c rw-vpi (run): exit status old 0, new 1
 verilog-ams/ch11_vpi/c_vpi_get_not_va.va rw-lower (analog lowering) message: stderr: line 1: old `error[E0512]: unknown function: `vpi_get``, new `error[E0512]: unknown function: `vpi_get` is not lowered by Sema yet`
 verilog-ams/ch11_vpi/c_vpi_register_cb_not_va.va rw-lower (analog lowering) message: stderr: line 1: old `error[E0512]: unknown function: `vpi_register_cb``, new `error[E0512]: unknown function: `vpi_register_cb` is not lowered by Sema yet`
-verilog-ams/ch11_vpi/callback_systf_refusals.c rw-vpi (run): stdout: line 1: old `p02: p04_04_callback_systf_refusals checks=83`, new ``
-verilog-ams/ch11_vpi/cb_action_sim_control.c rw-vpi (run): exit status old 0, new 1
-verilog-ams/ch11_vpi/cb_remove_and_info.c rw-vpi (run): exit status old 0, new 1
-verilog-ams/ch11_vpi/cb_time_regions.c rw-vpi (run): exit status old 0, new 1
-verilog-ams/ch11_vpi/cb_value_change.c rw-vpi (run): exit status old 0, new 1
 verilog-ams/ch11_vpi/empty_analog_port_relation.c not built: backend vpi (analog designs)
-verilog-ams/ch11_vpi/force_release.c rw-vpi (run): exit status old 0, new 1
-verilog-ams/ch11_vpi/get_time_scaling.c rw-vpi (run): exit status old 0, new 1
-verilog-ams/ch11_vpi/get_value_formats.c rw-vpi (run): exit status old 0, new 1
-verilog-ams/ch11_vpi/get_value_unknown.c rw-vpi (run): exit status old 0, new 1
 verilog-ams/ch11_vpi/indexed_analog_net_bit.c not built: backend vpi (analog designs)
-verilog-ams/ch11_vpi/instance_scopes.c rw-vpi (run): exit status old 0, new 1
 verilog-ams/ch11_vpi/instance_source_line.c not built: backend vpi (analog designs)
-verilog-ams/ch11_vpi/object_refusals.c rw-vpi (run): exit status old 0, new 1
-verilog-ams/ch11_vpi/object_traversal.c rw-vpi (run): exit status old 0, new 1
 verilog-ams/ch11_vpi/parameter_object.va rw-lower (analog lowering): stderr: line 13: old ``, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,n) — compiles with @setFloatMode(.strict)`
 verilog-ams/ch11_vpi/parameters_variables.va rw-zero (air passes) location: stderr: line 18: old `   |     - an expression of parameter `gain` is not provably finite`, new `   |     - a computed expression is not provably finite`
 verilog-ams/ch11_vpi/primitives.c rw-vpi (run): exit status old 0, new 1
-verilog-ams/ch11_vpi/printf_mcd.c rw-vpi (run): exit status old 0, new 1
 verilog-ams/ch11_vpi/put_delays.c rw-vpi (run): stdout: line 1: old `p05-01: w=2/12/32 y=3/11/33`, new ``
-verilog-ams/ch11_vpi/put_value_delays.c rw-vpi (run): exit status old 0, new 1
 verilog-ams/ch11_vpi/specify_objects.c rw-vpi (run): exit status old 0, new 1
 verilog-ams/ch11_vpi/systf_analog.c not built: backend vpi (analog designs)
 verilog-ams/ch11_vpi/systf_build.c not built: backend vpi (analog designs)
-verilog-ams/ch11_vpi/systf_digital.c rw-vpi (run): exit status old 0, new 1
 verilog-ams/ch11_vpi/systf_domains.c not built: backend vpi (analog designs)
-verilog-ams/ch11_vpi/value_time_refusals.c rw-vpi (run): exit status old 0, new 1
-verilog-ams/ch11_vpi/vlog_info.c rw-vpi (run): exit status old 0, new 1
 verilog-ams/ch12_vpi_routines/ac_freq_and_imaginary.c not built: backend vpi (analog designs)
 verilog-ams/ch12_vpi_routines/accepted_point_sequence.c not built: backend vpi (analog designs)
 verilog-ams/ch12_vpi_routines/analog_systf_resistor_call.va rw-codegen (run): stderr: line 8: old `warning[W0852]: unregistered system function is left to a VPI host: `$resistor` is not a system function this compiler defines, so it is exported in `systf_call`, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — 
@@ -1098,7 +1081,6 @@ verilog-ams/ch12_vpi_routines/analog_systf_sampler_call.va rw-codegen (run): std
 verilog-ams/ch12_vpi_routines/analog_time.c not built: backend vpi (analog designs)
 verilog-ams/ch12_vpi_routines/analog_value_formats.c not built: backend vpi (analog designs)
 verilog-ams/ch12_vpi_routines/assign_cb.c rw-vpi (run): exit status old 0, new 1
-verilog-ams/ch12_vpi_routines/buffers.c rw-vpi (run): exit status old 0, new 1
 verilog-ams/ch12_vpi_routines/calltf_sites.c not built: backend vpi (analog designs)
 verilog-ams/ch12_vpi_routines/cb_fields.c rw-vpi (run): exit status old 0, new 1
 verilog-ams/ch12_vpi_routines/convergence_test_rejection.c not built: backend vpi (analog designs)
@@ -1113,15 +1095,12 @@ verilog-ams/ch12_vpi_routines/function_partials.c not built: backend vpi (analog
 verilog-ams/ch12_vpi_routines/functype.c not built: backend vpi (analog designs)
 verilog-ams/ch12_vpi_routines/get_real_in_calltf.c not built: backend vpi (analog designs)
 verilog-ams/ch12_vpi_routines/intermod_path.c rw-vpi (run): exit status old 0, new 1
-verilog-ams/ch12_vpi_routines/objtype_time.c rw-vpi (run): exit status old 0, new 1
 verilog-ams/ch12_vpi_routines/path_delays.c rw-vpi (run): exit status old 0, new 1
-verilog-ams/ch12_vpi_routines/printf_log.c rw-vpi (run): exit status old 0, new 1
 verilog-ams/ch12_vpi_routines/pulse_limits.c rw-vpi (run): exit status old 0, new 1
 verilog-ams/ch12_vpi_routines/pulse_retain.c rw-vpi (run): exit status old 0, new 1
 verilog-ams/ch12_vpi_routines/ramp_load.va rw-lower (analog lowering): stderr: line 66: old ``, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — V(out,gnd) — compiles with @setFloatMode(.strict)`
 verilog-ams/ch12_vpi_routines/rc_ac.va rw-zero (air passes) location: stderr: line 16: old `   |`, new `    |`
 verilog-ams/ch12_vpi_routines/reactive_branch_flow.c not built: backend vpi (analog designs)
-verilog-ams/ch12_vpi_routines/readwrite_inactive.c rw-vpi (run): exit status old 0, new 1
 verilog-ams/ch12_vpi_routines/registration_roundtrip.c not built: backend vpi (analog designs)
 verilog-ams/ch12_vpi_routines/reject_analog_callback_times.c not built: backend vpi (analog designs)
 verilog-ams/ch12_vpi_routines/reject_stale_callback_handle.c not built: backend vpi (analog designs)
@@ -1132,17 +1111,12 @@ verilog-ams/ch12_vpi_routines/sampler_plugin.c not built: backend vpi (analog de
 verilog-ams/ch12_vpi_routines/sampnhold.va rw-codegen (run): stderr: line 134: old `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 1 — V(out,gnd) — compiles with @setFloatMode(.strict)`, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — V(in,gnd) — 
 verilog-ams/ch12_vpi_routines/seq_udp.c rw-vpi (run): exit status old 0, new 1
 verilog-ams/ch12_vpi_routines/sim_control_reject_step.c not built: backend vpi (analog designs)
-verilog-ams/ch12_vpi_routines/sim_control_reset.c rw-vpi (run): exit status old 0, new 1
-verilog-ams/ch12_vpi_routines/sim_control_reset_every_run_rejected.c rw-vpi (run): stderr: line 1: old `error[E1100]: digital source execution failed: more than 1000 vpiReset requests in one run: an application that resets every run never lets it end`, new `p02: verilog-ams/ch12_vpi_routines/sim_control_reset_every_run_rejected.c:117: cbEndOfCompile registration fail
-verilog-ams/ch12_vpi_routines/sim_control_reset_run.c rw-vpi (run): exit status old 0, new 1
 verilog-ams/ch12_vpi_routines/sim_control_scope.c rw-vpi (run): exit status old 0, new 1
-verilog-ams/ch12_vpi_routines/sim_control_stop.c rw-vpi (run): exit status old 0, new 1
 verilog-ams/ch12_vpi_routines/square_law.va rw-codegen (run): stderr: line 4: old `  x[q] = 1.000000e0`, new `  x[q] = 0.000000e0`
 verilog-ams/ch12_vpi_routines/systf_devices.va rw-codegen (run): stderr: line 36: old `    |         - an expression of parameter `i1.dc` is not provably finite`, new `    |         - a computed expression is not provably finite`
 verilog-ams/ch12_vpi_routines/task_output_jacobian.c not built: backend vpi (analog designs)
 verilog-ams/ch12_vpi_routines/tchk_violation.c rw-vpi (run): exit status old 0, new 1
 verilog-ams/ch12_vpi_routines/time_delta_freq_at_zero.c not built: backend vpi (analog designs)
-verilog-ams/ch12_vpi_routines/time_scaling.c rw-vpi (run): exit status old 0, new 1
 verilog-ams/ch12_vpi_routines/two_libraries_two_instances.c not built: backend vpi (analog designs)
 verilog-ams/ch12_vpi_routines/vpi_routines_not_va_functions.va rw-lower (analog lowering) message: stderr: line 1: old `error[E0512]: unknown function: `vpi_chk_error``, new `error[E0512]: unknown function: `vpi_chk_error` is not lowered by Sema yet`
 verilog-ams/digital/bare_event_trigger_in_analog_rejected.va rw-lower (analog lowering) notes: stderr: line 8: old `   = help: only `@(<event>) -> ev;` is legal`, new `   = help: run `vera --explain E0434` for a detailed explanation`
@@ -1159,43 +1133,20 @@ verilog/17_system_tasks/sformat_excess_argument_warning.v rw-dlower (run) locati
 verilog/17_system_tasks/stop_suspends.v rw-dlower (digital lowering): stderr: line 1: old `$stop at tick 1, verilog/17_system_tasks/stop_suspends.v byte 107`, new `$stop at tick 1, verilog/17_system_tasks/stop_suspends.v byte 797`
 verilog/18_vcd/dumpports_same_file_rejected.v rw-dlower (run): stderr: line 10: old `error: could not compile due to 1 previous error(s)`, new ``
 verilog/pli/analog_attributes.c not built: backend vpi (analog designs)
-verilog/pli/argument_handle_delays_evaluation.c rw-vpi (run): exit status old 0, new 1
-verilog/pli/argument_handle_delays_evaluation.v rw-vpi (run): exit status old 0, new 1
-verilog/pli/array_object_kinds.c rw-vpi (run): exit status old 0, new 1
 verilog/pli/attributes.c rw-vpi (run): exit status old 0, new 1
-verilog/pli/b_G_vpi_user.c rw-vpi (run): stdout: line 1: old `p02: b_G_vpi_user checks=444`, new `xfail G: 3 of Annex G's routines are not provided`
 verilog/pli/behaviour.c rw-vpi (run): exit status old 0, new 1
-verilog/pli/builtin_override.c rw-vpi (run): exit status old 0, new 1
-verilog/pli/builtin_override.v rw-vpi (run): exit status old 0, new 1
 verilog/pli/callback_object_relations.c rw-vpi (run): exit status old 0, new 1
 verilog/pli/callback_registration_and_removal.c rw-vpi (run): stdout: line 1: old `p02: b_27_33_callbacks checks=82`, new `p02_design: t=20 reached`
 verilog/pli/delays.c rw-vpi (run): exit status old 0, new 1
-verilog/pli/end_compile_objects.c rw-vpi (run): exit status old 0, new 1
 verilog/pli/event_array.c rw-vpi (run): exit status old 0, new 1
 verilog/pli/frames.c rw-vpi (run): exit status old 0, new 1
-verilog/pli/mcd.c rw-vpi (run): exit status old 0, new 1
-verilog/pli/module_array.c rw-vpi (run): exit status old 0, new 1
-verilog/pli/objects.c rw-vpi (run): exit status old 0, new 1
 verilog/pli/prim_review.c rw-vpi (run): exit status old 0, new 1
 verilog/pli/primitives.c rw-vpi (run): exit status old 0, new 1
-verilog/pli/protected.c rw-vpi (run): exit status old 0, new 1
-verilog/pli/protected_envelope.c rw-vpi (run): exit status old 0, new 1
 verilog/pli/repeat_control.c rw-vpi (run): exit status old 0, new 1
-verilog/pli/retained_arguments_evaluate_on_each_read.c rw-vpi (run): exit status old 0, new 1
 verilog/pli/specify.c rw-vpi (run): exit status old 0, new 1
-verilog/pli/startup_phase.c rw-vpi (run): exit status old 0, new 1
 verilog/pli/stmt_registration_during_call.c rw-vpi (run): exit status old 0, new 1
 verilog/pli/structure.c rw-vpi (run): exit status old 0, new 1
 verilog/pli/subroutines.c rw-vpi (run): exit status old 0, new 1
-verilog/pli/systf.c rw-vpi (run): stdout: line 1: old `p02: b_26_1_systf checks=45`, new ``
-verilog/pli/task_as_function.c rw-vpi (run): stderr: line 1: old `vpi_host: `$random` is registered as a system task and called as a function (IEEE 1364-2005 §20.3)`, new `p02: verilog/pli/task_as_function.c:41: $random registers as a task`
 verilog/pli/timeformat.c rw-vpi (run): exit status old 0, new 1
 verilog/pli/timing_checks.c rw-vpi (run): exit status old 0, new 1
-verilog/pli/utilities.c rw-vpi (run): exit status old 0, new 1
 verilog/pli/values.c rw-vpi (run): exit status old 0, new 1
-verilog/pli/vpi_event_handles.c rw-vpi (run): exit status old 0, new 1
-verilog/pli/vpi_event_handles.v rw-vpi (run): exit status old 0, new 1
-verilog/pli/vpi_invalid_time_callback.c rw-vpi (run): exit status old 0, new 1
-verilog/pli/vpi_invalid_time_callback.v rw-vpi (run): exit status old 0, new 1
-verilog/pli/vpi_value_formats.c rw-vpi (run): exit status old 0, new 1
-verilog/pli/vpi_value_formats.v rw-vpi (run): exit status old 0, new 1

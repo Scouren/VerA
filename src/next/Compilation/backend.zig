@@ -42,6 +42,7 @@ const Job = Compilation.Job;
 pub fn semaAnalog(comp: *Compilation) !bool {
     const zcu = &comp.zcu;
     zcu.vpi = comp.config.vpi;
+    zcu.int_systfs = comp.config.int_systfs;
     var asked: u32 = 0;
     const a = while (asked <= frontend.requests_max) : (asked += 1) {
         if (try sema.Sema.analyze(zcu)) |a| break a;

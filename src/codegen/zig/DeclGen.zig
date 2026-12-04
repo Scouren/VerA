@@ -37,6 +37,7 @@ const calls = @import("calls.zig");
 const say = @import("say.zig");
 const status = @import("status.zig");
 const systf = @import("systf.zig");
+const vpi = @import("vpi.zig");
 const random = @import("random.zig");
 const ops = @import("ops.zig");
 const paths = @import("paths.zig");
@@ -155,6 +156,8 @@ pub const no_bit: u32 = std.math.maxInt(u32);
 pub const Options = struct {
     /// Every unit strict, ignoring the verdict: the oracle's bit-identity mode.
     strict: bool = false,
+    /// Clause 12's contribution and share rows (`vpi.zig`).
+    vpi_contribs: bool = false,
 };
 
 /// `CodegenFail`: the body holds something this backend does not spell;
@@ -280,6 +283,7 @@ pub fn genFile(dg: *DeclGen, w: *std.Io.Writer) Error!void {
     try status.genEntries(dg, w);
     try status.genSetupInstance(dg, w);
     try systf.genTable(dg, w);
+    if (dg.options.vpi_contribs) try vpi.gen(dg, w);
     try say.genEntries(dg, w, say_text);
     try noise.genTables(dg, w);
     try noise.genEntries(dg, w, noise_text);
@@ -297,6 +301,7 @@ pub fn genReturn(dg: *DeclGen, f: *Function) Error!void {
     for (d.contributions.items(.resist), 0..) |slot, k| if (dg.live.assigned[@backingInt(slot)]) try dg.print(f.w, " .r{d} = s{d},", .{ k, @backingInt(slot) });
     for (d.contributions.items(.wrote), dg.switch_flag, 0..) |slot, on, k| if (on) try dg.print(f.w, " .w{d} = s{d},", .{ k, @backingInt(slot) });
     for (d.charge_sites.items(.slot), 0..) |slot, k| try dg.print(f.w, " .c{d} = s{d},", .{ k, @backingInt(slot) });
+    if (dg.options.vpi_contribs) try vpi.genReturn(dg, f.w);
     for (dg.held_field, 0..) |h, i| if (h != null) try dg.print(f.w, " .h{d} = s{d},", .{ i, i });
     for (d.limit_slots.items(.slot), 0..) |slot, k| try dg.print(f.w, " .l{d} = s{d},", .{ k, @backingInt(slot) });
     try limit.genReturn(dg, f.w);
@@ -617,10 +622,12 @@ fn genCore(dg: *DeclGen, w: *std.Io.Writer, uses: Function.Uses, body: []const u
     for (d.contributions.items(.resist)) |slot| reals += @intFromBool(dg.live.assigned[@backingInt(slot)]);
     for (dg.switch_flag) |on| reals += @intFromBool(on);
     reals += d.limit_slots.len + dg.op_sites.len + dg.path_sites.len + limit.coreReals(dg);
+    if (dg.options.vpi_contribs) reals += vpi.coreReals(dg);
     try dg.print(w, "\nfn Core(comptime S: type) type {{\n    {s}return struct {{", .{if (reals == 0) "_ = S;\n    " else ""});
     for (d.contributions.items(.resist), 0..) |slot, k| if (dg.live.assigned[@backingInt(slot)]) try dg.print(w, " r{d}: F.zOf(S, 0x{f}),", .{ k, dg.live.mask(@backingInt(slot)) });
     for (d.contributions.items(.wrote), dg.switch_flag, 0..) |slot, on, k| if (on) try dg.print(w, " w{d}: F.zOf(S, 0x{f}),", .{ k, dg.live.mask(@backingInt(slot)) });
     for (d.charge_sites.items(.slot), 0..) |slot, k| try dg.print(w, " c{d}: F.zOf(S, 0x{f}),", .{ k, dg.live.mask(@backingInt(slot)) });
+    if (dg.options.vpi_contribs) try vpi.genCoreFields(dg, w);
     for (dg.held_field, 0..) |h, i| if (h != null) {
         // A held array returns whole: one `[n]` field.
         try dg.print(w, " h{d}: ", .{i});

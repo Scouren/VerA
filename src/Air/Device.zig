@@ -26,9 +26,9 @@
 //! §5.6.7, §5.10, §9.4, §9.17.3.
 //!
 //! Contents:
-//! - fields `nodes`, `num_ports`, `branches`, `params`, `ranges`, `contributions`, `charge_sites`, `arrays`, `held`, `limit_slots`, `limit_sites`, `limit_seed`, `flows`, `table_samples`, `noise`, `kernel`, `systf`, `displays`, `name`, `str_caps`
+//! - fields `nodes`, `num_ports`, `branches`, `params`, `ranges`, `contributions`, `charge_sites`, `arrays`, `held`, `limit_slots`, `limit_sites`, `limit_seed`, `flows`, `table_samples`, `shares`, `noise`, `kernel`, `systf`, `displays`, `name`, `str_caps`
 //! - `pub const Instance`, `pub const Node` (`Index`, `Kind`), `pub const Branch` (`Index`), `pub const Param` (`Index`, `Type`), `pub const Range`
-//! - `pub const Access`, `pub const Contribution` (`Index`, `Kind`), `pub const ChargeSite`, `pub const Array`, `pub const Held`, `pub const Flow` (`Kind`), `pub const LimitSlot`, `pub const LimitSite` (`Alg`, `Emit`), `pub const SeedStep`, `pub const Noise` (`Kind`), `pub const Kernel`, `pub const Display`
+//! - `pub const Access`, `pub const Contribution` (`Index`, `Kind`), `pub const Share`, `pub const ChargeSite`, `pub const Array`, `pub const Held`, `pub const Flow` (`Kind`), `pub const LimitSlot`, `pub const LimitSite` (`Alg`, `Emit`), `pub const SeedStep`, `pub const Noise` (`Kind`), `pub const Kernel`, `pub const Display`
 //! - `pub const rows_max: u32`, `pub const str_row: u64`, `pub const str_row_max: u64`
 //! - `pub fn deinit(d: *Device, gpa: Allocator) void`
 //! - `pub fn paramRanges(d: *const Device, p: Param.Index) []const Range`
@@ -57,6 +57,11 @@ params: std.MultiArrayList(Param) = .empty,
 ranges: std.ArrayList(Range) = .empty,
 /// §5.6 one row per (access, branch) target, in first-contribution order.
 contributions: std.MultiArrayList(Contribution) = .empty,
+/// §5.4.1 each instance's own share of a contribution row several
+/// instances wrote (an unnamed branch over one node pair), in first-write
+/// order; written only when `zcu.vpi` (`Sema/vpi.zig`): a VPI quantity's
+/// flow is its own instance's branch (VAMS §11.6.7).
+shares: std.MultiArrayList(Share) = .empty,
 /// §5.6.1.2 every `ddt` that charges a contribution, in source order.
 charge_sites: std.MultiArrayList(ChargeSite) = .empty,
 /// §3.2.2 every declared array of two or more elements, in declaration
@@ -199,6 +204,10 @@ pub const Contribution = struct {
     /// A `<+` or a §5.6.7 indirect assignment.
     pub const Kind = enum(u8) { direct, indirect };
 };
+
+/// One instance's share of contribution row `row`: the slots its own `<+`s
+/// to the row accumulate into (resistive, reactive), beside the row's.
+pub const Share = struct { row: Contribution.Index, instance: Instance, resist: Air.Inst.Index, react: Air.Inst.Index };
 
 /// §5.6.1.2 one `ddt` whose argument charges `contrib`, `sign` its sign in
 /// the sum; `slot` holds the charge at the end of the body.
@@ -362,6 +371,7 @@ pub fn deinit(d: *Device, gpa: Allocator) void {
     d.params.deinit(gpa);
     d.ranges.deinit(gpa);
     d.contributions.deinit(gpa);
+    d.shares.deinit(gpa);
     d.charge_sites.deinit(gpa);
     d.arrays.deinit(gpa);
     d.held.deinit(gpa);

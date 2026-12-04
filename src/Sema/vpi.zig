@@ -7,12 +7,18 @@
 //! Contents:
 //! - `pub fn exportUnits(s: *Sema, gpa: Allocator) Allocator.Error!Sema.Vpi`
 //! - `pub fn call(s: *Sema, b: *const Sema.Block, src: Vir.Inst.Ref, task: bool) Allocator.Error!void`
+//! - `pub const Slots`, `pub fn share(s: *Sema, b: *Sema.Block, row: Device.Contribution.Index) Allocator.Error!?Slots`
+//! - `pub fn accumulate(s: *Sema, b: *Sema.Block, slot: Air.Inst.Index, v: Air.Inst.Ref) Allocator.Error!void`
 
 const std = @import("std");
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
 const vams = @import("vams");
+const Air = @import("air");
 const Sema = @import("../Sema.zig");
+const decl = @import("decl.zig");
+const expr = @import("expr.zig");
+const Device = Air.Device;
 const Vir = vams.Vir;
 const Inst = Vir.Inst;
 
@@ -57,4 +63,50 @@ pub fn call(s: *Sema, b: *const Sema.Block, src: Inst.Ref, task: bool) Allocator
     if (!s.zcu.vpi) return;
     try s.vpi_calls.append(s.arena, .{ .instance = b.unit.instance, .src = src.toIndex().?, .task = task });
     assert(s.vpi_calls.items.len == s.device.systf.len);
+}
+
+/// One share's two slots.
+pub const Slots = struct { resist: Air.Inst.Index, react: Air.Inst.Index };
+
+/// §5.4.1 the share of `row` that `b`'s instance's `<+` also adds to, or
+/// null: none unless `zcu.vpi` and the row is written by two instances
+/// (old `accum.unitAccum`). When a second instance first writes the row,
+/// the opener's share is made too, seeded with what the row holds so far
+/// (all the opener's).
+/// ponytail: §5.6.1.2 charge sites and §5.6.1.3 discards are not split per
+/// instance; add them when a fixture reads a shared row's reactive flow.
+pub fn share(s: *Sema, b: *Sema.Block, row: Device.Contribution.Index) Allocator.Error!?Slots {
+    if (!s.zcu.vpi) return null;
+    const d = &s.device;
+    const me = decl.rowInstance(b.unit.instance);
+    const opener = d.contributions.items(.instance)[@backingInt(row)];
+    var shared = false;
+    for (d.shares.items(.row), d.shares.items(.instance), d.shares.items(.resist), d.shares.items(.react)) |r, inst, resist, react| {
+        if (r != row) continue;
+        if (inst == me) return .{ .resist = resist, .react = react };
+        shared = true;
+    }
+    if (!shared and opener == me) return null;
+    if (!shared) {
+        const own = try addShare(s, row, opener);
+        const c = d.contributions.get(@backingInt(row));
+        try accumulate(s, b, own.resist, try s.addInst(b, .{ .tag = .load, .data = .{ .un_op = .fromIndex(c.resist) } }));
+        try accumulate(s, b, own.react, try s.addInst(b, .{ .tag = .load, .data = .{ .un_op = .fromIndex(c.react) } }));
+    }
+    const mine = try addShare(s, row, me);
+    assert(d.shares.len >= 2);
+    return mine;
+}
+
+/// `slot += v` in `b`.
+pub fn accumulate(s: *Sema, b: *Sema.Block, slot: Air.Inst.Index, v: Air.Inst.Ref) Allocator.Error!void {
+    const old = try s.addInst(b, .{ .tag = .load, .data = .{ .un_op = .fromIndex(slot) } });
+    const sum = try expr.binOp(s, b, .fadd, old, v);
+    _ = try s.addInst(b, .{ .tag = .assign, .data = .{ .bin_op = .{ .lhs = .fromIndex(slot), .rhs = sum } } });
+}
+
+fn addShare(s: *Sema, row: Device.Contribution.Index, inst: Device.Instance) Allocator.Error!Slots {
+    const slots: Slots = .{ .resist = try decl.addAlloc(s, .real), .react = try decl.addAlloc(s, .real) };
+    try s.device.shares.append(s.gpa, .{ .row = row, .instance = inst, .resist = slots.resist, .react = slots.react });
+    return slots;
 }

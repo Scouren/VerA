@@ -54,6 +54,9 @@ vpi: bool = false,
 /// IEEE 1364-2005 §26.1.1 the application's registered system tasks and
 /// functions, looked up before the built-in ones.
 user_systfs: ?@import("sema").digital.UserSystfs = null,
+/// VAMS §12.32.1 the analog system functions an application registered
+/// vpiIntFunc (`src/vpi_host.zig`): a call of one is an `integer`.
+int_systfs: []const []const u8 = &.{},
 /// What the compilation builds.
 target: Target = .lint,
 /// `--validate-contract`: an `--emit-exe`/`--run` runner declares

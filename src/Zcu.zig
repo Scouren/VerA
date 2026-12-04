@@ -22,7 +22,7 @@
 //! (the last cell of a name).
 //!
 //! Contents:
-//! - fields `gpa`, `intern_pool`, `files`, `modules`, `paramsets`, `disciplines`, `natures`, `instances`, `instance_map`, `ports`, `defparams`, `defparam_sources`, `net_discipline`, `inserts`, `hier_srcs`, `failed`, `netlist_modules`, `netlist_unsupported`, `vpi`
+//! - fields `gpa`, `intern_pool`, `files`, `modules`, `paramsets`, `disciplines`, `natures`, `instances`, `instance_map`, `ports`, `defparams`, `defparam_sources`, `net_discipline`, `inserts`, `hier_srcs`, `failed`, `netlist_modules`, `netlist_unsupported`, `vpi`, `int_systfs`
 //! - `pub const File` (`File.Index`), `pub const Decl` (`none`), `pub const Instance` (`Index`, `Key`), `pub const Port`, `pub const Defparam`, `pub const DefparamSource`, `pub const NetKey`, `pub const Insert`, `pub const Failure`, `pub const Rule` (`code`), `pub const Part`
 //! - `pub const SystemParam` (`fromName`, `initial`, `allows`, `domain`), `pub const Hier`, `pub const HierSrc`, `pub const PathFormatter`
 //! - `pub const instances_max: u32`
@@ -116,6 +116,9 @@ netlist_unsupported: []const []const u8 = &.{},
 /// The compilation feeds a VPI object model: the analog Sema keeps its
 /// binding tables (`Analysis.vpi`, `src/Sema/vpi.zig`).
 vpi: bool = false,
+/// VAMS §12.32.1: the analog system functions registered vpiIntFunc, with
+/// their `$`: a call of one is an `integer` (`Sema/syscall.zig`).
+int_systfs: []const []const u8 = &.{},
 
 /// One source file's analysis: its path and its Vir, which the caller
 /// owns and keeps alive as long as the `Zcu`.

@@ -97,6 +97,7 @@ pub fn contribute(s: *Sema, b: *Block, x: Inst.Bin, src: Inst.Ref) Allocator.Err
     // §6.3.6 "All contributions to a branch flow quantity in the analog
     // block shall be multiplied by $mfactor".
     const m: Ref = if (t.access == .flow) try mfactor.mfactorRef(s, b, b.unit) else .fromIntern(.one_real);
+    const share = try @import("vpi.zig").share(s, b, row);
     inline for (.{ "resist", "react" }) |half| if (@field(split, half)) |v1| {
         const v0 = try mfactor.scaled(s, b, v1, m, false);
         const v = if (t.neg) try expr.unOp(s, b, .fneg, v0) else v0;
@@ -104,6 +105,7 @@ pub fn contribute(s: *Sema, b: *Block, x: Inst.Bin, src: Inst.Ref) Allocator.Err
         const old = try s.addInst(b, .{ .tag = .load, .data = .{ .un_op = .fromIndex(slot) } });
         const sum = try expr.binOp(s, b, .fadd, old, v);
         _ = try s.addInst(b, .{ .tag = .assign, .data = .{ .bin_op = .{ .lhs = .fromIndex(slot), .rhs = sum } } });
+        if (share) |sh| try @import("vpi.zig").accumulate(s, b, @field(sh, half), v);
     };
     for (split.sites.items) |site| {
         const slot = try decl.addAlloc(s, .real);

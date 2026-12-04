@@ -524,25 +524,37 @@ const Emit = struct {
         }
         var unnamed: std.AutoHashMapUnmanaged(UnnamedKey, Obj) = .empty;
         const c = e.dev.contributions.slice();
+        const sh = e.dev.shares.slice();
         for (0..c.len) |idx| {
             const hi = c.items(.hi)[idx];
             const lo = c.items(.lo)[idx];
             const bi = c.items(.branch)[idx];
-            const o: Obj = if (bi != .unnamed) e.named_branch.get(@backingInt(bi)) orelse continue else blk: {
-                const k = e.unit_of.get(@backingInt(c.items(.instance)[idx])) orelse 0;
+            const access = c.items(.access)[idx];
+            if (bi != .unnamed) {
+                // A named branch's row is that branch's alone (§5.6.8.2).
+                const o = e.named_branch.get(@backingInt(bi)) orelse continue;
+                const at = &br.items[e.branch_row.get(o).?];
+                bindRow(at, access, idx, Table.none);
+                at.flags.flow_neg = at.hi != rowOf(hi);
+                continue;
+            }
+            // §5.4.2 the opener's unnamed branch, then (§5.4.1, V9c) each
+            // other instance's that writes the row too, each with its share.
+            var it_k: usize = 0;
+            while (it_k <= sh.len) : (it_k += 1) {
+                const inst, const share: u32 = if (it_k == 0) .{ c.items(.instance)[idx], shareOf(sh, @intCast(idx), c.items(.instance)[idx]) } else blk: {
+                    const j = it_k - 1;
+                    if (@backingInt(sh.items(.row)[j]) != idx or sh.items(.instance)[j] == c.items(.instance)[idx]) continue;
+                    break :blk .{ sh.items(.instance)[j], @intCast(j) };
+                };
+                const k = e.unit_of.get(@backingInt(inst)) orelse 0;
                 const g = try unnamed.getOrPut(e.arena, .{ .k = k, .hi = @backingInt(hi), .lo = @backingInt(lo) });
                 if (!g.found_existing) {
                     g.value_ptr.* = try e.row(user.vpiBranch, .branch, @fromBackingInt(k), "", 1, 0);
                     try e.addBranch(g.value_ptr.*, k, hi, lo, &br);
                 }
-                break :blk g.value_ptr.*;
-            };
-            const at = &br.items[e.branch_row.get(o).?];
-            switch (c.items(.access)[idx]) {
-                .potential => at.contrib_pot = @intCast(idx),
-                .flow => at.contrib_flow = @intCast(idx),
+                bindRow(&br.items[e.branch_row.get(g.value_ptr.*).?], access, idx, share);
             }
-            if (bi != .unnamed) at.flags.flow_neg = at.hi != rowOf(hi);
         }
         for (br.items) |x| _ = try e.b.branch(x);
     }
@@ -710,6 +722,24 @@ const Emit = struct {
         }
     }
 };
+
+/// Records contribution row `idx` as `at`'s potential or flow; a flow's
+/// `share`, its `Device.shares` row (`Table.none`: the row is the branch's own).
+fn bindRow(at: *Table.Branch, access: Device.Access, idx: usize, share: u32) void {
+    switch (access) {
+        .potential => at.contrib_pot = @intCast(idx),
+        .flow => {
+            at.contrib_flow = @intCast(idx);
+            at.share = share;
+        },
+    }
+}
+
+/// The `Device.shares` row of (`row`, `inst`), or `Table.none`.
+fn shareOf(sh: std.MultiArrayList(Device.Share).Slice, row: u32, inst: Device.Instance) u32 {
+    for (sh.items(.row), sh.items(.instance), 0..) |r, i, j| if (@backingInt(r) == row and i == inst) return @intCast(j);
+    return Table.none;
+}
 
 /// A node row as `Table.Branch` holds it: `Table.none` for ground.
 fn rowOf(n: Device.Node.Index) u32 {

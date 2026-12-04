@@ -34,7 +34,7 @@ pub fn generate(gpa: Allocator, in: codegen.Input, options: codegen.Options) All
         .device = in.device,
         .verdict = in.verdict,
         .live = undefined, // `genFile` builds it once `U` is known
-        .options = .{ .strict = options.strict },
+        .options = .{ .strict = options.strict, .vpi_contribs = options.vpi_contribs },
     };
     var out: std.Io.Writer.Allocating = .init(gpa);
     defer out.deinit();
@@ -57,4 +57,5 @@ test {
     _ = @import("zig/say.zig");
     _ = @import("zig/calls.zig");
     _ = @import("zig/host.zig");
+    _ = @import("zig/vpi.zig");
 }

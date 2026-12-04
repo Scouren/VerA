@@ -520,6 +520,11 @@ pub const Share = struct { row: Contribution.Index, instance: Instance, resist: 
 //   pub fn vpiContribs(comptime S: type, x: *const [n_u]S.V, m: *const Model, inst: InstancePtr, sim: contract.SimState) [n][2]f64
 //   pub const vpi_share_row = [_]u32{..}; pub fn vpiShares(...) [k][2]f64                    (one per Device.shares row)
 vpi_contribs: bool = false,
+// V9c (settled from the code): Share's slots are opened by `Sema/vpi.zig` `share`/`accumulate`
+// (called from contrib.zig); the reactive half of a row or share is its Sema `react` sum (the
+// §5.6.1.2 charge; charge sites repeat parts of it for `q`, so they are not added). `Core` gains
+// `x<k>`/`pr<j>`/`px<j>` only under `vpi_contribs` (`codegen/zig/vpi.zig`). `vpi_contrib_flow_u`
+// is `DeclGen.branch_u`. Config/Zcu gain `int_systfs`; syscall.zig coerces such a call to integer.
 ```
 
 ### C6. The engine seam (`lib/std/sim/State.zig`, V3 writes all of it)

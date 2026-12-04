@@ -60,6 +60,9 @@ pub const Options = struct {
     /// Every unit strict, whatever the verdict: the oracle's bit-identity
     /// mode (docs/rewrite/codegen.md, oracle step 3).
     strict: bool = false,
+    /// Clause 12: the device publishes its contribution rows and each
+    /// instance's share of a shared one (`zig/vpi.zig`), for the VPI host.
+    vpi_contribs: bool = false,
 };
 
 /// A device's text, or why the backend cannot write it yet. Both payloads

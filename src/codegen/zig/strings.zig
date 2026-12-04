@@ -322,7 +322,6 @@ fn simparamStr(f: *Function, args: []const Ref) Error!void {
     try f.print("\"\")", .{});
 }
 
-
 /// §9.5.3 `$sformat` whose format_string is a string variable: its content
 /// walked at run time (`zSFormatRt`), each operand in its own type (the old
 /// `emitStringFormatRt`).

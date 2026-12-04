@@ -35,6 +35,7 @@ const vars = @import("vars.zig");
 const domain_mod = @import("domain.zig");
 const constness = @import("constness.zig");
 const canonical = @import("../decl.zig").canonical;
+const vpi = @import("vpi.zig");
 const Lower = digital.Lower;
 const Error = digital.Error;
 const Name = digital.Name;
@@ -128,6 +129,7 @@ pub fn blockFrame(l: *Lower, outer: u32, i: Inst.Index) Error!u32 {
     // they are laid out with its storage, never after it.
     l.frames.items[f].automatic = l.frames.items[outer].automatic;
     gop.value_ptr.* = f;
+    try vpi.siteIn(l, outer, .frame, i, f);
     const slots_before = l.b.p.slots.len;
     try vars.locals(l, f, blk.body);
     if (l.frames.items[outer].automatic and !l.laying_out and l.b.p.slots.len != slots_before) return l.refuse("a named block declaring storage outside its automatic subroutine's activation");
@@ -211,6 +213,7 @@ fn instance(w: *Walk, k: u32) Error!void {
     };
     const f = try newFrame(l, none, @fromBackingInt(k), scope, &.{});
     l.instance_frame[k] = f;
+    try vpi.attrs(l, f, row.inst, m.attrs);
     if (l.options.mixed) try domain_mod.primitiveTerminals(l, k, f);
     l.sites[k] = if (parent == .none) .{ .frame = none, .inst = row.inst } else .{ .frame = w.placed[k].frame, .inst = w.placed[k].inst };
     w.index = k;
@@ -374,6 +377,7 @@ fn items(w: *Walk, f: u32, scope: u32, header: Vir.Body, body: Vir.Body, prefix:
         .instance => Lower.payload(vir, Inst.Instance, i).attrs,
         else => continue, // else: an item Vir keeps no attributes on
     });
+    try vpi.itemAttrs(l, f, all);
     for (all) |i| switch (Lower.tag(vir, i)) {
         .initial, .always => {
             try l.scopes.items[scope].procs.append(l.a, .{ .kind = if (Lower.tag(vir, i) == .initial) .initial else .always, .inst = i, .frame = f });
@@ -444,6 +448,7 @@ fn genBlock(w: *Walk, f: u32, scope: u32, b: Inst.Index, index: ?i64, genvars: [
     // §12.4 a conditional arm's block sees the genvars of the iteration around it.
     const inner = try newFrame(l, f, l.frames.items[f].instance, inner_scope, if (index == null) l.frames.items[f].genvars else genvars);
     _ = try l.bind(f, b, .{ .kind = .scope, .slot = inner_scope });
+    try vpi.siteIn(l, f, .frame, b, inner);
     // §12.4.1 the iteration's genvar reads as a localparam integer.
     if (index) |v| {
         const gv = genvars[genvars.len - 1];
@@ -559,6 +564,7 @@ fn place(w: *Walk, f: u32, scope: u32, i: Inst.Index, prefix: []const u8, name: 
     const key: Child = .{ .parent = w.index, .name = try l.zcu.intern_pool.getString(l.a, full) };
     const child = w.children.get(key) orelse return l.refuse("an instance the elaboration did not make");
     w.placed[child] = .{ .scope = scope, .frame = f, .inst = i, .index = index, .lane = lane, .at = at, .name = name };
+    try vpi.siteIn(l, f, .instance, i, child);
 }
 
 /// VAMS §7.2.1 whether a net or port's declarations `decls` make it the

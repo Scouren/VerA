@@ -80,6 +80,7 @@ pub fn lowerModule(ag: *AstGen, node: Node.Index) Error!void {
         .params = params,
         .ports = ports,
         .body = body,
+        .attrs = try decl.prefixAttrs(ag, &scope, m.main_token),
     });
     try check.module(ag, node);
 }

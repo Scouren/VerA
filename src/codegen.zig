@@ -16,7 +16,7 @@
 //! Cites: VAMS-2023 §5.6 and §5.6.1.3 (a contribution is a float unit).
 //!
 //! Contents:
-//! - `pub const zig`: the Zig backend; `pub const bench`: the analog testbench backend; `pub const digital_next`: the `.v` backends; `pub const rtlil`: the RTLIL backend; `pub const behavioural`: the `--emit-verilog` backend; `pub const examples`: hand-built devices (test support)
+//! - `pub const zig`: the Zig backend; `pub const bench`: the analog testbench backend; `pub const digital_next`: the `.v` backends; `pub const rtlil`: the RTLIL backend; `pub const behavioural`: the `--emit-verilog` backend; `pub const vpi`: the VPI object model; `pub const examples`: hand-built devices (test support)
 //! - `pub const Backend = enum { zig }`
 //! - `pub const Input = struct`, `pub const Options = struct`, `pub const Display = enum { record, drop, emit }`, `pub const Facts = struct`
 //! - `pub const Result = union(enum) { ok: link.Output, fail: Failure }`, `Result.deinit`, `pub const Failure`
@@ -42,6 +42,8 @@ pub const rtlil = @import("codegen/rtlil.zig");
 pub const digital_next = @import("codegen/digital_next.zig");
 /// The `--emit-verilog` backend: a behavioural IEEE 1364 module of a device.
 pub const behavioural = @import("codegen/behavioural.zig");
+/// A lowered design's VPI object model (`vpi_table`), for `src/vpi_host.zig`.
+pub const vpi = @import("codegen/vpi.zig");
 
 /// The language a backend writes.
 pub const Backend = enum { zig };
@@ -147,5 +149,6 @@ test {
     _ = bench;
     _ = digital_next;
     _ = behavioural;
+    _ = vpi;
     _ = @import("codegen/test.zig");
 }

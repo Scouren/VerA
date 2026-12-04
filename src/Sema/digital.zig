@@ -12,7 +12,7 @@
 //! Cites: IEEE 1364-2005 §9.9, §11.4, §12.4, §12.5, §19.8.
 //!
 //! Contents:
-//! - `pub const sites`, `pub const Source = struct`, `pub const Options = struct`, `pub const Lowered = struct`, `pub const Port = struct`, `pub const Named = struct`, `pub const SegmentRef = struct`, `pub const Why = struct`, `pub const Spec = struct`, `pub const ProcSite = struct`
+//! - `pub const sites`, `pub const vpi`, `pub const Source = struct`, `pub const Options = struct`, `pub const UserSystf`, `pub const UserSystfs`, `pub const Vpi`, `pub const ImplicitNet`, `pub const VpiSite` (`Kind`), `pub const Lowered = struct`, `pub const Port = struct`, `pub const Named = struct`, `pub const SegmentRef = struct`, `pub const Why = struct`, `pub const Spec = struct`, `pub const ProcSite = struct`
 //! - `pub const Error`, `pub const Type = struct` (`real_type`), `pub const Name = struct` (`Kind`), `pub const Span = struct`
 //! - `pub const Frame = struct` (`Genvar`), `pub const Proc = struct` (`Kind`), `pub const ScopeInfo = struct`
 //! - `pub const Lower = struct` (`Implicit`, `Site`, `Disable`, `LateParam`, `Declared`, `refuse`, `refuseFmt`, `reject`, `rejectFmt`, `rejectOperand`, `argSite`, `rejectArg`, `rejectArgFmt`, `lookup`, `readsSignal`, `bind`, `rootFrame`, `virOf`, `fileOf`, `envAt`, `constOf`, `intOf`, `tyOf`, `payload`, `tag`, `srcOffset`)
@@ -45,6 +45,9 @@ const Inst = Vir.Inst;
 /// from the Vir alone, before any lowering.
 pub const sites = @import("digital/sites.zig");
 
+/// The VPI side tables' writer and readers (`Options.vpi`).
+pub const vpi = @import("digital/vpi.zig");
+
 /// Where one `Zcu` file came from: its tree (token offsets) and the
 /// preprocessor's output (source locations of `$finish` and timing checks).
 pub const Source = struct {
@@ -68,7 +71,93 @@ pub const Options = struct {
     /// IEEE 1364-2005 §15.8's option: `$setuphold`/`$recrem` keep a negative
     /// limit, met by §15.5.1's delayed signals (`tchk.finish`).
     negative_timing: bool = false,
+    /// A VPI application watches the design: `Lowered.vpi` is kept (§C5,
+    /// `digital/vpi.zig`). Off, the lowering allocates nothing for it.
+    vpi: bool = false,
+    /// IEEE 1364-2005 §26.1.1 the system tasks and functions an
+    /// application registered, looked up before the built-in ones.
+    user_systfs: ?UserSystfs = null,
 };
+
+/// One registered user system task or function: its name with its `$`.
+pub const UserSystf = struct {
+    name: []const u8,
+    kind: enum(u8) { task, function },
+    functype: enum(u8) { int, real, time, sized, sized_signed },
+};
+
+/// The registered user system tasks and functions (`Options.user_systfs`).
+pub const UserSystfs = struct {
+    rows: []const UserSystf,
+    ctx: ?*anyopaque = null,
+    /// IEEE 1364-2005 §26.1.1: the width of sized function `reg`, asked when its
+    /// first call is typed and at most once per registration (the host caches it).
+    width: *const fn (ctx: ?*anyopaque, reg: u32) u32,
+};
+
+/// What a VPI object model reads of the lowering (`Options.vpi`): the
+/// frames and names that bind each declaration, and the sites that place
+/// each construct's rows (`digital/vpi.zig`).
+pub const Vpi = struct {
+    frames: []const Frame,
+    names: []const Name,
+    /// Per `Zcu.instances` row, its frame.
+    instance_frame: []const u32,
+    /// §4.5 the implicit nets, by frame, in the order they were made.
+    implicit: []const ImplicitNet,
+    /// Sorted by (frame, inst, kind); equal keys keep emission order.
+    sites: []const VpiSite,
+    /// A registered system task the design calls as a function (§20.3): the first, "" for none.
+    misuse: []const u8 = "",
+};
+
+/// A §4.5 implicit net: its instance frame, its name and its `names` row.
+pub const ImplicitNet = struct { frame: u32, name: Vir.String, row: u32 };
+
+/// One fact about Vir instruction `inst` as compiled in frame `frame`.
+pub const VpiSite = struct {
+    frame: u32,
+    inst: Inst.Index,
+    kind: Kind,
+    value: u32,
+
+    pub const Kind = enum(u8) {
+        /// gen_block (one row per iteration, in order), named block, function, task -> its `frames` row
+        frame,
+        /// `instance` -> Zcu.instances row (an instance array: one row per element, in index order)
+        instance,
+        /// initial / always / a §6.2.1 declaration assignment -> first pc
+        process,
+        /// a statement -> first pc
+        stmt,
+        /// assign / force / deassign / release -> the pc of its override_on / override_off
+        stmt_done,
+        /// an expression -> a Program.exprs row lowered self-determined
+        expr,
+        /// assign, gate, UDP instance -> Program.drivers row (one per driven terminal, in order)
+        driver,
+        /// a §7.6 switch instance -> Program.trans row
+        tran,
+        /// a specify path -> Program.paths row (one per source/destination pair, in order)
+        path,
+        /// a timing check -> Program.checks row
+        check,
+        /// function / task -> Program.subs row
+        sub,
+        /// a named block -> Program.blocks row
+        block,
+        /// a user call_sys -> the `extra` index of its Program.Systf
+        systf,
+        /// a UDP instance -> Program.udps row
+        udp,
+        /// §3.8 one attribute spec of the item, in its list's order -> the
+        /// `exprs` row of its folded constant value (`none`: no constant)
+        attr,
+    };
+};
+comptime {
+    assert(@sizeOf(VpiSite) == 16);
+}
 
 /// The program, per timing check (`Program.checks` order) and per
 /// instruction (`Program.insts` order, `pc_sites`) the byte of the
@@ -124,6 +213,8 @@ pub const Lowered = struct {
     /// its `specs` row.
     instance_ports: []const []const Port = &.{},
     instance_spec: []const u32 = &.{},
+    /// Kept only under `Options.vpi` (`Vpi`).
+    vpi: ?Vpi = null,
 };
 
 /// One module specialization: its name, its `Zcu` key (the module and its
@@ -395,6 +486,10 @@ pub const Lower = struct {
     /// Processes and drivers are being compiled (lib/sim/digital's pass
     /// two), where a name is visible only from its binding on.
     compiling: bool = false,
+    /// `Options.vpi`'s sites, in emission order (`digital/vpi.zig`).
+    vpi_sites: std.ArrayList(VpiSite) = .empty,
+    /// The first registered task called as a function (`Vpi.misuse`).
+    vpi_misuse: []const u8 = "",
 
     /// Declaration `decl` of frame `frame`, bound to `count` slots from `slot`.
     pub const Declared = struct { frame: u32, decl: Inst.Index, slot: u32, count: u32, msb: i64, lsb: i64 };
@@ -726,6 +821,7 @@ pub fn lower(arena: Allocator, zcu: *Zcu, options: Options, why: *Why) Error!Low
         .scope_instance = specs.scope_instance,
         .instance_ports = specs.instance_ports,
         .instance_spec = specs.of_instance,
+        .vpi = try vpi.finish(&l),
     };
 }
 

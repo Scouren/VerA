@@ -21,7 +21,8 @@ const Compilation = @import("comp");
 const std_sim = @import("std_sim");
 const vpi = @import("vpi_rt");
 const Table = @import("vpi_table");
-const Zcu = @import("sema").Zcu;
+const codegen = @import("codegen");
+const sema = @import("sema");
 const Diag = vams.Diag;
 
 /// The exit status of a design this library cannot run yet (as vera-next's
@@ -108,17 +109,34 @@ fn digitalHost(gpa: Allocator, io: Io, threaded: *Io.Threaded, path: []const u8,
         .refused => return 2,
     };
     const overlay = [_]Compilation.Config.Overlay{.{ .path = path, .bytes = source }};
+    // §20.4: the registered system tasks and functions, looked up before
+    // the built-in ones; a sized function's width asked through `width`.
+    const rows = try vpi.systf.userRows(arena);
+    const user_rows = try arena.alloc(sema.digital.UserSystf, rows.len);
+    for (rows, user_rows) |r, *u| u.* = .{
+        .name = r.name,
+        .kind = if (r.task) .task else .function,
+        .functype = switch (r.functype) {
+            1 => .real,
+            2 => .time,
+            3 => .sized,
+            4 => .sized_signed,
+            else => .int,
+        },
+    };
     const comp = try compile(gpa, threaded, .{
         .paths = &.{path},
         .include_dirs = &.{std.fs.path.dirname(path) orelse "."},
         .target = .elab,
+        .vpi = true,
+        .user_systfs = .{ .rows = user_rows, .width = vpi.systf.width },
         .protect_keys = keys,
         .overlays = &overlay,
     });
     defer comp.destroy();
     if (try refused(comp, path, err, "did not elaborate: DigitalFailed")) |c| return c;
 
-    var table = try emptyTable(arena, &comp.zcu);
+    var table = try emitTable(arena, comp);
     try vpi.session.open(gpa, &table);
     defer vpi.session.close();
     const l = &comp.lowered.?;
@@ -130,9 +148,21 @@ fn digitalHost(gpa: Allocator, io: Io, threaded: *Io.Threaded, path: []const u8,
     // §12.31.4's "end of simulation data structure compilation or build",
     // then time 0.
     vpi.callback_fire.endOfCompile();
+    // IEEE 1364-2005 §20.3: a registered task called as a function; the
+    // run is refused where old `run.simulate` refused it.
+    if (l.vpi.?.misuse.len != 0) {
+        try out.flush();
+        try err.print("vpi_host: `{s}` is registered as a system task and called as a function (IEEE 1364-2005 §20.3)\n", .{l.vpi.?.misuse});
+        return 1;
+    }
     const result = vpi.run.simulate();
     try out.flush();
     try Compilation.reportRun(comp, &state, result);
+    // The library's own warnings (W0251 of an inter-module path put).
+    for (vpi.delays.notes.items) |n| {
+        const loc = if (n.at == std.math.maxInt(u32)) vams.Diag.Loc.none else Compilation.relocate(comp.pp.output(), n.at, n.at);
+        try comp.wip.add(.run, .W0251, loc, "{s}", .{n.text});
+    }
     try render(comp, err);
     if (result) |_| return 0 else |_| {
         try err.print("vpi_host: the run of `{s}` failed: DigitalFailed\n", .{path});
@@ -210,23 +240,12 @@ fn protectKeys(io: Io, arena: Allocator, err: *Io.Writer) !union(enum) { none, p
     return .{ .path = kpath };
 }
 
-/// V0a's object model until `codegen.vpi.emit` (V1): one vpiModule row per
-/// instance, named, its scope its parent's row.
-fn emptyTable(arena: Allocator, zcu: *const Zcu) !Table {
-    var b: Table.Builder = .init(arena);
-    const zi = zcu.instances.slice();
-    var top: std.ArrayList(Table.Obj) = .empty;
-    for (zi.items(.name), zi.items(.parent)) |name, parent| {
-        const o = try b.row(.{ .vtype = @intCast(vpi.user.vpiModule), .class = .scope, .scope = .none, .name = try b.str(zcu.intern_pool.stringToSlice(name)), .size = 0, .payload = 0 });
-        if (parent == .none) try top.append(arena, o);
-    }
-    // Scopes once every row exists: a parent need not precede its child.
-    for (zi.items(.parent), 0..) |parent, i| {
-        const o: Table.Obj = @fromBackingInt(@as(u32, @intCast(i)));
-        if (parent != .none) b.setScope(o, @fromBackingInt(@backingInt(parent)));
-        try b.nameable(o);
-    }
-    return b.finish(.{ .n_modules = @intCast(zi.len), .top = top.items, .search_up = false });
+/// The design's object model: `codegen.vpi.emit` over the compilation's
+/// trees and its lowering's side tables.
+fn emitTable(arena: Allocator, comp: *Compilation) !Table {
+    const trees = try arena.alloc(*const vams.Ast, comp.units.items.len);
+    for (trees, comp.units.items) |*t, *u| t.* = &u.tree;
+    return codegen.vpi.emit(arena, .{ .zcu = &comp.zcu, .lowered = &comp.lowered.?, .trees = trees, .pp = comp.pp.output() });
 }
 
 comptime {

@@ -619,3 +619,55 @@ test "warn, fail and warnCheck record a coded diagnostic; exe.report drains diag
     try std.testing.expectEqual(vams.Diag.Code.W1199, bundle2.message(ms2[2]).tag.code);
     try std.testing.expectEqual(@as(u32, 20), bundle2.message(ms2[2]).loc.start);
 }
+
+/// What the recording VPI seam saw: per `changed` call, the slot and the
+/// events queued at that moment.
+const Seen = struct { calls: [8][2]u32 = undefined, n: usize = 0 };
+
+fn recordChanged(ctx: *anyopaque, s: *State, slot: u32) State.Error!void {
+    const seen: *Seen = @ptrCast(@alignCast(ctx));
+    var pending: std.ArrayList(sim.scheduler.Live) = .empty;
+    try s.scheduler.pendingPayloads(s.arena, &pending);
+    seen.calls[seen.n] = .{ slot, @intCast(pending.items.len) };
+    seen.n += 1;
+}
+
+fn noStmt(_: *anyopaque, _: *State, _: u32) State.Error!void {}
+fn noErr(_: *anyopaque, _: *State) void {}
+
+test "VPI seam: changed is called once per change of a watched slot, after its waiters were queued, never for another" {
+    // Slot c watched, d not. A posedge waiter on c; the writer sets c 0 at
+    // #1 (no wake), d 1, then c 1 at #2 (the waiter is queued first).
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var b = try start(a);
+    const bit = Ty.int(1, false);
+    const c = try b.slot(bit, &.{1}, &.{1});
+    const d = try b.slot(bit, &.{1}, &.{1});
+    const place_c = try b.extraOf(Program.Place{ .kind = .slot, .a = c });
+    const place_d = try b.extraOf(Program.Place{ .kind = .slot, .a = d });
+    const terms = try b.listOf(&.{ c, @backingInt(Program.Edge.posedge), 0, 0, std.math.maxInt(u32) });
+    _ = try b.inst(.wait_event, try b.extraOf(.{ .l = terms }), 0, 0); // pc 0
+    _ = try b.inst(.stop, 0, 0, 0);
+    const one = try b.int(Ty.int(32, true), 1);
+    _ = try b.inst(.delay, one, 0, 0); // pc 2
+    _ = try b.inst(.assign, place_c, try b.int(bit, 0), 0);
+    _ = try b.inst(.assign, place_d, try b.int(bit, 1), 0);
+    _ = try b.inst(.delay, one, 0, 0);
+    _ = try b.inst(.assign, place_c, try b.int(bit, 1), 0);
+    _ = try b.inst(.stop, 0, 0, 0);
+    try b.starts.appendSlice(a, &.{ .{ .pc = 0 }, .{ .pc = 2 } });
+    const p = b.finish();
+    var out: std.Io.Writer.Allocating = .init(a);
+    var s: State = try .init(a, &p, &out.writer);
+    var seen: Seen = .{};
+    const vpi: State.Vpi = .{ .ctx = &seen, .changed = recordChanged, .stmt = noStmt, .done = noStmt, .tchk = noStmt, .err = noErr, .systf = noStmt };
+    s.vpi = &vpi;
+    try s.watchInit();
+    s.vpi_slots[c / 64] |= @as(u64, 1) << @intCast(c % 64);
+    try Interp.run(&s);
+    try std.testing.expectEqual(@as(usize, 2), seen.n);
+    try std.testing.expectEqual([2]u32{ c, 0 }, seen.calls[0]);
+    try std.testing.expectEqual([2]u32{ c, 1 }, seen.calls[1]);
+}

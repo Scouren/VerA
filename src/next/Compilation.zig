@@ -219,6 +219,9 @@ pub fn destroy(comp: *Compilation) void {
 
 /// A run of the lowered program's diagnostics into the compilation's.
 pub const reportRun = backend.reportRun;
+/// A preprocessed byte range as a diagnostic's source location (a VPI
+/// host's own warnings, `src/vpi_host.zig`).
+pub const relocate = errors.relocate;
 
 /// The compilation's arena.
 pub fn arena(comp: *Compilation) Allocator {

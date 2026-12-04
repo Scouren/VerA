@@ -44,18 +44,24 @@ fn sub(w: *Writer, tree: *const Ast, node: Node.Index, parent: u8, right: bool, 
     if (paren) try w.writeByte('(');
     const d = depth + 1;
     switch (tag) {
-        .identifier => try w.writeAll(std.mem.trimEnd(u8, tree.tokenSlice(tree.nodeMainToken(node)), " \t\r\n")),
+        .identifier => try w.writeAll(name(tree, tree.nodeMainToken(node))),
         .number_literal => try number(w, tree.tokenSlice(tree.nodeMainToken(node))),
         .string_literal => try string(w, tree.tokenSlice(tree.nodeMainToken(node))),
         .unary => {
-            try w.writeAll(tree.tokenSlice(tree.nodeMainToken(node)));
+            // Old's `-inf` is one literal (`neg_inf`), not a negation.
+            if (std.mem.eql(u8, tree.tokenSlice(tree.nodeMainToken(node)), "-") and tree.nodeTag(data.node) == .identifier and std.mem.eql(u8, name(tree, tree.nodeMainToken(data.node)), "inf")) {
+                try w.writeAll("-inf");
+                if (paren) try w.writeByte(')');
+                return;
+            }
+            try w.writeAll(operator(tree.tokenSlice(tree.nodeMainToken(node))));
             try w.writeByte(' ');
             try sub(w, tree, data.node, unary_prec, false, d);
         },
         .binary => {
             const bp = p;
             try sub(w, tree, data.node_and_node[0], bp, false, d);
-            try w.print(" {s} ", .{tree.tokenSlice(tree.nodeMainToken(node))});
+            try w.print(" {s} ", .{operator(tree.tokenSlice(tree.nodeMainToken(node)))});
             try sub(w, tree, data.node_and_node[1], bp, true, d);
         },
         .ternary => {
@@ -76,7 +82,7 @@ fn sub(w: *Writer, tree: *const Ast, node: Node.Index, parent: u8, right: bool, 
         },
         .field_access => {
             try sub(w, tree, data.node_and_token[0], unary_prec + 1, false, d);
-            try w.print(".{s}", .{std.mem.trimEnd(u8, tree.tokenSlice(data.node_and_token[1]), " \t\r\n")});
+            try w.print(".{s}", .{name(tree, data.node_and_token[1])});
         },
         .index => {
             try sub(w, tree, data.node_and_node[0], unary_prec + 1, false, d);
@@ -100,7 +106,11 @@ fn sub(w: *Writer, tree: *const Ast, node: Node.Index, parent: u8, right: bool, 
         .call => {
             try sub(w, tree, data.node_and_extra[0], unary_prec + 1, false, d);
             const slots = tree.extraDataSlice(tree.extraData(data.node_and_extra[1], Node.SubRange), Node.OptionalIndex);
-            try list(w, tree, "(", slots, ")", d);
+            // A system call with no argument is its name alone (old's
+            // `sys_call`); a user function keeps its `()`.
+            const callee = data.node_and_extra[0];
+            const system = tree.nodeTag(callee) == .identifier and tree.tokenSlice(tree.nodeMainToken(callee))[0] == '$';
+            if (slots.len != 0 or !system) try list(w, tree, "(", slots, ")", d);
         },
         .port_branch => {
             try w.writeByte('<');
@@ -130,6 +140,8 @@ fn sub(w: *Writer, tree: *const Ast, node: Node.Index, parent: u8, right: bool, 
             try sub(w, tree, data.node, 0, false, d);
         },
         .step_event => try stepEvent(w, tree, node),
+        // §6.4.3 a paramset statement's `.module_output_variable`.
+        .paramset_output => try w.print(".{s}", .{std.mem.trimEnd(u8, tree.tokenSlice(data.token), " \t\r\n")}),
         else => unreachable, // else: every other tag is a declaration, item or statement, never an operand
     }
     if (paren) try w.writeByte(')');
@@ -177,7 +189,8 @@ fn binaryPrec(op: []const u8) u8 {
 fn number(w: *Writer, text: []const u8) Writer.Error!void {
     switch (number_literal.parseNumberLiteral(text)) {
         .real => {
-            var buf: [400]u8 = undefined;
+            // A literal may hold any number of digits (§2.6.2 bounds none).
+            var buf: [4096]u8 = undefined;
             const v = number_literal.parseReal(&buf, text) catch return w.writeAll(text);
             var out: [400]u8 = undefined;
             const t = std.fmt.bufPrint(&out, "{d}", .{v}) catch unreachable; // 400 bytes hold any f64
@@ -188,7 +201,10 @@ fn number(w: *Writer, text: []const u8) Writer.Error!void {
         .failure => try w.writeAll(text),
         .int => |int| {
             const plain = std.mem.findAny(u8, int.digits, "xXzZ?") == null;
-            if (plain) if (number_literal.intValue(int)) |v| {
+            // Old's parser keeps a sized literal's value modulo 2^64 (then its
+            // width): `8'd18446744073709551617` is `8'd1`.
+            // Past 64 bits old kept a `logic_literal`, spelled in binary.
+            if (plain and int.size <= 64) if (number_literal.intValue(int) orelse if (int.size != 0 and int.size <= 64) wrapping(int) else null) |v| {
                 if (int.size == 0 and int.radix == 10) return w.print("{d}", .{v});
                 const bits = if (int.size == 0 or int.size >= 64) v else v & ((@as(u64, 1) << @intCast(int.size)) - 1);
                 if (int.size != 0) try w.print("{d}", .{int.size});
@@ -222,6 +238,7 @@ fn logic(w: *Writer, int: number_literal.Int) Writer.Error!void {
         const lower = std.ascii.toLower(c);
         const k = if (per == 0) 1 else per;
         if (n + k > bits.len) return w.writeAll("?");
+        if (per == 0 and lower != 'x' and lower != 'z' and lower != '?') return decimal(w, int);
         if (lower == 'x' or lower == 'z' or lower == '?') {
             @memset(bits[n..][0..k], if (lower == 'x') 'x' else 'z');
         } else {
@@ -230,13 +247,39 @@ fn logic(w: *Writer, int: number_literal.Int) Writer.Error!void {
         }
         n += k;
     }
-    const width: usize = if (int.size == 0) 32 else int.size;
+    // Old's unsized four-state literal is 64 bits, or its digits' when more.
+    const width: usize = if (int.size == 0) @max(64, n) else int.size;
     try w.print("{d}{s}b", .{ width, if (int.signed) "'s" else "'" });
     const fill: u8 = if (n != 0 and (bits[0] == 'x' or bits[0] == 'z')) bits[0] else '0';
     if (width > n) {
         try w.splatByteAll(fill, width - n);
         try w.writeAll(bits[0..n]);
     } else try w.writeAll(bits[n - width .. n]);
+}
+
+/// A decimal literal past 64 bits as old's `logic_literal`: its value's
+/// bits, from the digits by multiply-and-add over 4096 bits.
+fn decimal(w: *Writer, int: number_literal.Int) Writer.Error!void {
+    var words: [64]u64 = @splat(0);
+    for (int.digits) |c| {
+        if (c == '_') continue;
+        var carry: u128 = std.fmt.charToDigit(c, 10) catch 0;
+        for (&words) |*x| {
+            const p = @as(u128, x.*) * 10 + carry;
+            x.* = @truncate(p);
+            carry = p >> 64;
+        }
+    }
+    var top: usize = 64 * words.len;
+    while (top > 1 and (words[(top - 1) / 64] >> @intCast((top - 1) % 64)) & 1 == 0) top -= 1;
+    const width: usize = if (int.size == 0) @max(64, top) else int.size;
+    try w.print("{d}{s}b", .{ width, if (int.signed) "'s" else "'" });
+    var k = width;
+    while (k > 0) {
+        k -= 1;
+        const bit = if (k < 64 * words.len) (words[k / 64] >> @intCast(k % 64)) & 1 else 0;
+        try w.writeByte("01"[@intCast(bit)]);
+    }
 }
 
 /// A §2.7 string as old wrote it: its bytes, `\\`, `\"`, `\n`, `\t` escaped
@@ -255,6 +298,41 @@ fn string(w: *Writer, text: []const u8) Writer.Error!void {
         else => try w.print("\\{o:0>3}", .{c}),
     };
     try w.writeByte('"');
+}
+
+/// An identifier token's name as old interned it: an escaped one without
+/// its `\\` (§3.7.1: the escape is not part of the name) unless the name
+/// begins with `$` or `\\`, its `.` a space (old's parser's spelling, which
+/// its decompile printed), no trailing space. Escaped names are short; one
+/// past `name_buf` is returned as written.
+fn name(tree: *const Ast, tok: Ast.TokenIndex) []const u8 {
+    const text = std.mem.trimEnd(u8, tree.tokenSlice(tok), " \t\r\n");
+    if (text.len < 2 or text[0] != '\\') return text;
+    const body = if (text[1] == '$' or text[1] == '\\') text else text[1..];
+    if (std.mem.findScalar(u8, body, '.') == null or body.len > name_buf.len) return body;
+    // ponytail: one static buffer; `sub` writes the name before the next call.
+    @memcpy(name_buf[0..body.len], body);
+    std.mem.replaceScalar(u8, name_buf[0..body.len], '.', ' ');
+    return name_buf[0..body.len];
+}
+
+var name_buf: [1024]u8 = undefined;
+
+/// An operator as old spells it: §5.1.10's xnor is `~^` however written.
+fn operator(text: []const u8) []const u8 {
+    return if (std.mem.eql(u8, text, "^~")) "~^" else text;
+}
+
+/// A plain integer literal's digits read modulo 2^64, as old's parser read
+/// one past 64 bits; null for a digit the radix lacks.
+fn wrapping(int: number_literal.Int) ?u64 {
+    var v: u64 = 0;
+    for (int.digits) |c| {
+        if (c == '_') continue;
+        const d = std.fmt.charToDigit(c, int.radix) catch return null;
+        v = v *% int.radix +% d;
+    }
+    return v;
 }
 
 /// `initial_step|final_step [( "a", ... )]`.

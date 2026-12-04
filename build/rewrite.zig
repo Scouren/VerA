@@ -76,6 +76,12 @@ pub fn add(g: Graph) *Build.Step.Compile {
     // `old_interp`: `src/codegen/verilog/Interp.zig` as a module of its
     // own, the old concrete MIR interpreter diff-lower holds Air's against.
     const old_interp = g.m.make("src/codegen/verilog/Interp.zig", &.{.{ .name = "ir", .module = byName(mods, "ir") }});
+    // diff-vpi-value's new side: `lib/vpi/value_text.zig` alone (no
+    // export), so its file set meets none of the old library's `vpi_*`.
+    const new_value_text = g.m.make("lib/vpi/value_text.zig", &.{
+        .{ .name = "vpi_user", .module = byName(mods, "vpi_user") },
+        .{ .name = "std_sim", .module = byName(mods, "std_sim") },
+    });
     // What a step reads at run time, beyond its binary and environment:
     // `tree` (every file under it, so an added or removed file changes the
     // key too) and `reads` (single files). `.side_effects` marks a step
@@ -94,12 +100,14 @@ pub fn add(g: Graph) *Build.Step.Compile {
         .{ .step = "diff-elab", .root = "tests/differential/elab.zig", .what = "sema's elaboration against src/elab and the digital route's elaboration on every fixture", .imports = &.{ "sema", "vams", "frontend", "diag", "elab", "sim" }, .reads = &.{ "tests/differential/elab.xfail", "tests/differential/elab.rulings" } },
         .{ .step = "diff-lower", .root = "tests/differential/lower.zig", .what = "sema's analog lowering against src/analog: tables, codes, and every contribution's value by both interpreters", .imports = &.{ "sema", "air", "intern_pool", "vams", "frontend", "diag", "elab", "analog", "ir", "old_interp" }, .reads = &.{ "tests/differential/lower.xfail", "tests/differential/lower.rulings", "tests/differential/elab.rulings" }, .tree = .side_effects },
         .{ .step = "diff-codegen", .root = "tests/differential/codegen.zig", .what = "codegen's Zig backend against src/codegen/device: both devices built and run, rows, Jacobians and charges bit for bit", .imports = &.{ "sema", "air", "intern_pool", "vams", "codegen", "link", "dynlib", "frontend", "diag", "vera", "contract" }, .libc = true, .reads = &.{ "tests/differential/codegen.xfail", "tests/differential/codegen.rulings", "tests/differential/lower.xfail" }, .tree = .side_effects },
+        .{ .step = "diff-vpi-value", .root = "tests/differential/vpi_value.zig", .what = "lib/vpi's Table 12-4 text against src/vpi's: seeded random four-state values in every string format", .imports = &.{ "vpi", "new_value_text", "vpi_user" }, .libc = true, .tree = .none },
+        .{ .step = "diff-render", .root = "tests/differential/render.zig", .what = "vams.render (vpiDecompile text) against src/vpi/decompile.zig on every fixture expression", .imports = &.{ "vams", "frontend", "diag", "vpi", "sema", "std_sim" }, .libc = true, .reads = &.{"tests/differential/render.xfail"} },
         .{ .step = "diff-link", .root = "tests/differential/link.zig", .what = "link against src/zigbuild: the same devices built by both, at 1 and N jobs", .imports = &.{ "link", "zigbuild", "dynlib", "contract" }, .libc = true, .emit_zig = &.{ "tests/osdi/resistor.va", "tests/osdi/diode.va", "tests/osdi/mixed.va" }, .tree = .side_effects },
     };
     const fixtures = globFiles(b, "tests/conformance/tests", "");
     for (diffs) |d| {
         const imports = b.allocator.alloc(Build.Module.Import, d.imports.len) catch @panic("OOM");
-        for (imports, d.imports) |*i, name| i.* = .{ .name = name, .module = if (std.mem.eql(u8, name, "old_interp")) old_interp else byName(mods, name) };
+        for (imports, d.imports) |*i, name| i.* = .{ .name = name, .module = if (std.mem.eql(u8, name, "old_interp")) old_interp else if (std.mem.eql(u8, name, "new_value_text")) new_value_text else byName(mods, name) };
         const mod = g.m.make(d.root, imports);
         if (d.libc and g.m.target.result.os.tag == .linux) mod.link_libc = true;
         const opts = if (d.emit_zig.len == 0) o else emitted: {

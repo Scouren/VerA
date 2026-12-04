@@ -21,7 +21,7 @@
 //! - `pub const Math = enum(u8)`, `pub const Elem = struct` (`Elem.dim_words`), `pub const Select = struct` (`Select.Mode`)
 //! - `pub const Piece.none_width`
 //! - `pub const Repeat = struct`, `pub const Fork = struct`, `pub const Sample = struct` (`Sample.Mode`)
-//! - `pub const Task = struct`, `pub const ReadMem = struct`, `pub const SWrite = struct`, `pub const Random = struct`, `pub const Dist = enum(u32)`, `pub const FileCall = struct`, `pub const PlaCall = struct`, `pub const PlaLogic = enum(u32)`, `pub const QueueCall = struct`, `pub const QueueOp = enum(u32)`, `pub const ScanCall = struct`, `pub const Fread = struct`, `pub const FileOp = enum(u32)`, `pub const FShow = struct`, `pub const TimeFormat = struct`, `pub const Monitor = struct`
+//! - `pub const Task = struct`, `pub const Systf = struct`, `pub const ReadMem = struct`, `pub const SWrite = struct`, `pub const Random = struct`, `pub const Dist = enum(u32)`, `pub const FileCall = struct`, `pub const PlaCall = struct`, `pub const PlaLogic = enum(u32)`, `pub const QueueCall = struct`, `pub const QueueOp = enum(u32)`, `pub const ScanCall = struct`, `pub const Fread = struct`, `pub const FileOp = enum(u32)`, `pub const FShow = struct`, `pub const TimeFormat = struct`, `pub const Monitor = struct`
 //! - `pub const Net = struct` (`Net.no_decay`), `pub const Driver = struct` (`Driver.Source`)
 //! - `pub const Cond = struct` (`Cond.Op`), `pub const CheckEvent = struct`, `pub const Check = struct`
 //! - `pub const Vcd = struct` (`Vcd.VcdScope`, `Vcd.Var`), `pub const DumpCall = struct`, `pub const DumpOp = enum(u32)`
@@ -316,6 +316,10 @@ pub const Expr = struct {
         /// §17.9 `$random`/`$dist_*`: `a` a `Random` in `extra`; the draw,
         /// 32 bits signed, in `ty` (its natural type).
         random,
+        /// IEEE 1364-2005 §20.3 a registered system function: `a` a `Systf`
+        /// in `extra`; run by the VPI library (`State.Vpi.systf`), then its
+        /// result slot read in `ty`.
+        systf,
         /// §17.2 a file function: `a` a `FileCall` in `extra`; its result's
         /// low bits in `ty` (its natural type).
         file,
@@ -552,8 +556,16 @@ pub const Task = struct {
     a: u32,
     b: List = .empty,
 
-    pub const Kind = enum(u32) { show, strobe, monitor, monitor_on, monitor_off, finish, stop, timeformat, readmem, swrite, fshow, fstrobe, fclose, fflush, dump, ports, sdf, queue, pla };
+    pub const Kind = enum(u32) { show, strobe, monitor, monitor_on, monitor_off, finish, stop, timeformat, readmem, swrite, fshow, fstrobe, fclose, fflush, dump, ports, sdf, queue, pla, user };
 };
+
+/// IEEE 1364-2005 §20.3 a call of an application's registered system task
+/// or function (`Task.Kind.user`, `Expr.Tag.systf`, `a` this in `extra`):
+/// its registration's row (`sema.digital.UserSystfs.rows`), the hidden slot
+/// a function's value is put to and read from (`none` for a task), and per
+/// argument the `exprs` row a VPI handle evaluates on each read (`none` for
+/// a non-value argument: a scope, an array, a named event).
+pub const Systf = struct { reg: u32, result: u32, args: List };
 
 /// §17.2.9 a `$readmemb`/`$readmemh` call: the file's name (text, or the
 /// row `name_row` holding it when not `none`), the array's first element

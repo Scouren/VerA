@@ -98,6 +98,7 @@ pub fn assigns(ag: *AstGen, scope: *Scope, node: Node.Index) Error!void {
     const items = if (cont) full.decl(tree, node).items else full.list(tree, node);
     var strength: Vir.String = .empty;
     var delay = no_exprs;
+    const attrs = if (cont) try decl.prefixAttrs(ag, scope, tree.nodeMainToken(node)) else Vir.List(Inst.Attr).empty;
     if (cont) {
         const kw = tree.nodeMainToken(node);
         if (tree.tokenTag(kw + 1) == .l_paren) strength = try decl.strengthString(ag, kw + 1);
@@ -110,6 +111,7 @@ pub fn assigns(ag: *AstGen, scope: *Scope, node: Node.Index) Error!void {
             .delay = delay,
             .lhs = try decl.exprBody(ag, scope, pair[0].toOptional()),
             .rhs = try decl.exprBody(ag, scope, pair[1].toOptional()),
+            .attrs = attrs,
         });
     }
 }
@@ -175,7 +177,7 @@ fn args(ag: *AstGen, scope: *Scope, slots: []const Node.OptionalIndex) Error!Vir
             continue;
         };
         a.* = switch (tree.nodeTag(n)) {
-            .named_param, .named_port => .{ .name = try ag.identString(tree.nodeMainToken(n) + 1), .value = try decl.exprBody(ag, scope, tree.nodeData(n).opt_node) },
+            .named_param, .named_port => .{ .name = try ag.identString(tree.nodeMainToken(n) + 1), .value = try decl.exprBody(ag, scope, tree.nodeData(n).opt_node), .attrs = try decl.prefixAttrs(ag, scope, tree.nodeMainToken(n)) },
             else => .{ .name = .empty, .value = try decl.exprBody(ag, scope, s) }, // else: an ordered expression
         };
     }

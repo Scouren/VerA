@@ -41,6 +41,8 @@ pub const module_specs = [_]struct {
     .{ .name = "contract", .path = "lib/contract.zig" },
     // The VPI object model the new emitter writes and `vpi_rt` reads (research/plan/vpi.md §C2).
     .{ .name = "vpi_table", .path = "lib/vpi/Table.zig" },
+    // Annex G's numbers (vpi_user.h's), shared by the emitter and `vpi_rt`.
+    .{ .name = "vpi_user", .path = "lib/vpi/user.zig" },
     // The device kernels shipped once (docs/rewrite/kernels.md). `gompute_math`
     // is the pinned Gompute dependency's `math` module (build.zig.zon), not a row.
     .{ .name = "std_kernels", .path = "lib/std/kernels.zig", .imports = &.{ "contract", "gompute_math" } },
@@ -53,13 +55,13 @@ pub const module_specs = [_]struct {
     .{ .name = "kernels", .path = "lib/kernels/root.zig", .imports = &.{"contract"} },
     .{ .name = "std_sim", .path = "lib/std/sim.zig", .imports = &.{ "kernels", "contract", "vams" } },
     // The new VPI library's routines (`libvera-vpi-next.a`, build/vpi_next.zig).
-    .{ .name = "vpi_rt", .path = "lib/vpi/root.zig", .imports = &.{ "vpi_table", "std_sim", "kernels", "contract", "vams" }, .c = "lib/vpi/varargs.c", .libc = true },
+    .{ .name = "vpi_rt", .path = "lib/vpi/root.zig", .imports = &.{ "vpi_table", "vpi_user", "std_sim", "kernels", "contract", "vams" }, .c = "lib/vpi/varargs.c", .libc = true },
     .{ .name = "sema", .path = "src/sema.zig", .imports = &.{ "vams", "intern_pool", "air", "kernels", "std_sim", "std_kernels" } },
     .{ .name = "diag", .path = "lib/diag/root.zig" },
     .{ .name = "dynlib", .path = "src/dynlib.zig" },
     .{ .name = "link", .path = "src/link.zig", .imports = &.{ "contract", "dynlib" } },
     // The Zig device backend (docs/rewrite/codegen.md): Air + Air.Device in, device text out.
-    .{ .name = "codegen", .path = "src/codegen.zig", .imports = &.{ "air", "intern_pool", "vams", "sema", "std_kernels", "std_sim", "contract", "link" } },
+    .{ .name = "codegen", .path = "src/codegen.zig", .imports = &.{ "air", "intern_pool", "vams", "sema", "std_kernels", "std_sim", "contract", "link", "vpi_table", "vpi_user" } },
     // The rewrite's spine (docs/rewrite/comp.md): `vera-next`'s Compilation.
     .{ .name = "comp", .path = "src/next/Compilation.zig", .imports = &.{ "vams", "intern_pool", "air", "sema", "std_sim", "codegen", "link" } },
     .{ .name = "frontend", .path = "lib/frontend/root.zig", .imports = &.{ "base", "diag", "kernels" } },

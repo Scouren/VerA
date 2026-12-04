@@ -91,7 +91,8 @@ Spot checks (2026-12-03, `scratchpad/bin/vera-next` and `vera`, one design at a 
 | `lib/vpi/root.zig` (re-exports + the `comptime` export list) | `vpi_rt`, imports `vpi_table`, `std_sim`, `kernels`, `contract`, `vams`; `.c = "lib/vpi/varargs.c"`, `.libc = true` | V0a | none |
 | `lib/vpi/include/vpi_user.h` | (C header; byte copy of `src/vpi/vpi_user.h`) | V0a | none |
 | `lib/vpi/varargs.c`, `va.zig` | `vpi_rt` | V0a | none |
-| `lib/vpi/abi.zig`, `user.zig` | `vpi_rt` (copies of `src/vpi/abi.zig`, `src/vpi/vpi_user.zig`'s constants) | V0a | none |
+| `lib/vpi/abi.zig` | `vpi_rt` (copy of `src/vpi/abi.zig`) | V0a | none |
+| `lib/vpi/user.zig` | `vpi_user` (imports nothing; `vpi_rt` and `codegen` import it: the emitter writes Annex G numbers too; V1) | V0a | none |
 | `lib/vpi/Handles.zig`, `session.zig`, `status.zig`, `print.zig` | `vpi_rt` | V0a | none |
 | `lib/vpi/traverse.zig`, `property.zig` | `vpi_rt` | V0a stub, V1 | none |
 | `lib/vpi/callback.zig`, `callback_fire.zig` | `vpi_rt` | V0a stub, V1 (phase reasons) | V3 (all else; the analog reasons' registration too), V9b (`fireAnalog` and its kin) |
@@ -217,6 +218,12 @@ pub const k = struct {
     pub const quantity_flow: u16 = 0x7002; // 1: the flow quantity; 0: the potential
     pub const net_slot: u16 = 0x7003;      // a vpiPort row: the Program.slots row behind it
     pub const systf_site: u16 = 0x7004;    // a tf-call row: its call index in source order (compiletf order)
+    pub const delays: u16 = 0x7005;        // V7: a list tag, an object's written delays as real vpiConstant rows (old Obj.delays)
+    pub const drivers: u16 = 0x7006;       // V7: a primitive or cont assign: its Program.drivers rows from payload on
+    pub const entry_text: u16 = 0x7007;    // V7: a vpiTableEntry's symbols, a string prop at str_bit | entry_text
+    pub const src_offset: u16 = 0x7008;    // V7: a vpiPort row: its header port's preprocessed offset (W0251's location)
+    pub const absent: u16 = 0x7400;        // V7: prop `absent + tag` (tag < absent_max 0x400): relationship `tag` drawn and absent (vpi_handle NULL, no error)
+    pub const str_bit: u16 = 0x8000;       // V1: a string prop is written and read at `str_bit | prop`, so vpi_get(9) never reads vpiDefName's offset
 };
 
 pub const Error = std.mem.Allocator.Error || error{TooManyObjects};
@@ -257,6 +264,15 @@ pub fn lineOf(t: *const Table, o: Obj) ?struct { file: Str, line: u32 };
 pub fn moduleOf(t: *const Table, o: Obj) Obj;                          // bounded by rows.len
 ```
 
+V1 settled from the code: a parameter row is `Class.slot` over its folded
+slot (read live, never written; `consts` holds only the emitter's own
+constants); a port's net collapses into the net it connects to (§12.3.10),
+so two declared rows may share one slot and `Ctx.slot_obj` keeps the first;
+vpiScope of a vpiModule row is its parent module (old `handle.zig`), of any
+other row its `scope`; named blocks, tasks and functions get their scope rows
+with V6 (old built them in `code_module.zig`); the emitter's halves enter
+names through `vpi.zig`'s name index, never `Builder.nameable` directly.
+
 Rule for every emitter file: an object's type-specific facts are **props,
 edges and lists the emitter writes**, never a reader special case. A reader
 special-cases only what is computed (vpiType, vpiSize, vpiFullName, vpiLineNo,
@@ -271,8 +287,8 @@ pub const Handle = packed struct(u64) { kind: Kind, index: u28, gen: u32 };
 comptime { std.debug.assert(@bitSizeOf(usize) == 64); } // the library is not built for 32-bit or wasm targets
 pub fn encode(kind: Kind, index: u32, gen: u32) abi.vpiHandle;
 pub fn decode(h: abi.vpiHandle) ?Handle;              // null: NULL, or a kind outside the enum
-pub fn object(o: Table.Obj) abi.vpiHandle;            // gen 0: one object, one handle value
-pub fn asObject(h: abi.vpiHandle) ?Table.Obj;         // null unless kind == .object, gen == 0, index < rows.len
+pub fn object(o: Table.Obj) abi.vpiHandle;            // gen `object_gen` (V6: not 0, so `(vpiHandle)1` is no object): one object, one handle value
+pub fn asObject(h: abi.vpiHandle) ?Table.Obj;         // null unless kind == .object, gen == object_gen, index < rows.len
 /// A generation-checked table of `T` (iterators, callbacks, events, ...): a live row
 /// has an odd generation; `remove` makes it even and puts the row on the free list.
 pub fn Pool(comptime T: type) type; // .empty, add(gpa, T) Error!struct{ index: u32, gen: u32 } (error.TooManyHandles past `capacity` 1 << 20), get(index, gen) ?*T, remove(index) void, deinit(gpa)
@@ -437,7 +453,9 @@ pub fn site(l: *Lower, kind: VpiSite.Kind, inst: Inst.Index, value: u32) Error!v
 pub fn siteIn(l: *Lower, frame: u32, kind: VpiSite.Kind, inst: Inst.Index, value: u32) Error!void;
 /// Lowers `r` and every operand below it self-determined and records an `.expr`
 /// site for each; a form with no value on its own (Unsupported/Rejected) gets none.
-pub fn retain(l: *Lower, r: Inst.Ref) Error!void;
+pub fn retain(l: *Lower, r: Inst.Ref) Error!u32; // V4: the row, or `none` (Systf.args takes it)
+// V4: userOf(l, name) ?u32, userType(l, reg) Type, userCall(l, i, reg, ?ty) Error!u32 (the Systf's extra index);
+// a call in statement position has `Systf.result` none and is a vpiSysTaskCall row
 /// `Lowered.vpi`: the slices and the sorted sites. Called by `digital.lower` last.
 pub fn finish(l: *Lower) Error!?Vpi;
 // read side, used by the emitter:
@@ -508,8 +526,10 @@ vpi_contribs: bool = false,
 vpi: ?*const Vpi = null,
 /// Existence tables: a set bit is a live cbValueChange on that slot / a cbStmt at that pc.
 /// Empty until `watchInit`; sized `p.slots.len` / `p.insts.len`.
-vpi_slots: std.DynamicBitSetUnmanaged = .{},
-vpi_pcs: std.DynamicBitSetUnmanaged = .{},
+/// V3: plain words, as `native_pcs` (a DynamicBitSetUnmanaged holds a [*]MaskInt,
+/// which Device/Run.zig's dupe refuses at compile time).
+vpi_slots: []u64 = &.{},
+vpi_pcs: []u64 = &.{},
 pub const Vpi = struct {
     ctx: *anyopaque,
     changed: *const fn (ctx: *anyopaque, s: *State, slot: u32) Error!void, // after the value landed and its waiters woke
@@ -529,7 +549,15 @@ seam's two cases today are null and the VPI library).
 
 Guard sites (one line each; none costs `--run` more than one null test per
 changed store): `State.store`'s last line, after `tchk.changed` (old
-`lib/sim/digital/waiters.zig:262`; `State.trigger` gets none, as old);
+`lib/sim/digital/waiters.zig:262`; `State.trigger` gets none, as old; V3 put the tchk guard in `State.warnCheck`, the one
+violation path, and the `done` call at `.override_off` only: an assign/force's done at its
+first write is V6's, with the statement rows that name it);
+V6 settled it: `State.vpi_done` (a holding process's start -> its
+`override_on` pc) is filled at `.override_on` and flushed by
+`holds.doneFlush` at the process's `.override_eval` (its first write) or
+by `holds.doneBefore` when the hold is replaced or undone first (old
+`doneFlush`); `.disable_block` calls `done` too (cbDisable). All under
+`hooked`.
 `Interp.runFrom` (instantiated twice by a `comptime hooked: bool`, chosen once
 per process step: `if (s.vpi != null) loop(true) else loop(false)`, so the
 unhooked loop is the loop of today, byte for byte); `Interp.runFrom`'s

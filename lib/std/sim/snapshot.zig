@@ -41,6 +41,7 @@ pub const io_extra: usize = 64 << 10;
 pub fn save(s: *const State, w: *std.Io.Writer) std.Io.Writer.Error!void {
     assert(s.native == null);
     assert(s.file_io == null);
+    assert(s.vpi == null);
     assert(s.failure == null);
     assert(s.analog.watch.len == 0);
     assert(s.analog.sites.items.len == 0);
@@ -101,7 +102,7 @@ pub fn quiet(p: *const Program) bool {
         }
     }
     for (p.exprs.items(.tag)) |tag| switch (tag) {
-        .file, .scan, .fread => return false,
+        .file, .scan, .fread, .systf => return false,
         else => {},
     };
     return true;
@@ -120,12 +121,13 @@ pub fn isHashMap(comptime T: type) bool {
 // ---- private ----
 
 /// `State`'s fields that are not state: bound to the process (`p`,
-/// `arena`, `out`, `scratch`, `io`), a mixed or native run's (`native`,
+/// `arena`, `out`, `scratch`, `io`), a VPI application's (`vpi` and its
+/// watch tables: a device runs none), a mixed or native run's (`native`,
 /// `native_pcs`, `analog`, `file_io` the host's descriptor table), or a
 /// report a device never makes (`failure`; `diags`, left out on purpose: a device reports no run diagnostic, and a
 /// fork once copied all of them, up to 65,536). `scheduler` has its own
 /// form. A field in neither list is saved by type, or fails to compile.
-const not_state = [_][]const u8{ "p", "arena", "out", "scratch", "io", "native", "native_pcs", "analog", "failure", "diags", "diags_dropped", "file_io" };
+const not_state = [_][]const u8{ "p", "arena", "out", "scratch", "io", "native", "native_pcs", "analog", "failure", "diags", "diags_dropped", "file_io", "vpi", "vpi_slots", "vpi_pcs", "vpi_done" };
 
 /// `State`'s fields `put`/`get` write, in declaration order.
 const kept = blk: {

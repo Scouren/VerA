@@ -14,6 +14,7 @@
 //!
 //! Contents:
 //! - `pub const Stamp = struct`, `pub const Run = struct`
+//! - `pub fn putLimits(s: *State, i: u32, ticks: []const u64) void`
 //! - `pub fn changed(s: *State, slot: u32, before: Bit, after: Bit) Error!void`
 //! - `pub fn delivered(s: *State, code: u32, bit: u8) Error!void`
 //! - `pub fn expired(s: *State, i: u32, gen: u32) Error!void`
@@ -70,6 +71,27 @@ pub const Run = struct {
     /// Its limits now: elaboration's, until §16 annotation changes them.
     lim: [2]u64 = .{ 0, 0 },
 };
+
+/// IEEE 1364-2005 §27.31 / VAMS §12.29 vpi_put_delays on check `i`:
+/// `ticks` are its limits in A.7.5.1's written order (old
+/// `lib/sim/digital/tchk.zig` `putLimits`).
+pub fn putLimits(s: *State, i: u32, ticks: []const u64) void {
+    assert(ticks.len <= 2);
+    assert(i < s.checks.len);
+    if (ticks.len == 0) return;
+    const r = &s.checks[i];
+    switch (s.p.checks[i].kind) {
+        .setup, .removal, .width, .period => r.lim[0] = ticks[0],
+        .hold, .recovery => r.lim[1] = ticks[0],
+        .setuphold, .fullskew, .nochange => if (ticks.len == 2) {
+            r.lim = .{ ticks[0], ticks[1] };
+        },
+        .recrem => if (ticks.len == 2) {
+            r.lim = .{ ticks[1], ticks[0] };
+        },
+        .skew, .timeskew => r.lim[0] = ticks[0],
+    }
+}
 
 /// `State.store` changed `slot`, whose least significant bit went from
 /// `before` to `after`: every check watching it judges the change.

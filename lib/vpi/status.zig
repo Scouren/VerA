@@ -25,7 +25,7 @@ const abi = @import("abi.zig");
 const callback_fire = @import("callback_fire.zig");
 const session = @import("session.zig");
 const Handles = @import("Handles.zig");
-const user = @import("user.zig");
+const user = @import("vpi_user");
 const Table = @import("vpi_table");
 const ErrorInfo = abi.ErrorInfo;
 

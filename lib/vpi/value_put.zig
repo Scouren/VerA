@@ -9,7 +9,8 @@
 //! - `pub const Events` (`empty`)
 //! - `pub fn live(index: u32, gen: u32) bool`
 //! - `pub fn scheduledHandle(h: abi.vpiHandle) bool`
-//! - `pub fn freeEvent(index: u32) void`
+//! - `pub const Event`
+//! - `pub fn freeEvent(index: u32) void`, `pub fn dropScheduled() void`
 //! - `pub fn reset() void`
 //! - `pub fn toPlanes(v: *const abi.Value, width: u32, planes: []u64) error{BadValue}!void`
 //! - `pub fn vpi_put_value`
@@ -30,43 +31,66 @@ const Program = std_sim.Program;
 const Value = abi.Value;
 const Bit = std_sim.logic.Bit;
 
-/// The session's scheduled events (`session.s.events`); V3 fills it.
+/// One delayed put the engine holds: its scheduler handle, its slot and
+/// the time it lands.
+pub const Event = struct { handle: std_sim.scheduler.Handle, slot: u32, time: u64 };
+
+/// The session's delayed puts (`session.s.events`): every one still
+/// scheduled (for §12.30's inertial and transport removals), and the
+/// vpiSchedEvent handles returned for some (vpiReturnEvent).
 pub const Events = struct {
+    scheduled: std.ArrayList(Event) = .empty,
+    handles: Handles.Pool(Event) = .empty,
+
     pub const empty: Events = .{};
 };
 
 /// Whether row `index` at generation `gen` is a live event handle.
 pub fn live(index: u32, gen: u32) bool {
-    _ = index;
-    _ = gen;
-    return false;
+    return session.s.events.handles.get(index, gen) != null;
 }
 
-/// §12.30 vpiScheduled of live event handle `h` (V3).
+/// §12.30 vpiScheduled of live event handle `h`: still to land.
 pub fn scheduledHandle(h: abi.vpiHandle) bool {
-    _ = h;
-    return false;
+    const d = Handles.decode(h) orelse return false;
+    const e = session.s.events.handles.get(d.index, d.gen) orelse return false;
+    return scheduled(e.*);
 }
 
 /// `vpi_free_object` of a live event handle: frees the handle, not the event.
 pub fn freeEvent(index: u32) void {
-    _ = index;
+    session.s.events.handles.remove(index);
+}
+
+/// §12.36 vpiReset: the engine dropped every scheduled event.
+pub fn dropScheduled() void {
+    session.s.events.scheduled.clearRetainingCapacity();
 }
 
 /// `session.close`: frees this file's state and every handle it issued.
 pub fn reset() void {
-    put_buf.clearAndFree(session.s.gpa);
+    const gpa = session.s.gpa;
+    put_buf.clearAndFree(gpa);
     @import("value.zig").reset();
+    session.s.events.scheduled.deinit(gpa);
+    session.s.events.handles.deinit(gpa);
     session.s.events = .empty;
 }
 
 /// §12.30: writes `value_p` onto `obj` as `flags` says.
 pub export fn vpi_put_value(obj: abi.vpiHandle, value_p: ?*Value, time_p: ?*const abi.Time, flags: c_int) abi.vpiHandle {
-    _ = time_p;
     if (status.refused("vpi_put_value")) return null;
     const mode = flags & ~user.vpiReturnEvent;
     if (mode == user.vpiCancelEvent) {
-        status.notBuilt("vpi_put_value");
+        // "It shall not be an error to cancel an event which has already
+        // occurred." A handle that is no scheduled event at all is one.
+        const d = Handles.decode(obj);
+        const e = if (d != null and d.?.kind == .event) session.s.events.handles.get(d.?.index, d.?.gen) else null;
+        const ev = e orelse {
+            status.fail("BADHANDLE", "vpi_put_value(vpiCancelEvent): that handle is not a vpiSchedEvent", .{});
+            return null;
+        };
+        if (session.s.state) |st| st.cancel(ev.handle) catch return engineFail();
         return null;
     }
     if (session.s.clock.read_only) {
@@ -128,16 +152,28 @@ pub export fn vpi_put_value(obj: abi.vpiHandle, value_p: ?*Value, time_p: ?*cons
         break :blk .{ s.slot, @as(?u32, s.lo), s.width };
     };
     const ty = st.p.slots.items(.ty)[slot];
-    switch (mode) {
-        user.vpiNoDelay => {},
-        user.vpiReleaseFlag, user.vpiForceFlag, user.vpiInertialDelay, user.vpiTransportDelay, user.vpiPureTransportDelay => {
-            status.notBuilt("vpi_put_value");
-            return null;
-        },
-        else => {
-            status.fail("BADFLAGS", "vpi_put_value: {d} is not a §12.30 delay mode", .{mode});
-            return null;
-        },
+    // vpiReleaseFlag: "The value_p shall contain the current value of the
+    // object", written back after the release (§9.3.2 puts a net back
+    // under its drivers at once).
+    if (mode == user.vpiReleaseFlag) {
+        var scratch: std.heap.ArenaAllocator = .init(session.s.gpa);
+        defer scratch.deinit();
+        std_sim.holds.release(st, scratch.allocator(), slot, true) catch return engineFail();
+        if (value_p) |v| @import("value.zig").read(o, v, &@import("value.zig").get_store);
+        @import("callback_fire.zig").fireOverride(user.cbRelease, o);
+        return null;
+    }
+    const delayed = mode == user.vpiInertialDelay or mode == user.vpiTransportDelay or mode == user.vpiPureTransportDelay;
+    // IEEE 1364-2005 §27.32: a put "overrides the resolved value of the
+    // net ... until one of the drivers of the net changes value", which a
+    // vpiNoDelay store is; a delayed put would need a driver of its own.
+    if (delayed and st.netOf(slot) != null) {
+        status.fail("NETPUT", "vpi_put_value: `{s}` is a net, which takes a put with vpiNoDelay or vpiForceFlag only", .{property.fullName(&name_buf, t, o)});
+        return null;
+    }
+    if (mode != user.vpiNoDelay and mode != user.vpiForceFlag and !delayed) {
+        status.fail("BADFLAGS", "vpi_put_value: {d} is not a §12.30 delay mode", .{mode});
+        return null;
     }
     const v = value_p orelse {
         status.fail("BADVALUE", "vpi_put_value: value_p is NULL", .{});
@@ -160,6 +196,36 @@ pub export fn vpi_put_value(obj: abi.vpiHandle, value_p: ?*Value, time_p: ?*cons
         put_buf.items[0] = @bitCast(f);
     }
     const lit: std_sim.logic.Literal = .{ .width = width, .sized = true, .signed = ty.signed and lo == null, .planes = put_buf.items };
+    if (mode == user.vpiForceFlag and lo == null) {
+        // "time_p shall be ignored": a force is immediate.
+        std_sim.holds.forceValue(st, slot, lit) catch return engineFail();
+        @import("callback_fire.zig").fireOverride(user.cbForce, o);
+        return null;
+    }
+    if (delayed and lo == null) {
+        const tm = time_p orelse {
+            status.fail("BADTIME", "vpi_put_value: a delayed put needs time_p", .{});
+            return null;
+        };
+        const delay = @import("run.zig").ticksOf(tm.*, obj) orelse return null;
+        const now = session.s.clock.now;
+        const when = now +| delay;
+        const ev = &session.s.events;
+        prune();
+        for (ev.scheduled.items) |e| {
+            if (e.slot != slot or !scheduled(e)) continue;
+            // vpiInertialDelay: "All scheduled events on the object shall be
+            // removed". vpiTransportDelay: "All events on the object
+            // scheduled for times later than this event shall be removed".
+            if (mode == user.vpiInertialDelay or (mode == user.vpiTransportDelay and e.time > when)) st.cancel(e.handle) catch return engineFail();
+        }
+        const h = st.schedulePut(slot, lit, delay) catch return engineFail();
+        const e: Event = .{ .handle = h, .slot = slot, .time = when };
+        ev.scheduled.append(session.s.gpa, e) catch return oom();
+        if (flags & user.vpiReturnEvent == 0) return null;
+        const at = ev.handles.add(session.s.gpa, e) catch return oom();
+        return Handles.encode(.event, at.index, at.gen);
+    }
     if (lo) |first| {
         var scratch: std.heap.ArenaAllocator = .init(session.s.gpa);
         defer scratch.deinit();
@@ -265,6 +331,24 @@ pub fn toPlanes(v: *const Value, width: u32, planes: []u64) error{BadValue}!void
 }
 
 // ---- private ----
+
+/// Whether event `e` is still to land.
+fn scheduled(e: Event) bool {
+    const st = session.s.state orelse return false;
+    return st.scheduler.payloadOf(e.handle) != null;
+}
+
+/// Drops the records of events that landed or were cancelled.
+fn prune() void {
+    const list = &session.s.events.scheduled;
+    var kept: usize = 0;
+    for (list.items) |e| {
+        if (!scheduled(e)) continue;
+        list.items[kept] = e;
+        kept += 1;
+    }
+    list.shrinkRetainingCapacity(kept);
+}
 
 /// One put's planes, reused (§12.30 copies the value; no put keeps it).
 var put_buf: std.ArrayList(u64) = .empty;

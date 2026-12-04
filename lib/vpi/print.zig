@@ -115,6 +115,9 @@ pub export fn vpi_mcd_open(file: [*c]const u8) c_uint {
     const want = std.mem.span(file);
     for (names, 0..) |n, row| if (n) |name| if (std.mem.eql(u8, name, want)) return bitOfRow(row);
     const t = table();
+    // IEEE 1364-2005 §27.25 "If the file is already opened": by the HDL's
+    // $fopen too, whose channel the table holds without its name.
+    if (hdlRow(t, want)) |row| return bitOfRow(row);
     t.reserve(session.s.gpa, reserved_rows) catch {
         status.fail("NOMEM", "vpi_mcd_open: out of memory", .{});
         return 0;
@@ -182,8 +185,9 @@ pub export fn vpi_mcd_close(mcd: c_uint) c_uint {
 /// channel descriptor cd could be an fd file descriptor returned from $fopen".
 pub export fn vpi_mcd_name(cd: c_uint) [*c]u8 {
     if (status.refused("vpi_mcd_name")) return null;
-    // ponytail: the names of files the HDL's `$fopen` opened are not kept
-    // (the run's table keeps none); V3's `pli/mcd` needs them.
+    // A channel or fd the HDL's $fopen opened: the table keeps its path.
+    const single = cd & fd_bit != 0 or (cd != 0 and cd & (cd - 1) == 0);
+    if (single and namesRow(cd) == null) if (table().pathOf(cd)) |p| return copyName(p);
     if (cd & fd_bit != 0) {
         status.fail("BADMCD", "vpi_mcd_name: 0x{x} is no file descriptor $fopen opened", .{cd});
         return null;
@@ -205,10 +209,24 @@ pub export fn vpi_mcd_name(cd: c_uint) [*c]u8 {
             return null;
         },
     };
+    return copyName(s);
+}
+
+/// `s` into §12.25's buffer, "overwritten on subsequent calls".
+fn copyName(s: []const u8) [*c]u8 {
     const n = @min(s.len, name_buf.len - 1);
     @memcpy(name_buf[0..n], s[0..n]);
     name_buf[n] = 0;
     return &name_buf;
+}
+
+/// The `names` row single-channel mcd `cd` names when this library opened
+/// it, or null.
+fn namesRow(cd: c_uint) ?usize {
+    if (cd & fd_bit != 0 or cd == 0 or cd & (cd - 1) != 0) return null;
+    const i = @ctz(cd);
+    if (i == 0 or i > names.len) return null;
+    return if (names[i - 1] != null) i - 1 else null;
 }
 
 /// IEEE 1364-2005 §27.4: "0 if successful; nonzero if unsuccessful". Every
@@ -298,6 +316,16 @@ export fn vera_vpi_emit_nomem() c_int {
 fn io() Io {
     if (session.s.state) |st| if (st.io) |i| return i;
     return Io.Threaded.global_single_threaded.io();
+}
+
+/// The open mcd row the HDL's $fopen opened by the name `path`, or null.
+fn hdlRow(t: *ZfTable, path: []const u8) ?usize {
+    for (reserved_rows..ZfTable.mcd_max) |row| {
+        if (names[row] != null) continue;
+        const p = t.pathOf(@as(i64, 1) << @intCast(row + 1)) orelse continue;
+        if (std.mem.eql(u8, p, path)) return row;
+    }
+    return null;
 }
 
 /// The mcd of channel number `i + 1`, never the fd bit.

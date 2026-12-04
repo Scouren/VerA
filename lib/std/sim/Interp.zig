@@ -153,8 +153,15 @@ pub fn step(s: *State, start: u32) Error!void {
 }
 
 /// `step` over `scratch`, reset before each instruction: a nested §10
-/// activation runs its body on a scratch of its own.
+/// activation runs its body on a scratch of its own. Under a VPI
+/// application (`State.vpi`) the loop is the `hooked` instantiation, which
+/// tests the cbStmt bit before each instruction; chosen once per call, so
+/// an unwatched run's loop is the plain one.
 pub fn runFrom(s: *State, scratch: *std.heap.ArenaAllocator, start: u32) Error!void {
+    return if (s.vpi != null) loop(true, s, scratch, start) else loop(false, s, scratch, start);
+}
+
+fn loop(comptime hooked: bool, s: *State, scratch: *std.heap.ArenaAllocator, start: u32) Error!void {
     const p = s.p;
     const tags = p.insts.items(.tag);
     const datas = p.insts.items(.data);
@@ -176,6 +183,7 @@ pub fn runFrom(s: *State, scratch: *std.heap.ArenaAllocator, start: u32) Error!v
             assert(!bitSet(s.native_pcs, pc)); // native stops only at an uncompiled pc.
             s.pc = pc; // The blame moves with it: native rows never set it.
         };
+        if (hooked) if (bitSet(s.vpi_pcs, pc)) try s.vpi.?.stmt(s.vpi.?.ctx, s, pc);
         const a = scratch.allocator();
         const d = datas[pc];
         switch (tags[pc]) {
@@ -333,6 +341,7 @@ pub fn runFrom(s: *State, scratch: *std.heap.ArenaAllocator, start: u32) Error!v
             },
             .override_off => {
                 try holds.off(s, a, d.a);
+                if (hooked) try s.vpi.?.done(s.vpi.?.ctx, s, pc);
                 pc += 1;
             },
             .call => {

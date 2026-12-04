@@ -1254,32 +1254,20 @@ verilog-ams/ch11_vpi/behaviour_objects.c not built: backend vpi
 verilog-ams/ch11_vpi/c_vpi_get_not_va.va rw-lower (analog lowering) message: stderr: line 1: old `error[E0512]: unknown function: `vpi_get``, new `error[E0512]: unknown function: `vpi_get` is not lowered by Sema yet`
 verilog-ams/ch11_vpi/c_vpi_register_cb_not_va.va rw-lower (analog lowering) message: stderr: line 1: old `error[E0512]: unknown function: `vpi_register_cb``, new `error[E0512]: unknown function: `vpi_register_cb` is not lowered by Sema yet`
 verilog-ams/ch11_vpi/callback_systf_refusals.c not built: backend vpi
-verilog-ams/ch11_vpi/cb_action_sim_control.c not built: backend vpi
-verilog-ams/ch11_vpi/cb_remove_and_info.c not built: backend vpi
-verilog-ams/ch11_vpi/cb_time_regions.c not built: backend vpi
-verilog-ams/ch11_vpi/cb_value_change.c not built: backend vpi
 verilog-ams/ch11_vpi/empty_analog_port_relation.c not built: backend vpi
 verilog-ams/ch11_vpi/force_release.c not built: backend vpi
-verilog-ams/ch11_vpi/get_time_scaling.c not built: backend vpi
-verilog-ams/ch11_vpi/get_value_formats.c not built: backend vpi
-verilog-ams/ch11_vpi/get_value_unknown.c not built: backend vpi
 verilog-ams/ch11_vpi/indexed_analog_net_bit.c not built: backend vpi
-verilog-ams/ch11_vpi/instance_scopes.c not built: backend vpi
 verilog-ams/ch11_vpi/instance_source_line.c not built: backend vpi
-verilog-ams/ch11_vpi/object_refusals.c not built: backend vpi
-verilog-ams/ch11_vpi/object_traversal.c not built: backend vpi
 verilog-ams/ch11_vpi/parameter_object.va rw-lower (analog lowering): stderr: line 13: old ``, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,n) — compiles with @setFloatMode(.strict)`
 verilog-ams/ch11_vpi/parameters_variables.va rw-zero (air passes) location: stderr: line 18: old `   |     - an expression of a probe of node `n` is not provably finite`, new `   |     - a computed expression is not provably finite`
 verilog-ams/ch11_vpi/primitives.c not built: backend vpi
 verilog-ams/ch11_vpi/put_delays.c not built: backend vpi
-verilog-ams/ch11_vpi/put_value_delays.c not built: backend vpi
 verilog-ams/ch11_vpi/simple_expression_object.va rw-zero (air passes) location: stderr: line 19: old `   |     - an expression of a probe of node `n` is not provably finite`, new `   |     - an expression of parameter `gain` is not provably finite`
 verilog-ams/ch11_vpi/specify_objects.c not built: backend vpi
 verilog-ams/ch11_vpi/systf_analog.c not built: backend vpi
 verilog-ams/ch11_vpi/systf_build.c not built: backend vpi
 verilog-ams/ch11_vpi/systf_digital.c not built: backend vpi
 verilog-ams/ch11_vpi/systf_domains.c not built: backend vpi
-verilog-ams/ch11_vpi/value_time_refusals.c not built: backend vpi
 verilog-ams/ch11_vpi/vlog_info.c not built: backend vpi
 verilog-ams/ch12_vpi_routines/ac_freq_and_imaginary.c not built: backend vpi
 verilog-ams/ch12_vpi_routines/accepted_point_sequence.c not built: backend vpi
@@ -1288,7 +1276,6 @@ verilog-ams/ch12_vpi_routines/analog_systf_sampler_call.va rw-codegen (run): std
 verilog-ams/ch12_vpi_routines/analog_time.c not built: backend vpi
 verilog-ams/ch12_vpi_routines/analog_value_formats.c not built: backend vpi
 verilog-ams/ch12_vpi_routines/assign_cb.c not built: backend vpi
-verilog-ams/ch12_vpi_routines/buffers.c not built: backend vpi
 verilog-ams/ch12_vpi_routines/calltf_sites.c not built: backend vpi
 verilog-ams/ch12_vpi_routines/cb_fields.c not built: backend vpi
 verilog-ams/ch12_vpi_routines/convergence_test_rejection.c not built: backend vpi
@@ -1303,14 +1290,12 @@ verilog-ams/ch12_vpi_routines/function_partials.c not built: backend vpi
 verilog-ams/ch12_vpi_routines/functype.c not built: backend vpi
 verilog-ams/ch12_vpi_routines/get_real_in_calltf.c not built: backend vpi
 verilog-ams/ch12_vpi_routines/intermod_path.c not built: backend vpi
-verilog-ams/ch12_vpi_routines/objtype_time.c not built: backend vpi
 verilog-ams/ch12_vpi_routines/path_delays.c not built: backend vpi
 verilog-ams/ch12_vpi_routines/pulse_limits.c not built: backend vpi
 verilog-ams/ch12_vpi_routines/pulse_retain.c not built: backend vpi
 verilog-ams/ch12_vpi_routines/ramp_load.va rw-lower (analog lowering): stderr: line 66: old ``, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — V(out,gnd) — compiles with @setFloatMode(.strict)`
 verilog-ams/ch12_vpi_routines/rc_ac.va rw-zero (air passes) location: stderr: line 16: old `   |`, new `    |`
 verilog-ams/ch12_vpi_routines/reactive_branch_flow.c not built: backend vpi
-verilog-ams/ch12_vpi_routines/readwrite_inactive.c not built: backend vpi
 verilog-ams/ch12_vpi_routines/registration_roundtrip.c not built: backend vpi
 verilog-ams/ch12_vpi_routines/reject_analog_callback_times.c not built: backend vpi
 verilog-ams/ch12_vpi_routines/reject_stale_callback_handle.c not built: backend vpi
@@ -1321,17 +1306,12 @@ verilog-ams/ch12_vpi_routines/sampler_plugin.c not built: backend vpi
 verilog-ams/ch12_vpi_routines/sampnhold.va rw-codegen (run): stderr: line 134: old `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 1 — V(out,gnd) — compiles with @setFloatMode(.strict)`, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — V(in,gnd) — 
 verilog-ams/ch12_vpi_routines/seq_udp.c not built: backend vpi
 verilog-ams/ch12_vpi_routines/sim_control_reject_step.c not built: backend vpi
-verilog-ams/ch12_vpi_routines/sim_control_reset.c not built: backend vpi
-verilog-ams/ch12_vpi_routines/sim_control_reset_every_run_rejected.c not built: backend vpi
-verilog-ams/ch12_vpi_routines/sim_control_reset_run.c not built: backend vpi
 verilog-ams/ch12_vpi_routines/sim_control_scope.c not built: backend vpi
-verilog-ams/ch12_vpi_routines/sim_control_stop.c not built: backend vpi
 verilog-ams/ch12_vpi_routines/square_law.va rw-codegen (run): stderr: line 4: old `  x[q] = 1.000000e0`, new `  x[q] = 0.000000e0`
 verilog-ams/ch12_vpi_routines/systf_devices.va rw-codegen (run): stderr: line 36: old `    |         - an expression of a probe of node `q` is not provably finite`, new `    |         - a computed expression is not provably finite`
 verilog-ams/ch12_vpi_routines/task_output_jacobian.c not built: backend vpi
 verilog-ams/ch12_vpi_routines/tchk_violation.c not built: backend vpi
 verilog-ams/ch12_vpi_routines/time_delta_freq_at_zero.c not built: backend vpi
-verilog-ams/ch12_vpi_routines/time_scaling.c not built: backend vpi
 verilog-ams/ch12_vpi_routines/two_libraries_two_instances.c not built: backend vpi
 verilog-ams/ch12_vpi_routines/vpi_routines_not_va_functions.va rw-lower (analog lowering) message: stderr: line 1: old `error[E0512]: unknown function: `vpi_chk_error``, new `error[E0512]: unknown function: `vpi_chk_error` is not lowered by Sema yet`
 verilog-ams/digital/bare_event_trigger_in_analog_rejected.va rw-lower (analog lowering) notes: stderr: line 8: old `   = help: only `@(<event>) -> ev;` is legal`, new `   = help: run `vera --explain E0434` for a detailed explanation`
@@ -1360,7 +1340,6 @@ verilog/pli/callback_registration_and_removal.c not built: backend vpi
 verilog/pli/delays.c not built: backend vpi
 verilog/pli/event_array.c not built: backend vpi
 verilog/pli/frames.c not built: backend vpi
-verilog/pli/mcd.c not built: backend vpi
 verilog/pli/module_array.c not built: backend vpi
 verilog/pli/objects.c not built: backend vpi
 verilog/pli/prim_review.c not built: backend vpi
@@ -1380,7 +1359,3 @@ verilog/pli/timeformat.c not built: backend vpi
 verilog/pli/timing_checks.c not built: backend vpi
 verilog/pli/utilities.c not built: backend vpi
 verilog/pli/values.c not built: backend vpi
-verilog/pli/vpi_event_handles.c not built: backend vpi
-verilog/pli/vpi_event_handles.v not built: backend vpi
-verilog/pli/vpi_invalid_time_callback.c not built: backend vpi
-verilog/pli/vpi_invalid_time_callback.v not built: backend vpi

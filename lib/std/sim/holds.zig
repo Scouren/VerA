@@ -10,6 +10,7 @@
 //! - `pub fn on(s: *State, at: u32) Error!void`
 //! - `pub fn apply(s: *State, a: Allocator, at: u32) Error!void`
 //! - `pub fn off(s: *State, a: Allocator, at: u32) Error!void`
+//! - `pub fn forceValue(s: *State, slot: u32, value: Literal) Error!void`, `pub fn release(s: *State, a: Allocator, slot: u32, force: bool) Error!void`
 //! - `pub fn blocks(s: *const State, slot: u32) ?Layers`
 //! - `pub fn keepForced(dest_v: []u64, dest_x: []u64, value: Literal, parts: []const Part) bool`
 
@@ -114,6 +115,40 @@ pub fn off(s: *State, a: Allocator, at: u32) Error!void {
     // keeps its value, unless an assign holds it.
     if (o.force) {
         if (s.netOf(o.slot)) |n| try resolve.resolve(s, a, n) else if (held) |h| _ = try s.enqueue(.{ .run = h.start }, null, false);
+    }
+}
+
+/// VPI §12.30 vpiForceFlag: `slot` forced to the constant `value`, "same as
+/// the procedural force" (§9.3.2) but with no expression to re-evaluate, so
+/// the force layer holds an empty process range (old
+/// `lib/sim/digital/waiters.zig` `forceValue`).
+pub fn forceValue(s: *State, slot: u32, value: Literal) Error!void {
+    assert(slot < s.p.slots.len);
+    const entry = try s.holds_by_slot.getOrPut(s.arena, slot);
+    if (!entry.found_existing) entry.value_ptr.* = .{};
+    if (entry.value_ptr.force) |old| _ = try s.stopRange(old.start, old.end);
+    entry.value_ptr.force = .{ .start = 0, .end = 0 };
+    s.holding = true;
+    defer s.holding = false;
+    try s.store(slot, value);
+    assert(s.holds_by_slot.get(slot).?.force != null);
+}
+
+/// §9.3 `deassign` (`force` false) or `release` (`force` true) of the whole
+/// of `slot`, from VPI (old `waiters.zig` `release`); releasing what is not
+/// held is a no-op.
+pub fn release(s: *State, a: Allocator, slot: u32, force: bool) Error!void {
+    assert(slot < s.p.slots.len);
+    const layers = s.holds_by_slot.getPtr(slot) orelse return;
+    const layer = if (force) &layers.force else &layers.assign;
+    if (layer.*) |old| _ = try s.stopRange(old.start, old.end);
+    layer.* = null;
+    const held = layers.assign;
+    if (layers.force == null and layers.assign == null and layers.parts.items.len == 0) _ = s.holds_by_slot.remove(slot);
+    // §9.3.2: a released net is its drivers' again; a released variable
+    // keeps its value, unless an assign holds it.
+    if (force) {
+        if (s.netOf(slot)) |n| try resolve.resolve(s, a, n) else if (held) |h| _ = try s.enqueue(.{ .run = h.start }, null, false);
     }
 }
 

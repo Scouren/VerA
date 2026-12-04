@@ -248,6 +248,14 @@ pub fn runDigital(comp: *Compilation) !?Job {
 /// lowered program (`src/vpi_host.zig`).
 pub fn reportRun(comp: *Compilation, s: *const std_sim.State, result: std_sim.State.Error!void) !void {
     const sites = try runSites(comp);
+    // A failure no instruction raised (`State.pc` none: a VPI host's own
+    // refusal of the run) is the design's, blamed at its `module` keyword.
+    if (s.failure) |f| if (f.of == .pc and f.at == std.math.maxInt(u32)) {
+        try std_sim.exe.report(s, {}, &comp.wip, sites.pc, sites.check);
+        const at = comp.lowered.?.top_at;
+        try comp.wip.add(.run, f.code, errors.relocate(comp.pp.output(), at, at), "{s}", .{f.text});
+        return;
+    };
     try std_sim.exe.report(s, result, &comp.wip, sites.pc, sites.check);
 }
 

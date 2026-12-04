@@ -493,7 +493,7 @@ fn pulse(s: *State, net: u32, td: Timed, resolved: Literal) Error!bool {
         if (!n.showcancelled) return false;
         try s.cancel(st.in_flight.?);
         st.in_flight = null;
-        if (n.ondetect) try s.store(n.slot, xs) else try s.schedulePut(n.slot, xs, trailing - now);
+        if (n.ondetect) try s.store(n.slot, xs) else _ = try s.schedulePut(n.slot, xs, trailing - now);
         try land(s, net, resolved, leading);
         return true;
     }
@@ -503,11 +503,11 @@ fn pulse(s: *State, net: u32, td: Timed, resolved: Literal) Error!bool {
     st.in_flight = null;
     if (width >= td.err) {
         const target: Literal = .{ .width = resolved.width, .signed = false, .sized = true, .planes = st.target };
-        try s.schedulePut(n.slot, target, leading - now);
+        _ = try s.schedulePut(n.slot, target, leading - now);
     } else if (n.ondetect) {
         try s.store(n.slot, xs);
     } else {
-        try s.schedulePut(n.slot, xs, leading - now);
+        _ = try s.schedulePut(n.slot, xs, leading - now);
     }
     try land(s, net, resolved, trailing);
     return true;

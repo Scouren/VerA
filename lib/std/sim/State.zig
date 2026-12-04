@@ -15,6 +15,7 @@
 //! - `pub const default_budget: u64`, `pub const default_depth: u32`
 //! - `pub const diags_max: u32`, `pub const stack_size: usize`
 //! - `pub const Native = *const fn (*State, *std.heap.ArenaAllocator, *u32) Error!bool`
+//! - `pub const Vpi = struct`, `pub fn watchInit(s: *State) Error!void`
 //! - `pub fn init(arena: Allocator, p: *const Program, out: *std.Io.Writer) Error!State`
 //! - `pub fn fail(s: *State, code: vams.Diag.Code, comptime f: []const u8, args: anytype) Error`
 //! - `pub fn netOf(s: *const State, slot: u32) ?u32`
@@ -23,7 +24,7 @@
 //! - `pub fn store(s: *State, slot: u32, value: Literal) Error!void`
 //! - `pub fn trigger(s: *State, slot: u32) Error!void`
 //! - `pub fn scheduleWrite(s: *State, slot: u32, sel: ?eval.Sel, value: Literal, delay: ?u64) Error!void`
-//! - `pub fn schedulePut(s: *State, slot: u32, value: Literal, delay: u64) Error!void`
+//! - `pub fn schedulePut(s: *State, slot: u32, value: Literal, delay: u64) Error!Handle`
 //! - `pub fn enqueue(s: *State, item: Pending, delay: ?u64, nba: bool) Error!Handle`
 //! - `pub fn enqueueMonitor(s: *State, item: Pending) Error!void`
 //! - `pub fn mark(s: *State, region: sched.Region, item: Pending) Error!Handle`
@@ -188,6 +189,40 @@ pub const default_depth: u32 = 20_000;
 /// disable unwound it).
 pub const Native = *const fn (*State, *std.heap.ArenaAllocator, *u32) Error!bool;
 
+/// The engine seam a VPI library installs (`State.vpi`). A function-pointer
+/// table, called only where a watch bit is set or at a `.user` task or
+/// `.systf` row, never per instruction of an unwatched run (the seam's two
+/// cases today are null and the VPI library).
+// tidy: allow(indirect-call) the seam is per watched event, not per instruction
+pub const Vpi = struct {
+    ctx: *anyopaque,
+    /// After `slot`'s value landed and its waiters woke.
+    changed: *const fn (ctx: *anyopaque, s: *State, slot: u32) Error!void,
+    /// Before the instruction at `pc` (a cbStmt).
+    stmt: *const fn (ctx: *anyopaque, s: *State, pc: u32) Error!void,
+    /// A §9.3 assign/force/deassign/release at `pc` finished.
+    done: *const fn (ctx: *anyopaque, s: *State, pc: u32) Error!void,
+    /// Timing check `check` reported a violation.
+    tchk: *const fn (ctx: *anyopaque, s: *State, check: u32) Error!void,
+    /// A run-time error the run survives (W1157).
+    err: *const fn (ctx: *anyopaque, s: *State) void,
+    /// The Program.Systf at `extra` index `at` (V4).
+    systf: *const fn (ctx: *anyopaque, s: *State, at: u32) Error!void,
+};
+
+/// Sizes the VPI watch tables (`vpi_slots`, `vpi_pcs`), all clear; a no-op
+/// once sized.
+pub fn watchInit(s: *State) Error!void {
+    if (s.vpi_slots.len == 0) {
+        s.vpi_slots = try s.arena.alloc(u64, (s.p.slots.len + 63) / 64);
+        @memset(s.vpi_slots, 0);
+    }
+    if (s.vpi_pcs.len == 0) {
+        s.vpi_pcs = try s.arena.alloc(u64, (s.p.insts.len + 63) / 64);
+        @memset(s.vpi_pcs, 0);
+    }
+}
+
 /// Events at one tick (and untimed loop passes) before a zero-delay loop
 /// is refused by name.
 pub const default_budget: u64 = 10_000_000;
@@ -321,6 +356,14 @@ native: ?Native = null,
 /// One bit per `Program.insts` pc (`native.zig`'s bitset), set iff
 /// `native` has a compiled prong for it; read only when `native != null`.
 native_pcs: []const u64 = &.{},
+/// A VPI application watching the run (`lib/vpi/run.zig`), or null
+/// (`--run`, `--emit-exe`, a device).
+vpi: ?*const Vpi = null,
+/// Existence tables as bit words, empty until `watchInit` (sized
+/// `p.slots.len` / `p.insts.len`): a set bit is a live cbValueChange on
+/// that slot / a cbStmt at that pc.
+vpi_slots: []u64 = &.{},
+vpi_pcs: []u64 = &.{},
 
 const State = @This();
 
@@ -437,6 +480,7 @@ pub fn warnCheck(s: *State, i: u32, comptime f: []const u8, args: anytype) Error
     assert(i < s.p.checks.len);
     assert(s.failure == null);
     try s.record(.W1199, .check, i, try std.fmt.allocPrint(s.arena, f, args));
+    if (s.vpi) |h| try h.tchk(h.ctx, s, i);
 }
 
 /// Stores `value` (as wide as the slot) into `slot` and wakes what watches
@@ -477,6 +521,7 @@ pub fn store(s: *State, slot: u32, value: Literal) Error!void {
     try wake(s, slot, before, after);
     // §15: a timing check whose event this slot is.
     if (s.p.checks.len != 0) try tchk.changed(s, slot, before, after);
+    if (s.vpi) |h| if (s.vpi_slots[slot / 64] & (@as(u64, 1) << @intCast(slot % 64)) != 0) try h.changed(h.ctx, s, slot);
 }
 
 /// §5.10.4 `-> e`: resume what waits on named event `slot`.
@@ -496,8 +541,8 @@ pub fn scheduleWrite(s: *State, slot: u32, sel: ?eval.Sel, value: Literal, delay
 
 /// Queues a plain write of `value` into `slot`, `delay` ticks later, in
 /// the inactive region (a §14.6 pulse's edge).
-pub fn schedulePut(s: *State, slot: u32, value: Literal, delay: u64) Error!void {
-    _ = try s.enqueueBuf(.{ .put = .{ .slot = slot, .width = value.width } }, value.planes, delay, false);
+pub fn schedulePut(s: *State, slot: u32, value: Literal, delay: u64) Error!Handle {
+    return s.enqueueBuf(.{ .put = .{ .slot = slot, .width = value.width } }, value.planes, delay, false);
 }
 
 /// Queues `item` now (active, or NBA when `nba`) or `delay` ticks later.

@@ -13,6 +13,8 @@
 //! - `pub fn get(h: abi.vpiHandle) ?*Cb`
 //! - `pub fn reset() void`
 //! - `pub fn sweep() void`
+//! - `pub fn isTimeReason(r: c_int) bool`, `pub fn all(a, ref) ![]abi.vpiHandle`, `pub fn rewatch(state) void`
+//! - `pub fn slotOf(t, o) ?u32`, `pub fn watchSlots(t, o) []const Table.Obj`
 //! - `pub fn vpi_register_cb`, `vpi_remove_cb`, `vpi_get_cb_info`, `vpi_get_data`, `vpi_put_data`
 
 const std = @import("std");
@@ -22,6 +24,10 @@ const abi = @import("abi.zig");
 const status = @import("status.zig");
 const session = @import("session.zig");
 const Handles = @import("Handles.zig");
+const std_sim = @import("std_sim");
+const Table = @import("vpi_table");
+const property = @import("property.zig");
+const run = @import("run.zig");
 const CbData = abi.CbData;
 const Time = abi.Time;
 
@@ -36,6 +42,11 @@ pub const Cb = struct {
     time_type: c_int,
     time: Time,
     value_format: c_int,
+    /// What the callback is about (§26.6.39 vpi_iterate(vpiCallback, ref)).
+    reference: abi.vpiHandle = null,
+    /// A time callback's due time, and the time it was registered at.
+    due: u64 = 0,
+    since: u64 = 0,
     /// Removed: its handle is stale; it leaves `order` at the next sweep.
     dead: bool = false,
 };
@@ -126,15 +137,93 @@ pub export fn vpi_register_cb(cb_data_p: ?*const CbData) abi.vpiHandle {
         .time = if (d.time) |t| t.* else std.mem.zeroes(Time),
         .value_format = if (d.value) |v| v.format else user.vpiSuppressVal,
     };
+    var c = cb;
     switch (d.reason) {
-        // §12.31.4's actions: only reason, cb_rtn and user_data matter.
-        user.cbEndOfCompile, user.cbStartOfSimulation, user.cbEndOfSimulation, user.cbError, user.cbPLIError => {},
-        else => {
+        // §12.31.4's actions: only reason, cb_rtn and user_data matter;
+        // IEEE 1364-2005 §27.33.3 adds the feature reasons below.
+        user.cbEndOfCompile, user.cbStartOfSimulation, user.cbEndOfSimulation, user.cbError, user.cbPLIError, user.cbInteractiveScopeChange, user.cbTchkViolation, user.cbStartOfReset, user.cbEndOfReset => {},
+        // §12.31.1: "For force and release callbacks, if this is set to
+        // NULL, every force and release shall generate a callback."
+        user.cbForce, user.cbRelease, user.cbAssign, user.cbDeassign => {
+            if (d.obj != null and Handles.asObject(d.obj) == null) {
+                status.fail("BADHANDLE", "vpi_register_cb: obj is not a handle to an object", .{});
+                return null;
+            }
+            c.reference = d.obj;
+        },
+        user.cbValueChange => {
+            const o = Handles.asObject(d.obj) orelse {
+                status.fail("BADHANDLE", "vpi_register_cb: cbValueChange needs an object handle in obj", .{});
+                return null;
+            };
+            const t = session.s.table.?;
+            var buf: [property.name_buf_len]u8 = undefined;
+            // IEEE 1364-2005 §26.6.20 Details a.
+            if ((t.propOf(o, @intCast(user.vpiAutomatic)) orelse 0) == 1) {
+                status.fail("AUTOMATIC", "vpi_register_cb: `{s}` is an automatic variable, and a value change callback on one is illegal", .{property.fullName(&buf, t, o)});
+                return null;
+            }
+            if (watchSlots(t, o).len == 0 and slotOf(t, o) == null) {
+                status.fail("NOVALUE", "vpi_register_cb: `{s}` has no simulation value that can change", .{property.fullName(&buf, t, o)});
+                return null;
+            }
+            c.reference = d.obj;
+        },
+        // IEEE 1364-2005 §27.33.1.1 a statement (V6 makes its rows).
+        user.cbStmt => {
+            const o = Handles.asObject(d.obj);
+            if (o == null or session.s.table.?.rows.items(.class)[@backingInt(o.?)] != .stmt) {
+                status.notBuilt("vpi_register_cb");
+                return null;
+            }
+            c.reference = d.obj;
+        },
+        user.cbAtStartOfSimTime, user.cbReadWriteSynch, user.cbReadOnlySynch, user.cbAfterDelay, user.cbNextSimTime => {
+            // IEEE 1364-2005 §27.33.2: a time callback needs a time it can
+            // deliver in; "For reason cbNextSimTime, the time structure is
+            // ignored" (§12.31.2), but it still says which format.
+            if (d.reason != user.cbNextSimTime and (d.time == null or c.time_type == user.vpiSuppressTime)) {
+                status.fail("BADTIME", "vpi_register_cb: reason {d} needs a vpiSimTime or vpiScaledRealTime time", .{d.reason});
+                return null;
+            }
+            if (c.time_type != user.vpiSimTime and c.time_type != user.vpiScaledRealTime and c.time_type != user.vpiSuppressTime) {
+                status.fail("BADTIME", "vpi_register_cb: time type {d} is not a §12.15 time type", .{c.time_type});
+                return null;
+            }
+            const clock = &session.s.clock;
+            const now = clock.now;
+            c.since = now;
+            if (d.reason != user.cbNextSimTime) {
+                const ticks = run.ticksOf(c.time, d.obj) orelse return null;
+                // §12.31.2: cbAtStartOfSimTime names a TIME, the others a DELAY.
+                c.due = if (d.reason == user.cbAtStartOfSimTime) ticks else now +| ticks;
+                if (c.due < now) {
+                    status.fail("BADTIME", "vpi_register_cb: time {d} is already in the past (now {d})", .{ c.due, now });
+                    return null;
+                }
+                if (c.due == now and d.reason == user.cbAtStartOfSimTime and clock.started and session.s.cbs.active != user.cbAtStartOfSimTime) {
+                    status.fail("BADTIME", "vpi_register_cb: time {d} has progressed past its start, outside a cbAtStartOfSimTime callback", .{now});
+                    return null;
+                }
+                if (c.due == now and d.reason == user.cbReadWriteSynch and clock.read_only) {
+                    status.fail("BADTIME", "vpi_register_cb: a cbReadWriteSynch of delay zero at read-only synch time", .{});
+                    return null;
+                }
+            }
+        },
+        // §12.31.3 the analog reasons (V9b), and cbDisable (V6).
+        user.acbInitialStep, user.acbFinalStep, user.acbConvergenceTest, user.acbAcceptedPoint, user.acbAbsTime, user.acbElapsedTime, user.cbDisable => {
             status.notBuilt("vpi_register_cb");
             return null;
         },
+        else => {
+            status.fail("NOREASON", "vpi_register_cb: reason {d} is not a reason VerA can deliver", .{d.reason});
+            return null;
+        },
     }
-    return add(cb);
+    const h = add(c);
+    if (h != null) if (session.s.state) |st| watch(st, c);
+    return h;
 }
 
 /// IEEE 1364-2005 §27.8: VerA has no restart.
@@ -191,7 +280,86 @@ pub export fn vpi_get_cb_info(obj: abi.vpiHandle, cb_data_p: ?*CbData) void {
     if (out.value) |v| v.format = cb.value_format;
 }
 
+/// Whether `r` is one of §12.31.2's simulation-time reasons.
+pub fn isTimeReason(r: c_int) bool {
+    return switch (r) {
+        user.cbAtStartOfSimTime, user.cbReadWriteSynch, user.cbReadOnlySynch, user.cbNextSimTime, user.cbAfterDelay => true,
+        else => false,
+    };
+}
+
+/// IEEE 1364-2005 §26.6.39: the live callbacks about `ref` (an object, a
+/// time queue, or NULL for the global ones), in registration order.
+pub fn all(a: std.mem.Allocator, ref: abi.vpiHandle) std.mem.Allocator.Error![]abi.vpiHandle {
+    const r = &session.s.cbs;
+    const queue = run.queueTime(ref);
+    const next = if (queue != null) try run.nextTime(session.s.clock.now, a) else null;
+    var out: std.ArrayList(abi.vpiHandle) = try .initCapacity(a, r.order.items.len);
+    errdefer out.deinit(a);
+    for (r.order.items) |i| {
+        const cb = r.pool.items.items[i];
+        if (cb.dead) continue;
+        const matches = if (isTimeReason(cb.reason)) blk: {
+            const q = queue orelse break :blk false;
+            if (cb.reason == user.cbNextSimTime) break :blk next != null and q == next.? and q > cb.since;
+            break :blk q == cb.due;
+        } else queue == null and cb.reference == ref;
+        if (matches) out.appendAssumeCapacity(Handles.encode(.cb, i, r.pool.gens.items[i]));
+    }
+    return out.toOwnedSlice(a);
+}
+
+/// Sets `state`'s watch bits for every live callback (after a reset made
+/// the state afresh).
+pub fn rewatch(state: *std_sim.State) void {
+    const r = &session.s.cbs;
+    for (r.order.items) |i| {
+        const cb = r.pool.items.items[i];
+        if (!cb.dead) watch(state, cb);
+    }
+}
+
+/// The slot row `o` holds, or null.
+pub fn slotOf(t: *const Table, o: Table.Obj) ?u32 {
+    const r = @backingInt(o);
+    return switch (t.rows.items(.class)[r]) {
+        .slot => t.rows.items(.payload)[r],
+        .select => t.sels[t.rows.items(.payload)[r]].slot,
+        else => null,
+    };
+}
+
+/// An array's elements, whose changes a callback on it hears (§12.31.1).
+pub fn watchSlots(t: *const Table, o: Table.Obj) []const Table.Obj {
+    const vtype: c_int = t.rows.items(.vtype)[@backingInt(o)];
+    if (vtype != user.vpiRegArray and vtype != user.vpiNetArray and vtype != user.vpiIntegerVar and vtype != user.vpiRealVar) return &.{};
+    for ([_]c_int{ user.vpiReg, user.vpiNet, user.vpiVarSelect }) |tag| {
+        if (t.hasList(o, @intCast(tag))) return t.listOf(o, @intCast(tag));
+    }
+    return &.{};
+}
+
 // ---- private ----
+
+/// Sets the watch bits `cb` needs: its object's slot (an array's element
+/// slots) for a value change, its statement's pc for a cbStmt.
+fn watch(state: *std_sim.State, cb: Cb) void {
+    const t = session.s.table orelse return;
+    const o = Handles.asObject(cb.reference) orelse return;
+    switch (cb.reason) {
+        user.cbValueChange => {
+            if (slotOf(t, o)) |slot| setBit(state.vpi_slots, slot);
+            for (watchSlots(t, o)) |m| if (slotOf(t, m)) |slot| setBit(state.vpi_slots, slot);
+        },
+        user.cbStmt => setBit(state.vpi_pcs, t.rows.items(.payload)[@backingInt(o)]),
+        else => {},
+    }
+}
+
+fn setBit(bits: []u64, i: u32) void {
+    if (i / 64 >= bits.len) return;
+    bits[i / 64] |= @as(u64, 1) << @intCast(i % 64);
+}
 
 /// Appends `cb` to the registry, in registration order.
 fn add(cb: Cb) abi.vpiHandle {
@@ -287,4 +455,48 @@ test "§12.31.4/§12.34: dispatch order, self-removal and removal of a later one
     fire.fireAll(user.cbEndOfSimulation);
     try std.testing.expectEqual(@as(usize, 0), order_n);
     try std.testing.expectEqual(@as(usize, 4), session.s.cbs.order.items.len);
+}
+
+var fired: std.ArrayList(u8) = .empty;
+var tag_bytes: [64]u8 = undefined;
+
+fn noteTag(d: *CbData) callconv(.c) c_int {
+    fired.append(std.testing.allocator, d.user_data[0]) catch {};
+    return 0;
+}
+
+test "random register/remove/fire sequences against a plain list model: the same firing order" {
+    const fire = @import("callback_fire.zig");
+    session.init(std.testing.allocator);
+    defer reset();
+    defer fired.deinit(std.testing.allocator);
+    for (&tag_bytes, 0..) |*b, i| b.* = @intCast(i);
+    var prng: std.Random.DefaultPrng = .init(0x1231);
+    const random = prng.random();
+    // The model: (tag, handle) in registration order, the removed dropped.
+    var model: std.ArrayList(struct { tag: u8, h: abi.vpiHandle }) = .empty;
+    defer model.deinit(std.testing.allocator);
+    var next: u8 = 0;
+    for (0..2000) |_| {
+        switch (random.uintLessThan(u8, 3)) {
+            0 => if (next < tag_bytes.len) {
+                const d: CbData = .{ .reason = user.cbEndOfCompile, .cb_rtn = noteTag, .obj = null, .time = null, .value = null, .index = 0, .user_data = tag_bytes[next..].ptr };
+                const h = vpi_register_cb(&d);
+                try std.testing.expect(h != null);
+                try model.append(std.testing.allocator, .{ .tag = next, .h = h });
+                next += 1;
+            },
+            1 => if (model.items.len != 0) {
+                const k = random.uintLessThan(usize, model.items.len);
+                try std.testing.expectEqual(@as(c_int, 1), vpi_remove_cb(model.items[k].h));
+                _ = model.orderedRemove(k);
+            },
+            else => {
+                fired.clearRetainingCapacity();
+                fire.fireAll(user.cbEndOfCompile);
+                try std.testing.expectEqual(model.items.len, fired.items.len);
+                for (model.items, fired.items) |m, f| try std.testing.expectEqual(m.tag, f);
+            },
+        }
+    }
 }

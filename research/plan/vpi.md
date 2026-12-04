@@ -519,8 +519,10 @@ vpi_contribs: bool = false,
 vpi: ?*const Vpi = null,
 /// Existence tables: a set bit is a live cbValueChange on that slot / a cbStmt at that pc.
 /// Empty until `watchInit`; sized `p.slots.len` / `p.insts.len`.
-vpi_slots: std.DynamicBitSetUnmanaged = .{},
-vpi_pcs: std.DynamicBitSetUnmanaged = .{},
+/// V3: plain words, as `native_pcs` (a DynamicBitSetUnmanaged holds a [*]MaskInt,
+/// which Device/Run.zig's dupe refuses at compile time).
+vpi_slots: []u64 = &.{},
+vpi_pcs: []u64 = &.{},
 pub const Vpi = struct {
     ctx: *anyopaque,
     changed: *const fn (ctx: *anyopaque, s: *State, slot: u32) Error!void, // after the value landed and its waiters woke
@@ -540,7 +542,9 @@ seam's two cases today are null and the VPI library).
 
 Guard sites (one line each; none costs `--run` more than one null test per
 changed store): `State.store`'s last line, after `tchk.changed` (old
-`lib/sim/digital/waiters.zig:262`; `State.trigger` gets none, as old);
+`lib/sim/digital/waiters.zig:262`; `State.trigger` gets none, as old; V3 put the tchk guard in `State.warnCheck`, the one
+violation path, and the `done` call at `.override_off` only: an assign/force's done at its
+first write is V6's, with the statement rows that name it);
 `Interp.runFrom` (instantiated twice by a `comptime hooked: bool`, chosen once
 per process step: `if (s.vpi != null) loop(true) else loop(false)`, so the
 unhooked loop is the loop of today, byte for byte); `Interp.runFrom`'s

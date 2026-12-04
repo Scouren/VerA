@@ -469,8 +469,9 @@ const Emit = struct {
         for (out, 0..) |*bit, k| {
             const i = n.msb + step * @as(i64, @intCast(k));
             const c = try e.constant(scope, i);
-            const sel = try e.b.sel(.{ .slot = n.slot, .lo = @intCast(@abs(i - n.lsb)), .width = 1 });
-            bit.* = try e.row(vtype, .select, scope, try std.fmt.allocPrint(e.arena, "{s}[{d}]", .{ name, i }), 1, sel);
+            // Old `model_arrays.addBits`' rows hold no value (a get or put
+            // on one is NOVALUE), and the oracle is old: no `sels` row.
+            bit.* = try e.row(vtype, .none, scope, try std.fmt.allocPrint(e.arena, "{s}[{d}]", .{ name, i }), 1, 0);
             try e.b.edge(bit.*, @intCast(user.vpiParent), vec);
             try e.b.edge(bit.*, @intCast(user.vpiIndex), c);
             try e.line(bit.*, at);

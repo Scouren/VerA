@@ -28,6 +28,8 @@ const session = @import("session.zig");
 const Handles = @import("Handles.zig");
 const property = @import("property.zig");
 const systf = @import("systf.zig");
+const callback = @import("callback.zig");
+const run = @import("run.zig");
 const Obj = Table.Obj;
 
 /// §12.23's iterator: the handles it walks (owned) and its cursor, the
@@ -296,15 +298,18 @@ fn iterate(obj_type: c_int, ref: abi.vpiHandle) abi.vpiHandle {
         status.failUnanswered("vpi_iterate", u);
         return null;
     }
+    // IEEE 1364-2005 §26.6.39: the callbacks of an object or a time queue,
+    // or the global ones for NULL.
     if (obj_type == user.vpiCallback) {
-        status.notBuilt("vpi_iterate");
-        return null;
-    }
-    if (ref == null) {
-        if (obj_type == user.vpiUserSystf or obj_type == user.vpiTimeQueue) {
-            status.notBuilt("vpi_iterate");
+        if (ref != null and Handles.asObject(ref) == null and run.queueTime(ref) == null) {
+            _ = status.object("vpi_iterate", ref);
             return null;
         }
+        return ownedIter(callback.all(session.s.gpa, ref));
+    }
+    if (ref == null) {
+        if (obj_type == user.vpiTimeQueue) return ownedIter(run.timeQueues(session.s.gpa));
+        if (obj_type == user.vpiUserSystf) return ownedIter(systf.all(session.s.gpa));
         // §11.6.2's circled arrows: design-wide sets.
         const set: []const Obj = switch (obj_type) {
             user.vpiModule => t.top,
@@ -338,6 +343,20 @@ fn iterate(obj_type: c_int, ref: abi.vpiHandle) abi.vpiHandle {
     }
     status.fail("NOTRAVERSE", "vpi_iterate: a {s} is the reference object of no one-to-many relationship {d}", .{ kind, obj_type });
     return null;
+}
+
+/// An iterator over handles a routine computed (owned by the iterator).
+fn ownedIter(handles: std.mem.Allocator.Error![]abi.vpiHandle) abi.vpiHandle {
+    const hs = handles catch return oom();
+    if (hs.len == 0) {
+        session.s.gpa.free(hs);
+        return null;
+    }
+    const at = session.s.iters.pool.add(session.s.gpa, .{ .handles = hs }) catch {
+        session.s.gpa.free(hs);
+        return oom();
+    };
+    return Handles.encode(.iter, at.index, at.gen);
 }
 
 /// An iterator over table rows.

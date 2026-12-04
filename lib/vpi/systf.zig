@@ -64,6 +64,17 @@ pub fn putResult(o: Table.Obj, value_p: ?*abi.Value) bool {
     return false;
 }
 
+/// The `Vpi.systf` hook: the Program.Systf at `extra` index `at` (V4).
+pub fn callDigital(s: *@import("std_sim").State, at: u32) @import("std_sim").State.Error!void {
+    _ = s;
+    _ = at;
+}
+
+/// §12.32 every registration's handle, in registration order (V4).
+pub fn all(a: std.mem.Allocator) std.mem.Allocator.Error![]abi.vpiHandle {
+    return a.alloc(abi.vpiHandle, 0);
+}
+
 /// §11.6.16 a system call row's vpiUserSystf handle, or null (V4).
 pub fn userSystfOf(o: Table.Obj) ?abi.vpiHandle {
     _ = o;

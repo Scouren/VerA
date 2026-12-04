@@ -116,8 +116,9 @@ comptime {
 /// §10.3 the `default_transition` in force at one `transition` call.
 pub const TransitionDefault = extern struct { inst: Inst.Index, value: F64 };
 
-/// §2.9 the attribute specs between a system call's name and its `(`
-/// (`absdelay (* vera_interp = 2 *) (...)`), at `call_sys` `inst`.
+/// §2.9 the attribute specs of expression `inst`: between a call's name and
+/// its `(` (`absdelay (* vera_interp = 2 *) (...)`), or after an operator
+/// (`a + (* x *) b`, at the `add`).
 pub const CallAttrs = extern struct { inst: Inst.Index, attrs: List(Inst.Attr) };
 
 comptime {
@@ -162,8 +163,9 @@ pub fn transitionDefault(vir: *const Vir, i: Inst.Index) ?f64 {
     return rows[k].value.get();
 }
 
-/// The §2.9 attribute specs between `call_sys` `i`'s name and its `(`,
-/// empty when it has none.
+/// The §2.9 attribute specs of expression `i`: between a call's (`call_sys`
+/// or `call`) name and its `(`, or after an operator's token; empty when it
+/// has none.
 pub fn callAttrs(vir: *const Vir, i: Inst.Index) List(Inst.Attr) {
     assert(vir.extra.len >= reserved_extra);
     const rows = vir.list(CallAttrs, vir.extraData(List(CallAttrs), @backingInt(ExtraIndex.call_attrs)));

@@ -314,6 +314,7 @@ pub fn connections(w: *W) EmitError!void {
         for (w.vir.body(mod.ports)) |pi| {
             if (!portNamed(w.vir, pi)) continue;
             if (at < port_rows.len) if (w.offsetOf(pi)) |off| try w.b.prop(port_rows[at], Table.k.src_offset, @bitCast(off));
+            if (at < port_rows.len and Lower.tag(w.vir, pi) == .io) try w.attach(port_rows[at], f, pi, Lower.payload(w.vir, Inst.Io, pi).attrs, false, 0);
             at += 1;
         }
         for (w.vir.body(mod.body)) |i| {
@@ -322,8 +323,12 @@ pub fn connections(w: *W) EmitError!void {
             if (in.flags.kind != .module) continue;
             const sites = digital.vpi.sitesOf(w.v, f, i, .instance);
             if (in.range.len != 0) try arrayConns(w, i, in);
-            for (sites) |s| try childConns(w, in, s.value);
+            for (sites) |s| {
+                try w.attach(w.cx.module_of_instance[s.value], f, i, in.attrs, false, 0);
+                try childConns(w, in, s.value, f, i);
+            }
         }
+        try declAttrs(w, f, if (mod.flags.ansi) mod.ports else .empty, mod.body, 0);
     }
 }
 
@@ -376,7 +381,7 @@ fn arrayConns(w: *W, i: Inst.Index, in: Inst.Instance) EmitError!void {
 }
 
 /// Child instance `child`'s ports and parameter assignments from `in`.
-fn childConns(w: *W, in: Inst.Instance, child: u32) EmitError!void {
+fn childConns(w: *W, in: Inst.Instance, child: u32, f: u32, i: Inst.Index) EmitError!void {
     const x = w.vir;
     const zcu = w.cx.in.zcu;
     const c = w.cx.module_of_instance[child];
@@ -390,7 +395,11 @@ fn childConns(w: *W, in: Inst.Instance, child: u32) EmitError!void {
     // §12.3.6: by name, the port whose external name it is; in order, the
     // k-th port (only ports with a name have a row).
     const port_insts = cvir.body(cmod.ports);
+    // §26.6.42 a connection's specs are its port's; their `.attr` sites
+    // follow the instance's own.
+    var skip: usize = x.list(Inst.Attr, in.attrs).len;
     for (conns, 0..) |conn, k| {
+        defer skip += x.list(Inst.Attr, conn.attrs).len;
         const j: usize = if (named) blk: {
             const want = x.string(conn.name);
             for (ports, 0..) |pt, j| if (std.mem.eql(u8, w.strOf(w.b.rows.items(.name)[@backingInt(pt)]), want)) break :blk j;
@@ -406,6 +415,7 @@ fn childConns(w: *W, in: Inst.Instance, child: u32) EmitError!void {
         if (j >= ports.len) continue;
         const high = try w.expr(code.last(x, conn.value));
         try w.edge(ports[j], user.vpiHighConn, high);
+        try w.attach(ports[j], f, i, conn.attrs, false, skip);
     }
     // §12.2.2.1: in order, the k-th parameter that is not local.
     const params = x.list(Inst.Arg, in.params);
@@ -427,6 +437,45 @@ fn childConns(w: *W, in: Inst.Instance, child: u32) EmitError!void {
         try assigns.append(w.a, o);
     }
     try w.list(c, user.vpiParamAssign, assigns.items);
+}
+
+/// §26.6.42 the declarations' specs of frame `f`'s `header` and `body`
+/// (each generate iteration in its own frame): on the object each names.
+fn declAttrs(w: *W, f: u32, header: Vir.Body, body: Vir.Body, depth: u32) EmitError!void {
+    if (depth >= 1 << 12) return error.Unsupported;
+    const x = w.vir;
+    const saved = w.frame;
+    defer w.frame = saved;
+    w.frame = f;
+    const all = try std.mem.concat(w.a, Inst.Index, &.{ x.body(header), x.body(body) });
+    for (all) |i| {
+        const list = switch (Lower.tag(x, i)) {
+            .io => Lower.payload(x, Inst.Io, i).attrs,
+            .net => Lower.payload(x, Inst.Net, i).attrs,
+            .variable => Lower.payload(x, Inst.Variable, i).attrs,
+            .param => Lower.payload(x, Inst.Param, i).attrs,
+            .gen_block => {
+                for (digital.vpi.sitesOf(w.v, f, i, .frame)) |s| try declAttrs(w, s.value, .empty, Lower.payload(x, Inst.GenBlock, i).body, depth + 1);
+                continue;
+            },
+            .gen_for => {
+                try declAttrs(w, f, .empty, Lower.payload(x, Inst.GenFor, i).body, depth + 1);
+                continue;
+            },
+            .gen_if => {
+                const g = Lower.payload(x, Inst.GenIf, i);
+                try declAttrs(w, f, g.then, g.@"else", depth + 1);
+                continue;
+            },
+            .gen_case => {
+                for (x.list(Inst.Arm, Lower.payload(x, Inst.GenCase, i).arms)) |arm| try declAttrs(w, f, .empty, arm.body, depth + 1);
+                continue;
+            },
+            else => continue, // else: specs Vir keeps elsewhere, or none
+        };
+        if (x.list(Inst.Attr, list).len == 0) continue;
+        try w.attach(w.declObj(i), f, i, list, false, 0);
+    }
 }
 
 fn portNamed(x: *const Vir, i: Inst.Index) bool {

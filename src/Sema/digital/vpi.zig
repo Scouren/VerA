@@ -10,6 +10,7 @@
 //! - `pub fn site(l: *Lower, kind: VpiSite.Kind, inst: Inst.Index, value: u32) Error!void`
 //! - `pub fn siteIn(l: *Lower, frame: u32, kind: VpiSite.Kind, inst: Inst.Index, value: u32) Error!void`
 //! - `pub fn retain(l: *Lower, r: Inst.Ref) Error!u32`, `pub fn retainTree(l: *Lower, r: Inst.Ref) Error!void`
+//! - `pub fn attrs(l: *Lower, f: u32, key: Inst.Index, list: Vir.List(Inst.Attr)) Error!void`, `pub fn itemAttrs(l: *Lower, f: u32, all: []const Inst.Index) Error!void`
 //! - `pub fn primitive(l: *Lower, f: u32, i: Inst.Index, wires: usize, trans: usize) Error!void`
 //! - `pub fn operandsOf(vir: *const Vir, i: Inst.Index, buf: *[3]Inst.Ref) []const Inst.Ref`
 //! - `pub fn userOf(l: *const Lower, name: []const u8) ?u32`, `pub fn userType(l: *Lower, reg: u32) digital.Type`, `pub fn userCall(l: *Lower, i: Inst.Index, reg: u32, ty: ?Program.Ty) Error!u32`
@@ -24,6 +25,7 @@ const vams = @import("vams");
 const digital = @import("../digital.zig");
 const canonical = @import("../decl.zig").canonical;
 const expr = @import("expr.zig");
+const eval = @import("../eval.zig");
 const Lower = digital.Lower;
 const Error = digital.Error;
 const Vpi = digital.Vpi;
@@ -63,6 +65,72 @@ pub fn retain(l: *Lower, r: Inst.Ref) Error!u32 {
     };
     try site(l, .expr, i, row);
     return row;
+}
+
+/// IEEE 1364-2005 §3.8/§26.6.42: each spec of `list`, written in frame `f`,
+/// folded there to a constant (no value is 1), as an `.attr` site keyed
+/// by item `key`, in list order; `none` for a value that does not fold.
+pub fn attrs(l: *Lower, f: u32, key: Inst.Index, list: Vir.List(Inst.Attr)) Error!void {
+    if (!l.options.vpi) return;
+    const vir = l.virOf(f);
+    for (vir.list(Inst.Attr, list)) |a| {
+        const b = vir.body(a.value);
+        const row = if (b.len == 0) try oneRow(l) else try foldRow(l, f, b[b.len - 1].toRef());
+        try siteIn(l, f, .attr, key, row);
+    }
+}
+
+/// `attrs` of every item of frame `f`'s `all` Vir keeps specs on: a
+/// process, a declaration, a module instance and its connections (in
+/// that order, one key), a continuous assignment, a function or task
+/// and its formals and locals (in its own frame).
+pub fn itemAttrs(l: *Lower, f: u32, all: []const Inst.Index) Error!void {
+    if (!l.options.vpi) return;
+    const vir = l.virOf(f);
+    for (all) |i| switch (Lower.tag(vir, i)) {
+        .initial, .always => try attrs(l, f, i, Lower.payload(vir, Inst.Process, i).attrs),
+        .io => try attrs(l, f, i, Lower.payload(vir, Inst.Io, i).attrs),
+        .net => try attrs(l, f, i, Lower.payload(vir, Inst.Net, i).attrs),
+        .variable => try attrs(l, f, i, Lower.payload(vir, Inst.Variable, i).attrs),
+        .param => try attrs(l, f, i, Lower.payload(vir, Inst.Param, i).attrs),
+        .event => try attrs(l, f, i, Lower.payload(vir, Inst.Name, i).attrs),
+        .assign => try attrs(l, f, i, Lower.payload(vir, Inst.Assign, i).attrs),
+        .instance => {
+            const in = Lower.payload(vir, Inst.Instance, i);
+            try attrs(l, f, i, in.attrs);
+            for (vir.list(Inst.Arg, in.conns)) |c| try attrs(l, f, i, c.attrs);
+        },
+        .function => {
+            try attrs(l, f, i, Lower.payload(vir, Inst.Function, i).attrs);
+            const s = Lower.payload(vir, Inst.Function, i);
+            const own = for (l.subs.items) |r| {
+                if (r.decl == i and r.outer == f) break r.own.frame;
+            } else continue;
+            try itemAttrs(l, own, vir.body(s.formals));
+            try itemAttrs(l, own, vir.body(s.body));
+        },
+        else => {}, // else: an item Vir keeps no attributes on
+    };
+}
+
+/// §3.8 "If the attribute value is not specified ... the value 1".
+fn oneRow(l: *Lower) Error!u32 {
+    const logic = @import("std_sim").logic;
+    const lit = try logic.filled(l.a, 32, true, .zero);
+    logic.setBit(lit, 0, .one);
+    return expr.constant(l, lit, .{ .width = 32, .signed = true });
+}
+
+/// Constant expression `r` of frame `f` (IEEE 1364 mode: any width, x and
+/// z, constant functions) as an `exprs` constant row, or `none`.
+fn foldRow(l: *Lower, f: u32, r: Inst.Ref) Error!u32 {
+    const v = (try eval.v1364.value(try l.envAt(f), r)) orelse return digital.none;
+    return switch (v) {
+        .int => |lit| expr.constant(l, lit, .{ .width = lit.width, .signed = lit.signed }),
+        .real => |x| blk: {
+            break :blk expr.constant(l, try @import("std_sim").logic.realLiteral(l.a, x), digital.Type.real_type);
+        },
+    };
 }
 
 /// IEEE 1364-2005 §26.6.13 primitive instance `i` of frame `f`: a `.driver`
@@ -134,7 +202,10 @@ pub fn retainStmt(l: *Lower, i: Inst.Index) Error!void {
         .repeat => try retainTree(l, Lower.payload(vir, Inst.Repeat, i).count),
         .delay => try retainTree(l, Lower.payload(vir, Inst.Delay, i).value),
         .event_wait => try retainTree(l, Lower.payload(vir, Inst.EventWait, i).event),
+        // §2.9 a block's specs (a statement's, when AstGen wrapped it).
+        .block => try attrs(l, l.frame, i, Lower.payload(vir, Inst.Block, i).attrs),
         .call, .call_sys => {
+            try attrs(l, l.frame, i, vir.callAttrs(i));
             var buf: [3]Inst.Ref = undefined;
             if (Lower.tag(vir, i) == .call_sys and userOf(l, vir.string(Lower.payload(vir, Inst.SysCall, i).name)) != null) return;
             for (operandsOf(vir, i, &buf)) |x| try retainTree(l, x);
@@ -179,6 +250,8 @@ fn retainBelow(l: *Lower, r: Inst.Ref, depth: u32) Error!bool {
         .call_sys => if (userOf(l, vir.string(Lower.payload(vir, Inst.SysCall, i).name)) != null) return true,
         else => {}, // else: an operation, a select, a literal or a call
     }
+    // §2.9 an operator's or a call's specs.
+    try attrs(l, l.frame, i, vir.callAttrs(i));
     var buf: [3]Inst.Ref = undefined;
     var user_call = false;
     for (operandsOf(vir, i, &buf)) |op| user_call = (try retainBelow(l, op, depth + 1)) or user_call;

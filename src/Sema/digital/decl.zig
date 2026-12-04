@@ -213,6 +213,7 @@ fn instance(w: *Walk, k: u32) Error!void {
     };
     const f = try newFrame(l, none, @fromBackingInt(k), scope, &.{});
     l.instance_frame[k] = f;
+    try vpi.attrs(l, f, row.inst, m.attrs);
     if (l.options.mixed) try domain_mod.primitiveTerminals(l, k, f);
     l.sites[k] = if (parent == .none) .{ .frame = none, .inst = row.inst } else .{ .frame = w.placed[k].frame, .inst = w.placed[k].inst };
     w.index = k;
@@ -376,6 +377,7 @@ fn items(w: *Walk, f: u32, scope: u32, header: Vir.Body, body: Vir.Body, prefix:
         .instance => Lower.payload(vir, Inst.Instance, i).attrs,
         else => continue, // else: an item Vir keeps no attributes on
     });
+    try vpi.itemAttrs(l, f, all);
     for (all) |i| switch (Lower.tag(vir, i)) {
         .initial, .always => {
             try l.scopes.items[scope].procs.append(l.a, .{ .kind = if (Lower.tag(vir, i) == .initial) .initial else .always, .inst = i, .frame = f });

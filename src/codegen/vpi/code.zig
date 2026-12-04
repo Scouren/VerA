@@ -45,6 +45,7 @@ pub fn emit(b: *Table.Builder, cx: *vpi.Ctx) EmitError!void {
     const n = cx.module_of_instance.len;
     for (0..n) |k| try w.instance(@intCast(k));
     try structure.connections(&w);
+    try w.attributeRows();
     try w.uses();
 }
 
@@ -79,6 +80,9 @@ pub const W = struct {
     sub_obj: []Obj = &.{},
     /// A function row's vpiFuncType, for its calls.
     func_type: std.AutoHashMapUnmanaged(Obj, i32) = .empty,
+    /// §26.6.42 each decorated object's attribute specs (`attach`), made
+    /// rows by `attributeRows`.
+    attrs_of: std.AutoArrayHashMapUnmanaged(Obj, std.ArrayList(Pending)) = .empty,
     /// The UDP definitions by name (`structure.udpDefns`).
     udp_defs: std.StringHashMapUnmanaged(Obj) = .empty,
     /// Named blocks, tasks and functions by declaring instruction, per instance.
@@ -229,6 +233,8 @@ pub const W = struct {
         if (decl.kind == .primitive) return;
         w.setInstance(k);
         w.decl_obj.clearRetainingCapacity();
+        // §26.6.42 the module definition's own attributes (vpiDefAttribute).
+        try w.attach(w.module, w.frame, decl.inst, Lower.payload(w.vir, Inst.Module, decl.inst).attrs, true, 0);
         const mod = Lower.payload(w.vir, Inst.Module, decl.inst);
         const f = w.v.instance_frame[k];
         var internal: std.ArrayList(Obj) = .empty;
@@ -258,7 +264,9 @@ pub const W = struct {
             const a = Lower.payload(w.vir, Inst.Assign, i);
             const lhs = try w.expr(last(w.vir, a.lhs));
             const rhs = try w.expr(last(w.vir, a.rhs));
-            try assigns.append(w.a, try w.contAssign(i, lhs, rhs, a.delay, false));
+            const o = try w.contAssign(i, lhs, rhs, a.delay, false);
+            try w.attach(o, w.frame, i, a.attrs, false, 0);
+            try assigns.append(w.a, o);
         };
         for (items) |i| if (Lower.tag(w.vir, i) == .net) {
             const nt = Lower.payload(w.vir, Inst.Net, i);
@@ -279,6 +287,7 @@ pub const W = struct {
                 const site = digital.vpi.siteOf(w.v, f, i, .process);
                 const o = try w.row(if (Lower.tag(w.vir, i) == .always) user.vpiAlways else user.vpiInitial, if (site != null) .process else .none, w.module, "", 0, site orelse 0);
                 try w.edge(o, user.vpiStmt, body);
+                try w.attach(o, f, i, Lower.payload(w.vir, Inst.Process, i).attrs, false, 0);
                 try processes.append(w.a, o);
             },
             else => {}, // else: no process
@@ -361,6 +370,57 @@ pub const W = struct {
         return o;
     }
 
+    /// One §3.8 spec of an object: its name, provenance and folded value
+    /// (an `exprs` constant row, `none` when it did not fold).
+    pub const Pending = struct { name: Table.Str, def: bool, row: u32 };
+
+    /// IEEE 1364-2005 §26.6.42: `list`'s specs as attributes of `o`, their
+    /// values the `.attr` sites of (`f`, `key`) from the `skip`-th on; a
+    /// name repeated on one element keeps the later value (§3.8).
+    pub fn attach(w: *W, o: Obj, f: u32, key: Inst.Index, specs_list: Vir.List(Inst.Attr), def: bool, skip: usize) EmitError!void {
+        const specs = w.vir.list(Inst.Attr, specs_list);
+        if (specs.len == 0 or o == .none) return;
+        const sites = digital.vpi.sitesOf(w.v, f, key, .attr);
+        const gop = try w.attrs_of.getOrPut(w.a, o);
+        if (!gop.found_existing) gop.value_ptr.* = .empty;
+        next: for (specs, 0..) |a, k| {
+            const value = if (skip + k < sites.len) sites[skip + k].value else none;
+            const name = try w.b.str(w.vir.string(a.name));
+            for (gop.value_ptr.items) |*e| if (e.name == name and e.def == def) {
+                e.row = value;
+                continue :next;
+            };
+            try gop.value_ptr.append(w.a, .{ .name = name, .def = def, .row = value });
+        }
+    }
+
+    /// §26.6.42's vpiAttribute rows (`Class.constant`: the folded value,
+    /// its width and x/z kept), each with vpiParent and vpiDefAttribute;
+    /// every decorated class's list, empty when undecorated.
+    fn attributeRows(w: *W) EmitError!void {
+        const n = w.b.rows.len;
+        const p = w.p;
+        for (0..n) |r| {
+            const o: Obj = @fromBackingInt(@as(u32, @intCast(r)));
+            if (!decorated(w, o)) continue;
+            const pending: []const Pending = if (w.attrs_of.get(o)) |l| l.items else &.{};
+            const rows = try w.a.alloc(Obj, pending.len);
+            for (pending, rows) |e, *at| {
+                var class: Table.Class = .none;
+                var payload: u32 = 0;
+                if (e.row != none) {
+                    const c = p.constOf(@fromBackingInt(e.row));
+                    payload = try w.b.constant(@bitCast(p.exprs.items(.ty)[e.row]), c.v, c.x);
+                    class = .constant;
+                }
+                at.* = try w.b.row(.{ .vtype = @intCast(user.vpiAttribute), .class = class, .scope = .none, .name = e.name, .size = 0, .payload = payload });
+                try w.edge(at.*, user.vpiParent, o);
+                try w.prop(at.*, user.vpiDefAttribute, e.def);
+            }
+            try w.b.list(o, @intCast(user.vpiAttribute), rows);
+        }
+    }
+
     /// The bytes of interned string `s`.
     pub fn strOf(w: *const W, s: Table.Str) []const u8 {
         return std.mem.sliceTo(w.b.strings.items[@backingInt(s)..], 0);
@@ -403,6 +463,7 @@ pub const W = struct {
                 try w.line(o, i);
                 try w.nameable(o);
                 try w.named.put(w.a, n, o);
+                try w.attach(o, w.frame, i, ev.attrs, false, 0);
                 try scalars.append(w.a, o);
                 continue;
             }
@@ -412,6 +473,7 @@ pub const W = struct {
             try w.line(a, i);
             try w.nameable(a);
             try w.named.put(w.a, n, a);
+            try w.attach(a, w.frame, i, ev.attrs, false, 0);
             const ranges = try w.a.alloc(Obj, n.dims.len);
             // vpiRange keeps the source direction where both bounds are literals.
             const written = w.vir.body(ev.dims);
@@ -498,6 +560,7 @@ pub const W = struct {
         };
         const o = try w.row(if (s.flags.task) user.vpiTask else user.vpiFunction, .sub, w.module, w.vir.string(s.name), size, sub_row);
         w.sub_obj[sub_row] = o;
+        try w.attach(o, f, i, s.attrs, false, 0);
         try w.decl_obj.put(w.a, i, o);
         try w.nameable(o);
         if (!s.flags.task) {
@@ -550,6 +613,7 @@ pub const W = struct {
             const n = ownName(w.v, own, io) orelse continue;
             const name = w.vir.string(Lower.payload(w.vir, Inst.Io, io).name);
             const formal = try w.subVar(&vars, n, name, storageOf(w.vir, all, first), io);
+            if (formal != .none) try w.attach(formal, own, io, Lower.payload(w.vir, Inst.Io, io).attrs, false, 0);
             const d = Lower.payload(w.vir, Inst.Io, io).flags.dir;
             const x = try w.row(user.vpiIODecl, .none, o, name, n.ty.width, 0);
             try w.prop(x, user.vpiDirection, switch (d) {
@@ -570,7 +634,8 @@ pub const W = struct {
             if (Lower.tag(w.vir, d) != .variable or canon(w.vir, d) != d) continue;
             const n = ownName(w.v, own, d) orelse continue;
             if (w.named.contains(n)) continue; // a formal's `reg` declaration
-            _ = try w.subVar(&vars, n, w.vir.string(Lower.payload(w.vir, Inst.Variable, d).name), storageOf(w.vir, all, d), d);
+            const v = try w.subVar(&vars, n, w.vir.string(Lower.payload(w.vir, Inst.Variable, d).name), storageOf(w.vir, all, d), d);
+            if (v != .none) try w.attach(v, own, d, Lower.payload(w.vir, Inst.Variable, d).attrs, false, 0);
         }
         const body = try w.one(s.body);
         try w.edge(o, user.vpiStmt, body);
@@ -708,7 +773,16 @@ pub const W = struct {
         const x = w.vir;
         const data = x.instructions.items(.data)[@backingInt(i)];
         switch (Lower.tag(x, i)) {
-            .block => return w.block(i),
+            .block => {
+                const blk = Lower.payload(x, Inst.Block, i);
+                // AstGen's block carrying one statement's specs is that statement.
+                const o = if (blk.flags.wrapper) blk: {
+                    const inner = try w.statements(blk.body);
+                    break :blk if (inner.len == 0) Obj.none else try w.stmt(inner[0]);
+                } else try w.block(i);
+                if (o != .none) try w.attach(o, w.frame, i, blk.attrs, false, 0);
+                return o;
+            },
             .store, .store_nb => {
                 const s = Lower.payload(x, Inst.Bin, i);
                 const lhs = try w.expr(s.lhs);
@@ -904,6 +978,7 @@ pub const W = struct {
                 try w.list(o, user.vpiArgument, args);
                 try w.line(o, i);
                 try w.decompile(o, i);
+                try w.attach(o, w.frame, i, x.callAttrs(i), false, 0);
                 return o;
             },
             // A.6.9 a task enable (§11.6.16 task call -> task).
@@ -917,6 +992,7 @@ pub const W = struct {
                 try w.list(o, user.vpiArgument, args);
                 try w.line(o, i);
                 try w.decompile(o, i);
+                try w.attach(o, w.frame, i, x.callAttrs(i), false, 0);
                 return o;
             },
             else => return .none, // else: a jump, or no statement of the digital model
@@ -1069,6 +1145,7 @@ pub const W = struct {
         // Old locates a call only (its `src_tok`).
         if (tg == .call or tg == .call_sys) try w.line(o, i);
         try w.decompile(o, i);
+        try w.attach(o, w.frame, i, x.callAttrs(i), false, 0);
         return o;
     }
 
@@ -1199,7 +1276,7 @@ pub const W = struct {
     /// The object declaration `d` names from `w.frame`: this half's row for
     /// the name it binds, the scope or subroutine it is, else the
     /// declarations half's row of that name in the scope that binds it.
-    fn declObj(w: *W, d: Inst.Index) Obj {
+    pub fn declObj(w: *W, d: Inst.Index) Obj {
         if (w.decl_obj.get(d)) |o| switch (Lower.tag(w.vir, d)) {
             .block => return o,
             else => {}, // else: a function's name is its result variable inside it
@@ -1316,6 +1393,19 @@ pub const W = struct {
         if (w.parent_of.get(to)) |p| try pairs.append(w.a, .{ @backingInt(p), @backingInt(from) });
     }
 };
+
+/// IEEE 1364-2005 §26.6.42's decorated elements (old `attribute.supports`):
+/// vpi_iterate(vpiAttribute) is a relationship of theirs, empty when none.
+fn decorated(w: *const W, o: Obj) bool {
+    const r = @backingInt(o);
+    return switch (w.b.rows.items(.vtype)[r]) {
+        user.vpiModule, user.vpiPort, user.vpiNet, user.vpiIntegerVar, user.vpiRealVar, user.vpiTimeVar, user.vpiRegArray, user.vpiNetArray => true,
+        // A memory word (an element of an array) is not one.
+        user.vpiReg => !w.parent_of.contains(o),
+        user.vpiAlways, user.vpiInitial, user.vpiAssignStmt, user.vpiAssignment, user.vpiBegin, user.vpiCase, user.vpiContAssign, user.vpiDeassign, user.vpiDelayControl, user.vpiDisable, user.vpiEventControl, user.vpiEventStmt, user.vpiFor, user.vpiForce, user.vpiForever, user.vpiFork, user.vpiIf, user.vpiIfElse, user.vpiNamedBegin, user.vpiNamedFork, user.vpiNullStmt, user.vpiRelease, user.vpiRepeat, user.vpiRepeatControl, user.vpiWait, user.vpiWhile, user.vpiTaskCall, user.vpiSysTaskCall, user.vpiOperation, user.vpiFuncCall, user.vpiSysFuncCall, user.vpiTask, user.vpiFunction, user.vpiNamedEvent, user.vpiNamedEventArray, user.vpiGate, user.vpiSwitch, user.vpiUdp, user.vpiPrimTerm, user.vpiModPath, user.vpiPathTerm, user.vpiTchk, user.vpiTchkTerm, user.vpiParamAssign, user.vpiTableEntry => true,
+        else => false, // else: helper objects, selects and constants are no decorated element
+    };
+}
 
 /// Sema's `stmt.isStatement`.
 fn isStatement(tg: Inst.Tag) bool {

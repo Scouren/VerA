@@ -147,6 +147,9 @@ pub const VpiSite = struct {
         systf,
         /// a UDP instance -> Program.udps row
         udp,
+        /// §3.8 one attribute spec of the item, in its list's order -> the
+        /// `exprs` row of its folded constant value (`none`: no constant)
+        attr,
     };
 };
 comptime {

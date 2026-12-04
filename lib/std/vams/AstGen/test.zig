@@ -96,7 +96,7 @@ test "a local name resolves to its declaration; another file's name stays a stri
         \\    %10 = contrib(lhs=%8, rhs=%9)
         \\  }, attrs=[])
         \\  %3 = variable(name="x", prev=none, flags=.{storage=.real, signed=false}, discipline="", range={}, dims={}, init={}, attrs=[])
-        \\})
+        \\}, attrs=[])
         \\
     , out);
 }
@@ -249,4 +249,63 @@ test "IEEE 1364-2005 §12.3.3 one direction declaration covers every port refere
     try expectCodes("module m(a, a); input a; endmodule", &.{});
     try expectCodes("module m({c, d}, .e(f)); input [1:0] c, d; output [3:0] f; endmodule", &.{});
     try expectCodes("module m(a, a); endmodule", &.{ .E0376, .E0376 });
+}
+
+// Oracle: the source's own attribute instances, counted by hand: one on
+// each element below (IEEE 1364-2005 §3.8's elements: a module, an event,
+// a function, a continuous assignment, a connection, an operator, a call;
+// a statement's wraps it in a block marked as AstGen's).
+test "IEEE 1364-2005 §3.8 a module's, event's, function's, assignment's, connection's, operator's and call's specs ride on it" {
+    const gpa = std.testing.allocator;
+    const src =
+        \\(* md = 1 *) module m; reg r; wire w; integer k;
+        \\  (* ev *) event e;
+        \\  (* fa *) function integer f; input x; f = x; endfunction
+        \\  (* aa *) assign w = r;
+        \\  c u((* ca *) .i(r));
+        \\  initial begin
+        \\    (* sa *) k = 1 + (* oa *) 2;
+        \\    k = - (* ua *) k;
+        \\    k = r ? (* ta *) 1 : 2;
+        \\    k = f (* fc *) (k);
+        \\  end
+        \\endmodule
+        \\
+    ;
+    var tree = try Ast.parse(gpa, src, .{});
+    defer tree.deinit(gpa);
+    try std.testing.expectEqual(@as(usize, 0), tree.errors.len);
+    var vir = try AstGen.generate(gpa, &tree, .{});
+    defer vir.deinit(gpa);
+    const Inst = Vir.Inst;
+    var seen: std.StringHashMapUnmanaged(void) = .empty;
+    defer seen.deinit(gpa);
+    const one = struct {
+        fn of(v: *const Vir, set: *std.StringHashMapUnmanaged(void), a: std.mem.Allocator, l: Vir.List(Inst.Attr)) !void {
+            for (v.list(Inst.Attr, l)) |x| try set.put(a, v.string(x.name), {});
+        }
+    }.of;
+    var wrappers: u32 = 0;
+    for (vir.instructions.items(.tag), vir.instructions.items(.data), 0..) |t, d, n| {
+        const i: Inst.Index = @fromBackingInt(@as(u32, @intCast(n)));
+        switch (t) {
+            .module => try one(&vir, &seen, gpa, vir.extraData(Inst.Module, d.pl_node.payload_index).attrs),
+            .event => try one(&vir, &seen, gpa, vir.extraData(Inst.Name, d.pl_node.payload_index).attrs),
+            .function => try one(&vir, &seen, gpa, vir.extraData(Inst.Function, d.pl_node.payload_index).attrs),
+            .assign => try one(&vir, &seen, gpa, vir.extraData(Inst.Assign, d.pl_node.payload_index).attrs),
+            .instance => for (vir.list(Inst.Arg, vir.extraData(Inst.Instance, d.pl_node.payload_index).conns)) |c| try one(&vir, &seen, gpa, c.attrs),
+            .block => {
+                const b = vir.extraData(Inst.Block, d.pl_node.payload_index);
+                wrappers += @intFromBool(b.flags.wrapper);
+                try one(&vir, &seen, gpa, b.attrs);
+            },
+            .add, .neg, .ternary, .call => try one(&vir, &seen, gpa, vir.callAttrs(i)),
+            else => {},
+        }
+    }
+    for ([_][]const u8{ "md", "ev", "fa", "aa", "ca", "sa", "oa", "ua", "ta", "fc" }) |name| {
+        if (!seen.contains(name)) std.debug.print("missing {s}\n", .{name});
+        try std.testing.expect(seen.contains(name));
+    }
+    try std.testing.expectEqual(@as(u32, 1), wrappers);
 }

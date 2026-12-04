@@ -43,7 +43,7 @@ pub fn lower(ag: *AstGen, scope: *Scope, node: Node.Index) Error!void {
     const top = ag.scratch.items.len;
     try lowerBare(ag, scope, node);
     const b = try ag.bodyFrom(top);
-    _ = try ag.addPl(.block, node, Inst.Block{ .name = .empty, .flags = .{ .fork = false }, .body = b, .attrs = attrs });
+    _ = try ag.addPl(.block, node, Inst.Block{ .name = .empty, .flags = .{ .fork = false, .wrapper = true }, .body = b, .attrs = attrs });
 }
 
 /// A body holding statement `node`.
@@ -104,6 +104,7 @@ pub fn function(ag: *AstGen, scope: *Scope, node: Node.Index) Error!void {
         .range = range,
         .formals = formals,
         .body = b,
+        .attrs = try decl.prefixAttrs(ag, scope, tree.nodeMainToken(node)),
     });
 }
 

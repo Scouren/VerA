@@ -1106,4 +1106,3 @@ verilog-ams/ch12_vpi_routines/two_libraries_two_instances.c not built: backend v
 verilog-ams/ch12_vpi_routines/vpi_routines_not_va_functions.va rw-lower (analog lowering) message: stderr: line 1: old `error[E0512]: unknown function: `vpi_chk_error``, new `error[E0512]: unknown function: `vpi_chk_error` is not lowered by Sema yet`
 verilog-ams/digital/bare_event_trigger_in_analog_rejected.va rw-lower (analog lowering) notes: stderr: line 8: old `   = help: only `@(<event>) -> ev;` is legal`, new `   = help: run `vera --explain E0434` for a detailed explanation`
 verilog/pli/analog_attributes.c not built: backend vpi (analog designs)
-verilog/pli/attributes.c rw-vpi (run): exit status old 0, new 1

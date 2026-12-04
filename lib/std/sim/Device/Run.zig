@@ -7,6 +7,7 @@
 //!
 //! Contents:
 //! - `pub fn init(p: *const Program) !*Run`
+//! - `pub fn load(p: *const Program, bytes: []const u8) !*Run`
 //! - `pub fn fork(r: *const Run) !*Run`
 //! - `pub fn flush(r: *Run) void`
 //! - `pub fn free(r: *Run) void`
@@ -16,6 +17,9 @@ const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
 const Program = @import("../Program.zig");
 const SimState = @import("../State.zig");
+const snapshot = @import("../snapshot.zig");
+const isList = snapshot.isList;
+const isHashMap = snapshot.isHashMap;
 const gpa = std.heap.smp_allocator;
 
 arena: std.heap.ArenaAllocator,
@@ -34,6 +38,20 @@ pub fn init(p: *const Program) !*Run {
     // §17.2 file tasks and §18 dumps work beside the host's cwd.
     // ponytail: a rejected step's writes stay written; buffer them per
     // step if a host must see files roll back.
+    r.s.io = std.Io.Threaded.global_single_threaded.io();
+    assert(r.s.out == &r.say.writer);
+    return r;
+}
+
+/// The boundary `snapshot.save` wrote into `bytes`, a run of `p` again,
+/// with an empty transcript.
+pub fn load(p: *const Program, bytes: []const u8) !*Run {
+    const r = try gpa.create(Run);
+    r.arena = .init(gpa);
+    errdefer r.free();
+    r.say = .init(r.arena.allocator());
+    r.s = try snapshot.load(r.arena.allocator(), p, &r.say.writer, bytes);
+    // As `init`: file tasks and dumps work beside the host's cwd.
     r.s.io = std.Io.Threaded.global_single_threaded.io();
     assert(r.s.out == &r.say.writer);
     return r;
@@ -149,14 +167,7 @@ fn isMulti(comptime T: type) bool {
     return @typeInfo(T) == .@"struct" and @hasDecl(T, "Field") and @hasDecl(T, "Slice") and @hasField(T, "bytes");
 }
 
-fn isList(comptime T: type) bool {
-    return @typeInfo(T) == .@"struct" and @hasField(T, "items") and @hasField(T, "capacity");
-}
-
 fn isQueue(comptime T: type) bool {
     return @typeInfo(T) == .@"struct" and @hasField(T, "items") and @hasField(T, "cap");
 }
 
-fn isHashMap(comptime T: type) bool {
-    return @typeInfo(T) == .@"struct" and @hasDecl(T, "KV") and @hasField(T, "metadata");
-}

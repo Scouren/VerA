@@ -43,6 +43,7 @@ const Program = @import("Program.zig");
 const SimState = @import("State.zig");
 const Interp = @import("Interp.zig");
 const serial = @import("serial.zig");
+const snapshot = @import("snapshot.zig");
 const exe = @import("exe.zig");
 const Run = @import("Device/Run.zig");
 const logic = @import("logic.zig");
@@ -276,7 +277,7 @@ pub fn Device(comptime spec: Spec) type {
         fn birth(m: *const Model, inst: *Instance, st: *State, p: *const Program) !void {
             const r = try Run.init(p);
             errdefer r.free();
-            inst.looks = quiet(p);
+            inst.looks = snapshot.quiet(p);
             // A design with no pins of a direction never indexes them.
             if (n_in != 0) for (ins) |u| try drive(&r.s, spec.pins[u], .x);
             try run(&r.s, 0);
@@ -577,25 +578,6 @@ pub fn Device(comptime spec: Spec) type {
             if (first == null) inst.next_ev = seconds(s.scheduler.now);
             if (first == null) inst.land = inst.next_ev;
             assert(inst.land >= inst.next_ev);
-        }
-
-        /// Whether `p` runs no file or dump task or function (§17.2,
-        /// §18): `look` may run it ahead on a copy.
-        fn quiet(p: *const Program) bool {
-            assert(p.insts.len == p.inst_scope.len);
-            assert(p.init_v.len == p.init_x.len);
-            for (p.insts.items(.tag), p.insts.items(.data)) |tag, d| {
-                if (tag != .task) continue;
-                switch (p.extraData(Program.Task, d.a).kind) {
-                    .fshow, .fstrobe, .fclose, .fflush, .dump, .ports, .readmem, .sdf => return false,
-                    else => {},
-                }
-            }
-            for (p.exprs.items(.tag)) |tag| switch (tag) {
-                .file, .scan, .fread => return false,
-                else => {},
-            };
-            return true;
         }
 
         /// Each output pin's (v, x) bits in the engine: 0 = 00, 1 = 10,

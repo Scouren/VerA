@@ -179,7 +179,7 @@ fn inst(s: *Sema, b: *Block, i: Inst.Index) Allocator.Error!Value {
         .concat, .replicate => @import("string.zig").concat(s, b, i, src),
         // §6.8 a name no declaration in scope gives.
         .str_ref => blk: {
-            try s.fail(.E0314, b.unit.file, src, "`{s}` is not declared here", .{vir.string(data.str_tok.start)});
+            try s.fail(.E0314, b.unit.file, src, "`{s}`", .{vir.string(data.str_tok.start)});
             break :blk poison;
         },
         .slice, .slice_up, .slice_down, .pattern, .pattern_repl, .port_branch, .event_or, .posedge, .negedge, .driver_update, .step_event, .range, .pulse_limits => refuse(s, b, src, @tagName(tag)),
@@ -207,7 +207,19 @@ fn bigInt(s: *Sema, b: *Block, i: Inst.Index) Allocator.Error!Value {
     var env: @import("eval.zig").Env = try .init(s.gpa, s.arena, &s.zcu.intern_pool, b.unit.vir, &.{});
     defer env.deinit();
     const c = (try env.ref(i.toRef())) orelse {
-        try s.fail(.E0130, b.unit.file, i.toRef(), "the analog backend cannot execute this four-state or wide literal", .{});
+        // The old `src/analog` words: the literal as written, its width.
+        const vir = b.unit.vir;
+        const x = decl.payloadOf(vir, Inst.BigInt, i);
+        const digits = vir.string(x.digits);
+        const four = std.mem.findAny(u8, digits, "xz?") != null;
+        const base: u8 = switch (x.flags.radix) {
+            2 => 'b',
+            8 => 'o',
+            16 => 'h',
+            else => 'd', // else: decimal
+        };
+        const width = if (x.size != 0) x.size else 32;
+        try s.fail(.E0130, b.unit.file, i.toRef(), "`{d}'{s}{c}{s}`: the analog backend cannot execute this {d}-bit {s} literal", .{ width, if (x.flags.signed and x.size != 0) "s" else "", base, digits, width, if (four) "four-state" else "wide" });
         return poison;
     };
     return constant(s, c);
@@ -249,7 +261,7 @@ fn hierRead(s: *Sema, b: *Block, src: Inst.Ref) Allocator.Error!Value {
         .alias => unreachable, // `resolve` reports an aliasparam (E0373)
         .bind => |x| {
             if (x.bind == .slot or x.bind == .array) {
-                try s.fail(.E0910, b.unit.file, src, "a variable read through a hierarchical name", .{});
+                try s.fail(.E0910, b.unit.file, src, "`{s}`", .{try srcName(s.arena, b.unit.vir, src)});
                 return poison;
             }
             return bindValue(s, b, x.bind, src);
@@ -276,7 +288,8 @@ fn bindValue(s: *Sema, b: *Block, bind: Sema.Bind, src: Inst.Ref) Allocator.Erro
         },
         .array => refuse(s, b, src, "a whole array read as a value"),
         .node, .vector, .branch, .branches, .port => {
-            try s.fail(.E0315, b.unit.file, src, "a net or branch is not a value; read it through an access function", .{});
+            const name = try srcName(s.arena, b.unit.vir, src);
+            try s.failRule(.{ .help = try std.fmt.allocPrint(s.arena, "probe it: `V({s})` or `I({s})`", .{ name, name }) }, .E0315, b.unit.file, src, "`{s}`", .{name});
             return poison;
         },
     };
@@ -549,7 +562,10 @@ fn callExpr(s: *Sema, b: *Block, c: Inst.Call, src: Inst.Ref) Allocator.Error!Va
                 try s.fail(.E0501, b.unit.file, src, "`{s}`", .{name});
                 return poison;
             }
-            return refuse(s, b, src, name);
+            // No system function, operator or declared function: the old
+            // unknown-call report names it alone.
+            try s.fail(.E0512, b.unit.file, src, "`{s}`", .{name});
+            return poison;
         },
         .decl_ref => {
             const f = decl.canonical(vir, vir.instructions.items(.data)[@backingInt(callee)].decl_tok.decl);
@@ -566,4 +582,21 @@ fn callExpr(s: *Sema, b: *Block, c: Inst.Call, src: Inst.Ref) Allocator.Error!Va
         },
         else => return refuse(s, b, src, "a call"),
     }
+}
+
+/// The name `src` spells as written (`p`, `u.x`): a reference or a field
+/// chain; "" for anything else.
+// tidy: allow-fn(recursion) bounded by the chain's depth, one call per `.`
+fn srcName(arena: Allocator, vir: *const Vir, src: Inst.Ref) Allocator.Error![]const u8 {
+    const i = src.toIndex() orelse return "";
+    const data = vir.instructions.items(.data)[@backingInt(i)];
+    return switch (vir.instructions.items(.tag)[@backingInt(i)]) {
+        .str_ref => vir.string(data.str_tok.start),
+        .decl_ref => vir.string(decl.nameOf(vir, decl.canonical(vir, data.decl_tok.decl))),
+        .field => blk: {
+            const f = decl.payloadOf(vir, Inst.Field, i);
+            break :blk std.fmt.allocPrint(arena, "{s}.{s}", .{ try srcName(arena, vir, f.operand), vir.string(f.name) });
+        },
+        else => "", // else: no plain name
+    };
 }

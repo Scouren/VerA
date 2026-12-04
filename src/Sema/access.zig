@@ -190,7 +190,12 @@ pub fn target(s: *Sema, b: *Block, name: []const u8, args: []const Inst.Ref, src
     const a = accessOn(s, name, global, hi, lo);
     if (!try accessMatches(s, b, name, a, hi, try declaredDiscipline(s, b, args[0]), src)) return null;
     if (args.len == 2 and hi == lo and hi != .ground) {
-        try s.fail(.E0315, unit.file, src, "`{s}` names one signal twice", .{name});
+        const msg = "`{s}({s}, {s})` names one signal twice";
+        const margs = .{ name, nodeName(s, hi), nodeName(s, lo) };
+        if (a == .flow)
+            try s.failRule(.{ .help = try std.fmt.allocPrint(s.arena, "the flow into a port is `{s}(<{s}>)` (5.4.3)", .{ name, nodeName(s, hi) }) }, .E0315, unit.file, src, msg, margs)
+        else
+            try s.fail(.E0315, unit.file, src, msg, margs);
         return null;
     }
     return canonical(a, hi, lo, .unnamed);

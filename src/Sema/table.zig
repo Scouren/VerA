@@ -79,7 +79,7 @@ pub fn lower(s: *Sema, b: *Block, all: []const Inst.Ref, src: Inst.Ref) Allocato
         ncol = cols.items.len;
         np = cols.items[0].len;
         if (ncol <= nd) return refuse(s, b, src, "the lookup inputs need one independent array each plus an output array");
-        for (cols.items) |c| if (c.len != np) return refuse(s, b, src, "the arrays of a `$table_model` data source are columns of one table and must be the same length");
+        for (cols.items) |c| if (c.len != np) return refuse(s, b, src, try std.fmt.allocPrint(s.arena, "the arrays of a `$table_model` data source are columns of one table and must be the same length; got {d} and {d}", .{ np, c.len }));
         const flat = try s.arena.alloc(Ref, np * ncol);
         for (0..np) |r| for (cols.items, 0..) |c, k| {
             flat[r * ncol + k] = c[r];
@@ -264,7 +264,7 @@ fn parseCtl(s: *Sema, b: *Block, src: Inst.Ref, ctl: []const u8, nd: usize, ncol
             j = 1;
         }
         const xs = sub[j..];
-        if (xs.len > 2) return fail(s, b, src, "a control sub-string carries at most 2 extrapolation characters");
+        if (xs.len > 2) return fail(s, b, src, try std.fmt.allocPrint(s.arena, "`{s}`: a control sub-string carries at most 2 extrapolation characters", .{sub}));
         for (xs) |c| if (std.mem.findScalar(u8, "CLE", c) == null) return fail(s, b, src, "a character in neither Table 9-30 nor Table 9-31");
         if (xs.len == 1) {
             ext[3 * d + 1] = xs[0];
@@ -278,7 +278,7 @@ fn parseCtl(s: *Sema, b: *Block, src: Inst.Ref, ctl: []const u8, nd: usize, ncol
         cmap[d] = col;
         col += 1;
     }
-    if (sel == 0 or col >= ncol or sel > ncol - col) return fail(s, b, src, "the dependent selector names no dependent column");
+    if (sel == 0 or col >= ncol or sel > ncol - col) return fail(s, b, src, try std.fmt.allocPrint(s.arena, "dependent selector {d} names no dependent column: the data source has {d} column(s) and {d} leading column(s)", .{ sel, ncol, col }));
     assert(col + sel - 1 < ncol);
     return col + sel - 1;
 }

@@ -152,6 +152,20 @@ fn expectCode(comptime body: []const u8, want: Diag.Code) !void {
     }
 }
 
+/// Lowers `body` and expects one report of `want` whose message (the text
+/// after the catalogue title) is `text`.
+fn expectMessage(comptime body: []const u8, want: Diag.Code, text: []const u8) !void {
+    var o = try lower(body);
+    defer o.deinit();
+    for (o.zcu.failed.items(.code), o.zcu.failed.items(.message)) |c, m| {
+        if (c != want) continue;
+        try std.testing.expectEqualStrings(text, o.zcu.intern_pool.stringToSlice(m));
+        return;
+    }
+    std.debug.print("want {t}, got {any}\n", .{ want, o.codes });
+    return error.TestUnexpectedResult;
+}
+
 /// How many instructions of `tag` the body holds.
 fn countTag(o: *const Out, tag: Air.Inst.Tag) usize {
     var n: usize = 0;
@@ -167,6 +181,40 @@ test "A.8.9 an access function of three nets is E0207 at the `,` that opens the 
         \\  analog I(p, n) <+ V(p, n, q);
         \\endmodule
     , .E0207);
+}
+
+test "T2 the old words: an unknown call, a literal, an arity, a child's parameter, a signal twice" {
+    // Oracle: the old src/analog reports, by fixture (comp.xfail's old
+    // column): delay_v1_spelling_rejected, four_state_literal_rejected,
+    // sysfn_arity, range_override_rejected, branch_same_node.
+    try expectMessage(
+        \\module d(p, n); inout p, n; electrical p, n;
+        \\  analog I(p, n) <+ delay(V(p, n), 1n);
+        \\endmodule
+    , .E0512, "`delay`");
+    try expectMessage(
+        \\module d(p, n); inout p, n; electrical p, n;
+        \\  analog I(p, n) <+ 4'b0x1z;
+        \\endmodule
+    , .E0130, "`4'b0x1z`: the analog backend cannot execute this 4-bit four-state literal");
+    try expectMessage(
+        \\module d(p, n); inout p, n; electrical p, n; integer f;
+        \\  analog begin f = $fopen("x"); $fclose(f, 1); I(p, n) <+ 0; end
+        \\endmodule
+    , .E0887, "`$fclose` takes 1 argument, got 2");
+    try expectMessage(
+        \\module d(p, n); inout p, n; electrical p, n;
+        \\  kid #(.r(-1)) u(p, n);
+        \\endmodule
+        \\module kid(p, n); inout p, n; electrical p, n; parameter real r = 1 from (0:inf);
+        \\  analog I(p, n) <+ V(p, n) / r;
+        \\endmodule
+    , .E0361, "`u.r` is -1, outside the declared range");
+    try expectMessage(
+        \\module d(p, n); inout p, n; electrical p, n;
+        \\  analog I(p, p) <+ 1.0;
+        \\endmodule
+    , .E0315, "`I(p, p)` names one signal twice");
 }
 
 test "§12.32.3 W0852 at every function call of a $name the compiler does not define" {

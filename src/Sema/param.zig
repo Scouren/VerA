@@ -364,6 +364,9 @@ pub fn checkRange(s: *Sema, unit: *Unit, i: Inst.Index, p: Inst.Param, value: In
     const vir = unit.vir;
     const ip = &s.zcu.intern_pool;
     const name = vir.string(p.name);
+    // E0361 names a child's parameter by its path below the root (`u.r`),
+    // as the old flattener's prefixed row did.
+    const path = try std.fmt.allocPrint(s.arena, "{s}{s}", .{ unit.prefix, name });
     const before = s.zcu.failed.len;
     for (vir.list(Inst.ValueRange, p.ranges)) |r| {
         if (r.flags.set or !r.flags.interval) continue;
@@ -386,13 +389,13 @@ pub fn checkRange(s: *Sema, unit: *Unit, i: Inst.Index, p: Inst.Param, value: In
                     if (std.mem.eql(u8, vir.string_bytes[@backingInt(d.start)..][0..d.len], text)) contains = true;
                 };
                 if (r.flags.exclude) {
-                    if (contains) return s.fail(.E0361, unit.file, i.toRef(), "`{s}` is \"{s}\", which the declared range excludes", .{ name, text });
+                    if (contains) return s.fail(.E0361, unit.file, i.toRef(), "`{s}` is \"{s}\", which the declared range excludes", .{ path, text });
                 } else {
                     has_from = true;
                     in_from = in_from or contains;
                 }
             }
-            if (has_from and !in_from) try s.fail(.E0361, unit.file, i.toRef(), "`{s}` is \"{s}\", outside the declared range", .{ name, text });
+            if (has_from and !in_from) try s.fail(.E0361, unit.file, i.toRef(), "`{s}` is \"{s}\", outside the declared range", .{ path, text });
             return;
         },
         .float, .int => {},
@@ -410,13 +413,13 @@ pub fn checkRange(s: *Sema, unit: *Unit, i: Inst.Index, p: Inst.Param, value: In
         const above = if (lo_closed) v >= lo.asReal() else v > lo.asReal();
         const below = if (hi_closed) v <= hi.asReal() else v < hi.asReal();
         if (r.flags.exclude) {
-            if (above and below) return s.fail(.E0361, unit.file, i.toRef(), "`{s}` is {d}, which the declared range excludes", .{ name, v });
+            if (above and below) return s.fail(.E0361, unit.file, i.toRef(), "`{s}` is {d}, which the declared range excludes", .{ path, v });
         } else {
             has_from = true;
             if (above and below) in_from = true;
         }
     }
-    if (has_from and !in_from) try s.fail(.E0361, unit.file, i.toRef(), "`{s}` is {d}, outside the declared range", .{ name, v });
+    if (has_from and !in_from) try s.fail(.E0361, unit.file, i.toRef(), "`{s}` is {d}, outside the declared range", .{ path, v });
 }
 fn constOfIndex(s: *const Sema, index: InternPool.Index) ?eval.Const {
     return switch (s.zcu.intern_pool.indexToKey(index)) {

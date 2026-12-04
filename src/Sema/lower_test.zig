@@ -1068,6 +1068,34 @@ test "§5.10.3.3 a timer's controls are read again at the end when its body move
     try std.testing.expectEqual(1, countTag(&o, .iadd));
 }
 
+test "§9.5 an unconditional file write in an inlined function is minted in its block" {
+    // timer_effectful_file_leaf.va: `$fwrite` deferred to the end read the
+    // formal's load inside the function's `block`, out of scope there
+    // (`Air.Verify` operand).
+    var o = try lower(
+        \\module m(p);
+        \\  inout p; electrical p;
+        \\  analog function real one_write;
+        \\    input f; integer f;
+        \\    begin $fwrite(f, "x\n"); one_write = 1; end
+        \\  endfunction
+        \\  real rate; integer fd, fires;
+        \\  analog begin
+        \\    @(initial_step) begin rate = 1; fd = $fopen("t.log", "w"); end
+        \\    @(timer(0, 2 * rate * one_write(fd))) begin
+        \\      fires = fires + 1;
+        \\      if (fires == 2) rate = 1.5;
+        \\    end
+        \\    I(p) <+ 0;
+        \\  end
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    const a = &o.analysis.?;
+    try std.testing.expect((try Air.Verify.verify(std.testing.allocator, a.air, &o.zcu.intern_pool)) == null);
+}
+
 test "§7.3.6.1 an event-assigned variable a digital process reads counts its assignments (`$assigned.<x>`)" {
     // analog_event_variable_drives_continuous_assign.va: the digital
     // `assign` sees an event at every analog assignment, changed or not;

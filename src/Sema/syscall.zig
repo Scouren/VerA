@@ -230,6 +230,7 @@ pub fn task(s: *Sema, b: *Block, c: Inst.SysCall, src: Inst.Ref) Allocator.Error
         return;
     }
     const row: u32 = @intCast(s.device.displays.len);
+<<<<<<< HEAD
     try s.device.displays.append(s.gpa, .{ .name = try s.zcu.intern_pool.getString(s.gpa, name), .call = undefined, .file = .empty, .line = 0, .analog_initial = b.analog_initial });
     // §9.4.1 a monitor is set up where the statement stands, under its
     // guards, and reports at the end of every accepted step from then on:
@@ -244,6 +245,14 @@ pub fn task(s: *Sema, b: *Block, c: Inst.SysCall, src: Inst.Ref) Allocator.Error
     if ((b.conditional != 0 or info.family == .file_out) and !at_end) {
         // A guarded print is minted where it stands, and so is a §9.5.2 write:
         // §9.5.9 sequences it against `$fclose`, `$fgets` and `$ftell`.
+=======
+    try s.device.displays.append(s.gpa, .{ .name = try s.zcu.intern_pool.getString(s.gpa, name), .call = undefined, .file = .empty, .line = 0 });
+    if (b.conditional != 0 or b.function != null) {
+        // A guarded print is minted where it stands; so is one in an
+        // inlined function, whose operands live in the function's `block`
+        // and do not reach the end (and whose file write precedes the
+        // caller's later file calls, §9.5).
+>>>>>>> 116495f9
         const vals = try s.arena.alloc(Value, args.len);
         for (args, vals) |a, *v| v.* = try printArg(s, b, a);
         const r = try expr.call(s, b, @backingInt(tag), null, try formatted(s, b, tag, args, vals, src));

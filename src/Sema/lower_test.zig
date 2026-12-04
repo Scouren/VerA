@@ -2199,3 +2199,19 @@ test "C18: §7.3.1 a select of a digital reg past 32 bits reads its word rows; a
     try std.testing.expectEqual(@as(f64, 10.0), try o.valueWith(0, 0, &.{2.0}, &.{.{ "w__w1", .{ .int = 0b1010 } }}));
     try expectCode("module m(p); inout p; electrical p; reg [31:0] r; always #1 r = r + 1; analog I(p) <+ r; endmodule", .E0222);
 }
+
+test "§2.9 a vera_timepoint statement that assigns nothing is no E0531 region" {
+    // Oracle: the old `timepoint.zig` `lowerTimepoint` ("Nothing assigned,
+    // nothing to cache"), over status_ops.va's `$error` statement; the same
+    // statement beside an assignment is still judged.
+    const head = "module m(p); inout p; electrical p; parameter integer mode = 0; real y; analog begin ";
+    inline for (.{
+        .{ "(* vera_timepoint *) if (mode == 3) $error(\"e\");", 0 },
+        .{ "(* vera_timepoint *) begin y = 1.0; if (mode == 3) $error(\"e\"); end", 1 },
+    }) |c| {
+        var o = try lower(head ++ c[0] ++ " I(p) <+ V(p); end endmodule");
+        defer o.deinit();
+        try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+        try std.testing.expectEqual(@as(usize, c[1]), o.analysis.?.device.timepoints.items.len);
+    }
+}

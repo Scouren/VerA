@@ -90,6 +90,7 @@ pub fn exportDevice(comptime B: type, comptime name: []const u8) void {
         @export(&Run(D, skip).site, .{ .name = "cg_" ++ n ++ "_site" });
         @export(&Facts(D).facts, .{ .name = "cg_" ++ n ++ "_facts" });
         @export(&Facts(D).masks, .{ .name = "cg_" ++ n ++ "_masks" });
+        @export(&Facts(D).acDynSlots, .{ .name = "cg_" ++ n ++ "_ac_dyn_slots" });
     }
 }
 
@@ -97,10 +98,12 @@ pub fn exportDevice(comptime B: type, comptime name: []const u8) void {
 
 /// The contract declarations whose values diff-codegen compares when both
 /// sides declare them (research/plan/switch.md P13a).
-const fact_names = [_][:0]const u8{ "u_abstol", "u_kinds", "u_nodeset", "q_lte", "jac_const", "constant", "sim_reads", "limit_sim_reads", "lane_masks", "jac_rows", "q_rows", "q_pattern", "jac_pattern", "q_site_pattern", "deriv_reads", "ddx_reads", "state_class", "num_ports", "batch_ok" };
+const fact_names = [_][:0]const u8{ "u_abstol", "u_kinds", "u_nodeset", "q_lte", "jac_const", "constant", "sim_reads", "limit_sim_reads", "lane_masks", "jac_rows", "q_rows", "q_pattern", "jac_pattern", "q_site_pattern", "deriv_reads", "ddx_reads", "state_class", "num_ports", "batch_ok", "ac_dyn_slots" };
 const facts_n = fact_names.len;
 /// `masks`' room: `deriv_reads` and 64 `jac_pattern` rows.
 const masks_cap = 65;
+/// `acDynSlots`' room; a longer list is judged by its `facts` hash alone.
+const ac_dyn_cap = 1024;
 comptime {
     assert(facts_n <= 32);
 }
@@ -128,6 +131,15 @@ fn Facts(comptime D: type) type {
             out[0] = D.deriv_reads;
             for (D.jac_pattern, out[1..][0..n]) |row, *o| o.* = row;
             return n + 1;
+        }
+
+        /// `ac_dyn_slots` into `out` (as many as fit), and its length; 0
+        /// when `D` declares none.
+        fn acDynSlots(out: *[ac_dyn_cap]u32) callconv(.c) u32 {
+            if (comptime !@hasDecl(D, "ac_dyn_slots")) return 0;
+            const k = @min(D.ac_dyn_slots.len, ac_dyn_cap);
+            @memcpy(out[0..k], D.ac_dyn_slots[0..k]);
+            return @intCast(D.ac_dyn_slots.len);
         }
 
         /// `sim_reads` and `limit_sim_reads` are their bits instead
@@ -208,11 +220,15 @@ fn Run(comptime D: type, comptime fd_skip: u64) type {
         /// The reals past `len`: 3 breakpoint values, `stateCtl(.query)`'s
         /// answer after `updateState` (1 or 0), the noise PSD per
         /// (row, col) at each of `noise_freqs`, the AC stimuli's real
-        /// and imaginary parts per (row, col), then `limiting`'s.
-        const extras = 4 + (noise_freqs.len + 2) * n * n + limit_len;
+        /// and imaginary parts per (row, col), `acDyn`'s real and imaginary
+        /// parts per slot at each of `ac_dyn_omegas`, then `limiting`'s.
+        const extras = 4 + (noise_freqs.len + 2 + 2 * ac_dyn_omegas.len) * n * n + limit_len;
         /// `limiting`'s reals: `limit`'s `x`, its `converged` (2 without a
         /// `limit`), `seed` (`seed_none` for null) and `limit_writes`' bits.
         const limit_len = 3 * n + 1;
+        /// `acDyn`'s angular frequencies: 1 kHz and 1 GHz (a 1 ns delay's
+        /// phase is small at one and a quarter turn past at the other).
+        const ac_dyn_omegas = [_]f64{ 2.0 * std.math.pi * 1e3, 2.0 * std.math.pi * 1e9 };
         /// `eval` writes `Instance` (§9.7.3 status, table samples), so a
         /// second evaluation at one point is not the first's twin.
         const mutable = @hasDecl(D, "mutable_eval") and D.mutable_eval;
@@ -633,6 +649,21 @@ fn Run(comptime D: type, comptime fd_skip: u64) type {
                 for (D.ac_gens, D.acStim(V, xv.*, m, &inst, sa)) |g, p| {
                     ac[@as(usize, g.row) * n + g.col] += p.mag * @cos(p.phase);
                     ac[n * n + @as(usize, g.row) * n + g.col] += p.mag * @sin(p.phase);
+                }
+            }
+            // §4.5.7/§4.5.11/§4.5.12 the frequency-dependent slots (NX3:
+            // a delay under `ddt` had none, and nothing compared them).
+            if (@hasDecl(D, "acDyn")) {
+                var sa = sim;
+                sa.kind = .ac;
+                const dyn_out = e[(noise_freqs.len + 2) * n * n ..];
+                for (ac_dyn_omegas, 0..) |w, k| {
+                    var z: [D.ac_dyn_slots.len]std.math.Complex(f64) = undefined;
+                    D.acDyn(f64, m, &inst, xv, sa, w, &z);
+                    for (D.ac_dyn_slots, z) |s, v| {
+                        dyn_out[2 * k * n * n + s] = v.re;
+                        dyn_out[(2 * k + 1) * n * n + s] = v.im;
+                    }
                 }
             }
         }

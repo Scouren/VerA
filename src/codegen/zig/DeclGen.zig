@@ -1098,17 +1098,31 @@ fn genAcDyn(dg: *DeclGen, w: *std.Io.Writer, p: stamps.Plan) Error!void {
     };
     if (std.mem.allEqual(u64, cols, 0) or status.hasStatus(dg)) return;
     const n = dg.nU();
+    // §5.6.1.2 a delay (or filter) under `ddt` reaches its row through `q`:
+    // each row's charge pattern, as `q_pattern` builds it.
+    const q_pat = try dg.arena.alloc(u64, n * mw);
+    @memset(q_pat, 0);
+    const sites = dg.device.charge_sites.items(.slot);
+    for (p.q) |q| for (q_pat[q.row * mw ..][0..mw], dg.live.mask(@backingInt(sites[q.site])).words) |*o, m| {
+        o.* |= m;
+    };
     var slots: std.Io.Writer.Allocating = .init(dg.arena);
     for (0..n) |r| for (0..n) |c| {
         const bit = @as(u64, 1) << @intCast(c % 64);
-        if (cols[c / 64] & bit != 0 and p.row(@intCast(r)).words[c / 64] & bit != 0) try dg.print(&slots.writer, " {d},", .{r * n + c});
+        const reads = (p.row(@intCast(r)).words[c / 64] | q_pat[r * mw + c / 64]) & bit != 0;
+        if (cols[c / 64] & bit != 0 and reads) try dg.print(&slots.writer, " {d},", .{r * n + c});
     };
     // Switch Q6: none when no slot is (an operator whose input reads no unknown).
     if (slots.written().len == 0) return;
     try dg.print(w, "\n/// §4.5.7/§4.5.11/§4.5.12 the slots `row * n_u + col` whose small-signal\n/// value depends on frequency (`contract.acDynSlots`).\npub const ac_dyn_slots = [_]u32{{{s}", .{slots.written()});
     try dg.print(w, " }};\n\n/// Each `ac_dyn_slots` entry's frequency-dependent term at `omega`.\npub fn acDyn(comptime Fw: type, model: *const Model, inst: InstancePtr, x: *const [n_u]f64, sim: contract.SimState, omega: Fw, out: *[ac_dyn_slots.len]std.math.Complex(Fw)) void {{\n    const S = K.ac.Ac(n_u, Fw);\n", .{});
     try dg.genRun(w, p, .ac_dyn);
-    try dg.print(w, "    inline for (ac_dyn_slots, 0..) |s, k| out[k] = .{{ .re = res[s / n_u].acRe(s % n_u), .im = res[s / n_u].acIm(s % n_u) }};\n}}\n", .{});
+    if (dg.device.charge_sites.len == 0) {
+        try dg.print(w, "    inline for (ac_dyn_slots, 0..) |s, k| out[k] = .{{ .re = res[s / n_u].acRe(s % n_u), .im = res[s / n_u].acIm(s % n_u) }};\n}}\n", .{});
+        return;
+    }
+    // The charge rows' frequency-dependent part enters as jω·q.
+    try dg.print(w, "    const qr = contract.qRows(Self, S, {f});\n    inline for (ac_dyn_slots, 0..) |s, k| out[k] = .{{ .re = res[s / n_u].acRe(s % n_u) - omega * qr[s / n_u].acIm(s % n_u), .im = res[s / n_u].acIm(s % n_u) + omega * qr[s / n_u].acRe(s % n_u) }};\n}}\n", .{Sites{ .dg = dg, .zero = false }});
 }
 
 /// `run` at `x` into `m`, then `eval`'s rows into `res`; a status this

@@ -547,14 +547,22 @@ fn declaredDiscipline(s: *Sema, b: *Block, r: Inst.Ref) Allocator.Error!Declared
             // §3.6.2.4 a child's port this module declares with no
             // discipline names nothing, whatever the parent connects to it.
             if (b.unit.prefix.len != 0 and vir.instructions.items(.tag)[@backingInt(first)] == .io and net.ownDiscipline(b.unit, first) == .empty) return .{ .net = vir.string(decl.nameOf(vir, first)), .none = true };
+            // The module's own declaration first (a connect module's port
+            // keeps its `electrical` whatever the segment resolves to).
+            const own = net.ownDiscipline(b.unit, first);
+            const local: []const u8 = if (b.unit.prefix.len != 0) vir.string(decl.nameOf(vir, first)) else "";
+            if (own != .empty) return .{ .disc = vir.string(own), .net = local };
             const d = try net.netDiscipline(s, b.unit, first);
             if (d == .empty) return .{};
-            return .{ .disc = s.zcu.intern_pool.stringToSlice(d), .net = if (b.unit.prefix.len != 0) vir.string(decl.nameOf(vir, first)) else "" };
+            return .{ .disc = s.zcu.intern_pool.stringToSlice(d), .net = local };
         },
         .field => {
             const hit = (try hier.resolve(s, b, r, r)) orelse return .{};
             if (hit != .bind) return .{};
             const owner = hit.bind.unit;
+            // Annex F.2.1 an out-of-context declaration here overrides the
+            // child's own: the node's resolved discipline decides.
+            if (try outOfContext(s, b, i)) return .{};
             // A Table E.1 primitive's ports take `port_discipline` (Annex E).
             if (s.zcu.isBuiltin(s.zcu.instances.items(.module)[@backingInt(owner.instance)])) return .{};
             const want = vir.string(decl.payloadOf(vir, Inst.Field, i).name);
@@ -570,6 +578,39 @@ fn declaredDiscipline(s: *Sema, b: *Block, r: Inst.Ref) Allocator.Error!Declared
         },
         else => return .{}, // else: a select or an implicit net: the node's
     }
+}
+
+/// Whether this module declares path `.field` `i` out of context
+/// (`electrical c1.mid;`, Annex F.2.1).
+fn outOfContext(s: *Sema, b: *const Block, i: Inst.Index) Allocator.Error!bool {
+    const vir = b.unit.vir;
+    var path: std.ArrayList(u8) = .empty;
+    var at = i;
+    for (0..64) |_| {
+        switch (vir.instructions.items(.tag)[@backingInt(at)]) {
+            .field => {
+                const f = decl.payloadOf(vir, Inst.Field, at);
+                try path.insertSlice(s.arena, 0, vir.string(f.name));
+                try path.insert(s.arena, 0, '.');
+                at = f.operand.toIndex() orelse return false;
+            },
+            .decl_ref => {
+                try path.insertSlice(s.arena, 0, vir.string(decl.nameOf(vir, decl.canonical(vir, vir.instructions.items(.data)[@backingInt(at)].decl_tok.decl))));
+                break;
+            },
+            .str_ref => {
+                try path.insertSlice(s.arena, 0, vir.string(vir.instructions.items(.data)[@backingInt(at)].str_tok.start));
+                break;
+            },
+            else => return false, // else: no plain path
+        }
+    } else return false;
+    for (vir.body(b.unit.module.body)) |n| {
+        if (vir.instructions.items(.tag)[@backingInt(n)] != .net) continue;
+        const net_ = decl.payloadOf(vir, Inst.Net, n);
+        if (net_.flags.out_of_context and std.mem.eql(u8, vir.string(net_.name), path.items)) return true;
+    }
+    return false;
 }
 
 /// An access of declaration `first`, which is no node: E0337 for a net no

@@ -86,7 +86,10 @@ pub fn lower(s: *Sema, b: *Block, tag: SysFn.Tag, args: []const Inst.Ref, src: I
                 return expr.poison;
             }
             if (try vectorArg(s, b, a, &vals)) continue;
-            if (vtag != .elem) return refuseScalar(s, b, tag, k, a);
+            switch (vtag) {
+                .elem, .slice, .slice_up, .slice_down => {},
+                else => return refuseScalar(s, b, tag, k, a),
+            }
         }
         if (abstolSlot(tag) == k) {
             try vals.append(s.arena, (try abstolArg(s, b, tag, a, src)) orelse return expr.poison);
@@ -333,7 +336,21 @@ pub fn vectorArg(s: *Sema, b: *Block, r: Inst.Ref, out: *std.ArrayList(Ref)) All
             }
             return true;
         },
-        else => return false, // else: a select of an array: not lowered yet
+        // §3.2.2 a constant part-select of an array (E0310 out of range).
+        .slice, .slice_up, .slice_down, .elem => {
+            const agg = @import("aggregate.zig");
+            const before = s.zcu.failed.len;
+            const c = (try agg.cellsOf(s, b, r, r)) orelse {
+                // After E0310 the slot is taken, with no elements.
+                if (s.zcu.failed.len == before) return false;
+                try out.append(s.arena, .fromIntern(.zero));
+                return true;
+            };
+            try out.append(s.arena, .fromIntern(try decl.intern(s, .{ .int = @intCast(c.count) })));
+            for (0..c.count) |k| try out.append(s.arena, try expr.coerce(s, b, .{ .ref = try agg.loadCell(s, b, c, @intCast(k)), .ty = c.ty }, .real));
+            return true;
+        },
+        else => return false, // else: no vector
     }
 }
 

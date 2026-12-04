@@ -156,6 +156,8 @@ pub fn bridgeNets(s: *Sema, parent: Zcu.Instance.Index) Allocator.Error!void {
 /// One child port, scalar or §3.6.3 vector.
 fn bindChild(s: *Sema, unit: *Unit, pu: *Unit, formal: Inst.Index, actual: Inst.Ref) Allocator.Error!void {
     const first = portDecl(unit.vir, formal) orelse return; // a null or concatenated header port binds nothing
+    // A port the child reads as a discrete value is `discrete.declare`'s row.
+    if (std.mem.findScalar(Inst.Index, unit.discrete.items, first) != null) return;
     if (try net.vectorRange(s, unit, first)) |r| return bindVector(s, unit, pu, first, r, actual);
     const zcu = s.zcu;
     const node: Node.Index = blk: {

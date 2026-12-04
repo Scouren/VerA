@@ -11,6 +11,7 @@
 //! - `pub const Target = struct`
 //! - `pub fn contribute(s: *Sema, b: *Block, x: Inst.Bin, src: Inst.Ref) Allocator.Error!void`
 //! - `pub fn rowOf(s: *Sema, b: *const Block, t: Target, src: Inst.Ref) Allocator.Error!Device.Contribution.Index`
+//! - `pub fn flowRead(s: *Sema) Allocator.Error!bool`
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -183,6 +184,50 @@ pub fn rowOf(s: *Sema, b: *const Block, t: Target, src: Inst.Ref) Allocator.Erro
     return row;
 }
 
+/// Whether any module's source reads a flow access (`I(…)`, `flow(…)`,
+/// `I(<p>)`, `I(u.branch(…))`) other than as a contribution's target: the
+/// only reads a `unitShare` serves. Each distinct Vir is scanned once.
+pub fn flowRead(s: *Sema) Allocator.Error!bool {
+    var seen: std.AutoHashMapUnmanaged(Zcu.Decl, void) = .empty;
+    for (s.units.items) |*u| {
+        // Each instantiated module once (`Unit.module`'s body and every body
+        // nested in it): a module no instance has reads nothing.
+        if ((try seen.getOrPut(s.arena, s.zcu.instances.items(.module)[@backingInt(u.instance)])).found_existing) continue;
+        var calls: std.ArrayList(Inst.Index) = .empty;
+        var targets: std.AutoHashMapUnmanaged(Inst.Index, void) = .empty;
+        try @import("discrete_check.zig").walk(s, u, u.module.body, FlowReads{ .calls = &calls, .targets = &targets }, 0);
+        for (calls.items) |i| {
+            if (targets.contains(i)) continue;
+            const ac = (try access.accessCall(s, u, i.toRef())) orelse continue;
+            if (std.mem.eql(u8, ac.name, "flow")) return true;
+            // A name two disciplines bind to both halves (`V`, `I` under
+            // annex D's `current`): the half the net's own discipline gives it.
+            if (s.access_both.contains(ac.name)) {
+                if (potentialOn(s, u, ac)) continue;
+                return true;
+            }
+            if ((s.access_kind.get(ac.name) orelse .potential) == .flow) return true;
+        }
+    }
+    return false;
+}
+
+/// `flowRead`'s visitor: the calls of a module, and its contributions'
+/// targets.
+const FlowReads = struct {
+    calls: *std.ArrayList(Inst.Index),
+    targets: *std.AutoHashMapUnmanaged(Inst.Index, void),
+
+    pub fn inst(v: FlowReads, s: *Sema, unit: *Sema.Unit, i: Inst.Index) Allocator.Error!void {
+        const vir = unit.vir;
+        switch (vir.instructions.items(.tag)[@backingInt(i)]) {
+            .call, .call_sys => try v.calls.append(s.arena, i),
+            .contrib => if (decl.payloadOf(vir, Inst.Bin, i).lhs.toIndex()) |l| try v.targets.put(s.arena, l, {}),
+            else => {}, // else: no access call
+        }
+    }
+};
+
 // ---- private ----
 
 /// §5.4.1/§6.7.1 an instance's own share of an unnamed-branch flow row
@@ -192,6 +237,9 @@ pub fn rowOf(s: *Sema, b: *const Block, t: Target, src: Inst.Ref) Allocator.Erro
 /// seeded with all the row held, which was its.
 /// `before` is the row's sum ahead of this `<+` of `v`.
 fn unitShare(s: *Sema, b: *Block, row: Device.Contribution.Index, instance: Zcu.Instance.Index, before: Ref, v: Ref) Allocator.Error!void {
+    // A share nothing reads is a slot per instance the prover then walks:
+    // 4097 instances made it 4 GiB (generate_loop_4097_instances).
+    if (!s.flow_read) return;
     const first: Zcu.Instance.Index = @fromBackingInt(@backingInt(s.device.contributions.items(.instance)[@backingInt(row)]));
     if (!s.unit_sums.contains(.{ .row = row, .instance = first })) {
         if (first == instance) return; // the row is still its one writer's
@@ -203,6 +251,20 @@ fn unitShare(s: *Sema, b: *Block, row: Device.Contribution.Index, instance: Zcu.
     if (!gop.found_existing) gop.value_ptr.* = try decl.addAlloc(s, .real);
     const old = try s.addInst(b, .{ .tag = .load, .data = .{ .un_op = .fromIndex(gop.value_ptr.*) } });
     _ = try s.addInst(b, .{ .tag = .assign, .data = .{ .bin_op = .{ .lhs = .fromIndex(gop.value_ptr.*), .rhs = try expr.binOp(s, b, .fadd, old, v) } } });
+}
+
+/// Whether access call `ac` in `u` names its first terminal's potential:
+/// a scalar net whose discipline binds `ac.name` as its potential access.
+fn potentialOn(s: *Sema, u: *const Sema.Unit, ac: access.AccessCall) bool {
+    if (ac.args.len == 0) return false;
+    const vir = u.vir;
+    const i = ac.args[0].toIndex() orelse return false;
+    if (vir.instructions.items(.tag)[@backingInt(i)] != .decl_ref) return false;
+    const bind = u.binds.get(decl.canonical(vir, vir.instructions.items(.data)[@backingInt(i)].decl_tok.decl)) orelse return false;
+    if (bind != .node or bind.node == .ground) return false;
+    const disc = s.zcu.intern_pool.stringToSlice(s.device.nodes.items(.discipline)[@backingInt(bind.node)]);
+    const pair = s.disc_access.get(disc) orelse return false;
+    return std.mem.eql(u8, pair[0], ac.name);
 }
 
 /// §4.5.12 "a Z-filter with zero (0) transition time shall not be directly

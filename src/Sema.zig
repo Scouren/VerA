@@ -167,6 +167,9 @@ block_params: std.StringHashMapUnmanaged(struct { unit: *Unit, bind: Bind }) = .
 /// §5.6.8.1 every unnamed-branch potential source (source_check.zig).
 potential_edges: std.ArrayList(@import("Sema/source_check.zig").Edge) = .empty,
 unit_sums: std.AutoHashMapUnmanaged(struct { row: Air.Device.Contribution.Index, instance: Zcu.Instance.Index }, Air.Inst.Index) = .empty,
+/// Whether some source reads a flow (contrib.zig `flowRead`): only then can
+/// a `unit_sums` share be read, so only then is one kept.
+flow_read: bool = true,
 /// The slot ordering §9.21 array-source snapshots (table.zig).
 table_effect: ?Air.Inst.Index = null,
 /// Each `device.limit_slots` row's `limit$old` seed, by row (kernel.zig).

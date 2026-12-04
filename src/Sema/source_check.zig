@@ -62,7 +62,11 @@ fn samePair(a: Edge, b: Edge) bool {
 fn loopAcross(s: *Sema, e: Edge) Allocator.Error!bool {
     const edges = s.potential_edges.items;
     if (edges.len == 0) return false;
-    const used = try s.arena.alloc(bool, edges.len);
+    // On `gpa`, freed per search: one per potential source in `s.arena`
+    // would hold n²/2 bytes until Sema ends (4 GiB of the harness's peak
+    // on the corpus).
+    const used = try s.gpa.alloc(bool, edges.len);
+    defer s.gpa.free(used);
     @memset(used, false);
     var budget: u32 = steps_max;
     return walk(edges, used, e.hi, e.lo, e, false, e.hier, &budget, 0);

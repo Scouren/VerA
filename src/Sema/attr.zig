@@ -22,7 +22,6 @@ const InternPool = @import("intern_pool");
 const Air = @import("air");
 const Sema = @import("../Sema.zig");
 const decl = @import("decl.zig");
-const InternPool = @import("intern_pool");
 const Vir = vams.Vir;
 const Inst = Vir.Inst;
 const Unit = Sema.Unit;

@@ -461,10 +461,47 @@ fn declareNet(s: *Sema, unit: *Unit, first: Inst.Index) Allocator.Error!void {
             try unit.vec_rows.append(s.arena, try internNode(s, unit, try std.fmt.allocPrint(s.arena, "{s}{s}[{d}]", .{ unit.prefix, name, i }), disc));
         }
         try unit.binds.put(s.arena, first, .{ .vector = .{ .first = at, .len = n, .msb = r[0], .lsb = r[1] } });
+        try nodeset(s, unit, first, unit.vec_rows.items[at..][0..n]);
         return;
     }
     const row = try internNode(s, unit, try std.fmt.allocPrint(s.arena, "{s}{s}", .{ unit.prefix, name }), disc);
-    try unit.binds.put(s.arena, first, .{ .node = if (isGround(unit, first)) .ground else row });
+    const is_ground = isGround(unit, first);
+    try unit.binds.put(s.arena, first, .{ .node = if (is_ground) .ground else row });
+    if (!is_ground) try nodeset(s, unit, first, &.{row});
+}
+
+/// §3.6.3.2 a net's initializer is a nodeset for its potential, the last
+/// declaration's winning as the old `analog/node.zig`'s `recordNodeset`
+/// does; a string folds to 0.0 (`fold.Const.asReal`). A scalar's is its
+/// one value (`rows.len == 1`); a bus's is a pattern, element `k` for
+/// `rows[k]` (declaration order, msb first), and "a null value in the
+/// constant array indicates that no nodeset value is being specified for
+/// this element" (a hole, or a pattern shorter than the bus). A
+/// non-pattern bus initializer is a 1364 continuous assignment, not a
+/// nodeset. An initializer that does not fold is skipped (old reports
+/// E0365; Sema does not yet).
+fn nodeset(s: *Sema, unit: *Unit, first: Inst.Index, rows: []const Node.Index) Allocator.Error!void {
+    assert(rows.len != 0);
+    const vir = unit.vir;
+    for (vir.body(unit.module.body)) |i| {
+        if (vir.instructions.items(.tag)[@backingInt(i)] != .net or canonical(vir, i) != first) continue;
+        const value = payloadOf(vir, Inst.Net, i).init;
+        const insts = vir.body(value);
+        if (insts.len == 0) continue;
+        if (rows.len == 1) {
+            const c = (try decl.foldBody(s, unit, value)) orelse continue;
+            try s.device.nodesets.append(s.gpa, .{ .node = rows[0], .value = c.asReal() });
+            continue;
+        }
+        const last = insts[insts.len - 1];
+        if (vir.instructions.items(.tag)[@backingInt(last)] != .pattern) continue;
+        const refs = vir.list(Inst.Ref, payloadOf(vir, Inst.Refs, last));
+        for (rows[0..@min(rows.len, refs.len)], refs[0..@min(rows.len, refs.len)]) |row, r| {
+            if (r == .none) continue;
+            const c = (try decl.foldRef(s, unit, r)) orelse continue;
+            try s.device.nodesets.append(s.gpa, .{ .node = row, .value = c.asReal() });
+        }
+    }
 }
 
 /// Whether a `net` declares the name `first` (an `io`) names too.

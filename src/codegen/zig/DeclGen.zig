@@ -336,6 +336,16 @@ fn genUnknowns(dg: *DeclGen, w: *std.Io.Writer) Error!void {
     // §6.2 a module with no ports or nets: Zig spells the empty `U` `_`.
     if (dg.u_names.len == 0) try dg.print(w, "    _,\n", .{});
     try dg.print(w, "}};\npub const num_ports: usize = {d};\n", .{d.num_ports});
+    // §3.6.3.2 the nets' initializers, only when one is declared: absent is
+    // "no opinion", and null per unknown is "no nodeset" (zero is a value).
+    if (d.nodesets.items.len == 0) return;
+    const v = try dg.arena.alloc(?f64, dg.u_names.len);
+    @memset(v, null);
+    // The last of a node's wins (§3.6.3.2's race, as the old backend).
+    for (d.nodesets.items) |ns| v[@backingInt(ns.node)] = ns.value;
+    try dg.print(w, "/// §3.6.3.2 each unknown's nodeset: the solver's starting guess, not a constraint.\npub const u_nodeset = [n_u]?f64{{", .{});
+    for (v) |x| if (x) |y| try dg.print(w, " {f},", .{Real{ .x = y }}) else try dg.print(w, " null,", .{});
+    try dg.print(w, " }};\n", .{});
 }
 
 fn genModel(dg: *DeclGen, w: *std.Io.Writer) Error!void {

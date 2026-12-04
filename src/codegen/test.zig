@@ -138,6 +138,34 @@ test "D1 a probe read through a comparison keeps its lane" {
     try std.testing.expect(std.mem.find(u8, r.ok.text, "pub const deriv_reads: u64 = 0x3;") != null);
 }
 
+test "§3.6.3.2 a net initializer is the unknown's nodeset" {
+    // Oracle: the old backend's `u_nodeset` (diff-codegen compares the
+    // declaration, conformance square_law.va's x[q]). `q`'s 1.0 and `r`'s
+    // parameter fold; the port without one stays null.
+    const gpa = std.testing.allocator;
+    var r = try emit(gpa,
+        \\module d(p); inout p; electrical p; electrical q = 1.0; parameter real k = 2.5; electrical r = k;
+        \\  analog begin I(p) <+ V(p); I(q) <+ V(q); I(r) <+ V(r); end
+        \\endmodule
+    );
+    defer r.deinit(gpa);
+    try std.testing.expect(std.mem.find(u8, r.ok.text, "pub const u_nodeset = [n_u]?f64{ null, 1e0, 2.5e0, };") != null);
+}
+
+test "§3.6.3.2 a bus initializer seeds each element; a hole seeds none" {
+    // Oracle: the old backend's `u_nodeset` (conformance
+    // nodeset_02_nodeset_bus_null_element.va): `n[1]`'s hole is null, an
+    // explicit 0.0 is a nodeset.
+    const gpa = std.testing.allocator;
+    var r = try emit(gpa,
+        \\module d(g); inout g; electrical g; electrical [0:2] n = '{2.75, , 0.0};
+        \\  analog begin I(n[0], g) <+ V(n[0], g); I(n[1], g) <+ V(n[1], g); I(n[2], g) <+ V(n[2], g); end
+        \\endmodule
+    );
+    defer r.deinit(gpa);
+    try std.testing.expect(std.mem.find(u8, r.ok.text, "pub const u_nodeset = [n_u]?f64{ null, 2.75e0, null, 0e0, };") != null);
+}
+
 test "a print's operands are dead in the residual and live in `say`" {
     // §9.4 a `$strobe` runs in the display phase, so the value only it
     // reads is not emitted in `core` (Zig refuses an unused local), and

@@ -26,9 +26,9 @@
 //! §5.6.7, §5.10, §9.4, §9.17.3.
 //!
 //! Contents:
-//! - fields `nodes`, `num_ports`, `branches`, `params`, `ranges`, `contributions`, `charge_sites`, `arrays`, `held`, `limit_slots`, `limit_sites`, `limit_seed`, `flows`, `table_samples`, `noise`, `kernel`, `systf`, `displays`, `name`, `str_caps`
+//! - fields `nodes`, `num_ports`, `branches`, `params`, `ranges`, `contributions`, `charge_sites`, `arrays`, `held`, `limit_slots`, `limit_sites`, `limit_seed`, `nodesets`, `flows`, `table_samples`, `noise`, `kernel`, `systf`, `displays`, `name`, `str_caps`
 //! - `pub const Instance`, `pub const Node` (`Index`, `Kind`), `pub const Branch` (`Index`), `pub const Param` (`Index`, `Type`), `pub const Range`
-//! - `pub const Access`, `pub const Contribution` (`Index`, `Kind`), `pub const ChargeSite`, `pub const Array`, `pub const Held`, `pub const Flow` (`Kind`), `pub const LimitSlot`, `pub const LimitSite` (`Alg`, `Emit`), `pub const SeedStep`, `pub const Noise` (`Kind`), `pub const Kernel`, `pub const Display`
+//! - `pub const Access`, `pub const Contribution` (`Index`, `Kind`), `pub const ChargeSite`, `pub const Array`, `pub const Held`, `pub const Flow` (`Kind`), `pub const LimitSlot`, `pub const LimitSite` (`Alg`, `Emit`), `pub const SeedStep`, `pub const Nodeset`, `pub const Noise` (`Kind`), `pub const Kernel`, `pub const Display`
 //! - `pub const rows_max: u32`, `pub const str_row: u64`, `pub const str_row_max: u64`
 //! - `pub fn deinit(d: *Device, gpa: Allocator) void`
 //! - `pub fn paramRanges(d: *const Device, p: Param.Index) []const Range`
@@ -74,6 +74,10 @@ limit_sites: std.MultiArrayList(LimitSite) = .empty,
 /// node after the one it hangs off. `null` when no site does: then `seed`
 /// is the per-junction vcrit bias of each `pnjlim` site.
 limit_seed: ?[]const SeedStep = null,
+/// §3.6.3.2 the net initializers: each a nodeset, the solver's starting
+/// guess for that node's potential, in declaration order (the last of a
+/// node's wins, which the clause's race permits).
+nodesets: std.ArrayList(Nodeset) = .empty,
 /// §5.4.2.1/§5.4.3 every flow unknown and what it measures, in minting order.
 flows: std.MultiArrayList(Flow) = .empty,
 /// §9.21.1 each array-source `$table_model` site's sample count (its
@@ -318,6 +322,9 @@ pub const Noise = struct {
 /// scheduled from. The call's own arguments are what the event was judged by.
 pub const Timer = struct { call: Air.Inst.Index, start: Air.Inst.Index, period: Air.Inst.Index };
 
+/// §3.6.3.2 one net initializer folded: `node`'s starting guess.
+pub const Nodeset = struct { node: Node.Index, value: f64 };
+
 /// §9.17 each running request's slot, null when the design makes none:
 /// `$bound_step`'s smallest step and `$discontinuity`'s smallest degree
 /// (+inf when no call ran), VerA's `$vera_reject_step` retry time (+inf),
@@ -372,6 +379,7 @@ pub fn deinit(d: *Device, gpa: Allocator) void {
     d.timers.deinit(gpa);
     d.systf.deinit(gpa);
     d.flows.deinit(gpa);
+    d.nodesets.deinit(gpa);
     d.table_samples.deinit(gpa);
     d.displays.deinit(gpa);
     gpa.free(d.str_caps);

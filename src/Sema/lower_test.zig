@@ -1711,3 +1711,13 @@ test "C17: §4.7.2.3 array formals take an array or a pattern, and write an outp
     try expectCode(fns ++ "real x; analog begin x = 1; I(p) <+ sum2(x) * V(p); end endmodule", .E0511);
     try expectCode(fns ++ "analog I(p) <+ sum2('{1.0, 2.0, 3.0}) * V(p); endmodule", .E0511);
 }
+
+test "§3.4.4 a multidimensional array parameter's nested pattern default is of its size" {
+    // Oracle: ch03_data_types/dynamic_multidim_parameter_index.va, which the
+    // old side elaborates (no E0921): the default's 2 x 2 elements fill
+    // `[5:4][0:1]` row-major.
+    var o = try lower("module m(p); inout p; electrical p; parameter real src[5:4][0:1] = '{'{10,11},'{20,21}}; analog I(p) <+ src[4][1] * V(p); endmodule");
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    try std.testing.expectEqual(@as(f64, 10.5), try o.value(0, 0, &.{0.5}));
+}

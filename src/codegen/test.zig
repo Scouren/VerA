@@ -291,6 +291,58 @@ test "C2 a filter root with no conjugate is refused as E0540 at the call" {
     try std.testing.expect(r.fail.inst != null);
 }
 
+test "C2 a noise table with one frequency twice is refused as E0519" {
+    // Oracle: the old backend's `plan/noise.zig` `foldTable` (`refuseNoise`,
+    // E0519), LRM §4.6.4.3 "each frequency value ... shall be unique".
+    const gpa = std.testing.allocator;
+    var r = try emit(gpa,
+        \\module d(p, n); inout p, n; electrical p, n;
+        \\  analog I(p, n) <+ noise_table('{1.0, 1.0e-18, 1.0, 1.0e-24});
+        \\endmodule
+    );
+    defer r.deinit(gpa);
+    try std.testing.expect(r == .fail);
+    try std.testing.expectEqual(vams.Diag.Code.E0519, r.fail.code.?);
+    try std.testing.expect(std.mem.find(u8, r.fail.msg, "appears twice") != null);
+}
+
+test "C2 a $limit seed that reads the solution is refused as E0527, a card-fixed one is not" {
+    // Oracle: the old `cg_limit.emit` (`xDep(lc.seed)`, E0527), §9.17.3:
+    // `seed` runs before any solve, so there is no x for a seed to read.
+    // The second seed reads the probe only through a condition: no Jacobian
+    // lane, still not fixed.
+    const gpa = std.testing.allocator;
+    inline for (.{ "V(ai, c) * 0.5", "(V(ai, c) > 0.3) ? 0.6 : 0.0" }) |seed| {
+        var r = try emit(gpa,
+            \\module d(a, c); inout a, c; electrical a, c, ai; real vd;
+            \\  analog begin
+            \\    vd = $limit(V(ai, c), "pnjlim", 0.025, 0.6, 1.0,
+        ++ seed ++
+            \\);
+            \\    I(a, ai) <+ V(a, ai) / 10.0;
+            \\    I(ai, c) <+ 1e-14 * (limexp(vd / 0.025) - 1.0);
+            \\  end
+            \\endmodule
+        );
+        defer r.deinit(gpa);
+        try std.testing.expect(r == .fail);
+        try std.testing.expectEqual(vams.Diag.Code.E0527, r.fail.code.?);
+        try std.testing.expect(r.fail.inst != null);
+    }
+    var ok = try emit(gpa,
+        \\module d(a, c); inout a, c; electrical a, c, ai; real vd;
+        \\  parameter real s = 0.6;
+        \\  analog begin
+        \\    vd = $limit(V(ai, c), "pnjlim", 0.025, 0.6, 1.0, s > 0.5 ? s : 0.0);
+        \\    I(a, ai) <+ V(a, ai) / 10.0;
+        \\    I(ai, c) <+ 1e-14 * (limexp(vd / 0.025) - 1.0);
+        \\  end
+        \\endmodule
+    );
+    defer ok.deinit(gpa);
+    try std.testing.expect(ok == .ok);
+}
+
 test "a print's operands are dead in the residual and live in `say`" {
     // §9.4 a `$strobe` runs in the display phase, so the value only it
     // reads is not emitted in `core` (Zig refuses an unused local), and

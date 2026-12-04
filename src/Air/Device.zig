@@ -89,6 +89,9 @@ nodesets: std.MultiArrayList(Nodeset) = .empty,
 /// §3.4.7 the root's aliases of its own parameters, in declaration order:
 /// each another card name of `param`.
 aliases: std.MultiArrayList(Alias) = .empty,
+/// VerA's `vera_timepoint` (§2.9): the `block` each such statement lowers
+/// into, in source order (E0531's regions, `Air.Setup.timepoint`).
+timepoints: std.ArrayList(Air.Inst.Index) = .empty,
 /// §2.9.2 `desc`/`units` of the root module's own declarations: its
 /// parameters, variables, ports, then nets (the old `collectDeclMeta`).
 decl_meta: std.MultiArrayList(DeclMeta) = .empty,
@@ -415,6 +418,7 @@ pub fn deinit(d: *Device, gpa: Allocator) void {
     d.nodesets.deinit(gpa);
     d.decl_meta.deinit(gpa);
     d.aliases.deinit(gpa);
+    d.timepoints.deinit(gpa);
     gpa.free(d.str_caps);
     d.* = undefined;
 }

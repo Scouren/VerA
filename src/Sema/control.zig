@@ -319,7 +319,28 @@ fn task(s: *Sema, b: *Block, i: Inst.Index) Allocator.Error!void {
 /// (§5.3.2) that a `disable` leaves is an Air `block`; any other is its
 /// statements, in place (a value lowered there stays readable after it).
 fn block(s: *Sema, b: *Block, x: Inst.Block, src: Inst.Ref) Allocator.Error!void {
-    if (x.flags.fork) return s.fail(.E0512, b.unit.file, .none, "a `fork` block in an analog body", .{});
+    const start = b.insts.items.len;
+    if (!try blockBody(s, b, x, src)) return;
+    // VerA's `vera_timepoint` (§2.9) statement: its instructions in a `block`
+    // of their own, the region E0531 judges (`air_passes.run`).
+    const region = try s.air.addInst(s.gpa, .{ .tag = .block, .data = undefined });
+    var inner = b.child();
+    try inner.insts.appendSlice(s.arena, b.insts.items[start..]);
+    b.insts.shrinkRetainingCapacity(start);
+    try br(s, &inner, region, .none);
+    try s.air.setBody(s.gpa, region, .none, inner.insts.items);
+    try s.setSrc(region, b.unit.file, src);
+    try b.insts.append(s.arena, region);
+    try s.device.timepoints.append(s.gpa, region);
+}
+
+/// `block`'s statement lowering; true when this block's own
+/// `vera_timepoint` turned the region on.
+fn blockBody(s: *Sema, b: *Block, x: Inst.Block, src: Inst.Ref) Allocator.Error!bool {
+    if (x.flags.fork) {
+        try s.fail(.E0512, b.unit.file, .none, "a `fork` block in an analog body", .{});
+        return false;
+    }
     // VerA's `vera_nodiff` (§2.9): every assignment inside, unless a nearer
     // spec says otherwise; a value that does not fold is E0525.
     const outer_nodiff = b.nodiff;
@@ -333,6 +354,7 @@ fn block(s: *Sema, b: *Block, x: Inst.Block, src: Inst.Ref) Allocator.Error!void
     defer b.lte = outer_lte;
     if (try @import("op.zig").lteOf(s, b, x.attrs, .none)) |q| b.lte = q;
     try @import("timepoint.zig").enter(s, b, x.attrs);
+    const region = b.timepoint and !outer_timepoint;
     for (b.unit.vir.list(Inst.Attr, x.attrs)) |a| if (std.mem.eql(u8, b.unit.vir.string(a.name), "vera_nodiff")) {
         if (a.value.len == 0) {
             b.nodiff = true;
@@ -352,7 +374,10 @@ fn block(s: *Sema, b: *Block, x: Inst.Block, src: Inst.Ref) Allocator.Error!void
         if (std.mem.eql(u8, name, "vera_seed") and try decl.foldBody(s, b.unit, a.value) == null)
             try s.failRule(.{ .part = at.part, .note = "§2.9 Syntax 2-4: `attr_spec ::= attr_name [ = constant_expression ]`" }, .E0357, b.unit.file, src, "`{s}`", .{name});
     }
-    if (x.name == .empty) return body(s, b, x.body);
+    if (x.name == .empty) {
+        try body(s, b, x.body);
+        return region;
+    }
     const name = b.unit.vir.string(x.name);
     const exit = try s.air.addInst(s.gpa, .{ .tag = .block, .data = undefined });
     var disabled = false;
@@ -365,11 +390,12 @@ fn block(s: *Sema, b: *Block, x: Inst.Block, src: Inst.Ref) Allocator.Error!void
         try s.air.setBody(s.gpa, exit, .none, &.{});
         try b.insts.appendSlice(s.arena, inner.insts.items);
         b.dead = inner.dead;
-        return;
+        return region;
     }
     try br(s, &inner, exit, .none);
     try s.air.setBody(s.gpa, exit, .none, inner.insts.items);
     try b.insts.append(s.arena, exit);
+    return region;
 }
 
 /// §5.10.4 `-> ev`: the event's flag set for this evaluation. A.6.4 lists

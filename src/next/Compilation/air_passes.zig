@@ -36,6 +36,18 @@ pub fn run(comp: *Compilation) !bool {
     const locs = try a.alloc(vams.Diag.Loc, an.srcs.len);
     for (locs, an.srcs) |*l, s| l.* = if (s.src == .none) .none else errors.instLoc(comp.pp.output(), &comp.units.items[@backingInt(s.file)], s.src);
 
+    // VerA's `vera_timepoint` (§2.9): a region that reads a value moving
+    // between the Newton iterations of one timepoint is E0531 (the old
+    // `prepare.reportTimepoints`).
+    for (device.timepoints.items) |region| {
+        const v = try Air.Setup.timepoint(comp.gpa, an.air, ip, &sema.call_facts.table, region) orelse continue;
+        // The old backend refused here, after its codegen line (`backend.codegen`'s).
+        if (comp.outputs.status == 0) try comp.outputs.err.print(a, "error: {s}: codegen refused a construct; generated output is not usable\n", .{comp.config.paths[0]});
+        comp.outputs.status = 1;
+        var d = comp.wip.build(.codegen, .E0531, locs[@backingInt(region)]);
+        if (!locs[@backingInt(v)].isNone()) d.label(locs[@backingInt(v)], "this value can change between iterations", .{});
+        try d.emit();
+    }
     try nameRoots(a, roots, device, ip, locs);
     const params = try paramsOf(a, &an.air, device, ip, locs);
     const probe_names = try a.alloc([]const u8, device.nodes.len);

@@ -430,6 +430,7 @@ fn hex(dg: *DeclGen, w: *std.Io.Writer, m: []const u64) DeclGen.Error!void {
 /// `seed` (`cg_limit_seed.zig`): the tree's node values from a root at
 /// 0 V, or each pnjlim junction at its vcrit; nothing when neither seeds.
 fn genSeed(dg: *DeclGen, w: *std.Io.Writer) DeclGen.Error!void {
+    try refuseMovingSeed(dg);
     const d = dg.device;
     const sites = d.limit_sites.slice();
     var any = false;
@@ -489,6 +490,31 @@ fn genSeed(dg: *DeclGen, w: *std.Io.Writer) DeclGen.Error!void {
         try dg.print(w, ";\n", .{});
     }
     try dg.print(w, "    return s;\n}}\n", .{});
+}
+
+/// §9.17.3 `seed` runs before any solve, so a seed that moves with the
+/// solution has no value there: E0527 at its call (the old `cg_limit.emit`'s
+/// `xDep`). "Moves" is `Air.Setup.invariance` over the value assigned to the
+/// seed's slot: a probe read through a condition carries no Jacobian lane
+/// (`Liveness` would miss `(V(a) > 0.3) ? 0.6 : 0.0`) but is not invariant.
+fn refuseMovingSeed(dg: *DeclGen) DeclGen.Error!void {
+    const seeds = dg.device.limit_sites.items(.seed);
+    const any = for (seeds) |r| {
+        if (r.toIndex() != null) break true;
+    } else false;
+    if (!any) return;
+    var inv = try Air.Setup.invariance(dg.gpa, dg.air.*, dg.ip, &@import("sema").call_facts.table);
+    defer inv.deinit(dg.gpa);
+    const tags = dg.air.instructions.items(.tag);
+    const datas = dg.air.instructions.items(.data);
+    for (seeds) |r| {
+        const slot = r.toIndex() orelse continue;
+        for (tags, datas) |t, d| {
+            if (t != .assign or d.bin_op.lhs != r) continue;
+            const v = d.bin_op.rhs.toIndex() orelse continue; // a constant does not move
+            if (!inv.invariant.isSet(@backingInt(v))) return dg.failCode(.E0527, slot, "", .{});
+        }
+    }
 }
 
 /// Unknown `u`'s name for a comment; `0` for ground.

@@ -61,6 +61,9 @@ pub const Result = struct {
 /// (`escaped`), or carried a varying value out (`data`).
 const Frame = struct { inst: Inst.Index, entry: bool, varied: bool = false, escaped: bool = false, data: bool = false };
 
+/// The program order `number` gives, and every `assign` in it.
+const Order = struct { pos: []const u32, loop_of: []const u32, assigns: []const u32 };
+
 /// One fixpoint's tables; every slice per instruction, in `arena`.
 const Scan = struct {
     arena: Allocator,
@@ -80,6 +83,9 @@ const Scan = struct {
     loops: u32 = 0,
     /// A varying loop ran before the walk's point.
     past: bool = false,
+    /// `.timepoint` only: the walk order, each instruction's loop, and every
+    /// `assign`, so a `load` sees only the writes that reach it (`reaches`).
+    order: ?Order = null,
     changed: bool = false,
 
     fn init(arena: Allocator, air: Air, ip: *const InternPool, calls: []const Air.CallFacts, mode: Mode) Allocator.Error!Scan {
@@ -157,8 +163,12 @@ const Scan = struct {
                     return;
                 },
                 .alloc => {},
-                .assign => if (ctl or s.varies(data.bin_op.rhs)) s.raise(@backingInt(data.bin_op.lhs.toIndex().?)),
-                else => |tag| if (s.rule(tag, data) or s.underControl(tag, ctl)) s.raise(i), // else: the value tags
+                .assign => if (ctl or s.varies(data.bin_op.rhs)) {
+                    s.raise(@backingInt(data.bin_op.lhs.toIndex().?));
+                    // The write itself, for `reaches` (`.timepoint`).
+                    if (s.order != null) s.raise(i);
+                },
+                else => |tag| if (s.rule(tag, data, i) or s.underControl(tag, ctl)) s.raise(i), // else: the value tags
             }
         }
         unreachable; // a well-formed body ends in a noreturn tag
@@ -192,11 +202,11 @@ const Scan = struct {
     }
 
     /// The data rule: whether value `tag` varies with its inputs.
-    fn rule(s: *const Scan, tag: Inst.Tag, data: Inst.Data) bool {
+    fn rule(s: *const Scan, tag: Inst.Tag, data: Inst.Data, i: u32) bool {
         return switch (tag) {
             .arg, .anew => false,
             .probe => true,
-            .load => s.vary[@backingInt(data.un_op.toIndex().?)],
+            .load => if (s.order) |o| s.reaches(o, i, data.un_op) else s.vary[@backingInt(data.un_op.toIndex().?)],
             // §5.6.1.2: the latches move with every accepted solve.
             .path_prev, .path_acc => s.mode == .solve or s.varies(data.un_op),
             .call => blk: {
@@ -217,6 +227,19 @@ const Scan = struct {
                 .pl_op, .ty_pl, .ty, .ty_index, .br, .repeat => true,
             },
         };
+    }
+
+    /// `.timepoint`: whether a varying write to `slot` reaches load `i`. Each
+    /// Newton iteration of a timepoint starts from the accepted state, so a
+    /// write after the load in program order reaches it only through a loop
+    /// around both (the old IR's SSA: a read is its reaching definitions).
+    fn reaches(s: *const Scan, o: Order, i: u32, slot: Inst.Ref) bool {
+        if (o.pos[i] == none_pos) return s.vary[@backingInt(slot.toIndex().?)];
+        for (o.assigns) |a| {
+            if (s.datas[a].bin_op.lhs != slot or !s.vary[a]) continue;
+            if (o.pos[a] < o.pos[i] or sharesLoop(o.loop_of, i, a)) return true;
+        }
+        return false;
     }
 
     fn varies(s: *const Scan, ref: Inst.Ref) bool {
@@ -261,6 +284,7 @@ pub fn timepoint(gpa: Allocator, air: Air, ip: *const InternPool, calls: []const
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
     var s = try Scan.init(arena.allocator(), air, ip, calls, .timepoint);
+    s.order = try orderOf(arena.allocator(), air);
     try s.solve();
     assert(s.tags[@backingInt(region)] == .block);
     const x = air.extraData(Air.Block, s.datas[@backingInt(region)].ty_pl.payload);
@@ -305,6 +329,24 @@ pub fn pruneHeld(gpa: Allocator, air: Air, ip: *const InternPool, calls: []const
 }
 
 // ---- private ----
+
+/// `number`'s unnumbered mark: an instruction no body of the main walk holds.
+const none_pos = std.math.maxInt(u32);
+
+/// The walk order of `air`'s main body and its `assign`s, in `arena`.
+fn orderOf(arena: Allocator, air: Air) Allocator.Error!Order {
+    const n = air.instructions.len;
+    const pos = try arena.alloc(u32, n);
+    const loop_of = try arena.alloc(u32, n);
+    @memset(pos, none_pos);
+    var next: u32 = 0;
+    try number(air, air.mainBody(), none_pos, pos, loop_of, &next, 0);
+    var assigns: std.ArrayList(u32) = .empty;
+    for (air.instructions.items(.tag), pos, 0..) |t, p, a| {
+        if (t == .assign and p != none_pos) try assigns.append(arena, @intCast(a));
+    }
+    return .{ .pos = pos, .loop_of = loop_of, .assigns = assigns.items };
+}
 
 /// The first varying condition (`conds`) or value inside `insts`, in walk order.
 fn firstIn(s: *const Scan, insts: []const Inst.Index, conds: bool, depth: u32) ?Inst.Index {

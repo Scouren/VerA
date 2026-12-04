@@ -436,6 +436,38 @@ test "W0650's culprit inside an idt names its parameter, not a computed expressi
     try std.testing.expect(std.mem.indexOf(u8, body, "an expression of parameter `c`") != null);
 }
 
+test "C2 a vera_timepoint statement reading the iterate is E0531 at the statement" {
+    // Oracle: the old `prepare.reportTimepoints` (E0531, label "this value
+    // can change between iterations"); reject_vera_timepoint_reads_iterate.va
+    // and its legal neighbour vera_timepoint_cache.va (a value of the
+    // timepoint, `$abstime` and a timer's counter, is no iterate).
+    const gpa = std.testing.allocator;
+    const cases = [_]struct { body: []const u8, rejected: bool }{
+        .{ .body = "    if (V(p) > 0.0) y = 1.0; else y = 2.0;\n    (* vera_timepoint *) w = y * 2.0;", .rejected = true },
+        .{ .body = "    (* vera_timepoint *) begin w = 10.0 * k + $abstime; y = 2.0 * w; end\n    @(timer(0, 1.0)) k = k + 1;", .rejected = false },
+    };
+    for (cases) |c| {
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        var paths: std.heap.ArenaAllocator = .init(gpa);
+        defer paths.deinit();
+        const src = try std.fmt.allocPrint(paths.allocator(), "`include \"disciplines.vams\"\nmodule m(p, n); inout p, n; electrical p, n; real w, y; integer k;\n  analog begin\n{s}\n    I(p, n) <+ V(p, n) / 1k + 1u * w;\n  end\nendmodule\n", .{c.body});
+        const comp = try compileText(paths.allocator(), &tmp, "m.va", src, .{ .target = .zig });
+        defer comp.destroy();
+        var errors = try comp.getAllErrors();
+        defer errors.deinit(gpa);
+        var n: u32 = 0;
+        for (errors.messages()) |i| {
+            const m = errors.message(i);
+            if (m.tag.code != .E0531) continue;
+            n += 1;
+            try std.testing.expect(!m.loc.isNone());
+            try std.testing.expectEqual(@as(usize, 1), errors.labels(i).len);
+        }
+        try std.testing.expectEqual(@as(u32, @intFromBool(c.rejected)), n);
+    }
+}
+
 test "a call's modelled range lets its root rate .optimized" {
     // Oracle: old `callAbstract` (src/prove/transfer.zig:75-115): `analysis`
     // is in [0,1] and an integer-typed call is finite, so both roots stay

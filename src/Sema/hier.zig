@@ -10,7 +10,7 @@
 //!
 //! Contents:
 //! - `pub const Hit = union(enum)`
-//! - `pub fn resolve(s: *Sema, b: *Block, r: Inst.Ref, src: Inst.Ref) Allocator.Error!?Hit`
+//! - `pub fn resolve(s: *Sema, b: *Block, r: Inst.Ref, src: Inst.Ref) Allocator.Error!?Hit`, `pub fn resolveAs`
 //! - `pub fn pathText(s: *Sema, unit: *Unit, r: Inst.Ref) Allocator.Error![]const u8`
 //! - `pub fn findDecl(unit: *const Unit, name: []const u8) ?Inst.Index`
 //! - `pub fn isBranch(s: *Sema, b: *Block, r: Inst.Ref) Allocator.Error!bool`
@@ -38,8 +38,9 @@ pub const Hit = union(enum) {
     local: Sema.Slot,
     /// A §5.5.3 nature attribute's value.
     attr: eval.Const,
-    /// A §3.4.7 aliasparam (no value: E0373 at the read).
-    alias,
+    /// A §3.4.7 aliasparam (no value: E0373 at the read), by the name of
+    /// the parameter it aliases.
+    alias: []const u8,
 };
 
 /// The deepest `field` chain followed (a path's length).
@@ -48,6 +49,12 @@ const parts_max: u32 = 256;
 /// What the `field` chain `r` names; null after a diagnostic (E0901 for a
 /// path that names nothing, E0359 for an attribute §5.5.3 bars).
 pub fn resolve(s: *Sema, b: *Block, r: Inst.Ref, src: Inst.Ref) Allocator.Error!?Hit {
+    return resolveAs(s, b, r, src, "nothing");
+}
+
+/// `resolve`, whose E0901 says the path names `noun` (`"no net"` for an
+/// access function's terminal, the old words).
+pub fn resolveAs(s: *Sema, b: *Block, r: Inst.Ref, src: Inst.Ref, noun: []const u8) Allocator.Error!?Hit {
     const unit = b.unit;
     var parts: std.ArrayList([]const u8) = .empty;
     if (!try pathOf(s, unit, r, &parts, 0)) {
@@ -66,12 +73,19 @@ pub fn resolve(s: *Sema, b: *Block, r: Inst.Ref, src: Inst.Ref) Allocator.Error!
     if (try find(s, unit, parts.items)) |hit| {
         // §3.4.7 "an aliasparam ... shall not be used in an expression".
         if (hit == .alias) {
-            try s.fail(.E0373, unit.file, src, "`{s}` is an alias; reference the original parameter", .{try std.mem.join(s.arena, ".", parts.items)});
+            // The old words: the path as written, then the original's (a
+            // system parameter's by its own name).
+            const written = asWritten(s, parts.items);
+            const original = if (std.mem.startsWith(u8, hit.alias, "$") or written.len < 2)
+                hit.alias
+            else
+                try std.fmt.allocPrint(s.arena, "{s}.{s}", .{ try std.mem.join(s.arena, ".", written[0 .. written.len - 1]), hit.alias });
+            try s.failRule(.{ .part = .first }, .E0373, unit.file, src, "`{s}` is an alias; reference the original parameter `{s}`", .{ try std.mem.join(s.arena, ".", written), original });
             return null;
         }
         return hit;
     }
-    try s.failRule(.{ .part = .first }, .E0901, unit.file, src, "`{s}` names nothing in the elaborated design", .{try std.mem.join(s.arena, ".", parts.items)});
+    try s.failRule(.{ .part = .first }, .E0901, unit.file, src, "`{s}` names {s} in the elaborated design", .{ try std.mem.join(s.arena, ".", asWritten(s, parts.items)), noun });
     return null;
 }
 
@@ -116,6 +130,16 @@ pub fn natureAttrOf(s: *Sema, name: []const u8, attr: []const u8, depth: u32) Al
 }
 
 // ---- private ----
+
+/// `parts` as the old words print a path: without a leading `$root`, and
+/// without the root module's own name before a further part.
+fn asWritten(s: *const Sema, parts: []const []const u8) []const []const u8 {
+    var p = parts;
+    if (p.len > 1 and std.mem.eql(u8, p[0], "$root")) p = p[1..];
+    const top = s.zcu.intern_pool.stringToSlice(s.zcu.instances.items(.name)[0]);
+    if (p.len > 1 and std.mem.eql(u8, p[0], top)) p = p[1..];
+    return p;
+}
 
 /// The §6.7 path `parts` looked up from `unit` up to the root, or null.
 fn find(s: *Sema, unit: *Unit, parts: []const []const u8) Allocator.Error!?Hit {
@@ -216,7 +240,7 @@ fn lookup(s: *Sema, flat: []const u8) Allocator.Error!?Hit {
             const n = s.node_rows.get(try s.zcu.intern_pool.getString(s.gpa, flat)) orelse return null;
             return .{ .bind = .{ .unit = u, .bind = .{ .node = n } } };
         };
-        if (u.vir.instructions.items(.tag)[@backingInt(d)] == .aliasparam) return .alias;
+        if (u.vir.instructions.items(.tag)[@backingInt(d)] == .aliasparam) return .{ .alias = u.vir.string(decl.payloadOf(u.vir, Inst.Aliasparam, d).target) };
         const bind = u.binds.get(d) orelse return null;
         return .{ .bind = .{ .unit = u, .bind = bind } };
     }

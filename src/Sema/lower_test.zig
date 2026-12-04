@@ -221,6 +221,56 @@ test "A.8.9 an access function of three nets is E0207 at the `,` that opens the 
     , .E0207);
 }
 
+test "TX1 the old words: a nature's attribute, a string, a bound, a tolerance, a distribution, a conversion, a genvar" {
+    // Oracle: the old driver's reports on the fixtures of research/plan/rest.md
+    // TX1 rows 4, 5, 6, 7, 8, 9, 17, 18, 19, 21 (comp.xfail's old column).
+    try expectMessage(
+        \\nature tx_na; units="V"; abstol=1u; endnature
+        \\discipline tx_nd; potential tx_na; enddiscipline
+        \\module d(p); output p; tx_nd p; analog begin end endmodule
+    , .E0332, "`tx_na` has no `access`");
+    try expectMessage(
+        \\module d(p, n); inout p, n; electrical p, n; string label = "hi"; integer code = 1;
+        \\  analog begin code = label; I(p, n) <+ code * V(p, n); end
+        \\endmodule
+    , .E0354, "assigning a string to integer");
+    try expectMessage(
+        \\module d(p, n); inout p, n; electrical p, n; string s = "A"; integer k;
+        \\  analog begin k = s + 1; I(p, n) <+ V(p, n); end
+        \\endmodule
+    , .E0321, "a string variable or parameter is not a number; §3.3 Table 3-3 gives it no arithmetic");
+    try expectMessage(
+        \\module d(p, n); inout p, n; electrical p, n; string s = "A"; integer k;
+        \\  analog begin k = (s == 65); I(p, n) <+ V(p, n); end
+        \\endmodule
+    , .E0321, "§3.3 Table 3-3 compares a string only with a string or a string literal; the other operand is integer");
+    try expectMessage(
+        \\module d(p, n); inout p, n; electrical p, n;
+        \\  analog I(p, n) <+ transition(V(p, n), -1n);
+        \\endmodule
+    , .E0516, "`transition()` argument `td` shall be non-negative, got -0.000000001");
+    try expectMessage(
+        \\module d(p); inout p; electrical p; real x;
+        \\  analog begin x = 0.0; @(cross(V(p) - 1.0, +1, -1n)) x = 1.0; I(p) <+ x; end
+        \\endmodule
+    , .E0517, "`cross()` time_tol shall be non-negative, got -0.000000001");
+    try expectMessage(
+        \\module d(p, n); inout p, n; electrical p, n; integer seed; real a;
+        \\  analog begin seed = 1; a = $rdist_erlang(seed, 0, 1.0); I(p, n) <+ V(p, n) + a; end
+        \\endmodule
+    , .E0816, "`$rdist_erlang`'s `k_stage` shall be greater than zero, got 0");
+    try expectMessage(
+        \\module d(p, n); inout p, n; electrical p, n; integer seed; real a;
+        \\  analog begin seed = 1; a = $rdist_t(seed, 2.5); I(p, n) <+ V(p, n) + a; end
+        \\endmodule
+    , .E0816, "`$rdist_t`'s fractional or out-of-range `degree_of_freedom` is unsupported; the reference count domain is 1..2147483647");
+    try expectMessage(
+        \\module d(p, n); inout p, n; electrical p, n; integer code, value;
+        \\  analog begin code = $sscanf("42", "%D", value); I(p, n) <+ V(p, n) + code + value; end
+        \\endmodule
+    , .E0813, "$sscanf does not support the conversion `%D`");
+}
+
 test "T2 the old words: an unknown call, a literal, an arity, a child's parameter, a signal twice" {
     // Oracle: the old src/analog reports, by fixture (comp.xfail's old
     // column): delay_v1_spelling_rejected, four_state_literal_rejected,

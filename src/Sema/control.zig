@@ -127,6 +127,11 @@ pub fn operands(a: Allocator, vir: *const Vir, i: Inst.Index, out: *std.AutoHash
 
 /// §5.7 `lhs = v` to a variable's slot.
 pub fn assignTo(s: *Sema, b: *Block, lhs_ref: Inst.Ref, v: Sema.Value, src: Inst.Ref) Allocator.Error!void {
+    return assignAt(s, b, lhs_ref, v, src, src);
+}
+
+/// `assignTo` whose value was written at `value_src` (where E0354 points).
+fn assignAt(s: *Sema, b: *Block, lhs_ref: Inst.Ref, v: Sema.Value, src: Inst.Ref, value_src: Inst.Ref) Allocator.Error!void {
     const vir = b.unit.vir;
     const lhs = lhs_ref.toIndex() orelse return;
     // §5.7 a `reg` (or a bit or part of one) is the discrete domain's: no
@@ -154,7 +159,7 @@ pub fn assignTo(s: *Sema, b: *Block, lhs_ref: Inst.Ref, v: Sema.Value, src: Inst
     // §3.4 a parameter is a constant: no statement assigns it.
     if (bind == .param and vir.instructions.items(.tag)[@backingInt(first)] == .param) return s.failRule(.{ .help = "declare a `real` variable if the value changes during the solve" }, .E0312, b.unit.file, lhs_ref, "`{s}`", .{vir.string(decl.nameOf(vir, first))});
     if (bind != .slot) return s.fail(.E0313, b.unit.file, src, "an assignment to a name that is not a variable", .{});
-    if (try notIntegral(s, b, v, bind.slot.ty, src)) return;
+    if (try notIntegral(s, b, v, bind.slot.ty, value_src)) return;
     var r = try expr.coerce(s, b, v, bind.slot.ty);
     if (b.nodiff and bind.slot.ty == .real) r = try expr.unOp(s, b, .dstop, r);
     if (op.isStatic(s, r, 0)) try s.static_slots.put(s.arena, bind.slot.alloc, {}) else _ = s.static_slots.remove(bind.slot.alloc);
@@ -217,7 +222,9 @@ pub fn eventArgs(s: *Sema, unit: *Sema.Unit, tag: vams.SysFn.Tag, args: []const 
                 if (args[k] == .none) continue;
                 tol_given = true;
                 const c = (try decl.foldRef(s, unit, args[k])) orelse continue;
-                if (c != .str and c.asReal() < 0) try s.failArg(.E0517, file, src, args, k, "`{t}()` tolerance shall be non-negative, got {d}", .{ tag, c.asReal() });
+                // §5.10.3.1/.2 the argument's own name: time_tol, then expr_tol.
+                const which = if (k == first) "time_tol" else "expr_tol";
+                if (c != .str and c.asReal() < 0) try s.failArg(.E0517, file, src, args, k, "`{t}()` {s} shall be non-negative, got {d}", .{ tag, which, c.asReal() });
             }
             // "If either or both tolerances are defined, then the direction
             // shall also be defined"; "If expr_tol is specified, time_tol shall
@@ -233,10 +240,10 @@ pub fn eventArgs(s: *Sema, unit: *Sema.Unit, tag: vams.SysFn.Tag, args: []const 
 // ---- private ----
 
 /// §3.3 "A string cannot be assigned to an integral type", only a string
-/// literal can (E0354). True when raised.
+/// literal can (E0354), reported at the value `src`. True when raised.
 fn notIntegral(s: *Sema, b: *Block, v: Sema.Value, ty: Sema.Ty, src: Inst.Ref) Allocator.Error!bool {
     if (v.ty != .string or ty == .string or expr.constOf(s, v.ref) != null) return false;
-    try s.fail(.E0354, b.unit.file, src, "a string value assigned to a {t}; only a string literal converts (§3.3)", .{ty});
+    try s.fail(.E0354, b.unit.file, src, "assigning a string to {t}", .{ty});
     return true;
 }
 
@@ -262,7 +269,7 @@ fn stmt(s: *Sema, b: *Block, i: Inst.Index, tag: Inst.Tag) Allocator.Error!void 
             const x = decl.payloadOf(vir, Inst.Bin, i);
             // §5.7 an array, a sub-array or a part-select assigned whole.
             if (try @import("aggregate.zig").assign(s, b, x.lhs, x.rhs, src)) return;
-            try assignTo(s, b, x.lhs, try expr.lower(s, b, x.rhs), src);
+            try assignAt(s, b, x.lhs, try expr.lower(s, b, x.rhs), src, x.rhs);
         },
         .ret => {
             // §5.11 `return` belongs to an analog function.
@@ -273,7 +280,7 @@ fn stmt(s: *Sema, b: *Block, i: Inst.Index, tag: Inst.Tag) Allocator.Error!void 
                 const f = s.inlining.items[s.inlining.items.len - 1];
                 const ret = unit.binds.get(decl.canonical(vir, f)).?.slot;
                 const v = try expr.lower(s, b, r);
-                if (try notIntegral(s, b, v, ret.ty, src)) return;
+                if (try notIntegral(s, b, v, ret.ty, r)) return;
                 _ = try s.addInst(b, .{ .tag = .assign, .data = .{ .bin_op = .{ .lhs = .fromIndex(ret.alloc), .rhs = try expr.coerce(s, b, v, ret.ty) } } });
             }
             try br(s, b, target, .none);

@@ -172,7 +172,19 @@ pub fn loadDisciplines(s: *Sema) Allocator.Error!void {
 pub fn target(s: *Sema, b: *Block, name: []const u8, args: []const Inst.Ref, src: Inst.Ref) Allocator.Error!?contrib.Target {
     const unit = b.unit;
     const global = (try accessOf(s, b, name)) orelse {
-        try s.fail(.E0501, unit.file, src, "`{s}`", .{name});
+        // The old did-you-mean: the nearest access function a discipline binds.
+        var names: std.ArrayList([]const u8) = .empty;
+        var it = s.access_kind.keyIterator();
+        while (it.next()) |k| try names.append(s.arena, k.*);
+        std.mem.sort([]const u8, names.items, {}, struct {
+            fn lt(_: void, x: []const u8, y: []const u8) bool {
+                return std.mem.lessThan(u8, x, y);
+            }
+        }.lt);
+        if (vams.Diag.didYouMean(name, names.items)) |near|
+            try s.failRule(.{ .suggest = near }, .E0501, unit.file, src, "`{s}`", .{name})
+        else
+            try s.fail(.E0501, unit.file, src, "`{s}`", .{name});
         return null;
     };
     // A.8.9 a branch has at most two terminals: the old parser stopped at
@@ -519,7 +531,7 @@ fn terminalBind(s: *Sema, b: *Block, name: []const u8, r: Inst.Ref, src: Inst.Re
             return .{ bind, unit };
         },
         .field => {
-            const hit = (try hier.resolve(s, b, r, src)) orelse return null;
+            const hit = (try hier.resolveAs(s, b, r, src, "no net")) orelse return null;
             // §6.7 a path to a variable or a parameter is no net.
             if (hit != .bind or switch (hit.bind.bind) {
                 .node, .vector, .branch, .branches, .port => false,
@@ -531,7 +543,8 @@ fn terminalBind(s: *Sema, b: *Block, name: []const u8, r: Inst.Ref, src: Inst.Re
             // §6.7 a child's net no discipline reaches (an uncoerced implicit
             // net) is no analog node a path can name.
             if (hit.bind.bind == .node) if (hit.bind.bind.node != .ground and s.device.nodes.items(.discipline)[@backingInt(hit.bind.bind.node)] == .empty) {
-                try s.fail(.E0901, unit.file, src, "the path names a net with no discipline, no analog node", .{});
+                // The old words: the net the path reaches, at its last name.
+                try s.fail(.E0901, unit.file, r, "`{s}` names no net in the elaborated design", .{s.zcu.intern_pool.stringToSlice(s.device.nodes.items(.name)[@backingInt(hit.bind.bind.node)])});
                 return null;
             };
             return .{ hit.bind.bind, hit.bind.unit };
@@ -925,6 +938,12 @@ fn failNoNode(s: *Sema, unit: *const Sema.Unit, first: Inst.Index, name: []const
     switch (vir.instructions.items(.tag)[@backingInt(first)]) {
         .net, .io => {
             const d = try net.netDiscipline(s, unit, first);
+            // §6.5.2.1 a child's port with no discipline (the old words).
+            if (d == .empty and s.zcu.instances.items(.parent)[@backingInt(unit.instance)] != .none) for (vir.body(unit.module.ports)) |p| {
+                if (decl.portDecl(vir, p) != first) continue;
+                const module = vir.string(s.zcu.declRow(s.zcu.instances.items(.module)[@backingInt(unit.instance)]).name);
+                return s.fail(.E0337, unit.file, src, "`{s}` is a port of `{s}` with no discipline, so `{s}` names nothing on it (§6.5.2.1: an untyped port is structural only); declare one, e.g. `electrical {s};`", .{ what, module, name, what });
+            };
             if (d == .empty) return s.failRule(.{ .note = try std.fmt.allocPrint(s.arena, "§3.6.2.4 treats a net with no discipline that is referenced in behavioral code as discrete; declare one, e.g. `electrical {s};`", .{what}) }, .E0337, unit.file, src, "`{s}` has no discipline, so `{s}` names nothing on it", .{ what, name });
             const half = if ((s.access_kind.get(name) orelse .potential) == .potential) "potential" else "flow";
             return s.failRule(.{ .note = try std.fmt.allocPrint(s.arena, "`{s}` is of discipline `{s}`, which binds no {s} nature, so `{s}` has no {s} to access", .{ what, s.zcu.intern_pool.stringToSlice(d), half, what, half }) }, .E0501, unit.file, src, "`{s}` is not an access function of `{s}`", .{ name, what });

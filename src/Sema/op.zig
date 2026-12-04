@@ -538,7 +538,12 @@ fn checkBounds(s: *Sema, b: *Block, tag: SysFn.Tag, args: []const Inst.Ref, src:
             .non_negative => v >= 0,
             .negative => v < 0,
         };
-        if (!holds) try s.failArg(.E0516, b.unit.file, src, args, r.i, "`{t}()` argument `{s}` shall be {t}, got {d}", .{ tag, r.arg, r.want, v });
+        const words = switch (r.want) {
+            .positive => "positive",
+            .non_negative => "non-negative",
+            .negative => "negative",
+        };
+        if (!holds) try s.failArg(.E0516, b.unit.file, src, args, r.i, "`{t}()` argument `{s}` shall be {s}, got {d}", .{ tag, r.arg, words, v });
     }
     // §4.5.10 the direction indicator is +1, -1 or 0.
     if (tag == .last_crossing and args.len > 1 and args[1] != .none) if (try decl.foldRef(s, b.unit, args[1])) |c| {

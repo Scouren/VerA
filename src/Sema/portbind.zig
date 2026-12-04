@@ -350,7 +350,12 @@ fn memberNodes(s: *Sema, pu: *Unit, child: Zcu.Instance.Index, r: Inst.Ref, src:
                 break :blk net.indexedRange(decl_r, base, w, tag == .slice_down);
             };
             if (!net.partOf(decl_r, r2)) {
-                try failConn(s, pu, src, .E0352, "`{s}` is [{d}:{d}], so [{d}:{d}] is not a part of it", .{ vb.name, decl_r[0], decl_r[1], r2[0], r2[1] });
+                // The net the port is bound to, as the old flattener names it
+                // (`bus` for a child's `o` over `bus`): its first row's name.
+                const row = pu.vec_rows.items[v.first];
+                const full = if (row == .ground) vb.name else s.zcu.intern_pool.stringToSlice(s.device.nodes.items(.name)[@backingInt(row)]);
+                const actual = full[0 .. std.mem.findScalar(u8, full, '[') orelse full.len];
+                try failConn(s, pu, src, .E0352, "`{s}` is [{d}:{d}], so [{d}:{d}] is not a part of it", .{ actual, decl_r[0], decl_r[1], r2[0], r2[1] });
                 return false;
             }
             const n: u32 = @intCast(@abs(r2[0] - r2[1]) + 1);

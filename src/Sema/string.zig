@@ -356,7 +356,7 @@ pub fn read(s: *Sema, b: *Block, tag: SysFn.Tag, first: usize, args: []const Ins
         return zero;
     }
     if (many) if (try decl.foldRef(s, b.unit, args[1])) |c| if (c == .str) if (badScanCode(c.str)) |code| {
-        try s.fail(.E0813, file, src, "`{t}` does not support the conversion `%{c}`; §9.5.4.2's codes are %d %o %h %x %b %c %f %e %g %s %r %m", .{ tag, code });
+        try s.failRule(.{ .note = "§9.5.4.2's codes are %d %o %h %x %b %c %f %e %g %s %r %m" }, .E0813, file, src, "{t} does not support the conversion `%{c}`", .{ tag, code });
         return zero;
     };
     if (tag == .@"$fgets" or tag == .@"$ferror") if (args.len > first) if (slotType(b, args[first])) |t| if (t != .string) {

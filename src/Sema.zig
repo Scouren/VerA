@@ -250,12 +250,12 @@ pub const Analysis = struct {
     /// §8.5.3.6 the held variables only explicit D2A event statements
     /// assign, by flat name; gpa-owned (the names in the intern pool).
     d2a_held: []const InternPool.String = &.{},
-
-    /// One explicit D2A site for the mixed runner.
-    pub const D2aEvent = struct { path: InternPool.String, edge: enum(u2) { any, posedge, negedge } };
     /// What a VPI object model reads beside the device (`zcu.vpi` only):
     /// each instance's bindings and each user call's source.
     vpi: ?Vpi = null,
+
+    /// One explicit D2A site for the mixed runner.
+    pub const D2aEvent = struct { path: InternPool.String, edge: enum(u2) { any, posedge, negedge } };
 
     /// A source: a file and a Vir instruction in it.
     pub const Src = struct { file: Zcu.File.Index, src: Inst.Ref };

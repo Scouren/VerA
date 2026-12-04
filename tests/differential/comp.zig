@@ -163,6 +163,13 @@ const build_remark_ruling = "build remark:";
 /// old side prints is present in each of its points (`eachPointWarns`).
 const warns_each_point_ruling = "warns each point:";
 
+/// A comp.rulings clause whose two sides differ only where the old side is
+/// wrong about something the fixture's checks do not grade (its analog
+/// point grid, say). Its tiebreaker: the new side runs to the end (status
+/// 0) and passes as many checks as the old side ran, none failing
+/// (`checksPass`).
+const checks_pass_ruling = "checks pass:";
+
 /// What `one` judged of a fixture: its outcome on the run's own list, and
 /// on list `native` when this pass grades it (else `.pending`).
 const Judged = struct { main: Outcome, native: Outcome = .pending };
@@ -466,6 +473,8 @@ fn compared(arena: Allocator, s: *Shared, k: u32, f: Fixture, args: []const []co
             try remarkRuling(arena, s.io, f, old, new)
         else if (std.mem.startsWith(u8, clause, warns_each_point_ruling))
             (if (new.status != 0) "the new side does not run to the end" else eachPointWarns(old.stderr, new.stderr))
+        else if (std.mem.startsWith(u8, clause, checks_pass_ruling))
+            (if (new.status != 0) "the new side does not run to the end" else checksPass(old.stderr, new.stderr))
         else if (try tiebreak(arena, s.io, f, new)) null else "the new side misses the fixture's own verdict";
         if (miss == null) return .{ .ruled = clause };
         return .{ .differ = .{ .owner = v_run.name ++ ".rulings", .why = try std.fmt.allocPrint(arena, "the ruling ({s}) does not hold: {s}; {s}", .{ clause, miss.?, why }) } };
@@ -722,6 +731,26 @@ test "a warns-each-point ruling holds only when every point warns and every chec
     try std.testing.expect(eachPointWarns(old, "=== m ===\n--- point 0 ---\n" ++ w ++ "\nc got=0 want=7 ok=0\n") != null);
     try std.testing.expect(eachPointWarns(old, "=== m ===\n--- point 0 ---\n" ++ w ++ "X\nc ok=1\n") != null);
     try std.testing.expect(eachPointWarns(old, "=== m ===\n--- point 0 ---\n" ++ w ++ "\n") != null);
+}
+
+/// `checks_pass_ruling`'s check of the two stderr texts: `new` prints no
+/// failed check (`ok=0`) and as many passed ones (`ok=1`) as `old` prints
+/// checks (`ok=`), at least one. Null when it holds, else why not.
+fn checksPass(old: []const u8, new: []const u8) ?[]const u8 {
+    if (std.mem.find(u8, new, " ok=0") != null) return "a check of the fixture fails";
+    const want = std.mem.count(u8, old, " ok=");
+    if (want == 0) return "the old side runs no check";
+    if (std.mem.count(u8, new, " ok=1") != want) return "the new side runs another number of checks";
+    return null;
+}
+
+test "a checks-pass ruling holds only when the new side passes every check the old side ran" {
+    const old = "--- point 0 ---\na got=1 want=1 ok=1\n--- point 1 ---\nb got=2 want=2 ok=1\n";
+    try std.testing.expectEqual(@as(?[]const u8, null), checksPass(old, "a got=1 want=1 ok=1\nb got=2 want=2 ok=1\n--- point 0 ---\n"));
+    // Red on a failed check, a missing check, or nothing to grade.
+    try std.testing.expect(checksPass(old, "a got=1 want=1 ok=1\nb got=2 want=2 ok=1\nc got=3 want=2 ok=0\n") != null);
+    try std.testing.expect(checksPass(old, "a got=1 want=1 ok=1\n") != null);
+    try std.testing.expect(checksPass("--- point 0 ---\n", "--- point 0 ---\n") != null);
 }
 
 /// The `[E01xx]`/`[W01xx]` codes of `stderr`'s headlines, in order.

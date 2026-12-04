@@ -331,6 +331,40 @@ test "§7.3.5 an analog event in a digital event control: one monitor row, its e
     try std.testing.expectEqual(m.event, p.list(p.extraData(Program.List, waits))[0]);
 }
 
+test "§5.10.4 an analog `@(timer) -> ev` of a digitally waited event: one monitor row waking `ev` itself" {
+    // Oracle: VAMS §5.10.4 / §7.3.6.1 and the old lib/sim/digital
+    // `analogTriggers`: the trigger runs exactly when its analog event
+    // occurs, so that event, monitored, wakes `ev`'s waiters. An event no
+    // discrete process names (`quiet`) gets no row, so the analog grid of a
+    // design that never reads it does not move.
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const lowered = try lowerSource(arena_state.allocator(), prelude ++
+        \\module mx(p); inout p; electrical p;
+        \\  event ev, quiet;
+        \\  integer hits;
+        \\  initial hits = 0;
+        \\  always @(ev) hits = hits + 1;
+        \\  analog begin
+        \\    @(timer(1n, 2n)) -> ev;
+        \\    @(timer(0, 3n)) begin -> quiet; end
+        \\    I(p) <+ 0.0;
+        \\  end
+        \\endmodule
+        \\
+    , true);
+    const p = &lowered.program;
+    try std.testing.expectEqual(@as(usize, 1), p.monitors.len);
+    const m = p.monitors[0];
+    try std.testing.expectEqual(Program.A2d.Kind.timer, m.kind);
+    try std.testing.expectEqual(@as(usize, 2), p.list(m.args).len);
+    const insts = p.insts.items(.tag);
+    const waits = for (insts, 0..) |t, k| {
+        if (t == .wait_event) break p.insts.items(.data)[k].a;
+    } else return error.TestUnexpectedResult;
+    try std.testing.expectEqual(m.event, p.list(p.extraData(Program.List, waits))[0]);
+}
+
 test "VAMS §7.3.6.3 a hierarchical probe terminal lowers to its dotted name" {
     var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena_state.deinit();
@@ -805,6 +839,35 @@ test "§9.22.5 driver_update fires on every assignment of a port's reg, a change
     // still 2 (§9.22 ¶3, its driver is no ordinary one). t=60 `o <= #5 0`
     // is queued: 3, and landing at 65 is no second update: still 3.
     try std.testing.expectEqualStrings("1\n2\n2\n3\n", try transcript(a, &lowered.program));
+}
+
+test "§9.22.5 a driver_update waiter reads the driver's new state, not the one before the update (receiver_value_set_by_connectmodule.va)" {
+    // Oracle: VAMS §9.22.5 "an update is defined as the addition of a new
+    // pending value to the driver" and §9.22.3 `$driver_state` is "the
+    // current state of the driver": with no delay the new value is current
+    // when the waiter runs. o = 1 at 10 gives out = 0; o = 0 at 30, out = 1.
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const lowered = try lowerSource(a, prelude ++
+        \\connectmodule c2e(d, a);
+        \\  input d; output a; ddiscrete d; electrical a;
+        \\  reg out; assign d = out;
+        \\  initial out = 1'b1;
+        \\  always @(driver_update d) out = ($driver_state(d, 0) === 1'b1) ? 1'b0 : 1'b1;
+        \\  analog V(a) <+ 0.0;
+        \\endmodule
+        \\module drv(o); output o; ddiscrete o; reg o;
+        \\  initial begin #10 o = 1'b1; #20 o = 1'b0; end
+        \\endmodule
+        \\module ear(i); input i; ddiscrete i;
+        \\  initial begin #5 $display("%b", i); #15 $display("%b", i); #20 $display("%b", i); end
+        \\endmodule
+        \\module top; electrical n; drv dr(.o(n)); ear e(.i(n)); endmodule
+        \\connectrules r; connect c2e merged inout ddiscrete, inout electrical; endconnectrules
+        \\
+    , true);
+    try std.testing.expectEqualStrings("1\n0\n1\n", try transcript(a, &lowered.program));
 }
 
 test "§12.3.2/§12.3.3 the root's ports for a device host: list-of-ports order, direction, slot, type, range and kind; top_at at `module`" {

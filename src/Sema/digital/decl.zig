@@ -361,7 +361,8 @@ fn items(w: *Walk, f: u32, scope: u32, header: Vir.Body, body: Vir.Body, prefix:
         .specify => try specify.block(l, f, i),
         .defparam => try l.defparam_frames.put(l.a, .{ .instance = @backingInt(l.frames.items[f].instance), .inst = i }, f),
         .genvar, .param, .event, .port, .net => {},
-        .analog, .analog_initial => if (!l.options.mixed) return l.refuse("an analog block"),
+        .analog => if (l.options.mixed) try l.analogs.append(l.a, .{ .frame = f, .inst = i }) else return l.refuse("an analog block"),
+        .analog_initial => if (!l.options.mixed) return l.refuse("an analog block"),
         else => {}, // else: an expression of a range or a delay, read where it is used
     };
 }

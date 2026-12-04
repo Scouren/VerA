@@ -285,6 +285,9 @@ pub const Lower = struct {
     sink_use: enum { assign, gate, port } = .assign,
     /// VAMS §7.3.5 a mixed design's analog events (`Program.monitors`).
     monitors: std.ArrayList(Program.A2d) = .empty,
+    /// A mixed design's analog blocks, each in its instance's frame, for
+    /// the triggers they carry to the digital half (`domain.analogTriggers`).
+    analogs: std.ArrayList(struct { frame: u32, inst: Inst.Index }) = .empty,
     /// VAMS §7.8 each bridge's segment net, by its `Zcu.instances` row,
     /// and the bridge each bridged primitive terminal (its instruction in
     /// its instance's module) reads and drives instead of its net.

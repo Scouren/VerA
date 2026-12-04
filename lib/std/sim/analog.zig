@@ -114,16 +114,16 @@ pub fn requestAnalog(s: *State) Error!void {
 /// of whether the variable changes value or not".
 pub fn a2dWrite(s: *State, slot: u32, v: f64, assigned: bool) Error!void {
     assert(slot < s.p.slots.len);
-    const ty = s.p.slots[slot].ty;
+    const sl = s.p.slots.get(slot);
+    const ty = sl.ty;
     const a = s.scratch.allocator();
     const lit = if (ty.real) try logic.realLiteral(a, v) else blk: {
         const w = try logic.filled(a, 64, true, .zero);
         w.values()[0] = @bitCast(std.math.lossyCast(i64, v));
         break :blk try logic.normalize(a, w, ty.width, ty.signed);
     };
-    const word = s.p.slots[slot].word;
     const n = lit.values().len;
-    const same = std.mem.eql(u64, s.v[word..][0..n], lit.values()) and std.mem.eql(u64, s.x[word..][0..n], lit.unknowns());
+    const same = std.mem.eql(u64, s.v[sl.word..][0..n], lit.values()) and std.mem.eql(u64, s.x[sl.word..][0..n], lit.unknowns());
     try s.store(slot, lit);
     if (assigned and same) try s.trigger(slot);
 }
@@ -207,4 +207,27 @@ test "an explicit D2A on a posedge stops in region 1b, then 3b" {
     try s.store(clk, try logic.filled(a, 1, false, .zero));
     try std.testing.expectEqual(@as(u64, 0), s.analog.fired);
     try std.testing.expectEqual(.idle, try Interp.runUntil(&s, 0));
+}
+
+test "§7.3.6.4 an A2D write: a real as itself, an integer truncated toward zero" {
+    // Oracle: VAMS §7.3.6.4 / Table 7-1 in reverse, by hand: a real slot
+    // takes 2.5 bit for bit; a 32-bit signed integer slot takes -2.7 as -2
+    // and 7.9 as 7 (truncation, both planes known).
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var b: @import("Builder.zig") = .init(a);
+    const r = try b.slot(Program.Ty.real_ty, &.{0}, &.{0});
+    const n = try b.slot(.int(32, true), &.{0}, &.{0});
+    const p = b.finish();
+    var out: std.Io.Writer.Allocating = .init(a);
+    var s: State = try .init(a, &p, &out.writer);
+    try a2dWrite(&s, r, 2.5, false);
+    try std.testing.expectEqual(@as(u64, @bitCast(@as(f64, 2.5))), s.v[s.p.slots.items(.word)[r]]);
+    try a2dWrite(&s, n, -2.7, false);
+    const w = s.p.slots.items(.word)[n];
+    try std.testing.expectEqual(@as(u64, 0xffff_fffe), s.v[w] & 0xffff_ffff);
+    try std.testing.expectEqual(@as(u64, 0), s.x[w]);
+    try a2dWrite(&s, n, 7.9, true);
+    try std.testing.expectEqual(@as(u64, 7), s.v[w] & 0xffff_ffff);
 }

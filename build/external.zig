@@ -88,6 +88,8 @@ pub fn add(g: Graph, next: *Build.Step.Compile) void {
     // `--emit-rtlil` read back by Yosys itself: `proc` lowers the processes
     // and `check -assert` finds a wire with no driver or two of them.
     for (globFiles(b, "tests/rtlil", ".v")) |v| {
+        // tests/rtlil/lifted: limits only vera-next lifted (rest.md Q13); the old driver refuses them.
+        if (std.mem.startsWith(u8, v, "tests/rtlil/lifted/") and !std.mem.eql(u8, exe.name, "vera-next")) continue;
         const gen = b.addRunArtifact(exe);
         gen.addArg("--emit-rtlil");
         gen.addFileArg(b.path(v));

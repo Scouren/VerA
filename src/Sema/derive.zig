@@ -12,6 +12,7 @@
 //! - `pub fn expression(s: *Sema, unit: *Unit, row: Device.Param.Index, value: Vir.Body) Allocator.Error!void`
 //! - `pub fn array(s: *Sema, unit: *Unit, rows: []const Device.Param.Index, value: Vir.Body) Allocator.Error!void`
 //! - `pub fn child(s: *Sema, unit: *Unit) Allocator.Error!void`
+//! - `pub fn isPure(s: *Sema, insts: []const Air.Inst.Index, depth: u32) bool`
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -121,6 +122,41 @@ pub fn child(s: *Sema, unit: *Unit) Allocator.Error!void {
     try scope(s, unit, moduleParams(s, unit), pu, args, unit);
 }
 
+/// W11: whether every instruction in `insts` is one `genTree` (the
+/// standalone-expression renderer) can render: an `arg`, a `select`, a
+/// pure operator, a `block`/`cond_br`/`br` whose nested bodies are
+/// (recursively) pure, or a pure `$simparam` call. Reads `s.air`'s
+/// extra array directly (the builder stage: `op.zig`'s `isStatic`,
+/// `readsUnknown` read it the same way). Bounded like every expr.zig walk.
+pub fn isPure(s: *Sema, insts: []const Air.Inst.Index, depth: u32) bool {
+    if (depth > expr.depth_max) return false;
+    for (insts) |i| {
+        const idx = @backingInt(i);
+        const tag = s.air.instructions.items(.tag)[idx];
+        const data = s.air.instructions.items(.data)[idx];
+        switch (tag) {
+            .arg, .select, .br => {},
+            .call => if (!isPureCall(s, data)) return false,
+            .block => {
+                const body_len = s.air.extra.items[data.ty_pl.payload];
+                if (!isPure(s, bodyOf(s, data.ty_pl.payload + 1, body_len), depth + 1)) return false;
+            },
+            .cond_br => {
+                const lens = s.air.extra.items[data.pl_op.payload..][0..2];
+                const then_at = data.pl_op.payload + 2;
+                if (!isPure(s, bodyOf(s, then_at, lens[0]), depth + 1)) return false;
+                if (!isPure(s, bodyOf(s, then_at + lens[0], lens[1]), depth + 1)) return false;
+            },
+            .load, .assign, .path_prev, .path_acc, .opt_barrier, .dstop, .store, .fload, .iload, .anew => return false,
+            else => switch (Air.tag_info.getPtrConst(tag).class) {
+                .un_op, .bin_op => {},
+                else => return false,
+            },
+        }
+    }
+    return true;
+}
+
 // ---- private ----
 
 /// `value`'s slice from `start.*` up to and including `elem`'s own
@@ -192,41 +228,6 @@ fn reDerive(s: *Sema, instance: Zcu.Instance.Index, name: InternPool.String, row
     assert(writer.file == source.file);
     assert(writer.vir.instructions.items(.tag)[@backingInt(di)] == .defparam);
     try expression(s, writer, row, decl.payloadOf(writer.vir, Inst.Assign, di).rhs);
-}
-
-/// W11: whether every instruction in `insts` is one `genTree` (the
-/// standalone-expression renderer) can render: an `arg`, a `select`, a
-/// pure operator, a `block`/`cond_br`/`br` whose nested bodies are
-/// (recursively) pure, or a pure `$simparam` call. Reads `s.air`'s
-/// extra array directly (the builder stage: `op.zig`'s `isStatic`,
-/// `readsUnknown` read it the same way). Bounded like every expr.zig walk.
-fn isPure(s: *Sema, insts: []const Air.Inst.Index, depth: u32) bool {
-    if (depth > expr.depth_max) return false;
-    for (insts) |i| {
-        const idx = @backingInt(i);
-        const tag = s.air.instructions.items(.tag)[idx];
-        const data = s.air.instructions.items(.data)[idx];
-        switch (tag) {
-            .arg, .select, .br => {},
-            .call => if (!isPureCall(s, data)) return false,
-            .block => {
-                const body_len = s.air.extra.items[data.ty_pl.payload];
-                if (!isPure(s, bodyOf(s, data.ty_pl.payload + 1, body_len), depth + 1)) return false;
-            },
-            .cond_br => {
-                const lens = s.air.extra.items[data.pl_op.payload..][0..2];
-                const then_at = data.pl_op.payload + 2;
-                if (!isPure(s, bodyOf(s, then_at, lens[0]), depth + 1)) return false;
-                if (!isPure(s, bodyOf(s, then_at + lens[0], lens[1]), depth + 1)) return false;
-            },
-            .load, .assign, .path_prev, .path_acc, .opt_barrier, .dstop, .store, .fload, .iload, .anew => return false,
-            else => switch (Air.tag_info.getPtrConst(tag).class) {
-                .un_op, .bin_op => {},
-                else => return false,
-            },
-        }
-    }
-    return true;
 }
 
 /// `s.air.extra.items[at..][0..len]`'s `u32`s read back as `Inst.Index`.

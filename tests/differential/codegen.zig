@@ -1286,7 +1286,8 @@ const Decls = struct {
     /// where both declare a fact, past the listed ones, or null. A
     /// `deriv_reads` or `jac_pattern` whose new mask holds every bit of the
     /// old (`masks`, `dyn.zig`'s `cg_<dev>_masks`) passes by itself: the
-    /// new device then computes every lane the old one does. The other
+    /// new device then computes every lane the old one does; so does a
+    /// `sim_reads` or `limit_sim_reads` that sets every bit the old sets. The other
     /// direction is how an undeclared lane reads as a wrong number (D1).
     fn factsDiffer(d: *Decls, arena: Allocator, rel: []const u8, name_of: *const fn (u32) callconv(.c) ?[*:0]const u8, facts: [2][32]u64, masks: [2][]const u64) !?[]const u8 {
         var why: std.ArrayList(u8) = .empty;
@@ -1294,6 +1295,8 @@ const Decls = struct {
             if (a == 0 or b == 0 or a == b) continue;
             const name = std.mem.span(name_of(@intCast(i)) orelse unreachable); // unreachable: a nonzero fact has a name
             if (newCovers(name, masks)) continue;
+            // A `SimReads` set bit is always legal: the new reads hold the old.
+            if ((std.mem.eql(u8, name, "sim_reads") or std.mem.eql(u8, name, "limit_sim_reads")) and a & ~b == 0) continue;
             try d.judge(arena, &why, rel, name, "value");
         }
         return if (why.items.len == 0) null else why.items;

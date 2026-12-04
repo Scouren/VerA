@@ -130,12 +130,22 @@ fn Facts(comptime D: type) type {
             return n + 1;
         }
 
+        /// `sim_reads` and `limit_sim_reads` are their bits instead
+        /// (`simBits`): diff-codegen holds the new set to the old as a
+        /// superset, not equal.
         fn facts(out: *[facts_n]u64) callconv(.c) void {
             inline for (fact_names, out) |name, *o| {
-                o.* = if (@hasDecl(D, name)) hashOf(@field(D, name)) else 0;
+                const bits = comptime std.mem.eql(u8, name, "sim_reads") or std.mem.eql(u8, name, "limit_sim_reads");
+                o.* = if (!@hasDecl(D, name)) 0 else if (bits) simBits(@field(D, name)) else hashOf(@field(D, name));
             }
         }
     };
+}
+
+/// A `contract.SimReads` as bits (`t` 1, `dt` 2, `iteration` 4) under bit
+/// 63, so it is never 0 ("not declared").
+fn simBits(r: anytype) u64 {
+    return @as(u64, 1) << 63 | @as(u64, @intFromBool(r.t)) | @as(u64, @intFromBool(r.dt)) << 1 | @as(u64, @intFromBool(r.iteration)) << 2;
 }
 
 fn hashOf(value: anytype) u64 {

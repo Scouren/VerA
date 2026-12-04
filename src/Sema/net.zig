@@ -261,12 +261,13 @@ pub fn tolerances(s: *Sema) Allocator.Error!void {
         }
     }
     const nodes = s.device.nodes.slice();
-    for (nodes.items(.kind), nodes.items(.of), nodes.items(.abstol), nodes.items(.discipline), pot, flow) |kind, of, *tol, d, p, fl| switch (kind) {
+    for (nodes.items(.kind), nodes.items(.of), nodes.items(.abstol), nodes.items(.discipline), nodes.items(.flow_net), pot, flow) |kind, of, *tol, d, *fnet, p, fl| switch (kind) {
         .net => {
             // §3.6.2 a flow-only discipline's net is a signal-flow flow: its
             // unknown is the flow, so its tolerance is the flow nature's
             // (the old `abstolOf`'s `isFlowUnknown`).
             const halves = try disciplineNatures(s, d);
+            fnet.* = halves.flow and !halves.potential;
             tol.* = if (halves.flow and !halves.potential) (if (fl < std.math.inf(f64)) fl else 1e-12) else if (p < std.math.inf(f64)) p else 1e-6;
         },
         .branch_flow, .port_flow => {
@@ -561,8 +562,10 @@ pub fn vectorRange(s: *Sema, unit: *Unit, first: Inst.Index) Allocator.Error!?[2
         const bin = payloadOf(vir, Inst.Bin, insts[insts.len - 1]);
         var env = try decl.envOf(s, unit);
         defer env.deinit();
+        env.shaping = 1; // §3.4 the range lays the nets out: a shape
         const msb = ((try env.ref(bin.lhs)) orelse return found).asIntExact() orelse return found;
         const lsb = ((try env.ref(bin.rhs)) orelse return found).asIntExact() orelse return found;
+        if (s.zcu.instances.items(.parent)[@backingInt(unit.instance)] == .none) try @import("walk.zig").rootShapes(s, &env);
         if (found) |f| {
             if (f[0] == msb and f[1] == lsb) continue;
             // §6.5.2.2's own shape: a direction declaration's range against a

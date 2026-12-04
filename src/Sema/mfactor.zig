@@ -10,6 +10,7 @@
 //! - `pub fn mfactorRef(s: *Sema, b: *Block, unit: *const Sema.Unit) Allocator.Error!Ref`
 //! - `pub fn hierRef(s: *Sema, b: *Block, instance: Zcu.Instance.Index, k: Zcu.SystemParam) Allocator.Error!Ref`
 //! - `pub fn scaled(s: *Sema, b: *Block, v: Ref, m: Ref, div: bool) Allocator.Error!Ref`
+//! - `pub fn cardChecks(s: *Sema) Allocator.Error!void`
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -55,6 +56,44 @@ pub fn hierRef(s: *Sema, b: *Block, instance: Zcu.Instance.Index, k: Zcu.SystemP
 pub fn scaled(s: *Sema, b: *Block, v: Ref, m: Ref, div: bool) Allocator.Error!Ref {
     if (expr.constOf(s, m)) |c| if (c.asReal() == 1) return v;
     return expr.binOp(s, b, if (div) .fdiv else .fmul, v, m);
+}
+
+/// §9.18 `Device.card_checks`: each instance's own specified `$angle`,
+/// `$hflip`, `$mfactor` or `$vflip` that reads a parameter (`hier_srcs`,
+/// lowered as `ownRef` lowers it, into the prologue), then the root's
+/// alias of one but `$mfactor`: what a card can move outside Table 9-29's domain, which
+/// a constant value meets at compile time (E0890). A value `genTree`
+/// cannot render alone is left out, its diagnostics dropped. Run after
+/// every unit's parameters are declared.
+pub fn cardChecks(s: *Sema) Allocator.Error!void {
+    const ip = &s.zcu.intern_pool;
+    for (s.zcu.hier_srcs.items) |row| {
+        const kind = checkKind(row.kind) orelse continue;
+        // A primitive has no unit, and no row of its own to name.
+        const unit = for (s.units.items) |*u| {
+            if (u.instance == row.instance) break u;
+        } else continue;
+        const failed = s.zcu.failed.len;
+        var pb: Block = .{ .parent = null, .unit = &s.units.items[0] };
+        const v = try ownRef(s, &pb, row.instance, row.kind);
+        if (s.zcu.failed.len != failed or !@import("derive.zig").isPure(s, pb.insts.items, 0)) {
+            s.zcu.failed.shrinkRetainingCapacity(failed);
+            continue;
+        }
+        try s.prologue.appendSlice(s.arena, pb.insts.items);
+        const name = try std.fmt.allocPrint(s.arena, "{s}${t}", .{ unit.prefix, row.kind });
+        try s.device.card_checks.append(s.gpa, .{ .name = try ip.getString(s.gpa, name), .kind = kind, .value = v });
+    }
+    for (std.enums.values(Zcu.SystemParam)) |k| {
+        // The root's own `$mfactor` stays with the host (`mfactorRef`), and
+        // its alias with it: the old device checks none.
+        if (k == .mfactor) continue;
+        const kind = checkKind(k) orelse continue;
+        const row = s.sys_alias.get(k) orelse continue;
+        const r = @backingInt(row);
+        assert(r < s.param_args.items.len);
+        try s.device.card_checks.append(s.gpa, .{ .name = s.device.params.items(.name)[r], .kind = kind, .value = s.param_args.items[r].ref });
+    }
 }
 
 // ---- private ----
@@ -104,6 +143,18 @@ fn ownRef(s: *Sema, b: *Block, instance: Zcu.Instance.Index, k: Zcu.SystemParam)
         return expr.coerce(s, b, v, .real);
     };
     return .fromIntern(try decl.intern(s, .{ .real = k.initial() }));
+}
+
+/// `k` as a `card_checks` kind, or null for a position (any value is in
+/// its domain).
+fn checkKind(k: Zcu.SystemParam) ?Air.Device.CardCheck.Kind {
+    return switch (k) {
+        .angle => .angle,
+        .hflip => .hflip,
+        .mfactor => .mfactor,
+        .vflip => .vflip,
+        .xposition, .yposition => null,
+    };
 }
 
 /// The already-made `Unit` of instance `i`: every non-primitive ancestor

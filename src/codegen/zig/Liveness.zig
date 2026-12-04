@@ -29,6 +29,7 @@
 //! - `pub fn maskOf(l: Liveness, ref: Air.Inst.Ref) Mask`
 //! - `pub fn effect(air: Air, tag: Air.Inst.Tag, data: Air.Inst.Data) bool`
 //! - `pub fn randomSeedSlot(air: Air, data: Air.Inst.Data) ?Air.Inst.Index`
+//! - `pub fn simReads(l: Liveness, air: Air, ip: *const InternPool) contract.SimReads`
 //! - `pub fn isKnownSimparamName(name: []const u8) bool`
 //! - `pub const Operands = struct` (`collect`, `slice`)
 
@@ -39,6 +40,7 @@ const Air = @import("air");
 const InternPool = @import("intern_pool");
 const Inst = Air.Inst;
 const SysFn = @import("vams").SysFn;
+const contract = @import("contract");
 
 /// Which emitted body `Liveness` serves: each body renders a different
 /// subset of call arguments (`core` records operator controls, `say` runs
@@ -366,6 +368,47 @@ pub fn randomSeedSlot(air: Air, data: Inst.Data) ?Inst.Index {
     const slot = air.instructions.items(.data)[@backingInt(ld)].un_op.toIndex() orelse return null;
     assert(tags[@backingInt(slot)] == .alloc);
     return slot;
+}
+
+/// What the body `l` describes reads of `contract.SimState`, a superset:
+/// the `SimReads` fields each call that runs (an effect, or a value read)
+/// spells, by its callee (`calls.zig`, `ops.zig`, `ops/*.zig`). A call this
+/// table does not know, a user system function or a §9.17 kernel call,
+/// reads all three.
+pub fn simReads(l: Liveness, air: Air, ip: *const InternPool) contract.SimReads {
+    var r: contract.SimReads = .{ .t = false, .dt = false, .iteration = false };
+    const tags = air.instructions.items(.tag);
+    const datas = air.instructions.items(.data);
+    assert(l.used.len == tags.len);
+    for (tags, datas, l.used) |tag, data, used| {
+        if (tag != .call or !(used or effect(air, tag, data))) continue;
+        const x = air.extraData(Air.Call, data.ty_pl.payload);
+        if (x.data.callee > max_sysfn_tag) return .{};
+        const fn_tag: SysFn.Tag = @fromBackingInt(@intCast(x.data.callee));
+        switch (fn_tag) {
+            .@"$abstime", .@"$realtime" => r.t = true,
+            .@"op$static" => r.dt = true,
+            .@"$simparam" => {
+                const arg: Inst.Ref = @fromBackingInt(air.extra[x.end]);
+                const name = if (x.data.args_len == 0) "" else if (arg.toInterned()) |c| switch (ip.indexToKey(c)) {
+                    .str => |t| ip.stringToSlice(t),
+                    else => "", // else: no name, so no field it names
+                } else "";
+                r.iteration = r.iteration or std.mem.eql(u8, name, "iteration");
+                r.dt = r.dt or std.mem.eql(u8, name, "dt");
+            },
+            else => switch (SysFn.get(fn_tag).family) {
+                // §4.5/§5.10.3 their state moves with the time and the step.
+                .analog_op, .event => {
+                    r.t = true;
+                    r.dt = true;
+                },
+                .kernel => return .{},
+                .math, .query, .convert, .display, .simctl, .file_out, .file_func, .string, .random => {},
+            },
+        }
+    }
+    return r;
 }
 
 // ---- private ----

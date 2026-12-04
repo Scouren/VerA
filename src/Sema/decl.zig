@@ -125,13 +125,11 @@ pub fn run(s: *Sema) Allocator.Error![]const Air.Inst.Index {
     var main: Block = .{ .parent = null, .unit = &s.units.items[0] };
     // (D2-I) §5.4.2.2 a parent reads a child's flow after its contribution,
     // and an inserted connect module's upper connection can be the top's own
-    // net (§7.8.2's merged node): every placed instance lowers in source
-    // order (unchanged: `units`'s depth-first preorder), then every inserted
-    // connect instance (`instances.src == .none`) in insertion order (the
-    // same table order, restricted to them, already groups a parent's
-    // bridges together), then the top lowers last.
-    for (s.units.items[1..]) |*u| if (zcu.instances.items(.src)[@backingInt(u.instance)] != .none) try lowerUnit(s, &main, u, 0);
-    for (s.units.items) |*u| if (!u.lowered and u.instance != s.units.items[0].instance) try lowerUnit(s, &main, u, 0);
+    // net (§7.8.2's merged node): every instance under the top lowers in
+    // `units`'s depth-first preorder (an inserted connect instance after its
+    // siblings' subtrees, `connect.preorder`), then the top lowers last. The
+    // old flattener's order: a node's contributions sum in it, bit for bit.
+    for (s.units.items[1..]) |*u| try lowerUnit(s, &main, u, 0);
     try lowerUnit(s, &main, &s.units.items[0], 0);
     try @import("timer.zig").finish(s, &main);
     try syscall.finishDisplays(s, &main);

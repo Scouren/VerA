@@ -580,6 +580,17 @@ fn genTables(dg: *DeclGen, w: *std.Io.Writer, p: stamps.Plan) Error!void {
     for (d.charge_sites.items(.slot)) |slot| for (all, dg.live.mask(@backingInt(slot)).words) |*x, y| {
         x.* |= y;
     };
+    // `contract.derivReads`: outside the mask a row is affine in the column
+    // (`jac_const`'s slope). An unknown read only through a comparison (§5.6.5
+    // a switch's condition, §5.10.3 an event's) moves a row with a zero
+    // partial, so every probe `core` reads keeps its lane, as OLD's
+    // `plan/jac.zig` keeps every `x[u]` it spells.
+    for (dg.air.instructions.items(.tag), dg.air.instructions.items(.data), dg.live.used) |tag, data, used| {
+        if (tag != .probe or !used) continue;
+        const u = data.ty_index.index;
+        assert(u < dg.nU());
+        all[u / 64] |= @as(u64, 1) << @intCast(u % 64);
+    }
     // `contract.MaskOf(n_u)`: `u64` up to 64 unknowns, `u<n_u>` past them.
     const ty = @max(64, dg.nU());
     try dg.print(w, "\n/// The unknowns whose derivative lane the device reads.\npub const deriv_reads: u{d} = 0x{f};\n/// The lanes a §4.5.14 `ddx` reads.\npub const ddx_reads: u{d} = 0x{f};\n", .{ ty, Liveness.Mask{ .words = all }, ty, Liveness.Mask{ .words = dg.ddx_reads } });

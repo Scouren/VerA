@@ -548,7 +548,6 @@ verilog-a/ch05_analog_behavior/source_both_potential_and_flow_rejected.va rw-low
 verilog-a/ch05_analog_behavior/spice_cross_latch_device.va rw-zero (air passes) location: exit status old 0, new 1
 verilog-a/ch05_analog_behavior/static_switch_elision.va rw-lower (analog lowering): stderr: line 70: old ``, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 2 — I(p,oi) — compiles with @setFloatMode(.strict)`
 verilog-a/ch05_analog_behavior/static_switch_port_probe.va rw-lower (analog lowering): stderr: line 46: old ``, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 1 — I(p,ai) — compiles with @setFloatMode(.strict)`
-verilog-a/ch05_analog_behavior/switch_branch_solved.va rw-lower (analog lowering): exit status old 0, new 1
 verilog-a/ch05_analog_behavior/timer_changed_effectful_file_function_input_rejected.va rw-lower (analog lowering): exit status old 1, new 0
 verilog-a/ch05_analog_behavior/timer_changed_effectful_input_rejected.va rw-lower (analog lowering): exit status old 1, new 0
 verilog-a/ch05_analog_behavior/timer_changed_effectful_known_input_rejected.va rw-lower (analog lowering): exit status old 1, new 0

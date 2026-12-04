@@ -1,0 +1,13 @@
+# diff-format rulings (tests/differential/settle.zig): a generated module
+# where the new side's text is ruled right and the old side's literal-format
+# path wrong. `<path> | <clause> | new | <expected> | <why>`; the expected
+# result is the tiebreaker's (format.zig `run_time_text`).
+format6 | 9.4.3 | new | the old run-time format's text | %08c/%08s: the '0' flag pads a character or string conversion with spaces, as the old side's own run-time formats do; only its literal path (Zig's {c:0>8}) zero-fills, and §9.4.3 and C leave the flag undefined there
+format7 | 9.4.3 | new | the old run-time format's text | as format6
+format8 | 9.4.3 | new | the old run-time format's text | as format6
+format15 | 9.4.3 | new | the old run-time format's text | as format6
+format16 | 9.4.3 | new | the old run-time format's text | as format6
+format17 | 9.4.3 | new | the old run-time format's text | as format6
+format24 | 9.4.3 | new | the old run-time format's text | as format6
+format25 | 9.4.3 | new | the old run-time format's text | as format6
+format26 | 9.4.3 | new | the old run-time format's text | as format6

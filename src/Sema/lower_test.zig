@@ -131,6 +131,12 @@ fn lower(comptime body: []const u8) !Out {
 /// `lower` under the directive events `directives` (offsets into the
 /// prelude and `body`).
 fn lowerWith(comptime body: []const u8, directives: vams.Preprocessor.events.Directives) !Out {
+    return lowerShipped(body, directives, 0);
+}
+
+/// `lowerWith`, the first `builtins` modules of `body` shipped ones (Table
+/// E.1 primitives, `Zcu.isBuiltin`).
+fn lowerShipped(comptime body: []const u8, directives: vams.Preprocessor.events.Directives, builtins: u32) !Out {
     const gpa = std.testing.allocator;
     const src: [:0]const u8 = prelude ++ body;
     var out: Out = .{ .arena = .init(gpa), .tables = "", .codes = &.{}, .analysis = null, .zcu = undefined, .vir = undefined };
@@ -143,7 +149,7 @@ fn lowerWith(comptime body: []const u8, directives: vams.Preprocessor.events.Dir
     out.vir.* = try vams.AstGen.generate(gpa, &ast, .{ .directives = directives });
     out.zcu = try gpa.create(Zcu);
     out.zcu.* = try .init(gpa);
-    _ = try out.zcu.addFile("test.va", out.vir.*, 0);
+    _ = try out.zcu.addFile("test.va", out.vir.*, builtins);
     try Sema.elaborate(out.zcu, .{ .roots = .first });
     out.analysis = try Sema.analyze(out.zcu);
     out.codes = try arena.dupe(Diag.Code, out.zcu.failed.items(.code));
@@ -2056,4 +2062,24 @@ test "C14: §6.5.4 a hierarchical name reaches an implicit net and its nature's 
     );
     defer o.deinit();
     try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+}
+
+test "C13b: §5.4.3/§6.7.1 `I(<r.p>)` on a Table E.1 primitive is its own share of the flow at the port" {
+    // Oracle: KCL at the port (the old `instancePortFlow`): r1 and r2 both
+    // write the (a, b) row; `<r1.p>` is r1's 1 A, `<r2.n>` minus r2's 2 A.
+    var o = try lowerShipped(
+        \\module resistor(p, n); inout p, n; electrical p, n; parameter real r = 1.0;
+        \\  analog I(p, n) <+ V(p, n) / r;
+        \\endmodule
+        \\module top(a, b); inout a, b; electrical a, b;
+        \\  resistor #(.r(1.0)) r1(a, b);
+        \\  resistor #(.r(0.5)) r2(a, b);
+        \\  real one, two;
+        \\  analog begin one = I(<r1.p>); two = I(<r2.n>); I(a) <+ one + 10 * two; end
+        \\endmodule
+    , .{}, 1);
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    try std.testing.expectEqual(@as(f64, 3.0), try o.value(0, 0, &.{ 1, 0 }));
+    try std.testing.expectEqual(@as(f64, -19.0), try o.value(1, 0, &.{ 1, 0 }));
 }

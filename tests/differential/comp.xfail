@@ -4,13 +4,11 @@ spice/primitive_iexp.va rw-zero (air passes) location: stderr: line 22: old `70 
 spice/primitive_ipulse.va rw-zero (air passes) location: stderr: line 32: old `    |          ^ a computed expression is not provably finite`, new `    |          ^`
 spice/primitive_ipwl.va rw-zero (air passes) location: stderr: line 21: old `    |          ^ a computed expression is not provably finite`, new `    |          ^`
 spice/primitive_isine.va rw-zero (air passes) location: stderr: line 23: old `    |          ^ a computed expression is not provably finite`, new `    |          ^`
-spice/primitive_segment_discipline.va rw-lower (analog lowering): exit status old 0, new 1
 spice/primitive_source_scale_factor.va rw-zero (air passes) location: stderr: line 39: old `    |          ^ a computed expression is not provably finite`, new `    |          ^`
 spice/primitive_vexp.va rw-zero (air passes) location: stderr: line 40: old `211 |          V(p, n) <+ $simparam("sourceScaleFactor") * (dc);`, new `204 |    parameter real td0 = 0.0;`
 spice/primitive_vpulse.va rw-zero (air passes) location: stderr: line 68: old `    |          ^ a computed expression is not provably finite`, new `    |          ^`
 spice/primitive_vpwl.va rw-zero (air passes) location: stderr: line 39: old `    |          ^ a computed expression is not provably finite`, new `    |          ^`
 spice/primitive_vsine.va rw-zero (air passes) location: stderr: line 41: old `    |          ^ a computed expression is not provably finite`, new `    |          ^`
-spice/spice_passive_primitives.va rw-lower (analog lowering): exit status old 0, new 1
 spice/spice_source_primitives.va rw-zero (air passes) location: stderr: line 32: old `    |          ^ a computed expression is not provably finite`, new `    |          ^`
 spice/subckt_source_card_drives_the_node.va rw-zero (air passes) location: stderr: line 35: old `    |          ^ a computed expression is not provably finite`, new `    |          ^`
 spice/vsine_dc_is_the_operating_point_value.va rw-zero (air passes) location: stderr: line 36: old `    |          ^ a computed expression is not provably finite`, new `    |          ^`

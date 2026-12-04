@@ -19,6 +19,7 @@ const vams = @import("vams");
 const InternPool = @import("intern_pool");
 const Air = @import("air");
 const Sema = @import("../Sema.zig");
+const Zcu = @import("../Zcu.zig");
 const decl = @import("decl.zig");
 const expr = @import("expr.zig");
 const hier = @import("hier.zig");
@@ -42,6 +43,9 @@ pub const Target = struct {
     hi: Node.Index,
     lo: Node.Index,
     neg: bool,
+    /// §6.7.1 `u.branch(x, y)`: the instance whose unnamed branch it is
+    /// (null: the reader's own).
+    owner: ?*Sema.Unit = null,
 };
 
 /// §5.6 `lhs <+ rhs`.
@@ -89,6 +93,18 @@ pub fn contribute(s: *Sema, b: *Block, x: Inst.Bin, src: Inst.Ref) Allocator.Err
     if (indirect.on(s, t.hi, t.lo)) return s.failRule(.{ .note = "a branch is defined either by accumulated `<+` or by one indirect assignment, never both" }, .E0409, file, src, "`{s}({s},{s})`", .{ name, access.nodeName(s, t.hi), access.nodeName(s, t.lo) });
     // W0650's headline points at the access call that opened the row
     // (the old `mainTok(lhs)`): `x.lhs` is `I(p,n)`/`V(p,n)`'s own call.
+    // A terminal through a hierarchical name: §5.6.8.1's new branch in the
+    // writing module.
+    const hier_name = t.owner != null or for (ac.args) |a| {
+        if (a.toIndex()) |ai| if (vir.instructions.items(.tag)[@backingInt(ai)] == .field) break true;
+    } else false;
+    if (t.access == .potential and t.branch == .unnamed and t.owner == null)
+        if (try @import("source_check.zig").add(s, b, t, hier_name, x.lhs)) return;
+    // §5.6.5/§6.7.1 "the branch into a switch branch": the other access on
+    // another instance's branch, through a hierarchical name.
+    if (hier_name and t.branch != .unnamed) if (s.contrib_rows.get(.{ .access = if (t.access == .potential) .flow else .potential, .branch = t.branch, .hi = t.hi, .lo = t.lo })) |opp|
+        if (s.device.contributions.items(.instance)[@backingInt(opp)] != decl.rowInstance(b.unit.instance))
+            return s.fail(.E0439, file, x.lhs, "", .{});
     const row = try rowOf(s, b, t, x.lhs);
     try discardOpposite(s, b, t);
     // §6.3.6 every flow contribution is already scaled by $mfactor, and
@@ -128,6 +144,7 @@ pub fn contribute(s: *Sema, b: *Block, x: Inst.Bin, src: Inst.Ref) Allocator.Err
         const old = try s.addInst(b, .{ .tag = .load, .data = .{ .un_op = .fromIndex(slot) } });
         const sum = try expr.binOp(s, b, .fadd, old, v);
         _ = try s.addInst(b, .{ .tag = .assign, .data = .{ .bin_op = .{ .lhs = .fromIndex(slot), .rhs = sum } } });
+        if (comptime std.mem.eql(u8, half, "resist")) if (t.access == .flow and t.branch == .unnamed) try unitShare(s, b, row, (t.owner orelse b.unit).instance, old, v);
         if (share) |sh| try @import("vpi.zig").accumulate(s, b, @field(sh, half), v);
     };
     for (split.sites.items) |site| {
@@ -158,7 +175,7 @@ pub fn rowOf(s: *Sema, b: *const Block, t: Target, src: Inst.Ref) Allocator.Erro
         .resist = resist,
         .react = react,
         .wrote = wrote,
-        .instance = decl.rowInstance(b.unit.instance),
+        .instance = decl.rowInstance((t.owner orelse b.unit).instance),
         .flow = .none,
     });
     gop.value_ptr.* = row;
@@ -167,6 +184,26 @@ pub fn rowOf(s: *Sema, b: *const Block, t: Target, src: Inst.Ref) Allocator.Erro
 }
 
 // ---- private ----
+
+/// §5.4.1/§6.7.1 an instance's own share of an unnamed-branch flow row
+/// several instances write (one row per node pair; the node equations
+/// see the sum): `I(u.branch(x, y))` reads `u`'s share alone. Kept once
+/// a second instance writes the row; the first writer's share is then
+/// seeded with all the row held, which was its.
+/// `before` is the row's sum ahead of this `<+` of `v`.
+fn unitShare(s: *Sema, b: *Block, row: Device.Contribution.Index, instance: Zcu.Instance.Index, before: Ref, v: Ref) Allocator.Error!void {
+    const first: Zcu.Instance.Index = @fromBackingInt(@backingInt(s.device.contributions.items(.instance)[@backingInt(row)]));
+    if (!s.unit_sums.contains(.{ .row = row, .instance = first })) {
+        if (first == instance) return; // the row is still its one writer's
+        const own = try decl.addAlloc(s, .real);
+        try s.unit_sums.put(s.arena, .{ .row = row, .instance = first }, own);
+        _ = try s.addInst(b, .{ .tag = .assign, .data = .{ .bin_op = .{ .lhs = .fromIndex(own), .rhs = before } } });
+    }
+    const gop = try s.unit_sums.getOrPut(s.arena, .{ .row = row, .instance = instance });
+    if (!gop.found_existing) gop.value_ptr.* = try decl.addAlloc(s, .real);
+    const old = try s.addInst(b, .{ .tag = .load, .data = .{ .un_op = .fromIndex(gop.value_ptr.*) } });
+    _ = try s.addInst(b, .{ .tag = .assign, .data = .{ .bin_op = .{ .lhs = .fromIndex(gop.value_ptr.*), .rhs = try expr.binOp(s, b, .fadd, old, v) } } });
+}
 
 /// §4.5.12 "a Z-filter with zero (0) transition time shall not be directly
 /// assigned to a branch" (E0518; the contribution is still lowered).

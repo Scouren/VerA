@@ -567,6 +567,43 @@ fn ternary(s: *Sema, b: *Block, t: Inst.Triple) Allocator.Error!Value {
 }
 
 /// A `call` whose callee is a name: an access function (`V(p)`), or a
+/// §6.7 a child's analog function by hierarchical name (`u.half(x)`): the
+/// arguments lowered in the caller, the body inlined in the child's scope.
+fn hierCall(s: *Sema, b: *Block, callee: Inst.Index, args: []const Inst.Ref, src: Inst.Ref) Allocator.Error!Value {
+    const vir = b.unit.vir;
+    const fl = decl.payloadOf(vir, Inst.Field, callee);
+    const path = try @import("hier.zig").pathText(s, b.unit, fl.operand);
+    const prefix = try std.fmt.allocPrint(s.arena, "{s}{s}.", .{ b.unit.prefix, path });
+    const fname = vir.string(fl.name);
+    // ponytail: a child of the reader only, not §6.7's upward walk; widen
+    // when a fixture calls a function of an ancestor's child.
+    const cu = for (s.units.items) |*u| {
+        if (std.mem.eql(u8, u.prefix, prefix)) break u;
+    } else {
+        try s.fail(.E0901, b.unit.file, src, "`{s}.{s}` names nothing in the elaborated design", .{ path, fname });
+        return poison;
+    };
+    const cvir = cu.vir;
+    const f = for (cvir.body(cu.module.body)) |i| {
+        if (cvir.instructions.items(.tag)[@backingInt(i)] == .function and std.mem.eql(u8, cvir.string(decl.payloadOf(cvir, Inst.Function, i).name), fname)) break decl.canonical(cvir, i);
+    } else {
+        try s.fail(.E0901, b.unit.file, src, "`{s}.{s}` names no function in the elaborated design", .{ path, fname });
+        return poison;
+    };
+    for (cvir.body(decl.payloadOf(cvir, Inst.Function, f).formals)) |formal| if (decl.payloadOf(cvir, Inst.Io, formal).flags.dir != .input) {
+        try s.fail(.E0316, b.unit.file, src, "a hierarchical call cannot write its arguments: `{s}.{s}`", .{ path, fname });
+        return poison;
+    };
+    const pre = try s.arena.alloc(Value, args.len);
+    for (args, pre) |a, *v| v.* = try lower(s, b, a);
+    var cb = b.child();
+    cb.unit = cu;
+    cb.path = "";
+    const v = try @import("func.zig").call(s, &cb, f, pre, &.{}, src);
+    try b.insts.appendSlice(s.arena, cb.insts.items);
+    return v;
+}
+
 /// user function.
 fn callExpr(s: *Sema, b: *Block, c: Inst.Call, src: Inst.Ref) Allocator.Error!Value {
     const vir = b.unit.vir;
@@ -606,6 +643,7 @@ fn callExpr(s: *Sema, b: *Block, c: Inst.Call, src: Inst.Ref) Allocator.Error!Va
             }
             return @import("func.zig").call(s, b, f, &.{}, vir.list(Inst.Ref, c.args), src);
         },
+        .field => return hierCall(s, b, callee, vir.list(Inst.Ref, c.args), src),
         else => return refuse(s, b, src, "a call"),
     }
 }

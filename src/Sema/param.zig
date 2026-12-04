@@ -96,6 +96,17 @@ pub fn declare(s: *Sema, unit: *Unit) Allocator.Error!void {
             // §3.4 a default sees only parameters: a variable is no name there.
             if (what.variable) try s.fail(.E0314, unit.file, what.at, "`{s}`", .{what.name});
         }
+        // §6.7/§3.4 a default is a constant expression: no hierarchical name.
+        // The last `field` of the body is the outermost of its path.
+        var last_field: ?Inst.Index = null;
+        for (vir.body(p.value)) |e| if (vir.instructions.items(.tag)[@backingInt(e)] == .field) {
+            last_field = e;
+        };
+        if (last_field) |e| {
+            var pb: Sema.Block = .{ .parent = null, .unit = unit };
+            try s.fail(.E0924, unit.file, e.toRef(), "`{s}` in the default of `{s}`", .{ try @import("hier.zig").pathText(s, unit, e.toRef()), vir.string(p.name) });
+            _ = try @import("hier.zig").resolve(s, &pb, e.toRef(), e.toRef());
+        }
         if (check.forwardRead(vir, p.value, decl.canonical(vir, i))) |later| try s.fail(.E0314, unit.file, later.at, "`{s}`", .{later.name});
         if (unit.prefix.len == 0) try derived.append(s.arena, .{ row, p.value });
     };

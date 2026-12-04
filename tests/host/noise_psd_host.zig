@@ -3,7 +3,10 @@
 //! in a contribution is `c`, exactly, whatever deterministic addend shares
 //! the sum (`(V/r + c) - V/r` is not `c` at V/r = 2e-3); a PSD argument is
 //! its expression's value with every noise call at 0 (`y = V(p, n)/r`).
-//! device tests/host/noise_psd.va
+//! Device: tests/host/noise_psd.va, the new backend's only (build/rewrite.zig
+//! `codegenHosts`). Not a `//! device` line: the old driver's device loses
+//! a factor reached through a variable (it gives `a` coeff 1), and is
+//! frozen.
 
 const std = @import("std");
 const contract = @import("contract");

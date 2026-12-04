@@ -203,6 +203,9 @@ pub const Param = struct {
     /// instructions in the body's prologue), for a host that moves a row
     /// it depends on; `.none` when the default reads no parameter.
     derive: Air.Inst.Ref,
+    /// §3.2/§3.4.1 a host-written value keeps its low 32 bits: a declared
+    /// `integer` (an untyped one keeps all 64, VD-089).
+    int32: bool = false,
 
     /// A `params` row: the `arg` index the body reads it by.
     pub const Index = enum(u32) { _ };

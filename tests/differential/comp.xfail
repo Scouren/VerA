@@ -334,7 +334,6 @@ verilog-ams/ch09_system_tasks/alias_to_vector_element_resolves.va rw-lower (anal
 verilog-ams/ch09_system_tasks/alias_to_whole_vector_returns_zero.va rw-lower (analog lowering): exit status old 0, new 1
 verilog-ams/ch09_system_tasks/analog_node_alias.va rw-lower (analog lowering): exit status old 0, new 1
 verilog-ams/ch09_system_tasks/analog_port_alias.va rw-lower (analog lowering): exit status old 0, new 1
-verilog-ams/ch09_system_tasks/clog2_inferred_parameter_width.va rw-lower (analog lowering): stderr: line 7: old `a card value is an unsized integer got=          8 want=          8 ok=1`, new `a card value is an unsized integer got=          4 want=          8 ok=0`
 verilog-ams/ch09_system_tasks/clog2_reg_analog_conversion.va rw-lower (analog lowering): exit status old 0, new 1
 verilog-ams/ch09_system_tasks/file_descriptor_shared_across_contexts.va rw-lower (analog lowering): stderr: line 5: old `the analog context writes through the descriptor the digital context opened got=          2 want=          2 ok=1`, new `the analog context writes through the descriptor the digital context opened got=          0 want=          2 ok=0`
 verilog-ams/ch09_system_tasks/node_alias_bit_select_rejected.va rw-lower (analog lowering): stderr: line 1: old `error[E0812]: invalid use of a node alias system function: a vector analog_net_reference must be the whole vector, not a bit select or part select`, new `error[E0512]: unknown function: a bit or part select of a scalar is not lowered by Sema yet`

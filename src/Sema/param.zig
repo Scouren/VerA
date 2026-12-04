@@ -285,6 +285,7 @@ pub fn addRow(s: *Sema, unit: *Unit, name: []const u8, p: Inst.Param, declared: 
         .ranges_len = @intCast(s.device.ranges.items.len - ranges_start),
         .instance = decl.rowInstance(unit.instance),
         .derive = .none,
+        .int32 = p.flags.storage == .integer,
     });
     const vty: Sema.Ty = switch (ty) {
         .real => .real,

@@ -522,6 +522,7 @@ pub fn addRow(s: *Sema, unit: *Unit, src: Inst.Index, name: []const u8, ty: Air.
         .ranges_len = 0,
         .instance = decl.rowInstance(unit.instance),
         .derive = .none,
+        .int32 = ty == .integer,
     });
     const vty: Sema.Ty = if (ty == .real) .real else .integer;
     const arg = try s.air.addInst(s.gpa, .{ .tag = .arg, .data = .{ .ty_index = .{ .ty = decl.typeIndex(vty), .index = @backingInt(row) } } });

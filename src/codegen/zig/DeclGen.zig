@@ -700,8 +700,8 @@ fn genDerive(dg: *DeclGen, w: *std.Io.Writer) Error!void {
     const d = dg.device;
     const card_knots = noise.hasCardKnots(dg);
     var any = card_knots or d.aliases.len != 0;
-    for (d.params.items(.local), d.params.items(.default), d.params.items(.derive)) |loc, def, der|
-        any = any or der != .none or needsTrunc32(dg, loc, def);
+    for (d.params.items(.local), d.params.items(.default), d.params.items(.derive), d.params.items(.int32)) |loc, def, der, i32_row|
+        any = any or der != .none or needsTrunc32(dg, loc, def, i32_row);
     if (!any) return;
     var body: std.Io.Writer.Allocating = .init(dg.arena);
     var f: Function = .{ .dg = dg, .w = &body.writer };
@@ -711,8 +711,8 @@ fn genDerive(dg: *DeclGen, w: *std.Io.Writer) Error!void {
         const orig = Ident{ .name = dg.paramName(@backingInt(p)) };
         try dg.print(&body.writer, "\n    if (model.given__.isSet({d})) {{\n        model.{f} = model.{f};\n        model.given__.set({d});\n    }}", .{ dg.alias_bit + k, orig, Ident{ .name = dg.ip.stringToSlice(n) }, dg.given_bit[@backingInt(p)] });
     }
-    for (d.params.items(.name), d.params.items(.local), d.params.items(.default)) |n, loc, def| {
-        if (!needsTrunc32(dg, loc, def)) continue;
+    for (d.params.items(.name), d.params.items(.local), d.params.items(.default), d.params.items(.int32)) |n, loc, def, i32_row| {
+        if (!needsTrunc32(dg, loc, def, i32_row)) continue;
         const name = Ident{ .name = dg.ip.stringToSlice(n) };
         try dg.print(&body.writer, "\n    model.{f} = @as(i32, @truncate(model.{f}));", .{ name, name });
     }
@@ -733,10 +733,11 @@ fn genDerive(dg: *DeclGen, w: *std.Io.Writer) Error!void {
 }
 
 /// Whether a card row needs §3.4.1 32-bit truncation in `derive`: a
-/// `localparam` is never host-written, and a wide (64-bit) constant keeps all
-/// its bits (§3.4.1, §9.4.3).
-fn needsTrunc32(dg: *const DeclGen, local: bool, def: InternPool.Index) bool {
-    if (local) return false;
+/// `localparam` is never host-written, a wide (64-bit) constant keeps all
+/// its bits (§3.4.1, §9.4.3), and so does an untyped parameter's card value
+/// (`int32`: VD-089, `clog2_inferred_parameter_width.va`'s 2^33).
+fn needsTrunc32(dg: *const DeclGen, local: bool, def: InternPool.Index, int32: bool) bool {
+    if (local or !int32) return false;
     return switch (dg.ip.indexToKey(def)) {
         .int => |i| i.storage == .small and std.math.cast(i32, i.storage.small) != null,
         else => false,

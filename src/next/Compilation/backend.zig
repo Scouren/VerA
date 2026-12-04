@@ -42,6 +42,8 @@ const Job = Compilation.Job;
 /// include directory. Checks `--param` and `--expect-module` against it.
 pub fn semaAnalog(comp: *Compilation) !bool {
     const zcu = &comp.zcu;
+    zcu.vpi = comp.config.vpi;
+    zcu.int_systfs = comp.config.int_systfs;
     var asked: u32 = 0;
     const a = while (asked <= frontend.requests_max) : (asked += 1) {
         if (try sema.Sema.analyze(zcu)) |a| break a;
@@ -91,7 +93,7 @@ pub fn analogBackend(comp: *Compilation) !?Job {
     return switch (comp.config.target) {
         .lint => null,
         .zig, .check, .so, .osdi => .{ .codegen = .zig },
-        .exe, .run => .{ .codegen = .exe },
+        .exe, .run, .vpi_lib => .{ .codegen = .exe },
         .verilog => .{ .codegen = .verilog },
         .elab, .rtlil => unreachable, // `main` refuses these for a `.va`.
     };
@@ -109,6 +111,8 @@ pub fn codegen(comp: *Compilation, b: Compilation.Backend) !?Job {
         .digital_lowering => unreachable, // A stage, not a backend: `semaDigital` names it.
     }
     const an = &comp.analysis.?;
+    // VAMS §8 under a VPI host: refused by name (research/plan/vpi.md Q5).
+    if (c.target == .vpi_lib and an.mixed) return notBuilt(comp, b, "a mixed-signal design under a VPI host");
     // §8: the mixed runner needs the digital half Sema lowers beside it.
     if (b == .exe and an.mixed and an.digital == null) return notBuilt(comp, b, "the mixed-signal testbench (VAMS §8, a design with a digital half)");
     // An OSDI 0.4 library has no slot for a step-rejection request.
@@ -122,7 +126,7 @@ pub fn codegen(comp: *Compilation, b: Compilation.Backend) !?Job {
         .ip = &comp.zcu.intern_pool,
         .device = &an.device,
         .verdict = &comp.float.?.verdict,
-    }, .{ .strict = c.strict_units, .display = displayMode(comp), .jac_f32 = c.jac_f32, .jac_f32_host = c.jac_f32_host, .facts = &facts });
+    }, .{ .strict = c.strict_units, .display = displayMode(comp), .jac_f32 = c.jac_f32, .jac_f32_host = c.jac_f32_host, .facts = &facts, .vpi_contribs = c.target == .vpi_lib });
     switch (r) {
         .fail => |why| {
             defer r.deinit(comp.gpa);
@@ -142,7 +146,7 @@ pub fn codegen(comp: *Compilation, b: Compilation.Backend) !?Job {
         try comp.wip.add(.codegen, .W1098, .none, "two noise rows share one generator (§4.6.4.6), and OSDI 0.4 has no slot for their correlation: this library's noise analysis treats them as independent sources", .{});
         if (comp.wip.failed()) return null;
     }
-    if (b == .exe) return testbench(comp);
+    if (b == .exe) return if (c.target == .vpi_lib) vpiLib(comp) else testbench(comp);
     if (c.check or c.target == .check) return .{ .link = .check };
     if (c.target == .so or c.target == .osdi) return .{ .link = .so };
     try writeText(comp);
@@ -253,7 +257,7 @@ pub fn semaDigital(comp: *Compilation) !?Job {
         .exe => .{ .codegen = .digital_exe },
         .zig, .check, .so, .osdi => .{ .codegen = .digital_device },
         .rtlil => .{ .codegen = .rtlil },
-        .lint, .verilog => unreachable, // `main` refuses these for a `.v`.
+        .lint, .verilog, .vpi_lib => unreachable, // `main` (and the VPI host) refuse these for a `.v`.
     };
 }
 
@@ -598,6 +602,47 @@ fn testbench(comp: *Compilation) !?Job {
         },
         .failed => |bundle| {
             try comp.outputs.err.print(a, "error: {s}: the generated testbench does not compile — this is an engine bug, not a problem with the model:\n", .{c.paths[0]});
+            var w: Io.Writer.Allocating = .init(a);
+            try bundle.renderToWriter(.{}, &w.writer);
+            try comp.outputs.err.appendSlice(a, w.written());
+            comp.outputs.status = 1;
+        },
+    }
+    return null;
+}
+
+/// The Clause 12 analog host library (`testbench`'s sibling, old
+/// `host.zig` `buildAnalogLib`): `writeVpiLib`'s root over the device,
+/// built as a shared library at `<work>/<libPrefix><top><dynamicLibSuffix>`,
+/// its path in `outputs.exe`.
+fn vpiLib(comp: *Compilation) !?Job {
+    const c = comp.config;
+    const a = comp.arena();
+    const bench = codegen_mod.bench;
+    var facts = try bench.facts(a, &comp.analysis.?.device);
+    facts.validate_contract = true;
+    var root: Io.Writer.Allocating = .init(a);
+    bench.writeVpiLib(&root.writer, std.fs.path.stem(c.paths[0]), &comp.bench.?.bench, facts) catch |e| switch (e) {
+        error.TooManyPoints => return refuse(comp, 2, try a.print("error: {s}: `//!` directive: the sweeps expand to more than {d} points\n", .{ c.paths[0], bench.points_max })),
+        error.OutOfMemory, error.WriteFailed => return error.OutOfMemory,
+    };
+    const slots = try a.alloc(link_mod.Server, c.thread_limit);
+    var q: link_mod.Queue = .init(slots);
+    const sim_mods = try engineModules(a, c.contract.?) ++ try simModules(a, c.contract.?);
+    const top = comp.zcu.intern_pool.stringToSlice(comp.zcu.instances.items(.name)[0]);
+    const wd = c.work_dir orelse ".zig-cache/vera-vpi";
+    const t = @import("builtin").target;
+    const out = try a.print("{s}/{s}{s}{s}", .{ wd, t.libPrefix(), top, t.dynamicLibSuffix() });
+    const f: link_mod.File = .{ .kind = .so, .work_dir = wd, .name = top, .optimize = c.optimize, .modules = &sim_mods, .zig_exe = c.zig_exe, .debug_info = c.debug_info, .out_path = out };
+    var built = link_mod.buildExe(f, comp.gpa, comp.io, &q, comp.device.?.text, root.written()) catch |e| {
+        try comp.outputs.err.print(a, "error: {s}: building the analog library failed: {t}\n", .{ c.paths[0], e });
+        comp.outputs.status = 1;
+        return null;
+    };
+    defer built.deinit(comp.gpa);
+    switch (built) {
+        .ok => |p| comp.outputs.exe = try a.dupe(u8, p),
+        .failed => |bundle| {
             var w: Io.Writer.Allocating = .init(a);
             try bundle.renderToWriter(.{}, &w.writer);
             try comp.outputs.err.appendSlice(a, w.written());

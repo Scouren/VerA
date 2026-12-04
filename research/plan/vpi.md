@@ -482,6 +482,9 @@ pub const EmitError = Table.Error || error{Unsupported};
 pub fn emit(arena: Allocator, in: Input) EmitError!Table;
 // the three halves, each `pub fn emit(b: *Table.Builder, cx: *Ctx) EmitError!void`, called by vpi.zig in this order:
 //   vpi/structure.zig (V7), vpi/code.zig (V6), vpi/analog.zig (V8)
+// V8 (settled from the code): a `.va` design (`lowered == null`) is `vpi/analog.zig`'s
+//   `pub fn design(arena, in) EmitError!Table` whole: no `Program`, so none of the digital
+//   `Emit`'s scope/slot tables apply; module row k is `Analysis.vpi.units[k]`.
 pub const Ctx = struct { in: Input, arena: Allocator, module_of_instance: []const Table.Obj, scope_obj: []const Table.Obj, slot_obj: []const Table.Obj };
 ```
 
@@ -500,13 +503,18 @@ int_systfs: []const []const u8 = &.{},
 
 // src/Sema.zig, in Analysis (freed by Analysis.deinit); written by src/Sema/vpi.zig when zcu.vpi
 vpi: ?Vpi = null,
-pub const Vpi = struct { units: []const VpiUnit }; // one per Zcu.instances row lowered, in that order
+pub const Vpi = struct { arena: std.heap.ArenaAllocator.State, units: []const VpiUnit, calls: []const VpiCall }; // units: one per Zcu.instances row lowered, in that order
 pub const VpiUnit = struct {
     instance: Zcu.Instance.Index,
     decls: []const Inst.Index, // each declaration's first instruction (its `prev` chain's root), ascending
     binds: []const Bind,       // parallel to `decls`: Sema's own `Bind` (node, vector, param, slot, branch, port, constant, array), deep-copied
     vec_rows: []const Air.Device.Node.Index,
+    pub fn bindOf(u: *const VpiUnit, first: Inst.Index) ?Bind; // binary search
 };
+/// V8 (settled from the code): one per `Device.systf` row, written by `syscall.zig`'s
+/// `userCall`/`userTask` through `Sema/vpi.zig` `call` (a Device.systf row keeps no source,
+/// and an Air call's `srcs` row is its last argument's for a task).
+pub const VpiCall = struct { instance: Zcu.Instance.Index, src: Inst.Index, task: bool };
 
 // src/Air/Device.zig (V9c; written only when zcu.vpi)
 /// §5.4.1 one instance's own share of a contribution row that several instances wrote.
@@ -517,6 +525,11 @@ pub const Share = struct { row: Contribution.Index, instance: Instance, resist: 
 //   pub fn vpiContribs(comptime S: type, x: *const [n_u]S.V, m: *const Model, inst: InstancePtr, sim: contract.SimState) [n][2]f64
 //   pub const vpi_share_row = [_]u32{..}; pub fn vpiShares(...) [k][2]f64                    (one per Device.shares row)
 vpi_contribs: bool = false,
+// V9c (settled from the code): Share's slots are opened by `Sema/vpi.zig` `share`/`accumulate`
+// (called from contrib.zig); the reactive half of a row or share is its Sema `react` sum (the
+// §5.6.1.2 charge; charge sites repeat parts of it for `q`, so they are not added). `Core` gains
+// `x<k>`/`pr<j>`/`px<j>` only under `vpi_contribs` (`codegen/zig/vpi.zig`). `vpi_contrib_flow_u`
+// is `DeclGen.branch_u`. Config/Zcu gain `int_systfs`; syscall.zig coerces such a call to integer.
 ```
 
 ### C6. The engine seam (`lib/std/sim/State.zig`, V3 writes all of it)
@@ -642,6 +655,19 @@ pub const VpiLib = extern struct {
 `systf_name`/`systf_tok` are gone: the emitter writes each analog call row's
 `payload` = its `Air.Device.systf` index `k`, so the runtime needs no name or
 token to pair call `k` with its object.
+
+V9a/V9b/V9d (settled from the code): `contract.vpi_lib` holds `VpiLib`,
+`HostCall`, `HostOut` (`contract.VpiLib` re-exported); `analog.Lib` is
+`contract.VpiLib`; `writeVpiLib` sits beside `writeRunner` in
+`src/codegen/bench.zig` (it shares the private `literal`), not in a
+`bench/vpi.zig` of its own; `Binding.attach(b, l: *const analog.Lib, own:
+?*const Table)` (a `*! library` binding owns a second `Table`, swapped into
+`session.s.table` while entered); derivative handles are a `Handles.Pool` in
+`analog_call.zig` (kind `.deriv`); `systf` user data is keyed by
+`UserKey{ o, table, inst }` (an analog call's per-instance state); the host
+builds the library with a second `Compilation` (`target = .vpi_lib`,
+`int_systfs` from `systf.intAnalogNames`) against the embedded `lib/` tree it
+writes under `$VERA_VPI_WORK/vera-src`.
 
 ### C9. Old engine fact -> new fact (for every port)
 

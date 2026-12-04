@@ -42,6 +42,8 @@
 //! - from `contract/noise.zig`: `NoiseGen`, `NoiseTable`, `PsdTerm`,
 //!   `sortNoiseTable`, `noiseTable`, `noiseTableAt`
 //! - from `contract/host_callbacks.zig`: `Systf`, `SystfHost`, `FileIo`, `fileIo`
+//! - `contract/vpi_lib.zig` as `vpi_lib` (the Clause 12 analog host library's C
+//!   interface), and its `VpiLib`
 //! - from `contract/ac.zig`: `AcGen`, `AcPhasor`, `acStimActive`, `acDynSlots`
 //! - from `contract/masks.zig`: `nU`, `MaskOf`, `Mask`, `derivReads`,
 //!   `limitReads`, `limitWrites`, `ddxReads`, `JacConst`, `JacWhen`,
@@ -67,6 +69,8 @@ const metadata = @import("contract/metadata.zig");
 const noise = @import("contract/noise.zig");
 const host_callbacks = @import("contract/host_callbacks.zig");
 const ac = @import("contract/ac.zig");
+/// The Clause 12 analog host library's C interface (`VpiLib`).
+pub const vpi_lib = @import("contract/vpi_lib.zig");
 const masks = @import("contract/masks.zig");
 const rows_file = @import("contract/rows.zig");
 const family = @import("contract/family.zig");
@@ -161,6 +165,7 @@ pub const noiseTable = noise.noiseTable;
 pub const noiseTableAt = noise.noiseTableAt;
 pub const Systf = host_callbacks.Systf;
 pub const SystfHost = host_callbacks.SystfHost;
+pub const VpiLib = vpi_lib.VpiLib;
 pub const FileIo = host_callbacks.FileIo;
 pub const fileIo = host_callbacks.fileIo;
 pub const AcGen = ac.AcGen;

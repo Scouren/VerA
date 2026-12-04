@@ -67,6 +67,7 @@ verilog-a/ch04_expressions/constant_expression_reads_a_probe_rejected.va rw-lowe
 verilog-a/ch04_expressions/ddt_of_a_ramp_held_in_a_variable.va rw-lower (analog lowering): stderr: line 56: old ``, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — V(n,gnd) — compiles with @setFloatMode(.strict)`
 verilog-a/ch04_expressions/ddx_runtime_indexed_array_element.va rw-zero (air passes) message: stderr: line 13: old `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(a,b) — compiles with @setFloatMode(.strict)`, new ``
 verilog-a/ch04_expressions/function_inout_nonvariable.va rw-lower (analog lowering) location: stderr: line 2: old ` --> verilog-a/ch04_expressions/function_inout_nonvariable.va:8:165`, new ` --> verilog-a/ch04_expressions/function_inout_nonvariable.va:8:163`
+verilog-a/ch04_expressions/integer_concatenation_wider_than_32_bits_rejected.va rw-lower (analog lowering) location: stderr: line 2: old `  --> verilog-a/ch04_expressions/integer_concatenation_wider_than_32_bits_rejected.va:11:25`, new `  --> verilog-a/ch04_expressions/integer_concatenation_wider_than_32_bits_rejected.va:11:21`
 verilog-a/ch04_expressions/modulo_integer_dynamic.va rw-zero (air passes) location: stderr: line 33: old `   |     - a computed expression is not provably finite`, new `   |               --------- a computed expression is not provably finite`
 verilog-a/ch04_expressions/modulo_integer_dynamic_nonzero.va rw-zero (air passes) location: stderr: line 10: old `   |     - a computed expression is not provably finite`, new `   |               --------- a computed expression is not provably finite`
 verilog-a/ch04_expressions/modulo_integer_dynamic_zero.va rw-zero (air passes) location: stderr: line 8: old `   |     - a computed expression is not provably finite`, new `   |               --------- a computed expression is not provably finite`
@@ -97,6 +98,7 @@ verilog-a/ch05_analog_behavior/conditional_ddt_parameter_variable.va rw-zero (ai
 verilog-a/ch05_analog_behavior/cross_tolerance_negative_invalid.va rw-lower (analog lowering) message: stderr: line 1: old `error[E0517]: monitored event argument is the wrong type or out of range: `cross()` time_tol shall be non-negative, got -0.000000001`, new `error[E0517]: monitored event argument is the wrong type or out of range: `cross()` tolerance shall be 
 verilog-a/ch05_analog_behavior/event_cross_fires_on_a_time_grid.va rw-zero (air passes) location: stderr: line 75: old `45 |     I(outp) <+ (V(outp) - hp * V(vdd)) / 1e3;`, new `30 |   parameter real voff = 0.0;`
 verilog-a/ch05_analog_behavior/event_list_comma_equals_or.va rw-zero (air passes) message: stderr: line 42: old `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,gnd) — compiles with @setFloatMode(.strict)`, new `warning: 1 warning(s) emitted`
+verilog-a/ch05_analog_behavior/event_on_a_system_function_rejected.va rw-lower (analog lowering) location: stderr: line 2: old `  --> verilog-a/ch05_analog_behavior/event_on_a_system_function_rejected.va:12:7`, new `  --> verilog-a/ch05_analog_behavior/event_on_a_system_function_rejected.va:12:5`
 verilog-a/ch05_analog_behavior/event_or.va rw-zero (air passes) message: stderr: line 36: old `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,gnd) — compiles with @setFloatMode(.strict)`, new `warning: 1 warning(s) emitted`
 verilog-a/ch05_analog_behavior/hierarchical_contribution_closes_a_source_triangle_rejected.va rw-lower (analog lowering): exit status old 1, new 0
 verilog-a/ch05_analog_behavior/hierarchical_contribution_voltage_loop_rejected.va rw-lower (analog lowering): exit status old 1, new 0
@@ -215,6 +217,7 @@ verilog-a/ch09_system_tasks/sformat_runtime_width_past_its_row_rejected.va rw-co
 verilog-a/ch09_system_tasks/simparam_str_analysis_name_host_table.va rw-zero (air passes) location: stderr: line 12: old `a name equal to the host's label is active got=2.5 want=2.5 ok=1`, new `a name equal to the host's label is active got=0 want=2.5 ok=0`
 verilog-a/ch09_system_tasks/simparam_str_cwd_host_table.va rw-lower (analog lowering): stderr: line 13: old ``, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,n) — compiles with @setFloatMode(.strict)`
 verilog-a/ch09_system_tasks/simparam_timescale.va rw-zero (air passes) message: stderr: line 13: old `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,n) — compiles with @setFloatMode(.strict)`, new ``
+verilog-a/ch09_system_tasks/simprobe_name_from_string_variable.va rw-lower (analog lowering): stderr: line 1: old `error[E0817]: $simprobe resolves to nothing and has no fallback: `$simprobe("<expression>", "y")` names no parameter of the elaborated design`, new `error[E0823]: $simprobe name known only at run time, with no fallback: this `$simprobe` name has no va
 verilog-a/ch09_system_tasks/simprobe_runtime_name_resolves.va rw-lower (analog lowering): exit status old 0, new 1
 verilog-a/ch09_system_tasks/sin.va rw-zero (air passes) message: stderr: line 12: old `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,n) — compiles with @setFloatMode(.strict)`, new ``
 verilog-a/ch09_system_tasks/sinh.va rw-zero (air passes) message: stderr: line 14: old `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,n) — compiles with @setFloatMode(.strict)`, new ``
@@ -270,6 +273,7 @@ verilog-ams/ch05_analog_behavior/analog_initial.va rw-zero (air passes) message:
 verilog-ams/ch05_analog_behavior/analog_initial_digital_access_rejected.va rw-lower (analog lowering) message: stderr: line 1: old `error[E0431]: digital value read from an analog initial block: `digital_value``, new `error[E0431]: digital value read from an analog initial block: `digital_value` is assigned in the discrete context`
 verilog-ams/ch05_analog_behavior/node_alias_reevaluated_when_a_parameter_changes.va rw-lower (analog lowering): exit status old 0, new 1
 verilog-ams/ch06_hierarchy/connect_insertion_follows_paramset_selection.va rw-lower (analog lowering): stderr: line 13: old ``, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 1 — I(a,gnd) — compiles with @setFloatMode(.strict)`
+verilog-ams/ch06_hierarchy/genvar_loop_unknown_initial_rejected.va rw-lower (analog lowering) message: stderr: line 1: old `error[E0486]: genvar set to x or z: the initialization sets the genvar `i``, new `error[E0486]: genvar set to x or z: the initialization of `i``
 verilog-ams/ch07_mixed_signal/a2d_case_equality_over_x_and_z.va rw-lower (analog lowering): exit status old 0, new 1
 verilog-ams/ch07_mixed_signal/a2d_case_statement_four_state_labels.va rw-lower (analog lowering): exit status old 0, new 1
 verilog-ams/ch07_mixed_signal/a2d_example_undriven_dnet_reads_z.va rw-lower (analog lowering): exit status old 0, new 1
@@ -286,6 +290,7 @@ verilog-ams/ch07_mixed_signal/continuous_net_resolution_modes_agree.va rw-lower 
 verilog-ams/ch07_mixed_signal/digital_function_from_analog_rejected.va rw-codegen (display phase): stderr: line 4: old `59 |   function real dig_helper(input real x);`, new `66 |     y = dig_helper(V(p));`
 verilog-ams/ch07_mixed_signal/digital_function_from_analog_unsupported.va rw-codegen (display phase): stderr: line 4: old `30 |   function real digital_scale;`, new `34 |   analog I(p) <+ digital_scale(V(p));`
 verilog-ams/ch07_mixed_signal/digital_function_in_cross_arguments_rejected.va rw-lower (analog lowering) message: stderr: line 1: old `error[E0436]: a digital function cannot be called from the analog context: `dbl`, in the arguments of an analog event, which §7.3.5 puts in the continuous cont`, new `error[E0436]: a digital function cannot be called from the analog context: 
+verilog-ams/ch07_mixed_signal/digital_string_read_in_analog.va rw-lower (analog lowering) location: stderr: line 2: old `  --> verilog-ams/ch07_mixed_signal/digital_string_read_in_analog.va:11:14`, new ` --> verilog-ams/ch07_mixed_signal/digital_string_read_in_analog.va:9:10`
 verilog-ams/ch07_mixed_signal/digital_value_has_zero_derivative.va rw-lower (analog lowering): stderr: line 39: old `  x[k] = 0.000000e0`, new `  x[k] = 2.000000e-1`
 verilog-ams/ch07_mixed_signal/direction_override_redirects_a_bridge.va rw-lower (analog lowering): stderr: line 9: old ``, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(b,gnd) — compiles with @setFloatMode(.strict)`
 verilog-ams/ch07_mixed_signal/discipline_and_direction_overrides.va rw-lower (analog lowering): stderr: line 9: old ``, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(a,gnd) — compiles with @setFloatMode(.strict)`
@@ -304,6 +309,8 @@ verilog-ams/ch07_mixed_signal/gate_connect_bridge_drives_gate_input.va rw-lower 
 verilog-ams/ch07_mixed_signal/gate_generated_connect_name_defparam.va rw-codegen (run): stderr: line 13: old `warning[W0252]: gate primitive accepted, and it computes nothing: `and` primitive`, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(a,gnd) — compiles with @setFloatMode(.strict)`
 verilog-ams/ch07_mixed_signal/glitch_absorbed_at_one_tick.va rw-lower (analog lowering): exit status old 0, new 1
 verilog-ams/ch07_mixed_signal/guarded_d2a_holds.va rw-lower (analog lowering): exit status old 0, new 1
+verilog-ams/ch07_mixed_signal/indexed_part_select_read_in_analog.va rw-lower (analog lowering): stderr: line 1: old `error[E0329]: a select or operand the analog context cannot size: an indexed part-select of `d` read from the analog context`, new `error[E0512]: unknown function: `slice_up` is not lowered by Sema yet`
+verilog-ams/ch07_mixed_signal/initial_value_does_not_fold_rejected.va rw-lower (analog lowering) location: stderr: line 2: old `  --> verilog-ams/ch07_mixed_signal/initial_value_does_not_fold_rejected.va:11:11`, new `  --> verilog-ams/ch07_mixed_signal/initial_value_does_not_fold_rejected.va:11:13`
 verilog-ams/ch07_mixed_signal/inserted_at_upper_connection_level.va rw-lower (analog lowering): stderr: line 9: old ``, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(a,gnd) — compiles with @setFloatMode(.strict)`
 verilog-ams/ch07_mixed_signal/merged_generated_name_defparam.va rw-lower (analog lowering): stderr: line 9: old ``, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(a,gnd) — compiles with @setFloatMode(.strict)`
 verilog-ams/ch07_mixed_signal/merged_groups_per_connect_module.va rw-lower (analog lowering): exit status old 0, new 1
@@ -368,53 +375,14 @@ verilog-ams/ch09_system_tasks/port_alias_to_a_net_returns_zero.va rw-lower (anal
 verilog-ams/ch09_system_tasks/r_format_in_the_digital_context.va rw-lower (analog lowering): stderr: line 5: old `§9.4.7 %r in the digital context writes 1500.0 as 1.5 and the 10^3 scale factor got=1 want=          1 ok=1`, new `§9.4.7 %r in the digital context writes 1500.0 as 1.5 and the 10^3 scale factor got=0 want=          1 ok=0`
 verilog-ams/ch09_system_tasks/reject_clog2_reg_width.va rw-codegen (codegen): exit status old 1, new 0
 verilog-ams/ch11_vpi/analog_behaviour.c not built: backend vpi (analog designs)
-verilog-ams/ch11_vpi/analog_objects.c not built: backend vpi (analog designs)
 verilog-ams/ch11_vpi/analog_system_task_registration.va rw-codegen (run): stderr: line 11: old `warning[W0852]: unregistered system function is left to a VPI host: `$p02_resistor` is not a system function this compiler defines, so it is exported in `systf_`, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 —
-verilog-ams/ch11_vpi/empty_analog_port_relation.c not built: backend vpi (analog designs)
-verilog-ams/ch11_vpi/indexed_analog_net_bit.c not built: backend vpi (analog designs)
-verilog-ams/ch11_vpi/instance_source_line.c not built: backend vpi (analog designs)
 verilog-ams/ch11_vpi/parameter_object.va rw-lower (analog lowering): stderr: line 13: old ``, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,n) — compiles with @setFloatMode(.strict)`
 verilog-ams/ch11_vpi/parameters_variables.va rw-zero (air passes) location: stderr: line 18: old `   |     - an expression of parameter `gain` is not provably finite`, new `   |     - a computed expression is not provably finite`
-verilog-ams/ch11_vpi/systf_analog.c not built: backend vpi (analog designs)
-verilog-ams/ch11_vpi/systf_build.c not built: backend vpi (analog designs)
-verilog-ams/ch11_vpi/systf_domains.c not built: backend vpi (analog designs)
-verilog-ams/ch12_vpi_routines/ac_freq_and_imaginary.c not built: backend vpi (analog designs)
-verilog-ams/ch12_vpi_routines/accepted_point_sequence.c not built: backend vpi (analog designs)
 verilog-ams/ch12_vpi_routines/analog_systf_resistor_call.va rw-codegen (run): stderr: line 8: old `warning[W0852]: unregistered system function is left to a VPI host: `$resistor` is not a system function this compiler defines, so it is exported in `systf_call`, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — 
 verilog-ams/ch12_vpi_routines/analog_systf_sampler_call.va rw-zero (air passes) location: stderr: line 17: old `   |     - an expression of parameter `period` is not provably finite`, new `   |     - a computed expression is not provably finite`
-verilog-ams/ch12_vpi_routines/analog_time.c not built: backend vpi (analog designs)
-verilog-ams/ch12_vpi_routines/analog_value_formats.c not built: backend vpi (analog designs)
-verilog-ams/ch12_vpi_routines/calltf_sites.c not built: backend vpi (analog designs)
-verilog-ams/ch12_vpi_routines/convergence_test_rejection.c not built: backend vpi (analog designs)
 verilog-ams/ch12_vpi_routines/dc_divider.va rw-codegen (run): stderr: line 26: old `warning: 1 warning(s) emitted`, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 1 — I(a,gnd) — compiles with @setFloatMode(.strict)`
-verilog-ams/ch12_vpi_routines/derivtf_partials.c not built: backend vpi (analog designs)
-verilog-ams/ch12_vpi_routines/external_host_point.c not built: backend vpi (analog designs)
-verilog-ams/ch12_vpi_routines/fail_converge.c not built: backend vpi (analog designs)
-verilog-ams/ch12_vpi_routines/forced_solution_points.c not built: backend vpi (analog designs)
-verilog-ams/ch12_vpi_routines/function_partials.c not built: backend vpi (analog designs)
-verilog-ams/ch12_vpi_routines/functype.c not built: backend vpi (analog designs)
-verilog-ams/ch12_vpi_routines/get_real_in_calltf.c not built: backend vpi (analog designs)
 verilog-ams/ch12_vpi_routines/ramp_load.va rw-lower (analog lowering): stderr: line 66: old ``, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — V(out,gnd) — compiles with @setFloatMode(.strict)`
 verilog-ams/ch12_vpi_routines/rc_ac.va rw-zero (air passes) location: stderr: line 16: old `   |`, new `    |`
-verilog-ams/ch12_vpi_routines/reactive_branch_flow.c not built: backend vpi (analog designs)
-verilog-ams/ch12_vpi_routines/registration_roundtrip.c not built: backend vpi (analog designs)
-verilog-ams/ch12_vpi_routines/reject_analog_callback_times.c not built: backend vpi (analog designs)
-verilog-ams/ch12_vpi_routines/reject_stale_callback_handle.c not built: backend vpi (analog designs)
-verilog-ams/ch12_vpi_routines/reject_underivative_handle.c not built: backend vpi (analog designs)
-verilog-ams/ch12_vpi_routines/remove_cb_during_dispatch.c not built: backend vpi (analog designs)
-verilog-ams/ch12_vpi_routines/repeated_analyses.c not built: backend vpi (analog designs)
-verilog-ams/ch12_vpi_routines/sampler_plugin.c not built: backend vpi (analog designs)
 verilog-ams/ch12_vpi_routines/sampnhold.va rw-zero (air passes) message: stderr: line 134: old `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 1 — V(out,gnd) — compiles with @setFloatMode(.strict)`, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — V(
-verilog-ams/ch12_vpi_routines/sim_control_reject_step.c not built: backend vpi (analog designs)
 verilog-ams/ch12_vpi_routines/systf_devices.va rw-codegen (run): stderr: line 36: old `    |         - an expression of parameter `i1.dc` is not provably finite`, new `    |         - a computed expression is not provably finite`
-verilog-ams/ch12_vpi_routines/task_output_jacobian.c not built: backend vpi (analog designs)
-verilog-ams/ch12_vpi_routines/time_delta_freq_at_zero.c not built: backend vpi (analog designs)
-verilog-ams/ch12_vpi_routines/two_libraries_two_instances.c not built: backend vpi (analog designs)
 verilog/pli/analog_attributes.c not built: backend vpi (analog designs)
-verilog-a/ch04_expressions/integer_concatenation_wider_than_32_bits_rejected.va rw-lower (analog lowering) location: stderr: line 2: old `  --> verilog-a/ch04_expressions/integer_concatenation_wider_than_32_bits_rejected.va:11:25`, new `  --> verilog-a/ch04_expressions/integer_concatenation_wider_than_32_bits_rejected.va:11:21`
-verilog-a/ch05_analog_behavior/event_on_a_system_function_rejected.va rw-lower (analog lowering) location: stderr: line 2: old `  --> verilog-a/ch05_analog_behavior/event_on_a_system_function_rejected.va:12:7`, new `  --> verilog-a/ch05_analog_behavior/event_on_a_system_function_rejected.va:12:5`
-verilog-a/ch09_system_tasks/simprobe_name_from_string_variable.va rw-lower (analog lowering): stderr: line 1: old `error[E0817]: $simprobe resolves to nothing and has no fallback: `$simprobe("<expression>", "y")` names no parameter of the elaborated design`, new `error[E0823]: $simprobe name known only at run time, with no fallback: this `$simprobe` name has no va
-verilog-ams/ch06_hierarchy/genvar_loop_unknown_initial_rejected.va rw-lower (analog lowering) message: stderr: line 1: old `error[E0486]: genvar set to x or z: the initialization sets the genvar `i``, new `error[E0486]: genvar set to x or z: the initialization of `i``
-verilog-ams/ch07_mixed_signal/digital_string_read_in_analog.va rw-lower (analog lowering) location: stderr: line 2: old `  --> verilog-ams/ch07_mixed_signal/digital_string_read_in_analog.va:11:14`, new ` --> verilog-ams/ch07_mixed_signal/digital_string_read_in_analog.va:9:10`
-verilog-ams/ch07_mixed_signal/indexed_part_select_read_in_analog.va rw-lower (analog lowering): stderr: line 1: old `error[E0329]: a select or operand the analog context cannot size: an indexed part-select of `d` read from the analog context`, new `error[E0512]: unknown function: `slice_up` is not lowered by Sema yet`
-verilog-ams/ch07_mixed_signal/initial_value_does_not_fold_rejected.va rw-lower (analog lowering) location: stderr: line 2: old `  --> verilog-ams/ch07_mixed_signal/initial_value_does_not_fold_rejected.va:11:11`, new `  --> verilog-ams/ch07_mixed_signal/initial_value_does_not_fold_rejected.va:11:13`

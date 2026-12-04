@@ -60,4 +60,5 @@ test {
     _ = say;
     _ = @import("zig/calls.zig");
     _ = @import("zig/host.zig");
+    _ = @import("zig/vpi.zig");
 }

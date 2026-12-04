@@ -55,6 +55,9 @@ vpi: bool = false,
 /// IEEE 1364-2005 §26.1.1 the application's registered system tasks and
 /// functions, looked up before the built-in ones.
 user_systfs: ?@import("sema").digital.UserSystfs = null,
+/// VAMS §12.32.1 the analog system functions an application registered
+/// vpiIntFunc (`src/vpi_host.zig`): a call of one is an `integer`.
+int_systfs: []const []const u8 = &.{},
 /// What the compilation builds.
 target: Target = .lint,
 /// `--emit-verilog`'s own flags; null for every other target.
@@ -131,6 +134,9 @@ pub const Target = enum {
     run,
     verilog,
     rtlil,
+    /// The Clause 12 analog host library a VPI host loads (`src/vpi_host.zig`):
+    /// the device with its contribution rows, and `std_sim.bench.vpi`.
+    vpi_lib,
 };
 
 /// Every worker's stack, lazily committed (Zig's `main.zig` thread stack;

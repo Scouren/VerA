@@ -14,7 +14,7 @@
 //! Contents:
 //! - `pub const Config = struct` (`Roots`, `Override`)
 //! - `pub fn elaborate(zcu: *Zcu, config: Config) Allocator.Error!void`
-//! - `pub const Analysis = struct` (`Src`, `deinit`)
+//! - `pub const Analysis = struct` (`Src`, `deinit`), `pub const Vpi`, `pub const VpiUnit` (`bindOf`), `pub const VpiCall`
 //! - lowering's types: `pub const Ty`, `pub const Value`, `pub const Slot`, `pub const Bind`, `pub const Unit`, `pub const Bridged`, `pub const PrimBridge`, `pub const ContribKey`, `pub const Block` (`Loop`, `Label`, `restricted`, `child`)
 //! - `pub fn analyze(zcu: *Zcu) Allocator.Error!?Analysis`
 //! - `pub fn addInst(s: *Sema, b: *Block, inst: Air.Inst) Allocator.Error!Air.Inst.Ref`
@@ -190,6 +190,9 @@ gen_path: []const u8 = "",
 /// §6.6.1 current `gen_for` iteration index, consumed by its immediate
 /// `gen_block` to form `name[i]`.
 gen_iter: ?i64 = null,
+/// §12 each user system task or function call, in `device.systf` order,
+/// when `zcu.vpi` (syscall.zig; `Analysis.vpi.calls`).
+vpi_calls: std.ArrayList(VpiCall) = .empty,
 
 /// What elaboration reads besides the files.
 pub const Config = struct {
@@ -250,6 +253,9 @@ pub const Analysis = struct {
 
     /// One explicit D2A site for the mixed runner.
     pub const D2aEvent = struct { path: InternPool.String, edge: enum(u2) { any, posedge, negedge } };
+    /// What a VPI object model reads beside the device (`zcu.vpi` only):
+    /// each instance's bindings and each user call's source.
+    vpi: ?Vpi = null,
 
     /// A source: a file and a Vir instruction in it.
     pub const Src = struct { file: Zcu.File.Index, src: Inst.Ref };
@@ -260,9 +266,44 @@ pub const Analysis = struct {
         a.air.deinit(gpa);
         a.device.deinit(gpa);
         gpa.free(a.srcs);
+        if (a.vpi) |v| v.arena.promote(gpa).deinit();
         a.* = undefined;
     }
 };
+
+/// The bindings a VPI object model reads (`src/Sema/vpi.zig` writes them):
+/// one unit per instance lowered, in `zcu.instances` order, and one call
+/// per `device.systf` row. Every slice lives in `arena`.
+pub const Vpi = struct {
+    arena: std.heap.ArenaAllocator.State,
+    units: []const VpiUnit,
+    calls: []const VpiCall,
+};
+
+/// One instance's declarations and what each binds to (`Unit.binds`,
+/// sorted by declaration).
+pub const VpiUnit = struct {
+    instance: Zcu.Instance.Index,
+    /// Each declaration's first instruction (its `prev` chain's root), ascending.
+    decls: []const Inst.Index,
+    /// Parallel to `decls`.
+    binds: []const Bind,
+    vec_rows: []const Air.Device.Node.Index,
+
+    /// What declaration `first` binds to, or null.
+    pub fn bindOf(u: *const VpiUnit, first: Inst.Index) ?Bind {
+        const at = std.sort.binarySearch(Inst.Index, u.decls, first, struct {
+            fn order(key: Inst.Index, d: Inst.Index) std.math.Order {
+                return std.math.order(@backingInt(key), @backingInt(d));
+            }
+        }.order) orelse return null;
+        return u.binds[at];
+    }
+};
+
+/// §12 one user system task or function call: the instance that calls it,
+/// its `call_sys` instruction, and whether it is a task enable.
+pub const VpiCall = struct { instance: Zcu.Instance.Index, src: Inst.Index, task: bool };
 
 /// A §3.2 value type as lowering tracks it (the `Air` operand types plus
 /// §2.7 strings, which only system tasks read).
@@ -530,11 +571,13 @@ pub fn analyze(zcu: *Zcu) Allocator.Error!?Analysis {
     assert(air.mainBody().len == main.len);
     try @import("Sema/string.zig").finish(&s, &air);
     const srcs = try zcu.gpa.alloc(Analysis.Src, air.instructions.len);
+    errdefer zcu.gpa.free(srcs);
     @memset(srcs, .{ .file = @fromBackingInt(0), .src = .none });
     const n = @min(srcs.len, s.inst_srcs.items.len);
     @memcpy(srcs[0..n], s.inst_srcs.items[0..n]);
     const d2a = try @import("Sema/discrete.zig").exportD2a(&s);
-    return .{ .air = air, .device = s.device, .srcs = srcs, .mixed = s.mixed, .d2a_events = d2a.events, .d2a_held = d2a.held };
+    const vpi = if (zcu.vpi) try @import("Sema/vpi.zig").exportUnits(&s, zcu.gpa) else null;
+    return .{ .air = air, .device = s.device, .srcs = srcs, .mixed = s.mixed, .d2a_events = d2a.events, .d2a_held = d2a.held, .vpi = vpi };
 }
 
 /// Appends `inst` to `b`'s body and returns it as an operand.

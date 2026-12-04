@@ -24,6 +24,7 @@ const abi = @import("abi.zig");
 const status = @import("status.zig");
 const session = @import("session.zig");
 const Handles = @import("Handles.zig");
+const analog_call = @import("analog_call.zig");
 const property = @import("property.zig");
 const value_text = @import("value_text.zig");
 const systf = @import("systf.zig");
@@ -97,12 +98,31 @@ pub export fn vpi_put_value(obj: abi.vpiHandle, value_p: ?*Value, time_p: ?*cons
         status.fail("READONLY", "vpi_put_value: cbReadOnlySynch forbids writing values or scheduling events", .{});
         return null;
     }
+    // §12.32.2 a derivative object of the running analog call.
+    if (analog_call.asDeriv(obj)) |dv| {
+        const pv = value_p orelse {
+            status.fail("BADVALUE", "vpi_put_value: value_p is NULL", .{});
+            return null;
+        };
+        if (pv.format != user.vpiRealVal) {
+            status.fail("BADFORMAT", "vpi_put_value: a derivative is a real, put with vpiRealVal", .{});
+            return null;
+        }
+        _ = analog_call.putDerivative(dv, pv.value.real);
+        return null;
+    }
     const o = Handles.asObject(obj) orelse {
         status.fail("BADHANDLE", "vpi_put_value: that handle is not an object", .{});
         return null;
     };
     const t = session.s.table.?;
     const r = @backingInt(o);
+    // §12.30 the analog call calltf runs for: its returned value
+    // (§12.32.3), or (§12.22.2) an output argument, as a real or an integer.
+    if (value_p) |pv| if (pv.format == user.vpiRealVal or pv.format == user.vpiIntVal) {
+        const f: f64 = if (pv.format == user.vpiRealVal) pv.value.real else @floatFromInt(pv.value.integer);
+        if (analog_call.putResult(o, f) or analog_call.putArg(o, f)) return null;
+    };
     const vtype: c_int = t.rows.items(.vtype)[r];
     var name_buf: [property.name_buf_len]u8 = undefined;
     const automatic = (t.propOf(o, @intCast(user.vpiAutomatic)) orelse 0) == 1;

@@ -688,6 +688,9 @@ fn userCall(s: *Sema, b: *Block, name: []const u8, args: []const Inst.Ref, ty: ?
     const r = try expr.call(s, b, expr.user_callee, ty, refs);
     try s.device.systf.append(s.gpa, .{ .name = try s.zcu.intern_pool.getString(s.gpa, name), .call = r.toIndex().?, .file = .empty, .line = 0 });
     try unregistered(s, b, name, src);
+    try @import("vpi.zig").call(s, b, src, false);
+    // §12.32.1 a function registered vpiIntFunc: its real result rounded (§4.2.1.1).
+    for (s.zcu.int_systfs) |n| if (std.mem.eql(u8, n, name)) return .{ .ref = try expr.coerce(s, b, .{ .ref = r, .ty = .real }, .integer), .ty = .integer };
     return .{ .ref = r, .ty = ty orelse .real };
 }
 
@@ -703,6 +706,7 @@ fn userTask(s: *Sema, b: *Block, name: []const u8, args: []const Inst.Ref, src: 
     const k: u32 = @intCast(s.device.systf.len);
     try s.device.systf.append(s.gpa, .{ .name = try s.zcu.intern_pool.getString(s.gpa, name), .call = r.toIndex().?, .file = .empty, .line = 0 });
     assert(s.device.systf.len == k + 1);
+    try @import("vpi.zig").call(s, b, src, true);
     const vir = b.unit.vir;
     const discrete = @import("discrete.zig");
     const control = @import("control.zig");

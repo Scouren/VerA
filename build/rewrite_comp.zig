@@ -247,13 +247,16 @@ pub fn add(g: Graph, all: *Build.Step) *Build.Step.Compile {
     conform.root_module.addCSourceFile(.{ .file = b.path("tests/conformance/harness/conform.c"), .flags = &.{ "-std=gnu11", "-D_GNU_SOURCE" } });
     const run = b.addSystemCommand(&.{
         "sh", "-c",
-        \\mkdir -p zig-out && VERA="$1" VERA_VPI_LIB=/nonexistent/vera-next-has-no-vpi.a "$2" -t tests/conformance/tools/vera.conf -x tools/vera.xfail -j "${CONFORM_JOBS:-4}" -T 300 \
+        \\mkdir -p zig-out && VERA="$1" VERA_VPI_LIB="$3" VERA_VPI_INCLUDE="$4" "$2" -t tests/conformance/tools/vera.conf -x tools/vera.xfail -j "${CONFORM_JOBS:-4}" -T 300 \
         \\  -o zig-out/conformance-next.tsv tests/conformance/tests tests/conformance/external/*.manifest
         ,
         "sh",
     });
     run.addArtifactArg2(next, .{ .make_absolute = true });
     run.addArtifactArg2(conform, .{ .make_absolute = true });
+    // V10: the `.c` applications link the new pipeline's VPI library.
+    run.addArtifactArg2(vpi_next.library(g), .{ .make_absolute = true });
+    run.addDirectoryArg2(b.path("lib/vpi/include"), .{ .make_absolute = true });
     run.has_side_effects = true;
     b.step("conformance-next", "The conformance suite through its own harness with vera-next as the tool, against tools/vera.xfail: the switch-over gate").dependOn(&run.step);
     return next;

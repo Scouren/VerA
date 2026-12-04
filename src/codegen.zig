@@ -71,6 +71,9 @@ pub const Options = struct {
     jac_f32_host: bool = false,
     /// Filled on `.ok`: what the caller's host must know of the device.
     facts: ?*Facts = null,
+    /// Clause 12: the device publishes its contribution rows and each
+    /// instance's share of a shared one (`zig/vpi.zig`), for the VPI host.
+    vpi_contribs: bool = false,
 };
 
 /// What `generate` learnt of a device that a host format must carry.

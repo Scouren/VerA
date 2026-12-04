@@ -172,6 +172,7 @@ fn inst(s: *Sema, b: *Block, i: Inst.Index) Allocator.Error!Value {
         .call_sys, .call => if (s.timer_once != null) @import("timer.zig").call(s, b, i) else callOf(s, b, i),
         .mintypmax => lower(s, b, decl.payloadOf(vir, Inst.Triple, i).b),
         .elem => blk: {
+            if (try @import("regsel.zig").read(s, b, src, src)) |v| break :blk v;
             const e = (try array.element(s, b, src, src)) orelse break :blk poison;
             break :blk array.load(s, b, e);
         },
@@ -188,7 +189,8 @@ fn inst(s: *Sema, b: *Block, i: Inst.Index) Allocator.Error!Value {
             try s.fail(.E0509, b.unit.file, src, "", .{});
             break :blk poison;
         },
-        .slice, .slice_up, .slice_down, .port_branch, .event_or, .posedge, .negedge, .driver_update, .step_event, .range, .pulse_limits => refuse(s, b, src, @tagName(tag)),
+        .slice, .slice_up, .slice_down => if (try @import("regsel.zig").read(s, b, src, src)) |v| v else refuse(s, b, src, @tagName(tag)),
+        .port_branch, .event_or, .posedge, .negedge, .driver_update, .step_event, .range, .pulse_limits => refuse(s, b, src, @tagName(tag)),
         .paramset_output => @import("simprobe.zig").dotted(s, b, vir.string(data.str_tok.start), src),
         .module, .nature, .discipline, .paramset, .primitive, .connectrules, .config, .port, .io, .net, .variable, .param, .aliasparam, .genvar, .event, .branch, .instance, .assign, .defparam, .analog, .analog_initial, .initial, .always, .function, .gen_for, .gen_if, .gen_case, .gen_block, .specify, .path, .timing_check, .pulse_style, .timing_event, .ps_override, .connect_resolve, .connect_insert, .block, .condbr, .case, .loop, .repeat, .wait, .delay, .event_wait, .store, .store_nb, .contrib, .proc_assign, .force, .store_timed, .store_nb_timed, .contrib_indirect, .deassign, .release, .trigger, .disable, .ret, .brk, .cont, .delay_ctl, .event_ctl, .repeat_ctl => unreachable, // AstGen: an operand is an expression
     };
@@ -237,6 +239,8 @@ fn declRef(s: *Sema, b: *Block, d: Inst.Index, src: Inst.Ref) Allocator.Error!Va
     const first = decl.canonical(vir, d);
     // §7.3.4 under a D2A guard a digital value reads its snapshot.
     if (b.in_d2a) if (b.unit.snaps.get(first)) |row| return s.param_args.items[@backingInt(row)];
+    // §7.3.1 Table 7-1: a bit grouping past 31 bits is no analog integer.
+    if (try @import("regsel.zig").wholeRead(s, b, first, src)) return poison;
     const tag = vir.instructions.items(.tag)[@backingInt(first)];
     // §4.7.1 an analog function reads its own formals and locals and the
     // module's parameters, never a module variable or genvar.

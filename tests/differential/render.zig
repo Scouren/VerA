@@ -6,7 +6,10 @@
 //! old expression and a new node are the same expression when their main
 //! tokens start at the same byte (a call's at its callee's name, as old's
 //! parser keys it) and each is the only one there. Each such pair's two
-//! texts must be equal; a fixture whose differ fails unless a line of
+//! texts must be equal; a pair left after the in-code rulings stands only
+//! when a line of `tests/differential/render.rulings` pins both its texts
+//! (`<fixture> <clause>: old `<old>` new `<new>``; a line no pair uses fails,
+//! STALE); a fixture whose pairs still differ fails unless a line of
 //! `tests/differential/render.xfail` names it (an unexpected pass fails).
 //!
 //! Contents: none public; tests only.
@@ -21,6 +24,7 @@ const sema = @import("sema");
 const std_sim = @import("std_sim");
 const options = @import("repo_env");
 const Ast = vams.Ast;
+const clause = @import("clause.zig");
 
 /// Differences printed per fixture.
 const examples_max = 3;
@@ -34,7 +38,42 @@ test "vpiDecompile: vams.render == old decompile on every fixture expression" {
 
 // ---- private ----
 
-const Tally = struct { fixtures: u32 = 0, skipped: u32 = 0, pairs: u64 = 0, ruled: u32 = 0, differ: u32 = 0, xfailed: u32 = 0, failed: u32 = 0 };
+const Tally = struct { fixtures: u32 = 0, skipped: u32 = 0, pairs: u64 = 0, ruled: u32 = 0, by_file: u32 = 0, differ: u32 = 0, xfailed: u32 = 0, failed: u32 = 0 };
+
+/// One `render.rulings` line: a differing pair's two texts, byte for byte.
+const Rule = struct { line: u32, clause: []const u8, old: []const u8, new: []const u8, used: bool = false };
+
+/// `render.rulings` by fixture: `<fixture> <clause>: old `<old>` new `<new>``,
+/// `#` comments and blank lines skipped.
+fn readRulings(arena: std.mem.Allocator, text: []const u8) !std.StringArrayHashMapUnmanaged(std.ArrayList(Rule)) {
+    var map: std.StringArrayHashMapUnmanaged(std.ArrayList(Rule)) = .empty;
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    var n: u32 = 0;
+    while (lines.next()) |line| {
+        n += 1;
+        if (line.len == 0 or line[0] == '#') continue;
+        const sp = std.mem.findScalar(u8, line, ' ') orelse return error.RulingHasNoClause;
+        const o = std.mem.find(u8, line, ": old `") orelse return error.RulingHasNoOld;
+        const m = std.mem.findLast(u8, line, "` new `") orelse return error.RulingHasNoNew;
+        if (m < o or line[line.len - 1] != '`') return error.RulingMalformed;
+        const gop = try map.getOrPut(arena, line[0..sp]);
+        if (!gop.found_existing) gop.value_ptr.* = .empty;
+        try gop.value_ptr.append(arena, .{ .line = n, .clause = line[sp + 1 .. o + 1], .old = line[o + ": old `".len .. m], .new = line[m + "` new `".len .. line.len - 1] });
+    }
+    return map;
+}
+
+test readRulings {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const map = try readRulings(arena.allocator(), "# c\nv/a.v §5.1: old `{2{a}}` new `{a, a}`\n\nv/a.v §5.2: old `x` new `y`\n");
+    try std.testing.expectEqual(1, map.count());
+    const rs = map.get("v/a.v").?.items;
+    try std.testing.expectEqual(2, rs.len);
+    try std.testing.expectEqualStrings("{2{a}}", rs[0].old);
+    try std.testing.expectEqualStrings("{a, a}", rs[0].new);
+    try std.testing.expectEqual(4, rs[1].line);
+}
 
 fn run(result: *anyerror!void) void {
     result.* = runAll();
@@ -53,6 +92,16 @@ fn runAll() !void {
         if (line.len == 0 or line[0] == '#') continue;
         try xfail.put(arena, line[0 .. std.mem.findScalar(u8, line, ' ') orelse line.len], {});
     }
+    const rulings_path = try std.fs.path.join(arena, &.{ options.repoRoot(), "tests/differential/render.rulings" });
+    var rulings = try readRulings(arena, try Io.Dir.cwd().readFileAlloc(io, rulings_path, arena, .limited(1 << 20)));
+    // A ruling's clause must be one its fixture cites (`clause.uncited`).
+    for (rulings.keys(), rulings.values()) |rel, l| {
+        const fx = try Io.Dir.cwd().readFileAlloc(io, try std.fs.path.join(arena, &.{ options.fixtureRoot(), rel }), arena, .limited(1 << 26));
+        for (l.items) |r| if (clause.uncited(r.clause, fx)) |c| {
+            std.debug.print("RULING render.rulings:{d} {s} cites {s}, which the fixture's //! lrm and //! inherited lines do not\n", .{ r.line, rel, c });
+            return error.RulingCitesAnotherClause;
+        };
+    }
     var out: Io.Writer.Allocating = .init(arena);
     var tally: Tally = .{};
     var seen: std.StringHashMapUnmanaged(void) = .empty;
@@ -60,7 +109,8 @@ fn runAll() !void {
     defer per.deinit();
     for (try collect(arena, io)) |rel| {
         _ = per.reset(.retain_capacity);
-        const why = try checkFixture(per.allocator(), io, rel, &tally) orelse {
+        const rules: []Rule = if (rulings.getPtr(rel)) |l| l.items else &.{};
+        const why = try checkFixture(per.allocator(), io, rel, rules, &tally) orelse {
             tally.skipped += 1;
             continue;
         };
@@ -78,12 +128,16 @@ fn runAll() !void {
             try out.writer.print("XPASS {s}: agrees now; delete its render.xfail line\n", .{rel});
         }
     }
+    for (rulings.keys(), rulings.values()) |rel, l| for (l.items) |r| if (!r.used) {
+        tally.failed += 1;
+        try out.writer.print("STALE render.rulings:{d} {s}: no differing pair of the fixture is old `{s}` new `{s}`\n", .{ r.line, rel, r.old, r.new });
+    };
     var it = xfail.keyIterator();
     while (it.next()) |k| if (!seen.contains(k.*)) {
         tally.failed += 1;
         try out.writer.print("STALE {s}: render.xfail names a fixture that was not compared\n", .{k.*});
     };
-    std.debug.print("{s}diff-render: {d} fixtures, {d} expression pairs ({d} ruled: old folded them), {d} fixtures differ ({d} listed), {d} skipped (a parser refused), {d} failures\n", .{ out.written(), tally.fixtures, tally.pairs, tally.ruled, tally.differ, tally.xfailed, tally.skipped, tally.failed });
+    std.debug.print("{s}diff-render: {d} fixtures, {d} expression pairs ({d} ruled: old folded them; {d} ruled by file), {d} fixtures differ ({d} listed), {d} skipped (a parser refused), {d} failures\n", .{ out.written(), tally.fixtures, tally.pairs, tally.ruled, tally.by_file, tally.differ, tally.xfailed, tally.skipped, tally.failed });
     if (tally.failed != 0) return error.DiffRenderFailed;
 }
 
@@ -110,7 +164,7 @@ fn collect(arena: std.mem.Allocator, io: Io) ![]const []const u8 {
 
 /// Null when either side refuses the fixture; else the differences' text
 /// ("" when every pair agrees).
-fn checkFixture(arena: std.mem.Allocator, io: Io, rel: []const u8, tally: *Tally) !?[]const u8 {
+fn checkFixture(arena: std.mem.Allocator, io: Io, rel: []const u8, rules: []Rule, tally: *Tally) !?[]const u8 {
     const path = try std.fs.path.join(arena, &.{ options.fixtureRoot(), rel });
     const digital = std.mem.eql(u8, std.fs.path.extension(rel), ".v");
     const source = try Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(1 << 26));
@@ -235,6 +289,20 @@ fn checkFixture(arena: std.mem.Allocator, io: Io, rel: []const u8, tally: *Tally
         }
     }
     tally.ruled += @intCast(ruled.items.len);
+    // A pair the code cannot rule stands when a `render.rulings` line of the
+    // fixture pins both its texts, byte for byte.
+    var at: usize = 0;
+    while (at < left.items.len) {
+        const d = left.items[at];
+        const hit = for (rules) |*r| {
+            if (std.mem.eql(u8, r.old, d.old) and std.mem.eql(u8, r.new, d.new)) break r;
+        } else null;
+        if (hit) |r| {
+            r.used = true;
+            tally.by_file += 1;
+            _ = left.orderedRemove(at);
+        } else at += 1;
+    }
     var why: Io.Writer.Allocating = .init(arena);
     for (left.items, 0..) |d, k| {
         if (k == examples_max) {

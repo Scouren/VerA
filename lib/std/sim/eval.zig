@@ -475,7 +475,7 @@ fn long(s: *State, a: Allocator, e: u32) Error!i32 {
 
 /// The §17.9.3 listing's draw and its next seed; null for a bad parameter.
 fn dist(f: Program.Dist, seed: i32, x_: i32, y_: i32) ?struct { value: i32, seed: i32 } {
-    const rng = @import("kernels").rng_kernels;
+    const rng = @import("std_kernels").rng;
     const bad = switch (f) {
         .random, .uniform, .normal => false,
         .exponential, .poisson, .chi_square, .t => x_ <= 0,

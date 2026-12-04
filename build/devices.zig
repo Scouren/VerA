@@ -195,7 +195,8 @@ pub fn add(g: Graph, va_gen: Gen, next: *Build.Step.Compile, flip: bool) void {
         .{ &.{"--emit-zig"}, "verilog-ams/ch07_mixed_signal/v_integer.v", 1, "error[E1103]: design cannot be a contract device: module `v_integer`: an integer or time port" },
         .{ &.{"--emit-zig"}, "verilog-ams/ch07_mixed_signal/v_pins.v", 1, "error[E1103]: design cannot be a contract device: module `v_pins`: more than 65535 pins" },
         .{ &.{"--emit-zig"}, "verilog-ams/ch07_mixed_signal/v_tran.v", 1, "error[E1103]: design cannot be a contract device: module `v_tran`: a §7.6 pass switch" },
-        .{ &.{ "--emit-zig", "--state=auto" }, "verilog-ams/ch07_mixed_signal/v_inv.v", 1, "error[E1103]: design cannot be a contract device: a contract device is 4-state: --state=auto" },
+        // The new driver has one 4-state mode: `--state=2` is its refusal (C2 drops the old row).
+        if (flip) .{ &.{ "--emit-zig", "--state=2" }, "verilog-ams/ch07_mixed_signal/v_inv.v", 2, "error: `--state=2`: the .v executable is IEEE 1364 §4.1 4-state; it has no 2-state mode" } else .{ &.{ "--emit-zig", "--state=auto" }, "verilog-ams/ch07_mixed_signal/v_inv.v", 1, "error[E1103]: design cannot be a contract device: a contract device is 4-state: --state=auto" },
         .{ &.{"--emit-zig"}, "verilog-ams/ch07_mixed_signal/v_sv.sv", 2, "error[E1104]: a SystemVerilog source is not supported" },
         .{ &.{"--emit-zig"}, "verilog-ams/ch07_mixed_signal/v_seconds.v", 0, "warning[W1155]: device digital tick is 1 s" },
     }) |r| {

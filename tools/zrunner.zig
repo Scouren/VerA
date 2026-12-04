@@ -4,6 +4,8 @@
 //! not `CLICOLOR_FORCE`: a Run step that sets an environment variable
 //! hashes the whole clone of it into its cache key, research/builds.md F1);
 //! `CLICOLOR_FORCE` still works when run by hand, with no `--color=on`.
+//! `--shard=<i>/<n>` runs only the tests whose index is `i` modulo `n`, so
+//! one artifact's tests can run as `n` processes side by side (`test_all`).
 //!
 //! Every test runs on a fresh `std.testing.allocator` and `std.testing.io`,
 //! as the stock 0.17 runner sets them up, and fails when it raises the
@@ -17,7 +19,7 @@
 //! - `pub fn FileReporter.init(threaded: *std.Io.Threaded, file: std.Io.File, buffer: []u8) !FileReporter`
 //! - `pub fn fuzz(context: anytype, comptime testOne: fn (@TypeOf(context), *std.testing.Smith) anyerror!void, options: std.testing.FuzzInputOptions) anyerror!void`
 //! - `pub fn main(init: std.process.Init.Minimal) !void`
-//! - `pub fn run(arena: *std.heap.ArenaAllocator, io: std.Io, environ: std.process.Environ, process_name: []const u8, reporter: *FileReporter, results_path: ?[]const u8) !void`
+//! - `pub fn run(arena: *std.heap.ArenaAllocator, io: std.Io, environ: std.process.Environ, process_name: []const u8, reporter: *FileReporter, results_path: ?[]const u8, shard: Shard) !void`
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -74,6 +76,26 @@ const xfail_prefix = "xfail(";
 /// (the preprocessor's and parser's depth tests); the rest are under 270
 /// MiB. The budget leaves the largest a 1.3x margin.
 const rss_budget: usize = 640 << 20;
+
+/// One process's share of an artifact's tests: index `index` modulo `count`.
+/// Every test is in exactly one of the `count` shards.
+const Shard = struct {
+    index: u32 = 0,
+    count: u32 = 1,
+
+    fn parse(text: []const u8) !Shard {
+        const i, const n = std.mem.cutScalar(u8, text, '/') orelse return error.BadShard;
+        const shard: Shard = .{ .index = try std.fmt.parseInt(u32, i, 10), .count = try std.fmt.parseInt(u32, n, 10) };
+        if (shard.count == 0 or shard.index >= shard.count) return error.BadShard;
+        return shard;
+    }
+
+    fn has(shard: Shard, test_index: usize) bool {
+        assert(shard.count > 0);
+        assert(shard.index < shard.count);
+        return test_index % shard.count == shard.index;
+    }
+};
 
 /// Seeded inputs `fuzz` adds to each fuzz test's corpus in a plain run.
 const fuzz_runs = 256;
@@ -412,15 +434,18 @@ pub fn main(init: std.process.Init.Minimal) !void {
     const process_name = args.next() orelse unreachable;
     var results_path: ?[]const u8 = null;
     var color_arg = false;
+    var shard: Shard = .{};
     while (args.next()) |arg| {
-        if (std.mem.cutPrefix(u8, arg, "--results=")) |path| results_path = path else if (std.mem.eql(u8, arg, "--color=on")) {
+        if (std.mem.cutPrefix(u8, arg, "--results=")) |path| results_path = path else if (std.mem.cutPrefix(u8, arg, "--shard=")) |text| {
+            shard = try .parse(text);
+        } else if (std.mem.eql(u8, arg, "--color=on")) {
             color_arg = true;
         } else return error.UnknownArgument;
     }
 
     var io_buffer: [2048]u8 = undefined;
     var reporter: FileReporter = try .init(&threaded, std.Io.File.stdout(), &io_buffer, color_arg or threaded.environ.exist.CLICOLOR_FORCE);
-    try run(&arena, threaded.io(), init.environ, process_name, &reporter, results_path);
+    try run(&arena, threaded.io(), init.environ, process_name, &reporter, results_path, shard);
 }
 
 /// Runs every test of `builtin.test_functions` in order and writes the report
@@ -434,8 +459,11 @@ pub fn run(
     process_name: []const u8,
     reporter: *FileReporter,
     results_path: ?[]const u8,
+    shard: Shard,
 ) !void {
-    const tests: []const TestFn = builtin.test_functions;
+    var mine: std.ArrayList(TestFn) = .empty;
+    for (builtin.test_functions, 0..) |t, i| if (shard.has(i)) try mine.append(arena.allocator(), t);
+    const tests: []const TestFn = mine.items;
 
     var report = Report{
         .process_name = process_name,
@@ -591,6 +619,22 @@ test "Test.wrap: the namespace before `.test.`/`.decltest.`, the name after" {
         const t = Test.wrap(.{ .name = c[0], .func = &f });
         try std.testing.expectEqualStrings(c[1], t.namespace);
         try std.testing.expectEqualStrings(c[2], t.name);
+    }
+}
+
+test "Shard: every test index is in exactly one of n shards; a bad shard is refused" {
+    for (1..6) |n| {
+        for (0..50) |i| {
+            var owners: usize = 0;
+            for (0..n) |k| {
+                if ((Shard{ .index = @intCast(k), .count = @intCast(n) }).has(i)) owners += 1;
+            }
+            try std.testing.expectEqual(@as(usize, 1), owners);
+        }
+    }
+    try std.testing.expectEqual(Shard{ .index = 2, .count = 4 }, try Shard.parse("2/4"));
+    for ([_][]const u8{ "4/4", "0/0", "1", "a/2", "-1/2" }) |bad| {
+        if (Shard.parse(bad)) |_| return error.TestUnexpectedResult else |_| {}
     }
 }
 

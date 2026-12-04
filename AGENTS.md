@@ -242,7 +242,14 @@ So:
    Pass one corpus step per call: the slot is one process, and six corpus
    steps in one `zig build` run side by side and ran the machine out of
    memory.
-4. **Narrow before you widen:** first `test-<module>`, then
+4. **Narrow before you widen:** first the quick build,
+   `tools/quick.sh <worktree> <base>` (under 60 s: `check` plus the
+   `test-<module>` of every module that reaches a changed file, and, when
+   only fixtures changed, the `diff-*` steps filtered to them; `quick.sh
+   plan` prints the build without running it). Pass `<base>`, the commit
+   your branch left from: the default, the merge base with `main`, maps
+   almost every module on a long-lived branch. It does not run the tests
+   of modules that import the one you touched; `test` does. Then
    `diff-comp -Dcomp-filter='a|b'` on the fixtures you touched, then the
    full gate once, at the end: `tools/gate.sh <worktree>` (`test`, then
    every `diff-*` as its own slot call, two at a time; it names each

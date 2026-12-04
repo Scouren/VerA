@@ -8,6 +8,7 @@
 //! - `pub const Verdict = enum { compiles, fails }`
 //! - `pub const CheckError`
 //! - `pub fn typeCheck(f: File, gpa: Allocator, io: Io, q: *Queue, device: []const u8, source_path: []const u8, err: *Io.Writer) CheckError!Verdict`
+//! - `pub fn printDoesNotCompile(err: *Io.Writer, source_path: []const u8) Io.Writer.Error!void`
 
 const std = @import("std");
 const Io = std.Io;
@@ -119,15 +120,21 @@ pub fn typeCheck(f: File, gpa: Allocator, io: Io, q: *Queue, device: []const u8,
         .ok => return .compiles,
         .failed => |*bundle| {
             defer bundle.deinit(gpa);
-            try err.print(
-                "error: {s}: codegen produced Zig that does not compile — this is an engine bug, " ++
-                    "not a problem with the model:\n",
-                .{source_path},
-            );
+            try printDoesNotCompile(err, source_path);
             try bundle.renderToWriter(.{}, err);
             return .fails;
         },
     }
+}
+
+/// The sentence that heads a generated device's compile errors, for every
+/// build that compiles one (`--check` here, the driver's `--emit-so`).
+pub fn printDoesNotCompile(err: *Io.Writer, source_path: []const u8) Io.Writer.Error!void {
+    try err.print(
+        "error: {s}: codegen produced Zig that does not compile — this is an engine bug, " ++
+            "not a problem with the model:\n",
+        .{source_path},
+    );
 }
 
 // ---- private ----

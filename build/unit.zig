@@ -25,6 +25,9 @@ const cliExe = common.cliExe;
 const defineModules = common.defineModules;
 const dropNixTmpKeys = common.dropNixTmpKeys;
 
+/// How many processes run `tests/unit.zig`'s artifact (`test_all`).
+const unit_shards = 8;
+
 /// What later phases build on: the fixture runner and the `check` step.
 pub const Added = struct { suite_exe: *Build.Step.Compile, check: *Build.Step };
 
@@ -81,18 +84,31 @@ pub fn add(g: Graph, ams: bool) Added {
     // even at the same commit. `VERA_REPO_ROOT` is this Run step's own, not
     // cloned from `nix develop`'s, so dropNixTmpKeys keeps it cacheable.
     all_mod.addImport("repo_options", m.make("tests/repo_options.zig", &.{}));
-    const all_run = testRun(b, "test_all", all_mod, runner, results_dir);
-    all_run.setEnvironmentVariable("VERA_REPO_ROOT", pathFromRoot(b, "."));
-    dropNixTmpKeys(all_run);
+    // One artifact, run as `unit_shards` processes side by side (zrunner's
+    // `--shard`): its tests are serial within a process, and the whole was
+    // the slowest run in `test` (60 s of 150 s, 2026-12-04).
+    const all_test = b.addTest(.{ .name = "test_all", .root_module = all_mod, .test_runner = runner });
+    all_step.dependOn(&all_test.step);
     // Reads the tree at test time: every file it can reach is an input, so a
     // no-op build reuses the result (globFiles re-runs configure for new files).
-    for ([_][]const u8{ "lib", "src", "tools", "tests", "docs" }) |dir| {
-        for (globFiles(b, dir, "")) |f| all_run.addFileInput(b.path(f));
+    var tree: std.ArrayList([]const u8) = .empty;
+    for ([_][]const u8{ "lib", "src", "tools", "tests", "docs" }) |dir| tree.appendSlice(b.allocator, globFiles(b, dir, "")) catch @panic("OOM");
+    tree.appendSlice(b.allocator, &.{ "build.zig", "build.zig.zon" }) catch @panic("OOM");
+    const unit_step = b.step("test-unit", "Run tests/unit.zig, the cross-module claims, only");
+    for (0..unit_shards) |k| {
+        const all_run = b.addRunArtifact(all_test);
+        all_run.addArgs(&.{ "--color=on", b.fmt("--shard={d}/{d}", .{ k, unit_shards }) });
+        all_run.expectExitCode(0);
+        if (results_dir) |dir| {
+            all_run.addArg(b.fmt("--results={s}/test_all-{d}.tsv", .{ pathFromRoot(b, dir), k }));
+            all_run.has_side_effects = true;
+        }
+        all_run.setEnvironmentVariable("VERA_REPO_ROOT", pathFromRoot(b, "."));
+        dropNixTmpKeys(all_run);
+        for (tree.items) |f| all_run.addFileInput(b.path(f));
+        test_step.dependOn(&all_run.step);
+        unit_step.dependOn(&all_run.step);
     }
-    all_run.addFileInput(b.path("build.zig"));
-    all_run.addFileInput(b.path("build.zig.zon"));
-    test_step.dependOn(&all_run.step);
-    b.step("test-unit", "Run tests/unit.zig, the cross-module claims, only").dependOn(&all_run.step);
 
     // LLVM: the self-hosted backend emits no coverage, so the fuzzer sees no PCs.
     const fuzz_test = b.addTest(.{ .name = "fuzz", .root_module = m.make("tests/fuzz.zig", &.{ .{ .name = "vera", .module = vera }, .{ .name = "exe", .module = byName(mods, "exe") }, .{ .name = "sim", .module = sim } }), .use_llvm = true });

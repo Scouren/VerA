@@ -115,6 +115,7 @@ def row_clauses(row):
 # ---------------------------------------------------------------------------
 
 TEST_START = re.compile(r'\btest\s+(?:"(?:[^"\\]|\\.)*"\s*)?\{')
+TAG_RE = re.compile(r"\.(\w+)")
 UNKNOWN_RE = re.compile(r"\[([EW][0-9]{4})\]|\"([EW][0-9]{4})\"")
 
 
@@ -158,14 +159,16 @@ def scan_raises(names):
     """{spelling: [(path, lineno), ...]} for every catalogue spelling found
     as a `.tag` token or a bracketed/quoted string, plus every bracketed or
     quoted `[EW]\\d{4}` spelling that names no row (`unknown`, keyed "")."""
-    tagged = {re.compile(r"\." + re.escape(n) + r"\b"): n for n in names}
+    # Every name is a word, so `\.name\b` matches exactly when a `.`'s whole
+    # word run is the name: one scan per line, not one per name per line.
+    assert all(re.fullmatch(r"\w+", n) for n in names)
     raises = collections.defaultdict(list)
     unknown = collections.defaultdict(list)
     for path in source_files():
         text = strip_test_blocks(path.read_text(errors="replace"))
         for lineno, line in enumerate(text.splitlines(), 1):
-            for pattern, name in tagged.items():
-                if pattern.search(line):
+            for name in dict.fromkeys(TAG_RE.findall(line)):
+                if name in names:
                     raises[name].append((path, lineno))
             for um in UNKNOWN_RE.finditer(line):
                 spelling = um.group(1) or um.group(2)

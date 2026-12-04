@@ -3,3 +3,5 @@
 # gold; tests/differential/comp.zig `tiebreak`). One line each: the fixture
 # path, then the //! lrm clause and why the old side is wrong.
 verilog/19_compiler_directives/macro_text_1800_forms_warn.v IEEE 1364-2005 §19.3.1: W0151 points at each `define; the old side points past the first body (11:34) and the second at 13:33, a line with no macro text
+verilog-a/annex_b_keywords/keyword_function_name_rejected.va VAMS-2023 §2.8, annex B: a keyword is no function name (E0208); the old parser then reports E0206 for the function's own `input x` on text it recovered, a cascade
+verilog-a/ch04_expressions/reject_4_7_2_1_analog_function_with_range.va VAMS-2023 §4.7.2.1, A.2.6: an analog function takes no range (E0208); the old parser then reports E0206 for the function's own `input x` on text it recovered, a cascade

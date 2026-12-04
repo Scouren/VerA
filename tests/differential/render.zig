@@ -218,7 +218,7 @@ fn checkFixture(arena: std.mem.Allocator, io: Io, rel: []const u8, tally: *Tally
     // replaced by its old, is the old text. So a wrong render still differs.
     var ruled: std.ArrayList(Pair) = .empty;
     var left: std.ArrayList(Pair) = .empty;
-    for (differ.items) |d| (if (try sameValue(arena, d.old, d.new)) &ruled else &left).append(arena, d) catch return error.OutOfMemory;
+    for (differ.items) |d| (if (try sameValue(arena, d.old, d.new) or try lostIndex(arena, d.old, d.new)) &ruled else &left).append(arena, d) catch return error.OutOfMemory;
     var changed = true;
     while (changed) {
         changed = false;
@@ -273,29 +273,45 @@ fn sameValue(arena: std.mem.Allocator, old: []const u8, new: []const u8) !bool {
     const l = sema.digital.lower(arena, &zcu, .{ .sources = &.{.{ .tree = tree, .pp = out }} }, &why) catch return false;
     var w: Io.Writer.Discarding = .init(&.{});
     var st = std_sim.State.init(arena, &l.program, &w.writer) catch return false;
-    var planes: [2][]const u64 = undefined;
+    var lits: [2]std_sim.logic.Literal = undefined;
     var found: u2 = 0;
     for (l.slot_names, 0..) |name, slot| {
         const k: usize = if (std.mem.eql(u8, name, "A")) 0 else if (std.mem.eql(u8, name, "B")) 1 else continue;
         const lit = std_sim.eval.read(&st, arena, @intCast(slot)) catch return false;
-        planes[k] = lit.planes;
+        lits[k] = lit;
         found += 1;
     }
     if (found != 2) return false;
-    // Zero-extended to the wider: a value's bits past its width are 0.
-    const n = @max(planes[0].len, planes[1].len) / 2;
-    for (0..n) |word| for (0..2) |plane| {
-        const a = wordOf(planes[0], plane, word);
-        const b = wordOf(planes[1], plane, word);
-        if (a != b) return false;
-    };
+    // Extended to the wider by each one's own sign (old spelled an unsized
+    // signed constant from its 64-bit value: `'shffffffff` is
+    // `'shffffffffffffffff` there, both -1).
+    const width = @max(lits[0].width, lits[1].width);
+    for (0..width) |i| if (bitOf(lits[0], i) != bitOf(lits[1], i)) return false;
     return true;
 }
 
-/// Word `word` of plane `plane` (0 value, 1 unknown) of `planes`, 0 past it.
-fn wordOf(planes: []const u64, plane: usize, word: usize) u64 {
-    const n = planes.len / 2;
-    return if (word < n) planes[plane * n + word] else 0;
+/// Bit `i` of `lit` as its plane pair, sign- or zero-extended past its width.
+fn bitOf(lit: std_sim.logic.Literal, i: usize) u2 {
+    const at = if (i < lit.width) i else if (lit.signed) lit.width - 1 else return 0;
+    const n = lit.planes.len / 2;
+    const v: u2 = @intCast((lit.planes[at / 64] >> @intCast(at % 64)) & 1);
+    const u: u2 = @intCast((lit.planes[n + at / 64] >> @intCast(at % 64)) & 1);
+    return v | (u << 1);
+}
+
+/// Ruling: old's parser lost a hierarchical name's index expression
+/// (`target[].val` for `target[i].val`): `old` is `new` with every
+/// bracket's contents dropped, and has an empty `[]`.
+fn lostIndex(arena: std.mem.Allocator, old: []const u8, new: []const u8) !bool {
+    if (std.mem.find(u8, old, "[]") == null) return false;
+    var out: std.ArrayList(u8) = .empty;
+    var depth: u32 = 0;
+    for (new) |c| {
+        if (c == ']') depth -|= 1;
+        if (depth == 0) try out.append(arena, c);
+        if (c == '[') depth += 1;
+    }
+    return std.mem.eql(u8, out.items, old);
 }
 
 /// The token old's parser keys `node` at: a call's callee name (its main

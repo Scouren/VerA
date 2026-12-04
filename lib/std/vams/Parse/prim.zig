@@ -119,6 +119,7 @@ pub fn parseDelayControl(p: *Parse) Error!Node.Index {
 /// The terminal count and output lvalues are A.3.1/A.3.3's.
 pub fn parseGates(p: *Parse) Error!Node.Index {
     const kw = p.tok_i;
+    try p.notice(.gate, kw, 0);
     const tag = p.tokenTag(kw);
     p.tok_i += 1;
     const pull = tag == .keyword_pullup or tag == .keyword_pulldown;
@@ -185,6 +186,7 @@ pub fn parseSpecify(p: *Parse) Error!Node.Index {
         if (p.tokenTag(p.tok_i) == .eof or p.tokenTag(p.tok_i) == .keyword_endmodule) return p.fail(.invalid_specify_item);
         try p.push(try parseSpecifyItem(p));
     }
+    try p.notice(.specify, kw, 0);
     return p.addNode(.specify_block, kw, .{ .extra_range = try p.spanFrom(top) });
 }
 

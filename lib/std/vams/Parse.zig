@@ -47,6 +47,8 @@ source: [:0]const u8,
 tokens: Ast.TokenList.Slice,
 tok_i: TokenIndex,
 errors: std.ArrayList(Ast.Error),
+/// `Ast.notices`: what an analog compile models with nothing, in parse order.
+notices: std.ArrayList(Ast.Notice),
 nodes: Ast.NodeList,
 extra_data: std.ArrayList(u32),
 /// The lists being collected, innermost on top: a user pushes above the
@@ -101,6 +103,7 @@ pub fn run(gpa: Allocator, source: [:0]const u8, tokens: Ast.TokenList.Slice, op
         .tokens = tokens,
         .tok_i = 0,
         .errors = .empty,
+        .notices = .empty,
         .nodes = .empty,
         .extra_data = .empty,
         .scratch = .empty,
@@ -117,6 +120,7 @@ pub fn run(gpa: Allocator, source: [:0]const u8, tokens: Ast.TokenList.Slice, op
         .ieee1364 = options.discrete,
     };
     defer p.errors.deinit(gpa);
+    defer p.notices.deinit(gpa);
     defer p.nodes.deinit(gpa);
     defer p.extra_data.deinit(gpa);
     defer p.scratch.deinit(gpa);
@@ -129,7 +133,9 @@ pub fn run(gpa: Allocator, source: [:0]const u8, tokens: Ast.TokenList.Slice, op
     const extra = try p.extra_data.toOwnedSlice(gpa);
     errdefer gpa.free(extra);
     const errors = try p.errors.toOwnedSlice(gpa);
-    return .{ .source = source, .tokens = tokens, .nodes = p.nodes.toOwnedSlice(), .extra_data = extra, .errors = errors };
+    errdefer gpa.free(errors);
+    const notices = try p.notices.toOwnedSlice(gpa);
+    return .{ .source = source, .tokens = tokens, .nodes = p.nodes.toOwnedSlice(), .extra_data = extra, .errors = errors, .notices = notices };
 }
 
 pub fn tokenTag(p: *const Parse, i: TokenIndex) Token.Tag {
@@ -233,6 +239,14 @@ pub fn spanFrom(p: *Parse, top: usize) Allocator.Error!Node.SubRange {
 pub fn warn(p: *Parse, tag: Ast.Error.Tag) Allocator.Error!void {
     @branchHint(.cold);
     try p.warnAt(tag, p.tok_i);
+}
+
+/// Records `Ast.Notice` `tag` at `tok`: a warning an analog compile
+/// reports, which never stops AstGen.
+pub fn notice(p: *Parse, tag: Ast.Notice.Tag, tok: TokenIndex, extra: u32) Allocator.Error!void {
+    @branchHint(.cold);
+    assert(tok < p.tokens.len);
+    try p.notices.append(p.gpa, .{ .tag = tag, .token = tok, .extra = extra });
 }
 
 pub fn warnAt(p: *Parse, tag: Ast.Error.Tag, tok: TokenIndex) Allocator.Error!void {
@@ -446,11 +460,23 @@ fn recoverTopLevel(p: *Parse, before: TokenIndex) void {
     };
 }
 
-/// §2.7 Table 2-2 over every string literal: an octal escape above `\377`.
+/// §2.7 Table 2-2 over every string literal: an octal escape above `\377`
+/// is an error; an escape the table does not list (`\q`) a notice, kept
+/// as its character (the old `checkEscapes`).
 fn checkStrings(p: *Parse) Allocator.Error!void {
     for (p.tokens.items(.tag), 0..) |tag, i| {
         if (tag != .string_literal) continue;
-        if (number_literal.badEscape(p.tokenText(@intCast(i))) != null) try p.warnAt(.invalid_string_escape, @intCast(i));
+        const text = p.tokenText(@intCast(i));
+        if (number_literal.badEscape(text) != null) try p.warnAt(.invalid_string_escape, @intCast(i));
+        var k: usize = 1;
+        while (k + 2 < text.len) : (k += 1) {
+            if (text[k] != '\\') continue;
+            k += 1;
+            switch (text[k]) {
+                'n', 't', '\\', '"', '0'...'7' => {},
+                else => try p.notice(.string_escape, @intCast(i), @intCast(k - 1)),
+            }
+        }
     }
 }
 

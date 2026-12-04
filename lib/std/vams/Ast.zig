@@ -10,14 +10,14 @@
 //! `Node.Tag` documents), §2.9, §10.6.
 //!
 //! Contents:
-//! - fields `source`, `tokens`, `nodes`, `extra_data`, `errors`
+//! - fields `source`, `tokens`, `nodes`, `extra_data`, `errors`, `notices`
 //! - `pub const TokenIndex`, `pub const ByteOffset`, `pub const TokenList`, `pub const NodeList`
 //! - `pub const OptionalTokenIndex = enum(u32)`, `OptionalTokenIndex.unwrap`, `OptionalTokenIndex.fromOptional`
 //! - `pub const ExtraIndex = enum(u32)`
 //! - `pub const KeywordSet`
 //! - `pub const ParseOptions = struct`
 //! - `pub const Node = struct`: `Node.Tag`, `Node.Data`, `Node.Index` (`toOptional`), `Node.OptionalIndex`, `Node.SubRange`, and the extra payloads `Module`, `Decl`, `NetDecl`, `ParamAssign`, `ValueRange`, `Branch`, `Instantiation`, `Instance`, `GateInstance`, `Function`, `Udp`, `Insertion`, `For`, `If`, `Timed`, `Indirect`, `MinTypMax`, `Ternary`, `Pair`, `Path`
-//! - `pub const Error = struct` (`Error.Tag`, `Error.Site`)
+//! - `pub const Error = struct` (`Error.Tag`, `Error.Site`), `pub const Notice = struct` (`Notice.Tag`)
 //! - `pub const full`, `pub const parse_errors` (`report`, `code`)
 //! - `pub fn parse(gpa: Allocator, source: [:0]const u8, options: ParseOptions) Allocator.Error!Ast`
 //! - `pub fn deinit(tree: *Ast, gpa: Allocator) void`
@@ -45,6 +45,10 @@ tokens: TokenList.Slice,
 nodes: NodeList.Slice,
 extra_data: []u32,
 errors: []const Error,
+/// What the parser read and an analog compile models with nothing: a
+/// warning each (`parse_errors.reportNotices`), never an error, so a tree
+/// with notices still reaches AstGen.
+notices: []const Notice = &.{},
 
 pub const TokenIndex = u32;
 pub const ByteOffset = u32;
@@ -440,6 +444,21 @@ pub const Node = struct {
 
 /// One parse error, kept in the tree: what was wrong at `token`, and the
 /// tag `expected_token` wanted.
+/// One thing an analog compile does not model, at its token (`notices`).
+pub const Notice = struct {
+    tag: Tag,
+    token: TokenIndex,
+    /// `string_escape`: the escape's byte offset in the string token;
+    /// `own_math_fn`: the keyword set in effect (`KeywordSet`'s backing int).
+    extra: u32 = 0,
+
+    pub const Tag = enum(u8) { gate, specify, config, own_math_fn, string_escape };
+};
+
+comptime {
+    assert(@sizeOf(Notice) == 12);
+}
+
 pub const Error = struct {
     tag: Tag,
     token: TokenIndex,
@@ -711,6 +730,7 @@ pub fn deinit(tree: *Ast, gpa: Allocator) void {
     tree.nodes.deinit(gpa);
     gpa.free(tree.extra_data);
     gpa.free(tree.errors);
+    gpa.free(tree.notices);
     tree.* = undefined;
 }
 

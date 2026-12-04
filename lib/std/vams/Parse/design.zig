@@ -225,6 +225,7 @@ pub fn parseConfig(p: *Parse) Error!Node.Index {
         _ = try p.expect(.semicolon);
         try p.push(try p.addNode(.config_rule, rule, .{ .token = p.tok_i - 1 }));
     }
+    try p.notice(.config, kw, 0);
     return p.addNode(.config_decl, kw, .{ .extra_range = try p.spanFrom(top) });
 }
 

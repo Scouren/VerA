@@ -49,9 +49,13 @@ pub fn bundle(comp: *Compilation) Allocator.Error!Diag {
     // map files start at index 0.
     if (comp.libmap) |m| try m.report(&w, @fromBackingInt(pp_files + net_files));
     for (comp.units.items) |*u| {
-        if (u.tree.errors.len != 0) {
+        // The old parser's notices (W0252, W0251, W0253, W0259, W0149), an
+        // analog compile's only: the IEEE 1364 route models them all.
+        const notices = !comp.config.digital() and u.tree.notices.len != 0;
+        if (u.tree.errors.len != 0 or notices) {
             var pw: Diag.Wip = .init(comp.gpa);
             defer pw.deinit();
+            if (notices) try vams.Ast.parse_errors.reportNotices(&u.tree, &pw);
             try vams.Ast.parse_errors.report(&u.tree, &pw);
             var parsed = try pw.toOwnedBundle();
             defer parsed.deinit(comp.gpa);

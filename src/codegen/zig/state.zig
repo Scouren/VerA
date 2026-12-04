@@ -92,7 +92,10 @@ pub fn genInstanceFields(dg: *DeclGen, w: *std.Io.Writer) DeclGen.Error!void {
     try @import("files.zig").genInstanceFields(dg, w);
     for (dg.held_field, 0..) |field, i| if (field) |f| {
         if (isStr(dg, i))
-            try dg.layTerm(.instance, try std.fmt.allocPrint(dg.arena, "K.str.ZStrHeldN({d})", .{try strings.capOf(dg, i)}))
+            try dg.layTerm(.instance, if (arrayLen(dg, i)) |n|
+                try std.fmt.allocPrint(dg.arena, "[{d}]K.str.ZStrHeldN({d})", .{ n, try heldCap(dg, i) })
+            else
+                try std.fmt.allocPrint(dg.arena, "K.str.ZStrHeldN({d})", .{try heldCap(dg, i)}))
         else
             dg.lay(.instance, 8 * @as(u64, arrayLen(dg, i) orelse 1));
         w.print("    {s}: ", .{f}) catch return error.OutOfMemory;
@@ -117,9 +120,11 @@ pub fn genEntries(dg: *DeclGen, w: *std.Io.Writer) DeclGen.Error!void {
     const st = status.hasStatus(dg);
     const rng_state = random.hasState(dg);
     const rng_internal = random.hasInternal(dg);
-    // T36: `$bound_step` needs `run`'s `m` even with no held variable,
-    // table, limiter, operator or status (`ops.genAccept` writes it).
-    const bound_step = dg.device.kernel.bound_step != null;
+    // T36: `$bound_step` and `$vera_reject_step` need `run`'s `m` even with
+    // no held variable, table, limiter, operator or status (`ops.genAccept`
+    // writes the one, the reject request below reads the other).
+    const reject = dg.device.kernel.reject_step != null;
+    const bound_step = dg.device.kernel.bound_step != null or reject;
     const has_paths = dg.path_sites.len != 0;
     if (!held and !tables and limits == 0 and opf.len == 0 and !st and !bound_step and !rng_state and !has_paths) return;
     const p = struct {
@@ -173,9 +178,15 @@ pub fn genEntries(dg: *DeclGen, w: *std.Io.Writer) DeclGen.Error!void {
     try paths.genStage(dg, w);
     try ops.genAccept(dg, w);
     try random.genAccept(dg, w);
+    // VerA's `$vera_reject_step`: in a transient, a retry time before this
+    // point rejects it (the old backend's `state.zig`); the host undoes
+    // every write this call made (bench/step.zig `step`).
+    if (reject) try p(w, "    if (sim.kind == .tran and m.reject_step.val() < sim.t) return .{{ .request_reject_at = m.reject_step.val() }};\n", .{});
     for (dg.held_field, 0..) |field, i| if (field) |f| {
-        if (isStr(dg, i))
-            try p(w, "    inst.{s} = K.str.zStrHeldN({d}, m.h{d});\n", .{ f, try strings.capOf(dg, i), i })
+        if (isStr(dg, i) and arrayLen(dg, i) != null)
+            try p(w, "    for (&inst.{s}, m.h{d}) |*e, v| e.* = K.str.zStrHeldN({d}, v);\n", .{ f, i, try heldCap(dg, i) })
+        else if (isStr(dg, i))
+            try p(w, "    inst.{s} = K.str.zStrHeldN({d}, m.h{d});\n", .{ f, try heldCap(dg, i), i })
         else if (arrayLen(dg, i) != null and !isInt(dg, i))
             try p(w, "    for (&inst.{s}, m.h{d}) |*e, v| e.* = v.val();\n", .{ f, i })
         else
@@ -252,11 +263,25 @@ fn isStr(dg: *const DeclGen, i: usize) bool {
     return strings.isStrType(dg.air.instructions.items(.data)[i].ty);
 }
 
+/// Held string slot `i`'s field capacity: the most of its row's elements'
+/// (`strings.capOf`), so an array's elements share one type.
+fn heldCap(dg: *DeclGen, i: usize) DeclGen.Error!u64 {
+    const d = dg.device;
+    for (d.held.items(.slot), d.held.items(.count)) |slot, count| {
+        const s = @backingInt(slot);
+        if (i < s or i >= s + count) continue;
+        var cap: u64 = 0;
+        for (s..s + count) |k| cap = @max(cap, try strings.capOf(dg, k));
+        return cap;
+    }
+    unreachable; // `plan` named only held slots
+}
+
 /// Writes held slot `i`'s field type: a scalar, or an array's `[n]` of them.
 fn writeType(dg: *DeclGen, w: *std.Io.Writer, i: usize) DeclGen.Error!void {
     if (isStr(dg, i)) {
-        if (arrayLen(dg, i) != null) return dg.fail("a held string array", .{});
-        return w.print("K.str.ZStrHeldN({d})", .{try strings.capOf(dg, i)}) catch error.OutOfMemory;
+        if (arrayLen(dg, i)) |n| w.print("[{d}]", .{n}) catch return error.OutOfMemory;
+        return w.print("K.str.ZStrHeldN({d})", .{try heldCap(dg, i)}) catch error.OutOfMemory;
     }
     if (arrayLen(dg, i)) |n| w.print("[{d}]", .{n}) catch return error.OutOfMemory;
     w.writeAll(if (isInt(dg, i)) "i64" else "f64") catch return error.OutOfMemory;
@@ -301,7 +326,7 @@ fn writeInit(dg: *DeclGen, w: *std.Io.Writer, i: usize) DeclGen.Error!void {
             .str => |t| dg.ip.stringToSlice(t),
             else => "", // else: no initializer
         };
-        w.print("K.str.zStrHeldN({d}, \"", .{try strings.capOf(dg, i)}) catch return error.OutOfMemory;
+        w.print("K.str.zStrHeldN({d}, \"", .{try heldCap(dg, i)}) catch return error.OutOfMemory;
         for (text) |c| if (c != 0) w.print("{f}", .{std.zig.fmtString(&.{c})}) catch return error.OutOfMemory;
         return w.writeAll("\")") catch error.OutOfMemory;
     }

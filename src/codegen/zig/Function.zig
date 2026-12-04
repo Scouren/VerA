@@ -1001,12 +1001,17 @@ fn genArraySlot(f: *Function, i: u32) Error!void {
     const ty = f.dg.air.instructions.items(.data)[i].ty;
     const is_int = isInt(f.dg.ip, ty);
     if (strings.isStrType(ty)) {
-        // §3.3 a string array: each element a `[]const u8`, "" until written.
-        if (f.dg.held_field[i] != null) return f.dg.fail("a held string array", .{});
+        // §3.3 a string array: each element a `[]const u8`, "" until written;
+        // §5.10 a held one starts from its field's elements.
         var written = false;
         for (live.assigned[i..][0..n]) |a| written = written or a;
         try f.line();
-        return f.print("{s} s{d}: [{d}][]const u8 = @splat(\"\"); _ = &s{d};", .{ if (written) "var" else "const", i, n, i });
+        const kw = if (written) "var" else "const";
+        if (f.dg.held_field[i]) |field| {
+            f.uses.inst = true;
+            return f.print("{s} s{d}: [{d}][]const u8 = h{d}: {{ var ha: [{d}][]const u8 = undefined; for (&ha, &inst.{s}) |*he, *e| he.* = e.get(); break :h{d} ha; }}; _ = &s{d};", .{ kw, i, n, i, n, field, i, i });
+        }
+        return f.print("{s} s{d}: [{d}][]const u8 = @splat(\"\"); _ = &s{d};", .{ kw, i, n, i });
     }
     if (!is_int and ty != InternPool.Index.real_type) return f.dg.fail("an array slot of type {d}", .{@backingInt(ty)});
     assert(live.mask(i).eql(live.mask(i + n - 1)));

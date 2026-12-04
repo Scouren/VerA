@@ -159,6 +159,43 @@ fn countTag(o: *const Out, tag: Air.Inst.Tag) usize {
     return n;
 }
 
+test "§12.32.3 W0852 at every function call of a $name the compiler does not define" {
+    // Oracle: the old backend's `emitUnregistered`, one report per function
+    // call site and none for a task statement (env_probe.va,
+    // systf_name_repeated_call_sites.va).
+    var o = try lower(
+        \\module d(p, n); inout p, n; electrical p, n; real x;
+        \\  analog begin x = $my_fn(V(p, n)) + $my_fn(1.0); $my_task(x); I(p, n) <+ x; end
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqual(@as(usize, 2), std.mem.count(Diag.Code, o.codes, &.{.W0852}));
+}
+
+test "§9.17.3 a $limit the device does not honour says why (W0853), the algorithm first" {
+    // Oracle: the old `plan.limit`'s `Site.decline`: the algorithm is judged
+    // before the `if` (limit_unknown_algorithm_returns_probe.va's words).
+    var o = try lower(
+        \\module d(a, n); inout a, n; electrical a, n; real v, w;
+        \\  analog begin
+        \\    v = $limit(V(a, n), "nosuchlim", 1.0);
+        \\    if (V(a, n) > 0) w = $limit(V(a, n), "pnjlim", 0.025, 0.7);
+        \\    I(a, n) <+ v + w;
+        \\  end
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqual(@as(usize, 2), std.mem.count(Diag.Code, o.codes, &.{.W0853}));
+    const msgs = o.zcu.failed.items(.message);
+    var seen: u32 = 0;
+    for (o.codes, msgs) |c, m| if (c == .W0853) {
+        const text = o.zcu.intern_pool.stringToSlice(m);
+        if (std.mem.eql(u8, text, "$limit(V(a,n), \"nosuchlim\"): names no algorithm VerA implements, so VerA applies none")) seen += 1;
+        if (std.mem.eql(u8, text, "$limit(V(a,n), \"pnjlim\"): it is under an `if`, and the clamp list carries no control flow")) seen += 1;
+    };
+    try std.testing.expectEqual(@as(u32, 2), seen);
+}
+
 test "§6.5 the ports are the first rows, in header order, a vector msb first; then the nets" {
     try expectTables(
         \\module m(a, b);
@@ -1068,6 +1105,34 @@ test "§5.10.3.3 a timer's controls are read again at the end when its body move
     try std.testing.expectEqual(1, countTag(&o, .iadd));
 }
 
+test "§9.5 an unconditional file write in an inlined function is minted in its block" {
+    // timer_effectful_file_leaf.va: `$fwrite` deferred to the end read the
+    // formal's load inside the function's `block`, out of scope there
+    // (`Air.Verify` operand).
+    var o = try lower(
+        \\module m(p);
+        \\  inout p; electrical p;
+        \\  analog function real one_write;
+        \\    input f; integer f;
+        \\    begin $fwrite(f, "x\n"); one_write = 1; end
+        \\  endfunction
+        \\  real rate; integer fd, fires;
+        \\  analog begin
+        \\    @(initial_step) begin rate = 1; fd = $fopen("t.log", "w"); end
+        \\    @(timer(0, 2 * rate * one_write(fd))) begin
+        \\      fires = fires + 1;
+        \\      if (fires == 2) rate = 1.5;
+        \\    end
+        \\    I(p) <+ 0;
+        \\  end
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    const a = &o.analysis.?;
+    try std.testing.expect((try Air.Verify.verify(std.testing.allocator, a.air, &o.zcu.intern_pool)) == null);
+}
+
 test "§7.3.6.1 an event-assigned variable a digital process reads counts its assignments (`$assigned.<x>`)" {
     // analog_event_variable_drives_continuous_assign.va: the digital
     // `assign` sees an event at every analog assignment, changed or not;
@@ -1391,6 +1456,44 @@ test "C4: §3.4/§4.7.1/§6.3/§6.6.1/§6.8 parameter and name rules" {
     var o = try lower(head ++ " parameter real a = 1.0; parameter real b2 = a * 2; analog function real f; input x; real x, t; begin t = x; f = t + a; end endfunction analog I(p) <+ f(V(p)) * b2; endmodule");
     defer o.deinit();
     try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+}
+
+test "§2.9 a `vera_scratch` array of a named block is no held state" {
+    // vera_scratch_starts_each_evaluation.va's `body.ct` (the old held.mark).
+    var o = try lower(
+        \\module m(p); inout p; electrical p;
+        \\  integer w; real r;
+        \\  analog begin : body
+        \\    (* vera_scratch *) integer ct[0:3];
+        \\    w = ($abstime < 0.5) ? 1 : 2;
+        \\    ct[w] = 3;
+        \\    r = ct[1];
+        \\    I(p) <+ r * V(p);
+        \\  end
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    try std.testing.expect(std.mem.find(u8, o.tables, "held body.ct") == null);
+}
+
+test "§3.4.4 a default over a constant array-parameter element re-derives from the element's row" {
+    // integer_parameter_precision_real_dependents_host.va's `c = aa[1] / 2`:
+    // a host card that moves `aa[1]` moves `c`.
+    var o = try lower(
+        \\module m(p); inout p; electrical p;
+        \\  parameter integer aa[1:0] = '{7, 9};
+        \\  parameter real c = aa[1] / 2;
+        \\  analog I(p) <+ c * V(p);
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    const d = &o.analysis.?.device;
+    for (d.params.items(.name), d.params.items(.derive)) |n, r| {
+        if (std.mem.eql(u8, o.zcu.intern_pool.stringToSlice(n), "c")) return std.testing.expect(r != .none);
+    }
+    return error.TestUnexpectedResult;
 }
 
 test "C7: §4.4/§3.6.2/§5.5.1 access functions: generic spelling, discipline match, nets with no node" {

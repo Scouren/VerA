@@ -121,8 +121,12 @@ pub fn codegen(comp: *Compilation, b: Compilation.Backend) !?Job {
     switch (r) {
         .fail => |why| {
             defer r.deinit(comp.gpa);
-            _ = why;
             try comp.outputs.err.print(comp.arena(), "error: {s}: codegen refused a construct; generated output is not usable\n", .{c.paths[0]});
+            // A refusal the catalogue names is reported with its code at
+            // the instruction (the old backend's `abort`).
+            if (why.code) |code| {
+                try comp.wip.add(.codegen, code, if (why.inst) |i| errors.airLoc(comp, an, i) else .none, "{s}", .{why.msg});
+            }
             comp.outputs.status = 1;
             return null;
         },

@@ -192,9 +192,9 @@ pub fn new(gpa: Allocator, arena: Allocator, io: Io, path: []const u8, source: [
     const box = try boxOf(arena, &f.verdict);
     var vr: ?codegen.Result = if (box != null) try codegen.generate(gpa, .zig, .{ .air = &a.air, .ip = ip, .device = &a.device, .verdict = &f.verdict }, .{}) else null;
     defer if (vr) |*v| v.deinit(gpa);
-    if (vr) |v| if (v == .fail) return .{ .fail = try arena.dupe(u8, v.fail) };
+    if (vr) |v| if (v == .fail) return .{ .fail = try arena.dupe(u8, v.fail.msg) };
     switch (r) {
-        .fail => |why| return .{ .fail = try arena.dupe(u8, why) },
+        .fail => |why| return .{ .fail = try arena.dupe(u8, why.msg) },
         .ok => |out| {
             var names: std.ArrayList([:0]const u8) = .empty;
             var defaults: std.ArrayList(f64) = .empty;

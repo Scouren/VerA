@@ -42,6 +42,9 @@ pub fn declare(s: *Sema, unit: *Unit) Allocator.Error!void {
     var at: usize = 0;
     // The root's rows whose default reads a parameter.
     var derived: std.ArrayList(struct { Device.Param.Index, Vir.Body }) = .empty;
+    // The root's §3.4.7 aliases of its own parameters, resolved once every
+    // parameter has its row.
+    var aliases: std.ArrayList(Inst.Index) = .empty;
     // The old `lowerParams`: the root's system aliases other than
     // `$mfactor`'s come first (`$mfactor`'s last, `mfactorAlias`).
     try systemAliases(s, unit, .geometry);
@@ -58,7 +61,12 @@ pub fn declare(s: *Sema, unit: *Unit) Allocator.Error!void {
             }
             continue;
         }
-        if (vir.instructions.items(.tag)[@backingInt(i)] == .aliasparam) try aliasRules(s, unit, i);
+        if (vir.instructions.items(.tag)[@backingInt(i)] == .aliasparam) {
+            try aliasRules(s, unit, i);
+            if (unit.prefix.len == 0 and Zcu.SystemParam.fromName(vir.string(decl.payloadOf(vir, Inst.Aliasparam, i).target)) == null)
+                try aliases.append(s.arena, i);
+            continue;
+        }
         if (vir.instructions.items(.tag)[@backingInt(i)] != .param) continue;
         defer at += 1;
         const p = decl.payloadOf(vir, Inst.Param, i);
@@ -103,6 +111,15 @@ pub fn declare(s: *Sema, unit: *Unit) Allocator.Error!void {
         try levelAliases(s, unit, unit.module.body, unit.prefix, hier);
     }
     assert(s.param_args.items.len == s.device.params.len);
+    for (aliases.items) |i| {
+        const a = decl.payloadOf(vir, Inst.Aliasparam, i);
+        const orig = a.original.toIndex() orelse continue; // E0373's case: names no parameter
+        const row = switch (unit.binds.get(decl.canonical(vir, orig)) orelse continue) {
+            .param => |r| r,
+            else => continue, // else: not a card row (E0373's)
+        };
+        try s.device.aliases.append(s.gpa, .{ .name = try ip.getString(s.gpa, vir.string(a.name)), .param = row });
+    }
     for (derived.items) |x| try @import("derive.zig").expression(s, unit, x[0], x[1]);
 }
 
@@ -308,6 +325,7 @@ fn declareArray(s: *Sema, unit: *Unit, i: Inst.Index, p: Inst.Param, ty0: Device
         // A parameter keeps its value through the analysis: so does its slot
         // (§4.5.14 samples none of a filter's parameter coefficients).
         try s.static_slots.put(s.arena, slot, {});
+        try s.param_slots.put(s.arena, slot, s.param_args.items[@backingInt(row)].ref);
         try rows.append(s.arena, row);
     }
     if (unit.prefix.len == 0) try @import("derive.zig").array(s, unit, rows.items, p.value);

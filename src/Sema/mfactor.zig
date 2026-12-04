@@ -70,13 +70,26 @@ fn hierRefDepth(s: *Sema, b: *Block, instance: Zcu.Instance.Index, k: Zcu.System
     // overrides); fall back to the identity, the same answer the old
     // `hierRead`/`mfactorOf` gave for any unfoldable hier read.
     if (parent == .none) return .fromIntern(try decl.intern(s, .{ .real = k.initial() }));
-    const up = try hierRefDepth(s, b, parent, k, depth + 1);
+    // A paramset instance's module composes over its last level's values.
+    const up = levelRef(s, instance, k) orelse try hierRefDepth(s, b, parent, k, depth + 1);
     const own = try ownRef(s, b, instance, k);
     return compose(s, b, k, up, own);
 }
 
+/// The last paramset level's folded value of `k` for a paramset instance
+/// (`Zcu.ps_levels`, near to far), else null.
+fn levelRef(s: *Sema, instance: Zcu.Instance.Index, k: Zcu.SystemParam) ?Ref {
+    var level: ?InternPool.Index = null;
+    for (s.zcu.ps_levels.items(.instance), s.zcu.ps_levels.items(.hier)) |i, h| if (i == instance) {
+        level = h.get(k);
+    };
+    const v = level orelse return null;
+    return if (v == InternPool.Index.undef) null else .fromIntern(v);
+}
+
 /// `instance`'s own (not composed with its parent's) value of `k`: its
-/// `hier_srcs` row lowered in the parent's scope when it did not fold at
+/// `hier_srcs` row lowered in the parent's scope (a paramset instance's:
+/// in its last level's, whose `.name = expr` wrote it) when it did not fold at
 /// elaboration, else Table 9-29's identity (nothing new specified here, or
 /// a value that folded and is already inside the parent's `up`... no: a
 /// folding own value is read back from `hierRefDepth`'s fast path at the
@@ -86,7 +99,7 @@ fn ownRef(s: *Sema, b: *Block, instance: Zcu.Instance.Index, k: Zcu.SystemParam)
         const parent = s.zcu.instances.items(.parent)[@backingInt(instance)];
         const saved = b.unit;
         defer b.unit = saved;
-        b.unit = unitOf(s, parent);
+        b.unit = unitOf(s, instance).paramset_last orelse unitOf(s, parent);
         const v = try expr.lower(s, b, row.value);
         return expr.coerce(s, b, v, .real);
     };

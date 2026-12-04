@@ -1240,6 +1240,15 @@ created the E1100 block.
    subject outside DG9's retire list. That turns the 60 forced codes into a checked list
    before the old side is deleted.
 
+10. **DG7 deferred** (implementer, accepted by the lead). Each action needs a decision the card
+    does not hold: (a) the 10 spice M moves rely on their `//! spice` cards, which `vera --lint`
+    never reads, so `tools/refused.py` has no route for them; (b) E1011's fixture is `reject-run`
+    with a `//! bias`: a run-time refusal that needs a host, not a `--lint`; (c) the K re-kinds of
+    E0235 and E1147 would re-kind every site of an overloaded code (E0235 also refuses legal
+    instances in loop generates, E1147 includes a 64-bit capacity), which is DG10's split; (d) the
+    moves and renames also change the suite's `vera/ledger/VERDICTS.tsv` and
+    `vera/clauses/ieee1364/{ICARUS,VERILATOR}.tsv` rows. Its 30 lines stay `# DG7`.
+
 ## Appendix A — DG5's fixtures (`tests/refused/emit-rtlil/`)
 
 77 files. Each was run on both drivers with `vera --emit-rtlil <file> -o <out>`; the column is

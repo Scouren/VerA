@@ -31,6 +31,7 @@
 //! - `pub fn read(comp: *Compilation, path: []const u8) Allocator.Error!Read`
 //! - `pub fn realPath(comp: *Compilation, path: []const u8) Allocator.Error!RealPath`
 //! - `pub fn arena(comp: *Compilation) Allocator`
+//! - `pub const reportRun` (`backend.reportRun`)
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -215,6 +216,9 @@ pub fn destroy(comp: *Compilation) void {
     comp.arena_state.deinit();
     gpa.destroy(comp);
 }
+
+/// A run of the lowered program's diagnostics into the compilation's.
+pub const reportRun = backend.reportRun;
 
 /// The compilation's arena.
 pub fn arena(comp: *Compilation) Allocator {

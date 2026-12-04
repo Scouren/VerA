@@ -844,3 +844,91 @@ test "§3.2/§4.6.4.6 a block-local variable declaration initializer runs and ca
     try std.testing.expectEqual(@as(usize, 2), o.analysis.?.device.noise.len);
     try std.testing.expectEqual(@as(f64, 6.0), try o.value(0, 0, &.{ 2.0, 0.0 }));
 }
+
+test "§5.10.3.3 a timer's controls are read again at the end when its body moved them, an effect once" {
+    // By the clause: `tn` and `rate` are assigned after their events, `t0` is
+    // not; `f`'s copy-out (§4.7.2.3) happens at the call alone, so the body
+    // holds one addition for it, and none for a second evaluation.
+    var o = try lower(
+        \\module m(p);
+        \\  inout p; electrical p;
+        \\  parameter real per = 1u;
+        \\  real tn, t0, rate; integer n;
+        \\  analog function real f;
+        \\    input v; inout c; real v; integer c;
+        \\    begin c = c + 1; f = v; end
+        \\  endfunction
+        \\  analog begin
+        \\    t0 = per;
+        \\    @(timer(tn)) tn = tn + per;
+        \\    @(timer(t0, per)) n = 0;
+        \\    @(timer(0, rate * f(per, n))) rate = 2;
+        \\  end
+        \\endmodule
+    );
+    defer o.deinit();
+    const a = &o.analysis.?;
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    var timers: [3]Air.Inst.Index = undefined;
+    var k: usize = 0;
+    for (a.air.instructions.items(.tag), a.air.instructions.items(.data), 0..) |tag, data, i| {
+        if (tag != .call or a.air.extraData(Air.Call, data.ty_pl.payload).data.callee != @backingInt(vams.SysFn.Tag.timer)) continue;
+        timers[k] = @fromBackingInt(@intCast(i));
+        k += 1;
+    }
+    try std.testing.expectEqual(timers.len, k);
+    try std.testing.expectEqual(2, a.device.timers.items.len);
+    try std.testing.expectEqual(timers[0], a.device.timers.items[0].call);
+    try std.testing.expectEqual(timers[2], a.device.timers.items[1].call);
+    try std.testing.expectEqual(1, countTag(&o, .iadd));
+}
+
+test "§9.7.3 `$fatal`'s finish_number is 0, 1 or 2 (E0824); a message first is no number" {
+    try expectCode(
+        \\module m(p); inout p; electrical p;
+        \\  analog begin if (V(p) > 10.0) $fatal(3, "x"); I(p) <+ V(p); end
+        \\endmodule
+    , .E0824);
+    var o = try lower(
+        \\module m(p); inout p; electrical p;
+        \\  analog begin if (V(p) > 10.0) $fatal(2, "x"); if (V(p) > 20.0) $fatal("y"); I(p) <+ V(p); end
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+}
+
+test "A.9.3 a defparam path's index is a constant_expression (E0231)" {
+    try expectCode(
+        \\module c(a); inout a; electrical a; parameter real r = 1.0;
+        \\  analog I(a) <+ V(a) / r;
+        \\endmodule
+        \\module m(p); inout p; electrical p; integer v;
+        \\  c u[1:0](p);
+        \\  defparam u[v].r = 2.0;
+        \\endmodule
+    , .E0231);
+}
+
+test "§4.2.13/§3.2.1 an integer concatenation is at most 32 bits (E0217)" {
+    try expectCode(
+        \\module m(p); inout p; electrical p;
+        \\  parameter integer k = {32'd1, 1'b1};
+        \\  analog I(p) <+ k * V(p);
+        \\endmodule
+    , .E0217);
+    try expectCode(
+        \\module m(p); inout p; electrical p; integer x;
+        \\  analog begin x = {32'd1, 1'b1}; I(p) <+ x * V(p); end
+        \\endmodule
+    , .E0217);
+}
+
+test "§7.3.2 a digital initial value the analog block reads folds, or is E0433 (IEEE 5.1.5: 1 / 0 is x)" {
+    try expectCode(
+        \\module m(p); inout p; electrical p; integer d;
+        \\  initial d = 1 / 0;
+        \\  analog I(p) <+ d * V(p);
+        \\endmodule
+    , .E0433);
+}

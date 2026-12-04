@@ -34,6 +34,9 @@
 //! §8.1.1 rules) or the new parser refuses is skipped and counted.
 //! `zig build diff-lower -Dlower-dump='<substring>|<substring>'` prints both
 //! sides' tables of the fixtures whose path holds one of them.
+//! `-Dlower-filter=<a|b|...>` runs only the fixtures whose path holds one of them.
+//! `-Dlower-why` prints `LISTED <path> <reason>` for each fixture
+//! `lower.xfail` names that still differs: less the first word, the list's lines.
 //! No LRM clause: this checks VerA's rewrite against VerA.
 //!
 //! Contents:
@@ -117,6 +120,13 @@ fn runAll() !void {
     }
     const dump = options.lower_dump;
     var rulings = try settle.Rulings.read(arena, io, repo_env.repoRoot(), "lower");
+    const filter = options.lower_filter;
+    // A ruling on a fixture the filter leaves out is not stale.
+    var nth = rulings.map.count();
+    while (filter.len != 0 and nth != 0) {
+        nth -= 1;
+        if (!dumped(rulings.map.keys()[nth], filter)) rulings.map.orderedRemoveAt(nth);
+    }
     const drops = try elabDrops(arena, io);
 
     const fixtures = try collect(arena, io);
@@ -127,6 +137,7 @@ fn runAll() !void {
     var per: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
     defer per.deinit();
     for (fixtures) |rel| {
+        if (filter.len != 0 and !dumped(rel, filter)) continue;
         _ = per.reset(.retain_capacity);
         const show = dumped(rel, dump);
         const v = switch (try checkFixture(per.allocator(), io, rel, show, &rulings, drops.get(rel) orelse &.{})) {
@@ -164,6 +175,7 @@ fn runAll() !void {
         if (v.why) |why| {
             if (listed) {
                 tally.xfailed += 1;
+                if (options.lower_why) try out.writer.print("LISTED {s} {s}\n", .{ rel, why });
             } else {
                 tally.failed += 1;
                 try out.writer.print("FAIL {s}: {s}\n", .{ rel, why });
@@ -174,7 +186,7 @@ fn runAll() !void {
         } else tally.agreed += 1;
     }
     var it = xfail.keyIterator();
-    while (it.next()) |k| if (!seen.contains(k.*)) {
+    while (it.next()) |k| if (!seen.contains(k.*) and (filter.len == 0 or dumped(k.*, filter))) {
         tally.failed += 1;
         try out.writer.print("STALE {s}: lower.xfail names a fixture that was not compared\n", .{k.*});
     };
@@ -204,7 +216,7 @@ fn lessThan(_: void, a: []const u8, b: []const u8) bool {
     return std.mem.order(u8, a, b) == .lt;
 }
 
-/// Whether `-Dlower-dump`'s `|`-separated substrings name fixture `rel`.
+/// Whether a switch's `|`-separated substrings (`-Dlower-dump`, `-Dlower-filter`) name fixture `rel`.
 fn dumped(rel: []const u8, dump: []const u8) bool {
     var it = std.mem.tokenizeScalar(u8, dump, '|');
     while (it.next()) |part| if (std.mem.find(u8, rel, part) != null) return true;

@@ -29,6 +29,7 @@ const contrib = @import("contrib.zig");
 const syscall = @import("syscall.zig");
 const op = @import("op.zig");
 const condbr = @import("condbr.zig");
+const timer = @import("timer.zig");
 const Vir = vams.Vir;
 const Inst = Vir.Inst;
 const Block = Sema.Block;
@@ -298,9 +299,25 @@ fn task(s: *Sema, b: *Block, i: Inst.Index) Allocator.Error!void {
         // §9.7.3 `$fatal`/`$error` set a sticky status a cache hit keeps.
         const name = vir.string(c.name);
         if (!std.mem.eql(u8, name, "$fatal") and !std.mem.eql(u8, name, "$error") and try @import("timepoint.zig").refuse(s, b, i.toRef(), "a system task")) return;
+        if (std.mem.eql(u8, name, "$fatal") and try badFinishNumber(s, b, vir.list(Inst.Ref, c.args)))
+            return s.failRule(.{ .part = .{ .arg = 0 } }, .E0824, b.unit.file, i.toRef(), "`$fatal`'s finish_number shall be 0, 1 or 2", .{});
         return syscall.task(s, b, c, i.toRef());
     }
     try s.fail(.E0512, b.unit.file, i.toRef(), "a user task enable is not lowered by Sema yet", .{});
+}
+
+/// §9.7.3 Syntax 9-7 `finish_number ::= 0 | 1 | 2`: true when `$fatal`'s
+/// first argument is a number other than those three, or does not fold;
+/// false when it is one of them, a string (the message, the number
+/// omitted), or absent.
+fn badFinishNumber(s: *Sema, b: *Block, args: []const Inst.Ref) Allocator.Error!bool {
+    if (args.len == 0 or args[0] == .none) return false;
+    const v = (try decl.foldRef(s, b.unit, args[0])) orelse return true;
+    return switch (v) {
+        .str => false,
+        .int => |n| n < 0 or n > 2,
+        .real => |x| x != 0 and x != 1 and x != 2,
+    };
 }
 
 /// A.6.3 `begin ... end`: its locals, then its statements. A named block
@@ -437,7 +454,11 @@ fn eventExpr(s: *Sema, b: *Block, r: vams.Vir.Inst.Ref, src: Inst.Ref) Allocator
             const vargs = vir.list(Inst.Ref, c.args);
             if (!try eventArgs(s, b.unit, tag, vargs, src)) return null;
             const args = try s.arena.alloc(Air.Inst.Ref, vargs.len);
+            var once: timer.Once = .empty;
+            defer s.timer_once = null;
             for (vargs, args, 1..) |a, *o, k| {
+                // §5.10.3.3 the start and period are read again at the end.
+                s.timer_once = if (tag == .timer and k <= 2) &once else null;
                 if (a == .none) {
                     o.* = .fromIntern(.zero_real);
                     continue;
@@ -449,7 +470,19 @@ fn eventExpr(s: *Sema, b: *Block, r: vams.Vir.Inst.Ref, src: Inst.Ref) Allocator
                 }
                 o.* = try expr.coerce(s, b, v, .real);
             }
-            return try expr.call(s, b, @backingInt(tag), .integer, args);
+            s.timer_once = null;
+            const r2 = try expr.call(s, b, @backingInt(tag), .integer, args);
+            // A constant start and period are their own latest values.
+            if (tag == .timer and (args[0].toIndex() != null or args.len > 1 and args[1].toIndex() != null)) try s.timers.append(s.arena, .{
+                .call = r2.toIndex().?,
+                .unit = b.unit,
+                .binds = try b.unit.binds.clone(s.arena),
+                .gen_path = s.gen_path,
+                .block_path = b.path,
+                .args = .{ vargs[0], if (vargs.len > 1) vargs[1] else .none },
+                .once = once,
+            });
+            return r2;
         },
         .posedge, .negedge => {
             try s.fail(.E0704, b.unit.file, src, "", .{});

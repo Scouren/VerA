@@ -68,7 +68,7 @@ pub fn add(g: Graph, all: *Build.Step) *Build.Step.Compile {
         vo.addOption([]const u8, "flag", run_row.flag);
         vo.addOption([]const u8, "name", run_row.list);
         vo.addOption(bool, "native", run_row.native);
-        const mod = g.m.make("tests/differential/comp.zig", &.{.{ .name = "vams", .module = byName(g.mods, "vams") }});
+        const mod = g.m.make("tests/differential/comp.zig", &.{ .{ .name = "vams", .module = byName(g.mods, "vams") }, .{ .name = "air", .module = byName(g.mods, "air") } });
         mod.addOptions("comp_options", o);
         mod.addOptions("v_options", vo);
         mod.addImport("repo_env", repo_env);

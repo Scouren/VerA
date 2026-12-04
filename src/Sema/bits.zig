@@ -11,6 +11,7 @@
 //! Contents:
 //! - `pub fn fold(s: *Sema, b: *Block, i: Inst.Index, src: Inst.Ref) Allocator.Error!?Sema.Value`
 //! - `pub fn width(s: *Sema, unit: *Sema.Unit, i: Inst.Index) Allocator.Error!?u32`
+//! - `pub fn checkWidths(s: *Sema, unit: *Sema.Unit, body: Vir.Body, src: Inst.Ref) Allocator.Error!void`
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -38,6 +39,11 @@ pub fn fold(s: *Sema, b: *Block, i: Inst.Index, src: Inst.Ref) Allocator.Error!?
         return expr.poison;
     }
     assert(r.width <= 64);
+    // §3.2.1: the result is a 32-bit integer; wider is diagnosed, not wrapped.
+    if (r.width > 32) {
+        try s.fail(.E0217, b.unit.file, src, "at least {d} bits wide", .{r.width});
+        return expr.poison;
+    }
     // §4.2.13 a concatenation is unsigned: the bits as written.
     if (r.width == 64 and r.value > std.math.maxInt(i64)) return null;
     return .{ .ref = .fromIntern(try decl.intern(s, .{ .int = @intCast(r.value) })), .ty = .integer };
@@ -48,6 +54,18 @@ pub fn fold(s: *Sema, b: *Block, i: Inst.Index, src: Inst.Ref) Allocator.Error!?
 pub fn width(s: *Sema, unit: *Sema.Unit, i: Inst.Index) Allocator.Error!?u32 {
     const r = (try bitsOf(s, unit, i.toRef(), 0)) orelse return null;
     return r.width;
+}
+
+/// §3.2.1 E0217 at `src` for the first concatenation in `body` wider than
+/// an integer's 32 bits (a parameter default, which no lowering folds).
+/// ponytail: one past 64 bits has no width here and goes unreported.
+pub fn checkWidths(s: *Sema, unit: *Sema.Unit, body: Vir.Body, src: Inst.Ref) Allocator.Error!void {
+    const vir = unit.vir;
+    for (vir.body(body)) |i| switch (vir.instructions.items(.tag)[@backingInt(i)]) {
+        .concat, .replicate => if (try width(s, unit, i)) |w| if (w > 32)
+            return s.fail(.E0217, unit.file, src, "at least {d} bits wide", .{w}),
+        else => {},
+    };
 }
 
 // ---- private ----

@@ -277,7 +277,9 @@ ships, `tests/` the tests, `tools/` the scripts.
   device), `canary/` (the wrong-on-purpose fixtures), `rtlil/`,
   `beh_verilog/` and `osdi/` (the `--emit-rtlil`, `--emit-verilog` and
   `--emit-osdi` inputs), `vpi_negative/`, `vpi_escaped/` and `vpi_mem/`
-  (VerA's own VPI applications and designs), `suite.xfail` (the fixture runner's known
+  (VerA's own VPI applications and designs), `refused/` (the inputs each
+  `--emit-*`/`--run` mode must refuse, by code; the directory name is the
+  flag), `suite.xfail` (the fixture runner's known
   failures) and the `conformance/` submodule. The roots: `unit.zig` (every module's public-API tests,
   one namespace per module, each in `unit/<namespace>.zig`), `suite.zig`
   (the fixture runner, one namespace per mode over the shared harness, each
@@ -301,7 +303,8 @@ ships, `tests/` the tests, `tools/` the scripts.
 - `tools/`: one file per script (`conformance.py`: the release measures and
   fixture-maintenance signals, `report.py`, `doctest.py`, `external_analog.py`
   (the OSDI decks in ngspice), `update-sources.py`, `asm_probe.py` (the
-  `codegen_probe.zig` assembly against its `expect:` lines)), `vera.xfail` and
+  `codegen_probe.zig` assembly against its `expect:` lines), `refused.py`
+  (the `tests/refused/` runner)), `vera.xfail` and
   `zrunner.zig`.
 - `build.zig` and `build/`: the build's spine (the options, the modules,
   `vera`) and its phases, one file each (`unit.zig`, `runs.zig`, `vpi.zig`,

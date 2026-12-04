@@ -1,0 +1,57 @@
+diff --git a/tests/verilog-a/ch04_expressions/integer_concatenation_wider_than_32_bits_rejected.va b/tests/verilog-a/ch04_expressions/integer_concatenation_wider_than_32_bits_rejected.va
+new file mode 100644
+index 0000000..508f777
+--- /dev/null
++++ b/tests/verilog-a/ch04_expressions/integer_concatenation_wider_than_32_bits_rejected.va
+@@ -0,0 +1,13 @@
++// §4.2.13 joins sized operands into one integer, and §3.2.1 makes an integer
++// 32 bits: `{32'd1, 1'b1}` is 33 bits, which no integer holds. A tool
++// diagnoses it rather than wrapping. Legal neighbour: concatenation.va.
++//! lrm 4.2.13
++//! lrm 3.2.1
++//! reject-only E0217
++//! neighbour concatenation.va
++`include "disciplines.vams"
++module m(p);
++  inout p; electrical p;
++  parameter integer k = {32'd1, 1'b1};
++  analog I(p) <+ k * V(p);
++endmodule
+diff --git a/tests/verilog-a/ch06_hierarchy/defparam_instance_index_not_constant_rejected.va b/tests/verilog-a/ch06_hierarchy/defparam_instance_index_not_constant_rejected.va
+new file mode 100644
+index 0000000..2b845f6
+--- /dev/null
++++ b/tests/verilog-a/ch06_hierarchy/defparam_instance_index_not_constant_rejected.va
+@@ -0,0 +1,20 @@
++// A.9.3: hierarchical_identifier ::= ... identifier [ [ constant_expression ] ]
++// A defparam's path selects an instance-array element by a constant
++// expression; `v` is a variable, so `u[v]` names no element at elaboration.
++// Legal neighbour: defparam_instance_array_element.va.
++//! lrm A.9.3
++//! reject-only E0231
++//! neighbour defparam_instance_array_element.va
++`include "disciplines.vams"
++module c(a);
++  inout a; electrical a;
++  parameter real r = 1.0;
++  analog I(a) <+ V(a) / r;
++endmodule
++module m(p);
++  inout p; electrical p;
++  parameter integer i = 0;
++  integer v;
++  c u[1:0](p);
++  defparam u[v].r = 2.0;
++endmodule
+diff --git a/tests/verilog-a/ch09_system_tasks/fatal_finish_number_3_rejected.va b/tests/verilog-a/ch09_system_tasks/fatal_finish_number_3_rejected.va
+index 541a9c5..492e4ae 100644
+--- a/tests/verilog-a/ch09_system_tasks/fatal_finish_number_3_rejected.va
++++ b/tests/verilog-a/ch09_system_tasks/fatal_finish_number_3_rejected.va
+@@ -14,6 +14,7 @@
+ //! lrm 9.7.3
+ //! lrm 9.7.3:2
+ //! reject-only finish_number
++//! reject-only E0824
+ //! neighbour fatal_finish_number_2_exit_status.va
+ `include "check.vh"
+ module b6_fatal_finish_number_3_rejected(p, n);

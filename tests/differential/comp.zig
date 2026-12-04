@@ -182,6 +182,13 @@ const reference_test_ruling = "reference test:";
 /// old side prints is present in each of its points (`eachPointWarns`).
 const warns_each_point_ruling = "warns each point:";
 
+/// A comp.rulings clause whose two sides report one diagnostic at
+/// different places, spelled `location holds: <code> `<text>`; why`. Its
+/// tiebreaker (`locationHolds`): both sides report `<code>`, and the
+/// source line the new side's first `<code>` report quotes under its
+/// `-->` holds `<text>`, the construct the code is about.
+const location_holds_ruling = "location holds:";
+
 /// What `one` judged of a fixture: its outcome on the run's own list, and
 /// on list `native` when this pass grades it (else `.pending`).
 const Judged = struct { main: Outcome, native: Outcome = .pending };
@@ -493,6 +500,8 @@ fn compared(arena: Allocator, s: *Shared, k: u32, f: Fixture, args: []const []co
             referenceTiebreak(clause, new)
         else if (std.mem.startsWith(u8, clause, warns_each_point_ruling))
             (if (new.status != 0) "the new side does not run to the end" else eachPointWarns(old.stderr, new.stderr))
+        else if (std.mem.startsWith(u8, clause, location_holds_ruling))
+            locationHolds(clause, old.stderr, new.stderr)
         else if (try tiebreak(arena, s.io, f, new)) null else "the new side misses the fixture's own verdict";
         if (miss == null) return .{ .ruled = clause };
         return .{ .differ = .{ .owner = v_run.name ++ ".rulings", .why = try std.fmt.allocPrint(arena, "the ruling ({s}) does not hold: {s}; {s}", .{ clause, miss.?, why }) } };
@@ -761,6 +770,51 @@ test "a warns-each-point ruling holds only when every point warns and every chec
     try std.testing.expect(eachPointWarns(old, "=== m ===\n--- point 0 ---\n" ++ w ++ "\nc got=0 want=7 ok=0\n") != null);
     try std.testing.expect(eachPointWarns(old, "=== m ===\n--- point 0 ---\n" ++ w ++ "X\nc ok=1\n") != null);
     try std.testing.expect(eachPointWarns(old, "=== m ===\n--- point 0 ---\n" ++ w ++ "\n") != null);
+}
+
+/// `location_holds_ruling`'s check: `clause`'s code is reported by both
+/// sides, and the first source line quoted after the new side's first
+/// report of it (`NN | text`) holds `clause`'s backquoted text. Null when
+/// it holds, else why not.
+fn locationHolds(clause: []const u8, old: []const u8, new: []const u8) ?[]const u8 {
+    const rest = std.mem.trimStart(u8, clause[location_holds_ruling.len..], " ");
+    const sp = std.mem.findScalar(u8, rest, ' ') orelse return "the ruling names no code";
+    const code = rest[0..sp];
+    const open = std.mem.findScalar(u8, rest, '`') orelse return "the ruling quotes no text";
+    const close = std.mem.findScalarPos(u8, rest, open + 1, '`') orelse return "the ruling quotes no text";
+    const text = rest[open + 1 .. close];
+    if (code.len == 0 or text.len == 0) return "the ruling names no code or text";
+    var head_buf: [16]u8 = undefined;
+    const head = std.fmt.bufPrint(&head_buf, "[{s}]:", .{code}) catch return "the ruling's code is too long";
+    if (std.mem.find(u8, old, head) == null) return "the old side does not report the code";
+    const at = std.mem.find(u8, new, head) orelse return "the new side does not report the code";
+    var lines = std.mem.splitScalar(u8, new[at..], '\n');
+    _ = lines.next(); // the headline
+    var arrow = false;
+    while (lines.next()) |line| {
+        if (!arrow) {
+            arrow = std.mem.startsWith(u8, std.mem.trimStart(u8, line, " "), "--> ");
+            continue;
+        }
+        const bar = std.mem.find(u8, line, " | ") orelse continue;
+        const num = std.mem.trim(u8, line[0..bar], " ");
+        if (num.len == 0 or std.mem.trimStart(u8, num, "0123456789").len != 0) continue;
+        return if (std.mem.find(u8, line[bar + 3 ..], text) != null) null else "the new side's location quotes a line without the ruled text";
+    }
+    return "the new side's report quotes no source line";
+}
+
+test "a location-holds ruling holds only when the new report quotes the ruled text" {
+    const clause = "location holds: E0365 `V(`; why";
+    const old = "error[E0365]: x\n  --> a.va:14:14\n   |\n14 |   electrical w;\n";
+    const new = "error[E0365]: x\n  --> a.va:20:14\n   |\n20 |   electrical u.w = V(g);\n   |              ^\n";
+    try std.testing.expectEqual(@as(?[]const u8, null), locationHolds(clause, old, new));
+    // Red: the new side points at the old side's line, reports another
+    // code, or the old side does not report the code at all.
+    try std.testing.expect(locationHolds(clause, old, old) != null);
+    try std.testing.expect(locationHolds(clause, old, "error[E0366]: x\n  --> a.va:20:14\n20 |   electrical u.w = V(g);\n") != null);
+    try std.testing.expect(locationHolds(clause, "error[E0366]: x\n", new) != null);
+    try std.testing.expect(locationHolds("location holds: E0365 no quote", old, new) != null);
 }
 
 /// The `[E01xx]`/`[W01xx]` codes of `stderr`'s headlines, in order.

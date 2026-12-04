@@ -34,7 +34,8 @@ const Case = struct {
     args: []const []const u8,
 };
 
-/// `build/external.zig`'s `--emit-verilog` rows, by model and arguments.
+/// `build/external.zig`'s `--emit-verilog` rows, by model and arguments,
+/// and `asym`.
 const beh_rows = [_]struct { key: []const u8, va: []const u8, args: []const []const u8 }{
     .{ .key = "strongarm", .va = "strongarm", .args = &.{ "--power-pins", "--digital-pins", "clk,outp,outn" } },
     .{ .key = "async_ctrl", .va = "async_ctrl", .args = &.{ "--power-pins", "--digital-pins", "go adc_done xbar_rst adc_go latch_out done" } },
@@ -42,6 +43,8 @@ const beh_rows = [_]struct { key: []const u8, va: []const u8, args: []const []co
     .{ .key = "attrs", .va = "attrs", .args = &.{"--power-pins"} },
     .{ .key = "rc_charge", .va = "rc_charge", .args = &.{ "--digital-pins", "a,y" } },
     .{ .key = "rc_charge_c_inf", .va = "rc_charge", .args = &.{ "--digital-pins", "a,y", "--param", "c=inf" } },
+    // Not an external row: rise != fall, so write.zig's rise/fall order shows.
+    .{ .key = "asym", .va = "asym", .args = &.{ "--digital-pins", "a,y,z" } },
 };
 
 const Shared = struct {

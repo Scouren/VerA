@@ -284,8 +284,10 @@ pub fn declareArray(s: *Sema, unit: *Unit, first: Inst.Index, dims_body: Vir.Bod
     for (vir.body(dims_body)) |d| {
         if (vir.instructions.items(.tag)[@backingInt(d)] != .range) continue;
         const bin = payloadOf(vir, Inst.Bin, d);
-        const msb = ((try env.ref(bin.lhs)) orelse return s.fail(.E0352, unit.file, first.toRef(), "an array bound is not constant", .{})).asIntExact() orelse return;
-        const lsb = ((try env.ref(bin.rhs)) orelse return s.fail(.E0352, unit.file, first.toRef(), "an array bound is not constant", .{})).asIntExact() orelse return;
+        // §3.2.2 "range bounds shall be constant expressions": the array
+        // binds nothing, and a later select of it is E0309 (array.zig).
+        const msb = ((try env.ref(bin.lhs)) orelse return s.fail(.E0308, unit.file, first.toRef(), "in the bounds of `{s}`", .{vir.string(nameOf(vir, first))})).asIntExact() orelse return;
+        const lsb = ((try env.ref(bin.rhs)) orelse return s.fail(.E0308, unit.file, first.toRef(), "in the bounds of `{s}`", .{vir.string(nameOf(vir, first))})).asIntExact() orelse return;
         try dims.append(s.arena, .{ msb, lsb });
         cells = std.math.mul(u64, cells, @abs(msb - lsb) + 1) catch return s.fail(.E1015, unit.file, first.toRef(), "the array is too large", .{});
     }

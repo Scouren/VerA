@@ -80,10 +80,26 @@ pub const SaySite = struct {
     line: u32,
     /// The values one record of this site carries after its index.
     nargs: u32,
+    /// Empty, every value a real; or `nargs` flags, a set one saying that
+    /// value's 8 bytes are an i64 (`@bitCast`), so a 64-bit integer past
+    /// 2^53 reaches the host exactly (IEEE 1364-2005 §17.1.1.3: `%d`
+    /// prints the value's decimal digits). Fixed per site, so a record
+    /// carries no tag and `put` stays one copy.
+    ints: []const bool = &.{},
 };
 
 /// The buffer a host lends `D.say`: records `site, v0, ..., v(nargs - 1)`
-/// back to back as f64. A record that does not fit is counted in `lost` and
+/// back to back, 8 bytes each: the site as an f64, a value as an f64 or,
+/// where its site's `ints` flag is set, an i64's bits. A host that reads a
+/// record itself rather than through `formatSay` decodes it so:
+///
+///     const site = D.say_sites[@intFromFloat(s.buf[i])];
+///     for (s.buf[i + 1 ..][0..site.nargs], 0..) |cell, j| {
+///         if (site.ints.len != 0 and site.ints[j]) useInt(@as(i64, @bitCast(cell))) else useReal(cell);
+///     }
+///     i += 1 + site.nargs;
+///
+/// A record that does not fit is counted in `lost` and
 /// dropped whole. Fixed storage and no allocation, so `say` compiles
 /// wherever `eval` does. Invariant: `len <= buf.len`, and `buf[0..len]` is
 /// whole records.
@@ -177,11 +193,11 @@ pub fn formatStatus(comptime D: type, inst: *const D.Instance, w: *Writer) Write
     const s = statusSite(D, inst) orelse return;
     assert(inst.vera_status__ != 0);
     try w.print("{s}:{d}: {s}: ", .{ s.file, s.line, @tagName(s.severity) });
-    try c_format.formatC(s.fmt, &inst.vera_status_args__, "", w);
+    try c_format.formatC(s.fmt, &inst.vera_status_args__, &.{}, "", w);
 }
 
 /// Writes the records `D.say` put in `s`, each as its site's format renders
-/// it (`c_format.formatC`), `name` standing for `%m`; then, if any record did
+/// it (`c_format.formatC`, an `ints` value exactly), `name` standing for `%m`; then, if any record did
 /// not fit, a line saying how many. Empties `s` for the next accepted point;
 /// on an error from `w` it is left as it was. Asserts that every record was put by
 /// `D.say`, so its site indexes `D.say_sites` and carries that site's
@@ -192,7 +208,8 @@ pub fn formatSay(comptime D: type, s: *Say, name: []const u8, w: *Writer) Writer
     while (i < s.len) {
         const site = D.say_sites[@intFromFloat(s.buf[i])];
         assert(i + 1 + site.nargs <= s.len);
-        try c_format.formatC(site.fmt, s.buf[i + 1 ..][0..site.nargs], name, w);
+        assert(site.ints.len == 0 or site.ints.len == site.nargs);
+        try c_format.formatC(site.fmt, s.buf[i + 1 ..][0..site.nargs], site.ints, name, w);
         i += 1 + site.nargs;
     }
     assert(i == s.len);

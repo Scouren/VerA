@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **A `.record` device's 64-bit integer reaches the host exactly**
+  (IEEE 1364-2005 §17.1.1.3, VAMS-2023 §9.4.3; contract change):
+  `SaySite` gains `ints`, empty or one flag per value, and a flagged value
+  in `Say.buf` is an i64's bits rather than an f64, so a `%d`/`%h`/`%o`/`%b`
+  of an integer past 2^53 no longer prints rounded
+  (`integer_parameter_precision_conditional.va`: 4702394921427289928, was
+  4702394921427290112). `formatSay` decodes it; a host that reads records
+  itself checks the flag (`Say`'s doc). `formatC` takes the flags after
+  its values (`&.{}` for all reals). A device without `ints` reads as
+  before. TODO.md §4.
+
 - **A `timer()` fires on the point that lands a rounding error short of its
   deadline, and no step is bounded by what is left** (VAMS-2023 §5.10.3.3):
   the event was due at `t >= deadline` only, and an OSDI library then asked

@@ -1106,3 +1106,28 @@ test "§4.5.12 every `zi_*` call with a period that is not positive is refused, 
     try std.testing.expectEqual(@as(usize, 1), r.fail.also.len);
     try std.testing.expect(@backingInt(r.fail.inst.?) < @backingInt(r.fail.also[0].inst));
 }
+
+test "§12.32.3 a user task whose output the device reads is reported live (W0852), one whose output nothing reads is not" {
+    // Oracle: the old backend's `emitUnregistered`, which warned of the
+    // task calls its codegen kept: analog_systf_resistor_call.va (`current`
+    // read after the call) has W0852, systf_name_repeated_call_sites.va
+    // (`cur` never read) has none.
+    const gpa = std.testing.allocator;
+    inline for (.{
+        .{ " $my_task(x, V(p, n)); I(p, n) <+ x;", 1 },
+        .{ " $my_task(x, V(p, n)); I(p, n) <+ V(p, n);", 0 },
+    }) |c| {
+        var facts: codegen.Facts = .{};
+        var r = try emitOpts(gpa,
+            \\module d(p, n); inout p, n; electrical p, n; real x;
+            \\  analog begin
+        ++ c[0] ++
+            \\ end
+            \\endmodule
+        , .{ .strict = true, .facts = &facts });
+        defer r.deinit(gpa);
+        defer gpa.free(facts.live_tasks);
+        if (r == .fail) std.debug.print("{s}\n", .{r.fail.msg});
+        try std.testing.expectEqual(@as(usize, c[1]), facts.live_tasks.len);
+    }
+}

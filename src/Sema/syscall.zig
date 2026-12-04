@@ -723,6 +723,8 @@ fn userTask(s: *Sema, b: *Block, name: []const u8, args: []const Inst.Ref, src: 
     assert(name[0] == '$');
     const refs = try lowerArgs(s, b, args);
     const r = try expr.call(s, b, expr.user_callee, null, refs);
+    // Where a W0852 for the call points (backend.zig, `codegen.Facts`).
+    try s.setSrc(r.toIndex().?, b.unit.file, src);
     const k: u32 = @intCast(s.device.systf.len);
     try s.device.systf.append(s.gpa, .{ .name = try s.zcu.intern_pool.getString(s.gpa, name), .call = r.toIndex().?, .file = .empty, .line = 0 });
     assert(s.device.systf.len == k + 1);

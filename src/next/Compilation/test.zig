@@ -515,6 +515,38 @@ test "C2 a vera_timepoint statement reading the iterate is E0531 at the statemen
     }
 }
 
+test "T3 E0514 under a run-time condition carries the old help line" {
+    // Oracle: the old `src/analog` builder's `b.help` on E0514
+    // (operator_in_conditional.va's line: `= help: hoist `transition(...)`
+    // onto the spine and make only its USE conditional`).
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var paths: std.heap.ArenaAllocator = .init(gpa);
+    defer paths.deinit();
+    const src =
+        \\`include "disciplines.vams"
+        \\module m(p, n); inout p, n; electrical p, n; real x;
+        \\  analog begin
+        \\    if (V(p, n) > 0.0) x = transition(V(p, n), 0, 1n);
+        \\    I(p, n) <+ x;
+        \\  end
+        \\endmodule
+        \\
+    ;
+    const comp = try compileText(paths.allocator(), &tmp, "m.va", src, .{ .target = .lint });
+    defer comp.destroy();
+    var errors = try comp.getAllErrors();
+    defer errors.deinit(gpa);
+    const i = for (errors.messages()) |i| {
+        if (errors.message(i).tag.code == .E0514) break i;
+    } else return error.TestExpectedE0514;
+    const found = for (errors.notes(i)) |n| {
+        if (n.kind == .help and std.mem.eql(u8, errors.string(n.text), "hoist `transition(...)` onto the spine and make only its USE conditional")) break true;
+    } else false;
+    try std.testing.expect(found);
+}
+
 test "a call's modelled range lets its root rate .optimized" {
     // Oracle: old `callAbstract` (src/prove/transfer.zig:75-115): `analysis`
     // is in [0,1] and an integer-typed call is finite, so both roots stay

@@ -62,7 +62,12 @@ pub fn contribute(s: *Sema, b: *Block, x: Inst.Bin, src: Inst.Ref) Allocator.Err
     // §5.4.3 a port access is read-only: it measures what the world outside
     // the module drives in.
     for (vir.list(Inst.Ref, c.args)) |a| if (access.isPortBranch(b.unit, a)) return s.fail(.E0407, file, src, "a contribution to a port access", .{});
-    const t = (try access.target(s, b, name, vir.list(Inst.Ref, c.args), src)) orelse return;
+    const t = (try access.target(s, b, name, vir.list(Inst.Ref, c.args), src)) orelse {
+        // The old side lowered the value too, so its accesses report as well
+        // (`I(p) <+ V(p)` on a net with no discipline: both E0337).
+        _ = try expr.lower(s, b, x.rhs);
+        return;
+    };
     // §1.3.4.1/§1.3.4.2 no contribution to a signal-flow `input` port.
     for ([_]Node.Index{ t.hi, t.lo }) |n| if (@import("net.zig").inputPortOf(s, n)) |port|
         if (try @import("net.zig").isSignalFlow(s, s.device.nodes.items(.discipline)[@backingInt(n)]))

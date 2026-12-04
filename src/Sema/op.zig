@@ -266,7 +266,7 @@ pub fn checkPlace(s: *Sema, b: *Block, tag: SysFn.Tag, src: Inst.Ref) Allocator.
         try s.fail(.E0422, b.unit.file, src, "not allowed in {s}", .{ctx});
         return false;
     }
-    if (b.runtime != 0 and !historyless) try s.fail(.E0514, b.unit.file, src, "`{t}`", .{tag});
+    if (b.runtime != 0 and !historyless) try s.failRule(.{ .help = try std.fmt.allocPrint(s.arena, "hoist `{t}(...)` onto the spine and make only its USE conditional", .{tag}) }, .E0514, b.unit.file, src, "`{t}`", .{tag});
     return true;
 }
 

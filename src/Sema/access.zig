@@ -428,7 +428,8 @@ fn accessMatches(s: *Sema, b: *Block, name: []const u8, a: Device.Access, node: 
     if (s.zcu.isBuiltin(s.zcu.instances.items(.module)[@backingInt(b.unit.instance)])) return true;
     const dname = s.zcu.intern_pool.stringToSlice(s.device.nodes.items(.discipline)[@backingInt(node)]);
     if (dname.len == 0) {
-        try s.fail(.E0337, b.unit.file, src, "`{s}` has no discipline, so `{s}` names nothing on it", .{ nodeName(s, node), name });
+        const note = try std.fmt.allocPrint(s.arena, "§3.6.2.4 treats a net with no discipline that is referenced in behavioral code as discrete; declare one, e.g. `electrical {s};`", .{nodeName(s, node)});
+        try s.failRule(.{ .note = note }, .E0337, b.unit.file, src, "`{s}` has no discipline, so `{s}` names nothing on it", .{ nodeName(s, node), name });
         return false;
     }
     const pair = s.disc_access.get(dname) orelse return true;
@@ -437,7 +438,17 @@ fn accessMatches(s: *Sema, b: *Block, name: []const u8, a: Device.Access, node: 
     if (pair[0].len == 0 and pair[1].len == 0) return true;
     const want = pair[@backingInt(a)];
     if (std.mem.eql(u8, want, name) or std.mem.eql(u8, name, "potential") or std.mem.eql(u8, name, "flow")) return true;
-    try s.fail(.E0501, b.unit.file, src, "`{s}` is not an access function of `{s}`", .{ name, nodeName(s, node) });
+    // The old `checkAccessMatch`'s words: no nature for this half, or the
+    // name the discipline binds.
+    const n = nodeName(s, node);
+    const half = @tagName(a);
+    const why: Sema.Why = if (want.len == 0)
+        .{ .note = try std.fmt.allocPrint(s.arena, "`{s}` is of discipline `{s}`, which binds no {s} nature, so `{s}` has no {s} to access", .{ n, dname, half, n, half }) }
+    else
+        // ponytail: the old side's help carried a rewrite (`suggestHere`) and
+        // its note followed it; Why has no fix, so the note is left out.
+        .{ .help = try std.fmt.allocPrint(s.arena, "did you mean `{s}`?", .{want}) };
+    try s.failRule(why, .E0501, b.unit.file, src, "`{s}` is not an access function of `{s}`", .{ name, n });
     return false;
 }
 

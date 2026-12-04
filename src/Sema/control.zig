@@ -223,7 +223,7 @@ pub fn eventArgs(s: *Sema, unit: *Sema.Unit, tag: vams.SysFn.Tag, args: []const 
             // shall also be defined"; "If expr_tol is specified, time_tol shall
             // also be specified" (§5.10.3.1).
             if (tag == .cross and tol_given and (args.len < 2 or args[1] == .none)) try s.fail(.E0517, file, src, "a tolerance is given but the direction slot is empty", .{});
-            if (tag == .cross and args.len > 3 and args[3] != .none and args[2] == .none) try s.fail(.E0517, file, src, "`cross()` expr_tol is given but the time_tol slot is empty", .{});
+            if (tag == .cross and args.len > 3 and args[3] != .none and args[2] == .none) try s.failRule(.{ .help = "specify time_tol before expr_tol, or omit both tolerances" }, .E0517, file, src, "`cross()` expr_tol is given but the time_tol slot is empty", .{});
         },
         else => {}, // else: no bound to check
     }
@@ -422,21 +422,24 @@ fn trigger(s: *Sema, b: *Block, target: Inst.Ref, src: Inst.Ref) Allocator.Error
     const i = target.toIndex() orelse return;
     const tag = vir.instructions.items(.tag)[@backingInt(i)];
     if (tag != .decl_ref and tag != .elem) return s.fail(.E0235, b.unit.file, src, "§5.10.4: a hierarchical named event trigger in an analog block", .{});
-    if (!b.in_event) return s.fail(.E0434, b.unit.file, src, "", .{});
+    if (!b.in_event) return s.failRule(.{ .help = "only `@(<event>) -> ev;` is legal" }, .E0434, b.unit.file, src, "", .{});
     try assignTo(s, b, target, .{ .ref = .fromIntern(.one), .ty = .integer }, src);
 }
+
+/// E0402's help: what `disable` names.
+const disable_help = "`disable` takes the label of an enclosing named block";
 
 /// A.6.5 `disable blk`: leaves the enclosing named block `blk`; legal only
 /// as an event statement (E0401), naming an enclosing block (E0402).
 fn disable(s: *Sema, b: *Block, target: Inst.Ref, src: Inst.Ref) Allocator.Error!void {
     const vir = b.unit.vir;
-    if (!b.in_event) return s.fail(.E0401, b.unit.file, src, "", .{});
+    if (!b.in_event) return s.failRule(.{ .help = "only `@(<event>) disable <block>;` is legal" }, .E0401, b.unit.file, src, "", .{});
     const i = target.toIndex() orelse return;
     const data = vir.instructions.items(.data)[@backingInt(i)];
     const name = switch (vir.instructions.items(.tag)[@backingInt(i)]) {
         .str_ref => vir.string(data.str_tok.start),
         .decl_ref => vir.string(decl.nameOf(vir, decl.canonical(vir, data.decl_tok.decl))),
-        else => return s.fail(.E0402, b.unit.file, src, "a hierarchical block name", .{}),
+        else => return s.failRule(.{ .help = disable_help }, .E0402, b.unit.file, src, "a hierarchical block name", .{}),
     };
     var l = b.label;
     while (l) |label| : (l = label.up) if (std.mem.eql(u8, label.name, name)) {
@@ -445,7 +448,7 @@ fn disable(s: *Sema, b: *Block, target: Inst.Ref, src: Inst.Ref) Allocator.Error
         b.dead = true;
         return;
     };
-    return s.fail(.E0402, b.unit.file, src, "`{s}` names no named block in scope", .{name});
+    return s.failRule(.{ .help = disable_help }, .E0402, b.unit.file, src, "`{s}` names no named block in scope", .{name});
 }
 
 /// §5.10 `@(event) s`: the event's flag guards `s`.

@@ -621,9 +621,9 @@ fn refuseIn(s: *Sema, b: *Block, context: SysFn.Context, name: []const u8, src: 
         .connect => {
             const in_cm = b.unit.module.flags.kind == .connectmodule;
             if (in_cm and !std.mem.eql(u8, name, "$receiver_count"))
-                try s.fail(.E0806, b.unit.file, src, "`{s}` in the analog block of a connect module", .{name})
+                try s.failRule(.{ .note = "§9.2 Tables 9-19/9-20: \"Supported in analog context of connectmodule: No\"; call it from an `always` or `initial` block of the connect module" }, .E0806, b.unit.file, src, "`{s}` in the analog block of a connect module", .{name})
             else
-                try s.fail(.E0818, b.unit.file, src, "`{s}` can only be called from a connect module", .{name});
+                try s.failRule(.{ .note = try std.fmt.allocPrint(s.arena, "§9.22: \"Driver access functions can only be called from connect modules.\" This is a `{t}`", .{b.unit.module.flags.kind}) }, .E0818, b.unit.file, src, "`{s}` can only be called from a connect module", .{name});
         },
     }
     return true;

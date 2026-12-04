@@ -391,7 +391,7 @@ fn binaryOf(s: *Sema, b: *Block, tag: Inst.Tag, lx: Value, ly: Value, bin: Inst.
         },
         .lt, .gt, .lte, .gte, .eq, .neq, .case_eq, .case_neq => {
             if ((tag == .case_eq or tag == .case_neq) and real) {
-                try s.fail(.E0369, file, src, "", .{});
+                try s.failRule(.{ .help = "use `==`; for reals prefer `abs(a - b) < tol`" }, .E0369, file, src, "", .{});
                 return poison;
             }
             const t: Air.Inst.Tag = switch (tag) {
@@ -423,7 +423,7 @@ fn binaryOf(s: *Sema, b: *Block, tag: Inst.Tag, lx: Value, ly: Value, bin: Inst.
             return .{ .ref = try binOp(s, b, t, x.ref, y.ref), .ty = .integer };
         },
         .ashl, .ashr => {
-            try s.fail(.E0324, file, src, "", .{});
+            try s.failRule(.{ .help = "use `<<` and `>>`" }, .E0324, file, src, "", .{});
             return poison;
         },
         else => unreachable, // else: `inst` routes the binary operators here

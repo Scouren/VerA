@@ -1630,3 +1630,21 @@ test "C16: §3.2.2/§5.7/A.8.1 aggregates: whole arrays, patterns, sub-arrays, p
     defer r.deinit();
     try std.testing.expectEqualSlices(Diag.Code, &.{}, r.codes);
 }
+
+test "C9: §7.2/§7.3.1 a discrete, wreal or variable port read by an analog block is a host row" {
+    // Oracle: the old elab/ports.zig `bindNet` and analog/discrete_input.zig
+    // rows (ams/ch06 real_valued_wreal_port, annex_c real_value_port_accepted):
+    // the child's `wreal` port reads the parent's `w` row, no node `u.p`.
+    var o = try lower(
+        \\module top(out); output out; electrical out; wreal w; assign w = 0.375; kid u(w, out); endmodule
+        \\module kid(p, out); input wreal p; output out; electrical out; analog V(out) <+ p; endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    try std.testing.expect(std.mem.find(u8, o.tables, "u.p") == null);
+    try std.testing.expect(std.mem.find(u8, o.tables, "param w") != null);
+    // A root's variable port the analog block reads.
+    var r = try lower("module m(o, p); output integer o; inout p; electrical p; initial o = -7; analog I(p) <+ o * V(p); endmodule");
+    defer r.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, r.codes);
+}

@@ -127,7 +127,6 @@ verilog-a/ch03_data_types/duplicate_user_attribute.va rw-lower (analog lowering)
 verilog-a/ch03_data_types/dynamic_array_index.va rw-lower (analog lowering): exit status old 0, new 1
 verilog-a/ch03_data_types/dynamic_multidim_order.va rw-lower (analog lowering): exit status old 0, new 1
 verilog-a/ch03_data_types/dynamic_multidim_parameter_index.va rw-lower (analog lowering): exit status old 0, new 1
-verilog-a/ch03_data_types/dynamic_multidim_scope.va rw-codegen (codegen): exit status old 0, new 1
 verilog-a/ch03_data_types/flow_on_potential_only_net.va rw-lower (analog lowering) location: stderr: line 5: old `   |         ^^^`, new `   |         ^`
 verilog-a/ch03_data_types/genvar_assigned_outside_loop.va rw-lower (analog lowering) message: stderr: line 1: old `error[E0313]: unknown variable: `index``, new `error[E0313]: unknown variable: `index` is a genvar: only an analog `for` assigns it`
 verilog-a/ch03_data_types/genvar_nonstatic_loop_control.va rw-lower (analog lowering) message: stderr: line 1: old `error[E0419]: genvar loop step is not a constant expression`, new `error[E0419]: genvar loop step is not a constant expression: the iteration of `index``

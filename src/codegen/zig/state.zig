@@ -92,7 +92,10 @@ pub fn genInstanceFields(dg: *DeclGen, w: *std.Io.Writer) DeclGen.Error!void {
     try @import("files.zig").genInstanceFields(dg, w);
     for (dg.held_field, 0..) |field, i| if (field) |f| {
         if (isStr(dg, i))
-            try dg.layTerm(.instance, try std.fmt.allocPrint(dg.arena, "K.str.ZStrHeldN({d})", .{try strings.capOf(dg, i)}))
+            try dg.layTerm(.instance, if (arrayLen(dg, i)) |n|
+                try std.fmt.allocPrint(dg.arena, "[{d}]K.str.ZStrHeldN({d})", .{ n, try heldCap(dg, i) })
+            else
+                try std.fmt.allocPrint(dg.arena, "K.str.ZStrHeldN({d})", .{try heldCap(dg, i)}))
         else
             dg.lay(.instance, 8 * @as(u64, arrayLen(dg, i) orelse 1));
         w.print("    {s}: ", .{f}) catch return error.OutOfMemory;
@@ -174,8 +177,10 @@ pub fn genEntries(dg: *DeclGen, w: *std.Io.Writer) DeclGen.Error!void {
     try ops.genAccept(dg, w);
     try random.genAccept(dg, w);
     for (dg.held_field, 0..) |field, i| if (field) |f| {
-        if (isStr(dg, i))
-            try p(w, "    inst.{s} = K.str.zStrHeldN({d}, m.h{d});\n", .{ f, try strings.capOf(dg, i), i })
+        if (isStr(dg, i) and arrayLen(dg, i) != null)
+            try p(w, "    for (&inst.{s}, m.h{d}) |*e, v| e.* = K.str.zStrHeldN({d}, v);\n", .{ f, i, try heldCap(dg, i) })
+        else if (isStr(dg, i))
+            try p(w, "    inst.{s} = K.str.zStrHeldN({d}, m.h{d});\n", .{ f, try heldCap(dg, i), i })
         else if (arrayLen(dg, i) != null and !isInt(dg, i))
             try p(w, "    for (&inst.{s}, m.h{d}) |*e, v| e.* = v.val();\n", .{ f, i })
         else
@@ -252,11 +257,25 @@ fn isStr(dg: *const DeclGen, i: usize) bool {
     return strings.isStrType(dg.air.instructions.items(.data)[i].ty);
 }
 
+/// Held string slot `i`'s field capacity: the most of its row's elements'
+/// (`strings.capOf`), so an array's elements share one type.
+fn heldCap(dg: *DeclGen, i: usize) DeclGen.Error!u64 {
+    const d = dg.device;
+    for (d.held.items(.slot), d.held.items(.count)) |slot, count| {
+        const s = @backingInt(slot);
+        if (i < s or i >= s + count) continue;
+        var cap: u64 = 0;
+        for (s..s + count) |k| cap = @max(cap, try strings.capOf(dg, k));
+        return cap;
+    }
+    unreachable; // `plan` named only held slots
+}
+
 /// Writes held slot `i`'s field type: a scalar, or an array's `[n]` of them.
 fn writeType(dg: *DeclGen, w: *std.Io.Writer, i: usize) DeclGen.Error!void {
     if (isStr(dg, i)) {
-        if (arrayLen(dg, i) != null) return dg.fail("a held string array", .{});
-        return w.print("K.str.ZStrHeldN({d})", .{try strings.capOf(dg, i)}) catch error.OutOfMemory;
+        if (arrayLen(dg, i)) |n| w.print("[{d}]", .{n}) catch return error.OutOfMemory;
+        return w.print("K.str.ZStrHeldN({d})", .{try heldCap(dg, i)}) catch error.OutOfMemory;
     }
     if (arrayLen(dg, i)) |n| w.print("[{d}]", .{n}) catch return error.OutOfMemory;
     w.writeAll(if (isInt(dg, i)) "i64" else "f64") catch return error.OutOfMemory;
@@ -301,7 +320,7 @@ fn writeInit(dg: *DeclGen, w: *std.Io.Writer, i: usize) DeclGen.Error!void {
             .str => |t| dg.ip.stringToSlice(t),
             else => "", // else: no initializer
         };
-        w.print("K.str.zStrHeldN({d}, \"", .{try strings.capOf(dg, i)}) catch return error.OutOfMemory;
+        w.print("K.str.zStrHeldN({d}, \"", .{try heldCap(dg, i)}) catch return error.OutOfMemory;
         for (text) |c| if (c != 0) w.print("{f}", .{std.zig.fmtString(&.{c})}) catch return error.OutOfMemory;
         return w.writeAll("\")") catch error.OutOfMemory;
     }

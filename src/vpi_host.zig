@@ -158,6 +158,11 @@ fn digitalHost(gpa: Allocator, io: Io, threaded: *Io.Threaded, path: []const u8,
     const result = vpi.run.simulate();
     try out.flush();
     try Compilation.reportRun(comp, &state, result);
+    // The library's own warnings (W0251 of an inter-module path put).
+    for (vpi.delays.notes.items) |n| {
+        const loc = if (n.at == std.math.maxInt(u32)) vams.Diag.Loc.none else Compilation.relocate(comp.pp.output(), n.at, n.at);
+        try comp.wip.add(.run, .W0251, loc, "{s}", .{n.text});
+    }
     try render(comp, err);
     if (result) |_| return 0 else |_| {
         try err.print("vpi_host: the run of `{s}` failed: DigitalFailed\n", .{path});

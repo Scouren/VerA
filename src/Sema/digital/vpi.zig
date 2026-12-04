@@ -10,6 +10,7 @@
 //! - `pub fn site(l: *Lower, kind: VpiSite.Kind, inst: Inst.Index, value: u32) Error!void`
 //! - `pub fn siteIn(l: *Lower, frame: u32, kind: VpiSite.Kind, inst: Inst.Index, value: u32) Error!void`
 //! - `pub fn retain(l: *Lower, r: Inst.Ref) Error!u32`, `pub fn retainTree(l: *Lower, r: Inst.Ref) Error!void`
+//! - `pub fn primitive(l: *Lower, f: u32, i: Inst.Index, wires: usize, trans: usize) Error!void`
 //! - `pub fn operandsOf(vir: *const Vir, i: Inst.Index, buf: *[3]Inst.Ref) []const Inst.Ref`
 //! - `pub fn userOf(l: *const Lower, name: []const u8) ?u32`, `pub fn userType(l: *Lower, reg: u32) digital.Type`, `pub fn userCall(l: *Lower, i: Inst.Index, reg: u32, ty: ?Program.Ty) Error!u32`
 //! - `pub fn finish(l: *Lower) Error!?Vpi`
@@ -62,6 +63,15 @@ pub fn retain(l: *Lower, r: Inst.Ref) Error!u32 {
     };
     try site(l, .expr, i, row);
     return row;
+}
+
+/// IEEE 1364-2005 §26.6.13 primitive instance `i` of frame `f`: a `.driver`
+/// site per driver it made from `wires` on (its bridges onto a select are
+/// the net's, not its own) and a `.tran` site per switch from `trans` on.
+pub fn primitive(l: *Lower, f: u32, i: Inst.Index, wires: usize, trans: usize) Error!void {
+    if (!l.options.vpi) return;
+    for (l.wires.items[wires..], wires..) |w, k| if (w.source != .bridge) try siteIn(l, f, .driver, i, @intCast(k));
+    for (trans..l.trans.items.len) |k| try siteIn(l, f, .tran, i, @intCast(k));
 }
 
 /// IEEE 1364-2005 §26.6.19(e): `r` and every operand below it retained

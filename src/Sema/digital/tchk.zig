@@ -128,6 +128,7 @@ pub fn check(l: *Lower, f: u32, i: Inst.Index) Error!void {
             c.notifier = try notifier(l, arg(args, 4));
         },
     }
+    try @import("vpi.zig").siteIn(l, f, .check, i, @intCast(l.checks.items.len));
     try l.checks.append(l.a, c);
     try l.check_sites.append(l.a, l.srcOffset(f, i));
     assert(l.checks.items.len == l.check_sites.items.len);

@@ -218,6 +218,11 @@ pub const k = struct {
     pub const quantity_flow: u16 = 0x7002; // 1: the flow quantity; 0: the potential
     pub const net_slot: u16 = 0x7003;      // a vpiPort row: the Program.slots row behind it
     pub const systf_site: u16 = 0x7004;    // a tf-call row: its call index in source order (compiletf order)
+    pub const delays: u16 = 0x7005;        // V7: a list tag, an object's written delays as real vpiConstant rows (old Obj.delays)
+    pub const drivers: u16 = 0x7006;       // V7: a primitive or cont assign: its Program.drivers rows from payload on
+    pub const entry_text: u16 = 0x7007;    // V7: a vpiTableEntry's symbols, a string prop at str_bit | entry_text
+    pub const src_offset: u16 = 0x7008;    // V7: a vpiPort row: its header port's preprocessed offset (W0251's location)
+    pub const absent: u16 = 0x7400;        // V7: prop `absent + tag` (tag < absent_max 0x400): relationship `tag` drawn and absent (vpi_handle NULL, no error)
     pub const str_bit: u16 = 0x8000;       // V1: a string prop is written and read at `str_bit | prop`, so vpi_get(9) never reads vpiDefName's offset
 };
 

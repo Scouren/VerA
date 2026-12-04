@@ -14,6 +14,7 @@
 //! - `pub fn simulate() std_sim.State.Error!void`
 //! - `pub fn now() u64`
 //! - `pub fn ticksOf(t: abi.Time, obj: abi.vpiHandle) ?u64`
+//! - `pub fn unitsOf(ticks: u64, obj: abi.vpiHandle) f64`
 //! - `pub fn timeNow(obj: abi.vpiHandle, t: *abi.Time) void`
 //! - `pub fn queueTime(h: abi.vpiHandle) ?u64`
 //! - `pub fn nextTime(after: u64, a: Allocator) Allocator.Error!?u64`
@@ -154,6 +155,11 @@ pub fn ticksOf(t: Time, obj: abi.vpiHandle) ?u64 {
         return null;
     }
     return @intFromFloat(ticks);
+}
+
+/// `ticks` in `obj`'s module's time unit (ticks with no object).
+pub fn unitsOf(ticks: u64, obj: abi.vpiHandle) f64 {
+    return if (scale(obj)) |s| s.realAt(ticks) else @floatFromInt(ticks);
 }
 
 /// The current time into `t` (its `type` kept): ticks in high/low, and in

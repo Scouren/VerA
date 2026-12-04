@@ -30,6 +30,7 @@ const property = @import("property.zig");
 const systf = @import("systf.zig");
 const callback = @import("callback.zig");
 const run = @import("run.zig");
+const delays = @import("delays.zig");
 const Obj = Table.Obj;
 
 /// §12.23's iterator: the handles it walks (owned) and its cursor, the
@@ -118,9 +119,16 @@ pub export fn vpi_handle(obj_type: c_int, ref: abi.vpiHandle) abi.vpiHandle {
     if (obj_type > 0 and obj_type < Table.k.array_low) {
         const to = t.edgeTo(o, @intCast(obj_type));
         if (to != .none) return Handles.object(to);
+        // A relationship the class draws, absent here: NULL with no error.
+        if (obj_type < Table.k.absent_max and t.propOf(o, Table.k.absent + @as(u16, @intCast(obj_type))) != null) return null;
     }
     // §11.6.16: sys task/func call -> user systf (V4).
-    if (obj_type == user.vpiUserSystf) if (systf.userSystfOf(o)) |h| return h;
+    // NOTE 3: NULL, with no error, for a built-in one.
+    if (obj_type == user.vpiUserSystf) {
+        if (systf.userSystfOf(o)) |h| return h;
+        const vt: c_int = t.rows.items(.vtype)[r];
+        if (vt == user.vpiSysTaskCall or vt == user.vpiSysFuncCall) return null;
+    }
     const kind = property.kindName(t, o);
     const vtype: c_int = t.rows.items(.vtype)[r];
     switch (obj_type) {
@@ -276,12 +284,15 @@ pub export fn vpi_handle_by_multi_index(obj: abi.vpiHandle, num_index: c_int, in
     return vpi_handle_by_index(obj, idx[0]);
 }
 
-/// Stub: NOTBUILT (V7's inter-module path, V9d's derivative).
+/// §12.22: vpiInterModPath of two ports (`delays.interModPath`); the
+/// analog derivative is V9d's (NOTBUILT until then).
 pub export fn vpi_handle_multi(obj_type: c_int, ref1: abi.vpiHandle, ref2: abi.vpiHandle, ...) callconv(.c) abi.vpiHandle {
-    _ = obj_type;
-    _ = ref1;
-    _ = ref2;
-    status.notBuilt("vpi_handle_multi");
+    if (status.refused("vpi_handle_multi")) return null;
+    switch (obj_type) {
+        user.vpiInterModPath => return delays.interModPath(ref1, ref2),
+        user.vpiDerivative => status.notBuilt("vpi_handle_multi"),
+        else => status.fail("NOTRAVERSE", "vpi_handle_multi: {d} is not a many-to-one relationship", .{obj_type}),
+    }
     return null;
 }
 
@@ -363,6 +374,10 @@ fn iterate(obj_type: c_int, ref: abi.vpiHandle) abi.vpiHandle {
     }
     // §11.6.8 net ->> port: the ports of its module whose low connection it is.
     if (vtype == user.vpiNet and obj_type == user.vpiPort) return lowConnPorts(t, o);
+    // IEEE 1364-2005 §26.6.22/§26.6.23 drivers and loads of a net or reg.
+    if ((vtype == user.vpiNet or (vtype == user.vpiReg and std.mem.eql(u8, kind, "reg"))) and
+        (obj_type == user.vpiDriver or obj_type == user.vpiLoad or obj_type == user.vpiLocalDriver or obj_type == user.vpiLocalLoad))
+        return driversLoads(t, o, obj_type == user.vpiDriver or obj_type == user.vpiLocalDriver, obj_type == user.vpiLocalDriver or obj_type == user.vpiLocalLoad);
     if (vtype == user.vpiModule) {
         status.fail("NOTRAVERSE", "vpi_iterate: no one-to-many relationship {d} from a module", .{obj_type});
         return null;
@@ -396,6 +411,107 @@ fn objectsIter(set: []const Obj) abi.vpiHandle {
         return oom();
     };
     return Handles.encode(.iter, at.index, at.gen);
+}
+
+/// IEEE 1364-2005 §26.6.22/§26.6.23 (old `reverse_index.driversLoads`):
+/// the drivers (`drivers`) or loads of net or reg `o`, in row order. A prim
+/// term drives what its output names and loads what an input names (both
+/// through an inout); a continuous assignment drives its left side and
+/// loads what its right side reads; a force or assign statement too while
+/// its hold is active (§26.6.6 Details i, j); a port of `o`'s module of its
+/// name, by its direction. `local` keeps what `o`'s own module holds.
+fn driversLoads(t: *const Table, o: Obj, drivers: bool, local: bool) abi.vpiHandle {
+    const gpa = session.s.gpa;
+    var out: std.ArrayList(abi.vpiHandle) = .empty;
+    defer out.deinit(gpa);
+    const m = t.moduleOf(o);
+    const vtypes = t.rows.items(.vtype);
+    for (0..t.rows.len) |i| {
+        const x: Obj = @fromBackingInt(@as(u32, @intCast(i)));
+        if (x == o) continue;
+        if (local and t.moduleOf(x) != m) continue;
+        const hit = switch (vtypes[i]) {
+            user.vpiPrimTerm => mentions(t, t.edgeTo(x, @intCast(user.vpiExpr)), o) and switch (t.propOf(x, @intCast(user.vpiDirection)) orelse 0) {
+                user.vpiOutput => drivers,
+                user.vpiInout => true,
+                else => !drivers,
+            },
+            user.vpiContAssign => mentions(t, t.edgeTo(x, @intCast(if (drivers) user.vpiLhs else user.vpiRhs)), o),
+            user.vpiForce, user.vpiAssignStmt => activeOverride(t, x) and mentions(t, t.edgeTo(x, @intCast(if (drivers) user.vpiLhs else user.vpiRhs)), o),
+            user.vpiPort => vtypes[@backingInt(o)] == user.vpiNet and t.moduleOf(x) == m and t.rows.items(.name)[i] == t.rows.items(.name)[@backingInt(o)] and switch (t.propOf(x, @intCast(user.vpiDirection)) orelse 0) {
+                user.vpiInput => drivers,
+                user.vpiOutput => !drivers,
+                user.vpiInout => true,
+                else => false,
+            },
+            else => false,
+        };
+        if (hit) out.append(gpa, Handles.object(x)) catch return oom();
+    }
+    return handlesIter(out.items);
+}
+
+/// Does expression row `root` read `target`'s storage: is it the object, a
+/// declared object on its slot, a select of it, or an operation or call
+/// with such an operand? A worklist bounded by the table.
+fn mentions(t: *const Table, root: Obj, target: Obj) bool {
+    var todo: [256]Obj = undefined;
+    var n: usize = 0;
+    if (root == .none) return false;
+    todo[0] = root;
+    n = 1;
+    const classes = t.rows.items(.class);
+    const payloads = t.rows.items(.payload);
+    var steps: usize = 0;
+    while (n > 0) : (steps += 1) {
+        if (steps > t.rows.len) return false;
+        n -= 1;
+        const e = todo[n];
+        if (e == target) return true;
+        const kind = property.kindName(t, e);
+        if (!std.mem.eql(u8, kind, "code")) {
+            if (classes[@backingInt(e)] == .slot and classes[@backingInt(target)] == .slot and payloads[@backingInt(e)] == payloads[@backingInt(target)]) return true;
+            continue;
+        }
+        switch (t.rows.items(.vtype)[@backingInt(e)]) {
+            user.vpiPartSelect, user.vpiNetBit, user.vpiRegBit => {
+                const p = t.edgeTo(e, @intCast(user.vpiParent));
+                if (p != .none and n < todo.len) {
+                    todo[n] = p;
+                    n += 1;
+                }
+            },
+            user.vpiOperation, user.vpiFuncCall, user.vpiSysFuncCall => for ([_]c_int{ user.vpiOperand, user.vpiArgument }) |tag| for (t.listOf(e, @intCast(tag))) |x| {
+                if (n == todo.len) break;
+                todo[n] = x;
+                n += 1;
+            },
+            else => {}, // else: no other class reads through operands
+        }
+    }
+    return false;
+}
+
+/// §26.6.6 i, j: whether force or assign statement `x`'s hold is active
+/// now: one of its `override_on`s holds its target with the process it
+/// installed (a VPI force has an empty range and is no statement's).
+fn activeOverride(t: *const Table, x: Obj) bool {
+    const st = session.s.state orelse return false;
+    if (t.rows.items(.class)[@backingInt(x)] != .stmt) return false;
+    const first = t.rows.items(.payload)[@backingInt(x)];
+    const last = t.propOf(x, Table.k.done_pc) orelse return false;
+    const p = st.p;
+    for (first..last + 1) |pc| {
+        if (p.insts.items(.tag)[pc] != .override_on) continue;
+        const ov = p.extraData(@import("std_sim").Program.Override, p.insts.items(.data)[pc].a);
+        const layers = st.holds_by_slot.get(ov.slot) orelse continue;
+        if (ov.width != 0) {
+            for (layers.parts.items) |part| if (part.range.start == ov.start) return true;
+            continue;
+        }
+        if (if (ov.force) layers.force else layers.assign) |r| if (r.start == ov.start) return true;
+    }
+    return false;
 }
 
 /// The ports of net `o`'s module whose vpiLowConn is `o`.

@@ -61,6 +61,8 @@ pub const Ctx = struct {
     slot_obj: []const Obj,
     /// Per pp file, its source's line starts, made when first asked.
     line_starts: []?[]const u32 = &.{},
+    /// The vpiUdpDefn rows (`vpi/structure.zig`), the NULL-reference set.
+    udp_defns: []const Obj = &.{},
 };
 
 /// The table of `in`'s design. Asserts a digital design lowered under `vpi`.
@@ -113,6 +115,7 @@ pub fn emit(arena: Allocator, in: Input) EmitError!Table {
         .finest = std.math.cast(i8, p.finest) orelse 0,
         .search_up = false,
         .protected_file = try b.str(vams.Preprocessor.protect.file_name),
+        .udp_defns = cx.udp_defns,
     });
 }
 

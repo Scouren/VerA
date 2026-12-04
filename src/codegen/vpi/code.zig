@@ -23,6 +23,7 @@ const std_sim = @import("std_sim");
 const Table = @import("vpi_table");
 const user = @import("vpi_user");
 const vpi = @import("../vpi.zig");
+const structure = @import("structure.zig");
 const digital = sema.digital;
 const Lower = digital.Lower;
 const Program = std_sim.Program;
@@ -40,8 +41,10 @@ pub fn emit(b: *Table.Builder, cx: *vpi.Ctx) EmitError!void {
     w.sub_obj = try w.a.alloc(Obj, w.p.subs.len);
     @memset(w.sub_obj, .none);
     try w.indexRows();
+    try structure.udpDefns(&w);
     const n = cx.module_of_instance.len;
     for (0..n) |k| try w.instance(@intCast(k));
+    try structure.connections(&w);
     try w.uses();
 }
 
@@ -51,7 +54,7 @@ const NameKey = struct { scope: Obj, name: Table.Str };
 
 /// The walk's state: tables over the rows made before this half, the
 /// instance being walked, and the scope a statement is in.
-const W = struct {
+pub const W = struct {
     b: *Table.Builder,
     cx: *vpi.Ctx,
     a: Allocator,
@@ -76,6 +79,8 @@ const W = struct {
     sub_obj: []Obj = &.{},
     /// A function row's vpiFuncType, for its calls.
     func_type: std.AutoHashMapUnmanaged(Obj, i32) = .empty,
+    /// The UDP definitions by name (`structure.udpDefns`).
+    udp_defs: std.StringHashMapUnmanaged(Obj) = .empty,
     /// Named blocks, tasks and functions by declaring instruction, per instance.
     decl_obj: std.AutoHashMapUnmanaged(Inst.Index, Obj) = .empty,
 
@@ -119,11 +124,11 @@ const W = struct {
 
     // ---- rows ----
 
-    fn row(w: *W, vtype: c_int, class: Table.Class, scope: Obj, name: []const u8, size: u32, payload: u32) EmitError!Obj {
+    pub fn row(w: *W, vtype: c_int, class: Table.Class, scope: Obj, name: []const u8, size: u32, payload: u32) EmitError!Obj {
         return w.b.row(.{ .vtype = @intCast(vtype), .class = class, .scope = scope, .name = try w.b.str(name), .size = size, .payload = payload });
     }
 
-    fn prop(w: *W, o: Obj, key: c_int, value: anytype) EmitError!void {
+    pub fn prop(w: *W, o: Obj, key: c_int, value: anytype) EmitError!void {
         const x: i32 = switch (@TypeOf(value)) {
             bool => @intFromBool(value),
             else => @intCast(value),
@@ -131,20 +136,25 @@ const W = struct {
         try w.b.prop(o, @intCast(key), x);
     }
 
-    fn edge(w: *W, from: Obj, tag: c_int, to: Obj) EmitError!void {
-        if (to == .none) return;
+    /// Edge `tag` of `from` to `to`; to none, the relationship drawn and
+    /// absent (`Table.k.absent`), as old's edge to none.
+    pub fn edge(w: *W, from: Obj, tag: c_int, to: Obj) EmitError!void {
+        if (to == .none) {
+            if (tag > 0 and tag < Table.k.absent_max) try w.b.prop(from, Table.k.absent + @as(u16, @intCast(tag)), 1);
+            return;
+        }
         try w.b.edge(from, @intCast(tag), to);
     }
 
     /// `items` without its `none` entries, as list `tag` of `from`.
-    fn list(w: *W, from: Obj, tag: c_int, items: []const Obj) EmitError!void {
+    pub fn list(w: *W, from: Obj, tag: c_int, items: []const Obj) EmitError!void {
         var kept: std.ArrayList(Obj) = .empty;
         for (items) |i| if (i != .none) try kept.append(w.a, i);
         try w.b.list(from, @intCast(tag), kept.items);
     }
 
     /// A named row of this half: in the name index and in `by_name`.
-    fn nameable(w: *W, o: Obj) EmitError!void {
+    pub fn nameable(w: *W, o: Obj) EmitError!void {
         const key: NameKey = .{ .scope = w.b.rows.items(.scope)[@backingInt(o)], .name = w.b.rows.items(.name)[@backingInt(o)] };
         assert(key.name != .empty);
         const gop = try w.by_name.getOrPut(w.a, key);
@@ -153,7 +163,7 @@ const W = struct {
         try w.b.nameable(o);
     }
 
-    fn offsetOf(w: *const W, i: Inst.Index) ?u32 {
+    pub fn offsetOf(w: *const W, i: Inst.Index) ?u32 {
         const data = w.vir.instructions.items(.data)[@backingInt(i)];
         const tok: vams.Ast.TokenIndex = switch (Inst.dataKind(Lower.tag(w.vir, i))) {
             .pl_node => w.tree.nodeMainToken(data.pl_node.src_node),
@@ -165,13 +175,13 @@ const W = struct {
         return w.tree.tokenStart(tok);
     }
 
-    fn line(w: *W, o: Obj, i: Inst.Index) EmitError!void {
+    pub fn line(w: *W, o: Obj, i: Inst.Index) EmitError!void {
         const at = w.offsetOf(i) orelse return;
         try vpi.locate(w.b, w.cx, o, w.file, at);
     }
 
     /// §26.6.26 b) vpiDecompile of instruction `i`: its source text.
-    fn decompile(w: *W, o: Obj, i: Inst.Index) EmitError!void {
+    pub fn decompile(w: *W, o: Obj, i: Inst.Index) EmitError!void {
         const data = w.vir.instructions.items(.data)[@backingInt(i)];
         var out: std.Io.Writer.Allocating = .init(w.a);
         const node: ?vams.Ast.Node.Index = switch (Inst.dataKind(Lower.tag(w.vir, i))) {
@@ -198,16 +208,26 @@ const W = struct {
 
     // ---- an instance ----
 
-    fn instance(w: *W, k: u32) EmitError!void {
+    /// Points the walk at instance `k`: its module row, Vir, tree and frame.
+    pub fn setInstance(w: *W, k: u32) void {
         const zcu = w.cx.in.zcu;
         const d = zcu.instances.items(.module)[k];
-        const decl = zcu.declRow(d);
-        if (decl.kind == .primitive) return;
         w.k = k;
         w.module = w.cx.module_of_instance[k];
         w.vir = zcu.fileVir(d.file);
         w.tree = w.cx.in.trees[@backingInt(d.file)];
         w.file = d.file;
+        w.frame = w.v.instance_frame[k];
+        w.scope = w.module;
+        w.automatic = false;
+    }
+
+    fn instance(w: *W, k: u32) EmitError!void {
+        const zcu = w.cx.in.zcu;
+        const d = zcu.instances.items(.module)[k];
+        const decl = zcu.declRow(d);
+        if (decl.kind == .primitive) return;
+        w.setInstance(k);
         w.decl_obj.clearRetainingCapacity();
         const mod = Lower.payload(w.vir, Inst.Module, decl.inst);
         const f = w.v.instance_frame[k];
@@ -248,6 +268,9 @@ const W = struct {
             try assigns.append(w.a, try w.contAssign(i, lhs, rhs, nt.delay, true));
         };
         try w.list(w.module, user.vpiContAssign, assigns.items);
+        // §11.6.13, §11.6.15.
+        try structure.primitives(w, items);
+        try structure.specify(w, items);
         // §11.6.21 initial and always.
         var processes: std.ArrayList(Obj) = .empty;
         for (items) |i| switch (Lower.tag(w.vir, i)) {
@@ -274,6 +297,8 @@ const W = struct {
         try w.edge(o, user.vpiLhs, lhs);
         try w.edge(o, user.vpiRhs, rhs);
         try w.edge(o, user.vpiDelay, d);
+        if (drivers.len == 1) try w.b.prop(o, Table.k.drivers, 1);
+        try structure.writtenDelays(w, o, w.vir.list(Inst.Ref, delay.values));
         try w.prop(o, user.vpiNetDeclAssign, net_decl);
         try w.line(o, i);
         return o;
@@ -281,7 +306,7 @@ const W = struct {
 
     /// IEEE 1364-2005 §26.3.4 vpiDelay: the one delay, or a vpiListOp
     /// operation over several; none when none is written.
-    fn delayExpr(w: *W, d: Inst.Exprs) EmitError!Obj {
+    pub fn delayExpr(w: *W, d: Inst.Exprs) EmitError!Obj {
         const values = w.vir.list(Inst.Ref, d.values);
         switch (values.len) {
             0 => return .none,
@@ -297,6 +322,60 @@ const W = struct {
                 return o;
             },
         }
+    }
+
+    /// A vpiDelay of the refs written: none, the one, or a vpiListOp over
+    /// them (old `delayListExpr`).
+    pub fn delayListExpr(w: *W, refs: []const Inst.Ref) EmitError!Obj {
+        return switch (refs.len) {
+            0 => .none,
+            1 => w.expr(refs[0]),
+            else => w.listOp(refs),
+        };
+    }
+
+    /// `delayExpr` over refs: a single delay written once is itself.
+    pub fn delayExprOf(w: *W, refs: []const Inst.Ref) EmitError!Obj {
+        if (refs.len >= 2 and refs[0] == refs[1]) return w.expr(refs[0]);
+        return w.delayListExpr(refs);
+    }
+
+    /// A vpiListOp operation over `refs`.
+    pub fn listOp(w: *W, refs: []const Inst.Ref) EmitError!Obj {
+        const ops = try w.exprs(refs);
+        const o = try w.row(user.vpiOperation, .none, .none, "", 0, 0);
+        try w.list(o, user.vpiOperand, ops);
+        try w.prop(o, user.vpiOpType, user.vpiListOp);
+        return o;
+    }
+
+    /// A path or timing-check terminal (old `term`): its expression, its
+    /// direction (0: none) and edge.
+    pub fn term(w: *W, vtype: c_int, r: Inst.Ref, dir: c_int, edge_: c_int) EmitError!Obj {
+        if (r == .none) return .none;
+        const x = try w.expr(r);
+        const o = try w.row(vtype, .none, w.module, "", 0, 0);
+        try w.edge(o, user.vpiExpr, x);
+        if (dir != 0) try w.prop(o, user.vpiDirection, dir);
+        try w.prop(o, user.vpiEdge, edge_);
+        return o;
+    }
+
+    /// The bytes of interned string `s`.
+    pub fn strOf(w: *const W, s: Table.Str) []const u8 {
+        return std.mem.sliceTo(w.b.strings.items[@backingInt(s)..], 0);
+    }
+
+    /// Int prop `key` of row `o` as written so far, or null.
+    pub fn propNow(w: *const W, o: Obj, key: c_int) ?i32 {
+        for (w.b.props.items) |p| if (p.of == o and p.key == key) return @bitCast(p.val);
+        return null;
+    }
+
+    /// List `tag` of row `o` as written so far (the first such list).
+    pub fn listNow(w: *const W, o: Obj, tag: c_int) []const Obj {
+        for (w.b.lists.items) |li| if (li.from == o and li.tag == tag) return w.b.members.items[li.members.start..][0..li.members.len];
+        return &.{};
     }
 
     // ---- events ----
@@ -384,7 +463,7 @@ const W = struct {
     }
 
     /// A decimal 32-bit vpiConstant of `value`.
-    fn constant(w: *W, value: i64) EmitError!Obj {
+    pub fn constant(w: *W, value: i64) EmitError!Obj {
         const ty: u32 = @bitCast(Program.Ty.int(32, true));
         const c = try w.b.constant(ty, &.{@as(u32, @truncate(@as(u64, @bitCast(value))))}, &.{0});
         const o = try w.row(user.vpiConstant, .constant, .none, "", 32, c);
@@ -637,6 +716,10 @@ const W = struct {
                 const o = try w.stmtRow(user.vpiAssignment, i, w.scope);
                 try w.edge(o, user.vpiLhs, lhs);
                 try w.edge(o, user.vpiRhs, rhs);
+                // §11.6.22: drawn, absent with no intra-assignment control.
+                try w.edge(o, user.vpiDelayControl, .none);
+                try w.edge(o, user.vpiEventControl, .none);
+                try w.edge(o, user.vpiRepeatControl, .none);
                 try w.prop(o, user.vpiBlocking, Lower.tag(x, i) == .store);
                 return o;
             },
@@ -652,6 +735,8 @@ const W = struct {
                         const e = try w.expr(x.instructions.items(.data)[@backingInt(ti)].un_node.operand);
                         dc = try w.row(user.vpiDelayControl, .none, w.module, "", 0, 0);
                         try w.edge(dc, user.vpiDelay, e);
+                        // §11.6.22 NOTE: an assignment's control has no statement.
+                        try w.edge(dc, user.vpiStmt, .none);
                     },
                     .event_ctl => ec = try w.eventControl(x.instructions.items(.data)[@backingInt(ti)].un_node.operand),
                     .repeat_ctl => {
@@ -700,7 +785,7 @@ const W = struct {
                 const o = try w.stmtRow(if (has_else) user.vpiIfElse else user.vpiIf, i, w.scope);
                 try w.edge(o, user.vpiCondition, cond);
                 try w.edge(o, user.vpiStmt, then);
-                try w.edge(o, user.vpiElseStmt, els);
+                if (has_else) try w.edge(o, user.vpiElseStmt, els);
                 return o;
             },
             .case => {
@@ -772,6 +857,7 @@ const W = struct {
                 const o = try w.stmtRow(user.vpiDelayControl, i, w.scope);
                 try w.edge(o, user.vpiDelay, e);
                 try w.edge(o, user.vpiStmt, body);
+                try structure.writtenDelays(w, o, &.{d.value});
                 return o;
             },
             .event_wait => {
@@ -849,6 +935,7 @@ const W = struct {
         const e = try w.expr(event);
         const o = try w.row(user.vpiEventControl, .none, w.module, "", 0, 0);
         try w.edge(o, user.vpiCondition, e);
+        try w.edge(o, user.vpiStmt, .none);
         return o;
     }
 
@@ -889,7 +976,7 @@ const W = struct {
 
     // ---- expressions ----
 
-    fn exprs(w: *W, refs: []const Inst.Ref) EmitError![]const Obj {
+    pub fn exprs(w: *W, refs: []const Inst.Ref) EmitError![]const Obj {
         const out = try w.a.alloc(Obj, refs.len);
         for (refs, out) |r, *o| o.* = try w.expr(r);
         return out;
@@ -898,7 +985,7 @@ const W = struct {
     /// The object expression `r` denotes: the declared object a name names,
     /// else a new row (old `code_expr.exprObj`); none for a form this model
     /// does not hold.
-    fn expr(w: *W, r: Inst.Ref) EmitError!Obj {
+    pub fn expr(w: *W, r: Inst.Ref) EmitError!Obj {
         const i = r.toIndex() orelse return .none;
         if (w.depth >= 1 << 12) return error.Unsupported;
         w.depth += 1;
@@ -985,14 +1072,14 @@ const W = struct {
         return o;
     }
 
-    fn literal(w: *W, class: Table.Class, payload: u32, size: u32, const_type: c_int) EmitError!Obj {
+    pub fn literal(w: *W, class: Table.Class, payload: u32, size: u32, const_type: c_int) EmitError!Obj {
         const o = try w.row(user.vpiConstant, class, .none, "", size, payload);
         if (const_type != 0) try w.prop(o, user.vpiConstType, const_type);
         return o;
     }
 
     /// §11.6.19 a vpiOperation of `op` over `operands`, each an expression.
-    fn operation(w: *W, op: c_int, operands: []const Inst.Ref, class: Table.Class, payload: u32) EmitError!Obj {
+    pub fn operation(w: *W, op: c_int, operands: []const Inst.Ref, class: Table.Class, payload: u32) EmitError!Obj {
         const items = try w.exprs(operands);
         const o = try w.row(user.vpiOperation, class, .none, "", 0, payload);
         try w.list(o, user.vpiOperand, items);
@@ -1263,7 +1350,7 @@ fn ownName(v: *const digital.Vpi, f: u32, i: Inst.Index) ?*const digital.Name {
 }
 
 /// The last instruction of body `b` (its value), or none.
-fn last(x: *const Vir, b: Vir.Body) Inst.Ref {
+pub fn last(x: *const Vir, b: Vir.Body) Inst.Ref {
     const insts = x.body(b);
     return if (insts.len == 0) .none else insts[insts.len - 1].toRef();
 }
@@ -1311,7 +1398,7 @@ fn storageOf(x: *const Vir, all: []const Inst.Index, first: Inst.Index) Inst.Sto
 }
 
 /// A bound written as an integer literal (or its negation), or null.
-fn literalValue(x: *const Vir, r: Inst.Ref) ?i64 {
+pub fn literalValue(x: *const Vir, r: Inst.Ref) ?i64 {
     const i = r.toIndex() orelse return null;
     return switch (Lower.tag(x, i)) {
         .int => std.math.cast(i64, x.instructions.items(.data)[@backingInt(i)].int),

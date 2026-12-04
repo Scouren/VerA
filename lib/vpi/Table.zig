@@ -143,6 +143,9 @@ pub const k = struct {
     pub const net_slot: u16 = 0x7003;
     /// A tf-call row: its call index in source order (compiletf order).
     pub const systf_site: u16 = 0x7004;
+    /// A string prop is written and read at `str_bit | prop`, so an int
+    /// prop of the same number never reads a string's offset.
+    pub const str_bit: u16 = 0x8000;
 };
 
 pub const Error = Allocator.Error || error{TooManyObjects};

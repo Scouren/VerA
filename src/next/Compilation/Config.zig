@@ -48,6 +48,12 @@ search: []const []const u8 = &.{},
 /// refused (`--event-budget=`).
 event_budget: u64 = 10_000_000,
 negative_timing: bool = false,
+/// A VPI application watches the design (`src/vpi_host.zig`): the digital
+/// lowering keeps its object model's side tables (`sema.digital.Vpi`).
+vpi: bool = false,
+/// IEEE 1364-2005 §26.1.1 the application's registered system tasks and
+/// functions, looked up before the built-in ones.
+user_systfs: ?@import("sema").digital.UserSystfs = null,
 /// What the compilation builds.
 target: Target = .lint,
 /// `--validate-contract`: an `--emit-exe`/`--run` runner declares

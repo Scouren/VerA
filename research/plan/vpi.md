@@ -91,7 +91,8 @@ Spot checks (2026-12-03, `scratchpad/bin/vera-next` and `vera`, one design at a 
 | `lib/vpi/root.zig` (re-exports + the `comptime` export list) | `vpi_rt`, imports `vpi_table`, `std_sim`, `kernels`, `contract`, `vams`; `.c = "lib/vpi/varargs.c"`, `.libc = true` | V0a | none |
 | `lib/vpi/include/vpi_user.h` | (C header; byte copy of `src/vpi/vpi_user.h`) | V0a | none |
 | `lib/vpi/varargs.c`, `va.zig` | `vpi_rt` | V0a | none |
-| `lib/vpi/abi.zig`, `user.zig` | `vpi_rt` (copies of `src/vpi/abi.zig`, `src/vpi/vpi_user.zig`'s constants) | V0a | none |
+| `lib/vpi/abi.zig` | `vpi_rt` (copy of `src/vpi/abi.zig`) | V0a | none |
+| `lib/vpi/user.zig` | `vpi_user` (imports nothing; `vpi_rt` and `codegen` import it: the emitter writes Annex G numbers too; V1) | V0a | none |
 | `lib/vpi/Handles.zig`, `session.zig`, `status.zig`, `print.zig` | `vpi_rt` | V0a | none |
 | `lib/vpi/traverse.zig`, `property.zig` | `vpi_rt` | V0a stub, V1 | none |
 | `lib/vpi/callback.zig`, `callback_fire.zig` | `vpi_rt` | V0a stub, V1 (phase reasons) | V3 (all else; the analog reasons' registration too), V9b (`fireAnalog` and its kin) |
@@ -217,6 +218,7 @@ pub const k = struct {
     pub const quantity_flow: u16 = 0x7002; // 1: the flow quantity; 0: the potential
     pub const net_slot: u16 = 0x7003;      // a vpiPort row: the Program.slots row behind it
     pub const systf_site: u16 = 0x7004;    // a tf-call row: its call index in source order (compiletf order)
+    pub const str_bit: u16 = 0x8000;       // V1: a string prop is written and read at `str_bit | prop`, so vpi_get(9) never reads vpiDefName's offset
 };
 
 pub const Error = std.mem.Allocator.Error || error{TooManyObjects};
@@ -256,6 +258,15 @@ pub fn string(t: *const Table, s: Str) [:0]const u8;
 pub fn lineOf(t: *const Table, o: Obj) ?struct { file: Str, line: u32 };
 pub fn moduleOf(t: *const Table, o: Obj) Obj;                          // bounded by rows.len
 ```
+
+V1 settled from the code: a parameter row is `Class.slot` over its folded
+slot (read live, never written; `consts` holds only the emitter's own
+constants); a port's net collapses into the net it connects to (§12.3.10),
+so two declared rows may share one slot and `Ctx.slot_obj` keeps the first;
+vpiScope of a vpiModule row is its parent module (old `handle.zig`), of any
+other row its `scope`; named blocks, tasks and functions get their scope rows
+with V6 (old built them in `code_module.zig`); the emitter's halves enter
+names through `vpi.zig`'s name index, never `Builder.nameable` directly.
 
 Rule for every emitter file: an object's type-specific facts are **props,
 edges and lists the emitter writes**, never a reader special case. A reader

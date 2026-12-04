@@ -6,6 +6,7 @@
 //! Contents:
 //! - `pub const Registry` (`empty`)
 //! - `pub fn live(index: u32, gen: u32) bool`
+//! - `pub fn buildCalls() void`, `pub fn activeCall() ?Table.Obj`, `pub fn activeAnalog() ?Table.Obj`, `pub fn userSystfOf(o: Table.Obj) ?abi.vpiHandle`
 //! - `pub fn reset() void`
 //! - `pub fn vpi_register_systf`
 //! - `pub fn vpi_get_systf_info`
@@ -19,6 +20,7 @@ const abi = @import("abi.zig");
 const status = @import("status.zig");
 const session = @import("session.zig");
 const Handles = @import("Handles.zig");
+const Table = @import("vpi_table");
 
 /// The session's registry (`session.s`); filled by its card.
 pub const Registry = struct {
@@ -31,6 +33,26 @@ pub fn live(index: u32, gen: u32) bool {
     _ = index;
     _ = gen;
     return false;
+}
+
+/// §12.32.1 the registered systfs' compiletf at each call site, before
+/// cbEndOfCompile; none before V4.
+pub fn buildCalls() void {}
+
+/// The call row whose compiletf, sizetf or calltf is running, or null.
+pub fn activeCall() ?Table.Obj {
+    return null;
+}
+
+/// The analog call row whose calltf is running, or null (V9d).
+pub fn activeAnalog() ?Table.Obj {
+    return null;
+}
+
+/// §11.6.16 a system call row's vpiUserSystf handle, or null (V4).
+pub fn userSystfOf(o: Table.Obj) ?abi.vpiHandle {
+    _ = o;
+    return null;
 }
 
 /// `session.close`: frees this file's state and every handle it issued.

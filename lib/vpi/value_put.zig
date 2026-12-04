@@ -6,6 +6,7 @@
 //! Contents:
 //! - `pub const Events` (`empty`)
 //! - `pub fn live(index: u32, gen: u32) bool`
+//! - `pub fn scheduledHandle(h: abi.vpiHandle) bool`
 //! - `pub fn freeEvent(index: u32) void`
 //! - `pub fn reset() void`
 //! - `pub fn vpi_put_value`
@@ -26,6 +27,12 @@ pub const Events = struct {
 pub fn live(index: u32, gen: u32) bool {
     _ = index;
     _ = gen;
+    return false;
+}
+
+/// §12.30 vpiScheduled of live event handle `h` (V3).
+pub fn scheduledHandle(h: abi.vpiHandle) bool {
+    _ = h;
     return false;
 }
 

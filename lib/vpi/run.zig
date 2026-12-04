@@ -9,6 +9,7 @@
 //! - `pub fn attach(state: *std_sim.State) std.mem.Allocator.Error!void`
 //! - `pub fn detach() void`
 //! - `pub fn simulate() std_sim.State.Error!void`
+//! - `pub fn timeNow(obj: abi.vpiHandle, t: *abi.Time) void`
 //! - `pub fn vpi_get_time`
 
 const std = @import("std");
@@ -17,6 +18,7 @@ const status = @import("status.zig");
 const session = @import("session.zig");
 const std_sim = @import("std_sim");
 const va = @import("va.zig");
+const callback_fire = @import("callback_fire.zig");
 
 /// The run's control state (`session.s.clock`); filled by V3.
 pub const Clock = struct {};
@@ -39,10 +41,22 @@ pub fn detach() void {
     session.s.clock = .{};
 }
 
-/// Runs the attached design to completion. Stub: the design runs, no
-/// callback fires.
+/// Runs the attached design to completion between §12.31.4's
+/// cbStartOfSimulation and cbEndOfSimulation (the time walk is V3's).
 pub fn simulate() std_sim.State.Error!void {
-    return std_sim.Interp.run(session.s.state.?);
+    callback_fire.startOfSimulation();
+    const result = std_sim.Interp.run(session.s.state.?);
+    callback_fire.endOfSimulation();
+    return result;
+}
+
+/// The current time into `t` in its own format (`t.type`), for `obj`'s
+/// module time unit (V3); time 0 until the time walk lands.
+pub fn timeNow(obj: abi.vpiHandle, t: *abi.Time) void {
+    _ = obj;
+    t.high = 0;
+    t.low = 0;
+    t.real = 0;
 }
 
 /// Stub: NOTBUILT.

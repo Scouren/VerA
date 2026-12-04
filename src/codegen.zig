@@ -16,7 +16,7 @@
 //! Cites: VAMS-2023 §5.6 and §5.6.1.3 (a contribution is a float unit).
 //!
 //! Contents:
-//! - `pub const zig`: the Zig backend; `pub const bench`: the analog testbench backend; `pub const digital_next`: the `.v` backends; `pub const rtlil`: the RTLIL backend; `pub const examples`: hand-built devices (test support)
+//! - `pub const zig`: the Zig backend; `pub const bench`: the analog testbench backend; `pub const digital_next`: the `.v` backends; `pub const rtlil`: the RTLIL backend; `pub const vpi`: the VPI object model; `pub const examples`: hand-built devices (test support)
 //! - `pub const Backend = enum { zig }`
 //! - `pub const Input = struct`, `pub const Options = struct`
 //! - `pub const Result = union(enum) { ok: link.Output, fail: []u8 }`, `Result.deinit`
@@ -39,6 +39,8 @@ pub const bench = @import("codegen/bench.zig");
 pub const rtlil = @import("codegen/rtlil.zig");
 /// The `.v` backends over `std_sim.Program` (`--emit-exe` today).
 pub const digital_next = @import("codegen/digital_next.zig");
+/// A lowered design's VPI object model (`vpi_table`), for `src/vpi_host.zig`.
+pub const vpi = @import("codegen/vpi.zig");
 
 /// The language a backend writes.
 pub const Backend = enum { zig };
@@ -116,5 +118,6 @@ test {
     _ = zig;
     _ = bench;
     _ = digital_next;
+    _ = vpi;
     _ = @import("codegen/test.zig");
 }

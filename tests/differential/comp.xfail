@@ -1271,7 +1271,6 @@ verilog-ams/ch11_vpi/object_traversal.c not built: backend vpi
 verilog-ams/ch11_vpi/parameter_object.va rw-lower (analog lowering): stderr: line 13: old ``, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,n) — compiles with @setFloatMode(.strict)`
 verilog-ams/ch11_vpi/parameters_variables.va rw-zero (air passes) location: stderr: line 18: old `   |     - an expression of a probe of node `n` is not provably finite`, new `   |     - a computed expression is not provably finite`
 verilog-ams/ch11_vpi/primitives.c not built: backend vpi
-verilog-ams/ch11_vpi/printf_mcd.c not built: backend vpi
 verilog-ams/ch11_vpi/put_delays.c not built: backend vpi
 verilog-ams/ch11_vpi/put_value_delays.c not built: backend vpi
 verilog-ams/ch11_vpi/simple_expression_object.va rw-zero (air passes) location: stderr: line 19: old `   |     - an expression of a probe of node `n` is not provably finite`, new `   |     - an expression of parameter `gain` is not provably finite`
@@ -1306,7 +1305,6 @@ verilog-ams/ch12_vpi_routines/get_real_in_calltf.c not built: backend vpi
 verilog-ams/ch12_vpi_routines/intermod_path.c not built: backend vpi
 verilog-ams/ch12_vpi_routines/objtype_time.c not built: backend vpi
 verilog-ams/ch12_vpi_routines/path_delays.c not built: backend vpi
-verilog-ams/ch12_vpi_routines/printf_log.c not built: backend vpi
 verilog-ams/ch12_vpi_routines/pulse_limits.c not built: backend vpi
 verilog-ams/ch12_vpi_routines/pulse_retain.c not built: backend vpi
 verilog-ams/ch12_vpi_routines/ramp_load.va rw-lower (analog lowering): stderr: line 66: old ``, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — V(out,gnd) — compiles with @setFloatMode(.strict)`
@@ -1361,7 +1359,6 @@ verilog/pli/builtin_override.v not built: backend vpi
 verilog/pli/callback_object_relations.c not built: backend vpi
 verilog/pli/callback_registration_and_removal.c not built: backend vpi
 verilog/pli/delays.c not built: backend vpi
-verilog/pli/end_compile_objects.c not built: backend vpi
 verilog/pli/event_array.c not built: backend vpi
 verilog/pli/frames.c not built: backend vpi
 verilog/pli/mcd.c not built: backend vpi

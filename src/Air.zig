@@ -292,6 +292,9 @@ pub const CallFacts = struct {
     invariant: bool = false,
     /// Same value at every Newton iteration of one timepoint (`Setup`).
     timepoint: bool = false,
+    /// `timepoint` when the first argument is this interned string (§9.15
+    /// `$simparam("dt")`); `""` for none.
+    timepoint_arg: []const u8 = "",
     /// The §5.2.1/§5.10.2 first-evaluation flag: `Legalize` keeps a branch on it.
     first_point: bool = false,
     /// The callee's spelling, for messages (`` `{s}()` ``); `""` when the

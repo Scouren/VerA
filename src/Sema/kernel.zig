@@ -205,9 +205,11 @@ fn discontinuity(s: *Sema, b: *Block, args: []const Inst.Ref, src: Inst.Ref) All
             const i = given[0].toIndex().?;
             if (b.unit.vir.instructions.items(.tag)[@backingInt(i)] != .str) return s.failArg(.E0820, file, src, given, 0, "got a `string` value, \"{s}\", which is not an integer", .{c.str});
             degree = fold.strToInt(c.str, 32);
-        } else degree = c.asIntExact() orelse return s.failArg(.E0820, file, src, given, 0, "got {e}", .{c.asReal()});
+        } else degree = c.asIntExact() orelse return s.fail(.E0820, file, src, "got {e}", .{c.asReal()});
     }
-    if (degree < -1) return s.failArg(.E0820, file, src, given, 0, "got {d}", .{degree});
+    // The value checks are the call's (the old ones point there), the
+    // string check above the argument's.
+    if (degree < -1) return s.fail(.E0820, file, src, "got {d}", .{degree});
     if (degree == -1) {
         const slot = s.device.kernel.reject_iteration orelse blk: {
             const a = try decl.addAlloc(s, .integer);

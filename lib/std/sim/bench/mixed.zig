@@ -9,7 +9,7 @@
 //! Contents:
 //! - `pub fn main(init: std.process.Init.Minimal) void`, `pub fn run(init: std.process.Init.Minimal) void`
 //! - `pub const Analog = struct` (`std_sim.mixed.run`'s analog side: `setInputs`, `breakpoint`, `snapshot`, `latch`, `solveAt`, `finish`, `probe`)
-//! - VAMS §7.3.6.4 the A2D reads: `a2d_ports`, `has_free_reads`, `a2dPut`
+//! - VAMS §7.3.6.4 the A2D reads: `a2d_ports`, `has_free_reads`, `a2dPut`; §8.5 the explicit D2A rows: `snap_ports`, `snapField`, `d2aField`
 
 const std = @import("std");
 const contract = @import("contract");
@@ -49,14 +49,17 @@ pub const Analog = struct {
     t_prev: ?f64 = null,
     /// §7.3.6.1 each `a2d_ports` count as the last finished solution left it.
     counts: [a2d_ports.len]i64 = @splat(0),
+    /// §8.5.3.6 the region-1b values of the last explicit D2A event.
+    snaps: [snap_ports.len]f64 = @splat(0),
 
     /// §7.3.6.5 / Table 7-1: every input as the digital engine holds it for
     /// the latest tick. The fields are parameters to the device, so its
     /// parameter-only prep is redone.
     pub fn setInputs(a: *Analog, dig: *sim.State, fired: u64) !void {
-        _ = fired;
         a.flush();
         inline for (input_ports) |p| setField(a.model, comptime fieldName(p.path), mixedInput(dig, p));
+        inline for (snap_ports, a.snaps) |p, v| setField(a.model, comptime snapField(p.path), v);
+        inline for (0..digital.events.len) |k| setField(a.model, comptime d2aField(k), @intFromBool(fired >> k & 1 != 0));
         if (comptime @hasDecl(D, "setup")) D.setup(Dual, a.model);
         if (comptime @hasDecl(D, "setupInstance")) D.setupInstance(a.model, a.inst);
     }
@@ -68,10 +71,26 @@ pub const Analog = struct {
         return if (m != null and i != null) @min(m.?, i.?) else m orelse i;
     }
 
-    // ponytail: no §8.5.3.6 explicit D2A terms yet (the device has no
-    // snapshot or event-flag rows), so region 1b keeps nothing.
-    pub fn snapshot(_: *Analog, _: *sim.State) !void {}
-    pub fn latch(_: *Analog) !void {}
+    /// §8.5.3.6 region 1b: the guarded values as they stand now, for the
+    /// next `setInputs`.
+    pub fn snapshot(a: *Analog, dig: *sim.State) !void {
+        inline for (snap_ports, &a.snaps) |p, *v| v.* = mixedInput(dig, p);
+    }
+
+    /// §8.5.3.6 one region-1b evaluation: what the tentative solution's
+    /// explicit D2A event statements assigned (`d2a_held`) is committed,
+    /// and no other history moves, so the tick's own solution still steps
+    /// from the last finished one.
+    pub fn latch(a: *Analog) !void {
+        if (comptime State == void or digital.d2a_held.len == 0) return;
+        var inst = a.inst.*;
+        var state = a.state.*;
+        _ = D.updateState(Val, a.model, &inst, a.x.*, &state, hub.sim_state);
+        inline for (digital.d2a_held) |h| {
+            const f = comptime fieldName(h) ++ "__held";
+            @field(a.inst, f) = @field(inst, f);
+        }
+    }
 
     pub fn solveAt(a: *Analog, t: f64, dt: f64, first: bool, last: bool) !void {
         hub.atPoint(t, dt);
@@ -154,6 +173,32 @@ const input_ports = blk: {
     }
     break :blk out;
 };
+
+/// §8.5.3.6 the digital values a statement an explicit D2A event guards
+/// reads: each has the region-1b snapshot row `<name>__1b` (Sema, plan
+/// lower-codes C11).
+const snap_ports = blk: {
+    @setEvalBranchQuota(1000 + 100 * digital.names.len);
+    var out: []const Name = &.{};
+    for (digital.names) |d| {
+        if (@hasField(D.Model, snapField(d.path))) out = out ++ [_]Name{d};
+    }
+    break :blk out;
+};
+
+comptime {
+    std.debug.assert(digital.events.len <= 64); // E0437: `watchEvent`'s site is a `u6`.
+}
+
+/// The snapshot row of digital value `path`.
+fn snapField(comptime path: []const u8) []const u8 {
+    return fieldName(path ++ "__1b");
+}
+
+/// The card row of explicit D2A site `k`.
+fn d2aField(comptime k: usize) []const u8 {
+    return fieldName(std.fmt.comptimePrint("__d2a{d}", .{k}));
+}
 
 /// VAMS §7.3.6.4 an analog variable a digital expression reads: its digital
 /// name, the held `Instance` field the device keeps it in (`<name>__held`,
@@ -305,6 +350,8 @@ fn runMixed(model: *D.Model, inst: *D.Instance, x: *[n_u]f64, forced: *[n_u]?f64
     if (has_free_reads) dig.analog.has_probes = true;
     // §8.4.3.2: an unguarded read makes the block implicitly sensitive.
     inline for (input_ports) |port| sim.analog.watchAnalog(&dig, port.slot) catch |e| mixedFail(&dig, e);
+    // §8.5: each explicit D2A term, reported as its site's bit.
+    inline for (digital.events, 0..) |ev, k| sim.analog.watchEvent(&dig, ev.slot, ev.edge, k) catch |e| mixedFail(&dig, e);
     // IEEE 1364 §19.8 the digital half's tick: the finest precision of all.
     sim.mixed.run(Analog, &a, &dig, .{ .times = hub.times, .tick = sim.time.secondsAt(1, p.finest) }) catch |e| {
         a.flush();

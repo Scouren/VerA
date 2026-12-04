@@ -139,11 +139,11 @@ pub fn add(g: Graph, all: *Build.Step) *Build.Step.Compile {
     // diff-format: every literal $swrite conversion, generated, through
     // both drivers' --run (tests/differential/format.zig). Its own step:
     // 27 devices each side, minutes.
-    const fo = b.addOptions();
-    fo.addOption([]const u8, "filter", b.option([]const u8, "format-filter", "diff-format: only these modules (`|` between numbers)") orelse "");
+    const fmt_o = b.addOptions();
+    fmt_o.addOption([]const u8, "filter", b.option([]const u8, "format-filter", "diff-format: only these modules (`|` between numbers)") orelse "");
     const format_mod = g.m.make("tests/differential/format.zig", &.{ .{ .name = "vams", .module = byName(g.mods, "vams") }, .{ .name = "air", .module = byName(g.mods, "air") } });
     format_mod.addOptions("comp_options", o);
-    format_mod.addOptions("format_options", fo);
+    format_mod.addOptions("format_options", fmt_o);
     format_mod.addImport("repo_env", repo_env);
     const format_run = testRun(b, "diff-format", format_mod, g.runner, g.results_dir);
     setSuiteEnv(b, format_run);

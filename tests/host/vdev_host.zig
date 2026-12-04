@@ -351,17 +351,22 @@ test "v_count: the host lands on every edge, the ramps start there, and a reject
     const dt_max = 1e-9;
     const eps = 5e-5 * dt_max;
     var edges: u32 = 0;
+    // The rejection below ran: an exact `== edge` once left it dead (the
+    // landing is `edge` to the last ulp only).
+    var rejected: u32 = 0;
     while (c.t < 42e-9) {
         const edge = 5e-9 + 10e-9 * @as(f64, @floatFromInt(edges));
-        if (edges == 1 and C.Dev.pendingBreakpoint(&c.inst, c.t) == edge) {
+        const pb = C.Dev.pendingBreakpoint(&c.inst, c.t) orelse std.math.inf(f64);
+        if (edges == 1 and rejected == 0 and @abs(pb - edge) <= 1e-20) {
             // The step onto 15 ns runs its event, and is rejected.
+            rejected += 1;
             var sim = C.at(edge);
             sim.dt = edge - c.t;
             try c.solve(sim);
             _ = C.Dev.updateState(C.Fam, &c.m, &c.inst, c.x, &c.st, sim);
             try expectEqual(@as(f64, 5), c.inst.lvl_to[0]);
             _ = C.Dev.stateCtl(&c.m, &c.inst, &c.st, .revert);
-            try expectEqual(@as(?f64, edge), C.Dev.pendingBreakpoint(&c.inst, c.t));
+            try expectEqual(@as(?f64, pb), C.Dev.pendingBreakpoint(&c.inst, c.t));
             try expectEqual(@as(f64, 0), c.inst.lvl_to[0]);
         }
         try c.step(dt_max, eps);
@@ -377,6 +382,59 @@ test "v_count: the host lands on every edge, the ramps start there, and a reject
         try expectEqual(@as(?f64, c.t + 1e-9), C.Dev.pendingBreakpoint(&c.inst, c.t));
     }
     try expectEqual(@as(u32, 4), edges);
+    try expectEqual(@as(u32, 1), rejected);
+}
+
+test "v_edge: a byte copy of the circuit is a deep copy of the device" {
+    // Metamorphic (L15b): a copy taken after the first edge and stepped alone
+    // sees the second edge exactly as the original did, and neither moves the
+    // other. Hosts copy a device's two values by bytes (ESPice `copyState`).
+    const C = Circuit(@import("v_edge"));
+    var a: C = .{};
+    const r = try clockEdges(C, &a); // to 13 ns: one rising edge
+    try expectEqual(@as(u2, 1), r.q[2]);
+    var b = a; // the host's byte copy: `Instance` and `State` together
+    while (a.t < 18e-9) try a.step(1e-9, 5e-14); // the original takes the edge at 15.5 ns
+    try expectEqual(@as(u2, 2), count(a.inst));
+    try expectEqual(@as(u2, 1), count(b.inst)); // the copy has not moved
+    while (b.t < 18e-9) try b.step(1e-9, 5e-14); // the copy takes it from its own boundary
+    try expectEqual(@as(u2, 2), count(b.inst)); // 3 if it started from the original's
+    while (a.t < 28e-9) try a.step(1e-9, 5e-14);
+    try expectEqual(@as(u2, 3), count(a.inst)); // the original did not see the copy's step
+}
+
+test "v_dff_procs: 2,000 processes are born and stepped on a 4 MiB host thread" {
+    // L15b. The old device's `State` held two boundaries (about 4 MB for this
+    // design) and `initState` returns it by value. In an LLVM build the
+    // caller reserves a second copy for the result, and ESPice's 8 MiB main
+    // thread overflowed; this Debug build ran it on the test thread (one
+    // copy, measured), so the test pins the condition by stack size: a host
+    // thread of 4 MiB, less than one old `State`, ample for one without
+    // boundaries.
+    const D = @import("v_dff_procs");
+    // `initState` returns a `State` by value: its size is stack in every caller.
+    comptime std.debug.assert(@sizeOf(D.State) <= 64 << 10);
+    const gpa = std.testing.allocator;
+    const inst = try gpa.create(D.Instance);
+    defer gpa.destroy(inst);
+    inst.* = .{};
+    const host = struct {
+        fn go(i: *D.Instance) void {
+            const m: D.Model = .{};
+            var st = D.initState(&m, i);
+            if (i.stopped) return;
+            // clk rises through vth between 0 and 1 ns: one engine run over 2,000 woken processes.
+            var x: [D.num_ports]f64 = @splat(0);
+            _ = D.updateState(void, &m, i, x, &st, .{ .kind = .tran, .t = 0 });
+            _ = D.stateCtl(&m, i, &st, .commit);
+            x[@backingInt(D.U.clk)] = 5;
+            _ = D.updateState(void, &m, i, x, &st, .{ .kind = .tran, .t = 1e-9 });
+            _ = D.stateCtl(&m, i, &st, .commit);
+        }
+    };
+    const t = try std.Thread.spawn(.{ .stack_size = 4 << 20 }, host.go, .{inst});
+    t.join();
+    try expect(!inst.stopped); // `poison` sets it: a boundary that did not fit, or a failed run
 }
 
 test "v_a2d: an edge at 5.2 ns reaches the engine at tick 5" {

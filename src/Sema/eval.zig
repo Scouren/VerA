@@ -263,21 +263,25 @@ pub const Env = struct {
         return out;
     }
 
-    /// §3.4.4 the element count of parameter `p`'s first (outermost)
-    /// declared dimension: an assignment pattern's own length (a nested
-    /// pattern holds the inner dimensions). Null for a scalar or a range
-    /// that does not fold.
-    /// ponytail: the inner dimensions' sizes are not judged.
+    /// §3.4.4 the element count of parameter `p`: the product of its
+    /// declared dimensions (`bodyValue` flattens a nested or replicated
+    /// pattern row-major, so the counts compare whole). Null for a scalar
+    /// or a range that does not fold.
     pub fn arraySize(env: *Env, p: Inst.Index) Allocator.Error!?u64 {
         const decl = env.payload(Inst.Param, p);
         if (decl.dims.len == 0) return null;
-        const first = for (env.vir.body(decl.dims)) |d| {
-            if (env.vir.instructions.items(.tag)[@backingInt(d)] == .range) break d;
-        } else return null;
-        const bin = env.payload(Inst.Bin, first);
-        const msb = ((try env.ref(bin.lhs)) orelse return null).asIntExact() orelse return null;
-        const lsb = ((try env.ref(bin.rhs)) orelse return null).asIntExact() orelse return null;
-        const n: u64 = @intCast(@min(@abs(@as(i128, msb) - lsb) + 1, std.math.maxInt(u64)));
+        var n: u64 = 1;
+        var any = false;
+        for (env.vir.body(decl.dims)) |d| {
+            if (env.vir.instructions.items(.tag)[@backingInt(d)] != .range) continue;
+            const bin = env.payload(Inst.Bin, d);
+            const msb = ((try env.ref(bin.lhs)) orelse return null).asIntExact() orelse return null;
+            const lsb = ((try env.ref(bin.rhs)) orelse return null).asIntExact() orelse return null;
+            const len: u64 = @intCast(@min(@abs(@as(i128, msb) - lsb) + 1, std.math.maxInt(u32)));
+            n = std.math.mul(u64, n, len) catch return null;
+            any = true;
+        }
+        if (!any) return null;
         assert(n >= 1);
         return n;
     }

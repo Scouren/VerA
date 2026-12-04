@@ -470,6 +470,30 @@ fn testbench(comp: *Compilation) !?Job {
             if (e == error.UnknownProbe) try comp.wip.add(.lower, .E0901, .none, "`{s}` names no net or branch in the elaborated design", .{unresolved});
             return if (e == error.UnknownProbe) null else error.OutOfMemory;
         };
+        // §7.3.4 the explicit D2A sites Sema numbered (`__d2a<k>`): the
+        // digital value and edge each waits on, and the variables only D2A
+        // statements assign.
+        const ip = &comp.zcu.intern_pool;
+        if (an.d2a_events.len > 64) {
+            try comp.wip.add(.codegen, .E0437, .none, "{d} explicit D2A event terms; the mixed-signal runner holds at most {d}", .{ an.d2a_events.len, 64 });
+            return null;
+        }
+        const events = try a.alloc(bench.Digital.Event, an.d2a_events.len);
+        for (events, an.d2a_events) |*e, x| {
+            const path = ip.stringToSlice(x.path);
+            const named = for (low.names) |n| {
+                if (std.mem.eql(u8, n.path, path)) break n;
+            } else unreachable; // Sema made the site's value a digital row
+            e.* = .{ .slot = named.slot, .edge = switch (x.edge) {
+                .any => .any,
+                .posedge => .posedge,
+                .negedge => .negedge,
+            } };
+        }
+        const held = try a.alloc([]const u8, an.d2a_held.len);
+        for (held, an.d2a_held) |*h, x| h.* = ip.stringToSlice(x);
+        facts.mixed.?.events = events;
+        facts.mixed.?.d2a_held = held;
     }
     var runner: Io.Writer.Allocating = .init(a);
     bench.writeRunner(&runner.writer, std.fs.path.stem(c.paths[0]), &spec.bench, facts) catch |e| switch (e) {

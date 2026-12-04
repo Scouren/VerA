@@ -91,7 +91,7 @@ pub fn declare(s: *Sema, unit: *Unit) Allocator.Error!void {
                 .array => |a| try arrayPatternInit(s, unit, v.init, a.slots.len),
                 else => if (start) |k| try decl.intern(s, k) else .undef,
             };
-            try addHeld(s, try std.fmt.allocPrint(s.arena, "{s}{s}", .{ unit.prefix, vir.string(v.name) }), bind, init, unit.held.get(first).? != .a2d);
+            try addHeld(s, try std.fmt.allocPrint(s.arena, "{s}{s}", .{ unit.prefix, vir.string(v.name) }), bind, init, unit.held.get(first).? != .a2d and !unit.d2a_writes.contains(first));
             // §7.3.6.1 a digital process sees an event at every analog
             // assignment of an event-held variable it reads, changed or
             // not: a hidden counter, held right after it (the old

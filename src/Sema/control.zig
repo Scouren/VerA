@@ -444,6 +444,7 @@ fn eventWait(s: *Sema, b: *Block, x: Inst.EventWait, src: Inst.Ref) Allocator.Er
     then_b.conditional += 1;
     then_b.runtime += 1;
     then_b.in_event = true;
+    then_b.in_d2a = @import("discrete.zig").hasSite(s, b.unit, x.event);
     try body(s, &then_b, x.body);
     var else_b = b.child();
     try ifElse(s, b, c, &then_b, &else_b);
@@ -602,6 +603,9 @@ fn eventExpr(s: *Sema, b: *Block, r: vams.Vir.Inst.Ref, src: Inst.Ref) Allocator
         try s.fail(.E0706, b.unit.file, src, "", .{});
         return null;
     };
+    // §7.3.4 an explicit D2A site: its `__d2a<k>` row, set for the solve
+    // at the tick its digital event occurred.
+    if (s.d2a_sites.get(.{ .instance = b.unit.instance, .term = i })) |row| return try expr.toBool(s, b, s.param_args.items[@backingInt(row)]);
     switch (vir.instructions.items(.tag)[@backingInt(i)]) {
         .event_or => {
             const x = decl.payloadOf(vir, Inst.Bin, i);
@@ -717,7 +721,7 @@ fn local(s: *Sema, b: *Block, i: Inst.Index) Allocator.Error!void {
         // §5.3.2 a held array of a named block keeps its initializer once
         // on `Instance`, as a held scalar local does.
         if (b.path.len != 0 and b.unit.held.contains(first))
-            return variable.addHeld(s, try std.fmt.allocPrint(s.arena, "{s}{s}{s}", .{ b.unit.prefix, b.path, vir.string(v.name) }), bind, try variable.arrayPatternInit(s, b.unit, v.init, bind.array.slots.len), b.unit.held.get(first).? != .a2d);
+            return variable.addHeld(s, try std.fmt.allocPrint(s.arena, "{s}{s}{s}", .{ b.unit.prefix, b.path, vir.string(v.name) }), bind, try variable.arrayPatternInit(s, b.unit, v.init, bind.array.slots.len), b.unit.held.get(first).? != .a2d and !b.unit.d2a_writes.contains(first));
         if (v.init.len != 0) try variable.initLocalArray(s, b, v, bind.array);
         return;
     }
@@ -733,7 +737,7 @@ fn local(s: *Sema, b: *Block, i: Inst.Index) Allocator.Error!void {
     if (b.path.len != 0 and b.unit.held.contains(first)) {
         if (!fresh) return;
         const init = try variable.heldInit(s, b.unit, v, bind.slot.ty);
-        return variable.addHeld(s, try std.fmt.allocPrint(s.arena, "{s}{s}{s}", .{ b.unit.prefix, b.path, vir.string(v.name) }), bind, init, b.unit.held.get(first).? != .a2d);
+        return variable.addHeld(s, try std.fmt.allocPrint(s.arena, "{s}{s}{s}", .{ b.unit.prefix, b.path, vir.string(v.name) }), bind, init, b.unit.held.get(first).? != .a2d and !b.unit.d2a_writes.contains(first));
     }
     if (v.init.len != 0) try variable.initLocal(s, b, v, bind.slot);
 }

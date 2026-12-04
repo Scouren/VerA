@@ -34,7 +34,18 @@ if [ "${1:-}" = selftest ]; then
   sleep 0.3
   slot f 0 diff-codegen -Dcodegen-filter=x || fail=1
   [ "$(cat "$T/started" 2>/dev/null)" = f ] && [ "$(jobs -rp | wc -l)" = 2 ] || { echo "FAIL: a filtered call waited for a heavy slot" >&2; fail=1; }
-  for w in a b c; do slot "$w" 0.5 diff-parse & sleep 0.2; done
+  # Arrival order is the order each waiter reaches the queue lock, not the order the shell forks
+  # it: on a loaded machine a fork can take longer than any fixed gap. So each waiter starts only
+  # once the one before it is on the queue lock (holding or blocked: a line for the lock's inode in
+  # /proc/locks) or has already started.
+  touch "$T/.cache/vera-heavy.queue.lock"
+  ino=$(stat -c %i "$T/.cache/vera-heavy.queue.lock")
+  k=0
+  for w in a b c; do
+    slot "$w" 0.5 diff-parse &
+    k=$((k + 1)); n=0
+    until [ $(( $(grep -c ":$ino " /proc/locks) + $(wc -l < "$T/started") - 1 )) -ge $k ] || [ $n -ge 400 ]; do sleep 0.05; n=$((n + 1)); done
+  done
   wait
   [ "$(tr -d '\n' < "$T/started")" = fabc ] || { echo "FAIL: heavy waiters ran out of arrival order: $(tr '\n' ' ' < "$T/started")" >&2; fail=1; }
   rm -rf "$T"

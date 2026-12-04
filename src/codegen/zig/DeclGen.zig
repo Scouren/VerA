@@ -94,6 +94,12 @@ plusargs: bool = false,
 /// Per instruction: an `alloc`'s `Instance` field when §5.10 holds it (a
 /// held array's on its first slot only: one `[n]` field).
 held_field: []?[]const u8 = &.{},
+/// Per instruction: at a held array's first slot, its store sites when
+/// it is patched in place (#82, `state.planPatches`), else null.
+held_sites: []?[]const Air.Inst.Index = &.{},
+/// Per instruction: a patched store site's index in its array's sites, or
+/// `state.no_site`.
+held_site_of: []u8 = &.{},
 /// Per instruction: the §3.2.2 array an `alloc` is an element of, and how
 /// `Function` writes it (one indexed read or write per chain, `array.zig`).
 group: []array.Group = &.{},
@@ -289,6 +295,7 @@ pub fn genFile(dg: *DeclGen, w: *std.Io.Writer) Error!void {
     try dg.givenBits();
     try array.plan(dg);
     try state.plan(dg);
+    try state.planPatches(dg);
     try collapse.plan(dg);
     const p = try stamps.plan(dg);
     try ops.plan(dg);
@@ -352,7 +359,12 @@ pub fn genReturn(dg: *DeclGen, f: *Function) Error!void {
     for (d.contributions.items(.wrote), dg.switch_flag, 0..) |slot, on, k| if (on) try dg.print(f.w, " .w{d} = s{d},", .{ k, @backingInt(slot) });
     for (d.charge_sites.items(.slot), 0..) |slot, k| try dg.print(f.w, " .c{d} = s{d},", .{ k, @backingInt(slot) });
     if (dg.options.vpi_contribs) try vpi.genReturn(dg, f.w);
-    for (dg.held_field, 0..) |h, i| if (h != null) try dg.print(f.w, " .h{d} = s{d},", .{ i, i });
+    for (dg.held_field, 0..) |h, i| if (h != null) {
+        // #82: a patched array returns its sites' triples, not itself.
+        if (dg.held_sites[i]) |sites| {
+            for (0..sites.len) |j| try dg.print(f.w, " .h{0d}_w{1d} = s{0d}_w{1d}, .h{0d}_k{1d} = s{0d}_k{1d}, .h{0d}_v{1d} = s{0d}_v{1d},", .{ i, j });
+        } else try dg.print(f.w, " .h{d} = s{d},", .{ i, i });
+    };
     for (d.limit_slots.items(.slot), 0..) |slot, k| try dg.print(f.w, " .l{d} = s{d},", .{ k, @backingInt(slot) });
     try limit.genReturn(dg, f.w);
     try ops.genReturn(dg, f.w);
@@ -874,7 +886,12 @@ fn genCore(dg: *DeclGen, w: *std.Io.Writer, uses: Function.Uses, body: []const u
     const d = dg.device;
     // The fields typed over `S`: an integer held value is an `i64`.
     var reals = d.charge_sites.len;
-    for (dg.held_field, 0..) |h, i| reals += @intFromBool(h != null and dg.air.instructions.items(.data)[i].ty == InternPool.Index.real_type);
+    for (dg.held_field, 0..) |h, i| {
+        const real = h != null and dg.air.instructions.items(.data)[i].ty == InternPool.Index.real_type;
+        // A patched array with no store site carries no field.
+        const fields = if (dg.held_sites[i]) |sites| sites.len else 1;
+        reals += @intFromBool(real and fields != 0);
+    }
     for (d.contributions.items(.resist)) |slot| reals += @intFromBool(dg.live.assigned[@backingInt(slot)]);
     for (dg.switch_flag) |on| reals += @intFromBool(on);
     reals += d.limit_slots.len + dg.op_sites.len + dg.path_sites.len + limit.coreReals(dg);
@@ -886,6 +903,14 @@ fn genCore(dg: *DeclGen, w: *std.Io.Writer, uses: Function.Uses, body: []const u
     for (d.charge_sites.items(.slot), 0..) |slot, k| try dg.print(w, " c{d}: F.zOf(S, 0x{f}),", .{ k, dg.live.mask(@backingInt(slot)) });
     if (dg.options.vpi_contribs) try vpi.genCoreFields(dg, w);
     for (dg.held_field, 0..) |h, i| if (h != null) {
+        if (dg.held_sites[i]) |sites| {
+            const ty = dg.air.instructions.items(.data)[i].ty;
+            for (0..sites.len) |j| {
+                try dg.print(w, " h{0d}_w{1d}: bool, h{0d}_k{1d}: i64, h{0d}_v{1d}: ", .{ i, j });
+                if (ty == InternPool.Index.real_type) try dg.print(w, "F.zOf(S, 0x{f}),", .{dg.live.mask(@intCast(i))}) else try dg.print(w, "i64,", .{});
+            }
+            continue;
+        }
         // A held array returns whole: one `[n]` field.
         try dg.print(w, " h{d}: ", .{i});
         if (state.arrayLen(dg, i)) |n| try dg.print(w, "[{d}]", .{n});

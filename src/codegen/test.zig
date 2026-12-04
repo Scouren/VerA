@@ -211,6 +211,19 @@ test "§3.6.3.2 a bus initializer seeds each element; a hole seeds none" {
     try std.testing.expect(std.mem.find(u8, r.ok.text, "pub const u_nodeset = [n_u]?f64{ null, 2.75e0, null, 0e0, };") != null);
 }
 
+test "Annex F.2.1 an out-of-context initializer is the child net's nodeset, folded in the parent's scope" {
+    // Oracle: the old elaborator's `applyOocInits` (conformance
+    // nodeset_hierarchical_declaration.va): `u.w = k` replaces the child's
+    // own 1.25, and `k` is the parent's parameter.
+    const gpa = std.testing.allocator;
+    var r = try emit(gpa,
+        \\module c(g); inout g; electrical g; electrical w = 1.25; analog I(w, g) <+ V(w, g); endmodule
+        \\module t(g); inout g; electrical g; parameter real k = 2.75; c u(g); electrical u.w = k; endmodule
+    );
+    defer r.deinit(gpa);
+    try std.testing.expect(std.mem.find(u8, r.ok.text, "pub const u_nodeset = [n_u]?f64{ null, 2.75e0, };") != null);
+}
+
 test "D6 $vera_reject_step: updateState asks the host to reject the step" {
     // Oracle: the old backend's state.zig (`request_reject_at` when the
     // retry time is before this transient point); lib/contract/sim_state.zig.

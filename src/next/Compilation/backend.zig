@@ -99,21 +99,19 @@ pub fn analogBackend(comp: *Compilation) !?Job {
     };
 }
 
-/// Fills each `Device.displays` row's `file` and `line` from its call's
-/// source (`Analysis.srcs`): a device's `say_sites` and `status_sites` name
-/// where each task is, as the path the driver was given and a 1-based line.
-fn placeDisplays(comp: *Compilation, an: *sema.Sema.Analysis) Allocator.Error!void {
-    const out = comp.pp.output();
-    const d = &an.device;
-    for (d.displays.items(.call), d.displays.items(.file), d.displays.items(.line)) |call, *file, *line| {
-        const loc = errors.airLoc(comp, an, call);
-        if (loc.isNone() or @backingInt(loc.file) >= out.files.len) continue;
+/// `sema.locate.placeDisplays`' answer for the driver: the call's
+/// diagnostic location (`errors.instLoc`) in the preprocessor's files.
+const DriverPlace = struct {
+    comp: *Compilation,
+
+    pub fn place(d: DriverPlace, file: sema.Zcu.File.Index, src: vams.Vir.Inst.Ref) ?sema.locate.Place {
+        const out = d.comp.pp.output();
+        const loc = errors.instLoc(out, &d.comp.units.items[@backingInt(file)], src);
+        if (loc.isNone() or @backingInt(loc.file) >= out.files.len) return null;
         const f = out.files[@backingInt(loc.file)];
-        assert(loc.start <= f.source.len);
-        file.* = try comp.zcu.intern_pool.getString(comp.gpa, f.name);
-        line.* = @intCast(std.mem.count(u8, f.source[0..loc.start], "\n") + 1);
+        return .{ .name = f.name, .text = f.source, .offset = loc.start };
     }
-}
+};
 
 /// One backend over the analysed device; only `zig` is merged.
 pub fn codegen(comp: *Compilation, b: Compilation.Backend) !?Job {
@@ -136,7 +134,7 @@ pub fn codegen(comp: *Compilation, b: Compilation.Backend) !?Job {
         try comp.wip.add(.codegen, .E1099, .none, "`$vera_reject_step` asks the host to reject a step, and an OSDI 0.4 library has no slot to carry the request", .{});
         return null;
     }
-    try placeDisplays(comp, an);
+    try sema.locate.placeDisplays(comp.gpa, &comp.zcu.intern_pool, &an.device, an.srcs, DriverPlace{ .comp = comp });
     var facts: codegen_mod.Facts = .{};
     var r = try codegen_mod.generate(comp.gpa, .zig, .{
         .air = &an.air,

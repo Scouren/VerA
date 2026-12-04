@@ -216,6 +216,7 @@ fn codegenHosts(g: Graph, step: *Build.Step) void {
         .{ .host = "tests/host/integer_param_host.zig", .va = "tests/conformance/tests/verilog-a/ch03_data_types/integer_param_low32.va" },
         .{ .host = "tests/host/say_int_host.zig", .va = "tests/host/say_int.va" },
         .{ .host = "tests/host/status_int_host.zig", .va = "tests/host/status_int.va" },
+        .{ .host = "tests/host/status_host.zig", .va = "tests/conformance/tests/verilog-a/ch09_system_tasks/status_ops.va", .in_test = true },
         .{ .host = "tests/host/noise_psd_host.zig", .va = "tests/host/noise_psd.va" },
         .{ .host = "tests/host/state_query_host.zig", .va = "tests/host/state_query.va" },
         .{ .host = "tests/host/absdelay_ac_reference_host.zig", .va = "tests/conformance/tests/verilog-a/ch04_expressions/absdelay_ac_phase.va", .in_test = true },

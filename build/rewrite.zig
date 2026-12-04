@@ -188,6 +188,7 @@ fn codegenHosts(g: Graph, step: *Build.Step) void {
     const Host = struct { host: []const u8, va: []const u8 };
     const hosts = [_]Host{
         .{ .host = "tests/host/integer_param_host.zig", .va = "tests/conformance/tests/verilog-a/ch03_data_types/integer_param_low32.va" },
+        .{ .host = "tests/host/absdelay_ac_reference_host.zig", .va = "tests/conformance/tests/verilog-a/ch04_expressions/absdelay_ac_phase.va" },
         .{ .host = "tests/host/timer_host.zig", .va = "tests/conformance/tests/verilog-a/ch05_analog_behavior/timer_fixed.va" },
         .{ .host = "tests/host/timer_host.zig", .va = "tests/conformance/tests/verilog-a/ch05_analog_behavior/timer_dynamic.va" },
         .{ .host = "tests/host/timer_host.zig", .va = "tests/conformance/tests/verilog-a/ch05_analog_behavior/timer_controls.va" },

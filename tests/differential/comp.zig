@@ -155,6 +155,13 @@ const front_end_ruling = "front end:";
 /// design, files written).
 const build_remark_ruling = "build remark:";
 
+/// A ruling on a fixture with no gold whose two sides both pass its own
+/// rows and differ in digits below their tolerance: the test the clause
+/// names holds the new side's digits to a reference computed another way
+/// (`diff-codegen` runs it), and the fixture's own rows must still hold
+/// (`--run` exits 0).
+const reference_test_ruling = "reference test:";
+
 /// What `one` judged of a fixture: its outcome on the run's own list, and
 /// on list `native` when this pass grades it (else `.pending`).
 const Judged = struct { main: Outcome, native: Outcome = .pending };
@@ -377,6 +384,8 @@ fn compared(arena: Allocator, s: *Shared, k: u32, f: Fixture, args: []const []co
             try frontEndTiebreak(arena, s, f, new, try std.fmt.allocPrint(arena, "{s}/{d}-r", .{ s.work, k }))
         else if (std.mem.startsWith(u8, clause, build_remark_ruling))
             try remarkRuling(arena, s.io, f, old, new)
+        else if (std.mem.startsWith(u8, clause, reference_test_ruling))
+            (if (new.status == 0) null else "the new side fails the fixture's own rows")
         else if (try tiebreak(arena, s.io, f, new)) null else "the new side misses the fixture's own verdict";
         if (miss == null) return .{ .ruled = clause };
         return .{ .differ = .{ .owner = v_run.name ++ ".rulings", .why = try std.fmt.allocPrint(arena, "the ruling ({s}) does not hold: {s}; {s}", .{ clause, miss.?, why }) } };

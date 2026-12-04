@@ -103,7 +103,8 @@ pub fn w0650Blocks(arena: Allocator, text: []const u8) ![]const W0650 {
     while (it.next()) |b| {
         if (!std.mem.startsWith(u8, b, w0650_head)) continue;
         const line = b[0 .. std.mem.findScalar(u8, b, '\n') orelse b.len];
-        const at = std.mem.find(u8, line, ": unit ") orelse continue;
+        // The last `: unit N`: the headline's message also says "unit is".
+        const at = std.mem.findLast(u8, line, ": unit ") orelse continue;
         const digits = line[at + ": unit ".len ..];
         const end = std.mem.findNone(u8, digits, "0123456789") orelse digits.len;
         const unit = std.fmt.parseInt(u32, digits[0..end], 10) catch continue;
@@ -648,8 +649,8 @@ test "dropCertified: a lone block with a certificate goes, with the count" {
     try std.testing.expect(used[0]);
     var e_old: []const u8 = "error[E0001]: x\n\nwarning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — V(a) — y\n\nerror: could not compile due to 1 previous error(s); 1 warning(s) emitted\n";
     var e_new: []const u8 = "error[E0001]: x\n\nerror: could not compile due to 1 previous error(s)\n";
-    var u2 = [_]bool{false};
-    try dropCertified(a, &e_old, &e_new, &.{.{ .unit = 0, .side = .old }}, &u2);
+    var used2 = [_]bool{false};
+    try dropCertified(a, &e_old, &e_new, &.{.{ .unit = 0, .side = .old }}, &used2);
     try std.testing.expectEqualStrings(e_new, e_old);
 }
 

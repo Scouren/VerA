@@ -87,7 +87,11 @@ test "diff-float: every float.certs line holds" {
         };
         if (options.rebaseline) try rebaseline(a, arena, io, f, comp, &out);
     }
-    if (options.rebaseline) try Io.Dir.cwd().writeFile(io, .{ .sub_path = try std.fs.path.join(arena, &.{ repo_env.repoRoot(), "zig-out", "float.certs.new" }), .data = out.items });
+    if (options.rebaseline) {
+        const dir = try std.fs.path.join(arena, &.{ repo_env.repoRoot(), "zig-out" });
+        try Io.Dir.cwd().createDirPath(io, dir);
+        try Io.Dir.cwd().writeFile(io, .{ .sub_path = try std.fs.path.join(arena, &.{ dir, "float.certs.new" }), .data = out.items });
+    }
     if (options.filter.len == 0) {
         var it = certs.keyIterator();
         while (it.next()) |rel| {
@@ -193,6 +197,8 @@ const Model = struct {
     /// The `arg` indexes and probe indexes on the slice being checked.
     slice_args: []const u32 = &.{},
     slice_probes: []const u32 = &.{},
+    /// The host's draws (`hostCall`), seeded.
+    prng: std.Random.DefaultPrng = .init(seed),
 
     const Kind = enum { real, integer, string };
 
@@ -217,7 +223,7 @@ const Model = struct {
             const c: Value = switch (ip.indexToKey(def)) {
                 .float => |x| .{ .real = x },
                 .int => |x| .{ .int = if (x.storage == .small) x.storage.small else 0 },
-                .str => |x| .{ .str = x },
+                .str => |x| .{ .str = ip.stringToSlice(x) },
                 else => .{ .real = 0 }, // else: no folded default
             };
             v.* = switch (k) {
@@ -249,8 +255,8 @@ const Model = struct {
 
     /// One run at the current inputs: whether a value on `slice` was ±inf
     /// or NaN, and whether the run reached its end.
-    fn run(m: *Model, scratch: Allocator, slice: []const bool) !struct { nonfinite: bool, complete: bool } {
-        var w: Watch = .{ .slice = slice };
+    fn run(m: *Model, scratch: Allocator, slice: []const bool) !Ran {
+        var w: Watch = .{ .slice = slice, .rand = m.prng.random() };
         const r = interp.run(scratch, m.an.air, m.ip, .{
             .args = m.args,
             .probes = m.probes,
@@ -262,16 +268,24 @@ const Model = struct {
         });
         _ = r catch |e| switch (e) {
             error.OutOfMemory => return e,
-            error.NoValue, error.LoopCap, error.Unsupported => return .{ .nonfinite = w.nonfinite, .complete = false },
+            error.NoValue, error.LoopCap, error.Unsupported => return .{ .nonfinite = w.nonfinite, .complete = false, .why = e, .callee = w.unsupported },
         };
         return .{ .nonfinite = w.nonfinite, .complete = true };
     }
 };
 
+/// One run: whether a value on the slice was ±inf or NaN, whether it
+/// reached its end, and if not why (and the callee `hostCall` refused).
+const Ran = struct { nonfinite: bool, complete: bool, why: ?anyerror = null, callee: ?u32 = null };
+
 /// A run's observer: whether a real on the slice was ±inf or NaN.
 const Watch = struct {
     slice: []const bool,
     nonfinite: bool = false,
+    /// The last callee `hostCall` could not answer.
+    unsupported: ?u32 = null,
+    /// Draws the host's answers that vary (events fired, the time).
+    rand: std.Random,
 
     fn seen(ctx: *anyopaque, inst: Inst.Index, v: Value) void {
         const w: *Watch = @ptrCast(@alignCast(ctx));
@@ -281,15 +295,30 @@ const Watch = struct {
 
 /// The host's answers a device's analog body asks for, as a first point
 /// sees them; anything else the run cannot compute.
-fn hostCall(_: *anyopaque, callee: u32, args: []const Value) interp.Error!Value {
+fn hostCall(ctx: *anyopaque, callee: u32, args: []const Value) interp.Error!Value {
+    const w: *Watch = @ptrCast(@alignCast(ctx));
+    errdefer w.unsupported = callee;
     if (callee > math.maxInt(@typeInfo(SysFn.Tag).@"enum".tag_type)) return error.Unsupported;
     const tag: SysFn.Tag = @fromBackingInt(@intCast(callee));
+    // A task's call has no value anything reads.
+    if (SysFn.get(tag).ty == .none) return .{ .int = 0 };
     return switch (tag) {
         .transition, .absdelay, .slew => args[0],
+        // §3.3 Table 3-3's string comparison.
+        .@"str$cmp" => if (args[0] != .str or args[1] != .str) error.Unsupported else .{ .int = switch (std.mem.order(u8, args[0].str, args[1].str)) {
+            .lt => -1,
+            .eq => 0,
+            .gt => 1,
+        } },
         .limexp => .{ .real = @exp(if (args[0] == .real) args[0].real else @floatFromInt(args[0].int)) },
         .@"$mfactor", .@"$hflip", .@"$vflip" => .{ .real = 1 },
         .@"$xposition", .@"$yposition", .@"$angle" => .{ .real = 0 },
         .@"$temperature" => .{ .real = 300.15 },
+        // A §5.10 event or analysis phase fires or not: either, drawn.
+        .initial_step, .final_step, .@"analog$initial", .cross, .above => .{ .int = @intFromBool(w.rand.boolean()) },
+        .@"$abstime" => .{ .real = w.rand.float(f64) },
+        // A print operand's width record: the operand.
+        .@"display$width" => args[0],
         else => error.Unsupported, // else: a query this oracle does not model
     };
 }
@@ -386,6 +415,7 @@ fn falsifyBox(arena: Allocator, m: *Model, slice: []const bool, box: []const Air
     var scratch: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
     defer scratch.deinit();
     var complete: u32 = 0;
+    var last: Ran = .{ .nonfinite = false, .complete = false };
     for (0..points) |_| {
         _ = scratch.reset(.retain_capacity);
         for (m.slice_args) |k| {
@@ -409,8 +439,9 @@ fn falsifyBox(arena: Allocator, m: *Model, slice: []const bool, box: []const Air
         const r = try m.run(scratch.allocator(), slice);
         if (r.nonfinite) return try std.fmt.allocPrint(arena, "a non-finite value on the slice inside the guard box (args {any}, probes {any}): a soundness bug of Air.Float", .{ m.args, m.probes });
         complete += @intFromBool(r.complete);
+        if (!r.complete) last = r;
     }
-    if (complete == 0) return "no run completed (the unit reads what this oracle's interpreter does not model)";
+    if (complete == 0) return try std.fmt.allocPrint(arena, "no run completed: {?t}{s}{s}", .{ last.why, if (last.callee != null) " at callee " else "", if (last.callee) |c| calleeName(c) else "" });
     return null;
 }
 
@@ -436,32 +467,43 @@ fn sampleIn(rand: std.Random, iv: ?Air.Interval, ranges: []const Device.Range) f
     return lo;
 }
 
-/// `float.certs` lines for fixture `f`: every unit where the old driver at
-/// the default bound and the new verdict disagree on `.strict`, when its
-/// certificate holds.
+/// `float.certs` lines for fixture `f`: every unit one driver warns W0650
+/// for and the other does not (`vera` at the default bound, `vera-next`,
+/// each `--lint` on the harness's inputs), when its certificate holds.
 fn rebaseline(a: Allocator, arena: Allocator, io: Io, f: fixture.Fixture, comp: *Compilation, out: *std.ArrayList(u8)) !void {
-    const fl = if (comp.float) |*x| x else return;
-    if (comp.analysis == null or fl.error_count != 0) return;
     const args = try fixture.argv(a, f, repo_env.fixtureRoot());
-    var old_args: std.ArrayList([]const u8) = .empty;
-    try old_args.appendSlice(a, &.{ "--lint", std.fmt.comptimePrint("--unknown-bound={d}", .{bound}) });
-    try old_args.appendSlice(a, args[1..]); // past `--run`/`--check`
     const work = try std.fs.path.join(a, &.{ repo_env.repoRoot(), "zig-out", "float-work" });
+    try Io.Dir.cwd().createDirPath(io, std.fs.path.dirname(work).?);
     const env = try a.create(std.process.Environ.Map);
     env.* = try std.testing.environ.createMap(a);
-    const old = try judge.run(a, io, comp_options.vera, old_args.items, work, env, false);
-    if (old.status != 0) return;
-    const blocks = try judge.w0650Blocks(a, old.stderr);
-    for (fl.verdict.modes, 0..) |mode, u| {
-        const in_old = for (blocks) |b| {
-            if (b.unit == u) break true;
+    var units: [2][]const judge.W0650 = undefined;
+    for ([2][]const u8{ comp_options.vera, comp_options.vera_next }, &units, 0..) |path, *u, side| {
+        var argv: std.ArrayList([]const u8) = .empty;
+        try argv.append(a, "--lint");
+        if (side == 0) try argv.append(a, std.fmt.comptimePrint("--unknown-bound={d}", .{bound}));
+        try argv.appendSlice(a, args[1..]); // past `--run`/`--check`
+        // Absolute: the child runs in `work`.
+        const exe = try Io.Dir.cwd().realPathFileAlloc(io, path, a);
+        const run = try judge.run(a, io, exe, argv.items, work, env, false);
+        if (run.status != 0) return;
+        u.* = try judge.w0650Blocks(a, run.stderr);
+    }
+    for (units, 0..) |own, side| for (own) |b| {
+        const both = for (units[1 - side]) |o| {
+            if (o.unit == b.unit) break true;
         } else false;
-        if (in_old == (mode == .strict)) continue;
-        const c: judge.Cert = .{ .unit = @intCast(u), .side = if (in_old) .old else .new };
+        if (both) continue;
+        const c: judge.Cert = .{ .unit = b.unit, .side = if (side == 0) .old else .new };
         if (try check(a, comp, c)) |why| {
-            std.debug.print("UNCERTIFIED {s} {d} {t}: {s}\n", .{ f.rel, u, c.side, why });
+            std.debug.print("UNCERTIFIED {s} {d} {t}: {s}\n", .{ f.rel, b.unit, c.side, why });
             continue;
         }
-        try out.print(arena, "{s} {d} {t}\n", .{ f.rel, u, c.side });
-    }
+        try out.print(arena, "{s} {d} {t}\n", .{ f.rel, b.unit, c.side });
+    };
+}
+
+fn calleeName(c: u32) []const u8 {
+    if (c > math.maxInt(@typeInfo(SysFn.Tag).@"enum".tag_type)) return "(a user function)";
+    const tag: SysFn.Tag = @fromBackingInt(@intCast(c));
+    return @tagName(tag);
 }

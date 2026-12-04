@@ -120,7 +120,7 @@ const Gen = struct {
                 try w.writeAll("        },\n");
             },
             // else: every other instruction is the interpreter's.
-            else => return false,
+            else => return false, // else: no other instruction row has what `inst` looks for
         }
         return true;
     }
@@ -266,7 +266,7 @@ const Gen = struct {
                 try w.print(", {d}, {d}, {})", .{ tys[d.a].width, ty.width, ty.signed });
             },
             // else: the other rows are `small.value`'s.
-            else => try g.leaf(e),
+            else => try g.leaf(e), // else: every other expression row takes the general case
         }
     }
 
@@ -340,7 +340,7 @@ const Gen = struct {
             },
             // else: a call, a system function, a real row, a concatenation:
             // left whole to `small.value`.
-            else => false,
+            else => false, // else: no other expression row has what `pure` looks for
         };
     }
 };

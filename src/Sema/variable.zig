@@ -307,7 +307,7 @@ fn flattenPattern(s: *Sema, unit: *Unit, r: Inst.Ref, out: *std.ArrayList(Inst.R
             out.shrinkRetainingCapacity(start);
             for (0..@intCast(@max(n, 0))) |_| try out.appendSlice(s.arena, one);
         },
-        else => try out.append(s.arena, r),
+        else => try out.append(s.arena, r), // else: every other instruction takes the general case
     }
 }
 

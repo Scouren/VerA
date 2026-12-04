@@ -162,7 +162,7 @@ fn scaledLiteral(tree: *const Ast, name: Ast.TokenIndex) bool {
 fn strengthWord(tag: Token.Tag) bool {
     return switch (tag) {
         .keyword_supply0, .keyword_strong0, .keyword_pull0, .keyword_weak0, .keyword_highz0, .keyword_supply1, .keyword_strong1, .keyword_pull1, .keyword_weak1, .keyword_highz1, .keyword_small, .keyword_medium, .keyword_large => true,
-        else => false,
+        else => false, // else: no other token has what `strengthWord` looks for
     };
 }
 
@@ -231,7 +231,7 @@ fn dataPolarity(tree: *const Ast, arrow: Ast.TokenIndex) @FieldType(@FieldType(I
             .minus => .negative,
             else => .none, // else: no polarity operator before the `:`
         },
-        else => {},
+        else => {}, // else: no other token has what `dataPolarity` looks for
     };
     return .none;
 }

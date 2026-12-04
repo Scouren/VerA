@@ -226,7 +226,7 @@ pub fn build(model_gpa: std.mem.Allocator, res: *const Result) Error!Design {
             .is_local = declaredLocal(scopes.items[split.scope].decl, file, split.local) orelse p.is_local,
             .value = if (lowered.consts.get(flat_name)) |c| switch (c) {
                 .str => |text| .{ .str = try arena.dupe(u8, text) },
-                else => c,
+                else => c, // else: every other instruction takes the general case
             } else null,
         });
     }

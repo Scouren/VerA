@@ -648,7 +648,7 @@ fn callExpr(s: *Sema, b: *Block, c: Inst.Call, src: Inst.Ref) Allocator.Error!Va
             return @import("func.zig").call(s, b, f, &.{}, vir.list(Inst.Ref, c.args), src);
         },
         .field => return hierCall(s, b, callee, vir.list(Inst.Ref, c.args), src),
-        else => return refuse(s, b, src, "a call"),
+        else => return refuse(s, b, src, "a call"), // else: any other instruction is refused here
     }
 }
 

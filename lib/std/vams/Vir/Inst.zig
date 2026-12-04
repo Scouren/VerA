@@ -574,7 +574,7 @@ pub fn dataKind(tag: Tag) DataKind {
         .int => .int,
         .real => .float,
         .str => .str,
-        inline else => |t| if (Payload(t) == void) unreachable else .pl_node,
+        inline else => |t| if (Payload(t) == void) unreachable else .pl_node, // else: every other instruction by its own tag (comptime)
     };
 }
 

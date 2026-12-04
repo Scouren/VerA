@@ -5,6 +5,8 @@
 //! `6.3.1.2`). A ruling that cites none is not judged. The oracle is the
 //! fixture's own citation: a ruling may not settle a fixture by a clause the
 //! fixture does not test.
+//! Not applied to `digital_device.rulings`: its lines rule by VAMS §7.8,
+//! the contract device's own rule, not a clause of the fixture (the lead).
 //!
 //! Contents:
 //! - `pub fn uncited(clause: []const u8, fixture: []const u8) ?[]const u8`

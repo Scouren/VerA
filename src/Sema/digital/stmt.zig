@@ -223,10 +223,10 @@ fn lowerStmt(l: *Lower, i: Inst.Index, depth: u32) Error!void {
                     break :blk switch (Lower.tag(vir, d)) {
                         .block => vir.string(Lower.payload(vir, Inst.Block, d).name),
                         .function => vir.string(Lower.payload(vir, Inst.Function, d).name),
-                        else => return l.refuse("a disable of no block or task"),
+                        else => return l.refuse("a disable of no block or task"), // else: any other instruction is refused here
                     };
                 },
-                else => return l.refuse("a disable of a hierarchical name"),
+                else => return l.refuse("a disable of a hierarchical name"), // else: any other instruction is refused here
             };
             const at = try l.b.inst(.disable_block, 0, 0, scope);
             try l.disables.append(l.a, .{ .pc = at, .frame = l.frame, .name = name, .inst = i });
@@ -298,7 +298,7 @@ fn timedStore(l: *Lower, i: Inst.Index, depth: u32) Error!void {
                 event = vir.instructions.items(.data)[@backingInt(e)].un_node.operand;
             };
         },
-        else => return l.refuse("an intra-assignment timing control of another form"),
+        else => return l.refuse("an intra-assignment timing control of another form"), // else: any other instruction is refused here
     }
     const is_delay = delay != .none;
     const parks_only = !is_delay and (nb or count != .none or event == .none);

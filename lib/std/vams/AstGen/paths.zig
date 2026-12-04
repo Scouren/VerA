@@ -113,7 +113,7 @@ fn openParen(tree: *const Ast, arrow: Ast.TokenIndex) Ast.TokenIndex {
             .l_paren => if (depth == 0) return k else {
                 depth -= 1;
             },
-            else => {},
+            else => {}, // else: no other token has what `openParen` looks for
         }
     }
     unreachable; // A path description opens with `(` (A.7.2).

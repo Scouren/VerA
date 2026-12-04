@@ -148,7 +148,7 @@ pub fn isPure(s: *Sema, insts: []const Air.Inst.Index, depth: u32) bool {
                 if (!isPure(s, bodyOf(s, then_at + lens[0], lens[1]), depth + 1)) return false;
             },
             .load, .assign, .path_prev, .path_acc, .opt_barrier, .dstop, .store, .fload, .iload, .anew => return false,
-            else => switch (Air.tag_info.getPtrConst(tag).class) {
+            else => switch (Air.tag_info.getPtrConst(tag).class) { // else: every other Air instruction takes the general case
                 .un_op, .bin_op => {},
                 else => return false,
             },
@@ -250,7 +250,7 @@ fn isPureCall(s: *Sema, data: Air.Inst.Data) bool {
     const idx = arg0.toInterned() orelse return false;
     const name = switch (s.zcu.intern_pool.indexToKey(idx)) {
         .str => |t| s.zcu.intern_pool.stringToSlice(t),
-        else => return false,
+        else => return false, // else: no other instruction has what `isPureCall` looks for
     };
     return !std.mem.eql(u8, name, "iteration") and !std.mem.eql(u8, name, "dt");
 }

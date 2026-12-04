@@ -72,7 +72,7 @@ pub fn parseDiscipline(p: *Parse) Error!Node.Index {
                 break :item try p.addNode(.discipline_domain, tok, .{ .token = domain });
             },
             .identifier, .escaped_identifier => if (p.peek(1) == .equal) try natureAttr(p) else return p.failSite(.expected_module_item, .discipline_item, tok, 0),
-            else => return p.failSite(.expected_module_item, .discipline_item, tok, 0),
+            else => return p.failSite(.expected_module_item, .discipline_item, tok, 0), // else: any other token is refused here
         };
         try p.push(item);
     }
@@ -122,7 +122,7 @@ pub fn parseParamset(p: *Parse) Error!Node.Index {
                 _ = try p.expect(.semicolon);
                 try p.push(try p.addNode(.paramset_override, tok, .{ .node = value }));
             },
-            else => try paramsetStatement(p),
+            else => try paramsetStatement(p), // else: every other token takes the general case
         }
     }
     if (decls == 0 and p.errors.items.len == errors_before) try p.warnAt(.invalid_paramset, kw);
@@ -168,7 +168,7 @@ pub fn parseConnectRules(p: *Parse) Error!Node.Index {
             if (directed) _ = try p.expect(switch (a_dir) {
                 .keyword_input => .keyword_output,
                 .keyword_output => .keyword_input,
-                else => .keyword_inout,
+                else => .keyword_inout, // else: every other token takes the general case
             });
             _ = try p.expectIdent();
         }
@@ -213,7 +213,7 @@ pub fn parseConfig(p: *Parse) Error!Node.Index {
                 qualified = try libCell(p);
             },
             .eof => return p.failSite(.invalid_config_rule, .config_no_endconfig, rule, 0),
-            else => return p.failSite(.invalid_config_rule, .config_rule_start, rule, 0),
+            else => return p.failSite(.invalid_config_rule, .config_rule_start, rule, 0), // else: any other token is refused here
         }
         if (p.eat(.keyword_liblist) != null) {
             if (qualified) try p.warnSite(.invalid_config_rule, .config_lib_liblist, rule, 0);
@@ -261,7 +261,7 @@ fn natureAttr(p: *Parse) Error!Node.Index {
     const name = p.tok_i;
     switch (p.tokenTag(name)) {
         .identifier, .escaped_identifier, .keyword_abstol, .keyword_access, .keyword_units, .keyword_ddt_nature, .keyword_idt_nature => p.tok_i += 1,
-        else => return p.fail(.expected_identifier),
+        else => return p.fail(.expected_identifier), // else: any other token is refused here
     }
     _ = try p.expect(.equal);
     const value = try expr.parseExpr(p);
@@ -284,7 +284,7 @@ fn paramsetStatement(p: *Parse) Error!void {
     const start = p.tok_i;
     const legal = (p.identLike(start) and (p.peek(1) == .equal or p.peek(1) == .l_bracket)) or switch (p.tokenTag(start)) {
         .keyword_if, .keyword_case, .keyword_for, .keyword_while, .keyword_repeat, .keyword_begin => true,
-        else => false,
+        else => false, // else: no other token has what `paramsetStatement` looks for
     };
     if (!legal) {
         try p.warn(.invalid_paramset);
@@ -307,7 +307,7 @@ fn paramsetStatement(p: *Parse) Error!void {
             .angle_bracket_left_plus, .at_sign => true,
             .keyword_begin => p.tokenTag(tok + 1) == .colon,
             .keyword_potential, .keyword_flow => p.tokenTag(tok + 1) == .l_paren,
-            else => false,
+            else => false, // else: no other token has what `paramsetStatement` looks for
         };
         if (forbidden) try p.warnAt(.invalid_paramset, tok);
     }

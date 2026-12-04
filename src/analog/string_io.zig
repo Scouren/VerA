@@ -122,7 +122,7 @@ pub fn lowerScan(self: *Lower, tok: u32, args: []const Ast.ExprId) Oom!Mir.Value
     // nothing and still be counted, so the model would read a plausible number.
     if (try lower_constfold.constEval(self, args[1])) |c| switch (c) {
         .str => |s| if (try checkScanFormat(self, tok, s)) return self.mir.addIntConst(self.arena, 0),
-        else => {},
+        else => {}, // else: no other instruction has what `lowerScan` looks for
     };
     self.out.uses.insert(.str_tasks);
     // Snapshot the count from the original input/format before any destination
@@ -239,7 +239,7 @@ pub fn lowerFileRead(self: *Lower, tok: u32, name: []const u8, args: []const Ast
         // its diagnostic, apply verbatim to the file source of the same scan.
         if (try lower_constfold.constEval(self, args[1])) |c| switch (c) {
             .str => |s| if (try checkScanFormat(self, tok, s)) break :blk null,
-            else => {},
+            else => {}, // else: no other instruction has what `lowerFileRead` looks for
         };
         break :blk (try lower_expr.lowerExpr(self, args[1])).v;
     } else null;

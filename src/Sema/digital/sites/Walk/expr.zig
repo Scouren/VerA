@@ -58,7 +58,7 @@ pub fn lvalue(w: *Walk, r: Inst.Ref, in_proc: bool, depth: u32) Allocator.Error!
                     if (w.tag(t.a.toIndex().?) != .decl_ref) return w.row(w.phase, .lvalue_nested, w.at(i), "");
                     if (!w.constant(t.b, false, 0) or !w.constant(t.c, false, 0)) try w.row(w.phase, .select_range, w.at(i), "");
                 },
-                else => {
+                else => { // else: every other instruction takes the general case
                     if (w.tag(w.payload(Inst.Triple, i).a.toIndex().?) != .decl_ref) return w.row(w.phase, .lvalue_nested, w.at(i), "");
                     try w.row(w.phase, .lvalue_indexed, w.at(i), "");
                 },

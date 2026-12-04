@@ -228,7 +228,7 @@ pub fn checkAliasCall(self: *Lower, e: Ast.ExprId, name: []const u8, args: []con
     const target = blk: {
         if (args.len > 1) if (try lower_constfold.constEval(self, args[1])) |c| switch (c) {
             .str => |s| break :blk s,
-            else => {},
+            else => {}, // else: no other instruction has what `checkAliasCall` looks for
         };
         try self.err(self.file.exprs.mainTok(e), .E0812, "the hierarchical_reference_string of `{s}` is not a constant string (a string literal or a string parameter)", .{name});
         return .refused;

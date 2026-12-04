@@ -72,6 +72,8 @@ zig_exe: []const u8 = "zig",
 debug_info: bool = false,
 /// `--strict-units` (internal): every unit strict, ignoring the verdict.
 strict_units: bool = false,
+/// `--certify` (internal): `Config.certify`.
+certify: bool = false,
 /// Null: Debug for a testbench, ReleaseFast otherwise.
 optimize: ?std.lang.Optimize = null,
 /// `--zig-backend=`: null is `auto`.

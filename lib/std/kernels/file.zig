@@ -121,21 +121,8 @@ pub const ZfTable = struct {
         };
         const mode: u8 = if (std.mem.findAny(u8, ty, "rwa")) |at| ty[at] else 'w';
         const plus = std.mem.findScalar(u8, ty, '+') != null;
-        self.paths.ensureTotalCapacity(gpa, k + 1) catch {
-            self.last_err = 12;
-            return 0;
-        };
-        const name = gpa.dupe(u8, path) catch {
-            self.last_err = 12;
-            return 0;
-        };
-        const f = self.openFile(gpa, io, path, mode, plus) orelse {
-            gpa.free(name);
-            return 0;
-        };
-        while (self.paths.items.len <= k) self.paths.appendAssumeCapacity(&.{});
-        gpa.free(self.paths.items[k]);
-        self.paths.items[k] = name;
+        const f = self.openFile(gpa, io, path, mode, plus) orelse return 0;
+        self.rememberPath(gpa, k, path);
         if (k == self.slots.items.len) self.slots.appendAssumeCapacity(.{});
         // A reused row keeps its line buffer: a string may still view it.
         const line_buf = self.slots.items[k].line;
@@ -485,7 +472,8 @@ pub const ZfTable = struct {
     pub fn pathOf(self: *const ZfTable, d: i64) ?[]const u8 {
         const k = self.slot(d) orelse return null;
         if (k >= self.slots.items.len or !self.slots.items[k].open or k >= self.paths.items.len) return null;
-        return self.paths.items[k];
+        const name = self.paths.items[k];
+        return if (name.len == 0) null else name;
     }
 
     pub fn freeAll(self: *ZfTable, gpa: std.mem.Allocator, io: std.Io) void {
@@ -506,6 +494,16 @@ pub const ZfTable = struct {
     }
 
     // ---- private ----
+
+    /// Row `k`'s path for `pathOf`, only the VPI's to read: an open that
+    /// cannot get memory for it still opens (a read open needs none), and
+    /// `pathOf` then answers null rather than an older open's path.
+    fn rememberPath(self: *ZfTable, gpa: std.mem.Allocator, k: usize, path: []const u8) void {
+        self.paths.ensureTotalCapacity(gpa, k + 1) catch return; // k >= len: `pathOf` answers null
+        while (self.paths.items.len <= k) self.paths.appendAssumeCapacity(&.{});
+        gpa.free(self.paths.items[k]);
+        self.paths.items[k] = gpa.dupe(u8, path) catch &.{};
+    }
 
     /// Opens `path` for `mode` (`r`, `w` or `a`, Table 9-24), or records the
     /// cause in `last_err` and returns null.

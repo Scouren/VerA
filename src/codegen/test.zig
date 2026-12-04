@@ -224,6 +224,20 @@ test "Annex F.2.1 an out-of-context initializer is the child net's nodeset, fold
     try std.testing.expect(std.mem.find(u8, r.ok.text, "pub const u_nodeset = [n_u]?f64{ null, 2.75e0, };") != null);
 }
 
+test "§7.2.1 a ddt of a value constant within a solve has no charge; a ddt of time keeps one" {
+    // Oracle: the old backend drops `ddt(p)` (no `n_q`) and keeps
+    // `ddt($abstime)`'s site; conformance digital_value_has_zero_derivative.va
+    // holds the digital-read case (a digital value is an `arg` too).
+    const gpa = std.testing.allocator;
+    var r = try emit(gpa,
+        \\module d(k); inout k; electrical k; parameter real p = 2.0;
+        \\  analog I(k) <+ V(k) / 1k - 1p * ddt(p) + 1p * ddt($abstime);
+        \\endmodule
+    );
+    defer r.deinit(gpa);
+    try std.testing.expect(std.mem.find(u8, r.ok.text, "pub const n_q: usize = 1;") != null);
+}
+
 test "D6 $vera_reject_step: updateState asks the host to reject the step" {
     // Oracle: the old backend's state.zig (`request_reject_at` when the
     // retry time is before this transient point); lib/contract/sim_state.zig.

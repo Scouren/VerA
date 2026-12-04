@@ -355,7 +355,7 @@ const Emit = struct {
                     const typed = switch (Lower.tag(x, i)) {
                         .net => true,
                         .io => Lower.payload(x, Inst.Io, i).flags.net != .none,
-                        else => false,
+                        else => false, // else: no other instruction has what `declarations` looks for
                     };
                     if (!typed) {
                         if (i == first and !groupTyped(x, all, first)) try port_nets.append(e.arena, .{ .first = first, .name = n });
@@ -823,11 +823,11 @@ fn sema_canonical(x: *const Vir, i: Inst.Index) Inst.Index {
             const prev: Inst.Ref = switch (Lower.tag(x, i)) {
                 .io => Lower.payload(x, Inst.Io, i).prev,
                 .net => Lower.payload(x, Inst.Net, i).prev,
-                else => Lower.payload(x, Inst.Variable, i).prev,
+                else => Lower.payload(x, Inst.Variable, i).prev, // else: every other instruction takes the general case
             };
             break :blk prev.toIndex() orelse i;
         },
-        else => i,
+        else => i, // else: every other instruction takes the general case
     };
 }
 
@@ -836,7 +836,7 @@ fn nameOf(x: *const Vir, i: Inst.Index) Vir.String {
         .io => Lower.payload(x, Inst.Io, i).name,
         .net => Lower.payload(x, Inst.Net, i).name,
         .variable => Lower.payload(x, Inst.Variable, i).name,
-        else => unreachable, // the walk names signals only
+        else => unreachable, // else: the walk names signals only
     };
 }
 

@@ -183,7 +183,7 @@ fn callWrites(s: *Sema, vir: *const Vir, r: Inst.Ref, out: *std.ArrayList(Inst.R
                 try callWrites(s, vir, a, out, depth + 1);
             }
         },
-        else => {
+        else => { // else: every other instruction takes the general case
             var ops: std.AutoHashMapUnmanaged(Inst.Index, void) = .empty;
             try control.operands(s.arena, vir, i, &ops);
             var it = ops.keyIterator();

@@ -88,7 +88,7 @@ pub fn lower(s: *Sema, b: *Block, tag: SysFn.Tag, args: []const Inst.Ref, src: I
             if (try vectorArg(s, b, a, &vals)) continue;
             switch (vtag) {
                 .elem, .slice, .slice_up, .slice_down => {},
-                else => return refuseScalar(s, b, tag, k, a),
+                else => return refuseScalar(s, b, tag, k, a), // else: any other instruction is refused here
             }
         }
         if (abstolSlot(tag) == k) {
@@ -119,7 +119,7 @@ pub fn lower(s: *Sema, b: *Block, tag: SysFn.Tag, args: []const Inst.Ref, src: I
             }
             return .{ .ref = try expr.call(s, b, @backingInt(tag), .real, vals.items), .ty = .real };
         },
-        else => return .{ .ref = try expr.call(s, b, @backingInt(tag), .real, vals.items), .ty = .real },
+        else => return .{ .ref = try expr.call(s, b, @backingInt(tag), .real, vals.items), .ty = .real }, // else: every other system function takes the general case
     }
 }
 
@@ -304,7 +304,7 @@ fn staticOf(s: *const Sema, r: Ref, depth: u32, comptime queries: bool) bool {
             const bin = s.air.extra.items[data.pl_op.payload..][0..2];
             break :blk staticOf(s, data.pl_op.operand, depth + 1, queries) and staticOf(s, @fromBackingInt(bin[0]), depth + 1, queries) and staticOf(s, @fromBackingInt(bin[1]), depth + 1, queries);
         },
-        else => switch (Air.tag_info.getPtrConst(tag).class) {
+        else => switch (Air.tag_info.getPtrConst(tag).class) { // else: every other Air instruction takes the general case
             .un_op => staticOf(s, data.un_op, depth + 1, queries),
             .bin_op => staticOf(s, data.bin_op.lhs, depth + 1, queries) and staticOf(s, data.bin_op.rhs, depth + 1, queries),
             .pl_op, .ty_pl, .ty, .ty_index, .br, .repeat => false,
@@ -454,7 +454,7 @@ fn opNode(s: *Sema, b: *const Block, op: []const u8, abstol: ?Ref) Allocator.Err
     s.op_states += 1;
     const tol: f64 = if (abstol) |a| if (expr.constOf(s, a)) |c| switch (c) {
         .str => 1e-6, // a string argument names no tolerance
-        else => c.asReal(),
+        else => c.asReal(), // else: every other instruction takes the general case
     } else 1e-6 else 1e-6;
     try s.device.nodes.append(s.gpa, .{ .name = try ip.getString(s.gpa, name), .kind = .op_state, .of = .none, .discipline = .empty, .instance = decl.rowInstance(b.unit.instance), .abstol = tol });
     return row;
@@ -565,7 +565,7 @@ fn readsUnknown(s: *const Sema, r: Ref, depth: u32) bool {
             const bin = s.air.extra.items[data.pl_op.payload..][0..2];
             break :blk readsUnknown(s, data.pl_op.operand, depth + 1) or readsUnknown(s, @fromBackingInt(bin[0]), depth + 1) or readsUnknown(s, @fromBackingInt(bin[1]), depth + 1);
         },
-        else => switch (Air.tag_info.getPtrConst(tag).class) {
+        else => switch (Air.tag_info.getPtrConst(tag).class) { // else: every other Air instruction takes the general case
             .un_op => readsUnknown(s, data.un_op, depth + 1),
             .bin_op => readsUnknown(s, data.bin_op.lhs, depth + 1) or readsUnknown(s, data.bin_op.rhs, depth + 1),
             .pl_op, .ty_pl, .ty, .ty_index, .br, .repeat => true,

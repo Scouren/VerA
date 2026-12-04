@@ -196,7 +196,7 @@ pub fn value(s: *State, a: Allocator, e: u32) Error!V {
             break :blk resize(try value(s, a, d.a), tys[d.a].width, w, ty.signed);
         },
         // else: every other row is `eval.evalRow`'s.
-        else => return slow(s, a, e),
+        else => return slow(s, a, e), // else: every other expression row takes the general case
     };
     assert((out.v | out.x) & ~mask(w) == 0);
     return out;
@@ -293,7 +293,7 @@ fn kernel(s: *State, a: Allocator, e: u32, x: V, y: V) Error!V {
     const unary = switch (tag) {
         .neg, .not, .red_and, .red_nand, .red_or, .red_nor, .red_xor, .red_xnor => true,
         // else: a binary operator
-        else => false,
+        else => false, // else: no other instruction has what `kernel` looks for
     };
     const ly = if (unary) lx else literal(&by, y, tys[d.b]);
     const bit: ?Bit = switch (tag) {
@@ -312,7 +312,7 @@ fn kernel(s: *State, a: Allocator, e: u32, x: V, y: V) Error!V {
         .gt => lx.relational(.greater, ly),
         .ge => lx.relational(.greater_equal, ly),
         // else: the operators with a value result, below.
-        else => null,
+        else => null, // else: no other expression row has what `kernel` looks for
     };
     if (bit) |b| return scalarIn(b, ty);
     return ofLiteral(try switch (tag) {

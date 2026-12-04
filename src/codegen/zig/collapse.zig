@@ -112,7 +112,7 @@ const FreeWalk = struct {
                     if (!ok) w.drop(i);
                 },
                 .call => if (!callFree(air, data, w.free)) w.drop(i),
-                else => switch (Air.tag_info.getPtrConst(tag).class) {
+                else => switch (Air.tag_info.getPtrConst(tag).class) { // else: every other Air instruction takes the general case
                     .un_op => if (!w.refFree(data.un_op)) w.drop(i),
                     .bin_op => if (!w.refFree(data.bin_op.lhs) or !w.refFree(data.bin_op.rhs)) {
                         w.drop(i);
@@ -334,7 +334,7 @@ fn isZeroRef(
             break :blk isZeroRef(air, ip, slot, bin.lhs, depth + 1) and
                 isZeroRef(air, ip, slot, bin.rhs, depth + 1);
         },
-        else => false,
+        else => false, // else: no other Air instruction has what `isZeroRef` looks for
     };
 }
 

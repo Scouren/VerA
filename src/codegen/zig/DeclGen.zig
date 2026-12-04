@@ -64,6 +64,8 @@ failure: ?[]const u8 = null,
 /// The catalogue code and instruction of that failure (`failCode`).
 failure_code: ?@import("vams").Diag.Code = null,
 failure_inst: ?Air.Inst.Index = null,
+/// Further refusals of `failure_code` (`codegen.Failure.also`), arena-owned.
+failure_also: []const struct { inst: Air.Inst.Index, msg: []const u8 } = &.{},
 /// Per parameter, its §9.19 `$param_given` bit in `Model.given__`, or
 /// `no_bit`: every parameter the body asks about or `derive` fills.
 given_bit: []u32 = &.{},
@@ -740,7 +742,7 @@ fn needsTrunc32(dg: *const DeclGen, local: bool, def: InternPool.Index, int32: b
     if (local or !int32) return false;
     return switch (dg.ip.indexToKey(def)) {
         .int => |i| i.storage == .small and std.math.cast(i32, i.storage.small) != null,
-        else => false,
+        else => false, // else: no other instruction has what `needsTrunc32` looks for
     };
 }
 

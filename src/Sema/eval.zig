@@ -253,7 +253,7 @@ pub const Env = struct {
                 out.shrinkRetainingCapacity(start);
                 for (0..@intCast(@max(n, 0))) |_| try out.appendSlice(env.arena, one);
             },
-            else => try out.append(env.arena, if (try env.ref(r)) |c| try env.intern(c) else .undef),
+            else => try out.append(env.arena, if (try env.ref(r)) |c| try env.intern(c) else .undef), // else: every other instruction takes the general case
         }
     }
 
@@ -490,7 +490,7 @@ pub const Env = struct {
                         x = .{ .int = xy[0] };
                         y = .{ .int = xy[1] };
                     },
-                    else => {},
+                    else => {}, // else: no other instruction has what `inst` looks for
                 };
                 // IEEE 1364-2005 §5.1.12 `>>>` fills from the sign bit only
                 // when the left operand is signed (I5); every other

@@ -135,6 +135,7 @@ pub fn codegen(comp: *Compilation, b: Compilation.Backend) !?Job {
             // the instruction (the old backend's `abort`).
             if (why.code) |code| {
                 try comp.wip.add(.codegen, code, if (why.inst) |i| errors.airLoc(comp, an, i) else .none, "{s}", .{why.msg});
+                for (why.also) |a| try comp.wip.add(.codegen, code, errors.airLoc(comp, an, a.inst), "{s}", .{a.msg});
             }
             comp.outputs.status = 1;
             return null;
@@ -543,6 +544,8 @@ fn testbench(comp: *Compilation) !?Job {
     var facts = try bench.facts(a, &an.device);
     facts.validate_contract = c.validate_contract;
     facts.report_domain = displayMode(comp) == .emit;
+    // The old rule (tests/suite/Analog.zig): a `//! fd-exempt` fixture's gates do not apply.
+    facts.certify = c.certify and spec.harness.fd_exempt == null;
     if (an.mixed) {
         const low = &an.digital.?;
         // The mixed runner counts time in ticks of the finest precision, in a

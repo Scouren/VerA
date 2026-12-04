@@ -181,7 +181,7 @@ fn pureBody(s: *Sema, vir: *const Vir, vb: Vir.Body, seen: *std.AutoArrayHashMap
         .case => {
             for (vir.list(Inst.Arm, decl.payloadOf(vir, Inst.Case, i).arms)) |arm| if (!try pureBody(s, vir, arm.body, seen, depth + 1)) return false;
         },
-        inline else => |t| if (comptime Inst.dataKind(t) == .pl_node) {
+        inline else => |t| if (comptime Inst.dataKind(t) == .pl_node) { // else: every other instruction by its own tag (comptime)
             const P = Inst.Payload(t);
             if (P != void) {
                 const p = decl.payloadOf(vir, P, i);

@@ -144,7 +144,7 @@ pub fn typeOf(l: *Lower, r: Inst.Ref) Error!Type {
         },
         .call_sys => sysfn.sysType(l, i),
         .call => if (domain.isProbe(l, i)) Type.real_type else sub.resultType(l, i),
-        else => l.refuseFmt("the expression form `{t}`", .{Lower.tag(vir, i)}),
+        else => l.refuseFmt("the expression form `{t}`", .{Lower.tag(vir, i)}), // else: any other instruction is refused here
     };
 }
 
@@ -157,7 +157,7 @@ pub fn ctx(l: *Lower, r: Inst.Ref, ty: Type) Error!u32 {
     const tg = Lower.tag(vir, i);
     switch (tg) {
         .int, .big_int, .str => return constant(l, try literalValue(l, vir, i, ty), ty),
-        else => {},
+        else => {}, // else: no other instruction has what `ctx` looks for
     }
     const nat = try typeOf(l, r);
     if (nat.real) return l.b.expr(.int_of_real, t, try real(l, r), 0);
@@ -266,7 +266,7 @@ pub fn ctx(l: *Lower, r: Inst.Ref, ty: Type) Error!u32 {
         },
         .call_sys => return sysfn.sysCall(l, i, t, nat),
         .call => return l.b.expr(.call, t, try sub.callRow(l, i), 0),
-        else => return l.refuseFmt("the expression form `{t}`", .{tg}),
+        else => return l.refuseFmt("the expression form `{t}`", .{tg}), // else: any other instruction is refused here
     }
 }
 
@@ -336,7 +336,7 @@ pub fn real(l: *Lower, r: Inst.Ref) Error!u32 {
         .mintypmax => return real(l, Lower.payload(vir, Inst.Triple, i).b),
         .call_sys => return sysfn.sysReal(l, i),
         .call => return if (domain.isProbe(l, i)) domain.probe(l, i) else l.b.expr(.call, rt, try sub.callRow(l, i), 0),
-        else => return l.refuseFmt("the real expression form `{t}`", .{tg}),
+        else => return l.refuseFmt("the real expression form `{t}`", .{tg}), // else: any other instruction is refused here
     }
 }
 
@@ -371,7 +371,7 @@ pub fn reads(l: *Lower, r: Inst.Ref, out: *std.ArrayList(u32)) Error!void {
         .call_sys => for (vir.list(Inst.Ref, Lower.payload(vir, Inst.SysCall, i).args)) |x| try reads(l, x, out),
         // A probe reads the analog solution, no slot (the host's to watch).
         .call => if (!domain.isProbe(l, i)) for (vir.list(Inst.Ref, Lower.payload(vir, Inst.Call, i).args)) |x| try reads(l, x, out),
-        else => return l.refuseFmt("the slots read by `{t}`", .{Lower.tag(vir, i)}),
+        else => return l.refuseFmt("the slots read by `{t}`", .{Lower.tag(vir, i)}), // else: any other instruction is refused here
     }
 }
 

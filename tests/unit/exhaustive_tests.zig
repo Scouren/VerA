@@ -16,6 +16,8 @@ const Ast = @import("frontend").Ast;
 const Mir = @import("ir").Mir;
 const op = @import("ir").op;
 const repoRoot = @import("repo_options").repoRoot;
+const vams = @import("vams");
+const std_sim = @import("std_sim");
 
 /// The boundary enums, read from the real types so the registry cannot drift.
 /// A switch is attributed to the FIRST entry whose fields cover all its prong
@@ -39,6 +41,16 @@ const registry = [_]struct { name: []const u8, fields: []const []const u8 }{
     .{ .name = "Mir.Callee", .fields = @typeInfo(Mir.Callee).@"enum".field_names },
     .{ .name = "pp_directive.Directive", .fields = @typeInfo(@import("frontend").pp_directive.Directive).@"enum".field_names },
     .{ .name = "token.Tag", .fields = @typeInfo(@import("frontend").token.Tag).@"enum".field_names },
+    // The new modules' boundary enums (research/plan/switch.md P2): first
+    // match wins, so the widest name set comes last.
+    .{ .name = "vams.Ast.Node.Tag", .fields = @typeInfo(vams.Ast.Node.Tag).@"enum".field_names },
+    .{ .name = "vams.Vir.Inst.Tag", .fields = @typeInfo(vams.Vir.Inst.Tag).@"enum".field_names },
+    .{ .name = "vams.SysFn.Tag", .fields = @typeInfo(vams.SysFn.Tag).@"enum".field_names },
+    .{ .name = "Air.Inst.Tag", .fields = @typeInfo(@import("air").Inst.Tag).@"enum".field_names },
+    .{ .name = "std_sim.Program.Inst.Tag", .fields = @typeInfo(std_sim.Program.Inst.Tag).@"enum".field_names },
+    .{ .name = "std_sim.Program.Expr.Tag", .fields = @typeInfo(std_sim.Program.Expr.Tag).@"enum".field_names },
+    .{ .name = "vams.Preprocessor.directive.Directive", .fields = @typeInfo(vams.Preprocessor.directive.Directive).@"enum".field_names },
+    .{ .name = "vams.Token.Tag", .fields = @typeInfo(vams.Token.Tag).@"enum".field_names },
 };
 
 /// Spellings that reach an OS, or a C ABI's varargs, past `std`'s portable

@@ -42,7 +42,19 @@ pub fn generate(gpa: Allocator, in: codegen.Input, options: codegen.Options) All
     defer out.deinit();
     dg.genFile(&out.writer) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
-        error.CodegenFail => return .{ .fail = .{ .msg = try gpa.dupe(u8, dg.failure.?), .code = dg.failure_code, .inst = dg.failure_inst } },
+        error.CodegenFail => {
+            const also = try gpa.alloc(codegen.Failure.Also, dg.failure_also.len);
+            var made: usize = 0;
+            errdefer {
+                for (also[0..made]) |a| gpa.free(a.msg);
+                gpa.free(also);
+            }
+            for (also, dg.failure_also) |*a, x| {
+                a.* = .{ .inst = x.inst, .msg = try gpa.dupe(u8, x.msg) };
+                made += 1;
+            }
+            return .{ .fail = .{ .msg = try gpa.dupe(u8, dg.failure.?), .code = dg.failure_code, .inst = dg.failure_inst, .also = also } };
+        },
     };
     if (options.facts) |x| x.shared_noise = @import("zig/noise.zig").sharesGenerator(dg.noise_rows);
     const text = try out.toOwnedSlice();

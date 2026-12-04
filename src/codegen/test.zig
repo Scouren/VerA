@@ -1071,3 +1071,38 @@ test "§9.4.3 a string variable set on one path, or later in a loop, is no known
         try std.testing.expect(std.mem.find(u8, r.ok.text, "say_sites") == null);
     }
 }
+
+test "§4.6.4 a noise generator on a ground-ground branch is refused as E0520 at the source" {
+    // Oracle: the old backend's `plan/noise.zig` (`refuseNoise(.E0520, ...)`):
+    // ground is no unknown (§1.3.1.1), so the PSD has no row or column.
+    const gpa = std.testing.allocator;
+    var r = try emit(gpa,
+        \\module d(p); inout p; electrical p;
+        \\  ground g1, g2; electrical g1, g2;
+        \\  analog begin I(p) <+ V(p); I(g1, g2) <+ white_noise(1.0e-20); end
+        \\endmodule
+    );
+    defer r.deinit(gpa);
+    try std.testing.expect(r == .fail);
+    try std.testing.expectEqual(vams.Diag.Code.E0520, r.fail.code.?);
+    try std.testing.expect(r.fail.inst != null);
+}
+
+test "§4.5.12 every `zi_*` call with a period that is not positive is refused, in source order" {
+    // Oracle: the old device's one E0540 per call (z_filter_period_rejected.va).
+    const gpa = std.testing.allocator;
+    var r = try emit(gpa,
+        \\module d(p, n); inout p, n; electrical p, n; real a, b;
+        \\  analog begin
+        \\    a = zi_zd(V(p, n), '{0.0, 0.0}, '{1.0, -0.5}, 0.0);
+        \\    b = zi_zd(V(p, n), '{0.0, 0.0}, '{1.0, -0.5}, -1.0);
+        \\    I(p, n) <+ a + b;
+        \\  end
+        \\endmodule
+    );
+    defer r.deinit(gpa);
+    try std.testing.expect(r == .fail);
+    try std.testing.expectEqual(vams.Diag.Code.E0540, r.fail.code.?);
+    try std.testing.expectEqual(@as(usize, 1), r.fail.also.len);
+    try std.testing.expect(@backingInt(r.fail.inst.?) < @backingInt(r.fail.also[0].inst));
+}

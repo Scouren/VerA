@@ -400,13 +400,23 @@ fn block(s: *Sema, b: *Block, x: Inst.Block, src: Inst.Ref) Allocator.Error!void
     b.insts.shrinkRetainingCapacity(start);
     try br(s, &inner, region, .none);
     try s.air.setBody(s.gpa, region, .none, inner.insts.items);
-    try s.setSrc(region, b.unit.file, src);
+    // E0531's primary is the statement's target, as the old driver put it.
+    try s.setSrc(region, b.unit.file, targetOf(b.unit.vir, x.body) orelse src);
     try b.insts.append(s.arena, region);
     try s.device.timepoints.append(s.gpa, region);
 }
 
 /// `block`'s statement lowering; true when this block's own
 /// `vera_timepoint` turned the region on.
+/// The assigned name of the first assignment in `body`, or null.
+fn targetOf(vir: *const Vir, stmts: Vir.Body) ?Inst.Ref {
+    for (vir.body(stmts)) |i| switch (vir.instructions.items(.tag)[@backingInt(i)]) {
+        .store, .store_nb => return decl.payloadOf(vir, Inst.Bin, i).lhs,
+        else => {}, // else: not an assignment
+    };
+    return null;
+}
+
 fn blockBody(s: *Sema, b: *Block, x: Inst.Block, src: Inst.Ref) Allocator.Error!bool {
     if (x.flags.fork) {
         try s.fail(.E0512, b.unit.file, .none, "a `fork` block in an analog body", .{});
@@ -494,7 +504,7 @@ fn disable(s: *Sema, b: *Block, target: Inst.Ref, src: Inst.Ref) Allocator.Error
     const name = switch (vir.instructions.items(.tag)[@backingInt(i)]) {
         .str_ref => vir.string(data.str_tok.start),
         .decl_ref => vir.string(decl.nameOf(vir, decl.canonical(vir, data.decl_tok.decl))),
-        else => return s.failRule(.{ .help = disable_help }, .E0402, b.unit.file, src, "a hierarchical block name", .{}),
+        else => return s.failRule(.{ .help = disable_help }, .E0402, b.unit.file, src, "a hierarchical block name", .{}), // else: any other instruction is refused here
     };
     var l = b.label;
     while (l) |label| : (l = label.up) if (std.mem.eql(u8, label.name, name)) {
@@ -661,7 +671,7 @@ fn pureBody(vir: *const Vir, body_: Vir.Body, fdepth: u32, depth: u32) bool {
                 if (!math and !pure_calls.has(name)) return false;
             },
             .call => if (@import("func.zig").calleeOf(vir, i)) |g| if (!pure(vir, g, fdepth + 1)) return false,
-            inline else => |t| if (comptime Inst.dataKind(t) == .pl_node) {
+            inline else => |t| if (comptime Inst.dataKind(t) == .pl_node) { // else: every other instruction by its own tag (comptime)
                 const P = Inst.Payload(t);
                 if (P != void) {
                     const p = vir.extraData(P, data.pl_node.payload_index);
@@ -773,7 +783,7 @@ fn eventExpr(s: *Sema, b: *Block, r: vams.Vir.Inst.Ref, src: Inst.Ref) Allocator
             try s.fail(.E0705, b.unit.file, r, "`{s}`", .{vir.string(vir.instructions.items(.data)[@backingInt(i)].str_tok.start)});
             return null;
         },
-        else => {
+        else => { // else: every other instruction takes the general case
             try s.fail(.E0512, b.unit.file, src, "this event expression is not lowered by Sema yet", .{});
             return null;
         },

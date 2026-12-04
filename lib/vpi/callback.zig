@@ -382,7 +382,7 @@ pub fn slotOf(t: *const Table, o: Table.Obj) ?u32 {
     return switch (t.rows.items(.class)[r]) {
         .slot => t.rows.items(.payload)[r],
         .select => t.sels[t.rows.items(.payload)[r]].slot,
-        else => null,
+        else => null, // else: no other expression row has what `slotOf` looks for
     };
 }
 

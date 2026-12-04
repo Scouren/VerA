@@ -171,10 +171,21 @@ pub fn genEval(f: *Function, k: usize, c_opt: ?Cascade, z: bool, args: []const R
     const dg = f.dg;
     // §4.5.11/§4.5.12 a rule the call breaks is E0540 at the call (the old
     // `call_operator.zig`); a shape Sema let through is not spelled yet.
-    const c = c_opt orelse if (sema_filter.refusal(dg.ip, args)) |why|
-        return dg.failCode(.E0540, dg.op_sites[k].call, "{s}", .{why})
-    else
-        return dg.fail("a malformed filter call", .{});
+    const c = c_opt orelse if (sema_filter.refusal(dg.ip, args)) |why| {
+        // Every call that breaks a rule is reported, in site order (the old
+        // device's one E0540 per call): the first is the refusal.
+        var all: std.ArrayList(@typeInfo(@FieldType(DeclGen, "failure_also")).pointer.child) = .empty;
+        for (dg.op_sites) |site| {
+            if (site.filter != null or (site.kind != .laplace and site.kind != .zi)) continue;
+            const x = dg.air.extraData(Air.Call, dg.air.instructions.items(.data)[@backingInt(site.call)].ty_pl.payload);
+            const site_args: []const Ref = @ptrCast(dg.air.extra[x.end..][0..x.data.args_len]);
+            const text = sema_filter.refusal(dg.ip, site_args) orelse continue;
+            try all.append(dg.arena, .{ .inst = site.call, .msg = text });
+        }
+        if (all.items.len == 0) return dg.failCode(.E0540, dg.op_sites[k].call, "{s}", .{why});
+        dg.failure_also = all.items[1..];
+        return dg.failCode(.E0540, all.items[0].inst, "{s}", .{all.items[0].msg});
+    } else return dg.fail("a malformed filter call", .{});
     const core = f.phase == .core;
     assert(controls(c, z) >= c.elems.len);
     if (core) {
@@ -358,7 +369,7 @@ fn input(f: *Function, c: Cascade, m: Liveness.Mask) Error!void {
 fn intOf(dg: *const DeclGen, r: Ref) u32 {
     return switch (dg.ip.indexToKey(r.toInterned().?)) {
         .int => |n| @intCast(n.storage.small),
-        else => unreachable, // Sema interns a section's count as an int
+        else => unreachable, // else: Sema interns a section's count as an int
     };
 }
 

@@ -529,7 +529,7 @@ fn conv(f: *Function, fmt: *std.ArrayList(u8), ops: *std.ArrayList(Op), v: Ref, 
                 try ops.append(a, .{ .ref = v, .how = .str });
             },
             // A bare real prints its shortest round trip (the old deviation).
-            else => {
+            else => { // else: every other instruction takes the general case
                 try fmt.appendSlice(a, "%s");
                 try ops.append(a, .{ .ref = v, .how = .shortest });
             },

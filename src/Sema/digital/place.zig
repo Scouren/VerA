@@ -85,7 +85,7 @@ pub fn targetType(l: *Lower, r: Inst.Ref) Error!Type {
             if (s.whole_elem) return s.name.ty;
             return .{ .width = s.ty.width, .signed = false };
         },
-        else => return l.refuse("an lvalue form"),
+        else => return l.refuse("an lvalue form"), // else: any other instruction is refused here
     }
 }
 
@@ -112,7 +112,7 @@ pub fn place(l: *Lower, r: Inst.Ref) Error!u32 {
             if (s.whole_elem) return l.b.extraOf(Program.Place{ .kind = .elem, .a = try elemRow(l, s) });
             return l.b.extraOf(Program.Place{ .kind = .select, .a = try selectRow(l, s) });
         },
-        else => return l.refuse("an lvalue form"),
+        else => return l.refuse("an lvalue form"), // else: any other instruction is refused here
     }
 }
 
@@ -227,7 +227,7 @@ pub fn bodyReads(l: *Lower, b: Vir.Body, out: *std.ArrayList(u32)) Error!void {
             try expr.reads(l, r.count, out);
             try bodyReads(l, r.body, out);
         },
-        else => if (stmt.isStatement(Lower.tag(vir, i))) return l.refuseFmt("the slots `@*` reads in `{t}`", .{Lower.tag(vir, i)}),
+        else => if (stmt.isStatement(Lower.tag(vir, i))) return l.refuseFmt("the slots `@*` reads in `{t}`", .{Lower.tag(vir, i)}), // else: any other instruction is refused here
     };
 }
 
@@ -421,7 +421,7 @@ fn constantFirst(l: *Lower, s: Sel) Error!?u32 {
             const c = (try l.constOf(l.frame, s.index)) orelse return null;
             const idx = switch (c) {
                 .int => |v| v,
-                else => return null,
+                else => return null, // else: no other instruction has what `constantFirst` looks for
             };
             break :blk if (s.name.msb >= s.name.lsb) idx -| s.name.lsb else s.name.lsb -| idx;
         },

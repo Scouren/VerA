@@ -628,7 +628,7 @@ fn treeInst(f: *Function, i: Inst.Index, rendered: []bool, n: *u32) Error!void {
             try f.print(";", .{});
             n.* += 1;
         },
-        else => {
+        else => { // else: every other Air instruction takes the general case
             try f.line();
             try f.print("const v{d} = ", .{idx});
             try f.genValue(i, tag, data);
@@ -910,7 +910,7 @@ fn readsOther(f: *Function, values: []const Inst.Index, assigns: []const Inst.In
         const reads = switch (tags[@backingInt(p)]) {
             .fadd, .fsub, .fmul, .fdiv => d.bin_op.lhs == r or d.bin_op.rhs == r,
             .fneg, .load => d.un_op == r,
-            else => unreachable, // `condAcc` admits only these values
+            else => unreachable, // else: `condAcc` admits only these values
         };
         if (reads) return true;
     }

@@ -2765,3 +2765,90 @@ test "A.3.3 a variable on a switch's net terminal is E0483, at the terminal (swi
     // Oracle: the old driver's report: "`r` is a variable, on a terminal of `tran`" at 40:11.
     try expectAt("module m(p); inout p; electrical p; reg r; wire w; initial r = 1'b1; tran t0(/*^*/r, w); analog I(p) <+ V(p) / 1k; endmodule", .E0483);
 }
+
+test "MX2: §7.3.6.1 a digital event control waits on an analog variable only assigned in analog event statements" {
+    // Oracle: the old `discrete_check.zig` `freeVarOutsideEventFn` (rest.md
+    // MX2's four probes, old column), and `@(initial_step)` as an event.
+    const head = "module m(out); output out; electrical out; real smpl; integer n; initial n = 0; always @(smpl) n = n + 1; analog begin ";
+    inline for (.{
+        .{ "V(out) <+ 1.0;", true },
+        .{ "smpl = 2.0; V(out) <+ 1.0;", true },
+        .{ "@(timer(5n, 10n)) smpl = 1.0; V(out) <+ 1.0;", false },
+        .{ "V(out) <+ smpl;", true },
+        .{ "@(initial_step) smpl = 1.0; V(out) <+ 1.0;", false },
+    }) |c| {
+        var o = try lower(head ++ c[0] ++ " end endmodule");
+        defer o.deinit();
+        const got = std.mem.findScalar(Diag.Code, o.codes, .E0484) != null;
+        if (got != c[1]) {
+            std.debug.print("`{s}`: want E0484 {}, got {any}\n", .{ c[0], c[1], o.codes });
+            return error.TestUnexpectedResult;
+        }
+    }
+}
+
+test "C12: §3.9 a gate terminal on a continuous net with no `default_discipline` in force is E0960" {
+    // Oracle: the old `node_discipline.zig` `checkPrimitiveTerminal`.
+    try expectMessage("module m(p, n); inout p, n; electrical p, n; wire a, b; and g1(p, a, b); analog I(p, n) <+ V(p, n); endmodule", .E0960, "`p` is of continuous discipline `electrical` and a terminal of a digital gate");
+    var o = try lower("module m(p, n); inout p, n; electrical p, n; wire a, b, q; and g1(q, a, b); analog I(p, n) <+ V(p, n); endmodule");
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+}
+
+test "C12: §8.5.3.5 a variable on a switch terminal is E0483; on a gate input it is not" {
+    // Oracle: the old `context.zig` switch-terminal rule.
+    const head = "module m(p); inout p; electrical p; reg r; wire w, y; initial r = 1'b1; ";
+    try expectCode(head ++ "tran t0(r, w); analog I(p) <+ V(p) / 1k; endmodule", .E0483);
+    inline for (.{ "tran t0(y, w);", "and g0(y, r, w);" }) |g| {
+        var o = try lower(head ++ g ++ " analog I(p) <+ V(p) / 1k; endmodule");
+        defer o.deinit();
+        try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    }
+}
+
+test "C12: §7.8.5.1 a gate terminal on a continuous net: the net stays a node, the connect module's ports bind" {
+    // Oracle: the old rows of gate_connect_bridge_drives_gate_input.va
+    // (diff-lower's dump): `a`, `y`, then the bridge's discrete net.
+    const body =
+        \\discipline ddiscrete; domain discrete; enddiscipline
+        \\connectmodule b5(el, cm); input el; output cm; electrical el; ddiscrete cm; reg cm;
+        \\  analog I(el) <+ V(el) / 1000.0;
+        \\  initial cm = 1'b1;
+        \\endmodule
+        \\module top; electrical a; wire y; reg b, yr;
+        \\  and g1(y, a, b);
+        \\  always @(y) yr = y;
+        \\  initial b = 1'b1;
+        \\  analog begin I(a) <+ -1.0e-3; $strobe("%g", V(a)); end
+        \\endmodule
+        \\connectrules r; connect b5; endconnectrules
+    ;
+    const at = comptime prelude.len + std.mem.find(u8, body, "module top").?;
+    var o = try lowerWith(body, .{ .disciplines = &.{ .{ .at = at, .qualifier = null, .discipline = "ddiscrete" }, .{ .at = comptime prelude.len + std.mem.find(u8, body, "connectrules").?, .qualifier = null, .discipline = "" } } });
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    try std.testing.expectEqualStrings("node a net\nnode y net\nnode a__b5__ddiscrete.cm net\ncontrib flow a gnd\ndisplay $strobe\n", o.tables);
+}
+
+test "C12: §7.8.5.1 a gate output's d2a bridge reads its discrete port as a row, not a node" {
+    // Oracle: the old rows of prim_connect_enable_gate.va (`a__e1__out.cm`
+    // is a param row and no node).
+    const body =
+        \\discipline ddiscrete; domain discrete; enddiscipline
+        \\connectmodule d2a(cm, el); input cm; output el; ddiscrete cm; electrical el;
+        \\  analog V(el) <+ (cm == 1) ? 1.0 : 0.0;
+        \\endmodule
+        \\module top; electrical a; reg b, c;
+        \\  and g1(a, b, c);
+        \\  initial begin b = 1'b1; c = 1'b1; end
+        \\  analog $strobe("%g", V(a));
+        \\endmodule
+        \\connectrules r; connect d2a; endconnectrules
+    ;
+    const at = comptime prelude.len + std.mem.find(u8, body, "module top").?;
+    var o = try lowerWith(body, .{ .disciplines = &.{ .{ .at = at, .qualifier = null, .discipline = "ddiscrete" }, .{ .at = comptime prelude.len + std.mem.find(u8, body, "connectrules").?, .qualifier = null, .discipline = "" } } });
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    try std.testing.expect(std.mem.find(u8, o.tables, "node a__d2a__ddiscrete.cm") == null);
+    try std.testing.expect(std.mem.find(u8, o.tables, "param a__d2a__ddiscrete.cm") != null);
+}

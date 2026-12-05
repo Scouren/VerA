@@ -51,6 +51,9 @@ pub const Site = struct {
     name: InternPool.String,
     /// True for a system task statement (`ty == .none`); false for a function.
     task: bool,
+    /// A task one of whose output arguments the device reads afterwards:
+    /// the call the old device kept, and warned of (W0852, `codegen.Facts`).
+    read: bool = false,
 };
 
 comptime {
@@ -86,7 +89,33 @@ pub fn plan(dg: *DeclGen) Error!void {
     const out_callee: u32 = @backingInt(SysFn.Tag.@"systf$out");
     const tags = dg.air.instructions.items(.tag);
     const datas = dg.air.instructions.items(.data);
+    // Each output's slot (the `assign` of its `systf$out`) and whether a
+    // `load` reads that slot other than as a user call's argument (a task's
+    // own input, or the next call's).
+    const slot_of = try dg.arena.alloc(?u32, tags.len);
+    @memset(slot_of, null);
+    const to_systf = try dg.arena.alloc(bool, tags.len);
+    @memset(to_systf, false);
     for (tags, datas) |tag, data| {
+        if (tag != .call) continue;
+        const x = dg.air.extraData(Air.Call, data.ty_pl.payload);
+        if (x.data.callee <= std.math.maxInt(@typeInfo(SysFn.Tag).@"enum".tag_type) and x.data.callee != out_callee) continue;
+        for (@as([]const Ref, @ptrCast(dg.air.extra[x.end..][0..x.data.args_len]))) |a| if (a.toIndex()) |ai| {
+            to_systf[@backingInt(ai)] = true;
+        };
+    }
+    const loaded = try dg.arena.alloc(bool, tags.len);
+    @memset(loaded, false);
+    for (tags, datas, 0..) |tag, data, i| switch (tag) {
+        .assign => if (data.bin_op.rhs.toIndex()) |r| if (data.bin_op.lhs.toIndex()) |l| {
+            slot_of[@backingInt(r)] = @backingInt(l);
+        },
+        .load => if (data.un_op.toIndex()) |l| {
+            if (!to_systf[i]) loaded[@backingInt(l)] = true;
+        },
+        else => {}, // else: neither writes nor reads a slot
+    };
+    for (tags, datas, 0..) |tag, data, i| {
         if (tag != .call) continue;
         const x = dg.air.extraData(Air.Call, data.ty_pl.payload);
         if (x.data.callee != out_callee or x.data.args_len < 2) continue;
@@ -96,6 +125,7 @@ pub fn plan(dg: *DeclGen) Error!void {
         if (k >= sites.len or j == 0 or j > 64) continue;
         assert(sites[k].task);
         sites[k].outs |= @as(u64, 1) << @intCast(j - 1);
+        if (slot_of[i]) |slot| sites[k].read = sites[k].read or loaded[slot];
     }
     dg.systf_sites = sites;
     assert(dg.systf_sites.len == n);

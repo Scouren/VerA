@@ -89,13 +89,30 @@
         "type": "github"
       }
     },
+    "nixpkgs_2": {
+      "locked": {
+        "lastModified": 1796087880,
+        "narHash": "sha256-P2MPChVGraSc3Lt8RCUpTwu07reSinLxqmVV/rzq2io=",
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "c555305170f8bdcc9d420912c04cdf3d6d61d08c",
+        "type": "github"
+      },
+      "original": {
+        "owner": "NixOS",
+        "ref": "nixos-unstable",
+        "repo": "nixpkgs",
+        "type": "github"
+      }
+    },
     "root": {
       "inputs": {
         "conformance": "conformance",
         "flake-utils": "flake-utils",
         "nixpkgs": "nixpkgs",
         "nixpkgs-x86_64-darwin": "nixpkgs-x86_64-darwin",
-        "zig-overlay": "zig-overlay"
+        "zig-overlay": "zig-overlay",
+        "zig-parallel": "zig-parallel"
       }
     },
     "systems": {
@@ -148,6 +165,25 @@
       "original": {
         "owner": "mitchellh",
         "repo": "zig-overlay",
+        "type": "github"
+      }
+    },
+    "zig-parallel": {
+      "inputs": {
+        "nixpkgs": "nixpkgs_2"
+      },
+      "locked": {
+        "lastModified": 1796419886,
+        "narHash": "sha256-YE4KQ0B+RTSn0wdlDGJzeuSOy5GrckyDbygWDPIAvTk=",
+        "owner": "OmarSiwy",
+        "repo": "Temp_Zig_Fork",
+        "rev": "8d35fd759e1a13406e7311de451fda831b65ebff",
+        "type": "github"
+      },
+      "original": {
+        "owner": "OmarSiwy",
+        "ref": "parallel-sema-0.18-d924f83bf",
+        "repo": "Temp_Zig_Fork",
         "type": "github"
       }
     }

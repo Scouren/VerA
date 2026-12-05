@@ -18,6 +18,7 @@
 //! - `pub fn genEntries(dg: *DeclGen, w: *std.Io.Writer) DeclGen.Error!void`
 //! - `pub fn intConst(dg: *const DeclGen, ref: Air.Inst.Ref) ?usize`
 //! - `pub fn arrayLen(dg: *const DeclGen, i: usize) ?u32`
+//! - `pub const patch_sites_max`, `pub const no_site`, `pub fn planPatches(dg: *DeclGen) DeclGen.Error!void`
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -32,6 +33,7 @@ const paths = @import("paths.zig");
 const status = @import("status.zig");
 const random = @import("random.zig");
 const array = @import("array.zig");
+const Liveness = @import("Liveness.zig");
 const strings = @import("strings.zig");
 const Real = Function.Real;
 
@@ -51,6 +53,95 @@ pub fn plan(dg: *DeclGen) DeclGen.Error!void {
         // A held array is one of `Device.arrays`: its first slot names the field.
         if (count != 1 and (array.base(dg, i) != i or arrayLen(dg, i) != count)) return dg.fail("held array `{s}` is not one declared array", .{name});
         dg.held_field[i] = try std.fmt.allocPrint(dg.arena, "{f}__held", .{Ident{ .name = name }});
+    }
+}
+
+/// The most store sites a held array is patched in place through (#82); an
+/// array with more keeps its whole local copy.
+pub const patch_sites_max = 8;
+/// `DeclGen.held_site_of` for an instruction that is no patched store.
+pub const no_site: u8 = std.math.maxInt(u8);
+
+/// Fills `dg.held_sites` and `dg.held_site_of` (#82, the old device's
+/// 534bb814): a held real or integer array whose every write is a store
+/// site outside any loop, at most `patch_sites_max` of them, is not copied
+/// into `core`'s frame. A read checks the sites' `(written, index, value)`
+/// locals, latest first, then the `Instance` field; `updateState` writes
+/// each written site's element back. A site outside a loop runs at most
+/// once an evaluation, so one triple holds its write.
+/// ponytail: a store in a loop, a random seed in the array, or more than 8
+/// sites keeps the copy; a per-site ring buffer lifts the loop case.
+pub fn planPatches(dg: *DeclGen) DeclGen.Error!void {
+    const n = dg.air.instructions.len;
+    dg.held_sites = try dg.arena.alloc(?[]const Air.Inst.Index, n);
+    @memset(dg.held_sites, null);
+    dg.held_site_of = try dg.arena.alloc(u8, n);
+    @memset(dg.held_site_of, no_site);
+    const tags = dg.air.instructions.items(.tag);
+    const datas = dg.air.instructions.items(.data);
+    // The candidates: held real or integer arrays.
+    const cand = try dg.arena.alloc(bool, n);
+    @memset(cand, false);
+    var any = false;
+    for (dg.held_field, 0..) |field, i| if (field != null and arrayLen(dg, i) != null and !isStr(dg, i)) {
+        cand[i] = true;
+        any = true;
+    };
+    if (!any) return;
+    const in_loop = try dg.arena.alloc(bool, n);
+    @memset(in_loop, false);
+    markLoops(dg, dg.air.mainBody(), false, in_loop, 0);
+    var sites: std.AutoArrayHashMapUnmanaged(u32, std.ArrayList(Air.Inst.Index)) = .empty;
+    for (tags, datas, 0..) |tag, data, t| {
+        const fuse = dg.fuse[t];
+        const b: u32 = switch (fuse) {
+            .skip => continue,
+            .none => if (tag == .assign) (array.base(dg, @backingInt(data.bin_op.lhs.toIndex().?)) orelse continue) else continue,
+            _ => |x| blk: {
+                const row = dg.fused[@backingInt(x)];
+                if (row.kind != .write) continue;
+                break :blk @backingInt(dg.device.arrays.items[row.group].slot);
+            },
+        };
+        if (!cand[b]) continue;
+        // A store inside a loop may run twice an evaluation: keep the copy.
+        if (in_loop[t]) cand[b] = false;
+        const gop = try sites.getOrPut(dg.arena, b);
+        if (!gop.found_existing) gop.value_ptr.* = .empty;
+        try gop.value_ptr.append(dg.arena, @fromBackingInt(@as(u32, @intCast(t))));
+    }
+    // A random seed in the array is written by its call: keep the copy.
+    for (tags, datas) |tag, data| if (tag == .call) if (Liveness.randomSeedSlot(dg.air.*, data)) |seed| {
+        if (array.base(dg, @backingInt(seed))) |b| cand[b] = false;
+    };
+    for (cand, 0..) |c, b| {
+        if (!c) continue;
+        const list: []const Air.Inst.Index = if (sites.get(@intCast(b))) |l| @ptrCast(l.items) else &.{};
+        if (list.len > patch_sites_max) continue;
+        dg.held_sites[b] = list;
+        for (list, 0..) |t, j| dg.held_site_of[@backingInt(t)] = @intCast(j);
+    }
+}
+
+/// Marks every instruction of `body` that a `loop` encloses.
+fn markLoops(dg: *const DeclGen, body: []const Air.Inst.Index, looped: bool, out: []bool, depth: u32) void {
+    assert(depth <= Air.nesting_max + 1);
+    const tags = dg.air.instructions.items(.tag);
+    const datas = dg.air.instructions.items(.data);
+    for (body) |inst| {
+        const i = @backingInt(inst);
+        out[i] = looped;
+        switch (tags[i]) {
+            .block, .loop => {
+                const x = dg.air.extraData(Air.Block, datas[i].ty_pl.payload);
+                markLoops(dg, dg.air.body(x.end, x.data.body_len), looped or tags[i] == .loop, out, depth + 1);
+            },
+            .cond_br => {
+                const x = dg.air.extraData(Air.CondBr, datas[i].pl_op.payload);
+                markLoops(dg, dg.air.body(x.end, x.data.then_body_len + x.data.else_body_len), looped, out, depth + 1);
+            },
+            else => {}, // else: no nested body
+        }
     }
 }
 
@@ -189,7 +280,10 @@ pub fn genEntries(dg: *DeclGen, w: *std.Io.Writer) DeclGen.Error!void {
             try p(w, "    for (&inst.{s}, m.h{d}) |*e, v| e.* = K.str.zStrHeldN({d}, v);\n", .{ f, i, try heldCap(dg, i) })
         else if (isStr(dg, i))
             try p(w, "    inst.{s} = K.str.zStrHeldN({d}, m.h{d});\n", .{ f, try heldCap(dg, i), i })
-        else if (arrayLen(dg, i) != null and !isInt(dg, i))
+        else if (dg.held_sites[i]) |sites| {
+            // #82: each written site's element, in site order.
+            for (0..sites.len) |j| try p(w, "    if (m.h{0d}_w{1d}) inst.{2s}[@intCast(m.h{0d}_k{1d})] = m.h{0d}_v{1d}{3s};\n", .{ i, j, f, if (isInt(dg, i)) "" else ".val()" });
+        } else if (arrayLen(dg, i) != null and !isInt(dg, i))
             try p(w, "    for (&inst.{s}, m.h{d}) |*e, v| e.* = v.val();\n", .{ f, i })
         else
             try p(w, "    inst.{s} = m.h{d}{s};\n", .{ f, i, if (isInt(dg, i)) "" else ".val()" });

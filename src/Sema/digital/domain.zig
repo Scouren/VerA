@@ -14,6 +14,8 @@
 //! - `pub const Domain = struct`
 //! - `pub fn of(a: Allocator, vir: *const Vir, body: Vir.Body, root: bool) Allocator.Error!Domain`
 //! - `pub fn names(l: *Lower) Error![]const digital.Named`
+//! - `pub fn params(l: *Lower) Error![]const digital.Named`
+//! - `pub fn folded(l: *Lower, params_: []const digital.Named) Error![]const digital.Named`
 //! - `pub fn isProbe(l: *Lower, i: Inst.Index) bool`
 //! - `pub fn probe(l: *Lower, i: Inst.Index) Error!u32`
 //! - `pub fn monitor(l: *Lower, i: Inst.Index, wakes: ?u32) Error!?u32`
@@ -122,6 +124,48 @@ pub fn names(l: *Lower) Error![]const digital.Named {
         }
     }.lt);
     if (out.items.len > 1) for (out.items[1..], out.items[0 .. out.items.len - 1]) |x, y| assert(!std.mem.eql(u8, x.path, y.path));
+    return out.items;
+}
+
+/// VAMS §6.3.4 the root's parameters as the digital half holds them, by
+/// name: a slot each, which the mixed host overwrites from the device's
+/// derived card at every sweep point (`Lowered.params`), so a swept or
+/// overridden card reaches a digital expression (an analog event's
+/// arguments) that the fold at elaboration would have fixed at the default.
+// Only a slot read sees the card: a parameter folded into a constant (a
+// range, a width) keeps its elaborated value, so the runner refuses a point
+// that moves one (`folded`).
+pub fn params(l: *Lower) Error![]const digital.Named {
+    var out: std.ArrayList(digital.Named) = .empty;
+    const vir = l.virOf(0);
+    var it = l.frames.items[0].names.iterator();
+    while (it.next()) |e| {
+        const n = l.names.items[e.value_ptr.*];
+        if (n.kind != .param or n.dims.len != 0 or n.slot == digital.none) continue;
+        try out.append(l.a, .{ .path = vir.string(decl.nameOf(vir, e.key_ptr.*)), .slot = n.slot, .ty = try l.tyOf(n.ty) });
+    }
+    std.mem.sort(digital.Named, out.items, {}, struct {
+        fn lt(_: void, x: digital.Named, y: digital.Named) bool {
+            return std.mem.lessThan(u8, x.path, y.path);
+        }
+    }.lt);
+    return out.items;
+}
+
+/// The rows of `params` (`domain.params`) whose parameter a fold at
+/// elaboration read (`Lower.folded`): a range, a width, a constant select
+/// fixed by the elaborated card.
+pub fn folded(l: *Lower, params_: []const digital.Named) Error![]const digital.Named {
+    var out: std.ArrayList(digital.Named) = .empty;
+    const vir = l.virOf(0);
+    for (l.folded.keys()) |d| {
+        const name = vir.string(decl.nameOf(vir, d));
+        for (params_) |p| if (std.mem.eql(u8, p.path, name)) {
+            try out.append(l.a, p);
+            break;
+        };
+    }
+    assert(out.items.len <= params_.len);
     return out.items;
 }
 

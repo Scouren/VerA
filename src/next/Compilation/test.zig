@@ -642,3 +642,21 @@ test "§3.6.1/§3.13 the per-file nature rules are judged through the driver, an
         try std.testing.expectEqual(want, errors.message(errors.messages()[0]).tag.code);
     }
 }
+
+test "§9.4/§9.7.3 a recorded task and a status site carry the file and line they are written on" {
+    // Oracle: the old device's `say_sites`/`status_sites` (say_host.zig's
+    // `say_sites[0].line == 19`, status_host.zig's `status_ops.va:23`): the
+    // path the driver was given and the 1-based line of the call.
+    const src = "`include \"disciplines.vams\"\nmodule d(p); inout p; electrical p;\n  analog begin\n    I(p) <+ V(p);\n    $strobe(\"v=%g\", V(p));\n    if (V(p) > 1.0) $error(\"e\");\n  end\nendmodule\n";
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var paths: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer paths.deinit();
+    const comp = try compileText(paths.allocator(), &tmp, "d.va", src, .{ .target = .zig });
+    defer comp.destroy();
+    const text = comp.outputs.out.items;
+    const say = std.mem.find(u8, text, ".fmt = \"v=%g\\n\", .file = \"") orelse return error.NoSaySite;
+    try std.testing.expect(std.mem.startsWith(u8, text[say..][std.mem.findScalar(u8, text[say..], ',').? + 2 ..], ".file = \""));
+    try std.testing.expect(std.mem.find(u8, text[say..], "d.va\", .line = 5,") != null);
+    try std.testing.expect(std.mem.find(u8, text, "d.va\", .line = 6 }") != null);
+}

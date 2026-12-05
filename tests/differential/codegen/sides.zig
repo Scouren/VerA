@@ -220,6 +220,8 @@ pub fn new(gpa: Allocator, arena: Allocator, io: Io, path: []const u8, source: [
     var optimized: u32 = 0;
     for (f.verdict.modes) |m| optimized += @intFromBool(m == .optimized);
 
+    // §9.4/§9.7.3 each site's file and line, as the driver gives them.
+    try sema.locate.placeDisplays(gpa, &zcu.intern_pool, &a.device, a.srcs, SidesPlace{ .tree = &tree, .vir = &vir, .bag = bag });
     var r = try codegen.generate(gpa, .zig, .{ .air = &a.air, .ip = ip, .device = &a.device, .verdict = &f.verdict }, .{ .strict = true });
     defer r.deinit(gpa);
     const box = try boxOf(arena, &f.verdict);
@@ -303,6 +305,23 @@ pub fn declNames(arena: Allocator, text: []const u8) Allocator.Error![]const []c
 }
 
 // ---- private ----
+
+/// `sema.locate.placeDisplays`' answer for this file's one unit: the call's
+/// token in the preprocessed text, through the old preprocessor's map.
+const SidesPlace = struct {
+    tree: *const vams.Ast,
+    vir: *const vams.Vir,
+    bag: *const diag.Bag,
+
+    pub fn place(p: SidesPlace, file: Zcu.File.Index, src: vams.Vir.Inst.Ref) ?sema.locate.Place {
+        assert(@backingInt(file) == 0);
+        const span = sema.locate.inst(p.tree, p.vir, src) orelse return null;
+        const r = p.bag.map.resolve(span.bytes(p.tree).start);
+        const text = p.bag.fileText(r.file);
+        if (r.offset > text.len) return null;
+        return .{ .name = p.bag.fileName(r.file), .text = text, .offset = r.offset };
+    }
+};
 
 fn lessThan(_: void, a: []const u8, b: []const u8) bool {
     return std.mem.order(u8, a, b) == .lt;

@@ -115,6 +115,10 @@ uninit: std.ArrayList(Air.Inst.Index) = .empty,
 /// §2.9.2 `desc`/`units` of the root module's own declarations: its
 /// parameters, variables, ports, then nets (the old `collectDeclMeta`).
 decl_meta: std.MultiArrayList(DeclMeta) = .empty,
+/// The root's parameters marked `(* type = "instance" *)` (OpenVAF's
+/// convention, which §2.9.2 does not fix), by name, in source order: the
+/// only ones an OSDI host lists as instance parameters (`instance_params`).
+instance_params: std.ArrayList(InternPool.String) = .empty,
 /// §3.2.1 the output variables: each scalar module variable with a `desc`
 /// or `units` (a `decl_meta` variable row), and its slot, whose value at the
 /// end of the body a host reports (codegen's `opVars`).
@@ -482,6 +486,7 @@ pub fn deinit(d: *Device, gpa: Allocator) void {
     d.displays.deinit(gpa);
     d.nodesets.deinit(gpa);
     d.decl_meta.deinit(gpa);
+    d.instance_params.deinit(gpa);
     d.output_vars.deinit(gpa);
     d.aliases.deinit(gpa);
     d.decl_attrs.deinit(gpa);

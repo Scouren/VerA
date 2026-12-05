@@ -682,7 +682,10 @@ fn parentRow(s: *Sema, unit: *const Unit, d: Inst.Index) Allocator.Error!Parent 
         if (pu.vir.instructions.items(.tag)[@backingInt(ai)] != .decl_ref) return .none;
         const pd = decl.canonical(pu.vir, pu.vir.instructions.items(.data)[@backingInt(ai)].decl_tok.decl);
         if (pu.binds.get(pd)) |bind| if (bind == .param) return .{ .row = bind.param };
-        if (pu.vir.instructions.items(.tag)[@backingInt(pd)] == .net and try discreteDecl(s, pu, pd))
+        // A parent net of the discrete domain, or a parent variable (§7.2.2:
+        // `reg d` driving `u.dnet`): the row takes the parent's name.
+        const ptag = pu.vir.instructions.items(.tag)[@backingInt(pd)];
+        if ((ptag == .net or ptag == .variable) and try discreteDecl(s, pu, pd))
             return .{ .net = try std.fmt.allocPrint(s.arena, "{s}{s}", .{ pu.prefix, pu.vir.string(decl.nameOf(pu.vir, pd)) }) };
         return .none;
     }

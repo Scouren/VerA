@@ -26,6 +26,8 @@ pub fn add(g: Graph, all: *Build.Step) *Build.Step.Compile {
     const install = b.addInstallArtifact(next, .{});
     b.step("vera-next", "Build and install vera-next, the rewrite's driver (src/next/main.zig)").dependOn(&install.step);
     all.dependOn(&next.step);
+    // P9: every target compiles the new driver (cross and wasm jobs).
+    g.all_step.dependOn(&next.step);
     // The driver's own tests: the flag tables, the LSP session.
     const cli_tests = testRun(b, "vera-next", next.root_module, g.runner, g.results_dir);
     b.step("test-vera-next", "Run vera-next's driver tests (src/next/main.zig, cli/, lsp)").dependOn(&cli_tests.step);

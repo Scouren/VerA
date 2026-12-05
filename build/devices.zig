@@ -25,8 +25,8 @@ const testRun = common.testRun;
 pub const Gen = struct { exe: *Build.Step.Compile, copy: *Build.Step.UpdateSourceFiles, cached: bool };
 
 /// Every `tests/host/*_host.zig`, once per `//! device <path>` line: a path
-/// under `tests/conformance`, or `tests/host/...` for a device only VerA's
-/// host judges (the suite holds only tests any tool can be judged on). A
+/// under `tests/conformance`, or `tests/host/...` or `tests/bench/...` for a
+/// device only VerA's host judges (the suite holds only tests any tool can be judged on). A
 /// `//! display emit` line builds the devices `--display=emit`.
 const HostTest = struct { host: []const u8, va: []const u8, emit: bool };
 
@@ -308,7 +308,8 @@ fn hostTests(b: *Build) []const HostTest {
         var lines = std.mem.splitScalar(u8, configText(b, host), '\n');
         while (lines.next()) |raw| {
             const va = std.mem.cutPrefix(u8, std.mem.trimEnd(u8, raw, "\r"), "//! device ") orelse continue;
-            const path = if (std.mem.startsWith(u8, va, "tests/host/")) va else b.fmt("tests/conformance/{s}", .{va});
+            const own = std.mem.startsWith(u8, va, "tests/host/") or std.mem.startsWith(u8, va, "tests/bench/");
+            const path = if (own) va else b.fmt("tests/conformance/{s}", .{va});
             found.append(b.allocator, .{ .host = host, .va = path, .emit = emit }) catch @panic("OOM");
         }
     }

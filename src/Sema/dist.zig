@@ -105,11 +105,11 @@ pub fn fold(s: *Sema, env: *eval.Env, file: Zcu.File.Index, value: Vir.Body) All
     for (args[1..], 0..) |arg, i| {
         p[i] = ((try env.ref(arg)) orelse return .undef).asReal();
         if (d.positive & (@as(u8, 1) << @intCast(i)) != 0 and !(p[i] > 0)) {
-            try s.failArg(.E0816, file, call_inst.toRef(), written, i + 1, "`{s}`'s parameter {d} shall be greater than zero, got {d}", .{ name, i + 1, p[i] });
+            try s.failArg(.E0816, file, call_inst.toRef(), written, i + 1, "`{s}`'s `{s}` shall be greater than zero, got {d}", .{ name, paramName(d, i), p[i] });
             bad = true;
         }
         if (d.count and i == 0 and p[i] > 0 and (!(p[i] <= 2147483647.0) or p[i] != @trunc(p[i]))) {
-            try s.failArg(.E0816, file, call_inst.toRef(), written, i + 1, "`{s}`'s fractional or out-of-range count is unsupported; the reference count domain is 1..2147483647", .{name});
+            try s.failArg(.E0816, file, call_inst.toRef(), written, i + 1, "`{s}`'s fractional or out-of-range `{s}` is unsupported; the reference count domain is 1..2147483647", .{ name, paramName(d, 0) });
             bad = true;
         }
     }
@@ -202,9 +202,9 @@ fn lowerCall(s: *Sema, b: *Block, tag: vams.SysFn.Tag, d: *const Dist, args: []c
         p[i] = c.asReal();
         at[i] = a;
         if (d.positive & (@as(u8, 1) << @intCast(i)) != 0 and !(p[i].? > 0))
-            try s.failArg(.E0816, file, src, args, argIndex(args, a), "`{s}`'s parameter {d} shall be greater than zero, got {d}", .{ name, i + 1, p[i].? });
+            try s.failArg(.E0816, file, src, args, argIndex(args, a), "`{s}`'s `{s}` shall be greater than zero, got {d}", .{ name, paramName(d, i), p[i].? });
         if (d.count and i == 0 and p[i].? > 0 and (!(p[i].? <= 2147483647.0) or p[i].? != @trunc(p[i].?)))
-            try s.failArg(.E0816, file, src, args, argIndex(args, a), "`{s}`'s fractional or out-of-range count is unsupported; the reference count domain is 1..2147483647", .{name});
+            try s.failArg(.E0816, file, src, args, argIndex(args, a), "`{s}`'s fractional or out-of-range `{s}` is unsupported; the reference count domain is 1..2147483647", .{ name, paramName(d, 0) });
     }
     if (d.ordered and !d.integer) if (p[0]) |lo| if (p[1]) |hi| if (!(lo < hi))
         try failArgNote(s, file, src, args, argIndex(args, at[0]), "the start value shall be smaller than the end value, got {d} and {d}", .{ lo, hi });
@@ -243,4 +243,15 @@ fn argIndex(args: []const Inst.Ref, a: Inst.Ref) usize {
 fn failArgNote(s: *Sema, file: Zcu.File.Index, call: Inst.Ref, args: []const Inst.Ref, k: usize, comptime fmt: []const u8, fmt_args: anytype) Allocator.Error!void {
     try s.failArg(.E0816, file, call, args, k, fmt, fmt_args);
     s.zcu.failed.items(.note)[s.zcu.failed.len - 1] = try s.zcu.intern_pool.getString(s.gpa, "§9.13.2: start and end \"bound the values returned\", and an interval with start above end is empty");
+}
+
+/// The name §9.13.2 gives parameter `i` of `d`, as the old `elab/dist.zig`
+/// `paramName` does. Asserts that `i` is a parameter of `d`.
+fn paramName(d: *const Dist, i: usize) []const u8 {
+    assert(i < d.nparam);
+    if (d.ordered) return if (i == 0) "start" else "end";
+    if (std.mem.endsWith(u8, d.name, "chi_square") or std.mem.endsWith(u8, d.name, "_t")) return "degree_of_freedom";
+    if (std.mem.endsWith(u8, d.name, "erlang")) return if (i == 0) "k_stage" else "mean";
+    if (std.mem.endsWith(u8, d.name, "normal")) return if (i == 0) "mean" else "standard_deviation";
+    return "mean";
 }

@@ -111,7 +111,7 @@ pub fn contribute(s: *Sema, b: *Block, x: Inst.Bin, src: Inst.Ref) Allocator.Err
     // §6.3.6 every flow contribution is already scaled by $mfactor, and
     // "Verilog-AMS does not provide a method to disable" it: an explicit
     // factor on the contributed value scales it twice (E0912).
-    if (t.access == .flow) try checkMfactorDoubleScaling(s, b, x.rhs);
+    if (t.access == .flow) try checkMfactorDoubleScaling(s, b, x.rhs, src);
     var split: reactive.Split = .{};
     s.contrib_target = t;
     defer s.contrib_target = null;
@@ -286,13 +286,16 @@ fn zeroTransitionZFilter(s: *Sema, b: *Block, rhs: Inst.Ref) Allocator.Error!voi
 /// $mfactor such that the contributed current would be multiplied by
 /// $mfactor twice ... The simulator will generate an error for this
 /// module." `rhs` is E0912 when `$mfactor` is itself a factor of a `*` or
-/// `/` on `rhs`'s product spine.
+/// `/` on `rhs`'s product spine, reported at the statement `stmt`.
 /// ponytail: only the `$mfactor` syscall spelling is read, not a §3.4.7
 /// `aliasparam m = $mfactor;` name for it; add a `Zcu.hier_srcs`-style
 /// lookup from a declaration to `s.sys_alias` if a fixture needs it.
-fn checkMfactorDoubleScaling(s: *Sema, b: *Block, rhs: Inst.Ref) Allocator.Error!void {
+fn checkMfactorDoubleScaling(s: *Sema, b: *Block, rhs: Inst.Ref, stmt: Inst.Ref) Allocator.Error!void {
     if (!scalesByMfactor(b.unit.vir, rhs)) return;
-    try s.fail(.E0912, b.unit.file, rhs, "this flow contribution multiplies by `$mfactor`, which every flow contribution is already scaled by (§6.3.6)", .{});
+    try s.failRule(.{
+        .note = "§6.3.6: every flow contribution is scaled by $mfactor automatically, and \"Verilog-AMS does not provide a method to disable\" it — so an explicit factor scales it twice",
+        .help = "delete the `$mfactor` factor; read it in a guard if the equation needs to know the multiplicity",
+    }, .E0912, b.unit.file, stmt, "this flow contribution multiplies by `$mfactor`", .{});
 }
 
 /// Whether the product spine of `r` (`*`, `/`, a sign) reads `$mfactor`

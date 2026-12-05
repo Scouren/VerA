@@ -125,9 +125,6 @@ pub fn param(l: *Lower, f: u32, i: Inst.Index) Error!u32 {
     try paramValueRules(l, f, i, p);
     const env = try l.envAt(f);
     const value = (try env.param(i)) orelse return lateParam(l, f, i);
-    // IEEE 1364-2005 §12.2: an integral value folds at its own width, four
-    // state (`eval_1364.zig`), not as VAMS's 32-bit integer (`eval.zig`).
-    if (value == .int and !l.options.mixed) return lateParam(l, f, i);
     var n: Name = .{ .kind = .param };
     if (p.range.len != 0) {
         const r = try rangeOf(l, f, p.range);
@@ -151,6 +148,11 @@ pub fn param(l: *Lower, f: u32, i: Inst.Index) Error!u32 {
         const t = try untypedType(l, f, i);
         n.ty = .{ .width = t.width, .signed = p.flags.signed or t.signed };
     }
+    // IEEE 1364-2005 §12.2: a value wider than VAMS's 32-bit integer
+    // (`eval.zig`, whose operators wrap at 32) folds at its own width, four
+    // state (`eval_1364.zig`). ponytail: a defparam's value naming a genvar
+    // is the walk's (`env.given`) only on this 32-bit route.
+    if (value == .int and !l.options.mixed and !n.ty.real and n.ty.width > 32) return lateParam(l, f, i);
     if (p.range.len == 0) n.msb = @as(i64, n.ty.width) - 1;
     const words = Program.words(n.ty.width);
     const v = try l.a.alloc(u64, words);

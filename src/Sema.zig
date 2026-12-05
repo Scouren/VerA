@@ -571,6 +571,7 @@ pub fn elaborate(zcu: *Zcu, config: Config) Allocator.Error!void {
     try checks.run(&s);
     const roots = try pickRoots(&s);
     const waiting = try walk.run(&s, roots);
+    try defparam.scoped(&s, waiting);
     try connect.run(&s, waiting);
     try defparam.reportUnused(&s, waiting);
     assert(zcu.instances.len >= roots.len);

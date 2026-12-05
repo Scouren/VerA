@@ -21,6 +21,7 @@ const InternPool = @import("intern_pool");
 const SysFn = @import("vams").SysFn;
 const DeclGen = @import("DeclGen.zig");
 const Function = @import("Function.zig");
+const setup = @import("setup.zig");
 const state = @import("state.zig");
 const ops = @import("ops.zig");
 const Liveness = @import("Liveness.zig");
@@ -87,8 +88,14 @@ pub fn genCall(f: *Function, inst: Air.Inst.Index, data: Air.Inst.Data) Error!vo
     if (air.typeOfIndex(f.dg.ip, inst) == .none) return f.dg.fail("the task `{s}`", .{@tagName(tag)});
     try f.line();
     try f.print("const v{d} = ", .{@backingInt(inst)});
+    // CP4: a hoisted call is its `Model.su` field.
+    if (f.dg.live.leaf) |lf| if (lf[@backingInt(inst)]) {
+        try setup.leaf(f, inst);
+        return f.print(";", .{});
+    };
     try gen(f, inst, tag, args);
     try f.print(";", .{});
+    if (f.phase == .setup) try setup.store(f, inst);
     // An effect whose value nothing reads (an operator only a print reads).
     if (!used) try f.print(" _ = v{d};", .{@backingInt(inst)});
 }

@@ -13,6 +13,9 @@
 //! keeps (`d` may be −0) when `add` writes it: the old emitter's assembly
 //! had it, so the bound is that assembly less the add CP5 removes. The
 //! accumulation's lane add folds in both.
+//! `probe_card_eval` is `tests/bench/card.va`'s `eval`: the source makes two
+//! `exp` calls, one over the card alone, which `setup` computes (CP4), so
+//! `eval` makes one.
 //!
 //! No LRM clause: this checks VerA's own emitter.
 
@@ -20,9 +23,11 @@ const std = @import("std");
 const contract = @import("contract");
 const D = @import("device");
 const A = @import("device_addc");
+const C = @import("device_card");
 
 // expect: probe_diode_eval calls<=1
 // expect: probe_addc_eval fadd<=4
+// expect: probe_card_eval calls<=1
 
 const n = contract.nU(D);
 const S = contract.RefFamily(f64, &std.simd.iota(u32, n), .{ .math = @import("std_kernels").math });
@@ -45,5 +50,17 @@ export fn probe_addc_eval(x: *const [na]f64, m: *const anyopaque, inst: *anyopaq
     inline for (0..na) |i| {
         out[i] = r[i].val();
         out[na + i * na ..][0..na].* = contract.denseRow(na, r[i]);
+    }
+}
+
+const nc = contract.nU(C);
+const SC = contract.RefFamily(f64, &std.simd.iota(u32, nc), .{ .math = @import("std_kernels").math });
+
+/// `probe_diode_eval` for `tests/bench/card.va`.
+export fn probe_card_eval(x: *const [nc]f64, m: *const anyopaque, inst: *anyopaque, sim: *const contract.SimState, out: *[nc + nc * nc]f64) void {
+    const r = C.eval(SC, x, @as(*const C.Model, @ptrCast(@alignCast(m))), @as(*C.Instance, @ptrCast(@alignCast(inst))), sim.*);
+    inline for (0..nc) |i| {
+        out[i] = r[i].val();
+        out[nc + i * nc ..][0..nc].* = contract.denseRow(nc, r[i]);
     }
 }

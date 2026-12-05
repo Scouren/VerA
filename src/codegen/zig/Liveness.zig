@@ -47,8 +47,9 @@ const contract = @import("contract");
 /// subset of call arguments (`core` records operator controls, `say` runs
 /// display tasks without operator `td`, `noise` reads §4.6.4.1/.2 PSD args).
 /// `display` is a printing device's display body, which performs the §9.5
-/// calls `say` leaves out.
-pub const Phase = enum(u8) { core, say, noise, display };
+/// calls `say` leaves out. `setup` computes the card's values once
+/// (`setup.zig`): its outputs are its roots, and it runs no effect.
+pub const Phase = enum(u8) { core, say, noise, display, setup };
 
 /// Inputs beyond `air` and `n_u` for `init`.
 pub const Options = struct {
@@ -59,6 +60,12 @@ pub const Options = struct {
     roots: ?[]const bool = null,
     /// §3.2.2 declared arrays whose slots share one mask.
     arrays: []const Air.Device.Array = &.{},
+    /// Per instruction: a value the body reads from `Model.su` (CP4,
+    /// `setup.zig`): its operands are not read and, a `load`, its slot not.
+    leaf: ?[]const bool = null,
+    /// `setup`: per instruction, its control is computed in `setup` (a `br`
+    /// or `repeat` outside it is not written there).
+    ctl: ?[]const bool = null,
 };
 
 /// The unknowns a value may depend on, a view of `mw` words: bit `u` is
@@ -115,7 +122,9 @@ targeted: []bool,
 /// Per instruction: the statement is written. An `assign` when its slot is
 /// read; a `cond_br`, `block` or `loop` when a statement inside it is (a
 /// value `block` also when its value is used); a `br` or `repeat` when the
-/// construct it leaves is; `ret`, a path latch and an effect call always.
+/// construct it leaves is; `ret`, a path latch and an effect call always; a
+/// value that may stop the process (`mayStop`) when anything reads it,
+/// written whether or not its reader is.
 /// In `core` every `effect` until `prune`.
 kept: []bool,
 /// Per `alloc`: a used `load` reads the slot, a root names it (a phase
@@ -126,6 +135,9 @@ slot_read: []bool,
 /// after `prune`): `Function` then writes a body with no kept statement as
 /// empty.
 pruned: bool,
+/// `Options.leaf`, kept for `Function`: a used leaf is written as its
+/// `Model.su` field.
+leaf: ?[]const bool,
 
 /// The value operands of one instruction (a `call`'s arguments, a
 /// `select`'s three, ...), at most `max` of them; the rest of a long call
@@ -279,6 +291,7 @@ pub fn init(arena: Allocator, air: Air, n_u: u32, opts: Options) Allocator.Error
         .kept = try arena.alloc(bool, n),
         .slot_read = try arena.alloc(bool, n),
         .pruned = opts.phase != .core,
+        .leaf = opts.leaf,
     };
     @memset(l.words, 0);
     @memset(l.used, false);
@@ -310,6 +323,7 @@ pub fn prune(l: *Liveness, arena: Allocator, air: Air, opts: Options) Allocator.
     assert(opts.phase == .core);
     assert(opts.roots.?.len == l.used.len);
     l.pruned = true;
+    l.leaf = opts.leaf;
     @memset(l.used, false);
     @memset(l.kept, false);
     @memset(l.slot_read, false);
@@ -339,9 +353,14 @@ fn settle(l: Liveness, arena: Allocator, air: Air, opts: Options) Allocator.Erro
         for (tags, datas, 0..) |tag, data, i| {
             if (tag != .alloc) continue;
             const root = if (opts.roots) |rs| rs[i] else false;
-            l.slot_read[i] = root or !isScalar(opts.ip, data.ty);
+            // `setup` reads no array or string (`setup.plan` hoists none).
+            l.slot_read[i] = root or (opts.phase != .setup and !isScalar(opts.ip, data.ty));
         }
-        for (opts.arrays) |a| @memset(l.slot_read[@backingInt(a.slot)..][0..a.count], true);
+        if (opts.phase != .setup) for (opts.arrays) |a| @memset(l.slot_read[@backingInt(a.slot)..][0..a.count], true);
+        // `setup`'s roots are values it stores, read or not.
+        if (opts.phase == .setup) for (tags, opts.roots.?, l.used) |tag, root, *u| {
+            u.* = u.* or (root and tag != .alloc);
+        };
     }
     // §9.13 a random call with a variable seed writes back to that slot.
     for (tags, datas, reach) |tag, data, r| {
@@ -352,8 +371,19 @@ fn settle(l: Liveness, arena: Allocator, air: Air, opts: Options) Allocator.Erro
     // residual. Operands mostly precede their readers, so a reverse sweep
     // settles in a pass or two; each pass that changes marks a new bit of
     // `used`, `kept` or `slot_read`.
+    // Per instruction: some reachable instruction reads it (`mayStop`).
+    const read = try arena.alloc(bool, n);
+    @memset(read, false);
+    for (tags, datas, reach) |tag, data, r| {
+        if (!r) continue;
+        var ops: Operands = .{};
+        ops.collect(air, tag, data, opts.phase, opts.ip);
+        for (ops.slice()) |o| if (o.toIndex()) |oi| {
+            read[@backingInt(oi)] = true;
+        };
+    }
     var sweep: usize = 0;
-    while (l.markUsed(air, reach, parent, opts)) : (sweep += 1) assert(sweep <= 3 * n + 1);
+    while (l.markUsed(air, reach, parent, read, opts)) : (sweep += 1) assert(sweep <= 3 * n + 1);
 }
 
 /// The words of a mask over `n_u` unknowns: `max(1, ceil(n_u / 64))`.
@@ -486,7 +516,7 @@ fn isKnownSimparamRef(ip: *const InternPool, ref: Inst.Ref) bool {
 /// live instruction reads) is used; a used `load` reads its slot; a
 /// statement is kept by `kept`'s rules, and keeps every construct around it
 /// (`parent`). Returns whether any mark was new.
-fn markUsed(l: Liveness, air: Air, reach: []const bool, parent: []const u32, opts: Options) bool {
+fn markUsed(l: Liveness, air: Air, reach: []const bool, parent: []const u32, read: []const bool, opts: Options) bool {
     const tags = air.instructions.items(.tag);
     const datas = air.instructions.items(.data);
     var grew = false;
@@ -495,7 +525,7 @@ fn markUsed(l: Liveness, air: Air, reach: []const bool, parent: []const u32, opt
         i -= 1;
         if (!reach[i]) continue;
         const root = if (opts.roots) |r| r[i] else false;
-        if (l.pruned and !l.kept[i] and l.keeps(air, tags[i], datas[i], root, opts.phase, i)) {
+        if (l.pruned and !l.kept[i] and l.keeps(air, tags[i], datas[i], root, read[i], opts, i)) {
             grew = true;
             var k: u32 = @intCast(i);
             // Each construct sits in one parent, so the chain is the nesting depth.
@@ -503,6 +533,7 @@ fn markUsed(l: Liveness, air: Air, reach: []const bool, parent: []const u32, opt
             assert(l.kept[i]);
         }
         if (!l.used[i] and !root and !l.kept[i]) continue;
+        if (opts.leaf) |lf| if (lf[i]) continue;
         if (tags[i] == .load and l.used[i]) if (datas[i].un_op.toIndex()) |s| {
             if (tags[@backingInt(s)] == .alloc and !l.slot_read[@backingInt(s)]) {
                 l.slot_read[@backingInt(s)] = true;
@@ -521,16 +552,31 @@ fn markUsed(l: Liveness, air: Air, reach: []const bool, parent: []const u32, opt
 
 /// Whether statement `i` (`tag`, `data`) is kept for its own sake, given
 /// the marks so far (`kept`'s rules; a construct is kept through `parent`).
-fn keeps(l: Liveness, air: Air, tag: Inst.Tag, data: Inst.Data, root: bool, phase: Phase, i: usize) bool {
+/// In `setup` a root value is kept (its store follows it), and nothing
+/// runs for its effect: no call, no latch, no return.
+fn keeps(l: Liveness, air: Air, tag: Inst.Tag, data: Inst.Data, root: bool, read: bool, opts: Options, i: usize) bool {
     assert(l.pruned);
+    const setup = opts.phase == .setup;
+    const ctl = if (opts.ctl) |c| c[i] else true;
     return switch (tag) {
         .assign => l.slot_read[@backingInt(data.bin_op.lhs.toIndex().?)],
-        .br => l.kept[@backingInt(data.br.block_inst)],
-        .repeat => l.kept[@backingInt(data.repeat.loop_inst)],
-        .ret, .path_prev, .path_acc => true,
+        .br => ctl and l.kept[@backingInt(data.br.block_inst)],
+        .repeat => ctl and l.kept[@backingInt(data.repeat.loop_inst)],
+        .ret, .path_prev, .path_acc => !setup,
         .block => data.ty_pl.ty != .none and l.used[i],
-        .call => root or effect(air, tag, data) or (phase == .display and isFileCall(air, data)),
-        else => false, // else: a value (written when used), or a construct kept through what it holds
+        .call => root or (!setup and (effect(air, tag, data) or (opts.phase == .display and isFileCall(air, data)))),
+        .alloc => false,
+        else => (setup and root) or (!setup and read and mayStop(tag)), // else: a value (written when used), or a construct kept through what it holds
+    };
+}
+
+/// Whether value `tag` may stop the process: §4.2.4 a zero modulus, §4.3.2
+/// a domain error (`std_kernels.math` `zModZero`, `zDomain`). Its reader
+/// may be unwritten, but the evaluation that assigns it still stops.
+pub fn mayStop(tag: Inst.Tag) bool {
+    return switch (tag) {
+        .imod, .fmod, .sqrt, .ln, .ln1p, .log10, .pow, .asin, .acos, .acosh, .atanh => true,
+        else => false, // else: no check that stops
     };
 }
 

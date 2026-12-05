@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """dv0.py: the DV0 harness. vera-next's OSDI devices, their size, build time, iterate time and checksum.
 
-The devices: tests/bench/*.va, and gen_models.py's wide 64, 256, 1600 and inst 1000. Each is built
+The devices: tests/bench/*.va, gen_models.py's wide 64, 256, 1600, inst 1000 and card 256, and
+EKV 2.6 and PSP103 from the external checkout (`absent` without it). Each is built
 with `vera-next --emit-osdi` in a fresh work directory (the global zig cache warm: build ms is the
 device's own compile) and driven by osdi_host.zig, which prints the time of one transient iterate
 (eval + load_spice_rhs_tran + load_jacobian_tran, the least of 5 timed loops over two cards) and
@@ -43,7 +44,12 @@ HOST_LINE = re.compile(r'iterate_ns (\d+) \(eval (\d+) rhs_tran \d+ jac_tran \d+
 # inst 1000 is refused by codegen/zig at this commit (inst 62 is the largest it emits: 63 cells, 64
 # nodes), so it stays as a `refused` row (its name is compared like any other) and inst62 is measured.
 GENERATED = (('wide64', 'wide', 64), ('wide256', 'wide', 256), ('wide1600', 'wide', 1600), ('inst1000', 'inst', 1000),
-             ('inst62', 'inst', 62))
+             ('inst62', 'inst', 62), ('card256', 'card', 256))
+# Real models with card-only arithmetic, noise and sparse Jacobians (research/plan/codegen-perf.md
+# CP4, open question 1), from the conformance suite's external checkout. Without it a row reads
+# `absent`, compared by name like `refused`: a baseline taken with the models fails a run without.
+EXTERNAL = (('ekv26', 'tests/conformance/external/VA-Models/code/ekv/vacode/ekv26.va'),
+            ('psp103', 'tests/conformance/external/VA-Models/code/psp103/vacode/psp103.va'))
 CENSUS = (('wide800', 'wide', 800), ('wide1600', 'wide', 1600), ('wide3200', 'wide', 3200), ('inst1000', 'inst', 1000),
           ('inst62', 'inst', 62))
 
@@ -67,6 +73,9 @@ def models(work, generated):
         if r.returncode != 0:
             die(f'gen_models.py {kind} {n} failed')
         out[name] = path
+    for name, rel in EXTERNAL:
+        path = os.path.join(ROOT, rel)
+        out[name] = path if os.path.isfile(path) else None
     return out
 
 
@@ -157,7 +166,8 @@ def measure(host, builds, rounds):
         for n in names:
             s = samples[k][n]
             if b[n][0] is None:
-                rows.append(dict({c: '-' for c in COLS}, name=n, osdi_bytes=0, build_ms=round(b[n][1]), samples=0, checksum='refused'))
+                why = 'absent' if b[n][1] == 0.0 else 'refused'
+                rows.append(dict({c: '-' for c in COLS}, name=n, osdi_bytes=0, build_ms=round(b[n][1]), samples=0, checksum=why))
                 continue
             sums = {c for _, _, c in s}
             if len(sums) != 1:
@@ -202,7 +212,7 @@ def gate(base, new, tol, floor_ns):
         b, x = base[n], new[n]
         if b['checksum'] != x['checksum']:
             fails.append(f'{n}: checksum {b["checksum"]} -> {x["checksum"]}')
-        if 'refused' in (b['checksum'], x['checksum']):
+        if {'refused', 'absent'} & {b['checksum'], x['checksum']}:
             continue  # a refusal on one side is a checksum change above; on both, nothing to time
         bt, xt = float(b['iter_ns_min']), float(x['iter_ns_min'])
         if xt > bt * (1 + tol) + floor_ns:
@@ -222,6 +232,10 @@ def build_set(vera, srcs, out_dir):
     os.makedirs(out_dir, exist_ok=True)
     built = {}
     for n, va in srcs.items():
+        if va is None:
+            built[n] = (None, 0.0)
+            print(f'dv0: absent {n}', file=sys.stderr, flush=True)
+            continue
         built[n] = build_device(vera, va, out_dir, n)
         print(f'dv0: {"built" if built[n][0] else "REFUSED by codegen:"} {n} in {built[n][1]:.0f} ms', file=sys.stderr, flush=True)
     return built
@@ -323,6 +337,7 @@ def gate_selftest():
         ({'a': row('a', 100), 'b': row('b', 10, 'bb'), 'c': row('c', 50)}, ['b: checksum']),
         ({'a': row('a', 100), 'b': row('b', 10), 'd': row('d', 50)}, ['c: missing', 'd: added']),
         ({'a': row('a', '-', 'refused'), 'b': row('b', 10), 'c': row('c', 50)}, ['a: checksum aa -> refused']),
+        ({'a': row('a', '-', 'absent'), 'b': row('b', 10), 'c': row('c', 50)}, ['a: checksum aa -> absent']),
     ]
     bad = 0
     for new, want in cases:

@@ -46,6 +46,7 @@ const noise = @import("noise.zig");
 const array = @import("array.zig");
 const host = @import("host.zig");
 const limit = @import("limit.zig");
+const setup = @import("setup.zig");
 const Device = Air.Device;
 const Real = Function.Real;
 
@@ -141,6 +142,17 @@ ddx_reads: []u64 = &.{},
 /// CP3b, per instruction: a slot `core`'s return names (`retSlot`), the
 /// roots `Liveness.prune` keeps `core`'s statements for.
 ret_slot: []bool = &.{},
+/// CP4 (`setup.zig`), per instruction: the evaluation bodies read it from
+/// `Model.su`; its control is one `setup` spells; its `Model.su` index
+/// (`setup.none` until a body writes it).
+hoist: []bool = &.{},
+setup_ctl: []const bool = &.{},
+su_idx: []u32 = &.{},
+/// The hoisted values the bodies read, in first-use order; of them
+/// `su_n_r` reals and `su_n_i` integers.
+su_vals: std.ArrayList(Air.Inst.Index) = .empty,
+su_n_r: u32 = 0,
+su_n_i: u32 = 0,
 /// The unknowns some probe of the unpruned `core` reads (`live.mw` words):
 /// `deriv_reads` keeps their lanes whatever `prune` leaves unwritten.
 probe_reads: []u64 = &.{},
@@ -309,6 +321,7 @@ pub fn genFile(dg: *DeclGen, w: *std.Io.Writer) Error!void {
     try status.plan(dg);
     try systf.plan(dg);
     try random.plan(dg);
+    try setup.plan(dg);
     try dg.prune();
     try Function.planFlow(dg);
 
@@ -325,6 +338,7 @@ pub fn genFile(dg: *DeclGen, w: *std.Io.Writer) Error!void {
     const say_text = try say.genBody(dg);
     try noise.plan(dg);
     const noise_text = try noise.genBody(dg);
+    const setup_text = try setup.genBody(dg);
 
     try dg.print(w, "{s}", .{header});
     if (dg.options.jac_f32 or dg.options.jac_f32_host) try dg.print(w, "{s}", .{jac_f32});
@@ -334,6 +348,7 @@ pub fn genFile(dg: *DeclGen, w: *std.Io.Writer) Error!void {
     try dg.genTables(w, p);
     try dg.genHostTables(w);
     try dg.genCore(w, f.uses, body.written());
+    try setup.genEntries(dg, w, setup_text);
     try dg.genEntries(w, p);
     try dg.genFacts(w, p);
     try dg.genOpVars(w);
@@ -412,7 +427,7 @@ fn prune(dg: *DeclGen) Error!void {
         assert(u < dg.nU());
         dg.probe_reads[u / 64] |= @as(u64, 1) << @intCast(u % 64);
     }
-    try dg.live.prune(dg.arena, dg.air.*, .{ .phase = .core, .ip = dg.ip, .roots = dg.ret_slot, .arrays = dg.device.arrays.items });
+    try dg.live.prune(dg.arena, dg.air.*, .{ .phase = .core, .ip = dg.ip, .roots = dg.ret_slot, .arrays = dg.device.arrays.items, .leaf = dg.hoist });
 }
 
 /// Parameter `k`'s name: its `Model` field.
@@ -526,6 +541,7 @@ fn genModel(dg: *DeclGen, w: *std.Io.Writer) Error!void {
     // (`contract.noiseTable`), written by `derive`.
     if (noise.hasCardKnots(dg)) try noise.genModelField(dg, w);
     // `given__` is the last field: `genGiven` writes declarations after it.
+    try setup.genModelFields(dg, w);
     try dg.genGiven(w);
     try dg.print(w, "}};\n", .{});
     dg.lay(.instance, 8);
@@ -799,7 +815,7 @@ fn needsTrunc32(dg: *const DeclGen, local: bool, def: InternPool.Index, int32: b
 }
 
 /// Whether Zig text `text` spells identifier `id` as a whole token.
-fn namesIdent(text: []const u8, id: []const u8) bool {
+pub fn namesIdent(text: []const u8, id: []const u8) bool {
     var at: usize = 0;
     // Each pass moves `at` past one occurrence.
     while (std.mem.findPos(u8, text, at, id)) |k| : (at = k + id.len) {
@@ -977,11 +993,14 @@ fn genCore(dg: *DeclGen, w: *std.Io.Writer, uses: Function.Uses, body: []const u
     // and nothing else the body reaches points into them, so LLVM may keep a
     // parameter load in a register across a store through `inst` (a table
     // snapshot, a held array). Same arithmetic, same bits.
-    try dg.print(w, "\n/// The whole analog body, once per evaluation.\nfn core(comptime S: type, comptime mode: std.builtin.FloatMode, {s}: D.zX(S), noalias {s}: *const Model, noalias {s}: InstancePtr, {s}: contract.SimState) Core(S) {{\n    @setFloatMode(mode);{s}{s}{s}\n}}\n", .{
+    // CP4: a forgotten `setup` panics where the contract's checks are on.
+    const su = dg.su_vals.items.len != 0;
+    try dg.print(w, "\n/// The whole analog body, once per evaluation.\nfn core(comptime S: type, comptime mode: std.builtin.FloatMode, {s}: D.zX(S), noalias {s}: *const Model, noalias {s}: InstancePtr, {s}: contract.SimState) Core(S) {{\n    @setFloatMode(mode);{s}{s}{s}{s}\n}}\n", .{
         if (uses.x) "x" else "_",
-        if (uses.model) "model" else "_",
+        if (uses.model or su) "model" else "_",
         if (uses.inst or tables or random.hasInternal(dg)) "inst" else "_",
         if (uses.sim) "sim" else "_",
+        if (su) "\n    if (std.debug.runtime_safety and contract.validating) std.debug.assert(model.su_ok);" else "",
         if (tables) "\n    inst.table_ready = inst.table_kept;" else "",
         decls.written(),
         body,

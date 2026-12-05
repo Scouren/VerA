@@ -28,6 +28,7 @@ const Air = @import("air");
 const InternPool = @import("intern_pool");
 const vams = @import("vams");
 const DeclGen = @import("DeclGen.zig");
+const setup = @import("setup.zig");
 const Liveness = @import("Liveness.zig");
 const Ident = @import("Ident.zig");
 const calls = @import("calls.zig");
@@ -50,7 +51,7 @@ phase: Phase = .core,
 /// `genTree`, which renders a derived default its own way).
 sinking: bool = false,
 
-pub const Phase = enum { core, say, noise };
+pub const Phase = enum { core, say, noise, setup };
 
 /// Which of `core`'s parameters the body read.
 pub const Uses = struct { x: bool = false, model: bool = false, inst: bool = false, sim: bool = false };
@@ -244,6 +245,8 @@ fn canSink(f: *Function, body: []const Inst.Index, p: usize) bool {
     const i = @backingInt(body[p]);
     const tag = dg.air.instructions.items(.tag)[i];
     if (!sinkable(tag) or dg.fuse[i] != .none or !dg.live.used[i] or dg.reads[i] != 1) return false;
+    // CP4: `setup` stores a value the bodies read after its `const`.
+    if (f.phase == .setup and dg.su_idx[i] != setup.none) return false;
     const ty = dg.air.typeOfIndex(dg.ip, body[p]);
     if (strings.isStrType(ty) or f.arrayOf(ty) != null) return false;
     const user = dg.reader[i];
@@ -279,7 +282,7 @@ fn reaches(f: *const Function, body: []const Inst.Index, from: usize, user: u32,
             .call, .store, .anew, .alloc, .loop, .path_prev, .path_acc => return false,
             else => {}, // else: a value
         }
-        if (!f.dg.live.used[j]) continue;
+        if (!f.dg.live.used[j] and !f.dg.live.kept[j]) continue;
         if (strict and !quiet(tag)) return false;
     }
     return false;
@@ -670,12 +673,15 @@ fn genInst(f: *Function, inst: Inst.Index) Error!void {
     switch (f.dg.fuse[i]) {
         .none => {},
         .skip => return,
-        _ => |x| return f.genFused(inst, f.dg.fused[@backingInt(x)]),
+        // `setup` reads no array (`setup.plan`).
+        _ => |x| return if (f.phase == .setup) {} else f.genFused(inst, f.dg.fused[@backingInt(x)]),
     }
     // CP3a: a statement nothing written reads, a slot nothing reads.
     switch (tag) {
         .alloc => if (!live.slot_read[i]) return,
-        .assign, .block, .loop, .cond_br, .br, .repeat => if (!live.kept[i]) return,
+        .assign, .block, .loop, .cond_br, .br, .repeat, .ret, .path_prev, .path_acc => if (!live.kept[i]) return,
+        // `setup` runs no call for its effect (a task, a draw, an operator).
+        .call => if (f.phase == .setup and !live.used[i]) return,
         else => {}, // else: a value (`used`), or a statement every phase writes
     }
     switch (tag) {
@@ -809,17 +815,44 @@ fn genBlock(f: *Function, inst: Inst.Index) Error!void {
     // name in it is unique to its instruction), unless they may end in a
     // jump: Zig refuses a statement after one in the same body, and the
     // braces keep what follows reachable.
-    if (data.ty_pl.ty == .none and !f.dg.need_label[i] and f.fallsThrough(air.body(x.end, x.data.body_len), 0))
+    // `setup` drops a jump out of control it cannot spell (`setup_ctl`).
+    const label = f.dg.need_label[i] and (f.phase != .setup or f.breaksTo(air.body(x.end, x.data.body_len), inst, 0));
+    if (data.ty_pl.ty == .none and !label and f.fallsThrough(air.body(x.end, x.data.body_len), 0))
         return f.genBody(air.body(x.end, x.data.body_len));
     try f.line();
     if (data.ty_pl.ty != .none and f.dg.live.used[i]) {
         try f.print("const v{d}: {f} = ", .{ i, f.typeText(inst) });
     } else if (data.ty_pl.ty != .none) try f.print("_ = ", .{});
-    if (f.dg.need_label[i]) try f.print("b{d}: ", .{i});
+    if (label) try f.print("b{d}: ", .{i});
     try f.print("{{", .{});
     try f.nested(air.body(x.end, x.data.body_len));
     try f.line();
     try f.print("}}{s}", .{if (data.ty_pl.ty != .none) ";" else ""});
+}
+
+/// Whether `body` (nested bodies too) writes a `break` to `block`: a kept
+/// `br` naming it that is not omitted. Bounded by `Air.nesting_max`.
+fn breaksTo(f: *const Function, body: []const Inst.Index, block: Inst.Index, depth: u32) bool {
+    assert(depth <= Air.nesting_max + 1);
+    const air = f.dg.air;
+    for (body) |inst| {
+        const i = @backingInt(inst);
+        if (!f.dg.live.kept[i]) continue;
+        const data = air.instructions.items(.data)[i];
+        switch (air.instructions.items(.tag)[i]) {
+            .br => if (data.br.block_inst == block and !f.dg.omit_br[i]) return true,
+            .block, .loop => {
+                const x = air.extraData(Air.Block, data.ty_pl.payload);
+                if (f.breaksTo(air.body(x.end, x.data.body_len), block, depth + 1)) return true;
+            },
+            .cond_br => {
+                const x = air.extraData(Air.CondBr, data.pl_op.payload);
+                if (f.breaksTo(air.body(x.end, x.data.then_body_len + x.data.else_body_len), block, depth + 1)) return true;
+            },
+            else => {}, // else: no jump
+        }
+    }
+    return false;
 }
 
 /// A conditional accumulation `if (c) acc = acc + x;` (K5): the block's
@@ -988,13 +1021,18 @@ fn genCondAcc(f: *Function, block: Inst.Index, acc: CondAcc) Error!void {
 
 /// `const v<i> = <value>;` when something reads instruction `inst`.
 fn genValueStmt(f: *Function, inst: Inst.Index, tag: Inst.Tag, data: Inst.Data) Error!void {
-    if (!f.dg.live.used[@backingInt(inst)]) return;
+    const used = f.dg.live.used[@backingInt(inst)];
+    // A value kept for its check (`Liveness.mayStop`) nothing written reads.
+    const checked = !used and f.dg.live.kept[@backingInt(inst)];
+    if (!used and !checked) return;
     // DV3: written where its one reader reads it.
     if (f.sinking and f.dg.sunk[@backingInt(inst)]) return;
     try f.line();
     try f.print("const v{d} = ", .{@backingInt(inst)});
     try f.genValue(inst, tag, data);
     try f.print(";", .{});
+    if (checked) try f.print(" _ = v{d};", .{@backingInt(inst)});
+    if (f.phase == .setup) try setup.store(f, inst);
 }
 
 /// Whether `body` writes nothing: one `br` that falls through, or (in a
@@ -1063,7 +1101,7 @@ fn genArraySlot(f: *Function, i: u32) Error!void {
     try f.line();
     if (f.dg.held_sites[i]) |sites| {
         // #82: no frame copy; each store site's (written, index, value).
-        f.uses.inst = true;
+        // `patchRead` reads `inst`, where an element is read.
         for (0..sites.len) |j| {
             try f.print("var s{0d}_w{1d} = false; var s{0d}_k{1d}: i64 = 0; var s{0d}_v{1d}: {2f} = ", .{ i, j, elem });
             if (is_int) try f.print("0;", .{}) else try f.print("F.zTo(S, 0x{f}, S.con(0.0));", .{live.mask(i)});
@@ -1308,6 +1346,8 @@ fn constOf(f: *Function, ref: Ref, neg: bool) Error!void {
 fn genValue(f: *Function, inst: Inst.Index, tag: Inst.Tag, data: Inst.Data) Error!void {
     const i = @backingInt(inst);
     const m = f.dg.live.mask(i);
+    // CP4: a body's hoisted value (never `genTree`'s: `derive` runs before `setup`).
+    if (f.dg.live.leaf) |lf| if (f.sinking and lf[i]) return setup.leaf(f, inst);
     switch (tag) {
         .arg => {
             f.uses.model = true;

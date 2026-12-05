@@ -3,3 +3,27 @@ t = 0 s: I = -0 A, V(mid) = 0 V
 t = 0.0001 s: I = 0.0005 A, V(mid) = 0.5 V
 t = 0.0002 s: I = 0.00075 A, V(mid) = 0.25 V
 t = 0.0003 s: I = 0.000875 A, V(mid) = 0.125 V
+warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(in,mid) — compiles with @setFloatMode(.strict)
+  --> inductor.va:21:5
+   |
+21 |     I(in, mid) <+ V(in, mid) / r;
+   |     ^
+   |     - an expression of parameter `r` is not provably finite
+   |
+   = note: LRM 4.3
+   = help: constrain the operands with a range or a guard the prover can see
+   = note: `.strict` is correct and spec-legal — this warning is about speed, not correctness
+   = help: run `vera --explain W0650` for a detailed explanation
+
+warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 1 — V(n,mid) — compiles with @setFloatMode(.strict)
+  --> inductor.va:22:5
+   |
+22 |     V(mid, n) <+ l * ddt(I(mid, n));
+   |     ^
+   |     - an expression of parameter `l` is not provably finite
+   |
+   = note: LRM 4.3
+   = help: constrain the operands with a range or a guard the prover can see
+   = note: `.strict` is correct and spec-legal — this warning is about speed, not correctness
+
+warning: 2 warning(s) emitted

@@ -14,6 +14,6 @@ warning[W0650]: unit is not provably finite, so it compiles in strict float mode
 warning: 1 warning(s) emitted
 $ grep -A2 "pub const noise_gens" thermal.zig
 pub const noise_gens = [_]contract.NoiseGen(Self){
-    .{ .row = @intFromEnum(U.p), .col = @intFromEnum(U.n), .kind = .thermal, .source = 0, .name = "thermal" },
+    .{ .row = 0, .col = 1, .kind = .thermal, .source = 0, .table = null, .name = "thermal" },
 };
 $ rm thermal.zig

@@ -84,11 +84,9 @@ neither true nor false: it is `x`.
 it, through Zig, into a native executable and prints its path; the
 executable prints what `--run` would. Two flags shape that build:
 
-- `--state=auto|2|4` picks the logic. `auto` (the default) simulates
-  four-state until no `x` or `z` is live, then switches to the faster
-  two-state code. `--state=2` (or `--two-state`) makes every `x` and `z` a
-  `0` from the start. That is **not** IEEE 1364 four-state logic, and the
-  same design can print different results:
+- `--state=auto|4` names the logic, and both mean the same: IEEE 1364
+  §4.1 four-state throughout. There is no two-state mode; `--state=2` and
+  `--two-state` are refused:
 
 ```console
 {{#include ../examples/digital/xstate2.out}}

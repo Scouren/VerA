@@ -450,9 +450,10 @@ fn linkArgv(arena: Allocator, f: File, objects: []const []const u8) Allocator.Er
 /// nothing, and it leaves LLVM's critical path: psp103's three setup
 /// chunks, 1.35 s each under LLVM, take 0.7 s), in an LLVM build for the
 /// native x86_64 Linux target, the one place this compiler's self-hosted
-/// ELF objects link beside its LLVM ones. Never the `.setup` part: it
-/// holds `osdi_dyn`'s `.init_array` export, and the self-hosted backend
-/// has no `ExportOptions.section` (P8c, test-link-jobs).
+/// ELF objects link beside its LLVM ones. Never the `.setup` part (P8c):
+/// it held `osdi_dyn`'s `.init_array` entry as an `ExportOptions.section`,
+/// which the self-hosted backend lacks; that entry is a `linksection` now,
+/// so the part could build self-hosted (not measured).
 fn coldSelfHosted(f: File, p: Piece) bool {
     if (f.kind != .osdi or backendOf(f).forHost() != .llvm or f.target != null) return false;
     if (builtin.target.cpu.arch != .x86_64 or builtin.target.os.tag != .linux) return false; // os: the self-hosted backend's ELF objects link beside LLVM's here

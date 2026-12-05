@@ -224,7 +224,9 @@ pub fn target(s: *Sema, b: *Block, name: []const u8, args: []const Inst.Ref, src
     const lo: Node.Index = if (args.len == 1) .ground else (try nodeOf(s, b, name, args[1], src)) orelse return null;
     const a = accessOn(s, name, global, hi, lo);
     if (!try accessMatches(s, b, name, a, hi, try declaredDiscipline(s, b, args[0]), src)) return null;
-    if (args.len == 2 and hi == lo and hi != .ground) {
+    // §4.4 one signal named twice in the source; two terminals an instance
+    // ties to one net are a branch of zero length, as in `r u(p, p)`.
+    if (args.len == 2 and hi == lo and hi != .ground and sameDecl(b.unit.vir, args[0], args[1])) {
         const msg = "`{s}({s}, {s})` names one signal twice";
         const margs = .{ name, nodeName(s, hi), nodeName(s, lo) };
         if (a == .flow)
@@ -234,6 +236,16 @@ pub fn target(s: *Sema, b: *Block, name: []const u8, args: []const Inst.Ref, src
         return null;
     }
     return canonical(a, hi, lo, .unnamed);
+}
+
+/// Whether `x` and `y` both name one declaration, with no index.
+fn sameDecl(vir: *const Vir, x: Inst.Ref, y: Inst.Ref) bool {
+    const i = x.toIndex() orelse return false;
+    const j = y.toIndex() orelse return false;
+    const tags = vir.instructions.items(.tag);
+    if (tags[@backingInt(i)] != .decl_ref or tags[@backingInt(j)] != .decl_ref) return false;
+    const data = vir.instructions.items(.data);
+    return decl.canonical(vir, data[@backingInt(i)].decl_tok.decl) == decl.canonical(vir, data[@backingInt(j)].decl_tok.decl);
 }
 
 /// The instance and terminals of `r` when it is `<inst path>.branch(x, y)`;

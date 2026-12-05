@@ -82,7 +82,17 @@ test "rtlil-equiv: vera-next's RTLIL of tests/rtlil is Yosys-equivalent to vera'
             std.debug.print("tests/rtlil/{s}.v: not equivalent:\n{s}\n", .{ stem, why });
             failed += 1;
         }
+        // The recorded text (tests/rtlil/<stem>.expected.il, written once by the old driver).
+        const rec = try Io.Dir.cwd().readFileAlloc(io, try std.fmt.allocPrint(a, "{s}/tests/rtlil/{s}.expected.il", .{ repo_env.repoRoot(), stem }), a, .limited(1 << 24));
+        if (try yosys.equivalent(a, io, options.yosys, work, rec, new)) |why| {
+            std.debug.print("tests/rtlil/{s}.expected.il: new text not equivalent:\n{s}\n", .{ stem, why });
+            failed += 1;
+        }
         if (std.mem.eql(u8, stem, "counter")) {
+            // A flipped cell type in the recorded file is caught.
+            const flipped = try std.mem.replaceOwned(u8, a, rec, "cell $reduce_and $vera$c2", "cell $reduce_or $vera$c2");
+            try std.testing.expect(!std.mem.eql(u8, flipped, rec));
+            try std.testing.expect(try yosys.equivalent(a, io, options.yosys, work, flipped, new) != null);
             // The canary: `tc = &q` as `|q` is another circuit.
             const fault = try std.mem.replaceOwned(u8, a, old, "cell $reduce_and $vera$c2", "cell $reduce_or $vera$c2");
             try std.testing.expect(!std.mem.eql(u8, fault, old));

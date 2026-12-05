@@ -58,6 +58,9 @@ pub fn refusal(arena: Allocator, s: *const Sites) Allocator.Error!?Refusal {
     const name = names[i];
     const detail = if (kinds[i] == .duplicate)
         "duplicate digital variable"
+    else if (kinds[i] == .replicate_width or kinds[i] == .concat_width)
+        // The old emitter's detail: its limit (`rtlil_fold.max_width`).
+        "1048576 bits"
     else if (kinds[i] == .var_array)
         try std.fmt.allocPrint(arena, "`{s}` has unpacked dimensions", .{name})
     else if (name.len != 0) try std.fmt.allocPrint(arena, "`{s}`", .{name}) else "";
@@ -153,5 +156,9 @@ fn codeOf(k: sites.Kind) Code {
         .duplicate => .E1100,
         .ordered_params => .E1272,
         .override_value => .E1273,
+        .param_real => .E1232,
+        .select_ascending => .E1242,
+        .replicate_width => .E1235,
+        .concat_width => .E1278,
     };
 }

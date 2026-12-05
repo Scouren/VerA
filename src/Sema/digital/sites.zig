@@ -101,6 +101,10 @@ pub const Kind = enum(u8) {
     ordered_params,
     override_value,
     instance_array,
+    param_real,
+    select_ascending,
+    replicate_width,
+    concat_width,
 };
 
 /// One refusal: its module (`Sites.modules` row; `none` for a file's UDP),

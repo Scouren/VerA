@@ -74,7 +74,12 @@ pub fn expr(w: *Walk, r: Inst.Ref, depth: u32) Allocator.Error!void {
     if (depth > max_depth) return;
     switch (w.tag(i)) {
         .int, .big_int => {},
-        .decl_ref, .str_ref => if (!w.known(i)) try w.row(w.phase, .unknown_name, w.at(i), w.refName(i)),
+        .decl_ref, .str_ref => {
+            if (!w.known(i)) return w.row(w.phase, .unknown_name, w.at(i), w.refName(i));
+            // The old fold has no value for a real parameter (E1232).
+            // (In the parameters' own phase a later one is not folded yet: E1223's.)
+            if (w.phase != .param and w.params.contains(decl.canonical(w.vir, w.data(i).decl_tok.decl)) and !w.constant(r, false, 0)) try w.row(w.phase, .param_real, w.at(i), "");
+        },
         .real => try w.row(w.phase, .real_literal, w.at(i), ""),
         .str => try w.row(w.phase, .string_literal, w.at(i), ""),
         .field => try w.row(w.phase, .hierarchical, w.at(i), ""),
@@ -102,10 +107,15 @@ pub fn expr(w: *Walk, r: Inst.Ref, depth: u32) Allocator.Error!void {
             try w.expr(t.b, depth + 1);
             try w.expr(t.c, depth + 1);
         },
-        .concat => for (w.vir.list(Inst.Ref, w.payload(Inst.Refs, i))) |p| try w.expr(p, depth + 1),
+        .concat => {
+            // The old `shape`: a concatenation past `max_width` bits (E1278).
+            if ((width(w, r, 0) orelse 0) > max_width) return w.row(w.phase, .concat_width, w.at(i), "");
+            for (w.vir.list(Inst.Ref, w.payload(Inst.Refs, i))) |p| try w.expr(p, depth + 1);
+        },
         .replicate => {
             const b = w.payload(Inst.Bin, i);
             if (!w.constant(b.lhs, false, 0)) return w.row(w.phase, .replicate_count, w.at(i), "");
+            if ((width(w, r, 0) orelse 0) > max_width) return w.row(w.phase, .replicate_width, w.at(i), "");
             try w.expr(b.rhs, depth + 1);
         },
         .elem, .slice, .slice_up, .slice_down => try w.select(i, depth),
@@ -130,7 +140,78 @@ pub fn select(w: *Walk, i: Inst.Index, depth: u32) Allocator.Error!void {
     if (!w.known(b)) return w.row(w.phase, .unknown_name, w.at(i), w.refName(b));
     if (w.params.contains(decl.canonical(w.vir, w.data(b).decl_tok.decl))) return w.row(w.phase, .select_of_param, w.at(i), "");
     if ((t == .slice_up or t == .slice_down) and !w.constant(x, false, 0)) return w.row(w.phase, .select_base, w.at(i), "");
-    if (t == .elem and !w.constant(x, false, 0)) try w.expr(x, depth + 1);
+    if (t == .elem and !w.constant(x, false, 0)) {
+        // The old `select` shifts a run-time bit out of a descending range
+        // only (E1242).
+        if (declRange(w, decl.canonical(w.vir, w.data(b).decl_tok.decl))) |rg| if (rg[0] < rg[1]) return w.row(w.phase, .select_ascending, w.mainAt(i), "");
+        try w.expr(x, depth + 1);
+    }
+}
+
+/// The old emitter's widest value (`rtlil_fold.max_width`).
+const max_width: u64 = 1 << 20;
+
+/// The old `shape`'s width of `r` (IEEE 1364-2005 Table 5-22), or null
+/// where this walk cannot tell (a parameter, a call); a width the old
+/// emitter refuses is past `max_width`.
+fn width(w: *const Walk, r: Inst.Ref, depth: u32) ?u64 {
+    const i = r.toIndex() orelse return null;
+    if (depth > max_depth) return null;
+    return switch (w.tag(i)) {
+        .int => 32,
+        .big_int => blk: {
+            const s = w.payload(Inst.BigInt, i).size;
+            break :blk if (s == 0) 32 else s;
+        },
+        .decl_ref => blk: {
+            const c = decl.canonical(w.vir, w.data(i).decl_tok.decl);
+            if (w.params.contains(c)) break :blk null;
+            if (w.tag(c) == .variable and w.payload(Inst.Variable, c).flags.storage == .integer) break :blk 32;
+            const rg = declRange(w, c) orelse break :blk 1;
+            break :blk @abs(rg[0] - rg[1]) + 1;
+        },
+        .pos, .neg, .bit_not => width(w, w.data(i).un_node.operand, depth + 1),
+        .not, .red_and, .red_nand, .red_or, .red_nor, .red_xor, .red_xnor => 1,
+        .add, .sub, .mul, .div, .mod, .bit_and, .bit_or, .bit_xor, .bit_xnor => blk: {
+            const b = w.payload(Inst.Bin, i);
+            break :blk @max(width(w, b.lhs, depth + 1) orelse break :blk null, width(w, b.rhs, depth + 1) orelse break :blk null);
+        },
+        .pow, .shl, .shr, .ashl, .ashr => width(w, w.payload(Inst.Bin, i).lhs, depth + 1),
+        .lt, .gt, .lte, .gte, .eq, .neq, .case_eq, .case_neq, .bool_and, .bool_or => 1,
+        .ternary => blk: {
+            const t = w.payload(Inst.Triple, i);
+            break :blk @max(width(w, t.b, depth + 1) orelse break :blk null, width(w, t.c, depth + 1) orelse break :blk null);
+        },
+        .concat => blk: {
+            var sum: u64 = 0;
+            for (w.vir.list(Inst.Ref, w.payload(Inst.Refs, i))) |p| sum +|= width(w, p, depth + 1) orelse break :blk null;
+            break :blk sum;
+        },
+        .replicate => blk: {
+            const b = w.payload(Inst.Bin, i);
+            const n = literal(w, b.lhs) orelse break :blk null;
+            if (n <= 0) break :blk null;
+            break :blk std.math.mul(u64, @intCast(n), width(w, b.rhs, depth + 1) orelse break :blk null) catch std.math.maxInt(u64);
+        },
+        .elem => 1,
+        else => null, // else: a select or a shape the old walk refuses anyway
+    };
+}
+
+/// The `[msb, lsb]` declaration `c` (a net, variable or port) gives, when
+/// both fold; null for none (a scalar).
+fn declRange(w: *const Walk, c: Inst.Index) ?[2]i64 {
+    const range: Vir.Body = switch (w.tag(c)) {
+        .net => w.payload(Inst.Net, c).range,
+        .variable => w.payload(Inst.Variable, c).range,
+        .io => w.payload(Inst.Io, c).range,
+        else => return null, // else: no range of its own
+    };
+    for (w.vir.body(range)) |r| if (w.tag(r) == .range) {
+        const b = w.payload(Inst.Bin, r);
+        return .{ literal(w, b.lhs) orelse return null, literal(w, b.rhs) orelse return null };
+    };
+    return null;
 }
 
 /// The name at the bottom of a select chain, or null (a concatenation).

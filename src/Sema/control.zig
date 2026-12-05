@@ -404,6 +404,13 @@ fn badFinishNumber(s: *Sema, b: *Block, args: []const Inst.Ref) Allocator.Error!
 fn block(s: *Sema, b: *Block, x: Inst.Block, src: Inst.Ref) Allocator.Error!void {
     const start = b.insts.items.len;
     if (!try blockBody(s, b, x, src)) return;
+    return timepointRegion(s, b, x, src, start);
+}
+
+/// `block`'s VerA `vera_timepoint` region over `b.insts[start..]`. Not
+/// inlined: its locals stay out of the frame every nested block recurses
+/// through (FRAMES, research/plan/f5.md).
+noinline fn timepointRegion(s: *Sema, b: *Block, x: Inst.Block, src: Inst.Ref, start: usize) Allocator.Error!void {
     // VerA's `vera_timepoint` (§2.9) statement: its instructions in a `block`
     // of their own, the region E0531 judges (`air_passes.run`).
     const region = try s.air.addInst(s.gpa, .{ .tag = .block, .data = undefined });
@@ -459,6 +466,18 @@ fn blockBody(s: *Sema, b: *Block, x: Inst.Block, src: Inst.Ref) Allocator.Error!
         try s.fail(.E0512, b.unit.file, .none, "a `fork` block in an analog body", .{});
         return false;
     }
+    // The common block, `begin ... end` with no name and no attribute: its
+    // statements, through a frame of a few words (FRAMES: the attributes'
+    // and the label's locals cost 2.3 KB a nesting level).
+    if (x.name == .empty and x.attrs.len == 0) {
+        try body(s, b, x.body);
+        return false;
+    }
+    return blockBodyFull(s, b, x, src);
+}
+
+/// `blockBody` for a block with a name or attributes.
+noinline fn blockBodyFull(s: *Sema, b: *Block, x: Inst.Block, src: Inst.Ref) Allocator.Error!bool {
     // VerA's `vera_nodiff` (§2.9): every assignment inside, unless a nearer
     // spec says otherwise; a value that does not fold is E0525.
     const outer_nodiff = b.nodiff;

@@ -135,6 +135,9 @@ const fast_rel: f64 = 1e-13;
 
 /// `compareIsolated`'s end-of-run record.
 const done: u32 = std.math.maxInt(u32);
+/// A point's golden digest follows (eight words): the new strict device's
+/// values there (`pointDigest`).
+const digest_mark: u32 = done - 1;
 
 /// The std_kernels transcendentals whose value is Gompute's where the old
 /// text ran gm's (diff-kernels: log10 1 ulp apart; the inverse hyperbolics
@@ -185,6 +188,9 @@ const Tally = struct {
     fresh_batches: u32 = 0,
     fresh_old_ns: u64 = 0,
     fresh_new_ns: u64 = 0,
+    /// P5b: per built fixture, its new strict device's golden digest
+    /// (`compareIsolated`), when a golden option is given.
+    golden: std.StringArrayHashMapUnmanaged([32]u8) = .empty,
 };
 
 /// One side's library build, for `Tally.slow`'s slowest five: the biggest
@@ -507,6 +513,8 @@ fn runAll() !void {
         tally.old_bytes,    tally.new_bytes, try median(arena, ready.items, .old), try median(arena, ready.items, .new), tally.old_ns / std.time.ns_per_ms, tally.new_ns / std.time.ns_per_ms, tally.optimized, tally.roots,  tally.inside,      tally.fast_ulps, tally.outside,        tally.stops,   tally.cache_hits,
         tally.cache_misses,
     });
+    if (options.codegen_golden_record.len != 0 or options.codegen_golden_against.len != 0)
+        tally.failed += try golden(arena, io, &tally.golden);
     if (options.codegen_gate) {
         var gate_out: Io.Writer.Allocating = .init(arena);
         const sizes = try arena.alloc(Gate.Size, ready.items.len);
@@ -515,6 +523,91 @@ fn runAll() !void {
         std.debug.print("{s}", .{gate_out.written()});
     }
     if (tally.failed != 0) return error.DiffCodegenFailed;
+}
+
+/// P5b: records the fixtures' golden digests (`-Dcodegen-golden-record`)
+/// or holds them to a recorded file (`-Dcodegen-golden-against`), each
+/// difference named; returns how many. A file recorded on another Zig or
+/// CPU fails as such, never compares (its last bits may differ by right).
+fn golden(arena: Allocator, io: Io, got: *std.StringArrayHashMapUnmanaged([32]u8)) !u32 {
+    const builtin = @import("builtin");
+    // The toolchain and machine the digests hold for; the commit follows,
+    // for the reader, and is not compared.
+    const machine = try std.fmt.allocPrint(arena, "# zig {s} {t} {s} vera {s} points={d}", .{ builtin.zig_version_string, builtin.cpu.arch, builtin.cpu.model.name, @import("contract").vera_version, points });
+    got.sort(struct {
+        keys: []const []const u8,
+        pub fn lessThan(c: @This(), a: usize, b: usize) bool {
+            return std.mem.lessThan(u8, c.keys[a], c.keys[b]);
+        }
+    }{ .keys = got.keys() });
+    const repo = repo_env.repoRoot();
+    if (options.codegen_golden_record.len != 0) {
+        const head = std.process.run(arena, io, .{ .argv = &.{ "git", "-C", repo, "rev-parse", "HEAD" } }) catch null;
+        var text: Io.Writer.Allocating = .init(arena);
+        try text.writer.print("{s} commit {s}\n", .{ machine, if (head) |h| std.mem.trimEnd(u8, h.stdout, "\n") else "unknown" });
+        for (got.keys(), got.values()) |rel, d| try text.writer.print("{s}\t{s}\n", .{ rel, &std.fmt.bytesToHex(d, .lower) });
+        try Io.Dir.cwd().writeFile(io, .{ .sub_path = try std.fs.path.resolve(arena, &.{ repo, options.codegen_golden_record }), .data = text.written() });
+        return 0;
+    }
+    const file = try Io.Dir.cwd().readFileAlloc(io, try std.fs.path.resolve(arena, &.{ repo, options.codegen_golden_against }), arena, .limited(1 << 26));
+    var lines = std.mem.splitScalar(u8, file, '\n');
+    const header = lines.next() orelse "";
+    if (!std.mem.startsWith(u8, header, machine)) {
+        std.debug.print("GOLDEN {s}: recorded on `{s}`, this build is `{s}`; re-record here\n", .{ options.codegen_golden_against, header, machine });
+        return 1;
+    }
+    var n: u32 = 0;
+    var seen: std.StringHashMapUnmanaged(void) = .empty;
+    while (lines.next()) |line| {
+        if (line.len == 0) continue;
+        const tab = std.mem.findScalar(u8, line, '\t') orelse return error.GoldenLineHasNoTab;
+        const rel = line[0..tab];
+        try seen.put(arena, rel, {});
+        const d = got.get(rel) orelse {
+            // Under a filter a recorded fixture may not be built.
+            if (options.codegen_filter.len == 0) {
+                n += 1;
+                std.debug.print("GOLDEN {s}: recorded, not built here\n", .{rel});
+            }
+            continue;
+        };
+        const hex = std.fmt.bytesToHex(d, .lower);
+        if (!std.mem.eql(u8, &hex, line[tab + 1 ..])) {
+            n += 1;
+            std.debug.print("GOLDEN {s}: its new device's values moved (digest {s}, recorded {s})\n", .{ rel, &hex, line[tab + 1 ..] });
+        }
+    }
+    for (got.keys()) |rel| if (!seen.contains(rel)) {
+        n += 1;
+        std.debug.print("GOLDEN {s}: built here, not recorded\n", .{rel});
+    };
+    return n;
+}
+
+/// One point's golden digest (P5b): every value `compare` reads of the new
+/// strict device (its rows, Jacobian, charges and theirs, breakpoint and
+/// step bound, the small-signal tables, `limit`'s results), each NaN as one
+/// quiet NaN (the comparison's "NaN as NaN"), then its display records'
+/// bits as recorded.
+fn pointDigest(out: []const f64, says: []const f64) [32]u8 {
+    var h: std.crypto.hash.sha2.Sha256 = .init(.{});
+    for (out) |v| {
+        const x: f64 = if (std.math.isNan(v)) std.math.nan(f64) else v;
+        h.update(std.mem.asBytes(&x));
+    }
+    h.update(std.mem.sliceAsBytes(says));
+    var d: [32]u8 = undefined;
+    h.final(&d);
+    return d;
+}
+
+test pointDigest {
+    const a = [_]f64{ 1.5, std.math.nan(f64), -0.0 };
+    const b = [_]f64{ 1.5, -std.math.nan(f64), -0.0 };
+    const c = [_]f64{ 1.5, std.math.nan(f64), 0.0 };
+    try std.testing.expectEqual(pointDigest(&a, &.{}), pointDigest(&b, &.{}));
+    try std.testing.expect(!std.mem.eql(u8, &pointDigest(&a, &.{}), &pointDigest(&c, &.{})));
+    try std.testing.expect(!std.mem.eql(u8, &pointDigest(&a, &.{}), &pointDigest(&a, &.{1.0})));
 }
 
 /// G0's F7 and F8 (`-Dcodegen-gate`, research/plan/switch.md P5b): the
@@ -799,7 +892,10 @@ fn runBatch(gpa: Allocator, arena: Allocator, io: Io, qs: *[2]link.Queue, work: 
                 try Io.Dir.cwd().createDirPath(io, c.*);
             }
             var seen: u32 = 0;
-            const why = try compareIsolated(arena, rn, old_fn, new_fn, ver_fn, &cwds, tally, &seen) orelse
+            var digest: [32]u8 = @splat(0);
+            const isolated = try compareIsolated(arena, rn, old_fn, new_fn, ver_fn, &cwds, tally, &seen, &digest);
+            if (options.codegen_golden_record.len != 0 or options.codegen_golden_against.len != 0) try tally.golden.put(arena, r.rel, digest);
+            const why = isolated orelse
                 try filesDiffer(arena, io, &cwds, ver_fn != null) orelse
                 if (rn.ruled) |ru| try rulings.settle(arena, r.rel, ru.cited, try ru.got(arena, seen)) else null;
             const FactsFn = *const fn (*[32]u64) callconv(.c) void;
@@ -1114,13 +1210,16 @@ test "Drop: a dropped unknown that couples fails by name; one that is zero and a
 /// side that stops alone is the fixture's disagreement. Bounded: each
 /// resume starts past a new point of `stops`. `seen` gets the bits of the
 /// `Ruled.values` rows that occurred.
-fn compareIsolated(arena: Allocator, r: Ready, old_fn: RunFn, new_fn: RunFn, ver_fn: ?RunFn, cwds: *const Cwds, tally: *Tally, seen: *u32) !?[]const u8 {
+fn compareIsolated(arena: Allocator, r: Ready, old_fn: RunFn, new_fn: RunFn, ver_fn: ?RunFn, cwds: *const Cwds, tally: *Tally, seen: *u32, digest: *[32]u8) !?[]const u8 {
     const sides_n: u2 = if (ver_fn != null) 3 else 2;
     const side_names = [3][]const u8{ "old", "new", "versioned" };
     var stops: std.ArrayList(u32) = .empty;
+    // P5b: each compared point's digest, in point order (every point is
+    // compared by one child: a resumed child starts past the stop).
+    var digests: std.ArrayList([32]u8) = .empty;
     for (0..points + 1) |_| {
         const start: u32 = if (stops.items.len == 0) 0 else stops.items[stops.items.len - 1] + 1;
-        const first = try child(arena, r, old_fn, new_fn, ver_fn, cwds, stops.items, start, null);
+        const first = try child(arena, r, old_fn, new_fn, ver_fn, cwds, stops.items, start, null, &digests);
         const stop = switch (first) {
             .done => |d| {
                 tally.points += d.counts[0];
@@ -1133,6 +1232,12 @@ fn compareIsolated(arena: Allocator, r: Ready, old_fn: RunFn, new_fn: RunFn, ver
                 // ponytail: the last child's alone; a row seen only before a
                 // stop reads as not seen, which fails.
                 seen.* = d.counts[6];
+                // The fixture's golden digest: its points' digests, then
+                // the points where every side stopped.
+                var h: std.crypto.hash.sha2.Sha256 = .init(.{});
+                for (digests.items) |pd| h.update(&pd);
+                for (stops.items) |s| h.update(std.mem.asBytes(&s));
+                h.final(digest);
                 return d.why;
             },
             .stopped => |st| st,
@@ -1141,7 +1246,7 @@ fn compareIsolated(arena: Allocator, r: Ready, old_fn: RunFn, new_fn: RunFn, ver
         const side: u2 = @intCast(stop.rec & 3);
         for (0..sides_n) |o| {
             if (o == side) continue;
-            const other = try child(arena, r, old_fn, new_fn, ver_fn, cwds, stops.items, start, .{ .point = p, .side = @intCast(o) });
+            const other = try child(arena, r, old_fn, new_fn, ver_fn, cwds, stops.items, start, .{ .point = p, .side = @intCast(o) }, null);
             switch (other) {
                 .done => return try arena.print("the {s} device stopped the process at point {d} (wait status 0x{x}), the {s} device did not", .{ side_names[side], p, stop.status, side_names[o] }),
                 .stopped => |os| if (os.rec != (stop.rec & ~@as(u32, 3)) | @as(u32, @intCast(o)) or os.status != stop.status)
@@ -1156,7 +1261,7 @@ fn compareIsolated(arena: Allocator, r: Ready, old_fn: RunFn, new_fn: RunFn, ver
 /// Runs `compare` in a forked child. The child writes a `u32` record
 /// before each call (point << 2 | side), then `done`, its counts and the
 /// why; a child that dies leaves its last record.
-fn child(arena: Allocator, r: Ready, old_fn: RunFn, new_fn: RunFn, ver_fn: ?RunFn, cwds: ?*const Cwds, stops: []const u32, start: u32, probe: ?Probe) !ChildRun {
+fn child(arena: Allocator, r: Ready, old_fn: RunFn, new_fn: RunFn, ver_fn: ?RunFn, cwds: ?*const Cwds, stops: []const u32, start: u32, probe: ?Probe, digests: ?*std.ArrayList([32]u8)) !ChildRun {
     const linux = std.os.linux;
     var fds: [2]i32 = undefined;
     if (linux.errno(linux.pipe2(&fds, .{})) != .SUCCESS) return error.PipeFailed;
@@ -1192,8 +1297,15 @@ fn child(arena: Allocator, r: Ready, old_fn: RunFn, new_fn: RunFn, ver_fn: ?RunF
     _ = linux.waitpid(pid, &status, 0);
     const words = got.items.len / 4;
     var last: u32 = 0;
-    for (0..words) |w| {
+    var w: usize = 0;
+    // One pass; a digest record skips its eight words.
+    while (w < words) : (w += 1) {
         const rec = std.mem.readInt(u32, got.items[4 * w ..][0..4], .little);
+        if (rec == digest_mark and w + 8 < words) {
+            if (digests) |ds| try ds.append(arena, got.items[4 * (w + 1) ..][0..32].*);
+            w += 8;
+            continue;
+        }
         if (rec == done and w + counts_len < words) {
             var counts: Counts = undefined;
             for (&counts, 0..) |*c, i| c.* = std.mem.readInt(u32, got.items[4 * (w + 1 + i) ..][0..4], .little);
@@ -1432,6 +1544,15 @@ fn compare(arena: Allocator, r: Ready, old_fn: RunFn, new_fn: RunFn, ver_fn: ?Ru
                 break :sides;
             }
         };
+        // P5b: the point's golden digest, from a primary child only (a
+        // probe replays a point another child already hashed).
+        if (probe == null) {
+            const d = pointDigest(outs[1], says[1][0..say_lens[1]]);
+            var rec: [9]u32 = undefined;
+            rec[0] = digest_mark;
+            for (rec[1..], 0..) |*word, k| word.* = std.mem.readInt(u32, d[4 * k ..][0..4], .little);
+            _ = std.os.linux.write(fd, @ptrCast(&rec), @sizeOf(@TypeOf(rec)));
+        }
         counts[0] += 1;
     }
     // A device versioned on a box no point reached proved nothing.

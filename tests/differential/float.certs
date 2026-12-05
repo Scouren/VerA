@@ -25,6 +25,7 @@ verilog-a/ch04_expressions/modulo_integer_dynamic.va 0 label
 verilog-a/ch04_expressions/modulo_integer_dynamic_nonzero.va 0 label
 verilog-a/ch04_expressions/modulo_integer_dynamic_zero.va 0 label
 verilog-a/ch04_expressions/noise_coefficient_through_a_conditional.va 0 label
+verilog-a/ch04_expressions/noise_coefficient_through_a_conditional.va 2 label
 verilog-a/ch04_expressions/reject_4_5_11_1_laplace_zp_parameter_roots.va 0 label
 verilog-a/ch04_expressions/standard_math_system.va 0 old
 verilog-a/ch04_expressions/tan.va 0 label
@@ -32,7 +33,11 @@ verilog-a/ch05_analog_behavior/above_enable_integer.va 0 old
 verilog-a/ch05_analog_behavior/batch_per_instance_state.va 0 label
 verilog-a/ch05_analog_behavior/case_first_matching_item_wins.va 0 old
 verilog-a/ch05_analog_behavior/charge_sites_lte_attribute.va 0 label
+verilog-a/ch05_analog_behavior/charge_sites_lte_attribute.va 1 label
+verilog-a/ch05_analog_behavior/charge_sites_lte_attribute.va 2 label
 verilog-a/ch05_analog_behavior/charge_sites_two_on_one_pin.va 0 label
+verilog-a/ch05_analog_behavior/charge_sites_two_on_one_pin.va 1 label
+verilog-a/ch05_analog_behavior/charge_sites_two_on_one_pin.va 2 label
 verilog-a/ch05_analog_behavior/conditional_ddt_parameter_variable.va 0 label
 verilog-a/ch05_analog_behavior/disable_in_analog_for_does_not_exit_the_loop.va 0 old
 verilog-a/ch05_analog_behavior/disable_inner_versus_outer_named_block.va 0 old
@@ -78,10 +83,13 @@ verilog-a/ch06_hierarchy/paramset_selected_after_generate.va 0 label
 verilog-a/ch06_hierarchy/paramset_selected_by_generate_localparam.va 0 label
 verilog-a/ch09_system_tasks/binding_detection.va 0 label
 verilog-a/ch09_system_tasks/limit_with_derivative.va 1 label
+verilog-a/ch09_system_tasks/limit_with_derivative.va 2 label
 verilog-a/ch09_system_tasks/param_given.va 0 label
 verilog-a/ch09_system_tasks/simparam_str_analysis_name_host_table.va 0 label
 verilog-a/ch09_system_tasks/table_snapshot_collapse.va 2 label
 verilog-a/ch09_system_tasks/top_port_connected_controls_ddt.va 0 label
+verilog-a/ch09_system_tasks/top_port_connected_controls_ddt.va 1 label
+verilog-a/ch09_system_tasks/top_port_connected_controls_ddt.va 2 label
 verilog-a/combined/noise_and_analysis.va 0 label
 verilog-a/combined/noise_temperature_analysis.va 0 label
 verilog-a/combined/optional_port_environment.va 0 label
@@ -90,6 +98,8 @@ verilog-a/combined/parameter_binding_environment.va 0 label
 verilog-a/combined/piecewise_param_model.va 0 label
 verilog-a/exhaustive/conditional_contribution.va 0 label
 verilog-a/exhaustive/ddt_charge.va 0 label
+verilog-a/exhaustive/ddt_charge.va 1 label
+verilog-a/exhaustive/ddt_charge.va 2 label
 verilog-a/exhaustive/indirect_contribution.va 0 label
 verilog-ams/ch05_analog_behavior/analog_initial_real.va 0 old
 verilog-ams/ch05_analog_behavior/named_event_unsupported.va 0 old

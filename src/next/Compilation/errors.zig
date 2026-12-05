@@ -102,7 +102,8 @@ pub fn bundle(comp: *Compilation) Allocator.Error!Diag {
             try b.emit();
         }
     }
-    var own = try comp.wip.toOwnedBundle();
+    // A snapshot: `getAllErrors` may be called again (diff-float asks per unit).
+    var own = try comp.wip.snapshot();
     defer own.deinit(comp.gpa);
     try copyAs(&w, own, null, null);
     return w.toOwnedBundle();

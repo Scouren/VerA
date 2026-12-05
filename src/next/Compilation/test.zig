@@ -777,3 +777,74 @@ test "TX2 step 0: a failure carries a label, a digital function's declaration" {
         \\endmodule
     , .E0436, "digital_scale", "function", "`digital_scale` is declared here, without `analog`");
 }
+
+test "getAllErrors reads the same diagnostics every time it is called" {
+    // Oracle: the call's own first answer. diff-float's label check reads
+    // the bundle once per unit, and a second call had lost the air
+    // passes' W0650s (`comp.wip` was drained), so units 1 and 2 of
+    // charge_sites_two_on_one_pin "printed no W0650" in process while
+    // `vera-next --lint` printed all three.
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var paths: std.heap.ArenaAllocator = .init(gpa);
+    defer paths.deinit();
+    const src =
+        \\`include "disciplines.vams"
+        \\module m(g, s, d); inout g, s, d; electrical g, s, d;
+        \\  parameter real cgs = 1p; parameter real cgd = 1p;
+        \\  analog begin
+        \\    I(g, s) <+ ddt(cgs * V(g, s));
+        \\    I(g, d) <+ ddt(cgd * V(g, d));
+        \\  end
+        \\endmodule
+        \\
+    ;
+    const comp = try compileText(paths.allocator(), &tmp, "m.va", src, .{ .target = .lint });
+    defer comp.destroy();
+    var counts: [2]usize = .{ 0, 0 };
+    for (&counts) |*n| {
+        var errors = try comp.getAllErrors();
+        defer errors.deinit(gpa);
+        for (errors.messages()) |i| n.* += @intFromBool(errors.message(i).tag.code == .W0650);
+    }
+    try std.testing.expectEqual(@as(usize, 2), counts[0]);
+    try std.testing.expectEqual(counts[0], counts[1]);
+}
+
+test "W0650 reports two units a macro expansion locates at one place, as the old driver did" {
+    // Oracle: the old driver on exhaustive/ddt_charge.va, whose `CHECK`
+    // expands `ddt(c * V(p, n))` twice at one invocation: it warns units 0
+    // and 1 there; the bundle's dedupe (same code, file and start) kept
+    // only unit 0 while the prover rated both `.strict`.
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var paths: std.heap.ArenaAllocator = .init(gpa);
+    defer paths.deinit();
+    const src =
+        \\`include "disciplines.vams"
+        \\`define TWICE(e) x = (e) + (e)
+        \\module m(p, n); inout p, n; electrical p, n; parameter real c = 1p; real x;
+        \\  analog begin
+        \\    `TWICE(ddt(c * V(p, n)));
+        \\    I(p, n) <+ x;
+        \\  end
+        \\endmodule
+        \\
+    ;
+    const comp = try compileText(paths.allocator(), &tmp, "m.va", src, .{ .target = .lint });
+    defer comp.destroy();
+    const strict = for (comp.float.?.verdict.modes) |m| {
+        if (m == .strict) break true;
+    } else false;
+    try std.testing.expect(strict);
+    var n_strict: usize = 0;
+    for (comp.float.?.verdict.modes) |m| n_strict += @intFromBool(m == .strict);
+    var errors = try comp.getAllErrors();
+    defer errors.deinit(gpa);
+    var n: usize = 0;
+    for (errors.messages()) |i| n += @intFromBool(errors.message(i).tag.code == .W0650);
+    try std.testing.expect(n_strict >= 2);
+    try std.testing.expectEqual(n_strict, n);
+}

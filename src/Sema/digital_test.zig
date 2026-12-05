@@ -1774,3 +1774,22 @@ test "IEEE 1364-2005 §12.1.2 an instance array element's `output reg` drives it
         \\endmodule
     ));
 }
+
+test "IEEE 1364-2005 §9.7.2 `@(array[j])` with an automatic `j` waits on the element each activation's own `j` names (ivtest automatic_task3)" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expectEqualStrings("3 woke 1 0\n3 woke 2 0\n5 again 1 0\n5 again 2 0\n7 woke 1 1\n7 woke 2 1\n9 again 1 1\n9 again 2 1\n", try run1364(arena.allocator(),
+        \\module top;
+        \\  reg [7:0] array[3:0];
+        \\  task automatic t; input integer k; integer j;
+        \\    for (j = 0; j < 2; j = j + 1) begin
+        \\      @(array[j]) $display("%0t woke %0d %0d", $time, k, j);
+        \\      @(array[j]) $display("%0t again %0d %0d", $time, k, j);
+        \\    end
+        \\  endtask
+        \\  initial t(1);
+        \\  initial #1 t(2);
+        \\  initial begin #3 array[0] = 1; #2 array[0] = 2; #2 array[1] = 1; #2 array[1] = 2; end
+        \\endmodule
+    ));
+}

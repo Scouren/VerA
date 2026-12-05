@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """dv0.py: the DV0 harness. vera-next's OSDI devices, their size, build time, iterate time and checksum.
 
-The devices: tests/bench/*.va, and gen_models.py's wide 64, 256, 1600 and inst 1000. Each is built
+The devices: tests/bench/*.va, gen_models.py's wide 64, 256, 1600, inst 1000 and card 256, and
+EKV 2.6 and PSP103 from the external checkout (`absent` without it). Each is built
 with `vera-next --emit-osdi` in a fresh work directory (the global zig cache warm: build ms is the
 device's own compile) and driven by osdi_host.zig, which prints the time of one transient iterate
 (eval + load_spice_rhs_tran + load_jacobian_tran, the least of 5 timed loops over two cards) and
@@ -30,6 +31,8 @@ Usage (inside `nix develop -c`, holding a build slot: `flock ~/.cache/vera-heavy
   dv0.py ab VERA_A VERA_B A.tsv B.tsv [--work DIR] [--rounds N] [--only a,b]   two drivers, interleaved
   dv0.py gate BASE.tsv NEW.tsv [--tol 0.30] [--floor-ns 3]
   dv0.py selftest VERA_NEXT [--work DIR]   the gate's oracle, red then green (see `selftest`)
+  dv0.py versions VERA_NEXT OUT.tsv [--work DIR] [--rounds N] [--tol 0.10] [--floor-ns 1]
+                                                 CP6: tests/bench/*.va versioned against --strict-units
   dv0.py census VERA_NEXT OUT.tsv [--work DIR]   DV-C: zig_shim + origin_census over wide 800,
                                                  1600, 3200 and inst 1000 (needs BENCH_RTIME)
 `zig build bench-dv0-selftest` runs `selftest` (minutes: it builds and times devices, so it is not
@@ -45,7 +48,12 @@ HOST_LINE = re.compile(r'iterate_ns (\d+) \(eval (\d+) rhs_tran \d+ jac_tran \d+
 # inst 1000 is refused by codegen/zig at this commit (inst 62 is the largest it emits: 63 cells, 64
 # nodes), so it stays as a `refused` row (its name is compared like any other) and inst62 is measured.
 GENERATED = (('wide64', 'wide', 64), ('wide256', 'wide', 256), ('wide1600', 'wide', 1600), ('inst1000', 'inst', 1000),
-             ('inst62', 'inst', 62))
+             ('inst62', 'inst', 62), ('card256', 'card', 256))
+# Real models with card-only arithmetic, noise and sparse Jacobians (research/plan/codegen-perf.md
+# CP4, open question 1), from the conformance suite's external checkout. Without it a row reads
+# `absent`, compared by name like `refused`: a baseline taken with the models fails a run without.
+EXTERNAL = (('ekv26', 'tests/conformance/external/VA-Models/code/ekv/vacode/ekv26.va'),
+            ('psp103', 'tests/conformance/external/VA-Models/code/psp103/vacode/psp103.va'))
 # osdi_bytes ceilings, by device. absdelay: 330,768 B while W1051 went through std.debug.print,
 # 150,784 B without (CP9), 35,984 B once `setup_instance` stopped copying a 114,824 B zero
 # Instance template (CP10).
@@ -73,6 +81,9 @@ def models(work, generated):
         if r.returncode != 0:
             die(f'gen_models.py {kind} {n} failed')
         out[name] = path
+    for name, rel in EXTERNAL:
+        path = os.path.join(ROOT, rel)
+        out[name] = path if os.path.isfile(path) else None
     return out
 
 
@@ -95,7 +106,7 @@ def shim_rows(log):
     return [l.rstrip('\n').split('\t') for l in open(log) if l.strip()]
 
 
-def build_device(vera, va, out_dir, name):
+def build_device(vera, va, out_dir, name, extra=()):
     """A device's .osdi and its build ms (vera-next's wall time, zig included), in a fresh work
     directory, every zig process logged by zig_shim.py in <wd>/zig.tsv (the census reads it) through
     dv0_zig.py.
@@ -110,7 +121,7 @@ def build_device(vera, va, out_dir, name):
     zig = ['--zig', os.path.join(HERE, 'dv0_zig.py')]
     env = dict(os.environ, ZIG_SHIM_LOG=os.path.join(wd, 'zig.tsv'), ZIG_SHIM_REAL=shutil.which('zig'))
     t0 = time.perf_counter()
-    r = subprocess.run([vera, '--emit-osdi', va, '-o', osdi, '--work-dir', wd] + zig, env=env, capture_output=True, text=True)
+    r = subprocess.run([vera, '--emit-osdi', va, '-o', osdi, '--work-dir', wd] + list(extra) + zig, env=env, capture_output=True, text=True)
     if r.returncode == 0 and os.path.exists(osdi):
         return osdi, (time.perf_counter() - t0) * 1000, None
     if REFUSED in r.stderr:
@@ -120,7 +131,7 @@ def build_device(vera, va, out_dir, name):
     shutil.rmtree(wd)
     os.makedirs(wd)
     t0 = time.perf_counter()
-    r = subprocess.run([vera, '--emit-so', va, '--work-dir', wd, '--dyn', os.path.join(wd, 'vera-src', 'lib', 'osdi_dyn.zig')] + zig,
+    r = subprocess.run([vera, '--emit-so', va, '--work-dir', wd, '--dyn', os.path.join(wd, 'vera-src', 'lib', 'osdi_dyn.zig')] + list(extra) + zig,
                        env=env, capture_output=True, text=True)
     ms = (time.perf_counter() - t0) * 1000
     if REFUSED in r.stderr:
@@ -226,8 +237,8 @@ def gate(base, new, tol, floor_ns):
             fails.append(f'{n}: checksum {b["checksum"]} -> {x["checksum"]}')
         if n in BYTES_BUDGET and int(x['osdi_bytes']) > BYTES_BUDGET[n]:
             fails.append(f'{n}: osdi_bytes {x["osdi_bytes"]} past its budget {BYTES_BUDGET[n]}')
-        if {'refused', 'failed'} & {b['checksum'], x['checksum']}:
-            continue  # a refusal or failure on one side is a checksum change above; on both, nothing to time
+        if {'refused', 'failed', 'absent'} & {b['checksum'], x['checksum']}:
+            continue  # a refusal, failure or absence on one side is a checksum change above; on both, nothing to time
         bt, xt = float(b['iter_ns_min']), float(x['iter_ns_min'])
         if xt > bt * (1 + tol) + floor_ns:
             fails.append(f'{n}: iter_ns_min {bt:g} -> {xt:g} ({xt / bt:.2f}x; allowed {1 + tol:.2f}x + {floor_ns:g} ns)')
@@ -242,11 +253,15 @@ def run_gate(base, new, tol, floor_ns):
     return 1 if fails else 0
 
 
-def build_set(vera, srcs, out_dir):
+def build_set(vera, srcs, out_dir, extra=()):
     os.makedirs(out_dir, exist_ok=True)
     built = {}
     for n, va in srcs.items():
-        built[n] = build_device(vera, va, out_dir, n)
+        if va is None:
+            built[n] = (None, 0.0, 'absent')
+            print(f'dv0: absent {n}', file=sys.stderr, flush=True)
+            continue
+        built[n] = build_device(vera, va, out_dir, n, extra)
         print(f'dv0: {"built" if built[n][0] else {"refused": "REFUSED by codegen:", "failed": "FAILED:"}[built[n][2]]} {n} in {built[n][1]:.0f} ms', file=sys.stderr, flush=True)
     return built
 
@@ -269,6 +284,45 @@ def cmd_run(a):
     write_tsv(a.out, rows)
     sys.stdout.write(open(a.out).read())
     return any_failed(rows)
+
+
+def versions_gate(versioned, strict, tol, floor_ns):
+    """CP6 (research/plan/codegen-perf.md F6): the devices whose versioned eval_ns_min is above
+    their `--strict-units` one by more than TOL plus FLOOR_NS, one line each, by name."""
+    fails = []
+    for n in sorted(versioned):
+        v, s = versioned[n], strict[n]
+        sums = (v['checksum'], s['checksum'])
+        if 'failed' in sums:
+            fails.append(f'{n}: failed ({sums[0]} / {sums[1]})')
+            continue
+        if sums[0] != sums[1] and {'refused', 'absent'} & set(sums):
+            fails.append(f'{n}: refused on one side ({sums[0]} / {sums[1]})')
+            continue
+        if {'refused', 'absent'} & set(sums):
+            continue
+        vt, st = float(v['eval_ns_min']), float(s['eval_ns_min'])
+        if vt > st * (1 + tol) + floor_ns:
+            fails.append(f'{n}: versioned eval_ns_min {vt:g} > strict {st:g} ({vt / st:.2f}x; allowed {1 + tol:.2f}x + {floor_ns:g} ns)')
+    return fails
+
+
+def cmd_versions(a):
+    """tests/bench/*.va built twice, versioned (the default) and `--strict-units`, interleaved; the
+    TSV holds both (`<name>` and `<name>.strict`); exit 1 naming each device the versions slow."""
+    srcs = {n: p for n, p in models(a.work, ()).items() if p and os.path.dirname(p) == os.path.join(ROOT, 'tests', 'bench')}
+    srcs = pick(srcs, a.only)
+    host = build_host(a.work)
+    bv = build_set(a.vera, srcs, os.path.join(a.work, 'versioned'))
+    bs = build_set(a.vera, srcs, os.path.join(a.work, 'strict'), ('--strict-units',))
+    rv, rs = measure(host, [bv, bs], a.rounds)
+    write_tsv(a.out, rv + [dict(r, name=r['name'] + '.strict') for r in rs])
+    sys.stdout.write(open(a.out).read())
+    fails = versions_gate({r['name']: r for r in rv}, {r['name']: r for r in rs}, a.tol, a.floor_ns)
+    for f in fails:
+        print('dv0 versions: FAIL ' + f)
+    print('dv0 versions:', 'FAIL' if fails else 'ok')
+    return 1 if fails else 0
 
 
 def cmd_ab(a):
@@ -355,6 +409,7 @@ def gate_selftest():
         ({'a': row('a', 100), 'b': row('b', 10, 'bb'), 'c': row('c', 50)}, ['b: checksum']),
         ({'a': row('a', 100), 'b': row('b', 10), 'd': row('d', 50)}, ['c: missing', 'd: added']),
         ({'a': row('a', '-', 'refused'), 'b': row('b', 10), 'c': row('c', 50)}, ['a: checksum aa -> refused']),
+        ({'a': row('a', '-', 'absent'), 'b': row('b', 10), 'c': row('c', 50)}, ['a: checksum aa -> absent']),
         ({'a': row('a', '-', 'failed'), 'b': row('b', 10), 'c': row('c', 50)}, ['a: checksum aa -> failed']),
     ]
     budget = BYTES_BUDGET['absdelay']
@@ -368,6 +423,22 @@ def gate_selftest():
         if len(got) != len(want) or not all(g.startswith(w) for g, w in zip(got, want)):
             print(f'dv0 gate-selftest: FAIL {sorted(new)}: want {want}, got {got}')
             bad += 1
+    # CP6's versions gate: a versioned eval_ns_min past strict by tol + floor fails, by name.
+    def ev(n, t, c='aa'):
+        return {'name': n, 'eval_ns_min': str(t), 'checksum': c}
+    strict = {'d': ev('d', 9), 'm': ev('m', 30)}
+    vcases = [
+        ({'d': ev('d', 10), 'm': ev('m', 25)}, []),
+        ({'d': ev('d', 13), 'm': ev('m', 30)}, ['d: versioned eval_ns_min 13']),
+        ({'d': ev('d', '-', 'refused'), 'm': ev('m', 30)}, ['d: refused on one side']),
+        ({'d': ev('d', '-', 'failed'), 'm': ev('m', 30)}, ['d: failed']),
+    ]
+    for v, want in vcases:
+        got = versions_gate(v, strict, 0.10, 1)
+        if len(got) != len(want) or not all(g.startswith(w) for g, w in zip(got, want)):
+            print(f'dv0 gate-selftest: FAIL versions {sorted(v)}: want {want}, got {got}')
+            bad += 1
+    cases += vcases
     # A failed device is a row, not an abort: one whose build failed (no library) and one whose
     # osdi_host run fails (`false` stands in for the host).
     rows, = measure(shutil.which('false'), [{'x': (None, 1.0, 'failed'), 'y': ('y.osdi', 2.0, None), 'z': (None, 3.0, 'refused')}], 1)
@@ -433,6 +504,8 @@ def main():
     s.add_argument('--tol', type=float, default=0.30); s.add_argument('--floor-ns', type=float, default=3)
     s.add_argument('--reps', type=int, default=3, help='exp chains planted in the slow diode')
     sub.add_parser('gate-selftest')
+    s = sub.add_parser('versions'); s.add_argument('vera'); s.add_argument('out'); common(s)
+    s.add_argument('--tol', type=float, default=0.10); s.add_argument('--floor-ns', type=float, default=1)
     s = sub.add_parser('census'); s.add_argument('vera'); s.add_argument('out'); common(s, rounds=False)
     a = p.parse_args()
     if a.cmd == 'gate':
@@ -443,7 +516,7 @@ def main():
     os.makedirs(a.work, exist_ok=True)
     if hasattr(a, 'vera'):
         a.vera = os.path.abspath(a.vera)
-    return {'run': cmd_run, 'ab': cmd_ab, 'selftest': cmd_selftest, 'census': cmd_census}[a.cmd](a)
+    return {'run': cmd_run, 'ab': cmd_ab, 'selftest': cmd_selftest, 'census': cmd_census, 'versions': cmd_versions}[a.cmd](a)
 
 
 if __name__ == '__main__':

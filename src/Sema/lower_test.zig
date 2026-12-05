@@ -2221,6 +2221,16 @@ test "C19: §5.8.1 a `&&` of a parameter and `analysis()` is static: no E0514" {
     try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
 }
 
+test "C19: §5.8.1 a `?:` of a parameter and `analysis()` is static: no E0514" {
+    var o = try lower(
+        \\module m(p); inout p; electrical p; parameter integer use_cap = 1;
+        \\  analog if (use_cap ? analysis("tran") : 0) I(p) <+ 1n * ddt(V(p));
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+}
+
 test "C19: §5.6.1.2 a factor over a sum of `ddt` terms is one charge site of the scaled sum" {
     // Oracle: the old side's rows (reactive_sum_under_a_factor.va: one
     // site per scaled sum), and the charge against the hand-distributed sum.

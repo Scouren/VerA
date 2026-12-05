@@ -572,7 +572,7 @@ fn ternary(s: *Sema, b: *Block, t: Inst.Triple) Allocator.Error!Value {
     }, &.{cb});
     try b.insts.append(s.arena, blk);
     const op = @import("op.zig");
-    if (rt == 0 and op.isStatic(s, x.ref, 0) and op.isStatic(s, y.ref, 0)) try s.static_blocks.put(s.arena, blk, op.isParamStatic(s, x.ref, 0) and op.isParamStatic(s, y.ref, 0));
+    if (rt == 0 and op.isStatic(s, x.ref, 0) and op.isStatic(s, y.ref, 0)) try s.static_blocks.put(s.arena, blk, op.isParamStatic(s, c, 0) and op.isParamStatic(s, x.ref, 0) and op.isParamStatic(s, y.ref, 0));
     return .{ .ref = .fromIndex(blk), .ty = ty };
 }
 

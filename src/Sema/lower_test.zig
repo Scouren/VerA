@@ -2040,6 +2040,67 @@ test "§7.3.3 an access function of a discrete net in a digital process is E0501
     , .E0501);
 }
 
+/// Lowers `body`, no codes, and holds its tables to every `has` line and
+/// none of `lacks` (the tables printed on a miss).
+fn expectRows(comptime body: []const u8, has: []const []const u8, lacks: []const []const u8) !void {
+    var o = try lower(body);
+    defer o.deinit();
+    if (o.codes.len != 0) {
+        std.debug.print("codes {any}\n", .{o.codes});
+        return error.TestUnexpectedResult;
+    }
+    for (has) |h| if (std.mem.find(u8, o.tables, h) == null) {
+        std.debug.print("tables lack `{s}`:\n{s}\n", .{ h, o.tables });
+        return error.TestUnexpectedResult;
+    };
+    for (lacks) |h| if (std.mem.find(u8, o.tables, h) != null) {
+        std.debug.print("tables hold `{s}`:\n{s}\n", .{ h, o.tables });
+        return error.TestUnexpectedResult;
+    };
+}
+
+test "§3.7.1 a wire merged through a port with a child's wreal is a wreal: no node (wreal_wire_port_merge)" {
+    // Oracle: the old side's tables, `param link real` and no `link` node.
+    try expectRows(
+        \\module top(out); output out; electrical out; wire link;
+        \\  drv d(link); probe p(link, out);
+        \\endmodule
+        \\module drv(o); output o; wreal o; assign o = 2.5; endmodule
+        \\module probe(in, out); input in; output out; wreal in; electrical out;
+        \\  analog V(out) <+ in;
+        \\endmodule
+    , &.{"link"}, &.{ "node link", "node d.o" });
+}
+
+test "§7.2.2 a child's discrete input driven by a parent reg reads the parent's row by its name (x_case_equality_input_net)" {
+    // Oracle: the old side's tables, `param d integer` (not `u.dnet`).
+    try expectRows(
+        \\discipline logic; domain discrete; enddiscipline
+        \\module top(p); inout p; electrical p; reg d; electrical a;
+        \\  initial d = 1'b1;
+        \\  leaf u(d, a);
+        \\  analog I(p) <+ V(p);
+        \\endmodule
+        \\module leaf(dnet, anet); input dnet; output anet; wire dnet; logic dnet; electrical anet;
+        \\  analog V(anet) <+ (dnet === 1'b1) ? 5.0 : 0.0;
+        \\endmodule
+    , &.{"param d\n"}, &.{"u.dnet"});
+}
+
+test "§9.4.1 a flow read inside an assignment-pattern actual of a strobe reads the retained sum (strobe_flow_read_inside_array_pattern_argument)" {
+    // Oracle: the old side's tables: no `flow(p,n)` unknown; the plain read
+    // beside it is the control.
+    try expectRows(
+        \\module m(p, n); inout p, n; electrical p, n; branch (p, n) br;
+        \\  analog function real first; input [0:1] a; real a[0:1]; first = a[0]; endfunction
+        \\  analog begin
+        \\    $strobe("%g %g", I(br), first('{I(br), 0.0}));
+        \\    I(br) <+ 2.0;
+        \\  end
+        \\endmodule
+    , &.{"contrib flow"}, &.{"branch_flow"});
+}
+
 test "§4.2.13/§3.2.1 an integer concatenation is at most 32 bits (E0217)" {
     try expectCode(
         \\module m(p); inout p; electrical p;

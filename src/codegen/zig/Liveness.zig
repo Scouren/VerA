@@ -70,6 +70,10 @@ pub const Options = struct {
     /// it (`status.reads`); a status call reads no other operand. Null: it
     /// reads every one (the display body prints the whole message).
     status_reads: ?[]const bool = null,
+    /// Per instruction, its §4.3.2/§4.2.4 obligation holds for every legal
+    /// input (`Air.Float.Verdict.safe`): a value that cannot stop the
+    /// process, written only when read. Null: none proven.
+    safe: ?[]const bool = null,
 };
 
 /// The unknowns a value may depend on, a view of `mw` words: bit `u` is
@@ -590,7 +594,7 @@ fn keeps(l: Liveness, air: Air, tag: Inst.Tag, data: Inst.Data, root: bool, read
         .block => data.ty_pl.ty != .none and l.used[i],
         .call => root or (!setup and (effect(air, tag, data) or (opts.phase == .display and isFileCall(air, data)))),
         .alloc => false,
-        else => (setup and root) or (!setup and read and mayStop(tag)), // else: a value (written when used), or a construct kept through what it holds
+        else => (setup and root) or (!setup and read and mayStop(tag) and !(if (opts.safe) |s| s[i] else false)), // else: a value (written when used), or a construct kept through what it holds
     };
 }
 

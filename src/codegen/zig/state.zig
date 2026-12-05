@@ -95,7 +95,6 @@ pub fn planPatches(dg: *DeclGen) DeclGen.Error!void {
     for (tags, datas, 0..) |tag, data, t| {
         const fuse = dg.fuse[t];
         const b: u32 = switch (fuse) {
-            .skip => continue,
             .none => if (tag == .assign) (array.base(dg, @backingInt(data.bin_op.lhs.toIndex().?)) orelse continue) else continue,
             _ => |x| blk: {
                 const row = dg.fused[@backingInt(x)];

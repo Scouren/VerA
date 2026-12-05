@@ -86,6 +86,7 @@ pub fn plan(dg: *DeclGen) Error!void {
         .roots = roots,
         .arrays = dg.device.arrays.items,
         .leaf = dg.hoist,
+        .status_reads = dg.status_reads,
     });
 }
 

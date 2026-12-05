@@ -451,7 +451,7 @@ fn valueClean(dg: *DeclGen, clean: []const bool, slot_ok: []const bool, tag: Ins
     if (strings.isStrType(air.typeOfIndex(dg.ip, @fromBackingInt(i)))) return false;
     switch (tag) {
         .block => return data.ty_pl.ty != .none and slot_ok[i],
-        .probe, .alloc, .loop, .cond_br, .br, .repeat, .ret, .assign, .anew, .store, .fload, .iload, .path_prev, .path_acc => return false,
+        .probe, .alloc, .loop, .cond_br, .br, .repeat, .ret, .assign, .eload, .eassign, .anew, .store, .fload, .iload, .path_prev, .path_acc => return false,
         // §4.2.4 a zero integer modulus stops the process: in the evaluation that runs it.
         .imod => return false,
         .load => {

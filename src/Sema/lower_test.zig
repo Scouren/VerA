@@ -1021,6 +1021,31 @@ test "§4.2.13 a sized concatenation prints at its operands' summed width, unsig
     try std.testing.expectEqual(@as(u32, 1), widths);
 }
 
+test "IEEE 1364 §17.1.1.3 an `output reg [3:0]` port prints at its 4 bits, unsigned (output_variable_port_written)" {
+    // Oracle: the old device's `%2d` for the fixture's `r` (diff-codegen).
+    var o = try lower(
+        \\module m(p, r); inout p; electrical p; output reg [3:0] r;
+        \\  initial r = 4'b1001;
+        \\  analog begin $strobe("%d", r); I(p) <+ V(p); end
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    const air = &o.analysis.?.air;
+    const ip = &o.zcu.intern_pool;
+    var widths: u32 = 0;
+    for (air.instructions.items(.tag), air.instructions.items(.data)) |t, d| {
+        if (t != .call) continue;
+        const x = air.extraData(Air.Call, d.ty_pl.payload);
+        if (x.data.callee != @backingInt(vams.SysFn.Tag.@"display$width")) continue;
+        const args: []const Air.Inst.Ref = @ptrCast(air.extra[x.end..][0..x.data.args_len]);
+        try std.testing.expectEqual(@as(i64, 4), ip.indexToKey(args[1].toInterned().?).int.storage.small);
+        try std.testing.expectEqual(@as(i64, 0), ip.indexToKey(args[2].toInterned().?).int.storage.small);
+        widths += 1;
+    }
+    try std.testing.expectEqual(@as(u32, 1), widths);
+}
+
 test "§4.2.1.1/§9.11 `$rtoi` truncates toward zero and `$itor` converts, folded in a constant" {
     var o = try lower(
         \\module m(p); inout p; electrical p;
@@ -1447,6 +1472,25 @@ test "§4.2.4 a localparam zero divisor of `%` or an integer `/` is E0601; a car
     );
     defer o.deinit();
     try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+}
+
+test "§3.4.1 W1050 is for a default that is otherwise accepted: a refused default is its error alone" {
+    // Oracle: the old driver (diff-lower on parameter_default_not_constant_
+    // rejected.va and variable_in_parameter_initializer.va): its W1050 is a
+    // backend warning, so a default refused E0363/E0314 prints that error
+    // alone. §3.4.1: such a default is no constant expression; there is no
+    // run-time field to warn about.
+    var o = try lower(
+        \\module m(p, n); inout p, n; electrical p, n;
+        \\  parameter real bad = $abstime;
+        \\  real scratch;
+        \\  parameter real slope = scratch;
+        \\  analog I(p, n) <+ V(p, n) * (bad + slope);
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expect(std.mem.findScalar(Diag.Code, o.codes, .E0363) != null);
+    try std.testing.expect(std.mem.findScalar(Diag.Code, o.codes, .W1050) == null);
 }
 
 test "§4.4 two ports an instance ties to one net are a zero-length branch, not one signal named twice" {
@@ -2079,6 +2123,19 @@ test "§7.2.2 a child's discrete input driven by a parent reg reads the parent's
         \\  analog V(anet) <+ (dnet === 1'b1) ? 5.0 : 0.0;
         \\endmodule
     , &.{"param d\n"}, &.{"u.dnet"});
+}
+
+test "§3.2 an output variable port is no node, read or not: time, integer" {
+    // Oracle: A.2.1.2 `output_declaration ::= output output_variable_type
+    // list_of_variable_port_identifiers` declares a variable, not a net (the
+    // old side's `x[t]`, output_variable_port_written, is a ruling).
+    try expectRows(
+        \\module m(p, t, o); inout p; electrical p;
+        \\  output time t; output integer o;
+        \\  initial begin t = 12; o = 3; end
+        \\  analog I(p) <+ V(p);
+        \\endmodule
+    , &.{"node p"}, &.{ "node t", "node o" });
 }
 
 test "§9.4.1 a flow read inside an assignment-pattern actual of a strobe reads the retained sum (strobe_flow_read_inside_array_pattern_argument)" {
@@ -2803,6 +2860,32 @@ test "C8: §9.20 an alias a parameter chooses is chosen at every read; a contrib
         \\  analog begin I(n1) <+ 1.0; I(p) <+ 0; end
         \\endmodule
     , .E0812, "`n1` is aliased under a parameter condition; VerA answers only a potential probe of it, not a contribution, a flow or a ddx");
+}
+
+test "§3.2.2 a run-time subscript costs one instruction, whatever the array's length" {
+    // Oracle: the instruction count itself. Every element is one `alloc`;
+    // past those, a read and a write at run-time subscripts must not grow
+    // with the length (they were a `select` chain over every element and
+    // an `assign` per element: ESPice's ltra, 6 arrays of 8,192, lowered
+    // to 2.85 M instructions and took 523 s, research/plan/g0-measure.md).
+    var o = try lower(
+        \\module m(p, n); inout p, n; electrical p, n;
+        \\  real h[0:65535]; integer k;
+        \\  analog begin
+        \\    @(initial_step) for (k = 0; k < 65536; k = k + 1) h[k] = 0.0;
+        \\    k = V(p, n) > 0.0;
+        \\    h[k] = V(p, n);
+        \\    I(p, n) <+ h[k] + h[2];
+        \\  end
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    const air = o.analysis.?.air;
+    var allocs: usize = 0;
+    for (air.instructions.items(.tag)) |t| allocs += @intFromBool(t == .alloc);
+    try std.testing.expect(allocs >= 65536);
+    try std.testing.expect(air.instructions.len - allocs < 1000);
 }
 
 test "§7.3.6.1 an A2D event control may wait on a variable the analog block assigns only in an analog event (changed_analog_assignment_fires)" {

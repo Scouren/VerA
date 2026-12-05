@@ -66,6 +66,10 @@ pub const Options = struct {
     /// `setup`: per instruction, its control is computed in `setup` (a `br`
     /// or `repeat` outside it is not written there).
     ctl: ?[]const bool = null,
+    /// Per instruction, whether a §9.7.3 `$fatal`/`$error` message renders
+    /// it (`status.reads`); a status call reads no other operand. Null: it
+    /// reads every one (the display body prints the whole message).
+    status_reads: ?[]const bool = null,
 };
 
 /// The unknowns a value may depend on, a view of `mw` words: bit `u` is
@@ -163,6 +167,18 @@ pub const Operands = struct {
                 o.push(bin.rhs);
             },
             .cond_br => o.push(data.pl_op.operand),
+            // §3.2.2 an element read or write names its array by the first
+            // slot (`joinArrays` shares one mask over every element).
+            .eload => {
+                o.push(.fromIndex(air.extraData(Air.Elem, data.pl_op.payload).data.base));
+                o.push(data.pl_op.operand);
+            },
+            .eassign => {
+                const x = air.extraData(Air.ElemAssign, data.pl_op.payload).data;
+                o.push(.fromIndex(x.base));
+                o.push(data.pl_op.operand);
+                o.push(x.value);
+            },
             .call => {
                 const x = air.extraData(Air.Call, data.ty_pl.payload);
                 const args = air.extra[x.end..][0..x.data.args_len];
@@ -302,6 +318,10 @@ pub fn init(arena: Allocator, air: Air, n_u: u32, opts: Options) Allocator.Error
     const datas = air.instructions.items(.data);
     for (tags, datas) |tag, data| {
         if (tag == .assign) l.assigned[@backingInt(data.bin_op.lhs.toIndex().?)] = true;
+        if (tag == .eassign) {
+            const x = air.extraData(Air.ElemAssign, data.pl_op.payload).data;
+            @memset(l.assigned[@backingInt(x.base)..][0..x.count], true);
+        }
         if (tag == .br) l.targeted[@backingInt(data.br.block_inst)] = true;
     }
     try l.settle(arena, air, opts);
@@ -418,7 +438,7 @@ pub fn maskOf(l: Liveness, ref: Inst.Ref) Mask {
 /// value is its type's zero, `calls.zig`'s `fileZero`).
 pub fn effect(air: Air, tag: Inst.Tag, data: Inst.Data) bool {
     return switch (tag) {
-        .block, .loop, .cond_br, .br, .repeat, .ret, .assign, .path_prev, .path_acc => true,
+        .block, .loop, .cond_br, .br, .repeat, .ret, .assign, .eassign, .path_prev, .path_acc => true,
         .call => {
             const callee = air.extraData(Air.Call, data.ty_pl.payload).data.callee;
             // §12.32 a user system function or task crosses to the VPI host (`systf.zig`).
@@ -542,7 +562,9 @@ fn markUsed(l: Liveness, air: Air, reach: []const bool, parent: []const u32, rea
         };
         var ops: Operands = .{};
         ops.collect(air, tags[i], datas[i], opts.phase, opts.ip);
+        const status = opts.status_reads != null and isStatus(air, tags[i], datas[i]);
         for (ops.slice()) |r| if (r.toIndex()) |o| {
+            if (status and !opts.status_reads.?[@backingInt(o)]) continue;
             if (!l.used[@backingInt(o)]) grew = true;
             l.used[@backingInt(o)] = true;
         };
@@ -560,6 +582,8 @@ fn keeps(l: Liveness, air: Air, tag: Inst.Tag, data: Inst.Data, root: bool, read
     const ctl = if (opts.ctl) |c| c[i] else true;
     return switch (tag) {
         .assign => l.slot_read[@backingInt(data.bin_op.lhs.toIndex().?)],
+        // §3.2.2 an element write is kept while its array is read.
+        .eassign => l.slot_read[@backingInt(air.extraData(Air.ElemAssign, data.pl_op.payload).data.base)],
         .br => ctl and l.kept[@backingInt(data.br.block_inst)],
         .repeat => ctl and l.kept[@backingInt(data.repeat.loop_inst)],
         .ret, .path_prev, .path_acc => !setup,
@@ -604,6 +628,13 @@ fn isScalar(ip: ?*const InternPool, ty: InternPool.Index) bool {
 /// No enclosing construct: a statement of the main body.
 const no_parent: u32 = std.math.maxInt(u32);
 
+/// Whether instruction (`tag`, `data`) is a §9.7.3 `$fatal`/`$error` call.
+fn isStatus(air: Air, tag: Inst.Tag, data: Inst.Data) bool {
+    if (tag != .call) return false;
+    const callee = air.extraData(Air.Call, data.ty_pl.payload).data.callee;
+    return callee == @backingInt(SysFn.Tag.@"$fatal") or callee == @backingInt(SysFn.Tag.@"$error");
+}
+
 /// Marks every instruction of `body` and of the bodies nested in it, and
 /// each one's enclosing construct (`up`). Each instruction sits in one body,
 /// so the walk is bounded by `air`.
@@ -647,6 +678,12 @@ fn propagate(l: Liveness, air: Air, n_u: u32) bool {
                 acc[u / 64] = @as(u64, 1) << @intCast(u % 64);
             },
             .load => l.orIn(acc, data.un_op),
+            .eload => l.orIn(acc, .fromIndex(air.extraData(Air.Elem, data.pl_op.payload).data.base)),
+            .eassign => {
+                const x = air.extraData(Air.ElemAssign, data.pl_op.payload).data;
+                grew = l.orInto(@backingInt(x.base), l.maskOf(x.value)) or grew;
+                continue;
+            },
             .assign => {
                 grew = l.orInto(@backingInt(data.bin_op.lhs.toIndex().?), l.maskOf(data.bin_op.rhs)) or grew;
                 continue;

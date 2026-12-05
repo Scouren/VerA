@@ -277,6 +277,15 @@ fn declSize(s: *Sema, unit: *Unit, d: Inst.Index, depth: u32) Allocator.Error!?I
                 signed = v.flags.signed;
             }
         },
+        // A.2.1.2 `output reg [3:0] r`: a variable port, sized as a `reg`.
+        .io => {
+            const v = decl.payloadOf(vir, Inst.Io, d);
+            if (v.flags.storage == .reg) {
+                if (v.range.len == 0 and std.mem.findScalar(Inst.Index, unit.discrete.items, d) != null) return integer;
+                w = if (v.range.len == 0) 1 else (try rangeWidth(s, unit, v.range)) orelse return integer;
+                signed = v.flags.signed;
+            }
+        },
         .param => {
             const p = decl.payloadOf(vir, Inst.Param, d);
             if (p.range.len != 0) {

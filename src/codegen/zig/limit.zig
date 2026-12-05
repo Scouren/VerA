@@ -516,8 +516,18 @@ fn refuseMovingSeed(dg: *DeclGen) DeclGen.Error!void {
     for (seeds) |r| {
         const slot = r.toIndex() orelse continue;
         for (tags, datas) |t, d| {
-            if (t != .assign or d.bin_op.lhs != r) continue;
-            const v = d.bin_op.rhs.toIndex() orelse continue; // a constant does not move
+            // An element write to the seed's array may write the seed.
+            const rhs: Ref = switch (t) {
+                .assign => if (d.bin_op.lhs != r) continue else d.bin_op.rhs,
+                .eassign => blk: {
+                    const x = dg.air.extraData(Air.ElemAssign, d.pl_op.payload).data;
+                    if (@backingInt(slot) < @backingInt(x.base) or @backingInt(slot) >= @backingInt(x.base) + x.count) continue;
+                    if (d.pl_op.operand.toIndex()) |k| if (!inv.invariant.isSet(@backingInt(k))) return dg.failCode(.E0527, slot, "", .{});
+                    break :blk x.value;
+                },
+                else => continue, // else: no other tag writes a slot
+            };
+            const v = rhs.toIndex() orelse continue; // a constant does not move
             if (!inv.invariant.isSet(@backingInt(v))) return dg.failCode(.E0527, slot, "", .{});
         }
     }

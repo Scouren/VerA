@@ -184,6 +184,9 @@ op_sites: []const ops.Site = &.{},
 path_sites: []const paths.Site = &.{},
 /// §9.7.3 the `$fatal`/`$error` status sites (`status.plan`).
 status_sites: []const status.Site = &.{},
+/// `status.reads`: the operands a `$fatal`/`$error` message reads in
+/// `core` and `say`.
+status_reads: []const bool = &.{},
 /// §12.32 the user system function and task sites (`systf.plan`).
 systf_sites: []const systf.Site = &.{},
 /// §9.13 the random/distribution call sites (`random.plan`).
@@ -309,10 +312,12 @@ pub fn genFile(dg: *DeclGen, out: *std.Io.Writer.Allocating) Error!void {
     const w = &out.writer;
     try stamps.unknowns(dg);
     // The masks span every unknown, the branch currents `unknowns` minted too.
+    dg.status_reads = try status.reads(dg);
     dg.live = try Liveness.init(dg.arena, dg.air.*, dg.nU(), .{
         .phase = .core,
         .ip = dg.ip,
         .arrays = dg.device.arrays.items,
+        .status_reads = dg.status_reads,
     });
     dg.ddx_reads = try dg.arena.alloc(u64, dg.live.mw);
     @memset(dg.ddx_reads, 0);
@@ -435,7 +440,7 @@ fn prune(dg: *DeclGen) Error!void {
         assert(u < dg.nU());
         dg.probe_reads[u / 64] |= @as(u64, 1) << @intCast(u % 64);
     }
-    try dg.live.prune(dg.arena, dg.air.*, .{ .phase = .core, .ip = dg.ip, .roots = dg.ret_slot, .arrays = dg.device.arrays.items, .leaf = dg.hoist });
+    try dg.live.prune(dg.arena, dg.air.*, .{ .phase = .core, .ip = dg.ip, .roots = dg.ret_slot, .arrays = dg.device.arrays.items, .leaf = dg.hoist, .status_reads = dg.status_reads });
 }
 
 /// Parameter `k`'s name: its `Model` field.

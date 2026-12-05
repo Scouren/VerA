@@ -153,6 +153,12 @@ const Run = struct {
                     r.vals[@backingInt(data.bin_op.lhs.toIndex().?)] = v;
                     if (r.inputs.observe) |o| o.seen(o.ctx, inst, v);
                 },
+                .eassign => {
+                    const x = r.air.extraData(Air.ElemAssign, data.pl_op.payload).data;
+                    const k = (try r.get(data.pl_op.operand)).int;
+                    const v = try r.get(x.value);
+                    if (k >= 0 and k < x.count) r.vals[@backingInt(x.base) + @as(usize, @intCast(k))] = v;
+                },
                 .alloc => r.vals[i] = for (r.inputs.slots) |s| {
                     if (s.alloc == inst) break s.value;
                 } else try zeroOf(r, data.ty),
@@ -173,6 +179,12 @@ const Run = struct {
             .probe => .{ .real = r.inputs.probes[data.ty_index.index] },
             .alloc => unreachable, // `body` seeds a slot
             .load => r.vals[@backingInt(data.un_op.toIndex().?)],
+            .eload => blk: {
+                const x = r.air.extraData(Air.Elem, data.pl_op.payload).data;
+                const k = (try r.get(data.pl_op.operand)).int;
+                if (k >= 0 and k < x.count) break :blk r.vals[@backingInt(x.base) + @as(usize, @intCast(k))];
+                break :blk r.get(x.zero);
+            },
             .select => blk: {
                 const bin = r.air.extraData(Air.Bin, data.pl_op.payload).data;
                 break :blk r.get(if ((try r.get(data.pl_op.operand)).int != 0) bin.lhs else bin.rhs);

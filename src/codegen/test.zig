@@ -1213,6 +1213,30 @@ test "§3.2 a string written before every read under card-fixed control is not h
     try std.testing.expect(std.mem.find(u8, r.ok.text, "line__held") == null);
 }
 
+test "§3.2.2 an array written at a run-time index stays held: the elements it does not name keep the last evaluation's values" {
+    // vera_timepoint_held_history.va's shape. Oracle: §3.2.2 a write
+    // `h[k] = v` names one element, so `h[0]`, read after it, is the value
+    // an earlier evaluation left whenever `k` is not 0; `pruneHeld` may not
+    // drop `h` (an `eassign` is no write of every element).
+    const gpa = std.testing.allocator;
+    var r = try emit(gpa,
+        \\module d(p, n);
+        \\  inout p, n;
+        \\  electrical p, n;
+        \\  integer k;
+        \\  real h[0:3];
+        \\  analog begin
+        \\    h[k] = V(p, n);
+        \\    k = k + 1;
+        \\    I(p, n) <+ h[0];
+        \\  end
+        \\endmodule
+    );
+    defer r.deinit(gpa);
+    try expectAstGen(gpa, r.ok.text);
+    try std.testing.expect(std.mem.find(u8, r.ok.text, "h__held") != null);
+}
+
 test "§9.4.3 a `%s` of a string variable whose value is a known constant records its text" {
     // function_string_output_starts_empty.va's shape, by hand: `s` was last
     // set to "abc" on every path; `f` copies its input "x" to `t`. The old
@@ -1379,7 +1403,8 @@ test "§3.4.2 checkRange: several `from` ranges are a union, `exclude` removes, 
     // excluded_rejected}.va. Oracle: §3.4.2 "It shall be an error only if the
     // value of the parameter is out of range during simulation": `r` outside
     // (0:inf) or at 2, `k` outside [1:5] ∪ [10:12]; `s`'s lower bound reads
-    // `lo`, which the card can move, so `s` is not checked (VD-125).
+    // `lo`, which the card can move, so `s` is checked against the card's
+    // `lo` (b5d66655), never the default 0 frozen into a literal.
     const gpa = std.testing.allocator;
     var r = try emit(gpa,
         \\module rg(p, n);
@@ -1397,7 +1422,10 @@ test "§3.4.2 checkRange: several `from` ranges are a union, `exclude` removes, 
     const t = r.ok.text;
     try std.testing.expect(std.mem.find(u8, t, "        const v: f64 = model.r;\n        if (!((v > 0e0 and v < @as(f64, @bitCast(@as(u64, 0x7ff0000000000000))))) or (v >= 2e0 and v <= 2e0)) return \"r\";\n") != null);
     try std.testing.expect(std.mem.find(u8, t, "        const v: f64 = @floatFromInt(model.k);\n        if (!((v >= 1e0 and v <= 5e0) or (v >= 1e1 and v <= 1.2e1))) return \"k\";\n") != null);
-    try std.testing.expect(std.mem.find(u8, t, "return \"s\";") == null);
+    const s_at = std.mem.find(u8, t, "return \"s\";") orelse return error.TestUnexpectedResult;
+    const s_block = t[std.mem.findLast(u8, t[0..s_at], "    {\n").?..s_at];
+    try std.testing.expect(std.mem.find(u8, s_block, "S.con(model.lo)") != null);
+    try std.testing.expect(std.mem.find(u8, s_block, "v >= 0e0") == null);
     try std.testing.expect(std.mem.find(u8, t, "return \"lo\";") == null);
 }
 

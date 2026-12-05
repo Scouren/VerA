@@ -588,7 +588,7 @@ fn treeInst(f: *Function, i: Inst.Index, rendered: []bool, n: *u32) Error!void {
     const tag = air.instructions.items(.tag)[idx];
     const data = air.instructions.items(.data)[idx];
     switch (tag) {
-        .alloc, .load, .assign, .probe, .loop, .repeat, .ret, .anew, .store, .fload, .iload, .path_prev, .path_acc => return f.dg.fail("a derived parameter default that reads `{t}`", .{tag}),
+        .alloc, .load, .assign, .eload, .eassign, .probe, .loop, .repeat, .ret, .anew, .store, .fload, .iload, .path_prev, .path_acc => return f.dg.fail("a derived parameter default that reads `{t}`", .{tag}),
         .block => {
             const x = air.extraData(Air.Block, data.ty_pl.payload);
             try f.line();
@@ -685,14 +685,13 @@ fn genInst(f: *Function, inst: Inst.Index) Error!void {
     const live = f.dg.live;
     switch (f.dg.fuse[i]) {
         .none => {},
-        .skip => return,
         // `setup` reads no array (`setup.plan`).
         _ => |x| return if (f.phase == .setup) {} else f.genFused(inst, f.dg.fused[@backingInt(x)]),
     }
     // CP3a: a statement nothing written reads, a slot nothing reads.
     switch (tag) {
         .alloc => if (!live.slot_read[i]) return,
-        .assign, .block, .loop, .cond_br, .br, .repeat, .ret, .path_prev, .path_acc => if (!live.kept[i]) return,
+        .assign, .eassign, .block, .loop, .cond_br, .br, .repeat, .ret, .path_prev, .path_acc => if (!live.kept[i]) return,
         // `setup` runs no call for its effect (a task, a draw, an operator).
         .call => if (f.phase == .setup and !live.used[i]) return,
         else => {}, // else: a value (`used`), or a statement every phase writes

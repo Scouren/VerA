@@ -1793,3 +1793,17 @@ test "IEEE 1364-2005 §9.7.2 `@(array[j])` with an automatic `j` waits on the el
         \\endmodule
     ));
 }
+
+test "IEEE 1364-2005 §12.2 a 64-bit signed parameter folds at its own width: minimum / -1 wraps (ivtest br_gh199b)" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expectEqualStrings("8000000000000000 0000000000000000\n", try run1364(arena.allocator(),
+        \\module top;
+        \\  localparam signed [63:0] n = 64'h8000_0000_0000_0000;
+        \\  localparam signed [63:0] d = 64'hFFFF_FFFF_FFFF_FFFF;
+        \\  localparam signed [63:0] q = n / d;
+        \\  localparam signed [63:0] m = n % d;
+        \\  initial $display("%h %h", q, m);
+        \\endmodule
+    ));
+}

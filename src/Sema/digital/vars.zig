@@ -125,6 +125,9 @@ pub fn param(l: *Lower, f: u32, i: Inst.Index) Error!u32 {
     try paramValueRules(l, f, i, p);
     const env = try l.envAt(f);
     const value = (try env.param(i)) orelse return lateParam(l, f, i);
+    // IEEE 1364-2005 §12.2: an integral value folds at its own width, four
+    // state (`eval_1364.zig`), not as VAMS's 32-bit integer (`eval.zig`).
+    if (value == .int and !l.options.mixed) return lateParam(l, f, i);
     var n: Name = .{ .kind = .param };
     if (p.range.len != 0) {
         const r = try rangeOf(l, f, p.range);

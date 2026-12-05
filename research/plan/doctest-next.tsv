@@ -41,7 +41,6 @@ docs/examples/getting-started/typo.out	E0314 without did-you-mean	diag text lane
 docs/examples/host/charges.out	intended: device text	C2 re-bless			    .{ .site = 0, .row = .k, .sign = -1e0 },
 docs/examples/host/device.out	intended: device text	C2 re-bless			pub const vera_version = "0.23.0";
 docs/examples/host/host.out	device declares no setup	codegen lane (P13c setup, switch.md Q4)			host.zig:36:6: error: root source file struct 'diode' has no member named 'setup'
-docs/examples/host/shapes.out	contract declarations missing	codegen lane (P13b/P13c)			3/6 shapes.test.families.md: family_fns, family_primitives, JacConst, LaneUse, Constant, RefOptions...expected 1, found 
 docs/examples/host/tables.out	intended: device text	C2 re-bless			    .{ .row = 0, .col = 1, .kind = .thermal, .source = 0, .table = null, .name = "thermal" },
 docs/examples/limit/pnjlim.out	W0650 on a finite expression	air passes lane	W0650	W0650	warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(a,ai) — compiles with @setF
 docs/examples/mixed-signal/connect.out	new side refuses: E0315 net read	mixed-signal lane		E0315	error[E0315]: net must be read through an access function: a net or branch is not a value; read it through an access fun

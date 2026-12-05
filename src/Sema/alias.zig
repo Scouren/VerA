@@ -5,7 +5,9 @@
 //! string resolves to and the integer 1, or 0 when it resolves to no valid
 //! node. The binding is made while lowering, in source order, so "the last
 //! evaluated call shall take precedence" and only reads lowered after the
-//! call see it. The aliased net keeps its own `device.nodes` row.
+//! call see it. The aliased net keeps its own `device.nodes` row. A call
+//! under a static `if` arm (a parameter) is recorded instead, and every
+//! potential probe of the net chooses at run time (`Sema.alias_runtime`).
 //! Cites: VAMS-2023 §9.20, §3.11.1, §6.7.
 //!
 //! Contents:
@@ -99,7 +101,21 @@ pub fn lower(s: *Sema, b: *Block, tag: SysFn.Tag, args: []const Inst.Ref, src: I
     // be a port", of the device (the only port whose §5.4.3 flow exists).
     if (tag == .@"$analog_port_alias" and (!hit.direct or hit.node == .ground or @backingInt(hit.node) >= s.device.num_ports)) return zero;
     switch (bind) {
-        .node => try unit.binds.put(s.arena, first, .{ .node = hit.node }),
+        .node => |now| if (b.conds.len != 0) {
+            // A call under a parameter's `if` arm: every later potential
+            // probe of the net chooses by the arms' conditions (access.zig
+            // `probeOf`); the net reads its declared node otherwise.
+            const gop = try s.alias_runtime.getOrPut(s.arena, home[0]);
+            if (!gop.found_existing) gop.value_ptr.* = .{ .base = now };
+            try gop.value_ptr.entries.append(s.arena, .{ .target = hit.node, .unit = unit, .conds = b.conds });
+            try unit.binds.put(s.arena, first, .{ .node = home[0] });
+        } else {
+            // An unconditional call overrides every conditional one.
+            _ = s.alias_runtime.remove(home[0]);
+            try unit.binds.put(s.arena, first, .{ .node = hit.node });
+        },
+        // ponytail: a whole vector under a parameter's arm rebinds at the
+        // last arm lowered; record it per element if a fixture needs it.
         // A whole vector: every element on the one node (the old `aliasVector`).
         .vector => |v| @memset(unit.vec_rows.items[v.first..][0..v.len], hit.node),
         else => unreachable, // else: `home` is empty for any other bind

@@ -2414,3 +2414,24 @@ test "C8: §9.20 the six E0812 rules" {
         \\endmodule
     , .E0812, "`\"a\"` is already the analog_net_reference of another $analog_node_alias/$analog_port_alias call");
 }
+
+test "C8: §9.20 an alias a parameter chooses is chosen at every read; a contribution to it is E0812" {
+    var o = try lower(
+        \\module m(p); inout p; electrical p; electrical a, b, n1; parameter integer sel = 0; integer st;
+        \\  analog initial if (sel) st = $analog_node_alias(n1, "b"); else st = $analog_node_alias(n1, "a");
+        \\  analog begin V(a) <+ 2.0; V(b) <+ 5.0; I(p) <+ V(n1); end
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    // Rows: p, a, b, n1.
+    const probes = [_]f64{ 0.0, 2.0, 5.0, 0.0 };
+    try std.testing.expectEqual(@as(f64, 2.0), try o.valueWith(2, 0, &probes, &.{.{ "sel", .{ .int = 0 } }}));
+    try std.testing.expectEqual(@as(f64, 5.0), try o.valueWith(2, 0, &probes, &.{.{ "sel", .{ .int = 1 } }}));
+    try expectMessage(
+        \\module m(p); inout p; electrical p; electrical a, n1; parameter integer sel = 0; integer st;
+        \\  analog initial if (sel) st = $analog_node_alias(n1, "a");
+        \\  analog begin I(n1) <+ 1.0; I(p) <+ 0; end
+        \\endmodule
+    , .E0812, "`n1` is aliased under a parameter condition; VerA answers only a potential probe of it, not a contribution, a flow or a ddx");
+}

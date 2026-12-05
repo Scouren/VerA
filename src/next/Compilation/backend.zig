@@ -279,11 +279,13 @@ pub fn semaDigital(comp: *Compilation) !?Job {
     }
     return switch (comp.config.target) {
         .run => .run_digital,
-        .elab => null,
+        // `.lint` stops after the analysis: an in-process caller (diff-float)
+        // reaches here with a design that has no analog half.
+        .elab, .lint => null,
         .exe => .{ .codegen = .digital_exe },
         .zig, .check, .so, .osdi => .{ .codegen = .digital_device },
         .rtlil => .{ .codegen = .rtlil },
-        .lint, .verilog, .vpi_lib => unreachable, // `main` (and the VPI host) refuse these for a `.v`.
+        .verilog, .vpi_lib => unreachable, // `main` (and the VPI host) refuse these for a `.v`.
     };
 }
 

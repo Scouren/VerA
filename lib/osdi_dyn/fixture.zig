@@ -76,7 +76,10 @@ pub const Gn = struct {
         const i = p[0].sub(p[1]).scale(1.0 / m.r);
         return contract.rows(@This(), S, .{ i, i.neg() });
     }
+    /// `noisePsd` calls so far, for the test that a sweep makes one per point.
+    pub var psd_calls: u32 = 0;
     pub fn noisePsd(comptime _: type, _: [2]f64, m: *const Model, _: *const Instance, _: contract.SimState) [1]contract.PsdTerm {
+        psd_calls += 1;
         return .{.{ .white = 4 * 1.380649e-23 * m.temperature__ / m.r }};
     }
 };

@@ -31,7 +31,7 @@
 //! - `pub fn read(comp: *Compilation, path: []const u8) Allocator.Error!Read`
 //! - `pub fn realPath(comp: *Compilation, path: []const u8) Allocator.Error!RealPath`
 //! - `pub fn arena(comp: *Compilation) Allocator`
-//! - `pub const reportRun` (`backend.reportRun`)
+//! - `pub const reportRun` (`backend.reportRun`), `pub const relocate`, `pub const instLocs` (`air_passes.instLocs`)
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -222,6 +222,9 @@ pub const reportRun = backend.reportRun;
 /// A preprocessed byte range as a diagnostic's source location (a VPI
 /// host's own warnings, `src/vpi_host.zig`).
 pub const relocate = errors.relocate;
+/// Where each analysed instruction's diagnostic points (diff-float's
+/// `label` certificate reads it).
+pub const instLocs = air_passes.instLocs;
 
 /// The compilation's arena.
 pub fn arena(comp: *Compilation) Allocator {

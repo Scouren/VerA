@@ -588,6 +588,26 @@ test "noise: one source per generator row, its PSD coeff²·white at the last ev
     try testing.expectEqual(4 * 1.380649e-23 * @as(f64, 300.15) / 1e3, dens[0]);
 }
 
+test "noise: a frequency sweep runs noisePsd once per evaluated point" {
+    // Oracle: the call count. A PSD term does not depend on the frequency
+    // (`contract.PsdTerm`), so N `load_noise` calls at one point need one
+    // `noisePsd`; an `eval` moves the point and needs one more.
+    const d = &Library(fixture.Gn, "gn", false).descriptors[0];
+    var b: Blobs(fixture.Gn) = .init();
+    var info: abi.InitInfo = undefined;
+    d.setup_model(null, &b.model, &no_paras, &info);
+    d.setup_instance(null, &b.inst, &b.model, 300.15, 2, &no_paras, &info);
+    _ = evalDc(d, &b.inst, &b.model, &.{ 1, 0 });
+    const before = fixture.Gn.psd_calls;
+    var dens: [1]f64 = undefined;
+    for ([_]f64{ 1, 1e3, 1e6 }) |freq| d.load_noise(&b.inst, &b.model, freq, &dens);
+    try testing.expectEqual(before + 1, fixture.Gn.psd_calls);
+    _ = evalDc(d, &b.inst, &b.model, &.{ 2, 0 });
+    d.load_noise(&b.inst, &b.model, 1e3, &dens);
+    try testing.expectEqual(before + 2, fixture.Gn.psd_calls);
+    try testing.expectEqual(4 * 1.380649e-23 * @as(f64, 300.15) / 1e3, dens[0]);
+}
+
 test "a static request is one more iterate (LIM); breakpoints bound the step after each point" {
     const d = &Library(fixture.Ev, "ev", false).descriptors[0];
     try testing.expectEqual(@as(u32, @offsetOf(blobs.Instance(fixture.Ev), "bound")), d.bound_step_offset);

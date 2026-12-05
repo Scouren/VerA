@@ -2,7 +2,7 @@
 //! `src/codegen/exe/text/*.zig.txt`, each type-checked by `zig` the way its
 //! build compiles it, without emitting a binary.
 //!
-//!   vera-runners DIR CONTRACT INCLUDE (KIND FIXTURE)...   (`test-runners`, in `test`)
+//!   vera-runners DIR INCLUDE (KIND FIXTURE)...   (`test-runners`, in `test`)
 //!
 //! KIND is the variant a fixture must render, checked before compiling:
 //! `fixed` (head, body, big_stack), `mixed` (mixed_head, pwl, mixed_tail,
@@ -12,23 +12,25 @@
 //! step under `test` compiles these templates, and a syntax error in
 //! mixed_tail passed `check`, `test-exe` and `test-vpi`.
 //!
-//! Each runner is rendered as `--emit-exe` (`exe.writeRunner`) or the VPI
-//! host (`exe.writeVpiLib`) renders it and built by `zigbuild.buildExe`,
-//! with this executable as its `zig`: invoked as `zig build-exe|build-lib
-//! ...` it runs the real compiler (`VERA_RUNNERS_ZIG`) with `-fno-emit-bin`
-//! in place of `-femit-bin=X` and its own cache (`VERA_RUNNERS_CACHE`, a
-//! per-checkout directory build.zig names, so runs reuse it instead of
-//! piling up in the shared one), then leaves an empty X for the caller: the
-//! argv checked is exactly the one a build uses.
+//! Each runner is compiled as `vera --emit-exe` (target `.exe`, Debug as
+//! the CLI defaults it) or the VPI host (target `.vpi_lib`) compiles it,
+//! through `Compilation` against the `lib/` and Gompute trees this
+//! executable embeds, written under DIR as `vera` writes them, with this
+//! executable as its `zig`: invoked as
+//! `zig build-exe|build-lib --listen=- ...` it runs the real compiler
+//! (`VERA_RUNNERS_ZIG`) with `-fno-emit-bin` added and its own cache
+//! (`VERA_RUNNERS_CACHE`, a per-checkout directory build.zig names, so
+//! runs reuse it instead of piling up in the shared one), passing the
+//! compiler protocol through, and leaves an empty binary where the caller
+//! copies it from on the `emit_digest` reply: the argv checked is exactly
+//! the one a build uses.
 //!
 //! Contents:
 //! - `pub fn main(init: std.process.Init) !u8`
 
 const std = @import("std");
 const assert = std.debug.assert;
-const vera = @import("vera");
-const tb = @import("exe");
-const zigbuild = @import("zigbuild");
+const Compilation = @import("comp");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 
@@ -47,14 +49,15 @@ pub fn main(init: std.process.Init) !u8 {
     var stderr = Io.File.stderr().writerStreaming(io, &buf);
     const w = &stderr.interface;
     defer w.flush() catch {};
-    if (args.len < 4 or (args.len - 4) % 2 != 0) {
-        try w.writeAll("usage: vera-runners DIR CONTRACT INCLUDE (KIND FIXTURE)...\n");
+    if (args.len < 3 or (args.len - 3) % 2 != 0) {
+        try w.writeAll("usage: vera-runners DIR INCLUDE (KIND FIXTURE)...\n");
         return 2;
     }
-    const dir, const contract, const include = .{ args[1], args[2], args[3] };
+    const dir, const include = .{ args[1], args[2] };
+    const contract = try simTree(io, arena, dir);
     const self = try std.process.executablePathAlloc(io, arena);
     var bad: usize = 0;
-    var i: usize = 4;
+    var i: usize = 3;
     while (i < args.len) : (i += 2) {
         const kind = std.meta.stringToEnum(Kind, args[i]) orelse return error.UnknownKind;
         const fixture = args[i + 1];
@@ -68,80 +71,108 @@ pub fn main(init: std.process.Init) !u8 {
     var stdout = Io.File.stdout().writerStreaming(io, &out_buf);
     // The census on stdout: `zig build` prints a passing step's stderr as noise.
     const census = if (bad == 0) &stdout.interface else w;
-    try census.print("runners: {d} variants compiled, {d} BAD\n", .{ (args.len - 4) / 2, bad });
+    try census.print("runners: {d} variants compiled, {d} BAD\n", .{ (args.len - 3) / 2, bad });
     try census.flush();
     return if (bad == 0) 0 else 1;
 }
 
 // ---- private ----
 
-/// Renders `fixture`'s runner, checks it is the `kind` variant, and builds
-/// it with `zig` = `self`. Null when it compiled, else why not.
-fn one(gpa: Allocator, io: Io, arena: Allocator, kind: Kind, fixture: []const u8, contract: []const u8, include: []const u8, work: []const u8, self: []const u8) !?[]const u8 {
-    const source = try Io.Dir.cwd().readFileAlloc(io, fixture, arena, .limited(1 << 20));
-    const includes: []const []const u8 = &.{ include, std.fs.path.dirname(fixture).? };
-    const spec = try tb.Spec.parse(arena, source, null);
-    var bag: vera.diag.Bag = .init(gpa);
-    defer bag.deinit(gpa);
-    const settings: vera.Config = .{ .file_name = fixture, .include_dirs = includes, .require_std_includes = true, .display = .emit };
-    var result = try vera.analyze(gpa, source, settings, &bag);
-    defer result.deinit(gpa);
-    const facts = try tb.compileFacts(arena, result.lowered, result.mir);
-    // The fixture must render the variant it stands for, or the step
-    // silently stops covering that template.
-    const is = if (facts.mixed) |mx| (if (mx.events.len != 0) Kind.mixed_d2a else Kind.mixed) else Kind.fixed;
-    if (kind != .vpi and is != kind) return try arena.print("renders the {t} runner, not {t}", .{ is, kind });
-    if (kind == .vpi and is != .fixed) return try arena.print("is a {t} design; the VPI library is analog only", .{is});
-
-    var device = try result.generate(gpa, .{ .vpi_contribs = kind == .vpi }, &bag);
-    defer device.deinit(gpa);
-    if (device.refused) return "codegen refused the device";
-    var runner: Io.Writer.Allocating = .init(arena);
-    if (kind == .vpi) {
-        var vf = facts;
-        vf.validate_contract = true;
-        try tb.writeVpiLib(&runner.writer, std.fs.path.stem(fixture), &spec.bench, vf);
-    } else try tb.writeRunner(&runner.writer, arena, std.fs.path.stem(fixture), &spec.bench, facts);
-    const built = try zigbuild.buildExe(gpa, io, device.output.text, runner.written(), .{
-        .work_dir = work,
-        .contract = contract,
-        .name = result.mir.name,
-        .zig_exe = self,
-        .mixed = facts.mixed != null,
-        .shared_lib = kind == .vpi,
-    });
-    defer built.deinit(gpa);
-    return switch (built) {
-        .ok => null,
-        .failed => |text| try arena.dupe(u8, text),
-    };
+/// Writes the embedded `lib/` and Gompute trees under `<dir>/vera-src`, as
+/// `vera` writes them beside a build; returns the `contract` root.
+fn simTree(io: Io, arena: Allocator, dir: []const u8) ![]const u8 {
+    const root = try std.fs.path.join(arena, &.{ dir, "vera-src" });
+    var d = try Io.Dir.cwd().createDirPathOpen(io, root, .{});
+    defer d.close(io);
+    for (@import("sim_sources").files ++ @import("gompute_sources").files) |f| {
+        var af = try d.createFileAtomic(io, f[0], .{ .make_path = true, .replace = true });
+        defer af.deinit(io);
+        try af.file.writeStreamingAll(io, f[1]);
+        try af.replace(io);
+    }
+    return std.fs.path.join(arena, &.{ root, "lib", "contract.zig" });
 }
 
-/// `zig build-exe|build-lib ...` as the real compiler with `-fno-emit-bin`
-/// and the private cache; an empty binary on success, so the caller's build
-/// reads as one. Returns zig's exit code.
+/// Compiles `fixture`'s runner, checks it is the `kind` variant, and builds
+/// it with `zig` = `self`. Null when it compiled, else why not.
+fn one(gpa: Allocator, io: Io, arena: Allocator, kind: Kind, fixture: []const u8, contract: []const u8, include: []const u8, work: []const u8, self: []const u8) !?[]const u8 {
+    const comp = try Compilation.create(gpa, io, .{
+        .paths = try arena.dupe([]const u8, &.{fixture}),
+        .include_dirs = try arena.dupe([]const u8, &.{ include, std.fs.path.dirname(fixture).? }),
+        .target = if (kind == .vpi) .vpi_lib else .exe,
+        .optimize = if (kind == .vpi) .fast else .debug,
+        .contract = contract,
+        .work_dir = work,
+        .zig_exe = self,
+    });
+    defer comp.destroy();
+    try comp.update();
+    var errors = try comp.getAllErrors();
+    defer errors.deinit(gpa);
+    if (errors.failed() or comp.outputs.status != 0) {
+        var why: std.ArrayList(u8) = .empty;
+        try why.print(arena, "status {d}: {s}", .{ comp.outputs.status, comp.outputs.err.items });
+        for (errors.messages()) |m| try why.print(arena, "{t} {s}\n", .{ errors.message(m).tag.code, errors.string(errors.message(m).msg) });
+        return why.items;
+    }
+    // The fixture must render the variant it stands for, or the step
+    // silently stops covering that template.
+    const an = &comp.analysis.?;
+    const is = if (!an.mixed) Kind.fixed else if (an.d2a_events.len != 0) Kind.mixed_d2a else Kind.mixed;
+    if (kind != .vpi and is != kind) return try arena.print("renders the {t} runner, not {t}", .{ is, kind });
+    if (kind == .vpi and is != .fixed) return try arena.print("is a {t} design; the VPI library is analog only", .{is});
+    assert(comp.outputs.exe != null);
+    return null;
+}
+
+/// `zig build-exe|build-lib --listen=- ...` as the real compiler with
+/// `-fno-emit-bin` and the private cache, its protocol passed through; on
+/// the `emit_digest` reply an empty binary where `link` copies it from
+/// (`<cache>/o/<digest>/<file>`, the caller's cache), so the caller's
+/// build reads as one. Returns zig's exit code.
 fn asZig(arena: Allocator, io: Io, env: *const std.process.Environ.Map, args: []const []const u8) !u8 {
     const zig = env.get("VERA_RUNNERS_ZIG") orelse return error.NoVeraRunnersZig;
     const cache = env.get("VERA_RUNNERS_CACHE") orelse return error.NoVeraRunnersCache;
     var argv: std.ArrayList([]const u8) = .empty;
-    try argv.append(arena, zig);
-    var bin: ?[]const u8 = null;
-    var k: usize = 1;
+    try argv.appendSlice(arena, &.{ zig, args[1], "-fno-emit-bin", "--cache-dir", cache });
+    var theirs: ?[]const u8 = null;
+    var name: ?[]const u8 = null;
+    var k: usize = 2;
     while (k < args.len) : (k += 1) {
-        if (std.mem.cutPrefix(u8, args[k], "-femit-bin=")) |p| {
-            bin = p;
-            try argv.append(arena, "-fno-emit-bin");
-        } else if (std.mem.eql(u8, args[k], "--cache-dir") and k + 1 < args.len) {
-            k += 1; // the private cache, below
-        } else try argv.append(arena, args[k]);
+        if (std.mem.eql(u8, args[k], "--cache-dir") and k + 1 < args.len) {
+            k += 1;
+            theirs = args[k];
+        } else {
+            if (std.mem.eql(u8, args[k], "--name") and k + 1 < args.len) name = args[k + 1];
+            try argv.append(arena, args[k]);
+        }
     }
-    const out = bin orelse return error.NoEmitBin;
-    try argv.appendSlice(arena, &.{ "--cache-dir", cache });
-    var child = try std.process.spawn(io, .{ .argv = argv.items });
-    const code: u8 = switch (try child.wait(io)) {
+    const t = &@import("builtin").target;
+    const file = if (std.mem.eql(u8, args[1], "build-lib"))
+        try arena.print("{s}{s}{s}", .{ t.libPrefix(), name orelse return error.NoName, t.dynamicLibSuffix() })
+    else
+        try arena.print("{s}{s}", .{ name orelse return error.NoName, t.exeFileExt() });
+    var child = try std.process.spawn(io, .{ .argv = argv.items, .stdout = .pipe });
+    var in_buf: [4096]u8 = undefined;
+    var from = child.stdout.?.readerStreaming(io, &in_buf);
+    var out_buf: [4096]u8 = undefined;
+    var to = Io.File.stdout().writerStreaming(io, &out_buf);
+    const Msg = std.zig.Server.Message;
+    while (true) {
+        const header = from.interface.takeStruct(Msg.Header, .little) catch break;
+        const body = try from.interface.readAlloc(arena, header.bytes_len);
+        try to.interface.writeStruct(header, .little);
+        if (header.tag == .emit_digest and body.len >= @sizeOf(Msg.EmitDigest) + std.Build.Cache.bin_digest_len) {
+            const digest = body[@sizeOf(Msg.EmitDigest)..][0..std.Build.Cache.bin_digest_len];
+            const dir = try std.fs.path.join(arena, &.{ theirs orelse return error.NoCacheDir, "o", &std.Build.Cache.binToHex(digest.*) });
+            try Io.Dir.cwd().createDirPath(io, dir);
+            try Io.Dir.cwd().writeFile(io, .{ .sub_path = try std.fs.path.join(arena, &.{ dir, file }), .data = "" });
+        }
+        try to.interface.writeAll(body);
+        try to.interface.flush();
+    }
+    return switch (try child.wait(io)) {
         .exited => |c| c,
         else => 1,
     };
-    if (code == 0) try Io.Dir.cwd().writeFile(io, .{ .sub_path = out, .data = "" });
-    return code;
 }

@@ -45,7 +45,6 @@ pub fn add(g: Graph, ams: bool) Added {
     const contract = byName(g.mods, "contract");
     const std_kernels = byName(g.mods, "std_kernels");
     const vera = byName(g.mods, "vera");
-    const sim = byName(g.mods, "sim");
 
     const fmt = b.addFmt(.{ .paths = b.pathList(&.{ "lib", "src", "tests", "tools", "build.zig", "build" }), .check = true });
     test_step.dependOn(&fmt.step);
@@ -111,7 +110,7 @@ pub fn add(g: Graph, ams: bool) Added {
     }
 
     // LLVM: the self-hosted backend emits no coverage, so the fuzzer sees no PCs.
-    const fuzz_test = b.addTest(.{ .name = "fuzz", .root_module = m.make("tests/fuzz.zig", &.{ .{ .name = "vera", .module = vera }, .{ .name = "exe", .module = byName(mods, "exe") }, .{ .name = "sim", .module = sim } }), .use_llvm = true });
+    const fuzz_test = b.addTest(.{ .name = "fuzz", .root_module = m.make("tests/fuzz.zig", &.{ .{ .name = "comp", .module = byName(mods, "comp") }, .{ .name = "codegen", .module = byName(mods, "codegen") }, .{ .name = "vams", .module = byName(mods, "vams") } }), .use_llvm = true });
     b.step("fuzz", "The in-process fuzz targets on the stock runner (`zig build fuzz --fuzz[=N]`: coverage-guided)").dependOn(&b.addRunArtifact(fuzz_test).step);
 
     const rng_ref = m.make("tests/rng_reference.zig", &.{.{ .name = "std_kernels", .module = std_kernels }});
@@ -181,10 +180,9 @@ pub fn add(g: Graph, ams: bool) Added {
     const suite_exe = b.addExecutable(.{ .name = "vera-suite", .root_module = suite_mod });
     // Generated inputs through every pass (tests/generators.zig).
     const gen_mod = m.make("tests/generators.zig", &.{
-        .{ .name = "vera", .module = vera },
-        .{ .name = "zigbuild", .module = byName(mods, "zigbuild") },
-        .{ .name = "sim", .module = sim },
-        .{ .name = "digital", .module = byName(mods, "digital") },
+        .{ .name = "comp", .module = byName(mods, "comp") },
+        .{ .name = "link", .module = byName(mods, "link") },
+        .{ .name = "vams", .module = byName(mods, "vams") },
     });
     const gen_tests = testRun(b, "generators", gen_mod, runner, results_dir);
     test_step.dependOn(&gen_tests.step);

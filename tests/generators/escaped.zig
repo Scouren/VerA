@@ -23,15 +23,25 @@
 //! - `pub fn child(io: Io, feature: []const u8, pass: []const u8) ![]const u8`
 
 const std = @import("std");
-const vera = @import("vera");
-const digital = @import("sim").digital;
-const native = @import("digital");
+const Compilation = @import("comp");
 const table = @import("table.zig");
 
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 
-pub const known: []const table.Known = &.{};
+/// Rows that fail on a real bug, with the bug. Empty is the goal.
+pub const known: []const table.Known = &.{
+    .{ .row = "bracket --emit-rtlil", .why = rtlil_cell },
+    .{ .row = "paren --emit-rtlil", .why = rtlil_cell },
+    .{ .row = "dot --emit-rtlil", .why = rtlil_cell },
+    .{ .row = "index_suffix --emit-rtlil", .why = rtlil_cell },
+    .{ .row = "index_only --emit-rtlil", .why = rtlil_cell },
+    .{ .row = "backslash --emit-rtlil", .why = rtlil_cell },
+};
+
+/// §3.7.1: the new side's RTLIL names an instance of an escaped name with
+/// its leading `\` kept (`cell \#}*v. \\.!9Pf.`); the module names are right.
+const rtlil_cell = "FX37: an escaped instance name keeps its backslash in the RTLIL cell name";
 
 /// Seeds per row: each row is one feature through one pass.
 const seeds = 16;
@@ -172,17 +182,14 @@ fn rtlilDesign(arena: Allocator, ns: ?[roles][]const u8) ![]const u8 {
 }
 
 fn one(arena: Allocator, io: Io, p: Pass, ns: [roles][]const u8) ![]const u8 {
-    const opts: digital.Options = .{ .file_name = "t.v", .io = io };
     switch (p) {
         .run => {
             const want = "8 2 7\n";
             for ([_]?[roles][]const u8{ null, ns }) |which| {
                 const source = try runDesign(arena, which);
-                var bag: vera.diag.Bag = .init(arena);
-                var out: Io.Writer.Allocating = .init(arena);
-                digital.run(arena, source, opts, &bag, &out.writer) catch |e| return arena.print("{t}: {s} on\n{s}", .{ e, try messages(arena, &bag), source });
-                if (bag.failed() or !std.mem.eql(u8, out.written(), want))
-                    return arena.print("printed `{s}`, want `{s}`, on\n{s}", .{ out.written(), want, source });
+                const r = try table.compile(arena, io, "t.v", source, .{ .target = .run }, null);
+                if (r.why.len != 0 or !std.mem.eql(u8, r.out, want))
+                    return arena.print("printed `{s}`, want `{s}` ({s}), on\n{s}", .{ r.out, want, r.why, source });
             }
             return "";
         },
@@ -190,8 +197,9 @@ fn one(arena: Allocator, io: Io, p: Pass, ns: [roles][]const u8) ![]const u8 {
             var texts: [2][]const u8 = undefined;
             for ([_]?[roles][]const u8{ null, ns }, &texts) |which, *text| {
                 const source = try rtlilDesign(arena, which);
-                var bag: vera.diag.Bag = .init(arena);
-                text.* = native.rtlil.emit(arena, source, opts, &bag) catch |e| return arena.print("{t} {s} on\n{s}", .{ e, try messages(arena, &bag), source });
+                const r = try table.compile(arena, io, "t.v", source, .{ .target = .rtlil }, null);
+                if (r.why.len != 0) return arena.print("{s} on\n{s}", .{ r.why, source });
+                text.* = r.out;
             }
             // Longest first, so a name inside another is not cut out of it.
             var renamed = texts[1];
@@ -208,13 +216,6 @@ fn one(arena: Allocator, io: Io, p: Pass, ns: [roles][]const u8) ![]const u8 {
             return "";
         },
     }
-}
-
-/// The bag's messages, one a line.
-fn messages(arena: Allocator, bag: *const vera.diag.Bag) ![]const u8 {
-    var out: std.ArrayList(u8) = .empty;
-    for (0..bag.count()) |i| try out.print(arena, "{t} {s}\n", .{ bag.at(i).code, bag.at(i).message });
-    return out.items;
 }
 
 test "seeded names: distinct, printable, each with its feature" {

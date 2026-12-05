@@ -37,6 +37,9 @@ const Zcu = sema.Zcu;
 /// more files than any design (the preprocessor's own `files_max`).
 pub const requests_max: u32 = vams.Preprocessor.files_max;
 
+/// A unit's Vir before AstGen (and after a parse error): nothing to free.
+const empty_vir: vams.Vir = .{ .instructions = .empty, .extra = &.{}, .string_bytes = &.{}, .diag = .empty };
+
 /// The SPICE netlist unit's name, as `__FILE__` and a diagnostic print it.
 const netlist_unit = "spice_netlist.vams";
 
@@ -172,7 +175,10 @@ pub fn preprocess(comp: *Compilation) !bool {
     // ponytail: one unit per compilation. The preprocessor writes one text
     // whose directive events are positions in it; a unit per input waits
     // for `Directives` per unit (docs/rewrite/comp.md, "decisions").
-    try comp.units.append(comp.gpa, .{ .text = try comp.arena().dupeSentinel(u8, out.text, 0), .tree = undefined, .vir = undefined, .builtins = 0 });
+    // Empty, not undefined: `destroy` frees every unit, also one whose
+    // parse or AstGen ran out of memory.
+    const text = try comp.arena().dupeSentinel(u8, out.text, 0);
+    try comp.units.append(comp.gpa, .{ .text = text, .tree = .{ .source = text, .tokens = .empty, .nodes = .empty, .extra_data = &.{}, .errors = &.{} }, .vir = empty_vir, .builtins = 0 });
     assert(comp.units.items.len == 1);
     return true;
 }
@@ -315,7 +321,6 @@ fn astgenUnit(comp: *Compilation, unit: u32) Allocator.Error!?void {
     const gpa = comp.gpa;
     const u = &comp.units.items[unit];
     u.tree = try vams.Ast.parse(gpa, u.text, .{ .keywords = comp.config.language, .discrete = comp.config.digital(), .verilog_a = comp.config.sim == .verilog_a });
-    u.vir = .{ .instructions = .empty, .extra = &.{}, .string_bytes = &.{}, .diag = .empty };
     if (u.tree.errors.len != 0) return null;
     u.vir = try vams.AstGen.generate(gpa, &u.tree, .{ .directives = comp.pp.output().directives, .ieee1364 = comp.config.digital() });
     u.builtins = builtinModules(comp, u);

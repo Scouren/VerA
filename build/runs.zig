@@ -28,7 +28,6 @@ pub fn add(g: Graph, suite_exe: *Build.Step.Compile, check: *Build.Step, espice_
     const all_step = g.all_step;
     const runner = g.runner;
     const results_dir = g.results_dir;
-    const vera = byName(g.mods, "vera");
 
     // No expectExitCode: a stdio check makes a Run cacheable, and the inputs are read at run time.
     const suite_run_all = b.addRunArtifact(suite_exe);
@@ -209,16 +208,15 @@ pub fn add(g: Graph, suite_exe: *Build.Step.Compile, check: *Build.Step, espice_
     // The runner templates (src/codegen/exe/text): one runner per variant,
     // type-checked as its build compiles it (tests/runners.zig).
     const runners_mod = m.make("tests/runners.zig", &.{
-        .{ .name = "vera", .module = vera },
-        .{ .name = "exe", .module = byName(mods, "exe") },
-        .{ .name = "zigbuild", .module = byName(mods, "zigbuild") },
+        .{ .name = "comp", .module = byName(mods, "comp") },
+        .{ .name = "sim_sources", .module = common.simSources(b) },
+        .{ .name = "gompute_sources", .module = common.gomputeSources(b) },
     });
     const runners_exe = b.addExecutable(.{ .name = "vera-runners", .root_module = runners_mod });
     all_step.dependOn(&runners_exe.step);
     check.dependOn(&b.addExecutable(.{ .name = "check", .root_module = runners_mod, .use_llvm = false }).step);
     const runners = b.addRunArtifact(runners_exe);
     _ = runners.addOutputDirectoryArg("runners");
-    runners.addFileArg2(b.path("lib/contract.zig"), .{ .make_absolute = true });
     runners.addDirectoryArg2(b.path("tests/conformance/tests/include"), .{ .make_absolute = true });
     for ([_][2][]const u8{
         .{ "fixed", "verilog-a/ch04_expressions/multiply.va" },
@@ -229,8 +227,6 @@ pub fn add(g: Graph, suite_exe: *Build.Step.Compile, check: *Build.Step, espice_
         runners.addArg(row[0]);
         runners.addFileArg2(b.path(b.fmt("tests/conformance/tests/{s}", .{row[1]})), .{ .make_absolute = true });
     }
-    // The runners import the contract and `sim` trees at their build.
-    for (globFiles(b, "lib", "")) |f| runners.addFileInput(b.path(f));
     runners.setEnvironmentVariable("VERA_RUNNERS_ZIG", b.graph.zig_exe);
     runners.setEnvironmentVariable("VERA_RUNNERS_CACHE", b.fmt("{s}/zig-cache", .{checkoutWorkDir(b, "vera-runners")}));
     dropNixTmpKeys(runners);

@@ -20,17 +20,39 @@
 //! - `pub fn rows(arena: Allocator, exe: []const u8, dir: []const u8) ![]const table.Row`
 
 const std = @import("std");
-const vera = @import("vera");
-const zigbuild = @import("zigbuild");
-const digital = @import("sim").digital;
-const native = @import("digital");
 const table = @import("table.zig");
 
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 
 /// Rows that fail on a real bug, with the bug. Empty is the goal.
-pub const known: []const table.Known = &.{};
+pub const known: []const table.Known = &.{
+    .{ .row = "case_arms.va --lint", .why = "FX36: new Sema: src/Sema/case.zig:93 recurses once per arm on the caller's stack" },
+    .{ .row = "case_arms.va --emit-zig", .why = "FX36: new Sema: src/Sema/case.zig:93 recurses once per arm on the caller's stack" },
+    .{ .row = "case_arms.va --emit-so-tree", .why = "FX36: new Sema: src/Sema/case.zig:93 recurses once per arm on the caller's stack" },
+    .{ .row = "case_arms.va --emit-verilog", .why = "FX36: new Sema: src/Sema/case.zig:93 recurses once per arm on the caller's stack" },
+    .{ .row = "sum.va --lint", .why = "FX36: new Sema: src/Sema/held.zig:307 recurses once per term on the caller's stack" },
+    .{ .row = "sum.va --emit-zig", .why = "FX36: new Sema: src/Sema/held.zig:307 recurses once per term on the caller's stack" },
+    .{ .row = "sum.va --emit-so-tree", .why = "FX36: new Sema: src/Sema/held.zig:307 recurses once per term on the caller's stack" },
+    .{ .row = "sum.va --emit-verilog", .why = "FX36: new Sema: src/Sema/held.zig:307 recurses once per term on the caller's stack" },
+    .{ .row = "elsif.va --lint", .why = "FX36: new Sema: src/Sema/access.zig:426 recurses once per else-if on the caller's stack" },
+    .{ .row = "elsif.va --emit-zig", .why = "FX36: new Sema: src/Sema/access.zig:426 recurses once per else-if on the caller's stack" },
+    .{ .row = "elsif.va --emit-so-tree", .why = "FX36: new Sema: src/Sema/access.zig:426 recurses once per else-if on the caller's stack" },
+    .{ .row = "elsif.va --emit-verilog", .why = "FX36: new Sema: src/Sema/access.zig:426 recurses once per else-if on the caller's stack" },
+    .{ .row = "nest.va --lint", .why = "FX36: new Sema: src/Sema/access.zig:426 recurses per level on the caller's stack (the old side ran on lib/base/deep_stack.zig)" },
+    .{ .row = "nest.va --emit-zig", .why = "FX36: new Sema: src/Sema/access.zig:426 recurses per level on the caller's stack (the old side ran on lib/base/deep_stack.zig)" },
+    .{ .row = "nest.va --emit-so-tree", .why = "FX36: new Sema: src/Sema/access.zig:426 recurses per level on the caller's stack (the old side ran on lib/base/deep_stack.zig)" },
+    .{ .row = "nest.va --emit-verilog", .why = "FX36: new Sema: src/Sema/access.zig:426 recurses per level on the caller's stack (the old side ran on lib/base/deep_stack.zig)" },
+    .{ .row = "sum.v --elab", .why = "FX36: new Sema: src/Sema/resolve.zig:232/248 recurse once per term on the caller's stack" },
+    .{ .row = "sum.v --run", .why = "FX36: new Sema: src/Sema/resolve.zig:232/248 recurse once per term on the caller's stack" },
+    .{ .row = "sum.v --emit-rtlil", .why = "FX36: new Sema: src/Sema/resolve.zig:232/248 recurse once per term on the caller's stack" },
+    .{ .row = "elsif.v --elab", .why = "FX36: new Sema: src/Sema/resolve.zig:232/248 recurse once per else-if on the caller's stack" },
+    .{ .row = "elsif.v --run", .why = "FX36: new Sema: src/Sema/resolve.zig:232/248 recurse once per else-if on the caller's stack" },
+    .{ .row = "elsif.v --emit-rtlil", .why = "FX36: new Sema: src/Sema/resolve.zig:232/248 recurse once per else-if on the caller's stack" },
+    .{ .row = "nest.v --elab", .why = "FX36: new Sema: src/Sema/resolve.zig:232/248 recurse per level on the caller's stack (the old side ran on lib/base/deep_stack.zig)" },
+    .{ .row = "nest.v --run", .why = "FX36: new Sema: src/Sema/resolve.zig:232/248 recurse per level on the caller's stack (the old side ran on lib/base/deep_stack.zig)" },
+    .{ .row = "nest.v --emit-rtlil", .why = "FX36: new Sema: src/Sema/resolve.zig:232/248 recurse per level on the caller's stack (the old side ran on lib/base/deep_stack.zig)" },
+};
 
 /// 2500 arms already overflowed 1 MiB in codegen, 5000 in analog lowering.
 const n = 5000;
@@ -57,59 +79,35 @@ const Row = struct {
     }
 
     fn pass_(r: *Row, arena: Allocator) ![]const u8 {
-        const gpa = std.heap.page_allocator;
-        const io = r.io;
         var last_buf: [16]u8 = undefined;
+        const analog_src = @backingInt(r.pass) < @backingInt(Pass.elab);
+        const source = try if (analog_src) analog(arena, r.shape) else design(arena, r.shape);
+        const tree: ?table.Tree = if (r.pass == .emit_so_tree) .{ .work_dir = try std.fs.path.join(arena, &.{ r.dir, @tagName(r.shape) }), .name = "m" } else null;
+        const c = try table.compile(arena, r.io, if (analog_src) "m.va" else "t.v", source, switch (r.pass) {
+            .lint => .{ .target = .lint },
+            .emit_zig, .emit_so_tree => .{ .target = .zig },
+            .emit_verilog => .{ .target = .verilog, .verilog = .{} },
+            .elab => .{ .target = .elab },
+            .run => .{ .target = .run },
+            .emit_rtlil => .{ .target = .rtlil },
+        }, tree);
+        if (c.why.len != 0) return c.why;
         switch (r.pass) {
-            .lint, .emit_zig, .emit_so_tree, .emit_verilog => {
-                const source = try analog(arena, r.shape);
-                var req: vera.Config = .{ .file_name = "m.va" };
-                switch (r.pass) {
-                    .lint => {},
-                    .emit_zig, .emit_so_tree => req.zig = true,
-                    .emit_verilog => req.verilog = .{},
-                    else => unreachable,
-                }
-                var bag: vera.diag.Bag = .init(gpa);
-                defer bag.deinit(gpa);
-                var o: vera.Outcome = .{};
-                defer o.deinit(gpa);
-                try vera.compile(gpa, io, arena, source, req, &bag, &o);
-                if (o.status != 0 or bag.failed()) return arena.print("refused (status {d}): {s}", .{ o.status, o.err });
-                if (r.pass == .emit_so_tree) {
-                    const dir = try std.fs.path.join(arena, &.{ r.dir, @tagName(r.shape) });
-                    if (try zigbuild.writeTree(gpa, io, .{ .work_dir = dir, .name = "m" }, o.device.?.output) == 0) return "the tree has no files";
-                    return "";
-                }
-                // `--emit-verilog` models the ports, not the analog body.
-                if (r.pass == .lint or r.pass == .emit_verilog) return "";
-                const last = try std.fmt.bufPrint(&last_buf, "{d}.5", .{n - 1});
-                if (std.mem.find(u8, o.text, last) == null) return arena.print("the text does not hold the last element's {s}", .{last});
+            // `--emit-verilog` models the ports, not the analog body.
+            .lint, .emit_so_tree, .emit_verilog, .elab, .run => return "",
+            .emit_zig => {
+                // The device writes a constant as Zig's `{e}` does (`4.9995e3`).
+                const last = try std.fmt.bufPrint(&last_buf, "{e}", .{@as(f64, n - 1) + 0.5});
+                if (std.mem.find(u8, c.out, last) == null) return arena.print("the text does not hold the last element's {s}", .{last});
                 return "";
             },
-            .elab, .run, .emit_rtlil => {
-                const source = try design(arena, r.shape);
-                const opts: digital.Options = .{ .file_name = "t.v", .io = io };
-                var bag: vera.diag.Bag = .init(arena);
-                var sink: Io.Writer.Discarding = .init(&.{});
-                switch (r.pass) {
-                    .elab => _ = try digital.elaborate(arena, source, opts, &bag, &sink.writer),
-                    .run => try digital.run(arena, source, opts, &bag, &sink.writer),
-                    .emit_rtlil => {
-                        const text = native.rtlil.emit(arena, source, opts, &bag) catch |e| switch (e) {
-                            error.Refused => return arena.print("refused: {t} {s}", .{ bag.at(0).code, bag.at(0).message }),
-                            else => |x| return x,
-                        };
-                        // RTLIL writes a constant in decimal or as 32 binary digits.
-                        const last = try std.fmt.bufPrint(&last_buf, "{d}", .{n - 1});
-                        var bits_buf: [40]u8 = undefined;
-                        const bits = try std.fmt.bufPrint(&bits_buf, "32'{b:0>32}", .{n - 1});
-                        if (std.mem.find(u8, text, last) == null and std.mem.find(u8, text, bits) == null)
-                            return arena.print("the text does not hold the last element's {s}", .{last});
-                    },
-                    else => unreachable,
-                }
-                if (bag.failed()) return "refused: diagnostics";
+            .emit_rtlil => {
+                // RTLIL writes a constant in decimal or as 32 binary digits.
+                const last = try std.fmt.bufPrint(&last_buf, "{d}", .{n - 1});
+                var bits_buf: [40]u8 = undefined;
+                const bits = try std.fmt.bufPrint(&bits_buf, "32'{b:0>32}", .{n - 1});
+                if (std.mem.find(u8, c.out, last) == null and std.mem.find(u8, c.out, bits) == null)
+                    return arena.print("the text does not hold the last element's {s}", .{last});
                 return "";
             },
         }

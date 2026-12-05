@@ -17,7 +17,7 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const vera = @import("vera");
-const tb = @import("exe");
+const tb = @import("codegen").bench;
 const harness = @import("Fixtures.zig");
 
 const Io = std.Io;
@@ -126,7 +126,10 @@ pub fn compileFixture(gpa: std.mem.Allocator, f: Fixture, source: []const u8, d:
         // Annex E.2: the fixture's `//! spice` cards, read as a netlist.
         .spice_netlist = d.harness.spice,
         .spice_path = f.path,
-        .discipline_resolution = d.harness.discipline_resolution,
+        .discipline_resolution = switch (d.harness.discipline_resolution) {
+            .basic => .basic,
+            .detail => .detail,
+        },
     }, &diags) catch |err| {
         if (err == error.OutOfMemory) {
             diags.deinit(gpa);

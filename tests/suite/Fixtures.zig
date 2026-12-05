@@ -42,8 +42,7 @@ const Digital = @import("Digital.zig");
 const Lint = @import("Lint.zig");
 const Walk = @import("Walk.zig");
 const std = @import("std");
-const tb = @import("exe");
-const zigbuild = @import("zigbuild");
+const tb = @import("codegen").bench;
 /// `fixture_root` and `repo_root`, from `build.zig`; shared by every runner
 /// so all compilers are judged on the same fixtures.
 const options = @import("suite_options");
@@ -136,10 +135,10 @@ pub const Compiler = struct {
     /// its passes as XPASS.
     owns_xfail: bool,
     /// Passed back to `check`; type-erased so `run` is one function.
-    ctx: *anyopaque,
+    ctx: *const anyopaque,
     /// Judges one fixture; writes any detail to `w` and nowhere else.
     check: *const fn (
-        ctx: *anyopaque,
+        ctx: *const anyopaque,
         gpa: std.mem.Allocator,
         io: Io,
         arena: std.mem.Allocator,
@@ -148,10 +147,6 @@ pub const Compiler = struct {
         d: tb.Spec,
         w: *Io.Writer,
     ) anyerror!Result,
-    /// Runs once over the whole fixture list before any `check`, on `jobs`
-    /// workers: work `check` can share across fixtures (VerA builds its
-    /// testbenches in batches here). Null: nothing to share.
-    prepare: ?*const fn (ctx: *anyopaque, gpa: std.mem.Allocator, io: Io, fixtures: []const Fixture, jobs: usize) anyerror!void = null,
 };
 
 /// Every suite knob, parsed once by `tests/suite.zig` and shared by all the
@@ -167,18 +162,14 @@ pub const Config = struct {
     /// Worker threads, default one per core. `-j1` prints as it goes, which
     /// shows the fixture a run is stuck on.
     jobs: usize = 0,
-    /// Optimize mode of the per-fixture testbench binaries (`-Doptimize` builds
-    /// the runner). Debug: a testbench compiles for seconds and runs for
+    /// `vera --optimize=` of the per-fixture testbench binaries (`-Doptimize`
+    /// builds the runner). Debug: a testbench compiles for seconds and runs for
     /// microseconds, and safety checks make a codegen bug trap instead of
     /// printing a plausible wrong number. Zig floats are strict IEEE in every
     /// mode, so `--fixture-opt=ReleaseFast` asks only about optimization.
-    fixture_opt: std.lang.Optimize = .debug,
-    /// `--fixture-backend=llvm|native`; null is `Backend.auto(fixture_opt, <host>)`.
-    fixture_backend: ?zigbuild.Backend = null,
-    /// `--no-batch` builds every fixture testbench alone (`Compiler.prepare`
-    /// is skipped): the escape hatch, and the baseline a batched run is
-    /// compared against.
-    batch: bool = true,
+    fixture_opt: []const u8 = "Debug",
+    /// `vera --zig-backend=`: `llvm` or `native`; null is the driver's `auto`.
+    fixture_backend: ?[]const u8 = null,
 
     /// Returns the defaults, with `jobs` from `defaultJobs` and `root` from
     /// `options.fixtureRoot()`.
@@ -240,22 +231,16 @@ pub var certify: bool = false;
 /// (`tools/conformance.py promote-reject-only`). Positive fixtures are not run.
 pub var probe_reject_only: bool = false;
 
-/// The `vera` executable, for the one fixture no in-process runner can judge:
-/// a `//! expect vcd` digital run, whose evidence is a FILE the run writes.
-/// Set once by `tests/suite.zig`, which is handed the path; read-only after.
+/// The `vera` executable every fixture is judged by (`Analog` spawns it per
+/// fixture), absolute: a child runs in its own work directory. Set once by
+/// `Suite.main`, which is handed the path; read-only after.
 pub var vera_exe: ?[]const u8 = null;
 
 const lint = Lint;
 const digital = Digital;
 
-/// `--fixture-opt=` names. Zig 0.17 renamed `std.lang.Optimize`'s tags
-/// (`fast`, ...); the flag keeps the names it always took.
-const optimize_names = std.StaticStringMap(std.lang.Optimize).initComptime(.{
-    .{ "Debug", .debug },
-    .{ "ReleaseSafe", .safe },
-    .{ "ReleaseFast", .fast },
-    .{ "ReleaseSmall", .small },
-});
+/// `--fixture-opt=` names, `vera --optimize=`'s.
+const optimize_names = [_][]const u8{ "Debug", "ReleaseSafe", "ReleaseFast", "ReleaseSmall" };
 
 /// The default never exceeds this many concurrent fixture builds, whatever
 /// the core and RAM count. 2026-10-17: a gate's suite (15 jobs by `job_ram`),
@@ -357,7 +342,6 @@ pub fn usage(io: Io, why: []const u8) !u8 {
 /// which decides whether it is a filter. Exits 2 on a malformed value.
 pub fn takeArg(cfg: *Config, a: []const u8) bool {
     if (std.mem.eql(u8, a, "--strict")) cfg.strict = true //
-    else if (std.mem.eql(u8, a, "--no-batch")) cfg.batch = false //
     else if (std.mem.startsWith(u8, a, "--fixture-root=")) cfg.root = a["--fixture-root=".len..] //
     else if (std.mem.eql(u8, a, "--certify")) certify = true //
     else if (std.mem.eql(u8, a, "--probe-reject-only")) probe_reject_only = true //
@@ -370,16 +354,20 @@ pub fn takeArg(cfg: *Config, a: []const u8) bool {
     } //
     else if (std.mem.startsWith(u8, a, "--fixture-opt=")) {
         const name = a["--fixture-opt=".len..];
-        cfg.fixture_opt = optimize_names.get(name) orelse {
+        for (optimize_names) |o| {
+            if (std.mem.eql(u8, o, name)) break;
+        } else {
             std.debug.print("suite: not an optimize mode: {s}\n", .{name});
             std.process.exit(2);
-        };
+        }
+        cfg.fixture_opt = name;
     } else if (std.mem.startsWith(u8, a, "--fixture-backend=")) {
         const name = a["--fixture-backend=".len..];
-        cfg.fixture_backend = if (std.mem.eql(u8, name, "llvm")) .llvm else if (std.mem.eql(u8, name, "native")) .self_hosted else {
+        if (!std.mem.eql(u8, name, "llvm") and !std.mem.eql(u8, name, "native")) {
             std.debug.print("suite: not llvm|native: {s}\n", .{name});
             std.process.exit(2);
-        };
+        }
+        cfg.fixture_backend = name;
     } else if (numeric(a, "-j") orelse numeric(a, "--jobs=")) |n| cfg.jobs = @max(n, 1) //
     else return false;
     return true;
@@ -410,8 +398,6 @@ pub fn run(
         try w.flush();
         return 1;
     }
-
-    if (compiler.prepare) |prepare| if (cfg.batch) try prepare(compiler.ctx, gpa, io, fixtures, @max(cfg.jobs, 1));
 
     const strict = cfg.strict;
     var counts: Counts = .{};

@@ -222,7 +222,7 @@ def quantile(sorted_vals, p):
 
 
 def speed(strict, sweep):
-    rows = tsv(strict, "fixture\tdemands\tvera_ns\tvera_out\tvera_ok")
+    rows = tsv(strict, "fixture\tdemands\tvera_ns\tvera_ok")
     fx = [{"path": r["fixture"], "demands": r["demands"], "ns": int(r["vera_ns"]),
            "ok": r["vera_ok"] == "1"} for r in rows if r["vera_ns"].isdigit()]
     chapters = {}
@@ -467,7 +467,7 @@ def render(d):
     # --- Speed -------------------------------------------------------------
     o.append("<h2 id=speed>Speed</h2>")
     o.append(f"<p class=note>Suite timing table: {E(s['header'])}. One accept/reject compilation per fixture, "
-             "source in, device text out.</p><div class=tiles>")
+             "one `vera --check` process.</p><div class=tiles>")
     for r in s["summary"]:
         for k in ("p50_ns", "p90_ns", "p99_ns", "max_ns"):
             o.append(tile(fmt_ns(int(r[k])), f"{k[:-3]} compile time, {r['n']} fixtures"))

@@ -253,7 +253,7 @@ pub fn declareNet(l: *Lower, f: u32, first: Inst.Index, decls: []const Inst.Inde
         .output => if (slice) |lo| {
             try sendLane(l, f, c, n.slot, width, lo, deferred);
         } else try send(l, f, c, n.slot, width, signed, deferred),
-        .inout => if (slice != null) return l.refuse("an inout port of an instance array element") else try joinPort(l, n.net, width, c),
+        .inout => try joinPort(l, n.net, width, slice orelse 0, c),
         .none => return l.refuse("a port with no direction"),
     }
 }
@@ -484,9 +484,11 @@ fn sendLane(l: *Lower, f: u32, c: Conn, src: u32, width: u32, lo: u32, deferred:
 }
 
 /// §12.3.10 an inout port (net `at`, `width` bits) joined to the nets its
-/// connection names, rightmost operand first: the bits both sides have,
-/// one `tran` each; the rest of either side connects nothing.
-fn joinPort(l: *Lower, at: u32, width: u32, c: Conn) Error!void {
+/// connection names from bit `lo` of it (§12.1.2 an instance array
+/// element's own slice; 0 otherwise), rightmost operand first: the bits
+/// both sides have, one `tran` each; the rest of either side connects
+/// nothing.
+fn joinPort(l: *Lower, at: u32, width: u32, lo: u32, c: Conn) Error!void {
     l.sink_use = .port;
     defer l.sink_use = .assign;
     const saved = l.frame;
@@ -494,16 +496,19 @@ fn joinPort(l: *Lower, at: u32, width: u32, c: Conn) Error!void {
     l.frame = c.frame;
     var leaves: std.ArrayList(Inst.Ref) = .empty;
     try leavesOf(l, c.actual, &leaves);
-    var lo: u32 = 0;
+    var pos: u32 = 0;
     var k = leaves.items.len;
-    while (k != 0 and lo < width) {
+    while (k != 0 and pos < lo + width) {
         k -= 1;
         const op = try nets.sink(l, leaves.items[k]);
-        const n = @min(op.width, width - lo);
-        for (0..n) |j| try join(l, c.frame, at, lo + @as(u32, @intCast(j)), op.net, op.lo + @as(u32, @intCast(j)));
-        lo += n;
+        const start = @max(pos, lo);
+        const end = @min(pos + op.width, lo + width);
+        if (start < end) for (start..end) |b| {
+            const bit: u32 = @intCast(b);
+            try join(l, c.frame, at, bit - lo, op.net, op.lo + (bit - pos));
+        };
+        pos += op.width;
     }
-    assert(lo <= width);
 }
 
 /// §7.6 bit `a_bit` of net `a` joined to bit `b_bit` of net `b`: an

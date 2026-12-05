@@ -22,6 +22,7 @@ const std_sim = @import("std_sim");
 const walk = @import("../walk.zig");
 const eval = @import("../eval.zig");
 const Zcu = @import("../../Zcu.zig");
+const InternPool = @import("intern_pool");
 const digital = @import("../digital.zig");
 const expr = @import("expr.zig");
 const Lower = digital.Lower;
@@ -126,6 +127,7 @@ pub fn param(l: *Lower, f: u32, i: Inst.Index) Error!u32 {
     defer l.record_folds = was;
     try paramValueRules(l, f, i, p);
     const env = try l.envAt(f);
+    if (try scopedDefparam(l, f, p)) |v| try env.given.put(env.gpa, i, v);
     const value = (try env.param(i)) orelse return lateParam(l, f, i);
     var n: Name = .{ .kind = .param };
     if (p.range.len != 0) {
@@ -270,6 +272,36 @@ pub fn finishParams(l: *Lower, p: *Program) Error!void {
 }
 
 // ---- private ----
+
+/// IEEE 1364-2005 §12.2.1 the value a defparam gives parameter `p` of
+/// named block or task frame `f` (Sema's `defparam.scoped`, under its
+/// path below the instance), or null.
+fn scopedDefparam(l: *Lower, f: u32, p: Inst.Param) Error!?InternPool.Index {
+    const root = l.rootFrame(f);
+    if (f == root or l.zcu.defparams.count() == 0) return null;
+    const top = l.frames.items[root].scope;
+    var names: std.ArrayList([]const u8) = .empty;
+    var s = l.frames.items[f].scope;
+    while (s != top) : (s = l.b.scopes.items[s].parent) {
+        assert(names.items.len < l.b.scopes.items.len);
+        // A generate scope's element is no defparam path Sema matches.
+        if (l.b.scopes.items[s].index != null or l.b.scopes.items[s].parent == s) return null;
+        const n = l.b.scopes.items[s].name;
+        try names.append(l.a, l.b.string_bytes.items[n.start..][0..n.len]);
+    }
+    var path: std.ArrayList(u8) = .empty;
+    var k = names.items.len;
+    while (k > 0) {
+        k -= 1;
+        try path.print(l.a, "{s}.", .{names.items[k]});
+    }
+    try path.appendSlice(l.a, l.virOf(f).string(p.name));
+    const instance = l.frames.items[f].instance;
+    for (l.zcu.defparams.keys(), l.zcu.defparams.values()) |d, v| {
+        if (d.instance == instance and std.mem.eql(u8, l.zcu.intern_pool.stringToSlice(d.name), path.items)) return v;
+    }
+    return null;
+}
 
 /// lib/sim/digital's rules on the value parameter `i` takes: a defparam's
 /// is constant and reaches no local parameter (§12.2); its own default

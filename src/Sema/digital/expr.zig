@@ -76,7 +76,7 @@ pub fn typeOf(l: *Lower, r: Inst.Ref) Error!Type {
         .real => Type.real_type,
         .decl_ref, .str_ref, .field => blk: {
             const n = try leafName(l, i);
-            if (n.kind == .event) return l.refuse("a named event read as a value");
+            if (n.kind == .event) return l.reject(l.frame, r, "§5.10: a named event holds no data; it can only be triggered and waited on");
             if (n.kind == .sub or n.kind == .scope) return l.refuse("a task, function or scope read as a value");
             break :blk n.ty;
         },
@@ -132,11 +132,11 @@ pub fn typeOf(l: *Lower, r: Inst.Ref) Error!Type {
             var width: u32 = 0;
             for (vir.list(Inst.Ref, Lower.payload(vir, Inst.Refs, i)), 0..) |arg, k| {
                 const t = try typeOf(l, arg);
-                if (t.real) return l.refuse("a real concatenation operand");
+                if (t.real) return l.reject(l.frame, arg, "§5.1.1: a real cannot be a concatenation operand");
                 if (try unsized(l, arg)) return l.rejectOperand(l.frame, arg, i, @intCast(k), "unsized constant numbers are not allowed as concatenation operands");
                 width = std.math.add(u32, width, t.width) catch return l.refuse("a concatenation past 2^32 bits");
             }
-            if (width == 0) return l.refuse("a concatenation of zero width");
+            if (width == 0) return l.reject(l.frame, r, "a concatenation requires a positive-width operand; zero-only and empty concatenations are invalid");
             break :blk .{ .width = width, .signed = false };
         },
         .replicate => blk: {
@@ -522,7 +522,8 @@ fn unsized(l: *Lower, r: Inst.Ref) Error!bool {
 /// §5.1.14 a replication count: a non-negative constant.
 fn replication(l: *Lower, r: Inst.Ref) Error!u32 {
     const v = try l.intOfXz(l.frame, r, "replication count cannot contain X or Z");
-    return std.math.cast(u32, v) orelse l.refuse("a negative or huge replication count");
+    if (v < 0) return l.reject(l.frame, r, "replication count cannot be negative");
+    return std.math.cast(u32, v) orelse l.refuse("a replication count past 2^32");
 }
 
 fn bigLiteral(l: *Lower, vir: *const Vir, i: Inst.Index) Error!Big {

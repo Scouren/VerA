@@ -15,7 +15,7 @@
 //! - `pub const Config = struct` (`Roots`, `Override`)
 //! - `pub fn elaborate(zcu: *Zcu, config: Config) Allocator.Error!void`
 //! - `pub const Analysis = struct` (`Src`, `deinit`), `pub const Vpi`, `pub const VpiUnit` (`bindOf`), `pub const VpiCall`
-//! - lowering's types: `pub const Ty`, `pub const Value`, `pub const Slot`, `pub const Bind`, `pub const Unit`, `pub const Bridged`, `pub const PrimBridge`, `pub const ContribKey`, `pub const Block` (`Loop`, `Label`, `restricted`, `child`)
+//! - lowering's types: `pub const Ty`, `pub const Value`, `pub const Slot`, `pub const Bind`, `pub const Unit`, `pub const Bridged`, `pub const PrimBridge`, `pub const AliasChoice`, `pub const ContribKey`, `pub const Block` (`Loop`, `Label`, `restricted`, `child`)
 //! - `pub fn analyze(zcu: *Zcu) Allocator.Error!?Analysis`
 //! - `pub fn addInst(s: *Sema, b: *Block, inst: Air.Inst) Allocator.Error!Air.Inst.Ref`
 //! - `pub fn setSrc(s: *Sema, i: Air.Inst.Index, file: Zcu.File.Index, src: Inst.Ref) Allocator.Error!void`
@@ -72,6 +72,12 @@ prologue: std.ArrayList(Air.Inst.Index) = .empty,
 units: std.ArrayList(Unit) = .empty,
 /// A net's flat name to its `device.nodes` row (decl.zig).
 node_rows: std.AutoHashMapUnmanaged(InternPool.String, Air.Device.Node.Index) = .empty,
+/// §9.20 every analog_net_reference an alias call named so far, by unit
+/// instance and declaration (alias.zig).
+alias_home: std.AutoHashMapUnmanaged(struct { Zcu.Instance.Index, Vir.Inst.Index }, void) = .empty,
+/// §9.20 a net's declared node to the aliases a parameter chooses among,
+/// in call order, over `base` (alias.zig writes, access.zig `probeOf` reads).
+alias_runtime: std.AutoHashMapUnmanaged(Air.Device.Node.Index, AliasChoice) = .empty,
 /// §5.4.2 a node pair to its flow unknown (access.zig).
 flow_rows: std.AutoHashMapUnmanaged([2]Air.Device.Node.Index, Air.Device.Node.Index) = .empty,
 /// §7.8.4 each bridged child port to its bridge's lower net and (once
@@ -342,6 +348,14 @@ pub const Value = struct {
     ty: Ty,
 };
 
+/// §9.20 the aliases of one net that parameters choose among: the node it
+/// reads when no entry's conditions hold, then each entry's target under
+/// the `if` arms (of `unit`'s Vir) that enclose its call.
+pub const AliasChoice = struct {
+    base: Air.Device.Node.Index,
+    entries: std.ArrayList(struct { target: Air.Device.Node.Index, unit: *Unit, conds: []const Block.Cond }) = .empty,
+};
+
 /// A variable's slot: its `alloc` and its type.
 pub const Slot = struct { alloc: Air.Inst.Index, ty: Ty };
 
@@ -516,6 +530,9 @@ pub const Block = struct {
     /// How many of `conditional` read only constants and parameters, which
     /// elaboration folds (`op.isParamStatic`; §5.6.7's test).
     param_static: u32 = 0,
+    /// Inside `analog initial`: the static `if` arms enclosing this body,
+    /// outermost first (condbr.zig), for a §9.20 alias a parameter chooses.
+    conds: []const Cond = &.{},
 
     /// A loop's targets: the `block` a `break` leaves and the one a
     /// `continue` leaves (the step follows it).
@@ -523,6 +540,8 @@ pub const Block = struct {
     /// A §5.3.2 named block: its name, the `block` a `disable` leaves, and
     /// whether one does.
     pub const Label = struct { name: []const u8, exit: Air.Inst.Index, up: ?*const Label, disabled: *bool };
+    /// An `if` arm: its condition, and whether the arm is its `then`.
+    pub const Cond = struct { e: Inst.Ref, pol: bool };
 
     /// The context §4.7.1 and §5.2.1 restrict (an analog function, an
     /// analog initial block), or null.
@@ -534,7 +553,7 @@ pub const Block = struct {
 
     /// A child of `parent`: the same instance and restrictions, no instructions.
     pub fn child(parent: *Block) Block {
-        return .{ .parent = parent, .unit = parent.unit, .loop = parent.loop, .conditional = parent.conditional, .runtime = parent.runtime, .analog_initial = parent.analog_initial, .in_event = parent.in_event, .path = parent.path, .function = parent.function, .label = parent.label, .nodiff = parent.nodiff, .timepoint = parent.timepoint, .interp = parent.interp, .lte = parent.lte, .analog_for = parent.analog_for, .param_static = parent.param_static, .in_d2a = parent.in_d2a };
+        return .{ .parent = parent, .unit = parent.unit, .loop = parent.loop, .conditional = parent.conditional, .runtime = parent.runtime, .analog_initial = parent.analog_initial, .in_event = parent.in_event, .path = parent.path, .function = parent.function, .label = parent.label, .nodiff = parent.nodiff, .timepoint = parent.timepoint, .interp = parent.interp, .lte = parent.lte, .analog_for = parent.analog_for, .param_static = parent.param_static, .in_d2a = parent.in_d2a, .conds = parent.conds };
     }
 };
 
@@ -579,6 +598,7 @@ pub fn elaborate(zcu: *Zcu, config: Config) Allocator.Error!void {
     try checks.run(&s);
     const roots = try pickRoots(&s);
     const waiting = try walk.run(&s, roots);
+    try defparam.scoped(&s, waiting);
     try connect.run(&s, waiting);
     try defparam.reportUnused(&s, waiting);
     assert(zcu.instances.len >= roots.len);

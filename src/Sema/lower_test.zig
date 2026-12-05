@@ -2489,3 +2489,107 @@ test "TX2 s: a third access argument says what was expected and what to insert (
     try std.testing.expectEqualStrings("expected `)`", o.zcu.intern_pool.stringToSlice(f.items(.point)[row]));
     try std.testing.expectEqualStrings(")", o.zcu.intern_pool.stringToSlice(f.items(.insert)[row]));
 }
+
+test "§9.16 a `$simprobe` name a string variable holds is matched at run time; with no fallback it is E0823" {
+    // The siblings u_a (gain 3) and u_b (gain 5); `nm` names one by V(c)'s
+    // sign, and none at 0.
+    var o = try lower(
+        \\module top(p); inout p; electrical p; dev #(.gain(3.0)) u_a(p); dev #(.gain(5.0)) u_b(p); mon u_m(p); endmodule
+        \\module dev(c); inout c; electrical c; parameter real gain = 1.0; analog I(c) <+ 0.0; endmodule
+        \\module mon(c); inout c; electrical c; string nm;
+        \\  analog begin
+        \\    nm = (V(c) > 0.0) ? "u_b" : (V(c) < 0.0 ? "u_a" : "u_none");
+        \\    I(c) <+ $simprobe(nm, "gain", -1.0);
+        \\  end
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    const k = o.analysis.?.device.contributions.len - 1;
+    try std.testing.expectEqual(@as(f64, 5.0), try o.value(k, 0, &.{1.0}));
+    try std.testing.expectEqual(@as(f64, 3.0), try o.value(k, 0, &.{-1.0}));
+    try std.testing.expectEqual(@as(f64, -1.0), try o.value(k, 0, &.{0.0}));
+    try expectCode(
+        \\module m(p); inout p; electrical p; string nm; real got;
+        \\  analog begin
+        \\    nm = (V(p) > 0.0) ? "u_a" : "u_b";
+        \\    got = $simprobe(nm, "gain");
+        \\    I(p) <+ got * V(p);
+        \\  end
+        \\endmodule
+    , .E0823);
+}
+
+test "C8: §9.20 an alias rebinds the net: a later read is the target's probe, its own row kept" {
+    var o = try lower(
+        \\module m(p); inout p; electrical p; electrical local, other; integer st;
+        \\  analog initial st = $analog_node_alias(local, "other");
+        \\  analog begin V(other) <+ 2.0; I(p) <+ V(local); end
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    try std.testing.expect(std.mem.find(u8, o.tables, "node local net") != null);
+    // Rows: p, local, other. Only `other` carries 2 V.
+    try std.testing.expectEqual(@as(f64, 2.0), try o.value(1, 0, &.{ 0.0, 0.0, 2.0 }));
+}
+
+test "C8: §9.20 an alias to nothing returns 0 and leaves the net its own probe" {
+    var o = try lower(
+        \\module m(p); inout p; electrical p; electrical local; integer st;
+        \\  analog initial st = $analog_node_alias(local, "nowhere");
+        \\  analog begin I(p) <+ V(local) + st; end
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    try std.testing.expectEqual(@as(f64, 3.0), try o.value(0, 0, &.{ 0.0, 3.0 }));
+}
+
+test "C8: §9.20 the six E0812 rules" {
+    try expectMessage(
+        \\module m(p); inout p; electrical p, n; integer st; analog begin st = $analog_node_alias(n, "p"); I(p) <+ 0; end endmodule
+    , .E0812, "`$analog_node_alias` is used outside an analog initial block");
+    try expectMessage(
+        \\module m(p); inout p; electrical p, n; integer st; analog initial if ($abstime > 0) st = $analog_node_alias(n, "p"); analog I(p) <+ 0; endmodule
+    , .E0812, "`$analog_node_alias` is used inside conditional statement whose condition can change during the simulation");
+    try expectMessage(
+        \\module m(p); inout p; electrical p; electrical [1:0] n; integer st; analog initial st = $analog_node_alias(n[0], "p"); analog I(p) <+ 0; endmodule
+    , .E0812, "a vector analog_net_reference must be the whole vector, not a bit select or part select");
+    try expectMessage(
+        \\module m(p); inout p; electrical p; integer st, v; analog initial st = $analog_node_alias(v, "p"); analog I(p) <+ 0; endmodule
+    , .E0812, "the analog_net_reference of `$analog_node_alias` is not a continuous node declared in this module");
+    try expectMessage(
+        \\module m(p, q); inout p, q; electrical p, q; integer st; analog initial st = $analog_node_alias(p, "q"); analog I(p) <+ 0; endmodule
+    , .E0812, "§9.20 does not allow the analog_net_reference to be a port: `p`");
+    try expectMessage(
+        \\module m(p); inout p; electrical p, n; integer st; analog initial st = $analog_node_alias(n, $abstime); analog I(p) <+ 0; endmodule
+    , .E0812, "the hierarchical_reference_string of `$analog_node_alias` is not a constant string (a string literal or a string parameter)");
+    try expectMessage(
+        \\module m(p); inout p; electrical p, a, b; integer s1, s2;
+        \\  analog initial begin s1 = $analog_node_alias(a, "p"); s2 = $analog_node_alias(b, "a"); end
+        \\  analog I(p) <+ 0;
+        \\endmodule
+    , .E0812, "`\"a\"` is already the analog_net_reference of another $analog_node_alias/$analog_port_alias call");
+}
+
+test "C8: §9.20 an alias a parameter chooses is chosen at every read; a contribution to it is E0812" {
+    var o = try lower(
+        \\module m(p); inout p; electrical p; electrical a, b, n1; parameter integer sel = 0; integer st;
+        \\  analog initial if (sel) st = $analog_node_alias(n1, "b"); else st = $analog_node_alias(n1, "a");
+        \\  analog begin V(a) <+ 2.0; V(b) <+ 5.0; I(p) <+ V(n1); end
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    // Rows: p, a, b, n1.
+    const probes = [_]f64{ 0.0, 2.0, 5.0, 0.0 };
+    try std.testing.expectEqual(@as(f64, 2.0), try o.valueWith(2, 0, &probes, &.{.{ "sel", .{ .int = 0 } }}));
+    try std.testing.expectEqual(@as(f64, 5.0), try o.valueWith(2, 0, &probes, &.{.{ "sel", .{ .int = 1 } }}));
+    try expectMessage(
+        \\module m(p); inout p; electrical p; electrical a, n1; parameter integer sel = 0; integer st;
+        \\  analog initial if (sel) st = $analog_node_alias(n1, "a");
+        \\  analog begin I(n1) <+ 1.0; I(p) <+ 0; end
+        \\endmodule
+    , .E0812, "`n1` is aliased under a parameter condition; VerA answers only a potential probe of it, not a contribution, a flow or a ddx");
+}

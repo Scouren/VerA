@@ -7,8 +7,9 @@
 //! system call whose §9.2 digital cell is No (E0821), `initial_step`/
 //! `final_step` (E0708, §5.10), a procedural write to a net (E0482, A.6.2),
 //! a probe outside an analog event function in an event control (E0484,
-//! §8.5.1). A monitored event there is §5.10.3's function, whose
-//! "arguments ... are in the continuous context" (§7.3.5): its argument
+//! §8.5.1), a variable on a switch terminal (E0483, §8.5.3.5). A
+//! monitored event there is §5.10.3's function, whose "arguments ... are
+//! in the continuous context" (§7.3.5): its argument
 //! rules hold (E0517), and a digital function called in its arguments is
 //! called from the analog context (E0436, §7.3.7). Then the analog blocks:
 //! a variable the digital processes also assign (E0432, §7.2.2), and in an
@@ -173,6 +174,7 @@ const Pass = struct {
     pub fn item(p: Pass, s: *Sema, unit: *Unit, i: Inst.Index) Allocator.Error!void {
         const vir = unit.vir;
         const tag = vir.instructions.items(.tag)[@backingInt(i)];
+        if (tag == .instance and p.phase == .digital) return switchVariables(s, unit, i);
         // A.2.7 a task is enabled only from the discrete context: what it
         // writes is digital-owned (discrete.zig `Owned`).
         if (tag == .function and p.phase == .owners) {
@@ -317,6 +319,27 @@ fn netWrite(s: *Sema, unit: *Unit, lhs: Inst.Ref, src: Inst.Ref) Allocator.Error
     const d = discrete.base(vir, lhs) orelse return;
     if (vir.instructions.items(.tag)[@backingInt(d)] != .net) return;
     try s.fail(.E0482, unit.file, src, "`{s}` is a net, and a procedural assignment writes a variable", .{vir.string(decl.nameOf(vir, d))});
+}
+
+/// §8.5.3.5 a switch drives the nets it joins: A.3.3's `inout_terminal`
+/// (both of a pass switch) and `output_terminal` (a MOS/CMOS switch's
+/// first) are `net_lvalue`s, so a variable there is E0483 (the old
+/// `context.zig` `checkSwitchTerminals`).
+fn switchVariables(s: *Sema, unit: *Unit, i: Inst.Index) Allocator.Error!void {
+    const vir = unit.vir;
+    const in = decl.payloadOf(vir, Inst.Instance, i);
+    if (in.flags.kind != .gate) return;
+    const conns = vir.list(Inst.Arg, in.conns);
+    for (conns, 0..) |c, k| {
+        const role = @import("connect.zig").terminal(vir.string(in.target), k, conns.len) orelse continue;
+        if (!role.switch_ or role.dir == .input) continue;
+        const value = vir.body(c.value);
+        if (value.len == 0) continue;
+        const t = value[value.len - 1].toRef();
+        const d = discrete.base(vir, t) orelse continue;
+        if (vir.instructions.items(.tag)[@backingInt(d)] == .variable)
+            try s.fail(.E0483, unit.file, t, "`{s}` is a variable, on a terminal of `{s}`", .{ vir.string(decl.nameOf(vir, d)), vir.string(in.target) });
+    }
 }
 
 /// The first branch or port probe, or read of an `owners.free` variable,

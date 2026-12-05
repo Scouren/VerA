@@ -148,8 +148,10 @@ fn mixedPorts(s: *Sema, rules: []const Rule, p: Instance.Index, c: Instance.Inde
         };
         const upper = zcu.net_discipline.get(.{ .instance = p, .net = sig }) orelse continue;
         const lower = zcu.net_discipline.get(.{ .instance = c, .net = inner }) orelse continue;
-        const up = zcu.intern_pool.stringToSlice(upper);
-        const low = zcu.intern_pool.stringToSlice(lower);
+        // Copies: `judge`'s arguments intern more strings, which can move
+        // the pool's bytes, and a `Hit` keeps `low`.
+        const up = try s.arena.dupe(u8, zcu.intern_pool.stringToSlice(upper));
+        const low = try s.arena.dupe(u8, zcu.intern_pool.stringToSlice(lower));
         const du = try discipline.domainOf(s, up) orelse continue;
         const dl = try discipline.domainOf(s, low) orelse continue;
         if (du == dl) {
@@ -228,8 +230,10 @@ fn gateTerminals(s: *Sema, rules: []const Rule, i: Instance.Index, hits: *std.Ar
             n.value_ptr.* += 1;
             break :named try std.fmt.allocPrint(s.arena, "{s}${d}", .{ ty, n.value_ptr.* });
         };
-        const bottom = inForce(vir, vir.list(Inst.Default, in.defaults)) orelse continue;
-        if (try discipline.domainOf(s, bottom) != .discrete) continue;
+        // §3.9 with no `default_discipline` in force the primitive's side
+        // of a mixed net has no discipline (E0960 below).
+        const bottom = inForce(vir, vir.list(Inst.Default, in.defaults));
+        if (bottom) |low| if (try discipline.domainOf(s, low) != .discrete) continue;
         const terms = vir.list(Inst.Arg, in.conns);
         const lanes = try laneRange(s, vir, in) orelse continue;
         for (terms, 0..) |t, k| {
@@ -240,8 +244,17 @@ fn gateTerminals(s: *Sema, rules: []const Rule, i: Instance.Index, hits: *std.Ar
             const whole = try resolve.netName(s, vir, last.toRef());
             const sig = whole orelse try ip.getString(s.gpa, selectBase(vir, last) orelse continue);
             const upper = zcu.net_discipline.get(.{ .instance = i, .net = sig }) orelse continue;
-            const up = ip.stringToSlice(upper);
+            // A copy: the names `judge` is handed are interned after it.
+            const up = try s.arena.dupe(u8, ip.stringToSlice(upper));
             if (try discipline.domainOf(s, up) != .continuous) continue;
+            const low = bottom orelse {
+                const what = if (std.mem.startsWith(u8, ty, "pull")) "pull source" else if (role.switch_) "switch" else "gate";
+                try s.failRule(.{
+                    .note = "the primitive's side of the net is discrete, so the net is mixed, and no `default_discipline is in force to name that side's discipline",
+                    .help = "put `default_discipline logic (or another discrete discipline) before the primitive",
+                }, .E0960, module.file, last.toRef(), "`{s}` is of continuous discipline `{s}` and a terminal of a digital {s}", .{ ip.stringToSlice(sig), up, what });
+                continue;
+            };
             const why: ?[]const u8 = if (whole == null)
                 "the terminal selects part of the net"
             else if (if (decls.get(sig)) |n| n.vector else false)
@@ -266,7 +279,7 @@ fn gateTerminals(s: *Sema, rules: []const Rule, i: Instance.Index, hits: *std.Ar
                     .port_name = try ip.getString(s.gpa, role.port),
                     .file = module.file,
                     .src = g.toRef(),
-                }, role.dir, sig, up, bottom, hits);
+                }, role.dir, sig, up, low, hits);
             }
         }
     }
@@ -278,7 +291,7 @@ fn gateTerminals(s: *Sema, rules: []const Rule, i: Instance.Index, hits: *std.Ar
 /// switch's `source`, `drain`, `gate` (`ngate`, `pgate` for CMOS); a pass
 /// switch's `source`, `drain` (inout) and `gate`. Null for a UDP or an
 /// unknown keyword.
-fn terminal(ty: []const u8, k: usize, n: usize) ?struct { port: []const u8, dir: Inst.Direction, switch_: bool = false } {
+pub fn terminal(ty: []const u8, k: usize, n: usize) ?struct { port: []const u8, dir: Inst.Direction, switch_: bool = false } {
     assert(n != 0);
     assert(k < n);
     const words = std.StaticStringMap(enum { nin, nout, enable, pull, mos, cmos, pass }).initComptime(.{

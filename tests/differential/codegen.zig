@@ -191,7 +191,8 @@ const Ready = struct {
 /// by `; `: `drops sites <i> <j> ...`, §9.4 sites only the old device has
 /// (ascending old indices, none of which it may run), and `value <i>: old
 /// <x>, new <y>`, the display record value `i` wherever it is `x` on the old
-/// side and `y` on the new, bit for bit.
+/// side and `y` on the new, bit for bit; `<y>` spelled `param <name>` or
+/// `param <name> == <e>` is `settle.DrawnParam`'s want at each point.
 const Ruled = struct {
     /// The clauses the fixture cites.
     cited: []const []const u8,
@@ -203,8 +204,9 @@ const Ruled = struct {
     values: []const Value = &.{},
 
     /// `new` is an integer record value's i64 bits when the line spells it
-    /// as an integer literal, which is that value exactly.
-    const Value = struct { at: u32, old: f64, new: f64, text: []const u8 };
+    /// as an integer literal, which is that value exactly; `drawn` replaces
+    /// it when the line spells `param ...`.
+    const Value = struct { at: u32, old: f64, new: f64, drawn: ?settle.DrawnParam = null, text: []const u8 };
 
     fn parse(arena: Allocator, expected: []const u8, cited: []const []const u8) !Ruled {
         var r: Ruled = .{ .cited = cited };
@@ -228,9 +230,10 @@ const Ruled = struct {
             const at, const pair = std.mem.cutScalar(u8, rest, ':') orelse return error.RulingNamesNoRecord;
             const both = std.mem.cutPrefix(u8, pair, " old ") orelse return error.RulingNamesNoRecord;
             const x, const y = std.mem.cut(u8, both, ", new ") orelse return error.RulingNamesNoRecord;
-            const new: f64 = if (std.fmt.parseInt(i64, y, 10)) |n| @bitCast(n) else |_| try std.fmt.parseFloat(f64, y);
-            const v: Value = .{ .at = try std.fmt.parseInt(u32, at, 10), .old = try std.fmt.parseFloat(f64, x), .new = new, .text = part };
-            if (ulps.sameBits(v.old, v.new)) return error.RulingOfNoDifference;
+            const drawn = try settle.DrawnParam.parse(y);
+            const new: f64 = if (drawn != null) 0 else if (std.fmt.parseInt(i64, y, 10)) |n| @bitCast(n) else |_| try std.fmt.parseFloat(f64, y);
+            const v: Value = .{ .at = try std.fmt.parseInt(u32, at, 10), .old = try std.fmt.parseFloat(f64, x), .new = new, .drawn = drawn, .text = part };
+            if (drawn == null and ulps.sameBits(v.old, v.new)) return error.RulingOfNoDifference;
             try values.append(arena, v);
         }
         if (values.items.len > 32) return error.RulingOfTooManyValues; // `Counts` holds a bit each
@@ -239,11 +242,21 @@ const Ruled = struct {
     }
 
     /// The bit of the `values` row that settles value `i`, `a` on the old
-    /// side and `b` on the other, or null.
-    fn settles(r: *const Ruled, i: usize, a: f64, b: f64) ?u32 {
+    /// side and `b` on the other (an integer cell's i64 bits when `int`),
+    /// or null. `names` and `vals` are the point's card.
+    fn settles(r: *const Ruled, i: usize, a: f64, b: f64, int: bool, names: []const [:0]const u8, vals: []const f64) ?u32 {
         assert(r.values.len <= 32);
+        assert(names.len == vals.len);
         for (r.values, 0..) |v, k| {
-            if (v.at == i and ulps.sameBits(v.old, a) and ulps.sameBits(v.new, b)) return @as(u32, 1) << @intCast(k);
+            if (v.at != i or !ulps.sameBits(v.old, a)) continue;
+            const ok = if (v.drawn) |d| ok: {
+                const p = for (names, 0..) |n, p| {
+                    if (std.mem.eql(u8, n, d.param)) break p;
+                } else continue;
+                const want = d.want(vals[p]);
+                break :ok if (int) exactInt(want, @bitCast(b)) else ulps.sameBits(want, b);
+            } else ulps.sameBits(v.new, b);
+            if (ok) return @as(u32, 1) << @intCast(k);
         }
         return null;
     }
@@ -1038,7 +1051,7 @@ fn compare(arena: Allocator, r: Ready, old_fn: RunFn, new_fn: RunFn, ver_fn: ?Ru
                 const apart = if (int) std.math.maxInt(u64) else ulps.apart(va, vb);
                 if (libm and apart <= libm_ulps) continue;
                 if (s == 2 and inside and apart <= fast_ulps) continue;
-                if (r.ruled) |*ru| if (ru.settles(i, va, vb)) |bit| {
+                if (r.ruled) |*ru| if (ru.settles(i, va, vb, int, r.card.names, vals)) |bit| {
                     counts[6] |= bit;
                     continue;
                 };
@@ -1543,10 +1556,10 @@ test "Ruled: a ruling settles its own difference and no other" {
     var r: Ruled = try .parse(arena, expected, &.{"4.2.4"});
     var nargs = [_]u32{ 1, 2, 0 };
     r.nargs = &nargs;
-    try std.testing.expectEqual(@as(?u32, 1), r.settles(1, 0.0, -0.0));
-    try std.testing.expectEqual(@as(?u32, null), r.settles(1, -0.0, 0.0)); // the other way round
-    try std.testing.expectEqual(@as(?u32, null), r.settles(2, 0.0, -0.0)); // another value
-    try std.testing.expectEqual(@as(?u32, null), r.settles(1, 1.0, -0.0)); // another old value
+    try std.testing.expectEqual(@as(?u32, 1), r.settles(1, 0.0, -0.0, false, &.{}, &.{}));
+    try std.testing.expectEqual(@as(?u32, null), r.settles(1, -0.0, 0.0, false, &.{}, &.{})); // the other way round
+    try std.testing.expectEqual(@as(?u32, null), r.settles(2, 0.0, -0.0, false, &.{}, &.{})); // another value
+    try std.testing.expectEqual(@as(?u32, null), r.settles(1, 1.0, -0.0, false, &.{}, &.{})); // another old value
     var ran = [_]f64{ 0, 5, 2 };
     try std.testing.expectEqual(@as(?u32, null), r.renumber(&ran));
     try std.testing.expectEqualSlices(f64, &.{ 0, 5, 1 }, &ran);
@@ -1556,6 +1569,21 @@ test "Ruled: a ruling settles its own difference and no other" {
     try std.testing.expectEqualStrings("drops sites 1", try r.got(arena, 0));
     for ([_][]const u8{ "codes E0101", "value 1: old 0e0", "drops sites 2 1", "value 1: old 1e0, new 1e0" }) |bad|
         try std.testing.expect(if (Ruled.parse(arena, bad, &.{})) |_| false else |_| true);
+}
+
+test "Ruled: a drawn-parameter value is the point's card value, or its == flag" {
+    // Oracle: by hand. The point draws p2 = 1.25; the old side folded the
+    // default 1, so its value 5 is 1 and its flag (value 7) 1.
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const r: Ruled = try .parse(arena_state.allocator(), "value 5: old 1e0, new param p2; value 7: old 1e0, new param p2 == 1", &.{"5.3.2"});
+    const names = [_][:0]const u8{ "p1", "p2" };
+    const vals = [_]f64{ 1, 1.25 };
+    try std.testing.expectEqual(@as(?u32, 1), r.settles(5, 1, 1.25, false, &names, &vals));
+    try std.testing.expectEqual(@as(?u32, null), r.settles(5, 1, 1.5, false, &names, &vals)); // not the drawn value
+    try std.testing.expectEqual(@as(?u32, null), r.settles(5, 1, 1.25, false, names[0..1], vals[0..1])); // no p2 on the card
+    try std.testing.expectEqual(@as(?u32, 2), r.settles(7, 1, @bitCast(@as(i64, 0)), true, &names, &vals));
+    try std.testing.expectEqual(@as(?u32, null), r.settles(7, 1, @bitCast(@as(i64, 1)), true, &names, &vals)); // the default's flag
 }
 
 test "an integer record value is held to its exact i64; a ruling spells it as an integer" {
@@ -1583,8 +1611,8 @@ test "an integer record value is held to its exact i64; a ruling spells it as an
     var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena_state.deinit();
     const r: Ruled = try .parse(arena_state.allocator(), "value 2: old 4.70239492142729e18, new 4702394921427289928", &.{"9.4.3"});
-    try std.testing.expectEqual(@as(?u32, 1), r.settles(2, rounded, @bitCast(n)));
-    try std.testing.expectEqual(@as(?u32, null), r.settles(2, rounded, rounded));
+    try std.testing.expectEqual(@as(?u32, 1), r.settles(2, rounded, @bitCast(n), true, &.{}, &.{}));
+    try std.testing.expectEqual(@as(?u32, null), r.settles(2, rounded, rounded, true, &.{}, &.{}));
 }
 
 test "citedBy: a fixture with no `//! lrm` line cites the clauses its comments name" {

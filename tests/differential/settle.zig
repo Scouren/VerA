@@ -20,6 +20,7 @@
 //! - `pub const Later = struct` (`add`, `print`)
 //! - `pub const Ruling = struct { clause, expected, why }`
 //! - `pub const Rulings = struct` (`read`, `get`, `settle`, `finish`)
+//! - `pub const DrawnParam = struct { param, equals }` (`parse`, `want`)
 //! - `pub fn clauses(arena: Allocator, text: []const u8) Allocator.Error![]const []const u8`
 //! - `pub fn detailMode(source: []const u8) bool`
 //! - `pub fn codesDiffer(arena: Allocator, old: []const []const u8, new: []const []const u8, window: Window, cited: []const []const u8) !Codes`
@@ -134,6 +135,30 @@ pub const Rulings = struct {
             }
         }
         return unused;
+    }
+};
+
+/// A ruled value where the old side folds a card parameter to its default:
+/// the new side's want is the value the point draws for card parameter
+/// `param`, or with `equals` whether that value equals it (1 or 0, a `==`
+/// check's flag), bit for bit. diff-lower (`lower/values.zig`) and
+/// diff-codegen (`codegen.rulings`, spelled `param <name>` or `param <name>
+/// == <x>`) both rule by it.
+pub const DrawnParam = struct {
+    param: []const u8,
+    equals: ?f64 = null,
+
+    /// `param <name>` or `param <name> == <x>`; null for any other text.
+    pub fn parse(text: []const u8) !?DrawnParam {
+        const rest = std.mem.cutPrefix(u8, text, "param ") orelse return null;
+        const name, const x = std.mem.cut(u8, rest, " == ") orelse return .{ .param = rest };
+        return .{ .param = name, .equals = try std.fmt.parseFloat(f64, x) };
+    }
+
+    /// The want at a point that draws `drawn` for `param`.
+    pub fn want(d: DrawnParam, drawn: f64) f64 {
+        const e = d.equals orelse return drawn;
+        return @floatFromInt(@intFromBool(drawn == e));
     }
 };
 

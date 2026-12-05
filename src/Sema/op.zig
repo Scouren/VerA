@@ -140,16 +140,16 @@ pub fn interp(s: *Sema, b: *Block, attrs: Vir.List(Inst.Attr), src: Inst.Ref) Al
         out = false;
         if (a.value.len == 0) continue;
         if (@import("attr.zig").readsParam(vir, a.value)) {
-            try s.fail(.E0524, b.unit.file, src, "the value depends on the model card", .{});
+            try s.failRule(.{ .part = .interp }, .E0524, b.unit.file, src, "the value depends on the model card", .{});
             continue;
         }
         const c = (try decl.foldBody(s, b.unit, a.value)) orelse {
-            try s.fail(.E0524, b.unit.file, src, "", .{});
+            try s.failRule(.{ .part = .interp }, .E0524, b.unit.file, src, "", .{});
             continue;
         };
         const v = c.asReal();
         if (v != 1 and v != 2) {
-            try s.fail(.E0524, b.unit.file, src, "", .{});
+            try s.failRule(.{ .part = .interp }, .E0524, b.unit.file, src, "", .{});
             continue;
         }
         out = v == 2;

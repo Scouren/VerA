@@ -551,6 +551,14 @@ pub const Why = struct {
     help: []const u8 = "",
     /// The did-you-mean that rewrites the report's span (`Failure.suggest`).
     suggest: []const u8 = "",
+    /// A second location, in the failure's file, and its words
+    /// (`Failure.label_src`, `Failure.label`).
+    label_src: Inst.Ref = .none,
+    label: []const u8 = "",
+    /// The words beside the caret, and the text to insert at the report
+    /// (`Failure.point`, `Failure.insert`).
+    point: []const u8 = "",
+    insert: []const u8 = "",
 };
 
 const Sema = @This();
@@ -657,7 +665,8 @@ pub fn fail(s: *Sema, code: Diag.Code, file: Zcu.File.Index, src: Inst.Ref, comp
 /// `fail` naming the rule that refused, what its old words quote, and the
 /// part of the instance it is about.
 pub fn failRule(s: *Sema, why: Why, code: Diag.Code, file: Zcu.File.Index, src: Inst.Ref, comptime fmt: []const u8, args: anytype) Allocator.Error!void {
-    assert(why.rule != .none or why.part != .whole or why.note.len + why.help.len + why.suggest.len != 0);
+    assert(why.rule != .none or why.part != .whole or why.note.len + why.help.len + why.suggest.len + why.label.len + why.point.len + why.insert.len != 0);
+    assert((why.label_src == .none) == (why.label.len == 0));
     try s.fail(code, file, src, fmt, args);
     const row = s.zcu.failed.len - 1;
     s.zcu.failed.items(.rule)[row] = why.rule;
@@ -667,6 +676,10 @@ pub fn failRule(s: *Sema, why: Why, code: Diag.Code, file: Zcu.File.Index, src: 
     s.zcu.failed.items(.note)[row] = try s.zcu.intern_pool.getString(s.gpa, why.note);
     s.zcu.failed.items(.help)[row] = try s.zcu.intern_pool.getString(s.gpa, why.help);
     s.zcu.failed.items(.suggest)[row] = try s.zcu.intern_pool.getString(s.gpa, why.suggest);
+    s.zcu.failed.items(.label_src)[row] = why.label_src;
+    s.zcu.failed.items(.label)[row] = try s.zcu.intern_pool.getString(s.gpa, why.label);
+    s.zcu.failed.items(.point)[row] = try s.zcu.intern_pool.getString(s.gpa, why.point);
+    s.zcu.failed.items(.insert)[row] = try s.zcu.intern_pool.getString(s.gpa, why.insert);
 }
 
 /// `fail` about argument `k` of call `call`, whose written arguments are
@@ -674,15 +687,9 @@ pub fn failRule(s: *Sema, why: Why, code: Diag.Code, file: Zcu.File.Index, src: 
 /// token, the old `mainTok(arg)`), else at the call with `Part.arg` (a
 /// literal has no instruction; `locate.part` finds its token).
 pub fn failArg(s: *Sema, code: Diag.Code, file: Zcu.File.Index, call: Inst.Ref, args: []const Inst.Ref, k: usize, comptime fmt: []const u8, fmt_args: anytype) Allocator.Error!void {
-    if (k < args.len) if (args[k].toIndex()) |i| {
-        // A literal's instruction carries no token (`locate.inst`).
-        const vir = &s.zcu.files.items(.vir)[@backingInt(file)];
-        const literal = switch (Inst.dataKind(vir.instructions.items(.tag)[@backingInt(i)])) {
-            .int, .float, .str => true,
-            else => false, // else: a node or a name: its own token
-        };
-        if (!literal) return s.fail(code, file, args[k], fmt, fmt_args);
-    };
+    // A literal's instruction carries no token (`locate.inst`).
+    const vir = &s.zcu.files.items(.vir)[@backingInt(file)];
+    if (k < args.len and @import("Sema/locate.zig").hasToken(vir, args[k])) return s.fail(code, file, args[k], fmt, fmt_args);
     return s.failRule(.{ .part = .{ .arg = @intCast(k) } }, code, file, call, fmt, fmt_args);
 }
 

@@ -12,6 +12,8 @@ const Air = @import("air");
 const Zcu = @import("../Zcu.zig");
 const Sema = @import("../Sema.zig");
 const Diag = vams.Diag;
+const Vir = vams.Vir;
+const locate = @import("locate.zig");
 
 /// The natures and discipline every example declares (annex D's electrical).
 const prelude =
@@ -201,6 +203,48 @@ fn expectMessage(comptime body: []const u8, want: Diag.Code, text: []const u8) !
     for (o.zcu.failed.items(.code), o.zcu.failed.items(.message)) |c, m| {
         if (c != want) continue;
         try std.testing.expectEqualStrings(text, o.zcu.intern_pool.stringToSlice(m));
+        return;
+    }
+    std.debug.print("want {t}, got {any}\n", .{ want, o.codes });
+    return error.TestUnexpectedResult;
+}
+
+/// Lowers `marked` without its markers and expects a report of `want`
+/// whose place starts where the `/*^*/` marker stood, and whose label
+/// (`Failure.label_src`) starts where a `/*L*/` stood when there is one
+/// (else none).
+fn expectAt(comptime marked: []const u8, want: Diag.Code) !void {
+    const gpa = std.testing.allocator;
+    const caret_at = comptime std.mem.indexOf(u8, marked, "/*^*/").?;
+    const label_at = comptime std.mem.indexOf(u8, marked, "/*L*/");
+    // The markers out, the later first: the earlier one's offset holds.
+    const body = comptime blk: {
+        var b: []const u8 = marked;
+        if (label_at) |l| if (l > caret_at) {
+            b = b[0..l] ++ b[l + 5 ..];
+        };
+        b = b[0..caret_at] ++ b[caret_at + 5 ..];
+        if (label_at) |l| if (l < caret_at) {
+            b = b[0..l] ++ b[l + 5 ..];
+        };
+        break :blk b;
+    };
+    var o = try lower(body);
+    defer o.deinit();
+    const src: [:0]const u8 = prelude ++ body;
+    var ast = try vams.Ast.parse(gpa, src, .{});
+    defer ast.deinit(gpa);
+    const caret: u32 = prelude.len + caret_at - if (label_at) |l| (if (l < caret_at) 5 else 0) else 0;
+    const label: ?u32 = if (label_at) |l| prelude.len + l - (if (caret_at < l) 5 else 0) else null;
+    const f = o.zcu.failed.slice();
+    for (f.items(.code), f.items(.src), f.items(.part), f.items(.label_src)) |c, at, part, label_src| {
+        if (c != want) continue;
+        const span = locate.part(&ast, o.vir, at, part) orelse return error.TestUnexpectedResult;
+        try std.testing.expectEqual(caret, span.bytes(&ast).start);
+        if (label) |l| {
+            const ls = locate.inst(&ast, o.vir, label_src) orelse return error.TestUnexpectedResult;
+            try std.testing.expectEqual(l, ls.bytes(&ast).start);
+        } else try std.testing.expectEqual(Vir.Inst.Ref.none, label_src);
         return;
     }
     std.debug.print("want {t}, got {any}\n", .{ want, o.codes });
@@ -2413,4 +2457,88 @@ test "C8: §9.20 the six E0812 rules" {
         \\  analog I(p) <+ 0;
         \\endmodule
     , .E0812, "`\"a\"` is already the analog_net_reference of another $analog_node_alias/$analog_port_alias call");
+}
+
+test "TX2 a: an `inout` port of a one-nature discipline is reported at the port list's name (sf_flow_on_inout)" {
+    // Oracle: the old driver's report, `18:30` on the fixture (diff-comp).
+    try expectAt(
+        \\discipline current; flow Current; enddiscipline
+        \\module m(/*^*/p); inout p; current p; analog I(p) <+ 1.0e-3; endmodule
+    , .E0360);
+}
+
+test "TX2 b, c: a genvar assigned outside a loop at its target; a step that does not fold at the condition (genvar_*)" {
+    // Oracle: the old driver's reports, `32:9` and `26:31` on the fixtures.
+    try expectAt("module m(p, n); inout p, n; electrical p, n; genvar index; analog begin /*^*/index = 3; I(p, n) <+ 0.0; end endmodule", .E0313);
+    try expectAt(
+        \\module m(p, n); inout p, n; electrical p, n; genvar index; real acc;
+        \\analog begin acc = 0.0; for (index = 0; index /*^*/< 3; index = index + V(p, n)) acc = acc + 1.0; I(p, n) <+ acc * V(p, n); end endmodule
+    , .E0419);
+}
+
+test "TX2 d, e: a refused replication count at the count; a too-wide concatenation at its brace (replication_*, integer_concatenation_*)" {
+    // Oracle: the old driver's reports, `18:10` and `11:25` on the fixtures.
+    try expectAt("module m(p); inout p; electrical p; string k; analog begin k = {/*^*/-1{\"ab\"}}; I(p) <+ V(p); end endmodule", .E0327);
+    try expectAt("module m(p); inout p; electrical p; parameter integer k = /*^*/{32'd1, 1'b1}; analog I(p) <+ V(p); endmodule", .E0217);
+}
+
+test "TX2 f: a literal part-select bound out of range at its token (noise_table_part_select_out_of_range)" {
+    // Oracle: the old driver's report, `16:60` on the fixture.
+    try expectAt(
+        \\module m(p, n); inout p, n; electrical p, n;
+        \\parameter real tbl[0:5] = '{1.0, 1e-18, 1e3, 1e-21, 1e6, 1e-24};
+        \\analog I(p, n) <+ V(p, n) / 1000.0 + noise_table(tbl[2:/*^*/7], "tbl"); endmodule
+    , .E0310);
+}
+
+test "TX2 g, h, i: `vera_interp` at its name, a second `default` at its `case`, an event on a system function at the function (reject_absdelay_*, case_duplicate_default_invalid, event_on_a_system_function)" {
+    // Oracle: the old driver's reports, `11:21`, `22:5` and `12:7` on the fixtures.
+    try expectAt("module m(p, n); inout p, n; electrical p, n; real y; analog begin y = absdelay (* /*^*/vera_interp = 3 *) (V(p, n), 1n); I(p, n) <+ y; end endmodule", .E0524);
+    try expectAt("module m(p); inout p; electrical p; integer s; real x; analog begin s = 1; /*^*/case (s) 0: x = 1.0; default: x = 2.0; default: x = 3.0; endcase I(p) <+ x; end endmodule", .E0427);
+    try expectAt("module m(p); inout p; electrical p; real x; analog begin @(/*^*/$abstime) x = 1.0; I(p) <+ x; end endmodule", .E0706);
+}
+
+test "TX2 j, k: a defparam's state read at the parameter it overrides; a hierarchical variable read at the path's first name (defparam_rhs_not_constant, oomr_variable_read)" {
+    // Oracle: the old driver's reports, `34:18` and `20:18` on the fixtures.
+    try expectAt(
+        \\module top(p, n); inout p, n; electrical p, n; leaf u(p, n); defparam u.g = $abstime; analog I(p, n) <+ V(p, n); endmodule
+        \\module leaf(a, b); inout a, b; electrical a, b; parameter real /*^*/g = 1.0; analog I(a, b) <+ g * V(a, b); endmodule
+    , .E0363);
+    try expectAt(
+        \\module top(p); inout p; electrical p; child device(p); analog I(p) <+ /*^*/device.local_value; endmodule
+        \\module child(a); inout a; electrical a; real local_value; analog begin local_value = 1.0; I(a) <+ V(a); end endmodule
+    , .E0910);
+}
+
+test "TX2 l, m: a literal operand of a refused conversion, and `$sscanf`'s real source, at the argument (numeric_string_real, sscanf_from_real)" {
+    // Oracle: the old driver's reports, `10:26` and `23:20` on the fixtures.
+    try expectAt("module m(p); inout p; electrical p; string text; analog begin $sformat(text, \"%s\", /*^*/1.5); I(p) <+ V(p); end endmodule", .E0819);
+    try expectAt("module m(p); inout p; electrical p; real src; integer k, code; analog begin src = 42.0; code = $sscanf(/*^*/src, \"%d\", k); I(p) <+ V(p); end endmodule", .E0813);
+}
+
+test "TX2 n, o: both contexts' writer labelled at its process; a digital function called from analog at the call, labelled at its declaration (both_contexts_*, digital_function_from_analog_*)" {
+    // Oracle: the old driver's reports (their second snippet the label) on the fixtures.
+    try expectAt("module m(p); inout p; electrical p; real sampled; /*L*/initial sampled = 1.25; analog begin /*^*/sampled = V(p); I(p) <+ sampled; end endmodule", .E0432);
+    try expectAt(
+        \\module m(p); inout p; electrical p;
+        \\/*L*/function real digital_scale; input real value; digital_scale = 2.0 * value; endfunction
+        \\analog I(p) <+ /*^*/digital_scale(V(p)); endmodule
+    , .E0436);
+}
+
+test "TX2 p, q, r: a digital string at its write, an absdelta argument at the argument, a non-constant initial value at its target (digital_string_read_in_analog, event_bounds_absdelta_*, initial_value_does_not_fold)" {
+    // Oracle: the old driver's reports, `11:14`, `13:27` and `11:11` on the fixtures.
+    try expectAt("module m(p); inout p; electrical p; string s; real x; initial #1 /*^*/s = \"a\"; analog begin x = (s == \"a\") ? 1.0 : 0.0; I(p) <+ x * V(p); end endmodule", .E0437);
+    try expectAt("module m(p); inout p; electrical p; real sampled; always @(absdelta(V(p), /*^*/-0.25, 1p, 1m, 1)) sampled = V(p); analog I(p) <+ 0.0; endmodule", .E0517);
+    try expectAt("module m(p); inout p; electrical p; integer d; initial /*^*/d = 1 / 0; analog I(p) <+ d * V(p); endmodule", .E0433);
+}
+
+test "TX2 s: a third access argument says what was expected and what to insert (access_three_nets_rejected)" {
+    // Oracle: the old driver's report: `^ expected \`)\`` and `insert \`)\` after the previous item`.
+    var o = try lower("module m(p, n, q); inout p, n, q; electrical p, n, q; analog I(p, n) <+ V(p, n, q); endmodule");
+    defer o.deinit();
+    const f = o.zcu.failed.slice();
+    const row = std.mem.findScalar(Diag.Code, f.items(.code), .E0207) orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqualStrings("expected `)`", o.zcu.intern_pool.stringToSlice(f.items(.point)[row]));
+    try std.testing.expectEqualStrings(")", o.zcu.intern_pool.stringToSlice(f.items(.insert)[row]));
 }

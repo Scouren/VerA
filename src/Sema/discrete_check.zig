@@ -130,14 +130,20 @@ const Free = struct {
 
 const Set = std.AutoHashMapUnmanaged(Inst.Index, void);
 
+/// The variables the digital processes assign, each to the first process
+/// (`initial`/`always`) that does.
+const Writers = std.AutoHashMapUnmanaged(Inst.Index, Inst.Index);
+
 /// One of `check`'s three passes over the module's items (generate
 /// schemes unrolled by `decl.eachItem`): the analog blocks' free
 /// variables, then the digital processes, then the analog blocks against
 /// what those assign.
 const Pass = struct {
     free: *Set,
-    vars: *const Set,
+    vars: *const Writers,
     owned: *std.ArrayList(Inst.Index),
+    /// `owned`'s processes, row for row.
+    writers: *std.ArrayList(Inst.Index),
     phase: enum { free, digital, analog },
 
     pub fn item(p: Pass, s: *Sema, unit: *Unit, i: Inst.Index) Allocator.Error!void {
@@ -153,6 +159,7 @@ const Pass = struct {
             .digital => if (!analog) {
                 try walk(s, unit, b, Digital{ .where = if (tag == .always) "an always block" else "an initial block", .free = p.free }, 0);
                 try discrete.writes(vir, b, p.owned, s.arena, 0);
+                try p.writers.appendNTimes(s.arena, i, p.owned.items.len - p.writers.items.len);
             },
             .analog => if (analog) {
                 try walk(s, unit, b, Analog{ .vars = p.vars }, 0);
@@ -182,14 +189,17 @@ const Targets = struct {
 /// as they have not yet been assigned": a read there of a variable in
 /// `vars` the digital processes assign (E0431); `targets` are writes.
 const Initial = struct {
-    vars: *const Set,
+    vars: *const Writers,
     targets: *const Set,
 
     fn inst(n: Initial, s: *Sema, unit: *Unit, i: Inst.Index) Allocator.Error!void {
         const vir = unit.vir;
         if (vir.instructions.items(.tag)[@backingInt(i)] != .decl_ref or n.targets.contains(i)) return;
         const d = decl.canonical(vir, vir.instructions.items(.data)[@backingInt(i)].decl_tok.decl);
-        if (n.vars.contains(d)) try s.fail(.E0431, unit.file, i.toRef(), "`{s}`", .{vir.string(decl.nameOf(vir, d))});
+        const w = n.vars.get(d) orelse return;
+        const name = vir.string(decl.nameOf(vir, d));
+        const label = try std.fmt.allocPrint(s.arena, "`{s}` is assigned here, in the discrete context", .{name});
+        try s.failRule(.{ .label_src = w.toRef(), .label = label }, .E0431, unit.file, i.toRef(), "`{s}`", .{name});
     }
 };
 
@@ -198,7 +208,7 @@ const Initial = struct {
 /// given variable in both contexts" (E0432), through an assignment or an
 /// analog function's `output`/`inout` actual.
 const Analog = struct {
-    vars: *const Set,
+    vars: *const Writers,
 
     fn inst(a: Analog, s: *Sema, unit: *Unit, i: Inst.Index) Allocator.Error!void {
         const vir = unit.vir;
@@ -220,7 +230,10 @@ const Analog = struct {
 
     fn write(a: Analog, s: *Sema, unit: *Unit, lhs: Inst.Ref) Allocator.Error!void {
         const d = discrete.base(unit.vir, lhs) orelse return;
-        if (a.vars.contains(d)) try s.fail(.E0432, unit.file, lhs, "`{s}`", .{unit.vir.string(decl.nameOf(unit.vir, d))});
+        const w = a.vars.get(d) orelse return;
+        const name = unit.vir.string(decl.nameOf(unit.vir, d));
+        const label = try std.fmt.allocPrint(s.arena, "`{s}` is also assigned here, in the discrete context", .{name});
+        try s.failRule(.{ .label_src = w.toRef(), .label = label }, .E0432, unit.file, lhs, "`{s}`", .{name});
     }
 };
 
@@ -231,13 +244,18 @@ pub fn check(s: *Sema, unit: *Unit) Allocator.Error!void {
     defer env.deinit();
     const top = unit.module.body;
     var free: Set = .empty;
-    try decl.eachItem(s, unit, &env, top, Pass{ .free = &free, .vars = undefined, .owned = undefined, .phase = .free }, .silent, 0);
+    try decl.eachItem(s, unit, &env, top, Pass{ .free = &free, .vars = undefined, .owned = undefined, .writers = undefined, .phase = .free }, .silent, 0);
     var owned: std.ArrayList(Inst.Index) = .empty;
-    try decl.eachItem(s, unit, &env, top, Pass{ .free = &free, .vars = undefined, .owned = &owned, .phase = .digital }, .silent, 0);
-    var vars: Set = .empty;
-    for (owned.items) |d| if (unit.vir.instructions.items(.tag)[@backingInt(d)] == .variable) try vars.put(s.arena, d, {});
+    var writers: std.ArrayList(Inst.Index) = .empty;
+    try decl.eachItem(s, unit, &env, top, Pass{ .free = &free, .vars = undefined, .owned = &owned, .writers = &writers, .phase = .digital }, .silent, 0);
+    assert(owned.items.len == writers.items.len);
+    var vars: Writers = .empty;
+    for (owned.items, writers.items) |d, w| if (unit.vir.instructions.items(.tag)[@backingInt(d)] == .variable) {
+        const gop = try vars.getOrPut(s.arena, d);
+        if (!gop.found_existing) gop.value_ptr.* = w;
+    };
     if (vars.count() == 0) return;
-    try decl.eachItem(s, unit, &env, top, Pass{ .free = &free, .vars = &vars, .owned = &owned, .phase = .analog }, .silent, 0);
+    try decl.eachItem(s, unit, &env, top, Pass{ .free = &free, .vars = &vars, .owned = &owned, .writers = &writers, .phase = .analog }, .silent, 0);
 }
 
 /// `body`'s instructions, and those of every body nested in one, each
@@ -337,10 +355,10 @@ fn absdelta(s: *Sema, unit: *Unit, args: []const Inst.Ref, src: Inst.Ref) Alloca
     for ([_][]const u8{ "delta", "time_tol", "expr_tol" }, 1..) |slot, k| {
         if (k >= args.len or args[k] == .none) continue;
         const c = (try decl.foldRef(s, unit, args[k])) orelse continue;
-        if (c != .str and c.asReal() < 0) try s.fail(.E0517, file, src, "`absdelta()` {s} shall be non-negative, got {d}", .{ slot, c.asReal() });
+        if (c != .str and c.asReal() < 0) try s.failArg(.E0517, file, src, args, k, "`absdelta()` {s} shall be non-negative, got {d}", .{ slot, c.asReal() });
     }
     if (args.len == 5) if (try decl.foldRef(s, unit, args[4])) |c| {
-        if (c != .str and c.asReal() != @round(c.asReal())) try s.fail(.E0517, file, src, "`absdelta()` enable shall evaluate to an integer, got {d}", .{c.asReal()});
+        if (c != .str and c.asReal() != @round(c.asReal())) try s.failArg(.E0517, file, src, args, 4, "`absdelta()` enable shall evaluate to an integer, got {d}", .{c.asReal()});
     };
 }
 
@@ -351,8 +369,9 @@ fn digitalCalls(s: *Sema, unit: *Unit, r: Inst.Ref, depth: u32) Allocator.Error!
     const i = r.toIndex() orelse return;
     const vir = unit.vir;
     if (vir.instructions.items(.tag)[@backingInt(i)] == .call) if (func.calleeOf(vir, i)) |f| {
+        const name = vir.string(decl.payloadOf(vir, Inst.Function, f).name);
         if (!decl.payloadOf(vir, Inst.Function, f).flags.analog)
-            try s.fail(.E0436, unit.file, f.toRef(), "`{s}`", .{vir.string(decl.payloadOf(vir, Inst.Function, f).name)});
+            try s.failRule(.{ .label_src = f.toRef(), .label = try func.declaredDigital(s, name) }, .E0436, unit.file, i.toRef(), "`{s}`, in the arguments of an analog event, which §7.3.5 puts in the continuous context", .{name});
     };
     var ops: std.AutoHashMapUnmanaged(Inst.Index, void) = .empty;
     try control.operands(s.arena, vir, i, &ops);

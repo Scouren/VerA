@@ -188,6 +188,14 @@ pub fn loadDisciplines(s: *Sema) Allocator.Error!void {
 pub fn target(s: *Sema, b: *Block, name: []const u8, args: []const Inst.Ref, src: Inst.Ref) Allocator.Error!?contrib.Target {
     const unit = b.unit;
     const global = (try accessOf(s, b, name)) orelse {
+        // A name no nature declares, on a net bound to a node: the old
+        // report names the access function that node's discipline binds.
+        if (!s.nature_access.contains(name) and args.len != 0 and args.len <= 2) if (boundNode(b.unit, args[0])) |node| if (node != .ground) {
+            if (s.device.nodes.items(.discipline)[@backingInt(node)] != .empty) {
+                assert(!try accessMatches(s, b, name, .potential, node, .{}, src));
+                return null;
+            }
+        };
         // The old did-you-mean: the nearest access function a discipline binds.
         var names: std.ArrayList([]const u8) = .empty;
         var it = s.access_kind.keyIterator();
@@ -206,7 +214,7 @@ pub fn target(s: *Sema, b: *Block, name: []const u8, args: []const Inst.Ref, src
     // A.8.9 a branch has at most two terminals: the old parser stopped at
     // the `,` that opens a third.
     if (args.len > 2) {
-        try s.failRule(.{ .part = .{ .before_arg = 2 } }, .E0207, unit.file, src, "found `,`", .{});
+        try s.failRule(.{ .part = .{ .before_arg = 2 }, .point = "expected `)`", .insert = ")" }, .E0207, unit.file, src, "found `,`", .{});
         return null;
     }
     if (args.len == 0) {
@@ -587,6 +595,18 @@ fn terminalBind(s: *Sema, b: *Block, name: []const u8, r: Inst.Ref, src: Inst.Re
 
 /// The node a terminal names: a scalar net, or an element of a vector by
 /// a constant index (§3.6.3); null after a diagnostic.
+/// The node a plain name `r` is bound to in `unit`, or null (no report).
+fn boundNode(unit: *const Sema.Unit, r: Inst.Ref) ?Node.Index {
+    const vir = unit.vir;
+    const i = r.toIndex() orelse return null;
+    if (vir.instructions.items(.tag)[@backingInt(i)] != .decl_ref) return null;
+    const bind = unit.binds.get(decl.canonical(vir, vir.instructions.items(.data)[@backingInt(i)].decl_tok.decl)) orelse return null;
+    return switch (bind) {
+        .node => |n| n,
+        else => null, // else: no single node
+    };
+}
+
 fn nodeOf(s: *Sema, b: *Block, name: []const u8, r: Inst.Ref, src: Inst.Ref) Allocator.Error!?Node.Index {
     const unit = b.unit;
     const vir = unit.vir;

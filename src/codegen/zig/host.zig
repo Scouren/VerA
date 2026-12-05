@@ -1,7 +1,7 @@
 //! The OSDI host's tables as data: what `lib/osdi_dyn` otherwise derives
 //! at compile time from the device (by scanning `jac_pattern` and
 //! reflecting on `Model`), written once from this backend's own tables,
-//! the stamp plan's per-row pattern and `Air.Device.params`. Six
+//! the stamp plan's per-row patterns, `Air.Device.params` and `.aliases`. Six
 //! declarations, each optional in the contract (a host that does not read
 //! them is unaffected): `osdi_entries` (the Jacobian entry table: row,
 //! column, 1 resistive | 2 reactive), `osdi_param_fields` and
@@ -41,33 +41,59 @@ const per_line: u32 = 24;
 /// depend on the unknowns `pattern` gives (`stamps.Plan.pattern`, the
 /// emitted `jac_pattern`).
 ///
-/// The entries follow from what this backend emits: `q` always and no
-/// `q_pattern`, so every column of every row has a reactive half; no
-/// `jac_const` or `collapse`, and `ac_dyn_slots` lies inside `jac_pattern`, so no extra entry and no
-/// dropped flow. The parameters: the instance side is the ones the source
+/// The entries are `lib/osdi_dyn/tables.zig`'s `derived_entries` rule over
+/// the tables this backend emits: every (row, column) in `jac_pattern`
+/// (resistive) or `q_pattern` (reactive, with a charge site), an
+/// `ac_dyn_slots` entry with both halves, less each collapsed short's flow
+/// row and column (`collapse_pairs`' `flow_u`). No `jac_const` is emitted;
+/// when one is, its entries join here. The parameters: the instance side is
+/// the ones the source
 /// marks `(* type = "instance" *)` (`instance_params`), or every one when
 /// none is marked; `Instance` has `mfactor`, so the records are the
 /// instance side, `$mfactor`, then the model side (`osdi_dyn`'s order).
 pub fn genTables(dg: *DeclGen, w: *std.Io.Writer, p: *const stamps.Plan) DeclGen.Error!void {
     const n: u32 = @intCast(dg.u_names.len);
-    assert(p.pattern.len == n * p.mw);
+    const mw = p.mw;
+    assert(p.pattern.len == n * mw);
     assert(n <= std.math.maxInt(u16));
+    // `genFacts`' `q_pattern`: each row's charge sites' masks.
+    const has_q = dg.device.charge_sites.len != 0;
+    const q_pat = try dg.arena.alloc(u64, n * mw);
+    @memset(q_pat, 0);
+    const sites = dg.device.charge_sites.items(.slot);
+    for (p.q) |q| for (q_pat[q.row * mw ..][0..mw], dg.live.mask(@backingInt(sites[q.site])).words) |*o, m| {
+        o.* |= m;
+    };
+    const short = try dg.arena.alloc(bool, n);
+    @memset(short, false);
+    for (dg.collapse_pairs) |c| short[c.flow_u] = true;
+    const dyn_cols = try DeclGen.acDynCols(dg);
     try dg.print(w, "\n/// The host's Jacobian entry table as data, row-major: row, column, flags (1 resistive, 2 reactive).\npub const osdi_entries = [_][3]u16{{\n", .{});
     var entries: u32 = 0;
-    for (0..n) |r| for (0..n) |c| {
-        try dg.print(w, "    .{{ {d}, {d}, {d} }},\n", .{ r, c, @as(u16, @intFromBool(resist(p.row(@intCast(r)), c))) | entry_react });
-        entries += 1;
-    };
+    for (0..n) |r| {
+        if (short[r]) continue;
+        const row = p.row(@intCast(r));
+        const q_row: Liveness.Mask = .{ .words = q_pat[r * mw ..][0..mw] };
+        for (0..n) |c| {
+            if (short[c]) continue;
+            const dyn = if (dyn_cols) |cols| bit(.{ .words = cols }, c) and bit(row, c) else false;
+            const re = bit(row, c) or dyn;
+            const react = (has_q and bit(q_row, c)) or dyn;
+            if (!re and !react) continue;
+            try dg.print(w, "    .{{ {d}, {d}, {d} }},\n", .{ r, c, @as(u16, @intFromBool(re)) | @as(u16, @intFromBool(react)) * entry_react });
+            entries += 1;
+        }
+    }
     try dg.print(w, "}};\n", .{});
-    assert(entries == n * n);
+    assert(entries <= n * n);
     try genParams(dg, w);
 }
 
 // ---- private ----
 
-/// Whether `eval`'s row `row` may depend on unknown `c`: a column past
-/// the mask's width is taken as set, as the host reads an emitted row.
-fn resist(row: Liveness.Mask, c: usize) bool {
+/// Whether pattern row `row` has unknown `c`: a column past the mask's
+/// width is taken as set, as the host reads an emitted row.
+fn bit(row: Liveness.Mask, c: usize) bool {
     assert(row.words.len != 0);
     if (c >= 64 * row.words.len) return true;
     return (row.words[c / 64] >> @intCast(c % 64)) & 1 != 0;
@@ -161,13 +187,26 @@ fn recordFlags(dg: *const DeclGen, inst: []const u32, i: u32) u32 {
     return modelKind(dg, i - ni - 1);
 }
 
+/// The §3.4 parameters: every `Device.params` row, then every §3.4.7
+/// `Device.aliases` row, the order `DeclGen.genModel` writes `Model`'s
+/// fields in.
+fn paramCount(dg: *const DeclGen) u32 {
+    return @intCast(dg.device.params.len + dg.device.aliases.len);
+}
+
 /// Parameter `k`'s OSDI type, as `genModel` types its field: an `i64`
 /// (a derived default of an `integer` parameter, or a folded integer
 /// default) is integer, a `[]const u8` (a derived default of a `string`
-/// parameter, or a folded string default) string, else real.
+/// parameter, or a folded string default) string, else real. An alias is
+/// typed by its original's declared type alone.
 fn kindOf(dg: *const DeclGen, k: u32) u32 {
     const d = dg.device;
-    assert(k < d.params.len);
+    assert(k < paramCount(dg));
+    if (k >= d.params.len) return switch (d.params.items(.ty)[@backingInt(d.aliases.items(.param)[k - d.params.len])]) {
+        .integer => para_ty_int,
+        .string => para_ty_str,
+        else => para_ty_real, // else: a real, or one typed by its default
+    };
     const def = d.params.items(.default)[k];
     if (def == InternPool.Index.undef or def == .none) return switch (d.params.items(.ty)[k]) {
         .integer => para_ty_int,
@@ -198,16 +237,16 @@ fn sep(i: usize) []const u8 {
     return if (i % per_line == 0) "\n    " else " ";
 }
 
-test resist {
+test bit {
     const one: Liveness.Mask = .{ .words = &.{0b101} };
-    try std.testing.expect(resist(one, 0));
-    try std.testing.expect(!resist(one, 1));
-    try std.testing.expect(resist(one, 2));
+    try std.testing.expect(bit(one, 0));
+    try std.testing.expect(!bit(one, 1));
+    try std.testing.expect(bit(one, 2));
     // Past the mask's width, as the host reads `jac_pattern`.
-    try std.testing.expect(resist(one, 64));
+    try std.testing.expect(bit(one, 64));
     // A second word: unknown 64 + k is bit k of word 1.
     const two: Liveness.Mask = .{ .words = &.{ 0, 0b10 } };
-    try std.testing.expect(!resist(two, 64));
-    try std.testing.expect(resist(two, 65));
-    try std.testing.expect(!resist(two, 3));
+    try std.testing.expect(!bit(two, 64));
+    try std.testing.expect(bit(two, 65));
+    try std.testing.expect(!bit(two, 3));
 }

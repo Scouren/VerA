@@ -872,11 +872,37 @@ test "L10: $table_model beside noise/ac_stim does not mutate *const Instance in 
     );
     defer r.deinit(gpa);
     try expectAstGen(gpa, r.ok.text);
-    // `noiseCore` takes `*const Instance`, so it must not mutate `inst` directly.
-    const at = std.mem.find(u8, r.ok.text, "fn noiseCore(").?;
+    // `noiseCore` takes `*const Instance`, so it must not mutate `inst` directly
+    // (and is not written at all when every factor is a static ±1).
+    const at = std.mem.find(u8, r.ok.text, "fn noiseCore(") orelse return;
     const end = std.mem.find(u8, r.ok.text[at..], "\npub fn noisePsd(").? + at;
     try std.testing.expect(std.mem.find(u8, r.ok.text[at..end], "inst: *const Instance") == null or
         std.mem.find(u8, r.ok.text[at..end], "inst.table_ready =") == null);
+}
+
+test "§4.6.4.6: a branch contributed to twice keeps the static noise factor" {
+    // Oracle: by hand, and the old device's `noisePsd` (`.coeff = 1`
+    // constants). `I <+ V/r; I <+ white_noise(...)` is the generator added
+    // once: its factor is exactly 1, so no `noiseCore` probe is written.
+    // A second carrier (`x` twice, factor 2) or a reset between the two
+    // statements is not ±1 off the structure and keeps the probe. With no
+    // probe and the arguments in `noiseArgs`, `noiseCore` is not written.
+    const gpa = std.testing.allocator;
+    const cases = [_]struct { text: []const u8, static: bool, core: bool }{
+        .{ .static = true, .core = false, .text = "I(a, b) <+ V(a, b) / r; I(a, b) <+ white_noise(4.0 * 1.3806503e-23 * $temperature / r, \"th\");" },
+        .{ .static = true, .core = true, .text = "I(a, b) <+ V(a, b) / r; I(a, b) <+ -flicker_noise(1e-20, 1.0, \"fl\");" },
+        .{ .static = false, .core = true, .text = "x = white_noise(1.0, \"n\"); I(a, b) <+ x; I(a, b) <+ x;" },
+        .{ .static = false, .core = true, .text = "I(a, b) <+ white_noise(1.0, \"n\"); V(a, b) <+ 0.0; I(a, b) <+ V(a, b) / r;" },
+    };
+    inline for (cases) |c| {
+        var r = try emit(gpa, "module d(a, b); inout a, b; electrical a, b; parameter real r = 1k; real x; analog begin " ++ c.text ++ " end endmodule");
+        defer r.deinit(gpa);
+        try expectAstGen(gpa, r.ok.text);
+        const psd = std.mem.find(u8, r.ok.text, "pub fn noisePsd(").?;
+        try std.testing.expectEqual(c.static, std.mem.find(u8, r.ok.text, "const hot = noiseCore(") == null);
+        try std.testing.expectEqual(c.core, std.mem.find(u8, r.ok.text, "noiseCore(") != null);
+        try std.testing.expectEqual(c.static, std.mem.find(u8, r.ok.text[psd..], "const coeff: f64 = ") != null);
+    }
 }
 
 test "L10: §4.6.4.3 noise_table with array-parameter and card-knot patterns emits noiseTablePoints and derive" {

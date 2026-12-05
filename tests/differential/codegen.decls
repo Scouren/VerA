@@ -23,11 +23,6 @@ osdi_param_kinds new-only ruling: P3 host tables, additive
 osdi_param_names new-only ruling: P3 host tables, additive
 osdi_param_name_at new-only ruling: P3 host tables, additive
 osdi_param_flags new-only ruling: P3 host tables, additive
-q new-only P13b: declared only with a charge site (switch.md Q6)
-evalQ new-only P13b: declared only with a charge site (switch.md Q6)
-n_q new-only P13b: declared only with a charge site (switch.md Q6)
-q_stamps new-only P13b: declared only with a charge site (switch.md Q6)
-q_site_pattern new-only P13b: declared only with a charge site (switch.md Q6)
 acStim new-only P13b: read one such fixture's old device and say why it declares none
 ac_gens new-only P13b: read one such fixture's old device and say why it declares none
 noise_tables new-only P13b: read one such fixture's old device and say why it declares none

@@ -386,6 +386,12 @@ fn callee(l: *Lower, i: Inst.Index, enabling: bool) Error!u32 {
     }
     if (Lower.tag(vir, ci) != .decl_ref) return l.refuse("a hierarchical task or function name");
     const d = vir.instructions.items(.data)[@backingInt(ci)].decl_tok.decl;
+    // A name a nearer scope gives to no subroutine (a gate instance's,
+    // gate_instance_function_shadow_fail) hides the one further out.
+    if (Lower.tag(vir, d) != .function) {
+        if (!enabling) return l.reject(l.frame, i.toRef(), "undeclared function");
+        return l.rejectFmt(l.frame, i.toRef(), "undeclared task `{s}`", .{vir.string(@import("../decl.zig").nameOf(vir, d))});
+    }
     var f = l.frame;
     var steps: u32 = 0;
     while (f != none) : (f = l.frames.items[f].parent) {

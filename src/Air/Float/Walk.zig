@@ -189,6 +189,22 @@ pub fn body(w: *Walk, insts: []const Inst.Index, depth: u32) Allocator.Error!voi
                 try w.write(@backingInt(data.bin_op.lhs.toIndex().?), v);
                 w.define(i, v);
             },
+            // §3.2.2 each element the index may name takes the value (all
+            // of it when the index is that one element) and is a new
+            // version; the rest are not written.
+            .eassign => {
+                const x = w.air.extraData(Air.ElemAssign, data.pl_op.payload).data;
+                const k = w.abs(data.pl_op.operand).iv;
+                const v = w.abs(x.value);
+                const r = named(k, x.count);
+                for (r.lo..r.hi) |e| {
+                    const slot = @backingInt(x.base) + @as(u32, @intCast(e));
+                    const at: f64 = @floatFromInt(e);
+                    if (!k.contains(at)) continue;
+                    try w.write(slot, if (k.lo == at and k.hi == at) v else joinAbs(w.state[w.slot_of[slot]], v));
+                }
+                w.define(i, v);
+            },
             else => |tag| { // else: the value tags
                 var a = w.transfer(i, tag, data);
                 // An unprovable domain is not an error (§4.3.2); it costs
@@ -419,6 +435,22 @@ fn transfer(w: *Walk, i: u32, tag: Inst.Tag, data: Inst.Data) Abstract {
             w.load_ver[i] = w.ver[s];
             break :blk w.state[s];
         },
+        // §3.2.2 the element the index names when it is one, else the
+        // join of every element it may name and the zero an index outside
+        // reads (the `select` chain an `eload` replaces, read the same way).
+        .eload => blk: {
+            const x = w.air.extraData(Air.Elem, data.pl_op.payload).data;
+            const k = w.abs(data.pl_op.operand).iv;
+            const r = named(k, x.count);
+            var acc = w.abs(x.zero);
+            for (r.lo..r.hi) |e| {
+                const at: f64 = @floatFromInt(e);
+                const st = w.state[w.slot_of[@backingInt(x.base) + @as(u32, @intCast(e))]];
+                if (k.lo == at and k.hi == at) break :blk st;
+                if (k.contains(at)) acc = joinAbs(acc, st);
+            }
+            break :blk acc;
+        },
         // §4.2.12: the arm the condition picks, or both.
         .select => blk: {
             const bin = w.air.extraData(Air.Bin, data.pl_op.payload).data;
@@ -528,6 +560,17 @@ fn abs(w: *const Walk, ref: Inst.Ref) Abstract {
     };
 }
 
+/// The elements `[lo, hi)` of an array of `count` an index in `k` may
+/// name: its interval clamped to the array (empty when it misses it), so
+/// an access walks those alone, not every element.
+fn named(k: Interval, count: u32) struct { lo: usize, hi: usize } {
+    const top: f64 = @floatFromInt(count);
+    const lo = @max(@ceil(k.lo), 0);
+    const hi = @min(@floor(k.hi) + 1, top);
+    if (!(lo < hi)) return .{ .lo = 0, .hi = 0 }; // (a NaN bound is no bound: `@max`/`@min` drop it)
+    return .{ .lo = @intFromFloat(lo), .hi = @intFromFloat(hi) };
+}
+
 fn define(w: *Walk, i: u32, a: Abstract) void {
     w.f.iv[i] = a.iv;
     w.f.nan[i] = a.nan;
@@ -549,6 +592,14 @@ fn classify(w: *Walk, i: u32, tag: Inst.Tag, data: Inst.Data) void {
         .call, .opt_barrier, .anew, .store, .path_prev, .path_acc => return,
         .arg, .probe => .{ .tag = tag, .a = data.ty_index.index, .b = @backingInt(data.ty_index.ty) },
         .load => .{ .tag = tag, .a = w.slot_of[@backingInt(data.un_op.toIndex().?)], .b = w.load_ver[i] },
+        // Two reads of one array at one index, no element written between
+        // (versions only grow, so the newest element's version says so).
+        .eload => blk: {
+            const x = w.air.extraData(Air.Elem, data.pl_op.payload).data;
+            var newest: u32 = 0;
+            for (0..x.count) |e| newest = @max(newest, w.ver[w.slot_of[@backingInt(x.base) + @as(u32, @intCast(e))]]);
+            break :blk .{ .tag = tag, .a = w.canon(data.pl_op.operand), .b = @backingInt(x.base), .c = newest };
+        },
         .select => blk: {
             const bin = w.air.extraData(Air.Bin, data.pl_op.payload).data;
             break :blk .{ .tag = tag, .a = w.canon(data.pl_op.operand), .b = w.canon(bin.lhs), .c = w.canon(bin.rhs) };

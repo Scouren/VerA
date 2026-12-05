@@ -585,7 +585,7 @@ fn treeInst(f: *Function, i: Inst.Index, rendered: []bool, n: *u32) Error!void {
     const tag = air.instructions.items(.tag)[idx];
     const data = air.instructions.items(.data)[idx];
     switch (tag) {
-        .alloc, .load, .assign, .probe, .loop, .repeat, .ret, .anew, .store, .fload, .iload, .path_prev, .path_acc => return f.dg.fail("a derived parameter default that reads `{t}`", .{tag}),
+        .alloc, .load, .assign, .eload, .eassign, .probe, .loop, .repeat, .ret, .anew, .store, .fload, .iload, .path_prev, .path_acc => return f.dg.fail("a derived parameter default that reads `{t}`", .{tag}),
         .block => {
             const x = air.extraData(Air.Block, data.ty_pl.payload);
             try f.line();
@@ -682,7 +682,6 @@ fn genInst(f: *Function, inst: Inst.Index) Error!void {
     const live = f.dg.live;
     switch (f.dg.fuse[i]) {
         .none => {},
-        .skip => return,
         _ => |x| return f.genFused(inst, f.dg.fused[@backingInt(x)]),
     }
     switch (tag) {

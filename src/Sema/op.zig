@@ -302,7 +302,9 @@ fn staticOf(s: *const Sema, r: Ref, depth: u32, comptime queries: bool) bool {
         .arg => true,
         .load => s.static_loads.contains(i),
         .block => if (s.static_blocks.get(i)) |param_static| queries or param_static else false,
-        .probe, .alloc, .path_prev, .path_acc, .anew, .fload, .iload, .store => false,
+        // An element read at a run-time index is not static (its `select`
+        // chain's loads never were in `static_loads`).
+        .probe, .alloc, .path_prev, .path_acc, .anew, .fload, .iload, .store, .eload, .eassign => false,
         .call => blk: {
             if (!queries) break :blk false;
             const x = s.air.extra.items[data.ty_pl.payload];
@@ -579,7 +581,7 @@ fn readsUnknown(s: *const Sema, r: Ref, depth: u32) bool {
     const data = s.air.instructions.items(.data)[@backingInt(i)];
     const tag = s.air.instructions.items(.tag)[@backingInt(i)];
     return switch (tag) {
-        .probe, .path_prev, .path_acc, .load, .block, .anew, .fload, .iload, .store => true,
+        .probe, .path_prev, .path_acc, .load, .eload, .block, .anew, .fload, .iload, .store => true,
         .arg, .alloc => false,
         .call => blk: {
             const x = s.air.extra.items[data.ty_pl.payload..][0..2];

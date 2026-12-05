@@ -104,6 +104,11 @@ pub fn knownString(s: *const Sema, b: *const Block, alloc: Air.Inst.Index) ?Air.
     // ponytail: a scan per read of a known string; a write index per slot if a design reads thousands.
     for (tags[c.at..], datas[c.at..]) |t, d| switch (t) {
         .assign => if (d.bin_op.lhs == Air.Inst.Ref.fromIndex(alloc)) return null,
+        // `Air.ElemAssign`: base, count; it may write any element.
+        .eassign => {
+            const x = s.air.extra.items[d.pl_op.payload..][0..2];
+            if (@backingInt(alloc) >= x[0] and @backingInt(alloc) < x[0] + x[1]) return null;
+        },
         .call => {
             // `Call` is the callee then the argument count, then the arguments.
             const n = s.air.extra.items[d.ty_pl.payload + 1];
@@ -423,7 +428,7 @@ fn assignsIn(s: *const Sema, insts: []const Air.Inst.Index, depth: u32) bool {
     for (insts) |i| {
         const data = s.air.instructions.items(.data)[@backingInt(i)];
         switch (s.air.instructions.items(.tag)[@backingInt(i)]) {
-            .assign => return true,
+            .assign, .eassign => return true,
             .block, .loop => {
                 const len = extra[data.ty_pl.payload];
                 if (assignsIn(s, @ptrCast(extra[data.ty_pl.payload + 1 ..][0..len]), depth + 1)) return true;

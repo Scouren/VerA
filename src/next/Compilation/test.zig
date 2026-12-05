@@ -557,6 +557,35 @@ test "W0650: a string compare costs a unit no fast rating" {
     }
 }
 
+test "W0650: a scan or plusargs item into an integer costs a unit no fast rating; into a real it still warns" {
+    // Oracle: §3.2 an integer is never inf or NaN, and §9.5.4.2's item into
+    // an integer destination is the integer item (C's truncation, the
+    // kernels' saturating `zScanNulI`), so `V(p, n) + code + value` is finite
+    // wherever `V(p, n)` is; diff-float finds no witness for the W0650 on
+    // ch09_system_tasks/sscanf.va (and fscanf, value_plusargs, ...). A real
+    // destination's item may be inf ("1e999"), and exp(100 V) beside an
+    // integer item is unbounded: both still warn.
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    for ([_]struct { body: []const u8, warns: bool }{
+        .{ .body = "    code = $sscanf(\"42\", \"%d\", value);\n    I(p, n) <+ V(p, n) + code + value;", .warns = false },
+        .{ .body = "    code = $value$plusargs(\"gain=%d\", value);\n    I(p, n) <+ V(p, n) + code + value;", .warns = false },
+        .{ .body = "    code = $sscanf(\"1e999\", \"%f\", x);\n    I(p, n) <+ V(p, n) * x;", .warns = true },
+        .{ .body = "    code = $sscanf(\"42\", \"%d\", value);\n    I(p, n) <+ value + exp(100.0 * V(p, n));", .warns = true },
+    }) |c| {
+        const src = try std.fmt.allocPrint(arena.allocator(), "`include \"disciplines.vams\"\nmodule m(p, n); inout p, n; electrical p, n;\n  integer code, value; real x;\n  analog begin\n{s}\n  end\nendmodule\n", .{c.body});
+        const comp = try compileText(arena.allocator(), &tmp, "m.va", src, .{ .target = .zig });
+        defer comp.destroy();
+        var errors = try comp.getAllErrors();
+        defer errors.deinit(std.testing.allocator);
+        var warned = false;
+        for (errors.messages()) |i| warned = warned or errors.message(i).tag.code == .W0650;
+        try std.testing.expectEqual(c.warns, warned);
+    }
+}
+
 test "W0650 names the parameter behind a variable" {
     // Oracle: the old `src/prove/message.zig` `unboundedLeaf` walks SSA, so a
     // variable is its value: `an expression of parameter `r``

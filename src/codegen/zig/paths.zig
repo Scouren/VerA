@@ -129,21 +129,12 @@ pub fn genInst(f: *Function, inst: Air.Inst.Index, tag: Air.Inst.Tag, data: Air.
     const s = dg.path_sites[k];
     assert(s.operand == data.un_op);
     const used = dg.live.used[i];
+    // Outside `core` only the latched value is read (`Liveness`: its
+    // operand is not, and the latch is written only when read).
     if (f.phase != .core) {
-        if (!used) {
-            if (s.operand.toIndex()) |oi| {
-                try f.line();
-                try f.print("_ = &v{d};", .{@backingInt(oi)});
-            }
-            return;
-        }
+        assert(used);
         f.uses.inst = true;
         try f.line();
-        if (s.operand.toIndex()) |oi| {
-            return f.print("const v{d} = plb{d}: {{ _ = &v{d}; break :plb{d} M.zInst(S, inst, \"{s}__{d}\"); }};", .{
-                i, i, @backingInt(oi), i, fieldPrefix(s.kind), s.slot,
-            });
-        }
         return f.print("const v{d} = M.zInst(S, inst, \"{s}__{d}\");", .{ i, fieldPrefix(s.kind), s.slot });
     }
     const m = dg.live.maskOf(s.operand);

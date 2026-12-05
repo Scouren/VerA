@@ -499,6 +499,65 @@ test "a print's operands are dead in the residual and live in `say`" {
     try std.testing.expect(std.mem.find(u8, r.ok.text, ".fmt = \"%g\\n\"") != null);
 }
 
+test "SAYHOIST a domain check `core` already ran is not repeated in `say` or the noise bodies" {
+    // Oracle: the contract (display_records.zig): a host calls `say` at a
+    // point `eval` already evaluated, and the noise PSDs at an evaluated
+    // operating point, so a §4.3.2 domain stop (`Liveness.mayStop`) at that
+    // x has already happened in `core`. `say` and `noiseCore` then need
+    // only what a print or a PSD reads: no `sqrt` here, where `core` keeps
+    // it (ESPice diode_cmc: `say` 0.42 MB of such cones, old's 8.8 KB).
+    const gpa = std.testing.allocator;
+    var r = try emit(gpa,
+        \\module d(a, c);
+        \\  inout a, c;
+        \\  electrical a, c;
+        \\  real v, w;
+        \\  analog begin
+        \\    v = V(a, c);
+        \\    w = sqrt(v * v + 1.0);
+        \\    I(a, c) <+ w * v + white_noise(1e-20, "n");
+        \\    $strobe("%g", v);
+        \\  end
+        \\endmodule
+    );
+    defer r.deinit(gpa);
+    try expectAstGen(gpa, r.ok.text);
+    const at = std.mem.find(u8, r.ok.text, "pub fn say(").?;
+    const say = r.ok.text[at..][0..std.mem.find(u8, r.ok.text[at..], "\n}\n").?];
+    const core_at = std.mem.find(u8, r.ok.text, "fn core(").?;
+    try std.testing.expect(std.mem.find(u8, r.ok.text[core_at..][0..std.mem.find(u8, r.ok.text[core_at..], "\n}\n").?], "zSqrtD") != null);
+    try std.testing.expect(std.mem.find(u8, say, "zSqrtD") == null);
+    if (std.mem.find(u8, r.ok.text, "fn noiseCore(")) |n_at| {
+        try std.testing.expect(std.mem.find(u8, r.ok.text[n_at..][0..std.mem.find(u8, r.ok.text[n_at..], "\n}\n").?], "zSqrtD") == null);
+    }
+}
+
+test "SAYHOIST a path latch stages its operand in `core` only: `say` reads no unread latch's operand" {
+    // Oracle: §5.6.1.2 the latch's value is the operand at the last accepted
+    // solve, which `core` stages and the commit stores (`paths.zig`); `say`
+    // runs at that point and stages nothing, so an operand no print reads
+    // has no reader there (asmhemt: 14,000 of `say`'s 15,700 lines were
+    // `idt`/`ddt` latch operands after its last print).
+    const gpa = std.testing.allocator;
+    var r = try emit(gpa,
+        \\module d(a, c);
+        \\  inout a, c;
+        \\  electrical a, c;
+        \\  analog begin
+        \\    I(a, c) <+ $prev(exp(V(a, c)));
+        \\    $strobe("%g", V(a, c));
+        \\  end
+        \\endmodule
+    );
+    defer r.deinit(gpa);
+    try expectAstGen(gpa, r.ok.text);
+    const at = std.mem.find(u8, r.ok.text, "pub fn say(").?;
+    const say = r.ok.text[at..][0..std.mem.find(u8, r.ok.text[at..], "\n}\n").?];
+    try std.testing.expect(std.mem.find(u8, r.ok.text[0..at], ".exp()") != null);
+    try std.testing.expect(std.mem.find(u8, say, ".exp()") == null);
+    try std.testing.expect(std.mem.find(u8, say, "out.put(0, &.{") != null);
+}
+
 test "CP3a `say` writes only what a print reads: no contribution, no `exp`" {
     // Oracle: the source. `$strobe` reads V(a, c) alone; the contribution
     // through `exp` is the residual's (`Liveness.kept`: an assign is

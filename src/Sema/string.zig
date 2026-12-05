@@ -429,10 +429,13 @@ pub fn read(s: *Sema, b: *Block, tag: SysFn.Tag, first: usize, args: []const Ins
             else_b.runtime += 1;
         }
         const into = if (kept) &then_b else b;
-        const v: Value = if (ty == .string)
-            .{ .ref = try expr.call(s, into, @backingInt(SysFn.Tag.@"scan$str"), .string, &.{ r, at }), .ty = .string }
-        else
-            .{ .ref = try expr.call(s, into, @backingInt(SysFn.Tag.@"scan$item"), .real, &.{ r, at }), .ty = .real };
+        // An integer destination takes the integer item (C's truncation of
+        // a real field), never a real one rounded: §3.2 finite by its type.
+        const v: Value = switch (ty) {
+            .string => .{ .ref = try expr.call(s, into, @backingInt(SysFn.Tag.@"scan$str"), .string, &.{ r, at }), .ty = .string },
+            .integer => .{ .ref = try expr.call(s, into, @backingInt(SysFn.Tag.@"scan$item"), .integer, &.{ r, at }), .ty = .integer },
+            .real => .{ .ref = try expr.call(s, into, @backingInt(SysFn.Tag.@"scan$item"), .real, &.{ r, at }), .ty = .real },
+        };
         try @import("control.zig").assignTo(s, into, a, v, src);
         if (kept) try @import("control.zig").ifElse(s, b, try expr.binOp(s, b, .igt, r, at), &then_b, &else_b);
     }

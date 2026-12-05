@@ -286,6 +286,10 @@ pub fn isParamStatic(s: *const Sema, r: Ref, depth: u32) bool {
     return staticOf(s, r, depth, false);
 }
 
+/// The calls whose value is fixed for the analysis (the old
+/// `analog/static.zig` `static_calls`).
+const static_calls: std.EnumSet(SysFn.Tag) = .initMany(&.{ .analysis, .@"$param_given", .@"$port_connected", .@"$temperature", .@"$vt", .@"$mfactor", .@"$xposition", .@"$yposition", .@"$angle", .@"$hflip", .@"$vflip" });
+
 fn staticOf(s: *const Sema, r: Ref, depth: u32, comptime queries: bool) bool {
     if (r.toInterned() != null) return true;
     const i = r.toIndex() orelse return true;
@@ -300,7 +304,8 @@ fn staticOf(s: *const Sema, r: Ref, depth: u32, comptime queries: bool) bool {
         .call => blk: {
             if (!queries) break :blk false;
             const x = s.air.extra.items[data.ty_pl.payload];
-            break :blk x == @backingInt(SysFn.Tag.analysis) or x == @backingInt(SysFn.Tag.@"$param_given") or x == @backingInt(SysFn.Tag.@"$port_connected");
+            if (x > std.math.maxInt(@typeInfo(SysFn.Tag).@"enum".tag_type)) break :blk false;
+            break :blk static_calls.contains(@fromBackingInt(@as(@typeInfo(SysFn.Tag).@"enum".tag_type, @intCast(x))));
         },
         .select => blk: {
             const bin = s.air.extra.items[data.pl_op.payload..][0..2];
@@ -551,7 +556,12 @@ fn checkBounds(s: *Sema, b: *Block, tag: SysFn.Tag, args: []const Inst.Ref, src:
             .non_negative => v >= 0,
             .negative => v < 0,
         };
-        if (!holds) try s.failArg(.E0516, b.unit.file, src, args, r.i, "`{t}()` argument `{s}` shall be {t}, got {d}", .{ tag, r.arg, r.want, v });
+        const words = switch (r.want) {
+            .positive => "positive",
+            .non_negative => "non-negative",
+            .negative => "negative",
+        };
+        if (!holds) try s.failArg(.E0516, b.unit.file, src, args, r.i, "`{t}()` argument `{s}` shall be {s}, got {d}", .{ tag, r.arg, words, v });
     }
     // §4.5.10 the direction indicator is +1, -1 or 0.
     if (tag == .last_crossing and args.len > 1 and args[1] != .none) if (try decl.foldRef(s, b.unit, args[1])) |c| {

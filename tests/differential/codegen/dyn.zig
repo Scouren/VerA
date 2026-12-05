@@ -28,7 +28,8 @@
 //!
 //! Each device also exports `cg_<decl>_facts`, a hash per `fact_names` entry
 //! of the declaration's value (0 when the device does not declare it), and
-//! the library `cg_fact_name(i)`, so diff-codegen names the fact that differs.
+//! the library `cg_fact_name(i)`, so diff-codegen names the fact that differs;
+//! and `cg_<decl>_field_use`, `field_use` per `Instance` field by name.
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -92,6 +93,7 @@ pub fn exportDevice(comptime B: type, comptime name: []const u8) void {
         @export(&Facts(D).facts, .{ .name = "cg_" ++ n ++ "_facts" });
         @export(&Facts(D).masks, .{ .name = "cg_" ++ n ++ "_masks" });
         @export(&Facts(D).acDynSlots, .{ .name = "cg_" ++ n ++ "_ac_dyn_slots" });
+        @export(&Facts(D).fieldUse, .{ .name = "cg_" ++ n ++ "_field_use" });
         @export(&Literal(D).literal, .{ .name = "cg_" ++ n ++ "_literal" });
     }
 }
@@ -156,6 +158,19 @@ fn Facts(comptime D: type) type {
             const k = @min(D.ac_dyn_slots.len, ac_dyn_cap);
             @memcpy(out[0..k], D.ac_dyn_slots[0..k]);
             return @intCast(D.ac_dyn_slots.len);
+        }
+
+        /// `field_use[i]`'s bits into `bits` and its `Instance` field's
+        /// name, or null past the last field or when `D` declares none:
+        /// diff-codegen holds the new bits to the old per field name, as a
+        /// superset (the two `Instance` layouts differ).
+        fn fieldUse(i: u32, bits: *u8) callconv(.c) ?[*:0]const u8 {
+            if (comptime !@hasDecl(D, "field_use")) return null;
+            const names = @typeInfo(D.Instance).@"struct".field_names;
+            const uses: [names.len]u8 = @bitCast(D.field_use);
+            if (i >= names.len) return null;
+            bits.* = uses[i];
+            return names[i].ptr;
         }
 
         /// `sim_reads` and `limit_sim_reads` are their bits instead

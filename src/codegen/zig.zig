@@ -41,7 +41,7 @@ pub fn generate(gpa: Allocator, in: codegen.Input, options: codegen.Options) All
     };
     var out: std.Io.Writer.Allocating = .init(gpa);
     defer out.deinit();
-    dg.genFile(&out.writer) catch |e| switch (e) {
+    dg.genFile(&out) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
         error.CodegenFail => {
             const also = try gpa.alloc(codegen.Failure.Also, dg.failure_also.len);
@@ -84,4 +84,5 @@ test {
     _ = @import("zig/calls.zig");
     _ = @import("zig/host.zig");
     _ = @import("zig/vpi.zig");
+    _ = @import("zig/field_use.zig");
 }

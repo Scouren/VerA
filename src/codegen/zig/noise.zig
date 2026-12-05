@@ -242,7 +242,15 @@ pub fn genModelField(dg: *DeclGen, w: *std.Io.Writer) Error!void {
 pub fn genBody(dg: *DeclGen) Error!Bodies {
     if (dg.device.noise.len == 0) return .{};
     const core = try genOne(dg, &dg.noise_air, dg.noise_live);
-    const args = if (dg.noise_args_air != null) try genOne(dg, &dg.noise_args_air.?, dg.noise_args_live) else null;
+    var args = if (dg.noise_args_air != null) try genOne(dg, &dg.noise_args_air.?, dg.noise_args_live) else null;
+    // Two linearity sets that differ can render alike (an addend the
+    // arguments keep that no statement writes): then `noiseArgs` would be
+    // `noiseCore` again, so there is one body (research/plan/f7.md: asmhemt
+    // -1.12 MB).
+    if (args) |a| if (std.mem.eql(u8, a.text, core.text) and std.meta.eql(a.uses, core.uses)) {
+        args = null;
+        dg.noise_args_air = null;
+    };
     return .{ .core = core, .args = args };
 }
 

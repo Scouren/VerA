@@ -918,10 +918,11 @@ test "§4.6.4.6: a branch contributed to twice keeps the static noise factor" {
     // once: its factor is exactly 1, so no `noiseCore` probe is written.
     // A second carrier (`x` twice, factor 2) or a reset between the two
     // statements is not ±1 off the structure and keeps the probe. With no
-    // probe and the arguments in `noiseArgs`, `noiseCore` is not written.
+    // probe one body is still written, for the arguments: `noiseCore`, as
+    // `noiseArgs` would render the same (NARGS).
     const gpa = std.testing.allocator;
     const cases = [_]struct { text: []const u8, static: bool, core: bool }{
-        .{ .static = true, .core = false, .text = "I(a, b) <+ V(a, b) / r; I(a, b) <+ white_noise(4.0 * 1.3806503e-23 * $temperature / r, \"th\");" },
+        .{ .static = true, .core = true, .text = "I(a, b) <+ V(a, b) / r; I(a, b) <+ white_noise(4.0 * 1.3806503e-23 * $temperature / r, \"th\");" },
         .{ .static = true, .core = true, .text = "I(a, b) <+ V(a, b) / r; I(a, b) <+ -flicker_noise(1e-20, 1.0, \"fl\");" },
         .{ .static = false, .core = true, .text = "x = white_noise(1.0, \"n\"); I(a, b) <+ x; I(a, b) <+ x;" },
         .{ .static = false, .core = true, .text = "I(a, b) <+ white_noise(1.0, \"n\"); V(a, b) <+ 0.0; I(a, b) <+ V(a, b) / r;" },
@@ -934,6 +935,7 @@ test "§4.6.4.6: a branch contributed to twice keeps the static noise factor" {
         try std.testing.expectEqual(c.static, std.mem.find(u8, r.ok.text, "const hot = noiseCore(") == null);
         try std.testing.expectEqual(c.core, std.mem.find(u8, r.ok.text, "noiseCore(") != null);
         try std.testing.expectEqual(c.static, std.mem.find(u8, r.ok.text[psd..], "const coeff: f64 = ") != null);
+        try std.testing.expect(std.mem.find(u8, r.ok.text, "fn noiseArgs(") == null);
     }
 }
 
@@ -1170,6 +1172,32 @@ test "§3.2.2 a buffer array (past `Air.array_slots_max`) is read and written in
     try expectAstGen(gpa, looped.ok.text);
     try std.testing.expect(std.mem.find(u8, looped.ok.text, "[1048577]F.") == null);
     try std.testing.expect(std.mem.find(u8, looped.ok.text, "[1048577][2]f64") != null);
+}
+
+test "§4.6.4 noiseArgs is not written when it would be noiseCore again" {
+    // spice_noise_rc_white.va's shape. Oracle: the text. Its coefficient
+    // and argument linearity sets differ, yet both bodies render the same
+    // statements (66 of 66 devices, research/plan/f7.md): one body serves
+    // both, its reads `base`.
+    const gpa = std.testing.allocator;
+    var r = try emit(gpa,
+        \\module d(p, n);
+        \\  inout p, n;
+        \\  electrical p, n;
+        \\  parameter real r = 1000.0 from (0:inf);
+        \\  parameter real pwr = 1e-20 from [0:inf);
+        \\  analog begin
+        \\    I(p, n) <+ V(p, n) / r;
+        \\    I(p, n) <+ white_noise(pwr, "w");
+        \\  end
+        \\endmodule
+    );
+    defer r.deinit(gpa);
+    if (r == .fail) std.debug.print("{s}\n", .{r.fail.msg});
+    try std.testing.expect(r == .ok);
+    try expectAstGen(gpa, r.ok.text);
+    try std.testing.expect(std.mem.find(u8, r.ok.text, "fn noiseCore(") != null);
+    try std.testing.expect(std.mem.find(u8, r.ok.text, "fn noiseArgs(") == null);
 }
 
 test "§9.4.3 a `%s` of a string variable whose value is a known constant records its text" {

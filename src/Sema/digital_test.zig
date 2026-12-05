@@ -1706,3 +1706,27 @@ test "§4.3.1/§5.1.14 a bound or a replication count with an x bit, and an unde
     };
     for (cases) |c| try std.testing.expectEqualStrings(c.msg, (try rejection1364(a, c.src)).text);
 }
+
+test "§12.4.2 a generate case and a loop generate condition the IEEE 1364 mode folds: a 64-bit operand, a constant function (br_gh345, test_12_04_02_4)" {
+    // Oracle: lib/sim/digital (vera --run) prints these lines (2026-12-04).
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const lowered = try lowerSource1364(a,
+        \\module t;
+        \\  function [7:0] inc(input [7:0] x); inc = x + 1; endfunction
+        \\  parameter [31:0] A = 8, B = 16;
+        \\  case ({A, B})
+        \\    {32'd8, 32'd16}: begin : g initial $display("wide"); end
+        \\    default: begin : g initial $display("default"); end
+        \\  endcase
+        \\  case (inc(1))
+        \\    2: begin : h initial #1 $display("fn"); end
+        \\  endcase
+        \\  genvar i;
+        \\  for (i = 0; i < inc(1); i = i + 1) begin : l initial #2 $display("i=%0d", i); end
+        \\endmodule
+        \\
+    );
+    try std.testing.expectEqualStrings("wide\nfn\ni=0\ni=1\n", try transcript(a, &lowered.program));
+}

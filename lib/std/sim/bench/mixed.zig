@@ -64,6 +64,13 @@ pub const Analog = struct {
             const w = mixedPlanes(dig, p);
             setField(a.model, comptime fieldName(p.path), w.v);
             setField(a.model, comptime fieldName(p.path ++ "__xz"), w.x);
+        } else if (comptime @hasField(D.Model, fieldName(p.path ++ "__w1"))) {
+            // §7.3.1 a `reg` past 32 bits: word 0 in its own row, word k in
+            // `<name>__w<k>` (Sema's `regsel.declare`).
+            setField(a.model, comptime fieldName(p.path), mixedWord(dig, p, 0));
+            comptime var k: u32 = 1;
+            inline while (comptime @hasField(D.Model, wordField(p.path, k))) : (k += 1)
+                setField(a.model, comptime wordField(p.path, k), mixedWord(dig, p, k));
         } else setField(a.model, comptime fieldName(p.path), mixedInput(dig, p));
         inline for (snap_ports, a.snaps) |p, v| setField(a.model, comptime snapField(p.path), v);
         inline for (0..digital.events.len) |k| setField(a.model, comptime d2aField(k), @intFromBool(fired >> k & 1 != 0));
@@ -334,6 +341,27 @@ fn mixedInput(dig: *sim.State, p: Name) f64 {
         std.process.exit(1);
     };
     return @floatFromInt(i);
+}
+
+/// VAMS §7.3.1 word `k` (bits 32k to 32k + 31) of a `reg` input wider than
+/// 32 bits, exact at any width (the old runner's `mixedWord`); an x or z
+/// bit anywhere fails the run as `mixedInput` does.
+fn mixedWord(dig: *sim.State, p: Name, k: u32) i64 {
+    var tmp: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+    defer tmp.deinit();
+    const v = sim.eval.read(dig, tmp.allocator(), p.slot) catch |e| mixedFail(dig, e);
+    for (v.unknowns()) |u| if (u != 0) {
+        std.debug.print("{s}: FAIL §7.3.2: the discrete input `{s}` holds an x or z bit when the analog block reads it\n", .{ hub.title, p.path });
+        std.process.exit(1);
+    };
+    const words = v.values();
+    const w64: u64 = if (k / 2 < words.len) words[k / 2] else 0;
+    return @intCast((w64 >> @intCast(32 * (k % 2))) & 0xffff_ffff);
+}
+
+/// The `Model` field of word `k` of wide `reg` input `path`.
+fn wordField(comptime path: []const u8, comptime k: u32) []const u8 {
+    return fieldName(std.fmt.comptimePrint("{s}__w{d}", .{ path, k }));
 }
 
 /// VAMS §7.3.2 a four-state read: the value plane as an integer (its bits

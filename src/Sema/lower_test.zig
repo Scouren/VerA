@@ -2888,6 +2888,69 @@ test "§3.2.2 a run-time subscript costs one instruction, whatever the array's l
     try std.testing.expect(air.instructions.len - allocs < 1000);
 }
 
+test "§3.2.2 an array past `Air.array_slots_max` is one buffer slot (array_past_2_20_elements)" {
+    // Oracle: the counts themselves. 2^20 + 1 elements were E1015, and a
+    // slot each ran 10 min at 7 GB; one buffer `alloc`, one `Device.arrays`
+    // row and one held row of every element, its accesses (constant
+    // subscripts too) an `eload`/`eassign` each.
+    var o = try lower(
+        \\module m(p); inout p; electrical p;
+        \\  real x[0:1048576]; integer i;
+        \\  analog begin
+        \\    @(initial_step) for (i = 0; i < 1048577; i = i + 1) x[i] = 0.5;
+        \\    x[0] = 1.5;
+        \\    i = V(p) > 0.0;
+        \\    x[i] = V(p);
+        \\    I(p) <+ x[i] + x[1048576];
+        \\  end
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    const a = o.analysis.?;
+    var allocs: usize = 0;
+    var elems: usize = 0;
+    for (a.air.instructions.items(.tag)) |t| {
+        allocs += @intFromBool(t == .alloc);
+        elems += @intFromBool(t == .eload or t == .eassign);
+    }
+    try std.testing.expect(allocs < 16);
+    try std.testing.expect(a.air.instructions.len < 1000);
+    try std.testing.expectEqual(@as(usize, 5), elems);
+    try std.testing.expectEqual(@as(usize, 1), a.device.arrays.items.len);
+    try std.testing.expectEqual(@as(u32, 1048577), a.device.arrays.items[0].count);
+    const k = std.mem.findScalar(Air.Inst.Index, a.device.held.items(.slot), a.device.arrays.items[0].slot).?;
+    try std.testing.expectEqual(@as(u32, 1048577), a.device.held.items(.count)[k]);
+}
+
+test "§3.2.2 a buffer array filled in a loop is one alloc and a few instructions (buffer_loop.va)" {
+    // Oracle: the counts. 2^17 elements, filled in a `for` and read back:
+    // one buffer `alloc` (plus `i`'s), the loop's one `eassign`, no
+    // instruction per element.
+    var o = try lower(
+        \\module m(p); inout p; electrical p;
+        \\  real x[0:131071]; integer i;
+        \\  analog begin
+        \\    for (i = 0; i < 131071; i = i + 1) x[i] = i * 0.5;
+        \\    x[131071] = x[131071] + 1.0;
+        \\    I(p) <+ x[131071] + x[65536] + x[i - 1] + V(p);
+        \\  end
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    const air = o.analysis.?.air;
+    var allocs: usize = 0;
+    for (air.instructions.items(.tag)) |t| allocs += @intFromBool(t == .alloc);
+    try std.testing.expect(allocs < 8);
+    try std.testing.expect(air.instructions.len < 300);
+}
+
+test "§3.2.2 a buffer array takes no initializer, and past 2^24 elements none is lowered: E1015" {
+    try expectCode("module m(p); inout p; electrical p; real x[0:1048576] = '{1048577{0.0}}; analog I(p) <+ x[1] * V(p); endmodule", .E1015);
+    try expectCode("module m(p); inout p; electrical p; real x[0:16777216]; analog I(p) <+ x[1] * V(p); endmodule", .E1015);
+}
+
 test "§7.3.6.1 an A2D event control may wait on a variable the analog block assigns only in an analog event (changed_analog_assignment_fires)" {
     // Oracle: the old driver accepts the fixture and VAMS §7.3.6.1 admits
     // "analog variables that are only assigned values in analog event

@@ -117,7 +117,7 @@ const Caps = struct {
             .eload => {
                 const x = air.extraData(Air.Elem, data.pl_op.payload).data;
                 var m: u64 = 0;
-                for (0..x.count) |e| m = @max(m, c.cap(.fromIndex(@fromBackingInt(@backingInt(x.base) + @as(u32, @intCast(e)))), depth));
+                for (0..Air.arraySlots(x.count)) |e| m = @max(m, c.cap(.fromIndex(@fromBackingInt(@backingInt(x.base) + @as(u32, @intCast(e)))), depth));
                 return m;
             },
             .opt_barrier, .dstop => return c.cap(data.un_op, depth),
@@ -498,7 +498,7 @@ pub fn finish(s: *Sema, air: *const Air) Allocator.Error!void {
         .group_base = try s.arena.alloc(u32, n),
     };
     @memset(c.group_base, none);
-    for (s.device.arrays.items) |a| for (0..a.count) |e| {
+    for (s.device.arrays.items) |a| for (0..Air.arraySlots(a.count)) |e| {
         c.group_base[@backingInt(a.slot) + e] = @backingInt(a.slot);
     };
     @memset(c.caps, 0);
@@ -518,7 +518,7 @@ pub fn finish(s: *Sema, air: *const Air) Allocator.Error!void {
         c.head[owner] = @intCast(i);
     }
     for (s.device.held.items(.slot), s.device.held.items(.count), s.device.held.items(.init)) |slot, count, init| {
-        for (0..count) |k| {
+        for (0..Air.arraySlots(count)) |k| {
             const at = @backingInt(slot) + k;
             var len: u64 = 0;
             if (init != .none and init != InternPool.Index.undef) switch (ip.indexToKey(init)) {

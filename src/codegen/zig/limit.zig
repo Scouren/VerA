@@ -521,7 +521,7 @@ fn refuseMovingSeed(dg: *DeclGen) DeclGen.Error!void {
                 .assign => if (d.bin_op.lhs != r) continue else d.bin_op.rhs,
                 .eassign => blk: {
                     const x = dg.air.extraData(Air.ElemAssign, d.pl_op.payload).data;
-                    if (@backingInt(slot) < @backingInt(x.base) or @backingInt(slot) >= @backingInt(x.base) + x.count) continue;
+                    if (@backingInt(slot) < @backingInt(x.base) or @backingInt(slot) >= @backingInt(x.base) + Air.arraySlots(x.count)) continue;
                     if (d.pl_op.operand.toIndex()) |k| if (!inv.invariant.isSet(@backingInt(k))) return dg.failCode(.E0527, slot, "", .{});
                     break :blk x.value;
                 },

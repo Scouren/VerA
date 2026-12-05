@@ -1124,6 +1124,51 @@ test "§3.2.2 an array written at a run-time index stays held: the elements it d
     try std.testing.expect(std.mem.find(u8, r.ok.text, "h__held") != null);
 }
 
+test "§3.2.2 a buffer array (past `Air.array_slots_max`) is read and written in its field, never copied to the stack" {
+    // array_past_2_20_elements.va's shape. Oracle: the text. A frame copy
+    // of 2^20 + 1 elements is 8 MiB of stack and more with lanes; the
+    // patched store sites (#82) keep it in `Instance`. A store in a loop
+    // works in an `Instance` work field (buffer_loop_host.zig), which holds
+    // no lanes, so one of a derivative (`V(p)`) is refused by name.
+    const gpa = std.testing.allocator;
+    var r = try emit(gpa,
+        \\module d(p);
+        \\  inout p;
+        \\  electrical p;
+        \\  real x[0:1048576];
+        \\  integer i;
+        \\  analog begin
+        \\    x[0] = 1.5;
+        \\    x[1048576] = V(p);
+        \\    i = 1048575;
+        \\    I(p) <+ x[i] + x[1048576];
+        \\  end
+        \\endmodule
+    );
+    defer r.deinit(gpa);
+    if (r == .fail) std.debug.print("{s}\n", .{r.fail.msg});
+    try std.testing.expect(r == .ok);
+    try expectAstGen(gpa, r.ok.text);
+    try std.testing.expect(std.mem.find(u8, r.ok.text, "x__held: [1048577]f64") != null);
+    try std.testing.expect(std.mem.find(u8, r.ok.text, "[1048577]F.") == null);
+    var looped = try emit(gpa,
+        \\module d(p);
+        \\  inout p;
+        \\  electrical p;
+        \\  real x[0:1048576];
+        \\  integer i;
+        \\  analog begin
+        \\    for (i = 0; i < 4; i = i + 1) x[i] = V(p);
+        \\    I(p) <+ x[i];
+        \\  end
+        \\endmodule
+    );
+    defer looped.deinit(gpa);
+    try std.testing.expect(looped == .fail);
+    try std.testing.expectEqual(@as(?vams.Diag.Code, .E1015), looped.fail.code);
+    try std.testing.expect(std.mem.find(u8, looped.fail.msg, "1048577 elements") != null);
+}
+
 test "§9.4.3 a `%s` of a string variable whose value is a known constant records its text" {
     // function_string_output_starts_empty.va's shape, by hand: `s` was last
     // set to "abc" on every path; `f` copies its input "x" to `t`. The old

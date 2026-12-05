@@ -107,7 +107,7 @@ pub fn knownString(s: *const Sema, b: *const Block, alloc: Air.Inst.Index) ?Air.
         // `Air.ElemAssign`: base, count; it may write any element.
         .eassign => {
             const x = s.air.extra.items[d.pl_op.payload..][0..2];
-            if (@backingInt(alloc) >= x[0] and @backingInt(alloc) < x[0] + x[1]) return null;
+            if (@backingInt(alloc) >= x[0] and @backingInt(alloc) < x[0] + Air.arraySlots(x[1])) return null;
         },
         .call => {
             // `Call` is the callee then the argument count, then the arguments.
@@ -863,10 +863,11 @@ fn local(s: *Sema, b: *Block, i: Inst.Index) Allocator.Error!void {
         try decl.declareArray(s, b.unit, first, v.dims, ty);
         const bind = b.unit.binds.get(first) orelse return;
         if (bind != .array) return;
+        if (v.init.len != 0 and !try variable.bufferInit(s, b.unit, first, bind.array)) return;
         // §5.3.2 a held array of a named block keeps its initializer once
         // on `Instance`, as a held scalar local does.
         if (b.path.len != 0 and b.unit.held.contains(first)) {
-            try variable.addHeld(s, try std.fmt.allocPrint(s.arena, "{s}{s}{s}", .{ b.unit.prefix, b.path, vir.string(v.name) }), bind, try variable.arrayPatternInit(s, b.unit, v.init, bind.array.slots.len), b.unit.held.get(first));
+            try variable.addHeld(s, try std.fmt.allocPrint(s.arena, "{s}{s}{s}", .{ b.unit.prefix, b.path, vir.string(v.name) }), bind, try variable.arrayPatternInit(s, b.unit, v.init, bind.array.len), b.unit.held.get(first));
             if (b.unit.d2a_writes.contains(first)) variable.keepHeld(s);
             return;
         }

@@ -288,7 +288,7 @@ pub fn init(arena: Allocator, air: Air, n_u: u32, opts: Options) Allocator.Error
         if (tag == .assign) l.assigned[@backingInt(data.bin_op.lhs.toIndex().?)] = true;
         if (tag == .eassign) {
             const x = air.extraData(Air.ElemAssign, data.pl_op.payload).data;
-            @memset(l.assigned[@backingInt(x.base)..][0..x.count], true);
+            @memset(l.assigned[@backingInt(x.base)..][0..Air.arraySlots(x.count)], true);
         }
         if (tag == .br) l.targeted[@backingInt(data.br.block_inst)] = true;
     }
@@ -570,19 +570,20 @@ fn joinArrays(l: Liveness, arrays: []const Air.Device.Array) bool {
     var grew = false;
     for (arrays) |a| {
         assert(a.count > 1);
-        const slots = l.words[@backingInt(a.slot) * l.mw ..][0 .. a.count * l.mw];
+        const n = Air.arraySlots(a.count);
+        const slots = l.words[@backingInt(a.slot) * l.mw ..][0 .. n * l.mw];
         const m = l.acc;
         @memset(m, 0);
-        for (0..a.count) |k| for (m, slots[k * l.mw ..][0..l.mw]) |*x, y| {
+        for (0..n) |k| for (m, slots[k * l.mw ..][0..l.mw]) |*x, y| {
             x.* |= y;
         };
-        for (0..a.count) |k| {
+        for (0..n) |k| {
             const s = slots[k * l.mw ..][0..l.mw];
             grew = grew or !std.mem.eql(u64, s, m);
             @memcpy(s, m);
         }
         assert(std.mem.eql(u64, slots[0..l.mw], m));
-        assert(std.mem.eql(u64, slots[(a.count - 1) * l.mw ..][0..l.mw], m));
+        assert(std.mem.eql(u64, slots[(n - 1) * l.mw ..][0..l.mw], m));
     }
     return grew;
 }

@@ -672,6 +672,12 @@ fn genInst(f: *Function, inst: Inst.Index) Error!void {
         .skip => return,
         _ => |x| return f.genFused(inst, f.dg.fused[@backingInt(x)]),
     }
+    // CP3a: a statement nothing written reads, a slot nothing reads.
+    switch (tag) {
+        .alloc => if (!live.slot_read[i]) return,
+        .assign, .block, .loop, .cond_br, .br, .repeat => if (!live.kept[i]) return,
+        else => {}, // else: a value (`used`), or a statement every phase writes
+    }
     switch (tag) {
         .alloc => {
             // §3.2.2 an array's elements are its first slot's `[n]`.
@@ -990,10 +996,17 @@ fn genValueStmt(f: *Function, inst: Inst.Index, tag: Inst.Tag, data: Inst.Data) 
     try f.print(";", .{});
 }
 
-/// Whether `body` writes nothing: one `br` that falls through.
+/// Whether `body` writes nothing: one `br` that falls through, or (in a
+/// pruned phase) no kept statement but such a `br`.
 fn fallsOnly(f: *const Function, body: []const Inst.Index) bool {
     assert(body.len != 0);
-    return body.len == 1 and f.dg.omit_br[@backingInt(body[0])];
+    const live = f.dg.live;
+    if (!live.pruned) return body.len == 1 and f.dg.omit_br[@backingInt(body[0])];
+    for (body) |inst| {
+        const i = @backingInt(inst);
+        if (live.kept[i] and !f.dg.omit_br[i]) return false;
+    }
+    return true;
 }
 
 fn slotName(f: *const Function, slot: Inst.Index) SlotName {

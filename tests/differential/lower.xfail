@@ -1,8 +1,7 @@
 verilog-a/ch03_data_types/array_past_2_20_elements.va codes: old {}, new E0512,E1015 (E1015: the array has 1048577 elements, past 65536)
 verilog-a/ch04_expressions/function_array_slice_actuals.va tables row 3: old `held m`, new `limit_slots 0`
 verilog-a/ch04_expressions/replication_zero_effect.va codes: old {}, new E0512 (E0512: a concatenation of sized integers is not lowered by Sema yet)
-verilog-a/ch05_analog_behavior/named_block_local_by_hierarchical_name.va codes: old {}, new E0901 (E0901: `myscope.p2` names nothing in the elaborated design)
-verilog-a/ch06_hierarchy/generate_block_name_found_in_a_parent_module.va codes: old {}, new E0901 (E0901: `gb.k` names nothing in the elaborated design)
+verilog-a/ch05_analog_behavior/named_block_local_by_hierarchical_name.va display 1 operand 2: old .{ .real = 1 }, new .{ .real = 1.2722682625292994 } (myscope.p2: the new side reads p2's row at the point, the old side its folded default; a values.zig ruling holds one want, the harness redraws p2 per point)
 verilog-a/ch09_system_tasks/strobe_flow_read_inside_array_pattern_argument.va tables row 2: old `contrib flow direct br1 p n`, new `node 2 flow(p,n) branch_flow`
 verilog-ams/annex_a_syntax/output_variable_port_written.va tables row 1: old `node 1 o net port`, new `node 1 t net port`
 verilog-ams/ch03_data_types/digital_primitive_on_mixed_net_rejected.va codes: old E0960, new {}

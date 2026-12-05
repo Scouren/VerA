@@ -77,6 +77,18 @@ const FreeWalk = struct {
                 .probe, .path_prev, .path_acc, .anew, .fload, .iload, .store => w.drop(i),
                 .arg, .alloc, .repeat, .ret => {},
                 .load => if (!w.refFree(data.un_op)) w.drop(i),
+                // An element read: free when its index and every element are.
+                .eload => {
+                    const x = air.extraData(Air.Elem, data.pl_op.payload).data;
+                    if (!w.refFree(data.pl_op.operand) or std.mem.findScalar(bool, w.free[@backingInt(x.base)..][0..x.count], false) != null) w.drop(i);
+                },
+                // An element write may write any element.
+                .eassign => {
+                    const x = air.extraData(Air.ElemAssign, data.pl_op.payload).data;
+                    if (ctx.in_loop or !ctx.cond_free or !w.refFree(x.value) or !w.refFree(data.pl_op.operand)) {
+                        for (0..x.count) |e| w.drop(@backingInt(x.base) + @as(u32, @intCast(e)));
+                    }
+                },
                 .assign => {
                     const slot = @backingInt(data.bin_op.lhs.toIndex().?);
                     if (ctx.in_loop or !ctx.cond_free or !w.refFree(data.bin_op.rhs)) w.drop(slot);
@@ -297,6 +309,12 @@ fn zeroSlot(air: Air, ip: *const InternPool, slot: Air.Inst.Index) bool {
     const tags = air.instructions.items(.tag);
     const datas = air.instructions.items(.data);
     for (tags, datas) |tag, data| {
+        if (tag == .eassign) {
+            const x = air.extraData(Air.ElemAssign, data.pl_op.payload).data;
+            const in = @backingInt(slot) >= @backingInt(x.base) and @backingInt(slot) < @backingInt(x.base) + x.count;
+            if (in and !isZeroRef(air, ip, slot, x.value, 0)) return false;
+            continue;
+        }
         if (tag != .assign) continue;
         if (data.bin_op.lhs.toIndex() != slot) continue;
         if (!isZeroRef(air, ip, slot, data.bin_op.rhs, 0)) return false;

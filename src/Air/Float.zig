@@ -218,17 +218,24 @@ pub fn analyze(gpa: Allocator, air: Air, ip: *const InternPool, in: Input, wip: 
     const inf = math.inf(f64);
 
     // The diagnostics' walk, into scratch tables: an error must hold for
-    // every legal input, never only inside the default box.
-    var d = try alloc(arena, n, in.roots.len);
-    const wd = try walk(arena, air, ip, in, .{
-        .probe = if (bound) |b| .{ .lo = -b, .hi = b } else .{ .lo = -inf, .hi = inf, .lo_open = true, .hi_open = true },
-        .whole_nan = false,
-    }, &d);
-    try rating.report(wip, air, ip, in, &d, wd.why, wd.dom_iv);
+    // every legal input, never only inside the default box. Its own arena,
+    // gone before the verdict's walk (`report` copies into `wip`), so the
+    // peak is one walk's tables, not two (F5).
+    const error_count = blk: {
+        var first: std.heap.ArenaAllocator = .init(gpa);
+        defer first.deinit();
+        var d = try alloc(first.allocator(), n, in.roots.len);
+        const wd = try walk(first.allocator(), air, ip, in, .{
+            .probe = if (bound) |b| .{ .lo = -b, .hi = b } else .{ .lo = -inf, .hi = inf, .lo_open = true, .hi_open = true },
+            .whole_nan = false,
+        }, &d);
+        try rating.report(wip, air, ip, in, &d, wd.why, wd.dom_iv);
+        break :blk d.error_count;
+    };
 
     var f = try alloc(gpa, n, in.roots.len);
     errdefer f.deinit(gpa);
-    f.error_count = d.error_count;
+    f.error_count = error_count;
     const b = bound orelse default_unknown_bound;
     _ = try walk(arena, air, ip, in, .{ .probe = .{ .lo = -b, .hi = b }, .whole_nan = true }, &f);
     try rating.rate(gpa, arena, air, ip, in, &f, wip);

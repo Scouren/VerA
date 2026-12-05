@@ -197,6 +197,16 @@ const Ruled = struct {
     cited: []const []const u8,
     drops_text: []const u8 = "",
     drops: []const u32 = &.{},
+    /// `unknowns: old drops <name> ...`: old-side unknowns the new device
+    /// has not, by `U` name, and the line's text. `runBatch` resolves them
+    /// to `keep` (per new unknown, its old index; `Drop.check` holds every
+    /// dropped one to zero and uncoupled at each point).
+    unknowns_text: []const u8 = "",
+    unknown_names: []const []const u8 = &.{},
+    keep: []const u32 = &.{},
+    gone: []const u32 = &.{},
+    /// `gone`'s names, in its (old index) order.
+    gone_names: []const []const u8 = &.{},
     /// Per old site, the values its records carry (`runBatch` reads it off
     /// the device), when `drops` is not empty.
     nargs: []u32 = &.{},
@@ -211,6 +221,15 @@ const Ruled = struct {
         var values: std.ArrayList(Value) = .empty;
         var parts = std.mem.splitSequence(u8, expected, "; ");
         while (parts.next()) |part| {
+            if (std.mem.cutPrefix(u8, part, "unknowns: old drops ")) |rest| {
+                if (r.unknown_names.len != 0) return error.RulingDropsUnknownsTwice;
+                var names: std.ArrayList([]const u8) = .empty;
+                var it = std.mem.splitScalar(u8, rest, ' ');
+                while (it.next()) |name| try names.append(arena, name);
+                r.unknown_names = names.items;
+                r.unknowns_text = part;
+                continue;
+            }
             if (std.mem.cutPrefix(u8, part, "drops sites ")) |rest| {
                 if (r.drops.len != 0) return error.RulingDropsSitesTwice;
                 var drops: std.ArrayList(u32) = .empty;
@@ -277,6 +296,7 @@ const Ruled = struct {
     /// the dropped sites (`sitesDiffer`) and `seen` the values.
     fn got(r: *const Ruled, arena: Allocator, seen: u32) ![]const u8 {
         var parts: std.ArrayList([]const u8) = .empty;
+        if (r.keep.len != 0 or r.gone.len != 0) try parts.append(arena, r.unknowns_text);
         if (r.drops.len != 0) try parts.append(arena, r.drops_text);
         for (r.values, 0..) |v, k| if (seen >> @intCast(k) & 1 != 0) try parts.append(arena, v.text);
         return std.mem.join(arena, "; ", parts.items);
@@ -609,9 +629,18 @@ fn runBatch(gpa: Allocator, arena: Allocator, io: Io, qs: *[2]link.Queue, work: 
             const ver_fn = if (r.ver != null) libs[1].lookup(RunFn, try arena.printSentinel("cg_v{d}", .{k}, 0)).? else null;
             const NuFn = *const fn () callconv(.c) u32;
             const nu = [2]u32{ libs[0].lookup(NuFn, try arena.printSentinel("cg_o{d}_nu", .{k}, 0)).?(), libs[1].lookup(NuFn, try arena.printSentinel("cg_n{d}_nu", .{k}, 0)).?() };
+            var rn = r;
             if (nu[0] != nu[1]) {
-                try whys.put(arena, r.rel, try arena.print("the unknowns differ: old {d}, new {d}", .{ nu[0], nu[1] }));
-                continue;
+                const names = [2]Drop.NameFn{
+                    libs[0].lookup(Drop.NameFn, try arena.printSentinel("cg_o{d}_u_name", .{k}, 0)).?,
+                    libs[1].lookup(Drop.NameFn, try arena.printSentinel("cg_n{d}_u_name", .{k}, 0)).?,
+                };
+                const ru = if (rn.ruled) |*x| x else null;
+                const why = if (ru) |x| try Drop.resolve(arena, x, nu, names) else "no ruling drops them";
+                if (why) |w| {
+                    try whys.put(arena, r.rel, try arena.print("the unknowns differ: old {d}, new {d}: {s}", .{ nu[0], nu[1], w }));
+                    continue;
+                }
             }
             // The OSDI host tables the new device carries are the ones the
             // host derives (`Tables(D).literal_error`, lib/osdi_dyn/tables.zig).
@@ -620,7 +649,6 @@ fn runBatch(gpa: Allocator, arena: Allocator, io: Io, qs: *[2]link.Queue, work: 
                 try whys.put(arena, r.rel, try arena.print("carried host table: {s}", .{std.mem.span(m)}));
                 continue;
             }
-            var rn = r;
             const old_site = libs[0].lookup(SiteFn, try arena.printSentinel("cg_o{d}_site", .{k}, 0)).?;
             if (rn.ruled) |*ru| if (ru.drops.len != 0) {
                 ru.nargs = try siteArgs(arena, old_site);
@@ -631,7 +659,7 @@ fn runBatch(gpa: Allocator, arena: Allocator, io: Io, qs: *[2]link.Queue, work: 
                 continue;
             }
             rn.new_ints = try newInts(arena, new_site);
-            rn.card.n_u = nu[0];
+            rn.card.n_u = nu[1];
             // §9.5 each side runs in its own empty directory, so a file a
             // device writes lands under it by its relative path.
             var cwds: Cwds = undefined;
@@ -665,6 +693,15 @@ fn runBatch(gpa: Allocator, arena: Allocator, io: Io, qs: *[2]link.Queue, work: 
             const uses = [2]UseFn{
                 libs[0].lookup(UseFn, try arena.printSentinel("cg_o{d}_field_use", .{k}, 0)).?,
                 libs[1].lookup(UseFn, try arena.printSentinel("cg_n{d}_field_use", .{k}, 0)).?,
+            };
+            // ponytail: a fact indexed by unknown (`Drop.perUnknown`) is
+            // not reindexed past an
+            // `unknowns: old drops` ruling, so it is not compared; the values
+            // it shapes are, and `Drop.check` holds the dropped ones. Every
+            // other fact is compared as ever.
+            if (rn.ruled) |ru| if (ru.gone.len != 0) for (&facts[0], facts[1], 0..) |*a, b, i| {
+                const name = std.mem.span(libs[0].lookup(NameFn, "cg_fact_name").?(@intCast(i)) orelse break);
+                if (Drop.perUnknown(name)) a.* = b;
             };
             if (why orelse try decls.factsDiffer(arena, r.rel, libs[0].lookup(NameFn, "cg_fact_name").?, facts, masks, slots) orelse try decls.fieldUseDiffer(arena, r.rel, uses)) |w|
                 // A declaration difference recorded before the build stays.
@@ -787,6 +824,139 @@ fn blame(arena: Allocator, b: std.zig.ErrorBundle, group: []const Ready, left: [
     return named;
 }
 
+/// A `codegen.rulings` `unknowns: old drops <name> ...` part: old-side
+/// unknowns the new device has not. Strict, not a waiver: at every compared
+/// point each dropped unknown is 0 (the input), its residual and charge are
+/// exactly 0, its Jacobian rows and columns are zero (resistive and
+/// reactive), and so is every small-signal table entry on its row or
+/// column; the kept unknowns are then compared bit for bit, in order.
+const Drop = struct {
+    const NameFn = *const fn (u32) callconv(.c) ?[*:0]const u8;
+    /// The noise, AC and `acDyn` tables of `dyn.zig`'s extras, n·n each.
+    const tables = 9;
+
+    /// dyn.zig's output length at |U| = `n`.
+    fn outLen(n: usize) usize {
+        return 2 * n + 2 * n * n + 4 + tables * n * n + 3 * n + 1;
+    }
+
+    /// Fills `ru.keep` and `ru.gone` from the two devices' `U` names: every
+    /// named unknown is the old device's and not the new one's, and the
+    /// old names left are the new names in order. Null when they resolve,
+    /// else why not.
+    fn resolve(arena: Allocator, ru: *Ruled, nu: [2]u32, names: [2]NameFn) !?[]const u8 {
+        if (ru.unknown_names.len == 0) return "no ruling drops them";
+        if (nu[0] != nu[1] + ru.unknown_names.len) return try arena.print("the ruling drops {d}", .{ru.unknown_names.len});
+        var keep: std.ArrayList(u32) = .empty;
+        var gone: std.ArrayList(u32) = .empty;
+        var gone_names: std.ArrayList([]const u8) = .empty;
+        var j: u32 = 0;
+        for (0..nu[0]) |i| {
+            const name = std.mem.span(names[0](@intCast(i)).?);
+            const named = for (ru.unknown_names) |d| {
+                if (std.mem.eql(u8, d, name)) break true;
+            } else false;
+            if (named) {
+                try gone.append(arena, @intCast(i));
+                try gone_names.append(arena, name);
+                continue;
+            }
+            const there = std.mem.span(names[1](j) orelse return try arena.print("old unknown {s} has no new twin", .{name}));
+            if (!std.mem.eql(u8, name, there)) return try arena.print("old unknown {s} meets new unknown {s}", .{ name, there });
+            try keep.append(arena, @intCast(i));
+            j += 1;
+        }
+        if (gone.items.len != ru.unknown_names.len) return "a dropped name is no old unknown";
+        assert(j == nu[1]);
+        ru.keep = keep.items;
+        ru.gone = gone.items;
+        ru.gone_names = gone_names.items;
+        return null;
+    }
+
+    /// Whether `dyn.zig`'s fact `name` is indexed by, or counts, unknowns
+    /// (`deriv_reads` is a mask over `U`; `num_ports` its leading ports).
+    fn perUnknown(name: []const u8) bool {
+        for ([_][]const u8{ "u_", "jac_", "q_", "lane_masks", "ac_dyn_slots", "deriv_reads", "ddx_reads", "num_ports" }) |p| if (std.mem.startsWith(u8, name, p)) return true;
+        return false;
+    }
+
+    const Miss = struct { which: usize, what: []const u8 };
+
+    /// Whether old output `o` (|U| = `n`) holds each `gone` unknown to
+    /// zero and uncoupled; the first miss, else null.
+    fn check(o: []const f64, n: usize, gone: []const u32) ?Miss {
+        assert(o.len == outLen(n));
+        const nn = n * n;
+        const q = n + nn; // the reactive rows
+        const dq = 2 * n + nn; // their Jacobian
+        const t0 = 2 * n + 2 * nn + 4; // the small-signal tables
+        for (gone, 0..) |d, which| {
+            if (o[d] != 0) return .{ .which = which, .what = "its residual is not 0" };
+            if (o[q + d] != 0) return .{ .which = which, .what = "its charge is not 0" };
+            for (0..n) |k| {
+                if (o[n + d * n + k] != 0) return .{ .which = which, .what = "its Jacobian row is not zero" };
+                if (o[n + k * n + d] != 0) return .{ .which = which, .what = "a row depends on it (its Jacobian column is not zero)" };
+                if (o[dq + d * n + k] != 0) return .{ .which = which, .what = "its reactive Jacobian row is not zero" };
+                if (o[dq + k * n + d] != 0) return .{ .which = which, .what = "a charge depends on it" };
+                for (0..tables) |t| if (o[t0 + t * nn + d * n + k] != 0 or o[t0 + t * nn + k * n + d] != 0)
+                    return .{ .which = which, .what = "a small-signal table names it" };
+            }
+        }
+        return null;
+    }
+
+    /// `o` (|U| = `n`) onto the kept unknowns `keep` (per new unknown its
+    /// old index), in `out`'s layout.
+    fn project(o: []const f64, n: usize, keep: []const u32, out: []f64) void {
+        const m = keep.len;
+        assert(o.len == outLen(n));
+        assert(out.len == outLen(m));
+        assert(m < n);
+        for (keep, 0..) |a, i| {
+            out[i] = o[a];
+            out[m + m * m + i] = o[n + n * n + a];
+            for (keep, 0..) |b, j| {
+                out[m + i * m + j] = o[n + a * n + b];
+                out[2 * m + m * m + i * m + j] = o[2 * n + n * n + a * n + b];
+                for (0..tables) |t| out[2 * m + 2 * m * m + 4 + t * m * m + i * m + j] = o[2 * n + 2 * n * n + 4 + t * n * n + a * n + b];
+            }
+        }
+        @memcpy(out[2 * m + 2 * m * m ..][0..4], o[2 * n + 2 * n * n ..][0..4]);
+        // The limiting hooks: `limit`'s x, its verdict, `seed`, `limit_writes`.
+        const lo = 2 * n + 2 * n * n + 4 + tables * n * n;
+        const lm = 2 * m + 2 * m * m + 4 + tables * m * m;
+        out[lm + m] = o[lo + n];
+        for (keep, 0..) |a, i| {
+            out[lm + i] = o[lo + a];
+            out[lm + m + 1 + i] = o[lo + n + 1 + a];
+            out[lm + 2 * m + 1 + i] = o[lo + 2 * n + 1 + a];
+        }
+    }
+};
+
+test "Drop: a dropped unknown that couples fails by name; one that is zero and alone projects" {
+    // Old |U| = 3 (a, z, b), z dropped: new |U| = 2 (a, b).
+    const n = 3;
+    var o: [Drop.outLen(n)]f64 = @splat(0);
+    o[0] = 1; // res[a]
+    o[2] = 2; // res[b]
+    o[n + 0 * n + 2] = 5; // d res[a]/d x[b]
+    try std.testing.expectEqual(@as(?Drop.Miss, null), Drop.check(&o, n, &.{1}));
+    var got: [Drop.outLen(2)]f64 = undefined;
+    Drop.project(&o, n, &.{ 0, 2 }, &got);
+    try std.testing.expectEqual(@as(f64, 1), got[0]);
+    try std.testing.expectEqual(@as(f64, 2), got[1]);
+    try std.testing.expectEqual(@as(f64, 5), got[2 + 0 * 2 + 1]);
+    // The plant: res[a] depends on the dropped z.
+    o[n + 0 * n + 1] = 1e-3;
+    const miss = Drop.check(&o, n, &.{1}) orelse return error.TestExpectedMiss;
+    try std.testing.expectEqualStrings("a row depends on it (its Jacobian column is not zero)", miss.what);
+    o[n + 0 * n + 1] = 0;
+    o[1] = 1e-300; // res[z] not exactly 0
+    try std.testing.expect(Drop.check(&o, n, &.{1}) != null);
+}
+
 /// `compare` in a child process, so a device that stops (§4.2.4's zero
 /// integer divisor reaches a safety check) is compared like a value: where
 /// one side stops, every side must stop, by the same signal; the run then
@@ -899,6 +1069,15 @@ fn compare(arena: Allocator, r: Ready, old_fn: RunFn, new_fn: RunFn, ver_fn: ?Ru
     const rows_len = 2 * n + 2 * n * n;
     const len = rows_len + 4 + 9 * n * n + 3 * n + 1;
     const outs = [3][]f64{ try arena.alloc(f64, len), try arena.alloc(f64, len), try arena.alloc(f64, len) };
+    // An `unknowns: old drops` ruling: the old device runs at its own
+    // |U|, every dropped unknown at 0, and its output is checked
+    // (`Drop.check`) then projected onto the new unknowns.
+    const keep: []const u32 = if (r.ruled) |ru| ru.keep else &.{};
+    const gone: []const u32 = if (r.ruled) |ru| ru.gone else &.{};
+    const n_old: usize = n + gone.len;
+    const len_old = Drop.outLen(n_old);
+    const old_out = if (gone.len != 0) try arena.alloc(f64, len_old) else outs[0];
+    const x_old = try arena.alloc(f64, if (gone.len != 0) n_old else 0);
     const says = [3][]f64{ try arena.alloc(f64, say_cap), try arena.alloc(f64, say_cap), try arena.alloc(f64, say_cap) };
     const kinds = try arena.alloc(Cell, say_cap);
     var say_lens: [3]u32 = @splat(0);
@@ -975,14 +1154,27 @@ fn compare(arena: Allocator, r: Ready, old_fn: RunFn, new_fn: RunFn, ver_fn: ?Ru
             const rec: u32 = @intCast(p << 2 | pr.side);
             _ = std.os.linux.write(fd, @ptrCast(&rec), 4);
             enter(cwds, pr.side);
-            _ = fns[pr.side].?(names.ptr, vals.ptr, n_given, x.ptr, n, t, step, outs[pr.side].ptr, @intCast(len), says[pr.side].ptr, say_cap, &say_lens[pr.side]);
+            if (pr.side == 0 and gone.len != 0) {
+                @memset(x_old, 0.0);
+                for (keep, x) |o, v| x_old[o] = v;
+                _ = fns[0].?(names.ptr, vals.ptr, n_given, x_old.ptr, @intCast(n_old), t, step, old_out.ptr, @intCast(len_old), says[0].ptr, say_cap, &say_lens[0]);
+            } else _ = fns[pr.side].?(names.ptr, vals.ptr, n_given, x.ptr, n, t, step, outs[pr.side].ptr, @intCast(len), says[pr.side].ptr, say_cap, &say_lens[pr.side]);
             return null;
         };
-        for (fns[0..sides_n], outs[0..sides_n], ([3][]const u8{ "old", "new", "versioned" })[0..sides_n], 0..) |f, out, side, s| {
+        if (gone.len != 0) {
+            @memset(x_old, 0.0);
+            for (keep, x) |o, v| x_old[o] = v;
+        }
+        for (fns[0..sides_n], outs[0..sides_n], ([3][]const u8{ "old", "new", "versioned" })[0..sides_n], 0..) |f, out_new, side, s| {
             const rec: u32 = @intCast(p << 2 | s);
             _ = std.os.linux.write(fd, @ptrCast(&rec), 4);
             enter(cwds, s);
-            const rc = f.?(names.ptr, vals.ptr, n_given, x.ptr, n, t, step, out.ptr, @intCast(len), says[s].ptr, say_cap, &say_lens[s]);
+            const wide = s == 0 and gone.len != 0;
+            const out = if (wide) old_out else out_new;
+            const rc = if (wide)
+                f.?(names.ptr, vals.ptr, n_given, x_old.ptr, @intCast(n_old), t, step, out.ptr, @intCast(len_old), says[s].ptr, say_cap, &say_lens[s])
+            else
+                f.?(names.ptr, vals.ptr, n_given, x.ptr, n, t, step, out.ptr, @intCast(len), says[s].ptr, say_cap, &say_lens[s]);
             switch (rc) {
                 0 => {},
                 -5 => return try arena.print("point {d}: the {s} device's rejected step moved value {d}: {e} after stateCtl(.revert), {e} before the step", .{ p, side, @as(u32, @intFromFloat(out[0])), out[2], out[1] }),
@@ -992,6 +1184,10 @@ fn compare(arena: Allocator, r: Ready, old_fn: RunFn, new_fn: RunFn, ver_fn: ?Ru
                 -8 => return try arena.print("point {d}: the {s} device's limit wrote unknown {d} as {e}, and {e} with the unknowns outside limit_reads poisoned", .{ p, side, @as(u32, @intFromFloat(out[0])), out[1], out[2] }),
                 else => return try arena.print("the {s} device's entry returned {d} (card: {s})", .{ side, rc, try std.mem.join(arena, ",", @ptrCast(r.card.names)) }),
             }
+        }
+        if (gone.len != 0) {
+            if (Drop.check(old_out, n_old, gone)) |w| return try arena.print("point {d}: {s}: the ruling drops it, and {s}", .{ p, r.ruled.?.gone_names[w.which], w.what });
+            Drop.project(old_out, n_old, keep, outs[0]);
         }
         // §11.9 the box promises no inf or NaN on the fast body's slice.
         if (sides_n == 3 and inside) for (outs[2][0..rows_len], 0..) |b, i| {

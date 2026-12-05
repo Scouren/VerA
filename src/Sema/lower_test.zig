@@ -1021,6 +1021,31 @@ test "§4.2.13 a sized concatenation prints at its operands' summed width, unsig
     try std.testing.expectEqual(@as(u32, 1), widths);
 }
 
+test "IEEE 1364 §17.1.1.3 an `output reg [3:0]` port prints at its 4 bits, unsigned (output_variable_port_written)" {
+    // Oracle: the old device's `%2d` for the fixture's `r` (diff-codegen).
+    var o = try lower(
+        \\module m(p, r); inout p; electrical p; output reg [3:0] r;
+        \\  initial r = 4'b1001;
+        \\  analog begin $strobe("%d", r); I(p) <+ V(p); end
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    const air = &o.analysis.?.air;
+    const ip = &o.zcu.intern_pool;
+    var widths: u32 = 0;
+    for (air.instructions.items(.tag), air.instructions.items(.data)) |t, d| {
+        if (t != .call) continue;
+        const x = air.extraData(Air.Call, d.ty_pl.payload);
+        if (x.data.callee != @backingInt(vams.SysFn.Tag.@"display$width")) continue;
+        const args: []const Air.Inst.Ref = @ptrCast(air.extra[x.end..][0..x.data.args_len]);
+        try std.testing.expectEqual(@as(i64, 4), ip.indexToKey(args[1].toInterned().?).int.storage.small);
+        try std.testing.expectEqual(@as(i64, 0), ip.indexToKey(args[2].toInterned().?).int.storage.small);
+        widths += 1;
+    }
+    try std.testing.expectEqual(@as(u32, 1), widths);
+}
+
 test "§4.2.1.1/§9.11 `$rtoi` truncates toward zero and `$itor` converts, folded in a constant" {
     var o = try lower(
         \\module m(p); inout p; electrical p;
@@ -2079,6 +2104,19 @@ test "§7.2.2 a child's discrete input driven by a parent reg reads the parent's
         \\  analog V(anet) <+ (dnet === 1'b1) ? 5.0 : 0.0;
         \\endmodule
     , &.{"param d\n"}, &.{"u.dnet"});
+}
+
+test "§3.2 an output variable port is no node, read or not: time, integer" {
+    // Oracle: A.2.1.2 `output_declaration ::= output output_variable_type
+    // list_of_variable_port_identifiers` declares a variable, not a net (the
+    // old side's `x[t]`, output_variable_port_written, is a ruling).
+    try expectRows(
+        \\module m(p, t, o); inout p; electrical p;
+        \\  output time t; output integer o;
+        \\  initial begin t = 12; o = 3; end
+        \\  analog I(p) <+ V(p);
+        \\endmodule
+    , &.{"node p"}, &.{ "node t", "node o" });
 }
 
 test "§9.4.1 a flow read inside an assignment-pattern actual of a strobe reads the retained sum (strobe_flow_read_inside_array_pattern_argument)" {

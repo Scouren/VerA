@@ -57,8 +57,10 @@ pub fn ports(s: *Sema, unit: *Unit) Allocator.Error!void {
     const vir = unit.vir;
     for (vir.body(unit.module.ports), 0..) |p, pos| {
         if (portDecl(vir, p)) |first| {
-            // A discrete port is a host-written row (discrete.zig), no node.
+            // A discrete port is a host-written row (discrete.zig), no node;
+            // a variable port is no net at all, read or not (A.2.1.2).
             if (std.mem.findScalar(Inst.Index, unit.discrete.items, first) != null) continue;
+            if (@import("discrete.zig").isVariablePort(unit, first)) continue;
             try declareNet(s, unit, first);
             continue;
         }

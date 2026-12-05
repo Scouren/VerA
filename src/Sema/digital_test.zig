@@ -1938,3 +1938,20 @@ test "§4.10.1 a parameter's value names only parameters declared before it; a s
     );
     try std.testing.expectEqualStrings("42\n", try transcript(a, &lowered.program));
 }
+
+test "IEEE 1364-2005 §12.5 a hierarchical name's head naming a gate instance after it is undeclared, not the outer module instance (ivtest gate_instance_hierarchy_shadow_fail)" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const why = try rejection1364(arena.allocator(),
+        \\module m; parameter value = 23; endmodule
+        \\module top;
+        \\  m i_g();
+        \\  if (1) begin : g
+        \\    wire out;
+        \\    and i_g(out, 1'b1, 1'b1);
+        \\    initial $display("%0d", i_g.value);
+        \\  end
+        \\endmodule
+    );
+    try std.testing.expectEqualStrings("undeclared instance in a hierarchical reference", why.text);
+}

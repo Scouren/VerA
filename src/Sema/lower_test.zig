@@ -117,6 +117,12 @@ const Watch = struct {
         // The host's §17.11.1 `$clog2`: its value read at its width argument.
         if (callee == @backingInt(vams.SysFn.Tag.@"$clog2") and args.len == 2)
             return .{ .int = @import("std_kernels").fold.clog2(args[0].int, @intCast(args[1].int)) };
+        // The host's string order (§3.3), for a run-time `$simprobe` name.
+        if (callee == @backingInt(vams.SysFn.Tag.@"str$cmp") and args.len == 2) return .{ .int = switch (std.mem.order(u8, args[0].str, args[1].str)) {
+            .lt => -1,
+            .eq => 0,
+            .gt => 1,
+        } };
         return switch (vams.SysFn.get(@fromBackingInt(@intCast(callee))).ty) {
             .int => .{ .int = 0 },
             .str => .{ .str = "" },
@@ -986,12 +992,30 @@ test "§4.2.1.1/§9.11 `$rtoi` truncates toward zero and `$itor` converts, folde
     try std.testing.expectEqual(@as(f64, 98), try o.value(0, 0, &.{1.0}));
 }
 
-test "§9.16 a `$simprobe` name a string variable holds is known only at run time: E0823, fallback or not" {
+test "§9.16 a `$simprobe` name a string variable holds is matched at run time; with no fallback it is E0823" {
+    // The siblings u_a (gain 3) and u_b (gain 5); `nm` names one by V(c)'s
+    // sign, and none at 0.
+    var o = try lower(
+        \\module top(p); inout p; electrical p; dev #(.gain(3.0)) u_a(p); dev #(.gain(5.0)) u_b(p); mon u_m(p); endmodule
+        \\module dev(c); inout c; electrical c; parameter real gain = 1.0; analog I(c) <+ 0.0; endmodule
+        \\module mon(c); inout c; electrical c; string nm;
+        \\  analog begin
+        \\    nm = (V(c) > 0.0) ? "u_b" : (V(c) < 0.0 ? "u_a" : "u_none");
+        \\    I(c) <+ $simprobe(nm, "gain", -1.0);
+        \\  end
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    const k = o.analysis.?.device.contributions.len - 1;
+    try std.testing.expectEqual(@as(f64, 5.0), try o.value(k, 0, &.{1.0}));
+    try std.testing.expectEqual(@as(f64, 3.0), try o.value(k, 0, &.{-1.0}));
+    try std.testing.expectEqual(@as(f64, -1.0), try o.value(k, 0, &.{0.0}));
     try expectCode(
         \\module m(p); inout p; electrical p; string nm; real got;
         \\  analog begin
         \\    nm = (V(p) > 0.0) ? "u_a" : "u_b";
-        \\    got = $simprobe(nm, "gain", -1.0);
+        \\    got = $simprobe(nm, "gain");
         \\    I(p) <+ got * V(p);
         \\  end
         \\endmodule

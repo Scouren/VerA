@@ -447,16 +447,13 @@ fn genModel(dg: *DeclGen, w: *std.Io.Writer) Error!void {
         if (def == InternPool.Index.undef or def == .none) return dg.fail("parameter `{s}`'s default does not fold", .{dg.ip.stringToSlice(n)});
         try dg.print(w, "    {f}: ", .{Ident{ .name = dg.ip.stringToSlice(n) }});
         if (dg.ip.indexToKey(def) == .str) dg.laySlices(.model, 1) else dg.lay(.model, 8);
-        switch (dg.ip.indexToKey(def)) {
-            .float => |x| try dg.print(w, "f64 = {f},\n", .{Real{ .x = x }}),
-            // §3.4.6 a string parameter: its text.
-            .str => |t| try dg.print(w, "[]const u8 = \"{f}\",\n", .{std.zig.fmtString(dg.ip.stringToSlice(t))}),
-            .int => |i| switch (i.storage) {
-                .small => |s| try dg.print(w, "i64 = {d},\n", .{s}),
-                .big => return dg.fail("parameter `{s}` wider than 64 bits", .{dg.ip.stringToSlice(n)}),
-            },
-            else => return dg.fail("parameter `{s}` is not a number", .{dg.ip.stringToSlice(n)}), // else: a string, an array or an aggregate
-        }
+        try dg.print(w, "{s} = ", .{switch (dg.ip.indexToKey(def)) {
+            .float => "f64",
+            .str => "[]const u8",
+            else => "i64", // else: an integer (`literal` refuses anything else)
+        }});
+        try dg.literal(w, n, def);
+        try dg.print(w, ",\n", .{});
     }
     // §3.4.7 each alias, a card field of its original's type (and default:
     // nothing reads it unless the card wrote it, `derive`).
@@ -717,9 +714,9 @@ fn givenBits(dg: *DeclGen) Error!void {
     for (d.aliases.items(.param)) |p| asked[@backingInt(p)] = true;
     dg.given_bit = try dg.arena.alloc(u32, d.params.len);
     var next: u32 = 0;
-    for (dg.given_bit, asked, d.params.items(.derive)) |*b, a, der| {
+    for (dg.given_bit, asked, d.params.items(.derive), d.params.items(.local)) |*b, a, der, loc| {
         b.* = no_bit;
-        if (!a and der == .none) continue;
+        if (!a and (der == .none or loc)) continue;
         b.* = next;
         next += 1;
     }
@@ -747,15 +744,109 @@ fn genGiven(dg: *DeclGen, w: *std.Io.Writer) Error!void {
     , .{});
 }
 
+/// The local rows with a `derive`, each after every such row its
+/// expression reads (Kahn's order; card order among the ready ones). In
+/// `dg.arena`. Asserts the reads have no cycle (Sema derives a row only
+/// from rows that already have values).
+fn localDeriveOrder(dg: *DeclGen) Error![]const u32 {
+    const d = dg.device;
+    const n = d.params.len;
+    const derive = d.params.items(.derive);
+    const local = d.params.items(.local);
+    const derived = try dg.arena.alloc(bool, n);
+    for (derived, derive, local) |*x, der, loc| x.* = loc and der != .none;
+    // reads[k]: the derived local rows row k's expression reads.
+    const reads = try dg.arena.alloc([]const u32, n);
+    const pending = try dg.arena.alloc(u32, n);
+    const seen = try dg.arena.alloc(bool, dg.air.instructions.len);
+    const rows = try dg.arena.alloc(bool, n);
+    for (reads, pending, derive, derived) |*r, *p, der, is| {
+        r.* = &.{};
+        p.* = 0;
+        if (!is) continue;
+        @memset(seen, false);
+        @memset(rows, false);
+        if (der.toIndex()) |root| dg.rowsRead(root, seen, rows);
+        var list: std.ArrayList(u32) = .empty;
+        for (rows, derived, 0..) |read, other, j| if (read and other) try list.append(dg.arena, @intCast(j));
+        r.* = list.items;
+        p.* = @intCast(list.items.len);
+    }
+    var order: std.ArrayList(u32) = .empty;
+    const done = try dg.arena.alloc(bool, n);
+    @memset(done, false);
+    // Each pass places at least one row, or the reads have a cycle.
+    var left: usize = std.mem.count(bool, derived, &.{true});
+    while (left > 0) {
+        var placed = false;
+        for (0..n) |k| {
+            if (!derived[k] or done[k] or pending[k] != 0) continue;
+            done[k] = true;
+            placed = true;
+            left -= 1;
+            try order.append(dg.arena, @intCast(k));
+            for (0..n) |j| if (derived[j] and !done[j]) for (reads[j]) |r| {
+                if (r == k) pending[j] -= 1;
+            };
+        }
+        assert(placed); // no cycle
+    }
+    return order.items;
+}
+
+/// Marks in `rows` every card row (`arg`) the tree at `i` reads, as
+/// `Function.genTree` walks it; `seen` dedups instructions.
+fn rowsRead(dg: *DeclGen, i: Air.Inst.Index, seen: []bool, rows: []bool) void {
+    const idx = @backingInt(i);
+    if (seen[idx]) return;
+    seen[idx] = true;
+    const air = dg.air;
+    const tag = air.instructions.items(.tag)[idx];
+    const data = air.instructions.items(.data)[idx];
+    if (tag == .arg) {
+        rows[data.ty_index.index] = true;
+        return;
+    }
+    if (tag == .block) {
+        const x = air.extraData(Air.Block, data.ty_pl.payload);
+        for (air.body(x.end, x.data.body_len)) |bi| dg.rowsRead(bi, seen, rows);
+        return;
+    }
+    var operands: Liveness.Operands = .{};
+    operands.collect(air.*, tag, data, .core, dg.ip);
+    for (operands.slice()) |o| if (o.toIndex()) |oi| dg.rowsRead(oi, seen, rows);
+    if (tag == .cond_br) {
+        const x = air.extraData(Air.CondBr, data.pl_op.payload);
+        for (air.body(x.end, x.data.then_body_len)) |bi| dg.rowsRead(bi, seen, rows);
+        for (air.body(x.end + x.data.then_body_len, x.data.else_body_len)) |bi| dg.rowsRead(bi, seen, rows);
+    }
+}
+
+/// Row `n`'s folded default `def` as a Zig literal: a real, a §3.4.6
+/// string's text or an integer.
+fn literal(dg: *DeclGen, w: *std.Io.Writer, n: InternPool.String, def: InternPool.Index) Error!void {
+    switch (dg.ip.indexToKey(def)) {
+        .float => |x| try dg.print(w, "{f}", .{Real{ .x = x }}),
+        .str => |t| try dg.print(w, "\"{f}\"", .{std.zig.fmtString(dg.ip.stringToSlice(t))}),
+        .int => |i| switch (i.storage) {
+            .small => |s| try dg.print(w, "{d}", .{s}),
+            .big => return dg.fail("parameter `{s}` wider than 64 bits", .{dg.ip.stringToSlice(n)}),
+        },
+        else => return dg.fail("parameter `{s}` is not a number", .{dg.ip.stringToSlice(n)}), // else: a string, an array or an aggregate
+    }
+}
+
 /// `derive`: each host-settable 32-bit `integer` parameter's low 32 bits
 /// (§3.4.1: the host writes an `i64`), then each default that reads another
-/// parameter (§6.3.4), in card order, unless the card named it.
+/// parameter (§6.3.4), in card order, unless the card named it. A row that
+/// is no card value (`Param.local`) takes its own value whatever the host
+/// wrote, as the old device's `derive` gives it.
 fn genDerive(dg: *DeclGen, w: *std.Io.Writer) Error!void {
     const d = dg.device;
     const card_knots = noise.hasCardKnots(dg);
     var any = card_knots or d.aliases.len != 0;
     for (d.params.items(.local), d.params.items(.default), d.params.items(.derive), d.params.items(.int32)) |loc, def, der, i32_row|
-        any = any or der != .none or needsTrunc32(dg, loc, def, i32_row);
+        any = any or loc or der != .none or needsTrunc32(dg, loc, def, i32_row);
     if (!any) return;
     var body: std.Io.Writer.Allocating = .init(dg.arena);
     var f: Function = .{ .dg = dg, .w = &body.writer };
@@ -770,9 +861,30 @@ fn genDerive(dg: *DeclGen, w: *std.Io.Writer) Error!void {
         const name = Ident{ .name = dg.ip.stringToSlice(n) };
         try dg.print(&body.writer, "\n    model.{f} = @as(i32, @truncate(model.{f}));", .{ name, name });
     }
-    for (d.params.items(.name), d.params.items(.derive), dg.given_bit) |n, der, bit| {
-        if (der == .none) continue;
+    // §3.4.5 a `localparam`, and a flattened child's row, is no card value:
+    // whatever a host wrote there, its own value replaces it, the constant
+    // ones first, since a derived row may read one after it in card order
+    // (a defparam's right-hand side in a later instance).
+    for (d.params.items(.name), d.params.items(.derive), d.params.items(.local), d.params.items(.default)) |n, der, loc, def| {
+        if (!loc or der != .none) continue;
+        try dg.print(&body.writer, "\n    model.{f} = ", .{Ident{ .name = dg.ip.stringToSlice(n) }});
+        try dg.literal(&body.writer, n, def);
+        try dg.print(&body.writer, ";", .{});
+    }
+    // Then the derived ones, each after every local row its expression reads
+    // (a defparam's chain may run against card order), then the card's.
+    for (try dg.localDeriveOrder()) |k| {
+        const der = d.params.items(.derive)[k];
+        try dg.print(&body.writer, "\n    {{", .{});
+        f.indent = 2;
+        _ = try f.genTree(der);
+        try dg.print(&body.writer, "\n        model.{f} = ", .{Ident{ .name = dg.ip.stringToSlice(d.params.items(.name)[k]) }});
+        try f.valueOf(der);
+        try dg.print(&body.writer, ";\n    }}", .{});
+    }
+    for (d.params.items(.name), d.params.items(.derive), d.params.items(.local), dg.given_bit) |n, der, loc, bit| {
         const name = Ident{ .name = dg.ip.stringToSlice(n) };
+        if (der == .none or loc) continue;
         try dg.print(&body.writer, "\n    if (!model.given__.isSet({d})) {{", .{bit});
         f.indent = 2;
         _ = try f.genTree(der);

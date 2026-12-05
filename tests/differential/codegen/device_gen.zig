@@ -28,6 +28,8 @@ pub fn main(init: std.process.Init) !void {
             std.debug.print("codegen: {s}\n", .{why});
             return error.CodegenFailed;
         },
-        .ok => |n| try std.Io.Dir.cwd().writeFile(init.io, .{ .sub_path = args[3], .data = if (args.len == 5) n.versioned orelse return error.NotVersioned else n.text }),
+        // A box whose versioned text is the strict one's comes back null
+        // (`sides.new`): that text is the versioned device.
+        .ok => |n| try std.Io.Dir.cwd().writeFile(init.io, .{ .sub_path = args[3], .data = if (args.len == 5) n.versioned orelse (if (n.card.box != null) n.text else return error.NotVersioned) else n.text }),
     }
 }

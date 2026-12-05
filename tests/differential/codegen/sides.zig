@@ -256,13 +256,17 @@ pub fn new(gpa: Allocator, arena: Allocator, io: Io, path: []const u8, source: [
                 try ranges.append(arena, try arena.dupe(Air.Device.Range, a.device.paramRanges(@fromBackingInt(@intCast(k)))));
                 try arg_of.append(arena, @intCast(k));
             }
-            return .{ .ok = .{
-                .text = try arena.dupe(u8, out.text),
-                .versioned = if (vr) |v| try arena.dupe(u8, v.ok.text) else null,
-                .card = .{ .names = names.items, .defaults = defaults.items, .ranges = ranges.items, .elements = elements.items, .n_u = @intCast(a.device.nodes.len), .box = box, .arg_of = arg_of.items, .args = args, .fd_skip = fd_skip, .holds = holds(&a.air), .filters = filters(&a.air) },
-                .optimized = optimized,
-                .roots = @intCast(f.verdict.modes.len),
-            } };
+            return .{
+                .ok = .{
+                    .text = try arena.dupe(u8, out.text),
+                    // A versioned text equal to the strict one versions nothing:
+                    // building it again only doubled a giant's build (F8).
+                    .versioned = if (vr) |v| (if (std.mem.eql(u8, v.ok.text, out.text)) null else try arena.dupe(u8, v.ok.text)) else null,
+                    .card = .{ .names = names.items, .defaults = defaults.items, .ranges = ranges.items, .elements = elements.items, .n_u = @intCast(a.device.nodes.len), .box = box, .arg_of = arg_of.items, .args = args, .fd_skip = fd_skip, .holds = holds(&a.air), .filters = filters(&a.air) },
+                    .optimized = optimized,
+                    .roots = @intCast(f.verdict.modes.len),
+                },
+            };
         },
     }
 }

@@ -741,7 +741,15 @@ fn bigInt(vir: *const Vir, b: Inst.BigInt) ?Const {
         // narrower declared width down from this carrier.
         acc = acc *% @as(u64, radix) +% @as(u64, d);
     }
-    const size: u32 = if (b.size == 0) 32 else b.size;
+    // §3.5.1 an unsized literal is at least 32 bits, its digits' bits when
+    // wider (`'hffffffffffff` is 48), as `eval_1364.zig` `bigInt` reads it.
+    const per: u32 = switch (radix) {
+        2 => 1,
+        8 => 3,
+        16 => 4,
+        else => 0,
+    };
+    const size: u32 = if (b.size != 0) b.size else @max(32, per *| @as(u32, @intCast(@min(digits.len, std.math.maxInt(u32)))));
     if (size < 64) {
         acc &= (@as(u64, 1) << @intCast(size)) - 1;
         if (b.flags.signed and acc >> @intCast(size - 1) != 0) return .{ .int = @bitCast(acc | ~((@as(u64, 1) << @intCast(size)) - 1)) };

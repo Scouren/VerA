@@ -297,6 +297,16 @@ pub fn terms(l: *Lower, r: Inst.Ref, out: *std.ArrayList(u32)) Error!void {
                 for (0..s.name.count) |k| try out.appendSlice(l.a, &.{ s.name.slot + @as(u32, @intCast(k)), @backingInt(Program.Edge.any), 0, 0, el });
                 return;
             }
+            // §9.7.2 an element whose index reads an automatic variable
+            // (§10.2.1): every element, each waking only when the index,
+            // read in the waiter's activation, names it. `exprTerm`'s
+            // process runs in no activation to read the index in.
+            // ponytail: one term per element, as an event array's.
+            if (s.whole_elem and s.name.dims.len != 0 and try readsAutomaticIndex(l, w)) {
+                const el = try elemRow(l, s);
+                for (0..s.name.count) |k| try out.appendSlice(l.a, &.{ s.name.slot + @as(u32, @intCast(k)), @backingInt(edge), 0, 0, el });
+                return;
+            }
             // A constant select of a vector watches its own bits.
             if (!s.whole_elem and s.name.dims.len == 0 and !s.name.ty.real) if (try constantFirst(l, s)) |first| if (s.count <= 64) {
                 return out.appendSlice(l.a, &.{ s.name.slot, @backingInt(edge), first, s.count, none });
@@ -305,6 +315,14 @@ pub fn terms(l: *Lower, r: Inst.Ref, out: *std.ArrayList(u32)) Error!void {
         else => {}, // else: an expression, watched below
     }
     try out.appendSlice(l.a, &.{ try exprTerm(l, watched), @backingInt(edge), 0, 0, none });
+}
+
+/// Whether an index expression of select `w` reads an automatic variable.
+fn readsAutomaticIndex(l: *Lower, w: Inst.Index) Error!bool {
+    var reads: std.ArrayList(u32) = .empty;
+    try indexReads(l, w.toRef(), &reads);
+    for (reads.items) |slot| if (l.auto_slots.contains(slot)) return true;
+    return false;
 }
 
 /// Resolves an `elem`/`slice*` chain `i`: an array element, or a bit- or

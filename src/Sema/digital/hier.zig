@@ -104,7 +104,15 @@ fn part(l: *Lower, vir: *const Vir, r: Inst.Ref, index: ?i64, depth: u32) Error!
             return part(l, vir, b.lhs, try l.intOf(l.frame, b.rhs), depth + 1);
         },
         .str_ref => return head(l, r, vir.string(data.str_tok.start), index),
-        .decl_ref => return head(l, r, declName(vir, data.decl_tok.decl), index),
+        .decl_ref => {
+            const d = data.decl_tok.decl;
+            // A gate, switch or UDP instance is no scope: written after it,
+            // its name shadows any outer scope of that name (lib/sim/digital);
+            // before it, the outer one is found (as `expr.instanceName`).
+            if (Lower.tag(vir, d) == .instance and Lower.payload(vir, Inst.Instance, d).flags.kind != .module and l.srcOffset(l.frame, i) > l.srcOffset(l.frame, d))
+                return l.reject(l.frame, r, "undeclared instance in a hierarchical reference");
+            return head(l, r, declName(vir, d), index);
+        },
         else => return l.refuse("a hierarchical name part that is no name"), // else: any other instruction is refused here
     }
 }

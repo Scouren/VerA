@@ -152,6 +152,11 @@ pub fn param(l: *Lower, f: u32, i: Inst.Index) Error!u32 {
         const t = try untypedType(l, f, i);
         n.ty = .{ .width = t.width, .signed = p.flags.signed or t.signed };
     }
+    // IEEE 1364-2005 §12.2: a value wider than VAMS's 32-bit integer
+    // (`eval.zig`, whose operators wrap at 32) folds at its own width, four
+    // state (`eval_1364.zig`). ponytail: a defparam's value naming a genvar
+    // is the walk's (`env.given`) only on this 32-bit route.
+    if (value == .int and !l.options.mixed and !n.ty.real and n.ty.width > 32) return lateParam(l, f, i);
     if (p.range.len == 0) n.msb = @as(i64, n.ty.width) - 1;
     const words = Program.words(n.ty.width);
     const v = try l.a.alloc(u64, words);
@@ -396,7 +401,7 @@ fn finalValue(l: *Lower, f: u32, i: Inst.Index) Error!struct { frame: u32, value
     var value = p.value;
     if (l.frames.items[f].parent == none and walk.isOverridable(vir, i)) {
         const k = l.frames.items[f].instance;
-        const name = try l.zcu.intern_pool.getString(l.a, vir.string(p.name));
+        const name = try l.zcu.intern_pool.getString(l.zcu.gpa, vir.string(p.name));
         if (l.zcu.defparam_sources.get(.{ .instance = k, .name = name })) |src| {
             // §12.2.1 a defparam takes precedence: its value as written, in
             // the instance writing it.

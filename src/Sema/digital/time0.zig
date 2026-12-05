@@ -73,7 +73,11 @@ pub fn finish(l: *Lower, p: *Program) Error!void {
                         const d = drivers[di];
                         const dv = p.driver_init[d.init..][0..Program.words(d.width)];
                         const dx = p.driver_init[d.init + Program.words(d.width) ..][0..Program.words(d.width)];
-                        const bit = std_sim.logic.planeBit(dv[b / 64] >> @intCast(b % 64), dx[b / 64] >> @intCast(b % 64));
+                        // §8.5 a sequential UDP's initial state is published
+                        // by its first run at time 0, a change from x that a
+                        // process armed before it sees (lib/sim/digital's
+                        // `resolution.initial`; ivtest br_ml20190806a).
+                        const bit = if (d.source == .udp and d.source.udp.sequential) .x else std_sim.logic.planeBit(dv[b / 64] >> @intCast(b % 64), dx[b / 64] >> @intCast(b % 64));
                         const c: net.Signal = if (d.init_or_z and bit != .z) .orZ(bit, d.s0, d.s1) else .of(bit, d.s0, d.s1);
                         acc = if (table) |t| acc.combineWired(c, t) else acc.combine(c);
                     }

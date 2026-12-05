@@ -87,6 +87,9 @@ pub fn locals(e: *Eval, body: Vir.Body, fr: *Frame) Allocator.Error!void {
         .variable => {
             const v = e.payload(Inst.Variable, x);
             if (v.prev.toIndex() != null) continue;
+            // An array is not one vector: left undeclared, so the call
+            // declines (`select` would read `a[i]` as a bit of it).
+            if (v.dims.len != 0) continue;
             const t = (try e.varType(v.range, v.flags.storage, v.flags.signed)) orelse continue;
             if (t.real) continue;
             try fr.types.put(e.a, x, t);

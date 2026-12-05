@@ -185,12 +185,14 @@ const Walk = struct {
         return if (w.air.instructions.items(.tag)[@backingInt(i)] == .alloc) null else .slot;
     }
 
-    /// `.slot` unless `count` (two or more) slots of one type from `base`
-    /// are each an `alloc` the current point may name.
+    /// `.slot` unless an array of `count` (two or more) elements, its
+    /// `Air.arraySlots` slots of one type from `base`, are each an `alloc`
+    /// the current point may name.
     fn group(w: *const Walk, base: Inst.Index, count: u32) ?Rule {
-        if (count < 2 or @backingInt(base) + count > w.air.instructions.len) return .slot;
+        const n = Air.arraySlots(count);
+        if (count < 2 or @backingInt(base) + n > w.air.instructions.len) return .slot;
         const ty = w.air.typeOfIndex(w.ip, base);
-        for (@backingInt(base)..@backingInt(base) + count) |i| {
+        for (@backingInt(base)..@backingInt(base) + n) |i| {
             if (w.slot(.fromIndex(@fromBackingInt(@intCast(i))))) |r| return r;
             if (w.air.instructions.items(.data)[i].ty != ty) return .types;
         }

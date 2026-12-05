@@ -5,6 +5,9 @@ wide N:  one module, N parameters and N intermediate reals in MOSFET-like
          a drain current and a gate charge: the shape of a compact model.
 inst K:  a top module instantiating K copies of a 12-line child, to see how
          elaboration and lowering scale with instance count.
+card N:  N parameters and N chained stages over the card alone (an exp every
+         eighth), then one stage over V(a): the card arithmetic `setup`
+         computes once (research/plan/codegen-perf.md CP4).
 """
 import sys, os
 
@@ -67,6 +70,22 @@ def inst(k):
     return "\n".join(x for x in out if x is not None) + "\n"
 
 
+def card(n):
+    out = [HEAD, "module card(a);", "  inout a;", "  electrical a;"]
+    for i in range(n):
+        out.append(f"  parameter real p{i} = {1.0 + (i % 5) * 0.25:.3f} from [0.5:4];")
+    out.append("  real " + ", ".join(f"c{i}" for i in range(n)) + ";")
+    out.append("  analog begin")
+    for i in range(n):
+        prev = f"c{i - 1}" if i else "1.0"
+        e = f"exp(p{i} * 0.01) * {prev}" if i % 8 == 0 else f"{prev} * (1.0 + p{i} * 1e-3) / (1.0 + p{i} * 5e-4)"
+        out.append(f"    c{i} = {e};")
+    out.append(f"    I(a) <+ c{n - 1} * 1e-3 * V(a);")
+    out.append("  end")
+    out.append("endmodule")
+    return "\n".join(out) + "\n"
+
+
 if __name__ == "__main__":
     kind, n, path = sys.argv[1], int(sys.argv[2]), sys.argv[3]
-    open(path, "w").write(wide(n) if kind == "wide" else inst(n))
+    open(path, "w").write({"wide": wide, "inst": inst, "card": card}[kind](n))

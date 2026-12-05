@@ -9,6 +9,8 @@
 //!
 //! Build: zig build-exe -OReleaseFast -lc --dep abi -Mroot=tools/bench/osdi_host.zig -Mabi=lib/osdi_dyn/abi.zig
 //! Run:   ./osdi_host path/to/device.osdi
+//! With OSDI_HOST_DUMP set, it also prints each checksummed number on stderr, one per line after
+//! the label of the call that gave it, so two builds' outputs compare entry by entry (`diff`).
 const std = @import("std");
 const abi = @import("abi");
 
@@ -21,11 +23,19 @@ const calc_all: u32 = 1 | 2 | 4 | 8 | 64 | 128;
 const analysis_dc: u32 = 2048 | 32768;
 
 var h: u64 = 0xcbf29ce484222325;
+var dump = false;
 fn mixU(v: u64) void {
     h = (h ^ v) *% 0x100000001b3;
 }
 fn mixF(xs: []const f64) void {
-    for (xs) |v| mixU(@bitCast(v));
+    for (xs, 0..) |v, i| {
+        mixU(@bitCast(v));
+        if (dump) std.debug.print("  {d} {e}\n", .{ i, v });
+    }
+}
+/// Under OSDI_HOST_DUMP: the label of the numbers that follow.
+fn label(comptime fmt: []const u8, args: anytype) void {
+    if (dump) std.debug.print("# " ++ fmt ++ "\n", args);
 }
 fn now() u64 {
     var ts: std.posix.timespec = undefined;
@@ -44,6 +54,7 @@ fn logLine(_: ?*anyopaque, msg: [*:0]const u8, lvl: u32) callconv(.c) void {
 
 pub fn main(init: std.process.Init.Minimal) void {
     const path = init.args.vector[1];
+    dump = std.c.getenv("OSDI_HOST_DUMP") != null;
     const lib = dlopen(path, 2) orelse {
         std.debug.print("dlopen: {s}\n", .{dlerror() orelse "?"});
         return;
@@ -69,6 +80,7 @@ pub fn main(init: std.process.Init.Minimal) void {
         var k: usize = 0;
         const name = p.name[0].?;
         while (name[k] != 0) : (k += 1) mixU(name[k]);
+        label("param {d} {s} flags 0x{x}", .{ i, name, p.flags });
     }
     for (0..nj) |k| {
         mixU(d.jacobian_entries[k].nodes.node_1);
@@ -92,6 +104,7 @@ pub fn main(init: std.process.Init.Minimal) void {
             while (i < d.num_params) : (i += 7) {
                 if (d.param_opvar[i].flags & 3 != abi.para_ty_real) continue;
                 const src: *const f64 = @ptrCast(@alignCast(d.access(null, probe.ptr, i, 0).?));
+                label("default of param {d}", .{i});
                 mixF(&.{src.*});
                 const dst: *f64 = @ptrCast(@alignCast(d.access(null, model.ptr, i, abi.access_flag_set).?));
                 dst.* = src.* * 1.03;
@@ -121,42 +134,57 @@ pub fn main(init: std.process.Init.Minimal) void {
             for (x, 0..) |*v, i| v.* = 0.15 + 0.11 * @as(f64, @floatFromInt((i * 7 + pt * 3) % 6)) + 0.01 * @as(f64, @floatFromInt(pt));
             for ([_]u32{ calc_all | analysis_dc, calc_all | abi.analysis_tran | abi.enable_lim, calc_all | abi.analysis_tran | abi.init_lim }) |flags| {
                 var sim: abi.SimInfo = .{ .paras = paras, .abstime = 1.0e-9 * @as(f64, @floatFromInt(pt)), .prev_solve = x.ptr, .prev_state = st0.ptr, .next_state = st1.ptr, .flags = flags };
-                mixU(d.eval(null, inst.ptr, model.ptr, &sim));
+                label("card {d} point {d} flags 0x{x}", .{ card, pt, flags });
+                const ret = d.eval(null, inst.ptr, model.ptr, &sim);
+                mixU(ret);
+                label("eval returned 0x{x}", .{ret});
                 @memset(out, 0);
+                label("load_residual_resist", .{});
                 d.load_residual_resist(inst.ptr, model.ptr, out.ptr);
                 mixF(out);
                 @memset(out, 0);
+                label("load_residual_react", .{});
                 d.load_residual_react(inst.ptr, model.ptr, out.ptr);
                 mixF(out);
                 @memset(out, 0);
+                label("load_limit_rhs_resist", .{});
                 d.load_limit_rhs_resist(inst.ptr, model.ptr, out.ptr);
                 mixF(out);
                 @memset(out, 0);
+                label("load_limit_rhs_react", .{});
                 d.load_limit_rhs_react(inst.ptr, model.ptr, out.ptr);
                 mixF(out);
                 @memset(out, 0);
+                label("load_spice_rhs_dc", .{});
                 d.load_spice_rhs_dc(inst.ptr, model.ptr, out.ptr, x.ptr);
                 mixF(out);
                 @memset(out, 0);
+                label("load_spice_rhs_tran", .{});
                 d.load_spice_rhs_tran(inst.ptr, model.ptr, out.ptr, x.ptr, 1.0e9);
                 mixF(out);
                 @memset(mat, 0);
                 @memset(mat_q, 0);
+                label("load_jacobian_resist", .{});
                 d.load_jacobian_resist(inst.ptr, model.ptr);
                 mixF(mat);
+                label("load_jacobian_react", .{});
                 d.load_jacobian_react(inst.ptr, model.ptr, 2.0e6);
                 mixF(mat_q);
                 @memset(mat, 0);
+                label("load_jacobian_tran", .{});
                 d.load_jacobian_tran(inst.ptr, model.ptr, 1.0e9);
                 mixF(mat);
                 @memset(arr, 0);
+                label("write_jacobian_array_resist", .{});
                 d.write_jacobian_array_resist(inst.ptr, model.ptr, arr.ptr);
                 mixF(arr);
                 @memset(arr, 0);
+                label("write_jacobian_array_react", .{});
                 d.write_jacobian_array_react(inst.ptr, model.ptr, arr.ptr);
                 mixF(arr);
                 if (d.num_noise_src > 0) {
                     @memset(dens, 0);
+                    label("load_noise", .{});
                     d.load_noise(inst.ptr, model.ptr, 1.0e3, dens.ptr);
                     mixF(dens);
                 }

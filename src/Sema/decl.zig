@@ -58,8 +58,9 @@ const gen_loop_max: u32 = 1 << 16;
 /// The deepest generate nesting followed.
 const gen_depth_max: u32 = 1 << 10;
 
-/// The most elements one array is lowered to (a slot each).
-const array_cells_max: u64 = 1 << 16;
+/// §3.2.2 the most elements a buffer array (`Air.arraySlots`) holds: 128
+/// MiB of reals on the instance.
+const buffer_cells_max: u64 = 1 << 24;
 
 /// §6.6.2 a selected generate block's localparam: a constant in its scope,
 /// recorded for a hierarchical name of it.
@@ -293,16 +294,21 @@ pub fn declareArray(s: *Sema, unit: *Unit, first: Inst.Index, dims_body: Vir.Bod
         try dims.append(s.arena, .{ msb, lsb });
         cells = std.math.mul(u64, cells, @abs(msb - lsb) + 1) catch return s.fail(.E1015, unit.file, first.toRef(), "the array is too large", .{});
     }
-    if (cells > array_cells_max) return s.fail(.E1015, unit.file, first.toRef(), "the array has {d} elements, past {d}", .{ cells, array_cells_max });
+    // Past `Air.array_slots_max` an array is one buffer slot: a real or
+    // integer analog variable's only (a parameter, an event, a string, a
+    // formal or a VPI-visible array keeps a slot per element).
+    const buffer_ok = vir.instructions.items(.tag)[@backingInt(first)] == .variable and ty != .string and !s.zcu.vpi;
+    const max: u64 = if (buffer_ok) buffer_cells_max else Air.array_slots_max;
+    if (cells > max) return s.fail(.E1015, unit.file, first.toRef(), "the array has {d} elements, past {d}", .{ cells, max });
     if (s.zcu.instances.items(.parent)[@backingInt(unit.instance)] == .none) try @import("walk.zig").rootShapes(s, &env);
-    const slots = try s.arena.alloc(Air.Inst.Index, @intCast(cells));
+    const slots = try s.arena.alloc(Air.Inst.Index, Air.arraySlots(@intCast(cells)));
     for (slots) |*slot| slot.* = try addAlloc(s, ty);
-    if (slots.len > 1) {
+    if (cells > 1) {
         // `addAlloc` mints them back to back: codegen indexes them as one slot.
         assert(@backingInt(slots[slots.len - 1]) - @backingInt(slots[0]) == slots.len - 1);
-        try s.device.arrays.append(s.gpa, .{ .slot = slots[0], .count = @intCast(slots.len) });
+        try s.device.arrays.append(s.gpa, .{ .slot = slots[0], .count = @intCast(cells) });
     }
-    try unit.binds.put(s.arena, first, .{ .array = .{ .slots = slots, .dims = dims.items, .ty = ty } });
+    try unit.binds.put(s.arena, first, .{ .array = .{ .slots = slots, .len = @intCast(cells), .dims = dims.items, .ty = ty } });
 }
 
 /// A `Zcu` instance as a device row's `instance` column.

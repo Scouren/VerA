@@ -80,13 +80,13 @@ const FreeWalk = struct {
                 // An element read: free when its index and every element are.
                 .eload => {
                     const x = air.extraData(Air.Elem, data.pl_op.payload).data;
-                    if (!w.refFree(data.pl_op.operand) or std.mem.findScalar(bool, w.free[@backingInt(x.base)..][0..x.count], false) != null) w.drop(i);
+                    if (!w.refFree(data.pl_op.operand) or std.mem.findScalar(bool, w.free[@backingInt(x.base)..][0..Air.arraySlots(x.count)], false) != null) w.drop(i);
                 },
                 // An element write may write any element.
                 .eassign => {
                     const x = air.extraData(Air.ElemAssign, data.pl_op.payload).data;
                     if (ctx.in_loop or !ctx.cond_free or !w.refFree(x.value) or !w.refFree(data.pl_op.operand)) {
-                        for (0..x.count) |e| w.drop(@backingInt(x.base) + @as(u32, @intCast(e)));
+                        for (0..Air.arraySlots(x.count)) |e| w.drop(@backingInt(x.base) + @as(u32, @intCast(e)));
                     }
                 },
                 .assign => {
@@ -311,7 +311,7 @@ fn zeroSlot(air: Air, ip: *const InternPool, slot: Air.Inst.Index) bool {
     for (tags, datas) |tag, data| {
         if (tag == .eassign) {
             const x = air.extraData(Air.ElemAssign, data.pl_op.payload).data;
-            const in = @backingInt(slot) >= @backingInt(x.base) and @backingInt(slot) < @backingInt(x.base) + x.count;
+            const in = @backingInt(slot) >= @backingInt(x.base) and @backingInt(slot) < @backingInt(x.base) + Air.arraySlots(x.count);
             if (in and !isZeroRef(air, ip, slot, x.value, 0)) return false;
             continue;
         }

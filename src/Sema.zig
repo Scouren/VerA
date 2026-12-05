@@ -380,9 +380,10 @@ pub const Bind = union(enum) {
     port: Air.Device.Node.Index,
     /// A §6.6.1 genvar's current value, or another name with one constant.
     constant: InternPool.Index,
-    /// A §3.2.2 array: one slot per element, row-major (the last
-    /// subscript fastest), and each dimension's `[msb, lsb]`.
-    array: struct { slots: []const Air.Inst.Index, dims: []const [2]i64, ty: Ty },
+    /// A §3.2.2 array: `len` elements, row-major (the last subscript
+    /// fastest), in `Air.arraySlots(len)` slots (one per element, or one
+    /// buffer), and each dimension's `[msb, lsb]`.
+    array: struct { slots: []const Air.Inst.Index, len: u32, dims: []const [2]i64, ty: Ty },
 };
 
 /// One instance being lowered: its module's file and Vir, the flat-name

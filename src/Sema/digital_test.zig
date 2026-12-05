@@ -673,6 +673,77 @@ test "§7.8.5.1 a primitive's terminal on a continuous net: the gate drives its 
     try std.testing.expect(gate_drives);
 }
 
+test "§7.8.5.1/§7.9 every switch reads a bridged input terminal through its a2d (prim_connect_mos_switch.va)" {
+    // Oracle: IEEE 1364-2005 §7.5 Table 7-7, §7.6 and §8: each switch below
+    // conducts at the control level its a2d drives (`lvl`), so it passes
+    // x = 1 to its output's bridge, which reports the `vh` it drives (VAMS
+    // §7.8.5.1 split names; `cm === 1`, else 0 V). A terminal read as the
+    // analog net instead of its a2d's receivers is x: its bridge reports 0.
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const a2d =
+        \\connectmodule a2d(el, cm); input el; output cm; electrical el; ddiscrete cm; reg cm;
+        \\  parameter integer lvl = 1;
+        \\  initial cm = lvl;
+        \\  analog I(el) <+ 0.0;
+        \\endmodule
+        \\
+    ;
+    const mos = try lowerSource(a, prelude ++ a2d ++
+        \\connectmodule d2a(cm, el); input cm; output el; ddiscrete cm; electrical el;
+        \\  parameter real vh = 1.0;
+        \\  initial #1 $display("%m %g", (cm === 1'b1) ? vh : 0.0);
+        \\  analog V(el) <+ 0.0;
+        \\endmodule
+        \\`default_discipline ddiscrete
+        \\module top;
+        \\  electrical o1, o2, o3, o4, o5, o6, g1, g2, g3, g4, g5, g6;
+        \\  reg x, n;
+        \\  initial begin x = 1'b1; n = 1'b0; end
+        \\  nmos m1(o1, x, g1);
+        \\  pmos m2(o2, x, g2);
+        \\  cmos m3(o3, x, g3, x);
+        \\  rnmos m4(o4, x, g4);
+        \\  rpmos m5(o5, x, g5);
+        \\  rcmos m6(o6, x, n, g6);
+        \\  defparam g2__m2__gate.lvl = 0, g5__m5__gate.lvl = 0, g6__m6__pgate.lvl = 0;
+        \\  defparam o1__m1__source.vh = 0.1, o2__m2__source.vh = 0.2, o3__m3__source.vh = 0.3;
+        \\  defparam o4__m4__source.vh = 0.4, o5__m5__source.vh = 0.5, o6__m6__source.vh = 0.6;
+        \\endmodule
+        \\`default_discipline
+        \\connectrules rules; connect d2a split; connect a2d split; endconnectrules
+        \\
+    , true);
+    try std.testing.expectEqualStrings(
+        \\top.o1__m1__source 0.1
+        \\top.o2__m2__source 0.2
+        \\top.o3__m3__source 0.3
+        \\top.o4__m4__source 0.4
+        \\top.o5__m5__source 0.5
+        \\top.o6__m6__source 0.6
+        \\
+    , try transcript(a, &mos.program));
+    // A pass switch's control (§7.6 Table 7-8): its data terminals stay
+    // digital, so the a2d on the control is the only bridge.
+    const tran = try lowerSource(a, prelude ++ a2d ++
+        \\`default_discipline ddiscrete
+        \\module top;
+        \\  electrical g7, g8;
+        \\  reg x; wire y, w7, w8;
+        \\  assign y = x;
+        \\  initial begin x = 1'b1; #1 $display("%b %b", w7, w8); end
+        \\  tranif1 t7(w7, y, g7);
+        \\  tranif0 t8(w8, y, g8);
+        \\  defparam g8__t8__gate.lvl = 0;
+        \\endmodule
+        \\`default_discipline
+        \\connectrules rules; connect a2d split; endconnectrules
+        \\
+    , true);
+    try std.testing.expectEqualStrings("1 1\n", try transcript(a, &tran.program));
+}
+
 test "§7.8.5.1 split on a gate array: each lane reads its own bridge's segment (prim_connect_gate_array.va)" {
     var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena_state.deinit();

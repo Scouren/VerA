@@ -1411,8 +1411,6 @@ fn genValue(f: *Function, inst: Inst.Index, tag: Inst.Tag, data: Inst.Data) Erro
             return f.print(")))", .{});
         },
         .fi_cast => {
-            // A `$sscanf` item into an integer: the old integer item.
-            if (try strings.scanInt(f, data.un_op)) return;
             try f.print("M.zRoundI(S, ", .{});
             try f.real(data.un_op);
             return f.print(")", .{});

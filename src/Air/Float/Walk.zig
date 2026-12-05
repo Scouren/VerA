@@ -477,8 +477,10 @@ fn transfer(w: *Walk, i: u32, tag: Inst.Tag, data: Inst.Data) Abstract {
             // §9.15 `$vt`: argument-free is kT/q itself (old `callAbstract`),
             // not kT/q times an unread argument. §3.3 a call typed `string`
             // (`$sformat` into a string, a task in the table) is a string,
-            // never inf or NaN, whatever its tag's row says.
-            const range: Air.CallFacts.Range = if (data.ty_pl.ty == InternPool.Index.string_type) .finite else if (facts.range == .vt and x.data.args_len == 0) .positive else facts.range;
+            // and §3.2 one typed `integer` (a scan's integer item) an
+            // integer: never inf or NaN, whatever its tag's row says.
+            const ty = data.ty_pl.ty;
+            const range: Air.CallFacts.Range = if (ty == InternPool.Index.string_type) .finite else if (ty == InternPool.Index.integer_type) .int else if (facts.range == .vt and x.data.args_len == 0) .positive else facts.range;
             break :blk Interval.call(range, arg);
         },
         .opt_barrier, .dstop => w.abs(data.un_op),

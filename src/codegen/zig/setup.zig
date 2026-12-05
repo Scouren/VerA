@@ -196,7 +196,7 @@ pub fn genBody(dg: *DeclGen) Error![]const u8 {
     for (dg.su_vals.items) |v| assert(dg.live.used[@backingInt(v)]);
     var body: std.Io.Writer.Allocating = .init(dg.arena);
     var f: Function = .{ .dg = dg, .w = &body.writer, .phase = .setup };
-    try f.genBody(dg.air.mainBody());
+    try f.genTop(dg.air.mainBody());
     if (f.uses.x or f.uses.inst or f.uses.sim) return dg.fail("`setup` reads the {s}", .{if (f.uses.x) "solution" else if (f.uses.inst) "instance" else "simulator state"});
     return body.written();
 }

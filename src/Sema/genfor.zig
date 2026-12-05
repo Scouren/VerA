@@ -45,7 +45,7 @@ pub fn unroll(s: *Sema, b: *Block, init: Inst.Index, lp: ?Inst.Index) Allocator.
     const file = unit.file;
     const gv = genvarStore(vir, init).?;
     const name = vir.string(decl.nameOf(vir, gv));
-    const loop = decl.payloadOf(vir, Inst.Loop, lp orelse return s.fail(.E0313, file, init.toRef(), "`{s}`", .{name}));
+    const loop = decl.payloadOf(vir, Inst.Loop, lp orelse return s.fail(.E0313, file, decl.payloadOf(vir, Inst.Bin, init).lhs, "`{s}`", .{name})); // the old caret: the target
     const first = decl.payloadOf(vir, Inst.Bin, init);
     // §6.6.1 "Both the initialization and iteration assignments shall
     // assign to the same genvar".
@@ -81,7 +81,8 @@ pub fn unroll(s: *Sema, b: *Block, init: Inst.Index, lp: ?Inst.Index) Allocator.
         try @import("control.zig").body(s, &inner, loop.body);
         try b.insts.appendSlice(s.arena, inner.insts.items);
         const next = (try decl.foldShape(s, unit, step.?.rhs)) orelse
-            return if (hasUnknown(vir, step.?.rhs, 0)) s.fail(.E0486, file, init.toRef(), "the iteration of `{s}`", .{name}) else s.fail(.E0419, file, init.toRef(), "", .{});
+            // The old E0419 caret: the condition the loop could not decide.
+            return if (hasUnknown(vir, step.?.rhs, 0)) s.fail(.E0486, file, init.toRef(), "the iteration of `{s}`", .{name}) else s.fail(.E0419, file, cond, "", .{});
         v = next.asIntExact() orelse return s.fail(.E0419, file, init.toRef(), "", .{});
     }
 }

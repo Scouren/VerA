@@ -801,7 +801,7 @@ fn initialBody(s: *Sema, unit: *Unit, b: Vir.Body, depth: u32) Allocator.Error!v
             const d = decl.canonical(vir, vir.instructions.items(.data)[@backingInt(t)].decl_tok.decl);
             if (vir.instructions.items(.tag)[@backingInt(d)] != .variable) continue;
             const c = (try decl.foldRef(s, unit, x.rhs)) orelse {
-                try s.fail(.E0433, unit.file, i.toRef(), "`{s}` is assigned a value that is not constant", .{vir.string(decl.nameOf(vir, d))});
+                try s.failRule(.{ .note = "an initial block runs once, before the analysis, so a value it computes from anything the analysis produces does not exist yet" }, .E0433, unit.file, x.lhs, "`{s}` is assigned a value that is not constant", .{vir.string(decl.nameOf(vir, d))});
                 continue;
             };
             try unit.initial.put(s.arena, d, c);

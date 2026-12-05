@@ -548,6 +548,9 @@ pub const Why = struct {
     help: []const u8 = "",
     /// The did-you-mean that rewrites the report's span (`Failure.suggest`).
     suggest: []const u8 = "",
+    /// A second location in the same file and its text (`Failure.label`).
+    label_src: Inst.Ref = .none,
+    label: []const u8 = "",
 };
 
 const Sema = @This();
@@ -653,7 +656,8 @@ pub fn fail(s: *Sema, code: Diag.Code, file: Zcu.File.Index, src: Inst.Ref, comp
 /// `fail` naming the rule that refused, what its old words quote, and the
 /// part of the instance it is about.
 pub fn failRule(s: *Sema, why: Why, code: Diag.Code, file: Zcu.File.Index, src: Inst.Ref, comptime fmt: []const u8, args: anytype) Allocator.Error!void {
-    assert(why.rule != .none or why.part != .whole or why.note.len + why.help.len + why.suggest.len != 0);
+    assert(why.rule != .none or why.part != .whole or why.note.len + why.help.len + why.suggest.len + why.label.len != 0);
+    assert((why.label_src == .none) == (why.label.len == 0));
     try s.fail(code, file, src, fmt, args);
     const row = s.zcu.failed.len - 1;
     s.zcu.failed.items(.rule)[row] = why.rule;
@@ -663,6 +667,8 @@ pub fn failRule(s: *Sema, why: Why, code: Diag.Code, file: Zcu.File.Index, src: 
     s.zcu.failed.items(.note)[row] = try s.zcu.intern_pool.getString(s.gpa, why.note);
     s.zcu.failed.items(.help)[row] = try s.zcu.intern_pool.getString(s.gpa, why.help);
     s.zcu.failed.items(.suggest)[row] = try s.zcu.intern_pool.getString(s.gpa, why.suggest);
+    s.zcu.failed.items(.label_src)[row] = why.label_src;
+    s.zcu.failed.items(.label)[row] = try s.zcu.intern_pool.getString(s.gpa, why.label);
 }
 
 /// `fail` about argument `k` of call `call`, whose written arguments are

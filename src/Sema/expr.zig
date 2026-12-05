@@ -273,7 +273,7 @@ fn hierRead(s: *Sema, b: *Block, src: Inst.Ref) Allocator.Error!Value {
         .alias => unreachable, // `resolve` reports an aliasparam (E0373)
         .bind => |x| {
             if (x.bind == .slot or x.bind == .array) {
-                try s.fail(.E0910, b.unit.file, src, "`{s}`", .{try srcName(s.arena, b.unit.vir, src)});
+                try s.failRule(.{ .part = .first, .note = "§6.7.1 permits a hierarchical parameter, branch probe or analog function; a variable is the one entry on that list it forbids" }, .E0910, b.unit.file, src, "`{s}`", .{try srcName(s.arena, b.unit.vir, src)});
                 return poison;
             }
             return bindValue(s, b, x.bind, src);

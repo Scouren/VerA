@@ -660,3 +660,99 @@ test "§9.4/§9.7.3 a recorded task and a status site carry the file and line th
     try std.testing.expect(std.mem.find(u8, text[say..], "d.va\", .line = 5,") != null);
     try std.testing.expect(std.mem.find(u8, text, "d.va\", .line = 6 }") != null);
 }
+
+/// Lints `body` (after the disciplines include) and expects a report of
+/// `code` whose primary span is the text `at`, written once in `body`, and,
+/// for a non-empty `label`, a second span on the text `label_at` with that
+/// text.
+fn expectSpan(comptime body: []const u8, code: @import("vams").Diag.Code, at: []const u8, label_at: []const u8, label: []const u8) !void {
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var paths: std.heap.ArenaAllocator = .init(gpa);
+    defer paths.deinit();
+    const src = "`include \"disciplines.vams\"\n" ++ body;
+    const comp = try compileText(paths.allocator(), &tmp, "m.va", src, .{ .target = .lint });
+    defer comp.destroy();
+    var errors = try comp.getAllErrors();
+    defer errors.deinit(gpa);
+    const i = for (errors.messages()) |i| {
+        if (errors.message(i).tag.code == code) break i;
+    } else return error.TestExpectedCode;
+    const loc = errors.message(i).loc;
+    try std.testing.expectEqualStrings(at, src[loc.start..loc.end]);
+    const labels = errors.labels(i);
+    if (label.len == 0) return std.testing.expectEqual(@as(usize, 0), labels.len);
+    try std.testing.expectEqual(@as(usize, 1), labels.len);
+    try std.testing.expectEqualStrings(label_at, src[labels[0].loc.start..labels[0].loc.end]);
+    try std.testing.expectEqualStrings(label, errors.string(labels[0].text));
+}
+
+test "TX2 each report sits where the old driver put it" {
+    // Oracle: the old driver's `-->` lines on the fixtures of
+    // research/plan/rest.md TX2 (comp.xfail's old column), by row.
+    // b genvar_assigned_outside_loop: the target, not the `=`.
+    try expectSpan(
+        \\module m(p); inout p; electrical p; genvar index;
+        \\  analog begin index = 3; I(p) <+ V(p); end
+        \\endmodule
+    , .E0313, "index", "", "");
+    // d replication_negative_count_rejected: the count, not the `{`.
+    try expectSpan(
+        \\module m(p); inout p; electrical p; integer k;
+        \\  analog begin k = {-1{4'd3}}; I(p) <+ V(p) * k; end
+        \\endmodule
+    , .E0327, "-", "", "");
+    // g reject_absdelay_vera_interp_value: the attribute's name.
+    try expectSpan(
+        \\module m(p, n); inout p, n; electrical p, n; real y;
+        \\  analog begin y = absdelay (* vera_interp = 3 *) (V(p, n), 1n); I(p, n) <+ y; end
+        \\endmodule
+    , .E0524, "vera_interp", "", "");
+    // h case_duplicate_default_invalid: the `case`.
+    try expectSpan(
+        \\module m(p); inout p; electrical p; integer s; real x;
+        \\  analog begin s = 1; case (s) 0: x = 1.0; default: x = 2.0; default: x = 3.0; endcase I(p) <+ x; end
+        \\endmodule
+    , .E0427, "case", "", "");
+    // i event_on_a_system_function_rejected: the event expression.
+    try expectSpan(
+        \\module m(p); inout p; electrical p; real x;
+        \\  analog begin @($abstime) x = 1.0; I(p) <+ x; end
+        \\endmodule
+    , .E0706, "$abstime", "", "");
+    // k oomr_variable_read_rejected: the path's first name.
+    try expectSpan(
+        \\module m(p); inout p; electrical p; kid device(p);
+        \\  analog I(p) <+ device.local_value;
+        \\endmodule
+        \\module kid(q); inout q; electrical q; real local_value;
+        \\  analog begin local_value = 1.0; I(q) <+ local_value; end
+        \\endmodule
+    , .E0910, "device", "", "");
+    // q event_bounds_absdelta_negative_delta_rejected: the argument.
+    try expectSpan(
+        \\module m(p); inout p; electrical p; reg sampled;
+        \\  always @(absdelta(V(p), -0.25, 1p, 1m, 1)) sampled = 1;
+        \\  analog I(p) <+ 0.0;
+        \\endmodule
+    , .E0517, "-", "", "");
+    // r initial_value_does_not_fold_rejected: the target.
+    try expectSpan(
+        \\module m(p); inout p; electrical p; integer d;
+        \\  initial d = 1 / 0;
+        \\  analog I(p) <+ V(p);
+        \\endmodule
+    , .E0433, "d", "", "");
+}
+
+test "TX2 step 0: a failure carries a label, a digital function's declaration" {
+    // Oracle: digital_function_from_analog_unsupported's old report (row o):
+    // the call, and `digital_scale` is declared here, without `analog`.
+    try expectSpan(
+        \\module m(p); inout p; electrical p;
+        \\  function real digital_scale; input real value; digital_scale = 2.0 * value; endfunction
+        \\  analog I(p) <+ digital_scale(V(p));
+        \\endmodule
+    , .E0436, "digital_scale", "function", "`digital_scale` is declared here, without `analog`");
+}

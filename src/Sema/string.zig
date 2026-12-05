@@ -273,11 +273,13 @@ pub fn concat(s: *Sema, b: *Block, i: Inst.Index, src: Inst.Ref) Allocator.Error
     if (repl) {
         const x = decl.payloadOf(vir, Inst.Bin, i);
         if (try decl.foldShape(s, b.unit, x.lhs)) |n| {
-            copies = n.asIntExact() orelse return fail(s, b, src, "a replication constant shall be a finite integer after conversion");
-            if (copies < 0) return fail(s, b, src, try std.fmt.allocPrint(s.arena, "a replication constant shall be non-negative, got {d}", .{copies}));
+            // The old caret: the count, where it has a token.
+            const at = countAt(vir, x.lhs, src);
+            copies = n.asIntExact() orelse return fail(s, b, at, "a replication constant shall be a finite integer after conversion");
+            if (copies < 0) return fail(s, b, at, try std.fmt.allocPrint(s.arena, "a replication constant shall be non-negative, got {d}", .{copies}));
         } else {
             const n = try expr.lower(s, b, x.lhs);
-            if (n.ty != .integer) return fail(s, b, src, try std.fmt.allocPrint(s.arena, "a nonconstant replication multiplier shall be of integral type, got {t}", .{n.ty}));
+            if (n.ty != .integer) return fail(s, b, countAt(vir, x.lhs, src), try std.fmt.allocPrint(s.arena, "a nonconstant replication multiplier shall be of integral type, got {t}", .{n.ty}));
             count = n.ref;
         }
         list = x.rhs.toIndex() orelse return expr.poison;
@@ -369,7 +371,7 @@ pub fn read(s: *Sema, b: *Block, tag: SysFn.Tag, first: usize, args: []const Ins
         const v: Value = if (a == .none) .{ .ref = .fromIntern(.zero_real), .ty = .real } else try expr.lower(s, b, a);
         // §9.5.4.2 "a string variable, string parameter, or string literal".
         if (tag == .@"$sscanf" and k == 0 and v.ty != .string) {
-            try s.fail(.E0813, file, src, "`$sscanf` reads from a string variable, string parameter or string literal, and this one is {t}", .{v.ty});
+            try s.failArg(.E0813, file, src, args, 0, "`$sscanf` reads from a string variable, string parameter or string literal, and this one is {t}", .{v.ty});
             return zero;
         }
         try ops.append(s.arena, v.ref);
@@ -545,6 +547,16 @@ pub fn slotType(b: *Block, r: Inst.Ref) ?Sema.Ty {
         }
     }
     return null;
+}
+
+/// `count` when its instruction has a token, else `src` (a literal's has
+/// none: `locate.inst`).
+fn countAt(vir: *const vams.Vir, count: Inst.Ref, src: Inst.Ref) Inst.Ref {
+    const i = count.toIndex() orelse return src;
+    return switch (Inst.dataKind(vir.instructions.items(.tag)[@backingInt(i)])) {
+        .int, .float, .str => src,
+        else => count, // else: a node or a name: its own token
+    };
 }
 
 fn str(s: *Sema, bytes: []const u8) Allocator.Error!Value {

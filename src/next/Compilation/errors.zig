@@ -70,7 +70,7 @@ pub fn bundle(comp: *Compilation) Allocator.Error!Diag {
     // lib/sim/digital stopped at its first refusal: the 1364 route reports
     // elaboration's first error and every warning.
     var refused = false;
-    for (zf.items(.code), zf.items(.file), zf.items(.src), zf.items(.message), zf.items(.rule), zf.items(.name), zf.items(.nums), zf.items(.part), zf.items(.note), zf.items(.help), zf.items(.suggest)) |code, file, src, message, rule, name, nums, part, note, help, suggest| {
+    for (zf.items(.code), zf.items(.file), zf.items(.src), zf.items(.message), zf.items(.rule), zf.items(.name), zf.items(.nums), zf.items(.part), zf.items(.note), zf.items(.help), zf.items(.suggest), zf.items(.label_src), zf.items(.label)) |code, file, src, message, rule, name, nums, part, note, help, suggest, label_src, label| {
         const u = &comp.units.items[@backingInt(file)];
         const is_error = @tagName(code)[0] == 'E';
         // The old `--emit-rtlil` parsed and never elaborated: no warning of elaboration's.
@@ -85,6 +85,7 @@ pub fn bundle(comp: *Compilation) Allocator.Error!Diag {
         } else {
             var b = w.build(.lower, code, loc);
             b.msg("{s}", .{ip.stringToSlice(message)});
+            if (label != .empty) b.label(instLoc(out, u, label_src), "{s}", .{ip.stringToSlice(label)});
             // The old `suggestHere` came before the note under it.
             if (suggest != .empty) {
                 // The rewrite replaces the report's whole token, even where

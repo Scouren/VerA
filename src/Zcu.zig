@@ -329,6 +329,10 @@ pub const Failure = struct {
     /// own span to `X` (the renderer shows the patched line), before the
     /// note; `.empty` for none.
     suggest: InternPool.String = .empty,
+    /// One secondary location, in the failure's file, and its text
+    /// (`.none` and `.empty` for none): the old report's second snippet.
+    label_src: Vir.Inst.Ref = .none,
+    label: InternPool.String = .empty,
 };
 
 /// A connection or parameter value of an instance, by position in its

@@ -312,7 +312,7 @@ fn stmt(s: *Sema, b: *Block, i: Inst.Index, tag: Inst.Tag) Allocator.Error!void 
     switch (tag) {
         .block => try block(s, b, decl.payloadOf(vir, Inst.Block, i), i.toRef()),
         .condbr => try condbr.lower(s, b, decl.payloadOf(vir, Inst.CondBr, i)),
-        .case => try @import("case.zig").lower(s, b, decl.payloadOf(vir, Inst.Case, i)),
+        .case => try @import("case.zig").lower(s, b, decl.payloadOf(vir, Inst.Case, i), i.toRef()),
         .loop => try condbr.loop(s, b, decl.payloadOf(vir, Inst.Loop, i)),
         .repeat => try condbr.repeat(s, b, decl.payloadOf(vir, Inst.Repeat, i)),
         .store => {
@@ -753,12 +753,13 @@ fn eventExpr(s: *Sema, b: *Block, r: vams.Vir.Inst.Ref, src: Inst.Ref) Allocator
                 try s.fail(.E0513, b.unit.file, r, "", .{});
                 return null;
             }
+            // The old caret: the call, not the `@`.
             const tag = vams.SysFn.Tag.fromName(name) orelse {
-                try s.fail(.E0706, b.unit.file, src, "", .{});
+                try s.fail(.E0706, b.unit.file, r, "", .{});
                 return null;
             };
             if (vams.SysFn.get(tag).family != .event) {
-                try s.fail(.E0706, b.unit.file, src, "", .{});
+                try s.fail(.E0706, b.unit.file, r, "", .{});
                 return null;
             }
             const vargs = vir.list(Inst.Ref, c.args);

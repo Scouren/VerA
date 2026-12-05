@@ -337,10 +337,10 @@ fn absdelta(s: *Sema, unit: *Unit, args: []const Inst.Ref, src: Inst.Ref) Alloca
     for ([_][]const u8{ "delta", "time_tol", "expr_tol" }, 1..) |slot, k| {
         if (k >= args.len or args[k] == .none) continue;
         const c = (try decl.foldRef(s, unit, args[k])) orelse continue;
-        if (c != .str and c.asReal() < 0) try s.fail(.E0517, file, src, "`absdelta()` {s} shall be non-negative, got {d}", .{ slot, c.asReal() });
+        if (c != .str and c.asReal() < 0) try s.failArg(.E0517, file, src, args, k, "`absdelta()` {s} shall be non-negative, got {d}", .{ slot, c.asReal() });
     }
     if (args.len == 5) if (try decl.foldRef(s, unit, args[4])) |c| {
-        if (c != .str and c.asReal() != @round(c.asReal())) try s.fail(.E0517, file, src, "`absdelta()` enable shall evaluate to an integer, got {d}", .{c.asReal()});
+        if (c != .str and c.asReal() != @round(c.asReal())) try s.failArg(.E0517, file, src, args, 4, "`absdelta()` enable shall evaluate to an integer, got {d}", .{c.asReal()});
     };
 }
 
@@ -351,8 +351,10 @@ fn digitalCalls(s: *Sema, unit: *Unit, r: Inst.Ref, depth: u32) Allocator.Error!
     const i = r.toIndex() orelse return;
     const vir = unit.vir;
     if (vir.instructions.items(.tag)[@backingInt(i)] == .call) if (func.calleeOf(vir, i)) |f| {
+        const name = vir.string(decl.payloadOf(vir, Inst.Function, f).name);
+        // The callers pass only an analog event's arguments.
         if (!decl.payloadOf(vir, Inst.Function, f).flags.analog)
-            try s.fail(.E0436, unit.file, f.toRef(), "`{s}`", .{vir.string(decl.payloadOf(vir, Inst.Function, f).name)});
+            try s.failRule(.{ .label_src = f.toRef(), .label = try std.fmt.allocPrint(s.arena, "`{s}` is declared here, without `analog`", .{name}) }, .E0436, unit.file, r, "`{s}`, in the arguments of an analog event, which §7.3.5 puts in the continuous context", .{name});
     };
     var ops: std.AutoHashMapUnmanaged(Inst.Index, void) = .empty;
     try control.operands(s.arena, vir, i, &ops);

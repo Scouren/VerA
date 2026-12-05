@@ -171,7 +171,7 @@ pub fn add(g: Graph, ams: bool) Added {
     const suite_mod = m.make("tests/suite.zig", &.{
         .{ .name = "vera", .module = vera },
         .{ .name = "frontend", .module = byName(mods, "frontend") },
-        .{ .name = "exe", .module = byName(mods, "exe") },
+        .{ .name = "codegen", .module = byName(mods, "codegen") },
         .{ .name = "zigbuild", .module = byName(mods, "zigbuild") },
     });
     // `suite_options`'s paths are read from the environment at run time,

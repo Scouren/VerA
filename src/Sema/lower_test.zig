@@ -1884,6 +1884,46 @@ test "A.9.3 a defparam path's index is a constant_expression (E0231)" {
     , .E0231);
 }
 
+test "§4.2.13 a concatenation with a call is packed at run time, each operand once (replication_zero_effect)" {
+    // Oracle: IEEE 1364-2005 §5.1.14 by hand. {1'b1, {0{f}}, 4'b0101} is
+    // 1_0101 = 21; a zero replication still calls f once. {4{f}} of a 32-bit
+    // f = 7 keeps the low word, 7, and calls f once: count ends 2.
+    var o = try lower(
+        \\module m(p, n); inout p, n; electrical p, n; integer count, a, c;
+        \\  analog function integer bump; inout calls; integer calls;
+        \\    begin calls = calls + 1; bump = 7; end
+        \\  endfunction
+        \\  analog begin
+        \\    count = 0;
+        \\    a = {1'b1, {0{bump(count)}}, 4'b0101};
+        \\    c = {4{bump(count)}};
+        \\    I(p, n) <+ a * 1000000 + c * 1000 + count;
+        \\  end
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expect(o.analysis != null);
+    try std.testing.expectEqual(@as(f64, 21_007_002), try o.value(0, 0, &.{ 0, 0 }));
+}
+
+test "§4.2.13 an unsized operand has no bit width (E0216)" {
+    try expectCode(
+        \\module m(p); inout p; electrical p; integer x;
+        \\  analog begin x = {1, 4'b0101}; I(p) <+ x * V(p); end
+        \\endmodule
+    , .E0216);
+}
+
+test "§7.3.3 an access function of a discrete net in a digital process is E0501" {
+    try expectCode(
+        \\discipline logic; domain discrete; enddiscipline
+        \\module m(p, dn); inout p; electrical p; input dn; logic dn; wire dn; real r;
+        \\  always @(dn) r = V(dn);
+        \\  analog I(p) <+ V(p);
+        \\endmodule
+    , .E0501);
+}
+
 test "§4.2.13/§3.2.1 an integer concatenation is at most 32 bits (E0217)" {
     try expectCode(
         \\module m(p); inout p; electrical p;

@@ -284,7 +284,8 @@ fn argOpen(tree: *const Ast, vir: *const Vir, src: Inst.Ref) ?Token {
     const i = src.toIndex() orelse return null;
     if (Inst.dataKind(vir.instructions.items(.tag)[@backingInt(i)]) != .pl_node) return null;
     const t = tree.nodeMainToken(vir.instructions.items(.data)[@backingInt(i)].pl_node.src_node);
-    if (tree.tokenTag(t) == .l_paren) return t;
+    // A call's `(`, or a §4.2.13 concatenation's `{`.
+    if (tree.tokenTag(t) == .l_paren or tree.tokenTag(t) == .l_brace) return t;
     if (tree.tokenTag(t + 1) == .l_paren and tree.tokenTag(t) != .at_sign) return t + 1;
     // An `@( fn(...) )` statement: the event function's own `(`.
     if (tree.tokenTag(t) == .at_sign and tree.tokenTag(t + 1) == .l_paren and tree.tokenTag(t + 3) == .l_paren) return t + 3;
@@ -312,10 +313,10 @@ fn bound(tree: *const Ast, vir: *const Vir, src: Inst.Ref, k: u32) ?Token {
     return null;
 }
 
-/// The first token of item `k` of the comma list that `open` opens, past
+/// The first token of item `k` of the comma list that `open` (`(` or `{`) opens, past
 /// its attribute instances; null past the list's end.
 fn itemStart(tree: *const Ast, open: Token, k: u32) ?Token {
-    assert(tree.tokenTag(open) == .l_paren);
+    assert(tree.tokenTag(open) == .l_paren or tree.tokenTag(open) == .l_brace);
     var t = open + 1;
     var n: u32 = 0;
     var depth: u32 = 0;

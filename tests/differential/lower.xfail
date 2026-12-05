@@ -1,6 +1,5 @@
 verilog-a/ch03_data_types/array_past_2_20_elements.va codes: old {}, new E0512,E1015 (E1015: the array has 1048577 elements, past 65536)
 verilog-a/ch04_expressions/function_array_slice_actuals.va tables row 3: old `held m`, new `limit_slots 0`
-verilog-a/ch04_expressions/replication_zero_effect.va codes: old {}, new E0512 (E0512: a concatenation of sized integers is not lowered by Sema yet)
 verilog-a/ch05_analog_behavior/named_block_local_by_hierarchical_name.va display 1 operand 2: old .{ .real = 1 }, new .{ .real = 1.2722682625292994 } (myscope.p2: the new side reads p2's row at the point, the old side its folded default; a values.zig ruling holds one want, the harness redraws p2 per point)
 verilog-a/ch09_system_tasks/strobe_flow_read_inside_array_pattern_argument.va tables row 2: old `contrib flow direct br1 p n`, new `node 2 flow(p,n) branch_flow`
 verilog-ams/annex_a_syntax/output_variable_port_written.va tables row 1: old `node 1 o net port`, new `node 1 t net port`
@@ -20,7 +19,6 @@ verilog-ams/ch07_mixed_signal/prim_connect_noutput_gate.va codes: old {}, new E0
 verilog-ams/ch07_mixed_signal/prim_connect_pass_switch.va codes: old {}, new E0512 (E0512: an access of a name with no node)
 verilog-ams/ch07_mixed_signal/prim_connect_pull.va codes: old {}, new E0512 (E0512: an access of a name with no node)
 verilog-ams/ch07_mixed_signal/prim_connect_unnamed.va codes: old {}, new E0512 (E0512: an access of a name with no node)
-verilog-ams/ch07_mixed_signal/probe_of_a_discrete_net_in_digital_rejected.va codes: old E0501, new {}
 verilog-ams/ch07_mixed_signal/same_value_analog_assignment_fires.va codes: old {}, new E0484 (E0484: a probe, or a variable the analog block assigns outside any event statement, in the event control of an always block)
 verilog-ams/ch07_mixed_signal/split_segments_keep_own_state.va codes: old {}, new E0501 (E0501: `I` is not an access function of `el`)
 verilog-ams/ch07_mixed_signal/supply_sensitive_bridge_via_connect_rule.va codes: old {}, new E0315 (E0315: a net or branch is not a value; read it through an access function)

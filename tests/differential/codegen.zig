@@ -1298,6 +1298,7 @@ const Decls = struct {
             }
             const name, const side = if (order == .lt) .{ old[i], "old-only" } else .{ new[j], "new-only" };
             if (order == .lt) i += 1 else j += 1;
+            if (order == .gt and setupEntry(name)) continue;
             try d.judge(arena, &why, rel, name, side);
         }
         assert(i == old.len);
@@ -1400,6 +1401,28 @@ test newCovers {
     try std.testing.expect(!newCovers("jac_pattern", .{ &old, &.{ 0b111, 0b01, 0b00 } }));
     try std.testing.expect(!newCovers("q_site_pattern", .{ &old, &old }));
     try std.testing.expect(!newCovers("deriv_reads", .{ &.{}, &.{} }));
+}
+
+/// Whether `name` is one of the new device's setup entry points (CP4,
+/// research/plan/codegen-perf.md): `Setup`, `setup`, `setup_simparams`.
+/// New-only, they are the safe direction for every fixture: an added entry
+/// point a host calls once per Model row, holding card-only values `eval`
+/// would otherwise recompute, and this step already holds `eval`'s rows,
+/// Jacobians and charges bit for bit with `setup` called. Old-only is not
+/// covered: the new device would lose the old's hoisting.
+fn setupEntry(name: []const u8) bool {
+    for ([_][]const u8{ "Setup", "setup", "setup_simparams" }) |e| if (std.mem.eql(u8, name, e)) return true;
+    return false;
+}
+
+test setupEntry {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var d: Decls = .{ .listed = .empty };
+    try std.testing.expectEqual(null, try d.differ(arena, "f.va", &.{"eval"}, &.{ "Setup", "eval", "setup", "setup_simparams" }));
+    try std.testing.expectEqualStrings("declaration Setup: old-only", (try d.differ(arena, "f.va", &.{ "Setup", "eval" }, &.{"eval"})).?);
+    try std.testing.expectEqualStrings("declaration setupInstance: new-only", (try d.differ(arena, "f.va", &.{"eval"}, &.{ "eval", "setupInstance" })).?);
 }
 
 /// The fixture paths a list file names (`<path> <reason>` lines, `#`

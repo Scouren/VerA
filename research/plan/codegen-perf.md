@@ -871,6 +871,7 @@ CP3b → CP4 → CP6 → CP7. Every card's gate is `tools/gate.sh` once at its e
 | Arrays for operator state (`timer_next: [80]f64`) before the switch | no | text only, on one stress fixture (210 KB), and it renames `Instance` fields hosts read |
 | Build the differential host's libraries at a lower optimization to make the gate cheaper | no | builds.md §4 stands: the oracle compares devices built the way users get them |
 | Treat `diff-codegen`'s 514 s on `generate_loop_4097_instances` as LLVM's cost of the device | no | the same shape at 1,024 leaves builds in 1.0 s under the OSDI host and 8.9 s under the differential host: the cost is in `say` and the harness's per-field code (§6 Q3) |
+| Split `device.run` by line count | no | PSP103 1/2/4/8 chunks: build 28.4/35.6/42.1/59.2 s, eval 3.5/3.96/7.6/15.1 µs (EKV 2.6: build 1.88 → 2.55 s, eval 618 → 2,203 ns at 8); checksums identical. About 1,300 live duals cross each cut, and no top-level cut exists through 35-65 % of the lines; the win is phase cuts (CP4's setup). Scripts: the session scratchpad's `cp11/split.py`, `cp11/livecut.py` (2026-12-05) |
 
 ---
 

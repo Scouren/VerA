@@ -1021,6 +1021,31 @@ test "§4.2.13 a sized concatenation prints at its operands' summed width, unsig
     try std.testing.expectEqual(@as(u32, 1), widths);
 }
 
+test "IEEE 1364 §17.1.1.3 an `output reg [3:0]` port prints at its 4 bits, unsigned (output_variable_port_written)" {
+    // Oracle: the old device's `%2d` for the fixture's `r` (diff-codegen).
+    var o = try lower(
+        \\module m(p, r); inout p; electrical p; output reg [3:0] r;
+        \\  initial r = 4'b1001;
+        \\  analog begin $strobe("%d", r); I(p) <+ V(p); end
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    const air = &o.analysis.?.air;
+    const ip = &o.zcu.intern_pool;
+    var widths: u32 = 0;
+    for (air.instructions.items(.tag), air.instructions.items(.data)) |t, d| {
+        if (t != .call) continue;
+        const x = air.extraData(Air.Call, d.ty_pl.payload);
+        if (x.data.callee != @backingInt(vams.SysFn.Tag.@"display$width")) continue;
+        const args: []const Air.Inst.Ref = @ptrCast(air.extra[x.end..][0..x.data.args_len]);
+        try std.testing.expectEqual(@as(i64, 4), ip.indexToKey(args[1].toInterned().?).int.storage.small);
+        try std.testing.expectEqual(@as(i64, 0), ip.indexToKey(args[2].toInterned().?).int.storage.small);
+        widths += 1;
+    }
+    try std.testing.expectEqual(@as(u32, 1), widths);
+}
+
 test "§4.2.1.1/§9.11 `$rtoi` truncates toward zero and `$itor` converts, folded in a constant" {
     var o = try lower(
         \\module m(p); inout p; electrical p;
@@ -1447,6 +1472,25 @@ test "§4.2.4 a localparam zero divisor of `%` or an integer `/` is E0601; a car
     );
     defer o.deinit();
     try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+}
+
+test "§3.4.1 W1050 is for a default that is otherwise accepted: a refused default is its error alone" {
+    // Oracle: the old driver (diff-lower on parameter_default_not_constant_
+    // rejected.va and variable_in_parameter_initializer.va): its W1050 is a
+    // backend warning, so a default refused E0363/E0314 prints that error
+    // alone. §3.4.1: such a default is no constant expression; there is no
+    // run-time field to warn about.
+    var o = try lower(
+        \\module m(p, n); inout p, n; electrical p, n;
+        \\  parameter real bad = $abstime;
+        \\  real scratch;
+        \\  parameter real slope = scratch;
+        \\  analog I(p, n) <+ V(p, n) * (bad + slope);
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expect(std.mem.findScalar(Diag.Code, o.codes, .E0363) != null);
+    try std.testing.expect(std.mem.findScalar(Diag.Code, o.codes, .W1050) == null);
 }
 
 test "§4.4 two ports an instance ties to one net are a zero-length branch, not one signal named twice" {
@@ -2079,6 +2123,19 @@ test "§7.2.2 a child's discrete input driven by a parent reg reads the parent's
         \\  analog V(anet) <+ (dnet === 1'b1) ? 5.0 : 0.0;
         \\endmodule
     , &.{"param d\n"}, &.{"u.dnet"});
+}
+
+test "§3.2 an output variable port is no node, read or not: time, integer" {
+    // Oracle: A.2.1.2 `output_declaration ::= output output_variable_type
+    // list_of_variable_port_identifiers` declares a variable, not a net (the
+    // old side's `x[t]`, output_variable_port_written, is a ruling).
+    try expectRows(
+        \\module m(p, t, o); inout p; electrical p;
+        \\  output time t; output integer o;
+        \\  initial begin t = 12; o = 3; end
+        \\  analog I(p) <+ V(p);
+        \\endmodule
+    , &.{"node p"}, &.{ "node t", "node o" });
 }
 
 test "§9.4.1 a flow read inside an assignment-pattern actual of a strobe reads the retained sum (strobe_flow_read_inside_array_pattern_argument)" {
@@ -2805,6 +2862,95 @@ test "C8: §9.20 an alias a parameter chooses is chosen at every read; a contrib
     , .E0812, "`n1` is aliased under a parameter condition; VerA answers only a potential probe of it, not a contribution, a flow or a ddx");
 }
 
+test "§3.2.2 a run-time subscript costs one instruction, whatever the array's length" {
+    // Oracle: the instruction count itself. Every element is one `alloc`;
+    // past those, a read and a write at run-time subscripts must not grow
+    // with the length (they were a `select` chain over every element and
+    // an `assign` per element: ESPice's ltra, 6 arrays of 8,192, lowered
+    // to 2.85 M instructions and took 523 s, research/plan/g0-measure.md).
+    var o = try lower(
+        \\module m(p, n); inout p, n; electrical p, n;
+        \\  real h[0:65535]; integer k;
+        \\  analog begin
+        \\    @(initial_step) for (k = 0; k < 65536; k = k + 1) h[k] = 0.0;
+        \\    k = V(p, n) > 0.0;
+        \\    h[k] = V(p, n);
+        \\    I(p, n) <+ h[k] + h[2];
+        \\  end
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    const air = o.analysis.?.air;
+    var allocs: usize = 0;
+    for (air.instructions.items(.tag)) |t| allocs += @intFromBool(t == .alloc);
+    try std.testing.expect(allocs >= 65536);
+    try std.testing.expect(air.instructions.len - allocs < 1000);
+}
+
+test "§3.2.2 an array past `Air.array_slots_max` is one buffer slot (array_past_2_20_elements)" {
+    // Oracle: the counts themselves. 2^20 + 1 elements were E1015, and a
+    // slot each ran 10 min at 7 GB; one buffer `alloc`, one `Device.arrays`
+    // row and one held row of every element, its accesses (constant
+    // subscripts too) an `eload`/`eassign` each.
+    var o = try lower(
+        \\module m(p); inout p; electrical p;
+        \\  real x[0:1048576]; integer i;
+        \\  analog begin
+        \\    @(initial_step) for (i = 0; i < 1048577; i = i + 1) x[i] = 0.5;
+        \\    x[0] = 1.5;
+        \\    i = V(p) > 0.0;
+        \\    x[i] = V(p);
+        \\    I(p) <+ x[i] + x[1048576];
+        \\  end
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    const a = o.analysis.?;
+    var allocs: usize = 0;
+    var elems: usize = 0;
+    for (a.air.instructions.items(.tag)) |t| {
+        allocs += @intFromBool(t == .alloc);
+        elems += @intFromBool(t == .eload or t == .eassign);
+    }
+    try std.testing.expect(allocs < 16);
+    try std.testing.expect(a.air.instructions.len < 1000);
+    try std.testing.expectEqual(@as(usize, 5), elems);
+    try std.testing.expectEqual(@as(usize, 1), a.device.arrays.items.len);
+    try std.testing.expectEqual(@as(u32, 1048577), a.device.arrays.items[0].count);
+    const k = std.mem.findScalar(Air.Inst.Index, a.device.held.items(.slot), a.device.arrays.items[0].slot).?;
+    try std.testing.expectEqual(@as(u32, 1048577), a.device.held.items(.count)[k]);
+}
+
+test "§3.2.2 a buffer array filled in a loop is one alloc and a few instructions (buffer_loop.va)" {
+    // Oracle: the counts. 2^17 elements, filled in a `for` and read back:
+    // one buffer `alloc` (plus `i`'s), the loop's one `eassign`, no
+    // instruction per element.
+    var o = try lower(
+        \\module m(p); inout p; electrical p;
+        \\  real x[0:131071]; integer i;
+        \\  analog begin
+        \\    for (i = 0; i < 131071; i = i + 1) x[i] = i * 0.5;
+        \\    x[131071] = x[131071] + 1.0;
+        \\    I(p) <+ x[131071] + x[65536] + x[i - 1] + V(p);
+        \\  end
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    const air = o.analysis.?.air;
+    var allocs: usize = 0;
+    for (air.instructions.items(.tag)) |t| allocs += @intFromBool(t == .alloc);
+    try std.testing.expect(allocs < 8);
+    try std.testing.expect(air.instructions.len < 300);
+}
+
+test "§3.2.2 a buffer array takes no initializer, and past 2^24 elements none is lowered: E1015" {
+    try expectCode("module m(p); inout p; electrical p; real x[0:1048576] = '{1048577{0.0}}; analog I(p) <+ x[1] * V(p); endmodule", .E1015);
+    try expectCode("module m(p); inout p; electrical p; real x[0:16777216]; analog I(p) <+ x[1] * V(p); endmodule", .E1015);
+}
+
 test "§7.3.6.1 an A2D event control may wait on a variable the analog block assigns only in an analog event (changed_analog_assignment_fires)" {
     // Oracle: the old driver accepts the fixture and VAMS §7.3.6.1 admits
     // "analog variables that are only assigned values in analog event
@@ -2914,4 +3060,44 @@ test "MX2: §9.2 an always block refused for `$bound_step` (E0821) is not also E
     var o = try lower("module m(p, n); inout p, n; electrical p, n; reg clk; always @(clk) $bound_step(1.0e-6); analog I(p, n) <+ V(p, n); endmodule");
     defer o.deinit();
     try std.testing.expectEqualSlices(Diag.Code, &.{.E0821}, o.codes);
+}
+
+test "TX3 a: a hierarchical path's refusal at its first name (external_genblk_reference_unsupported, oomr_in_parameter_declaration_rejected, hierarchical_reference_to_a_variable_rejected)" {
+    // Oracle: the old driver's reports, `48:19`, `29:22` and `36:20` on the
+    // fixtures: each on the path's first name, not its `.` or the access call.
+    try expectAt(
+        \\module top(p); inout p; electrical p; if (1) begin real tag; end analog I(p) <+ /*^*/genblk1.tag * V(p); endmodule
+    , .E0998);
+    try expectAt(
+        \\module top(p); inout p; electrical p; parameter real g = /*^*/other.gain; analog I(p) <+ g * V(p); endmodule
+    , .E0924);
+    try expectAt(
+        \\module top(p); inout p; electrical p; child c(p); analog I(p) <+ V(/*^*/c.r); endmodule
+        \\module child(a); inout a; electrical a; real r; analog I(a) <+ V(a); endmodule
+    , .E0901);
+}
+
+test "TX3 b: an array store refused at its target's `[` (nonconstant_array_dimension)" {
+    // Oracle: the old driver's report, `28:13` on the fixture: the select's
+    // `[`, as a read of it is.
+    try expectAt("module m(p, n); inout p, n; electrical p, n; integer size; real vals[0:size]; analog begin size = 2; vals/*^*/[0] = 1.0; I(p, n) <+ V(p, n); end endmodule", .E0309);
+}
+
+test "TX3 c: two instances' parallel potential sources labelled at the other; a loop across instances names the other instance (hierarchical_contribution_voltage_loop_rejected, hierarchical_switch_branch_rejected, hierarchical_contribution_closes_a_source_triangle_rejected)" {
+    // Oracle: the old driver's reports (`src/analog/source_check.zig`
+    // `checkHierParallel`, `checkSourceLoops`; `src/analog/contrib.zig`'s
+    // E0439): the label at the other instance's `<+` target, and the loop's
+    // other instance by its path.
+    try expectAt(
+        \\module top(g); inout g; electrical g; child drv(g); analog /*^*/V(drv.x) <+ 1.8; endmodule
+        \\module child(t); inout t; electrical t, x; analog /*L*/V(x) <+ 1.0; endmodule
+    , .E0477);
+    try expectAt(
+        \\module top(g); inout g; electrical g; child drv(g); analog /*^*/I(drv.br) <+ 1m; endmodule
+        \\module child(b); inout b; electrical b, x; branch (x, b) br; analog /*L*/V(br) <+ 1.0; endmodule
+    , .E0439);
+    try expectMessage(
+        \\module top(g); inout g; electrical g; child drv(g); analog V(drv.x, drv.y) <+ 1.2; endmodule
+        \\module child(t); inout t; electrical t, x, y; analog begin V(x) <+ 3.0; V(y) <+ 1.0; end endmodule
+    , .E0477, "`V(drv.x,drv.y)` closes a loop of potential sources with a contribution from `drv`");
 }

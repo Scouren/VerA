@@ -41,10 +41,10 @@ pub fn genCoreFields(dg: *DeclGen, w: *std.Io.Writer) Error!void {
 
 /// `core`'s `return` entries for those fields.
 pub fn genReturn(dg: *DeclGen, w: *std.Io.Writer) Error!void {
-    for (dg.device.contributions.items(.react), 0..) |slot, k| if (dg.live.assigned[@backingInt(slot)]) try dg.print(w, " .x{d} = s{d},", .{ k, @backingInt(slot) });
+    for (dg.device.contributions.items(.react), 0..) |slot, k| if (dg.live.assigned[@backingInt(slot)]) try dg.retSlot(w, " .x{d} = s{d},", .{ k, @backingInt(slot) }, slot);
     for (dg.device.shares.items(.resist), dg.device.shares.items(.react), 0..) |r, x, j| {
-        if (dg.live.assigned[@backingInt(r)]) try dg.print(w, " .pr{d} = s{d},", .{ j, @backingInt(r) });
-        if (dg.live.assigned[@backingInt(x)]) try dg.print(w, " .px{d} = s{d},", .{ j, @backingInt(x) });
+        if (dg.live.assigned[@backingInt(r)]) try dg.retSlot(w, " .pr{d} = s{d},", .{ j, @backingInt(r) }, r);
+        if (dg.live.assigned[@backingInt(x)]) try dg.retSlot(w, " .px{d} = s{d},", .{ j, @backingInt(x) }, x);
     }
 }
 

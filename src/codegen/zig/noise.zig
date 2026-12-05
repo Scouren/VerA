@@ -46,6 +46,7 @@ const Liveness = @import("Liveness.zig");
 const ops = @import("ops.zig");
 const status = @import("status.zig");
 const random = @import("random.zig");
+const setup = @import("setup.zig");
 const Real = Function.Real;
 const Device = Air.Device;
 const Ref = Air.Inst.Ref;
@@ -189,6 +190,7 @@ pub fn plan(dg: *DeclGen) Error!void {
             .ip = dg.ip,
             .roots = roots,
             .arrays = dg.device.arrays.items,
+            .leaf = try setup.leavesOf(dg, dg.noise_args_air.?),
         });
     }
     // Over `dg.live`'s unknowns, so its masks have `dg.live.mw` words.
@@ -197,6 +199,7 @@ pub fn plan(dg: *DeclGen) Error!void {
         .ip = dg.ip,
         .roots = roots,
         .arrays = dg.device.arrays.items,
+        .leaf = try setup.leavesOf(dg, dg.noise_air),
     });
     assert(dg.noise_table_idx.len == d.noise.len);
 }
@@ -658,6 +661,14 @@ fn reachOf(arena: Allocator, air: Air, gen: Air.Inst.Index) Allocator.Error![]bo
                         changed = true;
                     }
                 },
+                // An element write reaches every element it may write.
+                .eassign => {
+                    const x = air.extraData(Air.ElemAssign, data.pl_op.payload).data;
+                    if (refReach(reach, x.value)) for (reach[@backingInt(x.base)..][0..Air.arraySlots(x.count)]) |*r| if (!r.*) {
+                        r.* = true;
+                        changed = true;
+                    };
+                },
                 .br => {
                     if (data.br.operand != .none) {
                         const blk = @backingInt(data.br.block_inst);
@@ -692,6 +703,10 @@ fn refReach(reach: []const bool, ref: Ref) bool {
 fn reachInst(air: Air, tag: Air.Inst.Tag, data: Air.Inst.Data, reach: []const bool) bool {
     return switch (tag) {
         .load => refReach(reach, data.un_op),
+        .eload => blk: {
+            const x = air.extraData(Air.Elem, data.pl_op.payload).data;
+            break :blk std.mem.findScalar(bool, reach[@backingInt(x.base)..][0..Air.arraySlots(x.count)], true) != null;
+        },
         .fload => refReach(reach, data.bin_op.lhs),
         .fadd, .fsub, .fmul, .fdiv, .fmod, .pow, .hypot, .fmin, .fmax, .atan2 => refReach(reach, data.bin_op.lhs) or refReach(reach, data.bin_op.rhs),
         .fneg, .sqrt, .exp, .expm1, .ln, .ln1p, .log10, .floor, .ceil, .fabs, .sin, .cos, .tan, .asin, .acos, .atan, .sinh, .cosh, .tanh, .asinh, .acosh, .atanh, .opt_barrier, .dstop => refReach(reach, data.un_op),
@@ -720,6 +735,12 @@ fn assignedValue(air: Air, slot: Air.Inst.Index) ?Ref {
     const datas = air.instructions.items(.data);
     var rhs: ?Ref = null;
     for (tags, datas) |tag, data| {
+        // An element write may write this slot: no unique value.
+        if (tag == .eassign) {
+            const x = air.extraData(Air.ElemAssign, data.pl_op.payload).data;
+            if (@backingInt(slot) >= @backingInt(x.base) and @backingInt(slot) < @backingInt(x.base) + Air.arraySlots(x.count)) return null;
+            continue;
+        }
         if (tag != .assign) continue;
         const lhs = data.bin_op.lhs.toIndex() orelse continue;
         if (@backingInt(lhs) != @backingInt(slot)) continue;

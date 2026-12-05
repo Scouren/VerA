@@ -75,6 +75,16 @@ frames: std.ArrayList(Frame) = .empty,
 /// Per slot write since the outermost open construct, in `.trail`: the
 /// slot and the state it overwrote.
 trail: std.ArrayList(Undo) = .empty,
+/// Per `loop`, the slots its last reached visit's fixpoint head held apart
+/// from that visit's entry: the next visit starts from them (`warmHead`).
+warm: std.AutoHashMapUnmanaged(u32, []const Warm) = .empty,
+/// Per frame depth, the `.trail` `vals` map a frame at that depth takes
+/// and gives back emptied when popped, its capacity kept: the arena holds
+/// one map per depth, each as large as that depth's largest frame, not one
+/// per construct walked.
+free_vals: std.ArrayList(Vals) = .empty,
+/// Loop rounds walked, every loop's together.
+rounds: u32 = 0,
 leaves: Leaves,
 
 /// The empty interval: a block nothing leaves, a slot no path reaches.
@@ -107,14 +117,17 @@ const Frame = struct {
     reached: bool = false,
     slots: []Abstract = &.{},
     mark: u32 = 0,
-    vals: std.AutoArrayHashMapUnmanaged(u32, Delta) = .empty,
+    vals: Vals = .empty,
     result: Abstract = bottom,
 };
+const Vals = std.AutoArrayHashMapUnmanaged(u32, Delta);
 /// One slot a frame's paths wrote: its state at the frame's start, and the
 /// join of its states at every exit so far.
 const Delta = struct { entry: Abstract, val: Abstract };
 /// One slot write the trail can undo.
 const Undo = struct { slot: u32, prev: Abstract };
+/// One slot of a loop's warm head.
+const Warm = struct { slot: u32, val: Abstract };
 /// A congruence class key: a tag over its operands' classes.
 const Key = struct { tag: Inst.Tag, a: u32, b: u32 = 0, c: u32 = 0 };
 
@@ -173,6 +186,7 @@ pub fn body(w: *Walk, insts: []const Inst.Index, depth: u32) Allocator.Error!voi
                 const fr = w.frames.pop().?;
                 w.reached = fr.reached;
                 if (fr.reached) try w.settle(fr);
+                try w.drop(fr);
                 w.define(i, fr.result);
             },
             .loop => return w.loop(inst, data, depth),
@@ -187,6 +201,25 @@ pub fn body(w: *Walk, insts: []const Inst.Index, depth: u32) Allocator.Error!voi
             .assign => {
                 const v = w.abs(data.bin_op.rhs);
                 try w.write(@backingInt(data.bin_op.lhs.toIndex().?), v);
+                w.define(i, v);
+            },
+            // §3.2.2 each element the index may name takes the value (all
+            // of it when the index is that one element) and is a new
+            // version; the rest are not written.
+            .eassign => {
+                const x = w.air.extraData(Air.ElemAssign, data.pl_op.payload).data;
+                const k = w.abs(data.pl_op.operand).iv;
+                const v = w.abs(x.value);
+                const r = named(k, x.count);
+                // A buffer's one slot stands for every element: a weak write.
+                if (Air.arraySlots(x.count) != x.count) {
+                    if (r.lo < r.hi) try w.write(@backingInt(x.base), joinAbs(w.state[w.slot_of[@backingInt(x.base)]], v));
+                } else for (r.lo..r.hi) |e| {
+                    const slot = @backingInt(x.base) + @as(u32, @intCast(e));
+                    const at: f64 = @floatFromInt(e);
+                    if (!k.contains(at)) continue;
+                    try w.write(slot, if (k.lo == at and k.hi == at) v else joinAbs(w.state[w.slot_of[slot]], v));
+                }
                 w.define(i, v);
             },
             else => |tag| { // else: the value tags
@@ -250,8 +283,24 @@ fn joinTrail(w: *Walk, fr: *Frame) Allocator.Error!void {
 fn frame(w: *Walk, inst: Inst.Index) Allocator.Error!Frame {
     return switch (w.leaves.states) {
         .dense => .{ .inst = inst, .slots = try w.arena.alloc(Abstract, w.state.len) },
-        .trail => .{ .inst = inst, .mark = @intCast(w.trail.items.len) },
+        .trail => blk: {
+            const k = w.frames.items.len;
+            while (w.free_vals.items.len <= k) try w.free_vals.append(w.arena, .empty);
+            const v = w.free_vals.items[k];
+            w.free_vals.items[k] = .empty;
+            break :blk .{ .inst = inst, .mark = @intCast(w.trail.items.len), .vals = v };
+        },
     };
+}
+
+/// Gives a popped frame's `vals` back to its depth in `free_vals`, emptied.
+fn drop(w: *Walk, fr: Frame) Allocator.Error!void {
+    if (w.leaves.states != .trail) return;
+    const k = w.frames.items.len;
+    assert(w.free_vals.items[k].capacity() == 0);
+    var v = fr.vals;
+    v.clearRetainingCapacity();
+    w.free_vals.items[k] = v;
 }
 
 /// Sets the state to the join `fr` holds: in `.trail`, back to `mark` and
@@ -341,12 +390,17 @@ fn roundsMax(w: *const Walk) u32 {
 /// The head as every slot's state, copied in whole each round.
 fn loopDense(w: *Walk, inst: Inst.Index, insts: []const Inst.Index, depth: u32) Allocator.Error!void {
     const entry = w.reached;
+    const at_entry = try w.arena.dupe(Abstract, w.state);
     const head = try w.arena.dupe(Abstract, w.state);
+    if (entry) for (w.warmHead(inst)) |h| {
+        head[h.slot] = joinAbs(h.val, head[h.slot]);
+    };
     try w.frames.append(w.arena, try w.frame(inst));
     const k = w.frames.items.len - 1;
     var rounds: u32 = 0;
     while (true) : (rounds += 1) {
         assert(rounds <= w.roundsMax());
+        w.rounds += 1;
         @memcpy(w.state, head);
         w.reached = entry;
         w.frames.items[k].reached = false;
@@ -358,6 +412,10 @@ fn loopDense(w: *Walk, inst: Inst.Index, insts: []const Inst.Index, depth: u32) 
         if (!changed) break;
     }
     _ = w.frames.pop();
+    if (!entry) return;
+    var keep: std.ArrayList(Warm) = .empty;
+    for (head, at_entry, 0..) |h, e, s| if (!sameAbs(h, e)) try keep.append(w.arena, .{ .slot = @intCast(s), .val = h });
+    try w.warm.put(w.arena, @backingInt(inst), keep.items);
 }
 
 /// The head as the slots some `repeat` wrote, over the entry state: each
@@ -367,11 +425,15 @@ fn loopTrail(w: *Walk, inst: Inst.Index, insts: []const Inst.Index, depth: u32) 
     const entry = w.reached;
     const start: u32 = @intCast(w.trail.items.len);
     var head: std.AutoArrayHashMapUnmanaged(u32, Abstract) = .empty;
+    if (entry) for (w.warmHead(inst)) |h| {
+        try head.put(w.arena, h.slot, joinAbs(h.val, w.state[h.slot]));
+    };
     try w.frames.append(w.arena, try w.frame(inst));
     const k = w.frames.items.len - 1;
     var rounds: u32 = 0;
     while (true) : (rounds += 1) {
         assert(rounds <= w.roundsMax());
+        w.rounds += 1;
         w.rollback(start);
         for (head.keys(), head.values()) |s, v| try w.setSlot(s, v);
         w.reached = entry;
@@ -391,7 +453,31 @@ fn loopTrail(w: *Walk, inst: Inst.Index, insts: []const Inst.Index, depth: u32) 
         assert(head.count() <= w.state.len);
         if (!changed) break;
     }
-    _ = w.frames.pop();
+    try w.drop(w.frames.pop().?);
+    if (!entry) return;
+    // The state is the last round's; the entry is under its trail.
+    w.rollback(start);
+    var keep: std.ArrayList(Warm) = .empty;
+    for (head.keys(), head.values()) |s, h| if (!sameAbs(h, w.state[s])) try keep.append(w.arena, .{ .slot = s, .val = h });
+    try w.warm.put(w.arena, @backingInt(inst), keep.items);
+}
+
+/// The head loop `inst`'s last reached visit ended at, where it differed
+/// from that visit's entry (none on a first visit). Within one walk a
+/// loop is revisited only by the rounds of loops around it, whose heads
+/// only grow, so a visit's fixpoint is at most the next one's: starting
+/// the next from it (joined with its own entry) skips the rounds that
+/// climbed there, and any head the rounds leave unchanged is a fixpoint
+/// whatever it started from. Without it a loop nested `d` deep walks its
+/// body rounds^d times (`tools/bench`: about 5^d).
+fn warmHead(w: *const Walk, inst: Inst.Index) []const Warm {
+    return w.warm.get(@backingInt(inst)) orelse &.{};
+}
+
+/// Bit equality of two states, so both `States` keep the same warm slots.
+fn sameAbs(a: Abstract, b: Abstract) bool {
+    return a.nan == b.nan and @as(u64, @bitCast(a.iv.lo)) == @as(u64, @bitCast(b.iv.lo)) and @as(u64, @bitCast(a.iv.hi)) == @as(u64, @bitCast(b.iv.hi)) and
+        a.iv.lo_open == b.iv.lo_open and a.iv.hi_open == b.iv.hi_open and a.iv.nonzero == b.iv.nonzero;
 }
 
 /// Joins `back` into head slot `h`, widening from round `widen_after` on;
@@ -418,6 +504,24 @@ fn transfer(w: *Walk, i: u32, tag: Inst.Tag, data: Inst.Data) Abstract {
             const s = w.slot_of[@backingInt(data.un_op.toIndex().?)];
             w.load_ver[i] = w.ver[s];
             break :blk w.state[s];
+        },
+        // §3.2.2 the element the index names when it is one, else the
+        // join of every element it may name and the zero an index outside
+        // reads (the `select` chain an `eload` replaces, read the same way).
+        .eload => blk: {
+            const x = w.air.extraData(Air.Elem, data.pl_op.payload).data;
+            const k = w.abs(data.pl_op.operand).iv;
+            const r = named(k, x.count);
+            var acc = w.abs(x.zero);
+            // A buffer's one slot holds the join of every element.
+            if (Air.arraySlots(x.count) != x.count) break :blk if (r.lo < r.hi) joinAbs(acc, w.state[w.slot_of[@backingInt(x.base)]]) else acc;
+            for (r.lo..r.hi) |e| {
+                const at: f64 = @floatFromInt(e);
+                const st = w.state[w.slot_of[@backingInt(x.base) + @as(u32, @intCast(e))]];
+                if (k.lo == at and k.hi == at) break :blk st;
+                if (k.contains(at)) acc = joinAbs(acc, st);
+            }
+            break :blk acc;
         },
         // §4.2.12: the arm the condition picks, or both.
         .select => blk: {
@@ -528,6 +632,17 @@ fn abs(w: *const Walk, ref: Inst.Ref) Abstract {
     };
 }
 
+/// The elements `[lo, hi)` of an array of `count` an index in `k` may
+/// name: its interval clamped to the array (empty when it misses it), so
+/// an access walks those alone, not every element.
+fn named(k: Interval, count: u32) struct { lo: usize, hi: usize } {
+    const top: f64 = @floatFromInt(count);
+    const lo = @max(@ceil(k.lo), 0);
+    const hi = @min(@floor(k.hi) + 1, top);
+    if (!(lo < hi)) return .{ .lo = 0, .hi = 0 }; // (a NaN bound is no bound: `@max`/`@min` drop it)
+    return .{ .lo = @intFromFloat(lo), .hi = @intFromFloat(hi) };
+}
+
 fn define(w: *Walk, i: u32, a: Abstract) void {
     w.f.iv[i] = a.iv;
     w.f.nan[i] = a.nan;
@@ -549,6 +664,14 @@ fn classify(w: *Walk, i: u32, tag: Inst.Tag, data: Inst.Data) void {
         .call, .opt_barrier, .anew, .store, .path_prev, .path_acc => return,
         .arg, .probe => .{ .tag = tag, .a = data.ty_index.index, .b = @backingInt(data.ty_index.ty) },
         .load => .{ .tag = tag, .a = w.slot_of[@backingInt(data.un_op.toIndex().?)], .b = w.load_ver[i] },
+        // Two reads of one array at one index, no element written between
+        // (versions only grow, so the newest element's version says so).
+        .eload => blk: {
+            const x = w.air.extraData(Air.Elem, data.pl_op.payload).data;
+            var newest: u32 = 0;
+            for (0..Air.arraySlots(x.count)) |e| newest = @max(newest, w.ver[w.slot_of[@backingInt(x.base) + @as(u32, @intCast(e))]]);
+            break :blk .{ .tag = tag, .a = w.canon(data.pl_op.operand), .b = @backingInt(x.base), .c = newest };
+        },
         .select => blk: {
             const bin = w.air.extraData(Air.Bin, data.pl_op.payload).data;
             break :blk .{ .tag = tag, .a = w.canon(data.pl_op.operand), .b = w.canon(bin.lhs), .c = w.canon(bin.rhs) };

@@ -49,6 +49,9 @@ const Caps = struct {
     next: []u32,
     /// Per §5.10 held slot, its initializer's length.
     held_init: []?u64,
+    /// Per element slot of a declared array, the array's first slot, whose
+    /// list also holds the array's `eassign`s (`none` for a scalar).
+    group_base: []u32,
 
     const State = enum(u8) { new, open, done };
     /// The deepest chain of string operands followed; past it a piece counts the row.
@@ -76,6 +79,27 @@ const Caps = struct {
         return v;
     }
 
+    /// The longest value the list from `at` joins: each `assign`'s,
+    /// `eassign`'s and `br`'s (only the `eassign`s with `elems_only`).
+    fn list(c: *Caps, from: u32, elems_only: bool, depth: u32) u64 {
+        const air = c.air;
+        var m: u64 = 0;
+        var at = from;
+        // Each pass follows one link of the list `finish` chained.
+        for (0..air.instructions.len) |_| {
+            if (at == none) break;
+            const d = air.instructions.items(.data)[at];
+            const v: Ref = switch (air.instructions.items(.tag)[at]) {
+                .assign => if (elems_only) .none else d.bin_op.rhs,
+                .eassign => air.extraData(Air.ElemAssign, d.pl_op.payload).data.value,
+                else => if (elems_only) .none else d.br.operand, // else: a `br`
+            };
+            if (v != .none) m = @max(m, c.cap(v, depth));
+            at = c.next[at];
+        }
+        return m;
+    }
+
     fn compute(c: *Caps, i: Air.Inst.Index, depth: u32) u64 {
         const air = c.air;
         const k = @backingInt(i);
@@ -83,18 +107,19 @@ const Caps = struct {
         switch (air.instructions.items(.tag)[k]) {
             .alloc, .block => {
                 var m: u64 = if (c.held_init[k]) |len| @max(len, Device.str_row) else 0;
-                var at = c.head[k];
-                // Each pass follows one link of the list `finish` chained.
-                for (0..air.instructions.len) |_| {
-                    if (at == none) break;
-                    const d = air.instructions.items(.data)[at];
-                    const v = if (air.instructions.items(.tag)[at] == .assign) d.bin_op.rhs else d.br.operand;
-                    if (v != .none) m = @max(m, c.cap(v, depth));
-                    at = c.next[at];
-                }
+                m = @max(m, c.list(c.head[k], false, depth));
+                // An element also takes every write to its array.
+                const b = if (k < c.group_base.len) c.group_base[k] else none;
+                if (b != none and b != k) m = @max(m, c.list(c.head[b], true, depth));
                 return m;
             },
             .load => return c.cap(data.un_op, depth),
+            .eload => {
+                const x = air.extraData(Air.Elem, data.pl_op.payload).data;
+                var m: u64 = 0;
+                for (0..Air.arraySlots(x.count)) |e| m = @max(m, c.cap(.fromIndex(@fromBackingInt(@backingInt(x.base) + @as(u32, @intCast(e)))), depth));
+                return m;
+            },
             .opt_barrier, .dstop => return c.cap(data.un_op, depth),
             .select => {
                 const bin = air.extraData(Air.Bin, data.pl_op.payload).data;
@@ -470,6 +495,11 @@ pub fn finish(s: *Sema, air: *const Air) Allocator.Error!void {
         .head = try s.arena.alloc(u32, n),
         .next = try s.arena.alloc(u32, n),
         .held_init = try s.arena.alloc(?u64, n),
+        .group_base = try s.arena.alloc(u32, n),
+    };
+    @memset(c.group_base, none);
+    for (s.device.arrays.items) |a| for (0..Air.arraySlots(a.count)) |e| {
+        c.group_base[@backingInt(a.slot) + e] = @backingInt(a.slot);
     };
     @memset(c.caps, 0);
     @memset(c.state, .new);
@@ -480,6 +510,7 @@ pub fn finish(s: *Sema, air: *const Air) Allocator.Error!void {
     for (tags, datas, 0..) |tag, data, i| {
         const owner: u32 = switch (tag) {
             .assign => @backingInt(data.bin_op.lhs.toIndex() orelse continue),
+            .eassign => @backingInt(air.extraData(Air.ElemAssign, data.pl_op.payload).data.base),
             .br => @backingInt(data.br.block_inst),
             else => continue, // else: no value joins a slot or a block
         };
@@ -487,7 +518,7 @@ pub fn finish(s: *Sema, air: *const Air) Allocator.Error!void {
         c.head[owner] = @intCast(i);
     }
     for (s.device.held.items(.slot), s.device.held.items(.count), s.device.held.items(.init)) |slot, count, init| {
-        for (0..count) |k| {
+        for (0..Air.arraySlots(count)) |k| {
             const at = @backingInt(slot) + k;
             var len: u64 = 0;
             if (init != .none and init != InternPool.Index.undef) switch (ip.indexToKey(init)) {

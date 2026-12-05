@@ -87,6 +87,7 @@ pub fn declare(s: *Sema, unit: *Unit) Allocator.Error!void {
         }
         const row = try addRow(s, unit, vir.string(p.name), p, ty, elems[at], i.toRef());
         try unit.binds.put(s.arena, decl.canonical(vir, i), .{ .param = row });
+        const reported = s.zcu.failed.len;
         try checkRange(s, unit, i, p, elems[at]);
         try checkType(s, unit, i, p);
         try @import("bits.zig").checkWidths(s, unit, p.value);
@@ -104,11 +105,16 @@ pub fn declare(s: *Sema, unit: *Unit) Allocator.Error!void {
         };
         if (last_field) |e| {
             var pb: Sema.Block = .{ .parent = null, .unit = unit };
-            try s.fail(.E0924, unit.file, e.toRef(), "`{s}` in the default of `{s}`", .{ try @import("hier.zig").pathText(s, unit, e.toRef()), vir.string(p.name) });
+            try s.failRule(.{ .part = .first }, .E0924, unit.file, e.toRef(), "`{s}` in the default of `{s}`", .{ try @import("hier.zig").pathText(s, unit, e.toRef()), vir.string(p.name) });
             _ = try @import("hier.zig").resolve(s, &pb, e.toRef(), e.toRef());
         }
         if (check.forwardRead(vir, p.value, decl.canonical(vir, i))) |later| try s.fail(.E0314, unit.file, later.at, "`{s}`", .{later.name});
-        if (unit.prefix.len == 0) try derived.append(s.arena, .{ row, p.value });
+        // A default refused above (E0363, E0924, ...) is derived nowhere,
+        // so `derive.expression` never adds a W1050 to its error.
+        const refused = for (s.zcu.failed.items(.code)[reported..]) |c| {
+            if (vams.Diag.severityOf(c) == .err) break true;
+        } else false;
+        if (unit.prefix.len == 0 and !refused) try derived.append(s.arena, .{ row, p.value });
     };
     // The old `cloneParams`: below the root, after the module's parameters,
     // a local row per `aliasparam` of a §9.18 system parameter holding the

@@ -130,6 +130,16 @@ const Walk = struct {
             .probe => if (data.ty_index.ty == InternPool.Index.real_type) null else .types,
             .alloc => if (w.isType(data.ty)) null else .types,
             .load => w.slot(data.un_op),
+            .eload => blk: {
+                const x = w.air.extraData(Air.Elem, data.pl_op.payload).data;
+                if (w.typed(data.pl_op.operand, .integer_type) orelse w.group(x.base, x.count)) |r| break :blk r;
+                break :blk w.typed(x.zero, w.air.typeOfIndex(w.ip, x.base));
+            },
+            .eassign => blk: {
+                const x = w.air.extraData(Air.ElemAssign, data.pl_op.payload).data;
+                if (w.typed(data.pl_op.operand, .integer_type) orelse w.group(x.base, x.count)) |r| break :blk r;
+                break :blk w.typed(x.value, w.air.typeOfIndex(w.ip, x.base));
+            },
             .assign => w.slot(data.bin_op.lhs) orelse w.typed(data.bin_op.rhs, w.air.typeOfIndex(w.ip, data.bin_op.lhs.toIndex().?)),
             .block => if (data.ty_pl.ty == .none or w.isType(data.ty_pl.ty)) null else .types,
             .loop => if (data.ty_pl.ty == .none) null else .types,
@@ -173,6 +183,20 @@ const Walk = struct {
         const i = r.toIndex() orelse return .slot;
         if (@backingInt(i) >= w.air.instructions.len or !w.in_scope.isSet(@backingInt(i))) return .slot;
         return if (w.air.instructions.items(.tag)[@backingInt(i)] == .alloc) null else .slot;
+    }
+
+    /// `.slot` unless an array of `count` (two or more) elements, its
+    /// `Air.arraySlots` slots of one type from `base`, are each an `alloc`
+    /// the current point may name.
+    fn group(w: *const Walk, base: Inst.Index, count: u32) ?Rule {
+        const n = Air.arraySlots(count);
+        if (count < 2 or @backingInt(base) + n > w.air.instructions.len) return .slot;
+        const ty = w.air.typeOfIndex(w.ip, base);
+        for (@backingInt(base)..@backingInt(base) + n) |i| {
+            if (w.slot(.fromIndex(@fromBackingInt(@intCast(i))))) |r| return r;
+            if (w.air.instructions.items(.data)[i].ty != ty) return .types;
+        }
+        return null;
     }
 
     fn encloses(w: *const Walk, target: Inst.Index, tag: Inst.Tag) bool {

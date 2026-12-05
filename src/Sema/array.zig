@@ -2,9 +2,10 @@
 //! `assign.zig`): an array variable is one slot per element, row-major in
 //! declaration order (each dimension's msb first). An element at constant
 //! subscripts is its slot (E0309, E0310); at a run-time subscript a read is
-//! a chain of `select`s over the slots and a write assigns each slot its
-//! old value or the new one, so an index outside the array reads zero and
-//! writes nothing, as the old memory array does.
+//! one `eload` and a write one `eassign` over the slots, so an index outside
+//! the array reads zero and writes nothing, as the old memory array does,
+//! and an access costs one instruction whatever the length (a `select`
+//! chain over every slot made ESPice's ltra 2.85 M instructions).
 //! Cites: VAMS-2023 §3.2.2, §4.2.12.
 //!
 //! Contents:
@@ -27,10 +28,11 @@ const Block = Sema.Block;
 const Value = Sema.Value;
 const Ref = Air.Inst.Ref;
 
-/// An element of an array: its slots and the flat index (constant, or a
-/// run-time integer over the slots).
+/// An element of an array: its slots, its length (`Air.arraySlots` of it
+/// is `slots.len`) and the flat index (constant, or a run-time integer).
 pub const Element = struct {
     slots: []const Air.Inst.Index,
+    len: u32,
     ty: Sema.Ty,
     at: union(enum) { constant: u32, runtime: Ref },
 };
@@ -148,23 +150,33 @@ pub fn element(s: *Sema, b: *Block, r: Inst.Ref, src: Inst.Ref) Allocator.Error!
         runtime = try s.addInst(b, .{ .tag = .select, .data = .{ .pl_op = .{ .operand = ok, .payload = at_bin } } });
     }
     assert(in_bounds == null or runtime != null);
-    return .{ .slots = arr.slots, .ty = arr.ty, .at = if (runtime) |rt| .{ .runtime = rt } else .{ .constant = flat } };
+    return .{ .slots = arr.slots, .len = arr.len, .ty = arr.ty, .at = if (runtime) |rt| .{ .runtime = rt } else .{ .constant = flat } };
 }
 /// The element's value; a run-time index outside the array reads zero
 /// (§3.2.2, as the old `fload` does), a string array's the empty string.
 pub fn load(s: *Sema, b: *Block, e: Element) Allocator.Error!Value {
-    switch (e.at) {
+    assert(e.slots.len == Air.arraySlots(e.len));
+    // A buffer's element at a constant index is its `eload` too.
+    const index: @FieldType(Element, "at") = if (e.slots.len != e.len and e.at == .constant) .{ .runtime = .fromIntern(try decl.intern(s, .{ .int = e.at.constant })) } else e.at;
+    switch (index) {
         .constant => |k| {
             // A parameter's element is its row (`Sema.param_slots`).
             if (s.param_slots.get(e.slots[k])) |arg| return .{ .ref = arg, .ty = e.ty };
             return .{ .ref = try s.addInst(b, .{ .tag = .load, .data = .{ .un_op = .fromIndex(e.slots[k]) } }), .ty = e.ty };
         },
         .runtime => |k| {
-            var acc: Ref = .fromIntern(switch (e.ty) {
+            const zero: Ref = .fromIntern(switch (e.ty) {
                 .real => .zero_real,
                 .integer => .zero,
                 .string => try decl.intern(s, .{ .str = "" }),
             });
+            if (e.len > 1) {
+                assert(consecutive(e.slots));
+                const at = try s.air.addExtra(s.gpa, Air.Elem{ .base = e.slots[0], .count = e.len, .zero = zero });
+                return .{ .ref = try s.addInst(b, .{ .tag = .eload, .data = .{ .pl_op = .{ .operand = k, .payload = at } } }), .ty = e.ty };
+            }
+            // One element: its slot, or zero (no array row for one slot).
+            var acc = zero;
             var i = e.slots.len;
             while (i > 0) {
                 i -= 1;
@@ -180,9 +192,15 @@ pub fn load(s: *Sema, b: *Block, e: Element) Allocator.Error!Value {
 /// Assigns `v` (of the element's type) to the element; a run-time index
 /// outside the array writes nothing.
 pub fn store(s: *Sema, b: *Block, e: Element, v: Ref) Allocator.Error!void {
-    switch (e.at) {
+    assert(e.slots.len == Air.arraySlots(e.len));
+    const index: @FieldType(Element, "at") = if (e.slots.len != e.len and e.at == .constant) .{ .runtime = .fromIntern(try decl.intern(s, .{ .int = e.at.constant })) } else e.at;
+    switch (index) {
         .constant => |k| _ = try s.addInst(b, .{ .tag = .assign, .data = .{ .bin_op = .{ .lhs = .fromIndex(e.slots[k]), .rhs = v } } }),
-        .runtime => |k| for (e.slots, 0..) |slot, i| {
+        .runtime => |k| if (e.len > 1) {
+            assert(consecutive(e.slots));
+            const at = try s.air.addExtra(s.gpa, Air.ElemAssign{ .base = e.slots[0], .count = e.len, .value = v });
+            _ = try s.addInst(b, .{ .tag = .eassign, .data = .{ .pl_op = .{ .operand = k, .payload = at } } });
+        } else for (e.slots, 0..) |slot, i| {
             const hit = try expr.binOp(s, b, .ieq, k, .fromIntern(try decl.intern(s, .{ .int = @intCast(i) })));
             const old = try s.addInst(b, .{ .tag = .load, .data = .{ .un_op = .fromIndex(slot) } });
             const at = try s.air.addExtra(s.gpa, Air.Bin{ .lhs = v, .rhs = old });
@@ -190,6 +208,12 @@ pub fn store(s: *Sema, b: *Block, e: Element, v: Ref) Allocator.Error!void {
             _ = try s.addInst(b, .{ .tag = .assign, .data = .{ .bin_op = .{ .lhs = .fromIndex(slot), .rhs = nv } } });
         },
     }
+}
+
+/// Whether `slots` are back-to-back `alloc`s (`decl.zig` mints an array's
+/// so): the `Air.Elem` an `eload`/`eassign` names.
+fn consecutive(slots: []const Air.Inst.Index) bool {
+    return @backingInt(slots[slots.len - 1]) - @backingInt(slots[0]) == slots.len - 1;
 }
 
 /// How many unpacked dimensions declaration `d` (a variable or parameter)

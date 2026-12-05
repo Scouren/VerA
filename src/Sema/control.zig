@@ -104,6 +104,11 @@ pub fn knownString(s: *const Sema, b: *const Block, alloc: Air.Inst.Index) ?Air.
     // ponytail: a scan per read of a known string; a write index per slot if a design reads thousands.
     for (tags[c.at..], datas[c.at..]) |t, d| switch (t) {
         .assign => if (d.bin_op.lhs == Air.Inst.Ref.fromIndex(alloc)) return null,
+        // `Air.ElemAssign`: base, count; it may write any element.
+        .eassign => {
+            const x = s.air.extra.items[d.pl_op.payload..][0..2];
+            if (@backingInt(alloc) >= x[0] and @backingInt(alloc) < x[0] + Air.arraySlots(x[1])) return null;
+        },
         .call => {
             // `Call` is the callee then the argument count, then the arguments.
             const n = s.air.extra.items[d.ty_pl.payload + 1];
@@ -198,7 +203,7 @@ fn assignAt(s: *Sema, b: *Block, lhs_ref: Inst.Ref, v: Sema.Value, src: Inst.Ref
     }
     if (vir.instructions.items(.tag)[@backingInt(lhs)] == .elem) {
         const array = @import("array.zig");
-        const e = (try array.element(s, b, lhs_ref, src)) orelse return;
+        const e = (try array.element(s, b, lhs_ref, lhs_ref)) orelse return;
         var r = try expr.coerce(s, b, v, e.ty);
         if (b.nodiff and e.ty == .real) r = try expr.unOp(s, b, .dstop, r);
         return array.store(s, b, e, r);
@@ -423,7 +428,7 @@ fn assignsIn(s: *const Sema, insts: []const Air.Inst.Index, depth: u32) bool {
     for (insts) |i| {
         const data = s.air.instructions.items(.data)[@backingInt(i)];
         switch (s.air.instructions.items(.tag)[@backingInt(i)]) {
-            .assign => return true,
+            .assign, .eassign => return true,
             .block, .loop => {
                 const len = extra[data.ty_pl.payload];
                 if (assignsIn(s, @ptrCast(extra[data.ty_pl.payload + 1 ..][0..len]), depth + 1)) return true;
@@ -858,10 +863,11 @@ fn local(s: *Sema, b: *Block, i: Inst.Index) Allocator.Error!void {
         try decl.declareArray(s, b.unit, first, v.dims, ty);
         const bind = b.unit.binds.get(first) orelse return;
         if (bind != .array) return;
+        if (v.init.len != 0 and !try variable.bufferInit(s, b.unit, first, bind.array)) return;
         // §5.3.2 a held array of a named block keeps its initializer once
         // on `Instance`, as a held scalar local does.
         if (b.path.len != 0 and b.unit.held.contains(first)) {
-            try variable.addHeld(s, try std.fmt.allocPrint(s.arena, "{s}{s}{s}", .{ b.unit.prefix, b.path, vir.string(v.name) }), bind, try variable.arrayPatternInit(s, b.unit, v.init, bind.array.slots.len), b.unit.held.get(first));
+            try variable.addHeld(s, try std.fmt.allocPrint(s.arena, "{s}{s}{s}", .{ b.unit.prefix, b.path, vir.string(v.name) }), bind, try variable.arrayPatternInit(s, b.unit, v.init, bind.array.len), b.unit.held.get(first));
             if (b.unit.d2a_writes.contains(first)) variable.keepHeld(s);
             return;
         }

@@ -217,6 +217,14 @@ const L = struct {
                 },
                 // §5.7: a read after this arm's write would see the merged value.
                 .load => if (find(w.items, d.un_op) != null) return false,
+                // The same for any element an element read may name.
+                .eload => {
+                    const x = extraData(l, Air.Elem, d.pl_op.payload).data;
+                    for (w.items) |wr| {
+                        const sl = @backingInt(wr.slot.toIndex().?);
+                        if (sl >= @backingInt(x.base) and sl < @backingInt(x.base) + Air.arraySlots(x.count)) return false;
+                    }
+                },
                 .block => {
                     const x = extraData(l, Air.Block, d.ty_pl.payload);
                     const inner = try l.copy(scratch, x.end, x.data.body_len);
@@ -225,7 +233,8 @@ const L = struct {
                     if (!try l.movable(scratch, inner[0 .. inner.len - 1], w, r, true, depth + 1)) return false;
                 },
                 // Side effects, state, nested control (§4.2.3).
-                .alloc, .loop, .cond_br, .br, .repeat, .ret, .call, .opt_barrier, .anew, .store, .path_prev, .path_acc => return false,
+                // An element write may write any element: no one `select` merges it.
+                .alloc, .loop, .cond_br, .br, .repeat, .ret, .call, .opt_barrier, .anew, .store, .eassign, .path_prev, .path_acc => return false,
                 // No value at some operands: the arm's guard is what avoids them.
                 .fmod, .idiv, .imod, .ipow, .shl, .shr => return false,
                 else => if (Air.tag_info.getPtrConst(t).domain != .all) { // else: the pure value tags
@@ -262,7 +271,7 @@ const L = struct {
         const d = l.data(i);
         return switch (t) {
             .arg => true,
-            .probe, .load, .call, .block, .anew, .store, .fload, .iload, .path_prev, .path_acc => false,
+            .probe, .load, .eload, .call, .block, .anew, .store, .fload, .iload, .path_prev, .path_acc => false,
             .select => blk: {
                 const bin = extraData(l, Air.Bin, d.pl_op.payload).data;
                 break :blk l.cardOnly(d.pl_op.operand, budget) and l.cardOnly(bin.lhs, budget) and l.cardOnly(bin.rhs, budget);

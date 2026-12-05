@@ -33,11 +33,12 @@
 //! - `pub const Device`: the device tables beside a body
 //! - `pub const Inst = struct` (`Index`, `Ref` (`fromIndex`, `fromIntern`, `toIndex`, `toInterned`), `Tag`, `Data`)
 //! - `pub const ExtraIndex = enum(u32)`
-//! - `pub const Block`, `pub const CondBr`, `pub const Bin`, `pub const Call`: the `extra` payloads
+//! - `pub const Block`, `pub const CondBr`, `pub const Bin`, `pub const Call`, `pub const Elem`, `pub const ElemAssign`: the `extra` payloads
 //! - `pub const CallFacts = struct` (`Range`): what the passes know of a callee
 //! - `pub const Class`, `pub const Scalar`, `pub const Domain` (`pub fn admits(d: Domain, x: f64, y: f64, y_int: bool) bool`), `pub const Relation`, `pub const Info`
 //! - `pub const tag_info: std.EnumArray(Inst.Tag, Info)`
 //! - `pub const nesting_max: u32`
+//! - `pub const array_slots_max: u32`, `pub fn arraySlots(count: u32) u32`
 //! - `pub const Builder = struct` (`init`, `deinit`, `addInst`, `addUnOp`, `addBinOp`,
 //!   `addCondBr`, `setBody`, `addExtra`, `addPayloadBody`, `finish`)
 //! - `pub fn deinit(air: *Air, gpa: Allocator) void`
@@ -231,6 +232,16 @@ pub const Inst = struct {
         load,
         /// §5.7 writes `rhs` to slot `lhs` (`bin_op`); no result.
         assign,
+        /// §3.2.2 element `operand` (an integer) of a declared array, the
+        /// `count` consecutive slots from `base` (`pl_op`, payload an
+        /// `Elem`): the value of slot `base + operand`, `zero` for an index
+        /// outside them. One instruction whatever
+        /// `count` is (a `select` chain over every slot grew with it).
+        eload,
+        /// §3.2.2 writes `value` to element `operand` of the array `base`,
+        /// `count` (`pl_op`, payload an `ElemAssign`); an index outside it
+        /// writes nothing. No result.
+        eassign,
         /// A body with a result (`ty_pl`: `ty` or `.none`, payload a `Block`).
         block,
         /// Leaves `block_inst` with `operand` (`br`). noreturn.
@@ -281,6 +292,30 @@ pub const Bin = struct { lhs: Inst.Ref, rhs: Inst.Ref };
 /// `args_len` operand `Ref`s follow. `callee` is the old `src/ir/callee.zig`
 /// `Callee`'s integer until `SysFn` exists.
 pub const Call = struct { callee: u32, args_len: u32 };
+/// A declared array's `count` elements from slot `base` (`arraySlots`
+/// says how many `alloc`s hold them), and the constant an index outside
+/// them reads (their type's zero).
+pub const Elem = struct { base: Inst.Index, count: u32, zero: Inst.Ref };
+/// `Elem` and the value an `eassign` writes.
+pub const ElemAssign = struct { base: Inst.Index, count: u32, value: Inst.Ref };
+
+/// §3.2.2 the most elements an array holds as one `alloc` each.
+pub const array_slots_max: u32 = 1 << 16;
+
+/// The consecutive `alloc`s an array of `count` elements occupies from its
+/// base: one per element up to `array_slots_max`, else one buffer, the
+/// base alone, that only `eload` and `eassign` address (each element is
+/// then the base's slot to a pass that keeps a value per slot: a write is
+/// a partial one, a read the join of every element).
+pub fn arraySlots(count: u32) u32 {
+    return if (count > array_slots_max) 1 else count;
+}
+
+test arraySlots {
+    try std.testing.expectEqual(@as(u32, 2), arraySlots(2));
+    try std.testing.expectEqual(array_slots_max, arraySlots(array_slots_max));
+    try std.testing.expectEqual(@as(u32, 1), arraySlots(array_slots_max + 1));
+}
 
 /// What the passes know of a callee until `SysFn` exists: the caller hands a
 /// table indexed by `Call.callee` (the old `Callee`'s integer); a callee past
@@ -479,6 +514,8 @@ pub const tag_info = std.EnumArray(Inst.Tag, Info).init(.{
     .alloc = .{ .class = .ty },
     .load = .{ .class = .un_op },
     .assign = .{ .class = .bin_op },
+    .eload = .{ .class = .pl_op },
+    .eassign = .{ .class = .pl_op },
     .block = .{ .class = .ty_pl },
     .br = .{ .class = .br, .noreturn = true },
     .cond_br = .{ .class = .pl_op, .noreturn = true },
@@ -637,7 +674,8 @@ pub fn typeOfIndex(air: Air, ip: *const InternPool, inst: Inst.Index) InternPool
         .arg, .probe => data.ty_index.ty,
         .alloc => data.ty,
         .load => air.typeOfIndex(ip, data.un_op.toIndex().?),
-        .assign => .none,
+        .eload => air.typeOfIndex(ip, air.extraData(Elem, data.pl_op.payload).data.base),
+        .assign, .eassign => .none,
         else => if (info.int) .integer_type else .real_type, // else: the value tags, typed by `int`
     };
 }

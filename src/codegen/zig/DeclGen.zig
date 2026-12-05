@@ -47,6 +47,7 @@ const noise = @import("noise.zig");
 const array = @import("array.zig");
 const host = @import("host.zig");
 const limit = @import("limit.zig");
+const setup = @import("setup.zig");
 const Device = Air.Device;
 const Real = Function.Real;
 
@@ -139,6 +140,26 @@ noise_args_live: Liveness = undefined,
 /// §4.5.14 the lanes a `ddx` reads (`calls.zig`), in `core` or `say`:
 /// `live.mw` words.
 ddx_reads: []u64 = &.{},
+/// CP3b, per instruction: a slot `core`'s return names (`retSlot`), the
+/// roots `Liveness.prune` keeps `core`'s statements for.
+ret_slot: []bool = &.{},
+/// CP4 (`setup.zig`), per instruction: the evaluation bodies read it from
+/// `Model.su`; its control is one `setup` spells; its `Model.su` index
+/// (`setup.none` until a body writes it).
+hoist: []bool = &.{},
+setup_ctl: []const bool = &.{},
+su_idx: []u32 = &.{},
+/// The hoisted values the bodies read, in first-use order; of them
+/// `su_n_r` reals and `su_n_i` integers.
+su_vals: std.ArrayList(Air.Inst.Index) = .empty,
+su_n_r: u32 = 0,
+su_n_i: u32 = 0,
+/// CP6: the versioned unit's guard box (`box`), null for one strict body;
+/// its `.arg` guards `setup` tests once into `Model.su.box`.
+guards: ?[]const Air.Float.Guard = null,
+/// The unknowns some probe of the unpruned `core` reads (`live.mw` words):
+/// `deriv_reads` keeps their lanes whatever `prune` leaves unwritten.
+probe_reads: []u64 = &.{},
 /// DV3 (`Function.planFlow`): per instruction, how many operands read it
 /// (saturating at 2) and its last reader.
 reads: []u8 = &.{},
@@ -163,6 +184,9 @@ op_sites: []const ops.Site = &.{},
 path_sites: []const paths.Site = &.{},
 /// §9.7.3 the `$fatal`/`$error` status sites (`status.plan`).
 status_sites: []const status.Site = &.{},
+/// `status.reads`: the operands a `$fatal`/`$error` message reads in
+/// `core` and `say`.
+status_reads: []const bool = &.{},
 /// §12.32 the user system function and task sites (`systf.plan`).
 systf_sites: []const systf.Site = &.{},
 /// §9.13 the random/distribution call sites (`random.plan`).
@@ -288,10 +312,12 @@ pub fn genFile(dg: *DeclGen, out: *std.Io.Writer.Allocating) Error!void {
     const w = &out.writer;
     try stamps.unknowns(dg);
     // The masks span every unknown, the branch currents `unknowns` minted too.
+    dg.status_reads = try status.reads(dg);
     dg.live = try Liveness.init(dg.arena, dg.air.*, dg.nU(), .{
         .phase = .core,
         .ip = dg.ip,
         .arrays = dg.device.arrays.items,
+        .status_reads = dg.status_reads,
     });
     dg.ddx_reads = try dg.arena.alloc(u64, dg.live.mw);
     @memset(dg.ddx_reads, 0);
@@ -306,6 +332,8 @@ pub fn genFile(dg: *DeclGen, out: *std.Io.Writer.Allocating) Error!void {
     try status.plan(dg);
     try systf.plan(dg);
     try random.plan(dg);
+    try setup.plan(dg);
+    try dg.prune();
     try Function.planFlow(dg);
 
     // The body first: its uses decide `core`'s signature.
@@ -321,6 +349,8 @@ pub fn genFile(dg: *DeclGen, out: *std.Io.Writer.Allocating) Error!void {
     const say_text = try say.genBody(dg);
     try noise.plan(dg);
     const noise_text = try noise.genBody(dg);
+    const setup_text = try setup.genBody(dg);
+    dg.guards = try dg.box();
 
     try dg.print(w, "{s}", .{header});
     if (dg.options.jac_f32 or dg.options.jac_f32_host) try dg.print(w, "{s}", .{jac_f32});
@@ -330,6 +360,7 @@ pub fn genFile(dg: *DeclGen, out: *std.Io.Writer.Allocating) Error!void {
     try dg.genTables(w, p);
     try dg.genHostTables(w);
     try dg.genCore(w, f.uses, body.written());
+    try setup.genEntries(dg, w, setup_text);
     try dg.genEntries(w, p);
     try dg.genFacts(w, p);
     try dg.genOpVars(w);
@@ -359,24 +390,57 @@ pub fn genReturn(dg: *DeclGen, f: *Function) Error!void {
     if (f.phase == .say) return dg.print(f.w, "return;", .{});
     if (f.phase == .noise) return noise.genReturn(dg, f);
     try dg.print(f.w, "return .{{", .{});
-    for (d.contributions.items(.resist), 0..) |slot, k| if (dg.live.assigned[@backingInt(slot)]) try dg.print(f.w, " .r{d} = s{d},", .{ k, @backingInt(slot) });
-    for (d.contributions.items(.wrote), dg.switch_flag, 0..) |slot, on, k| if (on) try dg.print(f.w, " .w{d} = s{d},", .{ k, @backingInt(slot) });
-    for (d.charge_sites.items(.slot), 0..) |slot, k| try dg.print(f.w, " .c{d} = s{d},", .{ k, @backingInt(slot) });
+    for (d.contributions.items(.resist), 0..) |slot, k| if (dg.live.assigned[@backingInt(slot)]) try dg.retSlot(f.w, " .r{d} = s{d},", .{ k, @backingInt(slot) }, slot);
+    for (d.contributions.items(.wrote), dg.switch_flag, 0..) |slot, on, k| if (on) try dg.retSlot(f.w, " .w{d} = s{d},", .{ k, @backingInt(slot) }, slot);
+    for (d.charge_sites.items(.slot), 0..) |slot, k| try dg.retSlot(f.w, " .c{d} = s{d},", .{ k, @backingInt(slot) }, slot);
     if (dg.options.vpi_contribs) try vpi.genReturn(dg, f.w);
     for (dg.held_field, 0..) |h, i| if (h != null) {
+        const slot: Air.Inst.Index = @fromBackingInt(@as(u32, @intCast(i)));
         // #82: a patched array returns its sites' triples, not itself.
         if (dg.held_sites[i]) |sites| {
-            for (0..sites.len) |j| try dg.print(f.w, " .h{0d}_w{1d} = s{0d}_w{1d}, .h{0d}_k{1d} = s{0d}_k{1d}, .h{0d}_v{1d} = s{0d}_v{1d},", .{ i, j });
-        } else try dg.print(f.w, " .h{d} = s{d},", .{ i, i });
+            for (0..sites.len) |j| try dg.retSlot(f.w, " .h{0d}_w{1d} = s{0d}_w{1d}, .h{0d}_k{1d} = s{0d}_k{1d}, .h{0d}_v{1d} = s{0d}_v{1d},", .{ i, j }, slot);
+        } else if (!state.isWork(dg, i)) try dg.retSlot(f.w, " .h{d} = s{d},", .{ i, i }, slot);
     };
-    for (d.limit_slots.items(.slot), 0..) |slot, k| try dg.print(f.w, " .l{d} = s{d},", .{ k, @backingInt(slot) });
+    for (d.limit_slots.items(.slot), 0..) |slot, k| try dg.retSlot(f.w, " .l{d} = s{d},", .{ k, @backingInt(slot) }, slot);
     try limit.genReturn(dg, f.w);
     try ops.genReturn(dg, f.w);
     try paths.genReturn(dg, f.w);
     try status.genReturn(dg, f.w);
     try random.genReturn(dg, f.w);
-    for (d.output_vars.items(.slot), 0..) |slot, k| if (dg.outputType(slot) != .other) try dg.print(f.w, " .ov{d} = s{d},", .{ k, @backingInt(slot) });
+    for (d.output_vars.items(.slot), 0..) |slot, k| if (dg.outputType(slot) != .other) try dg.retSlot(f.w, " .ov{d} = s{d},", .{ k, @backingInt(slot) }, slot);
     try dg.print(f.w, " }};", .{});
+}
+
+/// Writes one field of `core`'s return that names `slot` (`fmt`, `args`)
+/// and records the slot as a root of `Liveness.prune`: the one path every
+/// `genReturn` names a slot through. Asserts the slot is declared: what
+/// `prune` keeps and what the return reads are the same set.
+pub fn retSlot(dg: *DeclGen, w: *std.Io.Writer, comptime fmt: []const u8, args: anytype, slot: Air.Inst.Index) Error!void {
+    const i = @backingInt(slot);
+    assert(dg.air.instructions.items(.tag)[i] == .alloc);
+    dg.ret_slot[i] = true;
+    assert(dg.live.slot_read[i]);
+    try dg.print(w, fmt, args);
+}
+
+/// CP3b: `core`'s return written once to nowhere collects its slots
+/// (`retSlot`), then `Liveness.prune` keeps only what they read.
+fn prune(dg: *DeclGen) Error!void {
+    const n = dg.air.instructions.len;
+    dg.ret_slot = try dg.arena.alloc(bool, n);
+    @memset(dg.ret_slot, false);
+    var sink: std.Io.Writer.Discarding = .init(&.{});
+    var f: Function = .{ .dg = dg, .w = &sink.writer };
+    try dg.genReturn(&f);
+    dg.probe_reads = try dg.arena.alloc(u64, dg.live.mw);
+    @memset(dg.probe_reads, 0);
+    for (dg.air.instructions.items(.tag), dg.air.instructions.items(.data), dg.live.used) |tag, data, used| {
+        if (tag != .probe or !used) continue;
+        const u = data.ty_index.index;
+        assert(u < dg.nU());
+        dg.probe_reads[u / 64] |= @as(u64, 1) << @intCast(u % 64);
+    }
+    try dg.live.prune(dg.arena, dg.air.*, .{ .phase = .core, .ip = dg.ip, .roots = dg.ret_slot, .arrays = dg.device.arrays.items, .leaf = dg.hoist, .status_reads = dg.status_reads });
 }
 
 /// Parameter `k`'s name: its `Model` field.
@@ -487,6 +551,7 @@ fn genModel(dg: *DeclGen, w: *std.Io.Writer) Error!void {
     // (`contract.noiseTable`), written by `derive`.
     if (noise.hasCardKnots(dg)) try noise.genModelField(dg, w);
     // `given__` is the last field: `genGiven` writes declarations after it.
+    try setup.genModelFields(dg, w);
     try dg.genGiven(w);
     try dg.print(w, "}};\n", .{});
     dg.lay(.instance, 8);
@@ -906,7 +971,7 @@ fn needsTrunc32(dg: *const DeclGen, local: bool, def: InternPool.Index, int32: b
 }
 
 /// Whether Zig text `text` spells identifier `id` as a whole token.
-fn namesIdent(text: []const u8, id: []const u8) bool {
+pub fn namesIdent(text: []const u8, id: []const u8) bool {
     var at: usize = 0;
     // Each pass moves `at` past one occurrence.
     while (std.mem.findPos(u8, text, at, id)) |k| : (at = k + id.len) {
@@ -947,12 +1012,7 @@ fn genTables(dg: *DeclGen, w: *std.Io.Writer, p: stamps.Plan) Error!void {
     // switch's condition, §5.10.3 an event's) or an integer conversion moves
     // a row with no derivative lane, so every probe `core` reads keeps its
     // lane, as the old backend did (`renderValue`, `plan/jac.zig`).
-    for (dg.air.instructions.items(.tag), dg.air.instructions.items(.data), dg.live.used) |tag, data, used| {
-        if (tag != .probe or !used) continue;
-        const u = data.ty_index.index;
-        assert(u < dg.nU());
-        all[u / 64] |= @as(u64, 1) << @intCast(u % 64);
-    }
+    for (all, dg.probe_reads) |*x, y| x.* |= y;
     // `contract.MaskOf(n_u)`: `u64` up to 64 unknowns, `u<n_u>` past them.
     const ty = @max(64, dg.nU());
     try dg.print(w, "\n/// The unknowns whose derivative lane the device reads.\npub const deriv_reads: u{d} = 0x{f};\n/// The lanes a §4.5.14 `ddx` reads.\npub const ddx_reads: u{d} = 0x{f};\n", .{ ty, Liveness.Mask{ .words = all }, ty, Liveness.Mask{ .words = dg.ddx_reads } });
@@ -1038,7 +1098,7 @@ fn genCore(dg: *DeclGen, w: *std.Io.Writer, uses: Function.Uses, body: []const u
     for (dg.held_field, 0..) |h, i| {
         const real = h != null and dg.air.instructions.items(.data)[i].ty == InternPool.Index.real_type;
         // A patched array with no store site carries no field.
-        const fields = if (dg.held_sites[i]) |sites| sites.len else 1;
+        const fields: usize = if (dg.held_sites[i]) |sites| sites.len else if (state.isWork(dg, i)) 0 else 1;
         reals += @intFromBool(real and fields != 0);
     }
     for (d.contributions.items(.resist)) |slot| reals += @intFromBool(dg.live.assigned[@backingInt(slot)]);
@@ -1060,6 +1120,8 @@ fn genCore(dg: *DeclGen, w: *std.Io.Writer, uses: Function.Uses, body: []const u
             }
             continue;
         }
+        // A work array is its `Instance` field (`state.isWork`).
+        if (state.isWork(dg, i)) continue;
         // A held array returns whole: one `[n]` field.
         try dg.print(w, " h{d}: ", .{i});
         if (state.arrayLen(dg, i)) |n| try dg.print(w, "[{d}]", .{n});
@@ -1089,16 +1151,19 @@ fn genCore(dg: *DeclGen, w: *std.Io.Writer, uses: Function.Uses, body: []const u
     // and nothing else the body reaches points into them, so LLVM may keep a
     // parameter load in a register across a store through `inst` (a table
     // snapshot, a held array). Same arithmetic, same bits.
-    try dg.print(w, "\n/// The whole analog body, once per evaluation.\nfn core(comptime S: type, comptime mode: std.builtin.FloatMode, {s}: D.zX(S), noalias {s}: *const Model, noalias {s}: InstancePtr, {s}: contract.SimState) Core(S) {{\n    @setFloatMode(mode);{s}{s}{s}\n}}\n", .{
+    // CP4: a forgotten `setup` panics where the contract's checks are on.
+    const su = setup.declared(dg);
+    try dg.print(w, "\n/// The whole analog body, once per evaluation.\nfn core(comptime S: type, comptime mode: std.builtin.FloatMode, {s}: D.zX(S), noalias {s}: *const Model, noalias {s}: InstancePtr, {s}: contract.SimState) Core(S) {{\n    @setFloatMode(mode);{s}{s}{s}{s}\n}}\n", .{
         if (uses.x) "x" else "_",
-        if (uses.model) "model" else "_",
+        if (uses.model or su) "model" else "_",
         if (uses.inst or tables or random.hasInternal(dg)) "inst" else "_",
         if (uses.sim) "sim" else "_",
+        if (su) "\n    if (std.debug.runtime_safety and contract.validating) std.debug.assert(model.su_ok);" else "",
         if (tables) "\n    inst.table_ready = inst.table_kept;" else "",
         decls.written(),
         body,
     });
-    const guards_opt = try dg.box();
+    const guards_opt = dg.guards;
     const checked = if (guards_opt) |g| g.len != 0 else false;
     try dg.print(w, "\nfn run(comptime S: type, x: *const [n_u]S.V, xs: D.zX(S), noalias model: *const Model, noalias inst: InstancePtr, sim: contract.SimState) Core(S) {{\n{s}", .{if (guards_opt != null) "" else "    _ = x;\n"});
     if (guards_opt) |guards| {
@@ -1107,19 +1172,16 @@ fn genCore(dg: *DeclGen, w: *std.Io.Writer, uses: Function.Uses, body: []const u
             try dg.print(w, "    return fast(S, x, xs, model, inst, sim);\n}}\n{s}", .{fast});
             return;
         }
-        try dg.print(w, "    if ((", .{});
-        for (guards, 0..) |g, k| {
+        // CP6: the card's half of the box is `setup`'s, one bit per card.
+        try dg.print(w, "    if (({s}", .{if (setup.cardGuards(guards)) "model.su.box" else ""});
+        var k: usize = @intFromBool(setup.cardGuards(guards));
+        for (guards) |g| {
+            if (g.leaf != .probe) continue;
             if (k != 0) try dg.print(w, " & ", .{});
-            try dg.print(w, "zIn(", .{});
-            switch (g.leaf) {
-                .probe => try dg.print(w, "x[{d}]", .{g.index}),
-                .arg => {
-                    const name = Ident{ .name = dg.paramName(g.index) };
-                    if (d.params.items(.ty)[g.index] == .integer) try dg.print(w, "@as(f64, @floatFromInt(model.{f}))", .{name}) else try dg.print(w, "model.{f}", .{name});
-                },
-            }
-            try dg.print(w, ", {f}, {any}, {f}, {any}, {any})", .{ Real{ .x = g.iv.lo }, g.iv.lo_open, Real{ .x = g.iv.hi }, g.iv.hi_open, g.iv.nonzero });
+            k += 1;
+            try dg.guard(w, g);
         }
+        assert(k != 0);
         try dg.print(w, ") != 0) return fast(S, x, xs, model, inst, sim);\n", .{});
     }
     // A versioned unit's strict body is the cold path, out of line, so the
@@ -1145,9 +1207,28 @@ fn box(dg: *DeclGen) Error!?[]const Air.Float.Guard {
     var guards: std.ArrayList(Air.Float.Guard) = .empty;
     for (v.modes, 0..) |mode, r| {
         if (mode == .strict) return null;
-        try guards.appendSlice(dg.arena, v.box(r));
+        // CP6: the roots' boxes repeat a leaf's guard; test each once.
+        for (v.box(r)) |g| {
+            if (for (guards.items) |h| {
+                if (std.meta.eql(g, h)) break true;
+            } else false) continue;
+            try guards.append(dg.arena, g);
+        }
     }
     return guards.items;
+}
+
+/// Writes guard `g`'s test, `zIn(<leaf>, lo, lo_open, hi, hi_open, nonzero)`.
+pub fn guard(dg: *DeclGen, w: *std.Io.Writer, g: Air.Float.Guard) Error!void {
+    try dg.print(w, "zIn(", .{});
+    switch (g.leaf) {
+        .probe => try dg.print(w, "x[{d}]", .{g.index}),
+        .arg => {
+            const name = Ident{ .name = dg.paramName(g.index) };
+            if (dg.device.params.items(.ty)[g.index] == .integer) try dg.print(w, "@as(f64, @floatFromInt(model.{f}))", .{name}) else try dg.print(w, "model.{f}", .{name});
+        },
+    }
+    try dg.print(w, ", {f}, {any}, {f}, {any}, {any})", .{ Real{ .x = g.iv.lo }, g.iv.lo_open, Real{ .x = g.iv.hi }, g.iv.hi_open, g.iv.nonzero });
 }
 
 /// Whether `air` computes a §4.3 transcendental (or §4.5.13 `limexp`, an

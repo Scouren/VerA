@@ -55,7 +55,7 @@ const Marks = packed struct(u8) {
 };
 
 /// The most elements an array's definite assignment is tracked for, one
-/// each (the lowering's own cap, `decl.array_cells_max`).
+/// each (the lowering's own cap, `Air.array_slots_max`).
 const cells_max: u64 = 1 << 16;
 
 /// A variable, or one element of an array variable (row-major ordinal).

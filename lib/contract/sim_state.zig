@@ -14,11 +14,16 @@
 //! - `pub const StateCtlOp = enum(u8) { query, commit, revert }`
 //! - `pub const AnalysisKind = enum(u8) { static, ic, nodeset, dc, tran, ac, noise }`
 //! - `pub const SimState = extern struct`
+//! - `pub fn timeTol(t: f64, dt: f64) f64`
 //! - `pub const SimReads = struct { t: bool, dt: bool, iteration: bool }`
 //! - `pub const Constant = struct { g: bool, c: bool }`
+//! - `pub const FieldUse = packed struct(u8)`
 //! - `pub fn LimitResult(comptime n: usize) type`
 //! - `pub fn stateClass(comptime D: type) StateClass`
 //! - `pub fn simReads(comptime D: type) SimReads`
+//! - `pub fn limitSimReads(comptime D: type) SimReads`
+//! - `pub fn fieldUse(comptime D: type) [nFields(D)]FieldUse`
+//! - `pub fn nFields(comptime D: type) comptime_int`
 //! - `pub fn InstancePtr(comptime D: type) type`
 
 const std = @import("std");
@@ -83,6 +88,22 @@ pub const SimState = extern struct {
     iteration: u32 = 1,
 };
 
+/// Returns the distance in time below which a point at `t`, reached by a step
+/// of `dt`, is at a deadline: the default tolerance of §5.10.3.3 `timer()`,
+/// and what `lib/osdi_dyn` bounds no step below (#136).
+///
+/// Tied to the step, 1e-9 of it: what is left of a step that meant to land on
+/// the deadline is a fraction of that step, while a fraction of `t` grows
+/// without limit over a long run and would move events. 1e-9 is above the
+/// floor a host puts under its own step (ngspice: 1e-11 of the maximum step,
+/// `dctran.c` `CKTdelmin`) until the step is under 1/100 of the maximum, and
+/// far below any step it integrates with. `t` enters only as its rounding:
+/// 16 epsilons of `t` (16 to 32 ulps), because `t + dt` cannot land closer
+/// when the step is short against `t`. 0 at `t` = 0 in a static solve.
+pub fn timeTol(t: f64, dt: f64) f64 {
+    return @max(1e-9 * dt, 16 * std.math.floatEps(f64) * @abs(t));
+}
+
 /// Which `SimState` fields `eval`, `q` and `evalQ` read (`D.sim_reads`).
 ///   t, dt: read outside the `then` arm of a §5.10.2 `initial_step` event,
 ///     whose evaluations a host tells apart by `initial_step` itself. False
@@ -99,6 +120,36 @@ pub const SimReads = struct { t: bool = true, dt: bool = true, iteration: bool =
 pub const Constant = struct {
     g: bool = false,
     c: bool = false,
+};
+
+/// One per `Instance` field, in declaration order (#134): which outputs a
+/// read of that field can reach. A superset: a bit set costs a host nothing
+/// but a stale replay it need not have kept; a bit clear it must be able to
+/// trust, since a host that keys a recorded linearization on the instance
+/// row compares only the fields whose bits are set instead of the whole row.
+///   res: can reach a residual value of `eval`.
+///   jac: can reach a derivative lane of `eval` or `q`.
+///   q: can reach a charge site's value.
+///   limit: can reach `limit`'s result.
+///   state: can reach what `updateState` or `acceptQ` stage (a value fed
+///     into a HELD FIELD'S own next staged value, §5.10/§5.6.1.2 — not a
+///     query/commit/revert bookkeeping copy between `Instance` and `State`).
+///   w_update: `updateState` or `acceptQ` writes the `Instance` field
+///     directly (a `.history` field; a `.path_latch` instead stages into its
+///     `State` twin, so this is false for one).
+///   w_commit: `stateCtl`'s `.commit` arm writes the `Instance` field
+///     directly (a `.path_latch` field; a `.history` one instead copies
+///     `Instance` into its `State` twin there, and only `.revert` writes
+///     `Instance` back, which is not `.commit`, so this is false for one).
+pub const FieldUse = packed struct(u8) {
+    res: bool = false,
+    jac: bool = false,
+    q: bool = false,
+    limit: bool = false,
+    state: bool = false,
+    w_update: bool = false,
+    w_commit: bool = false,
+    _: u1 = 0,
 };
 
 comptime {
@@ -134,6 +185,32 @@ pub fn simReads(comptime D: type) SimReads {
     return if (@hasDecl(D, "sim_reads")) D.sim_reads else .{};
 }
 
+/// Returns `D.limit_sim_reads` (`contract.SimReads`, §134): which `SimState`
+/// fields `limit` reads, same meaning as `sim_reads` but for `limit` alone —
+/// not to be confused with `D.limit_reads` (`masks.limitReads`, a `Mask(D)`
+/// over UNKNOWNS: which `cur`/`old` entries `limit` touches). Every field
+/// read when undeclared. A superset.
+pub fn limitSimReads(comptime D: type) SimReads {
+    return if (@hasDecl(D, "limit_sim_reads")) D.limit_sim_reads else .{};
+}
+
+/// Returns `D.field_use`, or every read bit set (`w_update`/`w_commit`
+/// false: undeclared says nothing about which writes it) for every field
+/// when undeclared. A superset.
+pub fn fieldUse(comptime D: type) [nFields(D)]FieldUse {
+    const n = nFields(D);
+    if (@hasDecl(D, "field_use")) return D.field_use;
+    var all: [n]FieldUse = undefined;
+    for (&all) |*f| f.* = .{ .res = true, .jac = true, .q = true, .limit = true, .state = true };
+    return all;
+}
+
+/// The number of `D.Instance` fields, in declaration order: `field_use`'s
+/// length.
+pub fn nFields(comptime D: type) comptime_int {
+    return @typeInfo(D.Instance).@"struct".field_names.len;
+}
+
 /// Returns the instance pointer type `eval`/`q` take: `*D.Instance` for a
 /// device that declares `mutable_eval` (it initializes table state on its
 /// first call, permanently and outside timestep rollback), so the host must
@@ -162,6 +239,30 @@ test "stateClass, SimState and LimitResult defaults" {
     try testing.expect(!r.converged);
     // Every field read when undeclared: the superset.
     try testing.expectEqual(SimReads{}, simReads(struct {}));
+    try testing.expectEqual(SimReads{}, limitSimReads(struct {}));
+}
+
+test "fieldUse: every read bit set, both write bits clear, when undeclared" {
+    const testing = std.testing;
+    const D = struct {
+        pub const Instance = struct { a: f64 = 0, b: f64 = 0 };
+    };
+    try testing.expectEqual(2, nFields(D));
+    const want: [2]FieldUse = @splat(.{ .res = true, .jac = true, .q = true, .limit = true, .state = true });
+    try testing.expectEqual(want, fieldUse(D));
+}
+
+test "fieldUse: D.field_use, when declared" {
+    const testing = std.testing;
+    const D = struct {
+        pub const Instance = struct { a: f64 = 0 };
+        pub const field_use = [1]FieldUse{.{ .w_commit = true }};
+    };
+    try testing.expectEqual(D.field_use, fieldUse(D));
+}
+
+comptime {
+    assert(@sizeOf(FieldUse) == 1);
 }
 
 test InstancePtr {

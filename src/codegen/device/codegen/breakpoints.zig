@@ -68,7 +68,8 @@ pub fn emitNextBreakpoint(self: *Gen) Error!void {
 
     // §5.10.3.3 the live schedule: a start_time computed during the solve
     // exists only as `__next`. Every timer is listed; a disabled one costs
-    // the host a timepoint, never an answer.
+    // the host a timepoint, never an answer. A `t` within the call's own
+    // time_tol of a deadline is at it (`zTimerSlack`, #136).
     try self.w(
         \\/// §5.10.3.3 the earliest timer event this instance has scheduled
         \\/// strictly after `t` — re-armed start times included.
@@ -78,7 +79,7 @@ pub fn emitNextBreakpoint(self: *Gen) Error!void {
     , .{});
     for (self.names.units, 0..) |u, i| {
         if (u.role != .analog_op or u.op != .timer) continue;
-        try self.w("    if (inst.{0s}__next > t) best = @min(best, inst.{0s}__next);\n", .{self.names.unit_names[i]});
+        try self.w("    if (inst.{0s}__next > t + inst.{0s}__tol) best = @min(best, inst.{0s}__next);\n", .{self.names.unit_names[i]});
     }
     try self.w(
         \\    return if (best == std.math.inf(f64)) null else best;
@@ -129,7 +130,7 @@ pub fn emitNextBreakpoint(self: *Gen) Error!void {
     , .{if (self.cur.uses.model) "model" else "_"});
     for (timers.items) |tm| {
         if (tm.guard) |g| try self.w("    if (({s}) != 0.0) {{\n    ", .{g});
-        try self.w("    if (zNextTimer({s}, {s}, t)) |b| best = @min(best, b);\n", .{ tm.start, tm.period });
+        try self.w("    if (zTimerAfter({s}, {s}, t)) |b| best = @min(best, b);\n", .{ tm.start, tm.period });
         if (tm.guard != null) try self.w("    }}\n", .{});
     }
     try self.w(

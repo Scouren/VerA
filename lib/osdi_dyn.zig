@@ -90,13 +90,17 @@
 //! - `pub fn exportDevice(comptime D: type, comptime name: []const u8) void`
 //! - `pub fn exportDevicePart(comptime D: type, comptime name: []const u8, comptime part: contract.DevicePart) void`
 //! - `pub fn SetupValue(comptime D: type) type`
+//! - `pub const tables`
 
 const std = @import("std");
+const builtin = @import("builtin");
 const assert = std.debug.assert;
 const contract = @import("contract");
 const abi = @import("osdi_dyn/abi.zig");
 const descriptor = @import("osdi_dyn/descriptor.zig");
-const tables = @import("osdi_dyn/tables.zig");
+/// The device's comptime tables (`Tables(D)`), public for diff-codegen's
+/// `literal_error` check.
+pub const tables = @import("osdi_dyn/tables.zig");
 
 /// Turns on the contract's conformance checks (`contract.validating`) for
 /// every library built under this host: the build's root is `zigbuild`'s
@@ -139,6 +143,9 @@ fn exportDescriptor(comptime D: type, comptime name: []const u8, comptime build:
     comptime assert(name.len > 0);
     const Lib = descriptor.Library(D, name, build == .split);
     contract.validateHost(Lib, D);
+    // The tables a device carries are the ones derived, element for element: checked where
+    // compile time is not measured, since deriving them is what carrying them saves.
+    if (builtin.mode == .debug) if (comptime Lib.literal_error) |m| @compileError(@typeName(D) ++ ": " ++ m);
     comptime assert(Lib.descriptors.len == abi.osdi_num_descriptors);
     @export(&abi.osdi_version_major, .{ .name = "OSDI_VERSION_MAJOR" });
     @export(&abi.osdi_version_minor, .{ .name = "OSDI_VERSION_MINOR" });
@@ -146,6 +153,7 @@ fn exportDescriptor(comptime D: type, comptime name: []const u8, comptime build:
     @export(&abi.osdi_descriptor_size, .{ .name = "OSDI_DESCRIPTOR_SIZE" });
     @export(&Lib.descriptors, .{ .name = "OSDI_DESCRIPTORS" });
     @export(&abi.osdi_log, .{ .name = "osdi_log" });
+    @export(&Lib.fill_params_entry, .{ .name = "vera_osdi_fill_params", .section = ".init_array" });
 }
 
 test {

@@ -8,6 +8,9 @@
     flake-utils.url = "github:numtide/flake-utils";
     zig-overlay.url = "github:mitchellh/zig-overlay";
     zig-overlay.inputs.nixpkgs.follows = "nixpkgs";
+    # The dev shells' Zig: the pinned snapshot plus parallel analysis and LLVM parts
+    # (0.18.0-dev.349+parallel-sema). No nixpkgs follows: that would build it from source.
+    zig-parallel.url = "github:OmarSiwy/Temp_Zig_Fork/parallel-sema-0.18-d924f83bf";
     # The conformance suite: its `conform` harness.
     conformance.url = "github:OpenFAT/VAMS-Conformance-Suite";
     conformance.inputs.nixpkgs.follows = "nixpkgs";
@@ -21,6 +24,7 @@
       nixpkgs-x86_64-darwin,
       flake-utils,
       zig-overlay,
+      zig-parallel,
       conformance,
     }:
     let
@@ -41,9 +45,27 @@
           lib,
           stdenv,
           makeWrapper,
+          fetchFromGitHub,
+          linkFarm,
           zig,
           zigJobs ? 2,
         }:
+        let
+          # build.zig.zon's dependencies, by the package hash it names, for
+          # `zig build --system`: the sandbox has no network, and Zig fetches
+          # nothing it is handed. Moves with build.zig.zon's pin.
+          zigDeps = linkFarm "vera-zig-deps" [
+            {
+              name = "gompute-2.0.1-YJVc1qpnBwB0ErFjFeEScf2h0NWIsQXpvbxPIiqx-RZI";
+              path = fetchFromGitHub {
+                owner = "OmarSiwy";
+                repo = "Gompute";
+                rev = "bd8800b6afcbfe6d2f6dd0e5552f16b3a69c0a01"; # v2.0.1
+                hash = "sha256-ihBuwypLwuIyvoP+r5NCeCSycDfuimUCPyxl07lvNDw=";
+              };
+            }
+          ];
+        in
         stdenv.mkDerivation {
           pname = "vera";
           version = "${treeVersion}-unstable-${builtins.substring 0 8 (self.lastModifiedDate or "19700101")}";
@@ -72,7 +94,7 @@
             # from, so native means static musl there: libvera-vpi.a then
             # loads a design with std's ElfDynLib, which applies no
             # relocations, and every analog VPI app segfaulted. Name glibc.
-            zig build install -j${toString zigJobs} -Doptimize=ReleaseFast -Dcpu=baseline ${lib.optionalString stdenv.hostPlatform.isLinux "-Dtarget=${stdenv.hostPlatform.parsed.cpu.name}-linux-gnu"} --prefix "$out"
+            zig build install --system ${zigDeps} -j${toString zigJobs} -Doptimize=ReleaseFast -Dcpu=baseline ${lib.optionalString stdenv.hostPlatform.isLinux "-Dtarget=${stdenv.hostPlatform.parsed.cpu.name}-linux-gnu"} --prefix "$out"
             ${wrapZig zig}
           '';
           meta = {
@@ -197,11 +219,15 @@
           config.allowDeprecatedx86_64Darwin = true;
         };
         built = veraFor pkgs;
-        zig = (zigsFor pkgs).master;
+        # The fork where it is built, the pinned Zig elsewhere.
+        zig = zig-parallel.packages.${system}.default or (zigsFor pkgs).master;
         # One global cache per toolchain: two builds of the same dev version
         # from different store paths share ~/.cache/zig's build-runner entry
         # and rebuild it on every `zig build` (about a minute each).
-        zigCache = ''export ZIG_GLOBAL_CACHE_DIR="''${XDG_CACHE_HOME:-$HOME/.cache}/zig-${builtins.baseNameOf zig}"'';
+        # ZIG_SEMA_THREADS=4: measured 2026-12-05 on 32 cores (one-line Sema edit, `check`: pinned 8.9 s,
+        # fork 4 threads 4.4 s, 8 threads 4.7 s); output bytes identical across runs. ZIG_LLVM_PARTS stays 1:
+        # at 4 or 8 the same -Ofast device compile gives different bytes run to run (reported upstream).
+        zigCache = ''export ZIG_GLOBAL_CACHE_DIR="''${XDG_CACHE_HOME:-$HOME/.cache}/zig-${builtins.baseNameOf zig}" ZIG_SEMA_THREADS=4'';
 
         # Drop what this system cannot build (availableOn alone misses `broken`).
         available = lib.filter (p: lib.meta.availableOn pkgs.stdenv.hostPlatform p && !(p.meta.broken or false));
@@ -217,6 +243,7 @@
               pkgs.verilator
               pkgs.ngspice
               pkgs.python3
+              pkgs."poppler-utils" # pdftotext, for tools/diag_gaps.py's ledger (research/diagcodes.md A1)
               conform
             ]
             ++ lib.optional (system != "x86_64-darwin") pkgs.yosys

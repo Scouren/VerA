@@ -61,7 +61,7 @@ pub fn lowerStatus(self: *Lower, tok: u32, fatal: bool, args: []const Ast.ExprId
         const text = try lower_sysfunc_args.outputLiteral(self, a) orelse
             if (try lower_constfold.constEval(self, a)) |cv| switch (cv) {
                 .str => |s| s,
-                else => null,
+                else => null, // else: no other instruction has what `lowerStatus` looks for
             } else null;
         if (text) |t| {
             fmt = t;

@@ -15,7 +15,9 @@ const ZigAst = std.zig.Ast;
 const Ast = @import("frontend").Ast;
 const Mir = @import("ir").Mir;
 const op = @import("ir").op;
-const repo_root = @import("repo_options").repo_root;
+const repoRoot = @import("repo_options").repoRoot;
+const vams = @import("vams");
+const std_sim = @import("std_sim");
 
 /// The boundary enums, read from the real types so the registry cannot drift.
 /// A switch is attributed to the FIRST entry whose fields cover all its prong
@@ -39,6 +41,16 @@ const registry = [_]struct { name: []const u8, fields: []const []const u8 }{
     .{ .name = "Mir.Callee", .fields = @typeInfo(Mir.Callee).@"enum".field_names },
     .{ .name = "pp_directive.Directive", .fields = @typeInfo(@import("frontend").pp_directive.Directive).@"enum".field_names },
     .{ .name = "token.Tag", .fields = @typeInfo(@import("frontend").token.Tag).@"enum".field_names },
+    // The new modules' boundary enums (research/plan/switch.md P2): first
+    // match wins, so the widest name set comes last.
+    .{ .name = "vams.Ast.Node.Tag", .fields = @typeInfo(vams.Ast.Node.Tag).@"enum".field_names },
+    .{ .name = "vams.Vir.Inst.Tag", .fields = @typeInfo(vams.Vir.Inst.Tag).@"enum".field_names },
+    .{ .name = "vams.SysFn.Tag", .fields = @typeInfo(vams.SysFn.Tag).@"enum".field_names },
+    .{ .name = "Air.Inst.Tag", .fields = @typeInfo(@import("air").Inst.Tag).@"enum".field_names },
+    .{ .name = "std_sim.Program.Inst.Tag", .fields = @typeInfo(std_sim.Program.Inst.Tag).@"enum".field_names },
+    .{ .name = "std_sim.Program.Expr.Tag", .fields = @typeInfo(std_sim.Program.Expr.Tag).@"enum".field_names },
+    .{ .name = "vams.Preprocessor.directive.Directive", .fields = @typeInfo(vams.Preprocessor.directive.Directive).@"enum".field_names },
+    .{ .name = "vams.Token.Tag", .fields = @typeInfo(vams.Token.Tag).@"enum".field_names },
 };
 
 /// Spellings that reach an OS, or a C ABI's varargs, past `std`'s portable
@@ -158,7 +170,7 @@ test "every `else` over a boundary enum is written out or annotated" {
     defer file_state.deinit();
     var found: usize = 0;
     for ([_][]const u8{ "lib", "src" }) |sub| {
-        const abs = try std.fs.path.join(arena, &.{ repo_root, sub });
+        const abs = try std.fs.path.join(arena, &.{ repoRoot(), sub });
         var dir = try Io.Dir.cwd().openDir(io, abs, .{ .iterate = true });
         defer dir.close(io);
         var w = try dir.walk(arena);
@@ -183,7 +195,7 @@ test "no OS API outside the allowlisted module" {
     const io = std.testing.io;
 
     var found: usize = 0;
-    const root = try Io.Dir.cwd().openDir(io, repo_root, .{});
+    const root = try Io.Dir.cwd().openDir(io, repoRoot(), .{});
     for ([_][]const u8{ "lib", "src" }) |sub| {
         var dir = try root.openDir(io, sub, .{ .iterate = true });
         defer dir.close(io);

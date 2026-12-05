@@ -1,0 +1,14 @@
+// Host-only design for tests/host/status_int_host.zig: a §9.7.3 `$fatal`
+// whose arguments mix a 64-bit integer past 2^53 and a real. No f64 holds
+// 64'h4142434445464748 = 4702394921427289928 (the nearest is
+// 4702394921427290112), so a latched f64 argument prints the wrong digits.
+`include "disciplines.vams"
+module status_int(p, n);
+    inout p, n; electrical p, n;
+    localparam code = 64'h4142434445464748;
+    analog begin
+        I(p, n) <+ V(p, n);
+        if (V(p, n) > 0.25)
+            $fatal(1, "code=%0d %h v=%g", code, code, V(p, n));
+    end
+endmodule

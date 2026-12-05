@@ -1,7 +1,8 @@
 //! The reject half of VerA's analog plug: a fixture's source -> one
 //! compilation's `Outcome` (`compileFixture`), judged against its
 //! `//! reject` substrings (`verifyRejected`) or its `//! warn` and
-//! `//! nowarn` lines (`warningsMet`). The expected behavior is a
+//! `//! nowarn` lines (`warningsMet`, and `runWarningsMet` for a warning
+//! the built device prints when it runs). The expected behavior is a
 //! diagnostic, never a transcript; `Analog.zig` owns the run half.
 //!
 //! Contents:
@@ -11,8 +12,10 @@
 //! - `pub fn verifyRejected(gpa: std.mem.Allocator, f: Fixture, source: []const u8, d: tb.Spec, w: *Io.Writer) !Result`
 //! - `pub fn compileFixture(gpa: std.mem.Allocator, f: Fixture, source: []const u8, d: tb.Spec) !Outcome`
 //! - `pub fn warningsMet(bag: *vera.diag.Bag, f: Fixture, d: tb.Spec, w: *Io.Writer) !bool`
+//! - `pub fn runWarningsMet(bag: *vera.diag.Bag, f: Fixture, d: tb.Spec, stderr: []const u8, w: *Io.Writer) !bool`
 
 const std = @import("std");
+const assert = std.debug.assert;
 const vera = @import("vera");
 const tb = @import("exe");
 const harness = @import("Fixtures.zig");
@@ -110,12 +113,14 @@ pub fn verifyRejected(
 ///   `GeneratedCompileError` — codegen deliberately emitted `@compileError`.
 pub fn compileFixture(gpa: std.mem.Allocator, f: Fixture, source: []const u8, d: tb.Spec) !Outcome {
     var diags: vera.diag.Bag = .init(gpa);
+    const include_dir = try harness.includeDir(gpa);
+    defer gpa.free(include_dir);
     // Codegen too (not only the analysis `--lint` runs): some fixtures are
     // rejected by codegen emitting `@compileError`, which the analysis would
     // never see.
     var result = vera.analyze(gpa, source, .{
         .file_name = f.path,
-        .include_dirs = &.{ f.dir(), harness.include_dir },
+        .include_dirs = &.{ f.dir(), include_dir },
         // The suite's convention: a source includes the annex D files it uses.
         .require_std_includes = true,
         // Annex E.2: the fixture's `//! spice` cards, read as a netlist.
@@ -162,18 +167,9 @@ pub fn compileFixture(gpa: std.mem.Allocator, f: Fixture, source: []const u8, d:
     return .{ .accepted = generated.output.text.len };
 }
 
-/// `//! warn`: every pattern names a warning in `bag`. `//! nowarn`: `bag`
-/// holds no warning. Detail goes to `w` on a miss.
+/// `//! nowarn`: `bag` holds no warning. Detail goes to `w` on a miss.
+/// `//! warn` is judged after the run (`runWarningsMet`).
 pub fn warningsMet(bag: *vera.diag.Bag, f: Fixture, d: tb.Spec, w: *Io.Writer) !bool {
-    for (d.harness.warn) |pattern| {
-        for (0..bag.count()) |i| {
-            if (bag.at(i).severity == .warning and diagSays(bag, i, pattern)) break;
-        } else {
-            try w.print("FAIL {s}: no warning matches: \"{s}\"\n", .{ f.path, pattern });
-            vera.diag.render(bag, w, .{ .explain_hint = false, .summary = false }) catch {};
-            return false;
-        }
-    }
     if (d.harness.nowarn and bag.count() != 0) {
         try w.print("FAIL {s}: `//! nowarn`, and the compile warned:\n", .{f.path});
         vera.diag.render(bag, w, .{ .explain_hint = false, .summary = false }) catch {};
@@ -182,7 +178,35 @@ pub fn warningsMet(bag: *vera.diag.Bag, f: Fixture, d: tb.Spec, w: *Io.Writer) !
     return true;
 }
 
+/// `//! warn`: every pattern names a warning in `bag`, or a `warning[...]`
+/// header line of the run's `stderr` (a code, or a substring of the line;
+/// the built device prints some, W1051), as `Digital.warningsMatch` reads
+/// a digital transcript.
+pub fn runWarningsMet(bag: *vera.diag.Bag, f: Fixture, d: tb.Spec, stderr: []const u8, w: *Io.Writer) !bool {
+    for (d.harness.warn) |pattern| {
+        assert(pattern.len != 0);
+        if (compileWarned(bag, pattern)) continue;
+        var lines = std.mem.splitScalar(u8, stderr, '\n');
+        while (lines.next()) |raw| {
+            const line = std.mem.trim(u8, raw, " \t\r");
+            if (std.mem.startsWith(u8, line, "warning[") and std.mem.find(u8, line, pattern) != null) break;
+        } else {
+            try w.print("FAIL {s}: no warning matches: \"{s}\" (neither the compile nor the run printed one)\n", .{ f.path, pattern });
+            vera.diag.render(bag, w, .{ .explain_hint = false, .summary = false }) catch {};
+            return false;
+        }
+    }
+    return true;
+}
+
 // ---- private ----
+
+fn compileWarned(bag: *vera.diag.Bag, pattern: []const u8) bool {
+    for (0..bag.count()) |i| {
+        if (bag.at(i).severity == .warning and diagSays(bag, i, pattern)) return true;
+    }
+    return false;
+}
 
 /// Whether the failure matches a `//! reject` pattern: a code, an error name,
 /// `@compileError` text, a diagnostic substring, or a phase label derived from

@@ -238,14 +238,27 @@ pub fn emitAcceptBody(self: *Gen, acc: gen_state.Accept) Error!void {
             },
             // §5.10.3.3 the latest start and period define the absolute grid,
             // including changes BETWEEN fires. Count rather than accumulate,
-            // advancing even while enable suppresses delivery.
+            // advancing even while enable suppresses delivery. `zTimerNext`
+            // takes the deadline and period this point was judged by (#136):
+            // `eval`'s own reschedule, or, where an event body moves the
+            // controls after the test (`latest`), the accepted schedule.
             .timer => try self.w(
                 \\        const period = {1s};
+                \\        const ttol: f64 = {2s};
+                \\        inst.{0s}__next = zTimerNext(in, period, sim.t, contract.timeTol(sim.t, sim.dt), ttol, {3s});
+                \\        inst.{0s}__tol = zTimerSlack(inst.{0s}__next, period, sim.t, ttol);
                 \\        inst.{0s}__start = in;
                 \\        inst.{0s}__per = period;
-                \\        inst.{0s}__next = zNextTimer(in, period, sim.t) orelse z_inf;
                 \\
-            , .{ n, try operator_ctrl.timerPeriod(self, args) }),
+            , .{
+                n,
+                try operator_ctrl.timerPeriod(self, args),
+                try operator_ctrl.ctrlStep(self, original_args, 2, "0.0"),
+                if (latest != null)
+                    try self.arena.print("inst.{0s}__start, inst.{0s}__per, inst.{0s}__next", .{n})
+                else
+                    try self.arena.print("in, period, zTimerPending(in, period, sim.t, inst.{0s}__start, inst.{0s}__per, inst.{0s}__next)", .{n}),
+            }),
             // §9.17.2 "no larger than the smallest $bound_step() argument
             // currently active". `in` is already the minimum over every
             // executed `$bound_step` (lowering accumulates it); `@min` folds

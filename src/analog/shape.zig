@@ -240,7 +240,7 @@ pub fn patternElems(self: *Lower, e: Ast.ExprId) Oom![]const Ast.ExprId {
     const c = try lower_constfold.shapeEval(self, count);
     const n = if (c) |v| switch (v) {
         .int => |i| i,
-        else => null,
+        else => null, // else: no other instruction has what `patternElems` looks for
     } else null;
     if (n == null or n.? < 0) {
         try self.err(ex.mainTok(count), .E0223, "", .{});

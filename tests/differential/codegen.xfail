@@ -1,0 +1,4 @@
+# Fixtures whose new device (codegen's Zig backend) still differs from the
+# old one (`zig build diff-codegen`, tests/differential/codegen.zig). One line
+# each: the fixture path under tests/conformance/tests, then why. A listed
+# fixture that agrees fails the run until its line goes.

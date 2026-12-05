@@ -58,8 +58,8 @@ pub fn callArgIsValue(c: Mir.Callee, i: usize, display: Display) bool {
         .@"$bound_step",
         .@"$discontinuity",
         => (op.enableArg(Mir.callee.opKind(c)) orelse return false) == i,
-        // §5.10.3.3 a latest period participates in the event condition too.
-        .timer => i == 1 or i == 3,
+        // §5.10.3.3 latest period, time_tol and enable participate in the event condition.
+        .timer => i == 1 or i == 2 or i == 3,
         // §9.4.1/§9.7.3 the printing tasks: rendered by a printing artifact,
         // and recorded by a device's `say` (`contract.SaySite`)...
         .@"$display",
@@ -270,8 +270,9 @@ test "callArgIsValue: an event operator keeps only its enable (and a timer its p
         try t.expectEqual(i == 4, callArgIsValue(.cross, i, .drop));
         try t.expectEqual(i == 3, callArgIsValue(.above, i, .drop));
         // §5.10.3.3 "the next event will be scheduled based on the LATEST
-        // value of the start_time and period": the period is live too.
-        try t.expectEqual(i == 1 or i == 3, callArgIsValue(.timer, i, .drop));
+        // value of the start_time and period", and `time_tol` (#136) is read
+        // at evaluation and accept too.
+        try t.expectEqual(i == 1 or i == 2 or i == 3, callArgIsValue(.timer, i, .drop));
         // §4.5.8 has no enable, and its input is its own unit's.
         try t.expect(!callArgIsValue(.transition, i, .emit));
         // §4.5.14 `ddx(expr, probe)`: the probe names a lane, it is not a value.

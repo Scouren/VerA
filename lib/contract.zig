@@ -29,15 +29,21 @@
 //! - `pub fn validateHost(comptime H: type, comptime D: type) void`
 //! - `pub const gm`: the transcendentals namespace (`contract/gm.zig`)
 //! - re-exported from `contract/build_config.zig`: `validating`, `DevicePart`
-//! - from `contract/display_records.zig`: `StatusSite`, `SaySite`, `Say`,
-//!   `SayPass`, `statusCode`, `statusSite`, `formatStatus`, `formatSay`
+//! - from `contract/display_records.zig`: `StatusSite`, `Severity`, `SaySite`,
+//!   `Say`, `SayPass`, `statusCode`, `statusSite`, `formatStatus`, `formatSay`
+//! - from `contract/c_format.zig`: `formatC`
+//! - `contract/str_real.zig` as `str_real` (§9.4.3's real conversions), and its
+//!   text as `str_real_source`
 //! - from `contract/sim_state.zig`: `UpdateResult`, `StateClass`, `StateCtlOp`,
-//!   `AnalysisKind`, `SimState`, `SimReads`, `Constant`, `LimitResult`,
-//!   `stateClass`, `simReads`, `InstancePtr`
+//!   `AnalysisKind`, `SimState`, `timeTol`, `SimReads`, `Constant`, `FieldUse`,
+//!   `LimitResult`, `stateClass`, `simReads`, `limitSimReads`, `fieldUse`,
+//!   `nFields`, `InstancePtr`
 //! - from `contract/metadata.zig`: `UnknownKind`, `DeclMeta`
 //! - from `contract/noise.zig`: `NoiseGen`, `NoiseTable`, `PsdTerm`,
 //!   `sortNoiseTable`, `noiseTable`, `noiseTableAt`
 //! - from `contract/host_callbacks.zig`: `Systf`, `SystfHost`, `FileIo`, `fileIo`
+//! - `contract/vpi_lib.zig` as `vpi_lib` (the Clause 12 analog host library's C
+//!   interface), and its `VpiLib`
 //! - from `contract/ac.zig`: `AcGen`, `AcPhasor`, `acStimActive`, `acDynSlots`
 //! - from `contract/masks.zig`: `nU`, `MaskOf`, `Mask`, `derivReads`,
 //!   `limitReads`, `limitWrites`, `ddxReads`, `JacConst`, `JacWhen`,
@@ -63,12 +69,16 @@ const metadata = @import("contract/metadata.zig");
 const noise = @import("contract/noise.zig");
 const host_callbacks = @import("contract/host_callbacks.zig");
 const ac = @import("contract/ac.zig");
+/// The Clause 12 analog host library's C interface (`VpiLib`).
+pub const vpi_lib = @import("contract/vpi_lib.zig");
 const masks = @import("contract/masks.zig");
 const rows_file = @import("contract/rows.zig");
 const family = @import("contract/family.zig");
 const family_check = @import("contract/family_check.zig");
 const lead = @import("contract/lead.zig");
 const validate_file = @import("contract/validate.zig");
+const c_format = @import("contract/c_format.zig");
+const str_real_file = @import("contract/str_real.zig");
 
 /// The VerA release that generated a device, and that this file ships with
 /// (semver; `build.zig.zon`'s `.version`, which a test in `zig build test`
@@ -112,6 +122,7 @@ pub const gm = gm_file;
 pub const validating = build_config.validating;
 pub const DevicePart = build_config.DevicePart;
 pub const StatusSite = display_records.StatusSite;
+pub const Severity = display_records.Severity;
 pub const SaySite = display_records.SaySite;
 pub const Say = display_records.Say;
 pub const SayPass = display_records.SayPass;
@@ -119,16 +130,30 @@ pub const statusCode = display_records.statusCode;
 pub const statusSite = display_records.statusSite;
 pub const formatStatus = display_records.formatStatus;
 pub const formatSay = display_records.formatSay;
+/// A C format over 8-byte arguments (f64s, or i64 bits where flagged), as a
+/// host prints a recorded `Say` or status.
+pub const formatC = c_format.formatC;
+/// §9.4.3's real conversions (`zCReal`): the contract's, so a host's
+/// `formatC` and a device print one text; `kernels` re-exports it.
+pub const str_real = str_real_file;
+/// `str_real`'s text, for `kernels`' device-text splice.
+// ponytail: goes with the splice once kernels ship as a module (lib/TODO.md step 9).
+pub const str_real_source = @embedFile("contract/str_real.zig");
 pub const UpdateResult = sim_state.UpdateResult;
 pub const StateClass = sim_state.StateClass;
 pub const StateCtlOp = sim_state.StateCtlOp;
 pub const AnalysisKind = sim_state.AnalysisKind;
 pub const SimState = sim_state.SimState;
+pub const timeTol = sim_state.timeTol;
 pub const SimReads = sim_state.SimReads;
 pub const Constant = sim_state.Constant;
+pub const FieldUse = sim_state.FieldUse;
 pub const LimitResult = sim_state.LimitResult;
 pub const stateClass = sim_state.stateClass;
 pub const simReads = sim_state.simReads;
+pub const limitSimReads = sim_state.limitSimReads;
+pub const fieldUse = sim_state.fieldUse;
+pub const nFields = sim_state.nFields;
 pub const InstancePtr = sim_state.InstancePtr;
 pub const UnknownKind = metadata.UnknownKind;
 pub const DeclMeta = metadata.DeclMeta;
@@ -140,6 +165,7 @@ pub const noiseTable = noise.noiseTable;
 pub const noiseTableAt = noise.noiseTableAt;
 pub const Systf = host_callbacks.Systf;
 pub const SystfHost = host_callbacks.SystfHost;
+pub const VpiLib = vpi_lib.VpiLib;
 pub const FileIo = host_callbacks.FileIo;
 pub const fileIo = host_callbacks.fileIo;
 pub const AcGen = ac.AcGen;
@@ -224,7 +250,8 @@ test {
     _ = family_check;
     _ = lead;
     _ = validate_file;
-    _ = @import("contract/c_format.zig");
+    _ = c_format;
+    _ = str_real_file;
     _ = @import("contract/host_fields.zig");
     _ = @import("contract/validate_entries.zig");
     _ = @import("contract/validate_shape.zig");
@@ -326,6 +353,26 @@ test "deriv_reads/jac_const: a linear device needs no lane, and the table is its
                 if (@backingInt(e.row) == row and @backingInt(e.col) == col) want = e.g;
             }
             try std.testing.expectEqual(want, r1[row].v - r0[row].v);
+        }
+    }
+}
+
+test "fieldUse: #134's spec example, bits asserted (oracle 1)" {
+    comptime validate(mocks.MockFieldUse);
+    const got = fieldUse(mocks.MockFieldUse);
+    try std.testing.expectEqual(7, got.len);
+    const want = mocks.MockFieldUse.field_use;
+    try std.testing.expectEqual(want, got);
+    // One field per bit, nothing else set: `fieldUse` is `D.field_use`
+    // verbatim when declared, and each entry below is exactly one bit.
+    inline for (.{
+        .{ 0, "res" },   .{ 1, "jac" },      .{ 2, "q" },        .{ 3, "limit" },
+        .{ 4, "state" }, .{ 5, "w_update" }, .{ 6, "w_commit" },
+    }) |c| {
+        inline for (@typeInfo(FieldUse).@"struct".field_names) |f| {
+            if (comptime std.mem.eql(u8, f, "_")) continue;
+            const want_bit = comptime std.mem.eql(u8, f, c[1]);
+            try std.testing.expectEqual(want_bit, @field(got[c[0]], f));
         }
     }
 }

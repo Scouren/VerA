@@ -2,6 +2,88 @@
 
 ## Unreleased
 
+- **The new pipeline's VPI library (`libvera-vpi-next.a`) runs analog
+  designs** (VAMS-2023 Clause 12): the object model of a `.va` design, its
+  analyses walked over a device library built for it, and analog calltf,
+  derivtf and the external host. For ESPice's port, two names change:
+  `session.open(gpa, table)` takes the emitted `vpi_table` rather than an
+  analysis result, and `analog.Lib` is `contract.VpiLib`, one exported
+  `vera_vpi_lib` table in place of eighteen `vera_vpi_*` symbols (its
+  `systf_name`/`systf_tok` are gone: a call row's payload is its device
+  call index).
+}
+
+- **`zig build test` after a one-line `src/Sema.zig` edit takes 44 s in its
+  build slot, where it took 145 s** (median of 3 each, 2026-12-04, on a
+  shared 16-core machine): `tests/unit.zig`'s artifact runs as 8 shards
+  (zrunner `--shard=i/n`, the same 778 test names), `tools/build-slot.sh`
+  runs `test` alone at `-j8` (1.6 GB peak from a cold cache), the 186 VPI
+  fixture runs cache on their inputs instead of rerunning every build, and
+  `tools/diag_gaps.py` scans each line once (11.0 to 1.9 s for `check` and
+  for `selftest`). New `tools/quick.sh` (`check` plus the touched modules'
+  `test-<module>`): 19 s for that edit. Two timing races in
+  `build-slot.sh selftest` that failed `test` under load are gone.
+- **A host that prints through an `--display=emit` device declares
+  `pub const vera_kernels: @import("std_kernels").Options = .{ .report_domain = true }`
+  in its root to get §4.3.2's run-time domain reports** (E0602-E0609 and a
+  real `%` by zero); the new backend's kernels read the option from the
+  root, where the old device carried the report itself. The testbench
+  (`--run`, `--emit-exe`) declares it; a `.record` device, what ESPice
+  builds, is not affected.
+- **A `.record` device's 64-bit integer reaches the host exactly**
+  (IEEE 1364-2005 §17.1.1.3, VAMS-2023 §9.4.3; contract change):
+  `SaySite` gains `ints`, empty or one flag per value, and a flagged value
+  in `Say.buf` is an i64's bits rather than an f64, so a `%d`/`%h`/`%o`/`%b`
+  of an integer past 2^53 no longer prints rounded
+  (`integer_parameter_precision_conditional.va`: 4702394921427289928, was
+  4702394921427290112). `formatSay` decodes it; a host that reads records
+  itself checks the flag (`Say`'s doc). `formatC` takes the flags after
+  its values (`&.{}` for all reals), flags for the leading ones. A device
+  without `ints` reads as before. `StatusSite` gains the same `ints` (at
+  most 4) for `$fatal`/`$error`'s `vera_status_args__`, which
+  `formatStatus` decodes. TODO.md §4.
+
+- **A `timer()` fires on the point that lands a rounding error short of its
+  deadline, and no step is bounded by what is left** (VAMS-2023 §5.10.3.3):
+  the event was due at `t >= deadline` only, and an OSDI library then asked
+  for the residue as the next step, which ngspice refuses (`Timestep too
+  small`). The tolerance is `contract.timeTol`, 1e-9 of the step and at
+  least 16 epsilons of `t`, or the call's `time_tol` where that is wider, up
+  to a quarter of the period; the event test, the next deadline and the OSDI
+  bound share it, so a deadline fires once (#136).
+- **A device may carry its OSDI host's tables as data** (additive; a device
+  without them still builds): `osdi_entries`, `osdi_param_fields`,
+  `osdi_param_kinds`, `osdi_param_names`, `osdi_param_name_at` and
+  `osdi_param_flags`, which `lib/osdi_dyn` otherwise derives at compile
+  time, and every device `codegen/zig` emits now declares them. A Debug
+  build checks each against the derived one element for element and names
+  the first index that differs. The descriptor's parameter records are
+  filled at load: a 1,600-parameter library on the old backend went from
+  549 to 174 KB. On the new backend's 1,600-parameter `wide` device the
+  `setup` and `state` parts compile in 1.63 s each where they took 2.53 s;
+  library sizes and checksums are unchanged on all nine dv0 devices.
+- **A generated device now declares `field_use` and `limit_sim_reads`**: one
+  `contract.FieldUse` per `Instance` field, in declaration order, naming
+  which outputs a read of it can reach and which entry points write it
+  directly (a path latch is `q`/`w_commit` only; the field an ordinary held
+  value advances is `w_update`, never `w_commit`), and which `SimState`
+  fields `limit` reads, so a host that recorded a linearization on an
+  instance row can tell, field by field, whether it may replay it instead
+  of calling the device again. Both are text scans over the whole rendered
+  device, `sim_reads`' own technique; `limit_sim_reads` is not
+  `contract.limitReads`, the pre-existing unknown mask (#134).
+- **A host prints a device's recorded reals as the device does** (§9.4.3;
+  C11 7.21.6.1): `contract.formatC`, behind `formatSay` and `formatStatus`,
+  rendered `%e/%f/%g` through Zig's float formatter, which rounds a tie
+  away from zero, so `%.0f` of 2.5 printed `3` where the device and C print
+  `2`; held to glibc's `snprintf`, 16,306 of 92,432 conversions differed.
+  `%r` now spells 10³ `K` and carries 999.996 to `1.00K`, as the device
+  does. The real conversions are the contract's own (`contract.str_real`),
+  and `zig build test-printf` holds `formatC` to `snprintf` (#132).
+- **A split device build runs at most `--jobs=N` `zig` processes at once**
+  (default: the CPU count), where it started every part and setup chunk
+  together, up to 67 (#133).
+
 ## v0.23.0 — 2026-11-02
 
 On Suite VAMS-CONFORMANCE, we score Verilog-A 2452/2452, Verilog 3611/3611, Verilog-AMS 755/755, Cumulative: 6818/6818.

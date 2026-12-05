@@ -14,6 +14,8 @@ const external = @import("build/external.zig");
 const runs = @import("build/runs.zig");
 const unit = @import("build/unit.zig");
 const vpi = @import("build/vpi.zig");
+const vpi_next = @import("build/vpi_next.zig");
+const rewrite = @import("build/rewrite.zig");
 const Build = std.Build;
 const M = common.M;
 const byName = common.byName;
@@ -84,12 +86,21 @@ pub fn build(b: *Build) void {
     const va_gen: devices.Gen = .{ .exe = gen_exe, .copy = gen_copy, .cached = b.option(bool, "va-cache", "Regenerate a test device's Zig only when its source, its `include`s or its arguments change, not when vera does (default true; false: every vera change regenerates)") orelse true };
 
     const runner: Build.Step.Compile.TestRunner = .{ .path = b.path("tools/zrunner.zig"), .mode = .simple };
-    const g: common.Graph = .{ .b = b, .m = m, .mods = mods, .exe = exe, .test_step = test_step, .all_step = all_step, .runner = runner, .results_dir = results_dir };
+    const g: common.Graph = .{ .b = b, .m = m, .mods = mods, .exe = exe, .vpi_host = vpi_host, .test_step = test_step, .all_step = all_step, .runner = runner, .results_dir = results_dir };
 
     const added = unit.add(g, language == .ams);
-    runs.add(g, added.suite_exe, added.check, espice_path);
-    vpi.add(g, vpi_host);
+    // The diff steps keep the old `exe`; they need unit's `test-<module>` steps.
+    const next = rewrite.add(g);
+    unit.addDeviceProbe(g, next);
+    // P0 (research/plan/switch.md): rehearse C2 on every step that takes a `vera`.
+    const flip = b.option(bool, "next", "Rehearse C2: every step that takes a `vera` runs vera-next") orelse false;
+    var gt = g;
+    if (flip) gt.exe = next;
+    if (flip and !target.query.isNative()) test_step.dependOn(&b.addFail("-Dnext needs P9: vera-next is built for the host only").step);
+    runs.add(gt, added.suite_exe, added.check, espice_path);
+    vpi.add(g, vpi_host); // plan-vpi flips the VPI library
+    if (target.result.os.tag != .wasi) vpi_next.add(g, vpi_next.library(g));
     if (language != .ams) return;
-    devices.add(g, va_gen);
-    external.add(g);
+    devices.add(gt, va_gen, next, flip);
+    external.add(gt, next);
 }

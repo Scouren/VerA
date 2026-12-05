@@ -258,6 +258,33 @@ fn lowerSource1364(a: std.mem.Allocator, src: []const u8) !digital.Lowered {
     };
 }
 
+/// The §17 transcript of `src` through the IEEE 1364 route, its `Zcu` on
+/// `std.testing.allocator` and the lowering on the arena `a`, as the driver
+/// splits them: a table the lowering grows with the arena fails `deinit`.
+fn run1364(a: std.mem.Allocator, src: []const u8) ![]const u8 {
+    var pp: vams.Preprocessor = .init(a, .{ .std_defs = false });
+    try pp.addUnit("ieee1364.v", src);
+    while (try pp.run()) |_| return error.UnexpectedInclude;
+    const out = try a.create(vams.Preprocessor.Output);
+    out.* = pp.output();
+    const text = try a.dupeSentinel(u8, out.text, 0);
+    const tree = try a.create(vams.Ast);
+    tree.* = try vams.Ast.parse(a, text, .{ .discrete = true });
+    try std.testing.expectEqual(@as(usize, 0), tree.errors.len);
+    const vir = try vams.AstGen.generate(a, tree, .{ .directives = out.directives, .ieee1364 = true });
+    var zcu: Zcu = try .init(std.testing.allocator);
+    defer zcu.deinit();
+    _ = try zcu.addFile("ieee1364.v", vir, 0);
+    try Sema.elaborate(&zcu, .{ .roots = .all, .ieee1364 = true });
+    try std.testing.expectEqual(@as(usize, 0), zcu.failed.len);
+    var why: digital.Why = .{};
+    const lowered = digital.lower(a, &zcu, .{ .sources = &.{.{ .tree = tree, .pp = out }} }, &why) catch |e| {
+        std.debug.print("lowering {t}: {s} (at {d})\n", .{ e, why.text, why.at });
+        return error.TestUnexpectedResult;
+    };
+    return transcript(a, &lowered.program);
+}
+
 /// The one `.task` row of `p.insts` whose `Program.Task.kind` is `kind`:
 /// its pc and its `Task.a` payload index. A test failure when there is
 /// none or more than one (dlower.md T3's blame tests want exactly one
@@ -1672,4 +1699,16 @@ test "§15.5.1: limits no delays can meet relax the most negative to 0 (W1162), 
         try std.testing.expectEqualSlices(u32, &.{0}, on.tchk_relaxed);
         try std.testing.expectEqualStrings(try transcript(a, &zero.program), try transcript(a, &on.program));
     }
+}
+
+// G-D3/G-D5 (conformance-next ivtest rows). Oracle: each design's own
+// self-check as ivtest's gold and the old `vera` print it.
+
+test "a top parameter and a child instance intern their names on the Zcu's allocator, not the lowering's arena (ivtest pr2913927 freed with the wrong one)" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expectEqualStrings("3 1\n", try run1364(arena.allocator(),
+        \\module kid(o); output o; assign o = 1'b1; endmodule
+        \\module top; parameter p = 3; wire w; kid k(w); initial #1 $display("%0d %b", p, w); endmodule
+    ));
 }

@@ -544,7 +544,7 @@ fn childInstance(w: *Walk, f: u32, scope: u32, i: Inst.Index, prefix: []const u8
         .gate => return gates.instance(l, f, i),
         .udp, .module => {},
     }
-    const target = try l.zcu.intern_pool.getString(l.a, vir.string(in.target));
+    const target = try l.zcu.intern_pool.getString(l.zcu.gpa, vir.string(in.target));
     if (l.zcu.modules.get(target)) |d| if (l.zcu.declRow(d).kind == .primitive) return gates.udp(l, f, i, d);
     if (in.flags.kind == .udp) return l.reject(f, i.toRef(), "A.4.1.1: a module instance takes no delay; `#( … )` is its parameter value assignment");
     const name = vir.string(in.name);
@@ -565,7 +565,7 @@ fn place(w: *Walk, f: u32, scope: u32, i: Inst.Index, prefix: []const u8, name: 
     // §2.7.1 an escaped name is one segment of `Zcu`'s paths.
     const seg = try walk.segment(l.a, name);
     const full = if (index) |k| try std.fmt.allocPrint(l.a, "{s}{s}[{d}]", .{ prefix, seg, k }) else try std.fmt.allocPrint(l.a, "{s}{s}", .{ prefix, seg });
-    const key: Child = .{ .parent = w.index, .name = try l.zcu.intern_pool.getString(l.a, full) };
+    const key: Child = .{ .parent = w.index, .name = try l.zcu.intern_pool.getString(l.zcu.gpa, full) };
     const child = w.children.get(key) orelse return l.refuse("an instance the elaboration did not make");
     w.placed[child] = .{ .scope = scope, .frame = f, .inst = i, .index = index, .lane = lane, .at = at, .name = name };
     try vpi.siteIn(l, f, .instance, i, child);

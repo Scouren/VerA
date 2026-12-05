@@ -336,7 +336,7 @@ fn finalValue(l: *Lower, f: u32, i: Inst.Index) Error!struct { frame: u32, value
     var value = p.value;
     if (l.frames.items[f].parent == none and walk.isOverridable(vir, i)) {
         const k = l.frames.items[f].instance;
-        const name = try l.zcu.intern_pool.getString(l.a, vir.string(p.name));
+        const name = try l.zcu.intern_pool.getString(l.zcu.gpa, vir.string(p.name));
         if (l.zcu.defparam_sources.get(.{ .instance = k, .name = name })) |src| {
             // §12.2.1 a defparam takes precedence: its value as written, in
             // the instance writing it.

@@ -94,6 +94,12 @@ plusargs: bool = false,
 /// Per instruction: an `alloc`'s `Instance` field when §5.10 holds it (a
 /// held array's on its first slot only: one `[n]` field).
 held_field: []?[]const u8 = &.{},
+/// Per instruction: at a held array's first slot, its store sites when
+/// it is patched in place (#82, `state.planPatches`), else null.
+held_sites: []?[]const Air.Inst.Index = &.{},
+/// Per instruction: a patched store site's index in its array's sites, or
+/// `state.no_site`.
+held_site_of: []u8 = &.{},
 /// Per instruction: the §3.2.2 array an `alloc` is an element of, and how
 /// `Function` writes it (one indexed read or write per chain, `array.zig`).
 group: []array.Group = &.{},
@@ -289,6 +295,7 @@ pub fn genFile(dg: *DeclGen, w: *std.Io.Writer) Error!void {
     try dg.givenBits();
     try array.plan(dg);
     try state.plan(dg);
+    try state.planPatches(dg);
     try collapse.plan(dg);
     const p = try stamps.plan(dg);
     try ops.plan(dg);
@@ -352,7 +359,12 @@ pub fn genReturn(dg: *DeclGen, f: *Function) Error!void {
     for (d.contributions.items(.wrote), dg.switch_flag, 0..) |slot, on, k| if (on) try dg.print(f.w, " .w{d} = s{d},", .{ k, @backingInt(slot) });
     for (d.charge_sites.items(.slot), 0..) |slot, k| try dg.print(f.w, " .c{d} = s{d},", .{ k, @backingInt(slot) });
     if (dg.options.vpi_contribs) try vpi.genReturn(dg, f.w);
-    for (dg.held_field, 0..) |h, i| if (h != null) try dg.print(f.w, " .h{d} = s{d},", .{ i, i });
+    for (dg.held_field, 0..) |h, i| if (h != null) {
+        // #82: a patched array returns its sites' triples, not itself.
+        if (dg.held_sites[i]) |sites| {
+            for (0..sites.len) |j| try dg.print(f.w, " .h{0d}_w{1d} = s{0d}_w{1d}, .h{0d}_k{1d} = s{0d}_k{1d}, .h{0d}_v{1d} = s{0d}_v{1d},", .{ i, j });
+        } else try dg.print(f.w, " .h{d} = s{d},", .{ i, i });
+    };
     for (d.limit_slots.items(.slot), 0..) |slot, k| try dg.print(f.w, " .l{d} = s{d},", .{ k, @backingInt(slot) });
     try limit.genReturn(dg, f.w);
     try ops.genReturn(dg, f.w);
@@ -876,7 +888,12 @@ fn genCore(dg: *DeclGen, w: *std.Io.Writer, uses: Function.Uses, body: []const u
     const d = dg.device;
     // The fields typed over `S`: an integer held value is an `i64`.
     var reals = d.charge_sites.len;
-    for (dg.held_field, 0..) |h, i| reals += @intFromBool(h != null and dg.air.instructions.items(.data)[i].ty == InternPool.Index.real_type);
+    for (dg.held_field, 0..) |h, i| {
+        const real = h != null and dg.air.instructions.items(.data)[i].ty == InternPool.Index.real_type;
+        // A patched array with no store site carries no field.
+        const fields = if (dg.held_sites[i]) |sites| sites.len else 1;
+        reals += @intFromBool(real and fields != 0);
+    }
     for (d.contributions.items(.resist)) |slot| reals += @intFromBool(dg.live.assigned[@backingInt(slot)]);
     for (dg.switch_flag) |on| reals += @intFromBool(on);
     reals += d.limit_slots.len + dg.op_sites.len + dg.path_sites.len + limit.coreReals(dg);
@@ -888,6 +905,14 @@ fn genCore(dg: *DeclGen, w: *std.Io.Writer, uses: Function.Uses, body: []const u
     for (d.charge_sites.items(.slot), 0..) |slot, k| try dg.print(w, " c{d}: F.zOf(S, 0x{f}),", .{ k, dg.live.mask(@backingInt(slot)) });
     if (dg.options.vpi_contribs) try vpi.genCoreFields(dg, w);
     for (dg.held_field, 0..) |h, i| if (h != null) {
+        if (dg.held_sites[i]) |sites| {
+            const ty = dg.air.instructions.items(.data)[i].ty;
+            for (0..sites.len) |j| {
+                try dg.print(w, " h{0d}_w{1d}: bool, h{0d}_k{1d}: i64, h{0d}_v{1d}: ", .{ i, j });
+                if (ty == InternPool.Index.real_type) try dg.print(w, "F.zOf(S, 0x{f}),", .{dg.live.mask(@intCast(i))}) else try dg.print(w, "i64,", .{});
+            }
+            continue;
+        }
         // A held array returns whole: one `[n]` field.
         try dg.print(w, " h{d}: ", .{i});
         if (state.arrayLen(dg, i)) |n| try dg.print(w, "[{d}]", .{n});
@@ -1088,19 +1113,34 @@ fn outputType(dg: *const DeclGen, slot: Air.Inst.Index) enum { real, int, other 
 }
 
 fn genAcDyn(dg: *DeclGen, w: *std.Io.Writer, p: stamps.Plan) Error!void {
+    const mw = dg.live.mw;
     const cols = try acDynCols(dg) orelse return;
     const n = dg.nU();
+    // §5.6.1.2 a delay (or filter) under `ddt` reaches its row through `q`:
+    // each row's charge pattern, as `q_pattern` builds it.
+    const q_pat = try dg.arena.alloc(u64, n * mw);
+    @memset(q_pat, 0);
+    const sites = dg.device.charge_sites.items(.slot);
+    for (p.q) |q| for (q_pat[q.row * mw ..][0..mw], dg.live.mask(@backingInt(sites[q.site])).words) |*o, m| {
+        o.* |= m;
+    };
     var slots: std.Io.Writer.Allocating = .init(dg.arena);
     for (0..n) |r| for (0..n) |c| {
         const bit = @as(u64, 1) << @intCast(c % 64);
-        if (cols[c / 64] & bit != 0 and p.row(@intCast(r)).words[c / 64] & bit != 0) try dg.print(&slots.writer, " {d},", .{r * n + c});
+        const reads = (p.row(@intCast(r)).words[c / 64] | q_pat[r * mw + c / 64]) & bit != 0;
+        if (cols[c / 64] & bit != 0 and reads) try dg.print(&slots.writer, " {d},", .{r * n + c});
     };
     // Switch Q6: none when no slot is (an operator whose input reads no unknown).
     if (slots.written().len == 0) return;
     try dg.print(w, "\n/// §4.5.7/§4.5.11/§4.5.12 the slots `row * n_u + col` whose small-signal\n/// value depends on frequency (`contract.acDynSlots`).\npub const ac_dyn_slots = [_]u32{{{s}", .{slots.written()});
     try dg.print(w, " }};\n\n/// Each `ac_dyn_slots` entry's frequency-dependent term at `omega`.\npub fn acDyn(comptime Fw: type, model: *const Model, inst: InstancePtr, x: *const [n_u]f64, sim: contract.SimState, omega: Fw, out: *[ac_dyn_slots.len]std.math.Complex(Fw)) void {{\n    const S = K.ac.Ac(n_u, Fw);\n", .{});
     try dg.genRun(w, p, .ac_dyn);
-    try dg.print(w, "    inline for (ac_dyn_slots, 0..) |s, k| out[k] = .{{ .re = res[s / n_u].acRe(s % n_u), .im = res[s / n_u].acIm(s % n_u) }};\n}}\n", .{});
+    if (dg.device.charge_sites.len == 0) {
+        try dg.print(w, "    inline for (ac_dyn_slots, 0..) |s, k| out[k] = .{{ .re = res[s / n_u].acRe(s % n_u), .im = res[s / n_u].acIm(s % n_u) }};\n}}\n", .{});
+        return;
+    }
+    // The charge rows' frequency-dependent part enters as jω·q.
+    try dg.print(w, "    const qr = contract.qRows(Self, S, {f});\n    inline for (ac_dyn_slots, 0..) |s, k| out[k] = .{{ .re = res[s / n_u].acRe(s % n_u) - omega * qr[s / n_u].acIm(s % n_u), .im = res[s / n_u].acIm(s % n_u) + omega * qr[s / n_u].acRe(s % n_u) }};\n}}\n", .{Sites{ .dg = dg, .zero = false }});
 }
 
 /// The columns a frequency-dependent operator reads (`mw` words), or null

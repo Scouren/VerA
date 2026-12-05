@@ -590,6 +590,63 @@ test "§5.8.1 an analog operator under a condition that moves is E0514; a static
     try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
 }
 
+test "§5.6.1.2 a flow read of a source branch with a reactive half differentiates the retained charge again (asmhemt101_0.va:1196)" {
+    // Oracle: the old `expr_access` flow read, by hand: the retained value
+    // is resist + ddt(charge), the ddt a second operator instance of its own
+    // (one op-state node, one more charge site), and no E0512.
+    var o = try lower(
+        \\module m(p, n); inout p, n; electrical p, n; real r;
+        \\  analog begin
+        \\    I(p, n) <+ V(p, n) / 1k + ddt(1p * V(p, n));
+        \\    r = I(p, n);
+        \\    I(p) <+ 1u * r;
+        \\  end
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, o.tables, "charge "));
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, o.tables, " op_state\n"));
+}
+
+test "§4.5.3 a sum of ddt terms under a factor is one charge site (ekv3.va:935, L_UTSOI_102_module.include:2564)" {
+    // Oracle: the old `reactive.lowerReactive` `.add, .sub` arm, by hand:
+    // ddt is linear, so `k * (g * ddt(V(p)) - ddt(V(n)))` is one reactive
+    // term whose charge is k·(g·V(p) − V(n)): one site, no E0512.
+    var o = try lower(
+        \\module m(p, n); inout p, n; electrical p, n; parameter real k = 2.0; real g;
+        \\  analog begin
+        \\    g = V(p, n);
+        \\    I(p, n) <+ k * (g * ddt(V(p)) - ddt(V(n))) * 3.0;
+        \\  end
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, o.tables, "charge "));
+}
+
+test "§5.8.1 an analog operator under `&&`/`||` of parameters is static; one operand that moves is E0514 (bsimcmg_body.include:3015)" {
+    // Oracle: VAMS-2023 §5.8.1 / §4.5.15, by hand: `SHMOD != 0 && RTH0 > 0.0`
+    // reads two parameters, fixed for the whole analysis (BSIM-CMG's
+    // self-heating branch); `&&` with a probe operand can change.
+    var o = try lower(
+        \\module m(p); inout p; electrical p; parameter integer sh = 1; parameter real r = 1.0;
+        \\  analog begin
+        \\    if (sh != 0 && r > 0.0) I(p) <+ ddt(V(p));
+        \\    if (sh == 0 || r <= 0.0) I(p) <+ ddt(2 * V(p));
+        \\  end
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    try expectCode(
+        \\module m(p); inout p; electrical p; parameter integer sh = 1;
+        \\  analog if (sh != 0 && V(p) > 0.0) I(p) <+ ddt(V(p));
+        \\endmodule
+    , .E0514);
+}
+
 test "§7.2.2/§6.6 a digital process a generate scheme brings in is judged; one it leaves out is not" {
     // §4.5.15 an analog operator "can not be used inside an initial or
     // always block": the old checker saw the flattened design, every
@@ -2141,4 +2198,20 @@ test "C18: §7.3.1 a select of a digital reg past 32 bits reads its word rows; a
     // Bits 35:33 are bits 3:1 of word 1: word 1 = 0b1010 reads 0b101 = 5.
     try std.testing.expectEqual(@as(f64, 10.0), try o.valueWith(0, 0, &.{2.0}, &.{.{ "w__w1", .{ .int = 0b1010 } }}));
     try expectCode("module m(p); inout p; electrical p; reg [31:0] r; always #1 r = r + 1; analog I(p) <+ r; endmodule", .E0222);
+}
+
+test "§2.9 a vera_timepoint statement that assigns nothing is no E0531 region" {
+    // Oracle: the old `timepoint.zig` `lowerTimepoint` ("Nothing assigned,
+    // nothing to cache"), over status_ops.va's `$error` statement; the same
+    // statement beside an assignment is still judged.
+    const head = "module m(p); inout p; electrical p; parameter integer mode = 0; real y; analog begin ";
+    inline for (.{
+        .{ "(* vera_timepoint *) if (mode == 3) $error(\"e\");", 0 },
+        .{ "(* vera_timepoint *) begin y = 1.0; if (mode == 3) $error(\"e\"); end", 1 },
+    }) |c| {
+        var o = try lower(head ++ c[0] ++ " I(p) <+ V(p); end endmodule");
+        defer o.deinit();
+        try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+        try std.testing.expectEqual(@as(usize, c[1]), o.analysis.?.device.timepoints.items.len);
+    }
 }

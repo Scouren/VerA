@@ -30,7 +30,11 @@ set -u
 # The oracle: scratch trees, scratch locks, small budgets. vera-codegen is
 # moved only under both guards: with the other slot held, a read-only global
 # cache must see no `mv` at all (the park R6 first did before the guards).
+# Heavy slots: one per ~8 GB above 6 GB of RAM, 2 to 6 (a corpus step peaks near 7.5 GB);
+# VERA_HEAVY_SLOTS overrides. cache-budget.sh computes the same count.
+heavy_slots=${VERA_HEAVY_SLOTS:-$(awk '/MemTotal/{n=int(($2/1048576-6)/8); print (n<2?2:(n>6?6:n))}' /proc/meminfo)}
 if [ "${1:-}" = selftest ]; then
+  export VERA_HEAVY_SLOTS=2 heavy_slots=2
   T=$(mktemp -d) || exit 1
   fail=0
   setup() {
@@ -122,14 +126,20 @@ rotate_if_over() {
   [ -d "$path" ] || return 0
   size=$(du -sb ${keep:+--exclude="$keep"} "$path" 2>/dev/null | cut -f1)
   [ -n "$size" ] && [ "$size" -gt "$budget" ] || return 0
-  other=$((1 - held))
-  exec {ofd}>"$lock_dir/vera-heavy.$other.lock"
-  if ! flock -n "$ofd"; then
-    exec {ofd}>&-
-    return 0
-  fi
+  # Every other heavy slot, held at once: no corpus step may be running.
+  ofds=()
+  for other in $(seq 0 $((heavy_slots - 1))); do
+    [ "$other" = "$held" ] && continue
+    exec {ofd}>"$lock_dir/vera-heavy.$other.lock"
+    if ! flock -n "$ofd"; then
+      exec {ofd}>&-
+      for f in "${ofds[@]}"; do exec {f}>&-; done
+      return 0
+    fi
+    ofds+=("$ofd")
+  done
   if busy; then
-    exec {ofd}>&-
+    for f in "${ofds[@]}"; do exec {f}>&-; done
     return 0
   fi
   aside="$path.evicted.$$"
@@ -142,7 +152,7 @@ rotate_if_over() {
     mv "$path" "$aside"
     mkdir -p "$path" # the worktrees' `.zig-cache` links point here
   fi
-  exec {ofd}>&-
+  for f in "${ofds[@]}"; do exec {f}>&-; done
   nohup rm -rf "$aside" >/dev/null 2>&1 &
   disown
 }

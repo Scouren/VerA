@@ -11,6 +11,7 @@ const std = @import("std");
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
 const codegen = @import("../codegen.zig");
+const Air = @import("air");
 /// The device-lifetime state and the file's declarations.
 pub const DeclGen = @import("zig/DeclGen.zig");
 /// One body's statements.
@@ -56,7 +57,17 @@ pub fn generate(gpa: Allocator, in: codegen.Input, options: codegen.Options) All
             return .{ .fail = .{ .msg = try gpa.dupe(u8, dg.failure.?), .code = dg.failure_code, .inst = dg.failure_inst, .also = also } };
         },
     };
-    if (options.facts) |x| x.shared_noise = @import("zig/noise.zig").sharesGenerator(dg.noise_rows);
+    if (options.facts) |x| {
+        x.shared_noise = @import("zig/noise.zig").sharesGenerator(dg.noise_rows);
+        var n: usize = 0;
+        for (dg.systf_sites) |s| n += @intFromBool(s.task and s.read);
+        x.live_tasks = try gpa.alloc(Air.Inst.Index, n);
+        n = 0;
+        for (dg.systf_sites) |s| if (s.task and s.read) {
+            x.live_tasks[n] = s.call;
+            n += 1;
+        };
+    }
     const text = try out.toOwnedSlice();
     assert(text.len != 0);
     return .{ .ok = .{ .text = text } };

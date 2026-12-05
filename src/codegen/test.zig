@@ -280,6 +280,28 @@ test "D2 the tables a host reads: u_abstol, u_nodeset, q_lte, decl_meta" {
     try std.testing.expect(std.mem.find(u8, t, ".{ .kind = .net, .name = \"p\", .desc = \"input\" },\n    .{ .kind = .net, .name = \"n\", .desc = \"input\" },") != null);
 }
 
+test "OSDI instance parameters: only the `(* type = \"instance\" *)` ones are on the instance side (EKV 2.6: 92 records, not 159)" {
+    // Oracle: the old backend's `instance_params` (codegen/device
+    // unknowns.zig `emitInstanceParams`) and osdi_dyn's record order
+    // (`inst_idx`, `$mfactor`, then every parameter), by hand: `w` marked,
+    // `k` not, `kk` an aliasparam of `k` (a card name of its own, after the
+    // parameters): records w, $mfactor, w, k, kk.
+    const gpa = std.testing.allocator;
+    var r = try emit(gpa,
+        \\module d(p, n); inout p, n; electrical p, n;
+        \\  (* type = "instance" *) parameter real w = 1.0;
+        \\  parameter real k = 2.0;
+        \\  aliasparam kk = k;
+        \\  analog I(p, n) <+ w * k * V(p, n);
+        \\endmodule
+    );
+    defer r.deinit(gpa);
+    try expectAstGen(gpa, r.ok.text);
+    const t = r.ok.text;
+    try std.testing.expect(std.mem.find(u8, t, "pub const instance_params = [_][]const u8{\n    \"w\",\n};") != null);
+    try std.testing.expect(std.mem.find(u8, t, "pub const osdi_param_names = \"w\\x00$mfactor\\x00w\\x00k\\x00kk\\x00\";") != null);
+}
+
 test "D7 §3.4.7 an aliasparam is a card field that writes its original" {
     // Oracle: the old backend's text for this source (alias_card_write_
     // sets_original_given.va's): `trise` a field, `derive` copying it to
@@ -1158,4 +1180,29 @@ test "§4.5.12 every `zi_*` call with a period that is not positive is refused, 
     try std.testing.expectEqual(vams.Diag.Code.E0540, r.fail.code.?);
     try std.testing.expectEqual(@as(usize, 1), r.fail.also.len);
     try std.testing.expect(@backingInt(r.fail.inst.?) < @backingInt(r.fail.also[0].inst));
+}
+
+test "§12.32.3 a user task whose output the device reads is reported live (W0852), one whose output nothing reads is not" {
+    // Oracle: the old backend's `emitUnregistered`, which warned of the
+    // task calls its codegen kept: analog_systf_resistor_call.va (`current`
+    // read after the call) has W0852, systf_name_repeated_call_sites.va
+    // (`cur` never read) has none.
+    const gpa = std.testing.allocator;
+    inline for (.{
+        .{ " $my_task(x, V(p, n)); I(p, n) <+ x;", 1 },
+        .{ " $my_task(x, V(p, n)); I(p, n) <+ V(p, n);", 0 },
+    }) |c| {
+        var facts: codegen.Facts = .{};
+        var r = try emitOpts(gpa,
+            \\module d(p, n); inout p, n; electrical p, n; real x;
+            \\  analog begin
+        ++ c[0] ++
+            \\ end
+            \\endmodule
+        , .{ .strict = true, .facts = &facts });
+        defer r.deinit(gpa);
+        defer gpa.free(facts.live_tasks);
+        if (r == .fail) std.debug.print("{s}\n", .{r.fail.msg});
+        try std.testing.expectEqual(@as(usize, c[1]), facts.live_tasks.len);
+    }
 }

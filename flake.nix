@@ -8,6 +8,9 @@
     flake-utils.url = "github:numtide/flake-utils";
     zig-overlay.url = "github:mitchellh/zig-overlay";
     zig-overlay.inputs.nixpkgs.follows = "nixpkgs";
+    # The dev shells' Zig: the pinned snapshot plus parallel analysis and LLVM parts
+    # (0.18.0-dev.349+parallel-sema). No nixpkgs follows: that would build it from source.
+    zig-parallel.url = "github:OmarSiwy/Temp_Zig_Fork/parallel-sema-0.18-d924f83bf";
     # The conformance suite: its `conform` harness.
     conformance.url = "github:OpenFAT/VAMS-Conformance-Suite";
     conformance.inputs.nixpkgs.follows = "nixpkgs";
@@ -21,6 +24,7 @@
       nixpkgs-x86_64-darwin,
       flake-utils,
       zig-overlay,
+      zig-parallel,
       conformance,
     }:
     let
@@ -215,11 +219,15 @@
           config.allowDeprecatedx86_64Darwin = true;
         };
         built = veraFor pkgs;
-        zig = (zigsFor pkgs).master;
+        # The fork where it is built, the pinned Zig elsewhere.
+        zig = zig-parallel.packages.${system}.default or (zigsFor pkgs).master;
         # One global cache per toolchain: two builds of the same dev version
         # from different store paths share ~/.cache/zig's build-runner entry
         # and rebuild it on every `zig build` (about a minute each).
-        zigCache = ''export ZIG_GLOBAL_CACHE_DIR="''${XDG_CACHE_HOME:-$HOME/.cache}/zig-${builtins.baseNameOf zig}"'';
+        # ZIG_SEMA_THREADS=4: measured 2026-12-05 on 32 cores (one-line Sema edit, `check`: pinned 8.9 s,
+        # fork 4 threads 4.4 s, 8 threads 4.7 s); output bytes identical across runs. ZIG_LLVM_PARTS stays 1:
+        # at 4 or 8 the same -Ofast device compile gives different bytes run to run (reported upstream).
+        zigCache = ''export ZIG_GLOBAL_CACHE_DIR="''${XDG_CACHE_HOME:-$HOME/.cache}/zig-${builtins.baseNameOf zig}" ZIG_SEMA_THREADS=4'';
 
         # Drop what this system cannot build (availableOn alone misses `broken`).
         available = lib.filter (p: lib.meta.availableOn pkgs.stdenv.hostPlatform p && !(p.meta.broken or false));

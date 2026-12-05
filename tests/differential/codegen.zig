@@ -299,6 +299,9 @@ const RunFn = *const fn ([*]const [*:0]const u8, [*]const f64, u32, [*]const f64
 const SiteFn = *const fn (u32, *usize, *u32, *?[*]const bool) callconv(.c) ?[*]const u8;
 
 /// The f64s of display records one point may write.
+/// `dyn.zig`'s `ac_dyn_cap`: the slots one side's list may hold.
+const ac_dyn_cap = 1024;
+
 const say_cap = 1 << 14;
 
 /// A probe: evaluate the points from `start` to `point`, then only `side`.
@@ -651,7 +654,14 @@ fn runBatch(gpa: Allocator, arena: Allocator, io: Io, qs: *[2]link.Queue, work: 
                 mask_buf[0][0..libs[0].lookup(MasksFn, try arena.printSentinel("cg_o{d}_masks", .{k}, 0)).?(&mask_buf[0])],
                 mask_buf[1][0..libs[1].lookup(MasksFn, try arena.printSentinel("cg_n{d}_masks", .{k}, 0)).?(&mask_buf[1])],
             };
-            if (why orelse try decls.factsDiffer(arena, r.rel, libs[0].lookup(NameFn, "cg_fact_name").?, facts, masks)) |w|
+            const SlotsFn = *const fn (*[ac_dyn_cap]u32) callconv(.c) u32;
+            var slot_buf: [2][ac_dyn_cap]u32 = undefined;
+            const slot_n = [2]u32{
+                libs[0].lookup(SlotsFn, try arena.printSentinel("cg_o{d}_ac_dyn_slots", .{k}, 0)).?(&slot_buf[0]),
+                libs[1].lookup(SlotsFn, try arena.printSentinel("cg_n{d}_ac_dyn_slots", .{k}, 0)).?(&slot_buf[1]),
+            };
+            const slots: ?[2][]const u32 = if (slot_n[0] <= ac_dyn_cap and slot_n[1] <= ac_dyn_cap) .{ slot_buf[0][0..slot_n[0]], slot_buf[1][0..slot_n[1]] } else null;
+            if (why orelse try decls.factsDiffer(arena, r.rel, libs[0].lookup(NameFn, "cg_fact_name").?, facts, masks, slots)) |w|
                 // A declaration difference recorded before the build stays.
                 try whys.put(arena, r.rel, if (whys.get(r.rel)) |prev| try arena.print("{s}; {s}", .{ prev, w }) else w);
         };
@@ -879,10 +889,10 @@ fn compare(arena: Allocator, r: Ready, old_fn: RunFn, new_fn: RunFn, ver_fn: ?Ru
     } else false;
     const n = r.card.n_u;
     // dyn.zig's `len + extras`: the rows, Jacobians and charges, then the
-    // breakpoints, `stateCtl(.query)`, the noise PSDs at 3 frequencies, the AC phasors and the
+    // breakpoints, `stateCtl(.query)`, the noise PSDs at 3 frequencies, the AC phasors, `acDyn` at 2 and the
     // limiting hooks (`limit`'s x and verdict, `seed`, `limit_writes`).
     const rows_len = 2 * n + 2 * n * n;
-    const len = rows_len + 4 + 5 * n * n + 3 * n + 1;
+    const len = rows_len + 4 + 9 * n * n + 3 * n + 1;
     const outs = [3][]f64{ try arena.alloc(f64, len), try arena.alloc(f64, len), try arena.alloc(f64, len) };
     const says = [3][]f64{ try arena.alloc(f64, say_cap), try arena.alloc(f64, say_cap), try arena.alloc(f64, say_cap) };
     const kinds = try arena.alloc(Cell, say_cap);
@@ -1297,12 +1307,16 @@ const Decls = struct {
     /// new device then computes every lane the old one does; so does a
     /// `sim_reads` or `limit_sim_reads` that sets every bit the old sets. The other
     /// direction is how an undeclared lane reads as a wrong number (D1).
-    fn factsDiffer(d: *Decls, arena: Allocator, rel: []const u8, name_of: *const fn (u32) callconv(.c) ?[*:0]const u8, facts: [2][32]u64, masks: [2][]const u64) !?[]const u8 {
+    /// `ac_dyn_slots` likewise when the new list holds every old slot
+    /// (`slots`, `dyn.zig`'s `cg_<dev>_ac_dyn_slots`): `acDyn`'s values on
+    /// every slot are compared at two frequencies besides (NX3).
+    fn factsDiffer(d: *Decls, arena: Allocator, rel: []const u8, name_of: *const fn (u32) callconv(.c) ?[*:0]const u8, facts: [2][32]u64, masks: [2][]const u64, slots: ?[2][]const u32) !?[]const u8 {
         var why: std.ArrayList(u8) = .empty;
         for (facts[0], facts[1], 0..) |a, b, i| {
             if (a == 0 or b == 0 or a == b) continue;
             const name = std.mem.span(name_of(@intCast(i)) orelse unreachable); // unreachable: a nonzero fact has a name
             if (newCovers(name, masks)) continue;
+            if (std.mem.eql(u8, name, "ac_dyn_slots")) if (slots) |sl| if (slotsCover(sl[0], sl[1])) continue;
             // A `SimReads` set bit is always legal: the new reads hold the old.
             if ((std.mem.eql(u8, name, "sim_reads") or std.mem.eql(u8, name, "limit_sim_reads")) and a & ~b == 0) continue;
             try d.judge(arena, &why, rel, name, "value");
@@ -1322,6 +1336,22 @@ const Decls = struct {
         try why.print(arena, "declaration {s}: {s}", .{ name, kind });
     }
 };
+
+/// Whether every slot of `old` is in `new` (both ascending).
+fn slotsCover(old: []const u32, new: []const u32) bool {
+    var j: usize = 0;
+    for (old) |s| {
+        while (j < new.len and new[j] < s) j += 1;
+        if (j == new.len or new[j] != s) return false;
+    }
+    return true;
+}
+
+test slotsCover {
+    try std.testing.expect(slotsCover(&.{ 2, 5, 8 }, &.{ 2, 5, 6, 7, 8 }));
+    try std.testing.expect(!slotsCover(&.{ 5, 10, 15, 20 }, &.{ 5, 10, 15 }));
+    try std.testing.expect(slotsCover(&.{}, &.{1}));
+}
 
 /// Whether `name` is `deriv_reads` or `jac_pattern` and the new side's
 /// value holds every bit of the old's. `masks` per side (`dyn.zig`

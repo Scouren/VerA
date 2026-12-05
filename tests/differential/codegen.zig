@@ -1168,7 +1168,11 @@ fn compare(arena: Allocator, r: Ready, old_fn: RunFn, new_fn: RunFn, ver_fn: ?Ru
         if (!given) @memcpy(vals, r.card.defaults);
         const n_given: u32 = if (given) @intCast(vals.len) else 0;
         const step: u32 = @intCast(if (given) p else p - (points - card_points));
-        for (r.card.arg_of, vals) |k, v| args[k] = v;
+        // A host-only entry's write is ignored by the device, so its `arg`
+        // (the box's view) keeps the default.
+        for (r.card.arg_of, vals, r.card.host_only) |k, v, ho| {
+            if (!ho) args[k] = v;
+        }
         // §4.5.4 an assert read off an unknown is released here and held
         // at the other points (the draws above still run, so the other
         // points stay as they were).

@@ -146,7 +146,6 @@ verilog-a/ch09_system_tasks/ln.va rw-zero (air passes) message: stderr: line 23:
 verilog-a/ch09_system_tasks/log10.va rw-zero (air passes) message: stderr: line 13: old `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,n) — compiles with @setFloatMode(.strict)`, new ``
 verilog-a/ch09_system_tasks/math_binary.va rw-zero (air passes) message: stderr: line 18: old `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,n) — compiles with @setFloatMode(.strict)`, new ``
 verilog-a/ch09_system_tasks/math_unary.va rw-zero (air passes) message: stderr: line 10: old `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,n) — compiles with @setFloatMode(.strict)`, new ``
-verilog-a/ch09_system_tasks/node_alias_outside_initial_rejected.va rw-lower (analog lowering): stderr: line 1: old `error[E0812]: invalid use of a node alias system function: `$analog_node_alias` is used outside an analog initial block`, new `error[E0315]: net must be read through an access function: `local_node``
 verilog-a/ch09_system_tasks/numeric_string_real_rejected.va rw-lower (analog lowering) location: stderr: line 2: old `  --> verilog-a/ch09_system_tasks/numeric_string_real_rejected.va:10:26`, new `  = note: LRM 9.4.3`
 verilog-a/ch09_system_tasks/param_given.va rw-zero (air passes) location: stderr: line 18: old `   |     - an expression of parameter `gain` is not provably finite`, new `   |     - a computed expression is not provably finite`
 verilog-a/ch09_system_tasks/plusargs.va rw-lower (analog lowering): stderr: line 10: old ``, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,n) — compiles with @setFloatMode(.strict)`
@@ -264,24 +263,8 @@ verilog-ams/ch08_scheduling/analog_initial_order.va rw-zero (air passes) message
 verilog-ams/ch08_scheduling/default_discipline_primitive_bridge.va rw-lower (analog lowering): exit status old 0, new 1
 verilog-ams/ch08_scheduling/monitor_at_analog_only_solutions.va rw-lower (analog lowering): stderr: line 49: old ``, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — V(vo,gnd) — compiles with @setFloatMode(.strict)`
 verilog-ams/ch08_scheduling/switch_terminal_is_a_variable_rejected.va rw-lower (analog lowering): exit status old 1, new 0
-verilog-ams/ch09_system_tasks/alias_incompatible_discipline_returns_zero.va rw-lower (analog lowering): exit status old 0, new 1
-verilog-ams/ch09_system_tasks/alias_to_vector_element_resolves.va rw-lower (analog lowering): exit status old 0, new 1
-verilog-ams/ch09_system_tasks/alias_to_whole_vector_returns_zero.va rw-lower (analog lowering): exit status old 0, new 1
-verilog-ams/ch09_system_tasks/analog_node_alias.va rw-lower (analog lowering): exit status old 0, new 1
-verilog-ams/ch09_system_tasks/analog_port_alias.va rw-lower (analog lowering): exit status old 0, new 1
 verilog-ams/ch09_system_tasks/clog2_reg_analog_conversion.va rw-lower (analog lowering): stderr: line 12: old `scalarized reg array element got=          4 want=          4 ok=1`, new `scalarized reg array element got=          0 want=          4 ok=0`
-verilog-ams/ch09_system_tasks/node_alias_bit_select_rejected.va rw-lower (analog lowering): stderr: line 1: old `error[E0812]: invalid use of a node alias system function: a vector analog_net_reference must be the whole vector, not a bit select or part select`, new `error[E0512]: unknown function: a bit or part select of a scalar is not lowered by Sema yet`
-verilog-ams/ch09_system_tasks/node_alias_calls.va rw-lower (analog lowering): exit status old 0, new 1
-verilog-ams/ch09_system_tasks/node_alias_duplicate_target_rejected.va rw-lower (analog lowering): stderr: line 1: old `error[E0812]: invalid use of a node alias system function: `"first"` is already the analog_net_reference of another $analog_node_alias/$analog_port_alias call`, new `error[E0315]: net must be read through an access function: `first``
-verilog-ams/ch09_system_tasks/node_alias_last_call_wins.va rw-lower (analog lowering): exit status old 0, new 1
-verilog-ams/ch09_system_tasks/node_alias_nonconstant_conditional_rejected.va rw-lower (analog lowering): stderr: line 1: old `error[E0812]: invalid use of a node alias system function: `$analog_node_alias` is used inside conditional statement whose condition can change during the simul`, new `error[E0315]: net must be read through an access function: `local_node``
-verilog-ams/ch09_system_tasks/node_alias_nonconstant_string_rejected.va rw-lower (analog lowering): stderr: line 1: old `error[E0812]: invalid use of a node alias system function: the hierarchical_reference_string of `$analog_node_alias` is not a constant string (a string literal `, new `error[E0315]: net must be read through an access function: `local_node``
-verilog-ams/ch09_system_tasks/node_alias_port_reference_rejected.va rw-lower (analog lowering): stderr: line 1: old `error[E0812]: invalid use of a node alias system function: §9.20 does not allow the analog_net_reference to be a port: `p``, new `error[E0315]: net must be read through an access function: `p``
-verilog-ams/ch09_system_tasks/node_alias_resolves.va rw-lower (analog lowering): exit status old 0, new 1
-verilog-ams/ch09_system_tasks/node_alias_status_is_integer.va rw-lower (analog lowering): exit status old 0, new 1
-verilog-ams/ch09_system_tasks/node_alias_whole_vector_reference.va rw-lower (analog lowering): exit status old 0, new 1
 verilog-ams/ch09_system_tasks/port_alias_resolves.va rw-lower (analog lowering): exit status old 0, new 1
-verilog-ams/ch09_system_tasks/port_alias_to_a_net_returns_zero.va rw-lower (analog lowering): exit status old 0, new 1
 verilog-ams/ch11_vpi/parameter_object.va rw-lower (analog lowering): stderr: line 13: old ``, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,n) — compiles with @setFloatMode(.strict)`
 verilog-ams/ch12_vpi_routines/dc_divider.va rw-codegen (run): stderr: line 26: old `warning: 1 warning(s) emitted`, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 1 — I(a,gnd) — compiles with @setFloatMode(.strict)`
 verilog-ams/ch12_vpi_routines/ramp_load.va rw-lower (analog lowering): stderr: line 66: old ``, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — V(out,gnd) — compiles with @setFloatMode(.strict)`

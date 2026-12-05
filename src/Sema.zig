@@ -72,6 +72,9 @@ prologue: std.ArrayList(Air.Inst.Index) = .empty,
 units: std.ArrayList(Unit) = .empty,
 /// A net's flat name to its `device.nodes` row (decl.zig).
 node_rows: std.AutoHashMapUnmanaged(InternPool.String, Air.Device.Node.Index) = .empty,
+/// §9.20 every analog_net_reference an alias call named so far, by unit
+/// instance and declaration (alias.zig).
+alias_home: std.AutoHashMapUnmanaged(struct { Zcu.Instance.Index, Vir.Inst.Index }, void) = .empty,
 /// §5.4.2 a node pair to its flow unknown (access.zig).
 flow_rows: std.AutoHashMapUnmanaged([2]Air.Device.Node.Index, Air.Device.Node.Index) = .empty,
 /// §7.8.4 each bridged child port to its bridge's lower net and (once

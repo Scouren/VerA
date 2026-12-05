@@ -2361,3 +2361,56 @@ test "§2.9 a vera_timepoint statement that assigns nothing is no E0531 region" 
         try std.testing.expectEqual(@as(usize, c[1]), o.analysis.?.device.timepoints.items.len);
     }
 }
+
+test "C8: §9.20 an alias rebinds the net: a later read is the target's probe, its own row kept" {
+    var o = try lower(
+        \\module m(p); inout p; electrical p; electrical local, other; integer st;
+        \\  analog initial st = $analog_node_alias(local, "other");
+        \\  analog begin V(other) <+ 2.0; I(p) <+ V(local); end
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    try std.testing.expect(std.mem.find(u8, o.tables, "node local net") != null);
+    // Rows: p, local, other. Only `other` carries 2 V.
+    try std.testing.expectEqual(@as(f64, 2.0), try o.value(1, 0, &.{ 0.0, 0.0, 2.0 }));
+}
+
+test "C8: §9.20 an alias to nothing returns 0 and leaves the net its own probe" {
+    var o = try lower(
+        \\module m(p); inout p; electrical p; electrical local; integer st;
+        \\  analog initial st = $analog_node_alias(local, "nowhere");
+        \\  analog begin I(p) <+ V(local) + st; end
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    try std.testing.expectEqual(@as(f64, 3.0), try o.value(0, 0, &.{ 0.0, 3.0 }));
+}
+
+test "C8: §9.20 the six E0812 rules" {
+    try expectMessage(
+        \\module m(p); inout p; electrical p, n; integer st; analog begin st = $analog_node_alias(n, "p"); I(p) <+ 0; end endmodule
+    , .E0812, "`$analog_node_alias` is used outside an analog initial block");
+    try expectMessage(
+        \\module m(p); inout p; electrical p, n; integer st; analog initial if ($abstime > 0) st = $analog_node_alias(n, "p"); analog I(p) <+ 0; endmodule
+    , .E0812, "`$analog_node_alias` is used inside conditional statement whose condition can change during the simulation");
+    try expectMessage(
+        \\module m(p); inout p; electrical p; electrical [1:0] n; integer st; analog initial st = $analog_node_alias(n[0], "p"); analog I(p) <+ 0; endmodule
+    , .E0812, "a vector analog_net_reference must be the whole vector, not a bit select or part select");
+    try expectMessage(
+        \\module m(p); inout p; electrical p; integer st, v; analog initial st = $analog_node_alias(v, "p"); analog I(p) <+ 0; endmodule
+    , .E0812, "the analog_net_reference of `$analog_node_alias` is not a continuous node declared in this module");
+    try expectMessage(
+        \\module m(p, q); inout p, q; electrical p, q; integer st; analog initial st = $analog_node_alias(p, "q"); analog I(p) <+ 0; endmodule
+    , .E0812, "§9.20 does not allow the analog_net_reference to be a port: `p`");
+    try expectMessage(
+        \\module m(p); inout p; electrical p, n; integer st; analog initial st = $analog_node_alias(n, $abstime); analog I(p) <+ 0; endmodule
+    , .E0812, "the hierarchical_reference_string of `$analog_node_alias` is not a constant string (a string literal or a string parameter)");
+    try expectMessage(
+        \\module m(p); inout p; electrical p, a, b; integer s1, s2;
+        \\  analog initial begin s1 = $analog_node_alias(a, "p"); s2 = $analog_node_alias(b, "a"); end
+        \\  analog I(p) <+ 0;
+        \\endmodule
+    , .E0812, "`\"a\"` is already the analog_net_reference of another $analog_node_alias/$analog_port_alias call");
+}

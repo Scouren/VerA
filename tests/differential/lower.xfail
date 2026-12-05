@@ -5,14 +5,12 @@ verilog-a/ch04_expressions/noise_generator_without_branch_rejected.va tables row
 verilog-a/ch04_expressions/replication_zero_effect.va codes: old {}, new E0512 (E0512: a concatenation of sized integers is not lowered by Sema yet)
 verilog-a/ch05_analog_behavior/named_block_local_by_hierarchical_name.va codes: old {}, new E0901 (E0901: `myscope.p2` names nothing in the elaborated design)
 verilog-a/ch06_hierarchy/generate_block_name_found_in_a_parent_module.va codes: old {}, new E0901 (E0901: `gb.k` names nothing in the elaborated design)
-verilog-a/ch09_system_tasks/node_alias_outside_initial_rejected.va codes: old E0812, new E0315 (E0315: a net or branch is not a value; read it through an access function)
 verilog-a/ch09_system_tasks/simprobe_runtime_name_resolves.va codes: old {}, new E0823 (E0823: this `$simprobe` name has no value until the analog block runs; spell it as a string literal or a string parameter)
 verilog-a/ch09_system_tasks/strobe_flow_read_inside_array_pattern_argument.va tables row 2: old `contrib flow direct br1 p n`, new `node 2 flow(p,n) branch_flow`
 verilog-ams/annex_a_syntax/output_variable_port_written.va tables row 1: old `node 1 o net port`, new `node 1 t net port`
 verilog-ams/ch03_data_types/digital_primitive_on_mixed_net_rejected.va codes: old E0960, new {}
 verilog-ams/ch03_data_types/mixed_port_with_connect_statement.va tables row 0: old `node 0 d__b1_d2a__electrical.el net`, new `node 0 d net`
 verilog-ams/ch03_data_types/wreal_wire_port_merge.va tables row 1: old `param link real = 0e0`, new `node 1 link net`
-verilog-ams/ch05_analog_behavior/node_alias_reevaluated_when_a_parameter_changes.va codes: old {}, new E0315 (E0315: a net or branch is not a value; read it through an access function)
 verilog-ams/ch07_mixed_signal/a2d_example_undriven_dnet_reads_z.va tables row 0: old `node 0 dnet net port`, new `node 0 anet net port`
 verilog-ams/ch07_mixed_signal/analog_signal_is_never_segmented.va tables row 0: old `node 0 d__m03_d2a__electrical.el net`, new `node 0 d net`
 verilog-ams/ch07_mixed_signal/changed_analog_assignment_fires.va codes: old {}, new E0484 (E0484: a probe, or a variable the analog block assigns outside any event statement, in the event control of an always block)
@@ -33,22 +31,6 @@ verilog-ams/ch07_mixed_signal/supply_sensitive_bridge_via_connect_rule.va codes:
 verilog-ams/ch07_mixed_signal/x_case_equality_input_net.va tables row 2: old `param d integer = 0`, new `param u.dnet integer = 0`
 verilog-ams/ch08_scheduling/default_discipline_primitive_bridge.va codes: old {}, new E0512 (E0512: an access of a name with no node)
 verilog-ams/ch08_scheduling/switch_terminal_is_a_variable_rejected.va codes: old E0483, new {}
-verilog-ams/ch09_system_tasks/alias_incompatible_discipline_returns_zero.va codes: old {}, new E0315 (E0315: a net or branch is not a value; read it through an access function)
-verilog-ams/ch09_system_tasks/alias_to_vector_element_resolves.va codes: old {}, new E0315 (E0315: a net or branch is not a value; read it through an access function)
-verilog-ams/ch09_system_tasks/alias_to_whole_vector_returns_zero.va codes: old {}, new E0315 (E0315: a net or branch is not a value; read it through an access function)
-verilog-ams/ch09_system_tasks/analog_node_alias.va codes: old {}, new E0315 (E0315: a net or branch is not a value; read it through an access function)
-verilog-ams/ch09_system_tasks/analog_port_alias.va codes: old {}, new E0315 (E0315: a net or branch is not a value; read it through an access function)
-verilog-ams/ch09_system_tasks/node_alias_bit_select_rejected.va codes: old E0812, new E0512 (E0512: a bit or part select of a scalar is not lowered by Sema yet)
-verilog-ams/ch09_system_tasks/node_alias_calls.va codes: old {}, new E0315 (E0315: a net or branch is not a value; read it through an access function)
-verilog-ams/ch09_system_tasks/node_alias_duplicate_target_rejected.va codes: old E0812, new E0315 (E0315: a net or branch is not a value; read it through an access function)
-verilog-ams/ch09_system_tasks/node_alias_last_call_wins.va codes: old {}, new E0315 (E0315: a net or branch is not a value; read it through an access function)
-verilog-ams/ch09_system_tasks/node_alias_nonconstant_conditional_rejected.va codes: old E0812, new E0315 (E0315: a net or branch is not a value; read it through an access function)
-verilog-ams/ch09_system_tasks/node_alias_nonconstant_string_rejected.va codes: old E0812, new E0315 (E0315: a net or branch is not a value; read it through an access function)
-verilog-ams/ch09_system_tasks/node_alias_port_reference_rejected.va codes: old E0812, new E0315 (E0315: a net or branch is not a value; read it through an access function)
-verilog-ams/ch09_system_tasks/node_alias_resolves.va codes: old {}, new E0315 (E0315: a net or branch is not a value; read it through an access function)
-verilog-ams/ch09_system_tasks/node_alias_status_is_integer.va codes: old {}, new E0315 (E0315: a net or branch is not a value; read it through an access function)
-verilog-ams/ch09_system_tasks/node_alias_whole_vector_reference.va codes: old {}, new E0315 (E0315: a net or branch is not a value; read it through an access function)
 verilog-ams/ch09_system_tasks/port_alias_resolves.va codes: old {}, new E0315,E0508 (E0315: a net or branch is not a value; read it through an access function)
-verilog-ams/ch09_system_tasks/port_alias_to_a_net_returns_zero.va codes: old {}, new E0315 (E0315: a net or branch is not a value; read it through an access function)
 
 verilog-a/ch09_system_tasks/simprobe_name_from_string_variable.va codes: old E0817, new E0823 (legal source both refuse; suite.xfail E0823: a $simprobe name from a string variable resolves only at run time; lower-codes)

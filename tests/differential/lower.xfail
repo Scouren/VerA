@@ -1,5 +1,4 @@
 verilog-a/ch03_data_types/array_past_2_20_elements.va codes: old {}, new E0512,E1015 (E1015: the array has 1048577 elements, past 65536)
-verilog-a/ch04_expressions/constant_expression_reads_a_probe_rejected.va codes: old E0337,E0363, new E0363 (E0363: `gain` reads `V`)
 verilog-a/ch04_expressions/function_array_slice_actuals.va tables row 3: old `held m`, new `limit_slots 0`
 verilog-a/ch04_expressions/replication_zero_effect.va codes: old {}, new E0512 (E0512: a concatenation of sized integers is not lowered by Sema yet)
 verilog-a/ch05_analog_behavior/named_block_local_by_hierarchical_name.va codes: old {}, new E0901 (E0901: `myscope.p2` names nothing in the elaborated design)
@@ -32,4 +31,3 @@ verilog-ams/ch08_scheduling/default_discipline_primitive_bridge.va codes: old {}
 verilog-ams/ch08_scheduling/switch_terminal_is_a_variable_rejected.va codes: old E0483, new {}
 verilog-ams/ch09_system_tasks/port_alias_resolves.va codes: old {}, new E0315,E0508 (E0315: a net or branch is not a value; read it through an access function)
 
-verilog-a/ch09_system_tasks/simprobe_name_from_string_variable.va codes: old E0817, new E0823 (legal source both refuse; suite.xfail E0823: a $simprobe name from a string variable resolves only at run time; lower-codes)

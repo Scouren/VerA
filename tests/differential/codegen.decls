@@ -83,6 +83,7 @@ verilog-a/ch06_hierarchy/ordered_port_binding.va deriv_reads value P13c: old ove
 verilog-a/ch06_hierarchy/vector_ports_range_equal.va deriv_reads value P13c: old over-declares, Jacobians agree
 verilog-a/ch10_directives/warning_macro_statement_use.va deriv_reads value P13c: old over-declares, Jacobians agree
 verilog-ams/ch05_analog_behavior/absdelta_samples_analog_changes.va deriv_reads value P13c: old over-declares, Jacobians agree
+verilog-ams/ch05_analog_behavior/node_alias_reevaluated_when_a_parameter_changes.va deriv_reads value C8: old over-declares (n1, an alias a parameter chooses, is read only by a display; no row needs its derivative), Jacobians agree
 verilog-ams/ch07_mixed_signal/absdelta_samples_an_analog_signal.va deriv_reads value P13c: old over-declares, Jacobians agree
 verilog-ams/ch11_vpi/port_node_objects.va deriv_reads value P13c: old over-declares, Jacobians agree
 verilog-a/ch03_data_types/vector_branch_on_part_select.va deriv_reads value P13c: old over-declares (the lanes only its say reads), Jacobians agree

@@ -17,7 +17,7 @@ are in git history.
 | F5 | compiler RSS: new ≤ old + 2 MB on every agreeing fixture; ESPice models ≤ 64 MB | `measure`: 13 of 4,037 fixtures over old + 2 MB (5 va, 1 ams, 7 `.v`); ESPice: 8 of 73 past 64 MB (bsimsoi 142 MB), 28 over old + 2 MB | **FAIL** |
 | F6 | compiler wall: median and p90 new/old ≤ 1.0 per language; ESPice models ≤ 300 ms CPU | wall median/p90: va 0.96/1.13, ams 0.97/1.19, spice 1.01/1.16, `.v` 0.74/0.97; ESPice CPU new/old median 1.21, p90 1.67; 5 models over 300 ms (bsimsoi 404 ms) | **FAIL** |
 | F7 | device text: every device ≤ 1.5× old and ≤ 1 MiB; total ≤ half | suite 98.7 → 29.1 MB (0.29); 3 devices > 1.5×, 2 > 1 MiB; ESPice 137.5 → 76.8 MB (0.56), 11 > 1.5×, 20 > 1 MiB | **FAIL** |
-| F8 | device build: new total ms ≤ old; no batch over 10 s | new 508.8 s (124 of 206 libraries cold) against old 5.9 s (old side memoised); 5 new builds over 10 s (generate_loop_4097_instances 130 s) | **FAIL** |
+| F8 | device build: new total ms ≤ old; no batch over 10 s | both cold (`-Dcodegen-gate`, empty cache): new 533 s against old 1,466 s, holds; one new batch over 10 s (generate_loop_4097_instances 133 s) | **FAIL** (the 10 s batch) |
 | F9 | device speed: p90 new/old iterate ns ≤ 1.0; no device slower versioned; no RESIDUE | dv0 (16 devices, inst1000 now measured) median 1.03, p90 1.24 (absdelay 2.14, inst1000 1.24, diode 1.20); bench-fast: mosfet versioned 61 % slower; test-probe exit 0 | **FAIL** |
 | F10 | `.v` executable: lfsr, cpu ≤ 2× old native; des, mult16 ≤ 1× | lfsr 3.62×, cpu 4.77×, des 2.21×, mult16 3.14× | **FAIL** |
 | F11 | determinism: 1 job = N jobs | diff-comp `-Dcomp-j1=100000` over 4,171 fixtures: no `rw-comp (determinism)` line; test-link-jobs: 8 cases, 0 disagree | **PASS** |
@@ -79,25 +79,30 @@ there): `measure.py` over the 73 models, 4 jobs (`g0-measure/f567-espice.tsv`).
   psp104_nqs 1.64×, bsim4va 1.60×, bsimcmg 1.57×, and 3 more; 20 past 1 MiB (bsimsoi 7.6 MB,
   hisimhv 6.6, asmhemt 4.8, psp104_nqs 4.7, bsimcmg 4.5, …). "Total ≤ half" holds on the suite and not
   on the ESPice models (0.56; 0.62 in the draft).
-- The diff-codegen total (F8's run) agrees: device text old 106.7 MB, new 30.9 MB (0.29), median per
+- The diff-codegen total (F8's gated run) agrees: device text old 106.7 MB, new 30.9 MB (0.29), median per
   device 43,321 → 7,202 B.
 
 ## F8: device build
 
-**Command.** `build.sh W diff-codegen` (Debug harness; the devices build as the step builds them).
+**Command.** `build.sh W diff-codegen -Dcodegen-gate=true -Dcodegen-cache=<an empty directory>`
+(the gate is d55cc8e1, on impl-say-int, cherry-picked onto this tree for the run only; both sides
+cold: library cache 0 hit, 206 miss). Exit 1, on the gate's F7/F8 lines only (0 failures).
 
-`diff-codegen: 2905 fixtures (0 named in lower.xfail, 975 the old side refused), 1930 built and
-compared at 1000 points, 1930 agree (16 by a ruling), 0 failures; device text old 106,732,992 B, new
-30,934,890 B; build old 5,891 ms, new 508,814 ms; library cache 82 hit, 124 miss.`
+`diff-codegen: 2905 fixtures (975 the old side refused), 1930 built and compared at 1000 points,
+1930 agree (16 by a ruling), 0 failures; device text old 106,732,992 B, new 30,934,890 B; build old
+1,466,393 ms, new 533,340 ms; library cache 0 hit, 206 miss.`
 
-- **Total:** not comparable as run: the old side's libraries were memoised from earlier runs (5.9 s
-  for 1,930 devices), the new side's mostly cold (124 of 206 missed, after this tree's codegen
-  changes). The draft's numbers had the opposite skew (new warm, old cold: 22 s against 1,504 s). A
-  fair total needs both sides cold in one run; neither the step nor this card empties a cache.
-- **No batch over 10 s:** five new builds exceed it: `generate_loop_4097_instances` 130.4 s (9.0 MB
-  of device text), `sequential_ifs_10000` 24.8 s (3.5 MB), `many_timers_instance_defaults` 12.5 s,
-  `quadratic_spline` 11.8 s, `vector_port_past_256_unknowns` 10.6 s: **FAIL**. The two largest are
-  F7's two devices over 1 MiB; one LLVM function per device is the cause (research/zig-fork.md).
+- **Total:** new 533 s against old 1,466 s, both cold: holds (0.36). The old side's
+  `sequential_ifs_10000` alone is 1,076 s.
+- **No batch over 10 s:** the gate names one new-side batch, `generate_loop_4097_instances`
+  (133.2 s, 9.0 MB of device text): **FAIL**. The step's slowest new builds: that one,
+  `sequential_ifs_10000` 25.4 s (3.5 MB), `many_timers_instance_defaults` 12.1 s; the two largest are
+  F7's devices over 1 MiB, one LLVM function each (research/zig-fork.md).
+- The gate's five F7 lines are F7's suite rows above (nested_ifs_500, the two genvar loops over
+  1.5×; sequential_ifs_10000 and generate_loop_4097_instances over 1 MiB).
+- A first run without the gate (82 of 206 libraries memoised, mostly old-side) gave old 5.9 s
+  against new 508.8 s; a cache-mixed total compares nothing, which is why the gate counts only
+  batches both sides built fresh.
 
 ## F9: device speed
 

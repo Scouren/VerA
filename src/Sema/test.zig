@@ -220,6 +220,15 @@ test "§6.3 an override naming no parameter is E0907; one given twice is E0908; 
     , .{}, &.{ .E0907, .E0907, .E0907, .E0908, .E0904 });
 }
 
+test "§6.3.1 a defparam below an instance that names no module is no second error" {
+    // Provenance: P7 harvest, tests/unit/parser_tests.zig:104, where the old
+    // side reported E0904 alone. Oracle: the old elaborator; the defparam
+    // names a parameter inside `child`, which E0904 already refuses.
+    try expectCodes(
+        \\module top; child #(.a(1)) u[1:0] (); defparam u[0].a = 3; endmodule
+    , .{}, &.{ .E0904, .E0904 });
+}
+
 test "§6.2.2 a recursion that repeats a key is E0905; one a generate scheme ends elaborates" {
     try expectCodes(
         \\module a; b u(); endmodule
@@ -276,6 +285,16 @@ test "§9.18 Table 9-29 composes the hierarchical system parameters; one outside
         \\module kid; endmodule
         \\module top; kid #(.$angle(360)) a(); kid #(.$mfactor(0)) b(); kid #(.$hflip(2)) c(); kid #(.$vflip(-1)) d(); endmodule
     , .{}, &.{ .E0890, .E0890, .E0890 });
+}
+
+test "§6.3.3/§9.18 a hierarchical system parameter given twice in one override list is E0908, as an ordinary one is" {
+    // Provenance: P7 harvest, src/elab/override.zig:309 (the old elaborator's
+    // E0908 case), where the old side refused and the new one accepted.
+    // Oracle: the old elaborator, and this file's §6.3 E0908 row for `.a`.
+    try expectCodes(
+        \\module kid; endmodule
+        \\module top; kid #(.$mfactor(2.0), .$mfactor(3.0)) u(); kid #(.$angle(0.0), .$hflip(-1.0), .$mfactor(0.5)) v(); endmodule
+    , .{}, &.{.E0908});
 }
 
 test "A.2.1.3 a net names a declared discipline (E0371); a module defined again is W1152" {
@@ -505,6 +524,22 @@ test "Annex F.2.1 step 3 an out-of-context declaration overrides a net's discipl
     try expectCodes(prelude ++ "module top; leaf u(n); eb u.p; ea u.p; endmodule", .{}, &.{.E0902});
     try expectCodes(prelude ++ "module top; leaf u(n); rot u.p; endmodule", .{}, &.{.E0375});
     try expectCodes(prelude ++ "module top; leaf u(n); rot $root.top.u.p; endmodule", .{}, &.{.E0375});
+    // §3.11.1 Domainless Discipline Rule: no nature, no domain, compatible
+    // with all. Provenance: P7 harvest, src/elab/elaborate.zig:599 (the old
+    // elaborator's Annex F.2 case, which accepted it).
+    try expectCodes(prelude ++ "discipline dl; enddiscipline\nmodule top; leaf u(n); dl u.p; endmodule", .{}, &.{});
+}
+
+test "§3.9 a digital gate's terminal on a continuous net with no default_discipline in force is E0960" {
+    // Provenance: P7 harvest, src/elab/insert.zig:439 (the old elaborator's
+    // §7.8.5.1 case without its `default_discipline), and the fixture
+    // ch03_data_types/digital_primitive_on_mixed_net_rejected.va. Oracle:
+    // §3.9 "If not specified, an error will result during discipline
+    // resolution": one report per mixed terminal, none for a wire.
+    try expectCodes(
+        \\discipline ca; domain continuous; enddiscipline
+        \\module top; ca a, b; wire y; and g1(y, a, b); buf g2(a, y); endmodule
+    , .{}, &.{ .E0960, .E0960, .E0960 });
 }
 
 test "§3.6.2.4 an undeclared net digital behavioral code drives is discrete, so its analog port gets a bridge" {

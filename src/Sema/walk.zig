@@ -228,7 +228,7 @@ pub fn payloadOf(vir: *const Vir, comptime T: type, i: Inst.Index) T {
 /// paramset level's; null at a root): a sum for the positions, a product
 /// for the flips and `$mfactor`, a sum modulo 360 for `$angle`. E0890 for a
 /// specified value outside the kind's domain, E0908 for one kind given
-/// under two spellings.
+/// twice in one list, under any spelling.
 /// D2-J: a `givens` value that does not fold (it reads a root parameter a
 /// testbench card can override) is also recorded in `Zcu.hier_srcs`, keyed
 /// on `instance` (null for a paramset level, which has none yet: its own
@@ -243,8 +243,9 @@ pub fn hierValues(s: *Sema, env: *Env, base: ?*const Zcu.Hier, givens: []const G
         if (g.name == .empty or g.value == .none) continue;
         const name = zcu.intern_pool.stringToSlice(g.name);
         const k = env.systemNamed(name) orelse continue;
-        if (specified.get(k)) |before| if (!std.mem.eql(u8, before.spelling, name))
-            try s.fail(.E0908, file, src, "`${s}` is given more than one value", .{@tagName(k)});
+        // §6.3.3 one override list gives a parameter one value, under any
+        // spelling (as `applyGivens` holds an ordinary one).
+        if (specified.get(k) != null) try s.fail(.E0908, file, src, "`${s}` is given more than one value", .{@tagName(k)});
         const at: Where = if (g.stmt != .none) .{ .file = g.stmt_file, .src = g.stmt, .part = .whole } else .{ .file = file, .src = src, .part = .{ .value = @intCast(n) } };
         specified.set(k, .{ .value = g.value, .spelling = try s.arena.dupe(u8, name), .at = at, .expr = g.expr, .reads_param = g.reads_param });
     }

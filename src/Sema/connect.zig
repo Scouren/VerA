@@ -203,7 +203,8 @@ fn judge(s: *Sema, rules: []const Rule, at: Site, dir: Inst.Direction, sig: Stri
 /// the net it names, so a terminal on a continuous net is mixed and judged
 /// as a port, named `<type>$<n>` when the primitive is unnamed and
 /// `g[k]` per element of an array. A mixed terminal no bridge can take
-/// whole is E0929: a part-select, a vector net, a switch array.
+/// whole is E0929: a part-select, a vector net, a switch array; one with no
+/// `default_discipline` in force is E0960.
 /// ponytail: primitives directly in the module's body; one in a generate
 /// block takes no bridge.
 fn gateTerminals(s: *Sema, rules: []const Rule, i: Instance.Index, hits: *std.ArrayList(Hit)) Allocator.Error!void {
@@ -228,8 +229,8 @@ fn gateTerminals(s: *Sema, rules: []const Rule, i: Instance.Index, hits: *std.Ar
             n.value_ptr.* += 1;
             break :named try std.fmt.allocPrint(s.arena, "{s}${d}", .{ ty, n.value_ptr.* });
         };
-        const bottom = inForce(vir, vir.list(Inst.Default, in.defaults)) orelse continue;
-        if (try discipline.domainOf(s, bottom) != .discrete) continue;
+        const in_force = inForce(vir, vir.list(Inst.Default, in.defaults));
+        if (in_force) |d| if (try discipline.domainOf(s, d) != .discrete) continue;
         const terms = vir.list(Inst.Arg, in.conns);
         const lanes = try laneRange(s, vir, in) orelse continue;
         for (terms, 0..) |t, k| {
@@ -242,6 +243,12 @@ fn gateTerminals(s: *Sema, rules: []const Rule, i: Instance.Index, hits: *std.Ar
             const upper = zcu.net_discipline.get(.{ .instance = i, .net = sig }) orelse continue;
             const up = ip.stringToSlice(upper);
             if (try discipline.domainOf(s, up) != .continuous) continue;
+            // §3.9 "If not specified, an error will result during discipline
+            // resolution": the terminal's side of the mixed net has none.
+            const bottom = in_force orelse {
+                try s.fail(.E0960, module.file, last.toRef(), "`{s}` is of continuous discipline `{s}` and a terminal of a digital gate", .{ ip.stringToSlice(sig), up });
+                continue;
+            };
             const why: ?[]const u8 = if (whole == null)
                 "the terminal selects part of the net"
             else if (if (decls.get(sig)) |n| n.vector else false)

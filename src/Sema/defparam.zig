@@ -59,9 +59,12 @@ pub const Origin = struct { file: Zcu.File.Index, src: Inst.Ref, text: []const u
 /// A late defparam: its parameter, value and source, under its target's path.
 pub const Late = struct { param: []const u8, value: InternPool.Index, file: Zcu.File.Index, src: Inst.Ref, writer: []const u8, writer_instance: Instance.Index };
 
-/// E0907 for every defparam that reached no instance.
+/// E0907 for every defparam that reached no instance; none once an instance
+/// names no module (E0904), whose subtree the defparam may name.
+/// ponytail: any E0904 silences every E0907; per-path if one hides a real one.
 pub fn reportUnused(s: *Sema, waiting: Waiting) Allocator.Error!void {
     for (waiting.rows) |r| assert(r.origin < waiting.origins.len);
+    if (std.mem.findScalar(vams.Diag.Code, s.zcu.failed.items(.code), .E0904) != null) return;
     for (waiting.origins) |o| if (!o.used) {
         // Named from the root's scope: the writer's path below the root.
         const below = if (std.mem.findScalar(u8, o.writer, '.')) |d| o.writer[d + 1 ..] else "";

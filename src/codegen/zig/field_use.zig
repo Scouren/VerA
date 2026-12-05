@@ -73,12 +73,16 @@ pub fn gen(dg: *DeclGen, out: *std.Io.Writer.Allocating) Error!void {
 
 // ---- private ----
 
-/// The lines between `head` and the first `\n};` after it, or null.
+/// The lines between `head` (ending in `\n`) and its closing `};` at
+/// column 0, or null. The search starts at `head`'s own `\n`: an empty
+/// struct's `};` follows it directly.
 fn structBody(text: []const u8, head: []const u8) ?[]const u8 {
+    assert(head[head.len - 1] == '\n');
     const at = std.mem.find(u8, text, head) orelse return null;
     const start = at + head.len;
-    const end = std.mem.findPos(u8, text, start, "\n};") orelse return null;
-    return text[start..end];
+    const end = std.mem.findPos(u8, text, start - 1, "\n};") orelse return null;
+    assert(end + 1 >= start);
+    return text[start .. end + 1];
 }
 
 /// The body of the top-level function whose header starts with `head`, to
@@ -228,7 +232,7 @@ fn walk(dg: *DeclGen, body: []const Inst.Index, ctl: bool, t: []bool, depth: u32
                 changed = walk(dg, air.body(x.end, x.data.then_body_len), c, t, depth + 1) or changed;
                 changed = walk(dg, air.body(x.end + x.data.then_body_len, x.data.else_body_len), c, t, depth + 1) or changed;
             },
-            else => if (!t[i]) {
+            else => if (!t[i]) { // else: every other instruction is tainted through its operands
                 var ops: Liveness.Operands = .{};
                 ops.collect(air.*, tags[i], data, null, null);
                 for (ops.slice()) |r| if (on(t, r)) {
@@ -245,4 +249,10 @@ fn walk(dg: *DeclGen, body: []const Inst.Index, ctl: bool, t: []bool, depth: u32
 fn on(t: []const bool, r: Ref) bool {
     const i = r.toIndex() orelse return false;
     return t[@backingInt(i)];
+}
+
+test "structBody: an empty struct ends at its own `};`, not a later one" {
+    const text = "pub const State = struct {\n};\n\npub fn updateState() void {\n    inst.f = 1;\n}\nconst t = .{\n};\n";
+    try std.testing.expectEqualStrings("", structBody(text, "pub const State = struct {\n").?);
+    try std.testing.expectEqualStrings("    a: u8,\n", structBody("pub const I = struct {\n    a: u8,\n};\n", "pub const I = struct {\n").?);
 }

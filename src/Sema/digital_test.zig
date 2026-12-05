@@ -1712,3 +1712,27 @@ test "a top parameter and a child instance intern their names on the Zcu's alloc
         \\module top; parameter p = 3; wire w; kid k(w); initial #1 $display("%0d %b", p, w); endmodule
     ));
 }
+
+test "IEEE 1364-2005 §10.2.3 a task formal completing an earlier `real x` is bound at it (ivtest task_nonansi_real2 crashed)" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expectEqualStrings("1\n", try run1364(arena.allocator(),
+        \\module top;
+        \\  task t; real x; input x; $display("%0d", x == 1.25); endtask
+        \\  initial t(1.25);
+        \\endmodule
+    ));
+}
+
+test "IEEE 1364-2005 §12.3.3 a task's second `input x` is a duplicate (ivtest task_nonansi_fail1 crashed)" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const why = try rejection1364(arena.allocator(),
+        \\module top;
+        \\  task t; input x; input x; $display("x"); endtask
+        \\  reg y;
+        \\  initial t(y, y);
+        \\endmodule
+    );
+    try std.testing.expectEqualStrings("duplicate digital variable", why.text);
+}

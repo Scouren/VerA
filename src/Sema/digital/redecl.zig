@@ -44,6 +44,8 @@ pub fn check(l: *Lower, f: u32, decls: []const Inst.Index, scope: Scope, ports: 
     for (decls) |d| {
         switch (Lower.tag(vir, d)) {
             .io => {
+                // A second direction of one name (`input x; input x;`).
+                if (port != null) return l.reject(f, d.toRef(), "duplicate digital variable");
                 const io = Lower.payload(vir, Inst.Io, d);
                 port = io;
                 port_at = listed(vir, ports, d) orelse d.toRef();

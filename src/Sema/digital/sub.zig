@@ -320,7 +320,8 @@ fn storage(l: *Lower, outer: u32, scope: u32, i: Inst.Index) Error!Storage {
     const formals = vir.body(s.formals);
     const ports = try l.a.alloc(u32, formals.len);
     for (formals, ports) |d, *p| {
-        const n = l.names.items[l.lookup(f, d).?];
+        // A formal completing an earlier variable (`real x; input x;`) is bound at it.
+        const n = l.names.items[l.lookup(f, @import("../decl.zig").canonical(vir, d)).?];
         if (n.dims.len != 0) return l.refuse("an array formal");
         p.* = n.slot;
     }

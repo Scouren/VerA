@@ -206,7 +206,7 @@ pub fn target(s: *Sema, b: *Block, name: []const u8, args: []const Inst.Ref, src
     // A.8.9 a branch has at most two terminals: the old parser stopped at
     // the `,` that opens a third.
     if (args.len > 2) {
-        try s.failRule(.{ .part = .{ .before_arg = 2 } }, .E0207, unit.file, src, "found `,`", .{});
+        try s.failRule(.{ .part = .{ .before_arg = 2 }, .point = "expected `)`", .insert = ")" }, .E0207, unit.file, src, "found `,`", .{});
         return null;
     }
     if (args.len == 0) {

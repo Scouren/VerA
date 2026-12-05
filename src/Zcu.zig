@@ -329,6 +329,17 @@ pub const Failure = struct {
     /// own span to `X` (the renderer shows the patched line), before the
     /// note; `.empty` for none.
     suggest: InternPool.String = .empty,
+    /// A second location in the failure's file, drawn as a labelled
+    /// snippet beside the report's (the old `label`); `.none` for none.
+    label_src: Vir.Inst.Ref = .none,
+    /// The words under `label_src`.
+    label: InternPool.String = .empty,
+    /// The words beside the report's caret (the old `point`); `.empty`
+    /// for none.
+    point: InternPool.String = .empty,
+    /// Text a `help:` row inserts at the report's first byte ("insert `X`
+    /// after the previous item", drawn with a `+`); `.empty` for none.
+    insert: InternPool.String = .empty,
 };
 
 /// A connection or parameter value of an instance, by position in its

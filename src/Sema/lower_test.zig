@@ -12,6 +12,8 @@ const Air = @import("air");
 const Zcu = @import("../Zcu.zig");
 const Sema = @import("../Sema.zig");
 const Diag = vams.Diag;
+const Vir = vams.Vir;
+const locate = @import("locate.zig");
 
 /// The natures and discipline every example declares (annex D's electrical).
 const prelude =
@@ -201,6 +203,48 @@ fn expectMessage(comptime body: []const u8, want: Diag.Code, text: []const u8) !
     for (o.zcu.failed.items(.code), o.zcu.failed.items(.message)) |c, m| {
         if (c != want) continue;
         try std.testing.expectEqualStrings(text, o.zcu.intern_pool.stringToSlice(m));
+        return;
+    }
+    std.debug.print("want {t}, got {any}\n", .{ want, o.codes });
+    return error.TestUnexpectedResult;
+}
+
+/// Lowers `marked` without its markers and expects a report of `want`
+/// whose place starts where the `/*^*/` marker stood, and whose label
+/// (`Failure.label_src`) starts where a `/*L*/` stood when there is one
+/// (else none).
+fn expectAt(comptime marked: []const u8, want: Diag.Code) !void {
+    const gpa = std.testing.allocator;
+    const caret_at = comptime std.mem.indexOf(u8, marked, "/*^*/").?;
+    const label_at = comptime std.mem.indexOf(u8, marked, "/*L*/");
+    // The markers out, the later first: the earlier one's offset holds.
+    const body = comptime blk: {
+        var b: []const u8 = marked;
+        if (label_at) |l| if (l > caret_at) {
+            b = b[0..l] ++ b[l + 5 ..];
+        };
+        b = b[0..caret_at] ++ b[caret_at + 5 ..];
+        if (label_at) |l| if (l < caret_at) {
+            b = b[0..l] ++ b[l + 5 ..];
+        };
+        break :blk b;
+    };
+    var o = try lower(body);
+    defer o.deinit();
+    const src: [:0]const u8 = prelude ++ body;
+    var ast = try vams.Ast.parse(gpa, src, .{});
+    defer ast.deinit(gpa);
+    const caret: u32 = prelude.len + caret_at - if (label_at) |l| (if (l < caret_at) 5 else 0) else 0;
+    const label: ?u32 = if (label_at) |l| prelude.len + l - (if (caret_at < l) 5 else 0) else null;
+    const f = o.zcu.failed.slice();
+    for (f.items(.code), f.items(.src), f.items(.part), f.items(.label_src)) |c, at, part, label_src| {
+        if (c != want) continue;
+        const span = locate.part(&ast, o.vir, at, part) orelse return error.TestUnexpectedResult;
+        try std.testing.expectEqual(caret, span.bytes(&ast).start);
+        if (label) |l| {
+            const ls = locate.inst(&ast, o.vir, label_src) orelse return error.TestUnexpectedResult;
+            try std.testing.expectEqual(l, ls.bytes(&ast).start);
+        } else try std.testing.expectEqual(Vir.Inst.Ref.none, label_src);
         return;
     }
     std.debug.print("want {t}, got {any}\n", .{ want, o.codes });
@@ -2360,4 +2404,24 @@ test "§2.9 a vera_timepoint statement that assigns nothing is no E0531 region" 
         try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
         try std.testing.expectEqual(@as(usize, c[1]), o.analysis.?.device.timepoints.items.len);
     }
+}
+
+test "TX2 n, o: both contexts' writer labelled at its process; a digital function called from analog at the call, labelled at its declaration (both_contexts_*, digital_function_from_analog_*)" {
+    // Oracle: the old driver's reports (their second snippet the label) on the fixtures.
+    try expectAt("module m(p); inout p; electrical p; real sampled; /*L*/initial sampled = 1.25; analog begin /*^*/sampled = V(p); I(p) <+ sampled; end endmodule", .E0432);
+    try expectAt(
+        \\module m(p); inout p; electrical p;
+        \\/*L*/function real digital_scale; input real value; digital_scale = 2.0 * value; endfunction
+        \\analog I(p) <+ /*^*/digital_scale(V(p)); endmodule
+    , .E0436);
+}
+
+test "TX2 s: a third access argument says what was expected and what to insert (access_three_nets_rejected)" {
+    // Oracle: the old driver's report: `^ expected \`)\`` and `insert \`)\` after the previous item`.
+    var o = try lower("module m(p, n, q); inout p, n, q; electrical p, n, q; analog I(p, n) <+ V(p, n, q); endmodule");
+    defer o.deinit();
+    const f = o.zcu.failed.slice();
+    const row = std.mem.findScalar(Diag.Code, f.items(.code), .E0207) orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqualStrings("expected `)`", o.zcu.intern_pool.stringToSlice(f.items(.point)[row]));
+    try std.testing.expectEqualStrings(")", o.zcu.intern_pool.stringToSlice(f.items(.insert)[row]));
 }

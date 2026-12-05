@@ -70,7 +70,7 @@ pub fn bundle(comp: *Compilation) Allocator.Error!Diag {
     // lib/sim/digital stopped at its first refusal: the 1364 route reports
     // elaboration's first error and every warning.
     var refused = false;
-    for (zf.items(.code), zf.items(.file), zf.items(.src), zf.items(.message), zf.items(.rule), zf.items(.name), zf.items(.nums), zf.items(.part), zf.items(.note), zf.items(.help), zf.items(.suggest)) |code, file, src, message, rule, name, nums, part, note, help, suggest| {
+    for (zf.items(.code), zf.items(.file), zf.items(.src), zf.items(.message), zf.items(.rule), zf.items(.name), zf.items(.nums), zf.items(.part), zf.items(.note), zf.items(.help), zf.items(.suggest), zf.items(.label_src), zf.items(.label), zf.items(.point), zf.items(.insert)) |code, file, src, message, rule, name, nums, part, note, help, suggest, label_src, label, point, insert| {
         const u = &comp.units.items[@backingInt(file)];
         const is_error = @tagName(code)[0] == 'E';
         // The old `--emit-rtlil` parsed and never elaborated: no warning of elaboration's.
@@ -85,6 +85,8 @@ pub fn bundle(comp: *Compilation) Allocator.Error!Diag {
         } else {
             var b = w.build(.lower, code, loc);
             b.msg("{s}", .{ip.stringToSlice(message)});
+            if (point != .empty) b.point("{s}", .{ip.stringToSlice(point)});
+            if (label != .empty) b.label(instLoc(out, u, label_src), "{s}", .{ip.stringToSlice(label)});
             // The old `suggestHere` came before the note under it.
             if (suggest != .empty) {
                 // The rewrite replaces the report's whole token, even where
@@ -98,6 +100,10 @@ pub fn bundle(comp: *Compilation) Allocator.Error!Diag {
             }
             if (note != .empty) b.note("{s}", .{ip.stringToSlice(note)});
             if (help != .empty) b.help("{s}", .{ip.stringToSlice(help)});
+            if (insert != .empty) {
+                const text = ip.stringToSlice(insert);
+                b.suggest(.{ .loc = .{ .file = loc.file, .start = loc.start, .end = loc.start }, .replacement = text }, "insert `{s}` after the previous item", .{text});
+            }
             try b.emit();
         }
     }

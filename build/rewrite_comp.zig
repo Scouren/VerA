@@ -178,6 +178,8 @@ pub fn add(g: Graph, all: *Build.Step) *Build.Step.Compile {
     // 27 devices each side, minutes.
     const fmt_o = b.addOptions();
     fmt_o.addOption([]const u8, "filter", b.option([]const u8, "format-filter", "diff-format: only these modules (`|` between numbers)") orelse "");
+    fmt_o.addOption([]const u8, "record", b.option([]const u8, "format-record", "diff-format: write each module's new-side digest (status, stdout, stderr, files) to this file") orelse "");
+    fmt_o.addOption([]const u8, "against", b.option([]const u8, "format-against", "diff-format: fail each module whose new-side digest differs from this file") orelse "");
     const format_mod = g.m.make("tests/differential/format.zig", &.{ .{ .name = "vams", .module = byName(g.mods, "vams") }, .{ .name = "air", .module = byName(g.mods, "air") } });
     format_mod.addOptions("comp_options", o);
     format_mod.addOptions("format_options", fmt_o);

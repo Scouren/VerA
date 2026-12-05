@@ -9,6 +9,9 @@
 //! (`format_gen.Form.run_time`, the old run-time format kernel), byte for
 //! byte. No `.xfail` list.
 //! `-Dformat-filter=<k|k|...>` runs only those modules.
+//! `-Dformat-record=FILE` / `-Dformat-against=FILE`: one SHA-256 per module
+//! over the new run's status, stdout, stderr and files, in `digests.zig`'s
+//! format (tests/format.sha256, B1).
 //! No LRM clause of its own: `format_gen.zig` cites the conversions.
 //!
 //! Contents: tests only.
@@ -22,6 +25,7 @@ const repo_env = @import("repo_env");
 const judge = @import("comp/judge.zig");
 const format_gen = @import("format_gen.zig");
 const settle = @import("settle.zig");
+const digests = @import("digests.zig");
 
 /// The probe bound diff-comp gives the old driver (`comp.zig`
 /// `old_bound_flag`): both W0650 rules read the same box.
@@ -37,6 +41,8 @@ const Result = struct {
     why: ?[]const u8 = null,
     /// With a ruling: what the tiebreaker says the new side gave.
     got: []const u8 = "",
+    /// The new run's digest (record/against).
+    digest: [32]u8 = @splat(0),
 };
 
 /// What `got` is when the new side's text is the old side's for the same
@@ -78,6 +84,7 @@ fn worker(s: *Shared) void {
         s.results[k] = .{
             .why = if (r.why) |w| gpa.dupe(u8, w) catch "out of memory" else null,
             .got = gpa.dupe(u8, r.got) catch "out of memory",
+            .digest = r.digest,
         };
     }
 }
@@ -87,12 +94,28 @@ fn worker(s: *Shared) void {
 fn one(arena: Allocator, s: *Shared, k: u32) !Result {
     const new = try runOne(arena, s, k, .new, .literal, "n");
     const old = try runOne(arena, s, k, .old, .literal, "o");
-    if (old.status != 0) return .{ .why = try std.fmt.allocPrint(arena, "the old driver failed ({d}): {s}", .{ old.status, old.stderr[0..@min(old.stderr.len, 400)] }) };
-    const why = (try judge.compare(arena, old, new, false)) orelse return .{};
-    if (!s.ruled[k]) return .{ .why = why };
+    const digest = runDigest(new);
+    if (old.status != 0) return .{ .digest = digest, .why = try std.fmt.allocPrint(arena, "the old driver failed ({d}): {s}", .{ old.status, old.stderr[0..@min(old.stderr.len, 400)] }) };
+    const why = (try judge.compare(arena, old, new, false)) orelse return .{ .digest = digest };
+    if (!s.ruled[k]) return .{ .digest = digest, .why = why };
     const tie = try runOne(arena, s, k, .old, .run_time, "t");
     const tie_why = try tiebreak(arena, old, new, tie);
-    return .{ .why = why, .got = if (tie_why) |w| try std.fmt.allocPrint(arena, "against the old run-time format: {s}", .{w}) else run_time_text };
+    return .{ .digest = digest, .why = why, .got = if (tie_why) |w| try std.fmt.allocPrint(arena, "against the old run-time format: {s}", .{w}) else run_time_text };
+}
+
+/// SHA-256 of a run: status, then each stream and file with its length.
+fn runDigest(r: judge.Run) [32]u8 {
+    var h: std.crypto.hash.sha2.Sha256 = .init(.{});
+    h.update(&.{r.status});
+    for ([_][]const u8{ r.stdout, r.stderr }) |t| {
+        h.update(std.mem.asBytes(&@as(u64, t.len)));
+        h.update(t);
+    }
+    for (r.files) |f| for ([_][]const u8{ f.path, f.bytes }) |t| {
+        h.update(std.mem.asBytes(&@as(u64, t.len)));
+        h.update(t);
+    };
+    return h.finalResult();
 }
 
 /// Null when every line where `old` and `new` differ (stdout, then stderr)
@@ -183,9 +206,15 @@ test "diff-format: every literal $swrite conversion prints the old driver's text
         failures += 1;
         std.debug.print("FAIL {s}: {s} ({s})\n", .{ name, why, unsettled.? });
     }
+    var digested: u32 = 0;
+    if (format_options.record.len != 0 or format_options.against.len != 0) {
+        var got: std.StringArrayHashMapUnmanaged([32]u8) = .empty;
+        for (results, 0..) |r, k| if (picked(@intCast(k))) try got.put(arena, try std.fmt.allocPrint(arena, "format{d}", .{k}), r.digest);
+        digested = try digests.settle(arena, io, repo_env.repoRoot(), "format", format_options.record, format_options.against, format_options.filter.len != 0, &got);
+    }
     var out: std.Io.Writer.Allocating = .init(arena);
     const stale = try rulings.finish(&out.writer);
     std.debug.print("{s}diff-format: {d} modules, {d} differ unsettled, {d} stale rulings\n", .{ out.written(), ran, failures, stale });
     try std.testing.expect(ran != 0);
-    try std.testing.expectEqual(@as(u32, 0), failures + stale);
+    try std.testing.expectEqual(@as(u32, 0), failures + stale + digested);
 }

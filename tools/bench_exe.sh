@@ -14,6 +14,7 @@
 # prints removed: ivtest's pic.v (a PIC16C5x CPU running TEST9.ROM), the
 # iverilog example des.v (a 16-round DES pipeline), ivtest's mult16.v and
 # div16.v (sequential multiplier and divider).
+# `BENCH_RECORD=FILE` appends `design<TAB>old seconds<TAB>stdout sha256` per design.
 # F10: old vera's binary is timed as new's is; the run exits 1 when new's
 # native time over old's exceeds 2.0 for lfsr or cpu, or 1.0 for des or
 # mult16 (research/plan/switch.md P4).
@@ -116,6 +117,8 @@ for s in lfsr cpu pic des mult16 div16; do
   o=$("$old" 2>/dev/null | out)
   [ "$o" = "$("$new" 2>/dev/null | out)" ] || echo "$s: new stdout differs from old"
   old_t=$(timeit "$old")
+  # B1: BENCH_RECORD=FILE appends old's seconds and stdout sha256 (the baseline that outlives vera).
+  [ -n "${BENCH_RECORD:-}" ] && printf '%s\t%s\t%s\n' "$s" "$old_t" "$("$old" 2>/dev/null | grep -v '^\$finish at' | sha256sum | cut -d' ' -f1)" >> "$BENCH_RECORD"
   native_t=$(timeit "$new")
   interp_t=$(VERA_INTERPRET=1 timeit "$new")
   r=$(ratio "$interp_t" "$native_t")

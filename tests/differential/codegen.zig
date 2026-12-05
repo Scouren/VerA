@@ -188,10 +188,16 @@ const Tally = struct {
     fresh_batches: u32 = 0,
     fresh_old_ns: u64 = 0,
     fresh_new_ns: u64 = 0,
+    /// B1: each fresh batch's old build, `-Dcodegen-build-record`'s rows.
+    fresh: std.ArrayList(Fresh) = .empty,
     /// P5b: per built fixture, its new strict device's golden digest
     /// (`compareIsolated`), when a golden option is given.
     golden: std.StringArrayHashMapUnmanaged([32]u8) = .empty,
 };
+
+/// One fresh batch: the old side's biggest device (the batch's name), how
+/// many devices it built, and the old build's milliseconds.
+const Fresh = struct { rel: []const u8, devices: u32, old_ms: u64 };
 
 /// One side's library build, for `Tally.slow`'s slowest five: the biggest
 /// device still in it when it was built, named so a human need not reach
@@ -515,6 +521,18 @@ fn runAll() !void {
     });
     if (options.codegen_golden_record.len != 0 or options.codegen_golden_against.len != 0)
         tally.failed += try golden(arena, io, &tally.golden);
+    if (options.codegen_build_record.len != 0) {
+        // Sorted by name: batch order is the worker threads'.
+        std.mem.sort(Fresh, tally.fresh.items, {}, struct {
+            fn lessThan(_: void, a: Fresh, b: Fresh) bool {
+                return std.mem.lessThan(u8, a.rel, b.rel);
+            }
+        }.lessThan);
+        var text: Io.Writer.Allocating = .init(arena);
+        try text.writer.print("batch\tdevices\told_ms\n", .{});
+        for (tally.fresh.items) |f| try text.writer.print("{s}\t{d}\t{d}\n", .{ f.rel, f.devices, f.old_ms });
+        try Io.Dir.cwd().writeFile(io, .{ .sub_path = try std.fs.path.resolve(arena, &.{ repo_env.repoRoot(), options.codegen_build_record }), .data = text.written() });
+    }
     if (options.codegen_gate) {
         var gate_out: Io.Writer.Allocating = .init(arena);
         const sizes = try arena.alloc(Gate.Size, ready.items.len);
@@ -794,6 +812,9 @@ fn runBatch(gpa: Allocator, arena: Allocator, io: Io, qs: *[2]link.Queue, work: 
             tally.fresh_old_ns += builds[0].elapsed_ns;
             tally.fresh_new_ns += builds[1].elapsed_ns;
             tally.fresh_batches += 1;
+            var in_batch: u32 = 0;
+            for (left) |l| in_batch += @intFromBool(l);
+            try tally.fresh.append(arena, .{ .rel = builds[0].biggest_rel, .devices = in_batch, .old_ms = builds[0].elapsed_ns / std.time.ns_per_ms });
         }
         tally.old_ns += builds[0].elapsed_ns;
         tally.new_ns += builds[1].elapsed_ns;

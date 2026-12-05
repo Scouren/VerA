@@ -1,0 +1,15 @@
+# rulings commit ac539d31d4373c3919a31a76f65991f91b453752 date 2026-12-05 command: python3 inline script (clause: field 2 of `path | clause | ...` lines, else the first section number after a section sign or a standard name, else none)
+file	count	clauses
+tests/differential/astgen.rulings	1	6.5.2.2=1
+tests/differential/codegen.rulings	16	3.4.1=2;4.2.4=1;4.3.2=2;5.3.2=1;6.6.2=2;6.6.3=1;6.9.2=1;7.3.2=1;9.4.3=2;A.2.1.2=3
+tests/differential/comp.rulings	29	10.4.1=1;11.4=1;17.4.2=1;19.3.1=1;2.8=1;3.6.3.2=1;4.1=1;4.11=1;4.5.7=1;4.6.3=1;4.7.2.1=1;6.1.1=1;6.2.2=2;7.3.2=1;7.3.6.3=1;7.3.6.4=2;8.1=1;9.14=1;9.2=1;9.5.3=1;9.6=1;9.9.2=1;A=3;T=1;none=1
+tests/differential/diag.rulings	3	2.7=2;6.6.2=1
+tests/differential/digital_device.rulings	710	10.2.3=4;14.6.1=5;14.6.4=1;17.1.1.2=2;17.1.3=1;17.2.2=2;17.2.4.3=1;17.6=8;4.11=1;7.5=1;7.8=666;8.1=1;9.3=13;A=4
+tests/differential/digital_exe.rulings	816	10.4.1=1;11.4=1;17.2.10=1;17.4.2=1;19.3.1=1;3.1=768;4.11=1;8.1=1;9.6=1;9.9.2=1;none=39
+tests/differential/elab.rulings	5	6.6.2=3;6.9.2=2
+tests/differential/format.rulings	15	9.4.3=15
+tests/differential/link.rulings	0	
+tests/differential/lower.rulings	27	10.5=1;3.4.1=2;3.4.4=1;4.1=1;4.2.1.1=1;4.6.4=1;5.7=1;6.4=1;6.6.2=4;6.6.3=1;6.8=1;6.9.2=1;7.2.1=1;7.3.2=1;9.16=1;9.2=1;9.22.3=2;9.9=1;A.2.1.1=1;A.2.1.2=3
+tests/differential/render.rulings	27	3.3=12;3.4.8=3;4.2.13=1;4.2.14=4;5.6.8.1=6;9.5.4.2=1
+tests/differential/rtlil.rulings	63	11.6.6=1;12.1=1;12.1.1=1;12.2.1=5;12.3.2=1;12.3.3=7;12.3.6=1;12.3.9=2;12.3.9.2=1;12.8.2=1;13.1=1;13.2.3=1;13.3=1;13.3.1.1=1;13.4.4=3;15.2.1=1;15.2.2=1;15.2.3=1;15.2.4=1;15.2.5=1;15.2.6=1;15.5=1;19.3.1=1;28.2=1;28.4=6;4.10.2=1;4.6.5=1;6.2=1;6.2.2=1;6.3.3=2;6.5.2.2=1;6.5.5=1;6.5.7.1=1;7.1.1=1;8=1;8.1=1;8.1.1=1;8.6=1;9.2=2;A=4
+tests/differential/sim.rulings	12	10.4.1=1;11.4=1;13.2=7;4.11=1;9.6=2

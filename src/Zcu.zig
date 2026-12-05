@@ -352,11 +352,13 @@ pub const Failure = struct {
 /// `scaled_point`: the same literal's first byte, as the IEEE 1364 route
 /// reports it; `arg`: a call's k-th argument, a literal included, or of the
 /// event function of an `@( )` statement; `before_arg`: the token before it;
+/// `bound`: bound k of a part-select (after its `[`, then after its `:`);
+/// `interp`: the name of the `vera_interp` attribute on the statement or call;
 /// `event`: the first token inside an event control's parentheses; `item`:
 /// statement k of a nature or discipline body (its attribute's name);
 /// `first`: the first token of the instruction's syntax, an assignment
 /// target's base).
-pub const Part = union(enum) { whole, conn: u32, param: u32, value: u32, target, rhs, attr: u32, rule: u32, scaled, scaled_point, arg: u32, before_arg: u32, event, item: u32, first };
+pub const Part = union(enum) { whole, conn: u32, param: u32, value: u32, target, rhs, attr: u32, rule: u32, scaled, scaled_point, arg: u32, before_arg: u32, event, item: u32, first, bound: u32, interp };
 
 /// The rules a catalogue code covers whose IEEE 1364 report lib/sim/digital
 /// wrote in its own words: the instance's ports (§12.3.6) and parameter

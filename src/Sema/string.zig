@@ -272,12 +272,14 @@ pub fn concat(s: *Sema, b: *Block, i: Inst.Index, src: Inst.Ref) Allocator.Error
     var list = i;
     if (repl) {
         const x = decl.payloadOf(vir, Inst.Bin, i);
+        // A refused count is reported at the count, as the old report is.
+        const at = if (@import("locate.zig").hasToken(vir, x.lhs)) x.lhs else src;
         if (try decl.foldShape(s, b.unit, x.lhs)) |n| {
-            copies = n.asIntExact() orelse return fail(s, b, src, "a replication constant shall be a finite integer after conversion");
-            if (copies < 0) return fail(s, b, src, try std.fmt.allocPrint(s.arena, "a replication constant shall be non-negative, got {d}", .{copies}));
+            copies = n.asIntExact() orelse return fail(s, b, at, "a replication constant shall be a finite integer after conversion");
+            if (copies < 0) return fail(s, b, at, try std.fmt.allocPrint(s.arena, "a replication constant shall be non-negative, got {d}", .{copies}));
         } else {
             const n = try expr.lower(s, b, x.lhs);
-            if (n.ty != .integer) return fail(s, b, src, try std.fmt.allocPrint(s.arena, "a nonconstant replication multiplier shall be of integral type, got {t}", .{n.ty}));
+            if (n.ty != .integer) return fail(s, b, at, try std.fmt.allocPrint(s.arena, "a nonconstant replication multiplier shall be of integral type, got {t}", .{n.ty}));
             count = n.ref;
         }
         list = x.rhs.toIndex() orelse return expr.poison;
@@ -332,7 +334,7 @@ pub fn write(s: *Sema, b: *Block, tag: SysFn.Tag, args: []const Inst.Ref, src: I
     // §9.5.3 `$sformat`'s format may be a string variable, read at run time.
     const runtime = tag == .@"$sformat" and vals.len != 0 and ops[0] != .none and expr.constOf(s, vals[0].ref) == null;
     if (runtime and vals[0].ty != .string) return s.fail(.E0813, file, src, "`$sformat`'s format_string is a string, and this one is {t}", .{vals[0].ty});
-    if (!runtime) try @import("format.zig").operands(s, b, 0, ops, vals, src);
+    if (!runtime) try @import("format.zig").operands(s, b, 0, ops, 1, vals, src);
     const refs = try s.arena.alloc(Ref, vals.len);
     for (vals, refs) |x, *r| r.* = x.ref;
     const v = try expr.call(s, b, @backingInt(tag), .string, refs);
@@ -369,7 +371,7 @@ pub fn read(s: *Sema, b: *Block, tag: SysFn.Tag, first: usize, args: []const Ins
         const v: Value = if (a == .none) .{ .ref = .fromIntern(.zero_real), .ty = .real } else try expr.lower(s, b, a);
         // §9.5.4.2 "a string variable, string parameter, or string literal".
         if (tag == .@"$sscanf" and k == 0 and v.ty != .string) {
-            try s.fail(.E0813, file, src, "`$sscanf` reads from a string variable, string parameter or string literal, and this one is {t}", .{v.ty});
+            try s.failArg(.E0813, file, src, args, 0, "`$sscanf` reads from a string variable, string parameter or string literal, and this one is {t}", .{v.ty});
             return zero;
         }
         try ops.append(s.arena, v.ref);

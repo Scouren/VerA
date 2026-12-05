@@ -6,7 +6,7 @@
 //! Cites: VAMS-2023 §5.8.3, §7.3.2; IEEE 1364-2005 §9.5.1.
 //!
 //! Contents:
-//! - `pub fn lower(s: *Sema, b: *Block, x: Inst.Case) Allocator.Error!void`
+//! - `pub fn lower(s: *Sema, b: *Block, x: Inst.Case, src: Inst.Ref) Allocator.Error!void`
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -24,8 +24,9 @@ const Block = Sema.Block;
 const Kind = @FieldType(@FieldType(Inst.Case, "flags"), "kind");
 
 /// §5.8.3 `case`: the subject once, then each arm's labels in order, the
-/// first equal one's statements run; `default` when none is.
-pub fn lower(s: *Sema, b: *Block, x: Inst.Case) Allocator.Error!void {
+/// first equal one's statements run; `default` when none is. `src` is the
+/// `case` statement.
+pub fn lower(s: *Sema, b: *Block, x: Inst.Case, src: Inst.Ref) Allocator.Error!void {
     const vir = b.unit.vir;
     const subject = try expr.lower(s, b, x.operand);
     // §7.3.2 a four-state subject compares over its two planes.
@@ -39,7 +40,7 @@ pub fn lower(s: *Sema, b: *Block, x: Inst.Case) Allocator.Error!void {
     };
     // §5.8.3 "use of multiple default statements in one case statement
     // shall be illegal".
-    if (defaults > 1) try s.fail(.E0427, b.unit.file, .none, "{d} `default` arms", .{defaults});
+    if (defaults > 1) try s.fail(.E0427, b.unit.file, src, "{d} `default` arms", .{defaults});
     const planes: Planes = four orelse .{ .value = if (subject.ty == .real) subject.ref else try expr.coerce(s, b, subject, .integer), .unknown = .fromIntern(.zero) };
     try caseFrom(s, b, subject, .{ .planes = planes, .four = four != null }, arms, default, 0, x.flags.kind);
 }

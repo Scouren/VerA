@@ -683,15 +683,9 @@ pub fn failRule(s: *Sema, why: Why, code: Diag.Code, file: Zcu.File.Index, src: 
 /// token, the old `mainTok(arg)`), else at the call with `Part.arg` (a
 /// literal has no instruction; `locate.part` finds its token).
 pub fn failArg(s: *Sema, code: Diag.Code, file: Zcu.File.Index, call: Inst.Ref, args: []const Inst.Ref, k: usize, comptime fmt: []const u8, fmt_args: anytype) Allocator.Error!void {
-    if (k < args.len) if (args[k].toIndex()) |i| {
-        // A literal's instruction carries no token (`locate.inst`).
-        const vir = &s.zcu.files.items(.vir)[@backingInt(file)];
-        const literal = switch (Inst.dataKind(vir.instructions.items(.tag)[@backingInt(i)])) {
-            .int, .float, .str => true,
-            else => false, // else: a node or a name: its own token
-        };
-        if (!literal) return s.fail(code, file, args[k], fmt, fmt_args);
-    };
+    // A literal's instruction carries no token (`locate.inst`).
+    const vir = &s.zcu.files.items(.vir)[@backingInt(file)];
+    if (k < args.len and @import("Sema/locate.zig").hasToken(vir, args[k])) return s.fail(code, file, args[k], fmt, fmt_args);
     return s.failRule(.{ .part = .{ .arg = @intCast(k) } }, code, file, call, fmt, fmt_args);
 }
 

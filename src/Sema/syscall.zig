@@ -546,7 +546,7 @@ fn printArg(s: *Sema, b: *Block, a: Inst.Ref) Allocator.Error!Value {
 /// A print's operand refs, after §9.4.3 judged and marked `vals` (format.zig).
 fn formatted(s: *Sema, b: *Block, tag: SysFn.Tag, args: []const Inst.Ref, vals: []Value, src: Inst.Ref) Allocator.Error![]const Ref {
     const format = @import("format.zig");
-    try format.operands(s, b, format.skipOf(tag, vals), args, vals, src);
+    try format.operands(s, b, format.skipOf(tag, vals), args, 0, vals, src);
     return refsOf(s, vals);
 }
 

@@ -355,10 +355,10 @@ fn absdelta(s: *Sema, unit: *Unit, args: []const Inst.Ref, src: Inst.Ref) Alloca
     for ([_][]const u8{ "delta", "time_tol", "expr_tol" }, 1..) |slot, k| {
         if (k >= args.len or args[k] == .none) continue;
         const c = (try decl.foldRef(s, unit, args[k])) orelse continue;
-        if (c != .str and c.asReal() < 0) try s.fail(.E0517, file, src, "`absdelta()` {s} shall be non-negative, got {d}", .{ slot, c.asReal() });
+        if (c != .str and c.asReal() < 0) try s.failArg(.E0517, file, src, args, k, "`absdelta()` {s} shall be non-negative, got {d}", .{ slot, c.asReal() });
     }
     if (args.len == 5) if (try decl.foldRef(s, unit, args[4])) |c| {
-        if (c != .str and c.asReal() != @round(c.asReal())) try s.fail(.E0517, file, src, "`absdelta()` enable shall evaluate to an integer, got {d}", .{c.asReal()});
+        if (c != .str and c.asReal() != @round(c.asReal())) try s.failArg(.E0517, file, src, args, 4, "`absdelta()` enable shall evaluate to an integer, got {d}", .{c.asReal()});
     };
 }
 

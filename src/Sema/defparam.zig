@@ -196,7 +196,10 @@ pub fn collect(w: *Walk, env: *Env, index: Instance.Index, file: Zcu.File.Index,
     // §6.3 a defparam's value is a constant expression.
     if (!s.config.ieee1364) if (try @import("param_check.zig").stateRead(s, vir, a.rhs)) |what| {
         w.origins.items[origin].used = true;
-        return s.fail(.E0363, file, i.toRef(), "`{s}` reads `{s}`", .{ text.items, what.name });
+        // At the parameter it overrides, as the old report, where the
+        // modules alone reach it.
+        const at = try overridden(w, index, text.items) orelse Source{ .file = file, .src = i.toRef() };
+        return s.fail(.E0363, at.file, at.src, "`{s}` reads `{s}`", .{ text.items, what.name });
     };
     const dot = std.mem.findScalarLast(u8, text.items, '.');
     const param = if (dot) |d| text.items[d + 1 ..] else text.items;
@@ -303,6 +306,36 @@ pub fn ownTargets(w: *Walk, env: *Env, index: Instance.Index, insts: []const Ins
 }
 
 // ---- private ----
+
+/// The declaration of the parameter defparam target `text` (`u.v.p`, below
+/// instance `writer`) names, found through the modules alone: each name a
+/// plain module instance of the module before it. Null for any other path
+/// (an index, a generate block, an upward name).
+fn overridden(w: *Walk, writer: Instance.Index, text: []const u8) Allocator.Error!?Source {
+    const zcu = w.zcu;
+    var d = zcu.instances.items(.module)[@backingInt(writer)];
+    var rest = text;
+    for (0..Zcu.instances_max) |_| {
+        const vir = zcu.fileVir(d.file);
+        const module = payloadOf(vir, Inst.Module, zcu.declRow(d).inst);
+        const dot = std.mem.findScalar(u8, rest, '.') orelse {
+            for ([_]Vir.Body{ module.params, module.body }) |b| for (vir.body(b)) |i| {
+                if (vir.instructions.items(.tag)[@backingInt(i)] != .param) continue;
+                if (std.mem.eql(u8, vir.string(payloadOf(vir, Inst.Param, i).name), rest)) return .{ .file = d.file, .src = i.toRef() };
+            };
+            return null;
+        };
+        const head = rest[0..dot];
+        const child = for (vir.body(module.body)) |i| {
+            if (vir.instructions.items(.tag)[@backingInt(i)] != .instance) continue;
+            const in = payloadOf(vir, Inst.Instance, i);
+            if (in.range.len == 0 and std.mem.eql(u8, vir.string(in.name), head)) break in;
+        } else return null;
+        d = zcu.modules.get(try zcu.intern_pool.getString(w.s.gpa, vir.string(child.target))) orelse return null;
+        rest = rest[dot + 1 ..];
+    }
+    return null;
+}
 
 /// How many paramsets share the target of the child of the instance being
 /// walked that the head of defparam path `text` names (0: no such child,

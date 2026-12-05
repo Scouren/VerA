@@ -9,7 +9,7 @@
 //! IEEE 1364-2005 §5.4.1, §5.5.1, §5.5.2, §17.1.1.2, §17.1.1.3.
 //!
 //! Contents:
-//! - `pub fn operands(s: *Sema, b: *Block, skip: usize, args: []const Inst.Ref, vals: []Value, src: Inst.Ref) Allocator.Error!void`
+//! - `pub fn operands(s: *Sema, b: *Block, skip: usize, args: []const Inst.Ref, first: usize, vals: []Value, src: Inst.Ref) Allocator.Error!void`
 //! - `pub fn skipOf(tag: SysFn.Tag, vals: []const Value) usize`
 //! - `pub fn shortfall(vir: *const Vir, args: []const Inst.Ref) ?[2]usize`
 //! - `pub fn rangeWidth(s: *Sema, unit: *Unit, range: Vir.Body) Allocator.Error!?u64`
@@ -53,11 +53,12 @@ const integer: IntSize = .{ .bits = 32, .signed = true };
 const depth_max: u32 = 1 << 10;
 
 /// §9.4.3 over a formatting task's operands `vals` (the source operands
-/// `args`, `.none` a null argument), past its first `skip` (`skipOf`):
+/// `args`, `.none` a null argument, `args[0]` the call's argument `first`),
+/// past its first `skip` (`skipOf`):
 /// a format shortfall (E0810), each conversion against its operand's type
 /// (E0819) and its own spelling (E0825, E0826, E0828), and the width
 /// markers, written into `vals`.
-pub fn operands(s: *Sema, b: *Block, skip: usize, args: []const Inst.Ref, vals: []Value, src: Inst.Ref) Allocator.Error!void {
+pub fn operands(s: *Sema, b: *Block, skip: usize, args: []const Inst.Ref, first: usize, vals: []Value, src: Inst.Ref) Allocator.Error!void {
     assert(args.len == vals.len);
     assert(skip <= vals.len);
     const file = b.unit.file;
@@ -103,7 +104,11 @@ pub fn operands(s: *Sema, b: *Block, skip: usize, args: []const Inst.Ref, vals: 
                     'c' => "`%c` takes a character code; use `%s` for the text",
                     else => "use `%s` for the text, or `%d` for the string's integer value",
                 };
-                try s.failRule(.{ .help = help }, .E0819, file, if (args[k].toIndex() != null) args[k] else src, "`%{c}` on a {t} operand", .{ conv, ty });
+                // At the operand; a literal one by its place among the call's arguments.
+                if (@import("locate.zig").hasToken(b.unit.vir, args[k]))
+                    try s.failRule(.{ .help = help }, .E0819, file, args[k], "`%{c}` on a {t} operand", .{ conv, ty })
+                else
+                    try s.failRule(.{ .help = help, .part = .{ .arg = @intCast(first + k) } }, .E0819, file, src, "`%{c}` on a {t} operand", .{ conv, ty });
                 continue;
             }
             if (conv == 's') {

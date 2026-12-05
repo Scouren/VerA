@@ -101,7 +101,7 @@ pub fn genBody(dg: *DeclGen) Error!Body {
     defer dg.live = core_live;
     var body: std.Io.Writer.Allocating = .init(dg.arena);
     var f: Function = .{ .dg = dg, .w = &body.writer, .phase = .say };
-    try f.genBody(dg.air.mainBody());
+    try f.genTop(dg.air.mainBody());
     return .{ .text = body.written(), .uses = f.uses };
 }
 

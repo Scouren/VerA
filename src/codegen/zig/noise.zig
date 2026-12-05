@@ -258,7 +258,7 @@ fn genOne(dg: *DeclGen, air: *const Air, live: Liveness) Error!Body {
     defer dg.air = core_air;
     var body: std.Io.Writer.Allocating = .init(dg.arena);
     var f: Function = .{ .dg = dg, .w = &body.writer, .phase = .noise };
-    try f.genBody(dg.air.mainBody());
+    try f.genTop(dg.air.mainBody());
     return .{ .text = body.written(), .uses = f.uses };
 }
 

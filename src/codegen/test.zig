@@ -114,6 +114,29 @@ test "a diode and its junction charge: the device parses and imports its kernels
     try std.testing.expect(std.mem.find(u8, text, "fn zLog10") == null);
 }
 
+test "CP7 a value that already has its slot's type is assigned without a widening" {
+    // Oracle: Zig's type checker in the device build (diff-codegen) when a
+    // wrap is dropped between different types; here, the text: a probe
+    // difference over lanes 0x3 into a 0x3 slot needs no `F.zTo`.
+    const gpa = std.testing.allocator;
+    var r = try emit(gpa,
+        \\module d(a, c);
+        \\  inout a, c;
+        \\  electrical a, c;
+        \\  real vd;
+        \\  analog begin
+        \\    vd = V(a, c);
+        \\    I(a, c) <+ vd * vd;
+        \\  end
+        \\endmodule
+    );
+    defer r.deinit(gpa);
+    const text = r.ok.text;
+    try expectAstGen(gpa, text);
+    try std.testing.expect(std.mem.find(u8, text, "F.zTo(S, 0x3, (x[0]).sub(x[1]))") == null);
+    try std.testing.expect(std.mem.find(u8, text, " = (x[0]).sub(x[1]);") != null);
+}
+
 test "§9.4/§9.5 a printing device performs its tasks: prints, severities, a monitor, file I/O" {
     // The shapes `--display=emit` writes (the old device's: `cg_display.zig`,
     // `cg_file_io.zig`); what they print is held by `diff-comp` and

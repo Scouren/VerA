@@ -339,7 +339,7 @@ pub fn genFile(dg: *DeclGen, out: *std.Io.Writer.Allocating) Error!void {
     // The body first: its uses decide `core`'s signature.
     var body: std.Io.Writer.Allocating = .init(dg.arena);
     var f: Function = .{ .dg = dg, .w = &body.writer };
-    try f.genBody(dg.air.mainBody());
+    try f.genTop(dg.air.mainBody());
     switch (dg.options.display) {
         .record => try say.plan(dg),
         .emit => try emit.plan(dg),

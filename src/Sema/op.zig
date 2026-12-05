@@ -18,6 +18,7 @@
 //! - `pub fn vectorArg(s: *Sema, b: *Block, r: Inst.Ref, out: *std.ArrayList(Ref)) Allocator.Error!bool`
 //! - `pub fn checkPlace(s: *Sema, b: *Block, tag: SysFn.Tag, src: Inst.Ref) Allocator.Error!bool`
 //! - `pub fn isStatic(s: *const Sema, r: Air.Inst.Ref, depth: u32) bool`, `pub fn isParamStatic`
+//! - `pub fn select(s: *Sema, b: *Block, c: Ref, x: Ref, y: Ref) Allocator.Error!Ref`
 //! - `pub fn ddtOfCharge(s: *Sema, b: *Block, q: Ref, abstol: f64) Allocator.Error!Ref`
 //! - `pub fn siteLte(s: *Sema, b: *Block, src: Inst.Ref) Allocator.Error!bool`
 //! - `pub fn lteOf(s: *Sema, b: *Block, attrs: Vir.List(Inst.Attr), src: Inst.Ref) Allocator.Error!?bool`
@@ -434,7 +435,8 @@ fn idt(s: *Sema, b: *Block, vals: []const Ref, src: Inst.Ref) Allocator.Error!Re
     return v;
 }
 
-fn select(s: *Sema, b: *Block, c: Ref, x: Ref, y: Ref) Allocator.Error!Ref {
+/// `c ? x : y` as one Air `select` (both operands computed).
+pub fn select(s: *Sema, b: *Block, c: Ref, x: Ref, y: Ref) Allocator.Error!Ref {
     const at = try s.air.addExtra(s.gpa, Air.Bin{ .lhs = x, .rhs = y });
     return s.addInst(b, .{ .tag = .select, .data = .{ .pl_op = .{ .operand = c, .payload = at } } });
 }

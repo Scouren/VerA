@@ -94,9 +94,9 @@ pub fn access(s: *Sema, b: *Block, name: []const u8, args: []const Inst.Ref, src
     try s.branch_reads.append(s.arena, .{ .access = t.access, .hi = t.hi, .lo = t.lo, .file = b.unit.file, .src = src });
     switch (t.access) {
         .potential => {
-            const hi = try probe(s, t.hi);
+            const hi = try probeOf(s, b, t.hi);
             if (t.lo == .ground) return .{ .ref = if (t.neg) try expr.unOp(s, b, .fneg, hi) else hi, .ty = .real };
-            const lo = try probe(s, t.lo);
+            const lo = try probeOf(s, b, t.lo);
             return .{ .ref = if (t.neg) try expr.binOp(s, b, .fsub, lo, hi) else try expr.binOp(s, b, .fsub, hi, lo), .ty = .real };
         },
         .flow => {
@@ -151,6 +151,27 @@ pub fn probe(s: *Sema, n: Node.Index) Allocator.Error!Ref {
     try s.prologue.append(s.arena, i);
     gop.value_ptr.* = .fromIndex(i);
     return gop.value_ptr.*;
+}
+
+/// §9.20 node `n`'s potential where an alias under a parameter condition
+/// may move it (`Sema.alias_runtime`): each call's target where all its
+/// arm conditions hold, in source order (the last taken wins), else `n`'s
+/// own probe.
+fn probeOf(s: *Sema, b: *Block, n: Node.Index) Allocator.Error!Ref {
+    var v = try probe(s, n);
+    const entries = s.alias_runtime.get(n) orelse return v;
+    const op = @import("op.zig");
+    for (entries.items) |e| {
+        if (e.instance != b.unit.instance) continue;
+        var all: ?Ref = null;
+        for (e.conds) |cond| {
+            const t = try expr.toBool(s, b, try expr.lower(s, b, cond.e));
+            const c = if (cond.pol) t else try expr.unOp(s, b, .lognot, t);
+            all = if (all) |p| try expr.binOp(s, b, .logand, p, c) else c;
+        }
+        v = try op.select(s, b, all.?, try probe(s, e.target), v);
+    }
+    return v;
 }
 
 /// Fills `s.access_kind` and `s.disc_access` from every discipline once.

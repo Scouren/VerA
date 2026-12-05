@@ -72,6 +72,14 @@ prologue: std.ArrayList(Air.Inst.Index) = .empty,
 units: std.ArrayList(Unit) = .empty,
 /// A net's flat name to its `device.nodes` row (decl.zig).
 node_rows: std.AutoHashMapUnmanaged(InternPool.String, Air.Device.Node.Index) = .empty,
+/// §9.20 each analog_net_reference an alias call rebound, by instance and
+/// declaration: its declared bind (alias.zig writes, and only it).
+alias_home: std.AutoHashMapUnmanaged(struct { Zcu.Instance.Index, Vir.Inst.Index }, Bind) = .empty,
+/// §9.20 an alias under a parameter condition, by the net's declared
+/// node: each call's target and conditions, in source order; a potential
+/// probe of the net selects among them at run time (alias.zig writes,
+/// access.zig reads).
+alias_runtime: std.AutoHashMapUnmanaged(Air.Device.Node.Index, std.ArrayList(AliasEntry)) = .empty,
 /// §5.4.2 a node pair to its flow unknown (access.zig).
 flow_rows: std.AutoHashMapUnmanaged([2]Air.Device.Node.Index, Air.Device.Node.Index) = .empty,
 /// §7.8.4 each bridged child port to its bridge's lower net and (once
@@ -470,6 +478,10 @@ pub const ContribKey = struct {
 /// whether the write was in an `analog initial` block.
 pub const StrConst = struct { ref: Air.Inst.Ref, at: u32, initial: bool };
 
+/// One `Sema.alias_runtime` call: the target node, the caller instance and
+/// the arm conditions that choose it.
+pub const AliasEntry = struct { target: Air.Device.Node.Index, instance: Zcu.Instance.Index, conds: []const Block.Cond };
+
 pub const Block = struct {
     parent: ?*Block,
     unit: *Unit,
@@ -490,6 +502,9 @@ pub const Block = struct {
     /// Inside a statement an explicit D2A site guards (§7.3.4): a digital
     /// value reads its region-1b snapshot.
     in_d2a: bool = false,
+    /// §9.20 inside an `analog initial` block, the static conditions of
+    /// the arms around this body, outermost first (condbr.zig appends).
+    conds: []const Cond = &.{},
     /// The enclosing named blocks' names, each with a `.` (§5.3.2).
     path: []const u8 = "",
     /// Inside an inlined function: the `block` a `return` leaves (func.zig).
@@ -533,8 +548,11 @@ pub const Block = struct {
     }
 
     /// A child of `parent`: the same instance and restrictions, no instructions.
+    /// One arm's condition: Vir expression `e`, taken when `pol`.
+    pub const Cond = struct { e: Inst.Ref, pol: bool };
+
     pub fn child(parent: *Block) Block {
-        return .{ .parent = parent, .unit = parent.unit, .loop = parent.loop, .conditional = parent.conditional, .runtime = parent.runtime, .analog_initial = parent.analog_initial, .in_event = parent.in_event, .path = parent.path, .function = parent.function, .label = parent.label, .nodiff = parent.nodiff, .timepoint = parent.timepoint, .interp = parent.interp, .lte = parent.lte, .analog_for = parent.analog_for, .param_static = parent.param_static, .in_d2a = parent.in_d2a };
+        return .{ .parent = parent, .unit = parent.unit, .loop = parent.loop, .conditional = parent.conditional, .runtime = parent.runtime, .analog_initial = parent.analog_initial, .in_event = parent.in_event, .path = parent.path, .function = parent.function, .label = parent.label, .nodiff = parent.nodiff, .timepoint = parent.timepoint, .interp = parent.interp, .lte = parent.lte, .analog_for = parent.analog_for, .param_static = parent.param_static, .in_d2a = parent.in_d2a, .conds = parent.conds };
     }
 };
 

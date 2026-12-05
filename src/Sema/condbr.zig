@@ -39,11 +39,13 @@ pub fn lower(s: *Sema, b: *Block, x: Inst.CondBr) Allocator.Error!void {
     then_b.conditional += 1;
     then_b.runtime += rt;
     then_b.param_static += ps;
+    if (b.analog_initial) then_b.conds = try std.mem.concat(s.arena, Block.Cond, &.{ b.conds, &.{.{ .e = x.cond, .pol = true }} });
     try control.body(s, &then_b, x.then);
     var else_b = b.child();
     else_b.conditional += 1;
     else_b.runtime += rt;
     else_b.param_static += ps;
+    if (b.analog_initial) else_b.conds = try std.mem.concat(s.arena, Block.Cond, &.{ b.conds, &.{.{ .e = x.cond, .pol = false }} });
     try control.body(s, &else_b, x.@"else");
     try control.ifElse(s, b, c, &then_b, &else_b);
 }

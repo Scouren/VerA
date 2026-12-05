@@ -2347,3 +2347,60 @@ test "C12: §7.8.5.1 a gate output's d2a bridge reads its discrete port as a row
     try std.testing.expect(std.mem.find(u8, o.tables, "node a__d2a__ddiscrete.cm") == null);
     try std.testing.expect(std.mem.find(u8, o.tables, "param a__d2a__ddiscrete.cm") != null);
 }
+
+test "C8: §9.20 `$analog_node_alias` rebinds the net to the target's node; an unresolved string leaves it" {
+    // Oracle: the old `hier_name.zig` `bindAlias` (the net reads the
+    // target's matrix position; its own row stays).
+    var o = try lower(
+        \\module m(p); inout p; electrical p; electrical local, other; integer st;
+        \\  analog initial st = $analog_node_alias(local, "other");
+        \\  analog begin V(other) <+ 2.0; I(p) <+ V(local); end
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    try std.testing.expect(std.mem.find(u8, o.tables, "node local net") != null);
+    try std.testing.expectEqual(@as(f64, 3.0), try o.value(1, 0, &.{ 0.0, 7.0, 3.0 }));
+    var u = try lower(
+        \\module m(p); inout p; electrical p; electrical local, other; integer st;
+        \\  analog initial st = $analog_node_alias(local, "nowhere");
+        \\  analog begin V(other) <+ 2.0; I(p) <+ V(local); end
+        \\endmodule
+    );
+    defer u.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, u.codes);
+    try std.testing.expectEqual(@as(f64, 7.0), try u.value(1, 0, &.{ 0.0, 7.0, 3.0 }));
+}
+
+test "C8: §9.20 the alias rules are E0812" {
+    const head = "module m(p); inout p; electrical p; electrical local, other; electrical [0:1] bus; integer st; parameter string where = \"other\"; ";
+    const tail = " analog I(p) <+ V(p); endmodule";
+    inline for (.{
+        "analog begin st = $analog_node_alias(local, \"other\"); end",
+        "analog initial if ($abstime > 0) st = $analog_node_alias(local, \"other\");",
+        "analog initial st = $analog_node_alias(bus[0], \"other\");",
+        "analog initial st = $analog_node_alias(p, \"other\");",
+        "analog initial st = $analog_node_alias(local, $sformatf(\"%s\", \"other\"));",
+        "analog initial begin st = $analog_node_alias(other, \"p\"); st = $analog_node_alias(local, \"other\"); end",
+        "analog initial begin st = $analog_node_alias(local, \"nowhere\"); st = $analog_node_alias(other, \"local\"); end",
+    }) |c| try expectCode(head ++ c ++ tail, .E0812);
+    var o = try lower(head ++ "analog initial st = $analog_node_alias(local, where);" ++ tail);
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+}
+
+test "C8: §9.20 an alias a parameter chooses is a run-time select of the targets" {
+    // Oracle: the old `hier_name.zig` `aliasProbe` (node_alias_reevaluated_
+    // when_a_parameter_changes.va): the net keeps its node, and a probe of
+    // it picks the target whose arm conditions hold.
+    var o = try lower(
+        \\module m(p); inout p; electrical p; electrical a, b, n1; parameter integer sel = 0 from [0:1]; integer st;
+        \\  analog initial if (sel) st = $analog_node_alias(n1, "b"); else st = $analog_node_alias(n1, "a");
+        \\  analog begin V(a) <+ 2.0; V(b) <+ 5.0; I(p) <+ V(n1); end
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    try std.testing.expect(countTag(&o, .select) >= 2);
+    try std.testing.expectEqual(@as(f64, 2.0), try o.value(2, 0, &.{ 0.0, 2.0, 5.0, 9.0 }));
+}

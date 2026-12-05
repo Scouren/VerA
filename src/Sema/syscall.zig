@@ -68,6 +68,7 @@ pub fn lower(s: *Sema, b: *Block, c: Inst.SysCall, src: Inst.Ref) Allocator.Erro
     };
     const info = SysFn.get(tag);
     if (try refuseContext(s, b, tag, src)) return expr.poison;
+    if (tag == .@"$analog_node_alias" or tag == .@"$analog_port_alias") return @import("alias.zig").lower(s, b, tag, args, src);
     switch (info.family) {
         // IEEE 1364 §17.1.1.1 gives a print's empty argument a meaning;
         // operators and events judge their own.

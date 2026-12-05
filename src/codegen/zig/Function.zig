@@ -988,6 +988,11 @@ fn genValueStmt(f: *Function, inst: Inst.Index, tag: Inst.Tag, data: Inst.Data) 
     try f.print("const v{d} = ", .{@backingInt(inst)});
     try f.genValue(inst, tag, data);
     try f.print(";", .{});
+    // A string parameter a `$fatal`/`$error` message names at run time is
+    // live (`Liveness.effect`) but rendered by no body (`say.format`).
+    // ponytail: the message drops it, as `status.record` does; render it
+    // when a status site carries strings.
+    if (tag == .arg and strings.isStrType(data.ty_index.ty)) try f.print(" _ = &v{d};", .{@backingInt(inst)});
 }
 
 /// Whether `body` writes nothing: one `br` that falls through.

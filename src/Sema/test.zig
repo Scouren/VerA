@@ -390,6 +390,23 @@ test "§7.8.5.1 a gate terminal on a continuous vector net gets no bridge (E0929
     , "dd", &.{.E0929});
 }
 
+test "§7.8.5.1 a UDP's terminal on a continuous net gets no connect module yet (E0929, UDPBR)" {
+    // VAMS-2023 §7.8.5.1 "In the cases of ... instances of UDPs, port names
+    // are well defined": the terminal takes a connect module (`b__i__a`),
+    // which VerA does not insert (queue card UDPCM). The old driver runs
+    // the UDP on an x input (a wrong value); the new one refused uncoded
+    // ("a name declared by `net` that has no slot") in digital lowering.
+    try expectCodesUnder(
+        \\nature V; access = V; endnature
+        \\discipline el; potential V; enddiscipline
+        \\discipline dd; domain discrete; enddiscipline
+        \\connectmodule a2d(e, c); input e; output c; el e; dd c; endmodule
+        \\primitive inv(y, a); output y; input a; table 0 : 1; 1 : 0; endtable endprimitive
+        \\module top; el b; wire y; inv i(y, b); endmodule
+        \\connectrules r; connect a2d split; endconnectrules
+    , "dd", &.{ .W0252, .E0929 });
+}
+
 test "§7.4.4 a net's second discipline declaration in one scope is E0902; §3.11 a branch or access joining incompatible disciplines is E0355; §3.7 a port joining a wreal to a wand is E0919" {
     const prelude =
         \\nature V; units = "V"; access = V; endnature

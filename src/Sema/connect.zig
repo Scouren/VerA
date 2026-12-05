@@ -224,7 +224,10 @@ fn gateTerminals(s: *Sema, rules: []const Rule, i: Instance.Index, hits: *std.Ar
     for (vir.body(m.body)) |g| {
         if (vir.instructions.items(.tag)[@backingInt(g)] != .instance) continue;
         const in = payloadOf(vir, Inst.Instance, g);
-        if (in.flags.kind != .gate) continue;
+        if (in.flags.kind != .gate) {
+            try udpTerminals(s, i, g);
+            continue;
+        }
         const ty = vir.string(in.target);
         const base = if (in.name != .empty) vir.string(in.name) else named: {
             const n = try unnamed.getOrPutValue(s.arena, ty, 0);
@@ -279,6 +282,31 @@ fn gateTerminals(s: *Sema, rules: []const Rule, i: Instance.Index, hits: *std.Ar
                 }, role.dir, sig, up, bottom, hits);
             }
         }
+    }
+}
+
+/// §7.8.5.1 "In the cases of ... instances of UDPs, port names are well
+/// defined": a UDP's terminal on a continuous net is a mixed port (a UDP is
+/// digital) and takes a connect module by that name, which VerA does not
+/// insert yet (queue card UDPCM). E0929, before the digital lowering would
+/// refuse the net's read uncoded. `g` is an instance in instance `i`'s
+/// module; one whose target is no UDP is left alone.
+fn udpTerminals(s: *Sema, i: Instance.Index, g: Inst.Index) Allocator.Error!void {
+    const zcu = s.zcu;
+    const ip = &zcu.intern_pool;
+    const module = zcu.instances.items(.module)[@backingInt(i)];
+    const vir = zcu.fileVir(module.file);
+    const in = payloadOf(vir, Inst.Instance, g);
+    const target = zcu.modules.get(try ip.getString(s.gpa, vir.string(in.target))) orelse return;
+    if (zcu.declRow(target).kind != .primitive or zcu.isBuiltin(target)) return;
+    for (vir.list(Inst.Arg, in.conns), 0..) |t, k| {
+        const value = vir.body(t.value);
+        if (value.len == 0) continue;
+        const sig = try resolve.netName(s, vir, value[value.len - 1].toRef()) orelse continue;
+        const upper = zcu.net_discipline.get(.{ .instance = i, .net = sig }) orelse continue;
+        const up = try s.arena.dupe(u8, ip.stringToSlice(upper));
+        if (try discipline.domainOf(s, up) != .continuous) continue;
+        try s.fail(.E0929, module.file, g.toRef(), "terminal {d} of UDP instance `{s}` is on `{s}` (`{s}`) and gets no connect module: VerA does not insert one at a UDP's terminal yet", .{ k + 1, vir.string(in.name), ip.stringToSlice(sig), up });
     }
 }
 

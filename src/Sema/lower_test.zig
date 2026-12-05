@@ -2045,7 +2045,10 @@ test "§7.3.3 an access function of a discrete net in a digital process is E0501
 fn expectRows(comptime body: []const u8, has: []const []const u8, lacks: []const []const u8) !void {
     var o = try lower(body);
     defer o.deinit();
-    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    if (o.codes.len != 0) {
+        std.debug.print("codes {any}\n", .{o.codes});
+        return error.TestUnexpectedResult;
+    }
     for (has) |h| if (std.mem.find(u8, o.tables, h) == null) {
         std.debug.print("tables lack `{s}`:\n{s}\n", .{ h, o.tables });
         return error.TestUnexpectedResult;
@@ -2066,7 +2069,7 @@ test "§3.7.1 a wire merged through a port with a child's wreal is a wreal: no n
         \\module probe(in, out); input in; output out; wreal in; electrical out;
         \\  analog V(out) <+ in;
         \\endmodule
-    , &.{"link"}, &.{"node link"});
+    , &.{"link"}, &.{ "node link", "node d.o" });
 }
 
 test "§7.2.2 a child's discrete input driven by a parent reg reads the parent's row by its name (x_case_equality_input_net)" {
@@ -2082,6 +2085,20 @@ test "§7.2.2 a child's discrete input driven by a parent reg reads the parent's
         \\  analog V(anet) <+ (dnet === 1'b1) ? 5.0 : 0.0;
         \\endmodule
     , &.{"param d\n"}, &.{"u.dnet"});
+}
+
+test "§9.4.1 a flow read inside an assignment-pattern actual of a strobe reads the retained sum (strobe_flow_read_inside_array_pattern_argument)" {
+    // Oracle: the old side's tables: no `flow(p,n)` unknown; the plain read
+    // beside it is the control.
+    try expectRows(
+        \\module m(p, n); inout p, n; electrical p, n; branch (p, n) br;
+        \\  analog function real first; input [0:1] a; real a[0:1]; first = a[0]; endfunction
+        \\  analog begin
+        \\    $strobe("%g %g", I(br), first('{I(br), 0.0}));
+        \\    I(br) <+ 2.0;
+        \\  end
+        \\endmodule
+    , &.{"contrib flow"}, &.{"branch_flow"});
 }
 
 test "§4.2.13/§3.2.1 an integer concatenation is at most 32 bits (E0217)" {

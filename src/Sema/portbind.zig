@@ -158,6 +158,8 @@ fn bindChild(s: *Sema, unit: *Unit, pu: *Unit, formal: Inst.Index, actual: Inst.
     const first = portDecl(unit.vir, formal) orelse return; // a null or concatenated header port binds nothing
     // A port the child reads as a discrete value is `discrete.declare`'s row.
     if (std.mem.findScalar(Inst.Index, unit.discrete.items, first) != null) return;
+    // §3.7.1 a `wreal` port is a real of the discrete domain, never a node.
+    if (@import("discrete.zig").isWreal(unit, first)) return;
     if (try net.vectorRange(s, unit, first)) |r| return bindVector(s, unit, pu, first, r, actual);
     const zcu = s.zcu;
     const node: Node.Index = blk: {

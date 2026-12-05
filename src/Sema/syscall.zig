@@ -588,6 +588,16 @@ fn readsFlow(s: *Sema, unit: *const Sema.Unit, r: Inst.Ref, depth: u32) bool {
             const t = decl.payloadOf(vir, Inst.Triple, i);
             return readsFlow(s, unit, t.a, depth + 1) or readsFlow(s, unit, t.b, depth + 1) or readsFlow(s, unit, t.c, depth + 1);
         },
+        // An assignment pattern's or a concatenation's operands (a function's
+        // array actual `'{I(br), 0.0}`), a replication's, a select's.
+        .pattern, .concat => {
+            for (vir.list(Inst.Ref, decl.payloadOf(vir, Inst.Refs, i))) |a| if (readsFlow(s, unit, a, depth + 1)) return true;
+            return false;
+        },
+        .pattern_repl, .replicate, .elem => {
+            const bin = decl.payloadOf(vir, Inst.Bin, i);
+            return readsFlow(s, unit, bin.lhs, depth + 1) or readsFlow(s, unit, bin.rhs, depth + 1);
+        },
         else => return false, // else: a leaf reads no flow
     }
 }

@@ -1955,3 +1955,25 @@ test "IEEE 1364-2005 §12.5 a hierarchical name's head naming a gate instance af
     );
     try std.testing.expectEqualStrings("undeclared instance in a hierarchical reference", why.text);
 }
+
+test "IEEE 1364-2005 §8.5 a sequential UDP's initial value is an event at time 0 that an armed `always @(q)` sees (ivtest br_ml20190806a)" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expectEqualStrings("0\n", try run1364(arena.allocator(),
+        \\primitive latch(q, e, d);
+        \\  output q; input e, d; reg q;
+        \\  initial q = 1'b0;
+        \\  table
+        \\    1 1 : ? : 1;
+        \\    1 0 : ? : 0;
+        \\    0 ? : ? : -;
+        \\  endtable
+        \\endprimitive
+        \\module top;
+        \\  wire q; reg e, d, r;
+        \\  latch u(q, e, d);
+        \\  always @(q) r = q;
+        \\  initial #1 $display("%b", r);
+        \\endmodule
+    ));
+}

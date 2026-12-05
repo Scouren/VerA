@@ -27,6 +27,7 @@
 //! - `pub const Mode = enum { solve, timepoint }`
 //! - `pub const Result = struct` (`invariant`, `placeable`, `deinit`)
 //! - `pub fn invariance(gpa: Allocator, air: Air, ip: *const InternPool, calls: []const Air.CallFacts) Allocator.Error!Result`
+//! - `pub fn dataInvariance(gpa: Allocator, air: Air, ip: *const InternPool, calls: []const Air.CallFacts) Allocator.Error!Result`
 //! - `pub fn timepoint(gpa: Allocator, air: Air, ip: *const InternPool, calls: []const Air.CallFacts, region: Air.Inst.Index) Allocator.Error!?Air.Inst.Index`
 //! - `pub fn pruneHeld(gpa: Allocator, air: Air, ip: *const InternPool, calls: []const Air.CallFacts, held: []const Air.Inst.Index) Allocator.Error![]bool`
 
@@ -270,9 +271,24 @@ const Scan = struct {
 /// Scratch lives in an arena on `gpa`; the bit sets are the caller's.
 /// Asserts that `air` is well formed.
 pub fn invariance(gpa: Allocator, air: Air, ip: *const InternPool, calls: []const Air.CallFacts) Allocator.Error!Result {
+    return scanned(gpa, air, ip, calls, .solve);
+}
+
+/// `invariance` by the data alone, a `load` by its reaching definitions in
+/// program order (`.timepoint`'s reading, the old IR's SSA): whether a
+/// value depends on the solution where it is computed, as the old driver's
+/// `xDep` asks of a `$limit` seed. A slot written with a varying value only
+/// later in the evaluation (bsim3.va's scratch `t0`) does not move a read
+/// before that write. `placeable` is `.timepoint`'s and means nothing here.
+pub fn dataInvariance(gpa: Allocator, air: Air, ip: *const InternPool, calls: []const Air.CallFacts) Allocator.Error!Result {
+    return scanned(gpa, air, ip, calls, .timepoint);
+}
+
+fn scanned(gpa: Allocator, air: Air, ip: *const InternPool, calls: []const Air.CallFacts, mode: Mode) Allocator.Error!Result {
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
-    var s = try Scan.init(arena.allocator(), air, ip, calls, .solve);
+    var s = try Scan.init(arena.allocator(), air, ip, calls, mode);
+    if (mode == .timepoint) s.order = try orderOf(arena.allocator(), air);
     try s.solve();
     const n = air.instructions.len;
     var r: Result = .{ .invariant = try .initEmpty(gpa, n), .placeable = undefined };

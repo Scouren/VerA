@@ -144,6 +144,16 @@ fn markLoops(dg: *const DeclGen, body: []const Air.Inst.Index, looped: bool, out
     }
 }
 
+/// Whether slot `i` starts a buffer array (`Air.arraySlots`) with no #82
+/// patch sites: its working copy is `Instance` field `work<i>`, refilled
+/// from the held field (or zero) at each evaluation's start, never a
+/// frame of megabytes on the stack. Its elements carry no lanes
+/// (`Function.genArraySlot` refuses one that does, E1015).
+pub fn isWork(dg: *const DeclGen, i: usize) bool {
+    const n = arrayLen(dg, i) orelse return false;
+    return Air.arraySlots(n) != n and dg.held_sites[i] == null;
+}
+
 /// The element count when slot `i` starts a §3.2.2 array, else null (a
 /// scalar).
 pub fn arrayLen(dg: *const DeclGen, i: usize) ?u32 {
@@ -196,6 +206,18 @@ pub fn genInstanceFields(dg: *DeclGen, w: *std.Io.Writer) DeclGen.Error!void {
         try writeHeldInit(dg, w, i);
         w.writeAll(",\n") catch return error.OutOfMemory;
     };
+    for (0..dg.air.instructions.len) |i| if (isWork(dg, i)) {
+        const n = arrayLen(dg, i).?;
+        dg.lay(.instance, 8 * @as(u64, n));
+        w.print("    work{d}: [{d}]{s} = @splat(0),\n", .{ i, n, if (isInt(dg, i)) "i64" else "f64" }) catch return error.OutOfMemory;
+    };
+}
+
+/// Whether any slot is a work array (`isWork`): `eval` then writes its
+/// `Instance` (`mutable_eval`).
+fn anyWork(dg: *const DeclGen) bool {
+    for (0..dg.air.instructions.len) |i| if (isWork(dg, i)) return true;
+    return false;
 }
 
 /// `State`, `initState`, `updateState`, `stateCtl` and `state_class` when
@@ -218,7 +240,11 @@ pub fn genEntries(dg: *DeclGen, w: *std.Io.Writer) DeclGen.Error!void {
     const reject = dg.device.kernel.reject_step != null;
     const bound_step = dg.device.kernel.bound_step != null or reject;
     const has_paths = dg.path_sites.len != 0;
-    if (!held and !tables and limits == 0 and opf.len == 0 and !st and !bound_step and !rng_state and !has_paths) return;
+    const work = anyWork(dg);
+    if (!held and !tables and limits == 0 and opf.len == 0 and !st and !bound_step and !rng_state and !has_paths) {
+        if (work) w.print("\npub const mutable_eval = true;\n", .{}) catch return error.OutOfMemory;
+        return;
+    }
     const p = struct {
         fn f(out: *std.Io.Writer, comptime fmt: []const u8, args: anytype) DeclGen.Error!void {
             out.print(fmt, args) catch return error.OutOfMemory;
@@ -226,7 +252,8 @@ pub fn genEntries(dg: *DeclGen, w: *std.Io.Writer) DeclGen.Error!void {
     }.f;
     // §9.21.1 the first call of a site captures its samples into `inst`
     // (and, the same way, a status call: `eval`/`q` latch `inst` directly).
-    if (tables or st) try p(w, "\npub const mutable_eval = true;\n", .{});
+    // A work array (`isWork`) is written by every evaluation.
+    if (tables or st or work) try p(w, "\npub const mutable_eval = true;\n", .{});
     try p(w, "\n/// §5.10 the held values as last committed (`stateCtl`).\npub const State = struct {{\n", .{});
     if (tables) try p(w, "    table_kept: [{d}]bool = @splat(false),\n", .{dg.table_len.len});
     for (0..limits) |k| try p(w, "    limiter_previous__{d}: f64 = 0.0,\n", .{k});
@@ -282,7 +309,9 @@ pub fn genEntries(dg: *DeclGen, w: *std.Io.Writer) DeclGen.Error!void {
         else if (dg.held_sites[i]) |sites| {
             // #82: each written site's element, in site order.
             for (0..sites.len) |j| try p(w, "    if (m.h{0d}_w{1d}) inst.{2s}[@intCast(m.h{0d}_k{1d})] = m.h{0d}_v{1d}{3s};\n", .{ i, j, f, if (isInt(dg, i)) "" else ".val()" });
-        } else if (arrayLen(dg, i) != null and !isInt(dg, i))
+        } else if (isWork(dg, i))
+            try p(w, "    _ = &m;\n    @memcpy(&inst.{s}, &inst.work{d});\n", .{ f, i })
+        else if (arrayLen(dg, i) != null and !isInt(dg, i))
             try p(w, "    for (&inst.{s}, m.h{d}) |*e, v| e.* = v.val();\n", .{ f, i })
         else
             try p(w, "    inst.{s} = m.h{d}{s};\n", .{ f, i, if (isInt(dg, i)) "" else ".val()" });

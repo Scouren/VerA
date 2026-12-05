@@ -2904,6 +2904,29 @@ test "§3.2.2 an array past `Air.array_slots_max` is one buffer slot (array_past
     try std.testing.expectEqual(@as(u32, 1048577), a.device.held.items(.count)[k]);
 }
 
+test "§3.2.2 a buffer array filled in a loop is one alloc and a few instructions (buffer_loop.va)" {
+    // Oracle: the counts. 2^17 elements, filled in a `for` and read back:
+    // one buffer `alloc` (plus `i`'s), the loop's one `eassign`, no
+    // instruction per element.
+    var o = try lower(
+        \\module m(p); inout p; electrical p;
+        \\  real x[0:131071]; integer i;
+        \\  analog begin
+        \\    for (i = 0; i < 131071; i = i + 1) x[i] = i * 0.5;
+        \\    x[131071] = x[131071] + 1.0;
+        \\    I(p) <+ x[131071] + x[65536] + x[i - 1] + V(p);
+        \\  end
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    const air = o.analysis.?.air;
+    var allocs: usize = 0;
+    for (air.instructions.items(.tag)) |t| allocs += @intFromBool(t == .alloc);
+    try std.testing.expect(allocs < 8);
+    try std.testing.expect(air.instructions.len < 300);
+}
+
 test "§3.2.2 a buffer array takes no initializer, and past 2^24 elements none is lowered: E1015" {
     try expectCode("module m(p); inout p; electrical p; real x[0:1048576] = '{1048577{0.0}}; analog I(p) <+ x[1] * V(p); endmodule", .E1015);
     try expectCode("module m(p); inout p; electrical p; real x[0:16777216]; analog I(p) <+ x[1] * V(p); endmodule", .E1015);

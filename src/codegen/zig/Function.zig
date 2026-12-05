@@ -1053,13 +1053,19 @@ fn genArraySlot(f: *Function, i: u32) Error!void {
         return f.print("{s} s{d}: [{d}][]const u8 = @splat(\"\"); _ = &s{d};", .{ kw, i, n, i });
     }
     if (!is_int and ty != InternPool.Index.real_type) return f.dg.fail("an array slot of type {d}", .{@backingInt(ty)});
-    // ponytail: ceiling: a buffer (`Air.arraySlots`) is read and written
-    // in its `Instance` field through #82's patch sites only, so one stored
-    // in a loop, at more than `state.patch_sites_max` sites, or with no held
-    // row is E1015 (a frame copy is 8 MiB+ of stack). Upgrade: a work field
-    // with a per-element written mark, committed at `updateState`
-    // (research/plan/rest.md).
-    if (Air.arraySlots(n) != n and f.dg.held_sites[i] == null) return f.dg.failCode(.E1015, @fromBackingInt(i), "the array has {d} elements, past {d}, and is written in a loop or at more than {d} sites: only an array of at most {d} elements is copied per evaluation", .{ n, Air.array_slots_max, state.patch_sites_max, Air.array_slots_max });
+    if (state.isWork(f.dg, i)) {
+        // ponytail: ceiling: a work array (`state.isWork`) holds values, not
+        // lanes, so one whose elements carry a derivative is E1015; and each
+        // evaluation refills it whole (a memcpy of every element). Upgrade:
+        // a lane field per element of the mask, and a per-element written
+        // mark in place of the refill.
+        if (!live.mask(i).isZero()) return f.dg.failCode(.E1015, @fromBackingInt(i), "the array has {d} elements, past {d}, its elements carry derivatives, and it is written in a loop or at more than {d} sites", .{ n, Air.array_slots_max, state.patch_sites_max });
+        // §5.10 the values the last accepted point left, else §3.2's zero.
+        f.uses.inst = true;
+        try f.line();
+        if (f.dg.held_field[i]) |field| return f.print("@memcpy(&inst.work{d}, &inst.{s});", .{ i, field });
+        return f.print("@memset(&inst.work{d}, 0);", .{i});
+    }
     assert(live.mask(i).eql(live.mask(i + Air.arraySlots(n) - 1)));
     var assigned = false;
     for (live.assigned[i..][0..Air.arraySlots(n)]) |a| assigned = assigned or a;
@@ -1154,7 +1160,13 @@ fn genFused(f: *Function, inst: Inst.Index, row: array.Fused) Error!void {
                 try f.patchRead(inst, b, row.v);
                 return f.print(";", .{});
             }
-            try f.print("; break :{f} if (k >= 0 and k < {d}) s{d}[@intCast(k)] else ", .{ Label{ .i = i }, a.count, b });
+            if (state.isWork(f.dg, b)) {
+                f.uses.inst = true;
+                if (isInt(f.dg.ip, f.dg.air.instructions.items(.data)[b].ty))
+                    try f.print("; break :{f} if (k >= 0 and k < {d}) inst.work{d}[@intCast(k)] else ", .{ Label{ .i = i }, a.count, b })
+                else
+                    try f.print("; break :{f} if (k >= 0 and k < {d}) F.zTo(S, 0x{f}, S.con(inst.work{d}[@intCast(k)])) else ", .{ Label{ .i = i }, a.count, live.mask(b), b });
+            } else try f.print("; break :{f} if (k >= 0 and k < {d}) s{d}[@intCast(k)] else ", .{ Label{ .i = i }, a.count, b });
             try f.widened(inst, row.v);
             try f.print("; }};", .{});
         },
@@ -1165,6 +1177,17 @@ fn genFused(f: *Function, inst: Inst.Index, row: array.Fused) Error!void {
             if (f.dg.held_sites[b] != null) {
                 try f.print("; ", .{});
                 return f.patchWrite(inst, b, row.v);
+            }
+            if (state.isWork(f.dg, b)) {
+                f.uses.inst = true;
+                const is_int = isInt(f.dg.ip, f.dg.air.instructions.items(.data)[b].ty);
+                try f.print("; if (k >= 0 and k < {d}) inst.work{d}[@intCast(k)] = ", .{ a.count, b });
+                if (is_int) try f.int(row.v) else {
+                    try f.print("(", .{});
+                    try f.widened(a.slot, row.v);
+                    try f.print(").val()", .{});
+                }
+                return f.print("; }}", .{});
             }
             try f.print("; if (k >= 0 and k < {d}) s{d}[@intCast(k)] = ", .{ a.count, b });
             try f.widened(a.slot, row.v);

@@ -1127,8 +1127,9 @@ test "§3.2.2 an array written at a run-time index stays held: the elements it d
 test "§3.2.2 a buffer array (past `Air.array_slots_max`) is read and written in its field, never copied to the stack" {
     // array_past_2_20_elements.va's shape. Oracle: the text. A frame copy
     // of 2^20 + 1 elements is 8 MiB of stack and more with lanes; the
-    // patched store sites (#82) keep it in `Instance`, and a store in a
-    // loop, which would need the copy, is refused by name.
+    // patched store sites (#82) keep it in `Instance`. A store in a loop
+    // works in an `Instance` work field (buffer_loop_host.zig), which holds
+    // no lanes, so one of a derivative (`V(p)`) is refused by name.
     const gpa = std.testing.allocator;
     var r = try emit(gpa,
         \\module d(p);

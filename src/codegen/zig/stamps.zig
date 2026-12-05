@@ -200,8 +200,12 @@ pub fn plan(dg: *DeclGen) DeclGen.Error!Plan {
         }
         if (role == .switched and collapse.isCollapsible(dg, @intCast(k))) {
             const j = partnerOf(d, @intCast(k));
-            const fm: []const u64 = if (j) |f| dg.live.mask(@backingInt(d.contributions.items(.resist)[@backingInt(f)])).words else pattern.bits(&.{});
-            const kcl_mask = try a.dupe(u64, pattern.bitsOr(&.{fl}, fm));
+            // No partner: the flow unknown alone (`bits` reuses the scratch
+            // row `bitsOr` writes, so an empty mask from it would alias).
+            const kcl_mask = try a.dupe(u64, if (j) |f|
+                pattern.bitsOr(&.{fl}, dg.live.mask(@backingInt(d.contributions.items(.resist)[@backingInt(f)])).words)
+            else
+                pattern.bits(&.{fl}));
             const gnd = @backingInt(Device.Node.Index.ground);
             if (hi != gnd) for (pattern.words[hi * mw ..][0..mw], kcl_mask) |*x, y| {
                 x.* |= y;

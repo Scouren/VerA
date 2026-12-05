@@ -607,6 +607,12 @@ fn testbench(comp: *Compilation) !?Job {
         }
         const held = try a.alloc([]const u8, an.d2a_held.len);
         for (held, an.d2a_held) |*h, x| h.* = ip.stringToSlice(x);
+        const params = try a.alloc(bench.Digital.Name, low.params.len);
+        for (params, low.params) |*n, x| n.* = .{ .path = x.path, .slot = x.slot, .real = x.ty.real };
+        facts.mixed.?.params = params;
+        const folded = try a.alloc(bench.Digital.Name, low.folded.len);
+        for (folded, low.folded) |*n, x| n.* = .{ .path = x.path, .slot = x.slot, .real = x.ty.real };
+        facts.mixed.?.folded = folded;
         facts.mixed.?.events = events;
         facts.mixed.?.d2a_held = held;
     }

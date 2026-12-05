@@ -106,13 +106,19 @@ pub fn access(s: *Sema, b: *Block, name: []const u8, args: []const Inst.Ref, src
             // value retained there (§5.4.2.2, §5.6.1.2).
             const implicit = if (s.contrib_target) |ct| ct.access == .flow and ct.hi == t.hi and ct.lo == t.lo and ct.branch == t.branch else false;
             if (!implicit and !potentialSourceHere(s, b, t)) if (s.contrib_rows.get(.{ .access = .flow, .branch = t.branch, .hi = t.hi, .lo = t.lo })) |row| {
-                if (s.react_written.contains(row)) {
-                    try s.fail(.E0512, b.unit.file, src, "a read of a reactive flow source is not lowered by Sema yet", .{});
-                    return expr.poison;
-                }
                 // §5.4.1 an instance's own share of a row several write.
                 const slot = s.unit_sums.get(.{ .row = row, .instance = (t.owner orelse b.unit).instance }) orelse s.device.contributions.items(.resist)[@backingInt(row)];
-                const v = try mfactor.scaled(s, b, try s.addInst(b, .{ .tag = .load, .data = .{ .un_op = .fromIndex(slot) } }), try mfactor.mfactorRef(s, b, b.unit), true);
+                var sum = try s.addInst(b, .{ .tag = .load, .data = .{ .un_op = .fromIndex(slot) } });
+                // §5.6.1.2 the retained value is the whole of what was
+                // contributed, reactive half included: that half is held as a
+                // charge, so the read differentiates it again with a `ddt` of
+                // its own (the old `expr_access` flow read). Only when there is
+                // one, so a resistive branch emits no operator.
+                if (s.react_written.contains(row)) {
+                    const q = try s.addInst(b, .{ .tag = .load, .data = .{ .un_op = .fromIndex(s.device.contributions.items(.react)[@backingInt(row)]) } });
+                    sum = try expr.binOp(s, b, .fadd, sum, try @import("op.zig").ddtOfCharge(s, b, q, try flowAbstol(s, t.hi)));
+                }
+                const v = try mfactor.scaled(s, b, sum, try mfactor.mfactorRef(s, b, b.unit), true);
                 return .{ .ref = if (t.neg) try expr.unOp(s, b, .fneg, v) else v, .ty = .real };
             };
             // §6.3.6 "The value returned by any branch flow probe ... shall
@@ -122,6 +128,16 @@ pub fn access(s: *Sema, b: *Block, name: []const u8, args: []const Inst.Ref, src
             return .{ .ref = if (t.neg) try expr.unOp(s, b, .fneg, v) else v, .ty = .real };
         },
     }
+}
+
+/// The flow `abstol` of node `n`'s discipline (§3.6.1.2), 1e-12 without
+/// one: the tolerance of a retained charge's `ddt` (the old `flowAbstol`).
+fn flowAbstol(s: *Sema, n: Node.Index) Allocator.Error!f64 {
+    if (n == .ground) return 1e-12;
+    const disc = s.device.nodes.items(.discipline)[@backingInt(n)];
+    if (disc == .empty) return 1e-12;
+    const c = (try @import("hier.zig").disciplineAttrOf(s, disc, 1, "abstol")) orelse return 1e-12;
+    return c.asReal();
 }
 
 /// §4.4 the potential of node `n`: one `probe` per row, in the prologue;

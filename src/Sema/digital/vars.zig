@@ -118,6 +118,10 @@ pub fn param(l: *Lower, f: u32, i: Inst.Index) Error!u32 {
     // analog block's (lib/sim/digital's mixed elaboration skips them).
     if (l.options.mixed and (p.dims.len != 0 or p.flags.storage == .string)) return none;
     if (p.dims.len != 0) return l.refuse("a parameter array");
+    // Its own value lands in its slot, which the mixed host rewrites: no fold.
+    const was = l.record_folds;
+    l.record_folds = false;
+    defer l.record_folds = was;
     try paramValueRules(l, f, i, p);
     const env = try l.envAt(f);
     const value = (try env.param(i)) orelse return lateParam(l, f, i);

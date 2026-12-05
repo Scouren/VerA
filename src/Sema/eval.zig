@@ -138,6 +138,9 @@ pub const Env = struct {
     depth: u32 = 0,
     /// While nonzero, a parameter read is a §3.4 shape read (`shapes`).
     shaping: u32 = 0,
+    /// When set, every parameter read lands here too: a mixed design's
+    /// digital half folding a parameter into a constant (`digital.Lower.folded`).
+    folded: ?*std.AutoArrayHashMapUnmanaged(Inst.Index, void) = null,
     /// The parameters a shape read (`shaping`), by declaration.
     shapes: std.AutoArrayHashMapUnmanaged(Inst.Index, void) = .empty,
     /// While nonzero, a parameter read picks a §6.4.2 paramset: a shape
@@ -353,6 +356,7 @@ pub const Env = struct {
         assert(env.vir.instructions.items(.tag)[@backingInt(p)] == .param);
         if (env.shaping != 0 or env.picking != 0) try env.shapes.put(env.arena, p, {});
         if (env.shaping != 0 and env.picking == 0) try env.layout.put(env.arena, p, {});
+        if (env.folded) |m| try m.put(env.arena, p, {});
         const pos = env.positions.get(p);
         if (pos) |k| if (env.valueAt(k) != .none) return env.toConst(env.valueAt(k));
         if (env.busy.contains(p)) {

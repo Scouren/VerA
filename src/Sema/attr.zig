@@ -67,6 +67,7 @@ pub fn declMeta(s: *Sema) Allocator.Error!void {
         // a module declares thousands.
         var desc: ?Inst.Attr = null;
         var units: ?Inst.Attr = null;
+        var ty: ?Inst.Attr = null;
         for ([_]Vir.Body{ unit.module.ports, unit.module.params, unit.module.body }) |b2| for (vir.body(b2)) |j| {
             const tag = vir.instructions.items(.tag)[@backingInt(j)];
             const same = if (o.kind == .net) tag == .io or tag == .net else j == i;
@@ -75,8 +76,13 @@ pub fn declMeta(s: *Sema) Allocator.Error!void {
             for (vir.list(Inst.Attr, attrsOf(vir, j))) |a| {
                 if (std.mem.eql(u8, vir.string(a.name), "desc")) desc = a;
                 if (std.mem.eql(u8, vir.string(a.name), "units")) units = a;
+                if (std.mem.eql(u8, vir.string(a.name), "type")) ty = a;
             }
         };
+        // `type = "instance"`: a parameter an instance line sets (OpenVAF's
+        // convention, the old `instance_params`); not §2.9.2's.
+        if (o.kind == .parameter and std.mem.eql(u8, ip.stringToSlice(try metaString(s, unit, ty)), "instance"))
+            try s.device.instance_params.append(s.gpa, try ip.getString(s.gpa, name));
         const d = try metaString(s, unit, desc);
         const u = if (o.kind == .net) .empty else try metaString(s, unit, units);
         if (d == .empty and u == .empty) continue;

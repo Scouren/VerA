@@ -272,12 +272,14 @@ pub fn concat(s: *Sema, b: *Block, i: Inst.Index, src: Inst.Ref) Allocator.Error
     var list = i;
     if (repl) {
         const x = decl.payloadOf(vir, Inst.Bin, i);
+        // A refused count is reported at the count, as the old report is.
+        const at = if (@import("locate.zig").hasToken(vir, x.lhs)) x.lhs else src;
         if (try decl.foldShape(s, b.unit, x.lhs)) |n| {
-            copies = n.asIntExact() orelse return fail(s, b, src, "a replication constant shall be a finite integer after conversion");
-            if (copies < 0) return fail(s, b, src, try std.fmt.allocPrint(s.arena, "a replication constant shall be non-negative, got {d}", .{copies}));
+            copies = n.asIntExact() orelse return fail(s, b, at, "a replication constant shall be a finite integer after conversion");
+            if (copies < 0) return fail(s, b, at, try std.fmt.allocPrint(s.arena, "a replication constant shall be non-negative, got {d}", .{copies}));
         } else {
             const n = try expr.lower(s, b, x.lhs);
-            if (n.ty != .integer) return fail(s, b, src, try std.fmt.allocPrint(s.arena, "a nonconstant replication multiplier shall be of integral type, got {t}", .{n.ty}));
+            if (n.ty != .integer) return fail(s, b, at, try std.fmt.allocPrint(s.arena, "a nonconstant replication multiplier shall be of integral type, got {t}", .{n.ty}));
             count = n.ref;
         }
         list = x.rhs.toIndex() orelse return expr.poison;
@@ -291,10 +293,17 @@ pub fn concat(s: *Sema, b: *Block, i: Inst.Index, src: Inst.Ref) Allocator.Error
     // The current run of constant operands, and the parts in order.
     var run: std.ArrayList(u8) = .empty;
     var parts: std.ArrayList(Ref) = .empty;
-    for (elems) |el| {
+    for (elems, 0..) |el, k| {
+        // §4.2.13 E0216: an unsized literal has no bits to give.
+        if (unsized(vir, el)) {
+            try unsizedOperand(s, b, list, k);
+            return expr.poison;
+        }
         const v = try expr.lower(s, b, el);
         // §4.2.13 a real is no sized constant.
         if (v.ty == .real) return fail(s, b, src, "only sized constants and strings can be concatenated");
+        // §4.2.13 an integer concatenation: its operands' bits, at run time.
+        if (k == 0 and v.ty == .integer) return intValue(try intConcat(s, b, list, elems, copies, count, v, src));
         if (v.ty != .string) return refuse(s, b, src);
         if (expr.constOf(s, v.ref)) |c| {
             try run.appendSlice(s.arena, c.str);
@@ -332,7 +341,7 @@ pub fn write(s: *Sema, b: *Block, tag: SysFn.Tag, args: []const Inst.Ref, src: I
     // §9.5.3 `$sformat`'s format may be a string variable, read at run time.
     const runtime = tag == .@"$sformat" and vals.len != 0 and ops[0] != .none and expr.constOf(s, vals[0].ref) == null;
     if (runtime and vals[0].ty != .string) return s.fail(.E0813, file, src, "`$sformat`'s format_string is a string, and this one is {t}", .{vals[0].ty});
-    if (!runtime) try @import("format.zig").operands(s, b, 0, ops, vals, src);
+    if (!runtime) try @import("format.zig").operands(s, b, 0, ops, 1, vals, src);
     const refs = try s.arena.alloc(Ref, vals.len);
     for (vals, refs) |x, *r| r.* = x.ref;
     const v = try expr.call(s, b, @backingInt(tag), .string, refs);
@@ -356,7 +365,7 @@ pub fn read(s: *Sema, b: *Block, tag: SysFn.Tag, first: usize, args: []const Ins
         return zero;
     }
     if (many) if (try decl.foldRef(s, b.unit, args[1])) |c| if (c == .str) if (badScanCode(c.str)) |code| {
-        try s.fail(.E0813, file, src, "`{t}` does not support the conversion `%{c}`; §9.5.4.2's codes are %d %o %h %x %b %c %f %e %g %s %r %m", .{ tag, code });
+        try s.failRule(.{ .note = "§9.5.4.2's codes are %d %o %h %x %b %c %f %e %g %s %r %m" }, .E0813, file, src, "{t} does not support the conversion `%{c}`", .{ tag, code });
         return zero;
     };
     if (tag == .@"$fgets" or tag == .@"$ferror") if (args.len > first) if (slotType(b, args[first])) |t| if (t != .string) {
@@ -369,7 +378,7 @@ pub fn read(s: *Sema, b: *Block, tag: SysFn.Tag, first: usize, args: []const Ins
         const v: Value = if (a == .none) .{ .ref = .fromIntern(.zero_real), .ty = .real } else try expr.lower(s, b, a);
         // §9.5.4.2 "a string variable, string parameter, or string literal".
         if (tag == .@"$sscanf" and k == 0 and v.ty != .string) {
-            try s.fail(.E0813, file, src, "`$sscanf` reads from a string variable, string parameter or string literal, and this one is {t}", .{v.ty});
+            try s.failArg(.E0813, file, src, args, 0, "`$sscanf` reads from a string variable, string parameter or string literal, and this one is {t}", .{v.ty});
             return zero;
         }
         try ops.append(s.arena, v.ref);
@@ -554,6 +563,105 @@ fn str(s: *Sema, bytes: []const u8) Allocator.Error!Value {
 fn fail(s: *Sema, b: *Block, src: Inst.Ref, msg: []const u8) Allocator.Error!Value {
     try s.fail(.E0327, b.unit.file, src, "{s}", .{msg});
     return expr.poison;
+}
+
+/// An integer concatenation's low 32 bits (`ref`, §3.2's carrier) and its
+/// bit width (§4.2.13: its operands' widths summed).
+const Part = struct { ref: Ref, width: u64 };
+
+/// The deepest nesting of concatenations `bitWidth` follows.
+const concat_depth_max: u32 = 64;
+
+fn intValue(p: ?Part) Value {
+    const part = p orelse return expr.poison;
+    return .{ .ref = part.ref, .ty = .integer };
+}
+
+/// E0216 at operand `k` of concatenation `list` (the title is the message).
+fn unsizedOperand(s: *Sema, b: *Block, list: Inst.Index, k: usize) Allocator.Error!void {
+    try s.failRule(.{ .part = .{ .arg = @intCast(k) }, .help = "give the operand a width, e.g. `8'd5`" }, .E0216, b.unit.file, list.toRef(), "", .{});
+}
+
+/// Whether `r` is an unsized integer literal: no bit width (E0216).
+fn unsized(vir: *const vams.Vir, r: Inst.Ref) bool {
+    const i = r.toIndex() orelse return false;
+    return switch (vir.instructions.items(.tag)[@backingInt(i)]) {
+        .int => true,
+        .big_int => decl.payloadOf(vir, Inst.BigInt, i).size == 0,
+        else => false, // else: a sized literal or an expression
+    };
+}
+
+/// §4.2.13 a concatenation with a non-literal operand, at run time: each
+/// operand evaluated once, left to right, packed MSB first (`bitWidth`); the
+/// list's bits repeated `copies` times after evaluating it once (a zero
+/// count evaluates it and adds no bits). `first` is `elems[0]` already
+/// lowered; `list` is the `concat` holding `elems`. Null after a diagnostic.
+fn intConcat(s: *Sema, b: *Block, list: Inst.Index, elems: []const Inst.Ref, copies: i64, count: ?Ref, first: Value, src: Inst.Ref) Allocator.Error!?Part {
+    assert(elems.len != 0);
+    assert(copies >= 0);
+    // ponytail: a run-time replication count stays a refusal.
+    if (count != null) {
+        _ = try refuse(s, b, src);
+        return null;
+    }
+    var one: Part = .{ .ref = .fromIntern(.zero), .width = 0 };
+    for (elems, 0..) |el, k| {
+        if (unsized(b.unit.vir, el)) {
+            try unsizedOperand(s, b, list, k);
+            return null;
+        }
+        const v = if (k == 0) first else try expr.lower(s, b, el);
+        if (v.ty != .integer) {
+            if (v.ty == .real) _ = try fail(s, b, src, "only sized constants and strings can be concatenated") else _ = try refuse(s, b, src);
+            return null;
+        }
+        const w = (try bitWidth(s, b.unit, el, 0)) orelse {
+            _ = try refuse(s, b, src);
+            return null;
+        };
+        one = try pack(s, b, one, .{ .ref = v.ref, .width = w });
+    }
+    var all: Part = .{ .ref = .fromIntern(.zero), .width = 0 };
+    // Past 32 copies of a nonempty list every earlier bit is shifted out.
+    for (0..@intCast(@min(copies, 32))) |_| all = try pack(s, b, all, one);
+    all.width = one.width * @as(u64, @intCast(copies));
+    return all;
+}
+
+/// §4.2.13 the bit width of integer operand `r`: a sized literal's size, a
+/// concatenation's operands summed (a replication's times its constant),
+/// 32 for any other integer; null for a run-time replication count.
+fn bitWidth(s: *Sema, unit: *Sema.Unit, r: Inst.Ref, depth: u32) Allocator.Error!?u64 {
+    if (depth > concat_depth_max) return null;
+    const vir = unit.vir;
+    const i = r.toIndex() orelse return 32;
+    switch (vir.instructions.items(.tag)[@backingInt(i)]) {
+        .big_int => return decl.payloadOf(vir, Inst.BigInt, i).size,
+        .concat => {
+            var sum: u64 = 0;
+            for (vir.list(Inst.Ref, decl.payloadOf(vir, Inst.Refs, i))) |el| sum += (try bitWidth(s, unit, el, depth + 1)) orelse return null;
+            return sum;
+        },
+        .replicate => {
+            const x = decl.payloadOf(vir, Inst.Bin, i);
+            const n = ((try decl.foldShape(s, unit, x.lhs)) orelse return null).asIntExact() orelse return null;
+            if (n < 0) return null;
+            return @as(u64, @intCast(n)) * ((try bitWidth(s, unit, x.rhs, depth + 1)) orelse return null);
+        },
+        else => return 32, // else: an integer expression, §3.2's 32 bits
+    }
+}
+
+/// `hi` then `lo`: (hi << lo.width) | lo's low bits, kept to 32 bits.
+fn pack(s: *Sema, b: *Block, hi: Part, lo: Part) Allocator.Error!Part {
+    if (lo.width == 0) return hi;
+    if (lo.width >= 32) return .{ .ref = lo.ref, .width = hi.width + lo.width };
+    const mask: Ref = .fromIntern(try decl.intern(s, .{ .int = (@as(i64, 1) << @intCast(lo.width)) - 1 }));
+    const w: Ref = .fromIntern(try decl.intern(s, .{ .int = @intCast(lo.width) }));
+    const low = try expr.binOp(s, b, .bitand, lo.ref, mask);
+    const ref = try expr.binOp(s, b, .bitor, try expr.binOp(s, b, .shl, hi.ref, w), low);
+    return .{ .ref = ref, .width = hi.width + lo.width };
 }
 
 fn refuse(s: *Sema, b: *Block, src: Inst.Ref) Allocator.Error!Value {

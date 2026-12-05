@@ -108,12 +108,34 @@ pub fn nets(s: *Sema, unit: *Unit) Allocator.Error!void {
             if (try declaredDiscrete(s, d)) try s.fail(.E0344, unit.file, groundDecl(unit, first).toRef(), "`{s}` is of discipline `{s}`, whose domain is discrete", .{ vir.string(nameOf(vir, first)), s.zcu.intern_pool.stringToSlice(d) });
         }
         if (std.mem.findScalar(Inst.Index, unit.discrete.items, first) != null) continue;
-        // §3.7 a `wreal` net is a real of the discrete domain: no node.
-        if (@import("discrete.zig").isWreal(unit, first)) continue;
+        // §3.7 a `wreal` net is a real of the discrete domain: no node; so
+        // is a net a child's `wreal` port merges it with (§3.7.1).
+        if (@import("discrete.zig").isWreal(unit, first) or wrealByPort(s, unit, first)) continue;
         if (tag == .io and tags[@backingInt(first)] == .io and !hasNet(unit, first)) continue;
         try declareNet(s, unit, first);
     }
     try @import("portbind.zig").bridgeNets(s, unit.instance);
+}
+
+/// §3.7.1 whether net `d` of `unit` is connected, as a whole, to a port
+/// that a child declares `wreal`: the port merges the two into one wreal.
+fn wrealByPort(s: *Sema, unit: *const Unit, d: Inst.Index) bool {
+    const zcu = s.zcu;
+    for (0..zcu.instances.len) |k| {
+        if (zcu.instances.items(.parent)[k] != unit.instance) continue;
+        const cu = for (s.units.items) |*x| {
+            if (@backingInt(x.instance) == k) break x;
+        } else continue;
+        const list = zcu.instances.items(.ports)[k];
+        for (zcu.ports.items(.formal)[list.start..][0..list.len], zcu.ports.items(.actual)[list.start..][0..list.len]) |f, a| {
+            const ai = a.toIndex() orelse continue;
+            if (unit.vir.instructions.items(.tag)[@backingInt(ai)] != .decl_ref) continue;
+            if (canonical(unit.vir, unit.vir.instructions.items(.data)[@backingInt(ai)].decl_tok.decl) != d) continue;
+            const formal = portDecl(cu.vir, f) orelse continue;
+            if (@import("discrete.zig").isWreal(cu, formal)) return true;
+        }
+    }
+    return false;
 }
 
 /// §6.5.4 (IEEE 1364-2005 §4.5) a name an instance connects that no
@@ -445,7 +467,10 @@ pub fn signalFlowPorts(s: *Sema) Allocator.Error!void {
         const nat = try disciplineNatures(s, disc);
         if (nat.potential == nat.flow) continue;
         if (dir == .inout) {
-            try s.fail(.E0360, unit.file, first.toRef(), "`{s}` is an `inout` port of discipline `{s}`, which binds a {s} nature only", .{ vir.string(nameOf(vir, first)), s.zcu.intern_pool.stringToSlice(disc), if (nat.potential) "potential" else "flow" });
+            // At the port list's name, as the old report.
+            const name = vir.string(nameOf(vir, first));
+            const help = try std.fmt.allocPrint(s.arena, "declare `{s}` as `input` or `output`", .{name});
+            try s.failRule(.{ .help = help }, .E0360, unit.file, p.toRef(), "`{s}` is an `inout` port of discipline `{s}`, which binds a {s} nature only", .{ name, s.zcu.intern_pool.stringToSlice(disc), if (nat.potential) "potential" else "flow" });
             continue;
         }
         if (nat.flow and (dir == .input or dir == .output)) {

@@ -420,6 +420,38 @@ test "C2 a $limit seed that reads the solution is refused as E0527, a card-fixed
     try std.testing.expect(ok == .ok);
 }
 
+test "§9.17.3 a seed reading a scratch slot written before it is fixed, though a later write moves the slot (ESPice bsim3.va's t0)" {
+    // Oracle: the old `cg_limit.emit` accepts this (`xDep` reads the old
+    // IR's SSA: a read is its reaching definitions), and its reduction of
+    // ESPice bsim3.va: `t0` is written from a parameter just before the
+    // seed's chain reads it, and again from the limited vds afterwards.
+    const gpa = std.testing.allocator;
+    var r = try emit(gpa,
+        \\module d(g, s, b); inout g, s, b; electrical g, s, b, si, di;
+        \\  parameter real type = 1.0; parameter real nch = 1.7e17;
+        \\  real t0, npeakx, phi, vth, vgs, vgd, vds, vbd, vbsx, vbseff;
+        \\  analog begin
+        \\    if ($param_given(nch)) begin
+        \\      t0 = nch * 1.0e-20;
+        \\      npeakx = 3.021e22 * t0 * t0;
+        \\    end else npeakx = 1.7e17;
+        \\    phi = 0.05 * ln(npeakx / 1.45e10);
+        \\    vth = type * phi;
+        \\    vgs = type * $limit(V(g, si), "fetlimds", type * vth, type, type * vth + 0.1);
+        \\    vgd = type * $limit(V(g, di), "fetlimds", type * vth, type);
+        \\    vds = type * $limit(V(di, si), "limvds", type, 0.1);
+        \\    if (vds >= 0.0) vbsx = vbd;
+        \\    if (vbseff < vbsx) vbseff = vbsx;
+        \\    if (vbseff > 0.0) t0 = phi / (phi + vbseff);
+        \\    I(g, s) <+ 1e-3 * (vgs + vgd + vds) * t0;
+        \\  end
+        \\endmodule
+    );
+    defer r.deinit(gpa);
+    if (r == .fail) std.debug.print("{s}\n", .{r.fail.msg});
+    try std.testing.expect(r == .ok);
+}
+
 test "a print's operands are dead in the residual and live in `say`" {
     // §9.4 a `$strobe` runs in the display phase, so the value only it
     // reads is not emitted in `core` (Zig refuses an unused local), and
@@ -1291,4 +1323,174 @@ test "§12.32.3 a user task whose output the device reads is reported live (W085
         if (r == .fail) std.debug.print("{s}\n", .{r.fail.msg});
         try std.testing.expectEqual(@as(usize, c[1]), facts.live_tasks.len);
     }
+}
+
+test "§4.2.12 a checked ln under a condition stays in the arm the source runs it in (#81, #59)" {
+    // Provenance: tests/unit/codegen_tests.zig:1315 (#81: a speculated ln
+    // of a probe) and :4355 (#59: a card value's ln speculated into setup).
+    // Oracle: §4.3.2 "Input values outside of the valid range for the
+    // operator shall report an error": only values the source evaluates, so
+    // the checked ln runs only where `V > 0` holds (r = -1 on the card with
+    // the arm never taken reports nothing). The device's one body (both
+    // float modes) keeps it inside that `if`, never hoisted or speculated.
+    const gpa = std.testing.allocator;
+    inline for (.{
+        \\module ml(p, n);
+        \\  inout p, n;
+        \\  electrical p, n;
+        \\  analog begin : body
+        \\    real y;
+        \\    y = 0.0;
+        \\    if (V(p, n) > 0.0) begin : arm
+        \\      real t;
+        \\      t = ln(V(p, n));
+        \\      y = t + 2.0 * t;
+        \\    end
+        \\    I(p, n) <+ y * 1.0e-3;
+        \\  end
+        \\endmodule
+        ,
+        \\module gd(p, n);
+        \\  inout p, n; electrical p, n;
+        \\  parameter real r = 2.0;
+        \\  real x;
+        \\  analog begin
+        \\    if (V(p, n) > 0.0) x = ln(r); else x = 0.0;
+        \\    I(p, n) <+ (x + $simparam("gmin") * r) * V(p, n);
+        \\  end
+        \\endmodule
+    }) |src| {
+        var r = try emitWith(gpa, src, false);
+        defer r.deinit(gpa);
+        try expectAstGen(gpa, r.ok.text);
+        const t = r.ok.text;
+        try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, t, "M.zLnD("));
+        const guard = std.mem.find(u8, t, "if ((M.zCmp(S, .gt, ") orelse return error.TestUnexpectedResult;
+        const ln = std.mem.find(u8, t, "M.zLnD(") orelse return error.TestUnexpectedResult;
+        try std.testing.expect(guard < ln);
+        // No block closes between the guard and the ln: it is in the arm.
+        try std.testing.expect(std.mem.findScalar(u8, t[guard..ln], '}') == null);
+    }
+}
+
+test "§3.4.2 checkRange: several `from` ranges are a union, `exclude` removes, a bound the card moves is not frozen (#80)" {
+    // Provenance: tests/unit/codegen_tests.zig:3140 (#80); the behaviour is
+    // ch03_data_types/range_card_value_{inside,below_from_rejected,
+    // excluded_rejected}.va. Oracle: §3.4.2 "It shall be an error only if the
+    // value of the parameter is out of range during simulation": `r` outside
+    // (0:inf) or at 2, `k` outside [1:5] ∪ [10:12]; `s`'s lower bound reads
+    // `lo`, which the card can move, so `s` is not checked (VD-125).
+    const gpa = std.testing.allocator;
+    var r = try emit(gpa,
+        \\module rg(p, n);
+        \\  inout p, n;
+        \\  electrical p, n;
+        \\  parameter real r = 1 from (0:inf) exclude 2;
+        \\  parameter integer k = 3 from [1:5] from [10:12];
+        \\  parameter real lo = 0;
+        \\  parameter real s = 1 from [lo:10];
+        \\  analog I(p, n) <+ V(p, n) * (k + s + lo) / r;
+        \\endmodule
+    );
+    defer r.deinit(gpa);
+    try expectAstGen(gpa, r.ok.text);
+    const t = r.ok.text;
+    try std.testing.expect(std.mem.find(u8, t, "        const v: f64 = model.r;\n        if (!((v > 0e0 and v < @as(f64, @bitCast(@as(u64, 0x7ff0000000000000))))) or (v >= 2e0 and v <= 2e0)) return \"r\";\n") != null);
+    try std.testing.expect(std.mem.find(u8, t, "        const v: f64 = @floatFromInt(model.k);\n        if (!((v >= 1e0 and v <= 5e0) or (v >= 1e1 and v <= 1.2e1))) return \"k\";\n") != null);
+    try std.testing.expect(std.mem.find(u8, t, "return \"s\";") == null);
+    try std.testing.expect(std.mem.find(u8, t, "return \"lo\";") == null);
+}
+
+test "§3.4.7 a card write through an alias sets the original and its __given, before the guarded default (#76)" {
+    // Provenance: tests/unit/codegen_tests.zig:3099 (#76); the behaviour is
+    // ch03_data_types/alias_card_write_sets_original_given.va. Oracle:
+    // §3.4.7 after `.trise(5)` "the value of the parameter dtemp ... is 5",
+    // so §9.19 `$param_given(dtemp)` is 1 and §6.3.4's default (`dtemp = a`)
+    // must not erase it: the alias is folded first, then the guarded default.
+    const gpa = std.testing.allocator;
+    var r = try emit(gpa,
+        \\module al(p, n);
+        \\  inout p, n;
+        \\  electrical p, n;
+        \\  parameter real a = 1.0;
+        \\  parameter real dtemp = a;
+        \\  parameter real c = 2.0;
+        \\  aliasparam trise = dtemp;
+        \\  aliasparam cc = c;
+        \\  analog I(p, n) <+ V(p, n) * (dtemp + c + $param_given(dtemp));
+        \\endmodule
+    );
+    defer r.deinit(gpa);
+    try expectAstGen(gpa, r.ok.text);
+    const t = r.ok.text;
+    const alias = std.mem.find(u8, t, "    if (model.given__.isSet(2)) {\n        model.dtemp = model.trise;\n        model.given__.set(0);\n    }\n") orelse return error.TestUnexpectedResult;
+    const guard = std.mem.find(u8, t, "    if (!model.given__.isSet(0)) {") orelse return error.TestUnexpectedResult;
+    try std.testing.expect(alias < guard);
+    try std.testing.expect(std.mem.find(u8, t, "    if (model.given__.isSet(3)) {\n        model.c = model.cc;\n") != null);
+}
+
+test "§9.15 `$simparam(\"shrink\", fallback)` is 1, never the fallback (#51)" {
+    // Provenance: tests/unit/codegen_tests.zig:3015 (#51). Oracle: §9.15
+    // returns the simulator's value when it knows the name, and VerA knows
+    // `shrink` (1, VD-072), so the fallback 1e-12 is never the default.
+    const gpa = std.testing.allocator;
+    var r = try emit(gpa,
+        \\module sh(p, n); inout p, n; electrical p, n;
+        \\  parameter real shr = $simparam("shrink", 1e-12);
+        \\  analog I(p, n) <+ V(p, n) * shr;
+        \\endmodule
+    );
+    defer r.deinit(gpa);
+    try expectAstGen(gpa, r.ok.text);
+    const t = r.ok.text;
+    const d = std.mem.find(u8, t, "pub fn derive(") orelse return error.TestUnexpectedResult;
+    const body = t[d..][0..(std.mem.find(u8, t[d..], "\n}\n") orelse return error.TestUnexpectedResult)];
+    try std.testing.expect(std.mem.find(u8, body, "S.con(1e0)") != null);
+    try std.testing.expect(std.mem.find(u8, t, "1e-12") == null);
+}
+
+test "§6.5.2.2 past 256 unknowns `U` widens with the count (#29)" {
+    // Provenance: tests/unit/codegen_tests.zig:4721 (#29); the behaviour is
+    // ch06_hierarchy/vector_port_past_256_unknowns.va. Oracle: §6.5.2.2 "shall
+    // support a minimum of 256 ports": n vector elements and one internal
+    // net are n + 1 unknowns, so no count is refused (E1003 was the bug) and
+    // every per-unknown mask has a bit for each.
+    const gpa = std.testing.allocator;
+    inline for (.{ 255, 256, 600 }) |n| {
+        const hi = std.fmt.comptimePrint("{d}", .{n - 1});
+        var r = try emit(gpa, "module big(b);\n  inout [0:" ++ hi ++ "] b;\n  electrical [0:" ++ hi ++ "] b;\n  electrical m;\n  analog I(b[" ++ hi ++ "], m) <+ V(b[" ++ hi ++ "], m);\nendmodule\n");
+        defer r.deinit(gpa);
+        try expectAstGen(gpa, r.ok.text);
+        errdefer std.debug.print("n = {d}\n", .{n});
+        // One mask bit per unknown: n ports and m.
+        try std.testing.expect(std.mem.find(u8, r.ok.text, std.fmt.comptimePrint("pub const jac_pattern = [n_u]u{d}{{", .{n + 1})) != null);
+    }
+}
+
+test "a scratch array stored a constant and a probe is typed by the union of its versions (#89)" {
+    // Provenance: tests/unit/codegen_tests.zig:4883 (#89). Oracle: the
+    // element type must hold every value stored in it (a constant, no lanes,
+    // then V(p), lane 0), so each read is that union and no `zTo` narrows a
+    // read below what was stored, which refused at the device's comptime.
+    const gpa = std.testing.allocator;
+    var r = try emit(gpa,
+        \\module md(p, n);
+        \\  inout p, n; electrical p, n;
+        \\  (* vera_scratch *) real st[0:2];
+        \\  real y;
+        \\  integer k;
+        \\  analog begin
+        \\    k = ($abstime < 0.5) ? 1 : 2;
+        \\    st[k] = 3.0;
+        \\    y = st[k];
+        \\    st[k] = V(p);
+        \\    I(p, n) <+ y * V(p, n) + st[k];
+        \\  end
+        \\endmodule
+    );
+    defer r.deinit(gpa);
+    try expectAstGen(gpa, r.ok.text);
+    const t = r.ok.text;
+    try std.testing.expect(std.mem.find(u8, t, "[3]F.zOf(S, 0x1) = @splat(") != null);
+    try std.testing.expect(std.mem.find(u8, t, "F.zTo(S, 0x0, s0[") == null);
 }

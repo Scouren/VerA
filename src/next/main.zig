@@ -31,7 +31,8 @@ const Config = Compilation.Config;
 
 /// Returns the process exit status (see the file header).
 pub fn main(init: std.process.Init.Minimal) !u8 {
-    const gpa = std.heap.smp_allocator;
+    // wasm32-wasi is single-threaded: `SmpAllocator` asserts threads.
+    const gpa = if (@import("builtin").single_threaded) std.heap.wasm_allocator else std.heap.smp_allocator;
     var threaded: Io.Threaded = .init(gpa, .{ .stack_size = Config.stack_size, .argv0 = .init(init.args), .environ = init.environ });
     defer threaded.deinit();
     const io = threaded.io();

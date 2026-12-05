@@ -53,6 +53,9 @@ pub const Sel = struct {
     first: i64 = 0,
 };
 
+/// A select of a select (lib/sim/digital's words, ivtest br_gh62).
+const sel_of_sel = "a select is of a whole vector or an unpacked array element";
+
 /// Whether `r` is a procedural lvalue's form: a name, a select of one, or
 /// a concatenation (A.8.5), not a literal or other expression.
 pub fn isLvalue(l: *Lower, r: Inst.Ref) bool {
@@ -190,13 +193,25 @@ pub fn indexReads(l: *Lower, r: Inst.Ref, out: *std.ArrayList(u32)) Error!void {
 /// Every slot the statements of body `b` read (§9.7.5's `@*`).
 pub fn bodyReads(l: *Lower, b: Vir.Body, out: *std.ArrayList(u32)) Error!void {
     const vir = l.virOf(l.frame);
-    for (vir.body(b)) |i| switch (Lower.tag(vir, i)) {
+    for (try stmt.statements(l, b)) |i| switch (Lower.tag(vir, i)) {
         .store, .store_nb => {
             const s = Lower.payload(vir, Inst.Bin, i);
             try expr.reads(l, s.rhs, out);
             // §9.7.5 the target's index expressions are read too.
             try indexReads(l, s.lhs, out);
         },
+        // An intra-assignment control reads as its assignment does; its
+        // delay or event is not in the list (lib/sim/digital's `readSlots`).
+        .store_timed, .store_nb_timed => {
+            const s = Lower.payload(vir, Inst.Timed, i);
+            try expr.reads(l, s.rhs, out);
+            try indexReads(l, s.lhs, out);
+        },
+        // §9.7.5 "in function and task calls": a task enable's arguments.
+        .call => for (vir.list(Inst.Ref, Lower.payload(vir, Inst.Call, i).args)) |a| try expr.reads(l, a, out),
+        // A `#` or `wait` suspends on its own terms; its statement's reads join.
+        .delay => try bodyReads(l, Lower.payload(vir, Inst.Delay, i).body, out),
+        .wait => try bodyReads(l, Lower.payload(vir, Inst.Wait, i).body, out),
         .condbr => {
             const c = Lower.payload(vir, Inst.CondBr, i);
             try expr.reads(l, c.cond, out);
@@ -282,6 +297,16 @@ pub fn terms(l: *Lower, r: Inst.Ref, out: *std.ArrayList(u32)) Error!void {
                 for (0..s.name.count) |k| try out.appendSlice(l.a, &.{ s.name.slot + @as(u32, @intCast(k)), @backingInt(Program.Edge.any), 0, 0, el });
                 return;
             }
+            // §9.7.2 an element whose index reads an automatic variable
+            // (§10.2.1): every element, each waking only when the index,
+            // read in the waiter's activation, names it. `exprTerm`'s
+            // process runs in no activation to read the index in.
+            // ponytail: one term per element, as an event array's.
+            if (s.whole_elem and s.name.dims.len != 0 and try readsAutomaticIndex(l, w)) {
+                const el = try elemRow(l, s);
+                for (0..s.name.count) |k| try out.appendSlice(l.a, &.{ s.name.slot + @as(u32, @intCast(k)), @backingInt(edge), 0, 0, el });
+                return;
+            }
             // A constant select of a vector watches its own bits.
             if (!s.whole_elem and s.name.dims.len == 0 and !s.name.ty.real) if (try constantFirst(l, s)) |first| if (s.count <= 64) {
                 return out.appendSlice(l.a, &.{ s.name.slot, @backingInt(edge), first, s.count, none });
@@ -290,6 +315,14 @@ pub fn terms(l: *Lower, r: Inst.Ref, out: *std.ArrayList(u32)) Error!void {
         else => {}, // else: an expression, watched below
     }
     try out.appendSlice(l.a, &.{ try exprTerm(l, watched), @backingInt(edge), 0, 0, none });
+}
+
+/// Whether an index expression of select `w` reads an automatic variable.
+fn readsAutomaticIndex(l: *Lower, w: Inst.Index) Error!bool {
+    var reads: std.ArrayList(u32) = .empty;
+    try indexReads(l, w.toRef(), &reads);
+    for (reads.items) |slot| if (l.auto_slots.contains(slot)) return true;
+    return false;
 }
 
 /// Resolves an `elem`/`slice*` chain `i`: an array element, or a bit- or
@@ -330,12 +363,12 @@ pub fn selectOf(l: *Lower, i: Inst.Index) Error!Sel {
     var s: Sel = .{ .name = n, .indices = indices.items[0..dims], .whole_elem = false, .ty = .{ .width = 1, .signed = false } };
     switch (top_tag) {
         .elem => {
-            if (indices.items.len != dims + 1) return l.refuse("a select of a bit");
+            if (indices.items.len != dims + 1) return l.reject(l.frame, i.toRef(), sel_of_sel);
             s.mode = .bit;
             s.index = indices.items[dims];
         },
         .slice => {
-            if (indices.items.len != dims) return l.refuse("a part-select of a bit");
+            if (indices.items.len != dims) return l.reject(l.frame, i.toRef(), sel_of_sel);
             const t = Lower.payload(vir, Inst.Triple, i);
             const msb = try partBound(l, t.b);
             const lsb = try partBound(l, t.c);
@@ -346,7 +379,7 @@ pub fn selectOf(l: *Lower, i: Inst.Index) Error!Sel {
             s.ty = .{ .width = s.count, .signed = false };
         },
         .slice_up, .slice_down => {
-            if (indices.items.len != dims) return l.refuse("a part-select of a bit");
+            if (indices.items.len != dims) return l.reject(l.frame, i.toRef(), sel_of_sel);
             const t = Lower.payload(vir, Inst.Triple, i);
             const width = try l.intOf(l.frame, t.c);
             if (width < 1 or width >= std.math.maxInt(u32)) return l.rejectOperand(l.frame, t.c, i, 1, "§5.2.1: an indexed part-select's width is a positive constant");

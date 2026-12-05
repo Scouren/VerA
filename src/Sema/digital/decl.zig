@@ -416,16 +416,8 @@ fn scheme(w: *Walk, f: u32, scope: u32, i: Inst.Index, prefix: []const u8) Error
     if (Lower.tag(vir, i) == .gen_case) return genCase(w, f, scope, Lower.payload(vir, Inst.GenCase, i), prefix);
     const g = Lower.payload(vir, Inst.GenIf, i);
     const env = try l.envAt(f);
-    const taken = if (try env.body(g.cond)) |c| c.isTrue() else blk: {
-        // The IEEE 1364 mode: a constant function, an x/z bit.
-        const cb = vir.body(g.cond);
-        if (cb.len == 0) return l.refuse("a generate condition with no expression");
-        const v = (try eval.v1364.value(env, cb[cb.len - 1].toRef())) orelse return l.reject(f, i.toRef(), "a constant expression is required here");
-        break :blk switch (v) {
-            .int => |x| x.truth() == .one,
-            .real => |x| x != 0,
-        };
-    };
+    if (vir.body(g.cond).len == 0) return l.refuse("a generate condition with no expression");
+    const taken = (try eval.v1364.truth(env, g.cond)) orelse return l.reject(f, i.toRef(), "a constant expression is required here");
     try armBlock(w, f, scope, if (taken) g.then else g.@"else", prefix);
 }
 
@@ -471,7 +463,11 @@ fn genCase(w: *Walk, f: u32, scope: u32, g: Inst.GenCase, prefix: []const u8) Er
     const l = w.l;
     const vir = l.virOf(f);
     const env = try l.envAt(f);
-    const operand = (try env.body(g.operand)) orelse return l.refuse("a generate case operand Sema/eval.zig does not fold");
+    const operand = (try env.body(g.operand)) orelse return switch (try eval.v1364.caseArm(env, g)) {
+        .body => |b| armBlock(w, f, scope, b, prefix),
+        .none => {},
+        .unfolded => |r| if (r == .none) l.refuse("a generate case with no operand") else l.reject(f, r, "a constant expression is required here"),
+    };
     var default: ?Vir.Body = null;
     for (vir.list(Inst.Arm, g.arms)) |arm| {
         if (arm.flags.default) default = arm.body;
@@ -504,15 +500,18 @@ fn genFor(w: *Walk, f: u32, scope: u32, gi: Inst.Index, prefix: []const u8) Erro
         genvars[outer.len] = .{ .decl = gv, .value = v };
         const env = try l.envAt(f);
         try env.genvars.put(env.gpa, gv, v);
-        const c = (try env.body(g.cond)) orelse return l.refuse("a loop generate condition Sema/eval.zig does not fold");
-        if (!c.isTrue()) return;
+        const holds = (try eval.v1364.truth(env, g.cond)) orelse return l.reject(f, gi.toRef(), "a constant expression is required here");
+        if (!holds) return;
         for (vir.body(g.body)) |b| if (Lower.tag(vir, b) == .gen_block) {
             // The genvar reads as a localparam of the iteration (§12.4.1).
             try genBlock(w, f, scope, b, v, genvars, prefix);
         };
         const next_env = try l.envAt(f);
         try next_env.genvars.put(next_env.gpa, gv, v);
-        v = ((try next_env.ref(step.rhs)) orelse return l.refuse("a loop generate step Sema/eval.zig does not fold")).asIntExact() orelse return l.refuse("a non-integral genvar");
+        v = if (try next_env.ref(step.rhs)) |c|
+            c.asIntExact() orelse return l.refuse("a non-integral genvar")
+        else
+            (try eval.v1364.int(next_env, step.rhs)) orelse return l.refuse("a loop generate step Sema/eval.zig does not fold");
     }
     return l.refuse("a loop generate scheme past 2^20 iterations");
 }
@@ -544,7 +543,7 @@ fn childInstance(w: *Walk, f: u32, scope: u32, i: Inst.Index, prefix: []const u8
         .gate => return gates.instance(l, f, i),
         .udp, .module => {},
     }
-    const target = try l.zcu.intern_pool.getString(l.a, vir.string(in.target));
+    const target = try l.zcu.intern_pool.getString(l.zcu.gpa, vir.string(in.target));
     if (l.zcu.modules.get(target)) |d| if (l.zcu.declRow(d).kind == .primitive) return gates.udp(l, f, i, d);
     if (in.flags.kind == .udp) return l.reject(f, i.toRef(), "A.4.1.1: a module instance takes no delay; `#( … )` is its parameter value assignment");
     const name = vir.string(in.name);
@@ -552,8 +551,8 @@ fn childInstance(w: *Walk, f: u32, scope: u32, i: Inst.Index, prefix: []const u8
     if (in.range.len == 0) return place(w, f, scope, i, prefix, name, null, null, at);
     const r = vir.body(in.range);
     const bin = Lower.payload(vir, Inst.Bin, r[r.len - 1]);
-    const msb = try l.intOf(f, bin.lhs);
-    const lsb = try l.intOf(f, bin.rhs);
+    const msb = try l.boundOf(f, bin.lhs);
+    const lsb = try l.boundOf(f, bin.rhs);
     var k: i64 = @min(msb, lsb);
     // §12.1.2 the leftmost index takes the most significant lane.
     const lanes: u32 = @intCast(@abs(msb - lsb) + 1);
@@ -565,7 +564,7 @@ fn place(w: *Walk, f: u32, scope: u32, i: Inst.Index, prefix: []const u8, name: 
     // §2.7.1 an escaped name is one segment of `Zcu`'s paths.
     const seg = try walk.segment(l.a, name);
     const full = if (index) |k| try std.fmt.allocPrint(l.a, "{s}{s}[{d}]", .{ prefix, seg, k }) else try std.fmt.allocPrint(l.a, "{s}{s}", .{ prefix, seg });
-    const key: Child = .{ .parent = w.index, .name = try l.zcu.intern_pool.getString(l.a, full) };
+    const key: Child = .{ .parent = w.index, .name = try l.zcu.intern_pool.getString(l.zcu.gpa, full) };
     const child = w.children.get(key) orelse return l.refuse("an instance the elaboration did not make");
     w.placed[child] = .{ .scope = scope, .frame = f, .inst = i, .index = index, .lane = lane, .at = at, .name = name };
     try vpi.siteIn(l, f, .instance, i, child);

@@ -11,6 +11,7 @@
 //! - `pub fn compileStmt(l: *Lower, i: Inst.Index, depth: u32) Error!void`
 //! - `pub fn body(l: *Lower, b: Vir.Body, depth: u32) Error!void`
 //! - `pub fn isStatement(tg: Inst.Tag) bool`
+//! - `pub fn statements(l: *Lower, b: Vir.Body) Error![]const Inst.Index`
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -251,6 +252,23 @@ pub fn isStatement(tg: Inst.Tag) bool {
     };
 }
 
+/// The statements of body `b`, in order (its expression instructions are
+/// reached from the statements that read them; a `call_sys` or `call` no
+/// later instruction reads is a task enable).
+pub fn statements(l: *Lower, b: Vir.Body) Error![]const Inst.Index {
+    const vir = l.virOf(l.frame);
+    const insts = vir.body(b);
+    var used: std.AutoHashMapUnmanaged(Inst.Index, void) = .empty;
+    for (insts) |i| try operands(l, vir, i, &used);
+    var out: std.ArrayList(Inst.Index) = .empty;
+    for (insts) |i| {
+        const tg = Lower.tag(vir, i);
+        if ((tg == .call_sys or tg == .call) and used.contains(i)) continue;
+        if (isStatement(tg)) try out.append(l.a, i);
+    }
+    return out.items;
+}
+
 // ---- private ----
 
 fn pc(l: *Lower) u32 {
@@ -280,10 +298,7 @@ fn timedStore(l: *Lower, i: Inst.Index, depth: u32) Error!void {
     const t = Lower.payload(vir, Inst.Timed, i);
     const nb = Lower.tag(vir, i) == .store_nb_timed;
     const ti = t.timing.toIndex() orelse return l.refuse("an intra-assignment timing control of nothing");
-    if (nb) {
-        try place.notAutomatic(l, t.lhs, "a nonblocking assignment");
-        if (Lower.tag(vir, ti) != .delay_ctl) try place.readsNoAutomatic(l, t.timing, "a nonblocking assignment's event control");
-    }
+    if (nb) try place.notAutomatic(l, t.lhs, "a nonblocking assignment");
     var delay: Inst.Ref = .none;
     var event: Inst.Ref = .none;
     var count: Inst.Ref = .none;
@@ -300,6 +315,9 @@ fn timedStore(l: *Lower, i: Inst.Index, depth: u32) Error!void {
         },
         else => return l.refuse("an intra-assignment timing control of another form"), // else: any other instruction is refused here
     }
+    // §10.2.3 the event outlives the activation; a `repeat` count is read
+    // now (§9.7.7), as lib/sim/digital's `timing_repeat` was.
+    if (nb) try place.readsNoAutomatic(l, event, "a nonblocking assignment's event control");
     const is_delay = delay != .none;
     const parks_only = !is_delay and (nb or count != .none or event == .none);
     const hold = l.holds;
@@ -497,23 +515,6 @@ fn fork(l: *Lower, b: Vir.Body, depth: u32) Error!void {
     const after = pc(l);
     l.b.setInst(at, .fork, try l.b.extraOf(Program.Fork{ .arms = try l.b.listOf(arms), .join = join, .end = after }), 0);
     for (ends) |e| l.b.setInst(e, .join_arm, join, after);
-}
-
-/// The statements of body `b`, in order (its expression instructions are
-/// reached from the statements that read them; a `call_sys` or `call` no
-/// later instruction reads is a task enable).
-fn statements(l: *Lower, b: Vir.Body) Error![]const Inst.Index {
-    const vir = l.virOf(l.frame);
-    const insts = vir.body(b);
-    var used: std.AutoHashMapUnmanaged(Inst.Index, void) = .empty;
-    for (insts) |i| try operands(l, vir, i, &used);
-    var out: std.ArrayList(Inst.Index) = .empty;
-    for (insts) |i| {
-        const tg = Lower.tag(vir, i);
-        if ((tg == .call_sys or tg == .call) and used.contains(i)) continue;
-        if (isStatement(tg)) try out.append(l.a, i);
-    }
-    return out.items;
 }
 
 /// Adds every operand `i` reads to `used`.

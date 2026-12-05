@@ -228,7 +228,7 @@ pub fn payloadOf(vir: *const Vir, comptime T: type, i: Inst.Index) T {
 /// paramset level's; null at a root): a sum for the positions, a product
 /// for the flips and `$mfactor`, a sum modulo 360 for `$angle`. E0890 for a
 /// specified value outside the kind's domain, E0908 for one kind given
-/// under two spellings.
+/// twice in one list, under any spelling.
 /// D2-J: a `givens` value that does not fold (it reads a root parameter a
 /// testbench card can override) is also recorded in `Zcu.hier_srcs`, keyed
 /// on `instance` (null for a paramset level, which has none yet: its own
@@ -243,8 +243,9 @@ pub fn hierValues(s: *Sema, env: *Env, base: ?*const Zcu.Hier, givens: []const G
         if (g.name == .empty or g.value == .none) continue;
         const name = zcu.intern_pool.stringToSlice(g.name);
         const k = env.systemNamed(name) orelse continue;
-        if (specified.get(k)) |before| if (!std.mem.eql(u8, before.spelling, name))
-            try s.fail(.E0908, file, src, "`${s}` is given more than one value", .{@tagName(k)});
+        // §6.3.3 one override list gives a parameter one value, under any
+        // spelling (as `applyGivens` holds an ordinary one).
+        if (specified.get(k) != null) try s.fail(.E0908, file, src, "`${s}` is given more than one value", .{@tagName(k)});
         const at: Where = if (g.stmt != .none) .{ .file = g.stmt_file, .src = g.stmt, .part = .whole } else .{ .file = file, .src = src, .part = .{ .value = @intCast(n) } };
         specified.set(k, .{ .value = g.value, .spelling = try s.arena.dupe(u8, name), .at = at, .expr = g.expr, .reads_param = g.reads_param });
     }
@@ -528,8 +529,8 @@ fn items(w: *Walk, env: *Env, index: Instance.Index, file: Zcu.File.Index, body:
             const g = payloadOf(vir, Inst.GenIf, i);
             // ponytail: a scheme that does not fold selects no arm; the
             // per-instance analysis reports the unfoldable condition.
-            const c = (try shapeBody(env, g.cond)) orelse continue;
-            try items(w, env, index, file, if (c.isTrue()) g.then else g.@"else", prefix);
+            const c = (try shapeTruth(env, g.cond)) orelse continue;
+            try items(w, env, index, file, if (c) g.then else g.@"else", prefix);
         },
         .gen_case => try genCase(w, env, index, file, payloadOf(vir, Inst.GenCase, i), prefix),
         .gen_for => try genFor(w, env, index, file, payloadOf(vir, Inst.GenFor, i), prefix),
@@ -660,15 +661,15 @@ fn genFor(w: *Walk, env: *Env, index: Instance.Index, file: Zcu.File.Index, g: I
     while (n < loop_max) : (n += 1) {
         try env.genvars.put(w.s.gpa, gv, v);
         assert(env.genvars.get(gv).? == v);
-        const c = (try env.body(g.cond)) orelse return;
-        if (!c.isTrue()) return;
+        const holds = (try eval.v1364.truth(env, g.cond)) orelse return;
+        if (!holds) return;
         for (vir.body(g.body)) |b| {
             if (vir.instructions.items(.tag)[@backingInt(b)] != .gen_block) continue;
             const blk = payloadOf(vir, Inst.GenBlock, b);
             try w.prefixes.put(w.s.arena, b, prefix);
             try items(w, env, index, file, blk.body, try std.fmt.allocPrint(w.s.arena, "{s}{s}[{d}].", .{ prefix, vir.string(blk.name), v }));
         }
-        v = ((try env.ref(step.rhs)) orelse return).asIntExact() orelse return;
+        v = if (try env.ref(step.rhs)) |c| c.asIntExact() orelse return else (try eval.v1364.int(env, step.rhs)) orelse return;
     }
     // ponytail: past `loop_max` iterations the scheme is cut short; the
     // per-instance analysis judges termination (§6.6.1).
@@ -680,7 +681,14 @@ fn genCase(w: *Walk, env: *Env, index: Instance.Index, file: Zcu.File.Index, g: 
     assert(@backingInt(index) < w.zcu.instances.len);
     assert(env.depth == 0);
     const vir = env.vir;
-    const operand = (try shapeBody(env, g.operand)) orelse return;
+    const operand = (try shapeBody(env, g.operand)) orelse {
+        env.shaping += 1;
+        defer env.shaping -= 1;
+        switch (try eval.v1364.caseArm(env, g)) {
+            .body => |b| return items(w, env, index, file, b, prefix),
+            .none, .unfolded => return, // the per-instance analysis reports the unfoldable scheme
+        }
+    };
     var default: ?Vir.Body = null;
     for (vir.list(Inst.Arm, g.arms)) |arm| {
         if (arm.flags.default) default = arm.body;
@@ -714,6 +722,13 @@ fn declOf(vir: *const Vir, r: Inst.Ref) ?Inst.Index {
     const i = r.toIndex() orelse return null;
     if (vir.instructions.items(.tag)[@backingInt(i)] != .decl_ref) return null;
     return vir.instructions.items(.data)[@backingInt(i)].decl_tok.decl;
+}
+
+/// `eval.v1364.truth(env, b)` read as a §3.4 shape (`Env.shaping`).
+fn shapeTruth(env: *Env, b: Vir.Body) Allocator.Error!?bool {
+    env.shaping += 1;
+    defer env.shaping -= 1;
+    return eval.v1364.truth(env, b);
 }
 
 /// `env.body(b)` read as a §3.4 shape (`Env.shaping`).

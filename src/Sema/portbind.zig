@@ -129,6 +129,9 @@ pub fn bridgeNets(s: *Sema, parent: Zcu.Instance.Index) Allocator.Error!void {
                 const first = portDecl(bu.vir, p) orelse continue;
                 const disc = try net.netDiscipline(s, bu, first);
                 if (try continuous(s, disc)) continue;
+                // A discrete port the bridge's analog block reads is its
+                // row (`discrete.declare`), the value the primitive drives.
+                if (std.mem.findScalar(Inst.Index, bu.discrete.items, first) != null) break;
                 // A bridge two terminals share is bound by the first.
                 if (!bu.binds.contains(first)) try bu.binds.put(s.arena, first, .{ .node = try net.internNode(s, bu, try std.fmt.allocPrint(s.arena, "{s}{s}", .{ bu.prefix, bu.vir.string(nameOf(bu.vir, first)) }), disc) });
                 break;
@@ -158,6 +161,8 @@ fn bindChild(s: *Sema, unit: *Unit, pu: *Unit, formal: Inst.Index, actual: Inst.
     const first = portDecl(unit.vir, formal) orelse return; // a null or concatenated header port binds nothing
     // A port the child reads as a discrete value is `discrete.declare`'s row.
     if (std.mem.findScalar(Inst.Index, unit.discrete.items, first) != null) return;
+    // §3.7.1 a `wreal` port is a real of the discrete domain, never a node.
+    if (@import("discrete.zig").isWreal(unit, first)) return;
     if (try net.vectorRange(s, unit, first)) |r| return bindVector(s, unit, pu, first, r, actual);
     const zcu = s.zcu;
     const node: Node.Index = blk: {
@@ -350,7 +355,12 @@ fn memberNodes(s: *Sema, pu: *Unit, child: Zcu.Instance.Index, r: Inst.Ref, src:
                 break :blk net.indexedRange(decl_r, base, w, tag == .slice_down);
             };
             if (!net.partOf(decl_r, r2)) {
-                try failConn(s, pu, src, .E0352, "`{s}` is [{d}:{d}], so [{d}:{d}] is not a part of it", .{ vb.name, decl_r[0], decl_r[1], r2[0], r2[1] });
+                // The net the port is bound to, as the old flattener names it
+                // (`bus` for a child's `o` over `bus`): its first row's name.
+                const row = pu.vec_rows.items[v.first];
+                const full = if (row == .ground) vb.name else s.zcu.intern_pool.stringToSlice(s.device.nodes.items(.name)[@backingInt(row)]);
+                const actual = full[0 .. std.mem.findScalar(u8, full, '[') orelse full.len];
+                try failConn(s, pu, src, .E0352, "`{s}` is [{d}:{d}], so [{d}:{d}] is not a part of it", .{ actual, decl_r[0], decl_r[1], r2[0], r2[1] });
                 return false;
             }
             const n: u32 = @intCast(@abs(r2[0] - r2[1]) + 1);

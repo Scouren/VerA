@@ -102,6 +102,7 @@ pub fn lower(s: *Sema, b: *Block, c: Inst.SysCall, src: Inst.Ref) Allocator.Erro
             return expr.poison;
         },
         .query, .convert, .random, .file_func => {
+            if (tag == .@"$analog_node_alias" or tag == .@"$analog_port_alias") return @import("alias.zig").lower(s, b, tag, args, src);
             // §4.4 the generic access functions.
             if (tag == .potential or tag == .flow) return @import("access.zig").access(s, b, name, args, src);
             if (tag == .@"$port_connected") return portConnected(s, b, args, src);
@@ -546,7 +547,7 @@ fn printArg(s: *Sema, b: *Block, a: Inst.Ref) Allocator.Error!Value {
 /// A print's operand refs, after §9.4.3 judged and marked `vals` (format.zig).
 fn formatted(s: *Sema, b: *Block, tag: SysFn.Tag, args: []const Inst.Ref, vals: []Value, src: Inst.Ref) Allocator.Error![]const Ref {
     const format = @import("format.zig");
-    try format.operands(s, b, format.skipOf(tag, vals), args, vals, src);
+    try format.operands(s, b, format.skipOf(tag, vals), args, 0, vals, src);
     return refsOf(s, vals);
 }
 
@@ -586,6 +587,16 @@ fn readsFlow(s: *Sema, unit: *const Sema.Unit, r: Inst.Ref, depth: u32) bool {
         .ternary => {
             const t = decl.payloadOf(vir, Inst.Triple, i);
             return readsFlow(s, unit, t.a, depth + 1) or readsFlow(s, unit, t.b, depth + 1) or readsFlow(s, unit, t.c, depth + 1);
+        },
+        // An assignment pattern's or a concatenation's operands (a function's
+        // array actual `'{I(br), 0.0}`), a replication's, a select's.
+        .pattern, .concat => {
+            for (vir.list(Inst.Ref, decl.payloadOf(vir, Inst.Refs, i))) |a| if (readsFlow(s, unit, a, depth + 1)) return true;
+            return false;
+        },
+        .pattern_repl, .replicate, .elem => {
+            const bin = decl.payloadOf(vir, Inst.Bin, i);
+            return readsFlow(s, unit, bin.lhs, depth + 1) or readsFlow(s, unit, bin.rhs, depth + 1);
         },
         else => return false, // else: a leaf reads no flow
     }

@@ -13,6 +13,7 @@
 //! - `pub fn call(s: *Sema, b: *Block, f: Inst.Index, pre: []const Value, args: []const Inst.Ref, src: Inst.Ref) Allocator.Error!Value`
 //! - `pub fn checkRecursion(s: *Sema, unit: *const Sema.Unit) Allocator.Error!void`
 //! - `pub fn calleeOf(vir: *const Vir, i: Inst.Index) ?Inst.Index`
+//! - `pub fn declaredDigital(s: *Sema, name: []const u8) Allocator.Error![]const u8`
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -42,7 +43,7 @@ pub fn call(s: *Sema, b: *Block, f: Inst.Index, pre: []const Value, args: []cons
         try s.fail(.E0510, file, src, "`{s}`", .{name});
         return expr.poison;
     };
-    if (!fd.flags.analog) try s.fail(.E0436, file, f.toRef(), "`{s}`", .{name});
+    if (!fd.flags.analog) try s.failRule(.{ .label_src = f.toRef(), .label = try declaredDigital(s, name) }, .E0436, file, src, "`{s}`", .{name});
     const formals = vir.body(fd.formals);
     if (formals.len != pre.len + args.len) {
         try s.fail(.E0511, file, src, "`{s}()` takes {d}, got {d}", .{ name, formals.len, pre.len + args.len });
@@ -171,6 +172,12 @@ pub fn calleeOf(vir: *const Vir, i: Inst.Index) ?Inst.Index {
     if (vir.instructions.items(.tag)[@backingInt(ci)] != .decl_ref) return null;
     const f = decl.canonical(vir, vir.instructions.items(.data)[@backingInt(ci)].decl_tok.decl);
     return if (vir.instructions.items(.tag)[@backingInt(f)] == .function) f else null;
+}
+
+/// §7.3.7's label on a digital function called from the analog context:
+/// where it is declared, as the old report words it.
+pub fn declaredDigital(s: *Sema, name: []const u8) Allocator.Error![]const u8 {
+    return std.fmt.allocPrint(s.arena, "`{s}` is declared here, without `analog`", .{name});
 }
 
 // ---- private ----

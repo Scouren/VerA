@@ -661,7 +661,12 @@ fn runBatch(gpa: Allocator, arena: Allocator, io: Io, qs: *[2]link.Queue, work: 
                 libs[1].lookup(SlotsFn, try arena.printSentinel("cg_n{d}_ac_dyn_slots", .{k}, 0)).?(&slot_buf[1]),
             };
             const slots: ?[2][]const u32 = if (slot_n[0] <= ac_dyn_cap and slot_n[1] <= ac_dyn_cap) .{ slot_buf[0][0..slot_n[0]], slot_buf[1][0..slot_n[1]] } else null;
-            if (why orelse try decls.factsDiffer(arena, r.rel, libs[0].lookup(NameFn, "cg_fact_name").?, facts, masks, slots)) |w|
+            const UseFn = *const fn (u32, *u8) callconv(.c) ?[*:0]const u8;
+            const uses = [2]UseFn{
+                libs[0].lookup(UseFn, try arena.printSentinel("cg_o{d}_field_use", .{k}, 0)).?,
+                libs[1].lookup(UseFn, try arena.printSentinel("cg_n{d}_field_use", .{k}, 0)).?,
+            };
+            if (why orelse try decls.factsDiffer(arena, r.rel, libs[0].lookup(NameFn, "cg_fact_name").?, facts, masks, slots) orelse try decls.fieldUseDiffer(arena, r.rel, uses)) |w|
                 // A declaration difference recorded before the build stays.
                 try whys.put(arena, r.rel, if (whys.get(r.rel)) |prev| try arena.print("{s}; {s}", .{ prev, w }) else w);
         };
@@ -1320,6 +1325,28 @@ const Decls = struct {
             // A `SimReads` set bit is always legal: the new reads hold the old.
             if ((std.mem.eql(u8, name, "sim_reads") or std.mem.eql(u8, name, "limit_sim_reads")) and a & ~b == 0) continue;
             try d.judge(arena, &why, rel, name, "value");
+        }
+        return if (why.items.len == 0) null else why.items;
+    }
+
+    /// Why the new device's `field_use` (`dyn.zig`'s `cg_<dev>_field_use`)
+    /// clears a bit the old one sets on an `Instance` field both name, or
+    /// null. A set bit is always legal (a superset, `contract.FieldUse`); a
+    /// clear one a host trusts, so the new set must hold the old. A field
+    /// one side lacks is a layout difference, not judged here.
+    fn fieldUseDiffer(d: *Decls, arena: Allocator, rel: []const u8, uses: [2]*const fn (u32, *u8) callconv(.c) ?[*:0]const u8) !?[]const u8 {
+        var why: std.ArrayList(u8) = .empty;
+        var old_bits: u8 = 0;
+        var i: u32 = 0;
+        // One pass per old field; an `Instance` has far fewer than 2^16.
+        while (uses[0](i, &old_bits)) |old_name| : (i += 1) {
+            assert(i < 1 << 16);
+            var new_bits: u8 = 0;
+            var j: u32 = 0;
+            const found = while (uses[1](j, &new_bits)) |new_name| : (j += 1) {
+                if (std.mem.orderZ(u8, old_name, new_name) == .eq) break true;
+            } else false;
+            if (found and old_bits & ~new_bits != 0) try d.judge(arena, &why, rel, try arena.print("field_use {s}", .{std.mem.span(old_name)}), "value");
         }
         return if (why.items.len == 0) null else why.items;
     }

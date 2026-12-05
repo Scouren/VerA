@@ -350,7 +350,7 @@ pub fn declare(s: *Sema, unit: *Unit, kind: Kind) Allocator.Error!void {
                 .real, .realtime => .real,
                 .integer, .time, .reg, .none => .integer,
                 .string => {
-                    try s.fail(.E0437, unit.file, d.toRef(), "`{s}` is a digital `string`, and Table 7-1 converts only integer, bit and real values", .{vir.string(decl.nameOf(vir, d))});
+                    try s.fail(.E0437, unit.file, firstWrite(vir, d) orelse d.toRef(), "`{s}` is a digital `string`, and Table 7-1 converts only integer, bit and real values", .{vir.string(decl.nameOf(vir, d))});
                     _ = unit.xz.remove(d);
                     continue;
                 },
@@ -608,6 +608,21 @@ pub fn isMixed(s: *Sema, unit: *Unit) Allocator.Error!bool {
 
 // ---- private ----
 
+/// The target of the first assignment to variable `d` in its file (the
+/// instructions are in source order), or null for none.
+fn firstWrite(vir: *const Vir, d: Inst.Index) ?Inst.Ref {
+    for (vir.instructions.items(.tag), 0..) |tag, k| {
+        const i: Inst.Index = @fromBackingInt(@intCast(k));
+        const lhs = switch (tag) {
+            .store, .store_nb, .proc_assign, .force => decl.payloadOf(vir, Inst.Bin, i).lhs,
+            .store_timed, .store_nb_timed => decl.payloadOf(vir, Inst.Timed, i).lhs,
+            else => continue, // else: assigns nothing
+        };
+        if (base(vir, lhs) == d) return lhs;
+    }
+    return null;
+}
+
 /// Whether declaration `d` (its first instruction) is a value of the
 /// discrete domain (§7.2, §3.7): a variable; a `wreal` net or port; a port
 /// declared a variable; a net or port of a discipline that is not
@@ -619,9 +634,6 @@ fn discreteDecl(s: *Sema, unit: *const Unit, d: Inst.Index) Allocator.Error!bool
         .variable => return true,
         .net => return isWreal(unit, d) or !try continuous(s, unit, d),
         .io => {
-            // ponytail: a connect module's ports stay its insertion's nodes
-            // (§7.8; C12 owns their bridging).
-            if (unit.module.flags.kind == .connectmodule) return false;
             if (isWreal(unit, d) or chainStorage(unit, d) != .none) return true;
             // The port's own declaration, not its segment's resolution.
             const net = @import("net.zig");
@@ -682,7 +694,10 @@ fn parentRow(s: *Sema, unit: *const Unit, d: Inst.Index) Allocator.Error!Parent 
         if (pu.vir.instructions.items(.tag)[@backingInt(ai)] != .decl_ref) return .none;
         const pd = decl.canonical(pu.vir, pu.vir.instructions.items(.data)[@backingInt(ai)].decl_tok.decl);
         if (pu.binds.get(pd)) |bind| if (bind == .param) return .{ .row = bind.param };
-        if (pu.vir.instructions.items(.tag)[@backingInt(pd)] == .net and try discreteDecl(s, pu, pd))
+        // A parent net of the discrete domain, or a parent variable (§7.2.2:
+        // `reg d` driving `u.dnet`): the row takes the parent's name.
+        const ptag = pu.vir.instructions.items(.tag)[@backingInt(pd)];
+        if ((ptag == .net or ptag == .variable) and try discreteDecl(s, pu, pd))
             return .{ .net = try std.fmt.allocPrint(s.arena, "{s}{s}", .{ pu.prefix, pu.vir.string(decl.nameOf(pu.vir, pd)) }) };
         return .none;
     }
@@ -708,15 +723,17 @@ const Mixed = struct {
     }
 };
 
-/// §8.5.3.5 (M3): a gate-level instance's terminal nets are digital-owned,
-/// their value the switch kernel's to resolve.
+/// §8.5.3.5 (M3): a gate-level instance's discrete terminal nets are
+/// digital-owned, their value the switch kernel's to resolve. A terminal
+/// on a continuous net is a mixed one: its connect module bridges it
+/// (§7.8.5.1), and the net stays a node.
 fn switchTerminals(s: *Sema, unit: *Unit, i: Inst.Index, out: *std.ArrayList(Inst.Index)) Allocator.Error!void {
     const vir = unit.vir;
     for (vir.list(Inst.Arg, decl.payloadOf(vir, Inst.Instance, i).conns)) |c| {
         const value = vir.body(c.value);
         if (value.len == 0) continue;
         const d = base(vir, value[value.len - 1].toRef()) orelse continue;
-        if (vir.instructions.items(.tag)[@backingInt(d)] == .net) try out.append(s.arena, d);
+        if (vir.instructions.items(.tag)[@backingInt(d)] == .net and !try continuous(s, unit, d)) try out.append(s.arena, d);
     }
 }
 
@@ -801,7 +818,8 @@ fn initialBody(s: *Sema, unit: *Unit, b: Vir.Body, depth: u32) Allocator.Error!v
             const d = decl.canonical(vir, vir.instructions.items(.data)[@backingInt(t)].decl_tok.decl);
             if (vir.instructions.items(.tag)[@backingInt(d)] != .variable) continue;
             const c = (try decl.foldRef(s, unit, x.rhs)) orelse {
-                try s.fail(.E0433, unit.file, i.toRef(), "`{s}` is assigned a value that is not constant", .{vir.string(decl.nameOf(vir, d))});
+                const note = "an initial block runs once, before the analysis, so a value it computes from anything the analysis produces does not exist yet";
+                try s.failRule(.{ .note = note }, .E0433, unit.file, x.lhs, "`{s}` is assigned a value that is not constant", .{vir.string(decl.nameOf(vir, d))});
                 continue;
             };
             try unit.initial.put(s.arena, d, c);

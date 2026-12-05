@@ -684,3 +684,25 @@ test "log10 is exact at every power of ten a double holds exactly; atan keeps -0
     }
     try std.testing.expectEqual(@as(u64, 1 << 63), @as(u64, @bitCast(atan(-0.0))));
 }
+
+test "§4.3 the C-function values hold where the textbook formulas lose every digit (#60)" {
+    // Provenance: tests/unit/codegen_tests.zig:4136 (#60) and the fixture
+    // ch04_expressions/c_math_values_at_run_time.va. Oracle: mpmath at 50
+    // digits rounded to the nearest double; RTOL 4e-16, two ulp at these
+    // magnitudes (VD-123). The pre-#60 formulas gave -inf, +inf or a 1e-7
+    // relative error at each.
+    const cases = [_]struct { f64, f64 }{
+        .{ asinh(@as(f64, -1e8)), -19.11382792451231 },
+        .{ asinh(@as(f64, 1e300)), 691.4686750787737 },
+        .{ acosh(@as(f64, 1e300)), 691.4686750787737 },
+        .{ asinh(@as(f64, 1e-10)), 1e-10 },
+        .{ atanh(@as(f64, 1e-10)), 1e-10 },
+        .{ std.math.acos(@as(f64, 0.9999999999)), 1.4142136208911564e-05 }, // what `zAcos` runs
+        .{ acosh(@as(f64, 1.0000000001)), 1.4142136208675862e-05 },
+        .{ log10(@as(f64, 1e15)), 15.0 },
+    };
+    for (cases, 0..) |c, k| {
+        errdefer std.debug.print("case {d}: got {e}, want {e}\n", .{ k, c[0], c[1] });
+        try std.testing.expectApproxEqRel(c[1], c[0], 4e-16);
+    }
+}

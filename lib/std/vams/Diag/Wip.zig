@@ -13,7 +13,7 @@
 //! - `pub fn build(wip: *Wip, stage: Stage, c: Code, loc: Loc) Builder`
 //! - `pub fn add(wip: *Wip, stage: Stage, c: Code, loc: Loc, comptime fmt: []const u8, args: anytype) Allocator.Error!void`
 //! - `pub fn enabled(wip: *const Wip, c: Code) bool`, `pub fn failed(wip: *const Wip) bool`, `pub fn countOf(wip: *const Wip, c: Code) u32`
-//! - `pub fn toOwnedBundle(wip: *Wip) Allocator.Error!Diag`
+//! - `pub fn toOwnedBundle(wip: *Wip) Allocator.Error!Diag`, `pub fn snapshot(wip: *const Wip) Allocator.Error!Diag`
 //! - `pub const Builder = struct`, `State`, with `msg`, `point`, `label`,
 //!   `note`, `help`, `suggest`, `suggestHere`, `emit`
 
@@ -145,10 +145,19 @@ pub const Builder = struct {
             .deny, .forbid => .err,
         };
 
+        // W0650 is one report per proof unit, its message naming the unit:
+        // two units one macro expansion places at one spot are two reports
+        // (the old driver keyed on the preprocessed span, which told them
+        // apart; exhaustive/ddt_charge.va's `CHECK`), so its key adds the
+        // message. The same unit's report twice is still one (the old
+        // `Bag`'s duplicate: diff-diag's seeded scripts).
         // ponytail: a linear scan, bounded by `max_entries`.
         if (self.dedupe) for (wip.roots.items) |i| {
-            const m = wip.bundle().message(i);
-            if (m.tag.code == self.code and m.loc.file == self.loc.file and m.loc.start == self.loc.start) {
+            const d = wip.bundle();
+            const m = d.message(i);
+            if (m.tag.code == self.code and m.loc.file == self.loc.file and m.loc.start == self.loc.start and
+                (self.code != .W0650 or std.mem.eql(u8, d.string(m.msg), d.string(self.message))))
+            {
                 wip.deduped += 1;
                 return;
             }
@@ -329,6 +338,27 @@ pub fn toOwnedBundle(wip: *Wip) Allocator.Error!Diag {
     wip.roots.deinit(gpa);
     wip.* = .{ .gpa = gpa, .levels = levels };
     assert(d.count() == len);
+    return d;
+}
+
+/// The bundle `toOwnedBundle` would return, leaving `wip` as it is, so a
+/// reader may ask more than once; owned by the caller (`Diag.deinit`).
+pub fn snapshot(wip: *const Wip) Allocator.Error!Diag {
+    var copy: Wip = .{
+        .gpa = wip.gpa,
+        .levels = wip.levels,
+        .suppressed = wip.suppressed,
+        .deduped = wip.deduped,
+        .err_count = wip.err_count,
+        .warn_count = wip.warn_count,
+        .run_err_count = wip.run_err_count,
+    };
+    defer copy.deinit();
+    copy.string_bytes = try wip.string_bytes.clone(wip.gpa);
+    copy.extra = try wip.extra.clone(wip.gpa);
+    copy.roots = try wip.roots.clone(wip.gpa);
+    const d = try copy.toOwnedBundle();
+    assert(d.count() == wip.roots.items.len);
     return d;
 }
 

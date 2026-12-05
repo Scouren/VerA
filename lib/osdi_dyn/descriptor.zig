@@ -292,7 +292,13 @@ pub fn Library(comptime D: type, comptime name: []const u8, comptime split: bool
                 };
             }
         }
-        pub const fill_params_entry: *const fn () callconv(.c) void = &fillParams;
+        /// `fillParams` as an `.init_array` entry: `linksection`, which both
+        /// backends place, not `ExportOptions.section`, which the self-hosted
+        /// one does not implement (pinned Zig 0.18.0-dev.349, stock and fork).
+        /// Aligned to its own size: the array is read at that stride, and the
+        /// self-hosted backend otherwise aligns the section to 16, so the
+        /// linker pads a null entry before it, which the loader calls.
+        pub const fill_params_entry: *const fn () callconv(.c) void align(@sizeOf(usize)) linksection(".init_array") = &fillParams;
 
         /// One `hot` row: a descriptor slot and the callback behind it.
         const HotSlot = struct { slot: []const u8, func: []const u8 };

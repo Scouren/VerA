@@ -561,8 +561,12 @@ test "diff-diag: the old compiler's diagnostics on the reject and warn fixtures 
         try seen.put(ra, rel, {});
         const v = try compareFixture(fixture_arena.allocator(), io, root, rel, &tally);
         const reason = xfail.get(rel);
+        if (reason != null and rulings.get(rel) != null) {
+            bad += 1;
+            std.debug.print("diff-diag: STALE {s}: ruled and listed: delete its diag.xfail line\n", .{rel});
+        }
         if (v.why) |w| {
-            if (reason != null) {
+            if (reason != null and rulings.get(rel) == null) {
                 listed += 1;
                 continue;
             }
@@ -578,6 +582,9 @@ test "diff-diag: the old compiler's diagnostics on the reject and warn fixtures 
             bad += 1;
             std.debug.print("diff-diag: MISMATCH {s}: {s}\n  new rows: {s}\n", .{ rel, w, v.rows });
         } else if (reason) |rsn| {
+            // A ruled one is reported above; `rulings.finish` says its
+            // ruling settles nothing.
+            if (rulings.get(rel) != null) continue;
             bad += 1;
             std.debug.print("diff-diag: XPASS {s} agrees; remove its diag.xfail line ({s})\n", .{ rel, rsn });
         } else agreed += 1;

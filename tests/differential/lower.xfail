@@ -1,4 +1,2 @@
 verilog-a/ch03_data_types/array_past_2_20_elements.va codes: old {}, new E0512,E1015 (E1015: the array has 1048577 elements, past 65536)
-verilog-ams/annex_a_syntax/output_variable_port_written.va tables row 1: old `node 1 o net port`, new `node 1 t net port`
-verilog-ams/ch07_mixed_signal/a2d_example_undriven_dnet_reads_z.va tables row 0: old `node 0 dnet net port`, new `node 0 anet net port`
 

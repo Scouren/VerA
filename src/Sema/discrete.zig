@@ -14,7 +14,7 @@
 //! - `pub fn base(vir: *const Vir, r: Inst.Ref) ?Inst.Index`
 //! - `pub fn writes(vir: *const Vir, b: Vir.Body, out: *std.ArrayList(Inst.Index), arena: Allocator, depth: u32) Allocator.Error!void`
 //! - `pub fn isMixed(s: *Sema, unit: *Unit) Allocator.Error!bool`
-//! - `pub fn isWreal(unit: *const Unit, d: Inst.Index) bool`
+//! - `pub fn isWreal(unit: *const Unit, d: Inst.Index) bool`, `pub fn isVariablePort`
 //! - `pub fn sites(s: *Sema, order: []const *Unit) Allocator.Error!void`, `pub fn hasSite`, `pub fn exportD2a`
 //! - `pub fn addRow(s: *Sema, unit: *Unit, src: Inst.Index, name: []const u8, ty: Air.Device.Param.Type) Allocator.Error!Air.Device.Param.Index`, `pub const xz_pending`
 //! - private `Owned`, `Reads`, `Mixed` (`item`, `decl.eachItem`'s visitors)
@@ -660,6 +660,12 @@ pub fn isWreal(unit: *const Unit, d: Inst.Index) bool {
         }
     };
     return false;
+}
+
+/// Whether port `d` is a variable (`output integer o`, `output time t`,
+/// `output o; real o;`): A.2.1.2's variable port, never a net.
+pub fn isVariablePort(unit: *const Unit, d: Inst.Index) bool {
+    return chainStorage(unit, d) != .none;
 }
 
 /// The storage a port's declarations give it (`output integer o`, or

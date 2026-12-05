@@ -563,6 +563,10 @@ fn report(comptime name: []const u8, arena: Allocator, io: Io, fixtures: []const
         if (o == .ruled) {
             t.ruled += 1;
             try out.writer.print("RULED {s}: an old-side bug the tiebreaker settles ({s})\n", .{ f.rel, o.ruled });
+            if (xfail.contains(f.rel)) {
+                t.failed += 1;
+                try out.writer.print("STALE {s}: ruled and listed: delete its " ++ name ++ ".xfail line\n", .{f.rel});
+            }
             continue;
         }
         const line: ?[]const u8 = switch (o) {

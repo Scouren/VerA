@@ -1049,7 +1049,7 @@ fn genArraySlot(f: *Function, i: u32) Error!void {
     try f.line();
     if (f.dg.held_sites[i]) |sites| {
         // #82: no frame copy; each store site's (written, index, value).
-        f.uses.inst = true;
+        // No `inst` read here: `patchRead` records its own.
         for (0..sites.len) |j| {
             try f.print("var s{0d}_w{1d} = false; var s{0d}_k{1d}: i64 = 0; var s{0d}_v{1d}: {2f} = ", .{ i, j, elem });
             if (is_int) try f.print("0;", .{}) else try f.print("F.zTo(S, 0x{f}, S.con(0.0));", .{live.mask(i)});

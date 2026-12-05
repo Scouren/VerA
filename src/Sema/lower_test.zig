@@ -1382,6 +1382,35 @@ test "A.6.2 an `initial` that is no constant shape is a process (#57); its refus
     try expectMessage(head ++ "nope = 1;" ++ tail, .E0313, "`nope`");
 }
 
+test "§4.2.4 a localparam zero divisor of `%` or an integer `/` is E0601; a card parameter's zero is not" {
+    // Provenance: P7 harvest, tests/unit/proof_tests.zig:497 (the old
+    // prover's "class-6 errors carry a real source span"), which the new
+    // side accepted. Oracle: §4.2.4 "It shall be an error to pass zero (0)
+    // as the second argument to the modulus operator"; a §3.4.5 localparam
+    // is on no card, so 0 is its only value, while a parameter's 0 default
+    // can be overridden.
+    try expectMessage(
+        \\module m(p, n); inout p, n; electrical p, n;
+        \\  localparam integer d = 0;
+        \\  analog I(p, n) <+ V(p, n) * (10 % d);
+        \\endmodule
+    , .E0601, "`%` divisor is the localparam `d`, the constant 0");
+    try expectCode(
+        \\module m(p, n); inout p, n; electrical p, n;
+        \\  localparam integer d = 0;
+        \\  analog I(p, n) <+ V(p, n) * (10 / d);
+        \\endmodule
+    , .E0601);
+    var o = try lower(
+        \\module m(p, n); inout p, n; electrical p, n;
+        \\  parameter integer d = 0;
+        \\  analog I(p, n) <+ V(p, n) * (10 % d);
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+}
+
 test "§4.4 two ports an instance ties to one net are a zero-length branch, not one signal named twice" {
     // Provenance: P7 harvest, src/elab/elaborate.zig:763 (the old
     // elaborator's §7.1 hand-inserted connect module `bridge u(p, p)`),

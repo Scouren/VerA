@@ -619,6 +619,29 @@ test "T3 E0514 under a run-time condition carries the old help line" {
     try std.testing.expect(found);
 }
 
+test "§3.4.1 a default that reads `$simparam(\"dt\")` is W1050 and a 0 field, never an uncoded refusal (#51)" {
+    // Provenance: tests/unit/codegen_tests.zig:3015 (#51), whose `hot` the
+    // new codegen refused with no code. Oracle: the old backend's W1050 (one,
+    // at `hot`; `shr` reads `shrink`, which VerA knows), and §3.4.1: the
+    // default is no constant expression, so the field is 0 for the host.
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var paths: std.heap.ArenaAllocator = .init(gpa);
+    defer paths.deinit();
+    const src = "`include \"disciplines.vams\"\nmodule pd(p, n); inout p, n; electrical p, n;\n  parameter real base = 3.0;\n  parameter real warm = 2.0 * base;\n" ++
+        "  parameter real hot = $simparam(\"dt\");\n  parameter real shr = $simparam(\"shrink\", 1e-12);\n  analog I(p, n) <+ V(p, n) * (warm + hot + shr);\nendmodule\n";
+    const comp = try compileText(paths.allocator(), &tmp, "pd.va", src, .{ .target = .zig });
+    defer comp.destroy();
+    var errors = try comp.getAllErrors();
+    defer errors.deinit(gpa);
+    try std.testing.expect(!errors.failed());
+    var hits: u32 = 0;
+    for (errors.messages()) |i| hits += @intFromBool(errors.message(i).tag.code == .W1050);
+    try std.testing.expectEqual(@as(u32, 1), hits);
+    try std.testing.expect(std.mem.find(u8, comp.outputs.out.items, "    hot: f64 = 0") != null);
+}
+
 test "a call's modelled range lets its root rate .optimized" {
     // Oracle: old `callAbstract` (src/prove/transfer.zig:75-115): `analysis`
     // is in [0,1] and an integer-typed call is finite, so both roots stay

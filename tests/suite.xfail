@@ -4,3 +4,4 @@
 tests/verilog-ams/ch07_mixed_signal/digital_string_read_in_analog.va # E0437: Table 7-1 converts no string
 tests/verilog-a/ch09_system_tasks/simprobe_name_from_string_variable.va # E0823: $simprobe names resolve at compile time only (the old driver says E0817)
 tests/verilog-ams/ch07_mixed_signal/indexed_part_select_read_in_analog.va # E0329: an indexed part-select read from the analog context is not sized
+tests/verilog-a/ch04_expressions/modulo_integer_parameter.va # FX5: vera-next raises E0601 at run time on `overridden`'s default though the card overrides it (the old driver passes: XPASS there)

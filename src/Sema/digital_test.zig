@@ -1746,3 +1746,15 @@ test "IEEE 1364-2005 §12.2.1 a defparam below an instance in a generate loop re
         \\module top; genvar i; for (i = 0; i < 1; i = i + 1) begin sub1 s1(); end endmodule
     ));
 }
+
+test "IEEE 1364-2005 §3.5.1 an unsized literal wider than 32 bits keeps its digits' bits in a parameter (ivtest pr2913927)" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expectEqualStrings("ffffffffffff 1 x\n", try run1364(arena.allocator(),
+        \\module top;
+        \\  parameter big = 'hffffffffffff;
+        \\  integer i;
+        \\  initial begin i = 48; $display("%h %b %b", big, big[40], big[i]); end
+        \\endmodule
+    ));
+}

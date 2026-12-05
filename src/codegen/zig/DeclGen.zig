@@ -12,7 +12,7 @@
 //! Contents:
 //! - fields `gpa`, `arena`, `air`, `ip`, `device`, `verdict`, `live`, `options`, `failure`
 //! - `pub const Options = codegen.Options`, `pub const Error = error{ OutOfMemory, CodegenFail }`
-//! - `pub fn genFile(dg: *DeclGen, w: *std.Io.Writer) Error!void`
+//! - `pub fn genFile(dg: *DeclGen, out: *std.Io.Writer.Allocating) Error!void`
 //! - `pub fn genReturn(dg: *DeclGen, f: *Function) Error!void`
 //! - `pub fn paramName(dg: *const DeclGen, k: u32) []const u8`
 //! - `pub fn nU(dg: *const DeclGen) u32`, `pub fn acDynCols(dg: *DeclGen) Error!?[]const u64`
@@ -282,8 +282,10 @@ const jac_f32_host =
 
 const DeclGen = @This();
 
-/// Writes the whole device to `w`.
-pub fn genFile(dg: *DeclGen, w: *std.Io.Writer) Error!void {
+/// Writes the whole device to `out` (allocating: `field_use` reads the
+/// text written before it).
+pub fn genFile(dg: *DeclGen, out: *std.Io.Writer.Allocating) Error!void {
+    const w = &out.writer;
     try stamps.unknowns(dg);
     // The masks span every unknown, the branch currents `unknowns` minted too.
     dg.live = try Liveness.init(dg.arena, dg.air.*, dg.nU(), .{
@@ -346,6 +348,7 @@ pub fn genFile(dg: *DeclGen, w: *std.Io.Writer) Error!void {
     try noise.genTables(dg, w);
     try noise.genEntries(dg, w, noise_text);
     try host.genTables(dg, w, &p);
+    try @import("field_use.zig").gen(dg, out);
     try dg.print(w, "\ncomptime {{\n    contract.validate(Self);\n}}\n", .{});
 }
 

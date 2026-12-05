@@ -17,7 +17,7 @@
 //! or, for a line that cannot grow, E1011.
 //!
 //! Contents:
-//! - `pub const ZfTable = struct` (`mcd_max`, `open`, `put`, `gets`, `line`, `latch`, `window`, `take`, `more`, `tell`, `seek`, `getc`, `ungetc`, `eof`, `err`, `close`, `newAnalysis`, `freeAll`)
+//! - `pub const ZfTable = struct` (`mcd_max`, `reserve`, `open`, `put`, `gets`, `line`, `latch`, `window`, `take`, `more`, `tell`, `seek`, `getc`, `ungetc`, `eof`, `err`, `close`, `newAnalysis`, `freeAll`, `pathOf`)
 
 const zfstd = @import("std");
 
@@ -40,6 +40,11 @@ pub const ZfTable = struct {
     retired: zfstd.ArrayList([]u8) = .empty,
     /// §9.5.1.1's write-mode paths, by hash, one row each for the run.
     written: zfstd.ArrayList(ZfWritten) = .empty,
+    /// Per row of `slots` (or fewer), the path its last `open` named, kept
+    /// past a close until the row is reused: IEEE 1364-2005 §27.24
+    /// vpi_mcd_name and §27.25 vpi_mcd_open of a file the HDL opened. Cold,
+    /// so not in `ZfSlot`.
+    paths: zfstd.ArrayList([]u8) = .empty,
     /// §9.5.1.1 the current analysis of the simulation process.
     analysis: u32 = 0,
     /// §9.5.1 the cause of the most recent error with no descriptor to hang
@@ -70,7 +75,7 @@ pub const ZfTable = struct {
         // The first free row of the descriptor's kind.
         var k: usize = if (mcd) 0 else mcd_max;
         const end = if (mcd) mcd_max else self.slots.items.len;
-        while (k < end and self.slots.items[k].open) k += 1;
+        while (k < end and (self.slots.items[k].open or self.slots.items[k].reserved)) k += 1;
         if (k == mcd_max and mcd) {
             self.last_err = 24; // EMFILE: §9.5.1's 30 mcd channels
             return 0;
@@ -85,7 +90,21 @@ pub const ZfTable = struct {
         };
         const mode: u8 = if (zfstd.mem.findAny(u8, ty, "rwa")) |at| ty[at] else 'w';
         const plus = zfstd.mem.findScalar(u8, ty, '+') != null;
-        const f = self.openFile(gpa, io, path, mode, plus) orelse return 0;
+        self.paths.ensureTotalCapacity(gpa, k + 1) catch {
+            self.last_err = 12;
+            return 0;
+        };
+        const name = gpa.dupe(u8, path) catch {
+            self.last_err = 12;
+            return 0;
+        };
+        const f = self.openFile(gpa, io, path, mode, plus) orelse {
+            gpa.free(name);
+            return 0;
+        };
+        while (self.paths.items.len <= k) self.paths.appendAssumeCapacity(&.{});
+        gpa.free(self.paths.items[k]);
+        self.paths.items[k] = name;
         if (k == self.slots.items.len) self.slots.appendAssumeCapacity(.{});
         // A reused row keeps its line buffer: a string may still view it.
         const line_buf = self.slots.items[k].line;
@@ -107,6 +126,18 @@ pub const ZfTable = struct {
             (@as(i64, 1) << 31) | @as(i64, @intCast(k - mcd_max + 3));
         zfstd.debug.assert(self.slot(d) == k); // pair of `slot`'s decode
         return d;
+    }
+
+    /// Keeps the first `n` mcd rows (mcd bits 1..n) out of `open`'s reach,
+    /// for a host that writes those bits itself (the VPI library: bit 1
+    /// stderr, bit 2 the product log, VAMS §12.24). Idempotent.
+    pub fn reserve(self: *ZfTable, gpa: zfstd.mem.Allocator, n: u32) zfstd.mem.Allocator.Error!void {
+        zfstd.debug.assert(n <= mcd_max);
+        if (self.slots.items.len < mcd_max) try self.slots.appendNTimes(gpa, .{}, mcd_max - self.slots.items.len);
+        for (self.slots.items[0..n]) |*s| {
+            zfstd.debug.assert(!s.open);
+            s.reserved = true;
+        }
     }
 
     /// §9.5.2's five output tasks, after the §9.4.3 formatter produced
@@ -415,6 +446,14 @@ pub const ZfTable = struct {
         self.analysis += 1;
     }
 
+    /// The path the open channel `d` (one mcd bit, or an fd) was opened by,
+    /// or null when `d` names no open channel.
+    pub fn pathOf(self: *const ZfTable, d: i64) ?[]const u8 {
+        const k = self.slot(d) orelse return null;
+        if (k >= self.slots.items.len or !self.slots.items[k].open or k >= self.paths.items.len) return null;
+        return self.paths.items[k];
+    }
+
     /// Closes every channel and frees everything the table owns, with the
     /// `gpa` every growing call was given: the run is over. Invalidates every
     /// view the table returned. Leaves the table empty, as `.{}`.
@@ -426,6 +465,8 @@ pub const ZfTable = struct {
         self.slots.clearAndFree(gpa);
         for (self.retired.items) |b| gpa.free(b);
         self.retired.clearAndFree(gpa);
+        for (self.paths.items) |n| gpa.free(n);
+        self.paths.clearAndFree(gpa);
         self.written.clearAndFree(gpa);
         self.analysis = 0;
         self.last_err = 0;
@@ -571,6 +612,8 @@ const ZfSlot = struct {
     can_write: bool = false,
     /// Table 9-24 "a"/"a+": every write goes to the end of the file.
     append: bool = false,
+    /// Never opened: its mcd bit is the host's (`reserve`).
+    reserved: bool = false,
     /// The most recent §9.5.4.1/§9.5.4.2 line or window. §9.5.4.1 puts no
     /// length limit on a line and §3.3's `string` has no fixed width, so it
     /// grows to the longest read (`grow`).

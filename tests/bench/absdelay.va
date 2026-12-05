@@ -1,0 +1,13 @@
+// The size benchmark's absdelay (research/plan/codegen-perf.md F9, CP9): the
+// operator of tests/conformance/.../exhaustive/absdelay.va, whose library
+// once linked std's formatter for W1051. dv0's gate holds its osdi_bytes to
+// BYTES_BUDGET. A ramp's delay, §4.5.7.
+`include "disciplines.vams"
+module bench_absdelay(in, n);
+  inout in, n;
+  electrical in, n;
+  analog begin
+    $strobe("t=%g in=%g delayed=%g", $abstime / 1n, V(in, n), absdelay(V(in, n), 2n));
+    I(in, n) <+ 1e-3 * absdelay(V(in, n), 2n);
+  end
+endmodule

@@ -212,7 +212,7 @@ def main(argv):
 # ieee1364-audit: the IEEE 1364-2005 heading worklist (the licensed local PDF)
 # ---------------------------------------------------------------------------
 
-IEEE_SHA256 = "3bebc696d5a338dbfa6925c9ffdeccc6de745e703abae8af84dd8f5551fe0a9e"
+IEEE_SHA256 = "9c8e1cbecfc310eda3ab719308d4630385b118f9cb2b58ba044a0a33beb734e6"
 # The pinned PDF's TOC lists 212; the body heading is on printed page 213.
 # Explicitly retain both, rather than silently searching past a bad anchor.
 ANCHOR_CORRECTIONS = {"14.2.1": 213}
@@ -790,7 +790,7 @@ class FixtureLayoutTests(unittest.TestCase):
 
     def test_host_and_vpi_designs_exist(self):
         # A host's `//! device` is relative to the suite root, or to the
-        # repository's for a `tests/host/...` device only VerA's host judges
+        # repository's for a `tests/host/...` or `tests/bench/...` device only VerA's host judges
         # (build/devices.zig `hostTests`); a `.c`'s `//! design` to the `.c`'s own
         # directory.
         missing = []
@@ -798,7 +798,7 @@ class FixtureLayoutTests(unittest.TestCase):
             key, base = ("design", path.parent) if path.suffix == ".c" else ("device", SUITE)
             for rel in re.findall(rf"(?m)^//! {key} (.+)$", path.read_text()):
                 rel = rel.strip()
-                at = ROOT if key == "device" and rel.startswith("tests/host/") else base
+                at = ROOT if key == "device" and rel.startswith(("tests/host/", "tests/bench/")) else base
                 if not (at / rel).is_file():
                     missing.append(f"{path.relative_to(ROOT)}: {rel}")
         self.assertEqual(missing, [])

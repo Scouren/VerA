@@ -1,0 +1,14 @@
+// CANARY: `//! warn W1051` on a device that thins no absdelay history, so
+// neither the compile nor the run prints W1051. The harness must FAIL it,
+// now that a `//! warn` may also be met by the run's stderr.
+//! lrm 5.6.3
+//! bias V(p) = 1.5, V(n) = 0.25
+//! warn W1051
+`include "check.vh"
+module canary_warn_missing_at_run(p, n);
+  inout p, n; electrical p, n;
+  analog begin
+    `CHECKX("branch potential", V(p, n), 1.25);
+    I(p, n) <+ V(p, n) / 1k;
+  end
+endmodule

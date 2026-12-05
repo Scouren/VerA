@@ -1,0 +1,408 @@
+diff --git a/tests/verilog-a/annex_g_change_history/delay_v1_spelling_rejected.va b/tests/verilog-a/annex_g_change_history/delay_v1_spelling_rejected.va
+index 336c23f..b4c2237 100644
+--- a/tests/verilog-a/annex_g_change_history/delay_v1_spelling_rejected.va
++++ b/tests/verilog-a/annex_g_change_history/delay_v1_spelling_rejected.va
+@@ -17,6 +17,7 @@
+ //
+ //! lrm G.1
+ //! lrm 4.5.7
++//! lrm 4.7
+ //! reject-only E0512
+ //! reject delay
+ `include "disciplines.vams"
+diff --git a/tests/verilog-a/annex_g_change_history/limexp_v1_spelling_rejected.va b/tests/verilog-a/annex_g_change_history/limexp_v1_spelling_rejected.va
+index 365119a..4e3256d 100644
+--- a/tests/verilog-a/annex_g_change_history/limexp_v1_spelling_rejected.va
++++ b/tests/verilog-a/annex_g_change_history/limexp_v1_spelling_rejected.va
+@@ -16,6 +16,7 @@
+ //
+ //! lrm G.1
+ //! lrm 4.5.13
++//! lrm 9
+ //! reject-only E0808
+ //! neighbour ../ch04_expressions/limexp.va
+ `include "disciplines.vams"
+diff --git a/tests/verilog-a/annex_g_change_history/obsolete_forever.va b/tests/verilog-a/annex_g_change_history/obsolete_forever.va
+index aa82e76..ff5875d 100644
+--- a/tests/verilog-a/annex_g_change_history/obsolete_forever.va
++++ b/tests/verilog-a/annex_g_change_history/obsolete_forever.va
+@@ -7,6 +7,7 @@
+ // rest of the module reports nothing.
+ //! lrm G.2.1
+ //! lrm 5.9
++//! lrm A.6.8
+ //! reject-only E0256
+ //! reject forever
+ `include "disciplines.vams"
+diff --git a/tests/verilog-a/ch02_lexical/duplicate_identifier_rejected.va b/tests/verilog-a/ch02_lexical/duplicate_identifier_rejected.va
+index df5048e..103317b 100644
+--- a/tests/verilog-a/ch02_lexical/duplicate_identifier_rejected.va
++++ b/tests/verilog-a/ch02_lexical/duplicate_identifier_rejected.va
+@@ -9,6 +9,7 @@
+ //
+ //! lrm 2.8
+ //! lrm 2.8:1
++//! lrm 6.8
+ //! reject-only E0362
+ //! neighbour simple_identifiers.va
+ `include "disciplines.vams"
+diff --git a/tests/verilog-a/ch02_lexical/escaped_and_plain_same_name_rejected.va b/tests/verilog-a/ch02_lexical/escaped_and_plain_same_name_rejected.va
+index 82063d0..1ec3128 100644
+--- a/tests/verilog-a/ch02_lexical/escaped_and_plain_same_name_rejected.va
++++ b/tests/verilog-a/ch02_lexical/escaped_and_plain_same_name_rejected.va
+@@ -15,6 +15,7 @@
+ //
+ //! lrm 2.8.1
+ //! lrm 2.8.1:1001
++//! lrm 6.8
+ //! reject-only E0362
+ //! neighbour escaped_identifiers.va
+ `include "disciplines.vams"
+diff --git a/tests/verilog-a/ch03_data_types/conflicting_disciplines_in_context_rejected.va b/tests/verilog-a/ch03_data_types/conflicting_disciplines_in_context_rejected.va
+index f5df3e9..dfda2aa 100644
+--- a/tests/verilog-a/ch03_data_types/conflicting_disciplines_in_context_rejected.va
++++ b/tests/verilog-a/ch03_data_types/conflicting_disciplines_in_context_rejected.va
+@@ -19,6 +19,7 @@
+ //! lrm 3.10:1001
+ //! lrm F.2.1:3
+ //! lrm F.2.2:4
++//! lrm 7.4.4
+ //! reject-only E0902
+ //! neighbour scalar_nets.va
+ discipline ch03_conflict_a;
+diff --git a/tests/verilog-a/ch04_expressions/absdelay_missing_td_rejected.va b/tests/verilog-a/ch04_expressions/absdelay_missing_td_rejected.va
+index 6b30baf..072dd00 100644
+--- a/tests/verilog-a/ch04_expressions/absdelay_missing_td_rejected.va
++++ b/tests/verilog-a/ch04_expressions/absdelay_missing_td_rejected.va
+@@ -4,6 +4,7 @@
+ //! lrm 4.5.7
+ //! lrm A.8.2
+ //! lrm A.8.2:1000
++//! lrm 4.5.15
+ //! reject-only E0505
+ //! neighbour absdelay.va
+ `include "disciplines.vams"
+diff --git a/tests/verilog-a/ch04_expressions/function_filter_ban.va b/tests/verilog-a/ch04_expressions/function_filter_ban.va
+index fff763e..332b1cd 100644
+--- a/tests/verilog-a/ch04_expressions/function_filter_ban.va
++++ b/tests/verilog-a/ch04_expressions/function_filter_ban.va
+@@ -2,6 +2,7 @@
+ // filter functions". (Not 5.2.1 — that clause is the `analog initial` block.)
+ //! lrm 4.7.1
+ //! lrm 4.7.1:3
++//! lrm 4.5.15
+ //! reject-only E0422
+ `include "disciplines.vams"
+ module ch4_fn_filter(p); inout p; electrical p; analog function real filt; input x; real x; filt=laplace_nd(x,'{1.0},'{1.0,1.0}); endfunction analog I(p)<+filt(V(p)); endmodule
+diff --git a/tests/verilog-a/ch04_expressions/operator_missing_mandatory_argument.va b/tests/verilog-a/ch04_expressions/operator_missing_mandatory_argument.va
+index 7bb2f95..e6917f6 100644
+--- a/tests/verilog-a/ch04_expressions/operator_missing_mandatory_argument.va
++++ b/tests/verilog-a/ch04_expressions/operator_missing_mandatory_argument.va
+@@ -18,6 +18,7 @@
+ //! lrm A.8.2
+ //! lrm 4.5.14
+ //! lrm A.8.2:1000
++//! lrm 4.5.15
+ //! reject-only E0505
+ `include "disciplines.vams"
+ module ch04_operator_missing_mandatory_argument(p, n);
+diff --git a/tests/verilog-a/ch04_expressions/reject_4_6_4_4_noise_table_log_duplicate_frequency.va b/tests/verilog-a/ch04_expressions/reject_4_6_4_4_noise_table_log_duplicate_frequency.va
+index 47b1115..b94f97d 100644
+--- a/tests/verilog-a/ch04_expressions/reject_4_6_4_4_noise_table_log_duplicate_frequency.va
++++ b/tests/verilog-a/ch04_expressions/reject_4_6_4_4_noise_table_log_duplicate_frequency.va
+@@ -13,6 +13,7 @@
+ //
+ //! lrm 4.6.4.4
+ //! lrm 4.6.4.4:1001
++//! lrm 4.6.4.3
+ //! reject-only E0519
+ //! neighbour noise_table_log_device.va
+ //! reject appears twice
+diff --git a/tests/verilog-a/ch04_expressions/replication_lhs_rejected.va b/tests/verilog-a/ch04_expressions/replication_lhs_rejected.va
+index 5527a13..c681dea 100644
+--- a/tests/verilog-a/ch04_expressions/replication_lhs_rejected.va
++++ b/tests/verilog-a/ch04_expressions/replication_lhs_rejected.va
+@@ -9,6 +9,7 @@
+ //
+ //! lrm 4.2.13
+ //! lrm 4.2.13:3
++//! lrm 5.7
+ //! reject-only E0317
+ //! neighbour replication.va
+ `include "disciplines.vams"
+diff --git a/tests/verilog-a/ch05_analog_behavior/array_parameter_assigned_outside_default_rejected.va b/tests/verilog-a/ch05_analog_behavior/array_parameter_assigned_outside_default_rejected.va
+index 4359c45..934af5d 100644
+--- a/tests/verilog-a/ch05_analog_behavior/array_parameter_assigned_outside_default_rejected.va
++++ b/tests/verilog-a/ch05_analog_behavior/array_parameter_assigned_outside_default_rejected.va
+@@ -12,6 +12,7 @@
+ //
+ //! lrm 5.7
+ //! lrm 5.7:4
++//! lrm 3.4
+ //! reject-only E0312
+ //! neighbour array_assignment_compatible.va
+ `include "disciplines.vams"
+diff --git a/tests/verilog-a/ch05_analog_behavior/delay_control_in_analog_rejected.va b/tests/verilog-a/ch05_analog_behavior/delay_control_in_analog_rejected.va
+index 9b249a7..e8bd0af 100644
+--- a/tests/verilog-a/ch05_analog_behavior/delay_control_in_analog_rejected.va
++++ b/tests/verilog-a/ch05_analog_behavior/delay_control_in_analog_rejected.va
+@@ -6,6 +6,7 @@
+ //
+ //! lrm 5.2
+ //! lrm 5.2:1001
++//! lrm A.6.5
+ //! reject-only E0254
+ //! neighbour analog_block.va
+ `include "disciplines.vams"
+diff --git a/tests/verilog-a/ch05_analog_behavior/hierarchical_contribution_to_indirect_branch_rejected.va b/tests/verilog-a/ch05_analog_behavior/hierarchical_contribution_to_indirect_branch_rejected.va
+index 7e46700..e2410a1 100644
+--- a/tests/verilog-a/ch05_analog_behavior/hierarchical_contribution_to_indirect_branch_rejected.va
++++ b/tests/verilog-a/ch05_analog_behavior/hierarchical_contribution_to_indirect_branch_rejected.va
+@@ -18,6 +18,7 @@
+ //
+ //! lrm 5.6.8.2
+ //! lrm 5.6.8.2:2
++//! lrm 5.6.7.2
+ //! reject-only E0409
+ //! neighbour hierarchical_named_branch_accumulates.va
+ `include "disciplines.vams"
+diff --git a/tests/verilog-a/ch05_analog_behavior/hierarchical_direct_contribution_to_indirect_branch_rejected.va b/tests/verilog-a/ch05_analog_behavior/hierarchical_direct_contribution_to_indirect_branch_rejected.va
+index 627555a..392cef1 100644
+--- a/tests/verilog-a/ch05_analog_behavior/hierarchical_direct_contribution_to_indirect_branch_rejected.va
++++ b/tests/verilog-a/ch05_analog_behavior/hierarchical_direct_contribution_to_indirect_branch_rejected.va
+@@ -2,6 +2,7 @@
+ // been indirectly contributed to (see 5.6.7)." A hierarchical direct contribution
+ // to a branch that already has an indirect contribution is rejected.
+ //! lrm 5.6.8.2
++//! lrm 5.6.7.2
+ //! reject-only E0415
+ `include "disciplines.vams"
+ module lrm_5_6_8_2_hierarchical_indirect_branch(p, n);
+diff --git a/tests/verilog-a/ch05_analog_behavior/reject_5_5_1_unnamed_branch_mixed_disciplines.va b/tests/verilog-a/ch05_analog_behavior/reject_5_5_1_unnamed_branch_mixed_disciplines.va
+index 393f2aa..41f76f8 100644
+--- a/tests/verilog-a/ch05_analog_behavior/reject_5_5_1_unnamed_branch_mixed_disciplines.va
++++ b/tests/verilog-a/ch05_analog_behavior/reject_5_5_1_unnamed_branch_mixed_disciplines.va
+@@ -12,6 +12,7 @@
+ //
+ //! lrm 5.5.1
+ //! lrm 5.5.1:5
++//! lrm 3.11.1
+ //! reject-only E0355
+ `include "disciplines.vams"
+ module ch5_unnamed_branch_mixed(p, t);
+diff --git a/tests/verilog-a/ch05_analog_behavior/return_string_from_integer_function_rejected.va b/tests/verilog-a/ch05_analog_behavior/return_string_from_integer_function_rejected.va
+index 26c77ad..4e26f7d 100644
+--- a/tests/verilog-a/ch05_analog_behavior/return_string_from_integer_function_rejected.va
++++ b/tests/verilog-a/ch05_analog_behavior/return_string_from_integer_function_rejected.va
+@@ -15,6 +15,7 @@
+ //
+ //! lrm 5.11
+ //! lrm 5.11:1
++//! lrm 3.3
+ //! reject-only E0354
+ //! neighbour return_expression_of_the_function_type.va
+ `include "disciplines.vams"
+diff --git a/tests/verilog-a/ch05_analog_behavior/wait_statement_in_analog_rejected.va b/tests/verilog-a/ch05_analog_behavior/wait_statement_in_analog_rejected.va
+index 7517be1..1e02782 100644
+--- a/tests/verilog-a/ch05_analog_behavior/wait_statement_in_analog_rejected.va
++++ b/tests/verilog-a/ch05_analog_behavior/wait_statement_in_analog_rejected.va
+@@ -5,6 +5,7 @@
+ //
+ //! lrm 5.2
+ //! lrm 5.2:1001
++//! lrm A.6.5
+ //! reject-only E0255
+ //! neighbour analog_block.va
+ `include "disciplines.vams"
+diff --git a/tests/verilog-a/ch06_hierarchy/generate_undeclared_index_rejected.va b/tests/verilog-a/ch06_hierarchy/generate_undeclared_index_rejected.va
+index 2158463..2fac639 100644
+--- a/tests/verilog-a/ch06_hierarchy/generate_undeclared_index_rejected.va
++++ b/tests/verilog-a/ch06_hierarchy/generate_undeclared_index_rejected.va
+@@ -10,6 +10,7 @@
+ //
+ //! lrm 6.6.1
+ //! lrm 6.6.1:1
++//! lrm A.4.2
+ //! reject-only E0238
+ //! neighbour generate_loop.va
+ `include "disciplines.vams"
+diff --git a/tests/verilog-a/ch06_hierarchy/paramset_outer_defparam_local_rejected.va b/tests/verilog-a/ch06_hierarchy/paramset_outer_defparam_local_rejected.va
+index c6a0cdd..fcaf0ba 100644
+--- a/tests/verilog-a/ch06_hierarchy/paramset_outer_defparam_local_rejected.va
++++ b/tests/verilog-a/ch06_hierarchy/paramset_outer_defparam_local_rejected.va
+@@ -4,6 +4,7 @@
+ // parameter legally; it never assigns the local parameter directly.
+ //! lrm 3.4.5
+ //! lrm 3.4.5:1000
++//! lrm 6.4.2
+ //! reject E0911
+ `include "disciplines.vams"
+ module ps_outer_local_top(p);
+diff --git a/tests/verilog-a/ch06_hierarchy/reject_6_5_7_incompatible_analog_port_discipline.va b/tests/verilog-a/ch06_hierarchy/reject_6_5_7_incompatible_analog_port_discipline.va
+index 32b6f49..16f74e4 100644
+--- a/tests/verilog-a/ch06_hierarchy/reject_6_5_7_incompatible_analog_port_discipline.va
++++ b/tests/verilog-a/ch06_hierarchy/reject_6_5_7_incompatible_analog_port_discipline.va
+@@ -13,6 +13,7 @@
+ //
+ //! lrm 6.5.7
+ //! lrm 6.5.7:1
++//! lrm 3.11.1
+ //! reject-only E0355
+ //! neighbour compatible_port_disciplines_share_potential.va
+ `include "disciplines.vams"
+diff --git a/tests/verilog-a/ch09_system_tasks/fscanf_real_descriptor_rejected.va b/tests/verilog-a/ch09_system_tasks/fscanf_real_descriptor_rejected.va
+index 167cd06..7118a58 100644
+--- a/tests/verilog-a/ch09_system_tasks/fscanf_real_descriptor_rejected.va
++++ b/tests/verilog-a/ch09_system_tasks/fscanf_real_descriptor_rejected.va
+@@ -21,6 +21,7 @@
+ //
+ //! lrm 9.5.4
+ //! lrm 9.5.4.2
++//! lrm 9.5.2
+ //! reject-only E0888
+ //! reject `$fscanf`'s descriptor argument is a real
+ `include "disciplines.vams"
+diff --git a/tests/verilog-a/ch09_system_tasks/swrite_s_without_argument_rejected.va b/tests/verilog-a/ch09_system_tasks/swrite_s_without_argument_rejected.va
+index 64e32dd..e2b776d 100644
+--- a/tests/verilog-a/ch09_system_tasks/swrite_s_without_argument_rejected.va
++++ b/tests/verilog-a/ch09_system_tasks/swrite_s_without_argument_rejected.va
+@@ -11,6 +11,7 @@
+ //
+ //! lrm 9.4.5
+ //! lrm 9.4.5:1
++//! lrm 9.4.3
+ //! reject-only E0810
+ //! neighbour swrite_s_with_argument.va
+ `include "check.vh"
+diff --git a/tests/verilog-a/ch10_directives/line_directive_requires_every_operand.va b/tests/verilog-a/ch10_directives/line_directive_requires_every_operand.va
+index dfcc0d0..a4f5c2b 100644
+--- a/tests/verilog-a/ch10_directives/line_directive_requires_every_operand.va
++++ b/tests/verilog-a/ch10_directives/line_directive_requires_every_operand.va
+@@ -15,6 +15,7 @@
+ // E0128 is VerA's "malformed `line directive".
+ //
+ //! lrm 10.7
++//! inherited IEEE 1364-2005 19.7
+ //! reject-only E0128
+ `include "disciplines.vams"
+ `line 10 "virtual.va"
+diff --git a/tests/verilog-ams/annex_c_analog_subset/digital_event_control_rejected.va b/tests/verilog-ams/annex_c_analog_subset/digital_event_control_rejected.va
+index a992e81..f5d6de0 100644
+--- a/tests/verilog-ams/annex_c_analog_subset/digital_event_control_rejected.va
++++ b/tests/verilog-ams/annex_c_analog_subset/digital_event_control_rejected.va
+@@ -36,6 +36,7 @@
+ //
+ //! lrm C.7
+ //! lrm 5.10.5
++//! lrm 5.10.1
+ //! reject-only E0704
+ //! reject posedge
+ //! reject negedge
+diff --git a/tests/verilog-ams/annex_f_resolution/unknown_discipline_mixed_port.va b/tests/verilog-ams/annex_f_resolution/unknown_discipline_mixed_port.va
+index 9cdac74..3850b00 100644
+--- a/tests/verilog-ams/annex_f_resolution/unknown_discipline_mixed_port.va
++++ b/tests/verilog-ams/annex_f_resolution/unknown_discipline_mixed_port.va
+@@ -64,6 +64,7 @@
+ //! lrm F.2.2:10
+ //! lrm F.2.2:15
+ //! lrm F.2.1:7
++//! lrm 7.8.4
+ //! reject-only E0903
+ //! reject E0922
+ //! neighbour resolveto_resolution.va
+diff --git a/tests/verilog-ams/ch01_intro/reject_1_2_contribution_from_always_block.va b/tests/verilog-ams/ch01_intro/reject_1_2_contribution_from_always_block.va
+index a91e3ed..e4448d2 100644
+--- a/tests/verilog-ams/ch01_intro/reject_1_2_contribution_from_always_block.va
++++ b/tests/verilog-ams/ch01_intro/reject_1_2_contribution_from_always_block.va
+@@ -15,6 +15,7 @@
+ //
+ //! lrm 1.2
+ //! lrm 1.2:1000
++//! lrm 7.3
+ //! reject-only E0435
+ //! neighbour analog_and_digital_declarations_coexist.va
+ `include "disciplines.vams"
+diff --git a/tests/verilog-ams/ch03_data_types/mixed_port_without_connect_statement_rejected.va b/tests/verilog-ams/ch03_data_types/mixed_port_without_connect_statement_rejected.va
+index a8f962e..c65af3f 100644
+--- a/tests/verilog-ams/ch03_data_types/mixed_port_without_connect_statement_rejected.va
++++ b/tests/verilog-ams/ch03_data_types/mixed_port_without_connect_statement_rejected.va
+@@ -14,6 +14,7 @@
+ //
+ //! lrm 3.11
+ //! lrm 3.11:3
++//! lrm 7.8.4
+ //! reject-only E0927
+ //! neighbour mixed_port_with_connect_statement.va
+ `include "check.vh"
+diff --git a/tests/verilog-ams/ch07_mixed_signal/compatible_disciplines_without_resolveto_rejected.va b/tests/verilog-ams/ch07_mixed_signal/compatible_disciplines_without_resolveto_rejected.va
+index 60d6a94..41834ac 100644
+--- a/tests/verilog-ams/ch07_mixed_signal/compatible_disciplines_without_resolveto_rejected.va
++++ b/tests/verilog-ams/ch07_mixed_signal/compatible_disciplines_without_resolveto_rejected.va
+@@ -37,6 +37,7 @@
+ //! lrm 7.4.1
+ //! lrm F.2.1
+ //! lrm F.2.1:7
++//! lrm 7.8.4
+ //! reject-only E0903
+ //! reject E0922
+ //! neighbour figure_7_2_resolveto_two_levels.va
+diff --git a/tests/verilog-ams/ch07_mixed_signal/contribution_under_a_digital_event_rejected.va b/tests/verilog-ams/ch07_mixed_signal/contribution_under_a_digital_event_rejected.va
+index 6918b08..c473a43 100644
+--- a/tests/verilog-ams/ch07_mixed_signal/contribution_under_a_digital_event_rejected.va
++++ b/tests/verilog-ams/ch07_mixed_signal/contribution_under_a_digital_event_rejected.va
+@@ -34,6 +34,7 @@
+ //
+ //! lrm 7.3.4
+ //! lrm 7.3.6.2
++//! lrm 5.10
+ //! reject-only E0406
+ //! neighbour posedge_in_an_analog_event_control.va
+ `timescale 1ns/1ns
+diff --git a/tests/verilog/12_hierarchy/port_declared_twice_rejected.v b/tests/verilog/12_hierarchy/port_declared_twice_rejected.v
+index 35cc230..ce5f0f1 100644
+--- a/tests/verilog/12_hierarchy/port_declared_twice_rejected.v
++++ b/tests/verilog/12_hierarchy/port_declared_twice_rejected.v
+@@ -7,6 +7,7 @@
+ // Legal neighbour: port_signed_inheritance.v (each port declared
+ // once as a port).
+ //! inherited IEEE 1364-2005 12.3.3
++//! lrm 6.2
+ //! reject E0218
+ //! reject port redeclared in the module body
+ //! neighbour port_signed_inheritance.v
+diff --git a/tests/verilog/13_configuration/undeclared_library_rejected.v b/tests/verilog/13_configuration/undeclared_library_rejected.v
+index bbf9f2a..4af175a 100644
+--- a/tests/verilog/13_configuration/undeclared_library_rejected.v
++++ b/tests/verilog/13_configuration/undeclared_library_rejected.v
+@@ -9,6 +9,7 @@
+ //@ files ex13_5/top.v ex13_5/adder.v ex13_5/adder.vg
+ //@ liblist nosuch
+ //! inherited IEEE 1364-2005 13.7.1
++//! inherited IEEE 1364-2005 13.2
+ //! reject E0244
+ //! reject no library map declares library `nosuch`
+ //! neighbour command_line_search_order.v
+diff --git a/tests/verilog/19_compiler_directives/ignored_group_lexical_rejected.v b/tests/verilog/19_compiler_directives/ignored_group_lexical_rejected.v
+index 24bf271..ffe8f03 100644
+--- a/tests/verilog/19_compiler_directives/ignored_group_lexical_rejected.v
++++ b/tests/verilog/19_compiler_directives/ignored_group_lexical_rejected.v
+@@ -9,6 +9,7 @@
+ // convention. Legal neighbour: conditional_compilation.v, whose
+ // ignored groups are all lexically well formed.
+ //! inherited IEEE 1364-2005 19.4
++//! lrm 2.7
+ //! reject E0138
+ //! reject a string literal may not span lines
+ //! neighbour conditional_compilation.v
+diff --git a/tests/verilog/A_formal_syntax/b_A_8_8_string_across_newline_rejected.v b/tests/verilog/A_formal_syntax/b_A_8_8_string_across_newline_rejected.v
+index 4adfc83..0f44036 100644
+--- a/tests/verilog/A_formal_syntax/b_A_8_8_string_across_newline_rejected.v
++++ b/tests/verilog/A_formal_syntax/b_A_8_8_string_across_newline_rejected.v
+@@ -5,6 +5,7 @@
+ // The string below opens on one line and closes on the next. Legal
+ // neighbour: b_A_8_8_strings.v.
+ //! inherited IEEE 1364-2005 A.8.8
++//! lrm 2.7
+ //! reject E0138
+ //! reject a string literal may not span lines
+ //! neighbour b_A_8_8_strings.v

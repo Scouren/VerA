@@ -1,0 +1,11 @@
+// The card-only factor of `tests/codegen_probe_device.zig`'s
+// `probe_card_eval` (research/plan/codegen-perf.md CP4): `exp(p1)` reads the
+// card alone, so `setup` computes it once and `eval` makes one §4.3 `exp`
+// call, the one of `V(a)`.
+`include "disciplines.vams"
+module bench_card(a);
+  inout a;
+  electrical a;
+  parameter real p1 = 0.5 from [-10:10];
+  analog I(a) <+ exp(p1) * exp(V(a));
+endmodule

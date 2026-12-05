@@ -1,9 +1,7 @@
-//! The kernel files' own tests: root.zig's `test` block pulls this file in,
-//! so `zig build test-kernels` (and `zig build test`) run it. They sit here and
-//! not beside the kernels because a kernel file's bytes are spliced verbatim
-//! into every device that uses it (`codegen/kernel_text.zig`), and a test block
-//! there shipped in every device's text. They still call the kernels through
-//! the files the devices embed, so what they check is what a device runs.
+//! The device kernels' own tests (`std_kernels`, lib/std/kernels/), pulled
+//! into `zig build test-unit` by tests/unit.zig. They are the kernels'
+//! hand-derived oracle: none recomputes a kernel's answer the way the kernel
+//! does, and they call the functions a new device calls.
 //! LRM: §2.6.2, §4.5.11, §4.5.12, §4.5.15, §5.10.3.3, §9.4.1, §9.4.3, §9.5.1,
 //! §9.5.1.1, §9.5.3, §9.5.4.2, §9.5.5, §9.5.7, §9.13, §9.17.3, §9.21;
 //! IEEE 1364-2005 §17.2.4, §17.9.3.
@@ -35,27 +33,29 @@
 
 const std = @import("std");
 const gm = @import("contract").gm;
-const filt = @import("kernels").filter_kernels;
-const limit = @import("kernels").limit_kernels;
-const tab = @import("kernels").table_kernels;
-const rng = @import("kernels").rng_kernels;
-const timer = @import("kernels").timer_kernels;
-const str_scan = @import("kernels").str_scan;
-const str_real = @import("kernels").str_real;
-const str_format = @import("kernels").str_format;
-const str_store = @import("kernels").str_store;
-const file_k = @import("kernels").file_kernels;
-const hist_k = @import("kernels").hist_kernels;
-const wide = @import("kernels").wide_kernels;
+const timeTol = @import("contract").timeTol;
+const filt = @import("std_kernels").filter;
+const limit = @import("std_kernels").limit;
+const tab = @import("std_kernels").table;
+const rng = @import("std_kernels").rng;
+const timer = @import("std_kernels").ops;
+const str_scan = @import("std_kernels").str;
+const str_real = @import("contract").str_real;
+const str_format = @import("std_kernels").printf;
+const str_store = @import("std_kernels").str;
+const file_k = @import("std_kernels").file;
+const hist_k = @import("std_kernels").ops;
+const wide = @import("std_kernels").wide;
 
 /// The table the file kernel tests share, as a device instance's or a
 /// digital run's (`file_kernels.zFCtx`).
-var file_table: @import("kernels").file_table.ZfTable = .{};
+var file_table: @import("std_kernels").file.ZfTable = .{};
 const zc: *anyopaque = &file_table;
 
 /// A one-derivative stand-in for the device's scalar family: the slice of the
-/// interface the filter and table kernels call (`con`/`val`/`add`/`addC`/
-/// `scale`), enough to read the Jacobian entry a kernel hands the solver.
+/// interface the filter and table kernels call (`con`/`val`/`add`/`sub`/
+/// `addC`/`scale`), enough to read the Jacobian entry a kernel hands the
+/// solver.
 const Dual = struct {
     v: f64,
     d: f64 = 0.0,
@@ -68,6 +68,9 @@ const Dual = struct {
     }
     pub fn add(a: Dual, b: Dual) Dual {
         return .{ .v = a.v + b.v, .d = a.d + b.d };
+    }
+    pub fn sub(a: Dual, b: Dual) Dual {
+        return .{ .v = a.v - b.v, .d = a.d - b.d };
     }
     pub fn addC(a: Dual, c: f64) Dual {
         return .{ .v = a.v + c, .d = a.d };
@@ -596,11 +599,12 @@ test "zZiEval: static gain, the held output between samples, and the sample itse
     const at = filt.zZiEval(Dual, 2, 1, .{ .v = 1.0, .d = 1.0 }, sec, 1e-3, 0.5, 1.0, 1.0, 1.0, &uh, &yh);
     try std.testing.expectEqual(@as(f64, 0.75), at.v);
     try std.testing.expectEqual(@as(f64, 0.5), at.d);
-    // A step that jumped to t = 2T owes two: one is replayed on a copy, the
-    // last is differentiated. The third sample of the step response, 0.875.
+    // A step that jumped to t = 2T owes two: one is replayed on a copy, and
+    // both read the input, so the slope is (1 + 0.5)·0.5 = 0.75. The third
+    // sample of the step response, 0.875.
     const two = filt.zZiEval(Dual, 2, 1, .{ .v = 1.0, .d = 1.0 }, sec, 1e-3, 0.5, 2.0, 1.0, 1.0, &uh, &yh);
     try std.testing.expectEqual(@as(f64, 0.875), two.v);
-    try std.testing.expectEqual(@as(f64, 0.5), two.d);
+    try std.testing.expectEqual(@as(f64, 0.75), two.d);
     // The residual never moves the accepted history.
     try std.testing.expectEqual([2]f64{ 1.0, 1.0 }, uh);
     try std.testing.expectEqual([2]f64{ 1.0, 0.5 }, yh);
@@ -971,22 +975,136 @@ test "§5.10.3.3 zTimerPending/zTimerDue: a changed control replaces the pending
     // Unchanged controls keep the scheduled event, even one already passed:
     // a host that stepped just beyond it still observes it.
     try std.testing.expectEqual(@as(f64, 2.0), timer.zTimerPending(1.0, 0.5, 2.25, 1.0, 0.5, 2.0));
-    try std.testing.expect(timer.zTimerDue(1.0, 0.5, 2.25, 1.0, 0.5, 2.0));
+    try std.testing.expect(timer.zTimerDue(1.0, 0.5, 2.25, 0.0, 0.0, 1.0, 0.5, 2.0));
     // A new start at or after now is the event.
     try std.testing.expectEqual(@as(f64, 5.0), timer.zTimerPending(5.0, 1.0, 2.0, 0.0, 0.0, 99.0));
     // A past one-shot is spent.
     try std.testing.expectEqual(inf, timer.zTimerPending(1.0, 0.0, 2.0, 0.0, 0.0, 99.0));
     // Now is on the new grid, so now is the event; off the grid, the next one.
     try std.testing.expectEqual(@as(f64, 2.0), timer.zTimerPending(1.0, 0.5, 2.0, 0.0, 0.0, 99.0));
-    try std.testing.expect(timer.zTimerDue(1.0, 0.5, 2.0, 0.0, 0.0, 99.0));
+    try std.testing.expect(timer.zTimerDue(1.0, 0.5, 2.0, 0.0, 0.0, 0.0, 0.0, 99.0));
     try std.testing.expectEqual(@as(f64, 2.5), timer.zTimerPending(1.0, 0.5, 2.25, 0.0, 0.0, 99.0));
-    try std.testing.expect(!timer.zTimerDue(1.0, 0.5, 2.25, 0.0, 0.0, 99.0));
+    try std.testing.expect(!timer.zTimerDue(1.0, 0.5, 2.25, 0.0, 0.0, 0.0, 0.0, 99.0));
+}
+
+/// A `timer()` site as an emitted device keeps it: judged in `eval`, then
+/// scheduled in `updateState`.
+const TimerSite = struct {
+    start: f64 = std.math.nan(f64),
+    per: f64 = std.math.nan(f64),
+    next: f64 = 0,
+    t: f64 = 0,
+
+    /// Accepts the point at `t`; whether the event fired there.
+    fn accept(s: *TimerSite, start: f64, per: f64, time_tol: f64, t: f64) bool {
+        const host = timeTol(t, t - s.t);
+        const fired = timer.zTimerDue(start, per, t, host, time_tol, s.start, s.per, s.next);
+        const judged = timer.zTimerPending(start, per, t, s.start, s.per, s.next);
+        s.* = .{ .start = start, .per = per, .next = timer.zTimerNext(start, per, t, host, time_tol, start, per, judged), .t = t };
+        return fired;
+    }
+};
+
+/// `x` moved by `k` ulps.
+fn ulpsFrom(x: f64, k: i32) f64 {
+    var v = x;
+    const to: f64 = if (k < 0) -std.math.inf(f64) else std.math.inf(f64);
+    for (0..@abs(k)) |_| v = std.math.nextAfter(f64, v, to);
+    return v;
+}
+
+test "§5.10.3.3 timer: random steps landing within ulps of each deadline fire it once, on the first point at it (#136)" {
+    // Oracle: the ideal grid start + j*period in f128, and the generator's own
+    // knowledge of which point is the first at deadline j. Between deadlines
+    // it places points that are not at one; around each it places one to four
+    // points, a repeated time (dt = 0) among them, and only the first fires.
+    const Grid = struct { start: f64, per: f64, tol: f64 = 0, n: usize = 200 };
+    const grids = [_]Grid{
+        .{ .start = 0, .per = 1e-9 },
+        .{ .start = 0, .per = 3e-9 },
+        .{ .start = 2e-6, .per = 1e-3 },
+        .{ .start = 1.25e-9, .per = 0, .n = 1 },
+        .{ .start = 5, .per = -1, .n = 1 },
+        .{ .start = 1, .per = 1e-6 },
+        // Large absolute times: the step is short against the rounding of t.
+        .{ .start = 1e6, .per = 1e-6 },
+        .{ .start = 1e9, .per = 1e-3 },
+        // A period near the rounding: 1024 ulps of t.
+        .{ .start = 1, .per = 0x1p-42 },
+        // The call's own tolerance: inside the period, finer than the
+        // rounding of t, and wider than the period (a quarter of it counts).
+        .{ .start = 0, .per = 1e-9, .tol = 1e-12 },
+        .{ .start = 1e6, .per = 1e-3, .tol = 1e-12 },
+        .{ .start = 0, .per = 1e-9, .tol = 1e-6 },
+        .{ .start = 5, .per = 0, .tol = 1e-3, .n = 1 },
+    };
+    var prng: std.Random.DefaultPrng = .init(136);
+    const rand = prng.random();
+    for (grids) |g| for (0..20) |_| {
+        var s: TimerSite = .{};
+        var fires: usize = 0;
+        // The operating point, at t = 0 and dt = 0.
+        fires += @intFromBool(s.accept(g.start, g.per, g.tol, 0));
+        try std.testing.expectEqual(@intFromBool(g.start == 0), fires);
+        const span = if (g.per > 0) g.per else g.start;
+        for (@intFromBool(g.start == 0)..g.n) |j| {
+            const d: f64 = @floatCast(@as(f128, g.start) + @as(f128, @floatFromInt(j)) * @max(g.per, 0));
+            // Up to three points well short of it: past the last one's
+            // surroundings (0.1) and outside a quarter period (0.7).
+            const lo = d - 0.9 * span;
+            for (0..rand.uintLessThan(usize, 4)) |_| {
+                const t = lo + rand.float(f64) * 0.6 * span;
+                if (t <= s.t) continue;
+                try std.testing.expect(!s.accept(g.start, g.per, g.tol, t));
+            }
+            // The first point at it, up to 12 ulps either side or inside the
+            // call's tolerance.
+            const own = if (g.per > 0) @min(g.tol, 0.25 * g.per) else g.tol;
+            const first = if (own > timeTol(d, 0) and rand.boolean())
+                d - 0.99 * rand.float(f64) * own
+            else
+                ulpsFrom(d, rand.intRangeAtMost(i32, -12, 12));
+            try std.testing.expect(first > s.t);
+            try std.testing.expect(s.accept(g.start, g.per, g.tol, first));
+            fires += 1;
+            // More points at it: the same time, then on to 12 ulps past it,
+            // some of them between an early first point and the deadline.
+            var at = first;
+            for (0..rand.uintLessThan(usize, 4)) |_| {
+                try std.testing.expect(!s.accept(g.start, g.per, g.tol, at));
+                at = @max(at, if (rand.boolean()) at + rand.float(f64) * (d - at) else ulpsFrom(d, rand.intRangeAtMost(i32, -12, 12)));
+            }
+        }
+        try std.testing.expectEqual(g.n, fires);
+    };
+}
+
+test "§5.10.3.3 timer: what is armed and what is reported at a deadline (#136)" {
+    const inf = std.math.inf(f64);
+    const short = ulpsFrom(5, -3);
+    const host = timeTol(short, 1);
+    // A fired one-shot is spent though the point is short of it; one its body
+    // re-arms is kept exactly, even nearer than the step's tolerance.
+    try std.testing.expectEqual(inf, timer.zTimerNext(5, 0, short, host, 0, 5, 0, 5));
+    try std.testing.expectEqual(5 + 2e-10, timer.zTimerNext(5 + 2e-10, 0, short, host, 0, 5, 0, 5));
+    // A body's new period re-rounds the time that just fired: not again.
+    try std.testing.expect(3 * (0.1 + 0.2) > 0.9);
+    const p = 0.1 + 0.2;
+    try std.testing.expectEqual(4 * p, timer.zTimerNext(0, p, 0.9, 0, 0, 0, 0.9, 0.9));
+    // The static schedule of a point that fired short goes past it too.
+    try std.testing.expectEqual(@as(?f64, 10), timer.zTimerAfter(0, 5, short));
+    try std.testing.expectEqual(@as(?f64, null), timer.zTimerAfter(5, 0, short));
+    // The call's time_tol counts as reached, unless the deadline was armed
+    // inside it and a host has yet to step there.
+    try std.testing.expectEqual(1e-3, timer.zTimerSlack(5, 0, 1, 1e-3));
+    try std.testing.expectEqual(0, timer.zTimerSlack(5, 0, 5 - 1e-4, 1e-3));
+    try std.testing.expectEqual(0, timer.zTimerSlack(5, 0, 1, 0));
 }
 
 // ---------------------------------------------------------------- held string
 
 test "zStrHeld: a held string owns its bytes, so rewriting the source leaves it (#19)" {
-    const str = @import("kernels").str_store;
+    const str = @import("std_kernels").str;
     var site: [8]u8 = "t=10    ".*;
     const held = str.zStrHeld(site[0..4]);
     @memcpy(site[0..4], "t=20");
@@ -1690,8 +1808,8 @@ test "§9.5.1 two tables number their descriptors alike and share no channel" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     var pb: [256]u8 = undefined;
-    var a: @import("kernels").file_table.ZfTable = .{};
-    var b: @import("kernels").file_table.ZfTable = .{};
+    var a: @import("std_kernels").file.ZfTable = .{};
+    var b: @import("std_kernels").file.ZfTable = .{};
     defer file_k.zFFreeAll(&a);
     defer file_k.zFFreeAll(&b);
     const fd3: i64 = (1 << 31) | 3;

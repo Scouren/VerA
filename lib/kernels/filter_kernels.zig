@@ -44,6 +44,49 @@
 
 const zqstd = @import("std");
 
+// `zZiEval`'s test sits above the device-text marker: a device's text
+// carries no `test` (root.zig's `text` test).
+test "zZiEval: with k samples due in one step, the lane is the value's central difference" {
+    // A one-lane dual: the oracle is the value's own central difference,
+    // exact up to rounding since the filter is linear in its input.
+    const Dual = struct {
+        v: f64,
+        d: f64,
+        const Self = @This();
+        pub fn con(c: f64) Self {
+            return .{ .v = c, .d = 0.0 };
+        }
+        pub fn val(a: Self) f64 {
+            return a.v;
+        }
+        pub fn scale(a: Self, c: f64) Self {
+            return .{ .v = a.v * c, .d = a.d * c };
+        }
+        pub fn addC(a: Self, c: f64) Self {
+            return .{ .v = a.v + c, .d = a.d };
+        }
+        pub fn sub(a: Self, b: Self) Self {
+            return .{ .v = a.v - b.v, .d = a.d - b.d };
+        }
+    };
+    // 1/(1 − 0.5 z⁻¹), then (2 + z⁻¹)/(1 + 0.25 z⁻¹), with a history.
+    const sec: [2][2][2]f64 = .{ .{ .{ 1.0, 0.0 }, .{ 1.0, -0.5 } }, .{ .{ 2.0, 1.0 }, .{ 1.0, 0.25 } } };
+    const uh = [2]f64{ 0.3, -0.2 };
+    const yh = [2]f64{ 0.6, 0.1 };
+    const period = 1e-6;
+    const u = 0.7;
+    const h = 1e-3;
+    for (1..5) |k| {
+        // One sample taken (`nk` = 1); `t` inside sample k's period.
+        const t = (@as(f64, @floatFromInt(k)) + 0.5) * period;
+        try zqstd.testing.expectEqual(@as(u32, @intCast(k)), zZiDue(t, 1.0, period));
+        const y = zZiEval(Dual, 2, 1, .{ .v = u, .d = 1.0 }, sec, 1e-9, 0.0, t, 1.0, period, &uh, &yh);
+        const yp = zZiEval(Dual, 2, 1, .{ .v = u + h, .d = 0.0 }, sec, 1e-9, 0.0, t, 1.0, period, &uh, &yh);
+        const ym = zZiEval(Dual, 2, 1, .{ .v = u - h, .d = 0.0 }, sec, 1e-9, 0.0, t, 1.0, period, &uh, &yh);
+        try zqstd.testing.expectApproxEqRel((yp.v - ym.v) / (2 * h), y.d, 1e-9);
+    }
+}
+
 // ---- device text ----
 
 /// The relative distance within which two roots are each other's conjugate
@@ -418,13 +461,37 @@ pub fn zZiEval(
     var yb: [NS * D]f64 = undefined;
     @memcpy(&ub, uh);
     @memcpy(&yb, yh);
-    while (k > 1) : (k -= 1) _ = zZiStep(NS, D, uin.val(), sec, &ub, &yb);
-    // The last sample is the one the solver differentiates through: each
-    // section is linear in its input with gain b[0]/a[0] and reads its own
-    // history un-pushed, exactly as `zZiStep` does.
+    // The replayed samples all read `uin`, so their outputs move with it:
+    // `du`/`dy` are the histories' derivatives along `uin` (the same
+    // recurrence at input 1; the accepted history's are 0).
+    var du: [NS * D]f64 = @splat(0.0);
+    var dy: [NS * D]f64 = @splat(0.0);
+    const replays = k - 1;
+    while (k > 1) : (k -= 1) {
+        _ = zZiStep(NS, D, uin.val(), sec, &ub, &yb);
+        _ = zZiStep(NS, D, 1.0, sec, &du, &dy);
+    }
+    zqstd.debug.assert(k == 1);
+    // The last sample: each section is linear in its input with gain
+    // b[0]/a[0] and reads its own history un-pushed, exactly as `zZiStep`
+    // does.
     var y = uin;
     for (0..NS) |i| y = zSec(S, D, y, sec[i][0], sec[i][1], ub[i * D ..][0..D], yb[i * D ..][0..D]);
-    return y;
+    if (replays == 0) return y;
+    // Its gain along `uin` through the replayed history too, `g`, over the
+    // b[0]/a[0] chain `y`'s lanes carry, `p`: the difference `c` joins the
+    // lanes as `uin`'s times c. `w`'s value is c·u − c·u = +0, and
+    // `y − (+0)` is `y`'s value bit for bit (-0 included).
+    var g: f64 = 1.0;
+    var p: f64 = 1.0;
+    const none: [D]f64 = @splat(0.0);
+    for (0..NS) |i| {
+        g = zSecR(D, g, sec[i][0], sec[i][1], du[i * D ..][0..D], dy[i * D ..][0..D]);
+        p = zSecR(D, p, sec[i][0], sec[i][1], &none, &none);
+    }
+    const c = g - p;
+    const w = uin.scale(-c).addC(c * uin.val());
+    return y.sub(w);
 }
 
 /// Returns a §4.5.12 Z-filter written with τ or t0: `zZiEval` on the grid

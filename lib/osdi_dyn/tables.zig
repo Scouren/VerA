@@ -11,14 +11,16 @@
 //! Contents:
 //! - `pub const HostField = struct`
 //! - `pub const host_fields: [6]HostField`
-//! - `pub const max_sim_paras: usize`
+//! - `pub const max_sim_paras: usize`, `stamp_chunk: usize`
 //! - `pub fn Tables(comptime D: type) type`
 //! - `pub const Tables(D).n, .np, .ni, .has_mf, .num_inst_params, .num_params, .nj, .n_resist, .n_react: comptime_int`
 //! - `pub const Tables(D).has_q, .collapses, .has_bp: bool`
 //! - `pub const Tables(D).State: type`, `.Val`, `.Dual: type`
-//! - `pub const Tables(D).Kind = enum`, `.Param = struct`, `.params: []const Param`
+//! - `pub const Tables(D).Kind = enum`, `.Param = struct`, `.params, .derived_params: []const Param`
 //! - `pub const Tables(D).all_idx: [np]u16`, `.inst_idx: []const u16`
-//! - `pub const Tables(D).Entry = struct`, `.entries: []const Entry`
+//! - `pub const Tables(D).Entry = struct`, `.entries, .derived_entries: []const Entry`
+//! - `pub const Tables(D).literal_error: ?[]const u8`
+//! - `pub const Tables(D).resist_idx, .react_idx: []const u32`, `.kcl_rows: [n]bool`
 //! - `pub const Tables(D).PairKind = enum`, `.Pair = struct`, `.pairs: []const Pair`
 //! - `pub const Tables(D).gens: []const contract.NoiseGen(D)`
 //! - `pub fn Tables(D).isFlow(comptime u: usize) bool`
@@ -30,6 +32,13 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const contract = @import("contract");
+
+/// The per-iterate stamps are unrolled per Jacobian entry, in functions of at
+/// most this many entries. Unrolled, each row of the right-hand side sums in a
+/// register and each entry's row and column are constants, which is 1.7x the
+/// speed of a loop over the table at 256 entries; bounded, no function grows
+/// with the device.
+pub const stamp_chunk: usize = 256;
 
 /// One `$simparam` a simulator passes (`SimParas.names`) and the `Model`
 /// field VerA's device reads it from.
@@ -88,21 +97,34 @@ pub fn Tables(comptime D: type) type {
         /// The §3.4 parameters: `Model` fields with no `__` (VerA's own
         /// fields all carry one, and a sanitized leaf never does) other than
         /// the setup cache (`su`, `su_ok`), of a real, integer or string type.
-        pub const params: []const Param = blk: {
+        /// A device that carries the list as data (`osdi_param_fields`,
+        /// `osdi_param_kinds`) is not reflected on.
+        pub const params: []const Param = if (@hasDecl(D, "osdi_param_fields")) blk: {
             @setEvalBranchQuota(quota);
-            var ps: []const Param = &.{};
+            var lit: [D.osdi_param_fields.len]Param = undefined;
+            for (&lit, D.osdi_param_fields, D.osdi_param_kinds) |*o, f, kd| o.* = .{ .field = f, .kind = @fromBackingInt(@intCast(kd)) };
+            const done_lit = lit;
+            break :blk &done_lit;
+        } else derived_params;
+        /// `params` as the wrapper derives it from `D.Model`, whatever the
+        /// device carries: `literal_error`'s oracle.
+        pub const derived_params: []const Param = blk: {
+            @setEvalBranchQuota(quota);
             const s = @typeInfo(D.Model).@"struct";
+            var buf: [s.field_names.len]Param = undefined;
+            var n_params: usize = 0;
             for (s.field_names, s.field_types) |f, T| {
-                if (std.mem.find(u8, f, "__") != null) continue;
-                if (std.mem.eql(u8, f, "su") or std.mem.eql(u8, f, "su_ok")) continue;
+                if (ownField(f)) continue;
                 const k: Kind = switch (@typeInfo(T)) {
                     .float => .real,
                     .int => .int,
                     else => if (T == []const u8) .str else continue, // else: every other field type is no parameter
                 };
-                ps = ps ++ [_]Param{.{ .field = f, .kind = k }};
+                buf[n_params] = .{ .field = f, .kind = k };
+                n_params += 1;
             }
-            break :blk ps;
+            const done = buf[0..n_params].*;
+            break :blk &done;
         };
         /// How many parameters: the model card's set.
         pub const np = params.len;
@@ -141,30 +163,115 @@ pub fn Tables(comptime D: type) type {
         /// The Jacobian entries, row-major: every (row, col) in
         /// `jac_pattern | q_pattern`, plus the `jac_const` and `ac_dyn_slots`
         /// entries, less a 0 V short's flow row and column (`shortFlow`).
-        pub const entries: []const Entry = blk: {
+        /// A device that carries the table as data (`osdi_entries`: row,
+        /// column, 1 resistive | 2 reactive) is not scanned.
+        pub const entries: []const Entry = if (@hasDecl(D, "osdi_entries")) blk: {
             @setEvalBranchQuota(quota);
-            var es: []const Entry = &.{};
-            for (0..n) |r| for (0..n) |c| {
+            var lit: [D.osdi_entries.len]Entry = undefined;
+            for (&lit, D.osdi_entries) |*o, e| {
+                assert(e[2] != 0 and e[2] <= 3);
+                o.* = .{ .r = e[0], .c = e[1], .resist = e[2] & 1 != 0, .react = e[2] & 2 != 0 };
+            }
+            const done_lit = lit;
+            break :blk &done_lit;
+        } else derived_entries;
+        /// `entries` as the wrapper derives it from the patterns, whatever the
+        /// device carries: `literal_error`'s oracle.
+        pub const derived_entries: []const Entry = blk: {
+            @setEvalBranchQuota(quota);
+            // One pass sizes the table and one fills it, so nothing grows by
+            // `++`; the row's patterns and its extra entries are read once per
+            // row, since this runs n*n times in the compile-time interpreter.
+            const consts = contract.jacConst(D);
+            const dyns = contract.acDynSlots(D);
+            var buf: [n * n]Entry = undefined;
+            var k: usize = 0;
+            for (0..n) |r| {
                 // A short's flow unknown always collapses into ground: its row
                 // and column reach no matrix slot.
-                if (shortFlow(r) or shortFlow(c)) continue;
+                if (shortFlow(r)) continue;
                 const jac_row = if (@hasDecl(D, "jac_pattern")) D.jac_pattern[r] else ~@as(u64, 0);
                 const q_row = if (@hasDecl(D, "q_pattern")) D.q_pattern[r] else ~@as(u64, 0);
-                var e: Entry = .{ .r = r, .c = c, .resist = bit(jac_row, c), .react = has_q and bit(q_row, c) };
-                for (contract.jacConst(D)) |j| if (@backingInt(j.row) == r and @backingInt(j.col) == c) {
-                    e.resist = e.resist or j.g != 0;
-                    e.react = e.react or j.c != 0;
-                };
-                for (contract.acDynSlots(D)) |s| if (s == r * n + c) {
-                    e.resist = true;
-                    e.react = true;
-                };
-                if (e.resist or e.react) es = es ++ [_]Entry{e};
-            };
-            break :blk es;
+                var extra = false;
+                for (consts) |j| extra = extra or @backingInt(j.row) == r;
+                for (dyns) |s| extra = extra or s / n == r;
+                // A row whose patterns are as wide as the device and that has no
+                // extra entry is read by its set bits alone.
+                const wide = @bitSizeOf(@TypeOf(jac_row)) >= n and (!has_q or @bitSizeOf(@TypeOf(q_row)) >= n);
+                if (wide and !extra) {
+                    const W = if (@bitSizeOf(@TypeOf(jac_row)) >= @bitSizeOf(@TypeOf(q_row))) @TypeOf(jac_row) else @TypeOf(q_row);
+                    var bits: W = @as(W, jac_row) | (if (has_q) @as(W, q_row) else 0);
+                    while (bits != 0) : (bits &= bits - 1) {
+                        const c = @ctz(bits);
+                        if (c >= n or shortFlow(c)) continue;
+                        buf[k] = .{ .r = r, .c = c, .resist = bit(jac_row, c), .react = has_q and bit(q_row, c) };
+                        k += 1;
+                    }
+                    continue;
+                }
+                for (0..n) |c| {
+                    var e: Entry = .{ .r = r, .c = c, .resist = bit(jac_row, c), .react = has_q and bit(q_row, c) };
+                    if (extra) {
+                        for (consts) |j| if (@backingInt(j.row) == r and @backingInt(j.col) == c) {
+                            e.resist = e.resist or j.g != 0;
+                            e.react = e.react or j.c != 0;
+                        };
+                        for (dyns) |s| if (s == r * n + c) {
+                            e.resist = true;
+                            e.react = true;
+                        };
+                    }
+                    if (!(e.resist or e.react)) continue;
+                    if (shortFlow(c)) continue;
+                    buf[k] = e;
+                    k += 1;
+                }
+            }
+            const done = buf[0..k].*;
+            break :blk &done;
         };
         /// How many entries.
         pub const nj = entries.len;
+
+        /// Null when the device carries neither table, or carries each as the
+        /// wrapper would derive it (`derived_params`, `derived_entries`),
+        /// element for element; else the first difference. Read only where a
+        /// build asks (`exportDescriptor` in Debug): deriving is what carrying
+        /// the tables saves.
+        pub const literal_error: ?[]const u8 = blk: {
+            @setEvalBranchQuota(quota);
+            if (@hasDecl(D, "osdi_param_fields")) {
+                if (params.len != derived_params.len) break :blk std.fmt.comptimePrint("osdi_param_fields: {d} parameters, the Model has {d}", .{ params.len, derived_params.len });
+                for (params, derived_params, 0..) |p, d, i| {
+                    if (!std.mem.eql(u8, p.field, d.field) or p.kind != d.kind)
+                        break :blk std.fmt.comptimePrint("osdi_param_fields[{d}]: {s} ({t}), the Model's is {s} ({t})", .{ i, p.field, p.kind, d.field, d.kind });
+                }
+            }
+            if (@hasDecl(D, "osdi_entries")) {
+                if (entries.len != derived_entries.len) break :blk std.fmt.comptimePrint("osdi_entries: {d} entries, the patterns give {d}", .{ entries.len, derived_entries.len });
+                for (entries, derived_entries, 0..) |e, d, k| {
+                    if (e.r != d.r or e.c != d.c or e.resist != d.resist or e.react != d.react)
+                        break :blk std.fmt.comptimePrint("osdi_entries[{d}]: ({d}, {d}, {d}), the patterns give ({d}, {d}, {d})", .{ k, e.r, e.c, flagsOf(e), d.r, d.c, flagsOf(d) });
+                }
+            }
+            break :blk null;
+        };
+        /// The entries with a resistive (reactive) half, by index.
+        pub const resist_idx: []const u32 = halfIdx(.resist);
+        pub const react_idx: []const u32 = halfIdx(.react);
+        fn halfIdx(comptime half: enum { resist, react }) []const u32 {
+            comptime {
+                @setEvalBranchQuota(quota);
+                var buf: [entries.len]u32 = undefined;
+                var m: usize = 0;
+                for (entries, 0..) |e, k| if (@field(e, @tagName(half))) {
+                    buf[m] = k;
+                    m += 1;
+                };
+                const done = buf[0..m].*;
+                return &done;
+            }
+        }
         /// How many entries have a resistive half.
         pub const n_resist = count(.resist);
         /// How many entries have a reactive half.
@@ -255,6 +362,14 @@ pub fn Tables(comptime D: type) type {
             return !@hasDecl(D, "u_kinds") or D.u_kinds[i] == .voltage;
         }
 
+        /// `kcl` of every row, as a table a run-time loop reads.
+        pub const kcl_rows: [n]bool = blk: {
+            @setEvalBranchQuota(quota);
+            var t: [n]bool = undefined;
+            for (0..n) |i| t[i] = kcl(i);
+            break :blk t;
+        };
+
         /// Whether `q` writes row `i`.
         pub fn reactRow(comptime i: usize) bool {
             comptime assert(i < n);
@@ -271,6 +386,19 @@ pub fn Tables(comptime D: type) type {
 
         // ---- private ----
 
+        /// Whether `f` is one of VerA's own `Model` fields: it holds `__`, or is the
+        /// setup cache. Plain loops, since this runs once per field at compile time
+        /// and `std.mem.find` there costs far more than the bytes it reads.
+        fn ownField(comptime f: []const u8) bool {
+            if (f.len == 2 and f[0] == 's' and f[1] == 'u') return true;
+            if (f.len == 5 and f[0] == 's' and f[1] == 'u' and f[2] == '_' and f[3] == 'o' and f[4] == 'k') return true;
+            var i: usize = 0;
+            while (i + 1 < f.len) : (i += 1) {
+                if (f[i] == '_' and f[i + 1] == '_') return true;
+            }
+            return false;
+        }
+
         /// Unknown `u` on lane `u`. A `u8` table holds 255 lanes, its maximum
         /// being `no_lane`; a larger device takes `u16`, whose maximum then is.
         const lanes = blk: {
@@ -284,6 +412,11 @@ pub fn Tables(comptime D: type) type {
         /// row's width is taken as set, as for an undeclared pattern.
         fn bit(row: anytype, c: usize) bool {
             return c >= @bitSizeOf(@TypeOf(row)) or (row >> @intCast(c)) & 1 != 0;
+        }
+
+        /// An entry's `osdi_entries` flags: 1 resistive, 2 reactive.
+        fn flagsOf(e: Entry) u16 {
+            return @as(u16, @intFromBool(e.resist)) | (@as(u16, @intFromBool(e.react)) << 1);
         }
 
         fn count(comptime half: enum { resist, react }) comptime_int {

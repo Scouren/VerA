@@ -102,6 +102,11 @@ pub fn Instance(comptime D: type) type {
         have_x: bool,
         /// The analysis of the last evaluation.
         sim: contract.SimState,
+        /// `D.noisePsd` at the last evaluated point, which `load_noise`
+        /// reads at every frequency (a PSD term does not depend on it);
+        /// valid while `psd_ok`, which `eval` and `setup_instance` clear.
+        psd: [T.gens.len]contract.PsdTerm,
+        psd_ok: bool,
         state: T.State,
         /// The transient's last two distinct times evaluated, which `dt` is
         /// taken between.

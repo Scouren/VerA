@@ -1,0 +1,8 @@
+# diff-sim's known differences (tests/differential/sim.zig): one fixture per
+# line, its path under tests/conformance/tests and why it does not agree yet:
+# a construct Sema's digital lowering (src/Sema/digital*) does not lower yet
+# (`lowering: ...`), a stage before it that refuses the fixture, or the first
+# transcript difference. A listed fixture that agrees fails the run until its
+# line goes.
+# A line's reason is the step's first difference, verbatim (one line, at most 300 bytes):
+# a listed fixture whose first difference moves fails the run (REASON), the line is updated.

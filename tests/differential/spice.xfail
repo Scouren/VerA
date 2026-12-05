@@ -1,0 +1,3 @@
+# diff-spice known differences: `<key> <reason>`, the key a path under tests/ or gen:<n>.
+# A line's reason is the step's first difference, verbatim (one line, at most 300 bytes):
+# a listed fixture whose first difference moves fails the run (REASON), the line is updated.

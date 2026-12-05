@@ -1,0 +1,17 @@
+// §3.2.2 an array past 2^16 elements (a buffer, `Air.arraySlots`) whose
+// elements carry V(p)'s derivative lane, filled in a `for` loop: its
+// `Instance` work field keeps each element's value and lane
+// (buffer_lanes_host.zig checks the row and its derivative).
+`include "disciplines.vams"
+module buffer_lanes(p);
+  inout p; electrical p;
+  real x[0:131071];
+  integer i;
+  analog begin
+    for (i = 0; i < 131072; i = i + 1) x[i] = i * V(p);
+    x[0] = -x[0];
+    // x[0] is -0 with lane -0: each sign survives the field (1/-0 < 0).
+    I(p) <+ x[131071] + x[1] + V(p) / 1024
+      + ((1.0 / x[0] < 0.0) ? 0.0 : 1.0) + ((1.0 / ddx(x[0], V(p)) < 0.0) ? 0.0 : 2.0);
+  end
+endmodule

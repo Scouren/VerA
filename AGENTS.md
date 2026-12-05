@@ -12,12 +12,16 @@ Load each with the Skill tool (other agents: read
 `~/.claude/skills/<name>/SKILL.md` and the companion files it names). Source:
 https://github.com/OmarSiwy/NixOSConfig/tree/main/skills
 
+The tables are the lead's. An implementer agent loads `zig` and the one
+domain skill its task names, nothing more (user, 2026-11-25;
+`research/reconcile.md` §4).
+
 | Skill | Use it for here |
 |---|---|
 | `data-oriented-design` | AST, `elab/` and `ir/` tables: the six questions, SoA, narrowest widths, handles |
 | `codebase-clean-code` | `Compilation.zig` as the spine, owners by directory, `module_specs` dependency direction (see Layout) |
 | `api-design` | Every `pub` function, `lib/contract.zig` (the device ABI), OSDI and VPI: usage code first, caller owns memory and flow |
-| `code-style` | File order, ≤500 code lines per file, `check_style.py` |
+| `code-style` | File order, `check_style.py`. No cap on file length: the skill's 500-line rule does not apply here (user) |
 | `simd-loops` | `lib/kernels`: the plain-loop forms, or `@Vector` with a scalar oracle |
 | `doc-comments` | Every `pub` item |
 | `ponytail` (ultra) | How little code; never what shape the data takes |
@@ -108,18 +112,21 @@ Binding on every change, in every project.
   `has_side_effects`. Keys hash contents, never absolute paths.
 - Cut the artifact graph where edits land: one object per generated unit,
   narrow imports for shared ones, kernels out of host graphs.
-- Zig edit loop: `zig build check --watch -fincremental`, one watch per
-  artifact across all worktrees; the result that counts comes from a plain
-  build. One global cache per toolchain store path; a worktree symlinks its
-  `.zig-cache` to the main checkout's.
+- Zig edit loop: `zig build check-<module> --watch -fincremental`, one watch
+  per module root being edited, across all worktrees; the result that
+  counts comes from a plain build. One global cache per toolchain store
+  path; a worktree symlinks its `.zig-cache` to the main checkout's.
 - Rust: flags live in `.cargo/config.toml`, never a one-off `RUSTFLAGS`;
   `check`, `build`, `test` and rust-analyzer agree on features, profile and
   target directory (rust-analyzer gets its own).
 - Nothing collects a cache. Keep a byte budget per cache and delete old
   entries only while no build runs (the `long-term-garbage-collection`
   skill); a warm cache is kept, never wiped by routine.
-- Gate on the exit code: `cmd | tail` swallows it, so use
-  `exit "${PIPESTATUS[0]}"`.
+- Gate on the command's own exit code: `cmd > log 2>&1; echo $?`, then read
+  the log. A pipe reports its last stage (`cmd | tail` is `tail`'s 0), and
+  `${PIPESTATUS[0]}` recovers it in bash only: zsh spells it
+  `${pipestatus[1]}` and leaves the bash name empty, so `exit
+  "${PIPESTATUS[0]}"` exits 0 there.
 
 ### Maintaining
 
@@ -158,7 +165,7 @@ Binding on every change, in every project.
   oracle's own accuracy (ngspice at `reltol=1e-3` is not a `1e-6` oracle).
 - Nondeterminism is fixed at its order, never in the test: two runs of the
   same command write the same bytes.
-- Gate on the exit code. `zig build test 2>&1 | tail` swallows it.
+- Gate on the exit code, as the method's Builds rule says: `zig build test 2>&1 | tail` swallows it.
 
 ## Maintaining
 
@@ -179,16 +186,80 @@ Binding on every change, in every project.
 ## Building
 
 - Run every `zig build` inside `nix develop -c …`. The shell gives each Zig store path its own global cache (`ZIG_GLOBAL_CACHE_DIR=~/.cache/zig-<store path>`). ESPice pins a different build of the same Zig version, so with a shared `~/.cache/zig` the two evict each other's build runner and every `zig build`, even `--help`, takes about 2 minutes. The first build in a fresh cache pays a one-time compile of about 70 s.
+- The dev shells' Zig is the parallel fork of the pinned snapshot (`flake.nix` `zig-parallel`, `zig version` prints `0.18.0-dev.349+parallel-sema`; same language and std, no source changes). The shell sets `ZIG_SEMA_THREADS=4`: analysis on 4 threads per compile, which halves an edit's `check` (8.9 s → 4.4 s, 32 cores, 2026-12-05) and never changes output bytes. Leave `ZIG_LLVM_PARTS` unset (1): with more parts an `-Ofast` build is not byte-identical run to run (the fork's known gap 3.1), and VerA's tests require identical bytes; parts gain only 13-15 % here anyway, because a generated device is mostly one function. Never pass the fork's flags (`--sema-threads`, `-fllvm-parts`) on a compile VerA spawns: consumers build devices with stock Zig, which rejects them. Measurements: `research/zig-fork.md`.
 - The steps are the tiers (`TESTING.md`): `check` (pre-commit: type-check and `zig fmt --check`), `test` (the merge gate's fast part), `suite -- <mode>` (the fixture runner: `ams`, `devices`, `ieee1364`, `vpi`, `golden`; no mode runs every fixture, timed), `test-spice`, `test-external` (in `nix develop .#external`), `conformance`, `fuzz`, `build-all`, and `test-<module>` for one module's tests.
-- Edit loop: keep `zig build check --watch -fincremental` running. `check` type-checks every root without emitting or running anything, so an edit is re-checked in under a second. `zig build test-<module> --watch -fincremental` also works, but each rerun costs the tests' run time.
+- Edit loop: keep `zig build check-<module> --watch -fincremental --cache-dir .zig-cache-watch` running for each module root you are editing (see "Building with many agents" for why the private cache dir and why not the full `check`). `check-<module>` type-checks only that root without emitting or running anything, so an edit is re-checked in under a second while holding one root's memory instead of every root's. `test-<module>` works the same way, but each rerun costs the tests' run time. The full `check` stays the pre-commit gate over every root.
 - After cloning, run `git submodule update --init tests/conformance`: every fixture lives in that submodule. `--recursive` adds the suite's external suites, which only `zig build conformance` runs.
 - `zig build -Dtarget=wasm32-wasi` builds `vera.wasm`. The front end and every `--emit-*` that only writes text run there; anything that spawns `zig` cannot. Size budgets are asserted with `<=` so they hold on 32-bit targets.
-- VerA does not depend on ESPice; ESPice depends on VerA. `zig build test-spice -Despice=PATH` runs the `.sp` decks on an espice it is handed (an ESPice release, a nix profile or a local build) and grades each against its oracle. That espice compiles the decks' devices with its own VerA, so the step checks compatibility with that release, not this tree; `.github/workflows/spice.yaml` imports a pinned ESPice release and runs it (disabled, by hand only, until ESPice publishes one). Without `-Despice` the step fails. No `zig build` fetches anything.
+- VerA does not depend on ESPice; ESPice depends on VerA. `zig build test-spice -Despice=PATH` runs the `.sp` decks on an espice it is handed (an ESPice release, a nix profile or a local build) and grades each against its oracle. That espice compiles the decks' devices with its own VerA, so the step checks compatibility with that release, not this tree; `.github/workflows/spice.yaml` imports a pinned ESPice release and runs it (disabled, by hand only, until ESPice publishes one). Without `-Despice` the step fails.
+- One dependency is fetched: Gompute (the device math), pinned in `build.zig.zon` by commit and content hash. A first `zig build` in a fresh clone fetches it once into the global cache; `nix build` gets it through `fetchFromGitHub` with the same pin and stays offline in the sandbox. Nothing else is fetched. Bump it by tag (`zig fetch --save git+https://github.com/OmarSiwy/Gompute?ref=vX.Y.Z`) together with `flake.nix`'s hash.
 
-## Worktrees
+## Building with many agents
 
-- Symlink a new worktree's `.zig-cache` to the main checkout's (`ln -s <main>/.zig-cache <worktree>/.zig-cache`) so they share build results.
-- Shared caches share incremental state: run one `--watch -fincremental` per artifact at a time across all worktrees.
+Several agents build at once, each in its own worktree. Three facts decide how:
+
+- **Debug is the fast mode.** On x86_64 Linux a Debug build uses Zig's
+  self-hosted backend and linker, about 5× faster than LLVM (0.15 release
+  notes). Never pass `-fllvm` or set `use_llvm = true` in Debug. LLVM and
+  ReleaseFast are only for steps that measure or probe optimized code
+  (`bench-*`, `codegen_probe`, the devices' `-Ofast`).
+- **Incremental state cannot be shared.** `-fincremental` keys its output
+  directory on the options and module paths, not on file contents (pinned
+  Zig `src/Compilation.zig:1348` `CacheMode.incremental`, `:2271`). Module
+  paths are relative to the build root, so two worktrees on one `.zig-cache`
+  get the same `o/<hash>` and overwrite each other's state. A plain build
+  (whole mode) hashes contents, so it is safe and useful to share.
+- **Memory, not CPU, is the limit.** One corpus step (`diff-*`, `rewrite`,
+  `test-comp`, `test-unit`, `bench-*`, `suite`) peaks near 7.5 GB. Seven at
+  once ran a 15 GB machine out of memory. `tools/build-slot.sh` sizes its
+  heavy slots from RAM: one per 8 GB above 6 GB, 2 to 6 (6 on the 62 GB
+  build machine, 2026-12-05; `VERA_HEAVY_SLOTS` overrides).
+
+So:
+
+1. **Set up a worktree:** `ln -s <main>/.zig-cache <worktree>/.zig-cache`.
+   Every plain build then shares the main checkout's results.
+2. **Edit loop, one per agent, in its own worktree:**
+   `nix develop -c zig build check-<module> --watch -fincremental --cache-dir .zig-cache-watch`
+   for each module root you are editing, never the full `check`: that watch
+   alone holds all 38 roots' compiler processes resident (6.4-6.5 GB), and
+   six agents on it would need about 39 GB, which competes with the heavy
+   slots' memory even on the 62 GB machine. The private
+   `--cache-dir` keeps your incremental state from colliding with other
+   worktrees. A re-check takes under a second; a cold `check-<module>` holds
+   only that root's memory (0.14-0.56 GB). Use `test-<module>` the same way
+   to run one module's tests. An agent without a terminal drives it from a
+   log: `zig build check-<module> test-<module> --watch -fincremental
+   --cache-dir .zig-cache-watch --summary all > w.log 2>&1` in the
+   background, then after each edit wait for a new "Build Summary" line in
+   `w.log` and read the lines above it.
+3. **Everything that counts is a plain build through the slots:**
+   `tools/build-slot.sh <worktree> <step> [args]`. This covers gates, list
+   rebaselines and anything you report. Never run `-fincremental` here: it
+   has known miscompilations. The script sorts a call into three classes:
+   `check` and `test-<module>` run at once; a call with `-D<x>-filter=`
+   (peak 0.55 GB) takes one of two small locks and never waits for a corpus
+   step; a whole corpus step takes one of the heavy slots (2 to 6, from RAM) at `-j2`, and its
+   waiters queue, so the first to wait is the first to run.
+   Never start a corpus step with a bare `zig build`.
+   Pass one corpus step per call: the slot is one process, and six corpus
+   steps in one `zig build` run side by side and ran the machine out of
+   memory.
+4. **Narrow before you widen:** first the quick build,
+   `tools/quick.sh <worktree> <base>` (under 60 s: `check` plus the
+   `test-<module>` of every module that reaches a changed file, and, when
+   only fixtures changed, the `diff-*` steps filtered to them; `quick.sh
+   plan` prints the build without running it). Pass `<base>`, the commit
+   your branch left from: the default, the merge base with `main`, maps
+   almost every module on a long-lived branch. It does not run the tests
+   of modules that import the one you touched; `test` does. Then
+   `diff-comp -Dcomp-filter='a|b'` on the fixtures you touched, then the
+   full gate once, at the end: `tools/gate.sh <worktree>` (`test`, then
+   every `diff-*` as its own slot call, two at a time; it names each
+   failing step and leaves its log under `zig-out/gate/`). A `diff-*` step
+   that does not spawn `zig` is a cache keyed on its harness, fixtures and
+   lists, so a gate after a narrow edit reruns only the steps it reaches.
+5. **Gate on the exit code** (the Builds rule): `tools/build-slot.sh … > log 2>&1; echo $?`.
 
 ## Layout
 
@@ -216,7 +287,9 @@ ships, `tests/` the tests, `tools/` the scripts.
   device), `canary/` (the wrong-on-purpose fixtures), `rtlil/`,
   `beh_verilog/` and `osdi/` (the `--emit-rtlil`, `--emit-verilog` and
   `--emit-osdi` inputs), `vpi_negative/`, `vpi_escaped/` and `vpi_mem/`
-  (VerA's own VPI applications and designs), `suite.xfail` (the fixture runner's known
+  (VerA's own VPI applications and designs), `refused/` (the inputs each
+  `--emit-*`/`--run` mode must refuse, by code; the directory name is the
+  flag), `suite.xfail` (the fixture runner's known
   failures) and the `conformance/` submodule. The roots: `unit.zig` (every module's public-API tests,
   one namespace per module, each in `unit/<namespace>.zig`), `suite.zig`
   (the fixture runner, one namespace per mode over the shared harness, each
@@ -240,7 +313,8 @@ ships, `tests/` the tests, `tools/` the scripts.
 - `tools/`: one file per script (`conformance.py`: the release measures and
   fixture-maintenance signals, `report.py`, `doctest.py`, `external_analog.py`
   (the OSDI decks in ngspice), `update-sources.py`, `asm_probe.py` (the
-  `codegen_probe.zig` assembly against its `expect:` lines)), `vera.xfail` and
+  `codegen_probe.zig` assembly against its `expect:` lines), `refused.py`
+  (the `tests/refused/` runner)), `vera.xfail` and
   `zrunner.zig`.
 - `build.zig` and `build/`: the build's spine (the options, the modules,
   `vera`) and its phases, one file each (`unit.zig`, `runs.zig`, `vpi.zig`,

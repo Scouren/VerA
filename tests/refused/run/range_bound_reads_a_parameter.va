@@ -1,0 +1,16 @@
+// --run: VAMS-2023 §3.4.2 a range bound may read another parameter, and
+// "it shall be an error only if the value of the parameter is out of range
+// during simulation": with `a` = 1 the card's b = 0.5 is outside (a:inf).
+// The old device leaves such a bound unchecked (KNOWN_OLD in
+// tools/refused.py).
+//! lrm 3.4.2
+//! psweep b = 0.5
+//! bias V(p) = 1
+//! reject E0377
+module range_bound_reads_a_parameter(p);
+  inout p;
+  electrical p;
+  parameter real a = 1;
+  parameter real b = 2 from (a:inf);
+  analog I(p) <+ V(p) / b;
+endmodule

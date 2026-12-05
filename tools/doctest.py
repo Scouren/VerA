@@ -4,6 +4,7 @@
     tools/doctest.py                 # check every docs/**/*.out
     tools/doctest.py --update        # rewrite them from what the commands print
     tools/doctest.py FILE.out ...    # only these
+    tools/doctest.py --vera PATH     # run `vera` as PATH (`zig build doctest-next`)
 
 A transcript is a `.out` file beside the example it runs, included into a page
 with `{{#include NAME.out}}`. Each line starting with `$ ` is a command, run
@@ -18,6 +19,7 @@ import difflib
 import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -31,9 +33,9 @@ def commands(text):
     return [line[2:] for line in text.splitlines() if line.startswith("$ ")]
 
 
-def render(path):
+def render(path, bin_dir):
     """The transcript `path`'s commands print now, in its own format."""
-    env = dict(os.environ, PATH=f"{ROOT / 'zig-out' / 'bin'}{os.pathsep}{os.environ['PATH']}")
+    env = dict(os.environ, PATH=f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
     out = []
     for cmd in commands(path.read_text()):
         p = subprocess.run(["bash", "-c", cmd], cwd=path.parent, env=env, stdout=subprocess.PIPE,
@@ -50,8 +52,21 @@ def render(path):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--update", action="store_true", help="rewrite each transcript from its commands")
+    ap.add_argument("--vera", type=Path, help="run this executable as `vera` instead of zig-out/bin's")
     ap.add_argument("files", nargs="*", type=Path)
     args = ap.parse_args()
+    if args.vera and args.update:
+        print("doctest.py: --update records zig-out/bin's vera only", file=sys.stderr)
+        return 2
+    with tempfile.TemporaryDirectory() as tmp:
+        bin_dir = ROOT / "zig-out" / "bin"
+        if args.vera:
+            bin_dir = Path(tmp)
+            (bin_dir / "vera").symlink_to(args.vera.resolve())
+        return check(args, bin_dir)
+
+
+def check(args, bin_dir):
     files = [f.resolve() for f in args.files] or sorted(DOCS.rglob("*.out"))
     if not files:
         print("doctest.py: no transcripts found", file=sys.stderr)
@@ -59,7 +74,7 @@ def main():
     drifted = 0
     for f in files:
         want = f.read_text()
-        got = render(f)
+        got = render(f, bin_dir)
         if got == want:
             print(f"ok    {f.relative_to(ROOT)}")
             continue

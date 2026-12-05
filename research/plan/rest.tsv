@@ -1,0 +1,445 @@
+list	path	card	class
+codegen	verilog-a/ch04_expressions/function_string_output_starts_empty.va	CG2	display site of a %s string variable
+comp	spice/cccs_inside_a_spice_subcircuit.va	CG1	run output: node name
+comp	spice/mfactor_on_a_netlist_subckt.va	CG1	run exit 0 -> 1
+comp	spice/primitive_iexp.va	ZL	W0650 label
+comp	spice/primitive_ipulse.va	ZL	W0650 label
+comp	spice/primitive_ipwl.va	ZL	W0650 label
+comp	spice/primitive_isine.va	ZL	W0650 label
+comp	spice/primitive_source_scale_factor.va	ZL	W0650 label
+comp	spice/primitive_vexp.va	ZL	W0650 label
+comp	spice/primitive_vpulse.va	ZL	W0650 label
+comp	spice/primitive_vpwl.va	ZL	W0650 label
+comp	spice/primitive_vsine.va	ZL	W0650 label
+comp	spice/spice_source_primitives.va	ZL	W0650 label
+comp	spice/subckt_source_card_drives_the_node.va	ZL	W0650 label (run only)
+comp	spice/vsine_dc_is_the_operating_point_value.va	ZL	W0650 label
+comp	verilog-a/annex_a_syntax/escaped_system_identifier_rejected.va	TX1	message
+comp	verilog-a/annex_a_syntax/expression_primaries.va	L1	W0650 old-only
+comp	verilog-a/annex_a_syntax/expressions.va	ZL	W0650 label
+comp	verilog-a/annex_c_analog_subset/analog_only_device.va	L1	W0650 new-only
+comp	verilog-a/annex_c_analog_subset/parameter_range.va	L1	W0650 new-only
+comp	verilog-a/annex_d_standard_definitions/signal_flow_flow_access_rejected.va	TX2	location
+comp	verilog-a/annex_d_standard_definitions/signal_flow_potential_access_rejected.va	TX2	location
+comp	verilog-a/annex_h_glossary/behavioral_model.va	L1	W0650 new-only
+comp	verilog-a/ch01_intro/conservative_resistor.va	L1	W0650 new-only
+comp	verilog-a/ch01_intro/mixed_conservative_signal_flow.va	L1	W0650 new-only
+comp	verilog-a/ch01_intro/sf_flow_on_inout.va	TX2	location
+comp	verilog-a/ch01_intro/sf_potential_on_inout.va	TX2	location
+comp	verilog-a/ch02_lexical/escaped_system_identifier_rejected.va	TX1	message
+comp	verilog-a/ch02_lexical/system_identifiers.va	L1+FC1	W0650 new-only; host callee: $vt
+comp	verilog-a/ch03_data_types/aliasparam_hierarchical_read_rejected.va	TX1	message
+comp	verilog-a/ch03_data_types/aliasparam_hierarchical_system_rejected.va	TX1	message
+comp	verilog-a/ch03_data_types/array_bound_not_constant_rejected.va	C18	lower-codes live card
+comp	verilog-a/ch03_data_types/array_extra_subscript_rejected.va	C18	lower-codes live card
+comp	verilog-a/ch03_data_types/array_past_2_20_elements.va	C18	lower-codes live card
+comp	verilog-a/ch03_data_types/base_nature_missing_access.va	TX1	message
+comp	verilog-a/ch03_data_types/base_nature_missing_units.va	TX1	message
+comp	verilog-a/ch03_data_types/base_nature_required_attributes.va	TX1	message
+comp	verilog-a/ch03_data_types/dynamic_multidim_parameter_index.va	C18	lower-codes live card
+comp	verilog-a/ch03_data_types/flow_on_potential_only_net.va	TX1	notes
+comp	verilog-a/ch03_data_types/genvar_assigned_outside_loop.va	TX2	location
+comp	verilog-a/ch03_data_types/genvar_nonstatic_loop_control.va	TX2	location
+comp	verilog-a/ch03_data_types/nonconstant_array_dimension.va	C18	lower-codes live card
+comp	verilog-a/ch03_data_types/nonconstant_replication_to_integral.va	TX1	message
+comp	verilog-a/ch03_data_types/parameter_range_legal_endpoints.va	L1	W0650 new-only
+comp	verilog-a/ch03_data_types/range_card_value_below_from_rejected.va	L1	W0650 new-only
+comp	verilog-a/ch03_data_types/range_card_value_excluded_rejected.va	L1	W0650 new-only
+comp	verilog-a/ch03_data_types/range_card_value_inside.va	L1	W0650 new-only
+comp	verilog-a/ch03_data_types/real_scalar_is_not_indexable_rejected.va	C18	lower-codes live card
+comp	verilog-a/ch03_data_types/replication_nonconstant_real_multiplier_rejected.va	TX2	location
+comp	verilog-a/ch03_data_types/string_arithmetic_rejected.va	TX1	message
+comp	verilog-a/ch03_data_types/string_comparisons.va	L1	W0650 new-only
+comp	verilog-a/ch03_data_types/string_to_integral_rejected.va	TX1	message
+comp	verilog-a/ch03_data_types/string_variable_arithmetic_rejected.va	TX1	message
+comp	verilog-a/ch03_data_types/string_variable_compared_with_number_rejected.va	TX1	message
+comp	verilog-a/ch03_data_types/vera_scratch_starts_each_evaluation.va	L1+FC1	W0650 old-only; host callee: ddx
+comp	verilog-a/ch03_data_types/wrong_access_function.va	TX2	location
+comp	verilog-a/ch04_expressions/ac_stim_dynamic_magnitude.va	CG1	run output shape + new-only W0650
+comp	verilog-a/ch04_expressions/ac_stim_quadrature.va	L4	ruling: last digit of cos(pi/2)
+comp	verilog-a/ch04_expressions/access_three_nets_rejected.va	TX2	location
+comp	verilog-a/ch04_expressions/concatenation_unsized_rejected.va	CX1	sized concatenation (C16 residue)
+comp	verilog-a/ch04_expressions/constant_expression_reads_a_probe_rejected.va	CX1	second code E0337 missing (C7 residue)
+comp	verilog-a/ch04_expressions/ddt_of_a_ramp_held_in_a_variable.va	L1+FC2	W0650 new-only; no witness on 2026-12-03
+comp	verilog-a/ch04_expressions/ddx_runtime_indexed_array_element.va	L1+FC1	W0650 old-only; host callee: ddx
+comp	verilog-a/ch04_expressions/integer_concatenation_wider_than_32_bits_rejected.va	TX2	location
+comp	verilog-a/ch04_expressions/modulo_integer_dynamic.va	ZL	W0650 label
+comp	verilog-a/ch04_expressions/modulo_integer_dynamic_nonzero.va	ZL	W0650 label
+comp	verilog-a/ch04_expressions/modulo_integer_dynamic_zero.va	ZL	W0650 label
+comp	verilog-a/ch04_expressions/noise_coefficient_through_a_conditional.va	ZL	W0650 label
+comp	verilog-a/ch04_expressions/noise_generator_without_branch_rejected.va	CG1	codegen refusal missing
+comp	verilog-a/ch04_expressions/noise_table_part_select_out_of_range_rejected.va	TX2	location
+comp	verilog-a/ch04_expressions/noise_table_resistor_device.va	L1+FC1+FC2	W0650 new-only; host callee: ddx; no witness on 2026-12-03
+comp	verilog-a/ch04_expressions/nonfinite_array_subscript_rejected.va	C18	lower-codes live card
+comp	verilog-a/ch04_expressions/reject_4_5_11_1_laplace_zp_parameter_roots.va	ZL	W0650 label
+comp	verilog-a/ch04_expressions/reject_absdelay_vera_interp_parameter.va	TX2	location
+comp	verilog-a/ch04_expressions/reject_absdelay_vera_interp_value.va	TX2	location
+comp	verilog-a/ch04_expressions/replication_negative_count_rejected.va	TX2	location
+comp	verilog-a/ch04_expressions/replication_real_count_negative_rejected.va	TX2	location
+comp	verilog-a/ch04_expressions/replication_zero_effect.va	CX1	sized concatenation (C16 residue)
+comp	verilog-a/ch04_expressions/tan.va	ZL	W0650 label
+comp	verilog-a/ch04_expressions/transition_negative_time_rejected.va	TX1	message
+comp	verilog-a/ch04_expressions/z_filter_period_rejected.va	CG1	codegen refusal missing (E0540)
+comp	verilog-a/ch05_analog_behavior/analysis_or_constant_primaries.va	C19	lower-codes live card
+comp	verilog-a/ch05_analog_behavior/batch_per_instance_state.va	ZL	W0650 label
+comp	verilog-a/ch05_analog_behavior/branch_flow_probe_includes_the_reactive_part.va	C19	lower-codes live card
+comp	verilog-a/ch05_analog_behavior/case_duplicate_default_invalid.va	TX2	location
+comp	verilog-a/ch05_analog_behavior/charge_sites_lte_attribute.va	ZL	W0650 label
+comp	verilog-a/ch05_analog_behavior/charge_sites_two_on_one_pin.va	ZL	W0650 label
+comp	verilog-a/ch05_analog_behavior/conditional_ddt_contribution_static.va	C19	lower-codes live card
+comp	verilog-a/ch05_analog_behavior/conditional_ddt_parameter_variable.va	ZL	W0650 label
+comp	verilog-a/ch05_analog_behavior/cross_tolerance_negative_invalid.va	TX1	message
+comp	verilog-a/ch05_analog_behavior/event_cross_fires_on_a_time_grid.va	ZL	W0650 label
+comp	verilog-a/ch05_analog_behavior/event_list_comma_equals_or.va	L1+FC1	W0650 old-only; host callee: timer
+comp	verilog-a/ch05_analog_behavior/event_on_a_system_function_rejected.va	TX2	location
+comp	verilog-a/ch05_analog_behavior/event_or.va	L1+FC1	W0650 old-only; host callee: timer
+comp	verilog-a/ch05_analog_behavior/hierarchical_contribution_closes_a_source_triangle_rejected.va	C14	lower-codes live card
+comp	verilog-a/ch05_analog_behavior/hierarchical_contribution_voltage_loop_rejected.va	C14	lower-codes live card
+comp	verilog-a/ch05_analog_behavior/hierarchical_reference_to_a_variable_rejected.va	C14	lower-codes live card
+comp	verilog-a/ch05_analog_behavior/hierarchical_switch_branch_rejected.va	C14	lower-codes live card
+comp	verilog-a/ch05_analog_behavior/jump_continue.va	ZL	W0650 label
+comp	verilog-a/ch05_analog_behavior/jump_in_function_binds_function_loop.va	ZL	W0650 label
+comp	verilog-a/ch05_analog_behavior/reactive_sum_under_a_factor.va	C19	lower-codes live card
+comp	verilog-a/ch05_analog_behavior/reject_5_10_3_2_above_negative_time_tol.va	TX1	message
+comp	verilog-a/ch05_analog_behavior/reject_5_5_5_hierarchical_access_to_missing_branch.va	TX1	message
+comp	verilog-a/ch05_analog_behavior/reject_vera_timepoint_reads_iterate.va	CG1	codegen refusal location
+comp	verilog-a/ch05_analog_behavior/return_string_from_integer_function_rejected.va	TX1	message
+comp	verilog-a/ch05_analog_behavior/rlc.va	L1+FC1+FC2	W0650 new-only; host callee: idt; no witness on 2026-12-03
+comp	verilog-a/ch05_analog_behavior/static_switch_elision.va	L1+FC2	W0650 new-only; no witness on 2026-12-03
+comp	verilog-a/ch05_analog_behavior/static_switch_port_probe.va	L1+FC2	W0650 new-only; no witness on 2026-12-03
+comp	verilog-a/ch05_analog_behavior/vector_access.va	ZL	W0650 label
+comp	verilog-a/ch05_analog_behavior/vera_timepoint_cache.va	L1+FC1	W0650 old-only; host callee: timer
+comp	verilog-a/ch05_analog_behavior/vera_timepoint_held_history.va	ZL	W0650 label
+comp	verilog-a/ch06_hierarchy/defparam_rhs_not_constant_rejected.va	TX2	location
+comp	verilog-a/ch06_hierarchy/defparam_upward_value_cycle_rejected.va	TX1	message
+comp	verilog-a/ch06_hierarchy/disable_in_a_child_instance.va	L1	W0650 old-only
+comp	verilog-a/ch06_hierarchy/elaboration_order_defparam_before_generate.va	L1	W0650 old-only
+comp	verilog-a/ch06_hierarchy/external_genblk_reference_unsupported.va	C14	lower-codes live card
+comp	verilog-a/ch06_hierarchy/generate_block_unselected_in_a_parent_module_rejected.va	TX1	message
+comp	verilog-a/ch06_hierarchy/if_generate_values_drive_paramset_selection.va	ZL	W0650 label
+comp	verilog-a/ch06_hierarchy/mfactor_conditional_only.va	L1	W0650 new-only
+comp	verilog-a/ch06_hierarchy/mfactor_double_scaling_rejected.va	TX1	message
+comp	verilog-a/ch06_hierarchy/mfactor_multiplies_a_flow_contribution.va	L1	W0650 new-only
+comp	verilog-a/ch06_hierarchy/oomr_function_unsupported.va	C14	lower-codes live card
+comp	verilog-a/ch06_hierarchy/oomr_in_parameter_declaration_rejected.va	C14	lower-codes live card
+comp	verilog-a/ch06_hierarchy/oomr_variable_read_rejected.va	TX2	location
+comp	verilog-a/ch06_hierarchy/param_given.va	ZL	W0650 label
+comp	verilog-a/ch06_hierarchy/param_given_absent.va	ZL	W0650 label
+comp	verilog-a/ch06_hierarchy/parameter_default.va	L1	W0650 new-only
+comp	verilog-a/ch06_hierarchy/parameter_in_ternary_else_arm.va	ZL	W0650 label
+comp	verilog-a/ch06_hierarchy/parameter_port_list.va	ZL	W0650 label
+comp	verilog-a/ch06_hierarchy/paramset_assigns_in_module_range.va	L1	W0650 new-only
+comp	verilog-a/ch06_hierarchy/paramset_selected_after_generate.va	ZL	W0650 label
+comp	verilog-a/ch06_hierarchy/paramset_selected_by_generate_localparam.va	ZL	W0650 label
+comp	verilog-a/ch06_hierarchy/paramset_selection_by_paramset_ranges.va	L1	W0650 new-only
+comp	verilog-a/ch06_hierarchy/port_part_select_out_of_range_rejected.va	TX1	message
+comp	verilog-a/ch06_hierarchy/root_path_names_no_top_level_instance_rejected.va	TX1	message
+comp	verilog-a/ch06_hierarchy/uncoerced_implicit_net_hierarchical_reference_rejected.va	TX1	message
+comp	verilog-a/ch06_hierarchy/unnamed_generate_instance_reference_rejected.va	C14	lower-codes live card
+comp	verilog-a/ch06_hierarchy/untyped_child_port_behavioral_use_rejected.va	TX1	message
+comp	verilog-a/ch06_hierarchy/variable_name_stops_at_a_module_boundary_rejected.va	TX1	notes
+comp	verilog-a/ch08_scheduling/above_initial_event.va	L1	W0650 old-only
+comp	verilog-a/ch08_scheduling/analog_event.va	L1	W0650 old-only
+comp	verilog-a/ch08_scheduling/cross_wakeup.va	L1	W0650 old-only
+comp	verilog-a/ch08_scheduling/event_state.va	L1+FC1	W0650 old-only; host callee: timer
+comp	verilog-a/ch08_scheduling/explicit_guard.va	L1	W0650 old-only
+comp	verilog-a/ch09_system_tasks/acos.va	L1	W0650 old-only
+comp	verilog-a/ch09_system_tasks/acosh.va	L1	W0650 old-only
+comp	verilog-a/ch09_system_tasks/append_writes_at_end_of_file.va	L1+FC1	W0650 new-only; host callee: $fopen $fscanf $fseek
+comp	verilog-a/ch09_system_tasks/arandom.va	L1+FC1	W0650 old-only; host callee: $arandom
+comp	verilog-a/ch09_system_tasks/arandom_negative_seed.va	L1+FC1	W0650 old-only; host callee: $arandom
+comp	verilog-a/ch09_system_tasks/arandom_no_seed.va	L1+FC1	W0650 old-only; host callee: $arandom
+comp	verilog-a/ch09_system_tasks/arandom_parameter_seed.va	L1+FC1	W0650 old-only; host callee: $arandom
+comp	verilog-a/ch09_system_tasks/asin.va	L1	W0650 old-only
+comp	verilog-a/ch09_system_tasks/asinh.va	L1	W0650 old-only
+comp	verilog-a/ch09_system_tasks/atan.va	L1	W0650 old-only
+comp	verilog-a/ch09_system_tasks/atan2.va	L1	W0650 old-only
+comp	verilog-a/ch09_system_tasks/atanh.va	L1	W0650 old-only
+comp	verilog-a/ch09_system_tasks/binding_detection.va	ZL	W0650 label
+comp	verilog-a/ch09_system_tasks/bound_step.va	L1	W0650 new-only
+comp	verilog-a/ch09_system_tasks/ceil.va	L1	W0650 old-only
+comp	verilog-a/ch09_system_tasks/clog2_nested_contexts.va	WN1	wrong number: $clog2 argument width
+comp	verilog-a/ch09_system_tasks/cos.va	L1	W0650 old-only
+comp	verilog-a/ch09_system_tasks/cosh.va	L1	W0650 old-only
+comp	verilog-a/ch09_system_tasks/display_library_binding.va	L1+FC1	W0650 new-only; host callee: $sscanf
+comp	verilog-a/ch09_system_tasks/dist_chi_square.va	L1+FC1	W0650 old-only; host callee: $dist_chi_square
+comp	verilog-a/ch09_system_tasks/dist_erlang.va	L1+FC1	W0650 old-only; host callee: $dist_erlang
+comp	verilog-a/ch09_system_tasks/dist_exponential.va	L1+FC1	W0650 old-only; host callee: $dist_exponential
+comp	verilog-a/ch09_system_tasks/dist_poisson.va	L1+FC1	W0650 old-only; host callee: $dist_poisson
+comp	verilog-a/ch09_system_tasks/dist_t.va	L1+FC1	W0650 old-only; host callee: $dist_t
+comp	verilog-a/ch09_system_tasks/dist_uniform.va	L1+FC1	W0650 old-only; host callee: $dist_uniform
+comp	verilog-a/ch09_system_tasks/distribution.va	L1+FC1	W0650 old-only; host callee: $arandom $dist_normal $rdist_ $rdist_uniform
+comp	verilog-a/ch09_system_tasks/exp.va	L1	W0650 old-only
+comp	verilog-a/ch09_system_tasks/expm1.va	L1	W0650 old-only
+comp	verilog-a/ch09_system_tasks/file_read_scan.va	L1+FC1	W0650 new-only; host callee: $fgets $fopen $fscanf $sscanf
+comp	verilog-a/ch09_system_tasks/floor.va	L1	W0650 old-only
+comp	verilog-a/ch09_system_tasks/fscanf.va	L1+FC1	W0650 new-only; host callee: $fopen $fscanf
+comp	verilog-a/ch09_system_tasks/fscanf_directive_spans_lines.va	L1+FC1	W0650 new-only; host callee: $fopen $fscanf $ftell
+comp	verilog-a/ch09_system_tasks/fscanf_successive_scans_on_one_line.va	L1+FC1	W0650 new-only; host callee: $feof $fopen $fscanf $ftell
+comp	verilog-a/ch09_system_tasks/hypot.va	L1	W0650 old-only
+comp	verilog-a/ch09_system_tasks/limit_with_derivative.va	ZL	W0650 old-only + label
+comp	verilog-a/ch09_system_tasks/ln.va	L1	W0650 old-only
+comp	verilog-a/ch09_system_tasks/log10.va	L1	W0650 old-only
+comp	verilog-a/ch09_system_tasks/math_binary.va	L1	W0650 old-only
+comp	verilog-a/ch09_system_tasks/math_unary.va	L1+FC1	W0650 old-only; host callee: $clog2
+comp	verilog-a/ch09_system_tasks/node_alias_outside_initial_rejected.va	C8	lower-codes live card
+comp	verilog-a/ch09_system_tasks/numeric_string_real_rejected.va	TX2	location
+comp	verilog-a/ch09_system_tasks/param_given.va	ZL	W0650 label
+comp	verilog-a/ch09_system_tasks/plusargs.va	L1+FC1	W0650 new-only; host callee: $test$plusargs $value$plusargs
+comp	verilog-a/ch09_system_tasks/pow.va	L1	W0650 old-only
+comp	verilog-a/ch09_system_tasks/random.va	L1+FC1	W0650 old-only; host callee: $random
+comp	verilog-a/ch09_system_tasks/random_no_seed.va	L1+FC1	W0650 old-only; host callee: $random
+comp	verilog-a/ch09_system_tasks/rdist_domain_rejected.va	TX1	message
+comp	verilog-a/ch09_system_tasks/rng_count_range_rejected.va	TX1	message
+comp	verilog-a/ch09_system_tasks/rng_fractional_count_rejected.va	TX1	message
+comp	verilog-a/ch09_system_tasks/rng_paramset_fractional_rejected.va	TX1	message
+comp	verilog-a/ch09_system_tasks/sformat_runtime_width_past_its_row_rejected.va	L1	W0650 new-only
+comp	verilog-a/ch09_system_tasks/simparam_str_analysis_name_host_table.va	ZL	W0650 label
+comp	verilog-a/ch09_system_tasks/simparam_str_cwd_host_table.va	L1+FC1	W0650 new-only; host callee: $simparam$str ddx
+comp	verilog-a/ch09_system_tasks/simparam_timescale.va	L1+FC1	W0650 old-only; host callee: $simparam
+comp	verilog-a/ch09_system_tasks/simprobe_name_from_string_variable.va	C20	E0817 vs E0823
+comp	verilog-a/ch09_system_tasks/simprobe_runtime_name_resolves.va	C20	lower-codes live card
+comp	verilog-a/ch09_system_tasks/sin.va	L1	W0650 old-only
+comp	verilog-a/ch09_system_tasks/sinh.va	L1	W0650 old-only
+comp	verilog-a/ch09_system_tasks/spice_op_cubic_conductance.va	L1+FC1	W0650 new-only; host callee: ddx
+comp	verilog-a/ch09_system_tasks/sqrt.va	L1	W0650 old-only
+comp	verilog-a/ch09_system_tasks/sscanf.va	L1+FC1	W0650 new-only; host callee: $sscanf
+comp	verilog-a/ch09_system_tasks/sscanf_from_real_rejected.va	TX2	location
+comp	verilog-a/ch09_system_tasks/sscanf_invalid_conversion_runtime_choice.va	L1+FC1	W0650 new-only; host callee: $sscanf
+comp	verilog-a/ch09_system_tasks/sscanf_uppercase_conversion_rejected.va	TX1	message
+comp	verilog-a/ch09_system_tasks/strobe_flow_read_inside_array_pattern_argument.va	C9b	tables/run: branch flow node
+comp	verilog-a/ch09_system_tasks/table_snapshot_collapse.va	ZL	W0650 new-only + label
+comp	verilog-a/ch09_system_tasks/tanh.va	L1	W0650 old-only
+comp	verilog-a/ch09_system_tasks/temperature_vt.va	L1+FC1	W0650 new-only; host callee: $vt
+comp	verilog-a/ch09_system_tasks/top_port_connected_controls_ddt.va	ZL	W0650 label
+comp	verilog-a/ch09_system_tasks/value_plusargs.va	L1+FC1	W0650 new-only; host callee: $value$plusargs
+comp	verilog-a/ch10_directives/nested_macro_argument.va	L1	W0650 old-only
+comp	verilog-a/combined/analysis_modes_and_severity.va	L1+FC1	W0650 new-only; host callee: analysis
+comp	verilog-a/combined/controlled_source_named_branches.va	L1	W0650 new-only
+comp	verilog-a/combined/electrothermal_dual_discipline.va	L1	W0650 new-only
+comp	verilog-a/combined/function_branch_system_math.va	L1	W0650 old-only
+comp	verilog-a/combined/macro_alias_parameter_ranges.va	L1	W0650 new-only
+comp	verilog-a/combined/macro_function_math.va	L1	W0650 old-only
+comp	verilog-a/combined/nested_preprocessor_model.va	L1	W0650 old-only
+comp	verilog-a/combined/noise_and_analysis.va	ZL	W0650 label
+comp	verilog-a/combined/noise_temperature_analysis.va	ZL	W0650 label
+comp	verilog-a/combined/optional_port_environment.va	ZL	W0650 label
+comp	verilog-a/combined/optional_port_hierarchy.va	ZL	W0650 label
+comp	verilog-a/combined/parameter_binding_environment.va	ZL	W0650 label
+comp	verilog-a/combined/piecewise_param_model.va	ZL	W0650 label
+comp	verilog-a/combined/resistor_with_directives.va	L1	W0650 new-only
+comp	verilog-a/combined/three_terminal_piecewise_device.va	L1	W0650 new-only
+comp	verilog-a/exhaustive/conditional_contribution.va	ZL	W0650 label
+comp	verilog-a/exhaustive/ddt_charge.va	ZL	W0650 old-only + label
+comp	verilog-a/exhaustive/idt_integral.va	L1+FC1	W0650 old-only; host callee: idt
+comp	verilog-a/exhaustive/indirect_contribution.va	ZL	W0650 label
+comp	verilog-a/exhaustive/internal_node.va	L1	W0650 new-only
+comp	verilog-a/exhaustive/resistor.va	L1	W0650 new-only
+comp	verilog-ams/annex_a_syntax/analog_initial.va	L1	W0650 old-only
+comp	verilog-ams/annex_a_syntax/drive_strength_unsupported.va	MX1	wrong number at run (mixed)
+comp	verilog-ams/annex_a_syntax/output_variable_port_written.va	C9b	tables/run: port row name
+comp	verilog-ams/annex_a_syntax/udp_declared_and_instantiated.va	TX1	W0252 names the wrong primitive
+comp	verilog-ams/annex_c_analog_subset/named_event_in_subset.va	L1	W0650 old-only
+comp	verilog-ams/annex_c_analog_subset/xz_in_the_mixed_signal_context.va	MX1	mixed run exit 0 -> 1
+comp	verilog-ams/annex_f_resolution/elaborated_children_bridged_at_top.va	L1	W0650 new-only
+comp	verilog-ams/annex_f_resolution/net_read_by_digital_code_resolves_digital.va	L1	W0650 new-only
+comp	verilog-ams/ch02_lexical/unknown_decimal_backend_boundary.va	TX1	message
+comp	verilog-ams/ch03_data_types/digital_primitive_on_mixed_net_rejected.va	C12	lower-codes live card
+comp	verilog-ams/ch03_data_types/mixed_port_with_connect_statement.va	C12b	connect module port
+comp	verilog-ams/ch03_data_types/wreal_wire_port_merge.va	C9b	tables/run: wreal merge
+comp	verilog-ams/ch05_analog_behavior/analog_initial.va	L1+FC1	W0650 old-only; host callee: timer
+comp	verilog-ams/ch05_analog_behavior/analog_initial_digital_access_rejected.va	TX2	location
+comp	verilog-ams/ch05_analog_behavior/node_alias_reevaluated_when_a_parameter_changes.va	C8	lower-codes live card
+comp	verilog-ams/ch06_hierarchy/connect_insertion_follows_paramset_selection.va	L1	W0650 new-only
+comp	verilog-ams/ch06_hierarchy/genvar_loop_unknown_initial_rejected.va	TX1	message
+comp	verilog-ams/ch07_mixed_signal/a2d_case_equality_over_x_and_z.va	MX1	mixed run exit 0 -> 1
+comp	verilog-ams/ch07_mixed_signal/a2d_case_statement_four_state_labels.va	MX1	mixed run exit 0 -> 1
+comp	verilog-ams/ch07_mixed_signal/a2d_example_undriven_dnet_reads_z.va	C9b	tables: port row name
+comp	verilog-ams/ch07_mixed_signal/analog_event.va	L1	W0650 old-only
+comp	verilog-ams/ch07_mixed_signal/analog_signal_is_never_segmented.va	C12b	connect module port
+comp	verilog-ams/ch07_mixed_signal/bare_signal_change_event_in_analog.va	L1	W0650 old-only
+comp	verilog-ams/ch07_mixed_signal/both_contexts_assignment_rejected.va	TX2	location
+comp	verilog-ams/ch07_mixed_signal/both_contexts_output_actual_rejected.va	TX2	location
+comp	verilog-ams/ch07_mixed_signal/changed_analog_assignment_fires.va	MX2	E0484 on a legal A2D variable event
+comp	verilog-ams/ch07_mixed_signal/connect_module_manually_inserted.va	C12b	connect module port
+comp	verilog-ams/ch07_mixed_signal/connect_plain_discipline_override.va	L1	W0650 new-only
+comp	verilog-ams/ch07_mixed_signal/connect_rule_parameter_is_applied.va	L1	W0650 new-only
+comp	verilog-ams/ch07_mixed_signal/digital_function_from_analog_rejected.va	TX2	location
+comp	verilog-ams/ch07_mixed_signal/digital_function_from_analog_unsupported.va	TX2	location
+comp	verilog-ams/ch07_mixed_signal/digital_function_in_cross_arguments_rejected.va	TX1	message
+comp	verilog-ams/ch07_mixed_signal/digital_string_read_in_analog.va	TX2	location
+comp	verilog-ams/ch07_mixed_signal/digital_value_has_zero_derivative.va	L1	W0650 new-only
+comp	verilog-ams/ch07_mixed_signal/direction_override_redirects_a_bridge.va	L1	W0650 new-only
+comp	verilog-ams/ch07_mixed_signal/discipline_and_direction_overrides.va	L1	W0650 new-only
+comp	verilog-ams/ch07_mixed_signal/discrete_bus_over31_rejected.va	C18	E0222
+comp	verilog-ams/ch07_mixed_signal/discrete_bus_part_select_31.va	C18	lower-codes live card
+comp	verilog-ams/ch07_mixed_signal/discrete_bus_part_select_32_rejected.va	C18	lower-codes live card
+comp	verilog-ams/ch07_mixed_signal/discrete_bus_part_select_above_31.va	C18	lower-codes live card
+comp	verilog-ams/ch07_mixed_signal/event_bounds_absdelta_negative_delta_rejected.va	TX2	location
+comp	verilog-ams/ch07_mixed_signal/event_bounds_absdelta_negative_expr_tol_rejected.va	TX2	location
+comp	verilog-ams/ch07_mixed_signal/event_bounds_absdelta_negative_time_tol_rejected.va	TX2	location
+comp	verilog-ams/ch07_mixed_signal/event_bounds_absdelta_noninteger_enable_rejected.va	TX2	location
+comp	verilog-ams/ch07_mixed_signal/explicit_d2a_reads_post_active.va	L1	W0650 old-only
+comp	verilog-ams/ch07_mixed_signal/free_variable_in_digital_event_control_rejected.va	TX1	message
+comp	verilog-ams/ch07_mixed_signal/gate_connect_bridge_drives_gate_input.va	C12	lower-codes live card
+comp	verilog-ams/ch07_mixed_signal/gate_generated_connect_name_defparam.va	C12	gate connect (run: W0252 before W0650)
+comp	verilog-ams/ch07_mixed_signal/glitch_absorbed_at_one_tick.va	L1	W0650 old-only (display phase)
+comp	verilog-ams/ch07_mixed_signal/guarded_d2a_holds.va	ZL	W0650 label
+comp	verilog-ams/ch07_mixed_signal/indexed_part_select_read_in_analog.va	C18	E0329 select
+comp	verilog-ams/ch07_mixed_signal/initial_value_does_not_fold_rejected.va	TX2	location
+comp	verilog-ams/ch07_mixed_signal/inserted_at_upper_connection_level.va	L1	W0650 new-only
+comp	verilog-ams/ch07_mixed_signal/merged_generated_name_defparam.va	L1	W0650 new-only
+comp	verilog-ams/ch07_mixed_signal/merged_groups_per_connect_module.va	C12b	connect module port
+comp	verilog-ams/ch07_mixed_signal/merged_is_the_default_one_instance.va	L1	W0650 new-only
+comp	verilog-ams/ch07_mixed_signal/mixed_event_parameters_sweep.va	MX1	wrong number at run (mixed)
+comp	verilog-ams/ch07_mixed_signal/named_event_from_digital_reaches_analog.va	MX1	mixed run exit 255
+comp	verilog-ams/ch07_mixed_signal/posedge_in_an_analog_event_control.va	L1	W0650 old-only
+comp	verilog-ams/ch07_mixed_signal/prim_connect_enable_gate.va	C12	lower-codes live card
+comp	verilog-ams/ch07_mixed_signal/prim_connect_gate_array.va	C12	lower-codes live card
+comp	verilog-ams/ch07_mixed_signal/prim_connect_mos_switch.va	C12	lower-codes live card
+comp	verilog-ams/ch07_mixed_signal/prim_connect_noutput_gate.va	C12	lower-codes live card
+comp	verilog-ams/ch07_mixed_signal/prim_connect_pass_switch.va	C12	lower-codes live card
+comp	verilog-ams/ch07_mixed_signal/prim_connect_pull.va	C12	lower-codes live card
+comp	verilog-ams/ch07_mixed_signal/prim_connect_unnamed.va	C12	lower-codes live card
+comp	verilog-ams/ch07_mixed_signal/probe_in_continuous_assign_refused.va	MX1	mixed run: E1100
+comp	verilog-ams/ch07_mixed_signal/probe_of_a_discrete_net_in_digital_rejected.va	CX1	E0501 missing (C7 residue)
+comp	verilog-ams/ch07_mixed_signal/resolution_precedes_insertion.va	L1	W0650 new-only
+comp	verilog-ams/ch07_mixed_signal/same_value_analog_assignment_fires.va	MX2	E0484 on a legal A2D variable event
+comp	verilog-ams/ch07_mixed_signal/split_generated_names_defparam.va	L1	W0650 new-only
+comp	verilog-ams/ch07_mixed_signal/split_one_instance_per_port.va	L1	W0650 new-only
+comp	verilog-ams/ch07_mixed_signal/split_segments_keep_own_state.va	C12b	connect module port
+comp	verilog-ams/ch07_mixed_signal/supply_sensitive_bridge_via_connect_rule.va	C12b	connect module port
+comp	verilog-ams/ch07_mixed_signal/wide_reg_part_select_above_31.va	C18	lower-codes live card
+comp	verilog-ams/ch07_mixed_signal/x_case_equality_compared.va	MX1	mixed run exit 0 -> 1
+comp	verilog-ams/ch07_mixed_signal/x_case_equality_input_net.va	C9b	tables: child net row name
+comp	verilog-ams/ch07_mixed_signal/xz_case_statement_compared.va	MX1	mixed run exit 0 -> 1
+comp	verilog-ams/ch07_mixed_signal/xz_casex_statement_compared.va	MX1	mixed run exit 0 -> 1
+comp	verilog-ams/ch07_mixed_signal/xz_casez_statement_compared.va	MX1	mixed run exit 0 -> 1
+comp	verilog-ams/ch07_mixed_signal/xz_four_state_input_compared.va	MX1	mixed run exit 0 -> 1
+comp	verilog-ams/ch07_mixed_signal/z_case_inequality_compared.va	MX1	mixed run exit 0 -> 1
+comp	verilog-ams/ch08_scheduling/a2d_event_on_a_probe_rejected.va	TX1	message
+comp	verilog-ams/ch08_scheduling/analog_digital_initial_order.va	L1	W0650 old-only
+comp	verilog-ams/ch08_scheduling/analog_initial_order.va	L1	W0650 old-only
+comp	verilog-ams/ch08_scheduling/blocking_assignment_to_a_net_rejected.va	TX1	message
+comp	verilog-ams/ch08_scheduling/default_discipline_primitive_bridge.va	C12	lower-codes live card
+comp	verilog-ams/ch08_scheduling/delayed_blocking_assignment_target_at_resume.va	C18	lower-codes live card
+comp	verilog-ams/ch08_scheduling/monitor_at_analog_only_solutions.va	L1+FC1	W0650 new-only; host callee: $realtime
+comp	verilog-ams/ch08_scheduling/nonblocking_assignment_to_a_net_rejected.va	TX1	message
+comp	verilog-ams/ch08_scheduling/procedural_assign_to_a_net_rejected.va	TX1	message
+comp	verilog-ams/ch08_scheduling/switch_terminal_is_a_variable_rejected.va	C12	lower-codes live card
+comp	verilog-ams/ch09_system_tasks/alias_incompatible_discipline_returns_zero.va	C8	lower-codes live card
+comp	verilog-ams/ch09_system_tasks/alias_to_vector_element_resolves.va	C8	lower-codes live card
+comp	verilog-ams/ch09_system_tasks/alias_to_whole_vector_returns_zero.va	C8	lower-codes live card
+comp	verilog-ams/ch09_system_tasks/analog_node_alias.va	C8	lower-codes live card
+comp	verilog-ams/ch09_system_tasks/analog_port_alias.va	C8	lower-codes live card
+comp	verilog-ams/ch09_system_tasks/clog2_inferred_parameter_width.va	WN1	wrong number: $clog2 argument width
+comp	verilog-ams/ch09_system_tasks/clog2_reg_analog_conversion.va	C18	lower-codes live card
+comp	verilog-ams/ch09_system_tasks/node_alias_bit_select_rejected.va	C8	lower-codes live card
+comp	verilog-ams/ch09_system_tasks/node_alias_calls.va	C8	lower-codes live card
+comp	verilog-ams/ch09_system_tasks/node_alias_duplicate_target_rejected.va	C8	lower-codes live card
+comp	verilog-ams/ch09_system_tasks/node_alias_last_call_wins.va	C8	lower-codes live card
+comp	verilog-ams/ch09_system_tasks/node_alias_nonconstant_conditional_rejected.va	C8	lower-codes live card
+comp	verilog-ams/ch09_system_tasks/node_alias_nonconstant_string_rejected.va	C8	lower-codes live card
+comp	verilog-ams/ch09_system_tasks/node_alias_port_reference_rejected.va	C8	lower-codes live card
+comp	verilog-ams/ch09_system_tasks/node_alias_resolves.va	C8	lower-codes live card
+comp	verilog-ams/ch09_system_tasks/node_alias_status_is_integer.va	C8	lower-codes live card
+comp	verilog-ams/ch09_system_tasks/node_alias_whole_vector_reference.va	C8	lower-codes live card
+comp	verilog-ams/ch09_system_tasks/port_alias_resolves.va	C8	lower-codes live card
+comp	verilog-ams/ch09_system_tasks/port_alias_to_a_net_returns_zero.va	C8	lower-codes live card
+comp	verilog-ams/ch09_system_tasks/reject_clog2_reg_width.va	C18	E0222
+comp	verilog-ams/ch11_vpi/analog_system_task_registration.va	CG1	W0852 before W0650 order
+comp	verilog-ams/ch11_vpi/parameter_object.va	L1	W0650 new-only
+comp	verilog-ams/ch12_vpi_routines/analog_systf_resistor_call.va	CG1	W0852 before W0650 order
+comp	verilog-ams/ch12_vpi_routines/dc_divider.va	L1	W0650 new-only
+comp	verilog-ams/ch12_vpi_routines/ramp_load.va	L1	W0650 new-only
+comp	verilog-ams/ch12_vpi_routines/rc_ac.va	ZL	W0650 label
+comp	verilog-ams/ch12_vpi_routines/sampnhold.va	ZL	W0650 new-only + label
+comp	verilog-ams/ch12_vpi_routines/systf_devices.va	CG1	W0852 before W0650 order
+lower	verilog-a/ch03_data_types/array_bound_not_constant_rejected.va	C18	lower-codes live card
+lower	verilog-a/ch03_data_types/array_extra_subscript_rejected.va	C18	lower-codes live card
+lower	verilog-a/ch03_data_types/array_past_2_20_elements.va	C18	lower-codes live card
+lower	verilog-a/ch03_data_types/dynamic_multidim_parameter_index.va	C18	lower-codes live card
+lower	verilog-a/ch03_data_types/nonconstant_array_dimension.va	C18	lower-codes live card
+lower	verilog-a/ch03_data_types/real_scalar_is_not_indexable_rejected.va	C18	lower-codes live card
+lower	verilog-a/ch04_expressions/constant_expression_reads_a_probe_rejected.va	CX1	second code E0337 missing (C7 residue)
+lower	verilog-a/ch04_expressions/function_array_slice_actuals.va	C9b	tables row
+lower	verilog-a/ch04_expressions/noise_generator_without_branch_rejected.va	CG1	codegen refusal missing
+lower	verilog-a/ch04_expressions/nonfinite_array_subscript_rejected.va	C18	lower-codes live card
+lower	verilog-a/ch04_expressions/replication_zero_effect.va	CX1	sized concatenation (C16 residue)
+lower	verilog-a/ch05_analog_behavior/analysis_or_constant_primaries.va	C19	lower-codes live card
+lower	verilog-a/ch05_analog_behavior/branch_flow_probe_includes_the_reactive_part.va	C19	lower-codes live card
+lower	verilog-a/ch05_analog_behavior/conditional_ddt_contribution_static.va	C19	lower-codes live card
+lower	verilog-a/ch05_analog_behavior/named_block_local_by_hierarchical_name.va	C14	lower-codes live card
+lower	verilog-a/ch05_analog_behavior/reactive_sum_under_a_factor.va	C19	lower-codes live card
+lower	verilog-a/ch06_hierarchy/generate_block_name_found_in_a_parent_module.va	C14	lower-codes live card
+lower	verilog-a/ch09_system_tasks/clog2_nested_contexts.va	WN1	wrong number: $clog2 argument width
+lower	verilog-a/ch09_system_tasks/node_alias_outside_initial_rejected.va	C8	lower-codes live card
+lower	verilog-a/ch09_system_tasks/simprobe_name_from_string_variable.va	C20	E0817 vs E0823
+lower	verilog-a/ch09_system_tasks/simprobe_runtime_name_resolves.va	C20	lower-codes live card
+lower	verilog-a/ch09_system_tasks/strobe_flow_read_inside_array_pattern_argument.va	C9b	tables/run: branch flow node
+lower	verilog-ams/annex_a_syntax/output_variable_port_written.va	C9b	tables/run: port row name
+lower	verilog-ams/ch03_data_types/digital_primitive_on_mixed_net_rejected.va	C12	lower-codes live card
+lower	verilog-ams/ch03_data_types/mixed_port_with_connect_statement.va	C12b	connect module port
+lower	verilog-ams/ch03_data_types/wreal_wire_port_merge.va	C9b	tables/run: wreal merge
+lower	verilog-ams/ch05_analog_behavior/node_alias_reevaluated_when_a_parameter_changes.va	C8	lower-codes live card
+lower	verilog-ams/ch07_mixed_signal/a2d_example_undriven_dnet_reads_z.va	C9b	tables: port row name
+lower	verilog-ams/ch07_mixed_signal/analog_signal_is_never_segmented.va	C12b	connect module port
+lower	verilog-ams/ch07_mixed_signal/changed_analog_assignment_fires.va	MX2	E0484 on a legal A2D variable event
+lower	verilog-ams/ch07_mixed_signal/connect_module_manually_inserted.va	C12b	connect module port
+lower	verilog-ams/ch07_mixed_signal/discrete_bus_over31_rejected.va	C18	E0222
+lower	verilog-ams/ch07_mixed_signal/discrete_bus_part_select_31.va	C18	lower-codes live card
+lower	verilog-ams/ch07_mixed_signal/discrete_bus_part_select_32_rejected.va	C18	lower-codes live card
+lower	verilog-ams/ch07_mixed_signal/discrete_bus_part_select_above_31.va	C18	lower-codes live card
+lower	verilog-ams/ch07_mixed_signal/gate_connect_bridge_drives_gate_input.va	C12	lower-codes live card
+lower	verilog-ams/ch07_mixed_signal/indexed_part_select_read_in_analog.va	C18	E0329 select
+lower	verilog-ams/ch07_mixed_signal/merged_groups_per_connect_module.va	C12b	connect module port
+lower	verilog-ams/ch07_mixed_signal/prim_connect_enable_gate.va	C12	lower-codes live card
+lower	verilog-ams/ch07_mixed_signal/prim_connect_gate_array.va	C12	lower-codes live card
+lower	verilog-ams/ch07_mixed_signal/prim_connect_mos_switch.va	C12	lower-codes live card
+lower	verilog-ams/ch07_mixed_signal/prim_connect_noutput_gate.va	C12	lower-codes live card
+lower	verilog-ams/ch07_mixed_signal/prim_connect_pass_switch.va	C12	lower-codes live card
+lower	verilog-ams/ch07_mixed_signal/prim_connect_pull.va	C12	lower-codes live card
+lower	verilog-ams/ch07_mixed_signal/prim_connect_unnamed.va	C12	lower-codes live card
+lower	verilog-ams/ch07_mixed_signal/probe_of_a_discrete_net_in_digital_rejected.va	CX1	E0501 missing (C7 residue)
+lower	verilog-ams/ch07_mixed_signal/same_value_analog_assignment_fires.va	MX2	E0484 on a legal A2D variable event
+lower	verilog-ams/ch07_mixed_signal/split_segments_keep_own_state.va	C12b	connect module port
+lower	verilog-ams/ch07_mixed_signal/supply_sensitive_bridge_via_connect_rule.va	C12b	connect module port
+lower	verilog-ams/ch07_mixed_signal/wide_reg_part_select_above_31.va	C18	lower-codes live card
+lower	verilog-ams/ch07_mixed_signal/x_case_equality_input_net.va	C9b	tables: child net row name
+lower	verilog-ams/ch08_scheduling/default_discipline_primitive_bridge.va	C12	lower-codes live card
+lower	verilog-ams/ch08_scheduling/delayed_blocking_assignment_target_at_resume.va	C18	lower-codes live card
+lower	verilog-ams/ch08_scheduling/switch_terminal_is_a_variable_rejected.va	C12	lower-codes live card
+lower	verilog-ams/ch09_system_tasks/alias_incompatible_discipline_returns_zero.va	C8	lower-codes live card
+lower	verilog-ams/ch09_system_tasks/alias_to_vector_element_resolves.va	C8	lower-codes live card
+lower	verilog-ams/ch09_system_tasks/alias_to_whole_vector_returns_zero.va	C8	lower-codes live card
+lower	verilog-ams/ch09_system_tasks/analog_node_alias.va	C8	lower-codes live card
+lower	verilog-ams/ch09_system_tasks/analog_port_alias.va	C8	lower-codes live card
+lower	verilog-ams/ch09_system_tasks/clog2_reg_analog_conversion.va	C18	lower-codes live card
+lower	verilog-ams/ch09_system_tasks/node_alias_bit_select_rejected.va	C8	lower-codes live card
+lower	verilog-ams/ch09_system_tasks/node_alias_calls.va	C8	lower-codes live card
+lower	verilog-ams/ch09_system_tasks/node_alias_duplicate_target_rejected.va	C8	lower-codes live card
+lower	verilog-ams/ch09_system_tasks/node_alias_last_call_wins.va	C8	lower-codes live card
+lower	verilog-ams/ch09_system_tasks/node_alias_nonconstant_conditional_rejected.va	C8	lower-codes live card
+lower	verilog-ams/ch09_system_tasks/node_alias_nonconstant_string_rejected.va	C8	lower-codes live card
+lower	verilog-ams/ch09_system_tasks/node_alias_port_reference_rejected.va	C8	lower-codes live card
+lower	verilog-ams/ch09_system_tasks/node_alias_resolves.va	C8	lower-codes live card
+lower	verilog-ams/ch09_system_tasks/node_alias_status_is_integer.va	C8	lower-codes live card
+lower	verilog-ams/ch09_system_tasks/node_alias_whole_vector_reference.va	C8	lower-codes live card
+lower	verilog-ams/ch09_system_tasks/port_alias_resolves.va	C8	lower-codes live card
+lower	verilog-ams/ch09_system_tasks/port_alias_to_a_net_returns_zero.va	C8	lower-codes live card
+lower	verilog-ams/ch09_system_tasks/reject_clog2_reg_width.va	C18	E0222
+render	verilog-a/ch03_data_types/assignment_pattern_replication.va	L3	ruling (render)
+render	verilog-a/ch03_data_types/string_comparison_context.va	L3	ruling (render)
+render	verilog-a/ch03_data_types/string_literal_equality.va	L3	ruling (render)
+render	verilog-a/ch03_data_types/string_nul_removal.va	L3	ruling (render)
+render	verilog-a/ch04_expressions/assignment_pattern_group.va	L3	ruling (render)
+render	verilog-a/ch04_expressions/assignment_pattern_replication.va	L3	ruling (render)
+render	verilog-a/ch04_expressions/replication_zero_alone_rejected.va	L3	ruling (render)
+render	verilog-a/ch05_analog_behavior/parallel_instances_own_unnamed_branch.va	L3	ruling (render)
+render	verilog-a/ch09_system_tasks/numeric_string.va	L3	ruling (render)
+render	verilog-a/ch09_system_tasks/sscanf_nul_is_whitespace.va	L3	ruling (render)
+rtlil	verilog/08_udp/definition_inside_module_rejected.v	L2	ruling (rtlil)
+rtlil	verilog/12_hierarchy/defparam_absolute_out_of_array_element_rejected.v	L2	ruling (rtlil)
+rtlil	verilog/12_hierarchy/defparam_across_generate_instances_rejected.v	L2	ruling (rtlil)
+rtlil	verilog/12_hierarchy/no_top_level_module_rejected.v	L2	ruling (rtlil)
+rtlil	verilog/12_hierarchy/self_instantiation_rejected.v	L2	ruling (rtlil)

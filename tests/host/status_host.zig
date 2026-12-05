@@ -4,12 +4,17 @@
 //! numeric arguments; from then on `eval`, `q` and `evalQ` return all-zero rows
 //! and charges, value and every derivative lane, and `updateState` leaves the
 //! state alone, until `initState` clears it. The device is tests/conformance/tests/verilog-a/ch09_system_tasks/status_ops.va
-//! (its header lists the sites); `zig build test` emits it and runs this file.
-//! device tests/verilog-a/ch09_system_tasks/status_ops.va
+//! (its header lists the sites); `zig build test` emits it with vera-next
+//! (build/rewrite.zig `codegenHosts`) and runs this file. A message renders
+//! as §9.7.3's tasks print, "in the same format as $display": a bare `%d` of
+//! an integer takes IEEE 1364-2005 §17.1.1.3's automatic field (11 columns),
+//! as both executables' `--run` transcripts print it (`ERROR: t=0 err
+//!           7`); the old device's unpadded status was the old side's bug.
 
 const std = @import("std");
 const contract = @import("contract");
 const D = @import("device");
+const field_use_check = @import("field_use_check.zig");
 
 const n_u = @typeInfo(D.U).@"enum".field_names.len;
 /// Every unknown in a lane, so a zeroed row is checked in its derivatives too.
@@ -123,7 +128,7 @@ test "status: the first site an evaluation reaches wins" {
     _ = start(&m, &inst);
     _ = evalAt(&m, &inst, 2.0, false);
     try std.testing.expectEqual(contract.statusCode(.fatal, 3), inst.vera_status__);
-    try expectMessage("status_ops.va:25: fatal: fatal 7", try render(&inst));
+    try expectMessage("status_ops.va:25: fatal: fatal           7", try render(&inst));
 }
 
 test "status: analog initial and vera_timepoint sites report too" {
@@ -134,7 +139,7 @@ test "status: analog initial and vera_timepoint sites report too" {
     // §5.2.1 the analog initial block runs on the initial evaluation only.
     try std.testing.expect(allZero(evalAt(&m, &inst, 0.0, true)));
     try std.testing.expectEqual(contract.statusCode(.fatal, 0), inst.vera_status__);
-    try expectMessage("status_ops.va:18: fatal: initial: mode 2 lim 1", try render(&inst));
+    try expectMessage("status_ops.va:18: fatal: initial: mode           2 lim 1", try render(&inst));
 
     m.mode = 3;
     _ = start(&m, &inst);
@@ -162,4 +167,13 @@ test "the *const Instance entries compile and run beside a status site" {
     try std.testing.expectEqual(@as(f64, 4e-21), psd[0].white);
     const ac = D.acStim(S0, x(0.5), &m, ci, sim(false));
     try std.testing.expectEqual(@as(usize, 1), ac.len);
+}
+
+test "field_use (#134): clear bits perturb nothing in eval (no status latched)" {
+    var m: D.Model = .{};
+    m.mode = 1;
+    var inst0: D.Instance = .{};
+    _ = start(&m, &inst0);
+    const xv = x(0.5);
+    try field_use_check.checkClearBits(S0, D, &xv, &m, inst0, sim(false));
 }

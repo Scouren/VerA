@@ -171,7 +171,7 @@ pub fn ticks(self: *State, a: W, signed: bool, scale: Scale) Error!u64 {
 /// §17.4.2 `$stop`: a batch run has nothing to suspend into, so it ends
 /// as `$finish` does (VD-070), reporting on stderr, not the design's stdout.
 pub fn stopRun(self: *State, verbose: bool, file: []const u8, byte: u32) Error!void {
-    if (verbose) std.debug.print("$stop at tick {d}, {s} byte {d}\n", .{ self.sched.now, file, byte });
+    if (verbose and !self.ahead) std.debug.print("$stop at tick {d}, {s} byte {d}\n", .{ self.sched.now, file, byte });
     return self.finish(false, file, byte);
 }
 

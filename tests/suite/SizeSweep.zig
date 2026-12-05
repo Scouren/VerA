@@ -53,27 +53,27 @@ const reps = 25;
 const Shape = struct { device: usize, defs: usize, insts: usize };
 const expected = std.enums.directEnumArrayDefault(Axis, [sweep.len]Shape, null, 0, .{
     .contrib = .{
-        .{ .device = 38168, .defs = 8, .insts = 5 },
-        .{ .device = 38523, .defs = 35, .insts = 26 },
-        .{ .device = 41266, .defs = 258, .insts = 194 },
-        .{ .device = 63669, .defs = 2050, .insts = 1538 },
-        .{ .device = 246249, .defs = 16386, .insts = 12290 },
+        .{ .device = 39006, .defs = 8, .insts = 5 },
+        .{ .device = 39361, .defs = 35, .insts = 26 },
+        .{ .device = 42104, .defs = 258, .insts = 194 },
+        .{ .device = 64507, .defs = 2050, .insts = 1538 },
+        .{ .device = 247087, .defs = 16386, .insts = 12290 },
     },
     .vals = .{
-        .{ .device = 38168, .defs = 8, .insts = 5 },
-        .{ .device = 38350, .defs = 24, .insts = 19 },
-        .{ .device = 39806, .defs = 136, .insts = 131 },
-        .{ .device = 51511, .defs = 1032, .insts = 1027 },
-        .{ .device = 145272, .defs = 8200, .insts = 8195 },
+        .{ .device = 39006, .defs = 8, .insts = 5 },
+        .{ .device = 39188, .defs = 24, .insts = 19 },
+        .{ .device = 40644, .defs = 136, .insts = 131 },
+        .{ .device = 52349, .defs = 1032, .insts = 1027 },
+        .{ .device = 146110, .defs = 8200, .insts = 8195 },
     },
     // Parallel instances share one (p, n) row; the MIR also carries each
     // instance's share of it (`lower_contrib.unitAccum`), dead in the device.
     .inst = .{
-        .{ .device = 38168, .defs = 8, .insts = 5 },
-        .{ .device = 39372, .defs = 57, .insts = 47 },
-        .{ .device = 49220, .defs = 449, .insts = 383 },
-        .{ .device = 129754, .defs = 3585, .insts = 3071 },
-        .{ .device = 787539, .defs = 28673, .insts = 24575 },
+        .{ .device = 39006, .defs = 8, .insts = 5 },
+        .{ .device = 40210, .defs = 57, .insts = 47 },
+        .{ .device = 50058, .defs = 449, .insts = 383 },
+        .{ .device = 130592, .defs = 3585, .insts = 3071 },
+        .{ .device = 788377, .defs = 28673, .insts = 24575 },
     },
 });
 
@@ -157,11 +157,12 @@ pub fn report(gpa: Allocator, io: Io, arena: Allocator, w: *Io.Writer) !u8 {
         "# {s}: NOT the shipping number (~8x slow). Re-run with -Doptimize=ReleaseFast.\n",
         .{mode},
     );
+    const gen_work = try std.fs.path.join(arena, &.{ options.workRoot(), "benchmark/gen" });
     for (std.enums.values(Axis)) |axis| {
         for (sweep) |n| {
             const src = try genSource(arena, axis, n);
             for (std.enums.values(Phase)) |p| {
-                const s = try measure(gpa, io, p, src, options.work_root ++ "/benchmark/gen");
+                const s = try measure(gpa, io, p, src, gen_work);
                 try emit(w, @tagName(axis), n, p, s);
             }
             try w.flush();
@@ -345,7 +346,8 @@ test "a second writeTree writes no bytes" {
     var device = try result.generate(gpa, .{}, null);
     defer device.deinit(gpa);
 
-    const work = options.work_root ++ "/benchmark/rewrite-selftest";
+    const work = try std.fs.path.join(gpa, &.{ options.workRoot(), "benchmark/rewrite-selftest" });
+    defer gpa.free(work);
     _ = try rewrite(io, gpa, device.output, work);
     try std.testing.expectEqual(@as(usize, 0), try rewrite(io, gpa, device.output, work));
 }

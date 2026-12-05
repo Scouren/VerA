@@ -25,6 +25,7 @@
 const std = @import("std");
 const contract = @import("contract");
 const D = @import("device");
+const field_use_check = @import("field_use_check.zig");
 const n_u = @typeInfo(D.U).@"enum".field_names.len;
 const S = contract.RefFamily(f64, &@as([n_u]u8, @splat(contract.no_lane)), .{});
 const fixed = @hasDecl(D, "nextBreakpoint");
@@ -107,6 +108,26 @@ const case_1 = struct {
             const got = D.pendingBreakpoint(&r.inst, r.time).?;
             try std.testing.expectEqual(want, got);
             try std.testing.expectEqual(@as(f64, @floatFromInt(i + 1)), r.accept(got, 0));
+        }
+    }
+};
+
+// Compiled only for the variants it applies to: skipped tests fail (tools/zrunner.zig).
+comptime {
+    if (!(!fixed)) _ = case_short;
+}
+const case_short = struct {
+    test "§5.10.3.3 a step landing an ulp short of each deadline fires it there, and neither hook reports the residue (#136)" {
+        var r = Run.init(.{ .start = 2e-6, .period = 1e-3 });
+        try std.testing.expectEqual(0.0, r.accept(0, 0));
+        for (0..512) |i| {
+            // The ideal grid, counted from the start and not from the hooks.
+            const ideal = 2e-6 + @as(f64, @floatFromInt(i)) * 1e-3;
+            const bp = D.pendingBreakpoint(&r.inst, r.time).?;
+            try std.testing.expectEqual(bp, D.nextBreakpoint(&r.model, r.time).?);
+            try std.testing.expectApproxEqRel(ideal, bp, 1e-15);
+            const short = std.math.nextAfter(f64, bp, -std.math.inf(f64));
+            try std.testing.expectEqual(@as(f64, @floatFromInt(i + 1)), r.accept(short, 0));
         }
     }
 };
@@ -297,6 +318,18 @@ const case_10 = struct {
         try std.testing.expectEqual(3.0, r.accept(next, 0));
         try std.testing.expectEqual(3 * p, D.pendingBreakpoint(&r.inst, r.time).?);
     }
+
+    test "§5.10.3.3 a body that moves its controls on a point short of the deadline schedules past it (#136)" {
+        var r = Run.init(.{});
+        const p = r.model.period;
+        try std.testing.expectEqual(1.0, r.accept(0, 0));
+        // The second fire, an ulp short of p, makes the grid 0, 1.5p, 3p.
+        try std.testing.expectEqual(2.0, r.accept(std.math.nextAfter(f64, p, 0), 0));
+        try std.testing.expectEqual(1.5 * p, D.pendingBreakpoint(&r.inst, r.time).?);
+        // The deadline that fired early does not fire again at its own time.
+        try std.testing.expectEqual(2.0, r.accept(p, 0));
+        try std.testing.expectEqual(3.0, r.accept(1.5 * p, 0));
+    }
 };
 
 // Compiled only for the variants it applies to: skipped tests fail (tools/zrunner.zig).
@@ -322,6 +355,13 @@ const case_11 = struct {
 comptime {
     if (!(!@hasField(D.U, "calls"))) _ = case_12;
 }
+test "field_use (#134): clear bits perturb nothing in eval (every timer variant)" {
+    var r = Run.init(.{});
+    const x: [n_u]f64 = @splat(0.0);
+    const sim: contract.SimState = .{ .t = 0, .dt = 0, .kind = .dc, .initial_step = true, .analog_initial = true };
+    try field_use_check.checkClearBits(S, D, &x, &r.model, r.inst, sim);
+}
+
 const case_12 = struct {
     test "§4.7.2.3/.4 final timer controls do not repeat output or inout effects, including retries" {
         var r = Run.init(.{});

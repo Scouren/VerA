@@ -287,7 +287,7 @@ pub fn paramDefault(self: *Gen, p: Lower.ParamInfo, want: VTy) Error![]const u8 
         }}),
         .str => switch (k) {
             .str => |s| try self.arena.print("\"{f}\"", .{std.zig.fmtString(s)}),
-            else => "\"\"",
+            else => "\"\"", // else: every other instruction takes the general case
         },
         .wide => unreachable, // `tyOfParam` types no parameter wide
     };

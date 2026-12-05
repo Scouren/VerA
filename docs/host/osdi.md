@@ -48,7 +48,7 @@ In short:
 | temperature | each instance runs on its own `Model` row: the card, the instance's own parameters and `temperature__`, then `derive`, `checkShape`, `checkRange`, `setup`, `setupInstance` |
 | collapse | a flow unknown whose branch the card switches off collapses into ground; every other `collapse` alias is left unapplied, which is exact |
 | `$bound_step` | `bound_step_offset` |
-| breakpoints | `pendingBreakpoint` bounds the step after each point through the same `bound_step_offset`: the distance to the next breakpoint, or, when one is due at the point itself (its consequences known only once the point is accepted), the length of the step that reached it |
+| breakpoints | `pendingBreakpoint` bounds the step after each point through the same `bound_step_offset`: the distance to the next breakpoint that is not at this point already, and, when one is (within `contract.timeTol`, or a timer's own `time_tol`; its consequences are known only once the point is accepted), no more than the length of the step that reached it |
 | a static "iterate again" | `updateState`'s request in a DC or operating-point solve is `EVAL_RET_FLAG_LIM`: ngspice counts the iterate unconverged and solves again |
 
 And what does not map, "each because OSDI 0.4 has no slot for it", per the

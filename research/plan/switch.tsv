@@ -1,0 +1,1394 @@
+path	fate	to	step	card	note
+build/common.zig	keep				
+build/devices.zig	keep				
+build/external.zig	keep				
+build/rewrite.zig	merge	build/oracles.zig	C6	C6	C1 drops the old-side rows; C6 moves the survivors
+build/rewrite_comp.zig	merge	build/oracles.zig	C6	C6	C1 drops the old-side rows; C6 moves the survivors
+build/runs.zig	keep				
+build/unit.zig	keep				
+build/vpi.zig	keep				
+build/vpi_next.zig	keep				
+lib/TODO.md	merge	docs/ARCHITECTURE.md	C7	C7	its sections 2, 3, 11 as built; the rest goes (Q9)
+lib/base/BigArena.zig	delete		C4	C4	old pipeline
+lib/base/deep_stack.zig	delete		C4	C4	old pipeline
+lib/base/design.zig	delete		C4	C4	old pipeline
+lib/base/directive.zig	delete		C4	C4	old pipeline
+lib/base/interner.zig	delete		C4	C4	old pipeline
+lib/base/root.zig	delete		C4	C4	old pipeline
+lib/base/syntax.zig	delete		C4	C4	old pipeline
+lib/contract.zig	move	lib/std/contract.zig	C5	C5	installed path unchanged (share/vera/contract.zig)
+lib/contract/ac.zig	move	lib/std/contract/ac.zig	C5	C5	
+lib/contract/build_config.zig	move	lib/std/contract/build_config.zig	C5	C5	
+lib/contract/c_format.zig	move	lib/std/contract/c_format.zig	C5	C5	
+lib/contract/display_records.zig	move	lib/std/contract/display_records.zig	C5	C5	
+lib/contract/family.zig	move	lib/std/contract/family.zig	C5	C5	
+lib/contract/family_check.zig	move	lib/std/contract/family_check.zig	C5	C5	
+lib/contract/gm.zig	delete		C6c	C6c	Q7: Gompute is the device math (a contract change, its CHANGELOG line); moves with lib/contract at C5, deleted at C6c from lib/std/contract
+lib/contract/gm/arm_exp.zig	delete		C6c	C6c	Q7: Gompute is the device math (a contract change, its CHANGELOG line); moves with lib/contract at C5, deleted at C6c from lib/std/contract
+lib/contract/gm/arm_log.zig	delete		C6c	C6c	Q7: Gompute is the device math (a contract change, its CHANGELOG line); moves with lib/contract at C5, deleted at C6c from lib/std/contract
+lib/contract/gm/arm_pow.zig	delete		C6c	C6c	Q7: Gompute is the device math (a contract change, its CHANGELOG line); moves with lib/contract at C5, deleted at C6c from lib/std/contract
+lib/contract/gm/bits.zig	delete		C6c	C6c	Q7: Gompute is the device math (a contract change, its CHANGELOG line); moves with lib/contract at C5, deleted at C6c from lib/std/contract
+lib/contract/gm/musl.zig	delete		C6c	C6c	Q7: Gompute is the device math (a contract change, its CHANGELOG line); moves with lib/contract at C5, deleted at C6c from lib/std/contract
+lib/contract/host.zig	move	lib/std/contract/host.zig	C5	C5	
+lib/contract/host_callbacks.zig	move	lib/std/contract/host_callbacks.zig	C5	C5	
+lib/contract/host_fields.zig	move	lib/std/contract/host_fields.zig	C5	C5	
+lib/contract/lead.zig	move	lib/std/contract/lead.zig	C5	C5	
+lib/contract/masks.zig	move	lib/std/contract/masks.zig	C5	C5	
+lib/contract/metadata.zig	move	lib/std/contract/metadata.zig	C5	C5	
+lib/contract/mock_devices.zig	move	lib/std/contract/mock_devices.zig	C5	C5	
+lib/contract/noise.zig	move	lib/std/contract/noise.zig	C5	C5	
+lib/contract/rows.zig	move	lib/std/contract/rows.zig	C5	C5	
+lib/contract/sim_state.zig	move	lib/std/contract/sim_state.zig	C5	C5	
+lib/contract/str_real.zig	move	lib/std/contract/str_real.zig	C5	C5	
+lib/contract/validate.zig	move	lib/std/contract/validate.zig	C5	C5	
+lib/contract/validate_entries.zig	move	lib/std/contract/validate_entries.zig	C5	C5	
+lib/contract/validate_shape.zig	move	lib/std/contract/validate_shape.zig	C5	C5	
+lib/contract/validate_tables.zig	move	lib/std/contract/validate_tables.zig	C5	C5	
+lib/contract/vpi_lib.zig	move	lib/std/contract/vpi_lib.zig	C5	C5	
+lib/diag/bag.zig	delete		C4	C4	old pipeline
+lib/diag/builder.zig	delete		C4	C4	old pipeline
+lib/diag/code.zig	delete		C4	C4	old pipeline
+lib/diag/codes/class01a.zig	delete		C4	C4	old pipeline
+lib/diag/codes/class01b.zig	delete		C4	C4	old pipeline
+lib/diag/codes/class02a.zig	delete		C4	C4	old pipeline
+lib/diag/codes/class02b.zig	delete		C4	C4	old pipeline
+lib/diag/codes/class02c.zig	delete		C4	C4	old pipeline
+lib/diag/codes/class03a.zig	delete		C4	C4	old pipeline
+lib/diag/codes/class03b.zig	delete		C4	C4	old pipeline
+lib/diag/codes/class03c.zig	delete		C4	C4	old pipeline
+lib/diag/codes/class04a.zig	delete		C4	C4	old pipeline
+lib/diag/codes/class04b.zig	delete		C4	C4	old pipeline
+lib/diag/codes/class05a.zig	delete		C4	C4	old pipeline
+lib/diag/codes/class05b.zig	delete		C4	C4	old pipeline
+lib/diag/codes/class06.zig	delete		C4	C4	old pipeline
+lib/diag/codes/class07.zig	delete		C4	C4	old pipeline
+lib/diag/codes/class08a.zig	delete		C4	C4	old pipeline
+lib/diag/codes/class08b.zig	delete		C4	C4	old pipeline
+lib/diag/codes/class09a.zig	delete		C4	C4	old pipeline
+lib/diag/codes/class09b.zig	delete		C4	C4	old pipeline
+lib/diag/codes/class10a.zig	delete		C4	C4	old pipeline
+lib/diag/codes/class10b.zig	delete		C4	C4	old pipeline
+lib/diag/codes/class12a.zig	delete		C4	C4	old pipeline
+lib/diag/codes/class12b.zig	delete		C4	C4	old pipeline
+lib/diag/entry.zig	delete		C4	C4	old pipeline
+lib/diag/json.zig	delete		C4	C4	old pipeline
+lib/diag/level.zig	delete		C4	C4	old pipeline
+lib/diag/location.zig	delete		C4	C4	old pipeline
+lib/diag/render.zig	delete		C4	C4	old pipeline
+lib/diag/root.zig	delete		C4	C4	old pipeline
+lib/diag/suggest.zig	delete		C4	C4	old pipeline
+lib/frontend/Files.zig	delete		C4	C4	old pipeline
+lib/frontend/ast.zig	delete		C4	C4	old pipeline
+lib/frontend/ast_decl.zig	delete		C4	C4	old pipeline
+lib/frontend/ast_design.zig	delete		C4	C4	old pipeline
+lib/frontend/ast_expr.zig	delete		C4	C4	old pipeline
+lib/frontend/ast_prim.zig	delete		C4	C4	old pipeline
+lib/frontend/ast_stmt.zig	delete		C4	C4	old pipeline
+lib/frontend/constfold.zig	delete		C4	C4	old pipeline
+lib/frontend/constfold_size.zig	delete		C4	C4	old pipeline
+lib/frontend/keyword.zig	delete		C4	C4	old pipeline
+lib/frontend/lexer.zig	delete		C4	C4	old pipeline
+lib/frontend/libmap.zig	delete		C4	C4	old pipeline
+lib/frontend/parser.zig	delete		C4	C4	old pipeline
+lib/frontend/parser/attributes.zig	delete		C4	C4	old pipeline
+lib/frontend/parser/concat.zig	delete		C4	C4	old pipeline
+lib/frontend/parser/connectrules.zig	delete		C4	C4	old pipeline
+lib/frontend/parser/decl.zig	delete		C4	C4	old pipeline
+lib/frontend/parser/discipline.zig	delete		C4	C4	old pipeline
+lib/frontend/parser/event.zig	delete		C4	C4	old pipeline
+lib/frontend/parser/expr.zig	delete		C4	C4	old pipeline
+lib/frontend/parser/function.zig	delete		C4	C4	old pipeline
+lib/frontend/parser/generate.zig	delete		C4	C4	old pipeline
+lib/frontend/parser/hier.zig	delete		C4	C4	old pipeline
+lib/frontend/parser/inst.zig	delete		C4	C4	old pipeline
+lib/frontend/parser/literal.zig	delete		C4	C4	old pipeline
+lib/frontend/parser/module.zig	delete		C4	C4	old pipeline
+lib/frontend/parser/net.zig	delete		C4	C4	old pipeline
+lib/frontend/parser/paramset.zig	delete		C4	C4	old pipeline
+lib/frontend/parser/source.zig	delete		C4	C4	old pipeline
+lib/frontend/parser/specify.zig	delete		C4	C4	old pipeline
+lib/frontend/parser/stmt.zig	delete		C4	C4	old pipeline
+lib/frontend/parser/timing_check.zig	delete		C4	C4	old pipeline
+lib/frontend/parser/udp.zig	delete		C4	C4	old pipeline
+lib/frontend/pp/Pp.zig	delete		C4	C4	old pipeline
+lib/frontend/pp/annex_d.zig	delete		C4	C4	old pipeline
+lib/frontend/pp/annex_e.zig	delete		C4	C4	old pipeline
+lib/frontend/pp/comments.zig	delete		C4	C4	old pipeline
+lib/frontend/pp/directive.zig	delete		C4	C4	old pipeline
+lib/frontend/pp/directive_events.zig	delete		C4	C4	old pipeline
+lib/frontend/pp/events.zig	delete		C4	C4	old pipeline
+lib/frontend/pp/include.zig	delete		C4	C4	old pipeline
+lib/frontend/pp/macro.zig	delete		C4	C4	old pipeline
+lib/frontend/pp/prelude.zig	delete		C4	C4	old pipeline
+lib/frontend/pp/protect.zig	delete		C4	C4	old pipeline
+lib/frontend/pp/scan.zig	delete		C4	C4	old pipeline
+lib/frontend/preprocessor.zig	delete		C4	C4	old pipeline
+lib/frontend/root.zig	delete		C4	C4	old pipeline
+lib/frontend/spice/card.zig	delete		C4	C4	old pipeline
+lib/frontend/spice/emit.zig	delete		C4	C4	old pipeline
+lib/frontend/spice/expr.zig	delete		C4	C4	old pipeline
+lib/frontend/spice/model.zig	delete		C4	C4	old pipeline
+lib/frontend/spice/names.zig	delete		C4	C4	old pipeline
+lib/frontend/spice/reader.zig	delete		C4	C4	old pipeline
+lib/frontend/spice_cards.zig	delete		C4	C4	old pipeline
+lib/frontend/token.zig	delete		C4	C4	old pipeline
+lib/frontend/token_value.zig	delete		C4	C4	old pipeline
+lib/frontend/wreal.zig	delete		C4	C4	old pipeline
+lib/kernels/file_kernels.zig	delete		C4	C4	old pipeline
+lib/kernels/file_table.zig	delete		C4	C4	old pipeline
+lib/kernels/filter_kernels.zig	delete		C4	C4	old pipeline
+lib/kernels/fmt.zig	delete		C4	C4	old pipeline
+lib/kernels/fold.zig	delete		C4	C4	old pipeline
+lib/kernels/hist_kernels.zig	delete		C4	C4	old pipeline
+lib/kernels/integer.zig	delete		C4	C4	old pipeline
+lib/kernels/integer_arith.zig	delete		C4	C4	old pipeline
+lib/kernels/integer_fixture.zig	delete		C4	C4	old pipeline
+lib/kernels/integer_logic.zig	delete		C4	C4	old pipeline
+lib/kernels/integer_parse.zig	delete		C4	C4	old pipeline
+lib/kernels/integer_words.zig	delete		C4	C4	old pipeline
+lib/kernels/limit_kernels.zig	delete		C4	C4	old pipeline
+lib/kernels/ops_kernels.zig	delete		C4	C4	old pipeline
+lib/kernels/ref4.zig	delete		C4	C4	old pipeline
+lib/kernels/rng_kernels.zig	delete		C4	C4	old pipeline
+lib/kernels/root.zig	delete		C4	C4	old pipeline
+lib/kernels/str_format.zig	delete		C4	C4	old pipeline
+lib/kernels/str_scan.zig	delete		C4	C4	old pipeline
+lib/kernels/str_store.zig	delete		C4	C4	old pipeline
+lib/kernels/table_kernels.zig	delete		C4	C4	old pipeline
+lib/kernels/timer_kernels.zig	delete		C4	C4	old pipeline
+lib/kernels/wide_kernels.zig	delete		C4	C4	old pipeline
+lib/osdi_dyn.zig	move	lib/std/osdi.zig	C5	C5	
+lib/osdi_dyn/abi.zig	move	lib/std/osdi/abi.zig	C5	C5	
+lib/osdi_dyn/blobs.zig	move	lib/std/osdi/blobs.zig	C5	C5	
+lib/osdi_dyn/descriptor.zig	move	lib/std/osdi/descriptor.zig	C5	C5	
+lib/osdi_dyn/eval.zig	move	lib/std/osdi/eval.zig	C5	C5	
+lib/osdi_dyn/fixture.zig	move	lib/std/osdi/fixture.zig	C5	C5	
+lib/osdi_dyn/load.zig	move	lib/std/osdi/load.zig	C5	C5	
+lib/osdi_dyn/params.zig	move	lib/std/osdi/params.zig	C5	C5	
+lib/osdi_dyn/setup.zig	move	lib/std/osdi/setup.zig	C5	C5	
+lib/osdi_dyn/tables.zig	move	lib/std/osdi/tables.zig	C5	C5	
+lib/sim/digital/Run.zig	delete		C4	C4	old pipeline
+lib/sim/digital/activations.zig	delete		C4	C4	old pipeline
+lib/sim/digital/analog_link.zig	delete		C4	C4	old pipeline
+lib/sim/digital/bind.zig	delete		C4	C4	old pipeline
+lib/sim/digital/bytecode.zig	delete		C4	C4	old pipeline
+lib/sim/digital/compile.zig	delete		C4	C4	old pipeline
+lib/sim/digital/compile_holds.zig	delete		C4	C4	old pipeline
+lib/sim/digital/compile_stmt.zig	delete		C4	C4	old pipeline
+lib/sim/digital/constness.zig	delete		C4	C4	old pipeline
+lib/sim/digital/declared.zig	delete		C4	C4	old pipeline
+lib/sim/digital/display.zig	delete		C4	C4	old pipeline
+lib/sim/digital/driver.zig	delete		C4	C4	old pipeline
+lib/sim/digital/elab.zig	delete		C4	C4	old pipeline
+lib/sim/digital/elab_declare.zig	delete		C4	C4	old pipeline
+lib/sim/digital/elab_defparams.zig	delete		C4	C4	old pipeline
+lib/sim/digital/elab_drivers.zig	delete		C4	C4	old pipeline
+lib/sim/digital/elab_generate.zig	delete		C4	C4	old pipeline
+lib/sim/digital/elab_params.zig	delete		C4	C4	old pipeline
+lib/sim/digital/elab_paths.zig	delete		C4	C4	old pipeline
+lib/sim/digital/elab_ports.zig	delete		C4	C4	old pipeline
+lib/sim/digital/elab_slots.zig	delete		C4	C4	old pipeline
+lib/sim/digital/elab_stages.zig	delete		C4	C4	old pipeline
+lib/sim/digital/elab_steps.zig	delete		C4	C4	old pipeline
+lib/sim/digital/elab_udps.zig	delete		C4	C4	old pipeline
+lib/sim/digital/elab_warnings.zig	delete		C4	C4	old pipeline
+lib/sim/digital/evaluate.zig	delete		C4	C4	old pipeline
+lib/sim/digital/evcd.zig	delete		C4	C4	old pipeline
+lib/sim/digital/exec.zig	delete		C4	C4	old pipeline
+lib/sim/digital/exec_delays.zig	delete		C4	C4	old pipeline
+lib/sim/digital/expr_types.zig	delete		C4	C4	old pipeline
+lib/sim/digital/files.zig	delete		C4	C4	old pipeline
+lib/sim/digital/gate_tables.zig	delete		C4	C4	old pipeline
+lib/sim/digital/instructions.zig	delete		C4	C4	old pipeline
+lib/sim/digital/monitor.zig	delete		C4	C4	old pipeline
+lib/sim/digital/name_search.zig	delete		C4	C4	old pipeline
+lib/sim/digital/net.zig	delete		C4	C4	old pipeline
+lib/sim/digital/options.zig	delete		C4	C4	old pipeline
+lib/sim/digital/places.zig	delete		C4	C4	old pipeline
+lib/sim/digital/queues.zig	delete		C4	C4	old pipeline
+lib/sim/digital/readmem.zig	delete		C4	C4	old pipeline
+lib/sim/digital/real_eval.zig	delete		C4	C4	old pipeline
+lib/sim/digital/resolution.zig	delete		C4	C4	old pipeline
+lib/sim/digital/root.zig	delete		C4	C4	old pipeline
+lib/sim/digital/run_diag.zig	delete		C4	C4	old pipeline
+lib/sim/digital/run_nets.zig	delete		C4	C4	old pipeline
+lib/sim/digital/run_rows.zig	delete		C4	C4	old pipeline
+lib/sim/digital/run_until.zig	delete		C4	C4	old pipeline
+lib/sim/digital/scanf.zig	delete		C4	C4	old pipeline
+lib/sim/digital/sdf.zig	delete		C4	C4	old pipeline
+lib/sim/digital/sdf_text.zig	delete		C4	C4	old pipeline
+lib/sim/digital/signal.zig	delete		C4	C4	old pipeline
+lib/sim/digital/system.zig	delete		C4	C4	old pipeline
+lib/sim/digital/system_functions.zig	delete		C4	C4	old pipeline
+lib/sim/digital/tchk.zig	delete		C4	C4	old pipeline
+lib/sim/digital/tchk_build.zig	delete		C4	C4	old pipeline
+lib/sim/digital/vcd.zig	delete		C4	C4	old pipeline
+lib/sim/digital/vcd_text.zig	delete		C4	C4	old pipeline
+lib/sim/digital/vpi.zig	delete		C4	C4	old pipeline
+lib/sim/digital/wait_lists.zig	delete		C4	C4	old pipeline
+lib/sim/digital/waiters.zig	delete		C4	C4	old pipeline
+lib/sim/mixed/coordinator.zig	delete		C4	C4	old pipeline
+lib/sim/mixed/monitors.zig	delete		C4	C4	old pipeline
+lib/sim/mixed/root.zig	delete		C4	C4	old pipeline
+lib/sim/mixed/run.zig	delete		C4	C4	old pipeline
+lib/sim/root.zig	delete		C4	C4	old pipeline
+lib/sim/rt/State.zig	delete		C4	C4	old pipeline
+lib/sim/rt/design.zig	delete		C4	C4	old pipeline
+lib/sim/rt/device.zig	delete		C4	C4	old pipeline
+lib/sim/rt/diagnostics.zig	delete		C4	C4	old pipeline
+lib/sim/rt/engine.zig	delete		C4	C4	old pipeline
+lib/sim/rt/evcd.zig	delete		C4	C4	old pipeline
+lib/sim/rt/holds.zig	delete		C4	C4	old pipeline
+lib/sim/rt/logic/operators.zig	delete		C4	C4	old pipeline
+lib/sim/rt/logic/reals.zig	delete		C4	C4	old pipeline
+lib/sim/rt/logic/root.zig	delete		C4	C4	old pipeline
+lib/sim/rt/logic/selects.zig	delete		C4	C4	old pipeline
+lib/sim/rt/logic/values.zig	delete		C4	C4	old pipeline
+lib/sim/rt/main.zig	delete		C4	C4	old pipeline
+lib/sim/rt/net/driving.zig	delete		C4	C4	old pipeline
+lib/sim/rt/net/layout.zig	delete		C4	C4	old pipeline
+lib/sim/rt/net/module_paths.zig	delete		C4	C4	old pipeline
+lib/sim/rt/net/resolution.zig	delete		C4	C4	old pipeline
+lib/sim/rt/net/root.zig	delete		C4	C4	old pipeline
+lib/sim/rt/net/switches.zig	delete		C4	C4	old pipeline
+lib/sim/rt/nonblocking.zig	delete		C4	C4	old pipeline
+lib/sim/rt/observe.zig	delete		C4	C4	old pipeline
+lib/sim/rt/planes.zig	delete		C4	C4	old pipeline
+lib/sim/rt/processes.zig	delete		C4	C4	old pipeline
+lib/sim/rt/records.zig	delete		C4	C4	old pipeline
+lib/sim/rt/root.zig	delete		C4	C4	old pipeline
+lib/sim/rt/snapshot.zig	delete		C4	C4	old pipeline
+lib/sim/rt/stores.zig	delete		C4	C4	old pipeline
+lib/sim/rt/system.zig	delete		C4	C4	old pipeline
+lib/sim/rt/tasks.zig	delete		C4	C4	old pipeline
+lib/sim/rt/transcript.zig	delete		C4	C4	old pipeline
+lib/sim/rt/waiters.zig	delete		C4	C4	old pipeline
+lib/sim/scheduler.zig	delete		C4	C4	old pipeline
+lib/sim/time.zig	delete		C4	C4	old pipeline
+lib/std/kernels.zig	keep				
+lib/std/kernels/Integer.zig	keep				
+lib/std/kernels/Integer/arith.zig	keep				
+lib/std/kernels/Integer/fixture.zig	keep				
+lib/std/kernels/Integer/logic.zig	keep				
+lib/std/kernels/Integer/parse.zig	keep				
+lib/std/kernels/Integer/ref4.zig	keep				
+lib/std/kernels/Integer/words.zig	keep				
+lib/std/kernels/ac.zig	keep				
+lib/std/kernels/family.zig	keep				
+lib/std/kernels/file.zig	keep				
+lib/std/kernels/filter.zig	keep				
+lib/std/kernels/fmt.zig	keep				
+lib/std/kernels/fold.zig	keep				
+lib/std/kernels/limit.zig	keep				
+lib/std/kernels/math.zig	keep				
+lib/std/kernels/ops.zig	keep				
+lib/std/kernels/printf.zig	keep				
+lib/std/kernels/rng.zig	keep				
+lib/std/kernels/storage.zig	keep				
+lib/std/kernels/str.zig	keep				
+lib/std/kernels/table.zig	keep				
+lib/std/kernels/wide.zig	keep				
+lib/std/sim.zig	keep				
+lib/std/sim/Builder.zig	keep				
+lib/std/sim/Device.zig	keep				
+lib/std/sim/Device/Run.zig	keep				
+lib/std/sim/Interp.zig	keep				
+lib/std/sim/Program.zig	keep				
+lib/std/sim/State.zig	keep				
+lib/std/sim/activations.zig	keep				
+lib/std/sim/analog.zig	keep				
+lib/std/sim/bench.zig	keep				
+lib/std/sim/bench/batch.zig	keep				
+lib/std/sim/bench/checks.zig	keep				
+lib/std/sim/bench/gates.zig	keep				
+lib/std/sim/bench/mixed.zig	keep				
+lib/std/sim/bench/report.zig	keep				
+lib/std/sim/bench/run.zig	keep				
+lib/std/sim/bench/solve.zig	keep				
+lib/std/sim/bench/spec.zig	keep				
+lib/std/sim/bench/step.zig	keep				
+lib/std/sim/bench/vpi.zig	keep				
+lib/std/sim/calls.zig	keep				
+lib/std/sim/display.zig	keep				
+lib/std/sim/driver_access.zig	keep				
+lib/std/sim/dump_rows.zig	keep				
+lib/std/sim/eval.zig	keep				
+lib/std/sim/evcd.zig	keep				
+lib/std/sim/exe.zig	keep				
+lib/std/sim/files.zig	keep				
+lib/std/sim/holds.zig	keep				
+lib/std/sim/logic.zig	keep				
+lib/std/sim/mixed.zig	keep				
+lib/std/sim/mixed/coordinator.zig	keep				
+lib/std/sim/mixed/monitors.zig	keep				
+lib/std/sim/mixed/test.zig	move	tests/unit/std_sim_mixed_tests.zig	C3	C3b	Z5
+lib/std/sim/mixed_rows.zig	keep				
+lib/std/sim/net.zig	keep				
+lib/std/sim/pla.zig	keep				
+lib/std/sim/queues.zig	keep				
+lib/std/sim/readmem.zig	keep				
+lib/std/sim/resolve.zig	keep				
+lib/std/sim/scan.zig	keep				
+lib/std/sim/scheduler.zig	keep				
+lib/std/sim/sdf.zig	keep				
+lib/std/sim/sdf_text.zig	keep				
+lib/std/sim/serial.zig	keep				
+lib/std/sim/small.zig	keep				
+lib/std/sim/snapshot.zig	keep				
+lib/std/sim/tchk.zig	keep				
+lib/std/sim/test.zig	move	tests/unit/std_sim_tests.zig	C3	C3b	Z5
+lib/std/sim/time.zig	keep				
+lib/std/sim/vcd.zig	keep				
+lib/std/sim/wide.zig	keep				
+lib/std/vams.zig	keep				
+lib/std/vams/Ast.zig	keep				
+lib/std/vams/Ast/errors.zig	keep				
+lib/std/vams/Ast/full.zig	keep				
+lib/std/vams/Ast/sites.zig	keep				
+lib/std/vams/Ast/test.zig	move	tests/unit/vams_Ast_tests.zig	C3	C3b	Z5: public-API tests leave lib/ (and the embedded tree)
+lib/std/vams/AstGen.zig	keep				
+lib/std/vams/AstGen/check.zig	keep				
+lib/std/vams/AstGen/decl.zig	keep				
+lib/std/vams/AstGen/design.zig	keep				
+lib/std/vams/AstGen/expr.zig	keep				
+lib/std/vams/AstGen/module.zig	keep				
+lib/std/vams/AstGen/paths.zig	keep				
+lib/std/vams/AstGen/prim.zig	keep				
+lib/std/vams/AstGen/stmt.zig	keep				
+lib/std/vams/AstGen/test.zig	move	tests/unit/vams_AstGen_tests.zig	C3	C3b	Z5: public-API tests leave lib/ (and the embedded tree)
+lib/std/vams/AstGen/udp.zig	keep				
+lib/std/vams/Diag.zig	keep				
+lib/std/vams/Diag/Levels.zig	keep				
+lib/std/vams/Diag/Wip.zig	keep				
+lib/std/vams/Diag/code.zig	keep				
+lib/std/vams/Diag/codes.zon	keep				
+lib/std/vams/Diag/render.zig	keep				
+lib/std/vams/Diag/suggest.zig	keep				
+lib/std/vams/Diag/tests.zig	move	tests/unit/vams_Diag_tests.zig	C3	C3b	Z5
+lib/std/vams/Parse.zig	keep				
+lib/std/vams/Parse/decl.zig	keep				
+lib/std/vams/Parse/design.zig	keep				
+lib/std/vams/Parse/expr.zig	keep				
+lib/std/vams/Parse/function.zig	keep				
+lib/std/vams/Parse/keywords.zig	keep				
+lib/std/vams/Parse/module.zig	keep				
+lib/std/vams/Parse/prim.zig	keep				
+lib/std/vams/Parse/stmt.zig	keep				
+lib/std/vams/Parse/udp.zig	keep				
+lib/std/vams/Preprocessor.zig	keep				
+lib/std/vams/Preprocessor/Pass.zig	keep				
+lib/std/vams/Preprocessor/directive.zig	keep				
+lib/std/vams/Preprocessor/events.zig	keep				
+lib/std/vams/Preprocessor/handlers.zig	keep				
+lib/std/vams/Preprocessor/include.zig	keep				
+lib/std/vams/Preprocessor/macro.zig	keep				
+lib/std/vams/Preprocessor/protect.zig	keep				
+lib/std/vams/Preprocessor/scan.zig	keep				
+lib/std/vams/Preprocessor/tests.zig	move	tests/unit/vams_Preprocessor_tests.zig	C3	C3b	Z5
+lib/std/vams/SysFn.zig	keep				
+lib/std/vams/Vir.zig	keep				
+lib/std/vams/Vir/Inst.zig	keep				
+lib/std/vams/Vir/print.zig	keep				
+lib/std/vams/constants.vams	keep				
+lib/std/vams/disciplines.vams	keep				
+lib/std/vams/driver_access.vams	keep				
+lib/std/vams/number_literal.zig	keep				
+lib/std/vams/render.zig	keep				
+lib/std/vams/spice.zig	keep				
+lib/std/vams/spice/Reader.zig	keep				
+lib/std/vams/spice/card.zig	keep				
+lib/std/vams/spice/emit.zig	keep				
+lib/std/vams/spice/expr.zig	keep				
+lib/std/vams/spice/model.zig	keep				
+lib/std/vams/spice/tests.zig	move	tests/unit/vams_spice_tests.zig	C3	C3b	Z5
+lib/std/vams/spice_primitives.vams	keep				
+lib/std/vams/tokenizer.zig	keep				
+lib/vpi/Binding.zig	keep				plan-vpi's library (V0a-V10); C5 does not move it
+lib/vpi/Handles.zig	keep				plan-vpi's library (V0a-V10); C5 does not move it
+lib/vpi/Table.zig	keep				plan-vpi's library (V0a-V10); C5 does not move it
+lib/vpi/abi.zig	keep				plan-vpi's library (V0a-V10); C5 does not move it
+lib/vpi/analog.zig	keep				plan-vpi's library (V0a-V10); C5 does not move it
+lib/vpi/analog_call.zig	keep				plan-vpi's library (V0a-V10); C5 does not move it
+lib/vpi/analog_value.zig	keep				plan-vpi's library (V0a-V10); C5 does not move it
+lib/vpi/analog_walk.zig	keep				plan-vpi's library (V0a-V10); C5 does not move it
+lib/vpi/callback.zig	keep				plan-vpi's library (V0a-V10); C5 does not move it
+lib/vpi/callback_fire.zig	keep				plan-vpi's library (V0a-V10); C5 does not move it
+lib/vpi/delays.zig	keep				plan-vpi's library (V0a-V10); C5 does not move it
+lib/vpi/include/vpi_user.h	keep				plan-vpi's library (V0a-V10); C5 does not move it
+lib/vpi/print.zig	keep				plan-vpi's library (V0a-V10); C5 does not move it
+lib/vpi/property.zig	keep				plan-vpi's library (V0a-V10); C5 does not move it
+lib/vpi/root.zig	keep				plan-vpi's library (V0a-V10); C5 does not move it
+lib/vpi/run.zig	keep				plan-vpi's library (V0a-V10); C5 does not move it
+lib/vpi/session.zig	keep				plan-vpi's library (V0a-V10); C5 does not move it
+lib/vpi/status.zig	keep				plan-vpi's library (V0a-V10); C5 does not move it
+lib/vpi/systf.zig	keep				plan-vpi's library (V0a-V10); C5 does not move it
+lib/vpi/traverse.zig	keep				plan-vpi's library (V0a-V10); C5 does not move it
+lib/vpi/user.zig	keep				plan-vpi's library (V0a-V10); C5 does not move it
+lib/vpi/va.zig	keep				plan-vpi's library (V0a-V10); C5 does not move it
+lib/vpi/value.zig	keep				plan-vpi's library (V0a-V10); C5 does not move it
+lib/vpi/value_put.zig	keep				plan-vpi's library (V0a-V10); C5 does not move it
+lib/vpi/value_text.zig	keep				plan-vpi's library (V0a-V10); C5 does not move it
+lib/vpi/varargs.c	keep				plan-vpi's library (V0a-V10); C5 does not move it
+src/Air.zig	keep				
+src/Air/Device.zig	keep				
+src/Air/Float.zig	keep				
+src/Air/Float/Walk.zig	keep				
+src/Air/Float/domain.zig	keep				
+src/Air/Float/verdict.zig	keep				
+src/Air/Interval.zig	keep				
+src/Air/Legalize.zig	keep				
+src/Air/Setup.zig	keep				
+src/Air/Verify.zig	keep				
+src/Air/interp.zig	keep				
+src/Air/print.zig	keep				
+src/Air/tan.zig	keep				
+src/Compilation.zig	delete		C4	C4	old pipeline spine; src/next/Compilation.zig takes the path at C5
+src/Compilation/Config.zig	delete		C4	C4	old pipeline
+src/Compilation/Result.zig	delete		C4	C4	old pipeline
+src/Compilation/analyze.zig	delete		C4	C4	old pipeline
+src/Compilation/library.zig	delete		C4	C4	old pipeline
+src/Compilation/osdi.zig	delete		C4	C4	old pipeline
+src/Compilation/read_failed.zig	delete		C4	C4	old pipeline
+src/Compilation/request.zig	delete		C4	C4	old pipeline
+src/Compilation/testbench.zig	delete		C4	C4	old pipeline
+src/Compilation/verilog.zig	delete		C4	C4	old pipeline
+src/InternPool.zig	keep				
+src/Sema.zig	keep				
+src/Sema/access.zig	keep				
+src/Sema/aggregate.zig	keep				
+src/Sema/array.zig	keep				
+src/Sema/attr.zig	keep				
+src/Sema/bits.zig	keep				
+src/Sema/branch.zig	keep				
+src/Sema/call_facts.zig	keep				
+src/Sema/case.zig	keep				
+src/Sema/case_eq.zig	keep				
+src/Sema/checks.zig	keep				
+src/Sema/condbr.zig	keep				
+src/Sema/connect.zig	keep				
+src/Sema/contrib.zig	keep				
+src/Sema/control.zig	keep				
+src/Sema/cycle.zig	keep				
+src/Sema/decl.zig	keep				
+src/Sema/defparam.zig	keep				
+src/Sema/derive.zig	keep				
+src/Sema/derive_test.zig	move	tests/unit/sema_derive_tests.zig	C3	C3b	Z5
+src/Sema/digital.zig	keep				
+src/Sema/digital/constness.zig	keep				
+src/Sema/digital/decl.zig	keep				
+src/Sema/digital/domain.zig	keep				
+src/Sema/digital/drivers.zig	keep				
+src/Sema/digital/expr.zig	keep				
+src/Sema/digital/format.zig	keep				
+src/Sema/digital/gates.zig	keep				
+src/Sema/digital/hier.zig	keep				
+src/Sema/digital/holds.zig	keep				
+src/Sema/digital/link.zig	keep				
+src/Sema/digital/nets.zig	keep				
+src/Sema/digital/order.zig	keep				
+src/Sema/digital/place.zig	keep				
+src/Sema/digital/ports.zig	keep				
+src/Sema/digital/redecl.zig	keep				
+src/Sema/digital/sdf.zig	keep				
+src/Sema/digital/sites.zig	keep				plan-digital's T8 removes this walk when the RTLIL emitter owns its refusal sites (vbackends Z4); not a switch step
+src/Sema/digital/sites/Walk.zig	keep				plan-digital's T8 removes this walk when the RTLIL emitter owns its refusal sites (vbackends Z4); not a switch step
+src/Sema/digital/sites/Walk/body.zig	keep				plan-digital's T8 removes this walk when the RTLIL emitter owns its refusal sites (vbackends Z4); not a switch step
+src/Sema/digital/sites/Walk/expr.zig	keep				plan-digital's T8 removes this walk when the RTLIL emitter owns its refusal sites (vbackends Z4); not a switch step
+src/Sema/digital/sites_test.zig	move	tests/unit/sema_sites_tests.zig	C3	C3b	Z5; goes with sites/ if plan-digital's T8 removes the walk (vbackends Z4)
+src/Sema/digital/specify.zig	keep				
+src/Sema/digital/stmt.zig	keep				
+src/Sema/digital/sub.zig	keep				
+src/Sema/digital/sysfn.zig	keep				
+src/Sema/digital/task.zig	keep				
+src/Sema/digital/tchk.zig	keep				
+src/Sema/digital/time0.zig	keep				
+src/Sema/digital/timescale.zig	keep				
+src/Sema/digital/top.zig	keep				
+src/Sema/digital/vars.zig	keep				
+src/Sema/digital/vcd.zig	keep				
+src/Sema/digital/vpi.zig	keep				
+src/Sema/digital_test.zig	move	tests/unit/sema_digital_tests.zig	C3	C3b	Z5
+src/Sema/discipline.zig	keep				
+src/Sema/discrete.zig	keep				
+src/Sema/discrete_check.zig	keep				
+src/Sema/dist.zig	keep				
+src/Sema/eval.zig	keep				
+src/Sema/eval_1364.zig	keep				
+src/Sema/eval_1364_fn.zig	keep				
+src/Sema/eval_fn.zig	keep				
+src/Sema/expr.zig	keep				
+src/Sema/filter.zig	keep				
+src/Sema/finite.zig	keep				
+src/Sema/fold.zig	keep				
+src/Sema/format.zig	keep				
+src/Sema/func.zig	keep				
+src/Sema/genfor.zig	keep				
+src/Sema/held.zig	keep				
+src/Sema/held_writes.zig	keep				
+src/Sema/hier.zig	keep				
+src/Sema/indirect.zig	keep				
+src/Sema/kernel.zig	keep				
+src/Sema/library.zig	keep				
+src/Sema/limit.zig	keep				
+src/Sema/locate.zig	keep				
+src/Sema/lower_test.zig	move	tests/unit/sema_lower_tests.zig	C3	C3b	Z5
+src/Sema/mfactor.zig	keep				
+src/Sema/nature.zig	keep				
+src/Sema/net.zig	keep				
+src/Sema/netlist.zig	keep				
+src/Sema/op.zig	keep				
+src/Sema/param.zig	keep				
+src/Sema/param_check.zig	keep				
+src/Sema/param_paramset.zig	keep				
+src/Sema/param_test.zig	move	tests/unit/sema_param_tests.zig	C3	C3b	Z5
+src/Sema/paramset.zig	keep				
+src/Sema/portbind.zig	keep				
+src/Sema/probe.zig	keep				
+src/Sema/reactive.zig	keep				
+src/Sema/resolve.zig	keep				
+src/Sema/scope.zig	keep				
+src/Sema/sign.zig	keep				
+src/Sema/simprobe.zig	keep				
+src/Sema/source_check.zig	keep				
+src/Sema/string.zig	keep				
+src/Sema/subset.zig	keep				
+src/Sema/syscall.zig	keep				
+src/Sema/table.zig	keep				
+src/Sema/test.zig	move	tests/unit/sema_tests.zig	C3	C3b	Z5
+src/Sema/timepoint.zig	keep				
+src/Sema/timer.zig	keep				
+src/Sema/variable.zig	keep				
+src/Sema/vpi.zig	keep				
+src/Sema/walk.zig	keep				
+src/Zcu.zig	keep				
+src/analog/Lower.zig	delete		C4	C4	old pipeline
+src/analog/accum.zig	delete		C4	C4	old pipeline
+src/analog/analog_op.zig	delete		C4	C4	old pipeline
+src/analog/assign.zig	delete		C4	C4	old pipeline
+src/analog/branch.zig	delete		C4	C4	old pipeline
+src/analog/clog2.zig	delete		C4	C4	old pipeline
+src/analog/coerce.zig	delete		C4	C4	old pipeline
+src/analog/constfold.zig	delete		C4	C4	old pipeline
+src/analog/context.zig	delete		C4	C4	old pipeline
+src/analog/contrib.zig	delete		C4	C4	old pipeline
+src/analog/control.zig	delete		C4	C4	old pipeline
+src/analog/discipline.zig	delete		C4	C4	old pipeline
+src/analog/discrete_check.zig	delete		C4	C4	old pipeline
+src/analog/discrete_input.zig	delete		C4	C4	old pipeline
+src/analog/discrete_mark.zig	delete		C4	C4	old pipeline
+src/analog/display.zig	delete		C4	C4	old pipeline
+src/analog/dom_tree.zig	delete		C4	C4	old pipeline
+src/analog/event.zig	delete		C4	C4	old pipeline
+src/analog/event_args.zig	delete		C4	C4	old pipeline
+src/analog/expr.zig	delete		C4	C4	old pipeline
+src/analog/expr_access.zig	delete		C4	C4	old pipeline
+src/analog/expr_case.zig	delete		C4	C4	old pipeline
+src/analog/expr_concat.zig	delete		C4	C4	old pipeline
+src/analog/expr_cond.zig	delete		C4	C4	old pipeline
+src/analog/expr_name.zig	delete		C4	C4	old pipeline
+src/analog/expr_op.zig	delete		C4	C4	old pipeline
+src/analog/expr_select.zig	delete		C4	C4	old pipeline
+src/analog/finite.zig	delete		C4	C4	old pipeline
+src/analog/format.zig	delete		C4	C4	old pipeline
+src/analog/func.zig	delete		C4	C4	old pipeline
+src/analog/harness.zig	delete		C4	C4	old pipeline
+src/analog/held.zig	delete		C4	C4	old pipeline
+src/analog/hier_name.zig	delete		C4	C4	old pipeline
+src/analog/indirect.zig	delete		C4	C4	old pipeline
+src/analog/initial_state.zig	delete		C4	C4	old pipeline
+src/analog/kernel_ctl.zig	delete		C4	C4	old pipeline
+src/analog/limit.zig	delete		C4	C4	old pipeline
+src/analog/loop.zig	delete		C4	C4	old pipeline
+src/analog/lvalue.zig	delete		C4	C4	old pipeline
+src/analog/math.zig	delete		C4	C4	old pipeline
+src/analog/module.zig	delete		C4	C4	old pipeline
+src/analog/node.zig	delete		C4	C4	old pipeline
+src/analog/node_discipline.zig	delete		C4	C4	old pipeline
+src/analog/node_ref.zig	delete		C4	C4	old pipeline
+src/analog/noise_op.zig	delete		C4	C4	old pipeline
+src/analog/noise_src.zig	delete		C4	C4	old pipeline
+src/analog/param.zig	delete		C4	C4	old pipeline
+src/analog/phi_value.zig	delete		C4	C4	old pipeline
+src/analog/random.zig	delete		C4	C4	old pipeline
+src/analog/reactive.zig	delete		C4	C4	old pipeline
+src/analog/root.zig	delete		C4	C4	old pipeline
+src/analog/shape.zig	delete		C4	C4	old pipeline
+src/analog/slice.zig	delete		C4	C4	old pipeline
+src/analog/source_check.zig	delete		C4	C4	old pipeline
+src/analog/ssa.zig	delete		C4	C4	old pipeline
+src/analog/static.zig	delete		C4	C4	old pipeline
+src/analog/status.zig	delete		C4	C4	old pipeline
+src/analog/stmt.zig	delete		C4	C4	old pipeline
+src/analog/string_io.zig	delete		C4	C4	old pipeline
+src/analog/sysfunc.zig	delete		C4	C4	old pipeline
+src/analog/sysfunc_args.zig	delete		C4	C4	old pipeline
+src/analog/sysfunc_context.zig	delete		C4	C4	old pipeline
+src/analog/systask.zig	delete		C4	C4	old pipeline
+src/analog/table_model.zig	delete		C4	C4	old pipeline
+src/analog/timepoint.zig	delete		C4	C4	old pipeline
+src/analog/timer.zig	delete		C4	C4	old pipeline
+src/analog/var.zig	delete		C4	C4	old pipeline
+src/analog/wide.zig	delete		C4	C4	old pipeline
+src/cli/Cli.zig	delete		C4	C4	old pipeline
+src/cli/analog.zig	delete		C4	C4	old pipeline
+src/cli/args.zig	delete		C4	C4	old pipeline
+src/cli/digital.zig	delete		C4	C4	old pipeline
+src/cli/global_cache.zig	delete		C4	C4	old pipeline
+src/cli/lsp.zig	delete		C4	C4	old pipeline
+src/cli/lsp_diagnostics.zig	delete		C4	C4	old pipeline
+src/cli/report.zig	delete		C4	C4	old pipeline
+src/cli/usage.zig	delete		C4	C4	old pipeline
+src/codegen.zig	keep				
+src/codegen/behavioural.zig	keep				--emit-verilog over Air; the VPI tables
+src/codegen/behavioural/drive.zig	keep				--emit-verilog over Air; the VPI tables
+src/codegen/behavioural/ports.zig	keep				--emit-verilog over Air; the VPI tables
+src/codegen/behavioural/refusal.zig	keep				--emit-verilog over Air; the VPI tables
+src/codegen/behavioural/sample.zig	keep				--emit-verilog over Air; the VPI tables
+src/codegen/behavioural/settle.zig	keep				--emit-verilog over Air; the VPI tables
+src/codegen/behavioural/write.zig	keep				--emit-verilog over Air; the VPI tables
+src/codegen/bench.zig	move	src/codegen/exe.zig	C5	C5	C4 freed the path
+src/codegen/bench/operands.zig	move	src/codegen/exe/operands.zig	C5	C5	
+src/codegen/bench/parse.zig	move	src/codegen/exe/parse.zig	C5	C5	
+src/codegen/bench/spec.zig	move	src/codegen/exe/spec.zig	C5	C5	
+src/codegen/bench/test.zig	move	tests/unit/codegen_exe_tests.zig	C3	C3b	Z5
+src/codegen/device/Gen.zig	delete		C4	C4	old pipeline
+src/codegen/device/cg_display.zig	delete		C4	C4	old pipeline
+src/codegen/device/cg_file_io.zig	delete		C4	C4	old pipeline
+src/codegen/device/cg_filters.zig	delete		C4	C4	old pipeline
+src/codegen/device/cg_format.zig	delete		C4	C4	old pipeline
+src/codegen/device/cg_limit.zig	delete		C4	C4	old pipeline
+src/codegen/device/cg_limit_args.zig	delete		C4	C4	old pipeline
+src/codegen/device/cg_limit_seed.zig	delete		C4	C4	old pipeline
+src/codegen/device/cg_say.zig	delete		C4	C4	old pipeline
+src/codegen/device/cg_strcap.zig	delete		C4	C4	old pipeline
+src/codegen/device/codegen.zig	delete		C4	C4	old pipeline
+src/codegen/device/codegen/accept.zig	delete		C4	C4	old pipeline
+src/codegen/device/codegen/breakpoints.zig	delete		C4	C4	old pipeline
+src/codegen/device/codegen/call.zig	delete		C4	C4	old pipeline
+src/codegen/device/codegen/call_analysis.zig	delete		C4	C4	old pipeline
+src/codegen/device/codegen/call_gate.zig	delete		C4	C4	old pipeline
+src/codegen/device/codegen/call_operator.zig	delete		C4	C4	old pipeline
+src/codegen/device/codegen/call_systf.zig	delete		C4	C4	old pipeline
+src/codegen/device/codegen/card_checks.zig	delete		C4	C4	old pipeline
+src/codegen/device/codegen/cfg.zig	delete		C4	C4	old pipeline
+src/codegen/device/codegen/collapse.zig	delete		C4	C4	old pipeline
+src/codegen/device/codegen/dispatch.zig	delete		C4	C4	old pipeline
+src/codegen/device/codegen/dispatch_q.zig	delete		C4	C4	old pipeline
+src/codegen/device/codegen/family.zig	delete		C4	C4	old pipeline
+src/codegen/device/codegen/field_taint.zig	delete		C4	C4	old pipeline
+src/codegen/device/codegen/field_use.zig	delete		C4	C4	old pipeline
+src/codegen/device/codegen/file.zig	delete		C4	C4	old pipeline
+src/codegen/device/codegen/float/lanes.zig	delete		C4	C4	old pipeline
+src/codegen/device/codegen/float/mode.zig	delete		C4	C4	old pipeline
+src/codegen/device/codegen/harness.zig	delete		C4	C4	old pipeline
+src/codegen/device/codegen/host_expr.zig	delete		C4	C4	old pipeline
+src/codegen/device/codegen/instance.zig	delete		C4	C4	old pipeline
+src/codegen/device/codegen/jac_tables.zig	delete		C4	C4	old pipeline
+src/codegen/device/codegen/kernel_text.zig	delete		C4	C4	old pipeline
+src/codegen/device/codegen/kernel_text/ac.zig	delete		C4	C4	old pipeline
+src/codegen/device/codegen/kernel_text/family.zig	delete		C4	C4	old pipeline
+src/codegen/device/codegen/kernel_text/math.zig	delete		C4	C4	old pipeline
+src/codegen/device/codegen/kernel_text/storage.zig	delete		C4	C4	old pipeline
+src/codegen/device/codegen/kernel_text/unit_file.zig	delete		C4	C4	old pipeline
+src/codegen/device/codegen/mask.zig	delete		C4	C4	old pipeline
+src/codegen/device/codegen/model.zig	delete		C4	C4	old pipeline
+src/codegen/device/codegen/noise.zig	delete		C4	C4	old pipeline
+src/codegen/device/codegen/op_zig.zig	delete		C4	C4	old pipeline
+src/codegen/device/codegen/opcode_zig.zig	delete		C4	C4	old pipeline
+src/codegen/device/codegen/operator_ctrl.zig	delete		C4	C4	old pipeline
+src/codegen/device/codegen/opvars.zig	delete		C4	C4	old pipeline
+src/codegen/device/codegen/plan/args.zig	delete		C4	C4	old pipeline
+src/codegen/device/codegen/plan/branches.zig	delete		C4	C4	old pipeline
+src/codegen/device/codegen/plan/core.zig	delete		C4	C4	old pipeline
+src/codegen/device/codegen/plan/inline.zig	delete		C4	C4	old pipeline
+src/codegen/device/codegen/plan/jac.zig	delete		C4	C4	old pipeline
+src/codegen/device/codegen/plan/jobs.zig	delete		C4	C4	old pipeline
+src/codegen/device/codegen/plan/limit.zig	delete		C4	C4	old pipeline
+src/codegen/device/codegen/plan/names.zig	delete		C4	C4	old pipeline
+src/codegen/device/codegen/plan/noise.zig	delete		C4	C4	old pipeline
+src/codegen/device/codegen/plan/qsite.zig	delete		C4	C4	old pipeline
+src/codegen/device/codegen/plan/topology.zig	delete		C4	C4	old pipeline
+src/codegen/device/codegen/plan/unit.zig	delete		C4	C4	old pipeline
+src/codegen/device/codegen/prelude.zig	delete		C4	C4	old pipeline
+src/codegen/device/codegen/render.zig	delete		C4	C4	old pipeline
+src/codegen/device/codegen/render_array.zig	delete		C4	C4	old pipeline
+src/codegen/device/codegen/render_op.zig	delete		C4	C4	old pipeline
+src/codegen/device/codegen/render_sysfunc.zig	delete		C4	C4	old pipeline
+src/codegen/device/codegen/setup.zig	delete		C4	C4	old pipeline
+src/codegen/device/codegen/setup_chunk.zig	delete		C4	C4	old pipeline
+src/codegen/device/codegen/stamp_lin.zig	delete		C4	C4	old pipeline
+src/codegen/device/codegen/stamps.zig	delete		C4	C4	old pipeline
+src/codegen/device/codegen/state.zig	delete		C4	C4	old pipeline
+src/codegen/device/codegen/state_ctl.zig	delete		C4	C4	old pipeline
+src/codegen/device/codegen/status.zig	delete		C4	C4	old pipeline
+src/codegen/device/codegen/switch_row.zig	delete		C4	C4	old pipeline
+src/codegen/device/codegen/timepoint.zig	delete		C4	C4	old pipeline
+src/codegen/device/codegen/unit.zig	delete		C4	C4	old pipeline
+src/codegen/device/codegen/unit_body.zig	delete		C4	C4	old pipeline
+src/codegen/device/codegen/unknowns.zig	delete		C4	C4	old pipeline
+src/codegen/device/codegen/wide.zig	delete		C4	C4	old pipeline
+src/codegen/device/prepare.zig	delete		C4	C4	old pipeline
+src/codegen/device/root.zig	delete		C4	C4	old pipeline
+src/codegen/digital/Emitter.zig	delete		C4	C4	old pipeline
+src/codegen/digital/assign.zig	delete		C4	C4	old pipeline
+src/codegen/digital/calls.zig	delete		C4	C4	old pipeline
+src/codegen/digital/design_table.zig	delete		C4	C4	old pipeline
+src/codegen/digital/device.zig	delete		C4	C4	old pipeline
+src/codegen/digital/drivers.zig	delete		C4	C4	old pipeline
+src/codegen/digital/expr.zig	delete		C4	C4	old pipeline
+src/codegen/digital/expr_real.zig	delete		C4	C4	old pipeline
+src/codegen/digital/expr_select.zig	delete		C4	C4	old pipeline
+src/codegen/digital/expr_system.zig	delete		C4	C4	old pipeline
+src/codegen/digital/instruction.zig	delete		C4	C4	old pipeline
+src/codegen/digital/layout.zig	delete		C4	C4	old pipeline
+src/codegen/digital/native.zig	delete		C4	C4	old pipeline
+src/codegen/digital/nets.zig	delete		C4	C4	old pipeline
+src/codegen/digital/plan.zig	delete		C4	C4	old pipeline
+src/codegen/digital/plan_nodes.zig	delete		C4	C4	old pipeline
+src/codegen/digital/plane_words.zig	delete		C4	C4	old pipeline
+src/codegen/digital/processes.zig	delete		C4	C4	old pipeline
+src/codegen/digital/program.zig	delete		C4	C4	old pipeline
+src/codegen/digital/root.zig	delete		C4	C4	old pipeline
+src/codegen/digital/rtlil.zig	delete		C4	C4	old pipeline
+src/codegen/digital/rtlil_emitter.zig	delete		C4	C4	old pipeline
+src/codegen/digital/rtlil_expr.zig	delete		C4	C4	old pipeline
+src/codegen/digital/rtlil_fold.zig	delete		C4	C4	old pipeline
+src/codegen/digital/rtlil_module.zig	delete		C4	C4	old pipeline
+src/codegen/digital/rtlil_proc.zig	delete		C4	C4	old pipeline
+src/codegen/digital/rtlil_table.zig	delete		C4	C4	old pipeline
+src/codegen/digital/settle.zig	delete		C4	C4	old pipeline
+src/codegen/digital/show.zig	delete		C4	C4	old pipeline
+src/codegen/digital/step_local.zig	delete		C4	C4	old pipeline
+src/codegen/digital/tasks.zig	delete		C4	C4	old pipeline
+src/codegen/digital/timing.zig	delete		C4	C4	old pipeline
+src/codegen/digital_next.zig	move	src/codegen/digital.zig	C5	C5	
+src/codegen/digital_next/native.zig	move	src/codegen/digital/native.zig	C5	C5	
+src/codegen/examples.zig	keep				exported test support (AGENTS.md Layout)
+src/codegen/exe/facts.zig	delete		C4	C4	old pipeline
+src/codegen/exe/mixed.zig	delete		C4	C4	old pipeline
+src/codegen/exe/operands.zig	delete		C4	C4	old pipeline
+src/codegen/exe/parse.zig	delete		C4	C4	old pipeline
+src/codegen/exe/parts.zig	delete		C4	C4	old pipeline
+src/codegen/exe/point_checks.zig	delete		C4	C4	old pipeline
+src/codegen/exe/points.zig	delete		C4	C4	old pipeline
+src/codegen/exe/root.zig	delete		C4	C4	old pipeline
+src/codegen/exe/runner.zig	delete		C4	C4	old pipeline
+src/codegen/exe/spec.zig	delete		C4	C4	old pipeline
+src/codegen/exe/table_checks.zig	delete		C4	C4	old pipeline
+src/codegen/exe/text.zig	delete		C4	C4	old pipeline
+src/codegen/exe/text/adapter_head.zig.txt	delete		C4	C4	old pipeline
+src/codegen/exe/text/adapter_tail.zig.txt	delete		C4	C4	old pipeline
+src/codegen/exe/text/big_stack.zig.txt	delete		C4	C4	old pipeline
+src/codegen/exe/text/body.zig.txt	delete		C4	C4	old pipeline
+src/codegen/exe/text/head.zig.txt	delete		C4	C4	old pipeline
+src/codegen/exe/text/mixed_head.zig.txt	delete		C4	C4	old pipeline
+src/codegen/exe/text/mixed_tail.zig.txt	delete		C4	C4	old pipeline
+src/codegen/exe/text/pwl.zig.txt	delete		C4	C4	old pipeline
+src/codegen/exe/text/vpi_head.zig.txt	delete		C4	C4	old pipeline
+src/codegen/exe/text/vpi_tail.zig.txt	delete		C4	C4	old pipeline
+src/codegen/exe/vpi.zig	delete		C4	C4	old pipeline
+src/codegen/rtlil.zig	keep				
+src/codegen/rtlil/Module.zig	keep				
+src/codegen/rtlil/emit.zig	keep				
+src/codegen/rtlil/expr.zig	keep				
+src/codegen/rtlil/proc.zig	keep				
+src/codegen/test.zig	move	tests/unit/codegen_tests.zig	C3	C3b	Z5; the old file of that name is deleted first in C3
+src/codegen/verilog/Interp.zig	delete		C4	C4	old pipeline
+src/codegen/verilog/drive.zig	delete		C4	C4	old pipeline
+src/codegen/verilog/ports.zig	delete		C4	C4	old pipeline
+src/codegen/verilog/refusal.zig	delete		C4	C4	old pipeline
+src/codegen/verilog/root.zig	delete		C4	C4	old pipeline
+src/codegen/verilog/sample.zig	delete		C4	C4	old pipeline
+src/codegen/verilog/settle.zig	delete		C4	C4	old pipeline
+src/codegen/verilog/write.zig	delete		C4	C4	old pipeline
+src/codegen/vpi.zig	keep				--emit-verilog over Air; the VPI tables
+src/codegen/vpi/analog.zig	keep				--emit-verilog over Air; the VPI tables
+src/codegen/vpi/code.zig	keep				--emit-verilog over Air; the VPI tables
+src/codegen/vpi/structure.zig	keep				--emit-verilog over Air; the VPI tables
+src/codegen/zig.zig	keep				
+src/codegen/zig/DeclGen.zig	keep				
+src/codegen/zig/Function.zig	keep				
+src/codegen/zig/Ident.zig	keep				
+src/codegen/zig/Liveness.zig	keep				
+src/codegen/zig/array.zig	keep				
+src/codegen/zig/calls.zig	keep				
+src/codegen/zig/collapse.zig	keep				
+src/codegen/zig/emit.zig	keep				
+src/codegen/zig/files.zig	keep				
+src/codegen/zig/host.zig	keep				
+src/codegen/zig/limit.zig	keep				
+src/codegen/zig/noise.zig	keep				
+src/codegen/zig/ops.zig	keep				
+src/codegen/zig/ops/delay.zig	keep				
+src/codegen/zig/ops/events.zig	keep				
+src/codegen/zig/ops/filter.zig	keep				
+src/codegen/zig/paths.zig	keep				
+src/codegen/zig/random.zig	keep				
+src/codegen/zig/say.zig	keep				
+src/codegen/zig/stamps.zig	keep				
+src/codegen/zig/state.zig	keep				
+src/codegen/zig/status.zig	keep				
+src/codegen/zig/strings.zig	keep				
+src/codegen/zig/switch_row.zig	keep				
+src/codegen/zig/systf.zig	keep				
+src/codegen/zig/vpi.zig	keep				
+src/dynlib.zig	keep				
+src/elab/Flatten.zig	delete		C4	C4	old pipeline
+src/elab/access.zig	delete		C4	C4	old pipeline
+src/elab/alias.zig	delete		C4	C4	old pipeline
+src/elab/clone_decl.zig	delete		C4	C4	old pipeline
+src/elab/clone_expr.zig	delete		C4	C4	old pipeline
+src/elab/clone_stmt.zig	delete		C4	C4	old pipeline
+src/elab/connect_rule.zig	delete		C4	C4	old pipeline
+src/elab/decl_check.zig	delete		C4	C4	old pipeline
+src/elab/defparam.zig	delete		C4	C4	old pipeline
+src/elab/design.zig	delete		C4	C4	old pipeline
+src/elab/discipline_rules.zig	delete		C4	C4	old pipeline
+src/elab/dist.zig	delete		C4	C4	old pipeline
+src/elab/elaborate.zig	delete		C4	C4	old pipeline
+src/elab/fixture.zig	delete		C4	C4	old pipeline
+src/elab/flat_name.zig	delete		C4	C4	old pipeline
+src/elab/fold.zig	delete		C4	C4	old pipeline
+src/elab/generate.zig	delete		C4	C4	old pipeline
+src/elab/hier_param.zig	delete		C4	C4	old pipeline
+src/elab/insert.zig	delete		C4	C4	old pipeline
+src/elab/instance.zig	delete		C4	C4	old pipeline
+src/elab/lookup.zig	delete		C4	C4	old pipeline
+src/elab/ooc.zig	delete		C4	C4	old pipeline
+src/elab/override.zig	delete		C4	C4	old pipeline
+src/elab/paramset.zig	delete		C4	C4	old pipeline
+src/elab/paramset_dist.zig	delete		C4	C4	old pipeline
+src/elab/paramset_select.zig	delete		C4	C4	old pipeline
+src/elab/ports.zig	delete		C4	C4	old pipeline
+src/elab/primitive.zig	delete		C4	C4	old pipeline
+src/elab/resolve.zig	delete		C4	C4	old pipeline
+src/elab/root.zig	delete		C4	C4	old pipeline
+src/elab/segment.zig	delete		C4	C4	old pipeline
+src/elab/spice_case.zig	delete		C4	C4	old pipeline
+src/elab/walk.zig	delete		C4	C4	old pipeline
+src/ir/Lowered.zig	delete		C4	C4	old pipeline
+src/ir/Mir.zig	delete		C4	C4	old pipeline
+src/ir/callee.zig	delete		C4	C4	old pipeline
+src/ir/callee_table.zig	delete		C4	C4	old pipeline
+src/ir/mir_blocks.zig	delete		C4	C4	old pipeline
+src/ir/mir_guards.zig	delete		C4	C4	old pipeline
+src/ir/mir_insts.zig	delete		C4	C4	old pipeline
+src/ir/mir_values.zig	delete		C4	C4	old pipeline
+src/ir/names.zig	delete		C4	C4	old pipeline
+src/ir/op.zig	delete		C4	C4	old pipeline
+src/ir/opcode.zig	delete		C4	C4	old pipeline
+src/ir/root.zig	delete		C4	C4	old pipeline
+src/ir/simparam.zig	delete		C4	C4	old pipeline
+src/link.zig	keep				
+src/link/File.zig	keep				
+src/link/Queue.zig	keep				
+src/link/Server.zig	keep				
+src/link/Zig.zig	keep				
+src/link/check.zig	keep				
+src/link/exe.zig	keep				
+src/link/test.zig	move	tests/unit/link_tests.zig	C3	C3b	Z5
+src/link/tree.zig	keep				
+src/main.zig	delete		C4	C4	old pipeline driver; unused from C2
+src/next/Compilation.zig	move	src/Compilation.zig	C5	C5	module row `comp` becomes `vera`
+src/next/Compilation/Config.zig	move	src/Compilation/Config.zig	C5	C5	
+src/next/Compilation/air_passes.zig	merge	src/Compilation.zig	C5	C5	Z3 (V2, V3)
+src/next/Compilation/backend.zig	merge	src/Compilation.zig	C5	C5	Z3 (V2, V3)
+src/next/Compilation/errors.zig	merge	src/Compilation.zig	C5	C5	Z3 (V2, V3)
+src/next/Compilation/frontend.zig	merge	src/Compilation.zig	C5	C5	Z3 (V2, V3)
+src/next/Compilation/legacy.zig	move	src/Compilation/legacy.zig	C5	C5	
+src/next/Compilation/libmap.zig	move	src/Compilation/libmap.zig	C5	C5	
+src/next/Compilation/test.zig	move	tests/unit/compilation_tests.zig	C3	C3b	Z5
+src/next/cli/Options.zig	merge	src/main.zig	C5	C5	Z1 (V1): a pure move, `vera --help` byte-equal
+src/next/cli/args.zig	merge	src/main.zig	C5	C5	Z1 (V1): a pure move, `vera --help` byte-equal
+src/next/cli/global_cache.zig	merge	src/main.zig	C5	C5	Z1, with args/Options/usage
+src/next/cli/usage.zig	merge	src/main.zig	C5	C5	Z1 (V1): a pure move, `vera --help` byte-equal
+src/next/lsp.zig	move	src/lsp.zig	C5	C5	
+src/next/lsp_diagnostics.zig	merge	src/lsp.zig	C5	C5	Z2 (V4)
+src/next/main.zig	move	src/main.zig	C5	C5	
+src/prove/Analysis.zig	delete		C4	C4	old pipeline
+src/prove/Interval.zig	delete		C4	C4	old pipeline
+src/prove/Prover.zig	delete		C4	C4	old pipeline
+src/prove/cfg.zig	delete		C4	C4	old pipeline
+src/prove/deps.zig	delete		C4	C4	old pipeline
+src/prove/domain.zig	delete		C4	C4	old pipeline
+src/prove/falsify.zig	delete		C4	C4	old pipeline
+src/prove/fixture.zig	delete		C4	C4	old pipeline
+src/prove/folds.zig	delete		C4	C4	old pipeline
+src/prove/guards.zig	delete		C4	C4	old pipeline
+src/prove/held.zig	delete		C4	C4	old pipeline
+src/prove/ifconv.zig	delete		C4	C4	old pipeline
+src/prove/input.zig	delete		C4	C4	old pipeline
+src/prove/invariance.zig	delete		C4	C4	old pipeline
+src/prove/message.zig	delete		C4	C4	old pipeline
+src/prove/postdom.zig	delete		C4	C4	old pipeline
+src/prove/proof.zig	delete		C4	C4	old pipeline
+src/prove/revisit.zig	delete		C4	C4	old pipeline
+src/prove/root.zig	delete		C4	C4	old pipeline
+src/prove/seed.zig	delete		C4	C4	old pipeline
+src/prove/setup.zig	delete		C4	C4	old pipeline
+src/prove/timepoint.zig	delete		C4	C4	old pipeline
+src/prove/transfer.zig	delete		C4	C4	old pipeline
+src/prove/value_types.zig	delete		C4	C4	old pipeline
+src/prove/verdict.zig	delete		C4	C4	old pipeline
+src/prove/verify.zig	delete		C4	C4	old pipeline
+src/prove/walk.zig	delete		C4	C4	old pipeline
+src/sema.zig	keep				
+src/vpi/Binding.zig	delete		C4	C4	old pipeline; plan-vpi's lib/vpi + src/vpi_host.zig replace it at C2 (vpi_user.h, varargs.c are copied there by its V0a)
+src/vpi/Builder.zig	delete		C4	C4	old pipeline; plan-vpi's lib/vpi + src/vpi_host.zig replace it at C2 (vpi_user.h, varargs.c are copied there by its V0a)
+src/vpi/Design.zig	delete		C4	C4	old pipeline; plan-vpi's lib/vpi + src/vpi_host.zig replace it at C2 (vpi_user.h, varargs.c are copied there by its V0a)
+src/vpi/abi.zig	delete		C4	C4	old pipeline; plan-vpi's lib/vpi + src/vpi_host.zig replace it at C2 (vpi_user.h, varargs.c are copied there by its V0a)
+src/vpi/analog.zig	delete		C4	C4	old pipeline; plan-vpi's lib/vpi + src/vpi_host.zig replace it at C2 (vpi_user.h, varargs.c are copied there by its V0a)
+src/vpi/analog_call.zig	delete		C4	C4	old pipeline; plan-vpi's lib/vpi + src/vpi_host.zig replace it at C2 (vpi_user.h, varargs.c are copied there by its V0a)
+src/vpi/analog_value.zig	delete		C4	C4	old pipeline; plan-vpi's lib/vpi + src/vpi_host.zig replace it at C2 (vpi_user.h, varargs.c are copied there by its V0a)
+src/vpi/analog_walk.zig	delete		C4	C4	old pipeline; plan-vpi's lib/vpi + src/vpi_host.zig replace it at C2 (vpi_user.h, varargs.c are copied there by its V0a)
+src/vpi/attribute.zig	delete		C4	C4	old pipeline; plan-vpi's lib/vpi + src/vpi_host.zig replace it at C2 (vpi_user.h, varargs.c are copied there by its V0a)
+src/vpi/callback.zig	delete		C4	C4	old pipeline; plan-vpi's lib/vpi + src/vpi_host.zig replace it at C2 (vpi_user.h, varargs.c are copied there by its V0a)
+src/vpi/callback_fire.zig	delete		C4	C4	old pipeline; plan-vpi's lib/vpi + src/vpi_host.zig replace it at C2 (vpi_user.h, varargs.c are copied there by its V0a)
+src/vpi/callback_sites.zig	delete		C4	C4	old pipeline; plan-vpi's lib/vpi + src/vpi_host.zig replace it at C2 (vpi_user.h, varargs.c are copied there by its V0a)
+src/vpi/cformat.zig	delete		C4	C4	old pipeline; plan-vpi's lib/vpi + src/vpi_host.zig replace it at C2 (vpi_user.h, varargs.c are copied there by its V0a)
+src/vpi/code_expr.zig	delete		C4	C4	old pipeline; plan-vpi's lib/vpi + src/vpi_host.zig replace it at C2 (vpi_user.h, varargs.c are copied there by its V0a)
+src/vpi/code_module.zig	delete		C4	C4	old pipeline; plan-vpi's lib/vpi + src/vpi_host.zig replace it at C2 (vpi_user.h, varargs.c are copied there by its V0a)
+src/vpi/code_stmt.zig	delete		C4	C4	old pipeline; plan-vpi's lib/vpi + src/vpi_host.zig replace it at C2 (vpi_user.h, varargs.c are copied there by its V0a)
+src/vpi/code_tables.zig	delete		C4	C4	old pipeline; plan-vpi's lib/vpi + src/vpi_host.zig replace it at C2 (vpi_user.h, varargs.c are copied there by its V0a)
+src/vpi/decompile.zig	delete		C4	C4	old pipeline; plan-vpi's lib/vpi + src/vpi_host.zig replace it at C2 (vpi_user.h, varargs.c are copied there by its V0a)
+src/vpi/delays.zig	delete		C4	C4	old pipeline; plan-vpi's lib/vpi + src/vpi_host.zig replace it at C2 (vpi_user.h, varargs.c are copied there by its V0a)
+src/vpi/handle.zig	delete		C4	C4	old pipeline; plan-vpi's lib/vpi + src/vpi_host.zig replace it at C2 (vpi_user.h, varargs.c are copied there by its V0a)
+src/vpi/host.zig	delete		C4	C4	old pipeline; plan-vpi's lib/vpi + src/vpi_host.zig replace it at C2 (vpi_user.h, varargs.c are copied there by its V0a)
+src/vpi/iterate.zig	delete		C4	C4	old pipeline; plan-vpi's lib/vpi + src/vpi_host.zig replace it at C2 (vpi_user.h, varargs.c are copied there by its V0a)
+src/vpi/model.zig	delete		C4	C4	old pipeline; plan-vpi's lib/vpi + src/vpi_host.zig replace it at C2 (vpi_user.h, varargs.c are copied there by its V0a)
+src/vpi/model_analog.zig	delete		C4	C4	old pipeline; plan-vpi's lib/vpi + src/vpi_host.zig replace it at C2 (vpi_user.h, varargs.c are copied there by its V0a)
+src/vpi/model_arrays.zig	delete		C4	C4	old pipeline; plan-vpi's lib/vpi + src/vpi_host.zig replace it at C2 (vpi_user.h, varargs.c are copied there by its V0a)
+src/vpi/model_branches.zig	delete		C4	C4	old pipeline; plan-vpi's lib/vpi + src/vpi_host.zig replace it at C2 (vpi_user.h, varargs.c are copied there by its V0a)
+src/vpi/model_digital.zig	delete		C4	C4	old pipeline; plan-vpi's lib/vpi + src/vpi_host.zig replace it at C2 (vpi_user.h, varargs.c are copied there by its V0a)
+src/vpi/print.zig	delete		C4	C4	old pipeline; plan-vpi's lib/vpi + src/vpi_host.zig replace it at C2 (vpi_user.h, varargs.c are copied there by its V0a)
+src/vpi/property.zig	delete		C4	C4	old pipeline; plan-vpi's lib/vpi + src/vpi_host.zig replace it at C2 (vpi_user.h, varargs.c are copied there by its V0a)
+src/vpi/reverse_index.zig	delete		C4	C4	old pipeline; plan-vpi's lib/vpi + src/vpi_host.zig replace it at C2 (vpi_user.h, varargs.c are copied there by its V0a)
+src/vpi/root.zig	delete		C4	C4	old pipeline; plan-vpi's lib/vpi + src/vpi_host.zig replace it at C2 (vpi_user.h, varargs.c are copied there by its V0a)
+src/vpi/run.zig	delete		C4	C4	old pipeline; plan-vpi's lib/vpi + src/vpi_host.zig replace it at C2 (vpi_user.h, varargs.c are copied there by its V0a)
+src/vpi/schema.zig	delete		C4	C4	old pipeline; plan-vpi's lib/vpi + src/vpi_host.zig replace it at C2 (vpi_user.h, varargs.c are copied there by its V0a)
+src/vpi/session.zig	delete		C4	C4	old pipeline; plan-vpi's lib/vpi + src/vpi_host.zig replace it at C2 (vpi_user.h, varargs.c are copied there by its V0a)
+src/vpi/status.zig	delete		C4	C4	old pipeline; plan-vpi's lib/vpi + src/vpi_host.zig replace it at C2 (vpi_user.h, varargs.c are copied there by its V0a)
+src/vpi/systf.zig	delete		C4	C4	old pipeline; plan-vpi's lib/vpi + src/vpi_host.zig replace it at C2 (vpi_user.h, varargs.c are copied there by its V0a)
+src/vpi/trust.zig	delete		C4	C4	old pipeline; plan-vpi's lib/vpi + src/vpi_host.zig replace it at C2 (vpi_user.h, varargs.c are copied there by its V0a)
+src/vpi/udp.zig	delete		C4	C4	old pipeline; plan-vpi's lib/vpi + src/vpi_host.zig replace it at C2 (vpi_user.h, varargs.c are copied there by its V0a)
+src/vpi/va.zig	delete		C4	C4	old pipeline; plan-vpi's lib/vpi + src/vpi_host.zig replace it at C2 (vpi_user.h, varargs.c are copied there by its V0a)
+src/vpi/value.zig	delete		C4	C4	old pipeline; plan-vpi's lib/vpi + src/vpi_host.zig replace it at C2 (vpi_user.h, varargs.c are copied there by its V0a)
+src/vpi/value_put.zig	delete		C4	C4	old pipeline; plan-vpi's lib/vpi + src/vpi_host.zig replace it at C2 (vpi_user.h, varargs.c are copied there by its V0a)
+src/vpi/value_text.zig	delete		C4	C4	old pipeline; plan-vpi's lib/vpi + src/vpi_host.zig replace it at C2 (vpi_user.h, varargs.c are copied there by its V0a)
+src/vpi/varargs.c	delete		C4	C4	old pipeline; plan-vpi's lib/vpi + src/vpi_host.zig replace it at C2 (vpi_user.h, varargs.c are copied there by its V0a)
+src/vpi/vpi_user.h	delete		C4	C4	old pipeline; plan-vpi's lib/vpi + src/vpi_host.zig replace it at C2 (vpi_user.h, varargs.c are copied there by its V0a)
+src/vpi/vpi_user.zig	delete		C4	C4	old pipeline; plan-vpi's lib/vpi + src/vpi_host.zig replace it at C2 (vpi_user.h, varargs.c are copied there by its V0a)
+src/vpi_host.zig	keep				plan-vpi's host
+src/zigbuild/argv.zig	delete		C4	C4	old pipeline
+src/zigbuild/artifact_cache.zig	delete		C4	C4	old pipeline
+src/zigbuild/check.zig	delete		C4	C4	old pipeline
+src/zigbuild/exe.zig	delete		C4	C4	old pipeline
+src/zigbuild/library.zig	delete		C4	C4	old pipeline
+src/zigbuild/root.zig	delete		C4	C4	old pipeline
+src/zigbuild/server.zig	delete		C4	C4	old pipeline
+src/zigbuild/shim.zig	delete		C4	C4	old pipeline
+src/zigbuild/tree.zig	delete		C4	C4	old pipeline
+tests/README.md	keep				
+tests/argv.zig	keep				
+tests/beh_verilog/asym.va	keep				
+tests/beh_verilog/async_ctrl.va	keep				
+tests/beh_verilog/attrs.va	keep				
+tests/beh_verilog/rc_charge.va	keep				
+tests/beh_verilog/strongarm.va	keep				
+tests/beh_verilog/tb_async_ctrl.v	keep				
+tests/beh_verilog/tb_attrs.v	keep				
+tests/beh_verilog/tb_strongarm.v	keep				
+tests/beh_verilog/tb_tq_chain.v	keep				
+tests/beh_verilog/tq_chain.va	keep				
+tests/bench/abs.va	keep				
+tests/bench/diode.va	keep				
+tests/bench/mos_exp.va	keep				
+tests/bench/mosfet.va	keep				
+tests/bench/tanh_amp.va	keep				
+tests/bench_fast.zig	keep				
+tests/canary/EXPECT.tsv	keep				
+tests/canary/asserts_nothing.va	keep				
+tests/canary/checks_off_by_one.va	keep				
+tests/canary/computed_want.va	keep				
+tests/canary/forged_verdict.va	keep				
+tests/canary/loose_tolerance.va	keep				
+tests/canary/meta_wrong_units.va	keep				
+tests/canary/neighbour_missing.va	keep				
+tests/canary/neighbour_negative.va	keep				
+tests/canary/noise_corr_wrong_sign.va	keep				
+tests/canary/reject_accepted.va	keep				
+tests/canary/reject_only_second_error.va	keep				
+tests/canary/reject_run_clean_exit.va	keep				
+tests/canary/reject_run_wrong_code.va	keep				
+tests/canary/reject_wrong_code.va	keep				
+tests/canary/tautology.va	keep				
+tests/canary/tight_checks.va	keep				
+tests/canary/warn_at_run.va	keep				
+tests/canary/warn_missing_at_run.va	keep				
+tests/canary/wrong_want.va	keep				
+tests/canary/xpass.va	keep				
+tests/codegen_probe.zig	keep				
+tests/codegen_probe_device.zig	keep				
+tests/differential/air.xfail	delete		C1	C1	empty at G0; rulings are summarized by clause in CHANGELOG first
+tests/differential/air.zig	merge	tests/oracles/air_ref.zig	C1	P8a	P8a writes air_ref.zig (f128 + control models); C1 deletes this file
+tests/differential/air_passes.xfail	move	tests/oracles/air_passes.xfail	C6	C6	a kept oracle keeps its list
+tests/differential/air_passes.zig	move	tests/oracles/air_passes.zig	C6	C6	survivor; C1 edits out its old side where it has one
+tests/differential/air_passes/bound.zig	move	tests/oracles/air_passes/bound.zig	C6	C6	survivor; C1 edits out its old side where it has one
+tests/differential/air_passes/devices.zig	move	tests/oracles/air_passes/devices.zig	C6	C6	survivor; C1 edits out its old side where it has one
+tests/differential/air_passes/examples.zig	move	tests/oracles/air_passes/examples.zig	C6	C6	survivor; C1 edits out its old side where it has one
+tests/differential/air_passes/falsify.zig	move	tests/oracles/air_passes/falsify.zig	C6	C6	survivor; C1 edits out its old side where it has one
+tests/differential/air_passes/gen.zig	move	tests/oracles/air_passes/gen.zig	C6	C6	survivor; C1 edits out its old side where it has one
+tests/differential/air_passes/transfer.zig	move	tests/oracles/air_passes/transfer.zig	C6	C6	survivor; C1 edits out its old side where it has one
+tests/differential/air_ref.zig	move	tests/oracles/air_ref.zig	C6	C6	survivor; C1 edits out its old side where it has one
+tests/differential/astgen.rulings	delete		C1	C1	empty at G0; rulings are summarized by clause in CHANGELOG first
+tests/differential/astgen.xfail	delete		C1	C1	empty at G0; rulings are summarized by clause in CHANGELOG first
+tests/differential/astgen.zig	delete		C1	C1	old-side oracle retired
+tests/differential/behavioural.zig	delete		C1	C1	old against new; nothing independent to keep
+tests/differential/bench_run.zig	move	tests/oracles/bench_run.zig	C6	C6	survivor; C1 edits out its old side where it has one
+tests/differential/codegen.decls	delete		C1	C1	old-against-new lists
+tests/differential/codegen.rulings	delete		C1	C1	empty at G0; rulings are summarized by clause in CHANGELOG first
+tests/differential/codegen.xfail	delete		C1	C1	empty at G0; rulings are summarized by clause in CHANGELOG first
+tests/differential/codegen.zig	move	tests/oracles/codegen.zig	C6	C6	survivor; C1 edits out its old side where it has one
+tests/differential/codegen/device_gen.zig	move	tests/oracles/codegen/device_gen.zig	C6	C6	survivor; C1 edits out its old side where it has one
+tests/differential/codegen/dyn.zig	move	tests/oracles/codegen/dyn.zig	C6	C6	survivor; C1 edits out its old side where it has one
+tests/differential/codegen/scratch_gen.zig	move	tests/oracles/codegen/scratch_gen.zig	C6	C6	survivor; C1 edits out its old side where it has one
+tests/differential/codegen/sides.zig	move	tests/oracles/codegen/sides.zig	C6	C6	survivor; C1 edits out its old side where it has one
+tests/differential/codegen/ulps.zig	move	tests/oracles/codegen/ulps.zig	C6	C6	survivor; C1 edits out its old side where it has one
+tests/differential/comp.rulings	delete		C1	C1	empty at G0; rulings are summarized by clause in CHANGELOG first
+tests/differential/comp.xfail	delete		C1	C1	empty at G0; rulings are summarized by clause in CHANGELOG first
+tests/differential/comp.zig	move	tests/oracles/comp.zig	C6	C6	survivor; C1 edits out its old side where it has one
+tests/differential/comp/device.zig	move	tests/oracles/comp/device.zig	C6	C6	survivor; C1 edits out its old side where it has one
+tests/differential/comp/fixture.zig	move	tests/oracles/comp/fixture.zig	C6	C6	survivor; C1 edits out its old side where it has one
+tests/differential/comp/judge.zig	move	tests/oracles/comp/judge.zig	C6	C6	survivor; C1 edits out its old side where it has one
+tests/differential/comp/memo.zig	move	tests/oracles/comp/memo.zig	C6	C6	survivor; C1 edits out its old side where it has one
+tests/differential/comp/vpi.zig	move	tests/oracles/comp/vpi.zig	C6	C6	survivor; C1 edits out its old side where it has one
+tests/differential/comp/yosys.zig	move	tests/oracles/comp/yosys.zig	C6	C6	survivor; C1 edits out its old side where it has one
+tests/differential/comp_check.zig	move	tests/oracles/comp_check.zig	C6	C6	survivor; C1 edits out its old side where it has one
+tests/differential/diag.rulings	delete		C1	C1	empty at G0; rulings are summarized by clause in CHANGELOG first
+tests/differential/diag.xfail	delete		C1	C1	empty at G0; rulings are summarized by clause in CHANGELOG first
+tests/differential/diag.zig	delete		C1	C1	old-side oracle retired
+tests/differential/digital_device.rulings	delete		C1	C1	empty at G0; rulings are summarized by clause in CHANGELOG first
+tests/differential/digital_device.xfail	delete		C1	C1	empty at G0; rulings are summarized by clause in CHANGELOG first
+tests/differential/digital_exe.rulings	delete		C1	C1	empty at G0; rulings are summarized by clause in CHANGELOG first
+tests/differential/digital_exe.xfail	delete		C1	C1	empty at G0; rulings are summarized by clause in CHANGELOG first
+tests/differential/elab.rulings	delete		C1	C1	empty at G0; rulings are summarized by clause in CHANGELOG first
+tests/differential/elab.xfail	delete		C1	C1	empty at G0; rulings are summarized by clause in CHANGELOG first
+tests/differential/elab.zig	delete		C1	C1	old-side oracle retired
+tests/differential/exe_run.zig	move	tests/oracles/exe_run.zig	C6	C6	survivor; C1 edits out its old side where it has one
+tests/differential/float.certs	delete		C1	C1	old-against-new lists
+tests/differential/float.zig	delete		C1	C1	old against new; nothing independent to keep
+tests/differential/format.rulings	delete		C1	C1	empty at G0; rulings are summarized by clause in CHANGELOG first
+tests/differential/format.zig	delete		C1	C1	old against new; nothing independent to keep
+tests/differential/format_gen.zig	move	tests/oracles/format_gen.zig	C6	C6	survivor; C1 edits out its old side where it has one
+tests/differential/kernels.xfail	delete		C1	C1	empty at G0; rulings are summarized by clause in CHANGELOG first
+tests/differential/kernels.zig	merge	tests/oracles/kernels_ref.zig	C1	P8b	P8b writes kernels_ref.zig; C1 deletes this file
+tests/differential/kernels/fold_device.zig	move	tests/oracles/kernels/fold_device.zig	C6	C6	survivor; C1 edits out its old side where it has one
+tests/differential/kernels/gen.zig	move	tests/oracles/kernels/gen.zig	C6	C6	survivor; C1 edits out its old side where it has one
+tests/differential/kernels/lib_err.zig	move	tests/oracles/kernels/lib_err.zig	C6	C6	survivor; C1 edits out its old side where it has one
+tests/differential/kernels/math.zig	delete		C1	C1	old against new; P8b keeps the f128 and vector==scalar halves
+tests/differential/kernels/reference.zig	move	tests/oracles/kernels/reference.zig	C6	C6	survivor; C1 edits out its old side where it has one
+tests/differential/kernels/scalar.zig	delete		C1	C1	old against new; P8b keeps the f128 and vector==scalar halves
+tests/differential/kernels/state.zig	delete		C1	C1	old against new; P8b keeps the f128 and vector==scalar halves
+tests/differential/kernels_ref.zig	move	tests/oracles/kernels_ref.zig	C6	C6	survivor; C1 edits out its old side where it has one
+tests/differential/kernels_targets.zig	move	tests/oracles/kernels_targets.zig	C6	C6	survivor; C1 edits out its old side where it has one
+tests/differential/kernels_text.zig	delete		C1	C1	serve only the old side, its owners and its rulings
+tests/differential/link.rulings	delete		C1	C1	empty at G0; rulings are summarized by clause in CHANGELOG first
+tests/differential/link.xfail	delete		C1	C1	empty at G0; rulings are summarized by clause in CHANGELOG first
+tests/differential/link.zig	merge	tests/oracles/link_jobs.zig	C1	P8c	P8c writes link_jobs.zig (1 job = N jobs); C1 deletes this file
+tests/differential/link_jobs.zig	move	tests/oracles/link_jobs.zig	C6	C6	survivor; C1 edits out its old side where it has one
+tests/differential/lower.rulings	delete		C1	C1	empty at G0; rulings are summarized by clause in CHANGELOG first
+tests/differential/lower.xfail	delete		C1	C1	empty at G0; rulings are summarized by clause in CHANGELOG first
+tests/differential/lower.zig	delete		C1	C1	old-side oracle retired
+tests/differential/lower/tables.zig	delete		C1	C1	old-side oracle retired
+tests/differential/lower/values.zig	delete		C1	C1	old-side oracle retired
+tests/differential/native.xfail	move	tests/oracles/native.xfail	C6	C6	a kept oracle keeps its list
+tests/differential/native/ashr_sign.v	move	tests/oracles/native/ashr_sign.v	C6	C6	survivor; C1 edits out its old side where it has one
+tests/differential/native/case_default_only.v	move	tests/oracles/native/case_default_only.v	C6	C6	survivor; C1 edits out its old side where it has one
+tests/differential/native/gen_1.v	move	tests/oracles/native/gen_1.v	C6	C6	survivor; C1 edits out its old side where it has one
+tests/differential/native/gen_2.v	move	tests/oracles/native/gen_2.v	C6	C6	survivor; C1 edits out its old side where it has one
+tests/differential/native/gen_3.v	move	tests/oracles/native/gen_3.v	C6	C6	survivor; C1 edits out its old side where it has one
+tests/differential/native/gen_4.v	move	tests/oracles/native/gen_4.v	C6	C6	survivor; C1 edits out its old side where it has one
+tests/differential/native/gen_5.v	move	tests/oracles/native/gen_5.v	C6	C6	survivor; C1 edits out its old side where it has one
+tests/differential/native/gen_6.v	move	tests/oracles/native/gen_6.v	C6	C6	survivor; C1 edits out its old side where it has one
+tests/differential/native/gen_7.v	move	tests/oracles/native/gen_7.v	C6	C6	survivor; C1 edits out its old side where it has one
+tests/differential/native/gen_8.v	move	tests/oracles/native/gen_8.v	C6	C6	survivor; C1 edits out its old side where it has one
+tests/differential/parse.xfail	delete		C1	C1	empty at G0; rulings are summarized by clause in CHANGELOG first
+tests/differential/parse.zig	delete		C1	C1	old-side oracle retired
+tests/differential/preprocess.xfail	delete		C1	C1	empty at G0; rulings are summarized by clause in CHANGELOG first
+tests/differential/preprocess.zig	delete		C1	C1	old-side oracle retired
+tests/differential/render.xfail	delete		C1	C1	empty at G0; rulings are summarized by clause in CHANGELOG first
+tests/differential/render.zig	delete		C1	C1	old against new; nothing independent to keep
+tests/differential/repo_env.zig	move	tests/oracles/repo_env.zig	C6	C6	survivor; C1 edits out its old side where it has one
+tests/differential/rtlil.rulings	delete		C1	C1	empty at G0; rulings are summarized by clause in CHANGELOG first
+tests/differential/rtlil.xfail	delete		C1	C1	empty at G0; rulings are summarized by clause in CHANGELOG first
+tests/differential/rtlil_equiv.zig	move	tests/oracles/rtlil_equiv.zig	C6	C6	survivor; C1 edits out its old side where it has one
+tests/differential/settle.zig	delete		C1	C1	serve only the old side, its owners and its rulings
+tests/differential/sim.rulings	delete		C1	C1	empty at G0; rulings are summarized by clause in CHANGELOG first
+tests/differential/sim.xfail	delete		C1	C1	empty at G0; rulings are summarized by clause in CHANGELOG first
+tests/differential/sim.zig	delete		C1	C1	old-side oracle retired
+tests/differential/spice.xfail	delete		C1	C1	empty at G0; rulings are summarized by clause in CHANGELOG first
+tests/differential/spice.zig	delete		C1	C1	old-side oracle retired
+tests/differential/stages.zig	delete		C1	C1	serve only the old side, its owners and its rulings
+tests/differential/vdev_run.zig	move	tests/oracles/vdev_run.zig	C6	C6	survivor; C1 edits out its old side where it has one
+tests/differential/vpi_value.zig	delete		C1	C1	old against new; nothing independent to keep
+tests/fuzz.zig	keep				
+tests/generators.zig	keep				
+tests/generators/escaped.zig	keep				
+tests/generators/files.zig	keep				
+tests/generators/table.zig	keep				
+tests/generators/wide.zig	keep				
+tests/host.py	keep				
+tests/host/a04_idt_hold_revert_host.zig	keep				
+tests/host/a04_rollback_rollback_host.zig	keep				
+tests/host/absdelay_ac_phase_host.zig	keep				
+tests/host/absdelay_ac_reference_host.zig	keep				
+tests/host/ac_dyn_host.zig	keep				
+tests/host/bound_step_infinite_host.zig	keep				
+tests/host/bound_step_smallest_host.zig	keep				
+tests/host/emit_finish.va	keep				
+tests/host/emit_finish_host.zig	keep				
+tests/host/emit_print.va	keep				
+tests/host/emit_print_host.zig	keep				
+tests/host/field_use_check.zig	keep				
+tests/host/fileio_lines.va	keep				
+tests/host/fileio_threads_host.zig	keep				
+tests/host/fmonitor_host.zig	keep				
+tests/host/fmonitor_lines.va	keep				
+tests/host/integer_param_host.zig	keep				
+tests/host/mixed_time_past_ticks.va	keep				
+tests/host/nodeset_metadata_host.zig	keep				
+tests/host/noise_psd.va	keep				
+tests/host/noise_psd_host.zig	keep				
+tests/host/opvars_host.zig	keep				
+tests/host/output_variables_reported.va	keep				
+tests/host/paramset_host.zig	keep				
+tests/host/port_mask_host.zig	keep				
+tests/host/q_only_latch.va	keep				
+tests/host/q_only_latch_host.zig	keep				
+tests/host/revert_host.zig	keep				
+tests/host/say_gpu.zig	keep				
+tests/host/say_host.zig	keep				
+tests/host/say_int.va	keep				
+tests/host/say_int_host.zig	keep				
+tests/host/state_query.va	keep				
+tests/host/state_query_host.zig	keep				
+tests/host/status_gpu.zig	keep				
+tests/host/status_host.zig	keep				
+tests/host/status_int.va	keep				
+tests/host/status_int_host.zig	keep				
+tests/host/subckt_instances.va	keep				
+tests/host/subckt_instances_host.zig	keep				
+tests/host/table_status_host.zig	keep				
+tests/host/timer_host.zig	keep				
+tests/host/tphist_gpu.zig	keep				
+tests/host/tphist_host.zig	keep				
+tests/host/vdev/v_dff_procs.v	keep				
+tests/host/vdev/v_edge_clock.v	keep				
+tests/host/vdev/v_skew.v	keep				
+tests/host/vdev/v_stop.v	keep				
+tests/host/vdev/v_tell.v	keep				
+tests/host/vdev_dyn.zig	keep				
+tests/host/vdev_host.zig	keep				
+tests/host/vdev_run.zig	keep				
+tests/host/vdev_so_host.zig	keep				
+tests/osdi/diode.sp	keep				
+tests/osdi/diode.va	keep				
+tests/osdi/mixed.sp	keep				
+tests/osdi/mixed.v	keep				
+tests/osdi/mixed.va	keep				
+tests/osdi/pdk/timer136.sp	keep				
+tests/osdi/resistor.sp	keep				
+tests/osdi/resistor.va	keep				
+tests/osdi/timer136.va	keep				
+tests/printf_reference.zig	keep				
+tests/refused/emit-rtlil/always_delay_control.v	keep				
+tests/refused/emit-rtlil/always_without_event_control.v	keep				
+tests/refused/emit-rtlil/analog_block.v	keep				
+tests/refused/emit-rtlil/analog_branch.v	keep				
+tests/refused/emit-rtlil/analog_function.v	keep				
+tests/refused/emit-rtlil/assignment_pattern_expression.v	keep				
+tests/refused/emit-rtlil/assignment_to_parameter.v	keep				
+tests/refused/emit-rtlil/block_local_declarations.v	keep				
+tests/refused/emit-rtlil/casez.v	keep				
+tests/refused/emit-rtlil/clog2_of_non_constant.v	keep				
+tests/refused/emit-rtlil/concatenation_too_wide.v	keep				
+tests/refused/emit-rtlil/connect_module.v	keep				
+tests/refused/emit-rtlil/constant_select_out_of_range.v	keep				
+tests/refused/emit-rtlil/constant_wider_than_fold_limit.v	keep				
+tests/refused/emit-rtlil/contribution.v	keep				
+tests/refused/emit-rtlil/defparam.v	keep				
+tests/refused/emit-rtlil/disable.v	keep				
+tests/refused/emit-rtlil/event_trigger.v	keep				
+tests/refused/emit-rtlil/fork_join.v	keep				
+tests/refused/emit-rtlil/function_call.v	keep				
+tests/refused/emit-rtlil/gate_array.v	keep				
+tests/refused/emit-rtlil/genvar.v	keep				
+tests/refused/emit-rtlil/hierarchical_reference.v	keep				
+tests/refused/emit-rtlil/indexed_variable_base.v	keep				
+tests/refused/emit-rtlil/indexed_width_not_constant.v	keep				
+tests/refused/emit-rtlil/indexed_width_zero.v	keep				
+tests/refused/emit-rtlil/initial_assignment_to_select.v	keep				
+tests/refused/emit-rtlil/initial_not_assignments.v	keep				
+tests/refused/emit-rtlil/initial_timed_assignment.v	keep				
+tests/refused/emit-rtlil/initial_value_not_constant.v	keep				
+tests/refused/emit-rtlil/instance_array.v	keep				
+tests/refused/emit-rtlil/intra_assignment_delay.v	keep				
+tests/refused/emit-rtlil/jump.v	keep				
+tests/refused/emit-rtlil/loop.v	keep				
+tests/refused/emit-rtlil/memory.v	keep				
+tests/refused/emit-rtlil/mixed_edges_and_levels.v	keep				
+tests/refused/emit-rtlil/mixed_signal_description.v	keep				
+tests/refused/emit-rtlil/named_event.v	keep				
+tests/refused/emit-rtlil/nested_event_control.v	keep				
+tests/refused/emit-rtlil/net_array.v	keep				
+tests/refused/emit-rtlil/ordered_override_of_undeclared_module.v	keep				
+tests/refused/emit-rtlil/ordered_ports_of_undeclared_module.v	keep				
+tests/refused/emit-rtlil/override_not_integer.v	keep				
+tests/refused/emit-rtlil/parameter_default_not_constant.v	keep				
+tests/refused/emit-rtlil/part_select_bound_not_constant.v	keep				
+tests/refused/emit-rtlil/port_expression.v	keep				
+tests/refused/emit-rtlil/port_part_select.v	keep				
+tests/refused/emit-rtlil/procedural_assignment_to_net.v	keep				
+tests/refused/emit-rtlil/procedural_continuous_assign.v	keep				
+tests/refused/emit-rtlil/pullup.v	keep				
+tests/refused/emit-rtlil/range_not_constant.v	keep				
+tests/refused/emit-rtlil/range_offset_past_32_bits.v	keep				
+tests/refused/emit-rtlil/range_too_wide.v	keep				
+tests/refused/emit-rtlil/real_literal.v	keep				
+tests/refused/emit-rtlil/real_parameter_read.v	keep				
+tests/refused/emit-rtlil/real_variable.v	keep				
+tests/refused/emit-rtlil/replication_count_not_constant.v	keep				
+tests/refused/emit-rtlil/replication_count_zero.v	keep				
+tests/refused/emit-rtlil/replication_too_wide.v	keep				
+tests/refused/emit-rtlil/select_of_expression.v	keep				
+tests/refused/emit-rtlil/select_of_parameter.v	keep				
+tests/refused/emit-rtlil/string_literal.v	keep				
+tests/refused/emit-rtlil/string_variable.v	keep				
+tests/refused/emit-rtlil/switch_primitive.v	keep				
+tests/refused/emit-rtlil/system_function.v	keep				
+tests/refused/emit-rtlil/target_hierarchical_name.v	keep				
+tests/refused/emit-rtlil/target_indexed_part_select.v	keep				
+tests/refused/emit-rtlil/target_not_a_name.v	keep				
+tests/refused/emit-rtlil/target_select_of_select.v	keep				
+tests/refused/emit-rtlil/target_variable_bit_select.v	keep				
+tests/refused/emit-rtlil/task.v	keep				
+tests/refused/emit-rtlil/too_many_ordered_overrides.v	keep				
+tests/refused/emit-rtlil/udp.v	keep				
+tests/refused/emit-rtlil/undeclared_name.v	keep				
+tests/refused/emit-rtlil/variable_bit_select_ascending.v	keep				
+tests/refused/emit-rtlil/wreal_net.v	keep				
+tests/refused/emit-rtlil/wreal_port.v	keep				
+tests/refused/emit-zig/pass_switch_device.v	keep				
+tests/refused/run/nochange_negative_end_offset.v	keep				
+tests/refused/run/systemverilog_source.sv	keep				
+tests/repo_options.zig	keep				
+tests/rng_reference.c	keep				
+tests/rng_reference.zig	keep				
+tests/rtlil/counter.v	keep				
+tests/rtlil/fold_1364.v	keep				
+tests/rtlil/null_ports.v	keep				
+tests/runners.zig	keep				
+tests/suite.xfail	keep				
+tests/suite.zig	keep				
+tests/suite/Analog.zig	keep				
+tests/suite/CFixtures.zig	keep				
+tests/suite/Canary.zig	keep				
+tests/suite/Child.zig	keep				
+tests/suite/Devices.zig	keep				
+tests/suite/Digital.zig	keep				
+tests/suite/Fixtures.zig	keep				
+tests/suite/Fuzz.zig	keep				
+tests/suite/Golden.zig	delete		P5a	P5a	replaced by `zig build golden` (tests/differential/comp.zig)
+tests/suite/Lint.zig	keep				
+tests/suite/Native.zig	keep				
+tests/suite/Reject.zig	keep				
+tests/suite/SizeSweep.zig	keep				
+tests/suite/SpiceDecks.zig	keep				
+tests/suite/Suite.zig	keep				
+tests/suite/Walk.zig	keep				
+tests/suite_options.zig	keep				
+tests/unit.zig	keep				
+tests/unit/codegen_tests.zig	delete		C3	C3	old modules' tests; P7 harvests their embedded sources first (vpi_tests: plan-vpi ports what its lib/vpi keeps)
+tests/unit/contract_names.zig	delete		C3	C3	every device is compiled by conformance and the hosts
+tests/unit/contract_tests.zig	keep				
+tests/unit/diag_tests.zig	delete		C3	C3	old modules' tests; P7 harvests their embedded sources first (vpi_tests: plan-vpi ports what its lib/vpi keeps)
+tests/unit/digital_tests.zig	delete		C3	C3	old modules' tests; P7 harvests their embedded sources first (vpi_tests: plan-vpi ports what its lib/vpi keeps)
+tests/unit/exe_tests.zig	delete		C3	C3	old modules' tests; P7 harvests their embedded sources first (vpi_tests: plan-vpi ports what its lib/vpi keeps)
+tests/unit/exhaustive_tests.zig	keep				
+tests/unit/integer_tests.zig	keep				
+tests/unit/kernel_tests.zig	keep				
+tests/unit/lower_tests.zig	delete		C3	C3	old modules' tests; P7 harvests their embedded sources first (vpi_tests: plan-vpi ports what its lib/vpi keeps)
+tests/unit/modules.zig	keep				
+tests/unit/oom_tests.zig	keep				
+tests/unit/parser_tests.zig	delete		C3	C3	old modules' tests; P7 harvests their embedded sources first (vpi_tests: plan-vpi ports what its lib/vpi keeps)
+tests/unit/preprocessor_tests.zig	delete		C3	C3	old modules' tests; P7 harvests their embedded sources first (vpi_tests: plan-vpi ports what its lib/vpi keeps)
+tests/unit/proof_tests.zig	delete		C3	C3	old modules' tests; P7 harvests their embedded sources first (vpi_tests: plan-vpi ports what its lib/vpi keeps)
+tests/unit/prove_oom_tests.zig	delete		C3	C3	old modules' tests; P7 harvests their embedded sources first (vpi_tests: plan-vpi ports what its lib/vpi keeps)
+tests/unit/rtlil_tests.zig	delete		C3	C3	old modules' tests; P7 harvests their embedded sources first (vpi_tests: plan-vpi ports what its lib/vpi keeps)
+tests/unit/sim_digital_tests.zig	delete		C3	C3	old modules' tests; P7 harvests their embedded sources first (vpi_tests: plan-vpi ports what its lib/vpi keeps)
+tests/unit/ssa_tests.zig	delete		C3	C3	old modules' tests; P7 harvests their embedded sources first (vpi_tests: plan-vpi ports what its lib/vpi keeps)
+tests/unit/ulp_tests.zig	keep				
+tests/unit/verilog_tests.zig	delete		C3	C3	old modules' tests; P7 harvests their embedded sources first (vpi_tests: plan-vpi ports what its lib/vpi keeps)
+tests/unit/vpi_negative_tests.zig	keep				
+tests/unit/vpi_tests.zig	delete		C3	C3	old modules' tests; P7 harvests their embedded sources first (vpi_tests: plan-vpi ports what its lib/vpi keeps)
+tests/unit/zigbuild_tests.zig	delete		C3	C3	old modules' tests; P7 harvests their embedded sources first (vpi_tests: plan-vpi ports what its lib/vpi keeps)
+tests/vpi_escaped/escaped.v	keep				
+tests/vpi_escaped/roundtrip.c	keep				
+tests/vpi_mem/memory_array_library.c	keep				
+tests/vpi_mem/memory_array_library.va	keep				
+tests/vpi_negative/negative.c	keep				
+tests/vpi_negative/negative.v	keep				
+tools/asm_probe.py	keep				
+tools/bench/bench.py	keep				
+tools/bench/cold_check.zig	keep				
+tools/bench/dv0-baseline.tsv	keep				
+tools/bench/dv0-census.md	keep				
+tools/bench/dv0.py	keep				
+tools/bench/dv0_zig.py	keep				
+tools/bench/emit_params.zig	keep				
+tools/bench/emit_tables.zig	keep				
+tools/bench/entries_check.zig	keep				
+tools/bench/eval_check.zig	keep				
+tools/bench/gen_models.py	keep				
+tools/bench/host_stamps.zig	keep				
+tools/bench/iso_asm.py	keep				
+tools/bench/iso_gen.py	keep				
+tools/bench/lib_ab.py	keep				
+tools/bench/llvm_passes.sh	keep				
+tools/bench/m9.md	keep				
+tools/bench/massif_top.py	keep				
+tools/bench/no_slowdown.sh	keep				
+tools/bench/origin_census.py	keep				
+tools/bench/osdi_host.zig	keep				
+tools/bench/pack_branches.py	keep				
+tools/bench/pack_devices.py	keep				
+tools/bench/pack_gen.py	keep				
+tools/bench/pack_run.py	keep				
+tools/bench/parity.py	keep				
+tools/bench/perf_tidy.allow	keep				
+tools/bench/roll_chain.py	keep				
+tools/bench/rtime.c	keep				
+tools/bench/shape_types.py	keep				
+tools/bench/tabulate_cold.py	keep				
+tools/bench/tidy_devices.py	keep				
+tools/bench/zig_shim.py	keep				
+tools/bench_exe.sh	keep				
+tools/build-slot.sh	keep				
+tools/cache-budget.sh	keep				
+tools/check_style.py	keep				
+tools/conformance.py	keep				
+tools/diag_gaps.py	keep				
+tools/diag_gaps.xfail	keep				
+tools/doctest.py	keep				
+tools/external_analog.py	keep				
+tools/gate.sh	delete		C6	C6	the rewrite gate; every surviving oracle is in `test` or nightly
+tools/gen_native_v.py	keep				
+tools/install.sh	keep				
+tools/package.sh	keep				
+tools/perf_tidy.py	keep				
+tools/refused.py	keep				
+tools/report.py	keep				
+tools/update-sources.py	keep				
+tools/vera.xfail	keep				
+tools/xfail_classes.py	delete		C1	C1	classifies the differential lists C1 deletes
+tools/zrunner.zig	keep				

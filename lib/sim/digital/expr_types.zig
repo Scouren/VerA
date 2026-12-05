@@ -357,7 +357,7 @@ pub fn infer(self: *Run, e: Ast.ExprId) Error!Type {
                     break :blk switch (f) {
                         .rtoi => .{ .width = 32, .signed = true },
                         .realtobits => .{ .width = 64, .signed = false },
-                        else => real_type,
+                        else => real_type, // else: every other expression row takes the general case
                     };
                 },
                 // §17.10: `(string)` and `(format, variable)`, returning

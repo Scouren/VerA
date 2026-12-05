@@ -18,7 +18,9 @@ test "§4.6.3 the quadrature stimulus's residual is cos(fl(π/2)), correctly rou
     // digits from π to 80 digits: 6.1232339957367658e-17, which rounds to
     // 0x1.1a62633145c07p-54 (glibc's `cos` agrees). The old device printed
     // 1.923132e-17, 3.2 times too small.
-    const model: D.Model = .{};
+    var model: D.Model = .{};
+    if (@hasDecl(D, "derive")) D.derive(S, &model);
+    if (@hasDecl(D, "setup")) D.setup(S, &model);
     var inst: D.Instance = .{};
     if (@hasDecl(D, "initState")) _ = D.initState(&model, &inst);
     const x: [n_u]f64 = @splat(0.0);

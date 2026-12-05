@@ -119,6 +119,12 @@ const Watch = struct {
         // The host's §17.11.1 `$clog2`: its value read at its width argument.
         if (callee == @backingInt(vams.SysFn.Tag.@"$clog2") and args.len == 2)
             return .{ .int = @import("std_kernels").fold.clog2(args[0].int, @intCast(args[1].int)) };
+        // The host's string order (§3.3), for a run-time `$simprobe` name.
+        if (callee == @backingInt(vams.SysFn.Tag.@"str$cmp") and args.len == 2) return .{ .int = switch (std.mem.order(u8, args[0].str, args[1].str)) {
+            .lt => -1,
+            .eq => 0,
+            .gt => 1,
+        } };
         return switch (vams.SysFn.get(@fromBackingInt(@intCast(callee))).ty) {
             .int => .{ .int = 0 },
             .str => .{ .str = "" },
@@ -1028,18 +1034,6 @@ test "§4.2.1.1/§9.11 `$rtoi` truncates toward zero and `$itor` converts, folde
     try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
     // 1 * 100 - 1 - 1, exact in binary.
     try std.testing.expectEqual(@as(f64, 98), try o.value(0, 0, &.{1.0}));
-}
-
-test "§9.16 a `$simprobe` name a string variable holds is known only at run time: E0823, fallback or not" {
-    try expectCode(
-        \\module m(p); inout p; electrical p; string nm; real got;
-        \\  analog begin
-        \\    nm = (V(p) > 0.0) ? "u_a" : "u_b";
-        \\    got = $simprobe(nm, "gain", -1.0);
-        \\    I(p) <+ got * V(p);
-        \\  end
-        \\endmodule
-    , .E0823);
 }
 
 test "§6.5.2.2 the two declarations of a port carry identical ranges once folded" {

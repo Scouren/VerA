@@ -108,8 +108,9 @@ pub fn names(l: *Lower) Error![]const digital.Named {
             // §7.3.4 a named event: an explicit D2A term's value (`__d2a<k>`)
             // may be one a digital process triggers.
             if (n.kind != .variable and n.kind != .net and n.kind != .event) continue;
-            // ponytail: no array; Sema refuses one the analog block reads (E0512).
-            if (n.dims.len != 0) continue;
+            // ponytail: an array of more than one dimension is no name (Sema
+            // refuses one the analog block reads, E0437).
+            if (n.dims.len > 1) continue;
             // A net's row is the slot its resolved value is stored in and read
             // from, as a variable's is: one D2A watch serves both.
             if (n.kind == .net) assert(l.nets.items[n.net].slot == n.slot);
@@ -117,7 +118,16 @@ pub fn names(l: *Lower) Error![]const digital.Named {
             try below(l, fr.scope, &path);
             try path.appendSlice(l.a, vir.string(decl.nameOf(vir, e.key_ptr.*)));
             const a2d = f == l.root_a2d_frame and l.root_a2d.contains(decl.canonical(vir, e.key_ptr.*));
-            try out.append(l.a, .{ .path = try l.a.dupe(u8, path.items), .slot = n.slot, .ty = try l.tyOf(n.ty), .a2d = a2d });
+            if (n.dims.len == 0) {
+                try out.append(l.a, .{ .path = try l.a.dupe(u8, path.items), .slot = n.slot, .ty = try l.tyOf(n.ty), .a2d = a2d });
+                continue;
+            }
+            // VAMS §7.3.1 a one-dimensional array: each element `name[k]` is a
+            // card row of its own (Sema's `regsel.declareArray`), a slot each.
+            // Past regsel's 4096 elements the analog block reads none (E0437).
+            if (n.count > 4096) continue;
+            const span = n.dims[0];
+            for (0..n.count) |k| try out.append(l.a, .{ .path = try std.fmt.allocPrint(l.a, "{s}[{d}]", .{ path.items, span.low + @as(i64, @intCast(k)) }), .slot = n.slot + @as(u32, @intCast(k)), .ty = try l.tyOf(n.ty), .a2d = a2d });
         }
     }
     std.mem.sort(digital.Named, out.items, {}, struct {

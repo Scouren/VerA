@@ -1736,3 +1736,13 @@ test "IEEE 1364-2005 §12.3.3 a task's second `input x` is a duplicate (ivtest t
     );
     try std.testing.expectEqualStrings("duplicate digital variable", why.text);
 }
+
+test "IEEE 1364-2005 §12.2.1 a defparam below an instance in a generate loop resolves (ivtest pr2909414 hit an assert)" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expectEqualStrings("ff\n", try run1364(arena.allocator(),
+        \\module sub2(o); parameter w = 4; output [w-1:0] o; assign o = {w{1'b1}}; endmodule
+        \\module sub1; wire [7:0] v; sub2 s2(v); defparam s2.w = 8; initial #1 $display("%h", v); endmodule
+        \\module top; genvar i; for (i = 0; i < 1; i = i + 1) begin sub1 s1(); end endmodule
+    ));
+}

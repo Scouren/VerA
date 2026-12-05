@@ -550,7 +550,7 @@ fn outsideScope(w: *Walk, index: Instance.Index, prefix: []const u8, anchor: Ins
             const last = is_last;
             is_last = false;
             const this_end = seg_end;
-            seg_end = seg_start;
+            seg_end = seg_start -| 1; // past the `.` before `seg`
             if (last and seg[seg.len - 1] != ']') continue; // else: an ordinary submodule name, no scope boundary here
             if (stuck) {
                 if (rel.len != 0 and std.mem.eql(u8, seg[0 .. std.mem.indexOfScalar(u8, seg, '[') orelse seg.len], head))

@@ -3,3 +3,27 @@ t = 0 s: V = 0 V, I = 0 A
 t = 1e-06 s: V = 1 V, I = 0.001 A
 t = 2e-06 s: V = 1 V, I = 0 A
 t = 3e-06 s: V = 1 V, I = 0 A
+warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,n) — compiles with @setFloatMode(.strict)
+  --> cap_step.va:16:5
+   |
+16 |     I(p, n) <+ c * ddt(V(p, n));
+   |     ^
+   |     - an expression of parameter `c` is not provably finite
+   |
+   = note: LRM 4.3
+   = help: constrain the operands with a range or a guard the prover can see
+   = note: `.strict` is correct and spec-legal — this warning is about speed, not correctness
+   = help: run `vera --explain W0650` for a detailed explanation
+
+warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 1 — I(ddt$0,gnd) — compiles with @setFloatMode(.strict)
+  --> cap_step.va:17:64
+   |
+17 |     $strobe("t = %g s: V = %g V, I = %g A", $abstime, V(p, n), I(p, n));
+   |                                                                ^
+   |                                                                - an expression of parameter `c` is not provably finite
+   |
+   = note: LRM 4.3
+   = help: constrain the operands with a range or a guard the prover can see
+   = note: `.strict` is correct and spec-legal — this warning is about speed, not correctness
+
+warning: 2 warning(s) emitted

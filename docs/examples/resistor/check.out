@@ -1,1 +1,14 @@
 $ vera --check resistor.va
+warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — V(p,n) — compiles with @setFloatMode(.strict)
+  --> resistor.va:14:10
+   |
+14 |   analog V(res) <+ r * I(res);
+   |          ^
+   |          - an expression of parameter `r` is not provably finite
+   |
+   = note: LRM 4.3
+   = help: constrain the operands with a range or a guard the prover can see
+   = note: `.strict` is correct and spec-legal — this warning is about speed, not correctness
+   = help: run `vera --explain W0650` for a detailed explanation
+
+warning: 1 warning(s) emitted

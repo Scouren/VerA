@@ -1,15 +1,26 @@
 $ vera --run series_r.va
 V(ai) = 0.711511 V  I(rs) = 8.848882e-03 A  I(junction) = 8.848882e-03 A
-warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 1 — I(k,ai) — compiles with @setFloatMode(.strict)
-  --> series_r.va:17:5
+warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(a,ai) — compiles with @setFloatMode(.strict)
+  --> series_r.va:16:5
    |
-17 |     I(ai, k) <+ is * (exp(V(ai, k) / $vt) - 1);
+16 |     I(a, ai) <+ V(a, ai) / rs;
    |     ^
-   |     - an expression of a probe of node `k` is not provably finite
+   |     - an expression of parameter `rs` is not provably finite
    |
    = note: LRM 4.3
    = help: constrain the operands with a range or a guard the prover can see
    = note: `.strict` is correct and spec-legal — this warning is about speed, not correctness
    = help: run `vera --explain W0650` for a detailed explanation
 
-warning: 1 warning(s) emitted
+warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 1 — I(k,ai) — compiles with @setFloatMode(.strict)
+  --> series_r.va:17:5
+   |
+17 |     I(ai, k) <+ is * (exp(V(ai, k) / $vt) - 1);
+   |     ^
+   |     - an expression of parameter `is` is not provably finite
+   |
+   = note: LRM 4.3
+   = help: constrain the operands with a range or a guard the prover can see
+   = note: `.strict` is correct and spec-legal — this warning is about speed, not correctness
+
+warning: 2 warning(s) emitted

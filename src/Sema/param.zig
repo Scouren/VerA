@@ -105,7 +105,7 @@ pub fn declare(s: *Sema, unit: *Unit) Allocator.Error!void {
         };
         if (last_field) |e| {
             var pb: Sema.Block = .{ .parent = null, .unit = unit };
-            try s.fail(.E0924, unit.file, e.toRef(), "`{s}` in the default of `{s}`", .{ try @import("hier.zig").pathText(s, unit, e.toRef()), vir.string(p.name) });
+            try s.failRule(.{ .part = .first }, .E0924, unit.file, e.toRef(), "`{s}` in the default of `{s}`", .{ try @import("hier.zig").pathText(s, unit, e.toRef()), vir.string(p.name) });
             _ = try @import("hier.zig").resolve(s, &pb, e.toRef(), e.toRef());
         }
         if (check.forwardRead(vir, p.value, decl.canonical(vir, i))) |later| try s.fail(.E0314, unit.file, later.at, "`{s}`", .{later.name});

@@ -203,7 +203,7 @@ fn assignAt(s: *Sema, b: *Block, lhs_ref: Inst.Ref, v: Sema.Value, src: Inst.Ref
     }
     if (vir.instructions.items(.tag)[@backingInt(lhs)] == .elem) {
         const array = @import("array.zig");
-        const e = (try array.element(s, b, lhs_ref, src)) orelse return;
+        const e = (try array.element(s, b, lhs_ref, lhs_ref)) orelse return;
         var r = try expr.coerce(s, b, v, e.ty);
         if (b.nodiff and e.ty == .real) r = try expr.unOp(s, b, .dstop, r);
         return array.store(s, b, e, r);

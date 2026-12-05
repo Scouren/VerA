@@ -93,21 +93,21 @@ const Slice = struct {
                 }
             }
             switch (tag) {
-                .load => try s.pushUsers(@backingInt(data.un_op.toIndex().?)),
+                .load => try s.pushWriters(@backingInt(data.un_op.toIndex().?)),
                 .block => try s.pushUsers(i),
                 .assign => try s.stack.append(s.arena, data.bin_op.rhs),
                 // §3.2.2 an element read: its index and every element's writers.
                 .eload => {
                     const x = s.air.extraData(Air.Elem, data.pl_op.payload).data;
                     try s.stack.append(s.arena, data.pl_op.operand);
-                    for (0..Air.arraySlots(x.count)) |e| try s.pushUsers(@backingInt(x.base) + @as(u32, @intCast(e)));
+                    for (0..Air.arraySlots(x.count)) |e| try s.pushWriters(@backingInt(x.base) + @as(u32, @intCast(e)));
                 },
                 // An element write: its index, its value, and every element's
                 // writers (the elements it does not name keep their values).
                 .eassign => {
                     const x = s.air.extraData(Air.ElemAssign, data.pl_op.payload).data;
                     try s.stack.appendSlice(s.arena, &.{ data.pl_op.operand, x.value });
-                    for (0..Air.arraySlots(x.count)) |e| try s.pushUsers(@backingInt(x.base) + @as(u32, @intCast(e)));
+                    for (0..Air.arraySlots(x.count)) |e| try s.pushWriters(@backingInt(x.base) + @as(u32, @intCast(e)));
                 },
                 .br => if (data.br.operand != .none) try s.stack.append(s.arena, data.br.operand),
                 .select, .store => {
@@ -129,6 +129,18 @@ const Slice = struct {
             }
         }
         return null;
+    }
+
+    /// Pushes slot `slot`'s writers once per root: every read of the slot
+    /// names the same writers, so a second read adds nothing (a slot read
+    /// 4,097 times pushed its 4,097 writers each time: 9.2 M entries,
+    /// 37 MB, on generate_loop_4097_instances). The stamp is `around`'s:
+    /// an `alloc` is never a parent, so the two never share an index.
+    fn pushWriters(s: Slice, slot: u32) Allocator.Error!void {
+        assert(s.air.instructions.items(.tag)[slot] == .alloc);
+        if (s.around[slot] == s.gen) return;
+        s.around[slot] = s.gen;
+        try s.pushUsers(slot);
     }
 
     fn pushUsers(s: Slice, i: u32) Allocator.Error!void {

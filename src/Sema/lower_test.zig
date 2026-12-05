@@ -2301,6 +2301,51 @@ test "C18: §7.3.1 a select of a digital reg past 32 bits reads its word rows; a
     try expectCode("module m(p); inout p; electrical p; reg [31:0] r; always #1 r = r + 1; analog I(p) <+ r; endmodule", .E0222);
 }
 
+test "C19: §5.4.2.2 a reactive flow source read back is its whole value, through one `ddt`" {
+    var o = try lower(
+        \\module m(p, n); inout p, n; electrical p, n; branch (p, n) cap;
+        \\  analog begin I(cap) <+ 1n * ddt(V(cap)); $strobe("%g", I(cap)); end
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    try std.testing.expect(std.mem.find(u8, o.tables, "ddt$0 op_state") != null);
+}
+
+test "C19: §5.8.1 a `&&` of a parameter and `analysis()` is static: no E0514" {
+    var o = try lower(
+        \\module m(p); inout p; electrical p; parameter integer use_cap = 1;
+        \\  analog if (use_cap && analysis("tran")) I(p) <+ 1n * ddt(V(p));
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+}
+
+test "C19: §5.8.1 a `?:` of a parameter and `analysis()` is static: no E0514" {
+    var o = try lower(
+        \\module m(p); inout p; electrical p; parameter integer use_cap = 1;
+        \\  analog if (use_cap ? analysis("tran") : 0) I(p) <+ 1n * ddt(V(p));
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+}
+
+test "C19: §5.6.1.2 a factor over a sum of `ddt` terms is one charge site of the scaled sum" {
+    // Oracle: the old side's rows (reactive_sum_under_a_factor.va: one
+    // site per scaled sum), and the charge against the hand-distributed sum.
+    var o = try lower(
+        \\module m(p, q); inout p, q; electrical p, q;
+        \\  analog I(p) <+ 2 * (ddt(V(p)) - ddt(V(q)));
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, o.tables, "charge "));
+    try std.testing.expectEqual(@as(f64, 2.0 * (3.0 - 0.5)), try o.value(0, 1, &.{ 3.0, 0.5 }));
+}
+
 test "§2.9 a vera_timepoint statement that assigns nothing is no E0531 region" {
     // Oracle: the old `timepoint.zig` `lowerTimepoint` ("Nothing assigned,
     // nothing to cache"), over status_ops.va's `$error` statement; the same

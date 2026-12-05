@@ -105,7 +105,9 @@ pub fn names(l: *Lower) Error![]const digital.Named {
         var it = fr.names.iterator();
         while (it.next()) |e| {
             const n = l.names.items[e.value_ptr.*];
-            if (n.kind != .variable and n.kind != .net) continue;
+            // §7.3.4 a named event: an explicit D2A term's value (`__d2a<k>`)
+            // may be one a digital process triggers.
+            if (n.kind != .variable and n.kind != .net and n.kind != .event) continue;
             // ponytail: no array; Sema refuses one the analog block reads (E0512).
             if (n.dims.len != 0) continue;
             // A net's row is the slot its resolved value is stored in and read

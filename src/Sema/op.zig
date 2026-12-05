@@ -288,6 +288,10 @@ pub fn isParamStatic(s: *const Sema, r: Ref, depth: u32) bool {
     return staticOf(s, r, depth, false);
 }
 
+/// The calls whose value is fixed for the analysis (the old
+/// `analog/static.zig` `static_calls`).
+const static_calls: std.EnumSet(SysFn.Tag) = .initMany(&.{ .analysis, .@"$param_given", .@"$port_connected", .@"$temperature", .@"$vt", .@"$mfactor", .@"$xposition", .@"$yposition", .@"$angle", .@"$hflip", .@"$vflip" });
+
 fn staticOf(s: *const Sema, r: Ref, depth: u32, comptime queries: bool) bool {
     if (r.toInterned() != null) return true;
     const i = r.toIndex() orelse return true;
@@ -302,7 +306,8 @@ fn staticOf(s: *const Sema, r: Ref, depth: u32, comptime queries: bool) bool {
         .call => blk: {
             if (!queries) break :blk false;
             const x = s.air.extra.items[data.ty_pl.payload];
-            break :blk x == @backingInt(SysFn.Tag.analysis) or x == @backingInt(SysFn.Tag.@"$param_given") or x == @backingInt(SysFn.Tag.@"$port_connected");
+            if (x > std.math.maxInt(@typeInfo(SysFn.Tag).@"enum".tag_type)) break :blk false;
+            break :blk static_calls.contains(@fromBackingInt(@as(@typeInfo(SysFn.Tag).@"enum".tag_type, @intCast(x))));
         },
         .select => blk: {
             const bin = s.air.extra.items[data.pl_op.payload..][0..2];

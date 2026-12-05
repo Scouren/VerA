@@ -12,10 +12,11 @@
 //! Contents:
 //! - fields `gpa`, `arena`, `air`, `ip`, `device`, `verdict`, `live`, `options`, `failure`
 //! - `pub const Options = codegen.Options`, `pub const Error = error{ OutOfMemory, CodegenFail }`
-//! - `pub fn genFile(dg: *DeclGen, w: *std.Io.Writer) Error!void`
+//! - `pub fn genFile(dg: *DeclGen, out: *std.Io.Writer.Allocating) Error!void`
 //! - `pub fn genReturn(dg: *DeclGen, f: *Function) Error!void`
 //! - `pub fn paramName(dg: *const DeclGen, k: u32) []const u8`
 //! - `pub fn nU(dg: *const DeclGen) u32`, `pub fn acDynCols(dg: *DeclGen) Error!?[]const u64`
+//! - `pub fn qPattern(dg: *DeclGen, p: *const stamps.Plan) Error![]u64`, `pub fn acDynAt(cols: []const u64, row: []const u64, q_row: []const u64, c: usize) bool`
 //! - `pub fn voltage(dg: *DeclGen, w: *std.Io.Writer, u: u32) Error!void`
 //! - `pub fn fail(dg: *DeclGen, comptime fmt: []const u8, args: anytype) Error`, `pub fn failCode`
 
@@ -281,8 +282,10 @@ const jac_f32_host =
 
 const DeclGen = @This();
 
-/// Writes the whole device to `w`.
-pub fn genFile(dg: *DeclGen, w: *std.Io.Writer) Error!void {
+/// Writes the whole device to `out` (allocating: `field_use` reads the
+/// text written before it).
+pub fn genFile(dg: *DeclGen, out: *std.Io.Writer.Allocating) Error!void {
+    const w = &out.writer;
     try stamps.unknowns(dg);
     // The masks span every unknown, the branch currents `unknowns` minted too.
     dg.live = try Liveness.init(dg.arena, dg.air.*, dg.nU(), .{
@@ -345,6 +348,7 @@ pub fn genFile(dg: *DeclGen, w: *std.Io.Writer) Error!void {
     try noise.genTables(dg, w);
     try noise.genEntries(dg, w, noise_text);
     try host.genTables(dg, w, &p);
+    try @import("field_use.zig").gen(dg, out);
     try dg.print(w, "\ncomptime {{\n    contract.validate(Self);\n}}\n", .{});
 }
 
@@ -585,10 +589,23 @@ fn genCheckRange(dg: *DeclGen, w: *std.Io.Writer) Error!void {
             if (r.strings) break true;
         } else false;
         if (strings) continue;
+        // A null bound is one the card can move (`from [-L:L)` over a
+        // parameter `L`), with no literal value: a `from` row with one may
+        // admit any value, so the parameter goes unchecked; an `exclude` row
+        // with one excludes nothing known.
+        const open = for (rows) |r| {
+            if (!r.exclude and (r.lo == null or r.hi == null)) break true;
+        } else false;
+        if (open) continue;
+        var froms: u32 = 0;
+        var excludes: u32 = 0;
+        for (rows) |r| {
+            froms += @intFromBool(!r.exclude);
+            excludes += @intFromBool(r.exclude and r.lo != null and r.hi != null);
+        }
+        if (froms == 0 and excludes == 0) continue;
         const name = dg.paramName(@intCast(k));
         try dg.print(b, "    {{\n        const v: f64 = {s}model.{f}{s};\n        if (", .{ if (ty == .integer) "@floatFromInt(" else "", Ident{ .name = name }, if (ty == .integer) ")" else "" });
-        var froms: u32 = 0;
-        for (rows) |r| froms += @intFromBool(!r.exclude);
         if (froms != 0) {
             try dg.print(b, "!(", .{});
             var first = true;
@@ -599,7 +616,7 @@ fn genCheckRange(dg: *DeclGen, w: *std.Io.Writer) Error!void {
             };
             try dg.print(b, ")", .{});
         } else try dg.print(b, "false", .{});
-        for (rows) |r| if (r.exclude) {
+        for (rows) |r| if (r.exclude and r.lo != null and r.hi != null) {
             try dg.print(b, " or ", .{});
             try rangeTest(dg, b, r);
         };
@@ -613,10 +630,7 @@ fn genCheckRange(dg: *DeclGen, w: *std.Io.Writer) Error!void {
 fn rangeTest(dg: *DeclGen, w: *std.Io.Writer, r: Device.Range) Error!void {
     assert(!r.strings);
     try dg.print(w, "(", .{});
-    if (r.lo) |lo| try dg.print(w, "v {s} {f}", .{ if (r.lo_closed) ">=" else ">", Real{ .x = lo } }) else try dg.print(w, "true", .{});
-    try dg.print(w, " and ", .{});
-    if (r.hi) |hi| try dg.print(w, "v {s} {f}", .{ if (r.hi_closed) "<=" else "<", Real{ .x = hi } }) else try dg.print(w, "true", .{});
-    try dg.print(w, ")", .{});
+    try dg.print(w, "v {s} {f} and v {s} {f})", .{ if (r.lo_closed) ">=" else ">", Real{ .x = r.lo.? }, if (r.hi_closed) "<=" else "<", Real{ .x = r.hi.? } });
 }
 
 /// K6: adds a field of `bytes` to struct `s`.
@@ -1116,19 +1130,10 @@ fn genAcDyn(dg: *DeclGen, w: *std.Io.Writer, p: stamps.Plan) Error!void {
     const mw = dg.live.mw;
     const cols = try acDynCols(dg) orelse return;
     const n = dg.nU();
-    // §5.6.1.2 a delay (or filter) under `ddt` reaches its row through `q`:
-    // each row's charge pattern, as `q_pattern` builds it.
-    const q_pat = try dg.arena.alloc(u64, n * mw);
-    @memset(q_pat, 0);
-    const sites = dg.device.charge_sites.items(.slot);
-    for (p.q) |q| for (q_pat[q.row * mw ..][0..mw], dg.live.mask(@backingInt(sites[q.site])).words) |*o, m| {
-        o.* |= m;
-    };
+    const q_pat = try qPattern(dg, &p);
     var slots: std.Io.Writer.Allocating = .init(dg.arena);
     for (0..n) |r| for (0..n) |c| {
-        const bit = @as(u64, 1) << @intCast(c % 64);
-        const reads = (p.row(@intCast(r)).words[c / 64] | q_pat[r * mw + c / 64]) & bit != 0;
-        if (cols[c / 64] & bit != 0 and reads) try dg.print(&slots.writer, " {d},", .{r * n + c});
+        if (acDynAt(cols, p.row(@intCast(r)).words, q_pat[r * mw ..][0..mw], c)) try dg.print(&slots.writer, " {d},", .{r * n + c});
     };
     // Switch Q6: none when no slot is (an operator whose input reads no unknown).
     if (slots.written().len == 0) return;
@@ -1143,9 +1148,33 @@ fn genAcDyn(dg: *DeclGen, w: *std.Io.Writer, p: stamps.Plan) Error!void {
     try dg.print(w, "    const qr = contract.qRows(Self, S, {f});\n    inline for (ac_dyn_slots, 0..) |s, k| out[k] = .{{ .re = res[s / n_u].acRe(s % n_u) - omega * qr[s / n_u].acIm(s % n_u), .im = res[s / n_u].acIm(s % n_u) + omega * qr[s / n_u].acRe(s % n_u) }};\n}}\n", .{Sites{ .dg = dg, .zero = false }});
 }
 
+/// Each row's charge pattern, `mw` words a row, as `q_pattern` builds it:
+/// the union of its charge sites' masks. In `dg.arena`.
+pub fn qPattern(dg: *DeclGen, p: *const stamps.Plan) Error![]u64 {
+    const mw = dg.live.mw;
+    const q_pat = try dg.arena.alloc(u64, dg.nU() * mw);
+    @memset(q_pat, 0);
+    const sites = dg.device.charge_sites.items(.slot);
+    for (p.q) |q| for (q_pat[q.row * mw ..][0..mw], dg.live.mask(@backingInt(sites[q.site])).words) |*o, m| {
+        o.* |= m;
+    };
+    return q_pat;
+}
+
+/// Whether (row, `c`) is an `ac_dyn_slots` entry: `c` is an `acDynCols`
+/// column that the row's resistive pattern `row` or, §5.6.1.2 a delay (or
+/// filter) under `ddt`, its charge pattern `q_row` reads. `genAcDyn` and
+/// `host.genTables` both ask this, so the slots and the host's entries agree.
+pub fn acDynAt(cols: []const u64, row: []const u64, q_row: []const u64, c: usize) bool {
+    assert(row.len == cols.len and q_row.len == cols.len);
+    assert(c < 64 * cols.len);
+    const b = @as(u64, 1) << @intCast(c % 64);
+    return cols[c / 64] & b != 0 and (row[c / 64] | q_row[c / 64]) & b != 0;
+}
+
 /// The columns a frequency-dependent operator reads (`mw` words), or null
 /// when none does or the device latches a status: `ac_dyn_slots` is every
-/// `jac_pattern` entry in these columns (`genAcDyn`, `host.genTables`).
+/// `jac_pattern` or `q_pattern` entry in these columns (`acDynAt`).
 pub fn acDynCols(dg: *DeclGen) Error!?[]const u64 {
     const cols = try dg.arena.alloc(u64, dg.live.mw);
     @memset(cols, 0);

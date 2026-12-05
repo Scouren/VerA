@@ -405,7 +405,7 @@ fn binaryOf(s: *Sema, b: *Block, tag: Inst.Tag, lx: Value, ly: Value, bin: Inst.
             .bit_and, .bit_or, .bit_xor, .bit_xnor, .shl, .shr, .ashl, .ashr => try s.fail(.E0322, file, src, "got a string and {t}", .{if (x.ty == .string) y.ty else x.ty}),
             // §3.3 Table 3-3: a string compares only with a string.
             .lt, .gt, .lte, .gte, .eq, .neq, .case_eq, .case_neq => try s.fail(.E0321, file, src, "§3.3 Table 3-3 compares a string only with a string or a string literal; the other operand is {t}", .{if (x.ty == .string) y.ty else x.ty}),
-            else => {
+            else => { // else: every other operator is arithmetic, which Table 3-3 refuses a string
                 // The old words: a variable's or parameter's, else a value's.
                 const named = b.unit.vir.instructions.items(.tag);
                 const operand = if (x.ty == .string) bin.lhs else bin.rhs;
@@ -579,10 +579,11 @@ fn ternary(s: *Sema, b: *Block, t: Inst.Triple) Allocator.Error!Value {
         .string => .string_type,
     }, &.{cb});
     try b.insts.append(s.arena, blk);
+    const op = @import("op.zig");
+    if (rt == 0 and op.isStatic(s, x.ref, 0) and op.isStatic(s, y.ref, 0)) try s.static_blocks.put(s.arena, blk, op.isParamStatic(s, c, 0) and op.isParamStatic(s, x.ref, 0) and op.isParamStatic(s, y.ref, 0));
     return .{ .ref = .fromIndex(blk), .ty = ty };
 }
 
-/// A `call` whose callee is a name: an access function (`V(p)`), or a
 /// §6.7 a child's analog function by hierarchical name (`u.half(x)`): the
 /// arguments lowered in the caller, the body inlined in the child's scope.
 fn hierCall(s: *Sema, b: *Block, callee: Inst.Index, args: []const Inst.Ref, src: Inst.Ref) Allocator.Error!Value {
@@ -620,6 +621,7 @@ fn hierCall(s: *Sema, b: *Block, callee: Inst.Index, args: []const Inst.Ref, src
     return v;
 }
 
+/// A `call` whose callee is a name: an access function (`V(p)`), or a
 /// user function.
 fn callExpr(s: *Sema, b: *Block, c: Inst.Call, src: Inst.Ref) Allocator.Error!Value {
     const vir = b.unit.vir;

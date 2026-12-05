@@ -207,6 +207,27 @@ test "--display and --jac-f32 reach the device text" {
     }
 }
 
+test "§3.4.2 a range bound the card can move leaves its parameter unchecked (regression: HiSIM's `from [-L:L)` did not compile)" {
+    // Oracle: the old device (codegen/device `checkRange` test, VD-125): a
+    // `from` row whose bound reads a parameter has no literal value, so the
+    // parameter is not checked; an `exclude` row of one excludes nothing.
+    // Zig refuses the `const v` such a row left unread.
+    const src = "`include \"disciplines.vams\"\nmodule d(p); inout p; electrical p;\n" ++
+        "  parameter real L = 1; parameter real x = 0 from [-L:L);\n" ++
+        "  parameter real r = 1 from (0:inf) exclude 2 * L;\n" ++
+        "  analog I(p) <+ V(p) * (L + x) / r;\nendmodule\n";
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var paths: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer paths.deinit();
+    const comp = try compileText(paths.allocator(), &tmp, "d.va", src, .{ .target = .zig });
+    defer comp.destroy();
+    const text = comp.outputs.out.items;
+    try std.testing.expect(std.mem.find(u8, text, "return \"x\";") == null);
+    try std.testing.expect(std.mem.find(u8, text, "true and true") == null);
+    try std.testing.expect(std.mem.find(u8, text, "if (!((v > 0e0 and v < @as(f64, @bitCast(@as(u64, 0x7ff0000000000000)))))) return \"r\";") != null);
+}
+
 test "--emit-verilog: an RC's delay is tau·ln2, and a non-finite charge is refused by node" {
     // Oracle: tests/beh_verilog/rc_charge.va's hand derivation (R = 1k,
     // c = 1p: tau = R·c = 1 ns, each edge ln2 ns), the pinned lines of

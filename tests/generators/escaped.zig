@@ -41,7 +41,7 @@ pub const known: []const table.Known = &.{
 
 /// §3.7.1: the new side's RTLIL names an instance of an escaped name with
 /// its leading `\` kept (`cell \#}*v. \\.!9Pf.`); the module names are right.
-const rtlil_cell = "an escaped instance name keeps its backslash in the RTLIL cell name";
+const rtlil_cell = "FX37: an escaped instance name keeps its backslash in the RTLIL cell name";
 
 /// Seeds per row: each row is one feature through one pass.
 const seeds = 16;

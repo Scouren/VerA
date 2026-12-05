@@ -371,10 +371,10 @@ pub const Env = struct {
             return null;
         }
         try env.busy.put(env.gpa, p, {});
-        try env.trail.append(env.gpa, p);
-        assert(env.trail.items.len <= eval_depth_max);
         defer _ = env.busy.remove(p);
+        try env.trail.append(env.gpa, p);
         defer _ = env.trail.pop();
+        assert(env.trail.items.len <= eval_depth_max);
         const decl = env.payload(Inst.Param, p);
         const value: Vir.Body = if (env.pending.count() != 0) (env.pending.get(p) orelse decl.value) else decl.value;
         // §3.4.4 an array parameter's value is an aggregate: no `Const`.

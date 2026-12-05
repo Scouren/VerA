@@ -1409,6 +1409,122 @@ test "C2: §5.10/§5.11/§4.2 control, event and expression rules" {
     try std.testing.expectEqualSlices(Diag.Code, &.{}, g.codes);
 }
 
+test "A.6.2 an `initial` that is no constant shape is a process (#57); its refusals name their own clause" {
+    // Provenance: tests/unit/lower_tests.zig:1035 (#57): every body that is
+    // not the constant shape (a non-constant right-hand side, a loop, an
+    // array element, a system task) is a process that makes the module mixed,
+    // never refused; what stays refused is §5.10's `initial_step` in the
+    // digital context (E0708) and §6.8's undeclared name (E0313).
+    const head = "module m(p); inout p; electrical p; integer q; real v; integer arr[0:3]; initial begin ";
+    const tail = " end analog begin v = V(p); I(p) <+ v + q; end endmodule";
+    inline for (.{ "q = v;", "for (q = 0; q < 2; q = q + 1) arr[q] = q;", "$display(\"x\");" }) |body| {
+        var o = try lower(head ++ body ++ tail);
+        defer o.deinit();
+        try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    }
+    try expectCode(head ++ "@(initial_step) q = 1;" ++ tail, .E0708);
+    try expectMessage(head ++ "nope = 1;" ++ tail, .E0313, "`nope`");
+}
+
+test "§4.2.4 a localparam zero divisor of `%` or an integer `/` is E0601; a card parameter's zero is not" {
+    // Provenance: P7 harvest, tests/unit/proof_tests.zig:497 (the old
+    // prover's "class-6 errors carry a real source span"), which the new
+    // side accepted. Oracle: §4.2.4 "It shall be an error to pass zero (0)
+    // as the second argument to the modulus operator"; a §3.4.5 localparam
+    // is on no card, so 0 is its only value, while a parameter's 0 default
+    // can be overridden.
+    try expectMessage(
+        \\module m(p, n); inout p, n; electrical p, n;
+        \\  localparam integer d = 0;
+        \\  analog I(p, n) <+ V(p, n) * (10 % d);
+        \\endmodule
+    , .E0601, "`%` divisor is the localparam `d`, the constant 0");
+    try expectCode(
+        \\module m(p, n); inout p, n; electrical p, n;
+        \\  localparam integer d = 0;
+        \\  analog I(p, n) <+ V(p, n) * (10 / d);
+        \\endmodule
+    , .E0601);
+    var o = try lower(
+        \\module m(p, n); inout p, n; electrical p, n;
+        \\  parameter integer d = 0;
+        \\  analog I(p, n) <+ V(p, n) * (10 % d);
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+}
+
+test "§4.4 two ports an instance ties to one net are a zero-length branch, not one signal named twice" {
+    // Provenance: P7 harvest, src/elab/elaborate.zig:763 (the old
+    // elaborator's §7.1 hand-inserted connect module `bridge u(p, p)`),
+    // which the old side accepted. Oracle: §4.4 constrains the access call
+    // as written, `I(a, b)`; a resistor with both terminals on one net is a
+    // legal netlist, so only `I(p, p)` in the source is E0315 (the T2 row).
+    var o = try lower(
+        \\module top(p, q); inout p, q; electrical p, q; r u(p, p); r w(p, q); endmodule
+        \\module r(a, b); inout a, b; electrical a, b; analog I(a, b) <+ V(a, b) / 1k; endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+}
+
+test "§5.10.3.4 absdelta bounds read from card parameters are not frozen at their defaults" {
+    // Provenance: P7 harvest, tests/unit/lower_tests.zig:920 (the old
+    // lowering's "absdelta bounds do not freeze card defaults"). Oracle:
+    // §5.10.3.4 constrains the values the monitor runs with; a host can
+    // replace every default below with legal values, so only a literal
+    // bound is refused at compile time (ch07 event_bounds_absdelta_*_rejected).
+    var o = try lower(
+        \\module ad(p);
+        \\  inout p; electrical p;
+        \\  parameter real delta = -1.0, ttol = -1.0, etol = -1.0, en = 0.5;
+        \\  real sampled;
+        \\  always @(absdelta(V(p), delta, ttol, etol, en)) sampled = V(p);
+        \\  analog I(p) <+ 0.0;
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    try expectCode(
+        \\module ad(p);
+        \\  inout p; electrical p;
+        \\  localparam real delta = -1.0;
+        \\  real sampled;
+        \\  always @(absdelta(V(p), delta)) sampled = V(p);
+        \\  analog I(p) <+ 0.0;
+        \\endmodule
+    , .E0517);
+}
+
+test "§5.10.4 a name that is no declared event is E0705 in both positions, `@(v)` and `-> v`" {
+    // Provenance: P7 harvest, tests/unit/lower_tests.zig:878 and :898 (the
+    // old lowering's E0705 cases). Oracle: §5.10.4 "An event name shall be
+    // declared explicitly before it is used"; §2.8 gives an event a name and
+    // no value, so a real variable is no event, and an undeclared trigger
+    // target is no hierarchical one (E0235).
+    try expectMessage(
+        \\module ev(p);
+        \\  inout p; electrical p; real v; event tick;
+        \\  analog begin
+        \\    @(initial_step) -> tick;
+        \\    @(tick) v = 1.0;
+        \\    @(v) v = 2.0;
+        \\    I(p) <+ v;
+        \\  end
+        \\endmodule
+    , .E0705, "`v`");
+    try expectMessage(
+        \\module ev2(p);
+        \\  inout p; electrical p; event tick;
+        \\  analog begin
+        \\    @(initial_step) -> tock;
+        \\    I(p) <+ V(p);
+        \\  end
+        \\endmodule
+    , .E0705, "`tock`");
+}
+
 test "§5.10.3.3 a timer's controls are read again at the end when its body moved them, an effect once" {
     // By the clause: `tn` and `rate` are assigned after their events, `t0` is
     // not; `f`'s copy-out (§4.7.2.3) happens at the call alone, so the body

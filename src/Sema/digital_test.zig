@@ -1167,6 +1167,85 @@ test "§12.2/A.1.3/§5.5 the netlist tables: each slot's scope and declared rang
     try std.testing.expect(!spec[lowered.instance_spec[3]].defaults);
 }
 
+test "§12.7 a task name is searched for in the enclosing instances, and a name no root declares is refused" {
+    // Provenance: P7 harvest, lib/sim/digital/compile.zig:456 (the old
+    // engine's case). Oracle: IEEE 1364-2005 §12.7 "continues to search
+    // higher level modules until found" (ivtest sv_task_call_instance_lookup);
+    // each root is its own top, so the search ends there.
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const lowered = try lowerSource1364(a,
+        \\module c; initial t; endmodule
+        \\module m; task t; $display("%m"); endtask c u(); endmodule
+    );
+    try std.testing.expectEqualStrings("m.t\n", try transcript(a, &lowered.program));
+    _ = try rejection1364(a, "module a; initial t; endmodule module b; initial t; endmodule");
+}
+
+test "§10.4.5 a constant function's disable of its own named block ends the block" {
+    // Provenance: P7 harvest, lib/sim/digital/elab.zig:948 and
+    // lib/sim/digital/compile.zig:514 (the old engine's cases). Oracle:
+    // iverilog -g2005 prints 8 and 4 (ivtest constfunc9/10's form): §11
+    // `disable` ends the innermost enclosing block of that name, and a
+    // `disable loop` inside the loop body continues with the next iteration.
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    for ([_]struct { []const u8, []const u8 }{
+        .{
+            \\module m;
+            \\  function [31:0] g(input [5:0] x);
+            \\  begin : body
+            \\    g = 1;
+            \\    while (1) begin : loop
+            \\      if (x == 0) disable body;
+            \\      g = 2 * g;
+            \\      x = x - 1;
+            \\      disable loop;
+            \\      g = 0;
+            \\    end
+            \\  end
+            \\  endfunction
+            \\  localparam q = g(3);
+            \\  initial $display("%0d", q);
+            \\endmodule
+            ,
+            "8\n",
+        },
+        .{
+            \\module top;
+            \\function integer f; input integer a; begin : b begin : b f = a; disable b; f = 0; end f = f + 1; end endfunction
+            \\parameter P = f(3);
+            \\initial $display("%0d", P);
+            \\endmodule
+            ,
+            "4\n",
+        },
+    }) |c| {
+        const src, const want = c;
+        const lowered = try lowerSource1364(a, src);
+        try std.testing.expectEqualStrings(want, try transcript(a, &lowered.program));
+    }
+}
+
+test "IEEE 1364-2005 §3.7.1 a defparam names an escaped parameter whose name holds a `.`" {
+    // Provenance: P7 harvest, tests/unit/sim_digital_tests.zig:390 and :394
+    // (the old engine printed 7 for both). Oracle: §3.7.1 an escaped
+    // identifier's characters are its name, `.` included, so `\$4.n ` is one
+    // segment of the path, not a scope `$4` and a parameter `n`.
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    for ([_][]const u8{
+        "module m; parameter \\$4.n  = 1; initial #1 $display(\"%0d\", \\$4.n ); endmodule\nmodule top; m u (); defparam u.\\$4.n  = 7; endmodule\n",
+        "module m; parameter \\a.n  = 1; initial #1 $display(\"%0d\", \\a.n ); endmodule\nmodule top; m \\b[0]  (); defparam \\b[0] .\\a.n  = 7; endmodule\n",
+    }) |src| {
+        const lowered = try lowerSource1364(a, src);
+        try std.testing.expectEqualStrings("7\n", try transcript(a, &lowered.program));
+    }
+}
+
 test "§10.4.5 a parameter's late value calls a function reading a name that is neither its own nor a parameter: rejected" {
     var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena_state.deinit();

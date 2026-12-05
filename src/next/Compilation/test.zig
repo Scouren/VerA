@@ -255,6 +255,34 @@ test "--emit-verilog: an RC's delay is tau·ln2, and a non-finite charge is refu
     }
 }
 
+test "--emit-verilog: a transition whose td is inf is refused by node, not printed (#47)" {
+    // Provenance: tests/unit/verilog_tests.zig:171 (#47). Oracle: §4.5.8 a
+    // delay is a number of seconds; before #47 td = inf printed `inf` and
+    // td = NaN was dropped to 0 ns by `@max`. The legal neighbour, td = 1n,
+    // is the same device's 1 ns. A NaN td (no card text spells one) is
+    // `sample.zig`'s `test later`.
+    const src = "`include \"disciplines.vams\"\nmodule tr(a, y, vdd, vss); inout a, y, vdd, vss; electrical a, y, vdd, vss;\n" ++
+        "  parameter real td = 1n;\n  analog I(y, vss) <+ V(y, vss) - transition(V(a, vss), td);\nendmodule\n";
+    for ([_]struct { []const Compilation.Config.Override, u8, []const u8 }{
+        .{ &.{}, 0, "parameter real vera_rise_y = 1.000000; // ns" },
+        .{ &.{.{ .name = "td", .text = "inf", .value = std.math.inf(f64) }}, 1, "--emit-verilog: node `y`: its delay is not finite" },
+    }) |r| {
+        const overrides, const status, const want = r;
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        var paths: std.heap.ArenaAllocator = .init(std.testing.allocator);
+        defer paths.deinit();
+        const comp = try compileText(paths.allocator(), &tmp, "tr.va", src, .{ .target = .verilog, .overrides = overrides, .verilog = .{ .digital_pins = "a,y" } });
+        defer comp.destroy();
+        const text = if (comp.outputs.status == 0) comp.outputs.out.items else comp.outputs.err.items;
+        std.testing.expectEqual(status, comp.outputs.status) catch |e| {
+            std.debug.print("{s}\n", .{text});
+            return e;
+        };
+        try std.testing.expect(std.mem.find(u8, text, want) != null);
+    }
+}
+
 test "§7.4.4 a testbench's `//! discipline-resolution detail` reaches Sema's option" {
     // Oracle: the old spine's rule (src/Compilation.zig `compile`): the
     // directive sets detail; without it the command line's mode stands.
@@ -595,6 +623,48 @@ test "T3 E0514 under a run-time condition carries the old help line" {
     try std.testing.expect(found);
 }
 
+test "§3.4.1 a default that reads `$simparam(\"dt\")` is W1050 and a 0 field, never an uncoded refusal (#51)" {
+    // Provenance: tests/unit/codegen_tests.zig:3015 (#51), whose `hot` the
+    // new codegen refused with no code. Oracle: the old backend's W1050 (one,
+    // at `hot`; `shr` reads `shrink`, which VerA knows), and §3.4.1: the
+    // default is no constant expression, so the field is 0 for the host.
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var paths: std.heap.ArenaAllocator = .init(gpa);
+    defer paths.deinit();
+    const src = "`include \"disciplines.vams\"\nmodule pd(p, n); inout p, n; electrical p, n;\n  parameter real base = 3.0;\n  parameter real warm = 2.0 * base;\n" ++
+        "  parameter real hot = $simparam(\"dt\");\n  parameter real shr = $simparam(\"shrink\", 1e-12);\n  analog I(p, n) <+ V(p, n) * (warm + hot + shr);\nendmodule\n";
+    const comp = try compileText(paths.allocator(), &tmp, "pd.va", src, .{ .target = .zig });
+    defer comp.destroy();
+    var errors = try comp.getAllErrors();
+    defer errors.deinit(gpa);
+    try std.testing.expect(!errors.failed());
+    var hits: u32 = 0;
+    for (errors.messages()) |i| hits += @intFromBool(errors.message(i).tag.code == .W1050);
+    try std.testing.expectEqual(@as(u32, 1), hits);
+    try std.testing.expect(std.mem.find(u8, comp.outputs.out.items, "    hot: f64 = 0") != null);
+}
+
+test "§2.6.1 E0130 quotes a based literal as written, underscores and all (TX1 row 20)" {
+    // Oracle: the old analog backend's words for
+    // ch02_lexical/unknown_decimal_backend_boundary.va, `80'sd?__` as the
+    // source spells it; Vir keeps the digits normalised (`?`), so the
+    // driver quotes the token at the report's location.
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var paths: std.heap.ArenaAllocator = .init(gpa);
+    defer paths.deinit();
+    const comp = try compileText(paths.allocator(), &tmp, "u.va", "module u; integer value; analog value = 80'sd?__; endmodule\n", .{ .target = .zig });
+    defer comp.destroy();
+    var errors = try comp.getAllErrors();
+    defer errors.deinit(gpa);
+    const m = errors.message(errors.messages()[0]);
+    try std.testing.expectEqual(vams.Diag.Code.E0130, m.tag.code);
+    try std.testing.expectEqualStrings("`80'sd?__`: the analog backend cannot execute this 80-bit four-state literal", errors.string(m.msg));
+}
+
 test "a call's modelled range lets its root rate .optimized" {
     // Oracle: old `callAbstract` (src/prove/transfer.zig:75-115): `analysis`
     // is in [0,1] and an integer-typed call is finite, so both roots stay
@@ -612,6 +682,57 @@ test "a call's modelled range lets its root rate .optimized" {
         const modes = comp.float.?.verdict.modes;
         try std.testing.expectEqual(@as(usize, 1), modes.len);
         try std.testing.expectEqual(Air.Float.Mode.optimized, modes[0]);
+    }
+}
+
+test "§4.5.13 limexp of a probe overflows as exp does, past ln(DBL_MAX) (#52)" {
+    // Provenance: tests/unit/proof_tests.zig:779 (#52). Oracle: §4.5.13
+    // limexp is "not distinguishable from exp()" (VD-121), so the two rate
+    // alike at every bound (a metamorphic pair). With probes in [-1000, 1000]
+    // V(p,n) reaches 2000 > ln(DBL_MAX) ~ 709.78, so exp is +inf and the unit
+    // is `.strict`; the pre-#52 rule called limexp finite whenever its
+    // argument was.
+    const gpa = std.testing.allocator;
+    for ([_]struct { ?f64, ?Air.Float.Mode }{ .{ null, null }, .{ 1000, .strict } }) |r| {
+        const bound, const want = r;
+        var modes: [2]Air.Float.Mode = undefined;
+        for ([_][]const u8{ "exp", "limexp" }, &modes) |f, *mode| {
+            var tmp = std.testing.tmpDir(.{});
+            defer tmp.cleanup();
+            var paths: std.heap.ArenaAllocator = .init(gpa);
+            defer paths.deinit();
+            const src = try std.fmt.allocPrint(paths.allocator(), "`include \"disciplines.vams\"\nmodule m(p, n); inout p, n; electrical p, n;\n  analog I(p, n) <+ {s}(V(p, n));\nendmodule\n", .{f});
+            const comp = try compileText(paths.allocator(), &tmp, "m.va", src, .{ .target = .zig, .unknown_bound = bound });
+            defer comp.destroy();
+            const ms = comp.float.?.verdict.modes;
+            try std.testing.expectEqual(@as(usize, 1), ms.len);
+            mode.* = ms[0];
+        }
+        try std.testing.expectEqual(modes[0], modes[1]);
+        if (want) |w| try std.testing.expectEqual(w, modes[1]);
+    }
+}
+
+test "§3.2.1 an integer parameter's `from [0:inf]` is no W0651: its type holds no infinity; a real's is" {
+    // Provenance: P7 harvest, tests/unit/proof_tests.zig:407 (the old
+    // prover's "a `from [0:inf]` integer range is clamped finite by its
+    // type"), where the new side warned. Oracle: §3.2.1 an integer is 32
+    // bits, so the closed bound admits no value the open one does not.
+    const gpa = std.testing.allocator;
+    for ([_]struct { []const u8, u32 }{ .{ "integer", 0 }, .{ "real", 1 } }) |r| {
+        const ty, const want = r;
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        var paths: std.heap.ArenaAllocator = .init(gpa);
+        defer paths.deinit();
+        const src = try std.fmt.allocPrint(paths.allocator(), "`include \"disciplines.vams\"\nmodule j(p, n); inout p, n; electrical p, n;\n  parameter {s} m = 1 from [0:inf];\n  analog I(p, n) <+ m * V(p, n);\nendmodule\n", .{ty});
+        const comp = try compileText(paths.allocator(), &tmp, "j.va", src, .{ .target = .zig });
+        defer comp.destroy();
+        var errors = try comp.getAllErrors();
+        defer errors.deinit(gpa);
+        var n: u32 = 0;
+        for (errors.messages()) |i| n += @intFromBool(errors.message(i).tag.code == .W0651);
+        try std.testing.expectEqual(want, n);
     }
 }
 

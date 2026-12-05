@@ -53,8 +53,8 @@ pub fn domainOf(s: *Sema, name: []const u8) Allocator.Error!?Domain {
     return if (natures) .continuous else null;
 }
 
-/// §3.11.1: two disciplines are compatible when their domains agree and
-/// each half's natures are compatible (one absent, the same, derived from
+/// §3.11.1: two disciplines are compatible when one is domainless, or
+/// their domains agree and each half's natures are compatible (one absent, the same, derived from
 /// one base nature, or of equal `units`). A name no discipline declares
 /// conflicts with nothing.
 pub fn compatible(s: *Sema, a: []const u8, b: []const u8) Allocator.Error!bool {
@@ -69,7 +69,10 @@ pub fn conflict(s: *Sema, a: []const u8, b: []const u8) Allocator.Error!?[]const
     if (std.mem.eql(u8, a, b)) return null;
     const da = try lookup(s, a) orelse return null;
     const db = try lookup(s, b) orelse return null;
-    if (try domainOf(s, a) != try domainOf(s, b))
+    // §3.11.1 Domainless Discipline Rule: compatible with every discipline.
+    const doma = try domainOf(s, a) orelse return null;
+    const domb = try domainOf(s, b) orelse return null;
+    if (doma != domb)
         return "3.11.1 Domain Incompatibility Rule: disciplines with different domain attributes are incompatible; 3.11 says such nets need a `connect` statement (7.4)";
     const unrelated = "neither the same nature, nor derived from a common base nature, nor agreed on `units`";
     for ([_]ItemKind{ .potential, .flow }) |half| {

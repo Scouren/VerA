@@ -1758,3 +1758,19 @@ test "IEEE 1364-2005 §3.5.1 an unsized literal wider than 32 bits keeps its dig
         \\endmodule
     ));
 }
+
+test "IEEE 1364-2005 §12.1.2 an instance array element's `output reg` drives its own bit of the connection (ivtest ga_mod2, pr1353345, pr1581580)" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expectEqualStrings("10\n01\n", try run1364(arena.allocator(),
+        \\module dff(output reg q, input d, input c); always @(posedge c) q <= d; endmodule
+        \\module top;
+        \\  reg c; reg [1:0] d; wire [1:0] q;
+        \\  dff u[1:0] (q, d, c);
+        \\  initial begin
+        \\    c = 0; d = 2'b10; #1 c = 1; #1 $display("%b", q);
+        \\    c = 0; d = 2'b01; #1 c = 1; #1 $display("%b", q);
+        \\  end
+        \\endmodule
+    ));
+}

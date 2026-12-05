@@ -264,6 +264,8 @@ pub fn outputVariable(l: *Lower, f: u32, n: Name, conn: Conn, deferred: *std.Arr
     if (conn.actual == .none) return;
     if (n.ty.real) return l.refuse("a real output port");
     if (conn.bridge != none) _ = try segment(l, conn.bridge, n.ty.width);
+    // §12.1.2 an instance array element drives its own slice.
+    if (try laneSlice(l, conn, n.ty.width)) |lo| return sendLane(l, f, conn, n.slot, n.ty.width, lo, deferred);
     if (try wholeNet(l, conn)) |outer| {
         const w = l.nets.items[outer.net].width;
         try deferred.append(l.a, .{ .net = outer.net, .frame = f, .source = .{ .bridge = .{

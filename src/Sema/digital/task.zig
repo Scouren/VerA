@@ -363,15 +363,15 @@ fn plaCall(l: *Lower, args: []const Inst.Ref, logic: Program.PlaLogic, plane: bo
 }
 
 /// `$finish`'s location text: the source file and the byte of the call
-/// in its comment-stripped text (the old engine's `bag.locate` of its
-/// token, which counts that text, not the file).
+/// (the old engine's `bag.locate` of its token).
 fn location(l: *Lower, i: Inst.Index) Error![]const u8 {
     const src = l.options.sources[@backingInt(l.fileOf(l.frame))];
     const offset = l.srcOffset(l.frame, i);
     const loc = src.pp.resolve(offset);
     if (loc.file == .none) return l.refuse("a $finish with no source location");
     const file = src.pp.files[@backingInt(loc.file)];
-    return std.fmt.allocPrint(l.a, "{s} byte {d}", .{ file.name, loc.offset });
+    const byte = vams.Preprocessor.toSourceOffset(file.marks, loc.offset);
+    return std.fmt.allocPrint(l.a, "{s} byte {d}", .{ file.name, byte });
 }
 
 /// §17.2.2 a file output task's `Program.FShow`: its descriptor, then the

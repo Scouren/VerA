@@ -5,3 +5,27 @@ t = 2.0e-04  V(out) = 0.750000
 t = 3.0e-04  V(out) = 0.875000
 t = 4.0e-04  V(out) = 0.937500
 t = 5.0e-04  V(out) = 0.968750
+warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(in,out) — compiles with @setFloatMode(.strict)
+  --> rc.va:16:5
+   |
+16 |     I(in, out) <+ V(in, out) / r;
+   |     ^
+   |     - an expression of parameter `r` is not provably finite
+   |
+   = note: LRM 4.3
+   = help: constrain the operands with a range or a guard the prover can see
+   = note: `.strict` is correct and spec-legal — this warning is about speed, not correctness
+   = help: run `vera --explain W0650` for a detailed explanation
+
+warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 1 — I(out,gnd) — compiles with @setFloatMode(.strict)
+  --> rc.va:17:5
+   |
+17 |     I(out, gnd) <+ c * ddt(V(out, gnd));
+   |     ^
+   |     - an expression of parameter `c` is not provably finite
+   |
+   = note: LRM 4.3
+   = help: constrain the operands with a range or a guard the prover can see
+   = note: `.strict` is correct and spec-legal — this warning is about speed, not correctness
+
+warning: 2 warning(s) emitted

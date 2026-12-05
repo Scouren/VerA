@@ -6,7 +6,7 @@ warning[W0650]: unit is not provably finite, so it compiles in strict float mode
    |
 17 |     I(a, k) <+ is * (limexp(x) - 1);
    |     ^
-   |     - an expression of a probe of node `k` is not provably finite
+   |     - an expression of parameter `is` is not provably finite
    |
    = note: LRM 4.3
    = help: constrain the operands with a range or a guard the prover can see

@@ -9,6 +9,19 @@ $ vera --run --param r=4000 residual.va
   res[n] = -2.500000e-4
     d res[n]/d x[p] = -2.500000e-4
     d res[n]/d x[n] = 2.500000e-4
+warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,n) — compiles with @setFloatMode(.strict)
+  --> residual.va:10:10
+   |
+10 |   analog I(p, n) <+ V(p, n) / r;
+   |          ^
+   |          - an expression of parameter `r` is not provably finite
+   |
+   = note: LRM 4.3
+   = help: constrain the operands with a range or a guard the prover can see
+   = note: `.strict` is correct and spec-legal — this warning is about speed, not correctness
+   = help: run `vera --explain W0650` for a detailed explanation
+
+warning: 1 warning(s) emitted
 $ vera --run --param r=4k residual.va
 error: --param r=4k: `4k` is not a number
 (exit 2)

@@ -1,20 +1,20 @@
 $ vera --emit-zig --allow=W0650 diode.va | grep "^pub "
+pub const vera_version = "0.23.0";
 pub const U = enum(u8) {
 pub const num_ports: usize = 2;
-pub const vera_version = "0.23.0";
-pub const u_abstol = [n_u]f64{
 pub const Model = struct {
-pub fn checkRange(model: *const Model) ?[]const u8 {
-pub const Setup = struct {
 pub const Instance = struct {
-pub const setup_simparams = [_][]const u8{};
-pub fn setup(comptime V: type, model: *Model) void {
-pub const sim_reads: contract.SimReads = .{ .t = false, .dt = false, .iteration = false };
+pub fn checkRange(model: *const Model) ?[]const u8 {
+pub const deriv_reads: u64 = 0x7;
+pub const ddx_reads: u64 = 0x0;
+pub const jac_pattern = [n_u]u64{ 0x5, 0x6, 0x7, };
+pub const u_abstol = [n_u]f64{ 1e-6, 1e-6, 1e-6, };
 pub fn eval(comptime S: type, x: *const [n_u]S.V, model: *const Model, inst: InstancePtr, sim: contract.SimState) contract.Rows(Self, S) {
-pub const jac_pattern = [n_u]u64{
-pub const jac_rows: u64 = 0x0000000000000007;
-pub const deriv_reads: u64 = 0x0000000000000007;
-pub const ddx_reads: u64 = 0x0000000000000000;
-pub const jac_const = [_]contract.JacConst(U){
-pub const lane_masks = [_]contract.LaneUse{
-pub const batch_ok = true;
+pub const sim_reads: contract.SimReads = .{ .t = true, .dt = true, .iteration = false };
+pub const jac_rows: u64 = 0x7;
+pub const osdi_entries = [_][3]u16{
+pub const osdi_param_fields = [_][]const u8{
+pub const osdi_param_kinds = [_]u8{
+pub const osdi_param_names = "is\x00n\x00rs\x00$mfactor\x00is\x00n\x00rs\x00";
+pub const osdi_param_name_at = [_]u32{
+pub const osdi_param_flags = [_]u32{

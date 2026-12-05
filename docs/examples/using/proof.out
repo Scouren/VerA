@@ -4,7 +4,7 @@ warning[W0650]: unit is not provably finite, so it compiles in strict float mode
   |
 8 |   analog I(p, n) <+ is * (exp(V(p, n) / vt) - 1);
   |          ^
-  |          - an expression of a probe of node `n` is not provably finite
+  |          - a computed expression is not provably finite
   |
   = note: LRM 4.3
   = help: constrain the operands with a range or a guard the prover can see

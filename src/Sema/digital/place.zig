@@ -190,13 +190,25 @@ pub fn indexReads(l: *Lower, r: Inst.Ref, out: *std.ArrayList(u32)) Error!void {
 /// Every slot the statements of body `b` read (§9.7.5's `@*`).
 pub fn bodyReads(l: *Lower, b: Vir.Body, out: *std.ArrayList(u32)) Error!void {
     const vir = l.virOf(l.frame);
-    for (vir.body(b)) |i| switch (Lower.tag(vir, i)) {
+    for (try stmt.statements(l, b)) |i| switch (Lower.tag(vir, i)) {
         .store, .store_nb => {
             const s = Lower.payload(vir, Inst.Bin, i);
             try expr.reads(l, s.rhs, out);
             // §9.7.5 the target's index expressions are read too.
             try indexReads(l, s.lhs, out);
         },
+        // An intra-assignment control reads as its assignment does; its
+        // delay or event is not in the list (lib/sim/digital's `readSlots`).
+        .store_timed, .store_nb_timed => {
+            const s = Lower.payload(vir, Inst.Timed, i);
+            try expr.reads(l, s.rhs, out);
+            try indexReads(l, s.lhs, out);
+        },
+        // §9.7.5 "in function and task calls": a task enable's arguments.
+        .call => for (vir.list(Inst.Ref, Lower.payload(vir, Inst.Call, i).args)) |a| try expr.reads(l, a, out),
+        // A `#` or `wait` suspends on its own terms; its statement's reads join.
+        .delay => try bodyReads(l, Lower.payload(vir, Inst.Delay, i).body, out),
+        .wait => try bodyReads(l, Lower.payload(vir, Inst.Wait, i).body, out),
         .condbr => {
             const c = Lower.payload(vir, Inst.CondBr, i);
             try expr.reads(l, c.cond, out);

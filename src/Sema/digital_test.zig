@@ -1673,3 +1673,23 @@ test "§15.5.1: limits no delays can meet relax the most negative to 0 (W1162), 
         try std.testing.expectEqualStrings(try transcript(a, &zero.program), try transcript(a, &on.program));
     }
 }
+
+test "§9.7.5 `@*` reads a task enable's arguments, through a `#` statement and an intra-assignment delay (pr2470181a, pr1008, br_gh277a)" {
+    // Oracle: lib/sim/digital (vera --run) prints `0 1 1 1` for this source (2026-12-04).
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const lowered = try lowerSource1364(a,
+        \\module t; reg a, b, c, d; reg y, z, w, v;
+        \\  function f(input x); f = ~x; endfunction
+        \\  task tk(input x); v = x; endtask
+        \\  always @* y = f(a);
+        \\  always @* begin #1; z = b; end
+        \\  always @* w = #1 c;
+        \\  always @* tk(d);
+        \\  initial begin a = 0; b = 0; c = 0; d = 0; #5 a = 1; b = 1; c = 1; d = 1; #5 $display("%b %b %b %b", y, z, w, v); end
+        \\endmodule
+        \\
+    );
+    try std.testing.expectEqualStrings("0 1 1 1\n", try transcript(a, &lowered.program));
+}

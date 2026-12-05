@@ -227,18 +227,21 @@ pub fn add(g: Graph, ams: bool) Added {
 
 /// `test-probe`'s probe of emitted code (research/plan/switch.md P16):
 /// `tests/bench/diode.va`, `addc.va` and `card.va` through `next --emit-zig`, their strict `eval`
+/// (and `diode.va` once more versioned, `diode_fast`),
 /// compiled by `tests/codegen_probe_device.zig` for the probe's target and
 /// held to that file's `expect:` lines. Called once `next` exists.
 pub fn addDeviceProbe(g: Graph, next: *Build.Step.Compile) void {
     const b = g.b;
-    var devices: [3]Build.LazyPath = undefined;
-    for (&devices, [3][]const u8{ "diode", "addc", "card" }) |*device, name| {
+    var devices: [4]Build.LazyPath = undefined;
+    for (&devices, [4][]const u8{ "diode", "addc", "card", "diode" }, [4]bool{ true, true, true, false }, 0..) |*device, name, strict, k| {
         const gen = b.addRunArtifact(next);
-        gen.addArgs(&.{ "--emit-zig", "--strict-units", "-I" });
+        gen.addArgs(&.{"--emit-zig"});
+        if (strict) gen.addArg("--strict-units");
+        gen.addArg("-I");
         gen.addDirectoryArg2(b.path("tests/conformance/tests/include"), .{});
         gen.addFileArg(b.path(b.fmt("tests/bench/{s}.va", .{name})));
         gen.addArg("-o");
-        device.* = gen.addOutputFileArg2(b.fmt("{s}.zig", .{name}), .{});
+        device.* = gen.addOutputFileArg2(b.fmt("{s}{d}.zig", .{ name, k }), .{});
     }
     const target = probeTarget(b);
     const mods = defineModules(b, target, false);
@@ -254,6 +257,7 @@ pub fn addDeviceProbe(g: Graph, next: *Build.Step.Compile) void {
             .{ .name = "device", .module = b.createModule(.{ .root_source_file = devices[0], .target = target, .optimize = .fast, .imports = kernel_imports }) },
             .{ .name = "device_addc", .module = b.createModule(.{ .root_source_file = devices[1], .target = target, .optimize = .fast, .imports = kernel_imports }) },
             .{ .name = "device_card", .module = b.createModule(.{ .root_source_file = devices[2], .target = target, .optimize = .fast, .imports = kernel_imports }) },
+            .{ .name = "device_fast", .module = b.createModule(.{ .root_source_file = devices[3], .target = target, .optimize = .fast, .imports = kernel_imports }) },
         },
     }) });
     const run = b.addSystemCommand(&.{"python3"});

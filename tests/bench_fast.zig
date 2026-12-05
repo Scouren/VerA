@@ -59,9 +59,12 @@ fn bench(comptime D: type, comptime Dv: type, name: []const u8, io: std.Io) !boo
     if (@hasDecl(D, "setup")) D.setup(Vf, &m);
     var inst: D.Instance = .{};
     if (@hasDecl(D, "setupInstance")) D.setupInstance(&m, &inst);
-    // The two devices come from one source: the same card.
-    comptime std.debug.assert(@sizeOf(D.Model) == @sizeOf(Dv.Model));
-    const mv: *const Dv.Model = @ptrCast(&m);
+    // The two devices come from one source: the same card, each with its own
+    // `setup` (CP6: a versioned `Model.su` also holds the card's guard bit).
+    var mv_row: Dv.Model = .{};
+    if (@hasDecl(Dv, "derive")) Dv.derive(Vf, &mv_row);
+    if (@hasDecl(Dv, "setup")) Dv.setup(Vf, &mv_row);
+    const mv: *const Dv.Model = &mv_row;
     var instv: Dv.Instance = .{};
     const sim: contract.SimState = .{};
     // Inside the box: every unknown in [-0.4, 1.2], the default card.

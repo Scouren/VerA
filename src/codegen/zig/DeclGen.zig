@@ -154,6 +154,9 @@ su_idx: []u32 = &.{},
 su_vals: std.ArrayList(Air.Inst.Index) = .empty,
 su_n_r: u32 = 0,
 su_n_i: u32 = 0,
+/// CP6: the versioned unit's guard box (`box`), null for one strict body;
+/// its `.arg` guards `setup` tests once into `Model.su.box`.
+guards: ?[]const Air.Float.Guard = null,
 /// The unknowns some probe of the unpruned `core` reads (`live.mw` words):
 /// `deriv_reads` keeps their lanes whatever `prune` leaves unwritten.
 probe_reads: []u64 = &.{},
@@ -342,6 +345,7 @@ pub fn genFile(dg: *DeclGen, out: *std.Io.Writer.Allocating) Error!void {
     try noise.plan(dg);
     const noise_text = try noise.genBody(dg);
     const setup_text = try setup.genBody(dg);
+    dg.guards = try dg.box();
 
     try dg.print(w, "{s}", .{header});
     if (dg.options.jac_f32 or dg.options.jac_f32_host) try dg.print(w, "{s}", .{jac_f32});
@@ -1029,7 +1033,7 @@ fn genCore(dg: *DeclGen, w: *std.Io.Writer, uses: Function.Uses, body: []const u
     // parameter load in a register across a store through `inst` (a table
     // snapshot, a held array). Same arithmetic, same bits.
     // CP4: a forgotten `setup` panics where the contract's checks are on.
-    const su = dg.su_vals.items.len != 0;
+    const su = setup.declared(dg);
     try dg.print(w, "\n/// The whole analog body, once per evaluation.\nfn core(comptime S: type, comptime mode: std.builtin.FloatMode, {s}: D.zX(S), noalias {s}: *const Model, noalias {s}: InstancePtr, {s}: contract.SimState) Core(S) {{\n    @setFloatMode(mode);{s}{s}{s}{s}\n}}\n", .{
         if (uses.x) "x" else "_",
         if (uses.model or su) "model" else "_",
@@ -1040,7 +1044,7 @@ fn genCore(dg: *DeclGen, w: *std.Io.Writer, uses: Function.Uses, body: []const u
         decls.written(),
         body,
     });
-    const guards_opt = try dg.box();
+    const guards_opt = dg.guards;
     const checked = if (guards_opt) |g| g.len != 0 else false;
     try dg.print(w, "\nfn run(comptime S: type, x: *const [n_u]S.V, xs: D.zX(S), noalias model: *const Model, noalias inst: InstancePtr, sim: contract.SimState) Core(S) {{\n{s}", .{if (guards_opt != null) "" else "    _ = x;\n"});
     if (guards_opt) |guards| {
@@ -1049,19 +1053,16 @@ fn genCore(dg: *DeclGen, w: *std.Io.Writer, uses: Function.Uses, body: []const u
             try dg.print(w, "    return fast(S, x, xs, model, inst, sim);\n}}\n{s}", .{fast});
             return;
         }
-        try dg.print(w, "    if ((", .{});
-        for (guards, 0..) |g, k| {
+        // CP6: the card's half of the box is `setup`'s, one bit per card.
+        try dg.print(w, "    if (({s}", .{if (setup.cardGuards(guards)) "model.su.box" else ""});
+        var k: usize = @intFromBool(setup.cardGuards(guards));
+        for (guards) |g| {
+            if (g.leaf != .probe) continue;
             if (k != 0) try dg.print(w, " & ", .{});
-            try dg.print(w, "zIn(", .{});
-            switch (g.leaf) {
-                .probe => try dg.print(w, "x[{d}]", .{g.index}),
-                .arg => {
-                    const name = Ident{ .name = dg.paramName(g.index) };
-                    if (d.params.items(.ty)[g.index] == .integer) try dg.print(w, "@as(f64, @floatFromInt(model.{f}))", .{name}) else try dg.print(w, "model.{f}", .{name});
-                },
-            }
-            try dg.print(w, ", {f}, {any}, {f}, {any}, {any})", .{ Real{ .x = g.iv.lo }, g.iv.lo_open, Real{ .x = g.iv.hi }, g.iv.hi_open, g.iv.nonzero });
+            k += 1;
+            try dg.guard(w, g);
         }
+        assert(k != 0);
         try dg.print(w, ") != 0) return fast(S, x, xs, model, inst, sim);\n", .{});
     }
     // A versioned unit's strict body is the cold path, out of line, so the
@@ -1087,9 +1088,28 @@ fn box(dg: *DeclGen) Error!?[]const Air.Float.Guard {
     var guards: std.ArrayList(Air.Float.Guard) = .empty;
     for (v.modes, 0..) |mode, r| {
         if (mode == .strict) return null;
-        try guards.appendSlice(dg.arena, v.box(r));
+        // CP6: the roots' boxes repeat a leaf's guard; test each once.
+        for (v.box(r)) |g| {
+            if (for (guards.items) |h| {
+                if (std.meta.eql(g, h)) break true;
+            } else false) continue;
+            try guards.append(dg.arena, g);
+        }
     }
     return guards.items;
+}
+
+/// Writes guard `g`'s test, `zIn(<leaf>, lo, lo_open, hi, hi_open, nonzero)`.
+pub fn guard(dg: *DeclGen, w: *std.Io.Writer, g: Air.Float.Guard) Error!void {
+    try dg.print(w, "zIn(", .{});
+    switch (g.leaf) {
+        .probe => try dg.print(w, "x[{d}]", .{g.index}),
+        .arg => {
+            const name = Ident{ .name = dg.paramName(g.index) };
+            if (dg.device.params.items(.ty)[g.index] == .integer) try dg.print(w, "@as(f64, @floatFromInt(model.{f}))", .{name}) else try dg.print(w, "model.{f}", .{name});
+        },
+    }
+    try dg.print(w, ", {f}, {any}, {f}, {any}, {any})", .{ Real{ .x = g.iv.lo }, g.iv.lo_open, Real{ .x = g.iv.hi }, g.iv.hi_open, g.iv.nonzero });
 }
 
 /// Whether `air` computes a §4.3 transcendental (or §4.5.13 `limexp`, an

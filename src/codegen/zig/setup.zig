@@ -19,6 +19,7 @@
 //! - `pub fn genBody(dg: *DeclGen) DeclGen.Error![]const u8`
 //! - `pub fn genModelFields(dg: *DeclGen, w: *std.Io.Writer) DeclGen.Error!void`
 //! - `pub fn genEntries(dg: *DeclGen, w: *std.Io.Writer, body: []const u8) DeclGen.Error!void`
+//! - `pub fn declared(dg: *const DeclGen) bool`, `pub fn cardGuards(guards: []const Air.Float.Guard) bool`
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -200,10 +201,22 @@ pub fn genBody(dg: *DeclGen) Error![]const u8 {
     return body.written();
 }
 
-/// `Model`'s `su` and `su_ok`, before `given__`, when `setup` stores any.
+/// Whether the device declares `Setup`/`setup`: a body reads a hoisted
+/// value, or (CP6) the versioned unit's box tests a card parameter.
+pub fn declared(dg: *const DeclGen) bool {
+    return dg.su_vals.items.len != 0 or cardGuards(dg.guards orelse &.{});
+}
+
+/// Whether `guards` test a card parameter (`setup` computes their bit).
+pub fn cardGuards(guards: []const Air.Float.Guard) bool {
+    for (guards) |g| if (g.leaf == .arg) return true;
+    return false;
+}
+
+/// `Model`'s `su` and `su_ok`, before `given__`, when `setup` is declared.
 pub fn genModelFields(dg: *DeclGen, w: *std.Io.Writer) Error!void {
-    if (dg.su_vals.items.len == 0) return;
-    dg.lay(.model, 8 * @as(u64, dg.su_n_r + dg.su_n_i));
+    if (!declared(dg)) return;
+    try dg.layTerm(.model, "Setup");
     try dg.layTerm(.model, su_ok_type);
     try dg.print(w,
         \\    /// The solve-invariant values `setup` fills and `eval` reads.
@@ -219,18 +232,35 @@ const su_ok_type = "if (std.debug.runtime_safety and contract.validating) bool e
 
 /// `Setup`, `setup_simparams` and `setup` (`body`, from `genBody`).
 pub fn genEntries(dg: *DeclGen, w: *std.Io.Writer, body: []const u8) Error!void {
-    if (dg.su_vals.items.len == 0) return;
-    assert(body.len != 0);
+    if (!declared(dg)) return;
+    assert((body.len != 0) == (dg.su_vals.items.len != 0));
+    const guards = dg.guards orelse &.{};
+    const card = cardGuards(guards);
     try dg.print(w, "\n/// Solve-invariant values: functions of `Model` (its card and\n/// `temperature__`) only, which `eval` would otherwise recompute at\n/// every Newton iterate. `setup` fills them; until it runs the reals\n/// are NaN.\npub const Setup = struct {{\n", .{});
     if (dg.su_n_r != 0) try dg.print(w, "    r: [{d}]f64 = @splat(std.math.nan(f64)),\n", .{dg.su_n_r});
     if (dg.su_n_i != 0) try dg.print(w, "    i: [{d}]i64 = @splat(0),\n", .{dg.su_n_i});
+    // CP6: the card's half of the versioned unit's box, 0 (strict) until `setup`.
+    if (card) try dg.print(w, "    box: u1 = 0,\n", .{});
     try dg.print(w, "}};\n", .{});
+    var tail: std.Io.Writer.Allocating = .init(dg.arena);
+    if (card) {
+        try dg.print(&tail.writer, "\n    model.su.box = ", .{});
+        var k: usize = 0;
+        for (guards) |g| {
+            if (g.leaf != .arg) continue;
+            if (k != 0) try dg.print(&tail.writer, " & ", .{});
+            k += 1;
+            try dg.guard(&tail.writer, g);
+        }
+        try dg.print(&tail.writer, ";", .{});
+    }
     // §9.15 a `$simparam` is never solve-invariant (`sema.call_facts`), so
     // `setup` reads none.
     try dg.print(w, "\n/// §9.15 the `$simparam` names `setup` reads.\npub const setup_simparams = [_][]const u8{{}};\n", .{});
-    try dg.print(w, "\n/// Fill `model.su`: after `derive`, and again after every write to\n/// `Model`. Once per Model row.\npub fn setup(comptime S: type, model: *Model) void {{\n    @setFloatMode(.strict);{s}{s}\n    if (std.debug.runtime_safety and contract.validating) model.su_ok = true;\n}}\n", .{
+    try dg.print(w, "\n/// Fill `model.su`: after `derive`, and again after every write to\n/// `Model`. Once per Model row.\npub fn setup(comptime S: type, model: *Model) void {{\n    @setFloatMode(.strict);{s}{s}{s}\n    if (std.debug.runtime_safety and contract.validating) model.su_ok = true;\n}}\n", .{
         if (DeclGen.namesIdent(body, "S")) "" else "\n    _ = S;",
         body,
+        tail.written(),
     });
 }
 

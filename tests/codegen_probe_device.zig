@@ -16,6 +16,11 @@
 //! `probe_card_eval` is `tests/bench/card.va`'s `eval`: the source makes two
 //! `exp` calls, one over the card alone, which `setup` computes (CP4), so
 //! `eval` makes one.
+//! `probe_diode_fast_eval` is the versioned `tests/bench/diode.va`'s `eval`
+//! over the OSDI host's family (default math): the box compares each
+//! unknown's two bounds, four, and tests the bit `setup` left for the
+//! card's four guards (CP6), which are not compared again (eight more).
+//! Branches do not show it: LLVM folds the `&` chain either way.
 //!
 //! No LRM clause: this checks VerA's own emitter.
 
@@ -24,10 +29,12 @@ const contract = @import("contract");
 const D = @import("device");
 const A = @import("device_addc");
 const C = @import("device_card");
+const V = @import("device_fast");
 
 // expect: probe_diode_eval calls<=1
 // expect: probe_addc_eval fadd<=4
 // expect: probe_card_eval calls<=1
+// expect: probe_diode_fast_eval fcmp<=4
 
 const n = contract.nU(D);
 const S = contract.RefFamily(f64, &std.simd.iota(u32, n), .{ .math = @import("std_kernels").math });
@@ -62,5 +69,17 @@ export fn probe_card_eval(x: *const [nc]f64, m: *const anyopaque, inst: *anyopaq
     inline for (0..nc) |i| {
         out[i] = r[i].val();
         out[nc + i * nc ..][0..nc].* = contract.denseRow(nc, r[i]);
+    }
+}
+
+const nv = contract.nU(V);
+const SV = contract.RefFamily(f64, &std.simd.iota(u32, nv), .{});
+
+/// `probe_diode_eval` for the versioned `tests/bench/diode.va`.
+export fn probe_diode_fast_eval(x: *const [nv]f64, m: *const anyopaque, inst: *anyopaque, sim: *const contract.SimState, out: *[nv + nv * nv]f64) void {
+    const r = V.eval(SV, x, @as(*const V.Model, @ptrCast(@alignCast(m))), @as(*V.Instance, @ptrCast(@alignCast(inst))), sim.*);
+    inline for (0..nv) |i| {
+        out[i] = r[i].val();
+        out[nv + i * nv ..][0..nv].* = contract.denseRow(nv, r[i]);
     }
 }

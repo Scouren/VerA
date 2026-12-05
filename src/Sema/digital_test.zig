@@ -1807,3 +1807,21 @@ test "IEEE 1364-2005 §12.2 a 64-bit signed parameter folds at its own width: mi
         \\endmodule
     ));
 }
+
+test "IEEE 1364-2005 §10.4.5 a constant function reading its local array out of range gives x (ivtest br_gh674)" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expectEqualStrings("1 -1 1 1\n", try run1364(arena.allocator(),
+        \\module top;
+        \\  function integer f(input integer idx);
+        \\    reg [31:0] a[1:-1]; integer i;
+        \\    begin for (i = -2; i <= 2; i = i + 1) a[i] = i; f = a[idx]; end
+        \\  endfunction
+        \\  localparam m2 = f(-2);
+        \\  localparam m1 = f(-1);
+        \\  localparam p1 = f(1);
+        \\  localparam p2 = f(2);
+        \\  initial $display("%0d %0d %0d %0d", m2 === 'bx, m1, p1, p2 === 'bx);
+        \\endmodule
+    ));
+}

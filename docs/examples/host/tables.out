@@ -5,7 +5,7 @@ pub const noise_gens = [_]contract.NoiseGen(Self){
 $ vera --emit-zig --allow=W0650 nres.va | grep -A4 "^pub fn noisePsd"
 pub fn noisePsd(comptime S: type, x: [n_u]f64, model: *const Model, inst: *const Instance, sim: contract.SimState) [noise_gens.len]contract.PsdTerm {
     const xs = D.zProbe(S, &x);
-    const args = noiseArgs(S, xs, model, inst, sim, 4294967295);
+    const base = noiseCore(S, xs, model, inst, sim, 4294967295);
     var out: [noise_gens.len]contract.PsdTerm = undefined;
     {
 $ vera --emit-zig --allow=W0650 nres.va | grep -A2 "^pub const ac_gens"

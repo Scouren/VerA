@@ -148,11 +148,16 @@ pub const Builder = struct {
         // W0650 is one report per proof unit, its message naming the unit:
         // two units one macro expansion places at one spot are two reports
         // (the old driver keyed on the preprocessed span, which told them
-        // apart; exhaustive/ddt_charge.va's `CHECK`).
+        // apart; exhaustive/ddt_charge.va's `CHECK`), so its key adds the
+        // message. The same unit's report twice is still one (the old
+        // `Bag`'s duplicate: diff-diag's seeded scripts).
         // ponytail: a linear scan, bounded by `max_entries`.
-        if (self.dedupe and self.code != .W0650) for (wip.roots.items) |i| {
-            const m = wip.bundle().message(i);
-            if (m.tag.code == self.code and m.loc.file == self.loc.file and m.loc.start == self.loc.start) {
+        if (self.dedupe) for (wip.roots.items) |i| {
+            const d = wip.bundle();
+            const m = d.message(i);
+            if (m.tag.code == self.code and m.loc.file == self.loc.file and m.loc.start == self.loc.start and
+                (self.code != .W0650 or std.mem.eql(u8, d.string(m.msg), d.string(self.message))))
+            {
                 wip.deduped += 1;
                 return;
             }

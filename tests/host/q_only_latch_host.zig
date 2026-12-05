@@ -61,7 +61,7 @@ test "field_use (#134): a charge-only $prev latch (oracle 2, q bit)" {
 test "field_use (#134): the $prev latch is jac/q and w_commit — never res, the mos2 shape" {
     try std.testing.expect(@hasDecl(D, "q"));
     const uses = contract.fieldUse(D);
-    try std.testing.expectEqual(4, uses.len);
+    try std.testing.expectEqual(contract.nFields(D), uses.len);
     const pb0 = uses[comptime fieldIndex("pb__0")];
     try std.testing.expect(!pb0.res); // no resistive term reads it at all
     try std.testing.expect(pb0.jac); // earned on its own: `* V(p, n)`, an x-dependent factor

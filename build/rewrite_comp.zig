@@ -26,6 +26,8 @@ pub fn add(g: Graph, all: *Build.Step) *Build.Step.Compile {
     const install = b.addInstallArtifact(next, .{});
     b.step("vera-next", "Build and install vera-next, the rewrite's driver (src/next/main.zig)").dependOn(&install.step);
     all.dependOn(&next.step);
+    // P9: every target compiles the new driver (cross and wasm jobs).
+    g.all_step.dependOn(&next.step);
     // The driver's own tests: the flag tables, the LSP session.
     const cli_tests = testRun(b, "vera-next", next.root_module, g.runner, g.results_dir);
     b.step("test-vera-next", "Run vera-next's driver tests (src/next/main.zig, cli/, lsp)").dependOn(&cli_tests.step);
@@ -53,6 +55,12 @@ pub fn add(g: Graph, all: *Build.Step) *Build.Step.Compile {
     o.addOption(bool, "rebaseline", b.option(bool, "comp-rebaseline", "diff-comp: write every disagreement to zig-out/comp.xfail.new instead of failing on it") orelse false);
     // The old-side memo's key names the old driver's build (comp.zig `oldRun`).
     o.addOption([]const u8, "vera_optimize", if (g.exe.root_module.optimize) |m| @tagName(m) else "default");
+    // `zig build golden` (research/plan/switch.md P5a): the four runs below
+    // write or are held to a snapshot of vera-next's runs instead of `vera`.
+    const golden_record = b.option([]const u8, "golden-record", "golden: write every fixture's vera-next run (the four diff-* command lines) under DIR (keep it under .zig-cache/vera-golden/)");
+    const golden_against = b.option([]const u8, "golden-against", "golden: hold every fixture's vera-next run to the snapshot under DIR");
+    o.addOption(?[]const u8, "golden_record", golden_record);
+    o.addOption(?[]const u8, "golden_against", golden_against);
     o.addOption(bool, "memo", b.option(bool, "comp-memo", "diff-comp and its .v runs: serve results whose inputs did not change from the memos under the global Zig cache (default true; VERA_COMP_MEMO=0 also turns them off)") orelse true);
     // diff-comp itself, then the `.v` backends' runs (docs/rewrite/digital.md):
     // the same fixtures with `--run` swapped for the backend's flag, each
@@ -65,6 +73,9 @@ pub fn add(g: Graph, all: *Build.Step) *Build.Step.Compile {
         .{ .step = "diff-rtlil", .flag = "--emit-rtlil", .list = "rtlil", .what = "every .v fixture through --emit-rtlil, vera-next against vera" },
         .{ .step = "diff-digital-device", .flag = "--check", .list = "digital_device", .what = "every .v fixture through --check (a .v top as a contract device), vera-next against vera" },
     };
+    const golden = b.step("golden", "Every fixture's vera-next run on the four diff-* command lines, recorded (-Dgolden-record=DIR) or held to a recording (-Dgolden-against=DIR); `vera` is not run");
+    const golden_ok = (golden_record == null) != (golden_against == null);
+    if (!golden_ok) golden.dependOn(&b.addFail("golden needs exactly one of -Dgolden-record=DIR and -Dgolden-against=DIR").step);
     for (runs) |run_row| {
         const vo = b.addOptions();
         vo.addOption([]const u8, "flag", run_row.flag);
@@ -79,6 +90,7 @@ pub fn add(g: Graph, all: *Build.Step) *Build.Step.Compile {
         setSuiteEnv(b, r);
         r.has_side_effects = true; // Reads the fixture tree and runs both drivers.
         b.step(run_row.step, run_row.what).dependOn(&r.step);
+        if (golden_ok) golden.dependOn(&r.step);
         if (run_row.native) b.step("diff-native", "Alias of diff-digital-exe, whose one pass also grades list native: every .v fixture's --emit-exe binary run with its native step and with the interpreter alone (VERA_INTERPRET=1), byte for byte").dependOn(&r.step);
         // diff-rtlil's tiebreaker needs Yosys (`nix develop .#external`):
         // it runs in the README's external gate line, not in `rewrite`.

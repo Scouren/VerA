@@ -20,7 +20,7 @@ eval_ns_median, samples, checksum.
 Gate: `gate BASE.tsv NEW.tsv` compares by device name. It fails, naming each device, when one is
 missing or added, when its checksum changed, or when its iter_ns_min is more than TOL (default
 0.30) slower than the baseline's, plus a floor of FLOOR_NS (default 3 ns, the resolution osdi_host
-reports in). TOL follows the measured spread: two runs of the same builds on this shared 4-core
+reports in), or when its osdi_bytes is past BYTES_BUDGET. TOL follows the measured spread: two runs of the same builds on this shared 4-core
 machine moved one device's min by 22% (wide64: 1637 vs 1992 ns) and the smallest by 3 ns.
 
 Usage (inside `nix develop -c`, holding a build slot: `flock ~/.cache/vera-heavy.1.lock ...`):
@@ -44,6 +44,10 @@ HOST_LINE = re.compile(r'iterate_ns (\d+) \(eval (\d+) rhs_tran \d+ jac_tran \d+
 # nodes), so it stays as a `refused` row (its name is compared like any other) and inst62 is measured.
 GENERATED = (('wide64', 'wide', 64), ('wide256', 'wide', 256), ('wide1600', 'wide', 1600), ('inst1000', 'inst', 1000),
              ('inst62', 'inst', 62))
+# osdi_bytes ceilings, by device. absdelay: 330,768 B while W1051 went through std.debug.print,
+# 150,784 B without (CP9), 35,984 B once `setup_instance` stopped copying a 114,824 B zero
+# Instance template (CP10).
+BYTES_BUDGET = {'absdelay': 40 * 1024}
 CENSUS = (('wide800', 'wide', 800), ('wide1600', 'wide', 1600), ('wide3200', 'wide', 3200), ('inst1000', 'inst', 1000),
           ('inst62', 'inst', 62))
 
@@ -202,6 +206,8 @@ def gate(base, new, tol, floor_ns):
         b, x = base[n], new[n]
         if b['checksum'] != x['checksum']:
             fails.append(f'{n}: checksum {b["checksum"]} -> {x["checksum"]}')
+        if n in BYTES_BUDGET and int(x['osdi_bytes']) > BYTES_BUDGET[n]:
+            fails.append(f'{n}: osdi_bytes {x["osdi_bytes"]} past its budget {BYTES_BUDGET[n]}')
         if 'refused' in (b['checksum'], x['checksum']):
             continue  # a refusal on one side is a checksum change above; on both, nothing to time
         bt, xt = float(b['iter_ns_min']), float(x['iter_ns_min'])
@@ -313,8 +319,8 @@ def cmd_selftest(a):
 
 def gate_selftest():
     """The gate's logic on planted rows (cheap; part of `zig build test`)."""
-    def row(n, t, c='aa'):
-        return {'name': n, 'iter_ns_min': str(t), 'checksum': c}
+    def row(n, t, c='aa', size=0):
+        return {'name': n, 'iter_ns_min': str(t), 'checksum': c, 'osdi_bytes': str(size)}
     base = {'a': row('a', 100), 'b': row('b', 10), 'c': row('c', 50)}
     cases = [
         ({'a': row('a', 100), 'b': row('b', 10), 'c': row('c', 50)}, []),
@@ -324,6 +330,11 @@ def gate_selftest():
         ({'a': row('a', 100), 'b': row('b', 10), 'd': row('d', 50)}, ['c: missing', 'd: added']),
         ({'a': row('a', '-', 'refused'), 'b': row('b', 10), 'c': row('c', 50)}, ['a: checksum aa -> refused']),
     ]
+    budget = BYTES_BUDGET['absdelay']
+    base['absdelay'] = row('absdelay', 10, size=budget)
+    for new, want in cases:
+        new['absdelay'] = row('absdelay', 10, size=budget)
+    cases.append((dict(base, absdelay=row('absdelay', 10, size=budget + 1)), ['absdelay: osdi_bytes']))
     bad = 0
     for new, want in cases:
         got = gate(base, new, 0.20, 3)

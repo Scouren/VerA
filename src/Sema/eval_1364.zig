@@ -17,6 +17,8 @@
 //! - `pub fn common(a: Type, b: Type) Type`, `pub fn setBit(l: Lit, k: u32, b: Bit) void`
 //! - `pub fn value(env: *Env, r: Inst.Ref) Allocator.Error!?Value`
 //! - `pub fn int(env: *Env, r: Inst.Ref) Allocator.Error!?i64`
+//! - `pub fn truth(env: *Env, b: Vir.Body) Allocator.Error!?bool`
+//! - `pub const Arm = union(enum)`, `pub fn caseArm(env: *Env, g: Inst.GenCase) Allocator.Error!Arm`
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -547,6 +549,57 @@ pub fn value(env: *Env, r: Inst.Ref) Allocator.Error!?Value {
     const t = (try e.typeOf(r)) orelse return null;
     if (t.real) return if (try env.ref(r)) |c| .{ .real = c.asReal() } else null;
     return if (try e.ctx(r, t)) |v| .{ .int = v } else null;
+}
+
+/// Body `b`'s last expression as a §12.4 generate condition: the VAMS
+/// mode's value first, else this mode's (a constant function, an x/z bit,
+/// past 64 bits). Null when neither folds it.
+pub fn truth(env: *Env, b: Vir.Body) Allocator.Error!?bool {
+    if (try env.body(b)) |c| return c.isTrue();
+    const insts = env.vir.body(b);
+    if (insts.len == 0) return null;
+    const v = (try value(env, insts[insts.len - 1].toRef())) orelse return null;
+    return switch (v) {
+        .int => |x| x.truth() == .one,
+        .real => |x| x != 0,
+    };
+}
+
+/// The arm §12.4.2 case generate scheme `g` takes, in this mode.
+pub const Arm = union(enum) {
+    /// The first arm a label of which equals the operand, or the default.
+    body: Vir.Body,
+    /// No label matches and there is no default arm.
+    none,
+    /// An expression of the scheme with no value here (`.none`: no operand).
+    unfolded: Inst.Ref,
+};
+
+/// `g`'s arm: §9.5 the operand and every label sized to the widest of
+/// them, an arm taken on `===`.
+pub fn caseArm(env: *Env, g: Inst.GenCase) Allocator.Error!Arm {
+    const vir = env.vir;
+    const ob = vir.body(g.operand);
+    if (ob.len == 0) return .{ .unfolded = .none };
+    const operand = ob[ob.len - 1].toRef();
+    var e: Eval = .{ .env = env, .a = env.arena };
+    const arms = vir.list(Inst.Arm, g.arms);
+    var t = (try e.typeOf(operand)) orelse return .{ .unfolded = operand };
+    for (arms) |arm| for (vir.list(Inst.Ref, arm.values)) |r| {
+        t = common(t, (try e.typeOf(r)) orelse return .{ .unfolded = r });
+    };
+    // ponytail: a real operand or label is the VAMS mode's to compare.
+    if (t.real) return .{ .unfolded = operand };
+    const x = (try e.ctx(operand, t)) orelse return .{ .unfolded = operand };
+    var default: Arm = .none;
+    for (arms) |arm| {
+        if (arm.flags.default) default = .{ .body = arm.body };
+        for (vir.list(Inst.Ref, arm.values)) |r| {
+            const y = (try e.ctx(r, t)) orelse return .{ .unfolded = r };
+            if (x.equality(.case_equal, y) == .one) return .{ .body = arm.body };
+        }
+    }
+    return default;
 }
 
 /// `r`'s value as an integer: a real rounded, an integral value exactly

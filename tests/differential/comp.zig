@@ -38,6 +38,9 @@
 //! `-Dcomp-memo=false` or `VERA_COMP_MEMO=0` turns the memos off.
 //! The old driver also gets `--unknown-bound=` the new compiler's default
 //! box (`old_bound_flag`), so both W0650 rules read the same probe bound.
+//! Each list's agreeing fixtures go to `zig-out/<list>.agree`. `zig build
+//! golden` (`golden`) replaces the old driver with a snapshot of the new
+//! one's runs.
 //! No LRM clause: this checks VerA's rewrite against VerA.
 //!
 //! Contents: tests only.
@@ -68,6 +71,14 @@ const Fixture = fixture.Fixture;
 /// probe unbounded unless told, so without it the two W0650 rules read
 /// different inputs (research/plan/diag-text.md Z1).
 const old_bound_flag = std.fmt.comptimePrint("--unknown-bound={d}", .{@import("air").Float.default_unknown_bound});
+
+/// `zig build golden` (research/plan/switch.md P5a): `-Dgolden-record=DIR`
+/// writes each fixture's new-side run to `<DIR>/<list>/<rel>.run`
+/// (`memo.encodeRun`, the work directory, fixture root and checkout as
+/// tokens); `-Dgolden-against=DIR` holds the new side to those files. The
+/// old driver, the xfail lists, the rulings and `float.certs` are not read.
+const Golden = struct { dir: []const u8, record: bool };
+const golden: ?Golden = if (options.golden_record) |d| .{ .dir = d, .record = true } else if (options.golden_against) |d| .{ .dir = d, .record = false } else null;
 
 /// One fixture's outcome.
 const Outcome = union(enum) {
@@ -230,11 +241,7 @@ fn runAll() !void {
     var picked: std.ArrayList(Fixture) = .empty;
     for (all) |f| {
         if (v_run.flag.len != 0 and f.lang != .verilog) continue;
-        var alts = std.mem.splitScalar(u8, options.filter, '|');
-        const hit = while (alts.next()) |alt| {
-            if (std.mem.find(u8, f.rel, alt) != null) break true;
-        } else false;
-        if (hit) try picked.append(arena, f);
+        if (picks(f.rel)) try picked.append(arena, f);
     }
     const main_len: u32 = @intCast(picked.items.len);
     if (v_run.native) try addGenerated(arena, io, &picked);
@@ -264,8 +271,8 @@ fn runAll() !void {
         // Absolute: each child runs in a directory of its own.
         .exe_old = try Io.Dir.cwd().realPathFileAlloc(io, options.vera, arena),
         .exe_new = try Io.Dir.cwd().realPathFileAlloc(io, options.vera_next, arena),
-        .rulings = try readRulings(arena, io),
-        .certs = if (v_run.flag.len == 0) try readCerts(arena, io) else .{},
+        .rulings = if (golden == null) try readRulings(arena, io) else .empty,
+        .certs = if (v_run.flag.len == 0 and golden == null) try readCerts(arena, io) else .{},
         .memos = memos,
         .j1_every = if (options.j1_sample == 0 or v_run.flag.len != 0) std.math.maxInt(u32) else @max(1, @as(u32, @intCast(picked.items.len)) / options.j1_sample),
     };
@@ -276,6 +283,10 @@ fn runAll() !void {
     if (shared.failed) |e| return e;
     Io.Dir.cwd().deleteTree(io, work) catch {};
     const secs = @divTrunc(t0.durationTo(Io.Clock.awake.now(io)).toNanoseconds(), std.time.ns_per_s);
+    if (golden) |g| {
+        if (try goldenReport(arena, &shared, g, picked.items[0..main_len], outcomes[0..main_len], @intCast(secs)) != 0) return error.GoldenFailed;
+        return;
+    }
     var failures = try report(v_run.name, arena, io, picked.items[0..main_len], outcomes[0..main_len], @intCast(secs));
     failures += staleCerts(&shared.certs, picked.items[0..main_len]);
     if (v_run.native) failures += try report("native", arena, io, picked.items, native, @intCast(secs));
@@ -301,11 +312,7 @@ fn addGenerated(arena: Allocator, io: Io, picked: *std.ArrayList(Fixture)) !void
     while (try walker.next(io)) |e| {
         if (e.kind != .file or !std.mem.endsWith(u8, e.path, ".v")) continue;
         const rel = try std.fmt.allocPrint(arena, gen_prefix ++ "{s}", .{e.path});
-        var alts = std.mem.splitScalar(u8, options.filter, '|');
-        const hit = while (alts.next()) |alt| {
-            if (std.mem.find(u8, rel, alt) != null) break true;
-        } else false;
-        if (!hit) continue;
+        if (!picks(rel)) continue;
         try picked.append(arena, .{ .rel = rel, .lang = .verilog, .compile_only = false, .reject = false });
     }
     std.mem.sort(Fixture, picked.items[start..], {}, struct {
@@ -394,7 +401,9 @@ fn vpiOutcome(arena: Allocator, s: *Shared, k: u32, f: Fixture) !Outcome {
     const zig_exe = env.get("VERA_ZIG_EXE") orelse return error.NoZigExe;
     const a = try vpi.app(arena, s.io, repo_env.fixtureRoot(), f.rel);
     const new_include = try std.fs.path.join(arena, &.{ repo_env.repoRoot(), "lib/vpi/include" });
-    var new = try vpi.run(arena, s.io, zig_exe, options.vpi_new_lib, new_include, a, try std.fmt.allocPrint(arena, "{s}/{d}-n", .{ s.work, k }), env);
+    const w_new = try std.fmt.allocPrint(arena, "{s}/{d}-n", .{ s.work, k });
+    var new = try vpi.run(arena, s.io, zig_exe, options.vpi_new_lib, new_include, a, w_new, env);
+    if (golden != null) return goldenOutcome(arena, s.io, f, w_new, new);
     if (std.mem.startsWith(u8, new.stderr, "vpi_host: ")) {
         const line = new.stderr[0 .. std.mem.findScalar(u8, new.stderr, '\n') orelse new.stderr.len];
         if (std.mem.find(u8, line, " not built in vera-vpi-next yet")) |end| {
@@ -481,6 +490,7 @@ fn nativeOutcome(arena: Allocator, both: [2]judge.Run) !Outcome {
 fn compared(arena: Allocator, s: *Shared, k: u32, f: Fixture, args: []const []const u8, exec: bool, new_run: judge.Run) !Outcome {
     var new = new_run;
     const w_new = try std.fmt.allocPrint(arena, "{s}/{d}-n", .{ s.work, k });
+    if (golden != null) return goldenOutcome(arena, s.io, f, w_new, new);
     if (try judge.notBuilt(arena, new)) |b| return .{ .not_built = b };
     if (k % s.j1_every == 0) {
         const one_job = try std.mem.concat(arena, []const u8, &.{ &.{"--jobs=1"}, args });
@@ -545,7 +555,11 @@ fn report(comptime name: []const u8, arena: Allocator, io: Io, fixtures: []const
     var new_list: Io.Writer.Allocating = .init(arena);
     var t: struct { equivalent: u32 = 0, ruled: u32 = 0, agree: u32 = 0, not_built: u32 = 0, differ: u32 = 0, listed: u32 = 0, failed: u32 = 0 } = .{};
     var by_owner: std.StringArrayHashMapUnmanaged(u32) = .empty;
+    // `zig-out/<name>.agree`: every fixture the new side answers as the old
+    // does, or as its ruling allows (P4's measure reads it).
+    var agreed: std.ArrayList([]const u8) = .empty;
     for (fixtures, outcomes) |f, o| {
+        if (o == .agree or o == .equivalent or o == .ruled) try agreed.append(arena, f.rel);
         if (o == .ruled) {
             t.ruled += 1;
             try out.writer.print("RULED {s}: an old-side bug the tiebreaker settles ({s})\n", .{ f.rel, o.ruled });
@@ -602,10 +616,101 @@ fn report(comptime name: []const u8, arena: Allocator, io: Io, fixtures: []const
         }
     }
     if (options.rebaseline) try Io.Dir.cwd().writeFile(io, .{ .sub_path = try std.fs.path.join(arena, &.{ repo_env.repoRoot(), "zig-out", name ++ ".xfail.new" }), .data = new_list.written() });
+    std.mem.sort([]const u8, agreed.items, {}, struct {
+        fn lt(_: void, a: []const u8, b: []const u8) bool {
+            return std.mem.lessThan(u8, a, b);
+        }
+    }.lt);
+    var agree_text: Io.Writer.Allocating = .init(arena);
+    for (agreed.items) |rel| try agree_text.writer.print("{s}\n", .{rel});
+    try Io.Dir.cwd().writeFile(io, .{ .sub_path = try std.fs.path.join(arena, &.{ repo_env.repoRoot(), "zig-out", name ++ ".agree" }), .data = agree_text.written() });
     var owners: Io.Writer.Allocating = .init(arena);
     for (by_owner.keys(), by_owner.values()) |k, v| try owners.writer.print("  {d} {s}\n", .{ v, k });
     std.debug.print("{s}" ++ name ++ ": {d} fixtures in {d} s: {d} agree ({d} by Yosys equivalence), {d} ruled (old-side bugs), {d} need a backend vera-next has not got, {d} differ; {d} in " ++ name ++ ".xfail, {d} failures. By owner:\n{s}", .{ out.written(), fixtures.len, secs, t.agree, t.equivalent, t.ruled, t.not_built, t.differ, t.listed, t.failed, owners.written() });
     return t.failed;
+}
+
+/// Whether `-Dcomp-filter=` picks `rel` (`|` between alternatives; the
+/// empty filter picks every fixture).
+fn picks(rel: []const u8) bool {
+    var alts = std.mem.splitScalar(u8, options.filter, '|');
+    while (alts.next()) |alt| if (std.mem.find(u8, rel, alt) != null) return true;
+    return false;
+}
+
+/// Golden mode's outcome of fixture `f`, whose new side ran in `w_new` and
+/// gave `new`: recorded to its `.run` file (`.agree`, or a difference when
+/// the run is not storable: a timeout, a signal or an I/O failure), or
+/// compared with it (a missing or unreadable file is a difference).
+fn goldenOutcome(arena: Allocator, io: Io, f: Fixture, w_new: []const u8, new: judge.Run) !Outcome {
+    const g = golden.?;
+    const paths = [_][]const u8{ w_new, repo_env.fixtureRoot(), repo_env.repoRoot() };
+    const path = try std.fmt.allocPrint(arena, "{s}/" ++ v_run.name ++ "/{s}.run", .{ g.dir, f.rel });
+    if (g.record) {
+        const bytes = (try memo.encodeRun(arena, new, &paths)) orelse
+            return .{ .differ = .{ .owner = "golden", .why = "the run is not storable (a timeout, a signal or an I/O failure)" } };
+        try Io.Dir.cwd().createDirPath(io, std.fs.path.dirname(path).?);
+        try Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = bytes });
+        return .agree;
+    }
+    const bytes = Io.Dir.cwd().readFileAlloc(io, path, arena, .unlimited) catch |e| switch (e) {
+        error.FileNotFound => return .{ .differ = .{ .owner = "golden", .why = "no recorded run" } },
+        else => return e,
+    };
+    const old = (try memo.decodeRun(arena, bytes, &paths)) orelse
+        return .{ .differ = .{ .owner = "golden", .why = "the recorded run does not decode" } };
+    const why = (try judge.compare(arena, old, new, f.lang == .verilog)) orelse return .agree;
+    return .{ .differ = .{ .owner = "golden", .why = why } };
+}
+
+/// Golden mode's tally, printed: every picked fixture whose run was not
+/// recorded or does not match its record fails by name, and against a
+/// snapshot so does every record under `<dir>/<list>` the filter picks
+/// that no fixture has. Recording writes `<dir>/<list>/PROVENANCE` (one
+/// per list: the four lists run as four processes). Returns the failures.
+fn goldenReport(arena: Allocator, s: *const Shared, g: Golden, fixtures: []const Fixture, outcomes: []const Outcome, secs: u32) !u32 {
+    assert(fixtures.len == outcomes.len);
+    const io = s.io;
+    var failed: u32 = 0;
+    var seen: std.StringHashMapUnmanaged(void) = .empty;
+    for (fixtures, outcomes) |f, o| {
+        try seen.put(arena, f.rel, {});
+        switch (o) {
+            .agree => {},
+            .differ => |d| {
+                failed += 1;
+                std.debug.print("FAIL {s} golden: {s}\n", .{ f.rel, try oneLine(arena, d.why) });
+            },
+            else => unreachable, // `goldenOutcome` gives only these two.
+        }
+    }
+    const list_dir = try std.fs.path.join(arena, &.{ g.dir, v_run.name });
+    if (g.record) {
+        const version = try std.process.run(arena, io, .{ .argv = &.{ s.exe_new, "--version" }, .environ_map = s.env });
+        const head = try std.process.run(arena, io, .{ .argv = &.{ "git", "-C", repo_env.repoRoot(), "rev-parse", "HEAD" }, .environ_map = s.env });
+        const now: u64 = @intCast(@max(0, Io.Clock.real.now(io).toSeconds()));
+        const year_day = (std.time.epoch.EpochSeconds{ .secs = now }).getEpochDay().calculateYearDay();
+        const month_day = year_day.calculateMonthDay();
+        const text = try std.fmt.allocPrint(arena, "{s} commit {s} recorded {d}-{d:0>2}-{d:0>2} by zig build golden -Dgolden-record\n" ++ v_run.name ++ ": {d} runs\n", .{
+            std.mem.trim(u8, version.stdout, " \n"), std.mem.trim(u8, head.stdout, " \n"), year_day.year, month_day.month.numeric(), month_day.day_index + 1, fixtures.len - failed,
+        });
+        try Io.Dir.cwd().createDirPath(io, list_dir);
+        try Io.Dir.cwd().writeFile(io, .{ .sub_path = try std.fs.path.join(arena, &.{ list_dir, "PROVENANCE" }), .data = text });
+    } else {
+        var dir = try Io.Dir.cwd().openDir(io, list_dir, .{ .iterate = true });
+        defer dir.close(io);
+        var walker = try dir.walk(arena);
+        defer walker.deinit();
+        while (try walker.next(io)) |e| {
+            if (e.kind != .file) continue;
+            const rel = std.mem.cutSuffix(u8, e.path, ".run") orelse continue;
+            if (!picks(rel) or seen.contains(rel)) continue;
+            failed += 1;
+            std.debug.print("FAIL {s} golden: a recorded run whose fixture is not in the corpus\n", .{rel});
+        }
+    }
+    std.debug.print(v_run.name ++ " golden {s} {s}: {d} fixtures in {d} s, {d} failures\n", .{ if (g.record) "record" else "against", g.dir, fixtures.len, secs, failed });
+    return failed;
 }
 
 /// `reference_test_ruling`'s tiebreaker: the new run exits 0 and prints the

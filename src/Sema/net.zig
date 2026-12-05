@@ -445,7 +445,10 @@ pub fn signalFlowPorts(s: *Sema) Allocator.Error!void {
         const nat = try disciplineNatures(s, disc);
         if (nat.potential == nat.flow) continue;
         if (dir == .inout) {
-            try s.fail(.E0360, unit.file, first.toRef(), "`{s}` is an `inout` port of discipline `{s}`, which binds a {s} nature only", .{ vir.string(nameOf(vir, first)), s.zcu.intern_pool.stringToSlice(disc), if (nat.potential) "potential" else "flow" });
+            // At the port list's name, as the old report.
+            const name = vir.string(nameOf(vir, first));
+            const help = try std.fmt.allocPrint(s.arena, "declare `{s}` as `input` or `output`", .{name});
+            try s.failRule(.{ .help = help }, .E0360, unit.file, p.toRef(), "`{s}` is an `inout` port of discipline `{s}`, which binds a {s} nature only", .{ name, s.zcu.intern_pool.stringToSlice(disc), if (nat.potential) "potential" else "flow" });
             continue;
         }
         if (nat.flow and (dir == .input or dir == .output)) {

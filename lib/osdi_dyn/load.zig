@@ -170,13 +170,18 @@ pub fn Load(comptime D: type) type {
 
         /// Writes one density per noise source into `dens`: its PSD
         /// coeff²·(white + flicker/f^ef + table) from `noisePsd` at the last
-        /// evaluated point, times `$mfactor` (§6.3.6: in power).
+        /// evaluated point (computed at the first call after it), times
+        /// `$mfactor` (§6.3.6: in power).
         pub fn loadNoise(ip: *anyopaque, _: *anyopaque, freq: f64, dens: [*]f64) callconv(.c) void {
             @setEvalBranchQuota(10_000_000);
             if (T.gens.len == 0) return;
             const self = I.of(ip);
-            const psd = D.noisePsd(T.Val, self.x, &self.row, &self.inst, self.sim);
-            comptime assert(psd.len == T.gens.len);
+            // A PSD term does not depend on `freq`: one `noisePsd` per evaluated point.
+            if (!self.psd_ok) {
+                self.psd = D.noisePsd(T.Val, self.x, &self.row, &self.inst, self.sim);
+                self.psd_ok = true;
+            }
+            const psd = &self.psd;
             const m = if (T.has_mf) self.inst.mfactor else 1;
             inline for (T.gens, 0..) |g, k| {
                 const t = psd[k];

@@ -1,10 +1,14 @@
-//! §9.20 `$analog_node_alias(net, "path")` / `$analog_port_alias`: the
-//! call is resolved while lowering (the old `hier_name.zig`
-//! `checkAliasCall`/`bindAlias`): a valid target rebinds the net's name to
-//! the target's node for every later read and the call is the integer 1;
-//! a string that names no valid continuous node leaves the net its own
-//! node and the call is 0. The clause's errors are E0812.
-//! Cites: VAMS-2023 §9.20, §6.7, §3.11.1.
+//! §9.20 `$analog_node_alias` / `$analog_port_alias` (the old
+//! `analog/hier_name.zig`'s `checkAliasCall`, `bindAlias`, `aliasVector`
+//! and `resolveAliasNode`): one call in an `analog initial` block in; E0812
+//! for the clause's six errors, else the net's name rebound to the node the
+//! string resolves to and the integer 1, or 0 when it resolves to no valid
+//! node. The binding is made while lowering, in source order, so "the last
+//! evaluated call shall take precedence" and only reads lowered after the
+//! call see it. The aliased net keeps its own `device.nodes` row. A call
+//! under a static `if` arm (a parameter) is recorded instead, and every
+//! potential probe of the net chooses at run time (`Sema.alias_runtime`).
+//! Cites: VAMS-2023 §9.20, §3.11.1, §6.7.
 //!
 //! Contents:
 //! - `pub fn lower(s: *Sema, b: *Block, tag: SysFn.Tag, args: []const Inst.Ref, src: Inst.Ref) Allocator.Error!Value`
@@ -17,101 +21,104 @@ const Air = @import("air");
 const Sema = @import("../Sema.zig");
 const decl = @import("decl.zig");
 const expr = @import("expr.zig");
+const discipline = @import("discipline.zig");
 const Vir = vams.Vir;
 const Inst = Vir.Inst;
 const SysFn = vams.SysFn;
-const Node = Air.Device.Node;
 const Block = Sema.Block;
-const Value = Sema.Value;
 const Unit = Sema.Unit;
+const Value = Sema.Value;
+const Node = Air.Device.Node;
 
-/// §9.20 one alias call: E0812 for the clause's errors, else the net
-/// rebound and the constant 1, or the constant 0.
+/// §9.20 one alias call (`tag` is `$analog_node_alias` or
+/// `$analog_port_alias`): E0812 and poison for the clause's errors, else
+/// the integer 1 with the net rebound, or 0 with nothing bound.
 pub fn lower(s: *Sema, b: *Block, tag: SysFn.Tag, args: []const Inst.Ref, src: Inst.Ref) Allocator.Error!Value {
     assert(tag == .@"$analog_node_alias" or tag == .@"$analog_port_alias");
     const unit = b.unit;
     const vir = unit.vir;
     const file = unit.file;
-    const t = @tagName(tag);
-    // "It shall be an error ... to be used outside the analog initial block."
-    if (!b.analog_initial) return refuse(s, file, src, "`{s}` is used outside an analog initial block", .{t});
-    // "... nor inside conditional statements unless the conditional
-    // expression ... can not change during the course of a simulation."
-    if (b.runtime != 0) return refuse(s, file, src, "`{s}` is used inside conditional statement whose condition can change during the simulation", .{t});
+    // 1. "an error ... to be used outside the analog initial block".
+    if (!b.analog_initial) return refuse(s, file, src, "`{t}` is used outside an analog initial block", .{tag});
+    // 2. no conditional "unless the conditional expression ... consists of
+    // terms which can not change during the course of a simulation".
+    if (b.runtime != 0) return refuse(s, file, src, "`{t}` is used inside conditional statement whose condition can change during the simulation", .{tag});
+    // 3. "either a scalar or vector continuous node declared in the module".
     const ref = if (args.len != 0) args[0] else .none;
-    if (ref == .none) return refuse(s, file, src, "`{s}` needs an analog_net_reference and a hierarchical_reference_string", .{t});
-    const ri = ref.toIndex() orelse return refuse(s, file, src, "the analog_net_reference of `{s}` is not a continuous node declared in this module", .{t});
+    const ri = ref.toIndex() orelse return refuse(s, file, src, "`{t}` needs an analog_net_reference and a hierarchical_reference_string", .{tag});
     switch (vir.instructions.items(.tag)[@backingInt(ri)]) {
         .elem, .slice, .slice_up, .slice_down => return refuse(s, file, src, "a vector analog_net_reference must be the whole vector, not a bit select or part select", .{}),
         .decl_ref => {},
-        else => return refuse(s, file, src, "the analog_net_reference of `{s}` is not a continuous node declared in this module", .{t}),
+        else => return refuse(s, file, src, "the analog_net_reference of `{t}` is not a continuous node declared in this module", .{tag}), // else: §9.20 takes a node name
     }
     const first = decl.canonical(vir, vir.instructions.items(.data)[@backingInt(ri)].decl_tok.decl);
-    const ref_name = vir.string(decl.nameOf(vir, first));
-    // The declared rows: an earlier call may have rebound the name.
-    const home = s.alias_home.get(.{ unit.instance, first });
-    const bind = home orelse unit.binds.get(first) orelse return refuse(s, file, src, "the analog_net_reference of `{s}` is not a continuous node declared in this module", .{t});
-    var one: [1]Node.Index = undefined;
-    const rows: []const Node.Index = switch (bind) {
-        .node => |n| blk: {
-            one[0] = n;
-            break :blk &one;
+    const bind = unit.binds.get(first) orelse return refuse(s, file, src, "the analog_net_reference of `{t}` is not a continuous node declared in this module", .{tag});
+    // The net's declared rows: an earlier call may have rebound the name.
+    var scalar: [1]Node.Index = undefined;
+    const home: []const Node.Index = switch (bind) {
+        .node => |n| if (n == .ground) &.{} else blk: {
+            scalar[0] = try homeOf(s, unit, first, n);
+            break :blk &scalar;
         },
+        // ponytail: a vector aliased before reads its current rows here.
         .vector => |v| unit.vec_rows.items[v.first..][0..v.len],
-        else => return refuse(s, file, src, "the analog_net_reference of `{s}` is not a continuous node declared in this module", .{t}),
+        else => &.{}, // else: a variable, parameter or branch is no node
     };
-    // "It shall be an error for the analog_net_reference to be a port".
-    for (rows) |n| {
-        if (n == .ground) return refuse(s, file, src, "the analog_net_reference of `{s}` is not a continuous node declared in this module", .{t});
-        if (@backingInt(n) < s.device.num_ports) return refuse(s, file, src, "§9.20 does not allow the analog_net_reference to be a port: `{s}`", .{ref_name});
-    }
+    if (home.len == 0) return refuse(s, file, src, "the analog_net_reference of `{t}` is not a continuous node declared in this module", .{tag});
+    // 4. "an error for the analog_net_reference to be a port".
+    for (vir.body(unit.module.ports)) |p| if (decl.portDecl(vir, p) == first)
+        return refuse(s, file, src, "§9.20 does not allow the analog_net_reference to be a port: `{s}`", .{vir.string(decl.nameOf(vir, first))});
+    // 5. "a CONSTANT string value (string literal or string parameter)".
     const c = if (args.len > 1 and args[1] != .none) try decl.foldRef(s, unit, args[1]) else null;
-    const target = if (c) |k| switch (k) {
-        .str => |str| str,
-        else => null,
+    const path = if (c) |k| switch (k) {
+        .str => |t| t,
+        else => null, // else: an integer or real is no string
     } else null;
-    const path = target orelse return refuse(s, file, src, "the hierarchical_reference_string of `{s}` is not a constant string (a string literal or a string parameter)", .{t});
-    // "... to reference a node that is used as an analog_net_reference in
-    // another ... call": a bare name resolves locally.
-    if (std.mem.findScalar(u8, path, '.') == null and !std.mem.eql(u8, path, ref_name)) {
-        if (declNamed(unit, path)) |d| if (s.alias_home.contains(.{ unit.instance, d }))
-            return refuse(s, file, src, "`\"{s}\"` is already the analog_net_reference of another $analog_node_alias/$analog_port_alias call", .{path});
+    if (path == null) return refuse(s, file, src, "the hierarchical_reference_string of `{t}` is not a constant string (a string literal or a string parameter)", .{tag});
+    const target = path.?;
+    // 6. the string may not name "a node that is used as an
+    // analog_net_reference in ANOTHER" call: only a bare name can name one
+    // of this module's nets (§6.7), and the same net twice is legal.
+    const own = vir.string(decl.nameOf(vir, first));
+    if (std.mem.findScalar(u8, target, '.') == null and !std.mem.eql(u8, target, own)) {
+        var it = s.alias_home.keyIterator();
+        while (it.next()) |k| if (k[0] == unit.instance and std.mem.eql(u8, vir.string(decl.nameOf(vir, k[1])), target))
+            return refuse(s, file, src, "`\"{s}\"` is already the analog_net_reference of another $analog_node_alias/$analog_port_alias call", .{target});
     }
-    // A valid call names its reference whether or not the string resolves.
-    if (home == null) try s.alias_home.put(s.arena, .{ unit.instance, first }, bind);
-    const hit = (try resolve(s, unit, path)) orelse return zero;
+    try s.alias_home.put(s.arena, .{ unit.instance, first }, {});
+    const hit = (try resolve(s, unit, target)) orelse return zero;
+    // "The discipline of the analog_net_reference and the resolved
+    // hierarchical node reference shall be compatible" (§3.11.1); ground is
+    // a valid continuous node of any (the clause's `top.gnd`).
     if (hit.node != .ground) {
-        const nodes = s.device.nodes.items(.discipline);
         const ip = &s.zcu.intern_pool;
-        const target_disc = ip.stringToSlice(nodes[@backingInt(hit.node)]);
-        if (try @import("discipline.zig").conflict(s, ip.stringToSlice(nodes[@backingInt(rows[0])]), target_disc) != null) return zero;
-        if (try @import("discipline.zig").domainOf(s, target_disc) == .discrete) return zero;
+        const want = ip.stringToSlice(s.device.nodes.items(.discipline)[@backingInt(hit.node)]);
+        const have = ip.stringToSlice(s.device.nodes.items(.discipline)[@backingInt(home[0])]);
+        if (want.len != 0 and !try s.zcu.continuousDiscipline(want)) return zero;
+        if (want.len != 0 and have.len != 0 and !try discipline.compatible(s, have, want)) return zero;
     }
-    // "the resolved hierarchical node reference shall be a port".
+    // `$analog_port_alias`: "the resolved hierarchical node reference shall
+    // be a port", of the device (the only port whose §5.4.3 flow exists).
     if (tag == .@"$analog_port_alias" and (!hit.direct or hit.node == .ground or @backingInt(hit.node) >= s.device.num_ports)) return zero;
-    // Under a parameter condition (`b.conds`, static: `runtime` is 0) a
-    // card may choose another arm: the net keeps its node and each probe
-    // of it selects (access.zig `probeOf`).
-    // ponytail: a scalar net; a vector under a condition binds at the last
-    // arm lowered, as a `case` arm does (no `conds`).
-    if (b.conds.len != 0 and bind == .node) {
-        const g = try s.alias_runtime.getOrPut(s.arena, rows[0]);
-        if (!g.found_existing) g.value_ptr.* = .empty;
-        try g.value_ptr.append(s.arena, .{ .target = hit.node, .instance = unit.instance, .conds = b.conds });
-        return .{ .ref = .fromIntern(.one), .ty = .integer };
-    }
-    if (bind == .node) _ = s.alias_runtime.remove(rows[0]);
     switch (bind) {
-        .node => try unit.binds.put(s.arena, first, .{ .node = hit.node }),
-        // A whole vector: every element aliases the one node (`aliasVector`).
-        .vector => |v| {
-            const fresh = try s.arena.alloc(Node.Index, v.len);
-            @memset(fresh, hit.node);
-            const at: u32 = @intCast(unit.vec_rows.items.len);
-            try unit.vec_rows.appendSlice(s.arena, fresh);
-            try unit.binds.put(s.arena, first, .{ .vector = .{ .first = at, .len = v.len, .msb = v.msb, .lsb = v.lsb } });
+        .node => |now| if (b.conds.len != 0) {
+            // A call under a parameter's `if` arm: every later potential
+            // probe of the net chooses by the arms' conditions (access.zig
+            // `probeOf`); the net reads its declared node otherwise.
+            const gop = try s.alias_runtime.getOrPut(s.arena, home[0]);
+            if (!gop.found_existing) gop.value_ptr.* = .{ .base = now };
+            try gop.value_ptr.entries.append(s.arena, .{ .target = hit.node, .unit = unit, .conds = b.conds });
+            try unit.binds.put(s.arena, first, .{ .node = home[0] });
+        } else {
+            // An unconditional call overrides every conditional one.
+            _ = s.alias_runtime.remove(home[0]);
+            try unit.binds.put(s.arena, first, .{ .node = hit.node });
         },
-        else => unreachable, // `rows` admitted only these two
+        // ponytail: a whole vector under a parameter's arm rebinds at the
+        // last arm lowered; record it per element if a fixture needs it.
+        // A whole vector: every element on the one node (the old `aliasVector`).
+        .vector => |v| @memset(unit.vec_rows.items[v.first..][0..v.len], hit.node),
+        else => unreachable, // else: `home` is empty for any other bind
     }
     return .{ .ref = .fromIntern(.one), .ty = .integer };
 }
@@ -120,43 +127,41 @@ pub fn lower(s: *Sema, b: *Block, tag: SysFn.Tag, args: []const Inst.Ref, src: I
 
 const zero: Value = .{ .ref = .fromIntern(.zero), .ty = .integer };
 
+const Hit = struct { node: Node.Index, direct: bool };
+
 fn refuse(s: *Sema, file: @import("../Zcu.zig").File.Index, src: Inst.Ref, comptime fmt: []const u8, args: anytype) Allocator.Error!Value {
     try s.fail(.E0812, file, src, fmt, args);
     return expr.poison;
 }
 
-/// The declaration (first instruction) of `unit`'s module named `name`.
-fn declNamed(unit: *const Unit, name: []const u8) ?Inst.Index {
-    const vir = unit.vir;
-    for (vir.body(unit.module.body)) |i| switch (vir.instructions.items(.tag)[@backingInt(i)]) {
-        .net, .io => if (std.mem.eql(u8, vir.string(decl.nameOf(vir, i)), name)) return decl.canonical(vir, i),
-        else => {}, // else: no net
-    };
-    return null;
+/// The row scalar net `first` of `unit` was declared with: its flat name's
+/// row (an alias rebinds `binds`, not `node_rows`), else `bound`.
+fn homeOf(s: *Sema, unit: *const Unit, first: Inst.Index, bound: Node.Index) Allocator.Error!Node.Index {
+    const name = try std.fmt.allocPrint(s.arena, "{s}{s}", .{ unit.prefix, unit.vir.string(decl.nameOf(unit.vir, first)) });
+    return s.node_rows.get(try s.zcu.intern_pool.getString(s.gpa, name)) orelse bound;
 }
 
-const Hit = struct { node: Node.Index, direct: bool };
-
-/// §6.7 `path` against the elaborated design (the old `resolveAliasNode`):
-/// a node's flat name, local scope first, then without a leading `$root.`
-/// and the root module's name; then a child's port, bound to its parent's
-/// node (`direct` false).
+/// §6.7 the node a hierarchical_reference_string names, the local scope
+/// first: a node's flat name (below this instance, then from the root),
+/// the same after a leading `$root.` and the root module's name, then a
+/// child instance's header port (`direct` false: flattening bound it to
+/// its parent's net). Null for none, a whole vector's base name included.
 fn resolve(s: *Sema, unit: *const Unit, path: []const u8) Allocator.Error!?Hit {
     if (try flat(s, unit, path)) |h| return h;
     var p = path;
     if (std.mem.startsWith(u8, p, "$root.")) p = p["$root.".len..];
-    const root = &s.units.items[0];
-    const mn = root.vir.string(root.module.name);
-    if (p.len > mn.len + 1 and p[mn.len] == '.' and std.mem.startsWith(u8, p, mn)) p = p[mn.len + 1 ..];
+    const zcu = s.zcu;
+    const root = zcu.instances.items(.module)[0];
+    const top = zcu.fileVir(root.file).string(zcu.declRow(root).name);
+    if (p.len > top.len + 1 and p[top.len] == '.' and std.mem.startsWith(u8, p, top)) p = p[top.len + 1 ..];
     if (p.len == path.len) return null;
     return flat(s, unit, p);
 }
 
 fn flat(s: *Sema, unit: *const Unit, p: []const u8) Allocator.Error!?Hit {
     const ip = &s.zcu.intern_pool;
-    if (unit.prefix.len != 0) if (s.node_rows.get(try ip.getString(s.gpa, try std.mem.concat(s.arena, u8, &.{ unit.prefix, p })))) |n| return .{ .node = n, .direct = true };
+    if (s.node_rows.get(try ip.getString(s.gpa, try std.fmt.allocPrint(s.arena, "{s}{s}", .{ unit.prefix, p })))) |n| return .{ .node = n, .direct = true };
     if (s.node_rows.get(try ip.getString(s.gpa, p))) |n| return .{ .node = n, .direct = true };
-    // A child's port: the node its parent connects.
     const dot = std.mem.findScalarLast(u8, p, '.') orelse return null;
     const head = p[0 .. dot + 1];
     const tail = p[dot + 1 ..];
@@ -165,8 +170,8 @@ fn flat(s: *Sema, unit: *const Unit, p: []const u8) Allocator.Error!?Hit {
         for (u.vir.body(u.module.ports)) |port| {
             const d = decl.portDecl(u.vir, port) orelse continue;
             if (!std.mem.eql(u8, u.vir.string(decl.nameOf(u.vir, d)), tail)) continue;
-            if (u.binds.get(d)) |bind| if (bind == .node) return .{ .node = bind.node, .direct = false };
-            return null;
+            const bound = u.binds.get(d) orelse return null;
+            return if (bound == .node) .{ .node = bound.node, .direct = false } else null;
         }
     }
     return null;

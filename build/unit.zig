@@ -149,13 +149,30 @@ pub fn add(g: Graph, ams: bool) Added {
         b.step("test-printf", "Hold zCReal and the contract's formatC to glibc's snprintf (tests/printf_reference.zig) only").dependOn(&printf_run.step);
     }
 
+    // VerA as ESPice calls it (research/plan/switch.md P12): the API, a
+    // device linked under a dyn, loaded and evaluated.
+    const ds_opts = b.addOptions();
+    ds_opts.addOptionPath("gompute_math", b.dependency("gompute", .{}).module("math").root_source_file.?);
+    const ds_mod = m.make("tests/downstream/espice.zig", &.{
+        .{ .name = "comp", .module = byName(mods, "comp") },
+        .{ .name = "link", .module = byName(mods, "link") },
+        .{ .name = "dynlib", .module = byName(mods, "dynlib") },
+        .{ .name = "repo_options", .module = m.make("tests/repo_options.zig", &.{}) },
+    });
+    ds_mod.addOptions("downstream_options", ds_opts);
+    ds_mod.link_libc = target.result.os.tag == .linux; // `dynlib` needs glibc's loader.
+    const ds_run = testRun(b, "downstream", ds_mod, runner, results_dir);
+    ds_run.setEnvironmentVariable("VERA_REPO_ROOT", pathFromRoot(b, "."));
+    dropNixTmpKeys(ds_run);
+    ds_run.has_side_effects = true; // Reads lib/ and tests/ at run time and spawns zig.
+    test_step.dependOn(&ds_run.step);
+    b.step("test-downstream", "VerA as ESPice calls it: tests/downstream/espice.zig only").dependOn(&ds_run.step);
+
     const suite_mod = m.make("tests/suite.zig", &.{
         .{ .name = "vera", .module = vera },
         .{ .name = "frontend", .module = byName(mods, "frontend") },
         .{ .name = "exe", .module = byName(mods, "exe") },
         .{ .name = "zigbuild", .module = byName(mods, "zigbuild") },
-        .{ .name = "sim", .module = sim },
-        .{ .name = "digital", .module = byName(mods, "digital") },
     });
     // `suite_options`'s paths are read from the environment at run time,
     // not compiled in (R5, research/builds.md: see tests/suite_options.zig
@@ -202,7 +219,7 @@ pub fn add(g: Graph, ams: bool) Added {
         // GB). The plain `check` above stays the pre-commit gate.
         b.step(b.fmt("check-{s}", .{mod.name}), b.fmt("Type-check the {s} module root only, for the edit loop (--watch -fincremental)", .{mod.name})).dependOn(&c.step);
     }
-    for ([_]*Module{ exe.root_module, osdi_mod, all_mod, suite_mod, gen_mod }) |r| {
+    for ([_]*Module{ exe.root_module, osdi_mod, all_mod, suite_mod, gen_mod, ds_mod }) |r| {
         check.dependOn(&b.addTest(.{ .name = "check", .root_module = r, .test_runner = runner, .use_llvm = false }).step);
     }
     return .{ .suite_exe = suite_exe, .check = check };

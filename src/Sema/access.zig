@@ -12,6 +12,7 @@
 //! - `pub const AccessCall`, `pub fn accessCall(s: *Sema, unit: *const Sema.Unit, r: Inst.Ref) Allocator.Error!?AccessCall`
 //! - `pub fn accessOf(s: *Sema, b: *Block, name: []const u8) Allocator.Error!?Device.Access`
 //! - `pub fn access(s: *Sema, b: *Block, name: []const u8, args: []const Inst.Ref, src: Inst.Ref) Allocator.Error!Value`
+//! - `pub fn aliasChosen(s: *Sema, b: *Block, hi: Node.Index, lo: Node.Index, src: Inst.Ref) Allocator.Error!bool`
 //! - `pub fn probe(s: *Sema, n: Node.Index) Allocator.Error!Air.Inst.Ref`
 //! - `pub fn loadDisciplines(s: *Sema) Allocator.Error!void`
 //! - `pub fn target(s: *Sema, b: *Block, name: []const u8, args: []const Inst.Ref, src: Inst.Ref) Allocator.Error!?contrib.Target`
@@ -100,6 +101,7 @@ pub fn access(s: *Sema, b: *Block, name: []const u8, args: []const Inst.Ref, src
             return .{ .ref = if (t.neg) try expr.binOp(s, b, .fsub, lo, hi) else try expr.binOp(s, b, .fsub, hi, lo), .ty = .real };
         },
         .flow => {
+            if (try aliasChosen(s, b, t.hi, t.lo, src)) return expr.poison;
             // §5.6.6 inside a `<+` to the same branch, a flow read is the
             // implicit form: the unknown. Else, once a flow source is on the
             // branch (and no potential source of this instance), it is the
@@ -130,6 +132,48 @@ pub fn access(s: *Sema, b: *Block, name: []const u8, args: []const Inst.Ref, src
     }
 }
 
+/// §9.20 E0812 when node `hi` or `lo` has an alias a parameter chooses:
+/// only a potential probe follows one (`probeOf`), as the old
+/// `refuseRuntime` answered. True after the report.
+pub fn aliasChosen(s: *Sema, b: *Block, hi: Node.Index, lo: Node.Index, src: Inst.Ref) Allocator.Error!bool {
+    const n = if (s.alias_runtime.contains(hi)) hi else if (s.alias_runtime.contains(lo)) lo else return false;
+    try s.fail(.E0812, b.unit.file, src, "`{s}` is aliased under a parameter condition; VerA answers only a potential probe of it, not a contribution, a flow or a ddx", .{nodeName(s, n)});
+    return true;
+}
+
+/// §9.20 the potential of node `n`, following an alias a parameter
+/// chooses (`Sema.alias_runtime`): its base node's probe, then for each
+/// alias in call order its target's where all the `if` arms enclosing the
+/// call hold (re-lowered here: parameters and `analysis()`, the same value
+/// in any block). Else `probe`.
+fn probeOf(s: *Sema, b: *Block, n: Node.Index) Allocator.Error!Ref {
+    const choice = s.alias_runtime.get(n) orelse return probe(s, n);
+    var v = try probe(s, choice.base);
+    const reader = b.unit;
+    defer b.unit = reader;
+    for (choice.entries.items) |e| {
+        assert(e.conds.len != 0);
+        b.unit = e.unit;
+        var c: ?Ref = null;
+        for (e.conds) |cd| {
+            var x = try expr.toBool(s, b, try expr.lower(s, b, cd.e));
+            if (!cd.pol) x = try expr.unOp(s, b, .lognot, x);
+            c = if (c) |prev| try expr.binOp(s, b, .logand, prev, x) else x;
+        }
+        const arms = try s.air.addExtra(s.gpa, Air.Bin{ .lhs = try probe(s, e.target), .rhs = v });
+        v = try s.addInst(b, .{ .tag = .select, .data = .{ .pl_op = .{ .operand = c.?, .payload = arms } } });
+    }
+    return v;
+}
+
+/// Whether a net of `unit` that `$analog_port_alias` named is bound to
+/// device port `p` (alias.zig rebinds it there).
+fn portAliased(s: *const Sema, unit: *const Sema.Unit, p: Node.Index) bool {
+    var it = s.alias_home.keyIterator();
+    while (it.next()) |k| if (k[0] == unit.instance) if (unit.binds.get(k[1])) |bd| if (bd == .node and bd.node == p) return true;
+    return false;
+}
+
 /// The flow `abstol` of node `n`'s discipline (§3.6.1.2), 1e-12 without
 /// one: the tolerance of a retained charge's `ddt` (the old `flowAbstol`).
 fn flowAbstol(s: *Sema, n: Node.Index) Allocator.Error!f64 {
@@ -151,27 +195,6 @@ pub fn probe(s: *Sema, n: Node.Index) Allocator.Error!Ref {
     try s.prologue.append(s.arena, i);
     gop.value_ptr.* = .fromIndex(i);
     return gop.value_ptr.*;
-}
-
-/// §9.20 node `n`'s potential where an alias under a parameter condition
-/// may move it (`Sema.alias_runtime`): each call's target where all its
-/// arm conditions hold, in source order (the last taken wins), else `n`'s
-/// own probe.
-fn probeOf(s: *Sema, b: *Block, n: Node.Index) Allocator.Error!Ref {
-    var v = try probe(s, n);
-    const entries = s.alias_runtime.get(n) orelse return v;
-    const op = @import("op.zig");
-    for (entries.items) |e| {
-        if (e.instance != b.unit.instance) continue;
-        var all: ?Ref = null;
-        for (e.conds) |cond| {
-            const t = try expr.toBool(s, b, try expr.lower(s, b, cond.e));
-            const c = if (cond.pol) t else try expr.unOp(s, b, .lognot, t);
-            all = if (all) |p| try expr.binOp(s, b, .logand, p, c) else c;
-        }
-        v = try op.select(s, b, all.?, try probe(s, e.target), v);
-    }
-    return v;
 }
 
 /// Fills `s.access_kind` and `s.disc_access` from every discipline once.
@@ -209,13 +232,33 @@ pub fn loadDisciplines(s: *Sema) Allocator.Error!void {
 pub fn target(s: *Sema, b: *Block, name: []const u8, args: []const Inst.Ref, src: Inst.Ref) Allocator.Error!?contrib.Target {
     const unit = b.unit;
     const global = (try accessOf(s, b, name)) orelse {
-        try s.fail(.E0501, unit.file, src, "`{s}`", .{name});
+        // A name no nature declares, on a net bound to a node: the old
+        // report names the access function that node's discipline binds.
+        if (!s.nature_access.contains(name) and args.len != 0 and args.len <= 2) if (boundNode(b.unit, args[0])) |node| if (node != .ground) {
+            if (s.device.nodes.items(.discipline)[@backingInt(node)] != .empty) {
+                assert(!try accessMatches(s, b, name, .potential, node, .{}, src));
+                return null;
+            }
+        };
+        // The old did-you-mean: the nearest access function a discipline binds.
+        var names: std.ArrayList([]const u8) = .empty;
+        var it = s.access_kind.keyIterator();
+        while (it.next()) |k| try names.append(s.arena, k.*);
+        std.mem.sort([]const u8, names.items, {}, struct {
+            fn lt(_: void, x: []const u8, y: []const u8) bool {
+                return std.mem.lessThan(u8, x, y);
+            }
+        }.lt);
+        if (vams.Diag.didYouMean(name, names.items)) |near|
+            try s.failRule(.{ .suggest = near }, .E0501, unit.file, src, "`{s}`", .{name})
+        else
+            try s.fail(.E0501, unit.file, src, "`{s}`", .{name});
         return null;
     };
     // A.8.9 a branch has at most two terminals: the old parser stopped at
     // the `,` that opens a third.
     if (args.len > 2) {
-        try s.failRule(.{ .part = .{ .before_arg = 2 } }, .E0207, unit.file, src, "found `,`", .{});
+        try s.failRule(.{ .part = .{ .before_arg = 2 }, .point = "expected `)`", .insert = ")" }, .E0207, unit.file, src, "found `,`", .{});
         return null;
     }
     if (args.len == 0) {
@@ -245,7 +288,9 @@ pub fn target(s: *Sema, b: *Block, name: []const u8, args: []const Inst.Ref, src
     const lo: Node.Index = if (args.len == 1) .ground else (try nodeOf(s, b, name, args[1], src)) orelse return null;
     const a = accessOn(s, name, global, hi, lo);
     if (!try accessMatches(s, b, name, a, hi, try declaredDiscipline(s, b, args[0]), src)) return null;
-    if (args.len == 2 and hi == lo and hi != .ground) {
+    // §4.4 one signal named twice in the source; two terminals an instance
+    // ties to one net are a branch of zero length, as in `r u(p, p)`.
+    if (args.len == 2 and hi == lo and hi != .ground and sameDecl(b.unit.vir, args[0], args[1])) {
         const msg = "`{s}({s}, {s})` names one signal twice";
         const margs = .{ name, nodeName(s, hi), nodeName(s, lo) };
         if (a == .flow)
@@ -255,6 +300,16 @@ pub fn target(s: *Sema, b: *Block, name: []const u8, args: []const Inst.Ref, src
         return null;
     }
     return canonical(a, hi, lo, .unnamed);
+}
+
+/// Whether `x` and `y` both name one declaration, with no index.
+fn sameDecl(vir: *const Vir, x: Inst.Ref, y: Inst.Ref) bool {
+    const i = x.toIndex() orelse return false;
+    const j = y.toIndex() orelse return false;
+    const tags = vir.instructions.items(.tag);
+    if (tags[@backingInt(i)] != .decl_ref or tags[@backingInt(j)] != .decl_ref) return false;
+    const data = vir.instructions.items(.data);
+    return decl.canonical(vir, data[@backingInt(i)].decl_tok.decl) == decl.canonical(vir, data[@backingInt(j)].decl_tok.decl);
 }
 
 /// The instance and terminals of `r` when it is `<inst path>.branch(x, y)`;
@@ -556,7 +611,8 @@ fn terminalBind(s: *Sema, b: *Block, name: []const u8, r: Inst.Ref, src: Inst.Re
             return .{ bind, unit };
         },
         .field => {
-            const hit = (try hier.resolve(s, b, r, src)) orelse return null;
+            // The old caret: on the path's first name, not the call.
+            const hit = (try hier.resolveAs(s, b, r, r, "no net")) orelse return null;
             // §6.7 a path to a variable or a parameter is no net.
             if (hit != .bind or switch (hit.bind.bind) {
                 .node, .vector, .branch, .branches, .port => false,
@@ -568,7 +624,8 @@ fn terminalBind(s: *Sema, b: *Block, name: []const u8, r: Inst.Ref, src: Inst.Re
             // §6.7 a child's net no discipline reaches (an uncoerced implicit
             // net) is no analog node a path can name.
             if (hit.bind.bind == .node) if (hit.bind.bind.node != .ground and s.device.nodes.items(.discipline)[@backingInt(hit.bind.bind.node)] == .empty) {
-                try s.fail(.E0901, unit.file, src, "the path names a net with no discipline, no analog node", .{});
+                // The old words: the net the path reaches, at the path's first name.
+                try s.failRule(.{ .part = .first }, .E0901, unit.file, r, "`{s}` names no net in the elaborated design", .{s.zcu.intern_pool.stringToSlice(s.device.nodes.items(.name)[@backingInt(hit.bind.bind.node)])});
                 return null;
             };
             return .{ hit.bind.bind, hit.bind.unit };
@@ -594,6 +651,18 @@ fn terminalBind(s: *Sema, b: *Block, name: []const u8, r: Inst.Ref, src: Inst.Re
 
 /// The node a terminal names: a scalar net, or an element of a vector by
 /// a constant index (§3.6.3); null after a diagnostic.
+/// The node a plain name `r` is bound to in `unit`, or null (no report).
+fn boundNode(unit: *const Sema.Unit, r: Inst.Ref) ?Node.Index {
+    const vir = unit.vir;
+    const i = r.toIndex() orelse return null;
+    if (vir.instructions.items(.tag)[@backingInt(i)] != .decl_ref) return null;
+    const bind = unit.binds.get(decl.canonical(vir, vir.instructions.items(.data)[@backingInt(i)].decl_tok.decl)) orelse return null;
+    return switch (bind) {
+        .node => |n| n,
+        else => null, // else: no single node
+    };
+}
+
 fn nodeOf(s: *Sema, b: *Block, name: []const u8, r: Inst.Ref, src: Inst.Ref) Allocator.Error!?Node.Index {
     const unit = b.unit;
     const vir = unit.vir;
@@ -809,7 +878,9 @@ fn portFlow(s: *Sema, b: *Block, name: []const u8, p: Node.Index, src: Inst.Ref)
         try s.fail(.E0508, file, src, "`{s}(<{s}>)`", .{ name, nodeName(s, p) });
         return expr.poison;
     }
-    if (b.unit.prefix.len != 0) {
+    // §9.20 a net `$analog_port_alias` bound to a device port measures that
+    // port's flow, from any instance.
+    if (b.unit.prefix.len != 0 and !portAliased(s, b.unit, p)) {
         try s.fail(.E0512, file, src, "a port access in an instance below the root is not lowered by Sema yet", .{});
         return expr.poison;
     }
@@ -838,6 +909,10 @@ fn accessMatches(s: *Sema, b: *Block, name: []const u8, a: Device.Access, node: 
     // discipline resolution gave the node (the old `portDiscipline`).
     const dname = if (own.none) "" else if (own.disc.len != 0) own.disc else s.zcu.intern_pool.stringToSlice(s.device.nodes.items(.discipline)[@backingInt(node)]);
     if (dname.len == 0) {
+        if (hier.findDecl(b.unit, where)) |d| if (portOfChild(s, b.unit, d)) |module| {
+            try failUntypedPort(s, b.unit, src, where, module, name);
+            return false;
+        };
         try s.failRule(.{ .note = try std.fmt.allocPrint(s.arena, "§3.6.2.4 treats a net with no discipline that is referenced in behavioral code as discrete; declare one, e.g. `electrical {s};`", .{where}) }, .E0337, file, src, "`{s}` has no discipline, so `{s}` names nothing on it", .{ where, name });
         return false;
     }
@@ -962,6 +1037,7 @@ fn failNoNode(s: *Sema, unit: *const Sema.Unit, first: Inst.Index, name: []const
     switch (vir.instructions.items(.tag)[@backingInt(first)]) {
         .net, .io => {
             const d = try net.netDiscipline(s, unit, first);
+            if (d == .empty) if (portOfChild(s, unit, first)) |module| return failUntypedPort(s, unit, src, what, module, name);
             if (d == .empty) return s.failRule(.{ .note = try std.fmt.allocPrint(s.arena, "§3.6.2.4 treats a net with no discipline that is referenced in behavioral code as discrete; declare one, e.g. `electrical {s};`", .{what}) }, .E0337, unit.file, src, "`{s}` has no discipline, so `{s}` names nothing on it", .{ what, name });
             const half = if ((s.access_kind.get(name) orelse .potential) == .potential) "potential" else "flow";
             return s.failRule(.{ .note = try std.fmt.allocPrint(s.arena, "`{s}` is of discipline `{s}`, which binds no {s} nature, so `{s}` has no {s} to access", .{ what, s.zcu.intern_pool.stringToSlice(d), half, what, half }) }, .E0501, unit.file, src, "`{s}` is not an access function of `{s}`", .{ name, what });
@@ -969,6 +1045,20 @@ fn failNoNode(s: *Sema, unit: *const Sema.Unit, first: Inst.Index, name: []const
         else => {}, // else: a variable or parameter is no net at all
     }
     try s.fail(.E0501, unit.file, src, "`{s}` is not an access function of `{s}`", .{ name, what });
+}
+
+/// §6.5.2.1 the module name when declaration `d` is a port of `unit`'s
+/// module and `unit` is no root instance, else null.
+fn portOfChild(s: *const Sema, unit: *const Sema.Unit, d: Inst.Index) ?[]const u8 {
+    if (s.zcu.instances.items(.parent)[@backingInt(unit.instance)] == .none) return null;
+    for (unit.vir.body(unit.module.ports)) |p| if (decl.portDecl(unit.vir, p) == d)
+        return unit.vir.string(s.zcu.declRow(s.zcu.instances.items(.module)[@backingInt(unit.instance)]).name);
+    return null;
+}
+
+/// E0337 for a child's port with no discipline, in the old words.
+fn failUntypedPort(s: *Sema, unit: *const Sema.Unit, src: Inst.Ref, what: []const u8, module: []const u8, name: []const u8) Allocator.Error!void {
+    try s.fail(.E0337, unit.file, src, "`{s}` is a port of `{s}` with no discipline, so `{s}` names nothing on it (§6.5.2.1: an untyped port is structural only); declare one, e.g. `electrical {s};`", .{ what, module, name, what });
 }
 
 /// Whether this instance has a potential source on `t`'s branch.

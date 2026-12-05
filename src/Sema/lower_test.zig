@@ -12,6 +12,8 @@ const Air = @import("air");
 const Zcu = @import("../Zcu.zig");
 const Sema = @import("../Sema.zig");
 const Diag = vams.Diag;
+const Vir = vams.Vir;
+const locate = @import("locate.zig");
 
 /// The natures and discipline every example declares (annex D's electrical).
 const prelude =
@@ -117,6 +119,12 @@ const Watch = struct {
         // The host's §17.11.1 `$clog2`: its value read at its width argument.
         if (callee == @backingInt(vams.SysFn.Tag.@"$clog2") and args.len == 2)
             return .{ .int = @import("std_kernels").fold.clog2(args[0].int, @intCast(args[1].int)) };
+        // The host's string order (§3.3), for a run-time `$simprobe` name.
+        if (callee == @backingInt(vams.SysFn.Tag.@"str$cmp") and args.len == 2) return .{ .int = switch (std.mem.order(u8, args[0].str, args[1].str)) {
+            .lt => -1,
+            .eq => 0,
+            .gt => 1,
+        } };
         return switch (vams.SysFn.get(@fromBackingInt(@intCast(callee))).ty) {
             .int => .{ .int = 0 },
             .str => .{ .str = "" },
@@ -207,6 +215,48 @@ fn expectMessage(comptime body: []const u8, want: Diag.Code, text: []const u8) !
     return error.TestUnexpectedResult;
 }
 
+/// Lowers `marked` without its markers and expects a report of `want`
+/// whose place starts where the `/*^*/` marker stood, and whose label
+/// (`Failure.label_src`) starts where a `/*L*/` stood when there is one
+/// (else none).
+fn expectAt(comptime marked: []const u8, want: Diag.Code) !void {
+    const gpa = std.testing.allocator;
+    const caret_at = comptime std.mem.indexOf(u8, marked, "/*^*/").?;
+    const label_at = comptime std.mem.indexOf(u8, marked, "/*L*/");
+    // The markers out, the later first: the earlier one's offset holds.
+    const body = comptime blk: {
+        var b: []const u8 = marked;
+        if (label_at) |l| if (l > caret_at) {
+            b = b[0..l] ++ b[l + 5 ..];
+        };
+        b = b[0..caret_at] ++ b[caret_at + 5 ..];
+        if (label_at) |l| if (l < caret_at) {
+            b = b[0..l] ++ b[l + 5 ..];
+        };
+        break :blk b;
+    };
+    var o = try lower(body);
+    defer o.deinit();
+    const src: [:0]const u8 = prelude ++ body;
+    var ast = try vams.Ast.parse(gpa, src, .{});
+    defer ast.deinit(gpa);
+    const caret: u32 = prelude.len + caret_at - if (label_at) |l| (if (l < caret_at) 5 else 0) else 0;
+    const label: ?u32 = if (label_at) |l| prelude.len + l - (if (caret_at < l) 5 else 0) else null;
+    const f = o.zcu.failed.slice();
+    for (f.items(.code), f.items(.src), f.items(.part), f.items(.label_src)) |c, at, part, label_src| {
+        if (c != want) continue;
+        const span = locate.part(&ast, o.vir, at, part) orelse return error.TestUnexpectedResult;
+        try std.testing.expectEqual(caret, span.bytes(&ast).start);
+        if (label) |l| {
+            const ls = locate.inst(&ast, o.vir, label_src) orelse return error.TestUnexpectedResult;
+            try std.testing.expectEqual(l, ls.bytes(&ast).start);
+        } else try std.testing.expectEqual(Vir.Inst.Ref.none, label_src);
+        return;
+    }
+    std.debug.print("want {t}, got {any}\n", .{ want, o.codes });
+    return error.TestUnexpectedResult;
+}
+
 /// How many instructions of `tag` the body holds.
 fn countTag(o: *const Out, tag: Air.Inst.Tag) usize {
     var n: usize = 0;
@@ -222,6 +272,107 @@ test "A.8.9 an access function of three nets is E0207 at the `,` that opens the 
         \\  analog I(p, n) <+ V(p, n, q);
         \\endmodule
     , .E0207);
+}
+
+test "TX1 the old words: a nature's attribute, a string, a bound, a tolerance, a distribution, a conversion, a genvar" {
+    // Oracle: the old driver's reports on the fixtures of research/plan/rest.md
+    // TX1 rows 4, 5, 6, 7, 8, 9, 17, 18, 19, 21 (comp.xfail's old column).
+    try expectMessage(
+        \\nature tx_na; units="V"; abstol=1u; endnature
+        \\discipline tx_nd; potential tx_na; enddiscipline
+        \\module d(p); output p; tx_nd p; analog begin end endmodule
+    , .E0332, "`tx_na` has no `access`");
+    try expectMessage(
+        \\module d(p, n); inout p, n; electrical p, n; string label = "hi"; integer code = 1;
+        \\  analog begin code = label; I(p, n) <+ code * V(p, n); end
+        \\endmodule
+    , .E0354, "assigning a string to integer");
+    try expectMessage(
+        \\module d(p, n); inout p, n; electrical p, n; string s = "A"; integer k;
+        \\  analog begin k = s + 1; I(p, n) <+ V(p, n); end
+        \\endmodule
+    , .E0321, "a string variable or parameter is not a number; §3.3 Table 3-3 gives it no arithmetic");
+    try expectMessage(
+        \\module d(p, n); inout p, n; electrical p, n; string s = "A"; integer k;
+        \\  analog begin k = (s == 65); I(p, n) <+ V(p, n); end
+        \\endmodule
+    , .E0321, "§3.3 Table 3-3 compares a string only with a string or a string literal; the other operand is integer");
+    try expectMessage(
+        \\module d(p, n); inout p, n; electrical p, n;
+        \\  analog I(p, n) <+ transition(V(p, n), -1n);
+        \\endmodule
+    , .E0516, "`transition()` argument `td` shall be non-negative, got -0.000000001");
+    try expectMessage(
+        \\module d(p); inout p; electrical p; real x;
+        \\  analog begin x = 0.0; @(cross(V(p) - 1.0, +1, -1n)) x = 1.0; I(p) <+ x; end
+        \\endmodule
+    , .E0517, "`cross()` time_tol shall be non-negative, got -0.000000001");
+    try expectMessage(
+        \\module d(p, n); inout p, n; electrical p, n; integer seed; real a;
+        \\  analog begin seed = 1; a = $rdist_erlang(seed, 0, 1.0); I(p, n) <+ V(p, n) + a; end
+        \\endmodule
+    , .E0816, "`$rdist_erlang`'s `k_stage` shall be greater than zero, got 0");
+    try expectMessage(
+        \\module d(p, n); inout p, n; electrical p, n; integer seed; real a;
+        \\  analog begin seed = 1; a = $rdist_t(seed, 2.5); I(p, n) <+ V(p, n) + a; end
+        \\endmodule
+    , .E0816, "`$rdist_t`'s fractional or out-of-range `degree_of_freedom` is unsupported; the reference count domain is 1..2147483647");
+    try expectMessage(
+        \\module d(p, n); inout p, n; electrical p, n; integer code, value;
+        \\  analog begin code = $sscanf("42", "%D", value); I(p, n) <+ V(p, n) + code + value; end
+        \\endmodule
+    , .E0813, "$sscanf does not support the conversion `%D`");
+}
+
+test "TX1 the old words: an escaped `$` name, an unselected generate block, another instance's variable" {
+    // Oracle: the old driver's reports (comp.xfail's old column) on
+    // escaped_system_identifier_rejected (row 1),
+    // generate_block_unselected_in_a_parent_module_rejected (row 11) and
+    // variable_name_stops_at_a_module_boundary_rejected (row 26).
+    try expectMessage(
+        \\module d(p); inout p; electrical p; real value;
+        \\  analog begin value = \$vt ; I(p) <+ value; end
+        \\endmodule
+    , .E0314, "`\\$vt`");
+    try expectMessage(
+        \\module top(p, n); inout p, n; electrical p, n;
+        \\  generate if (0) begin : gb localparam real k = 2.5; end endgenerate
+        \\  kid u(p, n);
+        \\endmodule
+        \\module kid(a, b); inout a, b; electrical a, b; real kk;
+        \\  analog begin kk = gb.k; I(a, b) <+ kk * V(a, b); end
+        \\endmodule
+    , .E0901, "`gb` is a generate block its scheme does not select (§6.6.2)");
+    // nonblocking_assignment_to_a_net_rejected (row 23, a delayed store).
+    try expectMessage(
+        \\module d(p); inout p; electrical p; wire w;
+        \\  initial w <= #5 1'b1;
+        \\  analog I(p) <+ V(p) / 1k;
+        \\endmodule
+    , .E0482, "`w` is a net, and a nonblocking assignment (§8.5.3.4) updates a variable");
+    // untyped_child_port_behavioral_use_rejected (row 16).
+    try expectMessage(
+        \\module top(p); inout p; electrical p; leaf u(p); endmodule
+        \\module leaf(c); inout c;
+        \\  analog I(c) <+ V(c);
+        \\endmodule
+    , .E0337, "`c` is a port of `leaf` with no discipline, so `I` names nothing on it (§6.5.2.1: an untyped port is structural only); declare one, e.g. `electrical c;`");
+    var o = try lower(
+        \\module top(p); inout p; electrical p; mid m(p); endmodule
+        \\module mid(p); inout p; electrical p; real b4_shared; kid u(p);
+        \\  analog begin b4_shared = 1.0; I(p) <+ 0.0; end
+        \\endmodule
+        \\module kid(p); inout p; electrical p;
+        \\  analog begin : inner real r; r = b4_shared; I(p) <+ r * V(p); end
+        \\endmodule
+    );
+    defer o.deinit();
+    for (o.zcu.failed.items(.code), o.zcu.failed.items(.suggest)) |c, near| {
+        if (c != .E0314) continue;
+        try std.testing.expectEqualStrings("m.b4_shared", o.zcu.intern_pool.stringToSlice(near));
+        return;
+    }
+    return error.TestUnexpectedResult;
 }
 
 test "T2 the old words: an unknown call, a literal, an arity, a child's parameter, a signal twice" {
@@ -885,32 +1036,6 @@ test "§4.2.1.1/§9.11 `$rtoi` truncates toward zero and `$itor` converts, folde
     try std.testing.expectEqual(@as(f64, 98), try o.value(0, 0, &.{1.0}));
 }
 
-test "C20: §9.16 a `$simprobe` name a string variable holds selects among the siblings' names; E0823 only with no fallback" {
-    // Oracle: the old `hier_name.zig` `lowerSimprobeRuntime`
-    // (simprobe_runtime_name_resolves.va): the sibling's parameter where
-    // the run-time name matches, the fallback where none does.
-    var o = try lower(
-        \\module top(p, n); inout p, n; electrical p, n; dev #(.gain(3.0)) u_a(p, n); mon u_m(p, n); endmodule
-        \\module dev(c, d); inout c, d; electrical c, d; parameter real gain = 1.0; analog I(c, d) <+ gain * V(c, d); endmodule
-        \\module mon(c, d); inout c, d; electrical c, d, x; string nm;
-        \\  analog begin nm = (V(c, d) > 0.0) ? "u_a" : "u_b"; I(x) <+ $simprobe(nm, "gain", -1.0); end
-        \\endmodule
-    );
-    defer o.deinit();
-    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
-    try std.testing.expectEqual(@as(f64, 3.0), try o.value(1, 0, &.{ 1.0, 0.0, 0.0 }));
-    try std.testing.expect(countTag(&o, .select) == 1);
-    try expectCode(
-        \\module m(p); inout p; electrical p; string nm; real got;
-        \\  analog begin
-        \\    nm = (V(p) > 0.0) ? "u_a" : "u_b";
-        \\    got = $simprobe(nm, "gain");
-        \\    I(p) <+ got * V(p);
-        \\  end
-        \\endmodule
-    , .E0823);
-}
-
 test "§6.5.2.2 the two declarations of a port carry identical ranges once folded" {
     // The clause's own pair of examples.
     var ok = try lower(
@@ -1276,6 +1401,122 @@ test "C2: §5.10/§5.11/§4.2 control, event and expression rules" {
     var g = try lower(head ++ " real y; analog begin y = 0.0" ++ chain ++ "; I(p) <+ y * V(p); end endmodule");
     defer g.deinit();
     try std.testing.expectEqualSlices(Diag.Code, &.{}, g.codes);
+}
+
+test "A.6.2 an `initial` that is no constant shape is a process (#57); its refusals name their own clause" {
+    // Provenance: tests/unit/lower_tests.zig:1035 (#57): every body that is
+    // not the constant shape (a non-constant right-hand side, a loop, an
+    // array element, a system task) is a process that makes the module mixed,
+    // never refused; what stays refused is §5.10's `initial_step` in the
+    // digital context (E0708) and §6.8's undeclared name (E0313).
+    const head = "module m(p); inout p; electrical p; integer q; real v; integer arr[0:3]; initial begin ";
+    const tail = " end analog begin v = V(p); I(p) <+ v + q; end endmodule";
+    inline for (.{ "q = v;", "for (q = 0; q < 2; q = q + 1) arr[q] = q;", "$display(\"x\");" }) |body| {
+        var o = try lower(head ++ body ++ tail);
+        defer o.deinit();
+        try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    }
+    try expectCode(head ++ "@(initial_step) q = 1;" ++ tail, .E0708);
+    try expectMessage(head ++ "nope = 1;" ++ tail, .E0313, "`nope`");
+}
+
+test "§4.2.4 a localparam zero divisor of `%` or an integer `/` is E0601; a card parameter's zero is not" {
+    // Provenance: P7 harvest, tests/unit/proof_tests.zig:497 (the old
+    // prover's "class-6 errors carry a real source span"), which the new
+    // side accepted. Oracle: §4.2.4 "It shall be an error to pass zero (0)
+    // as the second argument to the modulus operator"; a §3.4.5 localparam
+    // is on no card, so 0 is its only value, while a parameter's 0 default
+    // can be overridden.
+    try expectMessage(
+        \\module m(p, n); inout p, n; electrical p, n;
+        \\  localparam integer d = 0;
+        \\  analog I(p, n) <+ V(p, n) * (10 % d);
+        \\endmodule
+    , .E0601, "`%` divisor is the localparam `d`, the constant 0");
+    try expectCode(
+        \\module m(p, n); inout p, n; electrical p, n;
+        \\  localparam integer d = 0;
+        \\  analog I(p, n) <+ V(p, n) * (10 / d);
+        \\endmodule
+    , .E0601);
+    var o = try lower(
+        \\module m(p, n); inout p, n; electrical p, n;
+        \\  parameter integer d = 0;
+        \\  analog I(p, n) <+ V(p, n) * (10 % d);
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+}
+
+test "§4.4 two ports an instance ties to one net are a zero-length branch, not one signal named twice" {
+    // Provenance: P7 harvest, src/elab/elaborate.zig:763 (the old
+    // elaborator's §7.1 hand-inserted connect module `bridge u(p, p)`),
+    // which the old side accepted. Oracle: §4.4 constrains the access call
+    // as written, `I(a, b)`; a resistor with both terminals on one net is a
+    // legal netlist, so only `I(p, p)` in the source is E0315 (the T2 row).
+    var o = try lower(
+        \\module top(p, q); inout p, q; electrical p, q; r u(p, p); r w(p, q); endmodule
+        \\module r(a, b); inout a, b; electrical a, b; analog I(a, b) <+ V(a, b) / 1k; endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+}
+
+test "§5.10.3.4 absdelta bounds read from card parameters are not frozen at their defaults" {
+    // Provenance: P7 harvest, tests/unit/lower_tests.zig:920 (the old
+    // lowering's "absdelta bounds do not freeze card defaults"). Oracle:
+    // §5.10.3.4 constrains the values the monitor runs with; a host can
+    // replace every default below with legal values, so only a literal
+    // bound is refused at compile time (ch07 event_bounds_absdelta_*_rejected).
+    var o = try lower(
+        \\module ad(p);
+        \\  inout p; electrical p;
+        \\  parameter real delta = -1.0, ttol = -1.0, etol = -1.0, en = 0.5;
+        \\  real sampled;
+        \\  always @(absdelta(V(p), delta, ttol, etol, en)) sampled = V(p);
+        \\  analog I(p) <+ 0.0;
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    try expectCode(
+        \\module ad(p);
+        \\  inout p; electrical p;
+        \\  localparam real delta = -1.0;
+        \\  real sampled;
+        \\  always @(absdelta(V(p), delta)) sampled = V(p);
+        \\  analog I(p) <+ 0.0;
+        \\endmodule
+    , .E0517);
+}
+
+test "§5.10.4 a name that is no declared event is E0705 in both positions, `@(v)` and `-> v`" {
+    // Provenance: P7 harvest, tests/unit/lower_tests.zig:878 and :898 (the
+    // old lowering's E0705 cases). Oracle: §5.10.4 "An event name shall be
+    // declared explicitly before it is used"; §2.8 gives an event a name and
+    // no value, so a real variable is no event, and an undeclared trigger
+    // target is no hierarchical one (E0235).
+    try expectMessage(
+        \\module ev(p);
+        \\  inout p; electrical p; real v; event tick;
+        \\  analog begin
+        \\    @(initial_step) -> tick;
+        \\    @(tick) v = 1.0;
+        \\    @(v) v = 2.0;
+        \\    I(p) <+ v;
+        \\  end
+        \\endmodule
+    , .E0705, "`v`");
+    try expectMessage(
+        \\module ev2(p);
+        \\  inout p; electrical p; event tick;
+        \\  analog begin
+        \\    @(initial_step) -> tock;
+        \\    I(p) <+ V(p);
+        \\  end
+        \\endmodule
+    , .E0705, "`tock`");
 }
 
 test "§5.10.3.3 a timer's controls are read again at the end when its body moved them, an effect once" {
@@ -1751,6 +1992,46 @@ test "A.9.3 a defparam path's index is a constant_expression (E0231)" {
         \\  defparam u[v].r = 2.0;
         \\endmodule
     , .E0231);
+}
+
+test "§4.2.13 a concatenation with a call is packed at run time, each operand once (replication_zero_effect)" {
+    // Oracle: IEEE 1364-2005 §5.1.14 by hand. {1'b1, {0{f}}, 4'b0101} is
+    // 1_0101 = 21; a zero replication still calls f once. {4{f}} of a 32-bit
+    // f = 7 keeps the low word, 7, and calls f once: count ends 2.
+    var o = try lower(
+        \\module m(p, n); inout p, n; electrical p, n; integer count, a, c;
+        \\  analog function integer bump; inout calls; integer calls;
+        \\    begin calls = calls + 1; bump = 7; end
+        \\  endfunction
+        \\  analog begin
+        \\    count = 0;
+        \\    a = {1'b1, {0{bump(count)}}, 4'b0101};
+        \\    c = {4{bump(count)}};
+        \\    I(p, n) <+ a * 1000000 + c * 1000 + count;
+        \\  end
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expect(o.analysis != null);
+    try std.testing.expectEqual(@as(f64, 21_007_002), try o.value(0, 0, &.{ 0, 0 }));
+}
+
+test "§4.2.13 an unsized operand has no bit width (E0216)" {
+    try expectCode(
+        \\module m(p); inout p; electrical p; integer x;
+        \\  analog begin x = {1, 4'b0101}; I(p) <+ x * V(p); end
+        \\endmodule
+    , .E0216);
+}
+
+test "§7.3.3 an access function of a discrete net in a digital process is E0501" {
+    try expectCode(
+        \\discipline logic; domain discrete; enddiscipline
+        \\module m(p, dn); inout p; electrical p; input dn; logic dn; wire dn; real r;
+        \\  always @(dn) r = V(dn);
+        \\  analog I(p) <+ V(p);
+        \\endmodule
+    , .E0501);
 }
 
 test "§4.2.13/§3.2.1 an integer concatenation is at most 32 bits (E0217)" {
@@ -2275,6 +2556,194 @@ test "§2.9 a vera_timepoint statement that assigns nothing is no E0531 region" 
     }
 }
 
+test "TX2 a: an `inout` port of a one-nature discipline is reported at the port list's name (sf_flow_on_inout)" {
+    // Oracle: the old driver's report, `18:30` on the fixture (diff-comp).
+    try expectAt(
+        \\discipline current; flow Current; enddiscipline
+        \\module m(/*^*/p); inout p; current p; analog I(p) <+ 1.0e-3; endmodule
+    , .E0360);
+}
+
+test "TX2 b, c: a genvar assigned outside a loop at its target; a step that does not fold at the condition (genvar_*)" {
+    // Oracle: the old driver's reports, `32:9` and `26:31` on the fixtures.
+    try expectAt("module m(p, n); inout p, n; electrical p, n; genvar index; analog begin /*^*/index = 3; I(p, n) <+ 0.0; end endmodule", .E0313);
+    try expectAt(
+        \\module m(p, n); inout p, n; electrical p, n; genvar index; real acc;
+        \\analog begin acc = 0.0; for (index = 0; index /*^*/< 3; index = index + V(p, n)) acc = acc + 1.0; I(p, n) <+ acc * V(p, n); end endmodule
+    , .E0419);
+}
+
+test "TX2 d, e: a refused replication count at the count; a too-wide concatenation at its brace (replication_*, integer_concatenation_*)" {
+    // Oracle: the old driver's reports, `18:10` and `11:25` on the fixtures.
+    try expectAt("module m(p); inout p; electrical p; string k; analog begin k = {/*^*/-1{\"ab\"}}; I(p) <+ V(p); end endmodule", .E0327);
+    try expectAt("module m(p); inout p; electrical p; parameter integer k = /*^*/{32'd1, 1'b1}; analog I(p) <+ V(p); endmodule", .E0217);
+}
+
+test "TX2 f: a literal part-select bound out of range at its token (noise_table_part_select_out_of_range)" {
+    // Oracle: the old driver's report, `16:60` on the fixture.
+    try expectAt(
+        \\module m(p, n); inout p, n; electrical p, n;
+        \\parameter real tbl[0:5] = '{1.0, 1e-18, 1e3, 1e-21, 1e6, 1e-24};
+        \\analog I(p, n) <+ V(p, n) / 1000.0 + noise_table(tbl[2:/*^*/7], "tbl"); endmodule
+    , .E0310);
+}
+
+test "TX2 g, h, i: `vera_interp` at its name, a second `default` at its `case`, an event on a system function at the function (reject_absdelay_*, case_duplicate_default_invalid, event_on_a_system_function)" {
+    // Oracle: the old driver's reports, `11:21`, `22:5` and `12:7` on the fixtures.
+    try expectAt("module m(p, n); inout p, n; electrical p, n; real y; analog begin y = absdelay (* /*^*/vera_interp = 3 *) (V(p, n), 1n); I(p, n) <+ y; end endmodule", .E0524);
+    try expectAt("module m(p); inout p; electrical p; integer s; real x; analog begin s = 1; /*^*/case (s) 0: x = 1.0; default: x = 2.0; default: x = 3.0; endcase I(p) <+ x; end endmodule", .E0427);
+    try expectAt("module m(p); inout p; electrical p; real x; analog begin @(/*^*/$abstime) x = 1.0; I(p) <+ x; end endmodule", .E0706);
+}
+
+test "TX2 j, k: a defparam's state read at the parameter it overrides; a hierarchical variable read at the path's first name (defparam_rhs_not_constant, oomr_variable_read)" {
+    // Oracle: the old driver's reports, `34:18` and `20:18` on the fixtures.
+    try expectAt(
+        \\module top(p, n); inout p, n; electrical p, n; leaf u(p, n); defparam u.g = $abstime; analog I(p, n) <+ V(p, n); endmodule
+        \\module leaf(a, b); inout a, b; electrical a, b; parameter real /*^*/g = 1.0; analog I(a, b) <+ g * V(a, b); endmodule
+    , .E0363);
+    try expectAt(
+        \\module top(p); inout p; electrical p; child device(p); analog I(p) <+ /*^*/device.local_value; endmodule
+        \\module child(a); inout a; electrical a; real local_value; analog begin local_value = 1.0; I(a) <+ V(a); end endmodule
+    , .E0910);
+}
+
+test "TX2 l, m: a literal operand of a refused conversion, and `$sscanf`'s real source, at the argument (numeric_string_real, sscanf_from_real)" {
+    // Oracle: the old driver's reports, `10:26` and `23:20` on the fixtures.
+    try expectAt("module m(p); inout p; electrical p; string text; analog begin $sformat(text, \"%s\", /*^*/1.5); I(p) <+ V(p); end endmodule", .E0819);
+    try expectAt("module m(p); inout p; electrical p; real src; integer k, code; analog begin src = 42.0; code = $sscanf(/*^*/src, \"%d\", k); I(p) <+ V(p); end endmodule", .E0813);
+}
+
+test "TX2 n, o: both contexts' writer labelled at its process; a digital function called from analog at the call, labelled at its declaration (both_contexts_*, digital_function_from_analog_*)" {
+    // Oracle: the old driver's reports (their second snippet the label) on the fixtures.
+    try expectAt("module m(p); inout p; electrical p; real sampled; /*L*/initial sampled = 1.25; analog begin /*^*/sampled = V(p); I(p) <+ sampled; end endmodule", .E0432);
+    try expectAt(
+        \\module m(p); inout p; electrical p;
+        \\/*L*/function real digital_scale; input real value; digital_scale = 2.0 * value; endfunction
+        \\analog I(p) <+ /*^*/digital_scale(V(p)); endmodule
+    , .E0436);
+}
+
+test "TX2 p, q, r: a digital string at its write, an absdelta argument at the argument, a non-constant initial value at its target (digital_string_read_in_analog, event_bounds_absdelta_*, initial_value_does_not_fold)" {
+    // Oracle: the old driver's reports, `11:14`, `13:27` and `11:11` on the fixtures.
+    try expectAt("module m(p); inout p; electrical p; string s; real x; initial #1 /*^*/s = \"a\"; analog begin x = (s == \"a\") ? 1.0 : 0.0; I(p) <+ x * V(p); end endmodule", .E0437);
+    try expectAt("module m(p); inout p; electrical p; real sampled; always @(absdelta(V(p), /*^*/-0.25, 1p, 1m, 1)) sampled = V(p); analog I(p) <+ 0.0; endmodule", .E0517);
+    try expectAt("module m(p); inout p; electrical p; integer d; initial /*^*/d = 1 / 0; analog I(p) <+ d * V(p); endmodule", .E0433);
+}
+
+test "TX2 s: a third access argument says what was expected and what to insert (access_three_nets_rejected)" {
+    // Oracle: the old driver's report: `^ expected \`)\`` and `insert \`)\` after the previous item`.
+    var o = try lower("module m(p, n, q); inout p, n, q; electrical p, n, q; analog I(p, n) <+ V(p, n, q); endmodule");
+    defer o.deinit();
+    const f = o.zcu.failed.slice();
+    const row = std.mem.findScalar(Diag.Code, f.items(.code), .E0207) orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqualStrings("expected `)`", o.zcu.intern_pool.stringToSlice(f.items(.point)[row]));
+    try std.testing.expectEqualStrings(")", o.zcu.intern_pool.stringToSlice(f.items(.insert)[row]));
+}
+
+test "§9.16 a `$simprobe` name a string variable holds is matched at run time; with no fallback it is E0823" {
+    // The siblings u_a (gain 3) and u_b (gain 5); `nm` names one by V(c)'s
+    // sign, and none at 0.
+    var o = try lower(
+        \\module top(p); inout p; electrical p; dev #(.gain(3.0)) u_a(p); dev #(.gain(5.0)) u_b(p); mon u_m(p); endmodule
+        \\module dev(c); inout c; electrical c; parameter real gain = 1.0; analog I(c) <+ 0.0; endmodule
+        \\module mon(c); inout c; electrical c; string nm;
+        \\  analog begin
+        \\    nm = (V(c) > 0.0) ? "u_b" : (V(c) < 0.0 ? "u_a" : "u_none");
+        \\    I(c) <+ $simprobe(nm, "gain", -1.0);
+        \\  end
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    const k = o.analysis.?.device.contributions.len - 1;
+    try std.testing.expectEqual(@as(f64, 5.0), try o.value(k, 0, &.{1.0}));
+    try std.testing.expectEqual(@as(f64, 3.0), try o.value(k, 0, &.{-1.0}));
+    try std.testing.expectEqual(@as(f64, -1.0), try o.value(k, 0, &.{0.0}));
+    try expectCode(
+        \\module m(p); inout p; electrical p; string nm; real got;
+        \\  analog begin
+        \\    nm = (V(p) > 0.0) ? "u_a" : "u_b";
+        \\    got = $simprobe(nm, "gain");
+        \\    I(p) <+ got * V(p);
+        \\  end
+        \\endmodule
+    , .E0823);
+}
+
+test "C8: §9.20 an alias rebinds the net: a later read is the target's probe, its own row kept" {
+    var o = try lower(
+        \\module m(p); inout p; electrical p; electrical local, other; integer st;
+        \\  analog initial st = $analog_node_alias(local, "other");
+        \\  analog begin V(other) <+ 2.0; I(p) <+ V(local); end
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    try std.testing.expect(std.mem.find(u8, o.tables, "node local net") != null);
+    // Rows: p, local, other. Only `other` carries 2 V.
+    try std.testing.expectEqual(@as(f64, 2.0), try o.value(1, 0, &.{ 0.0, 0.0, 2.0 }));
+}
+
+test "C8: §9.20 an alias to nothing returns 0 and leaves the net its own probe" {
+    var o = try lower(
+        \\module m(p); inout p; electrical p; electrical local; integer st;
+        \\  analog initial st = $analog_node_alias(local, "nowhere");
+        \\  analog begin I(p) <+ V(local) + st; end
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    try std.testing.expectEqual(@as(f64, 3.0), try o.value(0, 0, &.{ 0.0, 3.0 }));
+}
+
+test "C8: §9.20 the six E0812 rules" {
+    try expectMessage(
+        \\module m(p); inout p; electrical p, n; integer st; analog begin st = $analog_node_alias(n, "p"); I(p) <+ 0; end endmodule
+    , .E0812, "`$analog_node_alias` is used outside an analog initial block");
+    try expectMessage(
+        \\module m(p); inout p; electrical p, n; integer st; analog initial if ($abstime > 0) st = $analog_node_alias(n, "p"); analog I(p) <+ 0; endmodule
+    , .E0812, "`$analog_node_alias` is used inside conditional statement whose condition can change during the simulation");
+    try expectMessage(
+        \\module m(p); inout p; electrical p; electrical [1:0] n; integer st; analog initial st = $analog_node_alias(n[0], "p"); analog I(p) <+ 0; endmodule
+    , .E0812, "a vector analog_net_reference must be the whole vector, not a bit select or part select");
+    try expectMessage(
+        \\module m(p); inout p; electrical p; integer st, v; analog initial st = $analog_node_alias(v, "p"); analog I(p) <+ 0; endmodule
+    , .E0812, "the analog_net_reference of `$analog_node_alias` is not a continuous node declared in this module");
+    try expectMessage(
+        \\module m(p, q); inout p, q; electrical p, q; integer st; analog initial st = $analog_node_alias(p, "q"); analog I(p) <+ 0; endmodule
+    , .E0812, "§9.20 does not allow the analog_net_reference to be a port: `p`");
+    try expectMessage(
+        \\module m(p); inout p; electrical p, n; integer st; analog initial st = $analog_node_alias(n, $abstime); analog I(p) <+ 0; endmodule
+    , .E0812, "the hierarchical_reference_string of `$analog_node_alias` is not a constant string (a string literal or a string parameter)");
+    try expectMessage(
+        \\module m(p); inout p; electrical p, a, b; integer s1, s2;
+        \\  analog initial begin s1 = $analog_node_alias(a, "p"); s2 = $analog_node_alias(b, "a"); end
+        \\  analog I(p) <+ 0;
+        \\endmodule
+    , .E0812, "`\"a\"` is already the analog_net_reference of another $analog_node_alias/$analog_port_alias call");
+}
+
+test "C8: §9.20 an alias a parameter chooses is chosen at every read; a contribution to it is E0812" {
+    var o = try lower(
+        \\module m(p); inout p; electrical p; electrical a, b, n1; parameter integer sel = 0; integer st;
+        \\  analog initial if (sel) st = $analog_node_alias(n1, "b"); else st = $analog_node_alias(n1, "a");
+        \\  analog begin V(a) <+ 2.0; V(b) <+ 5.0; I(p) <+ V(n1); end
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    // Rows: p, a, b, n1.
+    const probes = [_]f64{ 0.0, 2.0, 5.0, 0.0 };
+    try std.testing.expectEqual(@as(f64, 2.0), try o.valueWith(2, 0, &probes, &.{.{ "sel", .{ .int = 0 } }}));
+    try std.testing.expectEqual(@as(f64, 5.0), try o.valueWith(2, 0, &probes, &.{.{ "sel", .{ .int = 1 } }}));
+    try expectMessage(
+        \\module m(p); inout p; electrical p; electrical a, n1; parameter integer sel = 0; integer st;
+        \\  analog initial if (sel) st = $analog_node_alias(n1, "a");
+        \\  analog begin I(n1) <+ 1.0; I(p) <+ 0; end
+        \\endmodule
+    , .E0812, "`n1` is aliased under a parameter condition; VerA answers only a potential probe of it, not a contribution, a flow or a ddx");
+}
+
 test "MX2: §7.3.6.1 a digital event control waits on an analog variable only assigned in analog event statements" {
     // Oracle: the old `discrete_check.zig` `freeVarOutsideEventFn` (rest.md
     // MX2's four probes, old column), and `@(initial_step)` as an event.
@@ -2360,61 +2829,4 @@ test "C12: §7.8.5.1 a gate output's d2a bridge reads its discrete port as a row
     try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
     try std.testing.expect(std.mem.find(u8, o.tables, "node a__d2a__ddiscrete.cm") == null);
     try std.testing.expect(std.mem.find(u8, o.tables, "param a__d2a__ddiscrete.cm") != null);
-}
-
-test "C8: §9.20 `$analog_node_alias` rebinds the net to the target's node; an unresolved string leaves it" {
-    // Oracle: the old `hier_name.zig` `bindAlias` (the net reads the
-    // target's matrix position; its own row stays).
-    var o = try lower(
-        \\module m(p); inout p; electrical p; electrical local, other; integer st;
-        \\  analog initial st = $analog_node_alias(local, "other");
-        \\  analog begin V(other) <+ 2.0; I(p) <+ V(local); end
-        \\endmodule
-    );
-    defer o.deinit();
-    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
-    try std.testing.expect(std.mem.find(u8, o.tables, "node local net") != null);
-    try std.testing.expectEqual(@as(f64, 3.0), try o.value(1, 0, &.{ 0.0, 7.0, 3.0 }));
-    var u = try lower(
-        \\module m(p); inout p; electrical p; electrical local, other; integer st;
-        \\  analog initial st = $analog_node_alias(local, "nowhere");
-        \\  analog begin V(other) <+ 2.0; I(p) <+ V(local); end
-        \\endmodule
-    );
-    defer u.deinit();
-    try std.testing.expectEqualSlices(Diag.Code, &.{}, u.codes);
-    try std.testing.expectEqual(@as(f64, 7.0), try u.value(1, 0, &.{ 0.0, 7.0, 3.0 }));
-}
-
-test "C8: §9.20 the alias rules are E0812" {
-    const head = "module m(p); inout p; electrical p; electrical local, other; electrical [0:1] bus; integer st; parameter string where = \"other\"; ";
-    const tail = " analog I(p) <+ V(p); endmodule";
-    inline for (.{
-        "analog begin st = $analog_node_alias(local, \"other\"); end",
-        "analog initial if ($abstime > 0) st = $analog_node_alias(local, \"other\");",
-        "analog initial st = $analog_node_alias(bus[0], \"other\");",
-        "analog initial st = $analog_node_alias(p, \"other\");",
-        "analog initial st = $analog_node_alias(local, $sformatf(\"%s\", \"other\"));",
-        "analog initial begin st = $analog_node_alias(other, \"p\"); st = $analog_node_alias(local, \"other\"); end",
-        "analog initial begin st = $analog_node_alias(local, \"nowhere\"); st = $analog_node_alias(other, \"local\"); end",
-    }) |c| try expectCode(head ++ c ++ tail, .E0812);
-    var o = try lower(head ++ "analog initial st = $analog_node_alias(local, where);" ++ tail);
-    defer o.deinit();
-    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
-}
-
-test "C8: §9.20 an alias a parameter chooses is a run-time select of the targets" {
-    // Oracle: the old `hier_name.zig` `aliasProbe` (node_alias_reevaluated_
-    // when_a_parameter_changes.va): the net keeps its node, and a probe of
-    // it picks the target whose arm conditions hold.
-    var o = try lower(
-        \\module m(p); inout p; electrical p; electrical a, b, n1; parameter integer sel = 0 from [0:1]; integer st;
-        \\  analog initial if (sel) st = $analog_node_alias(n1, "b"); else st = $analog_node_alias(n1, "a");
-        \\  analog begin V(a) <+ 2.0; V(b) <+ 5.0; I(p) <+ V(n1); end
-        \\endmodule
-    );
-    defer o.deinit();
-    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
-    try std.testing.expect(countTag(&o, .select) >= 2);
-    try std.testing.expectEqual(@as(f64, 2.0), try o.value(2, 0, &.{ 0.0, 2.0, 5.0, 9.0 }));
 }

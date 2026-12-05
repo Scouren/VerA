@@ -68,7 +68,6 @@ pub fn lower(s: *Sema, b: *Block, c: Inst.SysCall, src: Inst.Ref) Allocator.Erro
     };
     const info = SysFn.get(tag);
     if (try refuseContext(s, b, tag, src)) return expr.poison;
-    if (tag == .@"$analog_node_alias" or tag == .@"$analog_port_alias") return @import("alias.zig").lower(s, b, tag, args, src);
     switch (info.family) {
         // IEEE 1364 §17.1.1.1 gives a print's empty argument a meaning;
         // operators and events judge their own.
@@ -103,6 +102,7 @@ pub fn lower(s: *Sema, b: *Block, c: Inst.SysCall, src: Inst.Ref) Allocator.Erro
             return expr.poison;
         },
         .query, .convert, .random, .file_func => {
+            if (tag == .@"$analog_node_alias" or tag == .@"$analog_port_alias") return @import("alias.zig").lower(s, b, tag, args, src);
             // §4.4 the generic access functions.
             if (tag == .potential or tag == .flow) return @import("access.zig").access(s, b, name, args, src);
             if (tag == .@"$port_connected") return portConnected(s, b, args, src);
@@ -547,7 +547,7 @@ fn printArg(s: *Sema, b: *Block, a: Inst.Ref) Allocator.Error!Value {
 /// A print's operand refs, after §9.4.3 judged and marked `vals` (format.zig).
 fn formatted(s: *Sema, b: *Block, tag: SysFn.Tag, args: []const Inst.Ref, vals: []Value, src: Inst.Ref) Allocator.Error![]const Ref {
     const format = @import("format.zig");
-    try format.operands(s, b, format.skipOf(tag, vals), args, vals, src);
+    try format.operands(s, b, format.skipOf(tag, vals), args, 0, vals, src);
     return refsOf(s, vals);
 }
 

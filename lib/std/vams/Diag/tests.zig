@@ -246,6 +246,44 @@ test "Wip: the cap counts what it drops, and the trailer says so" {
         "error: could not compile due to 74 previous error(s)\n") != null);
 }
 
+test "render: a run-time error is no compile failure (#72)" {
+    // Provenance: tests/unit/diag_tests.zig:1295 (#72). A `.run` error was
+    // raised after the design compiled: the error lines alone, as the native
+    // runtime prints them, and no "could not compile" trailer.
+    const gpa = testing.allocator;
+    var wip: Wip = .init(gpa);
+    defer wip.deinit();
+    try wip.add(.run, .E1100, .none, "", .{});
+    try testing.expect(wip.failed());
+    var ran = try wip.toOwnedBundle();
+    defer ran.deinit(gpa);
+    const out = try renderOver(gpa, ran, "t.v", "", .{});
+    defer gpa.free(out);
+    try testing.expect(std.mem.find(u8, out, "could not compile") == null);
+    try testing.expect(std.mem.startsWith(u8, out, "error[E1100]"));
+
+    // A warning beside it is still counted; a compile error still is too.
+    var wip2: Wip = .init(gpa);
+    defer wip2.deinit();
+    try wip2.add(.run, .E1100, .none, "", .{});
+    try wip2.add(.lower, .W1150, at(0, 1, 1), "", .{});
+    var warned = try wip2.toOwnedBundle();
+    defer warned.deinit(gpa);
+    const out2 = try renderOver(gpa, warned, "t.v", "  \n", .{});
+    defer gpa.free(out2);
+    try testing.expect(std.mem.find(u8, out2, "\nwarning: 1 warning(s) emitted\n") != null);
+    var wip3: Wip = .init(gpa);
+    defer wip3.deinit();
+    try wip3.add(.run, .E1100, .none, "", .{});
+    try wip3.add(.lower, .W1150, at(0, 1, 1), "", .{});
+    try wip3.add(.lower, .E1100, at(0, 2, 2), "", .{});
+    var both = try wip3.toOwnedBundle();
+    defer both.deinit(gpa);
+    const out3 = try renderOver(gpa, both, "t.v", "  \n", .{});
+    defer gpa.free(out3);
+    try testing.expect(std.mem.find(u8, out3, "\nerror: could not compile due to 1 previous error(s); 1 warning(s) emitted\n") != null);
+}
+
 test "Wip: nothing reported allocates nothing and is the empty bundle" {
     var wip: Wip = .init(testing.failing_allocator);
     defer wip.deinit();

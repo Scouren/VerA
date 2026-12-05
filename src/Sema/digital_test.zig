@@ -258,6 +258,33 @@ fn lowerSource1364(a: std.mem.Allocator, src: []const u8) !digital.Lowered {
     };
 }
 
+/// The §17 transcript of `src` through the IEEE 1364 route, its `Zcu` on
+/// `std.testing.allocator` and the lowering on the arena `a`, as the driver
+/// splits them: a table the lowering grows with the arena fails `deinit`.
+fn run1364(a: std.mem.Allocator, src: []const u8) ![]const u8 {
+    var pp: vams.Preprocessor = .init(a, .{ .std_defs = false });
+    try pp.addUnit("ieee1364.v", src);
+    while (try pp.run()) |_| return error.UnexpectedInclude;
+    const out = try a.create(vams.Preprocessor.Output);
+    out.* = pp.output();
+    const text = try a.dupeSentinel(u8, out.text, 0);
+    const tree = try a.create(vams.Ast);
+    tree.* = try vams.Ast.parse(a, text, .{ .discrete = true });
+    try std.testing.expectEqual(@as(usize, 0), tree.errors.len);
+    const vir = try vams.AstGen.generate(a, tree, .{ .directives = out.directives, .ieee1364 = true });
+    var zcu: Zcu = try .init(std.testing.allocator);
+    defer zcu.deinit();
+    _ = try zcu.addFile("ieee1364.v", vir, 0);
+    try Sema.elaborate(&zcu, .{ .roots = .all, .ieee1364 = true });
+    try std.testing.expectEqual(@as(usize, 0), zcu.failed.len);
+    var why: digital.Why = .{};
+    const lowered = digital.lower(a, &zcu, .{ .sources = &.{.{ .tree = tree, .pp = out }}, .std_1364 = true }, &why) catch |e| {
+        std.debug.print("lowering {t}: {s} (at {d})\n", .{ e, why.text, why.at });
+        return error.TestUnexpectedResult;
+    };
+    return transcript(a, &lowered.program);
+}
+
 /// The one `.task` row of `p.insts` whose `Program.Task.kind` is `kind`:
 /// its pc and its `Task.a` payload index. A test failure when there is
 /// none or more than one (dlower.md T3's blame tests want exactly one
@@ -436,6 +463,23 @@ test "§7.3 the mixed host's names: each variable and net by its path below the 
     try std.testing.expectEqualStrings("u.clk", n[1].path);
     for (n) |x| try std.testing.expectEqual(Program.Ty.int(1, false), x.ty);
     try std.testing.expect(n[0].slot != n[1].slot);
+}
+
+test "§7.3.4 a named event an analog event control waits on is one of the mixed host's names (regression: named_event_from_digital_reaches_analog.va crashed vera-next)" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const lowered = try lowerSource(arena_state.allocator(), prelude ++
+        \\module mx(p); inout p; electrical p; event ev; integer n;
+        \\  initial #10 -> ev;
+        \\  analog begin @(ev) n = n + 1; I(p) <+ 1m * n; end
+        \\endmodule
+        \\
+    , true);
+    // The backend resolves each D2A site's path (`__d2a0` waits on `ev`)
+    // among these names; a missing one is its `unreachable`.
+    for (lowered.names) |x| {
+        if (std.mem.eql(u8, x.path, "ev")) break;
+    } else return error.TestUnexpectedResult;
 }
 
 test "§7.2.1 a net of a discrete discipline and a reg's discipline declaration are the digital half's (regression: driver_state_histogram.va crashed)" {
@@ -1123,6 +1167,85 @@ test "§12.2/A.1.3/§5.5 the netlist tables: each slot's scope and declared rang
     try std.testing.expect(!spec[lowered.instance_spec[3]].defaults);
 }
 
+test "§12.7 a task name is searched for in the enclosing instances, and a name no root declares is refused" {
+    // Provenance: P7 harvest, lib/sim/digital/compile.zig:456 (the old
+    // engine's case). Oracle: IEEE 1364-2005 §12.7 "continues to search
+    // higher level modules until found" (ivtest sv_task_call_instance_lookup);
+    // each root is its own top, so the search ends there.
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const lowered = try lowerSource1364(a,
+        \\module c; initial t; endmodule
+        \\module m; task t; $display("%m"); endtask c u(); endmodule
+    );
+    try std.testing.expectEqualStrings("m.t\n", try transcript(a, &lowered.program));
+    _ = try rejection1364(a, "module a; initial t; endmodule module b; initial t; endmodule");
+}
+
+test "§10.4.5 a constant function's disable of its own named block ends the block" {
+    // Provenance: P7 harvest, lib/sim/digital/elab.zig:948 and
+    // lib/sim/digital/compile.zig:514 (the old engine's cases). Oracle:
+    // iverilog -g2005 prints 8 and 4 (ivtest constfunc9/10's form): §11
+    // `disable` ends the innermost enclosing block of that name, and a
+    // `disable loop` inside the loop body continues with the next iteration.
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    for ([_]struct { []const u8, []const u8 }{
+        .{
+            \\module m;
+            \\  function [31:0] g(input [5:0] x);
+            \\  begin : body
+            \\    g = 1;
+            \\    while (1) begin : loop
+            \\      if (x == 0) disable body;
+            \\      g = 2 * g;
+            \\      x = x - 1;
+            \\      disable loop;
+            \\      g = 0;
+            \\    end
+            \\  end
+            \\  endfunction
+            \\  localparam q = g(3);
+            \\  initial $display("%0d", q);
+            \\endmodule
+            ,
+            "8\n",
+        },
+        .{
+            \\module top;
+            \\function integer f; input integer a; begin : b begin : b f = a; disable b; f = 0; end f = f + 1; end endfunction
+            \\parameter P = f(3);
+            \\initial $display("%0d", P);
+            \\endmodule
+            ,
+            "4\n",
+        },
+    }) |c| {
+        const src, const want = c;
+        const lowered = try lowerSource1364(a, src);
+        try std.testing.expectEqualStrings(want, try transcript(a, &lowered.program));
+    }
+}
+
+test "IEEE 1364-2005 §3.7.1 a defparam names an escaped parameter whose name holds a `.`" {
+    // Provenance: P7 harvest, tests/unit/sim_digital_tests.zig:390 and :394
+    // (the old engine printed 7 for both). Oracle: §3.7.1 an escaped
+    // identifier's characters are its name, `.` included, so `\$4.n ` is one
+    // segment of the path, not a scope `$4` and a parameter `n`.
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    for ([_][]const u8{
+        "module m; parameter \\$4.n  = 1; initial #1 $display(\"%0d\", \\$4.n ); endmodule\nmodule top; m u (); defparam u.\\$4.n  = 7; endmodule\n",
+        "module m; parameter \\a.n  = 1; initial #1 $display(\"%0d\", \\a.n ); endmodule\nmodule top; m \\b[0]  (); defparam \\b[0] .\\a.n  = 7; endmodule\n",
+    }) |src| {
+        const lowered = try lowerSource1364(a, src);
+        try std.testing.expectEqualStrings("7\n", try transcript(a, &lowered.program));
+    }
+}
+
 test "§10.4.5 a parameter's late value calls a function reading a name that is neither its own nor a parameter: rejected" {
     var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena_state.deinit();
@@ -1655,4 +1778,311 @@ test "§15.5.1: limits no delays can meet relax the most negative to 0 (W1162), 
         try std.testing.expectEqualSlices(u32, &.{0}, on.tchk_relaxed);
         try std.testing.expectEqualStrings(try transcript(a, &zero.program), try transcript(a, &on.program));
     }
+}
+
+// G-D3/G-D5 (conformance-next ivtest rows). Oracle: each design's own
+// self-check as ivtest's gold and the old `vera` print it.
+
+test "a top parameter and a child instance intern their names on the Zcu's allocator, not the lowering's arena (ivtest pr2913927 freed with the wrong one)" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expectEqualStrings("3 1\n", try run1364(arena.allocator(),
+        \\module kid(o); output o; assign o = 1'b1; endmodule
+        \\module top; parameter p = 3; wire w; kid k(w); initial #1 $display("%0d %b", p, w); endmodule
+    ));
+}
+
+test "IEEE 1364-2005 §10.2.3 a task formal completing an earlier `real x` is bound at it (ivtest task_nonansi_real2 crashed)" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expectEqualStrings("1\n", try run1364(arena.allocator(),
+        \\module top;
+        \\  task t; real x; input x; $display("%0d", x == 1.25); endtask
+        \\  initial t(1.25);
+        \\endmodule
+    ));
+}
+
+test "IEEE 1364-2005 §12.3.3 a task's second `input x` is a duplicate (ivtest task_nonansi_fail1 crashed)" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const why = try rejection1364(arena.allocator(),
+        \\module top;
+        \\  task t; input x; input x; $display("x"); endtask
+        \\  reg y;
+        \\  initial t(y, y);
+        \\endmodule
+    );
+    try std.testing.expectEqualStrings("duplicate digital variable", why.text);
+}
+
+test "IEEE 1364-2005 §12.2.1 a defparam below an instance in a generate loop resolves (ivtest pr2909414 hit an assert)" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expectEqualStrings("ff\n", try run1364(arena.allocator(),
+        \\module sub2(o); parameter w = 4; output [w-1:0] o; assign o = {w{1'b1}}; endmodule
+        \\module sub1; wire [7:0] v; sub2 s2(v); defparam s2.w = 8; initial #1 $display("%h", v); endmodule
+        \\module top; genvar i; for (i = 0; i < 1; i = i + 1) begin sub1 s1(); end endmodule
+    ));
+}
+
+test "IEEE 1364-2005 §3.5.1 an unsized literal wider than 32 bits keeps its digits' bits in a parameter (ivtest pr2913927)" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expectEqualStrings("ffffffffffff 1 x\n", try run1364(arena.allocator(),
+        \\module top;
+        \\  parameter big = 'hffffffffffff;
+        \\  integer i;
+        \\  initial begin i = 48; $display("%h %b %b", big, big[40], big[i]); end
+        \\endmodule
+    ));
+}
+
+test "IEEE 1364-2005 §12.1.2 an instance array element's `output reg` drives its own bit of the connection (ivtest ga_mod2, pr1353345, pr1581580)" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expectEqualStrings("10\n01\n", try run1364(arena.allocator(),
+        \\module dff(output reg q, input d, input c); always @(posedge c) q <= d; endmodule
+        \\module top;
+        \\  reg c; reg [1:0] d; wire [1:0] q;
+        \\  dff u[1:0] (q, d, c);
+        \\  initial begin
+        \\    c = 0; d = 2'b10; #1 c = 1; #1 $display("%b", q);
+        \\    c = 0; d = 2'b01; #1 c = 1; #1 $display("%b", q);
+        \\  end
+        \\endmodule
+    ));
+}
+
+test "IEEE 1364-2005 §9.7.2 `@(array[j])` with an automatic `j` waits on the element each activation's own `j` names (ivtest automatic_task3)" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expectEqualStrings("3 woke 1 0\n3 woke 2 0\n5 again 1 0\n5 again 2 0\n7 woke 1 1\n7 woke 2 1\n9 again 1 1\n9 again 2 1\n", try run1364(arena.allocator(),
+        \\module top;
+        \\  reg [7:0] array[3:0];
+        \\  task automatic t; input integer k; integer j;
+        \\    for (j = 0; j < 2; j = j + 1) begin
+        \\      @(array[j]) $display("%0t woke %0d %0d", $time, k, j);
+        \\      @(array[j]) $display("%0t again %0d %0d", $time, k, j);
+        \\    end
+        \\  endtask
+        \\  initial t(1);
+        \\  initial #1 t(2);
+        \\  initial begin #3 array[0] = 1; #2 array[0] = 2; #2 array[1] = 1; #2 array[1] = 2; end
+        \\endmodule
+    ));
+}
+
+test "IEEE 1364-2005 §12.2 a 64-bit signed parameter folds at its own width: minimum / -1 wraps (ivtest br_gh199b)" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expectEqualStrings("8000000000000000 0000000000000000\n", try run1364(arena.allocator(),
+        \\module top;
+        \\  localparam signed [63:0] n = 64'h8000_0000_0000_0000;
+        \\  localparam signed [63:0] d = 64'hFFFF_FFFF_FFFF_FFFF;
+        \\  localparam signed [63:0] q = n / d;
+        \\  localparam signed [63:0] m = n % d;
+        \\  initial $display("%h %h", q, m);
+        \\endmodule
+    ));
+}
+
+test "IEEE 1364-2005 §10.4.5 a constant function reading its local array out of range gives x (ivtest br_gh674)" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expectEqualStrings("1 -1 1 1\n", try run1364(arena.allocator(),
+        \\module top;
+        \\  function integer f(input integer idx);
+        \\    reg [31:0] a[1:-1]; integer i;
+        \\    begin for (i = -2; i <= 2; i = i + 1) a[i] = i; f = a[idx]; end
+        \\  endfunction
+        \\  localparam m2 = f(-2);
+        \\  localparam m1 = f(-1);
+        \\  localparam p1 = f(1);
+        \\  localparam p2 = f(2);
+        \\  initial $display("%0d %0d %0d %0d", m2 === 'bx, m1, p1, p2 === 'bx);
+        \\endmodule
+    ));
+}
+
+test "IEEE 1364-2005 §4.10.1 a parameter whose value reads itself is rejected (ivtest pr3061015c ran cleanly)" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const why = try rejection1364(arena.allocator(),
+        \\module top;
+        \\  parameter real p = p + 1.0;
+        \\  initial $display("%f", p);
+        \\endmodule
+    );
+    try std.testing.expect(std.mem.indexOf(u8, why.text, "§4.10.1") != null);
+}
+
+test "§9.7.5 `@*` reads a task enable's arguments, through a `#` statement and an intra-assignment delay (pr2470181a, pr1008, br_gh277a)" {
+    // Oracle: lib/sim/digital (vera --run) prints `0 1 1 1` for this source (2026-12-04).
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const lowered = try lowerSource1364(a,
+        \\module t; reg a, b, c, d; reg y, z, w, v;
+        \\  function f(input x); f = ~x; endfunction
+        \\  task tk(input x); v = x; endtask
+        \\  always @* y = f(a);
+        \\  always @* begin #1; z = b; end
+        \\  always @* w = #1 c;
+        \\  always @* tk(d);
+        \\  initial begin a = 0; b = 0; c = 0; d = 0; #5 a = 1; b = 1; c = 1; d = 1; #5 $display("%b %b %b %b", y, z, w, v); end
+        \\endmodule
+        \\
+    );
+    try std.testing.expectEqualStrings("0 1 1 1\n", try transcript(a, &lowered.program));
+}
+
+test "§4.3.1/§5.1.14 a bound or a replication count with an x bit, and an undeclared name in a bound: rejected as lib/sim/digital rejects them (br_gh1140a, pr1971662a, br961a)" {
+    // Oracle: lib/sim/digital's messages for these sources (vera --run, 2026-12-04).
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const cases = [_]struct { src: []const u8, msg: []const u8 }{
+        .{ .src = "module t; localparam integer P = 32'b01x; reg [P:0] r; endmodule\n", .msg = "a declaration bound cannot contain x or z" },
+        .{ .src = "module t; parameter rep = 4'bx; reg [31:0] a; initial a = {rep{8'hab}}; endmodule\n", .msg = "replication count cannot contain X or Z" },
+        .{ .src = "module t; function [w-1:0] f; input [w-1:0] z; f = z; endfunction endmodule\n", .msg = "undeclared digital variable" },
+    };
+    for (cases) |c| try std.testing.expectEqualStrings(c.msg, (try rejection1364(a, c.src)).text);
+}
+
+test "§12.4.2 a generate case and a loop generate condition the IEEE 1364 mode folds: a 64-bit operand, a constant function (br_gh345, test_12_04_02_4)" {
+    // Oracle: lib/sim/digital (vera --run) prints these lines (2026-12-04).
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const lowered = try lowerSource1364(a,
+        \\module t;
+        \\  function [7:0] inc(input [7:0] x); inc = x + 1; endfunction
+        \\  parameter [31:0] A = 8, B = 16;
+        \\  case ({A, B})
+        \\    {32'd8, 32'd16}: begin : g initial $display("wide"); end
+        \\    default: begin : g initial $display("default"); end
+        \\  endcase
+        \\  case (inc(1))
+        \\    2: begin : h initial #1 $display("fn"); end
+        \\  endcase
+        \\  genvar i;
+        \\  for (i = 0; i < inc(1); i = i + 1) begin : l initial #2 $display("i=%0d", i); end
+        \\endmodule
+        \\
+    );
+    try std.testing.expectEqualStrings("wide\nfn\ni=0\ni=1\n", try transcript(a, &lowered.program));
+}
+
+test "a gate instance's name: before the instance, the enclosing scope's; after it, no value (gate_instance_reference_order, gate_instance_shadow_fail)" {
+    // Oracle: lib/sim/digital (vera --run, 2026-12-04): `23 1`, and the rejection.
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const lowered = try lowerSource1364(a,
+        \\module t; parameter i_g = 23;
+        \\  if (1) begin : g wire out;
+        \\    initial #1 $display("%0d %b", i_g, out);
+        \\    and i_g(out, 1'b1, 1'b1);
+        \\  end
+        \\endmodule
+        \\
+    );
+    try std.testing.expectEqualStrings("23 1\n", try transcript(a, &lowered.program));
+    const why = try rejection1364(a,
+        \\module t; integer i_g = 23;
+        \\  if (1) begin : g wire out;
+        \\    and i_g(out, 1'b1, 1'b1);
+        \\    initial $display("%0d", i_g);
+        \\  end
+        \\endmodule
+        \\
+    );
+    try std.testing.expectEqualStrings("undeclared digital variable", why.text);
+}
+
+test "§4.10.1 a parameter's value names only parameters declared before it; a specify parameter may name a later one (pr3061015b, specparam_specify_reference_order)" {
+    // Oracle: lib/sim/digital (vera --run, 2026-12-04): the rejection, and `42`.
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const why = try rejection1364(a, "module t; parameter P = Q; parameter Q = 1; endmodule\n");
+    try std.testing.expectEqualStrings("§4.10.1: a parameter's value is a constant expression of numbers and previously defined parameters, and this name is neither", why.text);
+    const lowered = try lowerSource1364(a,
+        \\module t;
+        \\  specify specparam a = b + 1; specparam b = 41; endspecify
+        \\  initial $display("%0d", a);
+        \\endmodule
+        \\
+    );
+    try std.testing.expectEqualStrings("42\n", try transcript(a, &lowered.program));
+}
+
+test "IEEE 1364-2005 §12.5 a hierarchical name's head naming a gate instance after it is undeclared, not the outer module instance (ivtest gate_instance_hierarchy_shadow_fail)" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const why = try rejection1364(arena.allocator(),
+        \\module m; parameter value = 23; endmodule
+        \\module top;
+        \\  m i_g();
+        \\  if (1) begin : g
+        \\    wire out;
+        \\    and i_g(out, 1'b1, 1'b1);
+        \\    initial $display("%0d", i_g.value);
+        \\  end
+        \\endmodule
+    );
+    try std.testing.expectEqualStrings("undeclared instance in a hierarchical reference", why.text);
+}
+
+test "IEEE 1364-2005 §8.5 a sequential UDP's initial value is an event at time 0 that an armed `always @(q)` sees (ivtest br_ml20190806a)" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expectEqualStrings("0\n", try run1364(arena.allocator(),
+        \\primitive latch(q, e, d);
+        \\  output q; input e, d; reg q;
+        \\  initial q = 1'b0;
+        \\  table
+        \\    1 1 : ? : 1;
+        \\    1 0 : ? : 0;
+        \\    0 ? : ? : -;
+        \\  endtable
+        \\endprimitive
+        \\module top;
+        \\  wire q; reg e, d, r;
+        \\  latch u(q, e, d);
+        \\  always @(q) r = q;
+        \\  initial #1 $display("%b", r);
+        \\endmodule
+    ));
+}
+
+test "IEEE 1364-2005 §12.3.8 a port of another width than its net, used the other way, is coerced to inout (ivtest br_gh127c, br_gh127f)" {
+    // Oracle: lib/sim/digital's elab.zig test of the same rule, iverilog's line.
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expectEqualStrings("0010 1110 zz01 z11\n", try run1364(arena.allocator(),
+        \\module lo(output [1:0] o, output signed [1:0] so, inout [1:0] io, input [1:0] ci);
+        \\  assign o = 2'b10; assign so = 2'b10; assign io = 2'b01; assign ci = 2'b11;
+        \\endmodule
+        \\module top;
+        \\  wire [3:0] o, so, io; wire [2:0] ci;
+        \\  lo u(o, so, io, ci);
+        \\  initial #1 $display("%b %b %b %b", o, so, io, ci);
+        \\endmodule
+    ));
+}
+
+test "IEEE 1364-2005 §12.3.8 an output port its module never drives carries its net's value in (ivtest br_gh127c)" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expectEqualStrings("z1\n", try run1364(arena.allocator(),
+        \\module copy(input [1:0] out, output [1:0] in); assign out = in; endmodule
+        \\module top;
+        \\  wire [0:0] i; wire [1:0] o;
+        \\  assign i = 1'b1;
+        \\  copy c(o, i);
+        \\  initial #1 $display("%b", o);
+        \\endmodule
+    ));
 }

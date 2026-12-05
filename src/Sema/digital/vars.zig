@@ -22,6 +22,7 @@ const std_sim = @import("std_sim");
 const walk = @import("../walk.zig");
 const eval = @import("../eval.zig");
 const Zcu = @import("../../Zcu.zig");
+const InternPool = @import("intern_pool");
 const digital = @import("../digital.zig");
 const expr = @import("expr.zig");
 const Lower = digital.Lower;
@@ -112,6 +113,8 @@ pub fn variable(l: *Lower, f: u32, first: Inst.Index, decls: []const Inst.Index)
 /// A §4.10 parameter (or specparam, or localparam) of frame `f`: one slot
 /// holding its folded value, in its §12.2 type.
 pub fn param(l: *Lower, f: u32, i: Inst.Index) Error!u32 {
+    // Bound already: a specify parameter an earlier one's value named.
+    if (l.frames.items[f].names.get(i)) |row| return row;
     const vir = l.virOf(f);
     const p = Lower.payload(vir, Inst.Param, i);
     // VAMS §7.2.2 a mixed design's string and array parameters are the
@@ -124,6 +127,7 @@ pub fn param(l: *Lower, f: u32, i: Inst.Index) Error!u32 {
     defer l.record_folds = was;
     try paramValueRules(l, f, i, p);
     const env = try l.envAt(f);
+    if (try scopedDefparam(l, f, p)) |v| try env.given.put(env.gpa, i, v);
     const value = (try env.param(i)) orelse return lateParam(l, f, i);
     var n: Name = .{ .kind = .param };
     if (p.range.len != 0) {
@@ -148,6 +152,11 @@ pub fn param(l: *Lower, f: u32, i: Inst.Index) Error!u32 {
         const t = try untypedType(l, f, i);
         n.ty = .{ .width = t.width, .signed = p.flags.signed or t.signed };
     }
+    // IEEE 1364-2005 §12.2: a value wider than VAMS's 32-bit integer
+    // (`eval.zig`, whose operators wrap at 32) folds at its own width, four
+    // state (`eval_1364.zig`). ponytail: a defparam's value naming a genvar
+    // is the walk's (`env.given`) only on this 32-bit route.
+    if (value == .int and !l.options.mixed and !n.ty.real and n.ty.width > 32) return lateParam(l, f, i);
     if (p.range.len == 0) n.msb = @as(i64, n.ty.width) - 1;
     const words = Program.words(n.ty.width);
     const v = try l.a.alloc(u64, words);
@@ -204,8 +213,8 @@ pub fn rangeOf(l: *Lower, f: u32, range: Vir.Body) Error!struct { msb: i64, lsb:
     // §4.3.1 "msb_constant_expression … integer".
     for ([2]Inst.Ref{ bin.lhs, bin.rhs }) |b| if (try l.constOf(f, b)) |c| if (c == .real)
         return l.reject(f, b, "§4.3.1: a bound is a constant integer expression, not a real");
-    const msb = try l.intOf(f, bin.lhs);
-    const lsb = try l.intOf(f, bin.rhs);
+    const msb = try l.boundOf(f, bin.lhs);
+    const lsb = try l.boundOf(f, bin.rhs);
     const width = std.math.cast(u32, @abs(@as(i128, msb) - lsb) + 1) orelse return l.refuse("a range past 2^32 bits");
     return .{ .msb = msb, .lsb = lsb, .width = width };
 }
@@ -269,6 +278,36 @@ pub fn finishParams(l: *Lower, p: *Program) Error!void {
 
 // ---- private ----
 
+/// IEEE 1364-2005 §12.2.1 the value a defparam gives parameter `p` of
+/// named block or task frame `f` (Sema's `defparam.scoped`, under its
+/// path below the instance), or null.
+fn scopedDefparam(l: *Lower, f: u32, p: Inst.Param) Error!?InternPool.Index {
+    const root = l.rootFrame(f);
+    if (f == root or l.zcu.defparams.count() == 0) return null;
+    const top = l.frames.items[root].scope;
+    var names: std.ArrayList([]const u8) = .empty;
+    var s = l.frames.items[f].scope;
+    while (s != top) : (s = l.b.scopes.items[s].parent) {
+        assert(names.items.len < l.b.scopes.items.len);
+        // A generate scope's element is no defparam path Sema matches.
+        if (l.b.scopes.items[s].index != null or l.b.scopes.items[s].parent == s) return null;
+        const n = l.b.scopes.items[s].name;
+        try names.append(l.a, l.b.string_bytes.items[n.start..][0..n.len]);
+    }
+    var path: std.ArrayList(u8) = .empty;
+    var k = names.items.len;
+    while (k > 0) {
+        k -= 1;
+        try path.print(l.a, "{s}.", .{names.items[k]});
+    }
+    try path.appendSlice(l.a, l.virOf(f).string(p.name));
+    const instance = l.frames.items[f].instance;
+    for (l.zcu.defparams.keys(), l.zcu.defparams.values()) |d, v| {
+        if (d.instance == instance and std.mem.eql(u8, l.zcu.intern_pool.stringToSlice(d.name), path.items)) return v;
+    }
+    return null;
+}
+
 /// lib/sim/digital's rules on the value parameter `i` takes: a defparam's
 /// is constant and reaches no local parameter (§12.2); its own default
 /// names only parameters declared before it (§4.10.1), and is constant.
@@ -305,14 +344,40 @@ fn paramValueRules(l: *Lower, f: u32, i: Inst.Index, p: Inst.Param) Error!void {
     const b = vir.body(p.value);
     if (b.len == 0) return;
     const value = b[b.len - 1].toRef();
+    const neither = "§4.10.1: a parameter's value is a constant expression of numbers and previously defined parameters, and this name is neither";
     if (try constness.offender(l, vir, value, true)) |o| {
-        if (o.kind == .name) return l.reject(f, o.inst.toRef(), "§4.10.1: a parameter's value is a constant expression of numbers and previously defined parameters, and this name is neither");
+        if (o.kind == .name) return l.reject(f, o.inst.toRef(), neither);
         return l.reject(f, i.toRef(), "a constant expression is required here");
     }
+    // A specify parameter may name one declared after it (lib/sim/digital).
+    if (p.flags.kind != .specparam) if (try laterParam(l, f, value, l.srcOffset(f, i))) |o| return l.reject(f, o.toRef(), neither);
     // §4.10.3 "module parameters shall not be assigned a constant expression
     // that includes any specify parameters".
     if (p.flags.kind != .specparam and try constness.readsSpecparam(l, vir, value))
         return l.reject(f, value, "§4.10.3: a module parameter cannot be assigned an expression that includes a specify parameter");
+}
+
+/// The first name `r` (of frame `f`) reads that is a parameter declared at
+/// or after source offset `at` (itself, or a later one), or null.
+fn laterParam(l: *Lower, f: u32, r: Inst.Ref, at: u32) Error!?Inst.Index {
+    const vir = l.virOf(f);
+    var stack: std.ArrayList(Inst.Index) = .empty;
+    var ops: std.AutoHashMapUnmanaged(Inst.Index, void) = .empty;
+    try stack.append(l.a, r.toIndex() orelse return null);
+    var steps: usize = 0;
+    while (stack.pop()) |i| : (steps += 1) {
+        assert(steps <= vir.instructions.len * 4);
+        if (Lower.tag(vir, i) == .decl_ref) {
+            const d = @import("../decl.zig").canonical(vir, vir.instructions.items(.data)[@backingInt(i)].decl_tok.decl);
+            if (Lower.tag(vir, d) == .param and l.srcOffset(f, d) >= at) return i;
+            continue;
+        }
+        ops.clearRetainingCapacity();
+        try @import("../control.zig").operands(l.a, vir, i, &ops);
+        var it = ops.keyIterator();
+        while (it.next()) |o| try stack.append(l.a, o.*);
+    }
+    return null;
 }
 
 /// §12.2 the self-determined type of the expression that gave untyped
@@ -336,7 +401,7 @@ fn finalValue(l: *Lower, f: u32, i: Inst.Index) Error!struct { frame: u32, value
     var value = p.value;
     if (l.frames.items[f].parent == none and walk.isOverridable(vir, i)) {
         const k = l.frames.items[f].instance;
-        const name = try l.zcu.intern_pool.getString(l.a, vir.string(p.name));
+        const name = try l.zcu.intern_pool.getString(l.zcu.gpa, vir.string(p.name));
         if (l.zcu.defparam_sources.get(.{ .instance = k, .name = name })) |src| {
             // §12.2.1 a defparam takes precedence: its value as written, in
             // the instance writing it.
@@ -455,8 +520,8 @@ fn arrayOf(l: *Lower, f: u32, dims: Vir.Body, n: *Name) Error!void {
     for (vir.body(dims)) |d| {
         if (Lower.tag(vir, d) != .range) continue;
         const bin = Lower.payload(vir, Inst.Bin, d);
-        const hi = try l.intOf(f, bin.lhs);
-        const lo = try l.intOf(f, bin.rhs);
+        const hi = try l.boundOf(f, bin.lhs);
+        const lo = try l.boundOf(f, bin.rhs);
         const span: Span = .{ .low = @min(lo, hi), .high = @max(lo, hi) };
         count *= std.math.cast(u64, @as(i128, span.high) - span.low + 1) orelse return l.refuse("an array past 2^24 elements");
         if (count > array_max) return l.refuse("an array past 2^24 elements");

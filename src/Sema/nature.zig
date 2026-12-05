@@ -268,7 +268,7 @@ fn natures(s: *Sema, t: *const Table) Allocator.Error!void {
             // §3.6.1.2: abstol, access and units are each "required for all
             // base natures".
             const missing: ?[]const u8 = if (!has.abstol) "abstol" else if (!has.access) "access" else if (!has.units) "units" else null;
-            if (missing) |m| try s.fail(.E0332, t.file, src, "`{s}` has no `{s}`; or derive it from a base nature: `nature {s} : <parent>;`", .{ name, m, name });
+            if (missing) |m| try s.failRule(.{ .help = try std.fmt.allocPrint(s.arena, "or derive it from a base nature: `nature {s} : <parent>;`", .{name}) }, .E0332, t.file, src, "`{s}` has no `{s}`", .{ name, m });
         } else {
             // §3.6.1.2 a derived nature may not change units or access.
             if (has.units) try s.failRule(.{ .part = .{ .item = attrIndex(vir, attrs, "units") } }, .E0333, t.file, src, "`{s}`", .{name});

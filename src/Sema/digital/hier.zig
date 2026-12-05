@@ -11,8 +11,10 @@
 //!
 //! Contents:
 //! - `pub fn field(l: *Lower, i: Inst.Index) Error!Name`
+//! - `pub fn implicitNamed(l: *const Lower, f: u32, want: []const u8) ?Name`
 //! - `pub fn scopeOf(l: *Lower, r: Inst.Ref) Error!u32`
 //! - `pub fn frameOf(l: *Lower, s: u32) Error!u32`
+//! - `pub fn declName(vir: *const Vir, d: Inst.Index) []const u8`
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -42,7 +44,17 @@ pub fn field(l: *Lower, i: Inst.Index) Error!Name {
         if (n.kind == .sub or n.kind == .scope) return l.refuse("a hierarchical name of a task, function or scope read as a value");
         return n;
     };
-    return l.refuse("a hierarchical name its scope does not declare");
+    if (implicitNamed(l, f, want)) |n| return n;
+    return l.reject(l.frame, i.toRef(), "undeclared digital variable");
+}
+
+/// §4.5 the implicit net `want` of instance frame `f` (a port or gate
+/// terminal made it), or null.
+pub fn implicitNamed(l: *const Lower, f: u32, want: []const u8) ?Name {
+    const vir = l.virOf(f);
+    var it = l.implicit.iterator();
+    while (it.next()) |e| if (e.key_ptr.frame == f and std.mem.eql(u8, vir.string(e.key_ptr.name), want)) return l.names.items[e.value_ptr.*];
+    return null;
 }
 
 /// The `Program.scopes` row the scope part chain `r` names from
@@ -56,6 +68,22 @@ pub fn scopeOf(l: *Lower, r: Inst.Ref) Error!u32 {
 pub fn frameOf(l: *Lower, s: u32) Error!u32 {
     for (l.frames.items, 0..) |fr, k| if (fr.scope == s) return @intCast(k);
     return l.refuse("a hierarchical name of a scope with no declarations");
+}
+
+/// The name declaration `d` declares, or "".
+pub fn declName(vir: *const Vir, d: Inst.Index) []const u8 {
+    return vir.string(switch (Lower.tag(vir, d)) {
+        .variable => Lower.payload(vir, Inst.Variable, d).name,
+        .net => Lower.payload(vir, Inst.Net, d).name,
+        .io => Lower.payload(vir, Inst.Io, d).name,
+        .param => Lower.payload(vir, Inst.Param, d).name,
+        .event => Lower.payload(vir, Inst.Name, d).name,
+        .instance => Lower.payload(vir, Inst.Instance, d).name,
+        .gen_block => Lower.payload(vir, Inst.GenBlock, d).name,
+        .block => Lower.payload(vir, Inst.Block, d).name,
+        .function => Lower.payload(vir, Inst.Function, d).name,
+        else => return "", // else: no other declaration names a scope or value
+    });
 }
 
 // ---- private ----
@@ -76,7 +104,15 @@ fn part(l: *Lower, vir: *const Vir, r: Inst.Ref, index: ?i64, depth: u32) Error!
             return part(l, vir, b.lhs, try l.intOf(l.frame, b.rhs), depth + 1);
         },
         .str_ref => return head(l, r, vir.string(data.str_tok.start), index),
-        .decl_ref => return head(l, r, declName(vir, data.decl_tok.decl), index),
+        .decl_ref => {
+            const d = data.decl_tok.decl;
+            // A gate, switch or UDP instance is no scope: written after it,
+            // its name shadows any outer scope of that name (lib/sim/digital);
+            // before it, the outer one is found (as `expr.instanceName`).
+            if (Lower.tag(vir, d) == .instance and Lower.payload(vir, Inst.Instance, d).flags.kind != .module and l.srcOffset(l.frame, i) > l.srcOffset(l.frame, d))
+                return l.reject(l.frame, r, "undeclared instance in a hierarchical reference");
+            return head(l, r, declName(vir, d), index);
+        },
         else => return l.refuse("a hierarchical name part that is no name"), // else: any other instruction is refused here
     }
 }
@@ -128,20 +164,4 @@ fn isInstance(l: *Lower, s: u32) bool {
 
 fn text(l: *Lower, s: anytype) []const u8 {
     return l.b.string_bytes.items[s.start..][0..s.len];
-}
-
-/// The name declaration `d` declares, or "".
-fn declName(vir: *const Vir, d: Inst.Index) []const u8 {
-    return vir.string(switch (Lower.tag(vir, d)) {
-        .variable => Lower.payload(vir, Inst.Variable, d).name,
-        .net => Lower.payload(vir, Inst.Net, d).name,
-        .io => Lower.payload(vir, Inst.Io, d).name,
-        .param => Lower.payload(vir, Inst.Param, d).name,
-        .event => Lower.payload(vir, Inst.Name, d).name,
-        .instance => Lower.payload(vir, Inst.Instance, d).name,
-        .gen_block => Lower.payload(vir, Inst.GenBlock, d).name,
-        .block => Lower.payload(vir, Inst.Block, d).name,
-        .function => Lower.payload(vir, Inst.Function, d).name,
-        else => return "", // else: no other declaration names a scope or value
-    });
 }

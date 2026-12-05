@@ -205,7 +205,8 @@ fn judge(s: *Sema, rules: []const Rule, at: Site, dir: Inst.Direction, sig: Stri
 /// the net it names, so a terminal on a continuous net is mixed and judged
 /// as a port, named `<type>$<n>` when the primitive is unnamed and
 /// `g[k]` per element of an array. A mixed terminal no bridge can take
-/// whole is E0929: a part-select, a vector net, a switch array.
+/// whole is E0929: a part-select, a vector net, a switch array; one with no
+/// `default_discipline` in force is E0960.
 /// ponytail: primitives directly in the module's body; one in a generate
 /// block takes no bridge.
 fn gateTerminals(s: *Sema, rules: []const Rule, i: Instance.Index, hits: *std.ArrayList(Hit)) Allocator.Error!void {
@@ -230,10 +231,8 @@ fn gateTerminals(s: *Sema, rules: []const Rule, i: Instance.Index, hits: *std.Ar
             n.value_ptr.* += 1;
             break :named try std.fmt.allocPrint(s.arena, "{s}${d}", .{ ty, n.value_ptr.* });
         };
-        // §3.9 with no `default_discipline` in force the primitive's side
-        // of a mixed net has no discipline (E0960 below).
-        const bottom = inForce(vir, vir.list(Inst.Default, in.defaults));
-        if (bottom) |low| if (try discipline.domainOf(s, low) != .discrete) continue;
+        const in_force = inForce(vir, vir.list(Inst.Default, in.defaults));
+        if (in_force) |d| if (try discipline.domainOf(s, d) != .discrete) continue;
         const terms = vir.list(Inst.Arg, in.conns);
         const lanes = try laneRange(s, vir, in) orelse continue;
         for (terms, 0..) |t, k| {
@@ -247,12 +246,10 @@ fn gateTerminals(s: *Sema, rules: []const Rule, i: Instance.Index, hits: *std.Ar
             // A copy: the names `judge` is handed are interned after it.
             const up = try s.arena.dupe(u8, ip.stringToSlice(upper));
             if (try discipline.domainOf(s, up) != .continuous) continue;
-            const low = bottom orelse {
-                const what = if (std.mem.startsWith(u8, ty, "pull")) "pull source" else if (role.switch_) "switch" else "gate";
-                try s.failRule(.{
-                    .note = "the primitive's side of the net is discrete, so the net is mixed, and no `default_discipline is in force to name that side's discipline",
-                    .help = "put `default_discipline logic (or another discrete discipline) before the primitive",
-                }, .E0960, module.file, last.toRef(), "`{s}` is of continuous discipline `{s}` and a terminal of a digital {s}", .{ ip.stringToSlice(sig), up, what });
+            // §3.9 "If not specified, an error will result during discipline
+            // resolution": the terminal's side of the mixed net has none.
+            const bottom = in_force orelse {
+                try s.failRule(.{ .note = "the primitive's side of the net is discrete, so the net is mixed, and no `default_discipline is in force to name that side's discipline", .help = "put `default_discipline logic (or another discrete discipline) before the primitive" }, .E0960, module.file, last.toRef(), "`{s}` is of continuous discipline `{s}` and a terminal of a digital {s}", .{ ip.stringToSlice(sig), up, if (std.mem.startsWith(u8, ty, "pull")) "pull source" else if (role.switch_) "switch" else "gate" });
                 continue;
             };
             const why: ?[]const u8 = if (whole == null)
@@ -279,7 +276,7 @@ fn gateTerminals(s: *Sema, rules: []const Rule, i: Instance.Index, hits: *std.Ar
                     .port_name = try ip.getString(s.gpa, role.port),
                     .file = module.file,
                     .src = g.toRef(),
-                }, role.dir, sig, up, low, hits);
+                }, role.dir, sig, up, bottom, hits);
             }
         }
     }

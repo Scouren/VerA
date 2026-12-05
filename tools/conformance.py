@@ -790,7 +790,7 @@ class FixtureLayoutTests(unittest.TestCase):
 
     def test_host_and_vpi_designs_exist(self):
         # A host's `//! device` is relative to the suite root, or to the
-        # repository's for a `tests/host/...` device only VerA's host judges
+        # repository's for a `tests/host/...` or `tests/bench/...` device only VerA's host judges
         # (build/devices.zig `hostTests`); a `.c`'s `//! design` to the `.c`'s own
         # directory.
         missing = []
@@ -798,7 +798,7 @@ class FixtureLayoutTests(unittest.TestCase):
             key, base = ("design", path.parent) if path.suffix == ".c" else ("device", SUITE)
             for rel in re.findall(rf"(?m)^//! {key} (.+)$", path.read_text()):
                 rel = rel.strip()
-                at = ROOT if key == "device" and rel.startswith("tests/host/") else base
+                at = ROOT if key == "device" and rel.startswith(("tests/host/", "tests/bench/")) else base
                 if not (at / rel).is_file():
                     missing.append(f"{path.relative_to(ROOT)}: {rel}")
         self.assertEqual(missing, [])

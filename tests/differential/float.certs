@@ -1,14 +1,44 @@
-# diff-float certificates (research/plan/diag-text.md Z3): `<path> <unit> old|new`,
-# the side that prints a W0650 the other lacks, one line per unit, sorted.
+# diff-float certificates (research/plan/diag-text.md Z3): `<path> <unit> old|new|label`,
+# the side that prints a W0650 the other lacks (`label`: both print it, and only
+# its headline and `-->` line are compared), one line per unit, sorted.
 # Written by `zig build diff-float -Dfloat-rebaseline=true` (zig-out/float.certs.new),
 # never by hand; diff-float checks every line, diff-comp fails one it did not use.
+spice/primitive_iexp.va 0 label
+spice/primitive_ipulse.va 0 label
+spice/primitive_ipwl.va 0 label
+spice/primitive_isine.va 0 label
+spice/primitive_source_scale_factor.va 0 label
+spice/primitive_vexp.va 0 label
+spice/primitive_vpulse.va 0 label
+spice/primitive_vpwl.va 0 label
+spice/primitive_vsine.va 0 label
 spice/spice_name_shadow.va 0 new
+spice/spice_source_primitives.va 0 label
+spice/vsine_dc_is_the_operating_point_value.va 0 label
+verilog-a/annex_a_syntax/expressions.va 0 label
+verilog-a/ch04_expressions/absdelay_ac_phase.va 3 label
+verilog-a/ch04_expressions/ac_stim_dynamic_magnitude.va 1 label
 verilog-a/ch04_expressions/analog_function_four_return_mechanisms.va 0 old
 verilog-a/ch04_expressions/erfc_as_an_analog_function.va 0 old
 verilog-a/ch04_expressions/function_return.va 0 old
+verilog-a/ch04_expressions/modulo_integer_dynamic.va 0 label
+verilog-a/ch04_expressions/modulo_integer_dynamic_nonzero.va 0 label
+verilog-a/ch04_expressions/modulo_integer_dynamic_zero.va 0 label
+verilog-a/ch04_expressions/noise_coefficient_through_a_conditional.va 0 label
+verilog-a/ch04_expressions/noise_coefficient_through_a_conditional.va 2 label
+verilog-a/ch04_expressions/reject_4_5_11_1_laplace_zp_parameter_roots.va 0 label
 verilog-a/ch04_expressions/standard_math_system.va 0 old
+verilog-a/ch04_expressions/tan.va 0 label
 verilog-a/ch05_analog_behavior/above_enable_integer.va 0 old
+verilog-a/ch05_analog_behavior/batch_per_instance_state.va 0 label
 verilog-a/ch05_analog_behavior/case_first_matching_item_wins.va 0 old
+verilog-a/ch05_analog_behavior/charge_sites_lte_attribute.va 0 label
+verilog-a/ch05_analog_behavior/charge_sites_lte_attribute.va 1 label
+verilog-a/ch05_analog_behavior/charge_sites_lte_attribute.va 2 label
+verilog-a/ch05_analog_behavior/charge_sites_two_on_one_pin.va 0 label
+verilog-a/ch05_analog_behavior/charge_sites_two_on_one_pin.va 1 label
+verilog-a/ch05_analog_behavior/charge_sites_two_on_one_pin.va 2 label
+verilog-a/ch05_analog_behavior/conditional_ddt_parameter_variable.va 0 label
 verilog-a/ch05_analog_behavior/disable_in_analog_for_does_not_exit_the_loop.va 0 old
 verilog-a/ch05_analog_behavior/disable_inner_versus_outer_named_block.va 0 old
 verilog-a/ch05_analog_behavior/disable_keeps_contributions_already_made.va 0 old
@@ -22,6 +52,7 @@ verilog-a/ch05_analog_behavior/event_cross_any.va 0 old
 verilog-a/ch05_analog_behavior/event_cross_enable.va 0 old
 verilog-a/ch05_analog_behavior/event_cross_falling.va 0 old
 verilog-a/ch05_analog_behavior/event_cross_fires.va 0 old
+verilog-a/ch05_analog_behavior/event_cross_fires_on_a_time_grid.va 0 label
 verilog-a/ch05_analog_behavior/event_cross_param_direction.va 0 old
 verilog-a/ch05_analog_behavior/event_initial_or_cross.va 0 old
 verilog-a/ch05_analog_behavior/final_step.va 0 old
@@ -32,11 +63,46 @@ verilog-a/ch05_analog_behavior/inductor_dc_short.va 0 new
 verilog-a/ch05_analog_behavior/inductor_dc_short.va 1 new
 verilog-a/ch05_analog_behavior/initial_final_analysis_lists.va 0 old
 verilog-a/ch05_analog_behavior/initial_step.va 0 old
+verilog-a/ch05_analog_behavior/jump_continue.va 0 label
+verilog-a/ch05_analog_behavior/jump_in_function_binds_function_loop.va 0 label
 verilog-a/ch05_analog_behavior/port_flow_includes_the_reactive_part.va 0 new
 verilog-a/ch05_analog_behavior/resistor.va 0 new
 verilog-a/ch05_analog_behavior/return_expression_of_the_function_type.va 0 old
 verilog-a/ch05_analog_behavior/rlc.va 2 new
 verilog-a/ch05_analog_behavior/spice_cross_latch_device.va 0 old
+verilog-a/ch05_analog_behavior/vector_access.va 0 label
+verilog-a/ch05_analog_behavior/vera_timepoint_held_history.va 0 label
 verilog-a/ch05_analog_behavior/while_false.va 0 old
+verilog-a/ch06_hierarchy/if_generate_values_drive_paramset_selection.va 0 label
+verilog-a/ch06_hierarchy/oomr_function_unsupported.va 0 label
+verilog-a/ch06_hierarchy/param_given.va 0 label
+verilog-a/ch06_hierarchy/param_given_absent.va 0 label
+verilog-a/ch06_hierarchy/parameter_in_ternary_else_arm.va 0 label
+verilog-a/ch06_hierarchy/parameter_port_list.va 0 label
+verilog-a/ch06_hierarchy/paramset_selected_after_generate.va 0 label
+verilog-a/ch06_hierarchy/paramset_selected_by_generate_localparam.va 0 label
+verilog-a/ch09_system_tasks/binding_detection.va 0 label
+verilog-a/ch09_system_tasks/limit_with_derivative.va 1 label
+verilog-a/ch09_system_tasks/limit_with_derivative.va 2 label
+verilog-a/ch09_system_tasks/param_given.va 0 label
+verilog-a/ch09_system_tasks/simparam_str_analysis_name_host_table.va 0 label
+verilog-a/ch09_system_tasks/table_snapshot_collapse.va 2 label
+verilog-a/ch09_system_tasks/top_port_connected_controls_ddt.va 0 label
+verilog-a/ch09_system_tasks/top_port_connected_controls_ddt.va 1 label
+verilog-a/ch09_system_tasks/top_port_connected_controls_ddt.va 2 label
+verilog-a/combined/noise_and_analysis.va 0 label
+verilog-a/combined/noise_temperature_analysis.va 0 label
+verilog-a/combined/optional_port_environment.va 0 label
+verilog-a/combined/optional_port_hierarchy.va 0 label
+verilog-a/combined/parameter_binding_environment.va 0 label
+verilog-a/combined/piecewise_param_model.va 0 label
+verilog-a/exhaustive/conditional_contribution.va 0 label
+verilog-a/exhaustive/ddt_charge.va 0 label
+verilog-a/exhaustive/ddt_charge.va 1 label
+verilog-a/exhaustive/ddt_charge.va 2 label
+verilog-a/exhaustive/indirect_contribution.va 0 label
 verilog-ams/ch05_analog_behavior/analog_initial_real.va 0 old
 verilog-ams/ch05_analog_behavior/named_event_unsupported.va 0 old
+verilog-ams/ch07_mixed_signal/guarded_d2a_holds.va 0 label
+verilog-ams/ch12_vpi_routines/rc_ac.va 0 label
+verilog-ams/ch12_vpi_routines/sampnhold.va 1 label

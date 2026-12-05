@@ -28,7 +28,7 @@
 //!
 //! Contents:
 //! - `pub const Interval = @This()` (fields `lo`, `hi`, `lo_open`, `hi_open`, `nonzero`)
-//! - `pub const top: Interval`, `pub const i32_range: Interval`, `pub const i64_range: Interval`
+//! - `pub const top: Interval`, `pub const i32_range: Interval`, `pub const i64_range: Interval`, `pub const finite_range: Interval`
 //! - `pub const Abstract = struct { iv: Interval, nan: bool }` (`finite`)
 //! - `pub const Range = struct`
 //! - `pub fn libErr(tag: Tag) f64`, `pub fn libUlps(tag: Tag) u32`
@@ -78,6 +78,9 @@ pub const top: Interval = .{};
 pub const i32_range: Interval = .{ .lo = -2147483648.0, .hi = 2147483647.0 };
 /// An `i64`, as the interpreter and the device carry an integer.
 pub const i64_range: Interval = .{ .lo = -0x1p63, .hi = 0x1p63 };
+/// `(-inf, inf)`: every finite double and no infinity, no bound otherwise
+/// (a string, a descriptor: `Air.CallFacts.Range.finite`).
+pub const finite_range: Interval = .{ .lo_open = true, .hi_open = true };
 
 /// A value's abstract state: the interval holding every non-NaN value it
 /// takes, and whether it may be NaN.
@@ -347,10 +350,9 @@ pub fn binary(tag: Tag, x: Abstract, y: Abstract) Abstract {
 /// and `$vt`. An unknown call is top and may be NaN: it costs `.strict`,
 /// never a wrong `.optimized`.
 pub fn call(range: Air.CallFacts.Range, arg: Abstract) Abstract {
-    const inf = math.inf(f64);
     const r: Abstract = switch (range) {
         .unknown => .{ .iv = top, .nan = true },
-        .finite => .{ .iv = .{ .lo = -inf, .hi = inf, .lo_open = true, .hi_open = true }, .nan = false },
+        .finite => .{ .iv = finite_range, .nan = false },
         .int, .param_given => .{ .iv = i64_range, .nan = false },
         .unit => .{ .iv = .{ .lo = 0, .hi = 1 }, .nan = false },
         .positive => .{ .iv = .{ .lo = 0, .lo_open = true, .hi_open = true, .nonzero = true }, .nan = false },

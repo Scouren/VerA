@@ -1073,6 +1073,7 @@ goes when its step passes under `-Dnext`.
   - `tests/suite/Devices.zig`: delete `--native=two-state`; `tests/suite/Fuzz.zig`: delete the
     2-state-phase assertion and its summary column; `tests/suite/Native.zig`: delete the
     two-state report (the new driver has one mode, 4-state).
+  - C2 merges branch doctest-next-transcripts (dfcb6422).
   - Docs transcripts: `nix develop .#docs -c python3 tools/doctest.py --update`, then review
     `git diff docs/examples`: every changed transcript must be one P15 classed `intended`; any
     other is a regression and stops C2.

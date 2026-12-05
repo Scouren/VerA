@@ -21,6 +21,11 @@ from pathlib import Path
 # "emit-rtlil/x.v": "why the product driver misses it". A known row that
 # passes fails the run, as does one that names no file.
 KNOWN = {}
+# The same, for the old driver only (no `--next`): a refusal the new one
+# adds that the old one lacks.
+KNOWN_OLD = {
+    "run/range_bound_reads_a_parameter.va": "the old device leaves a range bound that reads a parameter unchecked (VD-125)",
+}
 CODE = re.compile(r"(?:error|warning)\[([EW][0-9]{4})\]")
 WANT = re.compile(r"^//! reject ([EW][0-9]{4})$", re.M)
 WANT_NEXT = re.compile(r"^//! reject-next ([EW][0-9]{4})$", re.M)
@@ -44,6 +49,7 @@ def verdict(want, returncode, stderr):
 
 def main(vera, root, nxt=False):
     bad = 0
+    known = KNOWN if nxt else KNOWN | KNOWN_OLD
     files = sorted(p for p in Path(root).glob("*/*") if p.suffix in (".v", ".sv", ".va", ".vams"))
     assert files, f"no fixture under {root}"
     for p in files:
@@ -52,10 +58,10 @@ def main(vera, root, nxt=False):
         assert want, f"{name}: no `//! reject CODE` line"
         r = subprocess.run([vera, f"--{p.parent.name}", str(p)], capture_output=True, text=True, timeout=120)
         why = verdict(want, r.returncode, r.stderr)
-        if (why is None) == (name in KNOWN):
+        if (why is None) == (name in known):
             print(f"BAD {name}: {why or 'passes, drop its KNOWN row'}")
             bad += 1
-    for name in KNOWN.keys() - {f"{p.parent.name}/{p.name}" for p in files}:
+    for name in known.keys() - {f"{p.parent.name}/{p.name}" for p in files}:
         print(f"BAD {name}: a KNOWN row names no file")
         bad += 1
     print(f"refused: {len(files)} files, {bad} bad")

@@ -1,71 +1,61 @@
 transcript	class	owner	old_codes	new_codes	first_new_line
-docs/examples/analog-block/clip.out	W0650 on a finite expression	air passes lane		W0650	warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,n) — compiles with @setFl
-docs/examples/analog-block/clip2.out	W0650 on a finite expression	air passes lane		W0650	warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,n) — compiles with @setFl
-docs/examples/analog-block/ladder.out	W0650 on a finite expression	air passes lane			   |          ^
-docs/examples/analog-block/ladder_initial.out	W0650 on a finite expression	air passes lane			   |     - a computed expression is not provably finite
-docs/examples/analog-block/ladder_while.out	W0650 on a finite expression	air passes lane			   |          ^
-docs/examples/attributes/lte.out	W0650 on a finite expression	air passes lane		W0650	qsite[1] got=s- b+ lte want=s- b+ nolte ok=0
-docs/examples/attributes/retry.out	event/retry output differs	lowering lane			t = 3  hit = 1  t_hit = 2
-docs/examples/branches/ammeter.out	W0650 on a finite expression	air passes lane		W0650	warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,mid1) — compiles with @se
-docs/examples/branches/divider.out	W0650 on a finite expression	air passes lane		W0650	warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,mid) — compiles with @set
-docs/examples/branches/implicit.out	W0650 on a finite expression	air passes lane		W0650	warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(s,m) — compiles with @setFl
-docs/examples/branches/switch.out	wrong number: jac_const claims a constant partial the row moves	codegen lane (P13c jac_const)			narrow_check FAIL: dres[flowZ28pZ2cnZ29]/dx[c]: a unit step moves the row by 2e0, jac_const says 0e0
-docs/examples/compact-model/check.out	W0650 on a finite expression	air passes lane		W0650	warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 1 — I(d,di) — compiles with @setF
-docs/examples/compact-model/hot.out	W0650 on a finite expression	air passes lane		W0650	warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 1 — I(d,di) — compiles with @setF
-docs/examples/compact-model/nmos1.out	W0650 on a finite expression	air passes lane		W0650	warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 1 — I(d,di) — compiles with @setF
-docs/examples/compact-model/rs.out	W0650 on a finite expression	air passes lane		W0650	warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 1 — I(d,di) — compiles with @setF
-docs/examples/ddt-idt/cap.out	new side refuses (E0512 or not built)	lowering/backend lane		E0512	error[E0512]: unknown function: a read of a reactive flow source is not lowered by Sema yet
-docs/examples/ddt-idt/cap_step.out	new side refuses (E0512 or not built)	lowering/backend lane		E0512	error[E0512]: unknown function: a read of a reactive flow source is not lowered by Sema yet
-docs/examples/ddt-idt/inductor.out	W0650 on a finite expression	air passes lane		W0650	warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(in,mid) — compiles with @se
-docs/examples/ddt-idt/integrator.out	W0650 on a finite expression	air passes lane			   |               --- an expression of parameter `k` is not provably finite
-docs/examples/ddt-idt/integrator_neg.out	W0650 on a finite expression	air passes lane			   |               --- an expression of parameter `k` is not provably finite
-docs/examples/ddt-idt/qsite.out	W0650 on a finite expression	air passes lane		W0650	warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,n) — compiles with @setFl
-docs/examples/digital/counter.out	$finish line wording	digital lane			$finish at tick 60, counter.v byte 716
-docs/examples/digital/mod10.out	$finish line wording	digital lane			$finish at tick 120, mod10.v byte 583
-docs/examples/digital/xstate2.out	intended: no 2-state mode	C2 re-bless			error: `--state=2`: the .v executable is IEEE 1364 §4.1 4-state; it has no 2-state mode
-docs/examples/diode/diode.out	W0650 on a finite expression	air passes lane			   |     - an expression of parameter `is` is not provably finite
-docs/examples/diode/diode_hot.out	W0650 on a finite expression	air passes lane			   |     - an expression of parameter `is` is not provably finite
-docs/examples/diode/limexp.out	W0650 on a finite expression	air passes lane			   |     - an expression of parameter `is` is not provably finite
-docs/examples/diode/pnjlim.out	W0650 on a finite expression	air passes lane		W0650	warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(a,ai) — compiles with @setF
-docs/examples/diode/series_big.out	W0650 on a finite expression	air passes lane	W0650	W0650	warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(a,ai) — compiles with @setF
-docs/examples/diode/series_r.out	W0650 on a finite expression	air passes lane	W0650	W0650	warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(a,ai) — compiles with @setF
-docs/examples/diode/vcrit.out	W0650 on a finite expression	air passes lane	W0853		   |     - an expression of parameter `is` is not provably finite
-docs/examples/events/first_sample.out	wrong number: jac_const claims a constant partial the row moves	codegen lane (P13c jac_const)	W0650		narrow_check FAIL: dres[flowZ28outZ2cgndZ29]/dx[clk]: a unit step moves the row by -5e-2, jac_const says 0e0
-docs/examples/events/sample_fall.out	wrong number: jac_const claims a constant partial the row moves	codegen lane (P13c jac_const)	W0650		narrow_check FAIL: dres[flowZ28outZ2cgndZ29]/dx[clk]: a unit step moves the row by 4e-1, jac_const says 0e0
-docs/examples/events/sample_hold.out	wrong number: jac_const claims a constant partial the row moves	codegen lane (P13c jac_const)	W0650		narrow_check FAIL: dres[flowZ28outZ2cgndZ29]/dx[clk]: a unit step moves the row by -1e-1, jac_const says 0e0
-docs/examples/events/smooth.out	W0650 on a finite expression	air passes lane			narrow_check FAIL: dres[flowZ28outZ2cgndZ29]/dx[in]: a unit step moves the row by -1e0, jac_const says 0e0
-docs/examples/getting-started/emit.out	W0650 on a finite expression	air passes lane		W0650	warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,n) — compiles with @setFl
-docs/examples/getting-started/hello.out	W0650 on a finite expression	air passes lane		W0650	warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,n) — compiles with @setFl
-docs/examples/getting-started/lint.out	W0650 on a finite expression	air passes lane		W0650	warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,n) — compiles with @setFl
-docs/examples/getting-started/typo.out	E0314 without did-you-mean	diag text lane	E0314	E0314	error[E0314]: unknown identifier: `rr` is not declared here
-docs/examples/host/charges.out	intended: device text	C2 re-bless			    .{ .site = 0, .row = .k, .sign = -1e0 },
-docs/examples/host/device.out	intended: device text	C2 re-bless			pub const vera_version = "0.23.0";
+docs/examples/analog-block/clip.out	intended: on branch doctest-next-transcripts (dfcb6422)	C2 merges it		W0650	warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,n) — compiles with @setFl
+docs/examples/analog-block/clip2.out	intended: on branch doctest-next-transcripts (dfcb6422)	C2 merges it		W0650	warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,n) — compiles with @setFl
+docs/examples/analog-block/ladder.out	intended: on branch doctest-next-transcripts (dfcb6422)	C2 merges it			   |          ^
+docs/examples/analog-block/ladder_initial.out	intended: on branch doctest-next-transcripts (dfcb6422)	C2 merges it			   |     - a computed expression is not provably finite
+docs/examples/analog-block/ladder_while.out	intended: on branch doctest-next-transcripts (dfcb6422)	C2 merges it			   |          ^
+docs/examples/attributes/lte.out	intended: on branch doctest-next-transcripts (dfcb6422)	C2 merges it		W0650	qsite[1] got=s- b+ lte want=s- b+ nolte ok=0
+docs/examples/branches/ammeter.out	intended: on branch doctest-next-transcripts (dfcb6422)	C2 merges it		W0650	warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,mid1) — compiles with @se
+docs/examples/branches/divider.out	intended: on branch doctest-next-transcripts (dfcb6422)	C2 merges it		W0650	warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,mid) — compiles with @set
+docs/examples/branches/implicit.out	intended: on branch doctest-next-transcripts (dfcb6422)	C2 merges it		W0650	warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(s,m) — compiles with @setFl
+docs/examples/compact-model/check.out	intended: on branch doctest-next-transcripts (dfcb6422)	C2 merges it		W0650	warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 1 — I(d,di) — compiles with @setF
+docs/examples/compact-model/hot.out	intended: on branch doctest-next-transcripts (dfcb6422)	C2 merges it		W0650	warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 1 — I(d,di) — compiles with @setF
+docs/examples/compact-model/nmos1.out	intended: on branch doctest-next-transcripts (dfcb6422)	C2 merges it		W0650	warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 1 — I(d,di) — compiles with @setF
+docs/examples/compact-model/rs.out	intended: on branch doctest-next-transcripts (dfcb6422)	C2 merges it		W0650	warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 1 — I(d,di) — compiles with @setF
+docs/examples/ddt-idt/cap.out	intended: on branch doctest-next-transcripts (dfcb6422)	C2 merges it		E0512	error[E0512]: unknown function: a read of a reactive flow source is not lowered by Sema yet
+docs/examples/ddt-idt/cap_step.out	intended: on branch doctest-next-transcripts (dfcb6422)	C2 merges it		E0512	error[E0512]: unknown function: a read of a reactive flow source is not lowered by Sema yet
+docs/examples/ddt-idt/inductor.out	intended: on branch doctest-next-transcripts (dfcb6422)	C2 merges it		W0650	warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(in,mid) — compiles with @se
+docs/examples/ddt-idt/integrator.out	intended: on branch doctest-next-transcripts (dfcb6422)	C2 merges it			   |               --- an expression of parameter `k` is not provably finite
+docs/examples/ddt-idt/integrator_neg.out	intended: on branch doctest-next-transcripts (dfcb6422)	C2 merges it			   |               --- an expression of parameter `k` is not provably finite
+docs/examples/ddt-idt/qsite.out	intended: on branch doctest-next-transcripts (dfcb6422)	C2 merges it		W0650	warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,n) — compiles with @setFl
+docs/examples/digital/counter.out	intended: on branch doctest-next-transcripts (dfcb6422)	C2 merges it			$finish at tick 60, counter.v byte 716
+docs/examples/digital/mod10.out	intended: on branch doctest-next-transcripts (dfcb6422)	C2 merges it			$finish at tick 120, mod10.v byte 583
+docs/examples/digital/xstate2.out	intended: on branch doctest-next-transcripts (dfcb6422)	C2 merges it			error: `--state=2`: the .v executable is IEEE 1364 §4.1 4-state; it has no 2-state mode
+docs/examples/diode/diode.out	intended: on branch doctest-next-transcripts (dfcb6422)	C2 merges it			   |     - an expression of parameter `is` is not provably finite
+docs/examples/diode/diode_hot.out	intended: on branch doctest-next-transcripts (dfcb6422)	C2 merges it			   |     - an expression of parameter `is` is not provably finite
+docs/examples/diode/limexp.out	intended: on branch doctest-next-transcripts (dfcb6422)	C2 merges it			   |     - an expression of parameter `is` is not provably finite
+docs/examples/diode/pnjlim.out	intended: on branch doctest-next-transcripts (dfcb6422)	C2 merges it		W0650	warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(a,ai) — compiles with @setF
+docs/examples/diode/series_big.out	intended: on branch doctest-next-transcripts (dfcb6422)	C2 merges it	W0650	W0650	warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(a,ai) — compiles with @setF
+docs/examples/diode/series_r.out	intended: on branch doctest-next-transcripts (dfcb6422)	C2 merges it	W0650	W0650	warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(a,ai) — compiles with @setF
+docs/examples/events/first_sample.out	intended: on branch doctest-next-transcripts (dfcb6422)	C2 merges it	W0650		narrow_check FAIL: dres[flowZ28outZ2cgndZ29]/dx[clk]: a unit step moves the row by -5e-2, jac_const says 0e0
+docs/examples/events/sample_fall.out	intended: on branch doctest-next-transcripts (dfcb6422)	C2 merges it	W0650		narrow_check FAIL: dres[flowZ28outZ2cgndZ29]/dx[clk]: a unit step moves the row by 4e-1, jac_const says 0e0
+docs/examples/events/sample_hold.out	intended: on branch doctest-next-transcripts (dfcb6422)	C2 merges it	W0650		narrow_check FAIL: dres[flowZ28outZ2cgndZ29]/dx[clk]: a unit step moves the row by -1e-1, jac_const says 0e0
+docs/examples/events/smooth.out	intended: on branch doctest-next-transcripts (dfcb6422)	C2 merges it			narrow_check FAIL: dres[flowZ28outZ2cgndZ29]/dx[in]: a unit step moves the row by -1e0, jac_const says 0e0
+docs/examples/getting-started/emit.out	intended: on branch doctest-next-transcripts (dfcb6422)	C2 merges it		W0650	warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,n) — compiles with @setFl
+docs/examples/getting-started/hello.out	intended: on branch doctest-next-transcripts (dfcb6422)	C2 merges it		W0650	warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,n) — compiles with @setFl
+docs/examples/getting-started/lint.out	intended: on branch doctest-next-transcripts (dfcb6422)	C2 merges it		W0650	warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,n) — compiles with @setFl
+docs/examples/host/charges.out	intended: on branch doctest-next-transcripts (dfcb6422)	C2 merges it			    .{ .site = 0, .row = .k, .sign = -1e0 },
+docs/examples/host/device.out	intended: on branch doctest-next-transcripts (dfcb6422)	C2 merges it			pub const vera_version = "0.23.0";
 docs/examples/host/host.out	device declares no setup	codegen lane (P13c setup, switch.md Q4)			host.zig:36:6: error: root source file struct 'diode' has no member named 'setup'
-docs/examples/host/shapes.out	contract declarations missing	codegen lane (P13b/P13c)			3/6 shapes.test.families.md: family_fns, family_primitives, JacConst, LaneUse, Constant, RefOptions...expected 1, found 
-docs/examples/host/tables.out	intended: device text	C2 re-bless			    .{ .row = 0, .col = 1, .kind = .thermal, .source = 0, .table = null, .name = "thermal" },
-docs/examples/limit/pnjlim.out	W0650 on a finite expression	air passes lane	W0650	W0650	warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(a,ai) — compiles with @setF
+docs/examples/host/tables.out	intended: on branch doctest-next-transcripts (dfcb6422)	C2 merges it			    .{ .row = 0, .col = 1, .kind = .thermal, .source = 0, .table = null, .name = "thermal" },
+docs/examples/limit/pnjlim.out	intended: on branch doctest-next-transcripts (dfcb6422)	C2 merges it	W0650	W0650	warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(a,ai) — compiles with @setF
 docs/examples/mixed-signal/connect.out	new side refuses: E0315 net read	mixed-signal lane		E0315	error[E0315]: net must be read through an access function: a net or branch is not a value; read it through an access fun
 docs/examples/mixed-signal/connect33.out	new side refuses: E0315 net read	mixed-signal lane		E0315	error[E0315]: net must be read through an access function: a net or branch is not a value; read it through an access fun
-docs/examples/noise/emit.out	intended: device text	C2 re-bless			    .{ .row = 0, .col = 1, .kind = .thermal, .source = 0, .table = null, .name = "thermal" },
-docs/examples/noise/flicker.out	W0650 on a finite expression	air passes lane			   |     - a computed expression is not provably finite
-docs/examples/noise/partial.out	wrong result: noise source order/branch	codegen lane (noise)			noise[1] got=thermal(b,c)#1 want=thermal(a,b)#1 ok=0
-docs/examples/parameters/alias.out	W0650 on a finite expression	air passes lane		W0650	error: alias.va: the generated testbench does not compile — this is an engine bug, not a problem with the model:
-docs/examples/parameters/instance.out	W0650 on a finite expression	air passes lane		W0650	warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,n) — compiles with @setFl
-docs/examples/parameters/params.out	W0650 on a finite expression	air passes lane			17 |   parameter string topology = "series" from '{"series", "parallel"};
-docs/examples/parameters/params_cli.out	W0650 on a finite expression	air passes lane			17 |   parameter string topology = "series" from '{"series", "parallel"};
-docs/examples/parameters/psweep.out	W0650 on a finite expression	air passes lane		W0650	warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,n) — compiles with @setFl
-docs/examples/resistor/check.out	W0650 on a finite expression	air passes lane		W0650	warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — V(p,n) — compiles with @setFl
-docs/examples/resistor/conductor.out	W0650 on a finite expression	air passes lane		W0650	warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,n) — compiles with @setFl
-docs/examples/resistor/resistor.out	W0650 on a finite expression	air passes lane		W0650	warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — V(p,n) — compiles with @setFl
-docs/examples/resistor/resistor_tc.out	W0650 on a finite expression	air passes lane			   |     - a computed expression is not provably finite
-docs/examples/resistor/tc0.out	W0650 on a finite expression	air passes lane			   |     - a computed expression is not provably finite
-docs/examples/resistor/thermal.out	W0650 on a finite expression	air passes lane		W0650	warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(a,b) — compiles with @setFl
-docs/examples/testbenches/param.out	W0650 on a finite expression	air passes lane		W0650	warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,n) — compiles with @setFl
-docs/examples/testbenches/rc.out	W0650 on a finite expression	air passes lane		W0650	warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(in,out) — compiles with @se
-docs/examples/testbenches/residual.out	W0650 on a finite expression	air passes lane		W0650	warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,n) — compiles with @setFl
-docs/examples/testbenches/selfcheck.out	W0650 on a finite expression	air passes lane		W0650	warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,n) — compiles with @setFl
-docs/examples/testbenches/sweep.out	W0650 on a finite expression	air passes lane			   |     - a computed expression is not provably finite
-docs/examples/using/help.out	intended: help	C2 re-bless			  --state=auto|4          a .v executable's logic: IEEE 1364 §4.1 4-state
-docs/examples/using/json.out	W0650 on a finite expression	air passes lane			{"code":"W0650","level":"warning","stage":"proof","lrm":"4.3","title":"unit is not provably finite, so it compiles in st
-docs/examples/using/proof.out	W0650 on a finite expression	air passes lane			  |          - a computed expression is not provably finite
-docs/examples/using/undeclared.out	E0314 without did-you-mean	diag text lane	E0314	E0314	error[E0314]: unknown identifier: `rr` is not declared here
+docs/examples/noise/emit.out	intended: on branch doctest-next-transcripts (dfcb6422)	C2 merges it			    .{ .row = 0, .col = 1, .kind = .thermal, .source = 0, .table = null, .name = "thermal" },
+docs/examples/parameters/alias.out	intended: on branch doctest-next-transcripts (dfcb6422)	C2 merges it		W0650	error: alias.va: the generated testbench does not compile — this is an engine bug, not a problem with the model:
+docs/examples/parameters/instance.out	intended: on branch doctest-next-transcripts (dfcb6422)	C2 merges it		W0650	warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,n) — compiles with @setFl
+docs/examples/parameters/params.out	intended: on branch doctest-next-transcripts (dfcb6422)	C2 merges it			17 |   parameter string topology = "series" from '{"series", "parallel"};
+docs/examples/parameters/params_cli.out	intended: on branch doctest-next-transcripts (dfcb6422)	C2 merges it			17 |   parameter string topology = "series" from '{"series", "parallel"};
+docs/examples/parameters/psweep.out	intended: on branch doctest-next-transcripts (dfcb6422)	C2 merges it		W0650	warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,n) — compiles with @setFl
+docs/examples/resistor/check.out	intended: on branch doctest-next-transcripts (dfcb6422)	C2 merges it		W0650	warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — V(p,n) — compiles with @setFl
+docs/examples/resistor/conductor.out	intended: on branch doctest-next-transcripts (dfcb6422)	C2 merges it		W0650	warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,n) — compiles with @setFl
+docs/examples/resistor/resistor.out	intended: on branch doctest-next-transcripts (dfcb6422)	C2 merges it		W0650	warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — V(p,n) — compiles with @setFl
+docs/examples/resistor/thermal.out	intended: on branch doctest-next-transcripts (dfcb6422)	C2 merges it		W0650	warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(a,b) — compiles with @setFl
+docs/examples/testbenches/param.out	intended: on branch doctest-next-transcripts (dfcb6422)	C2 merges it		W0650	warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,n) — compiles with @setFl
+docs/examples/testbenches/rc.out	intended: on branch doctest-next-transcripts (dfcb6422)	C2 merges it		W0650	warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(in,out) — compiles with @se
+docs/examples/testbenches/residual.out	intended: on branch doctest-next-transcripts (dfcb6422)	C2 merges it		W0650	warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,n) — compiles with @setFl
+docs/examples/testbenches/selfcheck.out	intended: on branch doctest-next-transcripts (dfcb6422)	C2 merges it		W0650	warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,n) — compiles with @setFl
+docs/examples/testbenches/sweep.out	intended: on branch doctest-next-transcripts (dfcb6422)	C2 merges it			   |     - a computed expression is not provably finite
+docs/examples/using/help.out	intended: on branch doctest-next-transcripts (dfcb6422)	C2 merges it			  --state=auto|4          a .v executable's logic: IEEE 1364 §4.1 4-state
+docs/examples/using/json.out	intended: on branch doctest-next-transcripts (dfcb6422)	C2 merges it			{"code":"W0650","level":"warning","stage":"proof","lrm":"4.3","title":"unit is not provably finite, so it compiles in st
+docs/examples/using/proof.out	intended: on branch doctest-next-transcripts (dfcb6422)	C2 merges it			  |          - a computed expression is not provably finite

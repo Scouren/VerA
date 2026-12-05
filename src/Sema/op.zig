@@ -18,7 +18,6 @@
 //! - `pub fn vectorArg(s: *Sema, b: *Block, r: Inst.Ref, out: *std.ArrayList(Ref)) Allocator.Error!bool`
 //! - `pub fn checkPlace(s: *Sema, b: *Block, tag: SysFn.Tag, src: Inst.Ref) Allocator.Error!bool`
 //! - `pub fn isStatic(s: *const Sema, r: Air.Inst.Ref, depth: u32) bool`, `pub fn isParamStatic`
-//! - `pub fn select(s: *Sema, b: *Block, c: Ref, x: Ref, y: Ref) Allocator.Error!Ref`
 //! - `pub fn ddtOfCharge(s: *Sema, b: *Block, q: Ref, abstol: f64) Allocator.Error!Ref`
 //! - `pub fn siteLte(s: *Sema, b: *Block, src: Inst.Ref) Allocator.Error!bool`
 //! - `pub fn lteOf(s: *Sema, b: *Block, attrs: Vir.List(Inst.Attr), src: Inst.Ref) Allocator.Error!?bool`
@@ -137,20 +136,22 @@ fn refuseScalar(s: *Sema, b: *Block, tag: SysFn.Tag, k: usize, src: Inst.Ref) Al
 pub fn interp(s: *Sema, b: *Block, attrs: Vir.List(Inst.Attr), src: Inst.Ref) Allocator.Error!?bool {
     const vir = b.unit.vir;
     var out: ?bool = null;
-    for (vir.list(Inst.Attr, attrs)) |a| if (std.mem.eql(u8, vir.string(a.name), "vera_interp")) {
+    // The old caret: the attribute's name (`Part.attr`, by its position).
+    for (vir.list(Inst.Attr, attrs), 0..) |a, k| if (std.mem.eql(u8, vir.string(a.name), "vera_interp")) {
+        const at: @import("../Zcu.zig").Part = .{ .attr = @intCast(k) };
         out = false;
         if (a.value.len == 0) continue;
         if (@import("attr.zig").readsParam(vir, a.value)) {
-            try s.fail(.E0524, b.unit.file, src, "the value depends on the model card", .{});
+            try s.failRule(.{ .part = at }, .E0524, b.unit.file, src, "the value depends on the model card", .{});
             continue;
         }
         const c = (try decl.foldBody(s, b.unit, a.value)) orelse {
-            try s.fail(.E0524, b.unit.file, src, "", .{});
+            try s.failRule(.{ .part = at }, .E0524, b.unit.file, src, "", .{});
             continue;
         };
         const v = c.asReal();
         if (v != 1 and v != 2) {
-            try s.fail(.E0524, b.unit.file, src, "", .{});
+            try s.failRule(.{ .part = at }, .E0524, b.unit.file, src, "", .{});
             continue;
         }
         out = v == 2;
@@ -435,8 +436,7 @@ fn idt(s: *Sema, b: *Block, vals: []const Ref, src: Inst.Ref) Allocator.Error!Re
     return v;
 }
 
-/// `c ? x : y` as one Air `select` (both operands computed).
-pub fn select(s: *Sema, b: *Block, c: Ref, x: Ref, y: Ref) Allocator.Error!Ref {
+fn select(s: *Sema, b: *Block, c: Ref, x: Ref, y: Ref) Allocator.Error!Ref {
     const at = try s.air.addExtra(s.gpa, Air.Bin{ .lhs = x, .rhs = y });
     return s.addInst(b, .{ .tag = .select, .data = .{ .pl_op = .{ .operand = c, .payload = at } } });
 }
@@ -558,7 +558,12 @@ fn checkBounds(s: *Sema, b: *Block, tag: SysFn.Tag, args: []const Inst.Ref, src:
             .non_negative => v >= 0,
             .negative => v < 0,
         };
-        if (!holds) try s.failArg(.E0516, b.unit.file, src, args, r.i, "`{t}()` argument `{s}` shall be {t}, got {d}", .{ tag, r.arg, r.want, v });
+        const words = switch (r.want) {
+            .positive => "positive",
+            .non_negative => "non-negative",
+            .negative => "negative",
+        };
+        if (!holds) try s.failArg(.E0516, b.unit.file, src, args, r.i, "`{t}()` argument `{s}` shall be {s}, got {d}", .{ tag, r.arg, words, v });
     }
     // §4.5.10 the direction indicator is +1, -1 or 0.
     if (tag == .last_crossing and args.len > 1 and args[1] != .none) if (try decl.foldRef(s, b.unit, args[1])) |c| {

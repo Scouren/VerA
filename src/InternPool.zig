@@ -45,6 +45,10 @@ string_bytes: std.ArrayList(u8) = .empty,
 map: ahm.Custom(void, void, ahm.AutoContext(void), true) = .empty,
 /// Bytes → `String` dedup, read through `StringAdapter`.
 string_table: ahm.Custom(String, void, ahm.AutoContext(String), true) = .empty,
+/// The allocator `init` was handed, kept in safe builds only so every call
+/// can assert it gets the same one: a table grown by another allocator (an
+/// arena) frees with the wrong one at `deinit`.
+owner: if (std.debug.runtime_safety) ?Allocator else void = if (std.debug.runtime_safety) null else {},
 
 /// An interned type or value. `none` is the absent one. The first indexes
 /// are fixed at compile time (`init` interns them in this order); the
@@ -232,6 +236,7 @@ comptime {
 /// it with `deinit`, using the same `gpa`.
 pub fn init(gpa: Allocator) Allocator.Error!InternPool {
     var ip: InternPool = .{};
+    if (std.debug.runtime_safety) ip.owner = gpa;
     errdefer ip.deinit(gpa);
     try ip.string_bytes.appendSlice(gpa, &.{ 0, 0, 0, 0, 0 });
     for (well_known, 0..) |key, i| {
@@ -244,6 +249,7 @@ pub fn init(gpa: Allocator) Allocator.Error!InternPool {
 
 /// Frees every table; every `Key.Int.big` and string slice handed out dies.
 pub fn deinit(ip: *InternPool, gpa: Allocator) void {
+    ip.assertOwner(gpa);
     ip.items.deinit(gpa);
     ip.extra.deinit(gpa);
     ip.string_bytes.deinit(gpa);
@@ -252,12 +258,21 @@ pub fn deinit(ip: *InternPool, gpa: Allocator) void {
     ip.* = undefined;
 }
 
+/// Asserts that `gpa` is the allocator `init` was handed (safe builds).
+fn assertOwner(ip: *const InternPool, gpa: Allocator) void {
+    if (!std.debug.runtime_safety) return;
+    const owner = ip.owner orelse return; // else: a `.{}` pool, never `init`ed
+    assert(owner.ptr == gpa.ptr);
+    assert(owner.vtable == gpa.vtable);
+}
+
 /// Returns the index of `key`, interning it on first sight. Invalidates the
 /// slices earlier `indexToKey` calls returned (`Key.Int.big`). Asserts that
 /// every `Index` and `String` the key names exists, that an `int` is in its
 /// canonical form (`Key.Int`), and that the pool holds fewer than
 /// `items_max` items.
 pub fn get(ip: *InternPool, gpa: Allocator, key: Key) Allocator.Error!Index {
+    ip.assertOwner(gpa);
     ip.assertKey(key);
     const gop = try ip.map.getOrPutAdapted(gpa, key, Adapter{ .ip = ip });
     if (gop.found_existing) return @fromBackingInt(@intCast(gop.index));
@@ -357,6 +372,7 @@ pub fn typeOf(ip: *const InternPool, index: Index) Index {
 /// before that append ever runs, so aliasing it is harmless.
 pub fn getString(ip: *InternPool, gpa: Allocator, bytes: []const u8) Allocator.Error!String {
     assert(bytes.len < std.math.maxInt(u32));
+    ip.assertOwner(gpa);
     if (bytes.len == 0) return .empty;
     const adapter: StringAdapter = .{ .bytes = ip.string_bytes.items };
     const gop = try ip.string_table.getOrPutAdapted(gpa, bytes, adapter);

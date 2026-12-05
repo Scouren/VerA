@@ -85,7 +85,21 @@ const defaults_at = 2;
 /// each point reschedules what a design schedules from them, and hides a
 /// device that keeps the old schedule (L11c: `timer_body_controls.va`).
 const card_points = 32;
+/// Point `p` gives a partial card when `p % partial_every == partial_at`:
+/// entry `k` is left out (the device takes its declared or derived
+/// default, §3.4/§6.3.4) when bit `k % partial_bits` of `p / partial_every`
+/// is clear. Seeded by the point alone, so every run gives the same
+/// subsets; over the run each entry is left out at some point and given at
+/// another, with every other entry in each state, not only prefixes. A
+/// default that reads another parameter is then compared with its source
+/// moved and itself not given (8b68dde9's class).
+const partial_every = 8;
+const partial_at = 6;
+const partial_bits = 6;
 comptime {
+    assert(partial_at < partial_every and partial_at != defaults_at);
+    // Every bit pattern of `partial_bits` bits occurs among the given points.
+    assert((points - card_points) / partial_every >= 1 << partial_bits);
     assert(defaults_at < defaults_every);
     assert(points >= defaults_every);
     assert(card_points < points);
@@ -923,6 +937,18 @@ fn compare(arena: Allocator, r: Ready, old_fn: RunFn, new_fn: RunFn, ver_fn: ?Ru
     var prng: std.Random.DefaultPrng = .init(std.hash.Wyhash.hash(0, r.rel));
     const rand = prng.random();
     const args = try arena.dupe(f64, r.card.args);
+    const pnames = try arena.alloc([*:0]const u8, names.len);
+    const pvals = try arena.alloc(f64, names.len);
+    // An entry a drawn-parameter ruling names is always given: its want is
+    // the card's value (`settle.DrawnParam`).
+    const keep = try arena.alloc(bool, names.len);
+    const left_out = try arena.alloc(bool, names.len);
+    for (keep, r.card.names) |*kp, nm| {
+        kp.* = false;
+        if (r.ruled) |ru| for (ru.values) |v| if (v.drawn) |d| {
+            if (std.mem.eql(u8, d.param, nm)) kp.* = true;
+        };
+    }
     const sides_n: usize = if (ver_fn != null) 3 else 2;
     for (0..points) |p| {
         // Every fourth point reaches past `default_unknown_bound` (10), so
@@ -961,12 +987,32 @@ fn compare(arena: Allocator, r: Ready, old_fn: RunFn, new_fn: RunFn, ver_fn: ?Ru
         // The default run draws as every point does and gives none of it.
         const given = p < points - card_points;
         if (!given) @memcpy(vals, r.card.defaults);
-        const n_given: u32 = if (given) @intCast(vals.len) else 0;
+        // A partial card: the entries the device is given, `pnames`/`pvals`.
+        const partial = given and p % partial_every == partial_at;
+        var n_given: u32 = 0;
+        for (names, vals, keep, left_out, 0..) |nm, v, always, *out, e| {
+            out.* = !given or (partial and !always and (p / partial_every) >> @intCast(e % partial_bits) & 1 == 0);
+            if (out.*) continue;
+            pnames[n_given] = nm;
+            pvals[n_given] = v;
+            n_given += 1;
+        }
+        // A given point's card is never empty: the host gives a card to
+        // start a sub-task (dyn.zig's `analog_initial`, §8.2), and an empty
+        // one would continue the last with a changed model.
+        if (partial and n_given == 0 and names.len != 0) {
+            left_out[0] = false;
+            pnames[0] = names[0];
+            pvals[0] = vals[0];
+            n_given = 1;
+        }
         const step: u32 = @intCast(if (given) p else p - (points - card_points));
         // A host-only entry's write is ignored by the device, so its `arg`
         // (the box's view) keeps the default.
-        for (r.card.arg_of, vals, r.card.host_only) |k, v, ho| {
-            if (!ho) args[k] = v;
+        // A left-out one's is its default (a derived default's own value is
+        // the device's).
+        for (r.card.arg_of, vals, r.card.defaults, r.card.host_only, left_out) |k, v, def, ho, out| {
+            args[k] = if (ho or out) def else v;
         }
         // §4.5.4 an assert read off an unknown is released here and held
         // at the other points (the draws above still run, so the other
@@ -992,14 +1038,14 @@ fn compare(arena: Allocator, r: Ready, old_fn: RunFn, new_fn: RunFn, ver_fn: ?Ru
             const rec: u32 = @intCast(p << 2 | pr.side);
             _ = std.os.linux.write(fd, @ptrCast(&rec), 4);
             enter(cwds, pr.side);
-            _ = fns[pr.side].?(names.ptr, vals.ptr, n_given, x.ptr, n, t, step, outs[pr.side].ptr, @intCast(len), says[pr.side].ptr, say_cap, &say_lens[pr.side]);
+            _ = fns[pr.side].?(pnames.ptr, pvals.ptr, n_given, x.ptr, n, t, step, outs[pr.side].ptr, @intCast(len), says[pr.side].ptr, say_cap, &say_lens[pr.side]);
             return null;
         };
         for (fns[0..sides_n], outs[0..sides_n], ([3][]const u8{ "old", "new", "versioned" })[0..sides_n], 0..) |f, out, side, s| {
             const rec: u32 = @intCast(p << 2 | s);
             _ = std.os.linux.write(fd, @ptrCast(&rec), 4);
             enter(cwds, s);
-            const rc = f.?(names.ptr, vals.ptr, n_given, x.ptr, n, t, step, out.ptr, @intCast(len), says[s].ptr, say_cap, &say_lens[s]);
+            const rc = f.?(pnames.ptr, pvals.ptr, n_given, x.ptr, n, t, step, out.ptr, @intCast(len), says[s].ptr, say_cap, &say_lens[s]);
             switch (rc) {
                 0 => {},
                 -5 => return try arena.print("point {d}: the {s} device's rejected step moved value {d}: {e} after stateCtl(.revert), {e} before the step", .{ p, side, @as(u32, @intFromFloat(out[0])), out[2], out[1] }),

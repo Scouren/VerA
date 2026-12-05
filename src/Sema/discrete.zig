@@ -752,6 +752,7 @@ fn bridgeReads(s: *Sema, unit: *const Unit, reads: *std.AutoArrayHashMapUnmanage
     for (zcu.inserts.items(.bridge)) |bridge| {
         if (zcu.instances.items(.parent)[@backingInt(bridge)] != unit.instance) continue;
         const a = bridgedSignal(s, bridge) orelse continue;
+        if (!try readsSignal(s, bridge)) continue;
         const ai = a.toIndex() orelse continue;
         if (vir.instructions.items(.tag)[@backingInt(ai)] != .decl_ref) continue;
         const d = decl.canonical(vir, vir.instructions.items(.data)[@backingInt(ai)].decl_tok.decl);
@@ -760,6 +761,22 @@ fn bridgeReads(s: *Sema, unit: *const Unit, reads: *std.AutoArrayHashMapUnmanage
             if (!g.found_existing) g.value_ptr.* = .{ .n = 1 };
         }
     }
+}
+
+/// Whether connect module `bridge` reads the signal it bridges: its
+/// discrete port is no `output`. An a2d's discrete port drives the signal
+/// (`net_read_by_digital_code_resolves_digital`'s `output cm`), so the
+/// signal keeps its own node, which the bridged port names.
+fn readsSignal(s: *Sema, bridge: @import("../Zcu.zig").Instance.Index) Allocator.Error!bool {
+    const bu = for (s.units.items) |*u| {
+        if (u.instance == bridge) break u;
+    } else return false;
+    for (bu.vir.body(bu.module.ports)) |p| {
+        const first = decl.portDecl(bu.vir, p) orelse continue;
+        if (try continuous(s, bu, first)) continue;
+        return @import("net.zig").dirOf(bu, first) != .output;
+    }
+    return false;
 }
 
 /// `isMixed`'s pass: an item that puts the digital half on the kernel.

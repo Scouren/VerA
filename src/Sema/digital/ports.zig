@@ -376,8 +376,8 @@ fn netArray(l: *Lower, f: u32, first: Inst.Index, proto: Name, kind: net.NetKind
     for (vir.body(dn.dims)) |d| {
         if (Lower.tag(vir, d) != .range) continue;
         const bin = Lower.payload(vir, Inst.Bin, d);
-        const hi = try l.intOf(f, bin.lhs);
-        const lo = try l.intOf(f, bin.rhs);
+        const hi = try l.boundOf(f, bin.lhs);
+        const lo = try l.boundOf(f, bin.rhs);
         try spans.append(l.a, .{ .low = @min(lo, hi), .high = @max(lo, hi) });
         count *= std.math.cast(u64, @as(i128, @max(lo, hi)) - @min(lo, hi) + 1) orelse return l.refuse("a net array past 2^24 elements");
         if (count > 1 << 24) return l.refuse("a net array past 2^24 elements");
@@ -590,8 +590,8 @@ fn rangeOf(l: *Lower, f: u32, range: Vir.Body) Error!struct { msb: i64, lsb: i64
     const vir = l.virOf(f);
     const r = vir.body(range);
     const bin = Lower.payload(vir, Inst.Bin, r[r.len - 1]);
-    const msb = try l.intOf(f, bin.lhs);
-    const lsb = try l.intOf(f, bin.rhs);
+    const msb = try l.boundOf(f, bin.lhs);
+    const lsb = try l.boundOf(f, bin.rhs);
     const width = std.math.cast(u32, @abs(@as(i128, msb) - lsb) + 1) orelse return l.refuse("a range past 2^32 bits");
     return .{ .msb = msb, .lsb = lsb, .width = width };
 }

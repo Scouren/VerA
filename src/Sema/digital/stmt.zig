@@ -11,6 +11,7 @@
 //! - `pub fn compileStmt(l: *Lower, i: Inst.Index, depth: u32) Error!void`
 //! - `pub fn body(l: *Lower, b: Vir.Body, depth: u32) Error!void`
 //! - `pub fn isStatement(tg: Inst.Tag) bool`
+//! - `pub fn statements(l: *Lower, b: Vir.Body) Error![]const Inst.Index`
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -249,6 +250,23 @@ pub fn isStatement(tg: Inst.Tag) bool {
         .block, .condbr, .case, .loop, .repeat, .wait, .delay, .event_wait, .store, .store_nb, .proc_assign, .force, .store_timed, .store_nb_timed, .deassign, .release, .trigger, .disable, .ret, .brk, .cont, .call_sys, .call, .contrib, .contrib_indirect => true,
         else => false, // else: a declaration or an expression
     };
+}
+
+/// The statements of body `b`, in order (its expression instructions are
+/// reached from the statements that read them; a `call_sys` or `call` no
+/// later instruction reads is a task enable).
+pub fn statements(l: *Lower, b: Vir.Body) Error![]const Inst.Index {
+    const vir = l.virOf(l.frame);
+    const insts = vir.body(b);
+    var used: std.AutoHashMapUnmanaged(Inst.Index, void) = .empty;
+    for (insts) |i| try operands(l, vir, i, &used);
+    var out: std.ArrayList(Inst.Index) = .empty;
+    for (insts) |i| {
+        const tg = Lower.tag(vir, i);
+        if ((tg == .call_sys or tg == .call) and used.contains(i)) continue;
+        if (isStatement(tg)) try out.append(l.a, i);
+    }
+    return out.items;
 }
 
 // ---- private ----
@@ -497,23 +515,6 @@ fn fork(l: *Lower, b: Vir.Body, depth: u32) Error!void {
     const after = pc(l);
     l.b.setInst(at, .fork, try l.b.extraOf(Program.Fork{ .arms = try l.b.listOf(arms), .join = join, .end = after }), 0);
     for (ends) |e| l.b.setInst(e, .join_arm, join, after);
-}
-
-/// The statements of body `b`, in order (its expression instructions are
-/// reached from the statements that read them; a `call_sys` or `call` no
-/// later instruction reads is a task enable).
-fn statements(l: *Lower, b: Vir.Body) Error![]const Inst.Index {
-    const vir = l.virOf(l.frame);
-    const insts = vir.body(b);
-    var used: std.AutoHashMapUnmanaged(Inst.Index, void) = .empty;
-    for (insts) |i| try operands(l, vir, i, &used);
-    var out: std.ArrayList(Inst.Index) = .empty;
-    for (insts) |i| {
-        const tg = Lower.tag(vir, i);
-        if ((tg == .call_sys or tg == .call) and used.contains(i)) continue;
-        if (isStatement(tg)) try out.append(l.a, i);
-    }
-    return out.items;
 }
 
 /// Adds every operand `i` reads to `used`.

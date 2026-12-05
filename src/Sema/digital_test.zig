@@ -1837,3 +1837,104 @@ test "IEEE 1364-2005 §4.10.1 a parameter whose value reads itself is rejected (
     );
     try std.testing.expect(std.mem.indexOf(u8, why.text, "§4.10.1") != null);
 }
+
+test "§9.7.5 `@*` reads a task enable's arguments, through a `#` statement and an intra-assignment delay (pr2470181a, pr1008, br_gh277a)" {
+    // Oracle: lib/sim/digital (vera --run) prints `0 1 1 1` for this source (2026-12-04).
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const lowered = try lowerSource1364(a,
+        \\module t; reg a, b, c, d; reg y, z, w, v;
+        \\  function f(input x); f = ~x; endfunction
+        \\  task tk(input x); v = x; endtask
+        \\  always @* y = f(a);
+        \\  always @* begin #1; z = b; end
+        \\  always @* w = #1 c;
+        \\  always @* tk(d);
+        \\  initial begin a = 0; b = 0; c = 0; d = 0; #5 a = 1; b = 1; c = 1; d = 1; #5 $display("%b %b %b %b", y, z, w, v); end
+        \\endmodule
+        \\
+    );
+    try std.testing.expectEqualStrings("0 1 1 1\n", try transcript(a, &lowered.program));
+}
+
+test "§4.3.1/§5.1.14 a bound or a replication count with an x bit, and an undeclared name in a bound: rejected as lib/sim/digital rejects them (br_gh1140a, pr1971662a, br961a)" {
+    // Oracle: lib/sim/digital's messages for these sources (vera --run, 2026-12-04).
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const cases = [_]struct { src: []const u8, msg: []const u8 }{
+        .{ .src = "module t; localparam integer P = 32'b01x; reg [P:0] r; endmodule\n", .msg = "a declaration bound cannot contain x or z" },
+        .{ .src = "module t; parameter rep = 4'bx; reg [31:0] a; initial a = {rep{8'hab}}; endmodule\n", .msg = "replication count cannot contain X or Z" },
+        .{ .src = "module t; function [w-1:0] f; input [w-1:0] z; f = z; endfunction endmodule\n", .msg = "undeclared digital variable" },
+    };
+    for (cases) |c| try std.testing.expectEqualStrings(c.msg, (try rejection1364(a, c.src)).text);
+}
+
+test "§12.4.2 a generate case and a loop generate condition the IEEE 1364 mode folds: a 64-bit operand, a constant function (br_gh345, test_12_04_02_4)" {
+    // Oracle: lib/sim/digital (vera --run) prints these lines (2026-12-04).
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const lowered = try lowerSource1364(a,
+        \\module t;
+        \\  function [7:0] inc(input [7:0] x); inc = x + 1; endfunction
+        \\  parameter [31:0] A = 8, B = 16;
+        \\  case ({A, B})
+        \\    {32'd8, 32'd16}: begin : g initial $display("wide"); end
+        \\    default: begin : g initial $display("default"); end
+        \\  endcase
+        \\  case (inc(1))
+        \\    2: begin : h initial #1 $display("fn"); end
+        \\  endcase
+        \\  genvar i;
+        \\  for (i = 0; i < inc(1); i = i + 1) begin : l initial #2 $display("i=%0d", i); end
+        \\endmodule
+        \\
+    );
+    try std.testing.expectEqualStrings("wide\nfn\ni=0\ni=1\n", try transcript(a, &lowered.program));
+}
+
+test "a gate instance's name: before the instance, the enclosing scope's; after it, no value (gate_instance_reference_order, gate_instance_shadow_fail)" {
+    // Oracle: lib/sim/digital (vera --run, 2026-12-04): `23 1`, and the rejection.
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const lowered = try lowerSource1364(a,
+        \\module t; parameter i_g = 23;
+        \\  if (1) begin : g wire out;
+        \\    initial #1 $display("%0d %b", i_g, out);
+        \\    and i_g(out, 1'b1, 1'b1);
+        \\  end
+        \\endmodule
+        \\
+    );
+    try std.testing.expectEqualStrings("23 1\n", try transcript(a, &lowered.program));
+    const why = try rejection1364(a,
+        \\module t; integer i_g = 23;
+        \\  if (1) begin : g wire out;
+        \\    and i_g(out, 1'b1, 1'b1);
+        \\    initial $display("%0d", i_g);
+        \\  end
+        \\endmodule
+        \\
+    );
+    try std.testing.expectEqualStrings("undeclared digital variable", why.text);
+}
+
+test "§4.10.1 a parameter's value names only parameters declared before it; a specify parameter may name a later one (pr3061015b, specparam_specify_reference_order)" {
+    // Oracle: lib/sim/digital (vera --run, 2026-12-04): the rejection, and `42`.
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const why = try rejection1364(a, "module t; parameter P = Q; parameter Q = 1; endmodule\n");
+    try std.testing.expectEqualStrings("§4.10.1: a parameter's value is a constant expression of numbers and previously defined parameters, and this name is neither", why.text);
+    const lowered = try lowerSource1364(a,
+        \\module t;
+        \\  specify specparam a = b + 1; specparam b = 41; endspecify
+        \\  initial $display("%0d", a);
+        \\endmodule
+        \\
+    );
+    try std.testing.expectEqualStrings("42\n", try transcript(a, &lowered.program));
+}

@@ -49,6 +49,9 @@ const Inst = Vir.Inst;
 /// The deepest expression nest lowered; deeper is refused by name.
 const depth_max: u32 = 1 << 10;
 
+/// The longest chain of specify parameters bound on demand (`declName`).
+const specparam_depth_max: u32 = 1 << 8;
+
 /// A sized or based literal: its value as the old frontend held it, and
 /// its §5.4 type (`kernels.Integer.parse` of its text).
 const Big = struct { v: Literal, ty: Type, unsized_logic: bool };
@@ -401,8 +404,22 @@ pub fn typeValue(l: *Lower, r: Inst.Ref) Error!Type {
 /// The name declaration `d` is bound to from `Lower.frame`, refused
 /// when none is.
 pub fn declName(l: *Lower, d: Inst.Index) Error!Name {
-    const n = l.lookup(l.frame, d) orelse {
-        const vir = l.virOf(l.frame);
+    const vir = l.virOf(l.frame);
+    const n = l.lookup(l.frame, d) orelse n: {
+        // §4.10.3 a specify parameter named before its declaration (by an
+        // earlier one's value, which lib/sim/digital allows): bound now,
+        // in its module's frame.
+        if (Lower.tag(vir, d) == .param and Lower.payload(vir, Inst.Param, d).flags.kind == .specparam) {
+            if (l.specparam_depth >= specparam_depth_max) return l.refuse("specify parameters whose values name each other in a cycle");
+            l.specparam_depth += 1;
+            defer l.specparam_depth -= 1;
+            const saved = l.frame;
+            defer l.frame = saved;
+            const root = l.rootFrame(l.frame);
+            l.frame = root;
+            const row = try @import("vars.zig").param(l, root, d);
+            if (row != none) break :n row;
+        }
         return l.refuseFmt("a name declared by `{t}` that has no slot", .{Lower.tag(vir, d)});
     };
     return l.names.items[n];
@@ -428,8 +445,10 @@ pub fn leafName(l: *Lower, i: Inst.Index) Error!Name {
     const vir = l.virOf(l.frame);
     const data = vir.instructions.items(.data)[@backingInt(i)];
     if (Lower.tag(vir, i) == .decl_ref) {
-        if (l.compiling) try boundBefore(l, i, data.decl_tok.decl);
-        return declName(l, data.decl_tok.decl);
+        const d = data.decl_tok.decl;
+        if (Lower.tag(vir, d) == .instance and l.lookup(l.frame, d) == null) return instanceName(l, i, d);
+        if (l.compiling) try boundBefore(l, i, d);
+        return declName(l, d);
     }
     if (Lower.tag(vir, i) == .field) return hier.field(l, i);
     assert(Lower.tag(vir, i) == .str_ref);
@@ -438,6 +457,26 @@ pub fn leafName(l: *Lower, i: Inst.Index) Error!Name {
 }
 
 // ---- private ----
+
+/// Use `i` of the name of instance `d`, which has no slot (a gate, switch
+/// or UDP instance), as lib/sim/digital scopes it: after the instance, no
+/// value; before it, the name an enclosing scope declares.
+fn instanceName(l: *Lower, i: Inst.Index, d: Inst.Index) Error!Name {
+    const vir = l.virOf(l.frame);
+    if (l.srcOffset(l.frame, i) < l.srcOffset(l.frame, d)) {
+        const name = vir.string(Lower.payload(vir, Inst.Instance, d).name);
+        var f = l.frame;
+        var steps: u32 = 0;
+        while (f != none) : (f = l.frames.items[f].parent) {
+            steps += 1;
+            assert(steps <= l.frames.items.len);
+            const fvir = l.virOf(f);
+            var it = l.frames.items[f].names.iterator();
+            while (it.next()) |e| if (std.mem.eql(u8, hier.declName(fvir, e.key_ptr.*), name)) return l.names.items[e.value_ptr.*];
+        }
+    }
+    return l.reject(l.frame, i.toRef(), "undeclared digital variable");
+}
 
 /// lib/sim/digital's `lookupAt`: in compiled code, use `i` of declaration
 /// `d` comes at or after the place its frame bound it (`Lower.bound_at`).
@@ -482,7 +521,7 @@ fn unsized(l: *Lower, r: Inst.Ref) Error!bool {
 
 /// §5.1.14 a replication count: a non-negative constant.
 fn replication(l: *Lower, r: Inst.Ref) Error!u32 {
-    const v = try l.intOf(l.frame, r);
+    const v = try l.intOfXz(l.frame, r, "replication count cannot contain X or Z");
     if (v < 0) return l.reject(l.frame, r, "replication count cannot be negative");
     return std.math.cast(u32, v) orelse l.refuse("a replication count past 2^32");
 }

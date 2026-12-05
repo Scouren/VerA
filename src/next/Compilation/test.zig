@@ -503,6 +503,28 @@ fn w0650Of(arena: std.mem.Allocator, decls: []const u8, body: []const u8) !struc
     return .{ .text = text, .line = src[from..to] };
 }
 
+test "W0650: a string compare costs a unit no fast rating" {
+    // Oracle: §3.3 a string is never inf or NaN, and a comparison is 0 or 1,
+    // so `V(p, n) * ((s == w) + 1)` is finite wherever `V(p, n)` is, which
+    // the old driver proves (harvest of src/codegen/device/cg_display.zig:830:
+    // old silent, new W0650 "a computed expression is not provably finite").
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    for ([_][]const u8{
+        "    s = \"a\"; w = \"b\";\n    I(p, n) <+ V(p, n) * ((s == w) + 1);",
+        "    $sformat(s, \"%d\", 1); $sformat(w, \"%d\", 2);\n    I(p, n) <+ V(p, n) * ((s < w) ? 2.0 : 1.0);",
+    }) |body| {
+        const src = try std.fmt.allocPrint(arena.allocator(), "`include \"disciplines.vams\"\nmodule m(p, n); inout p, n; electrical p, n;\n  string s, w;\n  analog begin\n{s}\n  end\nendmodule\n", .{body});
+        const comp = try compileText(arena.allocator(), &tmp, "m.va", src, .{ .target = .zig });
+        defer comp.destroy();
+        var errors = try comp.getAllErrors();
+        defer errors.deinit(std.testing.allocator);
+        for (errors.messages()) |i| try std.testing.expect(errors.message(i).tag.code != .W0650);
+    }
+}
+
 test "W0650 names the parameter behind a variable" {
     // Oracle: the old `src/prove/message.zig` `unboundedLeaf` walks SSA, so a
     // variable is its value: `an expression of parameter `r``

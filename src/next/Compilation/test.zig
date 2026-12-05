@@ -642,6 +642,25 @@ test "§3.4.1 a default that reads `$simparam(\"dt\")` is W1050 and a 0 field, n
     try std.testing.expect(std.mem.find(u8, comp.outputs.out.items, "    hot: f64 = 0") != null);
 }
 
+test "§2.6.1 E0130 quotes a based literal as written, underscores and all (TX1 row 20)" {
+    // Oracle: the old analog backend's words for
+    // ch02_lexical/unknown_decimal_backend_boundary.va, `80'sd?__` as the
+    // source spells it; Vir keeps the digits normalised (`?`), so the
+    // driver quotes the token at the report's location.
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var paths: std.heap.ArenaAllocator = .init(gpa);
+    defer paths.deinit();
+    const comp = try compileText(paths.allocator(), &tmp, "u.va", "module u; integer value; analog value = 80'sd?__; endmodule\n", .{ .target = .zig });
+    defer comp.destroy();
+    var errors = try comp.getAllErrors();
+    defer errors.deinit(gpa);
+    const m = errors.message(errors.messages()[0]);
+    try std.testing.expectEqual(vams.Diag.Code.E0130, m.tag.code);
+    try std.testing.expectEqualStrings("`80'sd?__`: the analog backend cannot execute this 80-bit four-state literal", errors.string(m.msg));
+}
+
 test "a call's modelled range lets its root rate .optimized" {
     // Oracle: old `callAbstract` (src/prove/transfer.zig:75-115): `analysis`
     // is in [0,1] and an integer-typed call is finite, so both roots stay

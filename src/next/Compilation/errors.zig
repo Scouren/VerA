@@ -84,7 +84,7 @@ pub fn bundle(comp: *Compilation) Allocator.Error!Diag {
             try legacy.rule(&w, rule, loc, ip.stringToSlice(name), nums, try legacy.searchOrder(comp.arena(), &comp.zcu));
         } else {
             var b = w.build(.lower, code, loc);
-            b.msg("{s}", .{ip.stringToSlice(message)});
+            b.msg("{s}", .{try asWritten(comp.arena(), u, src, code, ip.stringToSlice(message))});
             // The old `suggestHere` came before the note under it.
             if (suggest != .empty) {
                 // The rewrite replaces the report's whole token, even where
@@ -105,6 +105,19 @@ pub fn bundle(comp: *Compilation) Allocator.Error!Diag {
     defer own.deinit(comp.gpa);
     try copyAs(&w, own, null, null);
     return w.toOwnedBundle();
+}
+
+/// `message` with its first backquoted text replaced by the source text of
+/// `src`'s token, for a code whose message quotes a literal as written
+/// (E0130: Vir keeps a based literal's digits normalised, `80'sd?` for
+/// `80'sd?__`); any other code's message unchanged. No storage: the token
+/// is reached through the location every report already has.
+fn asWritten(a: Allocator, u: *const Compilation.Unit, src: Inst.Ref, code: Diag.Code, message: []const u8) Allocator.Error![]const u8 {
+    if (code != .E0130) return message;
+    const span = sema.locate.inst(&u.tree, &u.vir, src) orelse return message;
+    const open = std.mem.findScalar(u8, message, '`') orelse return message;
+    const close = std.mem.findScalarPos(u8, message, open + 1, '`') orelse return message;
+    return std.mem.concat(a, u8, &.{ message[0 .. open + 1], u.tree.tokenSlice(span.token), message[close..] });
 }
 
 /// The file table `bundle`'s locations index, in the arena.

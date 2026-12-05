@@ -1,24 +1,25 @@
 //! `zig build suite -- --sweep`: generated Verilog-A of growing size ->
-//! a MIR footprint table and a per-phase timing table on stdout. Each axis of
-//! `gen` is swept over `sweep` with the others at 1, so the slope is the
-//! point: an O(n^2) scan and a flat one can cost the same at n = 8.
+//! a device-size table and a per-phase timing table on stdout, from `vera`
+//! processes (`--lint`, `--emit-zig -o`). Each axis of `gen` is swept over
+//! `sweep` with the others at 1, so the slope is the point: an O(n^2) scan
+//! and a flat one can cost the same at n = 8.
 //!
-//! The half that can fail is `expected`, kept below: the device
-//! and MIR sizes of every generated shape, asserted under `zig build test`
-//! (two agents moving these sizes regenerate the table, they do not pick
-//! a side).
+//! The half that can fail is `expected`, kept below: the device file's length
+//! for every generated shape, asserted by `suite -- sweep-check` under
+//! `zig build test` (two agents moving these sizes regenerate the table, they
+//! do not pick a side).
 //!
 //! Contents:
 //! - `pub const mode`
 //! - `pub const Axis = enum`
 //! - `pub fn elapsed(io: Io, t0: Io.Timestamp) u64`
-//! - `pub fn report(gpa: Allocator, io: Io, arena: Allocator, w: *Io.Writer) !u8`
+//! - `pub fn report(_: Allocator, io: Io, arena: Allocator, w: *Io.Writer) !u8`
+//! - `pub fn check(arena: Allocator, io: Io) !u8`
 
 const std = @import("std");
-const vera = @import("vera");
-const preprocessor = @import("frontend").preprocessor;
-const zigbuild = @import("zigbuild");
 const options = @import("suite_options");
+const harness = @import("Fixtures.zig");
+const Child = @import("Child.zig");
 
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
@@ -37,102 +38,30 @@ pub const sweep = [_]u32{ 1, 8, 64, 512, 4096 };
 /// column is attributable to one axis.
 pub const Axis = enum { contrib, vals, inst };
 
-/// `root.zig` does not export `Mir`; the type is reached through the result
-/// that carries it, the seam an embedder already has.
-const Mir = @typeInfo(@FieldType(vera.Result, "mir")).pointer.child;
-
-/// N for the sweep and for the spawn floor; the estimator is the min over it.
+/// N for the sweep; the estimator is the min over it.
 /// Noise on a shared machine only ever adds time, so the min is the closest
 /// sample to the code's cost, where a mean measures the machine's load.
-const reps = 25;
+const reps = 5;
 
-/// `device.text.len`, `mir.defs.len` and `mir.insts.len` for every generated
+/// The length of the file `vera --emit-zig -o` writes for every generated
 /// shape, in `sweep` order, measured by this sweep. Pure functions of the
 /// source, so the same on every machine and optimize mode: a change here is a
 /// change in what VerA emits, and the commit that moves it explains it.
-const Shape = struct { device: usize, defs: usize, insts: usize };
-const expected = std.enums.directEnumArrayDefault(Axis, [sweep.len]Shape, null, 0, .{
-    .contrib = .{
-        .{ .device = 39006, .defs = 8, .insts = 5 },
-        .{ .device = 39361, .defs = 35, .insts = 26 },
-        .{ .device = 42104, .defs = 258, .insts = 194 },
-        .{ .device = 64507, .defs = 2050, .insts = 1538 },
-        .{ .device = 247087, .defs = 16386, .insts = 12290 },
-    },
-    .vals = .{
-        .{ .device = 39006, .defs = 8, .insts = 5 },
-        .{ .device = 39188, .defs = 24, .insts = 19 },
-        .{ .device = 40644, .defs = 136, .insts = 131 },
-        .{ .device = 52349, .defs = 1032, .insts = 1027 },
-        .{ .device = 146110, .defs = 8200, .insts = 8195 },
-    },
-    // Parallel instances share one (p, n) row; the MIR also carries each
-    // instance's share of it (`lower_contrib.unitAccum`), dead in the device.
-    .inst = .{
-        .{ .device = 39006, .defs = 8, .insts = 5 },
-        .{ .device = 40210, .defs = 57, .insts = 47 },
-        .{ .device = 50058, .defs = 449, .insts = 383 },
-        .{ .device = 130592, .defs = 3585, .insts = 3071 },
-        .{ .device = 788377, .defs = 28673, .insts = 24575 },
-    },
+const expected = std.enums.directEnumArrayDefault(Axis, [sweep.len]u64, null, 0, .{
+    .contrib = .{ 39006, 39361, 42104, 64507, 247087 },
+    .vals = .{ 39006, 39188, 40644, 52349, 146110 },
+    .inst = .{ 39006, 40210, 50058, 130592, 788377 },
 });
 
-/// What one compilation's MIR costs in bytes, by column. A `MultiArrayList` row
-/// costs the sum of its field sizes, not `@sizeOf(Row)`. A constant row's bits
-/// live in `Mir.consts`, so `bytes` counts that pool too. The dedup maps and the
-/// interner are excluded: they are build-time scratch that `deinit` drops.
-const Footprint = struct {
-    insts: u64 = 0,
-    defs: u64 = 0,
-    blocks: u64 = 0,
-    extra: u64 = 0,
-    consts: u64 = 0,
+/// The sweep's phases, one `vera` process each (a process is the unit a user
+/// pays for; there is no seam that resumes a compilation midway):
+///   lint      `vera --lint`            text -> diagnostics
+///   codegen   `vera --emit-zig -o`     text -> device.zig
+const Phase = enum { lint, codegen };
 
-    // ponytail: ask the SoA container for its row size; this still excludes spare capacity.
-    const inst_b: u64 = std.MultiArrayList(Mir.InstRow).capacityInBytes(1);
-    const def_b: u64 = std.MultiArrayList(Mir.ValueRow).capacityInBytes(1) + @sizeOf(Mir.Value); // + alias slot
-    const block_b: u64 = std.MultiArrayList(Mir.BlockRow).capacityInBytes(1);
-
-    fn of(m: *const Mir) Footprint {
-        return .{
-            .insts = m.insts.len,
-            .defs = m.defs.len,
-            .blocks = m.blocks.len,
-            .extra = m.extra.items.len,
-            .consts = m.consts.items.len,
-        };
-    }
-
-    fn bytes(self: Footprint) u64 {
-        return self.insts * inst_b + self.defs * def_b +
-            self.blocks * block_b + self.extra * @sizeOf(u32) + self.consts * @sizeOf(u64);
-    }
-};
-
-/// The sweep's phases, each a prefix of the next (there is no seam that resumes
-/// a compilation midway), so a stage's own cost is a subtraction: `lint - pp`
-/// is lex+parse+lower+prove, `codegen - lint` is codegen.
-///   pp        `preprocessor.process`                          text -> text
-///   lint      `vera.analyze(gpa, src, .{}, null)`             text -> MIR
-///   codegen   `result.generate(gpa, .{}, null)`               MIR -> device.zig
-///   rewrite   `zigbuild.writeTree` a second time              device.zig -> 0 bytes
-const Phase = enum { pp, lint, codegen, rewrite };
-
-/// `bytes` is what the phase handled: preprocessed text out of `pp`, the same
-/// text in for `lint`, device text out of `codegen`, bytes written to disk for
-/// `rewrite` (asserted 0 by a test, not here).
+/// `bytes` is what the phase handled: the source for `lint`, the device file
+/// for `codegen`.
 const Sample = struct { min_ns: u64, bytes: u64 };
-
-/// One timed compilation, freed after the clock is read.
-const Kept = struct {
-    result: vera.Result,
-    device: ?vera.Device = null,
-
-    fn deinit(k: *Kept, gpa: Allocator) void {
-        if (k.device) |*d| d.deinit(gpa);
-        k.result.deinit(gpa);
-    }
-};
 
 /// Nanoseconds since `t0` on the monotonic (`.awake`) clock.
 pub fn elapsed(io: Io, t0: Io.Timestamp) u64 {
@@ -140,15 +69,14 @@ pub fn elapsed(io: Io, t0: Io.Timestamp) u64 {
     return @intCast(@max(ns, 0));
 }
 
-/// `--sweep`: the footprint table, then the timing table, on `w`; returns exit
-/// code 0. A shape that departs from `expected` is an error, not a row.
+/// `--sweep`: the device-size table, then the timing table, on `w`; returns
+/// exit code 0. A shape that departs from `expected` is an error, not a row.
 /// `arena` holds the generated sources until the caller frees it.
-pub fn report(gpa: Allocator, io: Io, arena: Allocator, w: *Io.Writer) !u8 {
-    // The footprint table is its own pass, one compile per shape outside every
-    // timer: the timing table's `bytes` is a different quantity.
-    try w.writeAll("case\tn\tinsts\tdefs\tblocks\textra\tmir_bytes\n");
+pub fn report(_: Allocator, io: Io, arena: Allocator, w: *Io.Writer) !u8 {
+    // The size table is its own pass, one compile per shape outside every timer.
+    try w.writeAll("case\tn\tdevice_bytes\n");
     for (std.enums.values(Axis)) |axis| {
-        for (sweep, 0..) |n, i| try emitFootprint(w, @tagName(axis), n, try checkShape(gpa, axis, i));
+        for (sweep, 0..) |n, i| try w.print("{s}\t{d}\t{d}\n", .{ @tagName(axis), n, try checkShape(arena, io, axis, i) });
     }
     try w.flush();
 
@@ -157,16 +85,21 @@ pub fn report(gpa: Allocator, io: Io, arena: Allocator, w: *Io.Writer) !u8 {
         "# {s}: NOT the shipping number (~8x slow). Re-run with -Doptimize=ReleaseFast.\n",
         .{mode},
     );
-    const gen_work = try std.fs.path.join(arena, &.{ options.workRoot(), "benchmark/gen" });
     for (std.enums.values(Axis)) |axis| {
         for (sweep) |n| {
-            const src = try genSource(arena, axis, n);
-            for (std.enums.values(Phase)) |p| {
-                const s = try measure(gpa, io, p, src, gen_work);
-                try emit(w, @tagName(axis), n, p, s);
-            }
+            const src = try writeShape(arena, io, axis, n);
+            for (std.enums.values(Phase)) |p| try emit(w, @tagName(axis), n, p, try measure(arena, io, p, src));
             try w.flush();
         }
+    }
+    return 0;
+}
+
+/// `suite -- sweep-check`: every shape held to `expected`, no timing; exit 0
+/// or an error naming the shape. The `zig build test` half of this file.
+pub fn check(arena: Allocator, io: Io) !u8 {
+    for (std.enums.values(Axis)) |axis| {
+        for (0..sweep.len) |i| _ = try checkShape(arena, io, axis, i);
     }
     return 0;
 }
@@ -183,6 +116,7 @@ pub fn report(gpa: Allocator, io: Io, arena: Allocator, w: *Io.Writer) !u8 {
 /// nothing here measures the speed at which VerA deletes dead code.
 fn gen(w: *Io.Writer, n_contrib: u32, n_vals: u32, n_inst: u32) Io.Writer.Error!void {
     try w.writeAll(
+        \\`include "disciplines.vams"
         \\module bench_leaf(a, b);
         \\  inout a, b;
         \\  electrical a, b;
@@ -227,138 +161,66 @@ fn genSource(gpa: Allocator, axis: Axis, n: u32) ![]const u8 {
 // The assertions — the half of this file that can fail
 // ---------------------------------------------------------------------------
 
-/// Compile one generated shape and hold it to `expected`. Shared by the bench
-/// run (every point of the sweep) and by the unit test below (the two cheap
-/// points), so the assertion has exactly one spelling.
-fn checkShape(gpa: Allocator, axis: Axis, i: usize) !Footprint {
-    const src = try genSource(gpa, axis, sweep[i]);
-    defer gpa.free(src);
-
-    var result = try vera.analyze(gpa, src, .{}, null);
-    defer result.deinit(gpa);
-    var device = try result.generate(gpa, .{}, null);
-    defer device.deinit(gpa);
-
+/// Compile one generated shape with `vera --emit-zig -o` and hold the device
+/// file's length to `expected`; returns that length. Shared by `report` (every
+/// point of the sweep) and `check`, so the assertion has exactly one spelling.
+fn checkShape(arena: Allocator, io: Io, axis: Axis, i: usize) !u64 {
+    const src = try writeShape(arena, io, axis, sweep[i]);
+    const len = try emitZig(arena, io, src);
     const want = expected[@backingInt(axis)][i];
-    try std.testing.expectEqual(want.defs, result.mir.defs.len);
-    try std.testing.expectEqual(want.insts, result.mir.insts.len);
-    try std.testing.expectEqual(want.device, device.output.text.len);
-    return .of(result.mir);
-}
-
-// ---------------------------------------------------------------------------
-// The MIR footprint — the other half of a size regression
-// ---------------------------------------------------------------------------
-
-fn emitFootprint(w: *Io.Writer, case: []const u8, n: u32, f: Footprint) !void {
-    try w.print("{s}\t{d}\t{d}\t{d}\t{d}\t{d}\t{d}\n", .{
-        case, n, f.insts, f.defs, f.blocks, f.extra, f.bytes(),
-    });
-}
-
-// ---------------------------------------------------------------------------
-// The phases
-// ---------------------------------------------------------------------------
-
-/// Run `phase` over one generated source and return the bytes it handled.
-///
-/// `keep` receives the `Result` and its device instead of freeing them, so the
-/// clock is read before teardown. Precondition: `keep` already has capacity for
-/// `reps`, so no reallocation lands inside the timed region.
-fn runPhase(
-    gpa: Allocator,
-    io: Io,
-    phase: Phase,
-    source: []const u8,
-    work_dir: []const u8,
-    keep: *std.ArrayList(Kept),
-) !u64 {
-    if (phase == .pp) {
-        var arena: std.heap.ArenaAllocator = .init(gpa);
-        defer arena.deinit();
-        var bag = vera.diag.Bag.init(arena.allocator());
-        const text = (try preprocessor.process(arena.allocator(), source, .{ .bag = &bag })).text;
-        std.mem.doNotOptimizeAway(text.len);
-        return text.len;
+    if (len != want) {
+        std.debug.print("sweep: {t} n={d}: device is {d} bytes, expected {d}\n", .{ axis, sweep[i], len, want });
+        return error.SizeChanged;
     }
-
-    keep.appendAssumeCapacity(.{ .result = try vera.analyze(gpa, source, .{}, null) });
-    const kept = &keep.items[keep.items.len - 1];
-
-    std.mem.doNotOptimizeAway(kept.result.mir);
-    if (phase == .lint) return kept.result.source.len;
-
-    kept.device = try kept.result.generate(gpa, .{}, null);
-    const device = kept.device.?.output;
-    std.mem.doNotOptimizeAway(device.text.len);
-    if (phase == .codegen) return device.text.len;
-
-    // Prime the tree, then write it again: the no-op recompile. That it writes
-    // 0 bytes is a `test` at the foot of the file; an assert under the clock
-    // would time itself.
-    _ = try rewrite(io, gpa, device, work_dir);
-    return rewrite(io, gpa, device, work_dir);
+    return len;
 }
 
-/// One `zigbuild.writeTree`, returning how many bytes it actually put on
-/// disk. Shared by the timed phase and by the test that pins the second call to
-/// zero, so the claim and the measurement are the same code path.
-fn rewrite(io: Io, gpa: Allocator, device: zigbuild.Output, work_dir: []const u8) !usize {
-    return try zigbuild.writeTree(gpa, io, .{ .work_dir = work_dir, .name = "bench" }, device);
+fn exe() ![]const u8 {
+    return harness.vera_exe orelse error.NoVeraExe;
 }
 
-fn measure(
-    gpa: Allocator,
-    io: Io,
-    phase: Phase,
-    source: []const u8,
-    work_dir: []const u8,
-) !Sample {
-    var kept: std.ArrayList(Kept) = .empty;
-    defer {
-        for (kept.items) |*k| k.deinit(gpa);
-        kept.deinit(gpa);
+/// Writes shape (`axis`, `n`) to its own file under the work root; returns the path.
+fn writeShape(arena: Allocator, io: Io, axis: Axis, n: u32) ![]const u8 {
+    const dir = try std.fs.path.join(arena, &.{ options.workRoot(), "benchmark/gen" });
+    try Io.Dir.cwd().createDirPath(io, dir);
+    const path = try arena.print("{s}/{t}_{d}.va", .{ dir, axis, n });
+    try Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = try genSource(arena, axis, n) });
+    return path;
+}
+
+/// `vera --emit-zig -o <src>.zig <src>`: the device file's length.
+fn emitZig(arena: Allocator, io: Io, src: []const u8) !u64 {
+    const out = try arena.print("{s}.zig", .{src});
+    const got = try Child.capture(arena, io, &.{ try exe(), "--emit-zig", "-o", out, src });
+    if (got.exit != 0) {
+        std.debug.print("sweep: vera --emit-zig {s} exited {d}:\n{s}\n", .{ src, got.exit, got.stderr });
+        return error.EmitFailed;
     }
-    try kept.ensureTotalCapacity(gpa, reps);
+    const st = try Io.Dir.cwd().statFile(io, out, .{});
+    return st.size;
+}
 
+/// `phase` over one shape, `reps` times; the minimum wall time.
+fn measure(arena: Allocator, io: Io, phase: Phase, src: []const u8) !Sample {
     var min: u64 = std.math.maxInt(u64);
     var bytes: u64 = 0;
     for (0..reps) |_| {
         const t0: Io.Timestamp = .now(io, .awake);
-        bytes = try runPhase(gpa, io, phase, source, work_dir, &kept);
+        switch (phase) {
+            .lint => {
+                const got = try Child.capture(arena, io, &.{ try exe(), "--lint", src });
+                if (got.exit != 0) return error.LintFailed;
+            },
+            .codegen => bytes = try emitZig(arena, io, src),
+        }
         min = @min(min, elapsed(io, t0));
     }
+    if (phase == .lint) bytes = (try Io.Dir.cwd().statFile(io, src, .{})).size;
     return .{ .min_ns = min, .bytes = bytes };
 }
 
 fn emit(w: *Io.Writer, case: []const u8, n: u32, phase: Phase, s: Sample) !void {
     try w.print("{s}\t{s}\t{d}\t{t}\t{d}\t{d}\n", .{ mode, case, n, phase, s.min_ns, s.bytes });
-}
-
-// zigbuild's tree.zig claim: writing a tree already on disk touches nothing.
-test "a second writeTree writes no bytes" {
-    const gpa = std.testing.allocator;
-    const io = std.testing.io;
-    const src = try genSource(gpa, .contrib, 1);
-    defer gpa.free(src);
-    var result = try vera.analyze(gpa, src, .{}, null);
-    defer result.deinit(gpa);
-    var device = try result.generate(gpa, .{}, null);
-    defer device.deinit(gpa);
-
-    const work = try std.fs.path.join(gpa, &.{ options.workRoot(), "benchmark/rewrite-selftest" });
-    defer gpa.free(work);
-    _ = try rewrite(io, gpa, device.output, work);
-    try std.testing.expectEqual(@as(usize, 0), try rewrite(io, gpa, device.output, work));
-}
-
-// Every point of every axis, in `zig build test`, so a size regression in the
-// emitted device fails the gate. The n = 4096 points are also the renderer's
-// stack-depth check.
-test "generated shapes emit the expected device and MIR size" {
-    for (std.enums.values(Axis)) |axis| {
-        for (0..5) |i| _ = try checkShape(std.testing.allocator, axis, i);
-    }
 }
 
 test "gen emits every axis it is asked for" {

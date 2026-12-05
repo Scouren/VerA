@@ -59,7 +59,7 @@ pub fn acceptRejectCompiler(cfg: *const harness.Config) harness.Compiler {
 
 // ---- private ----
 
-const Mode = enum { run, check };
+const Mode = enum { run, check, lint };
 
 /// `vera`'s arguments for fixture `f`: `fixture.zig` `argv`'s rules (the
 /// conformance harness's `vera.conf`), plus the suite's knobs. `work` is the
@@ -67,7 +67,11 @@ const Mode = enum { run, check };
 fn argv(arena: std.mem.Allocator, cfg: *const harness.Config, f: Fixture, d: tb.Spec, mode: Mode, work: []const u8) ![]const []const u8 {
     var a: std.ArrayList([]const u8) = .empty;
     try a.append(arena, harness.vera_exe orelse return error.NoVeraExe);
-    try a.append(arena, if (mode == .run) "--run" else "--check");
+    try a.append(arena, switch (mode) {
+        .run => "--run",
+        .check => "--check",
+        .lint => "--check",
+    });
     const rel = f.path[@min(f.root.len + 1, f.path.len)..];
     if (std.mem.startsWith(u8, rel, "verilog-a/")) try a.append(arena, "--sim=verilogA");
     try a.appendSlice(arena, &.{ "--no-std-defs", "-I", try harness.includeDir(arena), "-I", f.dir() });
@@ -115,16 +119,16 @@ fn checkAcceptReject(
 
 fn check(
     ctx: *const anyopaque,
-    gpa: std.mem.Allocator,
+    _: std.mem.Allocator,
     io: Io,
     arena: std.mem.Allocator,
     f: Fixture,
-    source: []const u8,
+    _: []const u8,
     d: tb.Spec,
     w: *Io.Writer,
 ) anyerror!Result {
     const cfg: *const harness.Config = @ptrCast(@alignCast(ctx));
-    if (d.harness.reject.len != 0) return verifyRejected(gpa, f, source, d, w);
+    if (d.harness.reject.len != 0) return verifyRejected(arena, io, try argv(arena, cfg, f, d, .lint, ""), f, d, w);
     // One work directory per fixture, keyed on the whole relative path: two
     // fixtures may declare the same module name AND share a file name, and a
     // shared scratch would race them onto one `device.zig`. The child runs

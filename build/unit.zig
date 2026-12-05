@@ -44,7 +44,6 @@ pub fn add(g: Graph, ams: bool) Added {
     const results_dir = g.results_dir;
     const contract = byName(g.mods, "contract");
     const std_kernels = byName(g.mods, "std_kernels");
-    const vera = byName(g.mods, "vera");
 
     const fmt = b.addFmt(.{ .paths = b.pathList(&.{ "lib", "src", "tests", "tools", "build.zig", "build" }), .check = true });
     test_step.dependOn(&fmt.step);
@@ -168,10 +167,7 @@ pub fn add(g: Graph, ams: bool) Added {
     b.step("test-downstream", "VerA as ESPice calls it: tests/downstream/espice.zig only").dependOn(&ds_run.step);
 
     const suite_mod = m.make("tests/suite.zig", &.{
-        .{ .name = "vera", .module = vera },
-        .{ .name = "frontend", .module = byName(mods, "frontend") },
         .{ .name = "codegen", .module = byName(mods, "codegen") },
-        .{ .name = "zigbuild", .module = byName(mods, "zigbuild") },
     });
     // `suite_options`'s paths are read from the environment at run time,
     // not compiled in (R5, research/builds.md: see tests/suite_options.zig

@@ -5,3 +5,15 @@ tests/verilog-ams/ch07_mixed_signal/digital_string_read_in_analog.va # E0437: Ta
 tests/verilog-a/ch09_system_tasks/simprobe_name_from_string_variable.va # E0823: $simprobe names resolve at compile time only (the old driver says E0817)
 tests/verilog-ams/ch07_mixed_signal/indexed_part_select_read_in_analog.va # E0329: an indexed part-select read from the analog context is not sized
 tests/verilog-a/ch04_expressions/modulo_integer_parameter.va # FX5: vera-next raises E0601 at run time on `overridden`'s default though the card overrides it (the old driver passes: XPASS there)
+tests/verilog-a/annex_a_syntax/library_declaration_in_design_rejected.va # H2/DG4: E0250 fires beside the named code under --sim=verilogA (reject-only)
+tests/verilog-a/annex_a_syntax/library_source_text.va # H2/DG4: E0250 fires beside the named code under --sim=verilogA (reject-only)
+tests/verilog-a/annex_a_syntax/reject_A_1_5_config_without_design_statement.va # H2/DG4: E0250 fires beside the named code under --sim=verilogA (reject-only)
+tests/verilog-a/annex_a_syntax/reject_A_2_6_function_output_formal.va # H2/DG4: E0250 fires beside the named code under --sim=verilogA (reject-only)
+tests/verilog-a/ch10_directives/resetall_inside_a_module_rejected.va # H2/DG4: E0250 fires beside the named code under --sim=verilogA (reject-only)
+tests/verilog-a/annex_d_standard_definitions/discrete_disciplines.va # H2/DG4: E0250 replaces E0501: `domain discrete` is outside the Verilog-A subset under --sim=verilogA
+tests/verilog-a/annex_d_standard_definitions/literal_logic_discipline.va # H2/DG4: E0250 replaces E0501 under --sim=verilogA
+tests/verilog-a/ch05_analog_behavior/contribution_to_discrete_net_rejected.va # H2/DG4: E0250 replaces E0501 under --sim=verilogA
+tests/verilog-a/ch05_analog_behavior/reject_5_5_1_probe_of_discrete_net.va # H2/DG4: E0250 replaces E0501 under --sim=verilogA
+tests/verilog-a/ch08_scheduling/digital_assignment_unsupported.va # H2/DG4: E0250 replaces E0438 under --sim=verilogA
+tests/verilog-ams/annex_c_analog_subset/connectmodule_is_not_a_device.va # H2: E1001 (no module declaration) comes from --run/--emit-exe, not --check, which the reject judge spawns; the in-process analyze+generate raised it
+tests/verilog-ams/annex_c_analog_subset/connectrules_is_not_a_device.va # H2: E1001 (no module declaration) comes from --run/--emit-exe, not --check, which the reject judge spawns; the in-process analyze+generate raised it

@@ -76,6 +76,11 @@ pub fn main(init: std.process.Init) !u8 {
         if (std.mem.eql(u8, a, "spice")) return spice_decks.run(init, vera_exe, &args);
         if (std.mem.eql(u8, a, "golden")) return harness.usage(init.io, "golden: use `zig build golden -Dgolden-record=DIR` or `-Dgolden-against=DIR`");
         if (std.mem.eql(u8, a, "canary")) return canary.run(init);
+        if (std.mem.eql(u8, a, "sweep-check")) {
+            var arena_state: std.heap.ArenaAllocator = .init(init.gpa);
+            defer arena_state.deinit();
+            return size_sweep.check(arena_state.allocator(), init.io);
+        }
     }
     return benchmark(init, first, &args, true);
 }

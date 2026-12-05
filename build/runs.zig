@@ -241,4 +241,13 @@ pub fn add(g: Graph, suite_exe: *Build.Step.Compile, check: *Build.Step, espice_
     canary.expectExitCode(0);
     canary.has_side_effects = true;
     test_step.dependOn(&canary.step);
+
+    // The generated shapes' device sizes (tests/suite/SizeSweep.zig `expected`).
+    const sweep = b.addRunArtifact(suite_exe);
+    sweep.addArtifactArg2(exe, .{});
+    sweep.addArg("sweep-check");
+    common.setSuiteEnv(b, sweep);
+    sweep.expectExitCode(0);
+    sweep.has_side_effects = true;
+    test_step.dependOn(&sweep.step);
 }

@@ -246,7 +246,7 @@ fn gateTerminals(s: *Sema, rules: []const Rule, i: Instance.Index, hits: *std.Ar
             // §3.9 "If not specified, an error will result during discipline
             // resolution": the terminal's side of the mixed net has none.
             const bottom = in_force orelse {
-                try s.fail(.E0960, module.file, last.toRef(), "`{s}` is of continuous discipline `{s}` and a terminal of a digital gate", .{ ip.stringToSlice(sig), up });
+                try s.failRule(.{ .note = "the primitive's side of the net is discrete, so the net is mixed, and no `default_discipline is in force to name that side's discipline", .help = "put `default_discipline logic (or another discrete discipline) before the primitive" }, .E0960, module.file, last.toRef(), "`{s}` is of continuous discipline `{s}` and a terminal of a digital gate", .{ ip.stringToSlice(sig), up });
                 continue;
             };
             const why: ?[]const u8 = if (whole == null)

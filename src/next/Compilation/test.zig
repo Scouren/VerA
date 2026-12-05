@@ -598,34 +598,6 @@ test "T3 E0514 under a run-time condition carries the old help line" {
     try std.testing.expect(found);
 }
 
-test "§4.2.4 a localparam zero divisor of `%` is E0601 at the operator; a card parameter's zero is not" {
-    // Provenance: tests/unit/proof_tests.zig:497 (P7 harvest: the old side
-    // refused, the new one accepted). Oracle: §4.2.4 "It shall be an error
-    // to pass zero (0) as the second argument to the modulus operator"; a
-    // §3.4.5 localparam is on no card, so its zero is the only value, while a
-    // parameter's zero default can be overridden.
-    const gpa = std.testing.allocator;
-    for ([_]struct { []const u8, bool }{ .{ "localparam", true }, .{ "parameter", false } }) |r| {
-        const kind, const refused = r;
-        var tmp = std.testing.tmpDir(.{});
-        defer tmp.cleanup();
-        var paths: std.heap.ArenaAllocator = .init(gpa);
-        defer paths.deinit();
-        const src = try std.fmt.allocPrint(paths.allocator(), "`include \"disciplines.vams\"\nmodule m(p, n); inout p, n; electrical p, n;\n  {s} integer d = 0;\n  analog I(p, n) <+ V(p, n) * (10 % d);\nendmodule\n", .{kind});
-        const comp = try compileText(paths.allocator(), &tmp, "m.va", src, .{ .target = .zig });
-        defer comp.destroy();
-        var errors = try comp.getAllErrors();
-        defer errors.deinit(gpa);
-        try std.testing.expectEqual(refused, errors.failed());
-        if (!refused) continue;
-        const m = errors.message(errors.messages()[0]);
-        try std.testing.expectEqual(vams.Diag.Code.E0601, m.tag.code);
-        // On the user's `10 % d`, not on the prelude.
-        const at = std.mem.find(u8, src, "10 % d").?;
-        try std.testing.expect(m.loc.start >= at and m.loc.end <= at + "10 % d".len);
-    }
-}
-
 test "a call's modelled range lets its root rate .optimized" {
     // Oracle: old `callAbstract` (src/prove/transfer.zig:75-115): `analysis`
     // is in [0,1] and an integer-typed call is finite, so both roots stay

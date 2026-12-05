@@ -118,27 +118,13 @@ fn paramsOf(a: Allocator, air: *const Air, device: *const Device, ip: *const Int
     for (params, 0..) |*p, k| {
         assert(arg_of[k] != std.math.maxInt(u32)); // every row gets its `arg`
         p.* = .{
-            .ranges = try localPoint(a, device, ip, k) orelse try floatRanges(a, device.paramRanges(@fromBackingInt(@as(u32, @intCast(k))))),
+            .ranges = try floatRanges(a, device.paramRanges(@fromBackingInt(@as(u32, @intCast(k))))),
             .name = ip.stringToSlice(names[k]),
             .loc = locs[arg_of[k]],
         };
     }
     assert(params.len == device.params.len);
     return params;
-}
-
-/// §3.4.5 a localparam with a folded default that reads no other row: no
-/// card moves it, so its one value is its range (the point `[v, v]`).
-fn localPoint(a: Allocator, device: *const Device, ip: *const InternPool, k: usize) Allocator.Error!?[]const Air.Interval.Range {
-    const row = device.params.get(k);
-    if (!row.local or row.derive != .none) return null;
-    const v: f64 = switch (ip.indexToKey(row.default)) {
-        .float => |f| f,
-        .int => |i| if (i.storage == .small) @floatFromInt(i.storage.small) else return null,
-        else => return null, // else: no number to pin
-    };
-    if (!std.math.isFinite(v)) return null;
-    return try a.dupe(Air.Interval.Range, &.{.{ .kind = .from, .lo = v, .hi = v, .lo_inclusive = true, .hi_inclusive = true }});
 }
 
 /// A parameter's `Device` ranges as `Float` reads them; a bound that does

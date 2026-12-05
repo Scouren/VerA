@@ -712,6 +712,11 @@ fn genInst(f: *Function, inst: Inst.Index) Error!void {
         .assign => {
             const slot = data.bin_op.lhs.toIndex().?;
             if (f.arrayOf(f.dg.air.typeOfIndex(f.dg.ip, slot)) != null) return f.assignArray(slot, data.bin_op.rhs);
+            if (f.patchedBase(@backingInt(slot))) |b| {
+                try f.line();
+                try f.print("{{ const k: i64 = {d}; ", .{@backingInt(slot) - b});
+                return f.patchWrite(inst, b, data.bin_op.rhs);
+            }
             try f.line();
             try f.print("{f} = ", .{f.slotName(slot)});
             try f.widened(slot, data.bin_op.rhs);
@@ -1042,6 +1047,16 @@ fn genArraySlot(f: *Function, i: u32) Error!void {
     const kw = if (assigned) "var" else "const";
     const elem: TypeText = .{ .int = is_int, .mask = live.mask(i) };
     try f.line();
+    if (f.dg.held_sites[i]) |sites| {
+        // #82: no frame copy; each store site's (written, index, value).
+        f.uses.inst = true;
+        for (0..sites.len) |j| {
+            try f.print("var s{0d}_w{1d} = false; var s{0d}_k{1d}: i64 = 0; var s{0d}_v{1d}: {2f} = ", .{ i, j, elem });
+            if (is_int) try f.print("0;", .{}) else try f.print("F.zTo(S, 0x{f}, S.con(0.0));", .{live.mask(i)});
+            try f.print(" _ = .{{ &s{0d}_w{1d}, &s{0d}_k{1d}, &s{0d}_v{1d} }};", .{ i, j });
+        }
+        return;
+    }
     if (f.dg.held_field[i]) |field| {
         // §5.10 the values the last accepted point left.
         f.uses.inst = true;
@@ -1056,6 +1071,46 @@ fn genArraySlot(f: *Function, i: u32) Error!void {
         try f.print(");", .{});
     }
     try f.print(" _ = &s{d};", .{i});
+}
+
+/// The first slot of the patched held array (#82, `state.planPatches`)
+/// slot `i` is an element of, or null.
+fn patchedBase(f: *const Function, i: u32) ?u32 {
+    const b = array.base(f.dg, i) orelse return null;
+    return if (f.dg.held_sites[b] != null) b else null;
+}
+
+/// After `{ const k: i64 = <index>; `: store site `inst` of patched array
+/// `b` records `(true, k, value)` when `k` is inside the array (§3.2.2: an
+/// index outside writes nothing), and closes the block.
+fn patchWrite(f: *Function, inst: Inst.Index, b: u32, value: Ref) Error!void {
+    const j = f.dg.held_site_of[@backingInt(inst)];
+    assert(j != state.no_site);
+    try f.print("if (k >= 0 and k < {d}) {{ s{1d}_w{2d} = true; s{1d}_k{2d} = k; s{1d}_v{2d} = ", .{ state.arrayLen(f.dg, b).?, b, j });
+    if (isInt(f.dg.ip, f.dg.air.instructions.items(.data)[b].ty)) try f.int(value) else try f.widened(@fromBackingInt(b), value);
+    try f.print("; }} }}", .{});
+}
+
+/// After `<label>: { const k: i64 = <index>; `: element `k` of patched
+/// array `b`: the latest written site that wrote it (sites run in source
+/// order, once each), else the `Instance` field, else (outside the array)
+/// `oob` or the element type's zero. Closes the block.
+fn patchRead(f: *Function, inst: Inst.Index, b: u32, oob: ?Ref) Error!void {
+    const sites = f.dg.held_sites[b].?;
+    const field = f.dg.held_field[b].?;
+    const is_int = isInt(f.dg.ip, f.dg.air.instructions.items(.data)[b].ty);
+    const m = f.dg.live.mask(b);
+    f.uses.inst = true;
+    try f.print("break :{f} ", .{Label{ .i = @backingInt(inst) }});
+    var j = sites.len;
+    while (j > 0) {
+        j -= 1;
+        try f.print("if (s{0d}_w{1d} and s{0d}_k{1d} == k) s{0d}_v{1d} else ", .{ b, j });
+    }
+    try f.print("if (k >= 0 and k < {d}) ", .{state.arrayLen(f.dg, b).?});
+    if (is_int) try f.print("M.zInstIA(S, inst, \"{s}\", @intCast(k)) else ", .{field}) else try f.print("F.zTo(S, 0x{f}, M.zInstA(S, inst, \"{s}\", @intCast(k))) else ", .{ m, field });
+    if (oob) |v| try f.widened(inst, v) else if (is_int) try f.print("0", .{}) else try f.print("F.zTo(S, 0x{f}, S.con(0.0))", .{m});
+    try f.print("; }}", .{});
 }
 
 /// A run-time-index chain over a §3.2.2 array (`array.zig`) as one indexed
@@ -1075,6 +1130,11 @@ fn genFused(f: *Function, inst: Inst.Index, row: array.Fused) Error!void {
             try f.line();
             try f.print("const v{d} = {f}: {{ const k: i64 = ", .{ i, Label{ .i = i } });
             try f.int(row.k);
+            if (f.dg.held_sites[b] != null) {
+                try f.print("; ", .{});
+                try f.patchRead(inst, b, row.v);
+                return f.print(";", .{});
+            }
             try f.print("; break :{f} if (k >= 0 and k < {d}) s{d}[@intCast(k)] else ", .{ Label{ .i = i }, a.count, b });
             try f.widened(inst, row.v);
             try f.print("; }};", .{});
@@ -1083,6 +1143,10 @@ fn genFused(f: *Function, inst: Inst.Index, row: array.Fused) Error!void {
             try f.line();
             try f.print("{{ const k: i64 = ", .{});
             try f.int(row.k);
+            if (f.dg.held_sites[b] != null) {
+                try f.print("; ", .{});
+                return f.patchWrite(inst, b, row.v);
+            }
             try f.print("; if (k >= 0 and k < {d}) s{d}[@intCast(k)] = ", .{ a.count, b });
             try f.widened(a.slot, row.v);
             try f.print("; }}", .{});
@@ -1179,7 +1243,14 @@ fn genValue(f: *Function, inst: Inst.Index, tag: Inst.Tag, data: Inst.Data) Erro
             f.uses.x = true;
             return f.print("x[{d}]", .{data.ty_index.index});
         },
-        .load => return f.print("{f}", .{f.slotName(data.un_op.toIndex().?)}),
+        .load => {
+            const slot = @backingInt(data.un_op.toIndex().?);
+            if (f.patchedBase(slot)) |b| {
+                try f.print("{f}: {{ const k: i64 = {d}; ", .{ Label{ .i = @backingInt(inst) }, slot - b });
+                return f.patchRead(inst, b, null);
+            }
+            return f.print("{f}", .{f.slotName(data.un_op.toIndex().?)});
+        },
         // §4.2.4 real arithmetic over the family's methods.
         .fadd, .fsub, .fmul, .fdiv => {
             try f.print("(", .{});

@@ -254,7 +254,13 @@ fn nativeCase(arena: Allocator, io: Io, vera_exe: []const u8, flags: []const []c
         ran.stderr = try std.mem.concat(arena, u8, &.{ ran.stderr[0..at], ran.stderr[@min(end + 1, ran.stderr.len)..] });
     }
     // `// native-state: 2|4|rerun` pins what the default `--state=auto` runs.
-    if (flags.len == 1 and !two_state) if (pinnedState(source)) |want| if (want != state) {
+    // vera-next has no 2-state mode (IEEE 1364 §4.1 is 4-state; usage.zig, Q2):
+    // a `2`/`rerun` pin names the old compiler's optimisation, whose transcript
+    // is the 4-state one either way, so the pin is `4` there and the golden diff
+    // below stays the oracle. ponytail: C2/R2 drops the old arm with the flag.
+    const next = std.mem.endsWith(u8, vera_exe, "vera-next");
+    if (flags.len == 1 and !two_state) if (pinnedState(source)) |pin| if (@as(RunState, if (next) .four else pin) != state) {
+        const want = pin;
         try w.print("FAIL {s}: `--state=auto` ran {t}, the fixture pins {t}\n", .{ case, state, want });
         return .{ .pass = false, .fallback = fallback, .state = state };
     };

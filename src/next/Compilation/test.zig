@@ -995,3 +995,34 @@ test "W0650 reports two units a macro expansion locates at one place, as the old
     try std.testing.expect(n_strict >= 2);
     try std.testing.expectEqual(n_strict, n);
 }
+
+test "TX3 d: a refusal in each of two expansions of one macro argument is two reports at one place, as the old driver gave" {
+    // Oracle: the old driver on unnamed_generate_instance_reference_rejected.va,
+    // whose `CHECKX` expands `genblk1.u1.gain` twice at one invocation: two
+    // E0998 at `43:5` (the old bag keyed on the preprocessed start); the
+    // bundle's dedupe (same code, file and start) kept one.
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var paths: std.heap.ArenaAllocator = .init(gpa);
+    defer paths.deinit();
+    const src =
+        \\`include "disciplines.vams"
+        \\`define TWICE(e) x = (e) + (e)
+        \\module m(p); inout p; electrical p; real x;
+        \\  if (1) begin real g; end
+        \\  analog begin
+        \\    `TWICE(genblk1.g);
+        \\    I(p) <+ x;
+        \\  end
+        \\endmodule
+        \\
+    ;
+    const comp = try compileText(paths.allocator(), &tmp, "m.va", src, .{ .target = .lint });
+    defer comp.destroy();
+    var errors = try comp.getAllErrors();
+    defer errors.deinit(gpa);
+    var n: usize = 0;
+    for (errors.messages()) |i| n += @intFromBool(errors.message(i).tag.code == .E0998);
+    try std.testing.expectEqual(@as(usize, 2), n);
+}

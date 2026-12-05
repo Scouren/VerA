@@ -459,6 +459,73 @@ test "analyze: a loop nested d deep costs rounds growing with d, not rounds^d" {
     for (2..rounds.len) |d| try std.testing.expect(rounds[d] <= rounds[d - 1] + 16 * @as(u32, @intCast(d)));
 }
 
+test "analyze: a slot read n times with n writers costs the verdict O(n), not O(n^2) (FLOATMEM)" {
+    // Oracle: the bytes the verdict asks for, counted. Every read of a slot
+    // names the same writers, so a root's slice walk pushes them once; it
+    // pushed them once per read (generate_loop_4097_instances: 9.2 M stack
+    // entries, +37 MB). Program: n times `s = s + p0` (each write reads
+    // the slot, so every pending writer was pushed again), the root a read.
+    const n = 1024;
+    const Counting = struct {
+        child: Allocator,
+        bytes: usize = 0,
+        fn allocator(c: *@This()) Allocator {
+            return .{ .ptr = c, .vtable = &.{ .alloc = alloc_, .resize = resize_, .remap = remap_, .free = free_ } };
+        }
+        fn alloc_(ctx: *anyopaque, len: usize, a: std.mem.Alignment, ra: usize) ?[*]u8 {
+            const c: *@This() = @ptrCast(@alignCast(ctx));
+            c.bytes += len;
+            return c.child.rawAlloc(len, a, ra);
+        }
+        fn resize_(ctx: *anyopaque, m: []u8, a: std.mem.Alignment, len: usize, ra: usize) bool {
+            const c: *@This() = @ptrCast(@alignCast(ctx));
+            const ok = c.child.rawResize(m, a, len, ra);
+            if (ok and len > m.len) c.bytes += len - m.len;
+            return ok;
+        }
+        fn remap_(ctx: *anyopaque, m: []u8, a: std.mem.Alignment, len: usize, ra: usize) ?[*]u8 {
+            const c: *@This() = @ptrCast(@alignCast(ctx));
+            const r = c.child.rawRemap(m, a, len, ra);
+            if (r != null and len > m.len) c.bytes += len - m.len;
+            return r;
+        }
+        fn free_(ctx: *anyopaque, m: []u8, a: std.mem.Alignment, ra: usize) void {
+            const c: *@This() = @ptrCast(@alignCast(ctx));
+            c.child.rawFree(m, a, ra);
+        }
+    };
+    const gpa = std.testing.allocator;
+    var ip: InternPool = try .init(gpa);
+    defer ip.deinit(gpa);
+    var b: Air.Builder = try .init(gpa);
+    defer b.deinit(gpa);
+    var main: std.ArrayList(Inst.Index) = .empty;
+    defer main.deinit(gpa);
+    const x = try b.addInst(gpa, .{ .tag = .probe, .data = .{ .ty_index = .{ .ty = .real_type, .index = 0 } } });
+    const slot = try b.addInst(gpa, .{ .tag = .alloc, .data = .{ .ty = .real_type } });
+    try main.appendSlice(gpa, &.{ x, slot });
+    for (0..n) |_| {
+        const ld = try b.addUnOp(gpa, .load, .fromIndex(slot));
+        const sum = try b.addBinOp(gpa, .fadd, .fromIndex(ld), .fromIndex(x));
+        try main.appendSlice(gpa, &.{ ld, sum, try b.addBinOp(gpa, .assign, .fromIndex(slot), .fromIndex(sum)) });
+    }
+    const last = try b.addUnOp(gpa, .load, .fromIndex(slot));
+    try main.appendSlice(gpa, &.{ last, try b.addUnOp(gpa, .ret, .fromIndex(last)) });
+    const reads = [_]Inst.Ref{.fromIndex(last)};
+    var air = try b.finish(gpa, main.items);
+    defer air.deinit(gpa);
+    var counting: Counting = .{ .child = gpa };
+    var wip: Diag.Wip = .init(gpa);
+    defer wip.deinit();
+    var f = try analyze(counting.allocator(), air, &ip, .{ .roots = &.{.{ .refs = &reads }} }, &wip);
+    defer f.deinit(counting.allocator());
+    try std.testing.expectEqual(Mode.optimized, f.verdict.modes[0]);
+    // Linear: 2.8 MB here, both Debug walks' tables included; pushing the
+    // writers per read added 4 bytes per (read, writer) pair, 2^20 of them
+    // (7.1 MB).
+    try std.testing.expect(counting.bytes < 4 << 20);
+}
+
 test {
     _ = domains;
     _ = rating;

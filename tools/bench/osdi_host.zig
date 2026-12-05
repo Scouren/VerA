@@ -10,7 +10,9 @@
 //! Build: zig build-exe -OReleaseFast -lc --dep abi -Mroot=tools/bench/osdi_host.zig -Mabi=lib/osdi_dyn/abi.zig
 //! Run:   ./osdi_host path/to/device.osdi
 //! With OSDI_HOST_DUMP set, it also prints each checksummed number on stderr, one per line after
-//! the label of the call that gave it, so two builds' outputs compare entry by entry (`diff`).
+//! the label of the call that gave it, so two builds' outputs compare entry by entry (`diff`); the
+//! node names, the noise sources and each Jacobian entry's (row, column) come first, so entries compare by position
+//! in the matrix when the two patterns differ.
 const std = @import("std");
 const abi = @import("abi");
 
@@ -82,10 +84,17 @@ pub fn main(init: std.process.Init.Minimal) void {
         while (name[k] != 0) : (k += 1) mixU(name[k]);
         label("param {d} {s} flags 0x{x}", .{ i, name, p.flags });
     }
+    for (0..n) |i| label("node {d} {s}", .{ i, d.nodes[i].name.? });
+    for (0..d.num_noise_src) |i| {
+        const ns = d.noise_sources.?[i];
+        label("noise source {d} {s} ({d},{d})", .{ i, ns.name.?, ns.nodes.node_1, ns.nodes.node_2 });
+    }
     for (0..nj) |k| {
-        mixU(d.jacobian_entries[k].nodes.node_1);
-        mixU(d.jacobian_entries[k].nodes.node_2);
-        mixU(d.jacobian_entries[k].flags);
+        const e = d.jacobian_entries[k];
+        mixU(e.nodes.node_1);
+        mixU(e.nodes.node_2);
+        mixU(e.flags);
+        label("jacobian entry {d} ({d},{d}) flags 0x{x}", .{ k, e.nodes.node_1, e.nodes.node_2, e.flags });
     }
 
     const null_name = [_]abi.Str{null};

@@ -19,6 +19,7 @@
 //! - `pub fn qPattern(dg: *DeclGen, p: *const stamps.Plan) Error![]u64`, `pub fn acDynAt(cols: []const u64, row: []const u64, q_row: []const u64, c: usize) bool`
 //! - `pub fn voltage(dg: *DeclGen, w: *std.Io.Writer, u: u32) Error!void`
 //! - `pub fn fail(dg: *DeclGen, comptime fmt: []const u8, args: anytype) Error`, `pub fn failCode`
+//! - `pub fn versions(air: Air, verdict: ?*const Air.Float.Verdict) bool`
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -440,7 +441,7 @@ fn prune(dg: *DeclGen) Error!void {
         assert(u < dg.nU());
         dg.probe_reads[u / 64] |= @as(u64, 1) << @intCast(u % 64);
     }
-    try dg.live.prune(dg.arena, dg.air.*, .{ .phase = .core, .ip = dg.ip, .roots = dg.ret_slot, .arrays = dg.device.arrays.items, .leaf = dg.hoist, .status_reads = dg.status_reads });
+    try dg.live.prune(dg.arena, dg.air.*, .{ .phase = .core, .ip = dg.ip, .roots = dg.ret_slot, .arrays = dg.device.arrays.items, .leaf = dg.hoist, .status_reads = dg.status_reads, .safe = dg.safe() });
 }
 
 /// Parameter `k`'s name: its `Model` field.
@@ -1202,11 +1203,11 @@ fn genCore(dg: *DeclGen, w: *std.Io.Writer, uses: Function.Uses, body: []const u
 // `.strict` one.
 fn box(dg: *DeclGen) Error!?[]const Air.Float.Guard {
     if (dg.options.strict) return null;
-    const v = dg.verdict orelse return null;
-    if (v.modes.len == 0 or !transcendental(dg.air.*)) return null;
+    if (!versions(dg.air.*, dg.verdict)) return null;
+    const v = dg.verdict.?;
     var guards: std.ArrayList(Air.Float.Guard) = .empty;
     for (v.modes, 0..) |mode, r| {
-        if (mode == .strict) return null;
+        assert(mode == .optimized);
         // CP6: the roots' boxes repeat a leaf's guard; test each once.
         for (v.box(r)) |g| {
             if (for (guards.items) |h| {
@@ -1216,6 +1217,25 @@ fn box(dg: *DeclGen) Error!?[]const Air.Float.Guard {
         }
     }
     return guards.items;
+}
+
+/// Per instruction, whether its domain holds for every legal input (the
+/// verdict's `safe`; null without a verdict or a proof).
+fn safe(dg: *const DeclGen) ?[]const bool {
+    const v = dg.verdict orelse return null;
+    if (v.safe.len == 0) return null;
+    assert(v.safe.len == dg.air.instructions.len);
+    return v.safe;
+}
+
+/// Whether a device of `air` under `verdict` is versioned (unless the
+/// options ask for strict): every root rated `.optimized`, and a
+/// transcendental for fast-math to pay off on. Otherwise its versioned
+/// text is its strict text, so a caller with both in mind builds one (F8).
+pub fn versions(air: Air, verdict: ?*const Air.Float.Verdict) bool {
+    const v = verdict orelse return false;
+    if (v.modes.len == 0 or !transcendental(air)) return false;
+    return std.mem.findScalar(Air.Float.Mode, v.modes, .strict) == null;
 }
 
 /// Writes guard `g`'s test, `zIn(<leaf>, lo, lo_open, hi, hi_open, nonzero)`.

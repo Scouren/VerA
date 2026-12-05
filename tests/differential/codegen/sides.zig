@@ -230,7 +230,8 @@ pub fn new(gpa: Allocator, arena: Allocator, io: Io, path: []const u8, source: [
     var r = try codegen.generate(gpa, .zig, .{ .air = &a.air, .ip = ip, .device = &a.device, .verdict = &f.verdict }, .{ .strict = true });
     defer r.deinit(gpa);
     const box = try boxOf(arena, &f.verdict);
-    var vr: ?codegen.Result = if (box != null) try codegen.generate(gpa, .zig, .{ .air = &a.air, .ip = ip, .device = &a.device, .verdict = &f.verdict }, .{}) else null;
+    // A device codegen does not version has one text: build it once (F8).
+    var vr: ?codegen.Result = if (box != null and codegen.zig.DeclGen.versions(a.air, &f.verdict)) try codegen.generate(gpa, .zig, .{ .air = &a.air, .ip = ip, .device = &a.device, .verdict = &f.verdict }, .{}) else null;
     defer if (vr) |*v| v.deinit(gpa);
     if (vr) |v| if (v == .fail) return .{ .fail = try arena.dupe(u8, v.fail.msg) };
     switch (r) {
@@ -265,13 +266,15 @@ pub fn new(gpa: Allocator, arena: Allocator, io: Io, path: []const u8, source: [
                 try ranges.append(arena, try arena.dupe(Air.Device.Range, a.device.paramRanges(@fromBackingInt(@intCast(k)))));
                 try arg_of.append(arena, @intCast(k));
             }
-            return .{ .ok = .{
-                .text = try arena.dupe(u8, out.text),
-                .versioned = if (vr) |v| try arena.dupe(u8, v.ok.text) else null,
-                .card = .{ .names = names.items, .defaults = defaults.items, .ranges = ranges.items, .elements = elements.items, .host_only = host_only.items, .n_u = @intCast(a.device.nodes.len), .box = box, .arg_of = arg_of.items, .args = args, .fd_skip = fd_skip, .holds = holds(&a.air), .filters = filters(&a.air) },
-                .optimized = optimized,
-                .roots = @intCast(f.verdict.modes.len),
-            } };
+            return .{
+                .ok = .{
+                    .text = try arena.dupe(u8, out.text),
+                    .versioned = if (vr) |v| try arena.dupe(u8, v.ok.text) else null,
+                    .card = .{ .names = names.items, .defaults = defaults.items, .ranges = ranges.items, .elements = elements.items, .host_only = host_only.items, .n_u = @intCast(a.device.nodes.len), .box = box, .arg_of = arg_of.items, .args = args, .fd_skip = fd_skip, .holds = holds(&a.air), .filters = filters(&a.air) },
+                    .optimized = optimized,
+                    .roots = @intCast(f.verdict.modes.len),
+                },
+            };
         },
     }
 }

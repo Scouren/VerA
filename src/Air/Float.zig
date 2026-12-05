@@ -147,6 +147,10 @@ pub const Verdict = struct {
     /// (`roots + 1` entries).
     guard_start: []u32,
     guards: []Guard,
+    /// Per instruction, or empty: its §4.3.2/§4.2.4 obligation is proven
+    /// for every legal input (the diagnostics' walk, unbounded probes): it
+    /// cannot stop the process, so a value nothing reads need not run.
+    safe: []bool = &.{},
 
     /// Returns root `r`'s guard box. Asserts that `r` names a root.
     pub fn box(v: Verdict, r: usize) []const Guard {
@@ -225,7 +229,7 @@ pub fn analyze(gpa: Allocator, air: Air, ip: *const InternPool, in: Input, wip: 
     // The diagnostics' walk, into scratch tables: an error must hold for
     // every legal input, never only inside the default box. Its own arena,
     // gone before the verdict's walk: the two never peak together.
-    const error_count = blk: {
+    const error_count, const safe = blk: {
         var diag_scratch: std.heap.ArenaAllocator = .init(gpa);
         defer diag_scratch.deinit();
         const da = diag_scratch.allocator();
@@ -235,10 +239,18 @@ pub fn analyze(gpa: Allocator, air: Air, ip: *const InternPool, in: Input, wip: 
             .whole_nan = false,
         }, &d);
         try rating.report(wip, air, ip, in, &d, wd.why, wd.dom_iv);
-        break :blk d.error_count;
+        const s = try gpa.alloc(bool, n);
+        // Under `--unknown-bound` the walk assumed the probes' bound: no
+        // proof for every input.
+        for (s, d.domain) |*x, dom| x.* = bound == null and dom == .proven;
+        break :blk .{ d.error_count, s };
     };
 
-    var f = try alloc(gpa, n, in.roots.len);
+    var f = alloc(gpa, n, in.roots.len) catch |e| {
+        gpa.free(safe);
+        return e;
+    };
+    f.verdict.safe = safe;
     errdefer f.deinit(gpa);
     f.error_count = error_count;
     const b = bound orelse default_unknown_bound;
@@ -266,6 +278,7 @@ pub fn deinit(f: *Float, gpa: Allocator) void {
     gpa.free(f.verdict.modes);
     gpa.free(f.verdict.guard_start);
     gpa.free(f.verdict.guards);
+    gpa.free(f.verdict.safe);
     f.* = undefined;
 }
 

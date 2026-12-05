@@ -1213,6 +1213,32 @@ test "§3.2 a string written before every read under card-fixed control is not h
     try std.testing.expect(std.mem.find(u8, r.ok.text, "line__held") == null);
 }
 
+test "§4.3.2 core does not run a domain check proven for every input whose value nothing reads (F8)" {
+    // sequential_ifs_10000's shape. Oracle: §4.3.2 a domain error stops the
+    // evaluation only for an input outside the domain; under `V(p) > -1.0`
+    // the argument `V(p) + 1.0` is positive for every input, so the `sqrt`
+    // cannot stop it, and core, whose outputs never read `x`, need not run
+    // it (10,000 of them doubled the device's build). An unguarded
+    // `sqrt(V(p))` can stop it for V(p) < 0 and stays.
+    const gpa = std.testing.allocator;
+    var r = try emit(gpa,
+        \\module d(p); inout p; electrical p; real x, y;
+        \\  analog begin
+        \\    x = 0.0;
+        \\    if (V(p) > -1.0) x = x + sqrt(V(p) + 1.0);
+        \\    y = sqrt(V(p));
+        \\    $strobe("%g %g", x, y);
+        \\    I(p) <+ V(p);
+        \\  end
+        \\endmodule
+    );
+    defer r.deinit(gpa);
+    try expectAstGen(gpa, r.ok.text);
+    const t = r.ok.text;
+    const core = t[std.mem.find(u8, t, "\nfn core(").?..std.mem.find(u8, t, "\nfn run(").?];
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, core, "M.zSqrtD("));
+}
+
 test "§3.2.2 an array written at a run-time index stays held: the elements it does not name keep the last evaluation's values" {
     // vera_timepoint_held_history.va's shape. Oracle: §3.2.2 a write
     // `h[k] = v` names one element, so `h[0]`, read after it, is the value

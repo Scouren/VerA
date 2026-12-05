@@ -1762,6 +1762,38 @@ test "§11.10 the bsource stack device (a written-element mask, no memset) compu
     }
 }
 
+test "sides.new: a versioned device whose text is the strict one's is not built again (F8)" {
+    // Oracle: the two texts themselves. sequential_ifs_10000's shape has a
+    // box (its one root is rated) but nothing to version, so the versioned
+    // text was byte-identical and its library built every `if` twice
+    // (33 s cold). A unit `exp` reaches is versioned: its text differs and
+    // stays.
+    const gpa = std.testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const same = try sides.new(gpa, arena.allocator(), std.testing.io, "same.va",
+        \\module m(p); inout p; electrical p; real x;
+        \\  analog begin
+        \\    x = 0.0;
+        \\    if (V(p) > -1.0) x = x + sqrt(V(p) + 1.0);
+        \\    if (V(p) > -2.0) x = x + sqrt(V(p) + 2.0);
+        \\    $strobe("%g", x);
+        \\    I(p) <+ V(p);
+        \\  end
+        \\endmodule
+    , &.{}, .none);
+    try std.testing.expect(same == .ok);
+    try std.testing.expect(same.ok.card.box != null);
+    try std.testing.expectEqual(@as(?[]const u8, null), same.ok.versioned);
+    const differs = try sides.new(gpa, arena.allocator(), std.testing.io, "differs.va",
+        \\module m(p, n); inout p, n; electrical p, n;
+        \\  analog I(p, n) <+ exp(V(p, n));
+        \\endmodule
+    , &.{}, .none);
+    try std.testing.expect(differs == .ok);
+    try std.testing.expect(!std.mem.eql(u8, differs.ok.text, differs.ok.versioned.?));
+}
+
 test "compare: a display difference only the strict new device makes is named new, not versioned" {
     // Oracle: the sides by construction. Old records 1, new and versioned
     // both 2: the first side to differ is new, and a later side must not

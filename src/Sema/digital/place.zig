@@ -53,6 +53,9 @@ pub const Sel = struct {
     first: i64 = 0,
 };
 
+/// A select of a select (lib/sim/digital's words, ivtest br_gh62).
+const sel_of_sel = "a select is of a whole vector or an unpacked array element";
+
 /// Whether `r` is a procedural lvalue's form: a name, a select of one, or
 /// a concatenation (A.8.5), not a literal or other expression.
 pub fn isLvalue(l: *Lower, r: Inst.Ref) bool {
@@ -330,12 +333,12 @@ pub fn selectOf(l: *Lower, i: Inst.Index) Error!Sel {
     var s: Sel = .{ .name = n, .indices = indices.items[0..dims], .whole_elem = false, .ty = .{ .width = 1, .signed = false } };
     switch (top_tag) {
         .elem => {
-            if (indices.items.len != dims + 1) return l.refuse("a select of a bit");
+            if (indices.items.len != dims + 1) return l.reject(l.frame, i.toRef(), sel_of_sel);
             s.mode = .bit;
             s.index = indices.items[dims];
         },
         .slice => {
-            if (indices.items.len != dims) return l.refuse("a part-select of a bit");
+            if (indices.items.len != dims) return l.reject(l.frame, i.toRef(), sel_of_sel);
             const t = Lower.payload(vir, Inst.Triple, i);
             const msb = try partBound(l, t.b);
             const lsb = try partBound(l, t.c);
@@ -346,7 +349,7 @@ pub fn selectOf(l: *Lower, i: Inst.Index) Error!Sel {
             s.ty = .{ .width = s.count, .signed = false };
         },
         .slice_up, .slice_down => {
-            if (indices.items.len != dims) return l.refuse("a part-select of a bit");
+            if (indices.items.len != dims) return l.reject(l.frame, i.toRef(), sel_of_sel);
             const t = Lower.payload(vir, Inst.Triple, i);
             const width = try l.intOf(l.frame, t.c);
             if (width < 1 or width >= std.math.maxInt(u32)) return l.rejectOperand(l.frame, t.c, i, 1, "§5.2.1: an indexed part-select's width is a positive constant");

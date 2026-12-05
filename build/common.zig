@@ -56,7 +56,7 @@ pub const module_specs = [_]struct {
     .{ .name = "std_sim", .path = "lib/std/sim.zig", .imports = &.{ "std_kernels", "contract", "vams" } },
     // The new VPI library's routines (`libvera-vpi-next.a`, build/vpi_next.zig).
     .{ .name = "vpi_rt", .path = "lib/vpi/root.zig", .imports = &.{ "vpi_table", "vpi_user", "std_sim", "std_kernels", "contract", "vams" }, .c = "lib/vpi/varargs.c", .libc = true },
-    .{ .name = "sema", .path = "src/sema.zig", .imports = &.{ "vams", "intern_pool", "air", "std_sim", "std_kernels" } },
+    .{ .name = "sema", .path = "src/sema_root.zig", .imports = &.{ "vams", "intern_pool", "air", "std_sim", "std_kernels" } },
     .{ .name = "diag", .path = "lib/diag/root.zig" },
     .{ .name = "dynlib", .path = "src/dynlib.zig" },
     // OSDI 0.4's descriptor layout alone (diff-link's ruled cases read a built library's).

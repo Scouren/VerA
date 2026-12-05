@@ -38,6 +38,27 @@ const Unit = Sema.Unit;
 /// The deepest statement or expression nesting the walks follow.
 const depth_max: u32 = 1 << 12;
 
+/// §7.3.3 an access function in a digital process reads a continuous net
+/// (§7.3.6.3); on a net of a discrete discipline it names nothing: E0501.
+fn discreteAccess(s: *Sema, unit: *Unit, ac: @import("access.zig").AccessCall, src: Inst.Ref) Allocator.Error!void {
+    const vir = unit.vir;
+    if (ac.args.len == 0) return;
+    const a = ac.args[0].toIndex() orelse return;
+    if (vir.instructions.items(.tag)[@backingInt(a)] != .decl_ref) return;
+    const d = decl.canonical(vir, vir.instructions.items(.data)[@backingInt(a)].decl_tok.decl);
+    switch (vir.instructions.items(.tag)[@backingInt(d)]) {
+        .net, .io => {},
+        else => return, // else: a variable or a branch, no net's discipline
+    }
+    const name = try @import("net.zig").netDiscipline(s, unit, d);
+    // No discipline is §3.6.2.4's E0337, the analog side's to report.
+    if (name == .empty) return;
+    if (try s.zcu.continuousDiscipline(s.zcu.intern_pool.stringToSlice(name))) return;
+    const what = vir.string(decl.nameOf(vir, d));
+    const half = if ((s.access_kind.get(ac.name) orelse .potential) == .potential) "potential" else "flow";
+    try s.failRule(.{ .note = try std.fmt.allocPrint(s.arena, "`{s}` is of discipline `{s}`, which binds no {s} nature, so `{s}` has no {s} to access", .{ what, s.zcu.intern_pool.stringToSlice(name), half, what, half }) }, .E0501, unit.file, src, "`{s}` is not an access function of `{s}`", .{ ac.name, what });
+}
+
 /// An instruction of a digital process, in context `where`.
 const Digital = struct {
     where: []const u8,
@@ -53,7 +74,9 @@ const Digital = struct {
                 const final = decl.payloadOf(vir, Inst.StepEvent, i).flags.final;
                 try s.fail(.E0708, file, src, "`{s}` in {s}, the digital context", .{ if (final) "final_step" else "initial_step", d.where });
             },
-            .call => if (func.calleeOf(vir, i)) |f| if (decl.payloadOf(vir, Inst.Function, f).flags.analog)
+            .call => if (try @import("access.zig").accessCall(s, unit, src)) |ac| {
+                try discreteAccess(s, unit, ac, src);
+            } else if (func.calleeOf(vir, i)) |f| if (decl.payloadOf(vir, Inst.Function, f).flags.analog)
                 try s.failRule(.{ .note = "an analog function shall only be called from an analog block or from another analog function" }, .E0430, file, src, "`{s}`", .{vir.string(decl.payloadOf(vir, Inst.Function, f).name)}),
             .contrib, .contrib_indirect => try s.fail(.E0435, file, src, "contributed from {s}", .{d.where}),
             // A.6.2: a blocking, nonblocking or procedural `assign`/`deassign`
@@ -286,12 +309,15 @@ pub fn walk(s: *Sema, unit: *Unit, b: Vir.Body, v: anytype, depth: u32) Allocato
 
 // ---- private ----
 
-/// E0482 when procedural assignment target `lhs` of statement `tag` is a
+/// E0313 when procedural assignment target `lhs` names no declaration
+/// (§6.8: nothing else lowers a digital process); E0482 when it is a
 /// net: a blocking, nonblocking or procedural `assign` at the target, in
 /// the old words for its kind (an intra-assignment delay too); any other
 /// at the statement.
 fn netWrite(s: *Sema, unit: *Unit, lhs: Inst.Ref, src: Inst.Ref, tag: Inst.Tag) Allocator.Error!void {
     const vir = unit.vir;
+    if (lhs.toIndex()) |l| if (vir.instructions.items(.tag)[@backingInt(l)] == .str_ref)
+        return s.fail(.E0313, unit.file, lhs, "`{s}`", .{vir.string(vir.instructions.items(.data)[@backingInt(l)].str_tok.start)});
     const d = discrete.base(vir, lhs) orelse return;
     if (vir.instructions.items(.tag)[@backingInt(d)] != .net) return;
     const name = vir.string(decl.nameOf(vir, d));
@@ -346,6 +372,9 @@ fn analogOnly(name: []const u8) bool {
 /// §5.10.3.4 `absdelta(expr, delta [, time_tol [, expr_tol [, enable]]])`:
 /// the two required slots, nothing past the enable, delta and both
 /// tolerances non-negative and the enable integral where they fold (E0517).
+/// An operand that reads a parameter of the root instance is not judged
+/// here: the host's model card may replace its default, so only its run-time
+/// value is the one §5.10.3.4 constrains.
 fn absdelta(s: *Sema, unit: *Unit, args: []const Inst.Ref, src: Inst.Ref) Allocator.Error!void {
     const file = unit.file;
     for ([_][]const u8{ "expr", "delta" }, 0..) |slot, k| if (k >= args.len or args[k] == .none)
@@ -354,12 +383,31 @@ fn absdelta(s: *Sema, unit: *Unit, args: []const Inst.Ref, src: Inst.Ref) Alloca
     if (args.len == 5 and args[4] == .none) return s.fail(.E0517, file, src, "`absdelta()` has a comma before its enable and no enable", .{});
     for ([_][]const u8{ "delta", "time_tol", "expr_tol" }, 1..) |slot, k| {
         if (k >= args.len or args[k] == .none) continue;
+        if (try cardMoves(s, unit, args[k], 0)) continue;
         const c = (try decl.foldRef(s, unit, args[k])) orelse continue;
         if (c != .str and c.asReal() < 0) try s.failArg(.E0517, file, src, args, k, "`absdelta()` {s} shall be non-negative, got {d}", .{ slot, c.asReal() });
     }
-    if (args.len == 5) if (try decl.foldRef(s, unit, args[4])) |c| {
+    if (args.len == 5 and !try cardMoves(s, unit, args[4], 0)) if (try decl.foldRef(s, unit, args[4])) |c| {
         if (c != .str and c.asReal() != @round(c.asReal())) try s.failArg(.E0517, file, src, args, 4, "`absdelta()` enable shall evaluate to an integer, got {d}", .{c.asReal()});
     };
+}
+
+/// Whether expression `r` reads a parameter of a root instance, whose value
+/// the host's model card may replace.
+fn cardMoves(s: *Sema, unit: *Unit, r: Inst.Ref, depth: u32) Allocator.Error!bool {
+    if (s.zcu.instances.items(.parent)[@backingInt(unit.instance)] != .none) return false;
+    if (depth > depth_max) return false;
+    const i = r.toIndex() orelse return false;
+    const vir = unit.vir;
+    if (vir.instructions.items(.tag)[@backingInt(i)] == .decl_ref) {
+        const d = decl.canonical(vir, vir.instructions.items(.data)[@backingInt(i)].decl_tok.decl);
+        return vir.instructions.items(.tag)[@backingInt(d)] == .param and @import("walk.zig").isOverridable(vir, d);
+    }
+    var ops: std.AutoHashMapUnmanaged(Inst.Index, void) = .empty;
+    try control.operands(s.arena, vir, i, &ops);
+    var it = ops.keyIterator();
+    while (it.next()) |o| if (try cardMoves(s, unit, o.toRef(), depth + 1)) return true;
+    return false;
 }
 
 /// §7.3.7 "Digital functions cannot be called from within the analog

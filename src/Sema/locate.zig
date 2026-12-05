@@ -95,7 +95,6 @@ pub fn part(tree: *const Ast, vir: *const Vir, src: Inst.Ref, p: Zcu.Part) ?Span
             };
         },
         .bound => |k| return .{ .token = bound(tree, vir, src, k) orelse return inst(tree, vir, src) },
-        .interp => return .{ .token = named(tree, instToken(tree, vir, src) orelse return null, "vera_interp") orelse return inst(tree, vir, src) },
         // The token before argument k: the `,` that opened it.
         .before_arg => |k| {
             const t = itemStart(tree, argOpen(tree, vir, src) orelse return inst(tree, vir, src), k) orelse return inst(tree, vir, src);
@@ -285,26 +284,11 @@ fn argOpen(tree: *const Ast, vir: *const Vir, src: Inst.Ref) ?Token {
     const i = src.toIndex() orelse return null;
     if (Inst.dataKind(vir.instructions.items(.tag)[@backingInt(i)]) != .pl_node) return null;
     const t = tree.nodeMainToken(vir.instructions.items(.data)[@backingInt(i)].pl_node.src_node);
-    if (tree.tokenTag(t) == .l_paren) return t;
+    // A call's `(`, or a §4.2.13 concatenation's `{`.
+    if (tree.tokenTag(t) == .l_paren or tree.tokenTag(t) == .l_brace) return t;
     if (tree.tokenTag(t + 1) == .l_paren and tree.tokenTag(t) != .at_sign) return t + 1;
     // An `@( fn(...) )` statement: the event function's own `(`.
     if (tree.tokenTag(t) == .at_sign and tree.tokenTag(t + 1) == .l_paren and tree.tokenTag(t + 3) == .l_paren) return t + 3;
-    return null;
-}
-
-/// The identifier `word` nearest token `at` in its statement: back to the
-/// `;` before it, then on to the `;` after it; null for none.
-fn named(tree: *const Ast, at: Token, word: []const u8) ?Token {
-    var t = at;
-    // Bounded by `at`: each turn moves one token back.
-    while (t > 0 and tree.tokenTag(t) != .semicolon) : (t -= 1) {
-        if (tree.tokenTag(t) == .identifier and std.mem.eql(u8, tree.tokenSlice(t), word)) return t;
-    }
-    t = at;
-    // Bounded by the token count: each turn moves one token on.
-    while (tree.tokenTag(t) != .eof and tree.tokenTag(t) != .semicolon) : (t += 1) {
-        if (tree.tokenTag(t) == .identifier and std.mem.eql(u8, tree.tokenSlice(t), word)) return t;
-    }
     return null;
 }
 
@@ -329,10 +313,10 @@ fn bound(tree: *const Ast, vir: *const Vir, src: Inst.Ref, k: u32) ?Token {
     return null;
 }
 
-/// The first token of item `k` of the comma list that `open` opens, past
+/// The first token of item `k` of the comma list that `open` (`(` or `{`) opens, past
 /// its attribute instances; null past the list's end.
 fn itemStart(tree: *const Ast, open: Token, k: u32) ?Token {
-    assert(tree.tokenTag(open) == .l_paren);
+    assert(tree.tokenTag(open) == .l_paren or tree.tokenTag(open) == .l_brace);
     var t = open + 1;
     var n: u32 = 0;
     var depth: u32 = 0;

@@ -443,8 +443,10 @@ fn transfer(w: *Walk, i: u32, tag: Inst.Tag, data: Inst.Data) Abstract {
             const facts: Air.CallFacts = if (x.data.callee < w.in.calls.len) w.in.calls[x.data.callee] else .{};
             const arg: Abstract = if (x.data.args_len == 1) w.abs(@fromBackingInt(w.air.extra[x.end])) else .{ .iv = .top, .nan = true };
             // §9.15 `$vt`: argument-free is kT/q itself (old `callAbstract`),
-            // not kT/q times an unread argument.
-            const range = if (facts.range == .vt and x.data.args_len == 0) .positive else facts.range;
+            // not kT/q times an unread argument. §3.3 a call typed `string`
+            // (`$sformat` into a string, a task in the table) is a string,
+            // never inf or NaN, whatever its tag's row says.
+            const range: Air.CallFacts.Range = if (data.ty_pl.ty == InternPool.Index.string_type) .finite else if (facts.range == .vt and x.data.args_len == 0) .positive else facts.range;
             break :blk Interval.call(range, arg);
         },
         .opt_barrier, .dstop => w.abs(data.un_op),
@@ -520,7 +522,7 @@ fn abs(w: *const Walk, ref: Inst.Ref) Abstract {
             .small => |v| .{ .iv = .point(@floatFromInt(v)), .nan = false },
             .big => .{ .iv = .top, .nan = false },
         },
-        .str => .{ .iv = .top, .nan = false },
+        .str => .{ .iv = .finite_range, .nan = false }, // a string is never inf or NaN (§3.3)
         .undef, .aggregate => .{ .iv = .top, .nan = true },
         .simple_type, .int_type, .array_type, .nature, .discipline => unreachable, // Verify: an operand is a value
     };

@@ -45,8 +45,9 @@ HOST_LINE = re.compile(r'iterate_ns (\d+) \(eval (\d+) rhs_tran \d+ jac_tran \d+
 GENERATED = (('wide64', 'wide', 64), ('wide256', 'wide', 256), ('wide1600', 'wide', 1600), ('inst1000', 'inst', 1000),
              ('inst62', 'inst', 62))
 # osdi_bytes ceilings, by device. absdelay: 330,768 B while W1051 went through std.debug.print,
-# 150,784 B without (CP9); 114,824 B of the rest is the zero Instance `setup_instance` copies.
-BYTES_BUDGET = {'absdelay': 160 * 1024}
+# 150,784 B without (CP9), 35,984 B once `setup_instance` stopped copying a 114,824 B zero
+# Instance template (CP10).
+BYTES_BUDGET = {'absdelay': 40 * 1024}
 CENSUS = (('wide800', 'wide', 800), ('wide1600', 'wide', 1600), ('wide3200', 'wide', 3200), ('inst1000', 'inst', 1000),
           ('inst62', 'inst', 62))
 

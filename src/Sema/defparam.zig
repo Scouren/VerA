@@ -60,9 +60,12 @@ pub const Origin = struct { file: Zcu.File.Index, src: Inst.Ref, text: []const u
 /// A late defparam: its parameter, value and source, under its target's path.
 pub const Late = struct { param: []const u8, value: InternPool.Index, file: Zcu.File.Index, src: Inst.Ref, writer: []const u8, writer_instance: Instance.Index };
 
-/// E0907 for every defparam that reached no instance.
+/// E0907 for every defparam that reached no instance; none once an instance
+/// names no module (E0904), whose subtree the defparam may name.
+/// ponytail: any E0904 silences every E0907; per-path if one hides a real one.
 pub fn reportUnused(s: *Sema, waiting: Waiting) Allocator.Error!void {
     for (waiting.rows) |r| assert(r.origin < waiting.origins.len);
+    if (std.mem.findScalar(vams.Diag.Code, s.zcu.failed.items(.code), .E0904) != null) return;
     for (waiting.origins) |o| if (!o.used) {
         // Named from the root's scope: the writer's path below the root.
         const below = if (std.mem.findScalar(u8, o.writer, '.')) |d| o.writer[d + 1 ..] else "";
@@ -86,7 +89,7 @@ pub fn scoped(s: *Sema, waiting: Waiting) Allocator.Error!void {
         const vir = zcu.fileVir(d.file);
         const row = zcu.declRow(d);
         if (vir.instructions.items(.tag)[@backingInt(row.inst)] != .module) continue;
-        if (scopedParam(vir, payloadOf(vir, Inst.Module, row.inst).body, r.rel, r.param, 0) == null) continue;
+        if (scopedParam(vir, payloadOf(vir, Inst.Module, row.inst).body, r.rel, unescape(r.param), 0) == null) continue;
         waiting.origins[r.origin].used = true;
         const key: Zcu.Defparam = .{ .instance = r.anchor, .name = try zcu.intern_pool.getString(s.gpa, try std.fmt.allocPrint(s.arena, "{s}.{s}", .{ r.rel, r.param })) };
         const gop = try from.getOrPut(s.arena, key);
@@ -112,7 +115,7 @@ pub fn waitingFor(s: *Sema, waiting: Waiting, parent: Instance.Index, name: []co
         if (r.anchor != parent or !std.mem.eql(u8, r.rel, name)) continue;
         waiting.origins[r.origin].used = true;
         const o = waiting.origins[r.origin];
-        try keepLatest(s, &out, .{ .name = r.param, .value = r.value, .file = o.file, .src = o.src, .writer = o.writer, .writer_instance = o.writer_instance });
+        try keepLatest(s, &out, .{ .name = unescape(r.param), .value = r.value, .file = o.file, .src = o.src, .writer = o.writer, .writer_instance = o.writer_instance });
     }
     return out.items;
 }
@@ -158,7 +161,7 @@ pub fn reaching(w: *Walk, p: Pending, index: Instance.Index) Allocator.Error![]c
             if (std.mem.eql(u8, r.rel, name) and !unknown_system) {
                 const o = w.origins.items[r.origin];
                 try w.matched.append(s.arena, r.origin);
-                try keepLatest(s, &out, .{ .name = r.param, .value = r.value, .file = o.file, .src = o.src, .writer = o.writer, .writer_instance = o.writer_instance });
+                try keepLatest(s, &out, .{ .name = unescape(r.param), .value = r.value, .file = o.file, .src = o.src, .writer = o.writer, .writer_instance = o.writer_instance });
             } else if (r.rel.len > name.len and std.mem.startsWith(u8, r.rel, name) and r.rel[name.len] == '.') {
                 try w.rows.append(s.arena, .{ .anchor = index, .rel = r.rel[name.len + 1 ..], .param = r.param, .value = r.value, .origin = r.origin });
             }
@@ -167,7 +170,7 @@ pub fn reaching(w: *Walk, p: Pending, index: Instance.Index) Allocator.Error![]c
     if (w.late.count() == 0) return out.items;
     const path = if (p.parent == .none) name else try std.fmt.allocPrint(s.arena, "{f}.{s}", .{ w.zcu.fmtPath(p.parent), name });
     if (w.late.get(path)) |list| for (list.items) |l|
-        try keepLatest(s, &out, .{ .name = l.param, .value = l.value, .file = l.file, .src = l.src, .writer = l.writer, .writer_instance = l.writer_instance });
+        try keepLatest(s, &out, .{ .name = unescape(l.param), .value = l.value, .file = l.file, .src = l.src, .writer = l.writer, .writer_instance = l.writer_instance });
     return out.items;
 }
 
@@ -233,7 +236,9 @@ pub fn collect(w: *Walk, env: *Env, index: Instance.Index, file: Zcu.File.Index,
         const at = try overridden(w, index, text.items) orelse Source{ .file = file, .src = i.toRef() };
         return s.fail(.E0363, at.file, at.src, "`{s}` reads `{s}`", .{ text.items, what.name });
     };
-    const dot = std.mem.findScalarLast(u8, text.items, '.');
+    const dot = lastDot(text.items);
+    // An escaped segment (`\\$4.n `) stays escaped while it waits: no
+    // §9.18 system parameter spells it; `Dp.name` is its name.
     const param = if (dot) |d| text.items[d + 1 ..] else text.items;
     var rel = if (dot) |d| text.items[0..d] else "";
     var anchor = index;
@@ -254,7 +259,7 @@ pub fn collect(w: *Walk, env: *Env, index: Instance.Index, file: Zcu.File.Index,
             return s.failRule(.{ .rule = .defparam_early, .part = .target }, .E1100, file, i.toRef(), "this defparam's hierarchical name was resolved before the hierarchy was complete and would resolve differently once it is (IEEE 1364-2005 12.8.2)", .{});
         }
     };
-    if (s.config.ieee1364 and up and rel.len == 0 and env.named(param) == null and env.systemNamed(param) == null) {
+    if (s.config.ieee1364 and up and rel.len == 0 and env.named(unescape(param)) == null and env.systemNamed(param) == null) {
         // §12.2.1 a one-name defparam that no declaration here names.
         w.origins.items[origin].used = true;
         return s.failRule(.{ .rule = .defparam_nothing, .name = text.items, .part = .target }, .E0901, file, i.toRef(), "§12.2.1: this defparam's hierarchical name `{s}` names nothing in the design", .{text.items});
@@ -324,8 +329,8 @@ pub fn ownTargets(w: *Walk, env: *Env, index: Instance.Index, insts: []const Ins
         if (lhs.len == 0) continue;
         var text: std.ArrayList(u8) = .empty;
         const upward = (try render(w, env, lhs[lhs.len - 1].toRef(), &text)) orelse continue;
-        const dot = std.mem.findScalarLast(u8, text.items, '.');
-        const param_name = if (dot) |d| text.items[d + 1 ..] else text.items;
+        const dot = lastDot(text.items);
+        const param_name = unescape(if (dot) |d| text.items[d + 1 ..] else text.items);
         const rel = if (dot) |d| text.items[0..d] else "";
         const self = if (rel.len == 0)
             !upward
@@ -383,6 +388,32 @@ fn reachesParamset(w: *Walk, text: []const u8, prefix: []const u8) Allocator.Err
         if (hit) return paramset.members(w.s, k.target);
     }
     return 0;
+}
+
+/// The last `.` of path `text` that separates two segments: one inside an
+/// escaped segment (§2.7.1 `\a.b `, `walk.segment`'s form) is its name.
+fn lastDot(text: []const u8) ?usize {
+    var last: ?usize = null;
+    var k: usize = 0;
+    while (k < text.len) : (k += 1) switch (text[k]) {
+        '\\' => k = std.mem.findScalarPos(u8, text, k, ' ') orelse text.len,
+        '.' => last = k,
+        else => {}, // else: a character of a name or an index
+    };
+    return last;
+}
+
+/// A segment's name: an escaped one without its `\` and closing space.
+fn unescape(seg: []const u8) []const u8 {
+    if (seg.len >= 2 and seg[0] == '\\' and seg[seg.len - 1] == ' ') return seg[1 .. seg.len - 1];
+    return seg;
+}
+
+test lastDot {
+    try std.testing.expectEqual(@as(?usize, 1), lastDot("u.\\$4.n "));
+    try std.testing.expectEqual(@as(?usize, 6), lastDot("\\b[0] .\\a.n "));
+    try std.testing.expectEqual(@as(?usize, 3), lastDot("a.b.c"));
+    try std.testing.expectEqualStrings("$4.n", unescape("\\$4.n "));
 }
 
 /// The parameter `param` that the named block or task at dot path `rel`
@@ -547,7 +578,7 @@ fn render(w: *Walk, env: *Env, r: Inst.Ref, out: *std.ArrayList(u8)) Allocator.E
         .field => {
             const f = payloadOf(vir, Inst.Field, i);
             const up = (try render(w, env, f.operand, out)) orelse return null;
-            try out.print(arena, ".{s}", .{vir.string(f.name)});
+            try out.print(arena, ".{s}", .{try walk.segment(arena, vir.string(f.name))});
             return up;
         },
         .elem => {

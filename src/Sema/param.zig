@@ -469,6 +469,7 @@ fn constOfIndex(s: *const Sema, index: InternPool.Index) ?eval.Const {
 fn rangeOf(s: *Sema, unit: *Unit, r: Inst.ValueRange) Allocator.Error!Device.Range {
     const lo = try literalBound(s, unit, r.lo);
     const hi = if (r.flags.interval) try literalBound(s, unit, r.hi) else lo;
+    const lo_ref: Air.Inst.Ref = if (r.flags.set or lo != null) .none else try cardBound(s, unit, r.lo);
     return .{
         .exclude = r.flags.exclude,
         .lo = if (r.flags.set) null else lo,
@@ -476,7 +477,34 @@ fn rangeOf(s: *Sema, unit: *Unit, r: Inst.ValueRange) Allocator.Error!Device.Ran
         .lo_closed = if (r.flags.interval) r.flags.lo_closed else true,
         .hi_closed = if (r.flags.interval) r.flags.hi_closed else true,
         .strings = r.flags.set,
+        .lo_ref = lo_ref,
+        .hi_ref = if (!r.flags.interval) lo_ref else if (r.flags.set or hi != null) .none else try cardBound(s, unit, r.hi),
     };
+}
+
+/// §3.4.2 a bound that reads the card (`from (a:inf)`): the real
+/// expression over the rows declared before it, in the prologue, which
+/// codegen's `checkRange` evaluates over the final card; `.none` for one
+/// the lowering cannot express alone (its diagnostics dropped), as
+/// `derive.expression` does.
+fn cardBound(s: *Sema, unit: *Unit, b: Vir.Body) Allocator.Error!Air.Inst.Ref {
+    const insts = unit.vir.body(b);
+    if (insts.len == 0) return .none;
+    const expr = @import("expr.zig");
+    const failed = s.zcu.failed.len;
+    var pb: Sema.Block = .{ .parent = null, .unit = unit };
+    const v = try expr.lower(s, &pb, insts[insts.len - 1].toRef());
+    if (s.zcu.failed.len != failed or v.ty == .string) {
+        s.zcu.failed.shrinkRetainingCapacity(failed);
+        return .none;
+    }
+    const r = try expr.coerce(s, &pb, v, .real);
+    if (s.zcu.failed.len != failed or !@import("derive.zig").isPure(s, pb.insts.items, 0)) {
+        s.zcu.failed.shrinkRetainingCapacity(failed);
+        return .none;
+    }
+    try s.prologue.appendSlice(s.arena, pb.insts.items);
+    return r;
 }
 /// A bound's value when it reads no name; a NaN or string is none.
 fn literalBound(s: *Sema, unit: *Unit, b: Vir.Body) Allocator.Error!?f64 {

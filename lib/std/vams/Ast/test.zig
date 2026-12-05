@@ -303,6 +303,52 @@ test "every row of the old parser's tables: refused iff the old parser refused i
     try testing.expectEqual(0, bad);
 }
 
+test "§2.9 an attribute instance before an item list's closer prefixes nothing: refused once, in every list (#49, #50, #66, #69)" {
+    // Provenance: tests/unit/parser_tests.zig:1746 (#49, #50, #66, #69).
+    // Oracle: §2.9, an attribute_instance is "a prefix attached to a
+    // declaration, a module item, a statement, or a port connection". Each
+    // bad source puts one where its list closes, so it is refused, once and
+    // at the attribute; the good one has it prefix an item and parses clean.
+    const head = "module m(p); inout p; electrical p; ";
+    const cases = [_]struct { bad: [:0]const u8, good: [:0]const u8, digital: bool = false }{
+        .{ .bad = head ++ "analog I(p) <+ V(p); (* a *) endmodule", .good = head ++ "(* a *) analog I(p) <+ V(p); endmodule" },
+        .{ .bad = head ++ "if (1) begin analog I(p) <+ V(p); (* a *) end endmodule", .good = head ++ "if (1) begin (* a *) analog I(p) <+ V(p); end endmodule" },
+        .{ .bad = head ++ "generate analog I(p) <+ V(p); (* a *) endgenerate endmodule", .good = head ++ "generate (* a *) analog I(p) <+ V(p); endgenerate endmodule" },
+        .{ .bad = head ++ "analog function real f; input x; real x; (* a *) endfunction analog I(p) <+ V(p); endmodule", .good = head ++ "analog function real f; input x; (* a *) real x; f = x; endfunction analog I(p) <+ V(p); endmodule" },
+        .{ .bad = head ++ "parameter real r = 1; analog I(p) <+ r * V(p); endmodule paramset ps m; parameter real q = 2; .r = q; (* a *) endparamset", .good = head ++ "parameter real r = 1; analog I(p) <+ r * V(p); endmodule paramset ps m; (* a *) parameter real q = 2; .r = q; endparamset" },
+        .{ .bad = head ++ "analog I(p) <+ V(p); endmodule (* a *)", .good = "(* a *) " ++ head ++ "analog I(p) <+ V(p); endmodule" },
+        // #50: a digital function or task body.
+        .{ .bad = "module m; function integer f(input x); (* a *) endfunction endmodule", .good = "module m; function integer f(input x); (* a *) f = x; endfunction endmodule", .digital = true },
+        .{ .bad = "module m; task t; input x; (* a *) endtask endmodule", .good = "module m; task t; input x; (* a *) $display(x); endtask endmodule", .digital = true },
+        // #66: statement blocks, analog and digital, `begin` and `fork`.
+        .{ .bad = head ++ "analog begin (* a *) end endmodule", .good = head ++ "analog begin (* a *) I(p) <+ V(p); end endmodule" },
+        .{ .bad = head ++ "analog begin I(p) <+ V(p); (* a *) end endmodule", .good = head ++ "analog begin I(p) <+ V(p); (* a *) I(p) <+ V(p); end endmodule" },
+        .{ .bad = "module m; reg r; initial begin r = 0; (* a *) end endmodule", .good = "module m; reg r; initial begin (* a *) r = 0; end endmodule", .digital = true },
+        .{ .bad = "module m; reg r; initial fork r = 0; (* a *) join endmodule", .good = "module m; reg r; initial fork (* a *) r = 0; join endmodule", .digital = true },
+        .{ .bad = "module m; function integer f(input x); f = x; (* a *) endfunction endmodule", .good = "module m; function integer f(input x); (* a *) f = x; endfunction endmodule", .digital = true },
+        .{ .bad = "module m; task t; input x; $display(x); (* a *) endtask endmodule", .good = "module m; task t; input x; (* a *) $display(x); endtask endmodule", .digital = true },
+        // #69: a case statement's arm list, analog and digital, all three kinds.
+        .{ .bad = head ++ "analog case (1) 1: I(p) <+ V(p); (* a *) endcase endmodule", .good = head ++ "analog case (1) 1: (* a *) I(p) <+ V(p); endcase endmodule" },
+        .{ .bad = head ++ "analog begin casex (1) default: I(p) <+ V(p); (* a *) endcase end endmodule", .good = head ++ "analog begin casex (1) default: (* a *) I(p) <+ V(p); endcase end endmodule" },
+        .{ .bad = "module m; reg r; initial case (r) 1: r = 0; (* a *) endcase endmodule", .good = "module m; reg r; initial case (r) 1: (* a *) r = 0; endcase endmodule", .digital = true },
+        .{ .bad = "module m; reg r; initial casez (r) 1'b?: r = 0; (* a *) endcase endmodule", .good = "module m; reg r; initial casez (r) 1'b?: (* a *) r = 0; endcase endmodule", .digital = true },
+    };
+    for (cases) |c| {
+        const keywords: Ast.KeywordSet = if (c.digital) .v1364_2005 else .vams_2023;
+        var bad = try Ast.parse(testing.allocator, c.bad, .{ .keywords = keywords });
+        defer bad.deinit(testing.allocator);
+        testing.expectEqual(1, bad.errors.len) catch |e| {
+            std.debug.print("bad: {d} error(s): {s}\n", .{ bad.errors.len, c.bad });
+            return e;
+        };
+        // E0207 at the attribute, never at whatever follows it.
+        try testing.expectEqual(Ast.Error.Tag.attribute_prefixes_nothing, bad.errors[0].tag);
+        try testing.expectEqualStrings("(*", bad.tokenSlice(bad.errors[0].token));
+        var good = try parseOk(c.good, keywords);
+        good.deinit(testing.allocator);
+    }
+}
+
 test "Table 4-3: left associativity, `**` included, and `?:` the one right-associative operator (§4.2.2)" {
     var tree = try parseOk("module m; real x; analog x = 1 - 2 - 3 + 2 ** 3 ** 2 * 4; endmodule", .vams_2023);
     defer tree.deinit(testing.allocator);

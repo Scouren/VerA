@@ -117,7 +117,8 @@ const rows = std.EnumArray(Air.Inst.Tag, FoldRow).init(.{
 /// `t` over constant operands, as the old MIR's `opcode.fold` computes
 /// it; null when it has no value there (it is then left to run time). A
 /// §4.3.2 domain violation (`Air.Domain.admits`) is not folded: it is left
-/// to `Air.Float`, the one reporter of E0601-E0609, so `ln(-1.0)` is an
+/// to `Air.Float`, the reporter of E0601-E0609 (but a localparam's zero
+/// divisor, `expr.zig`'s), so `ln(-1.0)` is an
 /// error, not a NaN. Asserts that `args` holds one or two operands.
 pub fn tag(t: Air.Inst.Tag, args: []const fold.Const) ?fold.Const {
     assert(args.len >= 1);

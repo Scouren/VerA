@@ -389,7 +389,7 @@ fn readmem(l: *Lower, args: []const Inst.Ref, radix: Program.Radix) Error!u32 {
     const vir = l.virOf(l.frame);
     if (args.len < 2 or args.len > 4) return l.refuse("a $readmem with other than two to four arguments");
     for (args) |a| if (a == .none) return l.refuse("a $readmem with an omitted argument");
-    const n = (try expr.nameOf(l, args[1])) orelse return l.refuse("a $readmem of no memory name");
+    const n = (try expr.nameOf(l, args[1])) orelse return l.reject(l.frame, args[1], "$readmemb/$readmemh load a one-dimensional unpacked array");
     if (n.dims.len != 1 or n.kind != .variable) return l.refuse("a $readmem of no one-dimensional memory");
     const f = args[0].toIndex().?;
     const named = Lower.tag(vir, f) == .str;

@@ -16,7 +16,7 @@
 //! - fields `dg`, `w`, `uses`, `indent`
 //! - `pub const Uses = struct { x, model, inst, sim }`
 //! - `pub const Real = struct { x }` (`format`): a real constant as Zig source
-//! - `pub fn genBody(f: *Function, body: []const Air.Inst.Index) DeclGen.Error!void`
+//! - `pub fn genBody(f: *Function, body: []const Air.Inst.Index) DeclGen.Error!void`, `pub fn genTop` (the same, headed by the mask aliases)
 //! - `pub fn planFlow(dg: *DeclGen) DeclGen.Error!void`: DV3, what `genBody` writes less of
 //! - `pub fn genTree`, `pub fn genTrees`, `pub fn valueOf`: a derived parameter's default
 //! - `pub fn real`, `pub fn int`, `pub fn isIntRef`, `pub fn isInt`, `pub fn line`, `pub fn print`, `pub fn kernel`, `pub fn writeSlot`: what `calls.zig` and `random.zig` write with
@@ -28,6 +28,7 @@ const Air = @import("air");
 const InternPool = @import("intern_pool");
 const vams = @import("vams");
 const DeclGen = @import("DeclGen.zig");
+const setup = @import("setup.zig");
 const Liveness = @import("Liveness.zig");
 const Ident = @import("Ident.zig");
 const calls = @import("calls.zig");
@@ -49,8 +50,18 @@ phase: Phase = .core,
 /// DV3: `genBody` writes this body, so `DeclGen.sunk` holds (never in
 /// `genTree`, which renders a derived default its own way).
 sinking: bool = false,
+/// CP7, per instruction: its rendered Zig type is exactly
+/// `F.zOf(S, live.mask(i))` (`exactOf`), so `widened` need not convert it.
+/// Computed at the first `genBody`, over this body's liveness.
+exact: []const bool = &.{},
+/// CP7: under `genTop`, each real type and zero is written as the alias
+/// `T_<hex>`/`Z_<hex>` of its mask, collected here in first-use order.
+aliasing: bool = false,
+masks: std.ArrayList(Liveness.Mask) = .empty,
+/// Per `masks` entry: whether the body names its zero `Z_<hex>`.
+zeros: std.ArrayList(bool) = .empty,
 
-pub const Phase = enum { core, say, noise };
+pub const Phase = enum { core, say, noise, setup };
 
 /// Which of `core`'s parameters the body read.
 pub const Uses = struct { x: bool = false, model: bool = false, inst: bool = false, sim: bool = false };
@@ -71,9 +82,12 @@ const TypeText = struct {
     mask: Liveness.Mask,
     /// §3.3 a string: a `[]const u8`.
     str: bool = false,
+    /// CP7: written as the body's alias `T_<hex>` (`genTop`).
+    alias: bool = false,
     pub fn format(t: TypeText, w: *std.Io.Writer) std.Io.Writer.Error!void {
         if (t.str) return w.writeAll("[]const u8");
         if (t.int) return w.writeAll("i64");
+        if (t.alias) return w.print("T_{f}", .{t.mask});
         return w.print("F.zOf(S, 0x{f})", .{t.mask});
     }
 };
@@ -124,9 +138,66 @@ pub fn genBody(f: *Function, body: []const Inst.Index) Error!void {
     assert(body.len != 0);
     assert(f.indent <= Air.nesting_max + 1);
     assert(f.dg.sunk.len == f.dg.air.instructions.len);
+    if (f.exact.len == 0) f.exact = try exactOf(f);
     f.sinking = true;
     for (body, 0..) |inst, p| f.dg.sunk[@backingInt(inst)] = f.canSink(body, p);
     for (body) |inst| try f.genInst(inst);
+}
+
+/// `genBody` over a whole emitted function's body (`core`, `say`, a noise
+/// body, `setup`), headed by one alias per mask it names (CP7, F7):
+/// `const T_<hex> = F.zOf(S, 0x<hex>);`, and `const Z_<hex>: T_<hex> =
+/// <zero>;` when the body names the zero, in ascending mask order, so
+/// `zOf` is analysed once per mask, not once per slot.
+pub fn genTop(f: *Function, body: []const Inst.Index) Error!void {
+    assert(!f.aliasing);
+    assert(f.masks.items.len == 0);
+    assert(f.zeros.items.len == 0);
+    var text: std.Io.Writer.Allocating = .init(f.dg.arena);
+    const out = f.w;
+    f.w = &text.writer;
+    f.aliasing = true;
+    try f.genBody(body);
+    f.aliasing = false;
+    f.w = out;
+    const order = try f.dg.arena.alloc(u32, f.masks.items.len);
+    for (order, 0..) |*o, k| o.* = @intCast(k);
+    std.mem.sort(u32, order, f.masks.items, maskLess);
+    for (order) |k| {
+        const m = f.masks.items[k];
+        try f.print("\n    const T_{0f} = F.zOf(S, 0x{0f});", .{m});
+        if (f.zeros.items[k]) try f.print(" const Z_{0f}: T_{0f} = F.zTo(S, 0x{0f}, S.con(0.0));", .{m});
+    }
+    try f.print("{s}", .{text.written()});
+}
+
+fn maskLess(masks: []const Liveness.Mask, i: u32, j: u32) bool {
+    const a = masks[i];
+    const b = masks[j];
+    var k = a.words.len;
+    while (k > 0) {
+        k -= 1;
+        if (a.words[k] != b.words[k]) return a.words[k] < b.words[k];
+    }
+    return false;
+}
+
+/// The real type of mask `m`: its alias under `genTop`.
+fn realType(f: *Function, m: Liveness.Mask) Error!TypeText {
+    if (f.aliasing) try f.useMask(m, false);
+    return .{ .int = false, .mask = m, .alias = f.aliasing };
+}
+
+/// Records mask `m` for `genTop`'s aliases (first use only).
+fn useMask(f: *Function, m: Liveness.Mask, zero: bool) Error!void {
+    assert(f.aliasing);
+    assert(f.zeros.items.len == f.masks.items.len);
+    for (f.masks.items, f.zeros.items) |k, *z| if (k.eql(m)) {
+        z.* = z.* or zero;
+        return;
+    };
+    try f.masks.append(f.dg.arena, m);
+    try f.zeros.append(f.dg.arena, zero);
 }
 
 /// DV3: plans what `genBody` writes less of, once over `mainBody` (the
@@ -248,6 +319,8 @@ fn canSink(f: *Function, body: []const Inst.Index, p: usize) bool {
     const i = @backingInt(body[p]);
     const tag = dg.air.instructions.items(.tag)[i];
     if (!sinkable(tag) or dg.fuse[i] != .none or !dg.live.used[i] or dg.reads[i] != 1) return false;
+    // CP4: `setup` stores a value the bodies read after its `const`.
+    if (f.phase == .setup and dg.su_idx[i] != setup.none) return false;
     const ty = dg.air.typeOfIndex(dg.ip, body[p]);
     if (strings.isStrType(ty) or f.arrayOf(ty) != null) return false;
     const user = dg.reader[i];
@@ -283,7 +356,7 @@ fn reaches(f: *const Function, body: []const Inst.Index, from: usize, user: u32,
             .call, .store, .anew, .alloc, .loop, .path_prev, .path_acc => return false,
             else => {}, // else: a value
         }
-        if (!f.dg.live.used[j]) continue;
+        if (!f.dg.live.used[j] and !f.dg.live.kept[j]) continue;
         if (strict and !quiet(tag)) return false;
     }
     return false;
@@ -593,7 +666,7 @@ fn treeInst(f: *Function, i: Inst.Index, rendered: []bool, n: *u32) Error!void {
         .block => {
             const x = air.extraData(Air.Block, data.ty_pl.payload);
             try f.line();
-            try f.print("const v{d}: {f} = b{d}: {{", .{ idx, f.typeText(i), idx });
+            try f.print("const v{d}: {f} = b{d}: {{", .{ idx, try f.typeText(i), idx });
             try treeBody(f, air.body(x.end, x.data.body_len), rendered, n);
             try f.line();
             try f.print("}};", .{});
@@ -686,7 +759,16 @@ fn genInst(f: *Function, inst: Inst.Index) Error!void {
     const live = f.dg.live;
     switch (f.dg.fuse[i]) {
         .none => {},
-        _ => |x| return f.genFused(inst, f.dg.fused[@backingInt(x)]),
+        // `setup` reads no array (`setup.plan`).
+        _ => |x| return if (f.phase == .setup) {} else f.genFused(inst, f.dg.fused[@backingInt(x)]),
+    }
+    // CP3a: a statement nothing written reads, a slot nothing reads.
+    switch (tag) {
+        .alloc => if (!live.slot_read[i]) return,
+        .assign, .eassign, .block, .loop, .cond_br, .br, .repeat, .ret, .path_prev, .path_acc => if (!live.kept[i]) return,
+        // `setup` runs no call for its effect (a task, a draw, an operator).
+        .call => if (f.phase == .setup and !live.used[i]) return,
+        else => {}, // else: a value (`used`), or a statement every phase writes
     }
     switch (tag) {
         .alloc => {
@@ -713,7 +795,7 @@ fn genInst(f: *Function, inst: Inst.Index) Error!void {
             } else if (isInt(f.dg.ip, data.ty)) {
                 try f.print("{s} s{d}: i64 = {s};", .{ kw, i, if (f.uninit(i)) uninit_int else "0" });
             } else if (data.ty == InternPool.Index.real_type) {
-                try f.print("{s} s{d}: F.zOf(S, 0x{f}) = ", .{ kw, i, live.mask(i) });
+                try f.print("{s} s{d}: {f} = ", .{ kw, i, try f.realType(live.mask(i)) });
                 try f.realStart(i);
                 try f.print(";", .{});
             } else if (f.arrayOf(data.ty)) |a| {
@@ -819,17 +901,44 @@ fn genBlock(f: *Function, inst: Inst.Index) Error!void {
     // name in it is unique to its instruction), unless they may end in a
     // jump: Zig refuses a statement after one in the same body, and the
     // braces keep what follows reachable.
-    if (data.ty_pl.ty == .none and !f.dg.need_label[i] and f.fallsThrough(air.body(x.end, x.data.body_len), 0))
+    // `setup` drops a jump out of control it cannot spell (`setup_ctl`).
+    const label = f.dg.need_label[i] and (f.phase != .setup or f.breaksTo(air.body(x.end, x.data.body_len), inst, 0));
+    if (data.ty_pl.ty == .none and !label and f.fallsThrough(air.body(x.end, x.data.body_len), 0))
         return f.genBody(air.body(x.end, x.data.body_len));
     try f.line();
     if (data.ty_pl.ty != .none and f.dg.live.used[i]) {
-        try f.print("const v{d}: {f} = ", .{ i, f.typeText(inst) });
+        try f.print("const v{d}: {f} = ", .{ i, try f.typeText(inst) });
     } else if (data.ty_pl.ty != .none) try f.print("_ = ", .{});
-    if (f.dg.need_label[i]) try f.print("b{d}: ", .{i});
+    if (label) try f.print("b{d}: ", .{i});
     try f.print("{{", .{});
     try f.nested(air.body(x.end, x.data.body_len));
     try f.line();
     try f.print("}}{s}", .{if (data.ty_pl.ty != .none) ";" else ""});
+}
+
+/// Whether `body` (nested bodies too) writes a `break` to `block`: a kept
+/// `br` naming it that is not omitted. Bounded by `Air.nesting_max`.
+fn breaksTo(f: *const Function, body: []const Inst.Index, block: Inst.Index, depth: u32) bool {
+    assert(depth <= Air.nesting_max + 1);
+    const air = f.dg.air;
+    for (body) |inst| {
+        const i = @backingInt(inst);
+        if (!f.dg.live.kept[i]) continue;
+        const data = air.instructions.items(.data)[i];
+        switch (air.instructions.items(.tag)[i]) {
+            .br => if (data.br.block_inst == block and !f.dg.omit_br[i]) return true,
+            .block, .loop => {
+                const x = air.extraData(Air.Block, data.ty_pl.payload);
+                if (f.breaksTo(air.body(x.end, x.data.body_len), block, depth + 1)) return true;
+            },
+            .cond_br => {
+                const x = air.extraData(Air.CondBr, data.pl_op.payload);
+                if (f.breaksTo(air.body(x.end, x.data.then_body_len + x.data.else_body_len), block, depth + 1)) return true;
+            },
+            else => {}, // else: no jump
+        }
+    }
+    return false;
 }
 
 /// A conditional accumulation `if (c) acc = acc + x;` (K5): the block's
@@ -888,8 +997,9 @@ fn condAcc(f: *Function, block: Inst.Index) ?CondAcc {
     const assigns = then[n_values .. then.len - 1];
     if (values.len == 0 or assigns.len == 0) return null;
     // Every statement after the values is an `assign` before any is read as
-    // one (a call or a nested block past them keeps the branch).
-    for (assigns) |a| if (tags[@backingInt(a)] != .assign) return null;
+    // one (a call or a nested block past them keeps the branch), and each is
+    // written (CP3b): this form writes every one of them.
+    for (assigns) |a| if (tags[@backingInt(a)] != .assign or !f.dg.live.kept[@backingInt(a)]) return null;
     var found: ?struct { at: u32, sum: Inst.Index, acc: Ref, term: Ref } = null;
     for (assigns, 0..) |a, k| {
         assert(tags[@backingInt(a)] == .assign);
@@ -997,19 +1107,31 @@ fn genCondAcc(f: *Function, block: Inst.Index, acc: CondAcc) Error!void {
 
 /// `const v<i> = <value>;` when something reads instruction `inst`.
 fn genValueStmt(f: *Function, inst: Inst.Index, tag: Inst.Tag, data: Inst.Data) Error!void {
-    if (!f.dg.live.used[@backingInt(inst)]) return;
+    const used = f.dg.live.used[@backingInt(inst)];
+    // A value kept for its check (`Liveness.mayStop`) nothing written reads.
+    const checked = !used and f.dg.live.kept[@backingInt(inst)];
+    if (!used and !checked) return;
     // DV3: written where its one reader reads it.
     if (f.sinking and f.dg.sunk[@backingInt(inst)]) return;
     try f.line();
     try f.print("const v{d} = ", .{@backingInt(inst)});
     try f.genValue(inst, tag, data);
     try f.print(";", .{});
+    if (checked) try f.print(" _ = v{d};", .{@backingInt(inst)});
+    if (f.phase == .setup) try setup.store(f, inst);
 }
 
-/// Whether `body` writes nothing: one `br` that falls through.
+/// Whether `body` writes nothing: one `br` that falls through, or (in a
+/// pruned phase) no kept statement but such a `br`.
 fn fallsOnly(f: *const Function, body: []const Inst.Index) bool {
     assert(body.len != 0);
-    return body.len == 1 and f.dg.omit_br[@backingInt(body[0])];
+    const live = f.dg.live;
+    if (!live.pruned) return body.len == 1 and f.dg.omit_br[@backingInt(body[0])];
+    for (body) |inst| {
+        const i = @backingInt(inst);
+        if (live.kept[i] and !f.dg.omit_br[i]) return false;
+    }
+    return true;
 }
 
 fn slotName(f: *const Function, slot: Inst.Index) SlotName {
@@ -1034,7 +1156,11 @@ const uninit_int = "if (std.debug.runtime_safety) std.math.minInt(i64) else 0";
 /// (`scale` carries the NaN into each), so a read before a write shows.
 fn realStart(f: *Function, i: u32) Error!void {
     const m = f.dg.live.mask(i);
-    if (!f.uninit(i)) return f.print("F.zTo(S, 0x{f}, S.con(0.0))", .{m});
+    if (!f.uninit(i)) {
+        if (!f.aliasing) return f.print("F.zTo(S, 0x{f}, S.con(0.0))", .{m});
+        try f.useMask(m, true);
+        return f.print("Z_{f}", .{m});
+    }
     try f.print("if (std.debug.runtime_safety) F.zTo(S, 0x{0f}, S.con(std.math.nan(f64))).scale(std.math.nan(f64)) else F.zTo(S, 0x{0f}, S.con(0.0))", .{m});
 }
 
@@ -1349,6 +1475,8 @@ fn constOf(f: *Function, ref: Ref, neg: bool) Error!void {
 fn genValue(f: *Function, inst: Inst.Index, tag: Inst.Tag, data: Inst.Data) Error!void {
     const i = @backingInt(inst);
     const m = f.dg.live.mask(i);
+    // CP4: a body's hoisted value (never `genTree`'s: `derive` runs before `setup`).
+    if (f.dg.live.leaf) |lf| if (f.sinking and lf[i]) return setup.leaf(f, inst);
     switch (tag) {
         .arg => {
             f.uses.model = true;
@@ -1454,8 +1582,6 @@ fn genValue(f: *Function, inst: Inst.Index, tag: Inst.Tag, data: Inst.Data) Erro
             return f.print(")))", .{});
         },
         .fi_cast => {
-            // A `$sscanf` item into an integer: the old integer item.
-            if (try strings.scanInt(f, data.un_op)) return;
             try f.print("M.zRoundI(S, ", .{});
             try f.real(data.un_op);
             return f.print(")", .{});
@@ -1470,7 +1596,7 @@ fn genValue(f: *Function, inst: Inst.Index, tag: Inst.Tag, data: Inst.Data) Erro
         .select => {
             const bin = f.dg.air.extraData(Air.Bin, data.pl_op.payload).data;
             const int_result = isIntRef(f, bin.lhs);
-            if (!int_result) try f.print("@as({f}, ", .{f.typeText(inst)});
+            if (!int_result) try f.print("@as({f}, ", .{try f.typeText(inst)});
             try f.print("if (", .{});
             try f.int(data.pl_op.operand);
             try f.print(" != 0) ", .{});
@@ -1557,15 +1683,71 @@ fn widened(f: *Function, to: Inst.Index, ref: Ref) Error!void {
     if (strings.isStrType(ty)) return strings.operand(f, ref);
     if (isInt(f.dg.ip, ty)) return f.int(ref);
     const m = f.dg.live.mask(@backingInt(to));
+    // CP7: a value already of `to`'s type is written as it is.
+    if (f.exactRef(ref) and f.dg.live.maskOf(ref).eql(m)) return f.real(ref);
     try f.print("F.zTo(S, 0x{f}, ", .{m});
     try f.real(ref);
     try f.print(")", .{});
 }
 
+/// CP7: per instruction, whether this body writes its value with exactly
+/// the type `F.zOf(S, live.mask(i))`: a probe, a real `arg` or `Model.su`
+/// leaf, a `load` of a scalar real slot, the family's arithmetic and unary
+/// methods over such values, a `select` or value `block` (written with
+/// their type), an `if_cast`, an `opt_barrier` over one, and every form
+/// `kernel` writes. Anything else is not, until someone proves it (a
+/// `call`: a `ddx` value is `OfCarried`). One pass in index order:
+/// operands precede their readers.
+fn exactOf(f: *Function) Error![]const bool {
+    const dg = f.dg;
+    const air = dg.air;
+    const n = air.instructions.len;
+    const ex = try dg.arena.alloc(bool, n);
+    @memset(ex, false);
+    const tags = air.instructions.items(.tag);
+    const datas = air.instructions.items(.data);
+    const leaf = dg.live.leaf;
+    for (tags, datas, 0..) |tag, data, i| {
+        if (dg.fuse[i] != .none) continue;
+        if (leaf) |lf| if (lf[i] and f.phase != .setup) {
+            ex[i] = true;
+            continue;
+        };
+        ex[i] = switch (tag) {
+            .probe => true,
+            .arg => air.typeOfIndex(dg.ip, @fromBackingInt(@as(u32, @intCast(i)))) == InternPool.Index.real_type,
+            .load => blk: {
+                const s = @backingInt(data.un_op.toIndex() orelse break :blk false);
+                break :blk tags[s] == .alloc and datas[s].ty == InternPool.Index.real_type and array.base(dg, s) == null;
+            },
+            .fadd, .fsub, .fmul, .fdiv => refExact(ex, data.bin_op.lhs) and refExact(ex, data.bin_op.rhs),
+            .fneg, .exp, .sin, .cos, .tanh, .sinh, .cosh, .atan, .expm1, .opt_barrier => refExact(ex, data.un_op),
+            .select, .if_cast => true,
+            .block => data.ty_pl.ty == InternPool.Index.real_type,
+            .log10, .tan, .asin, .acos, .asinh, .acosh, .atanh, .floor, .ceil, .fmod, .hypot, .atan2, .fmin, .fmax => true,
+            else => false, // else: not proven (a call, `pow`, `sqrt`, `fabs`, `dstop`, an integer)
+        };
+    }
+    return ex;
+}
+
+fn refExact(ex: []const bool, ref: Ref) bool {
+    const i = ref.toIndex() orelse return true; // a constant: `S.con(<literal>)`, mask 0
+    return ex[@backingInt(i)];
+}
+
+fn exactRef(f: *const Function, ref: Ref) bool {
+    if (f.exact.len == 0) return false;
+    return refExact(f.exact, ref);
+}
+
 /// The Zig type of instruction `inst`'s value.
-fn typeText(f: *Function, inst: Inst.Index) TypeText {
+fn typeText(f: *Function, inst: Inst.Index) Error!TypeText {
     const ty = f.dg.air.typeOfIndex(f.dg.ip, inst);
-    return .{ .int = isInt(f.dg.ip, ty), .mask = f.dg.live.mask(@backingInt(inst)), .str = strings.isStrType(ty) };
+    const is_int = isInt(f.dg.ip, ty);
+    const is_str = strings.isStrType(ty);
+    if (!is_int and !is_str) return f.realType(f.dg.live.mask(@backingInt(inst)));
+    return .{ .int = is_int, .mask = f.dg.live.mask(@backingInt(inst)), .str = is_str };
 }
 
 fn nested(f: *Function, body: []const Inst.Index) Error!void {

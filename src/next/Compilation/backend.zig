@@ -136,12 +136,19 @@ pub fn codegen(comp: *Compilation, b: Compilation.Backend) !?Job {
     }
     try sema.locate.placeDisplays(comp.gpa, &comp.zcu.intern_pool, &an.device, an.srcs, DriverPlace{ .comp = comp });
     var facts: codegen_mod.Facts = .{};
+    // CP6 Q2 (research/plan/codegen-perf.md F6): an OSDI library versions
+    // nothing. On the OSDI host the versioned diode ran 16 ns against 14 strict
+    // (dv0.py versions, ReleaseFast): callgrind counts 178 Ir per `eval` against
+    // 147, because with two bodies LLVM no longer inlines `exp` (46 Ir out of
+    // line), and fast-math buys the gm kernels nothing. mos_exp 24/18 and
+    // tanh_amp 33/30 lose too. Gompute in the fast body changed no checksum
+    // and won nothing (diode 16/14, mos_exp 19/19).
     var r = try codegen_mod.generate(comp.gpa, .zig, .{
         .air = &an.air,
         .ip = &comp.zcu.intern_pool,
         .device = &an.device,
         .verdict = &comp.float.?.verdict,
-    }, .{ .strict = c.strict_units, .display = displayMode(comp), .jac_f32 = c.jac_f32, .jac_f32_host = c.jac_f32_host, .facts = &facts, .vpi_contribs = c.target == .vpi_lib });
+    }, .{ .strict = c.strict_units or c.target == .osdi, .display = displayMode(comp), .jac_f32 = c.jac_f32, .jac_f32_host = c.jac_f32_host, .facts = &facts, .vpi_contribs = c.target == .vpi_lib });
     switch (r) {
         .fail => |why| {
             defer r.deinit(comp.gpa);

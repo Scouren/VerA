@@ -11,12 +11,14 @@
 //! the largest error relative to its row's scale (the largest magnitude of
 //! the row's value and lanes at that point), which stays meaningful where
 //! a lane cancels to near zero and its ulp count does not.
-//! The check: no device that versions (its fast body moved some bits) runs
-//! slower versioned (with `Fast`) than strict past the noise, on the least
-//! of the runs (the stable statistic on a shared machine). The noise is
-//! measured in the same run: strict timed twice, and the threshold is
-//! `noise_min` or twice that spread, whichever is larger. A device codegen
-//! did not version runs the same code twice and only reports.
+//! The check (CP6 Q2, tolerance 0): every device that versions (its fast
+//! body moved some bits) runs faster versioned (with `Fast`) than strict,
+//! on the least of the runs (the stable statistic on a shared machine);
+//! noise is met with more runs (`reps`), not a tolerance. This is the rule
+//! that keeps versioning on the contract (Zig) host; an OSDI library
+//! versions nothing (`src/next/Compilation/backend.zig`). The strict spread
+//! (strict timed twice) is reported. A device codegen did not version runs
+//! the same code twice and only reports.
 //! No LRM clause: a measurement held to a rule of thumb, not to the LRM.
 //!
 //! Contents: `main` only; the family decls `NoFast(S)` re-exports (`V`,
@@ -30,9 +32,7 @@ const names = [_][]const u8{ "diode", "mosfet", "abs", "tanh_amp", "mos_exp" };
 const devices = .{ @import("diode"), @import("mosfet"), @import("abs"), @import("tanh_amp"), @import("mos_exp") };
 const versioned = .{ @import("diode_v"), @import("mosfet_v"), @import("abs_v"), @import("tanh_amp_v"), @import("mos_exp_v") };
 const points = 4096;
-const reps = 101;
-/// The least threshold a versioned device's slowdown is held to.
-const noise_min = 0.03;
+const reps = 301;
 
 pub fn main(init: std.process.Init) !void {
     std.debug.print("ns per eval, median (least) of {d} runs x {d} points\n", .{ reps, points });
@@ -40,7 +40,7 @@ pub fn main(init: std.process.Init) !void {
     var slower: u32 = 0;
     inline for (devices, versioned, names) |D, Dv, name| slower += @intFromBool(try bench(D, Dv, name, init.io));
     if (slower != 0) {
-        std.debug.print("bench-fast: {d} versioned device(s) slower than strict past the noise\n", .{slower});
+        std.debug.print("bench-fast: {d} versioned device(s) not faster than strict (least of the runs, tolerance 0)\n", .{slower});
         return error.VersionedSlower;
     }
 }
@@ -48,7 +48,7 @@ pub fn main(init: std.process.Init) !void {
 // ---- private ----
 
 /// Times device `D` and its versioned twin `Dv`; returns whether the
-/// versioned one ran slower than the measured noise allows.
+/// versioned one was not faster than strict (tolerance 0).
 fn bench(comptime D: type, comptime Dv: type, name: []const u8, io: std.Io) !bool {
     const n = contract.nU(D);
     const S = contract.RefFamily(f64, &std.simd.iota(u8, n), .{ .math = math });
@@ -59,9 +59,12 @@ fn bench(comptime D: type, comptime Dv: type, name: []const u8, io: std.Io) !boo
     if (@hasDecl(D, "setup")) D.setup(Vf, &m);
     var inst: D.Instance = .{};
     if (@hasDecl(D, "setupInstance")) D.setupInstance(&m, &inst);
-    // The two devices come from one source: the same card.
-    comptime std.debug.assert(@sizeOf(D.Model) == @sizeOf(Dv.Model));
-    const mv: *const Dv.Model = @ptrCast(&m);
+    // The two devices come from one source: the same card, each with its own
+    // `setup` (CP6: a versioned `Model.su` also holds the card's guard bit).
+    var mv_row: Dv.Model = .{};
+    if (@hasDecl(Dv, "derive")) Dv.derive(Vf, &mv_row);
+    if (@hasDecl(Dv, "setup")) Dv.setup(Vf, &mv_row);
+    const mv: *const Dv.Model = &mv_row;
     var instv: Dv.Instance = .{};
     const sim: contract.SimState = .{};
     // Inside the box: every unknown in [-0.4, 1.2], the default card.
@@ -106,9 +109,8 @@ fn bench(comptime D: type, comptime Dv: type, name: []const u8, io: std.Io) !boo
         ls.* = @as(f64, @floatFromInt(row[0])) / points;
     }
     const spread = @abs(least[3] - least[0]) / @min(least[0], least[3]);
-    const threshold = @max(noise_min, 2.0 * spread);
     std.debug.print("{s:<8} {d:>7.2} ({d:>6.2}) {d:>7.2} ({d:>6.2}) {d:>7.2} ({d:>6.2}) {d:>6.1}% {d:>5.1}% {d:>6} {d:>9} {e:>9.2}\n", .{ name, med[0], least[0], med[1], least[1], med[2], least[2], (least[0] - least[2]) / least[0] * 100.0, spread * 100.0, moved, ulps, rel });
-    return moved != 0 and least[2] > least[0] * (1.0 + threshold);
+    return moved != 0 and least[2] >= @min(least[0], least[3]);
 }
 
 /// Family `S` without its `Fast` trait.

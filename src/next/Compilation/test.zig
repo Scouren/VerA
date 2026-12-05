@@ -557,6 +557,35 @@ test "W0650: a string compare costs a unit no fast rating" {
     }
 }
 
+test "W0650: a scan or plusargs item into an integer costs a unit no fast rating; into a real it still warns" {
+    // Oracle: §3.2 an integer is never inf or NaN, and §9.5.4.2's item into
+    // an integer destination is the integer item (C's truncation, the
+    // kernels' saturating `zScanNulI`), so `V(p, n) + code + value` is finite
+    // wherever `V(p, n)` is; diff-float finds no witness for the W0650 on
+    // ch09_system_tasks/sscanf.va (and fscanf, value_plusargs, ...). A real
+    // destination's item may be inf ("1e999"), and exp(100 V) beside an
+    // integer item is unbounded: both still warn.
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    for ([_]struct { body: []const u8, warns: bool }{
+        .{ .body = "    code = $sscanf(\"42\", \"%d\", value);\n    I(p, n) <+ V(p, n) + code + value;", .warns = false },
+        .{ .body = "    code = $value$plusargs(\"gain=%d\", value);\n    I(p, n) <+ V(p, n) + code + value;", .warns = false },
+        .{ .body = "    code = $sscanf(\"1e999\", \"%f\", x);\n    I(p, n) <+ V(p, n) * x;", .warns = true },
+        .{ .body = "    code = $sscanf(\"42\", \"%d\", value);\n    I(p, n) <+ value + exp(100.0 * V(p, n));", .warns = true },
+    }) |c| {
+        const src = try std.fmt.allocPrint(arena.allocator(), "`include \"disciplines.vams\"\nmodule m(p, n); inout p, n; electrical p, n;\n  integer code, value; real x;\n  analog begin\n{s}\n  end\nendmodule\n", .{c.body});
+        const comp = try compileText(arena.allocator(), &tmp, "m.va", src, .{ .target = .zig });
+        defer comp.destroy();
+        var errors = try comp.getAllErrors();
+        defer errors.deinit(std.testing.allocator);
+        var warned = false;
+        for (errors.messages()) |i| warned = warned or errors.message(i).tag.code == .W0650;
+        try std.testing.expectEqual(c.warns, warned);
+    }
+}
+
 test "W0650 names the parameter behind a variable" {
     // Oracle: the old `src/prove/message.zig` `unboundedLeaf` walks SSA, so a
     // variable is its value: `an expression of parameter `r``
@@ -959,6 +988,39 @@ test "getAllErrors reads the same diagnostics every time it is called" {
     try std.testing.expectEqual(counts[0], counts[1]);
 }
 
+test "W0650 reports one contribution two instances share once, as the old driver did" {
+    // Oracle: the old driver on ch06_hierarchy/paramset_outer_defparam_shape.va
+    // (diff-comp): four instances of one leaf rate four `.strict` units at
+    // one `<+` of the source, and it keys W0650 on that preprocessed span,
+    // so it warns the first unit only ("1 warning(s) emitted").
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var paths: std.heap.ArenaAllocator = .init(gpa);
+    defer paths.deinit();
+    const src =
+        \\`include "disciplines.vams"
+        \\module top(p, q); inout p, q; electrical p, q;
+        \\  leaf a(p);
+        \\  leaf b(q);
+        \\endmodule
+        \\module leaf(p); inout p; electrical p; parameter real gain = 1.0;
+        \\  analog I(p) <+ gain * V(p);
+        \\endmodule
+        \\
+    ;
+    const comp = try compileText(paths.allocator(), &tmp, "m.va", src, .{ .target = .lint });
+    defer comp.destroy();
+    var n_strict: usize = 0;
+    for (comp.float.?.verdict.modes) |m| n_strict += @intFromBool(m == .strict);
+    try std.testing.expectEqual(@as(usize, 2), n_strict);
+    var errors = try comp.getAllErrors();
+    defer errors.deinit(gpa);
+    var n: usize = 0;
+    for (errors.messages()) |i| n += @intFromBool(errors.message(i).tag.code == .W0650);
+    try std.testing.expectEqual(@as(usize, 1), n);
+}
+
 test "W0650 reports two units a macro expansion locates at one place, as the old driver did" {
     // Oracle: the old driver on exhaustive/ddt_charge.va, whose `CHECK`
     // expands `ddt(c * V(p, n))` twice at one invocation: it warns units 0
@@ -994,4 +1056,35 @@ test "W0650 reports two units a macro expansion locates at one place, as the old
     for (errors.messages()) |i| n += @intFromBool(errors.message(i).tag.code == .W0650);
     try std.testing.expect(n_strict >= 2);
     try std.testing.expectEqual(n_strict, n);
+}
+
+test "TX3 d: a refusal in each of two expansions of one macro argument is two reports at one place, as the old driver gave" {
+    // Oracle: the old driver on unnamed_generate_instance_reference_rejected.va,
+    // whose `CHECKX` expands `genblk1.u1.gain` twice at one invocation: two
+    // E0998 at `43:5` (the old bag keyed on the preprocessed start); the
+    // bundle's dedupe (same code, file and start) kept one.
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var paths: std.heap.ArenaAllocator = .init(gpa);
+    defer paths.deinit();
+    const src =
+        \\`include "disciplines.vams"
+        \\`define TWICE(e) x = (e) + (e)
+        \\module m(p); inout p; electrical p; real x;
+        \\  if (1) begin real g; end
+        \\  analog begin
+        \\    `TWICE(genblk1.g);
+        \\    I(p) <+ x;
+        \\  end
+        \\endmodule
+        \\
+    ;
+    const comp = try compileText(paths.allocator(), &tmp, "m.va", src, .{ .target = .lint });
+    defer comp.destroy();
+    var errors = try comp.getAllErrors();
+    defer errors.deinit(gpa);
+    var n: usize = 0;
+    for (errors.messages()) |i| n += @intFromBool(errors.message(i).tag.code == .E0998);
+    try std.testing.expectEqual(@as(usize, 2), n);
 }

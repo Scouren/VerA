@@ -3061,3 +3061,43 @@ test "MX2: §9.2 an always block refused for `$bound_step` (E0821) is not also E
     defer o.deinit();
     try std.testing.expectEqualSlices(Diag.Code, &.{.E0821}, o.codes);
 }
+
+test "TX3 a: a hierarchical path's refusal at its first name (external_genblk_reference_unsupported, oomr_in_parameter_declaration_rejected, hierarchical_reference_to_a_variable_rejected)" {
+    // Oracle: the old driver's reports, `48:19`, `29:22` and `36:20` on the
+    // fixtures: each on the path's first name, not its `.` or the access call.
+    try expectAt(
+        \\module top(p); inout p; electrical p; if (1) begin real tag; end analog I(p) <+ /*^*/genblk1.tag * V(p); endmodule
+    , .E0998);
+    try expectAt(
+        \\module top(p); inout p; electrical p; parameter real g = /*^*/other.gain; analog I(p) <+ g * V(p); endmodule
+    , .E0924);
+    try expectAt(
+        \\module top(p); inout p; electrical p; child c(p); analog I(p) <+ V(/*^*/c.r); endmodule
+        \\module child(a); inout a; electrical a; real r; analog I(a) <+ V(a); endmodule
+    , .E0901);
+}
+
+test "TX3 b: an array store refused at its target's `[` (nonconstant_array_dimension)" {
+    // Oracle: the old driver's report, `28:13` on the fixture: the select's
+    // `[`, as a read of it is.
+    try expectAt("module m(p, n); inout p, n; electrical p, n; integer size; real vals[0:size]; analog begin size = 2; vals/*^*/[0] = 1.0; I(p, n) <+ V(p, n); end endmodule", .E0309);
+}
+
+test "TX3 c: two instances' parallel potential sources labelled at the other; a loop across instances names the other instance (hierarchical_contribution_voltage_loop_rejected, hierarchical_switch_branch_rejected, hierarchical_contribution_closes_a_source_triangle_rejected)" {
+    // Oracle: the old driver's reports (`src/analog/source_check.zig`
+    // `checkHierParallel`, `checkSourceLoops`; `src/analog/contrib.zig`'s
+    // E0439): the label at the other instance's `<+` target, and the loop's
+    // other instance by its path.
+    try expectAt(
+        \\module top(g); inout g; electrical g; child drv(g); analog /*^*/V(drv.x) <+ 1.8; endmodule
+        \\module child(t); inout t; electrical t, x; analog /*L*/V(x) <+ 1.0; endmodule
+    , .E0477);
+    try expectAt(
+        \\module top(g); inout g; electrical g; child drv(g); analog /*^*/I(drv.br) <+ 1m; endmodule
+        \\module child(b); inout b; electrical b, x; branch (x, b) br; analog /*L*/V(br) <+ 1.0; endmodule
+    , .E0439);
+    try expectMessage(
+        \\module top(g); inout g; electrical g; child drv(g); analog V(drv.x, drv.y) <+ 1.2; endmodule
+        \\module child(t); inout t; electrical t, x, y; analog begin V(x) <+ 3.0; V(y) <+ 1.0; end endmodule
+    , .E0477, "`V(drv.x,drv.y)` closes a loop of potential sources with a contribution from `drv`");
+}

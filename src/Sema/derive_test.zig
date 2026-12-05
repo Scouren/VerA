@@ -127,3 +127,52 @@ test "T38 regression: a §3.6.3.2 pattern hole in a parameter array does not cra
     defer if (analysis) |*an| an.deinit(gpa);
     try std.testing.expectEqualSlices(Diag.Code, &.{.E0894}, zcu.failed.items(.code));
 }
+
+test "a named block's parameter re-derives from the module parameter its default reads" {
+    // §5.3.2's own example (named_block_local_by_hierarchical_name.va):
+    // `parameter real p2 = p1;` inside `begin : myscope` is a card row
+    // whose default reads p1 (§3.4), so a card that moves p1 and names no
+    // p2 gives p2 = p1, as the old device's `if (!given p2) p2 = p1` does.
+    // Before this, a block's row kept its folded 1 (no `derive`).
+    try std.testing.expect(try hasDerive(
+        \\module a(p);
+        \\  inout p; electrical p;
+        \\  parameter integer p1 = 1;
+        \\  real r;
+        \\  analog begin
+        \\    begin : myscope
+        \\      parameter real p2 = p1;
+        \\      r = p2;
+        \\    end
+        \\    I(p) <+ r;
+        \\  end
+        \\endmodule
+    , "p2"));
+}
+
+test "a child instance's block parameter re-derives from the child's parameter, which the top card moves" {
+    // §5.3.2/§3.4 as above, one level down: `u.p2`'s default reads u's
+    // p1, which the instance override sets from the top's `pt` (§6.3), so a
+    // card that moves pt moves u.p2. A block parameter takes no override
+    // (§5.3.2 "cannot be assigned outside the scope"), so its own default
+    // is its value in every instance.
+    try std.testing.expect(try hasDerive(
+        \\module top(p);
+        \\  inout p; electrical p;
+        \\  parameter real pt = 2.0;
+        \\  c #(.p1(pt)) u(p);
+        \\endmodule
+        \\module c(p);
+        \\  inout p; electrical p;
+        \\  parameter real p1 = 1.0;
+        \\  real r;
+        \\  analog begin
+        \\    begin : s
+        \\      parameter real p2 = p1;
+        \\      r = p2;
+        \\    end
+        \\    I(p) <+ r;
+        \\  end
+        \\endmodule
+    , "u.p2"));
+}

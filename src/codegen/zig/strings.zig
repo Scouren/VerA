@@ -21,7 +21,6 @@
 //! - `pub fn strToInt(bytes: []const u8) i64`
 //! - `pub fn gen(f: *Function, inst: Air.Inst.Index, tag: SysFn.Tag, args: []const Air.Inst.Ref) DeclGen.Error!bool`
 //! - `pub fn hostStrings(f: *Function) void`
-//! - `pub fn scanInt(f: *Function, ref: Air.Inst.Ref) DeclGen.Error!bool`
 //! - `pub fn capOf(dg: *DeclGen, i: usize) DeclGen.Error!u64`
 //! - `pub const Op`, `pub const Text`, `pub fn text`, `pub fn scratch`, `pub fn format`: a §9.4.1 argument list as one run-time format
 
@@ -151,28 +150,15 @@ pub fn gen(f: *Function, inst: Air.Inst.Index, tag: SysFn.Tag, args: []const Ref
             try raw(f, args[1]);
             try f.print(")", .{});
         },
-        .@"scan$item" => try scanItem(f, "zScanNulR", args),
+        // An integer destination's item is the integer one (`Sema/string.zig`).
+        .@"scan$item" => if (f.dg.air.instructions.items(.data)[i].ty_pl.ty == InternPool.Index.integer_type)
+            try scanItem(f, "zScanNulI", args)
+        else
+            try scanItem(f, "zScanNulR", args),
         .@"scan$str" => try scanItem(f, "zScanNulS", args),
         .@"$simparam$str" => try simparamStr(f, args),
         else => return false, // else: not a string call
     }
-    return true;
-}
-
-/// When `ref` is a `$sscanf` item (`scan$item`) Sema coerces to an integer
-/// destination, writes the old `$sscanf$int` item (`zScanNulI`, C's
-/// truncation of a real field) and returns true; false otherwise.
-pub fn scanInt(f: *Function, ref: Ref) Error!bool {
-    const i = ref.toIndex() orelse return false;
-    const air = f.dg.air;
-    if (air.instructions.items(.tag)[@backingInt(i)] != .call) return false;
-    const x = air.extraData(Air.Call, air.instructions.items(.data)[@backingInt(i)].ty_pl.payload);
-    if (x.data.callee != @backingInt(SysFn.Tag.@"scan$item")) return false;
-    const args: []const Ref = @ptrCast(air.extra[x.end..][0..x.data.args_len]);
-    // The real item's own value is read, so it is never an unused local.
-    try f.print("si{d}: {{ std.mem.doNotOptimizeAway(v{d}.val()); break :si{d} ", .{ @backingInt(i), @backingInt(i), @backingInt(i) });
-    try scanItem(f, "zScanNulI", args);
-    try f.print("; }}", .{});
     return true;
 }
 

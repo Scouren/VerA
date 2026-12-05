@@ -147,6 +147,10 @@ pub const Verdict = struct {
     /// (`roots + 1` entries).
     guard_start: []u32,
     guards: []Guard,
+    /// Per instruction, or empty: its §4.3.2/§4.2.4 obligation is proven
+    /// for every legal input (the diagnostics' walk, unbounded probes): it
+    /// cannot stop the process, so a value nothing reads need not run.
+    safe: []bool = &.{},
 
     /// Returns root `r`'s guard box. Asserts that `r` names a root.
     pub fn box(v: Verdict, r: usize) []const Guard {
@@ -174,6 +178,11 @@ pub const Root = struct {
     /// For W0650: the unit as the user wrote it, `V(p,n)`.
     name: []const u8 = "",
     loc: Diag.Loc = .none,
+    /// For W0650: the first root written at the same source contribution
+    /// (instances of one module), or null for none. Only the first such
+    /// root to warn does: the old driver keyed W0650 on the preprocessed
+    /// span, which the instances share and a macro's expansions do not.
+    site: ?u32 = null,
 };
 
 /// Everything `analyze` reads beside the `Air`.
@@ -219,21 +228,29 @@ pub fn analyze(gpa: Allocator, air: Air, ip: *const InternPool, in: Input, wip: 
 
     // The diagnostics' walk, into scratch tables: an error must hold for
     // every legal input, never only inside the default box. Its own arena,
-    // gone before the verdict's walk (`report` copies into `wip`), so the
-    // peak is one walk's tables, not two (F5).
-    const error_count = blk: {
-        var first: std.heap.ArenaAllocator = .init(gpa);
-        defer first.deinit();
-        var d = try alloc(first.allocator(), n, in.roots.len);
-        const wd = try walk(first.allocator(), air, ip, in, .{
+    // gone before the verdict's walk: the two never peak together.
+    const error_count, const safe = blk: {
+        var diag_scratch: std.heap.ArenaAllocator = .init(gpa);
+        defer diag_scratch.deinit();
+        const da = diag_scratch.allocator();
+        var d = try alloc(da, n, in.roots.len);
+        const wd = try walk(da, air, ip, in, .{
             .probe = if (bound) |b| .{ .lo = -b, .hi = b } else .{ .lo = -inf, .hi = inf, .lo_open = true, .hi_open = true },
             .whole_nan = false,
         }, &d);
         try rating.report(wip, air, ip, in, &d, wd.why, wd.dom_iv);
-        break :blk d.error_count;
+        const s = try gpa.alloc(bool, n);
+        // Under `--unknown-bound` the walk assumed the probes' bound: no
+        // proof for every input.
+        for (s, d.domain) |*x, dom| x.* = bound == null and dom == .proven;
+        break :blk .{ d.error_count, s };
     };
 
-    var f = try alloc(gpa, n, in.roots.len);
+    var f = alloc(gpa, n, in.roots.len) catch |e| {
+        gpa.free(safe);
+        return e;
+    };
+    f.verdict.safe = safe;
     errdefer f.deinit(gpa);
     f.error_count = error_count;
     const b = bound orelse default_unknown_bound;
@@ -261,6 +278,7 @@ pub fn deinit(f: *Float, gpa: Allocator) void {
     gpa.free(f.verdict.modes);
     gpa.free(f.verdict.guard_start);
     gpa.free(f.verdict.guards);
+    gpa.free(f.verdict.safe);
     f.* = undefined;
 }
 
@@ -376,6 +394,69 @@ test "analyze: a merge joins a slot one arm leaves with its entry state; a loop 
     try std.testing.expect(ia.lo == 0 and ia.hi == 1);
     try std.testing.expect(ib.lo == 0 and ib.hi == 2);
     try std.testing.expect(f.iv[@backingInt(k0)].lo == 0);
+}
+
+test "analyze: a loop nested d deep costs rounds growing with d, not rounds^d" {
+    // Oracle: the round count itself, and the `.dense` walk `walk` holds the
+    // trail to in Debug. Each level is `for (k = 0; k < 4; k = k + 1)`, the
+    // innermost body `acc = acc + p0`. A loop's head settles in about five
+    // rounds (three exact joins, a widening, a check); revisited from the
+    // fixpoint its last visit reached, a settled loop takes one, so the
+    // rounds grow about linearly per level. Started cold each visit, they
+    // were 5^d (coupled_ltra: 3 s, 2.75 GB).
+    const gpa = std.testing.allocator;
+    var ip: InternPool = try .init(gpa);
+    defer ip.deinit(gpa);
+    const four = Inst.Ref.fromIntern(try ip.get(gpa, .{ .int = .{ .ty = .integer_type, .storage = .{ .small = 4 } } }));
+    var rounds: [7]u32 = undefined;
+    for (1..rounds.len) |d| {
+        var b: Air.Builder = try .init(gpa);
+        defer b.deinit(gpa);
+        const x = try b.addInst(gpa, .{ .tag = .probe, .data = .{ .ty_index = .{ .ty = .real_type, .index = 0 } } });
+        const acc = try b.addInst(gpa, .{ .tag = .alloc, .data = .{ .ty = .real_type } });
+        var main: std.ArrayList(Inst.Index) = .empty;
+        defer main.deinit(gpa);
+        try main.appendSlice(gpa, &.{ x, acc });
+        // Innermost first: each level's statements are its parent's arm.
+        const la = try b.addUnOp(gpa, .load, .fromIndex(acc));
+        const sum = try b.addBinOp(gpa, .fadd, .fromIndex(la), .fromIndex(x));
+        const set_acc = try b.addBinOp(gpa, .assign, .fromIndex(acc), .fromIndex(sum));
+        var inner: [2]Inst.Index = undefined;
+        var inner_len: usize = 0;
+        for (0..d) |_| {
+            const k = try b.addInst(gpa, .{ .tag = .alloc, .data = .{ .ty = .integer_type } });
+            try main.append(gpa, k);
+            const reset = try b.addBinOp(gpa, .assign, .fromIndex(k), .fromIntern(.zero));
+            const out = try b.addInst(gpa, .{ .tag = .block, .data = undefined });
+            const lp = try b.addInst(gpa, .{ .tag = .loop, .data = undefined });
+            const k0 = try b.addUnOp(gpa, .load, .fromIndex(k));
+            const go = try b.addBinOp(gpa, .ilt, .fromIndex(k0), four);
+            const k1 = try b.addBinOp(gpa, .iadd, .fromIndex(k0), .fromIntern(.one));
+            const set_k = try b.addBinOp(gpa, .assign, .fromIndex(k), .fromIndex(k1));
+            const again = try b.addInst(gpa, .{ .tag = .repeat, .data = .{ .repeat = .{ .loop_inst = lp } } });
+            const done = try b.addInst(gpa, .{ .tag = .br, .data = .{ .br = .{ .block_inst = out, .operand = .none } } });
+            const then: []const Inst.Index = if (inner_len == 0) &.{ k1, set_k, la, sum, set_acc, again } else &.{ k1, set_k, inner[0], inner[1], again };
+            const step = try b.addCondBr(gpa, .fromIndex(go), then, &.{done});
+            try b.setBody(gpa, lp, .none, &.{ k0, go, step });
+            try b.setBody(gpa, out, .none, &.{lp});
+            inner = .{ reset, out };
+            inner_len = 2;
+        }
+        const res = try b.addUnOp(gpa, .load, .fromIndex(acc));
+        const ret = try b.addUnOp(gpa, .ret, .fromIndex(res));
+        try main.appendSlice(gpa, &.{ inner[0], inner[1], res, ret });
+        var air = try b.finish(gpa, main.items);
+        defer air.deinit(gpa);
+        try std.testing.expectEqual(@as(?Air.Verify.Violation, null), try Air.Verify.verify(gpa, air, &ip));
+        var scratch: std.heap.ArenaAllocator = .init(gpa);
+        defer scratch.deinit();
+        var f = try alloc(scratch.allocator(), air.instructions.len, 0);
+        const w = try walk(scratch.allocator(), air, &ip, .{}, .{ .probe = .{ .lo = -1, .hi = 1 }, .whole_nan = true }, &f);
+        rounds[d] = w.rounds;
+        // Still the widened fixpoint: the sum is unbounded.
+        try std.testing.expect(math.isInf(f.iv[@backingInt(res)].hi));
+    }
+    for (2..rounds.len) |d| try std.testing.expect(rounds[d] <= rounds[d - 1] + 16 * @as(u32, @intCast(d)));
 }
 
 test {

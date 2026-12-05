@@ -226,6 +226,7 @@ fn codegenHosts(g: Graph, step: *Build.Step) void {
         .{ .host = "tests/host/status_host.zig", .va = "tests/conformance/tests/verilog-a/ch09_system_tasks/status_ops.va", .in_test = true },
         .{ .host = "tests/host/noise_psd_host.zig", .va = "tests/host/noise_psd.va" },
         .{ .host = "tests/host/state_query_host.zig", .va = "tests/host/state_query.va" },
+        .{ .host = "tests/host/block_param_derive_host.zig", .va = "tests/conformance/tests/verilog-a/ch05_analog_behavior/named_block_local_by_hierarchical_name.va", .in_test = true },
         .{ .host = "tests/host/ac_stim_quadrature_host.zig", .va = "tests/conformance/tests/verilog-a/ch04_expressions/ac_stim_quadrature.va", .in_test = true },
         .{ .host = "tests/host/absdelay_ac_reference_host.zig", .va = "tests/conformance/tests/verilog-a/ch04_expressions/absdelay_ac_phase.va", .in_test = true },
         .{ .host = "tests/host/absdelay_ac_phase_host.zig", .va = "tests/conformance/tests/verilog-a/ch04_expressions/absdelay_ac_phase.va", .in_test = true },
@@ -305,7 +306,7 @@ fn benchFast(g: Graph) void {
         }));
     };
     const exe = b.addExecutable(.{ .name = "bench-fast", .root_module = root });
-    const step = b.step("bench-fast", "Strict against fast-math device evaluation time held to no device slower versioned than strict (tests/bench/*.va, ReleaseFast, median and least of 101 runs)");
+    const step = b.step("bench-fast", "Strict against fast-math device evaluation time held to every versioned device faster than strict, tolerance 0 (tests/bench/*.va, ReleaseFast, median and least of 301 runs)");
     step.dependOn(&b.addRunArtifact(exe).step);
 }
 

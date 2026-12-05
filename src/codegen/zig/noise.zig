@@ -46,6 +46,7 @@ const Liveness = @import("Liveness.zig");
 const ops = @import("ops.zig");
 const status = @import("status.zig");
 const random = @import("random.zig");
+const setup = @import("setup.zig");
 const Real = Function.Real;
 const Device = Air.Device;
 const Ref = Air.Inst.Ref;
@@ -189,6 +190,7 @@ pub fn plan(dg: *DeclGen) Error!void {
             .ip = dg.ip,
             .roots = roots,
             .arrays = dg.device.arrays.items,
+            .leaf = try setup.leavesOf(dg, dg.noise_args_air.?),
         });
     }
     // Over `dg.live`'s unknowns, so its masks have `dg.live.mw` words.
@@ -197,6 +199,7 @@ pub fn plan(dg: *DeclGen) Error!void {
         .ip = dg.ip,
         .roots = roots,
         .arrays = dg.device.arrays.items,
+        .leaf = try setup.leavesOf(dg, dg.noise_air),
     });
     assert(dg.noise_table_idx.len == d.noise.len);
 }
@@ -263,7 +266,7 @@ fn genOne(dg: *DeclGen, air: *const Air, live: Liveness) Error!Body {
     defer dg.air = core_air;
     var body: std.Io.Writer.Allocating = .init(dg.arena);
     var f: Function = .{ .dg = dg, .w = &body.writer, .phase = .noise };
-    try f.genBody(dg.air.mainBody());
+    try f.genTop(dg.air.mainBody());
     return .{ .text = body.written(), .uses = f.uses };
 }
 

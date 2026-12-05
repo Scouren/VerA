@@ -105,8 +105,15 @@ pub fn contribute(s: *Sema, b: *Block, x: Inst.Bin, src: Inst.Ref) Allocator.Err
     // §5.6.5/§6.7.1 "the branch into a switch branch": the other access on
     // another instance's branch, through a hierarchical name.
     if (hier_name and t.branch != .unnamed) if (s.contrib_rows.get(.{ .access = if (t.access == .potential) .flow else .potential, .branch = t.branch, .hi = t.hi, .lo = t.lo })) |opp|
-        if (s.device.contributions.items(.instance)[@backingInt(opp)] != decl.rowInstance(b.unit.instance))
-            return s.fail(.E0439, file, x.lhs, "", .{});
+        if (s.device.contributions.items(.instance)[@backingInt(opp)] != decl.rowInstance(b.unit.instance)) {
+            // The old label: the other instance's first `<+` to the branch.
+            const at = s.inst_srcs.items[@backingInt(s.device.contributions.items(.resist)[@backingInt(opp)])];
+            const here = at.file == file;
+            return s.failRule(.{
+                .label_src = if (here) at.src else .none,
+                .label = if (!here) "" else if (t.access == .potential) "the other module instance contributes the flow here" else "the other module instance contributes the potential here",
+            }, .E0439, file, x.lhs, "", .{});
+        };
     const row = try rowOf(s, b, t, x.lhs);
     try discardOpposite(s, b, t);
     // §6.3.6 every flow contribution is already scaled by $mfactor, and

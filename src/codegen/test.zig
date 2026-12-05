@@ -114,6 +114,29 @@ test "a diode and its junction charge: the device parses and imports its kernels
     try std.testing.expect(std.mem.find(u8, text, "fn zLog10") == null);
 }
 
+test "CP7 a value that already has its slot's type is assigned without a widening" {
+    // Oracle: Zig's type checker in the device build (diff-codegen) when a
+    // wrap is dropped between different types; here, the text: a probe
+    // difference over lanes 0x3 into a 0x3 slot needs no `F.zTo`.
+    const gpa = std.testing.allocator;
+    var r = try emit(gpa,
+        \\module d(a, c);
+        \\  inout a, c;
+        \\  electrical a, c;
+        \\  real vd;
+        \\  analog begin
+        \\    vd = V(a, c);
+        \\    I(a, c) <+ vd * vd;
+        \\  end
+        \\endmodule
+    );
+    defer r.deinit(gpa);
+    const text = r.ok.text;
+    try expectAstGen(gpa, text);
+    try std.testing.expect(std.mem.find(u8, text, "F.zTo(S, 0x3, (x[0]).sub(x[1]))") == null);
+    try std.testing.expect(std.mem.find(u8, text, " = (x[0]).sub(x[1]);") != null);
+}
+
 test "§9.4/§9.5 a printing device performs its tasks: prints, severities, a monitor, file I/O" {
     // The shapes `--display=emit` writes (the old device's: `cg_display.zig`,
     // `cg_file_io.zig`); what they print is held by `diff-comp` and
@@ -474,6 +497,178 @@ test "a print's operands are dead in the residual and live in `say`" {
     try std.testing.expect(std.mem.find(u8, r.ok.text[at..], ".exp()") != null);
     try std.testing.expect(std.mem.find(u8, r.ok.text[at..], "out.put(0, &.{") != null);
     try std.testing.expect(std.mem.find(u8, r.ok.text, ".fmt = \"%g\\n\"") != null);
+}
+
+test "SAYHOIST a domain check `core` already ran is not repeated in `say` or the noise bodies" {
+    // Oracle: the contract (display_records.zig): a host calls `say` at a
+    // point `eval` already evaluated, and the noise PSDs at an evaluated
+    // operating point, so a §4.3.2 domain stop (`Liveness.mayStop`) at that
+    // x has already happened in `core`. `say` and `noiseCore` then need
+    // only what a print or a PSD reads: no `sqrt` here, where `core` keeps
+    // it (ESPice diode_cmc: `say` 0.42 MB of such cones, old's 8.8 KB).
+    const gpa = std.testing.allocator;
+    var r = try emit(gpa,
+        \\module d(a, c);
+        \\  inout a, c;
+        \\  electrical a, c;
+        \\  real v, w;
+        \\  analog begin
+        \\    v = V(a, c);
+        \\    w = sqrt(v * v + 1.0);
+        \\    I(a, c) <+ w * v + white_noise(1e-20, "n");
+        \\    $strobe("%g", v);
+        \\  end
+        \\endmodule
+    );
+    defer r.deinit(gpa);
+    try expectAstGen(gpa, r.ok.text);
+    const at = std.mem.find(u8, r.ok.text, "pub fn say(").?;
+    const say = r.ok.text[at..][0..std.mem.find(u8, r.ok.text[at..], "\n}\n").?];
+    const core_at = std.mem.find(u8, r.ok.text, "fn core(").?;
+    try std.testing.expect(std.mem.find(u8, r.ok.text[core_at..][0..std.mem.find(u8, r.ok.text[core_at..], "\n}\n").?], "zSqrtD") != null);
+    try std.testing.expect(std.mem.find(u8, say, "zSqrtD") == null);
+    if (std.mem.find(u8, r.ok.text, "fn noiseCore(")) |n_at| {
+        try std.testing.expect(std.mem.find(u8, r.ok.text[n_at..][0..std.mem.find(u8, r.ok.text[n_at..], "\n}\n").?], "zSqrtD") == null);
+    }
+}
+
+test "SAYHOIST a path latch stages its operand in `core` only: `say` reads no unread latch's operand" {
+    // Oracle: §5.6.1.2 the latch's value is the operand at the last accepted
+    // solve, which `core` stages and the commit stores (`paths.zig`); `say`
+    // runs at that point and stages nothing, so an operand no print reads
+    // has no reader there (asmhemt: 14,000 of `say`'s 15,700 lines were
+    // `idt`/`ddt` latch operands after its last print).
+    const gpa = std.testing.allocator;
+    var r = try emit(gpa,
+        \\module d(a, c);
+        \\  inout a, c;
+        \\  electrical a, c;
+        \\  analog begin
+        \\    I(a, c) <+ $prev(exp(V(a, c)));
+        \\    $strobe("%g", V(a, c));
+        \\  end
+        \\endmodule
+    );
+    defer r.deinit(gpa);
+    try expectAstGen(gpa, r.ok.text);
+    const at = std.mem.find(u8, r.ok.text, "pub fn say(").?;
+    const say = r.ok.text[at..][0..std.mem.find(u8, r.ok.text[at..], "\n}\n").?];
+    try std.testing.expect(std.mem.find(u8, r.ok.text[0..at], ".exp()") != null);
+    try std.testing.expect(std.mem.find(u8, say, ".exp()") == null);
+    try std.testing.expect(std.mem.find(u8, say, "out.put(0, &.{") != null);
+}
+
+test "CP3a `say` writes only what a print reads: no contribution, no `exp`" {
+    // Oracle: the source. `$strobe` reads V(a, c) alone; the contribution
+    // through `exp` is the residual's (`Liveness.kept`: an assign is
+    // written when its slot is read). Red before CP3a: `say` repeated the
+    // whole body.
+    const gpa = std.testing.allocator;
+    var r = try emit(gpa,
+        \\module d(a, c);
+        \\  inout a, c;
+        \\  electrical a, c;
+        \\  real v;
+        \\  analog begin
+        \\    v = V(a, c);
+        \\    I(a, c) <+ 1e-12 * (exp(v / 0.025) - 1.0);
+        \\    $strobe("%g", v);
+        \\  end
+        \\endmodule
+    );
+    defer r.deinit(gpa);
+    try expectAstGen(gpa, r.ok.text);
+    const at = std.mem.find(u8, r.ok.text, "pub fn say(").?;
+    const say = r.ok.text[at..][0..std.mem.find(u8, r.ok.text[at..], "\n}\n").?];
+    try std.testing.expect(std.mem.find(u8, r.ok.text[0..at], ".exp()") != null);
+    try std.testing.expect(std.mem.find(u8, say, ".exp()") == null);
+    try std.testing.expect(std.mem.find(u8, say, "out.put(0, &.{") != null);
+}
+
+test "CP3b `core` writes only what its return reads: a printed sum is not computed" {
+    // Oracle: the source. `x` is read by `$strobe` alone, so the nested
+    // `if`s and their adds are `say`'s (the shape of `nested_ifs_500`);
+    // `core` returns the contribution `V(p) / 1e3`. Red before CP3b: `core`
+    // repeated every `if`.
+    const gpa = std.testing.allocator;
+    var r = try emit(gpa,
+        \\module d(p);
+        \\  inout p;
+        \\  electrical p;
+        \\  real x;
+        \\  analog begin
+        \\    x = 0.0;
+        \\    if (V(p) > -1.0) begin x = x + 1.0;
+        \\      if (V(p) > -2.0) begin x = x + 1.0;
+        \\        if (V(p) > -3.0) x = x + 1.5;
+        \\      end
+        \\    end
+        \\    I(p) <+ V(p) / 1e3;
+        \\    $strobe("%g", x);
+        \\  end
+        \\endmodule
+    );
+    defer r.deinit(gpa);
+    try expectAstGen(gpa, r.ok.text);
+    const at = std.mem.find(u8, r.ok.text, "fn core(").?;
+    const core = r.ok.text[at..][0..std.mem.find(u8, r.ok.text[at..], "\n}\n").?];
+    try std.testing.expect(std.mem.find(u8, core, "if (") == null);
+    try std.testing.expect(std.mem.find(u8, core, "1.5e0") == null);
+    try std.testing.expect(std.mem.find(u8, core, "1e3") != null);
+    const say_at = std.mem.find(u8, r.ok.text, "pub fn say(").?;
+    try std.testing.expect(std.mem.find(u8, r.ok.text[say_at..], "1.5e0") != null);
+}
+
+test "§4.2.4 a modulus whose value nothing reads still runs: a zero divisor stops the evaluation" {
+    // Oracle: §4.2.4 ("It shall be an error to pass zero as the second
+    // argument to the modulus operator") and the old device, which stops at
+    // a zero `d` (diff-codegen `modulo_integer_unused_zero`). `unused` is
+    // read by nothing, so CP3b's pruning dropped the `%` with its store:
+    // `Liveness.mayStop` keeps it. Red before the fix: no `zm_f` in `core`.
+    const gpa = std.testing.allocator;
+    var r = try emit(gpa,
+        \\module d(p, n);
+        \\  inout p, n;
+        \\  electrical p, n;
+        \\  integer d, unused;
+        \\  analog begin
+        \\    d = V(p, n);
+        \\    unused = 11 % d;
+        \\    I(p, n) <+ V(p, n);
+        \\  end
+        \\endmodule
+    );
+    defer r.deinit(gpa);
+    try expectAstGen(gpa, r.ok.text);
+    const at = std.mem.find(u8, r.ok.text, "fn core(").?;
+    const core = r.ok.text[at..][0..std.mem.find(u8, r.ok.text[at..], "\n}\n").?];
+    try std.testing.expect(std.mem.find(u8, core, "zm_f") != null);
+}
+
+test "CP4 the card is computed once: `setup` stores `exp(p1)`, `core` reads it" {
+    // Oracle: the source. `exp(p1)` reads the card alone (`Air.Setup`:
+    // invariant and placeable), so `core` reads it from `Model.su` and only
+    // `exp(V(a))` stays per evaluation. Red before CP4: no `setup`.
+    const gpa = std.testing.allocator;
+    var r = try emit(gpa,
+        \\module d(a);
+        \\  inout a;
+        \\  electrical a;
+        \\  parameter real p1 = 0.5;
+        \\  analog I(a) <+ exp(p1) * exp(V(a));
+        \\endmodule
+    );
+    defer r.deinit(gpa);
+    try expectAstGen(gpa, r.ok.text);
+    const at = std.mem.find(u8, r.ok.text, "fn core(").?;
+    const core = r.ok.text[at..][0..std.mem.find(u8, r.ok.text[at..], "\n}\n").?];
+    try std.testing.expect(std.mem.find(u8, core, "model.su.r[0]") != null);
+    try std.testing.expect(std.mem.count(u8, core, ".exp()") == 1);
+    const su = std.mem.find(u8, r.ok.text, "pub fn setup(comptime S: type, model: *Model) void {").?;
+    const setup = r.ok.text[su..][0..std.mem.find(u8, r.ok.text[su..], "\n}\n").?];
+    try std.testing.expect(std.mem.find(u8, setup, ".exp()") != null);
+    try std.testing.expect(std.mem.find(u8, setup, "model.su.r[0] = (v") != null);
+    try std.testing.expect(std.mem.find(u8, r.ok.text, "su: Setup = .{},") != null);
 }
 
 test "§4.5.8 an operator only a print reads still runs in the residual, its value discarded" {
@@ -1100,6 +1295,32 @@ test "§3.2 a string written before every read under card-fixed control is not h
     defer r.deinit(gpa);
     try expectAstGen(gpa, r.ok.text);
     try std.testing.expect(std.mem.find(u8, r.ok.text, "line__held") == null);
+}
+
+test "§4.3.2 core does not run a domain check proven for every input whose value nothing reads (F8)" {
+    // sequential_ifs_10000's shape. Oracle: §4.3.2 a domain error stops the
+    // evaluation only for an input outside the domain; under `V(p) > -1.0`
+    // the argument `V(p) + 1.0` is positive for every input, so the `sqrt`
+    // cannot stop it, and core, whose outputs never read `x`, need not run
+    // it (10,000 of them doubled the device's build). An unguarded
+    // `sqrt(V(p))` can stop it for V(p) < 0 and stays.
+    const gpa = std.testing.allocator;
+    var r = try emit(gpa,
+        \\module d(p); inout p; electrical p; real x, y;
+        \\  analog begin
+        \\    x = 0.0;
+        \\    if (V(p) > -1.0) x = x + sqrt(V(p) + 1.0);
+        \\    y = sqrt(V(p));
+        \\    $strobe("%g %g", x, y);
+        \\    I(p) <+ V(p);
+        \\  end
+        \\endmodule
+    );
+    defer r.deinit(gpa);
+    try expectAstGen(gpa, r.ok.text);
+    const t = r.ok.text;
+    const core = t[std.mem.find(u8, t, "\nfn core(").?..std.mem.find(u8, t, "\nfn run(").?];
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, core, "M.zSqrtD("));
 }
 
 test "§3.2.2 an array written at a run-time index stays held: the elements it does not name keep the last evaluation's values" {

@@ -710,7 +710,7 @@ fn isInput(unit: *const Unit, first: Inst.Index) bool {
 }
 
 /// The direction a declaration of `first`'s name gives, or `.none`.
-fn dirOf(unit: *const Unit, first: Inst.Index) Inst.Direction {
+pub fn dirOf(unit: *const Unit, first: Inst.Index) Inst.Direction {
     const vir = unit.vir;
     for ([_]Vir.Body{ unit.module.ports, unit.module.body }) |body| for (vir.body(body)) |i| {
         if (vir.instructions.items(.tag)[@backingInt(i)] != .io or canonical(vir, i) != first) continue;

@@ -64,7 +64,7 @@ pub fn resolveAs(s: *Sema, b: *Block, r: Inst.Ref, src: Inst.Ref, noun: []const 
     // §6.6.3 an unnamed generate block "has no name that can be used in a
     // hierarchical name": `genblk<n>` from outside it.
     if (unnamedGen(s, unit, parts.items)) |head| {
-        try s.failRule(.{ .help = "name the block (`begin : g`) and reach it as `g.<item>`" }, .E0998, unit.file, src, "`{s}` reaches into `{s}`, an unnamed generate block", .{ try std.mem.join(s.arena, ".", parts.items), head });
+        try s.failRule(.{ .part = .first, .help = "name the block (`begin : g`) and reach it as `g.<item>`" }, .E0998, unit.file, src, "`{s}` reaches into `{s}`, an unnamed generate block", .{ try std.mem.join(s.arena, ".", parts.items), head });
         return null;
     }
     const failed = s.zcu.failed.len;

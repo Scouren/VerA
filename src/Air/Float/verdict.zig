@@ -261,6 +261,9 @@ pub fn rate(gpa: Allocator, arena: Allocator, air: Air, ip: *const InternPool, i
     var stack: std.ArrayList(Inst.Ref) = .empty;
     var leaves: std.ArrayList(u32) = .empty;
     var guards: std.ArrayList(Float.Guard) = .empty;
+    // Per root: a W0650 was emitted for a root of its `site`.
+    const warned = try arena.alloc(bool, in.roots.len);
+    @memset(warned, false);
     for (in.roots, f.verdict.modes, 0..) |root, *mode, u| {
         const gen: u32 = @intCast(u);
         f.verdict.guard_start[u] = @intCast(guards.items.len);
@@ -271,7 +274,16 @@ pub fn rate(gpa: Allocator, arena: Allocator, air: Air, ip: *const InternPool, i
         const culprit = try s.firstNotFinite();
         mode.* = if (culprit == null and f.error_count == 0) .optimized else .strict;
         if (mode.* == .optimized) try appendBox(arena, &guards, air, f, leaves.items);
-        if (culprit) |c| if (f.error_count == 0) try warnNotFinite(wip, air, ip, in, f, tree, u, root, c);
+        if (culprit) |c| if (f.error_count == 0) {
+            const site = root.site orelse u;
+            assert(site <= u);
+            if (warned[site]) {
+                wip.deduped += 1;
+            } else {
+                warned[site] = true;
+                try warnNotFinite(wip, air, ip, in, f, tree, u, root, c);
+            }
+        };
     }
     f.verdict.guard_start[in.roots.len] = @intCast(guards.items.len);
     f.verdict.guards = try gpa.dupe(Float.Guard, guards.items);

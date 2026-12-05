@@ -390,6 +390,23 @@ test "§7.8.5.1 a gate terminal on a continuous vector net gets no bridge (E0929
     , "dd", &.{.E0929});
 }
 
+test "§7.8.5.1 a UDP's terminal on a continuous net gets no connect module yet (E0929, UDPBR)" {
+    // VAMS-2023 §7.8.5.1 "In the cases of ... instances of UDPs, port names
+    // are well defined": the terminal takes a connect module (`b__i__a`),
+    // which VerA does not insert (queue card UDPCM). The old driver runs
+    // the UDP on an x input (a wrong value); the new one refused uncoded
+    // ("a name declared by `net` that has no slot") in digital lowering.
+    try expectCodesUnder(
+        \\nature V; access = V; endnature
+        \\discipline el; potential V; enddiscipline
+        \\discipline dd; domain discrete; enddiscipline
+        \\connectmodule a2d(e, c); input e; output c; el e; dd c; endmodule
+        \\primitive inv(y, a); output y; input a; table 0 : 1; 1 : 0; endtable endprimitive
+        \\module top; el b; wire y; inv i(y, b); endmodule
+        \\connectrules r; connect a2d split; endconnectrules
+    , "dd", &.{ .W0252, .E0929 });
+}
+
 test "§7.4.4 a net's second discipline declaration in one scope is E0902; §3.11 a branch or access joining incompatible disciplines is E0355; §3.7 a port joining a wreal to a wand is E0919" {
     const prelude =
         \\nature V; units = "V"; access = V; endnature
@@ -463,6 +480,17 @@ test "IEEE 1364-2005 §12.2.1 a defparam reaching out of its array element or ge
     // instance, however the path is spelled, stays inside it.
     try expectCodes("module leaf; parameter p = 99; endmodule module blk; leaf x(); defparam top.u[1].x.p = 5; endmodule module top; blk u[1:1](); endmodule", v, &.{});
     try expectCodes("module leaf; parameter p = 99; endmodule module top; genvar i; generate for (i = 0; i < 2; i = i + 1) begin : g leaf l(); defparam l.p = i; end endgenerate endmodule", v, &.{});
+}
+
+test "§6.3.1 a defparam of a `$` name that is no §9.18 system parameter claims nothing: E0907 names its path in the design" {
+    // Oracle: the old driver on ch06_hierarchy/unknown_geometry_system_
+    // parameter_rejected.va (diff-comp): no module declares a `$` name, so
+    // no instance claims `child.$temperature` and it "names no parameter of
+    // the elaborated design".
+    var o = try elab("module child; endmodule module top; child c(); defparam c.$temperature = 300; endmodule", .{});
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{.E0907}, o.codes);
+    try std.testing.expectEqualStrings("`c.$temperature` names no parameter of the elaborated design", o.messages[0]);
 }
 
 test "IEEE 1364-2005 §12.8.1 a self-targeting defparam whose value reads its own target back through another parameter's declared default (`y` -> `x` -> `y`, named) is E0907" {

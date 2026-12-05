@@ -35,7 +35,7 @@ pub fn add(g: Graph, suite_exe: *Build.Step.Compile, check: *Build.Step, espice_
     suite_run_all.addArtifactArg2(exe, .{});
     common.setSuiteEnv(b, suite_run_all);
     suite_run_all.addPassthruArgs();
-    b.step("suite", "The fixture runner: `-- ams` (strict AMS), `-- devices` (digital transcripts), `-- ieee1364`, `-- vpi` (C fixtures, compile only), `-- golden <tag>|diff [a b]`; no mode: every fixture, timed (-Doptimize=ReleaseFast)").dependOn(&suite_run_all.step);
+    b.step("suite", "The fixture runner: `-- ams` (strict AMS), `-- devices` (digital transcripts), `-- ieee1364`, `-- vpi` (C fixtures, compile only); no mode: every fixture, timed (-Doptimize=ReleaseFast)").dependOn(&suite_run_all.step);
 
     // ESPice depends on VerA and VerA does not depend on ESPice: VerA runs an
     // espice it is handed (-Despice=PATH, an ESPice release) as a process and

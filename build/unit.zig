@@ -173,8 +173,6 @@ pub fn add(g: Graph, ams: bool) Added {
         .{ .name = "frontend", .module = byName(mods, "frontend") },
         .{ .name = "exe", .module = byName(mods, "exe") },
         .{ .name = "zigbuild", .module = byName(mods, "zigbuild") },
-        .{ .name = "sim", .module = sim },
-        .{ .name = "digital", .module = byName(mods, "digital") },
     });
     // `suite_options`'s paths are read from the environment at run time,
     // not compiled in (R5, research/builds.md: see tests/suite_options.zig

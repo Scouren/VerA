@@ -26,6 +26,8 @@ pub fn add(g: Graph, all: *Build.Step) *Build.Step.Compile {
     const install = b.addInstallArtifact(next, .{});
     b.step("vera-next", "Build and install vera-next, the rewrite's driver (src/next/main.zig)").dependOn(&install.step);
     all.dependOn(&next.step);
+    // P9: every target compiles the new driver (cross and wasm jobs).
+    g.all_step.dependOn(&next.step);
     // The driver's own tests: the flag tables, the LSP session.
     const cli_tests = testRun(b, "vera-next", next.root_module, g.runner, g.results_dir);
     b.step("test-vera-next", "Run vera-next's driver tests (src/next/main.zig, cli/, lsp)").dependOn(&cli_tests.step);
@@ -53,6 +55,12 @@ pub fn add(g: Graph, all: *Build.Step) *Build.Step.Compile {
     o.addOption(bool, "rebaseline", b.option(bool, "comp-rebaseline", "diff-comp: write every disagreement to zig-out/comp.xfail.new instead of failing on it") orelse false);
     // The old-side memo's key names the old driver's build (comp.zig `oldRun`).
     o.addOption([]const u8, "vera_optimize", if (g.exe.root_module.optimize) |m| @tagName(m) else "default");
+    // `zig build golden` (research/plan/switch.md P5a): the four runs below
+    // write or are held to a snapshot of vera-next's runs instead of `vera`.
+    const golden_record = b.option([]const u8, "golden-record", "golden: write every fixture's vera-next run (the four diff-* command lines) under DIR (keep it under .zig-cache/vera-golden/)");
+    const golden_against = b.option([]const u8, "golden-against", "golden: hold every fixture's vera-next run to the snapshot under DIR");
+    o.addOption(?[]const u8, "golden_record", golden_record);
+    o.addOption(?[]const u8, "golden_against", golden_against);
     o.addOption(bool, "memo", b.option(bool, "comp-memo", "diff-comp and its .v runs: serve results whose inputs did not change from the memos under the global Zig cache (default true; VERA_COMP_MEMO=0 also turns them off)") orelse true);
     // diff-comp itself, then the `.v` backends' runs (docs/rewrite/digital.md):
     // the same fixtures with `--run` swapped for the backend's flag, each
@@ -65,6 +73,9 @@ pub fn add(g: Graph, all: *Build.Step) *Build.Step.Compile {
         .{ .step = "diff-rtlil", .flag = "--emit-rtlil", .list = "rtlil", .what = "every .v fixture through --emit-rtlil, vera-next against vera" },
         .{ .step = "diff-digital-device", .flag = "--check", .list = "digital_device", .what = "every .v fixture through --check (a .v top as a contract device), vera-next against vera" },
     };
+    const golden = b.step("golden", "Every fixture's vera-next run on the four diff-* command lines, recorded (-Dgolden-record=DIR) or held to a recording (-Dgolden-against=DIR); `vera` is not run");
+    const golden_ok = (golden_record == null) != (golden_against == null);
+    if (!golden_ok) golden.dependOn(&b.addFail("golden needs exactly one of -Dgolden-record=DIR and -Dgolden-against=DIR").step);
     for (runs) |run_row| {
         const vo = b.addOptions();
         vo.addOption([]const u8, "flag", run_row.flag);
@@ -79,11 +90,33 @@ pub fn add(g: Graph, all: *Build.Step) *Build.Step.Compile {
         setSuiteEnv(b, r);
         r.has_side_effects = true; // Reads the fixture tree and runs both drivers.
         b.step(run_row.step, run_row.what).dependOn(&r.step);
+        if (golden_ok) golden.dependOn(&r.step);
         if (run_row.native) b.step("diff-native", "Alias of diff-digital-exe, whose one pass also grades list native: every .v fixture's --emit-exe binary run with its native step and with the interpreter alone (VERA_INTERPRET=1), byte for byte").dependOn(&r.step);
         // diff-rtlil's tiebreaker needs Yosys (`nix develop .#external`):
         // it runs in the README's external gate line, not in `rewrite`.
         if (!std.mem.eql(u8, run_row.list, "rtlil")) all.dependOn(&r.step);
     }
+
+    // measure (research/plan/switch.md P4): F5/F6, vera-next against vera
+    // on every fixture diff-comp found agreeing (zig-out/comp.agree).
+    const mo = b.addOptions();
+    mo.addOption([]const u8, "mode", b.option([]const u8, "measure-mode", "measure: text (VerA alone: --emit-zig, a .v's --elab; default) or harness (the harness line, its zig child included)") orelse "text");
+    mo.addOption(u32, "jobs", b.option(u32, "measure-jobs", "measure: fixtures measured at once (default 1: timings on an idle core)") orelse 1);
+    mo.addOption(u32, "sample", b.option(u32, "measure-sample", "measure: only N fixtures, spread over comp.agree (default every one)") orelse 0);
+    mo.addOption(bool, "gate", b.option(bool, "measure-gate", "measure: fail on F5 (new RSS > old + 2 MB, by fixture) or F6 (a language's median or p90 wall ratio > 1.0), and without -Dmeasure-models") orelse false);
+    mo.addOption(?[]const u8, "models", b.option([]const u8, "measure-models", "measure: every .va under DIR through vera-next --emit-zig, held to 64 MB and 300 ms CPU"));
+    mo.addOption(?[]const u8, "record", b.option([]const u8, "measure-record", "measure: also write the old side's rows to FILE (the baseline that outlives vera)"));
+    mo.addOption(?[]const u8, "new_exe", b.option([]const u8, "measure-new", "measure: this executable stands in for vera-next (the gate's red test)"));
+    const launcher = b.addExecutable(.{ .name = "measure-spawn", .root_module = g.m.make("tests/differential/measure_spawn.zig", &.{}) });
+    mo.addOptionPath("launcher", launcher.getEmittedBin());
+    const measure_mod = g.m.make("tests/differential/measure.zig", &.{});
+    measure_mod.addOptions("comp_options", o);
+    measure_mod.addOptions("measure_options", mo);
+    measure_mod.addImport("repo_env", repo_env);
+    const measure = testRun(b, "measure", measure_mod, g.runner, g.results_dir);
+    setSuiteEnv(b, measure);
+    measure.has_side_effects = true; // Reads zig-out/comp.agree and the fixture tree, runs both drivers.
+    b.step("measure", "F5/F6: vera-next against vera on every fixture in zig-out/comp.agree (diff-comp writes it): wall, CPU and peak RSS, per language (-Doptimize=ReleaseFast)").dependOn(&measure.step);
 
     // diff-float (research/plan/diag-text.md Z3): every float.certs line
     // checked against the new compiler in process (and, rebaselining, the

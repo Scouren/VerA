@@ -20,7 +20,7 @@ external suites `zig build conformance` runs).
 | `nix develop .#external -c zig build test-external` | `--emit-verilog` in verilator and iverilog, `--emit-rtlil` of `rtlil/*.v` in Yosys |
 | `nix develop .#external -c zig build conformance` | The suite's own `conform` harness against this build's `vera`; known failures in `tools/vera.xfail` |
 | `nix develop -c zig build suite` | Every fixture plus a separate compiler timing pass |
-| `nix develop -c zig build suite -- golden <tag>` | Snapshot every fixture's generated code; `-- golden diff [a b]` compares two |
+| `nix develop -c zig build golden -Dgolden-record=DIR` | Snapshot every fixture's `vera-next` run (the four `diff-*` command lines); `-Dgolden-against=DIR` compares a run with it |
 | `nix develop .#external -c python3 tools/external_analog.py` | The `osdi/` decks in ngspice over `vera --emit-osdi` libraries, against hand-derived values |
 | `python3 tests/host.py selftest` | The host oracles fed wrong observations; never evidence (in `test`) |
 | `python3 tools/conformance.py selftest` | Regression checks: the subcommands and the fixture layout (in `test`) |
@@ -39,7 +39,7 @@ directories hold VerA's own test inputs, and `conformance/` is the suite.
 
 | File | Contents |
 |---|---|
-| `suite.zig` | The fixture runner (`vera-suite`) behind `suite` (every mode), `test-spice` and the canary in `test`. One namespace per mode (`Suite`, `Devices`, `Native`, `Fuzz`, `CFixtures`, `SpiceDecks`, `Golden`, `Canary`, `SizeSweep`) over the harness they share: `Fixtures` (collection, the verdict algebra, the parallel run), `Analog` (VerA plugged in as the compiler), `Lint`, `Coverage`, `Digital` and `Child` |
+| `suite.zig` | The fixture runner (`vera-suite`) behind `suite` (every mode), `test-spice` and the canary in `test`. One namespace per mode (`Suite`, `Devices`, `Native`, `Fuzz`, `CFixtures`, `SpiceDecks`, `Canary`, `SizeSweep`) over the harness they share: `Fixtures` (collection, the verdict algebra, the parallel run), `Analog` (VerA plugged in as the compiler), `Lint`, `Coverage`, `Digital` and `Child` |
 | `unit.zig` | The one test compilation that imports every module: each module's public-API tests as a namespace (`parser_tests` … `vpi_tests`, `ulp_tests`), the stage-boundary guard (`exhaustive_tests`), the allocation-failure sweep (`oom_tests`) and the contract-name claim (`contract_names`) |
 | `fuzz.zig` | In-process fuzz targets: `zig build fuzz --fuzz` coverage-guided, replayed seeded under `test` |
 | `rng_reference.zig`, `rng_reference.c` | The RNG oracle (`rng_kernels` against the IEEE 1364 §17.9.3 C listing) and, as an executable, its domain refusals, one case per run |

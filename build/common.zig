@@ -11,7 +11,7 @@
 //! - `pub fn defineModules(b: *Build, target: Build.ResolvedTarget, exported: bool) []const Import`
 //! - `pub fn cliExe(b: *Build, target: Build.ResolvedTarget, optimize: std.lang.Optimize, mods: []const Import, name: []const u8, ams: bool) *Build.Step.Compile`
 //! - `pub fn simSources(b: *Build) *Module`
-//! - `pub fn gomputeSources(b: *Build) *Module`
+//! - `pub const gompute_files`, `pub fn gomputeSources(b: *Build) *Module`
 //! - `pub fn testRoot(b: *Build, mod: Import) *Module`
 //! - `pub fn testRun(b: *Build, name: []const u8, mod: *Module, runner: Build.Step.Compile.TestRunner, results_dir: ?[]const u8) *Run`
 //! - `pub fn dropNixTmpKeys(r: *Run) void`
@@ -161,6 +161,10 @@ pub fn simSources(b: *Build) *Module {
     return b.createModule(.{ .root_source_file = wf.add("sim_sources.zig", root.written()) });
 }
 
+/// Gompute's math root and the files it imports: what `vera-next` embeds
+/// and `install` ships as `share/vera/gompute/`.
+pub const gompute_files = [_][]const u8{ "math.zig", "math_data.zig", "math_pio2.zig" };
+
 /// `files`: Gompute's math (the pinned dependency's `math` module) as
 /// `gompute/<file>`, written beside a build that compiles `std_kernels`.
 pub fn gomputeSources(b: *Build) *Module {
@@ -168,7 +172,7 @@ pub fn gomputeSources(b: *Build) *Module {
     const wf = b.addWriteFiles();
     var list: std.Io.Writer.Allocating = .init(b.allocator);
     list.writer.writeAll("pub const files = [_][2][]const u8{\n") catch @panic("OOM");
-    for ([_][]const u8{ "math.zig", "math_data.zig", "math_pio2.zig" }) |f| {
+    for (gompute_files) |f| {
         _ = wf.addCopyFile(gm.dirname().path(b, f), b.fmt("gompute/{s}", .{f}));
         list.writer.print("    .{{ \"gompute/{s}\", @embedFile(\"gompute/{s}\") }},\n", .{ f, f }) catch @panic("OOM");
     }

@@ -1220,8 +1220,8 @@ test "§4.2.12 a checked ln under a condition stays in the arm the source runs i
         try expectAstGen(gpa, r.ok.text);
         const t = r.ok.text;
         try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, t, "M.zLnD("));
-        const guard = std.mem.find(u8, t, "if ((M.zCmp(S, .gt, ").?;
-        const ln = std.mem.find(u8, t, "M.zLnD(").?;
+        const guard = std.mem.find(u8, t, "if ((M.zCmp(S, .gt, ") orelse return error.TestUnexpectedResult;
+        const ln = std.mem.find(u8, t, "M.zLnD(") orelse return error.TestUnexpectedResult;
         try std.testing.expect(guard < ln);
         // No block closes between the guard and the ln: it is in the arm.
         try std.testing.expect(std.mem.findScalar(u8, t[guard..ln], '}') == null);
@@ -1252,8 +1252,8 @@ test "§3.4.2 checkRange: several `from` ranges are a union, `exclude` removes, 
     const t = r.ok.text;
     try std.testing.expect(std.mem.find(u8, t, "        const v: f64 = model.r;\n        if (!((v > 0e0 and v < @as(f64, @bitCast(@as(u64, 0x7ff0000000000000))))) or (v >= 2e0 and v <= 2e0)) return \"r\";\n") != null);
     try std.testing.expect(std.mem.find(u8, t, "        const v: f64 = @floatFromInt(model.k);\n        if (!((v >= 1e0 and v <= 5e0) or (v >= 1e1 and v <= 1.2e1))) return \"k\";\n") != null);
-    const s_at = std.mem.find(u8, t, "const v: f64 = model.s;").?;
-    const s_end = s_at + std.mem.find(u8, t[s_at..], "return \"s\";").?;
+    const s_at = std.mem.find(u8, t, "const v: f64 = model.s;") orelse return error.TestUnexpectedResult;
+    const s_end = s_at + (std.mem.find(u8, t[s_at..], "return \"s\";") orelse return error.TestUnexpectedResult);
     try std.testing.expect(std.mem.find(u8, t[s_at..s_end], "v >= 0e0") == null);
     try std.testing.expect(std.mem.find(u8, t, "return \"lo\";") == null);
 }
@@ -1280,8 +1280,8 @@ test "§3.4.7 a card write through an alias sets the original and its __given, b
     defer r.deinit(gpa);
     try expectAstGen(gpa, r.ok.text);
     const t = r.ok.text;
-    const alias = std.mem.find(u8, t, "    if (model.given__.isSet(2)) {\n        model.dtemp = model.trise;\n        model.given__.set(0);\n    }\n").?;
-    const guard = std.mem.find(u8, t, "    if (!model.given__.isSet(0)) {").?;
+    const alias = std.mem.find(u8, t, "    if (model.given__.isSet(2)) {\n        model.dtemp = model.trise;\n        model.given__.set(0);\n    }\n") orelse return error.TestUnexpectedResult;
+    const guard = std.mem.find(u8, t, "    if (!model.given__.isSet(0)) {") orelse return error.TestUnexpectedResult;
     try std.testing.expect(alias < guard);
     try std.testing.expect(std.mem.find(u8, t, "    if (model.given__.isSet(3)) {\n        model.c = model.cc;\n") != null);
 }
@@ -1300,8 +1300,8 @@ test "§9.15 `$simparam(\"shrink\", fallback)` is 1, never the fallback (#51)" {
     defer r.deinit(gpa);
     try expectAstGen(gpa, r.ok.text);
     const t = r.ok.text;
-    const d = std.mem.find(u8, t, "pub fn derive(").?;
-    const body = t[d..][0..std.mem.find(u8, t[d..], "\n}\n").?];
+    const d = std.mem.find(u8, t, "pub fn derive(") orelse return error.TestUnexpectedResult;
+    const body = t[d..][0..(std.mem.find(u8, t[d..], "\n}\n") orelse return error.TestUnexpectedResult)];
     try std.testing.expect(std.mem.find(u8, body, "S.con(1e0)") != null);
     try std.testing.expect(std.mem.find(u8, t, "1e-12") == null);
 }

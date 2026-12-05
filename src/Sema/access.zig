@@ -12,6 +12,7 @@
 //! - `pub const AccessCall`, `pub fn accessCall(s: *Sema, unit: *const Sema.Unit, r: Inst.Ref) Allocator.Error!?AccessCall`
 //! - `pub fn accessOf(s: *Sema, b: *Block, name: []const u8) Allocator.Error!?Device.Access`
 //! - `pub fn access(s: *Sema, b: *Block, name: []const u8, args: []const Inst.Ref, src: Inst.Ref) Allocator.Error!Value`
+//! - `pub fn aliasChosen(s: *Sema, b: *Block, hi: Node.Index, lo: Node.Index, src: Inst.Ref) Allocator.Error!bool`
 //! - `pub fn probe(s: *Sema, n: Node.Index) Allocator.Error!Air.Inst.Ref`
 //! - `pub fn loadDisciplines(s: *Sema) Allocator.Error!void`
 //! - `pub fn target(s: *Sema, b: *Block, name: []const u8, args: []const Inst.Ref, src: Inst.Ref) Allocator.Error!?contrib.Target`
@@ -94,12 +95,13 @@ pub fn access(s: *Sema, b: *Block, name: []const u8, args: []const Inst.Ref, src
     try s.branch_reads.append(s.arena, .{ .access = t.access, .hi = t.hi, .lo = t.lo, .file = b.unit.file, .src = src });
     switch (t.access) {
         .potential => {
-            const hi = try probe(s, t.hi);
+            const hi = try probeOf(s, b, t.hi);
             if (t.lo == .ground) return .{ .ref = if (t.neg) try expr.unOp(s, b, .fneg, hi) else hi, .ty = .real };
-            const lo = try probe(s, t.lo);
+            const lo = try probeOf(s, b, t.lo);
             return .{ .ref = if (t.neg) try expr.binOp(s, b, .fsub, lo, hi) else try expr.binOp(s, b, .fsub, hi, lo), .ty = .real };
         },
         .flow => {
+            if (try aliasChosen(s, b, t.hi, t.lo, src)) return expr.poison;
             // §5.6.6 inside a `<+` to the same branch, a flow read is the
             // implicit form: the unknown. Else, once a flow source is on the
             // branch (and no potential source of this instance), it is the
@@ -128,6 +130,48 @@ pub fn access(s: *Sema, b: *Block, name: []const u8, args: []const Inst.Ref, src
             return .{ .ref = if (t.neg) try expr.unOp(s, b, .fneg, v) else v, .ty = .real };
         },
     }
+}
+
+/// §9.20 E0812 when node `hi` or `lo` has an alias a parameter chooses:
+/// only a potential probe follows one (`probeOf`), as the old
+/// `refuseRuntime` answered. True after the report.
+pub fn aliasChosen(s: *Sema, b: *Block, hi: Node.Index, lo: Node.Index, src: Inst.Ref) Allocator.Error!bool {
+    const n = if (s.alias_runtime.contains(hi)) hi else if (s.alias_runtime.contains(lo)) lo else return false;
+    try s.fail(.E0812, b.unit.file, src, "`{s}` is aliased under a parameter condition; VerA answers only a potential probe of it, not a contribution, a flow or a ddx", .{nodeName(s, n)});
+    return true;
+}
+
+/// §9.20 the potential of node `n`, following an alias a parameter
+/// chooses (`Sema.alias_runtime`): its base node's probe, then for each
+/// alias in call order its target's where all the `if` arms enclosing the
+/// call hold (re-lowered here: parameters and `analysis()`, the same value
+/// in any block). Else `probe`.
+fn probeOf(s: *Sema, b: *Block, n: Node.Index) Allocator.Error!Ref {
+    const choice = s.alias_runtime.get(n) orelse return probe(s, n);
+    var v = try probe(s, choice.base);
+    const reader = b.unit;
+    defer b.unit = reader;
+    for (choice.entries.items) |e| {
+        assert(e.conds.len != 0);
+        b.unit = e.unit;
+        var c: ?Ref = null;
+        for (e.conds) |cd| {
+            var x = try expr.toBool(s, b, try expr.lower(s, b, cd.e));
+            if (!cd.pol) x = try expr.unOp(s, b, .lognot, x);
+            c = if (c) |prev| try expr.binOp(s, b, .logand, prev, x) else x;
+        }
+        const arms = try s.air.addExtra(s.gpa, Air.Bin{ .lhs = try probe(s, e.target), .rhs = v });
+        v = try s.addInst(b, .{ .tag = .select, .data = .{ .pl_op = .{ .operand = c.?, .payload = arms } } });
+    }
+    return v;
+}
+
+/// Whether a net of `unit` that `$analog_port_alias` named is bound to
+/// device port `p` (alias.zig rebinds it there).
+fn portAliased(s: *const Sema, unit: *const Sema.Unit, p: Node.Index) bool {
+    var it = s.alias_home.keyIterator();
+    while (it.next()) |k| if (k[0] == unit.instance) if (unit.binds.get(k[1])) |bd| if (bd == .node and bd.node == p) return true;
+    return false;
 }
 
 /// The flow `abstol` of node `n`'s discipline (§3.6.1.2), 1e-12 without
@@ -822,7 +866,9 @@ fn portFlow(s: *Sema, b: *Block, name: []const u8, p: Node.Index, src: Inst.Ref)
         try s.fail(.E0508, file, src, "`{s}(<{s}>)`", .{ name, nodeName(s, p) });
         return expr.poison;
     }
-    if (b.unit.prefix.len != 0) {
+    // §9.20 a net `$analog_port_alias` bound to a device port measures that
+    // port's flow, from any instance.
+    if (b.unit.prefix.len != 0 and !portAliased(s, b.unit, p)) {
         try s.fail(.E0512, file, src, "a port access in an instance below the root is not lowered by Sema yet", .{});
         return expr.poison;
     }

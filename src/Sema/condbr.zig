@@ -39,11 +39,16 @@ pub fn lower(s: *Sema, b: *Block, x: Inst.CondBr) Allocator.Error!void {
     then_b.conditional += 1;
     then_b.runtime += rt;
     then_b.param_static += ps;
+    // §9.20 an alias under a static arm of `analog initial` is chosen by
+    // its conditions at every read (alias.zig).
+    const arms = b.analog_initial and rt == 0;
+    if (arms) then_b.conds = try std.mem.concat(s.arena, Block.Cond, &.{ b.conds, &.{.{ .e = x.cond, .pol = true }} });
     try control.body(s, &then_b, x.then);
     var else_b = b.child();
     else_b.conditional += 1;
     else_b.runtime += rt;
     else_b.param_static += ps;
+    if (arms) else_b.conds = try std.mem.concat(s.arena, Block.Cond, &.{ b.conds, &.{.{ .e = x.cond, .pol = false }} });
     try control.body(s, &else_b, x.@"else");
     try control.ifElse(s, b, c, &then_b, &else_b);
 }

@@ -85,6 +85,7 @@ pub fn contribute(s: *Sema, b: *Block, x: Inst.Bin, src: Inst.Ref) Allocator.Err
         _ = try expr.lower(s, b, x.rhs);
         return;
     };
+    if (try access.aliasChosen(s, b, t.hi, t.lo, x.lhs)) return;
     // §1.3.4.1/§1.3.4.2 no contribution to a signal-flow `input` port.
     for ([_]Node.Index{ t.hi, t.lo }) |n| if (@import("net.zig").inputPortOf(s, n)) |port|
         if (try @import("net.zig").isSignalFlow(s, s.device.nodes.items(.discipline)[@backingInt(n)]))

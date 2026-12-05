@@ -119,6 +119,12 @@ const Watch = struct {
         // The host's §17.11.1 `$clog2`: its value read at its width argument.
         if (callee == @backingInt(vams.SysFn.Tag.@"$clog2") and args.len == 2)
             return .{ .int = @import("std_kernels").fold.clog2(args[0].int, @intCast(args[1].int)) };
+        // The host's string order (§3.3), for a run-time `$simprobe` name.
+        if (callee == @backingInt(vams.SysFn.Tag.@"str$cmp") and args.len == 2) return .{ .int = switch (std.mem.order(u8, args[0].str, args[1].str)) {
+            .lt => -1,
+            .eq => 0,
+            .gt => 1,
+        } };
         return switch (vams.SysFn.get(@fromBackingInt(@intCast(callee))).ty) {
             .int => .{ .int = 0 },
             .str => .{ .str = "" },
@@ -1030,12 +1036,30 @@ test "§4.2.1.1/§9.11 `$rtoi` truncates toward zero and `$itor` converts, folde
     try std.testing.expectEqual(@as(f64, 98), try o.value(0, 0, &.{1.0}));
 }
 
-test "§9.16 a `$simprobe` name a string variable holds is known only at run time: E0823, fallback or not" {
+test "§9.16 a `$simprobe` name a string variable holds is matched at run time; with no fallback it is E0823" {
+    // The siblings u_a (gain 3) and u_b (gain 5); `nm` names one by V(c)'s
+    // sign, and none at 0.
+    var o = try lower(
+        \\module top(p); inout p; electrical p; dev #(.gain(3.0)) u_a(p); dev #(.gain(5.0)) u_b(p); mon u_m(p); endmodule
+        \\module dev(c); inout c; electrical c; parameter real gain = 1.0; analog I(c) <+ 0.0; endmodule
+        \\module mon(c); inout c; electrical c; string nm;
+        \\  analog begin
+        \\    nm = (V(c) > 0.0) ? "u_b" : (V(c) < 0.0 ? "u_a" : "u_none");
+        \\    I(c) <+ $simprobe(nm, "gain", -1.0);
+        \\  end
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    const k = o.analysis.?.device.contributions.len - 1;
+    try std.testing.expectEqual(@as(f64, 5.0), try o.value(k, 0, &.{1.0}));
+    try std.testing.expectEqual(@as(f64, 3.0), try o.value(k, 0, &.{-1.0}));
+    try std.testing.expectEqual(@as(f64, -1.0), try o.value(k, 0, &.{0.0}));
     try expectCode(
         \\module m(p); inout p; electrical p; string nm; real got;
         \\  analog begin
         \\    nm = (V(p) > 0.0) ? "u_a" : "u_b";
-        \\    got = $simprobe(nm, "gain", -1.0);
+        \\    got = $simprobe(nm, "gain");
         \\    I(p) <+ got * V(p);
         \\  end
         \\endmodule
@@ -2541,4 +2565,25 @@ test "TX2 s: a third access argument says what was expected and what to insert (
     const row = std.mem.findScalar(Diag.Code, f.items(.code), .E0207) orelse return error.TestUnexpectedResult;
     try std.testing.expectEqualStrings("expected `)`", o.zcu.intern_pool.stringToSlice(f.items(.point)[row]));
     try std.testing.expectEqualStrings(")", o.zcu.intern_pool.stringToSlice(f.items(.insert)[row]));
+}
+
+test "C8: §9.20 an alias a parameter chooses is chosen at every read; a contribution to it is E0812" {
+    var o = try lower(
+        \\module m(p); inout p; electrical p; electrical a, b, n1; parameter integer sel = 0; integer st;
+        \\  analog initial if (sel) st = $analog_node_alias(n1, "b"); else st = $analog_node_alias(n1, "a");
+        \\  analog begin V(a) <+ 2.0; V(b) <+ 5.0; I(p) <+ V(n1); end
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    // Rows: p, a, b, n1.
+    const probes = [_]f64{ 0.0, 2.0, 5.0, 0.0 };
+    try std.testing.expectEqual(@as(f64, 2.0), try o.valueWith(2, 0, &probes, &.{.{ "sel", .{ .int = 0 } }}));
+    try std.testing.expectEqual(@as(f64, 5.0), try o.valueWith(2, 0, &probes, &.{.{ "sel", .{ .int = 1 } }}));
+    try expectMessage(
+        \\module m(p); inout p; electrical p; electrical a, n1; parameter integer sel = 0; integer st;
+        \\  analog initial if (sel) st = $analog_node_alias(n1, "a");
+        \\  analog begin I(n1) <+ 1.0; I(p) <+ 0; end
+        \\endmodule
+    , .E0812, "`n1` is aliased under a parameter condition; VerA answers only a potential probe of it, not a contribution, a flow or a ddx");
 }

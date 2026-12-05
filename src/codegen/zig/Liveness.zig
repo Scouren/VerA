@@ -187,6 +187,9 @@ pub const Operands = struct {
             },
             .br => o.push(data.br.operand),
             .anew, .arg, .probe, .alloc, .block, .loop, .repeat => {},
+            // Outside `core` a path latch reads its `Instance` field, not
+            // its operand (`paths.genInst`).
+            .path_prev, .path_acc => if (phase == null or phase.? == .core) o.push(data.un_op),
             else => switch (Air.tag_info.getPtrConst(tag).class) { // else: the rest read their operands by class
                 .un_op => o.push(data.un_op),
                 .bin_op => {
@@ -586,11 +589,26 @@ fn keeps(l: Liveness, air: Air, tag: Inst.Tag, data: Inst.Data, root: bool, read
         .eassign => l.slot_read[@backingInt(air.extraData(Air.ElemAssign, data.pl_op.payload).data.base)],
         .br => ctl and l.kept[@backingInt(data.br.block_inst)],
         .repeat => ctl and l.kept[@backingInt(data.repeat.loop_inst)],
-        .ret, .path_prev, .path_acc => !setup,
+        .ret => !setup,
+        // A path latch stages its operand for the commit in `core` only;
+        // elsewhere it is the latched value, written when read.
+        .path_prev, .path_acc => opts.phase == .core or (!setup and l.used[i]),
         .block => data.ty_pl.ty != .none and l.used[i],
         .call => root or (!setup and (effect(air, tag, data) or (opts.phase == .display and isFileCall(air, data)))),
         .alloc => false,
-        else => (setup and root) or (!setup and read and mayStop(tag)), // else: a value (written when used), or a construct kept through what it holds
+        else => (setup and root) or (stops(opts.phase) and read and mayStop(tag)), // else: a value (written when used), or a construct kept through what it holds
+    };
+}
+
+/// Whether a body performs `mayStop`'s checks itself: `core`, and the
+/// display body, which prints as it runs. `say` and the noise bodies run
+/// at a point `eval` already evaluated (`contract.SaySite`: once per
+/// accepted point, or after a Newton iteration; the PSDs at the operating
+/// point), so the same check at the same x has already stopped there.
+fn stops(phase: Phase) bool {
+    return switch (phase) {
+        .core, .display => true,
+        .say, .noise, .setup => false,
     };
 }
 

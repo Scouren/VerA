@@ -959,6 +959,39 @@ test "getAllErrors reads the same diagnostics every time it is called" {
     try std.testing.expectEqual(counts[0], counts[1]);
 }
 
+test "W0650 reports one contribution two instances share once, as the old driver did" {
+    // Oracle: the old driver on ch06_hierarchy/paramset_outer_defparam_shape.va
+    // (diff-comp): four instances of one leaf rate four `.strict` units at
+    // one `<+` of the source, and it keys W0650 on that preprocessed span,
+    // so it warns the first unit only ("1 warning(s) emitted").
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var paths: std.heap.ArenaAllocator = .init(gpa);
+    defer paths.deinit();
+    const src =
+        \\`include "disciplines.vams"
+        \\module top(p, q); inout p, q; electrical p, q;
+        \\  leaf a(p);
+        \\  leaf b(q);
+        \\endmodule
+        \\module leaf(p); inout p; electrical p; parameter real gain = 1.0;
+        \\  analog I(p) <+ gain * V(p);
+        \\endmodule
+        \\
+    ;
+    const comp = try compileText(paths.allocator(), &tmp, "m.va", src, .{ .target = .lint });
+    defer comp.destroy();
+    var n_strict: usize = 0;
+    for (comp.float.?.verdict.modes) |m| n_strict += @intFromBool(m == .strict);
+    try std.testing.expectEqual(@as(usize, 2), n_strict);
+    var errors = try comp.getAllErrors();
+    defer errors.deinit(gpa);
+    var n: usize = 0;
+    for (errors.messages()) |i| n += @intFromBool(errors.message(i).tag.code == .W0650);
+    try std.testing.expectEqual(@as(usize, 1), n);
+}
+
 test "W0650 reports two units a macro expansion locates at one place, as the old driver did" {
     // Oracle: the old driver on exhaustive/ddt_charge.va, whose `CHECK`
     // expands `ddt(c * V(p, n))` twice at one invocation: it warns units 0

@@ -46,7 +46,7 @@ pub fn run(comp: *Compilation) !bool {
         if (!locs[@backingInt(v)].isNone()) d.label(locs[@backingInt(v)], "this value can change between iterations", .{});
         try d.emit();
     }
-    try nameRoots(a, roots, device, ip, locs);
+    try nameRoots(a, roots, device, ip, locs, an.srcs);
     const params = try paramsOf(a, &an.air, device, ip, locs);
     const probe_names = try a.alloc([]const u8, device.nodes.len);
     for (probe_names, 0..) |*n, k| n.* = Device.nodeName(device, ip, @fromBackingInt(@as(u32, @intCast(k))));
@@ -91,7 +91,7 @@ pub fn instLocs(a: Allocator, comp: *Compilation) Allocator.Error![]const vams.D
 /// `<+` (`V(hi,lo)`/`I(hi,lo)`, ground spelled `gnd` by `Device.nodeName`):
 /// W0650's headline. Asserts every root gets one: a pass input built with
 /// no name is the bug class `floatRoots` used to leave (airpasses.md §0).
-fn nameRoots(a: Allocator, roots: []Air.Float.Root, device: *const Device, ip: *const InternPool, locs: []const vams.Diag.Loc) Allocator.Error!void {
+fn nameRoots(a: Allocator, roots: []Air.Float.Root, device: *const Device, ip: *const InternPool, locs: []const vams.Diag.Loc, srcs: []const sema.Sema.Analysis.Src) Allocator.Error!void {
     assert(roots.len == device.contributions.len);
     const access = device.contributions.items(.access);
     const hi = device.contributions.items(.hi);
@@ -104,6 +104,15 @@ fn nameRoots(a: Allocator, roots: []Air.Float.Root, device: *const Device, ip: *
             Device.nodeName(device, ip, lo[k]),
         });
         r.loc = locs[@backingInt(resist[k])];
+    }
+    // Roots one source `<+` wrote (instances of one module) share a site.
+    var first: std.AutoHashMapUnmanaged(sema.Sema.Analysis.Src, u32) = .empty;
+    for (roots, 0..) |*r, k| {
+        const at = srcs[@backingInt(resist[k])];
+        if (at.src == .none) continue;
+        const got = try first.getOrPut(a, at);
+        if (!got.found_existing) got.value_ptr.* = @intCast(k);
+        r.site = got.value_ptr.*;
     }
     for (roots) |r| assert(r.name.len != 0);
 }

@@ -571,10 +571,11 @@ fn ternary(s: *Sema, b: *Block, t: Inst.Triple) Allocator.Error!Value {
         .string => .string_type,
     }, &.{cb});
     try b.insts.append(s.arena, blk);
+    const op = @import("op.zig");
+    if (rt == 0 and op.isStatic(s, x.ref, 0) and op.isStatic(s, y.ref, 0)) try s.static_blocks.put(s.arena, blk, op.isParamStatic(s, c, 0) and op.isParamStatic(s, x.ref, 0) and op.isParamStatic(s, y.ref, 0));
     return .{ .ref = .fromIndex(blk), .ty = ty };
 }
 
-/// A `call` whose callee is a name: an access function (`V(p)`), or a
 /// §6.7 a child's analog function by hierarchical name (`u.half(x)`): the
 /// arguments lowered in the caller, the body inlined in the child's scope.
 fn hierCall(s: *Sema, b: *Block, callee: Inst.Index, args: []const Inst.Ref, src: Inst.Ref) Allocator.Error!Value {
@@ -612,6 +613,7 @@ fn hierCall(s: *Sema, b: *Block, callee: Inst.Index, args: []const Inst.Ref, src
     return v;
 }
 
+/// A `call` whose callee is a name: an access function (`V(p)`), or a
 /// user function.
 fn callExpr(s: *Sema, b: *Block, c: Inst.Call, src: Inst.Ref) Allocator.Error!Value {
     const vir = b.unit.vir;

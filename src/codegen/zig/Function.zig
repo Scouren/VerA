@@ -18,7 +18,7 @@
 //! - `pub const Real = struct { x }` (`format`): a real constant as Zig source
 //! - `pub fn genBody(f: *Function, body: []const Air.Inst.Index) DeclGen.Error!void`
 //! - `pub fn planFlow(dg: *DeclGen) DeclGen.Error!void`: DV3, what `genBody` writes less of
-//! - `pub fn genTree`, `pub fn valueOf`: a derived parameter's default
+//! - `pub fn genTree`, `pub fn genTrees`, `pub fn valueOf`: a derived parameter's default
 //! - `pub fn real`, `pub fn int`, `pub fn isIntRef`, `pub fn isInt`, `pub fn line`, `pub fn print`, `pub fn kernel`, `pub fn writeSlot`: what `calls.zig` and `random.zig` write with
 //! - `pub const Phase`: which body is written
 
@@ -420,6 +420,19 @@ pub fn genTree(f: *Function, ref: Ref) Error!u32 {
     @memset(seen, false);
     try hoistArgs(f, root, seen, rendered, &n);
     try treeInst(f, root, rendered, &n);
+    return n;
+}
+
+/// `genTree` over every one of `refs` (`.none` skipped) in one statement
+/// list: an instruction two of them read is written once.
+pub fn genTrees(f: *Function, refs: []const Ref) Error!u32 {
+    const rendered = try f.dg.arena.alloc(bool, f.dg.air.instructions.len);
+    @memset(rendered, false);
+    const seen = try f.dg.arena.alloc(bool, f.dg.air.instructions.len);
+    @memset(seen, false);
+    var n: u32 = 0;
+    for (refs) |ref| if (ref.toIndex()) |root| try hoistArgs(f, root, seen, rendered, &n);
+    for (refs) |ref| if (ref.toIndex()) |root| try treeInst(f, root, rendered, &n);
     return n;
 }
 

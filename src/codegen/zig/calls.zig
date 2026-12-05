@@ -229,11 +229,14 @@ pub fn gen(f: *Function, inst: Air.Inst.Index, tag: SysFn.Tag, args: []const Ref
             // Table 9-28 `analysis_name` label (the old `acStimMatch`).
             const kind = std.mem.eql(u8, name, "ac") or std.mem.eql(u8, name, "noise");
             if (!kind) strings.hostStrings(f);
-            try f.print("(if (contract.acStimActive(\"{f}\", sim.kind, {s})) F.zTo(S, 0x{f}, (", .{ std.zig.fmtString(name), if (kind) "\"\"" else "contract.hostString(model.analysis_name_idx__, inst.analysis_name)", m });
+            // The stimulus is the excitation, its `mag`/`phase` read at the
+            // operating point: a value with no lanes (`.val()`), or the AC
+            // matrix would gain a controlled source (ac_stim_host).
+            try f.print("(if (contract.acStimActive(\"{f}\", sim.kind, {s})) F.zTo(S, 0x{f}, S.con(((", .{ std.zig.fmtString(name), if (kind) "\"\"" else "contract.hostString(model.analysis_name_idx__, inst.analysis_name)", m });
             if (args.len > 1) try f.real(args[1]) else try f.print("S.con(1.0)", .{});
             try f.print(").mul((", .{});
             if (args.len > 2) try f.real(args[2]) else try f.print("S.con(0.0)", .{});
-            try f.print(").cos())) else F.zTo(S, 0x{f}, S.con(0.0)))", .{m});
+            try f.print(").cos())).val())) else F.zTo(S, 0x{f}, S.con(0.0)))", .{m});
         },
         // §9.15 a known name's value; the fallback where it is not known.
         .@"$simparam" => try simparam(f, args),

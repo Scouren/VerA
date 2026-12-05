@@ -207,9 +207,9 @@ verilog-ams/ch05_analog_behavior/analog_initial.va rw-zero (air passes) message:
 verilog-ams/ch05_analog_behavior/analog_initial_digital_access_rejected.va rw-codegen (display phase): stderr: line 4: old `33 |   initial digital_value = 1'b1;`, new `34 |   analog initial initialized = digital_value;`
 verilog-ams/ch05_analog_behavior/node_alias_reevaluated_when_a_parameter_changes.va rw-lower (analog lowering): exit status old 0, new 1
 verilog-ams/ch06_hierarchy/connect_insertion_follows_paramset_selection.va rw-lower (analog lowering): stderr: line 13: old ``, new `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 1 — I(a,gnd) — compiles with @setFloatMode(.strict)`
-verilog-ams/ch07_mixed_signal/a2d_case_equality_over_x_and_z.va rw-zero (air passes) location: exit status old 0, new 1
-verilog-ams/ch07_mixed_signal/a2d_case_statement_four_state_labels.va rw-zero (air passes) location: exit status old 0, new 1
-verilog-ams/ch07_mixed_signal/a2d_example_undriven_dnet_reads_z.va rw-zero (air passes) location: exit status old 0, new 1
+verilog-ams/ch07_mixed_signal/a2d_case_equality_over_x_and_z.va rw-zero (air passes) message: stderr: line 55: old `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — V(anet,gnd) — compiles with @setFloatMode(.strict)`, new ``
+verilog-ams/ch07_mixed_signal/a2d_case_statement_four_state_labels.va rw-zero (air passes) message: stderr: line 55: old `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — V(anet,gnd) — compiles with @setFloatMode(.strict)`, new ``
+verilog-ams/ch07_mixed_signal/a2d_example_undriven_dnet_reads_z.va rw-zero (air passes) location: stderr: line 3: old `  x[dnet] = 0.000000e0`, new `  x[anet] = 0.000000e0`
 verilog-ams/ch07_mixed_signal/analog_event.va rw-zero (air passes) message: stderr: line 17: old `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,gnd) — compiles with @setFloatMode(.strict)`, new `warning: 1 warning(s) emitted`
 verilog-ams/ch07_mixed_signal/analog_signal_is_never_segmented.va rw-lower (analog lowering): exit status old 0, new 1
 verilog-ams/ch07_mixed_signal/bare_signal_change_event_in_analog.va rw-zero (air passes) message: stderr: line 34: old `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,gnd) — compiles with @setFloatMode(.strict)`, new ``
@@ -257,7 +257,7 @@ verilog-ams/ch07_mixed_signal/split_one_instance_per_port.va rw-lower (analog lo
 verilog-ams/ch07_mixed_signal/split_segments_keep_own_state.va rw-lower (analog lowering): exit status old 0, new 1
 verilog-ams/ch07_mixed_signal/supply_sensitive_bridge_via_connect_rule.va rw-lower (analog lowering): exit status old 0, new 1
 verilog-ams/ch07_mixed_signal/wide_reg_part_select_above_31.va rw-lower (analog lowering): exit status old 0, new 1
-verilog-ams/ch07_mixed_signal/x_case_equality_input_net.va rw-zero (air passes) location: exit status old 0, new 1
+verilog-ams/ch07_mixed_signal/x_case_equality_input_net.va rw-zero (air passes) message: stderr: line 86: old `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — V(a,gnd) — compiles with @setFloatMode(.strict)`, new ``
 verilog-ams/ch08_scheduling/analog_digital_initial_order.va rw-zero (air passes) message: stderr: line 6: old `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,gnd) — compiles with @setFloatMode(.strict)`, new ``
 verilog-ams/ch08_scheduling/analog_initial_order.va rw-zero (air passes) message: stderr: line 8: old `warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,gnd) — compiles with @setFloatMode(.strict)`, new ``
 verilog-ams/ch08_scheduling/default_discipline_primitive_bridge.va rw-lower (analog lowering): exit status old 0, new 1

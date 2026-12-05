@@ -116,7 +116,9 @@ fn lowerIdent(ag: *AstGen, scope: *Scope, node: Node.Index) Error!Inst.Ref {
     return switch (tree.tokenTag(tok)) {
         // A.8.2 `system_function_call` with no argument list.
         .system_identifier => ag.addPl(.call_sys, node, Inst.SysCall{ .name = try ag.string(tree.tokenSlice(tok)), .args = .empty }),
-        .keyword_inf => ag.addInst(.real, .{ .float = std.math.inf(f64) }),
+        // A declared `inf` (a 1364 name, ivtest pr1752823b) is that name,
+        // as the old front end read it; else VAMS §4.2.1's infinity.
+        .keyword_inf => if (scope.lookup(try ag.identString(tok)) != null) lowerName(ag, scope, tok) else ag.addInst(.real, .{ .float = std.math.inf(f64) }),
         else => lowerName(ag, scope, tok), // else: a name, or a keyword the set frees or a file may declare (`expm1`)
     };
 }

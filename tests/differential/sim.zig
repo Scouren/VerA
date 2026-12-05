@@ -656,6 +656,11 @@ test "diff-sim: Sema's digital Program runs every .v fixture as lib/sim/digital 
         const a = fixture_arena.allocator();
         try seen.put(ra, rel, {});
         const clause = rulings.get(rel);
+        if (clause != null and xfail.get(rel) != null) {
+            bad += 1;
+            std.debug.print("diff-sim: STALE {s}: ruled and listed: delete its sim.xfail line\n", .{rel});
+            continue;
+        }
         if (clause) |c| if (std.mem.startsWith(u8, c, driver_ruling)) {
             // Held by the fixture's own verdict: the refusal is the driver's.
             const text = try std.Io.Dir.cwd().readFileAlloc(io, try std.fs.path.join(a, &.{ root, rel }), a, .limited(1 << 22));

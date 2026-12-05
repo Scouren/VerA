@@ -641,6 +641,14 @@ fn runBatch(gpa: Allocator, arena: Allocator, io: Io, qs: *[2]link.Queue, work: 
                     try whys.put(arena, r.rel, try arena.print("the unknowns differ: old {d}, new {d}: {s}", .{ nu[0], nu[1], w }));
                     continue;
                 }
+                // `num_ports` is host-visible ABI: the new count is the old
+                // less the dropped unknowns that were ports.
+                const PortsFn = *const fn () callconv(.c) u32;
+                const ports = [2]u32{ libs[0].lookup(PortsFn, try arena.printSentinel("cg_o{d}_ports", .{k}, 0)).?(), libs[1].lookup(PortsFn, try arena.printSentinel("cg_n{d}_ports", .{k}, 0)).?() };
+                if (Drop.portsDiffer(ports, ru.?.gone)) |want| {
+                    try whys.put(arena, r.rel, try arena.print("num_ports: old {d} less the dropped ports is {d}, new {d}", .{ ports[0], want, ports[1] }));
+                    continue;
+                }
             }
             // The OSDI host tables the new device carries are the ones the
             // host derives (`Tables(D).literal_error`, lib/osdi_dyn/tables.zig).
@@ -881,6 +889,15 @@ const Drop = struct {
         return false;
     }
 
+    /// The new `num_ports` the old one less the `gone` unknowns among its
+    /// leading ports makes, when `ports[1]` is not it; else null.
+    fn portsDiffer(ports: [2]u32, gone: []const u32) ?u32 {
+        var dropped: u32 = 0;
+        for (gone) |d| dropped += @intFromBool(d < ports[0]);
+        const want = ports[0] - dropped;
+        return if (ports[1] == want) null else want;
+    }
+
     const Miss = struct { which: usize, what: []const u8 };
 
     /// Whether old output `o` (|U| = `n`) holds each `gone` unknown to
@@ -934,6 +951,15 @@ const Drop = struct {
         }
     }
 };
+
+test "Drop: `num_ports` is the old count less the dropped ports" {
+    // Old (p, o, t, x): 3 ports, o and t dropped; x is internal.
+    try std.testing.expectEqual(@as(?u32, null), Drop.portsDiffer(.{ 3, 1 }, &.{ 1, 2 }));
+    // A dropped internal unknown takes no port away.
+    try std.testing.expectEqual(@as(?u32, null), Drop.portsDiffer(.{ 1, 1 }, &.{2}));
+    // The plant: the new device kept a dropped port in its count.
+    try std.testing.expectEqual(@as(?u32, 1), Drop.portsDiffer(.{ 3, 2 }, &.{ 1, 2 }));
+}
 
 test "Drop: a dropped unknown that couples fails by name; one that is zero and alone projects" {
     // Old |U| = 3 (a, z, b), z dropped: new |U| = 2 (a, b).

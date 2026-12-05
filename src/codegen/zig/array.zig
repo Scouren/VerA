@@ -12,7 +12,8 @@
 //! The data, by `data-oriented-design`'s six questions:
 //! 1. In: one `Air` and its `Device.arrays`. Out: two columns over its
 //!    instructions (`group`, `fuse`) and the `fused` rows.
-//! 2. One per device; up to `Sema`'s `array_cells_max` slots an array.
+//! 2. One per device; up to `Air.array_slots_max` slots an
+//!    array, past it one buffer slot (`Air.arraySlots`).
 //! 3. A group is a `Device.arrays` row (`u32`), a fuse a `fused` row
 //!    (`u32`), each with sentinels at the top.
 //! 4. Read by instruction while `Function` writes it.
@@ -62,8 +63,9 @@ pub fn plan(dg: *DeclGen) DeclGen.Error!void {
     @memset(dg.fuse, .none);
     for (arrays, 0..) |a, g| {
         const s = @backingInt(a.slot);
-        if (a.count < 2 or s + a.count > n) return dg.fail("array row {d} is not two or more slots of the body", .{g});
-        for (dg.group[s..][0..a.count], s..) |*x, i| {
+        const slots = Air.arraySlots(a.count);
+        if (a.count < 2 or s + slots > n) return dg.fail("array row {d} is not two or more elements in slots of the body", .{g});
+        for (dg.group[s..][0..slots], s..) |*x, i| {
             if (dg.air.instructions.items(.tag)[i] != .alloc) return dg.fail("array row {d}'s slots are not consecutive allocs", .{g});
             x.* = @fromBackingInt(@intCast(g));
         }

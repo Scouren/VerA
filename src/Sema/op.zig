@@ -339,6 +339,8 @@ pub fn vectorArg(s: *Sema, b: *Block, r: Inst.Ref, out: *std.ArrayList(Ref)) All
             const bind = b.unit.binds.get(decl.canonical(vir, vir.instructions.items(.data)[@backingInt(i)].decl_tok.decl)) orelse return false;
             if (bind != .array) return false;
             const arr = bind.array;
+            // ponytail: a buffer array (`Air.arraySlots`) is no argument list.
+            if (arr.slots.len != arr.len) return false;
             try out.append(s.arena, .fromIntern(try decl.intern(s, .{ .int = @intCast(arr.slots.len) })));
             for (arr.slots) |slot| {
                 const v = try s.addInst(b, .{ .tag = .load, .data = .{ .un_op = .fromIndex(slot) } });

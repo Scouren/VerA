@@ -197,7 +197,10 @@ pub fn body(w: *Walk, insts: []const Inst.Index, depth: u32) Allocator.Error!voi
                 const k = w.abs(data.pl_op.operand).iv;
                 const v = w.abs(x.value);
                 const r = named(k, x.count);
-                for (r.lo..r.hi) |e| {
+                // A buffer's one slot stands for every element: a weak write.
+                if (Air.arraySlots(x.count) != x.count) {
+                    if (r.lo < r.hi) try w.write(@backingInt(x.base), joinAbs(w.state[w.slot_of[@backingInt(x.base)]], v));
+                } else for (r.lo..r.hi) |e| {
                     const slot = @backingInt(x.base) + @as(u32, @intCast(e));
                     const at: f64 = @floatFromInt(e);
                     if (!k.contains(at)) continue;
@@ -443,6 +446,8 @@ fn transfer(w: *Walk, i: u32, tag: Inst.Tag, data: Inst.Data) Abstract {
             const k = w.abs(data.pl_op.operand).iv;
             const r = named(k, x.count);
             var acc = w.abs(x.zero);
+            // A buffer's one slot holds the join of every element.
+            if (Air.arraySlots(x.count) != x.count) break :blk if (r.lo < r.hi) joinAbs(acc, w.state[w.slot_of[@backingInt(x.base)]]) else acc;
             for (r.lo..r.hi) |e| {
                 const at: f64 = @floatFromInt(e);
                 const st = w.state[w.slot_of[@backingInt(x.base) + @as(u32, @intCast(e))]];
@@ -597,7 +602,7 @@ fn classify(w: *Walk, i: u32, tag: Inst.Tag, data: Inst.Data) void {
         .eload => blk: {
             const x = w.air.extraData(Air.Elem, data.pl_op.payload).data;
             var newest: u32 = 0;
-            for (0..x.count) |e| newest = @max(newest, w.ver[w.slot_of[@backingInt(x.base) + @as(u32, @intCast(e))]]);
+            for (0..Air.arraySlots(x.count)) |e| newest = @max(newest, w.ver[w.slot_of[@backingInt(x.base) + @as(u32, @intCast(e))]]);
             break :blk .{ .tag = tag, .a = w.canon(data.pl_op.operand), .b = @backingInt(x.base), .c = newest };
         },
         .select => blk: {

@@ -333,7 +333,7 @@ fn observable(dg: *DeclGen) DeclGen.Error![]const bool {
     var slots: std.ArrayList(Air.Inst.Index) = .empty;
     for (d.held.items(.slot), d.held.items(.count), d.held.items(.init), d.held.items(.prunable)) |slot, count, init, prunable| {
         if (!prunable or !zeroInit(dg, init)) continue;
-        for (0..count) |k| try slots.append(dg.arena, @fromBackingInt(@backingInt(slot) + @as(u32, @intCast(k))));
+        for (0..Air.arraySlots(count)) |k| try slots.append(dg.arena, @fromBackingInt(@backingInt(slot) + @as(u32, @intCast(k))));
     }
     if (slots.items.len == 0) return keep;
     const seen = try Air.Setup.pruneHeld(dg.arena, dg.air.*, dg.ip, &@import("sema").call_facts.table, slots.items);
@@ -341,8 +341,8 @@ fn observable(dg: *DeclGen) DeclGen.Error![]const bool {
     for (d.held.items(.count), d.held.items(.init), d.held.items(.prunable), keep) |count, init, prunable, *k| {
         if (!prunable or !zeroInit(dg, init)) continue;
         // An array stays whole when any element is observable.
-        k.* = std.mem.findScalar(bool, seen[at..][0..count], true) != null;
-        at += count;
+        k.* = std.mem.findScalar(bool, seen[at..][0..Air.arraySlots(count)], true) != null;
+        at += Air.arraySlots(count);
     }
     assert(at == slots.items.len);
     return keep;
@@ -410,9 +410,9 @@ fn heldCap(dg: *DeclGen, i: usize) DeclGen.Error!u64 {
     const d = dg.device;
     for (d.held.items(.slot), d.held.items(.count)) |slot, count| {
         const s = @backingInt(slot);
-        if (i < s or i >= s + count) continue;
+        if (i < s or i >= s + Air.arraySlots(count)) continue;
         var cap: u64 = 0;
-        for (s..s + count) |k| cap = @max(cap, try strings.capOf(dg, k));
+        for (s..s + Air.arraySlots(count)) |k| cap = @max(cap, try strings.capOf(dg, k));
         return cap;
     }
     unreachable; // `plan` named only held slots
@@ -457,6 +457,8 @@ fn writeHeldInit(dg: *DeclGen, w: *std.Io.Writer, i: usize) DeclGen.Error!void {
     const n = arrayLen(dg, i) orelse return writeInit(dg, w, i);
     var first: std.Io.Writer.Allocating = .init(dg.arena);
     try writeInit(dg, &first.writer, i);
+    // A buffer (`Air.arraySlots`) has one slot and no initializer (E1015).
+    if (Air.arraySlots(n) != n) return w.print("@splat({s})", .{first.written()}) catch error.OutOfMemory;
     var all: std.Io.Writer.Allocating = .init(dg.arena);
     var same = true;
     for (0..n) |e| {
@@ -476,7 +478,7 @@ fn writeInit(dg: *DeclGen, w: *std.Io.Writer, i: usize) DeclGen.Error!void {
     const d = dg.device;
     const row, const k = for (d.held.items(.slot), d.held.items(.count), 0..) |slot, count, r| {
         const s = @backingInt(slot);
-        if (i >= s and i < s + count) break .{ r, i - s };
+        if (i >= s and i < s + Air.arraySlots(count)) break .{ r, i - s };
     } else unreachable; // `plan` named only held slots
     var init = d.held.items(.init)[row];
     if (init != InternPool.Index.undef and init != .none) switch (dg.ip.indexToKey(init)) {

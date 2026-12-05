@@ -117,7 +117,7 @@ pub fn plan(dg: *DeclGen) Error!void {
         // one it does not name (`Air.Elem`, `Air.ElemAssign`: base, count).
         .eload, .eassign => {
             const x = dg.air.extra[data.pl_op.payload..][0..2];
-            @memset(loaded[x[0]..][0..x[1]], true);
+            @memset(loaded[x[0]..][0..Air.arraySlots(x[1])], true);
         },
         else => {}, // else: neither writes nor reads a slot
     };

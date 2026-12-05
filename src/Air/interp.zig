@@ -157,7 +157,9 @@ const Run = struct {
                     const x = r.air.extraData(Air.ElemAssign, data.pl_op.payload).data;
                     const k = (try r.get(data.pl_op.operand)).int;
                     const v = try r.get(x.value);
-                    if (k >= 0 and k < x.count) r.vals[@backingInt(x.base) + @as(usize, @intCast(k))] = v;
+                    if (k >= 0 and k < x.count) {
+                        if (Air.arraySlots(x.count) != x.count) (try r.buffer(x.base, x.count))[@intCast(k)] = v else r.vals[@backingInt(x.base) + @as(usize, @intCast(k))] = v;
+                    }
                 },
                 .alloc => r.vals[i] = for (r.inputs.slots) |s| {
                     if (s.alloc == inst) break s.value;
@@ -166,6 +168,19 @@ const Run = struct {
             }
         }
         unreachable; // a well-formed body ends in a noreturn tag
+    }
+
+    /// A buffer array's elements (`Air.arraySlots`): its slot holds them
+    /// as an `.array` from the first access, each the slot's value then.
+    fn buffer(r: *Run, base: Inst.Index, count: u32) Error![]Value {
+        const v = &r.vals[@backingInt(base)];
+        if (v.* != .array) {
+            const arr = try r.scratch.alloc(Value, count);
+            @memset(arr, v.*);
+            v.* = .{ .array = arr };
+        }
+        assert(v.array.len == count);
+        return v.array;
     }
 
     /// Returns the result of a tag that does not change control flow.
@@ -182,7 +197,10 @@ const Run = struct {
             .eload => blk: {
                 const x = r.air.extraData(Air.Elem, data.pl_op.payload).data;
                 const k = (try r.get(data.pl_op.operand)).int;
-                if (k >= 0 and k < x.count) break :blk r.vals[@backingInt(x.base) + @as(usize, @intCast(k))];
+                if (k >= 0 and k < x.count) {
+                    if (Air.arraySlots(x.count) != x.count) break :blk (try r.buffer(x.base, x.count))[@intCast(k)];
+                    break :blk r.vals[@backingInt(x.base) + @as(usize, @intCast(k))];
+                }
                 break :blk r.get(x.zero);
             },
             .select => blk: {

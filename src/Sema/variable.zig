@@ -58,6 +58,7 @@ pub fn declare(s: *Sema, unit: *Unit) Allocator.Error!void {
         const ty = decl.tyOf(v.flags.storage);
         if (v.dims.len != 0) try decl.declareArray(s, unit, first, v.dims, ty) else try unit.binds.put(s.arena, first, .{ .slot = .{ .alloc = try decl.addAlloc(s, ty), .ty = ty } });
         const bind = unit.binds.get(first) orelse continue;
+        if (bind == .array and v.init.len != 0 and !try bufferInit(s, unit, i, bind.array)) continue;
         // §3.3 Table 3-3 a literal (or a concatenation of literals) given
         // to an integral variable is its bytes, `""` one zero byte.
         // ponytail: declaration initializers only; an assignment statement's
@@ -95,7 +96,7 @@ pub fn declare(s: *Sema, unit: *Unit) Allocator.Error!void {
             // aggregate `state.zig`'s `writeInit` already reads by
             // `agg.elems[k]`; a scalar's is its own folded value.
             const init: InternPool.Index = switch (bind) {
-                .array => |a| try arrayPatternInit(s, unit, v.init, a.slots.len),
+                .array => |a| try arrayPatternInit(s, unit, v.init, a.len),
                 else => if (start) |k| try decl.intern(s, k) else .undef,
             };
             try addHeld(s, try std.fmt.allocPrint(s.arena, "{s}{s}", .{ unit.prefix, vir.string(v.name) }), bind, init, unit.held.get(first));
@@ -189,15 +190,25 @@ pub fn localParam(s: *Sema, unit: *Unit, i: Inst.Index) Allocator.Error!void {
 /// no digital process reads it (not `a2d`, `Device.Held`), event when an
 /// `@(...)` body writes it.
 pub fn addHeld(s: *Sema, name: []const u8, bind: Sema.Bind, init: InternPool.Index, why: ?held.Why) Allocator.Error!void {
-    const slots: []const Air.Inst.Index = switch (bind) {
-        .slot => |x| &.{x.alloc},
-        .array => |a| a.slots,
+    const slots: []const Air.Inst.Index, const len: u32 = switch (bind) {
+        .slot => |x| .{ &.{x.alloc}, 1 },
+        .array => |a| .{ a.slots, a.len },
         else => return,
     };
     if (slots.len == 0) return;
-    // `declareArray` mints the slots back to back.
+    // `declareArray` mints the slots back to back, one buffer past
+    // `Air.array_slots_max` (the row's `count` is the elements).
     assert(@backingInt(slots[slots.len - 1]) - @backingInt(slots[0]) == slots.len - 1);
-    try s.device.held.append(s.gpa, .{ .name = try s.zcu.intern_pool.getString(s.gpa, name), .slot = slots[0], .count = @intCast(slots.len), .init = init, .prunable = why != null and why.? != .a2d, .event = why == .event });
+    assert(slots.len == Air.arraySlots(len));
+    try s.device.held.append(s.gpa, .{ .name = try s.zcu.intern_pool.getString(s.gpa, name), .slot = slots[0], .count = len, .init = init, .prunable = why != null and why.? != .a2d, .event = why == .event });
+}
+
+/// Whether array `a`, declared at `i` with an initializer, takes one: a
+/// buffer array (`Air.arraySlots`) does not (E1015), as `false`.
+pub fn bufferInit(s: *Sema, unit: *Unit, i: Inst.Index, a: ArrayBind) Allocator.Error!bool {
+    if (a.slots.len == a.len) return true;
+    try s.fail(.E1015, unit.file, i.toRef(), "an initializer of an array of {d} elements, past {d}", .{ a.len, Air.array_slots_max });
+    return false;
 }
 
 /// §7.3.4 a held variable an explicit D2A event writes is no prunable row:

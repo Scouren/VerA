@@ -218,7 +218,7 @@ fn walk(dg: *DeclGen, body: []const Inst.Index, ctl: bool, t: []bool, depth: u32
             // An element write taints every element it may write.
             .eassign => {
                 const x = air.extraData(Air.ElemAssign, data.pl_op.payload).data;
-                if (ctl or on(t, x.value) or on(t, data.pl_op.operand)) for (t[@backingInt(x.base)..][0..x.count]) |*e| if (!e.*) {
+                if (ctl or on(t, x.value) or on(t, data.pl_op.operand)) for (t[@backingInt(x.base)..][0..Air.arraySlots(x.count)]) |*e| if (!e.*) {
                     e.* = true;
                     changed = true;
                 };

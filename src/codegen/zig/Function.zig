@@ -1043,7 +1043,7 @@ fn genArraySlot(f: *Function, i: u32) Error!void {
         // §3.3 a string array: each element a `[]const u8`, "" until written;
         // §5.10 a held one starts from its field's elements.
         var written = false;
-        for (live.assigned[i..][0..n]) |a| written = written or a;
+        for (live.assigned[i..][0..Air.arraySlots(n)]) |a| written = written or a;
         try f.line();
         const kw = if (written) "var" else "const";
         if (f.dg.held_field[i]) |field| {
@@ -1053,9 +1053,15 @@ fn genArraySlot(f: *Function, i: u32) Error!void {
         return f.print("{s} s{d}: [{d}][]const u8 = @splat(\"\"); _ = &s{d};", .{ kw, i, n, i });
     }
     if (!is_int and ty != InternPool.Index.real_type) return f.dg.fail("an array slot of type {d}", .{@backingInt(ty)});
-    assert(live.mask(i).eql(live.mask(i + n - 1)));
+    // ponytail: a buffer (`Air.arraySlots`) is read and written in its
+    // `Instance` field through #82's patch sites only; a frame copy of it
+    // (a store in a loop, past `state.patch_sites_max` sites, or no held
+    // row) would put megabytes on the stack. A per-element written mark
+    // over a work field would lift it.
+    if (Air.arraySlots(n) != n and f.dg.held_sites[i] == null) return f.dg.fail("array of {d} elements (past {d}) is held in place only when every write is one of at most {d} store sites outside a loop", .{ n, Air.array_slots_max, state.patch_sites_max });
+    assert(live.mask(i).eql(live.mask(i + Air.arraySlots(n) - 1)));
     var assigned = false;
-    for (live.assigned[i..][0..n]) |a| assigned = assigned or a;
+    for (live.assigned[i..][0..Air.arraySlots(n)]) |a| assigned = assigned or a;
     const kw = if (assigned) "var" else "const";
     const elem: TypeText = .{ .int = is_int, .mask = live.mask(i) };
     try f.line();
@@ -1132,7 +1138,7 @@ fn genFused(f: *Function, inst: Inst.Index, row: array.Fused) Error!void {
     const a = f.dg.device.arrays.items[row.group];
     const b = @backingInt(a.slot);
     const live = f.dg.live;
-    assert(live.mask(b).eql(live.mask(b + a.count - 1)));
+    assert(live.mask(b).eql(live.mask(b + Air.arraySlots(a.count) - 1)));
     switch (row.kind) {
         .read => {
             const i = @backingInt(inst);

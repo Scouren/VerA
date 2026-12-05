@@ -157,6 +157,9 @@ fn notConstant(l: *Lower, vir: *const Vir, fd: Inst.Index, seen: *std.AutoHashMa
     for (own.items) |i| {
         try mine.put(l.a, i, {});
         if (Lower.tag(vir, i) == .field) if (Lower.payload(vir, Inst.Field, i).operand.toIndex()) |o| try heads.put(l.a, o, {});
+        // §11 a `disable` names a block of the function (or the function),
+        // no variable it reads.
+        if (Lower.tag(vir, i) == .disable) if (vir.instructions.items(.data)[@backingInt(i)].un_node.operand.toIndex()) |o| try heads.put(l.a, o, {});
     }
     for (own.items) |i| switch (Lower.tag(vir, i)) {
         .field => return "it contains a hierarchical reference",

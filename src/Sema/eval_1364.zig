@@ -51,6 +51,9 @@ pub const Eval = struct {
     a: Allocator,
     frame: ?*Frame = null,
     steps: u32 = 0,
+    /// IEEE 1364-2005 §11 the named block (or function) a `disable` is
+    /// leaving, "" when none: every statement up to its end is skipped.
+    leaving: []const u8 = "",
 
     pub fn vir(e: *const Eval) *const Vir {
         return e.env.vir;

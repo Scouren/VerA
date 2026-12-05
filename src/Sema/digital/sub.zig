@@ -375,6 +375,7 @@ fn callee(l: *Lower, i: Inst.Index, enabling: bool) Error!u32 {
     // An undeclared name (an escaped `\$display` is no system task, §3.7.3),
     // quoted as written.
     if (Lower.tag(vir, ci) == .str_ref) {
+        if (try upward(l, vir.string(vir.instructions.items(.data)[@backingInt(ci)].str_tok.start))) |k| return k;
         if (!enabling) return l.reject(l.frame, i.toRef(), "undeclared function");
         l.reject(l.frame, i.toRef(), "") catch {};
         const text = l.options.sources[@backingInt(l.fileOf(l.frame))].pp.text;
@@ -393,6 +394,26 @@ fn callee(l: *Lower, i: Inst.Index, enabling: bool) Error!u32 {
         if (l.names.items[at].kind == .sub) return l.names.items[at].slot;
     }
     return l.refuse("a task or function its walk did not declare");
+}
+
+/// IEEE 1364-2005 §12.7 a task or function name no scope of the module
+/// declares: the search "continues to search higher level modules until
+/// found", so the `subs` row of that name in the nearest instantiating
+/// instance, or null at a root (each root is its own top).
+fn upward(l: *Lower, name: []const u8) Error!?u32 {
+    const parents = l.zcu.instances.items(.parent);
+    var it = parents[@backingInt(l.frames.items[l.frame].instance)];
+    var steps: u32 = 0;
+    while (it != .none) : (it = parents[@backingInt(it)]) {
+        steps += 1;
+        assert(steps <= l.zcu.instances.len);
+        for (l.subs.items, 0..) |r, k| {
+            if (l.frames.items[r.outer].instance != it) continue;
+            const rvir = l.virOf(r.outer);
+            if (std.mem.eql(u8, rvir.string(Lower.payload(rvir, Inst.Function, r.decl).name), name)) return @intCast(k);
+        }
+    }
+    return null;
 }
 
 /// The arguments of call `i`, one per formal of row `r`.

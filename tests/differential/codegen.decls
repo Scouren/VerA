@@ -7,7 +7,6 @@
 checkRange old-only P13b: behaviour, an out-of-range card is accepted (bench.zig shapeCheck, osdi_dyn/setup.zig)
 q_lte old-only P13b: behaviour, a host's LTE step control
 acceptQ old-only P13b: behaviour, the accepted charge a host reads
-field_use old-only P13c: performance fact (#134's field_use_check passes vacuously)
 lane_masks old-only P13c: performance fact
 jac_const old-only P13c: performance fact
 constant old-only P13c: performance fact

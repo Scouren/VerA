@@ -58,14 +58,23 @@ const Digital = struct {
             .contrib, .contrib_indirect => try s.fail(.E0435, file, src, "contributed from {s}", .{d.where}),
             // A.6.2: a blocking, nonblocking or procedural `assign`/`deassign`
             // writes a `variable_lvalue`; only `force`/`release` take a net.
-            .store, .store_nb, .proc_assign => try netWrite(s, unit, decl.payloadOf(vir, Inst.Bin, i).lhs, src),
-            .store_timed, .store_nb_timed => try netWrite(s, unit, decl.payloadOf(vir, Inst.Timed, i).lhs, src),
-            .deassign => try netWrite(s, unit, vir.instructions.items(.data)[@backingInt(i)].un_node.operand, src),
+            .store, .store_nb, .proc_assign => |t| try netWrite(s, unit, decl.payloadOf(vir, Inst.Bin, i).lhs, src, t),
+            .store_timed, .store_nb_timed => |t| try netWrite(s, unit, decl.payloadOf(vir, Inst.Timed, i).lhs, src, t),
+            .deassign => try netWrite(s, unit, vir.instructions.items(.data)[@backingInt(i)].un_node.operand, src, .deassign),
             // §8.5.1 "A2D events must be analog event controlled statements".
             // §7.3.6.1 admits "analog variables that are only assigned values
             // in analog event statements"; any other changes as a probe does.
-            .event_wait => if (try probeOutside(s, unit, decl.payloadOf(vir, Inst.EventWait, i).event, d.free, 0)) |p|
-                try s.fail(.E0484, file, p, "a probe, or a variable the analog block assigns outside any event statement, in the event control of {s}", .{d.where}),
+            .event_wait => if (try probeOutside(s, unit, decl.payloadOf(vir, Inst.EventWait, i).event, d.free, 0)) |p| {
+                // The old words, by what was found: the variable, or the
+                // access function a probe calls.
+                const pi = p.toIndex().?;
+                if (vir.instructions.items(.tag)[@backingInt(pi)] == .decl_ref)
+                    try s.fail(.E0484, file, p, "`{s}`, which the analog block assigns outside any event statement, in the event control of {s}", .{ vir.string(decl.nameOf(vir, decl.canonical(vir, vir.instructions.items(.data)[@backingInt(pi)].decl_tok.decl))), d.where })
+                else if (try @import("access.zig").accessCall(s, unit, p)) |ac|
+                    try s.fail(.E0484, file, p, "`{s}(...)` in the event control of {s}", .{ ac.name, d.where })
+                else
+                    try s.fail(.E0484, file, p, "a probe, or a variable the analog block assigns outside any event statement, in the event control of {s}", .{d.where});
+            },
             .call_sys => {
                 const c = decl.payloadOf(vir, Inst.SysCall, i);
                 const name = vir.string(c.name);
@@ -231,8 +240,6 @@ pub fn check(s: *Sema, unit: *Unit) Allocator.Error!void {
     try decl.eachItem(s, unit, &env, top, Pass{ .free = &free, .vars = &vars, .owned = &owned, .phase = .analog }, .silent, 0);
 }
 
-// ---- private ----
-
 /// `body`'s instructions, and those of every body nested in one, each
 /// handed to `v.inst` (a body under an instruction `v.skips` is not).
 pub fn walk(s: *Sema, unit: *Unit, b: Vir.Body, v: anytype, depth: u32) Allocator.Error!void {
@@ -259,12 +266,24 @@ pub fn walk(s: *Sema, unit: *Unit, b: Vir.Body, v: anytype, depth: u32) Allocato
     }
 }
 
-/// E0482 when procedural assignment target `lhs` is a net.
-fn netWrite(s: *Sema, unit: *Unit, lhs: Inst.Ref, src: Inst.Ref) Allocator.Error!void {
+// ---- private ----
+
+/// E0482 when procedural assignment target `lhs` of statement `tag` is a
+/// net: a blocking, nonblocking or procedural `assign` at the target, in
+/// the old words for its kind (an intra-assignment delay too); any other
+/// at the statement.
+fn netWrite(s: *Sema, unit: *Unit, lhs: Inst.Ref, src: Inst.Ref, tag: Inst.Tag) Allocator.Error!void {
     const vir = unit.vir;
     const d = discrete.base(vir, lhs) orelse return;
     if (vir.instructions.items(.tag)[@backingInt(d)] != .net) return;
-    try s.fail(.E0482, unit.file, src, "`{s}` is a net, and a procedural assignment writes a variable", .{vir.string(decl.nameOf(vir, d))});
+    const name = vir.string(decl.nameOf(vir, d));
+    const kind: []const u8 = switch (tag) {
+        .store, .store_timed => "a blocking assignment (§8.5.3.3) updates a variable",
+        .store_nb, .store_nb_timed => "a nonblocking assignment (§8.5.3.4) updates a variable",
+        .proc_assign => "a procedural `assign` (§8.5.3.2) writes a variable",
+        else => return s.fail(.E0482, unit.file, src, "`{s}` is a net, and a procedural assignment writes a variable", .{name}), // else: a deassign
+    };
+    try s.fail(.E0482, unit.file, lhs, "`{s}` is a net, and {s}", .{ name, kind });
 }
 
 /// The first branch or port probe, or read of a variable in `free`, in

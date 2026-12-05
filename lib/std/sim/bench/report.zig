@@ -62,6 +62,9 @@ pub const finite_samples = 64;
 /// `operands.sanitize` spells directive names so.
 pub fn fieldName(comptime name: []const u8) []const u8 {
     comptime {
+        // One pass per byte: a long net name (mixed_long_net_names.va) runs
+        // past the default 1000 backward branches.
+        @setEvalBranchQuota(1000 + 10 * name.len);
         var out: []const u8 = "";
         for (name, 0..) |c, i| {
             const bare = switch (c) {

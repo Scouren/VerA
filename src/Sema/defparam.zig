@@ -11,6 +11,7 @@
 //! Contents:
 //! - `pub const Dp`, `pub const Source`, `pub const Waiting`, `pub const Row`, `pub const Origin`, `pub const Late`
 //! - `pub fn reportUnused(s: *Sema, waiting: Waiting) Allocator.Error!void`
+//! - `pub fn scoped(s: *Sema, waiting: Waiting) Allocator.Error!void`
 //! - `pub fn waitingFor(s: *Sema, waiting: Waiting, parent: Instance.Index, name: []const u8) Allocator.Error![]const Dp`
 //! - `pub fn applyDefparams(s: *Sema, env: *Env, dps: []const Dp, module: Vir.String) Allocator.Error!void`
 //! - `pub fn reaching(w: *Walk, p: Pending, index: Instance.Index) Allocator.Error![]const Dp`
@@ -67,6 +68,37 @@ pub fn reportUnused(s: *Sema, waiting: Waiting) Allocator.Error!void {
         const below = if (std.mem.findScalar(u8, o.writer, '.')) |d| o.writer[d + 1 ..] else "";
         try s.failRule(.{ .part = .target }, .E0907, o.file, o.src, "`{s}{s}{s}` names no parameter of the elaborated design", .{ below, if (below.len == 0) "" else ".", o.text });
     };
+}
+
+/// IEEE 1364-2005 §12.2.1 every waiting defparam whose path ends below its
+/// instance in a named block or task that declares the parameter (A.2.8: a
+/// block item may be a parameter), as lib/sim/digital bound a path relative
+/// to the instance scope: its value under `zcu.defparams` as
+/// `block.param`, the later of two in the source kept, for
+/// Sema/digital's `vars.param`; it is used. A local parameter is none.
+pub fn scoped(s: *Sema, waiting: Waiting) Allocator.Error!void {
+    const zcu = s.zcu;
+    var from: std.AutoHashMapUnmanaged(Zcu.Defparam, u32) = .empty;
+    for (waiting.rows) |r| {
+        assert(r.origin < waiting.origins.len);
+        if (@backingInt(r.anchor) >= zcu.instances.len or r.rel.len == 0) continue;
+        const d = zcu.instances.items(.module)[@backingInt(r.anchor)];
+        const vir = zcu.fileVir(d.file);
+        const row = zcu.declRow(d);
+        if (vir.instructions.items(.tag)[@backingInt(row.inst)] != .module) continue;
+        if (scopedParam(vir, payloadOf(vir, Inst.Module, row.inst).body, r.rel, r.param, 0) == null) continue;
+        waiting.origins[r.origin].used = true;
+        const key: Zcu.Defparam = .{ .instance = r.anchor, .name = try zcu.intern_pool.getString(s.gpa, try std.fmt.allocPrint(s.arena, "{s}.{s}", .{ r.rel, r.param })) };
+        const gop = try from.getOrPut(s.arena, key);
+        if (gop.found_existing) {
+            const o = waiting.origins[r.origin];
+            const b = waiting.origins[gop.value_ptr.*];
+            const newer = if (o.file != b.file) @backingInt(o.file) > @backingInt(b.file) else @backingInt(o.src) > @backingInt(b.src);
+            if (!newer) continue;
+        }
+        gop.value_ptr.* = r.origin;
+        try zcu.defparams.put(s.gpa, key, r.value);
+    }
 }
 
 /// The waiting defparams that name a new child `name` of `parent` (a
@@ -255,11 +287,14 @@ pub fn collect(w: *Walk, env: *Env, index: Instance.Index, file: Zcu.File.Index,
             const path = if (below.len == 0) rel else try std.fmt.allocPrint(s.arena, "{s}.{s}", .{ below, rel });
             break :flat try std.fmt.allocPrint(s.arena, "{s}.{s}", .{ path, param });
         };
+        // The cycle's members are the writing instance's parameters, named by
+        // its path (the old words: `w.y` → `w.x` → `w.y`).
+        const writer = try std.fmt.allocPrint(s.arena, "{f}", .{w.zcu.fmtPathBelowRoot(index)});
         var names: std.ArrayList(u8) = .empty;
         for (cyc, 0..) |c, k| {
             if (k != 0) try names.appendSlice(s.arena, " → ");
             const nm = vir.string(payloadOf(vir, Inst.Param, c).name);
-            if (below.len == 0) try names.print(s.arena, "`{s}`", .{nm}) else try names.print(s.arena, "`{s}.{s}`", .{ below, nm });
+            if (writer.len == 0) try names.print(s.arena, "`{s}`", .{nm}) else try names.print(s.arena, "`{s}.{s}`", .{ writer, nm });
         }
         return s.failRule(.{ .part = .target }, .E0907, file, i.toRef(), "`{s}` is applied before its declaring instance is elaborated, and its value reads the cycle {s}, which no replacement ends (IEEE 1364-2005 12.8.1)", .{ flat, names.items });
     };
@@ -315,6 +350,62 @@ fn reachesParamset(w: *Walk, text: []const u8, prefix: []const u8) Allocator.Err
         if (hit) return paramset.members(w.s, k.target);
     }
     return 0;
+}
+
+/// The parameter `param` that the named block or task at dot path `rel`
+/// declares, found in body `b` and the statements nested in it (never
+/// inside another named scope or a generate construct), or null; a local
+/// parameter is none (§12.2: no defparam overrides it).
+/// ponytail: no path through a generate block; add when a fixture names one.
+fn scopedParam(vir: *const Vir, b: Vir.Body, rel: []const u8, param: []const u8, depth: u32) ?Inst.Index {
+    if (depth >= 4096) return null;
+    const dot = std.mem.findScalar(u8, rel, '.') orelse rel.len;
+    const tags = vir.instructions.items(.tag);
+    for (vir.body(b)) |i| {
+        const named: ?struct { Vir.String, Vir.Body } = switch (tags[@backingInt(i)]) {
+            .block => named: {
+                const p = payloadOf(vir, Inst.Block, i);
+                if (vir.string(p.name).len == 0) {
+                    if (scopedParam(vir, p.body, rel, param, depth + 1)) |q| return q;
+                    continue;
+                }
+                break :named .{ p.name, p.body };
+            },
+            .function => named: {
+                const p = payloadOf(vir, Inst.Function, i);
+                break :named .{ p.name, p.body };
+            },
+            .gen_for, .gen_if, .gen_case, .gen_block, .module => continue,
+            else => null, // else: a statement or process, searched below
+        };
+        if (named) |n| {
+            if (!std.mem.eql(u8, vir.string(n[0]), rel[0..dot])) continue;
+            if (dot < rel.len) return scopedParam(vir, n[1], rel[dot + 1 ..], param, depth + 1);
+            for (vir.body(n[1])) |q| {
+                if (tags[@backingInt(q)] != .param) continue;
+                const pp = payloadOf(vir, Inst.Param, q);
+                if (pp.flags.kind == .parameter and std.mem.eql(u8, vir.string(pp.name), param)) return q;
+            }
+            return null;
+        }
+        switch (tags[@backingInt(i)]) {
+            inline else => |t| if (comptime Inst.dataKind(t) == .pl_node) {
+                const P = Inst.Payload(t);
+                if (P != void) {
+                    const p = payloadOf(vir, P, i);
+                    inline for (@typeInfo(P).@"struct".field_names) |f| {
+                        const F = @FieldType(P, f);
+                        if (F == Vir.Body) {
+                            if (scopedParam(vir, @field(p, f), rel, param, depth + 1)) |q| return q;
+                        } else if (F == Vir.List(Inst.Arm)) for (vir.list(Inst.Arm, @field(p, f))) |arm| {
+                            if (scopedParam(vir, arm.body, rel, param, depth + 1)) |q| return q;
+                        };
+                    }
+                }
+            },
+        }
+    }
+    return null;
 }
 
 fn later(a: Dp, b: Dp) bool {

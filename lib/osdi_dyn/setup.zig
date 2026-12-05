@@ -104,6 +104,7 @@ pub fn Setup(comptime D: type) type {
             };
             if (T.State != void) self.state = D.initState(&self.row, &self.inst);
             self.have_x = false;
+            self.psd_ok = false;
             self.paras_names = null;
             self.sim = .{};
             self.t_prev = 0;

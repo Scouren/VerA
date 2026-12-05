@@ -72,6 +72,9 @@ prologue: std.ArrayList(Air.Inst.Index) = .empty,
 units: std.ArrayList(Unit) = .empty,
 /// A net's flat name to its `device.nodes` row (decl.zig).
 node_rows: std.AutoHashMapUnmanaged(InternPool.String, Air.Device.Node.Index) = .empty,
+/// §9.20 every analog_net_reference an alias call named so far, by unit
+/// instance and declaration (alias.zig).
+alias_home: std.AutoHashMapUnmanaged(struct { Zcu.Instance.Index, Vir.Inst.Index }, void) = .empty,
 /// §5.4.2 a node pair to its flow unknown (access.zig).
 flow_rows: std.AutoHashMapUnmanaged([2]Air.Device.Node.Index, Air.Device.Node.Index) = .empty,
 /// §7.8.4 each bridged child port to its bridge's lower net and (once
@@ -151,7 +154,7 @@ op_states: u32 = 0,
 /// `load`s of them (op.zig's `isStatic`).
 static_slots: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
 static_loads: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
-/// §5.8.1 a short-circuit `&&`/`||` block (`expr.shortCircuit`) whose two
+/// §5.8.1 a short-circuit `&&`/`||` or `?:` block (`expr.zig`) whose two
 /// operands are fixed for the analysis: true when both are param-static too
 /// (`op.isParamStatic`), false when one reads a §4.6.1/§9.19 query.
 static_blocks: std.AutoHashMapUnmanaged(Air.Inst.Index, bool) = .empty,
@@ -571,6 +574,7 @@ pub fn elaborate(zcu: *Zcu, config: Config) Allocator.Error!void {
     try checks.run(&s);
     const roots = try pickRoots(&s);
     const waiting = try walk.run(&s, roots);
+    try defparam.scoped(&s, waiting);
     try connect.run(&s, waiting);
     try defparam.reportUnused(&s, waiting);
     assert(zcu.instances.len >= roots.len);

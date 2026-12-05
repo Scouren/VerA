@@ -89,6 +89,7 @@ pub fn Eval(comptime D: type) type {
             self.x = x;
             self.have_x = true;
             self.sim = sim;
+            self.psd_ok = false;
 
             // A static solve has no steps to reject: every iterate is accepted.
             // A request there means "iterate again" (`contract.UpdateResult`):

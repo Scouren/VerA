@@ -102,6 +102,7 @@ pub fn lower(s: *Sema, b: *Block, c: Inst.SysCall, src: Inst.Ref) Allocator.Erro
             return expr.poison;
         },
         .query, .convert, .random, .file_func => {
+            if (tag == .@"$analog_node_alias" or tag == .@"$analog_port_alias") return @import("alias.zig").lower(s, b, tag, args, src);
             // §4.4 the generic access functions.
             if (tag == .potential or tag == .flow) return @import("access.zig").access(s, b, name, args, src);
             if (tag == .@"$port_connected") return portConnected(s, b, args, src);

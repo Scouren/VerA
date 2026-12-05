@@ -231,7 +231,32 @@ fn check(arena: Allocator, comp: *Compilation, c: judge.Cert) !?[]const u8 {
             "the new side rates the unit .strict"
         else
             try falsifyBox(arena, &model, slice, f.verdict.box(c.unit)),
+        .label => if (mode != .strict)
+            "the new side rates the unit .optimized"
+        else
+            try labelInSlice(arena, comp, c.unit, slice),
     };
+}
+
+/// ZL: null when the new side's W0650 for `unit` labels no location (the
+/// culprit had none) or labels one an instruction on `slice` has
+/// (`Compilation.instLocs`, Sema's sources: nothing of the prover's walk);
+/// else why not.
+fn labelInSlice(arena: Allocator, comp: *Compilation, unit: u32, slice: []const bool) !?[]const u8 {
+    const locs = try Compilation.instLocs(arena, comp);
+    assert(locs.len == slice.len);
+    const d = try comp.getAllErrors();
+    const head = try std.fmt.allocPrint(arena, "unit {d} ", .{unit});
+    for (d.messages()) |i| {
+        const m = d.message(i);
+        if (m.tag.code != .W0650 or !std.mem.startsWith(u8, d.string(m.msg), head)) continue;
+        const labels = d.labels(i);
+        if (labels.len == 0) return null;
+        const at = labels[0].loc;
+        for (locs, slice) |l, in| if (in and std.meta.eql(l, at)) return null;
+        return "the label points outside the unit's slice";
+    }
+    return "the new side prints no W0650 for the unit";
 }
 
 /// The interpreter's inputs over one device: every `arg` at its default,
@@ -618,10 +643,20 @@ fn rebaseline(a: Allocator, arena: Allocator, io: Io, f: fixture.Fixture, comp: 
         u.* = try judge.w0650Blocks(a, run.stderr);
     }
     for (units, 0..) |own, side| for (own) |b| {
-        const both = for (units[1 - side]) |o| {
-            if (o.unit == b.unit) break true;
-        } else false;
-        if (both) continue;
+        const twin: ?judge.W0650 = for (units[1 - side]) |o| {
+            if (o.unit == b.unit) break o;
+        } else null;
+        if (twin) |o| {
+            // ZL: a unit both print, once (from the old side), whose blocks
+            // differ past the headline and `-->` line.
+            if (side == 1 or std.mem.eql(u8, b.text, o.text) or !std.mem.eql(u8, judge.twoLines(b.text), judge.twoLines(o.text))) continue;
+            if (try check(a, comp, .{ .unit = b.unit, .side = .label })) |why| {
+                std.debug.print("UNCERTIFIED {s} {d} label: {s}\n", .{ f.rel, b.unit, why });
+                continue;
+            }
+            try out.print(arena, "{s} {d} label\n", .{ f.rel, b.unit });
+            continue;
+        }
         const c: judge.Cert = .{ .unit = b.unit, .side = if (side == 0) .old else .new };
         if (try check(a, comp, c)) |why| {
             std.debug.print("UNCERTIFIED {s} {d} {t}: {s}\n", .{ f.rel, b.unit, c.side, why });

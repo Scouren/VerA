@@ -220,8 +220,77 @@ pub fn zHistThin(comptime site: []const u8, ts: []f64, vs: []f64, head: *u64, no
     Once.warned = true;
     var gap: f64 = 0.0;
     for (1..@as(usize, @intCast(head.*))) |i| gap = @max(gap, ts[i] - ts[i - 1]);
-    std.debug.print("warning[W1051]: absdelay `{s}`: its {d}-sample history filled inside its {e} s window; " ++
-        "older samples are now {e} s apart; see `vera --explain W1051`\n", .{ site, n, w, gap });
+    zhWarn(site, n, w, gap);
+}
+
+/// Writes W1051 to stderr with one `write`: `std.debug.print` would link
+/// `std.Io`'s stderr lock and writer into every absdelay device (the
+/// library 351 KB, the build 2.1 s; research/plan/codegen-perf.md F9).
+noinline fn zhWarn(comptime site: []const u8, n: usize, w: f64, gap: f64) void {
+    @branchHint(.cold);
+    var buf: [zh_warn_len + site.len]u8 = undefined;
+    const text = zhWarnText(&buf, site, n, w, gap);
+    // ponytail: Windows links no libc, so it keeps std's printer there.
+    if (!@import("builtin").link_libc) return std.debug.print("{s}", .{text});
+    _ = std.c.write(2, text.ptr, text.len); // A warning has no one to report a short write to.
+}
+
+/// The bytes of W1051 but `site`: the fixed text, a `usize`'s 20 digits
+/// and two f64s, each in the buffer `std.fmt.float.render` asserts.
+const zh_warn_len = 160 + 20 + 2 * std.fmt.float.min_buffer_size;
+
+/// W1051 as `std.debug.print`'s `{s} {d} {e} {e}` spells it, into `buf`.
+/// Asserts `buf` holds `zh_warn_len + site.len` bytes.
+fn zhWarnText(buf: []u8, comptime site: []const u8, n: usize, w: f64, gap: f64) []const u8 {
+    std.debug.assert(buf.len >= zh_warn_len + site.len);
+    const parts = [_][]const u8{
+        "warning[W1051]: absdelay `" ++ site ++ "`: its ",
+        "-sample history filled inside its ",
+        " s window; older samples are now ",
+        " s apart; see `vera --explain W1051`\n",
+    };
+    comptime var fixed: usize = 0;
+    inline for (parts) |p| fixed += p.len;
+    comptime std.debug.assert(fixed - site.len <= 160);
+    var at: usize = 0;
+    for (parts, 0..) |p, k| {
+        @memcpy(buf[at..][0..p.len], p);
+        at += p.len;
+        at += switch (k) {
+            0 => std.fmt.printInt(buf[at..], n, 10, .lower, .{}),
+            1 => zhSci(buf[at..], w),
+            2 => zhSci(buf[at..], gap),
+            else => 0,
+        };
+    }
+    std.debug.assert(at <= buf.len);
+    return buf[0..at];
+}
+
+/// `v` as `{e}` prints it into `buf`; its length.
+fn zhSci(buf: []u8, v: f64) usize {
+    const t = std.fmt.float.render(buf[0..std.fmt.float.min_buffer_size], v, .{ .mode = .scientific }) catch unreachable; // Scientific fits `min_buffer_size`.
+    return t.len;
+}
+
+test "W1051's text is the bytes std.debug.print's format gave it" {
+    // Oracle: the format string the kernel printed through before (std's
+    // `Writer.print`), at the values a thinning reports and the edges.
+    const site = "top.top__analog_op__absdelay";
+    const cases = [_]struct { usize, f64, f64 }{
+        .{ 1024, 1e-3, 2.5e-9 },
+        .{ 8, 0, 0 },
+        .{ std.math.maxInt(usize), -std.math.floatMax(f64), std.math.floatTrueMin(f64) },
+        .{ 4096, std.math.inf(f64), std.math.nan(f64) },
+        .{ 1023, 1.0 / 3.0, 123456.789e-300 },
+    };
+    for (cases) |c| {
+        var want: [zh_warn_len + site.len]u8 = undefined;
+        const w = try std.fmt.bufPrint(&want, "warning[W1051]: absdelay `{s}`: its {d}-sample history filled inside its {e} s window; " ++
+            "older samples are now {e} s apart; see `vera --explain W1051`\n", .{ site, c[0], c[1], c[2] });
+        var got: [zh_warn_len + site.len]u8 = undefined;
+        try std.testing.expectEqualStrings(w, zhWarnText(&got, site, c[0], c[1], c[2]));
+    }
 }
 
 /// Returns how many samples a thinned ring of `n` keeps: every other one of

@@ -9,6 +9,7 @@
 //!
 //! Contents:
 //! - `pub fn run(comp: *Compilation) !bool`
+//! - `pub fn instLocs(a: Allocator, comp: *Compilation) Allocator.Error![]const vams.Diag.Loc`
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -31,10 +32,7 @@ pub fn run(comp: *Compilation) !bool {
     const device = &an.device;
     const roots = try codegen.floatRoots(a, &an.air, device);
     assert(roots.len == device.contributions.len);
-    // Where each instruction's diagnostic points: the expression Sema
-    // lowered it from (`Analysis.srcs`'s alloc/arg rule).
-    const locs = try a.alloc(vams.Diag.Loc, an.srcs.len);
-    for (locs, an.srcs) |*l, s| l.* = if (s.src == .none) .none else errors.instLoc(comp.pp.output(), &comp.units.items[@backingInt(s.file)], s.src);
+    const locs = try instLocs(a, comp);
 
     // VerA's `vera_timepoint` (§2.9): a region that reads a value moving
     // between the Newton iterations of one timepoint is E0531 (the old
@@ -74,6 +72,17 @@ pub fn run(comp: *Compilation) !bool {
         assert(comp.wip.countOf(.W0650) - w0650_before == strict);
     }
     return !comp.wip.failed();
+}
+
+/// Where each instruction of the analysis points a diagnostic: the
+/// expression Sema lowered it from (`Analysis.srcs`'s alloc/arg rule),
+/// `.none` where it has none. In `a`.
+pub fn instLocs(a: Allocator, comp: *Compilation) Allocator.Error![]const vams.Diag.Loc {
+    const an = &comp.analysis.?;
+    const locs = try a.alloc(vams.Diag.Loc, an.srcs.len);
+    for (locs, an.srcs) |*l, s| l.* = if (s.src == .none) .none else errors.instLoc(comp.pp.output(), &comp.units.items[@backingInt(s.file)], s.src);
+    assert(locs.len == an.srcs.len);
+    return locs;
 }
 
 // ---- private ----

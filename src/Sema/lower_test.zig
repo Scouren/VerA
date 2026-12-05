@@ -885,12 +885,26 @@ test "§4.2.1.1/§9.11 `$rtoi` truncates toward zero and `$itor` converts, folde
     try std.testing.expectEqual(@as(f64, 98), try o.value(0, 0, &.{1.0}));
 }
 
-test "§9.16 a `$simprobe` name a string variable holds is known only at run time: E0823, fallback or not" {
+test "C20: §9.16 a `$simprobe` name a string variable holds selects among the siblings' names; E0823 only with no fallback" {
+    // Oracle: the old `hier_name.zig` `lowerSimprobeRuntime`
+    // (simprobe_runtime_name_resolves.va): the sibling's parameter where
+    // the run-time name matches, the fallback where none does.
+    var o = try lower(
+        \\module top(p, n); inout p, n; electrical p, n; dev #(.gain(3.0)) u_a(p, n); mon u_m(p, n); endmodule
+        \\module dev(c, d); inout c, d; electrical c, d; parameter real gain = 1.0; analog I(c, d) <+ gain * V(c, d); endmodule
+        \\module mon(c, d); inout c, d; electrical c, d, x; string nm;
+        \\  analog begin nm = (V(c, d) > 0.0) ? "u_a" : "u_b"; I(x) <+ $simprobe(nm, "gain", -1.0); end
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    try std.testing.expectEqual(@as(f64, 3.0), try o.value(1, 0, &.{ 1.0, 0.0, 0.0 }));
+    try std.testing.expect(countTag(&o, .select) == 1);
     try expectCode(
         \\module m(p); inout p; electrical p; string nm; real got;
         \\  analog begin
         \\    nm = (V(p) > 0.0) ? "u_a" : "u_b";
-        \\    got = $simprobe(nm, "gain", -1.0);
+        \\    got = $simprobe(nm, "gain");
         \\    I(p) <+ got * V(p);
         \\  end
         \\endmodule

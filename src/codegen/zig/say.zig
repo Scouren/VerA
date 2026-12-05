@@ -44,6 +44,9 @@ pub const Site = struct {
     vals: []const Ref,
     /// §9.4.1 `$debug`: `Say.putDebug`.
     debug: bool,
+    /// Where the call is (`Device.Display`'s, the driver's path), 0 unknown.
+    file: []const u8,
+    line: u32,
 };
 
 /// Fills `dg.say_sites` in source order and `dg.say_live`, the liveness of
@@ -53,7 +56,7 @@ pub const Site = struct {
 pub fn plan(dg: *DeclGen) Error!void {
     const d = dg.device;
     var sites: std.ArrayList(Site) = .empty;
-    for (d.displays.items(.name), d.displays.items(.call)) |n, call| {
+    for (d.displays.items(.name), d.displays.items(.call), d.displays.items(.file), d.displays.items(.line)) |n, call, file, line| {
         const tag = SysFn.Tag.fromName(dg.ip.stringToSlice(n)) orelse continue;
         if (!records(tag)) continue;
         var fmt: std.ArrayList(u8) = .empty;
@@ -69,7 +72,7 @@ pub fn plan(dg: *DeclGen) Error!void {
         if (!try format(dg, args, &fmt, &vals)) continue;
         // §9.4.1: `$write` is the member that does not end the line.
         if (tag != .@"$write") try fmt.append(dg.arena, '\n');
-        try sites.append(dg.arena, .{ .call = call, .fmt = fmt.items, .vals = vals.items, .debug = tag == .@"$debug" });
+        try sites.append(dg.arena, .{ .call = call, .fmt = fmt.items, .vals = vals.items, .debug = tag == .@"$debug", .file = dg.ip.stringToSlice(file), .line = line });
     }
     dg.say_sites = sites.items;
     if (sites.items.len == 0) return;
@@ -105,7 +108,7 @@ pub fn genEntries(dg: *DeclGen, w: *std.Io.Writer, b: Body) Error!void {
     if (dg.say_sites.len == 0) return;
     try dg.print(w, "\n/// §9.4 the display tasks `say` records, in source order.\npub const say_sites = [_]contract.SaySite{{\n", .{});
     for (dg.say_sites) |s| {
-        try dg.print(w, "    .{{ .fmt = \"{f}\", .file = \"\", .line = 0, .nargs = {d}", .{ std.zig.fmtString(s.fmt), s.vals.len });
+        try dg.print(w, "    .{{ .fmt = \"{f}\", .file = \"{f}\", .line = {d}, .nargs = {d}", .{ std.zig.fmtString(s.fmt), std.zig.fmtString(s.file), s.line, s.vals.len });
         // An integer travels as its i64's bits (`contract.SaySite.ints`).
         if (for (s.vals) |v| {
             if (isIntRef(dg, v)) break true;

@@ -23,11 +23,6 @@ osdi_param_kinds new-only ruling: P3 host tables, additive
 osdi_param_names new-only ruling: P3 host tables, additive
 osdi_param_name_at new-only ruling: P3 host tables, additive
 osdi_param_flags new-only ruling: P3 host tables, additive
-q new-only P13b: declared only with a charge site (switch.md Q6)
-evalQ new-only P13b: declared only with a charge site (switch.md Q6)
-n_q new-only P13b: declared only with a charge site (switch.md Q6)
-q_stamps new-only P13b: declared only with a charge site (switch.md Q6)
-q_site_pattern new-only P13b: declared only with a charge site (switch.md Q6)
 acStim new-only P13b: read one such fixture's old device and say why it declares none
 ac_gens new-only P13b: read one such fixture's old device and say why it declares none
 noise_tables new-only P13b: read one such fixture's old device and say why it declares none
@@ -101,6 +96,7 @@ verilog-a/ch05_analog_behavior/indirect_under_parameter_condition.va checkShape 
 verilog-a/ch04_expressions/noise_table_parameter_part_select.va acDyn new-only ruling: the laplace_nd feeds only a display, but its input shares rows p and n, so the new device lists them; acDyn evaluates those slots exactly at every omega (a superset, as the contract allows)
 verilog-a/ch04_expressions/noise_table_parameter_part_select.va ac_dyn_slots new-only ruling: as its acDyn
 verilog-a/ch06_hierarchy/instance_array_range_over_parameter.va checkShape new-only ruling: N sizes the instance array `u[N-1:0]` (§6.7.1), so the new device refuses a card that moves it where the old would keep three instances against the card's N: the safe direction
-verilog-a/ch06_hierarchy/paramset_under_parameter_sweep.va checkShape new-only ruling: k decides the §6.4.2 paramset selection (`w` = 2k against its range), so the new device refuses a card that moves it where the old would keep the paramset chosen at the default: the safe direction
 verilog-a/ch03_data_types/string_comparison_in_a_constant_expression.va checkShape old-only ruling: `mode` is a localparam with a constant default (§3.4.5), so no card can move it; the old compares a string shape before its localparam skip
 verilog-a/ch09_system_tasks/simparam_dt_is_the_host_step.va sim_reads value ruling: as vera_timepoint_cache: the old cache's key reads `iteration`; the new device reads `t` and `dt` only
+verilog-ams/ch07_mixed_signal/continuous_net_resolution_modes_agree.va deriv_reads value P13c: old over-declares (0x1, new 0x0): new core reads no unknown, the only probes are display arguments; Jacobians agree
+verilog-ams/ch07_mixed_signal/figure_7_2_resolveto_two_levels.va deriv_reads value P13c: old over-declares (0x1, new 0x0): `I(NetA) <+ 0.0`, V(NetA) is read only in a $strobe; new core reads no unknown; Jacobians agree

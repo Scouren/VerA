@@ -151,9 +151,17 @@ op_states: u32 = 0,
 /// `load`s of them (op.zig's `isStatic`).
 static_slots: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
 static_loads: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
+/// §5.8.1 a short-circuit `&&`/`||` or `?:` block (`expr.zig`) whose two
+/// operands are fixed for the analysis: true when both are param-static too
+/// (`op.isParamStatic`), false when one reads a §4.6.1/§9.19 query.
+static_blocks: std.AutoHashMapUnmanaged(Air.Inst.Index, bool) = .empty,
 /// §7.3.2.1 each slot's last unconditional assignment, for finite.zig's
 /// constant walk (written by control.zig `assignTo`).
 slot_consts: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Ref) = .empty,
+/// §9.4.3 each string slot's last unconditional constant assignment
+/// (control.zig `assignTo`, func.zig's formals): `%s` of it records its
+/// text (`control.knownString`).
+str_consts: std.AutoHashMapUnmanaged(Air.Inst.Index, StrConst) = .empty,
 /// Assignments run at the main body's entry, after the prologue (op.zig).
 entry: std.ArrayList(Air.Inst.Index) = .empty,
 /// §5.3.2 every named block's local, by its flat name (`u1.blk.x`), for a
@@ -164,12 +172,12 @@ block_locals: std.StringHashMapUnmanaged(Slot) = .empty,
 block_params: std.StringHashMapUnmanaged(struct { unit: *Unit, bind: Bind }) = .empty,
 /// §5.4.1 each instance's own share of an unnamed-branch flow row several
 /// instances write (contrib.zig `unitShare`): its resistive slot.
-/// §5.8.1 the `&&`/`||`/`?:` blocks whose operands are all static (op.zig
-/// `isStatic`).
-static_blocks: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
 /// §5.6.8.1 every unnamed-branch potential source (source_check.zig).
 potential_edges: std.ArrayList(@import("Sema/source_check.zig").Edge) = .empty,
 unit_sums: std.AutoHashMapUnmanaged(struct { row: Air.Device.Contribution.Index, instance: Zcu.Instance.Index }, Air.Inst.Index) = .empty,
+/// Whether some source reads a flow (contrib.zig `flowRead`): only then can
+/// a `unit_sums` share be read, so only then is one kept.
+flow_read: bool = true,
 /// The slot ordering §9.21 array-source snapshots (table.zig).
 table_effect: ?Air.Inst.Index = null,
 /// Each `device.limit_slots` row's `limit$old` seed, by row (kernel.zig).
@@ -457,6 +465,11 @@ pub const ContribKey = struct {
 /// instructions it collects, the instance it reads, and what the statements
 /// around it restrict. A child is made for each nested body and dropped
 /// when it closes, so nothing is restored by hand.
+/// A string slot's constant (`str_consts`): the interned value, the Air
+/// length after its `assign` (a later write to the slot voids it), and
+/// whether the write was in an `analog initial` block.
+pub const StrConst = struct { ref: Air.Inst.Ref, at: u32, initial: bool };
+
 pub const Block = struct {
     parent: ?*Block,
     unit: *Unit,

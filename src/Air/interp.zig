@@ -156,7 +156,7 @@ const Run = struct {
                 .alloc => r.vals[i] = for (r.inputs.slots) |s| {
                     if (s.alloc == inst) break s.value;
                 } else try zeroOf(r, data.ty),
-                else => |tag| r.set(inst, try r.value(tag, data)),
+                else => |tag| r.set(inst, try r.value(tag, data)), // else: every other Air instruction by its own tag (comptime)
             }
         }
         unreachable; // a well-formed body ends in a noreturn tag
@@ -201,10 +201,16 @@ const Run = struct {
                     error.Unsupported => .{ .int = 0 },
                     else => return e,
                 };
-                break :blk c.value(c.ctx, x.data.callee, args);
+                const v = try c.value(c.ctx, x.data.callee, args);
+                // The call's Air type decides a number's kind, not the host's
+                // answer (an `integer` callee Sema reads as a real).
+                const ty = data.ty_pl.ty;
+                if (ty == InternPool.Index.real_type and v == .int) break :blk .{ .real = @floatFromInt(v.int) };
+                if (ty == InternPool.Index.integer_type and v == .real) break :blk .{ .int = std.math.lossyCast(i64, @trunc(v.real)) };
+                break :blk v;
             },
             .path_prev, .path_acc => if (r.inputs.paths_zero) .{ .real = 0 } else error.Unsupported,
-            else => switch (Air.tag_info.getPtrConst(tag).class) {
+            else => switch (Air.tag_info.getPtrConst(tag).class) { // else: every other Air instruction takes the general case
                 .un_op => blk: {
                     const a = try r.get(data.un_op);
                     if (r.inputs.math == .device and a == .real) if (deviceLib(tag, a.real, 0)) |v| break :blk .{ .real = v };

@@ -244,7 +244,7 @@ const Emit = struct {
                     for ([_]Inst.Ref{ bn.lhs, bn.rhs }) |r| if (r.toIndex()) |o| try used.put(e.arena, o, {});
                 },
                 .condbr => if (payload(x, Inst.CondBr, i).cond.toIndex()) |o| try used.put(e.arena, o, {}),
-                else => {},
+                else => {}, // else: no other instruction has what `statements` looks for
             }
         }
         var out: std.ArrayList(Inst.Index) = .empty;

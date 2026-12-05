@@ -108,14 +108,17 @@ pub fn access(s: *Sema, b: *Block, name: []const u8, args: []const Inst.Ref, src
             if (!implicit and !potentialSourceHere(s, b, t)) if (s.contrib_rows.get(.{ .access = .flow, .branch = t.branch, .hi = t.hi, .lo = t.lo })) |row| {
                 // §5.4.1 an instance's own share of a row several write.
                 const slot = s.unit_sums.get(.{ .row = row, .instance = (t.owner orelse b.unit).instance }) orelse s.device.contributions.items(.resist)[@backingInt(row)];
-                var flow = try s.addInst(b, .{ .tag = .load, .data = .{ .un_op = .fromIndex(slot) } });
-                // §5.4.2.2 a source branch's flow is its whole value: the
-                // reactive half through one `ddt` of the retained charge.
+                var sum = try s.addInst(b, .{ .tag = .load, .data = .{ .un_op = .fromIndex(slot) } });
+                // §5.6.1.2 the retained value is the whole of what was
+                // contributed, reactive half included: that half is held as a
+                // charge, so the read differentiates it again with a `ddt` of
+                // its own (the old `expr_access` flow read). Only when there is
+                // one, so a resistive branch emits no operator.
                 if (s.react_written.contains(row)) {
                     const q = try s.addInst(b, .{ .tag = .load, .data = .{ .un_op = .fromIndex(s.device.contributions.items(.react)[@backingInt(row)]) } });
-                    flow = try expr.binOp(s, b, .fadd, flow, try @import("op.zig").ddt(s, b, &.{q}, src));
+                    sum = try expr.binOp(s, b, .fadd, sum, try @import("op.zig").ddtOfCharge(s, b, q, try flowAbstol(s, t.hi)));
                 }
-                const v = try mfactor.scaled(s, b, flow, try mfactor.mfactorRef(s, b, b.unit), true);
+                const v = try mfactor.scaled(s, b, sum, try mfactor.mfactorRef(s, b, b.unit), true);
                 return .{ .ref = if (t.neg) try expr.unOp(s, b, .fneg, v) else v, .ty = .real };
             };
             // §6.3.6 "The value returned by any branch flow probe ... shall
@@ -125,6 +128,16 @@ pub fn access(s: *Sema, b: *Block, name: []const u8, args: []const Inst.Ref, src
             return .{ .ref = if (t.neg) try expr.unOp(s, b, .fneg, v) else v, .ty = .real };
         },
     }
+}
+
+/// The flow `abstol` of node `n`'s discipline (§3.6.1.2), 1e-12 without
+/// one: the tolerance of a retained charge's `ddt` (the old `flowAbstol`).
+fn flowAbstol(s: *Sema, n: Node.Index) Allocator.Error!f64 {
+    if (n == .ground) return 1e-12;
+    const disc = s.device.nodes.items(.discipline)[@backingInt(n)];
+    if (disc == .empty) return 1e-12;
+    const c = (try @import("hier.zig").disciplineAttrOf(s, disc, 1, "abstol")) orelse return 1e-12;
+    return c.asReal();
 }
 
 /// §4.4 the potential of node `n`: one `probe` per row, in the prologue;
@@ -258,7 +271,7 @@ fn childNode(s: *Sema, b: *Block, cu: *Sema.Unit, r: Inst.Ref, src: Inst.Ref) Al
     const spelled = switch (vir.instructions.items(.tag)[@backingInt(i)]) {
         .str_ref => vir.string(data.str_tok.start),
         .decl_ref => vir.string(decl.nameOf(vir, decl.canonical(vir, data.decl_tok.decl))),
-        else => {
+        else => { // else: every other instruction takes the general case
             // ponytail: scalar terminals only; a vector element when a fixture needs it.
             try s.fail(.E0512, b.unit.file, src, "an access of a select in a hierarchical branch", .{});
             return null;
@@ -328,7 +341,7 @@ fn scanPortReads(s: *Sema, u: *Sema.Unit, body: Vir.Body, depth: u32) Allocator.
                 if (hi.len != 0 and vir.instructions.items(.tag)[@backingInt(hi[hi.len - 1])] == .port_branch)
                     try portRead(s, u, vir.instructions.items(.data)[@backingInt(hi[hi.len - 1])].un_node.operand);
             },
-            inline else => |t| if (comptime Inst.dataKind(t) == .pl_node) {
+            inline else => |t| if (comptime Inst.dataKind(t) == .pl_node) { // else: every other instruction by its own tag (comptime)
                 const P = Inst.Payload(t);
                 if (P != void) {
                     const p = vir.extraData(P, data.pl_node.payload_index);
@@ -551,7 +564,7 @@ fn terminalBind(s: *Sema, b: *Block, name: []const u8, r: Inst.Ref, src: Inst.Re
             try s.fail(.E0512, unit.file, src, "an access of a name with no node", .{});
             return null;
         },
-        else => {
+        else => { // else: every other instruction takes the general case
             try s.fail(.E0512, unit.file, src, "an access of a select or a hierarchical name is not lowered by Sema yet", .{});
             return null;
         },
@@ -661,7 +674,7 @@ fn portOf(s: *Sema, b: *Block, r: Inst.Ref, src: Inst.Ref) Allocator.Error!?Node
             try s.fail(.E0512, unit.file, src, "a port access of an instance's port (`<u.p>`) is not lowered by Sema yet", .{});
             return null;
         },
-        else => {
+        else => { // else: every other instruction takes the general case
             try s.fail(.E0512, unit.file, src, "a port access of an instance's port (`<u.p>`) is not lowered by Sema yet", .{});
             return null;
         },

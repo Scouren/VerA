@@ -14,6 +14,7 @@
 //! - `pub fn br(s: *Sema, b: *Block, target: Air.Inst.Index, operand: Air.Inst.Ref) Allocator.Error!void`
 //! - `pub fn ifElse(s: *Sema, b: *Block, cond: Air.Inst.Ref, then_b: *Block, else_b: *Block) Allocator.Error!void`
 //! - `pub fn assignTo(s: *Sema, b: *Block, lhs_ref: Inst.Ref, v: Sema.Value, src: Inst.Ref) Allocator.Error!void`
+//! - `pub fn noteString(s: *Sema, b: *const Block, alloc: Air.Inst.Index, r: Air.Inst.Ref) Allocator.Error!void`, `pub fn stringValue(s: *const Sema, b: *const Block, r: Air.Inst.Ref) ?Air.Inst.Ref`, `pub fn knownString(s: *const Sema, b: *const Block, alloc: Air.Inst.Index) ?Air.Inst.Ref`
 //! - `pub fn operands(a: Allocator, vir: *const Vir, i: Inst.Index, out: *std.AutoHashMapUnmanaged(Inst.Index, void)) Allocator.Error!void`
 //! - `pub fn eventArgs(s: *Sema, unit: *Sema.Unit, tag: vams.SysFn.Tag, args: []const Inst.Ref, src: Inst.Ref) Allocator.Error!bool`
 
@@ -64,6 +65,54 @@ pub fn body(s: *Sema, b: *Block, vb: Vir.Body) Allocator.Error!void {
         }
         try stmt(s, b, i, tag);
     }
+}
+
+/// Records string slot `alloc`'s value `r`, just assigned in `b`: a known
+/// constant when it is an interned string and `b` runs unconditionally
+/// (§9.4.3 `knownString`), else none.
+pub fn noteString(s: *Sema, b: *const Block, alloc: Air.Inst.Index, r: Air.Inst.Ref) Allocator.Error!void {
+    const known = (if (b.conditional == 0) stringValue(s, b, r) else null) orelse {
+        _ = s.str_consts.remove(alloc);
+        return;
+    };
+    try s.str_consts.put(s.arena, alloc, .{ .ref = known, .at = @intCast(s.air.instructions.len), .initial = b.analog_initial });
+}
+
+/// String value `r`'s constant when it is one: an interned string, or a
+/// `load` of a string slot whose value is known (`knownString`). Only a
+/// print reads it so (§9.4.3, syscall.zig): an operator keeps §3.3's
+/// variable, which a string literal's §2.7 integer is not.
+pub fn stringValue(s: *const Sema, b: *const Block, r: Air.Inst.Ref) ?Air.Inst.Ref {
+    if (expr.constOf(s, r)) |c| return if (c == .str) r else null;
+    const i = r.toIndex() orelse return null;
+    if (s.air.instructions.items(.tag)[@backingInt(i)] != .load) return null;
+    const slot = s.air.instructions.items(.data)[@backingInt(i)].un_op.toIndex() orelse return null;
+    return knownString(s, b, slot);
+}
+
+/// String slot `alloc`'s value at a read in `b`, when it is a known
+/// constant: `b` runs unconditionally (not in an `if`, loop or event,
+/// where an earlier pass or path may have written another), in the same
+/// kind of block as the write, and nothing assigned the slot since.
+pub fn knownString(s: *const Sema, b: *const Block, alloc: Air.Inst.Index) ?Air.Inst.Ref {
+    if (b.conditional != 0) return null;
+    const c = s.str_consts.get(alloc) orelse return null;
+    if (c.initial != b.analog_initial) return null;
+    const tags = s.air.instructions.items(.tag);
+    const datas = s.air.instructions.items(.data);
+    assert(c.at <= tags.len);
+    // ponytail: a scan per read of a known string; a write index per slot if a design reads thousands.
+    for (tags[c.at..], datas[c.at..]) |t, d| switch (t) {
+        .assign => if (d.bin_op.lhs == Air.Inst.Ref.fromIndex(alloc)) return null,
+        .call => {
+            // `Call` is the callee then the argument count, then the arguments.
+            const n = s.air.extra.items[d.ty_pl.payload + 1];
+            const args: []const Air.Inst.Ref = @ptrCast(s.air.extra.items[d.ty_pl.payload + 2 ..][0..n]);
+            if (std.mem.findScalar(Air.Inst.Ref, args, .fromIndex(alloc)) != null) return null;
+        },
+        else => {}, // else: no other instruction writes a slot
+    };
+    return c.ref;
 }
 
 /// Appends `br` out of `target` with `operand` (`.none` for none).
@@ -160,6 +209,7 @@ pub fn assignTo(s: *Sema, b: *Block, lhs_ref: Inst.Ref, v: Sema.Value, src: Inst
     if (op.isStatic(s, r, 0)) try s.static_slots.put(s.arena, bind.slot.alloc, {}) else _ = s.static_slots.remove(bind.slot.alloc);
     if (b.conditional == 0) try s.slot_consts.put(s.arena, bind.slot.alloc, r) else _ = s.slot_consts.remove(bind.slot.alloc);
     _ = try s.addInst(b, .{ .tag = .assign, .data = .{ .bin_op = .{ .lhs = .fromIndex(bind.slot.alloc), .rhs = r } } });
+    if (bind.slot.ty == .string) try noteString(s, b, bind.slot.alloc, r);
     // §7.3.6.1 "an event occurs whenever a value is assigned": one more
     // on the variable's counter (the old `countAssign`).
     if (b.unit.counted.get(first)) |c| {
@@ -350,9 +400,44 @@ fn block(s: *Sema, b: *Block, x: Inst.Block, src: Inst.Ref) Allocator.Error!void
     b.insts.shrinkRetainingCapacity(start);
     try br(s, &inner, region, .none);
     try s.air.setBody(s.gpa, region, .none, inner.insts.items);
-    try s.setSrc(region, b.unit.file, src);
+    // E0531's primary is the statement's target, as the old driver put it.
+    try s.setSrc(region, b.unit.file, targetOf(b.unit.vir, x.body) orelse src);
     try b.insts.append(s.arena, region);
-    try s.device.timepoints.append(s.gpa, region);
+    // A statement that assigns nothing has nothing a later iteration could
+    // read (the old `lowerTimepoint`): it is lowered, never judged (E0531).
+    if (assignsIn(s, inner.insts.items, 0)) try s.device.timepoints.append(s.gpa, region);
+}
+
+/// Whether `insts`, or a `block`, `loop` or `cond_br` body inside them,
+/// holds an `assign`.
+fn assignsIn(s: *const Sema, insts: []const Air.Inst.Index, depth: u32) bool {
+    assert(depth <= Air.nesting_max);
+    const extra = s.air.extra.items;
+    for (insts) |i| {
+        const data = s.air.instructions.items(.data)[@backingInt(i)];
+        switch (s.air.instructions.items(.tag)[@backingInt(i)]) {
+            .assign => return true,
+            .block, .loop => {
+                const len = extra[data.ty_pl.payload];
+                if (assignsIn(s, @ptrCast(extra[data.ty_pl.payload + 1 ..][0..len]), depth + 1)) return true;
+            },
+            .cond_br => {
+                const lens = extra[data.pl_op.payload..][0..2];
+                if (assignsIn(s, @ptrCast(extra[data.pl_op.payload + 2 ..][0 .. lens[0] + lens[1]]), depth + 1)) return true;
+            },
+            else => {}, // else: no body of its own
+        }
+    }
+    return false;
+}
+
+/// The assigned name of the first assignment in `body`, or null.
+fn targetOf(vir: *const Vir, stmts: Vir.Body) ?Inst.Ref {
+    for (vir.body(stmts)) |i| switch (vir.instructions.items(.tag)[@backingInt(i)]) {
+        .store, .store_nb => return decl.payloadOf(vir, Inst.Bin, i).lhs,
+        else => {}, // else: not an assignment
+    };
+    return null;
 }
 
 /// `block`'s statement lowering; true when this block's own
@@ -444,7 +529,7 @@ fn disable(s: *Sema, b: *Block, target: Inst.Ref, src: Inst.Ref) Allocator.Error
     const name = switch (vir.instructions.items(.tag)[@backingInt(i)]) {
         .str_ref => vir.string(data.str_tok.start),
         .decl_ref => vir.string(decl.nameOf(vir, decl.canonical(vir, data.decl_tok.decl))),
-        else => return s.failRule(.{ .help = disable_help }, .E0402, b.unit.file, src, "a hierarchical block name", .{}),
+        else => return s.failRule(.{ .help = disable_help }, .E0402, b.unit.file, src, "a hierarchical block name", .{}), // else: any other instruction is refused here
     };
     var l = b.label;
     while (l) |label| : (l = label.up) if (std.mem.eql(u8, label.name, name)) {
@@ -611,7 +696,7 @@ fn pureBody(vir: *const Vir, body_: Vir.Body, fdepth: u32, depth: u32) bool {
                 if (!math and !pure_calls.has(name)) return false;
             },
             .call => if (@import("func.zig").calleeOf(vir, i)) |g| if (!pure(vir, g, fdepth + 1)) return false,
-            inline else => |t| if (comptime Inst.dataKind(t) == .pl_node) {
+            inline else => |t| if (comptime Inst.dataKind(t) == .pl_node) { // else: every other instruction by its own tag (comptime)
                 const P = Inst.Payload(t);
                 if (P != void) {
                     const p = vir.extraData(P, data.pl_node.payload_index);
@@ -723,7 +808,7 @@ fn eventExpr(s: *Sema, b: *Block, r: vams.Vir.Inst.Ref, src: Inst.Ref) Allocator
             try s.fail(.E0705, b.unit.file, r, "`{s}`", .{vir.string(vir.instructions.items(.data)[@backingInt(i)].str_tok.start)});
             return null;
         },
-        else => {
+        else => { // else: every other instruction takes the general case
             try s.fail(.E0512, b.unit.file, src, "this event expression is not lowered by Sema yet", .{});
             return null;
         },

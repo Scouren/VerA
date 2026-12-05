@@ -107,6 +107,57 @@ test "diff-float: every float.certs line holds" {
     if (failed != 0) return error.DiffFloatFailed;
 }
 
+test "FC1: a timer's event is the host's answer, so an `old` certificate completes" {
+    // Oracle: §5.10.3 a timer fires or not; the body is finite either way.
+    try expectCert(
+        \\`include "disciplines.vams"
+        \\module fc1(p, n); inout p, n; electrical p, n; real x;
+        \\  analog begin @(timer(1n)) x = 1; I(p, n) <+ V(p, n) + x; end
+        \\endmodule
+    , .old, null);
+}
+
+test "FC2: a divisor guarded at a closed 0 has the smallest subnormal as its witness" {
+    // Oracle: r = 5e-324 passes `r > 0` and V(p,n)/r overflows for |V| >= 1.
+    try expectCert(
+        \\`include "disciplines.vams"
+        \\module fc2(p, n); inout p, n; electrical p, n;
+        \\  parameter real r = 1 from [0:inf);
+        \\  analog if (r > 0) I(p, n) <+ V(p, n) / r;
+        \\endmodule
+    , .new, null);
+}
+
+/// Checks unit 0 of the one-module source `src` as certificate `side`
+/// and expects `check`'s answer: null (it holds) or its reason's prefix.
+fn expectCert(src: []const u8, side: judge.Side, want: ?[]const u8) !void {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "m.va", .data = src });
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const path = try tmp.dir.realPathFileAlloc(io, "m.va", a);
+    const comp = try Compilation.create(std.heap.page_allocator, io, .{
+        .paths = try a.dupe([]const u8, &.{path}),
+        .include_dirs = try a.dupe([]const u8, &.{try std.fs.path.join(a, &.{ repo_env.fixtureRoot(), "include" })}),
+        .std_defs = false,
+        .sim = .verilog_a,
+        .target = .lint,
+    });
+    defer comp.destroy();
+    try comp.update();
+    const got = try check(a, comp, .{ .unit = 0, .side = side });
+    if (want) |w| {
+        try std.testing.expect(got != null);
+        try std.testing.expect(std.mem.startsWith(u8, got.?, w));
+    } else if (got) |why| {
+        std.debug.print("certificate fails: {s}\n", .{why});
+        return error.TestUnexpectedResult;
+    }
+}
+
 // ---- private ----
 
 fn picked(rel: []const u8) bool {
@@ -268,15 +319,16 @@ const Model = struct {
         });
         _ = r catch |e| switch (e) {
             error.OutOfMemory => return e,
-            error.NoValue, error.LoopCap, error.Unsupported => return .{ .nonfinite = w.nonfinite, .complete = false, .why = e, .callee = w.unsupported },
+            error.NoValue, error.LoopCap, error.Unsupported => return .{ .nonfinite = w.nonfinite, .complete = false, .why = e, .callee = w.unsupported, .drew = w.drew },
         };
-        return .{ .nonfinite = w.nonfinite, .complete = true };
+        return .{ .nonfinite = w.nonfinite, .complete = true, .drew = w.drew };
     }
 };
 
 /// One run: whether a value on the slice was ±inf or NaN, whether it
 /// reached its end, and if not why (and the callee `hostCall` refused).
-const Ran = struct { nonfinite: bool, complete: bool, why: ?anyerror = null, callee: ?u32 = null };
+/// `drew`: the host answered a call, so a replay of the point may differ.
+const Ran = struct { nonfinite: bool, complete: bool, why: ?anyerror = null, callee: ?u32 = null, drew: bool = false };
 
 /// A run's observer: whether a real on the slice was ±inf or NaN.
 const Watch = struct {
@@ -286,6 +338,8 @@ const Watch = struct {
     unsupported: ?u32 = null,
     /// Draws the host's answers that vary (events fired, the time).
     rand: std.Random,
+    /// The host answered some call (`hostCall`).
+    drew: bool = false,
 
     fn seen(ctx: *anyopaque, inst: Inst.Index, v: Value) void {
         const w: *Watch = @ptrCast(@alignCast(ctx));
@@ -298,6 +352,7 @@ const Watch = struct {
 fn hostCall(ctx: *anyopaque, callee: u32, args: []const Value) interp.Error!Value {
     const w: *Watch = @ptrCast(@alignCast(ctx));
     errdefer w.unsupported = callee;
+    w.drew = true;
     if (callee > math.maxInt(@typeInfo(SysFn.Tag).@"enum".tag_type)) return error.Unsupported;
     const tag: SysFn.Tag = @fromBackingInt(@intCast(callee));
     // A task's call has no value anything reads.
@@ -316,10 +371,69 @@ fn hostCall(ctx: *anyopaque, callee: u32, args: []const Value) interp.Error!Valu
         .@"$temperature" => .{ .real = 300.15 },
         // A §5.10 event or analysis phase fires or not: either, drawn.
         .initial_step, .final_step, .@"analog$initial", .cross, .above => .{ .int = @intFromBool(w.rand.boolean()) },
-        .@"$abstime" => .{ .real = w.rand.float(f64) },
+        // §9.18 time is non-negative and finite, and may be late.
+        .@"$abstime" => .{ .real = drawTime(w.rand) },
         // A print operand's width record: the operand.
         .@"display$width" => args[0],
-        else => error.Unsupported, // else: a query this oracle does not model
+        // The rest from the LRM's value set of the function, drawing its
+        // extremes: never `Air.CallFacts`, which the prover reads.
+        else => switch (SysFn.get(tag).family) {
+            // §5.10.3 a monitored event fires or not.
+            .event => .{ .int = @intFromBool(w.rand.boolean()) },
+            // §9.13: an integer generator returns a 32-bit integer; a real one any finite real.
+            .random => switch (SysFn.get(tag).ty) {
+                .int => .{ .int = drawInt(w.rand) },
+                else => .{ .real = drawReal(w.rand) }, // else: `$rdist_*`
+            },
+            else => switch (tag) {
+                // §4.5.9 `analysis()`, §9.19 `$param_given`, `$port_connected`, §9.6 plusargs: 0 or 1.
+                .analysis, .@"$param_given", .@"$port_connected", .@"$test$plusargs", .@"$value$plusargs" => .{ .int = @intFromBool(w.rand.boolean()) },
+                // §9.15 kT/q at a positive finite temperature.
+                .@"$vt" => .{ .real = 8.617333262e-5 * (1 + 1e4 * w.rand.float(f64)) },
+                // §9.18 time is non-negative and finite.
+                .@"$realtime" => .{ .real = drawTime(w.rand) },
+                else => switch (SysFn.get(tag).ty) {
+                    .int => .{ .int = drawInt(w.rand) }, // a file function's count or status, `$clog2`, a query
+                    .real => .{ .real = drawReal(w.rand) }, // `ddx`, `idt`, a filter's output, `$simparam`: any finite real
+                    .str => .{ .str = "" },
+                    .none => unreachable, // a task returned above
+                },
+            },
+        },
+    };
+}
+
+/// A 32-bit integer, its extremes and small values one in five each.
+fn drawInt(r: std.Random) i64 {
+    return switch (r.uintLessThan(u8, 10)) {
+        0 => 0,
+        1 => 1,
+        2 => -1,
+        3 => math.minInt(i32),
+        4 => math.maxInt(i32),
+        else => r.int(i32),
+    };
+}
+
+/// Any finite real: 0, ±1 and ±floatMax one in six each, else within ±1e3.
+fn drawReal(r: std.Random) f64 {
+    const max = math.floatMax(f64);
+    return switch (r.uintLessThan(u8, 6)) {
+        0 => 0,
+        1 => 1,
+        2 => -1,
+        3 => max,
+        4 => -max,
+        else => (r.float(f64) * 2 - 1) * 1e3,
+    };
+}
+
+/// A time: 0, a draw in [0, 1) or 1e300, one in three each.
+fn drawTime(r: std.Random) f64 {
+    return switch (r.uintLessThan(u8, 3)) {
+        0 => 0,
+        1 => r.float(f64),
+        else => 1e300,
     };
 }
 
@@ -343,9 +457,8 @@ fn admits(ranges: []const Device.Range, x: f64) bool {
 }
 
 /// The candidate values of real or integer `arg` `k` inside its ranges:
-/// each finite end (a closed one, the next double inside an open one, the
-/// smallest subnormal past an open 0), ±floatMax with no bound, the
-/// default.
+/// each finite end (a closed one itself) and the next double inside it,
+/// ±floatMax with no bound, ±the smallest subnormal, the default.
 fn candidates(arena: Allocator, m: *const Model, k: u32) ![]const Value {
     var xs: std.ArrayList(f64) = .empty;
     const max = math.floatMax(f64);
@@ -353,10 +466,20 @@ fn candidates(arena: Allocator, m: *const Model, k: u32) ![]const Value {
     for (m.ranges[k]) |r| {
         if (r.strings or r.exclude) continue;
         ranged = true;
-        if (r.lo) |lo| if (math.isFinite(lo)) try xs.append(arena, if (r.lo_closed) lo else if (lo == 0) math.floatTrueMin(f64) else math.nextAfter(f64, lo, math.inf(f64))) else try xs.append(arena, -max) else try xs.append(arena, -max);
-        if (r.hi) |hi| if (math.isFinite(hi)) try xs.append(arena, if (r.hi_closed) hi else if (hi == 0) -math.floatTrueMin(f64) else math.nextAfter(f64, hi, -math.inf(f64))) else try xs.append(arena, max) else try xs.append(arena, max);
+        // A finite end itself when closed, and the next double inside it
+        // either way (`nextAfter` of 0 is the smallest subnormal).
+        if (r.lo) |lo| if (math.isFinite(lo)) {
+            if (r.lo_closed) try xs.append(arena, lo);
+            try xs.append(arena, math.nextAfter(f64, lo, math.inf(f64)));
+        } else try xs.append(arena, -max) else try xs.append(arena, -max);
+        if (r.hi) |hi| if (math.isFinite(hi)) {
+            if (r.hi_closed) try xs.append(arena, hi);
+            try xs.append(arena, math.nextAfter(f64, hi, -math.inf(f64)));
+        } else try xs.append(arena, max) else try xs.append(arena, max);
     }
     if (!ranged) try xs.appendSlice(arena, &.{ -max, max, 0 });
+    // A divisor's smallest magnitudes, where the range admits them.
+    try xs.appendSlice(arena, &.{ math.floatTrueMin(f64), -math.floatTrueMin(f64) });
     const def = m.defaults[k];
     try xs.append(arena, if (def == .real) def.real else @floatFromInt(def.int));
     var out: std.ArrayList(Value) = .empty;
@@ -373,8 +496,8 @@ fn candidates(arena: Allocator, m: *const Model, k: u32) ![]const Value {
 }
 
 /// Whether some point of the candidate product (every combination up to
-/// `witness_points_max`, else that many seeded picks) makes a value on
-/// `slice` ±inf or NaN.
+/// `witness_points_max`, replayed up to it while the host draws, else that
+/// many seeded picks) makes a value on `slice` ±inf or NaN.
 fn witness(arena: Allocator, m: *Model, slice: []const bool) !bool {
     try m.onSlice(arena, slice);
     const probe_values = [_]f64{ -bound, -1, 0, 1, bound };
@@ -388,9 +511,13 @@ fn witness(arena: Allocator, m: *Model, slice: []const bool) !bool {
     const rand = prng.random();
     var scratch: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
     defer scratch.deinit();
-    for (0..if (full) total else witness_points_max) |p| {
+    // A point whose run asks the host is replayed (its draws differ, a late
+    // `$abstime` among them) until the budget is spent.
+    var drew = false;
+    for (0..witness_points_max) |p| {
+        if (full and p >= total and !drew) break;
         _ = scratch.reset(.retain_capacity);
-        var digit = p;
+        var digit = if (full) p % total else p;
         for (arg_cands, m.slice_args) |c, k| {
             const pick = if (full) digit % c.len else rand.uintLessThan(usize, c.len);
             digit /= c.len;
@@ -401,7 +528,9 @@ fn witness(arena: Allocator, m: *Model, slice: []const bool) !bool {
             digit /= probe_values.len;
             m.probes[u] = probe_values[pick];
         }
-        if ((try m.run(scratch.allocator(), slice)).nonfinite) return true;
+        const r = try m.run(scratch.allocator(), slice);
+        if (r.nonfinite) return true;
+        drew = drew or r.drew;
     }
     return false;
 }

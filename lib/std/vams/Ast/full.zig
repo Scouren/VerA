@@ -57,7 +57,7 @@ pub fn moduleDecl(tree: *const Ast, node: Node.Index) ModuleDecl {
 pub fn decl(tree: *const Ast, node: Node.Index) Decl {
     switch (tree.nodeTag(node)) {
         .param_decl, .var_decl, .port_decl, .continuous_assign, .gate_instantiation, .udp_instantiation => {},
-        else => unreachable,
+        else => unreachable, // else: `decl` is reached only with the nodes listed
     }
     const d = tree.extraData(tree.nodeData(node).extra, Node.Decl);
     return .{

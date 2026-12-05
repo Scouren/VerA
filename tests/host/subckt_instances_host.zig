@@ -7,7 +7,9 @@
 //! has one node with four 1k resistors to 1, 0, 0, 0 V: KCL puts it at
 //! 0.25, so no unknown can hold both 0.5 and 0.
 //! comp.rulings cites this test for spice/spice_subcircuit.va.
-//! device tests/host/subckt_instances.va
+//! Device: tests/host/subckt_instances.va, the new backend's only
+//! (build/rewrite.zig `codegenHosts`). Not a `//! device` line: the old
+//! driver reads no `//! spice` netlist (E0904 on `half`), and is frozen.
 
 const std = @import("std");
 const contract = @import("contract");

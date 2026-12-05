@@ -60,7 +60,7 @@ pub fn parseParamDecl(p: *Parse) Error!Node.Index {
     if (!named) switch (p.tokenTag(p.tok_i)) {
         .keyword_integer, .keyword_real, .keyword_realtime, .keyword_time, .keyword_string => p.tok_i += 1,
         .l_bracket => range = (try parseRange(p)).toOptional(),
-        else => {},
+        else => {}, // else: no other token has what `parseParamDecl` looks for
     };
     const top = p.scratch.items.len;
     defer p.scratch.shrinkRetainingCapacity(top);
@@ -139,7 +139,7 @@ pub fn parseBlockDecl(p: *Parse) Error!Node.Index {
     const node = switch (p.tokenTag(p.tok_i)) {
         .keyword_parameter, .keyword_localparam => try parseParamDecl(p),
         .keyword_event => return parseNameList(p),
-        else => try parseVarDecl(p),
+        else => try parseVarDecl(p), // else: every other token takes the general case
     };
     _ = try p.expect(.semicolon);
     return node;
@@ -189,13 +189,13 @@ pub fn parsePortDecl(p: *Parse, where: PortWhere) Error!Node.Index {
                     _ = p.eat(.keyword_signed);
                     variable = true;
                 },
-                else => {},
+                else => {}, // else: no other token has what `parsePortDecl` looks for
             }
             if (p.tokenTag(p.tok_i) == .l_bracket) range = (try parseRange(p)).toOptional();
         },
         .tf_header, .tf_body => switch (p.tokenTag(p.tok_i)) {
             .keyword_integer, .keyword_time, .keyword_real, .keyword_realtime => p.tok_i += 1,
-            else => {
+            else => { // else: every other token takes the general case
                 _ = p.eat(.keyword_reg);
                 _ = p.eat(.keyword_signed);
                 if (p.tokenTag(p.tok_i) == .l_bracket) range = (try parseRange(p)).toOptional();
@@ -207,7 +207,7 @@ pub fn parsePortDecl(p: *Parse, where: PortWhere) Error!Node.Index {
                     if (!(dir == .keyword_output and (t == .keyword_integer or t == .keyword_time))) try p.warnSite(.invalid_port_declaration, .port_analog_typed, p.tok_i, kw);
                     p.tok_i += 1;
                 },
-                else => {
+                else => { // else: every other token takes the general case
                     portType(p);
                     if (p.eat(.keyword_reg) != null) _ = p.eat(.keyword_signed);
                 },
@@ -245,7 +245,7 @@ pub fn parseNetDecl(p: *Parse) Error!Node.Index {
     switch (tag) {
         .keyword_ground, .keyword_wreal => portType(p),
         .identifier, .escaped_identifier => {},
-        else => {
+        else => { // else: every other token takes the general case
             if (p.tokenTag(p.tok_i) == .l_paren) {
                 if (prim.strengthSide(p.peek(1)) != null and p.peek(2) == .comma) {
                     try prim.parseDriveStrength(p);
@@ -325,7 +325,7 @@ pub fn parseDims(p: *Parse) Error!Node.SubRange {
 pub fn netType(tag: Token.Tag) bool {
     return switch (tag) {
         .keyword_wire, .keyword_tri, .keyword_tri0, .keyword_tri1, .keyword_triand, .keyword_trior, .keyword_trireg, .keyword_wand, .keyword_wor, .keyword_uwire, .keyword_supply0, .keyword_supply1 => true,
-        else => false,
+        else => false, // else: no other token has what `netType` looks for
     };
 }
 
@@ -424,7 +424,7 @@ fn regDisciplineAhead(p: *const Parse) bool {
                 depth -= 1;
                 if (depth == 0) break;
             },
-            else => {},
+            else => {}, // else: no other token has what `regDisciplineAhead` looks for
         };
         if (p.tokenTag(i) == .eof) return false;
         i += 1;

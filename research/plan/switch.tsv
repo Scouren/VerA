@@ -7,6 +7,7 @@ build/rewrite_comp.zig	merge	build/oracles.zig	C6	C6	C1 drops the old-side rows;
 build/runs.zig	keep				
 build/unit.zig	keep				
 build/vpi.zig	keep				
+build/vpi_next.zig	keep				
 lib/TODO.md	merge	docs/ARCHITECTURE.md	C7	C7	its sections 2, 3, 11 as built; the rest goes (Q9)
 lib/base/BigArena.zig	delete		C4	C4	old pipeline
 lib/base/deep_stack.zig	delete		C4	C4	old pipeline
@@ -43,6 +44,7 @@ lib/contract/validate.zig	move	lib/std/contract/validate.zig	C5	C5
 lib/contract/validate_entries.zig	move	lib/std/contract/validate_entries.zig	C5	C5	
 lib/contract/validate_shape.zig	move	lib/std/contract/validate_shape.zig	C5	C5	
 lib/contract/validate_tables.zig	move	lib/std/contract/validate_tables.zig	C5	C5	
+lib/contract/vpi_lib.zig	move	lib/std/contract/vpi_lib.zig	C5	C5	
 lib/diag/bag.zig	delete		C4	C4	old pipeline
 lib/diag/builder.zig	delete		C4	C4	old pipeline
 lib/diag/code.zig	delete		C4	C4	old pipeline
@@ -305,6 +307,7 @@ lib/std/sim/bench/run.zig	keep
 lib/std/sim/bench/solve.zig	keep				
 lib/std/sim/bench/spec.zig	keep				
 lib/std/sim/bench/step.zig	keep				
+lib/std/sim/bench/vpi.zig	keep				
 lib/std/sim/calls.zig	keep				
 lib/std/sim/display.zig	keep				
 lib/std/sim/driver_access.zig	keep				
@@ -331,6 +334,7 @@ lib/std/sim/sdf.zig	keep
 lib/std/sim/sdf_text.zig	keep				
 lib/std/sim/serial.zig	keep				
 lib/std/sim/small.zig	keep				
+lib/std/sim/snapshot.zig	keep				
 lib/std/sim/tchk.zig	keep				
 lib/std/sim/test.zig	move	tests/unit/std_sim_tests.zig	C3	C3b	Z5
 lib/std/sim/time.zig	keep				
@@ -389,6 +393,7 @@ lib/std/vams/constants.vams	keep
 lib/std/vams/disciplines.vams	keep				
 lib/std/vams/driver_access.vams	keep				
 lib/std/vams/number_literal.zig	keep				
+lib/std/vams/render.zig	keep				
 lib/std/vams/spice.zig	keep				
 lib/std/vams/spice/Reader.zig	keep				
 lib/std/vams/spice/card.zig	keep				
@@ -398,6 +403,32 @@ lib/std/vams/spice/model.zig	keep
 lib/std/vams/spice/tests.zig	move	tests/unit/vams_spice_tests.zig	C3	C3b	Z5
 lib/std/vams/spice_primitives.vams	keep				
 lib/std/vams/tokenizer.zig	keep				
+lib/vpi/Binding.zig	keep				plan-vpi's library (V0a-V10); C5 does not move it
+lib/vpi/Handles.zig	keep				plan-vpi's library (V0a-V10); C5 does not move it
+lib/vpi/Table.zig	keep				plan-vpi's library (V0a-V10); C5 does not move it
+lib/vpi/abi.zig	keep				plan-vpi's library (V0a-V10); C5 does not move it
+lib/vpi/analog.zig	keep				plan-vpi's library (V0a-V10); C5 does not move it
+lib/vpi/analog_call.zig	keep				plan-vpi's library (V0a-V10); C5 does not move it
+lib/vpi/analog_value.zig	keep				plan-vpi's library (V0a-V10); C5 does not move it
+lib/vpi/analog_walk.zig	keep				plan-vpi's library (V0a-V10); C5 does not move it
+lib/vpi/callback.zig	keep				plan-vpi's library (V0a-V10); C5 does not move it
+lib/vpi/callback_fire.zig	keep				plan-vpi's library (V0a-V10); C5 does not move it
+lib/vpi/delays.zig	keep				plan-vpi's library (V0a-V10); C5 does not move it
+lib/vpi/include/vpi_user.h	keep				plan-vpi's library (V0a-V10); C5 does not move it
+lib/vpi/print.zig	keep				plan-vpi's library (V0a-V10); C5 does not move it
+lib/vpi/property.zig	keep				plan-vpi's library (V0a-V10); C5 does not move it
+lib/vpi/root.zig	keep				plan-vpi's library (V0a-V10); C5 does not move it
+lib/vpi/run.zig	keep				plan-vpi's library (V0a-V10); C5 does not move it
+lib/vpi/session.zig	keep				plan-vpi's library (V0a-V10); C5 does not move it
+lib/vpi/status.zig	keep				plan-vpi's library (V0a-V10); C5 does not move it
+lib/vpi/systf.zig	keep				plan-vpi's library (V0a-V10); C5 does not move it
+lib/vpi/traverse.zig	keep				plan-vpi's library (V0a-V10); C5 does not move it
+lib/vpi/user.zig	keep				plan-vpi's library (V0a-V10); C5 does not move it
+lib/vpi/va.zig	keep				plan-vpi's library (V0a-V10); C5 does not move it
+lib/vpi/value.zig	keep				plan-vpi's library (V0a-V10); C5 does not move it
+lib/vpi/value_put.zig	keep				plan-vpi's library (V0a-V10); C5 does not move it
+lib/vpi/value_text.zig	keep				plan-vpi's library (V0a-V10); C5 does not move it
+lib/vpi/varargs.c	keep				plan-vpi's library (V0a-V10); C5 does not move it
 src/Air.zig	keep				
 src/Air/Device.zig	keep				
 src/Air/Float.zig	keep				
@@ -424,12 +455,14 @@ src/Compilation/verilog.zig	delete		C4	C4	old pipeline
 src/InternPool.zig	keep				
 src/Sema.zig	keep				
 src/Sema/access.zig	keep				
+src/Sema/aggregate.zig	keep				
 src/Sema/array.zig	keep				
 src/Sema/attr.zig	keep				
 src/Sema/bits.zig	keep				
 src/Sema/branch.zig	keep				
 src/Sema/call_facts.zig	keep				
 src/Sema/case.zig	keep				
+src/Sema/case_eq.zig	keep				
 src/Sema/checks.zig	keep				
 src/Sema/condbr.zig	keep				
 src/Sema/connect.zig	keep				
@@ -473,6 +506,7 @@ src/Sema/digital/timescale.zig	keep
 src/Sema/digital/top.zig	keep				
 src/Sema/digital/vars.zig	keep				
 src/Sema/digital/vcd.zig	keep				
+src/Sema/digital/vpi.zig	keep				
 src/Sema/digital_test.zig	move	tests/unit/sema_digital_tests.zig	C3	C3b	Z5
 src/Sema/discipline.zig	keep				
 src/Sema/discrete.zig	keep				
@@ -484,6 +518,7 @@ src/Sema/eval_1364_fn.zig	keep
 src/Sema/eval_fn.zig	keep				
 src/Sema/expr.zig	keep				
 src/Sema/filter.zig	keep				
+src/Sema/finite.zig	keep				
 src/Sema/fold.zig	keep				
 src/Sema/format.zig	keep				
 src/Sema/func.zig	keep				
@@ -514,13 +549,16 @@ src/Sema/resolve.zig	keep
 src/Sema/scope.zig	keep				
 src/Sema/sign.zig	keep				
 src/Sema/simprobe.zig	keep				
+src/Sema/source_check.zig	keep				
 src/Sema/string.zig	keep				
 src/Sema/subset.zig	keep				
 src/Sema/syscall.zig	keep				
 src/Sema/table.zig	keep				
 src/Sema/test.zig	move	tests/unit/sema_tests.zig	C3	C3b	Z5
 src/Sema/timepoint.zig	keep				
+src/Sema/timer.zig	keep				
 src/Sema/variable.zig	keep				
+src/Sema/vpi.zig	keep				
 src/Sema/walk.zig	keep				
 src/Zcu.zig	keep				
 src/analog/Lower.zig	delete		C4	C4	old pipeline
@@ -601,6 +639,13 @@ src/cli/lsp_diagnostics.zig	delete		C4	C4	old pipeline
 src/cli/report.zig	delete		C4	C4	old pipeline
 src/cli/usage.zig	delete		C4	C4	old pipeline
 src/codegen.zig	keep				
+src/codegen/behavioural.zig	keep				--emit-verilog over Air; the VPI tables
+src/codegen/behavioural/drive.zig	keep				--emit-verilog over Air; the VPI tables
+src/codegen/behavioural/ports.zig	keep				--emit-verilog over Air; the VPI tables
+src/codegen/behavioural/refusal.zig	keep				--emit-verilog over Air; the VPI tables
+src/codegen/behavioural/sample.zig	keep				--emit-verilog over Air; the VPI tables
+src/codegen/behavioural/settle.zig	keep				--emit-verilog over Air; the VPI tables
+src/codegen/behavioural/write.zig	keep				--emit-verilog over Air; the VPI tables
 src/codegen/bench.zig	move	src/codegen/exe.zig	C5	C5	C4 freed the path
 src/codegen/bench/operands.zig	move	src/codegen/exe/operands.zig	C5	C5	
 src/codegen/bench/parse.zig	move	src/codegen/exe/parse.zig	C5	C5	
@@ -756,6 +801,10 @@ src/codegen/verilog/root.zig	delete		C4	C4	old pipeline
 src/codegen/verilog/sample.zig	delete		C4	C4	old pipeline
 src/codegen/verilog/settle.zig	delete		C4	C4	old pipeline
 src/codegen/verilog/write.zig	delete		C4	C4	old pipeline
+src/codegen/vpi.zig	keep				--emit-verilog over Air; the VPI tables
+src/codegen/vpi/analog.zig	keep				--emit-verilog over Air; the VPI tables
+src/codegen/vpi/code.zig	keep				--emit-verilog over Air; the VPI tables
+src/codegen/vpi/structure.zig	keep				--emit-verilog over Air; the VPI tables
 src/codegen/zig.zig	keep				
 src/codegen/zig/DeclGen.zig	keep				
 src/codegen/zig/Function.zig	keep				
@@ -764,6 +813,8 @@ src/codegen/zig/Liveness.zig	keep
 src/codegen/zig/array.zig	keep				
 src/codegen/zig/calls.zig	keep				
 src/codegen/zig/collapse.zig	keep				
+src/codegen/zig/emit.zig	keep				
+src/codegen/zig/files.zig	keep				
 src/codegen/zig/host.zig	keep				
 src/codegen/zig/limit.zig	keep				
 src/codegen/zig/noise.zig	keep				
@@ -780,6 +831,7 @@ src/codegen/zig/status.zig	keep
 src/codegen/zig/strings.zig	keep				
 src/codegen/zig/switch_row.zig	keep				
 src/codegen/zig/systf.zig	keep				
+src/codegen/zig/vpi.zig	keep				
 src/dynlib.zig	keep				
 src/elab/Flatten.zig	delete		C4	C4	old pipeline
 src/elab/access.zig	delete		C4	C4	old pipeline
@@ -848,6 +900,7 @@ src/next/Compilation/libmap.zig	move	src/Compilation/libmap.zig	C5	C5
 src/next/Compilation/test.zig	move	tests/unit/compilation_tests.zig	C3	C3b	Z5
 src/next/cli/Options.zig	merge	src/main.zig	C5	C5	Z1 (V1): a pure move, `vera --help` byte-equal
 src/next/cli/args.zig	merge	src/main.zig	C5	C5	Z1 (V1): a pure move, `vera --help` byte-equal
+src/next/cli/global_cache.zig	merge	src/main.zig	C5	C5	Z1, with args/Options/usage
 src/next/cli/usage.zig	merge	src/main.zig	C5	C5	Z1 (V1): a pure move, `vera --help` byte-equal
 src/next/lsp.zig	move	src/lsp.zig	C5	C5	
 src/next/lsp_diagnostics.zig	merge	src/lsp.zig	C5	C5	Z2 (V4)
@@ -925,6 +978,7 @@ src/vpi/value_text.zig	delete		C4	C4	old pipeline; plan-vpi's lib/vpi + src/vpi_
 src/vpi/varargs.c	delete		C4	C4	old pipeline; plan-vpi's lib/vpi + src/vpi_host.zig replace it at C2 (vpi_user.h, varargs.c are copied there by its V0a)
 src/vpi/vpi_user.h	delete		C4	C4	old pipeline; plan-vpi's lib/vpi + src/vpi_host.zig replace it at C2 (vpi_user.h, varargs.c are copied there by its V0a)
 src/vpi/vpi_user.zig	delete		C4	C4	old pipeline; plan-vpi's lib/vpi + src/vpi_host.zig replace it at C2 (vpi_user.h, varargs.c are copied there by its V0a)
+src/vpi_host.zig	keep				plan-vpi's host
 src/zigbuild/argv.zig	delete		C4	C4	old pipeline
 src/zigbuild/artifact_cache.zig	delete		C4	C4	old pipeline
 src/zigbuild/check.zig	delete		C4	C4	old pipeline
@@ -936,6 +990,7 @@ src/zigbuild/shim.zig	delete		C4	C4	old pipeline
 src/zigbuild/tree.zig	delete		C4	C4	old pipeline
 tests/README.md	keep				
 tests/argv.zig	keep				
+tests/beh_verilog/asym.va	keep				
 tests/beh_verilog/async_ctrl.va	keep				
 tests/beh_verilog/attrs.va	keep				
 tests/beh_verilog/rc_charge.va	keep				
@@ -968,9 +1023,12 @@ tests/canary/reject_run_wrong_code.va	keep
 tests/canary/reject_wrong_code.va	keep				
 tests/canary/tautology.va	keep				
 tests/canary/tight_checks.va	keep				
+tests/canary/warn_at_run.va	keep				
+tests/canary/warn_missing_at_run.va	keep				
 tests/canary/wrong_want.va	keep				
 tests/canary/xpass.va	keep				
 tests/codegen_probe.zig	keep				
+tests/codegen_probe_device.zig	keep				
 tests/differential/air.xfail	delete		C1	C1	empty at G0; rulings are summarized by clause in CHANGELOG first
 tests/differential/air.zig	merge	tests/oracles/air_ref.zig	C1	P8a	P8a writes air_ref.zig (f128 + control models); C1 deletes this file
 tests/differential/air_passes.xfail	move	tests/oracles/air_passes.xfail	C6	C6	a kept oracle keeps its list
@@ -981,10 +1039,13 @@ tests/differential/air_passes/examples.zig	move	tests/oracles/air_passes/example
 tests/differential/air_passes/falsify.zig	move	tests/oracles/air_passes/falsify.zig	C6	C6	survivor; C1 edits out its old side where it has one
 tests/differential/air_passes/gen.zig	move	tests/oracles/air_passes/gen.zig	C6	C6	survivor; C1 edits out its old side where it has one
 tests/differential/air_passes/transfer.zig	move	tests/oracles/air_passes/transfer.zig	C6	C6	survivor; C1 edits out its old side where it has one
+tests/differential/air_ref.zig	move	tests/oracles/air_ref.zig	C6	C6	survivor; C1 edits out its old side where it has one
 tests/differential/astgen.rulings	delete		C1	C1	empty at G0; rulings are summarized by clause in CHANGELOG first
 tests/differential/astgen.xfail	delete		C1	C1	empty at G0; rulings are summarized by clause in CHANGELOG first
 tests/differential/astgen.zig	delete		C1	C1	old-side oracle retired
+tests/differential/behavioural.zig	delete		C1	C1	old against new; nothing independent to keep
 tests/differential/bench_run.zig	move	tests/oracles/bench_run.zig	C6	C6	survivor; C1 edits out its old side where it has one
+tests/differential/codegen.decls	delete		C1	C1	old-against-new lists
 tests/differential/codegen.rulings	delete		C1	C1	empty at G0; rulings are summarized by clause in CHANGELOG first
 tests/differential/codegen.xfail	delete		C1	C1	empty at G0; rulings are summarized by clause in CHANGELOG first
 tests/differential/codegen.zig	move	tests/oracles/codegen.zig	C6	C6	survivor; C1 edits out its old side where it has one
@@ -1000,6 +1061,7 @@ tests/differential/comp/device.zig	move	tests/oracles/comp/device.zig	C6	C6	surv
 tests/differential/comp/fixture.zig	move	tests/oracles/comp/fixture.zig	C6	C6	survivor; C1 edits out its old side where it has one
 tests/differential/comp/judge.zig	move	tests/oracles/comp/judge.zig	C6	C6	survivor; C1 edits out its old side where it has one
 tests/differential/comp/memo.zig	move	tests/oracles/comp/memo.zig	C6	C6	survivor; C1 edits out its old side where it has one
+tests/differential/comp/vpi.zig	move	tests/oracles/comp/vpi.zig	C6	C6	survivor; C1 edits out its old side where it has one
 tests/differential/comp/yosys.zig	move	tests/oracles/comp/yosys.zig	C6	C6	survivor; C1 edits out its old side where it has one
 tests/differential/comp_check.zig	move	tests/oracles/comp_check.zig	C6	C6	survivor; C1 edits out its old side where it has one
 tests/differential/diag.rulings	delete		C1	C1	empty at G0; rulings are summarized by clause in CHANGELOG first
@@ -1013,6 +1075,11 @@ tests/differential/elab.rulings	delete		C1	C1	empty at G0; rulings are summarize
 tests/differential/elab.xfail	delete		C1	C1	empty at G0; rulings are summarized by clause in CHANGELOG first
 tests/differential/elab.zig	delete		C1	C1	old-side oracle retired
 tests/differential/exe_run.zig	move	tests/oracles/exe_run.zig	C6	C6	survivor; C1 edits out its old side where it has one
+tests/differential/float.certs	delete		C1	C1	old-against-new lists
+tests/differential/float.zig	delete		C1	C1	old against new; nothing independent to keep
+tests/differential/format.rulings	delete		C1	C1	empty at G0; rulings are summarized by clause in CHANGELOG first
+tests/differential/format.zig	delete		C1	C1	old against new; nothing independent to keep
+tests/differential/format_gen.zig	move	tests/oracles/format_gen.zig	C6	C6	survivor; C1 edits out its old side where it has one
 tests/differential/kernels.xfail	delete		C1	C1	empty at G0; rulings are summarized by clause in CHANGELOG first
 tests/differential/kernels.zig	merge	tests/oracles/kernels_ref.zig	C1	P8b	P8b writes kernels_ref.zig; C1 deletes this file
 tests/differential/kernels/fold_device.zig	move	tests/oracles/kernels/fold_device.zig	C6	C6	survivor; C1 edits out its old side where it has one
@@ -1022,10 +1089,13 @@ tests/differential/kernels/math.zig	delete		C1	C1	old against new; P8b keeps the
 tests/differential/kernels/reference.zig	move	tests/oracles/kernels/reference.zig	C6	C6	survivor; C1 edits out its old side where it has one
 tests/differential/kernels/scalar.zig	delete		C1	C1	old against new; P8b keeps the f128 and vector==scalar halves
 tests/differential/kernels/state.zig	delete		C1	C1	old against new; P8b keeps the f128 and vector==scalar halves
+tests/differential/kernels_ref.zig	move	tests/oracles/kernels_ref.zig	C6	C6	survivor; C1 edits out its old side where it has one
 tests/differential/kernels_targets.zig	move	tests/oracles/kernels_targets.zig	C6	C6	survivor; C1 edits out its old side where it has one
 tests/differential/kernels_text.zig	delete		C1	C1	serve only the old side, its owners and its rulings
+tests/differential/link.rulings	delete		C1	C1	empty at G0; rulings are summarized by clause in CHANGELOG first
 tests/differential/link.xfail	delete		C1	C1	empty at G0; rulings are summarized by clause in CHANGELOG first
 tests/differential/link.zig	merge	tests/oracles/link_jobs.zig	C1	P8c	P8c writes link_jobs.zig (1 job = N jobs); C1 deletes this file
+tests/differential/link_jobs.zig	move	tests/oracles/link_jobs.zig	C6	C6	survivor; C1 edits out its old side where it has one
 tests/differential/lower.rulings	delete		C1	C1	empty at G0; rulings are summarized by clause in CHANGELOG first
 tests/differential/lower.xfail	delete		C1	C1	empty at G0; rulings are summarized by clause in CHANGELOG first
 tests/differential/lower.zig	delete		C1	C1	old-side oracle retired
@@ -1046,6 +1116,8 @@ tests/differential/parse.xfail	delete		C1	C1	empty at G0; rulings are summarized
 tests/differential/parse.zig	delete		C1	C1	old-side oracle retired
 tests/differential/preprocess.xfail	delete		C1	C1	empty at G0; rulings are summarized by clause in CHANGELOG first
 tests/differential/preprocess.zig	delete		C1	C1	old-side oracle retired
+tests/differential/render.xfail	delete		C1	C1	empty at G0; rulings are summarized by clause in CHANGELOG first
+tests/differential/render.zig	delete		C1	C1	old against new; nothing independent to keep
 tests/differential/repo_env.zig	move	tests/oracles/repo_env.zig	C6	C6	survivor; C1 edits out its old side where it has one
 tests/differential/rtlil.rulings	delete		C1	C1	empty at G0; rulings are summarized by clause in CHANGELOG first
 tests/differential/rtlil.xfail	delete		C1	C1	empty at G0; rulings are summarized by clause in CHANGELOG first
@@ -1057,6 +1129,8 @@ tests/differential/sim.zig	delete		C1	C1	old-side oracle retired
 tests/differential/spice.xfail	delete		C1	C1	empty at G0; rulings are summarized by clause in CHANGELOG first
 tests/differential/spice.zig	delete		C1	C1	old-side oracle retired
 tests/differential/stages.zig	delete		C1	C1	serve only the old side, its owners and its rulings
+tests/differential/vdev_run.zig	move	tests/oracles/vdev_run.zig	C6	C6	survivor; C1 edits out its old side where it has one
+tests/differential/vpi_value.zig	delete		C1	C1	old against new; nothing independent to keep
 tests/fuzz.zig	keep				
 tests/generators.zig	keep				
 tests/generators/escaped.zig	keep				
@@ -1067,16 +1141,24 @@ tests/host.py	keep
 tests/host/a04_idt_hold_revert_host.zig	keep				
 tests/host/a04_rollback_rollback_host.zig	keep				
 tests/host/absdelay_ac_phase_host.zig	keep				
+tests/host/absdelay_ac_reference_host.zig	keep				
 tests/host/ac_dyn_host.zig	keep				
 tests/host/bound_step_infinite_host.zig	keep				
 tests/host/bound_step_smallest_host.zig	keep				
+tests/host/emit_finish.va	keep				
+tests/host/emit_finish_host.zig	keep				
+tests/host/emit_print.va	keep				
+tests/host/emit_print_host.zig	keep				
 tests/host/field_use_check.zig	keep				
 tests/host/fileio_lines.va	keep				
 tests/host/fileio_threads_host.zig	keep				
 tests/host/fmonitor_host.zig	keep				
 tests/host/fmonitor_lines.va	keep				
 tests/host/integer_param_host.zig	keep				
+tests/host/mixed_time_past_ticks.va	keep				
 tests/host/nodeset_metadata_host.zig	keep				
+tests/host/noise_psd.va	keep				
+tests/host/noise_psd_host.zig	keep				
 tests/host/opvars_host.zig	keep				
 tests/host/output_variables_reported.va	keep				
 tests/host/paramset_host.zig	keep				
@@ -1086,12 +1168,21 @@ tests/host/q_only_latch_host.zig	keep
 tests/host/revert_host.zig	keep				
 tests/host/say_gpu.zig	keep				
 tests/host/say_host.zig	keep				
+tests/host/say_int.va	keep				
+tests/host/say_int_host.zig	keep				
+tests/host/state_query.va	keep				
+tests/host/state_query_host.zig	keep				
 tests/host/status_gpu.zig	keep				
 tests/host/status_host.zig	keep				
+tests/host/status_int.va	keep				
+tests/host/status_int_host.zig	keep				
+tests/host/subckt_instances.va	keep				
+tests/host/subckt_instances_host.zig	keep				
 tests/host/table_status_host.zig	keep				
 tests/host/timer_host.zig	keep				
 tests/host/tphist_gpu.zig	keep				
 tests/host/tphist_host.zig	keep				
+tests/host/vdev/v_dff_procs.v	keep				
 tests/host/vdev/v_edge_clock.v	keep				
 tests/host/vdev/v_skew.v	keep				
 tests/host/vdev/v_stop.v	keep				
@@ -1105,9 +1196,91 @@ tests/osdi/diode.va	keep
 tests/osdi/mixed.sp	keep				
 tests/osdi/mixed.v	keep				
 tests/osdi/mixed.va	keep				
+tests/osdi/pdk/timer136.sp	keep				
 tests/osdi/resistor.sp	keep				
 tests/osdi/resistor.va	keep				
+tests/osdi/timer136.va	keep				
 tests/printf_reference.zig	keep				
+tests/refused/emit-rtlil/always_delay_control.v	keep				
+tests/refused/emit-rtlil/always_without_event_control.v	keep				
+tests/refused/emit-rtlil/analog_block.v	keep				
+tests/refused/emit-rtlil/analog_branch.v	keep				
+tests/refused/emit-rtlil/analog_function.v	keep				
+tests/refused/emit-rtlil/assignment_pattern_expression.v	keep				
+tests/refused/emit-rtlil/assignment_to_parameter.v	keep				
+tests/refused/emit-rtlil/block_local_declarations.v	keep				
+tests/refused/emit-rtlil/casez.v	keep				
+tests/refused/emit-rtlil/clog2_of_non_constant.v	keep				
+tests/refused/emit-rtlil/concatenation_too_wide.v	keep				
+tests/refused/emit-rtlil/connect_module.v	keep				
+tests/refused/emit-rtlil/constant_select_out_of_range.v	keep				
+tests/refused/emit-rtlil/constant_wider_than_fold_limit.v	keep				
+tests/refused/emit-rtlil/contribution.v	keep				
+tests/refused/emit-rtlil/defparam.v	keep				
+tests/refused/emit-rtlil/disable.v	keep				
+tests/refused/emit-rtlil/event_trigger.v	keep				
+tests/refused/emit-rtlil/fork_join.v	keep				
+tests/refused/emit-rtlil/function_call.v	keep				
+tests/refused/emit-rtlil/gate_array.v	keep				
+tests/refused/emit-rtlil/genvar.v	keep				
+tests/refused/emit-rtlil/hierarchical_reference.v	keep				
+tests/refused/emit-rtlil/indexed_variable_base.v	keep				
+tests/refused/emit-rtlil/indexed_width_not_constant.v	keep				
+tests/refused/emit-rtlil/indexed_width_zero.v	keep				
+tests/refused/emit-rtlil/initial_assignment_to_select.v	keep				
+tests/refused/emit-rtlil/initial_not_assignments.v	keep				
+tests/refused/emit-rtlil/initial_timed_assignment.v	keep				
+tests/refused/emit-rtlil/initial_value_not_constant.v	keep				
+tests/refused/emit-rtlil/instance_array.v	keep				
+tests/refused/emit-rtlil/intra_assignment_delay.v	keep				
+tests/refused/emit-rtlil/jump.v	keep				
+tests/refused/emit-rtlil/loop.v	keep				
+tests/refused/emit-rtlil/memory.v	keep				
+tests/refused/emit-rtlil/mixed_edges_and_levels.v	keep				
+tests/refused/emit-rtlil/mixed_signal_description.v	keep				
+tests/refused/emit-rtlil/named_event.v	keep				
+tests/refused/emit-rtlil/nested_event_control.v	keep				
+tests/refused/emit-rtlil/net_array.v	keep				
+tests/refused/emit-rtlil/ordered_override_of_undeclared_module.v	keep				
+tests/refused/emit-rtlil/ordered_ports_of_undeclared_module.v	keep				
+tests/refused/emit-rtlil/override_not_integer.v	keep				
+tests/refused/emit-rtlil/parameter_default_not_constant.v	keep				
+tests/refused/emit-rtlil/part_select_bound_not_constant.v	keep				
+tests/refused/emit-rtlil/port_expression.v	keep				
+tests/refused/emit-rtlil/port_part_select.v	keep				
+tests/refused/emit-rtlil/procedural_assignment_to_net.v	keep				
+tests/refused/emit-rtlil/procedural_continuous_assign.v	keep				
+tests/refused/emit-rtlil/pullup.v	keep				
+tests/refused/emit-rtlil/range_not_constant.v	keep				
+tests/refused/emit-rtlil/range_offset_past_32_bits.v	keep				
+tests/refused/emit-rtlil/range_too_wide.v	keep				
+tests/refused/emit-rtlil/real_literal.v	keep				
+tests/refused/emit-rtlil/real_parameter_read.v	keep				
+tests/refused/emit-rtlil/real_variable.v	keep				
+tests/refused/emit-rtlil/replication_count_not_constant.v	keep				
+tests/refused/emit-rtlil/replication_count_zero.v	keep				
+tests/refused/emit-rtlil/replication_too_wide.v	keep				
+tests/refused/emit-rtlil/select_of_expression.v	keep				
+tests/refused/emit-rtlil/select_of_parameter.v	keep				
+tests/refused/emit-rtlil/string_literal.v	keep				
+tests/refused/emit-rtlil/string_variable.v	keep				
+tests/refused/emit-rtlil/switch_primitive.v	keep				
+tests/refused/emit-rtlil/system_function.v	keep				
+tests/refused/emit-rtlil/target_hierarchical_name.v	keep				
+tests/refused/emit-rtlil/target_indexed_part_select.v	keep				
+tests/refused/emit-rtlil/target_not_a_name.v	keep				
+tests/refused/emit-rtlil/target_select_of_select.v	keep				
+tests/refused/emit-rtlil/target_variable_bit_select.v	keep				
+tests/refused/emit-rtlil/task.v	keep				
+tests/refused/emit-rtlil/too_many_ordered_overrides.v	keep				
+tests/refused/emit-rtlil/udp.v	keep				
+tests/refused/emit-rtlil/undeclared_name.v	keep				
+tests/refused/emit-rtlil/variable_bit_select_ascending.v	keep				
+tests/refused/emit-rtlil/wreal_net.v	keep				
+tests/refused/emit-rtlil/wreal_port.v	keep				
+tests/refused/emit-zig/pass_switch_device.v	keep				
+tests/refused/run/nochange_negative_end_offset.v	keep				
+tests/refused/run/systemverilog_source.sv	keep				
 tests/repo_options.zig	keep				
 tests/rng_reference.c	keep				
 tests/rng_reference.zig	keep				
@@ -1213,6 +1386,7 @@ tools/gen_native_v.py	keep
 tools/install.sh	keep				
 tools/package.sh	keep				
 tools/perf_tidy.py	keep				
+tools/refused.py	keep				
 tools/report.py	keep				
 tools/update-sources.py	keep				
 tools/vera.xfail	keep				

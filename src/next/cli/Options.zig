@@ -63,12 +63,17 @@ codegen_flag: ?[]const u8 = null,
 /// `--emit-exe` or `--run`, whichever was typed last.
 exe_flag: ?[]const u8 = null,
 contract_path: ?[]const u8 = null,
+/// The tree `simTree` wrote (`<work-dir>/vera-src`): the runtime a build
+/// reads, whatever `--contract` names (`Config.runtime`).
+runtime_tree: ?[]const u8 = null,
 dyn_path: ?[]const u8 = null,
 work_dir: ?[]const u8 = null,
 zig_exe: []const u8 = "zig",
 debug_info: bool = false,
 /// `--strict-units` (internal): every unit strict, ignoring the verdict.
 strict_units: bool = false,
+/// `--certify` (internal): `Config.certify`.
+certify: bool = false,
 /// Null: Debug for a testbench, ReleaseFast otherwise.
 optimize: ?std.lang.Optimize = null,
 /// `--zig-backend=`: null is `auto`.

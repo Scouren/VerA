@@ -138,8 +138,17 @@ pub const Env = struct {
     depth: u32 = 0,
     /// While nonzero, a parameter read is a §3.4 shape read (`shapes`).
     shaping: u32 = 0,
+    /// When set, every parameter read lands here too: a mixed design's
+    /// digital half folding a parameter into a constant (`digital.Lower.folded`).
+    folded: ?*std.AutoArrayHashMapUnmanaged(Inst.Index, void) = null,
     /// The parameters a shape read (`shaping`), by declaration.
     shapes: std.AutoArrayHashMapUnmanaged(Inst.Index, void) = .empty,
+    /// While nonzero, a parameter read picks a §6.4.2 paramset: a shape
+    /// (`shapes`) that lays nothing out (not in `layout`).
+    picking: u32 = 0,
+    /// The parameters a shape read outside a paramset pick: what lays the
+    /// device out (an array bound, a generate scheme, an instance range).
+    layout: std.AutoArrayHashMapUnmanaged(Inst.Index, void) = .empty,
     /// §6.4.1 a paramset's out-of-module `module.localparam` reads
     /// (C-P6/D2-M), keyed by the `field` instruction: `paramset.zig`
     /// resolves them before the body is evaluated, since only it (not
@@ -244,7 +253,7 @@ pub const Env = struct {
                 out.shrinkRetainingCapacity(start);
                 for (0..@intCast(@max(n, 0))) |_| try out.appendSlice(env.arena, one);
             },
-            else => try out.append(env.arena, if (try env.ref(r)) |c| try env.intern(c) else .undef),
+            else => try out.append(env.arena, if (try env.ref(r)) |c| try env.intern(c) else .undef), // else: every other instruction takes the general case
         }
     }
 
@@ -345,7 +354,9 @@ pub const Env = struct {
     /// records the cycle (IEEE 1364-2005 §12.8.1) instead of only flagging it.
     pub fn param(env: *Env, p: Inst.Index) Allocator.Error!?Const {
         assert(env.vir.instructions.items(.tag)[@backingInt(p)] == .param);
-        if (env.shaping != 0) try env.shapes.put(env.arena, p, {});
+        if (env.shaping != 0 or env.picking != 0) try env.shapes.put(env.arena, p, {});
+        if (env.shaping != 0 and env.picking == 0) try env.layout.put(env.arena, p, {});
+        if (env.folded) |m| try m.put(env.arena, p, {});
         const pos = env.positions.get(p);
         if (pos) |k| if (env.valueAt(k) != .none) return env.toConst(env.valueAt(k));
         if (env.busy.contains(p)) {
@@ -479,7 +490,7 @@ pub const Env = struct {
                         x = .{ .int = xy[0] };
                         y = .{ .int = xy[1] };
                     },
-                    else => {},
+                    else => {}, // else: no other instruction has what `inst` looks for
                 };
                 // IEEE 1364-2005 §5.1.12 `>>>` fills from the sign bit only
                 // when the left operand is signed (I5); every other

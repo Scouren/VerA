@@ -519,8 +519,10 @@ fn shortCircuit(s: *Sema, b: *Block, is_and: bool, bin: Inst.Bin) Allocator.Erro
         try s.air.addCondBr(s.gpa, a, short_b.insts.items, rhs_b.insts.items);
     try s.air.setBody(s.gpa, blk, .integer_type, &.{cb});
     try b.insts.append(s.arena, blk);
-    // §5.8.1 of two static operands the result is static too.
-    if (@import("op.zig").isStatic(s, a, 0) and @import("op.zig").isStatic(s, r, 0)) try s.static_blocks.put(s.arena, blk, {});
+    // §5.8.1 a condition of two fixed operands is fixed: `op.staticOf`
+    // cannot see through the block, so it is recorded here.
+    const op = @import("op.zig");
+    if (op.isStatic(s, a, 0) and op.isStatic(s, r, 0)) try s.static_blocks.put(s.arena, blk, op.isParamStatic(s, a, 0) and op.isParamStatic(s, r, 0));
     return .{ .ref = .fromIndex(blk), .ty = .integer };
 }
 
@@ -570,7 +572,7 @@ fn ternary(s: *Sema, b: *Block, t: Inst.Triple) Allocator.Error!Value {
     }, &.{cb});
     try b.insts.append(s.arena, blk);
     const op = @import("op.zig");
-    if (rt == 0 and op.isStatic(s, x.ref, 0) and op.isStatic(s, y.ref, 0)) try s.static_blocks.put(s.arena, blk, {});
+    if (rt == 0 and op.isStatic(s, x.ref, 0) and op.isStatic(s, y.ref, 0)) try s.static_blocks.put(s.arena, blk, op.isParamStatic(s, x.ref, 0) and op.isParamStatic(s, y.ref, 0));
     return .{ .ref = .fromIndex(blk), .ty = ty };
 }
 
@@ -652,7 +654,7 @@ fn callExpr(s: *Sema, b: *Block, c: Inst.Call, src: Inst.Ref) Allocator.Error!Va
             return @import("func.zig").call(s, b, f, &.{}, vir.list(Inst.Ref, c.args), src);
         },
         .field => return hierCall(s, b, callee, vir.list(Inst.Ref, c.args), src),
-        else => return refuse(s, b, src, "a call"),
+        else => return refuse(s, b, src, "a call"), // else: any other instruction is refused here
     }
 }
 

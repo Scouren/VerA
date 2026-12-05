@@ -301,7 +301,7 @@ pub const Token = struct {
         pub fn lexeme(tag: Tag) ?[]const u8 {
             return switch (tag) {
                 .invalid, .eof, .identifier, .escaped_identifier, .system_identifier, .number_literal, .string_literal, .keyword_builtin => null,
-                inline else => |t| comptime spelling(t),
+                inline else => |t| comptime spelling(t), // else: every other token by its own tag (comptime)
             };
         }
 

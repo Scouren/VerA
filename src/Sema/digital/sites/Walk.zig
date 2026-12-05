@@ -329,7 +329,12 @@ pub fn declRows(w: *Walk) Allocator.Error!void {
             try w.row(.net, .duplicate, w.mainAt(i), "");
             continue;
         }
-        if (n.prev != .none) continue; // §12.3.3: a net completing a port is the port
+        if (n.prev != .none) {
+            // §12.3.3: a net completing a port is the port, so `input a;
+            // wreal a;` is a wreal port (VAMS §3.7), as `input wreal a` is.
+            if (n.flags.net == .wreal) try w.row(.port, .port_wreal, w.mainAt(i), "");
+            continue;
+        }
         if (n.flags.net == .wreal) try w.row(.net, .net_wreal, w.mainAt(i), "");
         if (n.dims.len != 0) try w.row(.net, .net_array, w.mainAt(i), "");
         _ = try w.rangeConst(n.range, i, .net);

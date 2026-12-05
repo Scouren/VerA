@@ -126,6 +126,8 @@ pub fn run(s: *Sema) Allocator.Error![]const Air.Inst.Index {
     for (s.units.items) |*u| try net.implicitNets(s, u);
     for (s.units.items[1..]) |*u| try portbind.bindChildren(s, u);
     try net.signalFlowPorts(s);
+    // Every node and its discipline exist: which reads are flow reads.
+    s.flow_read = try @import("contrib.zig").flowRead(s);
     try portbind.bindBridges(s);
     for (s.units.items) |*u| try param.declare(s, u);
     // The lowering order: every instance under the top in `units`'s
@@ -174,12 +176,12 @@ pub fn run(s: *Sema) Allocator.Error![]const Air.Inst.Index {
     try net.tolerances(s);
     try net.nodesets(s);
     try @import("attr.zig").declMeta(s);
-    // §3.4 the card rows an elaboration-time value read (`Zcu.shape_params`,
+    // §3.4 the card rows an elaboration-time value read (`Zcu.layout_params`,
     // every reader filed by now); a localparam that reads no row cannot move.
     const rows = s.device.params.slice();
     for (rows.items(.name), rows.items(.local), rows.items(.derive), 0..) |n, local, der, k| {
         if (local and der == .none) continue;
-        if (zcu.shape_params.contains(n)) try s.device.shapes.append(s.gpa, @fromBackingInt(@intCast(k)));
+        if (zcu.layout_params.contains(n)) try s.device.shapes.append(s.gpa, @fromBackingInt(@intCast(k)));
     }
     assert(zcu.instances.len >= s.units.items.len);
     return finish(s, main.insts.items);
@@ -400,7 +402,7 @@ pub fn eachItem(s: *Sema, unit: *Unit, env: *eval.Env, body: Vir.Body, visitor: 
             if (arm_body) |ab| try eachItem(s, unit, env, ab, visitor, report, depth + 1);
         },
         .gen_for => try genFor(s, unit, env, i, visitor, report, depth),
-        else => try visitor.item(s, unit, i),
+        else => try visitor.item(s, unit, i), // else: every other instruction takes the general case
     };
 }
 

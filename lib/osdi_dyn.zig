@@ -90,6 +90,7 @@
 //! - `pub fn exportDevice(comptime D: type, comptime name: []const u8) void`
 //! - `pub fn exportDevicePart(comptime D: type, comptime name: []const u8, comptime part: contract.DevicePart) void`
 //! - `pub fn SetupValue(comptime D: type) type`
+//! - `pub const tables`
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -97,7 +98,9 @@ const assert = std.debug.assert;
 const contract = @import("contract");
 const abi = @import("osdi_dyn/abi.zig");
 const descriptor = @import("osdi_dyn/descriptor.zig");
-const tables = @import("osdi_dyn/tables.zig");
+/// The device's comptime tables (`Tables(D)`), public for diff-codegen's
+/// `literal_error` check.
+pub const tables = @import("osdi_dyn/tables.zig");
 
 /// Turns on the contract's conformance checks (`contract.validating`) for
 /// every library built under this host: the build's root is `zigbuild`'s

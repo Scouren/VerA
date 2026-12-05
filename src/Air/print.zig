@@ -75,7 +75,7 @@ fn writeInst(air: Air, ip: *const InternPool, w: *std.Io.Writer, inst: Inst.Inde
             try writeType(ip, w, data.ty_index.ty);
             try w.print(", {d}", .{data.ty_index.index});
         },
-        else => switch (Air.tag_info.getPtrConst(tag).class) {
+        else => switch (Air.tag_info.getPtrConst(tag).class) { // else: every other Air instruction takes the general case
             .un_op => try writeRef(ip, w, data.un_op),
             .bin_op => try refs(ip, w, &.{ data.bin_op.lhs, data.bin_op.rhs }),
             .pl_op, .ty_pl, .ty, .ty_index, .br, .repeat => unreachable, // each such tag has its prong above

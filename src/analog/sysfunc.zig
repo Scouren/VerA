@@ -234,7 +234,7 @@ fn refuseLimitCall(self: *Lower, e: Ast.ExprId) Oom!bool {
                     return true;
                 }
             },
-            else => {},
+            else => {}, // else: no other instruction has what `refuseLimitCall` looks for
         };
     }
     assert(self.tp_cur == null);
@@ -327,7 +327,7 @@ fn refuseSimparam(self: *Lower, e: Ast.ExprId) Oom!bool {
                 try b.emit();
                 return true;
             },
-            else => {},
+            else => {}, // else: no other instruction has what `refuseSimparam` looks for
         };
     }
     // The Newton-iterate counter costs an `Instance` field plus an

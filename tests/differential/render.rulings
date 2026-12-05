@@ -1,0 +1,30 @@
+# diff-render rulings: one line per differing expression pair the in-code rulings cannot settle,
+# `<fixture> <clause>: old `<old text>` new `<new text>``, both texts byte for byte
+# (tests/differential/render.zig). A line no pair uses fails (STALE).
+verilog-a/ch03_data_types/assignment_pattern_replication.va VAMS-2023 3.4.8 (the pattern as written; old expanded it, and vpiDecompile gives the source's text): old `'{1.5, 1.5, 1.5, 1.5}` new `'{4{1.5}}`
+verilog-a/ch03_data_types/assignment_pattern_replication.va VAMS-2023 3.4.8 (the pattern as written; old expanded it, and vpiDecompile gives the source's text): old `'{'{2.5, 2.5, 2.5}, '{2.5, 2.5, 2.5}}` new `'{2{'{3{2.5}}}}`
+verilog-a/ch03_data_types/assignment_pattern_replication.va VAMS-2023 3.4.8 (the pattern as written; old expanded it, and vpiDecompile gives the source's text): old `'{2.5, 2.5, 2.5}` new `'{3{2.5}}`
+verilog-a/ch03_data_types/string_comparison_context.va VAMS-2023 3.3 (NULs drop only on conversion to the string type; the literal's text is the source's): old `short_text == "A"` new `short_text == "A\000"`
+verilog-a/ch03_data_types/string_comparison_context.va VAMS-2023 3.3 (NULs drop only on conversion to the string type; the literal's text is the source's): old `"A"` new `"A\000"`
+verilog-a/ch03_data_types/string_literal_equality.va VAMS-2023 3.3 (NULs drop only on conversion to the string type; the literal's text is the source's): old `"A"` new `"A\000"`
+verilog-a/ch03_data_types/string_literal_equality.va VAMS-2023 3.3 (NULs drop only on conversion to the string type; the literal's text is the source's): old `"A" == "A"` new `"A\000" == "A"`
+verilog-a/ch03_data_types/string_nul_removal.va VAMS-2023 3.3 (NULs drop only on conversion to the string type; the literal's text is the source's): old `"helloworld"` new `"hello\000world"`
+verilog-a/ch04_expressions/assignment_pattern_group.va VAMS-2023 4.2.14 (the pattern as written; old expanded it, and vpiDecompile gives the source's text): old `'{0.75, 2.5, 0.75, 2.5}` new `'{2{0.75, 2.5}}`
+verilog-a/ch04_expressions/assignment_pattern_group.va VAMS-2023 4.2.14 (the pattern as written; old expanded it, and vpiDecompile gives the source's text): old `'{V(p, n), 2.5, V(p, n), 2.5}` new `'{2{V(p, n), 2.5}}`
+verilog-a/ch04_expressions/assignment_pattern_replication.va VAMS-2023 4.2.14 (the pattern as written; old expanded it, and vpiDecompile gives the source's text): old `'{0.0, 0.0, 0.0, 0.0, 0.0}` new `'{5{0.0}}`
+verilog-a/ch04_expressions/assignment_pattern_replication.va VAMS-2023 4.2.14 (the pattern as written; old expanded it, and vpiDecompile gives the source's text): old `'{2.5, 2.5, 2.5}` new `'{3{2.5}}`
+verilog-a/ch04_expressions/replication_zero_alone_rejected.va VAMS-2023 4.2.13 (old folded the rejected zero replication to {}; vpiDecompile gives the source's text): old `{}` new `{{0{1'b1}}}`
+verilog-a/ch05_analog_behavior/parallel_instances_own_unnamed_branch.va VAMS-2023 5.6.8.1 (the two texts name different branches; old decompiled the wrong one): old `abs(I(r1.p, r1.n) - 0.001)` new `abs(I(r1.branch(p, n)) - 0.001)`
+verilog-a/ch05_analog_behavior/parallel_instances_own_unnamed_branch.va VAMS-2023 5.6.8.1 (the two texts name different branches; old decompiled the wrong one): old `I(r1.p, r1.n) - 0.001` new `I(r1.branch(p, n)) - 0.001`
+verilog-a/ch05_analog_behavior/parallel_instances_own_unnamed_branch.va VAMS-2023 5.6.8.1 (the two texts name different branches; old decompiled the wrong one): old `abs(I(r1.p, r1.n) - 0.001) <= 0.000000000000001` new `abs(I(r1.branch(p, n)) - 0.001) <= 0.000000000000001`
+verilog-a/ch09_system_tasks/numeric_string.va VAMS-2023 3.3 (NULs drop only on conversion to the string type; the literal's text is the source's): old `"AB"` new `"A\000B"`
+verilog-a/ch09_system_tasks/numeric_string.va VAMS-2023 3.3 (NULs drop only on conversion to the string type; the literal's text is the source's): old `"AB%s%c"` new `"A\000B%s%c"`
+verilog-a/ch09_system_tasks/sscanf_nul_is_whitespace.va VAMS-2023 9.5.4.2 (NULs drop only on conversion to the string type; the literal's text is the source's): old `"7\n12"` new `"7\n1\0002"`
+verilog-a/ch03_data_types/string_comparison_context.va VAMS-2023 3.3 (NULs drop only on conversion to the string type; the literal's text is the source's): old `short_text == "A" == 1` new `short_text == "A\000" == 1`
+verilog-a/ch03_data_types/string_literal_equality.va VAMS-2023 3.3 (NULs drop only on conversion to the string type; the literal's text is the source's): old `"A" == "A" == 0` new `"A\000" == "A" == 0`
+verilog-a/ch03_data_types/string_literal_equality.va VAMS-2023 3.3 (NULs drop only on conversion to the string type; the literal's text is the source's): old `"A" != "A"` new `"A\000" != "A"`
+verilog-a/ch05_analog_behavior/parallel_instances_own_unnamed_branch.va VAMS-2023 5.6.8.1 (the two texts name different branches; old decompiled the wrong one): old `abs(I(r2.p, r2.n) - 0.0005)` new `abs(I(r2.branch(p, n)) - 0.0005)`
+verilog-a/ch05_analog_behavior/parallel_instances_own_unnamed_branch.va VAMS-2023 5.6.8.1 (the two texts name different branches; old decompiled the wrong one): old `I(r2.p, r2.n) - 0.0005` new `I(r2.branch(p, n)) - 0.0005`
+verilog-a/ch05_analog_behavior/parallel_instances_own_unnamed_branch.va VAMS-2023 5.6.8.1 (the two texts name different branches; old decompiled the wrong one): old `abs(I(r2.p, r2.n) - 0.0005) <= 0.000000000000001` new `abs(I(r2.branch(p, n)) - 0.0005) <= 0.000000000000001`
+verilog-a/ch09_system_tasks/numeric_string.va VAMS-2023 3.3 (NULs drop only on conversion to the string type; the literal's text is the source's): old `"CD"` new `"C\000D"`
+verilog-a/ch03_data_types/string_literal_equality.va VAMS-2023 3.3 (NULs drop only on conversion to the string type; the literal's text is the source's): old `"A" != "A" == 1` new `"A\000" != "A" == 1`

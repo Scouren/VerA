@@ -287,6 +287,10 @@ pub fn rootShapes(s: *Sema, env: *const Env) Allocator.Error!void {
         const name = env.vir.string(payloadOf(env.vir, Inst.Param, p).name);
         try s.zcu.shape_params.put(s.gpa, try s.zcu.intern_pool.getString(s.gpa, name), {});
     }
+    for (env.layout.keys()) |p| {
+        const name = env.vir.string(payloadOf(env.vir, Inst.Param, p).name);
+        try s.zcu.layout_params.put(s.gpa, try s.zcu.intern_pool.getString(s.gpa, name), {});
+    }
 }
 
 // ---- private ----
@@ -573,15 +577,22 @@ fn instance(w: *Walk, env: *Env, index: Instance.Index, file: Zcu.File.Index, i:
     };
     try w.prefixes.put(s.arena, i, prefix);
     const start: u32 = @intCast(w.givens.items.len);
-    const picks = try paramset.hasParamset(s, target);
+    // §6.4.2 among several paramsets a value may change the selection (a
+    // layout); with one it only reaches the member's own values, which
+    // `derive` follows (`Env.picking`).
+    const members = try paramset.members(s, target);
+    const picks = members != 0;
+    const chooses = members > 1;
     for (vir.list(Inst.Arg, in.params)) |a| {
         // An empty `.name()` keeps the default but still names a parameter.
         // §6.4.2 a paramset selects at elaboration: a value it is given is
         // a §3.4 shape (a card that sets a parameter the value reads is a
         // compile-time value).
-        env.shaping += @intFromBool(picks);
+        env.shaping += @intFromBool(chooses);
+        env.picking += @intFromBool(picks and !chooses);
         const v = if (a.value.len == 0) InternPool.Index.none else try env.bodyValue(a.value);
-        env.shaping -= @intFromBool(picks);
+        env.picking -= @intFromBool(picks and !chooses);
+        env.shaping -= @intFromBool(chooses);
         // §6.3 an override is a constant expression (E0363); §6.6.2 a name
         // out of scope here is no name (E0314).
         if (!s.config.ieee1364) {

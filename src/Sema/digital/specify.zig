@@ -114,7 +114,7 @@ fn baseName(l: *Lower, r: Inst.Ref) Error!struct { n: digital.Name, text: []cons
             leaf = base.toIndex() orelse return l.refuse("a path terminal select of nothing");
             if (Lower.tag(vir, leaf) != .decl_ref) return l.refuse("a path terminal select of no name");
         },
-        else => return l.refuse("a path terminal that is no name or select"),
+        else => return l.refuse("a path terminal that is no name or select"), // else: any other instruction is refused here
     }
     const n = try expr.leafName(l, leaf);
     if (n.kind != .net and n.kind != .variable) return l.refuse("§14.2.1 a path terminal that is no net or variable");

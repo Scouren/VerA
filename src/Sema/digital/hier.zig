@@ -77,7 +77,7 @@ fn part(l: *Lower, vir: *const Vir, r: Inst.Ref, index: ?i64, depth: u32) Error!
         },
         .str_ref => return head(l, r, vir.string(data.str_tok.start), index),
         .decl_ref => return head(l, r, declName(vir, data.decl_tok.decl), index),
-        else => return l.refuse("a hierarchical name part that is no name"),
+        else => return l.refuse("a hierarchical name part that is no name"), // else: any other instruction is refused here
     }
 }
 

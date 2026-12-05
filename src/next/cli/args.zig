@@ -69,6 +69,7 @@ const Switch = enum {
     work_dir,
     debug_info,
     strict_units,
+    certify,
     zig,
     negative_timing,
     two_state,
@@ -103,13 +104,14 @@ const switches = std.StaticStringMap(Switch).initComptime(.{
     .{ "--debug-info", .debug_info },     .{ "--zig", .zig },
     // Internal, not in `usage`: every unit strict (`DeclGen.Options.strict`), for test-probe's strict eval.
     .{ "--strict-units", .strict_units }, .{ "--negative-timing", .negative_timing },
-    .{ "--two-state", .two_state },       .{ "-o", .out },
-    .{ "--spice", .spice },               .{ "--libmap", .libmap },
-    .{ "--protect-keys", .protect_keys }, .{ "-L", .library },
-    .{ "-I", .include },                  .{ "--no-std-defs", .no_std_defs },
-    .{ "--diagnostics=json", .json },     .{ "--diagnostics=text", .text },
-    .{ "--color=always", .color_always }, .{ "--color=never", .color_never },
-    .{ "--color=auto", .color_auto },
+    // Internal, not in `usage`: the runner's FD, finite-value and state gates (the suite's own flag).
+    .{ "--certify", .certify },           .{ "--two-state", .two_state },
+    .{ "-o", .out },                      .{ "--spice", .spice },
+    .{ "--libmap", .libmap },             .{ "--protect-keys", .protect_keys },
+    .{ "-L", .library },                  .{ "-I", .include },
+    .{ "--no-std-defs", .no_std_defs },   .{ "--diagnostics=json", .json },
+    .{ "--diagnostics=text", .text },     .{ "--color=always", .color_always },
+    .{ "--color=never", .color_never },   .{ "--color=auto", .color_auto },
 });
 
 /// A `--name=value` flag, keyed by its text through the `=`.
@@ -354,11 +356,13 @@ pub fn config(cli: *const Options, paths: []const []const u8, thread_limit: u32)
         .out_path = cli.out_path,
         .work_dir = cli.work_dir,
         .contract = cli.contract_path,
+        .runtime = cli.runtime_tree,
         .dyn = cli.dyn_path,
         .zig_exe = cli.zig_exe,
         .optimize = cli.optimize orelse if (cli.exe_flag != null) .debug else .fast,
         .debug_info = cli.debug_info,
         .strict_units = cli.strict_units,
+        .certify = cli.certify,
         .jac_f32 = cli.jac_f32,
         .jac_f32_host = cli.jac_f32_host,
         .thread_limit = cli.jobs orelse thread_limit,
@@ -448,6 +452,7 @@ fn takeSwitch(cli: *Cli, gpa: Allocator, s: Switch, arg: []const u8, args: anyty
         .work_dir => cli.work_dir = try pathValue(args, err, arg, "a directory") orelse return 2,
         .debug_info => cli.debug_info = true,
         .strict_units => cli.strict_units = true,
+        .certify => cli.certify = true,
         .zig => cli.zig_exe = try pathValue(args, err, arg, "a path") orelse return 2,
         .negative_timing => cli.negative_timing = true,
         .two_state => {

@@ -66,7 +66,7 @@ pub fn parseUdpDecl(p: *Parse) Error!Node.Index {
         _ = try p.skipAttributes();
         switch (p.tokenTag(p.tok_i)) {
             .keyword_output, .keyword_input, .keyword_reg => {},
-            else => break,
+            else => break, // else: no other token has what `parseUdpDecl` looks for
         }
         const list = p.tok_i;
         const items_top = p.scratch.items.len;
@@ -138,7 +138,7 @@ fn udpPort(p: *Parse) Error!Node.Index {
             if (p.tokenTag(p.tok_i) == .identifier and p.identLike(p.tok_i + 1)) p.tok_i += 1;
             _ = p.eat(.keyword_reg);
         },
-        else => {},
+        else => {}, // else: no other token has what `udpPort` looks for
     }
     const name = try p.expectIdent();
     const init: Node.OptionalIndex = if (p.eat(.equal) != null) (try expr.parseExpr(p)).toOptional() else .none;

@@ -92,7 +92,7 @@ pub export fn vpi_get(prop: c_int, obj: abi.vpiHandle) c_int {
         },
         user.vpiImplicitDecl => return switch (o.kind) {
             .net => @intFromBool(o.implicit),
-            else => propFail(prop, o),
+            else => propFail(prop, o), // else: every other instruction takes the general case
         },
         user.vpiAutomatic => return switch (o.kind) {
             .reg, .integer, .real_var, .time_var => @intFromBool(o.automatic),

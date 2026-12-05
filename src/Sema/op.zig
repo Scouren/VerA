@@ -17,8 +17,8 @@
 //! - `pub fn noise(s: *Sema, b: *Block, tag: SysFn.Tag, args: []const Inst.Ref, src: Inst.Ref) Allocator.Error!Value`
 //! - `pub fn vectorArg(s: *Sema, b: *Block, r: Inst.Ref, out: *std.ArrayList(Ref)) Allocator.Error!bool`
 //! - `pub fn checkPlace(s: *Sema, b: *Block, tag: SysFn.Tag, src: Inst.Ref) Allocator.Error!bool`
-//! - `pub fn ddt(s: *Sema, b: *Block, vals: []const Ref, src: Inst.Ref) Allocator.Error!Ref`
 //! - `pub fn isStatic(s: *const Sema, r: Air.Inst.Ref, depth: u32) bool`, `pub fn isParamStatic`
+//! - `pub fn ddtOfCharge(s: *Sema, b: *Block, q: Ref, abstol: f64) Allocator.Error!Ref`
 //! - `pub fn siteLte(s: *Sema, b: *Block, src: Inst.Ref) Allocator.Error!bool`
 //! - `pub fn lteOf(s: *Sema, b: *Block, attrs: Vir.List(Inst.Attr), src: Inst.Ref) Allocator.Error!?bool`
 //! - `pub fn interp(s: *Sema, b: *Block, attrs: Vir.List(Inst.Attr), src: Inst.Ref) Allocator.Error!?bool`
@@ -89,7 +89,7 @@ pub fn lower(s: *Sema, b: *Block, tag: SysFn.Tag, args: []const Inst.Ref, src: I
             if (try vectorArg(s, b, a, &vals)) continue;
             switch (vtag) {
                 .elem, .slice, .slice_up, .slice_down => {},
-                else => return refuseScalar(s, b, tag, k, a),
+                else => return refuseScalar(s, b, tag, k, a), // else: any other instruction is refused here
             }
         }
         if (abstolSlot(tag) == k) {
@@ -120,7 +120,7 @@ pub fn lower(s: *Sema, b: *Block, tag: SysFn.Tag, args: []const Inst.Ref, src: I
             }
             return .{ .ref = try expr.call(s, b, @backingInt(tag), .real, vals.items), .ty = .real };
         },
-        else => return .{ .ref = try expr.call(s, b, @backingInt(tag), .real, vals.items), .ty = .real },
+        else => return .{ .ref = try expr.call(s, b, @backingInt(tag), .real, vals.items), .ty = .real }, // else: every other system function takes the general case
     }
 }
 
@@ -299,8 +299,7 @@ fn staticOf(s: *const Sema, r: Ref, depth: u32, comptime queries: bool) bool {
     return switch (tag) {
         .arg => true,
         .load => s.static_loads.contains(i),
-        // `a && b`, `c ? x : y` of static operands (expr.zig).
-        .block => s.static_blocks.contains(i),
+        .block => if (s.static_blocks.get(i)) |param_static| queries or param_static else false,
         .probe, .alloc, .path_prev, .path_acc, .anew, .fload, .iload, .store => false,
         .call => blk: {
             if (!queries) break :blk false;
@@ -312,7 +311,7 @@ fn staticOf(s: *const Sema, r: Ref, depth: u32, comptime queries: bool) bool {
             const bin = s.air.extra.items[data.pl_op.payload..][0..2];
             break :blk staticOf(s, data.pl_op.operand, depth + 1, queries) and staticOf(s, @fromBackingInt(bin[0]), depth + 1, queries) and staticOf(s, @fromBackingInt(bin[1]), depth + 1, queries);
         },
-        else => switch (Air.tag_info.getPtrConst(tag).class) {
+        else => switch (Air.tag_info.getPtrConst(tag).class) { // else: every other Air instruction takes the general case
             .un_op => staticOf(s, data.un_op, depth + 1, queries),
             .bin_op => staticOf(s, data.bin_op.lhs, depth + 1, queries) and staticOf(s, data.bin_op.rhs, depth + 1, queries),
             .pl_op, .ty_pl, .ty, .ty_index, .br, .repeat => false,
@@ -380,7 +379,9 @@ fn abstolSlot(tag: SysFn.Tag) ?usize {
 fn ddx(s: *Sema, b: *Block, args: []const Inst.Ref, src: Inst.Ref) Allocator.Error!Value {
     const f = try expr.coerce(s, b, try expr.lower(s, b, args[0]), .real);
     const acall = (try access.accessCall(s, b.unit, args[1])) orelse {
-        try s.failArg(.E0504, b.unit.file, src, args, 1, "", .{});
+        // At the call, as the old `analog_op.zig` points: the argument is
+        // what is missing, not a place.
+        try s.fail(.E0504, b.unit.file, src, "", .{});
         return expr.poison;
     };
     const t = (try access.target(s, b, acall.name, acall.args, src)) orelse return expr.poison;
@@ -399,12 +400,22 @@ fn ddx(s: *Sema, b: *Block, args: []const Inst.Ref, src: Inst.Ref) Allocator.Err
 }
 
 /// §4.5.3 `ddt(x[, abstol])` outside a contribution's linear spine.
-/// §4.5.3 `ddt(vals[0][, abstol])`: its operator unknown, row stamped.
-pub fn ddt(s: *Sema, b: *Block, vals: []const Ref, src: Inst.Ref) Allocator.Error!Ref {
+fn ddt(s: *Sema, b: *Block, vals: []const Ref, src: Inst.Ref) Allocator.Error!Ref {
     const x = vals[0];
     const n = try opNode(s, b, "ddt", if (vals.len > 1) vals[1] else null);
     const v = try access.probe(s, n);
     try stampOpRow(s, b, n, v, x, true, try siteLte(s, b, src));
+    return v;
+}
+
+/// §5.6.1.2 a retained reactive half read back as a flow: charge `q`
+/// differentiated by a `ddt` of its own on an operator unknown whose
+/// tolerance is `abstol`, its site out of the truncation check (the
+/// charge's own sites carry it; the old `opDdt(..., false)`).
+pub fn ddtOfCharge(s: *Sema, b: *Block, q: Ref, abstol: f64) Allocator.Error!Ref {
+    const n = try opNode(s, b, "ddt", .fromIntern(try decl.intern(s, .{ .real = abstol })));
+    const v = try access.probe(s, n);
+    try stampOpRow(s, b, n, v, q, true, false);
     return v;
 }
 
@@ -461,7 +472,7 @@ fn opNode(s: *Sema, b: *const Block, op: []const u8, abstol: ?Ref) Allocator.Err
     s.op_states += 1;
     const tol: f64 = if (abstol) |a| if (expr.constOf(s, a)) |c| switch (c) {
         .str => 1e-6, // a string argument names no tolerance
-        else => c.asReal(),
+        else => c.asReal(), // else: every other instruction takes the general case
     } else 1e-6 else 1e-6;
     try s.device.nodes.append(s.gpa, .{ .name = try ip.getString(s.gpa, name), .kind = .op_state, .of = .none, .discipline = .empty, .instance = decl.rowInstance(b.unit.instance), .abstol = tol });
     return row;
@@ -572,7 +583,7 @@ fn readsUnknown(s: *const Sema, r: Ref, depth: u32) bool {
             const bin = s.air.extra.items[data.pl_op.payload..][0..2];
             break :blk readsUnknown(s, data.pl_op.operand, depth + 1) or readsUnknown(s, @fromBackingInt(bin[0]), depth + 1) or readsUnknown(s, @fromBackingInt(bin[1]), depth + 1);
         },
-        else => switch (Air.tag_info.getPtrConst(tag).class) {
+        else => switch (Air.tag_info.getPtrConst(tag).class) { // else: every other Air instruction takes the general case
             .un_op => readsUnknown(s, data.un_op, depth + 1),
             .bin_op => readsUnknown(s, data.bin_op.lhs, depth + 1) or readsUnknown(s, data.bin_op.rhs, depth + 1),
             .pl_op, .ty_pl, .ty, .ty_index, .br, .repeat => true,

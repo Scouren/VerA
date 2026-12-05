@@ -148,7 +148,7 @@ pub fn isPure(s: *Sema, insts: []const Air.Inst.Index, depth: u32) bool {
                 if (!isPure(s, bodyOf(s, then_at + lens[0], lens[1]), depth + 1)) return false;
             },
             .load, .assign, .path_prev, .path_acc, .opt_barrier, .dstop, .store, .fload, .iload, .anew => return false,
-            else => switch (Air.tag_info.getPtrConst(tag).class) {
+            else => switch (Air.tag_info.getPtrConst(tag).class) { // else: every other Air instruction takes the general case
                 .un_op, .bin_op => {},
                 else => return false,
             },
@@ -242,14 +242,15 @@ fn isPureCall(s: *Sema, data: Air.Inst.Data) bool {
     const head = s.air.extra.items[data.ty_pl.payload..][0..2];
     if (head[0] > std.math.maxInt(@typeInfo(SysFn.Tag).@"enum".tag_type)) return false;
     const tag: SysFn.Tag = @fromBackingInt(@intCast(head[0]));
-    if (tag == .@"$clog2" or tag == .@"str$cmp") return true;
+    // `$param_given`: `$clog2`'s card-sized width (`sign.clog2Host`).
+    if (tag == .@"$clog2" or tag == .@"str$cmp" or tag == .@"$param_given") return true;
     if (tag != .@"$simparam") return false;
     if (head[1] == 0) return false;
     const arg0: Air.Inst.Ref = @fromBackingInt(@intCast(s.air.extra.items[data.ty_pl.payload + 2]));
     const idx = arg0.toInterned() orelse return false;
     const name = switch (s.zcu.intern_pool.indexToKey(idx)) {
         .str => |t| s.zcu.intern_pool.stringToSlice(t),
-        else => return false,
+        else => return false, // else: no other instruction has what `isPureCall` looks for
     };
     return !std.mem.eql(u8, name, "iteration") and !std.mem.eql(u8, name, "dt");
 }

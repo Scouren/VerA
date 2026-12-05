@@ -64,7 +64,7 @@ pub fn element(s: *Sema, b: *Block, r: Inst.Ref, src: Inst.Ref) Allocator.Error!
                 at = x.lhs;
             },
             .decl_ref => break decl.canonical(vir, vir.instructions.items(.data)[@backingInt(i)].decl_tok.decl),
-            else => {
+            else => { // else: every other instruction takes the general case
                 try s.fail(.E0330, b.unit.file, src, "only `name[<index>]` is supported", .{});
                 return null;
             },
@@ -198,6 +198,6 @@ fn declaredDims(vir: *const Vir, d: Inst.Index) usize {
     return switch (vir.instructions.items(.tag)[@backingInt(d)]) {
         .variable => decl.payloadOf(vir, Inst.Variable, d).dims.len,
         .param => decl.payloadOf(vir, Inst.Param, d).dims.len,
-        else => 0,
+        else => 0, // else: no other instruction has what `declaredDims` looks for
     };
 }

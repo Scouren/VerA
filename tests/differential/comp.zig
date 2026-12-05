@@ -57,6 +57,7 @@ const judge = @import("comp/judge.zig");
 const device = @import("comp/device.zig");
 const yosys = @import("comp/yosys.zig");
 const memo = @import("comp/memo.zig");
+const cited = @import("clause.zig");
 const vpi = @import("comp/vpi.zig");
 /// The old driver's own build options (its version, `-Dlanguage`): part
 /// of the old-side memo's key.
@@ -928,7 +929,8 @@ fn preprocessCodes(arena: Allocator, stderr: []const u8) ![]const u8 {
 }
 
 /// The run's rulings (`<name>.rulings`): `<path> <clause and reason>`
-/// lines, `#` comments.
+/// lines, `#` comments. A line whose cited clause its fixture's own `//! lrm`
+/// or `//! inherited` lines do not cite fails the run (`cited.uncited`, clause.zig).
 fn readRulings(arena: Allocator, io: Io) !std.StringHashMapUnmanaged([]const u8) {
     const path = try std.fs.path.join(arena, &.{ repo_env.repoRoot(), "tests/differential/" ++ v_run.name ++ ".rulings" });
     const text = Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(1 << 22)) catch |e| switch (e) {
@@ -937,11 +939,21 @@ fn readRulings(arena: Allocator, io: Io) !std.StringHashMapUnmanaged([]const u8)
     };
     var map: std.StringHashMapUnmanaged([]const u8) = .empty;
     var lines = std.mem.splitScalar(u8, text, '\n');
+    var miscited: u32 = 0;
     while (lines.next()) |line| {
         if (line.len == 0 or line[0] == '#') continue;
         const sp = std.mem.findScalar(u8, line, ' ') orelse return error.RulingHasNoClause;
         try map.put(arena, line[0..sp], line[sp + 1 ..]);
+        // ponytail: digital_device's 659 rulings cite VAMS §7.8, the contract
+        // device's rule, not their fixture's clause: the lead decides that list.
+        if (comptime std.mem.eql(u8, v_run.name, "digital_device")) continue;
+        const fx = try Io.Dir.cwd().readFileAlloc(io, try std.fs.path.join(arena, &.{ repo_env.fixtureRoot(), line[0..sp] }), arena, .limited(1 << 26));
+        if (cited.uncited(line[sp + 1 ..], fx)) |c| {
+            std.debug.print("RULING " ++ v_run.name ++ ".rulings: {s} cites {s}, which the fixture's //! lrm and //! inherited lines do not\n", .{ line[0..sp], c });
+            miscited += 1;
+        }
     }
+    if (miscited != 0) return error.RulingCitesAnotherClause;
     return map;
 }
 

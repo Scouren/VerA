@@ -108,7 +108,7 @@ pub fn typeWords(tree: *const Ast, first: Ast.TokenIndex) TypeWords {
             t.strength = i;
             while (tree.tokenTag(i) != .r_paren and tree.tokenTag(i) != .eof) i += 1;
         },
-        else => return t,
+        else => return t, // else: every other token takes the general case
     };
     return t;
 }

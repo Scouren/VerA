@@ -192,12 +192,13 @@ fn contractTree(io: Io, arena: Allocator, cli: *args.Options, digital: bool, err
         try err.print("error: --contract {s}: {t}\n", .{ p, e });
         return 2;
     };
-    if (cli.contract_path != null and !cli.emit_osdi) return null;
     const wd = cli.work_dir orelse ".zig-cache/vera-tb";
     const c = simTree(io, arena, wd) catch |e| {
         try err.print("error: writing the engine sources under {s} failed: {t}\n", .{ wd, e });
         return 1;
     };
+    // `--contract` names the contract only: the runtime is this compiler's.
+    cli.runtime_tree = std.fs.path.dirname(std.fs.path.dirname(c).?).?;
     if (cli.contract_path == null) cli.contract_path = c;
     if (cli.emit_osdi) cli.dyn_path = try std.fs.path.join(arena, &.{ std.fs.path.dirname(c).?, "osdi_dyn.zig" });
     assert(cli.contract_path != null);

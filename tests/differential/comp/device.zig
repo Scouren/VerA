@@ -24,6 +24,7 @@ const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const memo = @import("memo.zig");
 const judge = @import("judge.zig");
+const options = @import("comp_options");
 
 /// The verdict memo and the key part every fixture shares (`inputs`
 /// hashed, and Zig's identity). A memo with no directory is off.
@@ -37,7 +38,7 @@ pub const Cache = struct {
 
 /// What the host's build reads besides the device, relative to the
 /// checkout (`Cache.base` hashes them once per run).
-pub const inputs = [_][]const u8{ "lib/std", "lib/kernels", "lib/contract.zig", "lib/contract", "tests/host/vdev_run.zig" };
+pub const inputs = [_][]const u8{ "lib/std", "lib/contract.zig", "lib/contract", "tests/host/vdev_run.zig" };
 
 comptime {
     assert(@sizeOf(Cache) <= 64);
@@ -105,19 +106,24 @@ fn host(arena: Allocator, io: Io, env: *const std.process.Environ.Map, repo: []c
     assert(repo.len != 0);
     assert(work.len != 0);
     const lib = try std.fs.path.join(arena, &.{ repo, "lib" });
+    // The build hands Gompute's root relative to the build root; the host
+    // builds in `work`, so the path is resolved here, as `exe_new` is.
+    const gompute = try Io.Dir.cwd().realPathFileAlloc(io, options.gompute_math, arena);
+    // The modules, each `--dep` naming one import of the `-M` after it.
     const build = [_][]const u8{
         "zig",                                                                        "build-exe",
         "--dep",                                                                      "device",
         try std.fmt.allocPrint(arena, "-Mroot={s}/tests/host/vdev_run.zig", .{repo}), "--dep",
         "std_sim",                                                                    "--dep",
         "contract",                                                                   "-Mdevice=dev.zig",
-        "--dep",                                                                      "kernels",
+        "--dep",                                                                      "std_kernels",
         "--dep",                                                                      "contract",
         "--dep",                                                                      "vams",
         try std.fmt.allocPrint(arena, "-Mstd_sim={s}/std/sim.zig", .{lib}),           "--dep",
-        "contract",                                                                   try std.fmt.allocPrint(arena, "-Mkernels={s}/kernels/root.zig", .{lib}),
-        try std.fmt.allocPrint(arena, "-Mcontract={s}/contract.zig", .{lib}),         try std.fmt.allocPrint(arena, "-Mvams={s}/std/vams.zig", .{lib}),
-        "-femit-bin=host",
+        "contract",                                                                   "--dep",
+        "gompute_math",                                                               try std.fmt.allocPrint(arena, "-Mstd_kernels={s}/std/kernels.zig", .{lib}),
+        try std.fmt.allocPrint(arena, "-Mgompute_math={s}", .{gompute}),              try std.fmt.allocPrint(arena, "-Mcontract={s}/contract.zig", .{lib}),
+        try std.fmt.allocPrint(arena, "-Mvams={s}/std/vams.zig", .{lib}),             "-femit-bin=host",
     };
     const b = try child(arena, io, env, work, &build);
     if (b.status != 0) return .{ .text = try std.fmt.allocPrint(arena, "the host did not build: {s}", .{b.stderr}), .storable = memo.storable(b.status, &.{ b.stdout, b.stderr }) };

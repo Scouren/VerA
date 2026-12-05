@@ -287,11 +287,14 @@ pub fn collect(w: *Walk, env: *Env, index: Instance.Index, file: Zcu.File.Index,
             const path = if (below.len == 0) rel else try std.fmt.allocPrint(s.arena, "{s}.{s}", .{ below, rel });
             break :flat try std.fmt.allocPrint(s.arena, "{s}.{s}", .{ path, param });
         };
+        // The cycle's members are the writing instance's parameters, named by
+        // its path (the old words: `w.y` → `w.x` → `w.y`).
+        const writer = try std.fmt.allocPrint(s.arena, "{f}", .{w.zcu.fmtPathBelowRoot(index)});
         var names: std.ArrayList(u8) = .empty;
         for (cyc, 0..) |c, k| {
             if (k != 0) try names.appendSlice(s.arena, " → ");
             const nm = vir.string(payloadOf(vir, Inst.Param, c).name);
-            if (below.len == 0) try names.print(s.arena, "`{s}`", .{nm}) else try names.print(s.arena, "`{s}.{s}`", .{ below, nm });
+            if (writer.len == 0) try names.print(s.arena, "`{s}`", .{nm}) else try names.print(s.arena, "`{s}.{s}`", .{ writer, nm });
         }
         return s.failRule(.{ .part = .target }, .E0907, file, i.toRef(), "`{s}` is applied before its declaring instance is elaborated, and its value reads the cycle {s}, which no replacement ends (IEEE 1364-2005 12.8.1)", .{ flat, names.items });
     };

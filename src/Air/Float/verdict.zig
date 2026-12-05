@@ -96,6 +96,19 @@ const Slice = struct {
                 .load => try s.pushUsers(@backingInt(data.un_op.toIndex().?)),
                 .block => try s.pushUsers(i),
                 .assign => try s.stack.append(s.arena, data.bin_op.rhs),
+                // §3.2.2 an element read: its index and every element's writers.
+                .eload => {
+                    const x = s.air.extraData(Air.Elem, data.pl_op.payload).data;
+                    try s.stack.append(s.arena, data.pl_op.operand);
+                    for (0..x.count) |e| try s.pushUsers(@backingInt(x.base) + @as(u32, @intCast(e)));
+                },
+                // An element write: its index, its value, and every element's
+                // writers (the elements it does not name keep their values).
+                .eassign => {
+                    const x = s.air.extraData(Air.ElemAssign, data.pl_op.payload).data;
+                    try s.stack.appendSlice(s.arena, &.{ data.pl_op.operand, x.value });
+                    for (0..x.count) |e| try s.pushUsers(@backingInt(x.base) + @as(u32, @intCast(e)));
+                },
                 .br => if (data.br.operand != .none) try s.stack.append(s.arena, data.br.operand),
                 .select, .store => {
                     const bin = s.air.extraData(Air.Bin, data.pl_op.payload).data;
@@ -381,6 +394,11 @@ fn place(arena: Allocator, air: Air, insts: []const Inst.Index, parent: u32, dep
                 try place(arena, air, air.body(x.end, x.data.then_body_len + x.data.else_body_len), i, depth + 1, out, pairs);
             },
             .assign => try pairs.append(arena, .{ @backingInt(data.bin_op.lhs.toIndex().?), i }),
+            // An element write writes each element (its index may name any).
+            .eassign => {
+                const x = air.extraData(Air.ElemAssign, data.pl_op.payload).data;
+                for (0..x.count) |e| try pairs.append(arena, .{ @backingInt(x.base) + @as(u32, @intCast(e)), i });
+            },
             .br => try pairs.append(arena, .{ @backingInt(data.br.block_inst), i }),
             else => {}, // else: no other tag nests or names a slot's writer or a block's exit
         }
@@ -488,6 +506,19 @@ fn unboundedLeaf(air: Air, f: *const Float, tree: ?Tree, root: Inst.Index) ?Inst
             };
             continue;
         }
+        if (tag == .eload) {
+            // An element read: its index, then what reaches each element.
+            const x = air.extraData(Air.Elem, data.pl_op.payload).data;
+            if (data.pl_op.operand.toIndex()) |oi| if (n < stack.len) {
+                stack[n] = oi;
+                n += 1;
+            };
+            for (0..x.count) |e| if (reaching(air, tree, @intCast(i), .fromIndex(@fromBackingInt(@backingInt(x.base) + @as(u32, @intCast(e))))).toIndex()) |oi| if (n < stack.len) {
+                stack[n] = oi;
+                n += 1;
+            };
+            continue;
+        }
         const ops: [3]Inst.Ref = if (tag == .load) .{ reaching(air, tree, @intCast(i), data.un_op), .none, .none } else switch (Air.tag_info.getPtrConst(tag).class) {
             .un_op => .{ data.un_op, .none, .none },
             .bin_op => .{ data.bin_op.lhs, data.bin_op.rhs, .none },
@@ -520,7 +551,12 @@ fn reaching(air: Air, tree: ?Tree, at: u32, slot: Inst.Ref) Inst.Ref {
     if (last == none) return .none;
     var p = t.parent[at];
     for (0..Air.nesting_max + 2) |_| {
-        if (p == t.parent[last]) return air.instructions.items(.data)[last].bin_op.rhs;
+        if (p == t.parent[last]) {
+            const d = air.instructions.items(.data)[last];
+            // An element write (`eassign`) may leave the element as it was;
+            // its value is still the one it may write.
+            return if (air.instructions.items(.tag)[last] == .eassign) air.extraData(Air.ElemAssign, d.pl_op.payload).data.value else d.bin_op.rhs;
+        }
         if (p == none) return .none;
         p = t.parent[p];
     }

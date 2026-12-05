@@ -85,6 +85,7 @@ pub fn plan(dg: *DeclGen) Error!void {
         .ip = dg.ip,
         .roots = roots,
         .arrays = dg.device.arrays.items,
+        .status_reads = dg.status_reads,
     });
 }
 

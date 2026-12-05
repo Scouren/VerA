@@ -658,6 +658,14 @@ fn reachOf(arena: Allocator, air: Air, gen: Air.Inst.Index) Allocator.Error![]bo
                         changed = true;
                     }
                 },
+                // An element write reaches every element it may write.
+                .eassign => {
+                    const x = air.extraData(Air.ElemAssign, data.pl_op.payload).data;
+                    if (refReach(reach, x.value)) for (reach[@backingInt(x.base)..][0..x.count]) |*r| if (!r.*) {
+                        r.* = true;
+                        changed = true;
+                    };
+                },
                 .br => {
                     if (data.br.operand != .none) {
                         const blk = @backingInt(data.br.block_inst);
@@ -692,6 +700,10 @@ fn refReach(reach: []const bool, ref: Ref) bool {
 fn reachInst(air: Air, tag: Air.Inst.Tag, data: Air.Inst.Data, reach: []const bool) bool {
     return switch (tag) {
         .load => refReach(reach, data.un_op),
+        .eload => blk: {
+            const x = air.extraData(Air.Elem, data.pl_op.payload).data;
+            break :blk std.mem.findScalar(bool, reach[@backingInt(x.base)..][0..x.count], true) != null;
+        },
         .fload => refReach(reach, data.bin_op.lhs),
         .fadd, .fsub, .fmul, .fdiv, .fmod, .pow, .hypot, .fmin, .fmax, .atan2 => refReach(reach, data.bin_op.lhs) or refReach(reach, data.bin_op.rhs),
         .fneg, .sqrt, .exp, .expm1, .ln, .ln1p, .log10, .floor, .ceil, .fabs, .sin, .cos, .tan, .asin, .acos, .atan, .sinh, .cosh, .tanh, .asinh, .acosh, .atanh, .opt_barrier, .dstop => refReach(reach, data.un_op),
@@ -720,6 +732,12 @@ fn assignedValue(air: Air, slot: Air.Inst.Index) ?Ref {
     const datas = air.instructions.items(.data);
     var rhs: ?Ref = null;
     for (tags, datas) |tag, data| {
+        // An element write may write this slot: no unique value.
+        if (tag == .eassign) {
+            const x = air.extraData(Air.ElemAssign, data.pl_op.payload).data;
+            if (@backingInt(slot) >= @backingInt(x.base) and @backingInt(slot) < @backingInt(x.base) + x.count) return null;
+            continue;
+        }
         if (tag != .assign) continue;
         const lhs = data.bin_op.lhs.toIndex() orelse continue;
         if (@backingInt(lhs) != @backingInt(slot)) continue;

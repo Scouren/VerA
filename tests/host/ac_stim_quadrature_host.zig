@@ -2,8 +2,9 @@
 //! residual on branch (q,n) at V = 0 is mag·cos(phase), held to a reference
 //! computed another way. comp.rulings cites this test for
 //! ac_stim_quadrature.va: the fixture's own rows hold only ddx, and the two
-//! sides print different values for `res[q]`.
-//! device tests/verilog-a/ch04_expressions/ac_stim_quadrature.va
+//! sides print different values for `res[q]`. It runs on the new device
+//! only (build/rewrite.zig `codegenHosts`, in `test`): no `//! device` line,
+//! which would also run it on the old device this ruling holds wrong.
 
 const std = @import("std");
 const contract = @import("contract");

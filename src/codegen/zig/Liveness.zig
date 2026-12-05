@@ -58,6 +58,10 @@ pub const Options = struct {
     roots: ?[]const bool = null,
     /// §3.2.2 declared arrays whose slots share one mask.
     arrays: []const Air.Device.Array = &.{},
+    /// Per instruction, whether a §9.7.3 `$fatal`/`$error` message renders
+    /// it (`status.reads`); a status call reads no other operand. Null: it
+    /// reads every one (the display body prints the whole message).
+    status_reads: ?[]const bool = null,
 };
 
 /// The unknowns a value may depend on, a view of `mw` words: bit `u` is
@@ -136,6 +140,18 @@ pub const Operands = struct {
                 o.push(bin.rhs);
             },
             .cond_br => o.push(data.pl_op.operand),
+            // §3.2.2 an element read or write names its array by the first
+            // slot (`joinArrays` shares one mask over every element).
+            .eload => {
+                o.push(.fromIndex(air.extraData(Air.Elem, data.pl_op.payload).data.base));
+                o.push(data.pl_op.operand);
+            },
+            .eassign => {
+                const x = air.extraData(Air.ElemAssign, data.pl_op.payload).data;
+                o.push(.fromIndex(x.base));
+                o.push(data.pl_op.operand);
+                o.push(x.value);
+            },
             .call => {
                 const x = air.extraData(Air.Call, data.ty_pl.payload);
                 const args = air.extra[x.end..][0..x.data.args_len];
@@ -270,6 +286,10 @@ pub fn init(arena: Allocator, air: Air, n_u: u32, opts: Options) Allocator.Error
     const datas = air.instructions.items(.data);
     for (tags, datas) |tag, data| {
         if (tag == .assign) l.assigned[@backingInt(data.bin_op.lhs.toIndex().?)] = true;
+        if (tag == .eassign) {
+            const x = air.extraData(Air.ElemAssign, data.pl_op.payload).data;
+            @memset(l.assigned[@backingInt(x.base)..][0..x.count], true);
+        }
         if (tag == .br) l.targeted[@backingInt(data.br.block_inst)] = true;
     }
     // Only the main body's instructions run in `core`: a derived
@@ -329,7 +349,7 @@ pub fn maskOf(l: Liveness, ref: Inst.Ref) Mask {
 /// value is its type's zero, `calls.zig`'s `fileZero`).
 pub fn effect(air: Air, tag: Inst.Tag, data: Inst.Data) bool {
     return switch (tag) {
-        .block, .loop, .cond_br, .br, .repeat, .ret, .assign, .path_prev, .path_acc => true,
+        .block, .loop, .cond_br, .br, .repeat, .ret, .assign, .eassign, .path_prev, .path_acc => true,
         .call => {
             const callee = air.extraData(Air.Call, data.ty_pl.payload).data.callee;
             // §12.32 a user system function or task crosses to the VPI host (`systf.zig`).
@@ -437,12 +457,21 @@ fn markUsed(l: Liveness, air: Air, reach: []const bool, opts: Options) bool {
         if (!l.used[i] and !root and !effect(air, tags[i], datas[i])) continue;
         var ops: Operands = .{};
         ops.collect(air, tags[i], datas[i], opts.phase, opts.ip);
+        const status = opts.status_reads != null and isStatus(air, tags[i], datas[i]);
         for (ops.slice()) |r| if (r.toIndex()) |o| {
+            if (status and !opts.status_reads.?[@backingInt(o)]) continue;
             if (!l.used[@backingInt(o)]) grew = true;
             l.used[@backingInt(o)] = true;
         };
     }
     return grew;
+}
+
+/// Whether instruction (`tag`, `data`) is a §9.7.3 `$fatal`/`$error` call.
+fn isStatus(air: Air, tag: Inst.Tag, data: Inst.Data) bool {
+    if (tag != .call) return false;
+    const callee = air.extraData(Air.Call, data.ty_pl.payload).data.callee;
+    return callee == @backingInt(SysFn.Tag.@"$fatal") or callee == @backingInt(SysFn.Tag.@"$error");
 }
 
 /// Marks every instruction of `body` and of the bodies nested in it. Each
@@ -485,6 +514,12 @@ fn propagate(l: Liveness, air: Air, n_u: u32) bool {
                 acc[u / 64] = @as(u64, 1) << @intCast(u % 64);
             },
             .load => l.orIn(acc, data.un_op),
+            .eload => l.orIn(acc, .fromIndex(air.extraData(Air.Elem, data.pl_op.payload).data.base)),
+            .eassign => {
+                const x = air.extraData(Air.ElemAssign, data.pl_op.payload).data;
+                grew = l.orInto(@backingInt(x.base), l.maskOf(x.value)) or grew;
+                continue;
+            },
             .assign => {
                 grew = l.orInto(@backingInt(data.bin_op.lhs.toIndex().?), l.maskOf(data.bin_op.rhs)) or grew;
                 continue;

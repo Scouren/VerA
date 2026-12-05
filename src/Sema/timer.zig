@@ -136,6 +136,11 @@ fn lastWrites(s: *Sema) Allocator.Error![]const u32 {
     const tags = s.air.instructions.items(.tag);
     for (tags, s.air.instructions.items(.data), 0..) |tag, data, i| switch (tag) {
         .assign => last[@backingInt(data.bin_op.lhs.toIndex().?)] = @intCast(i),
+        // `Air.ElemAssign`: base, count, value. Any element may be written.
+        .eassign => {
+            const x = s.air.extra.items[data.pl_op.payload..][0..2];
+            for (x[0]..x[0] + x[1]) |e| last[e] = @intCast(i);
+        },
         .call => {
             const at = data.ty_pl.payload;
             const args_len = s.air.extra.items[at + std.meta.fieldIndex(Air.Call, "args_len").?];
@@ -153,10 +158,15 @@ fn lastWrites(s: *Sema) Allocator.Error![]const u32 {
 fn moved(s: *const Sema, last: []const u32, at: Air.Inst.Index, first: usize) bool {
     assert(first <= s.air.instructions.len);
     for (s.air.instructions.items(.tag)[first..], s.air.instructions.items(.data)[first..]) |tag, data| {
-        if (tag != .load) continue;
-        const slot = @backingInt(data.un_op.toIndex().?);
+        // `Air.Elem`, `Air.ElemAssign`: base, count. An element read reads
+        // every element; an element write keeps every one it does not name.
+        const slots: [2]u32 = switch (tag) {
+            .load => .{ @backingInt(data.un_op.toIndex().?), 1 },
+            .eload, .eassign => s.air.extra.items[data.pl_op.payload..][0..2].*,
+            else => continue, // else: no other tag reads a slot
+        };
         // A slot past `last` is the second lowering's own.
-        if (slot < last.len and last[slot] > @backingInt(at)) return true;
+        for (slots[0]..slots[0] + slots[1]) |slot| if (slot < last.len and last[slot] > @backingInt(at)) return true;
     }
     return false;
 }

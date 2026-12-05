@@ -302,7 +302,7 @@ fn benchFast(g: Graph) void {
         }));
     };
     const exe = b.addExecutable(.{ .name = "bench-fast", .root_module = root });
-    const step = b.step("bench-fast", "Strict against fast-math device evaluation time held to no device slower versioned than strict (tests/bench/*.va, ReleaseFast, median and least of 101 runs)");
+    const step = b.step("bench-fast", "Strict against fast-math device evaluation time held to every versioned device faster than strict, tolerance 0 (tests/bench/*.va, ReleaseFast, median and least of 301 runs)");
     step.dependOn(&b.addRunArtifact(exe).step);
 }
 

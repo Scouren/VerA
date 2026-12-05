@@ -204,6 +204,16 @@ pub fn add(g: Graph, all: *Build.Step) *Build.Step.Compile {
     dv0_real.expectExitCode(0);
     dv0_real.has_side_effects = true; // A timing, and it spawns vera-next, which spawns zig.
     b.step("bench-dv0-selftest", "tools/bench/dv0.py's gate on real devices: a planted slow diode fails by name, a planted no-op passes (minutes; a build slot)").dependOn(&dv0_real.step);
+    // CP6: no unit ships versioned slower than its strict build on the OSDI
+    // host (`dv0.py versions`: each tests/bench device both ways, interleaved).
+    const versions = b.addSystemCommand(&.{ "python3", "-I" });
+    versions.addFileArg(b.path("tools/bench/dv0.py"));
+    versions.addArg("versions");
+    versions.addArtifactArg(next);
+    _ = versions.addOutputFileArg("versions.tsv");
+    versions.expectExitCode(0);
+    versions.has_side_effects = true; // A timing, and it spawns vera-next, which spawns zig.
+    b.step("bench-versions", "tools/bench/dv0.py versions: every tests/bench device built versioned and --strict-units, timed interleaved on osdi_host; fails naming a device whose versioned eval is slower (minutes; a build slot)").dependOn(&versions.step);
     const tidy = b.addSystemCommand(&.{ "python3", "-I" });
     tidy.addFileArg(b.path("tools/bench/tidy_devices.py"));
     tidy.addArg("selftest");

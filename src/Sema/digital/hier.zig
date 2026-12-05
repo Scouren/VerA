@@ -13,6 +13,7 @@
 //! - `pub fn field(l: *Lower, i: Inst.Index) Error!Name`
 //! - `pub fn scopeOf(l: *Lower, r: Inst.Ref) Error!u32`
 //! - `pub fn frameOf(l: *Lower, s: u32) Error!u32`
+//! - `pub fn declName(vir: *const Vir, d: Inst.Index) []const u8`
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -56,6 +57,22 @@ pub fn scopeOf(l: *Lower, r: Inst.Ref) Error!u32 {
 pub fn frameOf(l: *Lower, s: u32) Error!u32 {
     for (l.frames.items, 0..) |fr, k| if (fr.scope == s) return @intCast(k);
     return l.refuse("a hierarchical name of a scope with no declarations");
+}
+
+/// The name declaration `d` declares, or "".
+pub fn declName(vir: *const Vir, d: Inst.Index) []const u8 {
+    return vir.string(switch (Lower.tag(vir, d)) {
+        .variable => Lower.payload(vir, Inst.Variable, d).name,
+        .net => Lower.payload(vir, Inst.Net, d).name,
+        .io => Lower.payload(vir, Inst.Io, d).name,
+        .param => Lower.payload(vir, Inst.Param, d).name,
+        .event => Lower.payload(vir, Inst.Name, d).name,
+        .instance => Lower.payload(vir, Inst.Instance, d).name,
+        .gen_block => Lower.payload(vir, Inst.GenBlock, d).name,
+        .block => Lower.payload(vir, Inst.Block, d).name,
+        .function => Lower.payload(vir, Inst.Function, d).name,
+        else => return "", // else: no other declaration names a scope or value
+    });
 }
 
 // ---- private ----
@@ -128,20 +145,4 @@ fn isInstance(l: *Lower, s: u32) bool {
 
 fn text(l: *Lower, s: anytype) []const u8 {
     return l.b.string_bytes.items[s.start..][0..s.len];
-}
-
-/// The name declaration `d` declares, or "".
-fn declName(vir: *const Vir, d: Inst.Index) []const u8 {
-    return vir.string(switch (Lower.tag(vir, d)) {
-        .variable => Lower.payload(vir, Inst.Variable, d).name,
-        .net => Lower.payload(vir, Inst.Net, d).name,
-        .io => Lower.payload(vir, Inst.Io, d).name,
-        .param => Lower.payload(vir, Inst.Param, d).name,
-        .event => Lower.payload(vir, Inst.Name, d).name,
-        .instance => Lower.payload(vir, Inst.Instance, d).name,
-        .gen_block => Lower.payload(vir, Inst.GenBlock, d).name,
-        .block => Lower.payload(vir, Inst.Block, d).name,
-        .function => Lower.payload(vir, Inst.Function, d).name,
-        else => return "", // else: no other declaration names a scope or value
-    });
 }

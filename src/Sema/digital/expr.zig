@@ -428,8 +428,10 @@ pub fn leafName(l: *Lower, i: Inst.Index) Error!Name {
     const vir = l.virOf(l.frame);
     const data = vir.instructions.items(.data)[@backingInt(i)];
     if (Lower.tag(vir, i) == .decl_ref) {
-        if (l.compiling) try boundBefore(l, i, data.decl_tok.decl);
-        return declName(l, data.decl_tok.decl);
+        const d = data.decl_tok.decl;
+        if (Lower.tag(vir, d) == .instance and l.lookup(l.frame, d) == null) return instanceName(l, i, d);
+        if (l.compiling) try boundBefore(l, i, d);
+        return declName(l, d);
     }
     if (Lower.tag(vir, i) == .field) return hier.field(l, i);
     assert(Lower.tag(vir, i) == .str_ref);
@@ -438,6 +440,26 @@ pub fn leafName(l: *Lower, i: Inst.Index) Error!Name {
 }
 
 // ---- private ----
+
+/// Use `i` of the name of instance `d`, which has no slot (a gate, switch
+/// or UDP instance), as lib/sim/digital scopes it: after the instance, no
+/// value; before it, the name an enclosing scope declares.
+fn instanceName(l: *Lower, i: Inst.Index, d: Inst.Index) Error!Name {
+    const vir = l.virOf(l.frame);
+    if (l.srcOffset(l.frame, i) < l.srcOffset(l.frame, d)) {
+        const name = vir.string(Lower.payload(vir, Inst.Instance, d).name);
+        var f = l.frame;
+        var steps: u32 = 0;
+        while (f != none) : (f = l.frames.items[f].parent) {
+            steps += 1;
+            assert(steps <= l.frames.items.len);
+            const fvir = l.virOf(f);
+            var it = l.frames.items[f].names.iterator();
+            while (it.next()) |e| if (std.mem.eql(u8, hier.declName(fvir, e.key_ptr.*), name)) return l.names.items[e.value_ptr.*];
+        }
+    }
+    return l.reject(l.frame, i.toRef(), "undeclared digital variable");
+}
 
 /// lib/sim/digital's `lookupAt`: in compiled code, use `i` of declaration
 /// `d` comes at or after the place its frame bound it (`Lower.bound_at`).

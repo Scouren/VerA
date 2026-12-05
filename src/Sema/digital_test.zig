@@ -1730,3 +1730,30 @@ test "§12.4.2 a generate case and a loop generate condition the IEEE 1364 mode 
     );
     try std.testing.expectEqualStrings("wide\nfn\ni=0\ni=1\n", try transcript(a, &lowered.program));
 }
+
+test "a gate instance's name: before the instance, the enclosing scope's; after it, no value (gate_instance_reference_order, gate_instance_shadow_fail)" {
+    // Oracle: lib/sim/digital (vera --run, 2026-12-04): `23 1`, and the rejection.
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const lowered = try lowerSource1364(a,
+        \\module t; parameter i_g = 23;
+        \\  if (1) begin : g wire out;
+        \\    initial #1 $display("%0d %b", i_g, out);
+        \\    and i_g(out, 1'b1, 1'b1);
+        \\  end
+        \\endmodule
+        \\
+    );
+    try std.testing.expectEqualStrings("23 1\n", try transcript(a, &lowered.program));
+    const why = try rejection1364(a,
+        \\module t; integer i_g = 23;
+        \\  if (1) begin : g wire out;
+        \\    and i_g(out, 1'b1, 1'b1);
+        \\    initial $display("%0d", i_g);
+        \\  end
+        \\endmodule
+        \\
+    );
+    try std.testing.expectEqualStrings("undeclared digital variable", why.text);
+}

@@ -207,11 +207,11 @@ test "--display and --jac-f32 reach the device text" {
     }
 }
 
-test "§3.4.2 a range bound the card can move leaves its parameter unchecked (regression: HiSIM's `from [-L:L)` did not compile)" {
-    // Oracle: the old device (codegen/device `checkRange` test, VD-125): a
-    // `from` row whose bound reads a parameter has no literal value, so the
-    // parameter is not checked; an `exclude` row of one excludes nothing.
-    // Zig refuses the `const v` such a row left unread.
+test "§3.4.2 a range bound that reads a parameter is checked over the final card (HiSIM's `from [-L:L)`)" {
+    // Oracle: §3.4.2, "an error only if the value of the parameter is out of
+    // range during simulation": each bound reads the card's own row (`L`),
+    // never a folded default, and the row stays a test (not `true`).
+    // tests/refused/run/range_bound_reads_a_parameter.va runs one.
     const src = "`include \"disciplines.vams\"\nmodule d(p); inout p; electrical p;\n" ++
         "  parameter real L = 1; parameter real x = 0 from [-L:L);\n" ++
         "  parameter real r = 1 from (0:inf) exclude 2 * L;\n" ++
@@ -223,9 +223,13 @@ test "§3.4.2 a range bound the card can move leaves its parameter unchecked (re
     const comp = try compileText(paths.allocator(), &tmp, "d.va", src, .{ .target = .zig });
     defer comp.destroy();
     const text = comp.outputs.out.items;
-    try std.testing.expect(std.mem.find(u8, text, "return \"x\";") == null);
-    try std.testing.expect(std.mem.find(u8, text, "true and true") == null);
-    try std.testing.expect(std.mem.find(u8, text, "if (!((v > 0e0 and v < @as(f64, @bitCast(@as(u64, 0x7ff0000000000000)))))) return \"r\";") != null);
+    const at = std.mem.find(u8, text, "pub fn checkRange(model: *const Model) ?[]const u8 {").?;
+    const end = at + std.mem.find(u8, text[at..], "\n}\n").?;
+    const body = text[at..end];
+    try std.testing.expect(std.mem.find(u8, body, "return \"x\";") != null);
+    try std.testing.expect(std.mem.find(u8, body, "return \"r\";") != null);
+    try std.testing.expect(std.mem.find(u8, body, "model.L") != null);
+    try std.testing.expect(std.mem.find(u8, body, "true") == null);
 }
 
 test "--emit-verilog: an RC's delay is tau·ln2, and a non-finite charge is refused by node" {

@@ -569,12 +569,16 @@ fn genCheckCard(dg: *DeclGen, w: *std.Io.Writer) Error!void {
 
 /// `checkRange`, §3.4.2: the first card parameter the card (after `derive`)
 /// puts outside its declared ranges, or null: out when no `from` row admits
-/// the value or an `exclude` row does (the old `card_checks.zig`). Only
-/// when a parameter has a numeric range.
+/// the value or an `exclude` row does (the old `card_checks.zig`). A bound
+/// that reads the card (`from (a:inf)`, `Range.lo_ref`) is evaluated over
+/// the final card, rendered on a value-only family as `checkCard`'s values
+/// are. Only when a parameter has a numeric range.
 fn genCheckRange(dg: *DeclGen, w: *std.Io.Writer) Error!void {
     const d = dg.device;
     var body: std.Io.Writer.Allocating = .init(dg.arena);
     const b = &body.writer;
+    var f: Function = .{ .dg = dg, .w = b };
+    f.indent = 2;
     for (d.params.items(.local), d.params.items(.ty), 0..) |local, ty, k| {
         // ponytail: a string parameter's ranges (§3.4.6) are not checked
         // here; Sema judges the default, the card's would need the set.
@@ -585,48 +589,65 @@ fn genCheckRange(dg: *DeclGen, w: *std.Io.Writer) Error!void {
             if (r.strings) break true;
         } else false;
         if (strings) continue;
-        // A null bound is one the card can move (`from [-L:L)` over a
-        // parameter `L`), with no literal value: a `from` row with one may
-        // admit any value, so the parameter goes unchecked; an `exclude` row
-        // with one excludes nothing known.
+        // A bound with neither a literal nor a card expression (one Sema
+        // could not lower alone): a `from` row with one may admit any
+        // value, so the parameter goes unchecked; an `exclude` row with one
+        // excludes nothing known.
         const open = for (rows) |r| {
-            if (!r.exclude and (r.lo == null or r.hi == null)) break true;
+            if (!r.exclude and !bounded(r)) break true;
         } else false;
         if (open) continue;
         var froms: u32 = 0;
         var excludes: u32 = 0;
         for (rows) |r| {
             froms += @intFromBool(!r.exclude);
-            excludes += @intFromBool(r.exclude and r.lo != null and r.hi != null);
+            excludes += @intFromBool(r.exclude and bounded(r));
         }
         if (froms == 0 and excludes == 0) continue;
         const name = dg.paramName(@intCast(k));
-        try dg.print(b, "    {{\n        const v: f64 = {s}model.{f}{s};\n        if (", .{ if (ty == .integer) "@floatFromInt(" else "", Ident{ .name = name }, if (ty == .integer) ")" else "" });
+        try dg.print(b, "    {{", .{});
+        var refs: std.ArrayList(Air.Inst.Ref) = .empty;
+        for (rows) |r| if (bounded(r)) try refs.appendSlice(dg.arena, &.{ r.lo_ref, r.hi_ref });
+        _ = try f.genTrees(refs.items);
+        try dg.print(b, "\n        const v: f64 = {s}model.{f}{s};\n        if (", .{ if (ty == .integer) "@floatFromInt(" else "", Ident{ .name = name }, if (ty == .integer) ")" else "" });
         if (froms != 0) {
             try dg.print(b, "!(", .{});
             var first = true;
             for (rows) |r| if (!r.exclude) {
                 try dg.print(b, "{s}", .{if (first) "" else " or "});
-                try rangeTest(dg, b, r);
+                try rangeTest(&f, r);
                 first = false;
             };
             try dg.print(b, ")", .{});
         } else try dg.print(b, "false", .{});
-        for (rows) |r| if (r.exclude and r.lo != null and r.hi != null) {
+        for (rows) |r| if (r.exclude and bounded(r)) {
             try dg.print(b, " or ", .{});
-            try rangeTest(dg, b, r);
+            try rangeTest(&f, r);
         };
         try dg.print(b, ") return \"{f}\";\n    }}\n", .{std.zig.fmtString(name)});
     }
-    if (body.written().len == 0) return;
-    try dg.print(w, "\n/// §3.4.2 the first card parameter outside its ranges, or null.\npub fn checkRange(model: *const Model) ?[]const u8 {{\n{s}    return null;\n}}\n", .{body.written()});
+    const text = body.written();
+    if (text.len == 0) return;
+    try dg.print(w, "\n/// §3.4.2 the first card parameter outside its ranges, or null.\npub fn checkRange(model: *const Model) ?[]const u8 {{{s}\n{s}    return null;\n}}\n", .{
+        if (namesIdent(text, "S")) "\n    const S = contract.RefFamily(f64, &@as([n_u]u8, @splat(contract.no_lane)), .{});" else "",
+        text,
+    });
 }
 
-/// `(lo < v and v <= hi)`-style membership of `v` in range row `r`.
-fn rangeTest(dg: *DeclGen, w: *std.Io.Writer, r: Device.Range) Error!void {
-    assert(!r.strings);
-    try dg.print(w, "(", .{});
-    try dg.print(w, "v {s} {f} and v {s} {f})", .{ if (r.lo_closed) ">=" else ">", Real{ .x = r.lo.? }, if (r.hi_closed) "<=" else "<", Real{ .x = r.hi.? } });
+/// Whether range row `r` has both bounds, each a literal or a card expression.
+fn bounded(r: Device.Range) bool {
+    return (r.lo != null or r.lo_ref != .none) and (r.hi != null or r.hi_ref != .none);
+}
+
+/// `(lo < v and v <= hi)`-style membership of `v` in range row `r`, a
+/// bound read from the card (`lo_ref`) as `f` renders it.
+fn rangeTest(f: *Function, r: Device.Range) Error!void {
+    assert(!r.strings and bounded(r));
+    try f.print("(v {s} ", .{if (r.lo_closed) ">=" else ">"});
+    if (r.lo) |lo| try f.print("{f}", .{Real{ .x = lo }}) else try f.valueOf(r.lo_ref);
+    try f.print(" and v {s} ", .{if (r.hi_closed) "<=" else "<"});
+    if (r.hi) |hi| try f.print("{f}", .{Real{ .x = hi }}) else try f.valueOf(r.hi_ref);
+    try f.print(")", .{});
 }
 
 /// K6: adds a field of `bytes` to struct `s`.

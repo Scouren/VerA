@@ -11,6 +11,7 @@
 //!
 //! Contents:
 //! - `pub fn field(l: *Lower, i: Inst.Index) Error!Name`
+//! - `pub fn implicitNamed(l: *const Lower, f: u32, want: []const u8) ?Name`
 //! - `pub fn scopeOf(l: *Lower, r: Inst.Ref) Error!u32`
 //! - `pub fn frameOf(l: *Lower, s: u32) Error!u32`
 
@@ -42,7 +43,17 @@ pub fn field(l: *Lower, i: Inst.Index) Error!Name {
         if (n.kind == .sub or n.kind == .scope) return l.refuse("a hierarchical name of a task, function or scope read as a value");
         return n;
     };
-    return l.refuse("a hierarchical name its scope does not declare");
+    if (implicitNamed(l, f, want)) |n| return n;
+    return l.reject(l.frame, i.toRef(), "undeclared digital variable");
+}
+
+/// §4.5 the implicit net `want` of instance frame `f` (a port or gate
+/// terminal made it), or null.
+pub fn implicitNamed(l: *const Lower, f: u32, want: []const u8) ?Name {
+    const vir = l.virOf(f);
+    var it = l.implicit.iterator();
+    while (it.next()) |e| if (e.key_ptr.frame == f and std.mem.eql(u8, vir.string(e.key_ptr.name), want)) return l.names.items[e.value_ptr.*];
+    return null;
 }
 
 /// The `Program.scopes` row the scope part chain `r` names from

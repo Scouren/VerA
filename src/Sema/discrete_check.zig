@@ -87,7 +87,10 @@ const Digital = struct {
             // §8.5.1 "A2D events must be analog event controlled statements".
             // §7.3.6.1 admits "analog variables that are only assigned values
             // in analog event statements"; any other changes as a probe does.
-            .event_wait => if (try probeOutside(s, unit, decl.payloadOf(vir, Inst.EventWait, i).event, d.owners, 0)) |p| {
+            // A statement refused as analog-only (E0821, §9.2) is that
+            // refusal alone: the fixture's `//! reject E0821`, and the old
+            // side's extra E0484 there is a ruled bug (lower.rulings).
+            .event_wait => if (!try refusedBody(s, unit, decl.payloadOf(vir, Inst.EventWait, i).body)) if (try probeOutside(s, unit, decl.payloadOf(vir, Inst.EventWait, i).event, d.owners, 0)) |p| {
                 // The old words, by what was found: the variable, or the
                 // access function a probe calls.
                 const pi = p.toIndex().?;
@@ -406,6 +409,24 @@ fn switchVariables(s: *Sema, unit: *Unit, i: Inst.Index) Allocator.Error!void {
             try s.fail(.E0483, unit.file, t, "`{s}` is a variable, on a terminal of `{s}`", .{ vir.string(decl.nameOf(vir, d)), vir.string(in.target) });
     }
 }
+
+/// Whether body `b` calls a system task §9.2 refuses in the digital
+/// context (`analogOnly`, E0821).
+fn refusedBody(s: *Sema, unit: *Unit, b: Vir.Body) Allocator.Error!bool {
+    var hit = false;
+    try walk(s, unit, b, AnalogOnlyCall{ .hit = &hit }, 0);
+    return hit;
+}
+
+const AnalogOnlyCall = struct {
+    hit: *bool,
+
+    fn inst(c: AnalogOnlyCall, _: *Sema, unit: *Unit, i: Inst.Index) Allocator.Error!void {
+        const vir = unit.vir;
+        if (vir.instructions.items(.tag)[@backingInt(i)] != .call_sys) return;
+        if (analogOnly(vir.string(decl.payloadOf(vir, Inst.SysCall, i).name))) c.hit.* = true;
+    }
+};
 
 /// The first branch or port probe, or read of an `owners.free` variable,
 /// in event expression `r` that no analog event function (`cross`,

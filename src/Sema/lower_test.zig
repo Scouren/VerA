@@ -2830,3 +2830,11 @@ test "C12: §7.8.5.1 a gate output's d2a bridge reads its discrete port as a row
     try std.testing.expect(std.mem.find(u8, o.tables, "node a__d2a__ddiscrete.cm") == null);
     try std.testing.expect(std.mem.find(u8, o.tables, "param a__d2a__ddiscrete.cm") != null);
 }
+
+test "MX2: §9.2 an always block refused for `$bound_step` (E0821) is not also E0484 for its event control" {
+    // Oracle: kernel_control_in_digital_context_rejected.va's `//! reject
+    // E0821` (lower.rulings: the old side's extra E0484 is its bug).
+    var o = try lower("module m(p, n); inout p, n; electrical p, n; reg clk; always @(clk) $bound_step(1.0e-6); analog I(p, n) <+ V(p, n); endmodule");
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{.E0821}, o.codes);
+}

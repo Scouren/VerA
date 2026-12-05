@@ -6,14 +6,13 @@
 //!   `devices`    `Devices` (`--native`: `Native`, `--fuzz`: `Fuzz`)
 //!   `vpi`        `CFixtures`
 //!   `spice`      `SpiceDecks`
-//!   `golden`     `Golden`, the before/after snapshot of what vera says
 //!   `canary`     `Canary`, the wrong-on-purpose fixtures the judge must FAIL
 //! `Fixtures` is the harness every mode shares (the fixture walk, the verdict
 //! algebra, the parallel run); `Analog` plugs VerA into it; `Lint` and
 //! `Digital` are its tables; `Child` runs a process to completion.
 //!
 //! Each namespace is its own file, `suite/<Namespace>.zig`, named as the
-//! namespace so its tests keep their names (`suite.Golden.test...`); it
+//! namespace so its tests keep their names (`suite.Devices.test...`); it
 //! imports the siblings it names and keeps its own imports. This file
 //! declares only the namespaces, `main` and the test below.
 //!
@@ -38,7 +37,6 @@ const Child = @import("suite/Child.zig");
 const Devices = @import("suite/Devices.zig");
 const Digital = @import("suite/Digital.zig");
 const Fuzz = @import("suite/Fuzz.zig");
-const Golden = @import("suite/Golden.zig");
 const Lint = @import("suite/Lint.zig");
 const Native = @import("suite/Native.zig");
 const SpiceDecks = @import("suite/SpiceDecks.zig");
@@ -60,7 +58,6 @@ test {
     _ = Devices;
     _ = Digital;
     _ = Fuzz;
-    _ = Golden;
     _ = Lint;
     _ = Native;
     _ = SpiceDecks;

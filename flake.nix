@@ -183,27 +183,10 @@
         };
 
       smoke =
-        pkgs: vera:
+        pkgs: zig: vera:
         pkgs.runCommand "vera-smoke-${vera.version}" { nativeBuildInputs = [ vera ]; } ''
-          export ZIG_GLOBAL_CACHE_DIR=$TMPDIR/zig-cache
-          vera --help > /dev/null
-          test -s ${vera}/share/vera/contract.zig
-          # Every file the contract root imports sits beside it.
-          for f in $(sed -n 's|.*@import("\(contract/[^"]*\)").*|\1|p' ${vera}/share/vera/contract.zig); do
-            test -s ${vera}/share/vera/$f
-          done
-          cat > r.va <<'EOF'
-          `include "disciplines.vams"
-          module r(p, n);
-            inout p, n;
-            electrical p, n;
-            parameter real R = 1k;
-            analog I(p, n) <+ V(p, n) / R;
-          endmodule
-          EOF
-          vera --emit-zig r.va > r.zig
-          grep -q . r.zig
-          vera --check r.va
+          export ZIG_GLOBAL_CACHE_DIR=$TMPDIR/zig-cache ZIG_LOCAL_CACHE_DIR=$TMPDIR/zig-local ZIG=${zig}/bin/zig
+          sh ${./tools/smoke.sh} vera ${vera}/share/vera
           touch $out
         '';
     in
@@ -285,10 +268,10 @@
         };
 
         checks = {
-          smoke = smoke pkgs built.vera;
+          smoke = smoke pkgs (zigsFor pkgs).master built.vera;
         }
         // lib.optionalAttrs (built.veraPackages ? latest) {
-          release-smoke = smoke pkgs built.veraPackages.latest;
+          release-smoke = smoke pkgs (zigsFor pkgs).master built.veraPackages.latest;
         };
 
         formatter = pkgs.nixfmt;

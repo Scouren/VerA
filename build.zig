@@ -41,6 +41,13 @@ pub fn build(b: *Build) void {
     b.installFile("lib/contract.zig", "share/vera/contract.zig");
     // The contract root imports its files from `contract/` beside it.
     b.installDirectory(.{ .source_dir = b.path("lib/contract"), .install_dir = .prefix, .install_subdir = "share/vera/contract" });
+    // A new device imports `std_kernels` (`kernels.zig`, its files in
+    // `kernels/` beside it), which imports `gompute_math` by module name:
+    // the three Gompute files `vera-next` embeds (`common.gomputeSources`).
+    b.installFile("lib/std/kernels.zig", "share/vera/kernels.zig");
+    b.installDirectory(.{ .source_dir = b.path("lib/std/kernels"), .install_dir = .prefix, .install_subdir = "share/vera/kernels" });
+    const gompute_dir = b.dependency("gompute", .{}).module("math").root_source_file.?.dirname();
+    for (common.gompute_files) |f| b.getInstallStep().dependOn(&b.addInstallFileWithDir(gompute_dir.path(b, f), .prefix, b.fmt("share/vera/gompute/{s}", .{f})).step);
     // The VPI simulator a C application links (src/vpi/host.zig), where
     // `zig cc` finds it: `-I<prefix>/include <prefix>/lib/libvera-vpi.a`.
     const vpi_host = vpi.library(b, m, mods, vera, sim, dynlib);
@@ -97,6 +104,16 @@ pub fn build(b: *Build) void {
     var gt = g;
     if (flip) gt.exe = next;
     if (flip and !target.query.isNative()) test_step.dependOn(&b.addFail("-Dnext needs P9: vera-next is built for the host only").step);
+    // What `install` ships is enough for a host (P9+P10): tools/smoke.sh,
+    // the flake's `smoke` check, on this prefix (`--prefix DIR`).
+    const smoke = b.addSystemCommand(&.{"sh"});
+    smoke.addFileArg(b.path("tools/smoke.sh"));
+    smoke.addArtifactArg2(gt.exe, .{ .make_absolute = true });
+    smoke.addDirectoryArg(b.graph.path(.install_prefix, "share/vera"));
+    smoke.setEnvironmentVariable("ZIG", b.graph.zig_exe);
+    smoke.step.dependOn(b.getInstallStep());
+    smoke.has_side_effects = true; // Reads the installed tree.
+    b.step("install-smoke", "Install, then type-check a device against the shipped share/vera as a host does (tools/smoke.sh; -Dnext: vera-next's device)").dependOn(&smoke.step);
     runs.add(gt, added.suite_exe, added.check, espice_path);
     vpi.add(g, vpi_host); // plan-vpi flips the VPI library
     if (target.result.os.tag != .wasi) vpi_next.add(g, vpi_next.library(g));

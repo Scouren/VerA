@@ -54,7 +54,7 @@ pub fn declare(s: *Sema, unit: *Unit) Allocator.Error!void {
             continue;
         }
         const first: u32 = @intCast(s.device.branches.len + 1);
-        for (0..count) |k| {
+        for (0..@intCast(count)) |k| {
             const hi = his.items[if (his.items.len == 1 or range != null) 0 else k];
             const lo = los.items[if (los.items.len == 1 or range != null) 0 else k];
             const label: i64 = if (range) |r| (if (r[0] <= r[1]) r[0] + @as(i64, @intCast(k)) else r[0] - @as(i64, @intCast(k))) else @intCast(k);

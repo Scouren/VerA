@@ -23,6 +23,7 @@
 //! - `pub fn remarkTiebreak(arena: Allocator, old: Run, new: Run, rel: []const u8) !?[]const u8`
 //! - `pub fn written(arena: Allocator, io: Io, work: []const u8, skip: ?[]const u8) ![]const Run.File`
 //! - `pub const W0650 = struct`, `pub fn w0650Blocks(arena: Allocator, text: []const u8) ![]const W0650`
+//! - `pub fn twoLines(b: []const u8) []const u8`
 //! - `pub const Cert = struct`, `pub fn dropCertified(arena: Allocator, old: *[]const u8, new: *[]const u8, certs: []const Cert, used: []bool) !void`
 
 const std = @import("std");
@@ -89,10 +90,14 @@ const Blocks = struct {
 pub const W0650 = struct { unit: u32, text: []const u8 };
 
 /// A `float.certs` line of one fixture: `diff-float` certified that only
-/// `side` rates `unit` `.strict` (research/plan/diag-text.md Z3).
+/// `side` rates `unit` `.strict` (research/plan/diag-text.md Z3), or, for
+/// `label`, that both do and the new side's label points into the unit's
+/// own slice (research/plan/rest.md ZL).
 pub const Cert = struct { unit: u32, side: Side };
 
-pub const Side = enum(u8) { old, new };
+/// `old`/`new`: the one side that prints the unit's W0650. `label`: both
+/// do; only the headline and the `-->` line are compared.
+pub const Side = enum(u8) { old, new, label };
 
 const w0650_head = "warning[W0650]: ";
 
@@ -121,6 +126,7 @@ pub fn w0650Blocks(arena: Allocator, text: []const u8) ![]const W0650 {
 /// certificate stays; a block for a unit both streams have is never touched.
 pub fn dropCertified(arena: Allocator, old: *[]const u8, new: *[]const u8, certs: []const Cert, used: []bool) !void {
     assert(certs.len == used.len);
+    try keepLabelled(arena, old, new, certs, used);
     const blocks = [2][]const W0650{ try w0650Blocks(arena, old.*), try w0650Blocks(arena, new.*) };
     var gone = [2]std.ArrayList([]const u8){ .empty, .empty };
     for (blocks, 0..) |own, s| for (own) |b| {
@@ -135,6 +141,57 @@ pub fn dropCertified(arena: Allocator, old: *[]const u8, new: *[]const u8, certs
     };
     if (gone[0].items.len + gone[1].items.len == 0) return;
     for ([2]*[]const u8{ old, new }, gone) |stream, g| stream.* = try withoutBlocks(arena, stream.*, g.items);
+}
+
+/// ZL: for each `label` certificate whose unit both streams have a W0650
+/// block for, with the same first two lines (headline and `-->`), each
+/// block shortened to those two lines and the certificate `used`. Blocks
+/// that differ there stay whole; no summary count moves.
+fn keepLabelled(arena: Allocator, old: *[]const u8, new: *[]const u8, certs: []const Cert, used: []bool) !void {
+    const blocks = [2][]const W0650{ try w0650Blocks(arena, old.*), try w0650Blocks(arena, new.*) };
+    var cut = [2]std.ArrayList([]const u8){ .empty, .empty };
+    for (certs, used) |c, *u| {
+        if (c.side != .label) continue;
+        const o = for (blocks[0]) |b| {
+            if (b.unit == c.unit) break b.text;
+        } else continue;
+        const n = for (blocks[1]) |b| {
+            if (b.unit == c.unit) break b.text;
+        } else continue;
+        const head = twoLines(o);
+        if (!std.mem.eql(u8, head, twoLines(n))) continue;
+        try cut[0].append(arena, o);
+        try cut[1].append(arena, n);
+        u.* = true;
+    }
+    for ([2]*[]const u8{ old, new }, &cut) |stream, *c| {
+        if (c.items.len == 0) continue;
+        // In stream order, as `w0650Blocks` found them.
+        std.mem.sort([]const u8, c.items, {}, struct {
+            fn lt(_: void, x: []const u8, y: []const u8) bool {
+                return @intFromPtr(x.ptr) < @intFromPtr(y.ptr);
+            }
+        }.lt);
+        var out: std.ArrayList(u8) = .empty;
+        var at: usize = 0;
+        for (c.items) |b| {
+            const start = @intFromPtr(b.ptr) - @intFromPtr(stream.*.ptr);
+            assert(start >= at and start + b.len <= stream.*.len);
+            try out.appendSlice(arena, stream.*[at..start]);
+            try out.appendSlice(arena, twoLines(b));
+            at = start + b.len;
+        }
+        try out.appendSlice(arena, stream.*[at..]);
+        stream.* = out.items;
+    }
+}
+
+/// A block's headline and the line after it (its `-->`), or the whole
+/// block when it has fewer.
+pub fn twoLines(b: []const u8) []const u8 {
+    const first = std.mem.findScalar(u8, b, '\n') orelse return b;
+    const second = std.mem.findScalarPos(u8, b, first + 1, '\n') orelse return b;
+    return b[0..second];
 }
 
 /// `text` less each of `blocks` (slices of it) with its blank line, and
@@ -719,6 +776,34 @@ test "dropCertified: without a certificate a lone block stays" {
     // A certificate for another unit, and one for this unit on the other side.
     try dropCertified(arena.allocator(), &old, &new, &.{.{ .unit = 2, .side = .old }}, &used);
     try std.testing.expectEqualStrings(text, new);
+    try std.testing.expect(!used[0]);
+}
+
+test "dropCertified: a label certificate keeps headline and location, drops the snippet (ZL)" {
+    // Oracle: the streams written by hand.
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const head = "warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,n) — x\n  --> f.va:3:5";
+    var old: []const u8 = head ++ "\n  | ^ an expression of parameter `g`\n\nwarning: 1 warning(s) emitted\n";
+    var new: []const u8 = head ++ "\n  | ^\n  | - a computed expression\n\nwarning: 1 warning(s) emitted\n";
+    var used = [_]bool{false};
+    try dropCertified(arena.allocator(), &old, &new, &.{.{ .unit = 0, .side = .label }}, &used);
+    try std.testing.expectEqualStrings(head ++ "\n\nwarning: 1 warning(s) emitted\n", old);
+    try std.testing.expectEqualStrings(old, new);
+    try std.testing.expect(used[0]);
+}
+
+test "dropCertified: a label certificate drops nothing when the --> lines differ (ZL)" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const o = "warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,n) — x\n  --> f.va:3:5\n  | a\n";
+    const n = "warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(p,n) — x\n  --> f.va:4:5\n  | b\n";
+    var old: []const u8 = o;
+    var new: []const u8 = n;
+    var used = [_]bool{false};
+    try dropCertified(arena.allocator(), &old, &new, &.{.{ .unit = 0, .side = .label }}, &used);
+    try std.testing.expectEqualStrings(o, old);
+    try std.testing.expectEqualStrings(n, new);
     try std.testing.expect(!used[0]);
 }
 

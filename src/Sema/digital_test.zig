@@ -438,6 +438,23 @@ test "§7.3 the mixed host's names: each variable and net by its path below the 
     try std.testing.expect(n[0].slot != n[1].slot);
 }
 
+test "§7.3.4 a named event an analog event control waits on is one of the mixed host's names (regression: named_event_from_digital_reaches_analog.va crashed vera-next)" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const lowered = try lowerSource(arena_state.allocator(), prelude ++
+        \\module mx(p); inout p; electrical p; event ev; integer n;
+        \\  initial #10 -> ev;
+        \\  analog begin @(ev) n = n + 1; I(p) <+ 1m * n; end
+        \\endmodule
+        \\
+    , true);
+    // The backend resolves each D2A site's path (`__d2a0` waits on `ev`)
+    // among these names; a missing one is its `unreachable`.
+    for (lowered.names) |x| {
+        if (std.mem.eql(u8, x.path, "ev")) break;
+    } else return error.TestUnexpectedResult;
+}
+
 test "§7.2.1 a net of a discrete discipline and a reg's discipline declaration are the digital half's (regression: driver_state_histogram.va crashed)" {
     try expectSameProgram(prelude ++
         \\module mx(/*<*/vo/*>*/);

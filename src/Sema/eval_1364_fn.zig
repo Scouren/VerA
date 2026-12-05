@@ -2,8 +2,7 @@
 //! (`eval_1364.zig`): a §10.4.5 constant function's call in, its result
 //! out, its body run over values of its declared types: assignments (to a
 //! variable or a constant select of one), blocks, `if`, `case`/`casez`/
-//! `casex`, loops, `repeat` and a `disable` of an enclosing named block or
-//! of the function itself; a system task is ignored, any other
+//! `casex`, loops and `repeat`; a system task is ignored, any other
 //! statement (a timing control, a task enable, a nonblocking assignment)
 //! leaves the call without a value.
 //! Cites: IEEE 1364-2005 §9.5, §10.4.5.
@@ -61,11 +60,6 @@ pub fn call(e: *Eval, i: Inst.Index) Allocator.Error!?Lit {
     e.frame = &fr;
     defer e.frame = saved;
     if (!try run(e, fp.body, 0)) return null;
-    // §11 `disable f` inside `f` returns from it.
-    if (e.leaving.len != 0) {
-        if (!std.mem.eql(u8, e.leaving, e.vir().string(fp.name))) return null;
-        e.leaving = "";
-    }
     return fr.vars.get(f);
 }
 
@@ -117,37 +111,13 @@ pub fn run(e: *Eval, body: Vir.Body, depth: u32) Allocator.Error!bool {
         e.steps += 1;
         if (e.steps > steps_max) return false;
         if (!try statement(e, i, depth)) return false;
-        if (e.leaving.len != 0) return true;
     }
     return true;
 }
 
 pub fn statement(e: *Eval, i: Inst.Index, depth: u32) Allocator.Error!bool {
     switch (e.tag(i)) {
-        .block => {
-            const blk = e.payload(Inst.Block, i);
-            if (!try run(e, blk.body, depth + 1)) return false;
-            // §11 the innermost enclosing block of the name ends here.
-            if (e.leaving.len != 0 and std.mem.eql(u8, e.leaving, e.vir().string(blk.name))) e.leaving = "";
-            return true;
-        },
-        .disable => {
-            const r = e.vir().instructions.items(.data)[@backingInt(i)].un_node.operand.toIndex() orelse return false;
-            e.leaving = switch (e.tag(r)) {
-                .str_ref => e.vir().string(e.vir().instructions.items(.data)[@backingInt(r)].str_tok.start),
-                .decl_ref => blk: {
-                    const d = e.vir().instructions.items(.data)[@backingInt(r)].decl_tok.decl;
-                    break :blk switch (e.tag(d)) {
-                        .block => e.vir().string(e.payload(Inst.Block, d).name),
-                        .function => e.vir().string(e.payload(Inst.Function, d).name),
-                        else => return false, // else: no block or function to leave
-                    };
-                },
-                else => return false, // else: a hierarchical name leaves another scope
-            };
-            if (e.leaving.len == 0) return false;
-            return true;
-        },
+        .block => return run(e, e.payload(Inst.Block, i).body, depth + 1),
         .store => {
             const b = e.payload(Inst.Bin, i);
             return store(e, b.lhs, b.rhs);
@@ -168,7 +138,6 @@ pub fn statement(e: *Eval, i: Inst.Index, depth: u32) Allocator.Error!bool {
                     if (v.truth() != .one) return true;
                 }
                 if (!try run(e, lp.body, depth + 1)) return false;
-                if (e.leaving.len != 0) return true;
                 if (!try run(e, lp.step, depth + 1)) return false;
             }
         },
@@ -177,13 +146,13 @@ pub fn statement(e: *Eval, i: Inst.Index, depth: u32) Allocator.Error!bool {
             const n = (try e.self(rp.count)) orelse return false;
             const times = n.asIndex() orelse 0;
             var k: i128 = 0;
-            while (k < times and e.leaving.len == 0) : (k += 1) if (!try run(e, rp.body, depth + 1)) return false;
+            while (k < times) : (k += 1) if (!try run(e, rp.body, depth + 1)) return false;
             return true;
         },
         .case => return caseStmt(e, i, depth),
         // §10.4.5 a system task in a constant function is ignored.
         .call_sys => return true,
-        .delay, .event_wait, .wait, .store_nb, .store_timed, .store_nb_timed, .call, .trigger, .proc_assign, .force, .deassign, .release, .ret, .brk, .cont => return false,
+        .delay, .event_wait, .wait, .store_nb, .store_timed, .store_nb_timed, .call, .trigger, .disable, .proc_assign, .force, .deassign, .release, .ret, .brk, .cont => return false,
         else => return true, // else: a declaration, or an expression a statement reads
     }
 }

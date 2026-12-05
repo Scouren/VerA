@@ -155,15 +155,16 @@ pub fn bindOrder(l: *Lower, f: u32, all: []const Inst.Index) Error!void {
 // ---- private ----
 
 /// §12.3.3 "the range specification between the two declarations of a
-/// port shall be identical": a reg's range, and none for `integer` or
-/// `time` (whose port then writes none). A real is not judged.
+/// port shall be identical": a reg's range, and none for `integer`,
+/// `time` or `real` (whose port then writes none).
 fn varRange(l: *Lower, f: u32, d: Inst.Index, p: Inst.Io, scope: Scope) Error!void {
     const vir = l.virOf(f);
     const v = Lower.payload(vir, Inst.Variable, d);
     const differs = switch (v.flags.storage) {
         .reg, .none => if (p.range.len != 0 and v.range.len != 0) !try sameRange(l, f, p.range, v.range) else (p.range.len != 0) != (v.range.len != 0),
-        .integer, .time => p.range.len != 0,
-        .real, .realtime, .string => false,
+        // A real has no bits for a range to name (task_nonansi_real_fail).
+        .integer, .time, .real, .realtime => p.range.len != 0,
+        .string => false,
     };
     if (!differs) return;
     if (scope == .module) return l.rejectFmt(f, d.toRef(), "§12.3.3: the variable declaration's range differs from its port declaration's: `{s}`", .{vir.string(p.name)});

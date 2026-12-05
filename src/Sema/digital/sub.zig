@@ -375,7 +375,8 @@ fn callee(l: *Lower, i: Inst.Index, enabling: bool) Error!u32 {
     // An undeclared name (an escaped `\$display` is no system task, §3.7.3),
     // quoted as written.
     if (Lower.tag(vir, ci) == .str_ref) {
-        if (try upward(l, vir.string(vir.instructions.items(.data)[@backingInt(ci)].str_tok.start))) |k| return k;
+        const want = vir.string(vir.instructions.items(.data)[@backingInt(ci)].str_tok.start);
+        if (upward(l, l.frames.items[l.frame].scope, want)) |k| return k;
         if (!enabling) return l.reject(l.frame, i.toRef(), "undeclared function");
         l.reject(l.frame, i.toRef(), "") catch {};
         const text = l.options.sources[@backingInt(l.fileOf(l.frame))].pp.text;
@@ -385,6 +386,12 @@ fn callee(l: *Lower, i: Inst.Index, enabling: bool) Error!u32 {
     }
     if (Lower.tag(vir, ci) != .decl_ref) return l.refuse("a hierarchical task or function name");
     const d = vir.instructions.items(.data)[@backingInt(ci)].decl_tok.decl;
+    // A name a nearer scope gives to no subroutine (a gate instance's,
+    // gate_instance_function_shadow_fail) hides the one further out.
+    if (Lower.tag(vir, d) != .function) {
+        if (!enabling) return l.reject(l.frame, i.toRef(), "undeclared function");
+        return l.rejectFmt(l.frame, i.toRef(), "undeclared task `{s}`", .{vir.string(@import("../decl.zig").nameOf(vir, d))});
+    }
     var f = l.frame;
     var steps: u32 = 0;
     while (f != none) : (f = l.frames.items[f].parent) {
@@ -396,24 +403,23 @@ fn callee(l: *Lower, i: Inst.Index, enabling: bool) Error!u32 {
     return l.refuse("a task or function its walk did not declare");
 }
 
-/// IEEE 1364-2005 §12.7 a task or function name no scope of the module
-/// declares: the search "continues to search higher level modules until
-/// found", so the `subs` row of that name in the nearest instantiating
-/// instance, or null at a root (each root is its own top).
-fn upward(l: *Lower, name: []const u8) Error!?u32 {
-    const parents = l.zcu.instances.items(.parent);
-    var it = parents[@backingInt(l.frames.items[l.frame].instance)];
+/// §12.6 the `subs` row of the task or function `want` a scope at or above
+/// `scope` declares, through the instances above it, as lib/sim/digital's
+/// `subIn` found it; else null.
+fn upward(l: *const Lower, scope: u32, want: []const u8) ?u32 {
+    var s = scope;
     var steps: u32 = 0;
-    while (it != .none) : (it = parents[@backingInt(it)]) {
+    while (true) : (s = l.b.scopes.items[s].parent) {
         steps += 1;
-        assert(steps <= l.zcu.instances.len);
+        assert(steps <= l.b.scopes.items.len);
         for (l.subs.items, 0..) |r, k| {
-            if (l.frames.items[r.outer].instance != it) continue;
+            if (l.b.scopes.items[r.scope].parent != s) continue;
             const rvir = l.virOf(r.outer);
-            if (std.mem.eql(u8, rvir.string(Lower.payload(rvir, Inst.Function, r.decl).name), name)) return @intCast(k);
+            if (std.mem.eql(u8, rvir.string(Lower.payload(rvir, Inst.Function, r.decl).name), want)) return @intCast(k);
         }
+        // A root is its own parent.
+        if (l.b.scopes.items[s].parent == s) return null;
     }
-    return null;
 }
 
 /// The arguments of call `i`, one per formal of row `r`.

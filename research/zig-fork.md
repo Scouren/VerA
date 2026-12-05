@@ -35,3 +35,11 @@ joined module's order depends on thread timing. So `ZIG_LLVM_PARTS` stays 1 unti
 (VerA's tests require 1 job = N jobs byte-identical). Parts gain little here because a generated
 device is mostly one function (`device.run`, 90-97 % of the IR) and LLVM handles one function on
 one thread: the lever is the generator splitting `device.run` (research/plan/codegen-perf.md).
+
+## Release zig-n4z0i09xs… (2026-12-05, same day)
+
+The build system's own compile (the "maker", ReleaseSafe through LLVM) now uses LLVM parts with
+the thin split; it is a cached tool, so its bytes need not repeat. Our compiles are unchanged.
+Cold `zig build check` (fresh global and local cache): 77.3 s → 37 s. Note from the fork: with LLVM
+and one part, analysis runs on one thread whatever ZIG_SEMA_THREADS says, so the thread setting
+speeds analysis-only builds (`check`) and nothing that reaches LLVM at parts = 1.

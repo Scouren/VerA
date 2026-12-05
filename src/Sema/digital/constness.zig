@@ -153,13 +153,18 @@ fn notConstant(l: *Lower, vir: *const Vir, fd: Inst.Index, seen: *std.AutoHashMa
     try gather(l, vir, fp.formals, &own, 0);
     try gather(l, vir, fp.body, &own, 0);
     var mine: std.AutoHashMapUnmanaged(Inst.Index, void) = .empty;
+    // The names no read is of: a hierarchical name's head, a `disable`'s
+    // block or task (§10.3, a statement's target, as lib/sim/digital's walk
+    // of expressions never saw it).
     var heads: std.AutoHashMapUnmanaged(Inst.Index, void) = .empty;
     for (own.items) |i| {
         try mine.put(l.a, i, {});
-        if (Lower.tag(vir, i) == .field) if (Lower.payload(vir, Inst.Field, i).operand.toIndex()) |o| try heads.put(l.a, o, {});
-        // §11 a `disable` names a block of the function (or the function),
-        // no variable it reads.
-        if (Lower.tag(vir, i) == .disable) if (vir.instructions.items(.data)[@backingInt(i)].un_node.operand.toIndex()) |o| try heads.put(l.a, o, {});
+        const named = switch (Lower.tag(vir, i)) {
+            .field => Lower.payload(vir, Inst.Field, i).operand,
+            .disable => vir.instructions.items(.data)[@backingInt(i)].un_node.operand,
+            else => .none, // else: no name here is kept from being read
+        };
+        if (named.toIndex()) |o| try heads.put(l.a, o, {});
     }
     for (own.items) |i| switch (Lower.tag(vir, i)) {
         .field => return "it contains a hierarchical reference",

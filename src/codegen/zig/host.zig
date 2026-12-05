@@ -54,16 +54,12 @@ const per_line: u32 = 24;
 pub fn genTables(dg: *DeclGen, w: *std.Io.Writer, p: *const stamps.Plan) DeclGen.Error!void {
     const n: u32 = @intCast(dg.u_names.len);
     const mw = p.mw;
+    assert(mw == dg.live.mw); // `DeclGen.qPattern` rows are `dg.live.mw` words.
     assert(p.pattern.len == n * mw);
     assert(n <= std.math.maxInt(u16));
     // `genFacts`' `q_pattern`: each row's charge sites' masks.
     const has_q = dg.device.charge_sites.len != 0;
-    const q_pat = try dg.arena.alloc(u64, n * mw);
-    @memset(q_pat, 0);
-    const sites = dg.device.charge_sites.items(.slot);
-    for (p.q) |q| for (q_pat[q.row * mw ..][0..mw], dg.live.mask(@backingInt(sites[q.site])).words) |*o, m| {
-        o.* |= m;
-    };
+    const q_pat = try DeclGen.qPattern(dg, p);
     const short = try dg.arena.alloc(bool, n);
     @memset(short, false);
     for (dg.collapse_pairs) |c| short[c.flow_u] = true;
@@ -76,7 +72,7 @@ pub fn genTables(dg: *DeclGen, w: *std.Io.Writer, p: *const stamps.Plan) DeclGen
         const q_row: Liveness.Mask = .{ .words = q_pat[r * mw ..][0..mw] };
         for (0..n) |c| {
             if (short[c]) continue;
-            const dyn = if (dyn_cols) |cols| bit(.{ .words = cols }, c) and bit(row, c) else false;
+            const dyn = if (dyn_cols) |cols| DeclGen.acDynAt(cols, row.words, q_row.words, c) else false;
             const re = bit(row, c) or dyn;
             const react = (has_q and bit(q_row, c)) or dyn;
             if (!re and !react) continue;

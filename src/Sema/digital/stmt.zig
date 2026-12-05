@@ -280,10 +280,7 @@ fn timedStore(l: *Lower, i: Inst.Index, depth: u32) Error!void {
     const t = Lower.payload(vir, Inst.Timed, i);
     const nb = Lower.tag(vir, i) == .store_nb_timed;
     const ti = t.timing.toIndex() orelse return l.refuse("an intra-assignment timing control of nothing");
-    if (nb) {
-        try place.notAutomatic(l, t.lhs, "a nonblocking assignment");
-        if (Lower.tag(vir, ti) != .delay_ctl) try place.readsNoAutomatic(l, t.timing, "a nonblocking assignment's event control");
-    }
+    if (nb) try place.notAutomatic(l, t.lhs, "a nonblocking assignment");
     var delay: Inst.Ref = .none;
     var event: Inst.Ref = .none;
     var count: Inst.Ref = .none;
@@ -300,6 +297,9 @@ fn timedStore(l: *Lower, i: Inst.Index, depth: u32) Error!void {
         },
         else => return l.refuse("an intra-assignment timing control of another form"), // else: any other instruction is refused here
     }
+    // §10.2.3 the event outlives the activation; a `repeat` count is read
+    // now (§9.7.7), as lib/sim/digital's `timing_repeat` was.
+    if (nb) try place.readsNoAutomatic(l, event, "a nonblocking assignment's event control");
     const is_delay = delay != .none;
     const parks_only = !is_delay and (nb or count != .none or event == .none);
     const hold = l.holds;

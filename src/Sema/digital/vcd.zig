@@ -22,6 +22,7 @@ const vams = @import("vams");
 const std_sim = @import("std_sim");
 const digital = @import("../digital.zig");
 const expr = @import("expr.zig");
+const hier = @import("hier.zig");
 const tasks = @import("task.zig");
 const Lower = digital.Lower;
 const Error = digital.Error;
@@ -211,7 +212,7 @@ pub fn target(l: *Lower, r: Inst.Ref) Error!struct { slot: bool, at: u32 } {
             const want = vir.string(fd.name);
             const f = l.instance_frame[k];
             if (try childNamed(l, f, want)) |c| return .{ .slot = false, .at = l.frames.items[l.instance_frame[c]].scope };
-            const n = (try namesOf(l, f)).get(want) orelse return l.refuse("a $dumpvars argument its instance does not declare");
+            const n = (try namesOf(l, f)).get(want) orelse hier.implicitNamed(l, f, want) orelse return l.reject(l.frame, r, "$dumpvars names a module instance or a variable");
             return .{ .slot = true, .at = (try varName(l, n)).slot };
         },
         else => return l.reject(l.frame, r, "$dumpvars names a module instance or a variable"), // else: no scope or variable

@@ -119,7 +119,7 @@ pub fn leavesOf(dg: *DeclGen, other: Air) Error![]const bool {
                 .br => .{ @backingInt(data.br.block_inst), dirty[i] or refDirty(dirty, data.br.operand) },
                 .load => .{ i, if (data.un_op.toIndex()) |s| dirty[@backingInt(s)] else false },
                 .alloc, .block, .loop, .cond_br, .repeat, .ret => .{ null, false },
-                else => blk: {
+                else => blk: { // else: any other value: dirty when an operand is
                     var ops: Liveness.Operands = .{};
                     ops.collect(air, tag, data, null, null);
                     var any = false;
@@ -384,7 +384,7 @@ fn readsCard(dg: *DeclGen) Error![]bool {
                     break :blk false;
                 },
                 .alloc, .block, .loop, .cond_br, .repeat, .ret => false,
-                else => blk: {
+                else => blk: { // else: any other value: card when an operand is
                     var ops: Liveness.Operands = .{};
                     ops.collect(air, tag, data, null, null);
                     for (ops.slice()) |r| if (r.toIndex()) |o| if (card[@backingInt(o)]) break :blk true;

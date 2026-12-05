@@ -280,6 +280,28 @@ test "D2 the tables a host reads: u_abstol, u_nodeset, q_lte, decl_meta" {
     try std.testing.expect(std.mem.find(u8, t, ".{ .kind = .net, .name = \"p\", .desc = \"input\" },\n    .{ .kind = .net, .name = \"n\", .desc = \"input\" },") != null);
 }
 
+test "OSDI instance parameters: only the `(* type = \"instance\" *)` ones are on the instance side (EKV 2.6: 92 records, not 159)" {
+    // Oracle: the old backend's `instance_params` (codegen/device
+    // unknowns.zig `emitInstanceParams`) and osdi_dyn's record order
+    // (`inst_idx`, `$mfactor`, then every parameter), by hand: `w` marked,
+    // `k` not, `kk` an aliasparam of `k` (a card name of its own, after the
+    // parameters): records w, $mfactor, w, k, kk.
+    const gpa = std.testing.allocator;
+    var r = try emit(gpa,
+        \\module d(p, n); inout p, n; electrical p, n;
+        \\  (* type = "instance" *) parameter real w = 1.0;
+        \\  parameter real k = 2.0;
+        \\  aliasparam kk = k;
+        \\  analog I(p, n) <+ w * k * V(p, n);
+        \\endmodule
+    );
+    defer r.deinit(gpa);
+    try expectAstGen(gpa, r.ok.text);
+    const t = r.ok.text;
+    try std.testing.expect(std.mem.find(u8, t, "pub const instance_params = [_][]const u8{\n    \"w\",\n};") != null);
+    try std.testing.expect(std.mem.find(u8, t, "pub const osdi_param_names = \"w\\x00$mfactor\\x00w\\x00k\\x00kk\\x00\";") != null);
+}
+
 test "D7 §3.4.7 an aliasparam is a card field that writes its original" {
     // Oracle: the old backend's text for this source (alias_card_write_
     // sets_original_given.va's): `trise` a field, `derive` copying it to
@@ -850,11 +872,37 @@ test "L10: $table_model beside noise/ac_stim does not mutate *const Instance in 
     );
     defer r.deinit(gpa);
     try expectAstGen(gpa, r.ok.text);
-    // `noiseCore` takes `*const Instance`, so it must not mutate `inst` directly.
-    const at = std.mem.find(u8, r.ok.text, "fn noiseCore(").?;
+    // `noiseCore` takes `*const Instance`, so it must not mutate `inst` directly
+    // (and is not written at all when every factor is a static ±1).
+    const at = std.mem.find(u8, r.ok.text, "fn noiseCore(") orelse return;
     const end = std.mem.find(u8, r.ok.text[at..], "\npub fn noisePsd(").? + at;
     try std.testing.expect(std.mem.find(u8, r.ok.text[at..end], "inst: *const Instance") == null or
         std.mem.find(u8, r.ok.text[at..end], "inst.table_ready =") == null);
+}
+
+test "§4.6.4.6: a branch contributed to twice keeps the static noise factor" {
+    // Oracle: by hand, and the old device's `noisePsd` (`.coeff = 1`
+    // constants). `I <+ V/r; I <+ white_noise(...)` is the generator added
+    // once: its factor is exactly 1, so no `noiseCore` probe is written.
+    // A second carrier (`x` twice, factor 2) or a reset between the two
+    // statements is not ±1 off the structure and keeps the probe. With no
+    // probe and the arguments in `noiseArgs`, `noiseCore` is not written.
+    const gpa = std.testing.allocator;
+    const cases = [_]struct { text: []const u8, static: bool, core: bool }{
+        .{ .static = true, .core = false, .text = "I(a, b) <+ V(a, b) / r; I(a, b) <+ white_noise(4.0 * 1.3806503e-23 * $temperature / r, \"th\");" },
+        .{ .static = true, .core = true, .text = "I(a, b) <+ V(a, b) / r; I(a, b) <+ -flicker_noise(1e-20, 1.0, \"fl\");" },
+        .{ .static = false, .core = true, .text = "x = white_noise(1.0, \"n\"); I(a, b) <+ x; I(a, b) <+ x;" },
+        .{ .static = false, .core = true, .text = "I(a, b) <+ white_noise(1.0, \"n\"); V(a, b) <+ 0.0; I(a, b) <+ V(a, b) / r;" },
+    };
+    inline for (cases) |c| {
+        var r = try emit(gpa, "module d(a, b); inout a, b; electrical a, b; parameter real r = 1k; real x; analog begin " ++ c.text ++ " end endmodule");
+        defer r.deinit(gpa);
+        try expectAstGen(gpa, r.ok.text);
+        const psd = std.mem.find(u8, r.ok.text, "pub fn noisePsd(").?;
+        try std.testing.expectEqual(c.static, std.mem.find(u8, r.ok.text, "const hot = noiseCore(") == null);
+        try std.testing.expectEqual(c.core, std.mem.find(u8, r.ok.text, "noiseCore(") != null);
+        try std.testing.expectEqual(c.static, std.mem.find(u8, r.ok.text[psd..], "const coeff: f64 = ") != null);
+    }
 }
 
 test "L10: §4.6.4.3 noise_table with array-parameter and card-knot patterns emits noiseTablePoints and derive" {
@@ -1105,4 +1153,29 @@ test "§4.5.12 every `zi_*` call with a period that is not positive is refused, 
     try std.testing.expectEqual(vams.Diag.Code.E0540, r.fail.code.?);
     try std.testing.expectEqual(@as(usize, 1), r.fail.also.len);
     try std.testing.expect(@backingInt(r.fail.inst.?) < @backingInt(r.fail.also[0].inst));
+}
+
+test "§12.32.3 a user task whose output the device reads is reported live (W0852), one whose output nothing reads is not" {
+    // Oracle: the old backend's `emitUnregistered`, which warned of the
+    // task calls its codegen kept: analog_systf_resistor_call.va (`current`
+    // read after the call) has W0852, systf_name_repeated_call_sites.va
+    // (`cur` never read) has none.
+    const gpa = std.testing.allocator;
+    inline for (.{
+        .{ " $my_task(x, V(p, n)); I(p, n) <+ x;", 1 },
+        .{ " $my_task(x, V(p, n)); I(p, n) <+ V(p, n);", 0 },
+    }) |c| {
+        var facts: codegen.Facts = .{};
+        var r = try emitOpts(gpa,
+            \\module d(p, n); inout p, n; electrical p, n; real x;
+            \\  analog begin
+        ++ c[0] ++
+            \\ end
+            \\endmodule
+        , .{ .strict = true, .facts = &facts });
+        defer r.deinit(gpa);
+        defer gpa.free(facts.live_tasks);
+        if (r == .fail) std.debug.print("{s}\n", .{r.fail.msg});
+        try std.testing.expectEqual(@as(usize, c[1]), facts.live_tasks.len);
+    }
 }

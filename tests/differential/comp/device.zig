@@ -106,6 +106,9 @@ fn host(arena: Allocator, io: Io, env: *const std.process.Environ.Map, repo: []c
     assert(repo.len != 0);
     assert(work.len != 0);
     const lib = try std.fs.path.join(arena, &.{ repo, "lib" });
+    // The build hands Gompute's root relative to the build root; the host
+    // builds in `work`, so the path is resolved here, as `exe_new` is.
+    const gompute = try Io.Dir.cwd().realPathFileAlloc(io, options.gompute_math, arena);
     // The modules, each `--dep` naming one import of the `-M` after it.
     const build = [_][]const u8{
         "zig",                                                                        "build-exe",
@@ -119,7 +122,7 @@ fn host(arena: Allocator, io: Io, env: *const std.process.Environ.Map, repo: []c
         try std.fmt.allocPrint(arena, "-Mstd_sim={s}/std/sim.zig", .{lib}),           "--dep",
         "contract",                                                                   "--dep",
         "gompute_math",                                                               try std.fmt.allocPrint(arena, "-Mstd_kernels={s}/std/kernels.zig", .{lib}),
-        try std.fmt.allocPrint(arena, "-Mgompute_math={s}", .{options.gompute_math}), try std.fmt.allocPrint(arena, "-Mcontract={s}/contract.zig", .{lib}),
+        try std.fmt.allocPrint(arena, "-Mgompute_math={s}", .{gompute}),              try std.fmt.allocPrint(arena, "-Mcontract={s}/contract.zig", .{lib}),
         try std.fmt.allocPrint(arena, "-Mvams={s}/std/vams.zig", .{lib}),             "-femit-bin=host",
     };
     const b = try child(arena, io, env, work, &build);

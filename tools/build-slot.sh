@@ -13,7 +13,11 @@
 # Usage: tools/build-slot.sh <worktree> <zig build args...>
 #        tools/build-slot.sh selftest   (the script's own oracle, in `test`)
 set -u
+# Heavy slots: one per ~8 GB above 6 GB of RAM, 2 to 6 (a corpus step peaks near 7.5 GB);
+# VERA_HEAVY_SLOTS overrides. cache-budget.sh computes the same count.
+heavy_slots=${VERA_HEAVY_SLOTS:-$(awk '/MemTotal/{n=int(($2/1048576-6)/8); print (n<2?2:(n>6?6:n))}' /proc/meminfo)}
 if [ "${1:-}" = selftest ]; then
+  export VERA_HEAVY_SLOTS=2 heavy_slots=2
   # Scratch HOME (the locks), a scratch worktree whose tests/conformance matches its pin, and
   # stubs on PATH: `nix develop -c` runs its command, `zig` logs its start and sleeps.
   T=$(mktemp -d) || exit 1
@@ -92,7 +96,8 @@ kind=heavy; [ $filtered = 1 ] && kind=small
 exec {q}>"$HOME/.cache/vera-$kind.queue.lock"
 flock "$q"
 while true; do
-  for s in 0 1; do
+  n=2; [ $kind = heavy ] && n=$heavy_slots
+  for s in $(seq 0 $((n - 1))); do
     exec {fd}>"$HOME/.cache/vera-$kind.$s.lock"
     if flock -n "$fd"; then
       exec {q}>&-

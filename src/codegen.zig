@@ -80,6 +80,11 @@ pub const Options = struct {
 pub const Facts = struct {
     /// §4.6.4.6 two noise rows share one generator (correlated noise).
     shared_noise: bool = false,
+    /// §12.32.3 the user system task calls whose output arguments the
+    /// device reads afterwards, in source order (W0852 at each, as the old
+    /// device warned of the calls it kept). Allocated with `generate`'s
+    /// `gpa`; the caller frees it.
+    live_tasks: []Air.Inst.Index = &.{},
 };
 
 /// §9.4's modes: the device's `say` records the prints, nothing does, or

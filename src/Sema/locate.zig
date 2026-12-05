@@ -8,11 +8,15 @@
 //! - `pub const Span = struct` (`bytes`)
 //! - `pub fn inst(tree: *const Ast, vir: *const Vir, src: Inst.Ref) ?Span`
 //! - `pub fn part(tree: *const Ast, vir: *const Vir, src: Inst.Ref, p: Zcu.Part) ?Span`
+//! - `pub const Place = struct`, `pub fn placeDisplays(gpa: std.mem.Allocator, ip: *InternPool, device: *Air.Device, srcs: []const Sema.Analysis.Src, where: anytype) std.mem.Allocator.Error!void`
 
 const std = @import("std");
 const assert = std.debug.assert;
 const vams = @import("vams");
 const Zcu = @import("../Zcu.zig");
+const Sema = @import("../Sema.zig");
+const Air = @import("air");
+const InternPool = @import("intern_pool");
 const Ast = vams.Ast;
 const Vir = vams.Vir;
 const Inst = Vir.Inst;
@@ -88,6 +92,27 @@ pub fn part(tree: *const Ast, vir: *const Vir, src: Inst.Ref, p: Zcu.Part) ?Span
     var t = itemStart(tree, list_open orelse return inst(tree, vir, src), k) orelse return inst(tree, vir, src);
     if (p == .value and tree.tokenTag(t) == .period) t += 3;
     return .{ .token = t };
+}
+
+/// Where a source position is: the name the file was given and its text
+/// (newlines as written), and the byte offset into it.
+pub const Place = struct { name: []const u8, text: []const u8, offset: u32 };
+
+/// Fills each `Device.displays` row's `file` and `line` (§9.4's
+/// `say_sites`, §9.7.3's `status_sites`) from where its call was written:
+/// `where.place(file, src)` answers a `Analysis.Src` with its `Place` or
+/// null, each pipeline through its own preprocessor's map (the driver's,
+/// diff-codegen's `sides.zig`). A row whose call has no place keeps "" and 0.
+pub fn placeDisplays(gpa: std.mem.Allocator, ip: *InternPool, device: *Air.Device, srcs: []const Sema.Analysis.Src, where: anytype) std.mem.Allocator.Error!void {
+    for (device.displays.items(.call), device.displays.items(.file), device.displays.items(.line)) |call, *file, *line| {
+        assert(@backingInt(call) < srcs.len);
+        const at = srcs[@backingInt(call)];
+        if (at.src == .none) continue;
+        const p = where.place(at.file, at.src) orelse continue;
+        assert(p.offset <= p.text.len);
+        file.* = try ip.getString(gpa, p.name);
+        line.* = @intCast(std.mem.count(u8, p.text[0..p.offset], "\n") + 1);
+    }
 }
 
 // ---- private ----

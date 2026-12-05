@@ -230,6 +230,34 @@ test "--emit-verilog: an RC's delay is tau·ln2, and a non-finite charge is refu
     }
 }
 
+test "--emit-verilog: a transition whose td is inf is refused by node, not printed (#47)" {
+    // Provenance: tests/unit/verilog_tests.zig:171 (#47). Oracle: §4.5.8 a
+    // delay is a number of seconds; before #47 td = inf printed `inf` and
+    // td = NaN was dropped to 0 ns by `@max`. The legal neighbour, td = 1n,
+    // is the same device's 1 ns. A NaN td (no card text spells one) is
+    // `sample.zig`'s `test later`.
+    const src = "`include \"disciplines.vams\"\nmodule tr(a, y, vdd, vss); inout a, y, vdd, vss; electrical a, y, vdd, vss;\n" ++
+        "  parameter real td = 1n;\n  analog I(y, vss) <+ V(y, vss) - transition(V(a, vss), td);\nendmodule\n";
+    for ([_]struct { []const Compilation.Config.Override, u8, []const u8 }{
+        .{ &.{}, 0, "parameter real vera_rise_y = 1.000000; // ns" },
+        .{ &.{.{ .name = "td", .text = "inf", .value = std.math.inf(f64) }}, 1, "--emit-verilog: node `y`: its delay is not finite" },
+    }) |r| {
+        const overrides, const status, const want = r;
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        var paths: std.heap.ArenaAllocator = .init(std.testing.allocator);
+        defer paths.deinit();
+        const comp = try compileText(paths.allocator(), &tmp, "tr.va", src, .{ .target = .verilog, .overrides = overrides, .verilog = .{ .digital_pins = "a,y" } });
+        defer comp.destroy();
+        const text = if (comp.outputs.status == 0) comp.outputs.out.items else comp.outputs.err.items;
+        std.testing.expectEqual(status, comp.outputs.status) catch |e| {
+            std.debug.print("{s}\n", .{text});
+            return e;
+        };
+        try std.testing.expect(std.mem.find(u8, text, want) != null);
+    }
+}
+
 test "§7.4.4 a testbench's `//! discipline-resolution detail` reaches Sema's option" {
     // Oracle: the old spine's rule (src/Compilation.zig `compile`): the
     // directive sets detail; without it the command line's mode stands.

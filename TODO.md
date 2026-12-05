@@ -116,7 +116,67 @@ The `bundle/*` branches on origin are inputs (`reconcile.md` §2), not work.
 
 ## 3. The work left, in order
 
-### 3.0a Hand-off, 2026-12-03 (START HERE — exact state & step-by-step pickup)
+### 3.0b Hand-off, 2026-12-04 evening (START HERE; supersedes §3.0a's state)
+
+**Plans (read these, not the old ones):** `research/plan/rest.md` (F1 → release, 444/444
+lines carded, §3.6a NX1-NX8 for `test -Dnext`), `research/plan/codegen-perf.md` (CP1-CP9:
+the new device is 1.3-2x slower than the old on PSP103/EKV today; F9 fails until they land).
+
+**Integration lane:** worktree `.claude/worktrees/lane-b`, branch `lane-b`, tip `bf6b2d76`
+(pushed). Everything below "folded" is in it. NOT yet merged into `claude/keen-brown-3l93e8`.
+- Last full gate (24 steps, scratchpad `gate.sh <wt>` default list incl. `diff-rtlil` and
+  `test-external`) on `d719e131`: 22/24 green; the two reds are fixed since (`8def9b70`
+  render clause re-cites, `d4438b8e` digital-device host path). A full gate on `bf6b2d76`
+  was running at hand-off: read `lane-b/zig-out/gate/status`.
+- To finish: gate green → `cp zig-out/comp.xfail.new tests/differential/comp.xfail` only if
+  `comm -13` of the path columns is empty → commit → merge `lane-b` into
+  `claude/keen-brown-3l93e8` → push (`GIT_CONFIG_GLOBAL=/dev/null git -c
+  credential.helper='!gh auth git-credential' push https://github.com/Scouren/VerA.git <branch>`).
+- `test` green on `5f30bce4`; `test -Dnext` 3 red: tphist_host (NX4, fixed in d4031551, not
+  folded), q_only_latch (NX5, in progress), refused.py --next (4 rows wait on P11).
+
+**Lists on lane-b:** rtlil 0, render 0, codegen 0, comp 340, lower ~55.
+
+**Not yet folded (fold with `scratchpad/fold.sh <lane-b> <hash>`, then check, then gate):**
+`impl-say-int` d4031551 (NX4; also has NX3/NX2/W0852/NX1 folded), `impl-mixed` 9d3c76f1
+(the two E0512 shapes: all 6 external models old accepts now build), `impl-perf-b` b0a8181c
+(CP2). WIP commits (`WIP …`) are checkpoints, not folds.
+
+**Agents and their next cards** (worktree `.claude/worktrees/<name>`, brief scratchpad `IMPL.md`):
+| Agent | Done today | Next |
+|---|---|---|
+| impl-lower-codes (lane A) | C14, C13b, C18 | C19 (WIP), MX2, C12, C8, C20 (+ rest.md C12b/C9b) |
+| impl-p13 (lane B) | P13b/c, RSS fix 880cd544, interp c6b3b7eb, FC1+FC2 | ZL (WIP 1b5592bf), TX1 (WIP 391f8236), TX2 |
+| impl-say-int (lane C) | WN1, CG2, CG1 a-d, NX3, NX2, NX1, status %d, NX4 | NX5 (field_use, decided: build it), then CG1 e/f |
+| impl-switch (lane D) | SW0, P1, P14+NX7, NX6, NX8, RR1, clause check, P2+P3, d4438b8e | P12b, then rest.md lane D |
+| impl-mixed | MX1-d, folded-param refusal, BSIM-CMG E0514, stamp crash, instance_params, E0512 shapes | MX1 rows a, b (+ evidence for row e) |
+| impl-perf-a | — | CP1 (WIP) → CP3a (merge CP2 b0a8181c first) → CP3b → CP4 → CP6 → CP7 |
+| impl-perf-b | CP2 b0a8181c | CP5 (WIP) → CP8 → CP9 (if it can land pre-switch) |
+| impl-gate-cache | GC1 36a3a29d, GC2 87c528b1 (not folded) | (b): root the libraries' math module at kernels/math.zig only; unconfirmed |
+| impl-fast-test | done, folded (test 145 s → 44 s, tools/quick.sh) | — |
+
+**Lead queue (mine):**
+1. Rulings batch, each checked against its fixture's `//! lrm`/`//! inherited` (the clause
+   check enforces it): clog2_nested_contexts W0653 (old warns on a constant divisor);
+   drive_strength_unsupported (unforced unknown's start value); noise_generator_without_branch
+   (new keeps a ground net's row, §3.6.4); reject_vera_timepoint_reads_iterate (after L1);
+   ac_stim_quadrature (L4, one `--run` diff first); impl-lower-codes' two lower rulings
+   (named_block_local_by_hierarchical_name, generate_block_name_found_in_a_parent_module).
+2. L1: unfiltered `diff-float -Dfloat-rebaseline=true` (needs c6b3b7eb, folded), accept certs.
+3. L5: four PRs to `main` (DB1 patch, eea0677d, d557c6c8, 5088990a + an issue).
+4. Early `conformance-next` (2,771 external rows and 965 decks never run on the new driver).
+5. Zig fork (`github:OmarSiwy/Temp_Zig_Fork/parallel-sema-0.18-d924f83bf`, CI green, no
+   prebuilt yet): build it in a free heavy slot (`flock ~/.cache/vera-heavy.0.lock nix build`,
+   ~30 min, 8 GB), then measure on a branch: PSP103/EKV/1,024-instance device builds with
+   pinned vs `-fllvm-parts=8` vs `+ -fllvm-split=thin` (build s, RSS, iterate ns, and bytes
+   identical across runs: the fork had one unreproduced threaded symbol-name flake).
+
+**Rules learned today:** agents drift off order (say "do X now, nothing first"); they idle
+on builds (watch their logs yourself); never rewrite a reported commit; `pgrep -f` matches
+its own command line; fold only when no gate runs in that worktree; heavy-slot locks are
+`~/.cache/vera-heavy.{0,1}.lock` (build-slot.sh), other sessions use them to share memory.
+
+### 3.0a Hand-off, 2026-12-03 (historical; superseded by §3.0b)
 
 **Current trunk:** `claude/keen-brown-3l93e8` (will become `main` after switchover C1–C8; old `main` is kept untouched for now).
 **Saved WIP branch:** `l11b-timer-tol` @ `46f128a3` (unverified 11-file implementation of L11b / Issue #136 timer deadline tolerance — do NOT merge before verifying!).

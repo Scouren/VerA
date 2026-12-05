@@ -613,6 +613,13 @@ fn runBatch(gpa: Allocator, arena: Allocator, io: Io, qs: *[2]link.Queue, work: 
                 try whys.put(arena, r.rel, try arena.print("the unknowns differ: old {d}, new {d}", .{ nu[0], nu[1] }));
                 continue;
             }
+            // The OSDI host tables the new device carries are the ones the
+            // host derives (`Tables(D).literal_error`, lib/osdi_dyn/tables.zig).
+            const LiteralFn = *const fn () callconv(.c) ?[*:0]const u8;
+            if (libs[1].lookup(LiteralFn, try arena.printSentinel("cg_n{d}_literal", .{k}, 0)).?()) |m| {
+                try whys.put(arena, r.rel, try arena.print("carried host table: {s}", .{std.mem.span(m)}));
+                continue;
+            }
             var rn = r;
             const old_site = libs[0].lookup(SiteFn, try arena.printSentinel("cg_o{d}_site", .{k}, 0)).?;
             if (rn.ruled) |*ru| if (ru.drops.len != 0) {
@@ -707,7 +714,8 @@ fn buildOne(gpa: Allocator, io: Io, q: *link.Queue, dir: []const u8, contract: [
         .{ .name = "contract", .root = contract },
         .{ .name = "gompute_math", .root = options.gompute_math },
         .{ .name = "std_kernels", .root = kernels, .deps = &.{ "contract", "gompute_math" } },
-        .{ .name = "dyn", .root = dyn, .deps = &.{ "contract", "std_kernels" } },
+        .{ .name = "osdi_dyn", .root = try std.fs.path.join(arena, &.{ repo_env.repoRoot(), "lib", "osdi_dyn.zig" }), .deps = &.{"contract"} },
+        .{ .name = "dyn", .root = dyn, .deps = &.{ "contract", "std_kernels", "osdi_dyn" } },
     });
     var devices: Io.Writer.Allocating = .init(arena);
     var names: Io.Writer.Allocating = .init(arena);

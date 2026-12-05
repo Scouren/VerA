@@ -136,20 +136,22 @@ fn refuseScalar(s: *Sema, b: *Block, tag: SysFn.Tag, k: usize, src: Inst.Ref) Al
 pub fn interp(s: *Sema, b: *Block, attrs: Vir.List(Inst.Attr), src: Inst.Ref) Allocator.Error!?bool {
     const vir = b.unit.vir;
     var out: ?bool = null;
-    for (vir.list(Inst.Attr, attrs)) |a| if (std.mem.eql(u8, vir.string(a.name), "vera_interp")) {
+    // The old caret: the attribute's name (`Part.attr`, by its position).
+    for (vir.list(Inst.Attr, attrs), 0..) |a, k| if (std.mem.eql(u8, vir.string(a.name), "vera_interp")) {
+        const at: @import("../Zcu.zig").Part = .{ .attr = @intCast(k) };
         out = false;
         if (a.value.len == 0) continue;
         if (@import("attr.zig").readsParam(vir, a.value)) {
-            try s.failRule(.{ .part = .interp }, .E0524, b.unit.file, src, "the value depends on the model card", .{});
+            try s.failRule(.{ .part = at }, .E0524, b.unit.file, src, "the value depends on the model card", .{});
             continue;
         }
         const c = (try decl.foldBody(s, b.unit, a.value)) orelse {
-            try s.failRule(.{ .part = .interp }, .E0524, b.unit.file, src, "", .{});
+            try s.failRule(.{ .part = at }, .E0524, b.unit.file, src, "", .{});
             continue;
         };
         const v = c.asReal();
         if (v != 1 and v != 2) {
-            try s.failRule(.{ .part = .interp }, .E0524, b.unit.file, src, "", .{});
+            try s.failRule(.{ .part = at }, .E0524, b.unit.file, src, "", .{});
             continue;
         }
         out = v == 2;

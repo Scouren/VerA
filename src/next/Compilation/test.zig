@@ -681,3 +681,170 @@ test "§9.4/§9.7.3 a recorded task and a status site carry the file and line th
     try std.testing.expect(std.mem.find(u8, text[say..], "d.va\", .line = 5,") != null);
     try std.testing.expect(std.mem.find(u8, text, "d.va\", .line = 6 }") != null);
 }
+
+/// Lints `body` (after the disciplines include) and expects a report of
+/// `code` whose primary span is the text `at`, written once in `body`, and,
+/// for a non-empty `label`, a second span on the text `label_at` with that
+/// text.
+fn expectSpan(comptime body: []const u8, code: @import("vams").Diag.Code, at: []const u8, label_at: []const u8, label: []const u8) !void {
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var paths: std.heap.ArenaAllocator = .init(gpa);
+    defer paths.deinit();
+    const src = "`include \"disciplines.vams\"\n" ++ body;
+    const comp = try compileText(paths.allocator(), &tmp, "m.va", src, .{ .target = .lint });
+    defer comp.destroy();
+    var errors = try comp.getAllErrors();
+    defer errors.deinit(gpa);
+    const i = for (errors.messages()) |i| {
+        if (errors.message(i).tag.code == code) break i;
+    } else return error.TestExpectedCode;
+    const loc = errors.message(i).loc;
+    try std.testing.expectEqualStrings(at, src[loc.start..loc.end]);
+    const labels = errors.labels(i);
+    if (label.len == 0) return std.testing.expectEqual(@as(usize, 0), labels.len);
+    try std.testing.expectEqual(@as(usize, 1), labels.len);
+    try std.testing.expectEqualStrings(label_at, src[labels[0].loc.start..labels[0].loc.end]);
+    try std.testing.expectEqualStrings(label, errors.string(labels[0].text));
+}
+
+test "TX2 each report sits where the old driver put it" {
+    // Oracle: the old driver's `-->` lines on the fixtures of
+    // research/plan/rest.md TX2 (comp.xfail's old column), by row.
+    // b genvar_assigned_outside_loop: the target, not the `=`.
+    try expectSpan(
+        \\module m(p); inout p; electrical p; genvar index;
+        \\  analog begin index = 3; I(p) <+ V(p); end
+        \\endmodule
+    , .E0313, "index", "", "");
+    // d replication_negative_count_rejected: the count, not the `{`.
+    try expectSpan(
+        \\module m(p); inout p; electrical p; integer k;
+        \\  analog begin k = {-1{4'd3}}; I(p) <+ V(p) * k; end
+        \\endmodule
+    , .E0327, "-", "", "");
+    // g reject_absdelay_vera_interp_value: the attribute's name.
+    try expectSpan(
+        \\module m(p, n); inout p, n; electrical p, n; real y;
+        \\  analog begin y = absdelay (* vera_interp = 3 *) (V(p, n), 1n); I(p, n) <+ y; end
+        \\endmodule
+    , .E0524, "vera_interp", "", "");
+    // h case_duplicate_default_invalid: the `case`.
+    try expectSpan(
+        \\module m(p); inout p; electrical p; integer s; real x;
+        \\  analog begin s = 1; case (s) 0: x = 1.0; default: x = 2.0; default: x = 3.0; endcase I(p) <+ x; end
+        \\endmodule
+    , .E0427, "case", "", "");
+    // i event_on_a_system_function_rejected: the event expression.
+    try expectSpan(
+        \\module m(p); inout p; electrical p; real x;
+        \\  analog begin @($abstime) x = 1.0; I(p) <+ x; end
+        \\endmodule
+    , .E0706, "$abstime", "", "");
+    // k oomr_variable_read_rejected: the path's first name.
+    try expectSpan(
+        \\module m(p); inout p; electrical p; kid device(p);
+        \\  analog I(p) <+ device.local_value;
+        \\endmodule
+        \\module kid(q); inout q; electrical q; real local_value;
+        \\  analog begin local_value = 1.0; I(q) <+ local_value; end
+        \\endmodule
+    , .E0910, "device", "", "");
+    // q event_bounds_absdelta_negative_delta_rejected: the argument.
+    try expectSpan(
+        \\module m(p); inout p; electrical p; reg sampled;
+        \\  always @(absdelta(V(p), -0.25, 1p, 1m, 1)) sampled = 1;
+        \\  analog I(p) <+ 0.0;
+        \\endmodule
+    , .E0517, "-", "", "");
+    // r initial_value_does_not_fold_rejected: the target.
+    try expectSpan(
+        \\module m(p); inout p; electrical p; integer d;
+        \\  initial d = 1 / 0;
+        \\  analog I(p) <+ V(p);
+        \\endmodule
+    , .E0433, "d", "", "");
+}
+
+test "TX2 step 0: a failure carries a label, a digital function's declaration" {
+    // Oracle: digital_function_from_analog_unsupported's old report (row o):
+    // the call, and `digital_scale` is declared here, without `analog`.
+    try expectSpan(
+        \\module m(p); inout p; electrical p;
+        \\  function real digital_scale; input real value; digital_scale = 2.0 * value; endfunction
+        \\  analog I(p) <+ digital_scale(V(p));
+        \\endmodule
+    , .E0436, "digital_scale", "function", "`digital_scale` is declared here, without `analog`");
+}
+
+test "getAllErrors reads the same diagnostics every time it is called" {
+    // Oracle: the call's own first answer. diff-float's label check reads
+    // the bundle once per unit, and a second call had lost the air
+    // passes' W0650s (`comp.wip` was drained), so units 1 and 2 of
+    // charge_sites_two_on_one_pin "printed no W0650" in process while
+    // `vera-next --lint` printed all three.
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var paths: std.heap.ArenaAllocator = .init(gpa);
+    defer paths.deinit();
+    const src =
+        \\`include "disciplines.vams"
+        \\module m(g, s, d); inout g, s, d; electrical g, s, d;
+        \\  parameter real cgs = 1p; parameter real cgd = 1p;
+        \\  analog begin
+        \\    I(g, s) <+ ddt(cgs * V(g, s));
+        \\    I(g, d) <+ ddt(cgd * V(g, d));
+        \\  end
+        \\endmodule
+        \\
+    ;
+    const comp = try compileText(paths.allocator(), &tmp, "m.va", src, .{ .target = .lint });
+    defer comp.destroy();
+    var counts: [2]usize = .{ 0, 0 };
+    for (&counts) |*n| {
+        var errors = try comp.getAllErrors();
+        defer errors.deinit(gpa);
+        for (errors.messages()) |i| n.* += @intFromBool(errors.message(i).tag.code == .W0650);
+    }
+    try std.testing.expectEqual(@as(usize, 2), counts[0]);
+    try std.testing.expectEqual(counts[0], counts[1]);
+}
+
+test "W0650 reports two units a macro expansion locates at one place, as the old driver did" {
+    // Oracle: the old driver on exhaustive/ddt_charge.va, whose `CHECK`
+    // expands `ddt(c * V(p, n))` twice at one invocation: it warns units 0
+    // and 1 there; the bundle's dedupe (same code, file and start) kept
+    // only unit 0 while the prover rated both `.strict`.
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var paths: std.heap.ArenaAllocator = .init(gpa);
+    defer paths.deinit();
+    const src =
+        \\`include "disciplines.vams"
+        \\`define TWICE(e) x = (e) + (e)
+        \\module m(p, n); inout p, n; electrical p, n; parameter real c = 1p; real x;
+        \\  analog begin
+        \\    `TWICE(ddt(c * V(p, n)));
+        \\    I(p, n) <+ x;
+        \\  end
+        \\endmodule
+        \\
+    ;
+    const comp = try compileText(paths.allocator(), &tmp, "m.va", src, .{ .target = .lint });
+    defer comp.destroy();
+    const strict = for (comp.float.?.verdict.modes) |m| {
+        if (m == .strict) break true;
+    } else false;
+    try std.testing.expect(strict);
+    var n_strict: usize = 0;
+    for (comp.float.?.verdict.modes) |m| n_strict += @intFromBool(m == .strict);
+    var errors = try comp.getAllErrors();
+    defer errors.deinit(gpa);
+    var n: usize = 0;
+    for (errors.messages()) |i| n += @intFromBool(errors.message(i).tag.code == .W0650);
+    try std.testing.expect(n_strict >= 2);
+    try std.testing.expectEqual(n_strict, n);
+}

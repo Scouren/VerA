@@ -95,7 +95,6 @@ pub fn part(tree: *const Ast, vir: *const Vir, src: Inst.Ref, p: Zcu.Part) ?Span
             };
         },
         .bound => |k| return .{ .token = bound(tree, vir, src, k) orelse return inst(tree, vir, src) },
-        .interp => return .{ .token = named(tree, instToken(tree, vir, src) orelse return null, "vera_interp") orelse return inst(tree, vir, src) },
         // The token before argument k: the `,` that opened it.
         .before_arg => |k| {
             const t = itemStart(tree, argOpen(tree, vir, src) orelse return inst(tree, vir, src), k) orelse return inst(tree, vir, src);
@@ -289,22 +288,6 @@ fn argOpen(tree: *const Ast, vir: *const Vir, src: Inst.Ref) ?Token {
     if (tree.tokenTag(t + 1) == .l_paren and tree.tokenTag(t) != .at_sign) return t + 1;
     // An `@( fn(...) )` statement: the event function's own `(`.
     if (tree.tokenTag(t) == .at_sign and tree.tokenTag(t + 1) == .l_paren and tree.tokenTag(t + 3) == .l_paren) return t + 3;
-    return null;
-}
-
-/// The identifier `word` nearest token `at` in its statement: back to the
-/// `;` before it, then on to the `;` after it; null for none.
-fn named(tree: *const Ast, at: Token, word: []const u8) ?Token {
-    var t = at;
-    // Bounded by `at`: each turn moves one token back.
-    while (t > 0 and tree.tokenTag(t) != .semicolon) : (t -= 1) {
-        if (tree.tokenTag(t) == .identifier and std.mem.eql(u8, tree.tokenSlice(t), word)) return t;
-    }
-    t = at;
-    // Bounded by the token count: each turn moves one token on.
-    while (tree.tokenTag(t) != .eof and tree.tokenTag(t) != .semicolon) : (t += 1) {
-        if (tree.tokenTag(t) == .identifier and std.mem.eql(u8, tree.tokenSlice(t), word)) return t;
-    }
     return null;
 }
 

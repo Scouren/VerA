@@ -113,6 +113,10 @@ pub fn plan(dg: *DeclGen) Error!void {
         .load => if (data.un_op.toIndex()) |l| {
             if (!to_systf[i]) loaded[@backingInt(l)] = true;
         },
+        .eload => {
+            const x = dg.air.extraData(Air.Elem, data.pl_op.payload).data;
+            @memset(loaded[@backingInt(x.base)..][0..x.count], true);
+        },
         else => {}, // else: neither writes nor reads a slot
     };
     for (tags, datas, 0..) |tag, data, i| {

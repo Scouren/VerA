@@ -155,7 +155,7 @@ pub fn isPure(s: *Sema, insts: []const Air.Inst.Index, depth: u32) bool {
                 if (!isPure(s, bodyOf(s, then_at, lens[0]), depth + 1)) return false;
                 if (!isPure(s, bodyOf(s, then_at + lens[0], lens[1]), depth + 1)) return false;
             },
-            .load, .assign, .path_prev, .path_acc, .opt_barrier, .dstop, .store, .fload, .iload, .anew => return false,
+            .load, .assign, .eload, .eassign, .path_prev, .path_acc, .opt_barrier, .dstop, .store, .fload, .iload, .anew => return false,
             else => switch (Air.tag_info.getPtrConst(tag).class) { // else: every other Air instruction takes the general case
                 .un_op, .bin_op => {},
                 else => return false,

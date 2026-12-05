@@ -2749,3 +2749,29 @@ test "C8: §9.20 an alias a parameter chooses is chosen at every read; a contrib
         \\endmodule
     , .E0812, "`n1` is aliased under a parameter condition; VerA answers only a potential probe of it, not a contribution, a flow or a ddx");
 }
+
+test "§3.2.2 a run-time subscript costs one instruction, whatever the array's length" {
+    // Oracle: the instruction count itself. Every element is one `alloc`;
+    // past those, a read and a write at run-time subscripts must not grow
+    // with the length (they were a `select` chain over every element and
+    // an `assign` per element: ESPice's ltra, 6 arrays of 8,192, lowered
+    // to 2.85 M instructions and took 523 s, research/plan/g0-measure.md).
+    var o = try lower(
+        \\module m(p, n); inout p, n; electrical p, n;
+        \\  real h[0:65535]; integer k;
+        \\  analog begin
+        \\    @(initial_step) for (k = 0; k < 65536; k = k + 1) h[k] = 0.0;
+        \\    k = V(p, n) > 0.0;
+        \\    h[k] = V(p, n);
+        \\    I(p, n) <+ h[k] + h[2];
+        \\  end
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
+    const air = o.analysis.?.air;
+    var allocs: usize = 0;
+    for (air.instructions.items(.tag)) |t| allocs += @intFromBool(t == .alloc);
+    try std.testing.expect(allocs >= 65536);
+    try std.testing.expect(air.instructions.len - allocs < 1000);
+}

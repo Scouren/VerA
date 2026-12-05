@@ -61,8 +61,10 @@ pub const Result = struct {
 /// (`escaped`), or carried a varying value out (`data`).
 const Frame = struct { inst: Inst.Index, entry: bool, varied: bool = false, escaped: bool = false, data: bool = false };
 
-/// The program order `number` gives, and every `assign` in it.
-const Order = struct { pos: []const u32, loop_of: []const u32, assigns: []const u32 };
+/// The program order `number` gives, and per slot the writes in it: an
+/// `assign` to the slot, or an `eassign` to the array it is an element of
+/// (`writers[off[s]..off[s + 1]]`), so a `load` scans only its own slot's.
+const Order = struct { pos: []const u32, loop_of: []const u32, off: []const u32, writers: []const u32 };
 
 /// One fixpoint's tables; every slice per instruction, in `arena`.
 const Scan = struct {
@@ -168,6 +170,15 @@ const Scan = struct {
                     // The write itself, for `reaches` (`.timepoint`).
                     if (s.order != null) s.raise(i);
                 },
+                // §3.2.2 an element write may write any element: each varies
+                // with the index, the value or the control.
+                .eassign => {
+                    const x = s.air.extraData(Air.ElemAssign, data.pl_op.payload).data;
+                    if (ctl or s.varies(data.pl_op.operand) or s.varies(x.value)) {
+                        for (0..x.count) |e| s.raise(@backingInt(x.base) + @as(u32, @intCast(e)));
+                        if (s.order != null) s.raise(i);
+                    }
+                },
                 else => |tag| if (s.rule(tag, data, i) or s.underControl(tag, ctl)) s.raise(i), // else: the value tags
             }
         }
@@ -207,6 +218,15 @@ const Scan = struct {
             .arg, .anew => false,
             .probe => true,
             .load => if (s.order) |o| s.reaches(o, i, data.un_op) else s.vary[@backingInt(data.un_op.toIndex().?)],
+            .eload => blk: {
+                const x = s.air.extraData(Air.Elem, data.pl_op.payload).data;
+                if (s.varies(data.pl_op.operand)) break :blk true;
+                for (0..x.count) |e| {
+                    const slot: Inst.Ref = .fromIndex(@fromBackingInt(@backingInt(x.base) + @as(u32, @intCast(e))));
+                    if (if (s.order) |o| s.reaches(o, i, slot) else s.varies(slot)) break :blk true;
+                }
+                break :blk false;
+            },
             // §5.6.1.2: the latches move with every accepted solve.
             .path_prev, .path_acc => s.mode == .solve or s.varies(data.un_op),
             .call => blk: {
@@ -246,9 +266,10 @@ const Scan = struct {
     /// write after the load in program order reaches it only through a loop
     /// around both (the old IR's SSA: a read is its reaching definitions).
     fn reaches(s: *const Scan, o: Order, i: u32, slot: Inst.Ref) bool {
-        if (o.pos[i] == none_pos) return s.vary[@backingInt(slot.toIndex().?)];
-        for (o.assigns) |a| {
-            if (s.datas[a].bin_op.lhs != slot or !s.vary[a]) continue;
+        const sl = @backingInt(slot.toIndex().?);
+        if (o.pos[i] == none_pos) return s.vary[sl];
+        for (o.writers[o.off[sl]..o.off[sl + 1]]) |a| {
+            if (!s.vary[a]) continue;
             if (o.pos[a] < o.pos[i] or sharesLoop(o.loop_of, i, a)) return true;
         }
         return false;
@@ -326,17 +347,23 @@ pub fn pruneHeld(gpa: Allocator, air: Air, ip: *const InternPool, calls: []const
     @memset(pos, std.math.maxInt(u32));
     var next: u32 = 0;
     try number(air, air.mainBody(), std.math.maxInt(u32), pos, loop_of, &next, 0);
+    // Per slot its writes and reads, one pass each (a scan of every
+    // instruction per write was quadratic in the body).
+    var writes: std.ArrayList([2]u32) = .empty;
+    try slotPairs(arena, air, pos, .write, &writes);
+    var reads: std.ArrayList([2]u32) = .empty;
+    try slotPairs(arena, air, pos, .read, &reads);
+    const w = try byKey(arena, n, writes.items);
+    const r = try byKey(arena, n, reads.items);
     const keep = try gpa.alloc(bool, held.len);
     for (held, keep) |h, *k| {
         assert(s.tags[@backingInt(h)] == .alloc);
-        const slot = Inst.Ref.fromIndex(h);
+        const sl = @backingInt(h);
         k.* = false;
-        for (0..n) |a| {
-            if (s.tags[a] != .assign or s.datas[a].bin_op.lhs != slot or pos[a] == std.math.maxInt(u32)) continue;
+        for (w.vals[w.off[sl]..w.off[sl + 1]]) |a| {
             if (s.ctl[a]) k.* = true;
-            for (0..n) |l| {
-                if (s.tags[l] != .load or s.datas[l].un_op != slot or pos[l] == std.math.maxInt(u32)) continue;
-                if (pos[l] < pos[a] or sharesLoop(loop_of, @intCast(l), @intCast(a))) k.* = true;
+            for (r.vals[r.off[sl]..r.off[sl + 1]]) |l| {
+                if (pos[l] < pos[a] or sharesLoop(loop_of, l, a)) k.* = true;
             }
         }
     }
@@ -356,11 +383,48 @@ fn orderOf(arena: Allocator, air: Air) Allocator.Error!Order {
     @memset(pos, none_pos);
     var next: u32 = 0;
     try number(air, air.mainBody(), none_pos, pos, loop_of, &next, 0);
-    var assigns: std.ArrayList(u32) = .empty;
-    for (air.instructions.items(.tag), pos, 0..) |t, p, a| {
-        if (t == .assign and p != none_pos) try assigns.append(arena, @intCast(a));
+    var pairs: std.ArrayList([2]u32) = .empty;
+    try slotPairs(arena, air, pos, .write, &pairs);
+    const csr = try byKey(arena, n, pairs.items);
+    return .{ .pos = pos, .loop_of = loop_of, .off = csr.off, .writers = csr.vals };
+}
+
+/// `(slot, instruction)` for every numbered write (`.write`: `assign`, and
+/// `eassign` once per element) or read (`.read`: `load`, `eload`) of a slot.
+fn slotPairs(arena: Allocator, air: Air, pos: []const u32, what: enum { write, read }, out: *std.ArrayList([2]u32)) Allocator.Error!void {
+    for (air.instructions.items(.tag), air.instructions.items(.data), pos, 0..) |t, d, p, ii| {
+        if (p == none_pos) continue;
+        const i: u32 = @intCast(ii);
+        switch (t) {
+            .assign => if (what == .write) try out.append(arena, .{ @backingInt(d.bin_op.lhs.toIndex().?), i }),
+            .load => if (what == .read) try out.append(arena, .{ @backingInt(d.un_op.toIndex().?), i }),
+            .eassign => if (what == .write) {
+                const x = air.extraData(Air.ElemAssign, d.pl_op.payload).data;
+                for (0..x.count) |e| try out.append(arena, .{ @backingInt(x.base) + @as(u32, @intCast(e)), i });
+            },
+            .eload => if (what == .read) {
+                const x = air.extraData(Air.Elem, d.pl_op.payload).data;
+                for (0..x.count) |e| try out.append(arena, .{ @backingInt(x.base) + @as(u32, @intCast(e)), i });
+            },
+            else => {}, // else: no other tag reads or writes a slot
+        }
     }
-    return .{ .pos = pos, .loop_of = loop_of, .assigns = assigns.items };
+}
+
+/// `pairs` grouped by key (a counting sort): `vals[off[k]..off[k + 1]]`.
+fn byKey(arena: Allocator, n: usize, pairs: []const [2]u32) Allocator.Error!struct { off: []u32, vals: []u32 } {
+    const off = try arena.alloc(u32, n + 1);
+    @memset(off, 0);
+    for (pairs) |p| off[p[0] + 1] += 1;
+    for (0..n) |k| off[k + 1] += off[k];
+    const vals = try arena.alloc(u32, pairs.len);
+    const fill = try arena.dupe(u32, off[0..n]);
+    for (pairs) |p| {
+        vals[fill[p[0]]] = p[1];
+        fill[p[0]] += 1;
+    }
+    assert(off[n] == pairs.len);
+    return .{ .off = off, .vals = vals };
 }
 
 /// The first varying condition (`conds`) or value inside `insts`, in walk order.
@@ -383,8 +447,8 @@ fn firstIn(s: *const Scan, insts: []const Inst.Index, pass: Pass, depth: u32) ?I
                 const x = s.air.extraData(Air.CondBr, data.pl_op.payload);
                 if (firstIn(s, s.air.body(x.end, x.data.then_body_len + x.data.else_body_len), pass, depth + 1)) |f| return f;
             },
-            .alloc, .assign, .br, .repeat, .ret => {},
-            .load => if (pass == .any and s.vary[i]) return inst,
+            .alloc, .assign, .eassign, .br, .repeat, .ret => {},
+            .load, .eload => if (pass == .any and s.vary[i]) return inst,
             else => if (pass != .cond and s.vary[i]) return inst, // else: the value tags
         }
     }

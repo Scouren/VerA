@@ -199,7 +199,7 @@ pub fn dynamic(dg: *const DeclGen, ref: Ref) bool {
         const tag = air.instructions.items(.tag)[@backingInt(i)];
         switch (tag) {
             .arg => continue,
-            .alloc, .load, .assign, .call, .probe, .block, .loop, .cond_br, .br, .repeat, .ret, .anew, .store, .fload, .iload, .path_prev, .path_acc => return true,
+            .alloc, .load, .assign, .eload, .eassign, .call, .probe, .block, .loop, .cond_br, .br, .repeat, .ret, .anew, .store, .fload, .iload, .path_prev, .path_acc => return true,
             else => {}, // else: a pure operation over its operands
         }
         var o: Liveness.Operands = .{};

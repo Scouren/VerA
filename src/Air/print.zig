@@ -61,6 +61,16 @@ fn writeInst(air: Air, ip: *const InternPool, w: *std.Io.Writer, inst: Inst.Inde
                 try writeRef(ip, w, @fromBackingInt(a));
             }
         },
+        .eload => {
+            const x = air.extraData(Air.Elem, data.pl_op.payload).data;
+            try w.print("%{d}[{d}], ", .{ @backingInt(x.base), x.count });
+            try writeRef(ip, w, data.pl_op.operand);
+        },
+        .eassign => {
+            const x = air.extraData(Air.ElemAssign, data.pl_op.payload).data;
+            try w.print("%{d}[{d}], ", .{ @backingInt(x.base), x.count });
+            try refs(ip, w, &.{ data.pl_op.operand, x.value });
+        },
         .anew => {
             try writeType(ip, w, data.ty_pl.ty);
             try w.print(", array {d}", .{data.ty_pl.payload});

@@ -314,6 +314,9 @@ fn paramValueRules(l: *Lower, f: u32, i: Inst.Index, p: Inst.Param) Error!void {
         if (o.kind == .name) return l.reject(f, o.inst.toRef(), "§4.10.1: a parameter's value is a constant expression of numbers and previously defined parameters, and this name is neither");
         return l.reject(f, i.toRef(), "a constant expression is required here");
     }
+    // §4.10.1 nor is the parameter itself (`parameter real p = p + 1.0;`).
+    for (b) |x| if (Lower.tag(vir, x) == .decl_ref and @import("../decl.zig").canonical(vir, vir.instructions.items(.data)[@backingInt(x)].decl_tok.decl) == i)
+        return l.reject(f, x.toRef(), "§4.10.1: a parameter's value is a constant expression of numbers and previously defined parameters, and this name is neither");
     // §4.10.3 "module parameters shall not be assigned a constant expression
     // that includes any specify parameters".
     if (p.flags.kind != .specparam and try constness.readsSpecparam(l, vir, value))

@@ -1825,3 +1825,15 @@ test "IEEE 1364-2005 §10.4.5 a constant function reading its local array out of
         \\endmodule
     ));
 }
+
+test "IEEE 1364-2005 §4.10.1 a parameter whose value reads itself is rejected (ivtest pr3061015c ran cleanly)" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const why = try rejection1364(arena.allocator(),
+        \\module top;
+        \\  parameter real p = p + 1.0;
+        \\  initial $display("%f", p);
+        \\endmodule
+    );
+    try std.testing.expect(std.mem.indexOf(u8, why.text, "§4.10.1") != null);
+}

@@ -108,6 +108,8 @@ verilog-a/ch05_analog_behavior/while_false.va 0 old
 verilog-a/ch06_hierarchy/disable_in_a_child_instance.va 0 old
 verilog-a/ch06_hierarchy/elaboration_order_defparam_before_generate.va 0 old
 verilog-a/ch06_hierarchy/if_generate_values_drive_paramset_selection.va 0 label
+verilog-a/ch06_hierarchy/mfactor_conditional_only.va 0 new
+verilog-a/ch06_hierarchy/mfactor_conditional_only.va 1 new
 verilog-a/ch06_hierarchy/mfactor_multiplies_a_flow_contribution.va 0 new
 verilog-a/ch06_hierarchy/oomr_function_unsupported.va 0 label
 verilog-a/ch06_hierarchy/param_given.va 0 label
@@ -162,6 +164,7 @@ verilog-a/ch09_system_tasks/pow.va 0 old
 verilog-a/ch09_system_tasks/random.va 0 old
 verilog-a/ch09_system_tasks/random_no_seed.va 0 old
 verilog-a/ch09_system_tasks/simparam_str_analysis_name_host_table.va 0 label
+verilog-a/ch09_system_tasks/simparam_str_cwd_host_table.va 0 new
 verilog-a/ch09_system_tasks/simparam_timescale.va 0 old
 verilog-a/ch09_system_tasks/sin.va 0 old
 verilog-a/ch09_system_tasks/sinh.va 0 old
@@ -237,6 +240,7 @@ verilog-ams/ch07_mixed_signal/split_generated_names_defparam.va 0 new
 verilog-ams/ch07_mixed_signal/split_one_instance_per_port.va 0 new
 verilog-ams/ch07_mixed_signal/split_segments_keep_own_state.va 0 new
 verilog-ams/ch07_mixed_signal/supply_sensitive_bridge_via_connect_rule.va 0 new
+verilog-ams/ch07_mixed_signal/supply_sensitive_bridge_via_connect_rule.va 1 new
 verilog-ams/ch07_mixed_signal/supply_sensitive_bridge_via_connect_rule.va 2 new
 verilog-ams/ch07_mixed_signal/x_case_equality_input_net.va 0 old
 verilog-ams/ch08_scheduling/analog_digital_initial_order.va 0 old
@@ -249,3 +253,4 @@ verilog-ams/ch12_vpi_routines/ramp_load.va 1 new
 verilog-ams/ch12_vpi_routines/rc_ac.va 0 label
 verilog-ams/ch12_vpi_routines/sampnhold.va 0 new
 verilog-ams/ch12_vpi_routines/sampnhold.va 1 label
+verilog-ams/ch12_vpi_routines/sampnhold.va 2 new

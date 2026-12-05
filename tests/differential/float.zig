@@ -128,6 +128,53 @@ test "FC2: a divisor guarded at a closed 0 has the smallest subnormal as its wit
     , .new, null);
 }
 
+test "WITNESS: $mfactor is any positive real, so a divisor of it has a witness" {
+    // Oracle: §6.3.6 an instance's multiplicity is a positive real the
+    // netlist sets; at $mfactor = 5e-324, V(p,n) / $mfactor overflows
+    // (a potential contribution: §6.3.6 scales a flow one by it already).
+    try expectCert(
+        \\`include "disciplines.vams"
+        \\module wm(p, n); inout p, n; electrical p, n;
+        \\  analog V(p, n) <+ I(p, n) / $mfactor;
+        \\endmodule
+    , .new, null);
+}
+
+test "WITNESS: $simparam$str is any string, so a branch on it being empty has a witness" {
+    // Oracle: §9.15 Table 9-28's strings are the host's; at a nonempty "cwd"
+    // and R = 5e-324, 1.0 / R overflows (simparam_str_cwd_host_table.va).
+    try expectCert(
+        \\`include "disciplines.vams"
+        \\module ws(p, n); inout p, n; electrical p, n; parameter real R = 1 from (0:inf); string c;
+        \\  analog begin c = $simparam$str("cwd"); I(p, n) <+ ((c == "") ? 0.0 : 1.0 / R) * V(p, n); end
+        \\endmodule
+    , .new, null);
+}
+
+test "WITNESS: a VPI user function's value is any finite real, so a run goes past it" {
+    // Oracle: §12.22.2 a user system function's value is its host's; the run
+    // must reach V(p,n) / r, which overflows at r = 5e-324 (sampnhold.va's
+    // `$sampler` before its load's divisor).
+    try expectCert(
+        \\`include "disciplines.vams"
+        \\module wu(p, n); inout p, n; electrical p, n; parameter real r = 1 from (0:inf); real y;
+        \\  analog begin y = $myfunc(1.0); I(p, n) <+ V(p, n) / r; end
+        \\endmodule
+    , .new, null);
+}
+
+test "WITNESS: an integer input tries 1, so a branch on `s == 1` has a witness" {
+    // Oracle: §3.4 an integer parameter with no range admits 1; there V(p,n)
+    // / r overflows at r = 5e-324 (supply_sensitive_bridge_via_connect_rule.va's
+    // `lvl == 1'b1` branch).
+    try expectCert(
+        \\`include "disciplines.vams"
+        \\module wi(p, n); inout p, n; electrical p, n; parameter integer s = 0; parameter real r = 1 from (0:inf);
+        \\  analog if (s == 1) I(p, n) <+ V(p, n) / r;
+        \\endmodule
+    , .new, null);
+}
+
 /// Checks unit 0 of the one-module source `src` as certificate `side`
 /// and expects `check`'s answer: null (it holds) or its reason's prefix.
 fn expectCert(src: []const u8, side: judge.Side, want: ?[]const u8) !void {
@@ -378,7 +425,9 @@ fn hostCall(ctx: *anyopaque, callee: u32, args: []const Value) interp.Error!Valu
     const w: *Watch = @ptrCast(@alignCast(ctx));
     errdefer w.unsupported = callee;
     w.drew = true;
-    if (callee > math.maxInt(@typeInfo(SysFn.Tag).@"enum".tag_type)) return error.Unsupported;
+    // §12.22.2 a VPI user function (a callee past the table): its host's
+    // value, any finite real.
+    if (callee > math.maxInt(@typeInfo(SysFn.Tag).@"enum".tag_type)) return .{ .real = drawReal(w.rand) };
     const tag: SysFn.Tag = @fromBackingInt(@intCast(callee));
     // A task's call has no value anything reads.
     if (SysFn.get(tag).ty == .none) return .{ .int = 0 };
@@ -391,7 +440,9 @@ fn hostCall(ctx: *anyopaque, callee: u32, args: []const Value) interp.Error!Valu
             .gt => 1,
         } },
         .limexp => .{ .real = @exp(if (args[0] == .real) args[0].real else @floatFromInt(args[0].int)) },
-        .@"$mfactor", .@"$hflip", .@"$vflip" => .{ .real = 1 },
+        // §6.3.6 the multiplicity is any positive real the netlist sets.
+        .@"$mfactor" => .{ .real = drawPositive(w.rand) },
+        .@"$hflip", .@"$vflip" => .{ .real = 1 },
         .@"$xposition", .@"$yposition", .@"$angle" => .{ .real = 0 },
         .@"$temperature" => .{ .real = 300.15 },
         // A §5.10 event or analysis phase fires or not: either, drawn.
@@ -420,7 +471,7 @@ fn hostCall(ctx: *anyopaque, callee: u32, args: []const Value) interp.Error!Valu
                 else => switch (SysFn.get(tag).ty) {
                     .int => .{ .int = drawInt(w.rand) }, // a file function's count or status, `$clog2`, a query
                     .real => .{ .real = drawReal(w.rand) }, // `ddx`, `idt`, a filter's output, `$simparam`: any finite real
-                    .str => .{ .str = "" },
+                    .str => .{ .str = if (w.rand.boolean()) "" else "x" }, // `$simparam$str`: the host's, empty or not
                     .none => unreachable, // a task returned above
                 },
             },
@@ -450,6 +501,16 @@ fn drawReal(r: std.Random) f64 {
         3 => max,
         4 => -max,
         else => (r.float(f64) * 2 - 1) * 1e3,
+    };
+}
+
+/// A positive finite real: 1, the smallest subnormal, floatMax, else in (0, 1e3].
+fn drawPositive(r: std.Random) f64 {
+    return switch (r.uintLessThan(u8, 4)) {
+        0 => 1,
+        1 => math.floatTrueMin(f64),
+        2 => math.floatMax(f64),
+        else => (1 - r.float(f64)) * 1e3,
     };
 }
 
@@ -483,7 +544,8 @@ fn admits(ranges: []const Device.Range, x: f64) bool {
 
 /// The candidate values of real or integer `arg` `k` inside its ranges:
 /// each finite end (a closed one itself) and the next double inside it,
-/// ±floatMax with no bound, ±the smallest subnormal, the default.
+/// ±floatMax with no bound, ±the smallest subnormal, ±1 for an integer, the
+/// default.
 fn candidates(arena: Allocator, m: *const Model, k: u32) ![]const Value {
     var xs: std.ArrayList(f64) = .empty;
     const max = math.floatMax(f64);
@@ -503,8 +565,10 @@ fn candidates(arena: Allocator, m: *const Model, k: u32) ![]const Value {
         } else try xs.append(arena, max) else try xs.append(arena, max);
     }
     if (!ranged) try xs.appendSlice(arena, &.{ -max, max, 0 });
-    // A divisor's smallest magnitudes, where the range admits them.
+    // A divisor's smallest magnitudes, where the range admits them; an
+    // integer's own (a digital level the analog half tests, `lvl == 1`).
     try xs.appendSlice(arena, &.{ math.floatTrueMin(f64), -math.floatTrueMin(f64) });
+    if (m.kind[k] == .integer) try xs.appendSlice(arena, &.{ 1, -1 });
     const def = m.defaults[k];
     try xs.append(arena, if (def == .real) def.real else @floatFromInt(def.int));
     var out: std.ArrayList(Value) = .empty;

@@ -1174,6 +1174,22 @@ test "§3.2.2 a buffer array (past `Air.array_slots_max`) is read and written in
     try std.testing.expect(std.mem.find(u8, looped.ok.text, "[1048577][2]f64") != null);
 }
 
+test "FLAT: a void block whose arms end in an omitted `br` is written in place, one indent per nesting level" {
+    // nested_ifs_500.va's shape at 10 levels. Oracle: the text's deepest
+    // indent. Each `if` was `{ if (...) {` (two levels): an `if`'s Air
+    // `block` ends in a `cond_br` whose arms `br` to its end, and DV3
+    // omits those `br`s, so the block falls through and needs no braces.
+    const gpa = std.testing.allocator;
+    var r = try emit(gpa, "module d(p); inout p; electrical p; real x; analog begin x = 0.0; if (V(p) > -1.0) begin x = x + 1.0; if (V(p) > -2.0) begin x = x + 1.0; if (V(p) > -3.0) begin x = x + 1.0; if (V(p) > -4.0) begin x = x + 1.0; if (V(p) > -5.0) begin x = x + 1.0; if (V(p) > -6.0) begin x = x + 1.0; if (V(p) > -7.0) begin x = x + 1.0; if (V(p) > -8.0) begin x = x + 1.0; if (V(p) > -9.0) begin x = x + 1.0; if (V(p) > -10.0) begin x = x + 1.0; end end end end end end end end end end  I(p) <+ x * V(p); end endmodule");
+    defer r.deinit(gpa);
+    try expectAstGen(gpa, r.ok.text);
+    var deepest: usize = 0;
+    var lines = std.mem.splitScalar(u8, r.ok.text, '\n');
+    while (lines.next()) |l| deepest = @max(deepest, l.len - std.mem.trimStart(u8, l, " ").len);
+    // `core`'s body at 4, ten `if`s at 4 each, their statements one more.
+    try std.testing.expect(deepest <= 4 * 12);
+}
+
 test "§4.6.4 noiseArgs is not written when it would be noiseCore again" {
     // spice_noise_rc_white.va's shape. Oracle: the text. Its coefficient
     // and argument linearity sets differ, yet both bodies render the same

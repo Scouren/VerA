@@ -165,7 +165,7 @@ pub fn planFlow(dg: *DeclGen) Error!void {
 }
 
 /// Whether `body`'s last statement surely lets control reach its end:
-/// false for a jump (`br`, `repeat`, `ret`, a `loop`), for a `cond_br`
+/// false for a jump (a written `br`, `repeat`, `ret`, a `loop`), for a `cond_br`
 /// both of whose arms may jump, and for anything not known to fall
 /// through, so a false answer only keeps braces.
 fn fallsThrough(f: *const Function, body: []const Inst.Index, depth: u32) bool {
@@ -175,7 +175,11 @@ fn fallsThrough(f: *const Function, body: []const Inst.Index, depth: u32) bool {
     const i = @backingInt(body[body.len - 1]);
     const data = air.instructions.items(.data)[i];
     return switch (air.instructions.items(.tag)[i]) {
-        .br, .repeat, .ret, .loop => false,
+        // A `br` DV3 omits (`planFlow`, to the end of an enclosing void
+        // block) is no text: the body falls through it (FLAT: the
+        // `{ { if ... } }` pairs it kept were 35-41 % of a compact model).
+        .br => f.dg.omit_br[i],
+        .repeat, .ret, .loop => false,
         .cond_br => blk: {
             const x = air.extraData(Air.CondBr, data.pl_op.payload);
             break :blk f.fallsThrough(air.body(x.end, x.data.then_body_len), depth + 1) or

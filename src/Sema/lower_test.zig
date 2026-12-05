@@ -2749,3 +2749,14 @@ test "C8: §9.20 an alias a parameter chooses is chosen at every read; a contrib
         \\endmodule
     , .E0812, "`n1` is aliased under a parameter condition; VerA answers only a potential probe of it, not a contribution, a flow or a ddx");
 }
+
+test "§7.3.6.1 an A2D event control may wait on a variable the analog block assigns only in an analog event (changed_analog_assignment_fires)" {
+    // Oracle: the old driver accepts the fixture and VAMS §7.3.6.1 admits
+    // "analog variables that are only assigned values in analog event
+    // statements"; one assigned outside every event is still E0484.
+    const head = "module m(out); inout out; electrical out; real smpl; integer n; initial n = 0; always @(smpl) n = n + 1; analog begin ";
+    var o = try lower(head ++ "@(timer(5n, 10n)) begin smpl = 1.0; end V(out) <+ smpl; end endmodule");
+    defer o.deinit();
+    try std.testing.expect(std.mem.findScalar(Diag.Code, o.codes, .E0484) == null);
+    try expectCode(head ++ "smpl = 2.0; V(out) <+ smpl; end endmodule", .E0484);
+}

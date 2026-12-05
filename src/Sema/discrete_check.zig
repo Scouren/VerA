@@ -136,7 +136,7 @@ const Digital = struct {
 const Free = struct {
     out: *Set,
 
-    fn skips(_: Free, tag: Inst.Tag) bool {
+    pub fn skips(_: Free, tag: Inst.Tag) bool {
         return tag == .event_wait;
     }
 
@@ -290,6 +290,7 @@ pub fn walk(s: *Sema, unit: *Unit, b: Vir.Body, v: anytype, depth: u32) Allocato
     const vir = unit.vir;
     for (vir.body(b)) |i| {
         try v.inst(s, unit, i);
+        // `@hasDecl` sees only a `pub` hook: a private `skips` is never called.
         if (@hasDecl(@TypeOf(v), "skips") and v.skips(vir.instructions.items(.tag)[@backingInt(i)])) continue;
         const data = vir.instructions.items(.data)[@backingInt(i)];
         switch (vir.instructions.items(.tag)[@backingInt(i)]) {

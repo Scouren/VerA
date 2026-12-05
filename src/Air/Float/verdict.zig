@@ -204,9 +204,14 @@ const IvText = struct {
 /// operand its message describes.
 pub fn report(wip: *Diag.Wip, air: Air, ip: *const InternPool, in: Float.Input, f: *Float, why: []const domain.Why, iv: []const Interval) Allocator.Error!void {
     assert(why.len == air.instructions.len);
-    for (in.params, 0..) |p, i| try warnInfiniteRange(wip, p, i);
     const tags = air.instructions.items(.tag);
     const datas = air.instructions.items(.data);
+    // §3.2.1 no integer holds infinity: its type clamps the range finite, so
+    // a closed infinite bound costs it no proof.
+    var integral: std.DynamicBitSetUnmanaged = try .initEmpty(wip.gpa, in.params.len);
+    defer integral.deinit(wip.gpa);
+    for (tags, datas) |t, d| if (t == .arg and d.ty_index.index < in.params.len and d.ty_index.ty == InternPool.Index.integer_type) integral.set(d.ty_index.index);
+    for (in.params, 0..) |p, i| if (!integral.isSet(i)) try warnInfiniteRange(wip, p, i);
     for (why, 0..) |y, i| {
         if (y == .none) continue;
         const t = domain.text(y);
@@ -288,9 +293,9 @@ fn appendBox(arena: Allocator, guards: *std.ArrayList(Float.Guard), air: Air, f:
     assert(guards.items.len - start <= leaves.len);
 }
 
-/// W0651: a `from` range closed on infinity admits it as a value, which
-/// costs every root downstream its proof; the open bound admits the same
-/// finite values.
+/// W0651: a real parameter's `from` range closed on infinity admits it as
+/// a value, which costs every root downstream its proof; the open bound
+/// admits the same finite values.
 fn warnInfiniteRange(wip: *Diag.Wip, p: Float.Param, index: usize) Allocator.Error!void {
     if (!wip.enabled(.W0651)) return;
     const inf = math.inf(f64);

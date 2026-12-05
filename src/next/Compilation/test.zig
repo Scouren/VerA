@@ -598,6 +598,34 @@ test "T3 E0514 under a run-time condition carries the old help line" {
     try std.testing.expect(found);
 }
 
+test "§4.2.4 a localparam zero divisor of `%` is E0601 at the operator; a card parameter's zero is not" {
+    // Provenance: tests/unit/proof_tests.zig:497 (P7 harvest: the old side
+    // refused, the new one accepted). Oracle: §4.2.4 "It shall be an error
+    // to pass zero (0) as the second argument to the modulus operator"; a
+    // §3.4.5 localparam is on no card, so its zero is the only value, while a
+    // parameter's zero default can be overridden.
+    const gpa = std.testing.allocator;
+    for ([_]struct { []const u8, bool }{ .{ "localparam", true }, .{ "parameter", false } }) |r| {
+        const kind, const refused = r;
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        var paths: std.heap.ArenaAllocator = .init(gpa);
+        defer paths.deinit();
+        const src = try std.fmt.allocPrint(paths.allocator(), "`include \"disciplines.vams\"\nmodule m(p, n); inout p, n; electrical p, n;\n  {s} integer d = 0;\n  analog I(p, n) <+ V(p, n) * (10 % d);\nendmodule\n", .{kind});
+        const comp = try compileText(paths.allocator(), &tmp, "m.va", src, .{ .target = .zig });
+        defer comp.destroy();
+        var errors = try comp.getAllErrors();
+        defer errors.deinit(gpa);
+        try std.testing.expectEqual(refused, errors.failed());
+        if (!refused) continue;
+        const m = errors.message(errors.messages()[0]);
+        try std.testing.expectEqual(vams.Diag.Code.E0601, m.tag.code);
+        // On the user's `10 % d`, not on the prelude.
+        const at = std.mem.find(u8, src, "10 % d").?;
+        try std.testing.expect(m.loc.start >= at and m.loc.end <= at + "10 % d".len);
+    }
+}
+
 test "a call's modelled range lets its root rate .optimized" {
     // Oracle: old `callAbstract` (src/prove/transfer.zig:75-115): `analysis`
     // is in [0,1] and an integer-typed call is finite, so both roots stay
@@ -615,6 +643,57 @@ test "a call's modelled range lets its root rate .optimized" {
         const modes = comp.float.?.verdict.modes;
         try std.testing.expectEqual(@as(usize, 1), modes.len);
         try std.testing.expectEqual(Air.Float.Mode.optimized, modes[0]);
+    }
+}
+
+test "§4.5.13 limexp of a probe overflows as exp does, past ln(DBL_MAX) (#52)" {
+    // Provenance: tests/unit/proof_tests.zig:779 (#52). Oracle: §4.5.13
+    // limexp is "not distinguishable from exp()" (VD-121), so the two rate
+    // alike at every bound (a metamorphic pair). With probes in [-1000, 1000]
+    // V(p,n) reaches 2000 > ln(DBL_MAX) ~ 709.78, so exp is +inf and the unit
+    // is `.strict`; the pre-#52 rule called limexp finite whenever its
+    // argument was.
+    const gpa = std.testing.allocator;
+    for ([_]struct { ?f64, ?Air.Float.Mode }{ .{ null, null }, .{ 1000, .strict } }) |r| {
+        const bound, const want = r;
+        var modes: [2]Air.Float.Mode = undefined;
+        for ([_][]const u8{ "exp", "limexp" }, &modes) |f, *mode| {
+            var tmp = std.testing.tmpDir(.{});
+            defer tmp.cleanup();
+            var paths: std.heap.ArenaAllocator = .init(gpa);
+            defer paths.deinit();
+            const src = try std.fmt.allocPrint(paths.allocator(), "`include \"disciplines.vams\"\nmodule m(p, n); inout p, n; electrical p, n;\n  analog I(p, n) <+ {s}(V(p, n));\nendmodule\n", .{f});
+            const comp = try compileText(paths.allocator(), &tmp, "m.va", src, .{ .target = .zig, .unknown_bound = bound });
+            defer comp.destroy();
+            const ms = comp.float.?.verdict.modes;
+            try std.testing.expectEqual(@as(usize, 1), ms.len);
+            mode.* = ms[0];
+        }
+        try std.testing.expectEqual(modes[0], modes[1]);
+        if (want) |w| try std.testing.expectEqual(w, modes[1]);
+    }
+}
+
+test "§3.2.1 an integer parameter's `from [0:inf]` is no W0651: its type holds no infinity; a real's is" {
+    // Provenance: P7 harvest, tests/unit/proof_tests.zig:407 (the old
+    // prover's "a `from [0:inf]` integer range is clamped finite by its
+    // type"), where the new side warned. Oracle: §3.2.1 an integer is 32
+    // bits, so the closed bound admits no value the open one does not.
+    const gpa = std.testing.allocator;
+    for ([_]struct { []const u8, u32 }{ .{ "integer", 0 }, .{ "real", 1 } }) |r| {
+        const ty, const want = r;
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        var paths: std.heap.ArenaAllocator = .init(gpa);
+        defer paths.deinit();
+        const src = try std.fmt.allocPrint(paths.allocator(), "`include \"disciplines.vams\"\nmodule j(p, n); inout p, n; electrical p, n;\n  parameter {s} m = 1 from [0:inf];\n  analog I(p, n) <+ m * V(p, n);\nendmodule\n", .{ty});
+        const comp = try compileText(paths.allocator(), &tmp, "j.va", src, .{ .target = .zig });
+        defer comp.destroy();
+        var errors = try comp.getAllErrors();
+        defer errors.deinit(gpa);
+        var n: u32 = 0;
+        for (errors.messages()) |i| n += @intFromBool(errors.message(i).tag.code == .W0651);
+        try std.testing.expectEqual(want, n);
     }
 }
 

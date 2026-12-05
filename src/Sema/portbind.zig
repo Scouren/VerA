@@ -146,6 +146,15 @@ pub fn bridgeNets(s: *Sema, parent: Zcu.Instance.Index) Allocator.Error!void {
             const first = portDecl(bu.vir, p) orelse continue;
             const disc = try net.netDiscipline(s, bu, first);
             if (try continuous(s, disc) != low_cont) continue;
+            // A discrete port the bridge's analog block reads is its row
+            // (`discrete.declare`), as on a primitive's bridge, and a child
+            // port read as a discrete row reads the bridge port's value
+            // (`discrete.parentRow`): no segment net; the bridge's other
+            // port still joins the parent's net (`bindBridges`).
+            if (std.mem.findScalar(Inst.Index, bu.discrete.items, first) != null or std.mem.findScalar(Inst.Index, cu.discrete.items, formal) != null) {
+                try s.bridged.put(s.arena, .{ child, formal }, .{ .lower = .ground, .upper = .none, .bridge = bridge });
+                break;
+            }
             const node = if (bu.binds.get(first)) |x| x.node else try net.internNode(s, bu, try std.fmt.allocPrint(s.arena, "{s}{s}", .{ bu.prefix, bu.vir.string(nameOf(bu.vir, first)) }), disc);
             try bu.binds.put(s.arena, first, .{ .node = node });
             try s.bridged.put(s.arena, .{ child, formal }, .{ .lower = node, .upper = .none, .bridge = bridge });
@@ -159,8 +168,16 @@ pub fn bridgeNets(s: *Sema, parent: Zcu.Instance.Index) Allocator.Error!void {
 /// One child port, scalar or §3.6.3 vector.
 fn bindChild(s: *Sema, unit: *Unit, pu: *Unit, formal: Inst.Index, actual: Inst.Ref) Allocator.Error!void {
     const first = portDecl(unit.vir, formal) orelse return; // a null or concatenated header port binds nothing
-    // A port the child reads as a discrete value is `discrete.declare`'s row.
-    if (std.mem.findScalar(Inst.Index, unit.discrete.items, first) != null) return;
+    // A port the child reads as a discrete value is `discrete.declare`'s row;
+    // a bridge on it still joins the parent's net (`bindBridges`).
+    if (std.mem.findScalar(Inst.Index, unit.discrete.items, first) != null) {
+        if (s.bridged.getPtr(.{ unit.instance, first })) |br| if (actual.toIndex()) |a| if (pu.vir.instructions.items(.tag)[@backingInt(a)] == .decl_ref) {
+            if (pu.binds.get(canonical(pu.vir, pu.vir.instructions.items(.data)[@backingInt(a)].decl_tok.decl))) |b| if (b == .node) {
+                br.upper = b.node;
+            };
+        };
+        return;
+    }
     // §3.7.1 a `wreal` port is a real of the discrete domain, never a node.
     if (@import("discrete.zig").isWreal(unit, first)) return;
     if (try net.vectorRange(s, unit, first)) |r| return bindVector(s, unit, pu, first, r, actual);
@@ -177,6 +194,13 @@ fn bindChild(s: *Sema, unit: *Unit, pu: *Unit, formal: Inst.Index, actual: Inst.
                         break :blk .ground;
                     },
                     else => {},
+                };
+                // §7.8.4 a bridged port on the parent's digital value names
+                // the bridge's lower net; the bridge reads that value as
+                // its discrete port's row (`discrete.parentRow`).
+                if (s.bridged.getPtr(.{ unit.instance, first })) |br| if (std.mem.findScalar(Inst.Index, pu.discrete.items, d) != null) {
+                    try unit.binds.put(s.arena, first, .{ .node = br.lower });
+                    return;
                 };
                 // §7.2.2 the port is the parent's variable or digital-owned
                 // value, never a node (the old flattener renames it): it

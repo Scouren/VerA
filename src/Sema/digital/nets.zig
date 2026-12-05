@@ -281,6 +281,10 @@ pub fn compileDrivers(l: *Lower) Error!void {
                 break :blk .{ .gate = .{ .kind = g.kind, .ins = try l.b.listOf(rows), .lane = g.lane, .out_bit = g.out_bit } };
             },
             .mos => |m| blk: {
+                // VAMS §7.8.5.1/§7.9 a switch's terminals read as a gate's
+                // inputs do: a bridged one is its receivers' net.
+                l.gate_lane = m.lane orelse 0;
+                defer l.gate_lane = none;
                 const data = try expr.self_(l, m.data, 1);
                 const gate = try expr.self_(l, m.gate, 1);
                 try expr.reads(l, m.data, &sensitivity);

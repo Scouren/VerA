@@ -156,6 +156,10 @@ pub fn compileTrans(l: *Lower) Error!void {
         if (t.ctrl == .none) continue;
         l.frame = t.frame;
         const scope = l.frames.items[t.frame].scope;
+        // VAMS §7.8.5.1/§7.9 a bridged control reads as a gate's input does:
+        // its receivers' net (`expr.leafName`). A pass switch is one lane.
+        l.gate_lane = 0;
+        defer l.gate_lane = none;
         o.ctrl = try expr.self_(l, t.ctrl, 1);
         o.delay = try nets.delayOf(l, t.delay, &o.delay_rows);
         var sensitivity: std.ArrayList(u32) = .empty;

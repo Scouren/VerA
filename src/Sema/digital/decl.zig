@@ -552,8 +552,8 @@ fn childInstance(w: *Walk, f: u32, scope: u32, i: Inst.Index, prefix: []const u8
     if (in.range.len == 0) return place(w, f, scope, i, prefix, name, null, null, at);
     const r = vir.body(in.range);
     const bin = Lower.payload(vir, Inst.Bin, r[r.len - 1]);
-    const msb = try l.intOf(f, bin.lhs);
-    const lsb = try l.intOf(f, bin.rhs);
+    const msb = try l.boundOf(f, bin.lhs);
+    const lsb = try l.boundOf(f, bin.rhs);
     var k: i64 = @min(msb, lsb);
     // §12.1.2 the leftmost index takes the most significant lane.
     const lanes: u32 = @intCast(@abs(msb - lsb) + 1);

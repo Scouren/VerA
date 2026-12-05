@@ -1693,3 +1693,16 @@ test "§9.7.5 `@*` reads a task enable's arguments, through a `#` statement and 
     );
     try std.testing.expectEqualStrings("0 1 1 1\n", try transcript(a, &lowered.program));
 }
+
+test "§4.3.1/§5.1.14 a bound or a replication count with an x bit, and an undeclared name in a bound: rejected as lib/sim/digital rejects them (br_gh1140a, pr1971662a, br961a)" {
+    // Oracle: lib/sim/digital's messages for these sources (vera --run, 2026-12-04).
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const cases = [_]struct { src: []const u8, msg: []const u8 }{
+        .{ .src = "module t; localparam integer P = 32'b01x; reg [P:0] r; endmodule\n", .msg = "a declaration bound cannot contain x or z" },
+        .{ .src = "module t; parameter rep = 4'bx; reg [31:0] a; initial a = {rep{8'hab}}; endmodule\n", .msg = "replication count cannot contain X or Z" },
+        .{ .src = "module t; function [w-1:0] f; input [w-1:0] z; f = z; endfunction endmodule\n", .msg = "undeclared digital variable" },
+    };
+    for (cases) |c| try std.testing.expectEqualStrings(c.msg, (try rejection1364(a, c.src)).text);
+}

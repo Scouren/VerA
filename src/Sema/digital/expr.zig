@@ -482,7 +482,7 @@ fn unsized(l: *Lower, r: Inst.Ref) Error!bool {
 
 /// §5.1.14 a replication count: a non-negative constant.
 fn replication(l: *Lower, r: Inst.Ref) Error!u32 {
-    const v = try l.intOf(l.frame, r);
+    const v = try l.intOfXz(l.frame, r, "replication count cannot contain X or Z");
     return std.math.cast(u32, v) orelse l.refuse("a negative or huge replication count");
 }
 

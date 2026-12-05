@@ -164,6 +164,13 @@ const Tally = struct {
     /// R3, research/builds.md: every library build this run timed, oldest
     /// first; the summary names the slowest five.
     slow: std.ArrayList(Slow) = .empty,
+    /// The slowest new-side batch build (`-Dcodegen-gate`'s F8 limit).
+    slowest_new: Slow = .{ .rel = "", .bytes = 0, .ms = 0 },
+    /// The batches both sides built (no cache hit), and their build times:
+    /// what F8 compares.
+    fresh_batches: u32 = 0,
+    fresh_old_ns: u64 = 0,
+    fresh_new_ns: u64 = 0,
 };
 
 /// One side's library build, for `Tally.slow`'s slowest five: the biggest
@@ -440,7 +447,13 @@ fn runAll() !void {
     var out: Io.Writer.Allocating = .init(gpa);
     defer out.deinit();
     for (whys.keys(), whys.values()) |rel, why| {
-        if (xfail.contains(rel)) {
+        if (xfail.get(rel)) |recorded| {
+            // A line covers its first difference only (`settle.reasonMoved`).
+            if (try settle.reasonMoved(arena, "codegen", rel, recorded, why)) |moved| {
+                tally.failed += 1;
+                try out.writer.print("{s}\n", .{moved});
+                continue;
+            }
             tally.xfailed += 1;
             if (options.codegen_why) try out.writer.print("LISTED {s} {s}\n", .{ rel, why });
         } else {
@@ -480,7 +493,80 @@ fn runAll() !void {
         tally.old_bytes,    tally.new_bytes, try median(arena, ready.items, .old), try median(arena, ready.items, .new), tally.old_ns / std.time.ns_per_ms, tally.new_ns / std.time.ns_per_ms, tally.optimized, tally.roots,  tally.inside,      tally.fast_ulps, tally.outside,        tally.stops,   tally.cache_hits,
         tally.cache_misses,
     });
+    if (options.codegen_gate) {
+        var gate_out: Io.Writer.Allocating = .init(arena);
+        const sizes = try arena.alloc(Gate.Size, ready.items.len);
+        for (sizes, ready.items) |*s, r| s.* = .{ .rel = r.rel, .old = r.old.len, .new = r.new.len };
+        tally.failed += try (Gate{}).judge(&gate_out.writer, sizes, .{ .batches = tally.fresh_batches, .old = tally.fresh_old_ns / std.time.ns_per_ms, .new = tally.fresh_new_ns / std.time.ns_per_ms }, tally.slowest_new);
+        std.debug.print("{s}", .{gate_out.written()});
+    }
     if (tally.failed != 0) return error.DiffCodegenFailed;
+}
+
+/// G0's F7 and F8 (`-Dcodegen-gate`, research/plan/switch.md P5b): the
+/// device text and its build against the old backend's, every breach named.
+const Gate = struct {
+    /// A device's new text over `ratio` times its old (F7).
+    ratio: f64 = 1.5,
+    /// A device's new text over this many bytes (F7).
+    max_bytes: usize = 1 << 20,
+    /// A new-side batch build over this many milliseconds (F8).
+    batch_ms: u64 = 10_000,
+
+    const Size = struct { rel: []const u8, old: usize, new: usize };
+
+    /// Prints a `GATE` line per breach; returns how many.
+    fn judge(g: Gate, w: *Io.Writer, sizes: []const Size, build_ms: struct { batches: u32, old: u64, new: u64 }, slowest_new: Slow) !u32 {
+        var n: u32 = 0;
+        var old_total: usize = 0;
+        var new_total: usize = 0;
+        for (sizes) |s| {
+            old_total += s.old;
+            new_total += s.new;
+            if (@as(f64, @floatFromInt(s.new)) > g.ratio * @as(f64, @floatFromInt(s.old))) {
+                n += 1;
+                try w.print("GATE {s}: device text {d} B, over {d:.1}x the old {d} B (F7)\n", .{ s.rel, s.new, g.ratio, s.old });
+            }
+            if (s.new > g.max_bytes) {
+                n += 1;
+                try w.print("GATE {s}: device text {d} B, over {d} B (F7)\n", .{ s.rel, s.new, g.max_bytes });
+            }
+        }
+        if (2 * new_total > old_total) {
+            n += 1;
+            try w.print("GATE total: device text {d} B, over half the old {d} B (F7)\n", .{ new_total, old_total });
+        }
+        // Unmeasured is no pass: a run whose every batch came from the
+        // cache compares nothing (`--codegen-cache` to an empty directory).
+        if (build_ms.batches == 0) {
+            n += 1;
+            try w.print("GATE build: no batch built both sides (each came from the library cache), so F8 is not measured; rerun with an empty -Dcodegen-cache\n", .{});
+        } else if (build_ms.new > build_ms.old) {
+            n += 1;
+            try w.print("GATE build: new {d} ms, over the old {d} ms, over {d} batches both sides built (F8)\n", .{ build_ms.new, build_ms.old, build_ms.batches });
+        }
+        if (slowest_new.ms > g.batch_ms) {
+            n += 1;
+            try w.print("GATE batch: a new-side build took {d} ms, over {d} ms; its biggest device {s} ({d} B) (F8)\n", .{ slowest_new.ms, g.batch_ms, slowest_new.rel, slowest_new.bytes });
+        }
+        return n;
+    }
+};
+
+test "Gate: every breach is named, and nothing under the limits is" {
+    var out: Io.Writer.Allocating = .init(std.testing.allocator);
+    defer out.deinit();
+    const ok = [_]Gate.Size{ .{ .rel = "a.va", .old = 1000, .new = 400 }, .{ .rel = "b.va", .old = 1000, .new = 500 } };
+    try std.testing.expectEqual(@as(u32, 0), try (Gate{}).judge(&out.writer, &ok, .{ .batches = 1, .old = 10, .new = 9 }, .{ .rel = "a.va", .bytes = 400, .ms = 9_000 }));
+    try std.testing.expectEqualStrings("", out.written());
+    const bad = [_]Gate.Size{ .{ .rel = "big.va", .old = 1 << 20, .new = (1 << 20) + 1 }, .{ .rel = "x.va", .old = 100, .new = 151 } };
+    // big.va: over 1 MiB (not over 1.5x); x.va: over 1.5x; the total; the
+    // build; the batch: five lines.
+    try std.testing.expectEqual(@as(u32, 5), try (Gate{}).judge(&out.writer, &bad, .{ .batches = 1, .old = 10, .new = 11 }, .{ .rel = "big.va", .bytes = 1 << 20, .ms = 10_001 }));
+    try std.testing.expect(std.mem.find(u8, out.written(), "GATE x.va") != null);
+    try std.testing.expect(std.mem.find(u8, out.written(), "GATE big.va") != null);
+    // No batch built both sides: F8 unmeasured fails, never passes.
+    try std.testing.expectEqual(@as(u32, 1), try (Gate{}).judge(&out.writer, &ok, .{ .batches = 0, .old = 0, .new = 0 }, .{ .rel = "", .bytes = 0, .ms = 0 }));
 }
 
 /// `dyn.zig`'s `masks_cap`: 1 + the most unknowns a u64 mask holds.
@@ -583,6 +669,9 @@ fn runBatch(gpa: Allocator, arena: Allocator, io: Io, qs: *[2]link.Queue, work: 
         // left to build means the other did too (R8 preserves R2's return,
         // just checked after both join instead of mid-loop).
         if (builds[0].empty or builds[1].empty) return;
+        // Both sides built, not copied from the cache: the batch's times
+        // compare (`-Dcodegen-gate`'s F8).
+        var fresh = true;
         if (options.codegen_cache != null) {
             const cache_after = cacheEntries(io, options.codegen_cache);
             var ok_count: u32 = 0;
@@ -592,11 +681,18 @@ fn runBatch(gpa: Allocator, arena: Allocator, io: Io, qs: *[2]link.Queue, work: 
             const misses = @min(new_entries, ok_count);
             tally.cache_misses += misses;
             tally.cache_hits += ok_count - misses;
+            fresh = misses == 2;
+        }
+        if (fresh) {
+            tally.fresh_old_ns += builds[0].elapsed_ns;
+            tally.fresh_new_ns += builds[1].elapsed_ns;
+            tally.fresh_batches += 1;
         }
         tally.old_ns += builds[0].elapsed_ns;
         tally.new_ns += builds[1].elapsed_ns;
         try tally.slow.append(arena, .{ .rel = builds[0].biggest_rel, .bytes = builds[0].biggest, .ms = builds[0].elapsed_ns / std.time.ns_per_ms });
         try tally.slow.append(arena, .{ .rel = builds[1].biggest_rel, .bytes = builds[1].biggest, .ms = builds[1].elapsed_ns / std.time.ns_per_ms });
+        if (builds[1].elapsed_ns / std.time.ns_per_ms > tally.slowest_new.ms) tally.slowest_new = tally.slow.items[tally.slow.items.len - 1];
         // Old first, same as the serial loop's iteration order: when old
         // fails and is not attributable to a device, the whole batch fails
         // off its report alone and new's result (already built, same as
@@ -1666,15 +1762,15 @@ test setupEntry {
 
 /// The fixture paths a list file names (`<path> <reason>` lines, `#`
 /// comments).
-fn readList(arena: Allocator, io: Io, rel: []const u8) !std.StringHashMapUnmanaged(void) {
+fn readList(arena: Allocator, io: Io, rel: []const u8) !std.StringHashMapUnmanaged([]const u8) {
     const path = try std.fs.path.join(arena, &.{ repo_env.repoRoot(), rel });
     const text = try Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(1 << 22));
-    var set: std.StringHashMapUnmanaged(void) = .empty;
+    var set: std.StringHashMapUnmanaged([]const u8) = .empty;
     var lines = std.mem.splitScalar(u8, text, '\n');
     while (lines.next()) |line| {
         if (line.len == 0 or line[0] == '#') continue;
         const sp = std.mem.findScalar(u8, line, ' ') orelse return error.ListLineHasNoReason;
-        try set.put(arena, line[0..sp], {});
+        try set.put(arena, line[0..sp], line[sp + 1 ..]);
     }
     return set;
 }

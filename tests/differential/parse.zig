@@ -168,7 +168,11 @@ fn runAll() !void {
         if (listed) try seen.put(arena, rel, {});
         if (verdict) |why| {
             if (listed) {
-                tally.xfailed += 1;
+                // A line covers its first difference only (`settle.reasonMoved`).
+                if (try settle.reasonMoved(arena, "parse", rel, xfail.get(rel).?, why)) |moved| {
+                    tally.failed += 1;
+                    try out.writer.print("{s}\n", .{moved});
+                } else tally.xfailed += 1;
             } else {
                 tally.failed += 1;
                 try out.writer.print("FAIL {s}: {s}\n", .{ rel, why });

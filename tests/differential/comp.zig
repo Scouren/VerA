@@ -598,14 +598,16 @@ fn report(comptime name: []const u8, arena: Allocator, io: Io, fixtures: []const
         const key = flat[0 .. std.mem.find(u8, flat, ":") orelse flat.len];
         const gop = try by_owner.getOrPut(arena, key);
         gop.value_ptr.* = if (gop.found_existing) gop.value_ptr.* + 1 else 1;
-        // A line covers its fixture only while its owner is the one that
-        // differs now, and never a -j1/-jN difference.
-        const listed = if (xfail.get(f.rel)) |r| o != .nondeterministic and std.mem.eql(u8, key, r[0 .. std.mem.find(u8, r, ":") orelse r.len]) else false;
+        // A line covers its fixture only while the first difference is the
+        // one it records, and never a -j1/-jN difference.
+        // (settle.zig's `reasonMoved`, over this file's `oneLine`.)
+        const moved: ?[]const u8 = if (xfail.get(f.rel)) |r| (if (o != .nondeterministic and !std.mem.eql(u8, r, flat)) try std.fmt.allocPrint(arena, "REASON {s}: its " ++ name ++ ".xfail line says `{s}`, the step now finds `{s}`", .{ f.rel, r, flat }) else null) else null;
+        const listed = xfail.contains(f.rel) and o != .nondeterministic and moved == null;
         if (listed) {
             t.listed += 1;
         } else if (!options.rebaseline or o == .nondeterministic) {
             t.failed += 1;
-            try out.writer.print("FAIL {s} {s}{s}\n", .{ f.rel, flat, if (xfail.contains(f.rel)) " (its " ++ name ++ ".xfail line names another owner)" else "" });
+            if (moved) |m| try out.writer.print("{s}\n", .{m}) else try out.writer.print("FAIL {s} {s}\n", .{ f.rel, flat });
         }
     }
     if (options.filter.len == 0) {
@@ -1136,7 +1138,13 @@ fn readList(arena: Allocator, io: Io, rel: []const u8) !std.StringHashMapUnmanag
     while (lines.next()) |line| {
         if (line.len == 0 or line[0] == '#') continue;
         const sp = std.mem.findScalar(u8, line, ' ') orelse return error.ListLineHasNoReason;
-        try set.put(arena, line[0..sp], line[sp + 1 ..]);
+        // One line per fixture: its first difference (`report`'s `moved`).
+        const gop = try set.getOrPut(arena, line[0..sp]);
+        if (gop.found_existing) {
+            std.debug.print("{s} names {s} twice: keep one line, its first difference\n", .{ rel, line[0..sp] });
+            return error.ListNamesAFixtureTwice;
+        }
+        gop.value_ptr.* = line[sp + 1 ..];
     }
     return set;
 }

@@ -571,6 +571,7 @@ fn genModel(dg: *DeclGen, w: *std.Io.Writer) Error!void {
     try status.genInstanceFields(dg, w);
     try systf.genInstanceFields(dg, w);
     try dg.print(w, "}};\n", .{});
+    try state.genWorkFns(dg, w);
     try dg.genLayout(w);
     try dg.print(w, "{s}", .{derive_buf.written()});
     try dg.genCheckShape(w);

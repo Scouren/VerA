@@ -2,3 +2,5 @@
 # A listed fixture that agrees, or is not compared, fails the run. A later stage's codes
 # are compared one way (stages.zig), and a difference the LRM settles for the
 # new side is a line of elab.rulings, not of this file.
+# A line's reason is the step's first difference, verbatim (one line, at most 300 bytes):
+# a listed fixture whose first difference moves fails the run (REASON), the line is updated.

@@ -208,8 +208,52 @@ pub fn genInstanceFields(dg: *DeclGen, w: *std.Io.Writer) DeclGen.Error!void {
     };
     for (0..dg.air.instructions.len) |i| if (isWork(dg, i)) {
         const n = arrayLen(dg, i).?;
-        dg.lay(.instance, 8 * @as(u64, n));
-        w.print("    work{d}: [{d}]{s} = @splat(0),\n", .{ i, n, if (isInt(dg, i)) "i64" else "f64" }) catch return error.OutOfMemory;
+        const p = try workLanes(dg, i);
+        dg.lay(.instance, 8 * @as(u64, n) * (1 + p.len));
+        if (p.len == 0)
+            w.print("    work{d}: [{d}]{s} = @splat(0),\n", .{ i, n, if (isInt(dg, i)) "i64" else "f64" }) catch return error.OutOfMemory
+        else
+            w.print("    work{d}: [{d}][{d}]f64 = @splat(@splat(0)),\n", .{ i, n, 1 + p.len }) catch return error.OutOfMemory;
+    };
+}
+
+/// The unknowns whose derivative lane work array `i`'s elements carry
+/// (`live.mask(i)`), ascending: its field keeps each element's value then
+/// one `ddxAt` per unknown, so a lane survives the store (§4.5.14).
+pub fn workLanes(dg: *const DeclGen, i: usize) DeclGen.Error![]const u32 {
+    var out: std.ArrayList(u32) = .empty;
+    for (dg.live.mask(@intCast(i)).words, 0..) |word, k| {
+        var bits = word;
+        while (bits != 0) : (bits &= bits - 1) try out.append(dg.arena, @intCast(64 * k + @ctz(bits)));
+    }
+    return out.items;
+}
+
+/// Per work array with lanes (`workLanes`), `work<i>Get` and `work<i>Put`:
+/// an element to and from its field row. `Get` rebuilds the value from the
+/// family's own primitives, exactly: each lane is `probe(u, 0)` scaled by
+/// it (lane `1·d`, exact), lifted to value +0 (`addC(0)`), the parts summed
+/// (`add` copies a lane only one operand holds), then the value added
+/// (`+0 + v` is `v`) or, for a value of -0, the negated lanes' sum negated.
+pub fn genWorkFns(dg: *DeclGen, w: *std.Io.Writer) DeclGen.Error!void {
+    for (0..dg.air.instructions.len) |i| if (isWork(dg, i)) {
+        const p = try workLanes(dg, i);
+        if (p.len == 0) continue;
+        const m = dg.live.mask(@intCast(i));
+        try dg.print(w, "\nfn work{d}Get(comptime S: type, e: *const [{d}]f64) F.zOf(S, 0x{f}) {{\n", .{ i, 1 + p.len, m });
+        for ([_][]const u8{ "", "-" }, [_][]const u8{ "d", "n" }) |sign, name| {
+            try dg.print(w, "    const {s} = ", .{name});
+            for (p, 0..) |u, k| {
+                if (k != 0) try dg.print(w, ".add(", .{});
+                try dg.print(w, "S.probe({d}, 0.0).scale({s}e[{d}]).addC(0.0)", .{ u, sign, k + 1 });
+                if (k != 0) try dg.print(w, ")", .{});
+            }
+            try dg.print(w, ";\n", .{});
+        }
+        try dg.print(w, "    return if (e[0] == 0 and std.math.signbit(e[0])) F.zTo(S, 0x{f}, n.neg()) else F.zTo(S, 0x{f}, d.addC(e[0]));\n}}\n", .{ m, m });
+        try dg.print(w, "\nfn work{d}Put(e: *[{d}]f64, v: anytype) void {{\n    e[0] = v.val();\n", .{ i, 1 + p.len });
+        for (p, 0..) |u, k| try dg.print(w, "    e[{d}] = v.ddxAt({d});\n", .{ k + 1, u });
+        try dg.print(w, "}}\n", .{});
     };
 }
 
@@ -310,7 +354,10 @@ pub fn genEntries(dg: *DeclGen, w: *std.Io.Writer) DeclGen.Error!void {
             // #82: each written site's element, in site order.
             for (0..sites.len) |j| try p(w, "    if (m.h{0d}_w{1d}) inst.{2s}[@intCast(m.h{0d}_k{1d})] = m.h{0d}_v{1d}{3s};\n", .{ i, j, f, if (isInt(dg, i)) "" else ".val()" });
         } else if (isWork(dg, i))
-            try p(w, "    _ = &m;\n    @memcpy(&inst.{s}, &inst.work{d});\n", .{ f, i })
+            try p(w, "    _ = &m;\n    {s}\n", .{if ((try workLanes(dg, i)).len == 0)
+                try std.fmt.allocPrint(dg.arena, "@memcpy(&inst.{s}, &inst.work{d});", .{ f, i })
+            else
+                try std.fmt.allocPrint(dg.arena, "for (&inst.{s}, &inst.work{d}) |*h, *e| h.* = e[0];", .{ f, i })})
         else if (arrayLen(dg, i) != null and !isInt(dg, i))
             try p(w, "    for (&inst.{s}, m.h{d}) |*e, v| e.* = v.val();\n", .{ f, i })
         else

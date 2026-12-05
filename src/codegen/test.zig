@@ -1054,10 +1054,11 @@ test "§4.6.4.6: a branch contributed to twice keeps the static noise factor" {
     // once: its factor is exactly 1, so no `noiseCore` probe is written.
     // A second carrier (`x` twice, factor 2) or a reset between the two
     // statements is not ±1 off the structure and keeps the probe. With no
-    // probe and the arguments in `noiseArgs`, `noiseCore` is not written.
+    // probe one body is still written, for the arguments: `noiseCore`, as
+    // `noiseArgs` would render the same (NARGS).
     const gpa = std.testing.allocator;
     const cases = [_]struct { text: []const u8, static: bool, core: bool }{
-        .{ .static = true, .core = false, .text = "I(a, b) <+ V(a, b) / r; I(a, b) <+ white_noise(4.0 * 1.3806503e-23 * $temperature / r, \"th\");" },
+        .{ .static = true, .core = true, .text = "I(a, b) <+ V(a, b) / r; I(a, b) <+ white_noise(4.0 * 1.3806503e-23 * $temperature / r, \"th\");" },
         .{ .static = true, .core = true, .text = "I(a, b) <+ V(a, b) / r; I(a, b) <+ -flicker_noise(1e-20, 1.0, \"fl\");" },
         .{ .static = false, .core = true, .text = "x = white_noise(1.0, \"n\"); I(a, b) <+ x; I(a, b) <+ x;" },
         .{ .static = false, .core = true, .text = "I(a, b) <+ white_noise(1.0, \"n\"); V(a, b) <+ 0.0; I(a, b) <+ V(a, b) / r;" },
@@ -1070,6 +1071,7 @@ test "§4.6.4.6: a branch contributed to twice keeps the static noise factor" {
         try std.testing.expectEqual(c.static, std.mem.find(u8, r.ok.text, "const hot = noiseCore(") == null);
         try std.testing.expectEqual(c.core, std.mem.find(u8, r.ok.text, "noiseCore(") != null);
         try std.testing.expectEqual(c.static, std.mem.find(u8, r.ok.text[psd..], "const coeff: f64 = ") != null);
+        try std.testing.expect(std.mem.find(u8, r.ok.text, "fn noiseArgs(") == null);
     }
 }
 
@@ -1290,8 +1292,9 @@ test "§3.2.2 a buffer array (past `Air.array_slots_max`) is read and written in
     // array_past_2_20_elements.va's shape. Oracle: the text. A frame copy
     // of 2^20 + 1 elements is 8 MiB of stack and more with lanes; the
     // patched store sites (#82) keep it in `Instance`. A store in a loop
-    // works in an `Instance` work field (buffer_loop_host.zig), which holds
-    // no lanes, so one of a derivative (`V(p)`) is refused by name.
+    // works in an `Instance` work field (buffer_loop_host.zig), a value and
+    // a lane per element when it stores a derivative (`V(p)`,
+    // buffer_lanes_host.zig).
     const gpa = std.testing.allocator;
     var r = try emit(gpa,
         \\module d(p);
@@ -1326,9 +1329,53 @@ test "§3.2.2 a buffer array (past `Air.array_slots_max`) is read and written in
         \\endmodule
     );
     defer looped.deinit(gpa);
-    try std.testing.expect(looped == .fail);
-    try std.testing.expectEqual(@as(?vams.Diag.Code, .E1015), looped.fail.code);
-    try std.testing.expect(std.mem.find(u8, looped.fail.msg, "1048577 elements") != null);
+    if (looped == .fail) std.debug.print("{s}\n", .{looped.fail.msg});
+    try std.testing.expect(looped == .ok);
+    try expectAstGen(gpa, looped.ok.text);
+    try std.testing.expect(std.mem.find(u8, looped.ok.text, "[1048577]F.") == null);
+    try std.testing.expect(std.mem.find(u8, looped.ok.text, "[1048577][2]f64") != null);
+}
+
+test "FLAT: a void block whose arms end in an omitted `br` is written in place, one indent per nesting level" {
+    // nested_ifs_500.va's shape at 10 levels. Oracle: the text's deepest
+    // indent. Each `if` was `{ if (...) {` (two levels): an `if`'s Air
+    // `block` ends in a `cond_br` whose arms `br` to its end, and DV3
+    // omits those `br`s, so the block falls through and needs no braces.
+    const gpa = std.testing.allocator;
+    var r = try emit(gpa, "module d(p); inout p; electrical p; real x; analog begin x = 0.0; if (V(p) > -1.0) begin x = x + 1.0; if (V(p) > -2.0) begin x = x + 1.0; if (V(p) > -3.0) begin x = x + 1.0; if (V(p) > -4.0) begin x = x + 1.0; if (V(p) > -5.0) begin x = x + 1.0; if (V(p) > -6.0) begin x = x + 1.0; if (V(p) > -7.0) begin x = x + 1.0; if (V(p) > -8.0) begin x = x + 1.0; if (V(p) > -9.0) begin x = x + 1.0; if (V(p) > -10.0) begin x = x + 1.0; end end end end end end end end end end  I(p) <+ x * V(p); end endmodule");
+    defer r.deinit(gpa);
+    try expectAstGen(gpa, r.ok.text);
+    var deepest: usize = 0;
+    var lines = std.mem.splitScalar(u8, r.ok.text, '\n');
+    while (lines.next()) |l| deepest = @max(deepest, l.len - std.mem.trimStart(u8, l, " ").len);
+    // `core`'s body at 4, ten `if`s at 4 each, their statements one more.
+    try std.testing.expect(deepest <= 4 * 12);
+}
+
+test "§4.6.4 noiseArgs is not written when it would be noiseCore again" {
+    // spice_noise_rc_white.va's shape. Oracle: the text. Its coefficient
+    // and argument linearity sets differ, yet both bodies render the same
+    // statements (66 of 66 devices, research/plan/f7.md): one body serves
+    // both, its reads `base`.
+    const gpa = std.testing.allocator;
+    var r = try emit(gpa,
+        \\module d(p, n);
+        \\  inout p, n;
+        \\  electrical p, n;
+        \\  parameter real r = 1000.0 from (0:inf);
+        \\  parameter real pwr = 1e-20 from [0:inf);
+        \\  analog begin
+        \\    I(p, n) <+ V(p, n) / r;
+        \\    I(p, n) <+ white_noise(pwr, "w");
+        \\  end
+        \\endmodule
+    );
+    defer r.deinit(gpa);
+    if (r == .fail) std.debug.print("{s}\n", .{r.fail.msg});
+    try std.testing.expect(r == .ok);
+    try expectAstGen(gpa, r.ok.text);
+    try std.testing.expect(std.mem.find(u8, r.ok.text, "fn noiseCore(") != null);
+    try std.testing.expect(std.mem.find(u8, r.ok.text, "fn noiseArgs(") == null);
 }
 
 test "§9.4.3 a `%s` of a string variable whose value is a known constant records its text" {

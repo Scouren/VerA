@@ -236,7 +236,7 @@ pub fn planFlow(dg: *DeclGen) Error!void {
 }
 
 /// Whether `body`'s last statement surely lets control reach its end:
-/// false for a jump (`br`, `repeat`, `ret`, a `loop`), for a `cond_br`
+/// false for a jump (a written `br`, `repeat`, `ret`, a `loop`), for a `cond_br`
 /// both of whose arms may jump, and for anything not known to fall
 /// through, so a false answer only keeps braces.
 fn fallsThrough(f: *const Function, body: []const Inst.Index, depth: u32) bool {
@@ -246,7 +246,11 @@ fn fallsThrough(f: *const Function, body: []const Inst.Index, depth: u32) bool {
     const i = @backingInt(body[body.len - 1]);
     const data = air.instructions.items(.data)[i];
     return switch (air.instructions.items(.tag)[i]) {
-        .br, .repeat, .ret, .loop => false,
+        // A `br` DV3 omits (`planFlow`, to the end of an enclosing void
+        // block) is no text: the body falls through it (FLAT: the
+        // `{ { if ... } }` pairs it kept were 35-41 % of a compact model).
+        .br => f.dg.omit_br[i],
+        .repeat, .ret, .loop => false,
         .cond_br => blk: {
             const x = air.extraData(Air.CondBr, data.pl_op.payload);
             break :blk f.fallsThrough(air.body(x.end, x.data.then_body_len), depth + 1) or
@@ -1180,15 +1184,17 @@ fn genArraySlot(f: *Function, i: u32) Error!void {
     }
     if (!is_int and ty != InternPool.Index.real_type) return f.dg.fail("an array slot of type {d}", .{@backingInt(ty)});
     if (state.isWork(f.dg, i)) {
-        // ponytail: ceiling: a work array (`state.isWork`) holds values, not
-        // lanes, so one whose elements carry a derivative is E1015; and each
-        // evaluation refills it whole (a memcpy of every element). Upgrade:
-        // a lane field per element of the mask, and a per-element written
-        // mark in place of the refill.
-        if (!live.mask(i).isZero()) return f.dg.failCode(.E1015, @fromBackingInt(i), "the array has {d} elements, past {d}, its elements carry derivatives, and it is written in a loop or at more than {d} sites", .{ n, Air.array_slots_max, state.patch_sites_max });
-        // §5.10 the values the last accepted point left, else §3.2's zero.
+        // ponytail: ceiling: each evaluation refills a work array
+        // (`state.isWork`) whole, every element and lane. Upgrade: a
+        // per-element written mark in place of the refill.
+        // §5.10 the values the last accepted point left (no lane: a held
+        // value is a constant of this evaluation), else §3.2's zero.
         f.uses.inst = true;
         try f.line();
+        if ((try state.workLanes(f.dg, i)).len != 0) {
+            if (f.dg.held_field[i]) |field| return f.print("for (&inst.work{d}, &inst.{s}) |*e, h| {{ e.* = @splat(0); e[0] = h; }}", .{ i, field });
+            return f.print("for (&inst.work{d}) |*e| e.* = @splat(0);", .{i});
+        }
         if (f.dg.held_field[i]) |field| return f.print("@memcpy(&inst.work{d}, &inst.{s});", .{ i, field });
         return f.print("@memset(&inst.work{d}, 0);", .{i});
     }
@@ -1290,6 +1296,8 @@ fn genFused(f: *Function, inst: Inst.Index, row: array.Fused) Error!void {
                 f.uses.inst = true;
                 if (isInt(f.dg.ip, f.dg.air.instructions.items(.data)[b].ty))
                     try f.print("; break :{f} if (k >= 0 and k < {d}) inst.work{d}[@intCast(k)] else ", .{ Label{ .i = i }, a.count, b })
+                else if ((try state.workLanes(f.dg, b)).len != 0)
+                    try f.print("; break :{f} if (k >= 0 and k < {d}) work{d}Get(S, &inst.work{d}[@intCast(k)]) else ", .{ Label{ .i = i }, a.count, b, b })
                 else
                     try f.print("; break :{f} if (k >= 0 and k < {d}) F.zTo(S, 0x{f}, S.con(inst.work{d}[@intCast(k)])) else ", .{ Label{ .i = i }, a.count, live.mask(b), b });
             } else try f.print("; break :{f} if (k >= 0 and k < {d}) s{d}[@intCast(k)] else ", .{ Label{ .i = i }, a.count, b });
@@ -1307,6 +1315,11 @@ fn genFused(f: *Function, inst: Inst.Index, row: array.Fused) Error!void {
             if (state.isWork(f.dg, b)) {
                 f.uses.inst = true;
                 const is_int = isInt(f.dg.ip, f.dg.air.instructions.items(.data)[b].ty);
+                if ((try state.workLanes(f.dg, b)).len != 0) {
+                    try f.print("; if (k >= 0 and k < {d}) work{d}Put(&inst.work{d}[@intCast(k)], ", .{ a.count, b, b });
+                    try f.widened(a.slot, row.v);
+                    return f.print("); }}", .{});
+                }
                 try f.print("; if (k >= 0 and k < {d}) inst.work{d}[@intCast(k)] = ", .{ a.count, b });
                 if (is_int) try f.int(row.v) else {
                     try f.print("(", .{});

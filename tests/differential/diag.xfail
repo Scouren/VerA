@@ -2,3 +2,5 @@
 # through lib/diag, one per line: <path under tests/conformance/tests> <reason>.
 # An entry that agrees fails diff-diag. A difference the LRM settles for the new
 # bundle is a line of diag.rulings, not of this file.
+# A line's reason is the step's first difference, verbatim (one line, at most 300 bytes):
+# a listed fixture whose first difference moves fails the run (REASON), the line is updated.

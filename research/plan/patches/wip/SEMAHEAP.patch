@@ -1,0 +1,81 @@
+diff --git a/src/Sema.zig b/src/Sema.zig
+index 5a3be916..06e183b3 100644
+--- a/src/Sema.zig
++++ b/src/Sema.zig
+@@ -588,6 +588,7 @@ pub fn elaborate(zcu: *Zcu, config: Config) Allocator.Error!void {
+     assert(zcu.modules.count() == 0);
+     var arena_state: std.heap.ArenaAllocator = .init(zcu.gpa);
+     defer arena_state.deinit();
++    dbg_arena = &arena_state;
+     var s: Sema = .{ .zcu = zcu, .gpa = zcu.gpa, .arena = arena_state.allocator(), .config = config };
+     try netlist.shadows(&s);
+     try namespace(&s);
+@@ -612,6 +613,7 @@ pub fn elaborate(zcu: *Zcu, config: Config) Allocator.Error!void {
+ /// yet: `zcu.data_want` names it, and after `zcu.answerData` this runs
+ /// again (each pass from the start, its diagnostics dropped). Asserts that
+ /// `zcu` was elaborated and no request is pending.
++pub var dbg_arena: ?*std.heap.ArenaAllocator = null;
+ pub fn analyze(zcu: *Zcu) Allocator.Error!?Analysis {
+     assert(zcu.instances.len != 0);
+     assert(zcu.data_want == null);
+@@ -632,6 +634,7 @@ pub fn analyze(zcu: *Zcu) Allocator.Error!?Analysis {
+         return null;
+     };
+     try @import("Sema/limit.zig").finish(&s);
++    std.debug.print("MEMDBG arena_cap {d} air_insts {d} cap {d} extra {d} cap {d} srcs {d} main {d}\n", .{ arena_state.queryCapacity(), s.air.instructions.len, s.air.instructions.capacity, s.air.extra.items.len, s.air.extra.capacity, s.inst_srcs.items.len, main.len });
+     var air = try s.air.finish(zcu.gpa, main);
+     errdefer air.deinit(zcu.gpa);
+     assert(air.mainBody().len == main.len);
+diff --git a/src/Sema/control.zig b/src/Sema/control.zig
+index 59442c43..718c2f6a 100644
+--- a/src/Sema/control.zig
++++ b/src/Sema/control.zig
+@@ -41,8 +41,11 @@ const Block = Sema.Block;
+ pub fn body(s: *Sema, b: *Block, vb: Vir.Body) Allocator.Error!void {
+     const vir = b.unit.vir;
+     const insts = vir.body(vb);
++    // F5: on `gpa` and freed here, not left in the arena once per lowered
++    // body (an unrolled loop lowers its body once per iteration).
+     var used: std.AutoHashMapUnmanaged(Inst.Index, void) = .empty;
+-    for (insts) |i| try operands(s.arena, vir, i, &used);
++    defer used.deinit(s.gpa);
++    for (insts) |i| try operands(s.gpa, vir, i, &used);
+     var skip = false;
+     for (insts, 0..) |i, k| {
+         if (b.dead) return;
+diff --git a/src/Sema/genfor.zig b/src/Sema/genfor.zig
+index accc1d00..3d3f124a 100644
+--- a/src/Sema/genfor.zig
++++ b/src/Sema/genfor.zig
+@@ -72,15 +72,31 @@ pub fn unroll(s: *Sema, b: *Block, init: Inst.Index, lp: ?Inst.Index) Allocator.
+         v = ((try decl.foldShape(s, unit, step.?.rhs)) orelse break).asIntExact() orelse break;
+     }
+     v = start.asIntExact().?;
++    const a0 = @as(*std.heap.ArenaAllocator, @ptrCast(@alignCast(s.arena.ptr))).queryCapacity();
++    std.debug.print("MEMDBG genfor pre-unroll arena {d}\n", .{a0});
++    defer std.debug.print("MEMDBG genfor post-unroll arena {d} (+{d})\n", .{ @as(*std.heap.ArenaAllocator, @ptrCast(@alignCast(s.arena.ptr))).queryCapacity(), @as(*std.heap.ArenaAllocator, @ptrCast(@alignCast(s.arena.ptr))).queryCapacity() - a0 });
++    var fold_bytes: usize = 0;
++    var body_bytes: usize = 0;
++    var app_bytes: usize = 0;
++    var n_inner: usize = 0;
++    defer std.debug.print("MEMDBG body {d} append {d} inner insts {d}\n", .{ body_bytes, app_bytes, n_inner });
++    defer std.debug.print("MEMDBG fold bytes {d}\n", .{fold_bytes});
+     for (0..values_max) |_| {
++        const f0 = @as(*std.heap.ArenaAllocator, @ptrCast(@alignCast(s.arena.ptr))).queryCapacity();
+         try bind(s, b, gv, v);
+         const c = (try decl.foldShape(s, unit, cond)) orelse return s.fail(.E0418, file, cond, "", .{});
++        fold_bytes += @as(*std.heap.ArenaAllocator, @ptrCast(@alignCast(s.arena.ptr))).queryCapacity() - f0;
+         if (!c.isTrue()) return;
+         var inner = b.child();
+         inner.loop = null;
+         inner.analog_for = true;
++        const q0 = @as(*std.heap.ArenaAllocator, @ptrCast(@alignCast(s.arena.ptr))).queryCapacity();
+         try @import("control.zig").body(s, &inner, loop.body);
++        const q1 = @as(*std.heap.ArenaAllocator, @ptrCast(@alignCast(s.arena.ptr))).queryCapacity();
+         try b.insts.appendSlice(s.arena, inner.insts.items);
++        body_bytes += q1 - q0;
++        app_bytes += @as(*std.heap.ArenaAllocator, @ptrCast(@alignCast(s.arena.ptr))).queryCapacity() - q1;
++        n_inner += inner.insts.items.len;
+         const next = (try decl.foldShape(s, unit, step.?.rhs)) orelse
+             return if (hasUnknown(vir, step.?.rhs, 0)) s.fail(.E0486, file, init.toRef(), "the iteration of `{s}`", .{name}) else s.fail(.E0419, file, cond, "", .{});
+         v = next.asIntExact() orelse return s.fail(.E0419, file, init.toRef(), "", .{});

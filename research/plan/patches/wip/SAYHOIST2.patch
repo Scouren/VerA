@@ -1,0 +1,532 @@
+diff --git a/src/Air/Setup.zig b/src/Air/Setup.zig
+index 10c1a1ae..a4c874ca 100644
+--- a/src/Air/Setup.zig
++++ b/src/Air/Setup.zig
+@@ -28,6 +28,8 @@
+ //! - `pub const Result = struct` (`invariant`, `placeable`, `deinit`)
+ //! - `pub fn invariance(gpa: Allocator, air: Air, ip: *const InternPool, calls: []const Air.CallFacts) Allocator.Error!Result`
+ //! - `pub fn dataInvariance(gpa: Allocator, air: Air, ip: *const InternPool, calls: []const Air.CallFacts) Allocator.Error!Result`
++//! - `pub fn reachingInvariance(gpa: Allocator, air: Air, ip: *const InternPool, calls: []const Air.CallFacts) Allocator.Error!Result`
++//! - `pub const Order = struct` (`writesOf`, `killAt`, `reaches`), `pub fn orderOf(arena: Allocator, air: Air) Allocator.Error!Order`
+ //! - `pub fn timepoint(gpa: Allocator, air: Air, ip: *const InternPool, calls: []const Air.CallFacts, region: Air.Inst.Index) Allocator.Error!?Air.Inst.Index`
+ //! - `pub fn pruneHeld(gpa: Allocator, air: Air, ip: *const InternPool, calls: []const Air.CallFacts, held: []const Air.Inst.Index) Allocator.Error![]bool`
+ 
+@@ -65,7 +67,55 @@ const Frame = struct { inst: Inst.Index, entry: bool, varied: bool = false, esca
+ /// The program order `number` gives, and per slot the writes in it: an
+ /// `assign` to the slot, or an `eassign` to the array it is an element of
+ /// (`writers[off[s]..off[s + 1]]`), so a `load` scans only its own slot's.
+-const Order = struct { pos: []const u32, loop_of: []const u32, off: []const u32, writers: []const u32 };
++pub const Order = struct {
++    pos: []const u32,
++    loop_of: []const u32,
++    /// The innermost body around each instruction: `construct << 1 | arm`
++    /// (`arm` 1 for a `cond_br`'s else body, else 0), `none_pos` at the top.
++    scope: []const u32,
++    off: []const u32,
++    writers: []const u32,
++
++    /// The writes to `slot` (`assign`s, and `eassign`s to its array).
++    pub fn writesOf(o: Order, slot: u32) []const u32 {
++        return o.writers[o.off[slot]..o.off[slot + 1]];
++    }
++
++    /// The position of the last whole write to `slot` (an `assign`) that
++    /// runs on every path to read `i` before it (its body encloses `i`'s),
++    /// or 0: every write before it is overwritten there (killed).
++    pub fn killAt(o: Order, air: Air, slot: u32, i: u32) u32 {
++        if (o.pos[i] == none_pos) return 0;
++        var kill: u32 = 0;
++        for (o.writesOf(slot)) |w| {
++            if (o.pos[w] >= o.pos[i] or o.pos[w] < kill) continue;
++            if (air.instructions.items(.tag)[w] != .assign or !o.encloses(o.scope[w], i)) continue;
++            kill = o.pos[w];
++        }
++        return kill;
++    }
++
++    /// Whether write `w` may reach read `i` in one evaluation, `kill` being
++    /// `killAt(slot, i)`: after the last whole write before `i` in program
++    /// order, or in a loop around both. A read outside the main body (a
++    /// derived parameter's tree) has no order: every write.
++    pub fn reaches(o: Order, w: u32, i: u32, kill: u32) bool {
++        if (o.pos[i] == none_pos) return true;
++        if (o.pos[w] >= o.pos[i]) return sharesLoop(o.loop_of, i, w);
++        return o.pos[w] >= kill;
++    }
++
++    /// Whether body `sc` is `i`'s or one around it.
++    fn encloses(o: Order, sc: u32, i: u32) bool {
++        var at = o.scope[i];
++        for (0..Air.nesting_max + 2) |_| {
++            if (at == sc) return true;
++            if (at == none_pos) return false;
++            at = o.scope[at >> 1];
++        }
++        unreachable; // the nesting is bounded
++    }
++};
+ 
+ /// One fixpoint's tables; every slice per instruction, in `arena`.
+ const Scan = struct {
+@@ -86,8 +136,9 @@ const Scan = struct {
+     loops: u32 = 0,
+     /// A varying loop ran before the walk's point.
+     past: bool = false,
+-    /// `.timepoint` only: the walk order, each instruction's loop, and every
+-    /// `assign`, so a `load` sees only the writes that reach it (`reaches`).
++    /// With reaching definitions (`dataInvariance`, `reachingInvariance`):
++    /// the walk order, each instruction's loop, and every `assign`, so a
++    /// `load` sees only the writes that reach it (`reaches`).
+     order: ?Order = null,
+     changed: bool = false,
+ 
+@@ -262,17 +313,17 @@ const Scan = struct {
+         };
+     }
+ 
+-    /// `.timepoint`: whether a varying write to `slot` reaches load `i`. Each
+-    /// Newton iteration of a timepoint starts from the accepted state, so a
+-    /// write after the load in program order reaches it only through a loop
+-    /// around both (the old IR's SSA: a read is its reaching definitions).
++    /// With `order`: whether a varying write to `slot` reaches load `i`. Each
++    /// evaluation starts from the accepted state, so a write after the load
++    /// in program order reaches it only through a loop around both (the old
++    /// IR's SSA: a read is its reaching definitions). A held slot's read
++    /// before its writes sees the last evaluation's: `setup` never reads
++    /// one (`codegen/zig/setup.zig` `valueClean`).
+     fn reaches(s: *const Scan, o: Order, i: u32, slot: Inst.Ref) bool {
+         const sl = @backingInt(slot.toIndex().?);
+         if (o.pos[i] == none_pos) return s.vary[sl];
+-        for (o.writers[o.off[sl]..o.off[sl + 1]]) |a| {
+-            if (!s.vary[a]) continue;
+-            if (o.pos[a] < o.pos[i] or sharesLoop(o.loop_of, i, a)) return true;
+-        }
++        const kill = o.killAt(s.air, sl, i);
++        for (o.writesOf(sl)) |a| if (s.vary[a] and o.reaches(a, i, kill)) return true;
+         return false;
+     }
+ 
+@@ -292,7 +343,7 @@ const Scan = struct {
+ /// Scratch lives in an arena on `gpa`; the bit sets are the caller's.
+ /// Asserts that `air` is well formed.
+ pub fn invariance(gpa: Allocator, air: Air, ip: *const InternPool, calls: []const Air.CallFacts) Allocator.Error!Result {
+-    return scanned(gpa, air, ip, calls, .solve);
++    return scanned(gpa, air, ip, calls, .solve, false);
+ }
+ 
+ /// `invariance` by the data alone, a `load` by its reaching definitions in
+@@ -302,14 +353,22 @@ pub fn invariance(gpa: Allocator, air: Air, ip: *const InternPool, calls: []cons
+ /// later in the evaluation (bsim3.va's scratch `t0`) does not move a read
+ /// before that write. `placeable` is `.timepoint`'s and means nothing here.
+ pub fn dataInvariance(gpa: Allocator, air: Air, ip: *const InternPool, calls: []const Air.CallFacts) Allocator.Error!Result {
+-    return scanned(gpa, air, ip, calls, .timepoint);
++    return scanned(gpa, air, ip, calls, .timepoint, true);
+ }
+ 
+-fn scanned(gpa: Allocator, air: Air, ip: *const InternPool, calls: []const Air.CallFacts, mode: Mode) Allocator.Error!Result {
++/// `invariance` (per solve, its call facts and its control rule) with a
++/// `load` read by its reaching definitions, as `dataInvariance` reads it:
++/// a reused scratch slot (bsimsoi's `s1682`) is fixed where only fixed
++/// writes reach the read. CP4's `setup` reads it (`codegen/zig/setup.zig`).
++pub fn reachingInvariance(gpa: Allocator, air: Air, ip: *const InternPool, calls: []const Air.CallFacts) Allocator.Error!Result {
++    return scanned(gpa, air, ip, calls, .solve, true);
++}
++
++fn scanned(gpa: Allocator, air: Air, ip: *const InternPool, calls: []const Air.CallFacts, mode: Mode, reaching: bool) Allocator.Error!Result {
+     var arena: std.heap.ArenaAllocator = .init(gpa);
+     defer arena.deinit();
+     var s = try Scan.init(arena.allocator(), air, ip, calls, mode);
+-    if (mode == .timepoint) s.order = try orderOf(arena.allocator(), air);
++    if (reaching) s.order = try orderOf(arena.allocator(), air);
+     try s.solve();
+     const n = air.instructions.len;
+     var r: Result = .{ .invariant = try .initEmpty(gpa, n), .placeable = undefined };
+@@ -357,26 +416,20 @@ pub fn pruneHeld(gpa: Allocator, air: Air, ip: *const InternPool, calls: []const
+     var s = try Scan.init(arena, air, ip, calls, .solve);
+     try s.solve();
+     const n = air.instructions.len;
+-    // Walk order and the enclosing loop of each instruction.
+-    const pos = try arena.alloc(u32, n);
+-    const loop_of = try arena.alloc(u32, n);
+-    @memset(pos, std.math.maxInt(u32));
+-    var next: u32 = 0;
+-    try number(air, air.mainBody(), std.math.maxInt(u32), pos, loop_of, &next, 0);
+-    // Per slot its writes and reads, one pass each (a scan of every
+-    // instruction per write was quadratic in the body).
+-    var writes: std.ArrayList([2]u32) = .empty;
+-    try slotPairs(arena, air, pos, .write, &writes);
++    // Walk order, each instruction's loop, and per slot its writes and
++    // reads (a scan of every instruction per write was quadratic).
++    const o = try orderOf(arena, air);
++    const pos = o.pos;
++    const loop_of = o.loop_of;
+     var reads: std.ArrayList([2]u32) = .empty;
+     try slotPairs(arena, air, pos, .read, &reads);
+-    const w = try byKey(arena, n, writes.items);
+     const r = try byKey(arena, n, reads.items);
+     const keep = try gpa.alloc(bool, held.len);
+     for (held, keep) |h, *k| {
+         assert(s.tags[@backingInt(h)] == .alloc);
+         const sl = @backingInt(h);
+         k.* = false;
+-        for (w.vals[w.off[sl]..w.off[sl + 1]]) |a| {
++        for (o.writesOf(sl)) |a| {
+             // An element write keeps every element it does not name: the
+             // previous evaluation's values survive it (the `select` chain
+             // it replaced read each element first).
+@@ -395,17 +448,17 @@ pub fn pruneHeld(gpa: Allocator, air: Air, ip: *const InternPool, calls: []const
+ const none_pos = std.math.maxInt(u32);
+ 
+ /// The walk order of `air`'s main body and its `assign`s, in `arena`.
+-fn orderOf(arena: Allocator, air: Air) Allocator.Error!Order {
++pub fn orderOf(arena: Allocator, air: Air) Allocator.Error!Order {
+     const n = air.instructions.len;
+-    const pos = try arena.alloc(u32, n);
+-    const loop_of = try arena.alloc(u32, n);
+-    @memset(pos, none_pos);
+-    var next: u32 = 0;
+-    try number(air, air.mainBody(), none_pos, pos, loop_of, &next, 0);
++    assert(n < none_pos >> 1); // `Order.scope` packs an index with an arm bit
++    var o: Numbering = .{ .pos = try arena.alloc(u32, n), .loop_of = try arena.alloc(u32, n), .scope = try arena.alloc(u32, n) };
++    @memset(o.pos, none_pos);
++    @memset(o.scope, none_pos);
++    try number(air, air.mainBody(), none_pos, none_pos, &o, 0);
+     var pairs: std.ArrayList([2]u32) = .empty;
+-    try slotPairs(arena, air, pos, .write, &pairs);
++    try slotPairs(arena, air, o.pos, .write, &pairs);
+     const csr = try byKey(arena, n, pairs.items);
+-    return .{ .pos = pos, .loop_of = loop_of, .off = csr.off, .writers = csr.vals };
++    return .{ .pos = o.pos, .loop_of = o.loop_of, .scope = o.scope, .off = csr.off, .writers = csr.vals };
+ }
+ 
+ /// `(slot, instruction)` for every numbered write (`.write`: `assign`, and
+@@ -474,28 +527,33 @@ fn firstIn(s: *const Scan, insts: []const Inst.Index, pass: Pass, depth: u32) ?I
+     return null;
+ }
+ 
+-fn number(air: Air, insts: []const Inst.Index, loop: u32, pos: []u32, loop_of: []u32, next: *u32, depth: u32) Allocator.Error!void {
++fn number(air: Air, insts: []const Inst.Index, loop: u32, sc: u32, o: *Numbering, depth: u32) Allocator.Error!void {
+     assert(depth <= Air.nesting_max);
+     for (insts) |inst| {
+         const i = @backingInt(inst);
+-        pos[i] = next.*;
+-        next.* += 1;
+-        loop_of[i] = loop;
++        o.pos[i] = o.next;
++        o.next += 1;
++        o.loop_of[i] = loop;
++        o.scope[i] = sc;
+         const data = air.instructions.items(.data)[i];
+         switch (air.instructions.items(.tag)[i]) {
+             .block, .loop => |t| {
+                 const x = air.extraData(Air.Block, data.ty_pl.payload);
+-                try number(air, air.body(x.end, x.data.body_len), if (t == .loop) i else loop, pos, loop_of, next, depth + 1);
++                try number(air, air.body(x.end, x.data.body_len), if (t == .loop) i else loop, i << 1, o, depth + 1);
+             },
+             .cond_br => {
+                 const x = air.extraData(Air.CondBr, data.pl_op.payload);
+-                try number(air, air.body(x.end, x.data.then_body_len + x.data.else_body_len), loop, pos, loop_of, next, depth + 1);
++                try number(air, air.body(x.end, x.data.then_body_len), loop, i << 1, o, depth + 1);
++                try number(air, air.body(x.end + x.data.then_body_len, x.data.else_body_len), loop, i << 1 | 1, o, depth + 1);
+             },
+             else => {}, // else: no other tag has a body
+         }
+     }
+ }
+ 
++/// `number`'s tables, filled in walk order.
++const Numbering = struct { pos: []u32, loop_of: []u32, scope: []u32, next: u32 = 0 };
++
+ /// Whether some loop encloses both `a` and `b`: a read in one iteration
+ /// then reaches a write in the next.
+ fn sharesLoop(loop_of: []const u32, a: u32, b: u32) bool {
+diff --git a/src/codegen/test.zig b/src/codegen/test.zig
+index 81830d87..4ae82cc2 100644
+--- a/src/codegen/test.zig
++++ b/src/codegen/test.zig
+@@ -622,6 +622,40 @@ test "§4.2.4 a modulus whose value nothing reads still runs: a zero divisor sto
+     try std.testing.expect(std.mem.find(u8, core, "zm_f") != null);
+ }
+ 
++test "SAYHOIST2 a read of a reused scratch slot is hoisted by the writes that reach it" {
++    // Oracle: the source. `t > 2.0` reads `t = exp(p1)`, the card alone;
++    // the later `t = V(a) * t` reaches no read before it (`Air.Setup`'s
++    // reaching definitions, program order), so `setup` computes the test
++    // and `say` reads a bit, as the old `prove/setup.zig` did over SSA
++    // (bsimsoi's scratch `s1682`: 302 writes, its prints' conditions).
++    // `setup` writes only the card's half of `t` (no probe there).
++    const gpa = std.testing.allocator;
++    var r = try emit(gpa,
++        \\module d(a);
++        \\  inout a;
++        \\  electrical a;
++        \\  parameter real p1 = 0.5;
++        \\  real t;
++        \\  analog begin
++        \\    t = exp(p1);
++        \\    if (t > 2.0) $strobe("big");
++        \\    t = V(a) * t;
++        \\    I(a) <+ t;
++        \\  end
++        \\endmodule
++    );
++    defer r.deinit(gpa);
++    try expectAstGen(gpa, r.ok.text);
++    const at = std.mem.find(u8, r.ok.text, "pub fn say(").?;
++    const say = r.ok.text[at..][0..std.mem.find(u8, r.ok.text[at..], "\n}\n").?];
++    try std.testing.expect(std.mem.find(u8, say, ".exp()") == null);
++    try std.testing.expect(std.mem.find(u8, say, "zCmp") == null);
++    try std.testing.expect(std.mem.find(u8, say, "model.su.i[") != null);
++    const su = std.mem.find(u8, r.ok.text, "pub fn setup(comptime S: type, model: *Model) void {").?;
++    const setup = r.ok.text[su..][0..std.mem.find(u8, r.ok.text[su..], "\n}\n").?];
++    try std.testing.expect(std.mem.find(u8, setup, ".exp()") != null);
++}
++
+ test "CP4 the card is computed once: `setup` stores `exp(p1)`, `core` reads it" {
+     // Oracle: the source. `exp(p1)` reads the card alone (`Air.Setup`:
+     // invariant and placeable), so `core` reads it from `Model.su` and only
+diff --git a/src/codegen/zig/Liveness.zig b/src/codegen/zig/Liveness.zig
+index 0b7205f2..d0f7a8a3 100644
+--- a/src/codegen/zig/Liveness.zig
++++ b/src/codegen/zig/Liveness.zig
+@@ -20,7 +20,7 @@
+ //! 6. Written once by `init`, read only after.
+ //!
+ //! Contents:
+-//! - fields `mw`, `words`, `used`, `assigned`, `targeted`, `kept`, `slot_read`, `pruned`
++//! - fields `mw`, `words`, `used`, `assigned`, `targeted`, `kept`, `slot_read`, `slot_all`, `write_read`, `pruned`
+ //! - `pub const Phase = enum(u8) { core, say, noise, display }`, `pub const Options = struct`
+ //! - `pub const Mask = struct` (`eql`, `isZero`, `format`), `pub const unknowns_max: u32`
+ //! - `pub fn prune(l: *Liveness, arena: Allocator, air: Air, opts: Options) Allocator.Error!void`
+@@ -63,8 +63,9 @@ pub const Options = struct {
+     /// Per instruction: a value the body reads from `Model.su` (CP4,
+     /// `setup.zig`): its operands are not read and, a `load`, its slot not.
+     leaf: ?[]const bool = null,
+-    /// `setup`: per instruction, its control is computed in `setup` (a `br`
+-    /// or `repeat` outside it is not written there).
++    /// `setup`: per instruction, its control is computed in `setup` (a `br`,
++    /// `repeat` or `assign` outside it is not written there; an `assign` also
++    /// not when its value is no card value, `setup.zig` `plan`).
+     ctl: ?[]const bool = null,
+     /// Per instruction, whether a §9.7.3 `$fatal`/`$error` message renders
+     /// it (`status.reads`); a status call reads no other operand. Null: it
+@@ -135,6 +136,12 @@ kept: []bool,
+ /// output), or it is no scalar real or integer (never pruned). All true in
+ /// `core` until `prune`.
+ slot_read: []bool,
++/// Per `alloc`, when `pruned`: every write to the slot is written (a root,
++/// a string or an array slot). Otherwise an `assign` is written when a read
++/// it may reach is (`write_read`, by `Air.Setup.Order`).
++slot_all: []bool,
++/// Per `assign`, when `pruned`: a used read of its slot that it may reach.
++write_read: []bool,
+ /// Whether `kept` prunes statements (every phase but `core`, and `core`
+ /// after `prune`): `Function` then writes a body with no kept statement as
+ /// empty.
+@@ -309,6 +316,8 @@ pub fn init(arena: Allocator, air: Air, n_u: u32, opts: Options) Allocator.Error
+         .targeted = try arena.alloc(bool, n),
+         .kept = try arena.alloc(bool, n),
+         .slot_read = try arena.alloc(bool, n),
++        .slot_all = try arena.alloc(bool, n),
++        .write_read = try arena.alloc(bool, n),
+         .pruned = opts.phase != .core,
+         .leaf = opts.leaf,
+     };
+@@ -380,6 +389,21 @@ fn settle(l: Liveness, arena: Allocator, air: Air, opts: Options) Allocator.Erro
+             l.slot_read[i] = root or (opts.phase != .setup and !isScalar(opts.ip, data.ty));
+         }
+         if (opts.phase != .setup) for (opts.arrays) |a| @memset(l.slot_read[@backingInt(a.slot)..][0..Air.arraySlots(a.count)], true);
++        @memcpy(l.slot_all, l.slot_read);
++        @memset(l.write_read, false);
++        // A slot something other than a `load` reads (a §9.13 seed a call
++        // reads and writes back) sees every write.
++        for (tags, datas) |tag, data| {
++            if (tag == .load or tag == .assign) continue;
++            var ops: Operands = .{};
++            ops.collect(air, tag, data, null, opts.ip);
++            for (ops.slice()) |r| if (r.toIndex()) |o| if (tags[@backingInt(o)] == .alloc) {
++                l.slot_all[@backingInt(o)] = true;
++            };
++            if (tag == .call) if (randomSeedSlot(air, data)) |slot| {
++                l.slot_all[@backingInt(slot)] = true;
++            };
++        }
+         // `setup`'s roots are values it stores, read or not.
+         if (opts.phase == .setup) for (tags, opts.roots.?, l.used) |tag, root, *u| {
+             u.* = u.* or (root and tag != .alloc);
+@@ -405,8 +429,9 @@ fn settle(l: Liveness, arena: Allocator, air: Air, opts: Options) Allocator.Erro
+             read[@backingInt(oi)] = true;
+         };
+     }
++    const order: ?Air.Setup.Order = if (l.pruned) try Air.Setup.orderOf(arena, air) else null;
+     var sweep: usize = 0;
+-    while (l.markUsed(air, reach, parent, read, opts)) : (sweep += 1) assert(sweep <= 3 * n + 1);
++    while (l.markUsed(air, reach, parent, read, order, opts)) : (sweep += 1) assert(sweep <= 3 * n + 1);
+ }
+ 
+ /// The words of a mask over `n_u` unknowns: `max(1, ceil(n_u / 64))`.
+@@ -539,7 +564,7 @@ fn isKnownSimparamRef(ip: *const InternPool, ref: Inst.Ref) bool {
+ /// live instruction reads) is used; a used `load` reads its slot; a
+ /// statement is kept by `kept`'s rules, and keeps every construct around it
+ /// (`parent`). Returns whether any mark was new.
+-fn markUsed(l: Liveness, air: Air, reach: []const bool, parent: []const u32, read: []const bool, opts: Options) bool {
++fn markUsed(l: Liveness, air: Air, reach: []const bool, parent: []const u32, read: []const bool, order: ?Air.Setup.Order, opts: Options) bool {
+     const tags = air.instructions.items(.tag);
+     const datas = air.instructions.items(.data);
+     var grew = false;
+@@ -558,10 +583,20 @@ fn markUsed(l: Liveness, air: Air, reach: []const bool, parent: []const u32, rea
+         if (!l.used[i] and !root and !l.kept[i]) continue;
+         if (opts.leaf) |lf| if (lf[i]) continue;
+         if (tags[i] == .load and l.used[i]) if (datas[i].un_op.toIndex()) |s| {
+-            if (tags[@backingInt(s)] == .alloc and !l.slot_read[@backingInt(s)]) {
+-                l.slot_read[@backingInt(s)] = true;
++            const sl = @backingInt(s);
++            if (tags[sl] == .alloc and !l.slot_read[sl]) {
++                l.slot_read[sl] = true;
+                 grew = true;
+             }
++            // The writes this read may see (a reused scratch slot's other
++            // writes are not written for it).
++            if (order) |o| if (tags[sl] == .alloc and !l.slot_all[sl]) {
++                const kill = o.killAt(air, sl, @intCast(i));
++                for (o.writesOf(sl)) |a| if (tags[a] == .assign and !l.write_read[a] and o.reaches(a, @intCast(i), kill)) {
++                    l.write_read[a] = true;
++                    grew = true;
++                };
++            };
+         };
+         var ops: Operands = .{};
+         ops.collect(air, tags[i], datas[i], opts.phase, opts.ip);
+@@ -584,7 +619,11 @@ fn keeps(l: Liveness, air: Air, tag: Inst.Tag, data: Inst.Data, root: bool, read
+     const setup = opts.phase == .setup;
+     const ctl = if (opts.ctl) |c| c[i] else true;
+     return switch (tag) {
+-        .assign => l.slot_read[@backingInt(data.bin_op.lhs.toIndex().?)],
++        // `setup` writes a slot only where it spells the write (`ctl`).
++        .assign => blk: {
++            const sl = @backingInt(data.bin_op.lhs.toIndex().?);
++            break :blk ctl and l.slot_read[sl] and (l.slot_all[sl] or l.write_read[i]);
++        },
+         // §3.2.2 an element write is kept while its array is read.
+         .eassign => l.slot_read[@backingInt(air.extraData(Air.ElemAssign, data.pl_op.payload).data.base)],
+         .br => ctl and l.kept[@backingInt(data.br.block_inst)],
+diff --git a/src/codegen/zig/setup.zig b/src/codegen/zig/setup.zig
+index 351a68b6..c6e6192e 100644
+--- a/src/codegen/zig/setup.zig
++++ b/src/codegen/zig/setup.zig
+@@ -67,6 +67,7 @@ pub fn plan(dg: *DeclGen) Error!void {
+     };
+     @memset(w.clean, true);
+     @memset(w.bad_loop, false);
++    const order = try Air.Setup.orderOf(dg.arena, air);
+     // Each outer pass only clears `clean` bits or sets `bad_loop` bits.
+     var outer: usize = 0;
+     while (true) : (outer += 1) {
+@@ -78,11 +79,17 @@ pub fn plan(dg: *DeclGen) Error!void {
+         w.loops.clearRetainingCapacity();
+         w.grew = false;
+         try w.body(air.mainBody(), true, 0);
+-        const cleared = try settleClean(dg, w.clean, ctl);
++        const cleared = try settleClean(dg, w.clean, ctl, order);
+         if (!cleared and !w.grew) break;
+     }
++    // `setup` writes a slot only where it can spell the write (`Liveness`
++    // keeps an `assign` there under `ctl`): a reused scratch slot's later
++    // writes from the solution reach no read `setup` makes (`valueClean`).
++    for (air.instructions.items(.tag), air.instructions.items(.data), ctl) |tag, data, *c| {
++        if (tag == .assign) c.* = c.* and refClean(w.clean, data.bin_op.rhs);
++    }
+     const card = try readsCard(dg);
+-    var inv = try Air.Setup.invariance(dg.gpa, air, dg.ip, &@import("sema").call_facts.table);
++    var inv = try Air.Setup.reachingInvariance(dg.gpa, air, dg.ip, &@import("sema").call_facts.table);
+     defer inv.deinit(dg.gpa);
+     for (air.instructions.items(.tag), 0..) |tag, i| {
+         // A value `block` is clean for its readers; `genBlock` writes it whole.
+@@ -90,7 +97,10 @@ pub fn plan(dg: *DeclGen) Error!void {
+         if (!inv.invariant.isSet(i) or !inv.placeable.isSet(i)) continue;
+         const ty = air.typeOfIndex(dg.ip, @fromBackingInt(@as(u32, @intCast(i))));
+         if (ty == .none or (ty != InternPool.Index.real_type and !Function.isInt(dg.ip, ty))) continue;
+-        if (!dg.live.mask(@intCast(i)).isZero()) continue;
++        // A read of a reused scratch slot is fixed by the writes reaching
++        // it (`reachingInvariance`), whatever the slot's other writes carry
++        // (`Liveness`'s mask is the whole slot's): no derivative lane.
++        if (tag != .load and !dg.live.mask(@intCast(i)).isZero()) continue;
+         dg.hoist[i] = true;
+     }
+ }
+@@ -402,13 +412,15 @@ fn readsCard(dg: *DeclGen) Error![]bool {
+ 
+ /// The greatest fixpoint of `clean` under `ctl`: a value `setup` can
+ /// compute from the card alone. Returns whether any bit cleared.
+-fn settleClean(dg: *DeclGen, clean: []bool, ctl: []const bool) Error!bool {
++fn settleClean(dg: *DeclGen, clean: []bool, ctl: []const bool, order: Air.Setup.Order) Error!bool {
+     const air = dg.air.*;
+     const tags = air.instructions.items(.tag);
+     const datas = air.instructions.items(.data);
+     const n = tags.len;
+-    // Per slot: every write is an `assign` of a clean value under `ctl`;
+-    // per value `block`: every `br` to it likewise (`?:`, `MAX`).
++    // Per `assign`: a clean value under `ctl` (a `load` is clean when every
++    // write reaching it is, `valueClean`); per slot: no §9.13 seed writes
++    // it; per value `block`: every `br` to it is clean under `ctl` (`?:`,
++    // `MAX`).
+     const slot_ok = try dg.arena.alloc(bool, n);
+     var any = false;
+     var pass: usize = 0;
+@@ -418,10 +430,7 @@ fn settleClean(dg: *DeclGen, clean: []bool, ctl: []const bool) Error!bool {
+         changed = false;
+         @memset(slot_ok, true);
+         for (tags, datas, 0..) |tag, data, a| switch (tag) {
+-            .assign => {
+-                const s = @backingInt(data.bin_op.lhs.toIndex().?);
+-                slot_ok[s] = slot_ok[s] and ctl[a] and refClean(clean, data.bin_op.rhs);
+-            },
++            .assign => slot_ok[a] = ctl[a] and refClean(clean, data.bin_op.rhs),
+             .call => if (Liveness.randomSeedSlot(air, data)) |s| {
+                 slot_ok[@backingInt(s)] = false;
+             },
+@@ -433,7 +442,7 @@ fn settleClean(dg: *DeclGen, clean: []bool, ctl: []const bool) Error!bool {
+         };
+         for (tags, datas, 0..) |tag, data, i| {
+             if (!clean[i]) continue;
+-            if (!ctl[i] or !valueClean(dg, clean, slot_ok, tag, data, @intCast(i))) {
++            if (!ctl[i] or !valueClean(dg, clean, slot_ok, order, tag, data, @intCast(i))) {
+                 clean[i] = false;
+                 changed = true;
+                 any = true;
+@@ -444,7 +453,7 @@ fn settleClean(dg: *DeclGen, clean: []bool, ctl: []const bool) Error!bool {
+ }
+ 
+ /// Whether value `i` reads only the card, through what `setup` spells.
+-fn valueClean(dg: *DeclGen, clean: []const bool, slot_ok: []const bool, tag: Inst.Tag, data: Inst.Data, i: u32) bool {
++fn valueClean(dg: *DeclGen, clean: []const bool, slot_ok: []const bool, order: Air.Setup.Order, tag: Inst.Tag, data: Inst.Data, i: u32) bool {
+     const air = dg.air.*;
+     if (dg.fuse[i] != .none) return false;
+     if (tag == .arg) return true;
+@@ -459,7 +468,11 @@ fn valueClean(dg: *DeclGen, clean: []const bool, slot_ok: []const bool, tag: Ins
+             if (air.instructions.items(.tag)[s] != .alloc or !slot_ok[s]) return false;
+             const sty = air.instructions.items(.data)[s].ty;
+             if (sty != InternPool.Index.real_type and !Function.isInt(dg.ip, sty)) return false;
+-            return array.base(dg, s) == null and dg.held_field[s] == null;
++            if (array.base(dg, s) != null or dg.held_field[s] != null) return false;
++            // The writes that may reach this read (`Air.Setup.Order`).
++            const kill = order.killAt(air, s, i);
++            for (order.writesOf(s)) |a| if (order.reaches(a, i, kill) and (air.instructions.items(.tag)[a] != .assign or !slot_ok[a])) return false;
++            return true;
+         },
+         .call => {
+             const x = air.extraData(Air.Call, data.ty_pl.payload);
+diff --git a/tests/host/ac_stim_host.zig b/tests/host/ac_stim_host.zig
+index 4af7924a..9fb5369c 100644
+--- a/tests/host/ac_stim_host.zig
++++ b/tests/host/ac_stim_host.zig
+@@ -14,7 +14,8 @@ const n = contract.nU(D);
+ const S = contract.RefFamily(f64, &std.simd.iota(u32, n), .{});
+ 
+ fn jacobian(kind: contract.AnalysisKind, x: *const [n]f64) [n][n]f64 {
+-    const model: D.Model = .{};
++    var model: D.Model = .{};
++    if (@hasDecl(D, "setup")) D.setup(S, &model);
+     var inst: D.Instance = .{};
+     if (@hasDecl(D, "initState")) _ = D.initState(&model, &inst);
+     const r = D.eval(S, x, &model, &inst, .{ .kind = kind });

@@ -1,0 +1,289 @@
+diff --git a/lib/diag/code.zig b/lib/diag/code.zig
+index bb6da0bf..30d7eec1 100644
+--- a/lib/diag/code.zig
++++ b/lib/diag/code.zig
+@@ -155,29 +155,29 @@ const names = [_][]const u8{
+     // Runtime / artifact contract — codegen.zig, root.zig.
+     "E1001", "E1002", "E1003", "E1004", "E1010", "E1011", "E1012", "E1013",
+     "E1014", "E1015", "E1016", "E1017", "E1018", "E1019", "E1020", "E1021",
+-    "E1022", "E1100", "E1101", "E1102", "W1105", "E1103", "E1104", "E1147",
+-    "E1148", "E1149", "W1150", "W1151", "W1152", "W1153", "W1154", "W1155",
+-    "W1156", "W1157", "W1160", "W1161", "W1162", "W1199",
++    "E1022", "E1023", "E1100", "E1101", "E1102", "W1105", "E1103", "E1104",
++    "E1147", "E1148", "E1149", "W1150", "W1151", "W1152", "W1153", "W1154",
++    "W1155", "W1156", "W1157", "W1160", "W1161", "W1162", "W1199",
+     // --------------------------------------------------------------- class 12
+     // `--emit-rtlil` refusals: a construct outside the synthesizable subset
+     // (src/codegen/digital/rtlil*.zig), one code per refusal.
+-    "E1200", "E1201",
+-    "E1202", "E1203", "E1204", "E1205", "E1206", "E1207", "E1208", "E1209",
+-    "E1210", "E1211", "E1212", "E1213", "E1214", "E1215", "E1216", "E1217",
+-    "E1218", "E1219", "E1220", "E1221", "E1222", "E1223", "E1224", "E1225",
+-    "E1226", "E1227", "E1228", "E1229", "E1230", "E1231", "E1232", "E1233",
+-    "E1234", "E1235", "E1236", "E1237", "E1238", "E1239", "E1240", "E1241",
+-    "E1242", "E1243", "E1244", "E1245", "E1246", "E1247", "E1248", "E1249",
+-    "E1250", "E1251", "E1252", "E1253", "E1254", "E1255", "E1256", "E1257",
+-    "E1258", "E1259", "E1260", "E1261", "E1262", "E1263", "E1264", "E1265",
+-    "E1266", "E1267", "E1268", "E1269", "E1270", "E1271", "E1272", "E1273",
+-    "E1274", "E1275", "E1276", "E1277", "E1278", "W1050", "W0950", "W0951",
+-    "E0952", "E0953", "E0820", "E0821", "E0822", "E0824", "E0918", "E0919",
+-    "E0920", "E0921", "E0922", "E0923", "E0924", "E0925", "E0926", "E0927",
+-    "E0928", "E0929", "E0930", "E0960", "E0982", "E0997", "E0998", "E0482",
+-    "E0483", "E0484", "E0485", "E0486", "E0887", "E0888", "E0889", "E0890",
+-    "E0891", "E0892", "E0893", "E0894", "W0853", "W0854", "E0823", "E1099",
+-    "W1098", "W1051", "E0825", "E0826", "E0827", "E0828", "E0829",
++    "E1200",
++    "E1201", "E1202", "E1203", "E1204", "E1205", "E1206", "E1207", "E1208",
++    "E1209", "E1210", "E1211", "E1212", "E1213", "E1214", "E1215", "E1216",
++    "E1217", "E1218", "E1219", "E1220", "E1221", "E1222", "E1223", "E1224",
++    "E1225", "E1226", "E1227", "E1228", "E1229", "E1230", "E1231", "E1232",
++    "E1233", "E1234", "E1235", "E1236", "E1237", "E1238", "E1239", "E1240",
++    "E1241", "E1242", "E1243", "E1244", "E1245", "E1246", "E1247", "E1248",
++    "E1249", "E1250", "E1251", "E1252", "E1253", "E1254", "E1255", "E1256",
++    "E1257", "E1258", "E1259", "E1260", "E1261", "E1262", "E1263", "E1264",
++    "E1265", "E1266", "E1267", "E1268", "E1269", "E1270", "E1271", "E1272",
++    "E1273", "E1274", "E1275", "E1276", "E1277", "E1278", "W1050", "W0950",
++    "W0951", "E0952", "E0953", "E0820", "E0821", "E0822", "E0824", "E0918",
++    "E0919", "E0920", "E0921", "E0922", "E0923", "E0924", "E0925", "E0926",
++    "E0927", "E0928", "E0929", "E0930", "E0960", "E0982", "E0997", "E0998",
++    "E0482", "E0483", "E0484", "E0485", "E0486", "E0887", "E0888", "E0889",
++    "E0890", "E0891", "E0892", "E0893", "E0894", "W0853", "W0854", "E0823",
++    "E1099", "W1098", "W1051", "E0825", "E0826", "E0827", "E0828", "E0829",
+ };
+ 
+ /// Every class's rows (`codes/`), in catalogue order.
+diff --git a/lib/diag/codes/class10b.zig b/lib/diag/codes/class10b.zig
+index 52acb840..35ced7a9 100644
+--- a/lib/diag/codes/class10b.zig
++++ b/lib/diag/codes/class10b.zig
+@@ -217,6 +217,19 @@ pub const rows = .{
+         \\arguments say which case it is.
+         ,
+     },
++    // A build could not start the Zig compiler (`--zig`, PATH).
++    .E1023 = .{
++        .title = "the Zig compiler could not be started",
++        .lrm = "",
++        .explain =
++        \\Not a language rule. A build that runs the Zig compiler (`--run`,
++        \\`--emit-exe`, `--emit-so`, `--emit-osdi`, `--check`) could not start
++        \\it: the program `--zig` names (default `zig`, found on PATH) is
++        \\missing or cannot be executed. Nothing about the model is wrong.
++        \\Put the Zig VerA was built with on PATH (`nix develop` does), or
++        \\pass its path with `--zig PATH`.
++        ,
++    },
+     // `--emit-osdi` of a device with `$vera_reject_step`: OSDI 0.4 has no
+     // slot for a step-rejection request (VD-102).
+     .E1099 = .{
+diff --git a/lib/std/vams/Diag/codes.zon b/lib/std/vams/Diag/codes.zon
+index 827099f1..580f02dc 100644
+--- a/lib/std/vams/Diag/codes.zon
++++ b/lib/std/vams/Diag/codes.zon
+@@ -8066,6 +8066,21 @@
+         \\arguments say which case it is.
+         ,
+     },
++    .E1023 = .{
++        .key = "limit-zig-toolchain",
++        .tag = "limit_zig_toolchain",
++        .kind = .limit,
++        .title = "the Zig compiler could not be started",
++        .lrm = "",
++        .explain =
++        \\Not a language rule. A build that runs the Zig compiler (`--run`,
++        \\`--emit-exe`, `--emit-so`, `--emit-osdi`, `--check`) could not start
++        \\it: the program `--zig` names (default `zig`, found on PATH) is
++        \\missing or cannot be executed. Nothing about the model is wrong.
++        \\Put the Zig VerA was built with on PATH (`nix develop` does), or
++        \\pass its path with `--zig PATH`.
++        ,
++    },
+     .E1100 = .{
+         .key = "unsup-AMS-8.5b",
+         .tag = "unsup_digital_source_execution_failed",
+diff --git a/src/link/Server.zig b/src/link/Server.zig
+index 987d232e..931378c9 100644
+--- a/src/link/Server.zig
++++ b/src/link/Server.zig
+@@ -33,8 +33,9 @@ out: Io.File.Reader,
+ /// Every way a child fails to answer. After any error the child may still
+ /// be running; `close` or `kill` reaps it.
+ pub const Error = Allocator.Error || error{
+-    /// The child could not be spawned, or its stdin or stdout closed or broke
+-    /// before the update ended.
++    /// The program could not be started: missing, or not executable.
++    CompilerNotStarted,
++    /// Its stdin or stdout closed or broke before the update ended.
+     CompilerGone,
+     /// The child speaks another compiler's protocol: a version string that is
+     /// not the one VerA was built with, or a message shorter than its kind.
+@@ -77,8 +78,8 @@ comptime {
+ /// Starts `argv` with piped stdin and stdout and an inherited stderr, so a
+ /// compiler panic reaches the terminal and an unread stderr pipe cannot
+ /// fill and deadlock the update loop. The read buffer is allocated in
+-/// `arena`, which must outlive `close`. Fails with `error.CompilerGone`
+-/// when the child cannot be spawned. Asserts that `argv` names a program.
++/// `arena`, which must outlive `close`. Fails with
++/// `error.CompilerNotStarted` when the child cannot be spawned. Asserts that `argv` names a program.
+ pub fn spawn(s: *Server, io: Io, arena: Allocator, argv: []const []const u8) Error!void {
+     assert(argv.len > 0);
+     assert(argv[0].len > 0);
+@@ -88,7 +89,7 @@ pub fn spawn(s: *Server, io: Io, arena: Allocator, argv: []const []const u8) Err
+         .stdin = .pipe,
+         .stdout = .pipe,
+         .stderr = .inherit,
+-    }) catch return error.CompilerGone;
++    }) catch return error.CompilerNotStarted;
+     s.out = s.child.stdout.?.readerStreaming(io, buffer);
+     assert(s.child.stdin != null);
+ }
+diff --git a/src/link/test.zig b/src/link/test.zig
+index d5bbd3e6..6245a8dd 100644
+--- a/src/link/test.zig
++++ b/src/link/test.zig
+@@ -499,7 +499,7 @@ test "buildExe hands back zig's report for a testbench that does not compile" {
+     // A compiler that cannot be spawned is an error, and `bin` is freed.
+     var gone = f;
+     gone.zig_exe = "/nonexistent/zig";
+-    try std.testing.expectError(error.CompilerGone, exe.buildExe(gone, gpa, io, &q, "", ""));
++    try std.testing.expectError(error.CompilerNotStarted, exe.buildExe(gone, gpa, io, &q, "", ""));
+ }
+ 
+ test "buildExe and buildBatch build binaries that run" {
+diff --git a/src/next/Compilation/backend.zig b/src/next/Compilation/backend.zig
+index b5ee5eee..0c1e8f17 100644
+--- a/src/next/Compilation/backend.zig
++++ b/src/next/Compilation/backend.zig
+@@ -201,6 +201,7 @@ pub fn link(comp: *Compilation, task: @FieldType(Job, "link")) !?Job {
+             var err: Io.Writer.Allocating = .init(a);
+             const f: link_mod.File = .{ .kind = .check, .work_dir = dir, .name = "check", .optimize = c.optimize, .modules = engine, .zig_exe = c.zig_exe, .check_pause = c.check_pause, .backend = c.zig_backend };
+             const v = link_mod.typeCheck(f, comp.gpa, comp.io, &q, comp.device.?.text, c.paths[0], &err.writer) catch |e| {
++                if (e == error.CompilerNotStarted) return zigNotStarted(comp);
+                 try comp.outputs.err.print(a, "error: {s}: type check failed: {t}\n", .{ c.paths[0], e });
+                 comp.outputs.status = 1;
+                 return null;
+@@ -225,6 +226,7 @@ pub fn link(comp: *Compilation, task: @FieldType(Job, "link")) !?Job {
+             const mods = try std.mem.concat(a, link_mod.Module, &.{ engine, &.{.{ .name = "dyn", .root = dyn, .deps = &.{"contract"} }} });
+             const f: link_mod.File = .{ .kind = if (osdi) .osdi else .so, .work_dir = wd, .name = try link_mod.fileStem(a, top), .optimize = c.optimize, .modules = mods, .zig_exe = c.zig_exe, .debug_info = c.debug_info, .backend = c.zig_backend, .cache_dir = if (osdi and comp.lowered == null) c.artifact_cache else null };
+             var built = f.flush(comp.gpa, comp.io, &q, comp.device.?, 1) catch |e| {
++                if (e == error.CompilerNotStarted) return zigNotStarted(comp);
+                 try comp.outputs.err.print(a, "error: {s}: building the device failed: {t}\n", .{ c.paths[0], e });
+                 comp.outputs.status = 1;
+                 return null;
+@@ -357,6 +359,7 @@ fn digitalExe(comp: *Compilation) !?Job {
+     const mods = try engineModules(a, c) ++ try simModules(a, c);
+     const f: link_mod.File = .{ .kind = .exe, .work_dir = c.work_dir orelse ".zig-cache/vera-tb", .name = std.fs.path.stem(c.paths[0]), .optimize = c.optimize, .modules = &mods, .zig_exe = c.zig_exe, .debug_info = c.debug_info, .out_path = c.out_path, .backend = c.zig_backend };
+     var built = link_mod.buildExe(f, comp.gpa, comp.io, &q, null, root.written()) catch |e| {
++        if (e == error.CompilerNotStarted) return zigNotStarted(comp);
+         try comp.outputs.err.print(a, "error: {s}: building the executable failed: {t}\n", .{ c.paths[0], e });
+         comp.outputs.status = 1;
+         return null;
+@@ -499,6 +502,17 @@ fn topLoc(comp: *Compilation) vams.Diag.Loc {
+     return errors.relocate(comp.pp.output(), at, at);
+ }
+ 
++/// E1023: the build could not start `Config.zig_exe` (missing, or not
++/// executable). Ends the job with status 1.
++fn zigNotStarted(comp: *Compilation) !?Job {
++    var d = comp.wip.build(.codegen, .E1023, .none);
++    d.msg("`{s}` (`--zig`, else `zig` on PATH)", .{comp.config.zig_exe});
++    d.help("put the Zig VerA was built with on PATH (`nix develop` does), or pass `--zig PATH`", .{});
++    try d.emit();
++    comp.outputs.status = 1;
++    return null;
++}
++
+ /// The modules a device compiles against: `engineModules`, and for a `.v`
+ /// one `std_sim` and what it imports, from the same tree.
+ fn deviceModules(comp: *Compilation) ![]const link_mod.Module {
+@@ -631,6 +645,7 @@ fn testbench(comp: *Compilation) !?Job {
+     const top = comp.zcu.intern_pool.stringToSlice(comp.zcu.instances.items(.name)[0]);
+     const f: link_mod.File = .{ .kind = .exe, .work_dir = c.work_dir orelse ".zig-cache/vera-tb", .name = top, .optimize = c.optimize, .modules = &sim_mods, .zig_exe = c.zig_exe, .debug_info = c.debug_info, .out_path = c.out_path, .backend = c.zig_backend };
+     var built = link_mod.buildExe(f, comp.gpa, comp.io, &q, comp.device.?.text, runner.written()) catch |e| {
++        if (e == error.CompilerNotStarted) return zigNotStarted(comp);
+         try comp.outputs.err.print(a, "error: {s}: building the testbench failed: {t}\n", .{ c.paths[0], e });
+         comp.outputs.status = 1;
+         return null;
+@@ -676,6 +691,7 @@ fn vpiLib(comp: *Compilation) !?Job {
+     const out = try a.print("{s}/{s}{s}{s}", .{ wd, t.libPrefix(), top, t.dynamicLibSuffix() });
+     const f: link_mod.File = .{ .kind = .so, .work_dir = wd, .name = top, .optimize = c.optimize, .modules = &sim_mods, .zig_exe = c.zig_exe, .debug_info = c.debug_info, .out_path = out };
+     var built = link_mod.buildExe(f, comp.gpa, comp.io, &q, comp.device.?.text, root.written()) catch |e| {
++        if (e == error.CompilerNotStarted) return zigNotStarted(comp);
+         try comp.outputs.err.print(a, "error: {s}: building the analog library failed: {t}\n", .{ c.paths[0], e });
+         comp.outputs.status = 1;
+         return null;
+diff --git a/src/next/Compilation/test.zig b/src/next/Compilation/test.zig
+index 2df9f1b5..43351a9e 100644
+--- a/src/next/Compilation/test.zig
++++ b/src/next/Compilation/test.zig
+@@ -368,6 +368,27 @@ test "a backend that is not built is named, with not_built_status" {
+     try std.testing.expect(std.mem.find(u8, comp.outputs.err.items, "not built") != null);
+ }
+ 
++test "a zig that cannot be started is E1023 naming it, not a bare CompilerGone (REFUSEDW)" {
++    // Oracle: the command line itself: `--zig` names a file that does not
++    // exist, so no build can start. A refusal tools/refused.py read as
++    // "first code W0650" was this environment failure, uncoded.
++    const gpa = std.testing.allocator;
++    var tmp = std.testing.tmpDir(.{});
++    defer tmp.cleanup();
++    var paths: std.heap.ArenaAllocator = .init(std.testing.allocator);
++    defer paths.deinit();
++    const wd = try tmp.dir.realPathFileAlloc(std.testing.io, ".", paths.allocator());
++    const comp = try compileText(paths.allocator(), &tmp, "res.va", resistor, .{ .target = .osdi, .work_dir = wd, .contract = "lib/contract.zig", .dyn = "lib/osdi_dyn.zig", .zig_exe = "/nonexistent/vera-test-zig" });
++    defer comp.destroy();
++    try std.testing.expectEqual(@as(u8, 1), comp.outputs.status);
++    var errors = try comp.getAllErrors();
++    defer errors.deinit(gpa);
++    try std.testing.expect(errors.failed());
++    const m = errors.message(errors.messages()[0]);
++    try std.testing.expectEqual(vams.Diag.Code.E1023, m.tag.code);
++    try std.testing.expect(std.mem.find(u8, errors.string(m.msg), "/nonexistent/vera-test-zig") != null);
++}
++
+ test "W0650 names each unit and points at its access call" {
+     // Oracle: the old driver's exact headline (tests/differential/comp.xfail,
+     // e.g. spice/instance_override_beats_the_model_card.va: "unit 0 —
+diff --git a/tools/refused.py b/tools/refused.py
+index ac3b0f1b..7e764e57 100644
+--- a/tools/refused.py
++++ b/tools/refused.py
+@@ -14,6 +14,7 @@ when it has one, names the code instead (the same verdict, reached earlier
+ by the new driver: rest.md NX8).
+ """
+ import re
++import shutil
+ import subprocess
+ import sys
+ from pathlib import Path
+@@ -47,7 +48,20 @@ def verdict(want, returncode, stderr):
+     return None
+ 
+ 
++def environment(which=shutil.which):
++    """None when the run can build (a `--run` testbench needs `zig` on
++    PATH), else what is missing: without it every build-time file fails
++    alike, before the check it exists for, so its BAD lines mislead."""
++    if which("zig") is None:
++        return "no `zig` on PATH: run inside `nix develop` (a build would fail before its refusal)"
++    return None
++
++
+ def main(vera, root, nxt=False):
++    problem = environment()
++    if problem:
++        print(f"refused: {problem}", file=sys.stderr)
++        return 2
+     bad = 0
+     known = KNOWN if nxt else KNOWN | KNOWN_OLD
+     files = sorted(p for p in Path(root).glob("*/*") if p.suffix in (".v", ".sv", ".va", ".vams"))
+@@ -77,6 +91,8 @@ def selftest():
+     both = "//! reject E1238\n//! reject-next E1100\n"
+     assert wanted(both, False) == "E1238" and wanted(both, True) == "E1100"
+     assert wanted("//! reject E1203\n", True) == "E1203"  # no reject-next: the reject line
++    assert environment(lambda _: None) is not None  # no zig: refused up front
++    assert environment(lambda _: "/bin/zig") is None
+     print("refused selftest: ok")
+     return 0
+ 

@@ -129,6 +129,9 @@ pub fn bridgeNets(s: *Sema, parent: Zcu.Instance.Index) Allocator.Error!void {
                 const first = portDecl(bu.vir, p) orelse continue;
                 const disc = try net.netDiscipline(s, bu, first);
                 if (try continuous(s, disc)) continue;
+                // A discrete port the bridge's analog block reads is its
+                // row (`discrete.declare`), the value the primitive drives.
+                if (std.mem.findScalar(Inst.Index, bu.discrete.items, first) != null) break;
                 // A bridge two terminals share is bound by the first.
                 if (!bu.binds.contains(first)) try bu.binds.put(s.arena, first, .{ .node = try net.internNode(s, bu, try std.fmt.allocPrint(s.arena, "{s}{s}", .{ bu.prefix, bu.vir.string(nameOf(bu.vir, first)) }), disc) });
                 break;

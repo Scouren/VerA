@@ -274,6 +274,57 @@ test "TX1 the old words: a nature's attribute, a string, a bound, a tolerance, a
     , .E0813, "$sscanf does not support the conversion `%D`");
 }
 
+test "TX1 the old words: an escaped `$` name, an unselected generate block, another instance's variable" {
+    // Oracle: the old driver's reports (comp.xfail's old column) on
+    // escaped_system_identifier_rejected (row 1),
+    // generate_block_unselected_in_a_parent_module_rejected (row 11) and
+    // variable_name_stops_at_a_module_boundary_rejected (row 26).
+    try expectMessage(
+        \\module d(p); inout p; electrical p; real value;
+        \\  analog begin value = \$vt ; I(p) <+ value; end
+        \\endmodule
+    , .E0314, "`\\$vt`");
+    try expectMessage(
+        \\module top(p, n); inout p, n; electrical p, n;
+        \\  generate if (0) begin : gb localparam real k = 2.5; end endgenerate
+        \\  kid u(p, n);
+        \\endmodule
+        \\module kid(a, b); inout a, b; electrical a, b; real kk;
+        \\  analog begin kk = gb.k; I(a, b) <+ kk * V(a, b); end
+        \\endmodule
+    , .E0901, "`gb` is a generate block its scheme does not select (§6.6.2)");
+    // nonblocking_assignment_to_a_net_rejected (row 23, a delayed store).
+    try expectMessage(
+        \\module d(p); inout p; electrical p; wire w;
+        \\  initial w <= #5 1'b1;
+        \\  analog I(p) <+ V(p) / 1k;
+        \\endmodule
+    , .E0482, "`w` is a net, and a nonblocking assignment (§8.5.3.4) updates a variable");
+    // untyped_child_port_behavioral_use_rejected (row 16).
+    try expectMessage(
+        \\module top(p); inout p; electrical p; leaf u(p); endmodule
+        \\module leaf(c); inout c;
+        \\  analog I(c) <+ V(c);
+        \\endmodule
+    , .E0337, "`c` is a port of `leaf` with no discipline, so `I` names nothing on it (§6.5.2.1: an untyped port is structural only); declare one, e.g. `electrical c;`");
+    var o = try lower(
+        \\module top(p); inout p; electrical p; mid m(p); endmodule
+        \\module mid(p); inout p; electrical p; real b4_shared; kid u(p);
+        \\  analog begin b4_shared = 1.0; I(p) <+ 0.0; end
+        \\endmodule
+        \\module kid(p); inout p; electrical p;
+        \\  analog begin : inner real r; r = b4_shared; I(p) <+ r * V(p); end
+        \\endmodule
+    );
+    defer o.deinit();
+    for (o.zcu.failed.items(.code), o.zcu.failed.items(.suggest)) |c, near| {
+        if (c != .E0314) continue;
+        try std.testing.expectEqualStrings("m.b4_shared", o.zcu.intern_pool.stringToSlice(near));
+        return;
+    }
+    return error.TestUnexpectedResult;
+}
+
 test "T2 the old words: an unknown call, a literal, an arity, a child's parameter, a signal twice" {
     // Oracle: the old src/analog reports, by fixture (comp.xfail's old
     // column): delay_v1_spelling_rejected, four_state_literal_rejected,

@@ -85,6 +85,12 @@ pub fn resolveAs(s: *Sema, b: *Block, r: Inst.Ref, src: Inst.Ref, noun: []const 
         }
         return hit;
     }
+    // §6.6.2 the old words for a head that names a generate block its
+    // conditional scheme left out.
+    if (parts.items.len > 1 and try unselectedGen(s, unit, parts.items[0])) {
+        try s.failRule(.{ .part = .first }, .E0901, unit.file, src, "`{s}` is a generate block its scheme does not select (§6.6.2)", .{parts.items[0]});
+        return null;
+    }
     try s.failRule(.{ .part = .first }, .E0901, unit.file, src, "`{s}` names {s} in the elaborated design", .{ try std.mem.join(s.arena, ".", asWritten(s, parts.items)), noun });
     return null;
 }
@@ -139,6 +145,50 @@ fn asWritten(s: *const Sema, parts: []const []const u8) []const []const u8 {
     const top = s.zcu.intern_pool.stringToSlice(s.zcu.instances.items(.name)[0]);
     if (p.len > 1 and std.mem.eql(u8, p[0], top)) p = p[1..];
     return p;
+}
+
+/// Whether `head` names a generate block of an `if` or `case` scheme in
+/// `unit`'s module or an ancestor's, none of whose scope elaborated (no
+/// local, parameter, instance or net below `<prefix><head>.`).
+fn unselectedGen(s: *Sema, unit: *Unit, head: []const u8) Allocator.Error!bool {
+    var scope: ?*Unit = unit;
+    while (scope) |u| : (scope = parentOf(s, u)) {
+        if (!inScheme(u, head)) continue;
+        const below = try std.fmt.allocPrint(s.arena, "{s}{s}.", .{ u.prefix, head });
+        var locals = s.block_locals.keyIterator();
+        while (locals.next()) |k| if (std.mem.startsWith(u8, k.*, below)) return false;
+        var params = s.block_params.keyIterator();
+        while (params.next()) |k| if (std.mem.startsWith(u8, k.*, below)) return false;
+        for (s.units.items) |*c| if (std.mem.startsWith(u8, c.prefix, below)) return false;
+        var nodes = s.node_rows.keyIterator();
+        while (nodes.next()) |k| if (std.mem.startsWith(u8, s.zcu.intern_pool.stringToSlice(k.*), below)) return false;
+        return true;
+    }
+    return false;
+}
+
+/// Whether an arm of a conditional generate scheme among `u`'s module
+/// items declares a generate block named `head`.
+fn inScheme(u: *const Unit, head: []const u8) bool {
+    const vir = u.vir;
+    for (vir.body(u.module.body)) |i| {
+        const tag = vir.instructions.items(.tag)[@backingInt(i)];
+        if (tag == .gen_if) {
+            const g = decl.payloadOf(vir, Inst.GenIf, i);
+            if (blockIn(vir, g.then, head) or blockIn(vir, g.@"else", head)) return true;
+        } else if (tag == .gen_case) {
+            for (vir.list(Inst.Arm, decl.payloadOf(vir, Inst.GenCase, i).arms)) |arm| if (blockIn(vir, arm.body, head)) return true;
+        }
+    }
+    return false;
+}
+
+fn blockIn(vir: *const Vir, body: Vir.Body, head: []const u8) bool {
+    for (vir.body(body)) |i| {
+        if (vir.instructions.items(.tag)[@backingInt(i)] != .gen_block) continue;
+        if (std.mem.eql(u8, vir.string(decl.payloadOf(vir, Inst.GenBlock, i).name), head)) return true;
+    }
+    return false;
 }
 
 /// The §6.7 path `parts` looked up from `unit` up to the root, or null.

@@ -683,19 +683,33 @@ fn srcName(arena: Allocator, vir: *const Vir, src: Inst.Ref) Allocator.Error![]c
 
 /// E0314 for `name`, with the old `expr_name.zig`'s did-you-mean: the
 /// nearest variable, else parameter, else net, else named branch the unit
-/// binds (`vams.Diag.didYouMean`).
+/// binds (`vams.Diag.didYouMean`). §2.8: a name that starts with `$` and is
+/// no system function was escaped, so it prints as written, `\$vt`.
 fn failUnknown(s: *Sema, unit: *const Sema.Unit, name: []const u8, src: Inst.Ref) Allocator.Error!void {
-    if (try nearName(s.arena, unit, name)) |near|
-        try s.failRule(.{ .suggest = near }, .E0314, unit.file, src, "`{s}`", .{name})
+    assert(name.len != 0);
+    const bs = if (name[0] == '$') "\\" else "";
+    if (try nearName(s, unit, name)) |near|
+        try s.failRule(.{ .suggest = near }, .E0314, unit.file, src, "`{s}{s}`", .{ bs, name })
     else
-        try s.fail(.E0314, unit.file, src, "`{s}`", .{name});
+        try s.fail(.E0314, unit.file, src, "`{s}{s}`", .{ bs, name });
 }
 
 /// The name `unit` binds nearest `name`, by tier: variables, parameters,
-/// nets, named branches; null when none is close.
-fn nearName(arena: Allocator, unit: *const Sema.Unit, name: []const u8) Allocator.Error!?[]const u8 {
+/// nets, named branches; null when none is close. The old flat design held
+/// every instance's variables, so another unit's are candidates too, by
+/// their path below the root (`m.v`).
+fn nearName(s: *const Sema, unit: *const Sema.Unit, name: []const u8) Allocator.Error!?[]const u8 {
+    const arena = s.arena;
     const Tier = enum { variable, param, net, branch };
     var tiers: [4]std.ArrayList([]const u8) = @splat(.empty);
+    for (s.units.items) |*u| {
+        if (u == unit) continue;
+        var vars = u.binds.iterator();
+        while (vars.next()) |e| switch (e.value_ptr.*) {
+            .slot, .array => try tiers[@backingInt(Tier.variable)].append(arena, try std.fmt.allocPrint(arena, "{s}{s}", .{ u.prefix, u.vir.string(decl.nameOf(u.vir, e.key_ptr.*)) })),
+            else => {}, // else: only variables were flat names
+        };
+    }
     var it = unit.binds.iterator();
     while (it.next()) |e| {
         const tier: Tier = switch (e.value_ptr.*) {

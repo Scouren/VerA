@@ -270,17 +270,18 @@ pub fn walk(s: *Sema, unit: *Unit, b: Vir.Body, v: anytype, depth: u32) Allocato
 
 /// E0482 when procedural assignment target `lhs` of statement `tag` is a
 /// net: a blocking, nonblocking or procedural `assign` at the target, in
-/// the old words for its kind; any other at the statement.
+/// the old words for its kind (an intra-assignment delay too); any other
+/// at the statement.
 fn netWrite(s: *Sema, unit: *Unit, lhs: Inst.Ref, src: Inst.Ref, tag: Inst.Tag) Allocator.Error!void {
     const vir = unit.vir;
     const d = discrete.base(vir, lhs) orelse return;
     if (vir.instructions.items(.tag)[@backingInt(d)] != .net) return;
     const name = vir.string(decl.nameOf(vir, d));
     const kind: []const u8 = switch (tag) {
-        .store => "a blocking assignment (§8.5.3.3) updates a variable",
-        .store_nb => "a nonblocking assignment (§8.5.3.4) updates a variable",
+        .store, .store_timed => "a blocking assignment (§8.5.3.3) updates a variable",
+        .store_nb, .store_nb_timed => "a nonblocking assignment (§8.5.3.4) updates a variable",
         .proc_assign => "a procedural `assign` (§8.5.3.2) writes a variable",
-        else => return s.fail(.E0482, unit.file, src, "`{s}` is a net, and a procedural assignment writes a variable", .{name}), // else: a timed store or a deassign
+        else => return s.fail(.E0482, unit.file, src, "`{s}` is a net, and a procedural assignment writes a variable", .{name}), // else: a deassign
     };
     try s.fail(.E0482, unit.file, lhs, "`{s}` is a net, and {s}", .{ name, kind });
 }

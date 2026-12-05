@@ -2760,3 +2760,8 @@ test "§7.3.6.1 an A2D event control may wait on a variable the analog block ass
     try std.testing.expect(std.mem.findScalar(Diag.Code, o.codes, .E0484) == null);
     try expectCode(head ++ "smpl = 2.0; V(out) <+ smpl; end endmodule", .E0484);
 }
+
+test "A.3.3 a variable on a switch's net terminal is E0483, at the terminal (switch_terminal_is_a_variable_rejected)" {
+    // Oracle: the old driver's report: "`r` is a variable, on a terminal of `tran`" at 40:11.
+    try expectAt("module m(p); inout p; electrical p; reg r; wire w; initial r = 1'b1; tran t0(/*^*/r, w); analog I(p) <+ V(p) / 1k; endmodule", .E0483);
+}

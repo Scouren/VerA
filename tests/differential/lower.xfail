@@ -21,5 +21,4 @@ verilog-ams/ch07_mixed_signal/split_segments_keep_own_state.va codes: old {}, ne
 verilog-ams/ch07_mixed_signal/supply_sensitive_bridge_via_connect_rule.va codes: old {}, new E0315 (E0315: a net or branch is not a value; read it through an access function)
 verilog-ams/ch07_mixed_signal/x_case_equality_input_net.va tables row 2: old `param d integer = 0`, new `param u.dnet integer = 0`
 verilog-ams/ch08_scheduling/default_discipline_primitive_bridge.va codes: old {}, new E0512 (E0512: an access of a name with no node)
-verilog-ams/ch08_scheduling/switch_terminal_is_a_variable_rejected.va codes: old E0483, new {}
 

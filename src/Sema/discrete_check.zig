@@ -172,6 +172,7 @@ const Pass = struct {
     pub fn item(p: Pass, s: *Sema, unit: *Unit, i: Inst.Index) Allocator.Error!void {
         const vir = unit.vir;
         const tag = vir.instructions.items(.tag)[@backingInt(i)];
+        if (tag == .instance and p.phase == .digital) return switchVariables(s, unit, i);
         const b = switch (tag) {
             .analog, .analog_initial, .initial, .always => decl.payloadOf(vir, Inst.Process, i).body,
             else => return, // else: no process
@@ -309,6 +310,26 @@ pub fn walk(s: *Sema, unit: *Unit, b: Vir.Body, v: anytype, depth: u32) Allocato
 }
 
 // ---- private ----
+
+/// A.3.3 a switch's net terminals (`inout_terminal`, both of a pass
+/// switch; `output_terminal`, a MOS switch's first) are `net_lvalue`s
+/// (§8.5.3.5 resolves the switch as a driver of the nets it joins): a
+/// variable there is E0483, in the old words.
+fn switchVariables(s: *Sema, unit: *Unit, i: Inst.Index) Allocator.Error!void {
+    const vir = unit.vir;
+    const in = decl.payloadOf(vir, Inst.Instance, i);
+    if (in.flags.kind != .gate) return;
+    const gate = vir.string(in.target);
+    const nets: usize = if (std.mem.indexOf(u8, gate, "tran") != null) 2 else if (std.mem.endsWith(u8, gate, "mos")) 1 else 0;
+    const conns = vir.list(Inst.Arg, in.conns);
+    for (conns[0..@min(nets, conns.len)]) |c| {
+        const value = vir.body(c.value);
+        if (value.len == 0) continue;
+        const d = discrete.base(vir, value[value.len - 1].toRef()) orelse continue;
+        if (vir.instructions.items(.tag)[@backingInt(d)] == .variable)
+            try s.fail(.E0483, unit.file, value[value.len - 1].toRef(), "`{s}` is a variable, on a terminal of `{s}`", .{ vir.string(decl.nameOf(vir, d)), gate });
+    }
+}
 
 /// E0313 when procedural assignment target `lhs` names no declaration
 /// (§6.8: nothing else lowers a digital process); E0482 when it is a

@@ -60,6 +60,7 @@ pub fn add(g: Graph) *Build.Step.Compile {
     o.addOption([]const u8, "codegen_filter", b.option([]const u8, "codegen-filter", "diff-codegen: only the fixtures whose path holds one of these `|`-separated substrings") orelse "");
     o.addOption(bool, "codegen_keep", b.option(bool, "codegen-keep", "diff-codegen: keep the built devices under zig-out/codegen-work") orelse false);
     o.addOption(bool, "codegen_why", b.option(bool, "codegen-why", "diff-codegen: print why each fixture codegen.xfail names still differs") orelse false);
+    o.addOption(bool, "codegen_gate", b.option(bool, "codegen-gate", "diff-codegen: G0's F7/F8 gate: fail on a new device over 1.5x its old text or over 1 MiB, a new total over half the old, a new build total over the old, a new-side batch build over 10 s") orelse false);
     // R2, research/builds.md: a directory per Zig store path (the flake's
     // `ZIG_GLOBAL_CACHE_DIR`), not this worktree's, so unlike the R5 fields
     // above this one is safe to compile in: every worktree on that store

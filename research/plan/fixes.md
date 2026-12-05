@@ -94,3 +94,4 @@ Gompute PR #5 and tag v2.1.0 (blocked on the account); the suite pushes queued i
 pull requests of drivers.md and rest.md L5 to `main` (superseded by the transition's one PR:
 `transition.md` decision 5); the `dv1-arrays` remote branch; the #136 PDK deck kept out of CI
 (drivers.md Q1).
+| FX44 | `--sim=verilogA` (H2/DG4, 0c4c6b10) changes the codes of 10 verilog-a fixtures: E0250 beside or instead of E0501/E0438; they are named "H2/DG4" in tests/suite.xfail. Decide per fixture: vera-next's verilogA mode wrong (fix in the mode check) or the fixture's expected code wrong (suite patch). Also verilog-ams connect*_is_not_a_device: E1001 only under --run. | suite -- ams verilog-a/ | S |

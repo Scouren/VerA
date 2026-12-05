@@ -102,9 +102,12 @@ const Slice = struct {
                     try s.stack.append(s.arena, data.pl_op.operand);
                     for (0..x.count) |e| try s.pushUsers(@backingInt(x.base) + @as(u32, @intCast(e)));
                 },
+                // An element write: its index, its value, and every element's
+                // writers (the elements it does not name keep their values).
                 .eassign => {
                     const x = s.air.extraData(Air.ElemAssign, data.pl_op.payload).data;
                     try s.stack.appendSlice(s.arena, &.{ data.pl_op.operand, x.value });
+                    for (0..x.count) |e| try s.pushUsers(@backingInt(x.base) + @as(u32, @intCast(e)));
                 },
                 .br => if (data.br.operand != .none) try s.stack.append(s.arena, data.br.operand),
                 .select, .store => {

@@ -158,10 +158,11 @@ fn lastWrites(s: *Sema) Allocator.Error![]const u32 {
 fn moved(s: *const Sema, last: []const u32, at: Air.Inst.Index, first: usize) bool {
     assert(first <= s.air.instructions.len);
     for (s.air.instructions.items(.tag)[first..], s.air.instructions.items(.data)[first..]) |tag, data| {
-        // `Air.Elem`: base, count; an element read reads every element.
+        // `Air.Elem`, `Air.ElemAssign`: base, count. An element read reads
+        // every element; an element write keeps every one it does not name.
         const slots: [2]u32 = switch (tag) {
             .load => .{ @backingInt(data.un_op.toIndex().?), 1 },
-            .eload => s.air.extra.items[data.pl_op.payload..][0..2].*,
+            .eload, .eassign => s.air.extra.items[data.pl_op.payload..][0..2].*,
             else => continue, // else: no other tag reads a slot
         };
         // A slot past `last` is the second lowering's own.

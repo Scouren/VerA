@@ -190,19 +190,18 @@ pub fn body(w: *Walk, insts: []const Inst.Index, depth: u32) Allocator.Error!voi
                 w.define(i, v);
             },
             // §3.2.2 each element the index may name takes the value (all
-            // of it when the index is that one element), the rest keep
-            // theirs; every element is written, as the `select` chain an
-            // `eassign` replaces wrote each slot.
+            // of it when the index is that one element) and is a new
+            // version; the rest are not written.
             .eassign => {
                 const x = w.air.extraData(Air.ElemAssign, data.pl_op.payload).data;
                 const k = w.abs(data.pl_op.operand).iv;
                 const v = w.abs(x.value);
-                for (0..x.count) |e| {
+                const r = named(k, x.count);
+                for (r.lo..r.hi) |e| {
                     const slot = @backingInt(x.base) + @as(u32, @intCast(e));
-                    const old = w.state[w.slot_of[slot]];
                     const at: f64 = @floatFromInt(e);
-                    const a: Abstract = if (k.lo == at and k.hi == at) v else if (k.contains(at)) joinAbs(old, v) else old;
-                    try w.write(slot, a);
+                    if (!k.contains(at)) continue;
+                    try w.write(slot, if (k.lo == at and k.hi == at) v else joinAbs(w.state[w.slot_of[slot]], v));
                 }
                 w.define(i, v);
             },
@@ -442,8 +441,9 @@ fn transfer(w: *Walk, i: u32, tag: Inst.Tag, data: Inst.Data) Abstract {
         .eload => blk: {
             const x = w.air.extraData(Air.Elem, data.pl_op.payload).data;
             const k = w.abs(data.pl_op.operand).iv;
+            const r = named(k, x.count);
             var acc = w.abs(x.zero);
-            for (0..x.count) |e| {
+            for (r.lo..r.hi) |e| {
                 const at: f64 = @floatFromInt(e);
                 const st = w.state[w.slot_of[@backingInt(x.base) + @as(u32, @intCast(e))]];
                 if (k.lo == at and k.hi == at) break :blk st;
@@ -558,6 +558,17 @@ fn abs(w: *const Walk, ref: Inst.Ref) Abstract {
         .undef, .aggregate => .{ .iv = .top, .nan = true },
         .simple_type, .int_type, .array_type, .nature, .discipline => unreachable, // Verify: an operand is a value
     };
+}
+
+/// The elements `[lo, hi)` of an array of `count` an index in `k` may
+/// name: its interval clamped to the array (empty when it misses it), so
+/// an access walks those alone, not every element.
+fn named(k: Interval, count: u32) struct { lo: usize, hi: usize } {
+    const top: f64 = @floatFromInt(count);
+    const lo = @max(@ceil(k.lo), 0);
+    const hi = @min(@floor(k.hi) + 1, top);
+    if (!(lo < hi)) return .{ .lo = 0, .hi = 0 }; // (a NaN bound is no bound: `@max`/`@min` drop it)
+    return .{ .lo = @intFromFloat(lo), .hi = @intFromFloat(hi) };
 }
 
 fn define(w: *Walk, i: u32, a: Abstract) void {

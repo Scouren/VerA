@@ -377,7 +377,10 @@ pub fn pruneHeld(gpa: Allocator, air: Air, ip: *const InternPool, calls: []const
         const sl = @backingInt(h);
         k.* = false;
         for (w.vals[w.off[sl]..w.off[sl + 1]]) |a| {
-            if (s.ctl[a]) k.* = true;
+            // An element write keeps every element it does not name: the
+            // previous evaluation's values survive it (the `select` chain
+            // it replaced read each element first).
+            if (s.ctl[a] or s.tags[a] == .eassign) k.* = true;
             for (r.vals[r.off[sl]..r.off[sl + 1]]) |l| {
                 if (pos[l] < pos[a] or sharesLoop(loop_of, l, a)) k.* = true;
             }

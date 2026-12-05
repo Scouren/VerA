@@ -1100,6 +1100,30 @@ test "§3.2 a string written before every read under card-fixed control is not h
     try std.testing.expect(std.mem.find(u8, r.ok.text, "line__held") == null);
 }
 
+test "§3.2.2 an array written at a run-time index stays held: the elements it does not name keep the last evaluation's values" {
+    // vera_timepoint_held_history.va's shape. Oracle: §3.2.2 a write
+    // `h[k] = v` names one element, so `h[0]`, read after it, is the value
+    // an earlier evaluation left whenever `k` is not 0; `pruneHeld` may not
+    // drop `h` (an `eassign` is no write of every element).
+    const gpa = std.testing.allocator;
+    var r = try emit(gpa,
+        \\module d(p, n);
+        \\  inout p, n;
+        \\  electrical p, n;
+        \\  integer k;
+        \\  real h[0:3];
+        \\  analog begin
+        \\    h[k] = V(p, n);
+        \\    k = k + 1;
+        \\    I(p, n) <+ h[0];
+        \\  end
+        \\endmodule
+    );
+    defer r.deinit(gpa);
+    try expectAstGen(gpa, r.ok.text);
+    try std.testing.expect(std.mem.find(u8, r.ok.text, "h__held") != null);
+}
+
 test "§9.4.3 a `%s` of a string variable whose value is a known constant records its text" {
     // function_string_output_starts_empty.va's shape, by hand: `s` was last
     // set to "abc" on every path; `f` copies its input "x" to `t`. The old

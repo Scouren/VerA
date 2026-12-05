@@ -113,9 +113,11 @@ pub fn plan(dg: *DeclGen) Error!void {
         .load => if (data.un_op.toIndex()) |l| {
             if (!to_systf[i]) loaded[@backingInt(l)] = true;
         },
-        .eload => {
-            const x = dg.air.extraData(Air.Elem, data.pl_op.payload).data;
-            @memset(loaded[@backingInt(x.base)..][0..x.count], true);
+        // An element read reads every element; an element write keeps each
+        // one it does not name (`Air.Elem`, `Air.ElemAssign`: base, count).
+        .eload, .eassign => {
+            const x = dg.air.extra[data.pl_op.payload..][0..2];
+            @memset(loaded[x[0]..][0..x[1]], true);
         },
         else => {}, // else: neither writes nor reads a slot
     };

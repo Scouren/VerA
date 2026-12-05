@@ -2260,3 +2260,24 @@ test "§2.9 a vera_timepoint statement that assigns nothing is no E0531 region" 
         try std.testing.expectEqual(@as(usize, c[1]), o.analysis.?.device.timepoints.items.len);
     }
 }
+
+test "MX2: §7.3.6.1 a digital event control waits on an analog variable only assigned in analog event statements" {
+    // Oracle: the old `discrete_check.zig` `freeVarOutsideEventFn` (rest.md
+    // MX2's four probes, old column), and `@(initial_step)` as an event.
+    const head = "module m(out); output out; electrical out; real smpl; integer n; initial n = 0; always @(smpl) n = n + 1; analog begin ";
+    inline for (.{
+        .{ "V(out) <+ 1.0;", true },
+        .{ "smpl = 2.0; V(out) <+ 1.0;", true },
+        .{ "@(timer(5n, 10n)) smpl = 1.0; V(out) <+ 1.0;", false },
+        .{ "V(out) <+ smpl;", true },
+        .{ "@(initial_step) smpl = 1.0; V(out) <+ 1.0;", false },
+    }) |c| {
+        var o = try lower(head ++ c[0] ++ " end endmodule");
+        defer o.deinit();
+        const got = std.mem.findScalar(Diag.Code, o.codes, .E0484) != null;
+        if (got != c[1]) {
+            std.debug.print("`{s}`: want E0484 {}, got {any}\n", .{ c[0], c[1], o.codes });
+            return error.TestUnexpectedResult;
+        }
+    }
+}

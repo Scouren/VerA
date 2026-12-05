@@ -186,6 +186,7 @@ Binding on every change, in every project.
 ## Building
 
 - Run every `zig build` inside `nix develop -c …`. The shell gives each Zig store path its own global cache (`ZIG_GLOBAL_CACHE_DIR=~/.cache/zig-<store path>`). ESPice pins a different build of the same Zig version, so with a shared `~/.cache/zig` the two evict each other's build runner and every `zig build`, even `--help`, takes about 2 minutes. The first build in a fresh cache pays a one-time compile of about 70 s.
+- The dev shells' Zig is the parallel fork of the pinned snapshot (`flake.nix` `zig-parallel`, `zig version` prints `0.18.0-dev.349+parallel-sema`; same language and std, no source changes). The shell sets `ZIG_SEMA_THREADS=4`: analysis on 4 threads per compile, which halves an edit's `check` (8.9 s → 4.4 s, 32 cores, 2026-12-05) and never changes output bytes. Leave `ZIG_LLVM_PARTS` unset (1): with more parts an `-Ofast` build is not byte-identical run to run (the fork's known gap 3.1), and VerA's tests require identical bytes; parts gain only 13-15 % here anyway, because a generated device is mostly one function. Never pass the fork's flags (`--sema-threads`, `-fllvm-parts`) on a compile VerA spawns: consumers build devices with stock Zig, which rejects them. Measurements: `research/zig-fork.md`.
 - The steps are the tiers (`TESTING.md`): `check` (pre-commit: type-check and `zig fmt --check`), `test` (the merge gate's fast part), `suite -- <mode>` (the fixture runner: `ams`, `devices`, `ieee1364`, `vpi`, `golden`; no mode runs every fixture, timed), `test-spice`, `test-external` (in `nix develop .#external`), `conformance`, `fuzz`, `build-all`, and `test-<module>` for one module's tests.
 - Edit loop: keep `zig build check-<module> --watch -fincremental --cache-dir .zig-cache-watch` running for each module root you are editing (see "Building with many agents" for why the private cache dir and why not the full `check`). `check-<module>` type-checks only that root without emitting or running anything, so an edit is re-checked in under a second while holding one root's memory instead of every root's. `test-<module>` works the same way, but each rerun costs the tests' run time. The full `check` stays the pre-commit gate over every root.
 - After cloning, run `git submodule update --init tests/conformance`: every fixture lives in that submodule. `--recursive` adds the suite's external suites, which only `zig build conformance` runs.
@@ -210,7 +211,9 @@ Several agents build at once, each in its own worktree. Three facts decide how:
   (whole mode) hashes contents, so it is safe and useful to share.
 - **Memory, not CPU, is the limit.** One corpus step (`diff-*`, `rewrite`,
   `test-comp`, `test-unit`, `bench-*`, `suite`) peaks near 7.5 GB. Seven at
-  once ran the machine out of memory.
+  once ran a 15 GB machine out of memory. `tools/build-slot.sh` sizes its
+  heavy slots from RAM: one per 8 GB above 6 GB, 2 to 6 (6 on the 62 GB
+  build machine, 2026-12-05; `VERA_HEAVY_SLOTS` overrides).
 
 So:
 
@@ -220,8 +223,8 @@ So:
    `nix develop -c zig build check-<module> --watch -fincremental --cache-dir .zig-cache-watch`
    for each module root you are editing, never the full `check`: that watch
    alone holds all 38 roots' compiler processes resident (6.4-6.5 GB), and
-   six agents on it would need about 39 GB, and the build machines have 15 GB
-   (2026-11-27; two corpus steps at once is the ceiling). The private
+   six agents on it would need about 39 GB, which competes with the heavy
+   slots' memory even on the 62 GB machine. The private
    `--cache-dir` keeps your incremental state from colliding with other
    worktrees. A re-check takes under a second; a cold `check-<module>` holds
    only that root's memory (0.14-0.56 GB). Use `test-<module>` the same way
@@ -236,7 +239,7 @@ So:
    has known miscompilations. The script sorts a call into three classes:
    `check` and `test-<module>` run at once; a call with `-D<x>-filter=`
    (peak 0.55 GB) takes one of two small locks and never waits for a corpus
-   step; a whole corpus step takes one of two heavy slots at `-j2`, and its
+   step; a whole corpus step takes one of the heavy slots (2 to 6, from RAM) at `-j2`, and its
    waiters queue, so the first to wait is the first to run.
    Never start a corpus step with a bare `zig build`.
    Pass one corpus step per call: the slot is one process, and six corpus

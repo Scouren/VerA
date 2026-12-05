@@ -399,7 +399,7 @@ pub fn genReturn(dg: *DeclGen, f: *Function) Error!void {
         // #82: a patched array returns its sites' triples, not itself.
         if (dg.held_sites[i]) |sites| {
             for (0..sites.len) |j| try dg.retSlot(f.w, " .h{0d}_w{1d} = s{0d}_w{1d}, .h{0d}_k{1d} = s{0d}_k{1d}, .h{0d}_v{1d} = s{0d}_v{1d},", .{ i, j }, slot);
-        } else try dg.retSlot(f.w, " .h{d} = s{d},", .{ i, i }, slot);
+        } else if (!state.isWork(dg, i)) try dg.retSlot(f.w, " .h{d} = s{d},", .{ i, i }, slot);
     };
     for (d.limit_slots.items(.slot), 0..) |slot, k| try dg.retSlot(f.w, " .l{d} = s{d},", .{ k, @backingInt(slot) }, slot);
     try limit.genReturn(dg, f.w);
@@ -986,7 +986,7 @@ fn genCore(dg: *DeclGen, w: *std.Io.Writer, uses: Function.Uses, body: []const u
     for (dg.held_field, 0..) |h, i| {
         const real = h != null and dg.air.instructions.items(.data)[i].ty == InternPool.Index.real_type;
         // A patched array with no store site carries no field.
-        const fields = if (dg.held_sites[i]) |sites| sites.len else 1;
+        const fields: usize = if (dg.held_sites[i]) |sites| sites.len else if (state.isWork(dg, i)) 0 else 1;
         reals += @intFromBool(real and fields != 0);
     }
     for (d.contributions.items(.resist)) |slot| reals += @intFromBool(dg.live.assigned[@backingInt(slot)]);
@@ -1008,6 +1008,8 @@ fn genCore(dg: *DeclGen, w: *std.Io.Writer, uses: Function.Uses, body: []const u
             }
             continue;
         }
+        // A work array is its `Instance` field (`state.isWork`).
+        if (state.isWork(dg, i)) continue;
         // A held array returns whole: one `[n]` field.
         try dg.print(w, " h{d}: ", .{i});
         if (state.arrayLen(dg, i)) |n| try dg.print(w, "[{d}]", .{n});

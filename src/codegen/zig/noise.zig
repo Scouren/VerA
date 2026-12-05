@@ -664,7 +664,7 @@ fn reachOf(arena: Allocator, air: Air, gen: Air.Inst.Index) Allocator.Error![]bo
                 // An element write reaches every element it may write.
                 .eassign => {
                     const x = air.extraData(Air.ElemAssign, data.pl_op.payload).data;
-                    if (refReach(reach, x.value)) for (reach[@backingInt(x.base)..][0..x.count]) |*r| if (!r.*) {
+                    if (refReach(reach, x.value)) for (reach[@backingInt(x.base)..][0..Air.arraySlots(x.count)]) |*r| if (!r.*) {
                         r.* = true;
                         changed = true;
                     };
@@ -705,7 +705,7 @@ fn reachInst(air: Air, tag: Air.Inst.Tag, data: Air.Inst.Data, reach: []const bo
         .load => refReach(reach, data.un_op),
         .eload => blk: {
             const x = air.extraData(Air.Elem, data.pl_op.payload).data;
-            break :blk std.mem.findScalar(bool, reach[@backingInt(x.base)..][0..x.count], true) != null;
+            break :blk std.mem.findScalar(bool, reach[@backingInt(x.base)..][0..Air.arraySlots(x.count)], true) != null;
         },
         .fload => refReach(reach, data.bin_op.lhs),
         .fadd, .fsub, .fmul, .fdiv, .fmod, .pow, .hypot, .fmin, .fmax, .atan2 => refReach(reach, data.bin_op.lhs) or refReach(reach, data.bin_op.rhs),
@@ -738,7 +738,7 @@ fn assignedValue(air: Air, slot: Air.Inst.Index) ?Ref {
         // An element write may write this slot: no unique value.
         if (tag == .eassign) {
             const x = air.extraData(Air.ElemAssign, data.pl_op.payload).data;
-            if (@backingInt(slot) >= @backingInt(x.base) and @backingInt(slot) < @backingInt(x.base) + x.count) return null;
+            if (@backingInt(slot) >= @backingInt(x.base) and @backingInt(slot) < @backingInt(x.base) + Air.arraySlots(x.count)) return null;
             continue;
         }
         if (tag != .assign) continue;

@@ -222,7 +222,7 @@ const L = struct {
                     const x = extraData(l, Air.Elem, d.pl_op.payload).data;
                     for (w.items) |wr| {
                         const sl = @backingInt(wr.slot.toIndex().?);
-                        if (sl >= @backingInt(x.base) and sl < @backingInt(x.base) + x.count) return false;
+                        if (sl >= @backingInt(x.base) and sl < @backingInt(x.base) + Air.arraySlots(x.count)) return false;
                     }
                 },
                 .block => {

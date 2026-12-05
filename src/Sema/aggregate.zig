@@ -36,6 +36,8 @@ const depth_max: u32 = 64;
 /// subscript), row-major; `dims` the run's own shape.
 pub const Cells = struct {
     slots: []const Air.Inst.Index,
+    /// The whole array's length (`array.Element.len`); `count` is the cells'.
+    len: u32,
     ty: Sema.Ty,
     at: union(enum) { constant: u32, runtime: Ref },
     count: u32,
@@ -153,15 +155,15 @@ pub fn assign(s: *Sema, b: *Block, lhs: Inst.Ref, rhs: Inst.Ref, src: Inst.Ref) 
 pub fn loadCell(s: *Sema, b: *Block, c: Cells, k: u32) Allocator.Error!Ref {
     assert(k < c.count);
     const e: array.Element = switch (c.at) {
-        .constant => |off| .{ .slots = c.slots, .ty = c.ty, .at = .{ .constant = off + k } },
-        .runtime => |off| .{ .slots = c.slots, .ty = c.ty, .at = .{ .runtime = try expr.binOp(s, b, .iadd, off, try int(s, k)) } },
+        .constant => |off| .{ .slots = c.slots, .len = c.len, .ty = c.ty, .at = .{ .constant = off + k } },
+        .runtime => |off| .{ .slots = c.slots, .len = c.len, .ty = c.ty, .at = .{ .runtime = try expr.binOp(s, b, .iadd, off, try int(s, k)) } },
     };
     return (try array.load(s, b, e)).ref;
 }
 
 /// The cells of a whole array bind `a`, named `name`.
 pub fn ofArray(a: @FieldType(Sema.Bind, "array"), name: []const u8) Cells {
-    return .{ .slots = a.slots, .ty = a.ty, .at = .{ .constant = 0 }, .count = @intCast(a.slots.len), .dims = a.dims, .name = name, .param = false };
+    return .{ .slots = a.slots, .len = a.len, .ty = a.ty, .at = .{ .constant = 0 }, .count = a.len, .dims = a.dims, .name = name, .param = false };
 }
 
 /// How many values pattern `r` (nested, replicated) holds; null when it
@@ -193,8 +195,8 @@ pub fn patternCount(s: *Sema, b: *Block, r: Inst.Ref, depth: u32) Allocator.Erro
 pub fn storeCell(s: *Sema, b: *Block, c: Cells, k: u32, v: Ref) Allocator.Error!void {
     assert(k < c.count);
     const e: array.Element = switch (c.at) {
-        .constant => |off| .{ .slots = c.slots, .ty = c.ty, .at = .{ .constant = off + k } },
-        .runtime => |off| .{ .slots = c.slots, .ty = c.ty, .at = .{ .runtime = try expr.binOp(s, b, .iadd, off, try int(s, k)) } },
+        .constant => |off| .{ .slots = c.slots, .len = c.len, .ty = c.ty, .at = .{ .constant = off + k } },
+        .runtime => |off| .{ .slots = c.slots, .len = c.len, .ty = c.ty, .at = .{ .runtime = try expr.binOp(s, b, .iadd, off, try int(s, k)) } },
     };
     try array.store(s, b, e, v);
 }
@@ -211,9 +213,10 @@ fn wholeOf(s: *Sema, b: *Block, r: Inst.Ref) Allocator.Error!?Cells {
     const a = bind.array;
     return .{
         .slots = a.slots,
+        .len = a.len,
         .ty = a.ty,
         .at = .{ .constant = 0 },
-        .count = @intCast(a.slots.len),
+        .count = a.len,
         .dims = a.dims,
         .name = vir.string(decl.nameOf(vir, d)),
         .param = vir.instructions.items(.tag)[@backingInt(d)] == .param,

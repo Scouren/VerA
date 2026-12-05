@@ -100,14 +100,14 @@ const Slice = struct {
                 .eload => {
                     const x = s.air.extraData(Air.Elem, data.pl_op.payload).data;
                     try s.stack.append(s.arena, data.pl_op.operand);
-                    for (0..x.count) |e| try s.pushUsers(@backingInt(x.base) + @as(u32, @intCast(e)));
+                    for (0..Air.arraySlots(x.count)) |e| try s.pushUsers(@backingInt(x.base) + @as(u32, @intCast(e)));
                 },
                 // An element write: its index, its value, and every element's
                 // writers (the elements it does not name keep their values).
                 .eassign => {
                     const x = s.air.extraData(Air.ElemAssign, data.pl_op.payload).data;
                     try s.stack.appendSlice(s.arena, &.{ data.pl_op.operand, x.value });
-                    for (0..x.count) |e| try s.pushUsers(@backingInt(x.base) + @as(u32, @intCast(e)));
+                    for (0..Air.arraySlots(x.count)) |e| try s.pushUsers(@backingInt(x.base) + @as(u32, @intCast(e)));
                 },
                 .br => if (data.br.operand != .none) try s.stack.append(s.arena, data.br.operand),
                 .select, .store => {
@@ -261,6 +261,9 @@ pub fn rate(gpa: Allocator, arena: Allocator, air: Air, ip: *const InternPool, i
     var stack: std.ArrayList(Inst.Ref) = .empty;
     var leaves: std.ArrayList(u32) = .empty;
     var guards: std.ArrayList(Float.Guard) = .empty;
+    // Per root: a W0650 was emitted for a root of its `site`.
+    const warned = try arena.alloc(bool, in.roots.len);
+    @memset(warned, false);
     for (in.roots, f.verdict.modes, 0..) |root, *mode, u| {
         const gen: u32 = @intCast(u);
         f.verdict.guard_start[u] = @intCast(guards.items.len);
@@ -271,7 +274,16 @@ pub fn rate(gpa: Allocator, arena: Allocator, air: Air, ip: *const InternPool, i
         const culprit = try s.firstNotFinite();
         mode.* = if (culprit == null and f.error_count == 0) .optimized else .strict;
         if (mode.* == .optimized) try appendBox(arena, &guards, air, f, leaves.items);
-        if (culprit) |c| if (f.error_count == 0) try warnNotFinite(wip, air, ip, in, f, tree, u, root, c);
+        if (culprit) |c| if (f.error_count == 0) {
+            const site = root.site orelse u;
+            assert(site <= u);
+            if (warned[site]) {
+                wip.deduped += 1;
+            } else {
+                warned[site] = true;
+                try warnNotFinite(wip, air, ip, in, f, tree, u, root, c);
+            }
+        };
     }
     f.verdict.guard_start[in.roots.len] = @intCast(guards.items.len);
     f.verdict.guards = try gpa.dupe(Float.Guard, guards.items);
@@ -385,7 +397,7 @@ fn place(arena: Allocator, air: Air, insts: []const Inst.Index, parent: u32, dep
             // An element write writes each element (its index may name any).
             .eassign => {
                 const x = air.extraData(Air.ElemAssign, data.pl_op.payload).data;
-                for (0..x.count) |e| try pairs.append(arena, .{ @backingInt(x.base) + @as(u32, @intCast(e)), i });
+                for (0..Air.arraySlots(x.count)) |e| try pairs.append(arena, .{ @backingInt(x.base) + @as(u32, @intCast(e)), i });
             },
             .br => try pairs.append(arena, .{ @backingInt(data.br.block_inst), i }),
             else => {}, // else: no other tag nests or names a slot's writer or a block's exit
@@ -501,7 +513,7 @@ fn unboundedLeaf(air: Air, f: *const Float, tree: ?Tree, root: Inst.Index) ?Inst
                 stack[n] = oi;
                 n += 1;
             };
-            for (0..x.count) |e| if (reaching(air, tree, @intCast(i), .fromIndex(@fromBackingInt(@backingInt(x.base) + @as(u32, @intCast(e))))).toIndex()) |oi| if (n < stack.len) {
+            for (0..Air.arraySlots(x.count)) |e| if (reaching(air, tree, @intCast(i), .fromIndex(@fromBackingInt(@backingInt(x.base) + @as(u32, @intCast(e))))).toIndex()) |oi| if (n < stack.len) {
                 stack[n] = oi;
                 n += 1;
             };

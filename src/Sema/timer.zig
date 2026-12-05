@@ -139,7 +139,7 @@ fn lastWrites(s: *Sema) Allocator.Error![]const u32 {
         // `Air.ElemAssign`: base, count, value. Any element may be written.
         .eassign => {
             const x = s.air.extra.items[data.pl_op.payload..][0..2];
-            for (x[0]..x[0] + x[1]) |e| last[e] = @intCast(i);
+            for (x[0]..x[0] + Air.arraySlots(x[1])) |e| last[e] = @intCast(i);
         },
         .call => {
             const at = data.ty_pl.payload;
@@ -162,7 +162,7 @@ fn moved(s: *const Sema, last: []const u32, at: Air.Inst.Index, first: usize) bo
         // every element; an element write keeps every one it does not name.
         const slots: [2]u32 = switch (tag) {
             .load => .{ @backingInt(data.un_op.toIndex().?), 1 },
-            .eload, .eassign => s.air.extra.items[data.pl_op.payload..][0..2].*,
+            .eload, .eassign => .{ s.air.extra.items[data.pl_op.payload], Air.arraySlots(s.air.extra.items[data.pl_op.payload + 1]) },
             else => continue, // else: no other tag reads a slot
         };
         // A slot past `last` is the second lowering's own.

@@ -47,6 +47,7 @@ pub fn exportUnits(s: *Sema, gpa: Allocator) Allocator.Error!Sema.Vpi {
             b.* = u.binds.get(d).?;
             if (b.* == .array) b.array = .{
                 .slots = try arena.dupe(@TypeOf(b.array.slots[0]), b.array.slots),
+                .len = b.array.len,
                 .dims = try arena.dupe([2]i64, b.array.dims),
                 .ty = b.array.ty,
             };

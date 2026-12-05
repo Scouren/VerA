@@ -248,6 +248,25 @@ pub fn oracleSlice(arena: Allocator, air: Air, roots: []const Inst.Ref) ![]bool 
                     if (tags[j] == .br and datas[j].br.block_inst == @as(Inst.Index, @fromBackingInt(@intCast(i)))) changed = mark(member, .fromIndex(@fromBackingInt(@intCast(j)))) or changed;
                 },
                 .assign => refs[0] = datas[i].bin_op.rhs,
+                // §3.2.2 an element read, and an element write (which keeps
+                // the elements it does not name): the index, the value
+                // written, and every write to any element of the array.
+                .eload, .eassign => {
+                    // `Air.Elem`, `Air.ElemAssign`: base, count, then the zero or the value.
+                    const x = air.extra[datas[i].pl_op.payload..][0..3];
+                    refs[0] = datas[i].pl_op.operand;
+                    if (tags[i] == .eassign) refs[1] = @fromBackingInt(x[2]);
+                    for (0..n) |j| {
+                        const slot: ?u32 = switch (tags[j]) {
+                            .assign => @backingInt(datas[j].bin_op.lhs.toIndex().?),
+                            .eassign => air.extra[datas[j].pl_op.payload],
+                            else => null, // else: no other tag writes a slot
+                        };
+                        if (slot) |sl| if (sl >= x[0] and sl < x[0] + x[1]) {
+                            changed = mark(member, .fromIndex(@fromBackingInt(@intCast(j)))) or changed;
+                        };
+                    }
+                },
                 .br => refs[0] = datas[i].br.operand,
                 .select => {
                     const bin = air.extraData(Air.Bin, datas[i].pl_op.payload).data;

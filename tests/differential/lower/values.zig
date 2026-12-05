@@ -68,8 +68,14 @@ const Observe = struct {
 };
 
 /// A display operand the old side computes wrong: the tiebreaker `why`
-/// names gives `want`, which the new side must equal bit for bit.
-const Ruling = struct { fixture: []const u8, display: u32, operand: u32, want: f64, why: []const u8 };
+/// names gives `want`, which the new side must equal bit for bit. With
+/// `param`, the want is instead the value the point draws for that card
+/// parameter (the new side's `arg` of that name), or with `equals` whether
+/// that value equals it (1 or 0, a `==` check's flag).
+const Ruling = struct { fixture: []const u8, display: u32, operand: u32, want: f64 = 0, param: []const u8 = "", equals: ?f64 = null, why: []const u8 };
+
+/// The point's card: each new parameter's name and the value it was handed.
+const Drawn = struct { names: []const InternPool.String, args: []const Air.interp.Value, ip: *const InternPool, used: *[rulings.len]bool };
 
 /// Every ruled display operand. cosh(1) against the 40-digit reference
 /// 1.5430806348152437784779...: the nearest double is ...2437, std_kernels'
@@ -77,6 +83,8 @@ const Ruling = struct { fixture: []const u8, display: u32, operand: u32, want: f
 /// gm is 1 ulp above (lib/TODO.md §12, the accepted Gompute ruling).
 const rulings = [_]Ruling{
     .{ .fixture = "verilog-a/ch04_expressions/cosh.va", .display = 2, .operand = 2, .want = 1.5430806348152437, .why = "cosh(1) correctly rounded (40-digit reference); the old fold's gm is 1 ulp above" },
+    .{ .fixture = "verilog-a/ch05_analog_behavior/named_block_local_by_hierarchical_name.va", .display = 1, .operand = 2, .param = "p2", .why = "VAMS-2023 §5.3.2: the hierarchical read `myscope.p2` is block parameter p2's value, which the card sets (a row on both sides), as `1.5 * p2` inside the block reads it on both sides; the old side reads the name as p2's folded default, 1" },
+    .{ .fixture = "verilog-a/ch05_analog_behavior/named_block_local_by_hierarchical_name.va", .display = 1, .operand = 4, .param = "p2", .equals = 1, .why = "the same CHECKX's flag `myscope.p2 == 1`, over p2's value at the point" },
     .{ .fixture = "verilog-a/exhaustive/hyperbolic.va", .display = 2, .operand = 2, .want = 1.5430806348152437, .why = "cosh(1) correctly rounded (40-digit reference); the old fold's gm is 1 ulp above" },
 };
 
@@ -147,6 +155,9 @@ pub fn compareValues(arena: std.mem.Allocator, rel: []const u8, mir: *Mir, lw: *
     var scratch: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
     defer scratch.deinit();
     var v: Verdict = .{ .why = null, .tables = true, .roots = @intCast(2 * d.contributions.len) };
+    // Each of this fixture's `rulings` rows must settle an operand at some
+    // point: one that settles nothing is stale (the new side changed).
+    var used: [rulings.len]bool = @splat(false);
     const refused = try arena.alloc(bool, 2 * d.contributions.len);
     @memset(refused, false);
     for (0..points) |_| {
@@ -221,11 +232,15 @@ pub fn compareValues(arena: std.mem.Allocator, rel: []const u8, mir: *Mir, lw: *
             }
             v.values += 1;
         };
-        if (old_ran) if (try compareDisplays(arena, rel, &old, old_display_args, display_args, libm, &v.old_bugs)) |why| {
+        if (old_ran) if (try compareDisplays(arena, rel, &old, old_display_args, display_args, libm, .{ .names = d.params.items(.name), .args = args, .ip = &zcu.intern_pool, .used = &used }, &v.old_bugs)) |why| {
             v.why = why;
             return v;
         };
     }
+    for (rulings, used) |r, u| if (std.mem.eql(u8, r.fixture, rel) and !u) {
+        v.why = try arena.print("values.zig ruling display {d} operand {d} settles nothing", .{ r.display, r.operand });
+        return v;
+    };
     return v;
 }
 
@@ -236,7 +251,7 @@ pub fn compareValues(arena: std.mem.Allocator, rel: []const u8, mir: *Mir, lw: *
 /// arm, a call the old interpreter refuses) is not compared. Under run-time
 /// libm a real may be ulps apart and a comparison over it may flip. A
 /// difference a `rulings` row settles for the new side counts in `old_bugs`.
-fn compareDisplays(arena: std.mem.Allocator, rel: []const u8, old: *const OldInterp, old_args: []const []const Mir.Value, new_args: []const ?[]const Air.interp.Value, libm: bool, old_bugs: *u32) !?[]const u8 {
+fn compareDisplays(arena: std.mem.Allocator, rel: []const u8, old: *const OldInterp, old_args: []const []const Mir.Value, new_args: []const ?[]const Air.interp.Value, libm: bool, drawn: Drawn, old_bugs: *u32) !?[]const u8 {
     std.debug.assert(old_args.len == new_args.len);
     for (old_args, new_args, 0..) |oa, maybe_na, k| {
         const na = maybe_na orelse continue;
@@ -249,7 +264,7 @@ fn compareDisplays(arena: std.mem.Allocator, rel: []const u8, old: *const OldInt
                 .real => nv != .str and (sameBits(o.c.real, realOf(nv)) or (libm and ulpsApart(o.c.real, realOf(nv)) <= libm_ulps)),
             };
             if (same) continue;
-            if (ruled(rel, @intCast(k), @intCast(j), nv)) {
+            if (ruled(rel, @intCast(k), @intCast(j), nv, drawn)) {
                 old_bugs.* += 1;
                 continue;
             }
@@ -309,10 +324,18 @@ fn newWidth(air: *const Air, ip: *const InternPool, r: Air.Inst.Ref) ?i64 {
 }
 
 /// Whether a `rulings` row names this operand and the new side gives its value.
-fn ruled(rel: []const u8, display: u32, operand: u32, got: Air.interp.Value) bool {
-    for (rulings) |r| {
+fn ruled(rel: []const u8, display: u32, operand: u32, got: Air.interp.Value, drawn: Drawn) bool {
+    std.debug.assert(drawn.names.len == drawn.args.len);
+    for (rulings, drawn.used) |r, *used| {
         if (r.display != display or r.operand != operand or !std.mem.eql(u8, r.fixture, rel)) continue;
-        return got == .real and sameBits(got.real, r.want);
+        used.* = true;
+        if (r.param.len == 0) return got == .real and sameBits(got.real, r.want);
+        const k = for (drawn.names, 0..) |n, k| {
+            if (std.mem.eql(u8, drawn.ip.stringToSlice(n), r.param)) break k;
+        } else return false;
+        const v = realOf(drawn.args[k]);
+        const want: f64 = if (r.equals) |e| @floatFromInt(@intFromBool(v == e)) else v;
+        return got != .str and sameBits(realOf(got), want);
     }
     return false;
 }

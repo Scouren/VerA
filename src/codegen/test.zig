@@ -420,6 +420,38 @@ test "C2 a $limit seed that reads the solution is refused as E0527, a card-fixed
     try std.testing.expect(ok == .ok);
 }
 
+test "§9.17.3 a seed reading a scratch slot written before it is fixed, though a later write moves the slot (ESPice bsim3.va's t0)" {
+    // Oracle: the old `cg_limit.emit` accepts this (`xDep` reads the old
+    // IR's SSA: a read is its reaching definitions), and its reduction of
+    // ESPice bsim3.va: `t0` is written from a parameter just before the
+    // seed's chain reads it, and again from the limited vds afterwards.
+    const gpa = std.testing.allocator;
+    var r = try emit(gpa,
+        \\module d(g, s, b); inout g, s, b; electrical g, s, b, si, di;
+        \\  parameter real type = 1.0; parameter real nch = 1.7e17;
+        \\  real t0, npeakx, phi, vth, vgs, vgd, vds, vbd, vbsx, vbseff;
+        \\  analog begin
+        \\    if ($param_given(nch)) begin
+        \\      t0 = nch * 1.0e-20;
+        \\      npeakx = 3.021e22 * t0 * t0;
+        \\    end else npeakx = 1.7e17;
+        \\    phi = 0.05 * ln(npeakx / 1.45e10);
+        \\    vth = type * phi;
+        \\    vgs = type * $limit(V(g, si), "fetlimds", type * vth, type, type * vth + 0.1);
+        \\    vgd = type * $limit(V(g, di), "fetlimds", type * vth, type);
+        \\    vds = type * $limit(V(di, si), "limvds", type, 0.1);
+        \\    if (vds >= 0.0) vbsx = vbd;
+        \\    if (vbseff < vbsx) vbseff = vbsx;
+        \\    if (vbseff > 0.0) t0 = phi / (phi + vbseff);
+        \\    I(g, s) <+ 1e-3 * (vgs + vgd + vds) * t0;
+        \\  end
+        \\endmodule
+    );
+    defer r.deinit(gpa);
+    if (r == .fail) std.debug.print("{s}\n", .{r.fail.msg});
+    try std.testing.expect(r == .ok);
+}
+
 test "a print's operands are dead in the residual and live in `say`" {
     // §9.4 a `$strobe` runs in the display phase, so the value only it
     // reads is not emitted in `core` (Zig refuses an unused local), and

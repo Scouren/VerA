@@ -14,6 +14,9 @@
 # prints removed: ivtest's pic.v (a PIC16C5x CPU running TEST9.ROM), the
 # iverilog example des.v (a 16-round DES pipeline), ivtest's mult16.v and
 # div16.v (sequential multiplier and divider).
+# F10: old vera's binary is timed as new's is; the run exits 1 when new's
+# native time over old's exceeds 2.0 for lfsr or cpu, or 1.0 for des or
+# mult16 (research/plan/switch.md P4).
 # Run inside `nix develop`, from the repository root, after
 # `zig build install vera-next`.
 set -u
@@ -105,17 +108,25 @@ timeit() { for _ in $(seq "$N"); do /usr/bin/env time -f %e "$1" 2>&1 >/dev/null
 ratio() { awk -v a="$1" -v b="$2" 'BEGIN{printf "%.3f", a/b}'; }
 cd "$B"
 ratios=()
+f10=0
 for s in lfsr cpu pic des mult16 div16; do
   read -r old oldbt <<<"$(build "$R/zig-out/bin/vera" old "$s.v")"
   read -r new newbt <<<"$(build "$R/zig-out/bin/vera-next" new "$s.v")"
   [ -x "$old" ] && [ -x "$new" ] || { echo "$s: build failed (old '$old', new '$new')"; continue; }
   o=$("$old" 2>/dev/null | out)
   [ "$o" = "$("$new" 2>/dev/null | out)" ] || echo "$s: new stdout differs from old"
+  old_t=$(timeit "$old")
   native_t=$(timeit "$new")
   interp_t=$(VERA_INTERPRET=1 timeit "$new")
   r=$(ratio "$interp_t" "$native_t")
   ratios+=("$r")
-  line="$s: native ${native_t}s, interpreted ${interp_t}s (x${r}), build ${newbt}s"
+  vs_old=$(ratio "$native_t" "$old_t")
+  case $s in lfsr | cpu) bound=2.0 ;; des | mult16) bound=1.0 ;; *) bound= ;; esac
+  if [ -n "$bound" ] && awk -v r="$vs_old" -v b="$bound" 'BEGIN{exit !(r > b)}'; then
+    echo "$s: F10 FAIL: new/old x${vs_old} > ${bound}"
+    f10=1
+  fi
+  line="$s: old ${old_t}s, new/old x${vs_old}, native ${native_t}s, interpreted ${interp_t}s (x${r}), build ${newbt}s"
   if [ -n "$BEFORE" ]; then
     read -r before beforebt <<<"$(build "$BEFORE" before "$s.v")"
     [ "$o" = "$("$before" 2>/dev/null | out)" ] || echo "$s: before stdout differs from old"
@@ -126,3 +137,4 @@ done
 if [ "${#ratios[@]}" -gt 0 ]; then
   printf '%s\n' "${ratios[@]}" | awk '{s+=log($1); n++} END {if (n>0) printf "geomean native/interpreted: x%.3f over %d designs\n", exp(s/n), n}'
 fi
+exit "$f10"

@@ -97,6 +97,27 @@ pub fn add(g: Graph, all: *Build.Step) *Build.Step.Compile {
         if (!std.mem.eql(u8, run_row.list, "rtlil")) all.dependOn(&r.step);
     }
 
+    // measure (research/plan/switch.md P4): F5/F6, vera-next against vera
+    // on every fixture diff-comp found agreeing (zig-out/comp.agree).
+    const mo = b.addOptions();
+    mo.addOption([]const u8, "mode", b.option([]const u8, "measure-mode", "measure: text (VerA alone: --emit-zig, a .v's --elab; default) or harness (the harness line, its zig child included)") orelse "text");
+    mo.addOption(u32, "jobs", b.option(u32, "measure-jobs", "measure: fixtures measured at once (default 1: timings on an idle core)") orelse 1);
+    mo.addOption(u32, "sample", b.option(u32, "measure-sample", "measure: only N fixtures, spread over comp.agree (default every one)") orelse 0);
+    mo.addOption(bool, "gate", b.option(bool, "measure-gate", "measure: fail on F5 (new RSS > old + 2 MB, by fixture) or F6 (a language's median or p90 wall ratio > 1.0), and without -Dmeasure-models") orelse false);
+    mo.addOption(?[]const u8, "models", b.option([]const u8, "measure-models", "measure: every .va under DIR through vera-next --emit-zig, held to 64 MB and 300 ms CPU"));
+    mo.addOption(?[]const u8, "record", b.option([]const u8, "measure-record", "measure: also write the old side's rows to FILE (the baseline that outlives vera)"));
+    mo.addOption(?[]const u8, "new_exe", b.option([]const u8, "measure-new", "measure: this executable stands in for vera-next (the gate's red test)"));
+    const launcher = b.addExecutable(.{ .name = "measure-spawn", .root_module = g.m.make("tests/differential/measure_spawn.zig", &.{}) });
+    mo.addOptionPath("launcher", launcher.getEmittedBin());
+    const measure_mod = g.m.make("tests/differential/measure.zig", &.{});
+    measure_mod.addOptions("comp_options", o);
+    measure_mod.addOptions("measure_options", mo);
+    measure_mod.addImport("repo_env", repo_env);
+    const measure = testRun(b, "measure", measure_mod, g.runner, g.results_dir);
+    setSuiteEnv(b, measure);
+    measure.has_side_effects = true; // Reads zig-out/comp.agree and the fixture tree, runs both drivers.
+    b.step("measure", "F5/F6: vera-next against vera on every fixture in zig-out/comp.agree (diff-comp writes it): wall, CPU and peak RSS, per language (-Doptimize=ReleaseFast)").dependOn(&measure.step);
+
     // diff-float (research/plan/diag-text.md Z3): every float.certs line
     // checked against the new compiler in process (and, rebaselining, the
     // old driver's W0650s). In `rewrite`, so in the merge gate.

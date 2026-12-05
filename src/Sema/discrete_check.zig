@@ -7,8 +7,9 @@
 //! system call whose §9.2 digital cell is No (E0821), `initial_step`/
 //! `final_step` (E0708, §5.10), a procedural write to a net (E0482, A.6.2),
 //! a probe outside an analog event function in an event control (E0484,
-//! §8.5.1). A monitored event there is §5.10.3's function, whose
-//! "arguments ... are in the continuous context" (§7.3.5): its argument
+//! §8.5.1), a variable on a switch terminal (E0483, §8.5.3.5). A
+//! monitored event there is §5.10.3's function, whose "arguments ... are
+//! in the continuous context" (§7.3.5): its argument
 //! rules hold (E0517), and a digital function called in its arguments is
 //! called from the analog context (E0436, §7.3.7). Then the analog blocks:
 //! a variable the digital processes also assign (E0432, §7.2.2), and in an
@@ -62,8 +63,7 @@ fn discreteAccess(s: *Sema, unit: *Unit, ac: @import("access.zig").AccessCall, s
 /// An instruction of a digital process, in context `where`.
 const Digital = struct {
     where: []const u8,
-    /// The variables an analog block assigns outside every event statement.
-    free: *const Set,
+    owners: *const Owners,
 
     fn inst(d: Digital, s: *Sema, unit: *Unit, i: Inst.Index) Allocator.Error!void {
         const vir = unit.vir;
@@ -87,7 +87,10 @@ const Digital = struct {
             // §8.5.1 "A2D events must be analog event controlled statements".
             // §7.3.6.1 admits "analog variables that are only assigned values
             // in analog event statements"; any other changes as a probe does.
-            .event_wait => if (try probeOutside(s, unit, decl.payloadOf(vir, Inst.EventWait, i).event, d.free, 0)) |p| {
+            // A statement refused as analog-only (E0821, §9.2) is that
+            // refusal alone: the fixture's `//! reject E0821`, and the old
+            // side's extra E0484 there is a ruled bug (lower.rulings).
+            .event_wait => if (!try refusedBody(s, unit, decl.payloadOf(vir, Inst.EventWait, i).body)) if (try probeOutside(s, unit, decl.payloadOf(vir, Inst.EventWait, i).event, d.owners, 0)) |p| {
                 // The old words, by what was found: the variable, or the
                 // access function a probe calls.
                 const pi = p.toIndex().?;
@@ -131,23 +134,63 @@ const Digital = struct {
     }
 };
 
-/// The variables an analog block assigns outside every event statement
-/// (an event body is not entered).
-const Free = struct {
-    out: *Set,
+/// §7.3.6.1 who assigns each variable a digital event control may wait on
+/// (the old `Lowered.discrete_reads` and held `.event` state).
+const Owners = struct {
+    /// Each variable an analog block assigns: true when some assignment
+    /// stands outside every event statement.
+    analog: std.AutoHashMapUnmanaged(Inst.Index, bool) = .empty,
+    /// The variables a digital process or task assigns.
+    digital: Set = .empty,
+    /// What the tasks write (A.2.7), gathered before `digital` is filled.
+    tasks: std.ArrayList(Inst.Index) = .empty,
+    /// Whether the module has an analog block at all.
+    mixed: bool = false,
 
-    fn skips(_: Free, tag: Inst.Tag) bool {
-        return tag == .event_wait;
+    /// Whether variable `d` in an event control is an analog variable not
+    /// "only assigned values in analog event statements".
+    fn free(o: *const Owners, vir: *const Vir, d: Inst.Index) bool {
+        if (!o.mixed or vir.instructions.items(.tag)[@backingInt(d)] != .variable) return false;
+        return !o.digital.contains(d) and (o.analog.get(d) orelse true);
+    }
+};
+
+/// An analog block's assignments to variables: those under an event
+/// statement (`in_event`, walked by a second walker, so the recursion is
+/// one level) and every one the walk meets outside an event body. A store
+/// can be met in both (its event body and the enclosing body list it), so
+/// `Owners.analog` is settled after the walk (`settle`).
+const AnalogWrites = struct {
+    out: *Owners,
+    in_event: bool,
+    events: *Set,
+    outside: *std.ArrayList(Inst.Index),
+
+    pub fn skips(w: AnalogWrites, tag: Inst.Tag) bool {
+        return !w.in_event and tag == .event_wait;
     }
 
-    fn inst(f: Free, s: *Sema, unit: *Unit, i: Inst.Index) Allocator.Error!void {
+    fn inst(w: AnalogWrites, s: *Sema, unit: *Unit, i: Inst.Index) Allocator.Error!void {
         const vir = unit.vir;
         const lhs = switch (vir.instructions.items(.tag)[@backingInt(i)]) {
             .store, .store_nb => decl.payloadOf(vir, Inst.Bin, i).lhs,
+            .event_wait => return if (!w.in_event) walk(s, unit, decl.payloadOf(vir, Inst.EventWait, i).body, AnalogWrites{ .out = w.out, .in_event = true, .events = w.events, .outside = w.outside }, 0),
             else => return, // else: assigns nothing
         };
         const d = discrete.base(vir, lhs) orelse return;
-        if (vir.instructions.items(.tag)[@backingInt(d)] == .variable) try f.out.put(s.arena, d, {});
+        if (vir.instructions.items(.tag)[@backingInt(d)] != .variable) return;
+        if (w.in_event) {
+            try w.events.put(s.arena, i, {});
+            _ = try w.out.analog.getOrPutValue(s.arena, d, false);
+        } else try w.outside.append(s.arena, i);
+    }
+
+    /// Marks each variable a store outside every event body assigns.
+    fn settle(w: AnalogWrites, vir: *const Vir, s: *Sema) Allocator.Error!void {
+        for (w.outside.items) |i| if (!w.events.contains(i)) {
+            const d = discrete.base(vir, decl.payloadOf(vir, Inst.Bin, i).lhs).?;
+            try w.out.analog.put(s.arena, d, true);
+        };
     }
 };
 
@@ -158,32 +201,46 @@ const Set = std.AutoHashMapUnmanaged(Inst.Index, void);
 const Writers = std.AutoHashMapUnmanaged(Inst.Index, Inst.Index);
 
 /// One of `check`'s three passes over the module's items (generate
-/// schemes unrolled by `decl.eachItem`): the analog blocks' free
-/// variables, then the digital processes, then the analog blocks against
-/// what those assign.
+/// schemes unrolled by `decl.eachItem`): who assigns each variable, then
+/// the digital processes, then the analog blocks against what those
+/// assign.
 const Pass = struct {
-    free: *Set,
+    owners: *Owners,
     vars: *const Writers,
     owned: *std.ArrayList(Inst.Index),
     /// `owned`'s processes, row for row.
     writers: *std.ArrayList(Inst.Index),
-    phase: enum { free, digital, analog },
+    phase: enum { owners, digital, analog },
 
     pub fn item(p: Pass, s: *Sema, unit: *Unit, i: Inst.Index) Allocator.Error!void {
         const vir = unit.vir;
         const tag = vir.instructions.items(.tag)[@backingInt(i)];
+        if (tag == .instance and p.phase == .digital) return switchVariables(s, unit, i);
+        // A.2.7 a task is enabled only from the discrete context: what it
+        // writes is digital-owned (discrete.zig `Owned`).
+        if (tag == .function and p.phase == .owners) {
+            const f = decl.payloadOf(vir, Inst.Function, i);
+            if (f.flags.task) try discrete.writes(vir, f.body, &p.owners.tasks, s.arena, 0);
+            return;
+        }
         const b = switch (tag) {
             .analog, .analog_initial, .initial, .always => decl.payloadOf(vir, Inst.Process, i).body,
             else => return, // else: no process
         };
         const analog = tag == .analog or tag == .analog_initial;
         switch (p.phase) {
-            .free => if (analog) try walk(s, unit, b, Free{ .out = p.free }, 0),
-            .digital => if (!analog) {
-                try walk(s, unit, b, Digital{ .where = if (tag == .always) "an always block" else "an initial block", .free = p.free }, 0);
+            .owners => if (analog) {
+                p.owners.mixed = true;
+                var events: Set = .empty;
+                var outside: std.ArrayList(Inst.Index) = .empty;
+                const w: AnalogWrites = .{ .out = p.owners, .in_event = false, .events = &events, .outside = &outside };
+                try walk(s, unit, b, w, 0);
+                try w.settle(vir, s);
+            } else {
                 try discrete.writes(vir, b, p.owned, s.arena, 0);
                 try p.writers.appendNTimes(s.arena, i, p.owned.items.len - p.writers.items.len);
             },
+            .digital => if (!analog) try walk(s, unit, b, Digital{ .where = if (tag == .always) "an always block" else "an initial block", .owners = p.owners }, 0),
             .analog => if (analog) {
                 try walk(s, unit, b, Analog{ .vars = p.vars }, 0);
                 if (tag != .analog_initial) return;
@@ -266,19 +323,21 @@ pub fn check(s: *Sema, unit: *Unit) Allocator.Error!void {
     var env = try decl.envOf(s, unit);
     defer env.deinit();
     const top = unit.module.body;
-    var free: Set = .empty;
-    try decl.eachItem(s, unit, &env, top, Pass{ .free = &free, .vars = undefined, .owned = undefined, .writers = undefined, .phase = .free }, .silent, 0);
+    var owners: Owners = .{};
     var owned: std.ArrayList(Inst.Index) = .empty;
     var writers: std.ArrayList(Inst.Index) = .empty;
-    try decl.eachItem(s, unit, &env, top, Pass{ .free = &free, .vars = undefined, .owned = &owned, .writers = &writers, .phase = .digital }, .silent, 0);
+    try decl.eachItem(s, unit, &env, top, Pass{ .owners = &owners, .vars = undefined, .owned = &owned, .writers = &writers, .phase = .owners }, .silent, 0);
     assert(owned.items.len == writers.items.len);
     var vars: Writers = .empty;
     for (owned.items, writers.items) |d, w| if (unit.vir.instructions.items(.tag)[@backingInt(d)] == .variable) {
         const gop = try vars.getOrPut(s.arena, d);
         if (!gop.found_existing) gop.value_ptr.* = w;
+        try owners.digital.put(s.arena, d, {});
     };
+    for (owners.tasks.items) |d| try owners.digital.put(s.arena, d, {});
+    try decl.eachItem(s, unit, &env, top, Pass{ .owners = &owners, .vars = undefined, .owned = &owned, .writers = &writers, .phase = .digital }, .silent, 0);
     if (vars.count() == 0) return;
-    try decl.eachItem(s, unit, &env, top, Pass{ .free = &free, .vars = &vars, .owned = &owned, .writers = &writers, .phase = .analog }, .silent, 0);
+    try decl.eachItem(s, unit, &env, top, Pass{ .owners = &owners, .vars = &vars, .owned = &owned, .writers = &writers, .phase = .analog }, .silent, 0);
 }
 
 /// `body`'s instructions, and those of every body nested in one, each
@@ -330,10 +389,49 @@ fn netWrite(s: *Sema, unit: *Unit, lhs: Inst.Ref, src: Inst.Ref, tag: Inst.Tag) 
     try s.fail(.E0482, unit.file, lhs, "`{s}` is a net, and {s}", .{ name, kind });
 }
 
-/// The first branch or port probe, or read of a variable in `free`, in
-/// event expression `r` that no analog event function (`cross`, `above`,
-/// `timer`, `absdelta`) encloses, or null.
-fn probeOutside(s: *Sema, unit: *Unit, r: Inst.Ref, free: *const Set, depth: u32) Allocator.Error!?Inst.Ref {
+/// §8.5.3.5 a switch drives the nets it joins: A.3.3's `inout_terminal`
+/// (both of a pass switch) and `output_terminal` (a MOS/CMOS switch's
+/// first) are `net_lvalue`s, so a variable there is E0483 (the old
+/// `context.zig` `checkSwitchTerminals`).
+fn switchVariables(s: *Sema, unit: *Unit, i: Inst.Index) Allocator.Error!void {
+    const vir = unit.vir;
+    const in = decl.payloadOf(vir, Inst.Instance, i);
+    if (in.flags.kind != .gate) return;
+    const conns = vir.list(Inst.Arg, in.conns);
+    for (conns, 0..) |c, k| {
+        const role = @import("connect.zig").terminal(vir.string(in.target), k, conns.len) orelse continue;
+        if (!role.switch_ or role.dir == .input) continue;
+        const value = vir.body(c.value);
+        if (value.len == 0) continue;
+        const t = value[value.len - 1].toRef();
+        const d = discrete.base(vir, t) orelse continue;
+        if (vir.instructions.items(.tag)[@backingInt(d)] == .variable)
+            try s.fail(.E0483, unit.file, t, "`{s}` is a variable, on a terminal of `{s}`", .{ vir.string(decl.nameOf(vir, d)), vir.string(in.target) });
+    }
+}
+
+/// Whether body `b` calls a system task §9.2 refuses in the digital
+/// context (`analogOnly`, E0821).
+fn refusedBody(s: *Sema, unit: *Unit, b: Vir.Body) Allocator.Error!bool {
+    var hit = false;
+    try walk(s, unit, b, AnalogOnlyCall{ .hit = &hit }, 0);
+    return hit;
+}
+
+const AnalogOnlyCall = struct {
+    hit: *bool,
+
+    fn inst(c: AnalogOnlyCall, _: *Sema, unit: *Unit, i: Inst.Index) Allocator.Error!void {
+        const vir = unit.vir;
+        if (vir.instructions.items(.tag)[@backingInt(i)] != .call_sys) return;
+        if (analogOnly(vir.string(decl.payloadOf(vir, Inst.SysCall, i).name))) c.hit.* = true;
+    }
+};
+
+/// The first branch or port probe, or read of an `owners.free` variable,
+/// in event expression `r` that no analog event function (`cross`,
+/// `above`, `timer`, `absdelta`) encloses, or null.
+fn probeOutside(s: *Sema, unit: *Unit, r: Inst.Ref, owners: *const Owners, depth: u32) Allocator.Error!?Inst.Ref {
     if (depth > depth_max) return null;
     const i = r.toIndex() orelse return null;
     const vir = unit.vir;
@@ -347,13 +445,13 @@ fn probeOutside(s: *Sema, unit: *Unit, r: Inst.Ref, free: *const Set, depth: u32
         },
         .call => if (try @import("access.zig").accessCall(s, unit, r) != null) return r,
         .port_branch => return r,
-        .decl_ref => if (free.contains(decl.canonical(vir, vir.instructions.items(.data)[@backingInt(i)].decl_tok.decl))) return r,
+        .decl_ref => if (owners.free(vir, decl.canonical(vir, vir.instructions.items(.data)[@backingInt(i)].decl_tok.decl))) return r,
         else => {}, // else: searched through its operands
     }
     var ops: std.AutoHashMapUnmanaged(Inst.Index, void) = .empty;
     try control.operands(s.arena, vir, i, &ops);
     var it = ops.keyIterator();
-    while (it.next()) |o| if (try probeOutside(s, unit, o.toRef(), free, depth + 1)) |p| return p;
+    while (it.next()) |o| if (try probeOutside(s, unit, o.toRef(), owners, depth + 1)) |p| return p;
     return null;
 }
 

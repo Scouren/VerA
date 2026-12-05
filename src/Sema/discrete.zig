@@ -634,9 +634,6 @@ fn discreteDecl(s: *Sema, unit: *const Unit, d: Inst.Index) Allocator.Error!bool
         .variable => return true,
         .net => return isWreal(unit, d) or !try continuous(s, unit, d),
         .io => {
-            // ponytail: a connect module's ports stay its insertion's nodes
-            // (§7.8; C12 owns their bridging).
-            if (unit.module.flags.kind == .connectmodule) return false;
             if (isWreal(unit, d) or chainStorage(unit, d) != .none) return true;
             // The port's own declaration, not its segment's resolution.
             const net = @import("net.zig");
@@ -697,7 +694,10 @@ fn parentRow(s: *Sema, unit: *const Unit, d: Inst.Index) Allocator.Error!Parent 
         if (pu.vir.instructions.items(.tag)[@backingInt(ai)] != .decl_ref) return .none;
         const pd = decl.canonical(pu.vir, pu.vir.instructions.items(.data)[@backingInt(ai)].decl_tok.decl);
         if (pu.binds.get(pd)) |bind| if (bind == .param) return .{ .row = bind.param };
-        if (pu.vir.instructions.items(.tag)[@backingInt(pd)] == .net and try discreteDecl(s, pu, pd))
+        // A parent net of the discrete domain, or a parent variable (§7.2.2:
+        // `reg d` driving `u.dnet`): the row takes the parent's name.
+        const ptag = pu.vir.instructions.items(.tag)[@backingInt(pd)];
+        if ((ptag == .net or ptag == .variable) and try discreteDecl(s, pu, pd))
             return .{ .net = try std.fmt.allocPrint(s.arena, "{s}{s}", .{ pu.prefix, pu.vir.string(decl.nameOf(pu.vir, pd)) }) };
         return .none;
     }
@@ -723,15 +723,17 @@ const Mixed = struct {
     }
 };
 
-/// §8.5.3.5 (M3): a gate-level instance's terminal nets are digital-owned,
-/// their value the switch kernel's to resolve.
+/// §8.5.3.5 (M3): a gate-level instance's discrete terminal nets are
+/// digital-owned, their value the switch kernel's to resolve. A terminal
+/// on a continuous net is a mixed one: its connect module bridges it
+/// (§7.8.5.1), and the net stays a node.
 fn switchTerminals(s: *Sema, unit: *Unit, i: Inst.Index, out: *std.ArrayList(Inst.Index)) Allocator.Error!void {
     const vir = unit.vir;
     for (vir.list(Inst.Arg, decl.payloadOf(vir, Inst.Instance, i).conns)) |c| {
         const value = vir.body(c.value);
         if (value.len == 0) continue;
         const d = base(vir, value[value.len - 1].toRef()) orelse continue;
-        if (vir.instructions.items(.tag)[@backingInt(d)] == .net) try out.append(s.arena, d);
+        if (vir.instructions.items(.tag)[@backingInt(d)] == .net and !try continuous(s, unit, d)) try out.append(s.arena, d);
     }
 }
 

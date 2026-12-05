@@ -206,6 +206,13 @@ pub fn add(g: Graph, ams: bool) Added {
 
     const check = b.step("check", "The pre-commit tier: type-check every root without emitting a binary, and `zig fmt --check` (`--watch -fincremental`: the edit loop)");
     check.dependOn(&fmt.step);
+    // RL1-RL14 (tools/layout.py): the path table and the layout rules; its plants prove each rule fires.
+    for ([_][]const []const u8{ &.{ "python3", "-I", "tools/layout.py", ".", "--check" }, &.{ "python3", "-I", "tools/layout.py", "selftest" } }) |argv| {
+        const run = b.addSystemCommand(argv);
+        run.addFileInput(b.path("tools/layout.py"));
+        run.has_side_effects = true; // reads `git ls-files` and the tree
+        check.dependOn(&run.step);
+    }
     for ([_]*Module{ exe.root_module, other_exe.root_module, suite_mod }) |r| {
         check.dependOn(&b.addExecutable(.{ .name = "check", .root_module = r, .use_llvm = false }).step);
     }

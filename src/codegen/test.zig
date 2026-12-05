@@ -422,6 +422,33 @@ test "a print's operands are dead in the residual and live in `say`" {
     try std.testing.expect(std.mem.find(u8, r.ok.text, ".fmt = \"%g\\n\"") != null);
 }
 
+test "CP3a `say` writes only what a print reads: no contribution, no `exp`" {
+    // Oracle: the source. `$strobe` reads V(a, c) alone; the contribution
+    // through `exp` is the residual's (`Liveness.kept`: an assign is
+    // written when its slot is read). Red before CP3a: `say` repeated the
+    // whole body.
+    const gpa = std.testing.allocator;
+    var r = try emit(gpa,
+        \\module d(a, c);
+        \\  inout a, c;
+        \\  electrical a, c;
+        \\  real v;
+        \\  analog begin
+        \\    v = V(a, c);
+        \\    I(a, c) <+ 1e-12 * (exp(v / 0.025) - 1.0);
+        \\    $strobe("%g", v);
+        \\  end
+        \\endmodule
+    );
+    defer r.deinit(gpa);
+    try expectAstGen(gpa, r.ok.text);
+    const at = std.mem.find(u8, r.ok.text, "pub fn say(").?;
+    const say = r.ok.text[at..][0..std.mem.find(u8, r.ok.text[at..], "\n}\n").?];
+    try std.testing.expect(std.mem.find(u8, r.ok.text[0..at], ".exp()") != null);
+    try std.testing.expect(std.mem.find(u8, say, ".exp()") == null);
+    try std.testing.expect(std.mem.find(u8, say, "out.put(0, &.{") != null);
+}
+
 test "§4.5.8 an operator only a print reads still runs in the residual, its value discarded" {
     // `transition` keeps state between points, so `core` evaluates it even
     // though only `say` reads the value: AstGen refuses the local unless

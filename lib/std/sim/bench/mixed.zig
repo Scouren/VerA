@@ -58,7 +58,13 @@ pub const Analog = struct {
     /// parameter-only prep is redone.
     pub fn setInputs(a: *Analog, dig: *sim.State, fired: u64) !void {
         a.flush();
-        inline for (input_ports) |p| setField(a.model, comptime fieldName(p.path), mixedInput(dig, p));
+        inline for (input_ports) |p| if (comptime @hasField(D.Model, fieldName(p.path ++ "__xz"))) {
+            // §7.3.2 a value the analog block compares four-state (Sema C10's
+            // `<name>__xz` row): both planes, x or z a value, not an error.
+            const w = mixedPlanes(dig, p);
+            setField(a.model, comptime fieldName(p.path), w.v);
+            setField(a.model, comptime fieldName(p.path ++ "__xz"), w.x);
+        } else setField(a.model, comptime fieldName(p.path), mixedInput(dig, p));
         inline for (snap_ports, a.snaps) |p, v| setField(a.model, comptime snapField(p.path), v);
         inline for (0..digital.events.len) |k| setField(a.model, comptime d2aField(k), @intFromBool(fired >> k & 1 != 0));
         if (comptime @hasDecl(D, "setup")) D.setup(Dual, a.model);
@@ -328,6 +334,16 @@ fn mixedInput(dig: *sim.State, p: Name) f64 {
         std.process.exit(1);
     };
     return @floatFromInt(i);
+}
+
+/// VAMS §7.3.2 a four-state read: the value plane as an integer (its bits
+/// where an x or z bit leaves no integer) and the unknown plane, as the old
+/// runner's `xz` ports read them.
+fn mixedPlanes(dig: *sim.State, p: Name) struct { v: i64, x: i64 } {
+    var tmp: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+    defer tmp.deinit();
+    const w = sim.eval.read(dig, tmp.allocator(), p.slot) catch |e| mixedFail(dig, e);
+    return .{ .v = w.asInt() orelse @bitCast(w.values()[0]), .x = @bitCast(w.unknowns()[0]) };
 }
 
 /// The potential of terminal `n1` (minus `n2`) in `x`.

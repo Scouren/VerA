@@ -170,6 +170,9 @@ pub fn localParam(s: *Sema, unit: *Unit, i: Inst.Index) Allocator.Error!void {
         const row = try param.addRow(s, unit, vir.string(p.name), p, param.declaredType(p), value, i.toRef());
         try unit.binds.put(s.arena, first, .{ .param = row });
         try param.checkRange(s, unit, i, p, value);
+        // §3.4 a default that reads a parameter re-derives from it when the
+        // card names no value, as a module-level root row does (param.zig).
+        if (unit.prefix.len == 0) try @import("derive.zig").expression(s, unit, row, p.value);
         return;
     }
     // The fold sees an enclosing generate loop's genvar (`foldRef`).

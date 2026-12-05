@@ -471,6 +471,40 @@ test "CP3a `say` writes only what a print reads: no contribution, no `exp`" {
     try std.testing.expect(std.mem.find(u8, say, "out.put(0, &.{") != null);
 }
 
+test "CP3b `core` writes only what its return reads: a printed sum is not computed" {
+    // Oracle: the source. `x` is read by `$strobe` alone, so the nested
+    // `if`s and their adds are `say`'s (the shape of `nested_ifs_500`);
+    // `core` returns the contribution `V(p) / 1e3`. Red before CP3b: `core`
+    // repeated every `if`.
+    const gpa = std.testing.allocator;
+    var r = try emit(gpa,
+        \\module d(p);
+        \\  inout p;
+        \\  electrical p;
+        \\  real x;
+        \\  analog begin
+        \\    x = 0.0;
+        \\    if (V(p) > -1.0) begin x = x + 1.0;
+        \\      if (V(p) > -2.0) begin x = x + 1.0;
+        \\        if (V(p) > -3.0) x = x + 1.5;
+        \\      end
+        \\    end
+        \\    I(p) <+ V(p) / 1e3;
+        \\    $strobe("%g", x);
+        \\  end
+        \\endmodule
+    );
+    defer r.deinit(gpa);
+    try expectAstGen(gpa, r.ok.text);
+    const at = std.mem.find(u8, r.ok.text, "fn core(").?;
+    const core = r.ok.text[at..][0..std.mem.find(u8, r.ok.text[at..], "\n}\n").?];
+    try std.testing.expect(std.mem.find(u8, core, "if (") == null);
+    try std.testing.expect(std.mem.find(u8, core, "1.5e0") == null);
+    try std.testing.expect(std.mem.find(u8, core, "1e3") != null);
+    const say_at = std.mem.find(u8, r.ok.text, "pub fn say(").?;
+    try std.testing.expect(std.mem.find(u8, r.ok.text[say_at..], "1.5e0") != null);
+}
+
 test "§4.5.8 an operator only a print reads still runs in the residual, its value discarded" {
     // `transition` keeps state between points, so `core` evaluates it even
     // though only `say` reads the value: AstGen refuses the local unless

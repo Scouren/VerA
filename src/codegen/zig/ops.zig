@@ -137,10 +137,13 @@ pub fn genReturn(dg: *DeclGen, w: *std.Io.Writer) Error!void {
     for (dg.op_sites, 0..) |s, k| {
         try dg.print(w, " .o{0d} = o{0d},", .{k});
         for (0..controls(s)) |j| try dg.print(w, " .o{0d}c{1d} = o{0d}c{1d},", .{ k, j });
-        if (events.latest(dg, s.call)) |t| try dg.print(w, " .o{0d}s = s{1d}, .o{0d}p = s{2d},", .{ k, @backingInt(t.start), @backingInt(t.period) });
+        if (events.latest(dg, s.call)) |t| {
+            try dg.retSlot(w, " .o{0d}s = s{1d},", .{ k, @backingInt(t.start) }, t.start);
+            try dg.retSlot(w, " .o{0d}p = s{1d},", .{ k, @backingInt(t.period) }, t.period);
+        }
     }
-    if (dg.device.kernel.bound_step) |a| try dg.print(w, " .bound_step = s{d},", .{@backingInt(a)});
-    if (dg.device.kernel.reject_step) |a| try dg.print(w, " .reject_step = s{d},", .{@backingInt(a)});
+    if (dg.device.kernel.bound_step) |a| try dg.retSlot(w, " .bound_step = s{d},", .{@backingInt(a)}, a);
+    if (dg.device.kernel.reject_step) |a| try dg.retSlot(w, " .reject_step = s{d},", .{@backingInt(a)}, a);
 }
 
 /// Writes operator call `inst`'s value: in `core` a block that records the

@@ -23,6 +23,7 @@
 //! - fields `mw`, `words`, `used`, `assigned`, `targeted`, `kept`, `slot_read`, `pruned`
 //! - `pub const Phase = enum(u8) { core, say, noise, display }`, `pub const Options = struct`
 //! - `pub const Mask = struct` (`eql`, `isZero`, `format`), `pub const unknowns_max: u32`
+//! - `pub fn prune(l: *Liveness, arena: Allocator, air: Air, opts: Options) Allocator.Error!void`
 //! - `pub fn wordsOf(n_u: u32) u32`
 //! - `pub fn init(arena: Allocator, air: Air, n_u: u32, opts: Options) Allocator.Error!Liveness`
 //! - `pub fn mask(l: Liveness, i: u32) Mask`
@@ -115,14 +116,15 @@ targeted: []bool,
 /// read; a `cond_br`, `block` or `loop` when a statement inside it is (a
 /// value `block` also when its value is used); a `br` or `repeat` when the
 /// construct it leaves is; `ret`, a path latch and an effect call always.
-/// In `core` every `effect` (CP3b lifts this).
+/// In `core` every `effect` until `prune`.
 kept: []bool,
 /// Per `alloc`: a used `load` reads the slot, a root names it (a phase
 /// output), or it is no scalar real or integer (never pruned). All true in
-/// `core`.
+/// `core` until `prune`.
 slot_read: []bool,
-/// Whether `kept` prunes statements (every phase but `core`): `Function`
-/// then writes a body with no kept statement as empty.
+/// Whether `kept` prunes statements (every phase but `core`, and `core`
+/// after `prune`): `Function` then writes a body with no kept statement as
+/// empty.
 pruned: bool,
 
 /// The value operands of one instruction (a `call`'s arguments, a
@@ -297,6 +299,22 @@ pub fn init(arena: Allocator, air: Air, n_u: u32, opts: Options) Allocator.Error
     while (l.propagate(air, n_u) or l.joinArrays(opts.arrays)) : (pass += 1) assert(pass < passes_max);
     assert(l.words.len == n * mw);
     return l;
+}
+
+/// CP3b: reruns `used`, `kept` and `slot_read` over `core` with `roots`
+/// (per instruction: the slots `core`'s return names, `DeclGen.retSlot`)
+/// as the only outputs, so `core` writes a statement only when its slot is
+/// read. The masks stay: they do not depend on what is written.
+pub fn prune(l: *Liveness, arena: Allocator, air: Air, opts: Options) Allocator.Error!void {
+    assert(!l.pruned);
+    assert(opts.phase == .core);
+    assert(opts.roots.?.len == l.used.len);
+    l.pruned = true;
+    @memset(l.used, false);
+    @memset(l.kept, false);
+    @memset(l.slot_read, false);
+    try l.settle(arena, air, opts);
+    assert(l.pruned);
 }
 
 /// Seeds `kept` and `slot_read` (by `pruned`) and runs `markUsed` to its

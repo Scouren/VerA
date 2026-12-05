@@ -47,8 +47,8 @@ pub fn genCoreFields(dg: *DeclGen, w: *std.Io.Writer) DeclGen.Error!void {
 /// `core`'s `return` entries for `genCoreFields`' fields.
 pub fn genReturn(dg: *DeclGen, w: *std.Io.Writer) DeclGen.Error!void {
     var it: Args = .{ .d = dg.device };
-    while (it.next()) |r| if (r.toIndex()) |i| try dg.print(w, " .k{0d} = s{0d},", .{@backingInt(i)});
-    if (dg.device.kernel.reject_iteration) |i| try dg.print(w, " .rj = s{d},", .{@backingInt(i)});
+    while (it.next()) |r| if (r.toIndex()) |i| try dg.retSlot(w, " .k{0d} = s{0d},", .{@backingInt(i)}, i);
+    if (dg.device.kernel.reject_iteration) |i| try dg.retSlot(w, " .rj = s{d},", .{@backingInt(i)}, i);
 }
 
 /// `limit`, `limit_reads`/`limit_writes` and `seed`, for a device with an

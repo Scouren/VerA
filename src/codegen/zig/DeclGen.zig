@@ -138,6 +138,12 @@ noise_args_live: Liveness = undefined,
 /// §4.5.14 the lanes a `ddx` reads (`calls.zig`), in `core` or `say`:
 /// `live.mw` words.
 ddx_reads: []u64 = &.{},
+/// CP3b, per instruction: a slot `core`'s return names (`retSlot`), the
+/// roots `Liveness.prune` keeps `core`'s statements for.
+ret_slot: []bool = &.{},
+/// The unknowns some probe of the unpruned `core` reads (`live.mw` words):
+/// `deriv_reads` keeps their lanes whatever `prune` leaves unwritten.
+probe_reads: []u64 = &.{},
 /// DV3 (`Function.planFlow`): per instruction, how many operands read it
 /// (saturating at 2) and its last reader.
 reads: []u8 = &.{},
@@ -303,6 +309,7 @@ pub fn genFile(dg: *DeclGen, w: *std.Io.Writer) Error!void {
     try status.plan(dg);
     try systf.plan(dg);
     try random.plan(dg);
+    try dg.prune();
     try Function.planFlow(dg);
 
     // The body first: its uses decide `core`'s signature.
@@ -355,24 +362,57 @@ pub fn genReturn(dg: *DeclGen, f: *Function) Error!void {
     if (f.phase == .say) return dg.print(f.w, "return;", .{});
     if (f.phase == .noise) return noise.genReturn(dg, f);
     try dg.print(f.w, "return .{{", .{});
-    for (d.contributions.items(.resist), 0..) |slot, k| if (dg.live.assigned[@backingInt(slot)]) try dg.print(f.w, " .r{d} = s{d},", .{ k, @backingInt(slot) });
-    for (d.contributions.items(.wrote), dg.switch_flag, 0..) |slot, on, k| if (on) try dg.print(f.w, " .w{d} = s{d},", .{ k, @backingInt(slot) });
-    for (d.charge_sites.items(.slot), 0..) |slot, k| try dg.print(f.w, " .c{d} = s{d},", .{ k, @backingInt(slot) });
+    for (d.contributions.items(.resist), 0..) |slot, k| if (dg.live.assigned[@backingInt(slot)]) try dg.retSlot(f.w, " .r{d} = s{d},", .{ k, @backingInt(slot) }, slot);
+    for (d.contributions.items(.wrote), dg.switch_flag, 0..) |slot, on, k| if (on) try dg.retSlot(f.w, " .w{d} = s{d},", .{ k, @backingInt(slot) }, slot);
+    for (d.charge_sites.items(.slot), 0..) |slot, k| try dg.retSlot(f.w, " .c{d} = s{d},", .{ k, @backingInt(slot) }, slot);
     if (dg.options.vpi_contribs) try vpi.genReturn(dg, f.w);
     for (dg.held_field, 0..) |h, i| if (h != null) {
+        const slot: Air.Inst.Index = @fromBackingInt(@as(u32, @intCast(i)));
         // #82: a patched array returns its sites' triples, not itself.
         if (dg.held_sites[i]) |sites| {
-            for (0..sites.len) |j| try dg.print(f.w, " .h{0d}_w{1d} = s{0d}_w{1d}, .h{0d}_k{1d} = s{0d}_k{1d}, .h{0d}_v{1d} = s{0d}_v{1d},", .{ i, j });
-        } else try dg.print(f.w, " .h{d} = s{d},", .{ i, i });
+            for (0..sites.len) |j| try dg.retSlot(f.w, " .h{0d}_w{1d} = s{0d}_w{1d}, .h{0d}_k{1d} = s{0d}_k{1d}, .h{0d}_v{1d} = s{0d}_v{1d},", .{ i, j }, slot);
+        } else try dg.retSlot(f.w, " .h{d} = s{d},", .{ i, i }, slot);
     };
-    for (d.limit_slots.items(.slot), 0..) |slot, k| try dg.print(f.w, " .l{d} = s{d},", .{ k, @backingInt(slot) });
+    for (d.limit_slots.items(.slot), 0..) |slot, k| try dg.retSlot(f.w, " .l{d} = s{d},", .{ k, @backingInt(slot) }, slot);
     try limit.genReturn(dg, f.w);
     try ops.genReturn(dg, f.w);
     try paths.genReturn(dg, f.w);
     try status.genReturn(dg, f.w);
     try random.genReturn(dg, f.w);
-    for (d.output_vars.items(.slot), 0..) |slot, k| if (dg.outputType(slot) != .other) try dg.print(f.w, " .ov{d} = s{d},", .{ k, @backingInt(slot) });
+    for (d.output_vars.items(.slot), 0..) |slot, k| if (dg.outputType(slot) != .other) try dg.retSlot(f.w, " .ov{d} = s{d},", .{ k, @backingInt(slot) }, slot);
     try dg.print(f.w, " }};", .{});
+}
+
+/// Writes one field of `core`'s return that names `slot` (`fmt`, `args`)
+/// and records the slot as a root of `Liveness.prune`: the one path every
+/// `genReturn` names a slot through. Asserts the slot is declared: what
+/// `prune` keeps and what the return reads are the same set.
+pub fn retSlot(dg: *DeclGen, w: *std.Io.Writer, comptime fmt: []const u8, args: anytype, slot: Air.Inst.Index) Error!void {
+    const i = @backingInt(slot);
+    assert(dg.air.instructions.items(.tag)[i] == .alloc);
+    dg.ret_slot[i] = true;
+    assert(dg.live.slot_read[i]);
+    try dg.print(w, fmt, args);
+}
+
+/// CP3b: `core`'s return written once to nowhere collects its slots
+/// (`retSlot`), then `Liveness.prune` keeps only what they read.
+fn prune(dg: *DeclGen) Error!void {
+    const n = dg.air.instructions.len;
+    dg.ret_slot = try dg.arena.alloc(bool, n);
+    @memset(dg.ret_slot, false);
+    var sink: std.Io.Writer.Discarding = .init(&.{});
+    var f: Function = .{ .dg = dg, .w = &sink.writer };
+    try dg.genReturn(&f);
+    dg.probe_reads = try dg.arena.alloc(u64, dg.live.mw);
+    @memset(dg.probe_reads, 0);
+    for (dg.air.instructions.items(.tag), dg.air.instructions.items(.data), dg.live.used) |tag, data, used| {
+        if (tag != .probe or !used) continue;
+        const u = data.ty_index.index;
+        assert(u < dg.nU());
+        dg.probe_reads[u / 64] |= @as(u64, 1) << @intCast(u % 64);
+    }
+    try dg.live.prune(dg.arena, dg.air.*, .{ .phase = .core, .ip = dg.ip, .roots = dg.ret_slot, .arrays = dg.device.arrays.items });
 }
 
 /// Parameter `k`'s name: its `Model` field.
@@ -800,12 +840,7 @@ fn genTables(dg: *DeclGen, w: *std.Io.Writer, p: stamps.Plan) Error!void {
     // switch's condition, §5.10.3 an event's) or an integer conversion moves
     // a row with no derivative lane, so every probe `core` reads keeps its
     // lane, as the old backend did (`renderValue`, `plan/jac.zig`).
-    for (dg.air.instructions.items(.tag), dg.air.instructions.items(.data), dg.live.used) |tag, data, used| {
-        if (tag != .probe or !used) continue;
-        const u = data.ty_index.index;
-        assert(u < dg.nU());
-        all[u / 64] |= @as(u64, 1) << @intCast(u % 64);
-    }
+    for (all, dg.probe_reads) |*x, y| x.* |= y;
     // `contract.MaskOf(n_u)`: `u64` up to 64 unknowns, `u<n_u>` past them.
     const ty = @max(64, dg.nU());
     try dg.print(w, "\n/// The unknowns whose derivative lane the device reads.\npub const deriv_reads: u{d} = 0x{f};\n/// The lanes a §4.5.14 `ddx` reads.\npub const ddx_reads: u{d} = 0x{f};\n", .{ ty, Liveness.Mask{ .words = all }, ty, Liveness.Mask{ .words = dg.ddx_reads } });

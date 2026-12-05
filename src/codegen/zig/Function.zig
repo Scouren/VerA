@@ -878,8 +878,9 @@ fn condAcc(f: *Function, block: Inst.Index) ?CondAcc {
     const assigns = then[n_values .. then.len - 1];
     if (values.len == 0 or assigns.len == 0) return null;
     // Every statement after the values is an `assign` before any is read as
-    // one (a call or a nested block past them keeps the branch).
-    for (assigns) |a| if (tags[@backingInt(a)] != .assign) return null;
+    // one (a call or a nested block past them keeps the branch), and each is
+    // written (CP3b): this form writes every one of them.
+    for (assigns) |a| if (tags[@backingInt(a)] != .assign or !f.dg.live.kept[@backingInt(a)]) return null;
     var found: ?struct { at: u32, sum: Inst.Index, acc: Ref, term: Ref } = null;
     for (assigns, 0..) |a, k| {
         assert(tags[@backingInt(a)] == .assign);

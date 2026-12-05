@@ -278,7 +278,7 @@ fn run1364(a: std.mem.Allocator, src: []const u8) ![]const u8 {
     try Sema.elaborate(&zcu, .{ .roots = .all, .ieee1364 = true });
     try std.testing.expectEqual(@as(usize, 0), zcu.failed.len);
     var why: digital.Why = .{};
-    const lowered = digital.lower(a, &zcu, .{ .sources = &.{.{ .tree = tree, .pp = out }} }, &why) catch |e| {
+    const lowered = digital.lower(a, &zcu, .{ .sources = &.{.{ .tree = tree, .pp = out }}, .std_1364 = true }, &why) catch |e| {
         std.debug.print("lowering {t}: {s} (at {d})\n", .{ e, why.text, why.at });
         return error.TestUnexpectedResult;
     };
@@ -1974,6 +1974,36 @@ test "IEEE 1364-2005 §8.5 a sequential UDP's initial value is an event at time 
         \\  latch u(q, e, d);
         \\  always @(q) r = q;
         \\  initial #1 $display("%b", r);
+        \\endmodule
+    ));
+}
+
+test "IEEE 1364-2005 §12.3.8 a port of another width than its net, used the other way, is coerced to inout (ivtest br_gh127c, br_gh127f)" {
+    // Oracle: lib/sim/digital's elab.zig test of the same rule, iverilog's line.
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expectEqualStrings("0010 1110 zz01 z11\n", try run1364(arena.allocator(),
+        \\module lo(output [1:0] o, output signed [1:0] so, inout [1:0] io, input [1:0] ci);
+        \\  assign o = 2'b10; assign so = 2'b10; assign io = 2'b01; assign ci = 2'b11;
+        \\endmodule
+        \\module top;
+        \\  wire [3:0] o, so, io; wire [2:0] ci;
+        \\  lo u(o, so, io, ci);
+        \\  initial #1 $display("%b %b %b %b", o, so, io, ci);
+        \\endmodule
+    ));
+}
+
+test "IEEE 1364-2005 §12.3.8 an output port its module never drives carries its net's value in (ivtest br_gh127c)" {
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expectEqualStrings("z1\n", try run1364(arena.allocator(),
+        \\module copy(input [1:0] out, output [1:0] in); assign out = in; endmodule
+        \\module top;
+        \\  wire [0:0] i; wire [1:0] o;
+        \\  assign i = 1'b1;
+        \\  copy c(o, i);
+        \\  initial #1 $display("%b", o);
         \\endmodule
     ));
 }

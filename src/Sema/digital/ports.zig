@@ -209,6 +209,9 @@ pub fn declareNet(l: *Lower, f: u32, first: Inst.Index, decls: []const Inst.Inde
     if (conn) |c| if (c.bridge != none) {
         _ = try segment(l, c.bridge, width);
     };
+    // §12.3.8 a port of another width than its whole net, used the other
+    // way, is coerced to inout (lib/sim/digital's reading, iverilog's).
+    var coerce = false;
     if (slice == null) if (conn) |c| if (c.actual != .none) if (try wholeNet(l, c)) |outer| {
         // VAMS §3.7 a wreal joined to a wire or tri: one wreal net.
         const outer_wreal = l.nets.items[outer.net].kind == .wreal;
@@ -217,6 +220,10 @@ pub fn declareNet(l: *Lower, f: u32, first: Inst.Index, decls: []const Inst.Inde
         // IEEE 1364-2005 §12.3.9.2 makes the connection an assignment.
         if (!merging and outer.ty.width != width and !l.options.std_1364)
             return l.reject(f, first.toRef(), "§6.5.7.1: the sizes of the port and the net connected to it shall match");
+        if (!merging and outer.ty.width != width) {
+            const driven = drivenInside(l, f, first);
+            coerce = (dir == .input and driven) or (dir == .output and !driven);
+        }
         if (merging or outer.ty.width == width) {
             // A port's net declaration assignment drives the merged net.
             if (decl_net) |dn| if (dn.init.len != 0) {
@@ -248,6 +255,7 @@ pub fn declareNet(l: *Lower, f: u32, first: Inst.Index, decls: []const Inst.Inde
         if (dir == .input and drive != .float) try deferred.append(l.a, .{ .net = n.net, .frame = f, .source = .{ .pull = if (drive == .pull1) .one else .zero }, .s0 = .pull, .s1 = .pull });
         return;
     }
+    if (coerce) return joinPort(l, n.net, width, 0, c);
     switch (dir) {
         .input => try deferred.append(l.a, .{ .net = n.net, .frame = c.frame, .source = .{ .expr = if (slice) |lo| .{ .value = c.actual, .slice = true, .lo = lo, .total = width * c.lane.?[1] } else .{ .value = c.actual } } }),
         .output => if (slice) |lo| {
@@ -393,6 +401,45 @@ fn netArray(l: *Lower, f: u32, first: Inst.Index, proto: Name, kind: net.NetKind
         try netOf(l, f, at, kind, dn);
     }
     _ = try l.bind(f, first, n);
+}
+
+/// §12.3.8 whether a continuous assignment or a gate's output among frame
+/// `f`'s module items drives port `port` (whole, or a select of it).
+/// ponytail: as lib/sim/digital's `assignsTo`, an instance's output port
+/// and a generate block's items are not looked at.
+fn drivenInside(l: *Lower, f: u32, port: Inst.Index) bool {
+    const vir = l.virOf(f);
+    const m = l.zcu.declRow(l.zcu.instances.items(.module)[@backingInt(l.frames.items[f].instance)]).inst;
+    for (vir.body(Lower.payload(vir, Inst.Module, m).body)) |i| {
+        const target: Vir.Body = switch (Lower.tag(vir, i)) {
+            .assign => Lower.payload(vir, Inst.Assign, i).lhs,
+            .instance => blk: {
+                const in = Lower.payload(vir, Inst.Instance, i);
+                const conns = vir.list(Inst.Arg, in.conns);
+                if (in.flags.kind != .gate or conns.len == 0) continue;
+                break :blk conns[0].value;
+            },
+            else => continue, // else: drives no net
+        };
+        const b = vir.body(target);
+        if (b.len != 0 and names(vir, b[b.len - 1].toRef(), port)) return true;
+    }
+    return false;
+}
+
+/// Whether lvalue `r` names declaration `d`, whole or in a select or concatenation.
+fn names(vir: *const Vir, r: Inst.Ref, d: Inst.Index) bool {
+    const canonical = @import("../decl.zig").canonical;
+    const i = r.toIndex() orelse return false;
+    return switch (Lower.tag(vir, i)) {
+        .decl_ref => canonical(vir, vir.instructions.items(.data)[@backingInt(i)].decl_tok.decl) == canonical(vir, d),
+        .elem => names(vir, Lower.payload(vir, Inst.Bin, i).lhs, d),
+        .slice, .slice_up, .slice_down => names(vir, Lower.payload(vir, Inst.Triple, i).a, d),
+        .concat => for (vir.list(Inst.Ref, Lower.payload(vir, Inst.Refs, i))) |x| {
+            if (names(vir, x, d)) break true;
+        } else false,
+        else => false, // else: no other lvalue form names a net
+    };
 }
 
 /// The whole net (not an array, not a select) `c.actual` names in its

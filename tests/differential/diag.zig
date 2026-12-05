@@ -567,7 +567,11 @@ test "diff-diag: the old compiler's diagnostics on the reject and warn fixtures 
         }
         if (v.why) |w| {
             if (reason != null and rulings.get(rel) == null) {
-                listed += 1;
+                // A line covers its first difference only.
+                if (try settle.reasonMoved(fixture_arena.allocator(), "diag", rel, reason.?, w)) |moved| {
+                    bad += 1;
+                    std.debug.print("diff-diag: {s}\n", .{moved});
+                } else listed += 1;
                 continue;
             }
             if (rulings.get(rel) != null) {

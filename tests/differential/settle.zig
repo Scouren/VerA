@@ -23,6 +23,7 @@
 //! - `pub const DrawnParam = struct { param, equals }` (`parse`, `want`)
 //! - `pub fn clauses(arena: Allocator, text: []const u8) Allocator.Error![]const []const u8`
 //! - `pub fn detailMode(source: []const u8) bool`
+//! - `pub fn reason(arena: Allocator, why: []const u8) Allocator.Error![]const u8`, `pub fn reasonMoved`
 //! - `pub fn codesDiffer(arena: Allocator, old: []const []const u8, new: []const []const u8, window: Window, cited: []const []const u8) !Codes`
 
 const std = @import("std");
@@ -161,6 +162,36 @@ pub const DrawnParam = struct {
         return @floatFromInt(@intFromBool(drawn == e));
     }
 };
+
+/// A `.xfail` line's reason for difference `why`: one line, at most 300
+/// bytes (comp.zig's `oneLine`), so a rebaselined list holds it verbatim.
+pub fn reason(arena: Allocator, why: []const u8) Allocator.Error![]const u8 {
+    const s = try arena.dupe(u8, why[0..@min(why.len, 300)]);
+    for (s) |*c| if (c.* == '\n' or c.* == '\t' or c.* == '\r') {
+        c.* = ' ';
+    };
+    return s;
+}
+
+/// Why a listed fixture fails its line: its `list` line records `recorded`,
+/// the step now finds `why` (`reason` of it); null when they are the same
+/// difference. A line covers one first difference, never whatever the
+/// fixture does next (prim_connect_mos_switch moved from a refusal to a
+/// wrong value under its line).
+pub fn reasonMoved(arena: Allocator, list: []const u8, rel: []const u8, recorded: []const u8, why: []const u8) Allocator.Error!?[]const u8 {
+    const now = try reason(arena, why);
+    if (std.mem.eql(u8, now, recorded)) return null;
+    return try std.fmt.allocPrint(arena, "REASON {s}: its {s}.xfail line says `{s}`, the step now finds `{s}`", .{ rel, list, recorded, now });
+}
+
+test reasonMoved {
+    var a: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer a.deinit();
+    try std.testing.expectEqual(@as(?[]const u8, null), try reasonMoved(a.allocator(), "comp", "x.va", "exit status old 0, new 1", "exit status old 0, new 1"));
+    try std.testing.expectEqual(@as(?[]const u8, null), try reasonMoved(a.allocator(), "comp", "x.va", "a b", "a\nb"));
+    const moved = (try reasonMoved(a.allocator(), "comp", "x.va", "exit status old 0, new 1", "stdout: line 3: old `0.7`, new `0`")).?;
+    try std.testing.expectEqualStrings("REASON x.va: its comp.xfail line says `exit status old 0, new 1`, the step now finds `stdout: line 3: old `0.7`, new `0``", moved);
+}
 
 /// Whether a line of `source` is `//! discipline-resolution detail`, the
 /// line the old driver's bench spec reads (Annex F.2.2 for both sides).

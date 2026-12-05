@@ -682,9 +682,12 @@ test "diff-sim: Sema's digital Program runs every .v fixture as lib/sim/digital 
                 continue;
             }
             if (reason) |r| {
-                listed += 1;
-                // Not a failure: the listed reason went stale, say the new one.
-                if (!std.mem.eql(u8, r, why)) std.debug.print("diff-sim: RELIST {s} {s}\n", .{ rel, why });
+                // A line covers its first difference only: a moved one may
+                // be a new wrong value (prim_connect_mos_switch).
+                if (!std.mem.eql(u8, r, why)) {
+                    bad += 1;
+                    std.debug.print("diff-sim: REASON {s}: its sim.xfail line says `{s}`, the step now finds `{s}`\n", .{ rel, r, why });
+                } else listed += 1;
                 continue;
             }
             bad += 1;

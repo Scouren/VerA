@@ -440,7 +440,13 @@ fn runAll() !void {
     var out: Io.Writer.Allocating = .init(gpa);
     defer out.deinit();
     for (whys.keys(), whys.values()) |rel, why| {
-        if (xfail.contains(rel)) {
+        if (xfail.get(rel)) |recorded| {
+            // A line covers its first difference only (`settle.reasonMoved`).
+            if (try settle.reasonMoved(arena, "codegen", rel, recorded, why)) |moved| {
+                tally.failed += 1;
+                try out.writer.print("{s}\n", .{moved});
+                continue;
+            }
             tally.xfailed += 1;
             if (options.codegen_why) try out.writer.print("LISTED {s} {s}\n", .{ rel, why });
         } else {
@@ -1639,15 +1645,15 @@ test newCovers {
 
 /// The fixture paths a list file names (`<path> <reason>` lines, `#`
 /// comments).
-fn readList(arena: Allocator, io: Io, rel: []const u8) !std.StringHashMapUnmanaged(void) {
+fn readList(arena: Allocator, io: Io, rel: []const u8) !std.StringHashMapUnmanaged([]const u8) {
     const path = try std.fs.path.join(arena, &.{ repo_env.repoRoot(), rel });
     const text = try Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(1 << 22));
-    var set: std.StringHashMapUnmanaged(void) = .empty;
+    var set: std.StringHashMapUnmanaged([]const u8) = .empty;
     var lines = std.mem.splitScalar(u8, text, '\n');
     while (lines.next()) |line| {
         if (line.len == 0 or line[0] == '#') continue;
         const sp = std.mem.findScalar(u8, line, ' ') orelse return error.ListLineHasNoReason;
-        try set.put(arena, line[0..sp], {});
+        try set.put(arena, line[0..sp], line[sp + 1 ..]);
     }
     return set;
 }

@@ -250,8 +250,12 @@ test "diff-pp: the vams Preprocessor agrees with lib/frontend's on every fixture
         const why = try compare(a, io, root, rel, &cov);
         const reason = xfail.get(rel);
         if (why) |w| {
-            if (reason != null) {
-                listed += 1;
+            if (reason) |r| {
+                // A line covers its first difference only.
+                if (!std.mem.eql(u8, r, w)) {
+                    bad += 1;
+                    std.debug.print("diff-pp: REASON {s}: its preprocess.xfail line says `{s}`, the step now finds `{s}`\n", .{ rel, r, w });
+                } else listed += 1;
                 continue;
             }
             bad += 1;

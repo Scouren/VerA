@@ -67,8 +67,12 @@ const Tally = struct {
         try t.seen.put(ra, key, {});
         const reason = t.xfail.get(key);
         if (why) |w| {
-            if (reason != null) {
-                t.listed += 1;
+            if (reason) |r| {
+                // A line covers its first difference only.
+                if (!std.mem.eql(u8, r, w)) {
+                    t.bad += 1;
+                    std.debug.print("diff-spice: REASON {s}: its spice.xfail line says `{s}`, the step now finds `{s}`\n", .{ key, r, w });
+                } else t.listed += 1;
                 return;
             }
             t.bad += 1;

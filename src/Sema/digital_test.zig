@@ -1757,3 +1757,20 @@ test "a gate instance's name: before the instance, the enclosing scope's; after 
     );
     try std.testing.expectEqualStrings("undeclared digital variable", why.text);
 }
+
+test "§4.10.1 a parameter's value names only parameters declared before it; a specify parameter may name a later one (pr3061015b, specparam_specify_reference_order)" {
+    // Oracle: lib/sim/digital (vera --run, 2026-12-04): the rejection, and `42`.
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const why = try rejection1364(a, "module t; parameter P = Q; parameter Q = 1; endmodule\n");
+    try std.testing.expectEqualStrings("§4.10.1: a parameter's value is a constant expression of numbers and previously defined parameters, and this name is neither", why.text);
+    const lowered = try lowerSource1364(a,
+        \\module t;
+        \\  specify specparam a = b + 1; specparam b = 41; endspecify
+        \\  initial $display("%0d", a);
+        \\endmodule
+        \\
+    );
+    try std.testing.expectEqualStrings("42\n", try transcript(a, &lowered.program));
+}

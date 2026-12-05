@@ -504,6 +504,8 @@ pub const Lower = struct {
     /// Processes and drivers are being compiled (lib/sim/digital's pass
     /// two), where a name is visible only from its binding on.
     compiling: bool = false,
+    /// Specify parameters being bound on demand (`expr.declName`).
+    specparam_depth: u32 = 0,
     /// `Options.vpi`'s sites, in emission order (`digital/vpi.zig`).
     vpi_sites: std.ArrayList(VpiSite) = .empty,
     /// The first registered task called as a function (`Vpi.misuse`).

@@ -49,6 +49,9 @@ const Inst = Vir.Inst;
 /// The deepest expression nest lowered; deeper is refused by name.
 const depth_max: u32 = 1 << 10;
 
+/// The longest chain of specify parameters bound on demand (`declName`).
+const specparam_depth_max: u32 = 1 << 8;
+
 /// A sized or based literal: its value as the old frontend held it, and
 /// its §5.4 type (`kernels.Integer.parse` of its text).
 const Big = struct { v: Literal, ty: Type, unsized_logic: bool };
@@ -401,8 +404,22 @@ pub fn typeValue(l: *Lower, r: Inst.Ref) Error!Type {
 /// The name declaration `d` is bound to from `Lower.frame`, refused
 /// when none is.
 pub fn declName(l: *Lower, d: Inst.Index) Error!Name {
-    const n = l.lookup(l.frame, d) orelse {
-        const vir = l.virOf(l.frame);
+    const vir = l.virOf(l.frame);
+    const n = l.lookup(l.frame, d) orelse n: {
+        // §4.10.3 a specify parameter named before its declaration (by an
+        // earlier one's value, which lib/sim/digital allows): bound now,
+        // in its module's frame.
+        if (Lower.tag(vir, d) == .param and Lower.payload(vir, Inst.Param, d).flags.kind == .specparam) {
+            if (l.specparam_depth >= specparam_depth_max) return l.refuse("specify parameters whose values name each other in a cycle");
+            l.specparam_depth += 1;
+            defer l.specparam_depth -= 1;
+            const saved = l.frame;
+            defer l.frame = saved;
+            const root = l.rootFrame(l.frame);
+            l.frame = root;
+            const row = try @import("vars.zig").param(l, root, d);
+            if (row != none) break :n row;
+        }
         return l.refuseFmt("a name declared by `{t}` that has no slot", .{Lower.tag(vir, d)});
     };
     return l.names.items[n];

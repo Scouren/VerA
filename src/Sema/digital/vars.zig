@@ -112,6 +112,8 @@ pub fn variable(l: *Lower, f: u32, first: Inst.Index, decls: []const Inst.Index)
 /// A §4.10 parameter (or specparam, or localparam) of frame `f`: one slot
 /// holding its folded value, in its §12.2 type.
 pub fn param(l: *Lower, f: u32, i: Inst.Index) Error!u32 {
+    // Bound already: a specify parameter an earlier one's value named.
+    if (l.frames.items[f].names.get(i)) |row| return row;
     const vir = l.virOf(f);
     const p = Lower.payload(vir, Inst.Param, i);
     // VAMS §7.2.2 a mixed design's string and array parameters are the
@@ -305,14 +307,40 @@ fn paramValueRules(l: *Lower, f: u32, i: Inst.Index, p: Inst.Param) Error!void {
     const b = vir.body(p.value);
     if (b.len == 0) return;
     const value = b[b.len - 1].toRef();
+    const neither = "§4.10.1: a parameter's value is a constant expression of numbers and previously defined parameters, and this name is neither";
     if (try constness.offender(l, vir, value, true)) |o| {
-        if (o.kind == .name) return l.reject(f, o.inst.toRef(), "§4.10.1: a parameter's value is a constant expression of numbers and previously defined parameters, and this name is neither");
+        if (o.kind == .name) return l.reject(f, o.inst.toRef(), neither);
         return l.reject(f, i.toRef(), "a constant expression is required here");
     }
+    // A specify parameter may name one declared after it (lib/sim/digital).
+    if (p.flags.kind != .specparam) if (try laterParam(l, f, value, l.srcOffset(f, i))) |o| return l.reject(f, o.toRef(), neither);
     // §4.10.3 "module parameters shall not be assigned a constant expression
     // that includes any specify parameters".
     if (p.flags.kind != .specparam and try constness.readsSpecparam(l, vir, value))
         return l.reject(f, value, "§4.10.3: a module parameter cannot be assigned an expression that includes a specify parameter");
+}
+
+/// The first name `r` (of frame `f`) reads that is a parameter declared at
+/// or after source offset `at` (itself, or a later one), or null.
+fn laterParam(l: *Lower, f: u32, r: Inst.Ref, at: u32) Error!?Inst.Index {
+    const vir = l.virOf(f);
+    var stack: std.ArrayList(Inst.Index) = .empty;
+    var ops: std.AutoHashMapUnmanaged(Inst.Index, void) = .empty;
+    try stack.append(l.a, r.toIndex() orelse return null);
+    var steps: usize = 0;
+    while (stack.pop()) |i| : (steps += 1) {
+        assert(steps <= vir.instructions.len * 4);
+        if (Lower.tag(vir, i) == .decl_ref) {
+            const d = @import("../decl.zig").canonical(vir, vir.instructions.items(.data)[@backingInt(i)].decl_tok.decl);
+            if (Lower.tag(vir, d) == .param and l.srcOffset(f, d) >= at) return i;
+            continue;
+        }
+        ops.clearRetainingCapacity();
+        try @import("../control.zig").operands(l.a, vir, i, &ops);
+        var it = ops.keyIterator();
+        while (it.next()) |o| try stack.append(l.a, o.*);
+    }
+    return null;
 }
 
 /// §12.2 the self-determined type of the expression that gave untyped

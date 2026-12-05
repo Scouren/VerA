@@ -1519,8 +1519,10 @@ filtered steps).
 14. **Lifted (work field):** a buffer array (past 2^16 elements, ec0fa8d3) written in a loop or at
     more than 8 sites works in an `Instance` field `work<k>`, refilled from the held field each
     evaluation and committed by `updateState` (2^17 in a `for`: old `--run` 2.80 s / 165 MB, new
-    0.49 s / 181 MB). Open: one whose elements carry derivative lanes is still E1015; lift with a
-    lane field per element of the mask (`Function.genArraySlot`'s `ponytail:`).
+    0.49 s / 181 MB). One whose elements carry derivative lanes keeps a value and one `ddxAt` per
+    lane of its mask per element, rebuilt from the family's `probe`/`scale`/`add` (ARR3; 2^17
+    `x[i] = i * V(p)`: old 0.49 s / 164 MB, new 0.53 s / 179 MB, d res/dV 131072 on both). Left:
+    the whole refill per evaluation (a per-element written mark would lift it).
 
 ## Appendix. How the coverage was computed (scratch, not committed)
 

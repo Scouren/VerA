@@ -1128,8 +1128,9 @@ test "§3.2.2 a buffer array (past `Air.array_slots_max`) is read and written in
     // array_past_2_20_elements.va's shape. Oracle: the text. A frame copy
     // of 2^20 + 1 elements is 8 MiB of stack and more with lanes; the
     // patched store sites (#82) keep it in `Instance`. A store in a loop
-    // works in an `Instance` work field (buffer_loop_host.zig), which holds
-    // no lanes, so one of a derivative (`V(p)`) is refused by name.
+    // works in an `Instance` work field (buffer_loop_host.zig), a value and
+    // a lane per element when it stores a derivative (`V(p)`,
+    // buffer_lanes_host.zig).
     const gpa = std.testing.allocator;
     var r = try emit(gpa,
         \\module d(p);
@@ -1164,9 +1165,11 @@ test "§3.2.2 a buffer array (past `Air.array_slots_max`) is read and written in
         \\endmodule
     );
     defer looped.deinit(gpa);
-    try std.testing.expect(looped == .fail);
-    try std.testing.expectEqual(@as(?vams.Diag.Code, .E1015), looped.fail.code);
-    try std.testing.expect(std.mem.find(u8, looped.fail.msg, "1048577 elements") != null);
+    if (looped == .fail) std.debug.print("{s}\n", .{looped.fail.msg});
+    try std.testing.expect(looped == .ok);
+    try expectAstGen(gpa, looped.ok.text);
+    try std.testing.expect(std.mem.find(u8, looped.ok.text, "[1048577]F.") == null);
+    try std.testing.expect(std.mem.find(u8, looped.ok.text, "[1048577][2]f64") != null);
 }
 
 test "§9.4.3 a `%s` of a string variable whose value is a known constant records its text" {

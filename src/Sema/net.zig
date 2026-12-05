@@ -110,6 +110,9 @@ pub fn nets(s: *Sema, unit: *Unit) Allocator.Error!void {
             if (try declaredDiscrete(s, d)) try s.fail(.E0344, unit.file, groundDecl(unit, first).toRef(), "`{s}` is of discipline `{s}`, whose domain is discrete", .{ vir.string(nameOf(vir, first)), s.zcu.intern_pool.stringToSlice(d) });
         }
         if (std.mem.findScalar(Inst.Index, unit.discrete.items, first) != null) continue;
+        // §7.2.2 a discrete net a child's discrete port reads is that
+        // port's row (`discrete.parentRow` names it after the net), no node.
+        if (try readByChildRow(s, unit, first)) continue;
         // §3.7 a `wreal` net is a real of the discrete domain: no node; so
         // is a net a child's `wreal` port merges it with (§3.7.1).
         if (@import("discrete.zig").isWreal(unit, first) or wrealByPort(s, unit, first)) continue;
@@ -135,6 +138,28 @@ fn wrealByPort(s: *Sema, unit: *const Unit, d: Inst.Index) bool {
             if (canonical(unit.vir, unit.vir.instructions.items(.data)[@backingInt(ai)].decl_tok.decl) != d) continue;
             const formal = portDecl(cu.vir, f) orelse continue;
             if (@import("discrete.zig").isWreal(cu, formal)) return true;
+        }
+    }
+    return false;
+}
+
+/// Whether discrete net `first` of `unit` is the connection of a child's
+/// port that the child reads as a discrete row.
+fn readByChildRow(s: *Sema, unit: *const Unit, first: Inst.Index) Allocator.Error!bool {
+    const zcu = s.zcu;
+    const vir = unit.vir;
+    if (vir.instructions.items(.tag)[@backingInt(first)] != .net) return false;
+    if (!try declaredDiscrete(s, try netDiscipline(s, unit, first))) return false;
+    for (s.units.items) |*u| {
+        if (zcu.instances.items(.parent)[@backingInt(u.instance)] != unit.instance) continue;
+        const list = zcu.instances.items(.ports)[@backingInt(u.instance)];
+        for (zcu.ports.items(.formal)[list.start..][0..list.len], zcu.ports.items(.actual)[list.start..][0..list.len]) |f, a| {
+            const d = portDecl(u.vir, f) orelse continue;
+            if (std.mem.findScalar(Inst.Index, u.discrete.items, d) == null) continue;
+            if (s.bridged.contains(.{ u.instance, d })) continue;
+            const ai = a.toIndex() orelse continue;
+            if (vir.instructions.items(.tag)[@backingInt(ai)] != .decl_ref) continue;
+            if (canonical(vir, vir.instructions.items(.data)[@backingInt(ai)].decl_tok.decl) == first) return true;
         }
     }
     return false;

@@ -58,6 +58,10 @@ pub const Options = struct {
     roots: ?[]const bool = null,
     /// §3.2.2 declared arrays whose slots share one mask.
     arrays: []const Air.Device.Array = &.{},
+    /// Per instruction, whether a §9.7.3 `$fatal`/`$error` message renders
+    /// it (`status.reads`); a status call reads no other operand. Null: it
+    /// reads every one (the display body prints the whole message).
+    status_reads: ?[]const bool = null,
 };
 
 /// The unknowns a value may depend on, a view of `mw` words: bit `u` is
@@ -453,12 +457,21 @@ fn markUsed(l: Liveness, air: Air, reach: []const bool, opts: Options) bool {
         if (!l.used[i] and !root and !effect(air, tags[i], datas[i])) continue;
         var ops: Operands = .{};
         ops.collect(air, tags[i], datas[i], opts.phase, opts.ip);
+        const status = opts.status_reads != null and isStatus(air, tags[i], datas[i]);
         for (ops.slice()) |r| if (r.toIndex()) |o| {
+            if (status and !opts.status_reads.?[@backingInt(o)]) continue;
             if (!l.used[@backingInt(o)]) grew = true;
             l.used[@backingInt(o)] = true;
         };
     }
     return grew;
+}
+
+/// Whether instruction (`tag`, `data`) is a §9.7.3 `$fatal`/`$error` call.
+fn isStatus(air: Air, tag: Inst.Tag, data: Inst.Data) bool {
+    if (tag != .call) return false;
+    const callee = air.extraData(Air.Call, data.ty_pl.payload).data.callee;
+    return callee == @backingInt(SysFn.Tag.@"$fatal") or callee == @backingInt(SysFn.Tag.@"$error");
 }
 
 /// Marks every instruction of `body` and of the bodies nested in it. Each

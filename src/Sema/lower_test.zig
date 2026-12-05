@@ -1474,6 +1474,25 @@ test "§4.2.4 a localparam zero divisor of `%` or an integer `/` is E0601; a car
     try std.testing.expectEqualSlices(Diag.Code, &.{}, o.codes);
 }
 
+test "§3.4.1 W1050 is for a default that is otherwise accepted: a refused default is its error alone" {
+    // Oracle: the old driver (diff-lower on parameter_default_not_constant_
+    // rejected.va and variable_in_parameter_initializer.va): its W1050 is a
+    // backend warning, so a default refused E0363/E0314 prints that error
+    // alone. §3.4.1: such a default is no constant expression; there is no
+    // run-time field to warn about.
+    var o = try lower(
+        \\module m(p, n); inout p, n; electrical p, n;
+        \\  parameter real bad = $abstime;
+        \\  real scratch;
+        \\  parameter real slope = scratch;
+        \\  analog I(p, n) <+ V(p, n) * (bad + slope);
+        \\endmodule
+    );
+    defer o.deinit();
+    try std.testing.expect(std.mem.findScalar(Diag.Code, o.codes, .E0363) != null);
+    try std.testing.expect(std.mem.findScalar(Diag.Code, o.codes, .W1050) == null);
+}
+
 test "§4.4 two ports an instance ties to one net are a zero-length branch, not one signal named twice" {
     // Provenance: P7 harvest, src/elab/elaborate.zig:763 (the old
     // elaborator's §7.1 hand-inserted connect module `bridge u(p, p)`),

@@ -30,6 +30,7 @@ const Mir = ir.Mir;
 const Lowered = ir.Lowered;
 const Device = Air.Device;
 const Verdict = @import("../lower.zig").Verdict;
+const settle = @import("../settle.zig");
 
 /// How far apart a value reached through exp, pow, tan or log10 may be:
 /// diff-air's bounds (at most 3 ulps per operation), grown by the
@@ -69,10 +70,9 @@ const Observe = struct {
 
 /// A display operand the old side computes wrong: the tiebreaker `why`
 /// names gives `want`, which the new side must equal bit for bit. With
-/// `param`, the want is instead the value the point draws for that card
-/// parameter (the new side's `arg` of that name), or with `equals` whether
-/// that value equals it (1 or 0, a `==` check's flag).
-const Ruling = struct { fixture: []const u8, display: u32, operand: u32, want: f64 = 0, param: []const u8 = "", equals: ?f64 = null, why: []const u8 };
+/// `drawn`, the want is instead `settle.DrawnParam.want` of the value the
+/// point draws for that card parameter (the new side's `arg` of that name).
+const Ruling = struct { fixture: []const u8, display: u32, operand: u32, want: f64 = 0, drawn: ?settle.DrawnParam = null, why: []const u8 };
 
 /// The point's card: each new parameter's name and the value it was handed.
 const Drawn = struct { names: []const InternPool.String, args: []const Air.interp.Value, ip: *const InternPool, used: *[rulings.len]bool };
@@ -83,8 +83,8 @@ const Drawn = struct { names: []const InternPool.String, args: []const Air.inter
 /// gm is 1 ulp above (lib/TODO.md §12, the accepted Gompute ruling).
 const rulings = [_]Ruling{
     .{ .fixture = "verilog-a/ch04_expressions/cosh.va", .display = 2, .operand = 2, .want = 1.5430806348152437, .why = "cosh(1) correctly rounded (40-digit reference); the old fold's gm is 1 ulp above" },
-    .{ .fixture = "verilog-a/ch05_analog_behavior/named_block_local_by_hierarchical_name.va", .display = 1, .operand = 2, .param = "p2", .why = "VAMS-2023 §5.3.2: the hierarchical read `myscope.p2` is block parameter p2's value, which the card sets (a row on both sides), as `1.5 * p2` inside the block reads it on both sides; the old side reads the name as p2's folded default, 1" },
-    .{ .fixture = "verilog-a/ch05_analog_behavior/named_block_local_by_hierarchical_name.va", .display = 1, .operand = 4, .param = "p2", .equals = 1, .why = "the same CHECKX's flag `myscope.p2 == 1`, over p2's value at the point" },
+    .{ .fixture = "verilog-a/ch05_analog_behavior/named_block_local_by_hierarchical_name.va", .display = 1, .operand = 2, .drawn = .{ .param = "p2" }, .why = "VAMS-2023 §5.3.2: the hierarchical read `myscope.p2` is block parameter p2's value, which the card sets (a row on both sides), as `1.5 * p2` inside the block reads it on both sides; the old side reads the name as p2's folded default, 1" },
+    .{ .fixture = "verilog-a/ch05_analog_behavior/named_block_local_by_hierarchical_name.va", .display = 1, .operand = 4, .drawn = .{ .param = "p2", .equals = 1 }, .why = "the same CHECKX's flag `myscope.p2 == 1`, over p2's value at the point" },
     .{ .fixture = "verilog-a/exhaustive/hyperbolic.va", .display = 2, .operand = 2, .want = 1.5430806348152437, .why = "cosh(1) correctly rounded (40-digit reference); the old fold's gm is 1 ulp above" },
 };
 
@@ -329,13 +329,11 @@ fn ruled(rel: []const u8, display: u32, operand: u32, got: Air.interp.Value, dra
     for (rulings, drawn.used) |r, *used| {
         if (r.display != display or r.operand != operand or !std.mem.eql(u8, r.fixture, rel)) continue;
         used.* = true;
-        if (r.param.len == 0) return got == .real and sameBits(got.real, r.want);
+        const dp = r.drawn orelse return got == .real and sameBits(got.real, r.want);
         const k = for (drawn.names, 0..) |n, k| {
-            if (std.mem.eql(u8, drawn.ip.stringToSlice(n), r.param)) break k;
+            if (std.mem.eql(u8, drawn.ip.stringToSlice(n), dp.param)) break k;
         } else return false;
-        const v = realOf(drawn.args[k]);
-        const want: f64 = if (r.equals) |e| @floatFromInt(@intFromBool(v == e)) else v;
-        return got != .str and sameBits(realOf(got), want);
+        return got != .str and sameBits(realOf(got), dp.want(realOf(drawn.args[k])));
     }
     return false;
 }

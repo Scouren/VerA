@@ -38,6 +38,27 @@ const Unit = Sema.Unit;
 /// The deepest statement or expression nesting the walks follow.
 const depth_max: u32 = 1 << 12;
 
+/// §7.3.3 an access function in a digital process reads a continuous net
+/// (§7.3.6.3); on a net of a discrete discipline it names nothing: E0501.
+fn discreteAccess(s: *Sema, unit: *Unit, ac: @import("access.zig").AccessCall, src: Inst.Ref) Allocator.Error!void {
+    const vir = unit.vir;
+    if (ac.args.len == 0) return;
+    const a = ac.args[0].toIndex() orelse return;
+    if (vir.instructions.items(.tag)[@backingInt(a)] != .decl_ref) return;
+    const d = decl.canonical(vir, vir.instructions.items(.data)[@backingInt(a)].decl_tok.decl);
+    switch (vir.instructions.items(.tag)[@backingInt(d)]) {
+        .net, .io => {},
+        else => return, // else: a variable or a branch, no net's discipline
+    }
+    const name = try @import("net.zig").netDiscipline(s, unit, d);
+    // No discipline is §3.6.2.4's E0337, the analog side's to report.
+    if (name == .empty) return;
+    if (try s.zcu.continuousDiscipline(s.zcu.intern_pool.stringToSlice(name))) return;
+    const what = vir.string(decl.nameOf(vir, d));
+    const half = if ((s.access_kind.get(ac.name) orelse .potential) == .potential) "potential" else "flow";
+    try s.failRule(.{ .note = try std.fmt.allocPrint(s.arena, "`{s}` is of discipline `{s}`, which binds no {s} nature, so `{s}` has no {s} to access", .{ what, s.zcu.intern_pool.stringToSlice(name), half, what, half }) }, .E0501, unit.file, src, "`{s}` is not an access function of `{s}`", .{ ac.name, what });
+}
+
 /// An instruction of a digital process, in context `where`.
 const Digital = struct {
     where: []const u8,
@@ -53,7 +74,9 @@ const Digital = struct {
                 const final = decl.payloadOf(vir, Inst.StepEvent, i).flags.final;
                 try s.fail(.E0708, file, src, "`{s}` in {s}, the digital context", .{ if (final) "final_step" else "initial_step", d.where });
             },
-            .call => if (func.calleeOf(vir, i)) |f| if (decl.payloadOf(vir, Inst.Function, f).flags.analog)
+            .call => if (try @import("access.zig").accessCall(s, unit, src)) |ac| {
+                try discreteAccess(s, unit, ac, src);
+            } else if (func.calleeOf(vir, i)) |f| if (decl.payloadOf(vir, Inst.Function, f).flags.analog)
                 try s.failRule(.{ .note = "an analog function shall only be called from an analog block or from another analog function" }, .E0430, file, src, "`{s}`", .{vir.string(decl.payloadOf(vir, Inst.Function, f).name)}),
             .contrib, .contrib_indirect => try s.fail(.E0435, file, src, "contributed from {s}", .{d.where}),
             // A.6.2: a blocking, nonblocking or procedural `assign`/`deassign`

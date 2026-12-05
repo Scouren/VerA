@@ -1053,12 +1053,13 @@ fn genArraySlot(f: *Function, i: u32) Error!void {
         return f.print("{s} s{d}: [{d}][]const u8 = @splat(\"\"); _ = &s{d};", .{ kw, i, n, i });
     }
     if (!is_int and ty != InternPool.Index.real_type) return f.dg.fail("an array slot of type {d}", .{@backingInt(ty)});
-    // ponytail: a buffer (`Air.arraySlots`) is read and written in its
-    // `Instance` field through #82's patch sites only; a frame copy of it
-    // (a store in a loop, past `state.patch_sites_max` sites, or no held
-    // row) would put megabytes on the stack. A per-element written mark
-    // over a work field would lift it.
-    if (Air.arraySlots(n) != n and f.dg.held_sites[i] == null) return f.dg.fail("array of {d} elements (past {d}) is held in place only when every write is one of at most {d} store sites outside a loop", .{ n, Air.array_slots_max, state.patch_sites_max });
+    // ponytail: ceiling: a buffer (`Air.arraySlots`) is read and written
+    // in its `Instance` field through #82's patch sites only, so one stored
+    // in a loop, at more than `state.patch_sites_max` sites, or with no held
+    // row is E1015 (a frame copy is 8 MiB+ of stack). Upgrade: a work field
+    // with a per-element written mark, committed at `updateState`
+    // (research/plan/rest.md).
+    if (Air.arraySlots(n) != n and f.dg.held_sites[i] == null) return f.dg.failCode(.E1015, @fromBackingInt(i), "the array has {d} elements, past {d}, and is written in a loop or at more than {d} sites: only an array of at most {d} elements is copied per evaluation", .{ n, Air.array_slots_max, state.patch_sites_max, Air.array_slots_max });
     assert(live.mask(i).eql(live.mask(i + Air.arraySlots(n) - 1)));
     var assigned = false;
     for (live.assigned[i..][0..Air.arraySlots(n)]) |a| assigned = assigned or a;

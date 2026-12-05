@@ -1164,6 +1164,7 @@ test "§3.2.2 a buffer array (past `Air.array_slots_max`) is read and written in
     );
     defer looped.deinit(gpa);
     try std.testing.expect(looped == .fail);
+    try std.testing.expectEqual(@as(?vams.Diag.Code, .E1015), looped.fail.code);
     try std.testing.expect(std.mem.find(u8, looped.fail.msg, "1048577 elements") != null);
 }
 

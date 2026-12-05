@@ -1516,6 +1516,10 @@ filtered steps).
     `constant_select_out_of_range`, `constant_wider_than_fold_limit`, `mixed_signal_description`).
     Recommended: lifted limits, moved to `tests/rtlil` under Yosys; the fourth accepted file
     (`wreal_port`) is a wrong output and is fixed, never moved.
+14. **A buffer array (past 2^16 elements, ec0fa8d3) written in a loop or at more than 8 sites is
+    E1015 in codegen; the old driver runs it** (2^17 reals filled in a `for`: old `--run` ok, 2.6
+    s). Recommended: lift before G0 with a work field and a per-element written mark, committed at
+    `updateState` (`Function.genArraySlot`'s `ponytail:`).
 
 ## Appendix. How the coverage was computed (scratch, not committed)
 

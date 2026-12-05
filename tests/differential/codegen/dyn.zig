@@ -89,6 +89,8 @@ pub fn exportDevice(comptime B: type, comptime name: []const u8) void {
     inline for (B.devices, B.names, skips) |D, n, skip| {
         @export(&Run(D, skip).run, .{ .name = "cg_" ++ n });
         @export(&Run(D, skip).unknowns, .{ .name = "cg_" ++ n ++ "_nu" });
+        @export(&Run(D, skip).unknownName, .{ .name = "cg_" ++ n ++ "_u_name" });
+        @export(&Run(D, skip).ports, .{ .name = "cg_" ++ n ++ "_ports" });
         @export(&Run(D, skip).site, .{ .name = "cg_" ++ n ++ "_site" });
         @export(&Facts(D).facts, .{ .name = "cg_" ++ n ++ "_facts" });
         @export(&Facts(D).masks, .{ .name = "cg_" ++ n ++ "_masks" });
@@ -269,6 +271,18 @@ fn Run(comptime D: type, comptime fd_skip: u64) type {
         /// |U|.
         fn unknowns() callconv(.c) u32 {
             return n;
+        }
+
+        /// `num_ports`: an `unknowns: old drops` ruling holds it exactly.
+        fn ports() callconv(.c) u32 {
+            return D.num_ports;
+        }
+
+        /// `U`'s unknown `i` by name, or null past the last: what a
+        /// `codegen.rulings` `unknowns: old drops` names.
+        fn unknownName(i: u32) callconv(.c) ?[*:0]const u8 {
+            const names = @typeInfo(D.U).@"enum".field_names;
+            return if (i < names.len) names[i].ptr else null;
         }
 
         /// §9.4 `say_sites[i]`'s format, its length in `fmt_len`, the

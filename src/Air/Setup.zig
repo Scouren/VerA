@@ -176,7 +176,7 @@ const Scan = struct {
                 .eassign => {
                     const x = s.air.extraData(Air.ElemAssign, data.pl_op.payload).data;
                     if (ctl or s.varies(data.pl_op.operand) or s.varies(x.value)) {
-                        for (0..x.count) |e| s.raise(@backingInt(x.base) + @as(u32, @intCast(e)));
+                        for (0..Air.arraySlots(x.count)) |e| s.raise(@backingInt(x.base) + @as(u32, @intCast(e)));
                         if (s.order != null) s.raise(i);
                     }
                 },
@@ -222,7 +222,7 @@ const Scan = struct {
             .eload => blk: {
                 const x = s.air.extraData(Air.Elem, data.pl_op.payload).data;
                 if (s.varies(data.pl_op.operand)) break :blk true;
-                for (0..x.count) |e| {
+                for (0..Air.arraySlots(x.count)) |e| {
                     const slot: Inst.Ref = .fromIndex(@fromBackingInt(@backingInt(x.base) + @as(u32, @intCast(e))));
                     if (if (s.order) |o| s.reaches(o, i, slot) else s.varies(slot)) break :blk true;
                 }
@@ -419,11 +419,11 @@ fn slotPairs(arena: Allocator, air: Air, pos: []const u32, what: enum { write, r
             .load => if (what == .read) try out.append(arena, .{ @backingInt(d.un_op.toIndex().?), i }),
             .eassign => if (what == .write) {
                 const x = air.extraData(Air.ElemAssign, d.pl_op.payload).data;
-                for (0..x.count) |e| try out.append(arena, .{ @backingInt(x.base) + @as(u32, @intCast(e)), i });
+                for (0..Air.arraySlots(x.count)) |e| try out.append(arena, .{ @backingInt(x.base) + @as(u32, @intCast(e)), i });
             },
             .eload => if (what == .read) {
                 const x = air.extraData(Air.Elem, d.pl_op.payload).data;
-                for (0..x.count) |e| try out.append(arena, .{ @backingInt(x.base) + @as(u32, @intCast(e)), i });
+                for (0..Air.arraySlots(x.count)) |e| try out.append(arena, .{ @backingInt(x.base) + @as(u32, @intCast(e)), i });
             },
             else => {}, // else: no other tag reads or writes a slot
         }

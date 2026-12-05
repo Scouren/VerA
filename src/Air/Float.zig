@@ -174,6 +174,11 @@ pub const Root = struct {
     /// For W0650: the unit as the user wrote it, `V(p,n)`.
     name: []const u8 = "",
     loc: Diag.Loc = .none,
+    /// For W0650: the first root written at the same source contribution
+    /// (instances of one module), or null for none. Only the first such
+    /// root to warn does: the old driver keyed W0650 on the preprocessed
+    /// span, which the instances share and a macro's expansions do not.
+    site: ?u32 = null,
 };
 
 /// Everything `analyze` reads beside the `Air`.

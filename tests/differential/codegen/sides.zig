@@ -40,6 +40,11 @@ pub const Card = struct {
     /// the draws move each entry alone, which breaks the relations an array
     /// states between its elements (§4.5.11/§4.5.12 conjugate root pairs).
     elements: []const bool = &.{},
+    /// Per entry, whether it is no card value (§3.4.5 a `localparam`, a
+    /// flattened child's parameter: VD 2.9's "not on its card"): a host
+    /// that writes one anyway changes nothing, so both sides must give what
+    /// they give unwritten. The draws write it like any other entry.
+    host_only: []const bool = &.{},
     n_u: u32,
     /// The versioned unit's guard box (every root `.optimized`), null for one
     /// strict body; and what it reads: each card entry's `arg` index and
@@ -235,6 +240,7 @@ pub fn new(gpa: Allocator, arena: Allocator, io: Io, path: []const u8, source: [
             var defaults: std.ArrayList(f64) = .empty;
             var ranges: std.ArrayList([]const Air.Device.Range) = .empty;
             var elements: std.ArrayList(bool) = .empty;
+            var host_only: std.ArrayList(bool) = .empty;
             var arg_of: std.ArrayList(u32) = .empty;
             const args = try arena.alloc(f64, a.device.params.len);
             for (args, a.device.params.items(.default)) |*v, def| v.* = switch (if (def == InternPool.Index.undef or def == .none) InternPool.Key{ .float = 0 } else ip.indexToKey(def)) {
@@ -243,8 +249,10 @@ pub fn new(gpa: Allocator, arena: Allocator, io: Io, path: []const u8, source: [
                 else => 0, // else: a string or an array, which no guard reads
             };
             for (a.device.params.items(.name), a.device.params.items(.default), a.device.params.items(.local), 0..) |n, def, local, k| {
-                // The card the old device takes: the root's own parameters.
-                if (local or std.mem.findScalar(u8, ip.stringToSlice(n), '.') != null) continue;
+                // The card the old device takes is the root's own parameters;
+                // every other real row is written too, as a host may, and
+                // must change nothing (`Card.host_only`).
+                const card_row = !local and std.mem.findScalar(u8, ip.stringToSlice(n), '.') == null;
                 if (def == InternPool.Index.undef or def == .none) continue;
                 const x = switch (ip.indexToKey(def)) {
                     .float => |x| x,
@@ -253,6 +261,7 @@ pub fn new(gpa: Allocator, arena: Allocator, io: Io, path: []const u8, source: [
                 try names.append(arena, try arena.printSentinel("{f}", .{codegen.zig.Ident{ .name = ip.stringToSlice(n) }}, 0));
                 try defaults.append(arena, x);
                 try elements.append(arena, std.mem.findScalar(u8, ip.stringToSlice(n), '[') != null);
+                try host_only.append(arena, !card_row);
                 try ranges.append(arena, try arena.dupe(Air.Device.Range, a.device.paramRanges(@fromBackingInt(@intCast(k)))));
                 try arg_of.append(arena, @intCast(k));
             }
@@ -262,7 +271,7 @@ pub fn new(gpa: Allocator, arena: Allocator, io: Io, path: []const u8, source: [
                     // A versioned text equal to the strict one versions nothing:
                     // building it again only doubled a giant's build (F8).
                     .versioned = if (vr) |v| (if (std.mem.eql(u8, v.ok.text, out.text)) null else try arena.dupe(u8, v.ok.text)) else null,
-                    .card = .{ .names = names.items, .defaults = defaults.items, .ranges = ranges.items, .elements = elements.items, .n_u = @intCast(a.device.nodes.len), .box = box, .arg_of = arg_of.items, .args = args, .fd_skip = fd_skip, .holds = holds(&a.air), .filters = filters(&a.air) },
+                    .card = .{ .names = names.items, .defaults = defaults.items, .ranges = ranges.items, .elements = elements.items, .host_only = host_only.items, .n_u = @intCast(a.device.nodes.len), .box = box, .arg_of = arg_of.items, .args = args, .fd_skip = fd_skip, .holds = holds(&a.air), .filters = filters(&a.air) },
                     .optimized = optimized,
                     .roots = @intCast(f.verdict.modes.len),
                 },

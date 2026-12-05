@@ -47,8 +47,8 @@ pub fn genCoreFields(dg: *DeclGen, w: *std.Io.Writer) DeclGen.Error!void {
 /// `core`'s `return` entries for `genCoreFields`' fields.
 pub fn genReturn(dg: *DeclGen, w: *std.Io.Writer) DeclGen.Error!void {
     var it: Args = .{ .d = dg.device };
-    while (it.next()) |r| if (r.toIndex()) |i| try dg.print(w, " .k{0d} = s{0d},", .{@backingInt(i)});
-    if (dg.device.kernel.reject_iteration) |i| try dg.print(w, " .rj = s{d},", .{@backingInt(i)});
+    while (it.next()) |r| if (r.toIndex()) |i| try dg.retSlot(w, " .k{0d} = s{0d},", .{@backingInt(i)}, i);
+    if (dg.device.kernel.reject_iteration) |i| try dg.retSlot(w, " .rj = s{d},", .{@backingInt(i)}, i);
 }
 
 /// `limit`, `limit_reads`/`limit_writes` and `seed`, for a device with an
@@ -521,7 +521,7 @@ fn refuseMovingSeed(dg: *DeclGen) DeclGen.Error!void {
                 .assign => if (d.bin_op.lhs != r) continue else d.bin_op.rhs,
                 .eassign => blk: {
                     const x = dg.air.extraData(Air.ElemAssign, d.pl_op.payload).data;
-                    if (@backingInt(slot) < @backingInt(x.base) or @backingInt(slot) >= @backingInt(x.base) + x.count) continue;
+                    if (@backingInt(slot) < @backingInt(x.base) or @backingInt(slot) >= @backingInt(x.base) + Air.arraySlots(x.count)) continue;
                     if (d.pl_op.operand.toIndex()) |k| if (!inv.invariant.isSet(@backingInt(k))) return dg.failCode(.E0527, slot, "", .{});
                     break :blk x.value;
                 },

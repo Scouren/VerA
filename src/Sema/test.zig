@@ -465,6 +465,17 @@ test "IEEE 1364-2005 §12.2.1 a defparam reaching out of its array element or ge
     try expectCodes("module leaf; parameter p = 99; endmodule module top; genvar i; generate for (i = 0; i < 2; i = i + 1) begin : g leaf l(); defparam l.p = i; end endgenerate endmodule", v, &.{});
 }
 
+test "§6.3.1 a defparam of a `$` name that is no §9.18 system parameter claims nothing: E0907 names its path in the design" {
+    // Oracle: the old driver on ch06_hierarchy/unknown_geometry_system_
+    // parameter_rejected.va (diff-comp): no module declares a `$` name, so
+    // no instance claims `child.$temperature` and it "names no parameter of
+    // the elaborated design".
+    var o = try elab("module child; endmodule module top; child c(); defparam c.$temperature = 300; endmodule", .{});
+    defer o.deinit();
+    try std.testing.expectEqualSlices(Diag.Code, &.{.E0907}, o.codes);
+    try std.testing.expectEqualStrings("`c.$temperature` names no parameter of the elaborated design", o.messages[0]);
+}
+
 test "IEEE 1364-2005 §12.8.1 a self-targeting defparam whose value reads its own target back through another parameter's declared default (`y` -> `x` -> `y`, named) is E0907" {
     // `w.x = y` (upward, self-targeting: the instance is named `w`) and
     // `y`'s own declared default reads `x` back.

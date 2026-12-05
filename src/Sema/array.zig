@@ -28,10 +28,11 @@ const Block = Sema.Block;
 const Value = Sema.Value;
 const Ref = Air.Inst.Ref;
 
-/// An element of an array: its slots and the flat index (constant, or a
-/// run-time integer over the slots).
+/// An element of an array: its slots, its length (`Air.arraySlots` of it
+/// is `slots.len`) and the flat index (constant, or a run-time integer).
 pub const Element = struct {
     slots: []const Air.Inst.Index,
+    len: u32,
     ty: Sema.Ty,
     at: union(enum) { constant: u32, runtime: Ref },
 };
@@ -149,12 +150,15 @@ pub fn element(s: *Sema, b: *Block, r: Inst.Ref, src: Inst.Ref) Allocator.Error!
         runtime = try s.addInst(b, .{ .tag = .select, .data = .{ .pl_op = .{ .operand = ok, .payload = at_bin } } });
     }
     assert(in_bounds == null or runtime != null);
-    return .{ .slots = arr.slots, .ty = arr.ty, .at = if (runtime) |rt| .{ .runtime = rt } else .{ .constant = flat } };
+    return .{ .slots = arr.slots, .len = arr.len, .ty = arr.ty, .at = if (runtime) |rt| .{ .runtime = rt } else .{ .constant = flat } };
 }
 /// The element's value; a run-time index outside the array reads zero
 /// (§3.2.2, as the old `fload` does), a string array's the empty string.
 pub fn load(s: *Sema, b: *Block, e: Element) Allocator.Error!Value {
-    switch (e.at) {
+    assert(e.slots.len == Air.arraySlots(e.len));
+    // A buffer's element at a constant index is its `eload` too.
+    const index: @FieldType(Element, "at") = if (e.slots.len != e.len and e.at == .constant) .{ .runtime = .fromIntern(try decl.intern(s, .{ .int = e.at.constant })) } else e.at;
+    switch (index) {
         .constant => |k| {
             // A parameter's element is its row (`Sema.param_slots`).
             if (s.param_slots.get(e.slots[k])) |arg| return .{ .ref = arg, .ty = e.ty };
@@ -166,9 +170,9 @@ pub fn load(s: *Sema, b: *Block, e: Element) Allocator.Error!Value {
                 .integer => .zero,
                 .string => try decl.intern(s, .{ .str = "" }),
             });
-            if (e.slots.len > 1) {
+            if (e.len > 1) {
                 assert(consecutive(e.slots));
-                const at = try s.air.addExtra(s.gpa, Air.Elem{ .base = e.slots[0], .count = @intCast(e.slots.len), .zero = zero });
+                const at = try s.air.addExtra(s.gpa, Air.Elem{ .base = e.slots[0], .count = e.len, .zero = zero });
                 return .{ .ref = try s.addInst(b, .{ .tag = .eload, .data = .{ .pl_op = .{ .operand = k, .payload = at } } }), .ty = e.ty };
             }
             // One element: its slot, or zero (no array row for one slot).
@@ -188,11 +192,13 @@ pub fn load(s: *Sema, b: *Block, e: Element) Allocator.Error!Value {
 /// Assigns `v` (of the element's type) to the element; a run-time index
 /// outside the array writes nothing.
 pub fn store(s: *Sema, b: *Block, e: Element, v: Ref) Allocator.Error!void {
-    switch (e.at) {
+    assert(e.slots.len == Air.arraySlots(e.len));
+    const index: @FieldType(Element, "at") = if (e.slots.len != e.len and e.at == .constant) .{ .runtime = .fromIntern(try decl.intern(s, .{ .int = e.at.constant })) } else e.at;
+    switch (index) {
         .constant => |k| _ = try s.addInst(b, .{ .tag = .assign, .data = .{ .bin_op = .{ .lhs = .fromIndex(e.slots[k]), .rhs = v } } }),
-        .runtime => |k| if (e.slots.len > 1) {
+        .runtime => |k| if (e.len > 1) {
             assert(consecutive(e.slots));
-            const at = try s.air.addExtra(s.gpa, Air.ElemAssign{ .base = e.slots[0], .count = @intCast(e.slots.len), .value = v });
+            const at = try s.air.addExtra(s.gpa, Air.ElemAssign{ .base = e.slots[0], .count = e.len, .value = v });
             _ = try s.addInst(b, .{ .tag = .eassign, .data = .{ .pl_op = .{ .operand = k, .payload = at } } });
         } else for (e.slots, 0..) |slot, i| {
             const hit = try expr.binOp(s, b, .ieq, k, .fromIntern(try decl.intern(s, .{ .int = @intCast(i) })));

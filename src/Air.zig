@@ -38,6 +38,7 @@
 //! - `pub const Class`, `pub const Scalar`, `pub const Domain` (`pub fn admits(d: Domain, x: f64, y: f64, y_int: bool) bool`), `pub const Relation`, `pub const Info`
 //! - `pub const tag_info: std.EnumArray(Inst.Tag, Info)`
 //! - `pub const nesting_max: u32`
+//! - `pub const array_slots_max: u32`, `pub fn arraySlots(count: u32) u32`
 //! - `pub const Builder = struct` (`init`, `deinit`, `addInst`, `addUnOp`, `addBinOp`,
 //!   `addCondBr`, `setBody`, `addExtra`, `addPayloadBody`, `finish`)
 //! - `pub fn deinit(air: *Air, gpa: Allocator) void`
@@ -291,11 +292,30 @@ pub const Bin = struct { lhs: Inst.Ref, rhs: Inst.Ref };
 /// `args_len` operand `Ref`s follow. `callee` is the old `src/ir/callee.zig`
 /// `Callee`'s integer until `SysFn` exists.
 pub const Call = struct { callee: u32, args_len: u32 };
-/// A declared array's slots, `count` consecutive `alloc`s from `base`, and
-/// the constant an index outside them reads (their type's zero).
+/// A declared array's `count` elements from slot `base` (`arraySlots`
+/// says how many `alloc`s hold them), and the constant an index outside
+/// them reads (their type's zero).
 pub const Elem = struct { base: Inst.Index, count: u32, zero: Inst.Ref };
 /// `Elem` and the value an `eassign` writes.
 pub const ElemAssign = struct { base: Inst.Index, count: u32, value: Inst.Ref };
+
+/// §3.2.2 the most elements an array holds as one `alloc` each.
+pub const array_slots_max: u32 = 1 << 16;
+
+/// The consecutive `alloc`s an array of `count` elements occupies from its
+/// base: one per element up to `array_slots_max`, else one buffer, the
+/// base alone, that only `eload` and `eassign` address (each element is
+/// then the base's slot to a pass that keeps a value per slot: a write is
+/// a partial one, a read the join of every element).
+pub fn arraySlots(count: u32) u32 {
+    return if (count > array_slots_max) 1 else count;
+}
+
+test arraySlots {
+    try std.testing.expectEqual(@as(u32, 2), arraySlots(2));
+    try std.testing.expectEqual(array_slots_max, arraySlots(array_slots_max));
+    try std.testing.expectEqual(@as(u32, 1), arraySlots(array_slots_max + 1));
+}
 
 /// What the passes know of a callee until `SysFn` exists: the caller hands a
 /// table indexed by `Call.callee` (the old `Callee`'s integer); a callee past

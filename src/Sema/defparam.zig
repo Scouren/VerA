@@ -155,10 +155,7 @@ pub fn reaching(w: *Walk, p: Pending, index: Instance.Index) Allocator.Error![]c
         while (i < w.rows.items.len) : (i += 1) {
             const r = w.rows.items[i];
             if (r.anchor != p.parent) continue;
-            // A `$` name no §9.18 system parameter spells reaches nothing:
-            // it is reported unused, as the old elaborator named it.
-            const unknown_system = r.param[0] == '$' and Zcu.SystemParam.fromName(r.param) == null;
-            if (std.mem.eql(u8, r.rel, name) and !unknown_system) {
+            if (std.mem.eql(u8, r.rel, name)) {
                 const o = w.origins.items[r.origin];
                 try w.matched.append(s.arena, r.origin);
                 try keepLatest(s, &out, .{ .name = unescape(r.param), .value = r.value, .file = o.file, .src = o.src, .writer = o.writer, .writer_instance = o.writer_instance });
@@ -217,7 +214,7 @@ pub fn collect(w: *Walk, env: *Env, index: Instance.Index, file: Zcu.File.Index,
         return;
     };
     const origin: u32 = @intCast(w.origins.items.len);
-    try w.origins.append(s.arena, .{ .file = file, .src = i.toRef(), .text = text.items, .writer = try std.fmt.allocPrint(s.arena, "{f}", .{w.zcu.fmtPath(index)}), .writer_instance = index });
+    try w.origins.append(s.arena, .{ .file = file, .src = i.toRef(), .text = try asWritten(s.arena, text.items), .writer = try std.fmt.allocPrint(s.arena, "{f}", .{w.zcu.fmtPath(index)}), .writer_instance = index });
     // §6.4.2 a paramset selects at elaboration: a value that reaches a
     // sibling paramset instance is a §3.4 shape.
     const members = try reachesParamset(w, text.items, prefix);
@@ -403,6 +400,27 @@ fn lastDot(text: []const u8) ?usize {
     return last;
 }
 
+/// Whether path segment `seg` (as `render` writes it, escaped when it is
+/// no simple identifier) is shaped like a system name, `$temperature`, and
+/// no §9.18 system parameter spells it.
+/// ponytail: an escaped `\$x ` a module declares as a parameter reads as
+/// one too; carry the token's kind through `render` if a model declares one.
+fn unknownSystem(seg: []const u8) bool {
+    const bare = unescape(seg);
+    if (bare.len < 2 or bare[0] != '$') return false;
+    for (bare[1..]) |c| if (!std.ascii.isAlphanumeric(c) and c != '_' and c != '$') return false;
+    return Zcu.SystemParam.fromName(bare) == null;
+}
+
+/// Defparam target `text` with its last segment as written when
+/// `unknownSystem`: `c.$temperature`, not `c.\$temperature `.
+fn asWritten(arena: Allocator, text: []const u8) Allocator.Error![]const u8 {
+    const dot = lastDot(text);
+    const seg = if (dot) |d| text[d + 1 ..] else text;
+    if (!unknownSystem(seg)) return text;
+    return std.mem.concat(arena, u8, &.{ text[0..if (dot) |d| d + 1 else 0], unescape(seg) });
+}
+
 /// A segment's name: an escaped one without its `\` and closing space.
 fn unescape(seg: []const u8) []const u8 {
     if (seg.len >= 2 and seg[0] == '\\' and seg[seg.len - 1] == ' ') return seg[1 .. seg.len - 1];
@@ -503,6 +521,10 @@ fn upwardAnchor(w: *Walk, from: Instance.Index, head: []const u8) ?Instance.Inde
 fn place(w: *Walk, anchor: Instance.Index, rel: []const u8, param: []const u8, value: InternPool.Index, origin: u32) Allocator.Error!void {
     assert(origin < w.origins.items.len);
     assert(@backingInt(anchor) < w.zcu.instances.len);
+    // §6.3.1 a system-function-shaped name no §9.18 system parameter
+    // spells reaches nothing: left unused, `reportUnused` names its path,
+    // as the old elaborator did.
+    if (unknownSystem(param)) return;
     const zcu = w.zcu;
     var cur = anchor;
     var rest = rel;

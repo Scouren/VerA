@@ -239,34 +239,27 @@ pub fn oracleSlice(arena: Allocator, air: Air, roots: []const Inst.Ref) ![]bool 
             if (!member[i]) continue;
             var refs: [3]Inst.Ref = @splat(.none);
             switch (tags[i]) {
-                .load => for (0..n) |j| {
-                    if (tags[j] == .assign and datas[j].bin_op.lhs == datas[i].un_op) refs[0] = .fromIndex(@fromBackingInt(@intCast(j)));
-                    if (refs[0] != .none) changed = mark(member, refs[0]) or changed;
-                    refs[0] = .none;
+                .load => if (datas[i].un_op.toIndex()) |slot| {
+                    changed = markWriters(air, member, @backingInt(slot), 1) or changed;
+                },
+                // §3.2.2 an element read at a run-time index: the index and
+                // every write to any element of the group.
+                .eload => {
+                    const x = air.extraData(Air.Elem, datas[i].pl_op.payload).data;
+                    refs[0] = datas[i].pl_op.operand;
+                    changed = markWriters(air, member, @backingInt(x.base), x.count) or changed;
+                },
+                // An element write: its value, its index and, a partial
+                // write, every other write to the group.
+                .eassign => {
+                    const x = air.extraData(Air.ElemAssign, datas[i].pl_op.payload).data;
+                    refs[0..2].* = .{ datas[i].pl_op.operand, x.value };
+                    changed = markWriters(air, member, @backingInt(x.base), x.count) or changed;
                 },
                 .block => for (0..n) |j| {
                     if (tags[j] == .br and datas[j].br.block_inst == @as(Inst.Index, @fromBackingInt(@intCast(i)))) changed = mark(member, .fromIndex(@fromBackingInt(@intCast(j)))) or changed;
                 },
                 .assign => refs[0] = datas[i].bin_op.rhs,
-                // §3.2.2 an element read, and an element write (which keeps
-                // the elements it does not name): the index, the value
-                // written, and every write to any element of the array.
-                .eload, .eassign => {
-                    // `Air.Elem`, `Air.ElemAssign`: base, count, then the zero or the value.
-                    const x = air.extra[datas[i].pl_op.payload..][0..3];
-                    refs[0] = datas[i].pl_op.operand;
-                    if (tags[i] == .eassign) refs[1] = @fromBackingInt(x[2]);
-                    for (0..n) |j| {
-                        const slot: ?u32 = switch (tags[j]) {
-                            .assign => @backingInt(datas[j].bin_op.lhs.toIndex().?),
-                            .eassign => air.extra[datas[j].pl_op.payload],
-                            else => null, // else: no other tag writes a slot
-                        };
-                        if (slot) |sl| if (sl >= x[0] and sl < x[0] + x[1]) {
-                            changed = mark(member, .fromIndex(@fromBackingInt(@intCast(j)))) or changed;
-                        };
-                    }
-                },
                 .br => refs[0] = datas[i].br.operand,
                 .select => {
                     const bin = air.extraData(Air.Bin, datas[i].pl_op.payload).data;
@@ -396,6 +389,27 @@ fn plantInward(arena: Allocator, air: Air, iv: []const Interval) ![]const Interv
         }
     }
     return out;
+}
+
+/// Marks every write to slots `base..base + count`: an `assign` to one, an
+/// `eassign` to a group holding one. Returns whether any was new.
+fn markWriters(air: Air, member: []bool, base: u32, count: u32) bool {
+    const tags = air.instructions.items(.tag);
+    const datas = air.instructions.items(.data);
+    var changed = false;
+    for (0..air.instructions.len) |j| {
+        const hit = switch (tags[j]) {
+            .assign => if (datas[j].bin_op.lhs.toIndex()) |l| @backingInt(l) -% base < count else false,
+            .eassign => hit: {
+                const x = air.extraData(Air.ElemAssign, datas[j].pl_op.payload).data;
+                const b = @backingInt(x.base);
+                break :hit b < base + count and base < b + x.count;
+            },
+            else => false, // else: no other instruction writes a slot
+        };
+        if (hit) changed = mark(member, .fromIndex(@fromBackingInt(@intCast(j)))) or changed;
+    }
+    return changed;
 }
 
 fn mark(member: []bool, ref: Inst.Ref) bool {

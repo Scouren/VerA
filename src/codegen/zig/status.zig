@@ -15,6 +15,7 @@
 //! - `pub const arg_max: usize`
 //! - `pub const Site = struct`
 //! - `pub fn hasStatus(dg: *const DeclGen) bool`
+//! - `pub fn reads(dg: *DeclGen) DeclGen.Error![]const bool`
 //! - `pub fn plan(dg: *DeclGen) DeclGen.Error!void`
 //! - `pub fn genCoreFields(dg: *DeclGen, w: *std.Io.Writer) DeclGen.Error!void`
 //! - `pub fn genDecls(dg: *DeclGen, w: *std.Io.Writer) DeclGen.Error!void`
@@ -59,6 +60,31 @@ pub const Site = struct {
 /// fields, no `core` locals and no `eval`/`q` guard are worth emitting.
 pub fn hasStatus(dg: *const DeclGen) bool {
     return dg.status_sites.len != 0;
+}
+
+/// Per Air instruction, whether a `$fatal`/`$error` message reads it in
+/// `core` or `say` (`Liveness.Options.status_reads`): the first `arg_max`
+/// operands `say.format` keeps, which `record` latches and `discard` drops.
+/// A string that is no constant ends the message, so nothing after it is
+/// read (`supply_sensitive_bridge_via_connect_rule`'s `%s` of a string
+/// parameter).
+// ponytail: one table for every site; an operand one site reads and
+// another skips stays live for both, which only costs a dead read.
+pub fn reads(dg: *DeclGen) Error![]const bool {
+    const out = try dg.arena.alloc(bool, dg.air.instructions.len);
+    @memset(out, false);
+    const d = dg.device;
+    for (d.displays.items(.name), d.displays.items(.call)) |n, call| {
+        const tag = SysFn.Tag.fromName(dg.ip.stringToSlice(n)) orelse continue;
+        if (tag != .@"$fatal" and tag != .@"$error") continue;
+        var fmt: std.ArrayList(u8) = .empty;
+        var vals: std.ArrayList(Ref) = .empty;
+        _ = try say.format(dg, messageArgs(dg, callArgs(dg.air, call)), &fmt, &vals);
+        for (vals.items[0..@min(vals.items.len, arg_max)]) |v| if (v.toIndex()) |i| {
+            out[@backingInt(i)] = true;
+        };
+    }
+    return out;
 }
 
 /// Fills `dg.status_sites`: every `$fatal`/`$error` row of `Device.displays`,
@@ -197,10 +223,12 @@ pub fn discard(f: *Function, inst: Air.Inst.Index) Error!void {
     var fmt: std.ArrayList(u8) = .empty;
     var vals: std.ArrayList(Ref) = .empty;
     _ = try say.format(f.dg, messageArgs(f.dg, callArgs(f.dg.air, inst)), &fmt, &vals);
-    if (vals.items.len == 0) return;
+    // `reads`: the operands `record` would latch, no more.
+    const read = vals.items[0..@min(vals.items.len, arg_max)];
+    if (read.len == 0) return;
     try f.line();
     try f.print("_ = .{{", .{});
-    for (vals.items, 0..) |v, i| {
+    for (read, 0..) |v, i| {
         try f.print("{s}", .{if (i == 0) " " else ", "});
         if (f.isIntRef(v)) try f.int(v) else try f.real(v);
     }

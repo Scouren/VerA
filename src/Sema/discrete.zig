@@ -14,7 +14,7 @@
 //! - `pub fn base(vir: *const Vir, r: Inst.Ref) ?Inst.Index`
 //! - `pub fn writes(vir: *const Vir, b: Vir.Body, out: *std.ArrayList(Inst.Index), arena: Allocator, depth: u32) Allocator.Error!void`
 //! - `pub fn isMixed(s: *Sema, unit: *Unit) Allocator.Error!bool`
-//! - `pub fn isWreal(unit: *const Unit, d: Inst.Index) bool`
+//! - `pub fn isWreal(unit: *const Unit, d: Inst.Index) bool`, `pub fn isVariablePort`
 //! - `pub fn sites(s: *Sema, order: []const *Unit) Allocator.Error!void`, `pub fn hasSite`, `pub fn exportD2a`
 //! - `pub fn addRow(s: *Sema, unit: *Unit, src: Inst.Index, name: []const u8, ty: Air.Device.Param.Type) Allocator.Error!Air.Device.Param.Index`, `pub const xz_pending`
 //! - private `Owned`, `Reads`, `Mixed` (`item`, `decl.eachItem`'s visitors)
@@ -128,6 +128,7 @@ pub fn mark(s: *Sema, unit: *Unit) Allocator.Error!void {
     try decl.eachItem(s, unit, &env, top, Sites{ .skip = &skip }, .silent, 0);
     var reads: std.AutoArrayHashMapUnmanaged(Inst.Index, ReadCount) = .empty;
     try decl.eachItem(s, unit, &env, top, Reads{ .out = &reads, .skip = &skip }, .silent, 0);
+    try bridgeReads(s, unit, &reads);
     var it = unit.guarded.iterator();
     while (it.next()) |e| e.value_ptr.* = reads.contains(e.key_ptr.*);
     for (std.enums.values(Kind)) |k| {
@@ -661,6 +662,12 @@ pub fn isWreal(unit: *const Unit, d: Inst.Index) bool {
     return false;
 }
 
+/// Whether port `d` is a variable (`output integer o`, `output time t`,
+/// `output o; real o;`): A.2.1.2's variable port, never a net.
+pub fn isVariablePort(unit: *const Unit, d: Inst.Index) bool {
+    return chainStorage(unit, d) != .none;
+}
+
 /// The storage a port's declarations give it (`output integer o`, or
 /// `output o; real o;`), `.none` for none.
 fn chainStorage(unit: *const Unit, d: Inst.Index) Inst.Storage {
@@ -687,21 +694,89 @@ fn parentRow(s: *Sema, unit: *const Unit, d: Inst.Index) Allocator.Error!Parent 
     const pu = for (s.units.items) |*u| {
         if (u.instance == parent) break u;
     } else return .none;
+    // §7.8.4 a connect module's discrete port is the digital signal of the
+    // module port it bridges (the old flattener's: the parent net's value).
+    if (bridgedSignal(s, unit.instance)) |a| return parentValue(s, pu, a);
+    // A port a connect module bridges reads the bridge's discrete port: the
+    // row takes its name (the old segment's `<bridge>.<port>`).
+    if (s.bridged.get(.{ unit.instance, d })) |br| for (s.units.items) |*bu| {
+        if (bu.instance != br.bridge) continue;
+        for (bu.vir.body(bu.module.ports)) |p| {
+            const first = decl.portDecl(bu.vir, p) orelse continue;
+            if (try continuous(s, bu, first)) continue;
+            return .{ .net = try std.fmt.allocPrint(s.arena, "{s}{s}", .{ bu.prefix, bu.vir.string(decl.nameOf(bu.vir, first)) }) };
+        }
+    };
     const list = zcu.instances.items(.ports)[@backingInt(unit.instance)];
     for (zcu.ports.items(.formal)[list.start..][0..list.len], zcu.ports.items(.actual)[list.start..][0..list.len]) |f, a| {
         if (decl.portDecl(unit.vir, f) != d) continue;
-        const ai = a.toIndex() orelse return .none;
-        if (pu.vir.instructions.items(.tag)[@backingInt(ai)] != .decl_ref) return .none;
-        const pd = decl.canonical(pu.vir, pu.vir.instructions.items(.data)[@backingInt(ai)].decl_tok.decl);
-        if (pu.binds.get(pd)) |bind| if (bind == .param) return .{ .row = bind.param };
-        // A parent net of the discrete domain, or a parent variable (§7.2.2:
-        // `reg d` driving `u.dnet`): the row takes the parent's name.
-        const ptag = pu.vir.instructions.items(.tag)[@backingInt(pd)];
-        if ((ptag == .net or ptag == .variable) and try discreteDecl(s, pu, pd))
-            return .{ .net = try std.fmt.allocPrint(s.arena, "{s}{s}", .{ pu.prefix, pu.vir.string(decl.nameOf(pu.vir, pd)) }) };
-        return .none;
+        return parentValue(s, pu, a);
     }
     return .none;
+}
+
+/// The parent's row or discrete net that connection `a` names.
+fn parentValue(s: *Sema, pu: *const Unit, a: Inst.Ref) Allocator.Error!Parent {
+    const ai = a.toIndex() orelse return .none;
+    if (pu.vir.instructions.items(.tag)[@backingInt(ai)] != .decl_ref) return .none;
+    const pd = decl.canonical(pu.vir, pu.vir.instructions.items(.data)[@backingInt(ai)].decl_tok.decl);
+    if (pu.binds.get(pd)) |bind| if (bind == .param) return .{ .row = bind.param };
+    // A parent net of the discrete domain, or a parent variable (§7.2.2:
+    // `reg d` driving `u.dnet`): the row takes the parent's name.
+    const ptag = pu.vir.instructions.items(.tag)[@backingInt(pd)];
+    if ((ptag == .net or ptag == .variable) and try discreteDecl(s, pu, pd))
+        return .{ .net = try std.fmt.allocPrint(s.arena, "{s}{s}", .{ pu.prefix, pu.vir.string(decl.nameOf(pu.vir, pd)) }) };
+    return .none;
+}
+
+/// The parent's connection of the module port connect module `bridge`
+/// was inserted on (`Zcu.inserts`), or null for a primitive terminal's
+/// bridge or an instance that is no bridge.
+fn bridgedSignal(s: *Sema, bridge: @import("../Zcu.zig").Instance.Index) ?Inst.Ref {
+    const zcu = s.zcu;
+    for (zcu.inserts.items(.instance), zcu.inserts.items(.port), zcu.inserts.items(.bridge)) |child, port, b| {
+        if (b != bridge) continue;
+        const list = zcu.instances.items(.ports)[@backingInt(child)];
+        for (zcu.ports.items(.formal)[list.start..][0..list.len], zcu.ports.items(.actual)[list.start..][0..list.len]) |f, a| if (f == port) return a;
+        return null;
+    }
+    return null;
+}
+
+/// §7.8.4 each discrete net of `unit` a module port's connect module
+/// bridges: the bridge reads it as its discrete port (`parentRow`), so it
+/// is read as an analog block's read is.
+fn bridgeReads(s: *Sema, unit: *const Unit, reads: *std.AutoArrayHashMapUnmanaged(Inst.Index, ReadCount)) Allocator.Error!void {
+    const zcu = s.zcu;
+    const vir = unit.vir;
+    for (zcu.inserts.items(.bridge)) |bridge| {
+        if (zcu.instances.items(.parent)[@backingInt(bridge)] != unit.instance) continue;
+        const a = bridgedSignal(s, bridge) orelse continue;
+        if (!try readsSignal(s, bridge)) continue;
+        const ai = a.toIndex() orelse continue;
+        if (vir.instructions.items(.tag)[@backingInt(ai)] != .decl_ref) continue;
+        const d = decl.canonical(vir, vir.instructions.items(.data)[@backingInt(ai)].decl_tok.decl);
+        if (vir.instructions.items(.tag)[@backingInt(d)] == .net and try discreteDecl(s, unit, d)) {
+            const g = try reads.getOrPut(s.arena, d);
+            if (!g.found_existing) g.value_ptr.* = .{ .n = 1 };
+        }
+    }
+}
+
+/// Whether connect module `bridge` reads the signal it bridges: its
+/// discrete port is no `output`. An a2d's discrete port drives the signal
+/// (`net_read_by_digital_code_resolves_digital`'s `output cm`), so the
+/// signal keeps its own node, which the bridged port names.
+fn readsSignal(s: *Sema, bridge: @import("../Zcu.zig").Instance.Index) Allocator.Error!bool {
+    const bu = for (s.units.items) |*u| {
+        if (u.instance == bridge) break u;
+    } else return false;
+    for (bu.vir.body(bu.module.ports)) |p| {
+        const first = decl.portDecl(bu.vir, p) orelse continue;
+        if (try continuous(s, bu, first)) continue;
+        return @import("net.zig").dirOf(bu, first) != .output;
+    }
+    return false;
 }
 
 /// `isMixed`'s pass: an item that puts the digital half on the kernel.

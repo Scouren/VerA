@@ -618,7 +618,7 @@ fn terminalBind(s: *Sema, b: *Block, name: []const u8, r: Inst.Ref, src: Inst.Re
                 .node, .vector, .branch, .branches, .port => false,
                 else => true,
             }) {
-                try s.fail(.E0901, unit.file, src, "`{s}` names no net in the elaborated design", .{try hier.pathText(s, unit, r)});
+                try s.failRule(.{ .part = .first }, .E0901, unit.file, r, "`{s}` names no net in the elaborated design", .{try hier.pathText(s, unit, r)});
                 return null;
             }
             // §6.7 a child's net no discipline reaches (an uncoerced implicit

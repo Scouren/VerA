@@ -232,7 +232,7 @@ noinline fn zhWarn(comptime site: []const u8, n: usize, w: f64, gap: f64) void {
     const text = zhWarnText(&buf, site, n, w, gap);
     // ponytail: Windows links no libc, so it keeps std's printer there.
     if (!@import("builtin").link_libc) return std.debug.print("{s}", .{text});
-    _ = std.c.write(2, text.ptr, text.len); // A warning has no one to report a short write to.
+    _ = std.c.write(2, text.ptr, text.len); // os: only where libc is linked (the line above returns otherwise); a warning has no one to report a short write to
 }
 
 /// The bytes of W1051 but `site`: the fixed text, a `usize`'s 20 digits

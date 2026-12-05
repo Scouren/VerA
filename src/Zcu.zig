@@ -329,6 +329,17 @@ pub const Failure = struct {
     /// own span to `X` (the renderer shows the patched line), before the
     /// note; `.empty` for none.
     suggest: InternPool.String = .empty,
+    /// A second location in the failure's file, drawn as a labelled
+    /// snippet beside the report's (the old `label`); `.none` for none.
+    label_src: Vir.Inst.Ref = .none,
+    /// The words under `label_src`.
+    label: InternPool.String = .empty,
+    /// The words beside the report's caret (the old `point`); `.empty`
+    /// for none.
+    point: InternPool.String = .empty,
+    /// Text a `help:` row inserts at the report's first byte ("insert `X`
+    /// after the previous item", drawn with a `+`); `.empty` for none.
+    insert: InternPool.String = .empty,
 };
 
 /// A connection or parameter value of an instance, by position in its
@@ -341,11 +352,12 @@ pub const Failure = struct {
 /// `scaled_point`: the same literal's first byte, as the IEEE 1364 route
 /// reports it; `arg`: a call's k-th argument, a literal included, or of the
 /// event function of an `@( )` statement; `before_arg`: the token before it;
+/// `bound`: bound k of a part-select (after its `[`, then after its `:`);
 /// `event`: the first token inside an event control's parentheses; `item`:
 /// statement k of a nature or discipline body (its attribute's name);
 /// `first`: the first token of the instruction's syntax, an assignment
 /// target's base).
-pub const Part = union(enum) { whole, conn: u32, param: u32, value: u32, target, rhs, attr: u32, rule: u32, scaled, scaled_point, arg: u32, before_arg: u32, event, item: u32, first };
+pub const Part = union(enum) { whole, conn: u32, param: u32, value: u32, target, rhs, attr: u32, rule: u32, scaled, scaled_point, arg: u32, before_arg: u32, event, item: u32, first, bound: u32 };
 
 /// The rules a catalogue code covers whose IEEE 1364 report lib/sim/digital
 /// wrote in its own words: the instance's ports (§12.3.6) and parameter

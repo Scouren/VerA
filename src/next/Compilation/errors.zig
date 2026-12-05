@@ -70,7 +70,7 @@ pub fn bundle(comp: *Compilation) Allocator.Error!Diag {
     // lib/sim/digital stopped at its first refusal: the 1364 route reports
     // elaboration's first error and every warning.
     var refused = false;
-    for (zf.items(.code), zf.items(.file), zf.items(.src), zf.items(.message), zf.items(.rule), zf.items(.name), zf.items(.nums), zf.items(.part), zf.items(.note), zf.items(.help), zf.items(.suggest)) |code, file, src, message, rule, name, nums, part, note, help, suggest| {
+    for (zf.items(.code), zf.items(.file), zf.items(.src), zf.items(.message), zf.items(.rule), zf.items(.name), zf.items(.nums), zf.items(.part), zf.items(.note), zf.items(.help), zf.items(.suggest), zf.items(.label_src), zf.items(.label), zf.items(.point), zf.items(.insert)) |code, file, src, message, rule, name, nums, part, note, help, suggest, label_src, label, point, insert| {
         const u = &comp.units.items[@backingInt(file)];
         const is_error = @tagName(code)[0] == 'E';
         // The old `--emit-rtlil` parsed and never elaborated: no warning of elaboration's.
@@ -84,7 +84,9 @@ pub fn bundle(comp: *Compilation) Allocator.Error!Diag {
             try legacy.rule(&w, rule, loc, ip.stringToSlice(name), nums, try legacy.searchOrder(comp.arena(), &comp.zcu));
         } else {
             var b = w.build(.lower, code, loc);
-            b.msg("{s}", .{ip.stringToSlice(message)});
+            b.msg("{s}", .{try asWritten(comp.arena(), u, src, code, ip.stringToSlice(message))});
+            if (point != .empty) b.point("{s}", .{ip.stringToSlice(point)});
+            if (label != .empty) b.label(instLoc(out, u, label_src), "{s}", .{ip.stringToSlice(label)});
             // The old `suggestHere` came before the note under it.
             if (suggest != .empty) {
                 // The rewrite replaces the report's whole token, even where
@@ -98,13 +100,31 @@ pub fn bundle(comp: *Compilation) Allocator.Error!Diag {
             }
             if (note != .empty) b.note("{s}", .{ip.stringToSlice(note)});
             if (help != .empty) b.help("{s}", .{ip.stringToSlice(help)});
+            if (insert != .empty) {
+                const text = ip.stringToSlice(insert);
+                b.suggest(.{ .loc = .{ .file = loc.file, .start = loc.start, .end = loc.start }, .replacement = text }, "insert `{s}` after the previous item", .{text});
+            }
             try b.emit();
         }
     }
-    var own = try comp.wip.toOwnedBundle();
+    // A snapshot: `getAllErrors` may be called again (diff-float asks per unit).
+    var own = try comp.wip.snapshot();
     defer own.deinit(comp.gpa);
     try copyAs(&w, own, null, null);
     return w.toOwnedBundle();
+}
+
+/// `message` with its first backquoted text replaced by the source text of
+/// `src`'s token, for a code whose message quotes a literal as written
+/// (E0130: Vir keeps a based literal's digits normalised, `80'sd?` for
+/// `80'sd?__`); any other code's message unchanged. No storage: the token
+/// is reached through the location every report already has.
+fn asWritten(a: Allocator, u: *const Compilation.Unit, src: Inst.Ref, code: Diag.Code, message: []const u8) Allocator.Error![]const u8 {
+    if (code != .E0130) return message;
+    const span = sema.locate.inst(&u.tree, &u.vir, src) orelse return message;
+    const open = std.mem.findScalar(u8, message, '`') orelse return message;
+    const close = std.mem.findScalarPos(u8, message, open + 1, '`') orelse return message;
+    return std.mem.concat(a, u8, &.{ message[0 .. open + 1], u.tree.tokenSlice(span.token), message[close..] });
 }
 
 /// The file table `bundle`'s locations index, in the arena.

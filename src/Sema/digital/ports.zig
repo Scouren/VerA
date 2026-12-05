@@ -209,6 +209,9 @@ pub fn declareNet(l: *Lower, f: u32, first: Inst.Index, decls: []const Inst.Inde
     if (conn) |c| if (c.bridge != none) {
         _ = try segment(l, c.bridge, width);
     };
+    // §12.3.8 a port of another width than its whole net, used the other
+    // way, is coerced to inout (lib/sim/digital's reading, iverilog's).
+    var coerce = false;
     if (slice == null) if (conn) |c| if (c.actual != .none) if (try wholeNet(l, c)) |outer| {
         // VAMS §3.7 a wreal joined to a wire or tri: one wreal net.
         const outer_wreal = l.nets.items[outer.net].kind == .wreal;
@@ -217,6 +220,10 @@ pub fn declareNet(l: *Lower, f: u32, first: Inst.Index, decls: []const Inst.Inde
         // IEEE 1364-2005 §12.3.9.2 makes the connection an assignment.
         if (!merging and outer.ty.width != width and !l.options.std_1364)
             return l.reject(f, first.toRef(), "§6.5.7.1: the sizes of the port and the net connected to it shall match");
+        if (!merging and outer.ty.width != width) {
+            const driven = drivenInside(l, f, first);
+            coerce = (dir == .input and driven) or (dir == .output and !driven);
+        }
         if (merging or outer.ty.width == width) {
             // A port's net declaration assignment drives the merged net.
             if (decl_net) |dn| if (dn.init.len != 0) {
@@ -248,12 +255,13 @@ pub fn declareNet(l: *Lower, f: u32, first: Inst.Index, decls: []const Inst.Inde
         if (dir == .input and drive != .float) try deferred.append(l.a, .{ .net = n.net, .frame = f, .source = .{ .pull = if (drive == .pull1) .one else .zero }, .s0 = .pull, .s1 = .pull });
         return;
     }
+    if (coerce) return joinPort(l, n.net, width, 0, c);
     switch (dir) {
         .input => try deferred.append(l.a, .{ .net = n.net, .frame = c.frame, .source = .{ .expr = if (slice) |lo| .{ .value = c.actual, .slice = true, .lo = lo, .total = width * c.lane.?[1] } else .{ .value = c.actual } } }),
         .output => if (slice) |lo| {
             try sendLane(l, f, c, n.slot, width, lo, deferred);
         } else try send(l, f, c, n.slot, width, signed, deferred),
-        .inout => if (slice != null) return l.refuse("an inout port of an instance array element") else try joinPort(l, n.net, width, c),
+        .inout => try joinPort(l, n.net, width, slice orelse 0, c),
         .none => return l.refuse("a port with no direction"),
     }
 }
@@ -264,6 +272,8 @@ pub fn outputVariable(l: *Lower, f: u32, n: Name, conn: Conn, deferred: *std.Arr
     if (conn.actual == .none) return;
     if (n.ty.real) return l.refuse("a real output port");
     if (conn.bridge != none) _ = try segment(l, conn.bridge, n.ty.width);
+    // §12.1.2 an instance array element drives its own slice.
+    if (try laneSlice(l, conn, n.ty.width)) |lo| return sendLane(l, f, conn, n.slot, n.ty.width, lo, deferred);
     if (try wholeNet(l, conn)) |outer| {
         const w = l.nets.items[outer.net].width;
         try deferred.append(l.a, .{ .net = outer.net, .frame = f, .source = .{ .bridge = .{
@@ -374,8 +384,8 @@ fn netArray(l: *Lower, f: u32, first: Inst.Index, proto: Name, kind: net.NetKind
     for (vir.body(dn.dims)) |d| {
         if (Lower.tag(vir, d) != .range) continue;
         const bin = Lower.payload(vir, Inst.Bin, d);
-        const hi = try l.intOf(f, bin.lhs);
-        const lo = try l.intOf(f, bin.rhs);
+        const hi = try l.boundOf(f, bin.lhs);
+        const lo = try l.boundOf(f, bin.rhs);
         try spans.append(l.a, .{ .low = @min(lo, hi), .high = @max(lo, hi) });
         count *= std.math.cast(u64, @as(i128, @max(lo, hi)) - @min(lo, hi) + 1) orelse return l.refuse("a net array past 2^24 elements");
         if (count > 1 << 24) return l.refuse("a net array past 2^24 elements");
@@ -391,6 +401,45 @@ fn netArray(l: *Lower, f: u32, first: Inst.Index, proto: Name, kind: net.NetKind
         try netOf(l, f, at, kind, dn);
     }
     _ = try l.bind(f, first, n);
+}
+
+/// §12.3.8 whether a continuous assignment or a gate's output among frame
+/// `f`'s module items drives port `port` (whole, or a select of it).
+/// ponytail: as lib/sim/digital's `assignsTo`, an instance's output port
+/// and a generate block's items are not looked at.
+fn drivenInside(l: *Lower, f: u32, port: Inst.Index) bool {
+    const vir = l.virOf(f);
+    const m = l.zcu.declRow(l.zcu.instances.items(.module)[@backingInt(l.frames.items[f].instance)]).inst;
+    for (vir.body(Lower.payload(vir, Inst.Module, m).body)) |i| {
+        const target: Vir.Body = switch (Lower.tag(vir, i)) {
+            .assign => Lower.payload(vir, Inst.Assign, i).lhs,
+            .instance => blk: {
+                const in = Lower.payload(vir, Inst.Instance, i);
+                const conns = vir.list(Inst.Arg, in.conns);
+                if (in.flags.kind != .gate or conns.len == 0) continue;
+                break :blk conns[0].value;
+            },
+            else => continue, // else: drives no net
+        };
+        const b = vir.body(target);
+        if (b.len != 0 and names(vir, b[b.len - 1].toRef(), port)) return true;
+    }
+    return false;
+}
+
+/// Whether lvalue `r` names declaration `d`, whole or in a select or concatenation.
+fn names(vir: *const Vir, r: Inst.Ref, d: Inst.Index) bool {
+    const canonical = @import("../decl.zig").canonical;
+    const i = r.toIndex() orelse return false;
+    return switch (Lower.tag(vir, i)) {
+        .decl_ref => canonical(vir, vir.instructions.items(.data)[@backingInt(i)].decl_tok.decl) == canonical(vir, d),
+        .elem => names(vir, Lower.payload(vir, Inst.Bin, i).lhs, d),
+        .slice, .slice_up, .slice_down => names(vir, Lower.payload(vir, Inst.Triple, i).a, d),
+        .concat => for (vir.list(Inst.Ref, Lower.payload(vir, Inst.Refs, i))) |x| {
+            if (names(vir, x, d)) break true;
+        } else false,
+        else => false, // else: no other lvalue form names a net
+    };
 }
 
 /// The whole net (not an array, not a select) `c.actual` names in its
@@ -484,9 +533,11 @@ fn sendLane(l: *Lower, f: u32, c: Conn, src: u32, width: u32, lo: u32, deferred:
 }
 
 /// §12.3.10 an inout port (net `at`, `width` bits) joined to the nets its
-/// connection names, rightmost operand first: the bits both sides have,
-/// one `tran` each; the rest of either side connects nothing.
-fn joinPort(l: *Lower, at: u32, width: u32, c: Conn) Error!void {
+/// connection names from bit `lo` of it (§12.1.2 an instance array
+/// element's own slice; 0 otherwise), rightmost operand first: the bits
+/// both sides have, one `tran` each; the rest of either side connects
+/// nothing.
+fn joinPort(l: *Lower, at: u32, width: u32, lo: u32, c: Conn) Error!void {
     l.sink_use = .port;
     defer l.sink_use = .assign;
     const saved = l.frame;
@@ -494,16 +545,19 @@ fn joinPort(l: *Lower, at: u32, width: u32, c: Conn) Error!void {
     l.frame = c.frame;
     var leaves: std.ArrayList(Inst.Ref) = .empty;
     try leavesOf(l, c.actual, &leaves);
-    var lo: u32 = 0;
+    var pos: u32 = 0;
     var k = leaves.items.len;
-    while (k != 0 and lo < width) {
+    while (k != 0 and pos < lo + width) {
         k -= 1;
         const op = try nets.sink(l, leaves.items[k]);
-        const n = @min(op.width, width - lo);
-        for (0..n) |j| try join(l, c.frame, at, lo + @as(u32, @intCast(j)), op.net, op.lo + @as(u32, @intCast(j)));
-        lo += n;
+        const start = @max(pos, lo);
+        const end = @min(pos + op.width, lo + width);
+        if (start < end) for (start..end) |b| {
+            const bit: u32 = @intCast(b);
+            try join(l, c.frame, at, bit - lo, op.net, op.lo + (bit - pos));
+        };
+        pos += op.width;
     }
-    assert(lo <= width);
 }
 
 /// §7.6 bit `a_bit` of net `a` joined to bit `b_bit` of net `b`: an
@@ -583,8 +637,8 @@ fn rangeOf(l: *Lower, f: u32, range: Vir.Body) Error!struct { msb: i64, lsb: i64
     const vir = l.virOf(f);
     const r = vir.body(range);
     const bin = Lower.payload(vir, Inst.Bin, r[r.len - 1]);
-    const msb = try l.intOf(f, bin.lhs);
-    const lsb = try l.intOf(f, bin.rhs);
+    const msb = try l.boundOf(f, bin.lhs);
+    const lsb = try l.boundOf(f, bin.rhs);
     const width = std.math.cast(u32, @abs(@as(i128, msb) - lsb) + 1) orelse return l.refuse("a range past 2^32 bits");
     return .{ .msb = msb, .lsb = lsb, .width = width };
 }

@@ -8,7 +8,6 @@ const Analog = @import("Analog.zig");
 const Canary = @import("Canary.zig");
 const CFixtures = @import("CFixtures.zig");
 const Devices = @import("Devices.zig");
-const Golden = @import("Golden.zig");
 const SpiceDecks = @import("SpiceDecks.zig");
 const SizeSweep = @import("SizeSweep.zig");
 const suite_options = @import("suite_options");
@@ -30,7 +29,6 @@ const size_sweep = SizeSweep;
 const devices = Devices;
 const c_fixtures = CFixtures;
 const spice_decks = SpiceDecks;
-const golden = Golden;
 const canary = Canary;
 
 /// N per fixture, smaller than `harness/sweep.zig`'s `reps` because every fixture is timed. The min
@@ -42,7 +40,7 @@ const fixture_reps = if (@import("builtin").mode == .fast) 5 else 1;
 
 /// Entry point. argv[1] is the `vera` executable (`run.addArtifactArg2`), which
 /// `devices` spawns. Then either a
-/// mode word (`devices`, `ieee1364`, `vpi`, `spice`, `golden`) or
+/// mode word (`devices`, `ieee1364`, `vpi`, `spice`) or
 /// benchmark arguments:
 ///
 ///   zig build suite                         # the suite, timed
@@ -72,7 +70,7 @@ pub fn main(init: std.process.Init) !u8 {
         if (std.mem.eql(u8, a, "ieee1364")) return devices.run(init, vera_exe, &args, &.{devices.ieee1364_dir});
         if (std.mem.eql(u8, a, "vpi")) return c_fixtures.run(init, &args);
         if (std.mem.eql(u8, a, "spice")) return spice_decks.run(init, vera_exe, &args);
-        if (std.mem.eql(u8, a, "golden")) return golden.run(init, vera_exe, &args);
+        if (std.mem.eql(u8, a, "golden")) return harness.usage(init.io, "golden: use `zig build golden -Dgolden-record=DIR` or `-Dgolden-against=DIR`");
         if (std.mem.eql(u8, a, "canary")) return canary.run(init);
     }
     return benchmark(init, vera_exe, first, &args, true);
@@ -270,7 +268,7 @@ fn pct(sorted: []const u64, p: usize) u64 {
 // the build's own summary, and the first FAIL lines of every run were lost.
 // Every file of the runner is read; the root's imports must all be listed.
 test "every stdout and stderr writer of the runner streams" {
-    const files = [_][]const u8{ "../suite.zig", "Suite.zig", "Fixtures.zig", "Analog.zig", "Canary.zig", "CFixtures.zig", "Child.zig", "Devices.zig", "Digital.zig", "Fuzz.zig", "Golden.zig", "Lint.zig", "Native.zig", "SpiceDecks.zig", "SizeSweep.zig" };
+    const files = [_][]const u8{ "../suite.zig", "Suite.zig", "Fixtures.zig", "Analog.zig", "Canary.zig", "CFixtures.zig", "Child.zig", "Devices.zig", "Digital.zig", "Fuzz.zig", "Lint.zig", "Native.zig", "SpiceDecks.zig", "SizeSweep.zig" };
     const root = @embedFile("../suite.zig");
     const import = "@import(\"suite/";
     var at: usize = 0;

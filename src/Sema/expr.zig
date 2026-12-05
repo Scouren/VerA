@@ -273,7 +273,8 @@ fn hierRead(s: *Sema, b: *Block, src: Inst.Ref) Allocator.Error!Value {
         .alias => unreachable, // `resolve` reports an aliasparam (E0373)
         .bind => |x| {
             if (x.bind == .slot or x.bind == .array) {
-                try s.fail(.E0910, b.unit.file, src, "`{s}`", .{try srcName(s.arena, b.unit.vir, src)});
+                const note = "§6.7.1 permits a hierarchical parameter, branch probe or analog function; a variable is the one entry on that list it forbids";
+                try s.failRule(.{ .part = .first, .note = note }, .E0910, b.unit.file, src, "`{s}`", .{try srcName(s.arena, b.unit.vir, src)});
                 return poison;
             }
             return bindValue(s, b, x.bind, src);
@@ -389,6 +390,22 @@ fn binaryChain(s: *Sema, b: *Block, top: Inst.Index) Allocator.Error!Value {
     return v;
 }
 
+/// §4.2.4 "It shall be an error to pass zero (0) as the second argument to
+/// the modulus operator" (and an integer `/`): E0601 when the divisor is a
+/// §3.4.5 localparam that folds to 0. No card moves a localparam, so its
+/// zero is the only value; `Air.Float` judges every other divisor.
+fn zeroLocalDivisor(s: *Sema, b: *Block, tag: Inst.Tag, rhs: Inst.Ref, src: Inst.Ref) Allocator.Error!void {
+    const vir = b.unit.vir;
+    const i = rhs.toIndex() orelse return;
+    if (vir.instructions.items(.tag)[@backingInt(i)] != .decl_ref) return;
+    const d = decl.canonical(vir, vir.instructions.items(.data)[@backingInt(i)].decl_tok.decl);
+    if (vir.instructions.items(.tag)[@backingInt(d)] != .param) return;
+    if (!decl.payloadOf(vir, Inst.Param, d).flags.local) return;
+    const c = (try decl.foldRef(s, b.unit, rhs)) orelse return;
+    if (c == .str or c.asReal() != 0) return;
+    try s.fail(.E0601, b.unit.file, src, "`{s}` divisor is the localparam `{s}`, the constant 0", .{ if (tag == .mod) "%" else "/", vir.string(decl.nameOf(vir, d)) });
+}
+
 /// Binary operator `tag` over its lowered operands `lx` and `ly` (`bin`
 /// its Vir operands, which the comparisons read for their widths).
 fn binaryOf(s: *Sema, b: *Block, tag: Inst.Tag, lx: Value, ly: Value, bin: Inst.Bin, src: Inst.Ref) Allocator.Error!Value {
@@ -405,7 +422,7 @@ fn binaryOf(s: *Sema, b: *Block, tag: Inst.Tag, lx: Value, ly: Value, bin: Inst.
             .bit_and, .bit_or, .bit_xor, .bit_xnor, .shl, .shr, .ashl, .ashr => try s.fail(.E0322, file, src, "got a string and {t}", .{if (x.ty == .string) y.ty else x.ty}),
             // §3.3 Table 3-3: a string compares only with a string.
             .lt, .gt, .lte, .gte, .eq, .neq, .case_eq, .case_neq => try s.fail(.E0321, file, src, "§3.3 Table 3-3 compares a string only with a string or a string literal; the other operand is {t}", .{if (x.ty == .string) y.ty else x.ty}),
-            else => {
+            else => { // else: every other operator is arithmetic, which Table 3-3 refuses a string
                 // The old words: a variable's or parameter's, else a value's.
                 const named = b.unit.vir.instructions.items(.tag);
                 const operand = if (x.ty == .string) bin.lhs else bin.rhs;
@@ -416,6 +433,7 @@ fn binaryOf(s: *Sema, b: *Block, tag: Inst.Tag, lx: Value, ly: Value, bin: Inst.
         return poison;
     }
     const real = unify(x.ty, y.ty) == .real;
+    if (tag == .mod or (tag == .div and !real)) try zeroLocalDivisor(s, b, tag, bin.rhs, src);
     switch (tag) {
         .add, .sub, .mul, .div, .mod => {
             const t: Air.Inst.Tag = switch (tag) {

@@ -82,7 +82,7 @@ pub fn declareArray(s: *Sema, unit: *Unit, d: Inst.Index, name: []const u8) Allo
     }
     const lo = @min(dims.items[0][0], dims.items[0][1]);
     var first: ?Param.Index = null;
-    for (0..len) |k| {
+    for (0..@intCast(len)) |k| {
         const row = try discrete.addRow(s, unit, d, try std.fmt.allocPrint(s.arena, "{s}[{d}]", .{ name, lo + @as(i64, @intCast(k)) }), .integer);
         if (k == 0) first = row;
     }

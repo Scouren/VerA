@@ -15,7 +15,7 @@
 //! - `pub const sites`, `pub const vpi`, `pub const Source = struct`, `pub const Options = struct`, `pub const UserSystf`, `pub const UserSystfs`, `pub const Vpi`, `pub const ImplicitNet`, `pub const VpiSite` (`Kind`), `pub const Lowered = struct`, `pub const Port = struct`, `pub const Named = struct`, `pub const SegmentRef = struct`, `pub const Why = struct`, `pub const Spec = struct`, `pub const ProcSite = struct`
 //! - `pub const Error`, `pub const Type = struct` (`real_type`), `pub const Name = struct` (`Kind`), `pub const Span = struct`
 //! - `pub const Frame = struct` (`Genvar`), `pub const Proc = struct` (`Kind`), `pub const ScopeInfo = struct`
-//! - `pub const Lower = struct` (`Implicit`, `Site`, `Disable`, `LateParam`, `Declared`, `refuse`, `refuseFmt`, `reject`, `rejectFmt`, `rejectOperand`, `argSite`, `rejectArg`, `rejectArgFmt`, `lookup`, `readsSignal`, `bind`, `rootFrame`, `virOf`, `fileOf`, `envAt`, `constOf`, `intOf`, `tyOf`, `payload`, `tag`, `srcOffset`)
+//! - `pub const Lower = struct` (`Implicit`, `Site`, `Disable`, `LateParam`, `Declared`, `refuse`, `refuseFmt`, `reject`, `rejectFmt`, `rejectOperand`, `argSite`, `rejectArg`, `rejectArgFmt`, `lookup`, `readsSignal`, `bind`, `rootFrame`, `virOf`, `fileOf`, `envAt`, `undeclaredIn`, `constOf`, `intOf`, `boundOf`, `intOfXz`, `tyOf`, `payload`, `tag`, `srcOffset`)
 //! - `pub const none: u32`
 //! - `pub fn lower(arena: Allocator, zcu: *Zcu, options: Options, why: *Why) Error!Lowered`
 
@@ -504,6 +504,8 @@ pub const Lower = struct {
     /// Processes and drivers are being compiled (lib/sim/digital's pass
     /// two), where a name is visible only from its binding on.
     compiling: bool = false,
+    /// Specify parameters being bound on demand (`expr.declName`).
+    specparam_depth: u32 = 0,
     /// `Options.vpi`'s sites, in emission order (`digital/vpi.zig`).
     vpi_sites: std.ArrayList(VpiSite) = .empty,
     /// The first registered task called as a function (`Vpi.misuse`).
@@ -725,6 +727,29 @@ pub const Lower = struct {
         return false;
     }
 
+    /// The first name expression `r` of frame `f` reads that nothing
+    /// declares (a `str_ref` no implicit net binds), or null.
+    pub fn undeclaredIn(l: *Lower, f: u32, r: Inst.Ref) Error!?Inst.Index {
+        const vir = l.virOf(f);
+        var stack: std.ArrayList(Inst.Index) = .empty;
+        var ops: std.AutoHashMapUnmanaged(Inst.Index, void) = .empty;
+        try stack.append(l.a, r.toIndex() orelse return null);
+        var steps: usize = 0;
+        while (stack.pop()) |i| : (steps += 1) {
+            assert(steps <= vir.instructions.len * 4);
+            if (tag(vir, i) == .str_ref) {
+                const name = vir.instructions.items(.data)[@backingInt(i)].str_tok.start;
+                if (l.implicit.get(.{ .frame = l.rootFrame(f), .name = name }) == null) return i;
+                continue;
+            }
+            ops.clearRetainingCapacity();
+            try @import("control.zig").operands(l.a, vir, i, &ops);
+            var it = ops.keyIterator();
+            while (it.next()) |o| try stack.append(l.a, o.*);
+        }
+        return null;
+    }
+
     /// The folded value of `r` in frame `f`, or null when it has none at
     /// elaboration.
     pub fn constOf(l: *Lower, f: u32, r: Inst.Ref) Error!?eval.Const {
@@ -734,13 +759,31 @@ pub const Lower = struct {
 
     /// The folded integer `r` is in frame `f`, refused when it has none.
     pub fn intOf(l: *Lower, f: u32, r: Inst.Ref) Error!i64 {
+        return l.intOfXz(f, r, "a constant expression cannot contain x or z");
+    }
+
+    /// `intOf` of a declared bound (§4.3.1), as lib/sim/digital's
+    /// `declaredBound` rejects one with an x or z bit.
+    pub fn boundOf(l: *Lower, f: u32, r: Inst.Ref) Error!i64 {
+        return l.intOfXz(f, r, "a declaration bound cannot contain x or z");
+    }
+
+    /// `intOf`, rejecting a value with an x or z bit with `xz` (the
+    /// message lib/sim/digital gives that form) and a name nothing
+    /// declares as lib/sim/digital does.
+    pub fn intOfXz(l: *Lower, f: u32, r: Inst.Ref, comptime xz: []const u8) Error!i64 {
         // The IEEE 1364 mode first: §5.5's widths (a 64-bit parameter's
         // arithmetic), x/z bits, selects, constant functions.
-        if (try eval.v1364.int(try l.envAt(f), r)) |v| return v;
-        const c = (try l.constOf(f, r)) orelse return if (try l.readsSignal(f, r))
-            l.reject(f, r, "a constant expression is required here")
-        else
-            l.refuse("a constant expression Sema/eval.zig does not fold (an x/z bit, past 64 bits, a select or a call)");
+        const env = try l.envAt(f);
+        if (try eval.v1364.int(env, r)) |v| return v;
+        if (try eval.v1364.value(env, r)) |v| if (v == .int and v.int.hasUnknown()) return l.reject(f, r, xz);
+        const c = (try l.constOf(f, r)) orelse {
+            if (try l.undeclaredIn(f, r)) |u| return l.reject(f, u.toRef(), "undeclared digital variable");
+            return if (try l.readsSignal(f, r))
+                l.reject(f, r, "a constant expression is required here")
+            else
+                l.refuse("a constant expression Sema/eval.zig does not fold (past 64 bits, a select or a call)");
+        };
         return switch (c) {
             .int => |v| v,
             .real => |v| if (std.math.isFinite(v)) @intFromFloat(@round(v)) else l.refuse("a non-finite real where an integer constant is required"),

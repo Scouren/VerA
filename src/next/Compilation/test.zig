@@ -207,11 +207,11 @@ test "--display and --jac-f32 reach the device text" {
     }
 }
 
-test "§3.4.2 a range bound the card can move leaves its parameter unchecked (regression: HiSIM's `from [-L:L)` did not compile)" {
-    // Oracle: the old device (codegen/device `checkRange` test, VD-125): a
-    // `from` row whose bound reads a parameter has no literal value, so the
-    // parameter is not checked; an `exclude` row of one excludes nothing.
-    // Zig refuses the `const v` such a row left unread.
+test "§3.4.2 a range bound that reads a parameter is checked over the final card (HiSIM's `from [-L:L)`)" {
+    // Oracle: §3.4.2, "an error only if the value of the parameter is out of
+    // range during simulation": each bound reads the card's own row (`L`),
+    // never a folded default, and the row stays a test (not `true`).
+    // tests/refused/run/range_bound_reads_a_parameter.va runs one.
     const src = "`include \"disciplines.vams\"\nmodule d(p); inout p; electrical p;\n" ++
         "  parameter real L = 1; parameter real x = 0 from [-L:L);\n" ++
         "  parameter real r = 1 from (0:inf) exclude 2 * L;\n" ++
@@ -223,9 +223,13 @@ test "§3.4.2 a range bound the card can move leaves its parameter unchecked (re
     const comp = try compileText(paths.allocator(), &tmp, "d.va", src, .{ .target = .zig });
     defer comp.destroy();
     const text = comp.outputs.out.items;
-    try std.testing.expect(std.mem.find(u8, text, "return \"x\";") == null);
-    try std.testing.expect(std.mem.find(u8, text, "true and true") == null);
-    try std.testing.expect(std.mem.find(u8, text, "if (!((v > 0e0 and v < @as(f64, @bitCast(@as(u64, 0x7ff0000000000000)))))) return \"r\";") != null);
+    const at = std.mem.find(u8, text, "pub fn checkRange(model: *const Model) ?[]const u8 {").?;
+    const end = at + std.mem.find(u8, text[at..], "\n}\n").?;
+    const body = text[at..end];
+    try std.testing.expect(std.mem.find(u8, body, "return \"x\";") != null);
+    try std.testing.expect(std.mem.find(u8, body, "return \"r\";") != null);
+    try std.testing.expect(std.mem.find(u8, body, "model.L") != null);
+    try std.testing.expect(std.mem.find(u8, body, "true") == null);
 }
 
 test "--emit-verilog: an RC's delay is tau·ln2, and a non-finite charge is refused by node" {
@@ -247,6 +251,34 @@ test "--emit-verilog: an RC's delay is tau·ln2, and a non-finite charge is refu
         defer comp.destroy();
         try std.testing.expectEqual(status, comp.outputs.status);
         const text = if (status == 0) comp.outputs.out.items else comp.outputs.err.items;
+        try std.testing.expect(std.mem.find(u8, text, want) != null);
+    }
+}
+
+test "--emit-verilog: a transition whose td is inf is refused by node, not printed (#47)" {
+    // Provenance: tests/unit/verilog_tests.zig:171 (#47). Oracle: §4.5.8 a
+    // delay is a number of seconds; before #47 td = inf printed `inf` and
+    // td = NaN was dropped to 0 ns by `@max`. The legal neighbour, td = 1n,
+    // is the same device's 1 ns. A NaN td (no card text spells one) is
+    // `sample.zig`'s `test later`.
+    const src = "`include \"disciplines.vams\"\nmodule tr(a, y, vdd, vss); inout a, y, vdd, vss; electrical a, y, vdd, vss;\n" ++
+        "  parameter real td = 1n;\n  analog I(y, vss) <+ V(y, vss) - transition(V(a, vss), td);\nendmodule\n";
+    for ([_]struct { []const Compilation.Config.Override, u8, []const u8 }{
+        .{ &.{}, 0, "parameter real vera_rise_y = 1.000000; // ns" },
+        .{ &.{.{ .name = "td", .text = "inf", .value = std.math.inf(f64) }}, 1, "--emit-verilog: node `y`: its delay is not finite" },
+    }) |r| {
+        const overrides, const status, const want = r;
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        var paths: std.heap.ArenaAllocator = .init(std.testing.allocator);
+        defer paths.deinit();
+        const comp = try compileText(paths.allocator(), &tmp, "tr.va", src, .{ .target = .verilog, .overrides = overrides, .verilog = .{ .digital_pins = "a,y" } });
+        defer comp.destroy();
+        const text = if (comp.outputs.status == 0) comp.outputs.out.items else comp.outputs.err.items;
+        std.testing.expectEqual(status, comp.outputs.status) catch |e| {
+            std.debug.print("{s}\n", .{text});
+            return e;
+        };
         try std.testing.expect(std.mem.find(u8, text, want) != null);
     }
 }
@@ -503,6 +535,28 @@ fn w0650Of(arena: std.mem.Allocator, decls: []const u8, body: []const u8) !struc
     return .{ .text = text, .line = src[from..to] };
 }
 
+test "W0650: a string compare costs a unit no fast rating" {
+    // Oracle: §3.3 a string is never inf or NaN, and a comparison is 0 or 1,
+    // so `V(p, n) * ((s == w) + 1)` is finite wherever `V(p, n)` is, which
+    // the old driver proves (harvest of src/codegen/device/cg_display.zig:830:
+    // old silent, new W0650 "a computed expression is not provably finite").
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    for ([_][]const u8{
+        "    s = \"a\"; w = \"b\";\n    I(p, n) <+ V(p, n) * ((s == w) + 1);",
+        "    $sformat(s, \"%d\", 1); $sformat(w, \"%d\", 2);\n    I(p, n) <+ V(p, n) * ((s < w) ? 2.0 : 1.0);",
+    }) |body| {
+        const src = try std.fmt.allocPrint(arena.allocator(), "`include \"disciplines.vams\"\nmodule m(p, n); inout p, n; electrical p, n;\n  string s, w;\n  analog begin\n{s}\n  end\nendmodule\n", .{body});
+        const comp = try compileText(arena.allocator(), &tmp, "m.va", src, .{ .target = .zig });
+        defer comp.destroy();
+        var errors = try comp.getAllErrors();
+        defer errors.deinit(std.testing.allocator);
+        for (errors.messages()) |i| try std.testing.expect(errors.message(i).tag.code != .W0650);
+    }
+}
+
 test "W0650 names the parameter behind a variable" {
     // Oracle: the old `src/prove/message.zig` `unboundedLeaf` walks SSA, so a
     // variable is its value: `an expression of parameter `r``
@@ -591,6 +645,48 @@ test "T3 E0514 under a run-time condition carries the old help line" {
     try std.testing.expect(found);
 }
 
+test "§3.4.1 a default that reads `$simparam(\"dt\")` is W1050 and a 0 field, never an uncoded refusal (#51)" {
+    // Provenance: tests/unit/codegen_tests.zig:3015 (#51), whose `hot` the
+    // new codegen refused with no code. Oracle: the old backend's W1050 (one,
+    // at `hot`; `shr` reads `shrink`, which VerA knows), and §3.4.1: the
+    // default is no constant expression, so the field is 0 for the host.
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var paths: std.heap.ArenaAllocator = .init(gpa);
+    defer paths.deinit();
+    const src = "`include \"disciplines.vams\"\nmodule pd(p, n); inout p, n; electrical p, n;\n  parameter real base = 3.0;\n  parameter real warm = 2.0 * base;\n" ++
+        "  parameter real hot = $simparam(\"dt\");\n  parameter real shr = $simparam(\"shrink\", 1e-12);\n  analog I(p, n) <+ V(p, n) * (warm + hot + shr);\nendmodule\n";
+    const comp = try compileText(paths.allocator(), &tmp, "pd.va", src, .{ .target = .zig });
+    defer comp.destroy();
+    var errors = try comp.getAllErrors();
+    defer errors.deinit(gpa);
+    try std.testing.expect(!errors.failed());
+    var hits: u32 = 0;
+    for (errors.messages()) |i| hits += @intFromBool(errors.message(i).tag.code == .W1050);
+    try std.testing.expectEqual(@as(u32, 1), hits);
+    try std.testing.expect(std.mem.find(u8, comp.outputs.out.items, "    hot: f64 = 0") != null);
+}
+
+test "§2.6.1 E0130 quotes a based literal as written, underscores and all (TX1 row 20)" {
+    // Oracle: the old analog backend's words for
+    // ch02_lexical/unknown_decimal_backend_boundary.va, `80'sd?__` as the
+    // source spells it; Vir keeps the digits normalised (`?`), so the
+    // driver quotes the token at the report's location.
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var paths: std.heap.ArenaAllocator = .init(gpa);
+    defer paths.deinit();
+    const comp = try compileText(paths.allocator(), &tmp, "u.va", "module u; integer value; analog value = 80'sd?__; endmodule\n", .{ .target = .zig });
+    defer comp.destroy();
+    var errors = try comp.getAllErrors();
+    defer errors.deinit(gpa);
+    const m = errors.message(errors.messages()[0]);
+    try std.testing.expectEqual(vams.Diag.Code.E0130, m.tag.code);
+    try std.testing.expectEqualStrings("`80'sd?__`: the analog backend cannot execute this 80-bit four-state literal", errors.string(m.msg));
+}
+
 test "a call's modelled range lets its root rate .optimized" {
     // Oracle: old `callAbstract` (src/prove/transfer.zig:75-115): `analysis`
     // is in [0,1] and an integer-typed call is finite, so both roots stay
@@ -608,6 +704,57 @@ test "a call's modelled range lets its root rate .optimized" {
         const modes = comp.float.?.verdict.modes;
         try std.testing.expectEqual(@as(usize, 1), modes.len);
         try std.testing.expectEqual(Air.Float.Mode.optimized, modes[0]);
+    }
+}
+
+test "§4.5.13 limexp of a probe overflows as exp does, past ln(DBL_MAX) (#52)" {
+    // Provenance: tests/unit/proof_tests.zig:779 (#52). Oracle: §4.5.13
+    // limexp is "not distinguishable from exp()" (VD-121), so the two rate
+    // alike at every bound (a metamorphic pair). With probes in [-1000, 1000]
+    // V(p,n) reaches 2000 > ln(DBL_MAX) ~ 709.78, so exp is +inf and the unit
+    // is `.strict`; the pre-#52 rule called limexp finite whenever its
+    // argument was.
+    const gpa = std.testing.allocator;
+    for ([_]struct { ?f64, ?Air.Float.Mode }{ .{ null, null }, .{ 1000, .strict } }) |r| {
+        const bound, const want = r;
+        var modes: [2]Air.Float.Mode = undefined;
+        for ([_][]const u8{ "exp", "limexp" }, &modes) |f, *mode| {
+            var tmp = std.testing.tmpDir(.{});
+            defer tmp.cleanup();
+            var paths: std.heap.ArenaAllocator = .init(gpa);
+            defer paths.deinit();
+            const src = try std.fmt.allocPrint(paths.allocator(), "`include \"disciplines.vams\"\nmodule m(p, n); inout p, n; electrical p, n;\n  analog I(p, n) <+ {s}(V(p, n));\nendmodule\n", .{f});
+            const comp = try compileText(paths.allocator(), &tmp, "m.va", src, .{ .target = .zig, .unknown_bound = bound });
+            defer comp.destroy();
+            const ms = comp.float.?.verdict.modes;
+            try std.testing.expectEqual(@as(usize, 1), ms.len);
+            mode.* = ms[0];
+        }
+        try std.testing.expectEqual(modes[0], modes[1]);
+        if (want) |w| try std.testing.expectEqual(w, modes[1]);
+    }
+}
+
+test "§3.2.1 an integer parameter's `from [0:inf]` is no W0651: its type holds no infinity; a real's is" {
+    // Provenance: P7 harvest, tests/unit/proof_tests.zig:407 (the old
+    // prover's "a `from [0:inf]` integer range is clamped finite by its
+    // type"), where the new side warned. Oracle: §3.2.1 an integer is 32
+    // bits, so the closed bound admits no value the open one does not.
+    const gpa = std.testing.allocator;
+    for ([_]struct { []const u8, u32 }{ .{ "integer", 0 }, .{ "real", 1 } }) |r| {
+        const ty, const want = r;
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        var paths: std.heap.ArenaAllocator = .init(gpa);
+        defer paths.deinit();
+        const src = try std.fmt.allocPrint(paths.allocator(), "`include \"disciplines.vams\"\nmodule j(p, n); inout p, n; electrical p, n;\n  parameter {s} m = 1 from [0:inf];\n  analog I(p, n) <+ m * V(p, n);\nendmodule\n", .{ty});
+        const comp = try compileText(paths.allocator(), &tmp, "j.va", src, .{ .target = .zig });
+        defer comp.destroy();
+        var errors = try comp.getAllErrors();
+        defer errors.deinit(gpa);
+        var n: u32 = 0;
+        for (errors.messages()) |i| n += @intFromBool(errors.message(i).tag.code == .W0651);
+        try std.testing.expectEqual(want, n);
     }
 }
 
@@ -680,4 +827,171 @@ test "§9.4/§9.7.3 a recorded task and a status site carry the file and line th
     try std.testing.expect(std.mem.startsWith(u8, text[say..][std.mem.findScalar(u8, text[say..], ',').? + 2 ..], ".file = \""));
     try std.testing.expect(std.mem.find(u8, text[say..], "d.va\", .line = 5,") != null);
     try std.testing.expect(std.mem.find(u8, text, "d.va\", .line = 6 }") != null);
+}
+
+/// Lints `body` (after the disciplines include) and expects a report of
+/// `code` whose primary span is the text `at`, written once in `body`, and,
+/// for a non-empty `label`, a second span on the text `label_at` with that
+/// text.
+fn expectSpan(comptime body: []const u8, code: @import("vams").Diag.Code, at: []const u8, label_at: []const u8, label: []const u8) !void {
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var paths: std.heap.ArenaAllocator = .init(gpa);
+    defer paths.deinit();
+    const src = "`include \"disciplines.vams\"\n" ++ body;
+    const comp = try compileText(paths.allocator(), &tmp, "m.va", src, .{ .target = .lint });
+    defer comp.destroy();
+    var errors = try comp.getAllErrors();
+    defer errors.deinit(gpa);
+    const i = for (errors.messages()) |i| {
+        if (errors.message(i).tag.code == code) break i;
+    } else return error.TestExpectedCode;
+    const loc = errors.message(i).loc;
+    try std.testing.expectEqualStrings(at, src[loc.start..loc.end]);
+    const labels = errors.labels(i);
+    if (label.len == 0) return std.testing.expectEqual(@as(usize, 0), labels.len);
+    try std.testing.expectEqual(@as(usize, 1), labels.len);
+    try std.testing.expectEqualStrings(label_at, src[labels[0].loc.start..labels[0].loc.end]);
+    try std.testing.expectEqualStrings(label, errors.string(labels[0].text));
+}
+
+test "TX2 each report sits where the old driver put it" {
+    // Oracle: the old driver's `-->` lines on the fixtures of
+    // research/plan/rest.md TX2 (comp.xfail's old column), by row.
+    // b genvar_assigned_outside_loop: the target, not the `=`.
+    try expectSpan(
+        \\module m(p); inout p; electrical p; genvar index;
+        \\  analog begin index = 3; I(p) <+ V(p); end
+        \\endmodule
+    , .E0313, "index", "", "");
+    // d replication_negative_count_rejected: the count, not the `{`.
+    try expectSpan(
+        \\module m(p); inout p; electrical p; integer k;
+        \\  analog begin k = {-1{4'd3}}; I(p) <+ V(p) * k; end
+        \\endmodule
+    , .E0327, "-", "", "");
+    // g reject_absdelay_vera_interp_value: the attribute's name.
+    try expectSpan(
+        \\module m(p, n); inout p, n; electrical p, n; real y;
+        \\  analog begin y = absdelay (* vera_interp = 3 *) (V(p, n), 1n); I(p, n) <+ y; end
+        \\endmodule
+    , .E0524, "vera_interp", "", "");
+    // h case_duplicate_default_invalid: the `case`.
+    try expectSpan(
+        \\module m(p); inout p; electrical p; integer s; real x;
+        \\  analog begin s = 1; case (s) 0: x = 1.0; default: x = 2.0; default: x = 3.0; endcase I(p) <+ x; end
+        \\endmodule
+    , .E0427, "case", "", "");
+    // i event_on_a_system_function_rejected: the event expression.
+    try expectSpan(
+        \\module m(p); inout p; electrical p; real x;
+        \\  analog begin @($abstime) x = 1.0; I(p) <+ x; end
+        \\endmodule
+    , .E0706, "$abstime", "", "");
+    // k oomr_variable_read_rejected: the path's first name.
+    try expectSpan(
+        \\module m(p); inout p; electrical p; kid device(p);
+        \\  analog I(p) <+ device.local_value;
+        \\endmodule
+        \\module kid(q); inout q; electrical q; real local_value;
+        \\  analog begin local_value = 1.0; I(q) <+ local_value; end
+        \\endmodule
+    , .E0910, "device", "", "");
+    // q event_bounds_absdelta_negative_delta_rejected: the argument.
+    try expectSpan(
+        \\module m(p); inout p; electrical p; reg sampled;
+        \\  always @(absdelta(V(p), -0.25, 1p, 1m, 1)) sampled = 1;
+        \\  analog I(p) <+ 0.0;
+        \\endmodule
+    , .E0517, "-", "", "");
+    // r initial_value_does_not_fold_rejected: the target.
+    try expectSpan(
+        \\module m(p); inout p; electrical p; integer d;
+        \\  initial d = 1 / 0;
+        \\  analog I(p) <+ V(p);
+        \\endmodule
+    , .E0433, "d", "", "");
+}
+
+test "TX2 step 0: a failure carries a label, a digital function's declaration" {
+    // Oracle: digital_function_from_analog_unsupported's old report (row o):
+    // the call, and `digital_scale` is declared here, without `analog`.
+    try expectSpan(
+        \\module m(p); inout p; electrical p;
+        \\  function real digital_scale; input real value; digital_scale = 2.0 * value; endfunction
+        \\  analog I(p) <+ digital_scale(V(p));
+        \\endmodule
+    , .E0436, "digital_scale", "function", "`digital_scale` is declared here, without `analog`");
+}
+
+test "getAllErrors reads the same diagnostics every time it is called" {
+    // Oracle: the call's own first answer. diff-float's label check reads
+    // the bundle once per unit, and a second call had lost the air
+    // passes' W0650s (`comp.wip` was drained), so units 1 and 2 of
+    // charge_sites_two_on_one_pin "printed no W0650" in process while
+    // `vera-next --lint` printed all three.
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var paths: std.heap.ArenaAllocator = .init(gpa);
+    defer paths.deinit();
+    const src =
+        \\`include "disciplines.vams"
+        \\module m(g, s, d); inout g, s, d; electrical g, s, d;
+        \\  parameter real cgs = 1p; parameter real cgd = 1p;
+        \\  analog begin
+        \\    I(g, s) <+ ddt(cgs * V(g, s));
+        \\    I(g, d) <+ ddt(cgd * V(g, d));
+        \\  end
+        \\endmodule
+        \\
+    ;
+    const comp = try compileText(paths.allocator(), &tmp, "m.va", src, .{ .target = .lint });
+    defer comp.destroy();
+    var counts: [2]usize = .{ 0, 0 };
+    for (&counts) |*n| {
+        var errors = try comp.getAllErrors();
+        defer errors.deinit(gpa);
+        for (errors.messages()) |i| n.* += @intFromBool(errors.message(i).tag.code == .W0650);
+    }
+    try std.testing.expectEqual(@as(usize, 2), counts[0]);
+    try std.testing.expectEqual(counts[0], counts[1]);
+}
+
+test "W0650 reports two units a macro expansion locates at one place, as the old driver did" {
+    // Oracle: the old driver on exhaustive/ddt_charge.va, whose `CHECK`
+    // expands `ddt(c * V(p, n))` twice at one invocation: it warns units 0
+    // and 1 there; the bundle's dedupe (same code, file and start) kept
+    // only unit 0 while the prover rated both `.strict`.
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var paths: std.heap.ArenaAllocator = .init(gpa);
+    defer paths.deinit();
+    const src =
+        \\`include "disciplines.vams"
+        \\`define TWICE(e) x = (e) + (e)
+        \\module m(p, n); inout p, n; electrical p, n; parameter real c = 1p; real x;
+        \\  analog begin
+        \\    `TWICE(ddt(c * V(p, n)));
+        \\    I(p, n) <+ x;
+        \\  end
+        \\endmodule
+        \\
+    ;
+    const comp = try compileText(paths.allocator(), &tmp, "m.va", src, .{ .target = .lint });
+    defer comp.destroy();
+    const strict = for (comp.float.?.verdict.modes) |m| {
+        if (m == .strict) break true;
+    } else false;
+    try std.testing.expect(strict);
+    var n_strict: usize = 0;
+    for (comp.float.?.verdict.modes) |m| n_strict += @intFromBool(m == .strict);
+    var errors = try comp.getAllErrors();
+    defer errors.deinit(gpa);
+    var n: usize = 0;
+    for (errors.messages()) |i| n += @intFromBool(errors.message(i).tag.code == .W0650);
+    try std.testing.expect(n_strict >= 2);
+    try std.testing.expectEqual(n_strict, n);
 }

@@ -8,6 +8,7 @@
 //! - `pub const Span = struct` (`bytes`)
 //! - `pub fn inst(tree: *const Ast, vir: *const Vir, src: Inst.Ref) ?Span`
 //! - `pub fn part(tree: *const Ast, vir: *const Vir, src: Inst.Ref, p: Zcu.Part) ?Span`
+//! - `pub fn hasToken(vir: *const Vir, r: Inst.Ref) bool`
 //! - `pub const Place = struct`, `pub fn placeDisplays(gpa: std.mem.Allocator, ip: *InternPool, device: *Air.Device, srcs: []const Sema.Analysis.Src, where: anytype) std.mem.Allocator.Error!void`
 
 const std = @import("std");
@@ -48,6 +49,16 @@ pub fn inst(tree: *const Ast, vir: *const Vir, src: Inst.Ref) ?Span {
     return .{ .token = instToken(tree, vir, src) orelse return null };
 }
 
+/// Whether `r` is an instruction with a token of its own (a literal has
+/// none: `inst` locates it nowhere).
+pub fn hasToken(vir: *const Vir, r: Inst.Ref) bool {
+    const i = r.toIndex() orelse return false;
+    return switch (Inst.dataKind(vir.instructions.items(.tag)[@backingInt(i)])) {
+        .int, .float, .str => false,
+        else => true, // else: a node or a name
+    };
+}
+
 /// Where part `p` of instance `src` was written, as the old elaborators
 /// located it: the first token of its k-th connection or parameter value
 /// (a named one's `.`; `value` its expression), a defparam's target name
@@ -83,6 +94,7 @@ pub fn part(tree: *const Ast, vir: *const Vir, src: Inst.Ref, p: Zcu.Part) ?Span
                 else => inst(tree, vir, src),
             };
         },
+        .bound => |k| return .{ .token = bound(tree, vir, src, k) orelse return inst(tree, vir, src) },
         // The token before argument k: the `,` that opened it.
         .before_arg => |k| {
             const t = itemStart(tree, argOpen(tree, vir, src) orelse return inst(tree, vir, src), k) orelse return inst(tree, vir, src);
@@ -277,6 +289,27 @@ fn argOpen(tree: *const Ast, vir: *const Vir, src: Inst.Ref) ?Token {
     if (tree.tokenTag(t + 1) == .l_paren and tree.tokenTag(t) != .at_sign) return t + 1;
     // An `@( fn(...) )` statement: the event function's own `(`.
     if (tree.tokenTag(t) == .at_sign and tree.tokenTag(t + 1) == .l_paren and tree.tokenTag(t + 3) == .l_paren) return t + 3;
+    return null;
+}
+
+/// The first token of bound `k` (0 or 1) of part-select `src`: after its
+/// `[`, or after the `:` (of `+:`, `-:` too) at the bracket's own depth.
+fn bound(tree: *const Ast, vir: *const Vir, src: Inst.Ref, k: u32) ?Token {
+    assert(k < 2);
+    var t = instToken(tree, vir, src) orelse return null;
+    // Bounded by the token count: each turn moves one token on.
+    while (tree.tokenTag(t) != .l_bracket) : (t += 1) if (tree.tokenTag(t) == .eof) return null;
+    if (k == 0) return t + 1;
+    var depth: u32 = 0;
+    t += 1;
+    while (tree.tokenTag(t) != .eof) : (t += 1) switch (tree.tokenTag(t)) {
+        .l_paren, .l_bracket, .l_brace => depth += 1,
+        .r_paren, .r_bracket, .r_brace => if (depth == 0) return null else {
+            depth -= 1;
+        },
+        .colon => if (depth == 0) return t + 1,
+        else => {}, // else: an operand's token
+    };
     return null;
 }
 

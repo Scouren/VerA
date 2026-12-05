@@ -53,12 +53,15 @@ pub const stack_size: usize = State.stack_size;
 /// it left open (§17.2.1).
 pub fn run(s: *State) State.Error!void {
     var result: State.Error!void = {};
-    const t = std.Thread.spawn(.{ .stack_size = stack_size }, struct {
-        fn go(st: *State, r: *State.Error!void) void {
-            r.* = Interp.run(st);
-        }
-    }.go, .{ s, &result }) catch return error.OutOfMemory;
-    t.join();
+    // Single-threaded (wasm32-wasi): the run takes the caller's stack.
+    if (@import("builtin").single_threaded) result = Interp.run(s) else {
+        const t = std.Thread.spawn(.{ .stack_size = stack_size }, struct {
+            fn go(st: *State, r: *State.Error!void) void {
+                r.* = Interp.run(st);
+            }
+        }.go, .{ s, &result }) catch return error.OutOfMemory;
+        t.join();
+    }
     files.closeAll(s);
     return result;
 }

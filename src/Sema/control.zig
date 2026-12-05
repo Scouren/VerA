@@ -312,7 +312,7 @@ fn stmt(s: *Sema, b: *Block, i: Inst.Index, tag: Inst.Tag) Allocator.Error!void 
     switch (tag) {
         .block => try block(s, b, decl.payloadOf(vir, Inst.Block, i), i.toRef()),
         .condbr => try condbr.lower(s, b, decl.payloadOf(vir, Inst.CondBr, i)),
-        .case => try @import("case.zig").lower(s, b, decl.payloadOf(vir, Inst.Case, i)),
+        .case => try @import("case.zig").lower(s, b, decl.payloadOf(vir, Inst.Case, i), i.toRef()),
         .loop => try condbr.loop(s, b, decl.payloadOf(vir, Inst.Loop, i)),
         .repeat => try condbr.repeat(s, b, decl.payloadOf(vir, Inst.Repeat, i)),
         .store => {
@@ -512,12 +512,13 @@ fn blockBody(s: *Sema, b: *Block, x: Inst.Block, src: Inst.Ref) Allocator.Error!
 }
 
 /// §5.10.4 `-> ev`: the event's flag set for this evaluation. A.6.4 lists
-/// it under `analog_event_statement` only (E0434); a hierarchical event is
-/// E0235.
+/// it under `analog_event_statement` only (E0434); a name no declaration
+/// gives is E0705, as in an event control; a hierarchical event is E0235.
 fn trigger(s: *Sema, b: *Block, target: Inst.Ref, src: Inst.Ref) Allocator.Error!void {
     const vir = b.unit.vir;
     const i = target.toIndex() orelse return;
     const tag = vir.instructions.items(.tag)[@backingInt(i)];
+    if (tag == .str_ref) return s.fail(.E0705, b.unit.file, target, "`{s}`", .{vir.string(vir.instructions.items(.data)[@backingInt(i)].str_tok.start)});
     if (tag != .decl_ref and tag != .elem) return s.fail(.E0235, b.unit.file, src, "§5.10.4: a hierarchical named event trigger in an analog block", .{});
     if (!b.in_event) return s.failRule(.{ .help = "only `@(<event>) -> ev;` is legal" }, .E0434, b.unit.file, src, "", .{});
     try assignTo(s, b, target, .{ .ref = .fromIntern(.one), .ty = .integer }, src);
@@ -753,12 +754,13 @@ fn eventExpr(s: *Sema, b: *Block, r: vams.Vir.Inst.Ref, src: Inst.Ref) Allocator
                 try s.fail(.E0513, b.unit.file, r, "", .{});
                 return null;
             }
+            // At the event expression, as the old report.
             const tag = vams.SysFn.Tag.fromName(name) orelse {
-                try s.fail(.E0706, b.unit.file, src, "", .{});
+                try s.fail(.E0706, b.unit.file, r, "", .{});
                 return null;
             };
             if (vams.SysFn.get(tag).family != .event) {
-                try s.fail(.E0706, b.unit.file, src, "", .{});
+                try s.fail(.E0706, b.unit.file, r, "", .{});
                 return null;
             }
             const vargs = vir.list(Inst.Ref, c.args);
@@ -805,7 +807,12 @@ fn eventExpr(s: *Sema, b: *Block, r: vams.Vir.Inst.Ref, src: Inst.Ref) Allocator
             const named = vir.instructions.items(.tag)[@backingInt(base)] == .decl_ref and
                 vir.instructions.items(.tag)[@backingInt(decl.canonical(vir, vir.instructions.items(.data)[@backingInt(base)].decl_tok.decl))] == .event;
             if (!named) {
-                try s.fail(.E0706, b.unit.file, src, "", .{});
+                // §5.10.4: a declared name that is no `event` (a variable, a
+                // net) is no named event either.
+                if (vir.instructions.items(.tag)[@backingInt(base)] == .decl_ref) {
+                    const d = decl.canonical(vir, vir.instructions.items(.data)[@backingInt(base)].decl_tok.decl);
+                    try s.fail(.E0705, b.unit.file, r, "`{s}`", .{vir.string(decl.nameOf(vir, d))});
+                } else try s.fail(.E0706, b.unit.file, src, "", .{});
                 return null;
             }
             return try expr.toBool(s, b, try expr.lower(s, b, r));

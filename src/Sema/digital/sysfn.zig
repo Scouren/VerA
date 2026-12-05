@@ -93,7 +93,7 @@ pub fn sysType(l: *Lower, i: Inst.Index) Error!Type {
         .signed, .unsigned => blk: {
             if (s.args.len != 1) return l.refuse("$signed/$unsigned without one argument");
             const t = try expr.typeValue(l, s.args[0]);
-            if (t.real) return l.refuse("$signed of a real");
+            if (t.real) return l.reject(l.frame, s.args[0], "$signed/$unsigned require exactly one integral argument");
             break :blk .{ .width = t.width, .signed = s.f == .signed };
         },
         .clog2, .rtoi, .random, .test_plusargs, .value_plusargs => .{ .width = 32, .signed = true },

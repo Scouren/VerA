@@ -350,7 +350,7 @@ pub fn declare(s: *Sema, unit: *Unit, kind: Kind) Allocator.Error!void {
                 .real, .realtime => .real,
                 .integer, .time, .reg, .none => .integer,
                 .string => {
-                    try s.fail(.E0437, unit.file, d.toRef(), "`{s}` is a digital `string`, and Table 7-1 converts only integer, bit and real values", .{vir.string(decl.nameOf(vir, d))});
+                    try s.fail(.E0437, unit.file, firstWrite(vir, d) orelse d.toRef(), "`{s}` is a digital `string`, and Table 7-1 converts only integer, bit and real values", .{vir.string(decl.nameOf(vir, d))});
                     _ = unit.xz.remove(d);
                     continue;
                 },
@@ -608,6 +608,21 @@ pub fn isMixed(s: *Sema, unit: *Unit) Allocator.Error!bool {
 
 // ---- private ----
 
+/// The target of the first assignment to variable `d` in its file (the
+/// instructions are in source order), or null for none.
+fn firstWrite(vir: *const Vir, d: Inst.Index) ?Inst.Ref {
+    for (vir.instructions.items(.tag), 0..) |tag, k| {
+        const i: Inst.Index = @fromBackingInt(@intCast(k));
+        const lhs = switch (tag) {
+            .store, .store_nb, .proc_assign, .force => decl.payloadOf(vir, Inst.Bin, i).lhs,
+            .store_timed, .store_nb_timed => decl.payloadOf(vir, Inst.Timed, i).lhs,
+            else => continue, // else: assigns nothing
+        };
+        if (base(vir, lhs) == d) return lhs;
+    }
+    return null;
+}
+
 /// Whether declaration `d` (its first instruction) is a value of the
 /// discrete domain (§7.2, §3.7): a variable; a `wreal` net or port; a port
 /// declared a variable; a net or port of a discipline that is not
@@ -804,7 +819,8 @@ fn initialBody(s: *Sema, unit: *Unit, b: Vir.Body, depth: u32) Allocator.Error!v
             const d = decl.canonical(vir, vir.instructions.items(.data)[@backingInt(t)].decl_tok.decl);
             if (vir.instructions.items(.tag)[@backingInt(d)] != .variable) continue;
             const c = (try decl.foldRef(s, unit, x.rhs)) orelse {
-                try s.fail(.E0433, unit.file, i.toRef(), "`{s}` is assigned a value that is not constant", .{vir.string(decl.nameOf(vir, d))});
+                const note = "an initial block runs once, before the analysis, so a value it computes from anything the analysis produces does not exist yet";
+                try s.failRule(.{ .note = note }, .E0433, unit.file, x.lhs, "`{s}` is assigned a value that is not constant", .{vir.string(decl.nameOf(vir, d))});
                 continue;
             };
             try unit.initial.put(s.arena, d, c);

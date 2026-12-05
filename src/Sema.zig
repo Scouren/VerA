@@ -15,7 +15,7 @@
 //! - `pub const Config = struct` (`Roots`, `Override`)
 //! - `pub fn elaborate(zcu: *Zcu, config: Config) Allocator.Error!void`
 //! - `pub const Analysis = struct` (`Src`, `deinit`), `pub const Vpi`, `pub const VpiUnit` (`bindOf`), `pub const VpiCall`
-//! - lowering's types: `pub const Ty`, `pub const Value`, `pub const Slot`, `pub const Bind`, `pub const Unit`, `pub const Bridged`, `pub const PrimBridge`, `pub const ContribKey`, `pub const Block` (`Loop`, `Label`, `restricted`, `child`)
+//! - lowering's types: `pub const Ty`, `pub const Value`, `pub const Slot`, `pub const Bind`, `pub const Unit`, `pub const Bridged`, `pub const PrimBridge`, `pub const AliasChoice`, `pub const ContribKey`, `pub const Block` (`Loop`, `Label`, `restricted`, `child`)
 //! - `pub fn analyze(zcu: *Zcu) Allocator.Error!?Analysis`
 //! - `pub fn addInst(s: *Sema, b: *Block, inst: Air.Inst) Allocator.Error!Air.Inst.Ref`
 //! - `pub fn setSrc(s: *Sema, i: Air.Inst.Index, file: Zcu.File.Index, src: Inst.Ref) Allocator.Error!void`
@@ -72,6 +72,12 @@ prologue: std.ArrayList(Air.Inst.Index) = .empty,
 units: std.ArrayList(Unit) = .empty,
 /// A net's flat name to its `device.nodes` row (decl.zig).
 node_rows: std.AutoHashMapUnmanaged(InternPool.String, Air.Device.Node.Index) = .empty,
+/// §9.20 every analog_net_reference an alias call named so far, by unit
+/// instance and declaration (alias.zig).
+alias_home: std.AutoHashMapUnmanaged(struct { Zcu.Instance.Index, Vir.Inst.Index }, void) = .empty,
+/// §9.20 a net's declared node to the aliases a parameter chooses among,
+/// in call order, over `base` (alias.zig writes, access.zig `probeOf` reads).
+alias_runtime: std.AutoHashMapUnmanaged(Air.Device.Node.Index, AliasChoice) = .empty,
 /// §5.4.2 a node pair to its flow unknown (access.zig).
 flow_rows: std.AutoHashMapUnmanaged([2]Air.Device.Node.Index, Air.Device.Node.Index) = .empty,
 /// §7.8.4 each bridged child port to its bridge's lower net and (once
@@ -342,6 +348,14 @@ pub const Value = struct {
     ty: Ty,
 };
 
+/// §9.20 the aliases of one net that parameters choose among: the node it
+/// reads when no entry's conditions hold, then each entry's target under
+/// the `if` arms (of `unit`'s Vir) that enclose its call.
+pub const AliasChoice = struct {
+    base: Air.Device.Node.Index,
+    entries: std.ArrayList(struct { target: Air.Device.Node.Index, unit: *Unit, conds: []const Block.Cond }) = .empty,
+};
+
 /// A variable's slot: its `alloc` and its type.
 pub const Slot = struct { alloc: Air.Inst.Index, ty: Ty };
 
@@ -516,6 +530,9 @@ pub const Block = struct {
     /// How many of `conditional` read only constants and parameters, which
     /// elaboration folds (`op.isParamStatic`; §5.6.7's test).
     param_static: u32 = 0,
+    /// Inside `analog initial`: the static `if` arms enclosing this body,
+    /// outermost first (condbr.zig), for a §9.20 alias a parameter chooses.
+    conds: []const Cond = &.{},
 
     /// A loop's targets: the `block` a `break` leaves and the one a
     /// `continue` leaves (the step follows it).
@@ -523,6 +540,8 @@ pub const Block = struct {
     /// A §5.3.2 named block: its name, the `block` a `disable` leaves, and
     /// whether one does.
     pub const Label = struct { name: []const u8, exit: Air.Inst.Index, up: ?*const Label, disabled: *bool };
+    /// An `if` arm: its condition, and whether the arm is its `then`.
+    pub const Cond = struct { e: Inst.Ref, pol: bool };
 
     /// The context §4.7.1 and §5.2.1 restrict (an analog function, an
     /// analog initial block), or null.
@@ -534,7 +553,7 @@ pub const Block = struct {
 
     /// A child of `parent`: the same instance and restrictions, no instructions.
     pub fn child(parent: *Block) Block {
-        return .{ .parent = parent, .unit = parent.unit, .loop = parent.loop, .conditional = parent.conditional, .runtime = parent.runtime, .analog_initial = parent.analog_initial, .in_event = parent.in_event, .path = parent.path, .function = parent.function, .label = parent.label, .nodiff = parent.nodiff, .timepoint = parent.timepoint, .interp = parent.interp, .lte = parent.lte, .analog_for = parent.analog_for, .param_static = parent.param_static, .in_d2a = parent.in_d2a };
+        return .{ .parent = parent, .unit = parent.unit, .loop = parent.loop, .conditional = parent.conditional, .runtime = parent.runtime, .analog_initial = parent.analog_initial, .in_event = parent.in_event, .path = parent.path, .function = parent.function, .label = parent.label, .nodiff = parent.nodiff, .timepoint = parent.timepoint, .interp = parent.interp, .lte = parent.lte, .analog_for = parent.analog_for, .param_static = parent.param_static, .in_d2a = parent.in_d2a, .conds = parent.conds };
     }
 };
 
@@ -548,6 +567,14 @@ pub const Why = struct {
     help: []const u8 = "",
     /// The did-you-mean that rewrites the report's span (`Failure.suggest`).
     suggest: []const u8 = "",
+    /// A second location, in the failure's file, and its words
+    /// (`Failure.label_src`, `Failure.label`).
+    label_src: Inst.Ref = .none,
+    label: []const u8 = "",
+    /// The words beside the caret, and the text to insert at the report
+    /// (`Failure.point`, `Failure.insert`).
+    point: []const u8 = "",
+    insert: []const u8 = "",
 };
 
 const Sema = @This();
@@ -571,6 +598,7 @@ pub fn elaborate(zcu: *Zcu, config: Config) Allocator.Error!void {
     try checks.run(&s);
     const roots = try pickRoots(&s);
     const waiting = try walk.run(&s, roots);
+    try defparam.scoped(&s, waiting);
     try connect.run(&s, waiting);
     try defparam.reportUnused(&s, waiting);
     assert(zcu.instances.len >= roots.len);
@@ -653,7 +681,8 @@ pub fn fail(s: *Sema, code: Diag.Code, file: Zcu.File.Index, src: Inst.Ref, comp
 /// `fail` naming the rule that refused, what its old words quote, and the
 /// part of the instance it is about.
 pub fn failRule(s: *Sema, why: Why, code: Diag.Code, file: Zcu.File.Index, src: Inst.Ref, comptime fmt: []const u8, args: anytype) Allocator.Error!void {
-    assert(why.rule != .none or why.part != .whole or why.note.len + why.help.len + why.suggest.len != 0);
+    assert(why.rule != .none or why.part != .whole or why.note.len + why.help.len + why.suggest.len + why.label.len + why.point.len + why.insert.len != 0);
+    assert((why.label_src == .none) == (why.label.len == 0));
     try s.fail(code, file, src, fmt, args);
     const row = s.zcu.failed.len - 1;
     s.zcu.failed.items(.rule)[row] = why.rule;
@@ -663,6 +692,10 @@ pub fn failRule(s: *Sema, why: Why, code: Diag.Code, file: Zcu.File.Index, src: 
     s.zcu.failed.items(.note)[row] = try s.zcu.intern_pool.getString(s.gpa, why.note);
     s.zcu.failed.items(.help)[row] = try s.zcu.intern_pool.getString(s.gpa, why.help);
     s.zcu.failed.items(.suggest)[row] = try s.zcu.intern_pool.getString(s.gpa, why.suggest);
+    s.zcu.failed.items(.label_src)[row] = why.label_src;
+    s.zcu.failed.items(.label)[row] = try s.zcu.intern_pool.getString(s.gpa, why.label);
+    s.zcu.failed.items(.point)[row] = try s.zcu.intern_pool.getString(s.gpa, why.point);
+    s.zcu.failed.items(.insert)[row] = try s.zcu.intern_pool.getString(s.gpa, why.insert);
 }
 
 /// `fail` about argument `k` of call `call`, whose written arguments are
@@ -670,15 +703,9 @@ pub fn failRule(s: *Sema, why: Why, code: Diag.Code, file: Zcu.File.Index, src: 
 /// token, the old `mainTok(arg)`), else at the call with `Part.arg` (a
 /// literal has no instruction; `locate.part` finds its token).
 pub fn failArg(s: *Sema, code: Diag.Code, file: Zcu.File.Index, call: Inst.Ref, args: []const Inst.Ref, k: usize, comptime fmt: []const u8, fmt_args: anytype) Allocator.Error!void {
-    if (k < args.len) if (args[k].toIndex()) |i| {
-        // A literal's instruction carries no token (`locate.inst`).
-        const vir = &s.zcu.files.items(.vir)[@backingInt(file)];
-        const literal = switch (Inst.dataKind(vir.instructions.items(.tag)[@backingInt(i)])) {
-            .int, .float, .str => true,
-            else => false, // else: a node or a name: its own token
-        };
-        if (!literal) return s.fail(code, file, args[k], fmt, fmt_args);
-    };
+    // A literal's instruction carries no token (`locate.inst`).
+    const vir = &s.zcu.files.items(.vir)[@backingInt(file)];
+    if (k < args.len and @import("Sema/locate.zig").hasToken(vir, args[k])) return s.fail(code, file, args[k], fmt, fmt_args);
     return s.failRule(.{ .part = .{ .arg = @intCast(k) } }, code, file, call, fmt, fmt_args);
 }
 

@@ -62,9 +62,13 @@ pub fn cellsOf(s: *Sema, b: *Block, r: Inst.Ref, src: Inst.Ref) Allocator.Error!
             const f1 = ((try decl.foldRef(s, b.unit, x.b)) orelse return null).asIntExact() orelse return null;
             const f2 = ((try decl.foldRef(s, b.unit, x.c)) orelse return null).asIntExact() orelse return null;
             const part: [2]i64 = if (tag == .slice) .{ f1, f2 } else @import("net.zig").indexedRange(d, f1, f2, tag == .slice_down);
-            for (part, [_]Inst.Ref{ x.b, x.c }) |k, at| if (k < @min(d[0], d[1]) or k > @max(d[0], d[1])) {
-                // At the bound that left the range (a `+:`/`-:` width: the slice).
-                try s.fail(.E0310, b.unit.file, if (tag == .slice and at.toIndex() != null) at else src, "index {d} is outside `{s}[{d}:{d}]`", .{ k, whole.name, d[0], d[1] });
+            for (part, [_]Inst.Ref{ x.b, x.c }, 0..) |k, at, n| if (k < @min(d[0], d[1]) or k > @max(d[0], d[1])) {
+                // At the bound that left the range, a literal one by its
+                // token (a `+:`/`-:` width: the slice).
+                const located = @import("locate.zig").hasToken(vir, at);
+                const why: Sema.Why = .{ .part = if (tag == .slice and !located) .{ .bound = @intCast(n) } else .whole };
+                const where = if (tag != .slice) src else if (located) at else i.toRef();
+                if (why.part == .whole) try s.fail(.E0310, b.unit.file, where, "index {d} is outside `{s}[{d}:{d}]`", .{ k, whole.name, d[0], d[1] }) else try s.failRule(why, .E0310, b.unit.file, where, "index {d} is outside `{s}[{d}:{d}]`", .{ k, whole.name, d[0], d[1] });
                 return null;
             };
             const off: u32 = @intCast(if (d[0] >= d[1]) d[0] - part[0] else part[0] - d[0]);

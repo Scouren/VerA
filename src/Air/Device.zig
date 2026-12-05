@@ -218,7 +218,9 @@ pub const Param = struct {
 };
 
 /// §3.4.2 one `from` or `exclude` range; a bound is null when it does not
-/// fold over literals (or is a string set's).
+/// fold over literals (or is a string set's). Such a bound that reads the
+/// card (`from (a:inf)`) is `lo_ref`/`hi_ref`: a real expression over the
+/// card rows in the prologue, `.none` when it has none.
 pub const Range = struct {
     exclude: bool,
     lo: ?f64,
@@ -226,6 +228,8 @@ pub const Range = struct {
     lo_closed: bool,
     hi_closed: bool,
     strings: bool,
+    lo_ref: Air.Inst.Ref = .none,
+    hi_ref: Air.Inst.Ref = .none,
 };
 
 /// §4.4 the access a contribution targets.

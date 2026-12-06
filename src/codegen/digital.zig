@@ -21,7 +21,7 @@ const Allocator = std.mem.Allocator;
 const std_sim = @import("std_sim");
 const Diag = @import("vams").Diag;
 const contract = @import("contract");
-const native_step = @import("digital_next/native.zig");
+const native_step = @import("digital/native.zig");
 
 /// One port of the top module, in port-list order, as the device reads it.
 pub const Port = struct {

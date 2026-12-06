@@ -347,7 +347,7 @@ pub fn scratchDir(comp: *Compilation) ![]const u8 {
 // ---- private ----
 
 /// `.v --emit-exe`: an executable that runs the lowered Program through
-/// `std_sim.exe`, as `--run` does (`codegen.digital_next.writeExe`), built
+/// `std_sim.exe`, as `--run` does (`codegen.digital.writeExe`), built
 /// through `link` under `--work-dir` (default `.zig-cache/vera-tb`), named
 /// for the input's stem; `main` prints its path.
 fn digitalExe(comp: *Compilation) !?Job {
@@ -358,7 +358,7 @@ fn digitalExe(comp: *Compilation) !?Job {
     for (sources, all) |*s, d| s.* = .{ .name = d.name, .text = d.text };
     var root: Io.Writer.Allocating = .init(a);
     const sites = try runSites(comp);
-    try codegen_mod.digital_next.writeExe(&root.writer, a, &comp.lowered.?.program, sources, sites.pc, sites.check, c.event_budget);
+    try codegen_mod.digital.writeExe(&root.writer, a, &comp.lowered.?.program, sources, sites.pc, sites.check, c.event_budget);
     const slots = try a.alloc(link_mod.Server, c.thread_limit);
     var q: link_mod.Queue = .init(slots);
     const mods = try engineModules(a, c) ++ try simModules(a, c);
@@ -460,13 +460,13 @@ fn behavioural(comp: *Compilation) !?Job {
     return null;
 }
 
-/// A `.v` top as a contract device (`codegen.digital_next.writeDevice`):
+/// A `.v` top as a contract device (`codegen.digital.writeDevice`):
 /// E1103 when it cannot be one, W1155 when its tick is 1 s, then the
 /// target's link (`--check`, `--emit-so`) or the text (`--emit-zig`).
 fn digitalDevice(comp: *Compilation) !?Job {
     const c = comp.config;
     const a = comp.arena();
-    const dn = codegen_mod.digital_next;
+    const dn = codegen_mod.digital;
     if (c.target == .osdi) return notBuilt(comp, .digital_device, "the digital device backend (a .v --emit-osdi)");
     const l = &comp.lowered.?;
     const ports = try topPorts(comp);
@@ -488,9 +488,9 @@ fn digitalDevice(comp: *Compilation) !?Job {
 }
 
 /// The root's ports as the device reads them (`Lowered.ports`).
-fn topPorts(comp: *Compilation) ![]const codegen_mod.digital_next.Port {
+fn topPorts(comp: *Compilation) ![]const codegen_mod.digital.Port {
     const l = &comp.lowered.?;
-    const out = try comp.arena().alloc(codegen_mod.digital_next.Port, l.ports.len);
+    const out = try comp.arena().alloc(codegen_mod.digital.Port, l.ports.len);
     for (out, l.ports) |*o, p| o.* = .{ .name = p.name, .dir = switch (p.dir) {
         .input => .input,
         .output => .output,

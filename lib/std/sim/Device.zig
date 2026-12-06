@@ -55,7 +55,7 @@ const Bit = logic.Bit;
 /// the top module's port slot `slot`.
 pub const Pin = struct { out: bool, slot: u32, bit: u32 };
 
-/// What `codegen/digital_next`'s device root passes `Device`, all comptime.
+/// What `codegen/digital`'s device root passes `Device`, all comptime.
 pub const Spec = struct {
     /// The pins' enum, `U` of the device.
     U: type,

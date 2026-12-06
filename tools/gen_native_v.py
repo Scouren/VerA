@@ -13,7 +13,7 @@ Deterministic in `SEED` alone (`random.seed(SEED)`): regs of widths
 {1, 7, 8, 31, 32, 33, 63, 64, 65}, signed and unsigned, each initialised
 from a sized constant with an x or z bit one time in four; 256 `initial`
 assignments of random expression trees (depth <= 4) over
-`src/codegen/digital_next/native.zig`'s inlined operators (the four
+`src/codegen/digital/native.zig`'s inlined operators (the four
 arithmetic and bitwise binary ops, the six reductions, the shifts, the
 relational and logical ops, `?:`, a constant part-select) and, for a
 quarter of them, a `case`/`casez`/`casex` of 4 arms in place of a plain

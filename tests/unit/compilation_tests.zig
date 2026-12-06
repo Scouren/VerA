@@ -86,7 +86,7 @@ test "--emit-zig through the spine is the stages chained by hand, byte for byte"
     defer a.deinit(gpa);
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
-    const roots = try codegen.floatRoots(arena.allocator(), &a.air, &a.device);
+    const roots = try Air.Float.roots(arena.allocator(), &a.air, &a.device);
     const params = try arena.allocator().alloc(Air.Float.Param, a.device.params.len);
     for (params, 0..) |*p, k| p.* = .{ .ranges = try backendRanges(arena.allocator(), a.device.paramRanges(@fromBackingInt(@intCast(k)))) };
     var wip: vams.Diag.Wip = .init(gpa);

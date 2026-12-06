@@ -509,7 +509,7 @@ fn refuseMovingSeed(dg: *DeclGen) DeclGen.Error!void {
         if (r.toIndex() != null) break true;
     } else false;
     if (!any) return;
-    var inv = try Air.Setup.dataInvariance(dg.gpa, dg.air.*, dg.ip, &@import("sema").call_facts.table);
+    var inv = try Air.Setup.dataInvariance(dg.gpa, dg.air.*, dg.ip, &Air.call_facts.table.values);
     defer inv.deinit(dg.gpa);
     const tags = dg.air.instructions.items(.tag);
     const datas = dg.air.instructions.items(.data);

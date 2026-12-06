@@ -460,7 +460,7 @@ src/Sema/array.zig	keep
 src/Sema/attr.zig	keep				
 src/Sema/bits.zig	keep				
 src/Sema/branch.zig	keep				
-src/Sema/call_facts.zig	keep				
+src/Sema/call_facts.zig	move	src/Air/call_facts.zig		AA2	
 src/Sema/case.zig	keep				
 src/Sema/case_eq.zig	keep				
 src/Sema/checks.zig	keep				
@@ -517,7 +517,7 @@ src/Sema/eval_1364.zig	keep
 src/Sema/eval_1364_fn.zig	keep				
 src/Sema/eval_fn.zig	keep				
 src/Sema/expr.zig	keep				
-src/Sema/filter.zig	keep				
+src/Sema/filter.zig	keep			AA2	its encoding (Form, Cascade, decode, refusal, int) moved to src/Air/filter.zig
 src/Sema/finite.zig	keep				
 src/Sema/fold.zig	keep				
 src/Sema/format.zig	keep				

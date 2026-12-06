@@ -1,4 +1,4 @@
-//! The float verdict job (research/airpasses.md T1): `codegen.floatRoots`'
+//! The float verdict job (research/airpasses.md T1): `Air.Float.roots`'
 //! and the device's bare rows named and located as the user wrote them —
 //! `V(hi,lo)`/`I(hi,lo)` at the first `<+` that opened a contribution row,
 //! a parameter at its declaration, a probe by its node — so §4.3.2's
@@ -17,20 +17,19 @@ const Allocator = std.mem.Allocator;
 const vams = @import("vams");
 const Air = @import("air");
 const InternPool = @import("intern_pool");
-const codegen = @import("codegen");
 const sema = @import("sema");
 const Compilation = @import("../Compilation.zig");
 const errors = @import("errors.zig");
 const Device = Air.Device;
 
-/// The float verdict over codegen's roots (§11.9), each parameter's
+/// The float verdict over `Air.Float.roots` (§11.9), each parameter's
 /// ranges its box; a §4.3.2 error stops here.
 pub fn run(comp: *Compilation) !bool {
     const an = &comp.analysis.?;
     const a = comp.arena();
     const ip = &comp.zcu.intern_pool;
     const device = &an.device;
-    const roots = try codegen.floatRoots(a, &an.air, device);
+    const roots = try Air.Float.roots(a, &an.air, device);
     assert(roots.len == device.contributions.len);
     const locs = try instLocs(a, comp);
 
@@ -38,7 +37,7 @@ pub fn run(comp: *Compilation) !bool {
     // between the Newton iterations of one timepoint is E0531 (the old
     // `prepare.reportTimepoints`).
     for (device.timepoints.items) |region| {
-        const v = try Air.Setup.timepoint(comp.gpa, an.air, ip, &sema.call_facts.table, region) orelse continue;
+        const v = try Air.Setup.timepoint(comp.gpa, an.air, ip, &Air.call_facts.table.values, region) orelse continue;
         // The old backend refused here, after its codegen line (`backend.codegen`'s).
         if (comp.outputs.status == 0) try comp.outputs.err.print(a, "error: {s}: codegen refused a construct; generated output is not usable\n", .{comp.config.paths[0]});
         comp.outputs.status = 1;
@@ -51,7 +50,6 @@ pub fn run(comp: *Compilation) !bool {
     const probe_names = try a.alloc([]const u8, device.nodes.len);
     for (probe_names, 0..) |*n, k| n.* = Device.nodeName(device, ip, @fromBackingInt(@as(u32, @intCast(k))));
 
-    assert(sema.call_facts.table.len == @typeInfo(vams.SysFn.Tag).@"enum".field_names.len);
     const w0650_before = comp.wip.countOf(.W0650);
     const deduped_before = comp.wip.deduped;
     comp.float = try Air.Float.analyze(comp.gpa, an.air, ip, .{
@@ -60,7 +58,7 @@ pub fn run(comp: *Compilation) !bool {
         .locs = locs,
         .probe_names = probe_names,
         .unknown_bound = comp.config.unknown_bound,
-        .calls = &sema.call_facts.table,
+        .calls = &Air.call_facts.table.values,
     }, &comp.wip);
     // The block and the device agree (diag-text Z3): one W0650 per unit
     // compiled `.strict`, when the warning is on and the model is accepted.
@@ -90,7 +88,7 @@ pub fn instLocs(a: Allocator, comp: *Compilation) Allocator.Error![]const vams.D
 /// Names and locates each contribution root as the user wrote its first
 /// `<+` (`V(hi,lo)`/`I(hi,lo)`, ground spelled `gnd` by `Device.nodeName`):
 /// W0650's headline. Asserts every root gets one: a pass input built with
-/// no name is the bug class `floatRoots` used to leave (airpasses.md §0).
+/// no name is the bug class `Air.Float.roots` used to leave (airpasses.md §0).
 fn nameRoots(a: Allocator, roots: []Air.Float.Root, device: *const Device, ip: *const InternPool, locs: []const vams.Diag.Loc, srcs: []const sema.Sema.Analysis.Src) Allocator.Error!void {
     assert(roots.len == device.contributions.len);
     const access = device.contributions.items(.access);

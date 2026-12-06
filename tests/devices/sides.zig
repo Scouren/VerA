@@ -1,5 +1,5 @@
 //! test-devices' device of one fixture: the preprocessor's text through
-//! vams, Sema, `Air.Float` over `codegen.floatRoots`, `codegen.generate`
+//! vams, Sema, `Air.Float` over `Air.Float.roots`, `codegen.generate`
 //! strict and versioned, with the card the oracle draws parameters from.
 //! The preprocessor is `vams.Preprocessor`, run as the driver runs it.
 //! No LRM clause: the oracle's input, not its judge.
@@ -189,7 +189,7 @@ pub fn new(gpa: Allocator, arena: Allocator, io: Io, path: []const u8, source: [
     const ip = &zcu.intern_pool;
 
     // The verdict over codegen's roots, each parameter's ranges its box.
-    const roots = try codegen.floatRoots(arena, &a.air, &a.device);
+    const roots = try Air.Float.roots(arena, &a.air, &a.device);
     const fd_skip = try fdSkipMask(arena, &a.air, &a.device, roots);
     const params = try arena.alloc(Air.Float.Param, a.device.params.len);
     for (params, 0..) |*p, k| p.* = .{ .ranges = try floatRanges(arena, a.device.paramRanges(@fromBackingInt(@intCast(k)))) };

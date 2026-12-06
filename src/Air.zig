@@ -31,6 +31,7 @@
 //! - `pub const print`, `pub const Verify`, `pub const interp`: the files under `Air/`
 //! - `pub const Interval`, `pub const Float`, `pub const Setup`: the passes
 //! - `pub const Device`: the device tables beside a body
+//! - `pub const call_facts`: the callee facts table; `pub const filter`: the filter cascade's operand encoding
 //! - `pub const Inst = struct` (`Index`, `Ref` (`fromIndex`, `fromIntern`, `toIndex`, `toInterned`), `Tag`, `Data`)
 //! - `pub const ExtraIndex = enum(u32)`
 //! - `pub const Block`, `pub const CondBr`, `pub const Bin`, `pub const Call`, `pub const Elem`, `pub const ElemAssign`: the `extra` payloads
@@ -67,6 +68,10 @@ pub const Float = @import("Air/Float.zig");
 pub const Setup = @import("Air/Setup.zig");
 /// The device tables Sema writes beside a body.
 pub const Device = @import("Air/Device.zig");
+/// What the passes know of each `SysFn.Tag` callee (`CallFacts` per tag).
+pub const call_facts = @import("Air/call_facts.zig");
+/// The planned `laplace_*`/`zi_*` call's operand encoding (Sema writes, codegen reads).
+pub const filter = @import("Air/filter.zig");
 
 /// One row per instruction; `Inst.Index` `i` is row `i`.
 instructions: std.MultiArrayList(Inst).Slice,
@@ -743,4 +748,6 @@ test {
     _ = Float;
     _ = Setup;
     _ = Device;
+    _ = call_facts;
+    _ = filter;
 }

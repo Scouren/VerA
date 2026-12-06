@@ -28,7 +28,7 @@ fn emit(gpa: std.mem.Allocator, comptime body: []const u8) !codegen.Result {
 }
 
 /// `emit`, with the units versioned by `Air.Float`'s verdict over
-/// `codegen.floatRoots` when `strict` is false.
+/// `Air.Float.roots` when `strict` is false.
 fn emitWith(gpa: std.mem.Allocator, comptime body: []const u8, strict: bool) !codegen.Result {
     return emitOpts(gpa, body, .{ .strict = strict });
 }
@@ -48,7 +48,7 @@ fn emitOpts(gpa: std.mem.Allocator, comptime body: []const u8, options: codegen.
     defer a.deinit(gpa);
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
-    const roots = try codegen.floatRoots(arena.allocator(), &a.air, &a.device);
+    const roots = try Air.Float.roots(arena.allocator(), &a.air, &a.device);
     const params = try arena.allocator().alloc(Air.Float.Param, a.device.params.len);
     for (params, 0..) |*p, k| {
         var rs: std.ArrayList(Air.Interval.Range) = .empty;

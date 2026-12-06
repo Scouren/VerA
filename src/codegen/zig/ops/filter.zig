@@ -1,5 +1,5 @@
 //! §4.5.11 `laplace_*` and §4.5.12 `zi_*` as `ops.zig` keeps them: Sema's
-//! cascade (`sema.filter.Cascade`) in, the old device's `<unit>__sec`,
+//! cascade (`Air.filter.Cascade`) in, the old device's `<unit>__sec`,
 //! `zLaplace`/`zZiEval` and accepted-step rows out, so both compute the
 //! same bits with `std_kernels.filter`'s kernels. Each site owns
 //! `op<k>__sec`, its sections from the elements' values (a literal element
@@ -13,7 +13,7 @@
 //! coefficient), §9.17.2 (the step bound at T).
 //!
 //! Contents:
-//! - `pub const Cascade = sema.filter.Cascade`
+//! - `pub const Cascade = Air.filter.Cascade`
 //! - `pub fn plan(dg: *const DeclGen, args: []const Air.Inst.Ref) ?Cascade`
 //! - `pub fn controls(c: Cascade, z: bool) usize`
 //! - `pub fn fields(dg: *DeclGen, k: usize, c: Cascade, z: bool, out: *std.ArrayList(ops.Field)) DeclGen.Error!void`
@@ -24,7 +24,6 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const Air = @import("air");
-const sema_filter = @import("sema").filter;
 const DeclGen = @import("../DeclGen.zig");
 const Function = @import("../Function.zig");
 const Liveness = @import("../Liveness.zig");
@@ -33,12 +32,12 @@ const Ref = Air.Inst.Ref;
 const Error = DeclGen.Error;
 
 /// A site's sections, as Sema planned them.
-pub const Cascade = sema_filter.Cascade;
+pub const Cascade = Air.filter.Cascade;
 
 /// The cascade of a filter call, or null for one Sema refused.
 pub fn plan(dg: *const DeclGen, args: []const Ref) ?Cascade {
-    const c = sema_filter.decode(dg.ip, args) orelse return null;
-    assert(c.ns >= 1 and c.ns <= sema_filter.sections_max);
+    const c = Air.filter.decode(dg.ip, args) orelse return null;
+    assert(c.ns >= 1 and c.ns <= Air.filter.sections_max);
     assert(c.elems.len >= 1);
     return c;
 }
@@ -171,7 +170,7 @@ pub fn genEval(f: *Function, k: usize, c_opt: ?Cascade, z: bool, args: []const R
     const dg = f.dg;
     // §4.5.11/§4.5.12 a rule the call breaks is E0540 at the call (the old
     // `call_operator.zig`); a shape Sema let through is not spelled yet.
-    const c = c_opt orelse if (sema_filter.refusal(dg.ip, args)) |why| {
+    const c = c_opt orelse if (Air.filter.refusal(dg.ip, args)) |why| {
         // Every call that breaks a rule is reported, in site order (the old
         // device's one E0540 per call): the first is the refusal.
         var all: std.ArrayList(@typeInfo(@FieldType(DeclGen, "failure_also")).pointer.child) = .empty;
@@ -179,7 +178,7 @@ pub fn genEval(f: *Function, k: usize, c_opt: ?Cascade, z: bool, args: []const R
             if (site.filter != null or (site.kind != .laplace and site.kind != .zi)) continue;
             const x = dg.air.extraData(Air.Call, dg.air.instructions.items(.data)[@backingInt(site.call)].ty_pl.payload);
             const site_args: []const Ref = @ptrCast(dg.air.extra[x.end..][0..x.data.args_len]);
-            const text = sema_filter.refusal(dg.ip, site_args) orelse continue;
+            const text = Air.filter.refusal(dg.ip, site_args) orelse continue;
             try all.append(dg.arena, .{ .inst = site.call, .msg = text });
         }
         if (all.items.len == 0) return dg.failCode(.E0540, dg.op_sites[k].call, "{s}", .{why});

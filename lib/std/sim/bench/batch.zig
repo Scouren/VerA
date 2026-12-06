@@ -6,6 +6,7 @@
 
 const std = @import("std");
 const contract = @import("contract");
+const kmath = @import("std_kernels").math;
 const D = @import("../bench.zig").D;
 const hub = @import("../bench.zig");
 const n_u = @import("../bench.zig").n_u;
@@ -38,7 +39,7 @@ pub const Val = contract.RefFamily(f64, &@as([n_u]u8, @splat(contract.no_lane)),
 
 /// A batch family: `V` is NL operating points, one per vector element, and
 /// every value is lane-free. Per element it computes what `Val` does:
-/// `contract.RefFamily`'s IEEE division, `gm` transcendentals.
+/// `contract.RefFamily`'s IEEE division, Gompute transcendentals.
 /// Instantiated only for a device that declares `batch_ok`; a
 /// `batch_lead` device decides per point, and the family runs the lead
 /// protocol (`contract.LeadState`), so `val` answers the leader.
@@ -163,16 +164,16 @@ pub const BatchCore = struct {
         pub fn addC(a: B, c: f64) B {
             return .{ .v = a.v + @as(VF, @splat(c)) };
         }
-        // exp/log take the whole vector (`contract.gm`: lane for lane the
+        // exp/log take the whole vector (Gompute's: lane for lane the
         // scalar call's bits, which `batch_ok` promises).
         pub fn exp(a: B) B {
-            return .{ .v = contract.gm.exp(a.v) };
+            return .{ .v = kmath.exp(a.v) };
         }
         pub fn log(a: B) B {
-            return .{ .v = contract.gm.log(a.v) };
+            return .{ .v = kmath.log(a.v) };
         }
         pub fn expm1(a: B) B {
-            return map1(a, contract.gm.expm1);
+            return map1(a, kmath.expm1);
         }
         pub fn log1p(a: B) B {
             return map1(a, std.math.log1p);
@@ -181,26 +182,26 @@ pub const BatchCore = struct {
             return .{ .v = @sqrt(a.v) };
         }
         pub fn sin(a: B) B {
-            return map1(a, contract.gm.sin);
+            return map1(a, kmath.sin);
         }
         pub fn cos(a: B) B {
-            return map1(a, contract.gm.cos);
+            return map1(a, kmath.cos);
         }
         pub fn tanh(a: B) B {
-            return map1(a, contract.gm.tanh);
+            return map1(a, kmath.tanh);
         }
         pub fn sinh(a: B) B {
-            return map1(a, contract.gm.sinh);
+            return map1(a, kmath.sinh);
         }
         pub fn cosh(a: B) B {
-            return map1(a, contract.gm.cosh);
+            return map1(a, kmath.cosh);
         }
         pub fn atan(a: B) B {
-            return map1(a, contract.gm.atan);
+            return map1(a, kmath.atan);
         }
         pub fn pow(a: B, c: f64) B {
             var r: VF = undefined;
-            inline for (0..NL) |i| r[i] = contract.gm.pow(a.v[i], c);
+            inline for (0..NL) |i| r[i] = kmath.pow(a.v[i], c);
             return .{ .v = r };
         }
         pub fn lt(a: B, b: B) B {

@@ -96,8 +96,8 @@ pub fn RefFamily(comptime L: type, comptime lane: anytype, comptime opts: RefOpt
   `derive`) and the value-only state hooks take.
 - `opts` is `.{ .collapse_applied = …, .math = … }`: the family's trait
   (`family_fns`), and the namespace its transcendentals (`exp`, `log`, …,
-  `pow`) take their values from. Both have defaults: `false`, and the
-  contract's own `gm`.
+  `pow`) take their values from. Both have defaults: `false`, and
+  Gompute's `math` (the contract's import `gompute_math`).
 
 `Of(m)` carries exactly `m`'s lanes as a `@Vector(@popCount(m), L)`, so a row
 with three live columns does three lanes of arithmetic. It serves any number

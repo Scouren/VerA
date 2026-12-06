@@ -150,15 +150,12 @@ contract always matches the compiler.
 
 ## GPUs
 
-The generated device imports only `std` and `contract`, calls no OS, and
-reaches transcendental functions only through `contract.gm`: VerA's own
-`exp`, `log` and `pow` (one implementation on every target, faithful to under
-1 ulp) and GPU forms of `tanh`, `sinh`, `cosh`, `sin`, `cos`, `expm1` and
-`atan`, since NVPTX and AMDGCN have no libm. On the host those are the Zig
-builtins or `std.math`, so a GPU result may differ slightly from the CPU's
-(`gm`'s comments say what each GPU form is and how far it may differ;
-`exp`, `log` and `pow` are the same bits everywhere). `RefFamily` computes through
-`gm` too. So the same `device.zig` compiles for `nvptx64-cuda` and
+The generated device imports only `std`, `contract` and `std_kernels`, calls
+no OS, and reaches transcendental functions only through Gompute's `math`
+(the import `gompute_math`, which `contract` and `std_kernels` both take):
+one body per function on every target, with no optional contraction, so
+host, NVPTX and AMDGCN compute the same bits. `RefFamily` computes through
+it too. So the same `device.zig` compiles for `nvptx64-cuda` and
 `amdgcn-amdhsa` with the LLVM backend.
 
 `tests/host/status_gpu.zig` is the pattern: a `callconv(.kernel)` export that
@@ -168,9 +165,7 @@ for `nvptx64-cuda` (`sm_70`, to LLVM IR, because the NVPTX backend refuses
 the alias `@export` of a kernel makes; a host rewrites the IR) and for
 `amdgcn-amdhsa` (`gfx906`, to an object). No GPU runs them in CI.
 
-What is not covered: only the math functions device code is known to reach
-are ported (`gm`'s header says so); a model that reaches another builtin on a
-GPU target fails its kernel compile, and `gm` is where to add it. The
-reference family's `log1p` calls `std.math.log1p` directly rather than a
-`gm` function; whether that compiles for both GPU targets is not covered by
-those two kernels.
+What is not covered: a model that reaches a builtin Gompute does not
+provide fails its kernel compile on a GPU target. `kernels-targets` builds
+`std_kernels` for both GPU targets; these two kernels cover only the device
+paths they reach.

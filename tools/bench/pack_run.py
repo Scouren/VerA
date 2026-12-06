@@ -8,10 +8,10 @@ Usage: BENCH_RTIME=/path/to/rtime python3 tools/bench/pack_run.py OUT.tsv CONFIG
        1024:3:x86_64_v3:contiguous:mixed:-:outline:50 the same body as noinline functions of 50 groups
 Run from the repository root; generated sources and binaries go to $BENCH_WORK (default /tmp/vera-pack).
 """
-import os, re, shutil, subprocess, sys, collections
+import glob, os, re, shutil, subprocess, sys, collections
 HERE = os.path.dirname(os.path.abspath(__file__))
 WORK = os.environ.get('BENCH_WORK', '/tmp/vera-pack')
-GM = os.path.join(os.path.dirname(os.path.dirname(HERE)), 'lib', 'std', 'contract', 'gm.zig')
+MATH = glob.glob(os.path.join(os.path.dirname(os.path.dirname(HERE)), 'zig-pkg', 'gompute-*', 'src', 'device', 'math.zig'))[0]  # `zig build` fetches it
 RT = os.environ['BENCH_RTIME']
 out = sys.argv[1]
 cfgs = [c.split(':') for c in sys.argv[2:]]   # G:N:cpu:params:flow:only[:outline]
@@ -48,13 +48,13 @@ for cfg in cfgs:
         rec = os.path.join(WORK, 'gen', tag + '.rt')
         if os.path.exists(rec): os.remove(rec)
         env = dict(os.environ, RTIME_OUT=rec, RTIME_QUIET='1')
-        flags = ['-OReleaseFast', f'-mcpu={cpu}', '-fllvm', '-fstrip', '--dep', 'gm']
+        flags = ['-OReleaseFast', f'-mcpu={cpu}', '-fllvm', '-fstrip', '--dep', 'gompute_math']
         # Compile cost: the body alone as an object, as a device piece is built.
-        subprocess.run([RT, 'zig', 'build-obj'] + flags + [f'-Mroot={body}', f'-Mgm={GM}', '--cache-dir', zc, f'-femit-bin={exe}.o'], env=env, check=True)
+        subprocess.run([RT, 'zig', 'build-obj'] + flags + [f'-Mroot={body}', f'-Mgompute_math={MATH}', '--cache-dir', zc, f'-femit-bin={exe}.o'], env=env, check=True)
         wall, cpu_s, peak, code = open(rec).read().split()
         assert code == '0', (tag, code)
         asm = exe + '.s'; ll = exe + '.ll'
-        subprocess.run(['zig', 'build-obj'] + flags + [f'-Mroot={body}', f'-Mgm={GM}', '--cache-dir', zc, '-fno-emit-bin', f'-femit-asm={asm}', f'-femit-llvm-ir={ll}'], check=True)
+        subprocess.run(['zig', 'build-obj'] + flags + [f'-Mroot={body}', f'-Mgompute_math={MATH}', '--cache-dir', zc, '-fno-emit-bin', f'-femit-asm={asm}', f'-femit-llvm-ir={ll}'], check=True)
         insns, packed, scal, calls = asm_eval(asm)
         ir = 0; on = False
         for l in open(ll):
@@ -62,7 +62,7 @@ for cfg in cfgs:
             if on and l.startswith('}'): break
             if on and l.strip() and not l.strip().endswith(':'): ir += 1
         text = int(subprocess.run(['python3', '-I', '-c', "import sys,struct\nd=open(sys.argv[1],'rb').read()\nshoff=struct.unpack_from('<Q',d,0x28)[0];shentsize,shnum,shstrndx=struct.unpack_from('<HHH',d,0x3A)\nsh=lambda i:struct.unpack_from('<IIQQQQIIQQ',d,shoff+i*shentsize)\nstro=sh(shstrndx)[4]\nt=0\nfor i in range(shnum):\n    s=sh(i);name=d[stro+s[0]:d.index(b'\\0',stro+s[0])].decode()\n    if name.startswith('.text'): t+=s[5]\nprint(t)", exe + '.o'], capture_output=True, text=True).stdout or 0)
-        subprocess.run(['zig', 'build-exe'] + flags + [f'-Mroot={src}', f'-Mgm={GM}', '--cache-dir', zc, '--name', tag, f'-femit-bin={exe}'], check=True)
+        subprocess.run(['zig', 'build-exe'] + flags + [f'-Mroot={src}', f'-Mgompute_math={MATH}', '--cache-dir', zc, '--name', tag, f'-femit-bin={exe}'], check=True)
         ns = []; h = None
         for _ in range(3):
             o = subprocess.run([exe], capture_output=True, text=True).stderr.split()

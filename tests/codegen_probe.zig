@@ -8,7 +8,7 @@
 //!
 //!   zig build-obj -OReleaseFast -target x86_64-linux -mcpu=x86_64_v3 -fstrip -femit-asm=k.s -fno-emit-bin \
 //!     --dep std_kernels -Mroot=tests/codegen_probe.zig --dep contract --dep gompute_math -Mstd_kernels=lib/std/kernels.zig \
-//!     -Mcontract=lib/std/contract.zig -Mgompute_math=<gompute>/src/math.zig
+//!     --dep gompute_math -Mcontract=lib/std/contract.zig -Mgompute_math=<gompute>/src/math.zig
 //!   python3 tools/asm_probe.py tests/codegen_probe.zig k.s
 //!
 //! No LRM clause: these check VerA's own code.

@@ -109,16 +109,16 @@ pub const Range = struct {
 
 /// The device's error bound for library tag `tag`, in ulps of the exact
 /// value: the documented accuracy of the function `interp.deviceLib` calls
-/// (contract/gm.zig, Gompute's math header, VD-123), which diff-kernels
+/// (Gompute's math header, VD-123), which diff-kernels
 /// checks against the f128 reference over the specials and 10^5 draws.
 pub fn libErr(tag: Tag) f64 {
     return switch (tag) {
-        // gm (ARM optimized-routines): <= 0.52, pow <= 0.55.
+        // Gompute (ARM optimized-routines): <= 0.52, pow <= 0.55.
         .exp, .ln => 0.52,
         .pow => 0.55,
         // musl's, std's bodies; acos and asin `std.math`'s.
         .expm1, .ln1p, .atan, .asin, .acos => 1,
-        // gm's cosh and `std.math.hypot`: 1.145 and 1.163 measured against
+        // cosh and `std.math.hypot`: 1.145 and 1.163 measured against
         // f128 (diff-kernels' lib-err), no documented bound.
         .cosh, .hypot => 1.25,
         // Gompute's log10 "<= 2 ulp"; VD-123's asinh, acosh, atanh, atan2

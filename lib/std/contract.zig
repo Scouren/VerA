@@ -3,14 +3,16 @@
 //! against out. `validate(D)` checks a device where it is defined and
 //! `validateHost(H, D)` where a host links it, when the program asks for it
 //! (`validating`). Physics is generic over a host-supplied scalar family
-//! (`family_fns`); `RefFamily` is the reference one and `gm` the f64
-//! transcendentals it and GPU kernels share. A member with no consumer yet
+//! (`family_fns`); `RefFamily` is the reference one, its transcendentals
+//! Gompute's (`gompute_math`). A member with no consumer yet
 //! names the LRM clause that requires it.
 //!
 //! Hosts compile against this file and the `contract/` directory beside it
 //! (installed as `share/vera/contract.zig` and `share/vera/contract/`, and
 //! passed to `vera --contract` as this file's path), which import only each
-//! other, std, builtin and the program's root (`validating`). This root holds
+//! other, std, builtin, Gompute's `math` (the import `gompute_math`,
+//! installed as `share/vera/gompute/math.zig`) and the program's root
+//! (`validating`). This root holds
 //! the release stamp, the one mutable table a host writes (`host_strings`),
 //! and the re-exports; each name's contract is on its declaration in the file
 //! the re-export names.
@@ -27,7 +29,6 @@
 //! - `pub var host_strings: []const []const u8`
 //! - `pub fn hostString(i: u32, fallback: []const u8) []const u8`
 //! - `pub fn validateHost(comptime H: type, comptime D: type) void`
-//! - `pub const gm`: the transcendentals namespace (`contract/gm.zig`)
 //! - re-exported from `contract/build_config.zig`: `validating`, `DevicePart`
 //! - from `contract/display_records.zig`: `StatusSite`, `Severity`, `SaySite`,
 //!   `Say`, `SayPass`, `statusCode`, `statusSite`, `formatStatus`, `formatSay`
@@ -59,7 +60,6 @@
 //! - from `contract/validate.zig`: `validate`
 
 const std = @import("std");
-const gm_file = @import("contract/gm.zig");
 const host = @import("contract/host.zig");
 const mocks = @import("contract/mock_devices.zig");
 const build_config = @import("contract/build_config.zig");
@@ -115,9 +115,6 @@ pub const vera_version = "0.23.0";
 /// its fallback, so a host keeps a device whose `Model` has `cwd_idx__` on its
 /// CPU path when the strings matter to it.
 pub var host_strings: []const []const u8 = &.{};
-
-/// The transcendentals of every target, the GPU ones included.
-pub const gm = gm_file;
 
 pub const validating = build_config.validating;
 pub const DevicePart = build_config.DevicePart;
@@ -215,11 +212,17 @@ pub const leadMergeInto = lead.leadMergeInto;
 pub const region = lead.region;
 pub const validate = validate_file.validate;
 
+/// Whether this compilation is a GPU kernel (NVPTX or AMDGCN): no host memory.
+const gpu = switch (@import("builtin").target.cpu.arch) {
+    .nvptx64, .amdgcn => true,
+    else => false,
+};
+
 /// Returns `host_strings[i]`, or `fallback` (a device passes the `Instance`
 /// field) when `i` is 0 or past the end of the table, and always on a GPU
 /// target, whose kernels cannot reach host memory.
 pub fn hostString(i: u32, fallback: []const u8) []const u8 {
-    if (comptime gm.gpu) return fallback;
+    if (comptime gpu) return fallback;
     const s = if (i != 0 and i < host_strings.len) host_strings[i] else fallback;
     std.debug.assert(i != 0 or s.ptr == fallback.ptr);
     return s;
@@ -235,7 +238,6 @@ pub fn validateHost(comptime H: type, comptime D: type) void {
 
 test {
     // Every file of the module, so each one's tests run with this root's.
-    _ = gm_file;
     _ = host;
     _ = build_config;
     _ = display_records;
@@ -256,11 +258,6 @@ test {
     _ = @import("contract/validate_entries.zig");
     _ = @import("contract/validate_shape.zig");
     _ = @import("contract/validate_tables.zig");
-    _ = @import("contract/gm/arm_exp.zig");
-    _ = @import("contract/gm/arm_log.zig");
-    _ = @import("contract/gm/arm_pow.zig");
-    _ = @import("contract/gm/bits.zig");
-    _ = @import("contract/gm/musl.zig");
 }
 
 test "validateHost: the device's release is this contract's" {

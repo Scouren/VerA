@@ -31,7 +31,7 @@ names the clause behind it.
 | Codegen backends (`src/codegen`) | emitted code wrong for a host | the host that drives it, beside the device | `tests/host/*_host.zig` (in `test`; `test-vdev` runs `vdev_host.zig`, the `.v` devices of `lib/sim/rt/device.zig`, alone; `test-vdev-next` runs the same host over `vera-next`'s, `lib/std/sim/Device.zig`) |
 | OSDI dyn (`lib/osdi_dyn`) | a wrong Jacobian entry or limited RHS, no crash | the residual's central difference; a diode's closed form at the clamp and OSDI's second RHS path | `lib/osdi_dyn/eval.zig` (in `test`); ngspice through `tools/external_analog.py` |
 | Device contract (`lib/contract`) | a reference family's derivative lane wrong | a central difference of the family's own value | `lib/contract/family.zig` (`test-contract`) |
-| | wrong `%e` text, wrong special-function value | the C11 7.21.6.1 and C99 F.10.2.1 rows | `lib/contract/c_format.zig`, `lib/contract/gm.zig` (`test-contract`) |
+| | wrong `%e` text, wrong special-function value | the C11 7.21.6.1 and C99 F.10.2.1 rows | `lib/std/contract/c_format.zig` (`test-contract`); Gompute's math: `test-kernels-ref`, `tests/unit/ulp_tests.zig` |
 | Zig builds (`src/zigbuild`) | a stale cached library after an edit | metamorphic: an edit to any file under a module root changes the key, no edit keeps it, a relocated tree keys the same; end to end, the rebuilt library is the edited one | `src/zigbuild/artifact_cache.zig`, `src/zigbuild/library.zig` (`test-zigbuild`) |
 | | emitted Verilog / RTLIL wrong | verilator, iverilog, yosys reading it | `zig build test-external` |
 | | nondeterministic output | the same command twice, and from another cwd, byte-identical | `conformance.py determinism` (L11, nightly) |

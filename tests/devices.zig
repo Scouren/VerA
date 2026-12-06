@@ -677,7 +677,7 @@ fn buildOne(gpa: Allocator, io: Io, q: *link.Queue, dir: []const u8, contract: [
     const arena = arena_state.allocator();
     var mods: std.ArrayList(link.Module) = .empty;
     try mods.appendSlice(arena, &.{
-        .{ .name = "contract", .root = contract },
+        .{ .name = "contract", .root = contract, .deps = &.{"gompute_math"} },
         .{ .name = "gompute_math", .root = options.gompute_math },
         .{ .name = "std_kernels", .root = kernels, .deps = &.{ "contract", "gompute_math" } },
         .{ .name = "osdi", .root = try std.fs.path.join(arena, &.{ repo_env.repoRoot(), "lib", "std", "osdi.zig" }), .deps = &.{"contract"} },

@@ -22,7 +22,7 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const build_config = @import("build_config.zig");
-const gm = @import("gm.zig");
+const gompute = @import("gompute_math");
 const masks = @import("masks.zig");
 const MaskOf = masks.MaskOf;
 const testing = std.testing;
@@ -106,10 +106,9 @@ pub const RefOptions = struct {
     collapse_applied: bool = false,
     /// The transcendentals' values: a namespace with `exp`, `log`,
     /// `expm1`, `log1p`, `sin`, `cos`, `tanh`, `sinh`, `cosh`, `atan` and
-    /// `pow` over `f64`. `gm` for the old pipeline's hosts; the rewrite's
-    /// pass `std_kernels.math` (Gompute), so a device's family primitives
-    /// are the values its folds give (diff-kernels' fold-equals-device).
-    math: type = gm,
+    /// `pow` over `f64`. Gompute's, the values the compiler's folds give
+    /// (diff-kernels' fold-equals-device).
+    math: type = gompute,
 };
 
 /// `RefFamily`'s internal "not carried": `lane` normalized by `laneTable`.
@@ -155,7 +154,7 @@ pub fn checkFamily(comptime S: type) void {
 /// the element's maximum is "not carried". A lane-free family (no entry
 /// carried) runs every entry point on plain values. A host that indexes a
 /// row at run time reads it through `denseRow`. Transcendentals go through
-/// `opts.math` (`gm`, or Gompute), so the family compiles for NVPTX and
+/// `opts.math` (Gompute by default), so the family compiles for NVPTX and
 /// AMDGCN too.
 pub fn RefFamily(comptime L: type, comptime lane: anytype, comptime opts: RefOptions) type {
     comptime assert(@typeInfo(L) == .float);
@@ -521,11 +520,11 @@ test "RefFamily sparse: Of(m) carries exactly m's lanes, joins on binary ops" {
 }
 
 test "pow and sqrt lane coefficients at the edges the numerics table pins" {
-    try testing.expectEqual(@as(f64, 12), powSlope(gm, 2, 3, 8)); // c·p/x
-    try testing.expectEqual(@as(f64, 1), powSlope(gm, 0, 1, 0)); // c·pow(0, 0)
-    try testing.expectEqual(@as(f64, 0), powSlope(gm, 0, 2, 0)); // c·pow(0, 1)
-    try testing.expectEqual(@as(f64, 0), powSlope(gm, 0, 0.5, 0)); // 0.5·pow(0, -0.5) = inf
-    try testing.expectEqual(@as(f64, 0), powSlope(gm, std.math.nan(f64), 2, std.math.nan(f64)));
+    try testing.expectEqual(@as(f64, 12), powSlope(gompute, 2, 3, 8)); // c·p/x
+    try testing.expectEqual(@as(f64, 1), powSlope(gompute, 0, 1, 0)); // c·pow(0, 0)
+    try testing.expectEqual(@as(f64, 0), powSlope(gompute, 0, 2, 0)); // c·pow(0, 1)
+    try testing.expectEqual(@as(f64, 0), powSlope(gompute, 0, 0.5, 0)); // 0.5·pow(0, -0.5) = inf
+    try testing.expectEqual(@as(f64, 0), powSlope(gompute, std.math.nan(f64), 2, std.math.nan(f64)));
     try testing.expectEqual(@as(f64, 0.125), sqrtSlope(4)); // 0.5/4
     try testing.expectEqual(@as(f64, 0), sqrtSlope(0));
     try testing.expectEqual(@as(f64, 0), sqrtSlope(std.math.nan(f64)));

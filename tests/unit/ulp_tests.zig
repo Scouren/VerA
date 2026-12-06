@@ -1,23 +1,19 @@
-//! L3 math oracle: every f64 function `contract.gm`
-//! exports, against an f128 reference, in units of the last place of an f64
+//! L3 math oracle: every f64 function a device's math calls
+//! (`std_kernels.math`: Gompute's, and the four Table 4-15 functions over it), against an f128 reference, in units of the last place of an f64
 //! at the reference's magnitude. In: hard cases (specials, range ends,
 //! reduction seams, subnormals) and seeded random arguments; out: each
 //! function's worst error, asserted against the bound measured on 2026-10-08
 //! and written beside it. The references are compiler_rt's binary128 `@exp`,
 //! `@log`, `@sin`, `@cos`, `@sqrt` and `std.math.atan`/`asin`/`acos`'s
 //! binary128 paths, with a series wherever a difference would cancel; none
-//! of it is `gm`'s code, and pow's and atan2's special cases are C99
+//! of it is Gompute's code, and pow's and atan2's special cases are C99
 //! F.10.4.4's and F.10.1.4's lists, transcribed here. asin and acos are
 //! `std.math`'s f64 functions, the ones a device and the folder call (#60).
 //!
-//! Host only: `gm`'s GPU branches (the tanh/sinh/cosh/sin/cos ports) are
-//! private and compile only for NVPTX and AMDGCN, so their bound is not
-//! measured here. On the host tanh, sinh, cosh, expm1 and atan are
-//! `std.math`'s and sin/cos the builtins; their rows pin what a device built
-//! for the host gets.
+//! Gompute runs one body on every target, so the host's bound is the GPU's.
 
 const std = @import("std");
-const gm = @import("contract").gm;
+const km = @import("std_kernels").math;
 
 const Q = f128;
 const inf = std.math.inf(f64);
@@ -80,14 +76,15 @@ const atanh_hard = [_]f64{ 0x1p-32, 0x1.fffffffffffffp-33, 0.5, 0x1.ffffffffffff
 const log10_hard = [_]f64{ 1e15, 1e-15, 10, 100, 1e22, 1e-300, 1e300, 0x1.6a09e667f3bcdp-1, 0x1.0000000000001p0, 0x1.fffffffffffffp-1, 0x1p-1060 };
 
 /// The bounds: each function's worst case on 2026-10-08 with this file's
-/// seeds, rounded up in the third decimal. `gm`'s own promise is "faithful
+/// seeds, rounded up in the third decimal. `km`'s own promise is "faithful
 /// (< 1 ulp)" for exp, log and pow; a change that moves a bound moves it here.
 const bound = struct {
     const exp = 0.507; // 0.5062 at 163.57479821851769 (vector: 0.5052)
     const log = 0.515; // 0.5142 at 1.0843856890111225, a vector lane (scalar: 0.5112)
     const pow = 0.506; // 0.5059 at (-143136349.3604563, 21), scalar and powV
-    // On the host the rest are std.math's and compiler_rt's, which promise
-    // no bound; sinh, cosh and tanh are not faithful.
+    // Gompute's musl ports, which promise no bound; sinh, cosh and tanh
+    // are not faithful. Measured against `gm` (deleted at C6c); Gompute's
+    // stayed within each.
     const expm1 = 0.810; // 0.8094 at 0.35354502149644396
     const sinh = 1.739; // 1.7386 at 0.6943002823977769
     const cosh = 1.200; // 1.1992 at -1.0407498633762968
@@ -95,7 +92,7 @@ const bound = struct {
     const sin = 0.747; // 0.7463 at 7.080094367729739
     const cos = 0.733; // 0.7327 at -3.863213591144243
     const atan = 0.751; // 0.7507 at 2.680128387647313
-    // #60's rows (asinh, acosh, atanh, log10, atan2, tan: `gm`'s musl ports
+    // #60's rows (asinh, acosh, atanh, log10, atan2, tan: musl ports over Gompute
     // and sin/cos quotient; asin/acos: `std.math`, what a device calls),
     // measured by this file on 2026-10-18 (ReleaseSafe, x86_64).
     const asinh = 1.524; // 1.5239 at 0.51700870116405
@@ -282,52 +279,52 @@ fn powQ(x: f64, y: f64) Q {
 // ---- the functions under test -------------------------------------------
 
 fn exp(x: f64) f64 {
-    return gm.exp(x);
+    return km.exp(x);
 }
 fn log(x: f64) f64 {
-    return gm.log(x);
+    return km.log(x);
 }
 fn expm1(x: f64) f64 {
-    return gm.expm1(x);
+    return km.expm1(x);
 }
 fn sinh(x: f64) f64 {
-    return gm.sinh(x);
+    return km.sinh(x);
 }
 fn cosh(x: f64) f64 {
-    return gm.cosh(x);
+    return km.cosh(x);
 }
 fn tanh(x: f64) f64 {
-    return gm.tanh(x);
+    return km.tanh(x);
 }
 fn sin(x: f64) f64 {
-    return gm.sin(x);
+    return km.sin(x);
 }
 fn cos(x: f64) f64 {
-    return gm.cos(x);
+    return km.cos(x);
 }
 fn atan(x: f64) f64 {
-    return gm.atan(x);
+    return km.atan(x);
 }
 fn asinh(x: f64) f64 {
-    return gm.asinh(x);
+    return km.asinh(x);
 }
 fn acosh(x: f64) f64 {
-    return gm.acosh(x);
+    return km.acosh(x);
 }
 fn atanh(x: f64) f64 {
-    return gm.atanh(x);
+    return km.atanh(x);
 }
 fn log10(x: f64) f64 {
-    return gm.log10(x);
+    return km.log10(x);
 }
 fn tan(x: f64) f64 {
-    return gm.tan(x);
+    return km.tan(x);
 }
 fn expV(x: @Vector(4, f64)) @Vector(4, f64) {
-    return gm.exp(x);
+    return km.exp(x);
 }
 fn logV(x: @Vector(4, f64)) @Vector(4, f64) {
-    return gm.log(x);
+    return km.log(x);
 }
 
 // ---- argument generators -------------------------------------------------
@@ -463,7 +460,7 @@ fn judgeV(comptime f: fn (@Vector(4, f64)) @Vector(4, f64), comptime ref: fn (f6
     return w;
 }
 
-test "L3 ulp: gm.asinh, acosh, atanh, log10 and tan, and std's asin and acos (#60)" {
+test "L3 ulp: km.asinh, acosh, atanh, log10 and tan, and std's asin and acos (#60)" {
     var ok = judge1(asinh, asinhQ, &asinh_hard, genAsinh, 13).within("asinh", bound.asinh);
     ok = judge1(acosh, acoshQ, &acosh_hard, genAcosh, 14).within("acosh", bound.acosh) and ok;
     ok = judge1(atanh, atanhQ, &atanh_hard, genAtanh, 15).within("atanh", bound.atanh) and ok;
@@ -476,45 +473,45 @@ test "L3 ulp: gm.asinh, acosh, atanh, log10 and tan, and std's asin and acos (#6
     // a model counts decades: ln(x)/ln(10) gave 14.999999999999998 at 1e15.
     var p: f64 = 1;
     for (0..23) |k| {
-        try std.testing.expectEqual(@as(f64, @floatFromInt(k)), gm.log10(p));
+        try std.testing.expectEqual(@as(f64, @floatFromInt(k)), km.log10(p));
         p *= 10;
     }
     // The values #60 found wrong, from mpmath at 50 digits, correctly rounded
     // or within the bound above: asinh(-1e8) cancelled to -inf, asinh and
     // acosh of 1e300 overflowed x², asinh(1e-10) lost 7 digits.
-    try std.testing.expectEqual(@as(f64, -19.11382792451231), gm.asinh(-1e8));
-    try std.testing.expect(std.math.approxEqRel(f64, gm.asinh(1e300), 691.4686750787737, 3e-16));
-    try std.testing.expect(std.math.approxEqRel(f64, gm.acosh(1e300), 691.4686750787737, 3e-16));
-    try std.testing.expectEqual(@as(f64, 1e-10), gm.asinh(1e-10));
-    try std.testing.expectEqual(@as(f64, 1e-10), gm.atanh(1e-10));
+    try std.testing.expectEqual(@as(f64, -19.11382792451231), km.asinh(-1e8));
+    try std.testing.expect(std.math.approxEqRel(f64, km.asinh(1e300), 691.4686750787737, 3e-16));
+    try std.testing.expect(std.math.approxEqRel(f64, km.acosh(1e300), 691.4686750787737, 3e-16));
+    try std.testing.expectEqual(@as(f64, 1e-10), km.asinh(1e-10));
+    try std.testing.expectEqual(@as(f64, 1e-10), km.atanh(1e-10));
     // The odd ones keep the sign of zero; atanh's poles are infinities.
     inline for (.{ asinh, atanh }) |f| try std.testing.expect(std.math.signbit(f(-0.0)));
-    try std.testing.expectEqual(inf, gm.atanh(1.0));
-    try std.testing.expectEqual(-inf, gm.atanh(-1.0));
+    try std.testing.expectEqual(inf, km.atanh(1.0));
+    try std.testing.expectEqual(-inf, km.atanh(-1.0));
     // A subnormal argument is scaled by 2^54 first; both words of the scaled
     // value must be used (the first run of this file found 3.75e6 ulp at
     // 3.74e-309). References: CPython's math.log10.
-    try std.testing.expect(std.math.approxEqRel(f64, gm.log10(3.74288017396525e-309), -308.426794076337, 4e-16));
-    try std.testing.expect(std.math.approxEqRel(f64, gm.log10(0x1p-1074), -323.3062153431158, 4e-16));
-    try std.testing.expect(std.math.approxEqRel(f64, gm.log10(2.2250738585072009e-308), -307.6526555685888, 4e-16));
-    try std.testing.expectEqual(-inf, gm.log10(0.0));
-    try std.testing.expect(std.math.isNan(gm.log10(-1.0)));
-    try std.testing.expect(std.math.isNan(gm.acosh(0.5)));
+    try std.testing.expect(std.math.approxEqRel(f64, log10(3.74288017396525e-309), -308.426794076337, 4e-16));
+    try std.testing.expect(std.math.approxEqRel(f64, log10(0x1p-1074), -323.3062153431158, 4e-16));
+    try std.testing.expect(std.math.approxEqRel(f64, log10(2.2250738585072009e-308), -307.6526555685888, 4e-16));
+    try std.testing.expectEqual(-inf, log10(0.0));
+    try std.testing.expect(std.math.isNan(log10(-1.0)));
+    try std.testing.expect(std.math.isNan(km.acosh(0.5)));
 }
 
-test "L3 ulp: gm.atan2, with C99 F.10.1.4's signed zeros (#60)" {
+test "L3 ulp: km.atan2, with C99 F.10.1.4's signed zeros (#60)" {
     var w: Worst = .{};
     var prng: std.Random.DefaultPrng = .init(20);
     const r = prng.random();
     for (0..n_random) |i| {
         const y = if (i % 3 == 0) binade(r, -1074, 1023) else uniform(r, -4, 4);
         const x = if (i % 5 == 0) binade(r, -1074, 1023) else uniform(r, -4, 4);
-        w.see(ulpErr(gm.atan2(y, x), atan2Q(y, x)), y, x);
+        w.see(ulpErr(km.atan2(y, x), atan2Q(y, x)), y, x);
     }
     const sp = [_]f64{ 0, -0.0, 1, -1, 0.5, -2, inf, -inf, nan, 0x1p-1074, 1e300 };
     for (sp) |y| for (sp) |x| {
         const want = atan2Q(y, x);
-        const got = gm.atan2(y, x);
+        const got = km.atan2(y, x);
         w.see(ulpErr(got, want), y, x);
         // A zero carries its sign, which ulpErr cannot see.
         if (want == 0 and std.math.signbit(got) != std.math.signbit(want)) {
@@ -524,29 +521,29 @@ test "L3 ulp: gm.atan2, with C99 F.10.1.4's signed zeros (#60)" {
     };
     try std.testing.expect(w.within("atan2", bound.atan2));
     // Table 4-15's atan2(0,0) = 0 is C's +0, +0; the others are C's.
-    try std.testing.expectEqual(@as(f64, 0), gm.atan2(0.0, 0.0));
-    try std.testing.expectEqual(-std.math.pi, gm.atan2(-0.0, -1.0));
-    try std.testing.expectEqual(std.math.pi, gm.atan2(0.0, -0.0));
-    try std.testing.expectEqual(-std.math.pi, gm.atan2(-0.0, -0.0));
-    try std.testing.expectEqual(std.math.pi / 2.0, gm.atan2(1.0, 0.0));
+    try std.testing.expectEqual(@as(f64, 0), km.atan2(0.0, 0.0));
+    try std.testing.expectEqual(-std.math.pi, km.atan2(-0.0, -1.0));
+    try std.testing.expectEqual(std.math.pi, km.atan2(0.0, -0.0));
+    try std.testing.expectEqual(-std.math.pi, km.atan2(-0.0, -0.0));
+    try std.testing.expectEqual(std.math.pi / 2.0, km.atan2(1.0, 0.0));
 }
 
-test "L3 ulp: gm.exp and its vector form stay within the measured bound of an f128 reference" {
+test "L3 ulp: km.exp and its vector form stay within the measured bound of an f128 reference" {
     var ok = judge1(exp, expQ, &exp_hard, genExp, 1).within("exp", bound.exp);
     ok = judgeV(expV, expQ, genExp, 2).within("exp (vector)", bound.exp) and ok;
     try std.testing.expect(ok);
 }
 
-test "L3 ulp: gm.log and its vector form" {
+test "L3 ulp: km.log and its vector form" {
     var ok = judge1(log, logQ, &log_hard, genLog, 3).within("log", bound.log);
     ok = judgeV(logV, logQ, genLog, 4).within("log (vector)", bound.log) and ok;
     try std.testing.expect(ok);
     // The negative half, zero and -inf: NaN and -inf, never a number.
-    for ([_]f64{ -1, -0x1p-1074, -inf, -1e300 }) |x| try std.testing.expect(std.math.isNan(gm.log(x)));
-    try std.testing.expectEqual(-inf, gm.log(-0.0));
+    for ([_]f64{ -1, -0x1p-1074, -inf, -1e300 }) |x| try std.testing.expect(std.math.isNan(km.log(x)));
+    try std.testing.expectEqual(-inf, log(-0.0));
 }
 
-test "L3 ulp: gm.pow and powV, with C99 F.10.4.4's special cases bit for bit" {
+test "L3 ulp: km.pow, scalar and vector, with C99 F.10.4.4's special cases bit for bit" {
     var w: Worst = .{};
     var wv: Worst = .{};
     var prng: std.Random.DefaultPrng = .init(5);
@@ -576,15 +573,15 @@ test "L3 ulp: gm.pow and powV, with C99 F.10.4.4's special cases bit for bit" {
                 y = binade(r, 0, 60);
             },
         }
-        w.see(ulpErr(gm.pow(x, y), powQ(x, y)), x, y);
-        const v = gm.powV(@as(@Vector(2, f64), .{ x, -x }), y);
+        w.see(ulpErr(km.pow(x, y), powQ(x, y)), x, y);
+        const v = km.pow(@as(@Vector(2, f64), .{ x, -x }), @splat(y));
         wv.see(ulpErr(v[0], powQ(x, y)), x, y);
         wv.see(ulpErr(v[1], powQ(-x, y)), -x, y);
     }
     const sp = [_]f64{ 0, -0.0, 1, -1, 0.5, -0.5, 2, -2, 3, -3, 2.5, -2.5, inf, -inf, nan, 0x1p53, -0x1p53, 0x1p-1074 };
     for (sp) |x| for (sp) |y| {
         const want = powQ(x, y);
-        const got = gm.pow(x, y);
+        const got = km.pow(x, y);
         w.see(ulpErr(got, want), x, y);
         // A zero or an infinity carries its sign: ulpErr cannot see it.
         if (powSpecial(x, y)) |s| if (!std.math.isNan(s) and std.math.signbit(s) != std.math.signbit(got)) {
@@ -596,7 +593,7 @@ test "L3 ulp: gm.pow and powV, with C99 F.10.4.4's special cases bit for bit" {
     try std.testing.expect(wv.within("powV", bound.pow) and ok);
 }
 
-test "L3 ulp: gm.expm1, sinh, cosh and tanh" {
+test "L3 ulp: km.expm1, sinh, cosh and tanh" {
     var ok = judge1(expm1, expm1Q, &expm1_hard, genExpm1, 6).within("expm1", bound.expm1);
     ok = judge1(sinh, sinhQ, &hyp_hard, genHyp, 7).within("sinh", bound.sinh) and ok;
     ok = judge1(cosh, coshQ, &hyp_hard, genHyp, 8).within("cosh", bound.cosh) and ok;
@@ -604,7 +601,7 @@ test "L3 ulp: gm.expm1, sinh, cosh and tanh" {
     try std.testing.expect(ok);
 }
 
-test "L3 ulp: gm.sin, cos and atan" {
+test "L3 ulp: km.sin, cos and atan" {
     var ok = judge1(sin, sinQ, &trig_hard, genTrig, 10).within("sin", bound.sin);
     ok = judge1(cos, cosQ, &trig_hard, genTrig, 11).within("cos", bound.cos) and ok;
     ok = judge1(atan, atanQ, &atan_hard, genAtan, 12).within("atan", bound.atan) and ok;
@@ -616,4 +613,31 @@ test "L3 ulp: the odd functions keep the sign of zero" {
         try std.testing.expect(std.math.signbit(f(-0.0)));
         try std.testing.expect(!std.math.signbit(f(0.0)));
     }
+}
+
+test "L3 ulp: RefFamily's default math is the kernels' (Gompute), bit for bit" {
+    // The family's values and the device's kernels must agree: a fold
+    // (`std_kernels.math`) and a host's `RefFamily` give the same bits.
+    const S = @import("contract").RefFamily(f64, &.{@import("contract").no_lane}, .{});
+    var prng: std.Random.DefaultPrng = .init(13);
+    const r = prng.random();
+    var mismatches: u32 = 0;
+    for (0..100_000) |_| {
+        const x = binade(r, -8, 8);
+        const a = S.con(x);
+        const y = uniform(r, -4, 4);
+        const pairs = [_][2]f64{
+            .{ a.exp().val(), km.exp(x) },     .{ a.log().val(), km.log(x) },
+            .{ a.expm1().val(), km.expm1(x) }, .{ a.log1p().val(), km.log1p(x) },
+            .{ a.sin().val(), km.sin(x) },     .{ a.cos().val(), km.cos(x) },
+            .{ a.tanh().val(), km.tanh(x) },   .{ a.sinh().val(), km.sinh(x) },
+            .{ a.cosh().val(), km.cosh(x) },   .{ a.atan().val(), km.atan(x) },
+            .{ a.pow(y).val(), km.pow(x, y) },
+        };
+        for (pairs) |p| {
+            const same = @as(u64, @bitCast(p[0])) == @as(u64, @bitCast(p[1])) or (std.math.isNan(p[0]) and std.math.isNan(p[1]));
+            if (!same) mismatches += 1;
+        }
+    }
+    try std.testing.expectEqual(@as(u32, 0), mismatches);
 }

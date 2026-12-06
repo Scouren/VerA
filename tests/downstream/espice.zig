@@ -49,7 +49,7 @@ test "a .va device built and loaded as ESPice does evaluates the model's closed 
         .name = "bench_diode",
         .optimize = .debug,
         .modules = &.{
-            .{ .name = "contract", .root = contract },
+            .{ .name = "contract", .root = contract, .deps = &.{"gompute_math"} },
             .{ .name = "gompute_math", .root = options.gompute_math },
             .{ .name = "std_kernels", .root = try std.fs.path.join(arena, &.{ lib, "std", "kernels.zig" }), .deps = &.{ "contract", "gompute_math" } },
             .{ .name = "dyn", .root = try std.fs.path.join(arena, &.{ repo, "tests", "downstream", "dyn.zig" }), .deps = &.{"contract"} },

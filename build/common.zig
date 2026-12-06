@@ -38,7 +38,8 @@ pub const module_specs = [_]struct {
     /// Links libc (a C source that includes <stdio.h>).
     libc: bool = false,
 }{
-    .{ .name = "contract", .path = "lib/std/contract.zig" },
+    // The device ABI; `RefFamily`'s transcendentals are Gompute's.
+    .{ .name = "contract", .path = "lib/std/contract.zig", .imports = &.{"gompute_math"} },
     // The VPI object model the new emitter writes and `vpi_rt` reads (research/plan/vpi.md §C2).
     .{ .name = "vpi_table", .path = "lib/vpi/Table.zig" },
     // Annex G's numbers (vpi_user.h's), shared by the emitter and `vpi_rt`.
@@ -154,12 +155,12 @@ pub const gompute_files = [_][]const u8{ "math.zig", "math_data.zig", "math_pio2
 /// `files`: Gompute's math (the pinned dependency's `math` module) as
 /// `gompute/<file>`, written beside a build that compiles `std_kernels`.
 pub fn gomputeSources(b: *Build) *Module {
-    const gm = b.dependency("gompute", .{}).module("math").root_source_file.?;
+    const math = b.dependency("gompute", .{}).module("math").root_source_file.?;
     const wf = b.addWriteFiles();
     var list: std.Io.Writer.Allocating = .init(b.allocator);
     list.writer.writeAll("pub const files = [_][2][]const u8{\n") catch @panic("OOM");
     for (gompute_files) |f| {
-        _ = wf.addCopyFile(gm.dirname().path(b, f), b.fmt("gompute/{s}", .{f}));
+        _ = wf.addCopyFile(math.dirname().path(b, f), b.fmt("gompute/{s}", .{f}));
         list.writer.print("    .{{ \"gompute/{s}\", @embedFile(\"gompute/{s}\") }},\n", .{ f, f }) catch @panic("OOM");
     }
     list.writer.writeAll("};\n") catch @panic("OOM");

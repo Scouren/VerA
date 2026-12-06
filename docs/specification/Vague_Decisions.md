@@ -1647,8 +1647,8 @@ differently also conforms.
 
 A device's `exp`, `ln`/`log`-based and `pow` values come from the host's
 scalar family (`contract.RefFamily`, the testbench's, a host's own), and
-its scalar paths (`$limit`) from `contract.gm`. VerA's
-own families and `contract.gm` use, on every target (host, NVPTX, AMDGCN):
+its scalar paths (`$limit`) from Gompute's `math`. VerA's
+own families and the kernels use, on every target (host, NVPTX, AMDGCN):
 
 * `exp`: ARM optimized-routines' design (musl `pow.c` `exp_inline`,
   `exp_data.c`): 2^(k/128) table, degree-5 polynomial, exact scaling; plus

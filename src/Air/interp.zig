@@ -486,7 +486,7 @@ fn intBinary(tag: Inst.Tag, x: i64, y: i64) Error!i64 {
 /// x^y: `std.math.pow`'s special cases (C99 F.10.4.4), and for a finite
 /// nonzero x and a finite y the magnitude in f128: `std.math.pow` is off by
 /// hundreds of ulps on a huge or tiny result (diff-air found it against
-/// `contract.gm.pow`, and a 60-digit model agreed with the fold).
+/// the device's `pow`, and a 60-digit model agreed with the fold).
 fn pow(x: f64, y: f64) f64 {
     const r = math.pow(f64, x, y);
     if (!math.isFinite(x) or x == 0 or !math.isFinite(y)) return r;

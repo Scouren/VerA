@@ -2,7 +2,7 @@
 //! Cites: each item cites its own clause.
 //!
 //! Contents:
-//! - `u_abstol`, `solve_reltol`, `solve_max_iter`, `set`, `solve`, `finiteRows`, `luSolve`
+//! - `u_abstol`, `solve_reltol`, `solve_max_iter`, `set`, `solve`, `luSolve`
 
 const std = @import("std");
 const contract = @import("contract");
@@ -117,6 +117,11 @@ pub fn solve(x: *[n_u]f64, forced: *const [n_u]?f64, model: *const D.Model, inst
     } else return false;
     hub.sim_state.iteration = 1;
     var previous = x.*;
+    // The last iterate whose rows were finite, its residual size, and the
+    // Newton step taken from it: what `rowsAt`'s damping backs off along.
+    var base = x.*;
+    var base_size: f64 = 0.0;
+    var last_dx: [n_u]f64 = @splat(0.0);
     var worst: usize = 0;
     var worst_dx: f64 = 0.0;
     var iter: usize = 0;
@@ -125,20 +130,34 @@ pub fn solve(x: *[n_u]f64, forced: *const [n_u]?f64, model: *const D.Model, inst
             if (@hasDecl(D, "advanceIteration")) D.advanceIteration(Val, model, inst, previous, hub.sim_state);
             hub.sim_state.iteration +|= 1;
         }
-        previous = x.*;
-        var r = withConst(Dual, D.eval(Dual, x, model, inst, hub.sim_state), model, false);
-        finiteRows("residual", &r);
-        sayIteration(x, model, inst);
-        // §5.6.1.2 backward Euler — see the header. Value and derivative
-        // both, so the capacitance matrix reaches the Jacobian too.
-        if (comptime @hasDecl(D, "q")) if (hub.sim_state.dt > 0.0) {
-            const qq = withConst(Dual, qRowsOf(Dual, x, model, inst), model, true);
-            finiteRows("charge", &qq);
-            for (0..n_u) |i| {
-                r[i].v += (qq[i].v - step_part.q_prev[i]) / hub.sim_state.dt;
-                for (0..n_u) |j| r[i].d[j] += qq[i].d[j] / hub.sim_state.dt;
+        var r = rowsAt(x, model, inst);
+        // A trial iterate whose rows are not finite is a step too long, not a
+        // contribution of a solution (an exponential junction's first step
+        // overshoots to 7e8 V, where exp is inf): halve the step back toward
+        // `base` until the rows are finite, and once a step has had to be
+        // cut, on until the residual is no larger than at `base`, the damped
+        // Newton rule (backtracking on the residual).
+        // Only a point with no finite step left, or the iterate a solve
+        // starts from, is §7.3.2.1's illegal contribution (E0424).
+        var halvings: u32 = 0;
+        while (true) {
+            const bad = firstNonFinite(&r);
+            if (bad == null and (halvings == 0 or !(residualSize(&r, forced) > base_size))) break;
+            if (halvings == damp_max) {
+                if (bad) |at| nonFinite(&r, at);
+                break;
             }
-        };
+            if (iter == 0) nonFinite(&r, bad.?); // halvings == 0, so `bad`
+            halvings += 1;
+            for (0..n_u) |i| {
+                last_dx[i] *= 0.5;
+                x[i] = base[i] + last_dx[i];
+            }
+            r = rowsAt(x, model, inst);
+        }
+        previous = x.*;
+        base = x.*;
+        base_size = residualSize(&r, forced);
         var a: [n_u][n_u]f64 = undefined;
         var b: [n_u]f64 = undefined;
         var scale: f64 = 0.0;
@@ -195,6 +214,7 @@ pub fn solve(x: *[n_u]f64, forced: *const [n_u]?f64, model: *const D.Model, inst
             }
         }
         for (0..n_u) |i| x[i] += dx[i];
+        last_dx = dx;
         // §9.17.1 `limit`'s verdict is on the iterate at `old`. This harness
         // accepts the updated x, not the linearization point, so it asks
         // at x with `cur = old`, where every clamp is the identity.
@@ -212,23 +232,61 @@ pub fn solve(x: *[n_u]f64, forced: *const [n_u]?f64, model: *const D.Model, inst
     std.process.exit(1);
 }
 
+/// A cap on `solve`'s step halvings: 60 cuts shrink a step by 1e18.
+const damp_max = 60;
+
+/// The rows Newton sees at `x`: `eval`, with §5.6.1.2's charge folded in by
+/// backward Euler (see `solve`'s header). Value and derivative both, so the
+/// capacitance matrix reaches the Jacobian too. Each evaluation is an
+/// iteration to §9.4.6's displays (`sayIteration`), a damped trial included.
+fn rowsAt(x: *const [n_u]f64, model: *const D.Model, inst: *D.Instance) [n_u]Row {
+    var r = withConst(Dual, D.eval(Dual, x, model, inst, hub.sim_state), model, false);
+    sayIteration(x, model, inst);
+    if (comptime @hasDecl(D, "q")) if (hub.sim_state.dt > 0.0) {
+        const qq = withConst(Dual, qRowsOf(Dual, x, model, inst), model, true);
+        for (0..n_u) |i| {
+            r[i].v += (qq[i].v - step_part.q_prev[i]) / hub.sim_state.dt;
+            for (0..n_u) |j| r[i].d[j] += qq[i].d[j] / hub.sim_state.dt;
+        }
+    };
+    return r;
+}
+
+/// The largest residual among the rows the device owns (a forced row is the
+/// host's constraint, not a residual).
+fn residualSize(rows: *const [n_u]Row, forced: *const [n_u]?f64) f64 {
+    var m: f64 = 0.0;
+    for (rows, forced) |row, f| if (f == null) {
+        m = @max(m, @abs(row.v));
+    };
+    return m;
+}
+
+/// An entry of the rows: a Jacobian entry, or the value when `col` is null.
+const Entry = struct { row: usize, col: ?usize };
+
+/// The first non-finite entry of `rows`.
+fn firstNonFinite(rows: *const [n_u]Row) ?Entry {
+    for (rows, 0..) |row, i| {
+        if (!std.math.isFinite(row.v)) return .{ .row = i, .col = null };
+        for (row.d, 0..) |d, j| if (!std.math.isFinite(d)) return .{ .row = i, .col = j };
+    }
+    return null;
+}
+
 /// LRM 7.3.2.1: "it is illegal to assign these values [an infinity or a
 /// NaN] to a branch through contribution in the analog context", so a
-/// non-finite row value or Jacobian entry stops the run by code (E0424,
-/// whose compile-time half catches only what folds) and names the row, the
-/// column and the time. Unchecked, `luSolve` reads a NaN pivot as a free
-/// column and the unknown silently holds its guess.
-fn finiteRows(comptime what: []const u8, rows: *const [n_u]Row) void {
-    for (rows, 0..) |row, i| {
-        if (!std.math.isFinite(row.v)) {
-            std.debug.print("error[E0424]: LRM 7.3.2.1: the {s} of row `{s}` is {e} at t = {e}: a contribution is not a finite number\n", .{ what, u_names[i], row.v, hub.sim_state.t });
-            std.process.exit(1);
-        }
-        for (row.d, 0..) |d, j| if (!std.math.isFinite(d)) {
-            std.debug.print("error[E0424]: LRM 7.3.2.1: d {s}[{s}]/d x[{s}] is {e} at t = {e}: a contribution is not a finite number\n", .{ what, u_names[i], u_names[j], d, hub.sim_state.t });
-            std.process.exit(1);
-        };
-    }
+/// non-finite row value or Jacobian entry that no damped step avoids stops
+/// the run by code (E0424, whose compile-time half catches only what folds)
+/// and names the row, the column and the time. Unchecked, `luSolve` reads a
+/// NaN pivot as a free column and the unknown silently holds its guess.
+fn nonFinite(rows: *const [n_u]Row, at: Entry) noreturn {
+    const i = at.row;
+    if (at.col) |j|
+        std.debug.print("error[E0424]: LRM 7.3.2.1: d residual[{s}]/d x[{s}] is {e} at t = {e}: a contribution is not a finite number\n", .{ u_names[i], u_names[j], rows[i].d[j], hub.sim_state.t })
+    else
+        std.debug.print("error[E0424]: LRM 7.3.2.1: the residual of row `{s}` is {e} at t = {e}: a contribution is not a finite number\n", .{ u_names[i], rows[i].v, hub.sim_state.t });
+    std.process.exit(1);
 }
 
 /// Dense LU with partial pivoting, rank-revealing exactly as far as `solve`

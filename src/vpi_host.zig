@@ -18,7 +18,7 @@ const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const vams = @import("vams");
-const Compilation = @import("comp");
+const Compilation = @import("vera");
 const std_sim = @import("std_sim");
 const vpi = @import("vpi_rt");
 const Table = @import("vpi_table");
@@ -356,7 +356,7 @@ fn loadLib(gpa: Allocator, arena: Allocator, threaded: *Io.Threaded, path: []con
 
 /// Writes the embedded `lib/` and Gompute trees under `<dir>/vera-src`,
 /// each file atomically (another application writing the same tree never
-/// exposes half a file); returns the `contract` root (`src/next/main.zig`'s).
+/// exposes half a file); returns the `contract` root (`src/main.zig`'s).
 fn simTree(io: Io, arena: Allocator, dir: []const u8) ![]const u8 {
     const root = try std.fs.path.join(arena, &.{ dir, "vera-src" });
     var d = try Io.Dir.cwd().createDirPathOpen(io, root, .{});

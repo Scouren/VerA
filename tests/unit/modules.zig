@@ -3,7 +3,7 @@
 //!
 //! Contents:
 //! - `pub const contract`
-//! - `pub const vams`, `intern_pool`, `air`, `std_kernels`, `std_sim`, `sema`, `link`, `codegen`, `comp`
+//! - `pub const vams`, `intern_pool`, `air`, `std_kernels`, `std_sim`, `sema`, `link`, `codegen`, `vera`
 
 pub const contract = @import("contract");
 pub const vams = @import("vams");
@@ -14,4 +14,4 @@ pub const std_sim = @import("std_sim");
 pub const sema = @import("sema");
 pub const link = @import("link");
 pub const codegen = @import("codegen");
-pub const comp = @import("comp");
+pub const vera = @import("vera");

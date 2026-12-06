@@ -1,4 +1,4 @@
-//! `vera-next --lsp`: a Language Server Protocol 3.17 session on stdin/stdout
+//! `vera --lsp`: a Language Server Protocol 3.17 session on stdin/stdout
 //! -> the compiler's diagnostics as `textDocument/publishDiagnostics`, and
 //! its fix-its as `quickfix` code actions. The old `src/cli/lsp.zig`'s
 //! session, its lint now `Compilation.update` with the `lint` target (the
@@ -14,25 +14,21 @@
 //! offers it (`positionEncoding`), else UTF-16. A `.v` document gets no
 //! diagnostics yet.
 //!
-//! Cites: none of the LRM's; the protocol is LSP 3.17's.
+//! Cites: none of the LRM's; the protocol is LSP 3.17's (positions, `publishDiagnostics`), RFC 3986 (URI percent-encoding).
 //!
 //! Contents:
 //! - `pub const max_message_bytes: usize`, `pub const header_lines_max: u32`
 //! - `pub const ServeError = Allocator.Error || Io.Writer.Error || Compilation.UpdateError`
-//! - `pub fn serve(gpa: Allocator, io: Io, cli: *args.Options, in: *Io.Reader, out: *Io.Writer, err: *Io.Writer) ServeError!u8`
+//! - `pub fn serve(gpa: Allocator, io: Io, cli: *main.Options, in: *Io.Reader, out: *Io.Writer, err: *Io.Writer) ServeError!u8`
+//! - the diagnostic rows: `Position`, `Range`, `Fix`, `Related`, `Diagnostic`, `ByUri`, `diagnostics`, `uriToPath`, `pathToUri` (a bundle -> `publishDiagnostics` rows, and the `file://` URI <-> path conversions)
 
 const std = @import("std");
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
-const Compilation = @import("comp");
-const args = @import("cli/args.zig");
-const lspd = @import("lsp_diagnostics.zig");
-const Range = lspd.Range;
-const Fix = lspd.Fix;
-const Diagnostic = lspd.Diagnostic;
-const uriToPath = lspd.uriToPath;
-const pathToUri = lspd.pathToUri;
+const Compilation = @import("vera");
+const main = @import("main.zig");
+const Diag = @import("vams").Diag;
 
 /// The largest message body read. A `didOpen` carries the whole document, and
 /// the compiler takes no source past 4 GiB (u32 offsets); a body
@@ -64,7 +60,7 @@ const Server = struct {
     gpa: Allocator,
     io: Io,
     out: *Io.Writer,
-    cli: *args.Options,
+    cli: *main.Options,
     utf16: bool = true,
     shutdown: bool = false,
     /// `initialize` answered: a second one reads no `.vera-flags`, whose
@@ -154,7 +150,7 @@ const ams_session = struct {
         var in: Io.Reader = .fixed(input.items);
         var out: Io.Writer.Allocating = .init(arena);
         var err: Io.Writer.Allocating = .init(arena);
-        var cli: args.Options = .{};
+        var cli: main.Options = .{};
         defer cli.deinit(gpa);
         try std.testing.expectEqual(@as(u8, 0), try serve(gpa, std.testing.io, &cli, &in, &out.writer, &err.writer));
         try std.testing.expectEqualStrings("", err.written());
@@ -186,7 +182,7 @@ const ams_session = struct {
 /// file added to `cli` are freed when the call returns. Returns the process
 /// exit status: 0 after `shutdown` then `exit`, 1 for an `exit` without a
 /// `shutdown`, a closed input, or a malformed frame (reason on `err`).
-pub fn serve(gpa: Allocator, io: Io, cli: *args.Options, in: *Io.Reader, out: *Io.Writer, err: *Io.Writer) ServeError!u8 {
+pub fn serve(gpa: Allocator, io: Io, cli: *main.Options, in: *Io.Reader, out: *Io.Writer, err: *Io.Writer) ServeError!u8 {
     assert(!cli.lint_flag);
     assert(cli.paths.items.len == 0);
     var s: Server = .{ .gpa = gpa, .io = io, .out = out, .cli = cli };
@@ -348,7 +344,7 @@ fn readFlags(s: *Server, arena: Allocator, root: []const u8) !void {
     const dirs_before = s.cli.include_dirs.items.len;
     var discard: Io.Writer.Discarding = .init(&.{});
     var why: Io.Writer.Allocating = .init(arena);
-    if (try args.parse(s.cli, s.gpa, &iter, &discard.writer, &why.writer) != null)
+    if (try main.parse(s.cli, s.gpa, &iter, &discard.writer, &why.writer) != null)
         try s.showMessage(arena, try arena.print("vera: {s}: {s}", .{ path, std.mem.trimEnd(u8, why.written(), "\n") }));
     for (s.cli.include_dirs.items[dirs_before..]) |*d| if (!std.fs.path.isAbsolute(d.*)) {
         try s.abs_dirs.ensureUnusedCapacity(s.gpa, 1);
@@ -393,7 +389,7 @@ fn lintAndPublish(s: *Server, arena: Allocator, uri: []const u8, doc: *Doc) !voi
     defer if (comp) |c| c.destroy();
     if (is_va and s.cli.sim != .verilog) {
         // `resolve` refused every codegen flag beside `--lsp`: a lint.
-        var config = args.config(s.cli, &.{path}, 1);
+        var config = main.configOf(s.cli, &.{path}, 1);
         assert(config.target == .lint);
         config.overlays = &.{.{ .path = path, .bytes = doc.text }};
         const c = try Compilation.create(s.gpa, s.io, config);
@@ -402,7 +398,7 @@ fn lintAndPublish(s: *Server, arena: Allocator, uri: []const u8, doc: *Doc) !voi
         bundle = try c.getAllErrors();
         sources = try c.sources();
     }
-    const by_uri = try lspd.diagnostics(arena, bundle, sources, @fromBackingInt(0), uri, s.utf16);
+    const by_uri = try diagnostics(arena, bundle, sources, @fromBackingInt(0), uri, s.utf16);
     assert(by_uri.count() != 0); // The document's own URI is always the first key.
 
     // Clear the included files this lint no longer reports on.
@@ -459,7 +455,7 @@ fn vSession(gpa: Allocator, root_uri: []const u8) !void {
     var in: Io.Reader = .fixed(input.items);
     var out: Io.Writer.Allocating = .init(arena);
     var err: Io.Writer.Allocating = .init(arena);
-    var cli: args.Options = .{};
+    var cli: main.Options = .{};
     defer cli.deinit(gpa);
     try std.testing.expectEqual(@as(u8, 0), try serve(gpa, std.testing.io, &cli, &in, &out.writer, &err.writer));
     try std.testing.expectEqualStrings("", err.written());
@@ -472,7 +468,7 @@ fn vSession(gpa: Allocator, root_uri: []const u8) !void {
 
 test "exit without shutdown, and a closed input, are status 1" {
     const gpa = std.testing.allocator;
-    var cli: args.Options = .{};
+    var cli: main.Options = .{};
     defer cli.deinit(gpa);
     var out: Io.Writer.Allocating = .init(gpa);
     defer out.deinit();
@@ -499,4 +495,186 @@ test "a session over a .v document: `.vera-flags` read once, leak-free under eve
     defer arena.deinit();
     const root = try tmp.dir.realPathFileAlloc(std.testing.io, ".", arena.allocator());
     try std.testing.checkAllAllocationFailures(std.testing.allocator, vSession, .{try pathToUri(arena.allocator(), root)});
+}
+
+// ---- diagnostics: a bundle to `publishDiagnostics` rows ----
+
+/// A 0-based line and character, the character in the negotiated encoding.
+pub const Position = struct { line: u32, character: u32 };
+/// A half-open span of two positions.
+pub const Range = struct { start: Position, end: Position };
+
+/// A fix-it, carried in the diagnostic's `data` so `codeAction` needs no
+/// state: the client sends the diagnostic back as it got it.
+pub const Fix = struct { title: []const u8, uri: []const u8, range: Range, newText: []const u8 };
+
+/// A label of the diagnostic, placed where it points.
+pub const Related = struct {
+    location: struct { uri: []const u8, range: Range },
+    message: []const u8,
+};
+
+/// One `publishDiagnostics` row.
+pub const Diagnostic = struct {
+    range: Range,
+    /// 1 error, 2 warning, 3 information.
+    severity: u8,
+    code: ?[]const u8 = null,
+    source: []const u8 = "vera",
+    message: []const u8,
+    relatedInformation: []const Related = &.{},
+    data: struct { fixes: []const Fix = &.{} } = .{},
+};
+
+/// Each URI a lint published on, with its rows; the document's own first.
+pub const ByUri = std.StringArrayHashMapUnmanaged(std.ArrayList(Diagnostic));
+
+/// Every way `diagnostics` fails: its arena, or a message it formats.
+pub const Error = Allocator.Error || Io.Writer.Error;
+
+const zero: Range = .{ .start = .{ .line = 0, .character = 0 }, .end = .{ .line = 0, .character = 0 } };
+
+/// Where one `Loc` lands: a URI and range, or the document's start with
+/// `file:line:col` named when its file is not on disk (the annex D prelude).
+const Place = struct { uri: []const u8, range: Range, elsewhere: ?[]const u8 = null };
+
+/// The bundle as LSP diagnostics, grouped by the URI each lands on; `uri`,
+/// the document's (file `doc` of `sources`), is always the first key.
+pub fn diagnostics(arena: Allocator, d: Diag, sources: []const Diag.Source, doc: Diag.File, uri: []const u8, utf16: bool) Error!ByUri {
+    var by_uri: ByUri = .empty;
+    try by_uri.put(arena, uri, .empty);
+    for (d.messages()) |i| {
+        const m = d.message(i);
+        const meta = Diag.info(m.tag.code);
+        const at = try place(arena, sources, m.loc, doc, uri, utf16);
+        var msg: Io.Writer.Allocating = .init(arena);
+        const w = &msg.writer;
+        if (at.elsewhere) |where| try w.print("{s}: ", .{where});
+        try w.writeAll(meta.title);
+        if (m.msg != .none) try w.print(": {s}", .{d.string(m.msg)});
+        if (meta.lrm.len != 0) try w.print(" (LRM {s}{s})", .{ meta.annexPrefix(), meta.lrm });
+        if (m.point != .none) try w.print("\n{s}", .{d.string(m.point)});
+        var fixes: std.ArrayList(Fix) = .empty;
+        for (d.notes(i)) |n| {
+            try w.print("\n{t}: {s}", .{ n.kind, d.string(n.text) });
+            if (n.replacement == .none) continue;
+            const fp = try place(arena, sources, n.fix, doc, uri, utf16);
+            if (fp.elsewhere != null) continue; // nothing on disk to edit
+            try fixes.append(arena, .{ .title = d.string(n.text), .uri = fp.uri, .range = fp.range, .newText = d.string(n.replacement) });
+        }
+        const labels = d.labels(i);
+        const related = try arena.alloc(Related, labels.len);
+        for (labels, related) |l, *r| {
+            const lp = try place(arena, sources, l.loc, doc, uri, utf16);
+            r.* = .{ .location = .{ .uri = lp.uri, .range = lp.range }, .message = d.string(l.text) };
+        }
+        const gop = try by_uri.getOrPut(arena, at.uri);
+        if (!gop.found_existing) gop.value_ptr.* = .empty;
+        try gop.value_ptr.append(arena, .{
+            .range = at.range,
+            .severity = switch (m.tag.severity) {
+                .err => 1,
+                .warning => 2,
+            },
+            .code = @tagName(m.tag.code),
+            .message = msg.written(),
+            .relatedInformation = related,
+            .data = .{ .fixes = fixes.items },
+        });
+    }
+    assert(std.mem.eql(u8, by_uri.keys()[0], uri));
+    const suppressed = d.header().suppressed;
+    if (suppressed != 0) try by_uri.getPtr(uri).?.append(arena, .{
+        .range = zero,
+        .severity = 3,
+        .message = try arena.print("{d} more diagnostics not shown: a run stops at its cap", .{suppressed}),
+    });
+    return by_uri;
+}
+
+/// `file://` URI -> path, percent-decoded (`file:///C:/x` -> `C:/x`); null
+/// for any other scheme (`untitled:`).
+pub fn uriToPath(arena: Allocator, uri: []const u8) Allocator.Error!?[]const u8 {
+    const prefix = "file://";
+    if (!std.mem.startsWith(u8, uri, prefix)) return null;
+    const buf = try arena.dupe(u8, uri[prefix.len..]);
+    const p = std.Uri.percentDecodeInPlace(buf);
+    if (p.len >= 3 and p[0] == '/' and p[2] == ':') return p[1..]; // a Windows drive
+    return p;
+}
+
+/// Absolute path -> `file://` URI, percent-encoding all but RFC 3986's
+/// unreserved bytes and `/`. A Windows path's `\` becomes `/`.
+pub fn pathToUri(arena: Allocator, path: []const u8) Error![]const u8 {
+    assert(path.len != 0);
+    var w: Io.Writer.Allocating = .init(arena);
+    try w.writer.writeAll(if (path.len >= 2 and path[1] == ':') "file:///" else "file://");
+    for (path) |c| switch (c) {
+        'A'...'Z', 'a'...'z', '0'...'9', '-', '.', '_', '~', '/' => try w.writer.writeByte(c),
+        '\\' => try w.writer.writeByte('/'),
+        else => try w.writer.print("%{X:0>2}", .{c}),
+    };
+    return w.written();
+}
+
+// ---- private ----
+
+fn place(arena: Allocator, sources: []const Diag.Source, loc: Diag.Loc, doc: Diag.File, uri: []const u8, utf16: bool) Error!Place {
+    if (loc.isNone() or @backingInt(loc.file) >= sources.len) return .{ .uri = uri, .range = zero };
+    const s = sources[@backingInt(loc.file)];
+    const start = @min(loc.start, @as(u32, @intCast(s.text.len)));
+    const end = @max(start, @min(loc.end, @as(u32, @intCast(s.text.len))));
+    const range: Range = .{ .start = position(s, start, utf16), .end = position(s, end, utf16) };
+    if (loc.file == doc) return .{ .uri = uri, .range = range };
+    if (!std.fs.path.isAbsolute(s.name)) return .{
+        .uri = uri,
+        .range = zero,
+        .elsewhere = try arena.print("{s}:{d}:{d}", .{ s.name, range.start.line + 1, range.start.character + 1 }),
+    };
+    return .{ .uri = try pathToUri(arena, s.name), .range = range };
+}
+
+/// Byte offset `off` of `s` -> 0-based line and character, the character
+/// counted in UTF-16 code units when `utf16`, else in bytes. Invalid UTF-8
+/// counts a unit per non-continuation byte.
+fn position(s: Diag.Source, off: u32, utf16: bool) Position {
+    assert(off <= s.text.len);
+    assert(s.line_starts.len != 0);
+    const line = std.sort.partitionPoint(u32, s.line_starts, off, struct {
+        fn atOrBefore(o: u32, x: u32) bool {
+            return x <= o;
+        }
+    }.atOrBefore) - 1;
+    const line_start = s.line_starts[line];
+    assert(line_start <= off);
+    if (!utf16) return .{ .line = @intCast(line), .character = off - line_start };
+    var units: u32 = 0;
+    for (s.text[line_start..off]) |c| {
+        units += @intFromBool(c & 0xc0 != 0x80); // a lead byte starts a code point
+        units += @intFromBool(c >= 0xf0); // a 4-byte sequence is a surrogate pair
+    }
+    return .{ .line = @intCast(line), .character = units };
+}
+
+test position {
+    // Oracle: the old server's own case. "aé😀b": `b` is byte 7 of its line,
+    // UTF-16 unit 4 (é is 1 unit, 😀 a surrogate pair).
+    const text = "x\naé😀b\n";
+    const starts = try Diag.lineStarts(std.testing.allocator, text);
+    defer std.testing.allocator.free(starts);
+    const s: Diag.Source = .{ .name = "t", .text = text, .line_starts = starts };
+    try std.testing.expectEqual(Position{ .line = 1, .character = 7 }, position(s, 9, false));
+    try std.testing.expectEqual(Position{ .line = 1, .character = 4 }, position(s, 9, true));
+    try std.testing.expectEqual(Position{ .line = 0, .character = 0 }, position(s, 0, true));
+}
+
+test "file URIs round-trip, a drive letter and a space included" {
+    var a: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer a.deinit();
+    const arena = a.allocator();
+    try std.testing.expectEqualStrings("file:///home/x%20y/m.va", try pathToUri(arena, "/home/x y/m.va"));
+    try std.testing.expectEqualStrings("/home/x y/m.va", (try uriToPath(arena, "file:///home/x%20y/m.va")).?);
+    try std.testing.expectEqualStrings("file:///C%3A/d/m.va", try pathToUri(arena, "C:\\d\\m.va"));
+    try std.testing.expectEqualStrings("C:/d/m.va", (try uriToPath(arena, "file:///C%3A/d/m.va")).?);
+    try std.testing.expectEqual(@as(?[]const u8, null), try uriToPath(arena, "untitled:Untitled-1"));
 }

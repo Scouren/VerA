@@ -7,7 +7,7 @@
 //! absence from the `.v` one file fewer.
 
 const std = @import("std");
-const Compilation = @import("comp");
+const Compilation = @import("vera");
 const files_max = @import("vams").Preprocessor.files_max;
 
 const Allocator = std.mem.Allocator;

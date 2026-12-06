@@ -16,7 +16,7 @@
 //! on the least of the runs (the stable statistic on a shared machine);
 //! noise is met with more runs (`reps`), not a tolerance. This is the rule
 //! that keeps versioning on the contract (Zig) host; an OSDI library
-//! versions nothing (`src/next/Compilation/backend.zig`). The strict spread
+//! versions nothing (`src/Compilation/backend.zig`). The strict spread
 //! (strict timed twice) is reported. A device codegen did not version runs
 //! the same code twice and only reports.
 //! No LRM clause: a measurement held to a rule of thumb, not to the LRM.

@@ -29,7 +29,7 @@ const InternPool = @import("intern_pool");
 const bench = @import("codegen").bench;
 const Compilation = @import("../Compilation.zig");
 const errors = @import("errors.zig");
-const libmap = @import("libmap.zig");
+const libmap = vams.libmap;
 const Zcu = sema.Zcu;
 
 /// Most file requests one reader raises before the compilation gives up

@@ -56,7 +56,7 @@ pub fn add(g: Graph) Added {
     // The driver's LSP tests may walk tests/conformance/tests; globFiles re-runs configure, so a new fixture counts.
     for (globFiles(b, "tests/conformance/tests", "")) |f| cli_run.addFileInput(b.path(f));
     test_step.dependOn(&cli_run.step);
-    b.step("test-cli", "Run the driver's tests (src/next/main.zig, cli/, lsp) only").dependOn(&cli_run.step);
+    b.step("test-cli", "Run the driver's tests (src/main.zig, cli/, lsp) only").dependOn(&cli_run.step);
 
     const osdi_mod = m.make("lib/osdi_dyn.zig", &.{.{ .name = "contract", .module = contract }});
     const osdi_run = testRun(b, "osdi_dyn", osdi_mod, runner, results_dir);
@@ -109,7 +109,7 @@ pub fn add(g: Graph) Added {
     }
 
     // LLVM: the self-hosted backend emits no coverage, so the fuzzer sees no PCs.
-    const fuzz_test = b.addTest(.{ .name = "fuzz", .root_module = m.make("tests/fuzz.zig", &.{ .{ .name = "comp", .module = byName(mods, "comp") }, .{ .name = "codegen", .module = byName(mods, "codegen") }, .{ .name = "vams", .module = byName(mods, "vams") } }), .use_llvm = true });
+    const fuzz_test = b.addTest(.{ .name = "fuzz", .root_module = m.make("tests/fuzz.zig", &.{ .{ .name = "vera", .module = byName(mods, "vera") }, .{ .name = "codegen", .module = byName(mods, "codegen") }, .{ .name = "vams", .module = byName(mods, "vams") } }), .use_llvm = true });
     b.step("fuzz", "The in-process fuzz targets on the stock runner (`zig build fuzz --fuzz[=N]`: coverage-guided)").dependOn(&b.addRunArtifact(fuzz_test).step);
 
     const rng_ref = m.make("tests/rng_reference.zig", &.{.{ .name = "std_kernels", .module = std_kernels }});
@@ -152,7 +152,7 @@ pub fn add(g: Graph) Added {
     const ds_opts = b.addOptions();
     ds_opts.addOptionPath("gompute_math", b.dependency("gompute", .{}).module("math").root_source_file.?);
     const ds_mod = m.make("tests/downstream/espice.zig", &.{
-        .{ .name = "comp", .module = byName(mods, "comp") },
+        .{ .name = "vera", .module = byName(mods, "vera") },
         .{ .name = "link", .module = byName(mods, "link") },
         .{ .name = "dynlib", .module = byName(mods, "dynlib") },
         .{ .name = "repo_options", .module = m.make("tests/repo_options.zig", &.{}) },
@@ -176,7 +176,7 @@ pub fn add(g: Graph) Added {
     const suite_exe = b.addExecutable(.{ .name = "vera-suite", .root_module = suite_mod });
     // Generated inputs through every pass (tests/generators.zig).
     const gen_mod = m.make("tests/generators.zig", &.{
-        .{ .name = "comp", .module = byName(mods, "comp") },
+        .{ .name = "vera", .module = byName(mods, "vera") },
         .{ .name = "link", .module = byName(mods, "link") },
         .{ .name = "vams", .module = byName(mods, "vams") },
     });

@@ -10,7 +10,7 @@
 
 const std = @import("std");
 const Io = std.Io;
-const Compilation = @import("comp");
+const Compilation = @import("vera");
 const link = @import("link");
 const DynLib = @import("dynlib").DynLib;
 const options = @import("downstream_options");

@@ -24,7 +24,7 @@ const Compilation = @import("../Compilation.zig");
 const Diag = vams.Diag;
 const Inst = vams.Vir.Inst;
 const legacy = @import("legacy.zig");
-const libmap = @import("libmap.zig");
+const libmap = @import("vams").libmap;
 
 /// Every diagnostic of `comp`, relocated and sorted; owned by the caller.
 pub fn bundle(comp: *Compilation) Allocator.Error!Diag {

@@ -30,7 +30,7 @@
 
 const std = @import("std");
 const assert = std.debug.assert;
-const Compilation = @import("comp");
+const Compilation = @import("vera");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 

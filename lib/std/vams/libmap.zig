@@ -34,8 +34,9 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
-const vams = @import("vams");
-const Diag = vams.Diag;
+const Preprocessor = @import("Preprocessor.zig");
+const tokenizer = @import("tokenizer.zig");
+const Diag = @import("Diag.zig");
 const testing = std.testing;
 
 /// §13.2.1.1's resolution order, most specific first: a specification that
@@ -247,14 +248,14 @@ pub const Reader = struct {
                     try chain.appendSlice(r.arena, f.real);
                     return r.fail(at, "library map `include` cycle: {s}", .{chain.items});
                 }
-                if (r.files.items.len == vams.Preprocessor.files_max)
-                    return r.fail(at, "cannot register library map `{s}`: past {d} source files", .{ path, vams.Preprocessor.files_max });
+                if (r.files.items.len == Preprocessor.files_max)
+                    return r.fail(at, "cannot register library map `{s}`: past {d} source files", .{ path, Preprocessor.files_max });
                 const idx: u32 = @intCast(r.files.items.len);
                 try r.files.append(r.arena, .{ .name = path, .text = f.bytes });
                 try r.open.append(r.arena, f.real);
                 const dir = try slashed(r.arena, std.fs.path.dirname(f.real) orelse "/");
                 try r.frames.append(r.arena, .{ .file = idx, .pos = 0, .dir = dir });
-                assert(r.frames.items.len <= vams.Preprocessor.files_max);
+                assert(r.frames.items.len <= Preprocessor.files_max);
             },
         }
     }
@@ -466,11 +467,11 @@ fn isPunct(w: []const u8) bool {
     return std.mem.eql(u8, w, ",") or std.mem.eql(u8, w, ";");
 }
 
-/// §2.8: a library_identifier (`vams.tokenizer.isIdentChar`'s class),
+/// §2.8: a library_identifier (`tokenizer.isIdentChar`'s class),
 /// starting with a letter or `_`.
 fn isIdentifier(w: []const u8) bool {
     if (w.len == 0 or !(std.ascii.isAlphabetic(w[0]) or w[0] == '_')) return false;
-    for (w) |c| if (!vams.tokenizer.isIdentChar(c)) return false;
+    for (w) |c| if (!tokenizer.isIdentChar(c)) return false;
     return true;
 }
 

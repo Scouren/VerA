@@ -8,7 +8,7 @@
 //! - `pub const Ast`, `pub const number_literal`
 //! - `pub const Preprocessor`
 //! - `pub const Diag`
-//! - `pub const spice`
+//! - `pub const spice`, `pub const libmap`
 //! - `pub const Vir`, `pub const AstGen`, `pub const SysFn`, `pub const render`
 
 pub const tokenizer = @import("vams/tokenizer.zig");
@@ -17,6 +17,7 @@ pub const Ast = @import("vams/Ast.zig");
 pub const Preprocessor = @import("vams/Preprocessor.zig");
 pub const Diag = @import("vams/Diag.zig");
 pub const spice = @import("vams/spice.zig");
+pub const libmap = @import("vams/libmap.zig");
 pub const Vir = @import("vams/Vir.zig");
 pub const AstGen = @import("vams/AstGen.zig");
 pub const SysFn = @import("vams/SysFn.zig");
@@ -31,6 +32,7 @@ test {
     _ = Preprocessor;
     _ = Diag;
     _ = spice;
+    _ = libmap;
     _ = Vir;
     _ = AstGen;
     _ = SysFn;

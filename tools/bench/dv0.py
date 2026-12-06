@@ -113,7 +113,7 @@ def build_device(vera, va, out_dir, name, extra=()):
     directory, every zig process logged by zig_shim.py in <wd>/zig.tsv (the census reads it) through
     dv0_zig.py.
     `vera-next --emit-osdi`; while vera-next refuses that (its OSDI backend is not built), the route
-    --emit-osdi resolves to (src/next/main.zig `contractTree`): --emit-so under the work tree's own
+    --emit-osdi resolves to (src/main.zig `contractTree`): --emit-so under the work tree's own
     lib/osdi_dyn.zig, the library copied to <name>.osdi. Returns (osdi, ms, None), or (None, ms,
     'refused') for a model codegen refuses, or (None, ms, 'failed') for a build that fails."""
     wd = os.path.join(out_dir, name)

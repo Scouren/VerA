@@ -1,6 +1,6 @@
 //! Where a Vir instruction, or a part of one (`Zcu.Part`), was written:
 //! a token of the unit's tree, as the old compilers placed a report. One
-//! answer for the driver (`src/next/Compilation/errors.zig`) and for the
+//! answer for the driver (`src/Compilation/errors.zig`) and for the
 //! oracles that compare a report's byte (diff-sim).
 //! Cites no LRM clause: the reports cite theirs.
 //!

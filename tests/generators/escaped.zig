@@ -23,7 +23,7 @@
 //! - `pub fn child(io: Io, feature: []const u8, pass: []const u8) ![]const u8`
 
 const std = @import("std");
-const Compilation = @import("comp");
+const Compilation = @import("vera");
 const table = @import("table.zig");
 
 const Io = std.Io;

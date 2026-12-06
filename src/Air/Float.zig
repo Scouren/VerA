@@ -2,8 +2,8 @@
 //! (`Input`: §3.4.2 parameter ranges, the host's unknown bound, the roots,
 //! the callees) in; per instruction an interval and a NaN bit, per root a
 //! float mode with the input box its proof assumed (`Verdict`), and the
-//! §4.3.2 diagnostics (E0601-E0607, E0609, W0650, W0651, W0653) into a
-//! `Diag.Wip` out. A root is `.optimized` when, for every input inside its
+//! §4.3.2 diagnostics (E0601-E0607, E0609, W0650, W0651, W0653) out, in
+//! the pass's own bundle (`diag`, as `Vir.diag` is AstGen's). A root is `.optimized` when, for every input inside its
 //! box, no value on its backward slice can be inf or NaN, so
 //! `@setFloatMode(.optimized)` is safe for it there; else `.strict`, which
 //! is never an error. Codegen emits an `.optimized` root as a versioned
@@ -47,14 +47,14 @@
 //! §4.2.12, §4.3, §4.3.2, §4.4, §4.5.13, §5.8, §5.9, §9.15, §9.19.
 //!
 //! Contents:
-//! - `pub const Float = @This()` (fields `iv`, `nan`, `domain`, `verdict`, `error_count`)
+//! - `pub const Float = @This()` (fields `iv`, `nan`, `domain`, `verdict`, `error_count`, `diag`)
 //! - `pub const Mode = enum(u8) { optimized, strict }`, `Mode.strictest(a: Mode, b: Mode) Mode`
 //! - `pub const Domain = enum(u8) { none, proven, open, violated }`
 //! - `pub const Guard = struct` (`Leaf`, `admits`), `pub const Verdict = struct` (`box`)
 //! - `pub const Param = struct`, `pub const Root = struct`, `pub const Input = struct`
 //! - `pub const errors_max: u8`, `pub const default_unknown_bound: f64`
 //! - `pub fn roots(arena: Allocator, air: *const Air, device: *const Air.Device) Allocator.Error![]Root`
-//! - `pub fn analyze(gpa: Allocator, air: Air, ip: *const InternPool, in: Input, wip: *Diag.Wip) Allocator.Error!Float`
+//! - `pub fn analyze(gpa: Allocator, air: Air, ip: *const InternPool, in: Input) Allocator.Error!Float`
 //! - `pub fn finite(f: Float, i: u32) bool`
 //! - `pub fn deinit(f: *Float, gpa: Allocator) void`
 
@@ -92,6 +92,8 @@ domain: []Domain,
 verdict: Verdict,
 /// §4.3.2 errors reported, saturating at `errors_max`.
 error_count: u8,
+/// The pass's diagnostics, at `Input.locs`, under `Input.levels`.
+diag: Diag = .empty,
 
 /// The float mode a root's code may compile in. `.optimized` asserts nnan
 /// and ninf, so a wrong one is silent undefined behaviour; every rule here
@@ -203,6 +205,8 @@ pub const Input = struct {
     /// too. Null or NaN: `default_unknown_bound` for the box, and any
     /// finite number for the diagnostics.
     unknown_bound: ?f64 = null,
+    /// The lint levels the diagnostics are collected under.
+    levels: Diag.Levels = .empty,
 };
 
 /// Most §4.3.2 errors counted and reported: one bad expression otherwise
@@ -243,10 +247,13 @@ pub fn roots(arena: Allocator, air: *const Air, device: *const Air.Device) Alloc
 }
 
 /// Walks `air` twice (diagnostics, then verdict), checks every domain,
-/// reports into `wip` and rates every root. Scratch lives in an arena on
+/// reports into the returned `diag` and rates every root. Scratch lives in an arena on
 /// `gpa` that dies before return. Asserts that `air` is well formed
 /// (`Air.Verify`).
-pub fn analyze(gpa: Allocator, air: Air, ip: *const InternPool, in: Input, wip: *Diag.Wip) Allocator.Error!Float {
+pub fn analyze(gpa: Allocator, air: Air, ip: *const InternPool, in: Input) Allocator.Error!Float {
+    var wip: Diag.Wip = .init(gpa);
+    defer wip.deinit();
+    wip.levels = in.levels;
     var scratch: std.heap.ArenaAllocator = .init(gpa);
     defer scratch.deinit();
     const arena = scratch.allocator();
@@ -266,7 +273,7 @@ pub fn analyze(gpa: Allocator, air: Air, ip: *const InternPool, in: Input, wip: 
             .probe = if (bound) |b| .{ .lo = -b, .hi = b } else .{ .lo = -inf, .hi = inf, .lo_open = true, .hi_open = true },
             .whole_nan = false,
         }, &d);
-        try rating.report(wip, air, ip, in, &d, wd.why, wd.dom_iv);
+        try rating.report(&wip, air, ip, in, &d, wd.why, wd.dom_iv);
         const s = try gpa.alloc(bool, n);
         // Under `--unknown-bound` the walk assumed the probes' bound: no
         // proof for every input.
@@ -283,7 +290,8 @@ pub fn analyze(gpa: Allocator, air: Air, ip: *const InternPool, in: Input, wip: 
     f.error_count = error_count;
     const b = bound orelse default_unknown_bound;
     _ = try walk(arena, air, ip, in, .{ .probe = .{ .lo = -b, .hi = b }, .whole_nan = true }, &f);
-    try rating.rate(gpa, arena, air, ip, in, &f, wip);
+    try rating.rate(gpa, arena, air, ip, in, &f, &wip);
+    f.diag = try wip.toOwnedBundle();
     if (f.error_count != 0) for (f.verdict.modes) |m| assert(m == .strict);
     assert(f.verdict.guard_start[in.roots.len] == f.verdict.guards.len);
     return f;
@@ -307,6 +315,7 @@ pub fn deinit(f: *Float, gpa: Allocator) void {
     gpa.free(f.verdict.guard_start);
     gpa.free(f.verdict.guards);
     gpa.free(f.verdict.safe);
+    f.diag.deinit(gpa);
     f.* = undefined;
 }
 
@@ -413,9 +422,7 @@ test "analyze: a merge joins a slot one arm leaves with its entry state; a loop 
     var air = try b.finish(gpa, &.{ x, sa, sb, sk, merge, out, la, lb, ab, ret });
     defer air.deinit(gpa);
     try std.testing.expectEqual(@as(?Air.Verify.Violation, null), try Air.Verify.verify(gpa, air, &ip));
-    var wip: Diag.Wip = .init(gpa);
-    defer wip.deinit();
-    var f = try analyze(gpa, air, &ip, .{}, &wip);
+    var f = try analyze(gpa, air, &ip, .{});
     defer f.deinit(gpa);
     const ia = f.iv[@backingInt(la)];
     const ib = f.iv[@backingInt(lb)];
@@ -543,9 +550,7 @@ test "analyze: a slot read n times with n writers costs the verdict O(n), not O(
     var air = try b.finish(gpa, main.items);
     defer air.deinit(gpa);
     var counting: Counting = .{ .child = gpa };
-    var wip: Diag.Wip = .init(gpa);
-    defer wip.deinit();
-    var f = try analyze(counting.allocator(), air, &ip, .{ .roots = &.{.{ .refs = &reads }} }, &wip);
+    var f = try analyze(counting.allocator(), air, &ip, .{ .roots = &.{.{ .refs = &reads }} });
     defer f.deinit(counting.allocator());
     try std.testing.expectEqual(Mode.optimized, f.verdict.modes[0]);
     // Linear: 2.8 MB here, both Debug walks' tables included; pushing the

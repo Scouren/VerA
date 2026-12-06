@@ -53,8 +53,6 @@ pub fn run(comp: *Compilation) !bool {
     const probe_names = try a.alloc([]const u8, device.nodes.len);
     for (probe_names, 0..) |*n, k| n.* = Device.nodeName(device, ip, @fromBackingInt(@as(u32, @intCast(k))));
 
-    const w0650_before = comp.wip.countOf(.W0650);
-    const deduped_before = comp.wip.deduped;
     comp.float = try Air.Float.analyze(comp.gpa, an.air, ip, .{
         .params = params,
         .roots = roots,
@@ -62,17 +60,21 @@ pub fn run(comp: *Compilation) !bool {
         .probe_names = probe_names,
         .unknown_bound = comp.config.unknown_bound,
         .calls = &Air.call_facts.table.values,
-    }, &comp.wip);
+        .levels = comp.config.levels,
+    });
     // The block and the device agree (diag-text Z3): one W0650 per unit
     // compiled `.strict`, when the warning is on and the model is accepted.
     const f = &comp.float.?;
+    const h = f.diag.header();
     // A deduplicated row (two units at one place) or a full table drops one.
-    if (comp.wip.enabled(.W0650) and f.error_count == 0 and comp.wip.deduped == deduped_before and comp.wip.roots.items.len < vams.Diag.max_entries) {
+    if (comp.wip.enabled(.W0650) and f.error_count == 0 and h.deduped == 0 and h.suppressed == 0) {
         var strict: u32 = 0;
         for (f.verdict.modes) |m| strict += @intFromBool(m == .strict);
-        assert(comp.wip.countOf(.W0650) - w0650_before == strict);
+        var warned: u32 = 0;
+        for (f.diag.messages()) |i| warned += @intFromBool(f.diag.message(i).tag.code == .W0650);
+        assert(warned == strict);
     }
-    return !comp.wip.failed();
+    return !comp.wip.failed() and !f.diag.failed();
 }
 
 /// Sema's Air checked against `Air.zig`'s invariants: the first one

@@ -55,9 +55,7 @@ fn emitOpts(gpa: std.mem.Allocator, comptime body: []const u8, options: codegen.
         for (a.device.paramRanges(@fromBackingInt(@intCast(k)))) |r| try rs.append(arena.allocator(), .{ .kind = if (r.exclude) .exclude else .from, .lo = r.lo, .hi = r.hi, .lo_inclusive = r.lo_closed, .hi_inclusive = r.hi_closed });
         p.* = .{ .ranges = rs.items };
     }
-    var wip: vams.Diag.Wip = .init(gpa);
-    defer wip.deinit();
-    var f = try Air.Float.analyze(gpa, a.air, &zcu.intern_pool, .{ .params = params, .roots = roots }, &wip);
+    var f = try Air.Float.analyze(gpa, a.air, &zcu.intern_pool, .{ .params = params, .roots = roots });
     defer f.deinit(gpa);
     return codegen.generate(gpa, .zig, .{ .air = &a.air, .ip = &zcu.intern_pool, .device = &a.device, .verdict = &f.verdict }, options);
 }

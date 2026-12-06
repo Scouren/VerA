@@ -193,9 +193,7 @@ pub fn new(gpa: Allocator, arena: Allocator, io: Io, path: []const u8, source: [
     const fd_skip = try fdSkipMask(arena, &a.air, &a.device, roots);
     const params = try arena.alloc(Air.Float.Param, a.device.params.len);
     for (params, 0..) |*p, k| p.* = .{ .ranges = try floatRanges(arena, a.device.paramRanges(@fromBackingInt(@intCast(k)))) };
-    var wip: vams.Diag.Wip = .init(gpa);
-    defer wip.deinit();
-    var f = try Air.Float.analyze(gpa, a.air, ip, .{ .params = params, .roots = roots }, &wip);
+    var f = try Air.Float.analyze(gpa, a.air, ip, .{ .params = params, .roots = roots });
     defer f.deinit(gpa);
     var optimized: u32 = 0;
     for (f.verdict.modes) |m| optimized += @intFromBool(m == .optimized);

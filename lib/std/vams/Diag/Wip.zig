@@ -8,13 +8,13 @@
 //! Cites no LRM clause: the stage that reports a diagnostic cites it.
 //!
 //! Contents:
-//! - fields `gpa`, `levels`, `string_bytes`, `extra`, `roots`, the counters
+//! - fields `gpa`, `levels`, `string_bytes`, `extra`, `roots`, `ats`, the counters
 //! - `pub fn init(gpa: Allocator) Wip`, `pub fn deinit(wip: *Wip) void`
 //! - `pub fn build(wip: *Wip, stage: Stage, c: Code, loc: Loc) Builder`
 //! - `pub fn add(wip: *Wip, stage: Stage, c: Code, loc: Loc, comptime fmt: []const u8, args: anytype) Allocator.Error!void`
-//! - `pub fn enabled(wip: *const Wip, c: Code) bool`, `pub fn failed(wip: *const Wip) bool`, `pub fn countOf(wip: *const Wip, c: Code) u32`
+//! - `pub fn enabled(wip: *const Wip, c: Code) bool`, `pub fn failed(wip: *const Wip) bool`
 //! - `pub fn toOwnedBundle(wip: *Wip) Allocator.Error!Diag`, `pub fn snapshot(wip: *const Wip) Allocator.Error!Diag`
-//! - `pub const Builder = struct`, `State`, with `msg`, `point`, `label`,
+//! - `pub const Builder = struct`, `State`, `Key`, with `msg`, `point`, `label`,
 //!   `note`, `help`, `suggest`, `suggestHere`, `emit`
 
 const std = @import("std");
@@ -40,6 +40,9 @@ string_bytes: std.ArrayList(u8) = .empty,
 extra: std.ArrayList(u32) = .empty,
 /// Every kept message, in emission order; at most `max_entries`.
 roots: std.ArrayList(MessageIndex) = .empty,
+/// The code and `Builder.at` of every row emitted with one and not
+/// deduped, kept or past the cap: the keys an `at` row compares.
+ats: std.ArrayList(struct { Code, u32 }) = .empty,
 /// `Diag.Header`'s counters, as `emit` moves them.
 suppressed: u32 = 0,
 deduped: u32 = 0,
@@ -69,10 +72,30 @@ pub const Builder = struct {
     label_count: u3 = 0,
     note_rows: [max_children]Diag.Note = undefined,
     note_count: u3 = 0,
-    /// False for a row copied from a bundle already deduped under another
-    /// key (a stage's own text, before its locations moved to the files):
-    /// two rows that land on one place stay two, as the old bag kept them.
-    dedupe: bool = true,
+    /// What `emit` compares this row against the kept rows by.
+    key: Key = .place,
+    /// The start `key` compares when it is not `loc.start`: a position in
+    /// the stage's own text (`errors.zig` keys a Sema report on its
+    /// preprocessed start, as the old bag did, so two expansions of one
+    /// macro argument stay two reports at one place). A row with `at`
+    /// compares only with the rows emitted with one.
+    at: ?u32 = null,
+
+    /// What makes two diagnostics one: the caller picks per row.
+    pub const Key = enum {
+        /// Never a duplicate: a row copied from a bundle already deduped
+        /// under another key (a stage's own text, before its locations
+        /// moved to the files), so two rows that land on one place stay two.
+        none,
+        /// Same code, file and start (or `at`) as an earlier row.
+        place,
+        /// The place and the same message: W0650 is one report per proof
+        /// unit, its message naming the unit, so two units one macro
+        /// expansion places at one spot are two reports
+        /// (exhaustive/ddt_charge.va's `CHECK`), and the same unit's
+        /// report twice is still one (diff-diag's seeded scripts).
+        place_and_message,
+    };
 
     /// Whether the parts still format.
     pub const State = enum(u8) {
@@ -128,9 +151,9 @@ pub const Builder = struct {
     }
 
     /// Commits the diagnostic. An allowed code is dropped uncounted; a
-    /// duplicate (same code, file and start as a kept row) counts in
-    /// `deduped`; anything else counts in `err_count` or `warn_count`, and
-    /// is kept unless `max_entries` are, when it counts in `suppressed`.
+    /// duplicate under `key` counts in `deduped`; anything else counts in
+    /// `err_count` or `warn_count`, and is kept unless `max_entries` are,
+    /// when it counts in `suppressed`.
     /// Returns `OutOfMemory` if a part failed or the tables cannot grow;
     /// nothing is kept and nothing counted then.
     pub fn emit(self: *Builder) Allocator.Error!void {
@@ -145,23 +168,11 @@ pub const Builder = struct {
             .deny, .forbid => .err,
         };
 
-        // W0650 is one report per proof unit, its message naming the unit:
-        // two units one macro expansion places at one spot are two reports
-        // (the old driver keyed on the preprocessed span, which told them
-        // apart; exhaustive/ddt_charge.va's `CHECK`), so its key adds the
-        // message. The same unit's report twice is still one (the old
-        // `Bag`'s duplicate: diff-diag's seeded scripts).
-        // ponytail: a linear scan, bounded by `max_entries`.
-        if (self.dedupe) for (wip.roots.items) |i| {
-            const d = wip.bundle();
-            const m = d.message(i);
-            if (m.tag.code == self.code and m.loc.file == self.loc.file and m.loc.start == self.loc.start and
-                (self.code != .W0650 or std.mem.eql(u8, d.string(m.msg), d.string(self.message))))
-            {
-                wip.deduped += 1;
-                return;
-            }
-        };
+        if (self.duplicate()) {
+            wip.deduped += 1;
+            return;
+        }
+        if (self.at != null) try wip.ats.ensureUnusedCapacity(wip.gpa, 1);
 
         // Room first, so the counters and the rows move together or not
         // at all.
@@ -174,6 +185,7 @@ pub const Builder = struct {
             try wip.roots.ensureTotalCapacity(wip.gpa, max_entries);
         }
 
+        if (self.at) |at| wip.ats.appendAssumeCapacity(.{ self.code, at });
         // Counted before the cap: an error the cap drops still fails the
         // compilation and still counts in the summary.
         switch (severity) {
@@ -191,6 +203,26 @@ pub const Builder = struct {
     }
 
     // ---- private ----
+
+    /// Whether `key` finds this row already emitted.
+    // ponytail: linear scans, bounded by `max_entries` (roots) and by the
+    // rows emitted with `at`.
+    fn duplicate(self: *const Builder) bool {
+        const wip = self.wip;
+        if (self.key == .none) return false;
+        if (self.at) |at| {
+            assert(self.key == .place);
+            for (wip.ats.items) |k| if (k[0] == self.code and k[1] == at) return true;
+            return false;
+        }
+        const d = wip.bundle();
+        for (wip.roots.items) |i| {
+            const m = d.message(i);
+            if (m.tag.code != self.code or m.loc.file != self.loc.file or m.loc.start != self.loc.start) continue;
+            if (self.key == .place or std.mem.eql(u8, d.string(m.msg), d.string(self.message))) return true;
+        }
+        return false;
+    }
 
     /// Interns one formatted part, or returns null when the diagnostic is
     /// dropped or the pool cannot grow (latching `out_of_memory`).
@@ -260,6 +292,7 @@ pub fn deinit(wip: *Wip) void {
     wip.string_bytes.deinit(wip.gpa);
     wip.extra.deinit(wip.gpa);
     wip.roots.deinit(wip.gpa);
+    wip.ats.deinit(wip.gpa);
     wip.* = undefined;
 }
 
@@ -289,14 +322,6 @@ pub fn enabled(wip: *const Wip, c: Code) bool {
 
 /// Returns true when anything at `deny` or `forbid` was collected, kept or
 /// not.
-/// How many kept messages carry code `c`.
-pub fn countOf(wip: *const Wip, c: Code) u32 {
-    var n: u32 = 0;
-    const d = wip.bundle();
-    for (wip.roots.items) |i| n += @intFromBool(d.message(i).tag.code == c);
-    return n;
-}
-
 pub fn failed(wip: *const Wip) bool {
     assert(wip.run_err_count <= wip.err_count);
     return wip.err_count != 0;
@@ -336,6 +361,7 @@ pub fn toOwnedBundle(wip: *Wip) Allocator.Error!Diag {
     errdefer comptime unreachable;
     const d: Diag = .{ .string_bytes = wip.string_bytes.toOwnedSliceAssert(), .extra = wip.extra.toOwnedSliceAssert() };
     wip.roots.deinit(gpa);
+    wip.ats.deinit(gpa);
     wip.* = .{ .gpa = gpa, .levels = levels };
     assert(d.count() == len);
     return d;

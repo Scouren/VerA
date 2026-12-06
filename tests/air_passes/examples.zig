@@ -96,11 +96,8 @@ const Outcome = struct {
 // ---- private ----
 
 fn analyze(t: *T, air: Air, in: Float.Input) !Outcome {
-    var wip: Diag.Wip = .init(t.gpa);
-    defer wip.deinit();
-    var o: Outcome = .{ .f = try Float.analyze(t.gpa, air, &t.ip, in, &wip) };
-    var d = try wip.toOwnedBundle();
-    defer d.deinit(t.gpa);
+    var o: Outcome = .{ .f = try Float.analyze(t.gpa, air, &t.ip, in) };
+    const d = o.f.diag;
     for (d.messages(), 0..) |m, k| {
         if (k < o.codes.len) o.codes[k] = d.message(m).tag.code;
     }

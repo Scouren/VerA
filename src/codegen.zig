@@ -7,7 +7,7 @@
 //!
 //! ```zig
 //! const roots = try Air.Float.roots(arena, &a.air, &a.device);
-//! var f = try Air.Float.analyze(gpa, a.air, ip, .{ .params = params, .roots = roots }, &wip);
+//! var f = try Air.Float.analyze(gpa, a.air, ip, .{ .params = params, .roots = roots });
 //! var r = try codegen.generate(gpa, .zig, .{ .air = &a.air, .ip = ip, .device = &a.device, .verdict = &f.verdict }, .{});
 //! defer r.deinit(gpa);
 //! switch (r) { .ok => |out| ... link.File.flush(..., out, ...), .fail => |why| ... }

@@ -103,9 +103,7 @@ pub fn print(t: Table) void {
 /// How `root` rates with every probe in `[-bound, bound]`, the bound passed
 /// as the host's.
 fn rate(gpa: Allocator, ip: *const InternPool, air: Air, params: []const Float.Param, calls: []const Air.CallFacts, root: Inst.Ref, bound: f64) !Rating {
-    var wip: Diag.Wip = .init(gpa);
-    defer wip.deinit();
-    var f = try Float.analyze(gpa, air, ip, .{ .params = params, .roots = &.{.{ .refs = &.{root} }}, .calls = calls, .unknown_bound = bound }, &wip);
+    var f = try Float.analyze(gpa, air, ip, .{ .params = params, .roots = &.{.{ .refs = &.{root} }}, .calls = calls, .unknown_bound = bound });
     defer f.deinit(gpa);
     if (f.error_count != 0) return .rejected;
     return if (f.verdict.modes[0] == .optimized) .optimized else .strict;

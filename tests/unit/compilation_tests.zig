@@ -89,9 +89,7 @@ test "--emit-zig through the spine is the stages chained by hand, byte for byte"
     const roots = try Air.Float.roots(arena.allocator(), &a.air, &a.device);
     const params = try arena.allocator().alloc(Air.Float.Param, a.device.params.len);
     for (params, 0..) |*p, k| p.* = .{ .ranges = try backendRanges(arena.allocator(), a.device.paramRanges(@fromBackingInt(@intCast(k)))) };
-    var wip: vams.Diag.Wip = .init(gpa);
-    defer wip.deinit();
-    var f = try Air.Float.analyze(gpa, a.air, &zcu.intern_pool, .{ .params = params, .roots = roots }, &wip);
+    var f = try Air.Float.analyze(gpa, a.air, &zcu.intern_pool, .{ .params = params, .roots = roots });
     defer f.deinit(gpa);
     var r = try codegen.generate(gpa, .zig, .{ .air = &a.air, .ip = &zcu.intern_pool, .device = &a.device, .verdict = &f.verdict }, .{});
     defer r.deinit(gpa);

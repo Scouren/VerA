@@ -231,6 +231,40 @@ test "Wip: dedupe, cap, level promotion" {
     try testing.expectEqual(Diag.Severity.err, d.message(d.messages()[2]).tag.severity);
 }
 
+test "Wip.Builder.Key: the three rules the bundle used to spell apart" {
+    // Oracle: the rules before AA4, each written where it lived: the old
+    // bag's `seen` (one code at one preprocessed start, `errors.zig`),
+    // `dedupe = false` on a copied stage bundle, and `emit`'s W0650 branch
+    // (place plus message).
+    const gpa = testing.allocator;
+    var wip: Wip = .init(gpa);
+    defer wip.deinit();
+    const Key = Wip.Builder.Key;
+    const Row = struct { Code, u32, ?u32, Key, []const u8 };
+    const rows = [_]Row{
+        .{ .E0313, 10, null, .none, "a" },
+        .{ .E0313, 10, null, .none, "a" }, // kept: `.none`
+        .{ .E0313, 10, null, .place, "b" }, // deduped by place
+        .{ .E0998, 20, 100, .place, "c" },
+        .{ .E0998, 20, 101, .place, "c" }, // kept: another `at`, one place
+        .{ .E0998, 30, 100, .place, "c" }, // deduped by `at`, another place
+        .{ .W0650, 40, null, .place_and_message, "unit 0" },
+        .{ .W0650, 40, null, .place_and_message, "unit 1" }, // kept: another message
+        .{ .W0650, 40, null, .place_and_message, "unit 0" }, // deduped
+    };
+    for (rows) |r| {
+        var b = wip.build(.lower, r[0], at(0, r[1], r[1] + 1));
+        b.at = r[2];
+        b.key = r[3];
+        b.msg("{s}", .{r[4]});
+        try b.emit();
+    }
+    var d = try wip.toOwnedBundle();
+    defer d.deinit(gpa);
+    try testing.expectEqual(@as(u32, 6), d.count());
+    try testing.expectEqual(@as(u32, 3), d.header().deduped);
+}
+
 test "Wip: the cap counts what it drops, and the trailer says so" {
     const gpa = testing.allocator;
     var wip: Wip = .init(gpa);

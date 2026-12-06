@@ -63,17 +63,13 @@ pub fn bundle(comp: *Compilation) Allocator.Error!Diag {
         }
         // On the IEEE 1364 route a code `legacy` rewords takes the old
         // engine's words, naming the unit text under its caret.
-        try copyAs(&w, u.vir.diag, out, if (comp.config.digital()) u.text else null);
+        try copyAs(&w, u.vir.diag, out, if (comp.config.digital()) u.text else null, .none);
     }
     const zf = comp.zcu.failed.slice();
     const ip = &comp.zcu.intern_pool;
     // lib/sim/digital stopped at its first refusal: the 1364 route reports
     // elaboration's first error and every warning.
     var refused = false;
-    // The old bag's duplicate: one code at one preprocessed start. Two
-    // expansions of one macro argument are two reports at one place
-    // (`Wip`'s key, the place, would keep one).
-    var seen: std.AutoHashMapUnmanaged(struct { Diag.Code, sema.Zcu.File.Index, u32 }, void) = .empty;
     for (zf.items(.code), zf.items(.file), zf.items(.src), zf.items(.message), zf.items(.rule), zf.items(.name), zf.items(.nums), zf.items(.part), zf.items(.note), zf.items(.help), zf.items(.suggest), zf.items(.label_src), zf.items(.label), zf.items(.point), zf.items(.insert)) |code, file, src, message, rule, name, nums, part, note, help, suggest, label_src, label, point, insert| {
         const u = &comp.units.items[@backingInt(file)];
         const is_error = @tagName(code)[0] == 'E';
@@ -87,10 +83,11 @@ pub fn bundle(comp: *Compilation) Allocator.Error!Diag {
         if (rule != .none and comp.config.digital()) {
             try legacy.rule(&w, rule, loc, ip.stringToSlice(name), nums, try legacy.searchOrder(comp.arena(), &comp.zcu));
         } else {
-            const at = sema.locate.part(&u.tree, &u.vir, src, part);
-            if (at) |sp| if ((try seen.getOrPut(comp.arena(), .{ code, file, sp.bytes(&u.tree).start })).found_existing) continue;
             var b = w.build(.lower, code, loc);
-            b.dedupe = at == null;
+            // The old bag's duplicate: one code at one preprocessed start.
+            // Two expansions of one macro argument are two reports at one
+            // place (the place alone would keep one).
+            if (sema.locate.part(&u.tree, &u.vir, src, part)) |sp| b.at = sp.bytes(&u.tree).start;
             b.msg("{s}", .{try asWritten(comp.arena(), u, src, code, ip.stringToSlice(message))});
             if (point != .empty) b.point("{s}", .{ip.stringToSlice(point)});
             if (label != .empty) b.label(instLoc(out, u, label_src), "{s}", .{ip.stringToSlice(label)});
@@ -114,10 +111,13 @@ pub fn bundle(comp: *Compilation) Allocator.Error!Diag {
             try b.emit();
         }
     }
+    // The float verdict's own bundle: one W0650 per unit, so its key adds
+    // the message (two units at one place are two reports).
+    if (comp.float) |f| try copyAs(&w, f.diag, null, null, .place_and_message);
     // A snapshot: `getAllErrors` may be called again (diff-float asks per unit).
     var own = try comp.wip.snapshot();
     defer own.deinit(comp.gpa);
-    try copyAs(&w, own, null, null);
+    try copyAs(&w, own, null, null, .place);
     return w.toOwnedBundle();
 }
 
@@ -188,12 +188,13 @@ fn partLoc(out: vams.Preprocessor.Output, u: *const Compilation.Unit, src: Inst.
 
 /// Every message of `d`, located in a unit's preprocessed text, into `w`.
 fn copy(w: *Diag.Wip, d: Diag, out: vams.Preprocessor.Output) Allocator.Error!void {
-    try copyAs(w, d, out, null);
+    try copyAs(w, d, out, null, .none);
 }
 
-/// Copies each message of `d` with its labels and notes; with `out`, every
-/// location is a preprocessed-text range and moves to its original file.
-fn copyAs(w: *Diag.Wip, d: Diag, out: ?vams.Preprocessor.Output, route: ?[]const u8) Allocator.Error!void {
+/// Copies each message of `d` with its labels and notes, deduped under
+/// `key`; with `out`, every location is a preprocessed-text range and moves
+/// to its original file.
+fn copyAs(w: *Diag.Wip, d: Diag, out: ?vams.Preprocessor.Output, route: ?[]const u8, key: Diag.Wip.Builder.Key) Allocator.Error!void {
     for (d.messages()) |i| {
         const m = d.message(i);
         if (route) |t| if (legacy.byCode(m.tag.code)) {
@@ -201,7 +202,7 @@ fn copyAs(w: *Diag.Wip, d: Diag, out: ?vams.Preprocessor.Output, route: ?[]const
             continue;
         };
         var b = w.build(m.tag.stage, m.tag.code, move(out, m.loc));
-        b.dedupe = out == null;
+        b.key = key;
         if (m.msg != .none) b.msg("{s}", .{d.string(m.msg)});
         if (m.point != .none) b.point("{s}", .{d.string(m.point)});
         for (d.labels(i)) |l| b.label(move(out, l.loc), "{s}", .{d.string(l.text)});

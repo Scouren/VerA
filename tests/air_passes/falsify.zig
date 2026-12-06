@@ -168,9 +168,7 @@ pub fn sweep(gpa: Allocator, plant: Plant, n_programs: u32, n_points: u32) !Stat
         try std.testing.expectEqual(@as(?Air.Verify.Violation, null), try Air.Verify.verify(gpa, p.air, &ip));
         var params: [gen.params_n]Float.Param = undefined;
         for (&params, p.shapes) |*q, s| q.* = .{ .ranges = gen.ranges(s) };
-        var wip: Diag.Wip = .init(gpa);
-        defer wip.deinit();
-        var f = try Float.analyze(gpa, p.air, &ip, .{ .params = &params, .roots = &.{.{ .refs = &.{p.root} }}, .unknown_bound = p.bound }, &wip);
+        var f = try Float.analyze(gpa, p.air, &ip, .{ .params = &params, .roots = &.{.{ .refs = &.{p.root} }}, .unknown_bound = p.bound });
         defer f.deinit(gpa);
         var arena: std.heap.ArenaAllocator = .init(gpa);
         defer arena.deinit();

@@ -462,6 +462,9 @@ fn warnNotFinite(wip: *Diag.Wip, air: Air, ip: *const InternPool, in: Float.Inpu
     if (in.locs.len != 0) assert(!root.loc.isNone());
     if (in.locs.len != 0) assert(root.name.len != 0);
     var b = wip.build(.proof, .W0650, root.loc);
+    // One report per unit: two units one macro expansion places at one
+    // spot are two, the same unit's report twice is one.
+    b.key = .place_and_message;
     b.msg("unit {d} — {s} — compiles with @setFloatMode(.strict)", .{ unit, root.name });
     const who: Who = .{ .air = air, .ip = ip, .in = in, .f = f, .tree = tree, .ref = culprit };
     const def = refLoc(air, in, culprit);

@@ -16,7 +16,7 @@
 //! Cites: VAMS-2023 §5.6 and §5.6.1.3 (a contribution is a float unit).
 //!
 //! Contents:
-//! - `pub const zig`: the Zig backend; `pub const exe`: the analog testbench backend; `pub const digital`: the `.v` backends; `pub const rtlil`: the RTLIL backend; `pub const behavioural`: the `--emit-verilog` backend; `pub const vpi`: the VPI object model; `pub const examples`: hand-built devices (test support)
+//! - `pub const zig`: the Zig backend; `pub const exe`: the analog testbench backend; `pub const digital`: the `.v` backends; `pub const rtlil`: the RTLIL backend; `pub const verilog`: the `--emit-verilog` backend; `pub const vpi`: the VPI object model; `pub const examples`: hand-built devices (test support)
 //! - `pub const Backend = enum { zig }`
 //! - `pub const Input = struct`, `pub const Options = struct`, `pub const Display = enum { record, drop, emit }`, `pub const Facts = struct`
 //! - `pub const Result = union(enum) { ok: link.Output, fail: Failure }`, `Result.deinit`, `pub const Failure` (`Failure.Also`)
@@ -41,7 +41,7 @@ pub const rtlil = @import("codegen/rtlil.zig");
 /// The `.v` backends over `std_sim.Program` (`--emit-exe` today).
 pub const digital = @import("codegen/digital.zig");
 /// The `--emit-verilog` backend: a behavioural IEEE 1364 module of a device.
-pub const behavioural = @import("codegen/behavioural.zig");
+pub const verilog = @import("codegen/verilog.zig");
 /// A lowered design's VPI object model (`vpi_table`), for `src/vpi_host.zig`.
 pub const vpi = @import("codegen/vpi.zig");
 
@@ -165,7 +165,7 @@ test {
     _ = zig;
     _ = exe;
     _ = digital;
-    _ = behavioural;
+    _ = verilog;
     _ = vpi;
     _ = @import("codegen/test.zig");
 }

@@ -118,7 +118,7 @@ pub fn codegen(comp: *Compilation, b: Compilation.Backend) !?Job {
     const c = comp.config;
     switch (b) {
         .zig, .exe => {},
-        .verilog => return behavioural(comp),
+        .verilog => return verilog(comp),
         .rtlil => return rtlilText(comp),
         .digital_device => return digitalDevice(comp),
         .digital_exe => return digitalExe(comp),
@@ -416,12 +416,12 @@ fn rtlilText(comp: *Compilation) !?Job {
     return null;
 }
 
-/// `--emit-verilog` (`codegen.behavioural`, the old `Compilation/
+/// `--emit-verilog` (`codegen.verilog`, the old `Compilation/
 /// verilog.zig` `emit`): `--digital-pins` names a file of pins when one
 /// exists, else is the list; a pin file that exists and cannot be read is
 /// status 2, a model the abstraction cannot take status 1 with nothing
 /// written; the module goes to `-o`, else stdout.
-fn behavioural(comp: *Compilation) !?Job {
+fn verilog(comp: *Compilation) !?Job {
     const c = comp.config;
     const v = c.verilog orelse Compilation.Config.Verilog{};
     const a = comp.arena();
@@ -439,9 +439,9 @@ fn behavioural(comp: *Compilation) !?Job {
         var it = std.mem.tokenizeAny(u8, text, ", \t\r\n");
         while (it.next()) |n| try digital.append(a, n);
     }
-    var why: codegen_mod.behavioural.Refusal = undefined;
+    var why: codegen_mod.verilog.Refusal = undefined;
     var text: Io.Writer.Allocating = .init(a);
-    codegen_mod.behavioural.emit(comp.gpa, .{ .air = &an.air, .ip = &comp.zcu.intern_pool, .device = &an.device }, .{
+    codegen_mod.verilog.emit(comp.gpa, .{ .air = &an.air, .ip = &comp.zcu.intern_pool, .device = &an.device }, .{
         .digital = digital.items,
         .power_pins = v.power_pins,
         .vdd = v.vdd,

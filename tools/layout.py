@@ -49,7 +49,7 @@ R = [
     (r"src/vpi_host\.zig", "keep", "", "", "", "plan-vpi's host"),
     (r"src/(Air|InternPool|Sema|Zcu|codegen|dynlib|link|sema|sema_root)\.zig", "keep", "", "", "", ""),
     (r"src/(Air|Sema|link)/.*", "keep", "", "", "", ""),
-    (r"src/codegen/(behavioural|vpi)(\.zig|/.*)", "keep", "", "", "", "--emit-verilog over Air; the VPI tables"),
+    (r"src/codegen/(verilog|vpi)(\.zig|/.*)", "keep", "", "", "", "--emit-verilog over Air (M2: was behavioural); the VPI tables"),
     (r"src/codegen/(zig|rtlil)(\.zig|/.*)", "keep", "", "", "", ""),
     (r"src/codegen/examples\.zig", "keep", "", "", "", "exported test support (AGENTS.md Layout)"),
     # ---- build ----

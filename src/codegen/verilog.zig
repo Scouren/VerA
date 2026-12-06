@@ -52,14 +52,14 @@ const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
 const Air = @import("air");
 const InternPool = @import("intern_pool");
-const ports = @import("behavioural/ports.zig");
-const drive = @import("behavioural/drive.zig");
-const sample = @import("behavioural/sample.zig");
-const settle = @import("behavioural/settle.zig");
-const write = @import("behavioural/write.zig");
+const ports = @import("verilog/ports.zig");
+const drive = @import("verilog/drive.zig");
+const sample = @import("verilog/sample.zig");
+const settle = @import("verilog/settle.zig");
+const write = @import("verilog/write.zig");
 
 /// Why `emit` refused; rendered by `{f}`.
-pub const Refusal = @import("behavioural/refusal.zig").Refusal;
+pub const Refusal = @import("verilog/refusal.zig").Refusal;
 
 /// The largest pins-plus-driven-nodes count the truth tables enumerate.
 pub const vars_max = drive.vars_max;
@@ -158,7 +158,7 @@ fn plan(scratch: Allocator, in: Input, options: Options, slot: *Refusal) (Alloca
 }
 
 test {
-    _ = @import("behavioural/refusal.zig");
+    _ = @import("verilog/refusal.zig");
     _ = ports;
     _ = drive;
     _ = sample;

@@ -1,7 +1,7 @@
 //! An expression of a syntax tree -> its vpiDecompile text: operators with
 //! only the parentheses precedence needs, one space around a binary
 //! operator, a literal spelled from its value as the old VPI library spelled
-//! it (`src/vpi/decompile.zig`), a call as `name(a, b)`.
+//! it (`old-final:src/vpi/decompile.zig`), a call as `name(a, b)`.
 //! Cites: IEEE 1364-2005 §5.1.2 (precedence), §26.6.19 g), §26.6.26 b).
 //!
 //! Contents:

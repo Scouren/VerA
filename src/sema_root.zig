@@ -21,7 +21,7 @@ pub const Type = @import("Type.zig");
 pub const Value = @import("Value.zig");
 /// The digital lowering: the elaborated design as one `std_sim.Program`.
 pub const digital = @import("Sema/digital.zig");
-/// Emit-time constant folding of Air value tags (diff-kernels holds it to
+/// Emit-time constant folding of Air value tags (test-kernels-ref holds it to
 /// the device's kernels).
 pub const fold = @import("Sema/fold.zig");
 /// Where an instruction or a part of one was written, as a token.

@@ -1,4 +1,4 @@
-//! The device's comptime tables: a VerA device type `D` (lib/contract.zig)
+//! The device's comptime tables: a VerA device type `D` (lib/std/contract.zig)
 //! in, the rows its OSDI descriptor and callbacks are built from out: the
 //! §3.4 parameters, the Jacobian entries, the collapsible pairs, and the
 //! per-unknown facts (flow, KCL, reactive) every other file reads.

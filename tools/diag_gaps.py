@@ -41,7 +41,7 @@ FIXTURE_ROOTS = (SUBMODULE / "tests", SUBMODULE / "vera/rtlil", SUBMODULE / "ver
                   ROOT / "tests/refused")  # VerA's own refusals; fixture_files skips a missing root
 CODES_ZON = ROOT / "lib/std/vams/Diag/codes.zon"
 RAISE_ROOTS = (ROOT / "lib", ROOT / "src")
-RAISE_SKIP = (ROOT / "lib/std/vams/Diag", ROOT / "lib/diag")  # both catalogues (the old one until C4)
+RAISE_SKIP = (ROOT / "lib/std/vams/Diag",)  # the catalogue
 TEST_ROOT = re.compile(r"(?:^|_)tests?\.zig$")  # test.zig, tests.zig, x_test.zig: no raise sites
 VERA_XFAIL = ROOT / "tests/suite.xfail"  # suite-root paths: tests/verilog/16_sdf/x.v
 TOOLS_XFAIL = ROOT / "tools/vera.xfail"
@@ -1205,7 +1205,7 @@ class RealTreePlantedGaps(unittest.TestCase):
         self.assertIn("planted_dead", model.gates()["dead"])
 
     def test_no_retired_row_is_dead(self):
-        # DG1 a: the old catalogue table (lib/diag/code.zig) is not a raise site.
+        # DG1 a: the old catalogue table (old-final:lib/diag/code.zig) is not a raise site.
         retired = {n for n, r in self.model.codes.items() if r.kind == "retired"}
         self.assertEqual(self.model.gates()["dead"] & retired, set())
 

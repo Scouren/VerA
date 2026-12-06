@@ -99,7 +99,7 @@ fn locOf(d: State.Diag, pc_sites: []const Diag.Loc, check_sites: []const Diag.Lo
 pub fn main(init: std.process.Init.Minimal) u8 {
     var cfg: Config = @import("root").vera_digital;
     const gpa = std.heap.smp_allocator;
-    // The native step's oracle (`diff-native`) and its benchmark run the
+    // The native step's oracle (`test-exe-native`) and its benchmark run the
     // same binary through the interpreter alone.
     if (init.environ.containsUnempty(gpa, "VERA_INTERPRET") catch false) cfg.native = null;
     var threaded: std.Io.Threaded = .init(gpa, .{});

@@ -1,6 +1,6 @@
 //! IEEE 1364-2005 §17.6 stochastic queues: a queue task's arguments in,
 //! its status and outputs out, the queues (`State.queues`) changed. The
-//! step itself (`queueStep`, `queueIsFull`) is lib/sim/digital's, moved as
+//! step itself (`queueStep`, `queueIsFull`) is old-final:lib/sim/digital's, moved as
 //! is; `task` and `qFull` read and write a `Program.QueueCall`'s rows.
 //! Cites: IEEE 1364-2005 §17.6.1-§17.6.5, Tables 17-15 and 17-16;
 //! docs/specification/Vague_Decisions.md VD-050, VD-052.

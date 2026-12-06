@@ -2,7 +2,7 @@
 //! its watch tables), the time walk with every §12.31.2 time callback
 //! delivered (`simulate`), §12.15 vpi_get_time, §12.36 vpi_sim_control
 //! (`vera_vpi_control`) and §11.6.25's time queues. A port of old
-//! `src/vpi/run.zig` over `std_sim.State`.
+//! `old-final:src/vpi/run.zig` over `std_sim.State`.
 //! Cites: VAMS-2023 §8.5.1, §11.6.25, §12.15, §12.31.2, §12.36; IEEE
 //! 1364-2005 §19.8, §26.6.40, §27.33.2, C.7.
 //!

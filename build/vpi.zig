@@ -132,7 +132,7 @@ pub fn add(g: Graph) void {
         dropNixTmpKeys(r);
         // What the host reads besides its arguments, so the run caches on it: the
         // design's `include`s (its directory; an analog design's also the
-        // corpus's `include/`, src/vpi/host.zig `analogHost`) and the key file.
+        // corpus's `include/`, old-final:src/vpi/host.zig `analogHost`) and the key file.
         const design_dir = std.fs.path.dirnamePosix(f.design).?;
         const reads = [_][]const []const u8{ globFiles(b, design_dir, ""), if (analog) globFiles(b, b.fmt("{s}/include", .{std.fs.path.dirnamePosix(std.fs.path.dirnamePosix(design_dir).?).?}), "") else &.{} };
         for (reads) |files| for (files) |in| r.addFileInput(b.path(in));

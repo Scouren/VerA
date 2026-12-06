@@ -1,5 +1,5 @@
 //! An analysed device (`Air`, its `Air.Device` tables) in, a behavioural
-//! IEEE 1364-2005 module out (`vera-next --emit-verilog`): the digital stand-in a gate-level or RTL simulation
+//! IEEE 1364-2005 module out (`vera --emit-verilog`): the digital stand-in a gate-level or RTL simulation
 //! uses for an analog macro, derived from the same `.va` the analog side is
 //! verified against. Same module name, same port order.
 //!

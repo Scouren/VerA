@@ -4,7 +4,7 @@
 //! bsource.va pattern (lib/TODO.md §11.10): a §3.2.2 scratch array used as a
 //! stack whose pointer moves at run time, so no pass can prove an element
 //! written before it is read. Its oracle is `Air.interp` over the same body
-//! (diff-codegen's scratch test) and the device text (src/codegen/test.zig).
+//! (the old differential gate's scratch test) and the device text (src/codegen/test.zig).
 //! Cites: VAMS-2023 §3.2.2 (an unwritten element reads 0), §5.6.
 //!
 //! Contents:

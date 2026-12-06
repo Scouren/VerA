@@ -114,7 +114,7 @@ comptime {
 
 /// Fills `dg.rng_sites`: every `.random` call in `Air`, in index order.
 /// Non-variable sites share one monotonic ordinal so `.auto` seeds match the
-/// old device's `1 + 7919 * ordinal` sequence (`src/analog/random.zig`).
+/// old device's `1 + 7919 * ordinal` sequence (`old-final:src/analog/random.zig`).
 pub fn plan(dg: *DeclGen) Error!void {
     const air = dg.air;
     var sites: std.ArrayList(Site) = .empty;
@@ -297,7 +297,7 @@ pub fn gen(f: *Function, inst: Air.Inst.Index, tag: SysFn.Tag, args: []const Ref
 
 // ---- private ----
 
-/// §9.13.1 omitted-seed progression matching `src/analog/random.zig`.
+/// §9.13.1 omitted-seed progression matching `old-final:src/analog/random.zig`.
 fn autoSeed(ordinal: u32) i32 {
     const raw: i64 = 1 + 7919 * @as(i64, ordinal);
     assert(raw <= std.math.maxInt(i32));

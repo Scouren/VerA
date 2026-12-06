@@ -107,7 +107,7 @@ pub const RefOptions = struct {
     /// The transcendentals' values: a namespace with `exp`, `log`,
     /// `expm1`, `log1p`, `sin`, `cos`, `tanh`, `sinh`, `cosh`, `atan` and
     /// `pow` over `f64`. Gompute's, the values the compiler's folds give
-    /// (diff-kernels' fold-equals-device).
+    /// (test-kernels-ref' fold-equals-device).
     math: type = gompute,
 };
 

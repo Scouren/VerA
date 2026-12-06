@@ -2,7 +2,7 @@
 //! loads like a `.va` one: one pin per port bit of the top module, an
 //! `input` bit sensed by an A2D bridge, an `output` bit driven by a D2A
 //! bridge, and the interpreter (`Interp`) behind `updateState`/`stateCtl`.
-//! The old `lib/sim/rt/device.zig` over `State` instead of the native
+//! The old `old-final:lib/sim/rt/device.zig` over `State` instead of the native
 //! engine. The bridges are the connect modules VAMS §7.8 inserts on a port
 //! that meets an electrical net, with VerA's defaults (the LRM supplies
 //! none):

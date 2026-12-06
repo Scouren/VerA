@@ -8,7 +8,7 @@
 //! `Device(D)` is the half that reads a device's own decls (its rows, its
 //! probes).
 //! Cites: VAMS §4.3.1 (min, max and abs as conditionals); the contract's
-//! family (`lib/contract/family.zig`, `family_fns`).
+//! family (`lib/std/contract/family.zig`, `family_fns`).
 //!
 //! Contents:
 //! - `pub fn Family(comptime n_u: u16, comptime deriv_reads: contract.MaskOf(n_u)) type`

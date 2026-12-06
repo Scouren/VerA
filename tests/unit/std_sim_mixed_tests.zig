@@ -41,7 +41,7 @@ const Fake = struct {
 };
 
 test "§7.3.6.5 the solve at t reads the greatest tick <= t; §8.4.7 an implicit D2A between points is a point" {
-    // Oracle: the old spine's first test (lib/sim/mixed/run.zig), by hand:
+    // Oracle: the old spine's first test (old-final:lib/sim/mixed/run.zig), by hand:
     // `code = 1; #10 code = 5; #10 code = 9;` at 1 ns ticks, solved at
     // 5, 10, 15, 20, 25 ns, plus a write at 7 ns off the grid.
     const Builder = @import("std_sim").Builder;

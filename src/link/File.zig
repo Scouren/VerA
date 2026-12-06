@@ -324,7 +324,7 @@ fn libraryArgv(arena: Allocator, f: File, p: ?Piece) Allocator.Error![]const []c
     // it beside the LLVM objects and refuses an incremental object's padded
     // `.eh_frame` ("corrupted .eh_frame: FDE version 1 or 3 expected").
     // Dropping it here (R7, research/builds.md) made a whole Debug library
-    // export 34 symbols beyond the device's `@export`s (diff-link unit/whole,
+    // export 34 symbols beyond the device's `@export`s (test-link-jobs unit/whole,
     // unit/units: "exported symbols differ: old 1, new 35").
     if (backend == .self_hosted and host == .self_hosted) try flags.append(arena, "-fincremental");
     if (stripOf(f)) try flags.append(arena, "-fstrip");
@@ -381,7 +381,7 @@ fn linkArgv(arena: Allocator, f: File, objects: []const []const u8) Allocator.Er
 /// chunks, 1.35 s each under LLVM, take 0.7 s), in an LLVM build for the
 /// native x86_64 Linux target, the one place this compiler's self-hosted
 /// ELF objects link beside its LLVM ones. Never the `.setup` part (P8c):
-/// it held `osdi_dyn`'s `.init_array` entry as an `ExportOptions.section`,
+/// it held `lib/std/osdi`'s `.init_array` entry as an `ExportOptions.section`,
 /// which the self-hosted backend lacks; that entry is a `linksection` now,
 /// so the part could build self-hosted (not measured).
 fn coldSelfHosted(f: File, p: Piece) bool {

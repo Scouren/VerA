@@ -1,4 +1,4 @@
-//! §5.6.5 collapsible zero-short switch branches (`src/codegen/device/codegen/
+//! §5.6.5 collapsible zero-short switch branches (`old-final:src/codegen/device/codegen/
 //! collapse.zig` and `plan/topology.zig`'s `collapsePairs`): a runtime-selected
 //! potential contribution whose value is 0 V with 0 flux on every path and whose
 //! retention flag is fixed at build time (a function of `Model` and

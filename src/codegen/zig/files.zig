@@ -5,7 +5,7 @@
 //! every other body reads (§9.5.9: the call belongs to the accepted point's
 //! I/O phase). A recording or dropping device has no table, and its calls
 //! answer §9.5.1's zero (`calls.fileZero`). The spellings are the old
-//! device's (`src/codegen/device/cg_file_io.zig`, `codegen/call_gate.zig`).
+//! device's (`old-final:src/codegen/device/cg_file_io.zig`, `codegen/call_gate.zig`).
 //! Cites: VAMS-2023 §9.4.1, §9.5.1, §9.5.2, §9.5.4.1, §9.5.4.2, §9.5.5,
 //! §9.5.6, §9.5.7, §9.5.8, §9.5.9.
 //!

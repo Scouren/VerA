@@ -1,6 +1,6 @@
 //! The IEEE 1364 route's reports in the old driver's words: a refusal the
 //! rewrite raises under its own catalogue code (an elaboration `Zcu.Rule`,
-//! or an AstGen code) in, the code and text lib/sim/digital printed for it
+//! or an AstGen code) in, the code and text old-final:lib/sim/digital printed for it
 //! out: E1100 "digital source execution failed: ..." for most, the same
 //! code reworded for the rest. One table; every site keeps its code and
 //! its logic. The suite's `//! reject E1100` fixtures hold it, unedited.
@@ -23,7 +23,7 @@ const Zcu = sema.Zcu;
 
 /// Reports the refusal `r` names, quoting `name` and `nums` (and for an
 /// unbound cell the search order `order`), at the start of `loc`, as
-/// lib/sim/digital placed its reports.
+/// old-final:lib/sim/digital placed its reports.
 pub fn rule(w: *Diag.Wip, r: Zcu.Rule, loc: Diag.Loc, name: []const u8, nums: [2]u32, order: []const u8) Allocator.Error!void {
     assert(r != .none);
     var at = loc;
@@ -68,7 +68,7 @@ pub fn code(w: *Diag.Wip, c: Diag.Code, loc: Diag.Loc, text: []const u8) Allocat
     try b.emit();
 }
 
-/// §13.5.1's default search order, as lib/sim/digital named it: the
+/// §13.5.1's default search order, as old-final:lib/sim/digital named it: the
 /// libraries in order, one space apart (`work` when none is mapped).
 pub fn searchOrder(arena: Allocator, zcu: *const Zcu) Allocator.Error![]const u8 {
     if (zcu.lib_order.len == 0) return "work";

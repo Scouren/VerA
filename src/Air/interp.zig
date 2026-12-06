@@ -2,7 +2,7 @@
 //! values in, the main body's `ret` value out. Each tag is implemented here
 //! with `std.math`, the Zig builtins and plain arithmetic, as the device
 //! computes it at run time, sharing no code with Sema's folds or the old
-//! `kernels.fold`: `zig build diff-air` holds the two against each other.
+//! `kernels.fold`: `zig build test-air-ref` holds the two against each other.
 //! A §3.2 `integer` is carried in an `i64`, as the device carries it; `+ -
 //! * /`, unary `-`, `abs`, `**` and `<<` keep §3.2's 32 bits.
 //! Cites: VAMS-2023 §3.2, §3.2.2, §4.2.1.1, §4.2.1.2, §4.2.4, §4.2.5,
@@ -357,7 +357,7 @@ pub fn unary(tag: Inst.Tag, a: Value) Error!Value {
             .fneg => -x,
             .sqrt => @sqrt(x),
             // exp, log10 and tan in f128, rounded once: the f64 builtins
-            // are within 1 ulp only, and diff-air's f128 reference found
+            // are within 1 ulp only, and test-air-ref's f128 reference found
             // the old fold closer on 6,979 exp and 9,398 tan operand sets
             // (`@log10` was off by 1e-10 relative on a subnormal).
             .exp => @floatCast(@exp(@as(f128, x))),
@@ -421,7 +421,7 @@ pub fn binary(tag: Inst.Tag, a: Value, b: Value) Error!Value {
 }
 
 /// The value a device computes for library tag `tag` at `x` (and `y`):
-/// `std_kernels.fold.math`, which diff-kernels holds bit for bit to the
+/// `std_kernels.fold.math`, which test-kernels-ref holds bit for bit to the
 /// device's run-time value (`kernels/fold_device.zig`; the family
 /// primitives are the reference family's). Null for any other tag.
 pub fn deviceLib(tag: Inst.Tag, x: f64, y: f64) ?f64 {
@@ -485,7 +485,7 @@ fn intBinary(tag: Inst.Tag, x: i64, y: i64) Error!i64 {
 
 /// x^y: `std.math.pow`'s special cases (C99 F.10.4.4), and for a finite
 /// nonzero x and a finite y the magnitude in f128: `std.math.pow` is off by
-/// hundreds of ulps on a huge or tiny result (diff-air found it against
+/// hundreds of ulps on a huge or tiny result (test-air-ref found it against
 /// the device's `pow`, and a 60-digit model agreed with the fold).
 fn pow(x: f64, y: f64) f64 {
     const r = math.pow(f64, x, y);

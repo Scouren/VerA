@@ -1,5 +1,5 @@
 //! `zig build golden` and `zig build test-exe-native`: every conformance
-//! test under the fixture root, run by `vera-next` with the command line
+//! test under the fixture root, run by `vera` with the command line
 //! the suite's own harness gives it (`golden/fixture.zig`), each in a fresh
 //! directory.
 //! `golden` (research/plan/switch.md P5a): `-Dgolden-record=DIR` writes each
@@ -64,7 +64,7 @@ comptime {
 const Outcome = union(enum) {
     pending,
     agree,
-    /// The backend `vera-next` named.
+    /// The backend `vera` named.
     not_built: []const u8,
     differ: struct { owner: []const u8, why: []const u8 },
     /// `--jobs=1` wrote other bytes than the CPU count did.
@@ -134,7 +134,7 @@ fn runAll() !void {
         .main_len = main_len,
         .work = work,
         // Absolute: each child runs in a directory of its own.
-        .exe = try Io.Dir.cwd().realPathFileAlloc(io, options.vera_next, arena),
+        .exe = try Io.Dir.cwd().realPathFileAlloc(io, options.vera_exe, arena),
         .j1_every = if (resample) @max(1, main_len / options.j1_sample) else std.math.maxInt(u32),
     };
     const t0 = Io.Clock.awake.now(io);

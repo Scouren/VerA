@@ -1,4 +1,4 @@
-//! #134 `field_use` (the old `src/codegen/device/codegen/field_use.zig`):
+//! #134 `field_use` (the old `old-final:src/codegen/device/codegen/field_use.zig`):
 //! the rendered device and its Air in, one `contract.FieldUse` per
 //! `Instance` field, in declaration order, out. A superset by contract
 //! (`lib/std/contract/sim_state.zig`'s doc on `FieldUse`): a set bit costs a host

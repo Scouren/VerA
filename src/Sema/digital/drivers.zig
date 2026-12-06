@@ -30,7 +30,7 @@ const Program = @import("std_sim").Program;
 /// The VAMS §9.22.1-§9.22.4 / §9.23.1-§9.23.4 access functions.
 pub const Fn = enum { count, receiver_count, state, strength, delay, next_state, next_strength, type };
 
-/// Syntax 9-17 … 9-24, as lib/sim/digital checks a call `i` of `f`:
+/// Syntax 9-17 … 9-24, as old-final:lib/sim/digital checks a call `i` of `f`:
 /// `(signal_name)` for the two counts, `(signal_name, driver_index)` for
 /// the rest, in a connect module (E0818), on a scalar net. Its net's name.
 pub fn check(l: *Lower, i: Inst.Index, f: Fn, args: []const Inst.Ref) Error!digital.Name {
@@ -53,7 +53,7 @@ pub fn check(l: *Lower, i: Inst.Index, f: Fn, args: []const Inst.Ref) Error!digi
 /// The `Program.DriverAccess` row (its `extra` index) of call `i` of `f`,
 /// one of the functions State reads a driver for at run time: the net's
 /// ordinary drivers in §9.22.1's numbering ("arbitrarily numbered from 0
-/// to N-1"; here in driver order, lib/sim/digital's), its driver_index row
+/// to N-1"; here in driver order, old-final:lib/sim/digital's), its driver_index row
 /// and the calling scope's time row.
 pub fn access(l: *Lower, i: Inst.Index, f: Fn, args: []const Inst.Ref) Error!u32 {
     assert(f != .count and f != .receiver_count);
@@ -75,7 +75,7 @@ pub fn access(l: *Lower, i: Inst.Index, f: Fn, args: []const Inst.Ref) Error!u32
 
 /// VAMS §9.22.5 `driver_update r`: the event slot the run triggers when an
 /// ordinary driver of the net `r` names takes a new pending value, one per
-/// net, its sources those of lib/sim/digital's `arm` (both halves of a
+/// net, its sources those of old-final:lib/sim/digital's `arm` (both halves of a
 /// segregated net; a port window's variable, else each slot the driver
 /// reads). Runs after the drivers are compiled.
 pub fn update(l: *Lower, r: Inst.Ref) Error!u32 {
@@ -105,7 +105,7 @@ pub fn update(l: *Lower, r: Inst.Ref) Error!u32 {
 /// segregated": a segment a connect module drives becomes two nets. The
 /// segment keeps the ordinary drivers and the connect module's reads; a
 /// fresh net takes the connect module's drivers and every ordinary input
-/// port bound to the segment (lib/sim/digital's `segregate`). Runs after
+/// port bound to the segment (old-final:lib/sim/digital's `segregate`). Runs after
 /// the walk, before any process or driver is compiled.
 pub fn segregate(l: *Lower) Error!void {
     var it = l.segment_of.valueIterator();

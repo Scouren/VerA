@@ -1,6 +1,6 @@
 //! Procedural continuous assignments of the digital lowering (§9.3): an
 //! `assign`, `force`, `deassign` or `release` statement in; as
-//! lib/sim/digital compiles them, per target (each operand of a
+//! old-final:lib/sim/digital compiles them, per target (each operand of a
 //! concatenation, which takes its own bits of the value) a holding process
 //! jumped over where it is written (its `override_eval` step, a wait on the
 //! value's operands, the loop back), the value written now and the

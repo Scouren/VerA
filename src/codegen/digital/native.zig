@@ -12,7 +12,7 @@
 //! hands the whole row to `small.value`, so only rows without effects are
 //! inlined (`pure`). Every prong that can reach the evaluator sets `s.pc`
 //! first: `warn` and `fail` blame it. The oracle is the interpreter
-//! itself: `diff-native` runs every `.v` fixture's binary with and without
+//! itself: `test-exe-native` runs every `.v` fixture's binary with and without
 //! its native step.
 //! Cites: IEEE 1364-2005 §5.1, §9.2, §9.4, §9.5.
 //!
@@ -392,7 +392,7 @@ pub fn write(w: *std.Io.Writer, gpa: Allocator, p: *const Program) (Allocator.Er
 
 test write {
     // Oracle: the text parses as Zig and holds a prong for the assignment
-    // and none for the stop (what the prongs compute is `diff-native`'s).
+    // and none for the stop (what the prongs compute is `test-exe-native`'s).
     const t = std.testing;
     var arena: std.heap.ArenaAllocator = .init(t.allocator);
     defer arena.deinit();
@@ -460,7 +460,7 @@ test "case_select: a labeled arm reads its scrutinee without a spurious discard"
     // above) makes Zig's AstGen fail every *ordinary* `case` instead —
     // "pointless discard of local constant" wherever a label follows and
     // reads `v`, which is every arm with at least one label. This slipped
-    // past both `diff-native` (its own oracle hole: a failed build
+    // past both `test-exe-native` (its own oracle hole: a failed build
     // compared only against itself, `judge.buildFailed`) and this file's
     // own `case_default_only` test (zero labels, so the discard is never
     // spurious there) until the full corpus run named it on every

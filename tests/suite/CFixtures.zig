@@ -1,5 +1,5 @@
 //! The `vpi` mode: every `.c` fixture under `vpi_dirs`, compiled (not linked or
-//! run) against src/vpi/vpi_user.h, so the ABI the LRM describes is checked by
+//! run) against lib/vpi/include/vpi_user.h, so the ABI the LRM describes is checked by
 //! a C compiler. The fixtures that run are `build.zig`'s `vpi_runs`.
 //!
 //!   zig build suite -- vpi           # all of them
@@ -18,7 +18,7 @@ const child = Child;
 /// Directories under the fixture root holding `.c` fixtures. Some groups
 /// share a header beside them (`p02_check.h`, `p03_vpi_analog.h`,
 /// `b_check.h`), so the fixture's own directory goes on the include path as
-/// well as `src/vpi`.
+/// well as `old-final:src/vpi`.
 const vpi_dirs = [_][]const u8{ "verilog-ams/ch11_vpi", "verilog-ams/ch12_vpi_routines", "verilog/pli" };
 
 /// The `vpi` mode: compiles each `.c` fixture matching the filter in `args`
@@ -94,7 +94,7 @@ pub fn run(init: std.process.Init, args: *Args) !u8 {
         try w.print("vpi: nothing matched `{s}`\n", .{filter orelse ""});
         return 1;
     }
-    try w.print("vpi: {d}/{d} fixtures compile against src/vpi/vpi_user.h\n", .{ ran - failed, ran });
+    try w.print("vpi: {d}/{d} fixtures compile against lib/vpi/include/vpi_user.h\n", .{ ran - failed, ran });
     return if (failed == 0) 0 else 1;
 }
 

@@ -18,11 +18,11 @@ const limit = @import("std_kernels").limit;
 // ---- private ----
 
 // Deleted with the old pipeline they guarded (research/plan/switch.md P16):
-// `fill_f64`, `fill_dual` (src/codegen/device's array fill; the new backend
+// `fill_f64`, `fill_dual` (old-final:src/codegen/device's array fill; the new backend
 // writes no fill, lib/TODO.md §11.10's written-element mask); `meet_plain`,
-// `anyx_plain`, `cond_plain`, `not_vector`, `orx_vector` (lib/sim/rt and
+// `anyx_plain`, `cond_plain`, `not_vector`, `orx_vector` (old-final:lib/sim/rt and
 // src/codegen/digital plane loops; lib/std/sim has no `@Vector` loop, its
-// speed claim is F10's benchmark); `ident_end`, `find_stop` (lib/frontend
+// speed claim is F10's benchmark); `ident_end`, `find_stop` (old-final:lib/frontend
 // scans; lib/std/vams has none, its speed claim is F6's `measure`).
 
 // ---------------------------------------------------------------------------

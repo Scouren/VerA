@@ -1,7 +1,7 @@
 //! The digital half of a mixed design at its two seams with the analog
 //! block. A module's variables by domain (VAMS §7.2.2: "the domain of a
 //! variable is that of the context from which its value is assigned"), as
-//! lib/sim/digital's mixed elaboration splits them: its discrete processes
+//! old-final:lib/sim/digital's mixed elaboration splits them: its discrete processes
 //! in, the variables the digital half leaves to the analog block (`analog`)
 //! and those it declares only to receive an analog value (`a2d`, §7.3.6.4)
 //! out. And the lowered design's variables and nets by path (`names`), the
@@ -193,7 +193,7 @@ pub fn isProbe(l: *Lower, i: Inst.Index) bool {
 }
 
 /// The `.probe` row of probe call `i` (`isProbe`): its terminals by name,
-/// as lib/sim/digital hands them to the mixed host.
+/// as old-final:lib/sim/digital hands them to the mixed host.
 pub fn probe(l: *Lower, i: Inst.Index) Error!u32 {
     assert(isProbe(l, i));
     const vir = l.virOf(l.frame);
@@ -230,7 +230,7 @@ pub fn monitor(l: *Lower, i: Inst.Index, wakes: ?u32) Error!?u32 {
 /// `absdelta`) in analog block `i` of frame `f`, with `ev` a named event a
 /// discrete process of the module names. The statement runs exactly when
 /// its analog event occurs, so that event, monitored, is the A2D: its
-/// delivery wakes `ev`'s digital waiters (lib/sim/digital `analogTriggers`).
+/// delivery wakes `ev`'s digital waiters (old-final:lib/sim/digital `analogTriggers`).
 /// Only a trigger that is the event statement itself, or a top-level
 /// statement of its block, is carried (lowering refuses the rest, E0437).
 pub fn analogTriggers(l: *Lower, f: u32, i: Inst.Index) Error!void {

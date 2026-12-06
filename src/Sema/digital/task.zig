@@ -279,7 +279,7 @@ fn printTimescale(l: *Lower, args: []const Inst.Ref) Error!u32 {
         const vir = l.virOf(l.frame);
         const i = args[0].toIndex() orelse return l.refuse("$printtimescale of an omitted argument");
         // Syntax 17-9's argument is a hierarchical_identifier (A.9.3): no
-        // bit- or word-select (ivtest pr1701855b), as lib/sim/digital refused.
+        // bit- or word-select (ivtest pr1701855b), as old-final:lib/sim/digital refused.
         switch (Lower.tag(vir, i)) {
             .decl_ref, .str_ref, .field => {},
             else => return l.reject(l.frame, args[0], "§17.3.1: $printtimescale names a module instance or an object in one"), // else: no hierarchical_identifier

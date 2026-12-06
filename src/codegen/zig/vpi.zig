@@ -1,7 +1,7 @@
 //! Clause 12 (`Options.vpi_contribs`): the device publishes its §5.6
 //! contribution rows and each instance's §5.4.1 share of a shared one, for
 //! the VPI host's quantity reads (old
-//! `src/codegen/device/codegen/dispatch.zig` `emitVpiContribs`): the
+//! `old-final:src/codegen/device/codegen/dispatch.zig` `emitVpiContribs`): the
 //! `vpi_contrib_*` tables (one entry per `Device.contributions` row, -1 for
 //! ground or none), `vpiContribs` (each row's `[resist, react]` at `x`),
 //! and, when rows are shared, `vpi_share_row` and `vpiShares` (each

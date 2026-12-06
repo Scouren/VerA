@@ -1,7 +1,7 @@
 //! A tree's parse errors as diagnostics (Zig's `Ast.renderError`): each
 //! `Ast.Error` becomes one row of a `Diag.Wip`, its code, headline, caret
 //! text and fix-it the ones the old parser reported for the same refusal
-//! (`zig build diff-parse` holds them to it). Locations are byte ranges of
+//! (the old differential gate held them to it). Locations are byte ranges of
 //! the parsed text in file `.root`; the caller moves them to the original
 //! files, as it does AstGen's.
 //!
@@ -124,7 +124,7 @@ pub fn code(tag: Ast.Error.Tag) Diag.Code {
         .driver_update_outside_connect_module => .E0818,
         .nesting_too_deep => .E0241,
         // else: the shapes the old parser reported as "unexpected token"
-        // with a reason; finer codes are diff-parse's debt (parse.xfail).
+        // with a reason; finer codes are the old parser's debt.
         else => .E0207,
     };
 }
@@ -183,7 +183,7 @@ fn one(tree: *const Ast, e: Ast.Error, w: *Diag.Wip) Allocator.Error!void {
             b.note("§9.22: \"Driver access functions can only be called from connect modules\", and driver_update \"is used in combination with the driver access functions\"", .{});
         },
         .unmatched_end_keywords, .null_statement, .not_a_generate_item, .digital_statement_in_analog => {},
-        // else: a refusal whose old text names the site; diff-parse's debt.
+        // else: a refusal whose old text names the site; the old parser's debt.
         else => b.msg("{s}", .{@tagName(e.tag)}),
     }
     try b.emit();

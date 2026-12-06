@@ -1,5 +1,5 @@
 //! The device tables Sema writes beside the analysed `Air` body (the
-//! per-instance half of the old `src/ir/Lowered.zig`): what codegen reads
+//! per-instance half of the old `old-final:src/ir/Lowered.zig`): what codegen reads
 //! that is not an instruction. The solver unknowns (`nodes`, ports first),
 //! the named branches, the model card (`params`, one `arg` each), the
 //! contributions with the slots that accumulate them, the §5.6.1.2 charge

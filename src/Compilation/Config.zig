@@ -1,4 +1,4 @@
-//! One compilation's configuration, resolved: what `vera-next`'s command
+//! One compilation's configuration, resolved: what `vera`'s command
 //! line (or the LSP, or a test) decides before any file is read. Replaces
 //! the old `Cli` + `Settings` + `Request` (lib/TODO.md §3.2, Appendix A.2):
 //! one flat value, every slice borrowed for the `Compilation`'s life. Zig's
@@ -127,7 +127,7 @@ pub const Verilog = struct { digital_pins: ?[]const u8 = null, power_pins: bool 
 pub const Overlay = struct { path: []const u8, bytes: []const u8 };
 
 /// The one artifact a compilation ends in. `lint` stops after the
-/// analysis; the rest name a backend (`Compilation/backend.zig`).
+/// analysis; the rest name a backend (`codegen.Backend`).
 pub const Target = enum {
     lint,
     /// A `.v` design elaborated, then stopped (IEEE 1364-2005 §12.1.3).

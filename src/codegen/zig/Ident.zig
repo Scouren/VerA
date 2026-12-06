@@ -1,7 +1,7 @@
 //! A Verilog-A name as a Zig identifier, injectively: the spelling the
 //! device ABI fixes for `Model` fields and `U` members, so a host that sets
 //! `model.word` or reads `D.U.p` reads the same name from every VerA
-//! (the old `src/ir/names.zig` `sanitize`, kept byte for byte). Every byte
+//! (the old `old-final:src/ir/names.zig` `sanitize`, kept byte for byte). Every byte
 //! outside `[A-Za-z0-9_]`, a leading digit, a leading, trailing or doubled
 //! `_`, and `Z` itself become `Z` + two hex digits; a Zig keyword or
 //! primitive gains a trailing `Z`.

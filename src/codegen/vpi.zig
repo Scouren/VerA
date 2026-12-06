@@ -4,7 +4,7 @@
 //! props, edges and lists written here, never a reader's special case; the
 //! emitter never resolves a name, folds a constant or re-elaborates: it walks
 //! each instance's Vir in source order and asks the side tables. Lists are
-//! emitted in the order old `src/vpi/model_digital.zig` built them, which is
+//! emitted in the order old `old-final:src/vpi/model_digital.zig` built them, which is
 //! the oracle's iteration order.
 //! Cites: IEEE 1364-2005 §26.6.1-§26.6.12, §26.6.44, §26.3.3; VAMS-2023
 //! §11.6, §12.21.

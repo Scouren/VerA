@@ -1,11 +1,11 @@
 //! A digital `State` and an analog solver in, one mixed-signal analysis on
 //! a common global time out (VAMS §8.4.4, §7.3.6): `run`, the spine that
 //! walks the declared timepoints and hands each step to
-//! `coordinator.Coordinator(A)`. The old `lib/sim/mixed` retargeted to
+//! `coordinator.Coordinator(A)`. The old `lib/std/sim/mixed` retargeted to
 //! `std_sim.State` (lib/TODO.md A.7, finding 9): the digital half is a
 //! compiled `Program`, never elaborated at run time. The analog side is a
-//! comptime interface (`run`'s `A`); `tests/differential/mixed.zig` drives
-//! the old and this spine over the same designs against one fake solver.
+//! comptime interface (`run`'s `A`); `tests/unit/std_sim_mixed_tests.zig`
+//! drives it against one fake solver.
 //! Cites: VAMS §7.3.5, §7.3.6, §8.4, §8.5, §5.10.3; IEEE 1364-2005 §17.1.3.
 //!
 //! Contents:
@@ -44,7 +44,7 @@ pub const Options = struct {
 };
 
 /// Rejections of one tentative solution `solve` backs up from before it
-/// gives up, as the VPI walk does (`src/vpi/analog.zig`).
+/// gives up, as the VPI walk does (`old-final:src/vpi/analog.zig`).
 pub const max_rejects = 60;
 
 /// Secant cuts `step` tries before it halves the step instead.

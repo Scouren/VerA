@@ -9,7 +9,7 @@
 //!
 //! `S.sel` carries the winner's lanes, so the Jacobian switches with the
 //! row and is never singular. The old device's `emitSwitchRow`
-//! (`src/codegen/device/codegen/switch_row.zig`) spelled alike, so both
+//! (`old-final:src/codegen/device/codegen/switch_row.zig`) spelled alike, so both
 //! compute the same bits.
 //! Cites: VAMS-2023 §5.6.1.3, §5.6.5.
 //!

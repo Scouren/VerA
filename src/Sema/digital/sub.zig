@@ -4,7 +4,7 @@
 //! A function call, and the enable of a task that cannot suspend, is one
 //! `call` of a body compiled once; a task that can (a timing control, a
 //! fork, or an enable of such a task) is inlined where it is enabled (copy
-//! in, its body in its frame, copy out) as lib/sim/digital does, so its
+//! in, its body in its frame, copy out) as old-final:lib/sim/digital does, so its
 //! suspensions are the enabling process's own.
 //! Cites: IEEE 1364-2005 §10.2.1, §10.2.2, §10.2.3, §10.3, §10.4.1, §10.4.2.
 //!
@@ -197,7 +197,7 @@ pub fn compileBodies(l: *Lower) Error!void {
 
 /// Writes `Program.subs`, one row per subroutine in declaration order. A
 /// timed task never enabled is compiled out of line first, never run, so
-/// its body is checked as lib/sim/digital checks every body.
+/// its body is checked as old-final:lib/sim/digital checks every body.
 pub fn finish(l: *Lower) Error!void {
     for (l.subs.items, 0..) |r, k| if (!r.function and r.entry == none and r.body == none and r.ranges.items.len == 0) {
         l.frame = r.outer;
@@ -247,7 +247,7 @@ fn typeOfTy(t: Program.Ty) Type {
 /// storage of its own, which each activation fills in turn; a static one
 /// shares its one storage (§10.2.3).
 // ponytail: `disable` of the task stops its inlined copies, not these
-// activations (lib/sim/digital's reading too).
+// activations (old-final:lib/sim/digital's reading too).
 fn outOfLine(l: *Lower, row: u32, depth: u32) Error!void {
     if (l.subs.items[row].body != none) return;
     const r = l.subs.items[row];
@@ -405,7 +405,7 @@ fn callee(l: *Lower, i: Inst.Index, enabling: bool) Error!u32 {
 }
 
 /// §12.6 the `subs` row of the task or function `want` a scope at or above
-/// `scope` declares, through the instances above it, as lib/sim/digital's
+/// `scope` declares, through the instances above it, as old-final:lib/sim/digital's
 /// `subIn` found it; else null.
 fn upward(l: *const Lower, scope: u32, want: []const u8) ?u32 {
     var s = scope;

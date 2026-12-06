@@ -1,7 +1,7 @@
 //! `test-vdev-run`: every `.v` fixture whose device has no pins, through
-//! `vera-next --emit-zig`, stepped by `tests/host/vdev_run.zig` as a
+//! `vera --emit-zig`, stepped by `tests/host/vdev_run.zig` as a
 //! transient host does; the transcript the device commits must equal
-//! `vera-next --run`'s stdout byte for byte (`golden/device.zig` `agrees`;
+//! `vera --run`'s stdout byte for byte (`golden/device.zig` `agrees`;
 //! research/plan/switch.md P8d). A design with pins has its own oracle
 //! (vdev_host) and is counted, not judged; a design the device backend
 //! refuses is counted. `-Dgolden-filter=` runs a subset. Nightly size: one
@@ -28,14 +28,14 @@ fn picked(rel: []const u8) bool {
     return false;
 }
 
-test "vdev-run: a pinless .v device's transcript is vera-next --run's" {
+test "vdev-run: a pinless .v device's transcript is vera --run's" {
     const io = std.testing.io;
     var arena_state: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     const env = try arena.create(std.process.Environ.Map);
     env.* = try std.testing.environ.createMap(arena);
-    const exe_new = try Io.Dir.cwd().realPathFileAlloc(io, options.vera_next, arena);
+    const exe_new = try Io.Dir.cwd().realPathFileAlloc(io, options.vera_exe, arena);
     const root = repo_env.fixtureRoot();
     const repo = repo_env.repoRoot();
     var off: memo.Memo = .{ .dir = null, .budget = 0 };

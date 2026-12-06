@@ -5,7 +5,7 @@
 //! changes, statements, finished overrides, timing-check violations and
 //! surviving run-time errors. A callback registered during a dispatch waits
 //! for the next occurrence; one removed during it does not fire. A port of
-//! old `src/vpi/callback_fire.zig`; the analog reasons are V9b's.
+//! old `old-final:src/vpi/callback_fire.zig`; the analog reasons are V9b's.
 //! Cites: VAMS-2023 §12.31.1-§12.31.4; IEEE 1364-2005 §26.6.40, §27.33.
 //!
 //! Contents:

@@ -4,7 +4,7 @@
 //! `display` (one pass over the body at an accepted point) and, when a task
 //! runs at every iteration or ends the run, `displayPass` (once per
 //! `contract.SayPass`). The texts and the gates are the old device's
-//! (`src/codegen/device/cg_display.zig`, `codegen/call_gate.zig`), so both
+//! (`old-final:src/codegen/device/cg_display.zig`, `codegen/call_gate.zig`), so both
 //! transcripts are one; what a format prints is `strings.zig`'s translation.
 //! Cites: VAMS-2023 §4.2.4, §5.2.1, §5.10.2, §9.4.1 (`$debug`,
 //! `$monitor`), §9.4.6 (output at an accepted point), §9.5.9, §9.7.1

@@ -226,7 +226,7 @@ pub const Config = struct {
     overrides: []const Override = &.{},
     /// An IEEE 1364 simulation (the digital lowering's): §12.2.2.1 values
     /// past an ordered list's parameters are ignored with W1161, as
-    /// iverilog and lib/sim/digital do, instead of refused (E0907).
+    /// iverilog and old-final:lib/sim/digital do, instead of refused (E0907).
     ieee1364: bool = false,
     /// Annex C's Verilog-A subset (`--sim=verilogA`): a use of a discrete
     /// discipline is E0250 (`Sema/subset.zig`), and nothing elaborates

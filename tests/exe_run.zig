@@ -1,4 +1,4 @@
-//! `.v --emit-exe`'s binary against vera-next's own `--run`, byte for
+//! `.v --emit-exe`'s binary against vera's own `--run`, byte for
 //! byte (docs/rewrite/digital.md step 1): the same design both ways, its
 //! status, stdout and stderr equal. The design prints, dumps nothing,
 //! violates a timing check (W1199 on stderr) and finishes, so the
@@ -47,7 +47,7 @@ fn exec(arena: std.mem.Allocator, argv: []const []const u8, cwd: []const u8) !Ou
 }
 
 test "the --emit-exe binary prints what --run prints, byte for byte" {
-    // Oracle: vera-next --run of the same design (the interpreter the
+    // Oracle: vera --run of the same design (the interpreter the
     // binary embeds), whose transcript and W1199 the binary must repeat.
     const io = std.testing.io;
     var a: std.heap.ArenaAllocator = .init(std.testing.allocator);
@@ -57,7 +57,7 @@ test "the --emit-exe binary prints what --run prints, byte for byte" {
     defer tmp.cleanup();
     try tmp.dir.writeFile(io, .{ .sub_path = "d.v", .data = design });
     const cwd = try tmp.dir.realPathFileAlloc(io, ".", arena);
-    const vn = try Io.Dir.cwd().realPathFileAlloc(io, options.vera_next, arena);
+    const vn = try Io.Dir.cwd().realPathFileAlloc(io, options.vera_exe, arena);
     const ran = try exec(arena, &.{ vn, "--run", "d.v" }, cwd);
     const built = try exec(arena, &.{ vn, "--emit-exe", "d.v" }, cwd);
     if (built.status != 0) std.debug.print("--emit-exe failed:\n{s}\n", .{built.stderr});

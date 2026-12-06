@@ -2588,7 +2588,7 @@
         \\
         \\A digital run (`vera --run` of a `.v`) is the exception: its event
         \\queue evaluates the timing checks (IEEE 1364-2005 clause 15,
-        \\lib/sim/digital/tchk.zig), reporting each violation (W1199) or
+        \\lib/std/sim/tchk.zig), reporting each violation (W1199) or
         \\refusing a form it does not run (E1149), and applies the module
         \\path delays (14.2-14.4: simple, edge-sensitive and state-dependent
         \\paths, `ifnone`, 1/2/3/6/12 delays, chosen per 14.3.3 when the

@@ -2,7 +2,7 @@
 //! `$dumpvars`, `$dumpoff`, `$dumpon`, `$dumpall`, `$dumplimit` or
 //! `$dumpflush` call in; its `Program.DumpCall`, and once every scope exists
 //! the design's dump catalog (`Program.vcd`, parallel to `Program.scopes`),
-//! out. As lib/sim/digital's `vcd.catalog` builds it: per scope its
+//! out. As old-final:lib/sim/digital's `vcd.catalog` builds it: per scope its
 //! `$scope` line; per instance (and static task or function) its variables
 //! in declaration order, ports, nets, variables, then named events, an
 //! array or a parameter left out.
@@ -97,7 +97,7 @@ pub fn ports(l: *Lower, i: Inst.Index, op: Program.PortsOp, all: []const Inst.Re
             l.reject(l.frame, e, "§18.3.1: a $dumpports scope is a module instance");
         // §18.3.1 "Specifying the same file_pathname multiple times is not
         // allowed": a literal name is judged here, before any process runs
-        // (lib/sim/digital's `evcd.check`); a computed one when it runs.
+        // (old-final:lib/sim/digital's `evcd.check`); a computed one when it runs.
         if (e.toIndex()) |ei| if (Lower.tag(l.virOf(l.frame), ei) == .str) {
             const vir = l.virOf(l.frame);
             const sd = vir.instructions.items(.data)[@backingInt(ei)].str;

@@ -3,7 +3,7 @@
 // interpreter's regardless, so it never reaches a compiled prong): oracle-set
 // hole found while verifying the P3 planted fault (the generator's randomly
 // mixed-sign operands rarely land a compiled, signed, narrow ashr).
-// diff-native's oracle is the interpreter (VERA_INTERPRET=1).
+// test-exe-native's oracle is the interpreter (VERA_INTERPRET=1).
 module ashr_sign;
   reg signed [7:0] x;
   reg signed [7:0] y, z;

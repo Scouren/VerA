@@ -534,7 +534,7 @@ fn semaTop(comp: *Compilation) !bool {
     for (comp.zcu.failed.items(.code)) |code| if (severity(comp, code) == .err) return false;
     if (comp.zcu.instances.len != 0) return true;
     // IEEE 1364-2005 §12.1.1: a simulation needs a top, a module no other
-    // instantiates; with none it is refused, as lib/sim/digital did, at the
+    // instantiates; with none it is refused, as old-final:lib/sim/digital did, at the
     // unit's first token. An analog unit with no module of its own got
     // E1001 above unless it is only checked, which builds nothing (§6.2).
     if (comp.config.digital()) {
@@ -678,7 +678,7 @@ fn declFiles(comp: *Compilation, u: *const Unit) Allocator.Error![]const u32 {
 /// `u.builtins` on (a shipped primitive carries no library) into
 /// `zcu.decl_lib`, keyed by the command-line unit its main token's offset
 /// falls in (the partition point of `pp.output().unit_starts`), and sets
-/// `zcu.lib_order`. Mirrors the old `lib/sim/digital/bind.zig:41
+/// `zcu.lib_order`. Mirrors the old `old-final:lib/sim/digital/bind.zig:41
 /// libraries` (`unitOf(more_starts, main_tok)`).
 fn assignLibraries(comp: *Compilation, file: sema.Zcu.File.Index, u: *const Unit) Allocator.Error!void {
     assert(comp.unit_libs.len == comp.config.paths.len);
@@ -986,7 +986,7 @@ fn semaDigital(comp: *Compilation) !?Job {
     }
     return switch (comp.config.target) {
         .run => .run_digital,
-        // `.lint` stops after the analysis: an in-process caller (diff-float)
+        // `.lint` stops after the analysis: an in-process caller (test-float)
         // reaches here with a design that has no analog half.
         .elab, .lint => null,
         .exe => .{ .codegen = .digital_exe },
@@ -1613,7 +1613,7 @@ fn bundle(comp: *Compilation) Allocator.Error!Diag {
     }
     const zf = comp.zcu.failed.slice();
     const ip = &comp.zcu.intern_pool;
-    // lib/sim/digital stopped at its first refusal: the 1364 route reports
+    // old-final:lib/sim/digital stopped at its first refusal: the 1364 route reports
     // elaboration's first error and every warning.
     var refused = false;
     for (zf.items(.code), zf.items(.file), zf.items(.src), zf.items(.message), zf.items(.rule), zf.items(.name), zf.items(.nums), zf.items(.part), zf.items(.note), zf.items(.help), zf.items(.suggest), zf.items(.label_src), zf.items(.label), zf.items(.point), zf.items(.insert)) |code, file, src, message, rule, name, nums, part, note, help, suggest, label_src, label, point, insert| {
@@ -1660,7 +1660,7 @@ fn bundle(comp: *Compilation) Allocator.Error!Diag {
     // The float verdict's own bundle: one W0650 per unit, so its key adds
     // the message (two units at one place are two reports).
     if (comp.float) |f| try copyAs(&w, f.diag, null, null, .place_and_message);
-    // A snapshot: `getAllErrors` may be called again (diff-float asks per unit).
+    // A snapshot: `getAllErrors` may be called again (test-float asks per unit).
     var own = try comp.wip.snapshot();
     defer own.deinit(comp.gpa);
     try copyAs(&w, own, null, null, .place);

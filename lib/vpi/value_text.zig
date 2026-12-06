@@ -1,7 +1,7 @@
 //! Four-state bits -> the text and numbers of Table 12-4: binary, octal,
 //! decimal and hex strings, the 8-bit string form, reals, and the plane
 //! helpers the put side shares. Pure functions over planes (a port of old
-//! `src/vpi/value_text.zig`, the oracle of `diff-vpi-value`).
+//! `old-final:src/vpi/value_text.zig`, now `test-vpi-value`'s digest).
 //! Cites: VAMS-2023 §12.16 Table 12-4, §4.2.1.1 (real to integer).
 //!
 //! Contents:

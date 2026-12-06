@@ -729,7 +729,7 @@ fn userCall(s: *Sema, b: *Block, name: []const u8, args: []const Inst.Ref, ty: ?
 /// §12.22.2 a user system task and its output arguments: every argument that
 /// names a scalar `real` or `integer` variable (not a `reg`) is read back
 /// after the call via `systf$out(k, j, args...)`, `j` 1-based, and written
-/// back to its slot (`src/analog/systask.zig`'s `systfOutputs`).
+/// back to its slot (`old-final:src/analog/systask.zig`'s `systfOutputs`).
 fn userTask(s: *Sema, b: *Block, name: []const u8, args: []const Inst.Ref, src: Inst.Ref) Allocator.Error!void {
     assert(name.len >= 2);
     assert(name[0] == '$');

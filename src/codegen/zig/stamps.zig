@@ -6,7 +6,7 @@
 //! probe's mirror; a §5.6.1.3 switch branch's selected row; a §5.6.7
 //! indirect row), the Jacobian pattern each row gains, and the reactive
 //! rows as `q_stamps`. In the old device's order
-//! (`src/codegen/device/codegen/stamps.zig`, `plan/qsite.zig`), so both sum
+//! (`old-final:src/codegen/device/codegen/stamps.zig`, `plan/qsite.zig`), so both sum
 //! the same terms in the same order.
 //! Cites: VAMS-2023 §1.3.1.2, §5.4.2.1, §5.4.3, §5.6, §5.6.1.2, §5.6.1.3,
 //! §5.6.5, §5.6.6, §5.6.7.

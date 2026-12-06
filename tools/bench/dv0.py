@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""dv0.py: the DV0 harness. vera-next's OSDI devices, their size, build time, iterate time and checksum.
+"""dv0.py: the DV0 harness. vera's OSDI devices, their size, build time, iterate time and checksum.
 
 The devices: tests/bench/*.va, gen_models.py's wide 64, 256, 1600, inst 1000 and card 256, and
 EKV 2.6 and PSP103 from the external checkout (`absent` without it). Each is built
-with `vera-next --emit-osdi` in a fresh work directory (the global zig cache warm: build ms is the
+with `vera --emit-osdi` in a fresh work directory (the global zig cache warm: build ms is the
 device's own compile) and driven by osdi_host.zig, which prints the time of one transient iterate
 (eval + load_spice_rhs_tran + load_jacobian_tran, the least of 5 timed loops over two cards) and
 one checksum over every number the library hands back.
@@ -100,7 +100,7 @@ def build_host(work):
     return host
 
 
-NOT_BUILT = 'is not built in vera-next yet'
+NOT_BUILT = 'is not built in vera yet'
 REFUSED = 'codegen refused a construct'  # the new side declines the model: a row, not a crash
 
 
@@ -109,10 +109,10 @@ def shim_rows(log):
 
 
 def build_device(vera, va, out_dir, name, extra=()):
-    """A device's .osdi and its build ms (vera-next's wall time, zig included), in a fresh work
+    """A device's .osdi and its build ms (vera's wall time, zig included), in a fresh work
     directory, every zig process logged by zig_shim.py in <wd>/zig.tsv (the census reads it) through
     dv0_zig.py.
-    `vera-next --emit-osdi`; while vera-next refuses that (its OSDI backend is not built), the route
+    `vera --emit-osdi`; while vera refuses that (its OSDI backend is not built), the route
     --emit-osdi resolves to (src/main.zig `contractTree`): --emit-so under the work tree's own
     lib/std/osdi.zig, the library copied to <name>.osdi. Returns (osdi, ms, None), or (None, ms,
     'refused') for a model codegen refuses, or (None, ms, 'failed') for a build that fails."""
@@ -129,7 +129,7 @@ def build_device(vera, va, out_dir, name, extra=()):
     if REFUSED in r.stderr:
         return None, (time.perf_counter() - t0) * 1000, 'refused'
     if NOT_BUILT not in r.stderr:
-        return failed(f'{name}: vera-next --emit-osdi failed (exit {r.returncode}):\n{r.stderr[-2000:]}', (time.perf_counter() - t0) * 1000)
+        return failed(f'{name}: vera --emit-osdi failed (exit {r.returncode}):\n{r.stderr[-2000:]}', (time.perf_counter() - t0) * 1000)
     shutil.rmtree(wd)
     os.makedirs(wd)
     t0 = time.perf_counter()
@@ -140,7 +140,7 @@ def build_device(vera, va, out_dir, name, extra=()):
         return None, ms, 'refused'
     lib = r.stdout.strip().splitlines()[-1] if r.stdout.strip() else ''
     if r.returncode != 0 or not os.path.isfile(lib):
-        return failed(f'{name}: vera-next --emit-so failed (exit {r.returncode}):\n{r.stderr[-2000:]}', ms)
+        return failed(f'{name}: vera --emit-so failed (exit {r.returncode}):\n{r.stderr[-2000:]}', ms)
     shutil.copyfile(lib, osdi)
     return osdi, ms, None
 

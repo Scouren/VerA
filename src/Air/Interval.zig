@@ -5,7 +5,7 @@
 //!
 //! Every transfer is sound for IEEE 754 round-to-nearest as the device
 //! computes it (`interp.deviceLib` for the §4.3 library functions, which
-//! diff-kernels holds to the device bit for bit), with no overflow
+//! test-kernels-ref holds to the device bit for bit), with no overflow
 //! contract: an interval's
 //! members are the extended reals, so a sum that can pass `floatMax` reaches
 //! `inf` and is not finite, and every way an operation can make NaN from
@@ -109,7 +109,7 @@ pub const Range = struct {
 
 /// The device's error bound for library tag `tag`, in ulps of the exact
 /// value: the documented accuracy of the function `interp.deviceLib` calls
-/// (Gompute's math header, VD-123), which diff-kernels
+/// (Gompute's math header, VD-123), which test-kernels-ref
 /// checks against the f128 reference over the specials and 10^5 draws.
 pub fn libErr(tag: Tag) f64 {
     return switch (tag) {
@@ -119,7 +119,7 @@ pub fn libErr(tag: Tag) f64 {
         // musl's, std's bodies; acos and asin `std.math`'s.
         .expm1, .ln1p, .atan, .asin, .acos => 1,
         // cosh and `std.math.hypot`: 1.145 and 1.163 measured against
-        // f128 (diff-kernels' lib-err), no documented bound.
+        // f128 (test-kernels-ref' lib-err), no documented bound.
         .cosh, .hypot => 1.25,
         // Gompute's log10 "<= 2 ulp"; VD-123's asinh, acosh, atanh, atan2
         // "under 2 ulp"; musl's sinh 1.75.

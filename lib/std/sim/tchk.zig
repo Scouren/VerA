@@ -74,7 +74,7 @@ pub const Run = struct {
 
 /// IEEE 1364-2005 §27.31 / VAMS §12.29 vpi_put_delays on check `i`:
 /// `ticks` are its limits in A.7.5.1's written order (old
-/// `lib/sim/digital/tchk.zig` `putLimits`).
+/// `old-final:lib/sim/digital/tchk.zig` `putLimits`).
 pub fn putLimits(s: *State, i: u32, ticks: []const u64) void {
     assert(ticks.len <= 2);
     assert(i < s.checks.len);
@@ -335,7 +335,7 @@ fn violation(s: *State, i: u32, stamp: u64, check: u64) Error!void {
     s.violations += 1;
     const first = s.checks[i].count == 0;
     s.checks[i].count +|= 1;
-    // lib/sim/digital's words: `Check.name` (Sema, §19.8's scale) in
+    // old-final:lib/sim/digital's words: `Check.name` (Sema, §19.8's scale) in
     // place of the run's own index and raw ticks.
     if (first) {
         const scale = s.p.times[s.p.scopes[c.scope].time].scale;

@@ -26,7 +26,7 @@ const State = @import("State.zig");
 pub const LoadError = Allocator.Error || error{Corrupt};
 
 /// `bound`'s allowance for what is pending at a boundary: the old device's
-/// (lib/sim/rt/snapshot.zig `bound`), a base and so much per start, driver
+/// (old-final:lib/sim/rt/snapshot.zig `bound`), a base and so much per start, driver
 /// and net.
 pub const pending_base: usize = 4096;
 pub const pending_each: usize = 256;

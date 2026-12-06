@@ -1,7 +1,7 @@
 //! `zig build measure` (research/plan/switch.md P4): what F5 (memory) and
 //! F6 (speed) read. Every fixture of the baseline (`-Dmeasure-baseline`,
 //! default `tests/baseline/measure-old.tsv`: the old driver's rows, frozen
-//! by B1 with their mode, `#` provenance first) runs under `vera-next` as a
+//! by B1 with their mode, `#` provenance first) runs under `vera` as a
 //! fresh child whose wall time, CPU time (user + system, its waited-for
 //! children included) and peak RSS (`wait4`'s rusage) make one `Row`, held
 //! to that fixture's old row. `text` mode measures VerA alone: an analog
@@ -19,7 +19,7 @@
 //! print `not measured` and the gate fails. A baseline names a fixture
 //! the corpus lacks: the run fails by name. Times hold on the recording
 //! machine only (the baseline's header names it). `-Dmeasure-new=PATH`
-//! stands in for `vera-next` (the gate's red test). Linux only (rusage).
+//! stands in for `vera` (the gate's red test). Linux only (rusage).
 //! No LRM clause: this measures VerA against VerA.
 //!
 //! Contents: tests only.
@@ -70,7 +70,7 @@ const Shared = struct {
 
 const Measured = struct { cpu_us: u64, wall_us: u32, rss_kb: u32, status: u8 };
 
-test "measure: vera-next against the old driver's frozen rows" {
+test "measure: vera against the old driver's frozen rows" {
     if (builtin.os.tag != .linux) return error.MeasureNeedsLinux;
     const io = std.testing.io;
     var arena_state: std.heap.ArenaAllocator = .init(std.heap.smp_allocator);
@@ -87,7 +87,7 @@ test "measure: vera-next against the old driver's frozen rows" {
     var s: Shared = .{
         .io = io,
         .fixtures = base.fixtures,
-        .exe = try Io.Dir.cwd().realPathFileAlloc(io, golden_options.vera_next, arena),
+        .exe = try Io.Dir.cwd().realPathFileAlloc(io, golden_options.vera_exe, arena),
         .env = env,
         .launcher = try Io.Dir.cwd().realPathFileAlloc(io, options.launcher, arena),
         .work = try std.fs.path.join(arena, &.{ out_dir, "work" }),
@@ -280,7 +280,7 @@ fn summarize(arena: Allocator, fixtures: []const Fixture, olds: []const Row, row
     return failures;
 }
 
-/// `-Dmeasure-models=DIR`: every `.va` under DIR through `vera-next
+/// `-Dmeasure-models=DIR`: every `.va` under DIR through `vera
 /// --emit-zig`, held to ESPice's budgets; returns the failures, one when
 /// no DIR was given (`not measured`).
 fn models(arena: Allocator, s: *Shared) !u32 {

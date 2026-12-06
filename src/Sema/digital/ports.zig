@@ -210,7 +210,7 @@ pub fn declareNet(l: *Lower, f: u32, first: Inst.Index, decls: []const Inst.Inde
         _ = try segment(l, c.bridge, width);
     };
     // §12.3.8 a port of another width than its whole net, used the other
-    // way, is coerced to inout (lib/sim/digital's reading, iverilog's).
+    // way, is coerced to inout (old-final:lib/sim/digital's reading, iverilog's).
     var coerce = false;
     if (slice == null) if (conn) |c| if (c.actual != .none) if (try wholeNet(l, c)) |outer| {
         // VAMS §3.7 a wreal joined to a wire or tri: one wreal net.
@@ -312,7 +312,7 @@ pub fn implicitNets(l: *Lower, f: u32, insts: []const Inst.Index) Error!void {
 }
 
 /// VAMS §7.8 bridge `bridge`'s segment: the digital net between it and
-/// the port it bridges (lib/sim/digital's `<bridge>.<lower port>`), one per
+/// the port it bridges (old-final:lib/sim/digital's `<bridge>.<lower port>`), one per
 /// bridge, so `split` bridges on one signal each see only their own port.
 /// Made `width` bits wide by whichever side is declared first.
 pub fn segment(l: *Lower, bridge: u32, width: u32) Error!Name {
@@ -405,7 +405,7 @@ fn netArray(l: *Lower, f: u32, first: Inst.Index, proto: Name, kind: net.NetKind
 
 /// §12.3.8 whether a continuous assignment or a gate's output among frame
 /// `f`'s module items drives port `port` (whole, or a select of it).
-/// ponytail: as lib/sim/digital's `assignsTo`, an instance's output port
+/// ponytail: as old-final:lib/sim/digital's `assignsTo`, an instance's output port
 /// and a generate block's items are not looked at.
 fn drivenInside(l: *Lower, f: u32, port: Inst.Index) bool {
     const vir = l.virOf(f);

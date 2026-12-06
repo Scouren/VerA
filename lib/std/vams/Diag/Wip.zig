@@ -2,7 +2,7 @@
 //! notes, fix-its) from any stage, a `Diag` bundle out once the compilation
 //! is done. The lint level, the dedupe key and the cap decide at `emit`
 //! what is kept; `toOwnedBundle` sorts the kept rows into source order.
-//! Zig's `ErrorBundle.Wip` (lib/std/zig/ErrorBundle.zig:356), with lib/diag's
+//! Zig's `ErrorBundle.Wip` (lib/std/zig/ErrorBundle.zig:356), with old-final:lib/diag's
 //! per-diagnostic `Builder`.
 //!
 //! Cites no LRM clause: the stage that reports a diagnostic cites it.
@@ -93,7 +93,7 @@ pub const Builder = struct {
         /// unit, its message naming the unit, so two units one macro
         /// expansion places at one spot are two reports
         /// (exhaustive/ddt_charge.va's `CHECK`), and the same unit's
-        /// report twice is still one (diff-diag's seeded scripts).
+        /// report twice is still one (the old differential gate's seeded scripts).
         place_and_message,
     };
 

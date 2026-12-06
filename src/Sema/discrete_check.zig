@@ -87,7 +87,7 @@ const Digital = struct {
             // in analog event statements"; any other changes as a probe does.
             // A statement refused as analog-only (E0821, §9.2) is that
             // refusal alone: the fixture's `//! reject E0821`, and the old
-            // side's extra E0484 there is a ruled bug (lower.rulings).
+            // side's extra E0484 there is a ruled bug (old-final:tests/differential/lower.rulings).
             .event_wait => if (!try refusedBody(s, unit, decl.payloadOf(vir, Inst.EventWait, i).body)) if (try probeOutside(s, unit, decl.payloadOf(vir, Inst.EventWait, i).event, d.owners, 0)) |p| {
                 // The old words, by what was found: the variable, or the
                 // access function a probe calls.

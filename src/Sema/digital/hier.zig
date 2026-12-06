@@ -107,7 +107,7 @@ fn part(l: *Lower, vir: *const Vir, r: Inst.Ref, index: ?i64, depth: u32) Error!
         .decl_ref => {
             const d = data.decl_tok.decl;
             // A gate, switch or UDP instance is no scope: written after it,
-            // its name shadows any outer scope of that name (lib/sim/digital);
+            // its name shadows any outer scope of that name (old-final:lib/sim/digital);
             // before it, the outer one is found (as `expr.instanceName`).
             if (Lower.tag(vir, d) == .instance and Lower.payload(vir, Inst.Instance, d).flags.kind != .module and l.srcOffset(l.frame, i) > l.srcOffset(l.frame, d))
                 return l.reject(l.frame, r, "undeclared instance in a hierarchical reference");
@@ -119,7 +119,7 @@ fn part(l: *Lower, vir: *const Vir, r: Inst.Ref, index: ?i64, depth: u32) Error!
 
 /// §12.5 the first part `name` (and `index`), written at `r`: from the
 /// current scope outward, a child of that name or the instance itself,
-/// then a root; else lib/sim/digital's refusal.
+/// then a root; else old-final:lib/sim/digital's refusal.
 fn head(l: *Lower, r: Inst.Ref, name: []const u8, index: ?i64) Error!u32 {
     if (name.len == 0) return l.refuse("a hierarchical name of an unnamed scope");
     var s = l.frames.items[l.frame].scope;

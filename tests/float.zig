@@ -254,7 +254,7 @@ fn readList(arena: Allocator, io: Io) !std.StringHashMapUnmanaged(MissKind) {
 }
 
 /// The new compiler on fixture `f`'s harness inputs, stopped after the
-/// analysis (`.lint`): what `vera-next` rates before it builds.
+/// analysis (`.lint`): what `vera` rates before it builds.
 fn newSide(arena: Allocator, io: Io, f: fixture.Fixture) !*Compilation {
     const root = repo_env.fixtureRoot();
     const src = try std.fs.path.join(arena, &.{ root, f.rel });

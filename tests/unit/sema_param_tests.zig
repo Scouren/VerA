@@ -2,7 +2,7 @@
 //! (T10: unsigned compares, 64-bit and wider literals, reductions, `>>>`,
 //! `$clog2`): a module's text in, its `Air.Device.params` folded defaults
 //! by name out. Each expected value is derived by hand from the clause it
-//! cites; the oracle over the corpus is `tests/differential/lower.zig`.
+//! cites; the oracle over the corpus is `old-final:tests/differential/lower.zig`.
 //!
 //! Contents: tests only.
 

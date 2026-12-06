@@ -197,7 +197,7 @@ fn userReg(l: *const Lower, vir: *const Vir, i: Inst.Index) ?u32 {
     return vpi.userOf(l, vir.string(Lower.payload(vir, Inst.SysCall, i).name));
 }
 
-/// §17's argument forms lib/sim/digital checks before any process runs.
+/// §17's argument forms old-final:lib/sim/digital checks before any process runs.
 fn argumentForms(l: *Lower, i: Inst.Index, f: SysFn, args: []const Inst.Ref) Error!void {
     const at = i.toRef();
     const one = args.len == 1 and args[0] != .none;

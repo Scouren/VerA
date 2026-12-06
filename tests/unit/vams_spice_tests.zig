@@ -1,7 +1,7 @@
 //! The SPICE reader's spec examples, through its public request API: a
 //! netlist in, module text, refusals, `.HDL` names and requests checked out.
 //! Each expected value is derived by hand from the annex clause it cites.
-//! Ported from lib/frontend/spice_cards.zig's tests; files are answered
+//! Ported from old-final:lib/frontend/spice_cards.zig's tests; files are answered
 //! from memory, so no test touches a disk.
 //! Cites: LRM annex E.1.2, E.2, E.2.1, E.2.2.1-E.2.2.3, E.3.1, E.4.1, E.4.2,
 //! Table E.1; §2.8.1, §3.4.2, §3.6.4, A.1.2.

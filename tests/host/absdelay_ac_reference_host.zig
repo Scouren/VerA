@@ -1,7 +1,7 @@
 //! §4.5.7 absdelay's small-signal phase, held to a reference computed
 //! another way: `acDyn`'s (a, in) slot at 375 MHz, where ωτ = 3π/4. Row `a`
 //! is 2·V(in) + absdelay(V(in), 1n), so the slot is e^(−jωτ) and its real
-//! part cos(ωτ). comp.rulings cites this test for absdelay_ac_phase.va:
+//! part cos(ωτ). old-final:tests/differential/comp.rulings cited this test for absdelay_ac_phase.va:
 //! the fixture's own rows cannot tell the two sides apart (their tolerance
 //! is wider than the 3 ulp between them).
 //! device tests/verilog-a/ch04_expressions/absdelay_ac_phase.va

@@ -1,5 +1,5 @@
 //! The `--dyn` host `vera --emit-osdi` builds a device under: a VerA device
-//! (lib/contract.zig) in, an OSDI 0.4 shared object out, so a simulator
+//! (lib/std/contract.zig) in, an OSDI 0.4 shared object out, so a simulator
 //! that loads OpenVAF's `.osdi` files (ngspice `pre_osdi`) loads VerA's.
 //! Exports `OSDI_VERSION_MAJOR`/`MINOR`, `OSDI_NUM_DESCRIPTORS` (1),
 //! `OSDI_DESCRIPTORS`, `OSDI_DESCRIPTOR_SIZE` and the `osdi_log` slot the
@@ -11,7 +11,7 @@
 //! osdiparam.c), which reads the 0.3 prefix of the descriptor and steps
 //! through the array by `OSDI_DESCRIPTOR_SIZE`.
 //!
-//! The mapping onto the contract (each row's file in `osdi_dyn/`):
+//! The mapping onto the contract (each row's file in `osdi/`):
 //!   nodes        every unknown of `U` (ports first, so the first
 //!                `num_ports` are the terminals); a `.current`/`.flow`
 //!                unknown is an OSDI flow node (ngspice `CKTmkCur`)
@@ -98,8 +98,8 @@ const assert = std.debug.assert;
 const contract = @import("contract");
 const abi = @import("osdi/abi.zig");
 const descriptor = @import("osdi/descriptor.zig");
-/// The device's comptime tables (`Tables(D)`), public for diff-codegen's
-/// `literal_error` check.
+/// The device's comptime tables (`Tables(D)`), public for the device
+/// oracles' `literal_error` check.
 pub const tables = @import("osdi/tables.zig");
 
 /// Turns on the contract's conformance checks (`contract.validating`) for

@@ -50,7 +50,7 @@ const per_line: u32 = 24;
 /// the ones the source
 /// marks `(* type = "instance" *)` (`instance_params`), or every one when
 /// none is marked; `Instance` has `mfactor`, so the records are the
-/// instance side, `$mfactor`, then the model side (`osdi_dyn`'s order).
+/// instance side, `$mfactor`, then the model side (`lib/std/osdi`'s order).
 pub fn genTables(dg: *DeclGen, w: *std.Io.Writer, p: *const stamps.Plan) DeclGen.Error!void {
     const n: u32 = @intCast(dg.u_names.len);
     const mw = p.mw;
@@ -102,7 +102,7 @@ fn genParams(dg: *DeclGen, w: *std.Io.Writer) DeclGen.Error!void {
     const np: u32 = @intCast(d.params.len);
     const inst = try instSide(dg);
     // §3.4.7 an aliasparam is a `Model` field after the parameters, a card
-    // name of its own (the old device's record, `osdi_dyn`'s `derived_params`).
+    // name of its own (the old device's record, `lib/std/osdi`'s `derived_params`).
     const nm: u32 = np + @as(u32, @intCast(d.aliases.len));
     const records: u32 = @intCast(inst.len + 1 + nm);
     if (d.instance_params.items.len != 0) {
@@ -132,7 +132,7 @@ fn genParams(dg: *DeclGen, w: *std.Io.Writer) DeclGen.Error!void {
 }
 
 /// The instance side's parameter indices: those `instance_params` names,
-/// in parameter order (`osdi_dyn`'s `inst_idx`), or every parameter when
+/// in parameter order (`lib/std/osdi`'s `inst_idx`), or every parameter when
 /// none is marked.
 fn instSide(dg: *DeclGen) DeclGen.Error![]const u32 {
     const d = dg.device;

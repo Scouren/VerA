@@ -184,7 +184,7 @@ pub const Mapping = struct {
 /// One diagnostic, until the `Diag` module exists. `start..end` index the
 /// stripped text of `file` (`.none` for E0154, which has no file).
 pub const Diagnostic = struct {
-    /// The catalogue code (lib/diag/codes/): `E` errors, `W` warnings.
+    /// The catalogue code (old-final:lib/diag/codes/): `E` errors, `W` warnings.
     code: []const u8,
     file: File.Index,
     start: u32,

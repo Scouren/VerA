@@ -571,7 +571,7 @@ fn instance(w: *Walk, env: *Env, index: Instance.Index, file: Zcu.File.Index, i:
             try s.failRule(.{ .rule = .udp_delay }, .E0239, file, i.toRef(), "`{s} #(…) {s}`: {d} value(s)", .{ vir.string(in.target), vir.string(in.name), params.len })
         else if (!s.config.ieee1364)
             // The instance computes nothing in an analog device (a notice
-            // stage 5 owns, tests/differential/stages.zig); the IEEE 1364
+            // stage 5 owns, old-final:tests/differential/stages.zig); the IEEE 1364
             // route runs it.
             try s.fail(.W0252, file, i.toRef(), "`{s}` primitive", .{vir.string(in.target)});
         return;

@@ -2,7 +2,7 @@
 //! `Program.Piece` rows, every literal format parsed once (§17.1.1's
 //! conversions, `%m`'s scope, `%l`'s library cell, `%v`'s net, a bare
 //! argument's radix; a `$sformat` format that is no literal read at each
-//! call), and lib/sim/digital's refusals of a format, under its codes.
+//! call), and old-final:lib/sim/digital's refusals of a format, under its codes.
 //! Cites: IEEE 1364-2005 §9.4.1, §17.1.1, §17.1.1.2, §17.1.1.5, §17.1.1.6.
 //!
 //! Contents:
@@ -72,7 +72,7 @@ pub fn show(l: *Lower, call: Inst.Index, args: []const Inst.Ref, sh: Show, pc: u
             const sp = kernels.fmt.spec(format, &k);
             if (k == format.len) return l.rejectArg(l.frame, call, at, "unterminated display format");
             const conv = format[k];
-            // §17.1.1.2 C's flags where it grants them, then `%%` (lib/sim/digital's order).
+            // §17.1.1.2 C's flags where it grants them, then `%%` (old-final:lib/sim/digital's order).
             if (conv != '%') switch (kernels.fmt.flagVerdict(sp.flags, conv)) {
                 .ok => {},
                 .alt => return formatError(l, .E0825, call, at, "`{s}`: '#' is C's alternative form, which IEEE 1364-2005 §17.1.1.2 grants only to %e, %f and %g", .{format[pct .. k + 1]}),
@@ -186,7 +186,7 @@ fn flush(l: *Lower, text: *std.ArrayList(u8), pieces: *std.ArrayList(u32)) Error
 }
 
 /// `args[arg]`, the argument a specifier of the format at call `call`'s
-/// argument `at` consumes; lib/sim/digital's refusal, at that format, when
+/// argument `at` consumes; old-final:lib/sim/digital's refusal, at that format, when
 /// there is none or it is null.
 fn operand(l: *Lower, call: Inst.Index, at: usize, args: []const Inst.Ref, arg: usize) Error!Inst.Ref {
     assert(arg <= args.len);
@@ -196,7 +196,7 @@ fn operand(l: *Lower, call: Inst.Index, at: usize, args: []const Inst.Ref, arg: 
     return args[arg];
 }
 
-/// lib/sim/digital's `code` refusal of the format at call `call`'s
+/// old-final:lib/sim/digital's `code` refusal of the format at call `call`'s
 /// argument `at`, its message formatted.
 fn formatError(l: *Lower, code: vams.Diag.Code, call: Inst.Index, at: usize, comptime fmt: []const u8, args: anytype) Error {
     assert(code != .E1100); // E1100's refusals take `rejectArg`

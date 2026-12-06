@@ -359,7 +359,7 @@ pub const Failure = struct {
 /// target's base).
 pub const Part = union(enum) { whole, conn: u32, param: u32, value: u32, target, rhs, attr: u32, rule: u32, scaled, scaled_point, arg: u32, before_arg: u32, event, item: u32, first, bound: u32 };
 
-/// The rules a catalogue code covers whose IEEE 1364 report lib/sim/digital
+/// The rules a catalogue code covers whose IEEE 1364 report old-final:lib/sim/digital
 /// wrote in its own words: the instance's ports (§12.3.6) and parameter
 /// values (§12.2.2), a UDP instance's delay (§8.6), an unbound cell, a
 /// defparam's name (§12.2.1), a cell defined again (§13.2.1.1), a config's
@@ -397,7 +397,7 @@ pub const Rule = enum(u8) {
     /// `name` the element.
     defparam_outside,
 
-    /// The code the IEEE 1364 route reports `r` under, in lib/sim/digital's
+    /// The code the IEEE 1364 route reports `r` under, in old-final:lib/sim/digital's
     /// words: E1100 "digital source execution failed" for most.
     pub fn code(r: Rule) Diag.Code {
         assert(r != .none);
@@ -408,7 +408,7 @@ pub const Rule = enum(u8) {
             .param_extra => .W1161,
             .config => .E0243,
             .defparam_nothing => .E0901,
-            else => .E1100, // else: lib/sim/digital's catch-all
+            else => .E1100, // else: old-final:lib/sim/digital's catch-all
         };
     }
 };

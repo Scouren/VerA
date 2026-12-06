@@ -1,5 +1,5 @@
 //! §4.5.11 `laplace_*` and §4.5.12 `zi_*` as a cascade of sections (the
-//! old `src/codegen/device/cg_filters.zig`'s `filterPlan`, moved ahead of
+//! old `old-final:src/codegen/device/cg_filters.zig`'s `filterPlan`, moved ahead of
 //! codegen): the lowered call (`x`, each coefficient vector as its length
 //! and its elements, then T, τ, t0) in, the call codegen's `ops/filter.zig`
 //! spells out, `H = ∏ num[i] / den[i]`. Root forms stay factored, one

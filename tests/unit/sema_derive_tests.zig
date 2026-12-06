@@ -4,7 +4,7 @@
 //! its plain folded value, set once `expression`/`array` could render it
 //! (W11/W12/T38). The oracle over the corpus is
 //! `tests/devices.zig`; `research/codegen.md`'s T5-W12 and
-//! T38 name these two planted faults. The third test is `diff-lower`'s own
+//! T38 name these two planted faults. The third test is the old differential gate's own
 //! find, past T38's narrow oracle: a §3.6.3.2 hole (E0894 for a parameter,
 //! annex_a_syntax/pattern_empty_element_rejected.va) panicked `array`'s
 //! `elementBody`, which assumed every pattern element is a real instruction.
@@ -103,7 +103,7 @@ test "T38: an array parameter's dependent element re-derives, same as a scalar's
 test "T38 regression: a §3.6.3.2 pattern hole in a parameter array does not crash array()" {
     // `pattern_empty_element_rejected.va`'s own shape: a hole has no value
     // for a parameter (A.8.1 derives none; only a bus nodeset reads one).
-    // The old `src/analog` pipeline's shape.zig raises E0894 for this, and
+    // The old `old-final:src/analog` pipeline's shape.zig raises E0894 for this, and
     // since C16 so does Sema (param.zig `declareArray`); what this guards
     // stays: AstGen lowers the hole `.none`, and the analysis reports the
     // code rather than index through a missing instruction.

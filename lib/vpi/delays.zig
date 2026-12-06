@@ -1,7 +1,7 @@
 //! §12.11 vpi_get_delays and §12.29 vpi_put_delays over gates, UDP
 //! instances, continuous assignments, module paths and timing checks, and
 //! IEEE 1364-2005 §26.6.16's inter-module paths (§12.22). Port of old
-//! `src/vpi/delays.zig`: an object's delays are the ones written
+//! `old-final:src/vpi/delays.zig`: an object's delays are the ones written
 //! (`Table.k.delays`), or a put's; a put onto a primitive or continuous
 //! assignment sets its drivers' delays in the run (`State.drv_delay`), onto
 //! a timing check its limits (`tchk.putLimits`); a path's are the model's.

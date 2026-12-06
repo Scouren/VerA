@@ -85,7 +85,7 @@ const parts_dyn =
 ;
 
 // The two-unit device in codegen's per-unit shape (prologue, two tiling
-// unit ranges, dispatcher tail): src/zigbuild/tree.zig's `splitOutput`.
+// unit ranges, dispatcher tail): old-final:src/zigbuild/tree.zig's `splitOutput`.
 const split_prologue = "const contract = @import(\"contract\");\npub const k2: f64 = 2.0;\n";
 const split_unit_a = "fn unit_a(y: f64) f64 {\n    return y * k2;\n}\n";
 const split_unit_b = "fn unit_b(y: f64) f64 {\n    return y + k2;\n}\n";

@@ -296,7 +296,7 @@ pub fn tranSwitch(s: *State, a: Allocator, at: u32) Error!void {
 /// the indicated value with no delay regardless of any delay on the
 /// primitive instance." Driver `at` (a sequential UDP's) takes `bit` as its
 /// state and output now; a transition in flight is cancelled and the net
-/// re-resolves (old `lib/sim/digital/vpi.zig` `vpiPutUdp`).
+/// re-resolves (old `old-final:lib/sim/digital/vpi.zig` `vpiPutUdp`).
 pub fn putUdp(s: *State, a: Allocator, at: u32, bit: Bit) Error!void {
     const d = s.p.drivers[at];
     const u = d.source.udp;

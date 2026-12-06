@@ -213,7 +213,7 @@ fn bigInt(s: *Sema, b: *Block, i: Inst.Index) Allocator.Error!Value {
     var env: @import("eval.zig").Env = try .init(s.gpa, s.arena, &s.zcu.intern_pool, b.unit.vir, &.{});
     defer env.deinit();
     const c = (try env.ref(i.toRef())) orelse {
-        // The old `src/analog` words: the literal as written, its width.
+        // The old `old-final:src/analog` words: the literal as written, its width.
         const vir = b.unit.vir;
         const x = decl.payloadOf(vir, Inst.BigInt, i);
         const digits = vir.string(x.digits);

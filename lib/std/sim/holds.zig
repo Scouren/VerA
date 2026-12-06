@@ -142,7 +142,7 @@ pub fn off(s: *State, a: Allocator, at: u32) Error!void {
 /// VPI §12.30 vpiForceFlag: `slot` forced to the constant `value`, "same as
 /// the procedural force" (§9.3.2) but with no expression to re-evaluate, so
 /// the force layer holds an empty process range (old
-/// `lib/sim/digital/waiters.zig` `forceValue`).
+/// `old-final:lib/sim/digital/waiters.zig` `forceValue`).
 pub fn forceValue(s: *State, slot: u32, value: Literal) Error!void {
     assert(slot < s.p.slots.len);
     const entry = try s.holds_by_slot.getOrPut(s.arena, slot);

@@ -7,7 +7,7 @@
 //! integer an `i64` wrapped to §3.2's 32 bits. What the body reads beyond
 //! its own values (`x`, `model`, `inst`, `sim`) is recorded while it is
 //! written (`uses`), never by scanning the text. Each operation is spelled
-//! as the old device spelled it (`src/codegen/device/codegen/render_op.zig`),
+//! as the old device spelled it (`old-final:src/codegen/device/codegen/render_op.zig`),
 //! so the two compute the same bits.
 //! Cites: VAMS-2023 §3.2, §4.2.1, §4.2.4, §4.2.5, §4.2.7-§4.2.12, §4.3.1
 //! (Table 4-14), §4.3.2 (Table 4-15), §4.5.13, §5.7, §5.8, §9.10.

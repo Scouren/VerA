@@ -1,7 +1,7 @@
 //! IEEE 1364-2005 §17.2.4.3 `$sscanf`/`$fscanf` and §17.2.4.4 `$fread`: an
 //! input (a string, or a descriptor's bytes) and a format in, the values
 //! each conversion assigns and the count out; `$fread`'s words into a
-//! variable or a memory. `Scan` is lib/sim/digital's four-state scanner
+//! variable or a memory. `Scan` is old-final:lib/sim/digital's four-state scanner
 //! moved as is (x/z digits, `%u`/`%z`/`%t`/`%m`), which kernels'
 //! two-state `str_scan` (device text) does not cover.
 //! Cites: IEEE 1364-2005 §3.5.1, §17.2.4.3, §17.2.4.4, §17.2.8; VD-084,

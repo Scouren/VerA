@@ -205,9 +205,8 @@ pub const Refusal = struct {
     message: []const u8,
 };
 
-/// The text every synthesized netlist starts with. It names the old
-/// reader because diff-spice holds the text byte-equal to it; it is
-/// reworded when the old one is deleted.
+/// The text every synthesized netlist starts with. It is the old
+/// reader's text, byte for byte (the old differential gate held it so).
 const preamble =
     \\// Annex E.2 — synthesized from the `//! spice` cards of this compilation;
     \\// see `spice_cards.synthesize` for what of a netlist is read and what is not.

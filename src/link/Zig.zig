@@ -418,7 +418,7 @@ test "every shim is Zig source whatever bytes the device name holds" {
 
     // IEEE 1364-2005 §3.7.1: an escaped identifier holds any printable ASCII
     // byte, `"` and `\` included, and a digital module's name reaches
-    // `File.name` as written (src/cli/digital.zig).
+    // `File.name` as written (old-final:src/cli/digital.zig).
     for ([_][]const u8{ "dev", "a$b", "a\"b", "back\\slash", "x\"); @compileError(\"" }) |name| {
         const d = try deviceShim(std.testing.allocator, name);
         defer std.testing.allocator.free(d);

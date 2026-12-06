@@ -629,7 +629,7 @@ pub fn toInteger(c: Const) ?i64 {
 /// operation on a single operand to produce a single-bit result", so the
 /// answer depends on the operand's width, which a folded `Const` does not
 /// carry. Only a literal carries one; any other operand declines (the old
-/// `lib/frontend/constfold.zig` `reduction`, ported literal for literal: §4.2.10
+/// `old-final:lib/frontend/constfold.zig` `reduction`, ported literal for literal: §4.2.10
 /// bars these operators from the analog block, not from a parameter default).
 fn reduction(vir: *const Vir, tag: Inst.Tag, operand: Inst.Ref, a: Const) ?Const {
     if (a != .int) return null;

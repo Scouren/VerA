@@ -86,15 +86,16 @@ def classify(f):
 
 # ---- RL12: stale names (switch.md Appendix A's second pass) ----
 STALE = {
-    "an old directory": r"(?<![\w/])(lib/(base|diag|frontend|kernels|sim)\b(?!\.)|src/(analog|elab|ir|prove|zigbuild|cli|vpi)\b|src/codegen/(device|verilog)\b)",
-    "lib/contract, lib/osdi_dyn": r"(?<![\w/])lib/(contract|osdi_dyn)\b",
+    "an old directory": r"(?<![\w/])(?<!old-final:)(lib/(base|diag|frontend|kernels|sim)\b(?!\.)|src/(analog|elab|ir|prove|zigbuild|cli|vpi)\b|src/codegen/device\b)",
+    "lib/contract, lib/osdi_dyn": r"(?<![\w/])(?<!old-final:)lib/(contract|osdi_dyn)\b",
     "src/next, codegen/bench, digital_next": r"src/next\b|codegen/(bench|digital_next)\b|digital_next\b|codegen\.bench\b",
     "vera-next and its steps": r"vera-next|vera_next|conformance-next|vdev-next|vdev_next|test-vera-next|vera-verilog",
-    "a diff-* step, tests/differential, build/rewrite*": r"\bdiff-(parse|pp|diag|air\b(?!-)|spice|astgen|sim|elab|lower|codegen|link|kernels|comp|digital-exe|digital-device|rtlil|native)|tests/differential|build/rewrite|\brewrite(_comp)?\.zig|tools/gate\.sh|xfail_classes",
+    "a diff-* step, tests/differential, build/rewrite*": r"\bdiff-(parse|pp|diag|air\b(?!-)|spice|astgen|sim|elab|lower|codegen|link|kernels|comp|digital-exe|digital-device|rtlil|native)|(?<!old-final:)tests/differential|build/rewrite|\brewrite(_comp)?\.zig|xfail_classes",
     # R1's renames (transition.md §1.2): the old names of the steps that stay.
-    "a step R1 renamed": r"\bdiff-(air-passes|float|format|vpi-value|render|behavioural)\b|\bcomp-check-race\b|-Dcomp-(filter|jobs|j1|memo|rebaseline)\b|-Dfloat-rebaseline\b|\b(comp|codegen|lower|elab)\.(xfail|rulings|decls)\b|float\.certs",
+    "a step R1 renamed": r"\bdiff-(air-passes|float|format|vpi-value|render|behavioural)\b|\bcomp-check-race\b|-Dcomp-(filter|jobs|j1|memo|rebaseline)\b|-Dfloat-rebaseline\b|(?<!old-final:tests/differential/)\b(comp|codegen|lower|elab)\.(xfail|rulings|decls)\b|float\.certs",
 }
-HISTORY = ("research/", "docs/rewrite/", "CHANGELOG.md", "TODO.md", "lib/TODO.md", "tools/switch_audit.py", "tools/layout.py")
+HISTORY = ("research/", "docs/rewrite/", "CHANGELOG.md", "TODO.md", "lib/TODO.md", "tools/switch_audit.py", "tools/layout.py",
+           "tools/update-sources.py")  # update-sources reads past release tags, which carry lib/contract.zig
 
 def under(f, *prefixes): return f.startswith(prefixes)
 def zig(files, *prefixes): return [f for f in files if f.endswith(".zig") and under(f, *prefixes)]
@@ -193,7 +194,7 @@ def rl14(files, read):
 RULES = [  # (name, check, pending card or None)
     ("RL1", rl1, None), ("RL2", rl2, None), ("RL3", rl3, None),
     ("RL4", rl4, "RL4REST"), ("RL5", rl5, None), ("RL6", rl6, None), ("RL7", rl7, None), ("RL8", rl8, None),
-    ("RL9", rl9, None), ("RL10", rl10, None), ("RL11", rl11, None), ("RL12", rl12, "each wave; D1"),
+    ("RL9", rl9, None), ("RL10", rl10, None), ("RL11", rl11, None), ("RL12", rl12, None),
     ("RL13", rl13, None), ("RL14", rl14, None),
 ]
 

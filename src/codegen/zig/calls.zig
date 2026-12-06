@@ -1,7 +1,7 @@
 //! One system-function call's value (`Function`'s `call`): the §9.10
 //! environment, §9.15 simulation parameters, §9.19 queries, §4.6 analysis
 //! tests, §9.11 conversions and the §9.21 table lookup, each spelled as
-//! the old device spelled it (`src/codegen/device/codegen/call.zig`,
+//! the old device spelled it (`old-final:src/codegen/device/codegen/call.zig`,
 //! `call_analysis.zig`, `render_sysfunc.zig`), so the two
 //! compute the same bits. A §4.6.4 noise source is 0 in the residual, and
 //! a §9.5 file call its type's zero (`fileZero`).
@@ -38,7 +38,7 @@ const Ref = Air.Inst.Ref;
 const Error = DeclGen.Error;
 
 /// §9.15 a simulation parameter the host writes: its name, its `Model`
-/// field and the field's default (the old `src/ir/simparam.zig` table).
+/// field and the field's default (the old `old-final:src/ir/simparam.zig` table).
 pub const host_params = [_]struct { name: []const u8, field: []const u8, default: f64 }{
     .{ .name = "tnom", .field = "nom_temp__", .default = 27.0 },
     .{ .name = "reltol", .field = "reltol__", .default = 1e-3 },
@@ -376,7 +376,7 @@ pub fn gen(f: *Function, inst: Air.Inst.Index, tag: SysFn.Tag, args: []const Ref
 /// table, so VAMS §9.5.1's zero descriptor is the answer (W0850,
 /// `src/Compilation/analyze.zig`; `Config.display` defaults to `.drop`, and
 /// `.record` is the harness's), as the old device answers it
-/// (`src/codegen/device/codegen/call_gate.zig:104`, `emitFileCallDropped`):
+/// (`old-final:src/codegen/device/codegen/call_gate.zig:104`, `emitFileCallDropped`):
 /// §9.5.1 a failed `$fopen`, §9.5.4.1 a read error, §9.5.8 no end of file,
 /// §9.5.7 no error. Real §9.5 I/O (`--display=emit`, `--emit-exe`: the old
 /// `cg_file_io.zig` over `Instance.zf__`) is not this path.

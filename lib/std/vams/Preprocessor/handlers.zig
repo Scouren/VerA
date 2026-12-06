@@ -279,7 +279,7 @@ fn parseReal(text: []const u8) ?f64 {
 }
 
 test "isNumber reads one §2.6 token, as the lexer does" {
-    // Oracle: lib/frontend/lexer.zig's tests (`9.`, `4.E3`, `4af` are not one number).
+    // Oracle: old-final:lib/frontend/lexer.zig's tests (`9.`, `4.E3`, `4af` are not one number).
     for ([_][]const u8{ "4", "4n", "1_0", "1.5", "1e-3", "2.5E+4", "7k", "1.5a" }) |s| try std.testing.expect(isNumber(s));
     for ([_][]const u8{ "", "9.", "4.E3", "4af", ".5", "_1", "0x10", "4'b1", "1e", "1nk" }) |s| try std.testing.expect(!isNumber(s));
 }

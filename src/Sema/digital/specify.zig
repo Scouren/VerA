@@ -2,7 +2,7 @@
 //! specparams bound to slots, per module path one `Program.Path` row per
 //! source on each destination net, with §14.6's pulse limits and pulse
 //! styles (`nets.finish` lays the rows out per net), and its timing checks
-//! (`tchk.zig`), out. As lib/sim/digital builds them: a destination's
+//! (`tchk.zig`), out. As old-final:lib/sim/digital builds them: a destination's
 //! select is read as its whole net and a parallel path as a full one; a
 //! variable output port's path times the net its §12.3.3 bridge drives.
 //! Cites: IEEE 1364-2005 §14.2, §14.3, §14.6, §15.

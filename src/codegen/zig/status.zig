@@ -5,7 +5,7 @@
 //! record that makes the first site an evaluation reaches win. `DeclGen`
 //! reads `core`'s result back in `eval`/`q`: once `Instance.vera_status__`
 //! is nonzero, both skip `core` and return zero rows, exactly as the old
-//! device's `src/codegen/device/codegen/status.zig` does, except that file
+//! device's `old-final:src/codegen/device/codegen/status.zig` does, except that file
 //! reaches "first site wins" through an SSA `select` (the old pipeline has
 //! no real control flow at this point) where this file's `record` writes a
 //! real `if`, because `core`'s body already has one.
@@ -165,7 +165,7 @@ pub fn genEntries(dg: *DeclGen, w: *std.Io.Writer) Error!void {
     try dg.print(w, "}};\n", .{});
 }
 
-/// `setupInstance`: the old device's precedent (`src/codegen/device/
+/// `setupInstance`: the old device's precedent (`old-final:src/codegen/device/
 /// codegen/setup.zig`'s `emitSetupInstance`) for the same reason it names
 /// a card write invalidates: a host that reuses one `Instance` across a
 /// card sweep (`contract.host`'s `calls_setup`) must drop a status latched

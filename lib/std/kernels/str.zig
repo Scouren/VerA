@@ -356,7 +356,7 @@ pub fn zScanNulS(src: []const u8, fmt: []const u8, k: i64) []const u8 {
 /// `want`, returned without its `+`; null when none does. `fmt` cuts
 /// `$value$plusargs`'s user_string at its first `%`, and `$sscanf` then
 /// reads the match against the whole user_string (the old device's
-/// `zPlusarg`, `src/codegen/device/codegen/file.zig`).
+/// `zPlusarg`, `old-final:src/codegen/device/codegen/file.zig`).
 pub fn zPlusarg(args: []const [:0]const u8, want: []const u8, fmt: bool) ?[]const u8 {
     const key = if (fmt) want[0 .. std.mem.findScalar(u8, want, '%') orelse want.len] else want;
     assert(key.len <= want.len);

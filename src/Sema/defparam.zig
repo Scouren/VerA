@@ -75,7 +75,7 @@ pub fn reportUnused(s: *Sema, waiting: Waiting) Allocator.Error!void {
 
 /// IEEE 1364-2005 §12.2.1 every waiting defparam whose path ends below its
 /// instance in a named block or task that declares the parameter (A.2.8: a
-/// block item may be a parameter), as lib/sim/digital bound a path relative
+/// block item may be a parameter), as old-final:lib/sim/digital bound a path relative
 /// to the instance scope: its value under `zcu.defparams` as
 /// `block.param`, the later of two in the source kept, for
 /// Sema/digital's `vars.param`; it is used. A local parameter is none.

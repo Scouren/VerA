@@ -1,9 +1,9 @@
-//! Any `.v` contract device (`vera-next --emit-zig design.v`), run the way
+//! Any `.v` contract device (`vera --emit-zig design.v`), run the way
 //! a transient host runs it with every pin at 0 V: born, then stepped to
 //! each `pendingBreakpoint` and committed, until it stops or has no event
 //! left. The device's transcript reaches stderr as each step is committed;
-//! for a design with no pins it is the design's own run, so diff-digital-
-//! device's tiebreak compares it with `vera-next --run`'s stdout.
+//! for a design with no pins it is the design's own run, so `test-vdev-run`
+//! compares it with `vera --run`'s stdout.
 //! Cites: VAMS §7.3.6 (the synchronization a host performs).
 //!
 //! Contents: `pub fn main() u8`.

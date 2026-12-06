@@ -55,7 +55,7 @@ pub fn compileAll(l: *Lower) Error!void {
     var early: std.ArrayList(u32) = .empty;
     var queued: std.ArrayList(u32) = .empty;
     try vars.compileParams(l);
-    // lib/sim/digital's pass two: a name is visible from its binding on.
+    // old-final:lib/sim/digital's pass two: a name is visible from its binding on.
     l.compiling = true;
     try nets.compileDrivers(l);
     try gates.compileTrans(l);
@@ -110,7 +110,7 @@ fn lowerStmt(l: *Lower, i: Inst.Index, depth: u32) Error!void {
     l.dist_site = null;
     // §10.4.4: "Functions shall not contain any time-controlled statements"
     // nor "any nonblocking assignments", nor enable tasks.
-    // An assignment is reported at its target, as lib/sim/digital does.
+    // An assignment is reported at its target, as old-final:lib/sim/digital does.
     if (l.in_function) switch (tg) {
         .store_nb => return l.reject(l.frame, Lower.payload(vir, Inst.Bin, i).lhs, "§10.4.4: a function body cannot contain a nonblocking assignment"),
         .store_nb_timed => return l.reject(l.frame, Lower.payload(vir, Inst.Timed, i).lhs, "§10.4.4: a function body cannot contain a nonblocking assignment"),
@@ -286,7 +286,7 @@ fn patch(l: *Lower, at: u32, target: u32) void {
 }
 
 /// §8.5.3.3/§8.5.3.4 an assignment with an intra-assignment timing control,
-/// as lib/sim/digital compiles it: its value sampled into a hold cell now,
+/// as old-final:lib/sim/digital compiles it: its value sampled into a hold cell now,
 /// then by its control: a blocking `#d` or plain `@e` suspends in the
 /// `sample` itself, a nonblocking `#d` schedules the update and falls
 /// through, and an `@*`, a `repeat (n) @e` or any nonblocking event control
@@ -316,7 +316,7 @@ fn timedStore(l: *Lower, i: Inst.Index, depth: u32) Error!void {
         else => return l.refuse("an intra-assignment timing control of another form"), // else: any other instruction is refused here
     }
     // §10.2.3 the event outlives the activation; a `repeat` count is read
-    // now (§9.7.7), as lib/sim/digital's `timing_repeat` was.
+    // now (§9.7.7), as old-final:lib/sim/digital's `timing_repeat` was.
     if (nb) try place.readsNoAutomatic(l, event, "a nonblocking assignment's event control");
     const is_delay = delay != .none;
     const parks_only = !is_delay and (nb or count != .none or event == .none);
@@ -380,7 +380,7 @@ fn waitIntra(l: *Lower, event: Inst.Ref, value: Inst.Ref, target: Inst.Ref) Erro
     _ = try l.b.inst(.wait_event, try l.b.extraOf(.{ .l = try l.b.listOf(terms.items) }), 0, scope);
 }
 
-/// §9.5 a case statement, as lib/sim/digital compiles it: one
+/// §9.5 a case statement, as old-final:lib/sim/digital compiles it: one
 /// `case_select` over the scrutinee and labels in their common type, each
 /// arm at a pc of its own ending in a jump past the last, the default arm
 /// (else the end) the fallback.
@@ -497,7 +497,7 @@ fn block(l: *Lower, i: Inst.Index, depth: u32) Error!void {
     try l.block_ranges.put(l.a, try link.blockKey(l, outer, name), .{ start, pc(l) });
 }
 
-/// §9.8.2 a parallel block, as lib/sim/digital compiles it: each statement
+/// §9.8.2 a parallel block, as old-final:lib/sim/digital compiles it: each statement
 /// an arm ending in `join_arm`; `fork` starts them all and suspends the
 /// parent until the last is back, which resumes it after the block.
 fn fork(l: *Lower, b: Vir.Body, depth: u32) Error!void {

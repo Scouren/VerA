@@ -6,7 +6,7 @@
 //! object model is emitted into a `vpi_rt.Table` and its lowered `Program`
 //! runs under the session; a `.va` design's object model is emitted from
 //! its analysis (`analogHost`).
-//! The old host's messages and exit codes (`src/vpi/host.zig`): 2 for usage
+//! The old host's messages and exit codes (`old-final:src/vpi/host.zig`): 2 for usage
 //! and unreadable inputs, 1 for a design that fails, 126 for one this
 //! library cannot run yet (`Compilation.exitStatus`).
 //!
@@ -463,7 +463,7 @@ test "spiceNumber: scale suffixes, and no infinity" {
 }
 
 /// One compilation of `config` on a thread limit of the CPU count, as
-/// vera-next's `drive`.
+/// vera's `drive`.
 fn compile(gpa: Allocator, threaded: *Io.Threaded, config: Compilation.Config) !*Compilation {
     var c = config;
     c.thread_limit = @intCast(@max(1, std.Thread.getCpuCount() catch 1));
@@ -488,7 +488,7 @@ fn refused(comp: *Compilation, path: []const u8, err: *Io.Writer, why: []const u
     return if (bundle.failed()) Compilation.exitStatus(bundle) else 1;
 }
 
-/// The compilation's diagnostics, as vera-next renders them (no colour).
+/// The compilation's diagnostics, as vera renders them (no colour).
 fn render(comp: *Compilation, err: *Io.Writer) !void {
     var bundle = try comp.getAllErrors();
     defer bundle.deinit(comp.gpa);

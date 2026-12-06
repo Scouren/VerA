@@ -129,7 +129,7 @@ pub fn add(g: Graph) void {
     }
     const kt = b.step("kernels-targets", "std_kernels built for x86_64, aarch64, NVPTX and AMDGCN, its f64 math and the strict family's kernels held to no optional contraction on each, the Fast family's to the fast flags");
     kernelTargets(b, kt);
-    // kernels-ref: the kernels' oracles that outlive lib/kernels (research/plan/switch.md P8b).
+    // kernels-ref: the kernels' oracles that outlive lib/std/kernels (research/plan/switch.md P8b).
     const kref = g.m.make("tests/kernels_ref.zig", &.{
         .{ .name = "std_kernels", .module = byName(mods, "std_kernels") },
         .{ .name = "contract", .module = byName(mods, "contract") },
@@ -150,7 +150,7 @@ pub fn add(g: Graph) void {
 /// devices of their fixtures (`test-devices`, and `test` where `in_test`).
 fn codegenHosts(g: Graph, step: *Build.Step) void {
     const b = g.b;
-    // `in_test`: also in `test` (a host a former comp.rulings tiebreak named;
+    // `in_test`: also in `test` (a host a former ruling of the old differential gate named;
     // research/baseline/rulings.tsv counts them).
     const Host = struct { host: []const u8, va: []const u8, in_test: bool = false };
     const hosts = [_]Host{
@@ -338,7 +338,7 @@ fn driverOracles(g: Graph, full_oracles: bool) void {
     const repo_env = g.m.make("tests/env.zig", &.{});
     // golden and test-exe-native: vera over the corpus, as child processes.
     const o = b.addOptions();
-    o.addOptionPath("vera_next", vera.getEmittedBin());
+    o.addOptionPath("vera_exe", vera.getEmittedBin());
     // tests/golden/device.zig builds hosts over std_kernels, which imports Gompute's math.
     o.addOptionPath("gompute_math", b.dependency("gompute", .{}).module("math").root_source_file.?);
     // A VPI fixture's application links the new pipeline's library

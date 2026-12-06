@@ -14,7 +14,7 @@
 #   waits out every `zig`/`maker` process whose cwd is under the checkout
 #   or a worktree before the `mv`. Either guard failing just skips
 #   rotation this round; the next slot run checks again.
-# - `$ZIG_GLOBAL_CACHE_DIR/vera-codegen` (R2's diff-codegen library cache):
+# - `$ZIG_GLOBAL_CACHE_DIR/vera-codegen` (the device oracles' library cache):
 #   its entries are content-addressed library builds behind `link.File`'s
 #   own `cache_dir`, and a flush that finds one gone heals it instead of
 #   failing (R2b), so evicting the oldest `o/<digest>` entries needs

@@ -52,7 +52,7 @@ owner: if (std.debug.runtime_safety) ?Allocator else void = if (std.debug.runtim
 
 /// An interned type or value. `none` is the absent one. The first indexes
 /// are fixed at compile time (`init` interns them in this order); the
-/// constants are the sentinels the old MIR kept (`src/ir/Mir.zig` `Value`).
+/// constants are the sentinels the old MIR kept (`old-final:src/ir/Mir.zig` `Value`).
 pub const Index = enum(u32) {
     none = std.math.maxInt(u32),
     _,

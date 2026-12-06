@@ -90,7 +90,7 @@ pub const Live = struct { time: Time, payload: u32 };
 /// frees with the same one.
 pub const Scheduler = struct {
     /// The current simulation time. Only `nextUntil` advances it, except that
-    /// the VPI host (src/vpi/run.zig) and the contract device (rt/device.zig)
+    /// the VPI host (old-final:src/vpi/run.zig) and the contract device (rt/device.zig)
     /// set it to a time they hold the queue at.
     now: Time = 0,
     slots: std.MultiArrayList(Slot) = .empty,
@@ -109,7 +109,7 @@ pub const Scheduler = struct {
     /// VAMS §8.5.1: a VPI read-write callback is an inactive event. When this
     /// is `now`, `nextUntil` returns null at this time's inactive point (after
     /// active, explicit D2A and inactive, before the NBA updates) and sets
-    /// `synced`. Written by the VPI host (src/vpi/run.zig); `synced` is
+    /// `synced`. Written by the VPI host (old-final:src/vpi/run.zig); `synced` is
     /// cleared by its reader (digital/root.zig).
     sync_at: ?Time = null,
     synced: bool = false,
@@ -326,7 +326,7 @@ pub const Scheduler = struct {
     /// current-time event reports `now`. Read-only: the heap is scanned, not
     /// popped. Readers: VAMS §9.23's pending-driver queries
     /// (digital/driver.zig) and IEEE 1364 §26.6.25's `vpiTimeQueue` iteration
-    /// (src/vpi/run.zig). On `OutOfMemory`, `out` holds what was appended. A
+    /// (old-final:src/vpi/run.zig). On `OutOfMemory`, `out` holds what was appended. A
     /// stopped queue appends nothing. O(slots).
     /// Invalidates element pointers of `out` if additional memory is needed.
     pub fn pendingPayloads(self: *const Scheduler, gpa: Allocator, out: *std.ArrayList(Live)) Allocator.Error!void {

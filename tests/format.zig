@@ -1,4 +1,4 @@
-//! `test-format`: `format_gen.zig`'s modules through `vera-next --run`,
+//! `test-format`: `format_gen.zig`'s modules through `vera --run`,
 //! each in a fresh directory, held to `tests/format.sha256`: one SHA-256
 //! per module over the run's status, stdout (the `$strobe` text of every
 //! conversion at every swept point), stderr and files, in `digests.zig`'s
@@ -74,7 +74,7 @@ fn runDigest(r: judge.Run) [32]u8 {
     return h.finalResult();
 }
 
-/// Module `k` through `vera-next --run`, in a fresh directory.
+/// Module `k` through `vera --run`, in a fresh directory.
 fn runOne(arena: Allocator, s: *Shared, k: u32) !judge.Run {
     const dir = try std.fmt.allocPrint(arena, "{s}/src{d}n", .{ s.work, k });
     try Io.Dir.cwd().createDirPath(s.io, dir);
@@ -99,7 +99,7 @@ test "test-format: every literal $swrite conversion prints its recorded text" {
     var s: Shared = .{
         .io = io,
         .env = env,
-        .exe = try Io.Dir.cwd().realPathFileAlloc(io, options.vera_next, arena),
+        .exe = try Io.Dir.cwd().realPathFileAlloc(io, options.vera_exe, arena),
         .work = try std.fs.path.join(arena, &.{ repo_env.repoRoot(), "zig-out", "format-work" }),
         .include = try std.fs.path.join(arena, &.{ repo_env.fixtureRoot(), "include" }),
         .results = results,

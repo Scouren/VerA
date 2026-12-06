@@ -2,7 +2,7 @@
 //! compile reads (`userRows`, `width`) and the run calls (`buildCalls`'s
 //! compiletf at each call site, `callDigital`'s calltf through the engine
 //! seam), the per-call value a calltf puts and reads (IEEE 1364-2005 §20.3)
-//! and its user data (§27.31). The digital half of old `src/vpi/systf.zig`;
+//! and its user data (§27.31). The digital half of old `old-final:src/vpi/systf.zig`;
 //! the analog half's build-time compiletf and derivtf (`buildAnalog`); the
 //! analog calltf is `analog_call.zig`'s.
 //! Cites: VAMS-2023 §11.6.16, §12.18, §12.32, §12.33; IEEE 1364-2005 §20.3,

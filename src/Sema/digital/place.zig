@@ -53,7 +53,7 @@ pub const Sel = struct {
     first: i64 = 0,
 };
 
-/// A select of a select (lib/sim/digital's words, ivtest br_gh62).
+/// A select of a select (old-final:lib/sim/digital's words, ivtest br_gh62).
 const sel_of_sel = "a select is of a whole vector or an unpacked array element";
 
 /// Whether `r` is a procedural lvalue's form: a name, a select of one, or
@@ -201,7 +201,7 @@ pub fn bodyReads(l: *Lower, b: Vir.Body, out: *std.ArrayList(u32)) Error!void {
             try indexReads(l, s.lhs, out);
         },
         // An intra-assignment control reads as its assignment does; its
-        // delay or event is not in the list (lib/sim/digital's `readSlots`).
+        // delay or event is not in the list (old-final:lib/sim/digital's `readSlots`).
         .store_timed, .store_nb_timed => {
             const s = Lower.payload(vir, Inst.Timed, i);
             try expr.reads(l, s.rhs, out);
@@ -417,7 +417,7 @@ pub fn selectRow(l: *Lower, s: Sel) Error!u32 {
 // ---- private ----
 
 /// §5.2.1 a part-select bound: a constant integer of any width, folded
-/// through the 1364 mode, refused as lib/sim/digital refused one with an
+/// through the 1364 mode, refused as old-final:lib/sim/digital refused one with an
 /// x or z bit or past i64.
 fn partBound(l: *Lower, r: Inst.Ref) Error!i64 {
     const v = (try eval.v1364.value(try l.envAt(l.frame), r)) orelse return l.intOf(l.frame, r);
@@ -431,7 +431,7 @@ fn partBound(l: *Lower, r: Inst.Ref) Error!i64 {
     return std.math.cast(i64, index) orelse l.reject(l.frame, r, "a part-select bound is outside the supported i64 range");
 }
 
-/// §6.2/§9.2 a procedural target is a variable (lib/sim/digital's
+/// §6.2/§9.2 a procedural target is a variable (old-final:lib/sim/digital's
 /// `checkTarget`): a net, or an element of a net array (§4.9.1), is driven
 /// by a continuous assignment only.
 fn writable(l: *Lower, n: Name, r: Inst.Ref) Error!void {

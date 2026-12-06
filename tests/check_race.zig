@@ -1,5 +1,5 @@
 //! `--check`'s scratch per invocation (lib/TODO.md §12, ESPice's race):
-//! one model, one working directory, `vera-next --emit-zig --check`
+//! one model, one working directory, `vera --emit-zig --check`
 //! processes that overlap. The first test overlaps two deterministically:
 //! one pauses between writing its scratch files and type-checking them
 //! (`--test-check-pause-ms=`, `Config.check_pause`) while the other checks
@@ -53,7 +53,7 @@ fn one(io: Io, exe: []const u8, cwd: []const u8, k: u32, out: *Result) void {
     out.* = .{ .term = r.term, .stdout = r.stdout, .stderr = r.stderr };
 }
 
-/// One `vera-next --emit-zig --check res.va` in `cwd` with `extra` flags
+/// One `vera --emit-zig --check res.va` in `cwd` with `extra` flags
 /// before the input, after `delay_ms`.
 fn checkRun(io: Io, exe: []const u8, cwd: []const u8, extra: []const []const u8, delay_ms: u32, out: *Result) void {
     io.sleep(.fromMilliseconds(delay_ms), .awake) catch {};
@@ -85,7 +85,7 @@ test "§12 a check that pauses after writing its files outlives another check's 
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const cwd = try tmp.dir.realPathFileAlloc(io, ".", arena.allocator());
-    const exe = try Io.Dir.cwd().realPathFileAlloc(io, options.vera_next, arena.allocator());
+    const exe = try Io.Dir.cwd().realPathFileAlloc(io, options.vera_exe, arena.allocator());
     // Warm the shared caches, so B's whole check fits in A's pause.
     var warm: Result = .{};
     checkRun(io, exe, cwd, &.{}, 0, &warm);
@@ -116,7 +116,7 @@ test "§12 sixteen concurrent --emit-zig --check runs of one model in one direct
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const cwd = try tmp.dir.realPathFileAlloc(io, ".", arena.allocator());
-    const exe = try Io.Dir.cwd().realPathFileAlloc(io, options.vera_next, arena.allocator());
+    const exe = try Io.Dir.cwd().realPathFileAlloc(io, options.vera_exe, arena.allocator());
     var results: [runs]Result = @splat(.{});
     var threads: [runs]std.Thread = undefined;
     for (&threads, &results, 0..) |*t, *r, k| t.* = try std.Thread.spawn(.{}, one, .{ io, exe, cwd, @as(u32, @intCast(k)), r });
@@ -148,7 +148,7 @@ test "--contract PATH names the contract only: a checkout's lib/std/contract.zig
     defer arena.deinit();
     const a = arena.allocator();
     const cwd = try tmp.dir.realPathFileAlloc(io, ".", a);
-    const exe = try Io.Dir.cwd().realPathFileAlloc(io, options.vera_next, a);
+    const exe = try Io.Dir.cwd().realPathFileAlloc(io, options.vera_exe, a);
     const contract = try std.fs.path.join(a, &.{ repo_env.repoRoot(), "lib", "std", "contract.zig" });
     const r = try std.process.run(a, io, .{ .argv = &.{ exe, "--emit-zig", "--check", "--contract", contract, "res.va", "-o", "r.zig" }, .cwd = .{ .path = cwd } });
     if (!r.term.success()) std.debug.print("--contract {s} failed ({any}):\n{s}\n", .{ contract, r.term, r.stderr });

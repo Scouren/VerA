@@ -3,7 +3,7 @@
 //! `Device.displays` whose values are numbers -> one `say_sites` entry (one
 //! C-style format over the recorded values) and, in `say`, a second body
 //! over the same Air that records it where it runs (the old device's
-//! `.record` mode, `src/codegen/device/cg_say.zig`, so the formats and
+//! `.record` mode, `old-final:src/codegen/device/cg_say.zig`, so the formats and
 //! records are the old ones). `core` never runs a print; `say` never
 //! writes state.
 //! Cites: VAMS-2023 §9.4.1 (`$debug` per iteration, `$display` as

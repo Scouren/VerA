@@ -407,7 +407,7 @@ pub fn declName(l: *Lower, d: Inst.Index) Error!Name {
     const vir = l.virOf(l.frame);
     const n = l.lookup(l.frame, d) orelse n: {
         // §4.10.3 a specify parameter named before its declaration (by an
-        // earlier one's value, which lib/sim/digital allows): bound now,
+        // earlier one's value, which old-final:lib/sim/digital allows): bound now,
         // in its module's frame.
         if (Lower.tag(vir, d) == .param and Lower.payload(vir, Inst.Param, d).flags.kind == .specparam) {
             if (l.specparam_depth >= specparam_depth_max) return l.refuse("specify parameters whose values name each other in a cycle");
@@ -459,7 +459,7 @@ pub fn leafName(l: *Lower, i: Inst.Index) Error!Name {
 // ---- private ----
 
 /// Use `i` of the name of instance `d`, which has no slot (a gate, switch
-/// or UDP instance), as lib/sim/digital scopes it: after the instance, no
+/// or UDP instance), as old-final:lib/sim/digital scopes it: after the instance, no
 /// value; before it, the name an enclosing scope declares.
 fn instanceName(l: *Lower, i: Inst.Index, d: Inst.Index) Error!Name {
     const vir = l.virOf(l.frame);
@@ -478,7 +478,7 @@ fn instanceName(l: *Lower, i: Inst.Index, d: Inst.Index) Error!Name {
     return l.reject(l.frame, i.toRef(), "undeclared digital variable");
 }
 
-/// lib/sim/digital's `lookupAt`: in compiled code, use `i` of declaration
+/// old-final:lib/sim/digital's `lookupAt`: in compiled code, use `i` of declaration
 /// `d` comes at or after the place its frame bound it (`Lower.bound_at`).
 fn boundBefore(l: *Lower, i: Inst.Index, d: Inst.Index) Error!void {
     var f = l.frame;

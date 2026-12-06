@@ -298,7 +298,7 @@ pub const Block = struct { body_len: u32 };
 pub const CondBr = struct { then_body_len: u32, else_body_len: u32 };
 /// Two operands.
 pub const Bin = struct { lhs: Inst.Ref, rhs: Inst.Ref };
-/// `args_len` operand `Ref`s follow. `callee` is the old `src/ir/callee.zig`
+/// `args_len` operand `Ref`s follow. `callee` is the old `old-final:src/ir/callee.zig`
 /// `Callee`'s integer until `SysFn` exists.
 pub const Call = struct { callee: u32, args_len: u32 };
 /// A declared array's `count` elements from slot `base` (`arraySlots`
@@ -417,7 +417,7 @@ pub const Domain = enum(u8) {
 /// `lhs REL rhs` for the twelve comparisons.
 pub const Relation = enum(u8) { lt, le, gt, ge, eq, ne };
 
-/// One row of `tag_info` (`src/ir/opcode.zig`'s `Info` without `fold`:
+/// One row of `tag_info` (`old-final:src/ir/opcode.zig`'s `Info` without `fold`:
 /// folding is Sema's, and the interpreter must not share it).
 pub const Info = struct {
     class: Class,

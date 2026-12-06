@@ -1,5 +1,5 @@
 //! §2.8.3/§12.32 user system function and task calls over `Air.Device.systf`
-//! (the old `src/codegen/device/codegen/call_systf.zig`): the `systf_calls`
+//! (the old `old-final:src/codegen/device/codegen/call_systf.zig`): the `systf_calls`
 //! table (`[_]contract.Systf`), the `Instance.systf` host slot, the inline
 //! VPI hand-off (`inst.systf.?.call(ctx, k, &zsv, &zsp)`) with family-lane
 //! reconstruction (`arg.addC(-zsv[j]).scale(zsp[j])`), and §12.22.2 task

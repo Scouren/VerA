@@ -4,7 +4,7 @@
 //! is at most 971 past its 53-bit mantissa, which leaves ~250 bits below
 //! the point); the reduced angle's tangent is the f128 quotient of sin and
 //! cos, which compiler_rt computes to f128 accuracy there. compiler_rt's own
-//! f128 reduction loses bits past ~2^120 (diff-air found it: up to 0.563 ulp
+//! f128 reduction loses bits past ~2^120 (test-air-ref found it: up to 0.563 ulp
 //! at 1e93 where the old fold is correctly rounded); `@tan` on f64 is within
 //! 1 ulp only.
 //! Cites: VAMS-2023 §4.3 (Table 4-14 `tan`); the 2/pi digits are Machin's

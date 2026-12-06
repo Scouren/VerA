@@ -160,7 +160,7 @@ fn refuseLanguage(gpa: Allocator, in_path: []const u8, json: bool, err: *Io.Writ
 }
 
 /// The old driver's refusals of the flags the source's language cannot
-/// take (`src/main.zig` `refuseFlags`, `src/cli/digital.zig` `run`).
+/// take (`src/main.zig` `refuseFlags`, `old-final:src/cli/digital.zig` `run`).
 fn refuseFlags(cli: *const Options, digital: bool, in_path: []const u8, err: *Io.Writer) Io.Writer.Error!?u8 {
     assert(cli.paths.items.len != 0);
     if (cli.sim == .verilog and !digital) return refused(err, "error: --sim=verilog compiles IEEE 1364 designs (.v); `{s}` is not one\n", in_path);
@@ -211,7 +211,7 @@ fn contractTree(io: Io, arena: Allocator, cli: *Options, digital: bool, err: *Io
 }
 
 /// Writes the embedded `lib/` and Gompute trees under `dir`, each file atomically (a
-/// concurrent `vera-next` writing the same tree never exposes half a
+/// concurrent `vera` writing the same tree never exposes half a
 /// file); returns the `contract` root.
 fn simTree(io: Io, arena: Allocator, dir: []const u8) ![]const u8 {
     assert(dir.len != 0);
@@ -969,7 +969,7 @@ fn simFromFlag(text: []const u8) ?Config.Sim {
 }
 
 test "the old driver's command lines settle to their targets" {
-    // Oracle: src/cli/args.zig's `resolve` and the old compile spine's
+    // Oracle: old-final:src/cli/args.zig's `resolve` and the old compile spine's
     // target order (`--check` alone checks; `-o` implies `--emit-zig`).
     const gpa = std.testing.allocator;
     const Case = struct { argv: []const []const u8, target: Config.Target, check: bool = false, backend: ?Config.ZigBackend = null };
@@ -1043,7 +1043,7 @@ test "--state=2 and --two-state are refused: the .v executable has no 2-state mo
 }
 
 test "a malformed flag is the old driver's refusal, byte for byte" {
-    // Oracle: src/cli/args.zig's message (frozen, user-visible).
+    // Oracle: old-final:src/cli/args.zig's message (frozen, user-visible).
     const gpa = std.testing.allocator;
     var cli: Options = .{};
     defer cli.deinit(gpa);
@@ -1090,7 +1090,7 @@ const usage_text =
     \\                          the contract's conformance checks
     \\  --emit-so               build lib<name>.<gen>.so via the orchestrator
     \\  --emit-osdi             build an OSDI 0.4 library (ngspice `pre_osdi`) of a
-    \\                          .va or .v: --emit-so under this vera's osdi_dyn.zig,
+    \\                          .va or .v: --emit-so under this vera's lib/std/osdi.zig,
     \\                          copied to -o PATH (default <module>.osdi); print it
     \\  --emit-exe              build a runnable Verilog-A testbench,
     \\                          or a .v design's executable; print its path

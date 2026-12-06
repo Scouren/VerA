@@ -6,8 +6,8 @@
 //! may be called in (§7.2.2), and the §4.3 math function it is. `table` is
 //! an `EnumArray`, so a new tag does not compile until its row exists. A
 //! spelling no row names is a §2.8.3 user system function (`fromName` null).
-//! Replaces the old `src/ir/callee.zig`, `callee_table.zig`,
-//! `src/analog/math.zig`'s maps and `sysfunc_context.zig`'s name sets.
+//! Replaces the old `old-final:src/ir/callee.zig`, `callee_table.zig`,
+//! `old-final:src/analog/math.zig`'s maps and `sysfunc_context.zig`'s name sets.
 //! Cites: VAMS-2023 §4.3 (Tables 4-14, 4-15), §4.5 (Table 4-19), §4.5.13,
 //! §4.5.14, §4.6, §4.6.3, §4.6.4, §5.10.3, §7.2.2, §9.4, §9.5, §9.7, §9.10,
 //! §9.11, §9.12, §9.13, §9.14, §9.15, §9.17, §9.18, §9.19, §9.20, §9.21;
@@ -361,7 +361,7 @@ pub const foreign = std.StaticStringMap(Context).initComptime(pairs(.digital, &.
 }));
 
 /// The `$` spellings the old lowering minted for its own rewrites
-/// (`src/ir/callee.zig` `Callee.synthetic`, `$held_int` through
+/// (`old-final:src/ir/callee.zig` `Callee.synthetic`, `$held_int` through
 /// `$systf$out`): no source may call one (E1014), though none has a `Tag`.
 pub const reserved = std.StaticStringMap(void).initComptime(.{
     .{"$held_int"},             .{"$held_real"},     .{"$held_str"},           .{"$tp_hit"},
@@ -649,7 +649,7 @@ test "fromName: a listed spelling is its tag, any other is a user system functio
 }
 
 test "Writes and fd: the old held walk's and callee table's positions" {
-    // Oracle: `src/Sema/held.zig` `writtenFrom` and `src/ir/callee_table.zig`
+    // Oracle: `src/Sema/held.zig` `writtenFrom` and `old-final:src/ir/callee_table.zig`
     // `.fd`, copied as data (lib/std/vams imports neither).
     const writes = [_]struct { Tag, u7 }{
         .{ .@"$sformat", 0 },        .{ .@"$swrite", 0 }, .{ .@"$fgets", 0 },  .{ .@"$sscanf", 2 },

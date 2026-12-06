@@ -1,7 +1,7 @@
 //! VAMS §9.22.3-§9.22.4 and §9.23.1-§9.23.4 driver access at run time: a
 //! `Program.DriverAccess` row and the run's drivers in; the indexed
 //! ordinary driver's state, strength, type, or its pending value and the
-//! delay until it lands, out (lib/sim/digital's `driver.zig`).
+//! delay until it lands, out (old-final:lib/sim/digital's `driver.zig`).
 //! Cites: VAMS-2023 §9.22.1, §9.22.3, §9.22.4, §9.23.1-§9.23.4, Annex D.3;
 //! IEEE 1364-2005 §7.10 (the strength scale §9.22.4 encodes).
 //!

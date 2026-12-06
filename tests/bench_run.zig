@@ -1,4 +1,4 @@
-//! `vera-next --run` end to end over benches whose transcript is derived by
+//! `vera --run` end to end over benches whose transcript is derived by
 //! hand (docs/rewrite/exe.md): a resistor `I(p,n) <+ V(p,n)/r` swept and
 //! re-carded, every residual row and Jacobian entry checked against Ohm's
 //! law. The device prints nothing of its own, so the check does not wait on
@@ -26,13 +26,13 @@ const resistor =
 
 // ---- private ----
 
-/// Runs `vera-next --run res.va` over `resistor` plus `directives` in a
+/// Runs `vera --run res.va` over `resistor` plus `directives` in a
 /// fresh directory and returns its stderr (the transcript), in `arena`.
 fn run(arena: std.mem.Allocator, directives: []const u8) ![]const u8 {
     return runText(arena, "res.va", try std.mem.concat(arena, u8, &.{ resistor, directives }));
 }
 
-/// Runs `vera-next --run` over `text` written to `name` in a fresh
+/// Runs `vera --run` over `text` written to `name` in a fresh
 /// directory and returns its stderr, in `arena`.
 fn runText(arena: std.mem.Allocator, name: []const u8, text: []const u8) ![]const u8 {
     const io = std.testing.io;
@@ -40,10 +40,10 @@ fn runText(arena: std.mem.Allocator, name: []const u8, text: []const u8) ![]cons
     defer tmp.cleanup();
     try tmp.dir.writeFile(io, .{ .sub_path = name, .data = text });
     const cwd = try tmp.dir.realPathFileAlloc(io, ".", arena);
-    const exe = try Io.Dir.cwd().realPathFileAlloc(io, options.vera_next, arena);
+    const exe = try Io.Dir.cwd().realPathFileAlloc(io, options.vera_exe, arena);
     const r = try std.process.run(arena, io, .{ .argv = &.{ exe, "--run", "--allow=W0650", name }, .cwd = .{ .path = cwd } });
     if (!r.term.success()) {
-        std.debug.print("vera-next --run failed ({any}):\n{s}\n", .{ r.term, r.stderr });
+        std.debug.print("vera --run failed ({any}):\n{s}\n", .{ r.term, r.stderr });
         return error.RunFailed;
     }
     return r.stderr;

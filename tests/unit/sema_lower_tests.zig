@@ -1,8 +1,8 @@
-//! The analog lowering's spec examples (the old `src/analog` tests and
+//! The analog lowering's spec examples (the old `old-final:src/analog` tests and
 //! `Lower.Harness` cases, ported): a small module in; its `Air.Device`
 //! tables, its codes, or its contribution values at chosen unknowns out.
 //! Each expected table, code and value is derived by hand from the clause
-//! it cites; the oracle over the corpus is `tests/differential/lower.zig`.
+//! it cites; the oracle over the corpus is `old-final:tests/differential/lower.zig`.
 //!
 //! Contents: tests only.
 
@@ -276,7 +276,7 @@ test "A.8.9 an access function of three nets is E0207 at the `,` that opens the 
 
 test "TX1 the old words: a nature's attribute, a string, a bound, a tolerance, a distribution, a conversion, a genvar" {
     // Oracle: the old driver's reports on the fixtures of research/plan/rest.md
-    // TX1 rows 4, 5, 6, 7, 8, 9, 17, 18, 19, 21 (comp.xfail's old column).
+    // TX1 rows 4, 5, 6, 7, 8, 9, 17, 18, 19, 21 (old-final:tests/differential/comp.xfail's old column).
     try expectMessage(
         \\nature tx_na; units="V"; abstol=1u; endnature
         \\discipline tx_nd; potential tx_na; enddiscipline
@@ -325,7 +325,7 @@ test "TX1 the old words: a nature's attribute, a string, a bound, a tolerance, a
 }
 
 test "TX1 the old words: an escaped `$` name, an unselected generate block, another instance's variable" {
-    // Oracle: the old driver's reports (comp.xfail's old column) on
+    // Oracle: the old driver's reports (old-final:tests/differential/comp.xfail's old column) on
     // escaped_system_identifier_rejected (row 1),
     // generate_block_unselected_in_a_parent_module_rejected (row 11) and
     // variable_name_stops_at_a_module_boundary_rejected (row 26).
@@ -376,7 +376,7 @@ test "TX1 the old words: an escaped `$` name, an unselected generate block, anot
 }
 
 test "T2 the old words: an unknown call, a literal, an arity, a child's parameter, a signal twice" {
-    // Oracle: the old src/analog reports, by fixture (comp.xfail's old
+    // Oracle: old-final:src/analog's reports, by fixture (old-final:tests/differential/comp.xfail's old
     // column): delay_v1_spelling_rejected, four_state_literal_rejected,
     // sysfn_arity, range_override_rejected, branch_same_node.
     try expectMessage(
@@ -1022,7 +1022,7 @@ test "§4.2.13 a sized concatenation prints at its operands' summed width, unsig
 }
 
 test "IEEE 1364 §17.1.1.3 an `output reg [3:0]` port prints at its 4 bits, unsigned (output_variable_port_written)" {
-    // Oracle: the old device's `%2d` for the fixture's `r` (diff-codegen).
+    // Oracle: the old device's `%2d` for the fixture's `r` (the old differential gate).
     var o = try lower(
         \\module m(p, r); inout p; electrical p; output reg [3:0] r;
         \\  initial r = 4'b1001;
@@ -1475,7 +1475,7 @@ test "§4.2.4 a localparam zero divisor of `%` or an integer `/` is E0601; a car
 }
 
 test "§3.4.1 W1050 is for a default that is otherwise accepted: a refused default is its error alone" {
-    // Oracle: the old driver (diff-lower on parameter_default_not_constant_
+    // Oracle: the old driver (the old differential gate on parameter_default_not_constant_
     // rejected.va and variable_in_parameter_initializer.va): its W1050 is a
     // backend warning, so a default refused E0363/E0314 prints that error
     // alone. §3.4.1: such a default is no constant expression; there is no
@@ -1494,7 +1494,7 @@ test "§3.4.1 W1050 is for a default that is otherwise accepted: a refused defau
 }
 
 test "§4.4 two ports an instance ties to one net are a zero-length branch, not one signal named twice" {
-    // Provenance: P7 harvest, src/elab/elaborate.zig:763 (the old
+    // Provenance: P7 harvest, old-final:src/elab/elaborate.zig:763 (the old
     // elaborator's §7.1 hand-inserted connect module `bridge u(p, p)`),
     // which the old side accepted. Oracle: §4.4 constrains the access call
     // as written, `I(a, b)`; a resistor with both terminals on one net is a
@@ -2675,7 +2675,7 @@ test "§2.9 a vera_timepoint statement that assigns nothing is no E0531 region" 
 }
 
 test "TX2 a: an `inout` port of a one-nature discipline is reported at the port list's name (sf_flow_on_inout)" {
-    // Oracle: the old driver's report, `18:30` on the fixture (diff-comp).
+    // Oracle: the old driver's report, `18:30` on the fixture (the old differential gate).
     try expectAt(
         \\discipline current; flow Current; enddiscipline
         \\module m(/*^*/p); inout p; current p; analog I(p) <+ 1.0e-3; endmodule
@@ -3009,7 +3009,7 @@ test "C12: §8.5.3.5 a variable on a switch terminal is E0483; on a gate input i
 
 test "C12: §7.8.5.1 a gate terminal on a continuous net: the net stays a node, the connect module's ports bind" {
     // Oracle: the old rows of gate_connect_bridge_drives_gate_input.va
-    // (diff-lower's dump): `a`, `y`, then the bridge's discrete net.
+    // (the old differential gate's dump): `a`, `y`, then the bridge's discrete net.
     const body =
         \\discipline ddiscrete; domain discrete; enddiscipline
         \\connectmodule b5(el, cm); input el; output cm; electrical el; ddiscrete cm; reg cm;
@@ -3056,7 +3056,7 @@ test "C12: §7.8.5.1 a gate output's d2a bridge reads its discrete port as a row
 
 test "MX2: §9.2 an always block refused for `$bound_step` (E0821) is not also E0484 for its event control" {
     // Oracle: kernel_control_in_digital_context_rejected.va's `//! reject
-    // E0821` (lower.rulings: the old side's extra E0484 is its bug).
+    // E0821` (old-final:tests/differential/lower.rulings: the old side's extra E0484 is its bug).
     var o = try lower("module m(p, n); inout p, n; electrical p, n; reg clk; always @(clk) $bound_step(1.0e-6); analog I(p, n) <+ V(p, n); endmodule");
     defer o.deinit();
     try std.testing.expectEqualSlices(Diag.Code, &.{.E0821}, o.codes);
@@ -3084,8 +3084,8 @@ test "TX3 b: an array store refused at its target's `[` (nonconstant_array_dimen
 }
 
 test "TX3 c: two instances' parallel potential sources labelled at the other; a loop across instances names the other instance (hierarchical_contribution_voltage_loop_rejected, hierarchical_switch_branch_rejected, hierarchical_contribution_closes_a_source_triangle_rejected)" {
-    // Oracle: the old driver's reports (`src/analog/source_check.zig`
-    // `checkHierParallel`, `checkSourceLoops`; `src/analog/contrib.zig`'s
+    // Oracle: the old driver's reports (`old-final:src/analog/source_check.zig`
+    // `checkHierParallel`, `checkSourceLoops`; `old-final:src/analog/contrib.zig`'s
     // E0439): the label at the other instance's `<+` target, and the loop's
     // other instance by its path.
     try expectAt(

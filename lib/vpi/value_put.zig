@@ -2,7 +2,7 @@
 //! slot or select, a named event toggled; delayed puts, force and release
 //! and the scheduled events they return are V3's. The planes come from
 //! `toPlanes` (every Table 12-4 format); the refusal texts are old
-//! `src/vpi/value_put.zig`'s.
+//! `old-final:src/vpi/value_put.zig`'s.
 //! Cites: VAMS-2023 §12.30; IEEE 1364-2005 §27.32, §27.34.
 //!
 //! Contents:

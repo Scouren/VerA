@@ -155,7 +155,7 @@ typedef PLI_UINT32 *vpiHandle;
  * A quantity has no name (§11.6.7 lists none). An instance's `<+` declares
  * §5.4.2's unnamed branch between the two nets, and it is a branch like any
  * other here. Values come from vpi_get_analog_value() while an analysis runs
- * (src/vpi/analog.zig).
+ * (old-final:src/vpi/analog.zig).
  * -------------------------------------------------------------------------- */
 #define vpiQuantity           720
 #define vpiBranch             721

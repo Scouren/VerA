@@ -2,7 +2,7 @@
 //! `timescale in (its Vir stamp, the preprocessor's directive regions),
 //! its `Program.Time` (`Lower.module_times`) and the design's tick out; a
 //! directive written inside a module, and some modules with one and some
-//! without, refused as lib/sim/digital refused them.
+//! without, refused as old-final:lib/sim/digital refused them.
 //! Cites: IEEE 1364-2005 §19.8.
 //!
 //! Contents:
@@ -24,7 +24,7 @@ const Inst = Vir.Inst;
 /// none); some modules with one and some without is an error. The design's
 /// tick is the finest precision of all of them, `s` when none is given. A
 /// mixed design's modules before its first `timescale take that one, as
-/// lib/sim/digital's `mixedTimescales` moves it to the text's start: the
+/// old-final:lib/sim/digital's `mixedTimescales` moves it to the text's start: the
 /// shipped prelude's modules come ahead of every directive the source wrote.
 pub fn timeScales(l: *Lower) Error!void {
     const zcu = l.zcu;
@@ -72,7 +72,7 @@ pub fn timeScales(l: *Lower) Error!void {
 }
 
 /// The source offset of module `d`'s declaration (its main token), where
-/// lib/sim/digital reports a whole-design error.
+/// old-final:lib/sim/digital reports a whole-design error.
 pub fn moduleAt(l: *const Lower, d: Zcu.Decl) u32 {
     const vir = l.zcu.fileVir(d.file);
     const tree = l.options.sources[@backingInt(d.file)].tree;
@@ -84,7 +84,7 @@ pub fn moduleAt(l: *const Lower, d: Zcu.Decl) u32 {
 
 /// §19.8 a `timescale written between module `m`'s header and its
 /// `endmodule` (file `f`): §19.8 gives a directive to "all modules that
-/// follow" and says nothing of one inside a module; lib/sim/digital refused
+/// follow" and says nothing of one inside a module; old-final:lib/sim/digital refused
 /// it at the module's name, as iverilog does.
 fn timescaleOutside(l: *Lower, f: usize, m: Inst.Index) Error!void {
     const tree = l.options.sources[f].tree;

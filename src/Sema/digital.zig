@@ -59,7 +59,7 @@ pub const Source = struct {
 pub const Options = struct {
     /// One per `Zcu` file, in file order.
     sources: []const Source,
-    /// VAMS §7 the digital half of a mixed design (lib/sim/digital's
+    /// VAMS §7 the digital half of a mixed design (old-final:lib/sim/digital's
     /// `Link.mixed`): its analog blocks, analog functions and continuous or
     /// ground nets are the analog solver's, skipped, where a pure IEEE 1364
     /// design refuses them.
@@ -271,13 +271,13 @@ pub const SegmentRef = struct { instance: u32, inst: Inst.Index, lane: u32 = 0 }
 
 /// `Unsupported`: a construct the lowering does not express yet, named in
 /// `Lower.why`. `Rejected`: a design IEEE 1364-2005 makes an error, which
-/// the caller reports under `Why.code` (lib/sim/digital's code for it) at
+/// the caller reports under `Why.code` (old-final:lib/sim/digital's code for it) at
 /// `Why.at`.
 pub const Error = error{ Unsupported, Rejected } || Allocator.Error;
 
 /// Why `lower` failed: the construct or the error, and for `Rejected` the
 /// source offset (as a token start of `Options.sources`' trees) it is at
-/// and its code (E1100, lib/sim/digital's catch-all, unless a rule has one).
+/// and its code (E1100, old-final:lib/sim/digital's catch-all, unless a rule has one).
 pub const Why = struct { text: []const u8 = "", at: u32 = none, code: vams.Diag.Code = .E1100 };
 
 /// The `none` of every u32 handle a `Program` row holds.
@@ -390,7 +390,7 @@ pub const Lower = struct {
     /// warning blames the first one, the enclosing instruction's pc being
     /// the only blame a run diagnostic can carry).
     dist_site: ?u32 = null,
-    /// What a `nets.sink` lvalue is driven by, for lib/sim/digital's
+    /// What a `nets.sink` lvalue is driven by, for old-final:lib/sim/digital's
     /// message when it is no net: set by a gate's or a port's caller.
     sink_use: enum { assign, gate, port } = .assign,
     /// VAMS §7.3.5 a mixed design's analog events (`Program.monitors`).
@@ -498,10 +498,10 @@ pub const Lower = struct {
     /// Every declaration bound to slots, in bind order (`Lowered.slot_names`).
     declared: std.ArrayList(Declared) = .empty,
     proc_sites: std.ArrayList(ProcSite) = .empty,
-    /// Where lib/sim/digital bound each declaration of a frame (its first,
+    /// Where old-final:lib/sim/digital bound each declaration of a frame (its first,
     /// `redecl.bindOrder`): a use before it in compiled code is an error.
     bound_at: std.AutoHashMapUnmanaged(struct { frame: u32, decl: Inst.Index }, u32) = .empty,
-    /// Processes and drivers are being compiled (lib/sim/digital's pass
+    /// Processes and drivers are being compiled (old-final:lib/sim/digital's pass
     /// two), where a name is visible only from its binding on.
     compiling: bool = false,
     /// Specify parameters being bound on demand (`expr.declName`).
@@ -542,7 +542,7 @@ pub const Lower = struct {
     /// concatenation) of frame `f`: at `r` when Vir holds its position, else
     /// at the first token of the form's operand `k`, counting the top-level
     /// `,` and `:` after its opening bracket (a literal has no position in
-    /// Vir; lib/sim/digital reports at its token, an empty one at the token
+    /// Vir; old-final:lib/sim/digital reports at its token, an empty one at the token
     /// after it).
     pub fn rejectOperand(l: *Lower, f: u32, r: Inst.Ref, i: Inst.Index, k: u32, comptime msg: []const u8) error{Rejected} {
         if (r.toIndex()) |ri| if (l.srcOffset(f, ri) != 0) return l.reject(f, r, msg);
@@ -584,9 +584,9 @@ pub const Lower = struct {
     }
 
     /// Records error `msg` at expression `r` of frame `f` and fails
-    /// (`Rejected`): the message lib/sim/digital gives the same design.
+    /// (`Rejected`): the message old-final:lib/sim/digital gives the same design.
     /// A call is at its name (its node's main token is its `(`), as
-    /// lib/sim/digital reports it.
+    /// old-final:lib/sim/digital reports it.
     pub fn reject(l: *Lower, f: u32, r: Inst.Ref, comptime msg: []const u8) error{Rejected} {
         l.why = msg;
         l.why_at = 0;
@@ -762,15 +762,15 @@ pub const Lower = struct {
         return l.intOfXz(f, r, "a constant expression cannot contain x or z");
     }
 
-    /// `intOf` of a declared bound (§4.3.1), as lib/sim/digital's
+    /// `intOf` of a declared bound (§4.3.1), as old-final:lib/sim/digital's
     /// `declaredBound` rejects one with an x or z bit.
     pub fn boundOf(l: *Lower, f: u32, r: Inst.Ref) Error!i64 {
         return l.intOfXz(f, r, "a declaration bound cannot contain x or z");
     }
 
     /// `intOf`, rejecting a value with an x or z bit with `xz` (the
-    /// message lib/sim/digital gives that form) and a name nothing
-    /// declares as lib/sim/digital does.
+    /// message old-final:lib/sim/digital gives that form) and a name nothing
+    /// declares as old-final:lib/sim/digital does.
     pub fn intOfXz(l: *Lower, f: u32, r: Inst.Ref, comptime xz: []const u8) Error!i64 {
         // The IEEE 1364 mode first: §5.5's widths (a 64-bit parameter's
         // arithmetic), x/z bits, selects, constant functions.

@@ -1,8 +1,8 @@
-//! A name's declarations in one scope, judged as lib/sim/digital judges
+//! A name's declarations in one scope, judged as old-final:lib/sim/digital judges
 //! them: one name's declarations (`decls`, the first first: a port
 //! direction and the net or variable completing it) in; nothing, or the
 //! E1100 rejection of the one that redeclares it or whose range differs.
-//! And a scope's names across kinds (`bindOrder`): bound in lib/sim/digital's
+//! And a scope's names across kinds (`bindOrder`): bound in old-final:lib/sim/digital's
 //! order, a second binding of one name refused, each first's binding offset
 //! kept for compiled code (`Lower.bound_at`).
 //! Cites: IEEE 1364-2005 §4.2, §4.5, §10.2.1, §10.4.2, §12.3.3.
@@ -25,14 +25,14 @@ const Vir = vams.Vir;
 const Inst = Vir.Inst;
 
 /// Where the declarations are: a module's items, or a task's or
-/// function's (whose messages lib/sim/digital words apart).
+/// function's (whose messages old-final:lib/sim/digital words apart).
 pub const Scope = enum { module, subroutine };
 
 /// §4.2/§12.3.3: `decls` declare their name once (a port direction
 /// completed by at most one net or variable; a typed port, `output reg q`,
 /// is that one), and a completing declaration's range is the port's.
 /// `ports`: the module's list of ports, where a net's differing range is
-/// reported (lib/sim/digital's reading).
+/// reported (old-final:lib/sim/digital's reading).
 pub fn check(l: *Lower, f: u32, decls: []const Inst.Index, scope: Scope, ports: Vir.Body) Error!void {
     assert(decls.len != 0);
     const vir = l.virOf(f);
@@ -74,7 +74,7 @@ pub fn check(l: *Lower, f: u32, decls: []const Inst.Index, scope: Scope, ports: 
     }
 }
 
-/// The items `all` of frame `f`'s scope bound as lib/sim/digital's
+/// The items `all` of frame `f`'s scope bound as old-final:lib/sim/digital's
 /// `declareHead`/`declareBody` bind them: parameters, events, variables,
 /// nets, then ports (one name's port, net and variable are one binding, at
 /// its variable, else its port, else its net). A name bound twice is

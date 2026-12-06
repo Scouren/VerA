@@ -3,7 +3,7 @@
 //! events bound to the slots they name, its limits in ticks, its notifier,
 //! conditions and flags) and the byte its W1199 report is filed at, out; at
 //! the end, per slot the check codes its change reaches (`tchk.arm`'s
-//! order). As lib/sim/digital builds them: with the negative timing option
+//! order). As old-final:lib/sim/digital builds them: with the negative timing option
 //! off a negative `$setuphold`/`$recrem` limit is 0 (§15.5.4); with it on,
 //! each instance's signals get §15.5.1's delays (`solveNegative`). The
 //! explicit delayed nets are zero-delay copies either way.
@@ -35,7 +35,7 @@ const negedge_mask: u8 = 0b011100;
 
 /// Timing check `i` of frame `f` (the instance whose specify block wrote
 /// it): its `Program.Check` row (its `name` the W1199 report's quoted
-/// text, lib/sim/digital's own words) and its report site.
+/// text, old-final:lib/sim/digital's own words) and its report site.
 pub fn check(l: *Lower, f: u32, i: Inst.Index) Error!void {
     const vir = l.virOf(f);
     const t = Lower.payload(vir, Inst.TimingCheck, i);
@@ -48,7 +48,7 @@ pub fn check(l: *Lower, f: u32, i: Inst.Index) Error!void {
             return if (k < a.len) a[k] else .none;
         }
     }.at;
-    // W1199's quoted name, lib/sim/digital's words: the task as written
+    // W1199's quoted name, old-final:lib/sim/digital's words: the task as written
     // (`name` keeps its leading `$`) and the scope's hierarchical path.
     const check_name = try std.fmt.allocPrint(l.a, "`{s}` in {f}", .{ name, l.zcu.fmtPath(l.frames.items[f].instance) });
     var c: Program.Check = .{ .kind = kind, .scope = l.frames.items[f].scope, .name = try l.b.string(check_name), .ev = .{ .{}, .{} }, .lim = .{ 0, 0 }, .notifier = none, .stamp_cond = .{}, .check_cond = .{}, .event_based = false, .remain_active = false, .delay = .{ 0, 0 }, .v = .{ 0, 0 }, .x = .{ 0, 0 } };
@@ -460,7 +460,7 @@ fn limitTicks(l: *Lower, f: u32, r: Inst.Ref, name: []const u8) Error!i64 {
 
 /// A "non-negative constant expression" limit (Tables 15-1 to 15-12),
 /// the `what` (limit or threshold) of timing check `name`; a negative one
-/// is lib/sim/digital's E1148.
+/// is old-final:lib/sim/digital's E1148.
 fn nonNegative(l: *Lower, f: u32, r: Inst.Ref, name: []const u8, what: []const u8) Error!u64 {
     assert(name.len > 0 and what.len > 0);
     const v = try limitTicks(l, f, r, name);

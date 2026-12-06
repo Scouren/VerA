@@ -1,8 +1,8 @@
 //! `Diag`'s spec examples, through its public API: diagnostics built with
 //! `Wip`, rendered, checked against transcripts and counts derived by hand
 //! from the contract each test names, or against an independent model.
-//! Ported from tests/unit/diag_tests.zig; `zig build diff-diag` holds the
-//! rest of the behaviour to lib/diag byte for byte.
+//! Ported from tests/unit/diag_tests.zig; the old differential gate held the
+//! rest of the behaviour to old-final:lib/diag byte for byte.
 //!
 //! Cites: the catalogue's §4.2.10, §4.2.11, §3.6.1.2 and A.1.2 rows (#62,
 //! #68); otherwise none, the format is VerA's own.

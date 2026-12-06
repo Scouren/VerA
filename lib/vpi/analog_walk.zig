@@ -1,6 +1,6 @@
 //! An analysis over a bound library: an `Analysis` -> the solutions it
 //! walks, every §12.31.3 callback delivered, forced times solved at and
-//! rejected solutions backed up from (old `src/vpi/analog_walk.zig`; a
+//! rejected solutions backed up from (old `old-final:src/vpi/analog_walk.zig`; a
 //! mixed-signal design is refused by the host, research/plan/vpi.md Q5).
 //! Cites: VAMS-2023 §5.10.3.3, §12.18, §12.31.3, §12.36.
 //!

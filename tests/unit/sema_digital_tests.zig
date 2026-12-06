@@ -387,7 +387,7 @@ test "§7.3.5 an analog event in a digital event control: one monitor row, its e
 }
 
 test "§5.10.4 an analog `@(timer) -> ev` of a digitally waited event: one monitor row waking `ev` itself" {
-    // Oracle: VAMS §5.10.4 / §7.3.6.1 and the old lib/sim/digital
+    // Oracle: VAMS §5.10.4 / §7.3.6.1 and the old old-final:lib/sim/digital
     // `analogTriggers`: the trigger runs exactly when its analog event
     // occurs, so that event, monitored, wakes `ev`'s waiters. An event no
     // discrete process names (`quiet`) gets no row, so the analog grid of a
@@ -465,7 +465,7 @@ test "§7.3 the mixed host's names: each variable and net by its path below the 
     try std.testing.expect(n[0].slot != n[1].slot);
 }
 
-test "§7.3.4 a named event an analog event control waits on is one of the mixed host's names (regression: named_event_from_digital_reaches_analog.va crashed vera-next)" {
+test "§7.3.4 a named event an analog event control waits on is one of the mixed host's names (regression: named_event_from_digital_reaches_analog.va crashed vera)" {
     var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena_state.deinit();
     const lowered = try lowerSource(arena_state.allocator(), prelude ++
@@ -509,7 +509,7 @@ test "§7.3.6.4 an analog variable a continuous assignment reads is the digital 
     );
 }
 
-test "§19.8 a mixed design's modules ahead of its first `timescale take it (lib/sim/digital's mixedTimescales)" {
+test "§19.8 a mixed design's modules ahead of its first `timescale take it (old-final:lib/sim/digital's mixedTimescales)" {
     var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena_state.deinit();
     // `ana` and the disciplines come before any directive, as the shipped
@@ -790,7 +790,7 @@ test "§7.8.5.1 split on a gate array: each lane reads its own bridge's segment 
     try std.testing.expect(seen[0] and seen[1]);
 }
 
-test "§7.8.5.1 split on a gate array's output: each lane drives its own bridge's segment (lib/sim/digital's lane rows)" {
+test "§7.8.5.1 split on a gate array's output: each lane drives its own bridge's segment (old-final:lib/sim/digital's lane rows)" {
     var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena_state.deinit();
     const lowered = try lowerSource(arena_state.allocator(), prelude ++
@@ -1239,7 +1239,7 @@ test "§12.2/A.1.3/§5.5 the netlist tables: each slot's scope and declared rang
 }
 
 test "§12.7 a task name is searched for in the enclosing instances, and a name no root declares is refused" {
-    // Provenance: P7 harvest, lib/sim/digital/compile.zig:456 (the old
+    // Provenance: P7 harvest, old-final:lib/sim/digital/compile.zig:456 (the old
     // engine's case). Oracle: IEEE 1364-2005 §12.7 "continues to search
     // higher level modules until found" (ivtest sv_task_call_instance_lookup);
     // each root is its own top, so the search ends there.
@@ -1255,8 +1255,8 @@ test "§12.7 a task name is searched for in the enclosing instances, and a name 
 }
 
 test "§10.4.5 a constant function's disable of its own named block ends the block" {
-    // Provenance: P7 harvest, lib/sim/digital/elab.zig:948 and
-    // lib/sim/digital/compile.zig:514 (the old engine's cases). Oracle:
+    // Provenance: P7 harvest, old-final:lib/sim/digital/elab.zig:948 and
+    // old-final:lib/sim/digital/compile.zig:514 (the old engine's cases). Oracle:
     // iverilog -g2005 prints 8 and 4 (ivtest constfunc9/10's form): §11
     // `disable` ends the innermost enclosing block of that name, and a
     // `disable loop` inside the loop body continues with the next iteration.
@@ -1684,7 +1684,7 @@ test "dlower T3: the first $dist_uniform call in a statement is pc_sites' blame 
     try std.testing.expectEqual(want, lowered.pc_sites[0]);
 }
 
-test "dlower T3: a timing check's Program.Check.name is W1199's quoted text, lib/sim/digital's own words ($width in top)" {
+test "dlower T3: a timing check's Program.Check.name is W1199's quoted text, old-final:lib/sim/digital's own words ($width in top)" {
     var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena_state.deinit();
     const a = arena_state.allocator();
@@ -1769,7 +1769,7 @@ test "IEEE 1364-2005 §15.3.6 a $nochange with a negative end edge offset is E11
 }
 
 test "§15.5.3: with negative timing on, a shared delayed reference detects a violation late" {
-    // Oracle: lib/sim/digital/tchk.zig's test of the same name, source and
+    // Oracle: old-final:lib/sim/digital/tchk.zig's test of the same name, source and
     // both transcripts copied. Its derivation: `$setuphold(posedge clk, d,
     // -2, 5, na)` needs clk's one delayed signal at least 2 ticks (1 more for
     // the margin) after d's, so the second check, `$setuphold(posedge clk, e,
@@ -1851,7 +1851,7 @@ test "§15.5.1: limits no delays can meet relax the most negative to 0 (W1162), 
     }
 }
 
-// G-D3/G-D5 (conformance-next ivtest rows). Oracle: each design's own
+// G-D3/G-D5 (conformance ivtest rows). Oracle: each design's own
 // self-check as ivtest's gold and the old `vera` print it.
 
 test "a top parameter and a child instance intern their names on the Zcu's allocator, not the lowering's arena (ivtest pr2913927 freed with the wrong one)" {
@@ -1989,7 +1989,7 @@ test "IEEE 1364-2005 §4.10.1 a parameter whose value reads itself is rejected (
 }
 
 test "§9.7.5 `@*` reads a task enable's arguments, through a `#` statement and an intra-assignment delay (pr2470181a, pr1008, br_gh277a)" {
-    // Oracle: lib/sim/digital (vera --run) prints `0 1 1 1` for this source (2026-12-04).
+    // Oracle: old-final:lib/sim/digital (vera --run) prints `0 1 1 1` for this source (2026-12-04).
     var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena_state.deinit();
     const a = arena_state.allocator();
@@ -2008,8 +2008,8 @@ test "§9.7.5 `@*` reads a task enable's arguments, through a `#` statement and 
     try std.testing.expectEqualStrings("0 1 1 1\n", try transcript(a, &lowered.program));
 }
 
-test "§4.3.1/§5.1.14 a bound or a replication count with an x bit, and an undeclared name in a bound: rejected as lib/sim/digital rejects them (br_gh1140a, pr1971662a, br961a)" {
-    // Oracle: lib/sim/digital's messages for these sources (vera --run, 2026-12-04).
+test "§4.3.1/§5.1.14 a bound or a replication count with an x bit, and an undeclared name in a bound: rejected as old-final:lib/sim/digital rejects them (br_gh1140a, pr1971662a, br961a)" {
+    // Oracle: old-final:lib/sim/digital's messages for these sources (vera --run, 2026-12-04).
     var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena_state.deinit();
     const a = arena_state.allocator();
@@ -2022,7 +2022,7 @@ test "§4.3.1/§5.1.14 a bound or a replication count with an x bit, and an unde
 }
 
 test "§12.4.2 a generate case and a loop generate condition the IEEE 1364 mode folds: a 64-bit operand, a constant function (br_gh345, test_12_04_02_4)" {
-    // Oracle: lib/sim/digital (vera --run) prints these lines (2026-12-04).
+    // Oracle: old-final:lib/sim/digital (vera --run) prints these lines (2026-12-04).
     var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena_state.deinit();
     const a = arena_state.allocator();
@@ -2046,7 +2046,7 @@ test "§12.4.2 a generate case and a loop generate condition the IEEE 1364 mode 
 }
 
 test "a gate instance's name: before the instance, the enclosing scope's; after it, no value (gate_instance_reference_order, gate_instance_shadow_fail)" {
-    // Oracle: lib/sim/digital (vera --run, 2026-12-04): `23 1`, and the rejection.
+    // Oracle: old-final:lib/sim/digital (vera --run, 2026-12-04): `23 1`, and the rejection.
     var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena_state.deinit();
     const a = arena_state.allocator();
@@ -2073,7 +2073,7 @@ test "a gate instance's name: before the instance, the enclosing scope's; after 
 }
 
 test "§4.10.1 a parameter's value names only parameters declared before it; a specify parameter may name a later one (pr3061015b, specparam_specify_reference_order)" {
-    // Oracle: lib/sim/digital (vera --run, 2026-12-04): the rejection, and `42`.
+    // Oracle: old-final:lib/sim/digital (vera --run, 2026-12-04): the rejection, and `42`.
     var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena_state.deinit();
     const a = arena_state.allocator();
@@ -2129,7 +2129,7 @@ test "IEEE 1364-2005 §8.5 a sequential UDP's initial value is an event at time 
 }
 
 test "IEEE 1364-2005 §12.3.8 a port of another width than its net, used the other way, is coerced to inout (ivtest br_gh127c, br_gh127f)" {
-    // Oracle: lib/sim/digital's elab.zig test of the same rule, iverilog's line.
+    // Oracle: old-final:lib/sim/digital's elab.zig test of the same rule, iverilog's line.
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     try std.testing.expectEqualStrings("0010 1110 zz01 z11\n", try run1364(arena.allocator(),

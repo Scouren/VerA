@@ -4,7 +4,7 @@
 //! keys of `Zcu.modules` (a plain name the search order's first), the
 //! configured roots, and the cell each instance binds out, with the
 //! context (§13.3.1.5's inherited library list) its own children bind
-//! under. lib/sim/digital's `bind.zig` is the behaviour spec.
+//! under. old-final:lib/sim/digital's `bind.zig` is the behaviour spec.
 //! Cites: IEEE 1364-2005 §13.2.1.1, §13.2.3, §13.3.1.1 to §13.3.1.6,
 //! §13.3.2, §13.5.1.
 //!
@@ -94,7 +94,7 @@ pub fn roots(s: *Sema, configs: []const ConfigRef, root: u32, out: *std.ArrayLis
 /// themselves": `text` (one of `cfg`'s `design` statement cells) named no
 /// module `designCell` could find — a missing cell, a cell outside its
 /// library (§13.2.3) or a config sharing the name. Raised at `cfg`'s own
-/// declaration, in lib/sim/digital's words (`bind.zig:module`), so the
+/// declaration, in old-final:lib/sim/digital's words (`bind.zig:module`), so the
 /// IEEE 1364 route reports it unchanged (`Zcu.Rule.design_cell`,
 /// `legacy.zig`'s table); the analog route keeps its own E0904 wording
 /// (`paramset.zig`'s `cell_unbound`).

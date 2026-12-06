@@ -1,6 +1,6 @@
 //! §4.6.3 a quadrature `ac_stim` (mag 1, phase fl(π/2)) under `.ac`: its
 //! residual on branch (q,n) at V = 0 is mag·cos(phase), held to a reference
-//! computed another way. comp.rulings cites this test for
+//! computed another way. old-final:tests/differential/comp.rulings cited this test for
 //! ac_stim_quadrature.va: the fixture's own rows hold only ddx, and the two
 //! sides print different values for `res[q]`. It runs on the new device
 //! only (build/oracles.zig `codegenHosts`, in `test`): no `//! device` line,

@@ -1,6 +1,6 @@
 //! The runtime's public API on hand-built `Program`s: each test writes a
 //! table as a compiler stage would and holds the transcript to the IEEE
-//! 1364-2005 text the clause names. The fixture corpus is `diff-sim`'s.
+//! 1364-2005 text the clause names. The fixture corpus was the old differential gate's.
 //!
 //! Contents: tests only.
 
@@ -287,7 +287,7 @@ test "§10.4 a function call copies its input in and returns its result slot" {
 }
 
 // §11 scheduling regions and §7 net resolution, ported from the old
-// engine's tests (lib/sim exec.zig, monitor.zig, signal.zig), each held to
+// engine's tests (lib/std/sim exec.zig, monitor.zig, signal.zig), each held to
 // the transcript its Verilog source gave there.
 
 test "§11.4 #0 resumes in the inactive region, before the nonblocking updates land" {

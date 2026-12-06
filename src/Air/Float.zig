@@ -25,7 +25,7 @@
 //! on the default bound; the verdict's walk reads them as the box admits
 //! them, and its tables are the ones this struct holds.
 //!
-//! `default_unknown_bound` is measured (`diff-air-passes`, its
+//! `default_unknown_bound` is measured (`test-air-passes`, its
 //! `air_passes/bound.zig`): the roots rated `.optimized` with every probe
 //! in `[-B, B]`, over generated programs and hand-built devices (resistor,
 //! capacitor, diode and Ebers-Moll `exp(V/vt)`, diode with `$vt`, MOSFET

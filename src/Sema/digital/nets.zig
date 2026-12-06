@@ -209,7 +209,7 @@ pub fn assign(l: *Lower, f: u32, i: Inst.Index) Error!void {
     const lhs = vir.body(a.lhs);
     const rhs = vir.body(a.rhs);
     // VAMS §7.3.6.3 an analog probe has no operand the engine could wake a
-    // continuous assignment on (lib/sim/digital's `wait_lists` refusal).
+    // continuous assignment on (old-final:lib/sim/digital's `wait_lists` refusal).
     for (rhs) |r| if (isProbeIn(l, vir, r))
         return l.reject(f, r.toRef(), "VAMS §7.3.6.3: an analog probe is re-read here only when this process runs, never when the analog solution changes; read it in a procedural statement or `$monitor`");
     const target = try drivenNet(l, f, lhs[lhs.len - 1].toRef(), s);
@@ -416,7 +416,7 @@ pub fn delayOf(l: *Lower, d: Delay3, rows: *[3]u32) Error!net.Delay {
 // ---- private ----
 
 /// §4.6.6 "a uwire net accepts a single driver per bit": two drivers of
-/// net `n` writing one bit, reported at its declaration as lib/sim/digital
+/// net `n` writing one bit, reported at its declaration as old-final:lib/sim/digital
 /// does. A port window drives its bits; any other driver the whole net.
 fn uwireDrivers(l: *Lower, n: NetRow, run: []const u32) Error!void {
     for (run, 0..) |a, k| for (run[k + 1 ..]) |b| {
@@ -438,7 +438,7 @@ fn driverBits(w: Wire, width: u32) [2]u32 {
         else => .{ 0, width }, // else: a driver of the whole net
     };
 }
-/// lib/sim/digital's refusal of lvalue `r`, a variable, as `sink_use` drives it.
+/// old-final:lib/sim/digital's refusal of lvalue `r`, a variable, as `sink_use` drives it.
 fn notNet(l: *Lower, r: Inst.Ref) Error {
     return switch (l.sink_use) {
         .assign => l.reject(l.frame, r, "a continuous assignment can only drive a net"),

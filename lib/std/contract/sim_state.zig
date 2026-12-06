@@ -90,7 +90,7 @@ pub const SimState = extern struct {
 
 /// Returns the distance in time below which a point at `t`, reached by a step
 /// of `dt`, is at a deadline: the default tolerance of §5.10.3.3 `timer()`,
-/// and what `lib/osdi_dyn` bounds no step below (#136).
+/// and what `lib/std/osdi` bounds no step below (#136).
 ///
 /// Tied to the step, 1e-9 of it: what is left of a step that meant to land on
 /// the deadline is a fraction of that step, while a fraction of `t` grows

@@ -1013,8 +1013,8 @@ fn genTables(dg: *DeclGen, w: *std.Io.Writer, p: stamps.Plan) Error!void {
         x.* |= y;
     };
     // `contract.derivReads`: outside the mask a row may move only by its
-    // `jac_const` entry (bench/gates.zig `narrowAssert`, diff-codegen's
-    // `checkAffine`). An unknown read only through a comparison (§5.6.5 a
+    // `jac_const` entry (bench/gates.zig `narrowAssert`, the old differential
+    // gate's `checkAffine`). An unknown read only through a comparison (§5.6.5 a
     // switch's condition, §5.10.3 an event's) or an integer conversion moves
     // a row with no derivative lane, so every probe `core` reads keeps its
     // lane, as the old backend did (`renderValue`, `plan/jac.zig`).

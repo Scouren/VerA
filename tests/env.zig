@@ -73,7 +73,7 @@ pub fn contract() []const u8 {
     return env("VERA_CONTRACT");
 }
 
-/// `src/vpi`'s path, for a VPI fixture's C compile.
+/// `old-final:src/vpi`'s path, for a VPI fixture's C compile.
 pub fn vpiInclude() []const u8 {
     return env("VERA_VPI_INCLUDE");
 }

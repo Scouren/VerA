@@ -7,7 +7,7 @@
 //! language on a 1 MiB thread: a `.va` through `--lint`, `--emit-zig`,
 //! the `--emit-so` tree and `--emit-verilog`; the `.v` analogue through
 //! `--elab`, `--run` and `--emit-rtlil`. N-deep nesting is the comparison
-//! row: depth is measured, so `lib/base/deep_stack.zig` runs it on a stack
+//! row: depth is measured, so `old-final:lib/base/deep_stack.zig` runs it on a stack
 //! sized for it, "not bounded by the calling thread's stack".
 //!
 //! The oracle is the stack: a recursion per element overflows it and the
@@ -39,19 +39,19 @@ pub const known: []const table.Known = &.{
     .{ .row = "elsif.va --emit-zig", .why = "FX41: new Sema: src/Sema/access.zig:426 recurses once per else-if on the caller's stack" },
     .{ .row = "elsif.va --emit-so-tree", .why = "FX41: new Sema: src/Sema/access.zig:426 recurses once per else-if on the caller's stack" },
     .{ .row = "elsif.va --emit-verilog", .why = "FX41: new Sema: src/Sema/access.zig:426 recurses once per else-if on the caller's stack" },
-    .{ .row = "nest.va --lint", .why = "FX41: new Sema: src/Sema/access.zig:426 recurses per level on the caller's stack (the old side ran on lib/base/deep_stack.zig)" },
-    .{ .row = "nest.va --emit-zig", .why = "FX41: new Sema: src/Sema/access.zig:426 recurses per level on the caller's stack (the old side ran on lib/base/deep_stack.zig)" },
-    .{ .row = "nest.va --emit-so-tree", .why = "FX41: new Sema: src/Sema/access.zig:426 recurses per level on the caller's stack (the old side ran on lib/base/deep_stack.zig)" },
-    .{ .row = "nest.va --emit-verilog", .why = "FX41: new Sema: src/Sema/access.zig:426 recurses per level on the caller's stack (the old side ran on lib/base/deep_stack.zig)" },
+    .{ .row = "nest.va --lint", .why = "FX41: new Sema: src/Sema/access.zig:426 recurses per level on the caller's stack (the old side ran on old-final:lib/base/deep_stack.zig)" },
+    .{ .row = "nest.va --emit-zig", .why = "FX41: new Sema: src/Sema/access.zig:426 recurses per level on the caller's stack (the old side ran on old-final:lib/base/deep_stack.zig)" },
+    .{ .row = "nest.va --emit-so-tree", .why = "FX41: new Sema: src/Sema/access.zig:426 recurses per level on the caller's stack (the old side ran on old-final:lib/base/deep_stack.zig)" },
+    .{ .row = "nest.va --emit-verilog", .why = "FX41: new Sema: src/Sema/access.zig:426 recurses per level on the caller's stack (the old side ran on old-final:lib/base/deep_stack.zig)" },
     .{ .row = "sum.v --elab", .why = "FX41: new Sema: src/Sema/resolve.zig:232/248 recurse once per term on the caller's stack" },
     .{ .row = "sum.v --run", .why = "FX41: new Sema: src/Sema/resolve.zig:232/248 recurse once per term on the caller's stack" },
     .{ .row = "sum.v --emit-rtlil", .why = "FX41: new Sema: src/Sema/resolve.zig:232/248 recurse once per term on the caller's stack" },
     .{ .row = "elsif.v --elab", .why = "FX41: new Sema: src/Sema/resolve.zig:232/248 recurse once per else-if on the caller's stack" },
     .{ .row = "elsif.v --run", .why = "FX41: new Sema: src/Sema/resolve.zig:232/248 recurse once per else-if on the caller's stack" },
     .{ .row = "elsif.v --emit-rtlil", .why = "FX41: new Sema: src/Sema/resolve.zig:232/248 recurse once per else-if on the caller's stack" },
-    .{ .row = "nest.v --elab", .why = "FX41: new Sema: src/Sema/resolve.zig:232/248 recurse per level on the caller's stack (the old side ran on lib/base/deep_stack.zig)" },
-    .{ .row = "nest.v --run", .why = "FX41: new Sema: src/Sema/resolve.zig:232/248 recurse per level on the caller's stack (the old side ran on lib/base/deep_stack.zig)" },
-    .{ .row = "nest.v --emit-rtlil", .why = "FX41: new Sema: src/Sema/resolve.zig:232/248 recurse per level on the caller's stack (the old side ran on lib/base/deep_stack.zig)" },
+    .{ .row = "nest.v --elab", .why = "FX41: new Sema: src/Sema/resolve.zig:232/248 recurse per level on the caller's stack (the old side ran on old-final:lib/base/deep_stack.zig)" },
+    .{ .row = "nest.v --run", .why = "FX41: new Sema: src/Sema/resolve.zig:232/248 recurse per level on the caller's stack (the old side ran on old-final:lib/base/deep_stack.zig)" },
+    .{ .row = "nest.v --emit-rtlil", .why = "FX41: new Sema: src/Sema/resolve.zig:232/248 recurse per level on the caller's stack (the old side ran on old-final:lib/base/deep_stack.zig)" },
 };
 
 /// 2500 arms already overflowed 1 MiB in codegen, 5000 in analog lowering.

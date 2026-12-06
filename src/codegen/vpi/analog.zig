@@ -5,7 +5,7 @@
 //! node per net of a continuous discipline; §11.6.6 every declared and
 //! unnamed branch with its two §11.6.7 quantities and the contribution rows
 //! behind them; §11.6.16 a row per user system call. Lists are emitted in
-//! the order old `src/vpi/model_analog.zig` and `model_branches.zig` built
+//! the order old `old-final:src/vpi/model_analog.zig` and `model_branches.zig` built
 //! them, the oracle's iteration order.
 //! Cites: VAMS-2023 §3.6, §5.4.1, §5.4.2, §11.6.1-§11.6.12, §11.6.16,
 //! §12.32; IEEE 1364-2005 §26.3.3, §26.6.5.

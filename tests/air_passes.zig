@@ -1,8 +1,8 @@
 //! The `test-air-passes` oracles: the Air passes held against
 //! `Air.interp` over generated programs (`air_passes/gen.zig`), since no
-//! differential against the old `src/prove` exists until Sema does.
+//! differential against the old `old-final:src/prove` exists until Sema does.
 //!
-//! - Float, by falsification (`air_passes/falsify.zig`; the old `src/prove/falsify.zig` is the
+//! - Float, by falsification (`air_passes/falsify.zig`; the old `old-final:src/prove/falsify.zig` is the
 //!   model), dropping nothing: over `programs` programs and `points`
 //!   samples each, drawn inside and outside the input box (each parameter's
 //!   declared range, `[-bound, bound]` for each probe, `gen.admits`) and

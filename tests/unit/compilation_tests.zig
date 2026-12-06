@@ -413,7 +413,7 @@ test "exitStatus: 126 only when every error is a stage not built" {
 }
 
 test "W0650 names each unit and points at its access call" {
-    // Oracle: the old driver's exact headline (tests/differential/comp.xfail, deleted,
+    // Oracle: the old driver's exact headline (old-final:tests/differential/comp.xfail, deleted,
     // e.g. spice/instance_override_beats_the_model_card.va: "unit 0 —
     // I(a,b) — compiles with @setFloatMode(.strict)") and
     // src/Sema/locate.zig's rule that a call locates at its callee's name:
@@ -464,7 +464,7 @@ test "W0650 names each unit and points at its access call" {
         // computed culprit (never the no-location `.point` fallback): a
         // `<+` statement's resist/react sum must have its own source, not
         // `.none` (research/airpasses.md T1's `contrib.zig` bug, caught
-        // only by diff-comp, not by the text check below, since naming
+        // only by the old differential gate, not by the text check below, since naming
         // does not need a location: `s.expr_src` was never scoped for
         // `contribute()`, so every sum it built inherited a stale, usually
         // `.none`, source).
@@ -522,7 +522,7 @@ test "W0650's probe culprit names the node, through probe_names" {
 }
 
 test "W0650's culprit inside an idt names its parameter, not a computed expression" {
-    // Oracle: old vera on spice/primitive_capacitor.va (comp.xfail, rw-zero):
+    // Oracle: old vera on spice/primitive_capacitor.va (old-final:tests/differential/comp.xfail, rw-zero):
     // `an expression of parameter `x1.c` is not provably finite`. `idt`'s
     // held/initial choice lowers to a `select`; the culprit walk once stopped
     // there and named "a computed expression".
@@ -582,7 +582,7 @@ fn w0650Of(arena: std.mem.Allocator, decls: []const u8, body: []const u8) !struc
 test "W0650: a string compare costs a unit no fast rating" {
     // Oracle: §3.3 a string is never inf or NaN, and a comparison is 0 or 1,
     // so `V(p, n) * ((s == w) + 1)` is finite wherever `V(p, n)` is, which
-    // the old driver proves (harvest of src/codegen/device/cg_display.zig:830:
+    // the old driver proves (harvest of old-final:src/codegen/device/cg_display.zig:830:
     // old silent, new W0650 "a computed expression is not provably finite").
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -605,7 +605,7 @@ test "W0650: a scan or plusargs item into an integer costs a unit no fast rating
     // Oracle: §3.2 an integer is never inf or NaN, and §9.5.4.2's item into
     // an integer destination is the integer item (C's truncation, the
     // kernels' saturating `zScanNulI`), so `V(p, n) + code + value` is finite
-    // wherever `V(p, n)` is; diff-float finds no witness for the W0650 on
+    // wherever `V(p, n)` is; test-float finds no witness for the W0650 on
     // ch09_system_tasks/sscanf.va (and fscanf, value_plusargs, ...). A real
     // destination's item may be inf ("1e999"), and exp(100 V) beside an
     // integer item is unbounded: both still warn.
@@ -631,9 +631,9 @@ test "W0650: a scan or plusargs item into an integer costs a unit no fast rating
 }
 
 test "W0650 names the parameter behind a variable" {
-    // Oracle: the old `src/prove/message.zig` `unboundedLeaf` walks SSA, so a
+    // Oracle: the old `old-final:src/prove/message.zig` `unboundedLeaf` walks SSA, so a
     // variable is its value: `an expression of parameter `r``
-    // (annex_a_syntax/expressions.va, comp.xfail, Z2).
+    // (annex_a_syntax/expressions.va, old-final:tests/differential/comp.xfail, Z2).
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     const w = try w0650Of(arena.allocator(), "parameter real r = 1.0; real v;", "    v = V(p, n) / r;\n    I(p, n) <+ v;");
@@ -644,7 +644,7 @@ test "W0650 names the parameter behind a variable" {
 }
 
 test "W0650 points at the contribution, not at the condition around it" {
-    // Oracle: the old `src/prove/verdict.zig` `firstNotFinite` pops the
+    // Oracle: the old `old-final:src/prove/verdict.zig` `firstNotFinite` pops the
     // unit's own value first (spice/primitive_ipulse.va: old labels the `<+`).
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
@@ -687,7 +687,7 @@ test "C2 a vera_timepoint statement reading the iterate is E0531 at the statemen
 }
 
 test "T3 E0514 under a run-time condition carries the old help line" {
-    // Oracle: the old `src/analog` builder's `b.help` on E0514
+    // Oracle: the old `old-final:src/analog` builder's `b.help` on E0514
     // (operator_in_conditional.va's line: `= help: hoist `transition(...)`
     // onto the spine and make only its USE conditional`).
     const gpa = std.testing.allocator;
@@ -761,7 +761,7 @@ test "§2.6.1 E0130 quotes a based literal as written, underscores and all (TX1 
 }
 
 test "a call's modelled range lets its root rate .optimized" {
-    // Oracle: old `callAbstract` (src/prove/transfer.zig:75-115): `analysis`
+    // Oracle: old `callAbstract` (old-final:src/prove/transfer.zig:75-115): `analysis`
     // is in [0,1] and an integer-typed call is finite, so both roots stay
     // `.optimized` there. Without the callee facts table both are unknown.
     const gpa = std.testing.allocator;
@@ -931,7 +931,7 @@ fn expectSpan(comptime body: []const u8, code: @import("vams").Diag.Code, at: []
 
 test "TX2 each report sits where the old driver put it" {
     // Oracle: the old driver's `-->` lines on the fixtures of
-    // research/plan/rest.md TX2 (comp.xfail's old column), by row.
+    // research/plan/rest.md TX2 (old-final:tests/differential/comp.xfail's old column), by row.
     // b genvar_assigned_outside_loop: the target, not the `=`.
     try expectSpan(
         \\module m(p); inout p; electrical p; genvar index;
@@ -999,11 +999,11 @@ test "TX2 step 0: a failure carries a label, a digital function's declaration" {
 }
 
 test "getAllErrors reads the same diagnostics every time it is called" {
-    // Oracle: the call's own first answer. diff-float's label check reads
+    // Oracle: the call's own first answer. test-float's label check reads
     // the bundle once per unit, and a second call had lost the air
     // passes' W0650s (`comp.wip` was drained), so units 1 and 2 of
     // charge_sites_two_on_one_pin "printed no W0650" in process while
-    // `vera-next --lint` printed all three.
+    // `vera --lint` printed all three.
     const gpa = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -1034,7 +1034,7 @@ test "getAllErrors reads the same diagnostics every time it is called" {
 
 test "W0650 reports one contribution two instances share once, as the old driver did" {
     // Oracle: the old driver on ch06_hierarchy/paramset_outer_defparam_shape.va
-    // (diff-comp): four instances of one leaf rate four `.strict` units at
+    // (the old differential gate): four instances of one leaf rate four `.strict` units at
     // one `<+` of the source, and it keys W0650 on that preprocessed span,
     // so it warns the first unit only ("1 warning(s) emitted").
     const gpa = std.testing.allocator;

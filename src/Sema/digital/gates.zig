@@ -3,7 +3,7 @@
 //! instance of an array, a driver of the net its output terminal names (a
 //! gate, a MOS switch, a pull, a UDP), or a `Program.trans` row joining two
 //! nets' bits (a pass switch, controlled by a `switch_ctrl` process), out.
-//! As lib/sim/digital builds them: an array's lane `j` (0 the leftmost
+//! As old-final:lib/sim/digital builds them: an array's lane `j` (0 the leftmost
 //! index) is bit `lanes - 1 - j` of a terminal as wide as the array, a
 //! scalar terminal shared by all.
 //! Cites: IEEE 1364-2005 §7.1, §7.1.5, §7.1.6, §7.6, §7.8, §7.11, §7.14, §8.
@@ -173,7 +173,7 @@ pub fn compileTrans(l: *Lower) Error!void {
 }
 
 /// §8.1.2/§8.1.3 every UDP declaration's own rules, instantiated or not,
-/// as lib/sim/digital checks them before elaborating: a sequential UDP's
+/// as old-final:lib/sim/digital checks them before elaborating: a sequential UDP's
 /// output is a reg and a combinational one's is not; an `initial`
 /// statement assigns the output a one-bit literal.
 pub fn checkUdps(l: *Lower) Error!void {
@@ -327,7 +327,7 @@ fn gate(l: *Lower, f: u32, kind: net.GateKind, t: []const Inst.Ref, lanes: u32, 
     };
     for (outs) |o| {
         // VAMS §7.8.5.1 an output whose lanes take bridges of their own: each
-        // lane drives its own one-bit segment (lib/sim/digital's lane rows).
+        // lane drives its own one-bit segment (old-final:lib/sim/digital's lane rows).
         const owner = @backingInt(l.frames.items[f].instance);
         if (o.toIndex()) |oi| if (l.lane_split.contains(.{ .instance = owner, .inst = oi })) {
             for (0..lanes) |j| {

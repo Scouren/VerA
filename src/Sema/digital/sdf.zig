@@ -3,7 +3,7 @@
 //! annotation matches by name (`Program.sdf_scopes`: its module's name,
 //! whether it is lexical, its ports and its module's specparams, each with
 //! the slot the scope binds it to), out, as the bridge builds them from
-//! lib/sim/digital's scopes.
+//! old-final:lib/sim/digital's scopes.
 //! Cites: IEEE 1364-2005 §16.1, §17.2.10.
 //!
 //! Contents:

@@ -1,6 +1,6 @@
 //! `vera --lsp`: a Language Server Protocol 3.17 session on stdin/stdout
 //! -> the compiler's diagnostics as `textDocument/publishDiagnostics`, and
-//! its fix-its as `quickfix` code actions. The old `src/cli/lsp.zig`'s
+//! its fix-its as `quickfix` code actions. The old `old-final:src/cli/lsp.zig`'s
 //! session, its lint now `Compilation.update` with the `lint` target (the
 //! analysis up to Sema and the float verdict) and the editor's text as an
 //! overlay on the compilation's one reader (`Config.overlays`), so an
@@ -167,7 +167,7 @@ const ams_session = struct {
         try has(got, "\"positionEncoding\":\"utf-8\"");
         try has(got, "\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":\"file:///nonexistent/m.va\"");
         // The parse refusal at `endmodule` (line 3, UTF-8 character 0); its
-        // text is the parse stage's (comp.xfail names the gap).
+        // text is the parse stage's (the old driver's text differed).
         try has(got, "{\"range\":{\"start\":{\"line\":3,\"character\":0}");
         try has(got, "\"code\":\"E0207\",\"source\":\"vera\"");
         try has(got, "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":[{\"title\":\"insert `;`\",\"kind\":\"quickfix\",\"edit\":{\"changes\":{\"file:///nonexistent/m.va\":[{\"range\":{\"start\":{\"line\":2,\"character\":21},\"end\":{\"line\":2,\"character\":21}},\"newText\":\";\"}]}}}]}");

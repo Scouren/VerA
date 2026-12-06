@@ -117,7 +117,7 @@ test "a diode and its junction charge: the device parses and imports its kernels
 }
 
 test "CP7 a value that already has its slot's type is assigned without a widening" {
-    // Oracle: Zig's type checker in the device build (diff-codegen) when a
+    // Oracle: Zig's type checker in the device build (the old differential gate) when a
     // wrap is dropped between different types; here, the text: a probe
     // difference over lanes 0x3 into a 0x3 slot needs no `F.zTo`.
     const gpa = std.testing.allocator;
@@ -141,7 +141,7 @@ test "CP7 a value that already has its slot's type is assigned without a widenin
 
 test "§9.4/§9.5 a printing device performs its tasks: prints, severities, a monitor, file I/O" {
     // The shapes `--display=emit` writes (the old device's: `cg_display.zig`,
-    // `cg_file_io.zig`); what they print is held by `diff-comp` and
+    // `cg_file_io.zig`); what they print is held by the old differential gate and
     // tests/host/emit_print_host.zig. Each source passes AstGen.
     const gpa = std.testing.allocator;
     inline for (.{
@@ -209,7 +209,7 @@ test "D1 a probe read through a comparison keeps its lane" {
 }
 
 test "§3.6.3.2 a net initializer is the unknown's nodeset" {
-    // Oracle: the old backend's `u_nodeset` (diff-codegen compares the
+    // Oracle: the old backend's `u_nodeset` (the old differential gate compares the
     // declaration, conformance square_law.va's x[q]). `q`'s 1.0 and `r`'s
     // parameter fold; the port without one stays null.
     const gpa = std.testing.allocator;
@@ -307,7 +307,7 @@ test "D2 the tables a host reads: u_abstol, u_nodeset, q_lte, decl_meta" {
 
 test "OSDI instance parameters: only the `(* type = \"instance\" *)` ones are on the instance side (EKV 2.6: 92 records, not 159)" {
     // Oracle: the old backend's `instance_params` (codegen/device
-    // unknowns.zig `emitInstanceParams`) and osdi_dyn's record order
+    // unknowns.zig `emitInstanceParams`) and lib/std/osdi's record order
     // (`inst_idx`, `$mfactor`, then every parameter), by hand: `w` marked,
     // `k` not, `kk` an aliasparam of `k` (a card name of its own, after the
     // parameters): records w, $mfactor, w, k, kk.
@@ -624,7 +624,7 @@ test "CP3b `core` writes only what its return reads: a printed sum is not comput
 test "§4.2.4 a modulus whose value nothing reads still runs: a zero divisor stops the evaluation" {
     // Oracle: §4.2.4 ("It shall be an error to pass zero as the second
     // argument to the modulus operator") and the old device, which stops at
-    // a zero `d` (diff-codegen `modulo_integer_unused_zero`). `unused` is
+    // a zero `d` (the old differential gate `modulo_integer_unused_zero`). `unused` is
     // read by nothing, so CP3b's pruning dropped the `%` with its store:
     // `Lanes.mayStop` keeps it. Red before the fix: no `zm_f` in `core`.
     const gpa = std.testing.allocator;
@@ -694,7 +694,7 @@ test "§4.5.8 an operator only a print reads still runs in the residual, its val
 }
 
 test "§11.10 the bsource stack: no memset, a one-word reset, every read behind its written bit" {
-    // The text half of the oracle; diff-codegen builds this device and holds
+    // The text half of the oracle; the old differential gate builds this device and holds
     // it to `Air.interp` (st[5] read before a write, st[20] and st[-1]
     // outside the array, all 0).
     const gpa = std.testing.allocator;
@@ -801,12 +801,12 @@ test "T5 regression (dependent_control_rg.va): a derived default's shared parame
 }
 
 test "K5 a conditional accumulation: a select under .optimized, the branch as written under .strict" {
-    // The numbers are diff-codegen's (a versioned unit held to the strict
+    // The numbers are the old differential gate's (a versioned unit held to the strict
     // one within its ulp bound; red-checked: adding the term whatever the
     // condition fails it). This checks the shape: the `.optimized` form
     // reads the condition in a select, the strict form keeps its block, and
     // a then-body with a call (`exp`, not speculated) keeps only the block,
-    // also past its first `assign` (red-checked: diff-codegen crashed on a
+    // also past its first `assign` (red-checked: the old differential gate crashed on a
     // corpus fixture of that shape before `condAcc` checked every statement).
     const gpa = std.testing.allocator;
     var r = try emit(gpa,
@@ -875,7 +875,7 @@ test "T20 §12.32 user system functions: 0-arg, mixed args, repeated sites and s
 
 test "T19 §5.6.1.2 path latch: pb/pq fields, staged wb/wq, and accumulating commit" {
     // Oracle: VAMS-2023 §5.6.1.2 (q = path_acc + A*(B - path_prev(B))), plus
-    // diff-codegen bit-for-bit against old device (red-checked with pq = wq).
+    // the old differential gate bit-for-bit against old device (red-checked with pq = wq).
     const gpa = std.testing.allocator;
     var r = try emit(gpa,
         \\module d(a, c);
@@ -1069,7 +1069,7 @@ test "L10: noise inside analysis guard beside $strobe leaves no unused local" {
 test "§4.6.4.6: noiseCore drops a contribution's deterministic addend, and keeps the one a PSD reads" {
     // Oracle: by hand. `V/r` is no part of the factor 2 of `n`, so the body
     // that probes the factor must not read the unknowns: `(V/r + 2) - V/r`
-    // rounds (`va_noise.assets/coeff_res.va`, bit for bit in diff-codegen).
+    // rounds (`va_noise.assets/coeff_res.va`, bit for bit in the old differential gate).
     // In the second module the same sum is a PSD argument, where `V` counts.
     const gpa = std.testing.allocator;
     const bodies = [_]struct { text: []const u8, reads: bool }{

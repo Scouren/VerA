@@ -1,5 +1,5 @@
 //! §4.6.4 the noise generators and §4.6.3 `ac_stim`, over `Air.Device.noise`
-//! (old: `src/codegen/device/codegen/noise.zig`, `src/analog/noise_op.zig`).
+//! (old: `old-final:src/codegen/device/codegen/noise.zig`, `old-final:src/analog/noise_op.zig`).
 //! A generator's placement (the branch it stamps) and its linear factor are
 //! not precomputed by Sema (`Air.Device.Noise`'s own doc: "the call's value
 //! reaches their sums"), so this reads them off the body: `plan` finds,

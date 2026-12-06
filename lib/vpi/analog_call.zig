@@ -1,7 +1,7 @@
 //! An analog system task or function call while it runs: its arguments,
 //! returned value, output arguments (§12.22.2) and derivative objects
 //! (§12.22.1, §12.32.2), as the routines read and put them (old
-//! `src/vpi/analog_call.zig`).
+//! `old-final:src/vpi/analog_call.zig`).
 //! Cites: VAMS-2023 §12.22.1, §12.22.2, §12.30, §12.32.2, §12.32.3.
 //!
 //! Contents:

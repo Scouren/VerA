@@ -1,14 +1,14 @@
 # DV-C census: where the new side's device code and build go
 
-Measured 2026-11-27 with `vera-next` built `-Doptimize=ReleaseFast` from `f58247d5` (P1's commits
+Measured 2026-11-27 with `vera` built `-Doptimize=ReleaseFast` from `f58247d5` (P1's commits
 change no compiler source), harness `tools/bench/dv0.py census` at the P1 commits, on a shared
 4-core, 15 GB machine. Each device builds through `--emit-so` under the work tree's
-`lib/std/osdi.zig`, with the evalQ adapter `dv0_zig.py` appends (vera-next does not have its OSDI
+`lib/std/osdi.zig`, with the evalQ adapter `dv0_zig.py` appends (vera does not have its OSDI
 backend yet). `origin_census.py` groups the functions by origin; `run` and `fast` (codegen/zig's
 per-iterate wrappers around `core`) count as device hot.
 
 Reproduce: `BENCH_RTIME=<rtime built> flock ~/.cache/vera-heavy.1.lock nix develop -c python3 -I
-tools/bench/dv0.py census zig-out/bin/vera-next OUT.tsv`.
+tools/bench/dv0.py census zig-out/bin/vera OUT.tsv`.
 
 ## Shares of machine instructions (IR given to LLVM in brackets)
 

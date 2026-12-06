@@ -492,7 +492,7 @@ fn warnNotFinite(wip: *Diag.Wip, air: Air, ip: *const InternPool, in: Float.Inpu
 /// unbounded divisor "a computed expression" instead of recursing to it).
 /// A `load` follows the write that reaches it (`reaching`) and a `call` its
 /// arguments, as the old SSA search walked through a variable and a call's
-/// operands (`src/prove/message.zig` `unboundedLeaf`, `Prover.operands`).
+/// operands (`old-final:src/prove/message.zig` `unboundedLeaf`, `Prover.operands`).
 fn unboundedLeaf(air: Air, f: *const Float, tree: ?Tree, root: Inst.Index) ?Inst.Index {
     var stack: [leaf_stack_max]Inst.Index = undefined;
     stack[0] = root;

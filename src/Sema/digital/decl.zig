@@ -137,7 +137,7 @@ pub fn blockFrame(l: *Lower, outer: u32, i: Inst.Index) Error!u32 {
 }
 
 /// §12.5 the named blocks of a process body, made at the walk (as
-/// lib/sim/digital's elaboration binds them), so a hierarchical name in any
+/// old-final:lib/sim/digital's elaboration binds them), so a hierarchical name in any
 /// process reaches them.
 pub fn preBlocks(l: *Lower, f: u32, b: Vir.Body, depth: u32) Error!void {
     if (depth >= 1 << 12) return l.refuse("statements nested past 4096 levels");
@@ -315,7 +315,7 @@ fn externalName(vir: *const Vir, p: Inst.Index) ?Vir.String {
 // judged; add each with its fixture.
 /// IEEE 1364-2005 §3.8 `attr_spec ::= attr_name [ = constant_expression ]`:
 /// rejects the first spec of `attrs` whose value is no constant, at the
-/// value, as lib/sim/digital's `constness.checkAttributes`. A mixed
+/// value, as old-final:lib/sim/digital's `constness.checkAttributes`. A mixed
 /// design's are the analog compile's to judge.
 fn attrValues(l: *Lower, f: u32, vir: *const Vir, attrs: Vir.List(Inst.Attr)) Error!void {
     if (l.options.mixed) return;
@@ -615,7 +615,7 @@ fn signal(w: *Walk, f: u32, first: Inst.Index, decls: []const Inst.Index, conn: 
     const c = conn orelse return;
     if (dir != .output) {
         if (c.actual == .none) return;
-        // At the list of ports' entry naming it, as lib/sim/digital reports.
+        // At the list of ports' entry naming it, as old-final:lib/sim/digital reports.
         const entry: Inst.Ref = for (vir.body(w.list)) |p| {
             if (Lower.tag(vir, p) != .port) continue;
             const v = vir.body(Lower.payload(vir, Inst.Port, p).value);

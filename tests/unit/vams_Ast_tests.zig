@@ -1,6 +1,6 @@
 //! Spec examples of `Ast.parse`: VAMS text in, the tree's shape or its
 //! first error out, each case citing the clause it reads. Ported from the
-//! old parser's tests (tests/unit/parser_tests.zig and lib/frontend/parser
+//! old parser's tests (tests/unit/parser_tests.zig and old-final:lib/frontend/parser
 //! test blocks), adapted to a tree that folds and resolves nothing.
 //! Cites: the clauses each test names.
 //!
@@ -508,7 +508,7 @@ test "§10.6 / IEEE 1364-2005 §19.11 keyword sets, as the old parser's tests re
 test "IEEE 1364-2005 annex B: a strength keyword names no instance; a name that only starts with one does" {
     // `small`, `medium` and `large` (A.2.2.2 charge strengths) are
     // reserved, so `kid small ();` is no module instantiation in either
-    // keyword set; the old parser refuses it alike (lib/frontend/keyword.zig).
+    // keyword set; the old parser refuses it alike (old-final:lib/frontend/keyword.zig).
     for ([_]Ast.KeywordSet{ .v1364_2005, .vams_2023 }) |set| {
         _ = try firstError("module kid; endmodule module top; if (1) kid small (); endmodule", set);
         _ = try firstError("module kid; endmodule module top; kid large (); endmodule", set);

@@ -1,6 +1,6 @@
 //! `zig build rtlil-equiv`: VerA's own `--emit-rtlil` inputs
 //! (`tests/rtlil/*.v`) through Yosys's equivalence check. Oracle: Yosys
-//! (`golden/yosys.zig`) proves `vera-next`'s RTLIL of each input equivalent
+//! (`golden/yosys.zig`) proves `vera`'s RTLIL of each input equivalent
 //! to its `.expected.il`, recorded once by the old driver (`# recorded by
 //! vera <sha>`, B2); and the same check refuses planted faults (the
 //! recorded text of `counter.v` with its `&q` turned into `|q`, and its
@@ -20,7 +20,7 @@ const options = @import("golden_options");
 const repo_env = @import("env");
 const yosys = @import("golden/yosys.zig");
 
-/// tests/rtlil/lifted: the inputs only vera-next lowers: the old driver's E1243
+/// tests/rtlil/lifted: the inputs only vera lowers: the old driver's E1243
 /// (an out-of-range constant select reads x, IEEE 1364-2005 §5.2.1), E1275
 /// (a fold limit) and E1200 (a file with natures and no analog content).
 const lifted = [_][]const u8{ "constant_select_out_of_range", "constant_wider_than_fold_limit", "mixed_signal_description" };
@@ -66,13 +66,13 @@ fn swapArms(arena: std.mem.Allocator, text: []const u8) ![]const u8 {
     return c;
 }
 
-test "rtlil-equiv: vera-next's RTLIL of tests/rtlil is Yosys-equivalent to the recorded text, and a planted fault is not" {
+test "rtlil-equiv: vera's RTLIL of tests/rtlil is Yosys-equivalent to the recorded text, and a planted fault is not" {
     var arena_state: std.heap.ArenaAllocator = .init(std.heap.smp_allocator);
     defer arena_state.deinit();
     const a = arena_state.allocator();
     const io = std.testing.io;
     const work = try std.fs.path.join(a, &.{ repo_env.repoRoot(), "zig-out", "rtlil-equiv" });
-    const new_exe = try Io.Dir.cwd().realPathFileAlloc(io, options.vera_next, a);
+    const new_exe = try Io.Dir.cwd().realPathFileAlloc(io, options.vera_exe, a);
     var failed: u32 = 0;
     for ([_][]const u8{ "counter", "fold_1364", "null_ports" }) |stem| {
         const src = try std.fmt.allocPrint(a, "{s}/tests/rtlil/{s}.v", .{ repo_env.repoRoot(), stem });
@@ -89,7 +89,7 @@ test "rtlil-equiv: vera-next's RTLIL of tests/rtlil is Yosys-equivalent to the r
             try std.testing.expect(!std.mem.eql(u8, flipped, rec));
             try std.testing.expect(try yosys.equivalent(a, io, options.yosys, work, flipped, new) != null);
             // The structural canary: the case's two arms swapped (the
-            // shape vera-next rebuilds from pcs), in the recorded text and
+            // shape vera rebuilds from pcs), in the recorded text and
             // in new's.
             for ([_][]const u8{ rec, new }) |text| {
                 const swapped = try swapArms(a, text);

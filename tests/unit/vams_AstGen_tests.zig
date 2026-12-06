@@ -1,6 +1,6 @@
 //! AstGen's spec examples: small sources in, their Vir dump (goldens whose
 //! expected text was written by hand from the source) or their per-file
-//! codes out. The oracle for the corpus is `tests/differential/astgen.zig`.
+//! codes out. The oracle for the corpus is `old-final:tests/differential/astgen.zig`.
 //! Cites the clause each test names.
 //!
 //! Contents: tests only.

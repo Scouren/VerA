@@ -1,7 +1,7 @@
 //! Where a Vir instruction, or a part of one (`Zcu.Part`), was written:
 //! a token of the unit's tree, as the old compilers placed a report. One
 //! answer for the driver (`src/Compilation.zig`) and for the
-//! oracles that compare a report's byte (diff-sim).
+//! oracles that compare a report's byte (the golden snapshots).
 //! Cites no LRM clause: the reports cite theirs.
 //!
 //! Contents:
@@ -113,8 +113,7 @@ pub const Place = struct { name: []const u8, text: []const u8, offset: u32 };
 /// Fills each `Device.displays` row's `file` and `line` (§9.4's
 /// `say_sites`, §9.7.3's `status_sites`) from where its call was written:
 /// `where.place(file, src)` answers a `Analysis.Src` with its `Place` or
-/// null, each pipeline through its own preprocessor's map (the driver's,
-/// diff-codegen's `sides.zig`). A row whose call has no place keeps "" and 0.
+/// null, each pipeline through its own preprocessor's map (the driver's). A row whose call has no place keeps "" and 0.
 pub fn placeDisplays(gpa: std.mem.Allocator, ip: *InternPool, device: *Air.Device, srcs: []const Sema.Analysis.Src, where: anytype) std.mem.Allocator.Error!void {
     for (device.displays.items(.call), device.displays.items(.file), device.displays.items(.line)) |call, *file, *line| {
         assert(@backingInt(call) < srcs.len);
@@ -382,7 +381,7 @@ fn partText(src: [:0]const u8, tag: Inst.Tag, p: Zcu.Part) ![]const u8 {
 }
 
 test "Part.arg, .event, .item and .first point at the old side's token" {
-    // Oracle: the old `src/analog` reports' `mainTok(arg)` and the
+    // Oracle: the old `old-final:src/analog` reports' `mainTok(arg)` and the
     // attribute's or target's first token, by hand on each text.
     const m = "module m(p, n); inout p, n; electrical p, n; real x; ";
     try std.testing.expectEqualStrings("-", try partText(m ++ "analog I(p, n) <+ absdelay(V(p, n), -2n); endmodule", .call_sys, .{ .arg = 1 }));

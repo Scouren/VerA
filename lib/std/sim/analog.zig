@@ -1,4 +1,4 @@
-//! A run beside an analog solver (the old `lib/sim/digital/analog_link.zig`):
+//! A run beside an analog solver (the old `old-final:lib/sim/digital/analog_link.zig`):
 //! the slots an analog block reads (an implicit D2A), the event terms an
 //! analog event control waits on (an explicit D2A), the analog values
 //! written back (A2D) and the analog events delivered to digital waiters.

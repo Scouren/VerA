@@ -6,7 +6,7 @@
 //! §4.3 function is the one a device computes (`math.zig`: Gompute's math,
 //! which the rewrite's family takes its primitives from too,
 //! `RefOptions.math`; or the `std.math` call for asin, acos and hypot), and
-//! abs as `F.zAbs` (diff-kernels' fold-equals-device test).
+//! abs as `F.zAbs` (test-kernels-ref' fold-equals-device test).
 //! Cites: VAMS §2.7 (string operands), §3.2 (the 32-bit integer wrap),
 //! §3.3 (Table 3-3), §4.2.1.1, §4.2.1.3, §4.2.4-§4.2.12, §4.3 (Tables 4-14
 //! and 4-15), A.8.6; IEEE 1364-2005 §5.1.5 (Table 5-6), §5.1.12, §17.11.1

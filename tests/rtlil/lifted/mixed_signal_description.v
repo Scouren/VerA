@@ -1,5 +1,5 @@
 // --emit-rtlil: natures and a discipline beside a module with no analog
-// content: the old driver refused the file (E1200); vera-next lowers the
+// content: the old driver refused the file (E1200); vera lowers the
 // module (rest.md NX8, Q13). Gold: Yosys's read_verilog from `module`.
 //! lrm 7
 nature Voltage;

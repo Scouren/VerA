@@ -1,8 +1,6 @@
-//! `.v` contract devices driven the way an analog host drives them, built
-//! twice: `test-vdev` over the old pipeline's (`rt.Device`, from `vera
-//! --emit-zig design.v`), `test-vdev-next` over the new one's
-//! (`std_sim.Device`, from `vera-next --emit-zig design.v`), each the other's
-//! twin through the same steps: ARPice's operating point,
+//! `.v` contract devices driven the way an analog host drives them
+//! (`std_sim.Device`, from `vera --emit-zig design.v`; `test-vdev`), through
+//! the steps the old pipeline's twin (old-final's `rt.Device`) took: ARPice's operating point,
 //! where a converged solve runs `updateState` (reverting an earlier attempt
 //! first) and a request is one more iterate; and its transient, which
 //! clamps each step to `pendingBreakpoint`, shrinks a step whose crossing ran

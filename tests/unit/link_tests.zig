@@ -1,5 +1,5 @@
 //! `link` through its public API, against a real `zig`: the spec examples
-//! of `tests/unit/zigbuild_tests.zig` and `src/zigbuild/library.zig`,
+//! of `tests/unit/zigbuild_tests.zig` and `old-final:src/zigbuild/library.zig`,
 //! ported. The oracles: the built code run (each library is dlopened and
 //! called), the bytes a cache hit must have copied, the compiler's own
 //! report, the files read back, and 1 job against N for the same bytes

@@ -118,7 +118,7 @@ pub fn param(l: *Lower, f: u32, i: Inst.Index) Error!u32 {
     const vir = l.virOf(f);
     const p = Lower.payload(vir, Inst.Param, i);
     // VAMS §7.2.2 a mixed design's string and array parameters are the
-    // analog block's (lib/sim/digital's mixed elaboration skips them).
+    // analog block's (old-final:lib/sim/digital's mixed elaboration skips them).
     if (l.options.mixed and (p.dims.len != 0 or p.flags.storage == .string)) return none;
     if (p.dims.len != 0) return l.refuse("a parameter array");
     // Its own value lands in its slot, which the mixed host rewrites: no fold.
@@ -308,7 +308,7 @@ fn scopedDefparam(l: *Lower, f: u32, p: Inst.Param) Error!?InternPool.Index {
     return null;
 }
 
-/// lib/sim/digital's rules on the value parameter `i` takes: a defparam's
+/// old-final:lib/sim/digital's rules on the value parameter `i` takes: a defparam's
 /// is constant and reaches no local parameter (§12.2); its own default
 /// names only parameters declared before it (§4.10.1), and is constant.
 /// ponytail: a `#()` override's value is elaboration's to judge.
@@ -323,7 +323,7 @@ fn paramValueRules(l: *Lower, f: u32, i: Inst.Index, p: Inst.Param) Error!void {
         const dvir = zcu.fileVir(src.file);
         const di = src.src.toIndex() orelse return;
         if (p.flags.kind == .localparam or p.flags.local) {
-            // At the defparam, as lib/sim/digital reports it.
+            // At the defparam, as old-final:lib/sim/digital reports it.
             l.why = try std.fmt.allocPrint(l.a, "§12.2: `{s}` is a local parameter, which a defparam cannot override", .{name});
             const tree = l.options.sources[@backingInt(src.file)].tree;
             // Its target's first token: back from the `=` past the path.
@@ -349,7 +349,7 @@ fn paramValueRules(l: *Lower, f: u32, i: Inst.Index, p: Inst.Param) Error!void {
         if (o.kind == .name) return l.reject(f, o.inst.toRef(), neither);
         return l.reject(f, i.toRef(), "a constant expression is required here");
     }
-    // A specify parameter may name one declared after it (lib/sim/digital).
+    // A specify parameter may name one declared after it (old-final:lib/sim/digital).
     if (p.flags.kind != .specparam) if (try laterParam(l, f, value, l.srcOffset(f, i))) |o| return l.reject(f, o.toRef(), neither);
     // §4.10.3 "module parameters shall not be assigned a constant expression
     // that includes any specify parameters".

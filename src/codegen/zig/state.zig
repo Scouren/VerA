@@ -2,7 +2,7 @@
 //! `Instance` field the body starts from (`Function` reads it into the
 //! slot), `core` returns it, `updateState` writes it back at an accepted
 //! point, and `State` keeps the last committed copy for `stateCtl`'s
-//! revert (the old device's `held` protocol, `src/codegen/device/codegen/
+//! revert (the old device's `held` protocol, `old-final:src/codegen/device/codegen/
 //! state.zig`). Fields are named `<name>__held`, a held array's one
 //! `[n]` field (DV1: indexed in a loop, never one field per element); no
 //! host reads them by name. The §9.21.1 `$table_model`

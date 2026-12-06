@@ -17,7 +17,7 @@ pub const HostCall = *const fn (?*anyopaque, usize, usize, [*]const f64, usize, 
 /// `(ctx, inst, k, j, args, n, partials)`.
 pub const HostOut = *const fn (?*anyopaque, usize, usize, usize, [*]const f64, usize, [*]f64) callconv(.c) f64;
 
-/// The library's entry points (old `src/vpi/analog.zig` `Lib`, one symbol).
+/// The library's entry points (old `old-final:src/vpi/analog.zig` `Lib`, one symbol).
 pub const VpiLib = extern struct {
     /// Opens an analysis of device `AnalysisKind` ordinal `kind`: the card,
     /// the instance and the unknowns afresh.

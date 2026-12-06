@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""tidy_devices.py (K3): tools/perf_tidy.py over the devices vera-next emits, as hot files.
+"""tidy_devices.py (K3): tools/perf_tidy.py over the devices vera emits, as hot files.
 
-Each tests/bench/*.va goes through `vera-next --emit-zig`; the text is linted as if it carried
+Each tests/bench/*.va goes through `vera --emit-zig`; the text is linted as if it carried
 `// tidy: hot-file` (every function a hot path), without the path heuristics (a name holding
 `bench` would make it test code). A finding is dropped only by a row of tools/bench/perf_tidy.allow:
 `rule<TAB>regex<TAB>reason`, the regex searched in the finding's source line; a row without a reason,
@@ -54,7 +54,7 @@ def lint(name, text, allow, used):
 def emit(vera, va):
     r = subprocess.run([vera, '--emit-zig', va], capture_output=True, text=True)
     if r.returncode != 0:
-        sys.exit(f'vera-next --emit-zig {va} failed: {r.stderr[-800:]}')
+        sys.exit(f'vera --emit-zig {va} failed: {r.stderr[-800:]}')
     return r.stdout
 
 

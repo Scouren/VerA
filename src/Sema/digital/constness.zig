@@ -1,4 +1,4 @@
-//! lib/sim/digital's constant expression (its `constness.zig`), judged on
+//! old-final:lib/sim/digital's constant expression (its `constness.zig`), judged on
 //! Vir: an expression in, the first operand that keeps it from being a
 //! constant out (a name that is no parameter or genvar, a user function
 //! call, a system function that reads the clock, a file, a queue, a
@@ -37,7 +37,7 @@ pub const Offender = struct {
 /// The most nested bodies a function's walk enters.
 const depth_max = 4096;
 
-/// The system functions lib/sim/digital's `SysFn.constant` refuses: a clock
+/// The system functions old-final:lib/sim/digital's `SysFn.constant` refuses: a clock
 /// query, a plusarg, a file or queue operation, a distribution draw, a
 /// driver query.
 const not_constant = [_][]const u8{
@@ -107,7 +107,7 @@ pub fn readsSpecparam(l: *Lower, vir: *const Vir, r: Inst.Ref) Error!bool {
 
 /// IEEE 1364-2005 §10.4.5: every function call in `r` (of frame `f`), made
 /// during elaboration, is a constant function's; else rejected at the call,
-/// as lib/sim/digital's `earlyFrame` did.
+/// as old-final:lib/sim/digital's `earlyFrame` did.
 pub fn constantCalls(l: *Lower, f: u32, r: Inst.Ref) Error!void {
     const vir = l.virOf(f);
     const root = r.toIndex() orelse return;
@@ -139,7 +139,7 @@ fn functionOf(vir: *const Vir, i: Inst.Index) ?Inst.Index {
     return if (Lower.tag(vir, d) == .function) d else null;
 }
 
-/// Why function `fd` is no §10.4.5 constant function, in lib/sim/digital's
+/// Why function `fd` is no §10.4.5 constant function, in old-final:lib/sim/digital's
 /// words, or null when it is one: every name it reads is its own (a
 /// formal, a local, its result) or a parameter, it holds no hierarchical
 /// reference, every function it calls is a constant function, and no
@@ -154,7 +154,7 @@ fn notConstant(l: *Lower, vir: *const Vir, fd: Inst.Index, seen: *std.AutoHashMa
     try gather(l, vir, fp.body, &own, 0);
     var mine: std.AutoHashMapUnmanaged(Inst.Index, void) = .empty;
     // The names no read is of: a hierarchical name's head, a `disable`'s
-    // block or task (§10.3, a statement's target, as lib/sim/digital's walk
+    // block or task (§10.3, a statement's target, as old-final:lib/sim/digital's walk
     // of expressions never saw it).
     var heads: std.AutoHashMapUnmanaged(Inst.Index, void) = .empty;
     for (own.items) |i| {

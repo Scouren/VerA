@@ -2,7 +2,7 @@
 //! instance's named events, tasks and functions (with their io
 //! declarations and variables), continuous assignments and processes, and
 //! every statement and expression under them, as old
-//! `src/vpi/code_module.zig`, `code_stmt.zig` and `code_expr.zig` built
+//! `old-final:src/vpi/code_module.zig`, `code_stmt.zig` and `code_expr.zig` built
 //! them, from the module's Vir and the lowering's sites: a statement is
 //! `Class.stmt` at its first pc, a process `Class.process`, an expression
 //! `Class.expr` over the row Sema retained for it (`Class.none` when none

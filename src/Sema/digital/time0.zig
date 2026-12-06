@@ -59,7 +59,7 @@ pub fn finish(l: *Lower, p: *Program) Error!void {
         try signals.appendNTimes(l.a, .{}, n.width);
         const at: u32 = @intCast(resolved.items.len);
         const value = try std_sim.logic.filled(l.a, n.width, false, .z);
-        // §7.9 the first resolution (lib/sim/digital's `resolution.initial`);
+        // §7.9 the first resolution (old-final:lib/sim/digital's `resolution.initial`);
         // a wreal keeps its 0.0 (VAMS §3.7).
         if (n.kind != .trireg and n.kind != .wreal) {
             const sigs = signals.items[sig_at..][0..n.width];
@@ -75,7 +75,7 @@ pub fn finish(l: *Lower, p: *Program) Error!void {
                         const dx = p.driver_init[d.init + Program.words(d.width) ..][0..Program.words(d.width)];
                         // §8.5 a sequential UDP's initial state is published
                         // by its first run at time 0, a change from x that a
-                        // process armed before it sees (lib/sim/digital's
+                        // process armed before it sees (old-final:lib/sim/digital's
                         // `resolution.initial`; ivtest br_ml20190806a).
                         const bit = if (d.source == .udp and d.source.udp.sequential) .x else std_sim.logic.planeBit(dv[b / 64] >> @intCast(b % 64), dx[b / 64] >> @intCast(b % 64));
                         const c: net.Signal = if (d.init_or_z and bit != .z) .orZ(bit, d.s0, d.s1) else .of(bit, d.s0, d.s1);
@@ -128,7 +128,7 @@ pub fn finish(l: *Lower, p: *Program) Error!void {
 // ---- private ----
 
 /// §7.6 every switch-joined net resolved once at time 0, by the run's own
-/// group resolution over the drivers' time-0 values (lib/sim/digital's
+/// group resolution over the drivers' time-0 values (old-final:lib/sim/digital's
 /// elaboration does the same): its slot, signals and resolution as the
 /// group leaves them.
 fn switchJoined(l: *Lower, p: *Program) Error!void {

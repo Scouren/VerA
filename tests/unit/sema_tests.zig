@@ -1,7 +1,7 @@
 //! Elaboration's spec examples: small sources in, their instance tree (one
 //! `path module` line per instance, depth first) or their codes out. Each
 //! expected tree is written by hand from the clause it cites; the oracle
-//! for the corpus is `tests/differential/elab.zig`.
+//! for the corpus is `old-final:tests/differential/elab.zig`.
 //!
 //! Contents: tests only.
 
@@ -288,7 +288,7 @@ test "§9.18 Table 9-29 composes the hierarchical system parameters; one outside
 }
 
 test "§6.3.3/§9.18 a hierarchical system parameter given twice in one override list is E0908, as an ordinary one is" {
-    // Provenance: P7 harvest, src/elab/override.zig:309 (the old elaborator's
+    // Provenance: P7 harvest, old-final:src/elab/override.zig:309 (the old elaborator's
     // E0908 case), where the old side refused and the new one accepted.
     // Oracle: the old elaborator, and this file's §6.3 E0908 row for `.a`.
     try expectCodes(
@@ -484,7 +484,7 @@ test "IEEE 1364-2005 §12.2.1 a defparam reaching out of its array element or ge
 
 test "§6.3.1 a defparam of a `$` name that is no §9.18 system parameter claims nothing: E0907 names its path in the design" {
     // Oracle: the old driver on ch06_hierarchy/unknown_geometry_system_
-    // parameter_rejected.va (diff-comp): no module declares a `$` name, so
+    // parameter_rejected.va (the old differential gate): no module declares a `$` name, so
     // no instance claims `child.$temperature` and it "names no parameter of
     // the elaborated design".
     var o = try elab("module child; endmodule module top; child c(); defparam c.$temperature = 300; endmodule", .{});
@@ -553,13 +553,13 @@ test "Annex F.2.1 step 3 an out-of-context declaration overrides a net's discipl
     try expectCodes(prelude ++ "module top; leaf u(n); rot u.p; endmodule", .{}, &.{.E0375});
     try expectCodes(prelude ++ "module top; leaf u(n); rot $root.top.u.p; endmodule", .{}, &.{.E0375});
     // §3.11.1 Domainless Discipline Rule: no nature, no domain, compatible
-    // with all. Provenance: P7 harvest, src/elab/elaborate.zig:599 (the old
+    // with all. Provenance: P7 harvest, old-final:src/elab/elaborate.zig:599 (the old
     // elaborator's Annex F.2 case, which accepted it).
     try expectCodes(prelude ++ "discipline dl; enddiscipline\nmodule top; leaf u(n); dl u.p; endmodule", .{}, &.{});
 }
 
 test "§3.9 a digital gate's terminal on a continuous net with no default_discipline in force is E0960" {
-    // Provenance: P7 harvest, src/elab/insert.zig:439 (the old elaborator's
+    // Provenance: P7 harvest, old-final:src/elab/insert.zig:439 (the old elaborator's
     // §7.8.5.1 case without its `default_discipline), and the fixture
     // ch03_data_types/digital_primitive_on_mixed_net_rejected.va. Oracle:
     // §3.9 "If not specified, an error will result during discipline

@@ -716,14 +716,14 @@ pub const CheckEvent = struct { slot: u32 = 0, lo: u32 = 0, width: u32 = 0, mask
 
 /// IEEE 1364-2005 §15 one timing check of one instance: its command, its
 /// reference [0] and data [1] events, its limits in ticks (by kind, as
-/// lib/sim/digital's `tchk.Tchk.lim`), its notifier slot (`none`), its
+/// old-final:lib/sim/digital's `tchk.Tchk.lim`), its notifier slot (`none`), its
 /// stamp- and checktime conditions, §15.3.2's flags, and §15.5.1's delays
 /// of each event's signal.
 pub const Check = struct {
     kind: Kind,
     /// The instance whose specify block wrote it.
     scope: u32 = 0,
-    /// W1199's quoted name, Sema's words for lib/sim/digital's own:
+    /// W1199's quoted name, Sema's words for old-final:lib/sim/digital's own:
     /// `` `$setup` in b_15_2_1_setup.u ``, the system task name and the
     /// scope's path (`Zcu.PathFormatter`), in `string_bytes`.
     name: List = .empty,

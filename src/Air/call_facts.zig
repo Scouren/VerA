@@ -4,10 +4,10 @@
 //! as `.calls`, so `rate`'s W0650 culprit-naming (`verdict.zig`) reads a
 //! modelled range instead of `.unknown` for `analysis()`, `$vt`, `limexp`
 //! and the rest.
-//! Cites: old `src/prove/transfer.zig:75-115` `callAbstract` (`range`),
-//! `src/prove/invariance.zig:355-384` `callInvariant` (`invariant`),
-//! `src/prove/timepoint.zig:100-112` `callTimepoint` (`timepoint`),
-//! `src/prove/invariance.zig:396-404` `initCond` (`first_point`).
+//! Cites: old `old-final:src/prove/transfer.zig:75-115` `callAbstract` (`range`),
+//! `old-final:src/prove/invariance.zig:355-384` `callInvariant` (`invariant`),
+//! `old-final:src/prove/timepoint.zig:100-112` `callTimepoint` (`timepoint`),
+//! `old-final:src/prove/invariance.zig:396-404` `initCond` (`first_point`).
 //!
 //! Two gaps, both resolved toward the conservative default (`false`), never
 //! a guess, because nothing downstream of this table may read a stale value

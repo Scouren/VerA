@@ -1,4 +1,4 @@
-//! The old `src/prove` tests as hand-built structured Air: the verdict's
+//! The old `old-final:src/prove` tests as hand-built structured Air: the verdict's
 //! cases (`proof.zig`, `domain.zig`, `verdict.zig`, `seed.zig`), if-
 //! conversion's shapes (`ifconv.zig`) and the setup tier's (`invariance.zig`,
 //! `timepoint.zig`, `held.zig`). Each expectation is the LRM's answer

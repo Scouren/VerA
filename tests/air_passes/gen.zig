@@ -2,11 +2,16 @@
 //! in, a well-formed structured `Air` (`Air.Verify` accepts every one) and
 //! the host contract its samples honour out. A program reads three real
 //! parameters with §3.4.2 range shapes and two §4.4 probes; computes over
-//! the Table 4-14/4-15 math, `+ - * /`, integer casts and arithmetic, `?:`
+//! the Table 4-14/4-15 math, `+ - * /`, integer casts, arithmetic,
+//! comparisons, logic, bitwise operators, shifts and `**`, `?:`
 //! as a `select`; guards a domain-restricted call by a comparison on its
 //! operand (`if (x > c) ln(x)`, the shape a guard fact exists to prove) in
 //! a `block` + `cond_br` with a result; writes and reads real slots in
-//! nested bodies; runs counted `while` loops (a counter slot, 1-3 trips);
+//! nested bodies, and the elements of a §3.2.2 real or integer array at
+//! integer indexes in and out of it; builds
+//! §3.2.2 array versions by `anew` and `store` and reads their elements;
+//! calls the `calls` callees, whose host (`host`) answers inside each
+//! one's facts; runs counted `while` loops (a counter slot, 1-3 trips);
 //! and returns a sum over its values and slots. A sample draws each
 //! parameter inside its range and each probe inside the host's bound, or
 //! from a wide spread of finite doubles when there is none. A box sample
@@ -19,6 +24,7 @@
 //! Contents:
 //! - `pub const params_n`, `pub const probes_n`, `pub const Shape = enum`
 //! - `pub const Program = struct` (`deinit`)
+//! - `pub const calls: [6]Air.CallFacts`, `pub fn host(clock: *u32) interp.Calls`
 //! - `pub fn generate(gpa: Allocator, ip: *InternPool, r: std.Random) !Program`
 //! - `pub fn sample(p: *const Program, r: std.Random, args: *[params_n]interp.Value, probes: *[probes_n]f64) void`
 //! - `pub fn sampleBox(p: *const Program, r: std.Random, bound: f64, args: *[params_n]interp.Value, probes: *[probes_n]f64) void`
@@ -34,6 +40,24 @@ const InternPool = @import("intern_pool");
 const Interval = Air.Interval;
 const interp = Air.interp;
 const Inst = Air.Inst;
+
+/// What the passes know of the callees a program calls (`Air.Call.callee`);
+/// callee `calls.len` is past the table, an unknown call.
+pub const calls = [_]Air.CallFacts{
+    .{},
+    .{ .range = .positive, .invariant = true },
+    .{ .range = .non_negative, .timepoint = true },
+    .{ .range = .unit, .invariant = true },
+    .{ .range = .finite },
+    .{ .range = .int, .invariant = true },
+};
+
+/// The host's answers to `calls`, for `interp.Inputs.calls`. `clock`
+/// advances with every call, and a callee not `invariant` reads it: its
+/// value moves from one call to the next, as a simulator's may.
+pub fn host(clock: *u32) interp.Calls {
+    return .{ .ctx = clock, .value = hostValue };
+}
 
 /// Real parameters (`arg` 0..2) and probes (`probe` 0..1) a program reads.
 pub const params_n = 3;
@@ -66,7 +90,7 @@ const unary_ops = [_]Inst.Tag{ .exp, .ln, .sqrt, .sin, .cos, .tanh, .atan, .asin
 const binary_ops = [_]Inst.Tag{ .fadd, .fsub, .fmul, .fdiv, .pow, .fmin, .fmax, .hypot, .atan2, .fmod };
 const guarded_ops = [_]Inst.Tag{ .ln, .log10, .sqrt, .acosh, .ln1p, .asin, .atanh };
 const cmp_ops = [_]Inst.Tag{ .flt, .fgt, .fle, .fge, .feq, .fne };
-const int_ops = [_]Inst.Tag{ .iadd, .isub, .imul, .idiv, .imod, .imin, .imax, .iabs, .ineg };
+const int_ops = [_]Inst.Tag{ .iadd, .isub, .imul, .idiv, .imod, .imin, .imax, .iabs, .ineg, .ipow, .igt, .ile, .ige, .ieq, .logand, .logor, .bitand, .bitor, .bitxor, .bitxnor, .bitnot, .shl, .shr };
 const real_consts = [_]f64{ 0.0, 1.0, -1.0, 0.5, 2.0, -0.0, 1e300, 3.0 };
 
 const Gen = struct {
@@ -78,6 +102,8 @@ const Gen = struct {
     reals: std.ArrayList(Inst.Ref) = .empty,
     ints: std.ArrayList(Inst.Ref) = .empty,
     slots: std.ArrayList(Inst.Index) = .empty,
+    /// §3.2.2 the declared array: `count` consecutive slots from `base`.
+    array: struct { base: Inst.Index, count: u32, int: bool } = undefined,
     made: u32 = 0,
 
     fn deinit(g: *Gen) void {
@@ -117,7 +143,7 @@ const Gen = struct {
         for (0..n) |_| {
             if (g.made >= statements_max) return;
             g.made += 1;
-            const pick = g.r.uintLessThan(u8, 12);
+            const pick = g.r.uintLessThan(u8, 15);
             switch (pick) {
                 0, 1, 2 => try g.reals.append(g.gpa, try g.un(body, unary_ops[g.r.uintLessThan(usize, unary_ops.len)], try g.real())),
                 3, 4 => try g.reals.append(g.gpa, try g.bin(body, binary_ops[g.r.uintLessThan(usize, binary_ops.len)], try g.real(), try g.real())),
@@ -131,6 +157,9 @@ const Gen = struct {
                 8 => try g.reals.append(g.gpa, try g.un(body, .load, .fromIndex(g.slots.items[g.r.uintLessThan(usize, g.slots.items.len)]))),
                 9, 10 => if (depth < depth_max) try g.guarded(body, depth),
                 11 => if (depth < depth_max) try g.loop(body, depth),
+                12 => try g.element(body),
+                13 => try g.version(body),
+                14 => try g.call(body),
                 else => unreachable,
             }
         }
@@ -143,6 +172,55 @@ const Gen = struct {
         const v = if (Air.tag_info.get(op).class == .un_op) try g.un(body, op, try g.int()) else try g.bin(body, op, try g.int(), try g.int());
         try g.ints.append(g.gpa, v);
         try g.reals.append(g.gpa, try g.un(body, .if_cast, v));
+    }
+
+    /// An element of the declared array at an integer that may lie outside
+    /// it: read (`eload`) or written (`eassign`).
+    fn element(g: *Gen, body: *std.ArrayList(Inst.Index)) !void {
+        const a = g.array;
+        const index = try g.int();
+        if (g.r.boolean()) {
+            const v = if (a.int) try g.int() else try g.real();
+            const at = try g.b.addExtra(g.gpa, Air.ElemAssign{ .base = a.base, .count = a.count, .value = v });
+            _ = try g.add(body, .{ .tag = .eassign, .data = .{ .pl_op = .{ .operand = index, .payload = at } } });
+            return;
+        }
+        const e = try g.eload(body, index);
+        try (if (a.int) &g.ints else &g.reals).append(g.gpa, e);
+    }
+
+    /// §3.2.2 array versions: a fresh one, up to two `store`s each from
+    /// the one before (a version is dead once stored from), and an element
+    /// of the last at an index that may lie outside it.
+    fn version(g: *Gen, body: *std.ArrayList(Inst.Index)) !void {
+        const ints = g.r.boolean();
+        const ty = try g.ip.get(g.gpa, .{ .array_type = .{ .len = 1 + g.r.uintLessThan(u32, 3), .elem = if (ints) .integer_type else .real_type } });
+        var v = try g.add(body, .{ .tag = .anew, .data = .{ .ty_pl = .{ .ty = ty, .payload = 0 } } });
+        for (0..g.r.uintLessThan(u8, 3)) |_| {
+            const at = try g.b.addExtra(g.gpa, Air.Bin{ .lhs = try g.int(), .rhs = if (ints) try g.int() else try g.real() });
+            v = try g.add(body, .{ .tag = .store, .data = .{ .pl_op = .{ .operand = v, .payload = at } } });
+        }
+        const e = try g.bin(body, if (ints) .iload else .fload, v, try g.int());
+        try (if (ints) &g.ints else &g.reals).append(g.gpa, e);
+    }
+
+    /// A call of a `calls` callee, or of the unknown one past them, over
+    /// up to two real or integer arguments, typed real or integer.
+    fn call(g: *Gen, body: *std.ArrayList(Inst.Index)) !void {
+        var args: [2]Inst.Ref = undefined;
+        const n = g.r.uintLessThan(u32, args.len + 1);
+        for (args[0..n]) |*a| a.* = if (g.r.uintLessThan(u8, 4) == 0) try g.int() else try g.real();
+        const at = try g.b.addExtra(g.gpa, Air.Call{ .callee = g.r.uintLessThan(u32, calls.len + 1), .args_len = n });
+        try g.b.extra.appendSlice(g.gpa, @ptrCast(args[0..n]));
+        const is_int = g.r.uintLessThan(u8, 4) == 0;
+        const v = try g.add(body, .{ .tag = .call, .data = .{ .ty_pl = .{ .ty = if (is_int) .integer_type else .real_type, .payload = at } } });
+        try (if (is_int) &g.ints else &g.reals).append(g.gpa, v);
+    }
+
+    fn eload(g: *Gen, body: *std.ArrayList(Inst.Index), index: Inst.Ref) !Inst.Ref {
+        const a = g.array;
+        const at = try g.b.addExtra(g.gpa, Air.Elem{ .base = a.base, .count = a.count, .zero = .fromIntern(if (a.int) .zero else .zero_real) });
+        return g.add(body, .{ .tag = .eload, .data = .{ .pl_op = .{ .operand = index, .payload = at } } });
     }
 
     fn cond(g: *Gen, body: *std.ArrayList(Inst.Index)) !Inst.Ref {
@@ -221,11 +299,20 @@ pub fn generate(gpa: Allocator, ip: *InternPool, r: std.Random) !Program {
         h.* = (try g.add(&main, .{ .tag = .alloc, .data = .{ .ty = .real_type } })).toIndex().?;
         try g.slots.append(gpa, h.*);
     }
+    g.array = .{ .base = undefined, .count = 2 + r.uintLessThan(u32, 3), .int = r.boolean() };
+    for (0..g.array.count) |k| {
+        const s = try g.add(&main, .{ .tag = .alloc, .data = .{ .ty = if (g.array.int) .integer_type else .real_type } });
+        if (k == 0) g.array.base = s.toIndex().?;
+    }
     try g.statements(&main, 0);
-    // The root reads the last values and every slot, so all are on its slice.
+    // The root reads the last values, every slot and an array element (on
+    // the oracle's slice, every element write), so all are on its slice.
     var sum = g.reals.items[g.reals.items.len - 1];
     for (g.slots.items) |s| sum = try g.bin(&main, .fadd, sum, try g.add(&main, .{ .tag = .load, .data = .{ .un_op = .fromIndex(s) } }));
     sum = try g.bin(&main, .fadd, sum, g.reals.items[r.uintLessThan(usize, g.reals.items.len)]);
+    const k: Inst.Ref = .fromIntern(try ip.get(gpa, .{ .int = .{ .ty = .integer_type, .storage = .{ .small = r.uintLessThan(u32, g.array.count) } } }));
+    const e = try g.eload(&main, k);
+    sum = try g.bin(&main, .fadd, sum, if (g.array.int) try g.un(&main, .if_cast, e) else e);
     _ = try g.add(&main, .{ .tag = .ret, .data = .{ .un_op = sum } });
     p.root = sum;
     p.air = try g.b.finish(gpa, main.items);
@@ -283,6 +370,34 @@ pub fn ranges(s: Shape) []const Interval.Range {
 }
 
 // ---- private ----
+
+/// Each callee's value over the sum of its arguments, read off the
+/// callee's row by hand (not through `Interval.call`): an `invariant`
+/// callee's a function of the arguments alone, the rest's of the clock too;
+/// inside the row's range, and reaching its ends (0, the huge, inf and NaN
+/// where the range admits them).
+fn hostValue(ctx: *anyopaque, callee: u32, args: []const interp.Value) interp.Error!interp.Value {
+    assert(callee <= calls.len);
+    const clock: *u32 = @ptrCast(@alignCast(ctx));
+    clock.* +%= 1;
+    const t: f64 = @floatFromInt(clock.* % 3);
+    var x: f64 = 0;
+    for (args) |a| x += switch (a) {
+        .real => |v| v,
+        .int => |v| @floatFromInt(v),
+        .array, .str => unreachable, // the generator passes numbers
+    };
+    const finite = math.isFinite(x);
+    return switch (callee) {
+        0 => .{ .real = 1 / (x - t) },
+        1 => .{ .real = if (finite and x != 0) @abs(x) else 1 },
+        2 => .{ .real = if (finite) @abs(x) + t else t },
+        3 => .{ .int = @intFromBool(x > 0) },
+        4 => .{ .real = if (finite) x + t else t },
+        5 => .{ .int = if (finite) math.lossyCast(i64, x) else 0 },
+        else => .{ .real = x + t }, // else: the unknown callee past the table
+    };
+}
 
 /// A finite double from a wide spread: small, log-uniform, and the edges.
 fn wide(r: std.Random) f64 {

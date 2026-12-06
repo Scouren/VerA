@@ -56,7 +56,7 @@ pub fn measure(gpa: Allocator, n_programs: u32) !Table {
         for (&params, p.shapes) |*q, s| q.* = .{ .ranges = gen.ranges(s) };
         var rated: [bounds.len]Rating = undefined;
         for (bounds, &rated, &t.rejected) |b, *o, *n| {
-            o.* = try rate(gpa, &ip, p.air, &params, &.{}, p.root, b);
+            o.* = try rate(gpa, &ip, p.air, &params, &gen.calls, p.root, b);
             n.* += @intFromBool(o.* == .rejected);
         }
         t.programs += 1;

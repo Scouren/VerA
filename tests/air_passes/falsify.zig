@@ -168,7 +168,7 @@ pub fn sweep(gpa: Allocator, plant: Plant, n_programs: u32, n_points: u32) !Stat
         try std.testing.expectEqual(@as(?Air.Verify.Violation, null), try Air.Verify.verify(gpa, p.air, &ip));
         var params: [gen.params_n]Float.Param = undefined;
         for (&params, p.shapes) |*q, s| q.* = .{ .ranges = gen.ranges(s) };
-        var f = try Float.analyze(gpa, p.air, &ip, .{ .params = &params, .roots = &.{.{ .refs = &.{p.root} }}, .unknown_bound = p.bound });
+        var f = try Float.analyze(gpa, p.air, &ip, .{ .params = &params, .roots = &.{.{ .refs = &.{p.root} }}, .calls = &gen.calls, .unknown_bound = p.bound });
         defer f.deinit(gpa);
         var arena: std.heap.ArenaAllocator = .init(gpa);
         defer arena.deinit();
@@ -216,46 +216,22 @@ pub fn report(name: []const u8, s: Stats) void {
 /// The tags with an explicit arm in `oracleSlice`'s switch; keep in step
 /// with it (the tags test fails on a non-`un_op`/`bin_op` tag in neither
 /// this nor `slice_excluded`).
-pub const slice_arms = [_]Inst.Tag{ .load, .eload, .eassign, .block, .assign, .br, .select, .arg, .probe, .alloc };
+pub const slice_arms = [_]Inst.Tag{ .load, .eload, .eassign, .block, .assign, .br, .select, .store, .call, .arg, .probe, .alloc, .anew };
 
 /// Tags outside `slice_arms` that need no arm of their own, and why.
 pub const slice_excluded = std.EnumMap(Inst.Tag, []const u8).init(.{
     .cond_br = "its condition joins through the parent walk, its arms' `br`s through `block`",
     .loop = "a body carrier with no operand; members inside it are reached by the fixpoint",
     .repeat = "a jump with no value operand",
-    .anew = "an array-allocation slot the generator never forms: oracle hole, no arm yet",
-    .store = "an element store the generator never forms: oracle hole, no arm yet",
-    .call = "a system-function call the generator never forms: oracle hole, no arm yet",
 });
 
 /// Tags the program generator never forms, and why. A line here that the
 /// generator starts to emit fails the tags test: delete it then.
 pub const generator_excluded = std.EnumMap(Inst.Tag, []const u8).init(.{
-    .igt = "integer comparison: the generator forms real-valued programs",
-    .ile = "integer comparison: see `igt`",
-    .ige = "integer comparison: see `igt`",
-    .ieq = "integer comparison: see `igt`",
-    .logand = "logical operator over integer 0/1: no statement the generator forms builds one",
-    .logor = "logical operator: see `logand`",
-    .bitand = "integer bitwise operator: generator values are real",
-    .bitor = "integer bitwise operator: see `bitand`",
-    .bitxor = "integer bitwise operator: see `bitand`",
-    .bitxnor = "integer bitwise operator: see `bitand`",
-    .bitnot = "integer bitwise operator: see `bitand`",
-    .shl = "integer shift: see `bitand`",
-    .shr = "integer shift: see `bitand`",
-    .ipow = "integer power: see `bitand`",
     .opt_barrier = "a lowering marker, not an arithmetic statement",
     .dstop = "a `$finish`-style statement: no value, outside the passes' contract",
     .path_prev = "the digital path table's read: not an analog Air statement the passes see",
     .path_acc = "the digital path table's write: see `path_prev`",
-    .anew = "array allocation: no array slot is generated",
-    .fload = "device-state read: needs a `Device` table the generator does not build",
-    .iload = "device-state read: see `fload`",
-    .store = "device-state write: see `fload`",
-    .call = "system-function call: the generator builds no `CallFacts` table",
-    .eload = "OPEN HOLE (D10, 3512085f): array slots are never generated, so Float's slot-group reads are unexercised; a generator card closes it",
-    .eassign = "OPEN HOLE: see `eload`",
 });
 
 /// The slice of `roots` as the oracle reads it, a subset of what any sound
@@ -308,7 +284,15 @@ pub fn oracleSlice(arena: Allocator, air: Air, roots: []const Inst.Ref) ![]bool 
                     const bin = air.extraData(Air.Bin, datas[i].pl_op.payload).data;
                     refs = .{ datas[i].pl_op.operand, bin.lhs, bin.rhs };
                 },
-                .arg, .probe, .alloc => {},
+                // A new array version: the old one, its index and its value.
+                .store => {
+                    const bin = air.extraData(Air.Bin, datas[i].pl_op.payload).data;
+                    refs = .{ datas[i].pl_op.operand, bin.lhs, bin.rhs };
+                },
+                .call => for (Air.operands(air.extra, .call, datas[i]).slice()) |r| {
+                    changed = mark(member, r) or changed;
+                },
+                .arg, .probe, .alloc, .anew => {},
                 else => switch (Air.tag_info.get(tags[i]).class) { // else: the rest read their operands by class
                     .un_op => refs[0] = datas[i].un_op,
                     .bin_op => refs[0..2].* = .{ datas[i].bin_op.lhs, datas[i].bin_op.rhs },
@@ -336,6 +320,7 @@ fn falsify(gpa: Allocator, ip: *const InternPool, p: *const gen.Program, claims:
     defer gpa.free(last);
     var args: [gen.params_n]Value = undefined;
     var probes: [gen.probes_n]f64 = undefined;
+    var clock: u32 = 0;
     for (0..n_points) |_| {
         _ = run_arena.reset(.retain_capacity);
         gen.sampleBox(p, r, bound, &args, &probes);
@@ -352,7 +337,7 @@ fn falsify(gpa: Allocator, ip: *const InternPool, p: *const gen.Program, claims:
             if (!g.admits(x)) break false;
         } else true;
         var w: Watch = .{ .air = p.air, .ip = ip, .claims = claims, .slice = slice, .last = last, .inside = inside, .inside_root = inside_root };
-        _ = interp.run(run_arena.allocator(), p.air, ip, .{ .args = &args, .probes = &probes, .loop_cap = loop_cap, .observe = .{ .ctx = &w, .seen = Watch.seen }, .math = .device }) catch |e| switch (e) {
+        _ = interp.run(run_arena.allocator(), p.air, ip, .{ .args = &args, .probes = &probes, .loop_cap = loop_cap, .observe = .{ .ctx = &w, .seen = Watch.seen }, .calls = gen.host(&clock), .math = .device }) catch |e| switch (e) {
             error.NoValue, error.LoopCap => {},
             error.Unsupported, error.OutOfMemory => return e,
         };

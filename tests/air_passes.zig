@@ -98,6 +98,9 @@ const Record = struct {
             };
             return;
         }
+        // An array version lives in the run's arena; its elements are
+        // held to their sequences through the `fload`s that read them.
+        if (v == .array) return;
         if (rec.watch.len != 0 and rec.watch[i]) rec.seqs[i].append(rec.arena, v) catch @panic("OOM");
     }
 };
@@ -144,10 +147,11 @@ fn invarianceSweep(gpa: Allocator, plant: bool, n_programs: u32, n_points: u32) 
     defer ip.deinit(gpa);
     var run_arena: std.heap.ArenaAllocator = .init(gpa);
     defer run_arena.deinit();
+    var clock: u32 = 0;
     for (0..n_programs) |_| {
         var p = try gen.generate(gpa, &ip, r);
         defer p.deinit(gpa);
-        var inv = try Setup.invariance(gpa, p.air, &ip, &.{});
+        var inv = try Setup.invariance(gpa, p.air, &ip, &gen.calls);
         defer inv.deinit(gpa);
         var arena: std.heap.ArenaAllocator = .init(gpa);
         defer arena.deinit();
@@ -170,7 +174,7 @@ fn invarianceSweep(gpa: Allocator, plant: bool, n_programs: u32, n_points: u32) 
             _ = run_arena.reset(.retain_capacity);
             for (seqs) |*q| q.clearRetainingCapacity();
             var rec: Record = .{ .air = p.air, .watch = watch, .seqs = seqs, .arena = a };
-            _ = interp.run(run_arena.allocator(), p.air, &ip, .{ .args = &args, .probes = &probes, .loop_cap = loop_cap, .observe = .{ .ctx = &rec, .seen = Record.seen } }) catch continue;
+            _ = interp.run(run_arena.allocator(), p.air, &ip, .{ .args = &args, .probes = &probes, .loop_cap = loop_cap, .calls = gen.host(&clock), .observe = .{ .ctx = &rec, .seen = Record.seen } }) catch continue;
             for (seqs, want, 0..) |q, *w, i| {
                 if (q.items.len == 0) continue;
                 const ref = w.* orelse {
@@ -209,7 +213,7 @@ fn heldSweep(gpa: Allocator, plant: bool, n_programs: u32, n_points: u32) !Setup
     for (0..n_programs) |_| {
         var p = try gen.generate(gpa, &ip, r);
         defer p.deinit(gpa);
-        const keep = try Setup.pruneHeld(gpa, p.air, &ip, &.{}, &p.held);
+        const keep = try Setup.pruneHeld(gpa, p.air, &ip, &gen.calls, &p.held);
         defer gpa.free(keep);
         if (plant) @memset(keep, false);
         const pruned = std.mem.count(bool, keep, &.{false});
@@ -227,15 +231,17 @@ fn heldSweep(gpa: Allocator, plant: bool, n_programs: u32, n_points: u32) !Setup
             _ = run_arena.reset(.retain_capacity);
             var finals: [p.held.len]Value = @splat(.{ .real = 0 });
             var rec: Record = .{ .air = p.air, .watch = &.{}, .seqs = &.{}, .held = &p.held, .finals = &finals, .arena = run_arena.allocator() };
-            _ = interp.run(run_arena.allocator(), p.air, &ip, .{ .args = &args, .probes = &a_probes, .loop_cap = loop_cap, .observe = .{ .ctx = &rec, .seen = Record.seen } }) catch continue;
+            // The pair's two runs see one host: the same clock from the start.
+            var clocks: [3]u32 = @splat(0);
+            _ = interp.run(run_arena.allocator(), p.air, &ip, .{ .args = &args, .probes = &a_probes, .loop_cap = loop_cap, .calls = gen.host(&clocks[0]), .observe = .{ .ctx = &rec, .seen = Record.seen } }) catch continue;
             var carried: [p.held.len]interp.Slot = undefined;
             var reset: [p.held.len]interp.Slot = undefined;
             for (&carried, &reset, p.held, finals, keep) |*c, *z, h, f, k| {
                 c.* = .{ .alloc = h, .value = f };
                 z.* = .{ .alloc = h, .value = if (k) f else .{ .real = 0 } };
             }
-            const want = interp.run(run_arena.allocator(), p.air, &ip, .{ .args = &args, .probes = &b_probes, .loop_cap = loop_cap, .slots = &carried });
-            const got = interp.run(run_arena.allocator(), p.air, &ip, .{ .args = &args, .probes = &b_probes, .loop_cap = loop_cap, .slots = &reset });
+            const want = interp.run(run_arena.allocator(), p.air, &ip, .{ .args = &args, .probes = &b_probes, .loop_cap = loop_cap, .calls = gen.host(&clocks[1]), .slots = &carried });
+            const got = interp.run(run_arena.allocator(), p.air, &ip, .{ .args = &args, .probes = &b_probes, .loop_cap = loop_cap, .calls = gen.host(&clocks[2]), .slots = &reset });
             s.compared += 1;
             if (sameBits(want, got)) continue;
             s.differ += 1;

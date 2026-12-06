@@ -1759,6 +1759,54 @@ fn copyAs(w: *Diag.Wip, d: Diag, out: ?vams.Preprocessor.Output, route: ?[]const
         }
         try b.emit();
     }
+    // The rows `d` itself dropped at its own cap are collected too: they
+    // count in `w`, and in its `suppressed`, so the merged bundle caps once.
+    var kept_err: u32 = 0;
+    var kept_warn: u32 = 0;
+    var kept_run: u32 = 0;
+    for (d.messages()) |i| {
+        const t = d.message(i).tag;
+        switch (t.severity) {
+            .err => {
+                kept_err += 1;
+                kept_run += @intFromBool(t.stage == .run);
+            },
+            .warning => kept_warn += 1,
+        }
+    }
+    const h = d.header();
+    assert(h.err_count >= kept_err and h.warn_count >= kept_warn);
+    w.suppressed += h.suppressed;
+    w.err_count += h.err_count - kept_err;
+    w.warn_count += h.warn_count - kept_warn;
+    w.run_err_count += h.run_err_count - kept_run;
+}
+
+test "bundle caps the merged rows once and counts every dropped one (FX56)" {
+    // Oracle: 70 + 70 collected, 64 shown, so 76 not shown; each source
+    // already dropped 6 of its own, which the merge must not forget.
+    const gpa = std.testing.allocator;
+    var srcs: [2]Diag = undefined;
+    for (&srcs, 0..) |*d, k| {
+        var s: Diag.Wip = .init(gpa);
+        defer s.deinit();
+        for (0..70) |i| {
+            const at: u32 = @intCast(k * 1000 + i);
+            var b = s.build(.lower, .W0650, .{ .file = @fromBackingInt(0), .start = at, .end = at });
+            b.msg("row {d}", .{at});
+            try b.emit();
+        }
+        d.* = try s.toOwnedBundle();
+    }
+    defer for (&srcs) |*d| d.deinit(gpa);
+    var w: Diag.Wip = .init(gpa);
+    defer w.deinit();
+    for (srcs) |d| try copyAs(&w, d, null, null, .none);
+    var merged = try w.toOwnedBundle();
+    defer merged.deinit(gpa);
+    try std.testing.expectEqual(@as(u32, Diag.max_entries), merged.header().len);
+    try std.testing.expectEqual(@as(u32, 140 - Diag.max_entries), merged.header().suppressed);
+    try std.testing.expectEqual(@as(u32, 140), merged.header().warn_count);
 }
 
 fn move(out: ?vams.Preprocessor.Output, loc: Diag.Loc) Diag.Loc {

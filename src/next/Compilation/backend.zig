@@ -222,7 +222,7 @@ pub fn link(comp: *Compilation, task: @FieldType(Job, "link")) !?Job {
             return null;
         },
         .so => {
-            // `--emit-osdi`: the library under `lib/osdi_dyn.zig`, built in
+            // `--emit-osdi`: the library under `lib/std/osdi.zig`, built in
             // the default work directory, its finished bytes cached for every
             // work directory (`artifact_cache`), copied to `-o`.
             const osdi = c.target == .osdi;

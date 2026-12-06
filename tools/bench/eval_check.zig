@@ -1,8 +1,8 @@
 //! Times the device's evalQ on the sparse reference family in process and prints a checksum of
 //! every residual, charge and Jacobian entry: evalQ where the device has charges, eval otherwise.
 //! It reaches the wrapper's tables directly, so it runs from a copy placed beside them:
-//!   cp tools/bench/eval_check.zig lib/osdi_dyn/ && zig build-exe -OReleaseFast -fllvm --dep contract --dep device \
-//!     -Mroot=lib/osdi_dyn/eval_check.zig --dep contract -Mdevice=$W/device.zig -Mcontract=lib/std/contract.zig
+//!   cp tools/bench/eval_check.zig lib/std/osdi/ && zig build-exe -OReleaseFast -fllvm --dep contract --dep device \
+//!     -Mroot=lib/std/osdi/eval_check.zig --dep contract -Mdevice=$W/device.zig -Mcontract=lib/std/contract.zig
 //! Remove the copy afterwards.
 const std = @import("std");
 const contract = @import("contract");

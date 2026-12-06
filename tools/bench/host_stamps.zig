@@ -3,8 +3,8 @@
 //! (load_spice_rhs_dc, load_jacobian_resist). Prints nanoseconds per call set and a checksum.
 //!
 //! It reaches the wrapper's files directly, so it runs from a copy placed beside them:
-//!   cp tools/bench/host_stamps.zig lib/osdi_dyn/ && zig build-exe -OReleaseFast -fllvm --dep contract --dep device \
-//!     -Mroot=lib/osdi_dyn/host_stamps.zig --dep contract -Mdevice=$W/device.zig -Mcontract=lib/std/contract.zig
+//!   cp tools/bench/host_stamps.zig lib/std/osdi/ && zig build-exe -OReleaseFast -fllvm --dep contract --dep device \
+//!     -Mroot=lib/std/osdi/host_stamps.zig --dep contract -Mdevice=$W/device.zig -Mcontract=lib/std/contract.zig
 //! where $W is the work directory of a `vera --emit-osdi --work-dir $W` build. Remove the copy afterwards.
 const std = @import("std");
 const D = @import("device");

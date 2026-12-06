@@ -96,11 +96,11 @@ const std = @import("std");
 const builtin = @import("builtin");
 const assert = std.debug.assert;
 const contract = @import("contract");
-const abi = @import("osdi_dyn/abi.zig");
-const descriptor = @import("osdi_dyn/descriptor.zig");
+const abi = @import("osdi/abi.zig");
+const descriptor = @import("osdi/descriptor.zig");
 /// The device's comptime tables (`Tables(D)`), public for diff-codegen's
 /// `literal_error` check.
-pub const tables = @import("osdi_dyn/tables.zig");
+pub const tables = @import("osdi/tables.zig");
 
 /// Turns on the contract's conformance checks (`contract.validating`) for
 /// every library built under this host: the build's root is `zigbuild`'s
@@ -159,6 +159,6 @@ fn exportDescriptor(comptime D: type, comptime name: []const u8, comptime build:
 test {
     _ = abi;
     _ = descriptor;
-    _ = @import("osdi_dyn/eval.zig");
-    _ = @import("osdi_dyn/params.zig");
+    _ = @import("osdi/eval.zig");
+    _ = @import("osdi/params.zig");
 }

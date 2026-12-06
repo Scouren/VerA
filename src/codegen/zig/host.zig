@@ -1,4 +1,4 @@
-//! The OSDI host's tables as data: what `lib/osdi_dyn` otherwise derives
+//! The OSDI host's tables as data: what `lib/std/osdi` otherwise derives
 //! at compile time from the device (by scanning `jac_pattern` and
 //! reflecting on `Model`), written once from this backend's own tables,
 //! the stamp plan's per-row patterns, `Air.Device.params` and `.aliases`. Six
@@ -9,7 +9,7 @@
 //! 1 integer or 2 string), and the descriptor's parameter records in compact form,
 //! `osdi_param_names` (every C name NUL-terminated, end to end),
 //! `osdi_param_name_at` (where record `i`'s starts) and
-//! `osdi_param_flags` (its OSDI type and kind bits). `lib/osdi_dyn`
+//! `osdi_param_flags` (its OSDI type and kind bits). `lib/std/osdi`
 //! compares them with the derived ones in a Debug build
 //! (`Library(D).literal_error`).
 //! Cites: VAMS-2023 §3.4 (parameters), §5.6 (the Jacobian), §6.3.6
@@ -41,7 +41,7 @@ const per_line: u32 = 24;
 /// depend on the unknowns `pattern` gives (`stamps.Plan.pattern`, the
 /// emitted `jac_pattern`).
 ///
-/// The entries are `lib/osdi_dyn/tables.zig`'s `derived_entries` rule over
+/// The entries are `lib/std/osdi/tables.zig`'s `derived_entries` rule over
 /// the tables this backend emits: every (row, column) in `jac_pattern`
 /// (resistive) or `q_pattern` (reactive, with a charge site), an
 /// `ac_dyn_slots` entry with both halves, less each collapsed short's flow

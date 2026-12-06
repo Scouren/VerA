@@ -201,7 +201,7 @@ fn contractTree(io: Io, arena: Allocator, cli: *args.Options, digital: bool, err
     // `--contract` names the contract only: the runtime is this compiler's.
     cli.runtime_tree = std.fs.path.dirname(std.fs.path.dirname(std.fs.path.dirname(c).?).?).?; // c is <tree>/lib/std/contract.zig
     if (cli.contract_path == null) cli.contract_path = c;
-    if (cli.emit_osdi) cli.dyn_path = try std.fs.path.join(arena, &.{ std.fs.path.dirname(c).?, "osdi_dyn.zig" });
+    if (cli.emit_osdi) cli.dyn_path = try std.fs.path.join(arena, &.{ std.fs.path.dirname(c).?, "osdi.zig" });
     assert(cli.contract_path != null);
     return null;
 }

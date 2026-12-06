@@ -6,7 +6,7 @@ the assembly. Count instructions per function and group them by origin:
 
   device hot    the device's eval, charge and state functions
   device cold   the device's setup, range checks and everything else it declares
-  host hot      the OSDI wrapper's per-iterate code (osdi_dyn eval.zig, load.zig)
+  host hot      the OSDI wrapper's per-iterate code (osdi eval.zig, load.zig)
   host cold     the rest of the wrapper (params, setup, descriptor, tables, abi)
   contract      lib/std/contract, including the gm math kernels (lib/std/kernels, Gompute's math)
   std           Zig's standard library
@@ -21,8 +21,8 @@ RT = os.environ['BENCH_RTIME']
 ORDER = ['device hot', 'device cold', 'host hot', 'host cold', 'contract', 'std']
 def origin(name):
     n = name.lstrip('.L')
-    if n.startswith('osdi_dyn.'):
-        return 'host hot' if re.match(r'osdi_dyn\.(eval|load)\.', n) else 'host cold'
+    if n.startswith(('osdi_dyn.', 'osdi.')):
+        return 'host hot' if re.match(r'osdi(_dyn)?\.(eval|load)\.', n) else 'host cold'
     if n.startswith(('contract.', 'kernels.', 'std_kernels.', 'gompute')): return 'contract'
     if n.startswith('device.') or re.match(r'u\.|[\w]+__common__', n):
         # `run` and `fast` are codegen/zig's (the new side's) per-iterate wrappers around `core`.

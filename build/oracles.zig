@@ -73,7 +73,7 @@ pub fn add(g: Graph) void {
     const Tree = enum { none, side_effects };
     const Diff = struct { step: []const u8, root: []const u8, what: []const u8, imports: []const []const u8, libc: bool = false, emit_zig: []const []const u8 = &.{}, tree: Tree = .none, reads: []const []const u8 = &.{} };
     const diffs = [_]Diff{
-        .{ .step = "test-air-passes", .root = "tests/air_passes.zig", .what = "the Air passes (Interval, Float, Legalize, Setup) against Air's interpreter over generated programs", .imports = &.{ "air", "intern_pool", "vams" } },
+        .{ .step = "test-air-passes", .root = "tests/air_passes.zig", .what = "the Air passes (Interval, Float, Setup) against Air's interpreter over generated programs", .imports = &.{ "air", "intern_pool", "vams" } },
         .{ .step = "test-vpi-value", .root = "tests/vpi_value.zig", .what = "lib/vpi's Table 12-4 text on seeded random four-state values in every string format, held to tests/vpi_value.sha256", .imports = &.{ "value_text", "vpi_user" }, .libc = true, .reads = &.{"tests/vpi_value.sha256"} },
         .{ .step = "test-devices", .root = "tests/devices.zig", .what = "every fixture's device built and run: against itself (revert, central difference, contract.validate), its versioned twin (bit for bit outside the box) and the host-only relation (a write to a non-card row changes nothing)", .imports = &.{ "sema", "air", "intern_pool", "vams", "codegen", "link", "dynlib", "contract" }, .libc = true, .tree = .side_effects },
         .{ .step = "test-air-ref", .root = "tests/air_ref.zig", .what = "Air's interpreter against the f128 reference (exp, pow, tan, log10) and structured control against independent models", .imports = &.{ "air", "intern_pool" } },

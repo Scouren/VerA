@@ -2,8 +2,7 @@
 //! cases (`proof.zig`, `domain.zig`, `verdict.zig`, `seed.zig`), if-
 //! conversion's shapes (`ifconv.zig`) and the setup tier's (`invariance.zig`,
 //! `timepoint.zig`, `held.zig`). Each expectation is the LRM's answer
-//! derived by hand, named beside it; the Legalize ones also run `interp`
-//! before and after.
+//! derived by hand, named beside it.
 //! Cites: VAMS-2023 §3.2, §3.4.2, §4.2.3, §4.2.4, §4.2.12, §4.3.1, §4.3.2,
 //! §4.4, §5.2.1, §5.10.2.
 //!
@@ -18,7 +17,6 @@ const InternPool = @import("intern_pool");
 const Diag = @import("vams").Diag;
 const Interval = Air.Interval;
 const Float = Air.Float;
-const Legalize = Air.Legalize;
 const Setup = Air.Setup;
 const interp = Air.interp;
 const Inst = Air.Inst;
@@ -385,122 +383,6 @@ test "Float: a loop widens its counter and keeps its sign; a constant-false arm 
     try testing.expect(o.f.iv[@backingInt(l.toIndex().?)].ge(0));
     try testing.expectEqual(@as(u8, 0), o.f.error_count);
     try testing.expectEqual(Float.Mode.strict, o.f.verdict.modes[0]);
-}
-
-test "Legalize: a diamond's result becomes a select, a one-armed write an assign of one" {
-    // if (x > 0) r = x + 1; else r = x;   if (x > 0) s = 2;   ret r + s
-    const gpa = testing.allocator;
-    var t = try T.init(gpa);
-    defer t.deinit();
-    const x = try t.arg(.real_type, 0);
-    const c = try t.bin(&t.main, .fgt, x, try t.real(0));
-    var then: std.ArrayList(Inst.Index) = .empty;
-    defer then.deinit(gpa);
-    var els: std.ArrayList(Inst.Index) = .empty;
-    defer els.deinit(gpa);
-    const a = try t.bin(&then, .fadd, x, try t.real(1));
-    const r = try t.ifElse(&t.main, .real_type, c, &then, a, &els, x);
-    const s = try t.add(&t.main, .{ .tag = .alloc, .data = .{ .ty = .real_type } });
-    var then2: std.ArrayList(Inst.Index) = .empty;
-    defer then2.deinit(gpa);
-    var els2: std.ArrayList(Inst.Index) = .empty;
-    defer els2.deinit(gpa);
-    _ = try t.bin(&then2, .assign, s, try t.real(2));
-    const w = try t.ifElse(&t.main, .none, c, &then2, .none, &els2, .none);
-    var air = try t.finish(try t.bin(&t.main, .fadd, r, try t.un(&t.main, .load, s)));
-    defer air.deinit(gpa);
-    var out = try Legalize.run(gpa, air, &t.ip, .{});
-    defer out.deinit(gpa);
-    try testing.expectEqual(@as(u32, 2), out.converted);
-    try testing.expect(straight(out.air, r));
-    try testing.expect(straight(out.air, w));
-    try sameRuns(&t, air, out.air, &.{ -1, 0, 1, 2 });
-}
-
-test "Legalize: .pure keeps ln in an arm, .speculate moves it under a guard" {
-    // if (V > 0) ln(V) else 0, V a probe: §4.2.12 before the proof the arm is
-    // the guard; after it the guard row carries (cond, then).
-    const gpa = testing.allocator;
-    var t = try T.init(gpa);
-    defer t.deinit();
-    const v = try t.probe(&t.main, 0);
-    const c = try t.bin(&t.main, .fgt, v, try t.real(0));
-    var then: std.ArrayList(Inst.Index) = .empty;
-    defer then.deinit(gpa);
-    var els: std.ArrayList(Inst.Index) = .empty;
-    defer els.deinit(gpa);
-    const l = try t.un(&then, .ln, v);
-    const r = try t.ifElse(&t.main, .real_type, c, &then, l, &els, try t.real(0));
-    var air = try t.finish(r);
-    defer air.deinit(gpa);
-    var pure = try Legalize.run(gpa, air, &t.ip, .{ .mode = .pure });
-    defer pure.deinit(gpa);
-    try testing.expectEqual(@as(u32, 0), pure.converted);
-    var spec = try Legalize.run(gpa, air, &t.ip, .{ .mode = .speculate });
-    defer spec.deinit(gpa);
-    try testing.expectEqual(@as(u32, 1), spec.converted);
-    try testing.expectEqualSlices(Legalize.Guard, &.{.{ .inst = l.toIndex().?, .cond = c, .taken = true }}, spec.guards);
-    try sameRuns(&t, air, spec.air, &.{ -1, 0, 2 });
-}
-
-test "Legalize: a card-only condition and the first-evaluation flag keep their branches" {
-    // .speculate keeps `if (p > 0)` over a parameter (every evaluation takes
-    // one arm); both modes keep a branch on §5.2.1's first-evaluation flag.
-    const gpa = testing.allocator;
-    for ([_]bool{ false, true }) |flag| {
-        var t = try T.init(gpa);
-        defer t.deinit();
-        const p = try t.arg(.real_type, 0);
-        const c = if (flag) try t.call(&t.main, 0, .integer_type) else try t.bin(&t.main, .fgt, p, try t.real(0));
-        var then: std.ArrayList(Inst.Index) = .empty;
-        defer then.deinit(gpa);
-        var els: std.ArrayList(Inst.Index) = .empty;
-        defer els.deinit(gpa);
-        const a = try t.bin(&then, .fadd, p, try t.real(1));
-        const r = try t.ifElse(&t.main, .real_type, c, &then, a, &els, p);
-        var air = try t.finish(r);
-        defer air.deinit(gpa);
-        const calls = [_]Air.CallFacts{.{ .range = .unit, .first_point = true }};
-        var pure = try Legalize.run(gpa, air, &t.ip, .{ .mode = .pure, .calls = &calls });
-        defer pure.deinit(gpa);
-        var spec = try Legalize.run(gpa, air, &t.ip, .{ .mode = .speculate, .calls = &calls });
-        defer spec.deinit(gpa);
-        try testing.expectEqual(@as(u32, if (flag) 0 else 1), pure.converted);
-        try testing.expectEqual(@as(u32, 0), spec.converted);
-    }
-}
-
-test "Legalize: an inner conversion moves whole; `p != 0` over a predicate selects on p" {
-    // if ((V > 0) != 0) r = (V > 1) ? V : 1; else r = 0: both convert, and
-    // the outer select reads the bare `>`.
-    const gpa = testing.allocator;
-    var t = try T.init(gpa);
-    defer t.deinit();
-    const v = try t.probe(&t.main, 0);
-    const gt = try t.bin(&t.main, .fgt, v, try t.real(0));
-    const c = try t.bin(&t.main, .ine, gt, .fromIntern(.zero));
-    var then: std.ArrayList(Inst.Index) = .empty;
-    defer then.deinit(gpa);
-    var els: std.ArrayList(Inst.Index) = .empty;
-    defer els.deinit(gpa);
-    var in_then: std.ArrayList(Inst.Index) = .empty;
-    defer in_then.deinit(gpa);
-    var in_els: std.ArrayList(Inst.Index) = .empty;
-    defer in_els.deinit(gpa);
-    const inner = try t.ifElse(&then, .real_type, try t.bin(&then, .fgt, v, try t.real(1)), &in_then, v, &in_els, try t.real(1));
-    const r = try t.ifElse(&t.main, .real_type, c, &then, inner, &els, try t.real(0));
-    var air = try t.finish(r);
-    defer air.deinit(gpa);
-    var out = try Legalize.run(gpa, air, &t.ip, .{});
-    defer out.deinit(gpa);
-    try testing.expectEqual(@as(u32, 2), out.converted);
-    try testing.expect(straight(out.air, r));
-    const x = out.air.extraData(Air.Block, out.air.instructions.items(.data)[at(r)].ty_pl.payload);
-    const body = out.air.body(x.end, x.data.body_len);
-    const sel = body[body.len - 2];
-    try testing.expectEqual(Inst.Tag.select, out.air.instructions.items(.tag)[@backingInt(sel)]);
-    try testing.expectEqual(gt, out.air.instructions.items(.data)[@backingInt(sel)].pl_op.operand);
-    try sameRuns(&t, air, out.air, &.{ -1, 0.5, 2 });
 }
 
 test "Setup: a parameter's function is fixed, a probe's moves, a varying branch keeps only what cannot fault" {

@@ -26,10 +26,6 @@
 //!   math (`air_passes/transfer.zig`) at the operand's ends, beside them
 //!   and inside. Planted: the interval the interpreter's own math gives at
 //!   the ends with no margin.
-//! - Legalize, by a metamorphic pair: each program and its `.pure` and
-//!   `.speculate` conversions give the same bits (any NaN equals any NaN)
-//!   or the same error at every sample. Planted: a conversion whose
-//!   selects swap their arms.
 //! - Setup, invariance: with the parameters fixed and only the probes
 //!   moving, every value `Setup` calls solve-invariant defines the same
 //!   sequence of values (bit for bit) in every run that executes it.
@@ -61,7 +57,6 @@ const interp = Air.interp;
 const Inst = Air.Inst;
 const Value = interp.Value;
 const Float = Air.Float;
-const Legalize = Air.Legalize;
 const Setup = Air.Setup;
 
 /// `-Dfull-oracles`: the nightly's sweep; else the merge tier's.
@@ -121,61 +116,6 @@ fn gate(oracle: []const u8, kind: []const u8, failures: u64) !void {
     if (listed and failures == 0) std.debug.print("air_passes.xfail: `{s} {s}` never fails: delete the line\n", .{ oracle, kind });
     if (!listed and failures != 0) std.debug.print("air_passes: {s} {s}: {d} failures no xfail line names\n", .{ oracle, kind, failures });
     try std.testing.expect(listed == (failures != 0));
-}
-
-/// Runs every program and its two conversions at `n_points` samples and
-/// counts the samples where they differ. `plant` swaps the arms of every
-/// select a conversion made.
-fn legalizeSweep(gpa: Allocator, plant: bool, n_programs: u32, n_points: u32) !Pair {
-    var prng: std.Random.DefaultPrng = .init(seed ^ 0x1E6A);
-    const r = prng.random();
-    var s: Pair = .{};
-    var ip = try InternPool.init(gpa);
-    defer ip.deinit(gpa);
-    var run_arena: std.heap.ArenaAllocator = .init(gpa);
-    defer run_arena.deinit();
-    for (0..n_programs) |_| {
-        var p = try gen.generate(gpa, &ip, r);
-        defer p.deinit(gpa);
-        var pure = try Legalize.run(gpa, p.air, &ip, .{ .mode = .pure });
-        defer pure.deinit(gpa);
-        var spec = try Legalize.run(gpa, pure.air, &ip, .{ .mode = .speculate });
-        defer spec.deinit(gpa);
-        if (plant) for ([_]Air{ pure.air, spec.air }) |out| {
-            for (out.instructions.items(.tag)[p.air.instructions.len..], out.instructions.items(.data)[p.air.instructions.len..]) |tag, data| {
-                if (tag != .select) continue;
-                const words = @constCast(out.extra[data.pl_op.payload..][0..2]);
-                std.mem.swap(u32, &words[0], &words[1]);
-            }
-        };
-        s.programs += 1;
-        s.pure += pure.converted;
-        s.speculate += spec.converted;
-        var args: [gen.params_n]Value = undefined;
-        var probes: [gen.probes_n]f64 = undefined;
-        for (0..n_points) |_| {
-            gen.sample(&p, r, &args, &probes);
-            const in: interp.Inputs = .{ .args = &args, .probes = &probes, .loop_cap = loop_cap };
-            _ = run_arena.reset(.retain_capacity);
-            const want = interp.run(run_arena.allocator(), p.air, &ip, in);
-            for ([_]Air{ pure.air, spec.air }) |out| {
-                s.compared += 1;
-                const got = interp.run(run_arena.allocator(), out, &ip, in);
-                if (sameBits(want, got)) continue;
-                s.differ += 1;
-                if (s.printed >= examples_max) continue;
-                s.printed += 1;
-                std.debug.print("air_passes legalize: {any} became {any}; args {any} probes {any}\n", .{ want, got, args, probes });
-                var aw: std.Io.Writer.Allocating = .init(gpa);
-                defer aw.deinit();
-                Air.print.write(p.air, &ip, &aw.writer) catch {};
-                aw.writer.writeAll("--- converted ---\n") catch {};
-                Air.print.write(out, &ip, &aw.writer) catch {};
-                std.debug.print("{s}\n", .{aw.written()});
-            }
-        }
-    }
-    return s;
 }
 
 fn sameBits(a: interp.Error!Value, b: interp.Error!Value) bool {
@@ -364,16 +304,41 @@ test "Float: sound on generated programs (falsification)" {
     for (std.enums.values(falsify.Kind)) |k| try gate("float", @tagName(k), s.failed.get(k));
 }
 
-test "Legalize: the planted arm swap goes red" {
-    const s = try legalizeSweep(std.testing.allocator, true, planted_programs, planted_points);
-    std.debug.print("air_passes planted legalize swap: {d} programs, {d} compared, {d} differ\n", .{ s.programs, s.compared, s.differ });
-    try std.testing.expect(s.differ != 0);
-}
-
-test "Legalize: interp before and after agree bit for bit (metamorphic)" {
-    const s = try legalizeSweep(std.testing.allocator, false, programs, points);
-    std.debug.print("air_passes Legalize: {d} programs, {d} conversions pure, {d} speculate, {d} samples compared, {d} differ\n", .{ s.programs, s.pure, s.speculate, s.compared, s.differ });
-    try gate("legalize", "bits", s.differ);
+test "Air.Inst.Tag: the generator and the slice oracle reach every tag, or name why not" {
+    const gpa = std.testing.allocator;
+    const Set = std.EnumSet(Inst.Tag);
+    var emitted: Set = .{};
+    var prng: std.Random.DefaultPrng = .init(seed ^ 0x7A65);
+    var ip = try InternPool.init(gpa);
+    defer ip.deinit(gpa);
+    for (0..programs) |_| {
+        var p = try gen.generate(gpa, &ip, prng.random());
+        defer p.deinit(gpa);
+        for (p.air.instructions.items(.tag)) |t| emitted.insert(t);
+    }
+    var ok = true;
+    for (std.enums.values(Inst.Tag)) |t| {
+        const why = falsify.generator_excluded.get(t);
+        if (emitted.contains(t) == (why != null)) {
+            ok = false;
+            std.debug.print("air_passes tags: `{s}` is {s}\n", .{ @tagName(t), if (why) |w| w else "neither emitted by the generator nor in generator_excluded" });
+        }
+    }
+    // oracleSlice reads `un_op`/`bin_op` operands by class; every other
+    // class needs an explicit arm or a reason.
+    for (std.enums.values(Inst.Tag)) |t| {
+        switch (Air.tag_info.get(t).class) {
+            .un_op, .bin_op => continue,
+            else => {},
+        }
+        const listed = std.mem.indexOfScalar(Inst.Tag, &falsify.slice_arms, t) != null;
+        const why = falsify.slice_excluded.get(t);
+        if (listed == (why != null)) {
+            ok = false;
+            std.debug.print("air_passes tags: `{s}` is {s} for oracleSlice\n", .{ @tagName(t), if (why) |w| w else "neither in slice_arms nor in slice_excluded" });
+        }
+    }
+    try std.testing.expect(ok);
 }
 
 test "Setup: the planted claims go red" {

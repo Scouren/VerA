@@ -215,6 +215,51 @@ pub fn report(name: []const u8, s: Stats) void {
     std.debug.print("air_passes {s}: {d} programs ({d} rated .optimized), {d} runs ({d} inside the box; of .optimized roots {d} inside the guard box, {d} outside), {d} overflowed ({d} on the fast path), failures: interval {d}, finite {d}, slice {d}, violation {d}\n", .{ name, s.programs, s.optimized, s.runs, s.inside, s.fast, s.guarded_out, s.overflowed, s.overflowed_fast, s.failed.get(.interval), s.failed.get(.finite), s.failed.get(.slice), s.failed.get(.violation) });
 }
 
+/// The tags with an explicit arm in `oracleSlice`'s switch; keep in step
+/// with it (the tags test fails on a non-`un_op`/`bin_op` tag in neither
+/// this nor `slice_excluded`).
+pub const slice_arms = [_]Inst.Tag{ .load, .eload, .eassign, .block, .assign, .br, .select, .arg, .probe, .alloc };
+
+/// Tags outside `slice_arms` that need no arm of their own, and why.
+pub const slice_excluded = std.EnumMap(Inst.Tag, []const u8).init(.{
+    .cond_br = "its condition joins through the parent walk, its arms' `br`s through `block`",
+    .loop = "a body carrier with no operand; members inside it are reached by the fixpoint",
+    .repeat = "a jump with no value operand",
+    .anew = "an array-allocation slot the generator never forms: oracle hole, no arm yet",
+    .store = "an element store the generator never forms: oracle hole, no arm yet",
+    .call = "a system-function call the generator never forms: oracle hole, no arm yet",
+});
+
+/// Tags the program generator never forms, and why. A line here that the
+/// generator starts to emit fails the tags test: delete it then.
+pub const generator_excluded = std.EnumMap(Inst.Tag, []const u8).init(.{
+    .igt = "integer comparison: the generator forms real-valued programs",
+    .ile = "integer comparison: see `igt`",
+    .ige = "integer comparison: see `igt`",
+    .ieq = "integer comparison: see `igt`",
+    .logand = "logical operator over integer 0/1: no statement the generator forms builds one",
+    .logor = "logical operator: see `logand`",
+    .bitand = "integer bitwise operator: generator values are real",
+    .bitor = "integer bitwise operator: see `bitand`",
+    .bitxor = "integer bitwise operator: see `bitand`",
+    .bitxnor = "integer bitwise operator: see `bitand`",
+    .bitnot = "integer bitwise operator: see `bitand`",
+    .shl = "integer shift: see `bitand`",
+    .shr = "integer shift: see `bitand`",
+    .ipow = "integer power: see `bitand`",
+    .opt_barrier = "a lowering marker, not an arithmetic statement",
+    .dstop = "a `$finish`-style statement: no value, outside the passes' contract",
+    .path_prev = "the digital path table's read: not an analog Air statement the passes see",
+    .path_acc = "the digital path table's write: see `path_prev`",
+    .anew = "array allocation: no array slot is generated",
+    .fload = "device-state read: needs a `Device` table the generator does not build",
+    .iload = "device-state read: see `fload`",
+    .store = "device-state write: see `fload`",
+    .call = "system-function call: the generator builds no `CallFacts` table",
+    .eload = "OPEN HOLE (D10, 3512085f): array slots are never generated, so Float's slot-group reads are unexercised; a generator card closes it",
+    .eassign = "OPEN HOLE: see `eload`",
+});
+
 /// The slice of `roots` as the oracle reads it, a subset of what any sound
 /// verdict must cover: operands, a loaded slot's writes, a block's `br`s,
 /// and the condition of every `cond_br` around a member. A plain fixpoint

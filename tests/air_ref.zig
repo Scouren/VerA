@@ -244,7 +244,7 @@ test "control: nested cond_br with block results against an if chain" {
 
 test "control: select and block + cond_br agree bit for bit (metamorphic)" {
     // `select(c, a, b)` and `block { cond_br(c, br a, br b) }` are the same
-    // value (§4.2.12 / Legalize's if-conversion): same bits, NaN payloads
+    // value (§4.2.12): same bits, NaN payloads
     // and -0.0 included.
     const gpa = std.testing.allocator;
     var ip = try InternPool.init(gpa);

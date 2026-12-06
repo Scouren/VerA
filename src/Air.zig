@@ -29,7 +29,7 @@
 //!
 //! Contents:
 //! - `pub const print`, `pub const Verify`, `pub const interp`: the files under `Air/`
-//! - `pub const Interval`, `pub const Float`, `pub const Legalize`, `pub const Setup`: the passes
+//! - `pub const Interval`, `pub const Float`, `pub const Setup`: the passes
 //! - `pub const Device`: the device tables beside a body
 //! - `pub const Inst = struct` (`Index`, `Ref` (`fromIndex`, `fromIntern`, `toIndex`, `toInterned`), `Tag`, `Data`)
 //! - `pub const ExtraIndex = enum(u32)`
@@ -63,7 +63,6 @@ pub const Interval = @import("Air/Interval.zig");
 /// The float verdict and the §4.3.2 domain diagnostics.
 pub const Float = @import("Air/Float.zig");
 /// If-conversion.
-pub const Legalize = @import("Air/Legalize.zig");
 /// Solve invariance, the timepoint check, the held-slot prune.
 pub const Setup = @import("Air/Setup.zig");
 /// The device tables Sema writes beside a body.
@@ -330,7 +329,7 @@ pub const CallFacts = struct {
     /// `timepoint` when the first argument is this interned string (§9.15
     /// `$simparam("dt")`); `""` for none.
     timepoint_arg: []const u8 = "",
-    /// The §5.2.1/§5.10.2 first-evaluation flag: `Legalize` keeps a branch on it.
+    /// The §5.2.1/§5.10.2 first-evaluation flag; no pass reads it since Legalize went.
     first_point: bool = false,
     /// The callee's spelling, for messages (`` `{s}()` ``); `""` when the
     /// caller names none (every callee past the table's end, or before
@@ -742,7 +741,6 @@ test {
     _ = @import("Air/tan.zig");
     _ = Interval;
     _ = Float;
-    _ = Legalize;
     _ = Setup;
     _ = Device;
 }

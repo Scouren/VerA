@@ -102,6 +102,8 @@ jac_f32: bool = false,
 jac_f32_host: bool = false,
 /// `-j`/`--jobs=`: sizes every `Io.Group` and the `link.Queue`.
 thread_limit: u32 = 1,
+/// The process environment, passed to the `zig` children (`link.Server.environ`).
+environ: std.process.Environ = .empty,
 /// Test hook (`--test-check-pause-ms=`): `link.File.check_pause` of a
 /// `--check`, so a test overlaps two checks deterministically.
 check_pause: std.Io.Duration = .zero,

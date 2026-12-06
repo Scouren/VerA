@@ -108,7 +108,7 @@ test "flush builds and versions a device" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     var slots: [1]Server = undefined;
-    var q: Queue = .init(&slots);
+    var q: Queue = .init(&slots, std.testing.environ);
     const work = try arena.allocator().print(".zig-cache/tmp/{s}/w", .{tmp.sub_path});
     const mods = try standIns(arena.allocator(), tmp, "mods", "pub const k: f64 = 2.0;\n", plain_dyn);
     const f: File = .{ .kind = .so, .work_dir = work, .name = "testdev", .optimize = .debug, .backend = .self_hosted, .modules = &mods };
@@ -159,7 +159,7 @@ test "a split flush links one object per part into a library that runs" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     var slots: [jobs_max]Server = undefined;
-    var q: Queue = .init(&slots);
+    var q: Queue = .init(&slots, std.testing.environ);
     const work = try arena.allocator().print(".zig-cache/tmp/{s}/w", .{tmp.sub_path});
 
     // One host without `exportDevicePart` is built whole in the setup object.
@@ -217,7 +217,7 @@ test "a split flush that fails returns one report and leaks the others' none" {
     // One child at a time, then several at once.
     var slots: [jobs_max]Server = undefined;
     for ([_]usize{ 1, jobs_max }) |jobs| {
-        var q: Queue = .init(slots[0..jobs]);
+        var q: Queue = .init(slots[0..jobs], std.testing.environ);
         const f: File = .{ .kind = .so, .work_dir = work, .name = "faildev", .optimize = .fast, .backend = .llvm, .modules = &mods, .split = .parts };
         var r = try f.flush(gpa, io, &q, .{ .text = dev }, 1);
         defer r.deinit(gpa);
@@ -245,7 +245,7 @@ test "a split flush gives the same library bytes from 1 job, 2 and 3" {
     // 2 jobs over 3 pieces: a slot is reused while another child runs.
     var bytes: [3][]u8 = undefined;
     for ([_]usize{ 1, 2, jobs_max }, &bytes, 0..) |jobs, *out, i| {
-        var q: Queue = .init(slots[0..jobs]);
+        var q: Queue = .init(slots[0..jobs], std.testing.environ);
         const work = try arena.allocator().print(".zig-cache/tmp/{s}/w{d}", .{ tmp.sub_path, i });
         const f: File = .{ .kind = .so, .work_dir = work, .name = "jobsdev", .optimize = .fast, .backend = .llvm, .modules = &mods, .split = .parts };
         var r = try f.flush(gpa, io, &q, .{ .text = dev }, 1);
@@ -265,7 +265,7 @@ test "cache_dir: a second work directory reuses the first's library, and a chang
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     var slots: [1]Server = undefined;
-    var q: Queue = .init(&slots);
+    var q: Queue = .init(&slots, std.testing.environ);
     const base = try arena.allocator().print(".zig-cache/tmp/{s}", .{tmp.sub_path});
     const mods = try standIns(arena.allocator(), tmp, "mods", "pub const k: f64 = 2.0;\n", plain_dyn);
     const cache = try std.fs.path.join(arena.allocator(), &.{ base, "cache" });
@@ -322,7 +322,7 @@ test "cache_dir: an edit to a file a module root imports misses the cache" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     var slots: [1]Server = undefined;
-    var q: Queue = .init(&slots);
+    var q: Queue = .init(&slots, std.testing.environ);
     const base = try arena.allocator().print(".zig-cache/tmp/{s}", .{tmp.sub_path});
     const mods = try standIns(arena.allocator(), tmp, "mods", "pub const k = @import(\"k.zig\").k;\n", plain_dyn);
     const cache = try std.fs.path.join(arena.allocator(), &.{ base, "cache" });
@@ -353,7 +353,7 @@ test "cache_dir: a hit whose library file is gone rebuilds and heals the entry" 
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     var slots: [1]Server = undefined;
-    var q: Queue = .init(&slots);
+    var q: Queue = .init(&slots, std.testing.environ);
     const base = try arena.allocator().print(".zig-cache/tmp/{s}", .{tmp.sub_path});
     const mods = try standIns(arena.allocator(), tmp, "mods", "pub const k: f64 = 2.0;\n", plain_dyn);
     const cache = try std.fs.path.join(arena.allocator(), &.{ base, "cache" });
@@ -408,7 +408,7 @@ test "buildExe hands back zig's report for a testbench that does not compile" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     var slots: [1]Server = undefined;
-    var q: Queue = .init(&slots);
+    var q: Queue = .init(&slots, std.testing.environ);
     const work = try gpa.print(".zig-cache/tmp/{s}", .{tmp.sub_path});
     defer gpa.free(work);
     try tmp.dir.writeFile(io, .{ .sub_path = "c.zig", .data = "" });
@@ -440,7 +440,7 @@ test "buildExe and buildBatch build binaries that run" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     var slots: [1]Server = undefined;
-    var q: Queue = .init(&slots);
+    var q: Queue = .init(&slots, std.testing.environ);
     const work = try arena.print(".zig-cache/tmp/{s}", .{tmp.sub_path});
     try tmp.dir.writeFile(io, .{ .sub_path = "c.zig", .data = "pub const k: u8 = 7;\n" });
     const contract: Module = .{ .name = "contract", .root = try std.fs.path.join(arena, &.{ work, "c.zig" }) };
@@ -511,7 +511,7 @@ test "typeCheck: the contract's verdict, and its refusal reported with the compi
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     var slots: [1]Server = undefined;
-    var q: Queue = .init(&slots);
+    var q: Queue = .init(&slots, std.testing.environ);
     const work = try arena.print(".zig-cache/tmp/{s}", .{tmp.sub_path});
     // `validate` runs only when the root turns it on, which the check's root does.
     try tmp.dir.writeFile(io, .{ .sub_path = "contract.zig", .data =

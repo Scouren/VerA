@@ -467,6 +467,7 @@ test "spiceNumber: scale suffixes, and no infinity" {
 fn compile(gpa: Allocator, threaded: *Io.Threaded, config: Compilation.Config) !*Compilation {
     var c = config;
     c.thread_limit = @intCast(@max(1, std.Thread.getCpuCount() catch 1));
+    c.environ = threaded.environ.process_environ;
     threaded.setAsyncLimit(.limited(c.thread_limit - 1));
     threaded.concurrent_limit = .limited(c.thread_limit - 1);
     const comp = try Compilation.create(gpa, threaded.io(), c);

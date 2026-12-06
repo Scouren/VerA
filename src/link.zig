@@ -10,7 +10,7 @@
 //!
 //! ```zig
 //! var slots: [4]link.Server = undefined;
-//! var q: link.Queue = .init(&slots); // at most 4 `zig` children alive
+//! var q: link.Queue = .init(&slots, environ); // at most 4 `zig` children alive
 //! const f: link.File = .{ .kind = .so, .work_dir = "w", .name = "dev", .optimize = .fast, .modules = &mods };
 //! var built = try f.flush(gpa, io, &q, device, 1);
 //! defer built.deinit(gpa);

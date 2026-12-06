@@ -56,7 +56,7 @@ test "a .va device built and loaded as ESPice does evaluates the model's closed 
         },
     };
     var slots: [1]link.Server = undefined;
-    var q: link.Queue = .init(&slots);
+    var q: link.Queue = .init(&slots, std.testing.environ);
     var built = try f.flush(gpa, io, &q, comp.device.?, 1);
     defer built.deinit(gpa);
     const path = switch (built) {

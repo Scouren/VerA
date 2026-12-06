@@ -87,6 +87,7 @@ fn drive(gpa: Allocator, io: Io, threaded: *Io.Threaded, init: std.process.Init.
     if (try contractTree(io, arena, &cli, digital, err)) |code| return code;
     const threads: u32 = @intCast(@max(1, std.Thread.getCpuCount() catch 1));
     var config = configOf(&cli, cli.paths.items, threads);
+    config.environ = init.environ;
     if (cli.emit_osdi) {
         var env = try init.environ.createMap(arena);
         config.artifact_cache = try globalCache(arena, &env, "vera-osdi");

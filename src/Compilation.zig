@@ -888,7 +888,7 @@ fn linkJob(comp: *Compilation, task: @FieldType(Job, "link")) !?Job {
     const c = comp.config;
     const a = comp.arena();
     const slots = try a.alloc(link.Server, c.thread_limit);
-    var q: link.Queue = .init(slots);
+    var q: link.Queue = .init(slots, c.environ);
     const engine = try deviceModules(comp);
     switch (task) {
         .check => {
@@ -1060,7 +1060,7 @@ fn digitalExe(comp: *Compilation) !?Job {
     const sites = try runSites(comp);
     try codegen.digital.writeExe(&root.writer, a, &comp.lowered.?.program, srcs, sites.pc, sites.check, c.event_budget);
     const slots = try a.alloc(link.Server, c.thread_limit);
-    var q: link.Queue = .init(slots);
+    var q: link.Queue = .init(slots, c.environ);
     const mods = try engineModules(a, c) ++ try simModules(a, c);
     const f: link.File = .{ .kind = .exe, .work_dir = c.work_dir orelse ".zig-cache/vera-tb", .name = std.fs.path.stem(c.paths[0]), .optimize = c.optimize, .modules = &mods, .zig_exe = c.zig_exe, .debug_info = c.debug_info, .out_path = c.out_path, .backend = c.zig_backend };
     var built = link.buildExe(f, comp.gpa, comp.io, &q, null, root.written()) catch |e| {
@@ -1333,7 +1333,7 @@ fn testbench(comp: *Compilation) !?Job {
         error.OutOfMemory, error.WriteFailed => return error.OutOfMemory,
     };
     const slots = try a.alloc(link.Server, c.thread_limit);
-    var q: link.Queue = .init(slots);
+    var q: link.Queue = .init(slots, c.environ);
     const engine = try engineModules(a, c);
     // The runner is `std_sim.bench`, from the same tree as the contract.
     const sim_mods = engine ++ try simModules(a, c);
@@ -1377,7 +1377,7 @@ fn vpiLib(comp: *Compilation) !?Job {
         error.OutOfMemory, error.WriteFailed => return error.OutOfMemory,
     };
     const slots = try a.alloc(link.Server, c.thread_limit);
-    var q: link.Queue = .init(slots);
+    var q: link.Queue = .init(slots, c.environ);
     const sim_mods = try engineModules(a, c) ++ try simModules(a, c);
     const top = comp.zcu.intern_pool.stringToSlice(comp.zcu.instances.items(.name)[0]);
     const wd = c.work_dir orelse ".zig-cache/vera-vpi";

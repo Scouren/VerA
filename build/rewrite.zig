@@ -96,6 +96,7 @@ pub fn add(g: Graph) void {
                 _ = wf.addCopyFile(out, b.fmt("{s}.zig", .{std.fs.path.stem(va)}));
             }
             own.addOptionPathDirectory("emitted", wf.getDirectory());
+            own.addOptionPath("gompute_math", b.dependency("gompute", .{}).module("math").root_source_file.?);
             break :emitted own;
         };
         mod.addOptions("rewrite_options", opts);

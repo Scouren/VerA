@@ -403,7 +403,6 @@ pub fn ammeterUnknown(s: *Sema, internal: Node.Index) Allocator.Error!?Ammeter {
 }
 
 fn scanPortReads(s: *Sema, u: *Sema.Unit, body: Vir.Body, depth: u32) Allocator.Error!void {
-    @setEvalBranchQuota(4000);
     if (depth > expr.depth_max) return;
     const vir = u.vir;
     for (vir.body(body)) |i| {
@@ -417,16 +416,9 @@ fn scanPortReads(s: *Sema, u: *Sema.Unit, body: Vir.Body, depth: u32) Allocator.
                 if (hi.len != 0 and vir.instructions.items(.tag)[@backingInt(hi[hi.len - 1])] == .port_branch)
                     try portRead(s, u, vir.instructions.items(.data)[@backingInt(hi[hi.len - 1])].un_node.operand);
             },
-            inline else => |t| if (comptime Inst.dataKind(t) == .pl_node) { // else: every other instruction by its own tag (comptime)
-                const P = Inst.Payload(t);
-                if (P != void) {
-                    const p = vir.extraData(P, data.pl_node.payload_index);
-                    inline for (@typeInfo(P).@"struct".field_names) |name| {
-                        const F = @FieldType(P, name);
-                        if (F == Vir.Body) try scanPortReads(s, u, @field(p, name), depth + 1);
-                        if (F == Vir.List(Inst.Arm)) for (vir.list(Inst.Arm, @field(p, name))) |arm| try scanPortReads(s, u, arm.body, depth + 1);
-                    }
-                }
+            else => { // else: every other instruction, by its nested bodies
+                var it = vir.bodies(i, .{});
+                while (it.next()) |c| try scanPortReads(s, u, c, depth + 1);
             },
         }
     }
@@ -508,11 +500,9 @@ fn childPortAny(s: *Sema, unit: *const Sema.Unit, o: Inst.Index) Allocator.Error
 /// The node of the child's port `<u.p>` names, when its flow is read.
 fn childPortNode(s: *Sema, unit: *const Sema.Unit, o: Inst.Index) Allocator.Error!?Node.Index {
     const cp = (try childPort(s, unit, o)) orelse return null;
-    for (s.units.items) |*cu| if (cu.instance == cp[0]) {
-        const bind = cu.binds.get(cp[1]) orelse return null;
-        return if (bind == .node) bind.node else null;
-    };
-    return null;
+    const cu = decl.unitOf(s, cp[0]) orelse return null;
+    const bind = cu.binds.get(cp[1]) orelse return null;
+    return if (bind == .node) bind.node else null;
 }
 
 // ---- private ----
@@ -563,9 +553,7 @@ fn branchOf(s: *Sema, b: *Block, r: Inst.Ref, src: Inst.Ref, failed: *bool) Allo
         // §3.12 an element of a vector branch or branch array.
         .elem => blk: {
             const e = decl.payloadOf(vir, Inst.Bin, i);
-            const base = e.lhs.toIndex() orelse break :blk null;
-            if (vir.instructions.items(.tag)[@backingInt(base)] != .decl_ref) break :blk null;
-            const d = decl.canonical(vir, vir.instructions.items(.data)[@backingInt(base)].decl_tok.decl);
+            const d = decl.refDecl(vir, e.lhs) orelse break :blk null;
             const x = b.unit.binds.get(d) orelse break :blk null;
             if (x != .branches) break :blk null;
             const v = x.branches;
@@ -789,9 +777,7 @@ fn primitivePortFlow(s: *Sema, b: *Block, name: []const u8, r: Inst.Ref, src: In
     if (vir.instructions.items(.tag)[@backingInt(o)] != .field) return null;
     const cp = (try childPortAny(s, unit, o)) orelse return null;
     if (!zcu.isBuiltin(zcu.instances.items(.module)[@backingInt(cp[0])])) return null;
-    const cu = for (s.units.items) |*u| {
-        if (u.instance == cp[0]) break u;
-    } else return null;
+    const cu = decl.unitOf(s, cp[0]) orelse return null;
     const bind = cu.binds.get(cp[1]) orelse return null;
     if (bind != .node) return null;
     const p = bind.node;

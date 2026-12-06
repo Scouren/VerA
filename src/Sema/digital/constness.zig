@@ -196,23 +196,8 @@ fn gather(l: *Lower, vir: *const Vir, b: Vir.Body, out: *std.ArrayList(Inst.Inde
     if (depth >= depth_max) return l.refuse("statements nested past 4096 levels");
     for (vir.body(b)) |i| {
         try out.append(l.a, i);
-        const data = vir.instructions.items(.data)[@backingInt(i)];
-        switch (Lower.tag(vir, i)) {
-            inline else => |t| if (comptime Inst.dataKind(t) == .pl_node) {
-                const P = Inst.Payload(t);
-                if (P != void) {
-                    const p = vir.extraData(P, data.pl_node.payload_index);
-                    inline for (@typeInfo(P).@"struct".field_names) |name| {
-                        const F = @FieldType(P, name);
-                        if (F == Vir.Body) {
-                            try gather(l, vir, @field(p, name), out, depth + 1);
-                        } else if (F == Vir.List(Inst.Arm)) for (vir.list(Inst.Arm, @field(p, name))) |arm| {
-                            try gather(l, vir, arm.labels, out, depth + 1);
-                            try gather(l, vir, arm.body, out, depth + 1);
-                        };
-                    }
-                }
-            },
-        }
+        // A case label is an expression a constant function may hold too.
+        var it = vir.bodies(i, .{ .labels = true });
+        while (it.next()) |c| try gather(l, vir, c, out, depth + 1);
     }
 }

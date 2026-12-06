@@ -20,6 +20,8 @@
 //! - `pub fn nodesets(s: *Sema) Allocator.Error!void`
 //! - `pub fn noImplicitNet(s: *Sema, unit: *const Unit, name: []const u8, src: Inst.Ref) Allocator.Error!void`
 //! - `pub fn netDiscipline(s: *Sema, unit: *const Unit, first: Inst.Index) Allocator.Error!InternPool.String`
+//! - `pub fn isContinuous(s: *Sema, unit: *const Unit, d: Inst.Index) Allocator.Error!bool`
+//! - `pub fn dirOf(unit: *const Unit, first: Inst.Index) Inst.Direction`, `pub fn insertOf`
 //! - `pub fn internNode(s: *Sema, unit: *const Unit, name: []const u8, discipline: InternPool.String) Allocator.Error!Node.Index`
 //! - `pub fn appendNode(s: *Sema, name: []const u8, kind: Node.Kind, of: Node.Index, discipline: InternPool.String, instance: Air.Device.Instance) Allocator.Error!Node.Index`
 //! - `pub fn vectorRange(s: *Sema, unit: *Unit, first: Inst.Index) Allocator.Error!?[2]i64`
@@ -128,14 +130,10 @@ fn wrealByPort(s: *Sema, unit: *const Unit, d: Inst.Index) bool {
     const zcu = s.zcu;
     for (0..zcu.instances.len) |k| {
         if (zcu.instances.items(.parent)[k] != unit.instance) continue;
-        const cu = for (s.units.items) |*x| {
-            if (@backingInt(x.instance) == k) break x;
-        } else continue;
+        const cu = decl.unitOf(s, @fromBackingInt(@intCast(k))) orelse continue;
         const list = zcu.instances.items(.ports)[k];
         for (zcu.ports.items(.formal)[list.start..][0..list.len], zcu.ports.items(.actual)[list.start..][0..list.len]) |f, a| {
-            const ai = a.toIndex() orelse continue;
-            if (unit.vir.instructions.items(.tag)[@backingInt(ai)] != .decl_ref) continue;
-            if (canonical(unit.vir, unit.vir.instructions.items(.data)[@backingInt(ai)].decl_tok.decl) != d) continue;
+            if (decl.refDecl(unit.vir, a) != d) continue;
             const formal = portDecl(cu.vir, f) orelse continue;
             if (@import("discrete.zig").isWreal(cu, formal)) return true;
         }
@@ -157,9 +155,7 @@ fn readByChildRow(s: *Sema, unit: *const Unit, first: Inst.Index) Allocator.Erro
             const d = portDecl(u.vir, f) orelse continue;
             if (std.mem.findScalar(Inst.Index, u.discrete.items, d) == null) continue;
             if (s.bridged.contains(.{ u.instance, d })) continue;
-            const ai = a.toIndex() orelse continue;
-            if (vir.instructions.items(.tag)[@backingInt(ai)] != .decl_ref) continue;
-            if (canonical(vir, vir.instructions.items(.data)[@backingInt(ai)].decl_tok.decl) == first) return true;
+            if (decl.refDecl(vir, a) == first) return true;
         }
     }
     return false;
@@ -197,7 +193,7 @@ fn internImplicit(s: *Sema, unit: *const Unit, name: []const u8) Allocator.Error
 }
 
 /// The first `zcu.inserts` row whose bridge is instance `i`, or null.
-fn insertOf(zcu: *const Zcu, i: Zcu.Instance.Index) ?Zcu.Insert {
+pub fn insertOf(zcu: *const Zcu, i: Zcu.Instance.Index) ?Zcu.Insert {
     for (0..zcu.inserts.len) |k| if (zcu.inserts.items(.bridge)[k] == i) return zcu.inserts.get(k);
     return null;
 }
@@ -269,6 +265,14 @@ fn implicitAbove(s: *Sema, unit: *const Unit, formal: Inst.Index) Allocator.Erro
 /// attribute's, or its segments'), else its declaration's, else the §10.2
 /// `default_discipline` in force at it (one qualified by its net type, else
 /// the unqualified one), else none.
+/// Whether net `d`'s discipline (`netDiscipline`, over the whole
+/// declaration chain) is of the continuous domain (§3.6.2.2: a `domain`,
+/// else a nature bound); no discipline is discrete.
+pub fn isContinuous(s: *Sema, unit: *const Unit, d: Inst.Index) Allocator.Error!bool {
+    const name = try netDiscipline(s, unit, canonical(unit.vir, d));
+    return s.zcu.continuousDiscipline(if (name == .empty) "" else s.zcu.intern_pool.stringToSlice(name));
+}
+
 pub fn netDiscipline(s: *Sema, unit: *const Unit, first: Inst.Index) Allocator.Error!InternPool.String {
     const vir = unit.vir;
     const ip = &s.zcu.intern_pool;
@@ -544,7 +548,7 @@ pub fn pullDrives(s: *Sema) Allocator.Error!void {
         for (zcu.ports.items(.formal)[list.start..][0..list.len], zcu.ports.items(.actual)[list.start..][0..list.len]) |formal, actual| {
             if (actual != .none) continue;
             const first = portDecl(unit.vir, formal) orelse continue;
-            if (!isInput(unit, first)) continue;
+            if (dirOf(unit, first) != .input) continue;
             const bind = unit.binds.get(first) orelse continue;
             if (bind != .node or bind.node == .ground) continue;
             const disc = s.device.nodes.items(.discipline)[@backingInt(bind.node)];
@@ -704,11 +708,6 @@ fn uniqueSpelling(s: *Sema, name: []const u8) Allocator.Error![]const u8 {
     }
 }
 
-/// Whether any declaration of `first`'s name is an `input`.
-fn isInput(unit: *const Unit, first: Inst.Index) bool {
-    return dirOf(unit, first) == .input;
-}
-
 /// The direction a declaration of `first`'s name gives, or `.none`.
 pub fn dirOf(unit: *const Unit, first: Inst.Index) Inst.Direction {
     const vir = unit.vir;
@@ -731,9 +730,7 @@ fn portDisciplineAttr(s: *Sema, unit: *const Unit, first: Inst.Index) Allocator.
     const parent = zcu.instances.items(.parent)[k];
     if (parent == .none) return null;
     const src = zcu.instances.items(.src)[k].toIndex() orelse return null;
-    const pfile = for (s.units.items) |*u| {
-        if (u.instance == parent) break u.file;
-    } else return null;
+    const pfile = (decl.unitOf(s, parent) orelse return null).file;
     const pvir = zcu.fileVir(pfile);
     if (pvir.instructions.items(.tag)[@backingInt(src)] != .instance) return null;
     for (pvir.list(Inst.Attr, payloadOf(pvir, Inst.Instance, src).attrs)) |a| {

@@ -186,21 +186,16 @@ pub fn declaredDigital(s: *Sema, name: []const u8) Allocator.Error![]const u8 {
 fn callees(s: *Sema, vir: *const Vir, b: Vir.Body, out: *std.ArrayList(Inst.Index), depth: u32) Allocator.Error!void {
     if (depth > 1 << 10) return;
     for (vir.body(b)) |i| {
-        const data = vir.instructions.items(.data)[@backingInt(i)];
         switch (vir.instructions.items(.tag)[@backingInt(i)]) {
             .call => if (decl.payloadOf(vir, Inst.Call, i).callee.toIndex()) |c| if (vir.instructions.items(.tag)[@backingInt(c)] == .decl_ref) {
                 const g = decl.canonical(vir, vir.instructions.items(.data)[@backingInt(c)].decl_tok.decl);
                 if (vir.instructions.items(.tag)[@backingInt(g)] == .function) try out.append(s.arena, g);
             },
-            .case => for (vir.list(Inst.Arm, decl.payloadOf(vir, Inst.Case, i).arms)) |arm| try callees(s, vir, arm.body, out, depth + 1),
-            inline else => |t| if (comptime Inst.dataKind(t) == .pl_node) { // else: every other instruction by its own tag (comptime)
-                const P = Inst.Payload(t);
-                if (P != void) {
-                    const p = vir.extraData(P, data.pl_node.payload_index);
-                    inline for (@typeInfo(P).@"struct".field_names) |name| {
-                        if (@FieldType(P, name) == Vir.Body) try callees(s, vir, @field(p, name), out, depth + 1);
-                    }
-                }
+            // A `gen_case`'s arms too, where the old walk read a `case`'s
+            // only: a function body holds no generate construct (A.2.6).
+            else => { // else: every other instruction, by its nested bodies
+                var it = vir.bodies(i, .{});
+                while (it.next()) |c| try callees(s, vir, c, out, depth + 1);
             },
         }
     }

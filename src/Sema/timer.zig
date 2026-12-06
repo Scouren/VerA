@@ -188,17 +188,11 @@ fn pureBody(s: *Sema, vir: *const Vir, vb: Vir.Body, seen: *std.AutoArrayHashMap
         .contrib, .contrib_indirect, .event_wait, .trigger, .disable => return false,
         .call_sys => if (!pureSys(vir, i)) return false,
         .call => try seen.put(s.arena, func.calleeOf(vir, i) orelse return false, {}),
-        .case => {
-            for (vir.list(Inst.Arm, decl.payloadOf(vir, Inst.Case, i).arms)) |arm| if (!try pureBody(s, vir, arm.body, seen, depth + 1)) return false;
-        },
-        inline else => |t| if (comptime Inst.dataKind(t) == .pl_node) { // else: every other instruction by its own tag (comptime)
-            const P = Inst.Payload(t);
-            if (P != void) {
-                const p = decl.payloadOf(vir, P, i);
-                inline for (@typeInfo(P).@"struct".field_names) |name| if (@FieldType(P, name) == Vir.Body) {
-                    if (!try pureBody(s, vir, @field(p, name), seen, depth + 1)) return false;
-                };
-            }
+        // A `gen_case`'s arms too, where the old walk read a `case`'s only:
+        // a function body holds no generate construct (A.2.6).
+        else => { // else: every other instruction, by its nested bodies
+            var it = vir.bodies(i, .{});
+            while (it.next()) |c| if (!try pureBody(s, vir, c, seen, depth + 1)) return false;
         },
     };
     return true;

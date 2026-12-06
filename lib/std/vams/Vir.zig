@@ -30,6 +30,8 @@
 //! - `pub fn body(vir: *const Vir, b: Body) []const Inst.Index`
 //! - `pub fn list(vir: *const Vir, comptime T: type, l: List(T)) []const T`
 //! - `pub fn string(vir: *const Vir, s: String) [:0]const u8`
+//! - `pub const Reach`, `pub const Bodies` (`next`), `pub fn bodies(vir: *const Vir, i: Inst.Index, reach: Reach) Bodies`
+//! - `pub const Operands` (`next`), `pub fn operands(vir: *const Vir, i: Inst.Index) Operands`
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -212,6 +214,166 @@ pub fn string(vir: *const Vir, s: String) [:0]const u8 {
     assert(start < vir.string_bytes.len);
     const end = std.mem.findScalarPos(u8, vir.string_bytes, start, 0).?;
     return vir.string_bytes[start..end :0];
+}
+
+/// Which bodies `bodies` yields besides a payload's own `Body` fields and
+/// its case arms' statement bodies (every walker wants those).
+pub const Reach = packed struct(u8) {
+    /// A case arm's `labels` (its label expressions), before its `body`.
+    labels: bool = false,
+    /// An `Exprs` field's body (a delay, a path's terminals).
+    exprs: bool = false,
+    /// A body in a list element other than an arm (`Attr.value`,
+    /// `Arg.value`, `DisciplineItem.value`). One level: an element's own
+    /// lists (an `Arg`'s `attrs`) are not followed.
+    elems: bool = false,
+    _: u5 = 0,
+};
+
+/// The child bodies of one instruction, in payload field order (Zig's
+/// `Zir` exports its own walks the same way: the IR owner, not each pass,
+/// knows a payload's shape). Built by `bodies`.
+pub const Bodies = struct {
+    vir: *const Vir,
+    inst: Inst.Index,
+    reach: Reach,
+    field: u32 = 0,
+    elem: u32 = 0,
+    sub: u32 = 0,
+
+    /// The next body, or null after the last.
+    pub fn next(it: *Bodies) ?Body {
+        @setEvalBranchQuota(8000);
+        const vir = it.vir;
+        const data = vir.instructions.items(.data)[@backingInt(it.inst)];
+        switch (vir.instructions.items(.tag)[@backingInt(it.inst)]) {
+            // else: every tag, its payload's fields at comptime.
+            inline else => |t| {
+                if (comptime Inst.dataKind(t) != .pl_node) return null;
+                const P = Inst.Payload(t);
+                if (comptime P == void or P == Inst.Refs) return null; // a bare operand list holds no body
+                const p = vir.extraData(P, data.pl_node.payload_index);
+                inline for (@typeInfo(P).@"struct".field_names, 0..) |name, k| if (it.field == k) {
+                    const F = @FieldType(P, name);
+                    if (F == Body) {
+                        it.field += 1;
+                        return @field(p, name);
+                    }
+                    if (F == Inst.Exprs and it.reach.exprs) {
+                        it.field += 1;
+                        return @field(p, name).body;
+                    }
+                    if (comptime isRecordList(F)) if (it.elemBody(F.Elem, vir.list(F.Elem, @field(p, name)))) |b| return b;
+                    it.field += 1;
+                };
+                return null;
+            },
+        }
+    }
+
+    /// The next wanted body among the elements of one list field; null
+    /// (and `elem` reset) after its last.
+    fn elemBody(it: *Bodies, comptime E: type, elems: []const E) ?Body {
+        if (E != Inst.Arm and !it.reach.elems) return null;
+        while (it.elem < elems.len) : ({
+            it.elem += 1;
+            it.sub = 0;
+        }) {
+            inline for (@typeInfo(E).@"struct".field_names, 0..) |name, j| if (it.sub == j) {
+                it.sub += 1;
+                if (@FieldType(E, name) == Body) {
+                    const want = if (E == Inst.Arm) (comptime std.mem.eql(u8, name, "body")) or it.reach.labels else true;
+                    if (want) return @field(elems[it.elem], name);
+                }
+            };
+        }
+        it.elem = 0;
+        it.sub = 0;
+        return null;
+    }
+
+    fn isRecordList(comptime F: type) bool {
+        return @typeInfo(F) == .@"struct" and @hasDecl(F, "Elem") and @typeInfo(F.Elem) == .@"struct";
+    }
+};
+
+/// The bodies instruction `i`'s payload holds: its `Body` fields and each
+/// case arm's `body`, plus what `reach` adds. A body is not an operand.
+pub fn bodies(vir: *const Vir, i: Inst.Index, reach: Reach) Bodies {
+    assert(@backingInt(i) < vir.instructions.len);
+    return .{ .vir = vir, .inst = i, .reach = reach };
+}
+
+/// The instructions one instruction reads as operands, in payload field
+/// order, a none operand skipped. Built by `operands`.
+pub const Operands = struct {
+    vir: *const Vir,
+    inst: Inst.Index,
+    field: u32 = 0,
+    elem: u32 = 0,
+
+    /// The next operand, or null after the last.
+    pub fn next(it: *Operands) ?Inst.Index {
+        @setEvalBranchQuota(8000);
+        const vir = it.vir;
+        const data = vir.instructions.items(.data)[@backingInt(it.inst)];
+        switch (vir.instructions.items(.tag)[@backingInt(it.inst)]) {
+            // else: every tag, its payload's fields at comptime.
+            inline else => |t| switch (comptime Inst.dataKind(t)) {
+                .un_node => {
+                    if (it.field != 0) return null;
+                    it.field = 1;
+                    return data.un_node.operand.toIndex();
+                },
+                .pl_node => {
+                    const P = Inst.Payload(t);
+                    if (P == void) return null;
+                    const p = vir.extraData(P, data.pl_node.payload_index);
+                    // §4.2.12/§4.2.14 a concat or pattern's whole payload is
+                    // the operand list: no wrapping field to find it through.
+                    if (P == Inst.Refs) {
+                        if (it.field != 0) return null;
+                        if (it.fromList(p)) |o| return o;
+                        it.field = 1;
+                        return null;
+                    }
+                    inline for (@typeInfo(P).@"struct".field_names, 0..) |name, k| if (it.field == k) {
+                        const F = @FieldType(P, name);
+                        if (F == Inst.Ref) {
+                            it.field += 1;
+                            if (@field(p, name).toIndex()) |o| return o;
+                        } else if (F == Inst.Refs) {
+                            if (it.fromList(@field(p, name))) |o| return o;
+                            it.field += 1;
+                        } else it.field += 1;
+                    };
+                    return null;
+                },
+                .str_tok, .decl_tok, .int, .float, .str => return null,
+            },
+        }
+    }
+
+    /// The next operand in list `l`; null (and `elem` reset) after its last.
+    fn fromList(it: *Operands, l: Inst.Refs) ?Inst.Index {
+        const refs = it.vir.list(Inst.Ref, l);
+        while (it.elem < refs.len) {
+            const r = refs[it.elem];
+            it.elem += 1;
+            if (r.toIndex()) |o| return o;
+        }
+        it.elem = 0;
+        return null;
+    }
+};
+
+/// The operands of instruction `i`: a `un_node`'s operand, and each `Ref`
+/// and `List(Ref)` field of its payload (a concat's or pattern's whole
+/// payload). A body is not an operand (`bodies`), and neither is a `Ref`
+/// inside a list element (a case arm's `values`) or an `Exprs`.
+pub fn operands(vir: *const Vir, i: Inst.Index) Operands {
+    assert(@backingInt(i) < vir.instructions.len);
+    return .{ .vir = vir, .inst = i };
 }
 
 test {

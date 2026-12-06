@@ -380,10 +380,13 @@ pub fn reads(a: Allocator, vir: *const Vir, b: Vir.Body, out: *std.AutoHashMapUn
         const data = vir.instructions.items(.data)[@backingInt(i)];
         switch (vir.instructions.items(.tag)[@backingInt(i)]) {
             .decl_ref => try out.put(a, decl.canonical(vir, data.decl_tok.decl), {}),
-            inline else => |t| switch (comptime Inst.dataKind(t)) { // else: every other instruction by its own tag (comptime)
-                .un_node => if (data.un_node.operand.toIndex()) |o| try stack.append(a, o),
-                .pl_node => if (Inst.Payload(t) != void) try children(a, vir, Inst.Payload(t), vir.extraData(Inst.Payload(t), data.pl_node.payload_index), &stack),
-                .str_tok, .decl_tok, .int, .float, .str => {},
+            else => { // else: every other instruction, by its operands and bodies
+                var ops = vir.operands(i);
+                while (ops.next()) |o| try stack.append(a, o);
+                // A case arm's labels and an `Exprs` body hold the reads
+                // their `values` name; an attribute's value is no read.
+                var it = vir.bodies(i, .{ .labels = true, .exprs = true });
+                while (it.next()) |c| try stack.appendSlice(a, vir.body(c));
             },
         }
     }
@@ -477,27 +480,5 @@ fn below(l: *Lower, scope: u32, out: *std.ArrayList(u8)) Error!void {
         try out.appendSlice(l.a, l.b.string_bytes.items[sc.name.start..][0..sc.name.len]);
         if (sc.index) |x| try out.print(l.a, "[{d}]", .{x});
         try out.append(l.a, '.');
-    }
-}
-
-/// Pushes payload `p`'s operands and the instructions of its bodies.
-fn children(a: Allocator, vir: *const Vir, comptime P: type, p: P, stack: *std.ArrayList(Inst.Index)) Allocator.Error!void {
-    inline for (@typeInfo(P).@"struct".field_names) |name| {
-        const x = @field(p, name);
-        switch (@FieldType(P, name)) {
-            Inst.Ref => if (x.toIndex()) |o| try stack.append(a, o),
-            Vir.List(Inst.Ref) => for (vir.list(Inst.Ref, x)) |r| if (r.toIndex()) |o| try stack.append(a, o),
-            Vir.Body => try stack.appendSlice(a, vir.body(x)),
-            Inst.Exprs => {
-                try stack.appendSlice(a, vir.body(x.body));
-                for (vir.list(Inst.Ref, x.values)) |r| if (r.toIndex()) |o| try stack.append(a, o);
-            },
-            Vir.List(Inst.Arm) => for (vir.list(Inst.Arm, x)) |arm| {
-                try stack.appendSlice(a, vir.body(arm.labels));
-                try stack.appendSlice(a, vir.body(arm.body));
-                for (vir.list(Inst.Ref, arm.values)) |r| if (r.toIndex()) |o| try stack.append(a, o);
-            },
-            else => {}, // else: a name, flags or a list no process holds
-        }
     }
 }

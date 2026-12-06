@@ -236,16 +236,8 @@ const Emit = struct {
         const insts = x.body(b);
         var used: std.AutoHashMapUnmanaged(Inst.Index, void) = .empty;
         for (insts) |i| {
-            var buf: [3]Inst.Ref = undefined;
-            for (sema.digital.vpi.operandsOf(x, i, &buf)) |r| if (r.toIndex()) |o| try used.put(e.arena, o, {});
-            switch (tag(x, i)) {
-                .store, .contrib => {
-                    const bn = payload(x, Inst.Bin, i);
-                    for ([_]Inst.Ref{ bn.lhs, bn.rhs }) |r| if (r.toIndex()) |o| try used.put(e.arena, o, {});
-                },
-                .condbr => if (payload(x, Inst.CondBr, i).cond.toIndex()) |o| try used.put(e.arena, o, {}),
-                else => {}, // else: no other instruction has what `statements` looks for
-            }
+            var ops = x.operands(i);
+            while (ops.next()) |o| try used.put(e.arena, o, {});
         }
         var out: std.ArrayList(Inst.Index) = .empty;
         for (insts) |i| switch (tag(x, i)) {

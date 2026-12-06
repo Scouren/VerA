@@ -27,6 +27,7 @@ const InternPool = @import("intern_pool");
 const Air = @import("air");
 const Sema = @import("../Sema.zig");
 const decl = @import("decl.zig");
+const net = @import("net.zig");
 const access = @import("access.zig");
 const Vir = vams.Vir;
 const Inst = Vir.Inst;
@@ -69,7 +70,7 @@ const Owned = struct {
                 switch (vir.instructions.items(.tag)[@backingInt(t)]) {
                     // A.6.1 a continuous assignment drives a net, never a variable.
                     .variable => try s.failRule(.{ .part = .first }, .E0438, unit.file, lhs[lhs.len - 1].toRef(), "", .{}),
-                    .net => if (try continuous(s, unit, t)) try s.failRule(.{ .part = .first }, .E0435, unit.file, lhs[lhs.len - 1].toRef(), "`{s}` is driven by a continuous assignment", .{vir.string(decl.nameOf(vir, t))}) else try o.out.append(s.arena, t),
+                    .net => if (try net.isContinuous(s, unit, t)) try s.failRule(.{ .part = .first }, .E0435, unit.file, lhs[lhs.len - 1].toRef(), "`{s}` is driven by a continuous assignment", .{vir.string(decl.nameOf(vir, t))}) else try o.out.append(s.arena, t),
                     else => try o.out.append(s.arena, t), // else: every other instruction takes the general case
                 }
             },
@@ -170,23 +171,15 @@ const Triggers = struct {
 };
 
 fn triggers(s: *Sema, unit: *Unit, body: Vir.Body, depth: u32) Allocator.Error!void {
-    @setEvalBranchQuota(4000);
     if (depth > depth_max) return;
     const vir = unit.vir;
     for (vir.body(body)) |i| {
         const data = vir.instructions.items(.data)[@backingInt(i)];
         switch (vir.instructions.items(.tag)[@backingInt(i)]) {
             .trigger => if (base(vir, data.un_node.operand)) |d| if (vir.instructions.items(.tag)[@backingInt(d)] == .event) try unit.owned.put(s.arena, d, {}),
-            inline else => |t| if (comptime Inst.dataKind(t) == .pl_node) { // else: every other instruction by its own tag (comptime)
-                const P = Inst.Payload(t);
-                if (P != void) {
-                    const p = vir.extraData(P, data.pl_node.payload_index);
-                    inline for (@typeInfo(P).@"struct".field_names) |name| {
-                        const F = @FieldType(P, name);
-                        if (F == Vir.Body) try triggers(s, unit, @field(p, name), depth + 1);
-                        if (F == Vir.List(Inst.Arm)) for (vir.list(Inst.Arm, @field(p, name))) |arm| try triggers(s, unit, arm.body, depth + 1);
-                    }
-                }
+            else => { // else: every other instruction, by its nested bodies
+                var it = vir.bodies(i, .{});
+                while (it.next()) |c| try triggers(s, unit, c, depth + 1);
             },
         }
     }
@@ -270,25 +263,12 @@ fn siteWalk(s: *Sema, unit: *Unit, body: Vir.Body, skip: *Skip, depth: u32) Allo
 
 /// Every declaration a guarded body reads by name (its nested bodies too).
 fn guardedReads(s: *Sema, unit: *Unit, body: Vir.Body, depth: u32) Allocator.Error!void {
-    @setEvalBranchQuota(4000);
     if (depth > depth_max) return;
     const vir = unit.vir;
     for (vir.body(body)) |i| {
-        const data = vir.instructions.items(.data)[@backingInt(i)];
         try guardedOperands(s, unit, i, 0);
-        switch (vir.instructions.items(.tag)[@backingInt(i)]) {
-            inline else => |t| if (comptime Inst.dataKind(t) == .pl_node) {
-                const P = Inst.Payload(t);
-                if (P != void) {
-                    const p = vir.extraData(P, data.pl_node.payload_index);
-                    inline for (@typeInfo(P).@"struct".field_names) |name| {
-                        const F = @FieldType(P, name);
-                        if (F == Vir.Body) try guardedReads(s, unit, @field(p, name), depth + 1);
-                        if (F == Vir.List(Inst.Arm)) for (vir.list(Inst.Arm, @field(p, name))) |arm| try guardedReads(s, unit, arm.body, depth + 1);
-                    }
-                }
-            },
-        }
+        var it = vir.bodies(i, .{});
+        while (it.next()) |c| try guardedReads(s, unit, c, depth + 1);
     }
 }
 
@@ -330,9 +310,7 @@ pub const xz_pending: Air.Device.Param.Index = @fromBackingInt(std.math.maxInt(u
 
 /// Counts `r` as a four-state read when it is a name.
 fn fourStateRead(vir: *const Vir, r: Inst.Ref, out: *std.AutoArrayHashMapUnmanaged(Inst.Index, ReadCount), arena: Allocator) Allocator.Error!void {
-    const i = r.toIndex() orelse return;
-    if (vir.instructions.items(.tag)[@backingInt(i)] != .decl_ref) return;
-    const d = decl.canonical(vir, vir.instructions.items(.data)[@backingInt(i)].decl_tok.decl);
+    const d = decl.refDecl(vir, r) orelse return;
     (try out.getOrPutValue(arena, d, .{})).value_ptr.xz += 1;
 }
 
@@ -445,9 +423,7 @@ pub fn exportD2a(s: *Sema) Allocator.Error!struct { events: []const Sema.Analysi
     var held: std.ArrayList(InternPool.String) = .empty;
     defer held.deinit(s.gpa);
     for (s.d2a_sites.keys(), events) |key, *e| {
-        const u = for (s.units.items) |*u| {
-            if (u.instance == key.instance) break u;
-        } else unreachable; // every site's unit is lowered
+        const u = decl.unitOf(s, key.instance).?; // every site's unit is lowered
         const vir = u.vir;
         const tag = vir.instructions.items(.tag)[@backingInt(key.term)];
         const o: Inst.Ref = if (tag == .posedge or tag == .negedge) vir.instructions.items(.data)[@backingInt(key.term)].un_node.operand else key.term.toRef();
@@ -485,26 +461,17 @@ pub fn exportD2a(s: *Sema) Allocator.Error!struct { events: []const Sema.Analysi
 
 /// The writes of every D2A-guarded statement under `body`.
 fn d2aWrites(s: *Sema, u: *const Unit, body: Vir.Body, out: *std.ArrayList(Inst.Index), depth: u32) Allocator.Error!void {
-    @setEvalBranchQuota(4000);
     if (depth > depth_max) return;
     const vir = u.vir;
     for (vir.body(body)) |i| {
-        const data = vir.instructions.items(.data)[@backingInt(i)];
         switch (vir.instructions.items(.tag)[@backingInt(i)]) {
             .event_wait => {
                 const x = decl.payloadOf(vir, Inst.EventWait, i);
                 if (hasSite(s, u, x.event)) try writes(vir, x.body, out, s.arena, 0) else try d2aWrites(s, u, x.body, out, depth + 1);
             },
-            inline else => |t| if (comptime Inst.dataKind(t) == .pl_node) { // else: every other instruction by its own tag (comptime)
-                const P = Inst.Payload(t);
-                if (P != void) {
-                    const p = vir.extraData(P, data.pl_node.payload_index);
-                    inline for (@typeInfo(P).@"struct".field_names) |name| {
-                        const F = @FieldType(P, name);
-                        if (F == Vir.Body) try d2aWrites(s, u, @field(p, name), out, depth + 1);
-                        if (F == Vir.List(Inst.Arm)) for (vir.list(Inst.Arm, @field(p, name))) |arm| try d2aWrites(s, u, arm.body, out, depth + 1);
-                    }
-                }
+            else => { // else: every other instruction, by its nested bodies
+                var it = vir.bodies(i, .{});
+                while (it.next()) |c| try d2aWrites(s, u, c, out, depth + 1);
             },
         }
     }
@@ -633,11 +600,10 @@ fn discreteDecl(s: *Sema, unit: *const Unit, d: Inst.Index) Allocator.Error!bool
     const vir = unit.vir;
     switch (vir.instructions.items(.tag)[@backingInt(d)]) {
         .variable => return true,
-        .net => return isWreal(unit, d) or !try continuous(s, unit, d),
+        .net => return isWreal(unit, d) or !try net.isContinuous(s, unit, d),
         .io => {
             if (isWreal(unit, d) or chainStorage(unit, d) != .none) return true;
             // The port's own declaration, not its segment's resolution.
-            const net = @import("net.zig");
             const own = net.ownDiscipline(unit, d);
             if (own != .empty) return !try s.zcu.continuousDiscipline(unit.vir.string(own));
             const disc = try net.netDiscipline(s, unit, d);
@@ -691,22 +657,14 @@ const Parent = union(enum) { none, row: Air.Device.Param.Index, net: []const u8 
 fn parentRow(s: *Sema, unit: *const Unit, d: Inst.Index) Allocator.Error!Parent {
     const zcu = s.zcu;
     const parent = zcu.instances.items(.parent)[@backingInt(unit.instance)];
-    const pu = for (s.units.items) |*u| {
-        if (u.instance == parent) break u;
-    } else return .none;
+    const pu = decl.unitOf(s, parent) orelse return .none;
     // §7.8.4 a connect module's discrete port is the digital signal of the
     // module port it bridges (the old flattener's: the parent net's value).
     if (bridgedSignal(s, unit.instance)) |a| return parentValue(s, pu, a);
     // A port a connect module bridges reads the bridge's discrete port: the
     // row takes its name (the old segment's `<bridge>.<port>`).
-    if (s.bridged.get(.{ unit.instance, d })) |br| for (s.units.items) |*bu| {
-        if (bu.instance != br.bridge) continue;
-        for (bu.vir.body(bu.module.ports)) |p| {
-            const first = decl.portDecl(bu.vir, p) orelse continue;
-            if (try continuous(s, bu, first)) continue;
-            return .{ .net = try std.fmt.allocPrint(s.arena, "{s}{s}", .{ bu.prefix, bu.vir.string(decl.nameOf(bu.vir, first)) }) };
-        }
-    };
+    if (s.bridged.get(.{ unit.instance, d })) |br| if (try bridgePort(s, br.bridge)) |bp|
+        return .{ .net = try std.fmt.allocPrint(s.arena, "{s}{s}", .{ bp.unit.prefix, bp.unit.vir.string(decl.nameOf(bp.unit.vir, bp.decl)) }) };
     const list = zcu.instances.items(.ports)[@backingInt(unit.instance)];
     for (zcu.ports.items(.formal)[list.start..][0..list.len], zcu.ports.items(.actual)[list.start..][0..list.len]) |f, a| {
         if (decl.portDecl(unit.vir, f) != d) continue;
@@ -717,9 +675,7 @@ fn parentRow(s: *Sema, unit: *const Unit, d: Inst.Index) Allocator.Error!Parent 
 
 /// The parent's row or discrete net that connection `a` names.
 fn parentValue(s: *Sema, pu: *const Unit, a: Inst.Ref) Allocator.Error!Parent {
-    const ai = a.toIndex() orelse return .none;
-    if (pu.vir.instructions.items(.tag)[@backingInt(ai)] != .decl_ref) return .none;
-    const pd = decl.canonical(pu.vir, pu.vir.instructions.items(.data)[@backingInt(ai)].decl_tok.decl);
+    const pd = decl.refDecl(pu.vir, a) orelse return .none;
     if (pu.binds.get(pd)) |bind| if (bind == .param) return .{ .row = bind.param };
     // A parent net of the discrete domain, or a parent variable (§7.2.2:
     // `reg d` driving `u.dnet`): the row takes the parent's name.
@@ -734,12 +690,9 @@ fn parentValue(s: *Sema, pu: *const Unit, a: Inst.Ref) Allocator.Error!Parent {
 /// bridge or an instance that is no bridge.
 fn bridgedSignal(s: *Sema, bridge: @import("../Zcu.zig").Instance.Index) ?Inst.Ref {
     const zcu = s.zcu;
-    for (zcu.inserts.items(.instance), zcu.inserts.items(.port), zcu.inserts.items(.bridge)) |child, port, b| {
-        if (b != bridge) continue;
-        const list = zcu.instances.items(.ports)[@backingInt(child)];
-        for (zcu.ports.items(.formal)[list.start..][0..list.len], zcu.ports.items(.actual)[list.start..][0..list.len]) |f, a| if (f == port) return a;
-        return null;
-    }
+    const ins = net.insertOf(zcu, bridge) orelse return null;
+    const list = zcu.instances.items(.ports)[@backingInt(ins.instance)];
+    for (zcu.ports.items(.formal)[list.start..][0..list.len], zcu.ports.items(.actual)[list.start..][0..list.len]) |f, a| if (f == ins.port) return a;
     return null;
 }
 
@@ -753,9 +706,7 @@ fn bridgeReads(s: *Sema, unit: *const Unit, reads: *std.AutoArrayHashMapUnmanage
         if (zcu.instances.items(.parent)[@backingInt(bridge)] != unit.instance) continue;
         const a = bridgedSignal(s, bridge) orelse continue;
         if (!try readsSignal(s, bridge)) continue;
-        const ai = a.toIndex() orelse continue;
-        if (vir.instructions.items(.tag)[@backingInt(ai)] != .decl_ref) continue;
-        const d = decl.canonical(vir, vir.instructions.items(.data)[@backingInt(ai)].decl_tok.decl);
+        const d = decl.refDecl(vir, a) orelse continue;
         if (vir.instructions.items(.tag)[@backingInt(d)] == .net and try discreteDecl(s, unit, d)) {
             const g = try reads.getOrPut(s.arena, d);
             if (!g.found_existing) g.value_ptr.* = .{ .n = 1 };
@@ -768,15 +719,20 @@ fn bridgeReads(s: *Sema, unit: *const Unit, reads: *std.AutoArrayHashMapUnmanage
 /// (`net_read_by_digital_code_resolves_digital`'s `output cm`), so the
 /// signal keeps its own node, which the bridged port names.
 fn readsSignal(s: *Sema, bridge: @import("../Zcu.zig").Instance.Index) Allocator.Error!bool {
-    const bu = for (s.units.items) |*u| {
-        if (u.instance == bridge) break u;
-    } else return false;
+    const bp = try bridgePort(s, bridge) orelse return false;
+    return net.dirOf(bp.unit, bp.decl) != .output;
+}
+
+/// Connect module `bridge`'s discrete port: its first header port of no
+/// continuous discipline, and its unit; null when it has none.
+fn bridgePort(s: *Sema, bridge: @import("../Zcu.zig").Instance.Index) Allocator.Error!?struct { unit: *const Unit, decl: Inst.Index } {
+    const bu = decl.unitOf(s, bridge) orelse return null;
     for (bu.vir.body(bu.module.ports)) |p| {
         const first = decl.portDecl(bu.vir, p) orelse continue;
-        if (try continuous(s, bu, first)) continue;
-        return @import("net.zig").dirOf(bu, first) != .output;
+        if (try net.isContinuous(s, bu, first)) continue;
+        return .{ .unit = bu, .decl = first };
     }
-    return false;
+    return null;
 }
 
 /// `isMixed`'s pass: an item that puts the digital half on the kernel.
@@ -808,7 +764,7 @@ fn switchTerminals(s: *Sema, unit: *Unit, i: Inst.Index, out: *std.ArrayList(Ins
         const value = vir.body(c.value);
         if (value.len == 0) continue;
         const d = base(vir, value[value.len - 1].toRef()) orelse continue;
-        if (vir.instructions.items(.tag)[@backingInt(d)] == .net and !try continuous(s, unit, d)) try out.append(s.arena, d);
+        if (vir.instructions.items(.tag)[@backingInt(d)] == .net and !try net.isContinuous(s, unit, d)) try out.append(s.arena, d);
     }
 }
 
@@ -826,9 +782,7 @@ fn plain(s: *Sema, vir: *const Vir, b: Vir.Body, depth: u32) Allocator.Error!boo
         .call, .call_sys => if (!used.contains(i)) return false,
         .store => {
             const x = decl.payloadOf(vir, Inst.Bin, i);
-            const t = x.lhs.toIndex() orelse return false;
-            if (vir.instructions.items(.tag)[@backingInt(t)] != .decl_ref) return false;
-            const d = decl.canonical(vir, vir.instructions.items(.data)[@backingInt(t)].decl_tok.decl);
+            const d = decl.refDecl(vir, x.lhs) orelse return false;
             if (vir.instructions.items(.tag)[@backingInt(d)] == .variable and decl.payloadOf(vir, Inst.Variable, d).dims.len != 0) return false;
             if (!try constant(s, vir, x.rhs, depth + 1)) return false;
         },
@@ -901,14 +855,6 @@ fn initialBody(s: *Sema, unit: *Unit, b: Vir.Body, depth: u32) Allocator.Error!v
         },
         else => {}, // else: an operand (`plain` admitted nothing else)
     };
-}
-
-/// Whether net `d`'s discipline is of the continuous domain (§3.6.2.2: a
-/// `domain`, else a nature bound); no discipline is discrete.
-fn continuous(s: *Sema, unit: *const Unit, d: Inst.Index) Allocator.Error!bool {
-    // The whole declaration chain (`ground g; electrical g;`), not the first.
-    const name = try @import("net.zig").netDiscipline(s, unit, decl.canonical(unit.vir, d));
-    return s.zcu.continuousDiscipline(if (name == .empty) "" else s.zcu.intern_pool.stringToSlice(name));
 }
 
 /// Every variable or net the analog body `b` reads by name: an access

@@ -22,6 +22,8 @@
 //! - `pub fn intern(s: *Sema, c: eval.Const) Allocator.Error!InternPool.Index`
 //! - `pub fn declareArray(s: *Sema, unit: *Sema.Unit, first: Inst.Index, dims_body: Vir.Body, ty: Sema.Ty) Allocator.Error!void`
 //! - `pub fn portDecl(vir: *const Vir, p: Inst.Index) ?Inst.Index`
+//! - `pub fn refDecl(vir: *const Vir, r: Inst.Ref) ?Inst.Index`
+//! - `pub fn unitOf(s: *Sema, i: Zcu.Instance.Index) ?*Unit`
 //! - `pub fn rowInstance(i: Zcu.Instance.Index) Device.Instance`
 //! - `pub fn nameOf(vir: *const Vir, i: Inst.Index) Vir.String`
 //! - `pub fn envOf(s: *Sema, unit: *Unit) Allocator.Error!eval.Env`
@@ -257,6 +259,12 @@ pub fn intern(s: *Sema, c: eval.Const) Allocator.Error!InternPool.Index {
     return index;
 }
 
+/// The unit of instance `i`, or null (a primitive, or one not made yet).
+pub fn unitOf(s: *Sema, i: Zcu.Instance.Index) ?*Unit {
+    for (s.units.items) |*u| if (u.instance == i) return u;
+    return null;
+}
+
 /// The declaration a header port names: an ANSI `io` itself, or the net a
 /// non-ANSI port expression names. Null for a null or concatenated port.
 pub fn portDecl(vir: *const Vir, p: Inst.Index) ?Inst.Index {
@@ -437,7 +445,7 @@ fn nonConstantScheme(s: *Sema, unit: *Unit, i: Inst.Index, report: Report) Alloc
 }
 
 /// The declaration a `decl_ref` operand names (`canonical`), or null.
-fn refDecl(vir: *const Vir, r: Inst.Ref) ?Inst.Index {
+pub fn refDecl(vir: *const Vir, r: Inst.Ref) ?Inst.Index {
     const i = r.toIndex() orelse return null;
     if (vir.instructions.items(.tag)[@backingInt(i)] != .decl_ref) return null;
     return canonical(vir, vir.instructions.items(.data)[@backingInt(i)].decl_tok.decl);

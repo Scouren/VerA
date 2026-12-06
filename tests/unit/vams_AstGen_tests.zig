@@ -324,3 +324,73 @@ test "IEEE 1364-2005 §3.8 a module's, event's, function's, assignment's, connec
     }
     try std.testing.expectEqual(@as(u32, 1), wrappers);
 }
+
+test "Vir.bodies yields a case's arm bodies, and their labels on request; Vir.operands a call's callee, then its arguments" {
+    const gpa = std.testing.allocator;
+    const Inst = Vir.Inst;
+    var vir = try gen(
+        \\module m; integer a, b;
+        \\  initial case (a) 1, 2: b = f(a, b); default: b = 0; endcase
+        \\  function integer f; input integer x, y; f = x; endfunction
+        \\endmodule
+    );
+    defer vir.deinit(gpa);
+    const tags = vir.instructions.items(.tag);
+    const case = for (tags, 0..) |t, n| {
+        if (t == .case) break @as(Inst.Index, @fromBackingInt(@as(u32, @intCast(n))));
+    } else return error.TestUnexpectedResult;
+    const arms = vir.list(Inst.Arm, vir.extraData(Inst.Case, vir.instructions.items(.data)[@backingInt(case)].pl_node.payload_index).arms);
+    try std.testing.expectEqual(@as(usize, 2), arms.len);
+    // Hand-derived from the source: arm 1 then arm 2, labels before body.
+    var it = vir.bodies(case, .{});
+    for ([_]Vir.Body{ arms[0].body, arms[1].body }) |want| try std.testing.expectEqual(want, it.next().?);
+    try std.testing.expectEqual(@as(?Vir.Body, null), it.next());
+    it = vir.bodies(case, .{ .labels = true });
+    for ([_]Vir.Body{ arms[0].labels, arms[0].body, arms[1].labels, arms[1].body }) |want| try std.testing.expectEqual(want, it.next().?);
+    try std.testing.expectEqual(@as(?Vir.Body, null), it.next());
+    // The case reads its operand `a` (a decl_ref); its labels are no operand.
+    var ops = vir.operands(case);
+    try std.testing.expectEqual(Inst.Tag.decl_ref, tags[@backingInt(ops.next().?)]);
+    try std.testing.expectEqual(@as(?Inst.Index, null), ops.next());
+    const call = for (tags, 0..) |t, n| {
+        if (t == .call) break @as(Inst.Index, @fromBackingInt(@as(u32, @intCast(n))));
+    } else return error.TestUnexpectedResult;
+    const c = vir.extraData(Inst.Call, vir.instructions.items(.data)[@backingInt(call)].pl_node.payload_index);
+    const args = vir.list(Inst.Ref, c.args);
+    ops = vir.operands(call);
+    for ([_]Inst.Ref{ c.callee, args[0], args[1] }) |want| try std.testing.expectEqual(want.toIndex().?, ops.next().?);
+    try std.testing.expectEqual(@as(?Inst.Index, null), ops.next());
+}
+
+test "Vir.bodies with every reach visits each instruction once from the design units (a missed Body field breaks the count)" {
+    const gpa = std.testing.allocator;
+    const Inst = Vir.Inst;
+    var vir = try gen(
+        \\module m(p); inout p; electrical p; parameter real k = 1;
+        \\  integer a, b; reg [3:0] r; wire #(1, 2) w; event e;
+        \\  (* sa = 1 *) assign #3 w = a;
+        \\  initial begin : blk integer i; for (i = 0; i < 2; i = i + 1) r = {r[2:0], a[0]}; repeat (2) @(posedge w) b = a ? 1 : 0; -> e; end
+        \\  always @(e) case (b) 0: a = 1; default: wait (a) #1 a = 0; endcase
+        \\  analog begin V(p) <+ k * I(p); if (a > 0) V(p) <+ 0; end
+        \\  generate genvar g; for (g = 0; g < 2; g = g + 1) begin : gb wire x; end
+        \\    if (1) begin : gi wire y; end
+        \\    case (1) 1: begin : gc wire z; end endcase endgenerate
+        \\endmodule
+    );
+    defer vir.deinit(gpa);
+    const seen = try gpa.alloc(u8, vir.instructions.len);
+    defer gpa.free(seen);
+    @memset(seen, 0);
+    var stack: std.ArrayList(Inst.Index) = .empty;
+    defer stack.deinit(gpa);
+    for (vir.decls()) |d| try stack.append(gpa, d.inst);
+    while (stack.pop()) |i| {
+        seen[@backingInt(i)] += 1;
+        var it = vir.bodies(i, .{ .labels = true, .exprs = true, .elems = true });
+        while (it.next()) |b| try stack.appendSlice(gpa, vir.body(b));
+    }
+    for (seen, 0..) |n, k| {
+        if (n != 1) std.debug.print("%{d} ({t}) visited {d} times\n", .{ k, vir.instructions.items(.tag)[k], n });
+        try std.testing.expectEqual(@as(u8, 1), n);
+    }
+}

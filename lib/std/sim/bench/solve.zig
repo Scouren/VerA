@@ -2,7 +2,7 @@
 //! Cites: each item cites its own clause.
 //!
 //! Contents:
-//! - `u_abstol`, `solve_reltol`, `solve_max_iter`, `set`, `solve`, `luSolve`
+//! - `u_abstol`, `solve_reltol`, `solve_max_iter`, `set`, `solve`, `finiteRows`, `luSolve`
 
 const std = @import("std");
 const contract = @import("contract");
@@ -127,11 +127,13 @@ pub fn solve(x: *[n_u]f64, forced: *const [n_u]?f64, model: *const D.Model, inst
         }
         previous = x.*;
         var r = withConst(Dual, D.eval(Dual, x, model, inst, hub.sim_state), model, false);
+        finiteRows("residual", &r);
         sayIteration(x, model, inst);
         // §5.6.1.2 backward Euler — see the header. Value and derivative
         // both, so the capacitance matrix reaches the Jacobian too.
         if (comptime @hasDecl(D, "q")) if (hub.sim_state.dt > 0.0) {
             const qq = withConst(Dual, qRowsOf(Dual, x, model, inst), model, true);
+            finiteRows("charge", &qq);
             for (0..n_u) |i| {
                 r[i].v += (qq[i].v - step_part.q_prev[i]) / hub.sim_state.dt;
                 for (0..n_u) |j| r[i].d[j] += qq[i].d[j] / hub.sim_state.dt;
@@ -208,6 +210,25 @@ pub fn solve(x: *[n_u]f64, forced: *const [n_u]?f64, model: *const D.Model, inst
         .{ title, solve_max_iter, u_names[worst], worst_dx, u_abstol[worst] + solve_reltol * @abs(x[worst]) },
     );
     std.process.exit(1);
+}
+
+/// LRM 7.3.2.1: "it is illegal to assign these values [an infinity or a
+/// NaN] to a branch through contribution in the analog context", so a
+/// non-finite row value or Jacobian entry stops the run by code (E0424,
+/// whose compile-time half catches only what folds) and names the row, the
+/// column and the time. Unchecked, `luSolve` reads a NaN pivot as a free
+/// column and the unknown silently holds its guess.
+fn finiteRows(comptime what: []const u8, rows: *const [n_u]Row) void {
+    for (rows, 0..) |row, i| {
+        if (!std.math.isFinite(row.v)) {
+            std.debug.print("error[E0424]: LRM 7.3.2.1: the {s} of row `{s}` is {e} at t = {e}: a contribution is not a finite number\n", .{ what, u_names[i], row.v, hub.sim_state.t });
+            std.process.exit(1);
+        }
+        for (row.d, 0..) |d, j| if (!std.math.isFinite(d)) {
+            std.debug.print("error[E0424]: LRM 7.3.2.1: d {s}[{s}]/d x[{s}] is {e} at t = {e}: a contribution is not a finite number\n", .{ what, u_names[i], u_names[j], d, hub.sim_state.t });
+            std.process.exit(1);
+        };
+    }
 }
 
 /// Dense LU with partial pivoting, rank-revealing exactly as far as `solve`

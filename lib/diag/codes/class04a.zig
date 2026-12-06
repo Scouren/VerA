@@ -300,11 +300,13 @@ pub const rows = .{
         \\the one entry, so the clause bans it at the contribution rather
         \\than leaving it to be discovered at the first Newton step.
         \\
-        \\Only the case that FOLDS is caught here: 1.0/0.0, -1.0/0.0 and
-        \\0.0/0.0 are IEEE 754 results of the source's own arithmetic and
-        \\are known at compile time. A value that only becomes infinite at
-        \\runtime is the finiteness proof's business (see W0650), which is a
-        \\warning about what cannot be ruled out and not this rule.
+        \\At compile time only the case that FOLDS is caught: 1.0/0.0,
+        \\-1.0/0.0 and 0.0/0.0 are IEEE 754 results of the source's own
+        \\arithmetic. A value that only becomes infinite at run time (a card
+        \\parameter, an unknown) is warned about by the finiteness proof
+        \\(W0650), and `--run` stops on it with this code at the first
+        \\Newton iteration whose residual, Jacobian or charge holds it,
+        \\naming the row and the time.
         ,
     },
     .E0425 = .{

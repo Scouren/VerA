@@ -1,0 +1,19 @@
+// --run: VAMS-2023 §7.3.2.1 "it is illegal to assign these values [plus and
+// minus infinity and NaN] to a branch through contribution in the analog
+// context". At the guess V(p) = 0 the residual is finite and dI/dV(p) is
+// +inf. Only the card makes it non-finite, so nothing folds at compile time
+// (W0650 warns, E0424's compile-time half cannot see it): the run must stop
+// on it, not print a solution Newton never reached (the free-column rule
+// read a NaN pivot as a free direction and held the guess).
+//! lrm 7.3.2.1
+//! psweep c = 1e-310
+//! solve
+//! print none
+//! reject E0424
+`include "disciplines.vams"
+module nonfinite_jacobian_inf(p);
+  inout p;
+  electrical p;
+  parameter real c = 1;
+  analog I(p) <+ (V(p) - 1) / 1k + V(p) / c;
+endmodule

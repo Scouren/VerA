@@ -3,7 +3,6 @@
 # A line whose gap is gone fails the run (xpass) until it is removed here,
 # and a gate that names a subject not listed here fails until it is added.
 untested E0132 # DG9
-untested E0250 # DG4
 untested E0306 # DG9
 untested E0307 # DG9
 untested E0311 # DG9

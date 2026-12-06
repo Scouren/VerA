@@ -2,7 +2,8 @@
 //! in, a well-formed structured `Air` (`Air.Verify` accepts every one) and
 //! the host contract its samples honour out. A program reads three real
 //! parameters with §3.4.2 range shapes and two §4.4 probes; computes over
-//! the Table 4-14/4-15 math, `+ - * /`, integer casts and arithmetic, `?:`
+//! the Table 4-14/4-15 math, `+ - * /`, integer casts, arithmetic,
+//! comparisons, logic, bitwise operators, shifts and `**`, `?:`
 //! as a `select`; guards a domain-restricted call by a comparison on its
 //! operand (`if (x > c) ln(x)`, the shape a guard fact exists to prove) in
 //! a `block` + `cond_br` with a result; writes and reads real slots in
@@ -66,7 +67,7 @@ const unary_ops = [_]Inst.Tag{ .exp, .ln, .sqrt, .sin, .cos, .tanh, .atan, .asin
 const binary_ops = [_]Inst.Tag{ .fadd, .fsub, .fmul, .fdiv, .pow, .fmin, .fmax, .hypot, .atan2, .fmod };
 const guarded_ops = [_]Inst.Tag{ .ln, .log10, .sqrt, .acosh, .ln1p, .asin, .atanh };
 const cmp_ops = [_]Inst.Tag{ .flt, .fgt, .fle, .fge, .feq, .fne };
-const int_ops = [_]Inst.Tag{ .iadd, .isub, .imul, .idiv, .imod, .imin, .imax, .iabs, .ineg };
+const int_ops = [_]Inst.Tag{ .iadd, .isub, .imul, .idiv, .imod, .imin, .imax, .iabs, .ineg, .ipow, .igt, .ile, .ige, .ieq, .logand, .logor, .bitand, .bitor, .bitxor, .bitxnor, .bitnot, .shl, .shr };
 const real_consts = [_]f64{ 0.0, 1.0, -1.0, 0.5, 2.0, -0.0, 1e300, 3.0 };
 
 const Gen = struct {

@@ -231,20 +231,6 @@ pub const slice_excluded = std.EnumMap(Inst.Tag, []const u8).init(.{
 /// Tags the program generator never forms, and why. A line here that the
 /// generator starts to emit fails the tags test: delete it then.
 pub const generator_excluded = std.EnumMap(Inst.Tag, []const u8).init(.{
-    .igt = "integer comparison: the generator forms real-valued programs",
-    .ile = "integer comparison: see `igt`",
-    .ige = "integer comparison: see `igt`",
-    .ieq = "integer comparison: see `igt`",
-    .logand = "logical operator over integer 0/1: no statement the generator forms builds one",
-    .logor = "logical operator: see `logand`",
-    .bitand = "integer bitwise operator: generator values are real",
-    .bitor = "integer bitwise operator: see `bitand`",
-    .bitxor = "integer bitwise operator: see `bitand`",
-    .bitxnor = "integer bitwise operator: see `bitand`",
-    .bitnot = "integer bitwise operator: see `bitand`",
-    .shl = "integer shift: see `bitand`",
-    .shr = "integer shift: see `bitand`",
-    .ipow = "integer power: see `bitand`",
     .opt_barrier = "a lowering marker, not an arithmetic statement",
     .dstop = "a `$finish`-style statement: no value, outside the passes' contract",
     .path_prev = "the digital path table's read: not an analog Air statement the passes see",

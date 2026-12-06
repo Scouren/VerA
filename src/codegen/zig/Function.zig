@@ -422,7 +422,10 @@ fn cond(f: *Function, ref: Ref) Error!void {
     };
     const tag = f.dg.air.instructions.items(.tag)[@backingInt(i)];
     const data = f.dg.air.instructions.items(.data)[@backingInt(i)];
-    switch (tag) {
+    // FX47: a hoisted comparison reads its `Model.su` field (`inPlace`);
+    // Liveness marks no operand of a leaf, so none is declared to respell.
+    const leaf = if (f.dg.live.leaf) |lf| lf[@backingInt(i)] else false;
+    if (!leaf) switch (tag) {
         .flt, .fgt, .fle, .fge, .feq, .fne => {
             try f.print("M.zCmp(S, .{s}, ", .{cmpName(tag)});
             try f.real(data.bin_op.lhs);
@@ -442,7 +445,7 @@ fn cond(f: *Function, ref: Ref) Error!void {
             return f.print(")", .{});
         },
         else => {}, // else: an integer, compared with 0 below
-    }
+    };
     try f.inPlace(i);
     try f.print(" != 0", .{});
 }
@@ -1011,6 +1014,9 @@ fn condAcc(f: *Function, block: Inst.Index) ?CondAcc {
         if (found != null) continue;
         const add = ad.rhs.toIndex() orelse continue;
         if (tags[@backingInt(add)] != .fadd or std.mem.findScalar(Inst.Index, values, add) == null) continue;
+        // FX47: a hoisted sum reads its `Model.su` field; Liveness marks no
+        // operand of a leaf, so none is declared to respell.
+        if (f.dg.live.leaf) |lf| if (lf[@backingInt(add)]) continue;
         const sum = datas[@backingInt(add)].bin_op;
         const acc, const term = if (isLoadOf(f, sum.lhs, slot)) .{ sum.lhs, sum.rhs } else if (isLoadOf(f, sum.rhs, slot)) .{ sum.rhs, sum.lhs } else continue;
         // The sum is read by its assign alone, so the `.optimized` form,

@@ -38,7 +38,7 @@ R = [
     (r"src/Compilation\.zig", "keep", "", "", "", "M1: the spine; module `vera`"),
     (r"src/Compilation/(frontend|backend|errors|air_passes)\.zig", "merge", "src/Compilation.zig", "Z3", "Z3", "M1 moved them as files; Z3 (V2, V3) folds them in"),
     (r"src/Compilation/test\.zig", "move", "tests/unit/compilation_tests.zig", "C3", "C3b", "Z5"),
-    (r"src/Compilation/(Config|libmap|legacy)\.zig", "keep", "", "", "", ""),
+    (r"src/Compilation/(Config|legacy)\.zig", "keep", "", "", "", ""),
     (r"src/codegen/bench\.zig", "move", "src/codegen/exe.zig", "C5", "C5", "C4 freed the path"),
     (r"src/codegen/bench/test\.zig", "move", "tests/unit/codegen_exe_tests.zig", "C3", "C3b", "Z5"),
     (r"src/codegen/bench/(.*)", "move", r"src/codegen/exe/\1", "C5", "C5", ""),

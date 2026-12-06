@@ -47,7 +47,7 @@ const frontend = @import("Compilation/frontend.zig");
 const backend = @import("Compilation/backend.zig");
 const air_passes = @import("Compilation/air_passes.zig");
 const errors = @import("Compilation/errors.zig");
-const libmap_reader = @import("Compilation/libmap.zig");
+const libmap_reader = vams.libmap;
 const Diag = vams.Diag;
 const Zcu = sema.Zcu;
 

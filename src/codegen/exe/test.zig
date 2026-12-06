@@ -1,4 +1,4 @@
-//! `bench`'s public API: the runners it writes.
+//! `exe`'s public API: the runners it writes.
 //! Cites: docs/rewrite/exe.md (a runner's imports).
 //!
 //! Contents: tests only.
@@ -7,7 +7,7 @@ const std = @import("std");
 const Air = @import("air");
 const InternPool = @import("intern_pool");
 const std_sim = @import("std_sim");
-const bench = @import("../bench.zig");
+const bench = @import("../exe.zig");
 
 /// Every module a runner may import: Zig's own, itself, and what
 /// docs/rewrite/exe.md allows; no `frontend`, `base`, `diag`, old

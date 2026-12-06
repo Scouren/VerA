@@ -382,7 +382,7 @@ fn potential(x: *const [n_u]f64, n1: []const u8, n2: ?[]const u8) f64 {
 /// Probe terminal `name`'s potential: its unknowns as codegen resolved
 /// them (`Digital.probes`), which name every terminal the program probes.
 fn terminal(x: *const [n_u]f64, name: []const u8) f64 {
-    const p = probes.get(name) orelse unreachable; // codegen.bench.digital resolves every probe terminal
+    const p = probes.get(name) orelse unreachable; // codegen.exe.digital resolves every probe terminal
     const hi = if (p.hi) |i| x[i] else 0.0;
     return hi - if (p.lo) |i| x[i] else 0.0;
 }

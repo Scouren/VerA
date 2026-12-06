@@ -42,7 +42,7 @@ const Digital = @import("Digital.zig");
 const Lint = @import("Lint.zig");
 const Walk = @import("Walk.zig");
 const std = @import("std");
-const tb = @import("codegen").bench;
+const tb = @import("codegen").exe;
 /// `fixture_root` and `repo_root`, from `build.zig`; shared by every runner
 /// so all compilers are judged on the same fixtures.
 const options = @import("suite_options");

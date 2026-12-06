@@ -16,7 +16,7 @@
 //! Cites: VAMS-2023 §5.6 and §5.6.1.3 (a contribution is a float unit).
 //!
 //! Contents:
-//! - `pub const zig`: the Zig backend; `pub const bench`: the analog testbench backend; `pub const digital_next`: the `.v` backends; `pub const rtlil`: the RTLIL backend; `pub const behavioural`: the `--emit-verilog` backend; `pub const vpi`: the VPI object model; `pub const examples`: hand-built devices (test support)
+//! - `pub const zig`: the Zig backend; `pub const exe`: the analog testbench backend; `pub const digital_next`: the `.v` backends; `pub const rtlil`: the RTLIL backend; `pub const behavioural`: the `--emit-verilog` backend; `pub const vpi`: the VPI object model; `pub const examples`: hand-built devices (test support)
 //! - `pub const Backend = enum { zig }`
 //! - `pub const Input = struct`, `pub const Options = struct`, `pub const Display = enum { record, drop, emit }`, `pub const Facts = struct`
 //! - `pub const Result = union(enum) { ok: link.Output, fail: Failure }`, `Result.deinit`, `pub const Failure` (`Failure.Also`)
@@ -35,7 +35,7 @@ pub const zig = @import("codegen/zig.zig");
 /// Hand-built devices for shapes Sema does not lower yet (test support).
 pub const examples = @import("codegen/examples.zig");
 /// The analog testbench backend (`--run`, `--emit-exe`).
-pub const bench = @import("codegen/bench.zig");
+pub const exe = @import("codegen/exe.zig");
 /// The `--emit-rtlil` backend: its refusals and its text.
 pub const rtlil = @import("codegen/rtlil.zig");
 /// The `.v` backends over `std_sim.Program` (`--emit-exe` today).
@@ -163,7 +163,7 @@ pub fn floatRoots(arena: Allocator, air: *const Air, device: *const Air.Device) 
 
 test {
     _ = zig;
-    _ = bench;
+    _ = exe;
     _ = digital_next;
     _ = behavioural;
     _ = vpi;

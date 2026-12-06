@@ -34,7 +34,7 @@ const Air = @import("air");
 const InternPool = @import("intern_pool");
 const SysFn = @import("vams").SysFn;
 const std_sim = @import("std_sim");
-const spec = @import("bench/spec.zig");
+const spec = @import("exe/spec.zig");
 
 pub const Spec = spec.Spec;
 pub const Bench = spec.Bench;
@@ -305,7 +305,7 @@ test fmtF64 {
 }
 
 test {
-    _ = @import("bench/parse.zig");
-    _ = @import("bench/operands.zig");
-    _ = @import("bench/test.zig");
+    _ = @import("exe/parse.zig");
+    _ = @import("exe/operands.zig");
+    _ = @import("exe/test.zig");
 }

@@ -12,7 +12,7 @@ const SpiceDecks = @import("SpiceDecks.zig");
 const SizeSweep = @import("SizeSweep.zig");
 const suite_options = @import("suite_options");
 const std = @import("std");
-const tb = @import("codegen").bench;
+const tb = @import("codegen").exe;
 const Io = std.Io;
 
 const Allocator = std.mem.Allocator;

@@ -31,7 +31,7 @@ R = [
     # ---- src, old ----
     (r"src/(analog|elab|ir|prove|zigbuild)/.*", "delete", "", "C4", "C4", OLD),
     (r"src/vpi/.*", "delete", "", "C4", "C4", OLD + "; plan-vpi's lib/vpi + src/vpi_host.zig replace it at C2 (vpi_user.h, varargs.c are copied there by its V0a)"),
-    (r"src/codegen/(device|digital|exe|verilog)/.*", "delete", "", "C4", "C4", OLD),
+    (r"src/codegen/device/.*", "delete", "", "C4", "C4", OLD),
     # ---- src, new ----
     (r"src/main\.zig", "keep", "", "", "", "M1: the driver"),
     (r"src/lsp\.zig", "keep", "", "", "", "M1: the LSP session"),
@@ -39,9 +39,8 @@ R = [
     (r"src/Compilation/(frontend|backend|errors|air_passes)\.zig", "merge", "src/Compilation.zig", "Z3", "Z3", "M1 moved them as files; Z3 (V2, V3) folds them in"),
     (r"src/Compilation/test\.zig", "move", "tests/unit/compilation_tests.zig", "C3", "C3b", "Z5"),
     (r"src/Compilation/(Config|legacy)\.zig", "keep", "", "", "", ""),
-    (r"src/codegen/bench\.zig", "move", "src/codegen/exe.zig", "C5", "C5", "C4 freed the path"),
-    (r"src/codegen/bench/test\.zig", "move", "tests/unit/codegen_exe_tests.zig", "C3", "C3b", "Z5"),
-    (r"src/codegen/bench/(.*)", "move", r"src/codegen/exe/\1", "C5", "C5", ""),
+    (r"src/codegen/exe/test\.zig", "move", "tests/unit/codegen_exe_tests.zig", "C3", "C3b", "Z5"),
+    (r"src/codegen/(exe)(\.zig|/.*)", "keep", "", "", "", "M2: bench renamed"),
     (r"src/codegen/digital_next\.zig", "move", "src/codegen/digital.zig", "C5", "C5", ""),
     (r"src/codegen/digital_next/(.*)", "move", r"src/codegen/digital/\1", "C5", "C5", ""),
     (r"src/codegen/test\.zig", "move", "tests/unit/codegen_tests.zig", "C3", "C3b", "Z5; the old file of that name is deleted first in C3"),

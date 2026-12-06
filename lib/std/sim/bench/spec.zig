@@ -53,7 +53,7 @@ pub const Digital = struct {
     program: []const u8,
     names: []const Name,
     /// One row per distinct probe terminal name in `program`; every name
-    /// its probes read has one (`codegen.bench.digital` checks).
+    /// its probes read has one (`codegen.exe.digital` checks).
     probes: []const Probe = &.{},
     /// VAMS §7.3.4 / §8.5 the explicit D2A terms, in site order: term `k`
     /// raises the device's card row `__d2a<k>` (Sema, plan lower-codes C11)

@@ -14,7 +14,7 @@
 
 const std = @import("std");
 const Compilation = @import("vera");
-const bench = @import("codegen").bench;
+const bench = @import("codegen").exe;
 const Diag = @import("vams").Diag;
 
 const Smith = std.testing.Smith;

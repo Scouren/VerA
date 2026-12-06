@@ -289,7 +289,7 @@ test "§7.4.4 a testbench's `//! discipline-resolution detail` reaches Sema's op
     const comp = try Compilation.create(std.testing.allocator, std.testing.io, .{ .paths = &.{"x.va"} });
     defer comp.destroy();
     try std.testing.expectEqual(.basic, frontend.disciplineResolution(comp));
-    comp.bench = try codegen.bench.Spec.parse(comp.arena(), "//! discipline-resolution detail\n//! time 0\n", null);
+    comp.bench = try codegen.exe.Spec.parse(comp.arena(), "//! discipline-resolution detail\n//! time 0\n", null);
     try std.testing.expectEqual(.detail, frontend.disciplineResolution(comp));
 }
 

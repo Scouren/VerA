@@ -561,14 +561,14 @@ fn engineModules(a: Allocator, c: Compilation.Config) ![3]link_mod.Module {
     };
 }
 
-/// `--emit-exe`/`--run`: the runner over the device (`codegen.bench`),
+/// `--emit-exe`/`--run`: the runner over the device (`codegen.exe`),
 /// built beside it through `link` as the old spine did (under
 /// `--work-dir`, default `.zig-cache/vera-tb`, named for the top module);
 /// `main` prints the binary's path or runs it.
 fn testbench(comp: *Compilation) !?Job {
     const c = comp.config;
     const a = comp.arena();
-    const bench = codegen_mod.bench;
+    const bench = codegen_mod.exe;
     const spec = &comp.bench.?;
     const an = &comp.analysis.?;
     // The mixed runner places a point at each event; the fixed grid does not.
@@ -668,7 +668,7 @@ fn testbench(comp: *Compilation) !?Job {
 fn vpiLib(comp: *Compilation) !?Job {
     const c = comp.config;
     const a = comp.arena();
-    const bench = codegen_mod.bench;
+    const bench = codegen_mod.exe;
     var facts = try bench.facts(a, &comp.analysis.?.device);
     facts.validate_contract = true;
     var root: Io.Writer.Allocating = .init(a);

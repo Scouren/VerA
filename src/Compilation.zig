@@ -89,7 +89,7 @@ float: ?Air.Float = null,
 /// The device `codegen` wrote; its text on `gpa`.
 device: ?link.Output = null,
 /// `--emit-exe`/`--run`: the input's `//!` testbench directives.
-bench: ?codegen.bench.Spec = null,
+bench: ?codegen.exe.Spec = null,
 lowered: ?sema.digital.Lowered = null,
 /// The diagnostics of the stages that report through a `Wip` (the SPICE
 /// reader, the float verdict) and of the compilation itself.

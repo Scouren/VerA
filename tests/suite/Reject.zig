@@ -11,7 +11,7 @@
 //! - `pub fn verifyRejected(arena: std.mem.Allocator, io: Io, argv: []const []const u8, f: Fixture, d: tb.Spec, w: *Io.Writer) !Result`
 
 const std = @import("std");
-const tb = @import("codegen").bench;
+const tb = @import("codegen").exe;
 const harness = Fixtures;
 const Fixtures = @import("Fixtures.zig");
 const Child = @import("Child.zig");

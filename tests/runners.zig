@@ -62,7 +62,7 @@ pub fn main(init: std.process.Init) !u8 {
         const kind = std.meta.stringToEnum(Kind, args[i]) orelse return error.UnknownKind;
         const fixture = args[i + 1];
         const work = try std.fs.path.join(arena, &.{ dir, @tagName(kind) });
-        if (try one(init.gpa, io, arena, kind, fixture, contract, include, work, self)) |why| {
+        if (try one(init.gpa, io, init.minimal.environ, arena, kind, fixture, contract, include, work, self)) |why| {
             try w.print("BAD {t} {s}: {s}\n", .{ kind, fixture, why });
             bad += 1;
         }
@@ -95,7 +95,7 @@ fn simTree(io: Io, arena: Allocator, dir: []const u8) ![]const u8 {
 
 /// Compiles `fixture`'s runner, checks it is the `kind` variant, and builds
 /// it with `zig` = `self`. Null when it compiled, else why not.
-fn one(gpa: Allocator, io: Io, arena: Allocator, kind: Kind, fixture: []const u8, contract: []const u8, include: []const u8, work: []const u8, self: []const u8) !?[]const u8 {
+fn one(gpa: Allocator, io: Io, environ: std.process.Environ, arena: Allocator, kind: Kind, fixture: []const u8, contract: []const u8, include: []const u8, work: []const u8, self: []const u8) !?[]const u8 {
     const comp = try Compilation.create(gpa, io, .{
         .paths = try arena.dupe([]const u8, &.{fixture}),
         .include_dirs = try arena.dupe([]const u8, &.{ include, std.fs.path.dirname(fixture).? }),
@@ -104,6 +104,7 @@ fn one(gpa: Allocator, io: Io, arena: Allocator, kind: Kind, fixture: []const u8
         .contract = contract,
         .work_dir = work,
         .zig_exe = self,
+        .environ = environ,
     });
     defer comp.destroy();
     try comp.update();

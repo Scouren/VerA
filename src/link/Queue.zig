@@ -8,7 +8,7 @@
 //! Cites no LRM clause.
 //!
 //! Contents:
-//! - `pub fn init(slots: []Server) Queue`
+//! - `pub fn init(slots: []Server, environ: std.process.Environ) Queue`
 //! - `pub fn run(q: *Queue, gpa: Allocator, io: Io, arena: Allocator, argvs: []const []const []const u8, done: []Server.Done) Server.Error!?std.zig.ErrorBundle`
 
 const std = @import("std");
@@ -20,14 +20,16 @@ const Server = @import("Server.zig");
 /// One per child that may be alive at once; `slots.len` is the job count.
 /// Caller-owned, undefined between runs.
 slots: []Server,
+/// The process environment each child inherits (`Server.spawn`).
+environ: std.process.Environ,
 
 const Queue = @This();
 
 /// Returns a queue that keeps at most `slots.len` children alive. Asserts
 /// that there is a slot.
-pub fn init(slots: []Server) Queue {
+pub fn init(slots: []Server, environ: std.process.Environ) Queue {
     assert(slots.len > 0);
-    const q: Queue = .{ .slots = slots };
+    const q: Queue = .{ .slots = slots, .environ = environ };
     assert(q.slots.len == slots.len);
     return q;
 }
@@ -58,7 +60,7 @@ pub fn run(
     while (waited < argvs.len) {
         while (started < argvs.len and started - waited < jobs) {
             const s = &q.slots[started % jobs];
-            try s.spawn(io, arena, argvs[started]);
+            try s.spawn(io, arena, q.environ, argvs[started]);
             started += 1;
             try s.update(io);
         }
@@ -84,6 +86,6 @@ pub fn run(
 
 test init {
     var slots: [2]Server = undefined;
-    const q: Queue = .init(&slots);
+    const q: Queue = .init(&slots, std.testing.environ);
     try std.testing.expectEqual(@as(usize, 2), q.slots.len);
 }

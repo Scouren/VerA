@@ -243,7 +243,6 @@ test "link-jobs: link.File.flush builds every case alike at 1 job and at N" {
     defer tmp.cleanup();
     const base = try arena.print(".zig-cache/tmp/{s}", .{tmp.sub_path});
 
-    link.Server.environ = std.testing.environ;
     var slots: [jobs_n]link.Server = undefined;
     var differ: u32 = 0;
     for (cases, 0..) |c, i| {
@@ -256,7 +255,7 @@ test "link-jobs: link.File.flush builds every case alike at 1 job and at N" {
         var new: [2]Outcome = undefined;
         var paths: [2]?[]const u8 = .{ null, null };
         for ([_]usize{ 1, jobs_n }, &new, &paths) |jobs, *out, *path| {
-            var q: link.Queue = .init(slots[0..jobs]);
+            var q: link.Queue = .init(slots[0..jobs], std.testing.environ);
             const f: link.File = .{
                 .kind = if (c.dyn == .osdi) .osdi else .so,
                 .work_dir = try arena.print("{s}/new{d}j{d}", .{ base, i, jobs }),
@@ -290,9 +289,8 @@ test "link-jobs: a spawned zig runs with ZIG_SEMA_THREADS=1 whatever the parent 
     const io = std.testing.io;
     var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena_state.deinit();
-    link.Server.environ = std.testing.environ;
     var s: link.Server = undefined;
-    try s.spawn(io, arena_state.allocator(), &.{ "sh", "-c", "printf '%s\\n' \"$ZIG_SEMA_THREADS\"" });
+    try s.spawn(io, arena_state.allocator(), std.testing.environ, &.{ "sh", "-c", "printf '%s\\n' \"$ZIG_SEMA_THREADS\"" });
     defer s.kill(io);
     try std.testing.expectEqualStrings("1", try s.out.interface.takeDelimiterExclusive('\n'));
 }

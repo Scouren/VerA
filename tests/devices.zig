@@ -275,7 +275,7 @@ fn runAll() !void {
 
     const work = try std.fs.path.join(arena, &.{ repo_env.repoRoot(), "zig-out", "codegen-work" });
     var slots: [jobs]link.Server = undefined;
-    var q: link.Queue = .init(&slots);
+    var q: link.Queue = .init(&slots, std.testing.environ);
     var at: usize = 0;
     var batch: u32 = 0;
     while (at < ready.items.len) : (batch += 1) {

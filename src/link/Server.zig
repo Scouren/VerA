@@ -9,7 +9,7 @@
 //! - `pub const Error = Allocator.Error || error{ CompilerGone, ProtocolMismatch }`
 //! - `pub const Done = struct { digest: ?Cache.BinDigest, inputs: []const u8 }`
 //! - `pub const Update = union(enum) { ok: Done, failed: std.zig.ErrorBundle }`
-//! - `pub fn spawn(s: *Server, io: Io, arena: Allocator, argv: []const []const u8) Error!void`
+//! - `pub fn spawn(s: *Server, io: Io, arena: Allocator, environ: std.process.Environ, argv: []const []const u8) Error!void`
 //! - `pub fn update(s: *Server, io: Io) Error!void`
 //! - `pub fn wait(s: *Server, gpa: Allocator, arena: Allocator) Error!Update`
 //! - `pub fn close(s: *Server, io: Io) void`
@@ -29,13 +29,6 @@ const assert = std.debug.assert;
 /// `out`.
 child: std.process.Child,
 out: Io.File.Reader,
-
-/// The parent's environment, which each child inherits with
-/// `ZIG_SEMA_THREADS=1` added. The parallel Zig fork's analysis threads make
-/// a `-fno-llvm` object differ run to run (research/plan/fixes.md FX45);
-/// stock Zig ignores the variable. The driver sets it once before any spawn;
-/// left empty, a child inherits unchanged.
-pub var environ: std.process.Environ = .empty;
 
 /// Every way a child fails to answer. After any error the child may still
 /// be running; `close` or `kill` reaps it.
@@ -84,17 +77,21 @@ comptime {
 /// Starts `argv` with piped stdin and stdout and an inherited stderr, so a
 /// compiler panic reaches the terminal and an unread stderr pipe cannot
 /// fill and deadlock the update loop. The read buffer is allocated in
-/// `arena`, which must outlive `close`. Fails with `error.CompilerGone`
+/// `arena`, which must outlive `close`. The child gets `environ` with
+/// `ZIG_SEMA_THREADS=1`; `environ` is the process's, never empty. Fails with `error.CompilerGone`
 /// when the child cannot be spawned. Asserts that `argv` names a program.
-pub fn spawn(s: *Server, io: Io, arena: Allocator, argv: []const []const u8) Error!void {
+pub fn spawn(s: *Server, io: Io, arena: Allocator, environ: std.process.Environ, argv: []const []const u8) Error!void {
+    assert(!environ.block.isEmpty());
     assert(argv.len > 0);
     assert(argv[0].len > 0);
     const buffer = try arena.alloc(u8, read_buffer_bytes);
-    var env: std.process.Environ.Map = if (environ.block.isEmpty()) .init(arena) else environ.createMap(arena) catch return error.CompilerGone;
-    if (!environ.block.isEmpty()) env.put("ZIG_SEMA_THREADS", "1") catch return error.CompilerGone;
+    // The parallel Zig fork's analysis threads make a `-fno-llvm` object differ
+    // run to run (FX45); stock Zig ignores the variable.
+    var env = environ.createMap(arena) catch return error.CompilerGone;
+    env.put("ZIG_SEMA_THREADS", "1") catch return error.CompilerGone;
     s.child = std.process.spawn(io, .{
         .argv = argv,
-        .environ_map = if (environ.block.isEmpty()) null else &env,
+        .environ_map = &env,
         .stdin = .pipe,
         .stdout = .pipe,
         .stderr = .inherit,

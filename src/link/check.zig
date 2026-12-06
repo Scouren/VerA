@@ -90,7 +90,7 @@ pub fn typeCheck(f: File, gpa: Allocator, io: Io, q: *Queue, device: []const u8,
     });
 
     const s = &q.slots[0];
-    try s.spawn(io, arena, a);
+    try s.spawn(io, arena, q.environ, a);
     // `concurrent`, not `async`: `async` may run the watchdog inline on this
     // thread, which would sleep out the whole budget before the child was
     // ever read from. An Io that cannot spare a second thread gets an

@@ -131,8 +131,11 @@
               if contract.archive or false then
                 ''
                   mkdir -p $out/share/vera
-                  tar -xzf ${fetchurl { inherit (contract) url sha256; }} -C $out/share/vera --strip-components=2 \
-                    VerA-${version}/lib/contract.zig VerA-${version}/lib/contract
+                  # The contract moved to lib/std/ after v0.x: try the new layout, then the old.
+                  tar -xzf ${fetchurl { inherit (contract) url sha256; }} -C $out/share/vera --strip-components=3 \
+                    VerA-${version}/lib/std/contract.zig VerA-${version}/lib/std/contract 2>/dev/null \
+                    || tar -xzf ${fetchurl { inherit (contract) url sha256; }} -C $out/share/vera --strip-components=2 \
+                      VerA-${version}/lib/contract.zig VerA-${version}/lib/contract
                 ''
               else
                 "install -Dm644 ${fetchurl { inherit (contract) url sha256; }} $out/share/vera/contract.zig"

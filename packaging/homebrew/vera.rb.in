@@ -36,7 +36,11 @@ class Vera < Formula
   def install
     bin.install "vera"
     # The contract's root and the contract/ directory it imports from.
-    resource("contract").stage { (share/"vera").install "lib/contract.zig", "lib/contract" }
+    # (lib/std/ in a tag since the lib move, lib/ before it.)
+    resource("contract").stage do
+      d = File.exist?("lib/std/contract.zig") ? "lib/std" : "lib"
+      (share/"vera").install "#{d}/contract.zig", "#{d}/contract"
+    end
   end
 
   def caveats

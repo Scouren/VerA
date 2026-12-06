@@ -38,7 +38,7 @@ pub const module_specs = [_]struct {
     /// Links libc (a C source that includes <stdio.h>).
     libc: bool = false,
 }{
-    .{ .name = "contract", .path = "lib/contract.zig" },
+    .{ .name = "contract", .path = "lib/std/contract.zig" },
     // The VPI object model the new emitter writes and `vpi_rt` reads (research/plan/vpi.md §C2).
     .{ .name = "vpi_table", .path = "lib/vpi/Table.zig" },
     // Annex G's numbers (vpi_user.h's), shared by the emitter and `vpi_rt`.
@@ -237,7 +237,7 @@ pub fn setSuiteEnv(b: *Build, r: *Run) void {
     r.setEnvironmentVariable("VERA_FIXTURE_ROOT", pathFromRoot(b, "tests/conformance/tests"));
     r.setEnvironmentVariable("VERA_REPO_ROOT", pathFromRoot(b, "."));
     r.setEnvironmentVariable("VERA_WORK_ROOT", checkoutWorkDir(b, "vera-suite"));
-    r.setEnvironmentVariable("VERA_CONTRACT", pathFromRoot(b, "lib/contract.zig"));
+    r.setEnvironmentVariable("VERA_CONTRACT", pathFromRoot(b, "lib/std/contract.zig"));
     r.setEnvironmentVariable("VERA_VPI_INCLUDE", pathFromRoot(b, "lib/vpi/include"));
     r.setEnvironmentVariable("VERA_ZIG_EXE", b.graph.zig_exe);
     dropNixTmpKeys(r);

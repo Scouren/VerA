@@ -28,9 +28,9 @@ for step in "$@"; do
   esac
 done
 # The two harnesses read the wrapper's own files, so they are built inside a copy of it.
-[ -d "$OUT/lib" ] || { cp -r "$LIB" "$OUT/lib"; cp "$T/emit_tables.zig" "$T/emit_params.zig" "$OUT/lib/osdi_dyn/"; }
+[ -d "$OUT/lib" ] || { cp -r "$LIB" "$OUT/lib"; cp "$T/emit_tables.zig" "$T/emit_params.zig" "$OUT/lib/std/osdi/"; }
 for h in emit_tables emit_params; do
-  zig build-exe -ODebug --dep contract --dep device -Mroot="$OUT/lib/osdi_dyn/$h.zig" --dep contract -Mdevice="$d/device.zig" -Mcontract="$OUT/lib/contract.zig" --cache-dir "$OUT/zc" -femit-bin="$d/$h" 2>&1 | head -5
+  zig build-exe -ODebug --dep contract --dep device -Mroot="$OUT/lib/std/osdi/$h.zig" --dep contract -Mdevice="$d/device.zig" -Mcontract="$OUT/lib/std/contract.zig" --cache-dir "$OUT/zc" -femit-bin="$d/$h" 2>&1 | head -5
   "$d/$h" 2> "$d/$h.txt"
 done
 cat "$d/emit_tables.txt" "$d/emit_params.txt" >> "$d/device.zig"

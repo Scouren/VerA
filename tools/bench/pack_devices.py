@@ -20,8 +20,8 @@ pub fn exportDeviceAs(comptime D: type, comptime name: []const u8, comptime sym:
 }
 
 '''
-src = open(os.path.join(lib, 'osdi_dyn.zig')).read(); cut = src.index('// ---- private ----')
-open(os.path.join(lib, 'osdi_dyn.zig'), 'w').write(src[:cut] + HOOK + src[cut:])
+src = open(os.path.join(lib, 'std', 'osdi.zig')).read(); cut = src.index('// ---- private ----')
+open(os.path.join(lib, 'std', 'osdi.zig'), 'w').write(src[:cut] + HOOK + src[cut:])
 def timed(args):
     best = None
     for _ in range(reps):
@@ -32,7 +32,7 @@ def timed(args):
         if best is None or float(cpu) < best[0]: best = (float(cpu), float(peak), float(wall))
     return best
 common = ['build-lib', '-dynamic', '-OReleaseFast', '-lc', '-fllvm', '-fstrip']
-tail = [f'-Mcontract={lib}/contract.zig', '--dep', 'contract', f'-Mdyn={lib}/osdi_dyn.zig']
+tail = [f'-Mcontract={lib}/std/contract.zig', '--dep', 'contract', f'-Mdyn={lib}/std/osdi.zig']
 sep = []
 for i, w in enumerate(ws):
     shim = os.path.join(here, f'one_{i}.zig')

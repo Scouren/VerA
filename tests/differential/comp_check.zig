@@ -137,7 +137,7 @@ test "§12 sixteen concurrent --emit-zig --check runs of one model in one direct
     while (try it.next(io)) |e| try std.testing.expectEqualStrings("vera-src", e.name);
 }
 
-test "--contract PATH names the contract only: a checkout's lib/contract.zig builds the device" {
+test "--contract PATH names the contract only: a checkout's lib/std/contract.zig builds the device" {
     // Oracle: the device builds (`--check` exits 0) and nothing looks for
     // Gompute beside the caller's contract, where a checkout has none.
     const io = std.testing.io;
@@ -149,7 +149,7 @@ test "--contract PATH names the contract only: a checkout's lib/contract.zig bui
     const a = arena.allocator();
     const cwd = try tmp.dir.realPathFileAlloc(io, ".", a);
     const exe = try Io.Dir.cwd().realPathFileAlloc(io, options.vera_next, a);
-    const contract = try std.fs.path.join(a, &.{ repo_env.repoRoot(), "lib", "contract.zig" });
+    const contract = try std.fs.path.join(a, &.{ repo_env.repoRoot(), "lib", "std", "contract.zig" });
     const r = try std.process.run(a, io, .{ .argv = &.{ exe, "--emit-zig", "--check", "--contract", contract, "res.va", "-o", "r.zig" }, .cwd = .{ .path = cwd } });
     if (!r.term.success()) std.debug.print("--contract {s} failed ({any}):\n{s}\n", .{ contract, r.term, r.stderr });
     try std.testing.expect(r.term.success());

@@ -16,7 +16,7 @@ OLD = "old pipeline"
 R = [
     # ---- lib ----
     (r"lib/TODO\.md", "merge", "docs/ARCHITECTURE.md", "C7", "C7", "its sections 2, 3, 11 as built; the rest goes (Q9)"),
-    (r"lib/contract/gm(\.zig|/.*)", "delete", "", "C6c", "C6c", "Q7: Gompute is the device math (a contract change, its CHANGELOG line); moves with lib/contract at C5, deleted at C6c from lib/std/contract"),
+    (r"lib/std/contract/gm(\.zig|/.*)", "delete", "", "C6c", "C6c", "Q7: Gompute is the device math (a contract change, its CHANGELOG line); moved with lib/contract at C5 (M3), deleted at C6c from lib/std/contract"),
     (r"lib/contract\.zig", "move", "lib/std/contract.zig", "C5", "C5", "installed path unchanged (share/vera/contract.zig)"),
     (r"lib/contract/(.*)", "move", r"lib/std/contract/\1", "C5", "C5", ""),
     (r"lib/osdi_dyn\.zig", "move", "lib/std/osdi.zig", "C5", "C5", ""),

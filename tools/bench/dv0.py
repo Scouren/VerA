@@ -92,7 +92,7 @@ def models(work, generated):
 def build_host(work):
     host = os.path.join(work, 'osdi_host')
     args = ['zig', 'build-exe', '-OReleaseFast', '-lc', '--dep', 'abi', '-Mroot=' + os.path.join(HERE, 'osdi_host.zig'),
-            '-Mabi=' + os.path.join(ROOT, 'lib', 'osdi_dyn', 'abi.zig'), '--cache-dir', os.path.join(work, 'zc-host'),
+            '-Mabi=' + os.path.join(ROOT, 'lib', 'std', 'osdi', 'abi.zig'), '--cache-dir', os.path.join(work, 'zc-host'),
             '-femit-bin=' + host]
     r = subprocess.run(args)
     if r.returncode != 0:
@@ -114,7 +114,7 @@ def build_device(vera, va, out_dir, name, extra=()):
     dv0_zig.py.
     `vera-next --emit-osdi`; while vera-next refuses that (its OSDI backend is not built), the route
     --emit-osdi resolves to (src/main.zig `contractTree`): --emit-so under the work tree's own
-    lib/osdi_dyn.zig, the library copied to <name>.osdi. Returns (osdi, ms, None), or (None, ms,
+    lib/std/osdi.zig, the library copied to <name>.osdi. Returns (osdi, ms, None), or (None, ms,
     'refused') for a model codegen refuses, or (None, ms, 'failed') for a build that fails."""
     wd = os.path.join(out_dir, name)
     shutil.rmtree(wd, ignore_errors=True)
@@ -133,7 +133,7 @@ def build_device(vera, va, out_dir, name, extra=()):
     shutil.rmtree(wd)
     os.makedirs(wd)
     t0 = time.perf_counter()
-    r = subprocess.run([vera, '--emit-so', va, '--work-dir', wd, '--dyn', os.path.join(wd, 'vera-src', 'lib', 'osdi_dyn.zig')] + list(extra) + zig,
+    r = subprocess.run([vera, '--emit-so', va, '--work-dir', wd, '--dyn', os.path.join(wd, 'vera-src', 'lib', 'std', 'osdi.zig')] + list(extra) + zig,
                        env=env, capture_output=True, text=True)
     ms = (time.perf_counter() - t0) * 1000
     if REFUSED in r.stderr:

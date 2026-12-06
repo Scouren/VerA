@@ -259,7 +259,7 @@ def time_models(models, reps, scratch):
     Median of `reps`. The front end alone (`--emit-zig`) is timed too, so the
     split between VerA and the Zig compile of its output is visible."""
     vera = ROOT / "zig-out/bin/vera"
-    contract = ROOT / "lib/contract.zig"
+    contract = ROOT / "lib/std/contract.zig"
     dyn, noop = scratch / "dyn.zig", scratch / "noop.zig"
     dyn.write_text(DYN)
     noop.write_text(NOOP_DYN)
@@ -773,7 +773,7 @@ def main(argv):
                  "generated": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
                  "zig": zig, "machine": machine(), "load": load(),
                  "commands": [" ".join(c) for c in SUITES.values()]
-                 + ([f"vera --emit-so --contract lib/contract.zig --dyn dyn.zig (report.py's DYN) -I {args.models} --work-dir out <model>.va"
+                 + ([f"vera --emit-so --contract lib/std/contract.zig --dyn dyn.zig (report.py's DYN) -I {args.models} --work-dir out <model>.va"
                      f"  (x{args.reps}, median; and vera --emit-zig)"] if args.models else [])},
         "measures": measures,
         "gaps": {"xfail": xfail + vpi_xfails(), "defects": open_defects(), "vague": vague_open()},

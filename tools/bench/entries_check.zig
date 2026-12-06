@@ -1,5 +1,5 @@
 //! Prints a checksum of the wrapper's Jacobian entry table for one device, to compare two lib/ trees.
-//! Run from a copy placed in each tree's lib/osdi_dyn/, built as eval_check.zig's header shows.
+//! Run from a copy placed in each tree's lib/std/osdi/, built as eval_check.zig's header shows.
 const std = @import("std");
 const D = @import("device");
 const tables = @import("tables.zig");

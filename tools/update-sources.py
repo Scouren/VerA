@@ -71,12 +71,15 @@ def main():
             continue
         sums = dict(reversed(line.split()) for line in get(assets["SHA256SUMS"]).splitlines() if line.strip())
         zon = get(raw(tag, "build.zig.zon"))
-        contract = raw(tag, "lib/contract.zig")
-        try:
-            contract_text = get(contract)
-        except urllib.error.HTTPError:  # releases before the lib/ layout (v0.11 and earlier)
-            contract = raw(tag, "tools/contract.zig")
-            contract_text = get(contract)
+        # lib/std/contract.zig, then lib/contract.zig (before the lib move), then tools/ (v0.11 and earlier).
+        for path in ("lib/std/contract.zig", "lib/contract.zig", "tools/contract.zig"):
+            contract = raw(tag, path)
+            try:
+                contract_text = get(contract)
+                break
+            except urllib.error.HTTPError:
+                if path == "tools/contract.zig":
+                    raise
         entry = {
             "date": rel["published_at"][:10],
             "zig": re.search(r'minimum_zig_version\s*=\s*"([^"]+)"', zon).group(1),

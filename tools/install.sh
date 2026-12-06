@@ -96,7 +96,7 @@ tar xzf "$tarball" -C "$dest/bin" vera
 contract_url=$(field "$version" contract url)
 contract_sha=$(field "$version" contract sha256)
 if [ -n "$contract_url" ] && [ -n "$contract_sha" ] && [ "$(field "$version" contract archive)" = true ]; then
-  # The tag's source archive: lib/contract.zig and the lib/contract/ it imports.
+  # The tag's source archive: lib/std/contract.zig and the lib/std/contract/ it imports.
   a="$VERA_CACHE/vera-$version-src.tar.gz"
   if [ ! -f "$a" ] || [ "$(sha256 "$a")" != "$contract_sha" ]; then
     fetch "$contract_url" "$a.part" || die "cannot download $contract_url"
@@ -104,7 +104,9 @@ if [ -n "$contract_url" ] && [ -n "$contract_sha" ] && [ "$(field "$version" con
     mv "$a.part" "$a"
   fi
   rm -rf "$dest/share/vera/contract.zig" "$dest/share/vera/contract"
-  tar xzf "$a" -C "$dest/share/vera" --strip-components=2 "VerA-$version/lib/contract.zig" "VerA-$version/lib/contract"
+  # lib/std/ in a tag since the lib move, lib/ before it.
+  tar xzf "$a" -C "$dest/share/vera" --strip-components=3 "VerA-$version/lib/std/contract.zig" "VerA-$version/lib/std/contract" 2>/dev/null ||
+    tar xzf "$a" -C "$dest/share/vera" --strip-components=2 "VerA-$version/lib/contract.zig" "VerA-$version/lib/contract"
 elif [ -n "$contract_url" ] && [ -n "$contract_sha" ]; then
   c="$dest/share/vera/contract.zig"
   if [ ! -f "$c" ] || [ "$(sha256 "$c")" != "$contract_sha" ]; then

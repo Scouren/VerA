@@ -216,7 +216,7 @@ fn benchFast(g: Graph) void {
     var imports: [names.len]Build.Module.Import = undefined;
     for (&imports, names) |*i, n| i.* = .{ .name = n, .module = byName(g.mods, n) };
     const gen = b.addExecutable(.{ .name = "bench-device", .root_module = g.m.make("tests/differential/codegen/device_gen.zig", &imports) });
-    const contract = b.createModule(.{ .root_source_file = b.path("lib/contract.zig"), .target = g.m.target, .optimize = .ReleaseFast });
+    const contract = b.createModule(.{ .root_source_file = b.path("lib/std/contract.zig"), .target = g.m.target, .optimize = .ReleaseFast });
     const kernels = b.createModule(.{ .root_source_file = b.path("lib/std/kernels.zig"), .target = g.m.target, .optimize = .ReleaseFast, .imports = &.{
         .{ .name = "contract", .module = contract },
         .{ .name = "gompute_math", .module = b.dependency("gompute", .{ .optimize = .ReleaseFast }).module("math") },
@@ -282,7 +282,7 @@ fn kernelTargets(b: *Build, step: *Build.Step) void {
     const gompute_math = b.dependency("gompute", .{}).module("math");
     for (targets) |q| {
         const t = b.resolveTargetQuery(q);
-        const contract = b.createModule(.{ .root_source_file = b.path("lib/contract.zig"), .target = t, .optimize = .ReleaseFast });
+        const contract = b.createModule(.{ .root_source_file = b.path("lib/std/contract.zig"), .target = t, .optimize = .ReleaseFast });
         const kernels = b.createModule(.{ .root_source_file = b.path("lib/std/kernels.zig"), .target = t, .optimize = .ReleaseFast, .imports = &.{
             .{ .name = "contract", .module = contract },
             .{ .name = "gompute_math", .module = gompute_math },

@@ -3,7 +3,7 @@
 //! Build it against the emitted device before and after tools/bench/tabulate_cold.py: equal output means
 //! the tables give the same slots and refuse the same parameters.
 //!   zig build-exe -OReleaseFast --dep contract --dep device -Mroot=tools/bench/cold_check.zig \
-//!     --dep contract -Mdevice=$W/device.zig -Mcontract=lib/contract.zig
+//!     --dep contract -Mdevice=$W/device.zig -Mcontract=lib/std/contract.zig
 const std = @import("std");
 const D = @import("device");
 

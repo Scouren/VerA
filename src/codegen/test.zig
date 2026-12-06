@@ -263,7 +263,7 @@ test "§7.2.1 a ddt of a value constant within a solve has no charge; a ddt of t
 
 test "D6 $vera_reject_step: updateState asks the host to reject the step" {
     // Oracle: the old backend's state.zig (`request_reject_at` when the
-    // retry time is before this transient point); lib/contract/sim_state.zig.
+    // retry time is before this transient point); lib/std/contract/sim_state.zig.
     const gpa = std.testing.allocator;
     var r = try emit(gpa,
         \\module d(p, n); inout p, n; electrical p, n;

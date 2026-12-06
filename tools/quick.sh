@@ -31,7 +31,7 @@ import pathlib, re, sys
 root = pathlib.Path(sys.argv[1])
 specs = re.findall(r'\.name = "(\w+)", \.path = "([^"]+)"', (root / "build/common.zig").read_text())
 # The test roots outside module_specs, by their `test-<name>` step (build/unit.zig, build/runs.zig).
-specs += [("cli", "src/main.zig"), ("osdi_dyn", "lib/osdi_dyn.zig"), ("unit", "tests/unit.zig"),
+specs += [("cli", "src/main.zig"), ("osdi", "lib/std/osdi.zig"), ("unit", "tests/unit.zig"),
           ("suite", "tests/suite.zig"), ("generators", "tests/generators.zig"),
           ("printf", "tests/printf_reference.zig"), ("probe", "tests/codegen_probe.zig"),
           ("argv", "tests/argv.zig"), ("runners", "tests/runners.zig")]

@@ -58,10 +58,10 @@ pub fn add(g: Graph) Added {
     test_step.dependOn(&cli_run.step);
     b.step("test-cli", "Run the driver's tests (src/main.zig, cli/, lsp) only").dependOn(&cli_run.step);
 
-    const osdi_mod = m.make("lib/osdi_dyn.zig", &.{.{ .name = "contract", .module = contract }});
-    const osdi_run = testRun(b, "osdi_dyn", osdi_mod, runner, results_dir);
+    const osdi_mod = m.make("lib/std/osdi.zig", &.{.{ .name = "contract", .module = contract }});
+    const osdi_run = testRun(b, "osdi", osdi_mod, runner, results_dir);
     test_step.dependOn(&osdi_run.step);
-    b.step("test-osdi_dyn", "Run lib/osdi_dyn.zig's tests (the OSDI 0.4 wrapper) only").dependOn(&osdi_run.step);
+    b.step("test-osdi", "Run lib/std/osdi.zig's tests (the OSDI 0.4 wrapper) only").dependOn(&osdi_run.step);
     // zrunner cannot be its own runner's root: stock runner.
     const zrunner_test = b.addTest(.{ .name = "zrunner", .root_module = m.make("tools/zrunner.zig", &.{}) });
     all_step.dependOn(&zrunner_test.step);

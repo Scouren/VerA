@@ -7,7 +7,7 @@
 //! calls are already opaque (a dlopen'd function pointer), the black box keeps them so.
 //! tools/bench/dv0.py runs it at four stack alignments (the environment's size) and takes the min.
 //!
-//! Build: zig build-exe -OReleaseFast -lc --dep abi -Mroot=tools/bench/osdi_host.zig -Mabi=lib/osdi_dyn/abi.zig
+//! Build: zig build-exe -OReleaseFast -lc --dep abi -Mroot=tools/bench/osdi_host.zig -Mabi=lib/std/osdi/abi.zig
 //! Run:   ./osdi_host path/to/device.osdi
 //! With OSDI_HOST_DUMP set, it also prints each checksummed number on stderr, one per line after
 //! the label of the call that gave it, so two builds' outputs compare entry by entry (`diff`); the

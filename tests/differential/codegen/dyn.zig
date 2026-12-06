@@ -32,7 +32,7 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const contract = @import("contract");
-const osdi_tables = @import("osdi_dyn").tables;
+const osdi_tables = @import("osdi").tables;
 /// The family's transcendentals: Gompute's, the rewrite's (`RefOptions.math`).
 const math = @import("std_kernels").math;
 
@@ -375,7 +375,7 @@ fn Run(comptime D: type, comptime fd_skip: u64, comptime twin: bool) type {
         /// Whether `evalQ` from the instance `before` the point gives `r`,
         /// `eval` then `q`'s values, bit for bit: one core evaluation must
         /// pair the rows with the charges of the same point (a host calls
-        /// `evalQ`, lib/osdi_dyn). On a miss `out[0..3]` is the value's
+        /// `evalQ`, lib/std/osdi). On a miss `out[0..3]` is the value's
         /// index, `r`'s value and `evalQ`'s.
         fn checkFused(r: *const [len]f64, xv: *const [n]f64, m: *const D.Model, before: D.Instance, sim: contract.SimState, out: [*]f64) bool {
             if (!@hasDecl(D, "evalQ")) return true;

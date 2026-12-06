@@ -574,7 +574,7 @@ fn runBatch(gpa: Allocator, arena: Allocator, io: Io, q: *link.Queue, work: []co
     const dir = try arena.print("{s}/b{d}", .{ work, batch });
     try Io.Dir.cwd().createDirPath(io, dir);
     defer if (!options.codegen_keep) Io.Dir.cwd().deleteTree(io, dir) catch {};
-    const contract = try std.fs.path.join(arena, &.{ repo_env.repoRoot(), "lib", "contract.zig" });
+    const contract = try std.fs.path.join(arena, &.{ repo_env.repoRoot(), "lib", "std", "contract.zig" });
     const kernels = try std.fs.path.join(arena, &.{ repo_env.repoRoot(), "lib", "std", "kernels.zig" });
     const dyn = try std.fs.path.join(arena, &.{ repo_env.repoRoot(), "tests", "differential", "codegen", "dyn.zig" });
     var index: Io.Writer.Allocating = .init(arena);
@@ -630,7 +630,7 @@ fn runBatch(gpa: Allocator, arena: Allocator, io: Io, q: *link.Queue, work: []co
             };
             tally.twins += @intFromBool(fns[2] != null);
             // The OSDI host tables the device carries are the ones the
-            // host derives (`Tables(D).literal_error`, lib/osdi_dyn/tables.zig).
+            // host derives (`Tables(D).literal_error`, lib/std/osdi/tables.zig).
             const LiteralFn = *const fn () callconv(.c) ?[*:0]const u8;
             if (lib.lookup(LiteralFn, try arena.printSentinel("cg_n{d}_literal", .{k}, 0)).?()) |m| {
                 try whys.put(arena, r.rel, try arena.print("carried host table: {s}", .{std.mem.span(m)}));
@@ -680,8 +680,8 @@ fn buildOne(gpa: Allocator, io: Io, q: *link.Queue, dir: []const u8, contract: [
         .{ .name = "contract", .root = contract },
         .{ .name = "gompute_math", .root = options.gompute_math },
         .{ .name = "std_kernels", .root = kernels, .deps = &.{ "contract", "gompute_math" } },
-        .{ .name = "osdi_dyn", .root = try std.fs.path.join(arena, &.{ repo_env.repoRoot(), "lib", "osdi_dyn.zig" }), .deps = &.{"contract"} },
-        .{ .name = "dyn", .root = dyn, .deps = &.{ "contract", "std_kernels", "osdi_dyn" } },
+        .{ .name = "osdi", .root = try std.fs.path.join(arena, &.{ repo_env.repoRoot(), "lib", "std", "osdi.zig" }), .deps = &.{"contract"} },
+        .{ .name = "dyn", .root = dyn, .deps = &.{ "contract", "std_kernels", "osdi" } },
     });
     var devices: Io.Writer.Allocating = .init(arena);
     var names: Io.Writer.Allocating = .init(arena);

@@ -7,7 +7,7 @@
 //! library's bytes are equal at 1 and N jobs (a Debug one's DWARF names its
 //! own work directory), and every symbol the host's dyn exports resolves.
 //! A broken case must fail. No list: a disagreement fails the run.
-//! Cites: §8.3's device-side ABI; OSDI 0.4 (`lib/osdi_dyn.zig`'s exports).
+//! Cites: §8.3's device-side ABI; OSDI 0.4 (`lib/std/osdi.zig`'s exports).
 //!
 //! Contents: none public; tests only.
 
@@ -110,8 +110,8 @@ const Outcome = union(enum) {
 /// or a stand-in contract (`k = 2.0`) and dyn written under `base`.
 fn modules(arena: Allocator, io: Io, base: []const u8, dyn: Dyn) ![]const link.Module {
     if (dyn == .osdi) return arena.dupe(link.Module, &.{
-        .{ .name = "contract", .root = try std.fs.path.join(arena, &.{ repo_env.repoRoot(), "lib", "contract.zig" }) },
-        .{ .name = "dyn", .root = try std.fs.path.join(arena, &.{ repo_env.repoRoot(), "lib", "osdi_dyn.zig" }), .deps = &.{"contract"} },
+        .{ .name = "contract", .root = try std.fs.path.join(arena, &.{ repo_env.repoRoot(), "lib", "std", "contract.zig" }) },
+        .{ .name = "dyn", .root = try std.fs.path.join(arena, &.{ repo_env.repoRoot(), "lib", "std", "osdi.zig" }), .deps = &.{"contract"} },
         // The emitted device calls `std_kernels` by name (backend.zig's `engineModules`).
         .{ .name = "gompute_math", .root = options.gompute_math },
         .{ .name = "std_kernels", .root = try std.fs.path.join(arena, &.{ repo_env.repoRoot(), "lib", "std", "kernels.zig" }), .deps = &.{ "contract", "gompute_math" } },

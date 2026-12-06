@@ -133,7 +133,7 @@ def section(text, version):
 
 VERSION_LITERALS = (
     (ROOT / "build.zig.zon", re.compile(r'(\.version = ")([^"]*)(")')),
-    (ROOT / "lib" / "contract.zig", re.compile(r'(^pub const vera_version = ")([^"]*)(";)', re.M)),
+    (ROOT / "lib" / "std" / "contract.zig", re.compile(r'(^pub const vera_version = ")([^"]*)(";)', re.M)),
 )
 
 

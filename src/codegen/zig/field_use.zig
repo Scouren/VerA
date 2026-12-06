@@ -1,7 +1,7 @@
 //! #134 `field_use` (the old `src/codegen/device/codegen/field_use.zig`):
 //! the rendered device and its Air in, one `contract.FieldUse` per
 //! `Instance` field, in declaration order, out. A superset by contract
-//! (`lib/contract/sim_state.zig`'s doc on `FieldUse`): a set bit costs a host
+//! (`lib/std/contract/sim_state.zig`'s doc on `FieldUse`): a set bit costs a host
 //! a stale replay, a clear one it trusts.
 //!
 //! - The read bits (`res`, `jac`, `q`, `limit`, `state`) of a field are a

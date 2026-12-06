@@ -79,7 +79,7 @@ pub fn add(g: Graph, gen_exe: *Build.Step.Compile) void {
         b.root.root_dir.handle.access(b.graph.io, gpu_src, .{}) catch continue;
         for ([_][2][]const u8{ .{ "nvptx64-cuda", "sm_70" }, .{ "amdgcn-amdhsa", "gfx906" } }) |gpu| {
             const gt = b.resolveTargetQuery(std.Target.Query.parse(.{ .arch_os_abi = gpu[0], .cpu_features = gpu[1] }) catch unreachable);
-            const gc: Import = .{ .name = "contract", .module = b.createModule(.{ .root_source_file = b.path("lib/contract.zig"), .target = gt, .optimize = .fast }) };
+            const gc: Import = .{ .name = "contract", .module = b.createModule(.{ .root_source_file = b.path("lib/std/contract.zig"), .target = gt, .optimize = .fast }) };
             // As build/rewrite.zig's `kernelTargets` builds one per target.
             const gk: Import = .{ .name = "std_kernels", .module = b.createModule(.{ .root_source_file = b.path("lib/std/kernels.zig"), .target = gt, .optimize = .fast, .imports = &.{ gc, .{ .name = "gompute_math", .module = b.dependency("gompute", .{}).module("math") } } }) };
             const gpu_device_imports: []const Import = &.{ gc, gk };
@@ -125,8 +125,8 @@ pub fn add(g: Graph, gen_exe: *Build.Step.Compile) void {
         vdev_so_host.addImport(name, dev_mod);
         const so = b.addRunArtifact(gen_exe);
         so.addArgs(&.{ "--emit-so", "--contract" });
-        so.addFileArg(b.path("lib/contract.zig"));
-        for (globFiles(b, "lib/contract", ".zig")) |f| so.addFileInput(b.path(f));
+        so.addFileArg(b.path("lib/std/contract.zig"));
+        for (globFiles(b, "lib/std/contract", ".zig")) |f| so.addFileInput(b.path(f));
         so.addArg("--dyn");
         so.addFileArg(b.path("tests/host/vdev_dyn.zig"));
         so.addArg("--work-dir");

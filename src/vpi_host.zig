@@ -368,7 +368,7 @@ fn simTree(io: Io, arena: Allocator, dir: []const u8) ![]const u8 {
         try af.file.writeStreamingAll(io, f[1]);
         try af.replace(io);
     }
-    return std.fs.path.join(arena, &.{ root, "lib", "contract.zig" });
+    return std.fs.path.join(arena, &.{ root, "lib", "std", "contract.zig" });
 }
 
 /// The banner's `*! analysis <op | tran <start> <stop> [<max step>] |

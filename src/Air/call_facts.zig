@@ -29,28 +29,28 @@
 //!   wrong answer: `Legalize` only elides a branch when the flag is `true`.
 //!
 //! Contents:
-//! - `pub const table: [SysFn.Tag field count]Air.CallFacts`
+//! - `pub const table: std.EnumArray(SysFn.Tag, Air.CallFacts)` (pass `&table.values` as a pass's `calls`)
 
 const std = @import("std");
 const vams = @import("vams");
-const Air = @import("air");
+const Air = @import("../Air.zig");
 const SysFn = vams.SysFn;
 
-const tag_count = @typeInfo(SysFn.Tag).@"enum".field_names.len;
-
-/// `Air.CallFacts` per `SysFn.Tag`, built once at comptime. A callee past
-/// this table's end (`Sema/expr.zig`'s `user_callee`) is unmodelled: every
-/// reader treats an out-of-range index as `.{}` (unknown, never cached).
-pub const table: [tag_count]Air.CallFacts = blk: {
-    @setEvalBranchQuota(100 * tag_count + 1000);
-    var t: [tag_count]Air.CallFacts = undefined;
-    for (&t, 0..) |*row, i| row.* = facts(@fromBackingInt(@intCast(i)));
+/// `Air.CallFacts` per `SysFn.Tag`, built once at comptime: a new tag does
+/// not compile until `facts` answers it. A callee past `values`' end
+/// (`Sema/expr.zig`'s `user_callee`) is unmodelled: every reader treats an
+/// out-of-range index as `.{}` (unknown, never cached).
+pub const table: std.EnumArray(SysFn.Tag, Air.CallFacts) = blk: {
+    @setEvalBranchQuota(100 * std.enums.values(SysFn.Tag).len + 1000);
+    var t: std.EnumArray(SysFn.Tag, Air.CallFacts) = undefined;
+    for (std.enums.values(SysFn.Tag)) |tag| t.set(tag, facts(tag));
     break :blk t;
 };
 
 comptime {
-    std.debug.assert(table.len == tag_count);
-    for (table) |f| if (f.first_point) std.debug.assert(f.range == .unit or f.range == .int);
+    // `values[i]` is tag `i`'s row: readers index by `call.callee`, the tag's backing int.
+    for (std.enums.values(SysFn.Tag)) |tag| std.debug.assert(@TypeOf(table).Indexer.indexOf(tag) == @backingInt(tag));
+    for (table.values) |f| if (f.first_point) std.debug.assert(f.range == .unit or f.range == .int);
 }
 
 /// One tag's facts. `range` feeds `Air.Interval.call` (`Air.Float`'s

@@ -412,7 +412,7 @@ fn observable(dg: *DeclGen) DeclGen.Error![]const bool {
         for (0..Air.arraySlots(count)) |k| try slots.append(dg.arena, @fromBackingInt(@backingInt(slot) + @as(u32, @intCast(k))));
     }
     if (slots.items.len == 0) return keep;
-    const seen = try Air.Setup.pruneHeld(dg.arena, dg.air.*, dg.ip, &@import("sema").call_facts.table, slots.items);
+    const seen = try Air.Setup.pruneHeld(dg.arena, dg.air.*, dg.ip, &Air.call_facts.table.values, slots.items);
     var at: usize = 0;
     for (d.held.items(.count), d.held.items(.init), d.held.items(.prunable), keep) |count, init, prunable, *k| {
         if (!prunable or !zeroInit(dg, init)) continue;

@@ -456,7 +456,7 @@ fn warnNotFinite(wip: *Diag.Wip, air: Air, ip: *const InternPool, in: Float.Inpu
     if (culprit.toIndex()) |i| assert(!f.finite(@backingInt(i)));
     assert(f.error_count == 0); // a rejected model warns nothing
     // A caller that locates instructions (research/airpasses.md §0's bug
-    // class) must locate and name its roots too: `codegen.floatRoots`
+    // class) must locate and name its roots too: `Air.Float.roots`
     // builds a `Root` with no name or location, left for `air_passes.run`
     // to fill before this ever runs.
     if (in.locs.len != 0) assert(!root.loc.isNone());

@@ -2,7 +2,7 @@
 //! under the fixture root, each built device held to itself and to its
 //! relations, one line per fixture that fails out. Per fixture:
 //! - the STRICT device: Sema's `Air` + `Air.Device`, `Air.Float` over
-//!   `codegen.floatRoots`, `codegen.generate` strict (`sides.new`); a source
+//!   `Air.Float.roots`, `codegen.generate` strict (`sides.new`); a source
 //!   a stage refuses, codegen included, is counted (whether it should be
 //!   refused is `suite`'s and `conformance`'s to judge); the
 //!   VERSIONED device (§11.9), when a root is `.optimized`, is held to the

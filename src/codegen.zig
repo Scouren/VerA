@@ -6,7 +6,7 @@
 //! `Backend` tags have their own entry points.
 //!
 //! ```zig
-//! const roots = try codegen.floatRoots(arena, &a.air, &a.device);
+//! const roots = try Air.Float.roots(arena, &a.air, &a.device);
 //! var f = try Air.Float.analyze(gpa, a.air, ip, .{ .params = params, .roots = roots }, &wip);
 //! var r = try codegen.generate(gpa, .zig, .{ .air = &a.air, .ip = ip, .device = &a.device, .verdict = &f.verdict }, .{});
 //! defer r.deinit(gpa);
@@ -21,7 +21,6 @@
 //! - `pub const Input = struct`, `pub const Options = struct`, `pub const Display = enum { record, drop, emit }`, `pub const Facts = struct`
 //! - `pub const Result = union(enum) { ok: link.Output, fail: Failure }`, `Result.deinit`, `pub const Failure` (`Failure.Also`)
 //! - `pub fn generate(gpa: Allocator, backend: Backend, in: Input, options: Options) Allocator.Error!Result`
-//! - `pub fn floatRoots(arena: Allocator, air: *const Air, device: *const Air.Device) Allocator.Error![]Air.Float.Root`
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -55,7 +54,7 @@ pub const Input = struct {
     air: *const Air,
     ip: *const InternPool,
     device: *const Air.Device,
-    /// `Air.Float`'s verdict over `floatRoots`' roots, in their order; null
+    /// `Air.Float`'s verdict over `Air.Float.roots`' roots, in their order; null
     /// writes every unit strict.
     verdict: ?*const Air.Float.Verdict = null,
 };
@@ -135,33 +134,6 @@ pub fn generate(gpa: Allocator, backend: Backend, in: Input, options: Options) A
         .zig => zig.generate(gpa, in, options),
         .exe, .verilog, .rtlil, .digital_device, .digital_exe => unreachable, // their own entry points, not `generate`
     };
-}
-
-/// The float units `generate` reads a verdict for: one per §5.6.1.3
-/// contribution, its slice every `assign` to its resistive and reactive
-/// sums and to its charge sites' slots. Allocated in `arena`; the caller
-/// (`air_passes.run`) names and locates each row's `Root` in place.
-pub fn floatRoots(arena: Allocator, air: *const Air, device: *const Air.Device) Allocator.Error![]Air.Float.Root {
-    const n = device.contributions.len;
-    const of = try arena.alloc(u32, air.instructions.len);
-    @memset(of, std.math.maxInt(u32));
-    for (device.contributions.items(.resist), device.contributions.items(.react), 0..) |r, q, k| {
-        of[@backingInt(r)] = @intCast(k);
-        of[@backingInt(q)] = @intCast(k);
-    }
-    for (device.charge_sites.items(.slot), device.charge_sites.items(.contrib)) |s, c| of[@backingInt(s)] = @backingInt(c);
-    const refs = try arena.alloc(std.ArrayList(Air.Inst.Ref), n);
-    @memset(refs, .empty);
-    for (air.instructions.items(.tag), air.instructions.items(.data), 0..) |tag, data, i| {
-        if (tag != .assign) continue;
-        const k = of[@backingInt(data.bin_op.lhs.toIndex().?)];
-        if (k == std.math.maxInt(u32)) continue;
-        try refs[k].append(arena, .fromIndex(@fromBackingInt(@intCast(i))));
-    }
-    const roots = try arena.alloc(Air.Float.Root, n);
-    for (roots, refs) |*r, l| r.* = .{ .refs = l.items };
-    assert(roots.len == n);
-    return roots;
 }
 
 test {

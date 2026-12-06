@@ -144,6 +144,7 @@ def rl4(files, read):
     for f in zig(files, "src/codegen/"):
         if re.search(r"(^|/)(test|tests|[a-z_]*_test)\.zig$", f): continue
         for n, line in code(read(f)):
+            line = line.replace('@import("sema")', "sema")  # `@import("sema").call_facts` is `sema.call_facts`
             for m in re.finditer(r"\bsema\.[A-Za-z_.]+", line):
                 if not ok.match(m.group(0)): out.append(f"{f}:{n}: {m.group(0)}")
     return out
@@ -190,9 +191,9 @@ def rl14(files, read):
 
 RULES = [  # (name, check, pending card or None)
     ("RL1", rl1, None), ("RL2", rl2, None), ("RL3", rl3, None),
-    ("RL4", rl4, "AA2"), ("RL5", rl5, "AA5"), ("RL6", rl6, "AA9"), ("RL7", rl7, None), ("RL8", rl8, "AA4"),
+    ("RL4", rl4, "RL4REST"), ("RL5", rl5, "AA5"), ("RL6", rl6, "AA9"), ("RL7", rl7, None), ("RL8", rl8, "AA4"),
     ("RL9", rl9, "AA3, AA9"), ("RL10", rl10, "AA12"), ("RL11", rl11, "M4"), ("RL12", rl12, "each wave; D1"),
-    ("RL13", rl13, "AA78"), ("RL14", rl14, "Z7a"),
+    ("RL13", rl13, None), ("RL14", rl14, "Z7a"),
 ]
 
 def run(files, read, final=False):
@@ -214,7 +215,7 @@ def selftest():
         "RL1": ("a case twin", {"src/Sema.zig": "", "src/sema.zig": ""}),
         "RL2": ("an unmatched path", {"src/Strange.zig": ""}),
         "RL3": ("an import that leaves its owner", {"src/Air/Float.zig": '@import("../Sema.zig")'}),
-        "RL4": ("sema.Sema.analyze under src/codegen/zig/", {"src/codegen/zig/a.zig": "_ = sema.Sema.analyze();"}),
+        "RL4": ("@import(\"sema\").call_facts under src/codegen/zig/", {"src/codegen/zig/a.zig": '_ = @import("sema").call_facts.table;'}),
         "RL11": ("a test.zig under src/", {"src/Air/test.zig": ""}),
     }
     fails = 0

@@ -82,7 +82,7 @@ pub fn plan(dg: *DeclGen) Error!void {
         if (!cleared and !w.grew) break;
     }
     const card = try readsCard(dg);
-    var inv = try Air.Setup.invariance(dg.gpa, air, dg.ip, &@import("sema").call_facts.table);
+    var inv = try Air.Setup.invariance(dg.gpa, air, dg.ip, &Air.call_facts.table.values);
     defer inv.deinit(dg.gpa);
     for (air.instructions.items(.tag), 0..) |tag, i| {
         // A value `block` is clean for its readers; `genBlock` writes it whole.
@@ -254,7 +254,7 @@ pub fn genEntries(dg: *DeclGen, w: *std.Io.Writer, body: []const u8) Error!void 
         }
         try dg.print(&tail.writer, ";", .{});
     }
-    // §9.15 a `$simparam` is never solve-invariant (`sema.call_facts`), so
+    // §9.15 a `$simparam` is never solve-invariant (`Air.call_facts`), so
     // `setup` reads none.
     try dg.print(w, "\n/// §9.15 the `$simparam` names `setup` reads.\npub const setup_simparams = [_][]const u8{{}};\n", .{});
     try dg.print(w, "\n/// Fill `model.su`: after `derive`, and again after every write to\n/// `Model`. Once per Model row.\npub fn setup(comptime S: type, model: *Model) void {{\n    @setFloatMode(.strict);{s}{s}{s}\n    if (std.debug.runtime_safety and contract.validating) model.su_ok = true;\n}}\n", .{

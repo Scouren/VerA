@@ -278,7 +278,7 @@ fn check(arena: Allocator, comp: *Compilation, unit: u32) !?Miss {
     const an = if (comp.analysis) |*x| x else return .{ .kind = .other, .why = "the new side has no analysis" };
     const f = if (comp.float) |*x| x else return .{ .kind = .other, .why = "the new side has no float verdict" };
     if (unit >= f.verdict.modes.len) return .{ .kind = .other, .why = "no such unit" };
-    const roots = try codegen.floatRoots(arena, &an.air, &an.device);
+    const roots = try Air.Float.roots(arena, &an.air, &an.device);
     assert(roots.len == f.verdict.modes.len);
     const slice = try falsify.oracleSlice(arena, an.air, roots[unit].refs);
     var model: Model = try .init(arena, an, &comp.zcu.intern_pool);

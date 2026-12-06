@@ -53,6 +53,7 @@
 //! - `pub const Guard = struct` (`Leaf`, `admits`), `pub const Verdict = struct` (`box`)
 //! - `pub const Param = struct`, `pub const Root = struct`, `pub const Input = struct`
 //! - `pub const errors_max: u8`, `pub const default_unknown_bound: f64`
+//! - `pub fn roots(arena: Allocator, air: *const Air, device: *const Air.Device) Allocator.Error![]Root`
 //! - `pub fn analyze(gpa: Allocator, air: Air, ip: *const InternPool, in: Input, wip: *Diag.Wip) Allocator.Error!Float`
 //! - `pub fn finite(f: Float, i: u32) bool`
 //! - `pub fn deinit(f: *Float, gpa: Allocator) void`
@@ -214,6 +215,33 @@ pub const errors_max: u8 = 64;
 /// sends more evaluations to the strict body.
 pub const default_unknown_bound: f64 = 10;
 
+/// The float units `codegen.generate` reads a verdict for: one per §5.6.1.3
+/// contribution, its slice every `assign` to its resistive and reactive
+/// sums and to its charge sites' slots. Allocated in `arena`; the caller
+/// (`air_passes.run`) names and locates each row's `Root` in place.
+pub fn roots(arena: Allocator, air: *const Air, device: *const Air.Device) Allocator.Error![]Root {
+    const n = device.contributions.len;
+    const of = try arena.alloc(u32, air.instructions.len);
+    @memset(of, std.math.maxInt(u32));
+    for (device.contributions.items(.resist), device.contributions.items(.react), 0..) |r, q, k| {
+        of[@backingInt(r)] = @intCast(k);
+        of[@backingInt(q)] = @intCast(k);
+    }
+    for (device.charge_sites.items(.slot), device.charge_sites.items(.contrib)) |s, c| of[@backingInt(s)] = @backingInt(c);
+    const refs = try arena.alloc(std.ArrayList(Air.Inst.Ref), n);
+    @memset(refs, .empty);
+    for (air.instructions.items(.tag), air.instructions.items(.data), 0..) |tag, data, i| {
+        if (tag != .assign) continue;
+        const k = of[@backingInt(data.bin_op.lhs.toIndex().?)];
+        if (k == std.math.maxInt(u32)) continue;
+        try refs[k].append(arena, .fromIndex(@fromBackingInt(@intCast(i))));
+    }
+    const out = try arena.alloc(Root, n);
+    for (out, refs) |*r, l| r.* = .{ .refs = l.items };
+    assert(out.len == n);
+    return out;
+}
+
 /// Walks `air` twice (diagnostics, then verdict), checks every domain,
 /// reports into `wip` and rates every root. Scratch lives in an arena on
 /// `gpa` that dies before return. Asserts that `air` is well formed
@@ -284,7 +312,7 @@ pub fn deinit(f: *Float, gpa: Allocator) void {
 
 // ---- private ----
 
-/// Returns tables for `n` instructions and `roots` roots, every value
+/// Returns tables for `n` instructions and `root_count` roots, every value
 /// unwritten (empty and maybe NaN) and every box empty.
 /// One walk of `air` into `f`. In Debug (tests included) the `.dense` walk
 /// runs too, into scratch tables, and every table it writes must match the
@@ -315,16 +343,16 @@ fn sameIv(a: Interval, b: Interval) bool {
         a.lo_open == b.lo_open and a.hi_open == b.hi_open and a.nonzero == b.nonzero;
 }
 
-fn alloc(a: Allocator, n: usize, roots: usize) Allocator.Error!Float {
+fn alloc(a: Allocator, n: usize, root_count: usize) Allocator.Error!Float {
     const iv = try a.alloc(Interval, n);
     errdefer a.free(iv);
     const nan = try a.alloc(bool, n);
     errdefer a.free(nan);
     const domain = try a.alloc(Domain, n);
     errdefer a.free(domain);
-    const modes = try a.alloc(Mode, roots);
+    const modes = try a.alloc(Mode, root_count);
     errdefer a.free(modes);
-    const guard_start = try a.alloc(u32, roots + 1);
+    const guard_start = try a.alloc(u32, root_count + 1);
     @memset(iv, Walk.empty);
     @memset(nan, true);
     @memset(domain, .none);

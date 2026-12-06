@@ -37,7 +37,7 @@ const Case = struct {
     source: Source,
     dyn: Dyn,
     optimize: std.lang.Optimize,
-    backend: link.Backend,
+    backend: link.ZigBackend,
     split: link.Split,
     /// Symbols the dyn exports for this device: each must resolve in both
     /// libraries, on every object format.

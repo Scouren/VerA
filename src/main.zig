@@ -237,7 +237,7 @@ fn simTree(io: Io, arena: Allocator, dir: []const u8) ![]const u8 {
 /// as Debug minus the safety checks.
 fn backendWarning(cli: *const Options, err: *Io.Writer) Io.Writer.Error!void {
     const opt = cli.optimize orelse if (cli.exe_flag != null) std.lang.Optimize.debug else .fast;
-    const backend: Config.Backend = if (cli.zig_backend) |b| switch (b) {
+    const backend: Config.ZigBackend = if (cli.zig_backend) |b| switch (b) {
         .llvm => .llvm,
         .self_hosted => .self_hosted,
     } else .auto(opt, @import("builtin").target.cpu.arch);
@@ -973,7 +973,7 @@ test "the old driver's command lines settle to their targets" {
     // Oracle: src/cli/args.zig's `resolve` and the old compile spine's
     // target order (`--check` alone checks; `-o` implies `--emit-zig`).
     const gpa = std.testing.allocator;
-    const Case = struct { argv: []const []const u8, target: Config.Target, check: bool = false, backend: ?Config.Backend = null };
+    const Case = struct { argv: []const []const u8, target: Config.Target, check: bool = false, backend: ?Config.ZigBackend = null };
     for ([_]Case{
         .{ .argv = &.{"a.va"}, .target = .lint },
         .{ .argv = &.{ "--check", "a.va" }, .target = .check, .check = true },

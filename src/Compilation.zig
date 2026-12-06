@@ -22,7 +22,7 @@
 //!
 //! Contents:
 //! - fields `gpa`, `io`, `arena_state`, `config`, `queue`, `next_job`, `reads`, `real_paths`, `pp`, `netlist`, `libmap`, `unit_libs`, `lib_order`, `units`, `zcu`, `analysis`, `float`, `device`, `bench`, `lowered`, `wip`, `outputs`, `stopped`
-//! - `pub const Config`, `pub const Job`, `pub const Unit`, `pub const Read`, `pub const RealPath`, `pub const Outputs`, `pub const Backend`, `pub const not_built_status`, `pub const jobs_max`
+//! - `pub const Config`, `pub const Job`, `pub const Unit`, `pub const Read`, `pub const RealPath`, `pub const Outputs`, `pub const NotBuilt`, `pub const not_built_status`, `pub const jobs_max`
 //! - `pub fn create(gpa: Allocator, io: Io, config: Config) Allocator.Error!*Compilation`
 //! - `pub fn destroy(comp: *Compilation) void`
 //! - `pub fn update(comp: *Compilation) UpdateError!void`, `pub const UpdateError`
@@ -109,16 +109,26 @@ pub const Job = union(enum) {
     sema_analog,
     sema_digital,
     air_passes,
-    codegen: Backend,
+    codegen: codegen.Backend,
     link: enum { check, so },
     run_digital,
 };
 
-/// Every backend `codegen`'s dispatch names; a prong not merged reports
-/// "not built" (`not_built_status`). `digital_lowering` is no backend: it
-/// names a `.v` construct Sema's digital lowering does not express yet,
-/// so its fixtures' lines say whose debt they are.
-pub const Backend = enum { zig, exe, verilog, rtlil, digital_device, digital_exe, digital_lowering };
+/// What an input needs that is not built yet: a backend `codegen`'s
+/// dispatch names, or a `.v` construct Sema's digital lowering does not
+/// express yet (no backend: its fixtures' lines say whose debt it is).
+pub const NotBuilt = union(enum) {
+    backend: codegen.Backend,
+    digital_lowering,
+
+    /// The words the refusal and the VPI host print: the backend's or `digital_lowering`.
+    pub fn name(n: NotBuilt) []const u8 {
+        return switch (n) {
+            .backend => |b| @tagName(b),
+            .digital_lowering => "digital_lowering",
+        };
+    }
+};
 
 /// The exit status of an input that needs a backend not built yet: above
 /// 125, which the conformance harness reads as "the tool could not run
@@ -155,7 +165,7 @@ pub const Outputs = struct {
     /// refusal written on `err`, or `not_built_status` when `not_built`
     /// names a backend.
     status: u8 = 0,
-    not_built: ?Backend = null,
+    not_built: ?NotBuilt = null,
     /// `--emit-exe`/`--run`: the built testbench, which `main` prints or
     /// runs with `plusargs` (IEEE 1364-2005 §17.10).
     exe: ?[]const u8 = null,

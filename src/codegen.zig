@@ -2,8 +2,8 @@
 //! (`Air`, its `Air.Device` tables, the float verdict) in, one device's
 //! source out as a `link.Output`, through the backend the caller names.
 //! It reads nothing else: no AST, no elaboration (docs/rewrite/codegen.md).
-//! One backend today, `zig` (`codegen/zig.zig`); the others of lib/TODO.md
-//! §5 join `Backend` as they are written.
+//! `generate` writes the `zig` backend (`codegen/zig.zig`); the other
+//! `Backend` tags have their own entry points.
 //!
 //! ```zig
 //! const roots = try codegen.floatRoots(arena, &a.air, &a.device);
@@ -17,7 +17,7 @@
 //!
 //! Contents:
 //! - `pub const zig`: the Zig backend; `pub const exe`: the analog testbench backend; `pub const digital`: the `.v` backends; `pub const rtlil`: the RTLIL backend; `pub const verilog`: the `--emit-verilog` backend; `pub const vpi`: the VPI object model; `pub const examples`: hand-built devices (test support)
-//! - `pub const Backend = enum { zig }`
+//! - `pub const Backend = enum { zig, exe, verilog, rtlil, digital_device, digital_exe }`
 //! - `pub const Input = struct`, `pub const Options = struct`, `pub const Display = enum { record, drop, emit }`, `pub const Facts = struct`
 //! - `pub const Result = union(enum) { ok: link.Output, fail: Failure }`, `Result.deinit`, `pub const Failure` (`Failure.Also`)
 //! - `pub fn generate(gpa: Allocator, backend: Backend, in: Input, options: Options) Allocator.Error!Result`
@@ -45,8 +45,10 @@ pub const verilog = @import("codegen/verilog.zig");
 /// A lowered design's VPI object model (`vpi_table`), for `src/vpi_host.zig`.
 pub const vpi = @import("codegen/vpi.zig");
 
-/// The language a backend writes.
-pub const Backend = enum { zig };
+/// Every backend: `zig` is the only one `generate` dispatches; the others
+/// write through their own entry points (`exe`, `verilog`, `rtlil`,
+/// `digital`), and this tag names them for the spine and its refusals.
+pub const Backend = enum { zig, exe, verilog, rtlil, digital_device, digital_exe };
 
 /// One analysed device. Borrowed for the call.
 pub const Input = struct {
@@ -131,6 +133,7 @@ pub fn generate(gpa: Allocator, backend: Backend, in: Input, options: Options) A
     if (in.verdict) |v| assert(v.modes.len == in.device.contributions.len);
     return switch (backend) {
         .zig => zig.generate(gpa, in, options),
+        .exe, .verilog, .rtlil, .digital_device, .digital_exe => unreachable, // their own entry points, not `generate`
     };
 }
 

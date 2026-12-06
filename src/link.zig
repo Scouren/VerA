@@ -19,7 +19,7 @@
 //! Contents:
 //! - `pub const File`, `Kind`, `Artifact`, `Error`, `Task`, `split_min_bytes`, `plan` (from `link/File.zig`)
 //! - `pub const Queue`, `pub const Server` (the children)
-//! - `pub const Backend`, `Module`, `Split`, `Piece`, `Command`, `argv`, `strip` (from `link/Zig.zig`)
+//! - `pub const ZigBackend`, `Module`, `Split`, `Piece`, `Command`, `argv`, `strip` (from `link/Zig.zig`)
 //! - `pub const Output`, `Tree`, `TreeError`, `writeTree`, `fileStem` (from `link/tree.zig`)
 //! - `pub const batch_argv0`, `Staged`, `StageError`, `buildExe`, `stage`, `buildBatch` (from `link/exe.zig`)
 //! - `pub const Verdict`, `CheckError`, `typeCheck`, `printDoesNotCompile` (from `link/check.zig`)
@@ -48,7 +48,7 @@ pub const split_min_bytes = File.split_min_bytes;
 /// A library flush's tasks, in order.
 pub const plan = File.plan;
 /// Which Zig code generator builds an artifact.
-pub const Backend = Zig.Backend;
+pub const ZigBackend = Zig.Backend;
 /// One module on a compiler command line.
 pub const Module = Zig.Module;
 /// How a library build is cut into compiler processes.

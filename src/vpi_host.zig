@@ -486,7 +486,7 @@ fn refused(comp: *Compilation, path: []const u8, err: *Io.Writer, why: []const u
     var bundle = try comp.getAllErrors();
     defer bundle.deinit(comp.gpa);
     if (o.not_built != null) {
-        try err.print("vpi_host: `{s}`: the {t} stage is not built in vera-vpi-next yet\n", .{ path, o.not_built.? });
+        try err.print("vpi_host: `{s}`: the {s} stage is not built in vera-vpi-next yet\n", .{ path, o.not_built.?.name() });
         try err.writeAll(o.err.items);
         return not_built;
     }

@@ -15,7 +15,7 @@
 //! Contents:
 //! - `pub fn semaAnalog(comp: *Compilation) !bool`
 //! - `pub fn analogBackend(comp: *Compilation) !?Job`
-//! - `pub fn codegen(comp: *Compilation, b: Compilation.Backend) !?Job`
+//! - `pub fn codegen(comp: *Compilation, b: codegen_mod.Backend) !?Job`
 //! - `pub fn link(comp: *Compilation, task: @FieldType(Job, "link")) !?Job`
 //! - `pub fn semaDigital(comp: *Compilation) !?Job`
 //! - `pub fn runDigital(comp: *Compilation) !?Job`
@@ -75,7 +75,7 @@ pub fn semaAnalog(comp: *Compilation) !bool {
         comp.analysis.?.digital = sema.digital.lower(comp.arena(), zcu, .{ .sources = sources, .mixed = true, .negative_timing = comp.config.negative_timing }, &why) catch |e| switch (e) {
             // The §8 runner has no digital half to run: not built, named.
             error.Unsupported => {
-                try frontend.notBuilt(comp, .exe, try comp.arena().print("the mixed-signal testbench's digital half ({s})", .{why.text}));
+                try frontend.notBuilt(comp, .{ .backend = .exe }, try comp.arena().print("the mixed-signal testbench's digital half ({s})", .{why.text}));
                 return false;
             },
             error.Rejected => {
@@ -114,7 +114,7 @@ const DriverPlace = struct {
 };
 
 /// One backend over the analysed device; only `zig` is merged.
-pub fn codegen(comp: *Compilation, b: Compilation.Backend) !?Job {
+pub fn codegen(comp: *Compilation, b: codegen_mod.Backend) !?Job {
     const c = comp.config;
     switch (b) {
         .zig, .exe => {},
@@ -122,7 +122,6 @@ pub fn codegen(comp: *Compilation, b: Compilation.Backend) !?Job {
         .rtlil => return rtlilText(comp),
         .digital_device => return digitalDevice(comp),
         .digital_exe => return digitalExe(comp),
-        .digital_lowering => unreachable, // A stage, not a backend: `semaDigital` names it.
     }
     const an = &comp.analysis.?;
     // VAMS §8 under a VPI host: refused by name (research/plan/vpi.md Q5).
@@ -776,8 +775,8 @@ fn refuse(comp: *Compilation, status: u8, line: []const u8) !?Job {
     return null;
 }
 
-fn notBuilt(comp: *Compilation, b: Compilation.Backend, what: []const u8) !?Job {
-    try frontend.notBuilt(comp, b, what);
+fn notBuilt(comp: *Compilation, b: codegen_mod.Backend, what: []const u8) !?Job {
+    try frontend.notBuilt(comp, .{ .backend = b }, what);
     return null;
 }
 

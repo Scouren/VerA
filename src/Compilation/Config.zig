@@ -11,7 +11,7 @@
 //!
 //! Contents:
 //! - fields, each with a default
-//! - `pub const Backend`, `pub const Sim`, `pub const Display`, `pub const Override`, `pub const Verilog`, `pub const Overlay`, `pub const Target`
+//! - `pub const ZigBackend`, `pub const Sim`, `pub const Display`, `pub const Override`, `pub const Verilog`, `pub const Overlay`, `pub const Target`
 //! - `pub const stack_size: usize`
 //! - `pub fn digital(c: Config) bool`
 
@@ -88,8 +88,8 @@ artifact_cache: ?[]const u8 = null,
 dyn: ?[]const u8 = null,
 zig_exe: []const u8 = "zig",
 /// `--zig-backend=`: the backend every `zig` child builds with; null is
-/// `Backend.auto` for the optimize mode.
-zig_backend: ?Backend = null,
+/// `ZigBackend.auto` for the optimize mode.
+zig_backend: ?ZigBackend = null,
 optimize: std.lang.Optimize = .fast,
 debug_info: bool = false,
 /// Every unit `.strict`, ignoring the float verdict (`DeclGen.Options.strict`).
@@ -109,8 +109,8 @@ check_pause: std.Io.Duration = .zero,
 /// borrowed.
 overlays: []const Overlay = &.{},
 
-/// The `zig` backends (`link.Backend`).
-pub const Backend = @import("link").Backend;
+/// The `zig` backends (`link.ZigBackend`).
+pub const ZigBackend = @import("link").ZigBackend;
 /// `--sim=`: the language family.
 pub const Sim = enum { verilog_ams, verilog_a, verilog };
 /// §9.4's display modes.

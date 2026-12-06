@@ -364,7 +364,7 @@ test "a backend that is not built is named, with not_built_status" {
     const comp = try compileText(paths.allocator(), &tmp, "inv.v", "module inv(input a, output y); assign y = ~a; endmodule\n", .{ .target = .osdi });
     defer comp.destroy();
     try std.testing.expectEqual(Compilation.not_built_status, comp.outputs.status);
-    try std.testing.expectEqual(Compilation.Backend.digital_device, comp.outputs.not_built.?);
+    try std.testing.expectEqual(@as(Compilation.NotBuilt, .{ .backend = .digital_device }), comp.outputs.not_built.?);
     try std.testing.expect(std.mem.find(u8, comp.outputs.err.items, "not built") != null);
 }
 

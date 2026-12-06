@@ -47,7 +47,8 @@ const InternPool = @import("intern_pool");
 pub const frontend = @import("Compilation/frontend.zig");
 /// The back half of an update (emit, link, run); `tests/unit/compilation_tests.zig` reaches it here.
 pub const backend = @import("Compilation/backend.zig");
-const air_passes = @import("Compilation/air_passes.zig");
+/// The Air passes in §3.2's order; `tests/unit/compilation_tests.zig` reaches it here.
+pub const air_passes = @import("Compilation/air_passes.zig");
 const errors = @import("Compilation/errors.zig");
 const libmap_reader = vams.libmap;
 const Diag = vams.Diag;

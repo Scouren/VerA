@@ -1,4 +1,4 @@
-//! The compilation (Zig's `src/Compilation.zig`, lib/TODO.md §3): a
+//! The compilation (Zig's `src/Compilation.zig`, docs/ARCHITECTURE.md): a
 //! `Config` in; the artifact it names, the text `main` prints and one
 //! diagnostic bundle out. The only place that reads files, owns threads,
 //! divides the work into jobs and decides how many run at once. Every
@@ -109,7 +109,7 @@ outputs: Outputs = .{},
 /// A job found an error: no successor was queued.
 stopped: bool = false,
 
-/// One step of `update`, run in queue order (lib/TODO.md §3's table).
+/// One step of `update`, run in queue order (docs/ARCHITECTURE.md's fixed order).
 pub const Job = union(enum) {
     read_inputs,
     spice,
@@ -475,7 +475,7 @@ fn preprocessJob(comp: *Compilation) !bool {
         try comp.wip.add(.parse, .E0250, relocate(out, d.at, d.at), "`default_discipline under --sim=verilogA", .{});
     // ponytail: one unit per compilation. The preprocessor writes one text
     // whose directive events are positions in it; a unit per input waits
-    // for `Directives` per unit (docs/rewrite/comp.md, "decisions").
+    // for `Directives` per unit (old-final:docs/rewrite/comp.md, "decisions").
     // Empty, not undefined: `destroy` frees every unit, also one whose
     // parse or AstGen ran out of memory.
     const text = try comp.arena().dupeSentinel(u8, out.text, 0);
@@ -732,7 +732,7 @@ fn readFailed(comp: *Compilation, path: []const u8, e: anyerror) !void {
 
 // -- backend --
 
-/// Lowers the root and everything below it (docs/rewrite/lower.md),
+/// Lowers the root and everything below it (old-final:docs/rewrite/lower.md),
 /// answering each data file it asks for: the name as written, then each
 /// include directory. Checks `--param` and `--expect-module` against it.
 fn semaAnalog(comp: *Compilation) !bool {
@@ -957,7 +957,7 @@ fn linkJob(comp: *Compilation, task: @FieldType(Job, "link")) !?Job {
     }
 }
 
-/// The digital lowering (docs/rewrite/dlower.md) of the elaborated
+/// The digital lowering (old-final:docs/rewrite/dlower.md) of the elaborated
 /// design, then the target's job: `--run` runs it, `--elab` stops.
 fn semaDigital(comp: *Compilation) !?Job {
     const srcs = try comp.arena().alloc(sema.digital.Source, comp.units.items.len);

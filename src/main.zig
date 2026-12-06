@@ -1,4 +1,4 @@
-//! `vera`'s command-line driver (docs/rewrite/comp.md): argv -> one
+//! `vera`'s command-line driver (old-final:docs/rewrite/comp.md): argv -> one
 //! `Compilation.Config` -> `Compilation.update` -> what it built printed, the
 //! diagnostics on stderr, the exit status.
 //!
@@ -219,7 +219,7 @@ fn simTree(io: Io, arena: Allocator, dir: []const u8) ![]const u8 {
     var d = try Io.Dir.cwd().createDirPathOpen(io, root, .{});
     defer d.close(io);
     // `lib/`, then Gompute's math beside it as `gompute/` (std_kernels'
-    // `gompute_math`), as the switch-over ships it (lib/TODO.md §12).
+    // `gompute_math`), as the switch-over ships it (old-final:lib/TODO.md §12).
     const files = @import("sim_sources").files ++ @import("gompute_sources").files;
     comptime assert(files.len != 0);
     for (files) |f| {

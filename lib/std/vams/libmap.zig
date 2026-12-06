@@ -482,7 +482,7 @@ fn unquote(w: []const u8) []const u8 {
 }
 
 /// `dir` and `raw` joined and resolved (`.`/`..` collapsed); null when the
-/// result is past the path-length cap (lib/TODO.md §11.2: a fixed cap with
+/// result is past the path-length cap (docs/ARCHITECTURE.md decision 2: a fixed cap with
 /// its own error, so `segments`' later per-`/` recursion is bounded on
 /// input the user controls, not just on `include` nesting).
 fn resolvePathAlloc(arena: Allocator, dir: []const u8, raw: []const u8) Allocator.Error!?[]const u8 {

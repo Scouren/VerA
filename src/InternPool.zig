@@ -4,7 +4,7 @@
 //! same `Index`; indexes are handed out in insertion order, so equal input
 //! gives equal indexes. A real constant is keyed by its exact bits, so `-0.0`
 //! and `0.0` differ and every NaN payload stays its own constant. Nodes and
-//! branches are per-instance rows, not keys (lib/TODO.md appendix A.3).
+//! branches are per-instance rows, not keys (old-final:lib/TODO.md appendix A.3).
 //! Cites: VAMS-2023 §2.7 (strings), §3.2 (`integer`, `real`), §3.2.2
 //! (arrays), §3.6.2 (natures, disciplines, domains); IEEE 1364-2005 §4.2
 //! (sized vectors).

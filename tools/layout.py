@@ -94,7 +94,7 @@ STALE = {
     # R1's renames (transition.md §1.2): the old names of the steps that stay.
     "a step R1 renamed": r"\bdiff-(air-passes|float|format|vpi-value|render|behavioural)\b|\bcomp-check-race\b|-Dcomp-(filter|jobs|j1|memo|rebaseline)\b|-Dfloat-rebaseline\b|(?<!old-final:tests/differential/)\b(comp|codegen|lower|elab)\.(xfail|rulings|decls)\b|float\.certs",
 }
-HISTORY = ("research/", "docs/rewrite/", "CHANGELOG.md", "TODO.md", "lib/TODO.md", "tools/switch_audit.py", "tools/layout.py",
+HISTORY = ("research/", "CHANGELOG.md", "TODO.md", "tools/switch_audit.py", "tools/layout.py",
            "tools/update-sources.py")  # update-sources reads past release tags, which carry lib/contract.zig
 
 def under(f, *prefixes): return f.startswith(prefixes)

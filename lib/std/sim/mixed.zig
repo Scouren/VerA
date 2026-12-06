@@ -2,7 +2,7 @@
 //! a common global time out (VAMS §8.4.4, §7.3.6): `run`, the spine that
 //! walks the declared timepoints and hands each step to
 //! `coordinator.Coordinator(A)`. The old `lib/std/sim/mixed` retargeted to
-//! `std_sim.State` (lib/TODO.md A.7, finding 9): the digital half is a
+//! `std_sim.State` (old-final:lib/TODO.md A.7, finding 9): the digital half is a
 //! compiled `Program`, never elaborated at run time. The analog side is a
 //! comptime interface (`run`'s `A`); `tests/unit/std_sim_mixed_tests.zig`
 //! drives it against one fake solver.

@@ -1,5 +1,5 @@
 //! The Verilog-AMS frontend shared by the compiler, the LSP and the runtime
-//! readers: Zig's `lib/std/zig` for VAMS (docs/rewrite/README.md). Source
+//! readers: Zig's `lib/std/zig` for VAMS (old-final:docs/rewrite/README.md). Source
 //! text in; tokens, a preprocessed unit, a syntax tree out. Imports only
 //! std. Re-exports only.
 //!

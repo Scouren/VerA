@@ -6,7 +6,7 @@
 //! `llvm.fmuladd` and no `contract`/`fast` flag, which each target may fuse
 //! or not. An explicit `@mulAdd` (`llvm.fma`) rounds once everywhere, at
 //! comptime too, so it is allowed: the bits a fold computes are the bits
-//! every target computes (lib/TODO.md §11.8). With `family_only` it exports
+//! every target computes (docs/ARCHITECTURE.md decision 8). With `family_only` it exports
 //! the generic kernels over the strict reference family (`k_family`), held
 //! to the same rule: a strict body never fuses but by an explicit
 //! `@mulAdd`. With `fast` it exports them over the family's `Fast` twin, a

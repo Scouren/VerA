@@ -1,4 +1,4 @@
-//! The digital half of Sema (docs/rewrite/dlower.md): an elaborated IEEE
+//! The digital half of Sema (old-final:docs/rewrite/dlower.md): an elaborated IEEE
 //! 1364 design (`Zcu.instances`, `Config.roots = .all`) in, one
 //! `std_sim.Program` out. Every process, continuous assignment, task and
 //! function is lowered from Vir through `std_sim.Builder`: slots laid out

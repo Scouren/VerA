@@ -117,7 +117,7 @@ pub const Error = Server.Error || tree.TreeError || error{NoArtifact} ||
 /// piece, run through the `Queue`; `link` is the one child that makes the
 /// library, over the objects or, unsplit, from the whole tree. Per-unit
 /// objects do not exist: units are generic over the host's `comptime S`
-/// and have no code until the host's `dyn` fixes it (lib/TODO.md §7).
+/// and have no code until the host's `dyn` fixes it (old-final:lib/TODO.md §7).
 pub const Task = union(enum) {
     write_tree,
     build_obj: Piece,

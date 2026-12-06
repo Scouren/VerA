@@ -29,7 +29,7 @@ usage: vera [options] FILE.va
                           the contract's conformance checks
   --emit-so               build lib<name>.<gen>.so via the orchestrator
   --emit-osdi             build an OSDI 0.4 library (ngspice `pre_osdi`) of a
-                          .va or .v: --emit-so under this vera's osdi_dyn.zig,
+                          .va or .v: --emit-so under this vera's lib/std/osdi.zig,
                           copied to -o PATH (default <module>.osdi); print it
   --emit-exe              build a runnable Verilog-A testbench,
                           or a .v design's executable; print its path

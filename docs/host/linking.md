@@ -101,7 +101,7 @@ not faster. So:
 
 - Reference `evalQ`, or `eval` and `q`, but not `evalQ` beside `eval`: each
   distinct entry point a `dyn` reaches inlines the core again, and a host
-  that references both pays twice. `lib/osdi_dyn.zig` picks one at comptime.
+  that references both pays twice. `lib/std/osdi.zig` picks one at comptime.
 - Instantiate one family. A value-only family (`RefFamily` with every lane
   `no_lane`) beside the dual family costs a second, cheaper core.
 - Let the split build run: with `exportDevicePart` the parts compile in

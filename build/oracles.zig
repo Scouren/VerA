@@ -252,7 +252,7 @@ fn benchFast(g: Graph) void {
 }
 
 /// test-devices' scratch-array device (`codegen.examples.stack`, the
-/// bsource.va stack of lib/TODO.md §11.10), written by a generator so the
+/// bsource.va stack of docs/ARCHITECTURE.md decision 10), written by a generator so the
 /// oracle compiles it and holds it to `Air.interp`.
 fn scratchDevice(g: Graph) *Build.Module {
     const b = g.b;
@@ -317,7 +317,7 @@ fn kernelTargets(b: *Build, step: *Build.Step) void {
             // What Zig hands LLVM: no `llvm.fmuladd` and no `contract`/`fast`
             // flag, on every target: contraction each target may or may not
             // do. An explicit `@mulAdd` (`llvm.fma`) rounds once everywhere
-            // and is allowed (lib/TODO.md §11.8).
+            // and is allowed (docs/ARCHITECTURE.md decision 8).
             const ir = b.addSystemCommand(&.{ "grep", "-Eq", "fmuladd|(fadd|fsub|fmul|fdiv|fneg)[a-z ]* (contract|fast)" });
             ir.addFileArg(obj.getEmittedLlvmIr());
             ir.expectExitCode(if (part == .control or part == .fast) 0 else 1);
@@ -356,7 +356,7 @@ fn driverOracles(g: Graph, full_oracles: bool) void {
     o.addOption(?[]const u8, "golden_record", golden_record);
     o.addOption(?[]const u8, "golden_against", golden_against);
     // The harness line itself, then the `.v` backends' runs
-    // (docs/rewrite/digital.md): the same fixtures with `--run` swapped for
+    // (old-final:docs/rewrite/digital.md): the same fixtures with `--run` swapped for
     // the backend's flag, then `--emit-verilog` on the analog fixtures; and
     // list `native` (each `--emit-exe` binary against its interpreter-only
     // run), `test-exe-native`.
@@ -444,9 +444,9 @@ fn driverOracles(g: Graph, full_oracles: bool) void {
     const race = testRun(b, "test-check-race", race_mod, g.runner, g.results_dir);
     setSuiteEnv(b, race); // VERA_REPO_ROOT: the checkout's lib/std/contract.zig
     race.has_side_effects = true; // Spawns vera, which spawns zig.
-    b.step("test-check-race", "Eight concurrent `vera --emit-zig --check` runs of one model in one directory all succeed (lib/TODO.md §12)").dependOn(&race.step);
+    b.step("test-check-race", "Eight concurrent `vera --emit-zig --check` runs of one model in one directory all succeed (ESPice's race: each invocation its own scratch)").dependOn(&race.step);
 
-    // bench-run: `vera --run` over hand-derived benches (docs/rewrite/exe.md).
+    // bench-run: `vera --run` over hand-derived benches (old-final:docs/rewrite/exe.md).
     const bench_mod = g.m.make("tests/bench_run.zig", &.{});
     bench_mod.addOptions("golden_options", o);
     const bench = testRun(b, "bench-run", bench_mod, g.runner, g.results_dir);

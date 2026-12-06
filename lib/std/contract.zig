@@ -134,7 +134,7 @@ pub const formatC = c_format.formatC;
 /// `formatC` and a device print one text; `kernels` re-exports it.
 pub const str_real = str_real_file;
 /// `str_real`'s text, for `kernels`' device-text splice.
-// ponytail: goes with the splice once kernels ship as a module (lib/TODO.md step 9).
+// ponytail: goes with the splice once kernels ship as a module (old-final:lib/TODO.md step 9).
 pub const str_real_source = @embedFile("contract/str_real.zig");
 pub const UpdateResult = sim_state.UpdateResult;
 pub const StateClass = sim_state.StateClass;

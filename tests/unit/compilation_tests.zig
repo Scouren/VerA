@@ -832,7 +832,7 @@ test "§3.2.1 an integer parameter's `from [0:inf]` is no W0651: its type holds 
 }
 
 test "every --check scratch directory is its own, under -o's directory" {
-    // Oracle: lib/TODO.md §12 (ESPice's race): two invocations never share
+    // Oracle: old-final:lib/TODO.md §12 (ESPice's race): two invocations never share
     // a scratch path, and it is never a fixed name.
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

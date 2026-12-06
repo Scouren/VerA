@@ -1,4 +1,4 @@
-//! `--check`'s scratch per invocation (lib/TODO.md §12, ESPice's race):
+//! `--check`'s scratch per invocation (old-final:lib/TODO.md §12, ESPice's race):
 //! one model, one working directory, `vera --emit-zig --check`
 //! processes that overlap. The first test overlaps two deterministically:
 //! one pauses between writing its scratch files and type-checking them

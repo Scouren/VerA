@@ -1,4 +1,4 @@
-//! The `.v` backends over `std_sim.Program` (docs/rewrite/digital.md),
+//! The `.v` backends over `std_sim.Program` (old-final:docs/rewrite/digital.md),
 //! reading the Program and nothing else. `writeExe` is `--emit-exe`'s:
 //! the executable's root, which embeds the Program (`std_sim.serial`) and
 //! runs it through `std_sim.exe` (the interpreter `vera --run` runs), so

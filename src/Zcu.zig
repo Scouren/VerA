@@ -16,7 +16,7 @@
 //!    (`items(.parent)` to render a path, `items(.module)` to analyse).
 //! 5. One compilation: the tables live until `deinit`.
 //! 6. Rows are written by one elaboration pass; per-instance analysis
-//!    (`Instance.Key`) is the parallel unit (lib/TODO.md §3).
+//!    (`Instance.Key`) is the parallel unit (docs/ARCHITECTURE.md).
 //! Cites: VAMS-2023 §6.2.2 (the instance tree), §6.3 (parameters), §6.4
 //! (paramsets); IEEE 1364-2005 §12.4.3 (generate scope names), §13.2.1.1
 //! (the last cell of a name).

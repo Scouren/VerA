@@ -6,7 +6,7 @@
 //! F.zLw(S, m, a)))`), over the specials (every pair, for a binary tag) and
 //! `g.random_per_fn` seeded draws. Equal bit for bit (any NaN equals any
 //! NaN, and a zero's sign counts): a folded constant is the device's value
-//! (lib/TODO.md §7).
+//! (old-final:lib/TODO.md §7).
 //! Cites: VAMS-2023 §4.2, §4.3 (Tables 4-14, 4-15).
 //!
 //! Contents:

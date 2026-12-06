@@ -295,7 +295,7 @@ test "E0150: the text bound, on an expansion and on the whole stream" {
     try expectFailWith(.{ .text_limit = 64 }, "module m; endmodule\n", &.{}, "E0150");
 }
 
-test "lib/TODO.md §11.2: nesting is capped at nesting_max with E0119, and runs to the cap" {
+test "docs/ARCHITECTURE.md decision 2: nesting is capped at nesting_max with E0119, and runs to the cap" {
     // 129 nested uses was one past the old 128-level cap; the cap is now
     // `nesting_max`, which each shape reaches inside the test's stack.
     for ([_]usize{ 129, Preprocessor.nesting_max - 1 }) |n| {

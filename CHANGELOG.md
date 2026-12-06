@@ -2,6 +2,50 @@
 
 ## Unreleased
 
+- **`vera` is the new pipeline** (transition.md R2): the old driver and the
+  `vera-next` binary are gone; `vera`, `libvera-vpi.a` (step `vera-vpi`),
+  `conformance` and `doctest` run the one compiler.
+- **The old pipeline's source is deleted** (R3, 3f00571ae): 589 files,
+  224,480 lines, among them `lib/{base,diag,frontend,kernels,sim}/` and
+  `src/{analog,elab,ir,prove,zigbuild,cli,vpi}/`.
+- **The differential gate is retired** (R1, f8976c4f6: 52 files, 14,425
+  lines deleted): `rewrite` and every `diff-*` step go. Renamed:
+  `diff-air-passes` → `test-air-passes`, `diff-codegen` → `test-devices`
+  (and `golden-devices`), `diff-float` → `test-float`, `diff-format` →
+  `test-format`, `diff-vpi-value` → `test-vpi-value`, `diff-native` →
+  `test-exe-native`, `comp-check-race` → `test-check-race`,
+  `-Dcomp-{filter,jobs,j1}` → `-Dgolden-{filter,jobs,j1}`.
+- **The device contract's source moves to `lib/std/`** (M3):
+  `lib/contract{.zig,/}` → `lib/std/contract{.zig,/}`, `lib/osdi_dyn{.zig,/}`
+  → `lib/std/osdi{.zig,/}`, step `test-osdi_dyn` → `test-osdi`. The
+  installed `share/vera/contract{.zig,/}` is unchanged; `flake.nix`,
+  `tools/install.sh` and Homebrew read `lib/std/` first and fall back to
+  `lib/` for older tags.
+- **One place per kind of code** (M1, M2, M4): `src/next/` is `src/`
+  (module `comp` → `vera`); `src/codegen/{bench,digital_next,behavioural}`
+  → `src/codegen/{exe,digital,verilog}` with one `codegen.Backend` (AA10);
+  `tests/differential/` is emptied into `tests/<root>.zig`, its steps in
+  `build/oracles.zig`; the public-API tests move to `tests/unit/`.
+- **A source VerA cannot build is a coded refusal** (AA12): E1106-E1110
+  replace the uncoded "not built" exits, and `vera` exits 126 when every
+  error is one of them.
+- **Sema's Air is verified before the passes in safety builds** (AA3), and
+  the passes run in one fixed order from `Compilation` (AA9: Verify,
+  Liveness, Setup, Float).
+- **One diagnostic owner and one dedupe rule** (AA4): `Air.Float` returns
+  its own bundle; `Diag.Wip.Builder.Key` replaces the per-site `seen` maps.
+- **`Air/Legalize.zig` is deleted** (AA78): no product caller; an
+  `Air.Inst.Tag` name-list test holds every tag to the pass oracles.
+- **One type system** (Z7a): `src/Type.zig` and `src/Value.zig` over
+  `InternPool.Index`; `Sema.Ty` is gone.
+- **One walker each for Vir and Air** (AA5, AA2, AA9): `Vir.bodies`/
+  `Vir.operands`, `Air.operands`/`Air.bodies`; `Air` owns `call_facts`,
+  the filter encoding and `Liveness`.
+- **The transition's docs** (D1): `AGENTS.md` and `TESTING.md` name the new
+  layout and steps; `docs/ARCHITECTURE.md` replaces `lib/TODO.md` and the 19
+  files of `docs/rewrite/` (both deleted); `tools/layout.py --check` holds
+  RL12 (no stale name) at 0.
+
 - **Contract change: Gompute is the only device math** (switch.md C6c, Q7):
   `contract.gm` and `lib/std/contract/gm*` (6 files, 1,906 lines) are gone;
   `RefOptions.math` defaults to Gompute's `math`, which `contract` now
@@ -9,7 +53,7 @@
   `--dep gompute_math` to it (`share/vera/gompute/math.zig`). The goldens
   are re-recorded as g1 (`vera-golden/g1-review.md`).
 
-- **The new pipeline's VPI library (`libvera-vpi-next.a`) runs analog
+- **The VPI library (`libvera-vpi.a`) runs analog
   designs** (VAMS-2023 Clause 12): the object model of a `.va` design, its
   analyses walked over a device library built for it, and analog calltf,
   derivtf and the external host. For ESPice's port, two names change:
@@ -18,7 +62,6 @@
   `vera_vpi_lib` table in place of eighteen `vera_vpi_*` symbols (its
   `systf_name`/`systf_tok` are gone: a call row's payload is its device
   call index).
-}
 
 - **`zig build test` after a one-line `src/Sema.zig` edit takes 44 s in its
   build slot, where it took 145 s** (median of 3 each, 2026-12-04, on a

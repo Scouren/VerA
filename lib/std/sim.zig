@@ -1,4 +1,4 @@
-//! The digital runtime (docs/rewrite/sim.md): one fixed `Program` table in,
+//! The digital runtime (old-final:docs/rewrite/sim.md): one fixed `Program` table in,
 //! an IEEE 1364-2005 run of it out. `vera --run`'s interpreter, the
 //! per-process fallback of a native executable, and the digital half of a
 //! mixed run all read the same table. Imports `kernels` (four-state values,

@@ -200,8 +200,8 @@ pub const Diagnostic = struct {
 /// expansion past it is E1013 / E0150.
 pub const max_text_bytes: u32 = std.math.maxInt(u32);
 
-/// `include, envelope and macro-expansion levels before E0119 (lib/TODO.md
-/// §11.2: a fixed cap with its own code). Each level costs native stack, so
+/// `include, envelope and macro-expansion levels before E0119 (docs/ARCHITECTURE.md
+/// decision 2: a fixed cap with its own code). Each level costs native stack, so
 /// the cap keeps the deepest input inside an 8 MiB stack in Debug.
 pub const nesting_max: u32 = 1024;
 

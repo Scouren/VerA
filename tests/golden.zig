@@ -17,7 +17,7 @@
 //! Determinism: against a snapshot, `-Dgolden-j1=N` of the `comp` row's
 //! fixtures run again at `--jobs=1` and must write the bytes they wrote at
 //! the CPU count.
-//! `test-exe-native` (list `native`, docs/rewrite/digital.md step 2): each
+//! `test-exe-native` (list `native`, old-final:docs/rewrite/digital.md step 2): each
 //! `.v` fixture's `--emit-exe` binary, and each `.v` under
 //! `tests/exe_native/` (`tools/gen_native_v.py`), runs twice, as
 //! built (its native step) and with `VERA_INTERPRET=1` (the interpreter

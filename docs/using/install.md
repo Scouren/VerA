@@ -44,8 +44,9 @@ tar xzf vera-v0.13.0-x86_64-linux-gnu.tar.gz      # one file: vera
 Install the Zig that release targets beside it, from
 <https://ziglang.org/download/>: 0.18.0-dev.349+d924f83bf for v0.13.0 (the repository's
 `sources.json` records each release's). The release's device contract is
-`lib/contract.zig` at its tag, with `lib/contract/` beside it from 0.21.0:
-keep the two together.
+`lib/contract.zig` at its tag, with `lib/contract/` beside it from 0.21.0
+(`lib/std/contract.zig` and `lib/std/contract/` after 0.23.0): keep the two
+together.
 
 ## From source
 

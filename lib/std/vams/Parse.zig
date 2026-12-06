@@ -86,7 +86,7 @@ pub const Error = error{ParseError} || Allocator.Error;
 pub const KeywordSet = keywords.KeywordSet;
 
 /// Deepest nesting of statements, expressions and generate blocks; past it
-/// is `nesting_too_deep` (lib/TODO.md §11.2: a fixed cap, with workers on a
+/// is `nesting_too_deep` (docs/ARCHITECTURE.md decision 2: a fixed cap, with workers on a
 /// 256 MiB stack). The fixtures nest 1,100.
 pub const max_depth = 10_000;
 

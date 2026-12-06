@@ -1,7 +1,7 @@
 //! The `codegen` module (Zig's `src/codegen.zig`): one analysed device
 //! (`Air`, its `Air.Device` tables, the float verdict) in, one device's
 //! source out as a `link.Output`, through the backend the caller names.
-//! It reads nothing else: no AST, no elaboration (docs/rewrite/codegen.md).
+//! It reads nothing else: no AST, no elaboration (old-final:docs/rewrite/codegen.md).
 //! `generate` writes the `zig` backend (`codegen/zig.zig`); the other
 //! `Backend` tags have their own entry points.
 //!
@@ -68,7 +68,7 @@ pub const Input = struct {
 /// What the caller decides beyond the input.
 pub const Options = struct {
     /// Every unit strict, whatever the verdict: the oracle's bit-identity
-    /// mode (docs/rewrite/codegen.md, oracle step 3).
+    /// mode (old-final:docs/rewrite/codegen.md, oracle step 3).
     strict: bool = false,
     /// §9.4 what becomes of the display tasks.
     display: Display = .record,

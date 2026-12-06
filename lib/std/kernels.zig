@@ -1,6 +1,6 @@
 //! The `std_kernels` module: the run-time numerics a generated device calls
 //! and the compiler folds with, shipped once and imported, as Zig ships
-//! `compiler_rt` (lib/TODO.md §7): real, type-checked Zig, one file per data
+//! `compiler_rt` (old-final:lib/TODO.md §7): real, type-checked Zig, one file per data
 //! domain, instead of the text the old codegen splices into every device.
 //! `fold` calls the same `math` a device runs, so a folded constant is the
 //! bits the device computes; `math`'s transcendentals are Gompute's

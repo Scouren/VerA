@@ -41,8 +41,8 @@ const Block = Sema.Block;
 const Value = Sema.Value;
 const Ref = Air.Inst.Ref;
 
-/// The deepest expression nesting lowered; past it, E0241 (lib/TODO.md
-/// §11.2: a fixed cap with its own code).
+/// The deepest expression nesting lowered; past it, E0241 (docs/ARCHITECTURE.md
+/// decision 2: a fixed cap with its own code).
 pub const depth_max: u32 = 1 << 12;
 
 /// `Air.Call.callee` of a §2.8.3 user system function.

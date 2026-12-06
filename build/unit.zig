@@ -56,7 +56,7 @@ pub fn add(g: Graph) Added {
     // The driver's LSP tests may walk tests/conformance/tests; globFiles re-runs configure, so a new fixture counts.
     for (globFiles(b, "tests/conformance/tests", "")) |f| cli_run.addFileInput(b.path(f));
     test_step.dependOn(&cli_run.step);
-    b.step("test-cli", "Run the driver's tests (src/main.zig, cli/, lsp) only").dependOn(&cli_run.step);
+    b.step("test-cli", "Run the driver's tests (src/main.zig, src/lsp.zig) only").dependOn(&cli_run.step);
 
     const osdi_mod = m.make("lib/std/osdi.zig", &.{.{ .name = "contract", .module = contract }});
     const osdi_run = testRun(b, "osdi", osdi_mod, runner, results_dir);

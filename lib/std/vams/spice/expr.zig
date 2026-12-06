@@ -1,7 +1,7 @@
 //! A SPICE `{expr}` / `'expr'` value in, its real value over the
 //! subcircuit's `PARAMS:` out (as Verilog-AMS text), or the reason it is
 //! refused. Recursive descent whose every recursive rule passes through
-//! `unary`, so one depth counter bounds the native stack (lib/TODO.md §11.2:
+//! `unary`, so one depth counter bounds the native stack (docs/ARCHITECTURE.md decision 2:
 //! a fixed cap with its own refusal).
 //! Cites: LRM annex E.1.2 (VerA's claimed subset of HSPICE expressions).
 //!

@@ -1,5 +1,5 @@
 //! `exe`'s public API: the runners it writes.
-//! Cites: docs/rewrite/exe.md (a runner's imports).
+//! Cites: old-final:docs/rewrite/exe.md (a runner's imports).
 //!
 //! Contents: tests only.
 
@@ -10,7 +10,7 @@ const std_sim = @import("std_sim");
 const bench = @import("codegen").exe;
 
 /// Every module a runner may import: Zig's own, itself, and what
-/// docs/rewrite/exe.md allows; no `frontend`, `base`, `diag`, old
+/// old-final:docs/rewrite/exe.md allows; no `frontend`, `base`, `diag`, old
 /// `kernels` or old `sim`.
 const allowed = [_][]const u8{ "std", "root", "contract", "std_kernels", "std_sim", "device" };
 
@@ -27,7 +27,7 @@ fn probeProgram(arena: std.mem.Allocator, pairs: []const [2][]const u8) !std_sim
 }
 
 test "a runner imports only contract, std_kernels, std_sim and the device" {
-    // Oracle: the rule of docs/rewrite/exe.md, read off the rendered text.
+    // Oracle: the rule of old-final:docs/rewrite/exe.md, read off the rendered text.
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();

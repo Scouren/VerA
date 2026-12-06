@@ -1,6 +1,6 @@
 //! IEEE 1364-2005 §5.1.5 `*`, `/`, `%` and `**` of two 4-state values wider
 //! than one word in, the result written into the caller's planes out, with
-//! no allocation (lib/TODO.md §9 bug 2): the bits come from
+//! no allocation (old-final:lib/TODO.md §9 bug 2): the bits come from
 //! `kernels.wide`' limb algorithms, instantiated over a ladder of
 //! widths each operand is extended to. An x or z bit, a division by zero
 //! and zero to a negative power give all x, as `kernels.Integer`'s do.

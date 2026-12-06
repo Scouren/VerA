@@ -2,7 +2,7 @@
 //! `old-final:src/ir/opcode.zig` fold rows): a tag over constant operands in, its
 //! value out, computed by `std_kernels.fold`, whose §4.3 functions are the
 //! ones the device runs (Gompute), so a folded value is the value the
-//! device computes (lib/TODO.md §7; test-kernels-ref' fold-equals-device test).
+//! device computes (old-final:lib/TODO.md §7; test-kernels-ref' fold-equals-device test).
 //! Cites: VAMS-2023 §4.2, §4.2.1.1, §4.3 (Tables 4-14, 4-15).
 //!
 //! Contents:

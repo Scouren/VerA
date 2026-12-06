@@ -1,5 +1,5 @@
 //! `.v --emit-exe`'s binary against vera's own `--run`, byte for
-//! byte (docs/rewrite/digital.md step 1): the same design both ways, its
+//! byte (old-final:docs/rewrite/digital.md step 1): the same design both ways, its
 //! status, stdout and stderr equal. The design prints, dumps nothing,
 //! violates a timing check (W1199 on stderr) and finishes, so the
 //! transcript, the run's diagnostics and their source snippets are all

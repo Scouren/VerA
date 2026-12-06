@@ -1,4 +1,4 @@
-//! `--emit-exe`'s native step (docs/rewrite/digital.md step 2): a
+//! `--emit-exe`'s native step (old-final:docs/rewrite/digital.md step 2): a
 //! `Program`'s hot instructions as Zig, the `std_sim.State.Native` the
 //! interpreter calls before a compiled run (`State.native_pcs`'s bitset
 //! marks which pc the interpreter hands it). One prong per compiled pc in

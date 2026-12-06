@@ -1,5 +1,5 @@
 //! The `sema` module: the files' Vir in, the elaborated design out as
-//! `Zcu` tables (docs/rewrite/elab.md). Re-exports only.
+//! `Zcu` tables (old-final:docs/rewrite/elab.md). Re-exports only.
 //! Cites no LRM clause: each file cites its own.
 //!
 //! Contents:

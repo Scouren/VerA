@@ -1,26 +1,32 @@
 # Tests
 
-Run commands from the repository root through `nix develop -c`. Keep one
-`nix develop -c zig build check --watch -fincremental` running while editing.
+Run commands from the repository root through `nix develop -c`, and the
+heavy ones through `tools/build-slot.sh` (`AGENTS.md`). While editing, keep
+`zig build check-<module> --watch -fincremental` running for the module you
+edit.
 The fixtures live in the `tests/conformance` submodule; after cloning, run
 `git submodule update --init tests/conformance` (add `--recursive` for the
 external suites `zig build conformance` runs).
 
 | Command | Purpose |
 |---|---|
-| `nix develop -c zig build check` | The pre-commit tier: type-check every root and `zig fmt --check` |
+| `nix develop -c zig build check` | The pre-commit tier: type-check every root, `zig fmt --check`, `tools/layout.py` |
 | `nix develop -c zig build test` | Unit, host, reference, generated-code and harness checks, the canary, host observations, paired refusals and host profiles |
-| `nix develop -c zig build test-<module>` | One module's tests (`test-cli`, `test-unit`, …); the edit loop |
+| `nix develop -c zig build test-<module>` | One module's tests (`test-sema`, `test-cli`, `test-unit`, …); the edit loop |
+| `tools/gate.sh <worktree>` | The merge gate locally: `test`, `conformance` and the oracle steps (`test-devices`, `test-float`, `test-exe-native`, `test-air-passes`, `test-format`, `test-vpi-value`) |
 | `nix develop -c zig build suite -- ams` | Strict AMS fixtures: compile, execute and judge |
 | `nix develop -c zig build suite -- devices` | Digital transcripts and diagnostic cases |
 | `nix develop -c zig build suite -- ieee1364` | Only the IEEE 1364 digital cases |
-| `nix develop -c zig build test-vpi` | VPI module tests and C applications |
+| `nix develop -c zig build test-vpi-app` | The VPI acceptance application; `test-vpi-negative`, `test-vpi-escaped`, `test-vpi-mem` run VerA's own; `test` also runs every `.c` of the suite |
 | `nix develop -c zig build suite -- vpi` | C header compatibility; compile only |
 | `nix develop -c zig build test-spice -Despice=PATH` | The `.sp` decks on an ESPice release, graded against their oracles. VerA does not build ESPice, so that espice compiles the devices with its own VerA: a compatibility check, not a test of this tree |
 | `nix develop .#external -c zig build test-external` | `--emit-verilog` in verilator and iverilog, `--emit-rtlil` of `rtlil/*.v` in Yosys |
 | `nix develop .#external -c zig build conformance` | The suite's own `conform` harness against this build's `vera`; known failures in `tools/vera.xfail` |
 | `nix develop -c zig build suite` | Every fixture plus a separate compiler timing pass |
-| `nix develop -c zig build golden -Dgolden-record=DIR` | Snapshot every fixture's `vera` runs (the five rows: the harness line, a `.v`'s `--emit-exe`, `--emit-rtlil`, `--check`, a `.va`'s `--emit-verilog`); `-Dgolden-against=DIR` compares a run with it |
+| `nix develop -c zig build golden -Dgolden-record=DIR` | Snapshot every fixture's `vera` runs (the five rows: the harness line, a `.v`'s `--emit-exe`, `--emit-rtlil`, `--check`, a `.va`'s `--emit-verilog`); `-Dgolden-against=DIR` compares a run with it; `golden-devices` does the same for every device's digest |
+| `nix develop -c zig build test-devices` | Every fixture's device built and run against itself: revert, central difference, `contract.validate`, its versioned twin, the host-only relation |
+| `nix develop -c zig build test-float` | Every unit's float verdict against its certificate (a sample; `-Dfull-oracles` every fixture) |
+| `nix develop -c zig build doctest` | Every documentation transcript (`docs/**/*.out`) on this build's `vera` |
 | `nix develop .#external -c python3 tools/external_analog.py` | The `osdi/` decks in ngspice over `vera --emit-osdi` libraries, against hand-derived values |
 | `python3 tests/host.py selftest` | The host oracles fed wrong observations; never evidence (in `test`) |
 | `python3 tools/conformance.py selftest` | Regression checks: the subcommands and the fixture layout (in `test`) |
@@ -39,22 +45,32 @@ directories hold VerA's own test inputs, and `conformance/` is the suite.
 
 | File | Contents |
 |---|---|
-| `suite.zig` | The fixture runner (`vera-suite`) behind `suite` (every mode), `test-spice` and the canary in `test`. One namespace per mode (`Suite`, `Devices`, `Native`, `Fuzz`, `CFixtures`, `SpiceDecks`, `Canary`, `SizeSweep`) over the harness they share: `Fixtures` (collection, the verdict algebra, the parallel run), `Analog` (VerA plugged in as the compiler), `Lint`, `Coverage`, `Digital` and `Child` |
-| `unit.zig` | The one test compilation that imports every module: each module's public-API tests as a namespace (`parser_tests` … `vpi_tests`, `ulp_tests`), the stage-boundary guard (`exhaustive_tests`), the allocation-failure sweep (`oom_tests`) and the contract-name claim (`contract_names`) |
+| `suite.zig` | The fixture runner (`vera-suite`) behind `suite` (every mode), `test-spice` and the canary in `test`. One namespace per mode over the harness they share, in `suite/` |
+| `unit.zig` | The one test compilation that imports every module (`test-unit`): each module's public-API tests as a namespace in `unit/<namespace>_tests.zig`, the stage-boundary guard (`exhaustive_tests`) and the allocation-failure sweep (`oom_tests`) |
 | `fuzz.zig` | In-process fuzz targets: `zig build fuzz --fuzz` coverage-guided, replayed seeded under `test` |
-| `rng_reference.zig`, `rng_reference.c` | The RNG oracle (`rng_kernels` against the IEEE 1364 §17.9.3 C listing) and, as an executable, its domain refusals, one case per run |
-| `printf_reference.zig` | The formatting oracle: `zCReal` against glibc's `snprintf` |
-| `generators.zig` | Generated inputs through every pass (`vera-generators`, `test-generators`, in `test`), one child per row: `wide`, N-wide and N-deep sources on a 1 MiB stack; `escaped`, seeded escaped identifiers against their plain renaming; `files`, E0154 past the 65535-file table |
-| `runners.zig` | The runner templates compiled (`vera-runners`, `test-runners`, in `test`): one emitted runner per variant, type-checked with `-fno-emit-bin` |
-| `argv.zig` | The degenerate-argv table (`vera-argv`, `test-argv`, in `test`): every flag `--help` documents x degenerate values through the `vera` process; a signal, a panic or a silent nonzero exit is BAD |
-| `codegen_probe.zig` | Vectorisation and branchless probes: built as x86_64_v3 assembly and held to their `expect:` lines by `tools/asm_probe.py` (`zig build test-probe`, in `test`) |
+| `rng_reference.zig`, `rng_reference.c` | The RNG oracle (`std_kernels.rng` against the IEEE 1364 §17.9.3 C listing; `test-rng`) |
+| `printf_reference.zig` | The formatting oracle: `zCReal` and `formatC` against glibc's `snprintf` (`test-printf`) |
+| `generators.zig` | Generated inputs through every pass (`test-generators`), one child per row: `wide`, `escaped`, `files` |
+| `runners.zig` | One emitted runner per template variant, type-checked with `-fno-emit-bin` (`test-runners`) |
+| `argv.zig` | The degenerate-argv table (`test-argv`): every flag `--help` documents × degenerate values through the `vera` process |
+| `codegen_probe.zig` | Vectorisation and branchless probes, held to their `expect:` lines by `tools/asm_probe.py` (`test-probe`) |
+| `air_passes.zig`, `air_ref.zig` | The Air passes against `Air.interp` over generated programs (`test-air-passes`); the interpreter against the f128 reference (`test-air-ref`) |
+| `devices.zig` | Every fixture's device against itself and its versioned twin (`test-devices`, `golden-devices`) |
+| `float.zig` | Every unit's float verdict against its certificate (`test-float`, `float.xfail`) |
+| `golden.zig` | Every fixture's five runs as a snapshot (`golden`); every `.v` binary's native step against the interpreter (`test-exe-native`, `exe_native.xfail`, inputs in `exe_native/`) |
+| `kernels_ref.zig`, `kernels_targets.zig` | Fold = device, library error bounds, lane = scalar (`test-kernels-ref`); the kernels on four targets with no optional contraction (`kernels-targets`) |
+| `format.zig`, `vpi_value.zig` | `$swrite` conversions and Table 12-4 text held to `format.sha256`, `vpi_value.sha256` (`test-format`, `test-vpi-value`) |
+| `link_jobs.zig`, `check_race.zig` | 1 job = N jobs (`test-link-jobs`); concurrent `--check` runs in one directory (`test-check-race`) |
+| `exe_run.zig`, `vdev_run.zig`, `bench_run.zig` | `--emit-exe` and the `.v` device against `--run` (`exe-run`, `test-vdev-run`); `--run` on a hand-derived bench (`bench-run`) |
+| `rtlil_equiv.zig` | `--emit-rtlil` of `rtlil/` held Yosys-equivalent to the recorded `.il` (`rtlil-equiv`) |
+| `measure.zig`, `bench_fast.zig` | Speed and size against `baseline/` (`measure`); strict against fast-math devices (`bench-fast`) |
 | `host.py` | Host observations: `diagnostic_observations` and `paired_compiler_observations` drive the build's `vera`; the profiles bind a real host through an adapter (below); `selftest` |
 | `host/` | The hosts that drive a device: `*_host.zig`, the `*_gpu.zig` twin, `*_dyn.zig`, `vdev_*.zig`, `vpi_host.zig` (in `test`) |
-| `vpi_escaped/` | `roundtrip.c` over `escaped.v`: every object's `vpiFullName` through `vpi_handle_by_name` and back (`test-vpi-escaped`, in `test`) |
-| `vpi_mem/` | A memory-backed array through the VPI analog library; `test-vpi-mem` reads `mem_bytes` from the library's runner |
+| `vpi_escaped/`, `vpi_mem/`, `vpi_negative/` | VerA's own VPI applications and designs (`test-vpi-escaped`, `test-vpi-mem`, `test-vpi-negative`, in `test`) |
 | `canary/` | The wrong-on-purpose fixtures the canary in `test` judges, with their `EXPECT.tsv` |
 | `rtlil/`, `beh_verilog/`, `osdi/` | The `--emit-rtlil`, `--emit-verilog` and `--emit-osdi` inputs |
-| `vpi_negative/` | The VPI negative-input table (`test`, `test-vpi-negative`): a C application handing every exported `vpi_*` entry point each invalid argument it takes, and the design it probes |
+| `refused/` | The inputs each `--emit-*`/`--run` mode must refuse, by code; the directory name is the flag (`tools/refused.py`) |
+| `bench/`, `baseline/`, `downstream/` | The benchmark devices; the old compiler's frozen numbers; ESPice's calls (`test-downstream`) |
 | `suite.xfail` | The fixture runner's known failures: one suite path a line, then `# reason` |
 | `conformance/` | The [VAMS Conformance Suite](https://github.com/OpenFAT/VAMS-Conformance-Suite), a submodule: the fixtures (below) and its own `conform` harness, tool configs and external suites |
 
@@ -64,8 +80,8 @@ specification chapter. The suite is tool-neutral: VerA keeps nothing in it.
 | Suite path | Contents | VerA's runner |
 |---|---|---|
 | `tests/verilog-a/` | Analog-only fixtures: the Annex C subset, with the `.sp` decks beside the models they load | AMS (`suite -- ams`); decks `test-spice` |
-| `tests/verilog-ams/` | Fixtures needing the full language; `digital/` holds the mixed-signal `.v` cases, `ch11_vpi/` and `ch12_vpi_routines/` the VPI `.c` applications | AMS; `digital/` the digital runner; `.c` `test-vpi` |
-| `tests/verilog/` | IEEE 1364-2005 by clause (`03_lexical_conventions` ...); `pli/` holds the PLI `.c` applications | digital (`suite -- devices`, `suite -- ieee1364`); `.c` `test-vpi` |
+| `tests/verilog-ams/` | Fixtures needing the full language; `digital/` holds the mixed-signal `.v` cases, `ch11_vpi/` and `ch12_vpi_routines/` the VPI `.c` applications | AMS; `digital/` the digital runner; `.c` in `test` and `conformance` |
+| `tests/verilog/` | IEEE 1364-2005 by clause (`03_lexical_conventions` ...); `pli/` holds the PLI `.c` applications | digital (`suite -- devices`, `suite -- ieee1364`); `.c` in `test` and `conformance` |
 | `tests/spice/` | Annex E: SPICE primitives and model cards seen from Verilog-AMS | AMS |
 | `tests/include/` | `check.vh` (the `CHECK` macros) and `erfc.vh`, on every compile's include path | |
 | `tests/netlist/` | ESPice's decks | none |
@@ -73,8 +89,7 @@ specification chapter. The suite is tool-neutral: VerA keeps nothing in it.
 A dedicated test file is a namespace of `unit.zig`, in `unit/<namespace>.zig` (named as the namespace, so its tests keep `unit.<namespace>.` names). A `test` block that
 checks a file's private declarations stays beside that declaration in `lib/`
 or `src/`, as in Zig's own std; what a unit namespace needs from a module is
-exported by the module's root (`Lower.Harness`, `codegen.Harness`,
-`digital.emit`).
+exported by the module's root (`codegen.exe.Harness`).
 
 ## Adding a fixture
 

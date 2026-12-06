@@ -1,7 +1,7 @@
 //! Hand-built devices for the shapes Sema does not lower yet but codegen
 //! must spell, as `Air` + `Air.Device` (the test support this module
 //! exports, as `Lower.Harness` was the old one's). `stack` is ESPice's
-//! bsource.va pattern (lib/TODO.md §11.10): a §3.2.2 scratch array used as a
+//! bsource.va pattern (docs/ARCHITECTURE.md decision 10): a §3.2.2 scratch array used as a
 //! stack whose pointer moves at run time, so no pass can prove an element
 //! written before it is read. Its oracle is `Air.interp` over the same body
 //! (the old differential gate's scratch test) and the device text (src/codegen/test.zig).

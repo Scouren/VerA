@@ -206,7 +206,7 @@ pub fn removeMacro(pp: *Pass, name: []const u8) void {
 
 /// Calls `f(args)` as one more level of `include, envelope or macro
 /// nesting. Past `Preprocessor.nesting_max` levels it is E0119 at `span`
-/// (lib/TODO.md §11.2: a fixed cap with its own code).
+/// (docs/ARCHITECTURE.md decision 2: a fixed cap with its own code).
 pub fn nested(pp: *Pass, span: Span, comptime f: anytype, args: anytype) Error!void {
     const depth = pp.depth;
     defer assert(pp.depth == depth);

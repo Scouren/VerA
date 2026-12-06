@@ -74,7 +74,7 @@ const testing = std.testing;
 /// Optional trait: `Fast`, a family with the same `V` and masks computing
 /// every primitive under `@setFloatMode(.optimized)`, with `fromFast(a)`
 /// returning `Fast` value `a` as this family's `Of(mask)`, value and lanes
-/// unchanged. A versioned unit (lib/TODO.md §11.9) runs its fast body on
+/// unchanged. A versioned unit (docs/ARCHITECTURE.md decision 9) runs its fast body on
 /// `Fast` inside its guard box; without the trait it runs on `S` itself.
 pub const family_fns = [_][]const u8{ "Of", "V", "con", "probe", "sel" };
 

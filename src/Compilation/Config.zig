@@ -1,6 +1,6 @@
 //! One compilation's configuration, resolved: what `vera`'s command
 //! line (or the LSP, or a test) decides before any file is read. Replaces
-//! the old `Cli` + `Settings` + `Request` (lib/TODO.md §3.2, Appendix A.2):
+//! the old `Cli` + `Settings` + `Request` (old-final:lib/TODO.md §3.2, Appendix A.2):
 //! one flat value, every slice borrowed for the `Compilation`'s life. Zig's
 //! `Compilation/Config.zig` resolved options.
 //!
@@ -148,7 +148,7 @@ pub const Target = enum {
 };
 
 /// Every worker's stack, lazily committed (Zig's `main.zig` thread stack;
-/// lib/TODO.md §11.2): the stages recurse with the source's nesting, up to
+/// docs/ARCHITECTURE.md decision 2): the stages recurse with the source's nesting, up to
 /// `vams.Parse.max_depth`.
 pub const stack_size: usize = 256 << 20;
 

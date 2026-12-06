@@ -1,5 +1,5 @@
 //! `test-float` (research/plan/diag-text.md Z3): every unit's float verdict
-//! (lib/TODO.md §11.9, `Air.Float`) held to a certificate, checked through
+//! (docs/ARCHITECTURE.md decision 9, `Air.Float`) held to a certificate, checked through
 //! `Air.interp` and the oracle's slice (`air_passes/falsify.zig`
 //! `oracleSlice`), which share no code with the prover. Each analog
 //! fixture runs through the new compiler in process on its harness inputs
@@ -20,7 +20,7 @@
 //! hash); `-Dfull-oracles` (the nightly) runs every one, and only then is a
 //! line naming a fixture outside the corpus stale. `-Dfloat-filter=<a|b>`
 //! narrows the fixtures.
-//! Cites: VAMS-2023 §4.3.2 (the rule a W0650 reports), lib/TODO.md §11.9.
+//! Cites: VAMS-2023 §4.3.2 (the rule a W0650 reports), docs/ARCHITECTURE.md decision 9.
 //!
 //! Contents: tests only.
 

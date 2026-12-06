@@ -1,5 +1,5 @@
 //! The analog testbench backend behind `--run` and `--emit-exe`
-//! (docs/rewrite/exe.md): a fixture's `//!` directives (`Spec`) and the
+//! (old-final:docs/rewrite/exe.md): a fixture's `//!` directives (`Spec`) and the
 //! analysed device (`Air.Device`) in, a runner's root out. The runner is
 //! data: the bench as one `std_sim.bench.Config` literal beside the device;
 //! the host that runs it (the solve, the gates, the checks, the §8 mixed

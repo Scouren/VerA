@@ -44,10 +44,10 @@ pub const module_specs = [_]struct {
     .{ .name = "vpi_table", .path = "lib/vpi/Table.zig" },
     // Annex G's numbers (vpi_user.h's), shared by the emitter and `vpi_rt`.
     .{ .name = "vpi_user", .path = "lib/vpi/user.zig" },
-    // The device kernels shipped once (docs/rewrite/kernels.md). `gompute_math`
+    // The device kernels shipped once (old-final:docs/rewrite/kernels.md). `gompute_math`
     // is the pinned Gompute dependency's `math` module (build.zig.zon), not a row.
     .{ .name = "std_kernels", .path = "lib/std/kernels.zig", .imports = &.{ "contract", "gompute_math" } },
-    // The rewrite's modules (docs/rewrite/README.md): each builds and tests
+    // The rewrite's modules (old-final:docs/rewrite/README.md): each builds and tests
     // alone (`zig build test-<name>`), importing only std or the rows above.
     .{ .name = "vams", .path = "lib/std/vams.zig" },
     .{ .name = "intern_pool", .path = "src/InternPool.zig" },
@@ -58,9 +58,9 @@ pub const module_specs = [_]struct {
     .{ .name = "sema", .path = "src/sema_root.zig", .imports = &.{ "vams", "intern_pool", "air", "std_sim", "std_kernels" } },
     .{ .name = "dynlib", .path = "src/dynlib.zig" },
     .{ .name = "link", .path = "src/link.zig", .imports = &.{ "contract", "dynlib" } },
-    // The Zig device backend (docs/rewrite/codegen.md): Air + Air.Device in, device text out.
+    // The Zig device backend (old-final:docs/rewrite/codegen.md): Air + Air.Device in, device text out.
     .{ .name = "codegen", .path = "src/codegen.zig", .imports = &.{ "air", "intern_pool", "vams", "sema", "std_kernels", "std_sim", "contract", "link", "vpi_table", "vpi_user" } },
-    // The rewrite's spine (docs/rewrite/comp.md): `vera`'s Compilation.
+    // The rewrite's spine (old-final:docs/rewrite/comp.md): `vera`'s Compilation.
     .{ .name = "vera", .path = "src/Compilation.zig", .imports = &.{ "vams", "intern_pool", "air", "sema", "std_sim", "codegen", "link" } },
 };
 

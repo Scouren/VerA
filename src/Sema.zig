@@ -607,7 +607,7 @@ pub fn elaborate(zcu: *Zcu, config: Config) Allocator.Error!void {
 
 /// Lowers the elaborated design under `zcu.instances[0]` (its first root
 /// and every instance below it) into one `Air` body and its device tables
-/// (docs/rewrite/lower.md). Diagnostics go to `zcu.failed`; null when one
+/// (old-final:docs/rewrite/lower.md). Diagnostics go to `zcu.failed`; null when one
 /// of them is an error, or when the design reads a data file not answered
 /// yet: `zcu.data_want` names it, and after `zcu.answerData` this runs
 /// again (each pass from the start, its diagnostics dropped). Asserts that

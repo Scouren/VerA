@@ -1,5 +1,5 @@
 //! `vera --run` end to end over benches whose transcript is derived by
-//! hand (docs/rewrite/exe.md): a resistor `I(p,n) <+ V(p,n)/r` swept and
+//! hand (old-final:docs/rewrite/exe.md): a resistor `I(p,n) <+ V(p,n)/r` swept and
 //! re-carded, every residual row and Jacobian entry checked against Ohm's
 //! law. The device prints nothing of its own, so the check does not wait on
 //! the device's §9.4 display phase, and a runner that drops, repeats or

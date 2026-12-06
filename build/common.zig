@@ -108,12 +108,12 @@ pub fn defineModules(b: *Build, target: Build.ResolvedTarget, exported: bool) []
     return created.items;
 }
 
-/// `vera`: `src/next/main.zig` over `vera`, with the embedded `lib/` tree
+/// `vera`: `src/main.zig` over `vera`, with the embedded `lib/` tree
 /// and Gompute's math (written beside a build that needs the contract), on
 /// a 256 MiB main stack (`Config.stack_size`). Its version is
 /// `contract.vera_version`.
 pub fn cliExe(b: *Build, target: Build.ResolvedTarget, optimize: std.lang.Optimize, mods: []const Import, name: []const u8) *Build.Step.Compile {
-    const mod = b.createModule(.{ .root_source_file = b.path("src/next/main.zig"), .target = target, .optimize = optimize, .imports = &.{
+    const mod = b.createModule(.{ .root_source_file = b.path("src/main.zig"), .target = target, .optimize = optimize, .imports = &.{
         .{ .name = "vera", .module = byName(mods, "vera") },
         .{ .name = "vams", .module = byName(mods, "vams") },
         .{ .name = "contract", .module = byName(mods, "contract") },
@@ -127,7 +127,7 @@ pub fn cliExe(b: *Build, target: Build.ResolvedTarget, optimize: std.lang.Optimi
 
 /// `files`: every source under `lib/`, the tree `vera --emit-exe` and
 /// `--emit-so` build against: the runtime (`lib/std`), the contract, the OSDI
-/// dyn and the modules they import. `src/next/main.zig` writes it out;
+/// dyn and the modules they import. `src/main.zig` writes it out;
 /// `src/vpi_host.zig` writes the contract's files beside a VPI device.
 pub fn simSources(b: *Build) *Module {
     const wf = b.addWriteFiles();

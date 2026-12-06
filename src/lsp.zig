@@ -1,4 +1,4 @@
-//! `vera-next --lsp`: a Language Server Protocol 3.17 session on stdin/stdout
+//! `vera --lsp`: a Language Server Protocol 3.17 session on stdin/stdout
 //! -> the compiler's diagnostics as `textDocument/publishDiagnostics`, and
 //! its fix-its as `quickfix` code actions. The old `src/cli/lsp.zig`'s
 //! session, its lint now `Compilation.update` with the `lint` target (the

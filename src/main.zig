@@ -1,13 +1,10 @@
-//! `vera-next`, the rewrite's command-line driver (docs/rewrite/comp.md):
-//! argv -> one `Compilation.Config` -> `Compilation.update` -> what it
-//! built printed, the diagnostics on stderr, the exit status. The old
-//! `vera`'s flags, streams, exit codes and messages (`src/main.zig`), so
-//! the conformance harness drives either; at the switch-over this file
-//! replaces `src/main.zig`.
+//! `vera`'s command-line driver (docs/rewrite/comp.md): argv -> one
+//! `Compilation.Config` -> `Compilation.update` -> what it built printed, the
+//! diagnostics on stderr, the exit status.
 //!
 //! Exit status: 0 on success (warnings do not fail), 1 on a diagnosed
 //! error, 2 on a usage error, 126 (`Compilation.not_built_status`) when
-//! the input needs a backend `vera-next` does not have yet (named on
+//! the input needs a backend `vera` does not have yet (named on
 //! stderr).
 //!
 //! Like Zig's `main.zig`, `main` owns the `Io`: an `Io.Threaded` whose

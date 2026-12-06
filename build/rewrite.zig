@@ -10,7 +10,7 @@
 //! its digests to a snapshot). `build.zig` calls `add` once.
 //!
 //! Contents:
-//! - `pub fn add(g: Graph) *Build.Step.Compile`
+//! - `pub fn add(g: Graph) void`
 
 const std = @import("std");
 const common = @import("common.zig");
@@ -20,11 +20,11 @@ const byName = common.byName;
 const pathFromRoot = common.pathFromRoot;
 const testRun = common.testRun;
 const setSuiteEnv = common.setSuiteEnv;
-/// `vera-next`, `golden` and `conformance-next` (docs/rewrite/comp.md).
+/// `golden`, `measure`, the DV0 benches and `doctest` (docs/rewrite/comp.md).
 const comp = @import("rewrite_comp.zig");
 
-/// Adds the oracles' steps; returns `vera-next` (`rewrite_comp.add`).
-pub fn add(g: Graph) *Build.Step.Compile {
+/// Adds the oracles' steps.
+pub fn add(g: Graph) void {
     const b = g.b;
     const mods = g.mods;
     // `fixture_root`/`repo_root` are not here (R5, research/builds.md): a
@@ -138,7 +138,7 @@ pub fn add(g: Graph) *Build.Step.Compile {
     const kref_step = b.step("test-kernels-ref", "Fold equals device, each library function inside Interval.libErr, and Gompute's vector exp/log/pow lane for lane against the scalar call; kernels-targets");
     kref_step.dependOn(&kref_run.step);
     kref_step.dependOn(kt);
-    return comp.add(g, full_oracles);
+    comp.add(g, full_oracles);
 }
 
 // ---- private ----

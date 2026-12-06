@@ -8,7 +8,7 @@
 //! VerA is a process, not a library: one `vera --run` child per fixture
 //! (`Fixtures.vera_exe`, the command line the conformance harness gives it,
 //! `tests/differential/comp/fixture.zig` `argv`), judged by its stderr and
-//! exit status. So the suite judges whichever driver it is handed (`-Dnext`).
+//! exit status. So the suite judges whichever driver it is handed.
 //!
 //! Contents:
 //! - `pub fn compiler(cfg: *const harness.Config) harness.Compiler`

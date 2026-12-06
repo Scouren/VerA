@@ -1,12 +1,12 @@
 //! VerA's output in the reference tools (`test-external`: verilator,
 //! iverilog and yosys on `--emit-verilog` and `--emit-rtlil`), and the
 //! output checks that need no tool: `--emit-verilog`'s pinned text and
-//! refusals (over `vera-next`, whose `--emit-verilog` of every fixture `golden` holds to a recording),
+//! refusals (`golden` holds every fixture's `--emit-verilog` to a recording),
 //! `--emit-so` naming its source, E1013's size refusal. Analog builds only;
 //! `build.zig` calls `add` once.
 //!
 //! Contents:
-//! - `pub fn add(g: Graph, next: *Build.Step.Compile) void`
+//! - `pub fn add(g: Graph) void`
 
 const std = @import("std");
 const common = @import("common.zig");
@@ -18,7 +18,7 @@ const Graph = common.Graph;
 const byName = common.byName;
 const globFiles = common.globFiles;
 
-pub fn add(g: Graph, next: *Build.Step.Compile) void {
+pub fn add(g: Graph) void {
     const b = g.b;
     const exe = g.exe;
     const test_step = g.test_step;
@@ -33,7 +33,7 @@ pub fn add(g: Graph, next: *Build.Step.Compile) void {
         .{ .va = "attrs", .args = &.{}, .says = "parameter real vera_rise_z = 3.000000; // ns", .supplies = "`ifdef USE_POWER_PINS\n    , pwr\n    , gnd0\n`endif\n);" },
     }) |f| {
         const va = b.path(b.fmt("tests/beh_verilog/{s}.va", .{f.va}));
-        const gen = b.addRunArtifact(next);
+        const gen = b.addRunArtifact(exe);
         gen.addArgs(&.{ "--emit-verilog", "--power-pins", "--allow=W0650" });
         gen.addArgs(f.args);
         gen.addFileArg(va);
@@ -41,7 +41,7 @@ pub fn add(g: Graph, next: *Build.Step.Compile) void {
         const v = gen.addOutputFileArg(b.fmt("{s}.v", .{f.va}));
         gen.expectExitCode(0);
         test_step.dependOn(&gen.step);
-        const pinned = b.addRunArtifact(next);
+        const pinned = b.addRunArtifact(exe);
         pinned.addArgs(&.{ "--emit-verilog", "--power-pins", "--allow=W0650" });
         pinned.addArgs(f.args);
         pinned.addFileArg(va);
@@ -69,14 +69,14 @@ pub fn add(g: Graph, next: *Build.Step.Compile) void {
     }
     {
         const va = b.path("tests/beh_verilog/rc_charge.va");
-        const bad = b.addRunArtifact(next);
+        const bad = b.addRunArtifact(exe);
         bad.addArgs(&.{ "--emit-verilog", "--allow=W0650", "--digital-pins", "a,y", "--param", "c=inf" });
         bad.addFileArg(va);
         bad.expectExitCode(1);
         bad.expectStdOutEqual("");
         bad.addCheck(.{ .expect_stderr_match = "--emit-verilog: node `y`: its delay is not finite" });
         test_step.dependOn(&bad.step);
-        const ok = b.addRunArtifact(next);
+        const ok = b.addRunArtifact(exe);
         ok.addArgs(&.{ "--emit-verilog", "--allow=W0650", "--digital-pins", "a,y" });
         ok.addFileArg(va);
         ok.expectExitCode(0);
@@ -88,8 +88,6 @@ pub fn add(g: Graph, next: *Build.Step.Compile) void {
     // `--emit-rtlil` read back by Yosys itself: `proc` lowers the processes
     // and `check -assert` finds a wire with no driver or two of them.
     for (globFiles(b, "tests/rtlil", ".v")) |v| {
-        // tests/rtlil/lifted: limits only vera-next lifted (rest.md Q13); the old driver refuses them.
-        if (std.mem.startsWith(u8, v, "tests/rtlil/lifted/") and !std.mem.eql(u8, exe.name, "vera-next")) continue;
         const gen = b.addRunArtifact(exe);
         gen.addArg("--emit-rtlil");
         gen.addFileArg(b.path(v));

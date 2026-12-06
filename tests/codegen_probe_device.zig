@@ -1,5 +1,5 @@
 //! Codegen probe of emitted code (research/plan/switch.md P16, F9): the
-//! strict `eval` of `tests/bench/diode.va` as `vera-next --emit-zig` writes
+//! strict `eval` of `tests/bench/diode.va` as `vera --emit-zig` writes
 //! it, over `contract.RefFamily(f64, …)`, as x86_64_v3 ReleaseFast assembly,
 //! judged by `tools/asm_probe.py` (`zig build test-probe`). The source makes
 //! one §4.3 `exp` call; every family helper (`add`, `mul`, `div`, the lanes)

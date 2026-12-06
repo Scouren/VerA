@@ -87,7 +87,7 @@ test "measure: vera-next against the old driver's frozen rows" {
     var s: Shared = .{
         .io = io,
         .fixtures = base.fixtures,
-        .exe = try Io.Dir.cwd().realPathFileAlloc(io, options.new_exe orelse comp_options.vera_next, arena),
+        .exe = try Io.Dir.cwd().realPathFileAlloc(io, comp_options.vera_next, arena),
         .env = env,
         .launcher = try Io.Dir.cwd().realPathFileAlloc(io, options.launcher, arena),
         .work = try std.fs.path.join(arena, &.{ out_dir, "work" }),

@@ -9,7 +9,7 @@
 //! - `pub const M = struct { b, target, optimize }`, `pub fn M.make(m: M, root: []const u8, imports: []const Import) *Module`
 //! - `pub const Graph = struct`
 //! - `pub fn defineModules(b: *Build, target: Build.ResolvedTarget, exported: bool) []const Import`
-//! - `pub fn cliExe(b: *Build, target: Build.ResolvedTarget, optimize: std.lang.Optimize, mods: []const Import, name: []const u8, ams: bool) *Build.Step.Compile`
+//! - `pub fn cliExe(b: *Build, target: Build.ResolvedTarget, optimize: std.lang.Optimize, mods: []const Import, name: []const u8) *Build.Step.Compile`
 //! - `pub fn simSources(b: *Build) *Module`
 //! - `pub const gompute_files`, `pub fn gomputeSources(b: *Build) *Module`
 //! - `pub fn testRoot(b: *Build, mod: Import) *Module`
@@ -54,7 +54,7 @@ pub const module_specs = [_]struct {
     .{ .name = "base", .path = "lib/base/root.zig" },
     .{ .name = "kernels", .path = "lib/kernels/root.zig", .imports = &.{"contract"} },
     .{ .name = "std_sim", .path = "lib/std/sim.zig", .imports = &.{ "std_kernels", "contract", "vams" } },
-    // The new VPI library's routines (`libvera-vpi-next.a`, build/vpi_next.zig).
+    // The new VPI library's routines (`libvera-vpi.a`, build/vpi.zig).
     .{ .name = "vpi_rt", .path = "lib/vpi/root.zig", .imports = &.{ "vpi_table", "vpi_user", "std_sim", "std_kernels", "contract", "vams" }, .c = "lib/vpi/varargs.c", .libc = true },
     .{ .name = "sema", .path = "src/sema_root.zig", .imports = &.{ "vams", "intern_pool", "air", "std_sim", "std_kernels" } },
     .{ .name = "diag", .path = "lib/diag/root.zig" },
@@ -62,7 +62,7 @@ pub const module_specs = [_]struct {
     .{ .name = "link", .path = "src/link.zig", .imports = &.{ "contract", "dynlib" } },
     // The Zig device backend (docs/rewrite/codegen.md): Air + Air.Device in, device text out.
     .{ .name = "codegen", .path = "src/codegen.zig", .imports = &.{ "air", "intern_pool", "vams", "sema", "std_kernels", "std_sim", "contract", "link", "vpi_table", "vpi_user" } },
-    // The rewrite's spine (docs/rewrite/comp.md): `vera-next`'s Compilation.
+    // The rewrite's spine (docs/rewrite/comp.md): `vera`'s Compilation.
     .{ .name = "comp", .path = "src/next/Compilation.zig", .imports = &.{ "vams", "intern_pool", "air", "sema", "std_sim", "codegen", "link" } },
     .{ .name = "frontend", .path = "lib/frontend/root.zig", .imports = &.{ "base", "diag", "kernels" } },
     .{ .name = "elab", .path = "src/elab/root.zig", .imports = &.{ "base", "diag", "frontend", "kernels" } },
@@ -90,12 +90,14 @@ pub const M = struct {
 };
 
 /// What every phase reads: the build and its mode (`m`), the modules, the
-/// `vera` under test, the steps phases add to, and how tests run and report.
+/// `vera` under test and its VPI library, the steps phases add to, and how tests run and report.
 pub const Graph = struct {
     b: *Build,
     m: M,
     mods: []const Import,
     exe: *Build.Step.Compile,
+    /// `libvera-vpi.a` (`build/vpi.zig` `library`).
+    vpi_lib: *Build.Step.Compile,
     test_step: *Build.Step,
     all_step: *Build.Step,
     runner: Build.Step.Compile.TestRunner,
@@ -122,17 +124,21 @@ pub fn defineModules(b: *Build, target: Build.ResolvedTarget, exported: bool) []
     return created.items;
 }
 
-pub fn cliExe(b: *Build, target: Build.ResolvedTarget, optimize: std.lang.Optimize, mods: []const Import, name: []const u8, ams: bool) *Build.Step.Compile {
-    const o = b.addOptions();
-    o.addOption(bool, "ams", ams);
-    o.addOption([]const u8, "version", @import("../build.zig.zon").version);
-    var imports: std.ArrayList(Import) = .empty;
-    // The VPI libraries' C halves call back into their Zig: only a host links them.
-    for (mods) |m| if (!std.mem.eql(u8, m.name, "vpi") and !std.mem.eql(u8, m.name, "vpi_rt")) imports.append(b.allocator, m) catch @panic("OOM");
-    const mod = b.createModule(.{ .root_source_file = b.path("src/main.zig"), .target = target, .optimize = optimize, .imports = imports.items });
-    mod.addOptions("build_options", o);
-    mod.addImport("sim_sources", simSources(b));
-    return b.addExecutable(.{ .name = name, .root_module = mod });
+/// `vera`: `src/next/main.zig` over `comp`, with the embedded `lib/` tree
+/// and Gompute's math (written beside a build that needs the contract), on
+/// a 256 MiB main stack (`Config.stack_size`). Its version is
+/// `contract.vera_version`.
+pub fn cliExe(b: *Build, target: Build.ResolvedTarget, optimize: std.lang.Optimize, mods: []const Import, name: []const u8) *Build.Step.Compile {
+    const mod = b.createModule(.{ .root_source_file = b.path("src/next/main.zig"), .target = target, .optimize = optimize, .imports = &.{
+        .{ .name = "comp", .module = byName(mods, "comp") },
+        .{ .name = "vams", .module = byName(mods, "vams") },
+        .{ .name = "contract", .module = byName(mods, "contract") },
+        .{ .name = "sim_sources", .module = simSources(b) },
+        .{ .name = "gompute_sources", .module = gomputeSources(b) },
+    } });
+    const exe = b.addExecutable(.{ .name = name, .root_module = mod });
+    exe.stack_size = 256 << 20;
+    return exe;
 }
 
 /// `files`: every source under `lib/`, the tree `vera --emit-exe` and
@@ -157,7 +163,7 @@ pub fn simSources(b: *Build) *Module {
     return b.createModule(.{ .root_source_file = wf.add("sim_sources.zig", root.written()) });
 }
 
-/// Gompute's math root and the files it imports: what `vera-next` embeds
+/// Gompute's math root and the files it imports: what `vera` embeds
 /// and `install` ships as `share/vera/gompute/`.
 pub const gompute_files = [_][]const u8{ "math.zig", "math_data.zig", "math_pio2.zig" };
 
@@ -255,7 +261,7 @@ pub fn setSuiteEnv(b: *Build, r: *Run) void {
     r.setEnvironmentVariable("VERA_REPO_ROOT", pathFromRoot(b, "."));
     r.setEnvironmentVariable("VERA_WORK_ROOT", checkoutWorkDir(b, "vera-suite"));
     r.setEnvironmentVariable("VERA_CONTRACT", pathFromRoot(b, "lib/contract.zig"));
-    r.setEnvironmentVariable("VERA_VPI_INCLUDE", pathFromRoot(b, "src/vpi"));
+    r.setEnvironmentVariable("VERA_VPI_INCLUDE", pathFromRoot(b, "lib/vpi/include"));
     r.setEnvironmentVariable("VERA_ZIG_EXE", b.graph.zig_exe);
     dropNixTmpKeys(r);
 }

@@ -20,7 +20,7 @@ external suites `zig build conformance` runs).
 | `nix develop .#external -c zig build test-external` | `--emit-verilog` in verilator and iverilog, `--emit-rtlil` of `rtlil/*.v` in Yosys |
 | `nix develop .#external -c zig build conformance` | The suite's own `conform` harness against this build's `vera`; known failures in `tools/vera.xfail` |
 | `nix develop -c zig build suite` | Every fixture plus a separate compiler timing pass |
-| `nix develop -c zig build golden -Dgolden-record=DIR` | Snapshot every fixture's `vera-next` run (the four `diff-*` command lines); `-Dgolden-against=DIR` compares a run with it |
+| `nix develop -c zig build golden -Dgolden-record=DIR` | Snapshot every fixture's `vera` runs (the five rows: the harness line, a `.v`'s `--emit-exe`, `--emit-rtlil`, `--check`, a `.va`'s `--emit-verilog`); `-Dgolden-against=DIR` compares a run with it |
 | `nix develop .#external -c python3 tools/external_analog.py` | The `osdi/` decks in ngspice over `vera --emit-osdi` libraries, against hand-derived values |
 | `python3 tests/host.py selftest` | The host oracles fed wrong observations; never evidence (in `test`) |
 | `python3 tools/conformance.py selftest` | Regression checks: the subcommands and the fixture layout (in `test`) |

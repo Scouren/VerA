@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # tools/bench_exe.sh N [BEFORE]: a `.v --emit-exe` binary's run time, this
-# tree's `vera-next` (std_sim's interpreter and its native step) against
+# tree's `vera` (std_sim's interpreter and its native step) against
 # the old `vera`'s native codegen as frozen in tests/baseline/exe-old.tsv
 # (B1: its median seconds and stdout sha256 per design, on the recording
-# machine), and BEFORE, another `vera-next`, when given. Each binary is
+# machine), and BEFORE, another `vera`, when given. Each binary is
 # built ReleaseFast; the time is the median of N wall-clock runs. Every
 # binary's stdout must hash to the old one's, or the row says so.
 # `new`'s own row also splits into the digital-next native step (default)
@@ -20,7 +20,7 @@
 # lfsr or cpu, or 1.0 for des or mult16 (research/plan/switch.md P4), or
 # when a design's stdout is not the old one's.
 # Run inside `nix develop`, from the repository root, after
-# `zig build install vera-next`.
+# `zig build install`.
 set -u
 N=${1:-5}
 BEFORE=${2:-}
@@ -117,7 +117,7 @@ for s in lfsr cpu pic des mult16 div16; do
   old_t=$(old_of "$s" 2)
   o=$(old_of "$s" 3)
   [ -n "$old_t" ] && [ -n "$o" ] || { echo "$s: no row in tests/baseline/exe-old.tsv"; f10=1; continue; }
-  read -r new newbt <<<"$(build "$R/zig-out/bin/vera-next" new "$s.v")"
+  read -r new newbt <<<"$(build "$R/zig-out/bin/vera" new "$s.v")"
   [ -x "$new" ] || { echo "$s: build failed (new '$new')"; f10=1; continue; }
   [ "$o" = "$("$new" 2>/dev/null | out)" ] || { echo "$s: new stdout differs from old"; f10=1; }
   native_t=$(timeit "$new")

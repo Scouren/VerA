@@ -48,9 +48,9 @@ const reps = 5;
 /// source, so the same on every machine and optimize mode: a change here is a
 /// change in what VerA emits, and the commit that moves it explains it.
 const expected = std.enums.directEnumArrayDefault(Axis, [sweep.len]u64, null, 0, .{
-    .contrib = .{ 39006, 39361, 42104, 64507, 247087 },
-    .vals = .{ 39006, 39188, 40644, 52349, 146110 },
-    .inst = .{ 39006, 40210, 50058, 130592, 788377 },
+    .contrib = .{ 4201, 4593, 7827, 34166, 248314 },
+    .vals = .{ 4201, 4731, 9156, 46205, 356070 },
+    .inst = .{ 4201, 6320, 23939, 172334, 1409376 },
 });
 
 /// The sweep's phases, one `vera` process each (a process is the unit a user

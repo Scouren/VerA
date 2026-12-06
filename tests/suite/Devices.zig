@@ -78,10 +78,6 @@ pub fn run(init: std.process.Init, vera_exe: []const u8, args: *Args, dirs: []co
             native_flags = &.{ "--schedule=fifo", "--state=4" };
             continue;
         }
-        if (std.mem.eql(u8, a, "--native=two-state")) {
-            native_flags = &.{"--two-state"};
-            continue;
-        }
         if (std.mem.eql(u8, a, "--native=snapshot") or std.mem.eql(u8, a, "--snapshot")) {
             snapshot = true;
             if (native_flags == null or a.len == "--native=snapshot".len) native_flags = &.{"--schedule=fifo"};
@@ -238,7 +234,7 @@ fn digitalCase(arena: Allocator, io: Io, vera_exe: []const u8, case: []const u8,
             try w.print("FAIL {s}: vera --run exited {d}\n{s}\n", .{ case, r.exit, r.stderr });
             return false;
         }
-        return native.vcdDiff(arena, io, w, case, work, v, false);
+        return native.vcdDiff(arena, io, w, case, work, v);
     };
     if (digital.negative(source)) {
         const r = try child.capture(arena, io, argv);

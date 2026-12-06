@@ -4,8 +4,8 @@
 //! builds the library with `library` and calls `add` once.
 //!
 //! Contents:
-//! - `pub fn library(b: *Build, m: M, mods: []const Import, vera: *Module, sim: *Module, dynlib: *Module) *Build.Step.Compile`
-//! - `pub fn add(g: Graph, vpi_host: *Build.Step.Compile) void`
+//! - `pub fn library(b: *Build, m: M, mods: []const Import) *Build.Step.Compile`
+//! - `pub fn add(g: Graph) void`
 
 const std = @import("std");
 const common = @import("common.zig");
@@ -37,25 +37,24 @@ const VpiRun = struct {
     refuse: ?[]const u8 = null,
 };
 
-/// `libvera-vpi.a` (src/vpi/host.zig): the simulator a VPI application links
-/// against, its `main` included.
-pub fn library(b: *Build, m: M, mods: []const Import, vera: *Module, sim: *Module, dynlib: *Module) *Build.Step.Compile {
-    const mod = m.make("src/vpi/host.zig", &.{
-        .{ .name = "vera", .module = vera },
-        .{ .name = "frontend", .module = byName(mods, "frontend") },
-        .{ .name = "exe", .module = byName(mods, "exe") },
-        .{ .name = "zigbuild", .module = byName(mods, "zigbuild") },
-        .{ .name = "vpi", .module = byName(mods, "vpi") },
-        .{ .name = "sim", .module = sim },
-        .{ .name = "dynlib", .module = dynlib },
-    });
+/// `libvera-vpi.a` (`src/vpi_host.zig` over `vpi_rt`, research/plan/vpi.md):
+/// the simulator a VPI application links against, its `main` included.
+pub fn library(b: *Build, m: M, mods: []const Import) *Build.Step.Compile {
+    var imports: std.ArrayList(Import) = .empty;
+    for ([_][]const u8{ "comp", "codegen", "sema", "vams", "std_sim", "kernels", "contract", "dynlib", "vpi_table", "vpi_rt" }) |name|
+        imports.append(b.allocator, .{ .name = name, .module = byName(mods, name) }) catch @panic("OOM");
+    const mod = m.make("src/vpi_host.zig", imports.items);
     mod.link_libc = true;
-    // The contract the device is built against: `lib/contract.zig` and `lib/contract/`.
     mod.addImport("sim_sources", simSources(b));
+    mod.addImport("gompute_sources", common.gomputeSources(b));
+    const o = b.addOptions();
+    o.addOption([]const u8, "version", @import("../build.zig.zon").version);
+    mod.addOptions("build_options", o);
     return b.addLibrary(.{ .name = "vera-vpi", .linkage = .static, .root_module = mod });
 }
 
-pub fn add(g: Graph, vpi_host: *Build.Step.Compile) void {
+pub fn add(g: Graph) void {
+    const vpi_host = g.vpi_lib;
     const b = g.b;
     const target = g.m.target;
     const optimize = g.m.optimize;
@@ -106,28 +105,19 @@ pub fn add(g: Graph, vpi_host: *Build.Step.Compile) void {
     escaped.expectStdOutMatch("vpi-escaped=ok objects=32 ");
     test_step.dependOn(&escaped.step);
     b.step("test-vpi-escaped", "Run the escaped-identifier vpi_handle_by_name round trip (tests/vpi_escaped) only").dependOn(&escaped.step);
-    // The VPI analog library's runner sizes a device's arrays as `vera
-    // --emit-exe`'s does: `tbl`'s 4096 reals are 32768 bytes (the .va's header,
-    // by hand). Read from the library's own runner, which nothing at run time
-    // prints.
+    // The VPI analog library (V9a): `tests/vpi_mem`'s application runs an
+    // operating point on a device with a memory-backed array, so the
+    // library is built, loaded and walked; its exit code is the check.
     const mem_app = b.addRunArtifact(vpiApp(b, target, optimize, vpi_host, "tests/vpi_mem/memory_array_library.c"));
     vpiEnv(b, mem_app);
     mem_app.addFileArg2(b.path("tests/vpi_mem/memory_array_library.va"), .{ .make_absolute = true });
     mem_app.addFileArg2(b.path("tests/vpi_mem/memory_array_library.c"), .{ .make_absolute = true });
     mem_app.setCwd(b.tmpPath());
+    mem_app.has_side_effects = true; // builds and loads a library under the work dir
     mem_app.expectExitCode(0);
-    const mem_bytes = b.addSystemCommand(&.{
-        "sh", "-c",
-        \\f="$1/memory_array_library/memory_array_library.tb.zig"
-        \\grep -F 'const mem_bytes: usize = 32768;' "$f" || { echo "$f does not size tbl as 32768 bytes:" >&2; grep -F mem_bytes "$f" >&2; exit 1; }
-        ,
-        "sh", checkoutWorkDir(b, "vera-vpi"),
-    });
-    mem_bytes.step.dependOn(&mem_app.step);
-    mem_bytes.has_side_effects = true; // reads the library's work tree
-    mem_bytes.expectExitCode(0);
-    test_step.dependOn(&mem_bytes.step);
-    b.step("test-vpi-mem", "Check the VPI analog library's runner sizes a memory-backed array (tests/vpi_mem) only").dependOn(&mem_bytes.step);
+    test_step.dependOn(&mem_app.step);
+    b.step("test-vpi-mem", "The VPI analog library over a memory-backed array (tests/vpi_mem)").dependOn(&mem_app.step);
+    b.step("test-vpi-app", "The VPI acceptance application (ch11_vpi/vpi_app.c)").dependOn(&vpi_app.step);
     for (vpiRuns(b)) |f| {
         const app = vpiApp(b, target, optimize, vpi_host, f.c);
         const r = inFreshDir(b, app);
@@ -216,7 +206,7 @@ fn vpiEnv(b: *Build, run: *Run) void {
 fn vpiApp(b: *Build, target: Build.ResolvedTarget, optimize: std.lang.Optimize, host: *Build.Step.Compile, c: []const u8) *Build.Step.Compile {
     const mod = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true });
     mod.addCSourceFile(.{ .file = b.path(c), .flags = &.{ "-std=c99", "-Wall", "-Werror" } });
-    mod.addIncludePath(b.path("src/vpi"));
+    mod.addIncludePath(b.path("lib/vpi/include"));
     mod.addIncludePath(b.path(std.fs.path.dirname(c).?));
     mod.linkLibrary(host);
     const app = b.addExecutable(.{ .name = b.fmt("vpi-{s}", .{std.fs.path.stem(c)}), .root_module = mod });

@@ -4,7 +4,7 @@
     tools/doctest.py                 # check every docs/**/*.out
     tools/doctest.py --update        # rewrite them from what the commands print
     tools/doctest.py FILE.out ...    # only these
-    tools/doctest.py --vera PATH     # run `vera` as PATH (`zig build doctest-next`)
+    tools/doctest.py --vera PATH     # run `vera` as PATH (`zig build doctest`)
 
 A transcript is a `.out` file beside the example it runs, included into a page
 with `{{#include NAME.out}}`. Each line starting with `$ ` is a command, run

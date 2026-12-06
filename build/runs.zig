@@ -128,8 +128,6 @@ pub fn add(g: Graph, suite_exe: *Build.Step.Compile, check: *Build.Step, espice_
     // `//! reject` line names (`vera --<mode>`); `selftest` is the judge's own.
     const refused = b.addSystemCommand(&.{"python3"});
     refused.addFileArg(b.path("tools/refused.py"));
-    // ponytail: -Dnext's exe is vera-next (build.zig); C2 drops `--next` with the flag.
-    if (std.mem.eql(u8, exe.name, "vera-next")) refused.addArg("--next");
     refused.addArtifactArg(exe);
     refused.addDirectoryArg(b.path("tests/refused"));
     refused.setEnvironmentVariable("PYTHONUTF8", "1");

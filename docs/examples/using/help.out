@@ -97,7 +97,7 @@ usage: vera [options] FILE.va
   --no-std-defs           do not prepend the annex D prelude
   --std=SPEC              source language, a `begin_keywords specifier:
                           1364-1995|1364-2001|1364-2005|VAMS-2023
-                          (default; 1364-2005 under -Dlanguage=verilog).
+                          (default).
                           A 1364 language frees every AMS keyword as an
                           identifier and refuses AMS constructs (E0242)
   --sim=verilogAMS|verilogA|verilog

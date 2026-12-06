@@ -8,6 +8,8 @@ untested E0306 # DG9
 untested E0307 # DG9
 untested E0311 # DG9
 untested W1162 # DG9
+untested E1234 # FX16: its tests/refused/emit-rtlil file now names E1100, the code vera raises there (R2 folded reject-next)
+untested E1238 # FX16: its tests/refused/emit-rtlil file now names E1100, the code vera raises there (R2 folded reject-next)
 unlisted E0997 # DG9
 unlisted E1004 # DG9
 unlisted E1099 # DG9
@@ -16,6 +18,9 @@ unlisted W0250 # DG9
 unlisted E1200 # DG9: its tests/refused file moved to tests/rtlil/lifted (rest.md NX8, Q13)
 unlisted E1243 # DG9: its tests/refused file moved to tests/rtlil/lifted (rest.md NX8, Q13)
 unlisted W1098 # DG9
+unlisted E1203 # FX16: its tests/refused/emit-rtlil file now names E1100, the code vera raises there (R2 folded reject-next)
+unlisted E1271 # FX16: its tests/refused/emit-rtlil file now names E1100, the code vera raises there (R2 folded reject-next)
+unlisted E1274 # FX16: its tests/refused/emit-rtlil file now names E1100, the code vera raises there (R2 folded reject-next)
 misuse tests/conformance/tests/spice/reject_spice_binned_model.va # DG7
 misuse tests/conformance/tests/spice/reject_spice_expression_value.va # DG7
 misuse tests/conformance/tests/spice/reject_spice_fet_card_model_has_no_behaviour.va # DG7

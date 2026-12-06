@@ -116,20 +116,13 @@ const FreeWalk = struct {
                     w.walk(then_b, sub, depth + 1);
                     w.walk(else_b, sub, depth + 1);
                 },
-                .select => {
-                    const bin = air.extraData(Air.Bin, data.pl_op.payload).data;
-                    const ok = w.refFree(data.pl_op.operand) and
-                        w.refFree(bin.lhs) and
-                        w.refFree(bin.rhs);
-                    if (!ok) w.drop(i);
-                },
                 .call => if (!callFree(air, data, w.free)) w.drop(i),
-                else => switch (Air.tag_info.getPtrConst(tag).class) { // else: every other Air instruction takes the general case
-                    .un_op => if (!w.refFree(data.un_op)) w.drop(i),
-                    .bin_op => if (!w.refFree(data.bin_op.lhs) or !w.refFree(data.bin_op.rhs)) {
+                else => { // else: `select` and the operators, free when every operand is
+                    const ops = Air.operands(air.extra, tag, data);
+                    for (ops.slice()) |o| if (!w.refFree(o)) {
                         w.drop(i);
-                    },
-                    else => w.drop(i),
+                        break;
+                    };
                 },
             }
         }

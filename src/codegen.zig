@@ -8,7 +8,9 @@
 //! ```zig
 //! const roots = try Air.Float.roots(arena, &a.air, &a.device);
 //! var f = try Air.Float.analyze(gpa, a.air, ip, .{ .params = params, .roots = roots });
-//! var r = try codegen.generate(gpa, .zig, .{ .air = &a.air, .ip = ip, .device = &a.device, .verdict = &f.verdict }, .{});
+//! var live = try Air.Liveness.analyze(gpa, a.air);
+//! var inv = try Air.Setup.dataInvariance(gpa, a.air, ip, &Air.call_facts.table.values);
+//! var r = try codegen.generate(gpa, .zig, .{ .air = &a.air, .ip = ip, .device = &a.device, .liveness = &live, .setup = &inv, .verdict = &f.verdict }, .{});
 //! defer r.deinit(gpa);
 //! switch (r) { .ok => |out| ... link.File.flush(..., out, ...), .fail => |why| ... }
 //! ```
@@ -54,6 +56,10 @@ pub const Input = struct {
     air: *const Air,
     ip: *const InternPool,
     device: *const Air.Device,
+    /// `Air.Liveness.analyze` over `air` (the spine's `airPasses`).
+    liveness: *const Air.Liveness,
+    /// `Air.Setup.dataInvariance` over `air` (the spine's `airPasses`).
+    setup: *const Air.Setup.Result,
     /// `Air.Float`'s verdict over `Air.Float.roots`' roots, in their order; null
     /// writes every unit strict.
     verdict: ?*const Air.Float.Verdict = null,
@@ -129,6 +135,7 @@ pub const Failure = struct {
 /// Writes `in`'s device with `backend`.
 pub fn generate(gpa: Allocator, backend: Backend, in: Input, options: Options) Allocator.Error!Result {
     assert(in.air.instructions.len != 0);
+    assert(in.liveness.used.len == in.air.instructions.len);
     if (in.verdict) |v| assert(v.modes.len == in.device.contributions.len);
     return switch (backend) {
         .zig => zig.generate(gpa, in, options),

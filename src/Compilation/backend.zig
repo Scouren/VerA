@@ -146,6 +146,8 @@ pub fn codegen(comp: *Compilation, b: codegen_mod.Backend) !?Job {
         .air = &an.air,
         .ip = &comp.zcu.intern_pool,
         .device = &an.device,
+        .liveness = &comp.liveness.?,
+        .setup = &comp.setup.?,
         .verdict = &comp.float.?.verdict,
     }, .{ .strict = c.strict_units or c.target == .osdi, .display = displayMode(comp), .jac_f32 = c.jac_f32, .jac_f32_host = c.jac_f32_host, .facts = &facts, .vpi_contribs = c.target == .vpi_lib });
     switch (r) {

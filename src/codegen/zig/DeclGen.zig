@@ -1,5 +1,5 @@
 //! What lives for the whole device (Zig's `codegen/c.zig` `DeclGen`): the
-//! inputs (`Air`, the pool, `Air.Device`, the float verdict, `Liveness`)
+//! inputs (`Air`, the pool, `Air.Device`, the float verdict, `Lanes`)
 //! and the file-scope declarations of the emitted device, in the order a
 //! reader meets them: the imports, the unknowns (`U`), the card (`Model`),
 //! the instance, the lane tables, the charge sites, `core` (the one body,
@@ -28,7 +28,7 @@ const Air = @import("air");
 const InternPool = @import("intern_pool");
 const contract = @import("contract");
 const Function = @import("Function.zig");
-const Liveness = @import("Liveness.zig");
+const Lanes = @import("Lanes.zig");
 const Ident = @import("Ident.zig");
 const SysFn = @import("vams").SysFn;
 const stamps = @import("stamps.zig");
@@ -60,7 +60,11 @@ ip: *const InternPool,
 device: *const Device,
 /// Per contribution: its mode and guard box; null rates every root `.strict`.
 verdict: ?*const Air.Float.Verdict,
-live: Liveness,
+/// `air`'s backend-independent liveness (`codegen.Input.liveness`).
+liveness: *const Air.Liveness,
+/// `air`'s data invariance (`codegen.Input.setup`): what a `$limit` seed may read.
+invariance: *const Air.Setup.Result,
+live: Lanes,
 options: Options,
 /// Why `generate` failed, once it has (`fail`).
 failure: ?[]const u8 = null,
@@ -111,7 +115,7 @@ fused: []const array.Fused = &.{},
 /// §9.4 the display tasks `say` records (`say.plan`), and the liveness
 /// of its body.
 say_sites: []const say.Site = &.{},
-say_live: Liveness = undefined,
+say_live: Lanes = undefined,
 /// §9.4 the device performs its tasks (`emit.plan`): `say`'s body is the
 /// display body.
 says: bool = false,
@@ -132,17 +136,17 @@ noise_table_idx: []const ?u16 = &.{},
 /// `air` as `noiseCore` computes it: deterministic addends are 0
 /// (`noise.linearAir`).
 noise_air: Air = undefined,
-noise_live: Liveness = undefined,
+noise_live: Lanes = undefined,
 /// `noise_air` with the addends a §4.6 call's argument reads kept: the
 /// body `noiseArgs` captures those arguments from; null where it is
 /// `noise_air` (`noise.plan`).
 noise_args_air: ?Air = null,
-noise_args_live: Liveness = undefined,
+noise_args_live: Lanes = undefined,
 /// §4.5.14 the lanes a `ddx` reads (`calls.zig`), in `core` or `say`:
 /// `live.mw` words.
 ddx_reads: []u64 = &.{},
 /// CP3b, per instruction: a slot `core`'s return names (`retSlot`), the
-/// roots `Liveness.prune` keeps `core`'s statements for.
+/// roots `Lanes.prune` keeps `core`'s statements for.
 ret_slot: []bool = &.{},
 /// CP4 (`setup.zig`), per instruction: the evaluation bodies read it from
 /// `Model.su`; its control is one `setup` spells; its `Model.su` index
@@ -314,8 +318,9 @@ pub fn genFile(dg: *DeclGen, out: *std.Io.Writer.Allocating) Error!void {
     try stamps.unknowns(dg);
     // The masks span every unknown, the branch currents `unknowns` minted too.
     dg.status_reads = try status.reads(dg);
-    dg.live = try Liveness.init(dg.arena, dg.air.*, dg.nU(), .{
+    dg.live = try Lanes.init(dg.arena, dg.air.*, dg.nU(), .{
         .phase = .core,
+        .core = dg.liveness,
         .ip = dg.ip,
         .arrays = dg.device.arrays.items,
         .status_reads = dg.status_reads,
@@ -413,7 +418,7 @@ pub fn genReturn(dg: *DeclGen, f: *Function) Error!void {
 }
 
 /// Writes one field of `core`'s return that names `slot` (`fmt`, `args`)
-/// and records the slot as a root of `Liveness.prune`: the one path every
+/// and records the slot as a root of `Lanes.prune`: the one path every
 /// `genReturn` names a slot through. Asserts the slot is declared: what
 /// `prune` keeps and what the return reads are the same set.
 pub fn retSlot(dg: *DeclGen, w: *std.Io.Writer, comptime fmt: []const u8, args: anytype, slot: Air.Inst.Index) Error!void {
@@ -425,7 +430,7 @@ pub fn retSlot(dg: *DeclGen, w: *std.Io.Writer, comptime fmt: []const u8, args: 
 }
 
 /// CP3b: `core`'s return written once to nowhere collects its slots
-/// (`retSlot`), then `Liveness.prune` keeps only what they read.
+/// (`retSlot`), then `Lanes.prune` keeps only what they read.
 fn prune(dg: *DeclGen) Error!void {
     const n = dg.air.instructions.len;
     dg.ret_slot = try dg.arena.alloc(bool, n);
@@ -453,7 +458,7 @@ pub fn paramName(dg: *const DeclGen, k: u32) []const u8 {
 /// The unknowns' count, `U`'s fields (`stamps.unknowns` has run).
 pub fn nU(dg: *const DeclGen) u32 {
     assert(dg.u_names.len >= dg.device.nodes.len);
-    assert(dg.u_names.len <= Liveness.unknowns_max);
+    assert(dg.u_names.len <= Lanes.unknowns_max);
     return @intCast(dg.u_names.len);
 }
 
@@ -874,8 +879,7 @@ fn rowsRead(dg: *DeclGen, i: Air.Inst.Index, seen: []bool, rows: []bool) void {
         for (air.body(x.end, x.data.body_len)) |bi| dg.rowsRead(bi, seen, rows);
         return;
     }
-    var operands: Liveness.Operands = .{};
-    operands.collect(air.*, tag, data, .core, dg.ip);
+    const operands = Lanes.operands(air.*, tag, data, .core, dg.ip);
     for (operands.slice()) |o| if (o.toIndex()) |oi| dg.rowsRead(oi, seen, rows);
     if (tag == .cond_br) {
         const x = air.extraData(Air.CondBr, data.pl_op.payload);
@@ -1017,7 +1021,7 @@ fn genTables(dg: *DeclGen, w: *std.Io.Writer, p: stamps.Plan) Error!void {
     for (all, dg.probe_reads) |*x, y| x.* |= y;
     // `contract.MaskOf(n_u)`: `u64` up to 64 unknowns, `u<n_u>` past them.
     const ty = @max(64, dg.nU());
-    try dg.print(w, "\n/// The unknowns whose derivative lane the device reads.\npub const deriv_reads: u{d} = 0x{f};\n/// The lanes a §4.5.14 `ddx` reads.\npub const ddx_reads: u{d} = 0x{f};\n", .{ ty, Liveness.Mask{ .words = all }, ty, Liveness.Mask{ .words = dg.ddx_reads } });
+    try dg.print(w, "\n/// The unknowns whose derivative lane the device reads.\npub const deriv_reads: u{d} = 0x{f};\n/// The lanes a §4.5.14 `ddx` reads.\npub const ddx_reads: u{d} = 0x{f};\n", .{ ty, Lanes.Mask{ .words = all }, ty, Lanes.Mask{ .words = dg.ddx_reads } });
     try dg.print(w, "/// §5.6 bit `c` of row `r`: d eval[r] / d x[c] may be nonzero.\npub const jac_pattern = [n_u]u{d}{{", .{ty});
     for (0..p.pattern.len / mw) |r| try dg.print(w, " 0x{f},", .{p.row(@intCast(r))});
     try dg.print(w, " }};\n", .{});
@@ -1298,7 +1302,7 @@ fn genEntries(dg: *DeclGen, w: *std.Io.Writer, p: stamps.Plan) Error!void {
 /// spelling). None when the device has no such operator or latches a
 /// status (`acDyn` is pure; ponytail: add the status path when one needs it).
 /// The facts a host may take for speed, each a superset the contract
-/// checks: `sim_reads` (`Liveness.simReads` over `core`), `jac_rows` (the
+/// checks: `sim_reads` (`Lanes.simReads` over `core`), `jac_rows` (the
 /// rows a stamp writes or the pattern holds live) and, with a charge site, `q_rows` and `q_pattern`
 /// (each row's sites' masks), from `stamps.plan` (the old `jac_tables.zig`).
 fn genFacts(dg: *DeclGen, w: *std.Io.Writer, p: stamps.Plan) Error!void {
@@ -1313,7 +1317,7 @@ fn genFacts(dg: *DeclGen, w: *std.Io.Writer, p: stamps.Plan) Error!void {
     for (0..p.pattern.len / mw) |r| if (!p.row(@intCast(r)).isZero()) {
         rows[r / 64] |= @as(u64, 1) << @intCast(r % 64);
     };
-    try dg.print(w, "/// The rows `eval` writes.\npub const jac_rows: u{d} = 0x{f};\n", .{ ty, Liveness.Mask{ .words = rows } });
+    try dg.print(w, "/// The rows `eval` writes.\npub const jac_rows: u{d} = 0x{f};\n", .{ ty, Lanes.Mask{ .words = rows } });
     if (dg.device.charge_sites.len == 0) return;
     @memset(rows, 0);
     const pattern = try dg.arena.alloc(u64, dg.nU() * mw);
@@ -1324,8 +1328,8 @@ fn genFacts(dg: *DeclGen, w: *std.Io.Writer, p: stamps.Plan) Error!void {
         rows[q.row / 64] |= @as(u64, 1) << @intCast(q.row % 64);
         for (pattern[q.row * mw ..][0..mw], dg.live.mask(@backingInt(sites[q.site])).words) |*o, m| o.* |= m;
     }
-    try dg.print(w, "/// The rows `q` writes.\npub const q_rows: u{d} = 0x{f};\n/// §5.6.1.2 bit `c` of row `r`: d q[r] / d x[c] may be nonzero.\npub const q_pattern = [n_u]u{d}{{", .{ ty, Liveness.Mask{ .words = rows }, ty });
-    for (0..dg.nU()) |r| try dg.print(w, " 0x{f},", .{Liveness.Mask{ .words = pattern[r * mw ..][0..mw] }});
+    try dg.print(w, "/// The rows `q` writes.\npub const q_rows: u{d} = 0x{f};\n/// §5.6.1.2 bit `c` of row `r`: d q[r] / d x[c] may be nonzero.\npub const q_pattern = [n_u]u{d}{{", .{ ty, Lanes.Mask{ .words = rows }, ty });
+    for (0..dg.nU()) |r| try dg.print(w, " 0x{f},", .{Lanes.Mask{ .words = pattern[r * mw ..][0..mw] }});
     try dg.print(w, " }};\n", .{});
 }
 

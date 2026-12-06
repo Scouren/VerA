@@ -200,11 +200,15 @@ pub fn new(gpa: Allocator, arena: Allocator, io: Io, path: []const u8, source: [
 
     // §9.4/§9.7.3 each site's file and line, as the driver gives them.
     try sema.locate.placeDisplays(gpa, &zcu.intern_pool, &a.device, a.srcs, SidesPlace{ .tree = &tree, .vir = &vir, .out = pp_out });
-    var r = try codegen.generate(gpa, .zig, .{ .air = &a.air, .ip = ip, .device = &a.device, .verdict = &f.verdict }, .{ .strict = true });
+    var live = try Air.Liveness.analyze(gpa, a.air);
+    defer live.deinit(gpa);
+    var inv = try Air.Setup.dataInvariance(gpa, a.air, ip, &Air.call_facts.table.values);
+    defer inv.deinit(gpa);
+    var r = try codegen.generate(gpa, .zig, .{ .air = &a.air, .ip = ip, .device = &a.device, .liveness = &live, .setup = &inv, .verdict = &f.verdict }, .{ .strict = true });
     defer r.deinit(gpa);
     const box = try boxOf(arena, &f.verdict);
     // A device codegen does not version has one text: build it once (F8).
-    var vr: ?codegen.Result = if (box != null and codegen.zig.DeclGen.versions(a.air, &f.verdict)) try codegen.generate(gpa, .zig, .{ .air = &a.air, .ip = ip, .device = &a.device, .verdict = &f.verdict }, .{}) else null;
+    var vr: ?codegen.Result = if (box != null and codegen.zig.DeclGen.versions(a.air, &f.verdict)) try codegen.generate(gpa, .zig, .{ .air = &a.air, .ip = ip, .device = &a.device, .liveness = &live, .setup = &inv, .verdict = &f.verdict }, .{}) else null;
     defer if (vr) |*v| v.deinit(gpa);
     if (vr) |v| if (v == .fail) return .{ .fail = try arena.dupe(u8, v.fail.msg) };
     switch (r) {

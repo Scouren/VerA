@@ -57,7 +57,11 @@ fn emitOpts(gpa: std.mem.Allocator, comptime body: []const u8, options: codegen.
     }
     var f = try Air.Float.analyze(gpa, a.air, &zcu.intern_pool, .{ .params = params, .roots = roots });
     defer f.deinit(gpa);
-    return codegen.generate(gpa, .zig, .{ .air = &a.air, .ip = &zcu.intern_pool, .device = &a.device, .verdict = &f.verdict }, options);
+    var live = try Air.Liveness.analyze(gpa, a.air);
+    defer live.deinit(gpa);
+    var inv = try Air.Setup.dataInvariance(gpa, a.air, &zcu.intern_pool, &Air.call_facts.table.values);
+    defer inv.deinit(gpa);
+    return codegen.generate(gpa, .zig, .{ .air = &a.air, .ip = &zcu.intern_pool, .device = &a.device, .liveness = &live, .setup = &inv, .verdict = &f.verdict }, options);
 }
 
 /// Fails unless `text` parses as a Zig file and passes `std.zig.AstGen`:
@@ -500,7 +504,7 @@ test "a print's operands are dead in the residual and live in `say`" {
 test "SAYHOIST a domain check `core` already ran is not repeated in `say` or the noise bodies" {
     // Oracle: the contract (display_records.zig): a host calls `say` at a
     // point `eval` already evaluated, and the noise PSDs at an evaluated
-    // operating point, so a §4.3.2 domain stop (`Liveness.mayStop`) at that
+    // operating point, so a §4.3.2 domain stop (`Lanes.mayStop`) at that
     // x has already happened in `core`. `say` and `noiseCore` then need
     // only what a print or a PSD reads: no `sqrt` here, where `core` keeps
     // it (ESPice diode_cmc: `say` 0.42 MB of such cones, old's 8.8 KB).
@@ -558,7 +562,7 @@ test "SAYHOIST a path latch stages its operand in `core` only: `say` reads no un
 
 test "CP3a `say` writes only what a print reads: no contribution, no `exp`" {
     // Oracle: the source. `$strobe` reads V(a, c) alone; the contribution
-    // through `exp` is the residual's (`Liveness.kept`: an assign is
+    // through `exp` is the residual's (`Lanes.kept`: an assign is
     // written when its slot is read). Red before CP3a: `say` repeated the
     // whole body.
     const gpa = std.testing.allocator;
@@ -622,7 +626,7 @@ test "§4.2.4 a modulus whose value nothing reads still runs: a zero divisor sto
     // argument to the modulus operator") and the old device, which stops at
     // a zero `d` (diff-codegen `modulo_integer_unused_zero`). `unused` is
     // read by nothing, so CP3b's pruning dropped the `%` with its store:
-    // `Liveness.mayStop` keeps it. Red before the fix: no `zm_f` in `core`.
+    // `Lanes.mayStop` keeps it. Red before the fix: no `zm_f` in `core`.
     const gpa = std.testing.allocator;
     var r = try emit(gpa,
         \\module d(p, n);
@@ -699,7 +703,11 @@ test "§11.10 the bsource stack: no memset, a one-word reset, every read behind 
     var e = try codegen.examples.stack(gpa, &ip);
     defer e.deinit(gpa);
     try std.testing.expectEqual(@as(?Air.Verify.Violation, null), try Air.Verify.verify(gpa, e.air, &ip));
-    var r = try codegen.generate(gpa, .zig, .{ .air = &e.air, .ip = &ip, .device = &e.device }, .{ .strict = true });
+    var live = try Air.Liveness.analyze(gpa, e.air);
+    defer live.deinit(gpa);
+    var inv = try Air.Setup.dataInvariance(gpa, e.air, &ip, &Air.call_facts.table.values);
+    defer inv.deinit(gpa);
+    var r = try codegen.generate(gpa, .zig, .{ .air = &e.air, .ip = &ip, .device = &e.device, .liveness = &live, .setup = &inv }, .{ .strict = true });
     defer r.deinit(gpa);
     const text = r.ok.text;
     try expectAstGen(gpa, text);
@@ -1725,7 +1733,7 @@ test "FX47: a hoisted condition or sum is read from Model.su, never respelled fr
     // Oracle: AstGen's undeclared-identifier check. A card-only comparison
     // (`if (rth)`) or conditional sum (`g = g + rp` under a card flag, read
     // only under a branch on the unknowns, so `g` stays in `core`) is a
-    // `Model.su` leaf: Liveness declares none of its operands, so writing
+    // `Model.su` leaf: Lanes declares none of its operands, so writing
     // it from them names a `v<i>` nothing declares (fbh_hbt's `noiseCore`,
     // HiSIM2's K5 `.optimized` accumulation).
     const gpa = std.testing.allocator;
@@ -1738,4 +1746,53 @@ test "FX47: a hoisted condition or sum is read from Model.su, never respelled fr
         defer r.deinit(gpa);
         try expectAstGen(gpa, r.ok.text);
     }
+}
+
+// A resistor and a capacitor instance across one node pair: one flow row
+// (§5.4.1, the pair's unnamed branch), written by two instances, so two
+// shares. Oracle: the source (r1 writes a resistive term, c1 a linear `ddt`
+// term), read by hand: share 0 is r1's (the opener's, seeded when c1 first
+// writes), share 1 c1's reactive sum only, and `vpiContribs` reads the
+// row's both halves.
+test "vpi_contribs: a row two instances write has two shares, each its own half" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const src =
+        \\nature Voltage; access = V; units = "V"; abstol = 1e-6; endnature
+        \\nature Current; access = I; units = "A"; abstol = 1e-12; endnature
+        \\discipline electrical; potential Voltage; flow Current; enddiscipline
+        \\module res(a, b); inout a, b; electrical a, b; analog I(a, b) <+ V(a, b) / 1k; endmodule
+        \\module cap(a, b); inout a, b; electrical a, b; analog I(a, b) <+ ddt(1n * V(a, b)); endmodule
+        \\module top(p, q); inout p, q; electrical p, q; res r1(p, q); cap c1(p, q); endmodule
+        \\
+    ;
+    var tree = try vams.Ast.parse(a, src, .{});
+    try std.testing.expectEqual(@as(usize, 0), tree.errors.len);
+    const vir = try vams.AstGen.generate(a, &tree, .{});
+    var zcu: sema.Zcu = try .init(a);
+    _ = try zcu.addFile("t.va", vir, 0);
+    try sema.Sema.elaborate(&zcu, .{ .roots = .first });
+    zcu.vpi = true;
+    var an = (try sema.Sema.analyze(&zcu)) orelse return error.TestUnexpectedResult;
+    defer an.deinit(a);
+    try std.testing.expectEqual(@as(usize, 1), an.device.contributions.len);
+    try std.testing.expectEqual(@as(usize, 2), an.device.shares.len);
+    const live = try Air.Liveness.analyze(a, an.air);
+    const inv = try Air.Setup.dataInvariance(a, an.air, &zcu.intern_pool, &Air.call_facts.table.values);
+    const in: codegen.Input = .{ .air = &an.air, .ip = &zcu.intern_pool, .device = &an.device, .liveness = &live, .setup = &inv };
+    var r = try codegen.generate(a, .zig, in, .{ .vpi_contribs = true });
+    defer r.deinit(a);
+    const text = r.ok.text;
+    try std.testing.expect(std.mem.find(u8, text, "pub const vpi_share_row = [_]u32{ 0, 0, };") != null);
+    try std.testing.expect(std.mem.find(u8, text, "pub fn vpiContribs(") != null);
+    // r1's share: resistive (its reactive one seeded with the row's, 0 so
+    // far); c1's: reactive, nothing resistive.
+    try std.testing.expect(std.mem.find(u8, text, "        .{ m.pr0.val(), m.px0.val() },\n") != null);
+    try std.testing.expect(std.mem.find(u8, text, "        .{ 0.0, m.px1.val() },\n") != null);
+    try std.testing.expect(std.mem.find(u8, text, "        .{ m.r0.val(), m.x0.val() },\n") != null);
+    // Without the option the device names none of it.
+    var plain = try codegen.generate(a, .zig, in, .{});
+    defer plain.deinit(a);
+    try std.testing.expect(std.mem.find(u8, plain.ok.text, "vpi") == null);
 }

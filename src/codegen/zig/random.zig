@@ -39,7 +39,7 @@ const SysFn = @import("vams").SysFn;
 const rng_kernels = @import("std_kernels").rng;
 const DeclGen = @import("DeclGen.zig");
 const Function = @import("Function.zig");
-const Liveness = @import("Liveness.zig");
+const Lanes = @import("Lanes.zig");
 const ops = @import("ops.zig");
 const Ref = Air.Inst.Ref;
 const Error = DeclGen.Error;
@@ -125,7 +125,7 @@ pub fn plan(dg: *DeclGen) Error!void {
         if (x.data.callee > max_sysfn_tag) continue;
         const fn_tag: SysFn.Tag = @fromBackingInt(@intCast(x.data.callee));
         if (specs.get(fn_tag) == null) continue;
-        const seed_slot = Liveness.randomSeedSlot(air.*, data);
+        const seed_slot = Air.Liveness.randomSeedSlot(air.*, data);
         const seed_kind: SeedKind = if (seed_slot != null) .slot else if (x.data.args_len == 0) .auto else .internal;
         const init_seed: i32 = if (seed_kind == .auto) autoSeed(ordinal) else 0;
         if (seed_kind != .slot) ordinal += 1;

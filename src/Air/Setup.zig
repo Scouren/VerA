@@ -238,14 +238,10 @@ const Scan = struct {
                 for (s.air.extra[x.end..][0..x.data.args_len]) |a| if (s.varies(@fromBackingInt(a))) break :blk true;
                 break :blk false;
             },
-            .select, .store => blk: {
-                const bin = s.air.extraData(Air.Bin, data.pl_op.payload).data;
-                break :blk s.varies(data.pl_op.operand) or s.varies(bin.lhs) or s.varies(bin.rhs);
-            },
-            else => switch (Air.tag_info.getPtrConst(tag).class) { // else: the rest by class
-                .un_op => s.varies(data.un_op),
-                .bin_op => s.varies(data.bin_op.lhs) or s.varies(data.bin_op.rhs),
-                .pl_op, .ty_pl, .ty, .ty_index, .br, .repeat => true,
+            else => blk: { // else: a pure value varies with an operand
+                const ops = Air.operands(s.air.extra, tag, data);
+                for (ops.slice()) |o| if (s.varies(o)) break :blk true;
+                break :blk false;
             },
         };
     }

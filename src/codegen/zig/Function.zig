@@ -3,7 +3,7 @@
 //! every slot a `var s<i>` (§11.7), `block`/`br` a labelled block, `cond_br`
 //! an `if`, `loop`/`repeat` a labelled `while`. Structured Air is
 //! structured Zig, so there is no relooper. A real is a family value typed
-//! by the unknowns it depends on (`F.zOf(S, mask)`, `Liveness.mask`), an
+//! by the unknowns it depends on (`F.zOf(S, mask)`, `Lanes.mask`), an
 //! integer an `i64` wrapped to §3.2's 32 bits. What the body reads beyond
 //! its own values (`x`, `model`, `inst`, `sim`) is recorded while it is
 //! written (`uses`), never by scanning the text. Each operation is spelled
@@ -29,7 +29,7 @@ const InternPool = @import("intern_pool");
 const vams = @import("vams");
 const DeclGen = @import("DeclGen.zig");
 const setup = @import("setup.zig");
-const Liveness = @import("Liveness.zig");
+const Lanes = @import("Lanes.zig");
 const Ident = @import("Ident.zig");
 const calls = @import("calls.zig");
 const array = @import("array.zig");
@@ -57,7 +57,7 @@ exact: []const bool = &.{},
 /// CP7: under `genTop`, each real type and zero is written as the alias
 /// `T_<hex>`/`Z_<hex>` of its mask, collected here in first-use order.
 aliasing: bool = false,
-masks: std.ArrayList(Liveness.Mask) = .empty,
+masks: std.ArrayList(Lanes.Mask) = .empty,
 /// Per `masks` entry: whether the body names its zero `Z_<hex>`.
 zeros: std.ArrayList(bool) = .empty,
 
@@ -79,7 +79,7 @@ pub const Real = struct {
 
 const TypeText = struct {
     int: bool,
-    mask: Liveness.Mask,
+    mask: Lanes.Mask,
     /// §3.3 a string: a `[]const u8`.
     str: bool = false,
     /// CP7: written as the body's alias `T_<hex>` (`genTop`).
@@ -171,7 +171,7 @@ pub fn genTop(f: *Function, body: []const Inst.Index) Error!void {
     try f.print("{s}", .{text.written()});
 }
 
-fn maskLess(masks: []const Liveness.Mask, i: u32, j: u32) bool {
+fn maskLess(masks: []const Lanes.Mask, i: u32, j: u32) bool {
     const a = masks[i];
     const b = masks[j];
     var k = a.words.len;
@@ -183,13 +183,13 @@ fn maskLess(masks: []const Liveness.Mask, i: u32, j: u32) bool {
 }
 
 /// The real type of mask `m`: its alias under `genTop`.
-fn realType(f: *Function, m: Liveness.Mask) Error!TypeText {
+fn realType(f: *Function, m: Lanes.Mask) Error!TypeText {
     if (f.aliasing) try f.useMask(m, false);
     return .{ .int = false, .mask = m, .alias = f.aliasing };
 }
 
 /// Records mask `m` for `genTop`'s aliases (first use only).
-fn useMask(f: *Function, m: Liveness.Mask, zero: bool) Error!void {
+fn useMask(f: *Function, m: Lanes.Mask, zero: bool) Error!void {
     assert(f.aliasing);
     assert(f.zeros.items.len == f.masks.items.len);
     for (f.masks.items, f.zeros.items) |k, *z| if (k.eql(m)) {
@@ -223,8 +223,7 @@ pub fn planFlow(dg: *DeclGen) Error!void {
     const tags = air.instructions.items(.tag);
     const datas = air.instructions.items(.data);
     for (tags, datas, 0..) |tag, data, i| {
-        var ops: Liveness.Operands = .{};
-        ops.collect(air.*, tag, data, null, null);
+        const ops = Air.operands(air.extra, tag, data);
         for (ops.slice()) |o| if (o.toIndex()) |oi| {
             const k = @backingInt(oi);
             dg.reads[k] = @min(dg.reads[k] + 1, 2);
@@ -351,7 +350,7 @@ fn reaches(f: *const Function, body: []const Inst.Index, from: usize, user: u32,
             return f.reaches(air.body(x.end, x.data.body_len), 0, user, strict, depth + 1);
         }
         if (tag == .alloc and f.dg.held_field[j] == null) continue;
-        if (Liveness.effect(air.*, tag, data) or f.dg.fuse[j] != .none) return false;
+        if (Air.Liveness.effect(air.*, tag, data) or f.dg.fuse[j] != .none) return false;
         switch (tag) {
             .call, .store, .anew, .alloc, .loop, .path_prev, .path_acc => return false,
             else => {}, // else: a value
@@ -423,7 +422,7 @@ fn cond(f: *Function, ref: Ref) Error!void {
     const tag = f.dg.air.instructions.items(.tag)[@backingInt(i)];
     const data = f.dg.air.instructions.items(.data)[@backingInt(i)];
     // FX47: a hoisted comparison reads its `Model.su` field (`inPlace`);
-    // Liveness marks no operand of a leaf, so none is declared to respell.
+    // Lanes marks no operand of a leaf, so none is declared to respell.
     const leaf = if (f.dg.live.leaf) |lf| lf[@backingInt(i)] else false;
     if (!leaf) switch (tag) {
         .flt, .fgt, .fle, .fge, .feq, .fne => {
@@ -590,7 +589,7 @@ pub fn print(f: *Function, comptime fmt: []const u8, args: anytype) Error!void {
 
 /// Writes `M.<name>` over one scalar type at mask `m` (`F.zL(S, m)`), each
 /// operand widened to it.
-pub fn kernel(f: *Function, m: Liveness.Mask, name: []const u8, ops: []const Ref) Error!void {
+pub fn kernel(f: *Function, m: Lanes.Mask, name: []const u8, ops: []const Ref) Error!void {
     assert(ops.len == 1 or ops.len == 2);
     try f.print("F.zLu(S, 0x{f}, M.{s}(F.zL(S, 0x{f})", .{ m, name, m });
     for (ops) |o| {
@@ -642,8 +641,7 @@ fn hoistArgs(f: *Function, i: Inst.Index, seen: []bool, rendered: []bool, n: *u3
         for (air.body(x.end, x.data.body_len)) |bi| try hoistArgs(f, bi, seen, rendered, n);
         return;
     }
-    var ops: Liveness.Operands = .{};
-    ops.collect(air.*, tag, data, .core, f.dg.ip);
+    const ops = Lanes.operands(air.*, tag, data, .core, f.dg.ip);
     for (ops.slice()) |o| if (o.toIndex()) |oi| try hoistArgs(f, oi, seen, rendered, n);
     if (tag == .cond_br) {
         const x = air.extraData(Air.CondBr, data.pl_op.payload);
@@ -678,8 +676,7 @@ fn treeInst(f: *Function, i: Inst.Index, rendered: []bool, n: *u32) Error!void {
         },
         else => {}, // else: `ops.collect` below reads its operands by class
     }
-    var ops: Liveness.Operands = .{};
-    ops.collect(air.*, tag, data, .core, f.dg.ip);
+    const ops = Lanes.operands(air.*, tag, data, .core, f.dg.ip);
     for (ops.slice()) |o| if (o.toIndex()) |oi| try treeInst(f, oi, rendered, n);
     switch (tag) {
         .cond_br => {
@@ -1014,7 +1011,7 @@ fn condAcc(f: *Function, block: Inst.Index) ?CondAcc {
         if (found != null) continue;
         const add = ad.rhs.toIndex() orelse continue;
         if (tags[@backingInt(add)] != .fadd or std.mem.findScalar(Inst.Index, values, add) == null) continue;
-        // FX47: a hoisted sum reads its `Model.su` field; Liveness marks no
+        // FX47: a hoisted sum reads its `Model.su` field; Lanes marks no
         // operand of a leaf, so none is declared to respell.
         if (f.dg.live.leaf) |lf| if (lf[@backingInt(add)]) continue;
         const sum = datas[@backingInt(add)].bin_op;
@@ -1114,7 +1111,7 @@ fn genCondAcc(f: *Function, block: Inst.Index, acc: CondAcc) Error!void {
 /// `const v<i> = <value>;` when something reads instruction `inst`.
 fn genValueStmt(f: *Function, inst: Inst.Index, tag: Inst.Tag, data: Inst.Data) Error!void {
     const used = f.dg.live.used[@backingInt(inst)];
-    // A value kept for its check (`Liveness.mayStop`) nothing written reads.
+    // A value kept for its check (`Lanes.mayStop`) nothing written reads.
     const checked = !used and f.dg.live.kept[@backingInt(inst)];
     if (!used and !checked) return;
     // DV3: written where its one reader reads it.

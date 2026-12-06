@@ -256,6 +256,7 @@ fn scratchDevice(g: Graph) *Build.Module {
     const gen = b.addExecutable(.{ .name = "codegen-scratch", .root_module = g.m.make("tests/devices/scratch_gen.zig", &.{
         .{ .name = "codegen", .module = byName(g.mods, "codegen") },
         .{ .name = "intern_pool", .module = byName(g.mods, "intern_pool") },
+        .{ .name = "air", .module = byName(g.mods, "air") },
     }) });
     const run = b.addRunArtifact(gen);
     return b.createModule(.{

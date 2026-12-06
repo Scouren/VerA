@@ -33,7 +33,7 @@ const paths = @import("paths.zig");
 const status = @import("status.zig");
 const random = @import("random.zig");
 const array = @import("array.zig");
-const Liveness = @import("Liveness.zig");
+const Lanes = @import("Lanes.zig");
 const strings = @import("strings.zig");
 const Real = Function.Real;
 
@@ -110,7 +110,7 @@ pub fn planPatches(dg: *DeclGen) DeclGen.Error!void {
         try gop.value_ptr.append(dg.arena, @fromBackingInt(@as(u32, @intCast(t))));
     }
     // A random seed in the array is written by its call: keep the copy.
-    for (tags, datas) |tag, data| if (tag == .call) if (Liveness.randomSeedSlot(dg.air.*, data)) |seed| {
+    for (tags, datas) |tag, data| if (tag == .call) if (Air.Liveness.randomSeedSlot(dg.air.*, data)) |seed| {
         if (array.base(dg, @backingInt(seed))) |b| cand[b] = false;
     };
     for (cand, 0..) |c, b| {

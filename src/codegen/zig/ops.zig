@@ -163,7 +163,7 @@ pub fn gen(f: *Function, inst: Air.Inst.Index, kind: Kind, args: []const Ref) Er
     try f.print("op{d}: {{", .{k});
     if (kind == .laplace or kind == .zi) return filter.genEval(f, k, dg.op_sites[k].filter, kind == .zi, args, m);
     // An event's tolerances (and, outside `core`, its controls) are read
-    // by `updateState` alone: the operands `Liveness` keeps are named here.
+    // by `updateState` alone: the operands `Lanes` keeps are named here.
     if (event != null) for (args) |a| if (a.toIndex()) |ai| try f.print(" _ = &v{d};", .{@backingInt(ai)});
     if (core) {
         try f.print(" o{d} = F.zTo(S, 0x{f}, ", .{ k, m });

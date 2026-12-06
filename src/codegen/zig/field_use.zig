@@ -25,7 +25,7 @@ const assert = std.debug.assert;
 const Air = @import("air");
 const contract = @import("contract");
 const DeclGen = @import("DeclGen.zig");
-const Liveness = @import("Liveness.zig");
+const Lanes = @import("Lanes.zig");
 const Inst = Air.Inst;
 const Ref = Inst.Ref;
 const Error = DeclGen.Error;
@@ -173,7 +173,7 @@ fn latchReach(dg: *DeclGen, name: []const u8) Error!?Reach {
     // An effect (a status, a print, an operator's history) it steers: both.
     const tags = dg.air.instructions.items(.tag);
     const datas = dg.air.instructions.items(.data);
-    for (tags, datas, t) |tag, data, hit| if (hit and tag == .call and Liveness.effect(dg.air.*, tag, data)) {
+    for (tags, datas, t) |tag, data, hit| if (hit and tag == .call and Air.Liveness.effect(dg.air.*, tag, data)) {
         r.res = true;
         r.q = true;
     };
@@ -241,8 +241,7 @@ fn walk(dg: *DeclGen, body: []const Inst.Index, ctl: bool, t: []bool, depth: u32
                 changed = walk(dg, air.body(x.end + x.data.then_body_len, x.data.else_body_len), c, t, depth + 1) or changed;
             },
             else => if (!t[i]) { // else: every other instruction is tainted through its operands
-                var ops: Liveness.Operands = .{};
-                ops.collect(air.*, tags[i], data, null, null);
+                const ops = Air.operands(air.extra, tags[i], data);
                 for (ops.slice()) |r| if (on(t, r)) {
                     t[i] = true;
                     changed = true;

@@ -1,10 +1,10 @@
 //! The Zig backend (Zig's `codegen/c.zig`, named for the language it
 //! emits): one analysed device in, its Zig source out. `DeclGen` numbers
-//! the unknowns, builds `Liveness` over them (the lanes and uses of every
+//! the unknowns, builds `Lanes` over them (the lanes and uses of every
 //! value), then writes the file, and `Function` the one body. Cites the clauses its files cite.
 //!
 //! Contents:
-//! - `pub const DeclGen`, `pub const Function`, `pub const Liveness`, `pub const Ident`, `pub const say`
+//! - `pub const DeclGen`, `pub const Function`, `pub const Lanes`, `pub const Ident`, `pub const say`
 //! - `pub fn generate(gpa: Allocator, in: codegen.Input, options: codegen.Options) Allocator.Error!codegen.Result`
 
 const std = @import("std");
@@ -17,7 +17,7 @@ pub const DeclGen = @import("zig/DeclGen.zig");
 /// One body's statements.
 pub const Function = @import("zig/Function.zig");
 /// The lanes and uses of every value.
-pub const Liveness = @import("zig/Liveness.zig");
+pub const Lanes = @import("zig/Lanes.zig");
 /// A Verilog-A name as the ABI's Zig identifier.
 pub const Ident = @import("zig/Ident.zig");
 /// §9.4 the display tasks as records.
@@ -35,6 +35,8 @@ pub fn generate(gpa: Allocator, in: codegen.Input, options: codegen.Options) All
         .air = in.air,
         .ip = in.ip,
         .device = in.device,
+        .liveness = in.liveness,
+        .invariance = in.setup,
         .verdict = in.verdict,
         .live = undefined, // `genFile` builds it once `U` is known
         .options = options,
@@ -76,7 +78,7 @@ pub fn generate(gpa: Allocator, in: codegen.Input, options: codegen.Options) All
 test {
     _ = DeclGen;
     _ = Function;
-    _ = Liveness;
+    _ = Lanes;
     _ = Ident;
     _ = @import("zig/stamps.zig");
     _ = @import("zig/state.zig");

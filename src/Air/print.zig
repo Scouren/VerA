@@ -37,10 +37,6 @@ fn writeInst(air: Air, ip: *const InternPool, w: *std.Io.Writer, inst: Inst.Inde
     const data = air.instructions.items(.data)[@backingInt(inst)];
     try w.print("%{d} = {s}(", .{ @backingInt(inst), @tagName(tag) });
     switch (tag) {
-        .select, .store => {
-            const bin = air.extraData(Air.Bin, data.pl_op.payload).data;
-            try refs(ip, w, &.{ data.pl_op.operand, bin.lhs, bin.rhs });
-        },
         .cond_br => {
             const x = air.extraData(Air.CondBr, data.pl_op.payload);
             try writeRef(ip, w, data.pl_op.operand);
@@ -85,10 +81,11 @@ fn writeInst(air: Air, ip: *const InternPool, w: *std.Io.Writer, inst: Inst.Inde
             try writeType(ip, w, data.ty_index.ty);
             try w.print(", {d}", .{data.ty_index.index});
         },
-        else => switch (Air.tag_info.getPtrConst(tag).class) { // else: every other Air instruction takes the general case
-            .un_op => try writeRef(ip, w, data.un_op),
-            .bin_op => try refs(ip, w, &.{ data.bin_op.lhs, data.bin_op.rhs }),
-            .pl_op, .ty_pl, .ty, .ty_index, .br, .repeat => unreachable, // each such tag has its prong above
+        // A `ret` prints its operand even when it is `.none`.
+        .ret => try writeRef(ip, w, data.un_op),
+        else => { // else: `select`, `store` and the operators print their operands
+            const ops = Air.operands(air.extra, tag, data);
+            try refs(ip, w, ops.slice());
         },
     }
     try w.writeByte(')');

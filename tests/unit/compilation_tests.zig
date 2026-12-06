@@ -91,7 +91,11 @@ test "--emit-zig through the spine is the stages chained by hand, byte for byte"
     for (params, 0..) |*p, k| p.* = .{ .ranges = try backendRanges(arena.allocator(), a.device.paramRanges(@fromBackingInt(@intCast(k)))) };
     var f = try Air.Float.analyze(gpa, a.air, &zcu.intern_pool, .{ .params = params, .roots = roots });
     defer f.deinit(gpa);
-    var r = try codegen.generate(gpa, .zig, .{ .air = &a.air, .ip = &zcu.intern_pool, .device = &a.device, .verdict = &f.verdict }, .{});
+    var live = try Air.Liveness.analyze(gpa, a.air);
+    defer live.deinit(gpa);
+    var inv = try Air.Setup.dataInvariance(gpa, a.air, &zcu.intern_pool, &Air.call_facts.table.values);
+    defer inv.deinit(gpa);
+    var r = try codegen.generate(gpa, .zig, .{ .air = &a.air, .ip = &zcu.intern_pool, .device = &a.device, .liveness = &live, .setup = &inv, .verdict = &f.verdict }, .{});
     defer r.deinit(gpa);
     try std.testing.expectEqualStrings(r.ok.text, got);
     try std.testing.expect(std.mem.find(u8, got, "module res") == null);

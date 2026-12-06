@@ -63,7 +63,7 @@ pub fn hasStatus(dg: *const DeclGen) bool {
 }
 
 /// Per Air instruction, whether a `$fatal`/`$error` message reads it in
-/// `core` or `say` (`Liveness.Options.status_reads`): the first `arg_max`
+/// `core` or `say` (`Lanes.Options.status_reads`): the first `arg_max`
 /// operands `say.format` keeps, which `record` latches and `discard` drops.
 /// A string that is no constant ends the message, so nothing after it is
 /// read (`supply_sensitive_bridge_via_connect_rule`'s `%s` of a string
@@ -181,7 +181,7 @@ pub fn genSetupInstance(dg: *DeclGen, w: *std.Io.Writer) Error!void {
 /// Writes `$fatal`/`$error` call `inst`'s record: in `core`, the latch
 /// (§9.7.3 the first one reached wins; later ones in the same evaluation
 /// change nothing, `st__ == 0` guards the write); in `say`, a discard,
-/// since `Liveness.effect` (over both passes alike) keeps the arguments'
+/// since `Lanes.effect` (over both passes alike) keeps the arguments'
 /// defining instructions materialized there too, though `say` never prints
 /// or latches them (`say.records` excludes `$fatal`/`$error`).
 pub fn record(f: *Function, inst: Air.Inst.Index) Error!void {
@@ -215,10 +215,10 @@ pub fn record(f: *Function, inst: Air.Inst.Index) Error!void {
 }
 
 /// Reads `$fatal`/`$error` call `inst`'s message operands and drops them:
-/// `Liveness.effect` keeps them alive in a body that neither latches nor
+/// `Lanes.effect` keeps them alive in a body that neither latches nor
 /// prints them (a recording device's `say`, a printing device's `core`).
 // ponytail: the operands are computed and dropped; a mode-aware
-// `Liveness.effect` if a testbench's eval time ever matters.
+// `Lanes.effect` if a testbench's eval time ever matters.
 pub fn discard(f: *Function, inst: Air.Inst.Index) Error!void {
     var fmt: std.ArrayList(u8) = .empty;
     var vals: std.ArrayList(Ref) = .empty;

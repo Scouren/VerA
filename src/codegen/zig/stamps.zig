@@ -23,7 +23,7 @@ const assert = std.debug.assert;
 const Air = @import("air");
 const InternPool = @import("intern_pool");
 const DeclGen = @import("DeclGen.zig");
-const Liveness = @import("Liveness.zig");
+const Lanes = @import("Lanes.zig");
 const collapse = @import("collapse.zig");
 const Device = Air.Device;
 /// What a stamp writes into its row.
@@ -80,13 +80,13 @@ pub const Plan = struct {
     /// Per row, the unknowns `eval`'s row may depend on (`jac_pattern`):
     /// `mw` words a row, row `r` at `pattern[r * mw ..][0..mw]`.
     pattern: []const u64,
-    /// Words per row mask (`Liveness.wordsOf(n_u)`).
+    /// Words per row mask (`Lanes.wordsOf(n_u)`).
     mw: u32,
     /// Sorted by (row, site), no repeated pair, no zero sign.
     q: []const QStamp,
 
     /// Row `r`'s mask.
-    pub fn row(p: Plan, r: u32) Liveness.Mask {
+    pub fn row(p: Plan, r: u32) Lanes.Mask {
         assert(r < p.pattern.len / p.mw);
         return .{ .words = p.pattern[r * p.mw ..][0..p.mw] };
     }
@@ -131,7 +131,7 @@ pub fn unknowns(dg: *DeclGen) DeclGen.Error!void {
     }
     dg.u_names = names.items;
     // `contract.MaskOf(n_u)` is one `u<n_u>`, at most Zig's `u65535`.
-    if (dg.u_names.len > Liveness.unknowns_max) return dg.fail("limit-unknowns: more than {d} unknowns (a contract mask is one u{d})", .{ Liveness.unknowns_max, Liveness.unknowns_max });
+    if (dg.u_names.len > Lanes.unknowns_max) return dg.fail("limit-unknowns: more than {d} unknowns (a contract mask is one u{d})", .{ Lanes.unknowns_max, Lanes.unknowns_max });
     assert(dg.u_names.len >= d.nodes.len);
 }
 
@@ -148,7 +148,7 @@ pub fn plan(dg: *DeclGen) DeclGen.Error!Plan {
     const n_u: u32 = @intCast(dg.u_names.len);
     var stamps: std.ArrayList(Stamp) = .empty;
     const mw = dg.live.mw;
-    assert(mw == Liveness.wordsOf(n_u));
+    assert(mw == Lanes.wordsOf(n_u));
     const pattern: Pattern = .{ .words = try a.alloc(u64, n_u * mw), .mw = mw, .bit = try a.alloc(u64, mw) };
     @memset(pattern.words, 0);
     // Each contribution's charge row: its branch unknown, a merged flow's

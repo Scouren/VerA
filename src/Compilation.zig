@@ -21,7 +21,7 @@
 //! `unit_libs`, `lib_order`). Each stage cites its own.
 //!
 //! Contents:
-//! - fields `gpa`, `io`, `arena_state`, `config`, `queue`, `next_job`, `reads`, `real_paths`, `pp`, `netlist`, `libmap`, `unit_libs`, `lib_order`, `units`, `zcu`, `analysis`, `float`, `device`, `bench`, `lowered`, `wip`, `outputs`, `stopped`
+//! - fields `gpa`, `io`, `arena_state`, `config`, `queue`, `next_job`, `reads`, `real_paths`, `pp`, `netlist`, `libmap`, `unit_libs`, `lib_order`, `units`, `zcu`, `analysis`, `float`, `liveness`, `setup`, `device`, `bench`, `lowered`, `wip`, `outputs`, `stopped`
 //! - `pub const Config`, `pub const Job`, `pub const Unit`, `pub const Read`, `pub const RealPath`, `pub const Outputs`, `pub const NotBuilt`, `pub const not_built_status`, `pub const jobs_max`
 //! - `pub fn create(gpa: Allocator, io: Io, config: Config) Allocator.Error!*Compilation`
 //! - `pub fn destroy(comp: *Compilation) void`
@@ -89,6 +89,10 @@ units: std.ArrayList(Unit) = .empty,
 zcu: Zcu,
 analysis: ?sema.Sema.Analysis = null,
 float: ?Air.Float = null,
+/// `airPasses`' liveness of the analysed body, in the arena.
+liveness: ?Air.Liveness = null,
+/// `airPasses`' data invariance of the analysed body, in the arena.
+setup: ?Air.Setup.Result = null,
 /// The device `codegen` wrote; its text on `gpa`.
 device: ?link.Output = null,
 /// `--emit-exe`/`--run`: the input's `//!` testbench directives.

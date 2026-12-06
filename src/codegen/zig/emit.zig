@@ -24,7 +24,7 @@ const Air = @import("air");
 const SysFn = @import("vams").SysFn;
 const DeclGen = @import("DeclGen.zig");
 const Function = @import("Function.zig");
-const Liveness = @import("Liveness.zig");
+const Lanes = @import("Lanes.zig");
 const random = @import("random.zig");
 const say = @import("say.zig");
 const strings = @import("strings.zig");
@@ -59,7 +59,7 @@ pub fn plan(dg: *DeclGen) Error!void {
     dg.init_calls = init.items;
     dg.monitors = monitors.items;
     dg.says = true;
-    dg.say_live = try Liveness.init(dg.arena, dg.air.*, dg.nU(), .{
+    dg.say_live = try Lanes.init(dg.arena, dg.air.*, dg.nU(), .{
         .phase = .display,
         .ip = dg.ip,
         .roots = roots,

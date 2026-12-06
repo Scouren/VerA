@@ -362,10 +362,13 @@ fn sameText(s: *const Sema, a: Ref, b: Ref, depth: u32) bool {
     return switch (tag) {
         .arg => da.ty_index.index == db.ty_index.index,
         .load => da.un_op == db.un_op,
-        else => switch (Air.tag_info.getPtrConst(tag).class) { // else: every other Air instruction takes the general case
-            .un_op => sameText(s, da.un_op, db.un_op, depth + 1),
-            .bin_op => sameText(s, da.bin_op.lhs, db.bin_op.lhs, depth + 1) and sameText(s, da.bin_op.rhs, db.bin_op.rhs, depth + 1),
-            else => false, // else: not a host expression
+        .select, .anew, .store, .call, .probe, .alloc, .eload, .eassign, .block, .br, .cond_br, .loop, .repeat => false,
+        else => blk: { // else: an operator over the same text, operand by operand
+            const oa = Air.operands(s.air.extra.items, tag, da);
+            const ob = Air.operands(s.air.extra.items, tag, db);
+            if (oa.slice().len != ob.slice().len) break :blk false;
+            for (oa.slice(), ob.slice()) |x, y| if (!sameText(s, x, y, depth + 1)) break :blk false;
+            break :blk true;
         },
     };
 }

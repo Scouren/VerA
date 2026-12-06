@@ -311,14 +311,11 @@ fn staticOf(s: *const Sema, r: Ref, depth: u32, comptime queries: bool) bool {
             if (x > std.math.maxInt(@typeInfo(SysFn.Tag).@"enum".tag_type)) break :blk false;
             break :blk static_calls.contains(@fromBackingInt(@as(@typeInfo(SysFn.Tag).@"enum".tag_type, @intCast(x))));
         },
-        .select => blk: {
-            const bin = s.air.extra.items[data.pl_op.payload..][0..2];
-            break :blk staticOf(s, data.pl_op.operand, depth + 1, queries) and staticOf(s, @fromBackingInt(bin[0]), depth + 1, queries) and staticOf(s, @fromBackingInt(bin[1]), depth + 1, queries);
-        },
-        else => switch (Air.tag_info.getPtrConst(tag).class) { // else: every other Air instruction takes the general case
-            .un_op => staticOf(s, data.un_op, depth + 1, queries),
-            .bin_op => staticOf(s, data.bin_op.lhs, depth + 1, queries) and staticOf(s, data.bin_op.rhs, depth + 1, queries),
-            .pl_op, .ty_pl, .ty, .ty_index, .br, .repeat => false,
+        .cond_br, .loop, .repeat, .br => false,
+        else => blk: { // else: `select` and the operators, static when every operand is
+            const ops = Air.operands(s.air.extra.items, tag, data);
+            for (ops.slice()) |o| if (!staticOf(s, o, depth + 1, queries)) break :blk false;
+            break :blk true;
         },
     };
 }
@@ -585,19 +582,11 @@ fn readsUnknown(s: *const Sema, r: Ref, depth: u32) bool {
     return switch (tag) {
         .probe, .path_prev, .path_acc, .load, .eload, .block, .anew, .fload, .iload, .store => true,
         .arg, .alloc => false,
-        .call => blk: {
-            const x = s.air.extra.items[data.ty_pl.payload..][0..2];
-            for (s.air.extra.items[data.ty_pl.payload + 2 ..][0..x[1]]) |w| if (readsUnknown(s, @fromBackingInt(w), depth + 1)) break :blk true;
+        .eassign, .cond_br, .loop, .repeat, .br => true,
+        else => blk: { // else: a call, `select` and the operators read what their operands read
+            const ops = Air.operands(s.air.extra.items, tag, data);
+            for (ops.slice()) |o| if (readsUnknown(s, o, depth + 1)) break :blk true;
             break :blk false;
-        },
-        .select => blk: {
-            const bin = s.air.extra.items[data.pl_op.payload..][0..2];
-            break :blk readsUnknown(s, data.pl_op.operand, depth + 1) or readsUnknown(s, @fromBackingInt(bin[0]), depth + 1) or readsUnknown(s, @fromBackingInt(bin[1]), depth + 1);
-        },
-        else => switch (Air.tag_info.getPtrConst(tag).class) { // else: every other Air instruction takes the general case
-            .un_op => readsUnknown(s, data.un_op, depth + 1),
-            .bin_op => readsUnknown(s, data.bin_op.lhs, depth + 1) or readsUnknown(s, data.bin_op.rhs, depth + 1),
-            .pl_op, .ty_pl, .ty, .ty_index, .br, .repeat => true,
         },
     };
 }

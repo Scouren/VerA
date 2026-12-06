@@ -29,7 +29,7 @@ const SysFn = @import("vams").SysFn;
 const zcFlag = @import("contract").str_real.zcFlag;
 const DeclGen = @import("DeclGen.zig");
 const Function = @import("Function.zig");
-const Liveness = @import("Liveness.zig");
+const Lanes = @import("Lanes.zig");
 const state = @import("state.zig");
 const random = @import("random.zig");
 const Ref = Air.Inst.Ref;
@@ -80,7 +80,7 @@ pub fn plan(dg: *DeclGen) Error!void {
     @memset(roots, false);
     for (sites.items) |s| roots[@backingInt(s.call)] = true;
     // Over `dg.live`'s unknowns, so its masks have `dg.live.mw` words.
-    dg.say_live = try Liveness.init(dg.arena, dg.air.*, dg.nU(), .{
+    dg.say_live = try Lanes.init(dg.arena, dg.air.*, dg.nU(), .{
         .phase = .say,
         .ip = dg.ip,
         .roots = roots,

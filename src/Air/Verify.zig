@@ -75,20 +75,15 @@ const Walk = struct {
     /// Checks the bodies of a `block`, `loop` or `cond_br`.
     fn nested(w: *Walk, gpa: Allocator, tag: Inst.Tag, inst: Inst.Index, depth: u32) Allocator.Error!?Violation {
         const data = w.air.instructions.items(.data)[@backingInt(inst)];
-        switch (tag) {
-            .block, .loop => {
-                const x = w.air.extraData(Air.Block, data.ty_pl.payload);
-                try w.enclosing.append(gpa, inst);
-                defer _ = w.enclosing.pop();
-                return w.body(gpa, w.air.body(x.end, x.data.body_len), inst, depth + 1);
-            },
-            .cond_br => {
-                const x = w.air.extraData(Air.CondBr, data.pl_op.payload);
-                if (try w.body(gpa, w.air.body(x.end, x.data.then_body_len), inst, depth + 1)) |v| return v;
-                return w.body(gpa, w.air.body(x.end + x.data.then_body_len, x.data.else_body_len), inst, depth + 1);
-            },
-            else => return null, // else: no other tag has a body
-        }
+        // A `block` or `loop` encloses its body for `br` and `repeat`.
+        const frame = tag == .block or tag == .loop;
+        if (frame) try w.enclosing.append(gpa, inst);
+        defer if (frame) {
+            _ = w.enclosing.pop();
+        };
+        const bs = Air.bodies(w.air, tag, data);
+        for (bs.slice()) |b| if (try w.body(gpa, b, inst, depth + 1)) |v| return v;
+        return null;
     }
 
     /// Returns the rule `inst`'s own operands and types break, if any.

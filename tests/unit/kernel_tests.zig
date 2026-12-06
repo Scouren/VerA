@@ -32,7 +32,7 @@
 //! - `pub fn Dual.scale(a: Dual, c: f64) Dual`
 
 const std = @import("std");
-const gm = @import("contract").gm;
+const kmath = @import("std_kernels").math;
 const timeTol = @import("contract").timeTol;
 const filt = @import("std_kernels").filter;
 const limit = @import("std_kernels").limit;
@@ -101,11 +101,11 @@ fn zPnjlimOracle(vnew0: f64, vold: f64, vt: f64, vcrit: f64) f64 {
             // strictly positive argument (or exactly 0 after rounding).
             const arg = (vnew - vold) / vt;
             vnew = if (arg > 0.0)
-                vold + vt * (2.0 + gm.log(arg - 2.0))
+                vold + vt * (2.0 + kmath.log(arg - 2.0))
             else
-                vold - vt * (2.0 + gm.log(2.0 - arg));
+                vold - vt * (2.0 + kmath.log(2.0 - arg));
         } else {
-            vnew = vt * gm.log(vnew / vt);
+            vnew = vt * kmath.log(vnew / vt);
         }
     } else if (vnew < 0.0) {
         const arg = if (vold > 0.0) -vold - 1.0 else 2.0 * vold - 1.0;

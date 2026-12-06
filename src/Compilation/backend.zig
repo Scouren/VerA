@@ -139,7 +139,7 @@ pub fn codegen(comp: *Compilation, b: codegen_mod.Backend) !?Job {
     // nothing. On the OSDI host the versioned diode ran 16 ns against 14 strict
     // (dv0.py versions, ReleaseFast): callgrind counts 178 Ir per `eval` against
     // 147, because with two bodies LLVM no longer inlines `exp` (46 Ir out of
-    // line), and fast-math buys the gm kernels nothing. mos_exp 24/18 and
+    // line), and fast-math buys the math kernels nothing. mos_exp 24/18 and
     // tanh_amp 33/30 lose too. Gompute in the fast body changed no checksum
     // and won nothing (diode 16/14, mos_exp 19/19).
     var r = try codegen_mod.generate(comp.gpa, .zig, .{
@@ -560,7 +560,7 @@ fn runtimeTree(c: Compilation.Config) []const u8 {
 fn engineModules(a: Allocator, c: Compilation.Config) ![3]link_mod.Module {
     const tree = runtimeTree(c);
     return .{
-        .{ .name = "contract", .root = c.contract.? },
+        .{ .name = "contract", .root = c.contract.?, .deps = &.{"gompute_math"} },
         .{ .name = "std_kernels", .root = try std.fs.path.join(a, &.{ tree, "lib", "std", "kernels.zig" }), .deps = &.{ "contract", "gompute_math" } },
         .{ .name = "gompute_math", .root = try std.fs.path.join(a, &.{ tree, "gompute", "math.zig" }) },
     };

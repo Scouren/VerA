@@ -35,6 +35,6 @@ grep -q . r.zig
 if grep -q '@import("std_kernels")' r.zig; then
   "$zig" build-obj -fno-emit-bin --dep contract --dep std_kernels -Mroot=r.zig \
     --dep contract --dep gompute_math -Mstd_kernels="$share/kernels.zig" \
-    -Mcontract="$share/contract.zig" -Mgompute_math="$share/gompute/math.zig"
+    --dep gompute_math -Mcontract="$share/contract.zig" -Mgompute_math="$share/gompute/math.zig"
 fi
 "$vera" --check r.va

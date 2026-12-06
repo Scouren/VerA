@@ -42,7 +42,7 @@ test "every contract declaration the pages name exists" {
         "NoiseTable",   "noiseTableAt", "AcGen",        "AcPhasor",        "UnknownKind",
         "SystfHost",    "FileIo",       "DeclMeta",     "Say",             "SayPass",
         "formatSay",    "StatusSite",   "formatStatus", "LeadState",       "leadMergeInto",
-        "leads",        "instLanes",    "region",       "DevicePart",      "gm",
+        "leads",        "instLanes",    "region",       "DevicePart",
     }) |name| {
         if (!@hasDecl(contract, name)) {
             std.debug.print("contract.zig has no `{s}`\n", .{name});

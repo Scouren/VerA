@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **Contract change: Gompute is the only device math** (switch.md C6c, Q7):
+  `contract.gm` and `lib/std/contract/gm*` (6 files, 1,906 lines) are gone;
+  `RefOptions.math` defaults to Gompute's `math`, which `contract` now
+  imports as `gompute_math`. A host that builds the contract passes
+  `--dep gompute_math` to it (`share/vera/gompute/math.zig`). The goldens
+  are re-recorded as g1 (`vera-golden/g1-review.md`).
+
 - **The new pipeline's VPI library (`libvera-vpi-next.a`) runs analog
   designs** (VAMS-2023 Clause 12): the object model of a `.va` design, its
   analyses walked over a device library built for it, and analog calltf,

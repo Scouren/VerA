@@ -121,7 +121,8 @@ fn host(arena: Allocator, io: Io, env: *const std.process.Environ.Map, repo: []c
         try std.fmt.allocPrint(arena, "-Mstd_sim={s}/std/sim.zig", .{lib}),           "--dep",
         "contract",                                                                   "--dep",
         "gompute_math",                                                               try std.fmt.allocPrint(arena, "-Mstd_kernels={s}/std/kernels.zig", .{lib}),
-        try std.fmt.allocPrint(arena, "-Mgompute_math={s}", .{gompute}),              try std.fmt.allocPrint(arena, "-Mcontract={s}/contract.zig", .{lib}),
+        try std.fmt.allocPrint(arena, "-Mgompute_math={s}", .{gompute}),              "--dep",
+        "gompute_math",                                                               try std.fmt.allocPrint(arena, "-Mcontract={s}/contract.zig", .{lib}),
         try std.fmt.allocPrint(arena, "-Mvams={s}/std/vams.zig", .{lib}),             "-femit-bin=host",
     };
     const b = try child(arena, io, env, work, &build);

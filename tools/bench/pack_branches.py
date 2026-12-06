@@ -4,7 +4,7 @@ The generated N-branch model computes every branch with the same three statement
 the lane-carrying path of the emitted core so K branches (default 4) compute as one chain over
 vectors: a value is one K-vector and one K-vector per derivative lane, and each operation applies
 the reference family's own rule to all K branches at once (the same additions, multiplications,
-fused multiply-adds and divisions per branch, and the same gm.exp per lane). The value-only path
+fused multiply-adds and divisions per branch, and the same Gompute exp per lane). The value-only path
 is left as emitted. Results are the same bits; tools/bench/osdi_host.zig checks that end to end.
 """
 import re, sys
@@ -142,7 +142,7 @@ const Pk = struct {
     }
     /// One out-of-line vector exp for the file: inlined at each use it is most of the code.
     noinline fn expK(x: KV) KV {
-        return contract.gm.exp(x);
+        return @import("gompute_math").exp(x);
     }
 };
 '''

@@ -53,9 +53,9 @@ instances, one `Model` row shared by many).
 vector of operating points exactly, point for point, through the same
 generic code ([batching](batching.md)).
 
-**GPUs from the same file.** The device imports only `std` and the contract
-and calls no OS; its transcendental functions come from the contract's own
-`gm`. The same `device.zig` compiles for NVPTX and AMDGCN
+**GPUs from the same file.** The device imports only `std`, the contract and
+VerA's kernels, and calls no OS; its transcendental functions are
+Gompute's, one body on every target. The same `device.zig` compiles for NVPTX and AMDGCN
 ([linking](linking.md)).
 
 **Mistakes fail the build.** `contract.validate` checks the device's every

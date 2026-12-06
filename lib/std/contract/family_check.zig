@@ -11,7 +11,6 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const family = @import("family.zig");
-const bits = @import("gm/bits.zig");
 
 /// How `expectFamily` fails. It prints the first mismatch before returning.
 pub const Error = error{
@@ -140,7 +139,7 @@ fn famExpect(comptime op: []const u8, narrow: bool, x: f64, y: f64, got: anytype
     comptime assert(@TypeOf(want).mask >> 2 == 0); // The reference's two unknowns.
     const gv = got.val();
     const wv = want.val();
-    const v_ok = famSame(gv, wv) or (transcendental and bits.ulps(gv, wv) <= 1);
+    const v_ok = famSame(gv, wv) or (transcendental and ulps(gv, wv) <= 1);
     const lanes = std.math.isFinite(x) and std.math.isFinite(y) and std.math.isFinite(wv);
     // Past f32's range an f32 lane rightly flushes or overflows, and so does
     // a coefficient on its way into one.
@@ -167,4 +166,22 @@ test "RefFamily meets the numerics table: f64 and f32 lanes" {
     try std.testing.expect(@TypeOf(x) == V.Of(0));
     try std.testing.expectEqual(@as(f64, 9.0), x.val());
     try std.testing.expectEqual(@as(f64, 0.0), x.ddxAt(1));
+}
+
+/// How many doubles lie between `a` and `b` on the number line (0 when
+/// equal, `+0` and `-0` included); `maxInt(u64)` for operands of different
+/// sign that are not both zero.
+fn ulps(a: f64, b: f64) u64 {
+    const ia: i64 = @bitCast(a);
+    const ib: i64 = @bitCast(b);
+    if ((ia < 0) != (ib < 0)) return if (a == b) 0 else std.math.maxInt(u64);
+    const d = @abs(ia - ib);
+    assert(d != 0 or a == b or std.math.isNan(a));
+    return d;
+}
+
+test ulps {
+    try std.testing.expectEqual(@as(u64, 0), ulps(0.0, -0.0));
+    try std.testing.expectEqual(@as(u64, 1), ulps(1.0, std.math.nextAfter(f64, 1.0, 2.0)));
+    try std.testing.expectEqual(std.math.maxInt(u64), ulps(-1.0, 1.0));
 }

@@ -5,7 +5,7 @@
 //! and charges, value and every derivative lane, and `updateState` leaves the
 //! state alone, until `initState` clears it. The device is tests/conformance/tests/verilog-a/ch09_system_tasks/status_ops.va
 //! (its header lists the sites); `zig build test` emits it with vera-next
-//! (build/rewrite.zig `codegenHosts`) and runs this file. A message renders
+//! (build/oracles.zig `codegenHosts`) and runs this file. A message renders
 //! as §9.7.3's tasks print, "in the same format as $display": a bare `%d` of
 //! an integer takes IEEE 1364-2005 §17.1.1.3's automatic field (11 columns),
 //! as both executables' `--run` transcripts print it (`ERROR: t=0 err

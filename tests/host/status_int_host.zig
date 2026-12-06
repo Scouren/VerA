@@ -4,7 +4,7 @@
 //! `%d` prints the value's decimal digits; the digits are the literal's,
 //! by hand (0x4142434445464748 = 4702394921427289928). Through an f64 the
 //! status would print 4702394921427290112 and 4142434445464800.
-//! Runs on the new device only (build/rewrite.zig's `codegenHosts`): the old
+//! Runs on the new device only (build/oracles.zig's `codegenHosts`): the old
 //! one, the frozen oracle, still rounds.
 
 const std = @import("std");

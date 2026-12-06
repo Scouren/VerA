@@ -228,7 +228,7 @@ pub fn dropNixTmpKeys(r: *Run) void {
 /// must set them whether it runs the suite directly (`suite`, `test-spice`,
 /// the `test` tier's canary, `build/runs.zig`) or through zrunner
 /// (`test-suite`, `build/unit.zig`). Every oracle test of
-/// `build/rewrite.zig` and `build/rewrite_comp.zig` needs the same two
+/// `build/oracles.zig` needs the same two
 /// (`tests/env.zig`'s `fixtureRoot`/`repoRoot`) for the
 /// same reason, and calls this rather than carry a near-duplicate: the
 /// four extra keys cost it nothing it reads. Call once per Run step; it

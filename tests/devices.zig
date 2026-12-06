@@ -46,7 +46,7 @@
 //!   there by the same signal, and the run goes on past the point;
 //! - the bsource stack (`codegen.examples.stack`) against `Air.interp`, and
 //!   the contract's hosts (`tests/host`) on the devices of their fixtures
-//!   (build/rewrite.zig's `codegenHosts`).
+//!   (build/oracles.zig's `codegenHosts`).
 //! `-Dcodegen-filter=<a|b|...>` runs only the fixtures whose path holds one
 //! of them; `-Dcodegen-keep` keeps the devices
 //! (`zig-out/codegen-work/b<k>/{n,v}<j>.zig`). `-Dcodegen-golden-record` /

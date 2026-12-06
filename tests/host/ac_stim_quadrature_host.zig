@@ -3,7 +3,7 @@
 //! computed another way. comp.rulings cites this test for
 //! ac_stim_quadrature.va: the fixture's own rows hold only ddx, and the two
 //! sides print different values for `res[q]`. It runs on the new device
-//! only (build/rewrite.zig `codegenHosts`, in `test`): no `//! device` line,
+//! only (build/oracles.zig `codegenHosts`, in `test`): no `//! device` line,
 //! which would also run it on the old device this ruling holds wrong.
 
 const std = @import("std");

@@ -80,7 +80,7 @@ pub fn add(g: Graph, gen_exe: *Build.Step.Compile) void {
         for ([_][2][]const u8{ .{ "nvptx64-cuda", "sm_70" }, .{ "amdgcn-amdhsa", "gfx906" } }) |gpu| {
             const gt = b.resolveTargetQuery(std.Target.Query.parse(.{ .arch_os_abi = gpu[0], .cpu_features = gpu[1] }) catch unreachable);
             const gc: Import = .{ .name = "contract", .module = b.createModule(.{ .root_source_file = b.path("lib/std/contract.zig"), .target = gt, .optimize = .fast }) };
-            // As build/rewrite.zig's `kernelTargets` builds one per target.
+            // As build/oracles.zig's `kernelTargets` builds one per target.
             const gk: Import = .{ .name = "std_kernels", .module = b.createModule(.{ .root_source_file = b.path("lib/std/kernels.zig"), .target = gt, .optimize = .fast, .imports = &.{ gc, .{ .name = "gompute_math", .module = b.dependency("gompute", .{}).module("math") } } }) };
             const gpu_device_imports: []const Import = &.{ gc, gk };
             const obj = b.addObject(.{ .name = std.fs.path.stem(gpu_src), .root_module = b.createModule(.{

@@ -14,7 +14,7 @@ const external = @import("build/external.zig");
 const runs = @import("build/runs.zig");
 const unit = @import("build/unit.zig");
 const vpi = @import("build/vpi.zig");
-const rewrite = @import("build/rewrite.zig");
+const oracles = @import("build/oracles.zig");
 const Build = std.Build;
 const M = common.M;
 const byName = common.byName;
@@ -91,8 +91,8 @@ pub fn build(b: *Build) void {
     b.step("conformance", "Run the conformance suite (tests/conformance) through its own harness against this build's vera, with tools/vera.xfail; writes zig-out/conformance.tsv").dependOn(&conformance.step);
 
     const added = unit.add(g);
-    // The oracles' steps (build/rewrite.zig).
-    rewrite.add(g);
+    // The oracles' steps (build/oracles.zig).
+    oracles.add(g);
     unit.addDeviceProbe(g);
     // What `install` ships is enough for a host (P9+P10): tools/smoke.sh,
     // the flake's `smoke` check, on this prefix (`--prefix DIR`).

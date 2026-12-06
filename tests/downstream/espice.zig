@@ -14,7 +14,7 @@ const Compilation = @import("vera");
 const link = @import("link");
 const DynLib = @import("dynlib").DynLib;
 const options = @import("downstream_options");
-const repo_options = @import("repo_options");
+const repo_options = @import("env");
 
 /// The integer system function ESPice registers.
 const int_systfs: []const []const u8 = &.{"$espice_int"};

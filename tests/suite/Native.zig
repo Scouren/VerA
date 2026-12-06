@@ -24,7 +24,7 @@ const Child = @import("Child.zig");
 const Devices = @import("Devices.zig");
 const Digital = @import("Digital.zig");
 const std = @import("std");
-const options = @import("suite_options");
+const options = @import("env");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 

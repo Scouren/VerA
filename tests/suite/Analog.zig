@@ -7,7 +7,7 @@
 //!
 //! VerA is a process, not a library: one `vera --run` child per fixture
 //! (`Fixtures.vera_exe`, the command line the conformance harness gives it,
-//! `tests/differential/comp/fixture.zig` `argv`), judged by its stderr and
+//! `tests/golden/fixture.zig` `argv`), judged by its stderr and
 //! exit status. So the suite judges whichever driver it is handed.
 //!
 //! Contents:
@@ -20,7 +20,7 @@ const Reject = @import("Reject.zig");
 const Child = @import("Child.zig");
 const std = @import("std");
 const tb = @import("codegen").exe;
-const options = @import("suite_options");
+const options = @import("env");
 const Io = std.Io;
 const Fixture = harness.Fixture;
 const Result = harness.Result;

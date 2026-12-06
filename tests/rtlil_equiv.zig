@@ -1,6 +1,6 @@
 //! `zig build rtlil-equiv`: VerA's own `--emit-rtlil` inputs
 //! (`tests/rtlil/*.v`) through Yosys's equivalence check. Oracle: Yosys
-//! (`comp/yosys.zig`) proves `vera-next`'s RTLIL of each input equivalent
+//! (`golden/yosys.zig`) proves `vera-next`'s RTLIL of each input equivalent
 //! to its `.expected.il`, recorded once by the old driver (`# recorded by
 //! vera <sha>`, B2); and the same check refuses planted faults (the
 //! recorded text of `counter.v` with its `&q` turned into `|q`, and its
@@ -16,9 +16,9 @@
 
 const std = @import("std");
 const Io = std.Io;
-const options = @import("comp_options");
-const repo_env = @import("repo_env");
-const yosys = @import("comp/yosys.zig");
+const options = @import("golden_options");
+const repo_env = @import("env");
+const yosys = @import("golden/yosys.zig");
 
 /// tests/rtlil/lifted: the inputs only vera-next lowers: the old driver's E1243
 /// (an out-of-range constant select reads x, IEEE 1364-2005 §5.2.1), E1275

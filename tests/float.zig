@@ -3,7 +3,7 @@
 //! `Air.interp` and the oracle's slice (`air_passes/falsify.zig`
 //! `oracleSlice`), which share no code with the prover. Each analog
 //! fixture runs through the new compiler in process on its harness inputs
-//! (`comp/fixture.zig`), and for each of its units:
+//! (`golden/fixture.zig`), and for each of its units:
 //! - `.strict` (a W0650): a witness exists, a point inside the model's legal
 //!   inputs (each parameter in its declared ranges, each probe in `[-B, B]`)
 //!   at which a value on the unit's slice is ±inf or NaN; else the unit is
@@ -30,14 +30,14 @@ const math = std.math;
 const Allocator = std.mem.Allocator;
 const assert = std.debug.assert;
 const options = @import("float_options");
-const repo_env = @import("repo_env");
+const repo_env = @import("env");
 const Compilation = @import("vera");
 const Air = @import("air");
 const codegen = @import("codegen");
 const InternPool = @import("intern_pool");
 const Analysis = @import("sema").Sema.Analysis;
 const SysFn = @import("vams").SysFn;
-const fixture = @import("comp/fixture.zig");
+const fixture = @import("golden/fixture.zig");
 const falsify = @import("air_passes/falsify.zig");
 const interp = Air.interp;
 const Value = interp.Value;
@@ -230,7 +230,7 @@ const no_run = "no run completed";
 /// `float.xfail`: `<path> <unit> no-witness|no-run <why>` lines, `#`
 /// comments, keyed `<path> <unit>`; a missing file lists nothing.
 fn readList(arena: Allocator, io: Io) !std.StringHashMapUnmanaged(MissKind) {
-    const path = try std.fs.path.join(arena, &.{ repo_env.repoRoot(), "tests/differential/float.xfail" });
+    const path = try std.fs.path.join(arena, &.{ repo_env.repoRoot(), "tests/float.xfail" });
     const text = Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(1 << 24)) catch |e| switch (e) {
         error.FileNotFound => return .empty,
         else => return e,

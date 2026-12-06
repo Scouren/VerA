@@ -15,8 +15,8 @@
 const std = @import("std");
 const new = @import("value_text");
 const user = @import("vpi_user");
-const options = @import("rewrite_options");
-const repo_env = @import("repo_env");
+const options = @import("oracle_options");
+const repo_env = @import("env");
 const digests = @import("digests.zig");
 
 const cases = 100_000;

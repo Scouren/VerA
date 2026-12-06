@@ -8,7 +8,7 @@
 //! at 1e93 where the old fold is correctly rounded); `@tan` on f64 is within
 //! 1 ulp only.
 //! Cites: VAMS-2023 §4.3 (Table 4-14 `tan`); the 2/pi digits are Machin's
-//! pi, checked by `tests/differential/kernels/reference.zig`, which computes
+//! pi, checked by `tests/kernels_ref/reference.zig`, which computes
 //! them independently in big integers.
 //!
 //! Contents:

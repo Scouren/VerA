@@ -14,7 +14,7 @@ const std = @import("std");
 const Devices = @import("Devices.zig");
 const digital = @import("Digital.zig");
 const Fixtures = @import("Fixtures.zig");
-const options = @import("suite_options");
+const options = @import("env");
 
 const Io = std.Io;
 const Fixture = Fixtures.Fixture;

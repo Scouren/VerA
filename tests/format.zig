@@ -16,10 +16,10 @@
 const std = @import("std");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
-const options = @import("comp_options");
+const options = @import("golden_options");
 const format_options = @import("format_options");
-const repo_env = @import("repo_env");
-const judge = @import("comp/judge.zig");
+const repo_env = @import("env");
+const judge = @import("golden/judge.zig");
 const format_gen = @import("format_gen.zig");
 const digests = @import("digests.zig");
 
@@ -80,7 +80,7 @@ fn runOne(arena: Allocator, s: *Shared, k: u32) !judge.Run {
     try Io.Dir.cwd().createDirPath(s.io, dir);
     const src = try std.fmt.allocPrint(arena, "{s}/format{d}.va", .{ dir, k });
     try Io.Dir.cwd().writeFile(s.io, .{ .sub_path = src, .data = try format_gen.source(arena, k, .literal) });
-    // `comp/fixture.zig`'s Verilog-A command line.
+    // `golden/fixture.zig`'s Verilog-A command line.
     const args = [_][]const u8{ "--run", "--sim=verilogA", "--no-std-defs", "-I", s.include, "-I", dir, src };
     const work = try std.fmt.allocPrint(arena, "{s}/{d}-n", .{ s.work, k });
     return judge.run(arena, s.io, s.exe, &args, work, s.env, false);

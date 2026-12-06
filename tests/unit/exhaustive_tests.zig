@@ -12,7 +12,7 @@
 const std = @import("std");
 const Io = std.Io;
 const ZigAst = std.zig.Ast;
-const repoRoot = @import("repo_options").repoRoot;
+const repoRoot = @import("env").repoRoot;
 const vams = @import("vams");
 const std_sim = @import("std_sim");
 

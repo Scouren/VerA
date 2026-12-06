@@ -29,10 +29,10 @@ const builtin = @import("builtin");
 const assert = std.debug.assert;
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
-const comp_options = @import("comp_options");
+const golden_options = @import("golden_options");
 const options = @import("measure_options");
-const repo_env = @import("repo_env");
-const fixture = @import("comp/fixture.zig");
+const repo_env = @import("env");
+const fixture = @import("golden/fixture.zig");
 const Fixture = fixture.Fixture;
 
 const Mode = enum(u1) { text, harness };
@@ -87,7 +87,7 @@ test "measure: vera-next against the old driver's frozen rows" {
     var s: Shared = .{
         .io = io,
         .fixtures = base.fixtures,
-        .exe = try Io.Dir.cwd().realPathFileAlloc(io, comp_options.vera_next, arena),
+        .exe = try Io.Dir.cwd().realPathFileAlloc(io, golden_options.vera_next, arena),
         .env = env,
         .launcher = try Io.Dir.cwd().realPathFileAlloc(io, options.launcher, arena),
         .work = try std.fs.path.join(arena, &.{ out_dir, "work" }),

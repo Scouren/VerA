@@ -16,8 +16,8 @@
 
 const std = @import("std");
 const Io = std.Io;
-const options = @import("comp_options");
-const repo_env = @import("repo_env");
+const options = @import("golden_options");
+const repo_env = @import("env");
 
 /// Concurrent invocations (the spec asks for at least 8).
 const runs = 16;

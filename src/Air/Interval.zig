@@ -18,7 +18,7 @@
 //! near 0.337), so their bounds move `libUlps(tag)` outward, derived from
 //! the device function's error bound (`libErr`), and are clamped to the
 //! function's range. The falsification oracle
-//! (tests/differential/air_passes.zig) holds every interval and every NaN
+//! (tests/air_passes.zig) holds every interval and every NaN
 //! bit against every value a run defines. An integer's interval holds
 //! `@floatFromInt` of it, which is monotone, so an integer fact closes its
 //! ends.

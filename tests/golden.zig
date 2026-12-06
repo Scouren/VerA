@@ -1,12 +1,12 @@
 //! `zig build golden` and `zig build test-exe-native`: every conformance
 //! test under the fixture root, run by `vera-next` with the command line
-//! the suite's own harness gives it (`comp/fixture.zig`), each in a fresh
+//! the suite's own harness gives it (`golden/fixture.zig`), each in a fresh
 //! directory.
 //! `golden` (research/plan/switch.md P5a): `-Dgolden-record=DIR` writes each
 //! fixture's run to `<DIR>/<list>/<rel>.run` (`memo.encodeRun`, the work
 //! directory, fixture root and checkout as tokens); `-Dgolden-against=DIR`
 //! holds each run to its file on exit status, stderr byte for byte, stdout
-//! and every file written (`comp/judge.zig` `compare`), and fails each
+//! and every file written (`golden/judge.zig` `compare`), and fails each
 //! recorded run whose fixture is gone. Five rows (`v_options`): the
 //! harness line itself (`comp`), and a `.v` fixture's line with `--run`
 //! swapped for `--emit-exe` (then the binary it built: `digital_exe`),
@@ -19,7 +19,7 @@
 //! the CPU count.
 //! `test-exe-native` (list `native`, docs/rewrite/digital.md step 2): each
 //! `.v` fixture's `--emit-exe` binary, and each `.v` under
-//! `tests/differential/native/` (`tools/gen_native_v.py`), runs twice, as
+//! `tests/exe_native/` (`tools/gen_native_v.py`), runs twice, as
 //! built (its native step) and with `VERA_INTERPRET=1` (the interpreter
 //! alone); the two runs must agree byte for byte. A known difference is a
 //! line of `native.xfail` (`<path> <owner>: <first difference>`); a listed
@@ -35,16 +35,16 @@ const std = @import("std");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const assert = std.debug.assert;
-const options = @import("comp_options");
-const repo_env = @import("repo_env");
+const options = @import("golden_options");
+const repo_env = @import("env");
 /// Which row this is: `flag` replaces a fixture's mode flag ("" for the
 /// harness line itself), `name` is its snapshot directory (or list
 /// `native`), and `native` says this is `test-exe-native`.
 const v_run = @import("v_options");
-const fixture = @import("comp/fixture.zig");
-const judge = @import("comp/judge.zig");
-const memo = @import("comp/memo.zig");
-const vpi = @import("comp/vpi.zig");
+const fixture = @import("golden/fixture.zig");
+const judge = @import("golden/judge.zig");
+const memo = @import("golden/memo.zig");
+const vpi = @import("golden/vpi.zig");
 const Fixture = fixture.Fixture;
 
 /// The snapshot this run records or is held to; null for `test-exe-native`.
@@ -92,7 +92,7 @@ const Shared = struct {
 };
 
 /// `one`'s fixtures prefix this on a `rel` that names a file under
-/// `tests/differential/native/` (`addGenerated`) instead of the fixture
+/// `tests/exe_native/` (`addGenerated`) instead of the fixture
 /// root: `fixture.argv` cannot build its path.
 const gen_prefix = "native-gen/";
 
@@ -153,11 +153,11 @@ fn runAll() !void {
 
 /// List `native`'s own fixtures (`tools/gen_native_v.py`'s checked-in `.v`
 /// files, the oracle-set hole fixtures rarely hit): every `.v` under
-/// `tests/differential/native/`, appended to `picked` with `rel` prefixed
+/// `tests/exe_native/`, appended to `picked` with `rel` prefixed
 /// `gen_prefix` so `one` resolves its path there, not under the fixture
 /// root. A missing directory is nothing to add.
 fn addGenerated(arena: Allocator, io: Io, picked: *std.ArrayList(Fixture)) !void {
-    const dir_path = try std.fs.path.join(arena, &.{ repo_env.repoRoot(), "tests/differential/native" });
+    const dir_path = try std.fs.path.join(arena, &.{ repo_env.repoRoot(), "tests/exe_native" });
     var dir = Io.Dir.cwd().openDir(io, dir_path, .{ .iterate = true }) catch |e| switch (e) {
         error.FileNotFound => return,
         else => return e,
@@ -228,7 +228,7 @@ fn one(arena: Allocator, s: *Shared, k: u32) !Outcome {
     }
     const args = if (k >= s.main_len) gen: {
         assert(v_run.native and std.mem.startsWith(u8, f.rel, gen_prefix));
-        break :gen try arena.dupe([]const u8, &.{ "--emit-exe", try std.fmt.allocPrint(arena, "{s}/tests/differential/native/{s}", .{ repo_env.repoRoot(), f.rel[gen_prefix.len..] }) });
+        break :gen try arena.dupe([]const u8, &.{ "--emit-exe", try std.fmt.allocPrint(arena, "{s}/tests/exe_native/{s}", .{ repo_env.repoRoot(), f.rel[gen_prefix.len..] }) });
     } else row: {
         const harness = try fixture.argv(arena, f, repo_env.fixtureRoot());
         if (verilog_row) break :row try std.mem.concat(arena, []const u8, &.{ &verilog_flags, harness[1..] });
@@ -248,7 +248,7 @@ fn one(arena: Allocator, s: *Shared, k: u32) !Outcome {
 }
 
 /// A VPI fixture's run: its application built against `vera-vpi-next`
-/// and run on its design (`comp/vpi.zig`). No -j1 resample: the library
+/// and run on its design (`golden/vpi.zig`). No -j1 resample: the library
 /// takes no jobs.
 fn vpiRun(arena: Allocator, s: *Shared, f: Fixture, w: []const u8) !judge.Run {
     const zig_exe = s.env.get("VERA_ZIG_EXE") orelse return error.NoZigExe;
@@ -273,7 +273,7 @@ fn nativeOutcome(arena: Allocator, both: [2]judge.Run) !Outcome {
 /// failures: each unlisted difference and stale line.
 fn report(arena: Allocator, io: Io, fixtures: []const Fixture, outcomes: []const Outcome, secs: u32) !u32 {
     assert(fixtures.len == outcomes.len);
-    const xfail = try readList(arena, io, "tests/differential/native.xfail");
+    const xfail = try readList(arena, io, "tests/exe_native.xfail");
     var out: Io.Writer.Allocating = .init(arena);
     var t: struct { agree: u32 = 0, not_built: u32 = 0, differ: u32 = 0, listed: u32 = 0, failed: u32 = 0 } = .{};
     for (fixtures, outcomes) |f, o| {

@@ -77,12 +77,12 @@ pub fn add(g: Graph) Added {
     for (mods) |mod| if (!std.mem.eql(u8, mod.name, "vpi_rt")) unit_mods.append(b.allocator, mod) catch @panic("OOM");
     const all_mod = m.make("tests/unit.zig", unit_mods.items);
     all_mod.link_libc = target.result.os.tag == .linux; // `link_tests` loads a built device with `dynlib`, which needs glibc's loader.
-    // `repo_options.repoRoot()` reads the environment instead of a compiled-in
+    // `env.repoRoot()` reads the environment instead of a compiled-in
     // option (R5, research/builds.md): a baked-in absolute path made this
     // root's compile worktree-specific (F6), missing the shared `.zig-cache`
     // even at the same commit. `VERA_REPO_ROOT` is this Run step's own, not
     // cloned from `nix develop`'s, so dropNixTmpKeys keeps it cacheable.
-    all_mod.addImport("repo_options", m.make("tests/repo_options.zig", &.{}));
+    all_mod.addImport("env", m.make("tests/env.zig", &.{}));
     // One artifact, run as `unit_shards` processes side by side (zrunner's
     // `--shard`): its tests are serial within a process, and the whole was
     // the slowest run in `test` (60 s of 150 s, 2026-12-04).
@@ -156,7 +156,7 @@ pub fn add(g: Graph) Added {
         .{ .name = "vera", .module = byName(mods, "vera") },
         .{ .name = "link", .module = byName(mods, "link") },
         .{ .name = "dynlib", .module = byName(mods, "dynlib") },
-        .{ .name = "repo_options", .module = m.make("tests/repo_options.zig", &.{}) },
+        .{ .name = "env", .module = m.make("tests/env.zig", &.{}) },
     });
     ds_mod.addOptions("downstream_options", ds_opts);
     ds_mod.link_libc = target.result.os.tag == .linux; // `dynlib` needs glibc's loader.
@@ -170,10 +170,10 @@ pub fn add(g: Graph) Added {
     const suite_mod = m.make("tests/suite.zig", &.{
         .{ .name = "codegen", .module = byName(mods, "codegen") },
     });
-    // `suite_options`'s paths are read from the environment at run time,
-    // not compiled in (R5, research/builds.md: see tests/suite_options.zig
-    // and common.setSuiteEnv); the import stays the same name.
-    suite_mod.addImport("suite_options", m.make("tests/suite_options.zig", &.{}));
+    // `env`'s paths are read from the environment at run time,
+    // not compiled in (R5, research/builds.md: see tests/env.zig
+    // and common.setSuiteEnv).
+    suite_mod.addImport("env", m.make("tests/env.zig", &.{}));
     const suite_exe = b.addExecutable(.{ .name = "vera-suite", .root_module = suite_mod });
     // Generated inputs through every pass (tests/generators.zig).
     const gen_mod = m.make("tests/generators.zig", &.{

@@ -2,7 +2,7 @@
 """Writes one `.v` fixture for diff-native's generator (the oracle-set hole
 the corpus rarely hits: an operator inlined at a width/sign edge).
 
-    tools/gen_native_v.py SEED > tests/differential/native/gen_SEED.v
+    tools/gen_native_v.py SEED > tests/exe_native/gen_SEED.v
 
 Oracle: the interpreter, diff-native (list `native` of `zig build
 diff-digital-exe`, alias `diff-native`, runs the built `--emit-exe` binary

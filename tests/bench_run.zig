@@ -11,7 +11,7 @@
 
 const std = @import("std");
 const Io = std.Io;
-const options = @import("comp_options");
+const options = @import("golden_options");
 
 const resistor =
     \\`include "disciplines.vams"

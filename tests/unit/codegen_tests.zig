@@ -3,7 +3,7 @@
 //! `std.zig.AstGen` (no unused local or parameter: what a build would
 //! refuse first), and it has the shape the spec names (no kernel
 //! text, the versioned unit's entry check). The behaviour oracle is
-//! `tests/differential/codegen.zig`, which builds and runs the devices.
+//! `tests/devices.zig`, which builds and runs the devices.
 //!
 //! Contents: tests only.
 

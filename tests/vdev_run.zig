@@ -1,7 +1,7 @@
 //! `test-vdev-run`: every `.v` fixture whose device has no pins, through
 //! `vera-next --emit-zig`, stepped by `tests/host/vdev_run.zig` as a
 //! transient host does; the transcript the device commits must equal
-//! `vera-next --run`'s stdout byte for byte (`comp/device.zig` `agrees`;
+//! `vera-next --run`'s stdout byte for byte (`golden/device.zig` `agrees`;
 //! research/plan/switch.md P8d). A design with pins has its own oracle
 //! (vdev_host) and is counted, not judged; a design the device backend
 //! refuses is counted. `-Dgolden-filter=` runs a subset. Nightly size: one
@@ -13,11 +13,11 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const Io = std.Io;
-const options = @import("comp_options");
-const repo_env = @import("repo_env");
-const fixture = @import("comp/fixture.zig");
-const device = @import("comp/device.zig");
-const memo = @import("comp/memo.zig");
+const options = @import("golden_options");
+const repo_env = @import("env");
+const fixture = @import("golden/fixture.zig");
+const device = @import("golden/device.zig");
+const memo = @import("golden/memo.zig");
 
 // ---- private ----
 

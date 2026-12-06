@@ -222,14 +222,14 @@ pub fn dropNixTmpKeys(r: *Run) void {
 }
 
 /// Every run of `suite_exe` (`vera-suite`, `build/unit.zig`'s `Added`) needs
-/// these: `tests/suite_options.zig`'s `fixtureRoot`/`repoRoot`/`workRoot`/
+/// these: `tests/env.zig`'s `fixtureRoot`/`repoRoot`/`workRoot`/
 /// `contract`/`vpiInclude`/`zigExe` read them at run time instead of a
 /// compiled-in absolute path (R5, research/builds.md), so this Run step
 /// must set them whether it runs the suite directly (`suite`, `test-spice`,
 /// the `test` tier's canary, `build/runs.zig`) or through zrunner
 /// (`test-suite`, `build/unit.zig`). Every oracle test of
 /// `build/rewrite.zig` and `build/rewrite_comp.zig` needs the same two
-/// (`tests/differential/repo_env.zig`'s `fixtureRoot`/`repoRoot`) for the
+/// (`tests/env.zig`'s `fixtureRoot`/`repoRoot`) for the
 /// same reason, and calls this rather than carry a near-duplicate: the
 /// four extra keys cost it nothing it reads. Call once per Run step; it
 /// calls `dropNixTmpKeys` itself.

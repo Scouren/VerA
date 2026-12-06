@@ -17,8 +17,8 @@ const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const link = @import("link");
 const DynLib = @import("dynlib").DynLib;
-const options = @import("rewrite_options");
-const repo_env = @import("repo_env");
+const options = @import("oracle_options");
+const repo_env = @import("env");
 
 /// The parallel job count, against 1. Each child holds a whole device's
 /// analysis; the machine is shared.

@@ -3,7 +3,7 @@
 //! a named card row's `derive` Air ref out — `.none` for a row that keeps
 //! its plain folded value, set once `expression`/`array` could render it
 //! (W11/W12/T38). The oracle over the corpus is
-//! `tests/differential/codegen.zig`; `research/codegen.md`'s T5-W12 and
+//! `tests/devices.zig`; `research/codegen.md`'s T5-W12 and
 //! T38 name these two planted faults. The third test is `diff-lower`'s own
 //! find, past T38's narrow oracle: a §3.6.3.2 hole (E0894 for a parameter,
 //! annex_a_syntax/pattern_empty_element_rejected.va) panicked `array`'s

@@ -21,7 +21,7 @@ const Compilation = @import("vera");
 /// time (R5, research/builds.md), so this joins at run time too, instead of
 /// a comptime `++`.
 fn includeDirs(gpa: std.mem.Allocator) ![1][]const u8 {
-    return .{try std.fs.path.join(gpa, &.{ @import("repo_options").repoRoot(), "tests/conformance/tests/include" })};
+    return .{try std.fs.path.join(gpa, &.{ @import("env").repoRoot(), "tests/conformance/tests/include" })};
 }
 
 /// How far a compile goes: the analysis (`--lint`), or through codegen too

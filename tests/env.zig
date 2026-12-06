@@ -1,18 +1,22 @@
-//! The suite's absolute paths (`fixtureRoot`, `repoRoot`, `workRoot`,
-//! `contract`, `vpiInclude`, `zigExe`), read from the environment at run
-//! time instead of compiled in by `b.addOptions` (F6, research/builds.md
-//! R5): a compiled-in absolute path makes `tests/suite.zig`'s root
-//! worktree-specific, so a second worktree at the same commit misses the
-//! shared `.zig-cache` even at check (type-check only, never runs). Both
-//! `tests/suite.zig`'s `main` (the `vera-suite` executable) and
-//! `tools/zrunner.zig` (the `test-suite`/`test-unit`/`check` compiles) set
-//! `std.testing.environ` before any of this is read.
+//! The paths a test root or the fixture runner reads from the environment at
+//! run time (`fixtureRoot`, `repoRoot`, `workRoot`, `contract`, `vpiInclude`,
+//! `zigExe`), instead of compiled in by `b.addOptions` (F6, research/builds.md
+//! R5): a compiled-in absolute path makes the root's compile worktree-specific,
+//! so a second worktree at the same commit misses the shared `.zig-cache` even
+//! at check (type-check only, never runs). `build/unit.zig`, `build/oracles.zig`
+//! and `build/common.zig`'s `setSuiteEnv` set the variables on each Run step
+//! (`dropNixTmpKeys` keeps that step cacheable); `tools/zrunner.zig` assigns
+//! `std.testing.environ` before any test runs.
 //!
 //! `tests/suite.zig` also builds as the `vera-suite` executable, where
 //! `std.testing.environ` is `@compileError("not testing")` (it is declared
 //! only under `builtin.is_test`), so `Suite.main` calls `setEnviron` with
 //! its own `std.process.Init.environ` first; a test binary never calls it
-//! and reads `std.testing.environ` instead, already set by zrunner.
+//! and reads `std.testing.environ` instead.
+//!
+//! One file for the three that read these: tests/unit's `repoRoot`, the
+//! fixture runner's six, and the oracle roots' two (it was `repo_options`,
+//! `suite_options` and `differential/repo_env`, now deleted).
 //!
 //! Contents:
 //! - `pub fn setEnviron(e: std.process.Environ) void`
@@ -45,7 +49,7 @@ fn environ() std.process.Environ {
 /// runtime error.
 fn env(comptime name: []const u8) []const u8 {
     return std.process.Environ.getPosix(environ(), name) orelse
-        std.debug.panic(name ++ " is unset (build/unit.zig's Run step should set it)", .{});
+        std.debug.panic(name ++ " is unset (its Run step should set it: build/unit.zig, build/oracles.zig, common.setSuiteEnv)", .{});
 }
 
 /// The VAMS Conformance Suite's `tests/` this run walks, or another tree
@@ -54,7 +58,7 @@ pub fn fixtureRoot() []const u8 {
     return env("VERA_FIXTURE_ROOT");
 }
 
-/// The repo root `build/unit.zig` ran this run from.
+/// The repo root the Run step ran this from.
 pub fn repoRoot() []const u8 {
     return env("VERA_REPO_ROOT");
 }

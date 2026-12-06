@@ -23,7 +23,7 @@ const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const memo = @import("memo.zig");
 const judge = @import("judge.zig");
-const options = @import("comp_options");
+const options = @import("golden_options");
 
 /// The verdict memo and the key part every fixture shares (`inputs`
 /// hashed, and Zig's identity). A memo with no directory is off.

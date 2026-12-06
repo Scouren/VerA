@@ -12,8 +12,8 @@
 
 const std = @import("std");
 const M = @import("gompute_math");
-const fold_device = @import("kernels/fold_device.zig");
-const lib_err = @import("kernels/lib_err.zig");
+const fold_device = @import("kernels_ref/fold_device.zig");
+const lib_err = @import("kernels_ref/lib_err.zig");
 
 /// Seeded vectors per function.
 const draws = 100_000;

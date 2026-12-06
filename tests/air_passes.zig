@@ -65,7 +65,7 @@ const Legalize = Air.Legalize;
 const Setup = Air.Setup;
 
 /// `-Dfull-oracles`: the nightly's sweep; else the merge tier's.
-const full = @import("rewrite_options").full_oracles;
+const full = @import("oracle_options").full_oracles;
 const programs: u32 = if (full) 10_000 else 2_000;
 const points: u32 = if (full) 1_000 else 200;
 /// The planted bugs run on fewer: they only have to go red.

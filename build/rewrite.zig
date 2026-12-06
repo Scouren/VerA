@@ -1,5 +1,5 @@
 //! The oracles that hold the new pipeline to itself, each a test root
-//! under `tests/differential/` (research/plan/transition.md §2):
+//! under `tests/` (research/plan/transition.md §2):
 //! `test-air-passes` (the Air passes against Air's interpreter over
 //! generated programs; `-Dfull-oracles` runs the nightly's full sweep),
 //! `test-air-ref`, `test-kernels-ref` and `kernels-targets` (the f128
@@ -32,7 +32,7 @@ pub fn add(g: Graph) void {
     // shared cache in every other worktree. `repo_env.zig` reads them from
     // the environment at run time; `setSuiteEnv` sets it on every diff Run
     // step below.
-    const repo_env = g.m.make("tests/differential/repo_env.zig", &.{});
+    const repo_env = g.m.make("tests/env.zig", &.{});
     const o = b.addOptions();
     // The merge tier runs a generated-program oracle at a size inside its
     // budget; the nightly passes `-Dfull-oracles` for the whole sweep.
@@ -59,7 +59,7 @@ pub fn add(g: Graph) void {
     o.addOptionPath("gompute_math", b.dependency("gompute", .{}).module("math").root_source_file.?);
     // `libc`: the root loads libraries (`dynlib` needs glibc on Linux).
     // `emit_zig`: fixtures whose `vera --emit-zig` text the root reads from
-    // the directory `rewrite_options.emitted`, as `<stem>.zig`.
+    // the directory `oracle_options.emitted`, as `<stem>.zig`.
     // test-vpi-value's library: `lib/vpi/value_text.zig` alone (no export).
     const value_text = g.m.make("lib/vpi/value_text.zig", &.{
         .{ .name = "vpi_user", .module = byName(mods, "vpi_user") },
@@ -71,11 +71,11 @@ pub fn add(g: Graph) void {
     const Tree = enum { none, side_effects };
     const Diff = struct { step: []const u8, root: []const u8, what: []const u8, imports: []const []const u8, libc: bool = false, emit_zig: []const []const u8 = &.{}, tree: Tree = .none, reads: []const []const u8 = &.{} };
     const diffs = [_]Diff{
-        .{ .step = "test-air-passes", .root = "tests/differential/air_passes.zig", .what = "the Air passes (Interval, Float, Legalize, Setup) against Air's interpreter over generated programs", .imports = &.{ "air", "intern_pool", "vams" } },
-        .{ .step = "test-vpi-value", .root = "tests/differential/vpi_value.zig", .what = "lib/vpi's Table 12-4 text on seeded random four-state values in every string format, held to tests/vpi_value.sha256", .imports = &.{ "value_text", "vpi_user" }, .libc = true, .reads = &.{"tests/vpi_value.sha256"} },
-        .{ .step = "test-devices", .root = "tests/differential/codegen.zig", .what = "every fixture's device built and run: against itself (revert, central difference, contract.validate), its versioned twin (bit for bit outside the box) and the host-only relation (a write to a non-card row changes nothing)", .imports = &.{ "sema", "air", "intern_pool", "vams", "codegen", "link", "dynlib", "contract" }, .libc = true, .tree = .side_effects },
-        .{ .step = "test-air-ref", .root = "tests/differential/air_ref.zig", .what = "Air's interpreter against the f128 reference (exp, pow, tan, log10) and structured control against independent models", .imports = &.{ "air", "intern_pool" } },
-        .{ .step = "test-link-jobs", .root = "tests/differential/link_jobs.zig", .what = "link.File.flush at 1 job and at N: the same stripped bytes, the same failure texts, every export resolved", .imports = &.{ "link", "dynlib", "contract" }, .libc = true, .emit_zig = &.{ "tests/osdi/resistor.va", "tests/osdi/diode.va", "tests/osdi/mixed.va" }, .tree = .side_effects },
+        .{ .step = "test-air-passes", .root = "tests/air_passes.zig", .what = "the Air passes (Interval, Float, Legalize, Setup) against Air's interpreter over generated programs", .imports = &.{ "air", "intern_pool", "vams" } },
+        .{ .step = "test-vpi-value", .root = "tests/vpi_value.zig", .what = "lib/vpi's Table 12-4 text on seeded random four-state values in every string format, held to tests/vpi_value.sha256", .imports = &.{ "value_text", "vpi_user" }, .libc = true, .reads = &.{"tests/vpi_value.sha256"} },
+        .{ .step = "test-devices", .root = "tests/devices.zig", .what = "every fixture's device built and run: against itself (revert, central difference, contract.validate), its versioned twin (bit for bit outside the box) and the host-only relation (a write to a non-card row changes nothing)", .imports = &.{ "sema", "air", "intern_pool", "vams", "codegen", "link", "dynlib", "contract" }, .libc = true, .tree = .side_effects },
+        .{ .step = "test-air-ref", .root = "tests/air_ref.zig", .what = "Air's interpreter against the f128 reference (exp, pow, tan, log10) and structured control against independent models", .imports = &.{ "air", "intern_pool" } },
+        .{ .step = "test-link-jobs", .root = "tests/link_jobs.zig", .what = "link.File.flush at 1 job and at N: the same stripped bytes, the same failure texts, every export resolved", .imports = &.{ "link", "dynlib", "contract" }, .libc = true, .emit_zig = &.{ "tests/osdi/resistor.va", "tests/osdi/diode.va", "tests/osdi/mixed.va" }, .tree = .side_effects },
     };
     for (diffs) |d| {
         const imports = b.allocator.alloc(Build.Module.Import, d.imports.len) catch @panic("OOM");
@@ -99,8 +99,8 @@ pub fn add(g: Graph) void {
             own.addOptionPath("gompute_math", b.dependency("gompute", .{}).module("math").root_source_file.?);
             break :emitted own;
         };
-        mod.addOptions("rewrite_options", opts);
-        mod.addImport("repo_env", repo_env);
+        mod.addOptions("oracle_options", opts);
+        mod.addImport("env", repo_env);
         if (std.mem.eql(u8, d.step, "test-devices")) mod.addImport("scratch_device", scratchDevice(g));
         const r = testRun(b, d.step, mod, g.runner, g.results_dir);
         setSuiteEnv(b, r);
@@ -128,7 +128,7 @@ pub fn add(g: Graph) void {
     const kt = b.step("kernels-targets", "std_kernels built for x86_64, aarch64, NVPTX and AMDGCN, its f64 math and the strict family's kernels held to no optional contraction on each, the Fast family's to the fast flags");
     kernelTargets(b, kt);
     // kernels-ref: the kernels' oracles that outlive lib/kernels (research/plan/switch.md P8b).
-    const kref = g.m.make("tests/differential/kernels_ref.zig", &.{
+    const kref = g.m.make("tests/kernels_ref.zig", &.{
         .{ .name = "std_kernels", .module = byName(mods, "std_kernels") },
         .{ .name = "contract", .module = byName(mods, "contract") },
         .{ .name = "gompute_math", .module = b.dependency("gompute", .{}).module("math") },
@@ -183,7 +183,7 @@ fn codegenHosts(g: Graph, step: *Build.Step) void {
     const names = [_][]const u8{ "sema", "air", "intern_pool", "vams", "codegen" };
     var imports: [names.len]Build.Module.Import = undefined;
     for (&imports, names) |*i, n| i.* = .{ .name = n, .module = byName(g.mods, n) };
-    const gen = b.addExecutable(.{ .name = "codegen-device", .root_module = g.m.make("tests/differential/codegen/device_gen.zig", &imports) });
+    const gen = b.addExecutable(.{ .name = "codegen-device", .root_module = g.m.make("tests/devices/device_gen.zig", &imports) });
     for (hosts) |h| {
         const run = b.addRunArtifact(gen);
         run.addFileArg(b.path(h.va));
@@ -215,7 +215,7 @@ fn benchFast(g: Graph) void {
     const names = [_][]const u8{ "sema", "air", "intern_pool", "vams", "codegen" };
     var imports: [names.len]Build.Module.Import = undefined;
     for (&imports, names) |*i, n| i.* = .{ .name = n, .module = byName(g.mods, n) };
-    const gen = b.addExecutable(.{ .name = "bench-device", .root_module = g.m.make("tests/differential/codegen/device_gen.zig", &imports) });
+    const gen = b.addExecutable(.{ .name = "bench-device", .root_module = g.m.make("tests/devices/device_gen.zig", &imports) });
     const contract = b.createModule(.{ .root_source_file = b.path("lib/std/contract.zig"), .target = g.m.target, .optimize = .ReleaseFast });
     const kernels = b.createModule(.{ .root_source_file = b.path("lib/std/kernels.zig"), .target = g.m.target, .optimize = .ReleaseFast, .imports = &.{
         .{ .name = "contract", .module = contract },
@@ -251,7 +251,7 @@ fn benchFast(g: Graph) void {
 /// oracle compiles it and holds it to `Air.interp`.
 fn scratchDevice(g: Graph) *Build.Module {
     const b = g.b;
-    const gen = b.addExecutable(.{ .name = "codegen-scratch", .root_module = g.m.make("tests/differential/codegen/scratch_gen.zig", &.{
+    const gen = b.addExecutable(.{ .name = "codegen-scratch", .root_module = g.m.make("tests/devices/scratch_gen.zig", &.{
         .{ .name = "codegen", .module = byName(g.mods, "codegen") },
         .{ .name = "intern_pool", .module = byName(g.mods, "intern_pool") },
     }) });
@@ -267,7 +267,7 @@ fn scratchDevice(g: Graph) *Build.Module {
     });
 }
 
-/// `tests/differential/kernels_targets.zig` for each device target, ReleaseFast
+/// `tests/kernels_targets.zig` for each device target, ReleaseFast
 /// as a device is: every exported kernel built, and the `f64` math's LLVM IR
 /// grepped for optional contraction (exit 1: none). The grep's own canary,
 /// an optimized-mode `a * b + c`, must be found on each target, so a pattern
@@ -296,7 +296,7 @@ fn kernelTargets(b: *Build, step: *Build.Step) void {
             o.addOption(bool, "control", part == .control);
             o.addOption(bool, "family_only", part == .family or part == .fast);
             o.addOption(bool, "fast", part == .fast);
-            const root = b.createModule(.{ .root_source_file = b.path("tests/differential/kernels_targets.zig"), .target = t, .optimize = .ReleaseFast, .imports = &.{
+            const root = b.createModule(.{ .root_source_file = b.path("tests/kernels_targets.zig"), .target = t, .optimize = .ReleaseFast, .imports = &.{
                 .{ .name = "std_kernels", .module = kernels },
                 .{ .name = "contract", .module = contract },
             } });

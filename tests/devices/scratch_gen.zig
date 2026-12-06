@@ -1,7 +1,7 @@
 //! test-devices' scratch-array device: `codegen.examples.stack` (ESPice's
 //! bsource.va stack, lib/TODO.md §11.10) written by the Zig backend to the
 //! path in argv[1], so the build compiles it into the oracle, which holds it
-//! to `Air.interp` over the same body (`tests/differential/codegen.zig`).
+//! to `Air.interp` over the same body (`tests/devices.zig`).
 //! Cites: VAMS-2023 §3.2.2.
 //!
 //! Contents: `main` only.

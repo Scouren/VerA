@@ -1,4 +1,4 @@
-# test-float's known failures (tests/differential/float.zig), one line per
+# test-float's known failures (tests/float.zig), one line per
 # unit, the path under tests/conformance/tests:
 #   `<path> <unit> no-witness <why>`: a `.strict` unit (a W0650) for which the
 #   witness search finds no legal input that makes its slice non-finite: its

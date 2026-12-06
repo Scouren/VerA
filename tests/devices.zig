@@ -65,10 +65,10 @@ const Allocator = std.mem.Allocator;
 const assert = std.debug.assert;
 const link = @import("link");
 const DynLib = @import("dynlib").DynLib;
-const options = @import("rewrite_options");
-const repo_env = @import("repo_env");
-const sides = @import("codegen/sides.zig");
-const ulps = @import("codegen/ulps.zig");
+const options = @import("oracle_options");
+const repo_env = @import("env");
+const sides = @import("devices/sides.zig");
+const ulps = @import("devices/ulps.zig");
 
 /// Seeded points per fixture.
 const points = 1000;
@@ -576,7 +576,7 @@ fn runBatch(gpa: Allocator, arena: Allocator, io: Io, q: *link.Queue, work: []co
     defer if (!options.codegen_keep) Io.Dir.cwd().deleteTree(io, dir) catch {};
     const contract = try std.fs.path.join(arena, &.{ repo_env.repoRoot(), "lib", "std", "contract.zig" });
     const kernels = try std.fs.path.join(arena, &.{ repo_env.repoRoot(), "lib", "std", "kernels.zig" });
-    const dyn = try std.fs.path.join(arena, &.{ repo_env.repoRoot(), "tests", "differential", "codegen", "dyn.zig" });
+    const dyn = try std.fs.path.join(arena, &.{ repo_env.repoRoot(), "tests", "devices", "dyn.zig" });
     var index: Io.Writer.Allocating = .init(arena);
     for (group, 0..) |r, k| {
         for ([2][]const u8{ "n", "v" }, [2]?[]const u8{ r.text, r.ver }) |side, text| if (text) |t|

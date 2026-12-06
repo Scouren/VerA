@@ -54,7 +54,7 @@ fn backendRanges(a: std.mem.Allocator, ranges: []const Air.Device.Range) ![]cons
 
 test "--emit-zig through the spine is the stages chained by hand, byte for byte" {
     // Oracle: the same source through each merged stage called directly,
-    // as tests/differential/codegen/sides.zig chains them.
+    // as tests/devices/sides.zig chains them.
     const gpa = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -369,7 +369,7 @@ test "a backend that is not built is named, with not_built_status" {
 }
 
 test "W0650 names each unit and points at its access call" {
-    // Oracle: the old driver's exact headline (tests/differential/comp.xfail,
+    // Oracle: the old driver's exact headline (tests/differential/comp.xfail, deleted,
     // e.g. spice/instance_override_beats_the_model_card.va: "unit 0 —
     // I(a,b) — compiles with @setFloatMode(.strict)") and
     // src/Sema/locate.zig's rule that a call locates at its callee's name:

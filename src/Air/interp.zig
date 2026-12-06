@@ -35,7 +35,7 @@ pub const Value = union(enum) { int: i64, real: f64, array: []Value, str: []cons
 /// Sees every value a run defines, in execution order: each value
 /// instruction's result, a `block`'s result as a `br` leaves it, and each
 /// `assign`'s written value (under the `assign`). The passes' oracles read
-/// it (tests/differential/air_passes.zig); a run without one pays a branch.
+/// it (tests/air_passes.zig); a run without one pays a branch.
 pub const Observer = struct {
     ctx: *anyopaque,
     seen: *const fn (ctx: *anyopaque, inst: Inst.Index, v: Value) void,

@@ -17,7 +17,7 @@
 //! - `pub fn check(arena: Allocator, io: Io) !u8`
 
 const std = @import("std");
-const options = @import("suite_options");
+const options = @import("env");
 const harness = @import("Fixtures.zig");
 const Child = @import("Child.zig");
 

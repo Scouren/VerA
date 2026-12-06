@@ -1,0 +1,286 @@
+diff --git a/tests/verilog-a/ch03_data_types/ddt_nature_unrelated_to_parent_rejected.va b/tests/verilog-a/ch03_data_types/ddt_nature_unrelated_to_parent_rejected.va
+new file mode 100644
+index 0000000..440bdf4
+--- /dev/null
++++ b/tests/verilog-a/ch03_data_types/ddt_nature_unrelated_to_parent_rejected.va
+@@ -0,0 +1,19 @@
++// §3.6.1.2: a derived nature's ddt_nature is related to its parent's (the
++// same base nature). `Volt2` derives from `Voltage`, whose ddt_nature comes
++// from disciplines.vams, and names `Other`, a base nature of its own.
++// Legal neighbour: ddt_nature_names_and_overrides.va.
++//! lrm 3.6.1.2
++//! reject-only E0374
++`include "disciplines.vams"
++nature Other;
++  units = "X";
++  access = Xx;
++  abstol = 1u;
++endnature
++nature Volt2 : Voltage;
++  ddt_nature = Other;
++endnature
++module m(p);
++  inout p; electrical p;
++  analog I(p) <+ V(p);
++endmodule
+diff --git a/tests/verilog-a/ch03_data_types/out_of_context_discipline_conflict_rejected.va b/tests/verilog-a/ch03_data_types/out_of_context_discipline_conflict_rejected.va
+new file mode 100644
+index 0000000..e45907f
+--- /dev/null
++++ b/tests/verilog-a/ch03_data_types/out_of_context_discipline_conflict_rejected.va
+@@ -0,0 +1,21 @@
++// §3.6.2: an out-of-context declaration (`other c.n;`) gives a net declared
++// in an instance a discipline. `c.n` is already `electrical` in `child`, and
++// `other` is not compatible with it.
++//! lrm 3.6.2
++//! reject-only E0375
++`include "disciplines.vams"
++discipline other;
++  potential Current;
++  flow Voltage;
++enddiscipline
++module child(a);
++  inout a;
++  electrical a;
++  electrical n;
++  analog V(a, n) <+ I(a, n);
++endmodule
++module top(p);
++  inout p; electrical p;
++  child c(p);
++  other c.n;
++endmodule
+diff --git a/tests/verilog-a/ch05_analog_behavior/disable_target_must_name_a_block_rejected.va b/tests/verilog-a/ch05_analog_behavior/disable_target_must_name_a_block_rejected.va
+index 633fe15..2242e03 100644
+--- a/tests/verilog-a/ch05_analog_behavior/disable_target_must_name_a_block_rejected.va
++++ b/tests/verilog-a/ch05_analog_behavior/disable_target_must_name_a_block_rejected.va
+@@ -34,8 +34,10 @@
+ // NOT match and the fixture fails, as it must until the operand is resolved.
+ //
+ //! lrm 5.3.2
++//! lrm A.6.5
+ //! inherited IEEE 1364-2005 10.3
+ //! reject-only names no named block
++//! reject-only E0402
+ `include "disciplines.vams"
+ module a03_disable_bad_target(p);
+   inout p; electrical p;
+diff --git a/tests/verilog-a/ch05_analog_behavior/reject_vera_timepoint_probe.va b/tests/verilog-a/ch05_analog_behavior/reject_vera_timepoint_probe.va
+index 5435539..6887c42 100644
+--- a/tests/verilog-a/ch05_analog_behavior/reject_vera_timepoint_probe.va
++++ b/tests/verilog-a/ch05_analog_behavior/reject_vera_timepoint_probe.va
+@@ -9,6 +9,7 @@
+ //! lrm 2.9
+ //! reject-only a probe (§4.4)
+ //! neighbour vera_timepoint_cache.va
++//! reject-only E0530
+ `include "disciplines.vams"
+ module reject_vera_timepoint_probe(p, n);
+   inout p, n; electrical p, n;
+diff --git a/tests/verilog-ams/ch05_analog_behavior/analog_initial_digital_access_rejected.va b/tests/verilog-ams/ch05_analog_behavior/analog_initial_digital_access_rejected.va
+index 07d73db..b63b033 100644
+--- a/tests/verilog-ams/ch05_analog_behavior/analog_initial_digital_access_rejected.va
++++ b/tests/verilog-ams/ch05_analog_behavior/analog_initial_digital_access_rejected.va
+@@ -26,6 +26,7 @@
+ //! reject digital
+ //! lrm 5.2.1:1002
+ //! neighbour analog_initial.va
++//! reject-only E0431
+ module ch5_initial_digital_access_rejected;
+   reg digital_value;
+   real initialized;
+diff --git a/tests/verilog-ams/ch05_analog_behavior/initial_step_in_digital_context_rejected.va b/tests/verilog-ams/ch05_analog_behavior/initial_step_in_digital_context_rejected.va
+index d1cb7b7..b32a84c 100644
+--- a/tests/verilog-ams/ch05_analog_behavior/initial_step_in_digital_context_rejected.va
++++ b/tests/verilog-ams/ch05_analog_behavior/initial_step_in_digital_context_rejected.va
+@@ -20,6 +20,7 @@
+ //! lrm 5.10:3
+ //! reject-only digital context
+ //! neighbour cross_expr_tol_and_time_tol_both_hold.va
++//! reject-only E0708
+ `include "disciplines.vams"
+ `timescale 1ns/1ps
+ module b3_initial_step_in_digital_context(p);
+diff --git a/tests/verilog-ams/ch06_hierarchy/genvar_loop_unknown_initial_rejected.va b/tests/verilog-ams/ch06_hierarchy/genvar_loop_unknown_initial_rejected.va
+new file mode 100644
+index 0000000..ba6b72a
+--- /dev/null
++++ b/tests/verilog-ams/ch06_hierarchy/genvar_loop_unknown_initial_rejected.va
+@@ -0,0 +1,11 @@
++// §6.6.1: a genvar shall not be assigned x or z. The analog for loop's
++// initial assignment gives `i` the value 1'bx. Neighbour, the same in a
++// generate loop: genvar_set_to_x_rejected.va.
++//! lrm 6.6.1
++//! reject-only E0486
++`include "disciplines.vams"
++module m(p);
++  inout p; electrical p;
++  genvar i;
++  analog for (i = 1'bx; i < 2; i = i + 1) I(p) <+ V(p);
++endmodule
+diff --git a/tests/verilog/12_hierarchy/port_joins_dissimilar_net_types_warns.expected.txt b/tests/verilog/12_hierarchy/port_joins_dissimilar_net_types_warns.expected.txt
+new file mode 100644
+index 0000000..9766475
+--- /dev/null
++++ b/tests/verilog/12_hierarchy/port_joins_dissimilar_net_types_warns.expected.txt
+@@ -0,0 +1 @@
++ok
+diff --git a/tests/verilog/12_hierarchy/port_joins_dissimilar_net_types_warns.v b/tests/verilog/12_hierarchy/port_joins_dissimilar_net_types_warns.v
+new file mode 100644
+index 0000000..68298bf
+--- /dev/null
++++ b/tests/verilog/12_hierarchy/port_joins_dissimilar_net_types_warns.v
+@@ -0,0 +1,13 @@
++// IEEE 1364-2005 §12.3.10, Table 12-1: a `wor` connected to a `wand` port is
++// a `warn` cell. Neighbour: net_type_warning.v (the other way round).
++//! inherited IEEE 1364-2005 12.3.10
++//! warn W1160
++module child(p);
++  inout p;
++  wand p;
++endmodule
++module port_joins_dissimilar_net_types_warns;
++  wor n;
++  child c(n);
++  initial $display("ok");
++endmodule
+diff --git a/tests/verilog/14_specify_blocks/specify_path_source_not_input_rejected.v b/tests/verilog/14_specify_blocks/specify_path_source_not_input_rejected.v
+new file mode 100644
+index 0000000..7896d74
+--- /dev/null
++++ b/tests/verilog/14_specify_blocks/specify_path_source_not_input_rejected.v
+@@ -0,0 +1,12 @@
++// IEEE 1364-2005 §14.2.1: a module path's source is a module input or inout
++// port. `t` is an internal net, so `(t => y)` names no path source. Legal
++// neighbour: the same module with `(a => y)`.
++//! inherited IEEE 1364-2005 14.2.1
++//! reject E0245
++module specify_path_source_not_input_rejected(input a, output y);
++  wire t;
++  assign y = a;
++  specify
++    (t => y) = 1;
++  endspecify
++endmodule
+diff --git a/tests/verilog/15_timing_checks/hold.v b/tests/verilog/15_timing_checks/hold.v
+index 36d26ad..eaa9649 100644
+--- a/tests/verilog/15_timing_checks/hold.v
++++ b/tests/verilog/15_timing_checks/hold.v
+@@ -30,6 +30,7 @@
+ // reported once per site, VD-105); the later ones show in the notifier's
+ // transcript lines above.
+ //! inherited IEEE 1364-2005 15.2 15.2.2 15.5
++//! warn W1199
+ `timescale 1ns/1ns
+ module b_15_2_2_hold_ff(clk, d);
+   input clk, d;
+diff --git a/tests/verilog/17_system_tasks/dist_exponential_mean_not_positive_warns.expected.txt b/tests/verilog/17_system_tasks/dist_exponential_mean_not_positive_warns.expected.txt
+new file mode 100644
+index 0000000..6e8183b
+--- /dev/null
++++ b/tests/verilog/17_system_tasks/dist_exponential_mean_not_positive_warns.expected.txt
+@@ -0,0 +1 @@
++0 1
+diff --git a/tests/verilog/17_system_tasks/dist_exponential_mean_not_positive_warns.v b/tests/verilog/17_system_tasks/dist_exponential_mean_not_positive_warns.v
+new file mode 100644
+index 0000000..ed896a4
+--- /dev/null
++++ b/tests/verilog/17_system_tasks/dist_exponential_mean_not_positive_warns.v
+@@ -0,0 +1,14 @@
++// IEEE 1364-2005 §17.9.2: "the arguments mean, degree_of_freedom, and k_stage
++// shall be greater than 0." The §17.9.3 listing warns and returns 0 for a
++// mean of 0, leaving the seed alone. Neighbour with a variable mean:
++// dist_nonpositive_warning.v.
++//! inherited IEEE 1364-2005 17.9.2
++//! warn W1151
++module dist_exponential_mean_not_positive_warns;
++  integer seed, r;
++  initial begin
++    seed = 1;
++    r = $dist_exponential(seed, 0);
++    $display("%0d %0d", r, seed);
++  end
++endmodule
+diff --git a/tests/verilog/17_system_tasks/readmem_address_outside_memory.v b/tests/verilog/17_system_tasks/readmem_address_outside_memory.v
+index 88d93bd..6c2e1b2 100644
+--- a/tests/verilog/17_system_tasks/readmem_address_outside_memory.v
++++ b/tests/verilog/17_system_tasks/readmem_address_outside_memory.v
+@@ -19,6 +19,7 @@
+ // Invalid neighbour: the same file address with task bounds is the clause's
+ // error, readmem_address_range_load_terminated.v.
+ //! inherited IEEE 1364-2005 17.2.9
++//! warn W1156
+ module b_17_2_9_readmem_address_outside_memory;
+   reg [7:0] mem[0:3];
+   initial begin
+diff --git a/tests/verilog/17_system_tasks/readmem_fewer_words_than_range_warns.expected.txt b/tests/verilog/17_system_tasks/readmem_fewer_words_than_range_warns.expected.txt
+new file mode 100644
+index 0000000..b2901ea
+--- /dev/null
++++ b/tests/verilog/17_system_tasks/readmem_fewer_words_than_range_warns.expected.txt
+@@ -0,0 +1 @@
++a b
+diff --git a/tests/verilog/17_system_tasks/readmem_fewer_words_than_range_warns.v b/tests/verilog/17_system_tasks/readmem_fewer_words_than_range_warns.v
+new file mode 100644
+index 0000000..1bec791
+--- /dev/null
++++ b/tests/verilog/17_system_tasks/readmem_fewer_words_than_range_warns.v
+@@ -0,0 +1,14 @@
++// IEEE 1364-2005 §17.2.9: "A warning message shall be issued if the number of
++// data words in the file differs from the number of words in the range
++// implied by the start through finish addresses and no address
++// specifications appear within the data file." two_words.hex holds 2 words
++// for the range 0..3.
++//! inherited IEEE 1364-2005 17.2.9
++//! warn W1150
++module readmem_fewer_words_than_range_warns;
++  reg [3:0] m [0:7];
++  initial begin
++    $readmemh("two_words.hex", m, 0, 3);
++    $display("%h %h", m[0], m[1]);
++  end
++endmodule
+diff --git a/tests/verilog/17_system_tasks/two_words.hex b/tests/verilog/17_system_tasks/two_words.hex
+new file mode 100644
+index 0000000..422c2b7
+--- /dev/null
++++ b/tests/verilog/17_system_tasks/two_words.hex
+@@ -0,0 +1,2 @@
++a
++b
+diff --git a/tests/verilog/19_compiler_directives/pragma_without_name_rejected.v b/tests/verilog/19_compiler_directives/pragma_without_name_rejected.v
+index 2825a78..ea4ba40 100644
+--- a/tests/verilog/19_compiler_directives/pragma_without_name_rejected.v
++++ b/tests/verilog/19_compiler_directives/pragma_without_name_rejected.v
+@@ -11,6 +11,7 @@
+ //! inherited IEEE 1364-2005 19.10
+ //! reject requires a pragma name
+ //! neighbour pragma_unrecognized_no_effect.v
++//! reject E0147
+ `pragma
+ module b_19_10_pragma_without_name_rejected;
+   initial $display("accepted");
+diff --git a/tests/verilog/28_protected_envelopes/protected_envelope_without_key_rejected.v b/tests/verilog/28_protected_envelopes/protected_envelope_without_key_rejected.v
+new file mode 100644
+index 0000000..938b4de
+--- /dev/null
++++ b/tests/verilog/28_protected_envelopes/protected_envelope_without_key_rejected.v
+@@ -0,0 +1,18 @@
++// IEEE 1364-2005 §28.2: a tool decrypts an envelope "where the proper key is
++// supplied by the user". This is protected_des_base64.v with no key file
++// (no `//@ protect-keys`), so no key names the envelope's data_keyowner and
++// data_keyname. Legal neighbour: protected_des_base64.v.
++//! inherited IEEE 1364-2005 28.2
++//! reject E0152
++`define PROTECTED_VALUE 42
++module protected_envelope_without_key_rejected;
++`pragma protect begin_protected
++`pragma protect data_keyowner="VerAConformance"
++`pragma protect data_keyname="des-fixture"
++`pragma protect data_method="des-cbc"
++`pragma protect encoding=(enctype="base64",line_length=64,bytes=80)
++`pragma protect data_block
++gHbCKL32373t8sEGvD15nckvxrVeIl860S8eWw2QhIG1ZVCMR+++LjLuTsN2m/dY
++N3sNtdQRLWi/uhem7bk4Jp0vCWN1q5BIQ0GHXjC9v7s=
++`pragma protect end_protected
++endmodule

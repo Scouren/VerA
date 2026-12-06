@@ -9,10 +9,13 @@
 //! - `pub const M = struct { b, target, optimize }`, `pub fn M.make(m: M, root: []const u8, imports: []const Import) *Module`
 //! - `pub const Graph = struct`
 //! - `pub fn defineModules(b: *Build, target: Build.ResolvedTarget, exported: bool) []const Import`
-//! - `pub fn cliExe(b: *Build, target: Build.ResolvedTarget, optimize: std.lang.Optimize, mods: []const Import, name: []const u8, ams: bool) *Build.Step.Compile`
+//! - `pub fn cliExe(b: *Build, target: Build.ResolvedTarget, optimize: std.lang.Optimize, mods: []const Import, name: []const u8) *Build.Step.Compile`
 //! - `pub fn simSources(b: *Build) *Module`
+//! - `pub const gompute_files`, `pub fn gomputeSources(b: *Build) *Module`
 //! - `pub fn testRoot(b: *Build, mod: Import) *Module`
 //! - `pub fn testRun(b: *Build, name: []const u8, mod: *Module, runner: Build.Step.Compile.TestRunner, results_dir: ?[]const u8) *Run`
+//! - `pub fn dropNixTmpKeys(r: *Run) void`
+//! - `pub fn setSuiteEnv(b: *Build, r: *Run) void`
 //! - `pub fn recordResults(b: *Build, run: *Run, dir: []const u8, name: []const u8, contents: []const u8) *Build.Step`
 //! - `pub fn globFiles(b: *Build, dir: []const u8, suffix: []const u8) []const []const u8`
 //! - `pub fn configText(b: *Build, path: []const u8) []const u8`
@@ -32,25 +35,33 @@ pub const module_specs = [_]struct {
     path: []const u8,
     imports: []const []const u8 = &.{},
     c: ?[]const u8 = null,
+    /// Links libc (a C source that includes <stdio.h>).
+    libc: bool = false,
 }{
-    .{ .name = "contract", .path = "lib/contract.zig" },
-    .{ .name = "base", .path = "lib/base/root.zig" },
-    .{ .name = "kernels", .path = "lib/kernels/root.zig", .imports = &.{"contract"} },
-    .{ .name = "diag", .path = "lib/diag/root.zig" },
+    // The device ABI; `RefFamily`'s transcendentals are Gompute's.
+    .{ .name = "contract", .path = "lib/std/contract.zig", .imports = &.{"gompute_math"} },
+    // The VPI object model the new emitter writes and `vpi_rt` reads (research/plan/vpi.md §C2).
+    .{ .name = "vpi_table", .path = "lib/vpi/Table.zig" },
+    // Annex G's numbers (vpi_user.h's), shared by the emitter and `vpi_rt`.
+    .{ .name = "vpi_user", .path = "lib/vpi/user.zig" },
+    // The device kernels shipped once (old-final:docs/rewrite/kernels.md). `gompute_math`
+    // is the pinned Gompute dependency's `math` module (build.zig.zon), not a row.
+    .{ .name = "std_kernels", .path = "lib/std/kernels.zig", .imports = &.{ "contract", "gompute_math" } },
+    // The rewrite's modules (old-final:docs/rewrite/README.md): each builds and tests
+    // alone (`zig build test-<name>`), importing only std or the rows above.
+    .{ .name = "vams", .path = "lib/std/vams.zig" },
+    .{ .name = "intern_pool", .path = "src/InternPool.zig" },
+    .{ .name = "air", .path = "src/Air.zig", .imports = &.{ "intern_pool", "vams", "std_kernels" } },
+    .{ .name = "std_sim", .path = "lib/std/sim.zig", .imports = &.{ "std_kernels", "contract", "vams" } },
+    // The new VPI library's routines (`libvera-vpi.a`, build/vpi.zig).
+    .{ .name = "vpi_rt", .path = "lib/vpi/root.zig", .imports = &.{ "vpi_table", "vpi_user", "std_sim", "std_kernels", "contract", "vams" }, .c = "lib/vpi/varargs.c", .libc = true },
+    .{ .name = "sema", .path = "src/sema_root.zig", .imports = &.{ "vams", "intern_pool", "air", "std_sim", "std_kernels" } },
     .{ .name = "dynlib", .path = "src/dynlib.zig" },
-    .{ .name = "frontend", .path = "lib/frontend/root.zig", .imports = &.{ "base", "diag", "kernels" } },
-    .{ .name = "elab", .path = "src/elab/root.zig", .imports = &.{ "base", "diag", "frontend", "kernels" } },
-    .{ .name = "ir", .path = "src/ir/root.zig", .imports = &.{ "base", "diag", "kernels" } },
-    .{ .name = "analog", .path = "src/analog/root.zig", .imports = &.{ "diag", "frontend", "elab", "ir", "kernels" } },
-    .{ .name = "prove", .path = "src/prove/root.zig", .imports = &.{ "diag", "ir", "contract" } },
-    .{ .name = "zigbuild", .path = "src/zigbuild/root.zig", .imports = &.{ "contract", "dynlib" } },
-    .{ .name = "device", .path = "src/codegen/device/root.zig", .imports = &.{ "diag", "dynlib", "frontend", "ir", "analog", "prove", "kernels", "zigbuild" } },
-    .{ .name = "verilog", .path = "src/codegen/verilog/root.zig", .imports = &.{"ir"} },
-    .{ .name = "exe", .path = "src/codegen/exe/root.zig", .imports = &.{ "diag", "frontend", "ir" } },
-    .{ .name = "vera", .path = "src/Compilation.zig", .imports = &.{ "base", "diag", "frontend", "elab", "ir", "analog", "prove", "device", "verilog", "exe", "kernels", "zigbuild" } },
-    .{ .name = "sim", .path = "lib/sim/root.zig", .imports = &.{ "contract", "base", "diag", "frontend", "kernels" } },
-    .{ .name = "digital", .path = "src/codegen/digital/root.zig", .imports = &.{ "sim", "frontend", "diag", "contract", "kernels", "base" } },
-    .{ .name = "vpi", .path = "src/vpi/root.zig", .imports = &.{ "frontend", "elab", "ir", "vera", "sim" }, .c = "src/vpi/varargs.c" },
+    .{ .name = "link", .path = "src/link.zig", .imports = &.{ "contract", "dynlib" } },
+    // The Zig device backend (old-final:docs/rewrite/codegen.md): Air + Air.Device in, device text out.
+    .{ .name = "codegen", .path = "src/codegen.zig", .imports = &.{ "air", "intern_pool", "vams", "sema", "std_kernels", "std_sim", "contract", "link", "vpi_table", "vpi_user" } },
+    // The rewrite's spine (old-final:docs/rewrite/comp.md): `vera`'s Compilation.
+    .{ .name = "vera", .path = "src/Compilation.zig", .imports = &.{ "vams", "intern_pool", "air", "sema", "std_sim", "codegen", "link" } },
 };
 
 pub const M = struct {
@@ -64,12 +75,14 @@ pub const M = struct {
 };
 
 /// What every phase reads: the build and its mode (`m`), the modules, the
-/// `vera` under test, the steps phases add to, and how tests run and report.
+/// `vera` under test and its VPI library, the steps phases add to, and how tests run and report.
 pub const Graph = struct {
     b: *Build,
     m: M,
     mods: []const Import,
     exe: *Build.Step.Compile,
+    /// `libvera-vpi.a` (`build/vpi.zig` `library`).
+    vpi_lib: *Build.Step.Compile,
     test_step: *Build.Step,
     all_step: *Build.Step,
     runner: Build.Step.Compile.TestRunner,
@@ -77,17 +90,16 @@ pub const Graph = struct {
 };
 
 /// `module_specs` as modules, exported with `addModule` when `exported`.
+/// The import `gompute_math` is the pinned Gompute's `math` module, which
+/// takes its target from the module importing it.
 pub fn defineModules(b: *Build, target: Build.ResolvedTarget, exported: bool) []const Import {
     var created: std.ArrayList(Import) = .empty;
+    const gompute_math = b.dependency("gompute", .{}).module("math");
     for (module_specs) |spec| {
         const deps = b.allocator.alloc(Import, spec.imports.len) catch @panic("OOM");
-        for (deps, spec.imports) |*d, name| d.* = .{ .name = name, .module = byName(created.items, name) };
-        const opts: Module.CreateOptions = .{ .root_source_file = b.path(spec.path), .target = target, .imports = deps };
+        for (deps, spec.imports) |*d, name| d.* = .{ .name = name, .module = if (std.mem.eql(u8, name, "gompute_math")) gompute_math else byName(created.items, name) };
+        const opts: Module.CreateOptions = .{ .root_source_file = b.path(spec.path), .target = target, .imports = deps, .link_libc = if (spec.libc) true else null };
         const mod = if (exported) b.addModule(spec.name, opts) else b.createModule(opts);
-        if (std.mem.eql(u8, spec.name, "elab")) {
-            mod.addAnonymousImport("resolution_unknown_fixture", .{ .root_source_file = b.path("tests/conformance/tests/verilog-ams/annex_f_resolution/detail_resolution_unknown_after_bottom_up.va") });
-            mod.addAnonymousImport("resolution_digital_parent_fixture", .{ .root_source_file = b.path("tests/conformance/tests/verilog-ams/annex_f_resolution/detail_resolution_digital_parent.va") });
-        }
         if (spec.c) |c| {
             mod.addCSourceFile(.{ .file = b.path(c), .flags = &.{ "-std=c99", "-Wall", "-Werror" } });
             mod.addIncludePath(b.path(std.fs.path.dirname(c).?));
@@ -97,57 +109,93 @@ pub fn defineModules(b: *Build, target: Build.ResolvedTarget, exported: bool) []
     return created.items;
 }
 
-pub fn cliExe(b: *Build, target: Build.ResolvedTarget, optimize: std.lang.Optimize, mods: []const Import, name: []const u8, ams: bool) *Build.Step.Compile {
-    const o = b.addOptions();
-    o.addOption(bool, "ams", ams);
-    o.addOption([]const u8, "version", @import("../build.zig.zon").version);
-    var imports: std.ArrayList(Import) = .empty;
-    for (mods) |m| if (!std.mem.eql(u8, m.name, "vpi")) imports.append(b.allocator, m) catch @panic("OOM");
-    const mod = b.createModule(.{ .root_source_file = b.path("src/main.zig"), .target = target, .optimize = optimize, .imports = imports.items });
-    mod.addOptions("build_options", o);
-    mod.addImport("sim_sources", simSources(b));
-    return b.addExecutable(.{ .name = name, .root_module = mod });
+/// `vera`: `src/main.zig` over `vera`, with the embedded `lib/` tree
+/// and Gompute's math (written beside a build that needs the contract), on
+/// a 256 MiB main stack (`Config.stack_size`). Its version is
+/// `contract.vera_version`.
+pub fn cliExe(b: *Build, target: Build.ResolvedTarget, optimize: std.lang.Optimize, mods: []const Import, name: []const u8) *Build.Step.Compile {
+    const mod = b.createModule(.{ .root_source_file = b.path("src/main.zig"), .target = target, .optimize = optimize, .imports = &.{
+        .{ .name = "vera", .module = byName(mods, "vera") },
+        .{ .name = "vams", .module = byName(mods, "vams") },
+        .{ .name = "contract", .module = byName(mods, "contract") },
+        .{ .name = "sim_sources", .module = simSources(b) },
+        .{ .name = "gompute_sources", .module = gomputeSources(b) },
+    } });
+    const exe = b.addExecutable(.{ .name = name, .root_module = mod });
+    exe.stack_size = 256 << 20;
+    return exe;
 }
 
 /// `files`: every source under `lib/`, the tree `vera --emit-exe` and
-/// `--emit-so` build against: the runtime (`sim`), the contract, the OSDI dyn
-/// and the modules they import. `src/main.zig`'s `simTree` writes it out;
-/// `src/vpi/host.zig` writes the contract's files beside a VPI device.
+/// `--emit-so` build against: the runtime (`lib/std`), the contract, the OSDI
+/// dyn and the modules they import. `src/main.zig` writes it out;
+/// `src/vpi_host.zig` writes the contract's files beside a VPI device.
 pub fn simSources(b: *Build) *Module {
     const wf = b.addWriteFiles();
     var root: std.Io.Writer.Allocating = .init(b.allocator);
     root.writer.writeAll("pub const files = [_][2][]const u8{\n") catch @panic("OOM");
-    for (globFiles(b, "lib", ".zig")) |path| {
+    // `.zon` too: `vams.Diag`'s code catalogue, which a `.v` executable
+    // renders its diagnostics with (`std_sim.exe`).
+    for ([_][]const u8{ ".zig", ".zon" }) |suffix| for (globFiles(b, "lib", suffix)) |path| {
+        // The VPI library is linked by a host, never compiled by a `zig` child.
+        if (std.mem.startsWith(u8, path, "lib/vpi/")) continue;
         b.dependOnFileContents(b.path(path));
         // By contents: addCopyFile hashes the absolute source path, so every worktree missed the cache.
         _ = wf.add(path, configText(b, path));
         root.writer.print("    .{{ \"{s}\", @embedFile(\"{s}\") }},\n", .{ path, path }) catch @panic("OOM");
-    }
+    };
     root.writer.writeAll("};\n") catch @panic("OOM");
     return b.createModule(.{ .root_source_file = wf.add("sim_sources.zig", root.written()) });
 }
 
-/// The root a module's tests compile from: the module, or on Linux, when its
-/// tests load a library (it is `dynlib` or imports it), a twin with the same
-/// file and imports that links glibc, so `std.DynLib` is `dlopen`
-/// (src/dynlib.zig refuses std's ElfDynLib, which applies no relocations).
-/// A twin, not the module: `vera` shares the module and links no libc.
+/// Gompute's math root and the files it imports: what `vera` embeds
+/// and `install` ships as `share/vera/gompute/`.
+pub const gompute_files = [_][]const u8{ "math.zig", "math_data.zig", "math_pio2.zig" };
+
+/// `files`: Gompute's math (the pinned dependency's `math` module) as
+/// `gompute/<file>`, written beside a build that compiles `std_kernels`.
+pub fn gomputeSources(b: *Build) *Module {
+    const math = b.dependency("gompute", .{}).module("math").root_source_file.?;
+    const wf = b.addWriteFiles();
+    var list: std.Io.Writer.Allocating = .init(b.allocator);
+    list.writer.writeAll("pub const files = [_][2][]const u8{\n") catch @panic("OOM");
+    for (gompute_files) |f| {
+        _ = wf.addCopyFile(math.dirname().path(b, f), b.fmt("gompute/{s}", .{f}));
+        list.writer.print("    .{{ \"gompute/{s}\", @embedFile(\"gompute/{s}\") }},\n", .{ f, f }) catch @panic("OOM");
+    }
+    list.writer.writeAll("};\n") catch @panic("OOM");
+    return b.createModule(.{ .root_source_file = wf.add("gompute_sources.zig", list.written()) });
+}
+
+/// The root a module's tests compile from: the module, or a twin with the
+/// same file and imports when its tests need more than the module ships.
+/// On Linux, a module whose tests load a library (it is `dynlib` or imports
+/// it) links glibc in the twin, so `std.DynLib` is `dlopen` (src/dynlib.zig
+/// refuses std's ElfDynLib, which applies no relocations); `vera` shares the
+/// module and links no libc.
 pub fn testRoot(b: *Build, mod: Import) *Module {
     const m = mod.module;
-    if (m.resolved_target.?.result.os.tag != .linux) return m;
-    if (!std.mem.eql(u8, mod.name, "dynlib") and m.import_table.get("dynlib") == null) return m;
-    const twin = b.createModule(.{ .root_source_file = m.root_source_file, .target = m.resolved_target, .optimize = m.optimize, .link_libc = true });
+    const dl = m.resolved_target.?.result.os.tag == .linux and
+        (std.mem.eql(u8, mod.name, "dynlib") or m.import_table.get("dynlib") != null);
+    if (!dl) return m;
+    const twin = b.createModule(.{ .root_source_file = m.root_source_file, .target = m.resolved_target, .optimize = m.optimize, .link_libc = dl });
     var it = m.import_table.iterator();
     while (it.next()) |e| twin.addImport(e.key_ptr.*, e.value_ptr.*);
     return twin;
 }
 
-/// CLICOLOR_FORCE keeps zrunner's report colored under the build's capture.
+/// Colour as an argument (`--color=on`, `tools/zrunner.zig` reads it), not an
+/// environment variable: a Run step that sets none keeps its environment map
+/// null, so the build runner never hashes it (F1, research/builds.md R1). A
+/// `nix develop` call otherwise clones its whole exported environment into
+/// the step on the first `setEnvironmentVariable` and hashes every key, and
+/// `NIX_BUILD_TOP`/`TMPDIR`/`TMP`/`TEMP`/`TEMPDIR` are a fresh `mktemp -d`
+/// every call, so a no-op rerun never cached.
 pub fn testRun(b: *Build, name: []const u8, mod: *Module, runner: Build.Step.Compile.TestRunner, results_dir: ?[]const u8) *Run {
     const t = b.addTest(.{ .name = name, .root_module = mod, .test_runner = runner });
     b.top_level_steps.get("build-all").?.step.dependOn(&t.step);
     const r = b.addRunArtifact(t);
-    r.setEnvironmentVariable("CLICOLOR_FORCE", "true");
+    r.addArg("--color=on");
     // A simple-mode runner gets no stdio check, and a Run without one reruns
     // every build. The exit code makes it cacheable on the binary and args;
     // a test that reads files at run time sets has_side_effects instead.
@@ -157,6 +205,43 @@ pub fn testRun(b: *Build, name: []const u8, mod: *Module, runner: Build.Step.Com
         r.has_side_effects = true;
     }
     return r;
+}
+
+/// Call right after setting a Run step's own environment variable(s): the
+/// first `setEnvironmentVariable` clones the whole build's exported
+/// environment into the step, and the build runner hashes every key and
+/// value of a Run step's map into its cache key (F1, research/builds.md
+/// R1). `nix develop` makes `NIX_BUILD_TOP`, `TMPDIR`, `TMP`, `TEMP` and
+/// `TEMPDIR` a fresh `mktemp -d` on every call and nothing else in a
+/// worktree's environment changes between calls, so dropping these five
+/// keys from the clone lets the rest of it (and the step) hit the cache
+/// across repeated `nix develop` calls. Keep calling `setEnvironmentVariable`
+/// before this: once the map exists, a later set only adds a key, it does
+/// not re-clone.
+pub fn dropNixTmpKeys(r: *Run) void {
+    for ([_][]const u8{ "NIX_BUILD_TOP", "TMPDIR", "TMP", "TEMP", "TEMPDIR" }) |k| r.removeEnvironmentVariable(k);
+}
+
+/// Every run of `suite_exe` (`vera-suite`, `build/unit.zig`'s `Added`) needs
+/// these: `tests/env.zig`'s `fixtureRoot`/`repoRoot`/`workRoot`/
+/// `contract`/`vpiInclude`/`zigExe` read them at run time instead of a
+/// compiled-in absolute path (R5, research/builds.md), so this Run step
+/// must set them whether it runs the suite directly (`suite`, `test-spice`,
+/// the `test` tier's canary, `build/runs.zig`) or through zrunner
+/// (`test-suite`, `build/unit.zig`). Every oracle test of
+/// `build/oracles.zig` needs the same two
+/// (`tests/env.zig`'s `fixtureRoot`/`repoRoot`) for the
+/// same reason, and calls this rather than carry a near-duplicate: the
+/// four extra keys cost it nothing it reads. Call once per Run step; it
+/// calls `dropNixTmpKeys` itself.
+pub fn setSuiteEnv(b: *Build, r: *Run) void {
+    r.setEnvironmentVariable("VERA_FIXTURE_ROOT", pathFromRoot(b, "tests/conformance/tests"));
+    r.setEnvironmentVariable("VERA_REPO_ROOT", pathFromRoot(b, "."));
+    r.setEnvironmentVariable("VERA_WORK_ROOT", checkoutWorkDir(b, "vera-suite"));
+    r.setEnvironmentVariable("VERA_CONTRACT", pathFromRoot(b, "lib/std/contract.zig"));
+    r.setEnvironmentVariable("VERA_VPI_INCLUDE", pathFromRoot(b, "lib/vpi/include"));
+    r.setEnvironmentVariable("VERA_ZIG_EXE", b.graph.zig_exe);
+    dropNixTmpKeys(r);
 }
 
 /// Publish C application results only after its checked execution succeeds.

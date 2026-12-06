@@ -7,11 +7,11 @@
 //! (`testShiftBit`); `std.testing.checkAllAllocationFailures` for every
 //! release path. Tests that build operands from the private word layer
 //! (`integer_words.zig`, `integer_fixture.zig`) or call a private path
-//! (`arithmeticIn`, `decimalWords`) stay beside lib/kernels/integer*.zig,
+//! (`arithmeticIn`, `decimalWords`) stay beside lib/std/kernels/Integer.zig,
 //! with `ref4.zig` as the per-bit judge.
 
 const std = @import("std");
-const integer = @import("kernels").Integer;
+const integer = @import("std_kernels").Integer;
 const Literal = integer.Literal;
 const Bit = integer.Bit;
 const Shift = integer.Shift;

@@ -1,256 +1,141 @@
-//! The reject half of VerA's analog plug: a fixture's source -> one
-//! compilation's `Outcome` (`compileFixture`), judged against its
-//! `//! reject` substrings (`verifyRejected`) or its `//! warn` and
-//! `//! nowarn` lines (`warningsMet`). The expected behavior is a
-//! diagnostic, never a transcript; `Analog.zig` owns the run half.
+//! The reject half of VerA's analog plug: one `vera --lint` child per fixture,
+//! its stderr read as the headlines the driver renders (`error[E0313]: ...`,
+//! one block each), judged against the fixture's `//! reject` and
+//! `//! reject-only` patterns (`verifyRejected`). The expected behavior is a
+//! diagnostic, never a transcript; `Analog.zig` owns the run half and the
+//! command line.
+//!
+//! Oracle: `tests/canary/EXPECT.tsv` rows `reject_*`.
 //!
 //! Contents:
-//! - `pub const Failure = struct`
-//! - `pub const Outcome = union`
-//! - `pub fn Outcome.deinit(self: *Outcome, gpa: std.mem.Allocator) void`
-//! - `pub fn verifyRejected(gpa: std.mem.Allocator, f: Fixture, source: []const u8, d: tb.Spec, w: *Io.Writer) !Result`
-//! - `pub fn compileFixture(gpa: std.mem.Allocator, f: Fixture, source: []const u8, d: tb.Spec) !Outcome`
-//! - `pub fn warningsMet(bag: *vera.diag.Bag, f: Fixture, d: tb.Spec, w: *Io.Writer) !bool`
+//! - `pub fn verifyRejected(arena: std.mem.Allocator, io: Io, argv: []const []const u8, f: Fixture, d: tb.Spec, w: *Io.Writer) !Result`
 
 const std = @import("std");
-const vera = @import("vera");
-const tb = @import("exe");
-const harness = @import("Fixtures.zig");
+const tb = @import("codegen").exe;
+const harness = Fixtures;
+const Fixtures = @import("Fixtures.zig");
+const Child = @import("Child.zig");
 
 const Io = std.Io;
 const Fixture = harness.Fixture;
 const Result = harness.Result;
 
-/// Why a fixture failed to produce a device, in the vocabulary the `//! reject`
-/// directives are written in.
-pub const Failure = struct {
-    /// `@errorName` of the returned error, or a synthetic name for the two
-    /// failure modes that are not Zig errors (see `compileFixture`).
-    error_name: []const u8,
-    diags: vera.diag.Bag,
-    /// Non-null only for `GeneratedCompileError`; owned by `gpa`.
-    generated: ?[]const u8 = null,
-};
-
-/// What one compilation did. `accepted` carries the device's size, not its
-/// text: nothing downstream reads the text.
-pub const Outcome = union(enum) {
-    accepted: usize,
-    refused: Failure,
-
-    pub fn deinit(self: *Outcome, gpa: std.mem.Allocator) void {
-        switch (self.*) {
-            .accepted => {},
-            .refused => |*bad| {
-                if (bad.generated) |g| gpa.free(g);
-                bad.diags.deinit(gpa);
-            },
-        }
-    }
-};
-
-pub fn verifyRejected(
-    gpa: std.mem.Allocator,
-    f: Fixture,
-    source: []const u8,
-    d: tb.Spec,
-    w: *Io.Writer,
-) !Result {
-    var outcome = try compileFixture(gpa, f, source, d);
-    defer outcome.deinit(gpa);
-    const bad = switch (outcome) {
-        .accepted => {
-            try w.print("FAIL {s}: expected a diagnostic, but it compiled cleanly\n", .{f.path});
-            return .unmet;
-        },
-        .refused => |b| b,
+/// Runs `argv` (a `vera --lint` line) and holds its refusal to the fixture's
+/// `//! reject` patterns: each names a block of the output (a code, or a
+/// substring of the rendered text), and under `//! reject-only` every error
+/// block is named by some pattern. Exit 0 is an acceptance; any status but 1
+/// (the compile's refusal) FAILs naming it, so a crash is never a reject.
+pub fn verifyRejected(arena: std.mem.Allocator, io: Io, argv: []const []const u8, f: Fixture, d: tb.Spec, w: *Io.Writer) !Result {
+    const got = Child.capture(arena, io, argv) catch |err| {
+        try w.print("FAIL {s}: spawning vera: {t}\n", .{ f.path, err });
+        return .unmet;
     };
+    if (got.exit == 0) {
+        try w.print("FAIL {s}: expected a diagnostic, but it compiled cleanly\n", .{f.path});
+        return .unmet;
+    }
+    if (got.exit != 1) {
+        try w.print("FAIL {s}: vera --lint exited {d}, not a refusal:\n{s}\n", .{ f.path, got.exit, got.stderr });
+        return .unmet;
+    }
+    const bs = try blocks(arena, got.stderr);
 
     for (d.harness.reject) |pattern| {
-        if (!failureContains(bad, pattern)) {
-            try w.print("FAIL {s}: diagnostic substring not found: \"{s}\"\n", .{ f.path, pattern });
-            try w.print("  error: {s}\n", .{bad.error_name});
-            try printDiags(bad, w);
-            return .unmet;
-        }
+        if (anySays(bs, pattern)) continue;
+        try w.print("FAIL {s}: diagnostic substring not found: \"{s}\"\n{s}\n", .{ f.path, pattern, got.stderr });
+        return .unmet;
     }
     // `//! reject-only`: the refusal is the named rule's alone. An error no
     // pattern names is a second refusal riding inside this one, which a plain
     // `reject` cannot see.
     if (harness.probe_reject_only) {
-        for (0..bad.diags.count()) |i| {
-            if (bad.diags.at(i).severity != .err) continue;
-            for (d.harness.reject) |pattern| {
-                if (diagSays(&bad.diags, i, pattern)) break;
-            } else {
-                try w.print("ONLY-NO {s}: {t}\n", .{ f.path, bad.diags.at(i).code });
-                return .met;
-            }
-        }
+        for (bs) |b| if (!named(b, d.harness.reject)) {
+            try w.print("ONLY-NO {s}: {s}\n", .{ f.path, b.code });
+            return .met;
+        };
         try w.print("ONLY-OK {s}\n", .{f.path});
         return .met;
     }
-    if (d.harness.reject_only) for (0..bad.diags.count()) |i| {
-        if (bad.diags.at(i).severity != .err) continue;
-        for (d.harness.reject) |pattern| {
-            if (diagSays(&bad.diags, i, pattern)) break;
-        } else {
-            const e = bad.diags.at(i);
-            try w.print("FAIL {s}: `//! reject-only`, and a second error fired: {t} {s}\n", .{ f.path, e.code, vera.diag.info(e.code).title });
-            try printDiags(bad, w);
-            return .unmet;
-        }
+    if (d.harness.reject_only) for (bs) |b| if (!named(b, d.harness.reject)) {
+        try w.print("FAIL {s}: `//! reject-only`, and a second error fired: {s}\n{s}\n", .{ f.path, b.code, got.stderr });
+        return .unmet;
     };
     return .met;
 }
 
-/// One compilation. Two failure modes are not Zig errors and get synthetic
-/// names, matching the vocabulary the fixtures use:
-///   `DiagnosticsReported`  — compiled, but a stage reported a message.
-///   `GeneratedCompileError` — codegen deliberately emitted `@compileError`.
-pub fn compileFixture(gpa: std.mem.Allocator, f: Fixture, source: []const u8, d: tb.Spec) !Outcome {
-    var diags: vera.diag.Bag = .init(gpa);
-    // Codegen too (not only the analysis `--lint` runs): some fixtures are
-    // rejected by codegen emitting `@compileError`, which the analysis would
-    // never see.
-    var result = vera.analyze(gpa, source, .{
-        .file_name = f.path,
-        .include_dirs = &.{ f.dir(), harness.include_dir },
-        // The suite's convention: a source includes the annex D files it uses.
-        .require_std_includes = true,
-        // Annex E.2: the fixture's `//! spice` cards, read as a netlist.
-        .spice_netlist = d.harness.spice,
-        .spice_path = f.path,
-        .discipline_resolution = d.harness.discipline_resolution,
-    }, &diags) catch |err| {
-        if (err == error.OutOfMemory) {
-            diags.deinit(gpa);
-            return error.OutOfMemory;
+// ---- private ----
+
+/// One rendered diagnostic: its headline's code and the text up to the next
+/// headline (snippet, carets, notes).
+const Block = struct { code: []const u8, is_error: bool, text: []const u8 };
+
+/// The blocks of a rendered stream. A headline is a line `error[CODE]: ...`
+/// or `warning[CODE]: ...` (the bracketed spelling, never a fixed width); a
+/// block ends at the next line that starts with `error`, `warning` or `===`,
+/// which also cuts off the driver's `error: could not compile` footer.
+fn blocks(arena: std.mem.Allocator, text: []const u8) ![]const Block {
+    var list: std.ArrayList(Block) = .empty;
+    var at: usize = 0;
+    var start: ?usize = null;
+    var code: []const u8 = "";
+    var is_error = false;
+    while (at <= text.len) {
+        const end = std.mem.findScalarPos(u8, text, at, '\n') orelse text.len;
+        const line = text[at..end];
+        const err = std.mem.startsWith(u8, line, "error");
+        if (err or std.mem.startsWith(u8, line, "warning") or std.mem.startsWith(u8, line, "===")) {
+            if (start) |s| try list.append(arena, .{ .code = code, .is_error = is_error, .text = text[s..at] });
+            start = null;
+            const open = std.mem.findScalar(u8, line, '[');
+            const close = std.mem.findScalar(u8, line, ']');
+            if (open != null and close != null and open.? < close.? and std.mem.startsWith(u8, line[close.? + 1 ..], ":")) {
+                start = at;
+                code = line[open.? + 1 .. close.?];
+                is_error = err;
+            }
         }
-        return .{ .refused = .{ .error_name = @errorName(err), .diags = diags } };
-    };
-    defer result.deinit(gpa);
-
-    if (diags.failed()) {
-        return .{ .refused = .{ .error_name = "DiagnosticsReported", .diags = diags } };
+        at = end + 1;
     }
-
-    var generated = result.generate(gpa, .{}, &diags) catch |err| {
-        if (err == error.OutOfMemory) {
-            diags.deinit(gpa);
-            return error.OutOfMemory;
-        }
-        return .{ .refused = .{ .error_name = @errorName(err), .diags = diags } };
-    };
-    if (diags.failed()) {
-        generated.deinit(gpa);
-        return .{ .refused = .{ .error_name = "DiagnosticsReported", .diags = diags } };
-    }
-    // The compiler's own flag, not a text search: a kernel may carry
-    // `@compileError` in a guard that never fires (`$table_model`'s does).
-    if (generated.refused) {
-        // The GPA-owned text moves into the failure, which frees it.
-        return .{ .refused = .{
-            .error_name = "GeneratedCompileError",
-            .diags = diags,
-            .generated = generated.output.text,
-        } };
-    }
-
-    defer generated.deinit(gpa);
-    diags.deinit(gpa);
-    return .{ .accepted = generated.output.text.len };
+    if (start) |s| try list.append(arena, .{ .code = code, .is_error = is_error, .text = text[s..] });
+    return list.items;
 }
 
-/// `//! warn`: every pattern names a warning in `bag`. `//! nowarn`: `bag`
-/// holds no warning. Detail goes to `w` on a miss.
-pub fn warningsMet(bag: *vera.diag.Bag, f: Fixture, d: tb.Spec, w: *Io.Writer) !bool {
-    for (d.harness.warn) |pattern| {
-        for (0..bag.count()) |i| {
-            if (bag.at(i).severity == .warning and diagSays(bag, i, pattern)) break;
-        } else {
-            try w.print("FAIL {s}: no warning matches: \"{s}\"\n", .{ f.path, pattern });
-            vera.diag.render(bag, w, .{ .explain_hint = false, .summary = false }) catch {};
-            return false;
-        }
-    }
-    if (d.harness.nowarn and bag.count() != 0) {
-        try w.print("FAIL {s}: `//! nowarn`, and the compile warned:\n", .{f.path});
-        vera.diag.render(bag, w, .{ .explain_hint = false, .summary = false }) catch {};
-        return false;
-    }
+/// Whether block `b` says `pattern`: its code when `pattern` is one, any
+/// block for the two phase labels the in-process judge derived from a stage
+/// (the driver does not print stages), else a substring of the rendered text.
+fn says(b: Block, pattern: []const u8) bool {
+    if (isCode(pattern)) return std.mem.eql(u8, b.code, pattern);
+    if (std.mem.eql(u8, pattern, "DiagnosticsReported") or std.mem.eql(u8, pattern, "ParseError")) return true;
+    return std.mem.find(u8, b.text, pattern) != null;
+}
+
+fn anySays(bs: []const Block, pattern: []const u8) bool {
+    for (bs) |b| if (says(b, pattern)) return true;
+    return false;
+}
+
+/// Whether some pattern names error block `b` (warnings are not second errors).
+fn named(b: Block, patterns: []const []const u8) bool {
+    if (!b.is_error) return true;
+    for (patterns) |p| if (says(b, p)) return true;
+    return false;
+}
+
+/// `E0313`, `W0650`: a letter and digits.
+fn isCode(pattern: []const u8) bool {
+    if (pattern.len < 2 or (pattern[0] != 'E' and pattern[0] != 'W')) return false;
+    for (pattern[1..]) |c| if (!std.ascii.isDigit(c)) return false;
     return true;
 }
 
-// ---- private ----
-
-/// Whether the failure matches a `//! reject` pattern: a code, an error name,
-/// `@compileError` text, a diagnostic substring, or a phase label derived from
-/// the failure:
-///   `DiagnosticsReported`  the failure carries at least one diagnostic.
-///   `ParseError`           every diagnostic came from preprocess or parse.
-fn failureContains(f: Failure, pattern: []const u8) bool {
-    if (asCode(pattern) != null) {
-        for (0..f.diags.count()) |i| if (diagSays(&f.diags, i, pattern)) return true;
-        return false;
-    }
-    if (std.mem.find(u8, f.error_name, pattern) != null) return true;
-    if (f.generated) |g| if (std.mem.find(u8, g, pattern) != null) return true;
-
-    if (!f.diags.isEmpty()) {
-        if (std.mem.eql(u8, pattern, "DiagnosticsReported")) return true;
-        if (std.mem.eql(u8, pattern, "ParseError")) {
-            for (0..f.diags.count()) |i| switch (f.diags.at(i).stage) {
-                .preprocess, .parse => {},
-                .lower, .proof, .codegen, .run => return false,
-            };
-            return true;
-        }
-    }
-    for (0..f.diags.count()) |i| if (diagSays(&f.diags, i, pattern)) return true;
-    return false;
-}
-
-/// Does diagnostic `i` say `pattern`: its code when `pattern` is one, else a
-/// substring of its message, point, catalogue title or a note.
-fn diagSays(bag: *const vera.diag.Bag, i: usize, pattern: []const u8) bool {
-    const d = bag.at(i);
-    if (asCode(pattern)) |want| return d.code == want;
-    // The title too: much wording lives in `Info.title`, not the message.
-    if (std.mem.find(u8, d.message, pattern) != null) return true;
-    if (std.mem.find(u8, d.point, pattern) != null) return true;
-    if (std.mem.find(u8, vera.diag.info(d.code).title, pattern) != null) return true;
-    var nbuf: [vera.diag.max_children]vera.diag.Note = undefined;
-    for (bag.notes(d, &nbuf)) |n| {
-        if (std.mem.find(u8, n.text, pattern) != null) return true;
-    }
-    return false;
-}
-
-/// A directive is either a CODE (`E0313`, `W0650`) or a message substring.
-///
-/// Codes are preferred: they are stable and pin which rule fired.
-fn asCode(pattern: []const u8) ?vera.diag.Code {
-    if (pattern.len != 5) return null;
-    if (pattern[0] != 'E' and pattern[0] != 'W') return null;
-    for (pattern[1..]) |c| if (!std.ascii.isDigit(c)) return null;
-    return std.meta.stringToEnum(vera.diag.Code, pattern);
-}
-
-fn printDiags(f: Failure, w: *Io.Writer) !void {
-    // Render the real thing, so a failing fixture shows exactly what a user
-    // would see — snippet, carets, notes and all. Colour is off: this output is
-    // read from a log as often as from a terminal.
-    var bag = f.diags;
-    vera.diag.render(&bag, w, .{ .explain_hint = false, .summary = false }) catch {};
-    // A `@compileError` carries the whole reason; without it
-    // "GeneratedCompileError" says nothing about WHICH construct codegen refused.
-    if (f.generated) |g| {
-        var rest = g;
-        while (std.mem.find(u8, rest, "@compileError")) |at| {
-            const line_end = std.mem.findScalar(u8, rest[at..], '\n') orelse rest.len - at;
-            try w.print("  codegen: {s}\n", .{rest[at .. at + line_end]});
-            rest = rest[at + line_end ..];
-        }
-    }
+test "blocks split at headlines and drop the footer" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const bs = try blocks(arena_state.allocator(), "warning[W0650]: slow\n  --> a:1\n\nerror[E0517]: bad `x`\n  | x\n\nerror: could not compile due to 1 previous error(s)\n");
+    try std.testing.expectEqual(@as(usize, 2), bs.len);
+    try std.testing.expectEqualStrings("E0517", bs[1].code);
+    try std.testing.expect(bs[1].is_error and !bs[0].is_error);
+    try std.testing.expect(says(bs[1], "bad `x`") and !says(bs[1], "could not compile"));
+    try std.testing.expect(says(bs[1], "E0517") and !says(bs[1], "E0501"));
+    try std.testing.expect(named(bs[0], &.{}) and !named(bs[1], &.{"E0501"}));
 }

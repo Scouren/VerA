@@ -1,8 +1,9 @@
 //! VerA's output in the reference tools (`test-external`: verilator,
 //! iverilog and yosys on `--emit-verilog` and `--emit-rtlil`), and the
 //! output checks that need no tool: `--emit-verilog`'s pinned text and
-//! refusals, `--emit-so` naming its source, E1013's size refusal. Analog
-//! builds only; `build.zig` calls `add` once.
+//! refusals (`golden` holds every fixture's `--emit-verilog` to a recording),
+//! `--emit-so` naming its source, E1013's size refusal. Analog builds only;
+//! `build.zig` calls `add` once.
 //!
 //! Contents:
 //! - `pub fn add(g: Graph) void`

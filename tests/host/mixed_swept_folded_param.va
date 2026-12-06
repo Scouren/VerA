@@ -1,0 +1,16 @@
+// VAMS §6.3.4: a swept card value reaches the digital half only through a
+// parameter row it reads at run time; `w` here also sizes `r`, a range the
+// digital half fixed at elaboration (w = 4). The second card (w = 8) would
+// run it stale, so the mixed runner must refuse that point (exit 1, "LRM
+// 6.3.4"), never print 4 bits as if they were 8.
+//! psweep w = 4, 8
+//! analysis tran
+//! time 0, 1n
+`timescale 1ns/1ns
+module mixed_swept_folded_param(p);
+  inout p; electrical p;
+  parameter integer w = 4;
+  reg [w-1:0] r;
+  initial begin r = 0; r = ~r; #1 $display("width %0d r=%b", w, r); end
+  analog I(p) <+ 0.0;
+endmodule

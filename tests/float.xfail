@@ -1,0 +1,256 @@
+# test-float's known failures (tests/float.zig), one line per
+# unit, the path under tests/conformance/tests:
+#   `<path> <unit> no-witness <why>`: a `.strict` unit (a W0650) for which the
+#   witness search finds no legal input that makes its slice non-finite: its
+#   strict build is speed lost without a shown cause (perf.md PF8), or the
+#   search is too weak to show it.
+#   `<path> <unit> no-run <why>`: a proved unit no `Air.interp` run of which
+#   completes (a call it cannot answer), so its falsification checks nothing.
+# A listed unit whose certificate holds, or that fails another way, fails the
+# run until its line goes; under -Dfull-oracles so does a line naming a unit
+# not in the corpus. Recorded by R1 from `test-float -Dfull-oracles` at
+# old-final's compiler (src/ and lib/ unchanged since).
+spice/limit_fet.va 0 no-witness no legal input makes the unit's slice non-finite
+spice/limit_pnjlimds_dangling_returns_probe.va 2 no-witness no legal input makes the unit's slice non-finite
+spice/limit_pnj.va 0 no-witness no legal input makes the unit's slice non-finite
+spice/limit_vds.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/annex_a_syntax/behavioral_statements.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/annex_a_syntax/system_task_null_argument_space.va 0 no-run no run completed: Unsupported at callee str$cmp
+verilog-a/annex_g_change_history/generate_replaced_by_analog_for.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/annex_g_change_history/generate_replaced_by_analog_for.va 1 no-witness no legal input makes the unit's slice non-finite
+verilog-a/annex_g_change_history/generate_replaced_by_analog_for.va 2 no-witness no legal input makes the unit's slice non-finite
+verilog-a/annex_g_change_history/generate_replaced_by_analog_for.va 3 no-witness no legal input makes the unit's slice non-finite
+verilog-a/annex_h_glossary/nonlinear_nr_relationship.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch02_lexical/system_identifiers.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch03_data_types/integer_parameter_precision_control.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch03_data_types/natureless_domainless_port_compatibility.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch03_data_types/natureless_domainless_port_compatibility.va 2 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch03_data_types/parameter_types.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch03_data_types/time_realtime_parameters.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch04_expressions/absdelay_ac_phase.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch04_expressions/absdelay_ac_phase.va 1 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch04_expressions/absdelay_ac_phase.va 2 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch04_expressions/absdelay_ac_phase.va 3 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch04_expressions/absdelay.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch04_expressions/ac_stim_dynamic_magnitude.va 1 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch04_expressions/ac_stim_long_node_names.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch04_expressions/ac_stim.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch04_expressions/correlated_noise.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch04_expressions/ddx_flow_column_in_eval.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch04_expressions/ddx_flow_column_in_eval.va 2 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch04_expressions/ddx_in_noise_power.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch04_expressions/ddx.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch04_expressions/divisor_unproven_accepted.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch04_expressions/filter_parameter_arrays.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch04_expressions/flicker_psd_frequency.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch04_expressions/function_array_inout_pattern_actual.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch04_expressions/function_array_inout_pattern.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch04_expressions/function_array_slice_actuals.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch04_expressions/idt_hold_revert.va 1 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch04_expressions/idt_reset_rejected.va 2 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch04_expressions/laplace_ac_response.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch04_expressions/laplace_ac_response.va 1 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch04_expressions/laplace_ac_response.va 2 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch04_expressions/laplace_ac_response.va 3 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch04_expressions/laplace_np_real_pole_zero_imaginary.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch04_expressions/laplace_unpaired_complex_root_rejected.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch04_expressions/laplace_zd_conjugate_zeros.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch04_expressions/laplace_zd_unpaired_zero_rejected.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch04_expressions/laplace_zp_lrm_example.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch04_expressions/laplace_zp_parameter_roots_ac.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch04_expressions/laplace_zp_parameter_roots_ac.va 1 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch04_expressions/last_crossing_directions.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch04_expressions/last_crossing.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch04_expressions/limexp.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch04_expressions/modulo_integer_dynamic_nonzero.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch04_expressions/modulo_integer_dynamic.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch04_expressions/modulo_integer_dynamic_zero.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch04_expressions/modulo_integer_parameter.va 0 no-run no run completed: NoValue
+verilog-a/ch04_expressions/modulo_real_dynamic_zero.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch04_expressions/modulus_by_zero_rejected.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch04_expressions/noise_generator_without_branch_rejected.va 1 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch04_expressions/noise_source_inside_array_pattern_argument.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch04_expressions/noise_table_duplicate_frequency_rejected.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch04_expressions/noise_table_file_comments_and_newlines.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch04_expressions/noise_table_file_name_parameter.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch04_expressions/noise_table_file_name_variable_rejected.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch04_expressions/operator_under_constant_condition.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch04_expressions/real_modulus_zero_rejected.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch04_expressions/reject_4_5_11_1_laplace_zp_parameter_roots.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch04_expressions/reject_4_5_11_3_laplace_np_unpaired_pole.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch04_expressions/reject_4_5_12_1_zi_zp_unpaired_zero.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch04_expressions/reject_4_5_12_2_zi_zd_unpaired_zero.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch04_expressions/reject_4_5_12_3_zi_np_unpaired_pole.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch04_expressions/reject_4_6_4_4_noise_table_log_duplicate_frequency.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch04_expressions/rollback_a04_rollback_ops.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch04_expressions/shift_negative_count.va 0 no-run no run completed: NoValue
+verilog-a/ch04_expressions/slew.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch04_expressions/tan.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch04_expressions/transcendental_math.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch04_expressions/transition_interrupted_falling_higher.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch04_expressions/transition_interrupted_falling_lower.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch04_expressions/transition_interrupted_rising_higher.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch04_expressions/transition_interrupted_rising.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch04_expressions/transition_transport_delay.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch04_expressions/transition.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch04_expressions/zi_ac_response.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch04_expressions/zi_ac_response.va 1 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch04_expressions/zi_ac_response.va 2 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch04_expressions/zi_ac_response.va 3 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch04_expressions/zi_ac_response.va 4 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch04_expressions/zi_negative_transition_time_rejected.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch05_analog_behavior/absdelay_short_delay.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch05_analog_behavior/batch_per_instance_state.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch05_analog_behavior/event_cross_fires_on_a_time_grid.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch05_analog_behavior/event_timer_enable.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch05_analog_behavior/event_timer.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch05_analog_behavior/for_loop.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch05_analog_behavior/hierarchical_access_unsupported.va 3 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch05_analog_behavior/hierarchical_contribution_unsupported.va 1 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch05_analog_behavior/jump_continue.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch05_analog_behavior/jump_in_function_binds_function_loop.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch05_analog_behavior/repeat_count_evaluated_once.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch05_analog_behavior/repeat_loop.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch05_analog_behavior/repeat_single.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch05_analog_behavior/timer_enable_integer.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch05_analog_behavior/vector_access.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch05_analog_behavior/vera_timepoint_held_history.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch05_analog_behavior/while_loop.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch06_hierarchy/geometric_system_parameters.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch06_hierarchy/mfactor_divides_named_branch_potential_noise_power.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch06_hierarchy/mfactor_divides_potential_noise_power.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch06_hierarchy/mfactor_flow_noise.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch06_hierarchy/mfactor_potential_noise.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch06_hierarchy/oomr_function_unsupported.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch06_hierarchy/port_select_genvar_index.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch06_hierarchy/port_select_genvar_index.va 1 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch06_hierarchy/port_select_genvar_index.va 2 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch06_hierarchy/port_select_genvar_index.va 3 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch06_hierarchy/port_select_genvar_index.va 4 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch06_hierarchy/port_select_genvar_index.va 5 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch06_hierarchy/port_select_genvar_index.va 6 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch06_hierarchy/port_select_genvar_index.va 7 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch06_hierarchy/port_select_ordered_of_a_parent_port.va 2 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch06_hierarchy/port_select_ordered_of_a_parent_port.va 3 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch06_hierarchy/three_dependent_parameters.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch08_scheduling/nonlinear_safe.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch08_scheduling/timer_wakeup.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch09_system_tasks/analog_decimal_is_auto_sized.va 0 no-run no run completed: Unsupported at callee str$cmp
+verilog-a/ch09_system_tasks/analog_radix_of_integer_expression_is_32_bits.va 0 no-run no run completed: Unsupported at callee str$cmp
+verilog-a/ch09_system_tasks/angle.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch09_system_tasks/bitstoreal.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch09_system_tasks/conversion_functions.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch09_system_tasks/display_argument_runs.va 0 no-run no run completed: Unsupported at callee str$cmp
+verilog-a/ch09_system_tasks/display_c_format_flags.va 0 no-run no run completed: Unsupported at callee str$cmp
+verilog-a/ch09_system_tasks/display_radix_of_integer_is_32_bits.va 0 no-run no run completed: Unsupported at callee str$cmp
+verilog-a/ch09_system_tasks/duplicate_points.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch09_system_tasks/error_extrapolation_is_fatal.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch09_system_tasks/geometry_card_mfactor_outside_domain_is_fatal.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch09_system_tasks/hflip.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch09_system_tasks/hierarchical_parameters.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch09_system_tasks/integer_default_fields.va 0 no-run no run completed: Unsupported at callee str$cmp
+verilog-a/ch09_system_tasks/l_format_library_cell.va 0 no-run no run completed: Unsupported at callee str$cmp
+verilog-a/ch09_system_tasks/limit_fetlim_with_vth.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch09_system_tasks/limit_initialize_limiting.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch09_system_tasks/limit_named.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch09_system_tasks/limit_too_few_arguments_returns_probe.va 1 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch09_system_tasks/limit_too_many_arguments_returns_probe.va 1 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch09_system_tasks/limit_under_if_returns_probe.va 1 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch09_system_tasks/limit_unknown_algorithm_returns_probe.va 1 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch09_system_tasks/limit_user_function_multiple_sites.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch09_system_tasks/limit_user_function_multiple_sites.va 1 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch09_system_tasks/limit_user_function_previous_iterate.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch09_system_tasks/limit_with_derivative.va 1 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch09_system_tasks/limit_with_derivative.va 2 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch09_system_tasks/limit_with_derivative.va 3 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch09_system_tasks/math_trig.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch09_system_tasks/m_format_hierarchical_name.va 0 no-run no run completed: Unsupported at callee str$cmp
+verilog-a/ch09_system_tasks/null_argument_consumed_by_s.va 0 no-run no run completed: Unsupported at callee str$cmp
+verilog-a/ch09_system_tasks/numeric_string_local_width.va 0 no-run no run completed: Unsupported at callee str$cmp
+verilog-a/ch09_system_tasks/numeric_string.va 0 no-run no run completed: Unsupported at callee str$cmp
+verilog-a/ch09_system_tasks/numeric_string_width.va 0 no-run no run completed: Unsupported at callee str$cmp
+verilog-a/ch09_system_tasks/percent_escape_prints_one_percent.va 0 no-run no run completed: Unsupported at callee str$cmp
+verilog-a/ch09_system_tasks/rdist_positive_mean_at_run_time.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch09_system_tasks/rdist_zero_mean_at_run_time_is_an_error.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch09_system_tasks/real_conversion_rounds_half_to_even.va 0 no-run no run completed: Unsupported at callee str$cmp
+verilog-a/ch09_system_tasks/real_flags_sign_before_zero_fill.va 0 no-run no run completed: Unsupported at callee str$cmp
+verilog-a/ch09_system_tasks/real_format_fields.va 0 no-run no run completed: Unsupported at callee str$cmp
+verilog-a/ch09_system_tasks/real_g_conversion_is_significant_digits.va 0 no-run no run completed: Unsupported at callee str$cmp
+verilog-a/ch09_system_tasks/real_hash_flag_e_always_prints_the_point.va 0 no-run no run completed: Unsupported at callee str$cmp
+verilog-a/ch09_system_tasks/real_hash_flag_f_always_prints_the_point.va 0 no-run no run completed: Unsupported at callee str$cmp
+verilog-a/ch09_system_tasks/real_hash_flag_g_keeps_trailing_zeros.va 0 no-run no run completed: Unsupported at callee str$cmp
+verilog-a/ch09_system_tasks/sformat_32_conversions.va 0 no-run no run completed: Unsupported at callee str$cmp
+verilog-a/ch09_system_tasks/sformat_33_conversions.va 0 no-run no run completed: Unsupported at callee str$cmp
+verilog-a/ch09_system_tasks/sformat_field_width_over_4096.va 0 no-run no run completed: Unsupported at callee str$cmp
+verilog-a/ch09_system_tasks/sformat_runtime_width_past_its_row_rejected.va 0 no-run no run completed: Unsupported at callee str$cmp
+verilog-a/ch09_system_tasks/sformat_runtime_width_within_its_row.va 0 no-run no run completed: Unsupported at callee str$cmp
+verilog-a/ch09_system_tasks/simparam_str_analysis_name_host_table.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch09_system_tasks/spline_derivative_reaches_the_solver.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch09_system_tasks/sscanf_conversion_rules.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch09_system_tasks/string_formatting.va 0 no-run no run completed: Unsupported at callee str$cmp
+verilog-a/ch09_system_tasks/swrite_s_with_argument.va 0 no-run no run completed: Unsupported at callee str$cmp
+verilog-a/ch09_system_tasks/table_model_array_control.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch09_system_tasks/table_model_assignment_pattern_arrays.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch09_system_tasks/table_model_lrm_sample_set.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch09_system_tasks/table_model.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch09_system_tasks/table_non_numeric_entry_errors_at_first_call.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch09_system_tasks/table_snapshot_collapse.va 2 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch09_system_tasks/table_snapshot_function.va 1 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch09_system_tasks/table_snapshot_per_instance.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch09_system_tasks/table_snapshot_per_instance.va 1 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch09_system_tasks/table_snapshot.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch09_system_tasks/tan.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch09_system_tasks/temperature_vt.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch09_system_tasks/vflip.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch09_system_tasks/xposition.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch09_system_tasks/yposition.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/ch10_directives/predefined_compact_modeling.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/combined/loop_case_system_message.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/combined/temperature_diode.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/exhaustive/diode.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/exhaustive/idt_integral.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-a/exhaustive/idt_integral.va 1 no-witness no legal input makes the unit's slice non-finite
+verilog-a/exhaustive/idt_integral.va 2 no-witness no legal input makes the unit's slice non-finite
+verilog-a/exhaustive/idt_integral.va 3 no-witness no legal input makes the unit's slice non-finite
+verilog-a/exhaustive/idt_integral.va 4 no-witness no legal input makes the unit's slice non-finite
+verilog-a/exhaustive/idt_integral.va 5 no-witness no legal input makes the unit's slice non-finite
+verilog-a/exhaustive/idt_integral.va 6 no-witness no legal input makes the unit's slice non-finite
+verilog-a/exhaustive/idt_integral.va 7 no-witness no legal input makes the unit's slice non-finite
+verilog-a/exhaustive/loop_two_units.va 1 no-witness no legal input makes the unit's slice non-finite
+verilog-a/exhaustive/voltage_source.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-ams/annex_c_analog_subset/real_value_port_accepted.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-ams/ch03_data_types/wreal_net_undriven_zero_and_driven.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-ams/ch03_data_types/wreal_wire_port_merge.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-ams/ch05_analog_behavior/absdelta_interpolated_events.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-ams/ch05_analog_behavior/absdelta_samples_analog_changes.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-ams/ch06_hierarchy/real_valued_wreal_port.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-ams/ch07_mixed_signal/absdelta_interpolated_a2d.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-ams/ch07_mixed_signal/absdelta_samples_an_analog_signal.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-ams/ch07_mixed_signal/analog_event_variable_drives_wreal_assign.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-ams/ch07_mixed_signal/analog_probe_in_a_digital_expression.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-ams/ch07_mixed_signal/display_binary_operand_analog.va 0 no-run no run completed: Unsupported at callee str$cmp
+verilog-ams/ch07_mixed_signal/prim_connect_enable_gate.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-ams/ch07_mixed_signal/prim_connect_mos_switch.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-ams/ch07_mixed_signal/prim_connect_mos_switch.va 2 no-witness no legal input makes the unit's slice non-finite
+verilog-ams/ch07_mixed_signal/prim_connect_noutput_gate.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-ams/ch07_mixed_signal/prim_connect_noutput_gate.va 1 no-witness no legal input makes the unit's slice non-finite
+verilog-ams/ch07_mixed_signal/prim_connect_noutput_gate.va 2 no-witness no legal input makes the unit's slice non-finite
+verilog-ams/ch07_mixed_signal/prim_connect_pass_switch.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-ams/ch07_mixed_signal/prim_connect_pass_switch.va 1 no-witness no legal input makes the unit's slice non-finite
+verilog-ams/ch07_mixed_signal/prim_connect_pull.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-ams/ch07_mixed_signal/prim_connect_pull.va 1 no-witness no legal input makes the unit's slice non-finite
+verilog-ams/ch07_mixed_signal/prim_connect_unnamed.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-ams/ch07_mixed_signal/prim_connect_unnamed.va 1 no-witness no legal input makes the unit's slice non-finite
+verilog-ams/ch07_mixed_signal/prim_connect_unnamed.va 2 no-witness no legal input makes the unit's slice non-finite
+verilog-ams/ch07_mixed_signal/prim_connect_unnamed.va 3 no-witness no legal input makes the unit's slice non-finite
+verilog-ams/ch11_vpi/assignment_loop_objects.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-ams/ch11_vpi/potential_contribution_object.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-ams/ch11_vpi/process_statement_objects.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-ams/ch12_vpi_routines/analog_systf_resistor_call.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-ams/ch12_vpi_routines/analog_systf_sampler_call.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-ams/ch12_vpi_routines/dc_divider.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-ams/ch12_vpi_routines/env_probe.va 1 no-witness no legal input makes the unit's slice non-finite
+verilog-ams/ch12_vpi_routines/sampnhold.va 1 no-witness no legal input makes the unit's slice non-finite
+verilog-ams/ch12_vpi_routines/square_law.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-ams/ch12_vpi_routines/systf_devices.va 0 no-witness no legal input makes the unit's slice non-finite
+verilog-ams/ch12_vpi_routines/systf_devices.va 1 no-witness no legal input makes the unit's slice non-finite

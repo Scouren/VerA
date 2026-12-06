@@ -71,6 +71,8 @@ jobs:
         run: |
           nix develop .#external -c zig build test-external 2>&1 | tee external-tools.txt
           exit "${PIPESTATUS[0]}"
+      - name: RTLIL equivalence (rtlil-equiv)
+        run: nix develop .#external -c zig build rtlil-equiv
       - name: Job summary
         if: always()
         run: |

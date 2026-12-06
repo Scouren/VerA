@@ -1,3 +1,3 @@
-$ "$(vera --emit-exe --state=2 xstate.v)"
-note: --two-state is not IEEE 1364 §3.2/§4.1 4-state simulation; output differs wherever an x or z would have arisen
-r = 0000, w = 0000, r + 1 = 0001, r == 0 is 1
+$ vera --emit-exe --state=2 xstate.v
+error: `--state=2`: the .v executable is IEEE 1364 §4.1 4-state; it has no 2-state mode
+(exit 2)

@@ -70,7 +70,7 @@ pub const vera_validate_contract = true;
 
 const contract = @import("contract");
 
-/// The `--dyn` hook (`src/zigbuild/shim.zig`): exports `bench_evalq`
+/// The `--dyn` hook (`old-final:src/zigbuild/shim.zig`): exports `bench_evalq`
 /// for `D`. `name` is unused: one device per `.so`, under a fixed symbol.
 pub fn exportDevice(comptime D: type, comptime name: []const u8) void {
     _ = name;
@@ -222,7 +222,7 @@ def quantile(sorted_vals, p):
 
 
 def speed(strict, sweep):
-    rows = tsv(strict, "fixture\tdemands\tvera_ns\tvera_out\tvera_ok")
+    rows = tsv(strict, "fixture\tdemands\tvera_ns\tvera_ok")
     fx = [{"path": r["fixture"], "demands": r["demands"], "ns": int(r["vera_ns"]),
            "ok": r["vera_ok"] == "1"} for r in rows if r["vera_ns"].isdigit()]
     chapters = {}
@@ -259,7 +259,7 @@ def time_models(models, reps, scratch):
     Median of `reps`. The front end alone (`--emit-zig`) is timed too, so the
     split between VerA and the Zig compile of its output is visible."""
     vera = ROOT / "zig-out/bin/vera"
-    contract = ROOT / "lib/contract.zig"
+    contract = ROOT / "lib/std/contract.zig"
     dyn, noop = scratch / "dyn.zig", scratch / "noop.zig"
     dyn.write_text(DYN)
     noop.write_text(NOOP_DYN)
@@ -467,7 +467,7 @@ def render(d):
     # --- Speed -------------------------------------------------------------
     o.append("<h2 id=speed>Speed</h2>")
     o.append(f"<p class=note>Suite timing table: {E(s['header'])}. One accept/reject compilation per fixture, "
-             "source in, device text out.</p><div class=tiles>")
+             "one `vera --check` process.</p><div class=tiles>")
     for r in s["summary"]:
         for k in ("p50_ns", "p90_ns", "p99_ns", "max_ns"):
             o.append(tile(fmt_ns(int(r[k])), f"{k[:-3]} compile time, {r['n']} fixtures"))
@@ -773,7 +773,7 @@ def main(argv):
                  "generated": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
                  "zig": zig, "machine": machine(), "load": load(),
                  "commands": [" ".join(c) for c in SUITES.values()]
-                 + ([f"vera --emit-so --contract lib/contract.zig --dyn dyn.zig (report.py's DYN) -I {args.models} --work-dir out <model>.va"
+                 + ([f"vera --emit-so --contract lib/std/contract.zig --dyn dyn.zig (report.py's DYN) -I {args.models} --work-dir out <model>.va"
                      f"  (x{args.reps}, median; and vera --emit-zig)"] if args.models else [])},
         "measures": measures,
         "gaps": {"xfail": xfail + vpi_xfails(), "defects": open_defects(), "vague": vague_open()},

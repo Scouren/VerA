@@ -5,6 +5,9 @@
 #   certify   every Jacobian entry against a central difference (L4a)
 #   determinism  every fixture's --emit-zig three times, byte-compared (L11)
 #   sweep     the footprint and speed scaling table (reports, never gates)
+#   oracles   the nightly-size oracles: every pinless .v device stepped
+#             against `vera --run` (test-vdev-run), the Air passes' and the
+#             float certificates' full sweeps (-Dfull-oracles)
 #
 # GitHub disables a schedule after 60 days without repository activity: a
 # quiet stretch needs one workflow_dispatch run, or the nightly stops.
@@ -55,6 +58,18 @@ jobs:
         run: |
           nix develop -c zig build -Doptimize=ReleaseFast install
           nix develop -c python3 tools/conformance.py determinism zig-out/bin/vera
+
+      - name: Every .v device against vera --run (test-vdev-run)
+        continue-on-error: true
+        run: nix develop -c zig build test-vdev-run
+
+      - name: Air passes, full sweep (test-air-passes)
+        continue-on-error: true
+        run: nix develop -c zig build test-air-passes -Dfull-oracles
+
+      - name: Float certificates, every fixture (test-float)
+        continue-on-error: true
+        run: nix develop -c zig build test-float -Dfull-oracles
 
       - name: Footprint and speed sweep (reports)
         continue-on-error: true

@@ -1,0 +1,8 @@
+# exe-old commit ac539d31d4373c3919a31a76f65991f91b453752 zig 0.18.0-dev.349+parallel-sema cpu AMD Ryzen 9 3950X 16-Core Processor date 2026-12-05 command: BENCH_RECORD=FILE tools/bench_exe.sh 5 (old native median seconds; sha256 of stdout minus the $finish line; des prints nothing, so its hash is the empty-input hash)
+design	old_s	stdout_sha256
+lfsr	0.44	cc54a9314fc8e9df8f83e0068532c2cbda81fcd1af2770e3f1c1efe02082590b
+cpu	0.28	fdf6138e8521cc7797a51c9ea740f01674eeee152ce6183d1f246e5c85943fbf
+pic	0.97	1ca1b1e94361d21917a137135fcb084e07deecc99e776b3260a1185bcb54c1a8
+des	0.60	e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+mult16	0.13	79330f68c500bf8c3edf3a88d905024d65a16c74fcefecf503f1bff5694da423
+div16	0.09	6df2fa2eb849ccfb2e33ae1f695514e521b0e5d3cc8141f30256d460cf8bf0ab

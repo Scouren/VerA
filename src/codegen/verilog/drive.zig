@@ -9,13 +9,15 @@
 //! - `pub const Contrib = enum(u32)`
 //! - `pub const Drive = struct`
 //! - `pub const Error = error{ OutOfMemory, Refused }`
-//! - `pub fn scan(scratch: Allocator, mir: *const Mir, lw: *const Lowered, pins: []const Pin, refusal: *Refusal) Error!Drive`
+//! - `pub fn scan(scratch: Allocator, air: *const Air, ip: *const InternPool, device: *const Device, names: []const []const u8, pins: []const Pin, refusal: *Refusal) Error!Drive`
 
 const std = @import("std");
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
-const Mir = @import("ir").Mir;
-const Lowered = @import("ir").Lowered;
+const Air = @import("air");
+const Device = Air.Device;
+const InternPool = @import("intern_pool");
+const Node = Device.Node;
 const ports = @import("ports.zig");
 const Pin = ports.Pin;
 const Refusal = @import("refusal.zig").Refusal;
@@ -30,7 +32,7 @@ comptime {
     assert(vars_max < 32);
 }
 
-/// Handle to a `Lowered.contributions` row; `.none` is "no such row".
+/// Handle to a `Device.contributions` row; `.none` is "no such row".
 pub const Contrib = enum(u32) { none = std.math.maxInt(u32), _ };
 
 /// The variables of the abstraction, allocated in the caller's scratch.
@@ -62,45 +64,47 @@ pub const Error = error{ OutOfMemory, Refused };
 /// Refuses, at the first contribution that is one: an indirect assignment, a
 /// row between unknowns that are not nets, a potential source from a rail
 /// to a signal or between two signals; then more variables than `vars_max`.
-/// `pins` has one entry per port.
-pub fn scan(scratch: Allocator, mir: *const Mir, lw: *const Lowered, pins: []const Pin, refusal: *Refusal) Error!Drive {
-    assert(pins.len == lw.num_ports);
-    assert(lw.num_ports <= lw.nodes.len);
-    const n_nodes = lw.nodes.len;
-    const names = lw.nodes.items(.name);
-    const kinds = lw.nodes.items(.kind);
+/// `pins` has one entry per port; `names` one per `device.nodes` row.
+pub fn scan(scratch: Allocator, air: *const Air, ip: *const InternPool, device: *const Device, names: []const []const u8, pins: []const Pin, refusal: *Refusal) Error!Drive {
+    assert(pins.len == device.num_ports);
+    assert(device.num_ports <= device.nodes.len);
+    assert(names.len == device.nodes.len);
+    const n_nodes = device.nodes.len;
+    const kinds = device.nodes.items(.kind);
+    const ground = @backingInt(Node.Index.ground);
 
     var driven: std.DynamicBitSetUnmanaged = try .initEmpty(scratch, n_nodes);
     // The `V(n) <+` row per `nodes` row, until the states are known.
     const source = try scratch.alloc(Contrib, n_nodes);
     @memset(source, .none);
-    for (lw.contributions.items, 0..) |c, ci| {
-        if (c.kind != .direct) return refusal.raise(.indirect_branch);
-        for ([_]u32{ @backingInt(c.hi), @backingInt(c.lo) }) |r| {
-            if (r == @backingInt(Lowered.ground)) continue;
+    const cs = device.contributions.slice();
+    for (cs.items(.kind), cs.items(.access), cs.items(.hi), cs.items(.lo), cs.items(.wrote), 0..) |kind, access, hi, lo, wrote, ci| {
+        if (kind != .direct) return refusal.raise(.indirect_branch);
+        for ([_]u32{ @backingInt(hi), @backingInt(lo) }) |r| {
+            if (r == ground) continue;
             if (kinds[r] != .net) return refusal.raise(.{ .not_a_net = names[r] });
         }
-        if (c.access == .flow) {
-            for ([_]u32{ @backingInt(c.hi), @backingInt(c.lo) }) |r| {
-                if (r != @backingInt(Lowered.ground) and !ports.isSupply(pins, r)) driven.set(r);
+        if (access == .flow) {
+            for ([_]u32{ @backingInt(hi), @backingInt(lo) }) |r| {
+                if (r != ground and !ports.isSupply(pins, r)) driven.set(r);
             }
             continue;
         }
         // §5.6.1.3: a row discarded on every path is no source; the flow
         // rows over its pair govern.
-        if (!(staticRetention(mir, c.wrote_val) orelse true)) continue;
-        const hi_rail = c.hi == Lowered.ground or ports.isSupply(pins, @backingInt(c.hi));
-        const lo_rail = c.lo == Lowered.ground or ports.isSupply(pins, @backingInt(c.lo));
+        if (!(staticRetention(air, ip, wrote) orelse true)) continue;
+        const hi_rail = hi == .ground or ports.isSupply(pins, @backingInt(hi));
+        const lo_rail = lo == .ground or ports.isSupply(pins, @backingInt(lo));
         // A rail against a rail is the supply itself.
         if (hi_rail and lo_rail) continue;
-        if (hi_rail) return refusal.raise(.{ .potential_from_first = .{ .hi = lw.nodeName(c.hi), .lo = names[@backingInt(c.lo)] } });
-        if (!lo_rail) return refusal.raise(.{ .potential_not_rail = .{ .hi = names[@backingInt(c.hi)], .lo = names[@backingInt(c.lo)] } });
-        source[@backingInt(c.hi)] = @fromBackingInt(@intCast(ci));
-        driven.set(@backingInt(c.hi));
+        if (hi_rail) return refusal.raise(.{ .potential_from_first = .{ .hi = if (hi == .ground) "gnd" else names[@backingInt(hi)], .lo = names[@backingInt(lo)] } });
+        if (!lo_rail) return refusal.raise(.{ .potential_not_rail = .{ .hi = names[@backingInt(hi)], .lo = names[@backingInt(lo)] } });
+        source[@backingInt(hi)] = @fromBackingInt(@intCast(ci));
+        driven.set(@backingInt(hi));
     }
 
     var vars: std.ArrayList(u32) = .empty;
-    for (0..lw.num_ports) |r| {
+    for (0..device.num_ports) |r| {
         if (!driven.isSet(r) and !ports.isSupply(pins, @intCast(r))) try vars.append(scratch, @intCast(r));
     }
     const inputs_len = vars.items.len;
@@ -118,13 +122,52 @@ pub fn scan(scratch: Allocator, mir: *const Mir, lw: *const Lowered, pins: []con
 
 // ---- private ----
 
-// §5.6.1.3 a direct row's retention when it is the same on every path, or
-// null when it is decided per evaluation (`codegen/plan/topology.zig`'s
-// `retention`, read off the MIR alone).
-fn staticRetention(mir: *const Mir, v: Mir.Value) ?bool {
-    return switch (mir.valueDef(mir.resolveAlias(v))) {
-        .float_const => |x| x != 0,
-        .int_const => |x| x != 0,
-        .undef, .str_const, .param_ref, .block_param, .inst_result => null,
+/// §5.6.1.3 a direct row's retention when it is the same on every path, or
+/// null when it is decided per evaluation (the old `staticRetention` over
+/// the MIR's SSA value, read off Air's slot): no `assign` to `wrote` is
+/// false; the last `assign` the body always runs, constant, with none under
+/// a `cond_br` or `loop` after it, is that constant; else null.
+fn staticRetention(air: *const Air, ip: *const InternPool, wrote: Air.Inst.Index) ?bool {
+    var r: Retention = .none;
+    retentionIn(air, ip, wrote, air.mainBody(), false, &r, 0);
+    return switch (r) {
+        .none => false,
+        .known => |b| b,
+        .varies => null,
     };
+}
+
+const Retention = union(enum) { none, known: bool, varies };
+
+fn retentionIn(air: *const Air, ip: *const InternPool, wrote: Air.Inst.Index, insts: []const Air.Inst.Index, ctl: bool, r: *Retention, depth: u32) void {
+    assert(depth <= Air.nesting_max);
+    const tags = air.instructions.items(.tag);
+    const datas = air.instructions.items(.data);
+    for (insts) |inst| {
+        const i = @backingInt(inst);
+        switch (tags[i]) {
+            .assign => {
+                if (datas[i].bin_op.lhs.toIndex() != wrote) continue;
+                const c: ?bool = if (datas[i].bin_op.rhs.toInterned()) |k| switch (ip.indexToKey(k)) {
+                    .int => |x| if (x.storage == .small) x.storage.small != 0 else true,
+                    .float => |x| x != 0,
+                    else => null, // else: no number
+                } else null;
+                r.* = if (ctl or c == null) .varies else .{ .known = c.? };
+            },
+            .block => {
+                const x = air.extraData(Air.Block, datas[i].ty_pl.payload);
+                retentionIn(air, ip, wrote, air.body(x.end, x.data.body_len), ctl, r, depth + 1);
+            },
+            .loop => {
+                const x = air.extraData(Air.Block, datas[i].ty_pl.payload);
+                retentionIn(air, ip, wrote, air.body(x.end, x.data.body_len), true, r, depth + 1);
+            },
+            .cond_br => {
+                const x = air.extraData(Air.CondBr, datas[i].pl_op.payload);
+                retentionIn(air, ip, wrote, air.body(x.end, x.data.then_body_len + x.data.else_body_len), true, r, depth + 1);
+            },
+            else => {}, // else: no body, no write to a slot
+        }
+    }
 }

@@ -8,6 +8,9 @@
     flake-utils.url = "github:numtide/flake-utils";
     zig-overlay.url = "github:mitchellh/zig-overlay";
     zig-overlay.inputs.nixpkgs.follows = "nixpkgs";
+    # The dev shells' Zig: the pinned snapshot plus parallel analysis and LLVM parts
+    # (0.18.0-dev.349+parallel-sema). No nixpkgs follows: that would build it from source.
+    zig-parallel.url = "github:OmarSiwy/Temp_Zig_Fork/parallel-sema-0.18-d924f83bf";
     # The conformance suite: its `conform` harness.
     conformance.url = "github:OpenFAT/VAMS-Conformance-Suite";
     conformance.inputs.nixpkgs.follows = "nixpkgs";
@@ -21,6 +24,7 @@
       nixpkgs-x86_64-darwin,
       flake-utils,
       zig-overlay,
+      zig-parallel,
       conformance,
     }:
     let
@@ -41,9 +45,27 @@
           lib,
           stdenv,
           makeWrapper,
+          fetchFromGitHub,
+          linkFarm,
           zig,
           zigJobs ? 2,
         }:
+        let
+          # build.zig.zon's dependencies, by the package hash it names, for
+          # `zig build --system`: the sandbox has no network, and Zig fetches
+          # nothing it is handed. Moves with build.zig.zon's pin.
+          zigDeps = linkFarm "vera-zig-deps" [
+            {
+              name = "gompute-2.0.1-YJVc1qpnBwB0ErFjFeEScf2h0NWIsQXpvbxPIiqx-RZI";
+              path = fetchFromGitHub {
+                owner = "OmarSiwy";
+                repo = "Gompute";
+                rev = "bd8800b6afcbfe6d2f6dd0e5552f16b3a69c0a01"; # v2.0.1
+                hash = "sha256-ihBuwypLwuIyvoP+r5NCeCSycDfuimUCPyxl07lvNDw=";
+              };
+            }
+          ];
+        in
         stdenv.mkDerivation {
           pname = "vera";
           version = "${treeVersion}-unstable-${builtins.substring 0 8 (self.lastModifiedDate or "19700101")}";
@@ -72,7 +94,7 @@
             # from, so native means static musl there: libvera-vpi.a then
             # loads a design with std's ElfDynLib, which applies no
             # relocations, and every analog VPI app segfaulted. Name glibc.
-            zig build install -j${toString zigJobs} -Doptimize=ReleaseFast -Dcpu=baseline ${lib.optionalString stdenv.hostPlatform.isLinux "-Dtarget=${stdenv.hostPlatform.parsed.cpu.name}-linux-gnu"} --prefix "$out"
+            zig build install --system ${zigDeps} -j${toString zigJobs} -Doptimize=ReleaseFast -Dcpu=baseline ${lib.optionalString stdenv.hostPlatform.isLinux "-Dtarget=${stdenv.hostPlatform.parsed.cpu.name}-linux-gnu"} --prefix "$out"
             ${wrapZig zig}
           '';
           meta = {
@@ -109,8 +131,11 @@
               if contract.archive or false then
                 ''
                   mkdir -p $out/share/vera
-                  tar -xzf ${fetchurl { inherit (contract) url sha256; }} -C $out/share/vera --strip-components=2 \
-                    VerA-${version}/lib/contract.zig VerA-${version}/lib/contract
+                  # The contract moved to lib/std/ after v0.x: try the new layout, then the old.
+                  tar -xzf ${fetchurl { inherit (contract) url sha256; }} -C $out/share/vera --strip-components=3 \
+                    VerA-${version}/lib/std/contract.zig VerA-${version}/lib/std/contract 2>/dev/null \
+                    || tar -xzf ${fetchurl { inherit (contract) url sha256; }} -C $out/share/vera --strip-components=2 \
+                      VerA-${version}/lib/contract.zig VerA-${version}/lib/contract
                 ''
               else
                 "install -Dm644 ${fetchurl { inherit (contract) url sha256; }} $out/share/vera/contract.zig"
@@ -161,27 +186,10 @@
         };
 
       smoke =
-        pkgs: vera:
+        pkgs: zig: vera:
         pkgs.runCommand "vera-smoke-${vera.version}" { nativeBuildInputs = [ vera ]; } ''
-          export ZIG_GLOBAL_CACHE_DIR=$TMPDIR/zig-cache
-          vera --help > /dev/null
-          test -s ${vera}/share/vera/contract.zig
-          # Every file the contract root imports sits beside it.
-          for f in $(sed -n 's|.*@import("\(contract/[^"]*\)").*|\1|p' ${vera}/share/vera/contract.zig); do
-            test -s ${vera}/share/vera/$f
-          done
-          cat > r.va <<'EOF'
-          `include "disciplines.vams"
-          module r(p, n);
-            inout p, n;
-            electrical p, n;
-            parameter real R = 1k;
-            analog I(p, n) <+ V(p, n) / R;
-          endmodule
-          EOF
-          vera --emit-zig r.va > r.zig
-          grep -q . r.zig
-          vera --check r.va
+          export ZIG_GLOBAL_CACHE_DIR=$TMPDIR/zig-cache ZIG_LOCAL_CACHE_DIR=$TMPDIR/zig-local ZIG=${zig}/bin/zig
+          sh ${./tools/smoke.sh} vera ${vera}/share/vera
           touch $out
         '';
     in
@@ -197,11 +205,15 @@
           config.allowDeprecatedx86_64Darwin = true;
         };
         built = veraFor pkgs;
-        zig = (zigsFor pkgs).master;
+        # The fork where it is built, the pinned Zig elsewhere.
+        zig = zig-parallel.packages.${system}.default or (zigsFor pkgs).master;
         # One global cache per toolchain: two builds of the same dev version
         # from different store paths share ~/.cache/zig's build-runner entry
         # and rebuild it on every `zig build` (about a minute each).
-        zigCache = ''export ZIG_GLOBAL_CACHE_DIR="''${XDG_CACHE_HOME:-$HOME/.cache}/zig-${builtins.baseNameOf zig}"'';
+        # ZIG_SEMA_THREADS=4: measured 2026-12-05 on 32 cores (one-line Sema edit, `check`: pinned 8.9 s,
+        # fork 4 threads 4.4 s, 8 threads 4.7 s); output bytes identical across runs for LLVM compiles (the -fno-llvm backend is not). ZIG_LLVM_PARTS=4: the fork's
+        # 5566c95a joins the parts in a fixed order (91d3fa92), so the same -Ofast device gives the same bytes.
+        zigCache = ''export ZIG_GLOBAL_CACHE_DIR="''${XDG_CACHE_HOME:-$HOME/.cache}/zig-${builtins.baseNameOf zig}" ZIG_SEMA_THREADS=4 ZIG_LLVM_PARTS=4'';
 
         # Drop what this system cannot build (availableOn alone misses `broken`).
         available = lib.filter (p: lib.meta.availableOn pkgs.stdenv.hostPlatform p && !(p.meta.broken or false));
@@ -217,6 +229,7 @@
               pkgs.verilator
               pkgs.ngspice
               pkgs.python3
+              pkgs."poppler-utils" # pdftotext, for tools/diag_gaps.py's ledger (research/diagcodes.md A1)
               conform
             ]
             ++ lib.optional (system != "x86_64-darwin") pkgs.yosys
@@ -258,10 +271,10 @@
         };
 
         checks = {
-          smoke = smoke pkgs built.vera;
+          smoke = smoke pkgs (zigsFor pkgs).master built.vera;
         }
         // lib.optionalAttrs (built.veraPackages ? latest) {
-          release-smoke = smoke pkgs built.veraPackages.latest;
+          release-smoke = smoke pkgs (zigsFor pkgs).master built.veraPackages.latest;
         };
 
         formatter = pkgs.nixfmt;

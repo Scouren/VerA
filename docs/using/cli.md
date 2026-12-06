@@ -37,7 +37,7 @@ flag never silently wins over an earlier one of another kind.
 | `--emit-exe` | build a self-checking testbench from the source's `//!` directives (or a `.v` design's executable) and print its path | yes |
 | `--run` | `--emit-exe`, then run it; the testbench's exit status is `vera`'s | yes |
 | `--emit-so` | build the device as a shared library for your simulator, through your `--dyn` module | yes |
-| `--emit-osdi` | build the device (of a `.va`, or a `.v` design's top module) as an OSDI 0.4 library that ngspice loads with `pre_osdi` (`--emit-so` under the `lib/osdi_dyn.zig` built into `vera`); `-o PATH` names it, default `<module>.osdi`, and its path is printed | yes |
+| `--emit-osdi` | build the device (of a `.va`, or a `.v` design's top module) as an OSDI 0.4 library that ngspice loads with `pre_osdi` (`--emit-so` under the `lib/std/osdi.zig` built into `vera`); `-o PATH` names it, default `<module>.osdi`, and its path is printed | yes |
 | `--explain CODE` | print the long explanation of a diagnostic code | no |
 | `--version` | print `vera <release>`: the VerA release, which every device it generates carries as `vera_version` | no |
 | `--lsp` | a language server for an editor, on stdin/stdout (below) | no |
@@ -137,8 +137,7 @@ These matter to `--check`, `--emit-exe`, `--run` and `--emit-so`.
 | Flag | Meaning |
 |---|---|
 | `--schedule=static\|fifo` | order of same-time events: combinational logic levelized (`static`, the default; IEEE 1364-2005 §11.4.1) or the interpreter's order |
-| `--state=auto\|2\|4` | `auto` (default) simulates 4-state until no x or z is live, then 2-state; `4` always 4-state; `2` makes every x or z a 0, which is **not** IEEE 1364 4-state logic (E1101) |
-| `--two-state` | `--state=2` |
+| `--state=auto\|4` | IEEE 1364 §4.1 4-state throughout; `auto` (the default) and `4` mean the same. `--state=2` and `--two-state` are refused (exit 2): there is no 2-state mode |
 | `--negative-timing` | IEEE 1364-2005 §15.5.4's option: `$setuphold` and `$recrem` take negative limits, through one delayed copy per signal per instance (§15.5.1); off, a negative limit is 0 |
 | `--event-budget=N` | events allowed at one time step before a zero-delay loop is refused (default 10000000) |
 

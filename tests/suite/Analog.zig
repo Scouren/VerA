@@ -5,460 +5,190 @@
 //! `want` of an assertion is a hand-derived literal, so VerA never supplies its
 //! own expectation and no golden transcript exists.
 //!
+//! VerA is a process, not a library: one `vera --run` child per fixture
+//! (`Fixtures.vera_exe`, the command line the conformance harness gives it,
+//! `tests/golden/fixture.zig` `argv`), judged by its stderr and
+//! exit status. So the suite judges whichever driver it is handed.
+//!
 //! Contents:
-//! - `pub const Ctx = struct`
-//! - `pub fn Ctx.deinit(ctx: *Ctx, gpa: std.mem.Allocator) void`
-//! - `pub fn compiler(ctx: *Ctx) harness.Compiler`
-//! - `pub fn acceptRejectCompiler() harness.Compiler`
-//! - `pub fn compileOnce(gpa: std.mem.Allocator, f: Fixture, source: []const u8, d: tb.Spec) !?usize`
+//! - `pub fn compiler(cfg: *const harness.Config) harness.Compiler`
+//! - `pub fn acceptRejectCompiler(cfg: *const harness.Config) harness.Compiler`
 
 const Fixtures = @import("Fixtures.zig");
 const Digital = @import("Digital.zig");
 const Reject = @import("Reject.zig");
+const Child = @import("Child.zig");
 const std = @import("std");
-const vera = @import("vera");
-const tb = @import("exe");
-const zigbuild = @import("zigbuild");
-const options = @import("suite_options");
+const tb = @import("codegen").exe;
+const options = @import("env");
 const Io = std.Io;
 const Fixture = harness.Fixture;
 const Result = harness.Result;
-const compileFixture = Reject.compileFixture;
 const verifyRejected = Reject.verifyRejected;
-const warningsMet = Reject.warningsMet;
-
-/// `compiler`'s state: the suite's knobs, and the testbenches `prepare` built
-/// in batches.
-pub const Ctx = struct {
-    /// Borrowed for `fixture_opt`/`fixture_backend`.
-    cfg: *const harness.Config,
-    /// Fixture path -> the batch binary that stands in for its testbench.
-    /// Written by `prepare` alone, before any `check` reads it.
-    batched: std.StringHashMapUnmanaged(Batched) = .empty,
-    /// The batch binaries' paths, owned by the `gpa` given to `prepare`.
-    bins: std.ArrayList([]const u8) = .empty,
-
-    /// Frees what `prepare` allocated; `gpa` must be the one it was given.
-    pub fn deinit(ctx: *Ctx, gpa: std.mem.Allocator) void {
-        for (ctx.bins.items) |b| gpa.free(b);
-        ctx.bins.deinit(gpa);
-        ctx.batched.deinit(gpa);
-    }
-};
 
 const harness = Fixtures;
 const digital = Digital;
 
-/// The suite's fixture root and LRM directory, shared with `Fixtures`.
-const suite = options;
-
-/// One fixture's member slot in a batch binary.
-const Batched = struct { bin: []const u8, index: usize };
-
-/// Fixtures per batch, in walk order. A batch build pays the compiler's fixed
-/// cost once instead of `batch_size` times; larger batches serialise more of
-/// the run behind one build and hold more in one compiler's memory.
-const batch_size = 8;
-
-/// One batch's outcome: which of its fixtures (offsets in the chunk, each
-/// below `batch_size`) are members, in member order, and the binary when it
-/// built. One per `batch_size` fixtures; `member[0..n]` is what is valid.
-const Chunk = struct {
-    member: [batch_size]u8 = undefined,
-    n: u8 = 0,
-    bin: ?[]const u8 = null,
-};
-
-// Budget: the offsets are below `batch_size`, so a byte each; `usize` offsets
-// made a row 88 B.
-comptime {
-    std.debug.assert(batch_size <= std.math.maxInt(u8));
-    std.debug.assert(@sizeOf(Chunk) == 32);
-}
-
-/// `prepare`'s work queue: one chunk of fixtures per take.
-const Pool = struct {
-    gpa: std.mem.Allocator,
-    io: Io,
-    ctx: *const Ctx,
-    fixtures: []const Fixture,
-    chunks: []Chunk,
-    next: std.atomic.Value(usize) = .init(0),
-
-    fn work(pool: *Pool) void {
-        while (true) {
-            const k = pool.next.fetchAdd(1, .monotonic);
-            if (k >= pool.chunks.len) return;
-            pool.chunk(k) catch {}; // a batch that fails marks nothing; `check` builds alone
-        }
-    }
-
-    fn chunk(pool: *Pool, k: usize) !void {
-        var arena_state: std.heap.ArenaAllocator = .init(pool.gpa);
-        defer arena_state.deinit();
-        const arena = arena_state.allocator();
-        const lo = k * batch_size;
-        const fs = pool.fixtures[lo..@min(lo + batch_size, pool.fixtures.len)];
-        var staged: [batch_size]zigbuild.Staged = undefined;
-        const c = &pool.chunks[k];
-        for (fs, 0..) |f, fi| {
-            const source = Io.Dir.cwd().readFileAlloc(pool.io, f.path, arena, .limited(1 << 20)) catch continue;
-            if (digital.vcdExpectation(source) != null) continue;
-            const d = tb.Spec.parse(arena, source, null) catch continue;
-            if (d.harness.reject.len != 0) continue;
-            var sink: ?zigbuild.Staged = null;
-            var discard: Io.Writer.Discarding = .init(&.{});
-            _ = runAndCheck(pool.gpa, pool.io, arena, pool.ctx, f, source, d, &discard.writer, &sink) catch continue;
-            staged[c.n] = sink orelse continue;
-            c.member[c.n] = @intCast(fi);
-            c.n += 1;
-        }
-        if (c.n < 2) return; // one member gains nothing over its own build
-        const cfg = pool.ctx.cfg;
-        const built = try zigbuild.buildBatch(pool.gpa, pool.io, staged[0..c.n], .{
-            .work_dir = try arena.print("{s}/torture-batch/{d}", .{ options.work_root, k }),
-            .contract = options.contract,
-            .name = "batch",
-            .zig_exe = options.zig_exe,
-            .optimize = cfg.fixture_opt,
-            .backend = cfg.fixture_backend,
-            .strip = true,
-        });
-        switch (built) {
-            .ok => |bin| c.bin = bin,
-            .failed => |text| pool.gpa.free(text),
-        }
-    }
-};
-
-var no_ctx: u8 = 0;
-
 const Tally = struct { total: usize, failed: usize };
 
-const posix = struct {
-    test "a batch runs each member by argv[0]; one member that does not compile fails the batch" {
-        const gpa = std.testing.allocator;
-        const io = std.testing.io;
-        var arena_state: std.heap.ArenaAllocator = .init(gpa);
-        defer arena_state.deinit();
-        const arena = arena_state.allocator();
-        const work = options.work_root ++ "/batch-selftest";
-        // Prints its device's tag and the plusargs it was handed.
-        const runner =
-            \\const std = @import("std");
-            \\const device = @import("device");
-            \\pub fn main(init: std.process.Init.Minimal) void {
-            \\    const argv = init.args.toSlice(std.heap.page_allocator) catch return;
-            \\    std.debug.print("{s}", .{device.tag});
-            \\    for (argv[1..]) |a| std.debug.print(" {s}", .{a});
-            \\    std.debug.print("\n", .{});
-            \\}
-            \\
-        ;
-        const tags = [_][]const u8{ "a", "b", "broken" };
-        var staged: [tags.len]zigbuild.Staged = undefined;
-        var dirs: [tags.len][]const u8 = undefined;
-        for (&staged, &dirs, tags) |*s, *dir, tag| {
-            dir.* = try std.fs.path.join(arena, &.{ work, tag });
-            const device = if (std.mem.eql(u8, tag, "broken")) "pub const tag = 1 +;\n" else try arena.print("pub const tag = \"{s}\";\n", .{tag});
-            s.* = try zigbuild.stage(arena, io, device, runner, .{ .work_dir = dir.*, .contract = options.contract, .name = tag, .zig_exe = options.zig_exe });
-        }
-        const opts: zigbuild.BuildOptions = .{ .work_dir = work ++ "/batch", .contract = options.contract, .name = "batch", .zig_exe = options.zig_exe, .strip = true };
-
-        const built = try zigbuild.buildBatch(gpa, io, staged[0..2], opts);
-        defer built.deinit(gpa);
-        const bin = switch (built) {
-            .ok => |p| p,
-            .failed => |text| {
-                std.debug.print("{s}\n", .{text});
-                return error.TestUnexpectedResult;
-            },
-        };
-        for (0..2) |i| {
-            const link = try linkBatched(gpa, io, arena, dirs[i], .{ .bin = bin, .index = i });
-            defer link.deinit(gpa);
-            const got = try capture(gpa, io, link.ok, dirs[i], 0, &.{ "+x=1", "+y" });
-            defer gpa.free(got);
-            try std.testing.expectEqualStrings(try arena.print("{s} +x=1 +y\n", .{tags[i]}), got);
-        }
-
-        const bad = try zigbuild.buildBatch(gpa, io, &staged, opts);
-        defer bad.deinit(gpa);
-        try std.testing.expect(bad == .failed);
-    }
-
-    test "capture forwards runtime argv without expansion and preserves order" {
-        // Independent POSIX argv probe, not a generated model: the model's current
-        // plusarg stub cannot distinguish missing runner plumbing from its own bug.
-        // Only this fixed script is interpreted; fixture bytes stay positional
-        // arguments, quoted by the probe and never inserted into its source.
-        const got = try capture(std.testing.allocator, std.testing.io, "/bin/sh", "/bin", 0, &.{
-            "-c",      "for arg do printf '%s\\n' \"$arg\" >&2; done", "argv-probe",
-            "+gain=7", "+gain=8",                                      "+gain=7",
-            "+empty=", "+literal=$HOME;*",                             "+literal=$(printf_EXPANDED)",
-        });
-        defer std.testing.allocator.free(got);
-        try std.testing.expectEqualStrings(
-            "+gain=7\n+gain=8\n+gain=7\n+empty=\n+literal=$HOME;*\n+literal=$(printf_EXPANDED)\n",
-            got,
-        );
-        const absent = try capture(std.testing.allocator, std.testing.io, "/bin/sh", "/bin", 0, &.{});
-        defer std.testing.allocator.free(absent);
-        try std.testing.expectEqualStrings("", absent);
-    }
-};
-
 /// VerA at full depth: compile, build a testbench, run it, read the `ok=`
-/// columns. `ctx` must outlive the returned plug.
-pub fn compiler(ctx: *Ctx) harness.Compiler {
+/// columns. `cfg` must outlive the returned plug.
+pub fn compiler(cfg: *const harness.Config) harness.Compiler {
     return .{
         .name = "vera",
         .runs = true,
         .owns_xfail = true,
-        .ctx = ctx,
+        .ctx = cfg,
         .check = check,
-        .prepare = prepare,
     };
 }
 
-/// VerA held to what a foreign compiler is held to (accept or refuse only), so
-/// the head-to-head's agreement column asks both sides the same question.
-pub fn acceptRejectCompiler() harness.Compiler {
+/// VerA held to what a foreign compiler is held to (accept or refuse only:
+/// `vera --check`), so the timing table asks the question it times.
+pub fn acceptRejectCompiler(cfg: *const harness.Config) harness.Compiler {
     return .{
         .name = "vera",
         .runs = false,
         // `//! xfail` marks debt against the full claim; a fixture that compiles
         // and then computes a wrong number is met here and would XPASS.
         .owns_xfail = false,
-        .ctx = &no_ctx,
+        .ctx = cfg,
         .check = checkAcceptReject,
-    };
-}
-
-/// One accept/reject compilation, the unit the head-to-head times: returns the
-/// emitted device's size, or null when VerA refused. No testbench is built, so
-/// no `zig build-exe` time lands in VerA's number.
-pub fn compileOnce(gpa: std.mem.Allocator, f: Fixture, source: []const u8, d: tb.Spec) !?usize {
-    var outcome = try compileFixture(gpa, f, source, d);
-    defer outcome.deinit(gpa);
-    return switch (outcome) {
-        .accepted => |n| n,
-        .refused => null,
     };
 }
 
 // ---- private ----
 
-/// The compile -> batch-build half of the run: every fixture is compiled and
-/// staged as `check` would, and each run of `batch_size` consecutive fixtures
-/// whose testbench is a plain analog runner is built as one binary (the mixed
-/// runner links `sim` and stays one build per fixture). `check` then compiles
-/// again (milliseconds), finds the batch binary, and runs it in place of its
-/// own build. A batch that does not build marks nothing: its fixtures build
-/// one by one in `check`, so a failure names its own fixture.
-fn prepare(ctx_ptr: *anyopaque, gpa: std.mem.Allocator, io: Io, fixtures: []const Fixture, jobs: usize) anyerror!void {
-    // ponytail: argv[0] dispatch goes through a symlink; Windows builds one by one.
-    if (@import("builtin").os.tag == .windows) return;
-    const ctx: *Ctx = @ptrCast(@alignCast(ctx_ptr));
-    const chunks = try gpa.alloc(Chunk, (fixtures.len + batch_size - 1) / batch_size);
-    defer gpa.free(chunks);
-    @memset(chunks, .{});
-    var pool: Pool = .{ .gpa = gpa, .io = io, .ctx = ctx, .fixtures = fixtures, .chunks = chunks };
-    var group: Io.Group = .init;
-    var hands: usize = 0;
-    while (hands < jobs) : (hands += 1) group.concurrent(io, Pool.work, .{&pool}) catch break;
-    if (hands == 0) pool.work();
-    try group.await(io);
+const Mode = enum { run, check, lint };
 
-    for (chunks, 0..) |c, k| {
-        const bin = c.bin orelse continue;
-        try ctx.bins.append(gpa, bin);
-        const lo = k * batch_size;
-        for (c.member[0..c.n], 0..) |fi, i| try ctx.batched.put(gpa, fixtures[lo + fi].path, .{ .bin = bin, .index = i });
+/// `vera`'s arguments for fixture `f`: `fixture.zig` `argv`'s rules (the
+/// conformance harness's `vera.conf`), plus the suite's knobs. `work` is the
+/// child's work directory (`--run` only).
+fn argv(arena: std.mem.Allocator, cfg: *const harness.Config, f: Fixture, d: tb.Spec, mode: Mode, work: []const u8, spice: ?[]const u8) ![]const []const u8 {
+    var a: std.ArrayList([]const u8) = .empty;
+    try a.append(arena, harness.vera_exe orelse return error.NoVeraExe);
+    try a.append(arena, switch (mode) {
+        .run => "--run",
+        .check => "--check",
+        .lint => "--check",
+    });
+    const rel = f.path[@min(f.root.len + 1, f.path.len)..];
+    if (std.mem.startsWith(u8, rel, "verilog-a/")) try a.append(arena, "--sim=verilogA");
+    try a.appendSlice(arena, &.{ "--no-std-defs", "-I", try harness.includeDir(arena), "-I", f.dir() });
+    // W0650 is about speed, and every fixture that probes a node trips it;
+    // allowing it keeps the transcript about the model rather than about
+    // float modes, unless a `//! warn` names it.
+    for (d.harness.warn) |p| {
+        if (std.mem.eql(u8, p, "W0650")) break;
+    } else try a.append(arena, "--allow=W0650");
+    if (mode == .run) {
+        try a.appendSlice(arena, &.{ "--validate-contract", "--work-dir", work, "--zig", options.zigExe() });
+        try a.append(arena, try arena.print("--optimize={s}", .{cfg.fixture_opt}));
+        if (cfg.fixture_backend) |be| try a.append(arena, try arena.print("--zig-backend={s}", .{be}));
+        // `--perturb`: check.vh moves every want by a relative δ.
+        if (harness.perturb) |p| try a.append(arena, try arena.print("-DVERA_PERTURB={e}", .{p}));
+        // A driver that refuses the flag FAILs the fixture with its usage
+        // error: unsupported fails, never skips.
+        if (harness.certify and d.harness.fd_exempt == null) try a.append(arena, "--certify");
     }
+    if (spice) |p| try a.appendSlice(arena, &.{ "--spice", p });
+    try a.append(arena, f.path);
+    return a.items;
+}
+
+/// A `--check`/`--lint` child does not read a testbench's `//! spice` cards
+/// (only `--run` does), so the fixture's cards are written to a file the
+/// child is handed as `--spice`, as annex E.2 has it. Null without cards.
+fn spiceFile(arena: std.mem.Allocator, io: Io, f: Fixture, d: tb.Spec) !?[]const u8 {
+    if (d.harness.spice.len == 0) return null;
+    const dir = try std.fs.path.join(arena, &.{ options.workRoot(), "spice-cards", std.fs.path.basename(f.root), f.slug });
+    try Io.Dir.cwd().createDirPath(io, dir);
+    const path = try std.fs.path.join(arena, &.{ dir, "cards.sp" });
+    // `.INCLUDE`/`.LIB` resolve beside the netlist, which here is the work
+    // directory: a quoted relative name is made absolute against the fixture's.
+    var text: std.ArrayList(u8) = .empty;
+    var rest = d.harness.spice;
+    while (std.mem.findScalar(u8, rest, '"')) |open| {
+        const close = std.mem.findScalarPos(u8, rest, open + 1, '"') orelse break;
+        try text.appendSlice(arena, rest[0 .. open + 1]);
+        if (!std.fs.path.isAbsolute(rest[open + 1 .. close])) try text.print(arena, "{s}/", .{f.dir()});
+        try text.appendSlice(arena, rest[open + 1 .. close + 1]);
+        rest = rest[close + 1 ..];
+    }
+    try text.appendSlice(arena, rest);
+    try Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = text.items });
+    return path;
 }
 
 fn checkAcceptReject(
-    _: *anyopaque,
-    gpa: std.mem.Allocator,
-    _: Io,
+    ctx: *const anyopaque,
     _: std.mem.Allocator,
+    io: Io,
+    arena: std.mem.Allocator,
     f: Fixture,
-    source: []const u8,
+    _: []const u8,
     d: tb.Spec,
     w: *Io.Writer,
 ) anyerror!Result {
-    var outcome = try compileFixture(gpa, f, source, d);
-    defer outcome.deinit(gpa);
+    const cfg: *const harness.Config = @ptrCast(@alignCast(ctx));
+    const got = try Child.capture(arena, io, try argv(arena, cfg, f, d, .check, "", try spiceFile(arena, io, f, d)));
     const must_reject = d.harness.reject.len != 0;
-    if ((outcome == .accepted) == !must_reject) return .met;
+    if ((got.exit == 0) == !must_reject) return .met;
     if (must_reject) {
         try w.print("FAIL {s}: the LRM says this must not compile, and vera accepted it.\n", .{f.path});
     } else {
-        try w.print("FAIL {s}: must compile, and vera refused it: {s}\n", .{ f.path, outcome.refused.error_name });
+        try w.print("FAIL {s}: must compile, and vera refused it (exit {d}):\n{s}\n", .{ f.path, got.exit, got.stderr });
     }
     return .unmet;
 }
 
 fn check(
-    ctx: *anyopaque,
-    gpa: std.mem.Allocator,
+    ctx: *const anyopaque,
+    _: std.mem.Allocator,
     io: Io,
     arena: std.mem.Allocator,
     f: Fixture,
-    source: []const u8,
+    _: []const u8,
     d: tb.Spec,
     w: *Io.Writer,
 ) anyerror!Result {
-    const c: *const Ctx = @ptrCast(@alignCast(ctx));
-    if (d.harness.reject.len != 0) return verifyRejected(gpa, f, source, d, w);
-    return runAndCheck(gpa, io, arena, c, f, source, d, w, null);
+    const cfg: *const harness.Config = @ptrCast(@alignCast(ctx));
+    if (d.harness.reject.len != 0) return verifyRejected(arena, io, try argv(arena, cfg, f, d, .lint, "", try spiceFile(arena, io, f, d)), f, d, w);
+    // One work directory per fixture, keyed on the whole relative path: two
+    // fixtures may declare the same module name AND share a file name, and a
+    // shared scratch would race them onto one `device.zig`. The child runs
+    // there, so §9.5 file I/O resolves in a per-fixture namespace.
+    const work = try std.fs.path.join(arena, &.{ options.workRoot(), "torture", std.fs.path.basename(f.root), f.slug });
+    try Io.Dir.cwd().createDirPath(io, work);
+    const got = Child.captureIn(arena, io, try argv(arena, cfg, f, d, .run, work, null), work) catch |err| {
+        try w.print("FAIL {s}: spawning vera: {t}\n", .{ f.path, err });
+        return .unmet;
+    };
+    return judgeRun(arena, f, d, got.stderr, got.exit, w);
 }
 
 // ---------------------------------------------------------------------------
 // The run half: the expected behavior is a transcript the model asserts itself
 // ---------------------------------------------------------------------------
 
-fn runAndCheck(
-    gpa: std.mem.Allocator,
-    io: Io,
-    arena: std.mem.Allocator,
-    ctx: *const Ctx,
-    f: Fixture,
-    source: []const u8,
-    d: tb.Spec,
-    w: *Io.Writer,
-    /// `prepare`'s mode: stage a plain testbench's files here instead of
-    /// building and running it (left null for a mixed one).
-    stage_into: ?*?zigbuild.Staged,
-) !Result {
-    const cfg = ctx.cfg;
-    // `--perturb`: check.vh moves every want by a relative δ.
-    // A define ahead of the text, so the first `include "check.vh"` sees it,
-    // and an IEEE 1364 §19.7 `line after it, so the fixture's own §10.7
-    // `__LINE__ is not moved down by the define's line.
-    const compiled_src = if (harness.perturb) |p| try arena.print("`define VERA_PERTURB {e}\n`line 1 \"{s}\" 0\n{s}", .{ p, f.path, source }) else source;
-    // Stages 1-6 with §9.4 display ON. W0650 is about speed, and every fixture
-    // that probes a node trips it; allowing it here keeps the transcript about
-    // the model rather than about float modes — unless a `//! warn` names it.
-    var diags: vera.diag.Bag = .init(gpa);
-    defer diags.deinit(gpa);
-    var levels: vera.diag.Levels = .empty;
-    for (d.harness.warn) |p| {
-        if (std.mem.eql(u8, p, "W0650")) break;
-    } else try levels.set(.W0650, .allow);
+/// One `vera --run`'s verdict from its stderr (the transcript, then the
+/// compile's diagnostics) and its exit status (the testbench's, or the
+/// compile's refusal).
+fn judgeRun(arena: std.mem.Allocator, f: Fixture, d: tb.Spec, stderr: []const u8, exit: u8, w: *Io.Writer) !Result {
+    // Exit status is part of the oracle, even when earlier assertions passed.
+    // Fatal-task fixtures opt into their expected status with `//! exit`.
+    const got = if (exit == d.harness.expected_exit) stderr else try arena.print("{s}FAIL: <vera --run exit {d}, expected {d}>\n", .{ stderr, exit, d.harness.expected_exit });
 
-    var opts: vera.Settings = .{
-        .file_name = f.path,
-        .include_dirs = &.{ f.dir(), harness.include_dir },
-        .require_std_includes = true,
-        .lint = levels,
-        .display = if (d.harness.display_record) .record else .emit,
-        .spice_netlist = d.harness.spice,
-        .spice_path = f.path,
-        .discipline_resolution = d.harness.discipline_resolution,
-    };
-    var result = vera.analyze(gpa, compiled_src, opts, &diags) catch |err| {
-        try w.print("FAIL {s}: did not compile: {t}\n", .{ f.path, err });
-        vera.diag.render(&diags, w, .{ .explain_hint = false, .summary = false }) catch {};
-        return .unmet;
-    };
-    defer result.deinit(gpa);
-    // §3.4 a `//! param` card value for a shape parameter is a compile-time
-    // value: compile again for it, as `vera --emit-exe` does.
-    opts.param_overrides = try tb.shapeCards(arena, d.bench.params, result.lowered);
-    if (opts.param_overrides.len != 0) {
-        diags.deinit(gpa);
-        diags = .init(gpa);
-        const again = vera.analyze(gpa, compiled_src, opts, &diags) catch |err| {
-            try w.print("FAIL {s}: did not compile: {t}\n", .{ f.path, err });
-            vera.diag.render(&diags, w, .{ .explain_hint = false, .summary = false }) catch {};
-            return .unmet;
-        };
-        result.deinit(gpa);
-        result = again;
-    }
-
-    var dev = result.generate(gpa, .{}, &diags) catch |err| {
-        try w.print("FAIL {s}: codegen failed: {t}\n", .{ f.path, err });
-        return .unmet;
-    };
-    defer dev.deinit(gpa);
-    const device = dev.output.text;
-    if (dev.refused) {
-        try w.print("FAIL {s}: codegen refused a construct (generated output is not usable)\n", .{f.path});
+    if (d.harness.nowarn and headline(got, "warning[")) {
+        try w.print("FAIL {s}: `//! nowarn`, and the run warned:\n{s}\n", .{ f.path, got });
         return .unmet;
     }
-    // An LLVM intrinsic link-fails under `--zig-backend=native`.
-    if (std.mem.find(u8, device, "extern fn @\"llvm.") != null) {
-        try w.print("FAIL {s}: the device declares an `llvm.*` intrinsic; it cannot build under the self-hosted backend\n", .{f.path});
-        return .unmet;
-    }
-    try tb.warnGridEvents(&diags, result.lowered, result.mir);
-    if (!try warningsMet(&diags, f, d, w)) return .unmet;
-
-    // VAMS §7: a module with a discrete half gets the mixed-signal runner.
-    var facts = try tb.compileFacts(arena, result.lowered, result.mir);
-    facts.validate_contract = true;
-    facts.certify = harness.certify and d.harness.fd_exempt == null;
-    // L4b: the prover's claim `finiteCheck` tests. Every contribution unit
-    // rated `.optimized` (proof.zig `FloatMode`); a device with none claims nothing.
-    facts.finite_proved = for (result.verdict.unit_modes) |mode| {
-        if (mode != .optimized) break false;
-    } else result.verdict.unit_modes.len != 0;
-    var runner_text: Io.Writer.Allocating = .init(arena);
-    tb.writeRunner(&runner_text.writer, arena, f.stem(), &d.bench, facts) catch |err| switch (err) {
-        error.WriteFailed => return error.OutOfMemory,
-        else => |e| return e,
-    };
-    const runner = runner_text.written();
-
-    // One work directory per fixture, keyed on the whole relative path: two
-    // fixtures may declare the same module name AND share a file name, and a
-    // shared scratch would race them onto one `device.zig`.
-    const work = try std.fs.path.join(arena, &.{
-        options.work_root,
-        "torture",
-        std.fs.path.basename(f.root),
-        f.slug,
-    });
-    const build_opts: zigbuild.BuildOptions = .{
-        .work_dir = work,
-        .contract = options.contract,
-        .name = result.mir.name,
-        .mixed = facts.mixed != null,
-        .zig_exe = options.zig_exe,
-        .optimize = cfg.fixture_opt,
-        .backend = cfg.fixture_backend,
-        .strip = true,
-    };
-    if (stage_into) |s| {
-        if (!build_opts.mixed) s.* = try zigbuild.stage(arena, io, device, runner, build_opts);
-        return .met;
-    }
-    const built = (if (ctx.batched.get(f.path)) |b| linkBatched(gpa, io, arena, work, b) else zigbuild.buildExe(gpa, io, device, runner, build_opts)) catch |err| {
-        try w.print("FAIL {s}: building the testbench: {t}\n", .{ f.path, err });
+    // `//! warn`: every pattern is a code or a substring of one rendered
+    // warning (the compile's, or one the built device prints, W1051).
+    for (d.harness.warn) |pattern| if (!warned(got, pattern)) {
+        try w.print("FAIL {s}: no warning matches: \"{s}\" (neither the compile nor the run printed one)\n{s}\n", .{ f.path, pattern, got });
         return .unmet;
     };
-    defer built.deinit(gpa);
-    const bin = switch (built) {
-        // Every testbench build failure is an engine bug; there is no excused
-        // case. Make a failure impossible before adding an excuse for it.
-        .failed => |text| {
-            try w.print(
-                "FAIL {s}: the generated testbench does not compile — an ENGINE bug:\n{s}\n",
-                .{ f.path, text },
-            );
-            return .unmet;
-        },
-        .ok => |p| p,
-    };
-
-    const got = capture(gpa, io, bin, work, d.harness.expected_exit, d.harness.plusargs) catch |err| {
-        try w.print("FAIL {s}: running the testbench: {t}\n", .{ f.path, err });
-        return .unmet;
-    };
-    defer gpa.free(got);
 
     // THE ASSERTION, and the only one there is.
     const tally = countVerdicts(got);
@@ -497,8 +227,8 @@ fn runAndCheck(
     // computed verdict that is not an `ok=` column. A run-time refusal's run
     // may say FAIL about itself (the mixed runner's "the digital half did not
     // run"); it is judged by its status and `error[` lines above, so only
-    // `capture`'s status line counts against it.
-    if (std.mem.find(u8, got, if (d.harness.reject_run.len != 0) "FAIL: <testbench" else "FAIL") != null) {
+    // `judgeRun`'s status line counts against it.
+    if (std.mem.find(u8, got, if (d.harness.reject_run.len != 0) "FAIL: <vera --run" else "FAIL") != null) {
         try w.print("FAIL {s}: the testbench itself reported a failure:\n{s}\n", .{ f.path, got });
         return .unmet;
     }
@@ -570,55 +300,29 @@ fn countVerdicts(text: []const u8) Tally {
     return t;
 }
 
-/// Stands `<work>/vera-batch-<i>`, a symlink to the batch binary, in for the
-/// fixture's own testbench (`zigbuild.batch_argv0`). Gpa-owned path.
-fn linkBatched(gpa: std.mem.Allocator, io: Io, arena: std.mem.Allocator, work: []const u8, b: Batched) !zigbuild.BuildResult {
-    var dir = try Io.Dir.cwd().openDir(io, work, .{});
-    defer dir.close(io);
-    const name = try arena.print(zigbuild.batch_argv0 ++ "{d}", .{b.index});
-    dir.deleteFile(io, name) catch |e| switch (e) {
-        error.FileNotFound => {},
-        else => return e,
-    };
-    try dir.symLink(io, b.bin, name, .{});
-    return .{ .ok = try std.fs.path.join(gpa, &.{ work, name }) };
-}
-
-/// Runs the testbench and returns its stderr, where both `$strobe` output and
-/// the residual dump go, in program order. Caller frees with `gpa`.
-///
-/// The child runs in its own work directory, so §9.5 file I/O resolves in a
-/// per-fixture namespace rather than the repository root. `bin` is
-/// `<work>/<name>`, so from inside `work` it is `./<name>`.
-fn capture(gpa: std.mem.Allocator, io: Io, bin: []const u8, work: []const u8, expected_exit: u8, plusargs: []const []const u8) ![]const u8 {
-    var argv0_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const argv0 = try std.mem.print(&argv0_buf, "./{s}", .{std.fs.path.basename(bin)});
-    const argv = try gpa.alloc([]const u8, 1 + plusargs.len);
-    defer gpa.free(argv);
-    argv[0] = argv0;
-    @memcpy(argv[1..], plusargs);
-    const r = try std.process.run(gpa, io, .{ .argv = argv, .cwd = .{ .path = work } });
-    gpa.free(r.stdout);
-    var text: std.ArrayList(u8) = .fromOwnedSlice(r.stderr);
-    errdefer text.deinit(gpa);
-    // Exit status is part of the oracle, even when earlier assertions passed.
-    // Fatal-task fixtures opt into their expected status with `//! exit`.
-    switch (r.term) {
-        .exited => |c| if (c != expected_exit) {
-            var line: [64]u8 = undefined;
-            const s = std.mem.print(&line, "FAIL: <testbench exit {d}, expected {d}>\n", .{ c, expected_exit }) catch unreachable;
-            try text.appendSlice(gpa, s);
-        },
-        else => try text.appendSlice(gpa, "FAIL: <testbench did not exit normally>\n"),
+/// Whether a line of `text` starts with `prefix` (leading blanks skipped):
+/// a rendered diagnostic's headline.
+fn headline(text: []const u8, prefix: []const u8) bool {
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |line| {
+        if (std.mem.startsWith(u8, std.mem.trimStart(u8, line, " \t"), prefix)) return true;
     }
-    return text.toOwnedSlice(gpa);
+    return false;
 }
 
-// Left out of a Windows build: their oracle is POSIX (`/bin/sh`, and a
-// child run as `./<name>` from its work directory), and the batch runner
-// they test is the suite's, which runs on Linux and macOS.
-comptime {
-    if (@import("builtin").os.tag != .windows) _ = posix;
+/// Whether one rendered `warning[...]` diagnostic in `text` says `pattern`:
+/// its headline or a line under it, up to a blank line or the next headline.
+fn warned(text: []const u8, pattern: []const u8) bool {
+    std.debug.assert(pattern.len != 0);
+    var in = false;
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |raw| {
+        const line = std.mem.trim(u8, raw, " \t\r");
+        if (std.mem.startsWith(u8, line, "warning[")) in = true //
+        else if (line.len == 0 or std.mem.startsWith(u8, line, "error[")) in = false;
+        if (in and std.mem.find(u8, line, pattern) != null) return true;
+    }
+    return false;
 }
 
 test "a perturbed run judges the fixture's checks, not the runner's directive tables" {
@@ -647,66 +351,37 @@ test "verdicts are counted, and a malformed one is not a pass" {
 }
 
 test "declared check count rejects missing and duplicated observations" {
-    const gpa = std.testing.allocator;
-    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    var report: Io.Writer.Allocating = .init(gpa);
-    defer report.deinit();
-    const source =
-        \\`include "disciplines.vams"
-        \\module check_count_oracle(p, n);
-        \\  inout p, n; electrical p, n;
-        \\  analog $strobe("single observation ok=1");
-        \\endmodule
-    ;
-    const fixture: Fixture = .{
-        .path = suite.fixture_root ++ "/check_count_oracle.va",
-        .root = suite.fixture_root,
-        .slug = "harness_check_count_selftest",
-    };
-    const missing = try runAndCheck(gpa, std.testing.io, arena, &.{ .cfg = &.{} }, fixture, source, .{ .harness = .{ .expected_checks = 2 } }, &report.writer, null);
-    try std.testing.expect(missing == .unmet);
+    var report: Io.Writer.Allocating = .init(arena);
+    const f: Fixture = .{ .path = "x.va", .root = ".", .slug = "x" };
+    const one = "single observation ok=1\n";
+    try std.testing.expectEqual(Result.unmet, try judgeRun(arena, f, .{ .harness = .{ .expected_checks = 2 } }, one, 0, &report.writer));
     try std.testing.expect(std.mem.find(u8, report.written(), "observed 1 assertion(s), expected exactly 2") != null);
-    const complete = try runAndCheck(gpa, std.testing.io, arena, &.{ .cfg = &.{} }, fixture, source, .{ .harness = .{ .expected_checks = 1 } }, &report.writer, null);
-    try std.testing.expect(complete == .met);
-    const duplicated = try runAndCheck(gpa, std.testing.io, arena, &.{ .cfg = &.{} }, fixture, source, .{
-        .bench = .{ .times_s = &.{ 0.0, 1e-9 } },
-        .harness = .{ .expected_checks = 1 },
-    }, &report.writer, null);
-    try std.testing.expect(duplicated == .unmet);
+    try std.testing.expectEqual(Result.met, try judgeRun(arena, f, .{ .harness = .{ .expected_checks = 1 } }, one, 0, &report.writer));
+    try std.testing.expectEqual(Result.unmet, try judgeRun(arena, f, .{ .harness = .{ .expected_checks = 1 } }, one ++ one, 0, &report.writer));
     try std.testing.expect(std.mem.find(u8, report.written(), "observed 2 assertion(s), expected exactly 1") != null);
 }
 
 test "a fatal exit after a passing assertion must be explicitly expected" {
-    const gpa = std.testing.allocator;
-    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    var report: Io.Writer.Allocating = .init(gpa);
-    defer report.deinit();
-    const source =
-        \\`include "disciplines.vams"
-        \\module exit_oracle(p, n);
-        \\  inout p, n; electrical p, n;
-        \\  analog begin
-        \\    $strobe("before fatal got=1 want=1 ok=1");
-        \\    $fatal(1, "intentional exit");
-        \\  end
-        \\endmodule
-    ;
-    const fixture: Fixture = .{
-        .path = suite.fixture_root ++ "/exit_oracle.va",
-        .root = suite.fixture_root,
-        .slug = "harness_exit_status_selftest",
-    };
-    const unexpected = try runAndCheck(gpa, std.testing.io, arena, &.{ .cfg = &.{} }, fixture, source, .{}, &report.writer, null);
-    try std.testing.expect(unexpected == .unmet);
+    var report: Io.Writer.Allocating = .init(arena);
+    const f: Fixture = .{ .path = "x.va", .root = ".", .slug = "x" };
+    const got = "before fatal got=1 want=1 ok=1\n";
+    try std.testing.expectEqual(Result.unmet, try judgeRun(arena, f, .{}, got, 1, &report.writer));
     try std.testing.expect(std.mem.find(u8, report.written(), "exit 1, expected 0") != null);
-    const expected = try runAndCheck(gpa, std.testing.io, arena, &.{ .cfg = &.{} }, fixture, source, .{ .harness = .{ .expected_exit = 1 } }, &report.writer, null);
-    try std.testing.expect(expected == .met);
+    try std.testing.expectEqual(Result.met, try judgeRun(arena, f, .{ .harness = .{ .expected_exit = 1 } }, got, 1, &report.writer));
 }
 
-test {
-    _ = harness;
+test "a warning is matched in its own rendered block, by code or text" {
+    const text = "a got=1 want=1 ok=1\nwarning[W0750]: the testbench inserts no timepoint at it\n  --> x.va:3:5\n  = note: grid\n\nerror[E0101]: other\n";
+    try std.testing.expect(warned(text, "W0750"));
+    try std.testing.expect(warned(text, "grid"));
+    try std.testing.expect(!warned(text, "E0101"));
+    try std.testing.expect(!warned(text, "ok=1"));
+    try std.testing.expect(headline(text, "warning["));
+    try std.testing.expect(!headline("no warning[ here\n", "warning["));
 }

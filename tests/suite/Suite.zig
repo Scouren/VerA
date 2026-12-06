@@ -8,11 +8,11 @@ const Analog = @import("Analog.zig");
 const Canary = @import("Canary.zig");
 const CFixtures = @import("CFixtures.zig");
 const Devices = @import("Devices.zig");
-const Golden = @import("Golden.zig");
 const SpiceDecks = @import("SpiceDecks.zig");
 const SizeSweep = @import("SizeSweep.zig");
+const suite_options = @import("env");
 const std = @import("std");
-const tb = @import("exe");
+const tb = @import("codegen").exe;
 const Io = std.Io;
 
 const Allocator = std.mem.Allocator;
@@ -29,7 +29,6 @@ const size_sweep = SizeSweep;
 const devices = Devices;
 const c_fixtures = CFixtures;
 const spice_decks = SpiceDecks;
-const golden = Golden;
 const canary = Canary;
 
 /// N per fixture, smaller than `harness/sweep.zig`'s `reps` because every fixture is timed. The min
@@ -41,7 +40,7 @@ const fixture_reps = if (@import("builtin").mode == .fast) 5 else 1;
 
 /// Entry point. argv[1] is the `vera` executable (`run.addArtifactArg2`), which
 /// `devices` spawns. Then either a
-/// mode word (`devices`, `ieee1364`, `vpi`, `spice`, `golden`) or
+/// mode word (`devices`, `ieee1364`, `vpi`, `spice`) or
 /// benchmark arguments:
 ///
 ///   zig build suite                         # the suite, timed
@@ -53,24 +52,37 @@ const fixture_reps = if (@import("builtin").mode == .fast) 5 else 1;
 ///
 /// Returns the process exit code.
 pub fn main(init: std.process.Init) !u8 {
+    // `suite_options`'s paths are read from the environment (R5,
+    // research/builds.md); `std.testing.environ` does not exist in this
+    // executable, so give it this process's own first.
+    suite_options.setEnviron(init.minimal.environ);
     var args = try init.minimal.args.iterateAllocator(init.gpa);
     defer args.deinit();
     _ = args.skip();
     // The `vera` binary, from `run.addArtifactArg(exe)`.
-    const vera_exe = args.next() orelse return harness.usage(init.io, "missing the vera executable path");
+    const vera_arg = args.next() orelse return harness.usage(init.io, "missing the vera executable path");
+    // Absolute: `Analog` runs each child in the fixture's work directory.
+    const vera_exe = try Io.Dir.cwd().realPathFileAlloc(init.io, vera_arg, init.gpa);
+    defer init.gpa.free(vera_exe);
+    harness.vera_exe = vera_exe;
     // The other runs of this executable, matched exactly: any other word,
     // including a bare filter, is a benchmark argument.
     const first = args.next();
     if (first) |a| {
-        if (std.mem.eql(u8, a, "ams")) return benchmark(init, vera_exe, "--strict", &args, false);
+        if (std.mem.eql(u8, a, "ams")) return benchmark(init, "--strict", &args, false);
         if (std.mem.eql(u8, a, "devices")) return devices.run(init, vera_exe, &args, &devices.digital_dirs);
         if (std.mem.eql(u8, a, "ieee1364")) return devices.run(init, vera_exe, &args, &.{devices.ieee1364_dir});
         if (std.mem.eql(u8, a, "vpi")) return c_fixtures.run(init, &args);
         if (std.mem.eql(u8, a, "spice")) return spice_decks.run(init, vera_exe, &args);
-        if (std.mem.eql(u8, a, "golden")) return golden.run(init, vera_exe, &args);
+        if (std.mem.eql(u8, a, "golden")) return harness.usage(init.io, "golden: use `zig build golden -Dgolden-record=DIR` or `-Dgolden-against=DIR`");
         if (std.mem.eql(u8, a, "canary")) return canary.run(init);
+        if (std.mem.eql(u8, a, "sweep-check")) {
+            var arena_state: std.heap.ArenaAllocator = .init(init.gpa);
+            defer arena_state.deinit();
+            return size_sweep.check(arena_state.allocator(), init.io);
+        }
     }
-    return benchmark(init, vera_exe, first, &args, true);
+    return benchmark(init, first, &args, true);
 }
 
 // ---- private ----
@@ -79,7 +91,7 @@ pub fn main(init: std.process.Init) !u8 {
 // The step
 // ---------------------------------------------------------------------------
 
-fn benchmark(init: std.process.Init, vera_exe: []const u8, first: ?[]const u8, args: *Args, timed: bool) !u8 {
+fn benchmark(init: std.process.Init, first: ?[]const u8, args: *Args, timed: bool) !u8 {
     const gpa = init.gpa;
     const io = init.io;
 
@@ -90,7 +102,6 @@ fn benchmark(init: std.process.Init, vera_exe: []const u8, first: ?[]const u8, a
     // `harness.takeArg` owns every knob the SUITE has, and takes them first, so
     // that a filter word cannot shadow one. What is left is this step's own.
     var cfg: harness.Config = .init();
-    harness.vera_exe = vera_exe; // `//! expect vcd` runs it
     var do_sweep = false;
     var a = first;
     while (a) |arg| : (a = args.next()) {
@@ -115,14 +126,11 @@ fn benchmark(init: std.process.Init, vera_exe: []const u8, first: ?[]const u8, a
 
     if (do_sweep) return size_sweep.report(gpa, io, arena, w);
 
-    var tctx: torture.Ctx = .{ .cfg = &cfg };
-    defer tctx.deinit(gpa);
-
     // THE DEPTH PASS: VerA compiles, builds a testbench, runs it and reads the
     // `ok=` columns. It owns the exit code, because it is the only pass that
     // can fail — a wall clock has no verdict.
     var depth: harness.Counts = .{};
-    const code = try harness.run(init, torture.compiler(&tctx), cfg, &depth);
+    const code = try harness.run(init, torture.compiler(&cfg), cfg, &depth);
 
     if (timed) try report(gpa, io, arena, w, cfg, depth);
     return code;
@@ -151,7 +159,7 @@ fn report(
 
     try w.print(
         \\# VerA benchmark — engine built {s}, min of {d} runs per fixture, sequential.
-        \\# The timed unit is ONE accept/reject compilation: source in, device text out.
+        \\# The timed unit is ONE accept/reject compilation: one `vera --check` process.
         \\# The testbench build and run that decide the verdicts are NOT in these
         \\# numbers — that is `zig build-exe`, whose wall clock is not VerA's.
         \\
@@ -160,7 +168,7 @@ fn report(
         "# {s}: NOT the shipping number (~8x slow). Re-run with -Doptimize=ReleaseFast.\n",
         .{mode},
     );
-    try w.writeAll("fixture\tdemands\tvera_ns\tvera_out\tvera_ok\n");
+    try w.writeAll("fixture\tdemands\tvera_ns\tvera_ok\n");
 
     const times = try arena.alloc(u64, fixtures.len);
     var per_arena: std.heap.ArenaAllocator = .init(gpa);
@@ -175,21 +183,12 @@ fn report(
         const d = tb.Spec.parse(pa, source, null) catch tb.Spec{};
 
         var vera_ns: u64 = std.math.maxInt(u64);
-        var vera_out: ?usize = null;
+        var vera_ok = false;
         for (0..fixture_reps) |_| {
             const t0: Io.Timestamp = .now(io, .awake);
-            vera_out = torture.compileOnce(gpa, f, source, d) catch null;
+            vera_ok = try harness.judge(gpa, io, pa, torture.acceptRejectCompiler(&cfg), f, false, &discard.writer) == .pass;
             vera_ns = @min(vera_ns, elapsed(io, t0));
         }
-        const vera_ok = try harness.judge(
-            gpa,
-            io,
-            pa,
-            torture.acceptRejectCompiler(),
-            f,
-            false,
-            &discard.writer,
-        ) == .pass;
         time.* = vera_ns;
 
         try w.print("{s}\t{s}\t{d}\t", .{
@@ -197,18 +196,11 @@ fn report(
             if (d.harness.reject.len != 0) "refuse" else "compile",
             vera_ns,
         });
-        try optional(w, vera_out);
-        try w.print("\t{d}\n", .{@intFromBool(vera_ok)});
+        try w.print("{d}\n", .{@intFromBool(vera_ok)});
         try w.flush();
     }
 
     try summary(w, arena, times, depth);
-}
-
-/// `-` and not `0`: "there is no number" and "the number is zero" are different
-/// facts, and a refused fixture emits no device rather than an empty one.
-fn optional(w: *Io.Writer, v: anytype) !void {
-    if (v) |n| try w.print("{d}", .{n}) else try w.writeAll("-");
 }
 
 fn relative(path: []const u8, root: []const u8) []const u8 {
@@ -265,7 +257,7 @@ fn pct(sorted: []const u64, p: usize) u64 {
 // the build's own summary, and the first FAIL lines of every run were lost.
 // Every file of the runner is read; the root's imports must all be listed.
 test "every stdout and stderr writer of the runner streams" {
-    const files = [_][]const u8{ "../suite.zig", "Suite.zig", "Fixtures.zig", "Analog.zig", "Canary.zig", "CFixtures.zig", "Child.zig", "Devices.zig", "Digital.zig", "Fuzz.zig", "Golden.zig", "Lint.zig", "Native.zig", "SpiceDecks.zig", "SizeSweep.zig" };
+    const files = [_][]const u8{ "../suite.zig", "Suite.zig", "Fixtures.zig", "Analog.zig", "Canary.zig", "CFixtures.zig", "Child.zig", "Devices.zig", "Digital.zig", "Fuzz.zig", "Lint.zig", "Native.zig", "SpiceDecks.zig", "SizeSweep.zig" };
     const root = @embedFile("../suite.zig");
     const import = "@import(\"suite/";
     var at: usize = 0;

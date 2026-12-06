@@ -2,7 +2,7 @@
 // are each used once and n12 on both branches, so the table has four rows:
 // (a,b) from n1 and n12, (b,c) from n2 and n12. The two n12 rows share a
 // source id; n1 and n2 have ids of their own. VerA numbers generators in
-// the order the contributions reach them (src/codegen/device/codegen/plan/noise.zig):
+// the order the contributions reach them (src/codegen/zig/noise.zig):
 // n1 is #0, n12 #1, n2 #2.
 //
 // By hand, with corr = 0.25 and the coefficient 1e-9 on every generator:

@@ -17,7 +17,7 @@
 //! the list of them is the checked-in marker list, compared by name.
 //!
 //! Contents:
-//! - `pub const include_dir`
+//! - `pub fn includeDir(arena: std.mem.Allocator) ![]const u8`
 //! - `pub const Fixture = struct`
 //! - `pub fn Fixture.stem(f: Fixture) []const u8`
 //! - `pub fn Fixture.dir(f: Fixture) []const u8`
@@ -42,11 +42,10 @@ const Digital = @import("Digital.zig");
 const Lint = @import("Lint.zig");
 const Walk = @import("Walk.zig");
 const std = @import("std");
-const tb = @import("exe");
-const zigbuild = @import("zigbuild");
+const tb = @import("codegen").exe;
 /// `fixture_root` and `repo_root`, from `build.zig`; shared by every runner
 /// so all compilers are judged on the same fixtures.
-const options = @import("suite_options");
+const options = @import("env");
 
 const Io = std.Io;
 
@@ -58,14 +57,18 @@ const Io = std.Io;
 pub const ams_dirs = [_][]const u8{ "verilog-a", "verilog-ams", "spice", Devices.ieee1364_dir };
 
 /// `check.vh` and `erfc.vh`: the include dir of every compile, after the
-/// fixture's own directory.
-pub const include_dir = options.fixture_root ++ "/include";
+/// fixture's own directory. A function, not a `const`: `fixtureRoot()` is
+/// read from the environment at run time (R5, research/builds.md), not
+/// compiled in, so this joins at run time too.
+pub fn includeDir(arena: std.mem.Allocator) ![]const u8 {
+    return std.fs.path.join(arena, &.{ options.fixtureRoot(), "include" });
+}
 
 /// The fixture walk and VerA's xfail list (`Walk.zig`), for the runners.
 pub const collect = Walk.collect;
 pub const hasDirective = Walk.hasDirective;
 pub const listedXfail = Walk.listedXfail;
-pub const xfail_list = Walk.xfail_list;
+pub const xfailList = Walk.xfailList;
 
 /// Everything one fixture needs, all with the same lifetime (the arena
 /// `collect` was given). One row per collected fixture; the stem and the
@@ -132,10 +135,10 @@ pub const Compiler = struct {
     /// its passes as XPASS.
     owns_xfail: bool,
     /// Passed back to `check`; type-erased so `run` is one function.
-    ctx: *anyopaque,
+    ctx: *const anyopaque,
     /// Judges one fixture; writes any detail to `w` and nowhere else.
     check: *const fn (
-        ctx: *anyopaque,
+        ctx: *const anyopaque,
         gpa: std.mem.Allocator,
         io: Io,
         arena: std.mem.Allocator,
@@ -144,39 +147,34 @@ pub const Compiler = struct {
         d: tb.Spec,
         w: *Io.Writer,
     ) anyerror!Result,
-    /// Runs once over the whole fixture list before any `check`, on `jobs`
-    /// workers: work `check` can share across fixtures (VerA builds its
-    /// testbenches in batches here). Null: nothing to share.
-    prepare: ?*const fn (ctx: *anyopaque, gpa: std.mem.Allocator, io: Io, fixtures: []const Fixture, jobs: usize) anyerror!void = null,
 };
 
 /// Every suite knob, parsed once by `tests/suite.zig` and shared by all the
 /// compilers in a run, so a head-to-head never walks two fixture sets.
 pub const Config = struct {
-    /// The fixture tree to walk: its `ams_dirs`.
-    root: []const u8 = options.fixture_root,
+    /// The fixture tree to walk: its `ams_dirs`. Set by `init()`: the
+    /// default is read at run time (`options.fixtureRoot()`), so it cannot
+    /// be a struct-field default (comptime-only).
+    root: []const u8,
     /// A plain substring over the whole path.
     filter: ?[]const u8 = null,
     strict: bool = false,
     /// Worker threads, default one per core. `-j1` prints as it goes, which
     /// shows the fixture a run is stuck on.
     jobs: usize = 0,
-    /// Optimize mode of the per-fixture testbench binaries (`-Doptimize` builds
-    /// the runner). Debug: a testbench compiles for seconds and runs for
+    /// `vera --optimize=` of the per-fixture testbench binaries (`-Doptimize`
+    /// builds the runner). Debug: a testbench compiles for seconds and runs for
     /// microseconds, and safety checks make a codegen bug trap instead of
     /// printing a plausible wrong number. Zig floats are strict IEEE in every
     /// mode, so `--fixture-opt=ReleaseFast` asks only about optimization.
-    fixture_opt: std.lang.Optimize = .debug,
-    /// `--fixture-backend=llvm|native`; null is `Backend.auto(fixture_opt, <host>)`.
-    fixture_backend: ?zigbuild.Backend = null,
-    /// `--no-batch` builds every fixture testbench alone (`Compiler.prepare`
-    /// is skipped): the escape hatch, and the baseline a batched run is
-    /// compared against.
-    batch: bool = true,
+    fixture_opt: []const u8 = "Debug",
+    /// `vera --zig-backend=`: `llvm` or `native`; null is the driver's `auto`.
+    fixture_backend: ?[]const u8 = null,
 
-    /// Returns the defaults, with `jobs` from `defaultJobs`.
+    /// Returns the defaults, with `jobs` from `defaultJobs` and `root` from
+    /// `options.fixtureRoot()`.
     pub fn init() Config {
-        return .{ .jobs = defaultJobs() };
+        return .{ .jobs = defaultJobs(), .root = options.fixtureRoot() };
     }
 };
 
@@ -233,22 +231,16 @@ pub var certify: bool = false;
 /// (`tools/conformance.py promote-reject-only`). Positive fixtures are not run.
 pub var probe_reject_only: bool = false;
 
-/// The `vera` executable, for the one fixture no in-process runner can judge:
-/// a `//! expect vcd` digital run, whose evidence is a FILE the run writes.
-/// Set once by `tests/suite.zig`, which is handed the path; read-only after.
+/// The `vera` executable every fixture is judged by (`Analog` spawns it per
+/// fixture), absolute: a child runs in its own work directory. Set once by
+/// `Suite.main`, which is handed the path; read-only after.
 pub var vera_exe: ?[]const u8 = null;
 
 const lint = Lint;
 const digital = Digital;
 
-/// `--fixture-opt=` names. Zig 0.17 renamed `std.lang.Optimize`'s tags
-/// (`fast`, ...); the flag keeps the names it always took.
-const optimize_names = std.StaticStringMap(std.lang.Optimize).initComptime(.{
-    .{ "Debug", .debug },
-    .{ "ReleaseSafe", .safe },
-    .{ "ReleaseFast", .fast },
-    .{ "ReleaseSmall", .small },
-});
+/// `--fixture-opt=` names, `vera --optimize=`'s.
+const optimize_names = [_][]const u8{ "Debug", "ReleaseSafe", "ReleaseFast", "ReleaseSmall" };
 
 /// The default never exceeds this many concurrent fixture builds, whatever
 /// the core and RAM count. 2026-10-17: a gate's suite (15 jobs by `job_ram`),
@@ -350,7 +342,6 @@ pub fn usage(io: Io, why: []const u8) !u8 {
 /// which decides whether it is a filter. Exits 2 on a malformed value.
 pub fn takeArg(cfg: *Config, a: []const u8) bool {
     if (std.mem.eql(u8, a, "--strict")) cfg.strict = true //
-    else if (std.mem.eql(u8, a, "--no-batch")) cfg.batch = false //
     else if (std.mem.startsWith(u8, a, "--fixture-root=")) cfg.root = a["--fixture-root=".len..] //
     else if (std.mem.eql(u8, a, "--certify")) certify = true //
     else if (std.mem.eql(u8, a, "--probe-reject-only")) probe_reject_only = true //
@@ -363,16 +354,20 @@ pub fn takeArg(cfg: *Config, a: []const u8) bool {
     } //
     else if (std.mem.startsWith(u8, a, "--fixture-opt=")) {
         const name = a["--fixture-opt=".len..];
-        cfg.fixture_opt = optimize_names.get(name) orelse {
+        for (optimize_names) |o| {
+            if (std.mem.eql(u8, o, name)) break;
+        } else {
             std.debug.print("suite: not an optimize mode: {s}\n", .{name});
             std.process.exit(2);
-        };
+        }
+        cfg.fixture_opt = name;
     } else if (std.mem.startsWith(u8, a, "--fixture-backend=")) {
         const name = a["--fixture-backend=".len..];
-        cfg.fixture_backend = if (std.mem.eql(u8, name, "llvm")) .llvm else if (std.mem.eql(u8, name, "native")) .self_hosted else {
+        if (!std.mem.eql(u8, name, "llvm") and !std.mem.eql(u8, name, "native")) {
             std.debug.print("suite: not llvm|native: {s}\n", .{name});
             std.process.exit(2);
-        };
+        }
+        cfg.fixture_backend = name;
     } else if (numeric(a, "-j") orelse numeric(a, "--jobs=")) |n| cfg.jobs = @max(n, 1) //
     else return false;
     return true;
@@ -403,8 +398,6 @@ pub fn run(
         try w.flush();
         return 1;
     }
-
-    if (compiler.prepare) |prepare| if (cfg.batch) try prepare(compiler.ctx, gpa, io, fixtures, @max(cfg.jobs, 1));
 
     const strict = cfg.strict;
     var counts: Counts = .{};
@@ -491,6 +484,15 @@ pub fn judge(
 
     const verdict = try decide(gpa, io, arena, compiler, f, source, d, strict, w);
 
+    // The fixture's work directories hold a built device (tens of MB each;
+    // 59-103 GB over `suite -- ams`). A passing fixture's are dead, so it
+    // deletes them; a failing one's stay for the reader, named on its line.
+    const dirs = try workDirs(arena, f);
+    switch (verdict) {
+        .pass, .xfail => for (dirs) |dir| Io.Dir.cwd().deleteTree(io, dir) catch {},
+        .fail, .unasserted => try w.print("  kept: {s}\n", .{dirs[1]}),
+    }
+
     // A verdict that names only the file makes the reader go and find the rule.
     // If the fixture said which clause it pins, say it here — for an xfail too,
     // where the cite IS the requirement being carried unmet.
@@ -506,6 +508,18 @@ pub fn judge(
 }
 
 // ---- private ----
+
+/// Every directory a fixture's judging may create under `workRoot`: the
+/// `//! spice` cards, the `--run` torture tree, the VCD run. The paths the
+/// three writers (`Analog.spiceFile`, `Analog.check`, `judgeVcd`) join.
+fn workDirs(arena: std.mem.Allocator, f: Fixture) ![3][]const u8 {
+    const base = std.fs.path.basename(f.root);
+    return .{
+        try std.fs.path.join(arena, &.{ options.workRoot(), "spice-cards", base, f.slug }),
+        try std.fs.path.join(arena, &.{ options.workRoot(), "torture", base, f.slug }),
+        try std.fs.path.join(arena, &.{ options.workRoot(), "vcd", f.slug }),
+    };
+}
 
 /// `-j8`, `--jobs=8`. Null when `a` is not that flag at all.
 fn numeric(a: []const u8, prefix: []const u8) ?usize {
@@ -541,6 +555,7 @@ fn summarize(compiler: Compiler, c: Counts, total: usize, w: *Io.Writer) !void {
     );
     try w.print("\n", .{});
     if (c.failed != 0) try w.print("  {d} FAILED\n", .{c.failed});
+    if (c.failed + c.unasserted != 0) try w.print("  {d} work directories kept (each named on its `kept:` line)\n", .{c.failed + c.unasserted});
     if (c.unasserted != 0) try w.print(
         "  {d} compiled and ran but ASSERT NOTHING — they prove only that {s} did\n" ++
             "  not crash. Give each a `CHECK(\"what this proves\", got, want, tol)`\n" ++
@@ -657,7 +672,7 @@ fn decide(
                         "  fixture says it must. Delete its `//! xfail` line or its row in\n" ++
                         "  {s}: the limitation is fixed, and a marker outliving it hides the\n" ++
                         "  next regression.\n",
-                    .{ f.path, compiler.name, xfail_list },
+                    .{ f.path, compiler.name, try xfailList(arena) },
                 );
                 return .fail;
             }
@@ -699,12 +714,12 @@ fn judgeVcd(arena: std.mem.Allocator, io: Io, compiler: Compiler, f: Fixture, wa
     };
     // Absolute, because the run's working directory is not this one.
     const exe = try Io.Dir.cwd().realPathFileAlloc(io, given, arena);
-    const dir = try std.fs.path.join(arena, &.{ options.work_root, "vcd", f.slug });
+    const dir = try std.fs.path.join(arena, &.{ options.workRoot(), "vcd", f.slug });
     try Io.Dir.cwd().createDirPath(io, dir);
     const produced = try std.fs.path.join(arena, &.{ dir, want.produced });
     Io.Dir.cwd().deleteFile(io, produced) catch {};
     const r = try std.process.run(arena, io, .{
-        .argv = &.{ exe, "--run", "-I", include_dir, "-I", f.dir(), f.path },
+        .argv = &.{ exe, "--run", "-I", try includeDir(arena), "-I", f.dir(), f.path },
         .cwd = .{ .path = dir },
     });
     if (r.term != .exited or r.term.exited != 0) {

@@ -20,8 +20,7 @@
 //! - `pub fn limitCase(arena: Allocator, rest: []const u8) ParseError!LimitCase`
 
 const std = @import("std");
-const naming = @import("ir").names;
-const token_value = @import("frontend").token_value;
+const number_literal = @import("vams").number_literal;
 const spec = @import("spec.zig");
 const Allocator = std.mem.Allocator;
 const assert = std.debug.assert;
@@ -78,7 +77,7 @@ pub fn digits(s: []const u8) bool {
 pub fn number(raw: []const u8) ParseError!f64 {
     const t = std.mem.trim(u8, raw, " \t");
     if (t.len == 0) return error.BadNumber;
-    const exp = token_value.scaleExp(t[t.len - 1]) orelse
+    const exp = number_literal.scaleExponent(t[t.len - 1]) orelse
         return std.fmt.parseFloat(f64, t) catch error.BadNumber;
     const head = std.mem.trim(u8, t[0 .. t.len - 1], " \t");
     if (head.len == 0) return error.BadNumber;
@@ -159,7 +158,7 @@ pub fn unknownName(arena: Allocator, raw: []const u8) ParseError![]const u8 {
     // Worst case is three bytes out per byte in (`Z` plus two hex digits),
     // plus the one `Z` a Zig-reserved word picks up.
     const buf = try arena.alloc(u8, s.len * 3 + 1);
-    const id = naming.sanitize(buf, s) catch unreachable; // `buf` holds the worst case.
+    const id = sanitize(buf, s); // `buf` holds the worst case.
     assert(id.len >= s.len);
     assert(std.zig.isValidId(id));
     return id;
@@ -332,6 +331,38 @@ pub fn limitCase(arena: Allocator, rest: []const u8) ParseError!LimitCase {
 }
 
 // ---- private ----
+
+/// The device's spelling of a name that is not a Zig identifier (codegen's
+/// `Ident`), into `buf` (3 bytes per byte in, plus one): a byte outside
+/// `[a-zA-Y]`, a leading digit and a leading, trailing or doubled `_`
+/// become `Z<hex><hex>`, and a Zig keyword or primitive takes a trailing
+/// `Z`. Injective, since `Z` is always escaped. The runner's `fieldName`
+/// (`body.zig.txt`) spells the same; keep the three in step.
+fn sanitize(buf: []u8, name: []const u8) []const u8 {
+    assert(buf.len >= 3 * name.len + 1);
+    var n: usize = 0;
+    for (name, 0..) |c, i| {
+        const bare = switch (c) {
+            'a'...'z', 'A'...'Y' => true,
+            '0'...'9' => i != 0,
+            '_' => i != 0 and i + 1 < name.len and name[i + 1] != '_',
+            else => false,
+        };
+        if (bare) {
+            buf[n] = c;
+            n += 1;
+        } else {
+            buf[n..][0..3].* = .{ 'Z', "0123456789abcdef"[c >> 4], "0123456789abcdef"[c & 0xf] };
+            n += 3;
+        }
+    }
+    if (std.zig.Token.keywords.has(buf[0..n]) or std.zig.primitives.isPrimitive(buf[0..n])) {
+        buf[n] = 'Z';
+        n += 1;
+    }
+    assert(n >= name.len);
+    return buf[0..n];
+}
 
 fn oneBinding(arena: Allocator, item: []const u8, out: *std.ArrayList(Binding)) ParseError!void {
     const t = std.mem.trim(u8, item, " \t");

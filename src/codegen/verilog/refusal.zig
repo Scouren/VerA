@@ -11,7 +11,7 @@
 const std = @import("std");
 
 /// The reason `emit` returned `error.Refused`. Every slice payload borrows
-/// from the `Mir`, the `Lowered` or the `Options` handed to `emit` (a name, a
+/// from the `Input` or the `Options` handed to `emit` (a name, a
 /// declaration's source text, a callee's spelling), so a `Refusal` must not
 /// outlive them.
 pub const Refusal = union(enum) {

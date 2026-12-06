@@ -28,7 +28,7 @@ pub const Plan = struct {
     vdd: f64,
     /// `--power-pins`: supply ports only under `` `ifdef USE_POWER_PINS ``.
     power_pins: bool,
-    /// `Lowered.nodes`' name column; the ports are its first `pins.len`.
+    /// `Device.nodes`' name column; the ports are its first `pins.len`.
     names: []const []const u8,
     /// One per port.
     pins: []const Pin,

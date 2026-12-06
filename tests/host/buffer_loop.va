@@ -1,0 +1,14 @@
+// §3.2.2 an array past 2^16 elements (a buffer, `Air.arraySlots`) filled
+// in a `for` loop: its working copy is an `Instance` field (no patch site
+// covers a store in a loop). buffer_loop_host.zig checks the residual.
+`include "disciplines.vams"
+module buffer_loop(p);
+  inout p; electrical p;
+  real x[0:131071];
+  integer i;
+  analog begin
+    for (i = 0; i < 131071; i = i + 1) x[i] = i * 0.5;
+    x[131071] = x[131071] + 1.0;
+    I(p) <+ x[131071] + x[65536] + x[i - 1] + V(p);
+  end
+endmodule

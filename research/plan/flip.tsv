@@ -1,0 +1,8 @@
+step	exit	first_error	owner
+test -Dnext --summary failures	0	none (FX1-FX3 of 12-04 pass at c8a21a5d)	-
+suite -Dnext -- devices	0	1288/1288	-
+suite -Dnext -- ieee1364 --native	1	FAIL verilog/09_behavioral_modeling/native_select_events: `--state=auto` ran four, the fixture pins two (also 11_scheduling/auto_state_rerun, auto_state_two)	FX36
+suite -Dnext -- vpi	0	110/110	-
+nix develop .#external: test-external -Dnext	0	none	-
+doctest-next (scratch merge of dfcb6422 on c8a21a5d)	1	86/91; host/host.out std_kernels module missing; host/device.out, host/tables.out drift	FX37
+doctest-next (same)	1	mixed-signal/connect.out, connect33.out: extra W0650	FX38

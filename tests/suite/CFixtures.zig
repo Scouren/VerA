@@ -1,5 +1,5 @@
 //! The `vpi` mode: every `.c` fixture under `vpi_dirs`, compiled (not linked or
-//! run) against src/vpi/vpi_user.h, so the ABI the LRM describes is checked by
+//! run) against lib/vpi/include/vpi_user.h, so the ABI the LRM describes is checked by
 //! a C compiler. The fixtures that run are `build.zig`'s `vpi_runs`.
 //!
 //!   zig build suite -- vpi           # all of them
@@ -8,7 +8,7 @@
 const Fixtures = @import("Fixtures.zig");
 const Child = @import("Child.zig");
 const std = @import("std");
-const options = @import("suite_options");
+const options = @import("env");
 const Io = std.Io;
 const Args = std.process.Args.Iterator;
 
@@ -18,7 +18,7 @@ const child = Child;
 /// Directories under the fixture root holding `.c` fixtures. Some groups
 /// share a header beside them (`p02_check.h`, `p03_vpi_analog.h`,
 /// `b_check.h`), so the fixture's own directory goes on the include path as
-/// well as `src/vpi`.
+/// well as `old-final:src/vpi`.
 const vpi_dirs = [_][]const u8{ "verilog-ams/ch11_vpi", "verilog-ams/ch12_vpi_routines", "verilog/pli" };
 
 /// The `vpi` mode: compiles each `.c` fixture matching the filter in `args`
@@ -40,15 +40,15 @@ pub fn run(init: std.process.Init, args: *Args) !u8 {
     defer w.flush() catch {};
 
     // One object path, reused: the loop is sequential and nothing reads it.
-    const work = options.work_root ++ "/vpi-fixtures";
+    const work = try std.fs.path.join(arena_state.allocator(), &.{ options.workRoot(), "vpi-fixtures" });
     Io.Dir.cwd().createDirPath(io, work) catch {};
     const obj = try std.fs.path.join(arena_state.allocator(), &.{ work, "fixture.o" });
-    const vpi_include = options.vpi_include;
+    const vpi_include = options.vpiInclude();
 
     var ran: usize = 0;
     var failed: usize = 0;
     for (vpi_dirs) |sub| {
-        const dir_path = try std.fs.path.join(gpa, &.{ options.fixture_root, sub });
+        const dir_path = try std.fs.path.join(gpa, &.{ options.fixtureRoot(), sub });
         defer gpa.free(dir_path);
         var dir = Io.Dir.cwd().openDir(io, dir_path, .{ .iterate = true }) catch continue;
         defer dir.close(io);
@@ -74,9 +74,9 @@ pub fn run(init: std.process.Init, args: *Args) !u8 {
             // that warning. The flags are `vpi_app.c`'s, so no fixture passes
             // here that the acceptance test's flags would refuse.
             const r = child.capture(pa, io, &.{
-                options.zig_exe, "cc",     "-std=c99", "-Wall", "-Werror",
-                "-c",            "-o",     obj,        "-I",    vpi_include,
-                "-I",            dir_path, src,
+                options.zigExe(), "cc",     "-std=c99", "-Wall", "-Werror",
+                "-c",             "-o",     obj,        "-I",    vpi_include,
+                "-I",             dir_path, src,
             }) catch |e| {
                 try w.print("FAIL {s}: could not run the C compiler: {s}\n", .{ name, @errorName(e) });
                 failed += 1;
@@ -94,7 +94,7 @@ pub fn run(init: std.process.Init, args: *Args) !u8 {
         try w.print("vpi: nothing matched `{s}`\n", .{filter orelse ""});
         return 1;
     }
-    try w.print("vpi: {d}/{d} fixtures compile against src/vpi/vpi_user.h\n", .{ ran - failed, ran });
+    try w.print("vpi: {d}/{d} fixtures compile against lib/vpi/include/vpi_user.h\n", .{ ran - failed, ran });
     return if (failed == 0) 0 else 1;
 }
 

@@ -29,7 +29,7 @@ usage: vera [options] FILE.va
                           the contract's conformance checks
   --emit-so               build lib<name>.<gen>.so via the orchestrator
   --emit-osdi             build an OSDI 0.4 library (ngspice `pre_osdi`) of a
-                          .va or .v: --emit-so under this vera's osdi_dyn.zig,
+                          .va or .v: --emit-so under this vera's lib/std/osdi.zig,
                           copied to -o PATH (default <module>.osdi); print it
   --emit-exe              build a runnable Verilog-A testbench,
                           or a .v design's executable; print its path
@@ -39,11 +39,10 @@ usage: vera [options] FILE.va
   --schedule=static|fifo  a .v executable's order of same-time events:
                           combinational logic levelized (static, the
                           default; IEEE 1364 §11.4.1), or the interpreter's
-  --state=auto|2|4        a .v executable's logic: 4-state until no live x
-                          or z is left, then 2-state, printing what 4-state
-                          prints (auto, the default); every x or z is 0,
-                          NOT IEEE 1364 4-state logic (2, E1101); 4-state
-  --two-state             --state=2
+  --state=auto|4          a .v executable's logic: IEEE 1364 §4.1 4-state
+                          throughout (auto and 4 both mean this; --state=2
+                          and --two-state are refused, exit 2: there is no
+                          2-state mode)
   --negative-timing       let a .v design's $setuphold and $recrem take
                           negative limits (IEEE 1364 §15.5.4's option)
   --event-budget=N        a .v design's events at one time step before a
@@ -78,6 +77,7 @@ usage: vera [options] FILE.va
   --zig PATH              zig executable to drive (default: zig)
   --optimize=MODE         Debug|ReleaseSafe|ReleaseFast|ReleaseSmall (default: exe Debug, so ReleaseFast)
   --zig-backend=auto|llvm|native   auto: native for Debug on x86_64, else llvm
+  --jobs=N                most zig processes a build runs at once (default: the CPU count)
   --debug-info            keep DWARF in a ReleaseFast/ReleaseSmall --emit-so or
                           --emit-exe artifact (default: stripped; same machine
                           code, about half the LLVM time of a large device)
@@ -97,7 +97,7 @@ usage: vera [options] FILE.va
   --no-std-defs           do not prepend the annex D prelude
   --std=SPEC              source language, a `begin_keywords specifier:
                           1364-1995|1364-2001|1364-2005|VAMS-2023
-                          (default; 1364-2005 under -Dlanguage=verilog).
+                          (default).
                           A 1364 language frees every AMS keyword as an
                           identifier and refuses AMS constructs (E0242)
   --sim=verilogAMS|verilogA|verilog

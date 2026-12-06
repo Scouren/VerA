@@ -13,7 +13,7 @@
 const Fixtures = @import("Fixtures.zig");
 const Analog = @import("Analog.zig");
 const std = @import("std");
-const options = @import("suite_options");
+const options = @import("env");
 const Io = std.Io;
 
 const harness = Fixtures;
@@ -22,6 +22,7 @@ const Row = struct { file: []const u8, perturb: bool, want: []const u8 };
 
 /// Judges every canary and compares each verdict and its text with its row.
 pub fn run(init: std.process.Init) !u8 {
+    // `harness.vera_exe`, set by `Suite.main`, is the driver judged.
     const gpa = init.gpa;
     const io = init.io;
     var arena_state: std.heap.ArenaAllocator = .init(gpa);
@@ -33,16 +34,14 @@ pub fn run(init: std.process.Init) !u8 {
     const w = &stderr.interface;
     defer w.flush() catch {};
 
-    const root = options.repo_root ++ "/tests/canary";
+    const root = try std.fs.path.join(arena, &.{ options.repoRoot(), "tests/canary" });
     const table = try Io.Dir.cwd().readFileAlloc(io, try std.fs.path.join(arena, &.{ root, "EXPECT.tsv" }), arena, .limited(1 << 16));
     const rows = try parse(arena, table);
 
     var cfg: harness.Config = .init();
     cfg.root = root;
     cfg.strict = true;
-    var ctx: torture.Ctx = .{ .cfg = &cfg };
-    defer ctx.deinit(gpa);
-    const compiler = torture.compiler(&ctx);
+    const compiler = torture.compiler(&cfg);
 
     const fixtures = try harness.collect(arena, io, root, &.{""}, null);
     var bad: usize = 0;

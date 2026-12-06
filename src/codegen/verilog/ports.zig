@@ -10,7 +10,7 @@
 //! - `pub const Pin = enum(u8)`
 //! - `pub const Delays = std.StringHashMapUnmanaged(f64)`
 //! - `pub const Attrs = struct`
-//! - `pub fn readAttrs(scratch: Allocator, lw: *const Lowered, refusal: *Refusal) Error!Attrs`
+//! - `pub fn readAttrs(scratch: Allocator, ip: *const InternPool, attrs: []const Device.DeclAttr, refusal: *Refusal) Error!Attrs`
 //! - `pub fn classify(scratch: Allocator, port_names: []const []const u8, attrs: *const Attrs, digital: []const []const u8, module: []const u8, refusal: *Refusal) Error![]Pin`
 //! - `pub fn isSupply(pins: []const Pin, row: u32) bool`
 //! - `pub const Error = error{ OutOfMemory, Refused }`
@@ -18,7 +18,8 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
-const Lowered = @import("ir").Lowered;
+const InternPool = @import("intern_pool");
+const Device = @import("air").Device;
 const Refusal = @import("refusal.zig").Refusal;
 
 /// What a port is to the digital side.
@@ -37,7 +38,7 @@ pub const Pin = enum(u8) {
 pub const Delays = std.StringHashMapUnmanaged(f64);
 
 /// The two attributes `--emit-verilog` reads, by declared name. Borrows the
-/// names from `Lowered.src`; lives in the caller's scratch allocator.
+/// names from the `InternPool`; lives in the caller's scratch allocator.
 pub const Attrs = struct {
     /// `vera_pin` strings, not yet checked against `Pin`.
     pin: std.StringHashMapUnmanaged([]const u8) = .empty,
@@ -49,29 +50,36 @@ pub const Attrs = struct {
 /// `Refused`. Nothing is returned on either.
 pub const Error = error{ OutOfMemory, Refused };
 
-/// Reads `vera_pin` and `vera_delay` off every declaration attribute, in
-/// source order. Refuses the first whose value is not a string (`vera_pin`)
-/// or not a constant in [0, inf) s finite in ns (`vera_delay`).
-pub fn readAttrs(scratch: Allocator, lw: *const Lowered, refusal: *Refusal) Error!Attrs {
+/// Reads `vera_pin` and `vera_delay` off `Device.decl_attrs`, in source
+/// order. Refuses the first whose value is not a string (`vera_pin`) or not
+/// a constant in [0, inf) s finite in ns (`vera_delay`).
+pub fn readAttrs(scratch: Allocator, ip: *const InternPool, decl_attrs: []const Device.DeclAttr, refusal: *Refusal) Error!Attrs {
     var attrs: Attrs = .{};
-    for (lw.decl_attrs) |a| {
-        const span = lw.tokenSpan(a.tok);
-        assert(span.start <= span.end);
-        const decl = lw.src[span.start..span.end];
-        if (std.mem.eql(u8, a.name, "vera_pin")) {
-            const v = a.value orelse return refusal.raise(.{ .bad_vera_pin = decl });
+    for (decl_attrs) |a| {
+        const decl = ip.stringToSlice(a.decl);
+        const key: ?InternPool.Key = if (a.value == .none) null else ip.indexToKey(a.value);
+        if (std.mem.eql(u8, ip.stringToSlice(a.name), "vera_pin")) {
+            const v = key orelse return refusal.raise(.{ .bad_vera_pin = decl });
             if (v != .str) return refusal.raise(.{ .bad_vera_pin = decl });
-            try attrs.pin.put(scratch, decl, v.str);
-        } else if (std.mem.eql(u8, a.name, "vera_delay")) {
-            const v = a.value orelse return refusal.raise(.{ .bad_vera_delay = decl });
-            const seconds = v.asReal();
+            try attrs.pin.put(scratch, decl, ip.stringToSlice(v.str));
+        } else {
+            assert(std.mem.eql(u8, ip.stringToSlice(a.name), "vera_delay")); // Sema records no other
+            const v = key orelse return refusal.raise(.{ .bad_vera_delay = decl });
+            const seconds: f64 = switch (v) {
+                .float => |x| x,
+                .int => |x| switch (x.storage) {
+                    .small => |k| @floatFromInt(k),
+                    .big => return refusal.raise(.{ .bad_vera_delay = decl }),
+                },
+                else => return refusal.raise(.{ .bad_vera_delay = decl }), // else: a string or no number
+            };
             // Finite in ns too: the module prints it in ns.
-            if (v == .str or !(seconds >= 0) or !std.math.isFinite(seconds * 1e9)) return refusal.raise(.{ .bad_vera_delay = decl });
+            if (!(seconds >= 0) or !std.math.isFinite(seconds * 1e9)) return refusal.raise(.{ .bad_vera_delay = decl });
             try attrs.delay.put(scratch, decl, seconds);
         }
     }
-    assert(attrs.pin.count() <= lw.decl_attrs.len);
-    assert(attrs.delay.count() <= lw.decl_attrs.len);
+    assert(attrs.pin.count() <= decl_attrs.len);
+    assert(attrs.delay.count() <= decl_attrs.len);
     return attrs;
 }
 
@@ -98,7 +106,7 @@ pub fn classify(scratch: Allocator, port_names: []const []const u8, attrs: *cons
 }
 
 /// Whether `nodes` row `row` is a supply port (power or ground). A row past
-/// the ports, or `Lowered.ground`, is not.
+/// the ports, or `Device.Node.Index.ground`, is not.
 pub fn isSupply(pins: []const Pin, row: u32) bool {
     if (row >= pins.len) return false;
     return pins[row] == .power or pins[row] == .ground;
@@ -143,5 +151,5 @@ test isSupply {
     try std.testing.expect(isSupply(&pins, 3));
     // An internal net and ground are no port.
     try std.testing.expect(!isSupply(&pins, 4));
-    try std.testing.expect(!isSupply(&pins, @backingInt(Lowered.ground)));
+    try std.testing.expect(!isSupply(&pins, @backingInt(Device.Node.Index.ground)));
 }

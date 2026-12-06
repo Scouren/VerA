@@ -1,0 +1,144 @@
+diff --git a/lib/std/sim/Interp.zig b/lib/std/sim/Interp.zig
+index d8bf4e25..5ddfc702 100644
+--- a/lib/std/sim/Interp.zig
++++ b/lib/std/sim/Interp.zig
+@@ -141,7 +141,9 @@ pub fn delayIn(s: *State, a: Allocator, e: u32, scope: u32) Error!u64 {
+     const scale = p.times[p.scopes[scope].time].scale;
+     if (p.exprs.items(.ty)[e].real)
+         return scale.realDelay(try eval.real(s, a, e)) catch |err| s.fail(.E1100, "digital delay cannot be represented: {t}", .{err});
+-    const value = try eval.eval(s, a, e);
++    // A delay of at most 64 bits lives here (`#1` every clock edge).
++    var planes: [2]u64 = undefined;
++    const value = try small.evalInto(s, a, &planes, e);
+     if (value.hasUnknown()) return 0;
+     if (value.width > 64) return s.fail(.E1100, "delay values wider than 64 bits are not implemented", .{});
+     return (if (value.signed) scale.signedDelay(value.asInt().?) else scale.unsignedDelay(value.values()[0])) catch |err|
+diff --git a/lib/std/sim/State.zig b/lib/std/sim/State.zig
+index 963c696b..4809febd 100644
+--- a/lib/std/sim/State.zig
++++ b/lib/std/sim/State.zig
+@@ -525,11 +525,23 @@ pub fn store(s: *State, slot: u32, value: Literal) Error!void {
+         if (o.force != null or (o.assign != null and s.netOf(slot) == null)) return;
+         if (o.parts.items.len != 0) kept = hold.keepForced(v, x, value, o.parts.items);
+     }
+-    const differ = kept orelse (!std.mem.eql(u64, v, value.values()) or !std.mem.eql(u64, x, value.unknowns()));
++    // One word, the common case, compared and copied in registers: a
++    // run-time-length `mem.eql`/`@memcpy` is a libc call each (cpu bench:
++    // 5% of the run).
++    const one = n == 1;
++    const differ = kept orelse if (one)
++        v[0] != value.values()[0] or x[0] != value.unknowns()[0]
++    else
++        (!std.mem.eql(u64, v, value.values()) or !std.mem.eql(u64, x, value.unknowns()));
+     const changed = if (kept != null) differ else if (sl.ty.real) @as(f64, @bitCast(v[0])) != @as(f64, @bitCast(value.values()[0])) else differ;
+     if (differ and kept == null) {
+-        @memcpy(v, value.values());
+-        @memcpy(x, value.unknowns());
++        if (one) {
++            v[0] = value.values()[0];
++            x[0] = value.unknowns()[0];
++        } else {
++            @memcpy(v, value.values());
++            @memcpy(x, value.unknowns());
++        }
+     }
+     // VAMS §9.22.5 an update need not change the value.
+     if (!changed) return if (s.p.driver_updates.len != 0) driver_access.stored(s, slot, false);
+diff --git a/lib/std/sim/resolve.zig b/lib/std/sim/resolve.zig
+index 3bf014cf..a65b14ec 100644
+--- a/lib/std/sim/resolve.zig
++++ b/lib/std/sim/resolve.zig
+@@ -192,7 +192,9 @@ pub fn resolve(s: *State, a: Allocator, net: u32) Error!void {
+     if (n.trans.len != 0) return resolveJoined(s, a, net);
+     const drivers = p.list(n.drivers);
+     const width = p.slots.items(.ty)[n.slot].width;
+-    const resolved = try logic.filled(a, width, false, .z);
++    // A value of at most 64 bits lives here, all z: storing it copies it.
++    var planes: [2]u64 = .{ 0, if (width <= 64) small.mask(width) else 0 };
++    const resolved: Literal = if (width <= 64) .{ .width = width, .signed = false, .sized = true, .planes = &planes } else try logic.filled(a, width, false, .z);
+     if (n.kind == .wreal) {
+         // VAMS §3.7: one driver's value, 0.0 with none, no four-state fold.
+         resolved.unknowns()[0] = 0;
+@@ -203,7 +205,9 @@ pub fn resolve(s: *State, a: Allocator, net: u32) Error!void {
+         }
+         return s.store(n.slot, resolved);
+     }
+-    const now = try eval.read(s, a, n.slot);
++    // The net's value before: read only by a trireg's charge and a delayed
++    // transition.
++    const now: ?Literal = if (n.kind == .trireg or n.delay.present or n.paths.len != 0) try eval.read(s, a, n.slot) else null;
+     const tables = net_.wiredLogic(n.kind);
+     var floating: u32 = 0;
+     // §7.10/§7.11: a MOS switch passes its data's strength, so a change of
+@@ -224,7 +228,7 @@ pub fn resolve(s: *State, a: Allocator, net: u32) Error!void {
+         }
+         // §7.9/§7.10 a trireg no driver asserts holds its charge.
+         if (n.kind == .trireg and acc.none()) {
+-            acc = .of(now.bit(at), n.charge, n.charge);
++            acc = .of(now.?.bit(at), n.charge, n.charge);
+             floating += 1;
+         }
+         acc = acc.combine(net_.netPull(n.kind));
+@@ -242,11 +246,11 @@ pub fn resolve(s: *State, a: Allocator, net: u32) Error!void {
+         const st = &s.net_trans[net];
+         // Timed from what is in flight to land, when something is: the
+         // edge §14.6's pulse ends with.
+-        const base: Literal = if (st.in_flight != null) .{ .width = width, .signed = false, .sized = true, .planes = st.target } else now;
++        const base: Literal = if (st.in_flight != null) .{ .width = width, .signed = false, .sized = true, .planes = st.target } else now.?;
+         if (try transitionDelay(s, a, n, base, resolved)) |td| {
+             if (st.in_flight != null and n.paths.len != 0 and !std.mem.eql(u64, st.target, resolved.planes))
+                 if (try pulse(s, net, td, resolved)) return;
+-            if (try schedule(s, now, false, resolved, false, st)) {
++            if (try schedule(s, now.?, false, resolved, false, st)) {
+                 st.in_flight = try s.enqueue(.{ .net_update = net }, td.ticks, false);
+                 st.due = s.scheduler.now + td.ticks;
+             }
+diff --git a/lib/std/sim/small.zig b/lib/std/sim/small.zig
+index 388ecc2d..f2380f37 100644
+--- a/lib/std/sim/small.zig
++++ b/lib/std/sim/small.zig
+@@ -51,8 +51,9 @@ pub fn value(s: *State, a: Allocator, e: u32) Error!V {
+     const out: V = switch (p.exprs.items(.tag)[e]) {
+         .constant => .{ .v = p.consts[d.a], .x = p.consts[d.a + 1] },
+         .slot => blk: {
+-            const sl = p.slots.get(d.a);
+-            break :blk resize(.{ .v = s.v[sl.word], .x = s.x[sl.word] }, @min(sl.ty.width, 64), w, ty.signed);
++            // Two columns, not the whole row (`get` reads every field).
++            const word = p.slots.items(.word)[d.a];
++            break :blk resize(.{ .v = s.v[word], .x = s.x[word] }, @min(p.slots.items(.ty)[d.a].width, 64), w, ty.signed);
+         },
+         .select => blk: {
+             const sl = p.extraData(Program.Select, d.a);
+diff --git a/lib/std/sim/test.zig b/lib/std/sim/test.zig
+index db33f1c6..c69381a3 100644
+--- a/lib/std/sim/test.zig
++++ b/lib/std/sim/test.zig
+@@ -671,3 +671,28 @@ test "VPI seam: changed is called once per change of a watched slot, after its w
+     try std.testing.expectEqual([2]u32{ c, 0 }, seen.calls[0]);
+     try std.testing.expectEqual([2]u32{ c, 1 }, seen.calls[1]);
+ }
++
++test "F10: a plain wire's resolution and a constant delay of at most 64 bits allocate nothing" {
++    // Oracle: the failing allocator (an allocation is an error) and the
++    // value the one strong driver asserts (§7.9: a wire with one driver
++    // carries its value). The cost this holds out: an arena allocation and
++    // copy per resolution and per `#d` (cpu bench: 6M + 2M per 1M cycles).
++    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
++    defer arena.deinit();
++    const a = arena.allocator();
++    var b = try start(a);
++    const r = try reg(&b);
++    const w = try b.slot(Ty.int(1, false), &.{0}, &.{1});
++    const nl = try netlist(&b, &.{.wire}, &.{w}, &.{.{ .net = 0, .reg = r }});
++    const d = try b.int(Ty.int(32, true), 3);
++    var p = b.finish();
++    nl.wire(&p);
++    var out: std.Io.Writer.Allocating = .init(a);
++    var s: State = try .init(a, &p, &out.writer);
++    s.drv[0] = 1; // the driver asserts 1
++    s.drv[1] = 0;
++    try sim.resolve.resolve(&s, std.testing.failing_allocator, 0);
++    try std.testing.expectEqual(@as(u64, 1), s.v[p.slots.items(.word)[w]]);
++    try std.testing.expectEqual(@as(u64, 0), s.x[p.slots.items(.word)[w]]);
++    try std.testing.expectEqual(@as(u64, 3), try Interp.delayIn(&s, std.testing.failing_allocator, d, 0));
++}

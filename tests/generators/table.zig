@@ -7,9 +7,13 @@
 //! Contents:
 //! - `pub const Known = struct`
 //! - `pub const Row = struct`
+//! - `pub const Compiled = struct`, `pub const Tree` (`link.Tree`)
+//! - `pub fn compile(arena: Allocator, io: Io, path: []const u8, source: []const u8, config: Compilation.Config, tree: ?Tree) !Compiled`
 //! - `pub fn main(init: std.process.Init) !u8`
 
 const std = @import("std");
+const Compilation = @import("vera");
+const link = @import("link");
 const wide = @import("wide.zig");
 const escaped = @import("escaped.zig");
 const Io = std.Io;
@@ -17,6 +21,41 @@ const Allocator = std.mem.Allocator;
 
 pub const Known = struct { row: []const u8, why: []const u8 };
 pub const Row = struct { name: []const u8, argv: []const []const u8 };
+pub const Tree = link.Tree;
+
+/// One compile's outcome, every slice in the caller's arena: `out` is
+/// what `main` prints on stdout, `why` is empty when it held, else the
+/// refusal (status, stderr lines, each diagnostic's code and headline).
+pub const Compiled = struct { out: []const u8, why: []const u8 };
+
+/// Compiles `source` as the file `path` (`Config.overlays`: nothing on
+/// disk) with `config`, as `vera` does with that path on its command line.
+/// With `tree`, a held compile's device is also written as `--emit-so`'s
+/// tree there (`link.writeTree`), and a tree of no files is a refusal.
+pub fn compile(arena: Allocator, io: Io, path: []const u8, source: []const u8, config: Compilation.Config, tree: ?Tree) !Compiled {
+    const gpa = std.heap.smp_allocator;
+    var c = config;
+    c.paths = try arena.dupe([]const u8, &.{path});
+    c.overlays = try arena.dupe(Compilation.Config.Overlay, &.{.{ .path = path, .bytes = source }});
+    const comp = try Compilation.create(gpa, io, c);
+    defer comp.destroy();
+    try comp.update();
+    var errors = try comp.getAllErrors();
+    defer errors.deinit(gpa);
+    const out = try arena.dupe(u8, comp.outputs.out.items);
+    if (!errors.failed() and comp.outputs.status == 0) {
+        const t = tree orelse return .{ .out = out, .why = "" };
+        const n = try link.writeTree(gpa, io, t, comp.device.?);
+        return .{ .out = out, .why = if (n == 0) "the tree has no files" else "" };
+    }
+    var why: std.ArrayList(u8) = .empty;
+    try why.print(arena, "refused (status {d}): {s}", .{ comp.outputs.status, comp.outputs.err.items });
+    for (errors.messages()) |i| {
+        const m = errors.message(i);
+        try why.print(arena, "{t} {s}\n", .{ m.tag.code, errors.string(m.msg) });
+    }
+    return .{ .out = out, .why = why.items };
+}
 
 /// The rows' children and their cursor: one row per take, any number of hands.
 const Pool = struct {

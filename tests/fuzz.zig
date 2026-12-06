@@ -13,9 +13,9 @@
 //! vocabulary instead of hoping bytes spell `endmodule`.
 
 const std = @import("std");
-const vera = @import("vera");
-const exe = @import("exe");
-const sim = @import("sim");
+const Compilation = @import("vera");
+const bench = @import("codegen").exe;
+const Diag = @import("vams").Diag;
 
 const Smith = std.testing.Smith;
 
@@ -51,27 +51,31 @@ const corpus = [_][]const u8{
 
 // ---- private ----
 
-/// A compile's diagnostics must justify its verdict: a refusal has an error,
-/// every entry has a catalogue title, and the bag renders.
-fn checkDiagnostics(bag: *vera.diag.Bag, refused: bool) !void {
-    if (refused) try std.testing.expect(bag.failed());
-    for (0..bag.count()) |i| try std.testing.expect(vera.diag.info(bag.at(i).code).title.len != 0);
+/// Compiles `source` as the file `path` (`Config.overlays`: nothing on
+/// disk) with `config`, and holds what it did to the oracle: a refusal
+/// (a nonzero status) has an error or a written reason, every entry has a
+/// catalogue title, and the bundle renders.
+fn compile(path: []const u8, source: []const u8, config: Compilation.Config) !void {
+    const gpa = std.testing.allocator;
+    const paths = [_][]const u8{path};
+    const overlays = [_]Compilation.Config.Overlay{.{ .path = path, .bytes = source }};
+    var c = config;
+    c.paths = &paths;
+    c.overlays = &overlays;
+    const comp = try Compilation.create(gpa, std.testing.io, c);
+    defer comp.destroy();
+    try comp.update(); // anything but a report is a finding
+    var errors = try comp.getAllErrors();
+    defer errors.deinit(gpa);
+    if (comp.outputs.status != 0) try std.testing.expect(errors.failed() or comp.outputs.err.items.len != 0);
+    for (errors.messages()) |i| try std.testing.expect(Diag.info(errors.message(i).tag.code).title.len != 0);
     var sink: std.Io.Writer.Discarding = .init(&.{});
-    try vera.diag.render(bag, &sink.writer, .{ .explain_hint = false, .summary = false });
+    try errors.render(try comp.sources(), &sink.writer, .{ .explain_hint = false, .summary = false });
 }
 
-/// Analyses `src` to MIR (what `--lint` runs) and holds the result to the oracle.
+/// What `--lint` runs, held to the oracle.
 fn lint(src: []const u8) !void {
-    const gpa = std.testing.allocator;
-    var bag: vera.diag.Bag = .init(gpa);
-    defer bag.deinit(gpa);
-    var res = vera.analyze(gpa, src, .{}, &bag) catch |err| switch (err) {
-        error.CompileFailed => return checkDiagnostics(&bag, true),
-        error.NoModule => return,
-        else => |e| return e, // anything else is a finding
-    };
-    defer res.deinit(gpa);
-    try checkDiagnostics(&bag, false);
+    try compile("f.va", src, .{ .target = .lint });
 }
 
 fn bytesOne(_: void, s: *Smith) anyerror!void {
@@ -96,7 +100,7 @@ fn tokensOne(_: void, s: *Smith) anyerror!void {
 }
 
 /// `//!` directive lines: the fixture grammar is an input too (`vera
-/// --emit-exe` reads it), so it refuses with `exe.ParseError` and never panics.
+/// --emit-exe` reads it), so it refuses with `bench.ParseError` and never panics.
 fn directivesOne(_: void, s: *Smith) anyerror!void {
     const words = [_][]const u8{
         "param",  "bias",     "sweep",  "wave",        "psweep",    "temp", "time",      "solve", "analysis", "exit",
@@ -115,9 +119,9 @@ fn directivesOne(_: void, s: *Smith) anyerror!void {
     }
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
-    _ = exe.Spec.parse(arena.allocator(), w.buffered(), null) catch |err| switch (err) {
+    _ = bench.Spec.parse(arena.allocator(), w.buffered(), null) catch |err| switch (err) {
         error.OutOfMemory => return err,
-        else => {}, // every other `exe.ParseError` is a named refusal
+        else => {}, // every other `bench.ParseError` is a named refusal
     };
 }
 
@@ -129,7 +133,7 @@ fn directivesOne(_: void, s: *Smith) anyerror!void {
 /// array through whole nets, selects and concatenations as wide as the port
 /// or the port times the element count (G7: `arrayConn` typed one against
 /// the first module's slots, out of bounds). Same oracle as `lint`: no
-/// panic, and a refusal is diagnosed.
+/// panic, and a refusal is diagnosed. Run as `--run` does.
 fn digitalOne(_: void, s: *Smith) anyerror!void {
     const delays = [_][]const u8{ "d", "w0", "r0", "d + 1", "r0[1:0]", "w1[0]", "1", "2.5", "1:2:3", "0" };
     const values = [_][]const u8{ "r0", "r1", "~r0", "r0 & r1", "w0", "{r0, r1}", "1'bz", "8'hx5", "w1 ^ r1" };
@@ -158,14 +162,7 @@ fn digitalOne(_: void, s: *Smith) anyerror!void {
     w.writeAll("), .o(") catch return;
     pick(&w, outs[choose(s, outs.len)], cw);
     w.writeAll("));\ninitial begin ra = 1; #20 $display(\"%b %b\", q, o); end\nendmodule\n") catch return;
-    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
-    defer arena.deinit();
-    var bag: vera.diag.Bag = .init(arena.allocator());
-    var out: std.Io.Writer.Discarding = .init(&.{});
-    sim.digital.run(arena.allocator(), w.buffered(), .{ .event_budget = 10_000 }, &bag, &out.writer) catch |err| switch (err) {
-        error.DigitalFailed => return checkDiagnostics(&bag, true),
-        else => |e| return e,
-    };
+    try compile("m.v", w.buffered(), .{ .target = .run, .event_budget = 10_000 });
 }
 
 /// One of `len` choices, from one input byte. Not `Smith.index` or

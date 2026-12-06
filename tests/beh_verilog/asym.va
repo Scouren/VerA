@@ -1,0 +1,16 @@
+// Edges with different delays, so a rise/fall mix-up shows: y follows a
+// through a transition() whose td is 2 ns when y goes high and 1 ns when it
+// goes low; z follows a through an absdelay() of 3 ns on a high input and
+// 0.5 ns on a low one. Hand derivation (VDD = 1.8 V): y rises 2 ns, falls
+// 1 ns; z rises 3 ns, falls 0.5 ns.
+`include "disciplines.vams"
+
+module asym(a, y, z, vdd, vss);
+    inout a, y, z, vdd, vss;
+    electrical a, y, z, vdd, vss;
+
+    analog begin
+        V(y, vss) <+ transition(V(a, vss) > 0.9 ? 1.8 : 0.0, V(a, vss) > 0.9 ? 2n : 1n, 100p);
+        V(z, vss) <+ absdelay(V(a, vss), V(a, vss) > 0.9 ? 3n : 0.5n, 5n);
+    end
+endmodule

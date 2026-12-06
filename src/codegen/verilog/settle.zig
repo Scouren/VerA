@@ -62,7 +62,7 @@ pub const Settled = struct {
 pub const Error = error{ OutOfMemory, Refused };
 
 /// Derives every state's logic function from `samples`. `names` is the
-/// `Lowered.nodes` name column; `delays` replaces a named state's delay.
+/// `Device.nodes` name column; `delays` replaces a named state's delay.
 /// Refuses a state whose potential row is retained at one end of its own
 /// swing only, whose current does not move with its potential, whose
 /// settled potential is not finite, or whose delay has no finite ns value

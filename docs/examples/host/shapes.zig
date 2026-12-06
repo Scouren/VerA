@@ -1,4 +1,4 @@
-//! The `lib/contract.zig` declarations Part 3 of the book quotes or names,
+//! The `lib/std/contract.zig` declarations Part 3 of the book quotes or names,
 //! pinned: each test fails when the contract renames a declaration a page
 //! names, or changes the fields, tags or defaults a page shows.
 //! tools/doctest.py runs it through shapes.out on every push.
@@ -42,7 +42,7 @@ test "every contract declaration the pages name exists" {
         "NoiseTable",   "noiseTableAt", "AcGen",        "AcPhasor",        "UnknownKind",
         "SystfHost",    "FileIo",       "DeclMeta",     "Say",             "SayPass",
         "formatSay",    "StatusSite",   "formatStatus", "LeadState",       "leadMergeInto",
-        "leads",        "instLanes",    "region",       "DevicePart",      "gm",
+        "leads",        "instLanes",    "region",       "DevicePart",
     }) |name| {
         if (!@hasDecl(contract, name)) {
             std.debug.print("contract.zig has no `{s}`\n", .{name});
@@ -75,7 +75,7 @@ test "families.md: family_fns, family_primitives, JacConst, LaneUse, Constant, R
     try expectNames(contract.JacConst(Dev.U), &.{ "row", "col", "g", "c", "when" });
     try expectNames(contract.LaneUse, &.{ "mask", "uses" });
     try expectNames(contract.Constant, &.{ "g", "c" });
-    try expectNames(contract.RefOptions, &.{"collapse_applied"});
+    try expectNames(contract.RefOptions, &.{ "collapse_applied", "math" });
 }
 
 test "state.md: StateClass, UpdateResult, StateCtlOp, QStamp, LimitResult" {

@@ -129,7 +129,7 @@ fn openWindows(path: []const u8) DynLib.OpenError!windows.PVOID {
 }
 
 // The positive path through a VerA library is `tests/host/vdev_so_host.zig`
-// and `src/vpi/host.zig`, which load a `.so` VerA built; these pin the
+// and `old-final:src/vpi/host.zig`, which load a `.so` VerA built; these pin the
 // refusals, which those hosts never reach, and a system library that every
 // target ships.
 

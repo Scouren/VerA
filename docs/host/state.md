@@ -73,7 +73,9 @@ into its rows. A device without `n_q` and `q_stamps` has one site per row,
 site `k` on row `k`.
 
 `q_lte[k]` says whether site `k` joins your local-truncation-error check.
-All sites do, unless the model writes VerA's `(* vera_lte = 0 *)` attribute
+A device declares it only when some site stays out, as `cdiode` does not
+(the `grep` above finds nothing); without it, every site joins. All sites
+do, unless the model writes VerA's `(* vera_lte = 0 *)` attribute
 on the contribution or the `ddt` ([vendor attributes](../using/attributes.md)),
 which leaves those sites out of the check while still integrating them. `QStamp`,
 `nQ`, `qStamps`, `qLte`, `qRowMask` and `q_site_pattern` are the
@@ -142,7 +144,7 @@ for none) when the instance has those fields.
 | Hook | Meaning |
 |---|---|
 | `nextBreakpoint(&model, t) ?f64` | the next time after `t` the card alone schedules (a piecewise source) |
-| `pendingBreakpoint(&inst, t) ?f64` | the live per-instance schedule: LRM §5.10.3.3 timers, digital events, the corners of D2A ramps |
+| `pendingBreakpoint(&inst, t) ?f64` | the live per-instance schedule: LRM §5.10.3.3 timers, digital events, the corners of D2A ramps. A timer fires on a point within `contract.timeTol(t, dt)` short of its deadline, or within its own wider `time_tol`, and the deadline is not reported again |
 | `delays(&model) [k]f64` | the LRM §4.5.7 `absdelay` delays, from which a host echoes breakpoints |
 
 Land a step on each breakpoint. The SPICE runner takes the earlier of the

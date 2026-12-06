@@ -59,10 +59,10 @@ Step by step:
 
 ## Running it
 
-The host compiles against two modules: the generated device, and the
-contract. `contract.zig` is installed as `share/vera/contract.zig` by `zig
-build install`, with the `contract/` it imports beside it; in the repository
-it is `lib/contract.zig` (and `lib/contract/`), which the command below uses. `zig run` binds modules with `--dep` (which applies to the
+The host compiles against the generated device and the contract. The device
+also imports `std_kernels` (the math it calls); both it and the contract import `gompute_math`. `vera --check --work-dir w`
+writes all three, with their sources, under `w/vera-src/` (`zig build install`
+ships the same as `share/vera/`); the command below uses them. `zig run` binds modules with `--dep` (which applies to the
 next `-M`) and `-M` (the first one is the root):
 
 ```console

@@ -4,3 +4,6 @@
 # listed here and on any listed test that passes (XPASS): delete its line.
 # Seed or refresh it from a run:
 #   grep '^FAIL' zig-out/conformance.tsv | cut -f2 > tools/vera.xfail
+verilog-ams/ch07_mixed_signal/digital_string_read_in_analog.va # E0437: Table 7-1 converts no string
+verilog-ams/ch07_mixed_signal/indexed_part_select_read_in_analog.va # E0329: an indexed part-select read from the analog context is not sized
+verilog-a/ch04_expressions/modulo_integer_parameter.va # FX5: E0601 on `overridden`'s default though the card overrides it

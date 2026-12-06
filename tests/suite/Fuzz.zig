@@ -11,7 +11,7 @@
 
 const Child = @import("Child.zig");
 const std = @import("std");
-const options = @import("suite_options");
+const options = @import("env");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 
@@ -173,7 +173,8 @@ pub fn run(init: std.process.Init, vera_exe: []const u8, count: u32) !u8 {
     defer w.flush() catch {};
     const exe = try Io.Dir.cwd().realPathFileAlloc(io, vera_exe, gpa);
     defer gpa.free(exe);
-    const work = options.work_root ++ "/fuzz";
+    const work = try std.fs.path.join(gpa, &.{ options.workRoot(), "fuzz" });
+    defer gpa.free(work);
     try Io.Dir.cwd().createDirPath(io, work);
     var arena_state: std.heap.ArenaAllocator = .init(gpa);
     defer arena_state.deinit();
@@ -182,8 +183,6 @@ pub fn run(init: std.process.Init, vera_exe: []const u8, count: u32) !u8 {
     var done: u32 = 0;
     var file: u32 = 0;
     var failed = false;
-    var twos: u32 = 0;
-    var reruns: u32 = 0;
     while (done < count) : (file += 1) {
         _ = arena_state.reset(.retain_capacity);
         const a = arena_state.allocator();
@@ -202,12 +201,7 @@ pub fn run(init: std.process.Init, vera_exe: []const u8, count: u32) !u8 {
             try w.print("FAIL {s}: not native\n{s}\n", .{ path, built.stderr });
             return 1;
         }
-        if (late and std.mem.find(u8, built.stderr, "4-state: ") != null) {
-            try w.print("FAIL {s}: known operands, yet `--state=auto` built it 4-state\n{s}\n", .{ path, built.stderr });
-            return 1;
-        }
-        const got = try child.capture(a, io, &.{ std.mem.trimEnd(u8, built.stdout, "\n"), "--vera-state" });
-        if (std.mem.find(u8, got.stderr, "rerun") != null) reruns += 1 else if (std.mem.find(u8, got.stderr, "2-state") != null) twos += 1;
+        const got = try child.capture(a, io, &.{std.mem.trimEnd(u8, built.stdout, "\n")});
         if (!std.mem.eql(u8, want.stdout, got.stdout)) {
             failed = true;
             var wl = std.mem.splitScalar(u8, want.stdout, '\n');
@@ -219,7 +213,7 @@ pub fn run(init: std.process.Init, vera_exe: []const u8, count: u32) !u8 {
         }
         done += n;
     }
-    try w.print("fuzz: {d} expressions in {d} files, native {s} --run; --state=auto ran 2-state in {d} files, of which it reran {d} 4-state\n", .{ count, file, if (failed) "DIFFERS from" else "equals", twos + reruns, reruns });
+    try w.print("fuzz: {d} expressions in {d} files, native {s} --run\n", .{ count, file, if (failed) "DIFFERS from" else "equals" });
     return if (failed) 1 else 0;
 }
 

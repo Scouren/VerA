@@ -1,0 +1,40 @@
+diff --git a/src/Sema/expr.zig b/src/Sema/expr.zig
+index 1caa3ca1..8c246a2a 100644
+--- a/src/Sema/expr.zig
++++ b/src/Sema/expr.zig
+@@ -285,7 +285,7 @@ fn hierRead(s: *Sema, b: *Block, src: Inst.Ref) Allocator.Error!Value {
+ /// What a name's binding reads as a value.
+ fn bindValue(s: *Sema, b: *Block, bind: Sema.Bind, src: Inst.Ref) Allocator.Error!Value {
+     return switch (bind) {
+-        .param => |p| s.param_args.items[@backingInt(p)],
++        .param => |p| paramRead(s, p),
+         .slot => |slot| blk: {
+             const r = try s.addInst(b, .{ .tag = .load, .data = .{ .un_op = .fromIndex(slot.alloc) } });
+             if (s.static_slots.contains(slot.alloc)) try s.static_loads.put(s.arena, r.toIndex().?, {});
+@@ -308,6 +308,26 @@ fn bindValue(s: *Sema, b: *Block, bind: Sema.Bind, src: Inst.Ref) Allocator.Erro
+     };
+ }
+ 
++/// Row `p` read as a value: its folded default when no host write can
++/// reach it (§3.4.5 a `localparam`, a flattened child's row: `derive`
++/// writes that default over whatever the card held, and `derive.child` has
++/// run before any body lowers), so the reads fold with it (F8GEN: 4,097
++/// `g[i].u.k` rows otherwise kept 8,194 live `$strobe` tests); else its
++/// `arg`.
++fn paramRead(s: *Sema, p: Air.Device.Param.Index) Value {
++    const arg = s.param_args.items[@backingInt(p)];
++    const r = @backingInt(p);
++    if (!s.device.params.items(.local)[r] or s.device.params.items(.derive)[r] != .none) return arg;
++    const def = s.device.params.items(.default)[r];
++    const same = switch (s.zcu.intern_pool.indexToKey(def)) {
++        .float => arg.ty == .real,
++        .int => |i| arg.ty == .integer and i.storage == .small,
++        .str => arg.ty == .string,
++        else => false, // else: `.undef`, an aggregate: the row's value is the host's
++    };
++    return if (same) .{ .ref = .fromIntern(def), .ty = arg.ty } else arg;
++}
++
+ /// §2.7: a string constant as its characters' integer; anything else as is.
+ fn strNum(s: *Sema, v: Value) Allocator.Error!Value {
+     if (v.ty != .string) return v;

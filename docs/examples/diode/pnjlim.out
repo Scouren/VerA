@@ -3,6 +3,18 @@ limit[0].ai got=0.7947939867307013 want=0.7947939867307013 ok=1
 limit[0].converged got=0 want=0 ok=1
 limit[1].ai got=0.9 want=0.9 ok=1
 limit[1].converged got=1 want=1 ok=1
+warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 0 — I(a,ai) — compiles with @setFloatMode(.strict)
+  --> pnjlim.va:32:5
+   |
+32 |     I(a, ai) <+ V(a, ai) / rs;
+   |     ^
+   |     - an expression of parameter `rs` is not provably finite
+   |
+   = note: LRM 4.3
+   = help: constrain the operands with a range or a guard the prover can see
+   = note: `.strict` is correct and spec-legal — this warning is about speed, not correctness
+   = help: run `vera --explain W0650` for a detailed explanation
+
 warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 1 — I(k,ai) — compiles with @setFloatMode(.strict)
   --> pnjlim.va:34:5
    |
@@ -13,6 +25,5 @@ warning[W0650]: unit is not provably finite, so it compiles in strict float mode
    = note: LRM 4.3
    = help: constrain the operands with a range or a guard the prover can see
    = note: `.strict` is correct and spec-legal — this warning is about speed, not correctness
-   = help: run `vera --explain W0650` for a detailed explanation
 
-warning: 1 warning(s) emitted
+warning: 2 warning(s) emitted

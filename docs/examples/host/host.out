@@ -1,5 +1,6 @@
 $ vera --emit-zig --allow=W0650 diode.va -o diode.zig
-$ zig run --dep device --dep contract -Mroot=host.zig --dep contract -Mdevice=diode.zig -Mcontract=../../../lib/contract.zig
+$ vera --check --allow=W0650 --work-dir w diode.va
+$ zig run --dep device --dep contract -Mroot=host.zig --dep contract --dep std_kernels -Mdevice=diode.zig --dep contract --dep gompute_math -Mstd_kernels=w/vera-src/lib/std/kernels.zig -Mgompute_math=w/vera-src/gompute/math.zig --dep gompute_math -Mcontract=w/vera-src/lib/std/contract.zig
 iteration 1: |f| = 5.187e-4 A
 iteration 2: |f| = 4.641e-4 A
 iteration 3: |f| = 1.046e-4 A
@@ -8,4 +9,4 @@ iteration 5: |f| = 1.120e-7 A
 iteration 6: |f| = 1.492e-11 A
 iteration 7: |f| = 7.047e-19 A
 V(a) = 0.632872 V, V(ai) = 0.629200 V, I = 367.128 uA
-$ rm diode.zig
+$ rm -r diode.zig w

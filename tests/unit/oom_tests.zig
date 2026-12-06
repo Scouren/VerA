@@ -1,6 +1,7 @@
 //! L10 fault injection: `checkAllAllocationFailures` over
-//! `vera.analyze`, `.lint` on one small positive fixture per chapter and
-//! annex directory, `.build` through `Result.generate` on two. Each test fails the n-th
+//! `Compilation.create`, `update` and `destroy`, `.lint` on one small
+//! positive fixture per chapter and annex directory, `.zig` (through
+//! codegen) on two. Each test fails the n-th
 //! allocation for every n the clean compile makes, over an allocator that
 //! never grows a block in place (`no_grow`), so the count is the same every
 //! run. `BigArena` takes its small blocks from the gpa in chunks, so a
@@ -13,14 +14,19 @@
 //! these run in-process, so "no partial file" is the CLI's half of L10.
 
 const std = @import("std");
-const vera = @import("vera");
+const Compilation = @import("vera");
 
 /// `check.vh` lives here; every fixture below includes nothing else but the
-/// built-in annex D files.
-const include_dirs: []const []const u8 = &.{@import("repo_options").repo_root ++ "/tests/conformance/tests/include"};
+/// built-in annex D files. `repoRoot()` is read from the environment at run
+/// time (R5, research/builds.md), so this joins at run time too, instead of
+/// a comptime `++`.
+fn includeDirs(gpa: std.mem.Allocator) ![1][]const u8 {
+    return .{try std.fs.path.join(gpa, &.{ @import("env").repoRoot(), "tests/conformance/tests/include" })};
+}
 
-/// How far a compile goes: the analysis (`--lint`), or through codegen too.
-const Target = enum { lint, build };
+/// How far a compile goes: the analysis (`--lint`), or through codegen too
+/// (`--emit-zig`).
+const Target = enum { lint, zig };
 
 /// `std.testing.allocator` with every in-place growth refused. An arena grows
 /// its block in place when the pages after it happen to be free (the backing
@@ -53,20 +59,26 @@ const no_grow: std.mem.Allocator = .{ .ptr = undefined, .vtable = &.{
 
 // ---- private ----
 
+/// The fixture is given as bytes (`Config.overlays`), so the only file read
+/// is an include.
 fn compileOne(gpa: std.mem.Allocator, src: []const u8, target: Target) !void {
-    var bag: vera.diag.Bag = .init(gpa);
-    defer bag.deinit(gpa);
-    var res = try vera.analyze(gpa, src, .{
-        .include_dirs = include_dirs,
-        // `.emit` is the fixture testbench's mode, so `.build` reaches display codegen too.
-        .display = if (target == .build) .emit else .drop,
-    }, &bag);
-    defer res.deinit(gpa);
-    if (target == .build) {
-        var dev = try res.generate(gpa, .{}, &bag);
-        defer dev.deinit(gpa);
-        if (dev.refused) return error.CodegenRefused;
-    }
+    const include_dirs = try includeDirs(gpa);
+    defer gpa.free(include_dirs[0]);
+    const paths = [_][]const u8{"f.va"};
+    const overlays = [_]Compilation.Config.Overlay{.{ .path = paths[0], .bytes = src }};
+    const comp = try Compilation.create(gpa, std.testing.io, .{
+        .paths = &paths,
+        .overlays = &overlays,
+        .include_dirs = &include_dirs,
+        .target = if (target == .zig) .zig else .lint,
+        // `.emit` is the fixture testbench's mode, so `.zig` reaches display codegen too.
+        .display = if (target == .zig) .emit else .drop,
+    });
+    defer comp.destroy();
+    try comp.update();
+    var errors = try comp.getAllErrors();
+    defer errors.deinit(gpa);
+    if (errors.failed() or comp.outputs.status != 0) return error.CompileFailed;
 }
 
 fn oom(comptime path: []const u8, target: Target) !void {
@@ -147,9 +159,9 @@ test "OOM .lint annex_g_change_history" {
 test "OOM .lint annex_h_glossary" {
     try oom("verilog-a/annex_h_glossary/node_port_terminal.va", .lint);
 }
-test "OOM .build ch05_analog_behavior (codegen)" {
-    try oom("verilog-a/ch05_analog_behavior/port_flow_includes_the_reactive_part.va", .build);
+test "OOM .zig ch05_analog_behavior (codegen)" {
+    try oom("verilog-a/ch05_analog_behavior/port_flow_includes_the_reactive_part.va", .zig);
 }
-test "OOM .build annex_e_spice (codegen)" {
-    try oom("spice/primitive_mesfet.va", .build);
+test "OOM .zig annex_e_spice (codegen)" {
+    try oom("spice/primitive_mesfet.va", .zig);
 }

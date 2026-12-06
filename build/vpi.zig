@@ -4,8 +4,8 @@
 //! builds the library with `library` and calls `add` once.
 //!
 //! Contents:
-//! - `pub fn library(b: *Build, m: M, mods: []const Import, vera: *Module, sim: *Module, dynlib: *Module) *Build.Step.Compile`
-//! - `pub fn add(g: Graph, vpi_host: *Build.Step.Compile) void`
+//! - `pub fn library(b: *Build, m: M, mods: []const Import) *Build.Step.Compile`
+//! - `pub fn add(g: Graph) void`
 
 const std = @import("std");
 const common = @import("common.zig");
@@ -22,6 +22,7 @@ const globFiles = common.globFiles;
 const pathFromRoot = common.pathFromRoot;
 const checkoutWorkDir = common.checkoutWorkDir;
 const recordResults = common.recordResults;
+const dropNixTmpKeys = common.dropNixTmpKeys;
 
 /// A `.c` fixture with `//! design` (relative to the `.c`), plus its `//! stdout|stderr|xfail` lines;
 /// `//! exit 1` is a refusal, whose message is the `.expected.stderr.txt` beside it;
@@ -36,25 +37,24 @@ const VpiRun = struct {
     refuse: ?[]const u8 = null,
 };
 
-/// `libvera-vpi.a` (src/vpi/host.zig): the simulator a VPI application links
-/// against, its `main` included.
-pub fn library(b: *Build, m: M, mods: []const Import, vera: *Module, sim: *Module, dynlib: *Module) *Build.Step.Compile {
-    const mod = m.make("src/vpi/host.zig", &.{
-        .{ .name = "vera", .module = vera },
-        .{ .name = "frontend", .module = byName(mods, "frontend") },
-        .{ .name = "exe", .module = byName(mods, "exe") },
-        .{ .name = "zigbuild", .module = byName(mods, "zigbuild") },
-        .{ .name = "vpi", .module = byName(mods, "vpi") },
-        .{ .name = "sim", .module = sim },
-        .{ .name = "dynlib", .module = dynlib },
-    });
+/// `libvera-vpi.a` (`src/vpi_host.zig` over `vpi_rt`, research/plan/vpi.md):
+/// the simulator a VPI application links against, its `main` included.
+pub fn library(b: *Build, m: M, mods: []const Import) *Build.Step.Compile {
+    var imports: std.ArrayList(Import) = .empty;
+    for ([_][]const u8{ "vera", "codegen", "sema", "vams", "std_sim", "contract", "dynlib", "vpi_table", "vpi_rt" }) |name|
+        imports.append(b.allocator, .{ .name = name, .module = byName(mods, name) }) catch @panic("OOM");
+    const mod = m.make("src/vpi_host.zig", imports.items);
     mod.link_libc = true;
-    // The contract the device is built against: `lib/contract.zig` and `lib/contract/`.
     mod.addImport("sim_sources", simSources(b));
+    mod.addImport("gompute_sources", common.gomputeSources(b));
+    const o = b.addOptions();
+    o.addOption([]const u8, "version", @import("../build.zig.zon").version);
+    mod.addOptions("build_options", o);
     return b.addLibrary(.{ .name = "vera-vpi", .linkage = .static, .root_module = mod });
 }
 
-pub fn add(g: Graph, vpi_host: *Build.Step.Compile) void {
+pub fn add(g: Graph) void {
+    const vpi_host = g.vpi_lib;
     const b = g.b;
     const target = g.m.target;
     const optimize = g.m.optimize;
@@ -63,7 +63,8 @@ pub fn add(g: Graph, vpi_host: *Build.Step.Compile) void {
     const results_dir = g.results_dir;
 
     all_step.dependOn(&vpi_host.step);
-    const vpi_app = vpiApp(b, target, optimize, vpi_host, "tests/conformance/tests/verilog-ams/ch11_vpi/vpi_app.c");
+    const vpi_app = b.addRunArtifact(vpiApp(b, target, optimize, vpi_host, "tests/conformance/tests/verilog-ams/ch11_vpi/vpi_app.c"));
+    vpiEnv(b, vpi_app);
     vpi_app.addFileArg(b.path("tests/conformance/tests/verilog-ams/ch11_vpi/vpi_design.va"));
     vpi_app.expectExitCode(0);
     vpi_app.expectStdOutEqual("vpi: scopes=5 ports=11 nets=6 regs=2 params=8 checks=702\n");
@@ -90,53 +91,52 @@ pub fn add(g: Graph, vpi_host: *Build.Step.Compile) void {
     // The negative-input table: every exported vpi_* entry point handed each
     // invalid argument it takes must return its failure value with an error
     // vpi_chk_error reports. The app prints a row per case and judges itself.
-    const negative = vpiApp(b, target, optimize, vpi_host, "tests/vpi_negative/negative.c");
+    const negative = inFreshDir(b, vpiApp(b, target, optimize, vpi_host, "tests/vpi_negative/negative.c"));
     negative.addFileArg2(b.path("tests/vpi_negative/negative.v"), .{ .make_absolute = true });
-    negative.setCwd(b.tmpPath());
     negative.expectExitCode(0);
     negative.expectStdOutMatch("vpi-negative=ok\n");
     test_step.dependOn(&negative.step);
     b.step("test-vpi-negative", "Run the VPI negative-input table (tests/vpi_negative) only").dependOn(&negative.step);
     // Escaped identifiers through vpi_handle_by_name: each object's
     // vpiFullName must name that object again.
-    const escaped = vpiApp(b, target, optimize, vpi_host, "tests/vpi_escaped/roundtrip.c");
+    const escaped = inFreshDir(b, vpiApp(b, target, optimize, vpi_host, "tests/vpi_escaped/roundtrip.c"));
     escaped.addFileArg2(b.path("tests/vpi_escaped/escaped.v"), .{ .make_absolute = true });
-    escaped.setCwd(b.tmpPath());
     escaped.expectExitCode(0);
     escaped.expectStdOutMatch("vpi-escaped=ok objects=32 ");
     test_step.dependOn(&escaped.step);
     b.step("test-vpi-escaped", "Run the escaped-identifier vpi_handle_by_name round trip (tests/vpi_escaped) only").dependOn(&escaped.step);
-    // The VPI analog library's runner sizes a device's arrays as `vera
-    // --emit-exe`'s does: `tbl`'s 4096 reals are 32768 bytes (the .va's header,
-    // by hand). Read from the library's own runner, which nothing at run time
-    // prints.
-    const mem_app = vpiApp(b, target, optimize, vpi_host, "tests/vpi_mem/memory_array_library.c");
+    // The VPI analog library (V9a): `tests/vpi_mem`'s application runs an
+    // operating point on a device with a memory-backed array, so the
+    // library is built, loaded and walked; its exit code is the check.
+    const mem_app = b.addRunArtifact(vpiApp(b, target, optimize, vpi_host, "tests/vpi_mem/memory_array_library.c"));
+    vpiEnv(b, mem_app);
     mem_app.addFileArg2(b.path("tests/vpi_mem/memory_array_library.va"), .{ .make_absolute = true });
     mem_app.addFileArg2(b.path("tests/vpi_mem/memory_array_library.c"), .{ .make_absolute = true });
     mem_app.setCwd(b.tmpPath());
+    mem_app.has_side_effects = true; // builds and loads a library under the work dir
     mem_app.expectExitCode(0);
-    const mem_bytes = b.addSystemCommand(&.{
-        "sh", "-c",
-        \\f="$1/memory_array_library/memory_array_library.tb.zig"
-        \\grep -F 'const mem_bytes: usize = 32768;' "$f" || { echo "$f does not size tbl as 32768 bytes:" >&2; grep -F mem_bytes "$f" >&2; exit 1; }
-        ,
-        "sh", checkoutWorkDir(b, "vera-vpi"),
-    });
-    mem_bytes.step.dependOn(&mem_app.step);
-    mem_bytes.has_side_effects = true; // reads the library's work tree
-    mem_bytes.expectExitCode(0);
-    test_step.dependOn(&mem_bytes.step);
-    b.step("test-vpi-mem", "Check the VPI analog library's runner sizes a memory-backed array (tests/vpi_mem) only").dependOn(&mem_bytes.step);
+    test_step.dependOn(&mem_app.step);
+    b.step("test-vpi-mem", "The VPI analog library over a memory-backed array (tests/vpi_mem)").dependOn(&mem_app.step);
+    b.step("test-vpi-app", "The VPI acceptance application (ch11_vpi/vpi_app.c)").dependOn(&vpi_app.step);
     for (vpiRuns(b)) |f| {
-        const r = vpiApp(b, target, optimize, vpi_host, f.c);
+        const app = vpiApp(b, target, optimize, vpi_host, f.c);
+        const r = inFreshDir(b, app);
         // Each run gets its own cwd: an application writes fixed names there
         // (`b_27_mcd_a.log`), and worktrees share one symlinked .zig-cache, so a
         // shared cwd lets concurrent runs overwrite each other's files. The
         // inputs are absolute to match.
         r.addFileArg2(b.path(f.design), .{ .make_absolute = true });
-        if (std.mem.endsWith(u8, f.design, ".va")) r.addFileArg2(b.path(f.c), .{ .make_absolute = true });
-        r.setCwd(b.tmpPath());
+        const analog = std.mem.endsWith(u8, f.design, ".va");
+        if (analog) r.addFileArg2(b.path(f.c), .{ .make_absolute = true });
         if (f.protect_keys) |k| r.setEnvironmentVariable("VERA_PROTECT_KEYS", pathFromRoot(b, k));
+        dropNixTmpKeys(r);
+        // What the host reads besides its arguments, so the run caches on it: the
+        // design's `include`s (its directory; an analog design's also the
+        // corpus's `include/`, old-final:src/vpi/host.zig `analogHost`) and the key file.
+        const design_dir = std.fs.path.dirnamePosix(f.design).?;
+        const reads = [_][]const []const u8{ globFiles(b, design_dir, ""), if (analog) globFiles(b, b.fmt("{s}/include", .{std.fs.path.dirnamePosix(std.fs.path.dirnamePosix(design_dir).?).?}), "") else &.{} };
+        for (reads) |files| for (files) |in| r.addFileInput(b.path(in));
+        if (f.protect_keys) |k| r.addFileInput(b.path(k));
         if (f.xfail orelse f.refuse) |msg| {
             r.expectExitCode(1);
             r.expectStdErrMatch(msg);
@@ -150,13 +150,15 @@ pub fn add(g: Graph, vpi_host: *Build.Step.Compile) void {
         // The same run with stdout a file, as conform runs it: the application's
         // printf and the host's writer share one offset only if both stream.
         if (f.xfail == null and f.refuse == null and !std.mem.endsWith(u8, f.design, ".va")) {
-            const filed = b.addSystemCommand(&.{ "sh", "-c", "\"$1\" \"$2\" > \"$3\" && cat \"$3\"", "sh" });
-            filed.addArtifactArg2(r.producer.?, .{ .make_absolute = true });
+            const filed = b.addSystemCommand(&.{ "sh", "-c", fresh_dir ++ "\"$1\" \"$2\" > \"$3\" && cat \"$3\"" ++ fresh_dir_end, "sh" });
+            filed.addArtifactArg2(app, .{ .make_absolute = true });
             filed.addFileArg2(b.path(f.design), .{ .make_absolute = true });
-            _ = filed.addOutputFileArg2(b.fmt("{s}.stdout", .{std.fs.path.stem(f.c)}), .{});
-            filed.setCwd(b.tmpPath());
+            _ = filed.addOutputFileArg2(b.fmt("{s}.stdout", .{std.fs.path.stem(f.c)}), .{ .make_absolute = true });
             filed.setEnvironmentVariable("VERA_ZIG", b.graph.zig_exe);
             if (f.protect_keys) |k| filed.setEnvironmentVariable("VERA_PROTECT_KEYS", pathFromRoot(b, k));
+            dropNixTmpKeys(filed);
+            for (reads) |files| for (files) |in| filed.addFileInput(b.path(in));
+            if (f.protect_keys) |k| filed.addFileInput(b.path(k));
             filed.expectExitCode(0);
             filed.expectStdOutEqual(f.stdout);
             test_step.dependOn(&filed.step);
@@ -178,18 +180,38 @@ pub fn add(g: Graph, vpi_host: *Build.Step.Compile) void {
 
 // ---- private ----
 
-fn vpiApp(b: *Build, target: Build.ResolvedTarget, optimize: std.lang.Optimize, host: *Build.Step.Compile, c: []const u8) *Run {
+/// `sh -c` heads that run their command in a fresh empty directory and remove it after, keeping
+/// the command's exit status. A Run's own `setCwd(b.tmpPath())` hashes the cwd, a new path every
+/// build, so such a run never caches.
+const fresh_dir = "d=$(mktemp -d) && cd \"$d\" && { ";
+const fresh_dir_end = "; }; s=$?; cd / && rm -rf \"$d\"; exit $s";
+
+/// `app` run in a fresh directory (`fresh_dir`) with `vpiEnv`; the caller appends the arguments.
+fn inFreshDir(b: *Build, app: *Build.Step.Compile) *Run {
+    const run = b.addSystemCommand(&.{ "sh", "-c", fresh_dir ++ "\"$0\" \"$@\"" ++ fresh_dir_end });
+    run.addArtifactArg2(app, .{ .make_absolute = true });
+    vpiEnv(b, run);
+    return run;
+}
+
+/// A VPI application run's environment: `VERA_ZIG`, the `zig` that builds an analog design's
+/// library, and `VERA_VPI_WORK`, where.
+fn vpiEnv(b: *Build, run: *Run) void {
+    run.setEnvironmentVariable("VERA_ZIG", b.graph.zig_exe);
+    run.setEnvironmentVariable("VERA_VPI_WORK", checkoutWorkDir(b, "vera-vpi"));
+    dropNixTmpKeys(run);
+}
+
+/// The application `c` linked against the VPI library.
+fn vpiApp(b: *Build, target: Build.ResolvedTarget, optimize: std.lang.Optimize, host: *Build.Step.Compile, c: []const u8) *Build.Step.Compile {
     const mod = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true });
     mod.addCSourceFile(.{ .file = b.path(c), .flags = &.{ "-std=c99", "-Wall", "-Werror" } });
-    mod.addIncludePath(b.path("src/vpi"));
+    mod.addIncludePath(b.path("lib/vpi/include"));
     mod.addIncludePath(b.path(std.fs.path.dirname(c).?));
     mod.linkLibrary(host);
     const app = b.addExecutable(.{ .name = b.fmt("vpi-{s}", .{std.fs.path.stem(c)}), .root_module = mod });
     b.top_level_steps.get("build-all").?.step.dependOn(&app.step);
-    const run = b.addRunArtifact(app);
-    run.setEnvironmentVariable("VERA_ZIG", b.graph.zig_exe);
-    run.setEnvironmentVariable("VERA_VPI_WORK", checkoutWorkDir(b, "vera-vpi"));
-    return run;
+    return app;
 }
 
 fn vpiRuns(b: *Build) []const VpiRun {

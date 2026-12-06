@@ -1722,3 +1722,22 @@ test "a scratch array stored a constant and a probe is typed by the union of its
     try std.testing.expect(std.mem.find(u8, t, "[3]F.zOf(S, 0x1) = @splat(") != null);
     try std.testing.expect(std.mem.find(u8, t, "F.zTo(S, 0x0, s0[") == null);
 }
+
+test "FX47: a hoisted condition or sum is read from Model.su, never respelled from undeclared operands" {
+    // Oracle: AstGen's undeclared-identifier check. A card-only comparison
+    // (`if (rth)`) or conditional sum (`g = g + rp` under a card flag, read
+    // only under a branch on the unknowns, so `g` stays in `core`) is a
+    // `Model.su` leaf: Liveness declares none of its operands, so writing
+    // it from them names a `v<i>` nothing declares (fbh_hbt's `noiseCore`,
+    // HiSIM2's K5 `.optimized` accumulation).
+    const gpa = std.testing.allocator;
+    const bodies = [_][]const u8{
+        "if (rth) I(a, b) <+ V(a, b) / rth; I(a, b) <+ white_noise(1e-18, \"n\");",
+        "g = 0.0; if (on) g = g + rp; if (V(a, b) > 0) I(a, b) <+ g * V(a, b);",
+    };
+    inline for (bodies) |b| {
+        var r = try emitWith(gpa, "module d(a, b); inout a, b; electrical a, b; parameter real rth = 0.1; parameter real rp = 2.0; parameter integer on = 1; real g; analog begin " ++ b ++ " end endmodule", false);
+        defer r.deinit(gpa);
+        try expectAstGen(gpa, r.ok.text);
+    }
+}

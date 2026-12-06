@@ -64,7 +64,7 @@ const Mode = enum { run, check, lint };
 /// `vera`'s arguments for fixture `f`: `fixture.zig` `argv`'s rules (the
 /// conformance harness's `vera.conf`), plus the suite's knobs. `work` is the
 /// child's work directory (`--run` only).
-fn argv(arena: std.mem.Allocator, cfg: *const harness.Config, f: Fixture, d: tb.Spec, mode: Mode, work: []const u8) ![]const []const u8 {
+fn argv(arena: std.mem.Allocator, cfg: *const harness.Config, f: Fixture, d: tb.Spec, mode: Mode, work: []const u8, spice: ?[]const u8) ![]const []const u8 {
     var a: std.ArrayList([]const u8) = .empty;
     try a.append(arena, harness.vera_exe orelse return error.NoVeraExe);
     try a.append(arena, switch (mode) {
@@ -91,8 +91,33 @@ fn argv(arena: std.mem.Allocator, cfg: *const harness.Config, f: Fixture, d: tb.
         // error: unsupported fails, never skips.
         if (harness.certify and d.harness.fd_exempt == null) try a.append(arena, "--certify");
     }
+    if (spice) |p| try a.appendSlice(arena, &.{ "--spice", p });
     try a.append(arena, f.path);
     return a.items;
+}
+
+/// A `--check`/`--lint` child does not read a testbench's `//! spice` cards
+/// (only `--run` does), so the fixture's cards are written to a file the
+/// child is handed as `--spice`, as annex E.2 has it. Null without cards.
+fn spiceFile(arena: std.mem.Allocator, io: Io, f: Fixture, d: tb.Spec) !?[]const u8 {
+    if (d.harness.spice.len == 0) return null;
+    const dir = try std.fs.path.join(arena, &.{ options.workRoot(), "spice-cards", std.fs.path.basename(f.root), f.slug });
+    try Io.Dir.cwd().createDirPath(io, dir);
+    const path = try std.fs.path.join(arena, &.{ dir, "cards.sp" });
+    // `.INCLUDE`/`.LIB` resolve beside the netlist, which here is the work
+    // directory: a quoted relative name is made absolute against the fixture's.
+    var text: std.ArrayList(u8) = .empty;
+    var rest = d.harness.spice;
+    while (std.mem.findScalar(u8, rest, '"')) |open| {
+        const close = std.mem.findScalarPos(u8, rest, open + 1, '"') orelse break;
+        try text.appendSlice(arena, rest[0 .. open + 1]);
+        if (!std.fs.path.isAbsolute(rest[open + 1 .. close])) try text.print(arena, "{s}/", .{f.dir()});
+        try text.appendSlice(arena, rest[open + 1 .. close + 1]);
+        rest = rest[close + 1 ..];
+    }
+    try text.appendSlice(arena, rest);
+    try Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = text.items });
+    return path;
 }
 
 fn checkAcceptReject(
@@ -106,7 +131,7 @@ fn checkAcceptReject(
     w: *Io.Writer,
 ) anyerror!Result {
     const cfg: *const harness.Config = @ptrCast(@alignCast(ctx));
-    const got = try Child.capture(arena, io, try argv(arena, cfg, f, d, .check, ""));
+    const got = try Child.capture(arena, io, try argv(arena, cfg, f, d, .check, "", try spiceFile(arena, io, f, d)));
     const must_reject = d.harness.reject.len != 0;
     if ((got.exit == 0) == !must_reject) return .met;
     if (must_reject) {
@@ -128,14 +153,14 @@ fn check(
     w: *Io.Writer,
 ) anyerror!Result {
     const cfg: *const harness.Config = @ptrCast(@alignCast(ctx));
-    if (d.harness.reject.len != 0) return verifyRejected(arena, io, try argv(arena, cfg, f, d, .lint, ""), f, d, w);
+    if (d.harness.reject.len != 0) return verifyRejected(arena, io, try argv(arena, cfg, f, d, .lint, "", try spiceFile(arena, io, f, d)), f, d, w);
     // One work directory per fixture, keyed on the whole relative path: two
     // fixtures may declare the same module name AND share a file name, and a
     // shared scratch would race them onto one `device.zig`. The child runs
     // there, so §9.5 file I/O resolves in a per-fixture namespace.
     const work = try std.fs.path.join(arena, &.{ options.workRoot(), "torture", std.fs.path.basename(f.root), f.slug });
     try Io.Dir.cwd().createDirPath(io, work);
-    const got = Child.captureIn(arena, io, try argv(arena, cfg, f, d, .run, work), work) catch |err| {
+    const got = Child.captureIn(arena, io, try argv(arena, cfg, f, d, .run, work, null), work) catch |err| {
         try w.print("FAIL {s}: spawning vera: {t}\n", .{ f.path, err });
         return .unmet;
     };

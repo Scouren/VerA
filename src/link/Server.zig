@@ -30,6 +30,13 @@ const assert = std.debug.assert;
 child: std.process.Child,
 out: Io.File.Reader,
 
+/// The parent's environment, which each child inherits with
+/// `ZIG_SEMA_THREADS=1` added. The parallel Zig fork's analysis threads make
+/// a `-fno-llvm` object differ run to run (research/plan/fixes.md FX45);
+/// stock Zig ignores the variable. The driver sets it once before any spawn;
+/// left empty, a child inherits unchanged.
+pub var environ: std.process.Environ = .empty;
+
 /// Every way a child fails to answer. After any error the child may still
 /// be running; `close` or `kill` reaps it.
 pub const Error = Allocator.Error || error{
@@ -83,8 +90,11 @@ pub fn spawn(s: *Server, io: Io, arena: Allocator, argv: []const []const u8) Err
     assert(argv.len > 0);
     assert(argv[0].len > 0);
     const buffer = try arena.alloc(u8, read_buffer_bytes);
+    var env: std.process.Environ.Map = if (environ.block.isEmpty()) .init(arena) else environ.createMap(arena) catch return error.CompilerGone;
+    if (!environ.block.isEmpty()) env.put("ZIG_SEMA_THREADS", "1") catch return error.CompilerGone;
     s.child = std.process.spawn(io, .{
         .argv = argv,
+        .environ_map = if (environ.block.isEmpty()) null else &env,
         .stdin = .pipe,
         .stdout = .pipe,
         .stderr = .inherit,

@@ -243,6 +243,7 @@ test "link-jobs: link.File.flush builds every case alike at 1 job and at N" {
     defer tmp.cleanup();
     const base = try arena.print(".zig-cache/tmp/{s}", .{tmp.sub_path});
 
+    link.Server.environ = std.testing.environ;
     var slots: [jobs_n]link.Server = undefined;
     var differ: u32 = 0;
     for (cases, 0..) |c, i| {
@@ -280,6 +281,20 @@ test "link-jobs: link.File.flush builds every case alike at 1 job and at N" {
     }
     std.debug.print("link-jobs: {d} cases, {d} disagree\n", .{ cases.len, differ });
     try std.testing.expectEqual(@as(u32, 0), differ);
+}
+
+test "link-jobs: a spawned zig runs with ZIG_SEMA_THREADS=1 whatever the parent sets" {
+    // The parallel fork's analysis threads make `-fno-llvm` objects differ run
+    // to run (FX45), so `Server.spawn` pins the variable; stock Zig ignores it.
+    // The child here is `sh`, which prints the variable it was handed.
+    const io = std.testing.io;
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    link.Server.environ = std.testing.environ;
+    var s: link.Server = undefined;
+    try s.spawn(io, arena_state.allocator(), &.{ "sh", "-c", "printf '%s\\n' \"$ZIG_SEMA_THREADS\"" });
+    defer s.kill(io);
+    try std.testing.expectEqualStrings("1", try s.out.interface.takeDelimiterExclusive('\n'));
 }
 
 test elfExports {

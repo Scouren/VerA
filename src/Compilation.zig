@@ -169,6 +169,7 @@ const Compilation = @This();
 pub fn create(gpa: Allocator, io: Io, config: Config) Allocator.Error!*Compilation {
     assert(config.paths.len != 0);
     assert(config.thread_limit >= 1);
+    link.Server.environ = config.environ;
     const comp = try gpa.create(Compilation);
     errdefer gpa.destroy(comp);
     comp.* = .{

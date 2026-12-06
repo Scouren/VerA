@@ -276,6 +276,9 @@ fn runAll() !void {
     // Per process: two runs in one worktree must not share (or delete) each
     // other's directories (FX57). Removed at the end unless `-Dcodegen-keep`.
     const work = try std.fs.path.join(arena, &.{ repo_env.repoRoot(), "zig-out", try arena.print("codegen-work-{d}", .{std.os.linux.getpid()}) });
+    // A killed run leaves its tree behind (tens of GB); a later run reaps
+    // those whose pid is gone. Not under `-Dcodegen-keep`, whose trees stay.
+    if (!options.codegen_keep) reapDead(io, std.fs.path.dirname(work).?);
     var slots: [jobs]link.Server = undefined;
     var q: link.Queue = .init(&slots);
     var at: usize = 0;
@@ -557,6 +560,43 @@ fn median(arena: Allocator, ready: []const Ready) !usize {
 /// (a build, then stored); this count's change around one `flush` call is
 /// the only hit/miss signal outside it (R2, research/builds.md), without
 /// widening `flush`'s own signature for every one of its callers.
+/// Deletes every `codegen-work-<pid>` under `parent` whose process is gone
+/// (no `/proc/<pid>`); a live pid's tree and anything else stay.
+fn reapDead(io: Io, parent: []const u8) void {
+    var dir = Io.Dir.cwd().openDir(io, parent, .{ .iterate = true }) catch return;
+    defer dir.close(io);
+    var it = dir.iterate();
+    const prefix = "codegen-work-";
+    while (it.next(io) catch null) |e| {
+        if (e.kind != .directory or !std.mem.startsWith(u8, e.name, prefix)) continue;
+        const pid = std.fmt.parseInt(u32, e.name[prefix.len..], 10) catch continue;
+        var buf: [32]u8 = undefined;
+        const proc = std.fmt.bufPrint(&buf, "/proc/{d}", .{pid}) catch continue;
+        if (Io.Dir.cwd().access(io, proc, .{})) |_| continue else |_| {}
+        dir.deleteTree(io, e.name) catch {};
+    }
+}
+
+test "reapDead: a dead pid's work dir is removed, a live one's and an unrelated one stay (FX57)" {
+    const io = std.testing.io;
+    const parent = try std.fs.path.join(std.testing.allocator, &.{ repo_env.repoRoot(), "zig-out" });
+    defer std.testing.allocator.free(parent);
+    var live_buf: [64]u8 = undefined;
+    const names = [_][]const u8{
+        "codegen-work-2147483646", // no such process
+        try std.fmt.bufPrint(&live_buf, "codegen-work-{d}", .{std.os.linux.getpid()}),
+        "codegen-work-notapid",
+    };
+    var dir = try Io.Dir.cwd().createDirPathOpen(io, parent, .{});
+    defer dir.close(io);
+    for (names) |n| try dir.createDirPath(io, n);
+    defer for (names[1..]) |n| dir.deleteTree(io, n) catch {};
+    reapDead(io, parent);
+    try std.testing.expectError(error.FileNotFound, dir.access(io, names[0], .{}));
+    try dir.access(io, names[1], .{});
+    try dir.access(io, names[2], .{});
+}
+
 fn cacheEntries(io: Io, cache_dir: ?[]const u8) u32 {
     const base = cache_dir orelse return 0;
     const path = std.fmt.allocPrint(std.heap.page_allocator, "{s}/o", .{base}) catch return 0;

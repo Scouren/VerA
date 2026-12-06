@@ -12,10 +12,10 @@
 const std = @import("std");
 const testing = std.testing;
 const Allocator = std.mem.Allocator;
-const Preprocessor = @import("../Preprocessor.zig");
+const Preprocessor = @import("vams").Preprocessor;
 const Options = Preprocessor.Options;
 const events = Preprocessor.events;
-const directive_map = @import("directive.zig").directive_map;
+const directive_map = @import("vams").Preprocessor.directive.directive_map;
 
 /// A file the tests answer a request with: (path, bytes).
 const DiskFile = struct { []const u8, []const u8 };

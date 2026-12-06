@@ -7,7 +7,7 @@
 //! Contents: tests only.
 
 const std = @import("std");
-const Ast = @import("../Ast.zig");
+const Ast = @import("vams").Ast;
 const full = Ast.full;
 const testing = std.testing;
 

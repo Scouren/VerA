@@ -9,11 +9,11 @@
 const std = @import("std");
 const vams = @import("vams");
 const Air = @import("air");
-const Zcu = @import("../Zcu.zig");
-const Sema = @import("../Sema.zig");
+const Zcu = @import("sema").Zcu;
+const Sema = @import("sema").Sema;
 const Diag = vams.Diag;
 const Vir = vams.Vir;
-const locate = @import("locate.zig");
+const locate = @import("sema").locate;
 
 /// The natures and discipline every example declares (annex D's electrical).
 const prelude =

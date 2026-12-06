@@ -10,8 +10,8 @@
 
 const std = @import("std");
 const testing = std.testing;
-const spice = @import("../spice.zig");
-const Diag = @import("../Diag.zig");
+const spice = @import("vams").spice;
+const Diag = @import("vams").Diag;
 const Netlist = spice.Netlist;
 
 /// A file the tests answer a request with: (path, bytes).

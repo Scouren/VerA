@@ -12,9 +12,9 @@ const vams = @import("vams");
 const sema = @import("sema");
 const Air = @import("air");
 const codegen = @import("codegen");
-const Compilation = @import("../Compilation.zig");
-const backend = @import("backend.zig");
-const frontend = @import("frontend.zig");
+const Compilation = @import("vera");
+const backend = @import("vera").backend;
+const frontend = @import("vera").frontend;
 
 const resistor =
     \\`include "disciplines.vams"

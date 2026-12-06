@@ -312,5 +312,4 @@ test {
     _ = suggest;
     _ = Levels;
     _ = Wip;
-    _ = @import("Diag/tests.zig");
 }

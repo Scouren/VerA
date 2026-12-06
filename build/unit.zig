@@ -76,6 +76,7 @@ pub fn add(g: Graph) Added {
     var unit_mods: std.ArrayList(Import) = .empty;
     for (mods) |mod| if (!std.mem.eql(u8, mod.name, "vpi_rt")) unit_mods.append(b.allocator, mod) catch @panic("OOM");
     const all_mod = m.make("tests/unit.zig", unit_mods.items);
+    all_mod.link_libc = target.result.os.tag == .linux; // `link_tests` loads a built device with `dynlib`, which needs glibc's loader.
     // `repo_options.repoRoot()` reads the environment instead of a compiled-in
     // option (R5, research/builds.md): a baked-in absolute path made this
     // root's compile worktree-specific (F6), missing the shared `.zig-cache`

@@ -10,9 +10,9 @@
 
 const std = @import("std");
 const vams = @import("vams");
-const Zcu = @import("../../Zcu.zig");
-const Sema = @import("../../Sema.zig");
-const sites = @import("sites.zig");
+const Zcu = @import("sema").Zcu;
+const Sema = @import("sema").Sema;
+const sites = @import("sema").digital.sites;
 
 test "sites: a UDP, an event, a task, a switch, a memory, a real and an initial each at the old main_tok" {
     const src =

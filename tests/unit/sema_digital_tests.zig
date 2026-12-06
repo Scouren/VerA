@@ -12,9 +12,9 @@
 const std = @import("std");
 const vams = @import("vams");
 const std_sim = @import("std_sim");
-const Zcu = @import("../Zcu.zig");
-const Sema = @import("../Sema.zig");
-const digital = @import("digital.zig");
+const Zcu = @import("sema").Zcu;
+const Sema = @import("sema").Sema;
+const digital = @import("sema").digital;
 const Program = std_sim.Program;
 
 /// The disciplines the mixed examples' nets take: a continuous one and a

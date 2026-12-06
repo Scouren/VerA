@@ -259,5 +259,4 @@ fn checkTimeline(opts: Options) error{BadTimeline}!void {
 test {
     _ = coordinator;
     _ = monitors;
-    _ = @import("mixed/test.zig");
 }

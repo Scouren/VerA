@@ -7,9 +7,9 @@
 
 const std = @import("std");
 const vams = @import("vams");
-const Zcu = @import("../Zcu.zig");
-const Sema = @import("../Sema.zig");
-const locate = @import("locate.zig");
+const Zcu = @import("sema").Zcu;
+const Sema = @import("sema").Sema;
+const locate = @import("sema").locate;
 const Diag = vams.Diag;
 
 /// What one elaboration gave: the tree as text and the codes, in order.

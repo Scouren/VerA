@@ -307,5 +307,4 @@ test fmtF64 {
 test {
     _ = @import("exe/parse.zig");
     _ = @import("exe/operands.zig");
-    _ = @import("exe/test.zig");
 }

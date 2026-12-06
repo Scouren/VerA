@@ -31,6 +31,9 @@ test {
     _ = Zcu;
     _ = Sema;
     _ = digital;
+    // Their tests were reached through the moved `tests/unit/sema_*_tests.zig` bodies (switch.md C3b); named, they run here.
+    _ = digital.vpi;
+    _ = @import("Sema/format.zig");
     _ = call_facts;
     _ = filter;
     _ = locate;
@@ -45,7 +48,6 @@ test {
     _ = @import("Sema/discipline.zig");
     _ = @import("Sema/connect.zig");
     _ = @import("Sema/resolve.zig");
-    _ = @import("Sema/test.zig");
     _ = @import("Sema/decl.zig");
     _ = @import("Sema/expr.zig");
     _ = @import("Sema/control.zig");
@@ -67,9 +69,4 @@ test {
     _ = @import("Sema/op.zig");
     _ = @import("Sema/param.zig");
     _ = @import("Sema/array.zig");
-    _ = @import("Sema/param_test.zig");
-    _ = @import("Sema/derive_test.zig");
-    _ = @import("Sema/lower_test.zig");
-    _ = @import("Sema/digital_test.zig");
-    _ = @import("Sema/digital/sites_test.zig");
 }

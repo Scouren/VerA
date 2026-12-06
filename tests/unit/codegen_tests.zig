@@ -11,7 +11,7 @@ const std = @import("std");
 const vams = @import("vams");
 const Air = @import("air");
 const sema = @import("sema");
-const codegen = @import("../codegen.zig");
+const codegen = @import("codegen");
 
 const prelude =
     \\nature Voltage; access = V; units = "V"; abstol = 1e-6; endnature

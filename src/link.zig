@@ -23,11 +23,16 @@
 //! - `pub const Output`, `Tree`, `TreeError`, `writeTree`, `fileStem` (from `link/tree.zig`)
 //! - `pub const batch_argv0`, `Staged`, `StageError`, `buildExe`, `stage`, `buildBatch` (from `link/exe.zig`)
 //! - `pub const Verdict`, `CheckError`, `typeCheck`, `printDoesNotCompile` (from `link/check.zig`)
+//! - `pub const Zig`, `tree`, `exe`, `check`: the files above, for `tests/unit/link_tests.zig`
 
-const Zig = @import("link/Zig.zig");
-const tree = @import("link/tree.zig");
-const exe = @import("link/exe.zig");
-const check = @import("link/check.zig");
+/// The Zig command line a device is built with (the tests reach it here).
+pub const Zig = @import("link/Zig.zig");
+/// A build's output tree on disk (the tests reach it here).
+pub const tree = @import("link/tree.zig");
+/// `--emit-exe` staging and the batch build (the tests reach it here).
+pub const exe = @import("link/exe.zig");
+/// The type-check verdict (the tests reach it here).
+pub const check = @import("link/check.zig");
 /// One artifact's build; `flush` makes a library.
 pub const File = @import("link/File.zig");
 /// The bound on `zig` children; caller-owned.
@@ -102,5 +107,4 @@ test {
     _ = tree;
     _ = exe;
     _ = check;
-    _ = @import("link/test.zig");
 }

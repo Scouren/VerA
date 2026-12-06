@@ -5,7 +5,7 @@
 //! Contents: tests only.
 
 const std = @import("std");
-const sim = @import("../sim.zig");
+const sim = @import("std_sim");
 const vams = @import("vams");
 const Builder = sim.Builder;
 const Program = sim.Program;

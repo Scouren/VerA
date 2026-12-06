@@ -7,7 +7,7 @@ const std = @import("std");
 const Air = @import("air");
 const InternPool = @import("intern_pool");
 const std_sim = @import("std_sim");
-const bench = @import("../exe.zig");
+const bench = @import("codegen").exe;
 
 /// Every module a runner may import: Zig's own, itself, and what
 /// docs/rewrite/exe.md allows; no `frontend`, `base`, `diag`, old

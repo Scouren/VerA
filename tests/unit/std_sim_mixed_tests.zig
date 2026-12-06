@@ -4,11 +4,11 @@
 //! - `Fake.setInputs`, `Fake.snapshot`, `Fake.latch`, `Fake.solveAt`, `Fake.probe`, `Fake.finish`
 
 const std = @import("std");
-const State = @import("../State.zig");
-const Program = @import("../Program.zig");
-const analog = @import("../analog.zig");
-const time = @import("../time.zig");
-const run = @import("../mixed.zig").run;
+const State = @import("std_sim").State;
+const Program = @import("std_sim").Program;
+const analog = @import("std_sim").analog;
+const time = @import("std_sim").time;
+const run = @import("std_sim").mixed.run;
 
 /// Test support: an analog side that reads one discrete slot (-1 for x)
 /// and records every solve and every finished point.
@@ -44,7 +44,7 @@ test "§7.3.6.5 the solve at t reads the greatest tick <= t; §8.4.7 an implicit
     // Oracle: the old spine's first test (lib/sim/mixed/run.zig), by hand:
     // `code = 1; #10 code = 5; #10 code = 9;` at 1 ns ticks, solved at
     // 5, 10, 15, 20, 25 ns, plus a write at 7 ns off the grid.
-    const Builder = @import("../Builder.zig");
+    const Builder = @import("std_sim").Builder;
     const Ty = Program.Ty;
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
@@ -86,7 +86,7 @@ test "§7.3.6.3 a digital probe of a program that has one reads the analog solut
     // Oracle: the fake solver's V(a) = 2.5 V, by construction; `r = V(a)`
     // at 3 ns lands 2.5 in `r` only through the probe hook `run` installs
     // when the program says it probes (`Program.has_probes`).
-    const Builder = @import("../Builder.zig");
+    const Builder = @import("std_sim").Builder;
     const Ty = Program.Ty;
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();

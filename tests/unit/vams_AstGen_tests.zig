@@ -6,10 +6,10 @@
 //! Contents: tests only.
 
 const std = @import("std");
-const Ast = @import("../Ast.zig");
-const Vir = @import("../Vir.zig");
-const AstGen = @import("../AstGen.zig");
-const Diag = @import("../Diag.zig");
+const Ast = @import("vams").Ast;
+const Vir = @import("vams").Vir;
+const AstGen = @import("vams").AstGen;
+const Diag = @import("vams").Diag;
 
 // ---- private ----
 

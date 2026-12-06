@@ -810,5 +810,4 @@ pub fn rootDecls(tree: *const Ast) []const Node.Index {
 test {
     _ = Parse;
     _ = full;
-    _ = @import("Ast/test.zig");
 }

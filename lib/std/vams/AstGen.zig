@@ -418,5 +418,4 @@ fn lastBefore(comptime T: type, table: []const events.Region(T), at: u32) ?T {
 test {
     _ = module;
     _ = design;
-    _ = @import("AstGen/test.zig");
 }

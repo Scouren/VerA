@@ -170,5 +170,4 @@ test {
     _ = digital;
     _ = verilog;
     _ = vpi;
-    _ = @import("codegen/test.zig");
 }

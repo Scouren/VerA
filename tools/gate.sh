@@ -6,6 +6,8 @@
 # when any step fails and names each one; logs go to <log dir>/<step>.log.
 # rtlil-equiv and test-external are not here: they need `nix develop
 # .#external`, the external gate's shell.
+# VERA_GOLDEN=<dir> adds IDENTICAL (transition.md): `golden` held to <dir>
+# and `golden-devices` to <dir>/devices.tsv. Unset, the gate says so.
 # Usage: tools/gate.sh <worktree> [log dir]
 #        tools/gate.sh selftest   (the script's own oracle, in `test`)
 # VERA_GATE_SLOT and VERA_GATE_STEPS replace build-slot.sh and the step list
@@ -29,14 +31,19 @@ here=$(dirname "$(readlink -f "$0")")
 mkdir -p "$logs" || exit 2
 slot=${VERA_GATE_SLOT:-$here/build-slot.sh}
 steps=${VERA_GATE_STEPS:-conformance test-devices test-float test-exe-native test-air-passes test-format test-vpi-value}
+[ -n "${VERA_GOLDEN:-}" ] && steps="$steps golden golden-devices" || echo "gate: VERA_GOLDEN unset, IDENTICAL not run" >&2
 run() {
-  "$slot" "$wt" "$1" > "$logs/$1.log" 2>&1
+  case $1 in
+    golden) set -- golden -Dgolden-against="$VERA_GOLDEN" ;;
+    golden-devices) set -- golden-devices -Dcodegen-golden-against="$VERA_GOLDEN/devices.tsv" ;;
+  esac
+  "$slot" "$wt" "$@" > "$logs/$1.log" 2>&1
   code=$?
   echo "$code $1" >> "$logs/status"
   return $code
 }
 export -f run
-export slot wt logs
+export slot wt logs VERA_GOLDEN
 : > "$logs/status"
 printf '%s\n' test $steps | xargs -P2 -I{} bash -c 'run {}'
 failed=$(awk '$1 != 0 {print $2}' "$logs/status" | sort)

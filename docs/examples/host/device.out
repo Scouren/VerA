@@ -9,6 +9,9 @@ pub const deriv_reads: u64 = 0x7;
 pub const ddx_reads: u64 = 0x0;
 pub const jac_pattern = [n_u]u64{ 0x5, 0x6, 0x7, };
 pub const u_abstol = [n_u]f64{ 1e-6, 1e-6, 1e-6, };
+pub const Setup = struct {
+pub const setup_simparams = [_][]const u8{};
+pub fn setup(comptime S: type, model: *Model) void {
 pub fn eval(comptime S: type, x: *const [n_u]S.V, model: *const Model, inst: InstancePtr, sim: contract.SimState) contract.Rows(Self, S) {
 pub const sim_reads: contract.SimReads = .{ .t = true, .dt = true, .iteration = false };
 pub const jac_rows: u64 = 0x7;
@@ -18,3 +21,4 @@ pub const osdi_param_kinds = [_]u8{
 pub const osdi_param_names = "is\x00n\x00rs\x00$mfactor\x00is\x00n\x00rs\x00";
 pub const osdi_param_name_at = [_]u32{
 pub const osdi_param_flags = [_]u32{
+pub const field_use = [_]contract.FieldUse{ .{ .res = false, .jac = false, .q = false, .limit = false, .state = false, .w_update = false, .w_commit = false }, };

@@ -4,7 +4,7 @@
 //! not precomputed by Sema (`Air.Device.Noise`'s own doc: "the call's value
 //! reaches their sums"), so this reads them off the body: `plan` finds,
 //! for each generator, every contribution its call's value reaches (a
-//! forward taint fixpoint, `reachOf`, mirroring `Liveness.propagate`'s own
+//! forward taint fixpoint, `reachOf`, mirroring `Lanes.propagate`'s own
 //! shape) and places it (`stamps.zig`'s row/col rule: a potential source is
 //! in series on its branch unknown, a flow source on its nodes). The factor
 //! itself, and each call's own `pwr`/`exp`/`mag`/`phase`, come from a second
@@ -42,7 +42,7 @@ const SysFn = @import("vams").SysFn;
 const DeclGen = @import("DeclGen.zig");
 const Function = @import("Function.zig");
 const Ident = @import("Ident.zig");
-const Liveness = @import("Liveness.zig");
+const Lanes = @import("Lanes.zig");
 const ops = @import("ops.zig");
 const status = @import("status.zig");
 const random = @import("random.zig");
@@ -185,7 +185,7 @@ pub fn plan(dg: *DeclGen) Error!void {
     dg.noise_air = try linearAir(dg, any_reach, roots, coeff_linear);
     if (!std.mem.eql(bool, coeff_linear, args_linear)) {
         dg.noise_args_air = try linearAir(dg, any_reach, roots, args_linear);
-        dg.noise_args_live = try Liveness.init(dg.arena, dg.noise_args_air.?, dg.nU(), .{
+        dg.noise_args_live = try Lanes.init(dg.arena, dg.noise_args_air.?, dg.nU(), .{
             .phase = .noise,
             .ip = dg.ip,
             .roots = roots,
@@ -194,7 +194,7 @@ pub fn plan(dg: *DeclGen) Error!void {
         });
     }
     // Over `dg.live`'s unknowns, so its masks have `dg.live.mw` words.
-    dg.noise_live = try Liveness.init(dg.arena, dg.noise_air, dg.nU(), .{
+    dg.noise_live = try Lanes.init(dg.arena, dg.noise_air, dg.nU(), .{
         .phase = .noise,
         .ip = dg.ip,
         .roots = roots,
@@ -257,7 +257,7 @@ pub fn genBody(dg: *DeclGen) Error!Bodies {
     return .{ .core = core, .args = args };
 }
 
-fn genOne(dg: *DeclGen, air: *const Air, live: Liveness) Error!Body {
+fn genOne(dg: *DeclGen, air: *const Air, live: Lanes) Error!Body {
     const core_live = dg.live;
     dg.live = live;
     defer dg.live = core_live;
@@ -433,7 +433,7 @@ pub fn genEntries(dg: *DeclGen, w: *std.Io.Writer, bodies: Bodies) Error!void {
     const ac_args_used = has_args and dg.ac_rows.len != 0;
     const core_used = psd_base_used or ac_base_used;
 
-    for ([2][]const u8{ "NoiseCore", "NoiseArgs" }, [2]?*const Liveness{ if (core_used) &dg.noise_live else null, if (dg.noise_args_air != null) &dg.noise_args_live else null }) |ty, l| {
+    for ([2][]const u8{ "NoiseCore", "NoiseArgs" }, [2]?*const Lanes{ if (core_used) &dg.noise_live else null, if (dg.noise_args_air != null) &dg.noise_args_live else null }) |ty, l| {
         const live = l orelse continue;
         try dg.print(w, "\nfn {s}(comptime S: type) type {{\n{s}    return struct {{", .{ ty, if (any_row) "" else "    _ = S;\n" });
         for (d.contributions.items(.resist), 0..) |slot, k| if (dg.live.assigned[@backingInt(slot)])
@@ -581,7 +581,7 @@ fn linearOnly(dg: *const DeclGen, any_reach: []const bool, resist: []const bool,
     const air = dg.air.*;
     const n = air.instructions.len;
     // A reader another phase alone writes (a `$strobe`'s `ddx`) is none here.
-    const live = try Liveness.init(dg.arena, air, dg.nU(), .{ .phase = .noise, .ip = dg.ip, .roots = resist, .arrays = dg.device.arrays.items });
+    const live = try Lanes.init(dg.arena, air, dg.nU(), .{ .phase = .noise, .ip = dg.ip, .roots = resist, .arrays = dg.device.arrays.items });
     const tags = air.instructions.items(.tag);
     const datas = air.instructions.items(.data);
     const calls = dg.device.noise.items(.call);
@@ -597,9 +597,8 @@ fn linearOnly(dg: *const DeclGen, any_reach: []const bool, resist: []const bool,
             i -= 1;
             const tag = tags[i];
             const data = datas[i];
-            if (!live.used[i] and !resist[i] and !Liveness.effect(air, tag, data)) continue;
-            var operands: Liveness.Operands = .{};
-            operands.collect(air, tag, data, .noise, dg.ip);
+            if (!live.used[i] and !resist[i] and !Air.Liveness.effect(air, tag, data)) continue;
+            const operands = Lanes.operands(air, tag, data, .noise, dg.ip);
             const refs = operands.slice();
             for (refs, 0..) |r, k| {
                 const o = @backingInt(r.toIndex() orelse continue);
@@ -641,9 +640,9 @@ fn placeOf(dg: *DeclGen, k: u32, c: Device.Contribution) ?struct { row: u32, col
 }
 
 /// Whether instruction `i`'s value may depend on `gen`'s call: a forward
-/// taint fixpoint over the same tags `Liveness.propagate` reads lanes
+/// taint fixpoint over the same tags `Lanes.propagate` reads lanes
 /// through, seeded at `gen` (true at depth 0, matching old's `coeffAt`).
-/// Bounded the same way `Liveness.init` bounds its own passes: each pass
+/// Bounded the same way `Lanes.init` bounds its own passes: each pass
 /// only turns a bit on, so it settles in at most one pass per instruction.
 fn reachOf(arena: Allocator, air: Air, gen: Air.Inst.Index) Allocator.Error![]bool {
     const n = air.instructions.len;
@@ -661,7 +660,7 @@ fn reachOf(arena: Allocator, air: Air, gen: Air.Inst.Index) Allocator.Error![]bo
         for (tags, datas, 0..) |tag, data, i| {
             switch (tag) {
                 // A slot's or block's reach joins every value written to
-                // it, exactly as `Liveness.propagate` joins their masks.
+                // it, exactly as `Lanes.propagate` joins their masks.
                 .assign => {
                     const slot = @backingInt(data.bin_op.lhs.toIndex().?);
                     if (!reach[slot] and refReach(reach, data.bin_op.rhs)) {
@@ -704,7 +703,7 @@ fn refReach(reach: []const bool, ref: Ref) bool {
 }
 
 /// `reachOf`'s one-instruction step, over the arithmetic and control tags a
-/// §4.6 argument or a `<+` accumulation can hold (`Liveness.propagate`'s
+/// §4.6 argument or a `<+` accumulation can hold (`Lanes.propagate`'s
 /// own tag list). Anything else (an integer op, a kernel this walk does not
 /// know) answers false: a conservative "does not reach", good enough since
 /// a §4.6.4.6 generator's use is required linear over these tags alone.

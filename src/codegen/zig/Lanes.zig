@@ -1,5 +1,5 @@
 //! What the Zig backend knows of an `Air` body before it writes a line
-//! (Zig's `Air/Liveness.zig` for this backend): per instruction the solver
+//! (Zig's `Air/Lanes.zig` for this backend): per instruction the solver
 //! unknowns its value may depend on (`masks`: the derivative lanes the
 //! emitted family value carries, `zOf(S, mask)`), whether anything reads it
 //! (`used`: a pure value nothing reads is not emitted, since Zig refuses an
@@ -23,16 +23,14 @@
 //! - fields `mw`, `words`, `used`, `assigned`, `targeted`, `kept`, `slot_read`, `pruned`
 //! - `pub const Phase = enum(u8) { core, say, noise, display }`, `pub const Options = struct`
 //! - `pub const Mask = struct` (`eql`, `isZero`, `format`), `pub const unknowns_max: u32`
-//! - `pub fn prune(l: *Liveness, arena: Allocator, air: Air, opts: Options) Allocator.Error!void`
+//! - `pub fn prune(l: *Lanes, arena: Allocator, air: Air, opts: Options) Allocator.Error!void`
 //! - `pub fn wordsOf(n_u: u32) u32`
-//! - `pub fn init(arena: Allocator, air: Air, n_u: u32, opts: Options) Allocator.Error!Liveness`
-//! - `pub fn mask(l: Liveness, i: u32) Mask`
-//! - `pub fn maskOf(l: Liveness, ref: Air.Inst.Ref) Mask`
-//! - `pub fn effect(air: Air, tag: Air.Inst.Tag, data: Air.Inst.Data) bool`
-//! - `pub fn randomSeedSlot(air: Air, data: Air.Inst.Data) ?Air.Inst.Index`
-//! - `pub fn simReads(l: Liveness, air: Air, ip: *const InternPool) contract.SimReads`
+//! - `pub fn init(arena: Allocator, air: Air, n_u: u32, opts: Options) Allocator.Error!Lanes`
+//! - `pub fn mask(l: Lanes, i: u32) Mask`
+//! - `pub fn maskOf(l: Lanes, ref: Air.Inst.Ref) Mask`
+//! - `pub fn simReads(l: Lanes, air: Air, ip: *const InternPool) contract.SimReads`
 //! - `pub fn isKnownSimparamName(name: []const u8) bool`
-//! - `pub const Operands = struct` (`collect`, `slice`)
+//! - `pub fn operands(air: Air, tag: Air.Inst.Tag, data: Air.Inst.Data, phase: Phase, ip: ?*const InternPool) Air.Operands`
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -43,7 +41,7 @@ const Inst = Air.Inst;
 const SysFn = @import("vams").SysFn;
 const contract = @import("contract");
 
-/// Which emitted body `Liveness` serves: each body renders a different
+/// Which emitted body `Lanes` serves: each body renders a different
 /// subset of call arguments (`core` records operator controls, `say` runs
 /// display tasks without operator `td`, `noise` reads §4.6.4.1/.2 PSD args).
 /// `display` is a printing device's display body, which performs the §9.5
@@ -54,6 +52,10 @@ pub const Phase = enum(u8) { core, say, noise, display, setup };
 /// Inputs beyond `air` and `n_u` for `init`.
 pub const Options = struct {
     phase: Phase = .core,
+    /// `air`'s `Air.Liveness` when `air` is the one Sema wrote (the
+    /// spine's, `codegen.Input.liveness`): `assigned` is its column. Null
+    /// for a body codegen built (`noise`'s), whose writes are counted here.
+    core: ?*const Air.Liveness = null,
     /// Pool used to check compile-time `$simparam` names (null skips that check).
     ip: ?*const InternPool = null,
     /// Per-instruction extra effect roots (`say` display calls, `noise` resist slots).
@@ -147,135 +149,80 @@ pruned: bool,
 /// `Model.su` field.
 leaf: ?[]const bool,
 
-/// The value operands of one instruction (a `call`'s arguments, a
-/// `select`'s three, ...), at most `max` of them; the rest of a long call
-/// are read through `rest`.
-pub const Operands = struct {
-    buf: [3]Inst.Ref = undefined,
-    len: u8 = 0,
-    rest: []const u32 = &.{},
-
-    /// Fills the operands of instruction (`tag`, `data`). When `phase` is
-    /// given, a `call` only reports the arguments that body actually renders
-    /// (dropping unread `$param_given` args, known `$simparam` fallbacks,
-    /// §4.6.4.3/.4 noise-table knots, §4.6.4.1/.2 args outside `noise`,
-    /// `transition`'s `td` outside `core`, and ignored trailing tolerances);
-    /// `null` reports every operand.
-    pub fn collect(o: *Operands, air: Air, tag: Inst.Tag, data: Inst.Data, phase: ?Phase, ip: ?*const InternPool) void {
-        assert(o.len == 0);
-        switch (tag) {
-            .select, .store => {
-                const bin = air.extraData(Air.Bin, data.pl_op.payload).data;
-                o.push(data.pl_op.operand);
-                o.push(bin.lhs);
-                o.push(bin.rhs);
-            },
-            .cond_br => o.push(data.pl_op.operand),
-            // §3.2.2 an element read or write names its array by the first
-            // slot (`joinArrays` shares one mask over every element).
-            .eload => {
-                o.push(.fromIndex(air.extraData(Air.Elem, data.pl_op.payload).data.base));
-                o.push(data.pl_op.operand);
-            },
-            .eassign => {
-                const x = air.extraData(Air.ElemAssign, data.pl_op.payload).data;
-                o.push(.fromIndex(x.base));
-                o.push(data.pl_op.operand);
-                o.push(x.value);
-            },
-            .call => {
-                const x = air.extraData(Air.Call, data.ty_pl.payload);
-                const args = air.extra[x.end..][0..x.data.args_len];
-                if (phase) |p| return o.collectCall(x.data.callee, args, p, ip);
-                o.rest = args;
-            },
-            .br => o.push(data.br.operand),
-            .anew, .arg, .probe, .alloc, .block, .loop, .repeat => {},
-            // Outside `core` a path latch reads its `Instance` field, not
-            // its operand (`paths.genInst`).
-            .path_prev, .path_acc => if (phase == null or phase.? == .core) o.push(data.un_op),
-            else => switch (Air.tag_info.getPtrConst(tag).class) { // else: the rest read their operands by class
-                .un_op => o.push(data.un_op),
-                .bin_op => {
-                    o.push(data.bin_op.lhs);
-                    o.push(data.bin_op.rhs);
-                },
-                .pl_op, .ty_pl, .ty, .ty_index, .br, .repeat => unreachable, // each has its prong above
-            },
-        }
+/// The value operands of instruction (`tag`, `data`) the body `phase`
+/// renders: `Air.operands`, less what that body never reads. A `call`
+/// reports only the arguments it renders (dropping unread `$param_given`
+/// args, known `$simparam` fallbacks, §4.6.4.3/.4 noise-table knots,
+/// §4.6.4.1/.2 args outside `noise`, `transition`'s `td` outside `core`,
+/// and ignored trailing tolerances); outside `core` a path latch reads its
+/// `Instance` field, not its operand (`paths.genInst`).
+pub fn operands(air: Air, tag: Inst.Tag, data: Inst.Data, phase: Phase, ip: ?*const InternPool) Air.Operands {
+    switch (tag) {
+        .call => {
+            const x = air.extraData(Air.Call, data.ty_pl.payload);
+            return callOperands(x.data.callee, air.extra[x.end..][0..x.data.args_len], phase, ip);
+        },
+        .path_prev, .path_acc => if (phase != .core) return .{},
+        else => {}, // else: the body reads every operand
     }
+    return Air.operands(air.extra, tag, data);
+}
 
-    /// Collects only the arguments of `callee` that `phase` renders into Zig.
-    fn collectCall(o: *Operands, callee: u32, args: []const u32, phase: Phase, ip: ?*const InternPool) void {
-        assert(o.len == 0);
-        if (callee > max_sysfn_tag) {
+/// The arguments of `callee` that `phase` renders into Zig.
+fn callOperands(callee: u32, args: []const u32, phase: Phase, ip: ?*const InternPool) Air.Operands {
+    var o: Air.Operands = .{};
+    if (callee > max_sysfn_tag) {
+        o.rest = args;
+        return o;
+    }
+    const fn_tag: SysFn.Tag = @fromBackingInt(@intCast(callee));
+    switch (fn_tag) {
+        // `$param_given` reads the Air `.arg` index statically (`calls.zig`);
+        // `noise_table`/`noise_table_log` export knots in `noise_tables` /
+        // `noiseTablePoints`, never inside any body.
+        .@"$param_given", .noise_table, .noise_table_log => {},
+        // §4.6.4.1/.2 `core` and `say` render a constant 0; `noiseCore`
+        // reads `pwr` (and `exp` for flicker), never the string label.
+        .white_noise => if (phase == .noise) {
+            o.rest = args[0..@min(args.len, 1)];
+        },
+        .flicker_noise => if (phase == .noise) {
+            o.rest = args[0..@min(args.len, 2)];
+        },
+        // §9.15 a known `$simparam` name never renders its fallback arg.
+        .@"$simparam" => if (!(ip != null and args.len >= 1 and isKnownSimparamRef(ip.?, @fromBackingInt(args[0])))) {
             o.rest = args;
-            return;
-        }
-        const fn_tag: SysFn.Tag = @fromBackingInt(@intCast(callee));
-        switch (fn_tag) {
-            // `$param_given` reads the Air `.arg` index statically (`calls.zig`);
-            // `noise_table`/`noise_table_log` export knots in `noise_tables` /
-            // `noiseTablePoints`, never inside any body.
-            .@"$param_given", .noise_table, .noise_table_log => return,
-            // §4.6.4.1/.2 `core` and `say` render a constant 0; `noiseCore`
-            // reads `pwr` (and `exp` for flicker), never the string label.
-            .white_noise => if (phase == .noise) {
-                o.rest = args[0..@min(args.len, 1)];
-            },
-            .flicker_noise => if (phase == .noise) {
-                o.rest = args[0..@min(args.len, 2)];
-            },
-            // §9.15 a known `$simparam` name never renders its fallback arg.
-            .@"$simparam" => {
-                if (ip != null and args.len >= 1 and isKnownSimparamRef(ip.?, @fromBackingInt(args[0]))) return;
+        },
+        // §4.5.8 `ops.zig` reads `expr, td, rise, fall` in `core`, and only
+        // `expr, rise, fall` in `say`/`noise` (`td` is `updateState`'s alone;
+        // `time_tol` at index 4 is never read).
+        .transition => {
+            if (phase == .core) {
+                o.rest = args[0..@min(args.len, 4)];
+            } else {
+                if (args.len > 0) o.push(@fromBackingInt(args[0]));
+                if (args.len > 2) o.push(@fromBackingInt(args[2]));
+                if (args.len > 3) o.push(@fromBackingInt(args[3]));
+            }
+        },
+        // §4.5.5/§4.5.10 `ops.zig` reads only the leading controls, never trailing tolerances.
+        .idtmod => o.rest = args[0..@min(args.len, 4)],
+        .last_crossing => o.rest = args[0..@min(args.len, 2)],
+        else => switch (SysFn.get(fn_tag).family) {
+            // §9.5 a descriptor call renders its type's zero (`calls.fileZero`)
+            // in every body but the one that performs it (`files.zig`).
+            .file_out, .file_func => if (phase == .display) {
                 o.rest = args;
             },
-            // §4.5.8 `ops.zig` reads `expr, td, rise, fall` in `core`, and only
-            // `expr, rise, fall` in `say`/`noise` (`td` is `updateState`'s alone;
-            // `time_tol` at index 4 is never read).
-            .transition => {
-                if (phase == .core) {
-                    o.rest = args[0..@min(args.len, 4)];
-                } else {
-                    if (args.len > 0) o.push(@fromBackingInt(args[0]));
-                    if (args.len > 2) o.push(@fromBackingInt(args[2]));
-                    if (args.len > 3) o.push(@fromBackingInt(args[3]));
-                }
-            },
-            // §4.5.5/§4.5.10 `ops.zig` reads only the leading controls, never trailing tolerances.
-            .idtmod => o.rest = args[0..@min(args.len, 4)],
-            .last_crossing => o.rest = args[0..@min(args.len, 2)],
-            else => switch (SysFn.get(fn_tag).family) {
-                // §9.5 a descriptor call renders its type's zero (`calls.fileZero`)
-                // in every body but the one that performs it (`files.zig`).
-                .file_out, .file_func => if (phase == .display) {
-                    o.rest = args;
-                },
-                else => o.rest = args, // else: every other call, `ac_stim` included
-            },
-        }
+            else => o.rest = args, // else: every other call, `ac_stim` included
+        },
     }
-
-    fn push(o: *Operands, r: Inst.Ref) void {
-        if (r == .none) return;
-        o.buf[o.len] = r;
-        o.len += 1;
-    }
-
-    /// The operands, the fixed ones then a call's.
-    pub fn slice(o: *const Operands) []const Inst.Ref {
-        if (o.rest.len != 0) {
-            assert(o.len == 0);
-            return @ptrCast(o.rest);
-        }
-        return o.buf[0..o.len];
-    }
-};
+    return o;
+}
 
 const max_sysfn_tag = std.math.maxInt(@typeInfo(SysFn.Tag).@"enum".tag_type);
 
-const Liveness = @This();
+const Lanes = @This();
 
 /// Whether `name` is a §9.15 `$simparam` name that `calls.simparam` answers
 /// directly without reading its fallback argument (`calls.zig` verifies
@@ -296,14 +243,14 @@ pub fn isKnownSimparamName(name: []const u8) bool {
 /// `opts.arrays` gets the join of its slots' masks.
 /// Asserts `n_u <= unknowns_max` (the caller refuses past it) and that
 /// every probe reads an unknown below `n_u`.
-pub fn init(arena: Allocator, air: Air, n_u: u32, opts: Options) Allocator.Error!Liveness {
+pub fn init(arena: Allocator, air: Air, n_u: u32, opts: Options) Allocator.Error!Lanes {
     assert(n_u <= unknowns_max);
     if (opts.roots) |r| assert(r.len == air.instructions.len);
     const n = air.instructions.len;
     const mw = wordsOf(n_u);
     const zero = try arena.alloc(u64, mw);
     @memset(zero, 0);
-    const l: Liveness = .{
+    const l: Lanes = .{
         .mw = mw,
         .words = try arena.alloc(u64, n * mw),
         .zero = zero,
@@ -323,15 +270,18 @@ pub fn init(arena: Allocator, air: Air, n_u: u32, opts: Options) Allocator.Error
     @memset(l.kept, false);
     const tags = air.instructions.items(.tag);
     const datas = air.instructions.items(.data);
+    if (opts.core) |c| @memcpy(l.assigned, c.assigned);
     for (tags, datas) |tag, data| {
-        if (tag == .assign) l.assigned[@backingInt(data.bin_op.lhs.toIndex().?)] = true;
-        if (tag == .eassign) {
+        if (opts.core == null and tag == .assign) l.assigned[@backingInt(data.bin_op.lhs.toIndex().?)] = true;
+        if (opts.core == null and tag == .eassign) {
             const x = air.extraData(Air.ElemAssign, data.pl_op.payload).data;
             @memset(l.assigned[@backingInt(x.base)..][0..Air.arraySlots(x.count)], true);
         }
         if (tag == .br) l.targeted[@backingInt(data.br.block_inst)] = true;
     }
     try l.settle(arena, air, opts);
+    // A body reads no more than the whole main body does.
+    if (opts.core) |c| if (opts.roots == null) for (l.used, c.used) |mine, all| assert(!mine or all);
     // Each pass only ORs bits in, so it stops: at most one pass per bit of
     // every slot and block, plus the pass that sees nothing change.
     const passes_max = @as(u64, n) * n_u + 2;
@@ -345,7 +295,7 @@ pub fn init(arena: Allocator, air: Air, n_u: u32, opts: Options) Allocator.Error
 /// (per instruction: the slots `core`'s return names, `DeclGen.retSlot`)
 /// as the only outputs, so `core` writes a statement only when its slot is
 /// read. The masks stay: they do not depend on what is written.
-pub fn prune(l: *Liveness, arena: Allocator, air: Air, opts: Options) Allocator.Error!void {
+pub fn prune(l: *Lanes, arena: Allocator, air: Air, opts: Options) Allocator.Error!void {
     assert(!l.pruned);
     assert(opts.phase == .core);
     assert(opts.roots.?.len == l.used.len);
@@ -360,7 +310,7 @@ pub fn prune(l: *Liveness, arena: Allocator, air: Air, opts: Options) Allocator.
 
 /// Seeds `kept` and `slot_read` (by `pruned`) and runs `markUsed` to its
 /// fixpoint over the main body.
-fn settle(l: Liveness, arena: Allocator, air: Air, opts: Options) Allocator.Error!void {
+fn settle(l: Lanes, arena: Allocator, air: Air, opts: Options) Allocator.Error!void {
     const n = air.instructions.len;
     assert(l.used.len == n);
     const tags = air.instructions.items(.tag);
@@ -374,7 +324,7 @@ fn settle(l: Liveness, arena: Allocator, air: Air, opts: Options) Allocator.Erro
     @memset(parent, no_parent);
     markReach(air, air.mainBody(), reach, parent, no_parent);
     if (!l.pruned) {
-        for (tags, datas, reach, l.kept) |tag, data, r, *k| k.* = r and effect(air, tag, data);
+        for (tags, datas, reach, l.kept) |tag, data, r, *k| k.* = r and Air.Liveness.effect(air, tag, data);
         @memset(l.slot_read, true);
     } else {
         for (tags, datas, 0..) |tag, data, i| {
@@ -392,7 +342,7 @@ fn settle(l: Liveness, arena: Allocator, air: Air, opts: Options) Allocator.Erro
     // §9.13 a random call with a variable seed writes back to that slot.
     for (tags, datas, reach) |tag, data, r| {
         if (!r or tag != .call) continue;
-        if (randomSeedSlot(air, data)) |slot| l.assigned[@backingInt(slot)] = true;
+        if (Air.Liveness.randomSeedSlot(air, data)) |slot| l.assigned[@backingInt(slot)] = true;
     }
     // Backward from the effects: a value only a print reads is dead in the
     // residual. Operands mostly precede their readers, so a reverse sweep
@@ -403,8 +353,7 @@ fn settle(l: Liveness, arena: Allocator, air: Air, opts: Options) Allocator.Erro
     @memset(read, false);
     for (tags, datas, reach) |tag, data, r| {
         if (!r) continue;
-        var ops: Operands = .{};
-        ops.collect(air, tag, data, opts.phase, opts.ip);
+        const ops = operands(air, tag, data, opts.phase, opts.ip);
         for (ops.slice()) |o| if (o.toIndex()) |oi| {
             read[@backingInt(oi)] = true;
         };
@@ -422,68 +371,16 @@ pub fn wordsOf(n_u: u32) u32 {
 }
 
 /// The unknowns instruction `i`'s value may depend on.
-pub fn mask(l: Liveness, i: u32) Mask {
+pub fn mask(l: Lanes, i: u32) Mask {
     assert(i < l.used.len);
     return .{ .words = l.words[i * l.mw ..][0..l.mw] };
 }
 
 /// The unknowns operand `ref` may depend on; none for a constant.
-pub fn maskOf(l: Liveness, ref: Inst.Ref) Mask {
+pub fn maskOf(l: Lanes, ref: Inst.Ref) Mask {
     assert(ref != .none);
     const i = ref.toIndex() orelse return .{ .words = l.zero };
     return l.mask(@backingInt(i));
-}
-
-/// Whether an instruction runs for what it does, not for its value: control,
-/// an assignment, a call that changes what a later evaluation sees (a §9.13
-/// draw, a §4.5 operator `ops.zig` keeps, a §9.7.3
-/// `$fatal`/`$error` `status.zig` latches `core`-side, whose input
-/// `updateState`/`eval`/`q` read from `core` even where only a print reads
-/// its value). A §9.4 print or the rest of §9.7's tasks run in the
-/// device's display phase, so they do not run in `core` for their own sake;
-/// nor does a §9.5 file call, which a recording device never performs (its
-/// value is its type's zero, `calls.zig`'s `fileZero`).
-pub fn effect(air: Air, tag: Inst.Tag, data: Inst.Data) bool {
-    return switch (tag) {
-        .block, .loop, .cond_br, .br, .repeat, .ret, .assign, .eassign, .path_prev, .path_acc => true,
-        .call => {
-            const callee = air.extraData(Air.Call, data.ty_pl.payload).data.callee;
-            // §12.32 a user system function or task crosses to the VPI host (`systf.zig`).
-            if (callee > std.math.maxInt(@typeInfo(SysFn.Tag).@"enum".tag_type)) return true;
-            const fn_tag: SysFn.Tag = @fromBackingInt(@intCast(callee));
-            if (fn_tag == .transition or fn_tag == .slew or fn_tag == .@"idt$hold" or fn_tag == .idtmod or fn_tag == .last_crossing or fn_tag == .absdelay) return true;
-            // §4.5.11/§4.5.12 a filter's input feeds its history (`ops/filter.zig`).
-            switch (fn_tag) {
-                .laplace_zd, .laplace_zp, .laplace_nd, .laplace_np, .zi_zd, .zi_zp, .zi_nd, .zi_np => return true,
-                else => {}, // else: not a filter
-            }
-            // §5.10.3 an event records its input for `updateState` (`ops/events.zig`).
-            if (fn_tag == .cross or fn_tag == .above or fn_tag == .timer) return true;
-            if (fn_tag == .@"$fatal" or fn_tag == .@"$error") return true;
-            return switch (SysFn.get(fn_tag).family) {
-                .random => true,
-                else => false, // else: a value, or a task of another phase
-            };
-        },
-        else => false, // else: a value
-    };
-}
-
-/// §9.13 the `alloc` slot a `.random` call's inout seed writes back to
-/// (`args[0]` is a `.load` of that slot), or null for an omitted, constant,
-/// or parameter seed.
-pub fn randomSeedSlot(air: Air, data: Inst.Data) ?Inst.Index {
-    const x = air.extraData(Air.Call, data.ty_pl.payload);
-    if (x.data.callee > max_sysfn_tag or x.data.args_len == 0) return null;
-    const fn_tag: SysFn.Tag = @fromBackingInt(@intCast(x.data.callee));
-    if (SysFn.get(fn_tag).family != .random) return null;
-    const arg0: Inst.Ref = @fromBackingInt(air.extra[x.end]);
-    const ld = arg0.toIndex() orelse return null;
-    const tags = air.instructions.items(.tag);
-    if (tags[@backingInt(ld)] != .load) return null;
-    const slot = air.instructions.items(.data)[@backingInt(ld)].un_op.toIndex() orelse return null;
-    assert(tags[@backingInt(slot)] == .alloc);
-    return slot;
 }
 
 /// What the body `l` describes reads of `contract.SimState`, a superset:
@@ -491,13 +388,13 @@ pub fn randomSeedSlot(air: Air, data: Inst.Data) ?Inst.Index {
 /// spells, by its callee (`calls.zig`, `ops.zig`, `ops/*.zig`). A call this
 /// table does not know, a user system function or a §9.17 kernel call,
 /// reads all three.
-pub fn simReads(l: Liveness, air: Air, ip: *const InternPool) contract.SimReads {
+pub fn simReads(l: Lanes, air: Air, ip: *const InternPool) contract.SimReads {
     var r: contract.SimReads = .{ .t = false, .dt = false, .iteration = false };
     const tags = air.instructions.items(.tag);
     const datas = air.instructions.items(.data);
     assert(l.used.len == tags.len);
     for (tags, datas, l.used) |tag, data, used| {
-        if (tag != .call or !(used or effect(air, tag, data))) continue;
+        if (tag != .call or !(used or Air.Liveness.effect(air, tag, data))) continue;
         const x = air.extraData(Air.Call, data.ty_pl.payload);
         if (x.data.callee > max_sysfn_tag) return .{};
         const fn_tag: SysFn.Tag = @fromBackingInt(@intCast(x.data.callee));
@@ -543,7 +440,7 @@ fn isKnownSimparamRef(ip: *const InternPool, ref: Inst.Ref) bool {
 /// live instruction reads) is used; a used `load` reads its slot; a
 /// statement is kept by `kept`'s rules, and keeps every construct around it
 /// (`parent`). Returns whether any mark was new.
-fn markUsed(l: Liveness, air: Air, reach: []const bool, parent: []const u32, read: []const bool, opts: Options) bool {
+fn markUsed(l: Lanes, air: Air, reach: []const bool, parent: []const u32, read: []const bool, opts: Options) bool {
     const tags = air.instructions.items(.tag);
     const datas = air.instructions.items(.data);
     var grew = false;
@@ -567,8 +464,7 @@ fn markUsed(l: Liveness, air: Air, reach: []const bool, parent: []const u32, rea
                 grew = true;
             }
         };
-        var ops: Operands = .{};
-        ops.collect(air, tags[i], datas[i], opts.phase, opts.ip);
+        const ops = operands(air, tags[i], datas[i], opts.phase, opts.ip);
         const status = opts.status_reads != null and isStatus(air, tags[i], datas[i]);
         for (ops.slice()) |r| if (r.toIndex()) |o| {
             if (status and !opts.status_reads.?[@backingInt(o)]) continue;
@@ -583,7 +479,7 @@ fn markUsed(l: Liveness, air: Air, reach: []const bool, parent: []const u32, rea
 /// the marks so far (`kept`'s rules; a construct is kept through `parent`).
 /// In `setup` a root value is kept (its store follows it), and nothing
 /// runs for its effect: no call, no latch, no return.
-fn keeps(l: Liveness, air: Air, tag: Inst.Tag, data: Inst.Data, root: bool, read: bool, opts: Options, i: usize) bool {
+fn keeps(l: Lanes, air: Air, tag: Inst.Tag, data: Inst.Data, root: bool, read: bool, opts: Options, i: usize) bool {
     assert(l.pruned);
     const setup = opts.phase == .setup;
     const ctl = if (opts.ctl) |c| c[i] else true;
@@ -598,7 +494,7 @@ fn keeps(l: Liveness, air: Air, tag: Inst.Tag, data: Inst.Data, root: bool, read
         // elsewhere it is the latched value, written when read.
         .path_prev, .path_acc => opts.phase == .core or (!setup and l.used[i]),
         .block => data.ty_pl.ty != .none and l.used[i],
-        .call => root or (!setup and (effect(air, tag, data) or (opts.phase == .display and isFileCall(air, data)))),
+        .call => root or (!setup and (Air.Liveness.effect(air, tag, data) or (opts.phase == .display and isFileCall(air, data)))),
         .alloc => false,
         else => (setup and root) or (stops(opts.phase) and read and mayStop(tag) and !(if (opts.safe) |s| s[i] else false)), // else: a value (written when used), or a construct kept through what it holds
     };
@@ -668,25 +564,14 @@ fn markReach(air: Air, body: []const Inst.Index, reach: []bool, parent: []u32, u
         assert(!reach[i]);
         reach[i] = true;
         parent[i] = up;
-        const self: u32 = @intCast(i);
-        switch (tags[i]) {
-            .block, .loop => {
-                const x = air.extraData(Air.Block, datas[i].ty_pl.payload);
-                markReach(air, air.body(x.end, x.data.body_len), reach, parent, self);
-            },
-            .cond_br => {
-                const x = air.extraData(Air.CondBr, datas[i].pl_op.payload);
-                markReach(air, air.body(x.end, x.data.then_body_len), reach, parent, self);
-                markReach(air, air.body(x.end + x.data.then_body_len, x.data.else_body_len), reach, parent, self);
-            },
-            else => {}, // else: no nested body
-        }
+        const bs = Air.bodies(air, tags[i], datas[i]);
+        for (bs.slice()) |b| markReach(air, b, reach, parent, @intCast(i));
     }
 }
 
 /// One pass over every instruction in index order; returns whether any
 /// mask grew. Probes read unknowns below `n_u`.
-fn propagate(l: Liveness, air: Air, n_u: u32) bool {
+fn propagate(l: Lanes, air: Air, n_u: u32) bool {
     const tags = air.instructions.items(.tag);
     const datas = air.instructions.items(.data);
     var grew = false;
@@ -752,7 +637,7 @@ fn propagate(l: Liveness, air: Air, n_u: u32) bool {
 
 /// Every slot of each array to the join of the array's masks; returns
 /// whether any mask grew.
-fn joinArrays(l: Liveness, arrays: []const Air.Device.Array) bool {
+fn joinArrays(l: Lanes, arrays: []const Air.Device.Array) bool {
     var grew = false;
     for (arrays) |a| {
         assert(a.count > 1);
@@ -775,13 +660,13 @@ fn joinArrays(l: Liveness, arrays: []const Air.Device.Array) bool {
 }
 
 /// Ors operand `ref`'s mask into `acc`, `mw` words.
-fn orIn(l: Liveness, acc: []u64, ref: Inst.Ref) void {
+fn orIn(l: Lanes, acc: []u64, ref: Inst.Ref) void {
     assert(acc.len == l.mw);
     for (acc, l.maskOf(ref).words) |*x, y| x.* |= y;
 }
 
 /// Ors `m` into instruction `i`'s mask; returns whether it grew.
-fn orInto(l: Liveness, i: u32, m: Mask) bool {
+fn orInto(l: Lanes, i: u32, m: Mask) bool {
     assert(m.words.len == l.mw);
     const row = l.words[i * l.mw ..][0..l.mw];
     var grew = false;
@@ -792,7 +677,7 @@ fn orInto(l: Liveness, i: u32, m: Mask) bool {
     return grew;
 }
 
-test "Liveness: a slot joins every value assigned to it; a constant has no lanes" {
+test "Lanes: a slot joins every value assigned to it; a constant has no lanes" {
     // %0 = probe 0, %1 = probe 1, %2 = alloc, assign(%2, %0), assign(%2, %1),
     // %5 = load(%2), %6 = fmul(%5, 2.0), ret: the load carries both lanes.
     const gpa = std.testing.allocator;
@@ -819,7 +704,7 @@ test "Liveness: a slot joins every value assigned to it; a constant has no lanes
     try std.testing.expect(l.maskOf(.fromIntern(InternPool.Index.two_real)).isZero());
 }
 
-test "Liveness: past 64 unknowns a mask is one column of mw words, bits 64 and up kept" {
+test "Lanes: past 64 unknowns a mask is one column of mw words, bits 64 and up kept" {
     // %0 = probe 1, %1 = probe 129, %2 = fadd(%0, %1), ret: three words,
     // and the literal is one hex number, the top word unpadded.
     const gpa = std.testing.allocator;

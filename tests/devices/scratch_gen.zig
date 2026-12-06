@@ -9,6 +9,7 @@
 const std = @import("std");
 const InternPool = @import("intern_pool");
 const codegen = @import("codegen");
+const Air = @import("air");
 
 pub fn main(init: std.process.Init) !void {
     const gpa = init.gpa;
@@ -22,7 +23,11 @@ pub fn main(init: std.process.Init) !void {
     defer ip.deinit(gpa);
     var e = try codegen.examples.stack(gpa, &ip);
     defer e.deinit(gpa);
-    var r = try codegen.generate(gpa, .zig, .{ .air = &e.air, .ip = &ip, .device = &e.device }, .{ .strict = true });
+    var live = try Air.Liveness.analyze(gpa, e.air);
+    defer live.deinit(gpa);
+    var inv = try Air.Setup.dataInvariance(gpa, e.air, &ip, &Air.call_facts.table.values);
+    defer inv.deinit(gpa);
+    var r = try codegen.generate(gpa, .zig, .{ .air = &e.air, .ip = &ip, .device = &e.device, .liveness = &live, .setup = &inv }, .{ .strict = true });
     defer r.deinit(gpa);
     switch (r) {
         .ok => |o| try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = out, .data = o.text }),

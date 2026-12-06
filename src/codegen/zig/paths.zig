@@ -120,7 +120,7 @@ pub fn genReturn(dg: *DeclGen, w: *std.Io.Writer) Error!void {
 /// Writes one `.path_prev` or `.path_acc` instruction: in `core` stages its
 /// operand into `pl<k>` and reads `Instance.pb__`/`pq__` through `M.zInst`;
 /// in `say`/`noise` only reads the `Instance` field (discarding the operand
-/// local `Liveness.effect` kept alive).
+/// local `Lanes.effect` kept alive).
 pub fn genInst(f: *Function, inst: Air.Inst.Index, tag: Air.Inst.Tag, data: Air.Inst.Data) Error!void {
     assert(tag == .path_prev or tag == .path_acc);
     const dg = f.dg;
@@ -129,7 +129,7 @@ pub fn genInst(f: *Function, inst: Air.Inst.Index, tag: Air.Inst.Tag, data: Air.
     const s = dg.path_sites[k];
     assert(s.operand == data.un_op);
     const used = dg.live.used[i];
-    // Outside `core` only the latched value is read (`Liveness`: its
+    // Outside `core` only the latched value is read (`Lanes`: its
     // operand is not, and the latch is written only when read).
     if (f.phase != .core) {
         assert(used);

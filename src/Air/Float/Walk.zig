@@ -575,16 +575,14 @@ fn transfer(w: *Walk, i: u32, tag: Inst.Tag, data: Inst.Data) Abstract {
             const x = w.abs(data.un_op).iv;
             break :blk .{ .iv = if (x.excludesZero()) .point(0) else if (x.lo == 0 and x.hi == 0) .point(1) else .{ .lo = 0, .hi = 1 }, .nan = false };
         },
-        else => switch (info.class) { // else: the rest by class
-            .un_op => if (info.int)
-                .{ .iv = Interval.integer(tag, w.abs(data.un_op).iv, .top), .nan = false }
-            else
-                Interval.unary(tag, w.abs(data.un_op)),
-            .bin_op => if (info.int)
-                .{ .iv = Interval.integer(tag, w.abs(data.bin_op.lhs).iv, w.abs(data.bin_op.rhs).iv), .nan = false }
-            else
-                Interval.binary(tag, w.abs(data.bin_op.lhs), w.abs(data.bin_op.rhs)),
-            .pl_op, .ty_pl, .ty, .ty_index, .br, .repeat => unreachable, // each has its prong above or in `body`
+        else => blk: { // else: an operator over its one or two operands
+            const ops = Air.operands(w.air.extra, tag, data);
+            const o = ops.slice();
+            assert(o.len == 1 or o.len == 2);
+            const a = w.abs(o[0]);
+            if (o.len == 1) break :blk if (info.int) .{ .iv = Interval.integer(tag, a.iv, .top), .nan = false } else Interval.unary(tag, a);
+            const b = w.abs(o[1]);
+            break :blk if (info.int) .{ .iv = Interval.integer(tag, a.iv, b.iv), .nan = false } else Interval.binary(tag, a, b);
         },
     };
 }
@@ -674,14 +672,11 @@ fn classify(w: *Walk, i: u32, tag: Inst.Tag, data: Inst.Data) void {
             for (0..Air.arraySlots(x.count)) |e| newest = @max(newest, w.ver[w.slot_of[@backingInt(x.base) + @as(u32, @intCast(e))]]);
             break :blk .{ .tag = tag, .a = w.canon(data.pl_op.operand), .b = @backingInt(x.base), .c = newest };
         },
-        .select => blk: {
-            const bin = w.air.extraData(Air.Bin, data.pl_op.payload).data;
-            break :blk .{ .tag = tag, .a = w.canon(data.pl_op.operand), .b = w.canon(bin.lhs), .c = w.canon(bin.rhs) };
-        },
-        else => switch (Air.tag_info.getPtrConst(tag).class) { // else: the rest are keyed by class
-            .un_op => .{ .tag = tag, .a = w.canon(data.un_op) },
-            .bin_op => .{ .tag = tag, .a = w.canon(data.bin_op.lhs), .b = w.canon(data.bin_op.rhs) },
-            .pl_op, .ty_pl, .ty, .ty_index, .br, .repeat => unreachable, // `body` keeps the rest
+        else => blk: { // else: `select` and the operators, keyed by their operands
+            const ops = Air.operands(w.air.extra, tag, data);
+            const o = ops.slice();
+            assert(o.len >= 1 and o.len <= 3);
+            break :blk .{ .tag = tag, .a = w.canon(o[0]), .b = if (o.len > 1) w.canon(o[1]) else 0, .c = if (o.len > 2) w.canon(o[2]) else 0 };
         },
     };
     // ponytail: a failed insert leaves `i` alone, which is sound.

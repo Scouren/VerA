@@ -110,10 +110,6 @@ const Slice = struct {
                     for (0..Air.arraySlots(x.count)) |e| try s.pushWriters(@backingInt(x.base) + @as(u32, @intCast(e)));
                 },
                 .br => if (data.br.operand != .none) try s.stack.append(s.arena, data.br.operand),
-                .select, .store => {
-                    const bin = s.air.extraData(Air.Bin, data.pl_op.payload).data;
-                    try s.stack.appendSlice(s.arena, &.{ data.pl_op.operand, bin.lhs, bin.rhs });
-                },
                 .call => {
                     const x = s.air.extraData(Air.Call, data.ty_pl.payload);
                     const facts: Air.CallFacts = if (x.data.callee < s.in.calls.len) s.in.calls[x.data.callee] else .{};
@@ -121,10 +117,9 @@ const Slice = struct {
                 },
                 .arg, .probe => try s.leaves.append(s.arena, i),
                 .alloc, .anew => {},
-                else => switch (Air.tag_info.getPtrConst(tag).class) { // else: the rest read their operands by class
-                    .un_op => try s.stack.append(s.arena, data.un_op),
-                    .bin_op => try s.stack.appendSlice(s.arena, &.{ data.bin_op.lhs, data.bin_op.rhs }),
-                    .pl_op, .ty_pl, .ty, .ty_index, .br, .repeat => unreachable, // each has its prong above; control is never a member
+                else => { // else: the rest read their operands; control is never a member
+                    const ops = Air.operands(s.air.extra, tag, data);
+                    try s.stack.appendSlice(s.arena, ops.slice());
                 },
             }
         }

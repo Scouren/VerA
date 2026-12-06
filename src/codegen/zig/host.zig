@@ -23,7 +23,7 @@ const std = @import("std");
 const assert = std.debug.assert;
 const InternPool = @import("intern_pool");
 const DeclGen = @import("DeclGen.zig");
-const Liveness = @import("Liveness.zig");
+const Lanes = @import("Lanes.zig");
 const stamps = @import("stamps.zig");
 const Ident = @import("Ident.zig");
 
@@ -69,7 +69,7 @@ pub fn genTables(dg: *DeclGen, w: *std.Io.Writer, p: *const stamps.Plan) DeclGen
     for (0..n) |r| {
         if (short[r]) continue;
         const row = p.row(@intCast(r));
-        const q_row: Liveness.Mask = .{ .words = q_pat[r * mw ..][0..mw] };
+        const q_row: Lanes.Mask = .{ .words = q_pat[r * mw ..][0..mw] };
         for (0..n) |c| {
             if (short[c]) continue;
             const dyn = if (dyn_cols) |cols| DeclGen.acDynAt(cols, row.words, q_row.words, c) else false;
@@ -89,7 +89,7 @@ pub fn genTables(dg: *DeclGen, w: *std.Io.Writer, p: *const stamps.Plan) DeclGen
 
 /// Whether pattern row `row` has unknown `c`: a column past the mask's
 /// width is taken as set, as the host reads an emitted row.
-fn bit(row: Liveness.Mask, c: usize) bool {
+fn bit(row: Lanes.Mask, c: usize) bool {
     assert(row.words.len != 0);
     if (c >= 64 * row.words.len) return true;
     return (row.words[c / 64] >> @intCast(c % 64)) & 1 != 0;
@@ -234,14 +234,14 @@ fn sep(i: usize) []const u8 {
 }
 
 test bit {
-    const one: Liveness.Mask = .{ .words = &.{0b101} };
+    const one: Lanes.Mask = .{ .words = &.{0b101} };
     try std.testing.expect(bit(one, 0));
     try std.testing.expect(!bit(one, 1));
     try std.testing.expect(bit(one, 2));
     // Past the mask's width, as the host reads `jac_pattern`.
     try std.testing.expect(bit(one, 64));
     // A second word: unknown 64 + k is bit k of word 1.
-    const two: Liveness.Mask = .{ .words = &.{ 0, 0b10 } };
+    const two: Lanes.Mask = .{ .words = &.{ 0, 0b10 } };
     try std.testing.expect(!bit(two, 64));
     try std.testing.expect(bit(two, 65));
     try std.testing.expect(!bit(two, 3));

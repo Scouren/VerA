@@ -24,7 +24,7 @@ const Function = @import("Function.zig");
 const setup = @import("setup.zig");
 const state = @import("state.zig");
 const ops = @import("ops.zig");
-const Liveness = @import("Liveness.zig");
+const Lanes = @import("Lanes.zig");
 const say = @import("say.zig");
 const emit = @import("emit.zig");
 const files = @import("files.zig");
@@ -69,7 +69,7 @@ pub fn genCall(f: *Function, inst: Air.Inst.Index, data: Air.Inst.Data) Error!vo
             if (f.phase == .say and f.dg.options.display == .emit) return emit.task(f, inst, tag, args);
             if (f.phase == .say) try say.record(f, inst);
             // §9.7.3 the status channel: `core` records the latch; `say`
-            // only discards the arguments `Liveness.effect` keeps alive.
+            // only discards the arguments `Lanes.effect` keeps alive.
             if (tag == .@"$fatal" or tag == .@"$error") try if (f.dg.options.display == .emit) status.discard(f, inst) else status.record(f, inst);
             return;
         },
@@ -83,7 +83,7 @@ pub fn genCall(f: *Function, inst: Air.Inst.Index, data: Air.Inst.Data) Error!vo
     }
     // A printing device's display body performs each §9.5 call.
     const performed = f.phase == .say and info.family == .file_func and files.active(f.dg);
-    if (!used and !performed and !Liveness.effect(air.*, .call, data)) return;
+    if (!used and !performed and !Air.Liveness.effect(air.*, .call, data)) return;
     // A task with no value (a §9.5 file task) has no spelling here yet.
     if (air.typeOfIndex(f.dg.ip, inst) == .none) return f.dg.fail("the task `{s}`", .{@tagName(tag)});
     try f.line();
@@ -229,7 +229,7 @@ pub fn gen(f: *Function, inst: Air.Inst.Index, tag: SysFn.Tag, args: []const Ref
             // `S.con` sees an `S` where its own signature wants `f64`. And
             // an `S` if/else needs its own peer type, unlike a numeric one:
             // both branches widen to this call's own mask (`widened`'s
-            // pattern), which conservatively covers `mag`'s (Liveness's
+            // pattern), which conservatively covers `mag`'s (Lanes's
             // call mask is the union of what a call may read, §5.6).
             const m = f.dg.live.mask(@backingInt(inst));
             // §4.6.3 a name other than a Table 4-21 kind is the host's
@@ -509,7 +509,7 @@ fn str(f: *Function, ref: Ref) ?[]const u8 {
 test "host_params: every field is a reserved `__` name" {
     for (host_params) |h| {
         try std.testing.expect(std.mem.endsWith(u8, h.field, "__"));
-        try std.testing.expect(Liveness.isKnownSimparamName(h.name));
+        try std.testing.expect(Lanes.isKnownSimparamName(h.name));
     }
     try std.testing.expect(host_params.len <= 8);
     _ = Real;

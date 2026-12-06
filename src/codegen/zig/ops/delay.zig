@@ -21,7 +21,7 @@ const assert = std.debug.assert;
 const Air = @import("air");
 const DeclGen = @import("../DeclGen.zig");
 const Function = @import("../Function.zig");
-const Liveness = @import("../Liveness.zig");
+const Lanes = @import("../Lanes.zig");
 const ops = @import("../ops.zig");
 const events = @import("events.zig");
 const Ref = Air.Inst.Ref;
@@ -82,7 +82,7 @@ pub fn genRing(dg: *DeclGen, w: *std.Io.Writer, k: usize, d: Delay) Error!void {
 /// The rest of site `k`'s value after `ops.gen` recorded its input `o<k>`
 /// and controls (td, maxdelay): the small-signal delay for a family with
 /// `acMul`, else the ring read at the effective td.
-pub fn genEval(f: *Function, k: usize, d: Delay, args: []const Ref, m: Liveness.Mask) Error!void {
+pub fn genEval(f: *Function, k: usize, d: Delay, args: []const Ref, m: Lanes.Mask) Error!void {
     try f.print(" break :op{d} F.zLu(S, 0x{f}, if (comptime @hasDecl(S.Of(0), \"acMul\")) K.ac.zAcDelay(F.zL(S, 0x{f}), F.zLw(S, 0x{f}, ", .{ k, m, m, m });
     try f.real(args[0]);
     // §4.5.7 "td is evaluated as a constant at a particular time for any
@@ -202,8 +202,7 @@ pub fn dynamic(dg: *const DeclGen, ref: Ref) bool {
             .alloc, .load, .assign, .eload, .eassign, .call, .probe, .block, .loop, .cond_br, .br, .repeat, .ret, .anew, .store, .fload, .iload, .path_prev, .path_acc => return true,
             else => {}, // else: a pure operation over its operands
         }
-        var o: Liveness.Operands = .{};
-        o.collect(air.*, tag, air.instructions.items(.data)[@backingInt(i)], null, null);
+        const o = Air.operands(air.extra, tag, air.instructions.items(.data)[@backingInt(i)]);
         for (o.slice()) |r| if (r.toIndex()) |oi| {
             if (len == stack.len) return true;
             stack[len] = oi;

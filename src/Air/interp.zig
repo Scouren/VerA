@@ -240,19 +240,18 @@ const Run = struct {
                 break :blk v;
             },
             .path_prev, .path_acc => if (r.inputs.paths_zero) .{ .real = 0 } else error.Unsupported,
-            else => switch (Air.tag_info.getPtrConst(tag).class) { // else: every other Air instruction takes the general case
-                .un_op => blk: {
-                    const a = try r.get(data.un_op);
+            else => blk: { // else: an operator over its one or two operands
+                const ops = Air.operands(r.air.extra, tag, data);
+                const o = ops.slice();
+                assert(o.len == 1 or o.len == 2);
+                const a = try r.get(o[0]);
+                if (o.len == 1) {
                     if (r.inputs.math == .device and a == .real) if (deviceLib(tag, a.real, 0)) |v| break :blk .{ .real = v };
                     break :blk unary(tag, a);
-                },
-                .bin_op => blk: {
-                    const a = try r.get(data.bin_op.lhs);
-                    const b = try r.get(data.bin_op.rhs);
-                    if (r.inputs.math == .device and a == .real and b == .real) if (deviceLib(tag, a.real, b.real)) |v| break :blk .{ .real = v };
-                    break :blk binary(tag, a, b);
-                },
-                .pl_op, .ty_pl, .ty, .ty_index, .br, .repeat => unreachable, // each has its prong above or in `body`
+                }
+                const b = try r.get(o[1]);
+                if (r.inputs.math == .device and a == .real and b == .real) if (deviceLib(tag, a.real, b.real)) |v| break :blk .{ .real = v };
+                break :blk binary(tag, a, b);
             },
         };
     }

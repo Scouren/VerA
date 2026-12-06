@@ -30,7 +30,7 @@
 //!
 //! Contents:
 //! - `pub const print`, `pub const Verify`, `pub const interp`: the files under `Air/`
-//! - `pub const Interval`, `pub const Float`, `pub const Setup`: the passes
+//! - `pub const Interval`, `pub const Liveness`, `pub const Float`, `pub const Setup`: the passes
 //! - `pub const Device`: the device tables beside a body
 //! - `pub const call_facts`: the callee facts table; `pub const filter`: the filter cascade's operand encoding
 //! - `pub const Inst = struct` (`Index`, `Ref` (`fromIndex`, `fromIntern`, `toIndex`, `toInterned`), `Tag`, `Data`)
@@ -49,6 +49,8 @@
 //! - `pub fn mainBody(air: Air) []const Inst.Index`
 //! - `pub fn typeOf(air: Air, ip: *const InternPool, ref: Inst.Ref) InternPool.Index`
 //! - `pub fn typeOfIndex(air: Air, ip: *const InternPool, inst: Inst.Index) InternPool.Index`
+//! - `pub const Operands` (`push`, `slice`), `pub fn operands(extra: []const u32, tag: Inst.Tag, data: Inst.Data) Operands`: the one operand walker
+//! - `pub const Bodies` (`slice`), `pub fn bodies(air: Air, tag: Inst.Tag, data: Inst.Data) Bodies`
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -62,6 +64,8 @@ pub const Verify = @import("Air/Verify.zig");
 pub const interp = @import("Air/interp.zig");
 /// The passes' abstract value and its transfers.
 pub const Interval = @import("Air/Interval.zig");
+/// The backend-independent liveness of the main body.
+pub const Liveness = @import("Air/Liveness.zig");
 /// The float verdict and the §4.3.2 domain diagnostics.
 pub const Float = @import("Air/Float.zig");
 /// If-conversion.
@@ -600,10 +604,10 @@ pub const Builder = struct {
     }
     /// Appends `header` then each body's indexes, and returns the header's
     /// offset: the payload of a `block`, `loop` or `cond_br`.
-    pub fn addPayloadBody(b: *Builder, gpa: Allocator, header: anytype, bodies: []const []const Inst.Index) Allocator.Error!u32 {
+    pub fn addPayloadBody(b: *Builder, gpa: Allocator, header: anytype, bds: []const []const Inst.Index) Allocator.Error!u32 {
         const at = try b.addExtra(gpa, header);
-        for (bodies) |bd| try b.extra.appendSlice(gpa, @ptrCast(bd));
-        assert(b.extra.items.len >= at + bodies.len);
+        for (bds) |bd| try b.extra.appendSlice(gpa, @ptrCast(bd));
+        assert(b.extra.items.len >= at + bds.len);
         return at;
     }
     /// Returns the `Air` whose main body is `main_body`; the builder is
@@ -685,6 +689,105 @@ pub fn typeOfIndex(air: Air, ip: *const InternPool, inst: Inst.Index) InternPool
     };
 }
 
+/// The value operands of one instruction (`operands`), `.none` left out: a
+/// `call`'s arguments in `rest`, every other tag's at most three in `buf`.
+pub const Operands = struct {
+    buf: [3]Inst.Ref = undefined,
+    len: u8 = 0,
+    rest: []const u32 = &.{},
+
+    /// Appends `r` unless it is `.none`. Asserts room and no `rest`.
+    pub fn push(o: *Operands, r: Inst.Ref) void {
+        assert(o.rest.len == 0);
+        if (r == .none) return;
+        o.buf[o.len] = r;
+        o.len += 1;
+    }
+
+    /// The operands, in the order the instruction names them.
+    pub fn slice(o: *const Operands) []const Inst.Ref {
+        if (o.rest.len != 0) {
+            assert(o.len == 0);
+            return @ptrCast(o.rest);
+        }
+        return o.buf[0..o.len];
+    }
+};
+
+/// Returns the value operands of instruction (`tag`, `data`), whose
+/// payloads sit in `extra` (an `Air`'s, or a `Builder`'s while Sema writes
+/// it): the one place that knows which `Data` field holds an operand. An
+/// array element names its array by the first slot; a `load` or `assign`
+/// names its slot; a `block`, `loop` or `cond_br`'s bodies are `bodies`'.
+pub fn operands(extra: []const u32, tag: Inst.Tag, data: Inst.Data) Operands {
+    var o: Operands = .{};
+    switch (tag) {
+        .select, .store => {
+            o.push(data.pl_op.operand);
+            o.push(@fromBackingInt(extra[data.pl_op.payload]));
+            o.push(@fromBackingInt(extra[data.pl_op.payload + 1]));
+        },
+        .cond_br => o.push(data.pl_op.operand),
+        .eload => {
+            o.push(.fromIndex(@fromBackingInt(extra[data.pl_op.payload]))); // `Elem.base`
+            o.push(data.pl_op.operand);
+        },
+        .eassign => {
+            o.push(.fromIndex(@fromBackingInt(extra[data.pl_op.payload]))); // `ElemAssign.base`
+            o.push(data.pl_op.operand);
+            o.push(@fromBackingInt(extra[data.pl_op.payload + 2])); // `ElemAssign.value`
+        },
+        .call => {
+            const at = data.ty_pl.payload;
+            o.rest = extra[at + 2 ..][0..extra[at + 1]]; // `Call.args_len` arguments after the header
+        },
+        .br => o.push(data.br.operand),
+        .anew, .arg, .probe, .alloc, .block, .loop, .repeat => {},
+        else => switch (tag_info.getPtrConst(tag).class) { // else: the rest read their operands by class
+            .un_op => o.push(data.un_op),
+            .bin_op => {
+                o.push(data.bin_op.lhs);
+                o.push(data.bin_op.rhs);
+            },
+            .pl_op, .ty_pl, .ty, .ty_index, .br, .repeat => unreachable, // each has its prong above
+        },
+    }
+    assert(o.len <= o.buf.len);
+    return o;
+}
+
+/// The bodies an instruction holds (`bodies`): a `block`'s or `loop`'s one,
+/// a `cond_br`'s two (then, else), none for any other tag.
+pub const Bodies = struct {
+    buf: [2][]const Inst.Index = undefined,
+    len: u8 = 0,
+
+    /// The bodies, in order.
+    pub fn slice(b: *const Bodies) []const []const Inst.Index {
+        return b.buf[0..b.len];
+    }
+};
+
+/// Returns the bodies nested in instruction (`tag`, `data`).
+pub fn bodies(air: Air, tag: Inst.Tag, data: Inst.Data) Bodies {
+    var b: Bodies = .{};
+    switch (tag) {
+        .block, .loop => {
+            const x = air.extraData(Block, data.ty_pl.payload);
+            b.buf[0] = air.body(x.end, x.data.body_len);
+            b.len = 1;
+        },
+        .cond_br => {
+            const x = air.extraData(CondBr, data.pl_op.payload);
+            b.buf = .{ air.body(x.end, x.data.then_body_len), air.body(x.end + x.data.then_body_len, x.data.else_body_len) };
+            b.len = 2;
+        },
+        else => {}, // else: no other tag holds a body
+    }
+    assert(b.len <= 2);
+    return b;
+}
+
 // ---- private ----
 
 fn real1(f: Facts) Info {
@@ -713,6 +816,9 @@ fn with(f: Facts, class: Class, operand: Scalar, int: bool) Info {
 comptime {
     @setEvalBranchQuota(20_000);
     assert(@sizeOf(Inst.Tag) == 1);
+    // `operands` reads these words by offset, as `extraData` lays them out.
+    assert(std.meta.fieldIndex(Bin, "rhs") == 1 and std.meta.fieldIndex(Call, "args_len") == 1);
+    assert(std.meta.fieldIndex(Elem, "base") == 0 and std.meta.fieldIndex(ElemAssign, "base") == 0 and std.meta.fieldIndex(ElemAssign, "value") == 2);
     for (std.enums.values(Inst.Tag)) |tag| {
         const info = tag_info.get(tag);
         if (info.bool01) assert(info.int);
@@ -746,6 +852,7 @@ test {
     _ = interp;
     _ = @import("Air/tan.zig");
     _ = Interval;
+    _ = Liveness;
     _ = Float;
     _ = Setup;
     _ = Device;

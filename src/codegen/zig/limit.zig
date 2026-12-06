@@ -498,10 +498,10 @@ fn genSeed(dg: *DeclGen, w: *std.Io.Writer) DeclGen.Error!void {
 /// §9.17.3 `seed` runs before any solve, so a seed that moves with the
 /// solution has no value there: E0527 at its call (the old `cg_limit.emit`'s
 /// `xDep`). "Moves" is `Air.Setup.dataInvariance` over the value assigned to
-/// the seed's slot: by its reaching definitions, as the old SSA's `xDep`, so
+/// the seed's slot (the spine's, `codegen.Input.setup`): by its reaching definitions, as the old SSA's `xDep`, so
 /// a scratch slot written with a solution-dependent value only later does
 /// not move it (ESPice bsim3.va's `t0`); a probe read through a condition
-/// carries no Jacobian lane (`Liveness` would miss `(V(a) > 0.3) ? 0.6 :
+/// carries no Jacobian lane (`Lanes` would miss `(V(a) > 0.3) ? 0.6 :
 /// 0.0`) but is not invariant.
 fn refuseMovingSeed(dg: *DeclGen) DeclGen.Error!void {
     const seeds = dg.device.limit_sites.items(.seed);
@@ -509,8 +509,7 @@ fn refuseMovingSeed(dg: *DeclGen) DeclGen.Error!void {
         if (r.toIndex() != null) break true;
     } else false;
     if (!any) return;
-    var inv = try Air.Setup.dataInvariance(dg.gpa, dg.air.*, dg.ip, &Air.call_facts.table.values);
-    defer inv.deinit(dg.gpa);
+    const inv = dg.invariance;
     const tags = dg.air.instructions.items(.tag);
     const datas = dg.air.instructions.items(.data);
     for (seeds) |r| {

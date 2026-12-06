@@ -18,7 +18,7 @@
 //! - `pub fn controls(c: Cascade, z: bool) usize`
 //! - `pub fn fields(dg: *DeclGen, k: usize, c: Cascade, z: bool, out: *std.ArrayList(ops.Field)) DeclGen.Error!void`
 //! - `pub fn genSec(dg: *DeclGen, w: *std.Io.Writer, k: usize, c: Cascade, z: bool) DeclGen.Error!void`
-//! - `pub fn genEval(f: *Function, k: usize, c: ?Cascade, z: bool, args: []const Air.Inst.Ref, m: Liveness.Mask) DeclGen.Error!void`
+//! - `pub fn genEval(f: *Function, k: usize, c: ?Cascade, z: bool, args: []const Air.Inst.Ref, m: Lanes.Mask) DeclGen.Error!void`
 //! - `pub fn genAccept(dg: *DeclGen, w: *std.Io.Writer, k: usize, c: Cascade, z: bool) DeclGen.Error!void`
 
 const std = @import("std");
@@ -26,7 +26,7 @@ const assert = std.debug.assert;
 const Air = @import("air");
 const DeclGen = @import("../DeclGen.zig");
 const Function = @import("../Function.zig");
-const Liveness = @import("../Liveness.zig");
+const Lanes = @import("../Lanes.zig");
 const ops = @import("../ops.zig");
 const Ref = Air.Inst.Ref;
 const Error = DeclGen.Error;
@@ -166,7 +166,7 @@ pub fn genSec(dg: *DeclGen, w: *std.Io.Writer, k: usize, c: Cascade, z: bool) Er
 /// Writes filter site `k`'s value after `ops.gen` opened its block: in
 /// `core` the input and controls recorded, then the kernel over
 /// `op<k>__sec`; in `say` the kernel alone.
-pub fn genEval(f: *Function, k: usize, c_opt: ?Cascade, z: bool, args: []const Ref, m: Liveness.Mask) Error!void {
+pub fn genEval(f: *Function, k: usize, c_opt: ?Cascade, z: bool, args: []const Ref, m: Lanes.Mask) Error!void {
     const dg = f.dg;
     // §4.5.11/§4.5.12 a rule the call breaks is E0540 at the call (the old
     // `call_operator.zig`); a shape Sema let through is not spelled yet.
@@ -359,7 +359,7 @@ fn zcontrol(f: *Function, c: Cascade, k: usize, which: usize) Error!void {
 }
 
 /// The site's input, at the call's mask.
-fn input(f: *Function, c: Cascade, m: Liveness.Mask) Error!void {
+fn input(f: *Function, c: Cascade, m: Lanes.Mask) Error!void {
     try f.print("F.zLw(S, 0x{f}, ", .{m});
     try f.real(c.x);
     try f.print(")", .{});

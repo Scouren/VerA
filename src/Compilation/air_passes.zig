@@ -8,7 +8,7 @@
 //! Cites: VAMS-2023 §4.3.2, §5.6.1.3 (a contribution is a float unit).
 //!
 //! Contents:
-//! - `pub fn run(comp: *Compilation) !bool`
+//! - `pub fn run(comp: *Compilation) !bool`: Verify, Liveness, Setup, Float, in §3.2's order
 //! - `pub fn verify(comp: *Compilation) Allocator.Error!?Air.Verify.Violation`
 //! - `pub fn instLocs(a: Allocator, comp: *Compilation) Allocator.Error![]const vams.Diag.Loc`
 
@@ -29,8 +29,11 @@ pub fn run(comp: *Compilation) !bool {
     const an = &comp.analysis.?;
     const a = comp.arena();
     const ip = &comp.zcu.intern_pool;
-    // §3.2's order: Verify, then Setup, then Float (Liveness joins in AA9).
+    // §3.2's order: Verify, then Liveness, then Setup, then Float.
     if (try verify(comp)) |v| Air.Verify.fail(an.air, v);
+    comp.liveness = try Air.Liveness.analyze(a, an.air);
+    if (std.debug.runtime_safety) if (try comp.liveness.?.verify(a, an.air)) |i| std.debug.panic("Air.Liveness: instruction %{d}'s `used` breaks its definition", .{@backingInt(i)});
+    comp.setup = try Air.Setup.dataInvariance(a, an.air, ip, &Air.call_facts.table.values);
     const device = &an.device;
     const roots = try Air.Float.roots(a, &an.air, device);
     assert(roots.len == device.contributions.len);

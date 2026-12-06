@@ -28,7 +28,7 @@ const InternPool = @import("intern_pool");
 const SysFn = @import("vams").SysFn;
 const DeclGen = @import("DeclGen.zig");
 const Function = @import("Function.zig");
-const Liveness = @import("Liveness.zig");
+const Lanes = @import("Lanes.zig");
 const array = @import("array.zig");
 const strings = @import("strings.zig");
 const Inst = Air.Inst;
@@ -120,8 +120,7 @@ pub fn leavesOf(dg: *DeclGen, other: Air) Error![]const bool {
                 .load => .{ i, if (data.un_op.toIndex()) |s| dirty[@backingInt(s)] else false },
                 .alloc, .block, .loop, .cond_br, .repeat, .ret => .{ null, false },
                 else => blk: { // else: any other value: dirty when an operand is
-                    var ops: Liveness.Operands = .{};
-                    ops.collect(air, tag, data, null, null);
+                    const ops = Air.operands(air.extra, tag, data);
                     var any = false;
                     for (ops.slice()) |r| any = any or refDirty(dirty, r);
                     break :blk .{ i, any };
@@ -185,7 +184,7 @@ pub fn genBody(dg: *DeclGen) Error![]const u8 {
     @memset(roots, false);
     for (dg.su_vals.items) |v| roots[@backingInt(v)] = true;
     const eval_live = dg.live;
-    dg.live = try Liveness.init(dg.arena, dg.air.*, dg.nU(), .{
+    dg.live = try Lanes.init(dg.arena, dg.air.*, dg.nU(), .{
         .phase = .setup,
         .ip = dg.ip,
         .roots = roots,
@@ -385,8 +384,7 @@ fn readsCard(dg: *DeclGen) Error![]bool {
                 },
                 .alloc, .block, .loop, .cond_br, .repeat, .ret => false,
                 else => blk: { // else: any other value: card when an operand is
-                    var ops: Liveness.Operands = .{};
-                    ops.collect(air, tag, data, null, null);
+                    const ops = Air.operands(air.extra, tag, data);
                     for (ops.slice()) |r| if (r.toIndex()) |o| if (card[@backingInt(o)]) break :blk true;
                     break :blk false;
                 },
@@ -422,7 +420,7 @@ fn settleClean(dg: *DeclGen, clean: []bool, ctl: []const bool) Error!bool {
                 const s = @backingInt(data.bin_op.lhs.toIndex().?);
                 slot_ok[s] = slot_ok[s] and ctl[a] and refClean(clean, data.bin_op.rhs);
             },
-            .call => if (Liveness.randomSeedSlot(air, data)) |s| {
+            .call => if (Air.Liveness.randomSeedSlot(air, data)) |s| {
                 slot_ok[@backingInt(s)] = false;
             },
             .br => {
@@ -464,7 +462,7 @@ fn valueClean(dg: *DeclGen, clean: []const bool, slot_ok: []const bool, tag: Ins
         .call => {
             const x = air.extraData(Air.Call, data.ty_pl.payload);
             if (x.data.callee > std.math.maxInt(@typeInfo(SysFn.Tag).@"enum".tag_type)) return false;
-            if (Liveness.effect(air, tag, data)) return false;
+            if (Air.Liveness.effect(air, tag, data)) return false;
             switch (SysFn.get(@fromBackingInt(@intCast(x.data.callee))).family) {
                 .math, .query, .convert => {},
                 else => return false, // else: a task, a draw, an operator, a kernel, a string
@@ -474,8 +472,7 @@ fn valueClean(dg: *DeclGen, clean: []const bool, slot_ok: []const bool, tag: Ins
         },
         else => {}, // else: a pure value, by its operands
     }
-    var ops: Liveness.Operands = .{};
-    ops.collect(air, tag, data, null, null);
+    const ops = Air.operands(air.extra, tag, data);
     for (ops.slice()) |r| if (!refClean(clean, r)) return false;
     return true;
 }

@@ -193,8 +193,8 @@ def rl14(files, read):
 
 RULES = [  # (name, check, pending card or None)
     ("RL1", rl1, None), ("RL2", rl2, None), ("RL3", rl3, None),
-    ("RL4", rl4, "RL4REST"), ("RL5", rl5, None), ("RL6", rl6, "AA9"), ("RL7", rl7, None), ("RL8", rl8, None),
-    ("RL9", rl9, "AA9"), ("RL10", rl10, None), ("RL11", rl11, None), ("RL12", rl12, "each wave; D1"),
+    ("RL4", rl4, "RL4REST"), ("RL5", rl5, None), ("RL6", rl6, None), ("RL7", rl7, None), ("RL8", rl8, None),
+    ("RL9", rl9, None), ("RL10", rl10, None), ("RL11", rl11, None), ("RL12", rl12, "each wave; D1"),
     ("RL13", rl13, None), ("RL14", rl14, None),
 ]
 

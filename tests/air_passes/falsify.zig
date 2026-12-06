@@ -240,8 +240,6 @@ pub const generator_excluded = std.EnumMap(Inst.Tag, []const u8).init(.{
     .iload = "device-state read: see `fload`",
     .store = "device-state write: see `fload`",
     .call = "system-function call: the generator builds no `CallFacts` table",
-    .eload = "OPEN HOLE (D10, 3512085f): array slots are never generated, so Float's slot-group reads are unexercised; a generator card closes it",
-    .eassign = "OPEN HOLE: see `eload`",
 });
 
 /// The slice of `roots` as the oracle reads it, a subset of what any sound

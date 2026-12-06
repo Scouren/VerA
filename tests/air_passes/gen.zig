@@ -7,7 +7,8 @@
 //! as a `select`; guards a domain-restricted call by a comparison on its
 //! operand (`if (x > c) ln(x)`, the shape a guard fact exists to prove) in
 //! a `block` + `cond_br` with a result; writes and reads real slots in
-//! nested bodies; runs counted `while` loops (a counter slot, 1-3 trips);
+//! nested bodies, and the elements of a §3.2.2 real or integer array at
+//! integer indexes in and out of it; runs counted `while` loops (a counter slot, 1-3 trips);
 //! and returns a sum over its values and slots. A sample draws each
 //! parameter inside its range and each probe inside the host's bound, or
 //! from a wide spread of finite doubles when there is none. A box sample
@@ -79,6 +80,8 @@ const Gen = struct {
     reals: std.ArrayList(Inst.Ref) = .empty,
     ints: std.ArrayList(Inst.Ref) = .empty,
     slots: std.ArrayList(Inst.Index) = .empty,
+    /// §3.2.2 the declared array: `count` consecutive slots from `base`.
+    array: struct { base: Inst.Index, count: u32, int: bool } = undefined,
     made: u32 = 0,
 
     fn deinit(g: *Gen) void {
@@ -118,7 +121,7 @@ const Gen = struct {
         for (0..n) |_| {
             if (g.made >= statements_max) return;
             g.made += 1;
-            const pick = g.r.uintLessThan(u8, 12);
+            const pick = g.r.uintLessThan(u8, 13);
             switch (pick) {
                 0, 1, 2 => try g.reals.append(g.gpa, try g.un(body, unary_ops[g.r.uintLessThan(usize, unary_ops.len)], try g.real())),
                 3, 4 => try g.reals.append(g.gpa, try g.bin(body, binary_ops[g.r.uintLessThan(usize, binary_ops.len)], try g.real(), try g.real())),
@@ -132,6 +135,7 @@ const Gen = struct {
                 8 => try g.reals.append(g.gpa, try g.un(body, .load, .fromIndex(g.slots.items[g.r.uintLessThan(usize, g.slots.items.len)]))),
                 9, 10 => if (depth < depth_max) try g.guarded(body, depth),
                 11 => if (depth < depth_max) try g.loop(body, depth),
+                12 => try g.element(body),
                 else => unreachable,
             }
         }
@@ -144,6 +148,27 @@ const Gen = struct {
         const v = if (Air.tag_info.get(op).class == .un_op) try g.un(body, op, try g.int()) else try g.bin(body, op, try g.int(), try g.int());
         try g.ints.append(g.gpa, v);
         try g.reals.append(g.gpa, try g.un(body, .if_cast, v));
+    }
+
+    /// An element of the declared array at an integer that may lie outside
+    /// it: read (`eload`) or written (`eassign`).
+    fn element(g: *Gen, body: *std.ArrayList(Inst.Index)) !void {
+        const a = g.array;
+        const index = try g.int();
+        if (g.r.boolean()) {
+            const v = if (a.int) try g.int() else try g.real();
+            const at = try g.b.addExtra(g.gpa, Air.ElemAssign{ .base = a.base, .count = a.count, .value = v });
+            _ = try g.add(body, .{ .tag = .eassign, .data = .{ .pl_op = .{ .operand = index, .payload = at } } });
+            return;
+        }
+        const e = try g.eload(body, index);
+        try (if (a.int) &g.ints else &g.reals).append(g.gpa, e);
+    }
+
+    fn eload(g: *Gen, body: *std.ArrayList(Inst.Index), index: Inst.Ref) !Inst.Ref {
+        const a = g.array;
+        const at = try g.b.addExtra(g.gpa, Air.Elem{ .base = a.base, .count = a.count, .zero = .fromIntern(if (a.int) .zero else .zero_real) });
+        return g.add(body, .{ .tag = .eload, .data = .{ .pl_op = .{ .operand = index, .payload = at } } });
     }
 
     fn cond(g: *Gen, body: *std.ArrayList(Inst.Index)) !Inst.Ref {
@@ -222,11 +247,20 @@ pub fn generate(gpa: Allocator, ip: *InternPool, r: std.Random) !Program {
         h.* = (try g.add(&main, .{ .tag = .alloc, .data = .{ .ty = .real_type } })).toIndex().?;
         try g.slots.append(gpa, h.*);
     }
+    g.array = .{ .base = undefined, .count = 2 + r.uintLessThan(u32, 3), .int = r.boolean() };
+    for (0..g.array.count) |k| {
+        const s = try g.add(&main, .{ .tag = .alloc, .data = .{ .ty = if (g.array.int) .integer_type else .real_type } });
+        if (k == 0) g.array.base = s.toIndex().?;
+    }
     try g.statements(&main, 0);
-    // The root reads the last values and every slot, so all are on its slice.
+    // The root reads the last values, every slot and an array element (on
+    // the oracle's slice, every element write), so all are on its slice.
     var sum = g.reals.items[g.reals.items.len - 1];
     for (g.slots.items) |s| sum = try g.bin(&main, .fadd, sum, try g.add(&main, .{ .tag = .load, .data = .{ .un_op = .fromIndex(s) } }));
     sum = try g.bin(&main, .fadd, sum, g.reals.items[r.uintLessThan(usize, g.reals.items.len)]);
+    const k: Inst.Ref = .fromIntern(try ip.get(gpa, .{ .int = .{ .ty = .integer_type, .storage = .{ .small = r.uintLessThan(u32, g.array.count) } } }));
+    const e = try g.eload(&main, k);
+    sum = try g.bin(&main, .fadd, sum, if (g.array.int) try g.un(&main, .if_cast, e) else e);
     _ = try g.add(&main, .{ .tag = .ret, .data = .{ .un_op = sum } });
     p.root = sum;
     p.air = try g.b.finish(gpa, main.items);

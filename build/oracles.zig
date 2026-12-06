@@ -41,7 +41,7 @@ pub fn add(g: Graph) void {
     const full_oracles = b.option(bool, "full-oracles", "test-air-passes, test-float: the nightly's full sweeps (10^4 programs x 10^3 points; every fixture) instead of the merge tier's") orelse false;
     o.addOption(bool, "full_oracles", full_oracles);
     o.addOption([]const u8, "codegen_filter", b.option([]const u8, "codegen-filter", "test-devices: only the fixtures whose path holds one of these `|`-separated substrings") orelse "");
-    o.addOption(bool, "codegen_keep", b.option(bool, "codegen-keep", "test-devices: keep the built devices under zig-out/codegen-work") orelse false);
+    o.addOption(bool, "codegen_keep", b.option(bool, "codegen-keep", "test-devices: keep the built devices under zig-out/codegen-work-<pid>") orelse false);
     const golden_record = b.option([]const u8, "codegen-golden-record", "test-devices, golden-devices: write each built fixture's golden digest (its strict device's values) to this file") orelse "";
     const golden_against = b.option([]const u8, "codegen-golden-against", "test-devices, golden-devices: fail each built fixture whose golden digest is missing from, or differs from, this file") orelse "";
     o.addOption([]const u8, "codegen_golden_record", golden_record);

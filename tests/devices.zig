@@ -39,7 +39,7 @@
 //!   phasors and noise PSDs per branch, the §4.5.15 `limit` (from the point
 //!   to a quarter of it), its verdict, `seed` and `limit_writes`; the §9.4
 //!   display records `say` writes at each accepted point; each side runs in
-//!   its own empty working directory (`zig-out/codegen-work/b<k>/w<j>/
+//!   its own empty working directory (`zig-out/codegen-work-<pid>/b<k>/w<j>/
 //!   {n,v,t}`), and the §9.5 files the versioned device and the twin wrote
 //!   there must be the strict device's, path for path, byte for byte; where
 //!   a side stops the process (§4.2.4's zero divisor), every side must stop
@@ -49,7 +49,7 @@
 //!   (build/oracles.zig's `codegenHosts`).
 //! `-Dcodegen-filter=<a|b|...>` runs only the fixtures whose path holds one
 //! of them; `-Dcodegen-keep` keeps the devices
-//! (`zig-out/codegen-work/b<k>/{n,v}<j>.zig`). `-Dcodegen-golden-record` /
+//! (`zig-out/codegen-work-<pid>/b<k>/{n,v}<j>.zig`). `-Dcodegen-golden-record` /
 //! `-against` (P5b, `golden-devices`): each built fixture's digest of the
 //! strict device's values. `-Dcodegen-gate` (F7, F8): the device text and
 //! its build against the old backend's, frozen in `tests/baseline/
@@ -273,7 +273,9 @@ fn runAll() !void {
         }
     }
 
-    const work = try std.fs.path.join(arena, &.{ repo_env.repoRoot(), "zig-out", "codegen-work" });
+    // Per process: two runs in one worktree must not share (or delete) each
+    // other's directories (FX57). Removed at the end unless `-Dcodegen-keep`.
+    const work = try std.fs.path.join(arena, &.{ repo_env.repoRoot(), "zig-out", try arena.print("codegen-work-{d}", .{std.os.linux.getpid()}) });
     var slots: [jobs]link.Server = undefined;
     var q: link.Queue = .init(&slots);
     var at: usize = 0;

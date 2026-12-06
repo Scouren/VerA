@@ -206,7 +206,7 @@ pub fn add(g: Graph, suite_exe: *Build.Step.Compile, check: *Build.Step, espice_
     // The runner templates (src/codegen/exe/text): one runner per variant,
     // type-checked as its build compiles it (tests/runners.zig).
     const runners_mod = m.make("tests/runners.zig", &.{
-        .{ .name = "comp", .module = byName(mods, "comp") },
+        .{ .name = "vera", .module = byName(mods, "vera") },
         .{ .name = "sim_sources", .module = common.simSources(b) },
         .{ .name = "gompute_sources", .module = common.gomputeSources(b) },
     });

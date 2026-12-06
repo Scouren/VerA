@@ -14,7 +14,7 @@
 //! these run in-process, so "no partial file" is the CLI's half of L10.
 
 const std = @import("std");
-const Compilation = @import("comp");
+const Compilation = @import("vera");
 
 /// `check.vh` lives here; every fixture below includes nothing else but the
 /// built-in annex D files. `repoRoot()` is read from the environment at run

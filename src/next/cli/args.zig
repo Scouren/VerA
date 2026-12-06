@@ -24,7 +24,7 @@ const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const vams = @import("vams");
-const Config = @import("comp").Config;
+const Config = @import("vera").Config;
 const diag = vams.Diag;
 const Display = Config.Display;
 /// The VerA release: what `--version` prints.

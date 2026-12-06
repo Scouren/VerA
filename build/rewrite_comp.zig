@@ -104,7 +104,7 @@ pub fn add(g: Graph, full_oracles: bool) void {
     fo.addOption([]const u8, "filter", b.option([]const u8, "float-filter", "test-float: only the fixtures whose path holds this (`|` between alternatives)") orelse "");
     fo.addOption(bool, "full", full_oracles);
     var float_imports: [6]Build.Module.Import = undefined;
-    for (&float_imports, [_][]const u8{ "comp", "air", "codegen", "intern_pool", "vams", "sema" }) |*i, n| i.* = .{ .name = n, .module = byName(g.mods, n) };
+    for (&float_imports, [_][]const u8{ "vera", "air", "codegen", "intern_pool", "vams", "sema" }) |*i, n| i.* = .{ .name = n, .module = byName(g.mods, n) };
     const float_mod = g.m.make("tests/differential/float.zig", &float_imports);
     float_mod.addOptions("float_options", fo);
     float_mod.addImport("repo_env", repo_env);

@@ -12,7 +12,7 @@
 //! - `pub fn main(init: std.process.Init) !u8`
 
 const std = @import("std");
-const Compilation = @import("comp");
+const Compilation = @import("vera");
 const link = @import("link");
 const wide = @import("wide.zig");
 const escaped = @import("escaped.zig");

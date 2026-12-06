@@ -16,7 +16,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const vams = @import("vams");
-const Config = @import("comp").Config;
+const Config = @import("vera").Config;
 
 levels: vams.Diag.Levels = .empty,
 include_dirs: std.ArrayList([]const u8) = .empty,

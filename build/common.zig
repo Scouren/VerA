@@ -60,7 +60,7 @@ pub const module_specs = [_]struct {
     // The Zig device backend (docs/rewrite/codegen.md): Air + Air.Device in, device text out.
     .{ .name = "codegen", .path = "src/codegen.zig", .imports = &.{ "air", "intern_pool", "vams", "sema", "std_kernels", "std_sim", "contract", "link", "vpi_table", "vpi_user" } },
     // The rewrite's spine (docs/rewrite/comp.md): `vera`'s Compilation.
-    .{ .name = "comp", .path = "src/next/Compilation.zig", .imports = &.{ "vams", "intern_pool", "air", "sema", "std_sim", "codegen", "link" } },
+    .{ .name = "vera", .path = "src/Compilation.zig", .imports = &.{ "vams", "intern_pool", "air", "sema", "std_sim", "codegen", "link" } },
 };
 
 pub const M = struct {
@@ -108,13 +108,13 @@ pub fn defineModules(b: *Build, target: Build.ResolvedTarget, exported: bool) []
     return created.items;
 }
 
-/// `vera`: `src/next/main.zig` over `comp`, with the embedded `lib/` tree
+/// `vera`: `src/next/main.zig` over `vera`, with the embedded `lib/` tree
 /// and Gompute's math (written beside a build that needs the contract), on
 /// a 256 MiB main stack (`Config.stack_size`). Its version is
 /// `contract.vera_version`.
 pub fn cliExe(b: *Build, target: Build.ResolvedTarget, optimize: std.lang.Optimize, mods: []const Import, name: []const u8) *Build.Step.Compile {
     const mod = b.createModule(.{ .root_source_file = b.path("src/next/main.zig"), .target = target, .optimize = optimize, .imports = &.{
-        .{ .name = "comp", .module = byName(mods, "comp") },
+        .{ .name = "vera", .module = byName(mods, "vera") },
         .{ .name = "vams", .module = byName(mods, "vams") },
         .{ .name = "contract", .module = byName(mods, "contract") },
         .{ .name = "sim_sources", .module = simSources(b) },

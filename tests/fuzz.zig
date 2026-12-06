@@ -13,7 +13,7 @@
 //! vocabulary instead of hoping bytes spell `endmodule`.
 
 const std = @import("std");
-const Compilation = @import("comp");
+const Compilation = @import("vera");
 const bench = @import("codegen").bench;
 const Diag = @import("vams").Diag;
 

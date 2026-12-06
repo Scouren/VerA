@@ -34,7 +34,6 @@ R = [
     (r"src/codegen/(device|digital|exe|verilog)/.*", "delete", "", "C4", "C4", OLD),
     # ---- src, new ----
     (r"src/main\.zig", "keep", "", "", "", "M1: the driver"),
-    (r"src/cli/(args|Options|usage|global_cache)\.zig", "merge", "src/main.zig", "Z1", "Z1", "M1 moved them as files; Z1 (V1): a pure move, `vera --help` byte-equal"),
     (r"src/lsp\.zig", "keep", "", "", "", "M1: the LSP session"),
     (r"src/lsp_diagnostics\.zig", "merge", "src/lsp.zig", "Z2", "Z2", "M1 moved it as a file; Z2 (V4) folds it in"),
     (r"src/Compilation\.zig", "keep", "", "", "", "M1: the spine; module `vera`"),

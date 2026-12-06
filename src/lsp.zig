@@ -19,14 +19,14 @@
 //! Contents:
 //! - `pub const max_message_bytes: usize`, `pub const header_lines_max: u32`
 //! - `pub const ServeError = Allocator.Error || Io.Writer.Error || Compilation.UpdateError`
-//! - `pub fn serve(gpa: Allocator, io: Io, cli: *args.Options, in: *Io.Reader, out: *Io.Writer, err: *Io.Writer) ServeError!u8`
+//! - `pub fn serve(gpa: Allocator, io: Io, cli: *main.Options, in: *Io.Reader, out: *Io.Writer, err: *Io.Writer) ServeError!u8`
 
 const std = @import("std");
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const Compilation = @import("vera");
-const args = @import("cli/args.zig");
+const main = @import("main.zig");
 const lspd = @import("lsp_diagnostics.zig");
 const Range = lspd.Range;
 const Fix = lspd.Fix;
@@ -64,7 +64,7 @@ const Server = struct {
     gpa: Allocator,
     io: Io,
     out: *Io.Writer,
-    cli: *args.Options,
+    cli: *main.Options,
     utf16: bool = true,
     shutdown: bool = false,
     /// `initialize` answered: a second one reads no `.vera-flags`, whose
@@ -154,7 +154,7 @@ const ams_session = struct {
         var in: Io.Reader = .fixed(input.items);
         var out: Io.Writer.Allocating = .init(arena);
         var err: Io.Writer.Allocating = .init(arena);
-        var cli: args.Options = .{};
+        var cli: main.Options = .{};
         defer cli.deinit(gpa);
         try std.testing.expectEqual(@as(u8, 0), try serve(gpa, std.testing.io, &cli, &in, &out.writer, &err.writer));
         try std.testing.expectEqualStrings("", err.written());
@@ -186,7 +186,7 @@ const ams_session = struct {
 /// file added to `cli` are freed when the call returns. Returns the process
 /// exit status: 0 after `shutdown` then `exit`, 1 for an `exit` without a
 /// `shutdown`, a closed input, or a malformed frame (reason on `err`).
-pub fn serve(gpa: Allocator, io: Io, cli: *args.Options, in: *Io.Reader, out: *Io.Writer, err: *Io.Writer) ServeError!u8 {
+pub fn serve(gpa: Allocator, io: Io, cli: *main.Options, in: *Io.Reader, out: *Io.Writer, err: *Io.Writer) ServeError!u8 {
     assert(!cli.lint_flag);
     assert(cli.paths.items.len == 0);
     var s: Server = .{ .gpa = gpa, .io = io, .out = out, .cli = cli };
@@ -348,7 +348,7 @@ fn readFlags(s: *Server, arena: Allocator, root: []const u8) !void {
     const dirs_before = s.cli.include_dirs.items.len;
     var discard: Io.Writer.Discarding = .init(&.{});
     var why: Io.Writer.Allocating = .init(arena);
-    if (try args.parse(s.cli, s.gpa, &iter, &discard.writer, &why.writer) != null)
+    if (try main.parse(s.cli, s.gpa, &iter, &discard.writer, &why.writer) != null)
         try s.showMessage(arena, try arena.print("vera: {s}: {s}", .{ path, std.mem.trimEnd(u8, why.written(), "\n") }));
     for (s.cli.include_dirs.items[dirs_before..]) |*d| if (!std.fs.path.isAbsolute(d.*)) {
         try s.abs_dirs.ensureUnusedCapacity(s.gpa, 1);
@@ -393,7 +393,7 @@ fn lintAndPublish(s: *Server, arena: Allocator, uri: []const u8, doc: *Doc) !voi
     defer if (comp) |c| c.destroy();
     if (is_va and s.cli.sim != .verilog) {
         // `resolve` refused every codegen flag beside `--lsp`: a lint.
-        var config = args.config(s.cli, &.{path}, 1);
+        var config = main.configOf(s.cli, &.{path}, 1);
         assert(config.target == .lint);
         config.overlays = &.{.{ .path = path, .bytes = doc.text }};
         const c = try Compilation.create(s.gpa, s.io, config);
@@ -459,7 +459,7 @@ fn vSession(gpa: Allocator, root_uri: []const u8) !void {
     var in: Io.Reader = .fixed(input.items);
     var out: Io.Writer.Allocating = .init(arena);
     var err: Io.Writer.Allocating = .init(arena);
-    var cli: args.Options = .{};
+    var cli: main.Options = .{};
     defer cli.deinit(gpa);
     try std.testing.expectEqual(@as(u8, 0), try serve(gpa, std.testing.io, &cli, &in, &out.writer, &err.writer));
     try std.testing.expectEqualStrings("", err.written());
@@ -472,7 +472,7 @@ fn vSession(gpa: Allocator, root_uri: []const u8) !void {
 
 test "exit without shutdown, and a closed input, are status 1" {
     const gpa = std.testing.allocator;
-    var cli: args.Options = .{};
+    var cli: main.Options = .{};
     defer cli.deinit(gpa);
     var out: Io.Writer.Allocating = .init(gpa);
     defer out.deinit();

@@ -98,6 +98,9 @@ const Record = struct {
             };
             return;
         }
+        // An array version lives in the run's arena; its elements are
+        // held to their sequences through the `fload`s that read them.
+        if (v == .array) return;
         if (rec.watch.len != 0 and rec.watch[i]) rec.seqs[i].append(rec.arena, v) catch @panic("OOM");
     }
 };

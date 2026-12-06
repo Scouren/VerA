@@ -8,7 +8,8 @@
 //! operand (`if (x > c) ln(x)`, the shape a guard fact exists to prove) in
 //! a `block` + `cond_br` with a result; writes and reads real slots in
 //! nested bodies, and the elements of a §3.2.2 real or integer array at
-//! integer indexes in and out of it; runs counted `while` loops (a counter slot, 1-3 trips);
+//! integer indexes in and out of it; builds
+//! §3.2.2 array versions by `anew` and `store` and reads their elements; runs counted `while` loops (a counter slot, 1-3 trips);
 //! and returns a sum over its values and slots. A sample draws each
 //! parameter inside its range and each probe inside the host's bound, or
 //! from a wide spread of finite doubles when there is none. A box sample
@@ -121,7 +122,7 @@ const Gen = struct {
         for (0..n) |_| {
             if (g.made >= statements_max) return;
             g.made += 1;
-            const pick = g.r.uintLessThan(u8, 13);
+            const pick = g.r.uintLessThan(u8, 14);
             switch (pick) {
                 0, 1, 2 => try g.reals.append(g.gpa, try g.un(body, unary_ops[g.r.uintLessThan(usize, unary_ops.len)], try g.real())),
                 3, 4 => try g.reals.append(g.gpa, try g.bin(body, binary_ops[g.r.uintLessThan(usize, binary_ops.len)], try g.real(), try g.real())),
@@ -136,6 +137,7 @@ const Gen = struct {
                 9, 10 => if (depth < depth_max) try g.guarded(body, depth),
                 11 => if (depth < depth_max) try g.loop(body, depth),
                 12 => try g.element(body),
+                13 => try g.version(body),
                 else => unreachable,
             }
         }
@@ -163,6 +165,21 @@ const Gen = struct {
         }
         const e = try g.eload(body, index);
         try (if (a.int) &g.ints else &g.reals).append(g.gpa, e);
+    }
+
+    /// §3.2.2 array versions: a fresh one, up to two `store`s each from
+    /// the one before (a version is dead once stored from), and an element
+    /// of the last at an index that may lie outside it.
+    fn version(g: *Gen, body: *std.ArrayList(Inst.Index)) !void {
+        const ints = g.r.boolean();
+        const ty = try g.ip.get(g.gpa, .{ .array_type = .{ .len = 1 + g.r.uintLessThan(u32, 3), .elem = if (ints) .integer_type else .real_type } });
+        var v = try g.add(body, .{ .tag = .anew, .data = .{ .ty_pl = .{ .ty = ty, .payload = 0 } } });
+        for (0..g.r.uintLessThan(u8, 3)) |_| {
+            const at = try g.b.addExtra(g.gpa, Air.Bin{ .lhs = try g.int(), .rhs = if (ints) try g.int() else try g.real() });
+            v = try g.add(body, .{ .tag = .store, .data = .{ .pl_op = .{ .operand = v, .payload = at } } });
+        }
+        const e = try g.bin(body, if (ints) .iload else .fload, v, try g.int());
+        try (if (ints) &g.ints else &g.reals).append(g.gpa, e);
     }
 
     fn eload(g: *Gen, body: *std.ArrayList(Inst.Index), index: Inst.Ref) !Inst.Ref {

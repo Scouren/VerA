@@ -216,15 +216,13 @@ pub fn report(name: []const u8, s: Stats) void {
 /// The tags with an explicit arm in `oracleSlice`'s switch; keep in step
 /// with it (the tags test fails on a non-`un_op`/`bin_op` tag in neither
 /// this nor `slice_excluded`).
-pub const slice_arms = [_]Inst.Tag{ .load, .eload, .eassign, .block, .assign, .br, .select, .arg, .probe, .alloc };
+pub const slice_arms = [_]Inst.Tag{ .load, .eload, .eassign, .block, .assign, .br, .select, .store, .arg, .probe, .alloc, .anew };
 
 /// Tags outside `slice_arms` that need no arm of their own, and why.
 pub const slice_excluded = std.EnumMap(Inst.Tag, []const u8).init(.{
     .cond_br = "its condition joins through the parent walk, its arms' `br`s through `block`",
     .loop = "a body carrier with no operand; members inside it are reached by the fixpoint",
     .repeat = "a jump with no value operand",
-    .anew = "an array-allocation slot the generator never forms: oracle hole, no arm yet",
-    .store = "an element store the generator never forms: oracle hole, no arm yet",
     .call = "a system-function call the generator never forms: oracle hole, no arm yet",
 });
 
@@ -235,10 +233,6 @@ pub const generator_excluded = std.EnumMap(Inst.Tag, []const u8).init(.{
     .dstop = "a `$finish`-style statement: no value, outside the passes' contract",
     .path_prev = "the digital path table's read: not an analog Air statement the passes see",
     .path_acc = "the digital path table's write: see `path_prev`",
-    .anew = "array allocation: no array slot is generated",
-    .fload = "device-state read: needs a `Device` table the generator does not build",
-    .iload = "device-state read: see `fload`",
-    .store = "device-state write: see `fload`",
     .call = "system-function call: the generator builds no `CallFacts` table",
 });
 
@@ -292,7 +286,12 @@ pub fn oracleSlice(arena: Allocator, air: Air, roots: []const Inst.Ref) ![]bool 
                     const bin = air.extraData(Air.Bin, datas[i].pl_op.payload).data;
                     refs = .{ datas[i].pl_op.operand, bin.lhs, bin.rhs };
                 },
-                .arg, .probe, .alloc => {},
+                // A new array version: the old one, its index and its value.
+                .store => {
+                    const bin = air.extraData(Air.Bin, datas[i].pl_op.payload).data;
+                    refs = .{ datas[i].pl_op.operand, bin.lhs, bin.rhs };
+                },
+                .arg, .probe, .alloc, .anew => {},
                 else => switch (Air.tag_info.get(tags[i]).class) { // else: the rest read their operands by class
                     .un_op => refs[0] = datas[i].un_op,
                     .bin_op => refs[0..2].* = .{ datas[i].bin_op.lhs, datas[i].bin_op.rhs },

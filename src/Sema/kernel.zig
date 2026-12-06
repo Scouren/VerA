@@ -32,7 +32,7 @@ const Ref = Air.Inst.Ref;
 
 /// A kernel-family call: its value (`$limit`'s), or 0 for a request.
 pub fn lower(s: *Sema, b: *Block, tag: SysFn.Tag, args: []const Inst.Ref, src: Inst.Ref) Allocator.Error!Value {
-    const zero: Value = .{ .ref = .fromIntern(.zero_real), .ty = .real };
+    const zero: Value = .{ .ref = .fromIntern(.zero_real), .ty = .real_type };
     switch (tag) {
         .@"$limit" => {
             // VerA's `vera_timepoint` (§2.9): a limiter reads the iterate.
@@ -85,16 +85,16 @@ fn limit(s: *Sema, b: *Block, args: []const Inst.Ref, src: Inst.Ref) Allocator.E
         }
         const x = try expr.lower(s, b, a);
         // §9.17.3: a second argument is a string or an analog function.
-        if (k == 1 and x.ty != .string) {
+        if (k == 1 and !x.ty.eql(.string_type)) {
             try s.failArg(.E0891, file, src, args, 1, "its second argument is neither a string nor an analog function", .{});
             return expr.poison;
         }
-        if (k >= 2 and x.ty == .string) stringy = true;
-        v.* = if (x.ty == .string) x.ref else try expr.coerce(s, b, x, .real);
+        if (k >= 2 and x.ty.eql(.string_type)) stringy = true;
+        v.* = if (x.ty.eql(.string_type)) x.ref else try expr.coerce(s, b, x, .real_type);
     }
-    const call = try expr.call(s, b, @backingInt(SysFn.Tag.@"$limit"), .real, vals);
+    const call = try expr.call(s, b, @backingInt(SysFn.Tag.@"$limit"), .real_type, vals);
     if (!stringy) try @import("limit.zig").site(s, b, acall, args, vals, src);
-    return .{ .ref = call, .ty = .real };
+    return .{ .ref = call, .ty = .real_type };
 }
 
 /// The §4.7 function `r` names (a variable or parameter of the name wins,
@@ -122,23 +122,23 @@ fn limitUser(s: *Sema, b: *Block, f: Inst.Index, acall: access.AccessCall, args:
         try s.failRule(.{ .note = "§9.17.3: \"The arguments of the user-defined function shall all be declared input\"" }, .E0814, b.unit.file, src, "formal `{s}` of the `$limit` limiter `{s}` is declared `{t}`", .{ vir.string(io.name), vir.string(fd.name), io.flags.dir });
         return expr.poison;
     }
-    const vnew: Value = .{ .ref = try expr.coerce(s, b, try expr.lower(s, b, args[0]), .real), .ty = .real };
+    const vnew: Value = .{ .ref = try expr.coerce(s, b, try expr.lower(s, b, args[0]), .real_type), .ty = .real_type };
     // A port access (`I(<p>)`) keys no state: §4.5.15 lets the simulator
     // decline the request, the one answer that invents nothing.
     const by_port = for (acall.args) |a| {
         const i = a.toIndex() orelse continue;
         if (b.unit.vir.instructions.items(.tag)[@backingInt(i)] == .port_branch) break true;
     } else false;
-    if (by_port) return .{ .ref = try expr.call(s, b, @backingInt(SysFn.Tag.@"$limit"), .real, &.{vnew.ref}), .ty = .real };
+    if (by_port) return .{ .ref = try expr.call(s, b, @backingInt(SysFn.Tag.@"$limit"), .real_type, &.{vnew.ref}), .ty = .real_type };
     const t = (try access.target(s, b, acall.name, acall.args, src)) orelse return expr.poison;
     const row = try slotOf(s, t);
     const slot = s.device.limit_slots.items(.slot)[row];
     // The seed, not the running value: every site on one access function
     // reads the previous iterate's value (§9.17.3's second argument).
-    const old: Value = .{ .ref = s.limit_seeds.items[row], .ty = .real };
-    const res = try expr.coerce(s, b, try @import("func.zig").call(s, b, f, &.{ vnew, old }, args[2..], src), .real);
+    const old: Value = .{ .ref = s.limit_seeds.items[row], .ty = .real_type };
+    const res = try expr.coerce(s, b, try @import("func.zig").call(s, b, f, &.{ vnew, old }, args[2..], src), .real_type);
     _ = try s.addInst(b, .{ .tag = .assign, .data = .{ .bin_op = .{ .lhs = .fromIndex(slot), .rhs = res } } });
-    return .{ .ref = try expr.call(s, b, @backingInt(SysFn.Tag.@"limit$uf"), .real, &.{ vnew.ref, res }), .ty = .real };
+    return .{ .ref = try expr.call(s, b, @backingInt(SysFn.Tag.@"limit$uf"), .real_type, &.{ vnew.ref, res }), .ty = .real_type };
 }
 
 /// The `limit_slots` row of `t`, minted on its first site: its slot seeded
@@ -150,10 +150,10 @@ fn slotOf(s: *Sema, t: contrib.Target) Allocator.Error!usize {
         if (row.access == t.access and row.branch == t.branch and row.hi == t.hi and row.lo == t.lo and row.neg == t.neg) return k;
     }
     const k = d.limit_slots.len;
-    const slot = try decl.addAlloc(s, .real);
+    const slot = try decl.addAlloc(s, .real_type);
     const ordinal: Ref = .fromIntern(try decl.intern(s, .{ .int = @intCast(k) }));
     var entry: Block = .{ .parent = null, .unit = &s.units.items[0] };
-    const seed = try expr.call(s, &entry, @backingInt(SysFn.Tag.@"limit$old"), .real, &.{ordinal});
+    const seed = try expr.call(s, &entry, @backingInt(SysFn.Tag.@"limit$old"), .real_type, &.{ordinal});
     try s.entry.appendSlice(s.arena, entry.insts.items);
     try s.entry.append(s.arena, try s.air.addInst(s.gpa, .{ .tag = .assign, .data = .{ .bin_op = .{ .lhs = .fromIndex(slot), .rhs = seed } } }));
     try s.limit_seeds.append(s.arena, seed);
@@ -175,7 +175,7 @@ fn boundStep(s: *Sema, b: *Block, args: []const Inst.Ref, src: Inst.Ref) Allocat
     if (args.len != 1 or args[0] == .none) return s.fail(.E0802, b.unit.file, src, "got {d}", .{args.len});
     // "The expression argument shall be non-negative".
     if (try decl.foldRef(s, b.unit, args[0])) |c| if (c.asReal() < 0) return s.failArg(.E0803, b.unit.file, src, args, 0, "got {d}", .{c.asReal()});
-    const v = try expr.coerce(s, b, try expr.lower(s, b, args[0]), .real);
+    const v = try expr.coerce(s, b, try expr.lower(s, b, args[0]), .real_type);
     try runningMin(s, b, &s.device.kernel.bound_step, v);
 }
 
@@ -184,7 +184,7 @@ fn rejectStep(s: *Sema, b: *Block, args: []const Inst.Ref, src: Inst.Ref) Alloca
     // An analog initial block and a function call are no accepted step.
     if (b.function != null or b.analog_initial) return s.fail(.E0533, b.unit.file, src, "in {s}", .{if (b.function != null) "an analog function" else "an analog initial block"});
     if (args.len != 1 or args[0] == .none) return s.fail(.E0506, b.unit.file, src, "`$vera_reject_step` takes 1", .{});
-    const v = try expr.coerce(s, b, try expr.lower(s, b, args[0]), .real);
+    const v = try expr.coerce(s, b, try expr.lower(s, b, args[0]), .real_type);
     try runningMin(s, b, &s.device.kernel.reject_step, v);
 }
 
@@ -212,7 +212,7 @@ fn discontinuity(s: *Sema, b: *Block, args: []const Inst.Ref, src: Inst.Ref) All
     if (degree < -1) return s.fail(.E0820, file, src, "got {d}", .{degree});
     if (degree == -1) {
         const slot = s.device.kernel.reject_iteration orelse blk: {
-            const a = try decl.addAlloc(s, .integer);
+            const a = try decl.addAlloc(s, .integer_type);
             try s.entry.append(s.arena, try s.air.addInst(s.gpa, .{ .tag = .assign, .data = .{ .bin_op = .{ .lhs = .fromIndex(a), .rhs = .fromIntern(.zero) } } }));
             s.device.kernel.reject_iteration = a;
             break :blk a;
@@ -227,7 +227,7 @@ fn discontinuity(s: *Sema, b: *Block, args: []const Inst.Ref, src: Inst.Ref) All
 /// entry (`fmin`'s identity: "nothing was asked").
 fn runningMin(s: *Sema, b: *Block, field: *?Air.Inst.Index, v: Ref) Allocator.Error!void {
     const slot = field.* orelse blk: {
-        const a = try decl.addAlloc(s, .real);
+        const a = try decl.addAlloc(s, .real_type);
         const inf: Ref = .fromIntern(try decl.intern(s, .{ .real = std.math.inf(f64) }));
         try s.entry.append(s.arena, try s.air.addInst(s.gpa, .{ .tag = .assign, .data = .{ .bin_op = .{ .lhs = .fromIndex(a), .rhs = inf } } }));
         field.* = a;

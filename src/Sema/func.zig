@@ -90,14 +90,14 @@ pub fn call(s: *Sema, b: *Block, f: Inst.Index, pre: []const Value, args: []cons
         else
             try expr.coerce(s, b, if (k < pre.len) pre[k] else try expr.lower(s, b, args[k - pre.len]), ty);
         _ = try s.addInst(b, .{ .tag = .assign, .data = .{ .bin_op = .{ .lhs = .fromIndex(slot.alloc), .rhs = v } } });
-        if (ty == .string) try control.noteString(s, b, slot.alloc, v);
+        if (ty.eql(.string_type)) try control.noteString(s, b, slot.alloc, v);
     }
     // §4.7.1 "if unspecified, the default is real".
-    const ret_ty: Sema.Ty = if (fd.flags.storage == .none) .real else decl.tyOf(fd.flags.storage);
+    const ret_ty: Sema.Type = if (fd.flags.storage == .none) .real_type else decl.tyOf(fd.flags.storage);
     const ret: Sema.Slot = .{ .alloc = try decl.addAlloc(s, ret_ty), .ty = ret_ty };
     const ret0 = try zeroOf(s, ret_ty);
     _ = try s.addInst(b, .{ .tag = .assign, .data = .{ .bin_op = .{ .lhs = .fromIndex(ret.alloc), .rhs = ret0 } } });
-    if (ret_ty == .string) try control.noteString(s, b, ret.alloc, ret0);
+    if (ret_ty.eql(.string_type)) try control.noteString(s, b, ret.alloc, ret0);
     for (formals, slots, arrays) |formal, slot, arr| if (arr == null) try unit.binds.put(s.arena, decl.canonical(vir, formal), .{ .slot = slot });
     try unit.binds.put(s.arena, decl.canonical(vir, f), .{ .slot = ret });
 
@@ -120,7 +120,7 @@ pub fn call(s: *Sema, b: *Block, f: Inst.Index, pre: []const Value, args: []cons
             continue;
         }
         // §9.4.3 an output string the body left a known constant copies it.
-        const known = if (slot.ty == .string) control.knownString(s, b, slot.alloc) else null;
+        const known = if (slot.ty.eql(.string_type)) control.knownString(s, b, slot.alloc) else null;
         const v = known orelse try s.addInst(b, .{ .tag = .load, .data = .{ .un_op = .fromIndex(slot.alloc) } });
         try control.assignTo(s, b, a, .{ .ref = v, .ty = slot.ty }, src);
     }
@@ -233,7 +233,7 @@ fn formalDims(vir: *const Vir, fd: Inst.Function, formal: Inst.Index) Vir.Body {
     return .empty;
 }
 
-fn formalTy(vir: *const Vir, fd: Inst.Function, formal: Inst.Index, io: Inst.Io) Sema.Ty {
+fn formalTy(vir: *const Vir, fd: Inst.Function, formal: Inst.Index, io: Inst.Io) Sema.Type {
     if (io.flags.storage != .none) return decl.tyOf(io.flags.storage);
     const first = decl.canonical(vir, formal);
     for (vir.body(fd.body)) |i| {
@@ -244,15 +244,16 @@ fn formalTy(vir: *const Vir, fd: Inst.Function, formal: Inst.Index, io: Inst.Io)
         if (vir.instructions.items(.tag)[@backingInt(i)] != .variable or decl.canonical(vir, i) != first) continue;
         return decl.tyOf(decl.payloadOf(vir, Inst.Variable, i).flags.storage);
     }
-    return .real;
+    return .real_type;
 }
 
 /// The value a function's return or `output` formal starts as: §4.7.2.3
 /// an unassigned string is the empty string.
-fn zeroOf(s: *Sema, ty: Sema.Ty) Allocator.Error!Air.Inst.Ref {
-    return .fromIntern(switch (ty) {
-        .real => .zero_real,
-        .integer => .zero,
-        .string => try decl.intern(s, .{ .str = "" }),
+fn zeroOf(s: *Sema, ty: Sema.Type) Allocator.Error!Air.Inst.Ref {
+    return .fromIntern(switch (ty.ip) {
+        .real_type => .zero_real,
+        .integer_type => .zero,
+        .string_type => try decl.intern(s, .{ .str = "" }),
+        else => unreachable,
     });
 }

@@ -165,10 +165,10 @@ pub fn addAliasRow(s: *Sema, unit: *Unit, name: []const u8, value: InternPool.In
         .instance = decl.rowInstance(unit.instance),
         .derive = .none,
     });
-    const arg = try s.air.addInst(s.gpa, .{ .tag = .arg, .data = .{ .ty_index = .{ .ty = decl.typeIndex(.real), .index = @backingInt(row) } } });
+    const arg = try s.air.addInst(s.gpa, .{ .tag = .arg, .data = .{ .ty_index = .{ .ty = decl.typeIndex(.real_type), .index = @backingInt(row) } } });
     try s.setSrc(arg, unit.file, src);
     try s.prologue.append(s.arena, arg);
-    try s.param_args.append(s.arena, .{ .ref = .fromIndex(arg), .ty = .real });
+    try s.param_args.append(s.arena, .{ .ref = .fromIndex(arg), .ty = .real_type });
     assert(s.param_args.items.len == s.device.params.len);
     return row;
 }
@@ -293,14 +293,14 @@ pub fn addRow(s: *Sema, unit: *Unit, name: []const u8, p: Inst.Param, declared: 
         .derive = .none,
         .int32 = p.flags.storage == .integer,
     });
-    const vty: Sema.Ty = switch (ty) {
-        .real => .real,
-        .integer => .integer,
-        .string => .string,
+    const vty: Sema.Type = switch (ty) {
+        .real => .real_type,
+        .integer => .integer_type,
+        .string => .string_type,
         .unspecified => switch (ip.indexToKey(value)) {
-            .float => .real,
-            .str => .string,
-            else => .integer, // else: an integer, or an unfoldable default read as one
+            .float => .real_type,
+            .str => .string_type,
+            else => .integer_type, // else: an integer, or an unfoldable default read as one
         },
     };
     const arg = try s.air.addInst(s.gpa, .{ .tag = .arg, .data = .{ .ty_index = .{ .ty = decl.typeIndex(vty), .index = @backingInt(row) } } });
@@ -330,7 +330,7 @@ fn declareArray(s: *Sema, unit: *Unit, i: Inst.Index, p: Inst.Param, ty0: Device
     // A.8.1 every element of an assignment pattern is written.
     if (vb.len != 0 and hasEmpty(vir, vb[vb.len - 1].toRef(), 0)) try s.fail(.E0894, unit.file, vb[vb.len - 1].toRef(), "an element of this assignment pattern is empty (A.8.1)", .{});
     const before = unit.binds.count();
-    try decl.declareArray(s, unit, decl.canonical(vir, i), p.dims, if (ty == .integer) .integer else .real);
+    try decl.declareArray(s, unit, decl.canonical(vir, i), p.dims, if (ty == .integer) .integer_type else .real_type);
     if (unit.binds.count() == before) return;
     const arr = unit.binds.get(decl.canonical(vir, i)).?.array;
     const values: []const InternPool.Index = switch (ip.indexToKey(value)) {
@@ -500,11 +500,11 @@ fn cardBound(s: *Sema, unit: *Unit, b: Vir.Body) Allocator.Error!Air.Inst.Ref {
     const failed = s.zcu.failed.len;
     var pb: Sema.Block = .{ .parent = null, .unit = unit };
     const v = try expr.lower(s, &pb, insts[insts.len - 1].toRef());
-    if (s.zcu.failed.len != failed or v.ty == .string) {
+    if (s.zcu.failed.len != failed or v.ty.eql(.string_type)) {
         s.zcu.failed.shrinkRetainingCapacity(failed);
         return .none;
     }
-    const r = try expr.coerce(s, &pb, v, .real);
+    const r = try expr.coerce(s, &pb, v, .real_type);
     if (s.zcu.failed.len != failed or !@import("derive.zig").isPure(s, pb.insts.items, 0)) {
         s.zcu.failed.shrinkRetainingCapacity(failed);
         return .none;

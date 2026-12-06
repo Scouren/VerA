@@ -190,8 +190,8 @@ fn lowerCall(s: *Sema, b: *Block, tag: vams.SysFn.Tag, d: *const Dist, args: []c
         r.* = v.ref;
         if (k == 0) {
             // §9.13.2 "the seed argument shall be an integer".
-            if (v.ty != .integer) {
-                try s.failArg(.E0816, file, src, args, argIndex(args, a), "the seed argument shall be an integer, and this one is {s}", .{@tagName(v.ty)});
+            if (!v.ty.eql(.integer_type)) {
+                try s.failArg(.E0816, file, src, args, argIndex(args, a), "the seed argument shall be an integer, and this one is {s}", .{v.ty.name()});
                 return expr.poison;
             }
             continue;
@@ -208,7 +208,7 @@ fn lowerCall(s: *Sema, b: *Block, tag: vams.SysFn.Tag, d: *const Dist, args: []c
     }
     if (d.ordered and !d.integer) if (p[0]) |lo| if (p[1]) |hi| if (!(lo < hi))
         try failArgNote(s, file, src, args, argIndex(args, at[0]), "the start value shall be smaller than the end value, got {d} and {d}", .{ lo, hi });
-    const ty: Sema.Ty = if (d.integer) .integer else .real;
+    const ty: Sema.Type = if (d.integer) .integer_type else .real_type;
     return .{ .ref = try expr.call(s, b, @backingInt(tag), ty, refs), .ty = ty };
 }
 

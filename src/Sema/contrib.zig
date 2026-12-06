@@ -157,7 +157,7 @@ pub fn contribute(s: *Sema, b: *Block, x: Inst.Bin, src: Inst.Ref) Allocator.Err
         if (share) |sh| try @import("vpi.zig").accumulate(s, b, @field(sh, half), v);
     };
     for (split.sites.items) |site| {
-        const slot = try decl.addAlloc(s, .real);
+        const slot = try decl.addAlloc(s, .real_type);
         _ = try s.addInst(b, .{ .tag = .assign, .data = .{ .bin_op = .{ .lhs = .fromIndex(slot), .rhs = try mfactor.scaled(s, b, site.charge, m, false) } } });
         try s.device.charge_sites.append(s.gpa, .{ .contrib = row, .sign = if (site.negate != t.neg) -1.0 else 1.0, .slot = slot, .lte = site.lte });
     }
@@ -172,9 +172,9 @@ pub fn rowOf(s: *Sema, b: *const Block, t: Target, src: Inst.Ref) Allocator.Erro
     const gop = try s.contrib_rows.getOrPut(s.arena, key);
     if (gop.found_existing) return gop.value_ptr.*;
     const row: Device.Contribution.Index = @fromBackingInt(@intCast(s.device.contributions.len));
-    const resist = try decl.addAlloc(s, .real);
-    const react = try decl.addAlloc(s, .real);
-    const wrote = try decl.addAlloc(s, .real);
+    const resist = try decl.addAlloc(s, .real_type);
+    const react = try decl.addAlloc(s, .real_type);
+    const wrote = try decl.addAlloc(s, .real_type);
     try s.device.contributions.append(s.gpa, .{
         .access = t.access,
         .kind = .direct,
@@ -251,12 +251,12 @@ fn unitShare(s: *Sema, b: *Block, row: Device.Contribution.Index, instance: Zcu.
     const first: Zcu.Instance.Index = @fromBackingInt(@backingInt(s.device.contributions.items(.instance)[@backingInt(row)]));
     if (!s.unit_sums.contains(.{ .row = row, .instance = first })) {
         if (first == instance) return; // the row is still its one writer's
-        const own = try decl.addAlloc(s, .real);
+        const own = try decl.addAlloc(s, .real_type);
         try s.unit_sums.put(s.arena, .{ .row = row, .instance = first }, own);
         _ = try s.addInst(b, .{ .tag = .assign, .data = .{ .bin_op = .{ .lhs = .fromIndex(own), .rhs = before } } });
     }
     const gop = try s.unit_sums.getOrPut(s.arena, .{ .row = row, .instance = instance });
-    if (!gop.found_existing) gop.value_ptr.* = try decl.addAlloc(s, .real);
+    if (!gop.found_existing) gop.value_ptr.* = try decl.addAlloc(s, .real_type);
     const old = try s.addInst(b, .{ .tag = .load, .data = .{ .un_op = .fromIndex(gop.value_ptr.*) } });
     _ = try s.addInst(b, .{ .tag = .assign, .data = .{ .bin_op = .{ .lhs = .fromIndex(gop.value_ptr.*), .rhs = try expr.binOp(s, b, .fadd, old, v) } } });
 }

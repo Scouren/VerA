@@ -172,7 +172,7 @@ pub fn accumulate(s: *Sema, b: *Sema.Block, slot: Air.Inst.Index, v: Air.Inst.Re
 }
 
 fn addShare(s: *Sema, row: Device.Contribution.Index, inst: Device.Instance) Allocator.Error!Slots {
-    const slots: Slots = .{ .resist = try decl.addAlloc(s, .real), .react = try decl.addAlloc(s, .real) };
+    const slots: Slots = .{ .resist = try decl.addAlloc(s, .real_type), .react = try decl.addAlloc(s, .real_type) };
     try s.device.shares.append(s.gpa, .{ .row = row, .instance = inst, .resist = slots.resist, .react = slots.react });
     return slots;
 }

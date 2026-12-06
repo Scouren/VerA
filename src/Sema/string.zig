@@ -14,7 +14,7 @@
 //! - `pub fn read(s: *Sema, b: *Block, tag: SysFn.Tag, first: usize, args: []const Inst.Ref, src: Inst.Ref) Allocator.Error!Value`
 //! - `pub fn simparamStr(s: *Sema, b: *Block, args: []const Inst.Ref) Allocator.Error!?Value`
 //! - `pub fn finish(s: *Sema, air: *const Air) Allocator.Error!void`: `Device.name` and `Device.str_caps`
-//! - `pub fn slotType(b: *Block, r: Inst.Ref) ?Sema.Ty`
+//! - `pub fn slotType(b: *Block, r: Inst.Ref) ?Sema.Type`
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -260,7 +260,7 @@ const Caps = struct {
 /// §3.3 Table 3-3's equality and relational operators over two strings: an
 /// integer 0 or 1, lexicographic.
 pub fn compare(s: *Sema, b: *Block, tag: Inst.Tag, x: Value, y: Value) Allocator.Error!Value {
-    assert(x.ty == .string and y.ty == .string);
+    assert(x.ty.eql(.string_type) and y.ty.eql(.string_type));
     const order: Ref = blk: {
         if (expr.constOf(s, x.ref)) |cx| if (expr.constOf(s, y.ref)) |cy| {
             const o: i64 = switch (std.mem.order(u8, cx.str, cy.str)) {
@@ -270,7 +270,7 @@ pub fn compare(s: *Sema, b: *Block, tag: Inst.Tag, x: Value, y: Value) Allocator
             };
             break :blk .fromIntern(try decl.intern(s, .{ .int = o }));
         };
-        break :blk try expr.call(s, b, @backingInt(SysFn.Tag.@"str$cmp"), .integer, &.{ x.ref, y.ref });
+        break :blk try expr.call(s, b, @backingInt(SysFn.Tag.@"str$cmp"), .integer_type, &.{ x.ref, y.ref });
     };
     const t: Air.Inst.Tag = switch (tag) {
         .lt => .ilt,
@@ -280,7 +280,7 @@ pub fn compare(s: *Sema, b: *Block, tag: Inst.Tag, x: Value, y: Value) Allocator
         .eq, .case_eq => .ieq,
         else => .ine, // else: `!=` and `!==`, the rest of the comparisons
     };
-    return .{ .ref = try expr.binOp(s, b, t, order, .fromIntern(.zero)), .ty = .integer };
+    return .{ .ref = try expr.binOp(s, b, t, order, .fromIntern(.zero)), .ty = .integer_type };
 }
 
 /// §3.3 Table 3-3 `{s1, s2}` and `{n{s}}`: the joined string, folded when
@@ -304,7 +304,7 @@ pub fn concat(s: *Sema, b: *Block, i: Inst.Index, src: Inst.Ref) Allocator.Error
             if (copies < 0) return fail(s, b, at, try std.fmt.allocPrint(s.arena, "a replication constant shall be non-negative, got {d}", .{copies}));
         } else {
             const n = try expr.lower(s, b, x.lhs);
-            if (n.ty != .integer) return fail(s, b, at, try std.fmt.allocPrint(s.arena, "a nonconstant replication multiplier shall be of integral type, got {t}", .{n.ty}));
+            if (!n.ty.eql(.integer_type)) return fail(s, b, at, try std.fmt.allocPrint(s.arena, "a nonconstant replication multiplier shall be of integral type, got {s}", .{n.ty.name()}));
             count = n.ref;
         }
         list = x.rhs.toIndex() orelse return expr.poison;
@@ -326,10 +326,10 @@ pub fn concat(s: *Sema, b: *Block, i: Inst.Index, src: Inst.Ref) Allocator.Error
         }
         const v = try expr.lower(s, b, el);
         // §4.2.13 a real is no sized constant.
-        if (v.ty == .real) return fail(s, b, src, "only sized constants and strings can be concatenated");
+        if (v.ty.eql(.real_type)) return fail(s, b, src, "only sized constants and strings can be concatenated");
         // §4.2.13 an integer concatenation: its operands' bits, at run time.
-        if (k == 0 and v.ty == .integer) return intValue(try intConcat(s, b, list, elems, copies, count, v, src));
-        if (v.ty != .string) return refuse(s, b, src);
+        if (k == 0 and v.ty.eql(.integer_type)) return intValue(try intConcat(s, b, list, elems, copies, count, v, src));
+        if (!v.ty.eql(.string_type)) return refuse(s, b, src);
         if (expr.constOf(s, v.ref)) |c| {
             try run.appendSlice(s.arena, c.str);
             continue;
@@ -348,10 +348,10 @@ pub fn concat(s: *Sema, b: *Block, i: Inst.Index, src: Inst.Ref) Allocator.Error
         }
     }
     if (run.items.len != 0 or parts.items.len == 0) try parts.append(s.arena, .fromIntern(try decl.intern(s, .{ .str = run.items })));
-    const joined = if (parts.items.len == 1) parts.items[0] else try expr.call(s, b, @backingInt(SysFn.Tag.@"str$cat"), .string, parts.items);
-    if (count == null and copies == 1) return .{ .ref = joined, .ty = .string };
+    const joined = if (parts.items.len == 1) parts.items[0] else try expr.call(s, b, @backingInt(SysFn.Tag.@"str$cat"), .string_type, parts.items);
+    if (count == null and copies == 1) return .{ .ref = joined, .ty = .string_type };
     const n = count orelse Ref.fromIntern(try decl.intern(s, .{ .int = copies }));
-    return .{ .ref = try expr.call(s, b, @backingInt(SysFn.Tag.@"str$repeat"), .string, &.{ n, joined }), .ty = .string };
+    return .{ .ref = try expr.call(s, b, @backingInt(SysFn.Tag.@"str$repeat"), .string_type, &.{ n, joined }), .ty = .string_type };
 }
 
 /// §9.5.3 `$sformat(s, fmt, args...)` and `$swrite(s, args...)`: `s`
@@ -359,18 +359,18 @@ pub fn concat(s: *Sema, b: *Block, i: Inst.Index, src: Inst.Ref) Allocator.Error
 pub fn write(s: *Sema, b: *Block, tag: SysFn.Tag, args: []const Inst.Ref, src: Inst.Ref) Allocator.Error!void {
     const file = b.unit.file;
     if (args.len == 0 or args[0] == .none) return s.fail(.E0813, file, src, "`{t}` needs a string variable to write into", .{tag});
-    if (slotType(b, args[0])) |t| if (t != .string) return s.fail(.E0813, file, args[0], "`{t}` writes into a `string` variable, and this one is {t}", .{ tag, t });
+    if (slotType(b, args[0])) |t| if (!t.eql(.string_type)) return s.fail(.E0813, file, args[0], "`{t}` writes into a `string` variable, and this one is {s}", .{ tag, t.name() });
     const ops = args[1..];
     const vals = try s.arena.alloc(Value, ops.len);
-    for (ops, vals) |a, *v| v.* = if (a == .none) .{ .ref = .fromIntern(try decl.intern(s, .{ .str = " " })), .ty = .string } else try expr.lower(s, b, a);
+    for (ops, vals) |a, *v| v.* = if (a == .none) .{ .ref = .fromIntern(try decl.intern(s, .{ .str = " " })), .ty = .string_type } else try expr.lower(s, b, a);
     // §9.5.3 `$sformat`'s format may be a string variable, read at run time.
     const runtime = tag == .@"$sformat" and vals.len != 0 and ops[0] != .none and expr.constOf(s, vals[0].ref) == null;
-    if (runtime and vals[0].ty != .string) return s.fail(.E0813, file, src, "`$sformat`'s format_string is a string, and this one is {t}", .{vals[0].ty});
+    if (runtime and !vals[0].ty.eql(.string_type)) return s.fail(.E0813, file, src, "`$sformat`'s format_string is a string, and this one is {s}", .{vals[0].ty.name()});
     if (!runtime) try @import("format.zig").operands(s, b, 0, ops, 1, vals, src);
     const refs = try s.arena.alloc(Ref, vals.len);
     for (vals, refs) |x, *r| r.* = x.ref;
-    const v = try expr.call(s, b, @backingInt(tag), .string, refs);
-    try @import("control.zig").assignTo(s, b, args[0], .{ .ref = v, .ty = .string }, src);
+    const v = try expr.call(s, b, @backingInt(tag), .string_type, refs);
+    try @import("control.zig").assignTo(s, b, args[0], .{ .ref = v, .ty = .string_type }, src);
 }
 
 /// §9.5.4 `$sscanf`/`$fscanf`/`$fgets`, §9.5.7 `$ferror` and §9.12
@@ -383,7 +383,7 @@ pub fn write(s: *Sema, b: *Block, tag: SysFn.Tag, args: []const Inst.Ref, src: I
 /// `string`; the value is then 0.
 pub fn read(s: *Sema, b: *Block, tag: SysFn.Tag, first: usize, args: []const Inst.Ref, src: Inst.Ref) Allocator.Error!Value {
     const file = b.unit.file;
-    const zero: Value = .{ .ref = .fromIntern(.zero), .ty = .integer };
+    const zero: Value = .{ .ref = .fromIntern(.zero), .ty = .integer_type };
     const many = first >= 2;
     if (many and (args.len < 2 or args[0] == .none or args[1] == .none)) {
         try s.fail(.E0813, file, src, "`{t}` needs a source and a format string", .{tag});
@@ -393,26 +393,26 @@ pub fn read(s: *Sema, b: *Block, tag: SysFn.Tag, first: usize, args: []const Ins
         try s.failRule(.{ .note = "§9.5.4.2's codes are %d %o %h %x %b %c %f %e %g %s %r %m" }, .E0813, file, src, "{t} does not support the conversion `%{c}`", .{ tag, code });
         return zero;
     };
-    if (tag == .@"$fgets" or tag == .@"$ferror") if (args.len > first) if (slotType(b, args[first])) |t| if (t != .string) {
-        try s.fail(.E0813, file, args[first], "`{t}` writes into a `string` variable, and this one is {t}", .{ tag, t });
+    if (tag == .@"$fgets" or tag == .@"$ferror") if (args.len > first) if (slotType(b, args[first])) |t| if (!t.eql(.string_type)) {
+        try s.fail(.E0813, file, args[first], "`{t}` writes into a `string` variable, and this one is {s}", .{ tag, t.name() });
         return zero;
     };
     var ops: std.ArrayList(Ref) = .empty;
     for (args, 0..) |a, k| {
         if (k == first or (many and k > first)) continue;
-        const v: Value = if (a == .none) .{ .ref = .fromIntern(.zero_real), .ty = .real } else try expr.lower(s, b, a);
+        const v: Value = if (a == .none) .{ .ref = .fromIntern(.zero_real), .ty = .real_type } else try expr.lower(s, b, a);
         // §9.5.4.2 "a string variable, string parameter, or string literal".
-        if (tag == .@"$sscanf" and k == 0 and v.ty != .string) {
-            try s.failArg(.E0813, file, src, args, 0, "`$sscanf` reads from a string variable, string parameter or string literal, and this one is {t}", .{v.ty});
+        if (tag == .@"$sscanf" and k == 0 and !v.ty.eql(.string_type)) {
+            try s.failArg(.E0813, file, src, args, 0, "`$sscanf` reads from a string variable, string parameter or string literal, and this one is {s}", .{v.ty.name()});
             return zero;
         }
         try ops.append(s.arena, v.ref);
     }
-    const r = try expr.call(s, b, @backingInt(tag), .integer, ops.items);
+    const r = try expr.call(s, b, @backingInt(tag), .integer_type, ops.items);
     try @import("syscall.zig").fileRow(s, b, tag, r);
     for (args, 0..) |a, k| {
         if (!(k == first or (many and k > first)) or a == .none) continue;
-        const ty = slotType(b, a) orelse .real;
+        const ty: Sema.Type = slotType(b, a) orelse .real_type;
         const at: Ref = .fromIntern(try decl.intern(s, .{ .int = @intCast(k - first) }));
         // §9.5.4.2 a scan assigns only the items it converted: destination k
         // keeps its value unless the count passed k (the old `lowerScan`).
@@ -431,15 +431,16 @@ pub fn read(s: *Sema, b: *Block, tag: SysFn.Tag, first: usize, args: []const Ins
         const into = if (kept) &then_b else b;
         // An integer destination takes the integer item (C's truncation of
         // a real field), never a real one rounded: §3.2 finite by its type.
-        const v: Value = switch (ty) {
-            .string => .{ .ref = try expr.call(s, into, @backingInt(SysFn.Tag.@"scan$str"), .string, &.{ r, at }), .ty = .string },
-            .integer => .{ .ref = try expr.call(s, into, @backingInt(SysFn.Tag.@"scan$item"), .integer, &.{ r, at }), .ty = .integer },
-            .real => .{ .ref = try expr.call(s, into, @backingInt(SysFn.Tag.@"scan$item"), .real, &.{ r, at }), .ty = .real },
+        const v: Value = switch (ty.ip) {
+            .string_type => .{ .ref = try expr.call(s, into, @backingInt(SysFn.Tag.@"scan$str"), .string_type, &.{ r, at }), .ty = .string_type },
+            .integer_type => .{ .ref = try expr.call(s, into, @backingInt(SysFn.Tag.@"scan$item"), .integer_type, &.{ r, at }), .ty = .integer_type },
+            .real_type => .{ .ref = try expr.call(s, into, @backingInt(SysFn.Tag.@"scan$item"), .real_type, &.{ r, at }), .ty = .real_type },
+            else => unreachable,
         };
         try @import("control.zig").assignTo(s, into, a, v, src);
         if (kept) try @import("control.zig").ifElse(s, b, try expr.binOp(s, b, .igt, r, at), &then_b, &else_b);
     }
-    return .{ .ref = r, .ty = .integer };
+    return .{ .ref = r, .ty = .integer_type };
 }
 
 /// §9.15 Table 9-28's hierarchy rows, elaboration facts of the calling
@@ -569,7 +570,7 @@ fn badScanCode(fmt: []const u8) ?u8 {
 }
 
 /// The type of the variable (or array element) `r` names, or null.
-pub fn slotType(b: *Block, r: Inst.Ref) ?Sema.Ty {
+pub fn slotType(b: *Block, r: Inst.Ref) ?Sema.Type {
     const vir = b.unit.vir;
     var at = r;
     for (0..64) |_| {
@@ -591,7 +592,7 @@ pub fn slotType(b: *Block, r: Inst.Ref) ?Sema.Ty {
 }
 
 fn str(s: *Sema, bytes: []const u8) Allocator.Error!Value {
-    return .{ .ref = .fromIntern(try decl.intern(s, .{ .str = bytes })), .ty = .string };
+    return .{ .ref = .fromIntern(try decl.intern(s, .{ .str = bytes })), .ty = .string_type };
 }
 
 fn fail(s: *Sema, b: *Block, src: Inst.Ref, msg: []const u8) Allocator.Error!Value {
@@ -608,7 +609,7 @@ const concat_depth_max: u32 = 64;
 
 fn intValue(p: ?Part) Value {
     const part = p orelse return expr.poison;
-    return .{ .ref = part.ref, .ty = .integer };
+    return .{ .ref = part.ref, .ty = .integer_type };
 }
 
 /// E0216 at operand `k` of concatenation `list` (the title is the message).
@@ -646,8 +647,8 @@ fn intConcat(s: *Sema, b: *Block, list: Inst.Index, elems: []const Inst.Ref, cop
             return null;
         }
         const v = if (k == 0) first else try expr.lower(s, b, el);
-        if (v.ty != .integer) {
-            if (v.ty == .real) _ = try fail(s, b, src, "only sized constants and strings can be concatenated") else _ = try refuse(s, b, src);
+        if (!v.ty.eql(.integer_type)) {
+            if (v.ty.eql(.real_type)) _ = try fail(s, b, src, "only sized constants and strings can be concatenated") else _ = try refuse(s, b, src);
             return null;
         }
         const w = (try bitWidth(s, b.unit, el, 0)) orelse {

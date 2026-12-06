@@ -46,7 +46,7 @@ pub fn fold(s: *Sema, b: *Block, i: Inst.Index, src: Inst.Ref) Allocator.Error!?
     }
     // §4.2.13 a concatenation is unsigned: the bits as written.
     if (r.width == 64 and r.value > std.math.maxInt(i64)) return null;
-    return .{ .ref = .fromIntern(try decl.intern(s, .{ .int = @intCast(r.value) })), .ty = .integer };
+    return .{ .ref = .fromIntern(try decl.intern(s, .{ .int = @intCast(r.value) })), .ty = .integer_type };
 }
 
 /// The bit width of the sized concatenation `i` (its operands' widths

@@ -91,8 +91,8 @@ pub fn loop(s: *Sema, b: *Block, x: Inst.Loop) Allocator.Error!void {
 /// even when `n` is static: `head.runtime += 1` marks the body so (unlike
 /// `loop`'s own hardcoded bump) it was missing here.
 pub fn repeat(s: *Sema, b: *Block, x: Inst.Repeat) Allocator.Error!void {
-    const n = try expr.coerce(s, b, try expr.lower(s, b, x.count), .integer);
-    const counter = try decl.addAlloc(s, .integer);
+    const n = try expr.coerce(s, b, try expr.lower(s, b, x.count), .integer_type);
+    const counter = try decl.addAlloc(s, .integer_type);
     _ = try s.addInst(b, .{ .tag = .assign, .data = .{ .bin_op = .{ .lhs = .fromIndex(counter), .rhs = n } } });
     const exit = try s.air.addInst(s.gpa, .{ .tag = .block, .data = undefined });
     const lp = try s.air.addInst(s.gpa, .{ .tag = .loop, .data = undefined });

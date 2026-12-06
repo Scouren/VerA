@@ -112,8 +112,8 @@ pub fn clog2Check(s: *Sema, unit: *Sema.Unit, arg: Inst.Ref, src: Inst.Ref) Allo
     defer assert(s.zcu.failed.len >= before);
     if (arg == .none) return false; // the arity is judged by the caller
     const vir = unit.vir;
-    if (staticType(vir, arg)) |t| if (t != .integer) {
-        try s.fail(.E0892, unit.file, src, "got {t}", .{t});
+    if (staticType(vir, arg)) |t| if (!t.eql(.integer_type)) {
+        try s.fail(.E0892, unit.file, src, "got {s}", .{t.name()});
         return true;
     };
     if (try intermediate(s, unit, arg, 0, 0)) |bad| {
@@ -170,7 +170,7 @@ pub fn clog2Host(s: *Sema, b: *Block, arg: Inst.Ref, v: Ref, w: Ref) Allocator.E
 const E1364 = @import("eval_1364.zig");
 
 fn plain(s: *Sema, b: *Block, r: Inst.Ref) Allocator.Error!Ref {
-    return expr.coerce(s, b, try expr.lower(s, b, r), .integer);
+    return expr.coerce(s, b, try expr.lower(s, b, r), .integer_type);
 }
 
 fn int(s: *Sema, v: i64) Allocator.Error!Ref {
@@ -288,8 +288,8 @@ fn hostSized(s: *Sema, b: *Block, r: Inst.Ref, given: *?Ref, fits: *Ref, depth: 
             const bind = b.unit.binds.get(d) orelse return;
             if (bind != .param) return;
             const val = s.param_args.items[@backingInt(bind.param)];
-            if (val.ty != .integer) return;
-            const set = try expr.binOp(s, b, .ine, try expr.call(s, b, @backingInt(vams.SysFn.Tag.@"$param_given"), .integer, &.{val.ref}), .fromIntern(.zero));
+            if (!val.ty.eql(.integer_type)) return;
+            const set = try expr.binOp(s, b, .ine, try expr.call(s, b, @backingInt(vams.SysFn.Tag.@"$param_given"), .integer_type, &.{val.ref}), .fromIntern(.zero));
             const lo = try expr.binOp(s, b, .ige, val.ref, try int(s, std.math.minInt(i32)));
             const hi = try expr.binOp(s, b, .ile, val.ref, try int(s, std.math.maxInt(i32)));
             given.* = if (given.*) |g| try expr.binOp(s, b, .bitor, g, set) else set;
@@ -325,12 +325,12 @@ const Wide = struct { at: Inst.Ref, width: u64 };
 
 /// The type `r` has from its text alone: a literal's, or a declared
 /// variable's or parameter's; null when only lowering knows.
-fn staticType(vir: *const Vir, r: Inst.Ref) ?Sema.Ty {
+fn staticType(vir: *const Vir, r: Inst.Ref) ?Sema.Type {
     const i = r.toIndex() orelse return null;
     const storage = switch (vir.instructions.items(.tag)[@backingInt(i)]) {
-        .real => return .real,
-        .str => return .string,
-        .int, .big_int => return .integer,
+        .real => return .real_type,
+        .str => return .string_type,
+        .int, .big_int => return .integer_type,
         .decl_ref => blk: {
             const d = decl.canonical(vir, vir.instructions.items(.data)[@backingInt(i)].decl_tok.decl);
             break :blk switch (vir.instructions.items(.tag)[@backingInt(d)]) {
@@ -342,9 +342,9 @@ fn staticType(vir: *const Vir, r: Inst.Ref) ?Sema.Ty {
         else => return null, // else: an operator's type is lowering's
     };
     return switch (storage) {
-        .real, .realtime => .real,
-        .string => .string,
-        .integer, .time => .integer,
+        .real, .realtime => .real_type,
+        .string => .string_type,
+        .integer, .time => .integer_type,
         .none, .reg => null,
     };
 }

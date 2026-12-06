@@ -67,7 +67,7 @@ pub fn operands(s: *Sema, b: *Block, skip: usize, args: []const Inst.Ref, first:
     while (at < vals.len) {
         const fmt = formatOf(s, vals[at]) orelse {
             // §9.4.3 a bare operand takes "the default decimal format", `%d`'s field.
-            if (vals[at].ty == .integer and args[at] != .none) try decimalWidth(s, b, args[at], &vals[at]);
+            if (vals[at].ty.eql(.integer_type) and args[at] != .none) try decimalWidth(s, b, args[at], &vals[at]);
             at += 1;
             continue;
         };
@@ -93,9 +93,9 @@ pub fn operands(s: *Sema, b: *Block, skip: usize, args: []const Inst.Ref, first:
             }
             const ty = vals[k].ty;
             const bad = switch (conv) {
-                's' => ty != .string and ty != .integer,
-                'c' => ty == .string,
-                'e', 'f', 'g', 'r', 't', 'u', 'z', 'v' => ty == .string,
+                's' => !ty.eql(.string_type) and !ty.eql(.integer_type),
+                'c' => ty.eql(.string_type),
+                'e', 'f', 'g', 'r', 't', 'u', 'z', 'v' => ty.eql(.string_type),
                 else => false,
             };
             if (bad) {
@@ -106,13 +106,13 @@ pub fn operands(s: *Sema, b: *Block, skip: usize, args: []const Inst.Ref, first:
                 };
                 // At the operand; a literal one by its place among the call's arguments.
                 if (@import("locate.zig").hasToken(b.unit.vir, args[k]))
-                    try s.failRule(.{ .help = help }, .E0819, file, args[k], "`%{c}` on a {t} operand", .{ conv, ty })
+                    try s.failRule(.{ .help = help }, .E0819, file, args[k], "`%{c}` on a {s} operand", .{ conv, ty.name() })
                 else
-                    try s.failRule(.{ .help = help, .part = .{ .arg = @intCast(first + k) } }, .E0819, file, src, "`%{c}` on a {t} operand", .{ conv, ty });
+                    try s.failRule(.{ .help = help, .part = .{ .arg = @intCast(first + k) } }, .E0819, file, src, "`%{c}` on a {s} operand", .{ conv, ty.name() });
                 continue;
             }
             if (conv == 's') {
-                if (ty == .integer) {
+                if (ty.eql(.integer_type)) {
                     const size = (try intSize(s, b.unit, args[k], 0)) orelse {
                         try s.fail(.E0819, file, if (args[k].toIndex() != null) args[k] else src, "numeric `%s` needs a preserved integral width; this expression's sizing is not implemented", .{});
                         continue;
@@ -122,10 +122,10 @@ pub fn operands(s: *Sema, b: *Block, skip: usize, args: []const Inst.Ref, first:
                     // §9.4.5 a literal's leading zero bytes are suppressed.
                     vals[k].ref = .fromIntern(try decl.intern(s, .{ .str = std.mem.trimStart(u8, c.str, &.{0}) }));
                 };
-            } else if ((conv == 'h' or conv == 'x' or conv == 'o' or conv == 'b') and ty == .integer) {
+            } else if ((conv == 'h' or conv == 'x' or conv == 'o' or conv == 'b') and ty.eql(.integer_type)) {
                 // IEEE 1364 §17.1.1.2: the operand's bit pattern at its own width.
                 if (try intSize(s, b.unit, args[k], 0)) |size| vals[k].ref = try mark(s, b, vals[k], size, false);
-            } else if (conv == 'd' and ty == .integer and !cv.prefixed) {
+            } else if (conv == 'd' and ty.eql(.integer_type) and !cv.prefixed) {
                 // A flag or width replaces §17.1.1.3's automatic size.
                 try decimalWidth(s, b, args[k], &vals[k]);
             }
@@ -138,7 +138,7 @@ pub fn operands(s: *Sema, b: *Block, skip: usize, args: []const Inst.Ref, first:
 /// descriptor and §9.7.3's non-string `$fatal` finish_number.
 pub fn skipOf(tag: SysFn.Tag, vals: []const Value) usize {
     if (SysFn.get(tag).family == .file_out) return @min(vals.len, 1);
-    if (tag == .@"$fatal" and vals.len > 0 and vals[0].ty != .string) return 1;
+    if (tag == .@"$fatal" and vals.len > 0 and !vals[0].ty.eql(.string_type)) return 1;
     return 0;
 }
 
@@ -178,7 +178,7 @@ pub fn shortfall(vir: *const Vir, args: []const Inst.Ref) ?[2]usize {
 
 /// The constant string `v` is, or null.
 fn formatOf(s: *const Sema, v: Value) ?[]const u8 {
-    if (v.ty != .string) return null;
+    if (!v.ty.eql(.string_type)) return null;
     const c = expr.constOf(s, v.ref) orelse return null;
     return if (c == .str) c.str else null;
 }
@@ -196,9 +196,9 @@ fn decimalWidth(s: *Sema, b: *Block, arg: Inst.Ref, v: *Value) Allocator.Error!v
 fn mark(s: *Sema, b: *Block, v: Value, size: IntSize, signed: bool) Allocator.Error!Air.Inst.Ref {
     const bits: Air.Inst.Ref = .fromIntern(try decl.intern(s, .{ .int = size.bits }));
     const tag = @backingInt(SysFn.Tag.@"display$width");
-    if (!signed) return expr.call(s, b, tag, .integer, &.{ v.ref, bits });
+    if (!signed) return expr.call(s, b, tag, .integer_type, &.{ v.ref, bits });
     const sign: Air.Inst.Ref = .fromIntern(try decl.intern(s, .{ .int = @intFromBool(size.signed) }));
-    return expr.call(s, b, tag, .integer, &.{ v.ref, bits, sign });
+    return expr.call(s, b, tag, .integer_type, &.{ v.ref, bits, sign });
 }
 
 /// The width and sign of integer operand `r` (the old `intSize`): IEEE 1364

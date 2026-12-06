@@ -38,7 +38,7 @@ pub const Cells = struct {
     slots: []const Air.Inst.Index,
     /// The whole array's length (`array.Element.len`); `count` is the cells'.
     len: u32,
-    ty: Sema.Ty,
+    ty: Sema.Type,
     at: union(enum) { constant: u32, runtime: Ref },
     count: u32,
     dims: []const [2]i64,
@@ -114,7 +114,7 @@ pub fn cellsOf(s: *Sema, b: *Block, r: Inst.Ref, src: Inst.Ref) Allocator.Error!
                     if (runtime) |rt| runtime = try expr.binOp(s, b, .iadd, try expr.binOp(s, b, .imul, rt, try int(s, len)), try int(s, off));
                     continue;
                 }
-                const k = try expr.coerce(s, b, v, .integer);
+                const k = try expr.coerce(s, b, v, .integer_type);
                 const off = if (d[0] >= d[1]) try expr.binOp(s, b, .isub, try int(s, d[0]), k) else try expr.binOp(s, b, .isub, k, try int(s, d[0]));
                 const base: Ref = runtime orelse try int(s, flat);
                 runtime = try expr.binOp(s, b, .iadd, try expr.binOp(s, b, .imul, base, try int(s, len)), off);
@@ -229,8 +229,8 @@ fn wholeOf(s: *Sema, b: *Block, r: Inst.Ref) Allocator.Error!?Cells {
 pub fn valuesOf(s: *Sema, b: *Block, rhs: Inst.Ref, want: Cells, src: Inst.Ref) Allocator.Error!?[]const Ref {
     const vir = b.unit.vir;
     if (try cellsOf(s, b, rhs, src)) |from| {
-        if (from.ty != want.ty) {
-            try s.fail(.E0429, b.unit.file, src, "array `{s}` holds `{t}` and `{s}` holds `{t}`", .{ want.name, want.ty, from.name, from.ty });
+        if (!from.ty.eql(want.ty)) {
+            try s.fail(.E0429, b.unit.file, src, "array `{s}` holds `{s}` and `{s}` holds `{s}`", .{ want.name, want.ty.name(), from.name, from.ty.name() });
             return null;
         }
         if (from.count != want.count) {
@@ -263,7 +263,7 @@ fn refuseScalar(s: *Sema, b: *Block, want: Cells, src: Inst.Ref) Allocator.Error
 /// Appends a pattern's element values row-major: a nested pattern its own,
 /// a replication its inner pattern `count` times (A.8.1). False after
 /// E0894 (an empty element) or E0223 (a count that does not fold).
-fn flatten(s: *Sema, b: *Block, r: Inst.Ref, ty: Sema.Ty, out: *std.ArrayList(Ref), src: Inst.Ref, depth: u32) Allocator.Error!bool {
+fn flatten(s: *Sema, b: *Block, r: Inst.Ref, ty: Sema.Type, out: *std.ArrayList(Ref), src: Inst.Ref, depth: u32) Allocator.Error!bool {
     if (depth > depth_max) return false;
     const vir = b.unit.vir;
     if (r == .none) {

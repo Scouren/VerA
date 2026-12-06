@@ -96,9 +96,9 @@ pub fn access(s: *Sema, b: *Block, name: []const u8, args: []const Inst.Ref, src
     switch (t.access) {
         .potential => {
             const hi = try probeOf(s, b, t.hi);
-            if (t.lo == .ground) return .{ .ref = if (t.neg) try expr.unOp(s, b, .fneg, hi) else hi, .ty = .real };
+            if (t.lo == .ground) return .{ .ref = if (t.neg) try expr.unOp(s, b, .fneg, hi) else hi, .ty = .real_type };
             const lo = try probeOf(s, b, t.lo);
-            return .{ .ref = if (t.neg) try expr.binOp(s, b, .fsub, lo, hi) else try expr.binOp(s, b, .fsub, hi, lo), .ty = .real };
+            return .{ .ref = if (t.neg) try expr.binOp(s, b, .fsub, lo, hi) else try expr.binOp(s, b, .fsub, hi, lo), .ty = .real_type };
         },
         .flow => {
             if (try aliasChosen(s, b, t.hi, t.lo, src)) return expr.poison;
@@ -121,13 +121,13 @@ pub fn access(s: *Sema, b: *Block, name: []const u8, args: []const Inst.Ref, src
                     sum = try expr.binOp(s, b, .fadd, sum, try @import("op.zig").ddtOfCharge(s, b, q, try flowAbstol(s, t.hi)));
                 }
                 const v = try mfactor.scaled(s, b, sum, try mfactor.mfactorRef(s, b, b.unit), true);
-                return .{ .ref = if (t.neg) try expr.unOp(s, b, .fneg, v) else v, .ty = .real };
+                return .{ .ref = if (t.neg) try expr.unOp(s, b, .fneg, v) else v, .ty = .real_type };
             };
             // §6.3.6 "The value returned by any branch flow probe ... shall
             // be divided by $mfactor".
             const u = try flowUnknown(s, b.unit, t.hi, t.lo);
             const v = try mfactor.scaled(s, b, try probe(s, u), try mfactor.mfactorRef(s, b, b.unit), true);
-            return .{ .ref = if (t.neg) try expr.unOp(s, b, .fneg, v) else v, .ty = .real };
+            return .{ .ref = if (t.neg) try expr.unOp(s, b, .fneg, v) else v, .ty = .real_type };
         },
     }
 }
@@ -821,7 +821,7 @@ fn primitivePortFlow(s: *Sema, b: *Block, name: []const u8, r: Inst.Ref, src: In
         }
         sum = try addSigned(s, b, sum, c.resist, c.lo == p);
     }
-    return .{ .ref = sum, .ty = .real };
+    return .{ .ref = sum, .ty = .real_type };
 }
 
 /// `acc ± load(slot)`.
@@ -858,7 +858,7 @@ fn portFlow(s: *Sema, b: *Block, name: []const u8, p: Node.Index, src: Inst.Ref)
     // §5.4.3 a port below the root: its ammeter's flow unknown.
     if (try ammeterUnknown(s, p)) |u| {
         const v = try probe(s, u.unknown);
-        return .{ .ref = if (u.neg) try expr.unOp(s, b, .fneg, v) else v, .ty = .real };
+        return .{ .ref = if (u.neg) try expr.unOp(s, b, .fneg, v) else v, .ty = .real_type };
     }
     if (p == .ground or @backingInt(p) >= s.device.num_ports) {
         try s.fail(.E0508, file, src, "`{s}(<{s}>)`", .{ name, nodeName(s, p) });
@@ -877,7 +877,7 @@ fn portFlow(s: *Sema, b: *Block, name: []const u8, p: Node.Index, src: Inst.Ref)
         try s.device.nodes.append(s.gpa, .{ .name = try ip.getString(s.gpa, try std.fmt.allocPrint(s.arena, "flow(<{s}>)", .{nodeName(s, p)})), .kind = .port_flow, .of = p, .discipline = .empty, .instance = decl.rowInstance(b.unit.instance) });
         try s.device.flows.append(s.gpa, .{ .unknown = gop.value_ptr.*, .hi = p, .lo = .ground, .kind = .port });
     }
-    return .{ .ref = try probe(s, gop.value_ptr.*), .ty = .real };
+    return .{ .ref = try probe(s, gop.value_ptr.*), .ty = .real_type };
 }
 
 /// §4.4 `name` is the access its node's discipline binds for `a` (or the

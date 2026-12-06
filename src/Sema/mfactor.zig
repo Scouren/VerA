@@ -140,7 +140,7 @@ fn ownRef(s: *Sema, b: *Block, instance: Zcu.Instance.Index, k: Zcu.SystemParam)
         defer b.unit = saved;
         b.unit = unitOf(s, instance).paramset_last orelse unitOf(s, parent);
         const v = try expr.lower(s, b, row.value);
-        return expr.coerce(s, b, v, .real);
+        return expr.coerce(s, b, v, .real_type);
     };
     return .fromIntern(try decl.intern(s, .{ .real = k.initial() }));
 }

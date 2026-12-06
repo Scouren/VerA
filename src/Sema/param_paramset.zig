@@ -99,10 +99,10 @@ fn level(s: *Sema, unit: *Unit, ps: Zcu.Decl, own: InternPool.Index) Allocator.E
             .instance = decl.rowInstance(unit.instance),
             .derive = .none,
         });
-        const vty: Sema.Ty = switch (ip.indexToKey(value)) {
-            .float => .real,
-            .str => .string,
-            else => if (ty == .real) .real else .integer, // else: an integer, or an unfoldable value read as the declared type
+        const vty: Sema.Type = switch (ip.indexToKey(value)) {
+            .float => .real_type,
+            .str => .string_type,
+            else => if (ty == .real) .real_type else .integer_type, // else: an integer, or an unfoldable value read as the declared type
         };
         const arg = try s.air.addInst(s.gpa, .{ .tag = .arg, .data = .{ .ty_index = .{ .ty = decl.typeIndex(vty), .index = @backingInt(r) } } });
         try s.setSrc(arg, ps.file, i.toRef());

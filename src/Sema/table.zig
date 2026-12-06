@@ -133,11 +133,11 @@ pub fn lower(s: *Sema, b: *Block, all: []const Inst.Ref, src: Inst.Ref) Allocato
     try vals.append(s.arena, .fromIntern(try decl.intern(s, .{ .str = ext })));
     try vals.append(s.arena, .fromIntern(try decl.intern(s, .{ .int = @intCast(site) })));
     try vals.append(s.arena, previous);
-    for (args[0..nd]) |a| try vals.append(s.arena, try expr.coerce(s, b, try expr.lower(s, b, a), .real));
+    for (args[0..nd]) |a| try vals.append(s.arena, try expr.coerce(s, b, try expr.lower(s, b, a), .real_type));
     try vals.appendSlice(s.arena, proj);
-    const result = try expr.call(s, b, @backingInt(SysFn.Tag.@"$table_model"), .real, vals.items);
+    const result = try expr.call(s, b, @backingInt(SysFn.Tag.@"$table_model"), .real_type, vals.items);
     if (site != 0) _ = try s.addInst(b, .{ .tag = .assign, .data = .{ .bin_op = .{ .lhs = .fromIndex(try effectSlot(s)), .rhs = result } } });
-    return .{ .ref = result, .ty = .real };
+    return .{ .ref = result, .ty = .real_type };
 }
 
 /// §4.6.4.3's file input: its frequency/power pairs, `f0, p0, f1, p1, ...`;
@@ -182,7 +182,7 @@ fn data(s: *Sema, name: []const u8) Allocator.Error!Data {
 /// result), seeded 0 at entry.
 fn effectSlot(s: *Sema) Allocator.Error!Air.Inst.Index {
     if (s.table_effect) |slot| return slot;
-    const slot = try decl.addAlloc(s, .real);
+    const slot = try decl.addAlloc(s, .real_type);
     try s.entry.append(s.arena, try s.air.addInst(s.gpa, .{ .tag = .assign, .data = .{ .bin_op = .{ .lhs = .fromIndex(slot), .rhs = .fromIntern(.zero_real) } } }));
     s.table_effect = slot;
     return slot;

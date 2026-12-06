@@ -134,7 +134,7 @@ fn runtime(s: *Sema, b: *Block, args: []const Inst.Ref, inst: ?[]const u8, param
     var names: [2]?Value = .{ null, null };
     for ([_]?[]const u8{ inst, param }, args[0..2], &names) |folded, arg, *out| if (folded == null) {
         const v = try expr.lower(s, b, arg);
-        if (v.ty != .string) return noValue(s, unit, src);
+        if (!v.ty.eql(.string_type)) return noValue(s, unit, src);
         out.* = v;
     };
     if (args.len < 3 or args[2] == .none) return noValue(s, unit, src);
@@ -170,18 +170,18 @@ fn runtime(s: *Sema, b: *Block, args: []const Inst.Ref, inst: ?[]const u8, param
         };
     }
     std.mem.sort(Candidate, found.items, {}, Candidate.before);
-    var out = try expr.coerce(s, b, try expr.lower(s, b, args[2]), .real);
+    var out = try expr.coerce(s, b, try expr.lower(s, b, args[2]), .real_type);
     for (found.items) |c| {
-        var hit = try expr.coerce(s, b, c.value, .real);
+        var hit = try expr.coerce(s, b, c.value, .real_type);
         for (names, [_][]const u8{ c.inst, c.param }) |run, text| if (run) |v| {
-            const lit: Value = .{ .ref = .fromIntern(try decl.intern(s, .{ .str = text })), .ty = .string };
+            const lit: Value = .{ .ref = .fromIntern(try decl.intern(s, .{ .str = text })), .ty = .string_type };
             const eq = try expr.toBool(s, b, try @import("string.zig").compare(s, b, .eq, v, lit));
             const arms = try s.air.addExtra(s.gpa, Air.Bin{ .lhs = hit, .rhs = out });
             hit = try s.addInst(b, .{ .tag = .select, .data = .{ .pl_op = .{ .operand = eq, .payload = arms } } });
         };
         out = hit;
     }
-    return .{ .ref = out, .ty = .real };
+    return .{ .ref = out, .ty = .real_type };
 }
 
 /// The string `r` folds to, or null.

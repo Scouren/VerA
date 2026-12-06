@@ -15,7 +15,7 @@
 //! - `pub const Config = struct` (`Roots`, `Override`)
 //! - `pub fn elaborate(zcu: *Zcu, config: Config) Allocator.Error!void`
 //! - `pub const Analysis = struct` (`Src`, `deinit`), `pub const Vpi`, `pub const VpiUnit` (`bindOf`), `pub const VpiCall`
-//! - lowering's types: `pub const Ty`, `pub const Value`, `pub const Slot`, `pub const Bind`, `pub const Unit`, `pub const Bridged`, `pub const PrimBridge`, `pub const AliasChoice`, `pub const ContribKey`, `pub const Block` (`Loop`, `Label`, `restricted`, `child`)
+//! - lowering's types: `pub const Type`, `pub const Value`, `pub const Slot`, `pub const Bind`, `pub const Unit`, `pub const Bridged`, `pub const PrimBridge`, `pub const AliasChoice`, `pub const ContribKey`, `pub const Block` (`Loop`, `Label`, `restricted`, `child`)
 //! - `pub fn analyze(zcu: *Zcu) Allocator.Error!?Analysis`
 //! - `pub fn addInst(s: *Sema, b: *Block, inst: Air.Inst) Allocator.Error!Air.Inst.Ref`
 //! - `pub fn setSrc(s: *Sema, i: Air.Inst.Index, file: Zcu.File.Index, src: Inst.Ref) Allocator.Error!void`
@@ -340,12 +340,12 @@ pub const VpiCall = struct { instance: Zcu.Instance.Index, src: Inst.Index, task
 
 /// A §3.2 value type as lowering tracks it (the `Air` operand types plus
 /// §2.7 strings, which only system tasks read).
-pub const Ty = enum(u8) { real, integer, string };
+pub const Type = @import("Type.zig");
 
 /// A lowered expression: its operand and its type.
 pub const Value = struct {
     ref: Air.Inst.Ref,
-    ty: Ty,
+    ty: Type,
 };
 
 /// §9.20 the aliases of one net that parameters choose among: the node it
@@ -357,7 +357,7 @@ pub const AliasChoice = struct {
 };
 
 /// A variable's slot: its `alloc` and its type.
-pub const Slot = struct { alloc: Air.Inst.Index, ty: Ty };
+pub const Slot = struct { alloc: Air.Inst.Index, ty: Type };
 
 /// What a declaration of an analysed module stands for in one instance.
 pub const Bind = union(enum) {
@@ -383,7 +383,7 @@ pub const Bind = union(enum) {
     /// A §3.2.2 array: `len` elements, row-major (the last subscript
     /// fastest), in `Air.arraySlots(len)` slots (one per element, or one
     /// buffer), and each dimension's `[msb, lsb]`.
-    array: struct { slots: []const Air.Inst.Index, len: u32, dims: []const [2]i64, ty: Ty },
+    array: struct { slots: []const Air.Inst.Index, len: u32, dims: []const [2]i64, ty: Type },
 };
 
 /// One instance being lowered: its module's file and Vir, the flat-name

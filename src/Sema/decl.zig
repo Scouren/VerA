@@ -13,14 +13,14 @@
 //! - `pub fn run(s: *Sema) Allocator.Error![]const Air.Inst.Index`
 //! - `pub fn canonical(vir: *const Vir, i: Inst.Index) Inst.Index`
 //! - `pub fn payloadOf(vir: *const Vir, comptime T: type, i: Inst.Index) T`
-//! - `pub fn addAlloc(s: *Sema, ty: Sema.Ty) Allocator.Error!Air.Inst.Index`
-//! - `pub fn tyOf(storage: Inst.Storage) Sema.Ty`
-//! - `pub fn typeIndex(ty: Sema.Ty) InternPool.Index`
+//! - `pub fn addAlloc(s: *Sema, ty: Sema.Type) Allocator.Error!Air.Inst.Index`
+//! - `pub fn tyOf(storage: Inst.Storage) Sema.Type`
+//! - `pub fn typeIndex(ty: Sema.Type) InternPool.Index`
 //! - `pub fn foldBody(s: *Sema, unit: *Sema.Unit, b: Vir.Body) Allocator.Error!?eval.Const`
 //! - `pub fn foldRef(s: *Sema, unit: *Sema.Unit, r: Inst.Ref) Allocator.Error!?eval.Const`
 //! - `pub fn foldShape(s: *Sema, unit: *Sema.Unit, r: Inst.Ref) Allocator.Error!?eval.Const`
 //! - `pub fn intern(s: *Sema, c: eval.Const) Allocator.Error!InternPool.Index`
-//! - `pub fn declareArray(s: *Sema, unit: *Sema.Unit, first: Inst.Index, dims_body: Vir.Body, ty: Sema.Ty) Allocator.Error!void`
+//! - `pub fn declareArray(s: *Sema, unit: *Sema.Unit, first: Inst.Index, dims_body: Vir.Body, ty: Sema.Type) Allocator.Error!void`
 //! - `pub fn portDecl(vir: *const Vir, p: Inst.Index) ?Inst.Index`
 //! - `pub fn refDecl(vir: *const Vir, r: Inst.Ref) ?Inst.Index`
 //! - `pub fn unitOf(s: *Sema, i: Zcu.Instance.Index) ?*Unit`
@@ -95,7 +95,7 @@ const Lowering = struct {
             // evaluation only: guarded by `analog$initial`, which the host answers.
             .analog_initial => {
                 var b = main.child();
-                const flag = try @import("expr.zig").call(s, &b, @backingInt(@import("vams").SysFn.Tag.@"analog$initial"), .integer, &.{});
+                const flag = try @import("expr.zig").call(s, &b, @backingInt(@import("vams").SysFn.Tag.@"analog$initial"), .integer_type, &.{});
                 var then_b = b.child();
                 then_b.analog_initial = true;
                 then_b.conditional += 1;
@@ -213,7 +213,7 @@ pub fn payloadOf(vir: *const Vir, comptime T: type, i: Inst.Index) T {
 }
 
 /// A slot of type `ty` in the main body's prologue, readable from every body.
-pub fn addAlloc(s: *Sema, ty: Sema.Ty) Allocator.Error!Air.Inst.Index {
+pub fn addAlloc(s: *Sema, ty: Sema.Type) Allocator.Error!Air.Inst.Index {
     const i = try s.air.addInst(s.gpa, .{ .tag = .alloc, .data = .{ .ty = typeIndex(ty) } });
     try s.prologue.append(s.arena, i);
     assert(s.prologue.items[s.prologue.items.len - 1] == i);
@@ -221,11 +221,11 @@ pub fn addAlloc(s: *Sema, ty: Sema.Ty) Allocator.Error!Air.Inst.Index {
 }
 
 /// §3.2 the value type a declared storage keyword gives.
-pub fn tyOf(storage: Inst.Storage) Sema.Ty {
+pub fn tyOf(storage: Inst.Storage) Sema.Type {
     return switch (storage) {
-        .real, .realtime => .real,
-        .integer, .time, .reg, .none => .integer,
-        .string => .string,
+        .real, .realtime => .real_type,
+        .integer, .time, .reg, .none => .integer_type,
+        .string => .string_type,
     };
 }
 
@@ -285,7 +285,7 @@ pub fn portDecl(vir: *const Vir, p: Inst.Index) ?Inst.Index {
 
 /// §3.2.2 an array variable (or §3.4.4 parameter) of type `ty` whose
 /// dimensions are `dims_body`: a slot per element.
-pub fn declareArray(s: *Sema, unit: *Unit, first: Inst.Index, dims_body: Vir.Body, ty: Sema.Ty) Allocator.Error!void {
+pub fn declareArray(s: *Sema, unit: *Unit, first: Inst.Index, dims_body: Vir.Body, ty: Sema.Type) Allocator.Error!void {
     const vir = unit.vir;
     var env = try envOf(s, unit);
     defer env.deinit();
@@ -305,7 +305,7 @@ pub fn declareArray(s: *Sema, unit: *Unit, first: Inst.Index, dims_body: Vir.Bod
     // Past `Air.array_slots_max` an array is one buffer slot: a real or
     // integer analog variable's only (a parameter, an event, a string, a
     // formal or a VPI-visible array keeps a slot per element).
-    const buffer_ok = vir.instructions.items(.tag)[@backingInt(first)] == .variable and ty != .string and !s.zcu.vpi;
+    const buffer_ok = vir.instructions.items(.tag)[@backingInt(first)] == .variable and !ty.eql(.string_type) and !s.zcu.vpi;
     const max: u64 = if (buffer_ok) buffer_cells_max else Air.array_slots_max;
     if (cells > max) return s.fail(.E1015, unit.file, first.toRef(), "the array has {d} elements, past {d}", .{ cells, max });
     if (s.zcu.instances.items(.parent)[@backingInt(unit.instance)] == .none) try @import("walk.zig").rootShapes(s, &env);
@@ -325,12 +325,8 @@ pub fn rowInstance(i: Zcu.Instance.Index) Device.Instance {
 }
 
 /// The `InternPool` type of a value type.
-pub fn typeIndex(ty: Sema.Ty) InternPool.Index {
-    return switch (ty) {
-        .real => .real_type,
-        .integer => .integer_type,
-        .string => .string_type,
-    };
+pub fn typeIndex(ty: Sema.Type) InternPool.Index {
+    return ty.ip;
 }
 
 /// The name a declaring instruction declares (its payload's first word).

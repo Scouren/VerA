@@ -5,6 +5,8 @@
 //! Contents:
 //! - `pub const Zcu`
 //! - `pub const Sema`
+//! - `pub const Type`
+//! - `pub const Value`
 //! - `pub const digital`
 //! - `pub const fold`
 //! - `pub const locate`
@@ -13,6 +15,10 @@
 pub const Zcu = @import("Zcu.zig");
 /// Elaboration over a `Zcu`.
 pub const Sema = @import("Sema.zig");
+/// A type: a view of an `InternPool.Index`.
+pub const Type = @import("Type.zig");
+/// A value: a view of an `InternPool.Index`.
+pub const Value = @import("Value.zig");
 /// The digital lowering: the elaborated design as one `std_sim.Program`.
 pub const digital = @import("Sema/digital.zig");
 /// Emit-time constant folding of Air value tags (diff-kernels holds it to

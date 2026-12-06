@@ -64,7 +64,7 @@ pub fn lower(s: *Sema, b: *Block, c: Inst.SysCall, src: Inst.Ref) Allocator.Erro
     if (std.mem.eql(u8, name, "$prev")) return lowerPrev(s, b, args, src);
     const tag = SysFn.Tag.fromName(name) orelse {
         if (try refuseForeign(s, b, name, src)) return expr.poison;
-        return userCall(s, b, name, args, .real, src);
+        return userCall(s, b, name, args, .real_type, src);
     };
     const info = SysFn.get(tag);
     if (try refuseContext(s, b, tag, src)) return expr.poison;
@@ -92,7 +92,7 @@ pub fn lower(s: *Sema, b: *Block, c: Inst.SysCall, src: Inst.Ref) Allocator.Erro
         .math => return math(s, b, info.math.?, args),
         .display, .file_out, .simctl, .string => {
             try task(s, b, c, src);
-            return .{ .ref = .fromIntern(.zero_real), .ty = .real };
+            return .{ .ref = .fromIntern(.zero_real), .ty = .real_type };
         },
         .analog_op => return @import("op.zig").lower(s, b, tag, args, src),
         .kernel => unreachable, // routed above
@@ -111,7 +111,7 @@ pub fn lower(s: *Sema, b: *Block, c: Inst.SysCall, src: Inst.Ref) Allocator.Erro
             if (@import("../Zcu.zig").SystemParam.fromName(name)) |k| if (s.sys_alias.get(k)) |row| {
                 const top = s.param_args.items[@backingInt(row)];
                 if (b.unit.instance == s.units.items[0].instance) return top;
-                return .{ .ref = try hierRead(s, b, k, top.ref), .ty = .real };
+                return .{ .ref = try hierRead(s, b, k, top.ref), .ty = .real_type };
             };
             if (tag == .analysis and try refuseAnalysisArgs(s, b, args, src)) return expr.poison;
             if (tag == .@"$param_given") {
@@ -131,11 +131,11 @@ pub fn lower(s: *Sema, b: *Block, c: Inst.SysCall, src: Inst.Ref) Allocator.Erro
             if ((tag == .@"$simparam" or tag == .@"$simparam$str") and try unknownSimparam(s, b, tag, args, src)) return expr.poison;
             if (tag == .@"$simparam") if (try simparamTimescale(s, b, args)) |v| return v;
             if (tag == .@"$simparam$str") if (try @import("string.zig").simparamStr(s, b, args)) |v| return v;
-            const ty: Sema.Ty = switch (info.ty) {
-                .real => .real,
-                .int => .integer,
-                .str => .string,
-                .none => .real,
+            const ty: Sema.Type = switch (info.ty) {
+                .real => .real_type,
+                .int => .integer_type,
+                .str => .string_type,
+                .none => .real_type,
             };
             // IEEE 1364-2005 §5.4.1/§5.5: `$clog2`'s argument at its own
             // width (`sign.clog2Arg`); one that lowers to a constant (it reads
@@ -143,7 +143,7 @@ pub fn lower(s: *Sema, b: *Block, c: Inst.SysCall, src: Inst.Ref) Allocator.Erro
             const sized_arg: struct { Ref, ?u32 } = if (tag == .@"$clog2") try sign.clog2Arg(s, b, args[0]) else .{ .none, null };
             const refs = if (tag == .@"$clog2") try s.arena.dupe(Ref, &.{sized_arg[0]}) else try lowerArgs(s, b, args);
             if (tag == .@"$clog2" and expr.constOf(s, refs[0]) != null) if (try clog2Fold(s, b, args[0])) |k|
-                return .{ .ref = .fromIntern(try decl.intern(s, .{ .int = k })), .ty = .integer };
+                return .{ .ref = .fromIntern(try decl.intern(s, .{ .int = k })), .ty = .integer_type };
             // §5.4.1/§17.11.1 (D1-G): `$clog2`'s own self-determined width
             // (`sign.clog2Width`, the fold's: `eval_fn.zig`) rides as a
             // second `Air.Call` argument codegen reads (`calls.zig`); a
@@ -158,7 +158,7 @@ pub fn lower(s: *Sema, b: *Block, c: Inst.SysCall, src: Inst.Ref) Allocator.Erro
             } else refs;
             const host = try expr.call(s, b, @backingInt(tag), ty, call_args);
             try fileRow(s, b, tag, host);
-            if (@import("../Zcu.zig").SystemParam.fromName(name)) |k| return .{ .ref = try hierRead(s, b, k, host), .ty = .real };
+            if (@import("../Zcu.zig").SystemParam.fromName(name)) |k| return .{ .ref = try hierRead(s, b, k, host), .ty = .real_type };
             return .{ .ref = host, .ty = ty };
         },
     }
@@ -268,7 +268,7 @@ pub fn task(s: *Sema, b: *Block, c: Inst.SysCall, src: Inst.Ref) Allocator.Error
     for (args, pre) |a, *p| {
         p.* = if (a == .none or at_end or readsFlow(s, b.unit, a, 0)) null else try expr.lower(s, b, a);
         // §9.4.3 a string operand whose value is a known constant prints it.
-        if (p.*) |*v| if (v.ty == .string) if (control.stringValue(s, b, v.ref)) |known| {
+        if (p.*) |*v| if (v.ty.eql(.string_type)) if (control.stringValue(s, b, v.ref)) |known| {
             v.ref = known;
         };
         late = late or (p.* == null and a != .none);
@@ -318,7 +318,7 @@ pub fn finishDisplays(s: *Sema, b: *Block) Allocator.Error!void {
 /// `analog initial` body pays for neither the slot nor decl.zig's guard.
 fn markInitError(s: *Sema, b: *Block) Allocator.Error!void {
     if (s.init_error == .none) {
-        const slot = try decl.addAlloc(s, .integer);
+        const slot = try decl.addAlloc(s, .integer_type);
         s.init_error = .fromIndex(slot);
         try s.entry.append(s.arena, try s.air.addInst(s.gpa, .{ .tag = .assign, .data = .{ .bin_op = .{ .lhs = s.init_error, .rhs = .fromIntern(.zero) } } }));
     }
@@ -385,7 +385,7 @@ fn simparamTimescale(s: *Sema, b: *Block, args: []const Inst.Ref) Allocator.Erro
         b.unit.module.stamp.precision.get()
     else
         return null;
-    return .{ .ref = .fromIntern(try decl.intern(s, .{ .real = val })), .ty = .real };
+    return .{ .ref = .fromIntern(try decl.intern(s, .{ .real = val })), .ty = .real_type };
 }
 
 /// §9.15 "If param_name is not known, and the optional expression is not
@@ -423,7 +423,7 @@ fn paramGiven(s: *Sema, b: *Block, args: []const Inst.Ref) Allocator.Error!?Valu
     const at = env.positions.getIndex(d) orelse return null;
     const given = s.zcu.instances.items(.given)[@backingInt(unit.instance)];
     const yes = given != .none and s.zcu.intern_pool.indexToKey(given).aggregate.elems[at] == InternPool.Index.one;
-    return .{ .ref = .fromIntern(if (yes) InternPool.Index.one else InternPool.Index.zero), .ty = .integer };
+    return .{ .ref = .fromIntern(if (yes) InternPool.Index.one else InternPool.Index.zero), .ty = .integer_type };
 }
 
 /// A.8.2 an empty slot before a written argument would shift every later
@@ -452,15 +452,16 @@ fn checkDescriptor(s: *Sema, b: *Block, tag: SysFn.Tag, args: []const Inst.Ref) 
     if (k == SysFn.no_arg or k >= args.len) return false;
     const i = args[k].toIndex() orelse return false;
     const vir = b.unit.vir;
-    const ty: Sema.Ty = switch (vir.instructions.items(.tag)[@backingInt(i)]) {
-        .real => .real,
-        .str => .string,
+    const ty: Sema.Type = switch (vir.instructions.items(.tag)[@backingInt(i)]) {
+        .real => .real_type,
+        .str => .string_type,
         else => @import("string.zig").slotType(b, args[k]) orelse return false, // else: every other instruction takes the general case
     };
-    const what = switch (ty) {
-        .integer => return false,
-        .real => "a real",
-        .string => "a string",
+    const what = switch (ty.ip) {
+        .integer_type => return false,
+        .real_type => "a real",
+        .string_type => "a string",
+        else => unreachable,
     };
     try s.fail(.E0888, b.unit.file, args[k], "`{t}`'s descriptor argument is {s}", .{ tag, what });
     return true;
@@ -540,7 +541,7 @@ const Count = struct {
 
 /// A print operand's value; a null argument is §9.4.1's space.
 fn printArg(s: *Sema, b: *Block, a: Inst.Ref) Allocator.Error!Value {
-    if (a == .none) return .{ .ref = .fromIntern(try decl.intern(s, .{ .str = " " })), .ty = .string };
+    if (a == .none) return .{ .ref = .fromIntern(try decl.intern(s, .{ .str = " " })), .ty = .string_type };
     return expr.lower(s, b, a);
 }
 
@@ -627,7 +628,7 @@ fn portConnected(s: *Sema, b: *Block, args: []const Inst.Ref, src: Inst.Ref) All
         try s.failArg(.E0822, unit.file, src, args, 0, "$port_connected requires a port identifier", .{});
         return expr.poison;
     };
-    if (unit.prefix.len == 0) return .{ .ref = try expr.call(s, b, @backingInt(SysFn.Tag.@"$port_connected"), .integer, &.{.fromIntern(try decl.intern(s, .{ .int = k }))}), .ty = .integer };
+    if (unit.prefix.len == 0) return .{ .ref = try expr.call(s, b, @backingInt(SysFn.Tag.@"$port_connected"), .integer_type, &.{.fromIntern(try decl.intern(s, .{ .int = k }))}), .ty = .integer_type };
     const zcu = s.zcu;
     const list = zcu.instances.items(.ports)[@backingInt(unit.instance)];
     const formals = zcu.ports.items(.formal)[list.start..][0..list.len];
@@ -635,7 +636,7 @@ fn portConnected(s: *Sema, b: *Block, args: []const Inst.Ref, src: Inst.Ref) All
     const connected = for (formals, actuals) |f, act| {
         if (decl.portDecl(vir, f) == port.?) break act != .none;
     } else false;
-    return .{ .ref = .fromIntern(if (connected) .one else .zero), .ty = .integer };
+    return .{ .ref = .fromIntern(if (connected) .one else .zero), .ty = .integer_type };
 }
 
 /// §9.2 a digital-context name in an analog block is E0806; §9.22 a driver
@@ -697,11 +698,11 @@ fn lowerPrev(s: *Sema, b: *Block, args: []const Inst.Ref, src: Inst.Ref) Allocat
         try s.fail(.E0809, b.unit.file, src, "`$prev` takes exactly 1 argument, got {d}", .{args.len});
         return expr.poison;
     }
-    const v = try expr.coerce(s, b, try expr.lower(s, b, args[0]), .real);
+    const v = try expr.coerce(s, b, try expr.lower(s, b, args[0]), .real_type);
     const reactive = @import("reactive.zig");
     return .{
         .ref = if (reactive.coeffIsConst(s, v)) v else try expr.unOp(s, b, .path_prev, v),
-        .ty = .real,
+        .ty = .real_type,
     };
 }
 
@@ -714,15 +715,15 @@ fn unregistered(s: *Sema, b: *Block, name: []const u8, src: Inst.Ref) Allocator.
 
 /// §12 a user system function: a `call` of `user_callee`, its name in
 /// `device.systf` for the host's table.
-fn userCall(s: *Sema, b: *Block, name: []const u8, args: []const Inst.Ref, ty: ?Sema.Ty, src: Inst.Ref) Allocator.Error!Value {
+fn userCall(s: *Sema, b: *Block, name: []const u8, args: []const Inst.Ref, ty: ?Sema.Type, src: Inst.Ref) Allocator.Error!Value {
     const refs = try lowerArgs(s, b, args);
     const r = try expr.call(s, b, expr.user_callee, ty, refs);
     try s.device.systf.append(s.gpa, .{ .name = try s.zcu.intern_pool.getString(s.gpa, name), .call = r.toIndex().?, .file = .empty, .line = 0 });
     try unregistered(s, b, name, src);
     try @import("vpi.zig").call(s, b, src, false);
     // §12.32.1 a function registered vpiIntFunc: its real result rounded (§4.2.1.1).
-    for (s.zcu.int_systfs) |n| if (std.mem.eql(u8, n, name)) return .{ .ref = try expr.coerce(s, b, .{ .ref = r, .ty = .real }, .integer), .ty = .integer };
-    return .{ .ref = r, .ty = ty orelse .real };
+    for (s.zcu.int_systfs) |n| if (std.mem.eql(u8, n, name)) return .{ .ref = try expr.coerce(s, b, .{ .ref = r, .ty = .real_type }, .integer_type), .ty = .integer_type };
+    return .{ .ref = r, .ty = ty orelse .real_type };
 }
 
 /// §12.22.2 a user system task and its output arguments: every argument that
@@ -750,13 +751,13 @@ fn userTask(s: *Sema, b: *Block, name: []const u8, args: []const Inst.Ref, src: 
         }
         const first = decl.canonical(vir, vir.instructions.items(.data)[@backingInt(ai)].decl_tok.decl);
         const bind = b.unit.binds.get(first) orelse continue;
-        if (bind != .slot or bind.slot.ty == .string) continue;
+        if (bind != .slot or bind.slot.ty.eql(.string_type)) continue;
         const out_args = try s.arena.alloc(Ref, refs.len + 2);
         out_args[0] = .fromIntern(try decl.intern(s, .{ .int = k }));
         out_args[1] = .fromIntern(try decl.intern(s, .{ .int = @intCast(j + 1) }));
         @memcpy(out_args[2..], refs);
-        const out = try expr.call(s, b, @backingInt(SysFn.Tag.@"systf$out"), .real, out_args);
-        try control.assignTo(s, b, a, .{ .ref = out, .ty = .real }, src);
+        const out = try expr.call(s, b, @backingInt(SysFn.Tag.@"systf$out"), .real_type, out_args);
+        try control.assignTo(s, b, a, .{ .ref = out, .ty = .real_type }, src);
     }
 }
 
@@ -765,7 +766,7 @@ fn math(s: *Sema, b: *Block, m: SysFn.Math, args: []const Inst.Ref) Allocator.Er
     var vals: [2]Value = undefined;
     for (args, vals[0..args.len]) |a, *v| {
         v.* = try expr.lower(s, b, a);
-        if (v.ty == .string) {
+        if (v.ty.eql(.string_type)) {
             try s.fail(.E0321, b.unit.file, a, "a §4.3 math function operand shall be numeric (integer or real); this one is a string", .{});
             return expr.poison;
         }
@@ -773,11 +774,11 @@ fn math(s: *Sema, b: *Block, m: SysFn.Math, args: []const Inst.Ref) Allocator.Er
     switch (m) {
         .abs => {
             const a = vals[0];
-            return .{ .ref = try expr.unOp(s, b, if (a.ty == .integer) .iabs else .fabs, a.ref), .ty = a.ty };
+            return .{ .ref = try expr.unOp(s, b, if (a.ty.eql(.integer_type)) .iabs else .fabs, a.ref), .ty = a.ty };
         },
         .min, .max => {
-            const real = vals[0].ty == .real or vals[1].ty == .real;
-            const ty: Sema.Ty = if (real) .real else .integer;
+            const real = vals[0].ty.eql(.real_type) or vals[1].ty.eql(.real_type);
+            const ty: Sema.Type = if (real) .real_type else .integer_type;
             const tag: Air.Inst.Tag = if (m == .min) (if (real) .fmin else .imin) else (if (real) .fmax else .imax);
             return .{ .ref = try expr.binOp(s, b, tag, try expr.coerce(s, b, vals[0], ty), try expr.coerce(s, b, vals[1], ty)), .ty = ty };
         },
@@ -809,7 +810,7 @@ fn math(s: *Sema, b: *Block, m: SysFn.Math, args: []const Inst.Ref) Allocator.Er
         .atanh => .atanh,
         .abs, .min, .max => unreachable, // returned above
     };
-    if (Air.tag_info.getPtrConst(tag).class == .un_op) return .{ .ref = try expr.unOp(s, b, tag, try expr.coerce(s, b, vals[0], .real)), .ty = .real };
+    if (Air.tag_info.getPtrConst(tag).class == .un_op) return .{ .ref = try expr.unOp(s, b, tag, try expr.coerce(s, b, vals[0], .real_type)), .ty = .real_type };
     assert(args.len == 2);
-    return .{ .ref = try expr.binOp(s, b, tag, try expr.coerce(s, b, vals[0], .real), try expr.coerce(s, b, vals[1], .real)), .ty = .real };
+    return .{ .ref = try expr.binOp(s, b, tag, try expr.coerce(s, b, vals[0], .real_type), try expr.coerce(s, b, vals[1], .real_type)), .ty = .real_type };
 }

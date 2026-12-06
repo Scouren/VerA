@@ -120,12 +120,12 @@ pub fn lower(s: *Sema, b: *Block, tag: SysFn.Tag, args: []const Inst.Ref, src: I
         .vector => |v| @memset(unit.vec_rows.items[v.first..][0..v.len], hit.node),
         else => unreachable, // else: `home` is empty for any other bind
     }
-    return .{ .ref = .fromIntern(.one), .ty = .integer };
+    return .{ .ref = .fromIntern(.one), .ty = .integer_type };
 }
 
 // ---- private ----
 
-const zero: Value = .{ .ref = .fromIntern(.zero), .ty = .integer };
+const zero: Value = .{ .ref = .fromIntern(.zero), .ty = .integer_type };
 
 const Hit = struct { node: Node.Index, direct: bool };
 

@@ -91,14 +91,14 @@ pub fn finish(s: *Sema, b: *Block) Allocator.Error!void {
         {
             s.timer_once = &site.once;
             defer s.timer_once = null;
-            for (site.args, &v) |a, *r| r.* = if (a == .none) .fromIntern(.zero_real) else try expr.coerce(s, &latest, try expr.lower(s, &latest, a), .real);
+            for (site.args, &v) |a, *r| r.* = if (a == .none) .fromIntern(.zero_real) else try expr.coerce(s, &latest, try expr.lower(s, &latest, a), .real_type);
         }
         // The statement reported its own findings.
         s.zcu.failed.shrinkRetainingCapacity(failed);
         if (!moved(s, last, site.call, first)) continue;
         var slots: [2]Air.Inst.Index = undefined;
         for (v, &slots) |r, *slot| {
-            slot.* = try decl.addAlloc(s, .real);
+            slot.* = try decl.addAlloc(s, .real_type);
             _ = try s.addInst(&latest, .{ .tag = .assign, .data = .{ .bin_op = .{ .lhs = .fromIndex(slot.*), .rhs = r } } });
         }
         try b.insts.appendSlice(s.arena, latest.insts.items);

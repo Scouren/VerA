@@ -175,7 +175,7 @@ fn assignAt(s: *Sema, b: *Block, lhs_ref: Inst.Ref, v: Sema.Value, src: Inst.Ref
         const array = @import("array.zig");
         const e = (try array.element(s, b, lhs_ref, lhs_ref)) orelse return;
         var r = try expr.coerce(s, b, v, e.ty);
-        if (b.nodiff and e.ty == .real) r = try expr.unOp(s, b, .dstop, r);
+        if (b.nodiff and e.ty.eql(.real_type)) r = try expr.unOp(s, b, .dstop, r);
         return array.store(s, b, e, r);
     }
     const first = decl.canonical(vir, vir.instructions.items(.data)[@backingInt(lhs)].decl_tok.decl);
@@ -185,11 +185,11 @@ fn assignAt(s: *Sema, b: *Block, lhs_ref: Inst.Ref, v: Sema.Value, src: Inst.Ref
     if (bind != .slot) return s.fail(.E0313, b.unit.file, src, "an assignment to a name that is not a variable", .{});
     if (try notIntegral(s, b, v, bind.slot.ty, value_src)) return;
     var r = try expr.coerce(s, b, v, bind.slot.ty);
-    if (b.nodiff and bind.slot.ty == .real) r = try expr.unOp(s, b, .dstop, r);
+    if (b.nodiff and bind.slot.ty.eql(.real_type)) r = try expr.unOp(s, b, .dstop, r);
     if (op.isStatic(s, r, 0)) try s.static_slots.put(s.arena, bind.slot.alloc, {}) else _ = s.static_slots.remove(bind.slot.alloc);
     if (b.conditional == 0) try s.slot_consts.put(s.arena, bind.slot.alloc, r) else _ = s.slot_consts.remove(bind.slot.alloc);
     _ = try s.addInst(b, .{ .tag = .assign, .data = .{ .bin_op = .{ .lhs = .fromIndex(bind.slot.alloc), .rhs = r } } });
-    if (bind.slot.ty == .string) try noteString(s, b, bind.slot.alloc, r);
+    if (bind.slot.ty.eql(.string_type)) try noteString(s, b, bind.slot.alloc, r);
     // §7.3.6.1 "an event occurs whenever a value is assigned": one more
     // on the variable's counter (the old `countAssign`).
     if (b.unit.counted.get(first)) |c| {
@@ -266,9 +266,9 @@ pub fn eventArgs(s: *Sema, unit: *Sema.Unit, tag: vams.SysFn.Tag, args: []const 
 
 /// §3.3 "A string cannot be assigned to an integral type", only a string
 /// literal can (E0354), reported at the value `src`. True when raised.
-fn notIntegral(s: *Sema, b: *Block, v: Sema.Value, ty: Sema.Ty, src: Inst.Ref) Allocator.Error!bool {
-    if (v.ty != .string or ty == .string or expr.constOf(s, v.ref) != null) return false;
-    try s.fail(.E0354, b.unit.file, src, "assigning a string to {t}", .{ty});
+fn notIntegral(s: *Sema, b: *Block, v: Sema.Value, ty: Sema.Type, src: Inst.Ref) Allocator.Error!bool {
+    if (!v.ty.eql(.string_type) or ty.eql(.string_type) or expr.constOf(s, v.ref) != null) return false;
+    try s.fail(.E0354, b.unit.file, src, "assigning a string to {s}", .{ty.name()});
     return true;
 }
 
@@ -515,7 +515,7 @@ fn trigger(s: *Sema, b: *Block, target: Inst.Ref, src: Inst.Ref) Allocator.Error
     if (tag == .str_ref) return s.fail(.E0705, b.unit.file, target, "`{s}`", .{vir.string(vir.instructions.items(.data)[@backingInt(i)].str_tok.start)});
     if (tag != .decl_ref and tag != .elem) return s.fail(.E0235, b.unit.file, src, "§5.10.4: a hierarchical named event trigger in an analog block", .{});
     if (!b.in_event) return s.failRule(.{ .help = "only `@(<event>) -> ev;` is legal" }, .E0434, b.unit.file, src, "", .{});
-    try assignTo(s, b, target, .{ .ref = .fromIntern(.one), .ty = .integer }, src);
+    try assignTo(s, b, target, .{ .ref = .fromIntern(.one), .ty = .integer_type }, src);
 }
 
 /// E0402's help: what `disable` names.
@@ -728,7 +728,7 @@ fn eventExpr(s: *Sema, b: *Block, r: vams.Vir.Inst.Ref, src: Inst.Ref) Allocator
             const args = try s.arena.alloc(Air.Inst.Ref, names.len);
             for (names, args) |n, *a| a.* = .fromIntern(try decl.intern(s, .{ .str = vir.string(n) }));
             const tag: vams.SysFn.Tag = if (x.flags.final) .final_step else .initial_step;
-            return try expr.call(s, b, @backingInt(tag), .integer, args);
+            return try expr.call(s, b, @backingInt(tag), .integer_type, args);
         },
         .call_sys => {
             const c = decl.payloadOf(vir, Inst.SysCall, i);
@@ -760,14 +760,14 @@ fn eventExpr(s: *Sema, b: *Block, r: vams.Vir.Inst.Ref, src: Inst.Ref) Allocator
                     continue;
                 }
                 const v = try expr.lower(s, b, a);
-                if (v.ty == .string and expr.constOf(s, v.ref) == null) {
+                if (v.ty.eql(.string_type) and expr.constOf(s, v.ref) == null) {
                     try s.fail(.E0517, b.unit.file, a, "`{t}()` argument {d} is a string", .{ tag, k });
                     return null;
                 }
-                o.* = try expr.coerce(s, b, v, .real);
+                o.* = try expr.coerce(s, b, v, .real_type);
             }
             s.timer_once = null;
-            const r2 = try expr.call(s, b, @backingInt(tag), .integer, args);
+            const r2 = try expr.call(s, b, @backingInt(tag), .integer_type, args);
             // A constant start and period are their own latest values.
             if (tag == .timer and (args[0].toIndex() != null or args.len > 1 and args[1].toIndex() != null)) try s.timers.append(s.arena, .{
                 .call = r2.toIndex().?,

@@ -97,16 +97,16 @@ pub fn lower(s: *Sema, b: *Block, tag: SysFn.Tag, args: []const Inst.Ref, src: I
             continue;
         }
         const v = try expr.lower(s, b, a);
-        try vals.append(s.arena, if (v.ty == .string) v.ref else try expr.coerce(s, b, v, .real));
+        try vals.append(s.arena, if (v.ty.eql(.string_type)) v.ref else try expr.coerce(s, b, v, .real_type));
     }
     // §4.5.11/§4.5.12 the cascade's sections (`filter.zig`).
-    if (coef) return .{ .ref = try expr.call(s, b, @backingInt(tag), .real, try @import("filter.zig").plan(s, tag, vals.items)), .ty = .real };
+    if (coef) return .{ .ref = try expr.call(s, b, @backingInt(tag), .real_type, try @import("filter.zig").plan(s, tag, vals.items)), .ty = .real_type };
     switch (tag) {
-        .ddt => return .{ .ref = try ddt(s, b, vals.items, src), .ty = .real },
-        .idt => return .{ .ref = try idt(s, b, vals.items, src), .ty = .real },
+        .ddt => return .{ .ref = try ddt(s, b, vals.items, src), .ty = .real_type },
+        .idt => return .{ .ref = try idt(s, b, vals.items, src), .ty = .real_type },
         .transition => {
             try defaultTransition(s, b, src, &vals);
-            return .{ .ref = try expr.call(s, b, @backingInt(tag), .real, vals.items), .ty = .real };
+            return .{ .ref = try expr.call(s, b, @backingInt(tag), .real_type, vals.items), .ty = .real_type };
         },
         // VerA's `vera_interp` (§2.9), innermost wins: the call's own
         // spec, then the nearest statement's; quadratic is a last operand
@@ -118,9 +118,9 @@ pub fn lower(s: *Sema, b: *Block, tag: SysFn.Tag, args: []const Inst.Ref, src: I
                 try vals.append(s.arena, .fromIntern(.one));
                 assert(n >= 2 and vals.items.len == n + 1);
             }
-            return .{ .ref = try expr.call(s, b, @backingInt(tag), .real, vals.items), .ty = .real };
+            return .{ .ref = try expr.call(s, b, @backingInt(tag), .real_type, vals.items), .ty = .real_type };
         },
-        else => return .{ .ref = try expr.call(s, b, @backingInt(tag), .real, vals.items), .ty = .real }, // else: every other system function takes the general case
+        else => return .{ .ref = try expr.call(s, b, @backingInt(tag), .real_type, vals.items), .ty = .real_type }, // else: every other system function takes the general case
     }
 }
 
@@ -173,12 +173,12 @@ pub fn abstolArg(s: *Sema, b: *Block, tag: SysFn.Tag, a: Inst.Ref) Allocator.Err
         }
     };
     const v = try expr.lower(s, b, a);
-    if (v.ty == .string) return v.ref;
+    if (v.ty.eql(.string_type)) return v.ref;
     if (!isStatic(s, v.ref, 0)) {
         try s.fail(.E0515, b.unit.file, a, "`{t}()` abstol is a constant expression argument (Table 4-20), and this one moves during the analysis", .{tag});
         return null;
     }
-    return try expr.coerce(s, b, v, .real);
+    return try expr.coerce(s, b, v, .real_type);
 }
 
 /// §4.6.3 `ac_stim` and the §4.6.4 noise sources: a `call` of their
@@ -239,9 +239,9 @@ pub fn noise(s: *Sema, b: *Block, tag: SysFn.Tag, args: []const Inst.Ref, src: I
             if (try vectorArg(s, b, a, &vals)) continue;
         }
         const v = try expr.lower(s, b, a);
-        try vals.append(s.arena, if (v.ty == .string) v.ref else try expr.coerce(s, b, v, .real));
+        try vals.append(s.arena, if (v.ty.eql(.string_type)) v.ref else try expr.coerce(s, b, v, .real_type));
     }
-    const r = try expr.call(s, b, @backingInt(tag), .real, vals.items);
+    const r = try expr.call(s, b, @backingInt(tag), .real_type, vals.items);
     try s.device.noise.append(s.gpa, .{
         .kind = switch (tag) {
             .white_noise => .thermal,
@@ -259,9 +259,9 @@ pub fn noise(s: *Sema, b: *Block, tag: SysFn.Tag, args: []const Inst.Ref, src: I
     // a potential: the amplitude over sqrt($mfactor). `ac_stim` is no noise.
     const m = try @import("mfactor.zig").mfactorRef(s, b, b.unit);
     const m_one = if (expr.constOf(s, m)) |c| c.asReal() == 1 else false;
-    if (tag == .ac_stim or m_one) return .{ .ref = r, .ty = .real };
+    if (tag == .ac_stim or m_one) return .{ .ref = r, .ty = .real_type };
     const root = try expr.binOp(s, b, .pow, m, .fromIntern(try decl.intern(s, .{ .real = 0.5 })));
-    return .{ .ref = try expr.binOp(s, b, .fdiv, r, root), .ty = .real };
+    return .{ .ref = try expr.binOp(s, b, .fdiv, r, root), .ty = .real_type };
 }
 
 /// §5.8.1: an operator with state may not stand under a condition that
@@ -332,7 +332,7 @@ pub fn vectorArg(s: *Sema, b: *Block, r: Inst.Ref, out: *std.ArrayList(Ref)) All
         .pattern, .concat => {
             const elems = vir.list(Inst.Ref, decl.payloadOf(vir, Inst.Refs, i));
             try out.append(s.arena, .fromIntern(try decl.intern(s, .{ .int = @intCast(elems.len) })));
-            for (elems) |e| try out.append(s.arena, try expr.coerce(s, b, try expr.lower(s, b, e), .real));
+            for (elems) |e| try out.append(s.arena, try expr.coerce(s, b, try expr.lower(s, b, e), .real_type));
             return true;
         },
         .decl_ref => {
@@ -345,7 +345,7 @@ pub fn vectorArg(s: *Sema, b: *Block, r: Inst.Ref, out: *std.ArrayList(Ref)) All
             for (arr.slots) |slot| {
                 const v = try s.addInst(b, .{ .tag = .load, .data = .{ .un_op = .fromIndex(slot) } });
                 if (s.static_slots.contains(slot)) try s.static_loads.put(s.arena, v.toIndex().?, {});
-                try out.append(s.arena, try expr.coerce(s, b, .{ .ref = v, .ty = arr.ty }, .real));
+                try out.append(s.arena, try expr.coerce(s, b, .{ .ref = v, .ty = arr.ty }, .real_type));
             }
             return true;
         },
@@ -360,7 +360,7 @@ pub fn vectorArg(s: *Sema, b: *Block, r: Inst.Ref, out: *std.ArrayList(Ref)) All
                 return true;
             };
             try out.append(s.arena, .fromIntern(try decl.intern(s, .{ .int = @intCast(c.count) })));
-            for (0..c.count) |k| try out.append(s.arena, try expr.coerce(s, b, .{ .ref = try agg.loadCell(s, b, c, @intCast(k)), .ty = c.ty }, .real));
+            for (0..c.count) |k| try out.append(s.arena, try expr.coerce(s, b, .{ .ref = try agg.loadCell(s, b, c, @intCast(k)), .ty = c.ty }, .real_type));
             return true;
         },
         else => return false, // else: no vector
@@ -383,7 +383,7 @@ fn abstolSlot(tag: SysFn.Tag) ?usize {
 /// unknown's row, negated when the access spells the pair reversed; 0 when
 /// the flow it names was never read (f cannot depend on it).
 fn ddx(s: *Sema, b: *Block, args: []const Inst.Ref, src: Inst.Ref) Allocator.Error!Value {
-    const f = try expr.coerce(s, b, try expr.lower(s, b, args[0]), .real);
+    const f = try expr.coerce(s, b, try expr.lower(s, b, args[0]), .real_type);
     const acall = (try access.accessCall(s, b.unit, args[1])) orelse {
         // At the call, as the old `analog_op.zig` points: the argument is
         // what is missing, not a place.
@@ -399,10 +399,10 @@ fn ddx(s: *Sema, b: *Block, args: []const Inst.Ref, src: Inst.Ref) Allocator.Err
     }
     const u: Node.Index = switch (t.access) {
         .potential => t.hi,
-        .flow => s.flow_rows.get(.{ t.hi, t.lo }) orelse return .{ .ref = .fromIntern(.zero_real), .ty = .real },
+        .flow => s.flow_rows.get(.{ t.hi, t.lo }) orelse return .{ .ref = .fromIntern(.zero_real), .ty = .real_type },
     };
-    const d = try expr.call(s, b, @backingInt(SysFn.Tag.ddx), .real, &.{ f, .fromIntern(try decl.intern(s, .{ .int = @backingInt(u) })) });
-    return .{ .ref = if (t.neg) try expr.unOp(s, b, .fneg, d) else d, .ty = .real };
+    const d = try expr.call(s, b, @backingInt(SysFn.Tag.ddx), .real_type, &.{ f, .fromIntern(try decl.intern(s, .{ .int = @backingInt(u) })) });
+    return .{ .ref = if (t.neg) try expr.unOp(s, b, .fneg, d) else d, .ty = .real_type };
 }
 
 /// §4.5.3 `ddt(x[, abstol])` outside a contribution's linear spine.
@@ -434,9 +434,9 @@ fn idt(s: *Sema, b: *Block, vals: []const Ref, src: Inst.Ref) Allocator.Error!Re
     const hold: ?Ref = if (vals.len > 2) try expr.binOp(s, b, .fne, vals[2], .fromIntern(.zero_real)) else null;
     var f = try expr.unOp(s, b, .fneg, x);
     if (hold) |h| f = try select(s, b, h, .fromIntern(.zero_real), f);
-    if (ic) |c| f = try select(s, b, try expr.call(s, b, @backingInt(SysFn.Tag.@"op$static"), .integer, &.{}), try expr.binOp(s, b, .fsub, v, c), f);
+    if (ic) |c| f = try select(s, b, try expr.call(s, b, @backingInt(SysFn.Tag.@"op$static"), .integer_type, &.{}), try expr.binOp(s, b, .fsub, v, c), f);
     try stampOpRow(s, b, n, f, v, false, try siteLte(s, b, src));
-    if (hold != null) return expr.call(s, b, @backingInt(SysFn.Tag.@"idt$hold"), .real, &.{ v, ic.?, vals[2] });
+    if (hold != null) return expr.call(s, b, @backingInt(SysFn.Tag.@"idt$hold"), .real_type, &.{ v, ic.?, vals[2] });
     return v;
 }
 
@@ -525,7 +525,7 @@ fn stampOpRow(s: *Sema, b: *Block, n: Node.Index, f: Ref, q: Ref, q_neg: bool, l
     const react = if (q_neg) try expr.unOp(s, b, .fneg, q) else q;
     _ = try s.addInst(b, .{ .tag = .assign, .data = .{ .bin_op = .{ .lhs = .fromIndex(slots.react), .rhs = react } } });
     try s.react_written.put(s.arena, row, {});
-    const site = try decl.addAlloc(s, .real);
+    const site = try decl.addAlloc(s, .real_type);
     _ = try s.addInst(b, .{ .tag = .assign, .data = .{ .bin_op = .{ .lhs = .fromIndex(site), .rhs = q } } });
     try s.device.charge_sites.append(s.gpa, .{ .contrib = row, .sign = if (q_neg) -1.0 else 1.0, .slot = site, .lte = lte });
 }

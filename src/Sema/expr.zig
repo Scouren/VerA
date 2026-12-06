@@ -12,12 +12,12 @@
 //! Contents:
 //! - `pub const depth_max: u32`
 //! - `pub fn lower(s: *Sema, b: *Block, r: Inst.Ref) Allocator.Error!Value`
-//! - `pub fn coerce(s: *Sema, b: *Block, v: Value, ty: Sema.Ty) Allocator.Error!Air.Inst.Ref`
+//! - `pub fn coerce(s: *Sema, b: *Block, v: Value, ty: Sema.Type) Allocator.Error!Air.Inst.Ref`
 //! - `pub fn toBool(s: *Sema, b: *Block, v: Value) Allocator.Error!Air.Inst.Ref`
 //! - `pub fn unOp(s: *Sema, b: *Block, tag: Air.Inst.Tag, a: Air.Inst.Ref) Allocator.Error!Air.Inst.Ref`
 //! - `pub fn binOp(s: *Sema, b: *Block, tag: Air.Inst.Tag, x: Air.Inst.Ref, y: Air.Inst.Ref) Allocator.Error!Air.Inst.Ref`
 //! - `pub fn constOf(s: *const Sema, r: Air.Inst.Ref) ?fold.Const`
-//! - `pub fn call(s: *Sema, b: *Block, callee: u32, ty: Sema.Ty, args: []const Air.Inst.Ref) Allocator.Error!Air.Inst.Ref`
+//! - `pub fn call(s: *Sema, b: *Block, callee: u32, ty: Sema.Type, args: []const Air.Inst.Ref) Allocator.Error!Air.Inst.Ref`
 //! - `pub fn callOf(s: *Sema, b: *Block, i: Inst.Index) Allocator.Error!Value`
 //! - `pub const poison: Value`, `pub const user_callee: u32`
 
@@ -49,7 +49,7 @@ pub const depth_max: u32 = 1 << 12;
 pub const user_callee: u32 = std.math.maxInt(u32);
 
 /// The value a refused operand stands for after its diagnostic.
-pub const poison: Value = .{ .ref = .fromIntern(.zero_real), .ty = .real };
+pub const poison: Value = .{ .ref = .fromIntern(.zero_real), .ty = .real_type };
 
 /// Lowers `r` and returns its value. A construct lowering refuses is
 /// reported to `zcu.failed` and stands for `poison`.
@@ -71,22 +71,24 @@ pub fn lower(s: *Sema, b: *Block, r: Inst.Ref) Allocator.Error!Value {
 
 /// `v` as a value of type `ty` (§4.2.1.1, §4.2.1.2; §2.7 a string literal
 /// is its characters' integer).
-pub fn coerce(s: *Sema, b: *Block, v: Value, ty: Sema.Ty) Allocator.Error!Ref {
-    if (ty == .string) return v.ref;
+pub fn coerce(s: *Sema, b: *Block, v: Value, ty: Sema.Type) Allocator.Error!Ref {
+    if (ty.eql(.string_type)) return v.ref;
     const w = try strNum(s, v);
-    return switch (ty) {
-        .real => if (w.ty == .integer) try unOp(s, b, .if_cast, w.ref) else w.ref,
-        .integer => if (w.ty == .real) try unOp(s, b, .fi_cast, w.ref) else w.ref,
-        .string => w.ref,
+    return switch (ty.ip) {
+        .real_type => if (w.ty.eql(.integer_type)) try unOp(s, b, .if_cast, w.ref) else w.ref,
+        .integer_type => if (w.ty.eql(.real_type)) try unOp(s, b, .fi_cast, w.ref) else w.ref,
+        .string_type => w.ref,
+        else => unreachable,
     };
 }
 
 /// `v != 0` as a §4.2.8 integer 0 or 1; a string is 0.
 pub fn toBool(s: *Sema, b: *Block, v: Value) Allocator.Error!Ref {
-    return switch (v.ty) {
-        .integer => binOp(s, b, .ine, v.ref, .fromIntern(.zero)),
-        .real => binOp(s, b, .fne, v.ref, .fromIntern(.zero_real)),
-        .string => .fromIntern(.zero),
+    return switch (v.ty.ip) {
+        .integer_type => binOp(s, b, .ine, v.ref, .fromIntern(.zero)),
+        .real_type => binOp(s, b, .fne, v.ref, .fromIntern(.zero_real)),
+        .string_type => .fromIntern(.zero),
+        else => unreachable,
     };
 }
 
@@ -120,14 +122,10 @@ pub fn constOf(s: *const Sema, r: Ref) ?fold.Const {
 
 /// Appends a system or user call (`callee` a `SysFn.Tag`'s integer, or
 /// `user_callee`) of type `ty` over `args`.
-pub fn call(s: *Sema, b: *Block, callee: u32, ty: ?Sema.Ty, args: []const Ref) Allocator.Error!Ref {
+pub fn call(s: *Sema, b: *Block, callee: u32, ty: ?Sema.Type, args: []const Ref) Allocator.Error!Ref {
     const at = try s.air.addExtra(s.gpa, Air.Call{ .callee = callee, .args_len = @intCast(args.len) });
     try s.air.extra.appendSlice(s.gpa, @ptrCast(args));
-    const t: InternPool.Index = if (ty) |x| switch (x) {
-        .real => .real_type,
-        .integer => .integer_type,
-        .string => .string_type,
-    } else .none;
+    const t: InternPool.Index = if (ty) |x| x.ip else .none;
     const r = try s.addInst(b, .{ .tag = .call, .data = .{ .ty_pl = .{ .ty = t, .payload = at } } });
     assert(r.toIndex() != null);
     return r;
@@ -159,8 +157,8 @@ fn inst(s: *Sema, b: *Block, i: Inst.Index) Allocator.Error!Value {
         .red_and, .red_nand, .red_or, .red_nor, .red_xor, .red_xnor => {
             // §4.2.1: a real operand has no bits to fold (E0319 names it).
             const v = try lower(s, b, data.un_node.operand);
-            if (v.ty != .integer) {
-                try s.fail(.E0319, unit.file, src, "got a {t}", .{v.ty});
+            if (!v.ty.eql(.integer_type)) {
+                try s.fail(.E0319, unit.file, src, "got a {s}", .{v.ty.name()});
                 return poison;
             }
             try s.fail(if (tag == .red_xor or tag == .red_xnor) .E0320 else .E0348, unit.file, src, "", .{});
@@ -205,9 +203,9 @@ fn refuse(s: *Sema, b: *Block, src: Inst.Ref, what: []const u8) Allocator.Error!
 
 fn constant(s: *Sema, c: fold.Const) Allocator.Error!Value {
     return .{ .ref = .fromIntern(try decl.intern(s, c)), .ty = switch (c) {
-        .int => .integer,
-        .real => .real,
-        .str => .string,
+        .int => .integer_type,
+        .real => .real_type,
+        .str => .string_type,
     } };
 }
 
@@ -294,9 +292,9 @@ fn bindValue(s: *Sema, b: *Block, bind: Sema.Bind, src: Inst.Ref) Allocator.Erro
         .constant => |c| .{
             .ref = .fromIntern(c),
             .ty = switch (s.zcu.intern_pool.indexToKey(c)) {
-                .float => .real,
-                .str => .string,
-                else => .integer, // else: a genvar's integer
+                .float => .real_type,
+                .str => .string_type,
+                else => .integer_type, // else: a genvar's integer
             },
         },
         .array => refuse(s, b, src, "a whole array read as a value"),
@@ -310,7 +308,7 @@ fn bindValue(s: *Sema, b: *Block, bind: Sema.Bind, src: Inst.Ref) Allocator.Erro
 
 /// §2.7: a string constant as its characters' integer; anything else as is.
 fn strNum(s: *Sema, v: Value) Allocator.Error!Value {
-    if (v.ty != .string) return v;
+    if (!v.ty.eql(.string_type)) return v;
     const c = constOf(s, v.ref) orelse return v;
     return constant(s, .{ .int = fold.strToInt(c.str, 64) });
 }
@@ -324,23 +322,23 @@ fn unary(s: *Sema, b: *Block, tag: Inst.Tag, operand: Inst.Ref, src: Inst.Ref) A
                 .real => |x| return constant(s, .{ .real = -x }),
                 .str => {},
             };
-            return .{ .ref = try unOp(s, b, if (a.ty == .real) .fneg else .ineg, a.ref), .ty = a.ty };
+            return .{ .ref = try unOp(s, b, if (a.ty.eql(.real_type)) .fneg else .ineg, a.ref), .ty = a.ty };
         },
-        .not => return .{ .ref = try unOp(s, b, .lognot, try toBool(s, b, a)), .ty = .integer },
+        .not => return .{ .ref = try unOp(s, b, .lognot, try toBool(s, b, a)), .ty = .integer_type },
         .bit_not => {
-            if (a.ty != .integer) {
-                try s.fail(.E0318, b.unit.file, src, "`~` on a {t}", .{a.ty});
+            if (!a.ty.eql(.integer_type)) {
+                try s.fail(.E0318, b.unit.file, src, "`~` on a {s}", .{a.ty.name()});
                 return poison;
             }
-            return .{ .ref = try unOp(s, b, .bitnot, a.ref), .ty = .integer };
+            return .{ .ref = try unOp(s, b, .bitnot, a.ref), .ty = .integer_type };
         },
         else => unreachable, // else: `inst` routes these three
     }
 }
 
-fn unify(a: Sema.Ty, b: Sema.Ty) Sema.Ty {
-    if (a == .string or b == .string) return .string;
-    return if (a == .real or b == .real) .real else .integer;
+fn unify(a: Sema.Type, b: Sema.Type) Sema.Type {
+    if (a.eql(.string_type) or b.eql(.string_type)) return .string_type;
+    return if (a.eql(.real_type) or b.eql(.real_type)) .real_type else .integer_type;
 }
 
 fn isBinary(tag: Inst.Tag) bool {
@@ -362,7 +360,7 @@ fn binaryChain(s: *Sema, b: *Block, top: Inst.Index) Allocator.Error!Value {
     if (top_tag == .case_eq or top_tag == .case_neq) {
         const bin = decl.payloadOf(vir, Inst.Bin, top);
         if (try @import("case_eq.zig").equality(s, b, bin.lhs, bin.rhs, top.toRef())) |eq|
-            return .{ .ref = if (top_tag == .case_eq) eq else try unOp(s, b, .lognot, eq), .ty = .integer };
+            return .{ .ref = if (top_tag == .case_eq) eq else try unOp(s, b, .lognot, eq), .ty = .integer_type };
     }
     var spine: std.ArrayList(Inst.Index) = .empty;
     var at = top;
@@ -411,28 +409,28 @@ fn zeroLocalDivisor(s: *Sema, b: *Block, tag: Inst.Tag, rhs: Inst.Ref, src: Inst
 fn binaryOf(s: *Sema, b: *Block, tag: Inst.Tag, lx: Value, ly: Value, bin: Inst.Bin, src: Inst.Ref) Allocator.Error!Value {
     const file = b.unit.file;
     // §3.3 Table 3-3: two strings compare as strings.
-    if (lx.ty == .string and ly.ty == .string) switch (tag) {
+    if (lx.ty.eql(.string_type) and ly.ty.eql(.string_type)) switch (tag) {
         .lt, .gt, .lte, .gte, .eq, .neq, .case_eq, .case_neq => return @import("string.zig").compare(s, b, tag, lx, ly),
         else => {}, // else: no other operator takes two strings (E0321 below)
     };
     const x = try strNum(s, lx);
     const y = try strNum(s, ly);
-    if (x.ty == .string or y.ty == .string) {
+    if (x.ty.eql(.string_type) or y.ty.eql(.string_type)) {
         switch (tag) {
-            .bit_and, .bit_or, .bit_xor, .bit_xnor, .shl, .shr, .ashl, .ashr => try s.fail(.E0322, file, src, "got a string and {t}", .{if (x.ty == .string) y.ty else x.ty}),
+            .bit_and, .bit_or, .bit_xor, .bit_xnor, .shl, .shr, .ashl, .ashr => try s.fail(.E0322, file, src, "got a string and {s}", .{(if (x.ty.eql(.string_type)) y.ty else x.ty).name()}),
             // §3.3 Table 3-3: a string compares only with a string.
-            .lt, .gt, .lte, .gte, .eq, .neq, .case_eq, .case_neq => try s.fail(.E0321, file, src, "§3.3 Table 3-3 compares a string only with a string or a string literal; the other operand is {t}", .{if (x.ty == .string) y.ty else x.ty}),
+            .lt, .gt, .lte, .gte, .eq, .neq, .case_eq, .case_neq => try s.fail(.E0321, file, src, "§3.3 Table 3-3 compares a string only with a string or a string literal; the other operand is {s}", .{(if (x.ty.eql(.string_type)) y.ty else x.ty).name()}),
             else => { // else: every other operator is arithmetic, which Table 3-3 refuses a string
                 // The old words: a variable's or parameter's, else a value's.
                 const named = b.unit.vir.instructions.items(.tag);
-                const operand = if (x.ty == .string) bin.lhs else bin.rhs;
+                const operand = if (x.ty.eql(.string_type)) bin.lhs else bin.rhs;
                 const is_name = if (operand.toIndex()) |i| named[@backingInt(i)] == .decl_ref else false;
                 try s.fail(.E0321, file, src, "{s} is not a number; §3.3 Table 3-3 gives it no arithmetic", .{if (is_name) "a string variable or parameter" else "a string"}); // every other operator is arithmetic, which Table 3-3 refuses a string
             },
         }
         return poison;
     }
-    const real = unify(x.ty, y.ty) == .real;
+    const real = unify(x.ty, y.ty).eql(.real_type);
     if (tag == .mod or (tag == .div and !real)) try zeroLocalDivisor(s, b, tag, bin.rhs, src);
     switch (tag) {
         .add, .sub, .mul, .div, .mod => {
@@ -443,12 +441,12 @@ fn binaryOf(s: *Sema, b: *Block, tag: Inst.Tag, lx: Value, ly: Value, bin: Inst.
                 .div => if (real) .fdiv else .idiv,
                 else => if (real) .fmod else .imod, // else: `.mod`, the fifth of the prong
             };
-            const ty: Sema.Ty = if (real) .real else .integer;
+            const ty: Sema.Type = if (real) .real_type else .integer_type;
             return .{ .ref = try binOp(s, b, t, try coerce(s, b, x, ty), try coerce(s, b, y, ty)), .ty = ty };
         },
         .pow => {
-            if (x.ty == .integer and y.ty == .integer) return .{ .ref = try binOp(s, b, .ipow, x.ref, y.ref), .ty = .integer };
-            return .{ .ref = try binOp(s, b, .pow, try coerce(s, b, x, .real), try coerce(s, b, y, .real)), .ty = .real };
+            if (x.ty.eql(.integer_type) and y.ty.eql(.integer_type)) return .{ .ref = try binOp(s, b, .ipow, x.ref, y.ref), .ty = .integer_type };
+            return .{ .ref = try binOp(s, b, .pow, try coerce(s, b, x, .real_type), try coerce(s, b, y, .real_type)), .ty = .real_type };
         },
         .lt, .gt, .lte, .gte, .eq, .neq, .case_eq, .case_neq => {
             if ((tag == .case_eq or tag == .case_neq) and real) {
@@ -463,14 +461,14 @@ fn binaryOf(s: *Sema, b: *Block, tag: Inst.Tag, lx: Value, ly: Value, bin: Inst.
                 .eq, .case_eq => if (real) .feq else .ieq,
                 else => if (real) .fne else .ine, // else: `!=` and `!==`
             };
-            if (real) return .{ .ref = try binOp(s, b, t, try coerce(s, b, x, .real), try coerce(s, b, y, .real)), .ty = .integer };
+            if (real) return .{ .ref = try binOp(s, b, t, try coerce(s, b, x, .real_type), try coerce(s, b, y, .real_type)), .ty = .integer_type };
             // §4.2.9 an unsigned operand makes the comparison unsigned.
             const xy = try @import("sign.zig").compareOperands(s, b, b.unit.vir, bin.lhs, bin.rhs, x.ref, y.ref);
-            return .{ .ref = try binOp(s, b, t, xy[0], xy[1]), .ty = .integer };
+            return .{ .ref = try binOp(s, b, t, xy[0], xy[1]), .ty = .integer_type };
         },
         .bit_and, .bit_or, .bit_xor, .bit_xnor, .shl, .shr => {
-            if (x.ty != .integer or y.ty != .integer) {
-                try s.fail(.E0322, file, src, "got {t} and {t}", .{ x.ty, y.ty });
+            if (!x.ty.eql(.integer_type) or !y.ty.eql(.integer_type)) {
+                try s.fail(.E0322, file, src, "got {s} and {s}", .{ x.ty.name(), y.ty.name() });
                 return poison;
             }
             const t: Air.Inst.Tag = switch (tag) {
@@ -481,7 +479,7 @@ fn binaryOf(s: *Sema, b: *Block, tag: Inst.Tag, lx: Value, ly: Value, bin: Inst.
                 .shl => .shl,
                 else => .shr, // else: `>>`, the sixth of the prong
             };
-            return .{ .ref = try binOp(s, b, t, x.ref, y.ref), .ty = .integer };
+            return .{ .ref = try binOp(s, b, t, x.ref, y.ref), .ty = .integer_type };
         },
         .ashl, .ashr => {
             try s.failRule(.{ .help = "use `<<` and `>>`" }, .E0324, file, src, "", .{});
@@ -511,7 +509,7 @@ fn shortCircuit(s: *Sema, b: *Block, is_and: bool, bin: Inst.Bin) Allocator.Erro
     const a = try toBool(s, b, try lower(s, b, bin.lhs));
     if (try hasFamily(s, b.unit.vir, bin.rhs, .analog_op, 0)) {
         const r = try toBool(s, b, try lower(s, b, bin.rhs));
-        return .{ .ref = try binOp(s, b, if (is_and) .logand else .logor, a, r), .ty = .integer };
+        return .{ .ref = try binOp(s, b, if (is_and) .logand else .logor, a, r), .ty = .integer_type };
     }
     if (constOf(s, a)) |c| {
         if (c.isTrue() != is_and) {
@@ -527,9 +525,9 @@ fn shortCircuit(s: *Sema, b: *Block, is_and: bool, bin: Inst.Bin) Allocator.Erro
                 discard.conditional += 1;
                 _ = try lower(s, &discard, bin.rhs);
             }
-            return .{ .ref = a, .ty = .integer };
+            return .{ .ref = a, .ty = .integer_type };
         }
-        return .{ .ref = try toBool(s, b, try lower(s, b, bin.rhs)), .ty = .integer };
+        return .{ .ref = try toBool(s, b, try lower(s, b, bin.rhs)), .ty = .integer_type };
     }
     const blk = try s.air.addInst(s.gpa, .{ .tag = .block, .data = undefined });
     var rhs_b = b.child();
@@ -549,7 +547,7 @@ fn shortCircuit(s: *Sema, b: *Block, is_and: bool, bin: Inst.Bin) Allocator.Erro
     // cannot see through the block, so it is recorded here.
     const op = @import("op.zig");
     if (op.isStatic(s, a, 0) and op.isStatic(s, r, 0)) try s.static_blocks.put(s.arena, blk, op.isParamStatic(s, a, 0) and op.isParamStatic(s, r, 0));
-    return .{ .ref = .fromIndex(blk), .ty = .integer };
+    return .{ .ref = .fromIndex(blk), .ty = .integer_type };
 }
 
 /// Whether `r`'s Vir subtree calls a `SysFn.Family` of `family` — a §4.5
@@ -591,11 +589,7 @@ fn ternary(s: *Sema, b: *Block, t: Inst.Triple) Allocator.Error!Value {
     try control.br(s, &then_b, blk, try coerce(s, &then_b, x, ty));
     try control.br(s, &else_b, blk, try coerce(s, &else_b, y, ty));
     const cb = try s.air.addCondBr(s.gpa, c, then_b.insts.items, else_b.insts.items);
-    try s.air.setBody(s.gpa, blk, switch (ty) {
-        .real => .real_type,
-        .integer => .integer_type,
-        .string => .string_type,
-    }, &.{cb});
+    try s.air.setBody(s.gpa, blk, ty.ip, &.{cb});
     try b.insts.append(s.arena, blk);
     const op = @import("op.zig");
     if (rt == 0 and op.isStatic(s, x.ref, 0) and op.isStatic(s, y.ref, 0)) try s.static_blocks.put(s.arena, blk, op.isParamStatic(s, c, 0) and op.isParamStatic(s, x.ref, 0) and op.isParamStatic(s, y.ref, 0));

@@ -63,7 +63,7 @@ pub fn split(s: *Sema, b: *Block, r: Inst.Ref, negate: bool, out: *Split) Alloca
         try out.sites.append(s.arena, .{ .charge = q, .negate = negate, .lte = t.lte });
         return;
     }
-    const v = try expr.coerce(s, b, try expr.lower(s, b, r), .real);
+    const v = try expr.coerce(s, b, try expr.lower(s, b, r), .real_type);
     try accumulate(s, b, &out.resist, v, negate);
 }
 
@@ -169,7 +169,7 @@ fn term(s: *Sema, b: *Block, r: Inst.Ref) Allocator.Error!?Reactive {
         if (args.len > 1) _ = (try @import("op.zig").abstolArg(s, b, .ddt, args[1])) orelse return null;
         // `op.siteLte`, keeping whether the suffix was there.
         const own = try @import("op.zig").lteOf(s, b, vir.callAttrs(i), r);
-        return .{ .b = try expr.coerce(s, b, try expr.lower(s, b, args[0]), .real), .lte = own orelse b.lte orelse true, .lte_given = own != null };
+        return .{ .b = try expr.coerce(s, b, try expr.lower(s, b, args[0]), .real_type), .lte = own orelse b.lte orelse true, .lte_given = own != null };
     }
     switch (vir.instructions.items(.tag)[@backingInt(i)]) {
         .pos => return term(s, b, vir.instructions.items(.data)[@backingInt(i)].un_node.operand),
@@ -182,10 +182,10 @@ fn term(s: *Sema, b: *Block, r: Inst.Ref) Allocator.Error!?Reactive {
             const bin = decl.payloadOf(vir, Inst.Bin, i);
             if (containsDdt(b.unit, bin.lhs, 0)) {
                 var t = (try term(s, b, bin.lhs)) orelse return null;
-                try mulCoeff(s, b, &t, try expr.coerce(s, b, try expr.lower(s, b, bin.rhs), .real), .fmul);
+                try mulCoeff(s, b, &t, try expr.coerce(s, b, try expr.lower(s, b, bin.rhs), .real_type), .fmul);
                 return t;
             }
-            const c = try expr.coerce(s, b, try expr.lower(s, b, bin.lhs), .real);
+            const c = try expr.coerce(s, b, try expr.lower(s, b, bin.lhs), .real_type);
             var t = (try term(s, b, bin.rhs)) orelse return null;
             try mulCoeff(s, b, &t, c, .fmul);
             return t;
@@ -193,7 +193,7 @@ fn term(s: *Sema, b: *Block, r: Inst.Ref) Allocator.Error!?Reactive {
         .div => {
             const bin = decl.payloadOf(vir, Inst.Bin, i);
             var t = (try term(s, b, bin.lhs)) orelse return null;
-            try mulCoeff(s, b, &t, try expr.coerce(s, b, try expr.lower(s, b, bin.rhs), .real), .fdiv);
+            try mulCoeff(s, b, &t, try expr.coerce(s, b, try expr.lower(s, b, bin.rhs), .real_type), .fdiv);
             return t;
         },
         // A sum of reactive terms under a factor, `c*(ddt(a) + ddt(b))` (the

@@ -13,7 +13,7 @@
 //! - `pub fn addHeld(s: *Sema, name: []const u8, bind: Sema.Bind, init: InternPool.Index, why: ?held.Why) Allocator.Error!void`
 //! - `pub fn keepHeld(s: *Sema) void`
 //! - `pub fn initLocal(s: *Sema, b: *Block, v: Inst.Variable, slot: Sema.Slot) Allocator.Error!void`
-//! - `pub fn heldInit(s: *Sema, unit: *Unit, v: Inst.Variable, ty: Sema.Ty) Allocator.Error!InternPool.Index`
+//! - `pub fn heldInit(s: *Sema, unit: *Unit, v: Inst.Variable, ty: Sema.Type) Allocator.Error!InternPool.Index`
 //! - `pub fn initLocalArray(s: *Sema, b: *Block, v: Inst.Variable, a: ArrayBind) Allocator.Error!void`
 //! - `pub fn arrayPatternInit(s: *Sema, unit: *Unit, init: vams.Vir.Body, want: usize) Allocator.Error!InternPool.Index`
 
@@ -44,7 +44,7 @@ pub fn declare(s: *Sema, unit: *Unit) Allocator.Error!void {
             const first = decl.canonical(vir, i);
             if (unit.binds.contains(first)) continue;
             const dims = decl.payloadOf(vir, Inst.Name, i).dims;
-            if (dims.len != 0) try decl.declareArray(s, unit, first, dims, .integer) else try unit.binds.put(s.arena, first, .{ .slot = .{ .alloc = try decl.addAlloc(s, .integer), .ty = .integer } });
+            if (dims.len != 0) try decl.declareArray(s, unit, first, dims, .integer_type) else try unit.binds.put(s.arena, first, .{ .slot = .{ .alloc = try decl.addAlloc(s, .integer_type), .ty = .integer_type } });
             const bind = unit.binds.get(first) orelse continue;
             const slots: []const Air.Inst.Index = if (bind == .array) bind.array.slots else &.{bind.slot.alloc};
             for (slots) |slot| try s.entry.append(s.arena, try s.air.addInst(s.gpa, .{ .tag = .assign, .data = .{ .bin_op = .{ .lhs = .fromIndex(slot), .rhs = .fromIntern(.zero) } } }));
@@ -63,7 +63,7 @@ pub fn declare(s: *Sema, unit: *Unit) Allocator.Error!void {
         // to an integral variable is its bytes, `""` one zero byte.
         // ponytail: declaration initializers only; an assignment statement's
         // literal goes through `expr.coerce` and drops a `""`.
-        const literal: ?[]const u8 = if (ty == .integer and v.init.len != 0) try literalBytes(s, vir, vir.body(v.init)[vir.body(v.init).len - 1].toRef(), 0) else null;
+        const literal: ?[]const u8 = if (ty.eql(.integer_type) and v.init.len != 0) try literalBytes(s, vir, vir.body(v.init)[vir.body(v.init).len - 1].toRef(), 0) else null;
         // A.6.2 a constant `initial` assignment lands where a declaration
         // assignment does, after it (discrete.zig's `initial`).
         const start: ?@import("eval.zig").Const = if (unit.initial.get(first)) |k| k else if (literal) |l| .{ .str = l } else if (v.init.len != 0) try decl.foldBody(s, unit, v.init) else null;
@@ -89,7 +89,7 @@ pub fn declare(s: *Sema, unit: *Unit) Allocator.Error!void {
                 .slot => |sl| try s.device.uninit.append(s.gpa, sl.alloc),
                 else => {}, // else: no storage to fill
             };
-            if (mode == .zero and !has_init and bind == .slot) try s.entry.append(s.arena, try s.air.addInst(s.gpa, .{ .tag = .assign, .data = .{ .bin_op = .{ .lhs = .fromIndex(bind.slot.alloc), .rhs = .fromIntern(if (ty == .real) .zero_real else .zero) } } }));
+            if (mode == .zero and !has_init and bind == .slot) try s.entry.append(s.arena, try s.air.addInst(s.gpa, .{ .tag = .assign, .data = .{ .bin_op = .{ .lhs = .fromIndex(bind.slot.alloc), .rhs = .fromIntern(if (ty.eql(.real_type)) .zero_real else .zero) } } }));
         }
         if (unit.held.contains(first)) {
             // §3.2.2 a held array's initializer is the flat per-slot
@@ -106,8 +106,8 @@ pub fn declare(s: *Sema, unit: *Unit) Allocator.Error!void {
             // not: a hidden counter, held right after it (the old
             // `hiddenHeldInt`, `$assigned.<flat name>`).
             if (bind == .slot and unit.held.get(first).? == .event and std.mem.findScalar(Inst.Index, a2d, first) != null) {
-                const c = try decl.addAlloc(s, .integer);
-                try addHeld(s, try std.fmt.allocPrint(s.arena, "$assigned.{s}{s}", .{ unit.prefix, vir.string(v.name) }), .{ .slot = .{ .alloc = c, .ty = .integer } }, .zero, null);
+                const c = try decl.addAlloc(s, .integer_type);
+                try addHeld(s, try std.fmt.allocPrint(s.arena, "$assigned.{s}{s}", .{ unit.prefix, vir.string(v.name) }), .{ .slot = .{ .alloc = c, .ty = .integer_type } }, .zero, null);
                 try unit.counted.put(s.arena, first, c);
             }
         } else if (has_init and bind == .slot) {
@@ -117,12 +117,12 @@ pub fn declare(s: *Sema, unit: *Unit) Allocator.Error!void {
             const init = vir.body(v.init);
             const expr = @import("expr.zig");
             const val: Sema.Value = if (start) |k| switch (k) {
-                .int => .{ .ref = .fromIntern(try decl.intern(s, k)), .ty = .integer },
-                .real => .{ .ref = .fromIntern(try decl.intern(s, k)), .ty = .real },
-                .str => if (ty == .string)
-                    .{ .ref = .fromIntern(try decl.intern(s, k)), .ty = .string }
+                .int => .{ .ref = .fromIntern(try decl.intern(s, k)), .ty = .integer_type },
+                .real => .{ .ref = .fromIntern(try decl.intern(s, k)), .ty = .real_type },
+                .str => if (ty.eql(.string_type))
+                    .{ .ref = .fromIntern(try decl.intern(s, k)), .ty = .string_type }
                 else
-                    .{ .ref = .fromIntern(try decl.intern(s, .{ .int = @import("std_kernels").fold.strToInt(k.str, if (v.flags.storage == .integer) 32 else 64) })), .ty = .integer },
+                    .{ .ref = .fromIntern(try decl.intern(s, .{ .int = @import("std_kernels").fold.strToInt(k.str, if (v.flags.storage == .integer) 32 else 64) })), .ty = .integer_type },
             } else try expr.lower(s, &eb, init[init.len - 1].toRef());
             const r = try expr.coerce(s, &eb, val, bind.slot.ty);
             _ = try s.addInst(&eb, .{ .tag = .assign, .data = .{ .bin_op = .{ .lhs = .fromIndex(bind.slot.alloc), .rhs = r } } });
@@ -227,12 +227,12 @@ pub fn keepHeld(s: *Sema) void {
 
 /// §3.2 the folded `InternPool.Index` initializer of a held block-local
 /// scalar variable (`.undef` when absent or non-constant).
-pub fn heldInit(s: *Sema, unit: *Unit, v: Inst.Variable, ty: Sema.Ty) Allocator.Error!InternPool.Index {
+pub fn heldInit(s: *Sema, unit: *Unit, v: Inst.Variable, ty: Sema.Type) Allocator.Error!InternPool.Index {
     if (v.init.len == 0) return .undef;
     const vir = unit.vir;
     const init = vir.body(v.init);
     assert(init.len != 0);
-    const literal: ?[]const u8 = if (ty == .integer) try literalBytes(s, vir, init[init.len - 1].toRef(), 0) else null;
+    const literal: ?[]const u8 = if (ty.eql(.integer_type)) try literalBytes(s, vir, init[init.len - 1].toRef(), 0) else null;
     const start: ?@import("eval.zig").Const = if (literal) |l| .{ .str = l } else try decl.foldBody(s, unit, v.init);
     return if (start) |k| try decl.intern(s, k) else .undef;
 }
@@ -246,18 +246,18 @@ pub fn initLocal(s: *Sema, b: *Block, v: Inst.Variable, slot: Sema.Slot) Allocat
     const init = vir.body(v.init);
     if (init.len == 0) return;
     const expr = @import("expr.zig");
-    const literal: ?[]const u8 = if (slot.ty == .integer) try literalBytes(s, vir, init[init.len - 1].toRef(), 0) else null;
+    const literal: ?[]const u8 = if (slot.ty.eql(.integer_type)) try literalBytes(s, vir, init[init.len - 1].toRef(), 0) else null;
     const start: ?@import("eval.zig").Const = if (literal) |l| .{ .str = l } else if (readsBlockParam(b.unit, v.init)) null else try decl.foldBody(s, b.unit, v.init);
     const val: Sema.Value = if (start) |k| switch (k) {
-        .int => .{ .ref = .fromIntern(try decl.intern(s, k)), .ty = .integer },
-        .real => .{ .ref = .fromIntern(try decl.intern(s, k)), .ty = .real },
-        .str => if (slot.ty == .string)
-            .{ .ref = .fromIntern(try decl.intern(s, k)), .ty = .string }
+        .int => .{ .ref = .fromIntern(try decl.intern(s, k)), .ty = .integer_type },
+        .real => .{ .ref = .fromIntern(try decl.intern(s, k)), .ty = .real_type },
+        .str => if (slot.ty.eql(.string_type))
+            .{ .ref = .fromIntern(try decl.intern(s, k)), .ty = .string_type }
         else
-            .{ .ref = .fromIntern(try decl.intern(s, .{ .int = @import("std_kernels").fold.strToInt(k.str, if (v.flags.storage == .integer) 32 else 64) })), .ty = .integer },
+            .{ .ref = .fromIntern(try decl.intern(s, .{ .int = @import("std_kernels").fold.strToInt(k.str, if (v.flags.storage == .integer) 32 else 64) })), .ty = .integer_type },
     } else try expr.lower(s, b, init[init.len - 1].toRef());
     var r = try expr.coerce(s, b, val, slot.ty);
-    if (b.nodiff and slot.ty == .real) r = try expr.unOp(s, b, .dstop, r);
+    if (b.nodiff and slot.ty.eql(.real_type)) r = try expr.unOp(s, b, .dstop, r);
     _ = try s.addInst(b, .{ .tag = .assign, .data = .{ .bin_op = .{ .lhs = .fromIndex(slot.alloc), .rhs = r } } });
 }
 

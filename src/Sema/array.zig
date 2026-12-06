@@ -33,7 +33,7 @@ const Ref = Air.Inst.Ref;
 pub const Element = struct {
     slots: []const Air.Inst.Index,
     len: u32,
-    ty: Sema.Ty,
+    ty: Sema.Type,
     at: union(enum) { constant: u32, runtime: Ref },
 };
 /// §3.2.2 the element `r` (an `elem` chain over an array) names; null
@@ -86,7 +86,7 @@ pub fn element(s: *Sema, b: *Block, r: Inst.Ref, src: Inst.Ref) Allocator.Error!
     if (bind != .array) {
         // §3.2.2 a real, a string or a real parameter "is not an array".
         const scalar = switch (bind) {
-            .slot => |x| x.ty != .integer,
+            .slot => |x| !x.ty.eql(.integer_type),
             .param, .constant => vir.instructions.items(.tag)[@backingInt(base)] == .param and decl.payloadOf(vir, Inst.Param, base).flags.storage != .integer and decl.payloadOf(vir, Inst.Param, base).flags.storage != .reg,
             else => false,
         };
@@ -131,7 +131,7 @@ pub fn element(s: *Sema, b: *Block, r: Inst.Ref, src: Inst.Ref) Allocator.Error!
             if (runtime) |rt| runtime = try expr.binOp(s, b, .iadd, try expr.binOp(s, b, .imul, rt, .fromIntern(try decl.intern(s, .{ .int = len }))), .fromIntern(try decl.intern(s, .{ .int = off })));
             continue;
         }
-        const k = try expr.coerce(s, b, sv, .integer);
+        const k = try expr.coerce(s, b, sv, .integer_type);
         const off = if (d[0] >= d[1]) try expr.binOp(s, b, .isub, .fromIntern(try decl.intern(s, .{ .int = d[0] })), k) else try expr.binOp(s, b, .isub, k, .fromIntern(try decl.intern(s, .{ .int = d[0] })));
         if (n > 1) {
             const ge0 = try expr.binOp(s, b, .ige, off, .fromIntern(.zero));
@@ -165,10 +165,11 @@ pub fn load(s: *Sema, b: *Block, e: Element) Allocator.Error!Value {
             return .{ .ref = try s.addInst(b, .{ .tag = .load, .data = .{ .un_op = .fromIndex(e.slots[k]) } }), .ty = e.ty };
         },
         .runtime => |k| {
-            const zero: Ref = .fromIntern(switch (e.ty) {
-                .real => .zero_real,
-                .integer => .zero,
-                .string => try decl.intern(s, .{ .str = "" }),
+            const zero: Ref = .fromIntern(switch (e.ty.ip) {
+                .real_type => .zero_real,
+                .integer_type => .zero,
+                .string_type => try decl.intern(s, .{ .str = "" }),
+                else => unreachable,
             });
             if (e.len > 1) {
                 assert(consecutive(e.slots));

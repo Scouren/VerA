@@ -56,14 +56,14 @@ pub fn expression(s: *Sema, unit: *Unit, row: Device.Param.Index, value: Vir.Bod
     // operations, a `block`/`cond_br`/`br` (§4.2.12's ternary, `&&`/`||`)
     // whose own bodies are pure, and a `$simparam` of a `host_params` name.
     const pure = isPure(s, pb.insts.items, 0);
-    if (s.zcu.failed.len != failed or !pure or (v.ty == .string) != (want == .string)) {
+    if (s.zcu.failed.len != failed or !pure or (v.ty.eql(.string_type)) != (want.eql(.string_type))) {
         s.zcu.failed.shrinkRetainingCapacity(failed);
         // §3.4.1 a default that neither folds nor derives (it reads a
         // run-time quantity, `$simparam("dt")`): the field is 0 for the host
         // to write, and said so (the old backend's W1050).
         const def = &s.device.params.items(.default)[@backingInt(row)];
-        if (want != .string and (def.* == InternPool.Index.undef or def.* == InternPool.Index.none)) {
-            def.* = if (want == .integer) InternPool.Index.zero else InternPool.Index.zero_real;
+        if (!want.eql(.string_type) and (def.* == InternPool.Index.undef or def.* == InternPool.Index.none)) {
+            def.* = if (want.eql(.integer_type)) InternPool.Index.zero else InternPool.Index.zero_real;
             try s.fail(.W1050, unit.file, insts[insts.len - 1].toRef(), "`{s}`", .{s.zcu.intern_pool.stringToSlice(s.device.params.items(.name)[@backingInt(row)])});
         }
         return;

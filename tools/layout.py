@@ -47,7 +47,7 @@ R = [
     (r"src/Sema/digital/sites_test\.zig", "move", "tests/unit/sema_sites_tests.zig", "C3", "C3b", "Z5; goes with sites/ if plan-digital's T8 removes the walk (vbackends Z4)"),
     (r"src/Sema/digital/sites(\.zig|/.*)", "keep", "", "", "", "plan-digital's T8 removes this walk when the RTLIL emitter owns its refusal sites (vbackends Z4); not a switch step"),
     (r"src/vpi_host\.zig", "keep", "", "", "", "plan-vpi's host"),
-    (r"src/(Air|InternPool|Sema|Zcu|codegen|dynlib|link|sema|sema_root)\.zig", "keep", "", "", "", ""),
+    (r"src/(Air|InternPool|Sema|Zcu|Type|Value|codegen|dynlib|link|sema|sema_root)\.zig", "keep", "", "", "", ""),
     (r"src/(Air|Sema|link)/.*", "keep", "", "", "", ""),
     (r"src/codegen/(verilog|vpi)(\.zig|/.*)", "keep", "", "", "", "--emit-verilog over Air (M2: was behavioural); the VPI tables"),
     (r"src/codegen/(zig|rtlil)(\.zig|/.*)", "keep", "", "", "", ""),
@@ -120,11 +120,11 @@ def rl2(files, read):
     return [f for f in files if classify(f) is None]
 
 def owner(f):
-    """RL3's owner of a src file: its Air*, Sema*+Zcu+sema_root, codegen*, link* family, else its own name."""
+    """RL3's owner of a src file: its Air*, Sema*+Zcu+Type+Value+sema_root, codegen*, link* family, else its own name."""
     m = re.match(r"src/([A-Za-z_]+)", f)
     if not m: return None
     n = m.group(1)
-    if n in ("Sema", "Zcu", "sema_root", "sema"): return "sema"
+    if n in ("Sema", "Zcu", "Type", "Value", "sema_root", "sema"): return "sema"
     return n if n in ("Air", "codegen", "link") else f.split("/")[1].removesuffix(".zig")
 
 def rl3(files, read):
@@ -188,13 +188,14 @@ def rl13(files, read):
     return [] if "EnumArray" in t else ["call_facts.table is not an EnumArray"]
 
 def rl14(files, read):
-    return grep(files, read, r"\bTy\b", ("src/Sema",))
+    # Sema/digital's `Program.Ty` is the simulator's width-and-sign type (lib/std/sim), not Sema's.
+    return grep(files, read, r"\bTy\b", ("src/Sema",), skip=("Sema/digital",))
 
 RULES = [  # (name, check, pending card or None)
     ("RL1", rl1, None), ("RL2", rl2, None), ("RL3", rl3, None),
     ("RL4", rl4, "RL4REST"), ("RL5", rl5, None), ("RL6", rl6, "AA9"), ("RL7", rl7, None), ("RL8", rl8, "AA4"),
     ("RL9", rl9, "AA3, AA9"), ("RL10", rl10, "AA12"), ("RL11", rl11, None), ("RL12", rl12, "each wave; D1"),
-    ("RL13", rl13, None), ("RL14", rl14, "Z7a"),
+    ("RL13", rl13, None), ("RL14", rl14, None),
 ]
 
 def run(files, read, final=False):

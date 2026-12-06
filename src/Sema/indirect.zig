@@ -48,8 +48,8 @@ pub fn lower(s: *Sema, b: *Block, x: Inst.Triple, src: Inst.Ref) Allocator.Error
         if (!((row.hi == t.hi and row.lo == t.lo) or (row.hi == t.lo and row.lo == t.hi))) continue;
         return s.failRule(.{ .note = "a branch is defined either by accumulated `<+` or by one indirect assignment, never both" }, .E0415, file, src, "`({s},{s})`", .{ access.nodeName(s, t.hi), access.nodeName(s, t.lo) });
     }
-    const p = try expr.coerce(s, b, try expr.lower(s, b, x.b), .real);
-    const e = try expr.coerce(s, b, try expr.lower(s, b, x.c), .real);
+    const p = try expr.coerce(s, b, try expr.lower(s, b, x.b), .real_type);
+    const e = try expr.coerce(s, b, try expr.lower(s, b, x.c), .real_type);
     const v = try expr.binOp(s, b, .fsub, p, e);
     const row: Device.Contribution.Index = @fromBackingInt(@intCast(s.device.contributions.len));
     try s.device.contributions.append(s.gpa, .{
@@ -58,9 +58,9 @@ pub fn lower(s: *Sema, b: *Block, x: Inst.Triple, src: Inst.Ref) Allocator.Error
         .branch = t.branch,
         .hi = t.hi,
         .lo = t.lo,
-        .resist = try decl.addAlloc(s, .real),
-        .react = try decl.addAlloc(s, .real),
-        .wrote = try decl.addAlloc(s, .real),
+        .resist = try decl.addAlloc(s, .real_type),
+        .react = try decl.addAlloc(s, .real_type),
+        .wrote = try decl.addAlloc(s, .real_type),
         .instance = decl.rowInstance(unit.instance),
         .flow = .none,
     });

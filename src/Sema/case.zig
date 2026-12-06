@@ -41,7 +41,7 @@ pub fn lower(s: *Sema, b: *Block, x: Inst.Case, src: Inst.Ref) Allocator.Error!v
     // §5.8.3 "use of multiple default statements in one case statement
     // shall be illegal".
     if (defaults > 1) try s.fail(.E0427, b.unit.file, src, "{d} `default` arms", .{defaults});
-    const planes: Planes = four orelse .{ .value = if (subject.ty == .real) subject.ref else try expr.coerce(s, b, subject, .integer), .unknown = .fromIntern(.zero) };
+    const planes: Planes = four orelse .{ .value = if (subject.ty.eql(.real_type)) subject.ref else try expr.coerce(s, b, subject, .integer_type), .unknown = .fromIntern(.zero) };
     try caseFrom(s, b, subject, .{ .planes = planes, .four = four != null }, arms, default, 0, x.flags.kind);
 }
 
@@ -62,20 +62,20 @@ fn caseFrom(s: *Sema, b: *Block, subject: Sema.Value, four: Subject, arms: []con
     const arm = arms[at];
     var hit: ?Air.Inst.Ref = null;
     for (b.unit.vir.list(Inst.Ref, arm.values)) |label| {
-        if (subject.ty != .real) if (try @import("case_eq.zig").match(s, b, kind, four.planes, four.four, label)) |eq| {
+        if (!subject.ty.eql(.real_type)) if (try @import("case_eq.zig").match(s, b, kind, four.planes, four.four, label)) |eq| {
             hit = if (hit) |h| try expr.binOp(s, b, .logor, h, eq) else eq;
             continue;
         };
         // §7.3.2 a `casez`/`casex` label's don't-care bits.
-        if (kind != .case and subject.ty == .integer) if (wild(b.unit.vir, label, kind)) |w| {
+        if (kind != .case and subject.ty.eql(.integer_type)) if (wild(b.unit.vir, label, kind)) |w| {
             const masked = try expr.binOp(s, b, .bitand, subject.ref, .fromIntern(try decl.intern(s, .{ .int = w.care })));
             const eq = if (w.never) Air.Inst.Ref.fromIntern(.zero) else try expr.binOp(s, b, .ieq, masked, .fromIntern(try decl.intern(s, .{ .int = w.value })));
             hit = if (hit) |h| try expr.binOp(s, b, .logor, h, eq) else eq;
             continue;
         };
         const l = try expr.lower(s, b, label);
-        const real = subject.ty == .real or l.ty == .real;
-        const ty: Sema.Ty = if (real) .real else .integer;
+        const real = subject.ty.eql(.real_type) or l.ty.eql(.real_type);
+        const ty: Sema.Type = if (real) .real_type else .integer_type;
         const eq = try expr.binOp(s, b, if (real) .feq else .ieq, try expr.coerce(s, b, subject, ty), try expr.coerce(s, b, l, ty));
         hit = if (hit) |h| try expr.binOp(s, b, .logor, h, eq) else eq;
     }

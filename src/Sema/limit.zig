@@ -169,7 +169,7 @@ fn unseeded(s: *Sema, call: Sema.Analysis.Src, r: LimitSite, why: []const u8, he
 /// `v` as `limit` reads it: a constant as it is, else a slot assigned `v`.
 fn slotted(s: *Sema, b: *Block, v: Ref) Allocator.Error!Ref {
     if (v.toIndex() == null) return v;
-    const slot = try decl.addAlloc(s, .real);
+    const slot = try decl.addAlloc(s, .real_type);
     _ = try s.addInst(b, .{ .tag = .assign, .data = .{ .bin_op = .{ .lhs = .fromIndex(slot), .rhs = v } } });
     assert(slot != v.toIndex().?);
     return .fromIndex(slot);

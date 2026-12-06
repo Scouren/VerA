@@ -94,11 +94,11 @@ fn same(s: *Sema, b: *Block, a: Planes, c: Planes) Allocator.Error!Ref {
 /// real is E0369 (and a zero).
 fn twoState(s: *Sema, b: *Block, r: Inst.Ref, src: Inst.Ref) Allocator.Error!Planes {
     const v = try expr.lower(s, b, r);
-    if (v.ty == .real) {
+    if (v.ty.eql(.real_type)) {
         try s.fail(.E0369, b.unit.file, src, "", .{});
         return .{ .value = .fromIntern(.zero), .unknown = .fromIntern(.zero) };
     }
-    return .{ .value = try expr.coerce(s, b, v, .integer), .unknown = .fromIntern(.zero) };
+    return .{ .value = try expr.coerce(s, b, v, .integer_type), .unknown = .fromIntern(.zero) };
 }
 
 /// An x/z literal's `{ value, unknown }` planes (IEEE 1364-2005 §3.5.1:

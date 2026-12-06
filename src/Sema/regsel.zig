@@ -153,22 +153,22 @@ pub fn read(s: *Sema, b: *Block, r: Inst.Ref, src: Inst.Ref) Allocator.Error!?Va
         .constant => |start| {
             const k = s.zcu.intern_pool.indexToKey(start);
             if (k != .int or k.int.storage != .small or lo >= 63) return null;
-            return .{ .ref = try int(s, (k.int.storage.small >> @intCast(lo)) & mask), .ty = .integer };
+            return .{ .ref = try int(s, (k.int.storage.small >> @intCast(lo)) & mask), .ty = .integer_type };
         },
         // An analog-side reg: its §3.2 integer holds bits 0 to 31.
         .slot => |slot| {
-            if (slot.ty != .integer) return null;
+            if (!slot.ty.eql(.integer_type)) return null;
             // Above bit 31: the literal an `initial` gives it for the whole
             // analysis (A.6.2), folded.
             if (lo + width > 32) {
                 const start = unit.initial.get(d) orelse return null;
                 const n = start.asIntExact() orelse return null;
                 if (lo >= 63) return null;
-                return .{ .ref = try int(s, (n >> @intCast(lo)) & mask), .ty = .integer };
+                return .{ .ref = try int(s, (n >> @intCast(lo)) & mask), .ty = .integer_type };
             }
             const raw = try s.addInst(b, .{ .tag = .load, .data = .{ .un_op = .fromIndex(slot.alloc) } });
             const v = if (lo == 0) raw else try expr.binOp(s, b, .shr, raw, try int(s, lo));
-            return .{ .ref = try expr.binOp(s, b, .bitand, v, try int(s, mask)), .ty = .integer };
+            return .{ .ref = try expr.binOp(s, b, .bitand, v, try int(s, mask)), .ty = .integer_type };
         },
         else => {}, // else: no other expression row has what `read` looks for
     }
@@ -178,7 +178,7 @@ pub fn read(s: *Sema, b: *Block, r: Inst.Ref, src: Inst.Ref) Allocator.Error!?Va
     const w0 = word(s, reg, bind.param, k0);
     var v = if (sh == 0) w0 else try expr.binOp(s, b, .shr, w0, try int(s, sh));
     if (k1 != k0) v = try expr.binOp(s, b, .bitor, v, try expr.binOp(s, b, .shl, word(s, reg, bind.param, k1), try int(s, 32 - sh)));
-    return .{ .ref = try expr.binOp(s, b, .bitand, v, try int(s, mask)), .ty = .integer };
+    return .{ .ref = try expr.binOp(s, b, .bitand, v, try int(s, mask)), .ty = .integer_type };
 }
 
 // ---- private ----
@@ -248,15 +248,15 @@ fn element(s: *Sema, b: *Block, arr: Array, sub: Inst.Ref) Allocator.Error!Value
         }
     };
     if (boundOf(s, b.unit, sub)) |k| {
-        if (k < arr.lo or k >= arr.lo + arr.len) return .{ .ref = try int(s, 0), .ty = .integer };
-        return .{ .ref = row.at(s, arr, @intCast(k - arr.lo)), .ty = .integer };
+        if (k < arr.lo or k >= arr.lo + arr.len) return .{ .ref = try int(s, 0), .ty = .integer_type };
+        return .{ .ref = row.at(s, arr, @intCast(k - arr.lo)), .ty = .integer_type };
     }
-    const idx = try expr.coerce(s, b, try expr.lower(s, b, sub), .integer);
+    const idx = try expr.coerce(s, b, try expr.lower(s, b, sub), .integer_type);
     var out = try int(s, 0);
     for (0..arr.len) |k| {
         const eq = try expr.binOp(s, b, .ieq, idx, try int(s, arr.lo + @as(i64, @intCast(k))));
         const pl = try s.air.addExtra(s.gpa, Air.Bin{ .lhs = row.at(s, arr, @intCast(k)), .rhs = out });
         out = try s.addInst(b, .{ .tag = .select, .data = .{ .pl_op = .{ .operand = eq, .payload = pl } } });
     }
-    return .{ .ref = out, .ty = .integer };
+    return .{ .ref = out, .ty = .integer_type };
 }

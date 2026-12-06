@@ -9,6 +9,7 @@
 //!
 //! Contents:
 //! - `pub fn run(comp: *Compilation) !bool`
+//! - `pub fn verify(comp: *Compilation) Allocator.Error!?Air.Verify.Violation`
 //! - `pub fn instLocs(a: Allocator, comp: *Compilation) Allocator.Error![]const vams.Diag.Loc`
 
 const std = @import("std");
@@ -28,6 +29,8 @@ pub fn run(comp: *Compilation) !bool {
     const an = &comp.analysis.?;
     const a = comp.arena();
     const ip = &comp.zcu.intern_pool;
+    // §3.2's order: Verify, then Setup, then Float (Liveness joins in AA9).
+    if (try verify(comp)) |v| Air.Verify.fail(an.air, v);
     const device = &an.device;
     const roots = try Air.Float.roots(a, &an.air, device);
     assert(roots.len == device.contributions.len);
@@ -70,6 +73,14 @@ pub fn run(comp: *Compilation) !bool {
         assert(comp.wip.countOf(.W0650) - w0650_before == strict);
     }
     return !comp.wip.failed();
+}
+
+/// Sema's Air checked against `Air.zig`'s invariants: the first one
+/// broken, or null when every one holds or the build has no runtime
+/// safety (a release build skips the walk). A violation is a Sema bug.
+pub fn verify(comp: *Compilation) Allocator.Error!?Air.Verify.Violation {
+    if (!std.debug.runtime_safety) return null;
+    return Air.Verify.verify(comp.gpa, comp.analysis.?.air, &comp.zcu.intern_pool);
 }
 
 /// Where each instruction of the analysis points a diagnostic: the

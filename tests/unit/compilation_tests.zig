@@ -336,6 +336,31 @@ test "a §4.3.2 error from the air passes is located at the operator the user wr
     try std.testing.expectEqualStrings("%", src[m.loc.start..m.loc.end]);
 }
 
+test "§3.2 the air passes verify Sema's Air first: a hand-built invalid body is named" {
+    // Oracle: `Air.zig`'s invariant "every body ends with exactly one
+    // noreturn instruction", broken by hand: a main body of one `arg`.
+    // A well-formed resistor's Air passes; the bad one names `arg`'s
+    // index and `body_end` (in a safety build).
+    const gpa = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var paths: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer paths.deinit();
+    const comp = try compileText(paths.allocator(), &tmp, "res.va", resistor, .{ .target = .zig });
+    defer comp.destroy();
+    const air_passes = Compilation.air_passes;
+    try std.testing.expectEqual(@as(?Air.Verify.Violation, null), try air_passes.verify(comp));
+    var b: Air.Builder = try .init(gpa);
+    defer b.deinit(gpa);
+    const arg = try b.addInst(gpa, .{ .tag = .arg, .data = .{ .ty_index = .{ .ty = .real_type, .index = 0 } } });
+    const an = &comp.analysis.?;
+    an.air.deinit(gpa);
+    an.air = try b.finish(gpa, &.{arg});
+    // A release build skips the walk (`verify`'s contract).
+    const want: ?Air.Verify.Violation = if (std.debug.runtime_safety) .{ .inst = arg, .rule = .body_end } else null;
+    try std.testing.expectEqual(want, try air_passes.verify(comp));
+}
+
 test "a .v design with no top-level module is refused, never a silent success" {
     // Oracle: IEEE 1364-2005 §12.1.1 (a top is a module no other instantiates)
     // and the fixture verilog/12_hierarchy/self_instantiation_rejected.v's

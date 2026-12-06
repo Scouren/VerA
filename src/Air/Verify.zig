@@ -10,6 +10,7 @@
 //! - `pub const Violation = struct { inst: Air.Inst.Index, rule: Rule }`
 //! - `pub fn verify(gpa: Allocator, air: Air, ip: *const InternPool) Allocator.Error!?Violation`
 //! - `pub fn check(gpa: Allocator, air: Air, ip: *const InternPool) Allocator.Error!void`
+//! - `pub fn fail(air: Air, v: Violation) noreturn`
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -260,7 +261,11 @@ pub fn verify(gpa: Allocator, air: Air, ip: *const InternPool) Allocator.Error!?
 /// Panics with the violation `verify` finds, in a safety build only.
 pub fn check(gpa: Allocator, air: Air, ip: *const InternPool) Allocator.Error!void {
     if (!std.debug.runtime_safety) return;
-    const v = try verify(gpa, air, ip) orelse return;
+    fail(air, try verify(gpa, air, ip) orelse return);
+}
+
+/// Panics naming `v`'s instruction, its tag and the rule it breaks.
+pub fn fail(air: Air, v: Violation) noreturn {
     std.debug.panic("Air verify: %{d} ({s}) breaks `{s}`", .{ @backingInt(v.inst), @tagName(air.instructions.items(.tag)[@backingInt(v.inst)]), @tagName(v.rule) });
 }
 

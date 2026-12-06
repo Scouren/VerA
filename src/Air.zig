@@ -7,8 +7,9 @@
 //! `select` (a value-level if). No CFG and no phis: a variable is a slot,
 //! `alloc`ed, `load`ed and `assign`ed, as Zig's locals are.
 //!
-//! The invariants a pass may rely on (`Air/Verify.zig` checks each, in
-//! Debug, after every producer):
+//! The invariants a pass may rely on (`Air/Verify.zig` checks each on
+//! Sema's output, in a safety build, before the first pass:
+//! `Compilation/air_passes.zig`'s `run`; the tests check the Air they build):
 //! - every body ends with exactly one `noreturn` instruction (`br`,
 //!   `repeat`, `cond_br`, `ret`), and holds no other;
 //! - every instruction sits in exactly one body;

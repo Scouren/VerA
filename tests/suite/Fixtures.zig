@@ -484,6 +484,15 @@ pub fn judge(
 
     const verdict = try decide(gpa, io, arena, compiler, f, source, d, strict, w);
 
+    // The fixture's work directories hold a built device (tens of MB each;
+    // 59-103 GB over `suite -- ams`). A passing fixture's are dead, so it
+    // deletes them; a failing one's stay for the reader, named on its line.
+    const dirs = try workDirs(arena, f);
+    switch (verdict) {
+        .pass, .xfail => for (dirs) |dir| Io.Dir.cwd().deleteTree(io, dir) catch {},
+        .fail, .unasserted => try w.print("  kept: {s}\n", .{dirs[1]}),
+    }
+
     // A verdict that names only the file makes the reader go and find the rule.
     // If the fixture said which clause it pins, say it here — for an xfail too,
     // where the cite IS the requirement being carried unmet.
@@ -499,6 +508,18 @@ pub fn judge(
 }
 
 // ---- private ----
+
+/// Every directory a fixture's judging may create under `workRoot`: the
+/// `//! spice` cards, the `--run` torture tree, the VCD run. The paths the
+/// three writers (`Analog.spiceFile`, `Analog.check`, `judgeVcd`) join.
+fn workDirs(arena: std.mem.Allocator, f: Fixture) ![3][]const u8 {
+    const base = std.fs.path.basename(f.root);
+    return .{
+        try std.fs.path.join(arena, &.{ options.workRoot(), "spice-cards", base, f.slug }),
+        try std.fs.path.join(arena, &.{ options.workRoot(), "torture", base, f.slug }),
+        try std.fs.path.join(arena, &.{ options.workRoot(), "vcd", f.slug }),
+    };
+}
 
 /// `-j8`, `--jobs=8`. Null when `a` is not that flag at all.
 fn numeric(a: []const u8, prefix: []const u8) ?usize {
@@ -534,6 +555,7 @@ fn summarize(compiler: Compiler, c: Counts, total: usize, w: *Io.Writer) !void {
     );
     try w.print("\n", .{});
     if (c.failed != 0) try w.print("  {d} FAILED\n", .{c.failed});
+    if (c.failed + c.unasserted != 0) try w.print("  {d} work directories kept (each named on its `kept:` line)\n", .{c.failed + c.unasserted});
     if (c.unasserted != 0) try w.print(
         "  {d} compiled and ran but ASSERT NOTHING — they prove only that {s} did\n" ++
             "  not crash. Give each a `CHECK(\"what this proves\", got, want, tol)`\n" ++

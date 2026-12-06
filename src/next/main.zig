@@ -199,7 +199,7 @@ fn contractTree(io: Io, arena: Allocator, cli: *args.Options, digital: bool, err
         return 1;
     };
     // `--contract` names the contract only: the runtime is this compiler's.
-    cli.runtime_tree = std.fs.path.dirname(std.fs.path.dirname(c).?).?;
+    cli.runtime_tree = std.fs.path.dirname(std.fs.path.dirname(std.fs.path.dirname(c).?).?).?; // c is <tree>/lib/std/contract.zig
     if (cli.contract_path == null) cli.contract_path = c;
     if (cli.emit_osdi) cli.dyn_path = try std.fs.path.join(arena, &.{ std.fs.path.dirname(c).?, "osdi_dyn.zig" });
     assert(cli.contract_path != null);
@@ -224,7 +224,7 @@ fn simTree(io: Io, arena: Allocator, dir: []const u8) ![]const u8 {
         try af.file.writeStreamingAll(io, f[1]);
         try af.replace(io);
     }
-    return std.fs.path.join(arena, &.{ root, "lib", "contract.zig" });
+    return std.fs.path.join(arena, &.{ root, "lib", "std", "contract.zig" });
 }
 
 /// The old driver's warning: the self-hosted backend takes `-O` and does not

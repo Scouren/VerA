@@ -130,7 +130,7 @@ pub fn add(g: Graph, full_oracles: bool) void {
     race_mod.addOptions("comp_options", o);
     race_mod.addImport("repo_env", repo_env);
     const race = testRun(b, "test-check-race", race_mod, g.runner, g.results_dir);
-    setSuiteEnv(b, race); // VERA_REPO_ROOT: the checkout's lib/contract.zig
+    setSuiteEnv(b, race); // VERA_REPO_ROOT: the checkout's lib/std/contract.zig
     race.has_side_effects = true; // Spawns vera, which spawns zig.
     b.step("test-check-race", "Eight concurrent `vera --emit-zig --check` runs of one model in one directory all succeed (lib/TODO.md §12)").dependOn(&race.step);
 

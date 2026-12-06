@@ -60,7 +60,7 @@ N_ROLES = 3
 
 
 def family(n):
-    """The scalar value D and the pack P, by lib/contract/family.zig's numerics table."""
+    """The scalar value D and the pack P, by lib/std/contract/family.zig's numerics table."""
     if n == 0:
         return '''
 const KV = @Vector(K, f64);

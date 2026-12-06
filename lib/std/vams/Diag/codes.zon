@@ -7817,7 +7817,7 @@
         \\256 unknowns, below the 256 ports LRM 6.5.2.2 requires an
         \\implementation to accept before its internal nodes. `U` is now an
         \\`enum(u8)` up to 256 unknowns and as wide as the count needs past
-        \\them; `lib/contract.zig` takes any unsigned tag of 8 bits or more.
+        \\them; `lib/std/contract.zig` takes any unsigned tag of 8 bits or more.
         \\This code is not reused.
         ,
     },

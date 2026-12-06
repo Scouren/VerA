@@ -16,7 +16,7 @@
 # The PKGBUILD and the formula download the release tarballs, so their
 # sha256 fields are those tarballs' own; the LICENSE field is this tree's file,
 # which the tag serves from raw.githubusercontent.com, and the contract field is
-# the tag's source archive (lib/contract.zig and the lib/contract/ it imports),
+# the tag's source archive (lib/std/contract.zig and the lib/std/contract/ it imports; lib/ before the move),
 # downloaded here once the tag is pushed (all zeros before, on a pull request).
 # Needs nfpm on PATH (`nix shell nixpkgs#nfpm`).
 set -euo pipefail

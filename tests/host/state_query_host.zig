@@ -1,4 +1,4 @@
-//! `stateCtl(.query)` (lib/contract/sim_state.zig): true when the point a
+//! `stateCtl(.query)` (lib/std/contract/sim_state.zig): true when the point a
 //! host is about to accept flipped a `cross`/`above` latch, i.e. an
 //! event-held value differs from the accepted one; false once it matches
 //! again. Oracle: the contract's definition, on a cross that fires once

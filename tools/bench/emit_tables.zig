@@ -5,7 +5,7 @@
 //! It reaches the wrapper's tables directly, so it runs from a copy placed in lib/osdi_dyn/ of a tree
 //! at proto/host-tables or later, and prints to stderr:
 //!   zig build-exe --dep contract --dep device -Mroot=lib/osdi_dyn/emit_tables.zig --dep contract \
-//!     -Mdevice=$W/device.zig -Mcontract=lib/contract.zig && ./emit_tables 2>> $W/device.zig
+//!     -Mdevice=$W/device.zig -Mcontract=lib/std/contract.zig && ./emit_tables 2>> $W/device.zig
 //! A wrapper at proto/host-literals then reads the appended tables.
 const std = @import("std");
 const D = @import("device");

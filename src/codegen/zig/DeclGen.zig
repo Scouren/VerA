@@ -1033,7 +1033,7 @@ fn genTables(dg: *DeclGen, w: *std.Io.Writer, p: stamps.Plan) Error!void {
     try dg.print(w, "}};\n", .{});
 }
 
-/// The tables a host reads by name (`lib/contract`): §3.6.1.2 `u_abstol`,
+/// The tables a host reads by name (`lib/std/contract`): §3.6.1.2 `u_abstol`,
 /// §3.6.3.2 `u_nodeset`, VerA's `q_lte` and §2.9.2 `decl_meta`, in the old
 /// backend's spelling (`codegen/device/codegen/unknowns.zig`, `dispatch_q.zig`).
 /// The last three only when a row says something the default does not.

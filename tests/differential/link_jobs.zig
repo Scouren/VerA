@@ -110,7 +110,7 @@ const Outcome = union(enum) {
 /// or a stand-in contract (`k = 2.0`) and dyn written under `base`.
 fn modules(arena: Allocator, io: Io, base: []const u8, dyn: Dyn) ![]const link.Module {
     if (dyn == .osdi) return arena.dupe(link.Module, &.{
-        .{ .name = "contract", .root = try std.fs.path.join(arena, &.{ repo_env.repoRoot(), "lib", "contract.zig" }) },
+        .{ .name = "contract", .root = try std.fs.path.join(arena, &.{ repo_env.repoRoot(), "lib", "std", "contract.zig" }) },
         .{ .name = "dyn", .root = try std.fs.path.join(arena, &.{ repo_env.repoRoot(), "lib", "osdi_dyn.zig" }), .deps = &.{"contract"} },
         // The emitted device calls `std_kernels` by name (backend.zig's `engineModules`).
         .{ .name = "gompute_math", .root = options.gompute_math },

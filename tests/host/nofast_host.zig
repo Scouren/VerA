@@ -1,5 +1,5 @@
 //! A host whose family has no `Fast` trait (ESPice's today): the device
-//! runs every unit on the family itself (`lib/contract/family.zig`, the
+//! runs every unit on the family itself (`lib/std/contract/family.zig`, the
 //! optional trait). Oracle: the same device under `RefFamily`, whose `Fast`
 //! a proven unit may take. With `con`, `probe`, `sel`, `Of` re-exported and
 //! nothing else, the device must build, and each row's value and Jacobian

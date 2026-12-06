@@ -8,7 +8,7 @@ the assembly. Count instructions per function and group them by origin:
   device cold   the device's setup, range checks and everything else it declares
   host hot      the OSDI wrapper's per-iterate code (osdi_dyn eval.zig, load.zig)
   host cold     the rest of the wrapper (params, setup, descriptor, tables, abi)
-  contract      lib/contract, including the gm math kernels (lib/std/kernels, Gompute's math)
+  contract      lib/std/contract, including the gm math kernels (lib/std/kernels, Gompute's math)
   std           Zig's standard library
 
 Then time three runs through rtime: semantic analysis only, analysis plus unoptimized bitcode,

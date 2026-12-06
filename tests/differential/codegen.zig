@@ -574,7 +574,7 @@ fn runBatch(gpa: Allocator, arena: Allocator, io: Io, q: *link.Queue, work: []co
     const dir = try arena.print("{s}/b{d}", .{ work, batch });
     try Io.Dir.cwd().createDirPath(io, dir);
     defer if (!options.codegen_keep) Io.Dir.cwd().deleteTree(io, dir) catch {};
-    const contract = try std.fs.path.join(arena, &.{ repo_env.repoRoot(), "lib", "contract.zig" });
+    const contract = try std.fs.path.join(arena, &.{ repo_env.repoRoot(), "lib", "std", "contract.zig" });
     const kernels = try std.fs.path.join(arena, &.{ repo_env.repoRoot(), "lib", "std", "kernels.zig" });
     const dyn = try std.fs.path.join(arena, &.{ repo_env.repoRoot(), "tests", "differential", "codegen", "dyn.zig" });
     var index: Io.Writer.Allocating = .init(arena);

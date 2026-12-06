@@ -32,9 +32,9 @@ pub fn build(b: *Build) void {
 
     const exe = cliExe(b, target, optimize, mods, "vera");
     b.installArtifact(exe);
-    b.installFile("lib/contract.zig", "share/vera/contract.zig");
+    b.installFile("lib/std/contract.zig", "share/vera/contract.zig");
     // The contract root imports its files from `contract/` beside it.
-    b.installDirectory(.{ .source_dir = b.path("lib/contract"), .install_dir = .prefix, .install_subdir = "share/vera/contract" });
+    b.installDirectory(.{ .source_dir = b.path("lib/std/contract"), .install_dir = .prefix, .install_subdir = "share/vera/contract" });
     // A device imports `std_kernels` (`kernels.zig`, its files in
     // `kernels/` beside it), which imports `gompute_math` by module name:
     // the three Gompute files `vera` embeds (`common.gomputeSources`).

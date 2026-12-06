@@ -4,7 +4,7 @@
 //!
 //! It reaches the wrapper's files directly, so it runs from a copy placed beside them:
 //!   cp tools/bench/host_stamps.zig lib/osdi_dyn/ && zig build-exe -OReleaseFast -fllvm --dep contract --dep device \
-//!     -Mroot=lib/osdi_dyn/host_stamps.zig --dep contract -Mdevice=$W/device.zig -Mcontract=lib/contract.zig
+//!     -Mroot=lib/osdi_dyn/host_stamps.zig --dep contract -Mdevice=$W/device.zig -Mcontract=lib/std/contract.zig
 //! where $W is the work directory of a `vera --emit-osdi --work-dir $W` build. Remove the copy afterwards.
 const std = @import("std");
 const D = @import("device");

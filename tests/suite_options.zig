@@ -64,7 +64,7 @@ pub fn workRoot() []const u8 {
     return env("VERA_WORK_ROOT");
 }
 
-/// `lib/contract.zig`'s path, for a child `vera` invocation's `--contract`.
+/// `lib/std/contract.zig`'s path, for a child `vera` invocation's `--contract`.
 pub fn contract() []const u8 {
     return env("VERA_CONTRACT");
 }

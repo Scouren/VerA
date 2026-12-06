@@ -460,8 +460,8 @@ pub fn genEntries(dg: *DeclGen, w: *std.Io.Writer, bodies: Bodies) Error!void {
         .flicker, .ac_stim => try dg.print(&decls.writer, "\n    var g{0d}a: f64 = 0.0; var g{0d}b: f64 = 0.0; _ = &g{0d}a; _ = &g{0d}b;", .{i}),
         .table, .table_log => {},
     };
-    // `noisePsd`/`acStim` take `*const Instance` always (`lib/contract/noise.zig`
-    // `noisePsdError`, `lib/contract/ac.zig` `acStimError`), never `InstancePtr`:
+    // `noisePsd`/`acStim` take `*const Instance` always (`lib/std/contract/noise.zig`
+    // `noisePsdError`, `lib/std/contract/ac.zig` `acStimError`), never `InstancePtr`:
     // a `mutable_eval` device's own `InstancePtr` is `*Instance`, and passing
     // that where the contract fixes `*const Instance` is the exact
     // "expected *Instance, found *const Instance" mismatch the doc comment on

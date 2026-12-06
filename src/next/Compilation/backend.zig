@@ -544,10 +544,12 @@ fn runSites(comp: *Compilation) !struct { pc: []const vams.Diag.Loc, check: []co
 /// then `std_kernels` and the Gompute math it imports, from the compiler's
 /// runtime tree (`runtimeTree`): the emitted device calls `std_kernels` by
 /// name, so they are the compiler's, as `compiler_rt` is Zig's.
-/// `Config.runtime`, or the tree `contract` sits in (`<tree>/lib/contract.zig`).
+/// `Config.runtime`, or the tree `contract` sits in (`<tree>/lib/std/contract.zig`).
 fn runtimeTree(c: Compilation.Config) []const u8 {
     const contract = c.contract.?;
-    return c.runtime orelse std.fs.path.dirname(std.fs.path.dirname(contract) orelse ".") orelse ".";
+    const std_dir = std.fs.path.dirname(contract) orelse ".";
+    const lib_dir = std.fs.path.dirname(std_dir) orelse ".";
+    return c.runtime orelse std.fs.path.dirname(lib_dir) orelse ".";
 }
 
 fn engineModules(a: Allocator, c: Compilation.Config) ![3]link_mod.Module {

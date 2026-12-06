@@ -37,7 +37,7 @@ pub const Cache = struct {
 
 /// What the host's build reads besides the device, relative to the
 /// checkout (`Cache.base` hashes them once per run).
-pub const inputs = [_][]const u8{ "lib/std", "lib/contract.zig", "lib/contract", "tests/host/vdev_run.zig" };
+pub const inputs = [_][]const u8{ "lib/std", "tests/host/vdev_run.zig" };
 
 comptime {
     assert(@sizeOf(Cache) <= 64);

@@ -11,7 +11,7 @@ Run from the repository root; generated sources and binaries go to $BENCH_WORK (
 import os, re, shutil, subprocess, sys, collections
 HERE = os.path.dirname(os.path.abspath(__file__))
 WORK = os.environ.get('BENCH_WORK', '/tmp/vera-pack')
-GM = os.path.join(os.path.dirname(os.path.dirname(HERE)), 'lib', 'contract', 'gm.zig')
+GM = os.path.join(os.path.dirname(os.path.dirname(HERE)), 'lib', 'std', 'contract', 'gm.zig')
 RT = os.environ['BENCH_RTIME']
 out = sys.argv[1]
 cfgs = [c.split(':') for c in sys.argv[2:]]   # G:N:cpu:params:flow:only[:outline]

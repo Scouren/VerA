@@ -1,7 +1,7 @@
 //! #134's perturbation oracle (oracle 2), factored out so every
 //! `*_host.zig` fixture with a runnable `eval`/`q` can call it instead of
 //! repeating the loop: `field_use`'s contract is a superset
-//! (`lib/contract/sim_state.zig`'s doc on `FieldUse`) — a CLEAR `res`/`q`
+//! (`lib/std/contract/sim_state.zig`'s doc on `FieldUse`) — a CLEAR `res`/`q`
 //! bit is the one a device's own arithmetic must never contradict. Named
 //! before `field_use.zig`'s emitter: perturb every `Instance` field whose
 //! `res` (`q`) bit this device reports clear, one at a time, off a baseline

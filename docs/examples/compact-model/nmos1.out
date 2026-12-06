@@ -17,4 +17,48 @@ warning[W0650]: unit is not provably finite, so it compiles in strict float mode
    = note: `.strict` is correct and spec-legal — this warning is about speed, not correctness
    = help: run `vera --explain W0650` for a detailed explanation
 
-warning: 1 warning(s) emitted
+warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 1 — I(d,di) — compiles with @setFloatMode(.strict)
+  --> nmos1.va:60:17
+   |
+60 |     if (rd > 0) I(d, di) <+ V(d, di) / rd; else V(d, di) <+ 0;
+   |                 ^
+   |                 - an expression of parameter `rd` is not provably finite
+   |
+   = note: LRM 4.3
+   = help: constrain the operands with a range or a guard the prover can see
+   = note: `.strict` is correct and spec-legal — this warning is about speed, not correctness
+
+warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 3 — I(s,si) — compiles with @setFloatMode(.strict)
+  --> nmos1.va:61:17
+   |
+61 |     if (rs > 0) I(s, si) <+ V(s, si) / rs; else V(s, si) <+ 0;
+   |                 ^
+   |                 - an expression of parameter `rs` is not provably finite
+   |
+   = note: LRM 4.3
+   = help: constrain the operands with a range or a guard the prover can see
+   = note: `.strict` is correct and spec-legal — this warning is about speed, not correctness
+
+warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 5 — I(g,si) — compiles with @setFloatMode(.strict)
+  --> nmos1.va:64:5
+   |
+64 |     I(g, si) <+ ddt(cgs * V(g, si));
+   |     ^
+   |                         - an expression of parameter `cgs` is not provably finite
+   |
+   = note: LRM 4.3
+   = help: constrain the operands with a range or a guard the prover can see
+   = note: `.strict` is correct and spec-legal — this warning is about speed, not correctness
+
+warning[W0650]: unit is not provably finite, so it compiles in strict float mode: unit 6 — I(g,di) — compiles with @setFloatMode(.strict)
+  --> nmos1.va:65:5
+   |
+65 |     I(g, di) <+ ddt(cgd * V(g, di));
+   |     ^
+   |                         - an expression of parameter `cgd` is not provably finite
+   |
+   = note: LRM 4.3
+   = help: constrain the operands with a range or a guard the prover can see
+   = note: `.strict` is correct and spec-legal — this warning is about speed, not correctness
+
+warning: 5 warning(s) emitted

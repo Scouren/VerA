@@ -4,7 +4,9 @@ warning[W0650]: unit is not provably finite, so it compiles in strict float mode
   --> ladder.va:24:10
    |
 24 |       0: I(p, n) <+ g * V(p, n);
-   |          ^ a computed expression is not provably finite
+   |          ^
+25 |       1: I(p, n) <+ 2 * g * V(p, n);
+   |          - a computed expression is not provably finite
    |
    = note: LRM 4.3
    = help: constrain the operands with a range or a guard the prover can see
@@ -18,7 +20,9 @@ warning[W0650]: unit is not provably finite, so it compiles in strict float mode
   --> ladder.va:24:10
    |
 24 |       0: I(p, n) <+ g * V(p, n);
-   |          ^ a computed expression is not provably finite
+   |          ^
+25 |       1: I(p, n) <+ 2 * g * V(p, n);
+   |          - a computed expression is not provably finite
    |
    = note: LRM 4.3
    = help: constrain the operands with a range or a guard the prover can see

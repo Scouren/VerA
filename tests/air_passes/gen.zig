@@ -9,7 +9,9 @@
 //! a `block` + `cond_br` with a result; writes and reads real slots in
 //! nested bodies, and the elements of a §3.2.2 real or integer array at
 //! integer indexes in and out of it; builds
-//! §3.2.2 array versions by `anew` and `store` and reads their elements; runs counted `while` loops (a counter slot, 1-3 trips);
+//! §3.2.2 array versions by `anew` and `store` and reads their elements;
+//! calls the `calls` callees, whose host (`host`) answers inside each
+//! one's facts; runs counted `while` loops (a counter slot, 1-3 trips);
 //! and returns a sum over its values and slots. A sample draws each
 //! parameter inside its range and each probe inside the host's bound, or
 //! from a wide spread of finite doubles when there is none. A box sample
@@ -22,6 +24,7 @@
 //! Contents:
 //! - `pub const params_n`, `pub const probes_n`, `pub const Shape = enum`
 //! - `pub const Program = struct` (`deinit`)
+//! - `pub const calls: [6]Air.CallFacts`, `pub fn host(clock: *u32) interp.Calls`
 //! - `pub fn generate(gpa: Allocator, ip: *InternPool, r: std.Random) !Program`
 //! - `pub fn sample(p: *const Program, r: std.Random, args: *[params_n]interp.Value, probes: *[probes_n]f64) void`
 //! - `pub fn sampleBox(p: *const Program, r: std.Random, bound: f64, args: *[params_n]interp.Value, probes: *[probes_n]f64) void`
@@ -37,6 +40,24 @@ const InternPool = @import("intern_pool");
 const Interval = Air.Interval;
 const interp = Air.interp;
 const Inst = Air.Inst;
+
+/// What the passes know of the callees a program calls (`Air.Call.callee`);
+/// callee `calls.len` is past the table, an unknown call.
+pub const calls = [_]Air.CallFacts{
+    .{},
+    .{ .range = .positive, .invariant = true },
+    .{ .range = .non_negative, .timepoint = true },
+    .{ .range = .unit, .invariant = true },
+    .{ .range = .finite },
+    .{ .range = .int, .invariant = true },
+};
+
+/// The host's answers to `calls`, for `interp.Inputs.calls`. `clock`
+/// advances with every call, and a callee not `invariant` reads it: its
+/// value moves from one call to the next, as a simulator's may.
+pub fn host(clock: *u32) interp.Calls {
+    return .{ .ctx = clock, .value = hostValue };
+}
 
 /// Real parameters (`arg` 0..2) and probes (`probe` 0..1) a program reads.
 pub const params_n = 3;
@@ -122,7 +143,7 @@ const Gen = struct {
         for (0..n) |_| {
             if (g.made >= statements_max) return;
             g.made += 1;
-            const pick = g.r.uintLessThan(u8, 14);
+            const pick = g.r.uintLessThan(u8, 15);
             switch (pick) {
                 0, 1, 2 => try g.reals.append(g.gpa, try g.un(body, unary_ops[g.r.uintLessThan(usize, unary_ops.len)], try g.real())),
                 3, 4 => try g.reals.append(g.gpa, try g.bin(body, binary_ops[g.r.uintLessThan(usize, binary_ops.len)], try g.real(), try g.real())),
@@ -138,6 +159,7 @@ const Gen = struct {
                 11 => if (depth < depth_max) try g.loop(body, depth),
                 12 => try g.element(body),
                 13 => try g.version(body),
+                14 => try g.call(body),
                 else => unreachable,
             }
         }
@@ -180,6 +202,19 @@ const Gen = struct {
         }
         const e = try g.bin(body, if (ints) .iload else .fload, v, try g.int());
         try (if (ints) &g.ints else &g.reals).append(g.gpa, e);
+    }
+
+    /// A call of a `calls` callee, or of the unknown one past them, over
+    /// up to two real or integer arguments, typed real or integer.
+    fn call(g: *Gen, body: *std.ArrayList(Inst.Index)) !void {
+        var args: [2]Inst.Ref = undefined;
+        const n = g.r.uintLessThan(u32, args.len + 1);
+        for (args[0..n]) |*a| a.* = if (g.r.uintLessThan(u8, 4) == 0) try g.int() else try g.real();
+        const at = try g.b.addExtra(g.gpa, Air.Call{ .callee = g.r.uintLessThan(u32, calls.len + 1), .args_len = n });
+        try g.b.extra.appendSlice(g.gpa, @ptrCast(args[0..n]));
+        const is_int = g.r.uintLessThan(u8, 4) == 0;
+        const v = try g.add(body, .{ .tag = .call, .data = .{ .ty_pl = .{ .ty = if (is_int) .integer_type else .real_type, .payload = at } } });
+        try (if (is_int) &g.ints else &g.reals).append(g.gpa, v);
     }
 
     fn eload(g: *Gen, body: *std.ArrayList(Inst.Index), index: Inst.Ref) !Inst.Ref {
@@ -335,6 +370,34 @@ pub fn ranges(s: Shape) []const Interval.Range {
 }
 
 // ---- private ----
+
+/// Each callee's value over the sum of its arguments, read off the
+/// callee's row by hand (not through `Interval.call`): an `invariant`
+/// callee's a function of the arguments alone, the rest's of the clock too;
+/// inside the row's range, and reaching its ends (0, the huge, inf and NaN
+/// where the range admits them).
+fn hostValue(ctx: *anyopaque, callee: u32, args: []const interp.Value) interp.Error!interp.Value {
+    assert(callee <= calls.len);
+    const clock: *u32 = @ptrCast(@alignCast(ctx));
+    clock.* +%= 1;
+    const t: f64 = @floatFromInt(clock.* % 3);
+    var x: f64 = 0;
+    for (args) |a| x += switch (a) {
+        .real => |v| v,
+        .int => |v| @floatFromInt(v),
+        .array, .str => unreachable, // the generator passes numbers
+    };
+    const finite = math.isFinite(x);
+    return switch (callee) {
+        0 => .{ .real = 1 / (x - t) },
+        1 => .{ .real = if (finite and x != 0) @abs(x) else 1 },
+        2 => .{ .real = if (finite) @abs(x) + t else t },
+        3 => .{ .int = @intFromBool(x > 0) },
+        4 => .{ .real = if (finite) x + t else t },
+        5 => .{ .int = if (finite) math.lossyCast(i64, x) else 0 },
+        else => .{ .real = x + t }, // else: the unknown callee past the table
+    };
+}
 
 /// A finite double from a wide spread: small, log-uniform, and the edges.
 fn wide(r: std.Random) f64 {

@@ -21,7 +21,7 @@
 //! - `pub const Queue`, `pub const Server` (the children)
 //! - `pub const Backend`, `Module`, `Split`, `Piece`, `Command`, `argv`, `strip` (from `link/Zig.zig`)
 //! - `pub const Output`, `Tree`, `TreeError`, `writeTree`, `fileStem` (from `link/tree.zig`)
-//! - `pub const runtime_modules`, `treeOf`, `batch_argv0`, `Staged`, `StageError`, `buildExe`, `stage`, `buildBatch` (from `link/exe.zig`)
+//! - `pub const batch_argv0`, `Staged`, `StageError`, `buildExe`, `stage`, `buildBatch` (from `link/exe.zig`)
 //! - `pub const Verdict`, `CheckError`, `typeCheck`, `printDoesNotCompile` (from `link/check.zig`)
 
 const Zig = @import("link/Zig.zig");
@@ -72,11 +72,6 @@ pub const writeTree = tree.writeTree;
 /// A module name as a file-name stem: kept when short and plain, else a
 /// plain prefix and a hash, so any §2.8.1 escaped name is a legal file name.
 pub const fileStem = tree.fileStem;
-/// The `sim` runtime's module rows, roots relative to the VerA tree; must
-/// match build.zig's `module_specs` for `sim` and what it imports.
-pub const runtime_modules = exe.runtime_modules;
-/// The VerA tree a `contract` root sits in (`<tree>/lib/contract.zig`).
-pub const treeOf = exe.treeOf;
 /// The `argv[0]` prefix a batch binary dispatches on.
 pub const batch_argv0 = exe.batch_argv0;
 /// A testbench's module files on disk.

@@ -7,7 +7,7 @@
 //!
 //! Contents:
 //! - `pub const Output = struct`
-//! - `pub const Tree = struct { work_dir, name, engine }`
+//! - `pub const Tree = struct { work_dir, name }`
 //! - `pub const TreeError`
 //! - `pub const units_max: u32`
 //! - `pub fn writeTree(gpa: Allocator, io: Io, tree: Tree, device: Output) TreeError!u32`
@@ -66,8 +66,6 @@ pub const Tree = struct {
     work_dir: []const u8,
     /// The device name the shim exports the device under.
     name: []const u8,
-    /// Whether the library links `sim`'s prebuilt engine object.
-    engine: Zig.Engine = .none,
 };
 
 /// Every way `writeIfChanged` fails: the file could not be written. A read
@@ -138,7 +136,7 @@ pub fn writeTree(gpa: Allocator, io: Io, tree: Tree, device: Output) TreeError!u
     defer dir.close(io);
 
     var writes: u32 = 0;
-    const shim_text = try Zig.deviceShim(gpa, tree.name, tree.engine);
+    const shim_text = try Zig.deviceShim(gpa, tree.name);
     defer gpa.free(shim_text);
     writes += @intFromBool(try writeIfChanged(gpa, io, dir, "shim.zig", shim_text));
 
@@ -366,7 +364,7 @@ test "writeTree writes an un-split device alone, and rewrites only what changed"
     defer tmp.cleanup();
     const work = try gpa.print(".zig-cache/tmp/{s}", .{tmp.sub_path});
     defer gpa.free(work);
-    var tree: Tree = .{ .work_dir = work, .name = "testdev" };
+    const tree: Tree = .{ .work_dir = work, .name = "testdev" };
 
     // shim.zig + device.zig, then nothing.
     try std.testing.expectEqual(@as(u32, 2), try writeTree(gpa, io, tree, .{ .text = "abcdef" }));
@@ -377,13 +375,6 @@ test "writeTree writes an un-split device alone, and rewrites only what changed"
     const dev = try tmp.dir.readFileAlloc(io, "device.zig", gpa, .limited(64));
     defer gpa.free(dev);
     try std.testing.expectEqualStrings("abc", dev);
-
-    // Linking an engine changes the shim alone.
-    tree.engine = .prebuilt;
-    try std.testing.expectEqual(@as(u32, 1), try writeTree(gpa, io, tree, .{ .text = "abc" }));
-    const shim_text = try tmp.dir.readFileAlloc(io, "shim.zig", gpa, .limited(4096));
-    defer gpa.free(shim_text);
-    try std.testing.expect(std.mem.find(u8, shim_text, "vera_prebuilt_engine") != null);
 
     // No split, so no helpers file and no unit directory.
     try std.testing.expectError(error.FileNotFound, tmp.dir.statFile(io, "h.zig", .{}));

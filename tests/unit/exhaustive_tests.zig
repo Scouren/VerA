@@ -12,37 +12,15 @@
 const std = @import("std");
 const Io = std.Io;
 const ZigAst = std.zig.Ast;
-const Ast = @import("frontend").Ast;
-const Mir = @import("ir").Mir;
-const op = @import("ir").op;
 const repoRoot = @import("repo_options").repoRoot;
 const vams = @import("vams");
 const std_sim = @import("std_sim");
 
 /// The boundary enums, read from the real types so the registry cannot drift.
 /// A switch is attributed to the FIRST entry whose fields cover all its prong
-/// labels, so an enum whose names overlap an earlier one's comes after it.
-/// `token.Tag` (lexer to parser) is last: its `plus`/`int_literal` overlap
-/// UnaryOp and ExprTag, which keep those switches.
+/// labels, so an enum whose names overlap an earlier one's comes after it:
+/// the widest name set (`vams.Token.Tag`) is last.
 const registry = [_]struct { name: []const u8, fields: []const []const u8 }{
-    .{ .name = "Ast.ExprTag", .fields = @typeInfo(Ast.ExprTag).@"enum".field_names },
-    .{ .name = "Ast.Stmt", .fields = @typeInfo(Ast.Stmt).@"union".field_names },
-    .{ .name = "Ast.BinaryOp", .fields = @typeInfo(Ast.BinaryOp).@"enum".field_names },
-    .{ .name = "Ast.UnaryOp", .fields = @typeInfo(Ast.UnaryOp).@"enum".field_names },
-    .{ .name = "Ast.NetKind", .fields = @typeInfo(Ast.NetKind).@"enum".field_names },
-    .{ .name = "Ast.GateKind", .fields = @typeInfo(Ast.GateKind).@"enum".field_names },
-    .{ .name = "Ast.Direction", .fields = @typeInfo(Ast.Direction).@"enum".field_names },
-    .{ .name = "Ast.Type", .fields = @typeInfo(Ast.Type).@"enum".field_names },
-    .{ .name = "Mir.Opcode", .fields = @typeInfo(Mir.Opcode).@"enum".field_names },
-    .{ .name = "Mir.OpClass", .fields = @typeInfo(Mir.OpClass).@"enum".field_names },
-    .{ .name = "Mir.DefKind", .fields = @typeInfo(Mir.DefKind).@"enum".field_names },
-    .{ .name = "op.OpKind", .fields = @typeInfo(op.OpKind).@"enum".field_names },
-    // After OpKind: its `ddt`/`cross` overlap OpKind, which keeps those switches.
-    .{ .name = "Mir.Callee", .fields = @typeInfo(Mir.Callee).@"enum".field_names },
-    .{ .name = "pp_directive.Directive", .fields = @typeInfo(@import("frontend").pp_directive.Directive).@"enum".field_names },
-    .{ .name = "token.Tag", .fields = @typeInfo(@import("frontend").token.Tag).@"enum".field_names },
-    // The new modules' boundary enums (research/plan/switch.md P2): first
-    // match wins, so the widest name set comes last.
     .{ .name = "vams.Ast.Node.Tag", .fields = @typeInfo(vams.Ast.Node.Tag).@"enum".field_names },
     .{ .name = "vams.Vir.Inst.Tag", .fields = @typeInfo(vams.Vir.Inst.Tag).@"enum".field_names },
     .{ .name = "vams.SysFn.Tag", .fields = @typeInfo(vams.SysFn.Tag).@"enum".field_names },

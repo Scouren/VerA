@@ -6,11 +6,9 @@
 //! the text it builds.
 //!
 //! Contents:
-//! - `pub const runtime_modules: [5]Module`
 //! - `pub const StageError`
 //! - `pub const Staged = struct { root: []const u8, device: []const u8 }`
 //! - `pub const batch_argv0 = "vera-batch-"`
-//! - `pub fn treeOf(contract: []const u8) []const u8`
 //! - `pub fn buildExe(f: File, gpa: Allocator, io: Io, q: *Queue, device: ?[]const u8, runner: []const u8) File.Error!File.Artifact`
 //! - `pub fn stage(f: File, arena: Allocator, io: Io, device: []const u8, runner: []const u8) StageError!Staged`
 //! - `pub fn buildBatch(f: File, gpa: Allocator, io: Io, q: *Queue, members: []const Staged) File.Error!File.Artifact`
@@ -26,19 +24,6 @@ const tree = @import("tree.zig");
 const Queue = @import("Queue.zig");
 const Server = @import("Server.zig");
 const Module = Zig.Module;
-
-/// The modules an emitted executable or a `.v` device links beside
-/// `contract`: build.zig's `module_specs` rows for `sim` and what it imports.
-/// Each root is relative to the VerA tree the contract sits in (`treeOf`),
-/// which is what `vera` writes under its work directory (`src/main.zig`'s
-/// `simTree`).
-pub const runtime_modules = [_]Module{
-    .{ .name = "sim", .root = "lib/sim/root.zig", .deps = &.{ "contract", "base", "diag", "frontend", "kernels" } },
-    .{ .name = "base", .root = "lib/base/root.zig" },
-    .{ .name = "diag", .root = "lib/diag/root.zig" },
-    .{ .name = "frontend", .root = "lib/frontend/root.zig", .deps = &.{ "base", "diag", "kernels" } },
-    .{ .name = "kernels", .root = "lib/kernels/root.zig", .deps = &.{"contract"} },
-};
 
 /// Every way `stage` fails: a module file could not be written. Files
 /// written before the failure stay.
@@ -57,14 +42,6 @@ pub const batch_argv0 = "vera-batch-";
 
 /// The compiler cache every testbench build shares, relative to the cwd.
 const cache_dir = ".zig-cache";
-
-/// Returns the VerA tree a `contract` root sits in, `<tree>` of
-/// `<tree>/lib/contract.zig`, as a slice of `contract`.
-pub fn treeOf(contract: []const u8) []const u8 {
-    const root = std.fs.path.dirname(std.fs.path.dirname(contract) orelse ".") orelse ".";
-    assert(root.len > 0);
-    return root;
-}
 
 /// Builds the device and the runner into one native binary at `f.out_path`
 /// or `<f.work_dir>/<name>`, through `q`: a `.exe` file is an executable, a
@@ -293,9 +270,4 @@ test moduleNames {
     try std.testing.expectEqualStrings("sim", with[2]);
     const without = try moduleNames(arena_state.allocator(), &mods, false);
     try std.testing.expectEqualStrings("contract", without[0]);
-}
-
-test treeOf {
-    try std.testing.expectEqualStrings("a/b", treeOf("a/b/lib/contract.zig"));
-    try std.testing.expectEqualStrings(".", treeOf("lib/contract.zig"));
 }

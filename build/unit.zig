@@ -67,6 +67,11 @@ pub fn add(g: Graph) Added {
     all_step.dependOn(&zrunner_test.step);
     test_step.dependOn(&b.addRunArtifact(zrunner_test).step);
 
+    // `vpi_rt`'s call side, its own root: the one below leaves `vpi_rt` out.
+    const vneg_mod = m.make("tests/unit/vpi_negative_tests.zig", &.{.{ .name = "vpi_rt", .module = byName(g.mods, "vpi_rt") }});
+    const vneg_run = testRun(b, "vpi_negative", vneg_mod, runner, results_dir);
+    test_step.dependOn(&vneg_run.step);
+    b.step("test-vpi_negative", "Run tests/unit/vpi_negative_tests.zig (a VPI library's bad answers, in process) only").dependOn(&vneg_run.step);
     // Not `vpi_rt`: its C half needs the library's Zig, which only its own tests and host link.
     var unit_mods: std.ArrayList(Import) = .empty;
     for (mods) |mod| if (!std.mem.eql(u8, mod.name, "vpi_rt")) unit_mods.append(b.allocator, mod) catch @panic("OOM");

@@ -3,13 +3,12 @@
 //! write the device tree, one `build_obj` per device part when split, then
 //! `link`, every child through the caller's `Queue`; a finished library is
 //! keyed in `std.Build.Cache` (`File.cache_dir`) by every input that decides
-//! its bytes (Zig's `Compilation.updateCObject` pattern). Also the prebuilt
-//! engine object (`buildEngine`, Zig's `Compilation.buildRt`). The host owns
+//! its bytes (Zig's `Compilation.updateCObject` pattern). The host owns
 //! dlopen, dlclose and state reset; a fresh path per generation gives it a
 //! fresh inode. Cites §8.3's device-side ABI and no other clause.
 //!
 //! Contents:
-//! - fields `kind`, `work_dir`, `name`, `optimize`, `modules`, `backend`, `zig_exe`, `debug_info`, `strip`, `target`, `split`, `engine`, `cache_dir`, `out_path`, `check_pause`
+//! - fields `kind`, `work_dir`, `name`, `optimize`, `modules`, `backend`, `zig_exe`, `debug_info`, `strip`, `target`, `split`, `cache_dir`, `out_path`, `check_pause`
 //! - `pub const Kind = enum { so, osdi, exe, check }`
 //! - `pub const Artifact = union(enum) { ok: []u8, failed: std.zig.ErrorBundle }`, `Artifact.deinit`
 //! - `pub const Error`
@@ -17,7 +16,6 @@
 //! - `pub const split_min_bytes: usize`
 //! - `pub fn flush(f: File, gpa: Allocator, io: Io, q: *Queue, device: Output, generation: u32) Error!Artifact`
 //! - `pub fn plan(arena: Allocator, split: bool, chunks: u32) Allocator.Error![]const Task`
-//! - `pub fn buildEngine(f: File, gpa: Allocator, io: Io, q: *Queue, cache_dir: []const u8) Error!Artifact`
 //! - `pub fn backendOf(f: File) Backend`
 //! - `pub fn stripOf(f: File) bool`
 
@@ -52,7 +50,7 @@ optimize: std.lang.Optimize,
 /// imports it) and `dyn`, whose root exposes
 /// `pub fn exportDevice(comptime D: type, comptime name: []const u8) void`
 /// and may expose `exportDevicePart` (`contract.DevicePart`). A testbench
-/// needs `contract`, plus `runtime_modules` when it runs on `sim`.
+/// needs `contract`.
 modules: []const Module,
 /// Null is `Backend.auto(optimize, <this host>)`.
 backend: ?Backend = null,
@@ -71,13 +69,9 @@ strip: ?bool = null,
 /// detected native target, which inside a Nix sandbox is musl.
 target: ?[]const u8 = null,
 split: Split = .by_size,
-/// A `.v` device's prebuilt engine object (`buildEngine`): linked in,
-/// and the shim declares `vera_prebuilt_engine`.
-engine: ?[]const u8 = null,
 /// A directory of finished libraries keyed by every input that decides
 /// their bytes: a flush whose key is there copies the library instead of
-/// compiling, whatever its `work_dir`. Not used with `engine`, a prebuilt
-/// object outside the key.
+/// compiling, whatever its `work_dir`.
 cache_dir: ?[]const u8 = null,
 /// A testbench's binary path instead of `<work_dir>/<name>`.
 out_path: ?[]const u8 = null,
@@ -94,8 +88,8 @@ pub const Kind = enum { so, osdi, exe, check };
 /// A build's outcome. Either payload is owned by the `gpa` the build was
 /// given; free it with `deinit`.
 pub const Artifact = union(enum) {
-    /// The built file's path: a library's fresh generation path, the engine
-    /// object in its cache directory, or a testbench binary.
+    /// The built file's path: a library's fresh generation path or a
+    /// testbench binary.
     ok: []u8,
     /// The compiler's report on the generated code.
     failed: std.zig.ErrorBundle,
@@ -179,7 +173,7 @@ const Stored = struct {
 
 /// Builds `device` cold into `<f.work_dir>/lib<f.name>.<generation>.so` as
 /// this target spells a library, every child through `q`. With
-/// `f.cache_dir` (and no `f.engine`) a flush whose key is cached copies that
+/// `f.cache_dir` a flush whose key is cached copies that
 /// library instead, and a fresh build is stored there. Caller owns the
 /// result and frees it with `Artifact.deinit` and `gpa`. Fails as `Error`
 /// says; a compile error in the generated code is `.failed`, not an error.
@@ -196,7 +190,7 @@ pub fn flush(f: File, gpa: Allocator, io: Io, q: *Queue, device: Output, generat
 
     // The manifest stays locked through the build, so a concurrent flush of
     // the same key waits for this one's library instead of building it too.
-    const stored: ?*Stored = if (f.cache_dir != null and f.engine == null) try cacheOpen(gpa, io, arena, f, device, split) else null;
+    const stored: ?*Stored = if (f.cache_dir != null) try cacheOpen(gpa, io, arena, f, device, split) else null;
     defer if (stored) |s| s.close(io);
     // A hit whose entry is gone (R2b, research/builds.md): `stale` names it
     // so the rebuild below re-populates that exact digest instead of
@@ -223,14 +217,13 @@ pub fn flush(f: File, gpa: Allocator, io: Io, q: *Queue, device: Output, generat
     assert(tasks[tasks.len - 1] == .link);
     const objs = tasks[1 .. tasks.len - 1];
 
-    const engine: Zig.Engine = if (f.engine != null) .prebuilt else .none;
-    _ = try tree.writeTree(gpa, io, .{ .work_dir = f.work_dir, .name = f.name, .engine = engine }, device);
+    _ = try tree.writeTree(gpa, io, .{ .work_dir = f.work_dir, .name = f.name }, device);
     if (split) {
         var dir = try Io.Dir.cwd().openDir(io, f.work_dir, .{});
         defer dir.close(io);
         const setup: Zig.Setup = if (device.setup_chunks != 0) .chunked else .whole;
         for (objs) |t| {
-            const text = try Zig.pieceShim(arena, f.name, t.build_obj, engine, setup);
+            const text = try Zig.pieceShim(arena, f.name, t.build_obj, setup);
             _ = try tree.writeIfChanged(gpa, io, dir, try Zig.shimName(arena, t.build_obj), text);
         }
     }
@@ -292,67 +285,6 @@ pub fn plan(arena: Allocator, split: bool, chunks: u32) Allocator.Error![]const 
     return tasks;
 }
 
-/// Builds `sim`'s design-independent runtime (`rt/engine.zig`) as a
-/// position-independent object for `File.engine`, with `f`'s compiler,
-/// optimize mode, backend, `-fstrip` and modules (`dyn` aside), under
-/// `cache_dir`, through `q`. Every device built with the same of each
-/// shares one object: the compiler's own cache keys it on its version, the
-/// target and CPU, every flag, and the path and content of every source
-/// file reached (compiler_rt's prebuilt-object strategy, Zig's
-/// `Compilation.buildRt`). A stale object cannot be linked: the engine's
-/// symbol names carry its layout hash (`engine.tag`). Caller owns the result
-/// and frees it with `Artifact.deinit` and `gpa`. Fails as `Error` says.
-/// Asserts that `cache_dir` is not empty.
-pub fn buildEngine(f: File, gpa: Allocator, io: Io, q: *Queue, cache_dir: []const u8) Error!Artifact {
-    assert(cache_dir.len > 0);
-    assert(f.name.len > 0);
-    var arena_state: std.heap.ArenaAllocator = .init(gpa);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-
-    const cwd: Io.Dir = .cwd();
-    try cwd.createDirPath(io, cache_dir);
-    // Named by its content, so it is written once and never changes.
-    const name = comptime std.fmt.comptimePrint("vera_engine_{x:0>16}.zig", .{std.hash.Wyhash.hash(0, Zig.engine_root)});
-    const root = try std.fs.path.join(arena, &.{ cache_dir, name });
-    cwd.access(io, root, .{}) catch |err| switch (err) {
-        error.FileNotFound => {
-            // Atomic: a concurrent `vera` never reads half the file.
-            var af = try cwd.createFileAtomic(io, root, .{ .replace = true });
-            defer af.deinit(io);
-            try af.file.writeStreamingAll(io, Zig.engine_root);
-            try af.replace(io);
-        },
-        else => |e| return e,
-    };
-
-    var modules: std.ArrayList(Module) = .empty;
-    try modules.append(arena, .{ .name = "root", .root = root, .deps = &.{"sim"} });
-    for (f.modules) |m| if (!std.mem.eql(u8, m.name, "dyn")) try modules.append(arena, m);
-    var flags: std.ArrayList([]const u8) = .empty;
-    try flags.appendSlice(arena, backendOf(f).flags());
-    if (stripOf(f)) try flags.append(arena, "-fstrip");
-    const a = try Zig.argv(arena, .{
-        .zig_exe = f.zig_exe,
-        .verb = "build-obj",
-        .kind = &.{"-fPIC"},
-        .optimize = f.optimize,
-        .name = "vera_engine",
-        .cache_dir = cache_dir,
-        .libc = true,
-        .target = f.target,
-        .flags = flags.items,
-        .modules = modules.items,
-    });
-    var done: [1]Server.Done = undefined;
-    if (try q.run(gpa, io, arena, &.{a}, &done)) |b| return .{ .failed = b };
-    const object = try std.fs.path.join(gpa, &.{
-        cache_dir, "o", &Cache.binToHex(done[0].digest orelse return error.NoArtifact), "vera_engine" ++ comptime builtin.target.ofmt.fileExt(builtin.target.cpu.arch),
-    });
-    assert(std.mem.startsWith(u8, object, cache_dir));
-    return .{ .ok = object };
-}
-
 /// `backend`, or `Backend.auto` for the optimize mode on this host.
 pub fn backendOf(f: File) Backend {
     return f.backend orelse Backend.auto(f.optimize, builtin.target.cpu.arch);
@@ -379,7 +311,7 @@ fn splits(f: File, device: Output) bool {
 
 /// Returns the `zig build-lib` of the whole library, rooted at `shim.zig`,
 /// or for a piece `p` the `zig build-obj` of `shim_<p>.zig` into
-/// `<name>_<p>.o`. Only the whole library takes `f.engine`.
+/// `<name>_<p>.o`.
 fn libraryArgv(arena: Allocator, f: File, p: ?Piece) Allocator.Error![]const []const u8 {
     assert(f.name.len > 0);
     assert(f.work_dir.len > 0);
@@ -396,7 +328,6 @@ fn libraryArgv(arena: Allocator, f: File, p: ?Piece) Allocator.Error![]const []c
     // unit/units: "exported symbols differ: old 1, new 35").
     if (backend == .self_hosted and host == .self_hosted) try flags.append(arena, "-fincremental");
     if (stripOf(f)) try flags.append(arena, "-fstrip");
-    if (p == null) if (f.engine) |e| try flags.append(arena, e);
 
     const names = try arena.alloc([]const u8, f.modules.len + 1);
     for (names[0..f.modules.len], f.modules) |*n, m| n.* = m.name;
@@ -422,7 +353,7 @@ fn libraryArgv(arena: Allocator, f: File, p: ?Piece) Allocator.Error![]const []c
 }
 
 /// Returns the `zig build-lib -dynamic` that links a split build's
-/// `objects` (and `f.engine`) into the library. The link takes `-O` and
+/// `objects` into the library. The link takes `-O` and
 /// `-fstrip` for the compiler_rt it adds; no Zig root module brings
 /// start.zig's `_DllMainCRTStartup`, which a Windows DLL otherwise needs.
 fn linkArgv(arena: Allocator, f: File, objects: []const []const u8) Allocator.Error![]const []const u8 {
@@ -430,7 +361,6 @@ fn linkArgv(arena: Allocator, f: File, objects: []const []const u8) Allocator.Er
     var flags: std.ArrayList([]const u8) = .empty;
     if (stripOf(f)) try flags.append(arena, "-fstrip");
     try flags.appendSlice(arena, objects);
-    if (f.engine) |e| try flags.append(arena, e);
     assert(flags.items.len >= objects.len);
     return Zig.argv(arena, .{
         .zig_exe = f.zig_exe,

@@ -51,32 +51,16 @@ pub const module_specs = [_]struct {
     .{ .name = "vams", .path = "lib/std/vams.zig" },
     .{ .name = "intern_pool", .path = "src/InternPool.zig" },
     .{ .name = "air", .path = "src/Air.zig", .imports = &.{ "intern_pool", "vams", "std_kernels" } },
-    .{ .name = "base", .path = "lib/base/root.zig" },
-    .{ .name = "kernels", .path = "lib/kernels/root.zig", .imports = &.{"contract"} },
     .{ .name = "std_sim", .path = "lib/std/sim.zig", .imports = &.{ "std_kernels", "contract", "vams" } },
     // The new VPI library's routines (`libvera-vpi.a`, build/vpi.zig).
     .{ .name = "vpi_rt", .path = "lib/vpi/root.zig", .imports = &.{ "vpi_table", "vpi_user", "std_sim", "std_kernels", "contract", "vams" }, .c = "lib/vpi/varargs.c", .libc = true },
     .{ .name = "sema", .path = "src/sema_root.zig", .imports = &.{ "vams", "intern_pool", "air", "std_sim", "std_kernels" } },
-    .{ .name = "diag", .path = "lib/diag/root.zig" },
     .{ .name = "dynlib", .path = "src/dynlib.zig" },
     .{ .name = "link", .path = "src/link.zig", .imports = &.{ "contract", "dynlib" } },
     // The Zig device backend (docs/rewrite/codegen.md): Air + Air.Device in, device text out.
     .{ .name = "codegen", .path = "src/codegen.zig", .imports = &.{ "air", "intern_pool", "vams", "sema", "std_kernels", "std_sim", "contract", "link", "vpi_table", "vpi_user" } },
     // The rewrite's spine (docs/rewrite/comp.md): `vera`'s Compilation.
     .{ .name = "comp", .path = "src/next/Compilation.zig", .imports = &.{ "vams", "intern_pool", "air", "sema", "std_sim", "codegen", "link" } },
-    .{ .name = "frontend", .path = "lib/frontend/root.zig", .imports = &.{ "base", "diag", "kernels" } },
-    .{ .name = "elab", .path = "src/elab/root.zig", .imports = &.{ "base", "diag", "frontend", "kernels" } },
-    .{ .name = "ir", .path = "src/ir/root.zig", .imports = &.{ "base", "diag", "kernels" } },
-    .{ .name = "analog", .path = "src/analog/root.zig", .imports = &.{ "diag", "frontend", "elab", "ir", "kernels" } },
-    .{ .name = "prove", .path = "src/prove/root.zig", .imports = &.{ "diag", "ir", "contract" } },
-    .{ .name = "zigbuild", .path = "src/zigbuild/root.zig", .imports = &.{ "contract", "dynlib" } },
-    .{ .name = "device", .path = "src/codegen/device/root.zig", .imports = &.{ "diag", "dynlib", "frontend", "ir", "analog", "prove", "kernels", "zigbuild" } },
-    .{ .name = "verilog", .path = "src/codegen/verilog/root.zig", .imports = &.{"ir"} },
-    .{ .name = "exe", .path = "src/codegen/exe/root.zig", .imports = &.{ "diag", "frontend", "ir" } },
-    .{ .name = "vera", .path = "src/Compilation.zig", .imports = &.{ "base", "diag", "frontend", "elab", "ir", "analog", "prove", "device", "verilog", "exe", "kernels", "zigbuild" } },
-    .{ .name = "sim", .path = "lib/sim/root.zig", .imports = &.{ "contract", "base", "diag", "frontend", "kernels" } },
-    .{ .name = "digital", .path = "src/codegen/digital/root.zig", .imports = &.{ "sim", "frontend", "diag", "contract", "kernels", "base" } },
-    .{ .name = "vpi", .path = "src/vpi/root.zig", .imports = &.{ "frontend", "elab", "ir", "vera", "sim" }, .c = "src/vpi/varargs.c" },
 };
 
 pub const M = struct {
@@ -142,9 +126,9 @@ pub fn cliExe(b: *Build, target: Build.ResolvedTarget, optimize: std.lang.Optimi
 }
 
 /// `files`: every source under `lib/`, the tree `vera --emit-exe` and
-/// `--emit-so` build against: the runtime (`sim`), the contract, the OSDI dyn
-/// and the modules they import. `src/main.zig`'s `simTree` writes it out;
-/// `src/vpi/host.zig` writes the contract's files beside a VPI device.
+/// `--emit-so` build against: the runtime (`lib/std`), the contract, the OSDI
+/// dyn and the modules they import. `src/next/main.zig` writes it out;
+/// `src/vpi_host.zig` writes the contract's files beside a VPI device.
 pub fn simSources(b: *Build) *Module {
     const wf = b.addWriteFiles();
     var root: std.Io.Writer.Allocating = .init(b.allocator);
@@ -187,22 +171,15 @@ pub fn gomputeSources(b: *Build) *Module {
 /// On Linux, a module whose tests load a library (it is `dynlib` or imports
 /// it) links glibc in the twin, so `std.DynLib` is `dlopen` (src/dynlib.zig
 /// refuses std's ElfDynLib, which applies no relocations); `vera` shares the
-/// module and links no libc. `elab`'s twin gets the two Annex F conformance
-/// fixtures its `segment.zig` tests embed, so the exported module never
-/// names a file of the test submodule.
+/// module and links no libc.
 pub fn testRoot(b: *Build, mod: Import) *Module {
     const m = mod.module;
-    const elab = std.mem.eql(u8, mod.name, "elab");
     const dl = m.resolved_target.?.result.os.tag == .linux and
         (std.mem.eql(u8, mod.name, "dynlib") or m.import_table.get("dynlib") != null);
-    if (!elab and !dl) return m;
+    if (!dl) return m;
     const twin = b.createModule(.{ .root_source_file = m.root_source_file, .target = m.resolved_target, .optimize = m.optimize, .link_libc = dl });
     var it = m.import_table.iterator();
     while (it.next()) |e| twin.addImport(e.key_ptr.*, e.value_ptr.*);
-    if (elab) {
-        twin.addAnonymousImport("resolution_unknown_fixture", .{ .root_source_file = b.path("tests/conformance/tests/verilog-ams/annex_f_resolution/detail_resolution_unknown_after_bottom_up.va") });
-        twin.addAnonymousImport("resolution_digital_parent_fixture", .{ .root_source_file = b.path("tests/conformance/tests/verilog-ams/annex_f_resolution/detail_resolution_digital_parent.va") });
-    }
     return twin;
 }
 

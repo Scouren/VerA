@@ -73,7 +73,7 @@ pub fn add(g: Graph) void {
     const diffs = [_]Diff{
         .{ .step = "test-air-passes", .root = "tests/differential/air_passes.zig", .what = "the Air passes (Interval, Float, Legalize, Setup) against Air's interpreter over generated programs", .imports = &.{ "air", "intern_pool", "vams" } },
         .{ .step = "test-vpi-value", .root = "tests/differential/vpi_value.zig", .what = "lib/vpi's Table 12-4 text on seeded random four-state values in every string format, held to tests/vpi_value.sha256", .imports = &.{ "value_text", "vpi_user" }, .libc = true, .reads = &.{"tests/vpi_value.sha256"} },
-        .{ .step = "test-devices", .root = "tests/differential/codegen.zig", .what = "every fixture's device built and run: against itself (revert, central difference, contract.validate), its versioned twin (bit for bit outside the box) and the host-only relation (a write to a non-card row changes nothing)", .imports = &.{ "sema", "air", "intern_pool", "vams", "codegen", "link", "dynlib", "frontend", "diag", "contract" }, .libc = true, .tree = .side_effects },
+        .{ .step = "test-devices", .root = "tests/differential/codegen.zig", .what = "every fixture's device built and run: against itself (revert, central difference, contract.validate), its versioned twin (bit for bit outside the box) and the host-only relation (a write to a non-card row changes nothing)", .imports = &.{ "sema", "air", "intern_pool", "vams", "codegen", "link", "dynlib", "contract" }, .libc = true, .tree = .side_effects },
         .{ .step = "test-air-ref", .root = "tests/differential/air_ref.zig", .what = "Air's interpreter against the f128 reference (exp, pow, tan, log10) and structured control against independent models", .imports = &.{ "air", "intern_pool" } },
         .{ .step = "test-link-jobs", .root = "tests/differential/link_jobs.zig", .what = "link.File.flush at 1 job and at N: the same stripped bytes, the same failure texts, every export resolved", .imports = &.{ "link", "dynlib", "contract" }, .libc = true, .emit_zig = &.{ "tests/osdi/resistor.va", "tests/osdi/diode.va", "tests/osdi/mixed.va" }, .tree = .side_effects },
     };
@@ -179,7 +179,7 @@ fn codegenHosts(g: Graph, step: *Build.Step) void {
         .{ .host = "tests/host/timer_host.zig", .va = "tests/conformance/tests/verilog-a/ch05_analog_behavior/timer_body_context_controls.va" },
         .{ .host = "tests/host/timer_host.zig", .va = "tests/conformance/tests/verilog-a/ch05_analog_behavior/timer_body_constant_effect_controls.va" },
     };
-    const names = [_][]const u8{ "sema", "air", "intern_pool", "vams", "codegen", "frontend", "diag" };
+    const names = [_][]const u8{ "sema", "air", "intern_pool", "vams", "codegen" };
     var imports: [names.len]Build.Module.Import = undefined;
     for (&imports, names) |*i, n| i.* = .{ .name = n, .module = byName(g.mods, n) };
     const gen = b.addExecutable(.{ .name = "codegen-device", .root_module = g.m.make("tests/differential/codegen/device_gen.zig", &imports) });
@@ -211,7 +211,7 @@ fn codegenHosts(g: Graph, step: *Build.Step) void {
 /// evaluation time (AGENTS.md: a speed claim cites a benchmark).
 fn benchFast(g: Graph) void {
     const b = g.b;
-    const names = [_][]const u8{ "sema", "air", "intern_pool", "vams", "codegen", "frontend", "diag" };
+    const names = [_][]const u8{ "sema", "air", "intern_pool", "vams", "codegen" };
     var imports: [names.len]Build.Module.Import = undefined;
     for (&imports, names) |*i, n| i.* = .{ .name = n, .module = byName(g.mods, n) };
     const gen = b.addExecutable(.{ .name = "bench-device", .root_module = g.m.make("tests/differential/codegen/device_gen.zig", &imports) });

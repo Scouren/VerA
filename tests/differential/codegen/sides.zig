@@ -1,8 +1,7 @@
 //! test-devices' device of one fixture: the preprocessor's text through
 //! vams, Sema, `Air.Float` over `codegen.floatRoots`, `codegen.generate`
 //! strict and versioned, with the card the oracle draws parameters from.
-//! The preprocessor is `lib/frontend`'s, as when the old pipeline was the
-//! other side: the recorded digests (`golden-devices`) hold to its text.
+//! The preprocessor is `vams.Preprocessor`, run as the driver runs it.
 //! No LRM clause: the oracle's input, not its judge.
 //!
 //! Contents:
@@ -21,11 +20,8 @@ const sema = @import("sema");
 const Air = @import("air");
 const InternPool = @import("intern_pool");
 const codegen = @import("codegen");
-const frontend = @import("frontend");
-const diag = @import("diag");
 const Zcu = sema.Zcu;
 const Sema = sema.Sema;
-const events = vams.Preprocessor.events;
 
 /// The real parameters a point may move, each near its default inside its
 /// §3.4.2 ranges, and the unknown count.
@@ -135,38 +131,42 @@ pub const Spice = enum { cards, none };
 
 /// The new device's text and card, in `arena`.
 pub fn new(gpa: Allocator, arena: Allocator, io: Io, path: []const u8, source: []const u8, include: []const []const u8, spice: Spice) !New {
-    const bag = try arena.create(diag.Bag);
-    bag.* = .init(arena);
-    const files = try arena.create(frontend.Files);
-    files.* = .init(io, arena);
-    const pp = frontend.preprocessor.process(arena, source, .{
-        .include_dirs = include,
-        .file_name = path,
-        .std_defs = true,
-        .spice_primitives = true,
-        // E.1.1: a testbench's own `//! spice` cards are its netlist, as
-        // `vera-next` reads them (Compilation/frontend.zig `spiceCards`).
-        .spice_netlist = if (spice == .cards) try spiceCards(arena, source) else "",
-        .bag = bag,
-        .files = files,
-    }) catch |e| switch (e) {
-        error.OutOfMemory => return e,
-        error.PreprocessFailed => return .{ .refused = "the preprocessor" },
-    };
-    const text = try arena.dupeSentinel(u8, pp.text, 0);
-    const builtins: u32 = frontend.annex_e.spice_module_count + pp.netlist_modules;
+    var pp: vams.Preprocessor = .init(gpa, .{ .include_dirs = include, .std_defs = true, .spice_primitives = true });
+    defer pp.deinit();
+    // E.1.1: a testbench's own `//! spice` cards are its netlist, as `vera`
+    // reads them (Compilation/frontend.zig `spiceCards`, `spice`).
+    const cards = if (spice == .cards) try spiceCards(arena, source) else "";
+    var netlist: vams.spice.Netlist = .init(gpa, path, cards);
+    defer netlist.deinit();
+    if (cards.len != 0) {
+        var reads: u32 = 0;
+        while (try netlist.run()) |req| : (reads += 1) {
+            if (reads == vams.Preprocessor.files_max) return .{ .refused = "the netlist" };
+            try netlist.answer(Io.Dir.cwd().readFileAlloc(io, req.file.path, arena, .unlimited));
+        }
+        const out = netlist.output();
+        if (out.refusals.len != 0) return .{ .refused = "the netlist" };
+        if (out.modules != 0) try pp.addUnit(netlist_unit, out.text);
+    }
+    try pp.addUnit(path, source);
+    for (netlist.output().hdl) |p| try pp.addUnit(p, Io.Dir.cwd().readFileAlloc(io, p, arena, .unlimited) catch return .{ .refused = "an .HDL file" });
+    var reads: u32 = 0;
+    while (try pp.run()) |req| : (reads += 1) {
+        if (reads == vams.Preprocessor.files_max) return .{ .refused = "the preprocessor" };
+        try pp.answer(Io.Dir.cwd().readFileAlloc(io, req.file.path, arena, .unlimited) catch null);
+    }
+    const pp_out = pp.output();
+    if (pp_out.failed) return .{ .refused = "the preprocessor" };
+    const text = try arena.dupeSentinel(u8, pp_out.text, 0);
     var tree = try vams.Ast.parse(gpa, text, .{ .keywords = .vams_2023 });
     defer tree.deinit(gpa);
     if (tree.errors.len != 0) return .{ .refused = "the parser" };
-    // The old preprocessor's directives, as the new AstGen reads them: an
-    // `unconnected_drive fixture otherwise lowers different unknowns.
-    var vir = try vams.AstGen.generate(gpa, &tree, .{ .directives = try directives(arena, pp.directives) });
+    var vir = try vams.AstGen.generate(gpa, &tree, .{ .directives = pp_out.directives });
     defer vir.deinit(gpa);
+    const builtins = builtinModules(pp_out, &tree, &vir);
     var zcu: Zcu = try .init(gpa);
     defer zcu.deinit();
-    var modules: u32 = 0;
-    for (vir.decls()) |d| modules += @intFromBool(d.kind == .module);
-    _ = try zcu.addFile(path, vir, @min(builtins, modules));
+    _ = try zcu.addFile(path, vir, builtins);
     try Sema.elaborate(&zcu, .{ .roots = .first });
     if (firstError(&zcu)) |c| return .{ .refused = c };
     for (vir.diag.messages()) |m| if (@tagName(vir.diag.message(m).tag.code)[0] == 'E') return .{ .refused = @tagName(vir.diag.message(m).tag.code) };
@@ -201,7 +201,7 @@ pub fn new(gpa: Allocator, arena: Allocator, io: Io, path: []const u8, source: [
     for (f.verdict.modes) |m| optimized += @intFromBool(m == .optimized);
 
     // §9.4/§9.7.3 each site's file and line, as the driver gives them.
-    try sema.locate.placeDisplays(gpa, &zcu.intern_pool, &a.device, a.srcs, SidesPlace{ .tree = &tree, .vir = &vir, .bag = bag });
+    try sema.locate.placeDisplays(gpa, &zcu.intern_pool, &a.device, a.srcs, SidesPlace{ .tree = &tree, .vir = &vir, .out = pp_out });
     var r = try codegen.generate(gpa, .zig, .{ .air = &a.air, .ip = ip, .device = &a.device, .verdict = &f.verdict }, .{ .strict = true });
     defer r.deinit(gpa);
     const box = try boxOf(arena, &f.verdict);
@@ -266,55 +266,41 @@ pub fn picked(rel: []const u8, filter: []const u8) bool {
 // ---- private ----
 
 /// `sema.locate.placeDisplays`' answer for this file's one unit: the call's
-/// token in the preprocessed text, through the old preprocessor's map.
+/// token in the preprocessed text, back in the file it was written in
+/// (Compilation/errors.zig `instLoc`).
 const SidesPlace = struct {
     tree: *const vams.Ast,
     vir: *const vams.Vir,
-    bag: *const diag.Bag,
+    out: vams.Preprocessor.Output,
 
     pub fn place(p: SidesPlace, file: Zcu.File.Index, src: vams.Vir.Inst.Ref) ?sema.locate.Place {
         assert(@backingInt(file) == 0);
         const span = sema.locate.inst(p.tree, p.vir, src) orelse return null;
-        const r = p.bag.map.resolve(span.bytes(p.tree).start);
-        const text = p.bag.fileText(r.file);
-        if (r.offset > text.len) return null;
-        return .{ .name = p.bag.fileName(r.file), .text = text, .offset = r.offset };
+        const r = p.out.resolve(@min(span.bytes(p.tree).start, @as(u32, @intCast(p.out.text.len))));
+        const f = p.out.files[@backingInt(r.file)];
+        const offset = vams.Preprocessor.toSourceOffset(f.marks, r.offset);
+        if (offset > f.source.len) return null;
+        return .{ .name = f.name, .text = f.source, .offset = offset };
     }
 };
 
-/// `src`, the old preprocessor's §10.2/§10.3 and IEEE 1364 §19 directive
-/// events, in the new `events.Directives` shape (each region's value by
-/// name).
-fn directives(arena: Allocator, src: anytype) !events.Directives {
-    const disciplines = try arena.alloc(events.DefaultDiscipline, src.disciplines.len);
-    for (src.disciplines, disciplines) |e, *d| d.* = .{
-        .at = e.at,
-        .qualifier = if (e.qualifier) |q| std.meta.stringToEnum(events.Qualifier, @tagName(q)).? else null,
-        .discipline = e.discipline,
-    };
-    return .{
-        .disciplines = disciplines,
-        .transitions = try regions(?f64, arena, src.transitions),
-        .timescales = try regions(?events.Timescale, arena, src.timescales),
-        .nettypes = try regions(events.NetType, arena, src.nettypes),
-        .cells = try regions(bool, arena, src.cells),
-        .drives = try regions(events.Drive, arena, src.drives),
-    };
-}
+/// The SPICE netlist unit's name, as the driver's (`frontend.zig`).
+const netlist_unit = "spice_netlist.vams";
 
-/// One list of old regions as `events.Region(T)`: an enum by its tag's
-/// name, a timescale field by field, any other value as it is.
-fn regions(comptime T: type, arena: Allocator, src: anytype) ![]const events.Region(T) {
-    const out = try arena.alloc(events.Region(T), src.len);
-    for (src, out) |e, *r| r.* = .{
-        .at = e.at,
-        .value = switch (@typeInfo(T)) {
-            .@"enum" => std.meta.stringToEnum(T, @tagName(e.value)).?,
-            .optional => |o| if (o.child == f64) e.value else if (e.value) |t| events.Timescale{ .unit = t.unit, .precision = t.precision } else null,
-            else => e.value, // else: a bool
-        },
-    };
-    return out;
+/// The leading modules of the unit that come from shipped text: Table
+/// E.1's primitives and the netlist's subcircuits (annex E.2), as the
+/// driver counts them (`frontend.zig` `builtinModules`).
+fn builtinModules(out: vams.Preprocessor.Output, tree: *const vams.Ast, vir: *const vams.Vir) u32 {
+    var n: u32 = 0;
+    for (vir.decls()) |d| {
+        if (d.kind != .module) continue;
+        const data = vir.instructions.items(.data)[@backingInt(d.inst)];
+        const at = tree.tokenStart(tree.nodeMainToken(data.pl_node.src_node));
+        const name = out.files[@backingInt(out.resolve(at).file)].name;
+        if (!std.mem.eql(u8, name, "spice_primitives.vams") and !std.mem.eql(u8, name, netlist_unit)) break;
+        n += 1;
+    }
+    return n;
 }
 
 /// Whether `air` calls a §4.5.11/§4.5.12 filter.

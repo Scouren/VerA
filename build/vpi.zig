@@ -41,7 +41,7 @@ const VpiRun = struct {
 /// the simulator a VPI application links against, its `main` included.
 pub fn library(b: *Build, m: M, mods: []const Import) *Build.Step.Compile {
     var imports: std.ArrayList(Import) = .empty;
-    for ([_][]const u8{ "comp", "codegen", "sema", "vams", "std_sim", "kernels", "contract", "dynlib", "vpi_table", "vpi_rt" }) |name|
+    for ([_][]const u8{ "comp", "codegen", "sema", "vams", "std_sim", "contract", "dynlib", "vpi_table", "vpi_rt" }) |name|
         imports.append(b.allocator, .{ .name = name, .module = byName(mods, name) }) catch @panic("OOM");
     const mod = m.make("src/vpi_host.zig", imports.items);
     mod.link_libc = true;

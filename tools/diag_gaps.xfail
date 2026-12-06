@@ -371,3 +371,24 @@ nospec E0816 # DG10
 misuse tests/conformance/tests/verilog-a/ch04_expressions/ddt_abstol_dynamic_rejected.va # DG7
 misuse tests/conformance/tests/verilog-a/ch04_expressions/idt_abstol_dynamic_rejected.va # DG7
 wording E0512 # lower-codes C2 row c (src/Sema/syscall.zig .event arm, retargets to E0701)
+dead E0132 # FX9: its raise sites were the old pipeline's (R3 deleted them); never renumbered
+dead E0306 # FX9: its raise sites were the old pipeline's (R3 deleted them); never renumbered
+dead E0307 # FX9: its raise sites were the old pipeline's (R3 deleted them); never renumbered
+dead E0311 # FX9: its raise sites were the old pipeline's (R3 deleted them); never renumbered
+dead E1004 # FX9: its raise sites were the old pipeline's (R3 deleted them); never renumbered
+dead E1016 # FX9: its raise sites were the old pipeline's (R3 deleted them); never renumbered
+dead E1019 # FX9: its raise sites were the old pipeline's (R3 deleted them); never renumbered
+dead E1020 # FX9: its raise sites were the old pipeline's (R3 deleted them); never renumbered
+dead E1021 # FX9: its raise sites were the old pipeline's (R3 deleted them); never renumbered
+dead E1022 # FX9: its raise sites were the old pipeline's (R3 deleted them); never renumbered
+dead E1101 # FX9: its raise sites were the old pipeline's (R3 deleted them); never renumbered
+dead E1200 # FX9: its raise sites were the old pipeline's (R3 deleted them); never renumbered
+dead E1234 # FX9: its raise sites were the old pipeline's (R3 deleted them); never renumbered
+dead E1238 # FX9: its raise sites were the old pipeline's (R3 deleted them); never renumbered
+dead E1243 # FX9: its raise sites were the old pipeline's (R3 deleted them); never renumbered
+dead E1271 # FX9: its raise sites were the old pipeline's (R3 deleted them); never renumbered
+dead E1274 # FX9: its raise sites were the old pipeline's (R3 deleted them); never renumbered
+dead E1275 # FX9: its raise sites were the old pipeline's (R3 deleted them); never renumbered
+dead E1276 # FX9: its raise sites were the old pipeline's (R3 deleted them); never renumbered
+dead E1277 # FX9: its raise sites were the old pipeline's (R3 deleted them); never renumbered
+dead W0250 # FX9: its raise sites were the old pipeline's (R3 deleted them); never renumbered

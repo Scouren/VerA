@@ -36,7 +36,6 @@ R = [
     (r"src/main\.zig", "keep", "", "", "", "M1: the driver"),
     (r"src/lsp\.zig", "keep", "", "", "", "M1: the LSP session"),
     (r"src/Compilation\.zig", "keep", "", "", "", "M1: the spine; module `vera`"),
-    (r"src/Compilation/(frontend|backend|errors|air_passes)\.zig", "merge", "src/Compilation.zig", "Z3", "Z3", "M1 moved them as files; Z3 (V2, V3) folds them in"),
     (r"src/Compilation/test\.zig", "move", "tests/unit/compilation_tests.zig", "C3", "C3b", "Z5"),
     (r"src/Compilation/(Config|legacy)\.zig", "keep", "", "", "", ""),
     (r"src/codegen/exe/test\.zig", "move", "tests/unit/codegen_exe_tests.zig", "C3", "C3b", "Z5"),

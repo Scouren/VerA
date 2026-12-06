@@ -4,7 +4,7 @@
 //! `alloc` whether anything writes it (`assigned`). An instruction is live
 //! when it runs for what it does (`effect`) or its value is used; the main
 //! body alone runs (a derived parameter's tree sits outside it). The spine
-//! computes it once (`Compilation/air_passes.zig`); a backend's own view of
+//! computes it once (`Compilation.zig`); a backend's own view of
 //! one rendered body (`codegen/zig/Lanes.zig`) narrows it.
 //! Cites: VAMS-2023 §5.7 (assignments), §9.13 (a seed is written back).
 //!

@@ -67,7 +67,7 @@ pub fn notBuilt(arena: Allocator, new: Run) !?[]const u8 {
 }
 
 /// A `--emit-exe` build that failed after accepting the design: the
-/// driver's own "is an engine bug" marker (`src/Compilation/backend.zig`'s
+/// driver's own "is an engine bug" marker (`src/Compilation.zig`'s
 /// "the generated executable does not compile — this is an engine bug, not
 /// a problem with the design"), never a design-level refusal (a `//!
 /// reject` fixture's status is never this marker). Distinct from
@@ -245,7 +245,7 @@ fn undated(bytes: []const u8) []const u8 {
 }
 
 test "buildFailed: the engine-bug marker is a failure, a clean run and a design refusal are not" {
-    // Oracle: the exact marker `src/Compilation/backend.zig` prints when
+    // Oracle: the exact marker `src/Compilation.zig` prints when
     // `--emit-exe`'s generated executable fails to compile (grammar_
     // nullable_statement.v's regression, exit status old 0 new 1, slipped
     // past the native list's agree-with-itself `@splat`); a plain design

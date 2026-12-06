@@ -13,8 +13,6 @@ const sema = @import("sema");
 const Air = @import("air");
 const codegen = @import("codegen");
 const Compilation = @import("vera");
-const backend = @import("vera").backend;
-const frontend = @import("vera").frontend;
 
 const resistor =
     \\`include "disciplines.vams"
@@ -290,9 +288,9 @@ test "§7.4.4 a testbench's `//! discipline-resolution detail` reaches Sema's op
     // directive sets detail; without it the command line's mode stands.
     const comp = try Compilation.create(std.testing.allocator, std.testing.io, .{ .paths = &.{"x.va"} });
     defer comp.destroy();
-    try std.testing.expectEqual(.basic, frontend.disciplineResolution(comp));
+    try std.testing.expectEqual(.basic, Compilation.disciplineResolution(comp));
     comp.bench = try codegen.exe.Spec.parse(comp.arena(), "//! discipline-resolution detail\n//! time 0\n", null);
-    try std.testing.expectEqual(.detail, frontend.disciplineResolution(comp));
+    try std.testing.expectEqual(.detail, Compilation.disciplineResolution(comp));
 }
 
 test "an error stops the queue and is located in the file the user wrote" {
@@ -350,8 +348,7 @@ test "§3.2 the air passes verify Sema's Air first: a hand-built invalid body is
     defer paths.deinit();
     const comp = try compileText(paths.allocator(), &tmp, "res.va", resistor, .{ .target = .zig });
     defer comp.destroy();
-    const air_passes = Compilation.air_passes;
-    try std.testing.expectEqual(@as(?Air.Verify.Violation, null), try air_passes.verify(comp));
+    try std.testing.expectEqual(@as(?Air.Verify.Violation, null), try Compilation.verifyAir(comp));
     var b: Air.Builder = try .init(gpa);
     defer b.deinit(gpa);
     const arg = try b.addInst(gpa, .{ .tag = .arg, .data = .{ .ty_index = .{ .ty = .real_type, .index = 0 } } });
@@ -360,7 +357,7 @@ test "§3.2 the air passes verify Sema's Air first: a hand-built invalid body is
     an.air = try b.finish(gpa, &.{arg});
     // A release build skips the walk (`verify`'s contract).
     const want: ?Air.Verify.Violation = if (std.debug.runtime_safety) .{ .inst = arg, .rule = .body_end } else null;
-    try std.testing.expectEqual(want, try air_passes.verify(comp));
+    try std.testing.expectEqual(want, try Compilation.verifyAir(comp));
 }
 
 test "a .v design with no top-level module is refused, never a silent success" {
@@ -480,7 +477,7 @@ test "W0650 names each unit and points at its access call" {
 
 test "W0650's probe culprit names the node, through probe_names" {
     // Oracle: Who.format's `.probe` arm ("a probe of node `{s}`") reading
-    // `Float.Input.probe_names`, which `air_passes.run` fills from
+    // `Float.Input.probe_names`, which `airPassesJob` fills from
     // `Air.Device.nodeName`; `--unknown-bound=inf` forces the probe past
     // `Float.default_unknown_bound` so a bare probe (no parameter in the
     // expression to blame instead) is the one unbounded leaf. `V(p)`
@@ -846,8 +843,8 @@ test "every --check scratch directory is its own, under -o's directory" {
     const base = try tmp.dir.realPathFileAlloc(std.testing.io, ".", paths.allocator());
     const out = try std.fs.path.join(paths.allocator(), &.{ base, "out" });
     comp.config.out_path = try std.fs.path.join(paths.allocator(), &.{ out, "dev.zig" });
-    const a = try backend.scratchDir(comp);
-    const b = try backend.scratchDir(comp);
+    const a = try Compilation.scratchDir(comp);
+    const b = try Compilation.scratchDir(comp);
     try std.testing.expect(!std.mem.eql(u8, a, b));
     try std.testing.expectEqualStrings(out, std.fs.path.dirname(a).?);
     try std.testing.expectEqualStrings(out, std.fs.path.dirname(b).?);

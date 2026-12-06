@@ -134,7 +134,7 @@ pub fn new(gpa: Allocator, arena: Allocator, io: Io, path: []const u8, source: [
     var pp: vams.Preprocessor = .init(gpa, .{ .include_dirs = include, .std_defs = true, .spice_primitives = true });
     defer pp.deinit();
     // E.1.1: a testbench's own `//! spice` cards are its netlist, as `vera`
-    // reads them (Compilation/frontend.zig `spiceCards`, `spice`).
+    // reads them (Compilation.zig `spiceCards`, `spice`).
     const cards = if (spice == .cards) try spiceCards(arena, source) else "";
     var netlist: vams.spice.Netlist = .init(gpa, path, cards);
     defer netlist.deinit();
@@ -269,7 +269,7 @@ pub fn picked(rel: []const u8, filter: []const u8) bool {
 
 /// `sema.locate.placeDisplays`' answer for this file's one unit: the call's
 /// token in the preprocessed text, back in the file it was written in
-/// (Compilation/errors.zig `instLoc`).
+/// (Compilation.zig `instLoc`).
 const SidesPlace = struct {
     tree: *const vams.Ast,
     vir: *const vams.Vir,

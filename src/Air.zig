@@ -9,7 +9,7 @@
 //!
 //! The invariants a pass may rely on (`Air/Verify.zig` checks each on
 //! Sema's output, in a safety build, before the first pass:
-//! `Compilation/air_passes.zig`'s `run`; the tests check the Air they build):
+//! `Compilation.zig`'s `run`; the tests check the Air they build):
 //! - every body ends with exactly one `noreturn` instruction (`br`,
 //!   `repeat`, `cond_br`, `ret`), and holds no other;
 //! - every instruction sits in exactly one body;

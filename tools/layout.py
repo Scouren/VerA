@@ -158,8 +158,8 @@ def rl6(files, read):
     return [o for o in grep(files, read, r"else => switch \(.*\.class\)", ("src/",)) if not o.startswith("src/Air.zig")]
 
 def rl7(files, read):
-    ok = ("lib/std/vams/", "src/Compilation.zig", "src/Air/Float", "src/vpi_host.zig", "src/Sema.zig")
-    return [o for o in grep(files, read, r"failed\.append\(|Wip\.init\(", ("src/", "lib/")) if not o.startswith(ok)]
+    ok = ("lib/std/vams/", "src/Compilation.zig", "src/Compilation/", "src/Air/Float", "src/vpi_host.zig", "src/Sema.zig")
+    return [o for o in grep(files, read, r"failed\.append\(|Wip\.init\(|\.build\(", ("src/", "lib/")) if not o.startswith(ok)]
 
 def rl8(files, read):
     return [o for o in grep(files, read, r"\bdedupe\b", ("src/", "lib/")) if "Diag/Wip.zig" not in o]
@@ -218,6 +218,7 @@ def selftest():
         "RL2": ("an unmatched path", {"src/Strange.zig": ""}),
         "RL3": ("an import that leaves its owner", {"src/Air/Float.zig": '@import("../Sema.zig")'}),
         "RL4": ("@import(\"sema\").call_facts under src/codegen/zig/", {"src/codegen/zig/a.zig": '_ = @import("sema").call_facts.table;'}),
+        "RL7": ("a .build( call in codegen", {"src/codegen/zig/a.zig": "var b = w.build(.lower, code, loc);"}),
         "RL11": ("a test.zig under src/", {"src/Air/test.zig": ""}),
     }
     fails = 0

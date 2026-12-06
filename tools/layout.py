@@ -35,7 +35,6 @@ R = [
     # ---- src, new ----
     (r"src/main\.zig", "keep", "", "", "", "M1: the driver"),
     (r"src/lsp\.zig", "keep", "", "", "", "M1: the LSP session"),
-    (r"src/lsp_diagnostics\.zig", "merge", "src/lsp.zig", "Z2", "Z2", "M1 moved it as a file; Z2 (V4) folds it in"),
     (r"src/Compilation\.zig", "keep", "", "", "", "M1: the spine; module `vera`"),
     (r"src/Compilation/(frontend|backend|errors|air_passes)\.zig", "merge", "src/Compilation.zig", "Z3", "Z3", "M1 moved them as files; Z3 (V2, V3) folds them in"),
     (r"src/Compilation/test\.zig", "move", "tests/unit/compilation_tests.zig", "C3", "C3b", "Z5"),

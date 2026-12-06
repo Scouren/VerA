@@ -270,7 +270,6 @@ test backendWarning {
 
 test {
     _ = lsp;
-    _ = @import("lsp_diagnostics.zig");
 }
 
 // ---- the command line as typed ----

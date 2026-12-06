@@ -18,11 +18,11 @@ domain skill its task names, nothing more (user, 2026-11-25;
 
 | Skill | Use it for here |
 |---|---|
-| `data-oriented-design` | AST, `elab/` and `ir/` tables: the six questions, SoA, narrowest widths, handles |
-| `codebase-clean-code` | `Compilation.zig` as the spine, owners by directory, `module_specs` dependency direction (see Layout) |
-| `api-design` | Every `pub` function, `lib/contract.zig` (the device ABI), OSDI and VPI: usage code first, caller owns memory and flow |
+| `data-oriented-design` | `Air`, `Zcu`, `InternPool`, `Vir` tables: the six questions, SoA, narrowest widths, handles |
+| `codebase-clean-code` | `Compilation.zig` as the spine, `tools/layout.py`'s table, `module_specs` dependency direction (see Layout) |
+| `api-design` | Every `pub` function, `lib/std/contract.zig` (the device ABI), OSDI and VPI: usage code first, caller owns memory and flow |
 | `code-style` | File order, `check_style.py`. No cap on file length: the skill's 500-line rule does not apply here (user) |
-| `simd-loops` | `lib/kernels`: the plain-loop forms, or `@Vector` with a scalar oracle |
+| `simd-loops` | `lib/std/kernels`: the plain-loop forms, or `@Vector` with a scalar oracle |
 | `doc-comments` | Every `pub` item |
 | `ponytail` (ultra) | How little code; never what shape the data takes |
 | `assertions` | Contracts, capacities, bounded loops; recursion bounded on input-controlled depth |
@@ -38,9 +38,9 @@ Project-specific:
 
 | Skill | Use it for here |
 |---|---|
-| `compiler-construction` | The whole pipeline: lexer, parser, `elab/`, `ir/`, lowering, interning, coded diagnostics, goldens |
-| `writing-perfect-verilog` | `codegen/digital` and `codegen/verilog`: the Verilog VerA emits, and the IEEE 1364 fixtures |
-| `spice-engine` | `codegen/device`: the stamps and derivatives a contract device hands ESPice, finite-difference Jacobian checks |
+| `compiler-construction` | `lib/std/vams`, `Sema/`, `Air/`, interning, coded diagnostics, goldens |
+| `writing-perfect-verilog` | `codegen/verilog`, `codegen/rtlil`, `codegen/digital`: the Verilog VerA emits, and the IEEE 1364 fixtures |
+| `spice-engine` | `codegen/zig`, `lib/std/sim/bench`: the stamps and derivatives a contract device hands ESPice, finite-difference Jacobian checks |
 
 ## The method
 
@@ -187,7 +187,12 @@ Binding on every change, in every project.
 
 - Run every `zig build` inside `nix develop -c …`. The shell gives each Zig store path its own global cache (`ZIG_GLOBAL_CACHE_DIR=~/.cache/zig-<store path>`). ESPice pins a different build of the same Zig version, so with a shared `~/.cache/zig` the two evict each other's build runner and every `zig build`, even `--help`, takes about 2 minutes. The first build in a fresh cache pays a one-time compile of about 70 s.
 - The dev shells' Zig is the parallel fork of the pinned snapshot (`flake.nix` `zig-parallel`, `zig version` prints `0.18.0-dev.349+parallel-sema`; same language and std, no source changes). The shell sets `ZIG_SEMA_THREADS=4`: analysis on 4 threads per compile, which halves an edit's `check` (8.9 s → 4.4 s, 32 cores, 2026-12-05) and never changes the bytes of an LLVM compile. The shell sets `ZIG_LLVM_PARTS=4`: the fork's 5566c95a joins the parts in a fixed order, so an `-Ofast` LLVM compile is byte-identical at 1, 4 and 8 parts (PSP103's `eval` object, 6 runs each, 2026-12-05) and the old fork (162eb6cb) gave the same bytes there. Parts do not speed a generated device (4.15 s at 1 part, 4.20 s at 4, PSP103 `eval`), because it is mostly one function. The self-hosted backend (`-fno-llvm`, the `setup*` objects of an `--emit-osdi`/`--emit-so` build) is not deterministic under `ZIG_SEMA_THREADS=4` (PSP103 `setup0`: 4 runs, 4 hashes; at 1 thread identical): a test that compares bytes sets `ZIG_SEMA_THREADS=1`. Never pass the fork's flags (`--sema-threads`, `-fllvm-parts`) on a compile VerA spawns: consumers build devices with stock Zig, which rejects them. Measurements: `research/zig-fork.md`.
-- The steps are the tiers (`TESTING.md`): `check` (pre-commit: type-check and `zig fmt --check`), `test` (the merge gate's fast part), `suite -- <mode>` (the fixture runner: `ams`, `devices`, `ieee1364`, `vpi`, `golden`; no mode runs every fixture, timed), `test-spice`, `test-external` (in `nix develop .#external`), `conformance`, `fuzz`, `build-all`, and `test-<module>` for one module's tests.
+- The steps are the tiers (`TESTING.md`): `check` (pre-commit: type-check,
+  `zig fmt --check`, `tools/layout.py`), `test` (the merge gate's fast part),
+  `suite -- <mode>` (`ams`, `devices`, `ieee1364`, `vpi`), `conformance`,
+  `test-devices`, `test-float`, `test-external` (in `nix develop .#external`),
+  `golden`, `measure`, `fuzz`, `build-all`, `test-spice`, and `test-<module>`
+  for one module's tests.
 - Edit loop: keep `zig build check-<module> --watch -fincremental --cache-dir .zig-cache-watch` running for each module root you are editing (see "Building with many agents" for why the private cache dir and why not the full `check`). `check-<module>` type-checks only that root without emitting or running anything, so an edit is re-checked in under a second while holding one root's memory instead of every root's. `test-<module>` works the same way, but each rerun costs the tests' run time. The full `check` stays the pre-commit gate over every root.
 - After cloning, run `git submodule update --init tests/conformance`: every fixture lives in that submodule. `--recursive` adds the suite's external suites, which only `zig build conformance` runs.
 - `zig build -Dtarget=wasm32-wasi` builds `vera.wasm`. The front end and every `--emit-*` that only writes text run there; anything that spawns `zig` cannot. Size budgets are asserted with `<=` so they hold on 32-bit targets.
@@ -209,8 +214,9 @@ Several agents build at once, each in its own worktree. Three facts decide how:
   paths are relative to the build root, so two worktrees on one `.zig-cache`
   get the same `o/<hash>` and overwrite each other's state. A plain build
   (whole mode) hashes contents, so it is safe and useful to share.
-- **Memory, not CPU, is the limit.** One corpus step (`diff-*`, `rewrite`,
-  `test-comp`, `test-unit`, `bench-*`, `suite`) peaks near 7.5 GB. Seven at
+- **Memory, not CPU, is the limit.** One corpus step (`suite`, `conformance`,
+  `test-devices`, `test-float`, `test-unit`, `golden`, `measure`, `bench-*`)
+  peaks near 7.5 GB. Seven at
   once ran a 15 GB machine out of memory. `tools/build-slot.sh` sizes its
   heavy slots from RAM: one per 8 GB above 6 GB, 2 to 6 (6 on the 62 GB
   build machine, 2026-12-05; `VERA_HEAVY_SLOTS` overrides).
@@ -248,77 +254,76 @@ So:
 4. **Narrow before you widen:** first the quick build,
    `tools/quick.sh <worktree> <base>` (under 60 s: `check` plus the
    `test-<module>` of every module that reaches a changed file, and, when
-   only fixtures changed, the `diff-*` steps filtered to them; `quick.sh
+   only fixtures changed, `suite -- ams|devices` filtered to them; `quick.sh
    plan` prints the build without running it). Pass `<base>`, the commit
    your branch left from: the default, the merge base with `main`, maps
    almost every module on a long-lived branch. It does not run the tests
-   of modules that import the one you touched; `test` does. Then
-   `diff-comp -Dcomp-filter='a|b'` on the fixtures you touched, then the
-   full gate once, at the end: `tools/gate.sh <worktree>` (`test`, then
-   every `diff-*` as its own slot call, two at a time; it names each
-   failing step and leaves its log under `zig-out/gate/`). A `diff-*` step
-   that does not spawn `zig` is a cache keyed on its harness, fixtures and
-   lists, so a gate after a narrow edit reruns only the steps it reaches.
+   of modules that import the one you touched; `test` does. Then the full
+   gate once, at the end: `tools/gate.sh <worktree>` (`test`, then
+   `conformance`, `test-devices`, `test-float`, `test-exe-native`,
+   `test-air-passes`, `test-format`, `test-vpi-value`, each as its own slot
+   call, two at a time; it names each failing step and leaves its log under
+   `zig-out/gate/`). A refactor also holds `golden -Dgolden-against=DIR` and
+   `golden-devices` to a snapshot recorded before it (`VERA_GOLDEN=DIR` adds
+   both to the gate): byte-identical, or the diff is the change you meant.
 5. **Gate on the exit code** (the Builds rule): `tools/build-slot.sh … > log 2>&1; echo $?`.
 
 ## Layout
 
 Laid out like the Zig compiler: `src/` is the compiler, `lib/` is what it
-ships, `tests/` the tests, `tools/` the scripts.
+ships, `tests/` the tests, `tools/` the scripts. One pipeline, in this order:
+`vams` (preprocess, parse, AstGen → Vir) → `sema` (elaborate → Zcu; lower →
+Air + Air.Device, or the digital `std_sim.Program`) → the `Air` passes →
+`codegen` (text) → `link` (spawns `zig`). `tools/layout.py` (in `check`)
+holds this section as a table: a file it cannot place fails the build.
 
-- `lib/`: everything a `vera` artifact links or a host compiles against, and
-  nothing else. `contract.zig` and `contract/` (the device ABI, installed as
-  `share/vera/contract.zig` and `share/vera/contract/`), `osdi_dyn.zig` and
-  `osdi_dyn/` (the OSDI 0.4 dyn), `sim/` (the
-  runtime of `--emit-exe` executables and `.v` devices) and the modules the
-  runtime imports: `base/`, `diag/`, `frontend/`, `kernels/`. The build
-  embeds the whole of `lib/` into `vera` (`build/common.zig`'s `simSources`), which writes it out
-  beside a build (`src/main.zig`'s `simTree`); `src/zigbuild/exe.zig`'s
-  `runtime_modules` names the module roots inside it.
-- `src/`: `main.zig` and `cli/` (the driver), `Compilation.zig` (the `vera`
-  module: the spine), `elab/`, `ir/`, `analog/`, `prove/` (the analog
-  pipeline), `codegen/` (one directory per backend: `device/` the contract
-  device for `--emit-zig`/`--emit-so`/`--emit-osdi`, `exe/` the analog
-  testbench, `digital/` the `.v` executable, device and `--emit-rtlil`,
-  `verilog/` the behavioural `--emit-verilog`), `zigbuild/` (drives `zig`),
-  `vpi/` (the VPI library), `dynlib.zig`.
-- `tests/`: every file a root the build compiles or runs, and VerA's own
-  test inputs in directories beside them: `host/` (the hosts that drive a
-  device), `canary/` (the wrong-on-purpose fixtures), `rtlil/`,
-  `beh_verilog/` and `osdi/` (the `--emit-rtlil`, `--emit-verilog` and
-  `--emit-osdi` inputs), `vpi_negative/`, `vpi_escaped/` and `vpi_mem/`
-  (VerA's own VPI applications and designs), `refused/` (the inputs each
-  `--emit-*`/`--run` mode must refuse, by code; the directory name is the
-  flag), `suite.xfail` (the fixture runner's known
-  failures) and the `conformance/` submodule. The roots: `unit.zig` (every module's public-API tests,
-  one namespace per module, each in `unit/<namespace>.zig`), `suite.zig`
-  (the fixture runner, one namespace per mode over the shared harness, each
-  in `suite/<Namespace>.zig`), `fuzz.zig`, `rng_reference.zig` (+ `.c`),
-  `printf_reference.zig`, `codegen_probe.zig`, `argv.zig` (the
-  degenerate-argv table), `generators.zig` (generated inputs through every
-  pass, one child per row), `runners.zig` (one runner per template variant,
-  compiled), `host.py` (the host
-  observation runners and their `selftest`). A nested namespace may not
-  redeclare a file-scope name, so a merged root's file scope declares only
-  its namespaces, `main` and the test that references them. `src/` and
-  `lib/` keep only the `test` blocks beside the private declaration they
-  check, as in Zig's std, and the test support a module exports for the unit
-  namespaces (`Lower.Harness`, `codegen.Harness`, `elab/fixture.zig`,
-  `prove/fixture.zig`). `conformance/` is the VAMS Conformance Suite, a
-  submodule: its `tests/` holds the HDL, C and SPICE inputs by language
-  (`verilog-a/`, `verilog-ams/`, `verilog/`, `spice/`, `include/`) and
-  chapter. The suite is tool-neutral: VerA runs it through its `conform`
-  harness like any other tool, with `tools/vera.xfail` as its baseline.
-  `tests/README.md` lists the suites.
-- `tools/`: one file per script (`conformance.py`: the release measures and
-  fixture-maintenance signals, `report.py`, `doctest.py`, `external_analog.py`
-  (the OSDI decks in ngspice), `update-sources.py`, `asm_probe.py` (the
-  `codegen_probe.zig` assembly against its `expect:` lines), `refused.py`
-  (the `tests/refused/` runner)), `vera.xfail` and
-  `zrunner.zig`.
-- `build.zig` and `build/`: the build's spine (the options, the modules,
-  `vera`) and its phases, one file each (`unit.zig`, `runs.zig`, `vpi.zig`,
-  `devices.zig`, `external.zig`), over `common.zig`'s `module_specs`,
-  `Graph` and helpers.
-- A module imports `lib/` freely and `src/` never imports a module above it in
-  `build/common.zig`'s `module_specs`; `lib/` imports nothing from `src/`.
+- `lib/std/`: every module a `vera` artifact links or a host compiles against.
+  `vams.zig` + `vams/` (Zig's `lib/std/zig`): `tokenizer`, `Ast`, `Parse`,
+  `Preprocessor`, `AstGen`, `Vir`, `Diag` (the bundle, `Wip`, `codes.zon`),
+  `SysFn` (the one system-function table), the readers `spice` and `libmap`.
+  `kernels.zig` + `kernels/` (the device math, over Gompute), `sim.zig` +
+  `sim/` (the runtime of emitted executables and `.v` devices),
+  `contract.zig` + `contract/` (the device ABI, installed as
+  `share/vera/contract{.zig,/}`), `osdi.zig` + `osdi/`. `lib/vpi/`: the VPI
+  library a C application links. The build embeds `lib/` into `vera`.
+- `src/`: `main.zig` (the driver and its flags), `lsp.zig`,
+  `Compilation.zig` + `Compilation/{Config,legacy}.zig` (the spine: the only
+  reader of files, the only owner of threads, the jobs and the passes in
+  order, `getAllErrors`), `Zcu.zig`, `InternPool.zig`, `Type.zig`,
+  `Value.zig`, `sema_root.zig` (the `sema` module's root), `Sema.zig` +
+  `Sema/` (one file per construct; `Sema/digital/` the `.v` lowering),
+  `Air.zig` + `Air/` (the IR; `Verify`, `Liveness`, `Setup`, `Interval`,
+  `Float`, `call_facts`, `filter`, `interp` (the oracle), `Device`),
+  `codegen.zig` + `codegen/<backend>{.zig,/}` (`zig` the contract device,
+  `exe` the analog testbench, `digital` the `.v` executable and device,
+  `verilog`, `rtlil`, `vpi`), `link.zig` + `link/`, `vpi_host.zig`,
+  `dynlib.zig`.
+- One mechanism per job. A walk over Vir calls `Vir.bodies`/`Vir.operands`;
+  over Air, `Air.operands`. A diagnostic from Sema goes through `Sema.fail*`
+  into `zcu.failed`; a pass returns its own `Diag`; the spine merges them. A
+  construct VerA does not implement is an `unsup` row of `codes.zon` raised
+  where it would be lowered. A pass runs from `Compilation`'s `air_passes`
+  job and hands its result to a backend in `codegen.Input`. Where a change
+  goes: `docs/ARCHITECTURE.md`.
+- `tests/`: one root per build step, `tests/<root>.zig` with its support in
+  `tests/<root>/` and its named failures in `tests/<root>.xfail`: `unit`
+  (every module's public-API tests, one namespace per module), `suite` (the
+  fixture runner; it spawns `vera`), `fuzz`, `argv`, `generators`, `runners`,
+  `codegen_probe`, `rng_reference`, `printf_reference`, `bench_fast`,
+  `air_ref`, `air_passes`, `kernels_ref`, `kernels_targets`, `link_jobs`,
+  `devices` (a device against itself, and its digests), `float` (the
+  verdict's certificates), `format`, `vpi_value`, `golden` (every fixture's
+  run as a snapshot; also `test-exe-native`), `check_race`, `bench_run`,
+  `exe_run`, `vdev_run`, `rtlil_equiv`, `measure`, `host.py`. Inputs beside
+  them: `host/`, `canary/`, `bench/`, `osdi/`, `rtlil/`, `beh_verilog/`,
+  `refused/`, `exe_native/`, `vpi_*/`, `downstream/`, `baseline/` (the old
+  compiler's frozen numbers). `conformance/` is the VAMS Conformance Suite,
+  a submodule, run through its own `conform` harness with `tools/vera.xfail`
+  as its baseline. `src/` and `lib/` keep only the `test` blocks beside a
+  private declaration. `tests/README.md` lists the suites.
+- `tools/`: one file per script. `build.zig` + `build/` (`common.zig`'s
+  `module_specs`, `Graph`, helpers; one file per phase: `unit`, `runs`,
+  `devices`, `vpi`, `external`, `oracles`).
+- Direction: `module_specs` order. `lib/` imports nothing from `src/`; `Air`
+  imports no `sema`; `codegen` reads `Air`, `Zcu` and `sema.digital`'s
+  output types and calls no Sema function; `link` imports no compiler module.

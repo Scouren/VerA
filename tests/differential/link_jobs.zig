@@ -112,6 +112,9 @@ fn modules(arena: Allocator, io: Io, base: []const u8, dyn: Dyn) ![]const link.M
     if (dyn == .osdi) return arena.dupe(link.Module, &.{
         .{ .name = "contract", .root = try std.fs.path.join(arena, &.{ repo_env.repoRoot(), "lib", "contract.zig" }) },
         .{ .name = "dyn", .root = try std.fs.path.join(arena, &.{ repo_env.repoRoot(), "lib", "osdi_dyn.zig" }), .deps = &.{"contract"} },
+        // The emitted device calls `std_kernels` by name (backend.zig's `engineModules`).
+        .{ .name = "gompute_math", .root = options.gompute_math },
+        .{ .name = "std_kernels", .root = try std.fs.path.join(arena, &.{ repo_env.repoRoot(), "lib", "std", "kernels.zig" }), .deps = &.{ "contract", "gompute_math" } },
     });
     const dir = try arena.print("{s}/mods-{t}", .{ base, dyn });
     try Io.Dir.cwd().createDirPath(io, dir);

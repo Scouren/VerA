@@ -470,22 +470,8 @@ fn scopedParam(vir: *const Vir, b: Vir.Body, rel: []const u8, param: []const u8,
             }
             return null;
         }
-        switch (tags[@backingInt(i)]) {
-            inline else => |t| if (comptime Inst.dataKind(t) == .pl_node) {
-                const P = Inst.Payload(t);
-                if (P != void) {
-                    const p = payloadOf(vir, P, i);
-                    inline for (@typeInfo(P).@"struct".field_names) |f| {
-                        const F = @FieldType(P, f);
-                        if (F == Vir.Body) {
-                            if (scopedParam(vir, @field(p, f), rel, param, depth + 1)) |q| return q;
-                        } else if (F == Vir.List(Inst.Arm)) for (vir.list(Inst.Arm, @field(p, f))) |arm| {
-                            if (scopedParam(vir, arm.body, rel, param, depth + 1)) |q| return q;
-                        };
-                    }
-                }
-            },
-        }
+        var it = vir.bodies(i, .{});
+        while (it.next()) |c| if (scopedParam(vir, c, rel, param, depth + 1)) |q| return q;
     }
     return null;
 }

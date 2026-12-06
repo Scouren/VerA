@@ -150,7 +150,8 @@ def rl4(files, read):
 
 def rl5(files, read):
     out = grep(files, read, r"Inst\.Payload\(|inline else => \|t\| .*Inst\.Tag|@hasDecl\(@TypeOf\(", ("src/", "lib/"))
-    return [o for o in out if not o.startswith("lib/std/vams/Vir.zig")]
+    # The IR owner: `Vir.zig` and its own files (`Vir/Inst.zig`, `Vir/print.zig`).
+    return [o for o in out if not o.startswith(("lib/std/vams/Vir.zig", "lib/std/vams/Vir/"))]
 
 def rl6(files, read):
     return [o for o in grep(files, read, r"else => switch \(.*\.class\)", ("src/",)) if not o.startswith("src/Air.zig")]
@@ -190,7 +191,7 @@ def rl14(files, read):
 
 RULES = [  # (name, check, pending card or None)
     ("RL1", rl1, None), ("RL2", rl2, None), ("RL3", rl3, None),
-    ("RL4", rl4, "AA2"), ("RL5", rl5, "AA5"), ("RL6", rl6, "AA9"), ("RL7", rl7, None), ("RL8", rl8, "AA4"),
+    ("RL4", rl4, "AA2"), ("RL5", rl5, None), ("RL6", rl6, "AA9"), ("RL7", rl7, None), ("RL8", rl8, "AA4"),
     ("RL9", rl9, "AA3, AA9"), ("RL10", rl10, "AA12"), ("RL11", rl11, "M4"), ("RL12", rl12, "each wave; D1"),
     ("RL13", rl13, "AA78"), ("RL14", rl14, "Z7a"),
 ]

@@ -141,42 +141,12 @@ pub fn ifElse(s: *Sema, b: *Block, cond: Air.Inst.Ref, then_b: *Block, else_b: *
     try b.insts.append(s.arena, blk);
 }
 
-/// Adds every instruction `i` reads as an operand to `out` (its payload's
-/// `Ref` and `List(Ref)` fields, including a `concat`/`pattern` whose whole
-/// payload is a bare `List(Ref)` (§4.2.12, §4.2.14); a body is not an
-/// operand). `discrete.analogReads`, `discrete.constant`, `held`, `digital`
-/// and `reactive` all walk operands through this, so a payload shape missed
-/// here is missed everywhere: an unlisted `.call` reads as an unused task
-/// enable (`body`), and an unlisted flow read evaluates before retention
-/// (§5.6.1.2).
+/// Adds every instruction `i` reads as an operand (`Vir.operands`) to
+/// `out`. `discrete.analogReads`, `discrete.constant`, `held`, `digital`
+/// and `reactive` all walk operands through this.
 pub fn operands(a: Allocator, vir: *const Vir, i: Inst.Index, out: *std.AutoHashMapUnmanaged(Inst.Index, void)) Allocator.Error!void {
-    const data = vir.instructions.items(.data)[@backingInt(i)];
-    switch (vir.instructions.items(.tag)[@backingInt(i)]) {
-        inline else => |t| switch (comptime Inst.dataKind(t)) {
-            .un_node => if (data.un_node.operand.toIndex()) |o| try out.put(a, o, {}),
-            .pl_node => {
-                const P = Inst.Payload(t);
-                if (P == void) return;
-                const p = vir.extraData(P, data.pl_node.payload_index);
-                // §4.2.12/§4.2.14 a concat or pattern's whole payload is the
-                // `Refs` list (`Inst.Payload`'s `.concat, .pattern => Refs`):
-                // there is no wrapping struct field to find it through.
-                if (P == Vir.List(Inst.Ref)) {
-                    for (vir.list(Inst.Ref, p)) |r| if (r.toIndex()) |o| try out.put(a, o, {});
-                    return;
-                }
-                inline for (@typeInfo(P).@"struct".field_names) |name| {
-                    const F = @FieldType(P, name);
-                    if (F == Inst.Ref) {
-                        if (@field(p, name).toIndex()) |o| try out.put(a, o, {});
-                    } else if (F == Vir.List(Inst.Ref)) {
-                        for (vir.list(Inst.Ref, @field(p, name))) |r| if (r.toIndex()) |o| try out.put(a, o, {});
-                    }
-                }
-            },
-            .str_tok, .decl_tok, .int, .float, .str => {},
-        },
-    }
+    var it = vir.operands(i);
+    while (it.next()) |o| try out.put(a, o, {});
 }
 
 /// §5.7 `lhs = v` to a variable's slot.
@@ -715,11 +685,8 @@ fn pure(vir: *const Vir, f: Inst.Index, depth: u32) bool {
 }
 
 fn pureBody(vir: *const Vir, body_: Vir.Body, fdepth: u32, depth: u32) bool {
-    // One comptime field walk per payload type, every tag's.
-    @setEvalBranchQuota(4000);
     if (depth > expr.depth_max) return false;
     for (vir.body(body_)) |i| {
-        const data = vir.instructions.items(.data)[@backingInt(i)];
         switch (vir.instructions.items(.tag)[@backingInt(i)]) {
             .event_wait, .contrib, .contrib_indirect, .trigger => return false,
             .call_sys => {
@@ -728,16 +695,9 @@ fn pureBody(vir: *const Vir, body_: Vir.Body, fdepth: u32, depth: u32) bool {
                 if (!math and !pure_calls.has(name)) return false;
             },
             .call => if (@import("func.zig").calleeOf(vir, i)) |g| if (!pure(vir, g, fdepth + 1)) return false,
-            inline else => |t| if (comptime Inst.dataKind(t) == .pl_node) { // else: every other instruction by its own tag (comptime)
-                const P = Inst.Payload(t);
-                if (P != void) {
-                    const p = vir.extraData(P, data.pl_node.payload_index);
-                    inline for (@typeInfo(P).@"struct".field_names) |name| {
-                        const F = @FieldType(P, name);
-                        if (F == Vir.Body and !pureBody(vir, @field(p, name), fdepth, depth + 1)) return false;
-                        if (F == Vir.List(Inst.Arm)) for (vir.list(Inst.Arm, @field(p, name))) |arm| if (!pureBody(vir, arm.body, fdepth, depth + 1)) return false;
-                    }
-                }
+            else => { // else: every other instruction, by its nested bodies
+                var it = vir.bodies(i, .{});
+                while (it.next()) |c| if (!pureBody(vir, c, fdepth, depth + 1)) return false;
             },
         }
     }

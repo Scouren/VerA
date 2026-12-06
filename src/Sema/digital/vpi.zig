@@ -12,7 +12,6 @@
 //! - `pub fn retain(l: *Lower, r: Inst.Ref) Error!u32`, `pub fn retainTree(l: *Lower, r: Inst.Ref) Error!void`
 //! - `pub fn attrs(l: *Lower, f: u32, key: Inst.Index, list: Vir.List(Inst.Attr)) Error!void`, `pub fn itemAttrs(l: *Lower, f: u32, all: []const Inst.Index) Error!void`
 //! - `pub fn primitive(l: *Lower, f: u32, i: Inst.Index, wires: usize, trans: usize) Error!void`
-//! - `pub fn operandsOf(vir: *const Vir, i: Inst.Index, buf: *[3]Inst.Ref) []const Inst.Ref`
 //! - `pub fn userOf(l: *const Lower, name: []const u8) ?u32`, `pub fn userType(l: *Lower, reg: u32) digital.Type`, `pub fn userCall(l: *Lower, i: Inst.Index, reg: u32, ty: ?Program.Ty) Error!u32`
 //! - `pub fn finish(l: *Lower) Error!?Vpi`
 //! - `pub fn lookup(v: *const Vpi, vir: *const Vir, from: u32, decl: Inst.Index) ?*const Name`
@@ -206,37 +205,12 @@ pub fn retainStmt(l: *Lower, i: Inst.Index) Error!void {
         .block => try attrs(l, l.frame, i, Lower.payload(vir, Inst.Block, i).attrs),
         .call, .call_sys => {
             try attrs(l, l.frame, i, vir.callAttrs(i));
-            var buf: [3]Inst.Ref = undefined;
             if (Lower.tag(vir, i) == .call_sys and userOf(l, vir.string(Lower.payload(vir, Inst.SysCall, i).name)) != null) return;
-            for (operandsOf(vir, i, &buf)) |x| try retainTree(l, x);
+            // A `call`'s callee too: a name, which `retainBelow` leaves.
+            var ops = vir.operands(i);
+            while (ops.next()) |x| try retainTree(l, x.toRef());
         },
         else => {}, // else: a statement that holds no expression of its own
-    }
-}
-
-/// The operand refs of expression instruction `i` (none for a leaf), in order.
-pub fn operandsOf(vir: *const Vir, i: Inst.Index, buf: *[3]Inst.Ref) []const Inst.Ref {
-    const tg = Lower.tag(vir, i);
-    const data = vir.instructions.items(.data)[@backingInt(i)];
-    switch (tg) {
-        .pos, .neg, .not, .bit_not, .red_and, .red_nand, .red_or, .red_nor, .red_xor, .red_xnor, .posedge, .negedge => {
-            buf[0] = data.un_node.operand;
-            return buf[0..1];
-        },
-        .add, .sub, .mul, .div, .mod, .pow, .shl, .shr, .ashl, .ashr, .lt, .gt, .lte, .gte, .eq, .neq, .case_eq, .case_neq, .bit_and, .bit_or, .bit_xor, .bit_xnor, .bool_and, .bool_or, .elem, .replicate, .event_or => {
-            const b = Lower.payload(vir, Inst.Bin, i);
-            buf.* = .{ b.lhs, b.rhs, .none };
-            return buf[0..2];
-        },
-        .ternary, .mintypmax, .slice, .slice_up, .slice_down => {
-            const t = Lower.payload(vir, Inst.Triple, i);
-            buf.* = .{ t.a, t.b, t.c };
-            return buf[0..3];
-        },
-        .concat => return vir.list(Inst.Ref, Lower.payload(vir, Inst.Refs, i)),
-        .call => return vir.list(Inst.Ref, Lower.payload(vir, Inst.Call, i).args),
-        .call_sys => return vir.list(Inst.Ref, Lower.payload(vir, Inst.SysCall, i).args),
-        else => return &.{}, // else: a leaf, a name, or a form the model holds no operands of
     }
 }
 
@@ -252,9 +226,11 @@ fn retainBelow(l: *Lower, r: Inst.Ref, depth: u32) Error!bool {
     }
     // §2.9 an operator's or a call's specs.
     try attrs(l, l.frame, i, vir.callAttrs(i));
-    var buf: [3]Inst.Ref = undefined;
     var user_call = false;
-    for (operandsOf(vir, i, &buf)) |op| user_call = (try retainBelow(l, op, depth + 1)) or user_call;
+    // Every operand (`Vir.operands`): a callee is a name, which retains
+    // nothing; the statement forms never reach here (`retainStmt`).
+    var ops = vir.operands(i);
+    while (ops.next()) |op| user_call = (try retainBelow(l, op.toRef(), depth + 1)) or user_call;
     if (!user_call) _ = try retain(l, r);
     return user_call;
 }

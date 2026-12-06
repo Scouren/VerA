@@ -44,9 +44,7 @@ const depth_max: u32 = 1 << 12;
 fn discreteAccess(s: *Sema, unit: *Unit, ac: @import("access.zig").AccessCall, src: Inst.Ref) Allocator.Error!void {
     const vir = unit.vir;
     if (ac.args.len == 0) return;
-    const a = ac.args[0].toIndex() orelse return;
-    if (vir.instructions.items(.tag)[@backingInt(a)] != .decl_ref) return;
-    const d = decl.canonical(vir, vir.instructions.items(.data)[@backingInt(a)].decl_tok.decl);
+    const d = decl.refDecl(vir, ac.args[0]) orelse return;
     switch (vir.instructions.items(.tag)[@backingInt(d)]) {
         .net, .io => {},
         else => return, // else: a variable or a branch, no net's discipline
@@ -166,15 +164,11 @@ const AnalogWrites = struct {
     events: *Set,
     outside: *std.ArrayList(Inst.Index),
 
-    pub fn skips(w: AnalogWrites, tag: Inst.Tag) bool {
-        return !w.in_event and tag == .event_wait;
-    }
-
     fn inst(w: AnalogWrites, s: *Sema, unit: *Unit, i: Inst.Index) Allocator.Error!void {
         const vir = unit.vir;
         const lhs = switch (vir.instructions.items(.tag)[@backingInt(i)]) {
             .store, .store_nb => decl.payloadOf(vir, Inst.Bin, i).lhs,
-            .event_wait => return if (!w.in_event) walk(s, unit, decl.payloadOf(vir, Inst.EventWait, i).body, AnalogWrites{ .out = w.out, .in_event = true, .events = w.events, .outside = w.outside }, 0),
+            .event_wait => return if (!w.in_event) walk(s, unit, decl.payloadOf(vir, Inst.EventWait, i).body, AnalogWrites{ .out = w.out, .in_event = true, .events = w.events, .outside = w.outside }, null, 0),
             else => return, // else: assigns nothing
         };
         const d = discrete.base(vir, lhs) orelse return;
@@ -234,19 +228,19 @@ const Pass = struct {
                 var events: Set = .empty;
                 var outside: std.ArrayList(Inst.Index) = .empty;
                 const w: AnalogWrites = .{ .out = p.owners, .in_event = false, .events = &events, .outside = &outside };
-                try walk(s, unit, b, w, 0);
+                try walk(s, unit, b, w, .event_wait, 0); // an event body is the second walker's (`inst`)
                 try w.settle(vir, s);
             } else {
                 try discrete.writes(vir, b, p.owned, s.arena, 0);
                 try p.writers.appendNTimes(s.arena, i, p.owned.items.len - p.writers.items.len);
             },
-            .digital => if (!analog) try walk(s, unit, b, Digital{ .where = if (tag == .always) "an always block" else "an initial block", .owners = p.owners }, 0),
+            .digital => if (!analog) try walk(s, unit, b, Digital{ .where = if (tag == .always) "an always block" else "an initial block", .owners = p.owners }, null, 0),
             .analog => if (analog) {
-                try walk(s, unit, b, Analog{ .vars = p.vars }, 0);
+                try walk(s, unit, b, Analog{ .vars = p.vars }, null, 0);
                 if (tag != .analog_initial) return;
                 var targets: Set = .empty;
-                try walk(s, unit, b, Targets{ .out = &targets }, 0);
-                try walk(s, unit, b, Initial{ .vars = p.vars, .targets = &targets }, 0);
+                try walk(s, unit, b, Targets{ .out = &targets }, null, 0);
+                try walk(s, unit, b, Initial{ .vars = p.vars, .targets = &targets }, null, 0);
             },
         }
     }
@@ -341,28 +335,16 @@ pub fn check(s: *Sema, unit: *Unit) Allocator.Error!void {
 }
 
 /// `body`'s instructions, and those of every body nested in one, each
-/// handed to `v.inst` (a body under an instruction `v.skips` is not).
-pub fn walk(s: *Sema, unit: *Unit, b: Vir.Body, v: anytype, depth: u32) Allocator.Error!void {
-    // One comptime `dataKind` per instruction tag below.
-    @setEvalBranchQuota(4000);
+/// handed to `v.inst`; the bodies under an instruction of tag `skip` are
+/// not walked (`v.inst` still sees it).
+pub fn walk(s: *Sema, unit: *Unit, b: Vir.Body, v: anytype, skip: ?Inst.Tag, depth: u32) Allocator.Error!void {
     if (depth > depth_max) return;
     const vir = unit.vir;
     for (vir.body(b)) |i| {
         try v.inst(s, unit, i);
-        if (@hasDecl(@TypeOf(v), "skips") and v.skips(vir.instructions.items(.tag)[@backingInt(i)])) continue;
-        const data = vir.instructions.items(.data)[@backingInt(i)];
-        switch (vir.instructions.items(.tag)[@backingInt(i)]) {
-            inline else => |t| if (comptime Inst.dataKind(t) == .pl_node) {
-                const P = Inst.Payload(t);
-                if (P == void) continue;
-                const p = vir.extraData(P, data.pl_node.payload_index);
-                inline for (@typeInfo(P).@"struct".field_names) |name| {
-                    const F = @FieldType(P, name);
-                    if (F == Vir.Body) try walk(s, unit, @field(p, name), v, depth + 1);
-                    if (F == Vir.List(Inst.Arm)) for (vir.list(Inst.Arm, @field(p, name))) |arm| try walk(s, unit, arm.body, v, depth + 1);
-                }
-            },
-        }
+        if (vir.instructions.items(.tag)[@backingInt(i)] == skip) continue;
+        var it = vir.bodies(i, .{});
+        while (it.next()) |c| try walk(s, unit, c, v, skip, depth + 1);
     }
 }
 
@@ -414,7 +396,7 @@ fn switchVariables(s: *Sema, unit: *Unit, i: Inst.Index) Allocator.Error!void {
 /// context (`analogOnly`, E0821).
 fn refusedBody(s: *Sema, unit: *Unit, b: Vir.Body) Allocator.Error!bool {
     var hit = false;
-    try walk(s, unit, b, AnalogOnlyCall{ .hit = &hit }, 0);
+    try walk(s, unit, b, AnalogOnlyCall{ .hit = &hit }, null, 0);
     return hit;
 }
 

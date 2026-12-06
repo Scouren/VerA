@@ -699,41 +699,12 @@ pub const W = struct {
     /// `for` loop holding the statement before it as its init.
     fn statements(w: *W, b: Vir.Body) EmitError![]const Item {
         const insts = w.vir.body(b);
+        // A call another instruction reads is an operand, not a statement.
         var used: std.AutoHashMapUnmanaged(Inst.Index, void) = .empty;
         for (insts) |i| {
-            var buf: [3]Inst.Ref = undefined;
-            const tg = Lower.tag(w.vir, i);
-            const ops: []const Inst.Ref = switch (tg) {
-                .call, .call_sys => digital.vpi.operandsOf(w.vir, i, &buf),
-                else => continue, // else: only a call's arguments can be calls
-            };
-            for (ops) |r| if (r.toIndex()) |o| try used.put(w.a, o, {});
+            var ops = w.vir.operands(i);
+            while (ops.next()) |o| try used.put(w.a, o, {});
         }
-        // A call another instruction reads is an operand, not a statement.
-        for (insts) |i| switch (Inst.dataKind(Lower.tag(w.vir, i))) {
-            .un_node => if (w.vir.instructions.items(.data)[@backingInt(i)].un_node.operand.toIndex()) |o| try used.put(w.a, o, {}),
-            .pl_node => {
-                var buf: [3]Inst.Ref = undefined;
-                for (digital.vpi.operandsOf(w.vir, i, &buf)) |r| if (r.toIndex()) |o| try used.put(w.a, o, {});
-                switch (Lower.tag(w.vir, i)) {
-                    .store, .store_nb, .proc_assign, .force => {
-                        const x = Lower.payload(w.vir, Inst.Bin, i);
-                        for ([_]Inst.Ref{ x.lhs, x.rhs }) |r| if (r.toIndex()) |o| try used.put(w.a, o, {});
-                    },
-                    .store_timed, .store_nb_timed => {
-                        const x = Lower.payload(w.vir, Inst.Timed, i);
-                        for ([_]Inst.Ref{ x.lhs, x.rhs, x.timing }) |r| if (r.toIndex()) |o| try used.put(w.a, o, {});
-                    },
-                    .condbr => if (Lower.payload(w.vir, Inst.CondBr, i).cond.toIndex()) |o| try used.put(w.a, o, {}),
-                    .case => if (Lower.payload(w.vir, Inst.Case, i).operand.toIndex()) |o| try used.put(w.a, o, {}),
-                    .repeat => if (Lower.payload(w.vir, Inst.Repeat, i).count.toIndex()) |o| try used.put(w.a, o, {}),
-                    .delay => if (Lower.payload(w.vir, Inst.Delay, i).value.toIndex()) |o| try used.put(w.a, o, {}),
-                    .event_wait => if (Lower.payload(w.vir, Inst.EventWait, i).event.toIndex()) |o| try used.put(w.a, o, {}),
-                    else => {}, // else: no other statement reads an operand here
-                }
-            },
-            else => {}, // else: a leaf
-        };
         var out: std.ArrayList(Item) = .empty;
         for (insts) |i| {
             const tg = Lower.tag(w.vir, i);

@@ -193,7 +193,7 @@ pub fn addInst(ag: *AstGen, tag: Inst.Tag, data: Inst.Data) Allocator.Error!Inst
 
 /// Appends a `pl_node` instruction with `payload` to the current body.
 pub fn addPl(ag: *AstGen, tag: Inst.Tag, node: Node.Index, payload: anytype) Allocator.Error!Inst.Ref {
-    assert(payloadIs(tag, @TypeOf(payload)));
+    assert(Inst.payloadIs(tag, @TypeOf(payload)));
     const index = try ag.addExtra(payload);
     return ag.addInst(tag, .{ .pl_node = .{ .src_node = node, .payload_index = index } });
 }
@@ -220,7 +220,7 @@ pub fn setPayload(ag: *AstGen, inst: Inst.Index, node: Node.Index, payload: anyt
     const i = @backingInt(inst);
     const tag = ag.instructions.items(.tag)[i];
     assert(ag.instructions.items(.data)[i].pl_node.payload_index == 0);
-    assert(payloadIs(tag, @TypeOf(payload)));
+    assert(Inst.payloadIs(tag, @TypeOf(payload)));
     const index = try ag.addExtra(payload);
     ag.instructions.items(.data)[i] = .{ .pl_node = .{ .src_node = node, .payload_index = index } };
 }
@@ -395,14 +395,6 @@ fn deinit(ag: *AstGen) void {
     ag.block_insts.deinit(gpa);
     ag.decls.deinit(gpa);
     ag.wip.deinit();
-}
-
-/// Whether `tag`'s payload type is `T`.
-fn payloadIs(tag: Inst.Tag, comptime T: type) bool {
-    return switch (tag) {
-        // else: every tag, compared at its own payload type.
-        inline else => |t| Inst.Payload(t) == T,
-    };
 }
 
 /// The value of the last event in `table` at or before `at`.

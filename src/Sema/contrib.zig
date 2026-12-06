@@ -203,7 +203,7 @@ pub fn flowRead(s: *Sema) Allocator.Error!bool {
         if ((try seen.getOrPut(s.arena, s.zcu.instances.items(.module)[@backingInt(u.instance)])).found_existing) continue;
         var calls: std.ArrayList(Inst.Index) = .empty;
         var targets: std.AutoHashMapUnmanaged(Inst.Index, void) = .empty;
-        try @import("discrete_check.zig").walk(s, u, u.module.body, FlowReads{ .calls = &calls, .targets = &targets }, 0);
+        try @import("discrete_check.zig").walk(s, u, u.module.body, FlowReads{ .calls = &calls, .targets = &targets }, null, 0);
         for (calls.items) |i| {
             if (targets.contains(i)) continue;
             const ac = (try access.accessCall(s, u, i.toRef())) orelse continue;

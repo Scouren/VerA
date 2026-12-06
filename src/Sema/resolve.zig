@@ -227,25 +227,16 @@ fn netsNamed(s: *Sema, vir: *const Vir, i: Inst.Index, out: *std.AutoHashMapUnma
             else => {}, // else: a variable, parameter or scope is no net
         },
         .str_tok => if (tag == .str_ref) try out.put(s.arena, try s.zcu.intern_pool.getString(s.gpa, vir.string(data.str_tok.start)), {}),
-        .un_node => if (data.un_node.operand.toIndex()) |o| try netsNamed(s, vir, o, out, depth + 1),
-        .pl_node => switch (tag) {
-            inline else => |t| if (Inst.Payload(t) != void) try namesIn(s, vir, Inst.Payload(t), vir.extraData(Inst.Payload(t), data.pl_node.payload_index), out, depth + 1),
+        .un_node, .pl_node => {
+            var ops = vir.operands(i);
+            while (ops.next()) |o| try netsNamed(s, vir, o, out, depth + 1);
+            // Every body, an attribute's value too: a name the process
+            // mentions anywhere. A `Ref` inside a list element (an arm's
+            // `values`) names an instruction of the body beside it.
+            var it = vir.bodies(i, .{ .labels = true, .exprs = true, .elems = true });
+            while (it.next()) |c| for (vir.body(c)) |o| try netsNamed(s, vir, o, out, depth + 1);
         },
         .int, .float, .str => {},
-    }
-}
-
-/// `netsNamed` over a payload's operands and bodies, field by field.
-fn namesIn(s: *Sema, vir: *const Vir, comptime T: type, v: T, out: *std.AutoHashMapUnmanaged(String, void), depth: u32) Allocator.Error!void {
-    assert(depth < named_depth_max);
-    if (T == Inst.Ref) {
-        if (v.toIndex()) |o| try netsNamed(s, vir, o, out, depth);
-    } else if (T == Vir.Body) {
-        for (vir.body(v)) |o| try netsNamed(s, vir, o, out, depth);
-    } else if (@typeInfo(T) == .@"struct" and @hasDecl(T, "Elem")) {
-        if (T.Elem == Inst.Ref or @typeInfo(T.Elem) == .@"struct") for (vir.list(T.Elem, v)) |e| try namesIn(s, vir, T.Elem, e, out, depth);
-    } else if (@typeInfo(T) == .@"struct" and @typeInfo(T).@"struct".layout == .@"extern") {
-        inline for (@typeInfo(T).@"struct".field_names) |f| try namesIn(s, vir, @FieldType(T, f), @field(v, f), out, depth);
     }
 }
 

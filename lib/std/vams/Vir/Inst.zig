@@ -10,7 +10,7 @@
 //! Contents:
 //! - fields `tag`, `data`
 //! - `pub const Index` (`toRef`), `pub const Ref` (`toIndex`), `pub const Tag`, `pub const Data`, `pub const DataKind`
-//! - `pub fn dataKind(tag: Tag) DataKind`, `pub fn Payload(comptime tag: Tag) type`
+//! - `pub fn dataKind(tag: Tag) DataKind`, `pub fn Payload(comptime tag: Tag) type`, `pub fn payloadIs(tag: Tag, comptime T: type) bool`
 //! - payloads: `Module` (`Stamp`), `Default`, `Port`, `Io`, `Net`, `Variable`, `Param`, `ValueRange`,
 //!   `Aliasparam`, `Name`, `Branch`, `Instance`, `Arg`, `Assign`, `Process`, `Function`,
 //!   `GenFor`, `GenIf`, `GenCase`, `Arm`, `GenBlock`, `Specify`, `Exprs`, `Path`, `TimingCheck`,
@@ -630,6 +630,14 @@ pub fn Payload(comptime tag: Tag) type {
         .big_int => BigInt,
         .step_event => StepEvent,
         .deassign, .release, .trigger, .disable, .ret, .brk, .cont, .delay_ctl, .event_ctl, .decl_ref, .str_ref, .int, .real, .str, .pos, .neg, .not, .bit_not, .red_and, .red_nand, .red_or, .red_nor, .red_xor, .red_xnor, .port_branch, .posedge, .negedge, .driver_update, .paramset_output => void,
+    };
+}
+
+/// Whether `tag`'s payload type is `T`.
+pub fn payloadIs(tag: Tag, comptime T: type) bool {
+    return switch (tag) {
+        // else: every tag, compared at its own payload type.
+        inline else => |t| Payload(t) == T,
     };
 }
 

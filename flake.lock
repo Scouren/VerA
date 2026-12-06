@@ -173,11 +173,11 @@
         "nixpkgs": "nixpkgs_2"
       },
       "locked": {
-        "lastModified": 1796439524,
-        "narHash": "sha256-eBUZmPg+zlLN+YvhIfjIwO+24tVlevwFcTfR1WK8wn8=",
+        "lastModified": 1796483705,
+        "narHash": "sha256-zEDIvXPBHmAQTG5DgkjOssTgS/mY92xP30SZS+UmPeQ=",
         "owner": "OmarSiwy",
         "repo": "Temp_Zig_Fork",
-        "rev": "162eb6cb0460a1a4e309a0676da76508ab4e220a",
+        "rev": "5566c95a0aa9ed24cfbb590980a9059594e0c743",
         "type": "github"
       },
       "original": {

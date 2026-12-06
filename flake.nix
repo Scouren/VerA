@@ -208,9 +208,9 @@
         # from different store paths share ~/.cache/zig's build-runner entry
         # and rebuild it on every `zig build` (about a minute each).
         # ZIG_SEMA_THREADS=4: measured 2026-12-05 on 32 cores (one-line Sema edit, `check`: pinned 8.9 s,
-        # fork 4 threads 4.4 s, 8 threads 4.7 s); output bytes identical across runs. ZIG_LLVM_PARTS stays 1:
-        # at 4 or 8 the same -Ofast device compile gives different bytes run to run (reported upstream).
-        zigCache = ''export ZIG_GLOBAL_CACHE_DIR="''${XDG_CACHE_HOME:-$HOME/.cache}/zig-${builtins.baseNameOf zig}" ZIG_SEMA_THREADS=4'';
+        # fork 4 threads 4.4 s, 8 threads 4.7 s); output bytes identical across runs for LLVM compiles (the -fno-llvm backend is not). ZIG_LLVM_PARTS=4: the fork's
+        # 5566c95a joins the parts in a fixed order (91d3fa92), so the same -Ofast device gives the same bytes.
+        zigCache = ''export ZIG_GLOBAL_CACHE_DIR="''${XDG_CACHE_HOME:-$HOME/.cache}/zig-${builtins.baseNameOf zig}" ZIG_SEMA_THREADS=4 ZIG_LLVM_PARTS=4'';
 
         # Drop what this system cannot build (availableOn alone misses `broken`).
         available = lib.filter (p: lib.meta.availableOn pkgs.stdenv.hostPlatform p && !(p.meta.broken or false));

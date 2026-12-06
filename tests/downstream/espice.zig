@@ -42,7 +42,7 @@ test "a .va device built and loaded as ESPice does evaluates the model's closed 
     defer bundle.deinit(gpa);
     try std.testing.expect(!bundle.failed());
 
-    const contract = try std.fs.path.join(arena, &.{ lib, "contract.zig" });
+    const contract = try std.fs.path.join(arena, &.{ lib, "std", "contract.zig" });
     const f: link.File = .{
         .kind = .so,
         .work_dir = try std.fs.path.join(arena, &.{ repo, "zig-out", "downstream" }),

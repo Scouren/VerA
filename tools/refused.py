@@ -29,8 +29,8 @@ def wanted(text):
 
 def verdict(want, returncode, stderr):
     """None when the run refused with `want` first, else the reason."""
-    if returncode not in (1, 2):
-        return f"exit {returncode}, a refusal exits 1 (2 on the command line)"
+    if returncode not in (1, 2, 126):
+        return f"exit {returncode}, a refusal exits 1 (2 on the command line, 126 for a stage not built)"
     got = CODE.search(stderr)
     if got is None or got.group(1) != want:
         return f"first code {got.group(1) if got else 'none'}, want {want}"
@@ -63,6 +63,8 @@ def selftest():
     assert verdict("E1206", 1, "error[E1224]: x\nerror[E1206]: y") is not None  # another code first
     assert verdict("E1206", 0, "") is not None  # accepted
     assert verdict("E1206", 126, "error: not built") is not None  # no code
+    assert verdict("E1110", 126, "error[E1110]: a .v design") is None  # a stage not built (AA12)
+    assert verdict("E1110", 134, "error[E1110]: x") is not None  # died
     assert verdict("E1104", 2, "error[E1104]: a SystemVerilog source") is None
     assert wanted("//! lrm 7.8\n//! reject E1203\n") == "E1203"
     assert wanted("// no marker\n") is None

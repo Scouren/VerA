@@ -31,7 +31,7 @@ pub const Run = struct {
     pub const File = struct { path: []const u8, bytes: []const u8 };
 };
 
-/// `Compilation.not_built_status`.
+/// `Compilation.exitStatus` of a bundle whose errors are all stages not built.
 const not_built_status = 126;
 
 /// How long one driver may take on one fixture (conform's `-T 300`).
@@ -56,14 +56,14 @@ pub fn runTwice(arena: Allocator, io: Io, exe: []const u8, args: []const []const
     return runWith(arena, io, exe, args, work, env, true, again);
 }
 
-/// "not built: " and the reason (`Outcome.not_built`'s text): the backend
-/// `vera-next` named (exit status 126), or null.
+/// "not built: " and the reason (`Outcome.not_built`'s text): the first
+/// code `vera` raised (E1106-E1110, exit status 126), or null.
 pub fn notBuilt(arena: Allocator, new: Run) !?[]const u8 {
     if (new.status != not_built_status) return null;
-    const at = std.mem.find(u8, new.stderr, "(backend `") orelse return "backend driver";
-    const rest = new.stderr[at + "(backend `".len ..];
-    const name = rest[0 .. std.mem.findScalar(u8, rest, '`') orelse rest.len];
-    return try std.fmt.allocPrint(arena, "backend {s}", .{name});
+    const at = std.mem.find(u8, new.stderr, "error[") orelse return "backend driver";
+    const rest = new.stderr[at + "error[".len ..];
+    const name = rest[0 .. std.mem.findScalar(u8, rest, ']') orelse rest.len];
+    return try std.fmt.allocPrint(arena, "code {s}", .{name});
 }
 
 /// A `--emit-exe` build that failed after accepting the design: the

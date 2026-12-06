@@ -1,0 +1,13 @@
+// --run: a mixed design whose digital half the lowering cannot express ($timeformat's suffix in a variable).
+//! lrm 8.1
+//! reject E1107
+`include "disciplines.vams"
+module t(p);
+  inout p; electrical p;
+  reg [8*3:1] s;
+  initial begin
+    s = " ns";
+    $timeformat(-9, 2, s, 10);
+  end
+  analog I(p) <+ V(p);
+endmodule

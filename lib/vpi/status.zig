@@ -15,7 +15,6 @@
 //! - `pub fn unansweredType(t: c_int) ?Unanswered`
 //! - `pub fn unansweredProp(p: c_int) ?Unanswered`
 //! - `pub fn refused(comptime who: []const u8) bool`
-//! - `pub fn notBuilt(comptime who: []const u8) void`
 //! - `pub inline fn enter(comptime who: []const u8) ?*const Table`
 //! - `pub inline fn object(comptime who: []const u8, h: abi.vpiHandle) ?Table.Obj`
 //! - `pub fn vpi_chk_error(error_info_p: ?*ErrorInfo) c_int`
@@ -182,14 +181,6 @@ pub fn refused(comptime who: []const u8) bool {
     fail("STARTUP", who ++ ": IEEE 1364-2005 §26.2.4 allows only vpi_register_systf() and vpi_register_cb() in vlog_startup_routines; call it from a cbEndOfCompile callback", .{});
     std.debug.assert(err_level == user.vpiError);
     return true;
-}
-
-/// A routine whose card has not landed: the status cleared, then its
-/// NOTBUILT error, so an unported path is a visible first difference, never
-/// a crash or a silent 0. The caller returns its failure value.
-pub fn notBuilt(comptime who: []const u8) void {
-    clearError();
-    fail("NOTBUILT", who ++ ": not built in vera-vpi-next yet", .{});
 }
 
 /// `refused`, and then: no routine has an answer without an open design.

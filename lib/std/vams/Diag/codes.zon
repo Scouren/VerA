@@ -10787,4 +10787,74 @@
         \\the digital process (VAMS 7.3.6.4), or use one of those.
         ,
     },
+    .E1106 = .{
+        .key = "unsup-digital-lowering",
+        .tag = "unsup_digital_lowering",
+        .kind = .unsup,
+        .title = "the digital lowering does not express this construct yet",
+        .lrm = "",
+        .explain =
+        \\A gap of VerA, not a rule of the language: the construct the message
+        \\names is legal IEEE 1364-2005, and the digital lowering (Sema's
+        \\`digital.lower`, which `--run`, `--elab`, `--emit-exe` and the VPI
+        \\host share) has no form for it yet. The exit status is 126, which
+        \\the conformance harness reads as "the tool could not run the
+        \\command", so a fixture that needs the construct is never counted
+        \\as refused for a reason of its own.
+        ,
+    },
+    .E1107 = .{
+        .key = "unsup-mixed-digital-half",
+        .tag = "unsup_mixed_digital_half",
+        .kind = .unsup,
+        .title = "the mixed-signal testbench's digital half is not built",
+        .lrm = "",
+        .explain =
+        \\A gap of VerA, not a rule of the language. `--run` and `--emit-exe`
+        \\of a Verilog-AMS design with a digital half (VAMS §8) lower that
+        \\half beside the analog device, and the lowering has no form yet for
+        \\the construct the message names. Exit status 126, as E1106.
+        ,
+    },
+    .E1108 = .{
+        .key = "unsup-vpi-mixed-signal",
+        .tag = "unsup_vpi_mixed_signal",
+        .kind = .unsup,
+        .title = "a mixed-signal design under a VPI host is not built",
+        .lrm = "",
+        .explain =
+        \\A gap of VerA, not a rule of the language. The VPI host builds the
+        \\analog library of a Verilog-AMS model it loads, and that library has
+        \\no runner for a design with a digital half (VAMS §8). Exit status
+        \\126, as E1106.
+        ,
+    },
+    .E1109 = .{
+        .key = "unsup-rtlil-shape",
+        .tag = "unsup_rtlil_shape",
+        .kind = .unsup,
+        .title = "the RTLIL text of this shape is not built",
+        .lrm = "",
+        .explain =
+        \\A gap of VerA, not a rule of the language. `--emit-rtlil` refuses
+        \\by its own code each construct its subset leaves out; a design
+        \\that passes those checks and still holds a shape the RTLIL writer
+        \\has no text for (an indexed part-select `a[i +: w]`, a select past
+        \\its base's bits) stops here instead. Exit status 126, as E1106.
+        ,
+    },
+    .E1110 = .{
+        .key = "unsup-osdi-digital-device",
+        .tag = "unsup_osdi_digital_device",
+        .kind = .unsup,
+        .title = "a .v design under --emit-osdi is not built",
+        .lrm = "",
+        .explain =
+        \\A gap of VerA, not a rule of the language. A `.v` design becomes a
+        \\contract device under `--emit-zig`, `--check` and `--emit-so`; the
+        \\OSDI 0.4 wrapper of that device is not built yet. Build it with
+        \\`--emit-so` and load it through the contract. Exit status 126, as
+        \\E1106.
+        ,
+    },
 }

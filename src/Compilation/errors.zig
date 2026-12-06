@@ -9,6 +9,7 @@
 //! Cites no LRM clause: the stages cite theirs.
 //!
 //! Contents:
+//! - `pub const unbuilt_status: u8`, `pub fn status(d: Diag) u8`
 //! - `pub fn bundle(comp: *Compilation) Allocator.Error!Diag`
 //! - `pub fn sources(comp: *Compilation) Allocator.Error![]const Diag.Source`
 //! - `pub fn relocate(out: vams.Preprocessor.Output, start: u32, end: u32) Diag.Loc`
@@ -25,6 +26,36 @@ const Diag = vams.Diag;
 const Inst = vams.Vir.Inst;
 const legacy = @import("legacy.zig");
 const libmap = @import("vams").libmap;
+
+/// The codes of an input that needs a stage not built yet (AA12). A bundle
+/// whose errors are all among them exits `unbuilt_status`; FX17 widens
+/// this to every `unsup` and `limit` row and deletes the set.
+const unbuilt = [_]Diag.Code{ .E1106, .E1107, .E1108, .E1109, .E1110 };
+
+/// Above 125, which the conformance harness reads as "the tool could not
+/// run the command", so a `//! reject` fixture never passes on a stage
+/// VerA lacks (a status in 1..125 is a diagnosed refusal there).
+pub const unbuilt_status: u8 = 126;
+
+comptime {
+    for (unbuilt) |c| assert(Diag.spec(c).kind == .unsup);
+}
+
+/// The exit status of a failed `d`: `unbuilt_status` when every error is
+/// one of `unbuilt`, else 1. The only place a bundle's status is set.
+pub fn status(d: Diag) u8 {
+    assert(d.failed());
+    var errs: u32 = 0;
+    for (d.messages()) |i| {
+        const t = d.message(i).tag;
+        if (t.severity != .err) continue;
+        if (std.mem.findScalar(Diag.Code, &unbuilt, t.code) == null) return 1;
+        errs += 1;
+    }
+    // A suppressed error is not seen, so it is not known to be unbuilt.
+    assert(errs <= d.header().err_count);
+    return if (errs == d.header().err_count) unbuilt_status else 1;
+}
 
 /// Every diagnostic of `comp`, relocated and sorted; owned by the caller.
 pub fn bundle(comp: *Compilation) Allocator.Error!Diag {

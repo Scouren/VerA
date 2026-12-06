@@ -159,11 +159,11 @@ pub fn add(g: Graph, gen_exe: *Build.Step.Compile) void {
     }
 
     // `--emit-osdi`. The `.v` half is a known gap, named: features.md FE1
-    // (exit 126, "not built"); when FE1 lands this row fails until it says W1155.
+    // (exit 126, E1110); when FE1 lands this row fails until it says W1155.
     for ([_]struct { []const u8, u8, []const u8 }{
         .{ "verilog-a/ch05_analog_behavior/vera_reject_step_retry.va", 1, "error[E1099]" },
         .{ "verilog-a/ch04_expressions/noise_anticorrelated_coefficient.va", 0, "warning[W1098]" },
-        .{ "verilog-ams/ch07_mixed_signal/v_seconds.v", 126, "the digital device backend (a .v --emit-osdi) is not built" },
+        .{ "verilog-ams/ch07_mixed_signal/v_seconds.v", 126, "error[E1110]: a .v design under --emit-osdi is not built" },
         .{ "verilog-a/ch03_data_types/module_without_parameters.va", 0, "" },
     }) |r| {
         const run = b.addRunArtifact(exe);

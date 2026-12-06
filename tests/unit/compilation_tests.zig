@@ -379,16 +379,36 @@ test "a .v design with no top-level module is refused, never a silent success" {
     try std.testing.expectEqualStrings("module", src[m.loc.start..][0.."module".len]);
 }
 
-test "a backend that is not built is named, with not_built_status" {
+test "a stage that is not built is its coded row, with exit status 126" {
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     var paths: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer paths.deinit();
     const comp = try compileText(paths.allocator(), &tmp, "inv.v", "module inv(input a, output y); assign y = ~a; endmodule\n", .{ .target = .osdi });
     defer comp.destroy();
-    try std.testing.expectEqual(Compilation.not_built_status, comp.outputs.status);
-    try std.testing.expectEqual(@as(Compilation.NotBuilt, .{ .backend = .digital_device }), comp.outputs.not_built.?);
-    try std.testing.expect(std.mem.find(u8, comp.outputs.err.items, "not built") != null);
+    var errors = try comp.getAllErrors();
+    defer errors.deinit(comp.gpa);
+    try std.testing.expectEqual(@as(u32, 1), errors.count());
+    try std.testing.expectEqual(vams.Diag.Code.E1110, errors.message(errors.messages()[0]).tag.code);
+    try std.testing.expectEqual(@as(u8, 126), Compilation.exitStatus(errors));
+}
+
+test "exitStatus: 126 only when every error is a stage not built" {
+    // Oracle: AA12's rule (research/plan/transition.md §4), one bundle per case.
+    const gpa = std.testing.allocator;
+    for ([_]struct { []const vams.Diag.Code, u8 }{
+        .{ &.{.E1106}, 126 },
+        .{ &.{ .E1109, .E1110 }, 126 },
+        .{ &.{ .E1106, .E1100 }, 1 },
+        .{ &.{.E1100}, 1 },
+    }) |case| {
+        var w: vams.Diag.Wip = .init(gpa);
+        defer w.deinit();
+        for (case[0]) |c| try w.add(.codegen, c, .none, "x", .{});
+        var d = try w.toOwnedBundle();
+        defer d.deinit(gpa);
+        try std.testing.expectEqual(case[1], Compilation.exitStatus(d));
+    }
 }
 
 test "W0650 names each unit and points at its access call" {

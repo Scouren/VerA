@@ -8,7 +8,7 @@
 //! its analysis (`analogHost`).
 //! The old host's messages and exit codes (`src/vpi/host.zig`): 2 for usage
 //! and unreadable inputs, 1 for a design that fails, 126 for one this
-//! library cannot run yet.
+//! library cannot run yet (`Compilation.exitStatus`).
 //!
 //! Contents: none (C's `main` and file-private rows only)
 
@@ -26,10 +26,6 @@ const codegen = @import("codegen");
 const sema = @import("sema");
 const Diag = vams.Diag;
 const DynLib = @import("dynlib").DynLib;
-
-/// The exit status of a design this library cannot run yet (as vera-next's
-/// `Compilation.not_built_status`).
-const not_built: u8 = 126;
 
 // ---- private ----
 
@@ -307,7 +303,7 @@ const External = struct {
 /// old passed no diagnostic bag).
 fn compileAnalog(gpa: Allocator, threaded: *Io.Threaded, path: []const u8, include: []const []const u8, err: *Io.Writer) !?*Compilation {
     const comp = try compile(gpa, threaded, .{ .paths = &.{path}, .include_dirs = include, .target = .lint, .vpi = true });
-    if (comp.outputs.not_built == null and comp.analysis != null and comp.analysis.?.vpi != null) return comp;
+    if (comp.analysis != null and comp.analysis.?.vpi != null) return comp;
     defer comp.destroy();
     if (try refused(comp, path, err, "did not compile: AnalogFailed") == null)
         try err.print("vpi_host: `{s}` did not compile: AnalogFailed\n", .{path});
@@ -485,16 +481,11 @@ fn refused(comp: *Compilation, path: []const u8, err: *Io.Writer, why: []const u
     const o = &comp.outputs;
     var bundle = try comp.getAllErrors();
     defer bundle.deinit(comp.gpa);
-    if (o.not_built != null) {
-        try err.print("vpi_host: `{s}`: the {s} stage is not built in vera-vpi-next yet\n", .{ path, o.not_built.?.name() });
-        try err.writeAll(o.err.items);
-        return not_built;
-    }
     if (!bundle.failed() and o.status == 0) return null;
     try err.writeAll(o.err.items);
     try render(comp, err);
     try err.print("vpi_host: `{s}` {s}\n", .{ path, why });
-    return 1;
+    return if (bundle.failed()) Compilation.exitStatus(bundle) else 1;
 }
 
 /// The compilation's diagnostics, as vera-next renders them (no colour).

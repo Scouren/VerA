@@ -2,9 +2,9 @@
 //! `$table_model` data requests), the float verdict, the backend dispatch
 //! with one prong per backend of lib/TODO.md §5, the link through one
 //! `link.Queue` sized by `thread_limit`, and the digital lowering and run.
-//! A backend that is not merged yet reports "not built" (exit status 126,
-//! `frontend.notBuilt`), so the fixtures that need it are named, never
-//! silently skipped. `--check` type-checks under a scratch directory of
+//! A stage that is not built yet raises its coded `unsup` row (E1106-E1110,
+//! exit status 126 by `errors.status`), so the fixtures that need it are
+//! named, never silently skipped. `--check` type-checks under a scratch directory of
 //! its own, removed afterwards (lib/TODO.md §12: concurrent checks of one
 //! model in one directory raced on a fixed path).
 //!
@@ -75,7 +75,7 @@ pub fn semaAnalog(comp: *Compilation) !bool {
         comp.analysis.?.digital = sema.digital.lower(comp.arena(), zcu, .{ .sources = sources, .mixed = true, .negative_timing = comp.config.negative_timing }, &why) catch |e| switch (e) {
             // The §8 runner has no digital half to run: not built, named.
             error.Unsupported => {
-                try frontend.notBuilt(comp, .{ .backend = .exe }, try comp.arena().print("the mixed-signal testbench's digital half ({s})", .{why.text}));
+                try comp.wip.add(.lower, .E1107, .none, "{s}", .{why.text});
                 return false;
             },
             error.Rejected => {
@@ -125,9 +125,9 @@ pub fn codegen(comp: *Compilation, b: codegen_mod.Backend) !?Job {
     }
     const an = &comp.analysis.?;
     // VAMS §8 under a VPI host: refused by name (research/plan/vpi.md Q5).
-    if (c.target == .vpi_lib and an.mixed) return notBuilt(comp, b, "a mixed-signal design under a VPI host");
-    // §8: the mixed runner needs the digital half Sema lowers beside it.
-    if (b == .exe and an.mixed and an.digital == null) return notBuilt(comp, b, "the mixed-signal testbench (VAMS §8, a design with a digital half)");
+    if (c.target == .vpi_lib and an.mixed) return unbuilt(comp, .E1108);
+    // §8: the mixed runner has the digital half `semaAnalog` lowered (E1107 when it could not).
+    assert(!(b == .exe and an.mixed and an.digital == null));
     // An OSDI 0.4 library has no slot for a step-rejection request.
     if (c.target == .osdi and an.device.kernel.reject_step != null) {
         try comp.wip.add(.codegen, .E1099, .none, "`$vera_reject_step` asks the host to reject a step, and an OSDI 0.4 library has no slot to carry the request", .{});
@@ -270,7 +270,11 @@ pub fn semaDigital(comp: *Compilation) !?Job {
     if (comp.config.target == .rtlil and try rtlilRefused(comp, out.*)) return null;
     var why: sema.digital.Why = .{};
     comp.lowered = sema.digital.lower(comp.arena(), &comp.zcu, .{ .sources = sources, .std_1364 = @backingInt(comp.config.language) < @backingInt(vams.Ast.KeywordSet.vams_2_3), .negative_timing = comp.config.negative_timing, .vpi = comp.config.vpi, .user_systfs = comp.config.user_systfs }, &why) catch |e| switch (e) {
-        error.Unsupported => return notBuiltFmt(comp, "the digital lowering", why.text),
+        error.Unsupported => {
+            // FX16c splits this one row by construct.
+            try comp.wip.add(.lower, .E1106, .none, "{s}", .{why.text});
+            return null;
+        },
         error.Rejected => {
             // A refusal before the run: a compile error, under the summary.
             try comp.wip.add(.lower, why.code, errors.relocate(out.*, why.at, why.at), "{s}", .{why.text});
@@ -407,7 +411,7 @@ fn rtlilText(comp: *Compilation) !?Job {
     }
     var text: Io.Writer.Allocating = .init(a);
     codegen_mod.rtlil.emit(&text.writer, a, .{ .lowered = &comp.lowered.?, .parent = parent, .name = name }) catch |e| switch (e) {
-        error.Unsupported => return notBuilt(comp, .rtlil, "the RTLIL text of a shape outside the subset"),
+        error.Unsupported => return unbuilt(comp, .E1109),
         error.OutOfMemory, error.WriteFailed => |x| return x,
     };
     comp.device = .{ .text = try comp.gpa.dupe(u8, text.written()) };
@@ -466,7 +470,7 @@ fn digitalDevice(comp: *Compilation) !?Job {
     const c = comp.config;
     const a = comp.arena();
     const dn = codegen_mod.digital;
-    if (c.target == .osdi) return notBuilt(comp, .digital_device, "the digital device backend (a .v --emit-osdi)");
+    if (c.target == .osdi) return unbuilt(comp, .E1110);
     const l = &comp.lowered.?;
     const ports = try topPorts(comp);
     const top = comp.zcu.intern_pool.stringToSlice(comp.zcu.instances.items(.name)[0]);
@@ -775,14 +779,10 @@ fn refuse(comp: *Compilation, status: u8, line: []const u8) !?Job {
     return null;
 }
 
-fn notBuilt(comp: *Compilation, b: codegen_mod.Backend, what: []const u8) !?Job {
-    try frontend.notBuilt(comp, .{ .backend = b }, what);
-    return null;
-}
-
-fn notBuiltFmt(comp: *Compilation, stage: []const u8, why: []const u8) !?Job {
-    const what = try comp.arena().print("{s} of {s}", .{ stage, why });
-    try frontend.notBuilt(comp, .digital_lowering, what);
+/// Raises `code`, a stage not built yet, with its title alone.
+fn unbuilt(comp: *Compilation, code: vams.Diag.Code) !?Job {
+    var b = comp.wip.build(.codegen, code, .none);
+    try b.emit();
     return null;
 }
 

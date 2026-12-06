@@ -17,7 +17,6 @@
 //! - `pub fn preprocess(comp: *Compilation) !bool`
 //! - `pub fn astgen(comp: *Compilation, unit: u32, failed: *std.atomic.Value(bool), oom: *std.atomic.Value(bool)) void`
 //! - `pub fn semaTop(comp: *Compilation) !bool`
-//! - `pub fn notBuilt(comp: *Compilation, b: Compilation.NotBuilt, what: []const u8) !void`
 //! - `pub const requests_max: u32`
 
 const std = @import("std");
@@ -242,15 +241,6 @@ pub fn semaTop(comp: *Compilation) !bool {
         try comp.wip.add(.lower, .E1100, errors.relocate(comp.pp.output(), at, at), "digital execution found no top-level module", .{});
     }
     return false;
-}
-
-/// Writes the "not built" refusal for `b` and sets `not_built_status`: the fixture
-/// needs a backend `vera-next` does not have yet.
-pub fn notBuilt(comp: *Compilation, b: Compilation.NotBuilt, what: []const u8) !void {
-    assert(comp.outputs.not_built == null);
-    try comp.outputs.err.print(comp.arena(), "error: {s}: {s} is not built in vera-next yet (backend `{s}`)\n", .{ comp.config.paths[0], what, b.name() });
-    comp.outputs.not_built = b;
-    comp.outputs.status = Compilation.not_built_status;
 }
 
 /// §7.4.4 Annex F.2.2's mode Sema elaborates in: a testbench's

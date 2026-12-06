@@ -22,7 +22,7 @@
 //!
 //! Contents:
 //! - fields `gpa`, `io`, `arena_state`, `config`, `queue`, `next_job`, `reads`, `real_paths`, `pp`, `netlist`, `libmap`, `unit_libs`, `lib_order`, `units`, `zcu`, `analysis`, `float`, `device`, `bench`, `lowered`, `wip`, `outputs`, `stopped`
-//! - `pub const Config`, `pub const Job`, `pub const Unit`, `pub const Read`, `pub const RealPath`, `pub const Outputs`, `pub const NotBuilt`, `pub const not_built_status`, `pub const jobs_max`
+//! - `pub const Config`, `pub const Job`, `pub const Unit`, `pub const Read`, `pub const RealPath`, `pub const Outputs`, `pub const jobs_max`
 //! - `pub fn create(gpa: Allocator, io: Io, config: Config) Allocator.Error!*Compilation`
 //! - `pub fn destroy(comp: *Compilation) void`
 //! - `pub fn update(comp: *Compilation) UpdateError!void`, `pub const UpdateError`
@@ -31,7 +31,7 @@
 //! - `pub fn read(comp: *Compilation, path: []const u8) Allocator.Error!Read`
 //! - `pub fn realPath(comp: *Compilation, path: []const u8) Allocator.Error!RealPath`
 //! - `pub fn arena(comp: *Compilation) Allocator`
-//! - `pub const reportRun` (`backend.reportRun`), `pub const relocate`, `pub const instLocs` (`air_passes.instLocs`)
+//! - `pub const reportRun` (`backend.reportRun`), `pub const relocate`, `pub const instLocs` (`air_passes.instLocs`), `pub const exitStatus` (`errors.status`)
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -117,28 +117,6 @@ pub const Job = union(enum) {
     run_digital,
 };
 
-/// What an input needs that is not built yet: a backend `codegen`'s
-/// dispatch names, or a `.v` construct Sema's digital lowering does not
-/// express yet (no backend: its fixtures' lines say whose debt it is).
-pub const NotBuilt = union(enum) {
-    backend: codegen.Backend,
-    digital_lowering,
-
-    /// The words the refusal and the VPI host print: the backend's or `digital_lowering`.
-    pub fn name(n: NotBuilt) []const u8 {
-        return switch (n) {
-            .backend => |b| @tagName(b),
-            .digital_lowering => "digital_lowering",
-        };
-    }
-};
-
-/// The exit status of an input that needs a backend not built yet: above
-/// 125, which the conformance harness reads as "the tool could not run
-/// the command", so a `//! reject` fixture never passes on a missing
-/// backend (a status in 1..125 is a diagnosed refusal there).
-pub const not_built_status: u8 = 126;
-
 /// Most jobs one update queues: one per stage and one per unit, so a
 /// longer queue is a loop.
 pub const jobs_max: u32 = 1 << 16;
@@ -165,10 +143,8 @@ pub const Outputs = struct {
     /// Plain lines printed on stderr ahead of the diagnostics.
     err: std.ArrayList(u8) = .empty,
     /// The exit status when the diagnostics hold no error: 0, or 1/2 for a
-    /// refusal written on `err`, or `not_built_status` when `not_built`
-    /// names a backend.
+    /// refusal written on `err` (a failed bundle's is `exitStatus`).
     status: u8 = 0,
-    not_built: ?NotBuilt = null,
     /// `--emit-exe`/`--run`: the built testbench, which `main` prints or
     /// runs with `plusargs` (IEEE 1364-2005 §17.10).
     exe: ?[]const u8 = null,
@@ -238,6 +214,9 @@ pub const relocate = errors.relocate;
 /// Where each analysed instruction's diagnostic points (diff-float's
 /// `label` certificate reads it).
 pub const instLocs = air_passes.instLocs;
+/// A failed bundle's exit status (`errors.status`): 126 for a stage VerA
+/// lacks, else 1. `main` and the VPI host both return it.
+pub const exitStatus = errors.status;
 
 /// The compilation's arena.
 pub fn arena(comp: *Compilation) Allocator {

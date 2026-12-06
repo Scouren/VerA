@@ -3,9 +3,8 @@
 //! diagnostics on stderr, the exit status.
 //!
 //! Exit status: 0 on success (warnings do not fail), 1 on a diagnosed
-//! error, 2 on a usage error, 126 (`Compilation.not_built_status`) when
-//! the input needs a backend `vera` does not have yet (named on
-//! stderr).
+//! error, 2 on a usage error, 126 (`Compilation.exitStatus`) when every
+//! error names a stage `vera` does not have yet (E1106-E1110).
 //!
 //! Like Zig's `main.zig`, `main` owns the `Io`: an `Io.Threaded` whose
 //! workers get `Config.stack_size` stacks and whose limits are `-j`.
@@ -118,7 +117,7 @@ fn drive(gpa: Allocator, io: Io, threaded: *Io.Threaded, init: std.process.Init.
         if (json) try Diag.renderJson(bundle, sources, err) else try Diag.render(bundle, sources, err, .{ .palette = if (color) .on else .off });
         try err.flush();
     }
-    if (bundle.failed()) return @max(o.status, 1);
+    if (bundle.failed()) return @max(o.status, Compilation.exitStatus(bundle));
     if (ran) |code| return code;
     const bin = o.exe orelse return o.status;
     try out.print("{s}\n", .{bin});

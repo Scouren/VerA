@@ -4,7 +4,7 @@
 //! `vera-next --run`'s stdout byte for byte (`comp/device.zig` `agrees`;
 //! research/plan/switch.md P8d). A design with pins has its own oracle
 //! (vdev_host) and is counted, not judged; a design the device backend
-//! refuses is counted. `-Dcomp-filter=` runs a subset. Nightly size: one
+//! refuses is counted. `-Dgolden-filter=` runs a subset. Nightly size: one
 //! host build per fixture, no memo.
 //! No LRM clause: this checks VerA's device against VerA's interpreter.
 //!

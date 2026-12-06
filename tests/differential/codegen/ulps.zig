@@ -1,4 +1,4 @@
-//! diff-codegen's distances between two devices' values: bits, ulps, and a
+//! test-devices' distances between two devices' values: bits, ulps, and a
 //! row's scale for the fast-math bound near zero (`codegen.zig`).
 //! No LRM clause: IEEE 754 representation only.
 //!

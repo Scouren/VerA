@@ -1,6 +1,6 @@
-//! `diff-air-passes`' transfer falsifier: each §4.3 library function's
+//! `test-air-passes`' transfer falsifier: each §4.3 library function's
 //! `Interval.unary` / `Interval.binary` against the device's values
-//! (`interp.deviceLib`, the `std_kernels` math diff-kernels holds to the
+//! (`interp.deviceLib`, the `std_kernels` math test-kernels-ref holds to the
 //! device bit for bit), at operand intervals drawn from the specials and
 //! seeded random ends, every value at the ends, beside them and inside held
 //! to the result. The generated programs (`falsify.zig`) rarely run a

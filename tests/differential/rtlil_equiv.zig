@@ -1,14 +1,15 @@
-//! `zig build rtlil-equiv`: diff-rtlil's tiebreaker held to its own
-//! canary, and VerA's own `--emit-rtlil` inputs (`tests/rtlil/*.v`)
-//! through it. Oracle: Yosys (`comp/yosys.zig`) proves `vera-next`'s RTLIL
-//! of each input equivalent to `vera`'s; and the same check refuses a
-//! planted fault (the old text of `counter.v` with its `&q` turned into
-//! `|q`), so a check that passes everything fails here. The limits the old
-//! driver refused and the new one lifted (`lifted`, rest.md NX8/Q13) have
-//! no old text: their gold is Yosys's own `read_verilog` of the file from
-//! its first `module` (a nature or discipline carries no digital content,
-//! VAMS §3.6). Yosys is required:
-//! without it the step fails.
+//! `zig build rtlil-equiv`: VerA's own `--emit-rtlil` inputs
+//! (`tests/rtlil/*.v`) through Yosys's equivalence check. Oracle: Yosys
+//! (`comp/yosys.zig`) proves `vera-next`'s RTLIL of each input equivalent
+//! to its `.expected.il`, recorded once by the old driver (`# recorded by
+//! vera <sha>`, B2); and the same check refuses planted faults (the
+//! recorded text of `counter.v` with its `&q` turned into `|q`, and its
+//! case arms swapped), so a check that passes everything fails here. The
+//! limits the old driver refused and the new one lifted (`lifted`, rest.md
+//! NX8/Q13) have no recorded text: their gold is Yosys's own `read_verilog`
+//! of the file from its first `module` (a nature or discipline carries no
+//! digital content, VAMS §3.6). Yosys is required: without it the step
+//! fails.
 //! Clauses: none (an equivalence of two netlists).
 //!
 //! Contents: tests only.
@@ -65,23 +66,17 @@ fn swapArms(arena: std.mem.Allocator, text: []const u8) ![]const u8 {
     return c;
 }
 
-test "rtlil-equiv: vera-next's RTLIL of tests/rtlil is Yosys-equivalent to vera's, and a planted fault is not" {
+test "rtlil-equiv: vera-next's RTLIL of tests/rtlil is Yosys-equivalent to the recorded text, and a planted fault is not" {
     var arena_state: std.heap.ArenaAllocator = .init(std.heap.smp_allocator);
     defer arena_state.deinit();
     const a = arena_state.allocator();
     const io = std.testing.io;
     const work = try std.fs.path.join(a, &.{ repo_env.repoRoot(), "zig-out", "rtlil-equiv" });
-    const old_exe = try Io.Dir.cwd().realPathFileAlloc(io, options.vera, a);
     const new_exe = try Io.Dir.cwd().realPathFileAlloc(io, options.vera_next, a);
     var failed: u32 = 0;
     for ([_][]const u8{ "counter", "fold_1364", "null_ports" }) |stem| {
         const src = try std.fmt.allocPrint(a, "{s}/tests/rtlil/{s}.v", .{ repo_env.repoRoot(), stem });
-        const old = try emit(a, io, old_exe, src);
         const new = try emit(a, io, new_exe, src);
-        if (try yosys.equivalent(a, io, options.yosys, work, old, new)) |why| {
-            std.debug.print("tests/rtlil/{s}.v: not equivalent:\n{s}\n", .{ stem, why });
-            failed += 1;
-        }
         // The recorded text (tests/rtlil/<stem>.expected.il, written once by the old driver).
         const rec = try Io.Dir.cwd().readFileAlloc(io, try std.fmt.allocPrint(a, "{s}/tests/rtlil/{s}.expected.il", .{ repo_env.repoRoot(), stem }), a, .limited(1 << 24));
         if (try yosys.equivalent(a, io, options.yosys, work, rec, new)) |why| {
@@ -93,15 +88,12 @@ test "rtlil-equiv: vera-next's RTLIL of tests/rtlil is Yosys-equivalent to vera'
             const flipped = try std.mem.replaceOwned(u8, a, rec, "cell $reduce_and $vera$c2", "cell $reduce_or $vera$c2");
             try std.testing.expect(!std.mem.eql(u8, flipped, rec));
             try std.testing.expect(try yosys.equivalent(a, io, options.yosys, work, flipped, new) != null);
-            // The canary: `tc = &q` as `|q` is another circuit.
-            const fault = try std.mem.replaceOwned(u8, a, old, "cell $reduce_and $vera$c2", "cell $reduce_or $vera$c2");
-            try std.testing.expect(!std.mem.eql(u8, fault, old));
-            try std.testing.expect(try yosys.equivalent(a, io, options.yosys, work, old, fault) != null);
             // The structural canary: the case's two arms swapped (the
-            // shape vera-next rebuilds from pcs), and new's text the same way.
-            for ([_][]const u8{ old, new }) |text| {
+            // shape vera-next rebuilds from pcs), in the recorded text and
+            // in new's.
+            for ([_][]const u8{ rec, new }) |text| {
                 const swapped = try swapArms(a, text);
-                try std.testing.expect(try yosys.equivalent(a, io, options.yosys, work, old, swapped) != null);
+                try std.testing.expect(try yosys.equivalent(a, io, options.yosys, work, rec, swapped) != null);
             }
         }
     }

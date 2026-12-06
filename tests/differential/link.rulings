@@ -1,6 +1,0 @@
-# diff-link rulings (tests/differential/link.zig): a case where the old
-# zigbuild is wrong. One line: <case id> <reason>. A ruled case passes only
-# when the old build fails, the new one builds at 1 and N jobs, and its
-# OSDI descriptor's checksum equals the whole (all-LLVM) build's
-# (`osdiTiebreak`); a ruled case that agrees, or whose new side fails too,
-# fails the run.

@@ -1,7 +1,7 @@
-//! diff-format's generated fixtures: every §9.4.3 conversion a string
+//! test-format's generated fixtures: every §9.4.3 conversion a string
 //! writer (`$swrite`) spells from a literal format, so the compile-time
-//! translation (`src/codegen/zig/strings.zig` `conv`, the old
-//! `appendConv`) is held old against new on inputs no fixture has.
+//! translation (`src/codegen/zig/strings.zig` `conv`) is held to its
+//! recorded text (once the old `appendConv`'s) on inputs no fixture has.
 //! Module `k` is operand type `k / 9` (integer, real, string) at width
 //! `k / 3 % 3` (none, 1, 8) and precision `k % 3` (none, `.0`, `.3`), with
 //! every subset of the flags `-`, `+`, space and `0` and every conversion
@@ -10,7 +10,8 @@
 //! values, so nothing folds, and the sweep gives each sign and a zero.
 //! The `.run_time` variant holds each format in a string variable the
 //! compiler cannot fold (`f`, through `$sformat`), so the same conversions
-//! go through the run-time format kernel instead: diff-format's tiebreaker.
+//! go through the run-time format kernel instead, for a comparison by
+//! hand (no step runs it).
 //! Cites: VAMS-2023 §9.4.3, IEEE 1364-2005 §17.1.1.3.
 //!
 //! Contents:

@@ -1,17 +1,15 @@
-//! diff-codegen's two sides of one fixture: the old pipeline's device text
-//! (`vera.analyze` + `Result.generate`, every unit forced strict) and the new
-//! one's (the old preprocessor's text through vams, Sema, `Air.Float` over
-//! `codegen.floatRoots`, `codegen.generate` strict and versioned), with the card the oracle
-//! draws parameters from.
-//! No LRM clause: this checks VerA's rewrite against VerA.
+//! test-devices' device of one fixture: the preprocessor's text through
+//! vams, Sema, `Air.Float` over `codegen.floatRoots`, `codegen.generate`
+//! strict and versioned, with the card the oracle draws parameters from.
+//! The preprocessor is `lib/frontend`'s, as when the old pipeline was the
+//! other side: the recorded digests (`golden-devices`) hold to its text.
+//! No LRM clause: the oracle's input, not its judge.
 //!
 //! Contents:
 //! - `pub const Card = struct`, `pub const New = union(enum)`, `pub const Spice = enum`
-//! - `pub fn old(gpa: Allocator, arena: Allocator, path: []const u8, source: []const u8, include: []const []const u8) !?[]const u8`
 //! - `pub fn releases(p: usize) bool`
 //! - `pub fn timeOf(p: usize, uneven: bool) f64`
 //! - `pub fn picked(rel: []const u8, filter: []const u8) bool`
-//! - `pub fn declNames(arena: Allocator, text: []const u8) Allocator.Error![]const []const u8`
 //! - `pub fn new(gpa: Allocator, arena: Allocator, io: Io, path: []const u8, source: []const u8, include: []const []const u8, spice: Spice) !New`
 
 const std = @import("std");
@@ -25,7 +23,6 @@ const InternPool = @import("intern_pool");
 const codegen = @import("codegen");
 const frontend = @import("frontend");
 const diag = @import("diag");
-const vera = @import("vera");
 const Zcu = sema.Zcu;
 const Sema = sema.Sema;
 const events = vams.Preprocessor.events;
@@ -42,8 +39,8 @@ pub const Card = struct {
     elements: []const bool = &.{},
     /// Per entry, whether it is no card value (§3.4.5 a `localparam`, a
     /// flattened child's parameter: VD 2.9's "not on its card"): a host
-    /// that writes one anyway changes nothing, so both sides must give what
-    /// they give unwritten. The draws write it like any other entry.
+    /// that writes one anyway changes nothing, so the device must give what
+    /// it gives unwritten. The draws write it like any other entry.
     host_only: []const bool = &.{},
     n_u: u32,
     /// The versioned unit's guard box (every root `.optimized`), null for one
@@ -131,30 +128,9 @@ const rule_jac_tags: std.EnumSet(Air.Inst.Tag) = .initMany(&.{ .dstop, .fi_cast,
 /// (an integer bit pattern, no derivative).
 const rule_jac_calls: std.EnumSet(vams.SysFn.Tag) = .initMany(&.{ .ddx, .@"$realtobits", .@"$bitstoreal" });
 
-/// The old device's text with every unit strict, in `arena`; null when the
-/// old pipeline refuses the source or its codegen refuses a construct.
-pub fn old(gpa: Allocator, arena: Allocator, path: []const u8, source: []const u8, include: []const []const u8) !?[]const u8 {
-    var bag: diag.Bag = .init(gpa);
-    defer bag.deinit(gpa);
-    var r = vera.analyze(gpa, source, .{ .file_name = path, .include_dirs = include, .display = .record }, &bag) catch |e| switch (e) {
-        error.OutOfMemory => return e,
-        else => return null, // else: a refusal before codegen
-    };
-    defer r.deinit(gpa);
-    if (!r.verdict.ok()) return null;
-    @memset(@constCast(r.verdict.unit_modes), .strict);
-    var d = r.generate(gpa, .{}, null) catch |e| switch (e) {
-        error.OutOfMemory => return e,
-        else => return null, // else: codegen refused
-    };
-    defer d.deinit(gpa);
-    if (d.refused) return null;
-    return try arena.dupe(u8, d.output.text);
-}
-
 /// Whether `new` reads the source's `//! spice` cards as its netlist: a
-/// host's device does (`device_gen.zig`); diff-codegen's does not, as its
-/// old side does not.
+/// host's device does (`device_gen.zig`); test-devices' does not (its
+/// recorded digests were taken so).
 pub const Spice = enum { cards, none };
 
 /// The new device's text and card, in `arena`.
@@ -182,9 +158,8 @@ pub fn new(gpa: Allocator, arena: Allocator, io: Io, path: []const u8, source: [
     var tree = try vams.Ast.parse(gpa, text, .{ .keywords = .vams_2023 });
     defer tree.deinit(gpa);
     if (tree.errors.len != 0) return .{ .refused = "the parser" };
-    // The old preprocessor's directives, as the new AstGen reads them
-    // (diff-lower does the same): an `unconnected_drive fixture otherwise
-    // lowers different unknowns.
+    // The old preprocessor's directives, as the new AstGen reads them: an
+    // `unconnected_drive fixture otherwise lowers different unknowns.
     var vir = try vams.AstGen.generate(gpa, &tree, .{ .directives = try directives(arena, pp.directives) });
     defer vir.deinit(gpa);
     var zcu: Zcu = try .init(gpa);
@@ -197,8 +172,8 @@ pub fn new(gpa: Allocator, arena: Allocator, io: Io, path: []const u8, source: [
     for (vir.diag.messages()) |m| if (@tagName(vir.diag.message(m).tag.code)[0] == 'E') return .{ .refused = @tagName(vir.diag.message(m).tag.code) };
     if (zcu.instances.len == 0) return .{ .refused = "no instance" };
     var analysis = try Sema.analyze(&zcu);
-    // §4.6.4.3/§9.21 a data file is answered as the old side reads one
-    // (diff-lower's loop): each include directory, then the name itself.
+    // §4.6.4.3/§9.21 a data file is answered from each include directory,
+    // then by the name itself.
     var asked: u32 = 0;
     while (zcu.data_want) |name| : (asked += 1) {
         if (asked == data_files_max) return .{ .refused = "more than 64 data files" };
@@ -250,9 +225,9 @@ pub fn new(gpa: Allocator, arena: Allocator, io: Io, path: []const u8, source: [
                 else => 0, // else: a string or an array, which no guard reads
             };
             for (a.device.params.items(.name), a.device.params.items(.default), a.device.params.items(.local), 0..) |n, def, local, k| {
-                // The card the old device takes is the root's own parameters;
-                // every other real row is written too, as a host may, and
-                // must change nothing (`Card.host_only`).
+                // The card is the root's own parameters; every other real
+                // row is written too, as a host may, and must change nothing
+                // (`Card.host_only`).
                 const card_row = !local and std.mem.findScalar(u8, ip.stringToSlice(n), '.') == null;
                 if (def == InternPool.Index.undef or def == .none) continue;
                 const x = switch (ip.indexToKey(def)) {
@@ -288,34 +263,6 @@ pub fn picked(rel: []const u8, filter: []const u8) bool {
     return false;
 }
 
-/// The names a device text declares at file scope: every `NAME` of a line
-/// that starts (column 0) `pub const NAME`, `pub fn NAME` or `pub var NAME`,
-/// sorted and unique, slices of `text`. Text, not `@hasDecl`: the two sides
-/// are built into different libraries, and both texts are in hand.
-pub fn declNames(arena: Allocator, text: []const u8) Allocator.Error![]const []const u8 {
-    var names: std.ArrayList([]const u8) = .empty;
-    var lines = std.mem.splitScalar(u8, text, '\n');
-    var bound: usize = 0;
-    while (lines.next()) |line| : (bound += 1) {
-        assert(bound <= text.len);
-        const rest = for ([_][]const u8{ "pub const ", "pub fn ", "pub var " }) |head| {
-            if (std.mem.startsWith(u8, line, head)) break line[head.len..];
-        } else continue;
-        var end: usize = 0;
-        while (end < rest.len and (std.ascii.isAlphanumeric(rest[end]) or rest[end] == '_')) end += 1;
-        if (end != 0) try names.append(arena, rest[0..end]);
-    }
-    std.mem.sort([]const u8, names.items, {}, lessThan);
-    var kept: usize = 0;
-    for (names.items) |name| {
-        if (kept != 0 and std.mem.eql(u8, names.items[kept - 1], name)) continue;
-        names.items[kept] = name;
-        kept += 1;
-    }
-    for (names.items[0..kept], 0..) |name, i| if (i != 0) assert(lessThan({}, names.items[i - 1], name));
-    return names.items[0..kept];
-}
-
 // ---- private ----
 
 /// `sema.locate.placeDisplays`' answer for this file's one unit: the call's
@@ -334,20 +281,6 @@ const SidesPlace = struct {
         return .{ .name = p.bag.fileName(r.file), .text = text, .offset = r.offset };
     }
 };
-
-fn lessThan(_: void, a: []const u8, b: []const u8) bool {
-    return std.mem.order(u8, a, b) == .lt;
-}
-
-test declNames {
-    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
-    defer arena_state.deinit();
-    const got = try declNames(arena_state.allocator(), "pub const U = enum {};\npub fn eval(x) void {}\n    pub const inner = 1;\nconst priv = 2;\npub var v_2: u8 = 0;\npub const U = 3;\npub fn");
-    try std.testing.expectEqual(3, got.len);
-    try std.testing.expectEqualStrings("U", got[0]);
-    try std.testing.expectEqualStrings("eval", got[1]);
-    try std.testing.expectEqualStrings("v_2", got[2]);
-}
 
 /// `src`, the old preprocessor's §10.2/§10.3 and IEEE 1364 §19 directive
 /// events, in the new `events.Directives` shape (each region's value by

@@ -13,6 +13,8 @@
 //! the label of the call that gave it, so two builds' outputs compare entry by entry (`diff`); the
 //! node names, the noise sources and each Jacobian entry's (row, column) come first, so entries compare by position
 //! in the matrix when the two patterns differ.
+//! With OSDI_HOST_X=v0,v1,... the three evaluated points take node i's value from vi instead of
+//! the host's spread (a node past the list keeps it): the bias `dv0.py cells` sets.
 const std = @import("std");
 const abi = @import("abi");
 
@@ -141,6 +143,10 @@ pub fn main(init: std.process.Init.Minimal) void {
         const dens = zeroed(f64, d.num_noise_src + 1);
         for (0..3) |pt| {
             for (x, 0..) |*v, i| v.* = 0.15 + 0.11 * @as(f64, @floatFromInt((i * 7 + pt * 3) % 6)) + 0.01 * @as(f64, @floatFromInt(pt));
+            if (std.c.getenv("OSDI_HOST_X")) |list| {
+                var it = std.mem.splitScalar(u8, std.mem.span(list), ',');
+                for (x[0..n]) |*v| v.* = std.fmt.parseFloat(f64, it.next() orelse break) catch @panic("OSDI_HOST_X: not a number");
+            }
             for ([_]u32{ calc_all | analysis_dc, calc_all | abi.analysis_tran | abi.enable_lim, calc_all | abi.analysis_tran | abi.init_lim }) |flags| {
                 var sim: abi.SimInfo = .{ .paras = paras, .abstime = 1.0e-9 * @as(f64, @floatFromInt(pt)), .prev_solve = x.ptr, .prev_state = st0.ptr, .next_state = st1.ptr, .flags = flags };
                 label("card {d} point {d} flags 0x{x}", .{ card, pt, flags });

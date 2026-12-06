@@ -18,9 +18,10 @@ Every sample of a device must print the same checksum, or the run fails (a nonde
 TSV columns: name, osdi_bytes, build_ms, iter_ns_min, iter_ns_median, eval_ns_min,
 eval_ns_median, samples, checksum. A device codegen refuses is a row with checksum `refused`; one
 whose build or osdi_host run fails is a row with checksum `failed` (the reason on stderr), and
-`run`/`ab` write every row and then exit 1.
+`run` writes every row and then exits 1.
 
-Gate: `gate BASE.tsv NEW.tsv` compares by device name. It fails, naming each device, when one is
+Gate: `gate BASE.tsv NEW.tsv` compares by device name (a `#` line is a provenance header:
+tests/baseline/dv0-old.tsv, the old driver's rows frozen by B1, is a BASE). It fails, naming each device, when one is
 missing or added, when its checksum changed, or when its iter_ns_min is more than TOL (default
 0.30) slower than the baseline's, plus a floor of FLOOR_NS (default 3 ns, the resolution osdi_host
 reports in), or when its osdi_bytes is past BYTES_BUDGET. TOL follows the measured spread: two runs of the same builds on this shared 4-core
@@ -28,13 +29,14 @@ machine moved one device's min by 22% (wide64: 1637 vs 1992 ns) and the smallest
 
 Usage (inside `nix develop -c`, holding a build slot: `flock ~/.cache/vera-heavy.1.lock ...`):
   dv0.py run VERA_NEXT OUT.tsv [--work DIR] [--rounds N] [--only a,b]
-  dv0.py ab VERA_A VERA_B A.tsv B.tsv [--work DIR] [--rounds N] [--only a,b]   two drivers, interleaved
-  dv0.py gate BASE.tsv NEW.tsv [--tol 0.30] [--floor-ns 3]
+  dv0.py gate BASE.tsv NEW.tsv [--tol 0.30] [--floor-ns 3]   e.g. BASE = tests/baseline/dv0-old.tsv
   dv0.py selftest VERA_NEXT [--work DIR]   the gate's oracle, red then green (see `selftest`)
   dv0.py versions VERA_NEXT OUT.tsv [--work DIR] [--rounds N] [--tol 0.10] [--floor-ns 1]
                                                  CP6: tests/bench/*.va versioned against --strict-units
   dv0.py census VERA_NEXT OUT.tsv [--work DIR]   DV-C: zig_shim + origin_census over wide 800,
                                                  1600, 3200 and inst 1000 (needs BENCH_RTIME)
+  dv0.py cells VERA_NEXT [--work DIR]   a metamorphic relation: chain N's every cell stamps what
+                                        chain 1's one cell stamps (N = 4, 62; `cmd_cells`)
 `zig build bench-dv0-selftest` runs `selftest` (minutes: it builds and times devices, so it is not
 part of `test`); `zig build test` runs `gate-selftest`, the gate's logic on planted rows (< 1 s).
 """
@@ -212,7 +214,7 @@ def write_tsv(path, rows):
 
 
 def read_tsv(path):
-    lines = open(path).read().splitlines()
+    lines = [l for l in open(path).read().splitlines() if not l.startswith('#')]
     if not lines or lines[0].split('\t') != COLS:
         die(f'{path}: not a dv0 TSV (header {lines[:1]})')
     out = {}
@@ -325,19 +327,6 @@ def cmd_versions(a):
     return 1 if fails else 0
 
 
-def cmd_ab(a):
-    srcs = pick(models(a.work, GENERATED), a.only)
-    host = build_host(a.work)
-    ba = build_set(a.vera_a, srcs, os.path.join(a.work, 'a'))
-    bb = build_set(a.vera_b, srcs, os.path.join(a.work, 'b'))
-    ra, rb = measure(host, [ba, bb], a.rounds)
-    write_tsv(a.out_a, ra)
-    write_tsv(a.out_b, rb)
-    for p in (a.out_a, a.out_b):
-        sys.stdout.write(p + '\n' + open(p).read())
-    return any_failed(ra + rb)
-
-
 def any_failed(rows):
     """1 when a row failed (each named on stderr), after every row is written."""
     names = [r['name'] for r in rows if r['checksum'] == 'failed']
@@ -446,8 +435,144 @@ def gate_selftest():
     if got != [('x', 'failed'), ('y', 'failed'), ('z', 'refused')]:
         print(f'dv0 gate-selftest: FAIL failed devices: want x, y failed and z refused, got {got}')
         bad += 1
-    print(f'dv0 gate-selftest: {"FAIL" if bad else "ok"} ({len(cases) + 1} cases)')
+    # A frozen baseline's `#` provenance line is no row.
+    with tempfile.NamedTemporaryFile('w', suffix='.tsv', delete=False) as fh:
+        fh.write('# dv0-old commit x\n' + '\t'.join(COLS) + '\n' + '\t'.join(['a'] + ['1'] * (len(COLS) - 2) + ['aa']) + '\n')
+    if list(read_tsv(fh.name)) != ['a']:
+        print('dv0 gate-selftest: FAIL a `#` header line is read as a row')
+        bad += 1
+    os.unlink(fh.name)
+    # The cells relation's judge (`cells_check`) on planted dumps.
+    bad += cells_selftest()
+    print(f'dv0 gate-selftest: {"FAIL" if bad else "ok"} ({len(cases) + 3} cases)')
     return 1 if bad else 0
+
+
+# The relation `cells` checks (research/plan/transition.md §2, relation 2: a device that honours
+# state it must not, the class d1510e92 fixed): gen_models.py's `chain N`, N copies of one cell in
+# series, each at its defaults, biased so every cell sees the same branch voltage, stamps at each
+# node what `chain 1`'s one cell stamps: n0 its `a` side, nN its `b` side, an interior node the sum
+# of both, which cancels to 0 in the rows and is the two sides' sum on the Jacobian's diagonal.
+# Each bias step is a multiple of a power of two, so every node voltage and every branch voltage is
+# exact and the stamps compare bit for bit. Over osdi_host's two cards (card 1 writes every 7th real
+# parameter, here the cells' own rows, which no host may change).
+CELLS = (4, 62)
+CELL_BIASES = (0.25, 0.75)  # one below the cell's 0.7 V knee, one above it
+CELL_ROWS = ('load_residual_resist', 'load_residual_react')
+CELL_JACS = ('load_jacobian_resist', 'load_jacobian_react')
+
+
+def parse_dump(text):
+    """An `OSDI_HOST_DUMP` stream: node names by index, each Jacobian entry's (row, column) names,
+    and every number by (point, call)."""
+    nodes, pairs, vals = {}, {}, {}
+    point = call = ''
+    for line in text.splitlines():
+        if m := re.match(r'# node (\d+) (\S+)$', line):
+            nodes[int(m[1])] = m[2]
+        elif m := re.match(r'# jacobian entry (\d+) \((\d+),(\d+)\)', line):
+            pairs[int(m[1])] = (int(m[2]), int(m[3]))
+        elif line.startswith('# card'):
+            point = call = line[2:]
+        elif line.startswith('# '):
+            call = line[2:]
+        elif line.startswith('  '):
+            vals.setdefault((point, call), []).append(float(line.split()[1]))
+    return nodes, {k: (nodes[r], nodes[c]) for k, (r, c) in pairs.items()}, vals
+
+
+def same(a, b):
+    """Equal values, NaN as NaN; a zero's sign is not compared (a cancelled interior row may be
+    -0 or +0). Each dump prints a double's shortest round trip, so equal is bit for bit."""
+    return a == b or (a != a and b != b)
+
+
+def cells_check(ref, got, k):
+    """The failures of `got` (chain k's dump, parsed) against `ref` (chain 1's), one line each."""
+    rn, rj, rv = ref
+    gn, gj, gv = got
+    at = {name: i for i, name in gn.items()}
+    rat = {name: i for i, name in rn.items()}
+    fails = []
+    keys = sorted(key for key in gv if key[1] in CELL_ROWS + CELL_JACS)
+    if not keys or keys != sorted(key for key in rv if key[1] in CELL_ROWS + CELL_JACS):
+        return [f'chain {k}: the dump has other points or loads than chain 1\'s']
+    for point, call in keys:
+        vs = gv[(point, call)]
+        ref_vs = rv[(point, call)]
+        if call in CELL_ROWS:
+            a, b = ref_vs[rat['n0']], ref_vs[rat['n1']]
+            for j in range(k + 1):
+                want = a if j == 0 else b if j == k else 0.0
+                v = vs[at[f'n{j}']]
+                if not same(want, v):
+                    fails.append(f'chain {k}: {point}: {call} n{j} = {v!r}, chain 1 gives {want!r}')
+        elif call in CELL_JACS:
+            r = {pair: ref_vs[e] for e, pair in rj.items()}
+            for e, (row, col) in gj.items():
+                i, j = int(row[1:]), int(col[1:])
+                if i == j:
+                    want = r[('n0', 'n0')] if i == 0 else r[('n1', 'n1')] if i == k else r[('n1', 'n1')] + r[('n0', 'n0')]
+                else:
+                    want = r[('n0', 'n1')] if j == i + 1 else r[('n1', 'n0')] if i == j + 1 else 0.0
+                if not same(want, vs[e]):
+                    fails.append(f'chain {k}: {point}: {call} ({row},{col}) = {vs[e]!r}, chain 1 gives {want!r}')
+    return fails
+
+
+def cmd_cells(a):
+    """`chain 1` and each of `CELLS` built with VERA_NEXT's --emit-osdi and dumped at each of
+    `CELL_BIASES`; exit 1 naming every node and entry that breaks the relation."""
+    host = build_host(a.work)
+    gdir = os.path.join(a.work, 'models')
+    os.makedirs(gdir, exist_ok=True)
+    fails = []
+    dumps = {}
+    for k in (1,) + CELLS:
+        va = os.path.join(gdir, f'chain{k}.va')
+        if subprocess.run([sys.executable, '-I', os.path.join(HERE, 'gen_models.py'), 'chain', str(k), va]).returncode != 0:
+            die(f'gen_models.py chain {k} failed')
+        osdi, _, why = build_device(a.vera, va, os.path.join(a.work, 'cells'), f'chain{k}')
+        if osdi is None:
+            die(f'chain {k}: {why}')
+        names = parse_dump(subprocess.run([host, osdi], env={'OSDI_HOST_DUMP': '1'}, capture_output=True, text=True).stderr)[0]
+        for bias in CELL_BIASES:
+            # Node nj at -j * bias: every cell's V(a, b) is `bias`, exactly.
+            xs = [-bias * int(names[i][1:]) if re.fullmatch(r'n\d+', names[i]) else 0.0 for i in range(len(names))]
+            r = subprocess.run([host, osdi], env={'OSDI_HOST_DUMP': '1', 'OSDI_HOST_X': ','.join(repr(x) for x in xs)}, capture_output=True, text=True)
+            if r.returncode != 0:
+                die(f'chain {k}: osdi_host failed (exit {r.returncode}): {r.stderr[-800:]}')
+            dumps[(k, bias)] = parse_dump(r.stderr)
+    for k in CELLS:
+        for bias in CELL_BIASES:
+            fails += [f'bias {bias} V: ' + f for f in cells_check(dumps[(1, bias)], dumps[(k, bias)], k)]
+    for f in fails[:40]:
+        print('dv0 cells: FAIL ' + f)
+    print(f'dv0 cells: {"FAIL" if fails else "ok"} ({len(fails)} failure(s); chains {", ".join(map(str, CELLS))} against chain 1 at {", ".join(map(str, CELL_BIASES))} V)')
+    return 1 if fails else 0
+
+
+def cells_selftest():
+    """`cells_check` on hand-made dumps: chain 2 built from chain 1's numbers passes, and one
+    planted wrong number in a row and one in an entry each fail by name."""
+    def dump(names, pairs, rows, jac):
+        out = [f'# node {i} {n}' for i, n in enumerate(names)]
+        out += [f'# jacobian entry {k} ({r},{c}) flags 0x4' for k, (r, c) in enumerate(pairs)]
+        out += ['# card 0 point 0 flags 0x1', '# load_residual_resist'] + [f'  {i} {v!r}' for i, v in enumerate(rows)]
+        out += ['# load_jacobian_resist'] + [f'  {i} {v!r}' for i, v in enumerate(jac)]
+        return parse_dump('\n'.join(out))
+    f, g = 1.5, 0.375
+    one = dump(['n0', 'n1'], [(0, 0), (0, 1), (1, 0), (1, 1)], [f, -f], [g, -g, -g, g])
+    good = dump(['n0', 'n2', 'n1'], [(0, 0), (0, 2), (2, 0), (2, 2), (2, 1), (1, 2), (1, 1)], [f, -f, 0.0], [g, -g, -g, 2 * g, -g, -g, g])
+    bad_row = dump(['n0', 'n2', 'n1'], [(0, 0), (0, 2), (2, 0), (2, 2), (2, 1), (1, 2), (1, 1)], [f, -f, 1e-3], [g, -g, -g, 2 * g, -g, -g, g])
+    bad_jac = dump(['n0', 'n2', 'n1'], [(0, 0), (0, 2), (2, 0), (2, 2), (2, 1), (1, 2), (1, 1)], [f, -f, 0.0], [g, -g, -g, g, -g, -g, g])
+    bad = 0
+    for name, got, want in (('good', good, 0), ('row', bad_row, 1), ('entry', bad_jac, 1)):
+        fails = cells_check(one, got, 2)
+        if len(fails) != want:
+            print(f'dv0 gate-selftest: FAIL cells {name}: want {want} failure(s), got {fails}')
+            bad += 1
+    return bad
 
 
 def summed_peak(log):
@@ -497,7 +622,6 @@ def main():
         if rounds:
             s.add_argument('--rounds', type=int, default=5)
     s = sub.add_parser('run'); s.add_argument('vera'); s.add_argument('out'); common(s)
-    s = sub.add_parser('ab'); s.add_argument('vera_a'); s.add_argument('vera_b'); s.add_argument('out_a'); s.add_argument('out_b'); common(s)
     s = sub.add_parser('gate'); s.add_argument('base'); s.add_argument('new')
     s.add_argument('--tol', type=float, default=0.30); s.add_argument('--floor-ns', type=float, default=3)
     s = sub.add_parser('selftest'); s.add_argument('vera'); common(s)
@@ -507,6 +631,7 @@ def main():
     s = sub.add_parser('versions'); s.add_argument('vera'); s.add_argument('out'); common(s)
     s.add_argument('--tol', type=float, default=0.10); s.add_argument('--floor-ns', type=float, default=1)
     s = sub.add_parser('census'); s.add_argument('vera'); s.add_argument('out'); common(s, rounds=False)
+    s = sub.add_parser('cells'); s.add_argument('vera'); common(s, rounds=False)
     a = p.parse_args()
     if a.cmd == 'gate':
         return run_gate(a.base, a.new, a.tol, a.floor_ns)
@@ -516,7 +641,7 @@ def main():
     os.makedirs(a.work, exist_ok=True)
     if hasattr(a, 'vera'):
         a.vera = os.path.abspath(a.vera)
-    return {'run': cmd_run, 'ab': cmd_ab, 'selftest': cmd_selftest, 'census': cmd_census, 'versions': cmd_versions}[a.cmd](a)
+    return {'run': cmd_run, 'selftest': cmd_selftest, 'census': cmd_census, 'versions': cmd_versions, 'cells': cmd_cells}[a.cmd](a)
 
 
 if __name__ == '__main__':

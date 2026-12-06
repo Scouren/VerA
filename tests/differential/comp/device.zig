@@ -1,10 +1,9 @@
-//! diff-digital-device's tiebreaker (`digital_device.rulings`): where the
-//! old `--check` of a `.v` is wrong, the new device must not only build but
-//! run the design. `vera-next --emit-zig` writes the device, a generic host
-//! (`tests/host/vdev_run.zig`) built over it steps it as a transient host
-//! does, and the transcript the device commits must equal `vera-next
-//! --run`'s stdout byte for byte: the interpreter's run, which diff-sim and
-//! diff-comp hold to the old engine. With no pins to drive this is the
+//! `test-vdev-run`'s judge of one `.v` fixture: its device must not only
+//! build but run the design. `vera-next --emit-zig` writes the device, a
+//! generic host (`tests/host/vdev_run.zig`) built over it steps it as a
+//! transient host does, and the transcript the device commits must equal
+//! `vera-next --run`'s stdout byte for byte: the interpreter's run, which
+//! `golden` holds to its recording. With no pins to drive this is the
 //! whole of what the device does; a design with pins must have its own
 //! oracle (vdev_host), so it never agrees here.
 //! The host build is most of the step's time, so the verdict is memoized

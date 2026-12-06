@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 # The edit loop's tier (TESTING.md): `check`, the tests of the modules an edit touched, and the
-# filtered diff steps of the fixtures it touched, in one build through the slots.
+# fixture runner (`suite -- ams` for a .va/.vams, `suite -- devices` for a .v) on each fixture it
+# touched, through the slots.
 #
 # The edit is `git diff --name-only <base>` plus untracked files, `base` by default the merge base
 # with the branch's upstream, else with main: pass the commit a topic branch left from. A changed file's modules are the module roots that reach it by relative `@import` or
 # `@embedFile` (build/common.zig's module_specs, plus the other test roots below); each runs as
-# `test-<module>`. The diff steps run only when every changed file is a fixture source under
+# `test-<module>`. The fixtures run only when every changed file is a fixture source under
 # tests/conformance: then the fixtures an edit can change are the edited ones and, for a header,
-# every fixture that includes it, and each filtered diff step gets them. A change anywhere else
-# can change any fixture, so its diffs are the gate's (tools/gate.sh). The tests of modules that
+# every fixture that includes it, and the suite runs each (its filter is one substring). A change
+# anywhere else can change any fixture, so its fixtures are the gate's (tools/gate.sh). The tests of modules that
 # import a touched one, and test-unit's module namespaces, are `test`'s.
 #
 # Usage: tools/quick.sh [<worktree>] [<base>]   (default: this checkout; the merge base above)
@@ -77,18 +78,22 @@ if [ $only_fixtures = 1 ] && [ -n "$fixtures" ]; then
     names="$names $hits" n=$((n + 1))
   done
   [ -z "$hs" ] || only_fixtures=0 # the walk hit its bound: not decided
-  [ $only_fixtures = 1 ] && filter=$(printf '%s\n' $names | sort -u | paste -sd'|')
+  [ $only_fixtures = 1 ] && filter=$(printf '%s\n' $names | sort -u)
 fi
-diffs=
-if [ -n "$filter" ]; then
-  for x in comp lower elab codegen; do diffs="$diffs diff-$x"; done
-fi
+# One suite run per fixture: `ams` for an analog one, `devices` for a .v (a header is no fixture).
+runs=$(for f in $filter; do
+  case $f in
+    *.va | *.vams) echo "suite -- ams $f" ;;
+    *.v) echo "suite -- devices $f" ;;
+  esac
+done)
 if [ $plan = 1 ]; then
   echo "check $steps"
-  for d in $diffs; do echo "$d -D${d#diff-}-filter=$filter"; done
-  [ -n "$filter" ] || echo "# diffs: the gate's (a change outside the fixture sources can change any fixture)"
+  [ -z "$runs" ] || printf '%s\n' "$runs"
+  [ -n "$filter" ] || echo "# fixtures: the gate's (a change outside the fixture sources can change any fixture)"
   exit 0
 fi
 "$slot" "$wt" check $steps -j4 || exit $?
-[ -z "$diffs" ] || "$slot" "$wt" $(for d in $diffs; do echo "$d -D${d#diff-}-filter=$filter"; done) || exit $?
-[ -n "$filter" ] || echo "quick: diffs left to the gate (a change outside the fixture sources can change any fixture)"
+# shellcheck disable=SC2086 # each line is one build's words
+[ -z "$runs" ] || while read -r line; do "$slot" "$wt" $line || exit $?; done <<<"$runs"
+[ -n "$filter" ] || echo "quick: fixtures left to the gate (a change outside the fixture sources can change any fixture)"

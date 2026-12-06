@@ -1,4 +1,4 @@
-//! `diff-kernels` part 3, fold equals device: for every real Air tag Sema
+//! `test-kernels-ref`, fold equals device: for every real Air tag Sema
 //! folds, the constant `sema.fold.tag` gives against the value the device
 //! computes at run time for the same operands, through the expression
 //! codegen's Zig backend writes for that tag (`src/codegen/zig/Function.zig`:

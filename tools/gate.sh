@@ -1,13 +1,11 @@
 #!/usr/bin/env bash
-# The merge gate on `refactor` (research/finish.md §4 #4, G1): `test` (the
-# merge tier), then every `diff-*` step, each its own build-slot.sh call
-# (AGENTS.md: one corpus step per call), two at a time on the two slots.
-# Exits non-zero when any step fails and names each one; logs go to
-# <log dir>/<step>.log. The steps come from `zig build -l`, so a new diff
-# step joins the gate without an edit here.
-# diff-rtlil is not here: its Yosys tiebreaker needs `nix develop .#external`
-# (build/rewrite_comp.zig), the external gate's shell. Nor is diff-native:
-# it is an alias of diff-digital-exe, whose one pass grades both lists.
+# The merge gate (research/plan/transition.md §5.2): `test` (the merge
+# tier), then `conformance` and the oracles that hold the new pipeline to
+# itself (`steps` below), each its own build-slot.sh call (AGENTS.md: one
+# corpus step per call), two at a time on the two slots. Exits non-zero
+# when any step fails and names each one; logs go to <log dir>/<step>.log.
+# rtlil-equiv and test-external are not here: they need `nix develop
+# .#external`, the external gate's shell.
 # Usage: tools/gate.sh <worktree> [log dir]
 #        tools/gate.sh selftest   (the script's own oracle, in `test`)
 # VERA_GATE_SLOT and VERA_GATE_STEPS replace build-slot.sh and the step list
@@ -15,13 +13,13 @@
 set -u
 if [ "${1:-}" = selftest ]; then
   T=$(mktemp -d) || exit 1
-  printf '#!/bin/sh\n[ "$2" != diff-b ]\n' > "$T/slot"; chmod +x "$T/slot"
+  printf '#!/bin/sh\n[ "$2" != step-b ]\n' > "$T/slot"; chmod +x "$T/slot"
   fail=0
-  out=$(VERA_GATE_SLOT="$T/slot" VERA_GATE_STEPS="diff-a diff-b" bash "$0" "$T" "$T/logs" 2>&1)
+  out=$(VERA_GATE_SLOT="$T/slot" VERA_GATE_STEPS="step-a step-b" bash "$0" "$T" "$T/logs" 2>&1)
   [ $? -ne 0 ] || { echo "FAIL: a failing step passed the gate" >&2; fail=1; }
-  case $out in *"FAIL diff-b"*) ;; *) echo "FAIL: the failing step is not named: $out" >&2; fail=1 ;; esac
-  case $out in *"FAIL diff-a"* | *"FAIL test"*) echo "FAIL: a passing step is named: $out" >&2; fail=1 ;; esac
-  VERA_GATE_SLOT="$T/slot" VERA_GATE_STEPS="diff-a" bash "$0" "$T" "$T/logs" > /dev/null 2>&1 || { echo "FAIL: passing steps failed the gate" >&2; fail=1; }
+  case $out in *"FAIL step-b"*) ;; *) echo "FAIL: the failing step is not named: $out" >&2; fail=1 ;; esac
+  case $out in *"FAIL step-a"* | *"FAIL test"*) echo "FAIL: a passing step is named: $out" >&2; fail=1 ;; esac
+  VERA_GATE_SLOT="$T/slot" VERA_GATE_STEPS="step-a" bash "$0" "$T" "$T/logs" > /dev/null 2>&1 || { echo "FAIL: passing steps failed the gate" >&2; fail=1; }
   rm -rf "$T"
   exit $fail
 fi
@@ -30,8 +28,7 @@ logs=${2:-$wt/zig-out/gate}
 here=$(dirname "$(readlink -f "$0")")
 mkdir -p "$logs" || exit 2
 slot=${VERA_GATE_SLOT:-$here/build-slot.sh}
-steps=${VERA_GATE_STEPS:-$(cd "$wt" && nix develop -c zig build -l 2>/dev/null | awk '$1 ~ /^diff-/ && $1 != "diff-rtlil" && $1 != "diff-native" {print $1}')}
-[ -n "$steps" ] || { echo "gate: no diff-* steps listed in $wt" >&2; exit 2; }
+steps=${VERA_GATE_STEPS:-conformance test-devices test-float test-exe-native test-air-passes test-format test-vpi-value}
 run() {
   "$slot" "$wt" "$1" > "$logs/$1.log" 2>&1
   code=$?

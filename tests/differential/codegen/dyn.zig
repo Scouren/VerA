@@ -1,6 +1,9 @@
-//! diff-codegen's host: a bundle of devices in (`devices`, a tuple of the
-//! library root's, named by `names`: `o<k>` the old pipeline's, `n<k>` the new one's), one C
-//! entry per device out, `cg_<decl>`, that sets a card by name, runs
+//! test-devices' host: a bundle of devices in (`devices`, a tuple of the
+//! library root's, named by `names`: `n<k>` a fixture's strict device,
+//! `v<k>` its versioned one), one C entry per device out, `cg_<decl>`,
+//! and `cg_<decl>_twin` for a device `twins` marks (a second instance of
+//! the same device: its own transient state, for the host-only relation of
+//! `codegen.zig`), that sets a card by name, runs
 //! `derive`/`setup` as a host does, and evaluates `eval` and `q` at one
 //! point with every lane carried: the residual rows, their dense Jacobian,
 //! the reactive rows (`contract.qRows`) and theirs; then what a host reads
@@ -25,11 +28,6 @@
 //! Contents:
 //! - `pub const vera_validate_contract`
 //! - `pub fn exportDevice(comptime B: type, comptime name: []const u8) void`
-//!
-//! Each device also exports `cg_<decl>_facts`, a hash per `fact_names` entry
-//! of the declaration's value (0 when the device does not declare it), and
-//! the library `cg_fact_name(i)`, so diff-codegen names the fact that differs;
-//! and `cg_<decl>_field_use`, `field_use` per `Instance` field by name.
 
 const std = @import("std");
 const assert = std.debug.assert;
@@ -77,47 +75,27 @@ const port_mask: u64 = 0x5555_5555_5555_5555;
 var stub_ctx: u8 = 0;
 const stub_systf: contract.SystfHost = .{ .ctx = &stub_ctx, .call = stubCall, .out = stubOut };
 
-/// `link`'s hook: exports `Run(D, skip).run` as `cg_<decl>` for every device
-/// `D` of bundle `B`'s `devices`, named by its `names`, with the matching
-/// row-skip mask of `B.fd_skip` (research/codegen.md T0d; all zero, every
-/// row checked, when `B` declares none). `name` is the library's, unused.
+/// `link`'s hook: exports `Run(D, skip, false).run` as `cg_<decl>` for
+/// every device `D` of bundle `B`'s `devices`, named by its `names`, with
+/// the matching row-skip mask of `B.fd_skip` (research/codegen.md T0d; all
+/// zero, every row checked, when `B` declares none), and its twin
+/// `Run(D, skip, true).run` as `cg_<decl>_twin` where `B.twins` says so.
+/// `name` is the library's, unused.
 pub fn exportDevice(comptime B: type, comptime name: []const u8) void {
     _ = name;
     @export(&pinMath, .{ .name = "cg_pin_math" });
-    @export(&factName, .{ .name = "cg_fact_name" });
     const skips: [B.devices.len]u64 = if (@hasDecl(B, "fd_skip")) B.fd_skip else @splat(0);
-    inline for (B.devices, B.names, skips) |D, n, skip| {
-        @export(&Run(D, skip).run, .{ .name = "cg_" ++ n });
-        @export(&Run(D, skip).unknowns, .{ .name = "cg_" ++ n ++ "_nu" });
-        @export(&Run(D, skip).unknownName, .{ .name = "cg_" ++ n ++ "_u_name" });
-        @export(&Run(D, skip).ports, .{ .name = "cg_" ++ n ++ "_ports" });
-        @export(&Run(D, skip).site, .{ .name = "cg_" ++ n ++ "_site" });
-        @export(&Facts(D).facts, .{ .name = "cg_" ++ n ++ "_facts" });
-        @export(&Facts(D).masks, .{ .name = "cg_" ++ n ++ "_masks" });
-        @export(&Facts(D).acDynSlots, .{ .name = "cg_" ++ n ++ "_ac_dyn_slots" });
-        @export(&Facts(D).fieldUse, .{ .name = "cg_" ++ n ++ "_field_use" });
+    const twins: [B.devices.len]bool = if (@hasDecl(B, "twins")) B.twins else @splat(false);
+    inline for (B.devices, B.names, skips, twins) |D, n, skip, twin| {
+        @export(&Run(D, skip, false).run, .{ .name = "cg_" ++ n });
+        if (twin) @export(&Run(D, skip, true).run, .{ .name = "cg_" ++ n ++ "_twin" });
+        @export(&Run(D, skip, false).unknowns, .{ .name = "cg_" ++ n ++ "_nu" });
+        @export(&Run(D, skip, false).site, .{ .name = "cg_" ++ n ++ "_site" });
         @export(&Literal(D).literal, .{ .name = "cg_" ++ n ++ "_literal" });
     }
 }
 
 // ---- private ----
-
-/// The contract declarations whose values diff-codegen compares when both
-/// sides declare them (research/plan/switch.md P13a).
-const fact_names = [_][:0]const u8{ "u_abstol", "u_kinds", "u_nodeset", "q_lte", "jac_const", "constant", "sim_reads", "limit_sim_reads", "lane_masks", "jac_rows", "q_rows", "q_pattern", "jac_pattern", "q_site_pattern", "deriv_reads", "ddx_reads", "state_class", "num_ports", "batch_ok", "ac_dyn_slots" };
-const facts_n = fact_names.len;
-/// `masks`' room: `deriv_reads` and 64 `jac_pattern` rows.
-const masks_cap = 65;
-/// `acDynSlots`' room; a longer list is judged by its `facts` hash alone.
-const ac_dyn_cap = 1024;
-comptime {
-    assert(facts_n <= 32);
-}
-
-/// `fact_names[i]`, or null past the last.
-fn factName(i: u32) callconv(.c) ?[*:0]const u8 {
-    return if (i < facts_n) fact_names[i].ptr else null;
-}
 
 /// `cg_<decl>_literal`: the first difference between the OSDI host tables
 /// `D` carries (`osdi_entries`, `osdi_param_fields`) and the ones the host
@@ -131,77 +109,6 @@ fn Literal(comptime D: type) type {
             return if (text) |t| t.ptr else null;
         }
     };
-}
-
-fn Facts(comptime D: type) type {
-    return struct {
-        /// Per `fact_names` entry: a hash of the value's `{any}` text, 0
-        /// when `D` does not declare it. Text, not bytes: a struct's padding
-        /// is undefined and `autoHash` refuses floats, while the text names
-        /// enum tags and prints an `f64` by its shortest round trip, so two
-        /// texts differ exactly when two values do.
-        /// `deriv_reads` then each `jac_pattern` row into `out`, and their
-        /// count; 0 when `D` declares either one not at all or past 64
-        /// unknowns (diff-codegen then judges them by `facts` alone).
-        fn masks(out: *[masks_cap]u64) callconv(.c) u32 {
-            if (comptime (!@hasDecl(D, "deriv_reads") or !@hasDecl(D, "jac_pattern"))) return 0;
-            if (comptime @TypeOf(D.deriv_reads) != u64) return 0;
-            const n = D.jac_pattern.len;
-            comptime assert(n + 1 <= masks_cap);
-            out[0] = D.deriv_reads;
-            for (D.jac_pattern, out[1..][0..n]) |row, *o| o.* = row;
-            return n + 1;
-        }
-
-        /// `ac_dyn_slots` into `out` (as many as fit), and its length; 0
-        /// when `D` declares none.
-        fn acDynSlots(out: *[ac_dyn_cap]u32) callconv(.c) u32 {
-            if (comptime !@hasDecl(D, "ac_dyn_slots")) return 0;
-            const k = @min(D.ac_dyn_slots.len, ac_dyn_cap);
-            @memcpy(out[0..k], D.ac_dyn_slots[0..k]);
-            return @intCast(D.ac_dyn_slots.len);
-        }
-
-        /// `field_use[i]`'s bits into `bits` and its `Instance` field's
-        /// name, or null past the last field or when `D` declares none:
-        /// diff-codegen holds the new bits to the old per field name, as a
-        /// superset (the two `Instance` layouts differ).
-        fn fieldUse(i: u32, bits: *u8) callconv(.c) ?[*:0]const u8 {
-            if (comptime !@hasDecl(D, "field_use")) return null;
-            const names = @typeInfo(D.Instance).@"struct".field_names;
-            const uses: [names.len]u8 = @bitCast(D.field_use);
-            if (i >= names.len) return null;
-            bits.* = uses[i];
-            return names[i].ptr;
-        }
-
-        /// `sim_reads` and `limit_sim_reads` are their bits instead
-        /// (`simBits`): diff-codegen holds the new set to the old as a
-        /// superset, not equal.
-        fn facts(out: *[facts_n]u64) callconv(.c) void {
-            inline for (fact_names, out) |name, *o| {
-                const bits = comptime std.mem.eql(u8, name, "sim_reads") or std.mem.eql(u8, name, "limit_sim_reads");
-                o.* = if (!@hasDecl(D, name)) 0 else if (bits) simBits(@field(D, name)) else hashOf(@field(D, name));
-            }
-        }
-    };
-}
-
-/// A `contract.SimReads` as bits (`t` 1, `dt` 2, `iteration` 4) under bit
-/// 63, so it is never 0 ("not declared").
-fn simBits(r: anytype) u64 {
-    return @as(u64, 1) << 63 | @as(u64, @intFromBool(r.t)) | @as(u64, @intFromBool(r.dt)) << 1 | @as(u64, @intFromBool(r.iteration)) << 2;
-}
-
-fn hashOf(value: anytype) u64 {
-    const v = if (@typeInfo(@TypeOf(value)) == .pointer and @typeInfo(@TypeOf(value)).pointer.size == .one) value.* else value;
-    var buffer: [256]u8 = undefined;
-    var h: std.Io.Writer.Hashing(std.hash.Wyhash) = .initHasher(.init(0), &buffer);
-    h.writer.print("{any}", .{v}) catch unreachable; // unreachable: the hashing drain never fails
-    h.writer.flush() catch unreachable; // unreachable: as above
-    const got = h.hasher.final();
-    assert(h.writer.end == 0);
-    return got | 1; // never 0, which means "not declared"
 }
 
 /// Pins which libm both sides' libraries call. A shared library whose code
@@ -242,8 +149,11 @@ fn stubOut(_: *anyopaque, k: usize, j: usize, args: []const f64, partials: []f64
 /// whose Jacobian VerA defines by rule rather than as that limit. Every
 /// other row is still checked, so a planted fault on a smooth row still
 /// goes red.
-fn Run(comptime D: type, comptime fd_skip: u64) type {
+fn Run(comptime D: type, comptime fd_skip: u64, comptime twin: bool) type {
     return struct {
+        /// Which instance this is: `twin` is a second type over the same
+        /// device, so its transient state (`inst`, `state`, ...) is its own.
+        const instance: enum { strict, twin } = if (twin) .twin else .strict;
         const n = contract.nU(D);
         // `u32` lanes: a `u8` table holds 255 unknowns (`RefFamily`).
         const S = contract.RefFamily(f64, &std.simd.iota(u32, n), .{ .math = math });
@@ -271,18 +181,6 @@ fn Run(comptime D: type, comptime fd_skip: u64) type {
         /// |U|.
         fn unknowns() callconv(.c) u32 {
             return n;
-        }
-
-        /// `num_ports`: an `unknowns: old drops` ruling holds it exactly.
-        fn ports() callconv(.c) u32 {
-            return D.num_ports;
-        }
-
-        /// `U`'s unknown `i` by name, or null past the last: what a
-        /// `codegen.rulings` `unknowns: old drops` names.
-        fn unknownName(i: u32) callconv(.c) ?[*:0]const u8 {
-            const names = @typeInfo(D.U).@"enum".field_names;
-            return if (i < names.len) names[i].ptr else null;
         }
 
         /// §9.4 `say_sites[i]`'s format, its length in `fmt_len`, the

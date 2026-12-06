@@ -1,23 +1,26 @@
-//! diff-float (research/plan/diag-text.md Z3): the certificates that let a
-//! W0650 only one side prints leave diff-comp. `tests/differential/
-//! float.certs` holds one line per unit, `<path> <unit> old|new`, the side
-//! that prints the W0650. Each line is checked against the new compiler run
-//! in process on the fixture's harness inputs (`comp/fixture.zig`), through
+//! `test-float` (research/plan/diag-text.md Z3): every unit's float verdict
+//! (lib/TODO.md §11.9, `Air.Float`) held to a certificate, checked through
 //! `Air.interp` and the oracle's slice (`air_passes/falsify.zig`
-//! `oracleSlice`), which share no code with the prover:
-//! - `new` (the new side rates the unit `.strict`, the old did not): the unit
-//!   is `.strict`, and a witness exists: a point inside the model's legal
+//! `oracleSlice`), which share no code with the prover. Each analog
+//! fixture runs through the new compiler in process on its harness inputs
+//! (`comp/fixture.zig`), and for each of its units:
+//! - `.strict` (a W0650): a witness exists, a point inside the model's legal
 //!   inputs (each parameter in its declared ranges, each probe in `[-B, B]`)
-//!   at which a value on the unit's slice is ±inf or NaN. So the old side's
-//!   silence was the wrong one.
-//! - `old` (the new side rates it `.optimized`): the unit is `.optimized`,
-//!   and `points` seeded points inside its guard box leave every value on
-//!   its slice finite. A non-finite value is a soundness bug of `Air.Float`.
-//! `-Dfloat-rebaseline=true` writes `zig-out/float.certs.new`: every unit
-//! of every analog fixture where the old driver (`vera --lint
-//! --unknown-bound=B`) and the new verdict disagree on `.strict`, when its
-//! certificate holds. `-Dfloat-filter=<a|b>` narrows the fixtures.
-//! No LRM clause: this checks VerA's rewrite against VerA (§4.3.2 the rule).
+//!   at which a value on the unit's slice is ±inf or NaN; else the unit is
+//!   speed lost without cause, and fails unless `float.xfail` names it
+//!   (`<path> <unit> no-witness <why>`).
+//! - `.optimized` (proved): `points` seeded points inside its guard box
+//!   leave every value on its slice finite. A non-finite value is a
+//!   soundness bug of `Air.Float`, never listed. A unit no run of which
+//!   completes (`Air.interp` cannot answer a call) is unchecked, and fails
+//!   unless `float.xfail` names it (`<path> <unit> no-run <why>`).
+//! A listed unit whose certificate holds now, or that fails another way,
+//! fails until its line goes.
+//! In `test` a sample of the fixtures runs (every `sample_every`-th by
+//! hash); `-Dfull-oracles` (the nightly) runs every one, and only then is a
+//! line naming a fixture outside the corpus stale. `-Dfloat-filter=<a|b>`
+//! narrows the fixtures.
+//! Cites: VAMS-2023 §4.3.2 (the rule a W0650 reports), lib/TODO.md §11.9.
 //!
 //! Contents: tests only.
 
@@ -27,7 +30,6 @@ const math = std.math;
 const Allocator = std.mem.Allocator;
 const assert = std.debug.assert;
 const options = @import("float_options");
-const comp_options = @import("comp_options");
 const repo_env = @import("repo_env");
 const Compilation = @import("comp");
 const Air = @import("air");
@@ -36,7 +38,6 @@ const InternPool = @import("intern_pool");
 const Analysis = @import("sema").Sema.Analysis;
 const SysFn = @import("vams").SysFn;
 const fixture = @import("comp/fixture.zig");
-const judge = @import("comp/judge.zig");
 const falsify = @import("air_passes/falsify.zig");
 const interp = Air.interp;
 const Value = interp.Value;
@@ -45,76 +46,82 @@ const Device = Air.Device;
 
 /// Candidate points a witness search tries in full; past it, seeded picks.
 const witness_points_max = 4096;
-/// Points an `old` certificate is falsified at.
+/// Points an `.optimized` unit is falsified at.
 const points = 1000;
 /// The falsification's seed: every run replays the same points.
 const seed: u64 = 0xF10A_7CE5;
 /// Most `repeat`s one run may take.
 const loop_cap = 1 << 16;
 const bound = Air.Float.default_unknown_bound;
+/// `test`'s sample: the fixtures whose path hashes to 0 modulo this.
+const sample_every = 32;
 
-test {
-    _ = judge;
-}
+/// How a unit's certificate failed.
+const Miss = struct { kind: MissKind, why: []const u8 };
+const MissKind = enum { @"no-witness", @"no-run", unsound, other };
 
-test "diff-float: every float.certs line holds" {
+test "test-float: every unit's verdict holds its certificate" {
     var arena_state: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     const io = std.testing.io;
-    const certs = try readCerts(arena, io);
+    const listed = try readList(arena, io);
     const all = try fixture.collect(arena, io, repo_env.fixtureRoot());
     var failed: u32 = 0;
-    var checked: u32 = 0;
-    var seen: u32 = 0;
-    var out: std.ArrayList(u8) = .empty;
+    var t: struct { fixtures: u32 = 0, refused: u32 = 0, strict: u32 = 0, optimized: u32 = 0, listed: u32 = 0 } = .{};
+    var seen: std.StringHashMapUnmanaged(void) = .empty;
     for (all) |f| {
         if (f.lang == .verilog or f.lang == .vpi or !picked(f.rel)) continue;
-        const mine = certs.get(f.rel);
-        if (mine == null and !options.rebaseline) continue;
-        seen += 1;
+        t.fixtures += 1;
         var unit_arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
         defer unit_arena.deinit();
         const a = unit_arena.allocator();
         const comp = try newSide(a, io, f);
         defer comp.destroy();
-        if (mine) |lines| for (lines) |c| {
-            checked += 1;
-            if (try check(a, comp, c)) |why| {
-                failed += 1;
-                std.debug.print("FAIL {s} {d} {t}: {s}\n", .{ f.rel, c.unit, c.side, why });
-            }
+        const fl = if (comp.float) |*x| x else {
+            t.refused += 1;
+            continue;
         };
-        if (options.rebaseline) try rebaseline(a, arena, io, f, comp, &out);
-    }
-    if (options.rebaseline) {
-        const dir = try std.fs.path.join(arena, &.{ repo_env.repoRoot(), "zig-out" });
-        try Io.Dir.cwd().createDirPath(io, dir);
-        try Io.Dir.cwd().writeFile(io, .{ .sub_path = try std.fs.path.join(arena, &.{ dir, "float.certs.new" }), .data = out.items });
-    }
-    if (options.filter.len == 0) {
-        var it = certs.keyIterator();
-        while (it.next()) |rel| {
-            const known = for (all) |f| {
-                if (std.mem.eql(u8, f.rel, rel.*)) break true;
-            } else false;
-            if (known) continue;
-            failed += 1;
-            std.debug.print("STALE {s}: float.certs names a fixture that is not in the corpus\n", .{rel.*});
+        for (fl.verdict.modes, 0..) |mode, k| {
+            const unit: u32 = @intCast(k);
+            const key = try std.fmt.allocPrint(arena, "{s} {d}", .{ f.rel, unit });
+            try seen.put(arena, key, {});
+            if (mode == .strict) t.strict += 1 else t.optimized += 1;
+            const miss = try check(a, comp, unit);
+            const line = listed.get(key);
+            if (miss) |m| {
+                if (line != null and line.? == m.kind) {
+                    t.listed += 1;
+                    continue;
+                }
+                failed += 1;
+                std.debug.print("FAIL {s} {d} {t}: {s}\n", .{ f.rel, unit, m.kind, m.why });
+            } else if (line != null) {
+                failed += 1;
+                std.debug.print("XPASS {s} {d}: its certificate holds now; delete its float.xfail line\n", .{ f.rel, unit });
+            }
         }
     }
-    std.debug.print("diff-float: {d} fixtures, {d} certificates checked, {d} failures\n", .{ seen, checked, failed });
-    if (failed != 0) return error.DiffFloatFailed;
+    if (options.full and options.filter.len == 0) {
+        var it = listed.keyIterator();
+        while (it.next()) |key| if (!seen.contains(key.*)) {
+            failed += 1;
+            std.debug.print("STALE {s}: float.xfail names a unit that is not in the corpus\n", .{key.*});
+        };
+    }
+    std.debug.print("test-float: {d} fixtures ({d} refused before a verdict), {d} units .strict, {d} .optimized, {d} in float.xfail, {d} failures{s}\n", .{ t.fixtures, t.refused, t.strict, t.optimized, t.listed, failed, if (options.full) "" else " (a sample; -Dfull-oracles runs every fixture)" });
+    try std.testing.expect(t.fixtures != 0);
+    if (failed != 0) return error.TestFloatFailed;
 }
 
-test "FC1: a timer's event is the host's answer, so an `old` certificate completes" {
+test "FC1: a timer's event is the host's answer, so a proved unit's falsification completes" {
     // Oracle: §5.10.3 a timer fires or not; the body is finite either way.
     try expectCert(
         \\`include "disciplines.vams"
         \\module fc1(p, n); inout p, n; electrical p, n; real x;
         \\  analog begin @(timer(1n)) x = 1; I(p, n) <+ V(p, n) + x; end
         \\endmodule
-    , .old, null);
+    , .optimized, null);
 }
 
 test "FC2: a divisor guarded at a closed 0 has the smallest subnormal as its witness" {
@@ -125,7 +132,7 @@ test "FC2: a divisor guarded at a closed 0 has the smallest subnormal as its wit
         \\  parameter real r = 1 from [0:inf);
         \\  analog if (r > 0) I(p, n) <+ V(p, n) / r;
         \\endmodule
-    , .new, null);
+    , .strict, null);
 }
 
 test "WITNESS: $mfactor is any positive real, so a divisor of it has a witness" {
@@ -137,7 +144,7 @@ test "WITNESS: $mfactor is any positive real, so a divisor of it has a witness" 
         \\module wm(p, n); inout p, n; electrical p, n;
         \\  analog V(p, n) <+ I(p, n) / $mfactor;
         \\endmodule
-    , .new, null);
+    , .strict, null);
 }
 
 test "WITNESS: $simparam$str is any string, so a branch on it being empty has a witness" {
@@ -148,7 +155,7 @@ test "WITNESS: $simparam$str is any string, so a branch on it being empty has a 
         \\module ws(p, n); inout p, n; electrical p, n; parameter real R = 1 from (0:inf); string c;
         \\  analog begin c = $simparam$str("cwd"); I(p, n) <+ ((c == "") ? 0.0 : 1.0 / R) * V(p, n); end
         \\endmodule
-    , .new, null);
+    , .strict, null);
 }
 
 test "WITNESS: a VPI user function's value is any finite real, so a run goes past it" {
@@ -160,7 +167,7 @@ test "WITNESS: a VPI user function's value is any finite real, so a run goes pas
         \\module wu(p, n); inout p, n; electrical p, n; parameter real r = 1 from (0:inf); real y;
         \\  analog begin y = $myfunc(1.0); I(p, n) <+ V(p, n) / r; end
         \\endmodule
-    , .new, null);
+    , .strict, null);
 }
 
 test "WITNESS: an integer input tries 1, so a branch on `s == 1` has a witness" {
@@ -172,12 +179,13 @@ test "WITNESS: an integer input tries 1, so a branch on `s == 1` has a witness" 
         \\module wi(p, n); inout p, n; electrical p, n; parameter integer s = 0; parameter real r = 1 from (0:inf);
         \\  analog if (s == 1) I(p, n) <+ V(p, n) / r;
         \\endmodule
-    , .new, null);
+    , .strict, null);
 }
 
-/// Checks unit 0 of the one-module source `src` as certificate `side`
-/// and expects `check`'s answer: null (it holds) or its reason's prefix.
-fn expectCert(src: []const u8, side: judge.Side, want: ?[]const u8) !void {
+/// Checks unit 0 of the one-module source `src`, which the verdict must
+/// rate `mode`, and expects `check`'s answer: null (it holds) or its
+/// reason's prefix.
+fn expectCert(src: []const u8, mode: Air.Float.Mode, want: ?[]const u8) !void {
     const io = std.testing.io;
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -195,12 +203,13 @@ fn expectCert(src: []const u8, side: judge.Side, want: ?[]const u8) !void {
     });
     defer comp.destroy();
     try comp.update();
-    const got = try check(a, comp, .{ .unit = 0, .side = side });
+    try std.testing.expectEqual(mode, comp.float.?.verdict.modes[0]);
+    const got = try check(a, comp, 0);
     if (want) |w| {
         try std.testing.expect(got != null);
-        try std.testing.expect(std.mem.startsWith(u8, got.?, w));
-    } else if (got) |why| {
-        std.debug.print("certificate fails: {s}\n", .{why});
+        try std.testing.expect(std.mem.startsWith(u8, got.?.why, w));
+    } else if (got) |m| {
+        std.debug.print("certificate fails: {s}\n", .{m.why});
         return error.TestUnexpectedResult;
     }
 }
@@ -208,33 +217,39 @@ fn expectCert(src: []const u8, side: judge.Side, want: ?[]const u8) !void {
 // ---- private ----
 
 fn picked(rel: []const u8) bool {
+    if (!options.full and std.hash.Wyhash.hash(0, rel) % sample_every != 0) return false;
     if (options.filter.len == 0) return true;
     var alts = std.mem.splitScalar(u8, options.filter, '|');
     while (alts.next()) |alt| if (std.mem.find(u8, rel, alt) != null) return true;
     return false;
 }
 
-/// `float.certs`: fixture to its lines.
-fn readCerts(arena: Allocator, io: Io) !std.StringHashMapUnmanaged([]const judge.Cert) {
-    const path = try std.fs.path.join(arena, &.{ repo_env.repoRoot(), "tests/differential/float.certs" });
+/// `falsifyBox`'s answer when no run completed.
+const no_run = "no run completed";
+
+/// `float.xfail`: `<path> <unit> no-witness|no-run <why>` lines, `#`
+/// comments, keyed `<path> <unit>`; a missing file lists nothing.
+fn readList(arena: Allocator, io: Io) !std.StringHashMapUnmanaged(MissKind) {
+    const path = try std.fs.path.join(arena, &.{ repo_env.repoRoot(), "tests/differential/float.xfail" });
     const text = Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(1 << 24)) catch |e| switch (e) {
         error.FileNotFound => return .empty,
         else => return e,
     };
-    var lists: std.StringArrayHashMapUnmanaged(std.ArrayList(judge.Cert)) = .empty;
+    var map: std.StringHashMapUnmanaged(MissKind) = .empty;
     var lines = std.mem.splitScalar(u8, text, '\n');
     while (lines.next()) |line| {
         if (line.len == 0 or line[0] == '#') continue;
         var f = std.mem.tokenizeScalar(u8, line, ' ');
-        const rel = f.next() orelse return error.CertLineMalformed;
-        const unit = try std.fmt.parseInt(u32, f.next() orelse return error.CertLineMalformed, 10);
-        const side = std.meta.stringToEnum(judge.Side, f.next() orelse return error.CertLineMalformed) orelse return error.CertLineMalformed;
-        const gop = try lists.getOrPut(arena, rel);
-        if (!gop.found_existing) gop.value_ptr.* = .empty;
-        try gop.value_ptr.append(arena, .{ .unit = unit, .side = side });
+        const rel = f.next() orelse return error.ListLineMalformed;
+        const unit = f.next() orelse return error.ListLineMalformed;
+        _ = try std.fmt.parseInt(u32, unit, 10);
+        const kind = std.meta.stringToEnum(MissKind, f.next() orelse "") orelse return error.ListLineMalformed;
+        if (kind != .@"no-witness" and kind != .@"no-run") return error.ListLineMalformed;
+        if (f.rest().len == 0) return error.ListLineHasNoReason;
+        const gop = try map.getOrPut(arena, line[0 .. rel.len + 1 + unit.len]);
+        if (gop.found_existing) return error.ListNamesAUnitTwice;
+        gop.value_ptr.* = kind;
     }
-    var map: std.StringHashMapUnmanaged([]const judge.Cert) = .empty;
-    for (lists.keys(), lists.values()) |k, v| try map.put(arena, k, v.items);
     return map;
 }
 
@@ -256,54 +271,21 @@ fn newSide(arena: Allocator, io: Io, f: fixture.Fixture) !*Compilation {
     return comp;
 }
 
-/// Whether certificate `c` holds on `comp`'s verdict; null when it does,
-/// else why not.
-fn check(arena: Allocator, comp: *Compilation, c: judge.Cert) !?[]const u8 {
-    const an = if (comp.analysis) |*x| x else return "the new side has no analysis";
-    const f = if (comp.float) |*x| x else return "the new side has no float verdict";
-    if (c.unit >= f.verdict.modes.len) return "no such unit";
-    const mode = f.verdict.modes[c.unit];
+/// Null when unit `unit`'s verdict holds its certificate on `comp`
+/// (a `.strict` unit's witness, a proved unit's falsification), else why
+/// not.
+fn check(arena: Allocator, comp: *Compilation, unit: u32) !?Miss {
+    const an = if (comp.analysis) |*x| x else return .{ .kind = .other, .why = "the new side has no analysis" };
+    const f = if (comp.float) |*x| x else return .{ .kind = .other, .why = "the new side has no float verdict" };
+    if (unit >= f.verdict.modes.len) return .{ .kind = .other, .why = "no such unit" };
     const roots = try codegen.floatRoots(arena, &an.air, &an.device);
     assert(roots.len == f.verdict.modes.len);
-    const slice = try falsify.oracleSlice(arena, an.air, roots[c.unit].refs);
+    const slice = try falsify.oracleSlice(arena, an.air, roots[unit].refs);
     var model: Model = try .init(arena, an, &comp.zcu.intern_pool);
-    return switch (c.side) {
-        .new => if (mode != .strict)
-            "the new side rates the unit .optimized"
-        else if (try witness(arena, &model, slice))
-            null
-        else
-            "no witness: no legal input makes the unit's slice non-finite",
-        .old => if (mode != .optimized)
-            "the new side rates the unit .strict"
-        else
-            try falsifyBox(arena, &model, slice, f.verdict.box(c.unit)),
-        .label => if (mode != .strict)
-            "the new side rates the unit .optimized"
-        else
-            try labelInSlice(arena, comp, c.unit, slice),
+    return switch (f.verdict.modes[unit]) {
+        .strict => if (try witness(arena, &model, slice)) null else .{ .kind = .@"no-witness", .why = "no legal input makes the unit's slice non-finite" },
+        .optimized => if (try falsifyBox(arena, &model, slice, f.verdict.box(unit))) |why| .{ .kind = if (std.mem.startsWith(u8, why, no_run)) .@"no-run" else .unsound, .why = why } else null,
     };
-}
-
-/// ZL: null when the new side's W0650 for `unit` labels no location (the
-/// culprit had none) or labels one an instruction on `slice` has
-/// (`Compilation.instLocs`, Sema's sources: nothing of the prover's walk);
-/// else why not.
-fn labelInSlice(arena: Allocator, comp: *Compilation, unit: u32, slice: []const bool) !?[]const u8 {
-    const locs = try Compilation.instLocs(arena, comp);
-    assert(locs.len == slice.len);
-    const d = try comp.getAllErrors();
-    const head = try std.fmt.allocPrint(arena, "unit {d} ", .{unit});
-    for (d.messages()) |i| {
-        const m = d.message(i);
-        if (m.tag.code != .W0650 or !std.mem.startsWith(u8, d.string(m.msg), head)) continue;
-        const labels = d.labels(i);
-        if (labels.len == 0) return null;
-        const at = labels[0].loc;
-        for (locs, slice) |l, in| if (in and std.meta.eql(l, at)) return null;
-        return "the label points outside the unit's slice";
-    }
-    return "the new side prints no W0650 for the unit";
 }
 
 /// The interpreter's inputs over one device: every `arg` at its default,
@@ -659,7 +641,7 @@ fn falsifyBox(arena: Allocator, m: *Model, slice: []const bool, box: []const Air
         complete += @intFromBool(r.complete);
         if (!r.complete) last = r;
     }
-    if (complete == 0) return try std.fmt.allocPrint(arena, "no run completed: {?t}{s}{s}", .{ last.why, if (last.callee != null) " at callee " else "", if (last.callee) |c| calleeName(c) else "" });
+    if (complete == 0) return try std.fmt.allocPrint(arena, no_run ++ ": {?t}{s}{s}", .{ last.why, if (last.callee != null) " at callee " else "", if (last.callee) |c| calleeName(c) else "" });
     return null;
 }
 
@@ -683,51 +665,6 @@ fn sampleIn(rand: std.Random, iv: ?Air.Interval, ranges: []const Device.Range) f
         if (admits(ranges, x)) return x;
     }
     return lo;
-}
-
-/// `float.certs` lines for fixture `f`: every unit one driver warns W0650
-/// for and the other does not (`vera` at the default bound, `vera-next`,
-/// each `--lint` on the harness's inputs), when its certificate holds.
-fn rebaseline(a: Allocator, arena: Allocator, io: Io, f: fixture.Fixture, comp: *Compilation, out: *std.ArrayList(u8)) !void {
-    const args = try fixture.argv(a, f, repo_env.fixtureRoot());
-    const work = try std.fs.path.join(a, &.{ repo_env.repoRoot(), "zig-out", "float-work" });
-    try Io.Dir.cwd().createDirPath(io, std.fs.path.dirname(work).?);
-    const env = try a.create(std.process.Environ.Map);
-    env.* = try std.testing.environ.createMap(a);
-    var units: [2][]const judge.W0650 = undefined;
-    for ([2][]const u8{ comp_options.vera, comp_options.vera_next }, &units, 0..) |path, *u, side| {
-        var argv: std.ArrayList([]const u8) = .empty;
-        try argv.append(a, "--lint");
-        if (side == 0) try argv.append(a, std.fmt.comptimePrint("--unknown-bound={d}", .{bound}));
-        try argv.appendSlice(a, args[1..]); // past `--run`/`--check`
-        // Absolute: the child runs in `work`.
-        const exe = try Io.Dir.cwd().realPathFileAlloc(io, path, a);
-        const run = try judge.run(a, io, exe, argv.items, work, env, false);
-        if (run.status != 0) return;
-        u.* = try judge.w0650Blocks(a, run.stderr);
-    }
-    for (units, 0..) |own, side| for (own) |b| {
-        const twin: ?judge.W0650 = for (units[1 - side]) |o| {
-            if (o.unit == b.unit) break o;
-        } else null;
-        if (twin) |o| {
-            // ZL: a unit both print, once (from the old side), whose blocks
-            // differ past the headline and `-->` line.
-            if (side == 1 or std.mem.eql(u8, b.text, o.text) or !std.mem.eql(u8, judge.twoLines(b.text), judge.twoLines(o.text))) continue;
-            if (try check(a, comp, .{ .unit = b.unit, .side = .label })) |why| {
-                std.debug.print("UNCERTIFIED {s} {d} label: {s}\n", .{ f.rel, b.unit, why });
-                continue;
-            }
-            try out.print(arena, "{s} {d} label\n", .{ f.rel, b.unit });
-            continue;
-        }
-        const c: judge.Cert = .{ .unit = b.unit, .side = if (side == 0) .old else .new };
-        if (try check(a, comp, c)) |why| {
-            std.debug.print("UNCERTIFIED {s} {d} {t}: {s}\n", .{ f.rel, b.unit, c.side, why });
-            continue;
-        }
-        try out.print(arena, "{s} {d} {t}\n", .{ f.rel, b.unit, c.side });
-    };
 }
 
 fn calleeName(c: u32) []const u8 {

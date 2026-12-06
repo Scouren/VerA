@@ -1,23 +1,13 @@
-//! The rewrite's oracle steps (docs/rewrite/README.md): each new module held
-//! to the code it replaces over the whole fixture corpus. `diff-parse`
-//! (vams Ast/Parse vs lib/frontend's lexer and parser), `diff-pp` (vams
-//! Preprocessor vs lib/frontend's preprocessor), `diff-diag` (vams Diag vs
-//! lib/diag), `diff-air` (Air's interpreter vs src/ir's opcode folds),
-//! `diff-air-passes` (the Air passes against Air's interpreter over
+//! The oracles that hold the new pipeline to itself, each a test root
+//! under `tests/differential/` (research/plan/transition.md §2):
+//! `test-air-passes` (the Air passes against Air's interpreter over
 //! generated programs; `-Dfull-oracles` runs the nightly's full sweep),
-//! `diff-sim` (sema's digital lowering run in std_sim vs lib/sim/digital
-//! over every `.v`), `diff-link` (link vs src/zigbuild over the same device
-//! builds),
-//! `diff-astgen` (vams AstGen/Vir vs the old compiler's per-file codes and
-//! design units), `diff-elab` (sema's elaboration vs src/elab and the
-//! digital route's), `diff-lower` (sema's analog lowering vs src/analog,
-//! values by the old MIR interpreter against Air's), `diff-codegen`
-//! (codegen's Zig backend against src/codegen/device, both devices built
-//! and run), `diff-kernels`
-//! (std_kernels vs lib/kernels and the old kernel text; Gompute's math vs
-//! gm), and
-//! `rewrite`, which runs them and the new modules' own tests. All are in
-//! `test`. `build.zig` calls `add` once.
+//! `test-air-ref`, `test-kernels-ref` and `kernels-targets` (the f128
+//! reference, lane = scalar, no optional contraction), `test-link-jobs`
+//! (1 job = N jobs), `test-vpi-value` (Table 12-4 text against its recorded
+//! digests), and `test-devices` (every fixture's device against itself,
+//! its versioned twin and the host-only relation; `golden-devices` holds
+//! its digests to a snapshot). `build.zig` calls `add` once.
 //!
 //! Contents:
 //! - `pub fn add(g: Graph) *Build.Step.Compile`
@@ -30,19 +20,13 @@ const byName = common.byName;
 const pathFromRoot = common.pathFromRoot;
 const testRun = common.testRun;
 const setSuiteEnv = common.setSuiteEnv;
-const globFiles = common.globFiles;
-/// `vera-next`, `diff-comp` and `conformance-next` (docs/rewrite/comp.md).
+/// `vera-next`, `golden` and `conformance-next` (docs/rewrite/comp.md).
 const comp = @import("rewrite_comp.zig");
 
-/// Adds the rewrite's steps; returns `vera-next` (`rewrite_comp.add`).
+/// Adds the oracles' steps; returns `vera-next` (`rewrite_comp.add`).
 pub fn add(g: Graph) *Build.Step.Compile {
     const b = g.b;
     const mods = g.mods;
-    // One description for every new module: each oracle names itself in its row below.
-    const all = b.step("rewrite", "The rewrite's modules' tests (test-<module>) and every diff-* oracle below");
-    for ([_][]const u8{ "vams", "intern_pool", "air", "link", "std_sim", "sema", "std_kernels", "codegen", "comp" }) |name| {
-        all.dependOn(&b.top_level_steps.get(b.fmt("test-{s}", .{name})).?.step);
-    }
     // `fixture_root`/`repo_root` are not here (R5, research/builds.md): a
     // worktree-specific absolute path baked in by `addOption` misses the
     // shared cache in every other worktree. `repo_env.zig` reads them from
@@ -50,22 +34,19 @@ pub fn add(g: Graph) *Build.Step.Compile {
     // step below.
     const repo_env = g.m.make("tests/differential/repo_env.zig", &.{});
     const o = b.addOptions();
-    o.addOption([]const u8, "lower_dump", b.option([]const u8, "lower-dump", "diff-lower: print both sides' tables of the fixtures whose path holds this") orelse "");
-    o.addOption([]const u8, "lower_filter", b.option([]const u8, "lower-filter", "diff-lower: only the fixtures whose path holds one of these `|`-separated substrings") orelse "");
-    o.addOption([]const u8, "elab_filter", b.option([]const u8, "elab-filter", "diff-elab: only the fixtures whose path holds one of these `|`-separated substrings") orelse "");
-    o.addOption(bool, "lower_why", b.option(bool, "lower-why", "diff-lower: print why each fixture lower.xfail names still differs") orelse false);
     // The merge tier runs a generated-program oracle at a size inside its
     // budget; the nightly passes `-Dfull-oracles` for the whole sweep.
-    o.addOption(bool, "full_oracles", b.option(bool, "full-oracles", "diff-air-passes: the nightly's full sweep (10^4 programs x 10^3 points) instead of the merge tier's") orelse false);
-    o.addOption([]const u8, "codegen_filter", b.option([]const u8, "codegen-filter", "diff-codegen: only the fixtures whose path holds one of these `|`-separated substrings") orelse "");
-    o.addOption(bool, "codegen_keep", b.option(bool, "codegen-keep", "diff-codegen: keep the built devices under zig-out/codegen-work") orelse false);
-    o.addOption(bool, "codegen_why", b.option(bool, "codegen-why", "diff-codegen: print why each fixture codegen.xfail names still differs") orelse false);
-    o.addOption([]const u8, "codegen_golden_record", b.option([]const u8, "codegen-golden-record", "diff-codegen: write each built fixture's golden digest (its new strict device's values) to this file") orelse "");
-    o.addOption([]const u8, "codegen_golden_against", b.option([]const u8, "codegen-golden-against", "diff-codegen: fail each built fixture whose golden digest is missing from, or differs from, this file") orelse "");
-    o.addOption([]const u8, "vpi_value_record", b.option([]const u8, "vpi-value-record", "diff-vpi-value: write the new text's digest per string format (and toReal) to this file") orelse "");
-    o.addOption([]const u8, "vpi_value_against", b.option([]const u8, "vpi-value-against", "diff-vpi-value: fail each format whose digest differs from this file") orelse "");
-    o.addOption([]const u8, "codegen_build_record", b.option([]const u8, "codegen-build-record", "diff-codegen: write the old side's build milliseconds per fresh batch (the batch named by its biggest device) to this file") orelse "");
-    o.addOption(bool, "codegen_gate", b.option(bool, "codegen-gate", "diff-codegen: G0's F7/F8 gate: fail on a new device over 1.5x its old text or over 1 MiB, a new total over half the old, a new build total over the old, a new-side batch build over 10 s") orelse false);
+    const full_oracles = b.option(bool, "full-oracles", "test-air-passes, test-float: the nightly's full sweeps (10^4 programs x 10^3 points; every fixture) instead of the merge tier's") orelse false;
+    o.addOption(bool, "full_oracles", full_oracles);
+    o.addOption([]const u8, "codegen_filter", b.option([]const u8, "codegen-filter", "test-devices: only the fixtures whose path holds one of these `|`-separated substrings") orelse "");
+    o.addOption(bool, "codegen_keep", b.option(bool, "codegen-keep", "test-devices: keep the built devices under zig-out/codegen-work") orelse false);
+    const golden_record = b.option([]const u8, "codegen-golden-record", "test-devices, golden-devices: write each built fixture's golden digest (its strict device's values) to this file") orelse "";
+    const golden_against = b.option([]const u8, "codegen-golden-against", "test-devices, golden-devices: fail each built fixture whose golden digest is missing from, or differs from, this file") orelse "";
+    o.addOption([]const u8, "codegen_golden_record", golden_record);
+    o.addOption([]const u8, "codegen_golden_against", golden_against);
+    o.addOption([]const u8, "vpi_value_record", b.option([]const u8, "vpi-value-record", "test-vpi-value: write the text's digest per string format (and toReal) to this file instead of holding it to one") orelse "");
+    o.addOption([]const u8, "vpi_value_against", b.option([]const u8, "vpi-value-against", "test-vpi-value: hold each format's digest to this file (default tests/vpi_value.sha256)") orelse "tests/vpi_value.sha256");
+    o.addOption(bool, "codegen_gate", b.option(bool, "codegen-gate", "test-devices: G0's F7/F8 gate against tests/baseline/{text,build}-old.tsv: fail on a device over 1.5x its old text or over 1 MiB, a total over half the old, a build total over the old, a batch build over 10 s") orelse false);
     // R2, research/builds.md: a directory per Zig store path (the flake's
     // `ZIG_GLOBAL_CACHE_DIR`), not this worktree's, so unlike the R5 fields
     // above this one is safe to compile in: every worktree on that store
@@ -73,50 +54,32 @@ pub fn add(g: Graph) *Build.Step.Compile {
     // variable unset, outside `nix develop`) leaves every batch uncached,
     // today's behaviour.
     const default_codegen_cache = if (b.graph.environ_map.get("ZIG_GLOBAL_CACHE_DIR")) |dir| b.fmt("{s}/vera-codegen", .{dir}) else null;
-    o.addOption(?[]const u8, "codegen_cache", b.option([]const u8, "codegen-cache", "diff-codegen: the built libraries' cache directory (default $ZIG_GLOBAL_CACHE_DIR/vera-codegen)") orelse default_codegen_cache);
-    // diff-codegen builds devices that import std_kernels, which imports Gompute's math.
+    o.addOption(?[]const u8, "codegen_cache", b.option([]const u8, "codegen-cache", "test-devices: the built libraries' cache directory (default $ZIG_GLOBAL_CACHE_DIR/vera-codegen)") orelse default_codegen_cache);
+    // test-devices builds devices that import std_kernels, which imports Gompute's math.
     o.addOptionPath("gompute_math", b.dependency("gompute", .{}).module("math").root_source_file.?);
     // `libc`: the root loads libraries (`dynlib` needs glibc on Linux).
     // `emit_zig`: fixtures whose `vera --emit-zig` text the root reads from
     // the directory `rewrite_options.emitted`, as `<stem>.zig`.
-    // `old_interp`: `src/codegen/verilog/Interp.zig` as a module of its
-    // own, the old concrete MIR interpreter diff-lower holds Air's against.
-    const old_interp = g.m.make("src/codegen/verilog/Interp.zig", &.{.{ .name = "ir", .module = byName(mods, "ir") }});
-    // diff-vpi-value's new side: `lib/vpi/value_text.zig` alone (no
-    // export), so its file set meets none of the old library's `vpi_*`.
-    const new_value_text = g.m.make("lib/vpi/value_text.zig", &.{
+    // test-vpi-value's library: `lib/vpi/value_text.zig` alone (no export).
+    const value_text = g.m.make("lib/vpi/value_text.zig", &.{
         .{ .name = "vpi_user", .module = byName(mods, "vpi_user") },
         .{ .name = "std_sim", .module = byName(mods, "std_sim") },
     });
     // What a step reads at run time, beyond its binary and environment:
-    // `tree` (every file under it, so an added or removed file changes the
-    // key too) and `reads` (single files). `.side_effects` marks a step
-    // whose reads are not all declared (it reruns every time).
-    const Tree = enum { none, fixtures, tests, side_effects };
-    const Diff = struct { step: []const u8, root: []const u8, what: []const u8, imports: []const []const u8, libc: bool = false, emit_zig: []const []const u8 = &.{}, tree: Tree = .fixtures, reads: []const []const u8 = &.{} };
+    // `reads` (single files). `.side_effects` marks a step whose reads are
+    // not all declared (it reruns every time).
+    const Tree = enum { none, side_effects };
+    const Diff = struct { step: []const u8, root: []const u8, what: []const u8, imports: []const []const u8, libc: bool = false, emit_zig: []const []const u8 = &.{}, tree: Tree = .none, reads: []const []const u8 = &.{} };
     const diffs = [_]Diff{
-        .{ .step = "diff-parse", .root = "tests/differential/parse.zig", .what = "vams tokenizer/Ast/Parse against lib/frontend's lexer and parser on every fixture", .imports = &.{ "vams", "frontend", "diag", "base" }, .reads = &.{"tests/differential/parse.xfail"} },
-        .{ .step = "diff-pp", .root = "tests/differential/preprocess.zig", .what = "vams Preprocessor against lib/frontend's preprocessor on every fixture", .imports = &.{ "vams", "frontend", "diag" }, .reads = &.{"tests/differential/preprocess.xfail"} },
-        .{ .step = "diff-diag", .root = "tests/differential/diag.zig", .what = "vams Diag against lib/diag: the catalogue, rendering, JSON and --explain", .imports = &.{ "vams", "diag", "vera", "frontend" }, .reads = &.{ "tests/differential/diag.xfail", "tests/differential/diag.rulings" } },
-        .{ .step = "diff-air", .root = "tests/differential/air.zig", .what = "Air's interpreter against src/ir's opcode folds", .imports = &.{ "air", "intern_pool", "ir", "kernels" }, .tree = .none },
-        .{ .step = "diff-spice", .root = "tests/differential/spice.zig", .what = "vams spice against lib/frontend's spice_cards.synthesize on every netlist the fixtures use", .imports = &.{ "vams", "frontend" }, .tree = .tests },
-        .{ .step = "diff-astgen", .root = "tests/differential/astgen.zig", .what = "vams AstGen/Vir against the old compiler's per-file codes and design units on every fixture", .imports = &.{ "vams", "frontend", "diag", "vera" }, .reads = &.{ "tests/differential/astgen.xfail", "tests/differential/astgen.rulings" } },
-        .{ .step = "diff-air-passes", .root = "tests/differential/air_passes.zig", .what = "the Air passes (Interval, Float, Legalize, Setup) against Air's interpreter over generated programs", .imports = &.{ "air", "intern_pool", "vams" }, .tree = .none },
-        .{ .step = "diff-sim", .root = "tests/differential/sim.zig", .what = "sema's digital lowering run in std_sim against lib/sim/digital: every .v fixture's transcript from source", .imports = &.{ "sema", "vams", "std_sim", "sim", "frontend", "diag", "intern_pool" }, .reads = &.{ "tests/differential/sim.xfail", "tests/differential/sim.rulings" } },
-        .{ .step = "diff-elab", .root = "tests/differential/elab.zig", .what = "sema's elaboration against src/elab and the digital route's elaboration on every fixture", .imports = &.{ "sema", "vams", "frontend", "diag", "elab", "sim" }, .reads = &.{ "tests/differential/elab.xfail", "tests/differential/elab.rulings" } },
-        .{ .step = "diff-lower", .root = "tests/differential/lower.zig", .what = "sema's analog lowering against src/analog: tables, codes, and every contribution's value by both interpreters", .imports = &.{ "sema", "air", "intern_pool", "vams", "frontend", "diag", "elab", "analog", "ir", "old_interp" }, .reads = &.{ "tests/differential/lower.xfail", "tests/differential/lower.rulings", "tests/differential/elab.rulings" }, .tree = .side_effects },
-        .{ .step = "diff-vpi-value", .root = "tests/differential/vpi_value.zig", .what = "lib/vpi's Table 12-4 text against src/vpi's: seeded random four-state values in every string format", .imports = &.{ "vpi", "new_value_text", "vpi_user" }, .libc = true, .tree = .side_effects },
-        .{ .step = "diff-render", .root = "tests/differential/render.zig", .what = "vams.render (vpiDecompile text) against src/vpi/decompile.zig on every fixture expression", .imports = &.{ "vams", "frontend", "diag", "vpi", "sema", "std_sim" }, .libc = true, .reads = &.{ "tests/differential/render.xfail", "tests/differential/render.rulings" } },
-        .{ .step = "diff-codegen", .root = "tests/differential/codegen.zig", .what = "codegen's Zig backend against src/codegen/device: both devices built and run, rows, Jacobians and charges bit for bit", .imports = &.{ "sema", "air", "intern_pool", "vams", "codegen", "link", "dynlib", "frontend", "diag", "vera", "contract" }, .libc = true, .reads = &.{ "tests/differential/codegen.xfail", "tests/differential/codegen.decls", "tests/differential/codegen.rulings", "tests/differential/lower.xfail" }, .tree = .side_effects },
-        // The oracles that outlive the old side, each its own root (research/plan/switch.md P8).
-        .{ .step = "test-air-ref", .root = "tests/differential/air_ref.zig", .what = "Air's interpreter against the f128 reference (exp, pow, tan, log10) and structured control against independent models", .imports = &.{ "air", "intern_pool" }, .tree = .none },
+        .{ .step = "test-air-passes", .root = "tests/differential/air_passes.zig", .what = "the Air passes (Interval, Float, Legalize, Setup) against Air's interpreter over generated programs", .imports = &.{ "air", "intern_pool", "vams" } },
+        .{ .step = "test-vpi-value", .root = "tests/differential/vpi_value.zig", .what = "lib/vpi's Table 12-4 text on seeded random four-state values in every string format, held to tests/vpi_value.sha256", .imports = &.{ "value_text", "vpi_user" }, .libc = true, .reads = &.{"tests/vpi_value.sha256"} },
+        .{ .step = "test-devices", .root = "tests/differential/codegen.zig", .what = "every fixture's device built and run: against itself (revert, central difference, contract.validate), its versioned twin (bit for bit outside the box) and the host-only relation (a write to a non-card row changes nothing)", .imports = &.{ "sema", "air", "intern_pool", "vams", "codegen", "link", "dynlib", "frontend", "diag", "contract" }, .libc = true, .tree = .side_effects },
+        .{ .step = "test-air-ref", .root = "tests/differential/air_ref.zig", .what = "Air's interpreter against the f128 reference (exp, pow, tan, log10) and structured control against independent models", .imports = &.{ "air", "intern_pool" } },
         .{ .step = "test-link-jobs", .root = "tests/differential/link_jobs.zig", .what = "link.File.flush at 1 job and at N: the same stripped bytes, the same failure texts, every export resolved", .imports = &.{ "link", "dynlib", "contract" }, .libc = true, .emit_zig = &.{ "tests/osdi/resistor.va", "tests/osdi/diode.va", "tests/osdi/mixed.va" }, .tree = .side_effects },
-        .{ .step = "diff-link", .root = "tests/differential/link.zig", .what = "link against src/zigbuild: the same devices built by both, at 1 and N jobs", .imports = &.{ "link", "zigbuild", "dynlib", "contract", "osdi_abi" }, .libc = true, .emit_zig = &.{ "tests/osdi/resistor.va", "tests/osdi/diode.va", "tests/osdi/mixed.va" }, .tree = .side_effects },
     };
-    const fixtures = globFiles(b, "tests/conformance/tests", "");
     for (diffs) |d| {
         const imports = b.allocator.alloc(Build.Module.Import, d.imports.len) catch @panic("OOM");
-        for (imports, d.imports) |*i, name| i.* = .{ .name = name, .module = if (std.mem.eql(u8, name, "old_interp")) old_interp else if (std.mem.eql(u8, name, "new_value_text")) new_value_text else byName(mods, name) };
+        for (imports, d.imports) |*i, name| i.* = .{ .name = name, .module = if (std.mem.eql(u8, name, "value_text")) value_text else byName(mods, name) };
         const mod = g.m.make(d.root, imports);
         if (d.libc and g.m.target.result.os.tag == .linux) mod.link_libc = true;
         const opts = if (d.emit_zig.len == 0) o else emitted: {
@@ -137,62 +100,32 @@ pub fn add(g: Graph) *Build.Step.Compile {
         };
         mod.addOptions("rewrite_options", opts);
         mod.addImport("repo_env", repo_env);
-        if (std.mem.eql(u8, d.step, "diff-codegen")) mod.addImport("scratch_device", scratchDevice(g));
+        if (std.mem.eql(u8, d.step, "test-devices")) mod.addImport("scratch_device", scratchDevice(g));
         const r = testRun(b, d.step, mod, g.runner, g.results_dir);
         setSuiteEnv(b, r);
         // A cache keyed on its declared inputs (AGENTS.md, Builds): the
-        // unaffected steps of a gate come from the cache. globFiles re-runs
-        // configure, so the walk is today's listing.
+        // unaffected steps of a gate come from the cache.
         switch (d.tree) {
             .none => {},
-            .fixtures => for (fixtures) |f| r.addFileInput(b.path(f)),
-            // `tests/` then the suite behind its symlink, which globFiles does not follow.
-            .tests => for ([_][]const u8{ "tests", "tests/conformance" }) |dir| {
-                for (globFiles(b, dir, "")) |f| r.addFileInput(b.path(f));
-            },
-            // diff-codegen and diff-link spawn `zig`, which reads its own lib/ and
-            // writes caches no step declares; diff-lower reads a data file by its
-            // bare name relative to the cwd (tests/differential/lower.zig, data_want).
+            // test-devices and test-link-jobs spawn `zig`, which reads its
+            // own lib/ and writes caches no step declares.
             .side_effects => r.has_side_effects = true,
         }
         for (d.reads) |f| r.addFileInput(b.path(f));
         const step = b.step(d.step, d.what);
         step.dependOn(&r.step);
-        if (std.mem.eql(u8, d.step, "diff-codegen")) {
+        if (std.mem.eql(u8, d.step, "test-devices")) {
             codegenHosts(g, step);
             benchFast(g);
+            // P5b: the same run, held to (or recording) a snapshot of every
+            // device's digest; one of the two options is required.
+            const gd = b.step("golden-devices", "test-devices with its digests recorded (-Dcodegen-golden-record=FILE) or held to a recording (-Dcodegen-golden-against=FILE)");
+            if ((golden_record.len == 0) == (golden_against.len == 0)) gd.dependOn(&b.addFail("golden-devices needs exactly one of -Dcodegen-golden-record=FILE and -Dcodegen-golden-against=FILE").step);
+            gd.dependOn(&r.step);
         }
-        // Not in `test` (research/finish.md §4 #4, G1): the merge tier stays
-        // fast; `tools/gate.sh` runs each diff step as its own slot call.
-        all.dependOn(&r.step);
     }
-    // diff-kernels: std_kernels against lib/kernels and against the old
-    // kernel text itself, which `kernels_text.zig` writes out as one file
-    // (an `h.zig`) so the oracle can compile and call it; Gompute against gm.
-    const text_gen = b.addExecutable(.{ .name = "kernels-text", .root_module = g.m.make("tests/differential/kernels_text.zig", &.{.{ .name = "device", .module = byName(mods, "device") }}) });
-    const text_run = b.addRunArtifact(text_gen);
-    const old_text = b.createModule(.{
-        .root_source_file = text_run.addOutputFileArg("old_text.zig"),
-        .target = g.m.target,
-        .optimize = g.m.optimize,
-        .imports = &.{.{ .name = "contract", .module = byName(mods, "contract") }},
-    });
-    const kmod = g.m.make("tests/differential/kernels.zig", &.{
-        .{ .name = "std_kernels", .module = byName(mods, "std_kernels") },
-        .{ .name = "kernels", .module = byName(mods, "kernels") },
-        .{ .name = "contract", .module = byName(mods, "contract") },
-        .{ .name = "gompute_math", .module = b.dependency("gompute", .{}).module("math") },
-        .{ .name = "old_text", .module = old_text },
-        .{ .name = "sema", .module = byName(mods, "sema") },
-        .{ .name = "air", .module = byName(mods, "air") },
-    });
-    const kr = testRun(b, "diff-kernels", kmod, g.runner, g.results_dir);
     const kt = b.step("kernels-targets", "std_kernels built for x86_64, aarch64, NVPTX and AMDGCN, its f64 math and the strict family's kernels held to no optional contraction on each, the Fast family's to the fast flags");
     kernelTargets(b, kt);
-    const kd = b.step("diff-kernels", "std_kernels against lib/kernels and the old kernel text, bit for bit; Gompute against gm and an f128 reference; kernels-targets");
-    kd.dependOn(&kr.step);
-    kd.dependOn(kt);
-    all.dependOn(kd);
     // kernels-ref: the kernels' oracles that outlive lib/kernels (research/plan/switch.md P8b).
     const kref = g.m.make("tests/differential/kernels_ref.zig", &.{
         .{ .name = "std_kernels", .module = byName(mods, "std_kernels") },
@@ -205,18 +138,17 @@ pub fn add(g: Graph) *Build.Step.Compile {
     const kref_step = b.step("test-kernels-ref", "Fold equals device, each library function inside Interval.libErr, and Gompute's vector exp/log/pow lane for lane against the scalar call; kernels-targets");
     kref_step.dependOn(&kref_run.step);
     kref_step.dependOn(kt);
-    all.dependOn(kref_step);
-    return comp.add(g, all);
+    return comp.add(g, full_oracles);
 }
 
 // ---- private ----
 
 /// The contract's behavioural hosts (`tests/host/*_host.zig`) run on the
-/// new devices of their fixtures, where diff-codegen agrees on the fixture
-/// and the host reads only what the Zig backend writes.
+/// devices of their fixtures (`test-devices`, and `test` where `in_test`).
 fn codegenHosts(g: Graph, step: *Build.Step) void {
     const b = g.b;
-    // `in_test`: also in `test` (a host a comp.rulings tiebreak names).
+    // `in_test`: also in `test` (a host a former comp.rulings tiebreak named;
+    // research/baseline/rulings.tsv counts them).
     const Host = struct { host: []const u8, va: []const u8, in_test: bool = false };
     const hosts = [_]Host{
         .{ .host = "tests/host/integer_param_host.zig", .va = "tests/conformance/tests/verilog-a/ch03_data_types/integer_param_low32.va" },
@@ -247,7 +179,7 @@ fn codegenHosts(g: Graph, step: *Build.Step) void {
         .{ .host = "tests/host/timer_host.zig", .va = "tests/conformance/tests/verilog-a/ch05_analog_behavior/timer_body_context_controls.va" },
         .{ .host = "tests/host/timer_host.zig", .va = "tests/conformance/tests/verilog-a/ch05_analog_behavior/timer_body_constant_effect_controls.va" },
     };
-    const names = [_][]const u8{ "sema", "air", "intern_pool", "vams", "codegen", "frontend", "diag", "vera" };
+    const names = [_][]const u8{ "sema", "air", "intern_pool", "vams", "codegen", "frontend", "diag" };
     var imports: [names.len]Build.Module.Import = undefined;
     for (&imports, names) |*i, n| i.* = .{ .name = n, .module = byName(g.mods, n) };
     const gen = b.addExecutable(.{ .name = "codegen-device", .root_module = g.m.make("tests/differential/codegen/device_gen.zig", &imports) });
@@ -279,7 +211,7 @@ fn codegenHosts(g: Graph, step: *Build.Step) void {
 /// evaluation time (AGENTS.md: a speed claim cites a benchmark).
 fn benchFast(g: Graph) void {
     const b = g.b;
-    const names = [_][]const u8{ "sema", "air", "intern_pool", "vams", "codegen", "frontend", "diag", "vera" };
+    const names = [_][]const u8{ "sema", "air", "intern_pool", "vams", "codegen", "frontend", "diag" };
     var imports: [names.len]Build.Module.Import = undefined;
     for (&imports, names) |*i, n| i.* = .{ .name = n, .module = byName(g.mods, n) };
     const gen = b.addExecutable(.{ .name = "bench-device", .root_module = g.m.make("tests/differential/codegen/device_gen.zig", &imports) });
@@ -313,7 +245,7 @@ fn benchFast(g: Graph) void {
     step.dependOn(&b.addRunArtifact(exe).step);
 }
 
-/// diff-codegen's scratch-array device (`codegen.examples.stack`, the
+/// test-devices' scratch-array device (`codegen.examples.stack`, the
 /// bsource.va stack of lib/TODO.md §11.10), written by a generator so the
 /// oracle compiles it and holds it to `Air.interp`.
 fn scratchDevice(g: Graph) *Build.Module {

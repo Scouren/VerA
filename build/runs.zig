@@ -153,7 +153,7 @@ pub fn add(g: Graph, suite_exe: *Build.Step.Compile, check: *Build.Step, espice_
         cache_budget_selftest.expectExitCode(0);
         cache_budget_selftest.has_side_effects = true; // scratch trees under mktemp
         test_step.dependOn(&cache_budget_selftest.step);
-        // tools/gate.sh (research/finish.md G1): the merge gate's diff stage.
+        // tools/gate.sh (research/plan/transition.md §5.2): the merge gate.
         const gate_selftest = b.addSystemCommand(&.{"bash"});
         gate_selftest.addFileArg(b.path("tools/gate.sh"));
         gate_selftest.addArg("selftest");

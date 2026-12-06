@@ -1,4 +1,4 @@
-//! The Float falsification oracle of `diff-air-passes`: generated programs
+//! The Float falsification oracle of `test-air-passes`: generated programs
 //! (`gen.zig`) analysed by `Float`, then run by `Air.interp` with the
 //! device's math (`interp.Math.device`: `std_kernels`, not the
 //! interpreter's own correctly rounded functions, which would share the
@@ -219,7 +219,7 @@ pub fn report(name: []const u8, s: Stats) void {
 /// verdict must cover: operands, a loaded slot's writes, a block's `br`s,
 /// and the condition of every `cond_br` around a member. A plain fixpoint
 /// over the instruction table, sharing nothing with `Float/verdict.zig`;
-/// diff-float reads it too (a W0650 certificate's slice).
+/// test-float reads it too (a W0650 certificate's slice).
 pub fn oracleSlice(arena: Allocator, air: Air, roots: []const Inst.Ref) ![]bool {
     const n = air.instructions.len;
     const tags = air.instructions.items(.tag);

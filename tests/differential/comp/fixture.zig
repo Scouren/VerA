@@ -1,8 +1,8 @@
-//! diff-comp's fixtures: the conformance harness's tests under the fixture
+//! The oracles' fixtures: the conformance harness's tests under the fixture
 //! root and the command line its `vera.conf` gives each one
 //! (`tests/conformance/harness/conform.c` `collect`, `parse`, `run_one`;
-//! `tests/conformance/tools/vera.conf`'s `run.<language>` rows), so both
-//! drivers see exactly what `zig build conformance` hands `vera`.
+//! `tests/conformance/tools/vera.conf`'s `run.<language>` rows), so each
+//! run sees exactly what `zig build conformance` hands `vera`.
 //! No LRM clause: this mirrors the harness.
 //!
 //! Contents:

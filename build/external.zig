@@ -1,7 +1,7 @@
 //! VerA's output in the reference tools (`test-external`: verilator,
 //! iverilog and yosys on `--emit-verilog` and `--emit-rtlil`), and the
 //! output checks that need no tool: `--emit-verilog`'s pinned text and
-//! refusals (over `vera-next`, held equal to `vera`'s by diff-behavioural),
+//! refusals (over `vera-next`, whose `--emit-verilog` of every fixture `golden` holds to a recording),
 //! `--emit-so` naming its source, E1013's size refusal. Analog builds only;
 //! `build.zig` calls `add` once.
 //!

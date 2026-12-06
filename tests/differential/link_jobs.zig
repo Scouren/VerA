@@ -1,6 +1,5 @@
 //! `test-link-jobs`: `link.File.flush` held to itself across job counts
-//! (research/plan/switch.md P8c; `link.zig` also holds it to the old
-//! `zigbuild` until C1). The devices are the stand-ins (whole, per-unit,
+//! (research/plan/switch.md P8c). The devices are the stand-ins (whole, per-unit,
 //! split by part, and broken whole and split) and the `vera --emit-zig`
 //! text of the `tests/osdi` fixtures under the OSDI dyn, split by part as
 //! `--emit-osdi` builds them. Each is built at 1 job and at N. Agreement:

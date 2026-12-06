@@ -1,9 +1,8 @@
-//! diff-comp's VPI prong: a VPI fixture (a `.c` application, or a design
-//! its same-stem `.c` names) -> the application built against one VPI
+//! `golden`'s VPI prong: a VPI fixture (a `.c` application, or a design
+//! its same-stem `.c` names) -> the application built against the VPI
 //! library and run on its design, as `vera.conf`'s `compile.vpi` and
-//! `run.vpi` rows do; `comp.zig` runs it on the old library and the new and
-//! compares the two runs with `judge.compare`.
-//! No LRM clause: this checks VerA's rewrite against VerA.
+//! `run.vpi` rows do; `comp.zig` holds the run to its recording.
+//! No LRM clause: this mirrors the harness.
 //!
 //! Contents:
 //! - `pub const Side = enum`, `pub const App = struct`, `pub const cc_failed`

@@ -1,6 +1,5 @@
-//! `test-air-ref`: `Air.interp` held to oracles that do not need the old
-//! pipeline (research/plan/switch.md P8a; `air.zig` holds it to the old
-//! fold until C1). For the opcodes with a high-precision reference (exp,
+//! `test-air-ref`: `Air.interp` held to its oracles (research/plan/
+//! switch.md P8a). For the opcodes with a high-precision reference (exp,
 //! pow, tan, log10) every answer over the specials (every pair, for pow)
 //! and `random_per_opcode` seeded draws is within that opcode's documented
 //! bound of the f128 value of `kernels/reference.zig` (error ~2^-100); an

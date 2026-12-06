@@ -1,8 +1,8 @@
 //! The new pipeline's device for one fixture (`sides.new`, strict), written
 //! to a file the build compiles a `tests/host/*_host.zig` against: argv is
 //! the fixture, its include directory and the output path, then `versioned`
-//! for the versioned device (§11.9) instead. diff-codegen's host phase runs
-//! the contract's behavioural hosts on the new devices; `bench-fast` times
+//! for the versioned device (§11.9) instead. test-devices' host phase runs
+//! the contract's behavioural hosts on these devices; `bench-fast` times
 //! the strict device against the versioned one.
 //! No LRM clause: each host cites its own.
 //!

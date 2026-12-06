@@ -3,8 +3,8 @@
 # many agents). Three classes, by the arguments:
 #   light     `check`, `check-<module>` and `test-<module>` (1-2 GB): run at once, no lock.
 #   filtered  any call with `-D<x>-filter=<something>` (peak 0.55 GB measured): one of two small
-#             locks, never a heavy slot, so a filtered diff never waits behind a whole corpus.
-#   heavy     a whole corpus step (diff-*, rewrite, test-comp, test-unit, bench-*, suite, ...):
+#             locks, never a heavy slot, so a filtered step never waits behind a whole corpus.
+#   heavy     a whole corpus step (golden, test-devices, test-float, test-unit, bench-*, suite, ...):
 #             near 7.5 GB, one of two heavy slots, at -j2 unless the caller passes -j. `test`
 #             alone takes a heavy slot at -j8: its peak there, from a cold cache, was 1.6 GB
 #             (2026-12-04), and at -j2 its 40-odd test runs queued behind each other.
@@ -44,7 +44,7 @@ if [ "${1:-}" = selftest ]; then
   hold 0 && hold 1
   until [ -e "$T/held.0" ] && [ -e "$T/held.1" ]; do sleep 0.05; done
   # Bounded: a filtered call that waits for a heavy slot would wait for ever here.
-  TAG=f NAP=0 HOME=$T PATH="$T/bin:$PATH" timeout 60 bash "$0" "$T/wt" diff-codegen -Dcodegen-filter=x || fail=1
+  TAG=f NAP=0 HOME=$T PATH="$T/bin:$PATH" timeout 60 bash "$0" "$T/wt" test-devices -Dcodegen-filter=x || fail=1
   [ "$(cat "$T/started" 2>/dev/null)" = f ] || { echo "FAIL: a filtered call waited for a heavy slot" >&2; fail=1; }
   # Arrival order is the order each waiter reaches the queue lock, not the order the shell forks
   # it: on a loaded machine a fork can take longer than any fixed gap. So each waiter starts only
@@ -54,7 +54,7 @@ if [ "${1:-}" = selftest ]; then
   ino=$(stat -c %i "$T/.cache/vera-heavy.queue.lock")
   k=0 waiters=
   for w in a b c; do
-    slot "$w" 0.5 diff-parse &
+    slot "$w" 0.5 golden &
     waiters="$waiters $!"
     k=$((k + 1)); n=0
     until [ $(( $(grep -c ":$ino " /proc/locks) + $(wc -l < "$T/started") - 1 )) -ge $k ] || [ $n -ge 400 ]; do sleep 0.05; n=$((n + 1)); done
@@ -65,8 +65,8 @@ if [ "${1:-}" = selftest ]; then
   wait
   [ "$(tr -d '\n' < "$T/started")" = fabc ] || { echo "FAIL: heavy waiters ran out of arrival order: $(tr '\n' ' ' < "$T/started")" >&2; fail=1; }
   # `test` alone runs at -j8; with a corpus step beside it, or a value its flags take, at -j2.
-  slot t 0 test --summary all && slot u 0 test diff-comp && slot v 0 test -j3 || fail=1
-  [ "$(grep -E '^(t|u|v) ' "$T/args" | tr '\n' ';')" = "t build -j8 test --summary all;u build -j2 test diff-comp;v build test -j3;" ] || { echo "FAIL: test's -j: $(tr '\n' ';' < "$T/args")" >&2; fail=1; }
+  slot t 0 test --summary all && slot u 0 test golden && slot v 0 test -j3 || fail=1
+  [ "$(grep -E '^(t|u|v) ' "$T/args" | tr '\n' ';')" = "t build -j8 test --summary all;u build -j2 test golden;v build test -j3;" ] || { echo "FAIL: test's -j: $(tr '\n' ';' < "$T/args")" >&2; fail=1; }
   rm -rf "$T"
   exit $fail
 fi

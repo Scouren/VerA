@@ -1,4 +1,4 @@
-//! The `diff-air-passes` oracles: the Air passes held against
+//! The `test-air-passes` oracles: the Air passes held against
 //! `Air.interp` over generated programs (`air_passes/gen.zig`), since no
 //! differential against the old `src/prove` exists until Sema does.
 //!

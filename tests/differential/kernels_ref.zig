@@ -1,6 +1,5 @@
-//! `test-kernels-ref`: the kernels' oracles that do not need the old
-//! kernels (research/plan/switch.md P8b; `kernels.zig` holds `std_kernels`
-//! to them until C1): (1) fold equals device (`kernels/fold_device.zig`);
+//! `test-kernels-ref`: the kernels' oracles (research/plan/switch.md
+//! P8b): (1) fold equals device (`kernels/fold_device.zig`);
 //! (2) each library function's device error inside `Interval.libErr`
 //! (`kernels/lib_err.zig`, against the f128 reference); (3) the `W == 1`
 //! oracle of Gompute's vector math: `exp`, `log` and `pow` on a

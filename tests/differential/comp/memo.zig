@@ -1,15 +1,14 @@
-//! The differential harness's memos (`comp.zig`): a result the run would
-//! recompute from inputs that have not changed since a run stored it. Two
-//! use it: the old driver's runs (`vera` is a frozen reference) and
-//! diff-digital-device's tiebreaker (`device.zig`). A key is a SHA-256 over
+//! The oracles' memos and run encoding: `golden`'s `.run` files
+//! (`encodeRun`, `decodeRun`), and a result a run would recompute from
+//! inputs that have not changed since a run stored it (`device.zig`'s
+//! verdicts, off in `test-vdev-run`). A key is a SHA-256 over
 //! every input the result reads, read once per run (`hashPaths`,
 //! `hashZig`, `conformancePin`) plus the item's own; a value is the
 //! result's text, with the paths that vary between runs (the work
 //! directory, the checkout) as tokens (`encodeText`). A timeout, a signal
 //! or an I/O error is never stored (`storable`). Each memo is a directory
 //! under the global Zig cache with a byte budget: `Memo.evict` deletes its
-//! oldest entries past it. `VERA_COMP_MEMO=0` or `-Dcomp-memo=false` turns
-//! every memo off.
+//! oldest entries past it. `VERA_COMP_MEMO=0` turns every memo off.
 //! No LRM clause: harness plumbing.
 //!
 //! Contents:

@@ -72,8 +72,8 @@ R = [
     (r"tests/differential/air\.zig", "merge", "tests/oracles/air_ref.zig", "C1", "P8a", "P8a writes air_ref.zig (f128 + control models); C1 deletes this file"),
     (r"tests/differential/kernels\.zig", "merge", "tests/oracles/kernels_ref.zig", "C1", "P8b", "P8b writes kernels_ref.zig; C1 deletes this file"),
     (r"tests/differential/link\.zig", "merge", "tests/oracles/link_jobs.zig", "C1", "P8c", "P8c writes link_jobs.zig (1 job = N jobs); C1 deletes this file"),
-    (r"tests/differential/(air_passes|native)\.xfail", "move", r"tests/oracles/\1.xfail", "C6", "C6", "a kept oracle keeps its list"),
-    (r"tests/differential/(render|float|format|behavioural|vpi_value)\.zig", "delete", "", "C1", "C1", "old against new; nothing independent to keep"),
+    (r"tests/differential/(air_passes|native|float)\.xfail", "move", r"tests/oracles/\1.xfail", "C6", "C6", "a kept oracle keeps its list (float.xfail: R1's no-witness units)"),
+    (r"tests/differential/(render|behavioural|clause)\.zig", "delete", "", "C1", "C1", "old against new; nothing independent to keep"),
     (r"tests/differential/.*\.(decls|certs)", "delete", "", "C1", "C1", "old-against-new lists"),
     (r"tests/differential/.*\.(xfail|rulings)", "delete", "", "C1", "C1", "empty at G0; rulings are summarized by clause in CHANGELOG first"),
     (r"tests/differential/(.*)", "move", r"tests/oracles/\1", "C6", "C6", "survivor; C1 edits out its old side where it has one"),
@@ -101,6 +101,8 @@ STALE = {
     "src/next, codegen/bench, digital_next": r"src/next\b|codegen/(bench|digital_next)\b|digital_next\b|codegen\.bench\b",
     "vera-next and its steps": r"vera-next|vera_next|conformance-next|vdev-next|vdev_next|test-vera-next|vera-verilog",
     "a diff-* step, tests/differential, build/rewrite*": r"\bdiff-(parse|pp|diag|air\b(?!-)|spice|astgen|sim|elab|lower|codegen|link|kernels|comp|digital-exe|digital-device|rtlil|native)|tests/differential|build/rewrite|\brewrite(_comp)?\.zig|tools/gate\.sh|xfail_classes",
+    # R1's renames (transition.md §1.2): the old names of the steps that stay.
+    "a step R1 renamed": r"\bdiff-(air-passes|float|format|vpi-value|render|behavioural)\b|\bcomp-check-race\b|-Dcomp-(filter|jobs|j1|memo|rebaseline)\b|-Dfloat-rebaseline\b|\b(comp|codegen|lower|elab)\.(xfail|rulings|decls)\b|float\.certs",
 }
 HISTORY = ("research/", "docs/rewrite/", "CHANGELOG.md", "TODO.md", "lib/TODO.md", "tools/switch_audit.py", "tools/layout.py")
 

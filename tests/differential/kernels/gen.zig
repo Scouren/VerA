@@ -1,4 +1,4 @@
-//! The `diff-kernels` harness: argument generators (specials, then seeded
+//! The `test-kernels-ref` harness: argument generators (specials, then seeded
 //! random draws), the bit-level distance between two answers, and the
 //! `Report` that holds every named difference to `kernels.xfail`. One
 //! comparison is a function name, an old and a new function, and the specs

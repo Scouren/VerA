@@ -5,6 +5,10 @@ wide N:  one module, N parameters and N intermediate reals in MOSFET-like
          a drain current and a gate charge: the shape of a compact model.
 inst K:  a top module instantiating K copies of a 12-line child, to see how
          elaboration and lowering scale with instance count.
+chain K: K copies of that child in series between the top's two ports, every
+         one at its defaults: at a bias that gives each the same branch
+         voltage, each stamps what the one cell of `chain 1` stamps
+         (`dv0.py cells`).
 card N:  N parameters and N chained stages over the card alone (an exp every
          eighth), then one stage over V(a): the card arithmetic `setup`
          computes once (research/plan/codegen-perf.md CP4).
@@ -70,6 +74,15 @@ def inst(k):
     return "\n".join(x for x in out if x is not None) + "\n"
 
 
+def chain(k):
+    cell = inst(1).split("module top(")[0]
+    out = [cell + f"module top(n0, n{k});", f"  inout n0, n{k};",
+           "  electrical " + ", ".join(f"n{i}" for i in range(k + 1)) + ";"]
+    out += [f"  ucell c{i}(n{i}, n{i + 1});" for i in range(k)]
+    out.append("endmodule")
+    return "\n".join(out) + "\n"
+
+
 def card(n):
     out = [HEAD, "module card(a);", "  inout a;", "  electrical a;"]
     for i in range(n):
@@ -88,4 +101,4 @@ def card(n):
 
 if __name__ == "__main__":
     kind, n, path = sys.argv[1], int(sys.argv[2]), sys.argv[3]
-    open(path, "w").write({"wide": wide, "inst": inst, "card": card}[kind](n))
+    open(path, "w").write({"wide": wide, "inst": inst, "chain": chain, "card": card}[kind](n))

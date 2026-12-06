@@ -1,4 +1,4 @@
-//! The high-precision reference `diff-kernels` judges a disagreement by:
+//! The high-precision reference `test-kernels-ref` judges a disagreement by:
 //! an `f64` in, the function's value in `f128` (113 bits) out, by series
 //! with exact or Cody-Waite argument reduction, so its error (~2^-100
 //! relative) is far below the half ulp of `f64` the libraries promise.

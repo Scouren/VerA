@@ -1,4 +1,4 @@
-//! `diff-kernels` part 4, the Air passes' error table: each library
+//! `test-kernels-ref`, the Air passes' error table: each library
 //! function's device value (`Air.interp.deviceLib`) against the f128
 //! reference over the specials and `g.random_per_fn` draws, its largest
 //! error held to `Air.Interval.libErr`, the bound Interval's margins are

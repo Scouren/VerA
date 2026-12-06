@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# tools/bench_exe.sh N [BEFORE]: a `.v --emit-exe` binary's run time, old
-# `vera` (its native codegen) against this tree's `vera-next` (std_sim's
-# interpreter), and BEFORE, another `vera-next`, when given. Each binary is
+# tools/bench_exe.sh N [BEFORE]: a `.v --emit-exe` binary's run time, this
+# tree's `vera-next` (std_sim's interpreter and its native step) against
+# the old `vera`'s native codegen as frozen in tests/baseline/exe-old.tsv
+# (B1: its median seconds and stdout sha256 per design, on the recording
+# machine), and BEFORE, another `vera-next`, when given. Each binary is
 # built ReleaseFast; the time is the median of N wall-clock runs. Every
-# binary's stdout must equal old vera's, or the row says so.
+# binary's stdout must hash to the old one's, or the row says so.
 # `new`'s own row also splits into the digital-next native step (default)
 # against the interpreter alone (VERA_INTERPRET=1), the vbackends Q4 ship
 # gate's "native/interpreted" ratio, plus each binary's own `--emit-exe`
@@ -14,10 +16,9 @@
 # prints removed: ivtest's pic.v (a PIC16C5x CPU running TEST9.ROM), the
 # iverilog example des.v (a 16-round DES pipeline), ivtest's mult16.v and
 # div16.v (sequential multiplier and divider).
-# `BENCH_RECORD=FILE` appends `design<TAB>old seconds<TAB>stdout sha256` per design.
-# F10: old vera's binary is timed as new's is; the run exits 1 when new's
-# native time over old's exceeds 2.0 for lfsr or cpu, or 1.0 for des or
-# mult16 (research/plan/switch.md P4).
+# F10: the run exits 1 when new's native time over old's exceeds 2.0 for
+# lfsr or cpu, or 1.0 for des or mult16 (research/plan/switch.md P4), or
+# when a design's stdout is not the old one's.
 # Run inside `nix develop`, from the repository root, after
 # `zig build install vera-next`.
 set -u
@@ -104,21 +105,21 @@ build() {
   echo "$bin $(awk -v a="$t0" -v b="$t1" 'BEGIN{printf "%.3f", b-a}')"
 }
 # stdout without the `$finish at` line, whose byte offset old vera counts differently.
-out() { grep -v "^\$finish at" | md5sum; }
+out() { grep -v "^\$finish at" | sha256sum | cut -d' ' -f1; }
+# Design $1's column $2 of tests/baseline/exe-old.tsv (its `#` header and column names skipped).
+old_of() { awk -F'\t' -v d="$1" -v c="$2" '!/^#/ && $1 == d {print $c}' "$R/tests/baseline/exe-old.tsv"; }
 timeit() { for _ in $(seq "$N"); do /usr/bin/env time -f %e "$1" 2>&1 >/dev/null | tail -1; done | med; }
 ratio() { awk -v a="$1" -v b="$2" 'BEGIN{printf "%.3f", a/b}'; }
 cd "$B"
 ratios=()
 f10=0
 for s in lfsr cpu pic des mult16 div16; do
-  read -r old oldbt <<<"$(build "$R/zig-out/bin/vera" old "$s.v")"
+  old_t=$(old_of "$s" 2)
+  o=$(old_of "$s" 3)
+  [ -n "$old_t" ] && [ -n "$o" ] || { echo "$s: no row in tests/baseline/exe-old.tsv"; f10=1; continue; }
   read -r new newbt <<<"$(build "$R/zig-out/bin/vera-next" new "$s.v")"
-  [ -x "$old" ] && [ -x "$new" ] || { echo "$s: build failed (old '$old', new '$new')"; continue; }
-  o=$("$old" 2>/dev/null | out)
-  [ "$o" = "$("$new" 2>/dev/null | out)" ] || echo "$s: new stdout differs from old"
-  old_t=$(timeit "$old")
-  # B1: BENCH_RECORD=FILE appends old's seconds and stdout sha256 (the baseline that outlives vera).
-  [ -n "${BENCH_RECORD:-}" ] && printf '%s\t%s\t%s\n' "$s" "$old_t" "$("$old" 2>/dev/null | grep -v '^\$finish at' | sha256sum | cut -d' ' -f1)" >> "$BENCH_RECORD"
+  [ -x "$new" ] || { echo "$s: build failed (new '$new')"; f10=1; continue; }
+  [ "$o" = "$("$new" 2>/dev/null | out)" ] || { echo "$s: new stdout differs from old"; f10=1; }
   native_t=$(timeit "$new")
   interp_t=$(VERA_INTERPRET=1 timeit "$new")
   r=$(ratio "$interp_t" "$native_t")

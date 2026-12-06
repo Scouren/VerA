@@ -1,4 +1,4 @@
-//! diff-rtlil's tiebreaker where the two RTLIL texts differ: Yosys reads
+//! `rtlil-equiv`'s judge of two RTLIL texts of one design: Yosys reads
 //! each, elaborates it from its top (`hierarchy -auto-top; proc;
 //! flatten`), and proves the two tops equivalent (`equiv_make`,
 //! `equiv_simple`, `equiv_induct`, `equiv_status -assert`). Yosys is the

@@ -1,4 +1,4 @@
-//! The Air program generator of `diff-air-passes`: a seeded `std.Random`
+//! The Air program generator of `test-air-passes`: a seeded `std.Random`
 //! in, a well-formed structured `Air` (`Air.Verify` accepts every one) and
 //! the host contract its samples honour out. A program reads three real
 //! parameters with §3.4.2 range shapes and two §4.4 probes; computes over

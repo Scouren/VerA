@@ -59,8 +59,6 @@ pub const module_specs = [_]struct {
     .{ .name = "sema", .path = "src/sema_root.zig", .imports = &.{ "vams", "intern_pool", "air", "std_sim", "std_kernels" } },
     .{ .name = "diag", .path = "lib/diag/root.zig" },
     .{ .name = "dynlib", .path = "src/dynlib.zig" },
-    // OSDI 0.4's descriptor layout alone (diff-link's ruled cases read a built library's).
-    .{ .name = "osdi_abi", .path = "lib/osdi_dyn/abi.zig" },
     .{ .name = "link", .path = "src/link.zig", .imports = &.{ "contract", "dynlib" } },
     // The Zig device backend (docs/rewrite/codegen.md): Air + Air.Device in, device text out.
     .{ .name = "codegen", .path = "src/codegen.zig", .imports = &.{ "air", "intern_pool", "vams", "sema", "std_kernels", "std_sim", "contract", "link", "vpi_table", "vpi_user" } },
@@ -98,8 +96,6 @@ pub const Graph = struct {
     m: M,
     mods: []const Import,
     exe: *Build.Step.Compile,
-    /// The old VPI library (`libvera-vpi.a`, build/vpi.zig): diff-comp's old side of a VPI fixture.
-    vpi_host: *Build.Step.Compile,
     test_step: *Build.Step,
     all_step: *Build.Step,
     runner: Build.Step.Compile.TestRunner,
@@ -248,7 +244,7 @@ pub fn dropNixTmpKeys(r: *Run) void {
 /// compiled-in absolute path (R5, research/builds.md), so this Run step
 /// must set them whether it runs the suite directly (`suite`, `test-spice`,
 /// the `test` tier's canary, `build/runs.zig`) or through zrunner
-/// (`test-suite`, `build/unit.zig`). Every `diff-*` test of
+/// (`test-suite`, `build/unit.zig`). Every oracle test of
 /// `build/rewrite.zig` and `build/rewrite_comp.zig` needs the same two
 /// (`tests/differential/repo_env.zig`'s `fixtureRoot`/`repoRoot`) for the
 /// same reason, and calls this rather than carry a near-duplicate: the

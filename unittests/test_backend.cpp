@@ -251,7 +251,7 @@ TEST(emit_options_parse_and_reject_other_kinds) {
   CHECK(ok->emit == EmitKind::SharedLib && ok->codegen.optLevel == 3 && ok->codegen.pack == PackMode::All && ok->codegen.vectorWidth == 4);
   CHECK(ok->codegen.freezeParams && ok->codegen.fastMath);
   auto c = parseArgs(std::vector<std::string>{"--emit=c", "x.va"});
-  CHECK(!c.has_value() && c.error().find("exe, lib or shared") != std::string::npos);
+  CHECK(!c.has_value() && c.error().find("exe, lib, shared, osdi or rtlil") != std::string::npos);
   CHECK(!parseArgs(std::vector<std::string>{"--pack=some", "x.va"}).has_value());
   CodegenOptions bad;
   bad.vectorWidth = 3;

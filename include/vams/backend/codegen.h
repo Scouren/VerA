@@ -27,7 +27,9 @@
 
 namespace vams {
 
-enum class EmitKind : uint8_t { None, Executable, StaticLib, SharedLib };
+// Osdi: an OSDI 0.4 shared library (for ngspice). Rtlil: Yosys RTLIL text for a
+// digital-only design (written by src/backend/rtlil.cpp, not through LLVM).
+enum class EmitKind : uint8_t { None, Executable, StaticLib, SharedLib, Osdi, Rtlil };
 
 struct CodegenOptions {
   int optLevel = 2;              // -O0 .. -O3: LLVM's pipeline on top of the AMIR passes

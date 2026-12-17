@@ -220,6 +220,11 @@ void runPipeline(Compilation& c, ThreadPool* threads) {
   if (!wants(Stage::Emit)) return;
 
   // ---- emit: AMIR -> LLVM -> object code, one task per codegen unit ---------------------
+  if (o.emit == EmitKind::Rtlil) {   // text for Yosys; does not go through LLVM
+    StageTimer t(c, Stage::Emit);
+    emitRtlil(c.dmir, c.strings, c.diags, c.output);
+    return;
+  }
   bool kernelDump = dumping("kernel"), irDump = dumping("llvm") || dumping("llvm-opt");
   if (o.emit == EmitKind::None && !kernelDump && !irDump) return;
   {
@@ -413,7 +418,7 @@ int runCompiler(const Options& options, std::string& out, std::string& err, bool
     }
     if (options.stats) err += statsReport(c);
   }
-  if (options.emit != EmitKind::None) {
+  if (options.emit != EmitKind::None && options.emit != EmitKind::Rtlil) {
     out += emitted;
     if (failed) return 1;
     // Link: the objects of every unit, plus the table of models (and, for an

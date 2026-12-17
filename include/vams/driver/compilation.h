@@ -6,6 +6,7 @@
 #include <memory>
 
 #include "vams/backend/codegen.h"
+#include "vams/backend/rtlil.h"
 #include "vams/base/thread_pool.h"
 #include "vams/driver/options.h"
 #include "vams/lower/lower.h"

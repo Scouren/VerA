@@ -33,6 +33,8 @@ std::string usageText() {
       "  --emit=<kind>          exe     an executable that evaluates the top module\n"
       "                         lib     a static library, lib<name>.a\n"
       "                         shared  a shared library, lib<name>.so\n"
+      "                         osdi    an OSDI 0.4 library for ngspice, <name>.osdi\n"
+      "                         rtlil   Yosys RTLIL text for a digital-only design, <name>.il\n"
       "  -o <file>              output file\n"
       "  -O0 .. -O3             LLVM optimisation level (default -O2)\n"
       "  --target-cpu=<cpu>     native (default) | x86-64 | x86-64-v2 | x86-64-v3 | x86-64-v4 | an LLVM CPU name\n"
@@ -166,7 +168,9 @@ std::expected<Options, std::string> parseArgs(std::span<const std::string> args,
       if (v == "exe") o.emit = EmitKind::Executable;
       else if (v == "lib") o.emit = EmitKind::StaticLib;
       else if (v == "shared") o.emit = EmitKind::SharedLib;
-      else return std::unexpected("unknown --emit kind `" + v + "` (expected exe, lib or shared; vamsc produces machine code only)");
+      else if (v == "osdi") o.emit = EmitKind::Osdi;
+      else if (v == "rtlil") o.emit = EmitKind::Rtlil;
+      else return std::unexpected("unknown --emit kind `" + v + "` (expected exe, lib, shared, osdi or rtlil)");
     } else if (value(nullptr, "--stop-after", v)) {
       auto it = std::find(std::begin(kStageNames), std::end(kStageNames), v);
       if (it == std::end(kStageNames)) return std::unexpected("unknown stage `" + v + "` (see --help)");

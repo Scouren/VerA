@@ -54,6 +54,8 @@ std::string defaultOutputName(EmitKind kind, const std::string& firstInput) {
   switch (kind) {
     case EmitKind::StaticLib: return "lib" + stem + ".a";
     case EmitKind::SharedLib: return "lib" + stem + ".so";
+    case EmitKind::Osdi: return stem + ".osdi";
+    case EmitKind::Rtlil: return stem + ".il";
     case EmitKind::Executable:
     case EmitKind::None: break;
   }
@@ -80,7 +82,7 @@ std::expected<void, std::string> linkOutput(EmitKind kind, std::span<const std::
     args = {options.archiver, "rcs", output};
   } else {
     args = {options.linker};
-    if (kind == EmitKind::SharedLib) args.push_back("-shared");
+    if (kind == EmitKind::SharedLib || kind == EmitKind::Osdi) args.push_back("-shared");
     args.insert(args.end(), {"-o", output});
   }
   for (size_t i = 0; i < objects.size(); ++i) {

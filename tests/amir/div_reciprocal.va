@@ -1,0 +1,34 @@
+//@ args: --dump-after=autodiff
+//@ check: filecheck
+// The tangents of a quotient v = a / b go through one shared reciprocal:
+// dv = (da - db * v) * (1 / b). So a division in the source costs two divides (the
+// value, which stays the IEEE quotient, and the reciprocal) however many unknowns
+// there are, here three. For a divisor known at set-up time, as `r` is, the
+// reciprocal is a set-up-time value and no divide is left per iteration for the
+// Jacobian.
+`include "disciplines.vams"
+module m(a, b, c);
+  inout a, b, c;
+  electrical a, b, c;
+  parameter real r = 1k;
+  analog begin
+    I(a, b) <+ (V(a, b) + V(c)) / (1.0 + V(b, c) * V(b, c));
+    I(a, c) <+ (V(a, c) - V(b)) / r;
+  end
+endmodule
+// CHECK: = div %[[#]], %[[#]]
+// CHECK-NEXT: = div %[[#]], %[[#]]
+// CHECK-NOT: div
+// CHECK: contrib_flow a, b
+// CHECK-NEXT: jac_resist @[[#]], a
+// CHECK-NEXT: jac_resist @[[#]], b
+// CHECK-NEXT: jac_resist @[[#]], c
+// CHECK-NOT: div
+// CHECK: = div %[[#]], %[[#]]
+// CHECK-NEXT: = div %[[#]], %[[#]]
+// CHECK-NOT: div
+// CHECK: contrib_flow a, c
+// CHECK-NEXT: jac_resist @[[#]], a
+// CHECK-NEXT: jac_resist @[[#]], b
+// CHECK-NEXT: jac_resist @[[#]], c
+// CHECK-NEXT: ret

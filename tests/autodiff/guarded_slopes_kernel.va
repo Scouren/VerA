@@ -1,0 +1,22 @@
+//@ check: backend
+//@ revisions: boundary inside o0
+//@[boundary] eval: a=0 b=0
+//@[inside] eval: a=0.4 b=0.9
+//@[o0] eval: a=0 b=0
+//@[o0] args: -O0
+// The guarded slopes in generated code (scalar and batch kernel against the
+// interpreter): at the boundary the discarded arms hold 0.5 / 0, 0 / 0 and ln(0), and
+// the selects must keep them out of the Jacobian.
+`include "disciplines.vams"
+module guarded(a, b);
+  inout a, b;
+  electrical a, b;
+  parameter real half = 0.5;
+  parameter real one = 1.0;
+  analog begin
+    I(a) <+ sqrt(V(a));
+    I(b) <+ pow(V(b), half);
+    I(a, b) <+ pow(V(a, b), one);
+    I(a) <+ pow(V(a), 2.0 + V(b));
+  end
+endmodule

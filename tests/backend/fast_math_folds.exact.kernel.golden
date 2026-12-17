@@ -1,0 +1,32 @@
+module folds  nets(a, b)  params(g=0.001)  states(0)
+  b0:
+    %0 = const 0
+    %1 = potential a, b
+    %2 = const 1
+    %3 = call tanh, %1
+    %4 = mul %3, %3
+    %5 = sub %2, %4
+    %6 = neg %5
+    %7 = mul %3, %0
+    %8 = mul %5, %0
+    %9 = mul %6, %0
+    %10 = param g
+    %11 = mul %10, %1
+    %12 = neg %10
+    %13 = add %11, %7
+    %14 = add %10, %8
+    %15 = add %12, %9
+    contrib_flow a, b, %13
+    jac_resist @16, a, %14
+    jac_resist @16, b, %15
+    ret
+  binding times: 2 const, 2 param, 0 temp, 12 bias
+  computed in setup: %12:param
+  packs: 0 of 11 candidate instructions in 0 packs
+  node form: 4 Jacobian entries (4 resistive, 0 reactive)
+    current into: a b
+    charge into: -
+    (a, a)  resist:bias
+    (a, b)  resist:bias
+    (b, a)  resist:bias
+    (b, b)  resist:bias

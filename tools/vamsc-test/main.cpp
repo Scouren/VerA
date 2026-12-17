@@ -9,6 +9,9 @@
 //   //@ check: filecheck   `// CHECK:` / `// CHECK-NEXT:` / `// CHECK-NOT:` lines against stdout
 //   //@ check: numeric     Jacobian from the autodiff pass vs finite differences
 //   //@ check: backend     an executable built by the LLVM back end, run, vs the AMIR interpreter
+//   //@ check: osdi        an OSDI library built by the LLVM back end, loaded and driven by the
+//                          OSDI host (tests/host/osdi_host.c), vs the AMIR interpreter (`//@ eval:`)
+//                          and/or vs <stem>.osdi.golden (`//@ run:` = the host's arguments)
 //   //@ stage: sema        -> --stop-after=sema
 //   //@ dump: ast          -> --dump=ast
 //   //@ args: -D FOO=1     extra compiler arguments
@@ -25,6 +28,7 @@
 //
 // --bless rewrites the expectation files (.golden, .stderr) from the current output:
 // review the resulting `git diff` like any other change.
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -376,6 +380,118 @@ Outcome runNumeric(const fs::path& path, const TestSpec& t) {
   return any ? Outcome{} : fail("    no module accepted the `//@ eval:` point\n");
 }
 
+// Are two results of the same computation the same number? NaN equals NaN and an
+// infinity only itself; otherwise the difference is judged against `scale`, which is at
+// least as large as either value (pass the sum of the magnitudes of the terms of a sum,
+// so that cancellation is judged against what was cancelled).
+bool sameValue(double got, double want, double scale, double tolerance = 1e-9) {
+  if (std::isnan(got) || std::isnan(want)) return std::isnan(got) && std::isnan(want);
+  if (std::isinf(got) || std::isinf(want)) return got == want;
+  return std::fabs(got - want) <= tolerance * std::max({scale, std::fabs(got), std::fabs(want)});
+}
+
+int exitStatus(int waitStatus) { return WIFEXITED(waitStatus) ? WEXITSTATUS(waitStatus) : -1; }
+
+// ---- the node form, from the interpreter ------------------------------------------------------
+// What eval_nodes (and an OSDI library) must produce at a point, derived from the
+// interpreter's per-contribution results: a contribution I(p, n) <+ v adds +v to node p
+// and -v to node n. The resistive part is the value with every ddt() at zero. The
+// charge behind a ddt() site is the value of its operand, times the factor with which
+// the contribution depends on that ddt(): measured by evaluating once more with that
+// ddt() at a large power of two (so that the difference quotient is exact to rounding).
+struct NodeReference {
+  struct Sum {
+    double value = 0.0, scale = 0.0;   // scale: the sum of the terms' magnitudes
+    void add(double v) {
+      value += v;
+      scale += std::fabs(v);
+    }
+  };
+  std::vector<Sum> current, charge;                          // per net
+  std::map<std::pair<uint32_t, uint32_t>, Sum> resist, react;   // (row, column) -> dI/dV, dQ/dV
+};
+
+NodeReference nodeReference(const AmirModule& m, EvalInput point) {
+  NodeReference ref;
+  ref.current.resize(m.nets.size());
+  ref.charge.resize(m.nets.size());
+  point.ddt.assign(m.numStates, 0.0);
+  EvalOutput base;
+  evaluate(m, point, base);
+  auto stamp = [](std::vector<NodeReference::Sum>& into, uint32_t pos, uint32_t neg, double v) {
+    if (pos != kNone32) into[pos].add(v);
+    if (neg != kNone32) into[neg].add(-v);
+  };
+  for (const auto& c : base.contributions)
+    if (c.flow) stamp(ref.current, c.pos, c.neg, c.value);
+  for (const auto& j : base.jacobian) {
+    const ir::Inst& contrib = m.body.insts[j.contribInst];
+    if (static_cast<AOp>(contrib.op) != AOp::ContribFlow) continue;
+    auto& into = j.reactive ? ref.react : ref.resist;
+    if (contrib.a != kNone32) into[{contrib.a, j.net}].add(j.value);
+    if (contrib.b != kNone32) into[{contrib.b, j.net}].add(-j.value);
+  }
+  const double big = 1099511627776.0;   // 2^40
+  for (uint32_t i = 0; i < m.body.insts.size(); ++i) {
+    const ir::Inst& inst = m.body.insts[i];
+    if (static_cast<AOp>(inst.op) != AOp::Ddt || !base.executed[i]) continue;
+    EvalInput probe = point;
+    probe.ddt[inst.b] = big;
+    EvalOutput with;
+    evaluate(m, probe, with);
+    double q = base.values[inst.a];
+    for (const auto& c : base.contributions)
+      for (const auto& w : with.contributions)
+        if (w.inst == c.inst && c.flow && w.value != c.value) stamp(ref.charge, c.pos, c.neg, (w.value - c.value) / big * q);
+  }
+  return ref;
+}
+
+// Compares `R node v`, `Q node v`, `JR row col v`, `JQ row col v` lines (the --raw output
+// of `model --nodes` and of the OSDI host) with the reference, scaled by `mfactor`.
+// Every node must be reported, every reported Jacobian element must agree, and no
+// element that is non-zero in the reference may be missing from the pattern.
+std::string compareNodeForm(const NodeReference& ref, const std::string& text, double mfactor, const std::string& which) {
+  std::vector<double> current(ref.current.size(), 0.0), charge(ref.charge.size(), 0.0);
+  std::vector<uint8_t> seenCurrent(ref.current.size(), 0), seenCharge(ref.charge.size(), 0);
+  std::map<std::pair<uint32_t, uint32_t>, double> resist, react;
+  for (const std::string& line : splitLines(text)) {
+    std::vector<std::string> w = splitWords(line);
+    if (w.empty()) continue;
+    auto number = [&](size_t i) { return std::strtod(w[i].c_str(), nullptr); };
+    auto index = [&](size_t i) { return static_cast<uint32_t>(std::strtoul(w[i].c_str(), nullptr, 10)); };
+    if ((w[0] == "R" || w[0] == "Q") && w.size() == 3 && index(1) < current.size()) {
+      (w[0] == "R" ? current : charge)[index(1)] = number(2);
+      (w[0] == "R" ? seenCurrent : seenCharge)[index(1)] = 1;
+    } else if ((w[0] == "JR" || w[0] == "JQ") && w.size() == 4) {
+      (w[0] == "JR" ? resist : react)[{index(1), index(2)}] = number(3);
+    } else {
+      return std::format("    {}: unexpected output line `{}`\n", which, line);
+    }
+  }
+  for (uint32_t i = 0; i < current.size(); ++i) {
+    if (!seenCurrent[i] || !seenCharge[i]) return std::format("    {}: node {} is not reported\n", which, i);
+    if (!sameValue(current[i], ref.current[i].value * mfactor, ref.current[i].scale * std::fabs(mfactor)))
+      return std::format("    {}: current into node {} is {:.12g}, interpreter {:.12g}\n", which, i, current[i], ref.current[i].value * mfactor);
+    if (!sameValue(charge[i], ref.charge[i].value * mfactor, ref.charge[i].scale * std::fabs(mfactor)))
+      return std::format("    {}: charge of node {} is {:.12g}, interpreter {:.12g}\n", which, i, charge[i], ref.charge[i].value * mfactor);
+  }
+  for (int reactive = 0; reactive < 2; ++reactive) {
+    const auto& got = reactive ? react : resist;
+    const auto& want = reactive ? ref.react : ref.resist;
+    const char* what = reactive ? "dQ/dV" : "dI/dV";
+    for (const auto& [at, value] : got) {
+      auto it = want.find(at);
+      double expected = it == want.end() ? 0.0 : it->second.value * mfactor, scale = it == want.end() ? 0.0 : it->second.scale * std::fabs(mfactor);
+      if (!sameValue(value, expected, scale)) return std::format("    {}: {} at ({}, {}) is {:.12g}, interpreter {:.12g}\n", which, what, at.first, at.second, value, expected);
+    }
+    for (const auto& [at, sum] : want)
+      if (sum.value != 0.0 && !got.contains(at))
+        return std::format("    {}: {} at ({}, {}) is {:.12g} in the interpreter and missing from the Jacobian pattern\n", which, what, at.first, at.second, sum.value * mfactor);
+  }
+  return {};
+}
+
 // Golden test of a compiled program: build an executable with the real driver, run it
 // with the `//@ run:` arguments and compare what it prints. It is run a second time with
 // --batch, where the runtime drives many instances with varied inputs through the SIMD
@@ -446,7 +562,11 @@ Outcome runBackend(const fs::path& path, const TestSpec& t) {
       if (std::system(run.c_str()) != 0) return fail(std::string("    the compiled model failed") + (batch ? " in batch mode" : "") + ":\n" + readFile(dir / "err.txt"));
       for (const std::string& l : splitLines(readFile(dir / "out.txt"))) (batch ? batchOut : scalarOut).push_back(std::strtod(l.c_str(), nullptr));
     }
-    fs::remove_all(dir);
+    std::string nodesPoint;
+    for (const std::string& w : splitWords(t.eval)) nodesPoint += " '" + w + "'";
+    auto nodesRun = [&](bool batch) {   // scalar: eval_nodes; batch: eval_nodes_batch, instance 0
+      return std::format("{0}/model --raw --nodes{1}{2} > {0}/nodes{3}.txt 2> {0}/err.txt", dir.string(), batch ? " --batch 37" : "", nodesPoint, batch ? "-batch" : "");
+    };
 
     // The same numbers from the interpreter, in the C ABI's layout.
     EvalOutput ref;
@@ -463,11 +583,115 @@ Outcome runBackend(const fs::path& path, const TestSpec& t) {
       const char* which = got == &scalarOut ? "scalar kernel" : "batch kernel";
       if (got->size() != want.size()) return fail(std::format("    the {} printed {} values, expected {}\n", which, got->size(), want.size()));
       for (size_t i = 0; i < want.size(); ++i)
-        if (std::fabs((*got)[i] - want[i]) > 1e-9 * std::max({1.0, std::fabs((*got)[i]), std::fabs(want[i])}))
+        if (!sameValue((*got)[i], want[i], 1.0))
           return fail(std::format("    output {} differs: {} {:.12g}, interpreter {:.12g}\n", i, which, (*got)[i], want[i]));
     }
+    // The node form of the same executable (eval_nodes, and eval_nodes_resist against
+    // it inside the program), when the model has one; otherwise the program must say so.
+    auto target = resolveTarget(build.codegen);
+    if (!target) return fail("    " + target.error() + "\n");
+    KernelPlan plan = prepareKernel(m, build.codegen, *target);
+    for (bool batch : {false, true}) {
+      int status = exitStatus(std::system(nodesRun(batch).c_str()));
+      if (!plan.nodes.ok) {
+        if (status != 4) return fail(std::format("    the model has no node form ({}), but `--nodes` exited with status {} instead of 4\n", plan.nodes.why, status));
+        continue;
+      }
+      if (status != 0) return fail(std::format("    `--nodes{}` failed with status {}:\n{}", batch ? " --batch" : "", status, readFile(dir / "err.txt")));
+      std::string bad = compareNodeForm(nodeReference(m, *point), readFile(dir / (batch ? "nodes-batch.txt" : "nodes.txt")), 1.0, batch ? "node form, batch kernel" : "node form");
+      if (!bad.empty()) return fail(bad);
+    }
+    fs::remove_all(dir);
   }
   return any ? Outcome{} : fail("    no module accepted the `//@ eval:` point\n");
+}
+
+// OSDI: the real driver builds `<name>.osdi`, and the OSDI host (tests/host/osdi_host.c)
+// loads it with dlopen and drives it through the OSDI interface alone, as a simulator
+// would. Two checks, either or both:
+//   //@ eval: a=0.6 c=0 is=2e-14 inst.$mfactor=2
+//       node voltages, model parameters, `inst.` instance parameters. The residuals,
+//       charges and Jacobian the host loads are compared with the AMIR interpreter; the
+//       host also checks the rest of the interface against itself (its exit status).
+//   //@ run: --describe          with //@ exit: N
+//       the host's arguments for a golden run: stdout must equal <stem>.osdi.golden.
+Outcome runOsdi(const Config& cfg, const fs::path& path, const TestSpec& t, const std::string& rev, std::set<std::string>& used, int& blessed) {
+  static int linkerAvailable = -1;
+  if (linkerAvailable < 0) linkerAvailable = std::system("cc --version > /dev/null 2>&1") == 0;
+  if (!linkerAvailable) return {Outcome::Skip, "    no C compiler driver (`cc`) on PATH to link with\n"};
+  std::string host;
+  if (const char* env = std::getenv("VAMSC_OSDI_HOST")) host = env;
+#ifdef VAMS_OSDI_HOST
+  if (host.empty()) host = VAMS_OSDI_HOST;
+#endif
+  if (host.empty() || !fs::exists(host)) return fail("    cannot find the OSDI host `" + host + "` (built from tests/host/osdi_host.c; set $VAMSC_OSDI_HOST)\n");
+  auto options = optionsFor(path.string(), t);
+  if (!options) return fail("    bad arguments: " + options.error() + "\n");
+  fs::path dir = fs::temp_directory_path() / std::format("vamsc-test-{}", getpid());
+  fs::create_directories(dir);
+  struct Cleanup {
+    fs::path dir;
+    ~Cleanup() {
+      std::error_code ignored;
+      fs::remove_all(dir, ignored);
+    }
+  } cleanup{dir};
+  Options build = *options;
+  build.stopAfter = Stage::Emit;
+  build.emit = EmitKind::Osdi;
+  build.output = (dir / "model.osdi").string();
+  std::string out, err;
+  if (runCompiler(build, out, err) != 0) return fail("    cannot build the OSDI library:\n" + err);
+
+  if (!t.eval.empty()) {
+    options->stopAfter = Stage::Opt;
+    Compilation c(*options);
+    runPipeline(c, nullptr);
+    if (c.diags.hasErrors()) return fail("    does not compile\n");
+    // `inst.` words are instance parameters: they override the model's value, and
+    // inst.$mfactor multiplies everything the device adds to the circuit.
+    std::string modelPoint, hostArgs;
+    std::vector<std::pair<std::string, double>> instance;
+    double mfactor = 1.0;
+    for (const std::string& w : splitWords(t.eval)) {
+      hostArgs += " '" + w + "'";
+      size_t eq = w.find('=');
+      if (!w.starts_with("inst.") || eq == std::string::npos) {
+        modelPoint += (modelPoint.empty() ? "" : ",") + w;
+        continue;
+      }
+      double value = std::strtod(w.c_str() + eq + 1, nullptr);
+      if (w.substr(5, eq - 5) == "$mfactor") mfactor = value;
+      else instance.emplace_back(w.substr(5, eq - 5), value);
+    }
+    bool any = false;
+    for (const AmirModule& m : c.amir.modules) {
+      if (contributionCount(m) == 0) continue;
+      auto point = parseEvalPoint(m, c.strings, modelPoint);
+      if (!point) continue;
+      any = true;
+      for (const auto& [name, value] : instance) {
+        bool found = false;
+        for (size_t i = 0; i < m.params.size(); ++i)
+          if (c.strings.str(m.params[i]) == name) point->params[i] = value, found = true;
+        if (!found) return fail("    `inst." + name + "` is not a parameter of module `" + std::string(c.strings.str(m.name)) + "`\n");
+      }
+      std::string run = std::format("'{0}' '{1}/model.osdi' --raw --device '{2}'{3} > '{1}/out.txt' 2> '{1}/err.txt'", host, dir.string(), c.strings.str(m.name), hostArgs);
+      if (int status = exitStatus(std::system(run.c_str())); status != 0)
+        return fail(std::format("    the OSDI host failed with status {}:\n{}", status, readFile(dir / "err.txt")));
+      if (std::string bad = compareNodeForm(nodeReference(m, *point), readFile(dir / "out.txt"), mfactor, "OSDI library"); !bad.empty()) return fail(bad);
+    }
+    if (!any) return fail("    no module accepted the `//@ eval:` point\n");
+  }
+  if (!t.run.empty()) {
+    std::string args;
+    for (const std::string& w : splitWords(t.run)) args += " '" + w + "'";
+    std::string run = std::format("'{0}' '{1}/model.osdi'{2} > '{1}/out.txt' 2> '{1}/err.txt'", host, dir.string(), args);
+    int status = exitStatus(std::system(run.c_str())), want = t.exitCode >= 0 ? t.exitCode : 0;
+    if (status != want) return fail(std::format("    the OSDI host exited with status {} (expected {}):\n{}{}", status, want, readFile(dir / "out.txt"), readFile(dir / "err.txt")));
+    return compareOrBless(cfg, expectationPath(path, rev, "osdi.golden"), readFile(dir / "out.txt"), used, blessed);
+  }
+  return t.eval.empty() ? fail("    a `check: osdi` test needs `//@ eval:` or `//@ run:`\n") : Outcome{};
 }
 
 // ---- incremental scripts ------------------------------------------------------------------------
@@ -612,6 +836,7 @@ int main(int argc, char** argv) {
         else if (t.check == "filecheck") o = runFileCheck(path, t);
         else if (t.check == "numeric") o = runNumeric(path, t);
         else if (t.check == "backend") o = runBackend(path, t);
+        else if (t.check == "osdi") o = runOsdi(cfg, path, t, rev, used, blessed);
         else if (t.check == "run") o = runProgram(cfg, path, t, rev, used, blessed);
         else o = fail("    unknown `//@ check: " + t.check + "`\n");
         results.emplace_back(rev, o);

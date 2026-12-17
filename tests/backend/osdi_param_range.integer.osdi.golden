@@ -1,0 +1,4 @@
+OSDI 0.4 library, 1 descriptor(s) of 360 bytes
+  log[fatal]: model of `ranged`: parameter `gain` = 9 is outside its range [1:8]
+setup_model reported: flags 2 (fatal), 1 error(s)
+  parameter 6 `gain` (model) is out of bounds

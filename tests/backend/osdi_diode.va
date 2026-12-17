@@ -1,0 +1,37 @@
+//@ check: osdi
+//@ revisions: point hot reverse describe transcript
+//@[point] eval: a=0.632872 k=0 ai=0.6292
+//@[hot] eval: a=0.55 k=0.02 ai=0.54 $temperature=348.15 is=2e-14 n=1.2 inst.rs=25
+//@[reverse] eval: a=-0.8 k=0.1 ai=-0.7 inst.$mfactor=3
+//@[describe] run: --describe
+//@[transcript] run: a=0.632872 k=0 ai=0.6292
+// A diode with a series resistance (so it has an internal node, which comes after the
+// terminals) and a junction charge: diffusion (tt * id) and depletion capacitance.
+//   point, hot, reverse: against the AMIR interpreter, also at another temperature
+//     (setup_instance gets it), with model and instance parameters.
+//   transcript: the operating point documented for the reference compiler's example
+//     diode (is = 1e-14, n = 1, rs = 10, 300.15 K, a = 0.632872, ai = 0.6292, k = 0):
+//     residuals {3.6720e-4, -3.6712e-4, -7.6340e-8} A and d I(ai) / d V(ai) = 1.1419e-1 S.
+`include "disciplines.vams"
+module vdiode(a, k);
+  inout a, k;
+  electrical a, k, ai;
+  parameter real is = 1e-14 from (0:inf);
+  parameter real n = 1.0 from (0:inf);
+  parameter real rs = 10.0 from (0:inf);
+  parameter real cj = 2p from [0:inf);
+  parameter real vj = 0.8 from (0:inf);
+  parameter real tt = 1n from [0:inf);
+  real vd, id, qd;
+  analog begin
+    vd = V(ai, k);
+    id = is * (exp(vd / (n * $vt)) - 1.0);
+    if (vd < 0.5 * vj)
+      qd = cj * vj * 2.0 * (1.0 - sqrt(1.0 - vd / vj));
+    else
+      qd = cj * vj * 2.0 * (1.0 - sqrt(0.5)) + cj / sqrt(0.5) * (vd - 0.5 * vj) * (1.0 + 0.5 * (vd - 0.5 * vj) / vj);
+    I(a, ai) <+ V(a, ai) / rs;
+    I(ai, k) <+ id;
+    I(ai, k) <+ ddt(tt * id + qd);
+  end
+endmodule

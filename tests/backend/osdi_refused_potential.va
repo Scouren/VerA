@@ -1,0 +1,10 @@
+//@ args: --emit=osdi -o refused.osdi
+// A potential contribution needs a branch-current unknown (an OSDI "flow node"), which
+// the back end does not create yet: refused for --emit=osdi.
+`include "disciplines.vams"
+module vsource(a, b);
+  inout a, b;
+  electrical a, b;
+  analog V(a, b) <+ 1.5;
+endmodule
+//~? ERROR VA0902 potential contribution

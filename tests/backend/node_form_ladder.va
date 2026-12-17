@@ -1,0 +1,20 @@
+//@ dump: kernel
+//@ args: --target-cpu=x86-64-v3
+// The Jacobian pattern in the node form of an RC ladder is tridiagonal: each node
+// couples to itself and to its neighbours only, and that is all the descriptor lists
+// (10 of the 16 pairs). The element values are parameters, so no entry depends on the
+// bias: the stamps of a linear network are known once the instance is set up.
+`include "disciplines.vams"
+module ladder(a, b);
+  inout a, b;
+  electrical a, b, n1, n2;
+  parameter real r = 1k from (0:inf);
+  parameter real c = 1n from [0:inf);
+  analog begin
+    I(a, n1) <+ V(a, n1) / r;
+    I(n1, n2) <+ V(n1, n2) / r;
+    I(n2, b) <+ V(n2, b) / r;
+    I(n1) <+ ddt(c * V(n1));
+    I(n2) <+ ddt(c * V(n2));
+  end
+endmodule

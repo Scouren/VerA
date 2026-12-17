@@ -235,6 +235,8 @@ void runPipeline(Compilation& c, ThreadPool* threads) {
       return;
     }
     c.target = *target;
+    CodegenOptions codegen = o.codegen;
+    codegen.emit = o.emit;   // an OSDI library hides every symbol but OSDI's own
     // A model is a module with something to compute: analog contributions, digital
     // processes, or both. Both parts of a module go into the same descriptor.
     std::vector<ModelInput> models;
@@ -242,13 +244,15 @@ void runPipeline(Compilation& c, ThreadPool* threads) {
       ModelInput in;
       if (analog && contributionCount(c.amir.modules[i]) != 0) in.analog = &c.amir.modules[i];
       if (digital && !c.dmir.modules[i].processes.empty()) in.digital = &c.dmir.modules[i];
+      in.hir = &c.hir.modules[i];
       if (in.analog || in.digital) models.push_back(in);
     }
     if (kernelDump) {
       for (const ModelInput& in : models)
         if (in.analog) {
-          KernelPlan k = prepareKernel(*in.analog, o.codegen, c.target);
+          KernelPlan k = prepareKernel(*in.analog, codegen, c.target);
           printKernelPlan(k.m, k.bt, k.packs, c.strings, c.output);
+          printNodeForm(k, c.strings, c.output);
         }
       return;
     }
@@ -278,7 +282,7 @@ void runPipeline(Compilation& c, ThreadPool* threads) {
     std::vector<ObjectCode> results(unitCount);
     IrDump dumpKind = !irDump ? IrDump::None : dumping("llvm") ? IrDump::Emitted : IrDump::Optimized;
     auto compile = [&](size_t u) {
-      results[u] = compileModels(std::span<const ModelInput>(models.data() + begin[u], begin[u + 1] - begin[u]), c.strings, o.codegen,
+      results[u] = compileModels(std::span<const ModelInput>(models.data() + begin[u], begin[u + 1] - begin[u]), c.strings, codegen,
                                  c.target, dumpKind, o.emit != EmitKind::None);
     };
     if (threads) threads->parallelFor(unitCount, compile, 1);
@@ -289,6 +293,7 @@ void runPipeline(Compilation& c, ThreadPool* threads) {
       if (!r.unimplemented.empty()) c.diags.report(DiagId::Unimplemented).arg(r.unimplemented);
       c.output += r.ir;
       if (o.emit != EmitKind::None) c.objects.push_back(std::move(r.object));
+      for (OsdiModel& m : r.osdi) c.osdiModels.push_back(std::move(m));
     }
     for (const ModelInput& in : models) c.modelNames.emplace_back(c.strings.str(in.name()));
   }
@@ -376,6 +381,11 @@ int runCompiler(const Options& options, std::string& out, std::string& err, bool
     return 2;
   }
 
+  if (options.emit == EmitKind::Osdi && options.codegen.freezeParams) {
+    err += "vamsc: --freeze-params cannot be combined with --emit=osdi: an OSDI model takes its parameters from the simulator's netlist\n";
+    return 2;
+  }
+
   unsigned jobs = options.jobs == 0 ? std::max(1u, std::thread::hardware_concurrency()) : options.jobs;
   std::unique_ptr<ThreadPool> pool = jobs > 1 ? std::make_unique<ThreadPool>(jobs) : nullptr;
 
@@ -439,7 +449,16 @@ int runCompiler(const Options& options, std::string& out, std::string& err, bool
       err += "vamsc: " + (top.empty() ? std::string("no module with analog contributions or digital processes to build an executable from") : "`--top=" + top + "` is not such a module of the input") + "\n";
       return 1;
     }
-    ObjectCode registry = compileRegistry(names, options.emit == EmitKind::Executable ? top : std::string(), options.codegen, target);
+    CodegenOptions codegen = options.codegen;
+    codegen.emit = options.emit;
+    ObjectCode registry;
+    if (options.emit == EmitKind::Osdi) {   // the exported OSDI symbols: one descriptor per analog module of every input
+      std::vector<OsdiModel> osdi;
+      for (size_t i = 0; i < n; ++i) osdi.insert(osdi.end(), units[i]->osdiModels.begin(), units[i]->osdiModels.end());
+      registry = compileOsdiRegistry(osdi, codegen, target);
+    } else {
+      registry = compileRegistry(names, options.emit == EmitKind::Executable ? top : std::string(), codegen, target);
+    }
     if (!registry.error.empty()) {
       err += "vamsc: " + registry.error + "\n";
       return 1;

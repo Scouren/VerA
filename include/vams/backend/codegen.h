@@ -8,8 +8,14 @@
 //   <name>_eval        one instance; packed vector math where planPacks() found packs
 //   <name>_eval_batch  many instances; every operation is a full-width vector, one
 //                      instance per lane (math functions call the vector math library)
+//   <name>_eval_nodes  one instance in the form a circuit simulator's matrix needs:
+//                      a residual per node (current, charge) and a sparse Jacobian
+//   <name>_eval_nodes_resist  the resistive slice of it (what a DC iteration needs)
+//   <name>_eval_nodes_batch   eval_nodes for many instances, one per SIMD lane
 //   vams_model_<name>  the descriptor
-// and for every module with digital processes, compiled the way Verilator does it (a
+// With --emit=osdi the same kernels are published through an OSDI 0.4 descriptor
+// (src/backend/osdi.cpp, runtime/osdi_0_4.h).
+// For every module with digital processes, compiled the way Verilator does it (a
 // flat state array and a statically scheduled eval, not an event queue over a netlist):
 //   <name>_dinit        zero the state, run `initial`
 //   <name>_deval        settle combinational logic, run clocked processes, commit `<=`
@@ -42,7 +48,10 @@ struct CodegenOptions {
   unsigned units = 0;            // --codegen-units: 0 = 16 (fixed, so the output does not depend on -j)
   std::string linker = "cc";     // --linker: the driver used to link executables and shared libraries
   std::string archiver = "ar";   // --ar
-  std::string runtimeDir;        // where libvamsrt.a is; empty = next to the compiler
+  std::string runtimeDir;        // where libvamsrt.a and libvamsosdi.a are; empty = next to the compiler
+  EmitKind emit = EmitKind::None;   // set by the driver: an OSDI library hides every symbol but OSDI's own
+  bool nodeForm = true;          // --no-node-form: do not generate eval_nodes and its variants (less code to compile)
+  bool osdiCalcAll = false;      // --osdi-calc=all: an OSDI eval computes everything whatever CALC_* flags it is given
 };
 
 struct TargetInfo {
@@ -54,20 +63,67 @@ std::expected<TargetInfo, std::string> resolveTarget(const CodegenOptions& optio
 // Does the target have a vector version of this math built-in at this width?
 bool hasVectorMath(const TargetInfo& target, Builtin b, unsigned lanes);
 
+// The node form of a module: what a circuit simulator stamps. A contribution
+// `I(p, n) <+ i + ddt(q)` adds +i to the resistive residual of node p and -i to that of
+// node n, and +q / -q to their reactive residuals (charges; the simulator
+// differentiates). The Jacobian is the list of (row node, column node) pairs that can be
+// non-zero, each with a resistive value dI/dV and a reactive value dQ/dV.
+//
+// `ddt` must sit linearly in a flow contribution for this: value = R + d/dt(Q) with a
+// coefficient that does not depend on the bias. `ddt` says how each value depends on
+// ddt(); a contribution whose value is Nonlinear cannot be expressed as a node charge
+// (it needs an extra unknown per operator), and neither can a potential contribution
+// (it needs a branch-current unknown): then `ok` is false and `why` says what is missing.
+struct NodeForm {
+  enum class Ddt : uint8_t { None, Linear, Nonlinear };
+  struct Entry {
+    uint32_t row = 0, col = 0;   // net indices: d(residual of row) / d(potential of col)
+    bool resist = false, react = false;
+    BindingTime resistTime = BindingTime::Const, reactTime = BindingTime::Const;   // latest binding time of the summed terms
+  };
+  bool ok = false;
+  std::string why;                   // when !ok
+  std::vector<Ddt> ddt;              // per instruction
+  std::vector<Entry> entries;        // sorted by (row, col)
+  std::vector<uint8_t> nodeResist, nodeReact;   // per net: does a current / a charge reach it?
+  uint32_t resistEntries = 0, reactEntries = 0;
+  bool constResist = true, constReact = true;   // no entry of that kind depends on the bias
+  uint32_t entry(uint32_t row, uint32_t col) const;   // index into entries, or kNone32
+};
+// `m` must be a single block (if-converted); `bt` its binding times.
+NodeForm planNodeForm(const AmirModule& m, std::span<const BindingTime> bt);
+
 // A module as the back end sees it: if-converted, simplified, annotated.
 struct KernelPlan {
   AmirModule m;
   std::vector<BindingTime> bt;
   PackPlan packs;
+  NodeForm nodes;
   std::string error;   // verification failure: a compiler bug
 };
+// --dump=kernel: the node form after the plan (printKernelPlan): entries and binding times.
+void printNodeForm(const KernelPlan& k, const StringInterner& strings, std::string& out);
 KernelPlan prepareKernel(const AmirModule& m, const CodegenOptions& options, const TargetInfo& target);
 
 // One module to generate code for: its analog part, its digital part, or both.
 struct ModelInput {
   const AmirModule* analog = nullptr;    // null without analog contributions
   const DmirModule* digital = nullptr;   // null without digital processes
+  // The module's declarations: which nets are ports, parameter types and ranges. AMIR
+  // does not carry them; the descriptors do. May be null (then: no ports, real
+  // parameters without ranges).
+  const HModule* hir = nullptr;
   Symbol name() const { return analog ? analog->name : digital->name; }
+};
+
+// What the OSDI registry (compileRegistry) needs to know about one module to build its
+// OsdiDescriptor: counts and blob offsets. The tables and callbacks themselves are
+// symbols `<name>_osdi_*` defined by the module's codegen unit.
+struct OsdiModel {
+  std::string name;
+  uint32_t numNodes = 0, numTerminals = 0, numEntries = 0, numResistEntries = 0, numReactEntries = 0;
+  uint32_t numParams = 0;   // parameters of the module (the OSDI table has 2 * numParams + 1 records)
+  uint32_t nodeMappingOffset = 0, jacobianPtrResistOffset = 0, stateIdxOffset = 0, collapsedOffset = 0, instanceSize = 0, modelSize = 0;
 };
 
 struct ObjectCode {
@@ -75,6 +131,7 @@ struct ObjectCode {
   std::string ir;       // --dump=llvm / llvm-opt
   std::string error;
   std::string unimplemented;   // the input uses something the back end does not support yet (not a bug)
+  std::vector<OsdiModel> osdi; // EmitKind::Osdi: one per model of the unit
 };
 enum class IrDump : uint8_t { None, Emitted, Optimized };
 // Compiles one codegen unit. Thread-safe: every call uses its own LLVMContext.
@@ -82,6 +139,8 @@ ObjectCode compileModels(std::span<const ModelInput> models, const StringInterne
                          const TargetInfo& target, IrDump dump, bool wantObject);
 // The table of all models (vams_models, vams_model_count) and, for executables, vams_top.
 ObjectCode compileRegistry(std::span<const std::string> modelNames, const std::string& top, const CodegenOptions& options, const TargetInfo& target);
+// The same for an OSDI library: OSDI_DESCRIPTORS and the other exported OSDI symbols.
+ObjectCode compileOsdiRegistry(std::span<const OsdiModel> models, const CodegenOptions& options, const TargetInfo& target);
 
 // Writes the objects to a temporary directory and produces the output file: `ar` for a
 // static library, the C compiler driver for a shared library or an executable (which

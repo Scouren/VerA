@@ -44,6 +44,9 @@ std::string usageText() {
       "  --fast-math            let LLVM reorder and contract floating-point operations, and divide by\n"
       "                         set-up-time values through cached reciprocals (last-bit differences)\n"
       "  --no-vector-math       do not call the vector math library (libmvec) from vector code\n"
+      "  --no-node-form         do not generate the node-form kernels (eval_nodes, ...): about half the code to compile\n"
+      "  --osdi-calc=<mode>     what an OSDI eval computes: flags (default; the resistive part only when the\n"
+      "                         simulator asks for nothing reactive) | all (everything, whatever it asks for)\n"
       "  --codegen-units=<n>    LLVM modules compiled in parallel (default 16)\n"
       "  --linker=<cc>, --ar=<ar>, --runtime-dir=<dir>\n"
       "\ndiagnostics:\n"
@@ -151,6 +154,7 @@ std::expected<Options, std::string> parseArgs(std::span<const std::string> args,
     else if (a == "--freeze-params") o.codegen.freezeParams = true;
     else if (a == "--fast-math") o.codegen.fastMath = true;
     else if (a == "--no-vector-math") o.codegen.vectorMath = false;
+    else if (a == "--no-node-form") o.codegen.nodeForm = false;
     else if (a.size() == 3 && a.starts_with("-O") && a[2] >= '0' && a[2] <= '3') o.codegen.optLevel = a[2] - '0';
     else if (value(nullptr, "--target-cpu", v)) o.codegen.cpu = v;
     else if (value(nullptr, "--vector-width", v)) o.codegen.vectorWidth = static_cast<unsigned>(std::strtoul(v.c_str(), nullptr, 10));
@@ -159,7 +163,10 @@ std::expected<Options, std::string> parseArgs(std::span<const std::string> args,
     else if (value(nullptr, "--ar", v)) o.codegen.archiver = v;
     else if (value(nullptr, "--runtime-dir", v)) o.codegen.runtimeDir = v;
     else if (value(nullptr, "--simd", v)) o.simd = v;
-    else if (value(nullptr, "--pack", v)) {
+    else if (value(nullptr, "--osdi-calc", v)) {
+      if (v != "flags" && v != "all") return std::unexpected("unknown --osdi-calc mode `" + v + "` (expected flags or all)");
+      o.codegen.osdiCalcAll = v == "all";
+    } else if (value(nullptr, "--pack", v)) {
       if (v == "off") o.codegen.pack = PackMode::Off;
       else if (v == "profitable") o.codegen.pack = PackMode::Profitable;
       else if (v == "all") o.codegen.pack = PackMode::All;

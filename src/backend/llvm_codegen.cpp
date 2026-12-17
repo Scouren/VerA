@@ -1,23 +1,24 @@
 // AMIR -> LLVM IR -> object code, in memory. See vams/backend/codegen.h for the shape of
 // what is emitted and runtime/vams_model.h for the ABI.
 //
-// One emitter serves all three kernels of a module. A value has `W` lanes: 1 in setup
-// and eval, the target's vector width in eval_batch, where lane = instance. Every AMIR
+// One emitter serves every kernel of a module. A value has `W` lanes: 1 in setup and
+// eval, the target's vector width in eval_batch, where lane = instance. Every AMIR
 // arithmetic op maps to an LLVM instruction that works on scalars and vectors alike, so
 // the batch kernel is the scalar kernel with a different lane count. Inside the scalar
 // eval kernel, the packs chosen by planPacks() are emitted as vector instructions.
+// The node-form kernels (eval_nodes, eval_nodes_resist, eval_nodes_batch) are the same
+// instruction stream with other outputs: residuals per node and a sparse Jacobian.
+// The OSDI interface built on them is in osdi.cpp; what both files share, in llvm_unit.h.
 #include <algorithm>
 #include <array>
 #include <cstring>
 #include <format>
 #include <mutex>
 
-#include "vams/backend/codegen.h"
-#include "vams/backend/llvm_c.h"
-#include "vams/sema/builtins.h"
+#include "llvm_unit.h"
 
 namespace vams {
-namespace {
+namespace be {
 
 void initLlvm() {
   static std::once_flag once;
@@ -38,19 +39,9 @@ void initLlvm() {
   });
 }
 
-std::string takeMessage(char* message) {
-  std::string s = message ? message : "";
-  if (message) LLVMDisposeMessage(message);
-  return s;
-}
-
 // EXTEND(builtin): how a Math built-in is computed. `libm` functions have vector
 // versions in libmvec (_ZGV<isa>N<lanes>v_<name>); `intrinsic` ones are single machine
 // instructions at any width. Min and Max are a compare and a select (below).
-struct MathFn {
-  const char* libm = nullptr;
-  const char* intrinsic = nullptr;
-};
 MathFn mathFn(Builtin b) {
   switch (b) {
     case Builtin::Sin: return {"sin", nullptr};
@@ -77,109 +68,11 @@ MathFn mathFn(Builtin b) {
   return {};
 }
 
-// ---- one LLVM module ------------------------------------------------------------------------
-struct Unit {
-  const CodegenOptions& opt;
-  const TargetInfo& target;
-  LLVMContextRef c = LLVMContextCreate();
-  LLVMModuleRef mod = LLVMModuleCreateWithNameInContext("vamsc", c);
-  LLVMBuilderRef b = LLVMCreateBuilderInContext(c);
-  LLVMTypeRef f64 = LLVMDoubleTypeInContext(c), i1 = LLVMInt1TypeInContext(c), i8 = LLVMInt8TypeInContext(c), i32 = LLVMInt32TypeInContext(c),
-              i64 = LLVMInt64TypeInContext(c), ptr = LLVMPointerTypeInContext(c, 0), voidTy = LLVMVoidTypeInContext(c);
+}  // namespace be
 
-  Unit(const CodegenOptions& o, const TargetInfo& t) : opt(o), target(t) { LLVMSetTarget(mod, t.triple.c_str()); }
-  ~Unit() {
-    LLVMDisposeBuilder(b);
-    LLVMDisposeModule(mod);
-    LLVMContextDispose(c);
-  }
-  Unit(const Unit&) = delete;
+using namespace be;
 
-  LLVMTypeRef vec(unsigned lanes) const { return lanes == 1 ? f64 : LLVMVectorType(f64, lanes); }
-  LLVMValueRef ci32(uint64_t v) const { return LLVMConstInt(i32, v, 0); }
-  LLVMValueRef ci64(uint64_t v) const { return LLVMConstInt(i64, v, 0); }
-  LLVMValueRef constF(double v, unsigned lanes) const {
-    LLVMValueRef s = LLVMConstReal(f64, v);
-    if (lanes == 1) return s;
-    std::array<LLVMValueRef, 8> e;
-    e.fill(s);
-    return LLVMConstVector(e.data(), lanes);
-  }
-  LLVMValueRef fp(LLVMValueRef v) const {   // --fast-math: mark every floating-point instruction
-    if (opt.fastMath && LLVMCanValueUseFastMathFlags(v)) LLVMSetFastMathFlags(v, LLVMFastMathAll);
-    return v;
-  }
-  LLVMValueRef splat(LLVMValueRef scalar, unsigned lanes) const {
-    if (lanes == 1) return scalar;
-    LLVMValueRef v = LLVMBuildInsertElement(b, LLVMGetPoison(vec(lanes)), scalar, ci32(0), "");
-    return LLVMBuildShuffleVector(b, v, LLVMGetPoison(vec(lanes)), LLVMConstNull(LLVMVectorType(i32, lanes)), "");
-  }
-  void attr(LLVMValueRef fn, unsigned index, std::string_view name, uint64_t value = 0) const {
-    LLVMAddAttributeAtIndex(fn, index, LLVMCreateEnumAttribute(c, LLVMGetEnumAttributeKindForName(name.data(), name.size()), value));
-  }
-  void attr(LLVMValueRef fn, std::string_view key, std::string_view value) const {
-    LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex,
-                            LLVMCreateStringAttribute(c, key.data(), static_cast<unsigned>(key.size()), value.data(), static_cast<unsigned>(value.size())));
-  }
-  // A pure external math function: double(double[, double]) or its vector form.
-  LLVMValueRef mathDecl(const std::string& name, LLVMTypeRef ty, unsigned args, LLVMTypeRef* fnTyOut) const {
-    std::array<LLVMTypeRef, 2> params{ty, ty};
-    *fnTyOut = LLVMFunctionType(ty, params.data(), args, 0);
-    LLVMValueRef fn = LLVMGetNamedFunction(mod, name.c_str());
-    if (fn) return fn;
-    fn = LLVMAddFunction(mod, name.c_str(), *fnTyOut);
-    attr(fn, LLVMAttributeFunctionIndex, "nounwind");
-    attr(fn, LLVMAttributeFunctionIndex, "willreturn");
-    attr(fn, LLVMAttributeFunctionIndex, "memory", 0);   // memory(none): no reads, no writes
-    return fn;
-  }
-
-  // The value of a Math built-in on `lanes` lanes.
-  LLVMValueRef callMath(Builtin bi, LLVMValueRef x, LLVMValueRef y, unsigned lanes) const {
-    if (bi == Builtin::Min || bi == Builtin::Max)   // x < y ? x : y, the interpreter's definition; one min/max instruction
-      return LLVMBuildSelect(b, fp(LLVMBuildFCmp(b, bi == Builtin::Min ? LLVMRealOLT : LLVMRealOGT, x, y, "")), x, y, "");
-    MathFn m = mathFn(bi);
-    LLVMTypeRef ty = vec(lanes), fnTy;
-    std::array<LLVMValueRef, 2> args{x, y};
-    unsigned n = y ? 2 : 1;
-    if (m.intrinsic) {
-      LLVMValueRef fn = LLVMGetIntrinsicDeclaration(mod, LLVMLookupIntrinsicID(m.intrinsic, std::strlen(m.intrinsic)), &ty, 1);
-      std::array<LLVMTypeRef, 2> params{ty, ty};
-      return fp(LLVMBuildCall2(b, LLVMFunctionType(ty, params.data(), n, 0), fn, args.data(), n, ""));
-    }
-    if (!m.libm) ice("codegen: built-in without a math implementation");
-    if (lanes == 1) {
-      LLVMValueRef fn = mathDecl(m.libm, f64, n, &fnTy);
-      return fp(LLVMBuildCall2(b, fnTy, fn, args.data(), n, ""));
-    }
-    if (hasVectorMath(target, bi, lanes)) {
-      // The x86-64 vector function ABI name: _ZGV <isa> N <lanes> v... _ <scalar name>.
-      char isa = lanes == 2 ? 'b' : lanes == 4 ? 'd' : 'e';
-      std::string name = std::format("_ZGV{}N{}{}_{}", isa, lanes, n == 2 ? "vv" : "v", m.libm);
-      LLVMValueRef fn = mathDecl(name, ty, n, &fnTy);
-      return fp(LLVMBuildCall2(b, fnTy, fn, args.data(), n, ""));
-    }
-    // No vector version on this target: one scalar call per lane.
-    LLVMValueRef fn = mathDecl(m.libm, f64, n, &fnTy), result = LLVMGetPoison(ty);
-    for (unsigned l = 0; l < lanes; ++l) {
-      std::array<LLVMValueRef, 2> lane{LLVMBuildExtractElement(b, x, ci32(l), ""), y ? LLVMBuildExtractElement(b, y, ci32(l), "") : nullptr};
-      result = LLVMBuildInsertElement(b, result, fp(LLVMBuildCall2(b, fnTy, fn, lane.data(), n, "")), ci32(l), "");
-    }
-    return result;
-  }
-
-  LLVMValueRef privateConstant(LLVMValueRef init, const char* name) const {
-    LLVMValueRef g = LLVMAddGlobal(mod, LLVMTypeOf(init), name);
-    LLVMSetInitializer(g, init);
-    LLVMSetGlobalConstant(g, 1);
-    LLVMSetLinkage(g, LLVMPrivateLinkage);
-    LLVMSetUnnamedAddress(g, LLVMGlobalUnnamedAddr);
-    return g;
-  }
-  LLVMValueRef cstring(std::string_view s) const {
-    return privateConstant(LLVMConstStringInContext(c, s.data(), static_cast<unsigned>(s.size()), 0), ".str");
-  }
-};
+namespace {
 
 // ---- per-module layout shared by the three kernels -------------------------------------------
 struct Layout {
@@ -218,22 +111,31 @@ Layout makeLayout(const KernelPlan& k) {
 }
 
 // ---- one kernel function ---------------------------------------------------------------------
-enum class Kernel : uint8_t { Setup, Eval, Batch };
+// Nodes and NodesResist are the node form (NodeForm in codegen.h): residuals per node and
+// a sparse Jacobian instead of values per contribution and dense tables. ddt() reads as
+// zero there and the quantity under it becomes the charge of the nodes it flows into.
+// NodesBatch is to Nodes what Batch is to Eval: n instances, one per SIMD lane.
+enum class Kernel : uint8_t { Setup, Eval, Batch, Nodes, NodesResist, NodesBatch };
 
 class KernelFn {
  public:
   KernelFn(Unit& unit, const KernelPlan& plan, const Layout& layout, Kernel kind, const std::string& name)
-      : x(unit), b(unit.b), k(plan), body(plan.m.body), L(layout), kind_(kind), W(kind == Kernel::Batch ? unit.target.vectorWidth : 1) {
+      : x(unit), b(unit.b), k(plan), body(plan.m.body), L(layout), kind_(kind), W(kind == Kernel::Batch || kind == Kernel::NodesBatch ? unit.target.vectorWidth : 1) {
     num_.assign(body.insts.size(), nullptr);
     bool_.assign(body.insts.size(), nullptr);
     packVal_.assign(plan.packs.packs.size(), nullptr);
+    onDemand_.assign(body.insts.size(), 0);
     std::vector<LLVMTypeRef> params;
     if (kind == Kernel::Setup) params = {x.ptr, x.f64, x.ptr};
+    else if (kind == Kernel::Nodes) params = {x.ptr, x.ptr, x.ptr, x.f64, x.f64, x.ptr, x.ptr, x.ptr, x.ptr};
+    else if (kind == Kernel::NodesBatch) params = {x.i64, x.i64, x.ptr, x.ptr, x.ptr, x.f64, x.f64, x.ptr, x.ptr, x.ptr, x.ptr};
+    else if (kind == Kernel::NodesResist) params = {x.ptr, x.ptr, x.ptr, x.f64, x.f64, x.ptr, x.ptr};
     else {
       if (kind == Kernel::Batch) params = {x.i64, x.i64};
       params.insert(params.end(), {x.ptr, x.ptr, x.ptr, x.ptr, x.f64, x.f64, x.ptr, x.ptr, x.ptr, x.ptr});
     }
     fn = LLVMAddFunction(x.mod, name.c_str(), LLVMFunctionType(x.voidTy, params.data(), static_cast<unsigned>(params.size()), 0));
+    x.exported(fn);
     x.attr(fn, LLVMAttributeFunctionIndex, "nounwind");
     for (unsigned i = 0; i < params.size(); ++i)
       if (params[i] == x.ptr) x.attr(fn, i + 1, "noalias");   // the ABI forbids overlapping arrays
@@ -246,6 +148,20 @@ class KernelFn {
       P = LLVMGetParam(fn, 0);
       temperature = LLVMGetParam(fn, 1);
       cache = LLVMGetParam(fn, 2);
+    } else if (nodeForm()) {
+      if (batch()) {
+        count = LLVMGetParam(fn, p++);
+        stride = LLVMGetParam(fn, p++);
+      }
+      V = LLVMGetParam(fn, p++);
+      P = LLVMGetParam(fn, p++);
+      cache = LLVMGetParam(fn, p++);
+      temperature = LLVMGetParam(fn, p++);
+      abstime = LLVMGetParam(fn, p++);
+      RES = LLVMGetParam(fn, p++);
+      if (reactive()) CHG = LLVMGetParam(fn, p++);
+      JR = LLVMGetParam(fn, p++);
+      if (reactive()) JQ = LLVMGetParam(fn, p++);
     } else {
       if (kind == Kernel::Batch) {
         count = LLVMGetParam(fn, p++);
@@ -267,7 +183,7 @@ class KernelFn {
   void emit() {
     LLVMBasicBlockRef entry = LLVMAppendBasicBlockInContext(x.c, fn, "entry");
     LLVMPositionBuilderAtEnd(b, entry);
-    if (kind_ != Kernel::Batch) {
+    if (!batch()) {
       emitStraightLine();
       LLVMBuildRetVoid(b);
       return;
@@ -294,7 +210,7 @@ class KernelFn {
   // ---- memory: element k of an array (of this instance group, in batch mode) -----------------
   LLVMValueRef slot(LLVMValueRef base, uint64_t element) {
     LLVMValueRef at = x.ci64(element);
-    if (kind_ == Kernel::Batch) at = LLVMBuildAdd(b, LLVMBuildMul(b, at, stride, ""), index, "");   // struct of arrays: X[k * stride + i]
+    if (batch()) at = LLVMBuildAdd(b, LLVMBuildMul(b, at, stride, ""), index, "");   // struct of arrays: X[k * stride + i]
     return LLVMBuildGEP2(b, x.f64, base, &at, 1, "");
   }
   LLVMValueRef load(LLVMValueRef base, uint64_t element) {
@@ -324,11 +240,24 @@ class KernelFn {
       default: break;
     }
     if (kind_ != Kernel::Setup && L.cacheSlot[id] != kNone32) return num_[id] = load(cache, L.cacheSlot[id]);
-    uint32_t pack = kind_ == Kernel::Eval ? k.packs.packOf[id] : kNone32;
+    uint32_t pack = packed() ? k.packs.packOf[id] : kNone32;
     if (pack != kNone32 && packVal_[pack]) return num_[id] = LLVMBuildExtractElement(b, packVal_[pack], x.ci32(k.packs.laneOf[id]), "");
+    // A compile-time value that is not a literal: something the simplifier left alone on
+    // purpose (a division or a remainder by a constant zero, and what is computed from
+    // it). No kernel schedules it (setup takes Param/Temp values, eval Bias values), so
+    // it is emitted where it is first needed; its operands are compile-time values too.
+    // LLVM folds it, with IEEE results (inf, NaN) like the interpreter's.
+    if (k.bt[id] == BindingTime::Const && (kAmirOps[in.op].flags & ir::Pure) && !onDemand_[id]) {
+      onDemand_[id] = 1;   // guards against a cycle in a malformed body
+      inst(id);
+      if (num_[id]) return num_[id];
+      if (bool_[id]) return num_[id] = LLVMBuildUIToFP(b, bool_[id], x.vec(W), "");
+    }
     ice("codegen: an AMIR value is used before it was emitted");
   }
   LLVMValueRef cond(uint32_t id) {
+    if (bool_[id]) return bool_[id];
+    if (!num_[id]) num(id);   // may be a comparison emitted on demand (see num)
     if (bool_[id]) return bool_[id];
     return bool_[id] = x.fp(LLVMBuildFCmp(b, LLVMRealUNE, num(id), x.constF(0.0, W), ""));   // C's `x != 0.0`
   }
@@ -338,12 +267,85 @@ class KernelFn {
     return x.fp(LLVMBuildCall2(b, LLVMFunctionType(ty, &ty, 1, 0), f, &v, 1, ""));
   }
   void accumulate(std::vector<LLVMValueRef>& sums, size_t at, LLVMValueRef v) { sums[at] = sums[at] ? x.fp(LLVMBuildFAdd(b, sums[at], v, "")) : v; }
+  bool nodeForm() const { return kind_ == Kernel::Nodes || kind_ == Kernel::NodesResist || kind_ == Kernel::NodesBatch; }
+  bool reactive() const { return kind_ != Kernel::NodesResist; }                     // also computes charges and dQ/dV
+  bool batch() const { return kind_ == Kernel::Batch || kind_ == Kernel::NodesBatch; }
+  bool packed() const { return kind_ == Kernel::Eval || kind_ == Kernel::Nodes; }   // kernels that use the pack plan
+
+  // ---- node form ------------------------------------------------------------------------------
+  // `I(pos, neg) <+ v`: +v into the row of pos, -v into the row of neg (ground has no row).
+  void stamp(std::vector<LLVMValueRef>& sums, size_t at, LLVMValueRef v, bool negative) {
+    if (!sums[at]) sums[at] = negative ? x.fp(LLVMBuildFNeg(b, v, "")) : v;
+    else sums[at] = x.fp((negative ? LLVMBuildFSub : LLVMBuildFAdd)(b, sums[at], v, ""));
+  }
+  // The charge of a value: the Q of  value = R + d/dt(Q)  (R is what the instruction
+  // itself computes in a node kernel, where ddt reads as zero). Null when the value has
+  // no ddt in it. Mirrors the classification in planNodeForm (ir/codegen_prep.cpp).
+  LLVMValueRef charge(uint32_t id) {
+    if (k.nodes.ddt[id] != NodeForm::Ddt::Linear) return nullptr;
+    if (chg_[id]) return chg_[id];
+    const ir::Inst& in = body.insts[id];
+    LLVMValueRef q = nullptr;
+    switch (static_cast<AOp>(in.op)) {
+      case AOp::Ddt: q = num(in.a); break;
+      case AOp::Neg: q = x.fp(LLVMBuildFNeg(b, charge(in.a), "")); break;
+      case AOp::Add:
+      case AOp::Sub: {
+        LLVMValueRef qa = charge(in.a), qb = charge(in.b);
+        bool sub = static_cast<AOp>(in.op) == AOp::Sub;
+        if (qa && qb) q = x.fp((sub ? LLVMBuildFSub : LLVMBuildFAdd)(b, qa, qb, ""));
+        else if (qa) q = qa;
+        else q = sub ? x.fp(LLVMBuildFNeg(b, qb, "")) : qb;
+        break;
+      }
+      case AOp::Mul: {   // the other factor does not depend on the bias: c * ddt(q) = ddt(c * q)
+        bool first = k.nodes.ddt[in.a] == NodeForm::Ddt::Linear;
+        LLVMValueRef qa = charge(first ? in.a : in.b), factor = num(first ? in.b : in.a);
+        q = first ? x.fp(LLVMBuildFMul(b, qa, factor, "")) : x.fp(LLVMBuildFMul(b, factor, qa, ""));
+        break;
+      }
+      case AOp::Div: {
+        LLVMValueRef qa = charge(in.a);
+        q = x.fp(LLVMBuildFDiv(b, qa, num(in.b), ""));
+        break;
+      }
+      case AOp::Select: {   // a conditional contribution carries the charge of the branch taken
+        LLVMValueRef qb = charge(in.b), qc = charge(in.c), zero = x.constF(0.0, W);
+        q = LLVMBuildSelect(b, cond(in.a), qb ? qb : zero, qc ? qc : zero, "");
+        break;
+      }
+      default: ice("codegen: no charge rule for an op that planNodeForm classified as linear in ddt");
+    }
+    return chg_[id] = q;
+  }
+  void contributeToNodes(const ir::Inst& in) {
+    LLVMValueRef v = num(in.c), q = reactive() ? charge(in.c) : nullptr;
+    if (LLVMIsNull(v)) v = nullptr;   // a pure charge (`I(a, b) <+ ddt(q)`): nothing resistive to add
+    for (int side = 0; side < 2; ++side) {
+      uint32_t node = side == 0 ? in.a : in.b;
+      if (node == kNone32) continue;
+      if (v) stamp(sumC_, node, v, side == 1);
+      if (q) stamp(sumQ_, node, q, side == 1);
+    }
+  }
+  void stampJacobian(const ir::Inst& in, std::vector<LLVMValueRef>& sums) {
+    const ir::Inst& contrib = body.insts[in.a];
+    LLVMValueRef v = num(in.c);
+    for (int side = 0; side < 2; ++side) {
+      uint32_t row = side == 0 ? contrib.a : contrib.b;
+      if (row == kNone32) continue;
+      uint32_t entry = k.nodes.entry(row, in.b);
+      if (entry == kNone32) ice("codegen: a Jacobian instruction has no entry in the node form");
+      stamp(sums, entry, v, side == 1);
+    }
+  }
 
   // EXTEND(amir-op): LLVM IR for a new op. The same code serves 1 lane and W lanes.
   void inst(uint32_t id) {
     const ir::Inst& in = body.insts[id];
     using Build = LLVMValueRef (*)(LLVMBuilderRef, LLVMValueRef, LLVMValueRef, const char*);
-    auto arith = [&](Build build) { num_[id] = x.fp(build(b, num(in.a), num(in.b), "")); };
+    const bool tangent = (in.flags & ir::kTangent) != 0;   // derivative arithmetic: may be contracted (Unit::fp)
+    auto arith = [&](Build build) { num_[id] = x.fp(build(b, num(in.a), num(in.b), ""), tangent); };
     auto compare = [&](LLVMRealPredicate p) { bool_[id] = x.fp(LLVMBuildFCmp(b, p, num(in.a), num(in.b), "")); };
     LLVMTypeRef intTy = W == 1 ? x.i64 : LLVMVectorType(x.i64, W);
     auto bitwise = [&](Build build) {
@@ -364,10 +366,14 @@ class KernelFn {
         return;
       }
       case AOp::Ddt:   // the simulator differentiates: hand it the quantity, read back the derivative
+        if (nodeForm()) {   // the resistive part; the quantity goes to the nodes as a charge (charge())
+          num_[id] = x.constF(0.0, W);
+          return;
+        }
         store(num(in.a), Q, in.b);
         num_[id] = load(DDT, in.b);
         return;
-      case AOp::Neg: num_[id] = x.fp(LLVMBuildFNeg(b, num(in.a), "")); return;
+      case AOp::Neg: num_[id] = x.fp(LLVMBuildFNeg(b, num(in.a), ""), tangent); return;
       case AOp::LogNot: bool_[id] = x.fp(LLVMBuildFCmp(b, LLVMRealOEQ, num(in.a), x.constF(0.0, W), "")); return;
       case AOp::BitNot: num_[id] = LLVMBuildSIToFP(b, LLVMBuildNot(b, LLVMBuildFPToSI(b, num(in.a), intTy, ""), ""), x.vec(W), ""); return;
       case AOp::IntToReal: num_[id] = num(in.a); return;
@@ -395,9 +401,18 @@ class KernelFn {
       case AOp::Select: num_[id] = LLVMBuildSelect(b, cond(in.a), num(in.b), num(in.c), ""); return;
       case AOp::Call: num_[id] = x.callMath(static_cast<Builtin>(in.a), num(in.b), in.c == kNone32 ? nullptr : num(in.c), W); return;
       case AOp::ContribFlow:
-      case AOp::ContribPotential: accumulate(sumC_, L.ordinal[id], num(in.c)); return;
-      case AOp::JacResist: accumulate(sumJR_, size_t(L.ordinal[in.a]) * L.numNets + in.b, num(in.c)); return;
-      case AOp::JacReact: accumulate(sumJQ_, size_t(L.ordinal[in.a]) * L.numNets + in.b, num(in.c)); return;
+      case AOp::ContribPotential:
+        if (nodeForm()) contributeToNodes(in);
+        else accumulate(sumC_, L.ordinal[id], num(in.c));
+        return;
+      case AOp::JacResist:
+        if (nodeForm()) stampJacobian(in, sumJR_);
+        else accumulate(sumJR_, size_t(L.ordinal[in.a]) * L.numNets + in.b, num(in.c));
+        return;
+      case AOp::JacReact:
+        if (nodeForm() && reactive()) stampJacobian(in, sumJQ_);
+        else if (!nodeForm()) accumulate(sumJQ_, size_t(L.ordinal[in.a]) * L.numNets + in.b, num(in.c));
+        return;
       case AOp::Count_:
       case AOp::None_: return;
     }
@@ -448,12 +463,14 @@ class KernelFn {
       return which == 1 && unary ? nullptr : gather(std::span<const uint32_t>(src.data(), pk.lanes));
     };
     LLVMValueRef a = operand(0), c = operand(1), r = nullptr;
+    bool tangent = true;   // a pack is derivative arithmetic only if every lane is
+    for (uint32_t id : ids) tangent = tangent && (body.insts[id].flags & ir::kTangent) != 0;
     switch (op) {   // EXTEND(amir-op): keep in step with packable() in ir/codegen_prep.cpp
-      case AOp::Add: r = x.fp(LLVMBuildFAdd(b, a, c, "")); break;
-      case AOp::Sub: r = x.fp(LLVMBuildFSub(b, a, c, "")); break;
-      case AOp::Mul: r = x.fp(LLVMBuildFMul(b, a, c, "")); break;
+      case AOp::Add: r = x.fp(LLVMBuildFAdd(b, a, c, ""), tangent); break;
+      case AOp::Sub: r = x.fp(LLVMBuildFSub(b, a, c, ""), tangent); break;
+      case AOp::Mul: r = x.fp(LLVMBuildFMul(b, a, c, ""), tangent); break;
       case AOp::Div: r = x.fp(LLVMBuildFDiv(b, a, c, "")); break;
-      case AOp::Neg: r = x.fp(LLVMBuildFNeg(b, a, "")); break;
+      case AOp::Neg: r = x.fp(LLVMBuildFNeg(b, a, ""), tangent); break;
       case AOp::Call: r = x.callMath(static_cast<Builtin>(head.a), a, c, pk.lanes); break;
       default: ice("codegen: this op cannot be packed");
     }
@@ -471,21 +488,14 @@ class KernelFn {
         if (L.cacheSlot[i] != kNone32) store(num(i), cache, L.cacheSlot[i]);
       return;
     }
+    if (nodeForm()) {
+      emitNodeForm();
+      return;
+    }
     sumC_.assign(L.numContribs, nullptr);
     sumJR_.assign(size_t(L.numContribs) * L.numNets, nullptr);
     sumJQ_.assign(size_t(L.numContribs) * L.numNets, nullptr);
-    std::vector<uint32_t> order;
-    for (uint32_t i = 0; i < n; ++i)
-      if (pure(i) && k.bt[i] == BindingTime::Bias) order.push_back(i);
-    // Packs join instructions from different places, so the kernel is emitted level by
-    // level: every operand is on a lower level than its user, whatever was packed.
-    if (kind_ == Kernel::Eval && !k.packs.packs.empty())
-      std::ranges::stable_sort(order, {}, [&](uint32_t i) { return k.packs.depth[i]; });
-    for (uint32_t i : order) {
-      uint32_t p = kind_ == Kernel::Eval ? k.packs.packOf[i] : kNone32;
-      if (p == kNone32) inst(i);
-      else if (!packVal_[p]) pack(p);
-    }
+    emitBiasValues(nullptr);
     for (uint32_t i = 0; i < n; ++i)
       if (!pure(i)) inst(i);
     LLVMValueRef zero = x.constF(0.0, W);
@@ -496,6 +506,67 @@ class KernelFn {
     }
   }
 
+  // The per-iteration values, in an order in which every operand precedes its user.
+  // `live`: emit only these (null = all).
+  void emitBiasValues(const std::vector<uint8_t>* live) {
+    const uint32_t n = static_cast<uint32_t>(body.insts.size());
+    std::vector<uint32_t> order;
+    for (uint32_t i = 0; i < n; ++i)
+      if ((kAmirOps[body.insts[i].op].flags & ir::Pure) && k.bt[i] == BindingTime::Bias && (!live || (*live)[i])) order.push_back(i);
+    // Packs join instructions from different places, so the kernel is emitted level by
+    // level: every operand is on a lower level than its user, whatever was packed.
+    if (packed() && !k.packs.packs.empty())
+      std::ranges::stable_sort(order, {}, [&](uint32_t i) { return k.packs.depth[i]; });
+    for (uint32_t i : order) {
+      uint32_t p = packed() ? k.packs.packOf[i] : kNone32;
+      if (p == kNone32) inst(i);
+      else if (!packVal_[p]) pack(p);
+    }
+  }
+
+  // Nodes, NodesBatch: RES[net], CHG[net] for every net; JR[k] for every entry with a
+  // resistive part, JQ[k] for every entry with a reactive part (other elements are not touched).
+  // NodesResist: RES and JR only, and only the values those need (a slice of the body:
+  // what feeds a charge or a reactive derivative alone is not computed).
+  void emitNodeForm() {
+    const uint32_t n = static_cast<uint32_t>(body.insts.size());
+    const NodeForm& nf = k.nodes;
+    chg_.assign(n, nullptr);
+    sumC_.assign(L.numNets, nullptr);   // here: the resistive residual per node
+    sumQ_.assign(L.numNets, nullptr);
+    sumJR_.assign(nf.entries.size(), nullptr);
+    sumJQ_.assign(nf.entries.size(), nullptr);
+    std::vector<uint8_t> live;
+    if (kind_ == Kernel::NodesResist) {   // mark what the resistive roots reach, last to first
+      live.assign(n, 0);
+      for (uint32_t i = n; i-- > 0;) {
+        const ir::Inst& in = body.insts[i];
+        const ir::OpInfo& oi = kAmirOps[in.op];
+        AOp op = static_cast<AOp>(in.op);
+        if (op == AOp::ContribFlow || op == AOp::JacResist) live[in.c] = 1;
+        if (!(oi.flags & ir::Pure) || !live[i] || op == AOp::Ddt) continue;   // ddt reads as zero: its operand is not needed
+        auto use = [&](ir::Operand kind, uint32_t v) {
+          if ((kind == ir::Operand::V || kind == ir::Operand::O) && v != kNone32) live[v] = 1;
+        };
+        use(oi.a, in.a);
+        use(oi.b, in.b);
+        use(oi.c, in.c);
+      }
+    }
+    emitBiasValues(kind_ == Kernel::NodesResist ? &live : nullptr);
+    for (uint32_t i = 0; i < n; ++i)
+      if (!(kAmirOps[body.insts[i].op].flags & ir::Pure)) inst(i);
+    LLVMValueRef zero = x.constF(0.0, W);
+    for (uint32_t i = 0; i < L.numNets; ++i) {
+      store(sumC_[i] ? sumC_[i] : zero, RES, i);
+      if (reactive()) store(sumQ_[i] ? sumQ_[i] : zero, CHG, i);
+    }
+    for (uint32_t e = 0; e < nf.entries.size(); ++e) {
+      if (nf.entries[e].resist) store(sumJR_[e] ? sumJR_[e] : zero, JR, e);
+      if (reactive() && nf.entries[e].react) store(sumJQ_[e] ? sumJQ_[e] : zero, JQ, e);
+    }
+  }
+
   Unit& x;
   LLVMBuilderRef b;
   const KernelPlan& k;
@@ -503,9 +574,10 @@ class KernelFn {
   const Layout& L;
   Kernel kind_;
   unsigned W;
-  std::vector<LLVMValueRef> num_, bool_, packVal_, sumC_, sumJR_, sumJQ_;
+  std::vector<LLVMValueRef> num_, bool_, packVal_, sumC_, sumQ_, sumJR_, sumJQ_, chg_;
+  std::vector<uint8_t> onDemand_;
   LLVMValueRef V = nullptr, P = nullptr, cache = nullptr, DDT = nullptr, temperature = nullptr, abstime = nullptr, Q = nullptr, C = nullptr,
-               JR = nullptr, JQ = nullptr, count = nullptr, stride = nullptr, index = nullptr;
+               JR = nullptr, JQ = nullptr, RES = nullptr, CHG = nullptr, count = nullptr, stride = nullptr, index = nullptr;
 
  public:
   LLVMValueRef fn = nullptr;
@@ -609,6 +681,7 @@ class DigitalFn {
     maskTy = lanes(x.i1);
     std::vector<LLVMTypeRef> params = batch ? std::vector<LLVMTypeRef>{x.i64, x.i64, x.ptr} : std::vector<LLVMTypeRef>{x.ptr};
     fn = LLVMAddFunction(x.mod, name.c_str(), LLVMFunctionType(x.voidTy, params.data(), static_cast<unsigned>(params.size()), 0));
+    x.exported(fn);
     x.attr(fn, LLVMAttributeFunctionIndex, "nounwind");
     if (W == 16) {
       x.attr(fn, "min-legal-vector-width", "512");
@@ -857,17 +930,34 @@ class DigitalFn {
 };
 
 // vams_model_<name>: see runtime/vams_model.h. EXTEND(abi). Either part may be absent.
+struct ParamInfo {
+  double lo = 0, hi = 0;
+  uint32_t flags = 0;   // VAMS_PARAM_*
+};
+ParamInfo paramInfo_(const HModule* h, uint32_t i) {
+  ParamInfo p;
+  if (!h || i >= h->params.size()) return p;
+  const HParam& hp = h->params[i];
+  if (hp.type == Type::Integer) p.flags |= 1u;
+  if (hp.range.present) {
+    p.flags |= 2u | (hp.range.loInclusive ? 4u : 0u) | (hp.range.hiInclusive ? 8u : 0u);
+    p.lo = hp.range.lo;
+    p.hi = hp.range.hi;
+  }
+  return p;
+}
 struct AnalogPart {
   const KernelPlan* k = nullptr;
   const Layout* L = nullptr;
-  LLVMValueRef setup = nullptr, eval = nullptr, batch = nullptr;
+  LLVMValueRef setup = nullptr, eval = nullptr, batch = nullptr, nodes = nullptr, nodesResist = nullptr, nodesBatch = nullptr;
+  const HModule* hir = nullptr;
 };
 struct DigitalPart {
   const DmirModule* m = nullptr;
   const DigitalLayout* L = nullptr;
   LLVMValueRef init = nullptr, eval = nullptr, batch = nullptr;
 };
-void emitDescriptor(Unit& x, const std::string& name, const StringInterner& strings, const AnalogPart& a, const DigitalPart& d) {
+LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringInterner& strings, const AnalogPart& a, const DigitalPart& d) {
   LLVMValueRef null = LLVMConstNull(x.ptr);
   auto fnOrNull = [&](LLVMValueRef f) { return f ? f : null; };
   auto stringTable = [&](const std::vector<Symbol>& names, const char* label) -> LLVMValueRef {
@@ -904,9 +994,47 @@ void emitDescriptor(Unit& x, const std::string& name, const StringInterner& stri
     }
     signalFlags = x.privateConstant(LLVMConstArray2(x.i8, e.data(), e.size()), ".signal_flags");
   }
+  // Node form: which nets are ports, the Jacobian pattern, parameter types and ranges.
+  LLVMValueRef nodeFlags = null, entries = null, paramInfo = null, missing = null;
+  uint32_t terminals = 0, nodeFormFlags = 0, numEntries = 0;
+  if (a.k) {
+    const NodeForm& nf = a.k->nodes;
+    terminals = portCount(a.hir, a.L->numNets);
+    if (a.L->numNets != 0) {
+      std::vector<LLVMValueRef> e;
+      for (uint32_t i = 0; i < a.L->numNets; ++i)
+        e.push_back(LLVMConstInt(x.i8, (i < terminals ? 1u : 0u) | (nf.ok && nf.nodeResist[i] ? 2u : 0u) | (nf.ok && nf.nodeReact[i] ? 4u : 0u), 0));   // VAMS_NODE_*
+      nodeFlags = x.privateConstant(LLVMConstArray2(x.i8, e.data(), e.size()), ".node_flags");
+    }
+    if (nf.ok && !nf.entries.empty()) {
+      std::array<LLVMTypeRef, 3> fields{x.i32, x.i32, x.i32};
+      LLVMTypeRef entryTy = LLVMStructTypeInContext(x.c, fields.data(), 3, 0);
+      std::vector<LLVMValueRef> e;
+      for (const NodeForm::Entry& en : nf.entries) {
+        uint32_t flags = (en.resist ? 1u : 0u) | (en.react ? 2u : 0u) | (en.resist ? uint32_t(idx(en.resistTime)) << 4 : 0u) | (en.react ? uint32_t(idx(en.reactTime)) << 6 : 0u);   // VAMS_JAC_*
+        std::array<LLVMValueRef, 3> v{x.ci32(en.row), x.ci32(en.col), x.ci32(flags)};
+        e.push_back(LLVMConstStructInContext(x.c, v.data(), 3, 0));
+      }
+      entries = x.privateConstant(LLVMConstArray2(entryTy, e.data(), e.size()), ".jac_entries");
+      numEntries = static_cast<uint32_t>(nf.entries.size());
+    }
+    if (nf.ok) nodeFormFlags = (nf.constResist ? 1u : 0u) | (nf.constReact ? 2u : 0u);   // VAMS_NODES_*
+    else missing = x.cstring(nf.why);
+    if (!a.k->m.params.empty()) {
+      std::array<LLVMTypeRef, 4> fields{x.f64, x.f64, x.i32, x.i32};
+      LLVMTypeRef infoTy = LLVMStructTypeInContext(x.c, fields.data(), 4, 0);
+      std::vector<LLVMValueRef> e;
+      for (uint32_t i = 0; i < a.k->m.params.size(); ++i) {
+        ParamInfo pi = paramInfo_(a.hir, i);
+        std::array<LLVMValueRef, 4> v{LLVMConstReal(x.f64, pi.lo), LLVMConstReal(x.f64, pi.hi), x.ci32(pi.flags), x.ci32(0)};
+        e.push_back(LLVMConstStructInContext(x.c, v.data(), 4, 0));
+      }
+      paramInfo = x.privateConstant(LLVMConstArray2(infoTy, e.data(), e.size()), ".param_info");
+    }
+  }
   static const std::vector<Symbol> kNoNames;
-  std::array<LLVMValueRef, 25> fields{
-      x.ci32(2),   // VAMS_ABI_VERSION
+  std::array<LLVMValueRef, 36> fields{
+      x.ci32(3),   // VAMS_ABI_VERSION
       x.ci32(x.target.vectorWidth),
       x.cstring(name),
       x.ci32(a.k ? a.L->numNets : 0),
@@ -930,15 +1058,30 @@ void emitDescriptor(Unit& x, const std::string& name, const StringInterner& stri
       signalFlags,
       fnOrNull(d.init),
       fnOrNull(d.eval),
-      fnOrNull(d.batch)};
+      fnOrNull(d.batch),
+      x.ci32(terminals),
+      x.ci32(numEntries),
+      x.ci32(nodeFormFlags),
+      x.ci32(0),
+      nodeFlags,
+      entries,
+      paramInfo,
+      missing,
+      fnOrNull(a.nodes),
+      fnOrNull(a.nodesResist),
+      fnOrNull(a.nodesBatch)};
   LLVMValueRef init = LLVMConstStructInContext(x.c, fields.data(), static_cast<unsigned>(fields.size()), 0);
   LLVMValueRef g = LLVMAddGlobal(x.mod, LLVMTypeOf(init), ("vams_model_" + name).c_str());
   LLVMSetInitializer(g, init);
   LLVMSetGlobalConstant(g, 1);
+  x.exported(g);
+  return g;
 }
 
+}  // namespace
+
 // Verification, LLVM's optimisation pipeline, machine code.
-ObjectCode finish(Unit& x, IrDump dump, bool wantObject) {
+ObjectCode be::finish(Unit& x, IrDump dump, bool wantObject) {
   ObjectCode out;
   auto print = [&] {
     char* text = LLVMPrintModuleToString(x.mod);
@@ -988,7 +1131,6 @@ ObjectCode finish(Unit& x, IrDump dump, bool wantObject) {
   return out;
 }
 
-}  // namespace
 
 uint32_t contributionCount(const AmirModule& m) {
   uint32_t n = 0;
@@ -1039,6 +1181,9 @@ KernelPlan prepareKernel(const AmirModule& m, const CodegenOptions& o, const Tar
   k.m = m;
   DiagSink scratch(nullptr);
   PassContext ctx{scratch};
+  // --fast-math is also the permission for the AMIR simplifier's inexact folds
+  // (x * 0 -> 0, x + 0 -> x): they apply to what the back end re-simplifies here.
+  ctx.fp = o.fastMath ? FpModel::Fast : FpModel::Exact;
   if (o.freezeParams) freezeParams(k.m);
   runIfConvert(k.m, ctx);
   runSimplify(k.m, ctx);   // folds what if-conversion and frozen parameters exposed
@@ -1058,6 +1203,11 @@ KernelPlan prepareKernel(const AmirModule& m, const CodegenOptions& o, const Tar
   po.vectorMath = [&t](Builtin b, unsigned lanes) { return hasVectorMath(t, b, lanes); };
   k.packs = planPacks(k.m, k.bt, po);
   if (auto ok = verifyPackPlan(k.m, k.packs); !ok) k.error = "pack plan: " + ok.error();
+  k.nodes = planNodeForm(k.m, k.bt);
+  if (!o.nodeForm && k.nodes.ok) {
+    k.nodes.ok = false;
+    k.nodes.why = "the node form of a module compiled with --no-node-form";
+  }
   return k;
 }
 
@@ -1065,10 +1215,16 @@ ObjectCode compileModels(std::span<const ModelInput> models, const StringInterne
                          IrDump dump, bool wantObject) {
   initLlvm();
   Unit x(o, t);
+  std::vector<OsdiModel> osdiModels;
   for (const ModelInput& in : models) {
     std::string name(strings.str(in.name()));
-    auto failed = [&](const std::string& why) { return ObjectCode{{}, {}, "module `" + name + "`: " + why, {}}; };
-    auto unsupported = [&](const std::string& what) { return ObjectCode{{}, {}, {}, what + " (module `" + name + "`)"}; };
+    auto failed = [&](const std::string& why) { return ObjectCode{{}, {}, "module `" + name + "`: " + why, {}, {}}; };
+    auto unsupported = [&](const std::string& what) { return ObjectCode{{}, {}, {}, what + " (module `" + name + "`)", {}}; };
+    // An OSDI library publishes the node form only; a module without one cannot be an
+    // OSDI device (yet), and neither can one with a digital part (that needs bridges
+    // between the two domains).
+    const bool osdi = o.emit == EmitKind::Osdi;
+    if (osdi && in.digital) return unsupported("an OSDI device from a module with digital processes");
     AnalogPart analog;
     KernelPlan k;
     Layout L;
@@ -1076,12 +1232,33 @@ ObjectCode compileModels(std::span<const ModelInput> models, const StringInterne
       k = prepareKernel(*in.analog, o, t);
       if (!k.error.empty()) return failed(k.error);
       if (k.m.body.blocks.size() != 1) return unsupported("code generation for analog control flow that cannot be if-converted (loops)");
+      if (osdi && !k.nodes.ok) return unsupported(k.nodes.why);
       L = makeLayout(k);
-      KernelFn setup(x, k, L, Kernel::Setup, name + "_setup"), eval(x, k, L, Kernel::Eval, name + "_eval"), batch(x, k, L, Kernel::Batch, name + "_eval_batch");
+      analog.k = &k;
+      analog.L = &L;
+      analog.hir = in.hir;
+      KernelFn setup(x, k, L, Kernel::Setup, name + "_setup");
       setup.emit();
-      eval.emit();
-      batch.emit();
-      analog = AnalogPart{&k, &L, setup.fn, eval.fn, batch.fn};
+      analog.setup = setup.fn;
+      if (!osdi) {   // the per-contribution kernels: not part of the OSDI interface
+        KernelFn eval(x, k, L, Kernel::Eval, name + "_eval"), batch(x, k, L, Kernel::Batch, name + "_eval_batch");
+        eval.emit();
+        batch.emit();
+        analog.eval = eval.fn;
+        analog.batch = batch.fn;
+      }
+      if (k.nodes.ok) {
+        KernelFn nodes(x, k, L, Kernel::Nodes, name + "_eval_nodes"), resist(x, k, L, Kernel::NodesResist, name + "_eval_nodes_resist");
+        nodes.emit();
+        resist.emit();
+        analog.nodes = nodes.fn;
+        analog.nodesResist = resist.fn;
+        if (!osdi) {   // OSDI evaluates one instance per call
+          KernelFn nodesBatch(x, k, L, Kernel::NodesBatch, name + "_eval_nodes_batch");
+          nodesBatch.emit();
+          analog.nodesBatch = nodesBatch.fn;
+        }
+      }
     }
     DigitalPart digital;
     DigitalLayout D;
@@ -1094,9 +1271,16 @@ ObjectCode compileModels(std::span<const ModelInput> models, const StringInterne
       batch.emitEval();
       digital = DigitalPart{in.digital, &D, init.fn, eval.fn, batch.fn};
     }
-    emitDescriptor(x, name, strings, analog, digital);
+    LLVMValueRef descriptor = emitDescriptor(x, name, strings, analog, digital);
+    if (osdi) {
+      auto model = emitOsdiModel(x, name, strings, k, L.numCache, in.hir, descriptor);
+      if (!model) return unsupported(model.error());
+      osdiModels.push_back(std::move(*model));
+    }
   }
-  return finish(x, dump, wantObject);
+  ObjectCode code = finish(x, dump, wantObject);
+  code.osdi = std::move(osdiModels);
+  return code;
 }
 
 ObjectCode compileRegistry(std::span<const std::string> names, const std::string& top, const CodegenOptions& o, const TargetInfo& t) {
@@ -1112,6 +1296,7 @@ ObjectCode compileRegistry(std::span<const std::string> names, const std::string
     LLVMValueRef g = LLVMAddGlobal(x.mod, LLVMTypeOf(init), name);
     LLVMSetInitializer(g, init);
     LLVMSetGlobalConstant(g, 1);
+    x.exported(g);
   };
   exported(LLVMConstArray2(x.ptr, e.data(), e.size()), "vams_models");
   exported(x.ci32(e.size()), "vams_model_count");

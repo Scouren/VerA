@@ -1,0 +1,17 @@
+--- diagnostics ---
+error[VA0903]: code generation failed: RTLIL cannot express net `out` of module `mixed`: it has an analog discipline
+ --> tests/rtlil/refuse_analog.vams:7:19
+  |
+7 | module mixed(clk, out, flag);
+  |                   ^^^ declared here
+
+error[VA0903]: code generation failed: RTLIL cannot express the analog block of module `mixed`
+  --> tests/rtlil/refuse_analog.vams:13:3
+   |
+13 |   analog I(out) <+ V(out) / 50.0;
+   |   ^^^^^^ analog behaviour has no gate-level meaning
+   |
+   = help: keep the digital part in a module of its own and synthesise that one
+
+error: `tests/rtlil/refuse_analog.vams`: 2 errors
+note: run `vamsc --explain VA0903` for a detailed explanation of the first error

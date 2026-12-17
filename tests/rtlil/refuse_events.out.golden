@@ -1,0 +1,11 @@
+--- diagnostics ---
+error[VA0902]: RTLIL output for an event list that mixes edges with plain signals is not implemented yet
+ --> tests/rtlil/refuse_events.v:9:3
+  |
+9 |   always @(posedge clk or en) q <= d;
+  |   ^^^^^^ this `always`
+  |
+  = note: a process is either clocked (`posedge` or `negedge` on every entry) or combinational (no edges)
+
+error: `tests/rtlil/refuse_events.v`: 1 error
+note: run `vamsc --explain VA0902` for a detailed explanation of the first error

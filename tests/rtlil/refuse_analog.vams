@@ -1,0 +1,20 @@
+//@ args: --emit=rtlil
+//@ exit: 1
+// A module with an analog block has no gate-level meaning. It is refused as a whole:
+// the digital process is not written without it, and neither is the purely digital
+// module in the same file.
+`include "disciplines.vams"
+module mixed(clk, out, flag);
+  input clk;
+  inout out;
+  output flag;
+  electrical out;
+  reg flag;
+  analog I(out) <+ V(out) / 50.0;
+  always @(posedge clk) flag <= ~flag;
+endmodule
+module digital_only(a, y);
+  input a;
+  output y;
+  assign y = ~a;
+endmodule

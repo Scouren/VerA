@@ -12,7 +12,11 @@ struct ModuleView {
   std::span<const uint32_t> children() const { return ast.list(node); }
   NodeId portList() const {   // invalid if the module has no port list
     std::span<const uint32_t> c = children();
-    return (!c.empty() && ast.kind(NodeId(c[0])) == NodeKind::PortList) ? NodeId(c[0]) : NodeId();
+    for (size_t i = 0; i < c.size() && i < 2; ++i) {   // it follows the parameter port list, if there is one
+      if (ast.kind(NodeId(c[i])) == NodeKind::PortList) return NodeId(c[i]);
+      if (ast.kind(NodeId(c[i])) != NodeKind::ParamPortList) break;
+    }
+    return NodeId();
   }
 };
 

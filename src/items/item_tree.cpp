@@ -44,6 +44,7 @@ void buildItemTree(const Ast& ast, const TokenStream& ts, const SourceManager& s
   if (ast.size() == 0) return;
   for (uint32_t child : ast.list(NodeId(0))) {
     NodeId n(child);
+    while (ast.kind(n) == NodeKind::Attributed) n = ast.rhsNode(n);   // (* ... *) module m; ...
     ItemKind kind;
     switch (ast.kind(n)) {
       case NodeKind::NatureDecl: kind = ItemKind::Nature; break;
@@ -51,7 +52,7 @@ void buildItemTree(const Ast& ast, const TokenStream& ts, const SourceManager& s
       case NodeKind::Module: kind = ItemKind::Module; break;
       default: continue;   // Error nodes
     }
-    std::string_view name = tokenText(ts, sm, ast.mainToken(n));
+    std::string_view name = identName(tokenText(ts, sm, ast.mainToken(n)));
     Item item{kind, strings.intern(name), stableItemId(unit, kind, name), 0};
     if (kind == ItemKind::Module) {
       // The signature covers what other modules can observe: ports and parameters.
@@ -60,17 +61,34 @@ void buildItemTree(const Ast& ast, const TokenStream& ts, const SourceManager& s
       sig.stableId = item.stableId;
       uint64_t h = hashString(name);
       ModuleView mv{ast, n};
+      auto port = [&](NodeId p) {
+        std::string_view pn = identName(tokenText(ts, sm, ast.mainToken(p)));
+        sig.ports.push_back(strings.intern(pn));
+        h = hashString(pn, h);
+      };
       if (mv.portList().valid())
         for (uint32_t p : ast.list(mv.portList())) {
-          std::string_view pn = tokenText(ts, sm, ast.mainToken(NodeId(p)));
-          sig.ports.push_back(strings.intern(pn));
-          h = hashString(pn, h);
+          NodeId pn(p);
+          if (ast.kind(pn) == NodeKind::PortDecl) {   // ANSI style: the names are the declaration's Ident / Declarator children
+            for (uint32_t d : ast.list(pn))
+              if (ast.kind(NodeId(d)) == NodeKind::Ident || ast.kind(NodeId(d)) == NodeKind::Declarator) port(NodeId(d));
+          } else {
+            port(pn);
+          }
         }
-      for (uint32_t c : mv.children())
-        if (ast.kind(NodeId(c)) == NodeKind::ParamDecl) {
-          sig.params.push_back(strings.intern(tokenText(ts, sm, ast.mainToken(NodeId(c)))));
-          h = hashSubtreeText(ast, ts, sm, NodeId(c), h);
-        }
+      auto params = [&](NodeId group) {
+        h = hashSubtreeText(ast, ts, sm, group, h);   // qualifiers of the group are part of the signature
+        for (uint32_t c : ast.list(group))
+          if (ast.kind(NodeId(c)) == NodeKind::ParamDecl) sig.params.push_back(strings.intern(identName(tokenText(ts, sm, ast.mainToken(NodeId(c))))));
+      };
+      for (uint32_t c : mv.children()) {
+        NodeId cn(c);
+        while (ast.kind(cn) == NodeKind::Attributed) cn = ast.rhsNode(cn);
+        if (ast.kind(cn) == NodeKind::ParamGroup) params(cn);
+        if (ast.kind(cn) == NodeKind::ParamPortList)
+          for (uint32_t g : ast.list(cn))
+            if (ast.kind(NodeId(g)) == NodeKind::ParamGroup) params(NodeId(g));
+      }
       sig.hash = h;
       item.sigHash = h;
       out.modules.push_back(std::move(sig));

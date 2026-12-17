@@ -43,7 +43,7 @@ bool reachesExitAvoiding(const ir::Body& body, uint32_t from, uint32_t avoid) {
 // contributes select(mask, value, 0). The result is one straight-line block: the shape
 // both the SPMD batch kernel (every lane takes "both branches") and the packer need.
 // A body whose layout is not a topological order (a loop) is left as it is.
-void runIfConvert(AmirModule& m, PassContext&) {
+void runIfConvert(AmirModule& m, PassContext& ctx) {
   const size_t numBlocks = m.body.blocks.size();
   if (numBlocks <= 1) return;
   for (uint32_t b = 0; b < numBlocks; ++b)
@@ -59,7 +59,7 @@ void runIfConvert(AmirModule& m, PassContext&) {
   m.params = old.params;
   m.paramDefaults = old.paramDefaults;
   m.numStates = old.numStates;
-  AmirBuilder nb(m, true);
+  AmirBuilder nb(m, true, ctx.fp);
 
   const ir::Body& body = old.body;
   std::vector<uint32_t> remap(body.insts.size(), kNone32);
@@ -114,9 +114,11 @@ void runIfConvert(AmirModule& m, PassContext&) {
       uint32_t origin = body.origin[i];
       if (i == 0) remap[i] = nb.zero();
       else if (op == AOp::Const) remap[i] = nb.constant(old.consts[inst.a], inst.type);
-      else if (op == AOp::Phi) remap[i] = firstEdge == kNone32 ? a : nb.value(AOp::Select, inst.type, firstEdge, a, bb, origin);
+      // A re-emitted instruction keeps its tangent flag (ir_core.h: kTangent), which is
+      // what lets the back end contract derivative arithmetic into fused multiply-adds.
+      else if (op == AOp::Phi) remap[i] = firstEdge == kNone32 ? a : nb.value(AOp::Select, inst.type, firstEdge, a, bb, origin, inst.flags & ir::kTangent);
       else if (op == AOp::Ddt) remap[i] = nb.value(op, inst.type, guarded(a), bb, c, origin);   // its state is written unconditionally
-      else if (oi.flags & ir::Pure) remap[i] = nb.value(op, inst.type, a, bb, c, origin);
+      else if (oi.flags & ir::Pure) remap[i] = nb.value(op, inst.type, a, bb, c, origin, inst.flags & ir::kTangent);
       else if (op == AOp::CondBr) cond[b] = a;
       else if (oi.flags & ir::Term) continue;   // br, ret: the single block gets one ret below
       else remap[i] = nb.effect(op, a, bb, guarded(c), origin);   // contributions and Jacobian entries: value is operand c
@@ -148,8 +150,9 @@ void reciprocalDivisors(AmirModule& m) {
         if (static_cast<AOp>(inst.op) != AOp::Div || inst.type != Type::Real) return kNone32;
         if (bt[inst.a] != BindingTime::Bias || bt[inst.b] == BindingTime::Bias || bt[inst.b] == BindingTime::Const) return kNone32;
         uint32_t reciprocal = nb.value(AOp::Div, Type::Real, nb.constant(1.0), b);
-        return nb.value(AOp::Mul, Type::Real, a, reciprocal, kNone32, old.body.origin[i]);
-      });
+        return nb.value(AOp::Mul, Type::Real, a, reciprocal, kNone32, old.body.origin[i], inst.flags & ir::kTangent);
+      },
+      FpModel::Fast);   // only ever run under --fast-math
 }
 
 // ---- binding times -------------------------------------------------------------------------
@@ -197,6 +200,7 @@ unsigned scalarCost(AOp op, Builtin b) {
     default: return 0;
   }
 }
+constexpr unsigned kMoveCost = 2;   // a shuffle, an insert or an extract, in the same units
 bool packable(AOp op) { return op == AOp::Add || op == AOp::Sub || op == AOp::Mul || op == AOp::Div || op == AOp::Neg || op == AOp::Call; }
 
 }  // namespace
@@ -282,7 +286,8 @@ PackPlan planPacks(const AmirModule& m, std::span<const BindingTime> bt, const P
         if (lanes < 2) break;
         // Cost of building each operand vector: free if every lane reads the same value
         // or the lanes of one pack in order; one shuffle if they come from one pack in
-        // another order; otherwise one insert per lane.
+        // another order; otherwise one insert per lane. A shuffle, an insert and an
+        // extract each cost about two adds (kMoveCost).
         unsigned gather = 0;
         for (int k = 0; k < 2; ++k) {
           bool same = true, inOrder = true, onePack = true;
@@ -292,9 +297,15 @@ PackPlan planPacks(const AmirModule& m, std::span<const BindingTime> bt, const P
             onePack = onePack && (a >> 62) == 0 && (a >> 8) == (first >> 8);
             inOrder = inOrder && onePack && (a & 0xFF) == l;
           }
-          gather += (same || inOrder) ? 0 : onePack ? 1 : lanes;
+          gather += (same || inOrder) ? 0 : onePack ? kMoveCost : kMoveCost * lanes;
         }
-        bool keep = o.mode == PackMode::All || scalarCost(op, b) * (lanes - 1) > gather + lanes / 2;   // lanes/2: extracts by scalar users
+        // The users are on higher levels and not planned yet, so every lane is assumed
+        // to be taken out of the vector again. Inside one instance the kernel is a chain
+        // of dependent steps, not a throughput-bound loop: moves into and out of a
+        // vector lengthen that chain, and a pack only pays when what it replaces costs
+        // clearly more (a call into the vector math library; a divide whose operands
+        // are already vectors). Measured: docs/notes/abi-osdi.md, "The packer".
+        bool keep = o.mode == PackMode::All || scalarCost(op, b) * (lanes - 1) > gather + kMoveCost * lanes;
         if (keep) {
           uint32_t pack = static_cast<uint32_t>(plan.packs.size());
           plan.packs.push_back(PackPlan::Pack{static_cast<uint32_t>(plan.members.size()), lanes});

@@ -344,7 +344,8 @@ class KernelFn {
   void inst(uint32_t id) {
     const ir::Inst& in = body.insts[id];
     using Build = LLVMValueRef (*)(LLVMBuilderRef, LLVMValueRef, LLVMValueRef, const char*);
-    auto arith = [&](Build build) { num_[id] = x.fp(build(b, num(in.a), num(in.b), "")); };
+    const bool tangent = (in.flags & ir::kTangent) != 0;   // derivative arithmetic: may be contracted (Unit::fp)
+    auto arith = [&](Build build) { num_[id] = x.fp(build(b, num(in.a), num(in.b), ""), tangent); };
     auto compare = [&](LLVMRealPredicate p) { bool_[id] = x.fp(LLVMBuildFCmp(b, p, num(in.a), num(in.b), "")); };
     LLVMTypeRef intTy = W == 1 ? x.i64 : LLVMVectorType(x.i64, W);
     auto bitwise = [&](Build build) {
@@ -372,7 +373,7 @@ class KernelFn {
         store(num(in.a), Q, in.b);
         num_[id] = load(DDT, in.b);
         return;
-      case AOp::Neg: num_[id] = x.fp(LLVMBuildFNeg(b, num(in.a), "")); return;
+      case AOp::Neg: num_[id] = x.fp(LLVMBuildFNeg(b, num(in.a), ""), tangent); return;
       case AOp::LogNot: bool_[id] = x.fp(LLVMBuildFCmp(b, LLVMRealOEQ, num(in.a), x.constF(0.0, W), "")); return;
       case AOp::BitNot: num_[id] = LLVMBuildSIToFP(b, LLVMBuildNot(b, LLVMBuildFPToSI(b, num(in.a), intTy, ""), ""), x.vec(W), ""); return;
       case AOp::IntToReal: num_[id] = num(in.a); return;
@@ -462,12 +463,14 @@ class KernelFn {
       return which == 1 && unary ? nullptr : gather(std::span<const uint32_t>(src.data(), pk.lanes));
     };
     LLVMValueRef a = operand(0), c = operand(1), r = nullptr;
+    bool tangent = true;   // a pack is derivative arithmetic only if every lane is
+    for (uint32_t id : ids) tangent = tangent && (body.insts[id].flags & ir::kTangent) != 0;
     switch (op) {   // EXTEND(amir-op): keep in step with packable() in ir/codegen_prep.cpp
-      case AOp::Add: r = x.fp(LLVMBuildFAdd(b, a, c, "")); break;
-      case AOp::Sub: r = x.fp(LLVMBuildFSub(b, a, c, "")); break;
-      case AOp::Mul: r = x.fp(LLVMBuildFMul(b, a, c, "")); break;
+      case AOp::Add: r = x.fp(LLVMBuildFAdd(b, a, c, ""), tangent); break;
+      case AOp::Sub: r = x.fp(LLVMBuildFSub(b, a, c, ""), tangent); break;
+      case AOp::Mul: r = x.fp(LLVMBuildFMul(b, a, c, ""), tangent); break;
       case AOp::Div: r = x.fp(LLVMBuildFDiv(b, a, c, "")); break;
-      case AOp::Neg: r = x.fp(LLVMBuildFNeg(b, a, "")); break;
+      case AOp::Neg: r = x.fp(LLVMBuildFNeg(b, a, ""), tangent); break;
       case AOp::Call: r = x.callMath(static_cast<Builtin>(head.a), a, c, pk.lanes); break;
       default: ice("codegen: this op cannot be packed");
     }
@@ -1178,6 +1181,9 @@ KernelPlan prepareKernel(const AmirModule& m, const CodegenOptions& o, const Tar
   k.m = m;
   DiagSink scratch(nullptr);
   PassContext ctx{scratch};
+  // --fast-math is also the permission for the AMIR simplifier's inexact folds
+  // (x * 0 -> 0, x + 0 -> x): they apply to what the back end re-simplifies here.
+  ctx.fp = o.fastMath ? FpModel::Fast : FpModel::Exact;
   if (o.freezeParams) freezeParams(k.m);
   runIfConvert(k.m, ctx);
   runSimplify(k.m, ctx);   // folds what if-conversion and frozen parameters exposed

@@ -94,13 +94,11 @@ error[VA0205]: expected a statement, found keyword `else`
 21 |     else y = 1;                       //~ ERROR VA0205
    |     ^^^^ a statement was expected here
 
-error[VA0208]: keyword `real` is reserved by the language but not implemented yet
-  --> tests/parser/recovery.va:26:5
+error[VA0202]: expected an expression, found `;`
+  --> tests/parser/recovery.va:26:9
    |
-26 |     real z;                           //~ ERROR VA0208
-   |     ^^^^ not handled by this compiler yet
-   |
-   = note: see README.md, "Where to change what", for the checklist to add a construct
+26 |     z = ;                             //~ ERROR VA0202
+   |         ^ an expression was expected here
 
 error[VA0201]: expected `end`, found end of file
   --> tests/parser/recovery.va:30:1

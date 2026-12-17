@@ -1,21 +1,34 @@
 #include "vams/ir/amir.h"
 
 #include <cmath>
+#include <limits>
 
 namespace vams {
 
 using ir::Operand;
 
 // ---- semantics of the arithmetic ops ---------------------------------------------------------
+namespace {
+// The integer a bitwise op works on. Defined for every double, so that folding or
+// interpreting `~x` can never be undefined behaviour inside the compiler: NaN gives 0,
+// values beyond 64 bits saturate.
+long long bitsOperand(double x) {
+  if (!(x == x)) return 0;
+  if (x >= 9223372036854775808.0) return std::numeric_limits<long long>::max();
+  if (x <= -9223372036854775808.0) return std::numeric_limits<long long>::min();
+  return static_cast<long long>(x);
+}
+}  // namespace
+
 // EXTEND(amir-op): the value of a new arithmetic AMIR op.
 double evalArith(AOp op, Type type, double x, double y) {
   bool integer = type == Type::Integer;
   switch (op) {
     case AOp::Neg: return -x;
     case AOp::LogNot: return x == 0.0;
-    case AOp::BitNot: return static_cast<double>(~static_cast<long long>(x));
+    case AOp::BitNot: return static_cast<double>(~bitsOperand(x));
     case AOp::IntToReal: return x;
-    case AOp::RealToInt: return static_cast<double>(std::llround(x));
+    case AOp::RealToInt: return std::round(x);   // half away from zero, as llvm.round in generated code; defined for every x
     case AOp::Add: return x + y;
     case AOp::Sub: return x - y;
     case AOp::Mul: return x * y;
@@ -30,80 +43,242 @@ double evalArith(AOp op, Type type, double x, double y) {
     case AOp::CmpNe: return x != y;
     case AOp::LogAnd: return x != 0.0 && y != 0.0;
     case AOp::LogOr: return x != 0.0 || y != 0.0;
-    case AOp::BitAnd: return static_cast<double>(static_cast<long long>(x) & static_cast<long long>(y));
-    case AOp::BitOr: return static_cast<double>(static_cast<long long>(x) | static_cast<long long>(y));
-    case AOp::BitXor: return static_cast<double>(static_cast<long long>(x) ^ static_cast<long long>(y));
+    case AOp::BitAnd: return static_cast<double>(bitsOperand(x) & bitsOperand(y));
+    case AOp::BitOr: return static_cast<double>(bitsOperand(x) | bitsOperand(y));
+    case AOp::BitXor: return static_cast<double>(bitsOperand(x) ^ bitsOperand(y));
     default: ice("evalArith: this op has no arithmetic value (add a case for a new arithmetic op)");
   }
 }
 
 // ---- AmirBuilder -------------------------------------------------------------------------------
-AmirBuilder::AmirBuilder(AmirModule& m, bool simplify) : m_(m), b_(m.body, kAmirDialect, true), simplify_(simplify) {
+namespace {
+bool isPosZero(double v) { return v == 0.0 && !std::signbit(v); }
+bool isNegZero(double v) { return v == 0.0 && std::signbit(v); }
+uint64_t constHash(double v) { return mix64(std::bit_cast<uint64_t>(v)); }
+}  // namespace
+
+AmirBuilder::AmirBuilder(AmirModule& m, bool simplify, FpModel fp) : m_(m), b_(m.body, kAmirDialect, true), simplify_(simplify), fp_(fp) {
   m_.consts.clear();
   m_.consts.push_back(0.0);
   b_.emit(static_cast<uint8_t>(AOp::Const), Type::Real, 0, kNone32, kNone32, 0, ir::kPinned);   // %0 = const 0
 }
 
+// The constant table is keyed by bit pattern, so -0.0 and each NaN stay distinct. Most
+// modules have a handful of constants, and scanning those is faster than any hash
+// table; past kScanLimit the table is indexed, so a module with n distinct literals
+// costs O(n) instead of O(n^2).
 uint32_t AmirBuilder::constant(double v, Type type) {
-  uint32_t index = kNone32;
-  for (uint32_t i = 0; i < m_.consts.size() && index == kNone32; ++i)
-    if (std::bit_cast<uint64_t>(m_.consts[i]) == std::bit_cast<uint64_t>(v)) index = i;   // bitwise: keeps -0.0 and NaN distinct
-  if (index == kNone32) {
+  constexpr size_t kScanLimit = 16;
+  uint64_t bits = std::bit_cast<uint64_t>(v);
+  uint32_t index = FlatIndex::kAbsent;
+  if (m_.consts.size() <= kScanLimit) {
+    for (uint32_t i = 0; i < m_.consts.size() && index == FlatIndex::kAbsent; ++i)
+      if (std::bit_cast<uint64_t>(m_.consts[i]) == bits) index = i;
+  } else {
+    if (constIndex_.size() == 0)   // first time past the limit: index what is there
+      for (uint32_t i = 0; i < m_.consts.size(); ++i) constIndex_.insert(constHash(m_.consts[i]), i, [this](uint32_t k) { return constHash(m_.consts[k]); });
+    index = constIndex_.find(mix64(bits), [&](uint32_t i) { return std::bit_cast<uint64_t>(m_.consts[i]) == bits; });
+  }
+  if (index == FlatIndex::kAbsent) {
     index = static_cast<uint32_t>(m_.consts.size());
     m_.consts.push_back(v);
+    if (constIndex_.size() != 0) constIndex_.insert(mix64(bits), index, [this](uint32_t k) { return constHash(m_.consts[k]); });
   }
   return b_.emit(static_cast<uint8_t>(AOp::Const), type, index);
-}
-
-bool AmirBuilder::isConst(uint32_t id, double* v) const {
-  if (id == kNone32 || id >= m_.body.insts.size()) return false;
-  const ir::Inst& i = m_.body.insts[id];
-  if (static_cast<AOp>(i.op) != AOp::Const) return false;
-  if (v) *v = m_.consts[i.a];
-  return true;
 }
 
 uint32_t AmirBuilder::effect(AOp op, uint32_t a, uint32_t b, uint32_t c, uint32_t origin) {
   return b_.emit(static_cast<uint8_t>(op), Type::Void, a, b, c, origin);
 }
 
-// EXTEND(amir-op): folding rules and algebraic identities for a new op go here.
-uint32_t AmirBuilder::value(AOp op, Type type, uint32_t a, uint32_t b, uint32_t c, uint32_t origin) {
-  if (simplify_) {
-    double x = 0, y = 0;
-    const ir::OpInfo& oi = kAmirOps[idx(op)];
-    bool ca = oi.a == Operand::V && isConst(a, &x);
-    bool cb = oi.b == Operand::V && isConst(b, &y);
-    bool unary = oi.a == Operand::V && oi.b == Operand::X;
-    bool binary = oi.a == Operand::V && oi.b == Operand::V && oi.c == Operand::X;
-    switch (op) {
-      case AOp::Phi:
-        if (a == b) return a;
-        break;
-      case AOp::Select:
-        if (ca) return x != 0.0 ? b : c;
-        if (b == c) return b;
-        break;
-      case AOp::Call: {
-        Builtin bi = static_cast<Builtin>(a);
-        double p = 0, q = 0;
-        if (info(bi).cls == BuiltinClass::Math && isConst(b, &p) && (c == kNone32 || isConst(c, &q))) return constant(evalBuiltin(bi, p, q), type);
-        break;
-      }
-      case AOp::Ddt:
-        break;   // never folded: its state must exist even for a constant operand
-      default:
-        if (unary && ca) return constant(evalArith(op, type, x, 0), type);
-        if (binary && ca && cb && !((op == AOp::Div || op == AOp::Mod) && y == 0.0)) return constant(evalArith(op, type, x, y), type);
-        if (op == AOp::Add && ca && x == 0.0) return b;
-        if ((op == AOp::Add || op == AOp::Sub) && cb && y == 0.0) return a;
-        if (op == AOp::Mul && ca && x == 1.0) return b;
-        if ((op == AOp::Mul || op == AOp::Div || op == AOp::Pow) && cb && y == 1.0) return a;
-        if (op == AOp::Mul && ((ca && x == 0.0) || (cb && y == 0.0))) return constant(0.0, type);
-        break;
+// The prover behind the folds that are not legal for every input. It only reads the
+// structure of a value (a few levels deep), so a fact holds for every operating point.
+// EXTEND(amir-op): what is known about the result of a new op, if anything.
+uint8_t AmirBuilder::facts(uint32_t id, int depth) const {
+  if (id == kNone32 || id >= m_.body.insts.size()) return 0;
+  const ir::Inst& i = m_.body.insts[id];
+  AOp op = static_cast<AOp>(i.op);
+  switch (op) {
+    case AOp::Const: {
+      double v = m_.consts[i.a];
+      uint8_t f = 0;
+      if (std::isfinite(v)) f |= kFinite;
+      if (std::isnan(v) || !std::signbit(v)) f |= kSignClear;
+      if (!isNegZero(v)) f |= kNotNegZero;
+      if (isPosZero(v) || v == 1.0) f |= kBoolean;
+      return f;
     }
+    case AOp::CmpLt:
+    case AOp::CmpLe:
+    case AOp::CmpGt:
+    case AOp::CmpGe:
+    case AOp::CmpEq:
+    case AOp::CmpNe:
+    case AOp::LogAnd:
+    case AOp::LogOr:
+    case AOp::LogNot: return kFinite | kSignClear | kNotNegZero | kBoolean;   // +0.0 or 1.0
+    case AOp::BitAnd:
+    case AOp::BitOr:
+    case AOp::BitXor:
+    case AOp::BitNot: return kFinite | kNotNegZero;   // converted from a 64-bit integer
+    default: break;
   }
-  return b_.emit(static_cast<uint8_t>(op), type, a, b, c, origin);
+  if (depth <= 0) return 0;
+  auto of = [&](uint32_t v) { return facts(v, depth - 1); };
+  switch (op) {
+    case AOp::IntToReal: return of(i.a);
+    case AOp::Phi: return of(i.a) & of(i.b);
+    case AOp::Select: return of(i.b) & of(i.c);   // one of its arms
+    case AOp::Add: {   // a sum is -0.0 only if both terms are
+      uint8_t fa = of(i.a), fb = of(i.b);
+      uint8_t f = fa & fb & kSignClear;
+      return ((fa | fb) & kNotNegZero) ? f | kNotNegZero : f;
+    }
+    case AOp::Mul:
+      if (i.a == i.b) return kSignClear | kNotNegZero;   // a square
+      return (of(i.a) & of(i.b) & kSignClear) ? kSignClear | kNotNegZero : 0;
+    case AOp::Call:
+      switch (static_cast<Builtin>(i.a)) {
+        case Builtin::Abs: return static_cast<uint8_t>(kSignClear | kNotNegZero | (of(i.b) & kFinite));
+        case Builtin::Exp:
+        case Builtin::Limexp: return kSignClear | kNotNegZero;
+        case Builtin::Min:
+        case Builtin::Max: return of(i.b) & of(i.c);   // one of its arguments
+        default: return 0;
+      }
+    default: return 0;
+  }
+}
+
+// `id != 0` as a value that is +0.0 or 1.0.
+uint32_t AmirBuilder::truth(uint32_t id, uint16_t flags) {
+  if (facts(id) & kBoolean) return id;
+  return value(AOp::CmpNe, Type::Integer, id, zero(), kNone32, 0, flags);
+}
+
+// EXTEND(amir-op): folding rules and algebraic identities for a new op go here. Every
+// rule must hold bit for bit for all inputs (see the class comment in amir.h), or ask
+// facts() / fp_ first. Returns the replacement, or kNone32 to emit the instruction
+// (whose operands it may have replaced by equivalent ones). A replacement that is a new
+// instruction gets the request's `flags`.
+uint32_t AmirBuilder::simplified(AOp op, Type type, uint32_t& a, uint32_t& b, uint32_t& c, uint16_t flags) {
+  const ir::OpInfo& oi = kAmirOps[idx(op)];
+  bool logic = op == AOp::LogAnd || op == AOp::LogOr || op == AOp::LogNot || op == AOp::Select;
+  if (logic) {
+    // A logic operand and a select condition are only tested against zero, so `x != 0`
+    // in that position is x.
+    auto tested = [&](uint32_t id) {
+      for (;;) {
+        const ir::Inst& i = m_.body.insts[id];
+        double zero = 1.0;
+        if (static_cast<AOp>(i.op) != AOp::CmpNe) return id;
+        if (isConst(i.b, &zero) && zero == 0.0) id = i.a;
+        else if (isConst(i.a, &zero) && zero == 0.0) id = i.b;
+        else return id;
+      }
+    };
+    a = tested(a);
+    if (op == AOp::LogAnd || op == AOp::LogOr) b = tested(b);
+  }
+
+  double x = 0, y = 0;
+  bool ca = oi.a == Operand::V && isConst(a, &x);
+  bool cb = oi.b == Operand::V && isConst(b, &y);
+  if (!ca && !cb && !logic) {   // only a phi and a negation have a rule without a constant operand
+    if (op == AOp::Phi) return a == b ? a : kNone32;
+    if (op == AOp::Neg && static_cast<AOp>(m_.body.insts[a].op) == AOp::Neg) return m_.body.insts[a].a;
+    return kNone32;
+  }
+  bool unary = oi.a == Operand::V && oi.b == Operand::X;
+  bool binary = oi.a == Operand::V && oi.b == Operand::V && oi.c == Operand::X;
+  auto dropsPosZero = [&](uint32_t other) { return fp_ == FpModel::Fast || (facts(other) & kNotNegZero) != 0; };
+  auto zeroProduct = [&](uint32_t other) { return fp_ == FpModel::Fast || (facts(other) & (kFinite | kSignClear)) == (kFinite | kSignClear); };
+
+  switch (op) {
+    case AOp::Phi:
+      if (a == b) return a;
+      break;
+    case AOp::Select: {
+      if (ca) return x != 0.0 ? b : c;
+      if (b == c) return b;
+      double arm = 0;
+      if (type == Type::Integer) {   // logic written as a choice (what if-conversion makes of && and ||)
+        if (isConst(c, &arm) && isPosZero(arm) && (facts(b) & kBoolean)) return value(AOp::LogAnd, type, a, b, kNone32, 0, flags);   // a ? b : 0
+        if (isConst(b, &arm) && arm == 1.0 && (facts(c) & kBoolean)) return value(AOp::LogOr, type, a, c, kNone32, 0, flags);        // a ? 1 : c
+      }
+      break;
+    }
+    case AOp::Call: {
+      Builtin bi = static_cast<Builtin>(a);
+      double p = 0, q = 0;
+      if (info(bi).cls == BuiltinClass::Math && isConst(b, &p) && (c == kNone32 || isConst(c, &q))) return constant(evalBuiltin(bi, p, q), type);
+      break;
+    }
+    case AOp::Ddt:
+      break;   // never folded: its state must exist even for a constant operand
+    case AOp::LogAnd:
+    case AOp::LogOr: {
+      if (ca && cb) return constant(evalArith(op, type, x, y), type);
+      if (ca || cb) {   // the constant decides, or leaves the other operand's truth
+        bool decides = ((ca ? x : y) != 0.0) == (op == AOp::LogOr);
+        return decides ? constant(op == AOp::LogOr ? 1.0 : 0.0, type) : truth(ca ? b : a, flags);
+      }
+      if (a == b) return truth(a, flags);
+      break;
+    }
+    default:
+      // An operation on constants is a constant, whatever it yields: 1 / 0 is the
+      // infinity and ln(-1) the NaN the model would compute. (The back end relies on
+      // this: a value known at compile time must be a `const` when it gets there.)
+      if (unary && ca) return constant(evalArith(op, type, x, 0), type);
+      if (binary && ca && cb) return constant(evalArith(op, type, x, y), type);
+      switch (op) {
+        case AOp::Add:
+          if (ca && isNegZero(x)) return b;                       // -0 + b is b, for every b
+          if (cb && isNegZero(y)) return a;
+          if (ca && isPosZero(x) && dropsPosZero(b)) return b;    // +0 + b is b unless b is -0
+          if (cb && isPosZero(y) && dropsPosZero(a)) return a;
+          break;
+        case AOp::Sub:
+          if (cb && isPosZero(y)) return a;                       // a - +0 is a, for every a
+          if (cb && isNegZero(y) && dropsPosZero(a)) return a;    // a - -0 is a + +0
+          break;
+        case AOp::Mul:
+          if (ca && x == 1.0) return b;
+          if (cb && y == 1.0) return a;
+          if (ca && x == -1.0) return value(AOp::Neg, type, b, kNone32, kNone32, 0, flags);
+          if (cb && y == -1.0) return value(AOp::Neg, type, a, kNone32, kNone32, 0, flags);
+          if (ca && x == 0.0 && zeroProduct(b)) return constant(x, type);   // keeps the sign of the zero
+          if (cb && y == 0.0 && zeroProduct(a)) return constant(y, type);
+          break;
+        case AOp::Div:
+          // An Integer division truncates: x / 1 is x only for an operand that is an integer.
+          if (type == Type::Integer && m_.body.insts[a].type != Type::Integer) break;
+          if (cb && y == 1.0) return a;
+          if (cb && y == -1.0) return value(AOp::Neg, type, a, kNone32, kNone32, 0, flags);
+          break;
+        case AOp::Pow:
+          if (cb && y == 1.0) return a;
+          break;
+        default: break;
+      }
+      break;
+  }
+  return kNone32;
+}
+
+uint32_t AmirBuilder::value(AOp op, Type type, uint32_t a, uint32_t b, uint32_t c, uint32_t origin, uint16_t flags) {
+  if (simplify_) {
+    // The common case first: an instruction without a constant operand has a rule only
+    // if it is one of these.
+    constexpr uint64_t kRuleWithoutConstant = (1ull << idx(AOp::Phi)) | (1ull << idx(AOp::Neg)) | (1ull << idx(AOp::Select)) |
+                                              (1ull << idx(AOp::LogAnd)) | (1ull << idx(AOp::LogOr)) | (1ull << idx(AOp::LogNot));
+    static_assert(idx(AOp::Count_) <= 64);
+    const ir::OpInfo& oi = kAmirOps[idx(op)];
+    if ((kRuleWithoutConstant >> idx(op) & 1) != 0 || (oi.a == Operand::V && isConst(a)) || (oi.b == Operand::V && isConst(b)))
+      if (uint32_t replacement = simplified(op, type, a, b, c, flags); replacement != kNone32) return replacement;
+  }
+  return b_.emit(static_cast<uint8_t>(op), type, a, b, c, origin, flags);
 }
 
 namespace {

@@ -1,0 +1,204 @@
+(root
+  (attributed
+    (attributes
+      (attr-spec top))
+    (module decls
+      (param-ports
+        (params parameter
+          (param W
+            (int 8)))
+        (params parameter
+          (modifier signed)
+          (bounds
+            (int 3)
+            (int 0))
+          (param S
+            (unary -
+              (int 1)))
+          (param T
+            (int 2)))
+        (params parameter
+          (modifier real)
+          (param R
+            (real 1.5))))
+      (ports
+        (port input
+          (modifier wire)
+          (bounds
+            (binary -
+              (ident W)
+              (int 1))
+            (int 0))
+          (ident a)
+          (ident b))
+        (port output
+          (modifier reg)
+          (modifier signed)
+          (bounds
+            (binary -
+              (ident W)
+              (int 1))
+            (int 0))
+          (declarator q
+            (int 0)))
+        (port inout
+          (modifier tri)
+          (bounds
+            (int 1)
+            (int 0))
+          (ident io))
+        (port output
+          (modifier integer)
+          (ident n)))
+      (params localparam
+        (modifier integer)
+        (param L
+          (binary *
+            (ident W)
+            (int 2)))
+        (param M
+          (binary +
+            (ident L)
+            (int 1))))
+      (params parameter
+        (bounds
+          (int 7)
+          (int 0))
+        (param P
+          (sized 'hA5 8)))
+      (params specparam
+        (param tr
+          (real 1.5))
+        (param tf
+          (min-typ-max
+            (int 1)
+            (int 2)
+            (int 3))))
+      (signal wire
+        (ident w1)
+        (ident w2))
+      (signal wire
+        (bounds
+          (int 7)
+          (int 0))
+        (declarator bus
+          (binary &
+            (ident a)
+            (ident b)))
+        (ident other))
+      (signal tri1
+        (strength strong1 weak0)
+        (delay
+          (int 1)
+          (int 2)
+          (int 3))
+        (declarator pulled
+          (sized 'b0 1)))
+      (signal trireg
+        (strength small small)
+        (delay
+          (int 5))
+        (ident cap))
+      (signal wand
+        (modifier vectored)
+        (bounds
+          (int 3)
+          (int 0))
+        (ident v))
+      (signal wor
+        (modifier scalared)
+        (modifier signed)
+        (bounds
+          (int 3)
+          (int 0))
+        (ident s))
+      (signal supply0
+        (ident gnd))
+      (signal supply1
+        (ident vdd))
+      (signal uwire
+        (ident u))
+      (signal reg
+        (ident r)
+        (declarator mem
+          (bounds
+            (int 0)
+            (int 15)))
+        (declarator cube
+          (bounds
+            (int 0)
+            (int 3))
+          (bounds
+            (int 0)
+            (int 7))))
+      (signal reg
+        (modifier signed)
+        (bounds
+          (int 15)
+          (int 0))
+        (declarator acc
+          (sized 'sd3 16)))
+      (var integer
+        (ident i)
+        (declarator j
+          (int 5))
+        (declarator arr
+          (bounds
+            (int 1)
+            (int 4))))
+      (var real
+        (declarator x
+          (real 1.0))
+        (declarator ys
+          (bounds
+            (int 0)
+            (int 1))))
+      (var time
+        (ident t))
+      (var realtime
+        (ident rt))
+      (event-decl
+        (ident e1)
+        (ident e2))
+      (genvar
+        (ident g)
+        (ident h))))
+  (module ports_non_ansi
+    (ports
+      (ident a)
+      (ident b)
+      (concat
+        (ident c)
+        (ident d))
+      (named-port e
+        (select :
+          (ident f)
+          (int 3)
+          (int 0)))
+      (empty)
+      (named-port g))
+    (port input
+      (bounds
+        (int 3)
+        (int 0))
+      (ident a))
+    (port input
+      (modifier signed)
+      (ident b))
+    (port output
+      (ident c)
+      (ident d))
+    (port output
+      (modifier reg)
+      (bounds
+        (int 3)
+        (int 0))
+      (ident f))
+    (port inout
+      (modifier wire)
+      (bounds
+        (int 1)
+        (int 0))
+      (ident z)))
+  (module empty_ports
+    (ports)))

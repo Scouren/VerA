@@ -11,6 +11,7 @@ Contents: [What was added](#what-was-added) ·
 [Where to change what](#where-to-change-what) ·
 [Limits](#limits) ·
 [Unconfirmed OSDI facts the code depends on](#unconfirmed-osdi-facts-the-code-depends-on) ·
+[After the merge with main: fused tangents, `--fast-math`, the packer](#after-the-merge-with-main-fused-tangents---fast-math-the-packer) ·
 [Changes outside the back end](#changes-outside-the-back-end)
 
 ## What was added
@@ -212,7 +213,9 @@ usage error (exit 2): an OSDI model takes its parameters from the netlist.
 
 ## Tests: what is verified and how
 
-`./check.sh`: 84 unit tests (82 before), 139 data-driven tests (109 before).
+`./check.sh` on the branch after merging `main`: 111 unit tests, 181 data-driven tests,
+fuzz smoke, benchmark: all pass. Of these the branch added 2 unit tests and 33
+data-driven tests (30 before the merge, when it stood at 84 and 139 from 82 and 109; 3 after).
 
 | Test | What it shows |
 |---|---|
@@ -265,14 +268,14 @@ so did the host's own finite-difference check.
 * A transient or AC analysis: no solver was written around the library. The pieces such
   an analysis uses (`load_jacobian_tran`, `load_jacobian_react`, `load_spice_rhs_tran`)
   are checked algebraically against the DC stamps.
-* Other toolchains, partly. Done on this branch: the CMake build with GCC 13 and LLVM 18
-  (`./check.sh`); the CMake-free `./build.sh` build from scratch, with its 84 unit tests
-  and 139 suite tests; an AddressSanitizer + UBSan build (`build-sanitize`), whose unit
-  tests and suites passed once the host released its own allocations (the leak checker
-  flagged them; nothing was found in the compiler or in `vams_osdi.c`). The last two were
-  run before a final change to the wording of one refusal message and were not repeated
-  after it. Clang 18 only parsed the changed files (`-fsyntax-only`, no warnings); nothing
-  was built against LLVM 20 or on a non-x86 machine.
+* Other toolchains, partly. After the merge with `main` only the CMake build with GCC 13
+  and LLVM 18 was run (`./check.sh`). Before the merge, on this branch alone: the
+  CMake-free `./build.sh` build from scratch, with its 84 unit tests and 139 suite tests;
+  and an AddressSanitizer + UBSan build (`build-sanitize`), whose unit tests and suites
+  passed once the host released its own allocations (the leak checker flagged them;
+  nothing was found in the compiler or in `vams_osdi.c`). Neither was repeated on the
+  merged tree. Clang 18 only parsed the changed files (`-fsyntax-only`, no warnings,
+  before the merge); nothing was built against LLVM 20 or on a non-x86 machine.
 
 ## Where to change what
 
@@ -371,6 +374,99 @@ semantics. `tests/backend/const_div_zero.va` covers it guarded and taken. To mak
 test runner and in the runtime's `--batch` check now treat NaN as equal to NaN and an
 infinity as equal only to itself (before, a NaN on either side passed the runner's
 comparison and failed the runtime's).
+
+## After the merge with main: fused tangents, `--fast-math`, the packer
+
+`main` (0863f80: the exact simplifier and tangent flag of the optimizer branch, the
+restructured parser) was merged into this branch. Three things it asked of the back end.
+
+### Derivative arithmetic may be contracted, model arithmetic may not
+
+Instructions created by the autodiff pass carry `ir::kTangent`. `runIfConvert` now keeps
+the flag (it re-emits every instruction through its own builder and used to drop it),
+`reciprocalDivisors` keeps it on the multiply it creates, and `Unit::fp`
+(`src/backend/llvm_unit.h`) gives a flagged `fadd`, `fsub`, `fmul` or `fneg` LLVM's
+`contract` flag, in every kernel; a pack gets it only if every lane is flagged. LLVM
+fuses a multiply with the add it feeds only when both carry the flag, so nothing the
+model itself defines is fused. Contributions, node residuals, charges and the sums
+that fold Jacobian instructions into entries are emitted without the flag.
+
+    %17 = fmul double %16, %14              ; g * v          (the model's)
+    %19 = fadd contract double %17, %17     ; a tangent
+    %22 = fmul contract double %21, %14
+
+On `x86-64-v3` and up the object code then has `vfmadd` / `vfmsub` / `vfnmsub`
+instructions (25 across the kernels of the model in `tests/backend/llvm_tangent_fma.va`,
+which pins the flags with FileCheck). `--fast-math` is unchanged: all flags on everything.
+
+**Does the tolerance of the tests still hold?** Yes. Every `check: backend` and
+`check: osdi` test passes unchanged on this machine, whose CPU has FMA, so the kernels
+they run are the fused ones. Measured directly, executable against `vamsc --eval`, one
+operating point each, with and without `--pack`:
+
+| Model | residuals: differing bits | Jacobian entries: differing | largest difference |
+|---|---|---|---|
+| `llvm_tangent_fma.va` | 0 of 1 | 2 of 2 | 1 ulp (1.4e-16 relative) |
+| `run_options.va` | 0 of 4 | 2 of 11 | 2 ulp (2.5e-16) |
+| `osdi_diode.va`, `kernel_plan.va`, a model with three `pow` | 0 of 7 | 0 of 14 | |
+
+Residuals are bit-identical to the interpreter; a fused Jacobian entry differs in the
+last one or two bits, against a test tolerance of 1e-9.
+
+### `--fast-math` is also the simplifier's permission
+
+`prepareKernel` sets `PassContext::fp = FpModel::Fast` under `--fast-math`, so the
+simplification the back end runs after if-conversion may fold `x * 0` to `0` and `x + 0`
+to `x` without a proof (and `runIfConvert`'s own builder and `reciprocalDivisors` use the
+same model). The front-end passes still run exact: the driver's pass manager was not
+touched, so `--dump=amir --fast-math` shows the exact IR and `--dump=kernel --fast-math`
+the folded kernel. `tests/backend/fast_math_folds.va` pins both: `tanh(v) * 0.0` and its
+tangents stay in the `exact` kernel (20 instructions) and are gone in the `fast` one (9).
+
+### The packer's cost model
+
+The optimizer branch measured the default scalar kernel slower than `--pack=off` on a
+model with guarded power slopes. The cause is in the cost model, not in the slopes:
+in default mode the packer chose, across the analog sources under `tests/backend`,
+`tests/diff`, `tests/autodiff` and `tests/amir` (each compiled once, default options),
+exactly three kinds of pack: 24 two-lane `div`, 2 four-lane `div`, 7 two-lane `pow`. A `div` pack was
+kept whenever `8 * (lanes - 1) > inserts + lanes / 2`, that is almost always. But
+inside one instance the kernel is a chain of dependent steps, not a throughput-bound
+loop. Two scalar divides in different chains overlap in the CPU; packed, each waits for
+the other's operands (levels are operand depth, not time), and the inserts and extracts
+lengthen both chains.
+
+The change (`planPacks`, `src/ir/codegen_prep.cpp`): a shuffle, an insert and an extract
+each cost two adds (`kMoveCost`), and every lane of a pack is assumed to be extracted
+again, because its users are on higher levels and not planned yet:
+
+    keep = scalarCost * (lanes - 1) > kMoveCost * inserts + kMoveCost * lanes
+
+With it the default mode keeps the 7 `pow` packs (a libmvec call for two) and none of
+the 26 `div` packs; a `div` pack still forms when its operands are already vectors.
+`--pack=all` is unchanged. Scalar `eval`, `./model --bench 3000000`, nanoseconds per
+instance, old and new cost model built from the same tree, best of 8 and best of 10
+alternating runs, machine quiet (load average 0.4 to 1.5):
+
+| Model | packs before | now | old cost model | new | |
+|---|---|---|---|---|---|
+| `osdi_diode.va` (series resistance, charge) | 2 x `div`, twice | none | 26.0, 25.2 | 13.2, 10.5 | about 2x faster |
+| `kernel_plan.va` (`tri`) | 2 x `div` | none | 21.9, 21.1 | 17.3, 16.4 | 21 % faster |
+| `node_form_ladder.va` | 2 x `div` | none | 15.2, 15.0 | 13.5, 14.5 | 4 to 11 % faster |
+| `run_options.va` (`mix`) | 2 x `div`, twice | none | 58.5, 55.2 | 55.7, 57.1 | within noise |
+| three `pow` with parameter exponents | 2 x `pow`, 2 x `div` | 2 x `pow` | 39.8, 36.6 | 38.7, 37.2 | within noise |
+
+(An earlier run on the last model with only the `div` pack removed read 41.4 against
+37.2; the two later pairs do not confirm a gain there.) Nothing got slower beyond the
+3 % that two runs of the same binary differ by. Not done: making comparisons and
+`select` packable so that guarded slopes pack with their powers, and a second planning
+pass that knows a pack's real users instead of assuming extracts. The batch kernels do
+not use the packer and are unaffected.
+
+Goldens re-blessed after the merge, each diff read: `kernel_plan.{profitable,all}`
+(main's version plus this branch's node-form section; then `profitable` lost its `div`
+pack), `node_form_ladder` and `node_form_refused` (the optimizer's `x * -1 -> neg x` and
+renumbering; `node_form_ladder` then lost its `div` pack).
 
 ## Changes outside the back end
 

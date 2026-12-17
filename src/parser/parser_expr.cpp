@@ -1,0 +1,215 @@
+// Parser: expressions (IEEE 1364-2005 A.8), shared by the three languages. Binary
+// operators come from the precedence table in defs/operators.def.
+#include "parser_impl.h"
+
+namespace vams {
+
+using namespace parser_sets;
+using TK = TokenKind;
+
+uint32_t Parser::parseExpr() {
+  uint32_t t = pos_;
+  if (!enter(t)) return addNode(NodeKind::Error, t);
+  uint32_t cond = parseBinary(1);
+  if (at(TK::Question)) {
+    uint32_t q = advance();
+    if (at(TK::AttrOpen)) skipAttributes();
+    uint32_t a = parseExpr();
+    uint32_t b = expect(TK::Colon) ? parseExpr() : addNode(NodeKind::Error, pos_);
+    cond = addNode(NodeKind::Ternary, q, cond, addPair(a, b));
+  }
+  leave();
+  return cond;
+}
+
+// expression [: expression : expression]        (min:typ:max, A.8.3)
+uint32_t Parser::parseMinTypMax() {
+  uint32_t e = parseExpr();
+  if (!at(TK::Colon)) return e;
+  uint32_t colon = advance();
+  uint32_t typ = parseExpr();
+  expect(TK::Colon);
+  uint32_t max = parseExpr();
+  return addNode(NodeKind::MinTypMax, colon, e, addPair(typ, max));
+}
+
+uint32_t Parser::parseBinary(uint8_t minPrec) { return parseBinaryFrom(0, minPrec); }
+
+// Precedence climbing; the table comes from operators.def. `lhs` is the operand already
+// parsed, or 0 to parse one.
+uint32_t Parser::parseBinaryFrom(uint32_t lhs, uint8_t minPrec) {
+  if (!enter(pos_)) return addNode(NodeKind::Error, pos_);
+  uint32_t entered = 1;
+  if (lhs == 0) lhs = parseUnary();
+  for (;;) {
+    TK k = peek();
+    BinaryOpInfo op = kBinaryOps[idx(k)];
+    if (op.precedence == 0 || op.precedence < minPrec) break;
+    if (k == TK::AndAndAnd && inTimingCheck_) break;   // there it ends the event and starts its condition
+    if (!enter(pos_)) break;   // a chain a+b+c+... is a left-deep tree: each link counts
+    ++entered;
+    uint32_t opTok = advance();
+    uint32_t attrs = at(TK::AttrOpen) ? parseAttributes() : 0;
+    uint8_t next = static_cast<uint8_t>(op.rightAssoc ? op.precedence : op.precedence + 1);
+    uint32_t rhs;
+    if (k == TK::AndAndAnd) {
+      // `a &&& b` in an expression is `a && (&b)`: the third `&` is a reduction operator on
+      // the next operand. Both nodes keep the `&&&` token as their operator.
+      uint32_t operand = parseUnary();
+      rhs = parseBinaryFrom(addNode(NodeKind::Unary, opTok, operand), next);
+    } else {
+      rhs = parseBinary(next);
+    }
+    lhs = withAttributes(attrs, addNode(NodeKind::Binary, opTok, lhs, rhs));
+  }
+  depth_ -= entered;
+  return lhs;
+}
+
+uint32_t Parser::parseUnary() {
+  if (!kPrefixOps[idx(peek())]) return parsePrimary();
+  uint32_t op = advance();
+  if (!enter(op)) return addNode(NodeKind::Error, op);
+  if (at(TK::AttrOpen)) skipAttributes();
+  uint32_t operand = parseUnary();
+  leave();
+  return k_[op] == TK::Plus ? operand : addNode(NodeKind::Unary, op, operand);
+}
+
+// A number: 12, 1.5e3, 'hFF, 8'sd3 (a size is the integer literal before the based one).
+uint32_t Parser::parseNumber() {
+  uint32_t t = advance();
+  auto checkBased = [&](uint32_t tok) {
+    std::string_view s = text(tok);   // ' [s] base digits
+    size_t baseEnd = (s.size() > 1 && (s[1] == 's' || s[1] == 'S')) ? 3 : 2;
+    if (s.size() <= baseEnd)
+      error(DiagId::LexBadNumber, tok).arg(s).label("the base is not followed by digits").help("write the digits after the base, e.g. `4'b1010` or `'hFF`");
+  };
+  switch (k_[t]) {
+    case TK::BasedLiteral:
+      checkBased(t);
+      return addNode(NodeKind::BasedLit, t);
+    case TK::RealLiteral: {
+      std::string_view s = text(t);
+      char last = s.empty() ? '0' : s.back();
+      if (lang_ == Language::Verilog && !(last >= '0' && last <= '9') && last != '.')
+        error(DiagId::ParseNotInLanguage, t).arg("a scale factor (`" + std::string(1, last) + "`) on a number").arg(displayName(lang_))
+            .label("scale factors belong to Verilog-A and Verilog-AMS").help("write the value out, e.g. `1e3` for `1k`");
+      return addNode(NodeKind::RealLit, t);
+    }
+    default:
+      if (at(TK::BasedLiteral)) {
+        uint32_t based = advance();
+        checkBased(based);
+        return addNode(NodeKind::SizedLit, based, t);
+      }
+      return addNode(NodeKind::IntLit, t);
+  }
+}
+
+// {a, b, ...} or {count{a, b, ...}}
+uint32_t Parser::parseConcat() {
+  uint32_t open = advance();
+  if (at(TK::RBrace)) {
+    error(DiagId::ParseExpectedExpr, pos_).arg(describe(pos_)).label("a concatenation needs at least one expression");
+    advance();
+    return addNode(NodeKind::Error, open);
+  }
+  uint32_t first = parseExpr();
+  if (at(TK::LBrace)) {   // replication: the first expression is the count
+    uint32_t inner = parseConcat();
+    expect(TK::RBrace, open);
+    return addNode(NodeKind::Replicate, open, first, inner);
+  }
+  size_t m = mark();
+  push(first);
+  while (eat(TK::Comma)) push(parseExpr());
+  expect(TK::RBrace, open);
+  return addList(NodeKind::Concat, open, m);
+}
+
+// Pushes the arguments of a call and consumes the `)`. A position left blank
+// (`$display(a, , b)`) becomes an EmptyArg; `f()` has no arguments.
+void Parser::parseCallArgs(uint32_t open) {
+  if (eat(TK::RParen)) return;
+  do {
+    if (at(TK::Comma) || at(TK::RParen)) push(addNode(NodeKind::EmptyArg, pos_));
+    else push(parseExpr());
+  } while (eat(TK::Comma));
+  expect(TK::RParen, open);
+}
+
+// What may follow a name: .member, [index], [msb:lsb], [base+:width], [base-:width], (arguments).
+uint32_t Parser::parsePostfix(uint32_t base) {
+  for (;;) {
+    if (at(TK::Dot) && peek(1) == TK::Identifier) {
+      advance();
+      base = addNode(NodeKind::Member, advance(), base);
+      continue;
+    }
+    if (at(TK::LBracket)) {
+      uint32_t open = advance();
+      uint32_t a = parseExpr();
+      if (at(TK::Colon) || at(TK::PlusColon) || at(TK::MinusColon)) {
+        uint32_t op = advance();
+        uint32_t b = parseExpr();
+        expect(TK::RBracket, open);
+        base = addNode(NodeKind::RangeSelect, op, base, addPair(a, b));
+      } else {
+        expect(TK::RBracket, open);
+        base = addNode(NodeKind::Index, open, base, a);
+      }
+      continue;
+    }
+    NodeKind bk = ast_.kind(NodeId(base));
+    bool callable = bk == NodeKind::Ident || bk == NodeKind::Member;
+    if (callable && at(TK::AttrOpen) && k_[std::min(matching(pos_) + 1, n_ - 1)] == TK::LParen) skipAttributes();   // f (* a *) (x)
+    if (callable && at(TK::LParen)) {
+      uint32_t open = advance();
+      size_t m = mark();
+      if (bk == NodeKind::Member) push(base);
+      parseCallArgs(open);
+      return bk == NodeKind::Ident ? addList(NodeKind::Call, ast_.mainToken(NodeId(base)), m) : addList(NodeKind::HierCall, open, m);
+    }
+    return base;
+  }
+}
+
+// The target of an assignment or a name: an identifier with selects, or a concatenation.
+uint32_t Parser::parseLvalue() {
+  if (at(TK::LBrace)) return parseConcat();
+  if (!at(TK::Identifier)) {
+    expect(TK::Identifier);
+    return addNode(NodeKind::Error, pos_);
+  }
+  return parsePostfix(addNode(NodeKind::Ident, advance()));
+}
+
+uint32_t Parser::parsePrimary() {
+  switch (peek()) {
+    case TK::IntLiteral:
+    case TK::RealLiteral:
+    case TK::BasedLiteral: return parseNumber();
+    case TK::StringLiteral: return addNode(NodeKind::StringLit, advance());
+    case TK::KwInf: return addNode(NodeKind::InfLit, advance());
+    case TK::Identifier: return parsePostfix(addNode(NodeKind::Ident, advance()));
+    case TK::SystemIdentifier: {
+      uint32_t name = advance();
+      size_t m = mark();
+      if (at(TK::LParen)) parseCallArgs(advance());
+      return addList(NodeKind::Call, name, m);   // without parentheses: $time, $temperature
+    }
+    case TK::LBrace: return parseConcat();
+    case TK::LParen: {
+      uint32_t open = advance();
+      uint32_t e = parseMinTypMax();
+      expect(TK::RParen, open);
+      return e;
+    }
+    default:
+      error(DiagId::ParseExpectedExpr, pos_).arg(describe(pos_)).label("an expression was expected here");
+      return addNode(NodeKind::Error, pos_);
+  }
+}
+
+}  // namespace vams

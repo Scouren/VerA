@@ -1,0 +1,37 @@
+//@ stage: parse
+// Verilog-A is the analog subset: the digital constructs of IEEE 1364 are parsed (one
+// grammar serves the three languages) and reported with the language that has them.
+// Shared syntax (vectors, based literals, case, loops, functions, generate) is accepted.
+module m(a);
+  inout a;
+  parameter integer n = 4'b1010 >> 1;
+  integer i, v [0:3];
+  genvar g;
+  wire w;                             //~ ERROR VA0207
+  tri t;                              //~ ERROR VA0207
+  event e;                            //~ ERROR VA0207
+  and g1 (w, t, t);                   //~ ERROR VA0207
+  assign w = t;                       //~ ERROR VA0207
+  specify endspecify                  //~ ERROR VA0207
+  task tk; endtask                    //~ ERROR VA0207
+  function integer f; input integer x; f = x; endfunction
+  analog begin
+    for (i = 0; i < 4; i = i + 1) v[i] = i;
+    case (i) 0: i = 1; default: i = 2; endcase
+    while (i > 0) i = i - 1;
+    repeat (2) i = i + 1;
+    #5 i = 0;                         //~ ERROR VA0207
+    wait (i) i = 1;                   //~ ERROR VA0207
+    forever i = 1;                    //~ ERROR VA0207
+    fork join                         //~ ERROR VA0207
+    -> e;                             //~ ERROR VA0207
+    i <= 1;                           //~ ERROR VA0207
+    i = #1 2;                         //~ ERROR VA0207
+    force i = 1;                      //~ ERROR VA0207
+    disable m;                        //~ ERROR VA0207
+  end
+endmodule
+primitive p (o, i);                   //~ ERROR VA0207
+  output o; input i;
+  table 0 : 1; endtable
+endprimitive

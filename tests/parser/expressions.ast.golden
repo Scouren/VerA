@@ -24,10 +24,10 @@
         (assign
           (ident a)
           (binary **
-            (int 2)
             (binary **
-              (int 3)
-              (int 2))))
+              (int 2)
+              (int 3))
+            (int 2)))
         (assign
           (ident a)
           (binary -

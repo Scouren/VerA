@@ -1,0 +1,11 @@
+module guarded
+  I(a, gnd) <+ 0
+    d/dV(a) = 0
+  I(b, gnd) <+ 0
+    d/dV(b) = 0
+  I(a, b) <+ 0
+    d/dV(a) = 1
+    d/dV(b) = -1
+  I(a, gnd) <+ 0
+    d/dV(a) = 0
+    d/dV(b) = 0

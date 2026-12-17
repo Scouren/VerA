@@ -4,8 +4,8 @@ tiny synthetic suite, and require the verdict each case must get.
 
     python3 tools/conformance/selftest.py
 
-The real vamsc cannot reach most verdicts today (it passes nothing), so
-without this the rules for `pass` would never have run. A fixture's behaviour
+The real vamsc cannot reach every verdict on demand, so without this some
+rules of the judge would never run. A fixture's behaviour
 is chosen by a `// fake: <mode>` line that only the fake compiler reads.
 Exits 0 when every verdict is the expected one.
 """
@@ -21,6 +21,7 @@ FAKE = r'''#!/usr/bin/env python3
 import json, os, re, signal, sys, time
 args = sys.argv[1:]
 inputs, lang, emit, skip = [], "", False, False
+run = "--run" in args
 for i, a in enumerate(args):
     if skip:
         skip = False
@@ -42,6 +43,31 @@ def diag(code, message, severity="error", stage="parse"):
         "spans": [{"file": inputs[0], "line": 1, "column": 1, "end_line": 1, "end_column": 2, "primary": True}],
         "notes": [], "fixits": [], "expansion": []}) + "\n")
 
+if run and mode == "need2" and len(inputs) != 2:
+    sys.stderr.write("fake: --run was not given the `//@ files` sources\n")
+    sys.exit(1)
+if run:
+    # `vamsc --run`: the transcript and the exit status are what run.py judges.
+    how = (re.search(r"// fake-run: (\S+)", text) or [None, "silent"])[1]
+    if how == "ok":
+        print("a got=1 want=1 ok=1")
+    elif how == "two":
+        print("a got=1 want=1 ok=1\nb got=2 want=2 ok=1")
+    elif how == "ok0":
+        print("a got=1 want=1 ok=1\nb got=2 want=3 ok=0")
+    elif how == "gold":
+        print("PASSED")
+    elif how == "skip":
+        sys.stderr.write("fake: --run: directive `//! noise` is not supported\n")
+        sys.exit(77)
+    elif how == "exit1":
+        sys.stderr.write("error: the run refuses this\n")
+        sys.exit(1)
+    elif how == "crash":
+        os.kill(os.getpid(), signal.SIGSEGV)
+    elif how == "hang":
+        time.sleep(120)
+    sys.exit(0)
 if want_lang and want_lang[1] != lang:
     sys.stderr.write("fake: expected -x %s, got %s\n" % (want_lang[1], lang))
     sys.exit(2)
@@ -68,6 +94,9 @@ if mode == "warn":
     diag("VA0315", "variable `x` is never read", "warning", "sema")
 if emit and mode == "emit-crash":
     os.kill(os.getpid(), signal.SIGSEGV)
+if emit and mode == "emit-unimpl":
+    diag("VA0902", "code generation for system task `$strobe` (module `m`) is not implemented yet", stage="emit")
+    sys.exit(1)
 if emit and mode == "emit-nothing":
     diag("VA0904", "nothing to generate code for", stage="emit")
     sys.exit(1)
@@ -81,7 +110,28 @@ SUITE = {
     "verilog-a/ch01/legal_run.va": (RUN + "// lang: verilog-a\n", "accepted-unverified"),
     "verilog-a/ch01/legal_warns.va": (RUN + "// fake: warn\n", "accepted-unverified"),
     "verilog-a/ch01/legal_refused.va": (RUN + "// fake: reject\n", "fail"),
-    "verilog-a/ch01/legal_checks.va": ("//! lrm 1.1\nmodule m; `CHECK(1) endmodule\n", "accepted-unverified"),
+    "verilog-a/ch01/legal_checks.va": ("//! lrm 1.1\nmodule m; `CHECK(1) endmodule\n// fake-run: ok\n", "pass"),
+    # The run is judged as conform.c judges it: self-checks, their count, the exit status, a gold transcript.
+    "verilog-a/ch02/run_ok0.va": (RUN + "`CHECK(1)\n// fake-run: ok0\n", "fail"),
+    "verilog-a/ch02/run_prints_nothing.va": (RUN + "`CHECK(1)\n", "fail"),
+    "verilog-a/ch02/run_skipped.va": (RUN + "`CHECK(1)\n// fake-run: skip\n", "accepted-unverified"),
+    "verilog-a/ch02/run_crash.va": (RUN + "`CHECK(1)\n// fake-run: crash\n", "crash"),
+    "verilog-a/ch02/run_hang.va": (RUN + "`CHECK(1)\n// fake-run: hang\n", "timeout"),
+    "verilog-a/ch02/run_checks_exact.va": (RUN + "//! checks 2\n`CHECK(1)\n// fake-run: two\n", "pass"),
+    "verilog-a/ch02/run_checks_short.va": (RUN + "//! checks 3\n`CHECK(1)\n// fake-run: two\n", "fail"),
+    "verilog-a/ch02/run_exit_named.va": (RUN + "//! exit 1\n// fake-run: exit1\n", "pass"),
+    "verilog-a/ch02/run_exit_unexpected.va": (RUN + "`CHECK(1)\n// fake-run: exit1\n", "fail"),
+    "verilog-a/ch02/run_stdout_text.va": (RUN + "//! stdout got=1 want=1\n// fake-run: ok\n", "pass"),
+    "verilog-a/ch02/run_stdout_missing.va": (RUN + "//! stdout no such text\n// fake-run: ok\n", "fail"),
+    "verilog-a/ch02/run_backend_gap.va": (RUN + "`CHECK(1)\n// fake: emit-unimpl\n// fake-run: ok\n", "pass"),
+    "verilog-a/ch02/reject_run_fails.va": ("//! reject-run fails at run time\n// fake-run: exit1\n", "pass"),
+    # An illegal fixture the compiler accepts and the run refuses: only a twin that passes its own run ties that to the rule.
+    "verilog-a/ch02/bad_run_refused_rejected.va": ("//! reject E1\n//! neighbour run_checks_exact.va\n// fake-run: exit1\n", "pass"),
+    "verilog-a/ch02/bad_run_refused_weak_twin_rejected.va": ("//! reject E1\n//! neighbour ../ch01/legal_run.va\n// fake-run: exit1\n", "rejected-unverified"),
+    "verilog/09_x/transcript_equal.v": ("module m; endmodule\n// fake-run: gold\n", "pass"),
+    "verilog/09_x/transcript_equal.expected.txt": ("PASSED\n", None),
+    "verilog/09_x/transcript_differs.v": ("module m; endmodule\n// fake-run: ok\n", "fail"),
+    "verilog/09_x/transcript_differs.expected.txt": ("PASSED\n", None),
     "verilog-a/ch01/accept_only.va": ("//! lrm 1.1:2\n", "pass"),
     "verilog-a/ch01/accept_only_refused.va": ("//! lrm 1.1\n// fake: reject\n", "fail"),
     "verilog-a/ch01/bad_rejected.va": ("//! lrm-reject 1.2\n//! reject E1\n//! neighbour legal_run.va\n// fake: reject\n", "pass"),
@@ -101,12 +151,12 @@ SUITE = {
     "verilog-a/ch01/verify.va": (RUN + "// fake: verify\n", "crash"),
     "verilog-a/ch01/emit_crash.va": (RUN + "// fake: emit-crash\n", "crash"),
     "verilog-a/ch01/emit_nothing.va": (RUN + "// fake: emit-nothing\n", "accepted-unverified"),
-    "verilog-a/ch01/reject_run.va": ("//! reject-run fails at run time\n", "accepted-unverified"),
+    "verilog-a/ch01/reject_run.va": ("//! reject-run fails at run time\n", "fail"),   # the run must fail, and it ran cleanly
     "verilog-a/ch01/reject_run_refused.va": ("//! reject-run fails at run time\n// fake: reject\n", "fail"),
     "verilog-a/ch01/helper.va": ("// a helper: no directive, so not a test\n// fake: crash\n", None),
-    "verilog/09_x/transcript.v": ("// lang: verilog\nmodule m; endmodule\n", "accepted-unverified"),
+    "verilog/09_x/transcript.v": ("// lang: verilog\nmodule m; endmodule\n// fake-run: skip\n", "accepted-unverified"),
     "verilog/09_x/transcript.expected.txt": ("PASSED\n", None),
-    "verilog/09_x/two_files.v": ("//! inherited IEEE 1364-2005 12.1\n//@ files other.v\n//! stdout ok\n// fake: need2\n", "accepted-unverified"),
+    "verilog/09_x/two_files.v": ("//! inherited IEEE 1364-2005 12.1\n//@ files other.v\n//! stdout ok\n// fake: need2\n// fake-run: ok\n", "pass"),
     "verilog/09_x/other.v": ("module other; endmodule\n", None),
     "verilog/pli/app.c": ("//! design app.v\nint main(void) { return 0; }\n", "unsupported"),
     "verilog/pli/app.v": ("//! inherited IEEE 1364-2005 27.1\nmodule m; endmodule\n", "unsupported"),
@@ -165,6 +215,11 @@ def main():
                   (got.get("verilog-a/ch01/accept_only.va", {}).get("clause") == "lrm:1.1:2", "sentence citation"),
                   (got.get("verilog/pli/app.v", {}).get("language") == "vpi", "a VPI application's design is vpi"),
                   ("emit" in got.get("verilog-a/ch01/emit_crash.va", {}).get("detail", ""), "an emit-step crash says so"),
+                  ("back end gap" in got.get("verilog-a/ch02/run_backend_gap.va", {}).get("detail", ""), "a back-end gap is recorded beside a pass"),
+                  ("2 ok= line(s)" in got.get("verilog-a/ch02/run_checks_exact.va", {}).get("detail", ""), "a pass names its evidence"),
+                  ("ok=0" in got.get("verilog-a/ch02/run_ok0.va", {}).get("detail", ""), "a failed run says why"),
+                  ("exit 77" in got.get("verilog-a/ch02/run_skipped.va", {}).get("detail", ""), "a skipped run is named"),
+                  ("in the run" in got.get("verilog-a/ch02/run_crash.va", {}).get("detail", ""), "a crash in the run says so"),
                   (got.get("verilog-a/ch01/bad_notimpl_rejected.va", {}).get("detail", "").startswith("refused as not implemented"),
                    "a not-implemented refusal is named")]
         for ok, what in checks:

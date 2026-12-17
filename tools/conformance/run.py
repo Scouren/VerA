@@ -7,23 +7,37 @@
 
 What a fixture expects is read exactly as the suite's own harness reads it
 (harness/conform.c): the `//!` and `//@` lines of the source and the
-`<stem>.expected.*` files beside it. vamsc is then run as a compiler, and the
-outcome is judged at the strongest level that needs no simulator:
+`<stem>.expected.*` files beside it. vamsc is run as a compiler, and a legal
+fixture that compiles is then executed with `vamsc --run` (the reference
+runner) and its transcript judged as conform.c's judge_output judges it:
 
     pass                 the expectation is met AND that can be justified:
+                         * a run fixture compiled, `vamsc --run` exited with
+                           the status the fixture names (0 unless `//! exit`)
+                           and its transcript holds what the fixture asks
+                           for: no `ok=0`, at least one `ok=` where the
+                           source has self-checks, exactly `//! checks N` of
+                           them, every `//! stdout` text, the bytes of
+                           `<stem>.expected.txt`;
+                         * a `//! reject-run` fixture compiled and its run
+                           ended with a diagnosed failure (exit 1..125);
                          * an accept-only fixture compiled, or
                          * a `//! reject` fixture was refused with a real
                            diagnostic while the legal twin it names with
                            `//! neighbour` compiled (so the refusal is caused
-                           by what differs between the two).
-    accepted-unverified  a run fixture (it has checks, a transcript or a
-                         testbench) compiled. What it computes was NOT checked:
-                         vamsc cannot run `$strobe`/`$display` or a testbench.
+                           by what differs between the two). A fixture that
+                           is only refused by its run needs a twin that
+                           passes its own run.
+    accepted-unverified  a run fixture compiled, but nothing was judged: the
+                         runner said it cannot express the testbench (exit
+                         77: a directive or a construct it lacks), or the
+                         fixture gives nothing to judge but the exit status.
     rejected-unverified  a `//! reject` fixture was refused, but nothing shows
                          it was refused for the stated reason: it names no
                          legal twin, or vamsc refuses the twin too, or the
                          diagnostic says "not implemented".
-    fail                 legal input refused, or illegal input accepted.
+    fail                 legal input refused, illegal input accepted, or a
+                         run that does not meet the fixture's expectation.
     crash                vamsc died on a signal, reported an internal
                          compiler error, or failed IR verification / code
                          generation (VA0901, VA0903).
@@ -108,6 +122,15 @@ class Spec:
         self.files = []            # `//@ files`, relative to the fixture
         self.unmapped = []         # `//@` keys vamsc has no option for
         self.bad = ""              # a directive the harness itself would refuse
+        # What the run must produce (conform.c: Spec, judge_output).
+        self.self_checks = False   # the source has `CHECK macros or `ok=` text
+        self.exit_want = None      # None: 0 (1..125 for reject-run); "any"; or an int
+        self.checks_want = -1      # `//! checks N`
+        self.stdout_want = []      # `//! stdout TEXT`
+        self.diagnostic = False    # `//! diagnostic`
+        self.gold = ""             # <stem>.expected.txt or `//! expect stdout F`
+        self.errgold = ""          # <stem>.expected.stderr.txt
+        self.vcd = None            # (output file, gold file) of `//! expect vcd`
 
 
 def read_text(path):
@@ -143,7 +166,8 @@ def parse_spec(path):
     """conform.c: parse, plus the citations tools/coverage.py reads."""
     sp = Spec()
     text = read_text(path) or ""
-    self_checks = "`CHECK" in text or "ok=" in text
+    self_checks = sp.self_checks = "`CHECK" in text or "ok=" in text
+    named_gold = ""
     for line in text.split("\n"):
         at = directive(line, "//@")
         if at is not None:
@@ -171,6 +195,30 @@ def parse_spec(path):
             sp.reject_run = True
         elif kw == "neighbour" and arg:
             sp.neighbours.append(arg.split()[0])
+        elif kw == "exit":
+            a = arg.strip()
+            if a[:3] == "any" and not a[3:].strip():
+                sp.exit_want = "any"
+            elif a.isdigit() and int(a) <= 125:
+                sp.exit_want = int(a)
+            else:
+                sp.bad = "//! exit takes 0..125 or `any`: " + arg
+        elif kw == "checks":
+            m = re.match(r"\s*([0-9]+)", arg)
+            sp.checks_want = int(m.group(1)) if m else 0
+        elif kw == "diagnostic":
+            sp.diagnostic = True
+        elif kw == "stdout" and len(sp.stdout_want) < 16:
+            sp.stdout_want.append(arg.strip())
+        elif kw == "expect":
+            m = re.match(r"stdout\s+(\S+)", arg)
+            v = re.match(r"vcd\s+(\S+)\s+==\s+(\S+)", arg)
+            if m:
+                named_gold = m.group(1)
+            elif v:
+                sp.vcd = (v.group(1), v.group(2))
+            else:
+                sp.bad = "bad //! expect: " + arg
         if kw in ("lrm", "inherited", "lrm-reject", "inherited-reject"):
             std = "lrm" if kw.startswith("lrm") else "1364"
             body = arg.replace("IEEE 1364-2005", " ").replace("annex ", "")
@@ -179,6 +227,14 @@ def parse_spec(path):
                     sp.clauses.append(std + ":" + tok)
         if kw not in META and not sp.needs_run:
             sp.needs_run, sp.run_why = True, "//! " + kw
+    if named_gold:
+        sp.gold = os.path.join(os.path.dirname(path), named_gold)
+        if not os.path.exists(sp.gold):
+            sp.bad = "//! expect stdout %s: no such file" % named_gold
+    elif os.path.exists(sibling(path, ".expected.txt")):
+        sp.gold = sibling(path, ".expected.txt")
+    if os.path.exists(sibling(path, ".expected.stderr.txt")):
+        sp.errgold = sibling(path, ".expected.stderr.txt")
     if not sp.needs_run:
         if os.path.exists(sibling(path, ".expected.txt")):
             sp.needs_run, sp.run_why = True, "expected.txt"
@@ -253,8 +309,105 @@ DRIVER_CODES = {"VA1001", "VA0105"}
 ICE_TEXT = "internal compiler error"
 
 
+# The reference runner's "this testbench cannot be expressed" (conform.c: status 77 is SKIP).
+RUN_SKIP = 77
+# The languages whose run prints its transcript on one stream (the suite's
+# tools/vera.conf merges stderr into stdout for them; a Verilog design keeps
+# the two apart, and `.expected.txt` is its stdout alone).
+MERGED_STREAMS = {"verilog-a", "verilog-ams", "spice"}
+
+
+class RunOutcome:
+    """One `vamsc --run`."""
+    __slots__ = ("status", "out", "err", "sig", "argv")
+
+    def __init__(self, status, out, err, argv):
+        self.status = status       # exit code, negative signal number, or "timeout"
+        self.out = out
+        self.err = err
+        self.argv = argv
+        self.sig = ""
+        if isinstance(status, int) and status < 0:
+            try:
+                self.sig = signal.Signals(-status).name
+            except ValueError:
+                self.sig = "SIG%d" % -status
+
+    def crashed(self):
+        return (isinstance(self.status, int) and (self.status < 0 or (self.status >= 126)
+                or (self.status == 70))) or ICE_TEXT in self.out or ICE_TEXT in self.err
+
+
+def count(hay, needle):
+    """conform.c: count (non-overlapping occurrences)."""
+    return hay.count(needle)
+
+
+def foreign_line(text, sp):
+    """conform.c: foreign_line. A non-blank line that holds no `//! stdout`
+    text: one the tool printed, not the test."""
+    for line in text.split("\n"):
+        if not line.strip(" \t\r"):
+            continue
+        if not any(w in line for w in sp.stdout_want):
+            return True
+    return False
+
+
+def judge_run(sp, ro, work):
+    """conform.c: the run half of run_test, and judge_output. Returns
+    (met, why, evidence): `met` says the run is what the fixture expects,
+    `why` names the first expectation that is not met, and `evidence` lists
+    what was actually judged (an exit status of 0 alone is not evidence)."""
+    status, out, err = ro.status, ro.out, ro.err
+    evidence = []
+    if sp.reject or sp.reject_run:
+        ok = status == sp.exit_want if isinstance(sp.exit_want, int) and sp.exit_want > 0 else 1 <= status <= 125
+        if not ok:
+            return False, ("ran cleanly; expected a rejection" if status == 0 else "run exited %d" % status), evidence
+        evidence.append("the run failed with exit %d" % status)
+    else:
+        want = 0 if sp.exit_want is None else sp.exit_want
+        if (want == "any" and not 0 <= status <= 125) or (want != "any" and status != want):
+            head = (err or out).split("\n", 1)[0][:200]
+            return False, "run exited %d%s" % (status, ": " + head if head else ""), evidence
+        if want != "any" and want != 0:
+            evidence.append("exit status %d" % status)
+    if sp.gold:
+        want_text = read_text(sp.gold)
+        if want_text is None or want_text != out:
+            return False, "stdout differs from %s" % os.path.basename(sp.gold), evidence
+        evidence.append("transcript equals %s" % os.path.basename(sp.gold))
+    if sp.errgold:
+        want_text = read_text(sp.errgold)
+        if want_text is not None:
+            if want_text not in err:
+                return False, "stderr lacks %s" % os.path.basename(sp.errgold), evidence
+            evidence.append("stderr holds %s" % os.path.basename(sp.errgold))
+    if sp.diagnostic:
+        if not foreign_line(out, sp) and not foreign_line(err, sp):
+            return False, "no diagnostic: the run printed only the test's own lines", evidence
+        evidence.append("a diagnostic was printed")
+    for w in sp.stdout_want:
+        if w not in out:
+            return False, "stdout lacks \"%s\"" % w, evidence
+        evidence.append("stdout has \"%s\"" % w)
+    bad, total = count(out, "ok=0"), count(out, "ok=")
+    if bad:
+        return False, "%d of %d assertion(s) reported ok=0" % (bad, total), evidence
+    if sp.checks_want >= 0 and total != sp.checks_want:
+        return False, "expected exactly %d ok= line(s), got %d" % (sp.checks_want, total), evidence
+    if sp.self_checks and total == 0 and not sp.reject and not sp.reject_run:
+        return False, "no assertion printed an ok= line", evidence
+    if total:
+        evidence.append("%d ok= line(s), all ok=1" % total)
+    if sp.vcd:
+        return False, "`//! expect vcd` is not judged by this runner", evidence
+    return True, "", evidence
+
+
 class Outcome:
-    __slots__ = ("kind", "rc", "sig", "errors", "nwarn", "stderr_head", "argv", "emit")
+    __slots__ = ("kind", "rc", "sig", "errors", "nwarn", "stderr_head", "argv", "emit", "emit_note")
 
     def __init__(self):
         self.kind = ""         # accepted | rejected | crash | timeout
@@ -264,7 +417,8 @@ class Outcome:
         self.nwarn = 0
         self.stderr_head = ""
         self.argv = []
-        self.emit = ""         # "", "ok", "nothing" or a short failure note
+        self.emit = ""         # "", "ok", "nothing", "unimplemented" or "failed"
+        self.emit_note = ""    # what the back end said it lacks
 
 
 class Runner:
@@ -278,6 +432,7 @@ class Runner:
         self.emit = emit
         self.scratch = scratch
         self.memo = {}
+        self.run_memo = {}
         self.lock = threading.Lock()
         self.counter = 0
         self.env = dict(os.environ, NO_COLOR="1", LC_ALL="C")
@@ -288,13 +443,15 @@ class Runner:
                  "--error-format=json", "--color=never", "--verify-each", "-j", "1", path]
                 + [os.path.join(d, f) for f in files])
 
-    def spawn(self, argv, cwd):
+    def spawn(self, argv, cwd, merge=False):
         """Run one command under a timeout, an address-space limit and no
         core dump. Returns (status, stdout, stderr); status is the exit code,
-        a negative signal number, or the string "timeout"."""
+        a negative signal number, or the string "timeout". With `merge`,
+        stderr goes into stdout (the shell's `2>&1`)."""
         sh = "ulimit -c 0; ulimit -v %d; exec \"$@\"" % self.mem_kib
         p = subprocess.Popen(["/bin/sh", "-c", sh, "sh"] + argv, cwd=cwd, env=self.env,
-                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT if merge else subprocess.PIPE,
                              start_new_session=True)
         try:
             out, err = p.communicate(timeout=self.timeout)
@@ -306,7 +463,7 @@ class Runner:
                 pass
             out, err = p.communicate()
             status = "timeout"
-        return status, out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
+        return status, out.decode("utf-8", "replace"), (err or b"").decode("utf-8", "replace")
 
     def classify(self, status, err, argv):
         o = Outcome()
@@ -384,6 +541,14 @@ class Runner:
                 o.emit = "ok"
             elif e.kind == "rejected" and e.errors and all(x["code"] == "VA0904" for x in e.errors):
                 o.emit = "nothing"      # no contributions and no processes: nothing to generate
+            elif e.kind == "rejected" and e.errors and all(x["code"] == "VA0902" for x in e.errors):
+                # The check-only run above got through lowering, so a "not
+                # implemented" that only this run reports comes from the back end:
+                # it names a construct its kernels lack. The source is legal and the
+                # front end accepted it; the gap is recorded beside the verdict,
+                # which the reference run decides.
+                o.emit = "unimplemented"
+                o.emit_note = e.errors[0]["message"]
             else:
                 e.emit = "failed"
                 o = e
@@ -391,6 +556,35 @@ class Runner:
         with self.lock:
             self.memo[key] = o
         return o
+
+    def run(self, path, lang, files=()):
+        """`vamsc --run` on one source, in a scratch directory that holds
+        links to the data files the source names (conform.c: link_inputs)."""
+        key = (path, lang, tuple(files))
+        with self.lock:
+            if key in self.run_memo:
+                return self.run_memo[key]
+            self.counter += 1
+            work = os.path.join(self.scratch, str(self.counter))
+        os.makedirs(work, exist_ok=True)
+        d = os.path.dirname(path)
+        text = read_text(path) or ""
+        for word in set(re.findall(r"[A-Za-z0-9_.+-]+", text)):
+            if "." in word and word not in (".", "..") and len(word) < 256:
+                src = os.path.join(d, word)
+                if os.path.isfile(src):
+                    try:
+                        os.symlink(src, os.path.join(work, word))
+                    except OSError:
+                        pass
+        argv = ([self.vamsc, "-x", XLANG[lang], "-I", self.include, "-I", d, "-I", self.stdlib,
+                 "--color=never", "-j", "1", "--run", path] + [os.path.join(d, f) for f in files])
+        status, out, err = self.spawn(argv, work, merge=lang in MERGED_STREAMS)
+        ro = RunOutcome(status, out, err, argv)
+        shutil.rmtree(work, ignore_errors=True)
+        with self.lock:
+            self.run_memo[key] = ro
+        return ro
 
 
 # --------------------------------------------------------------------------
@@ -565,9 +759,30 @@ def got_of(o):
     return o.kind
 
 
-def judge(expected, o, twins):
+def judge_ran(sp, ro):
+    """(verdict, detail) of a fixture that compiled and was run."""
+    if ro is None:
+        return "accepted-unverified", "not run"
+    if ro.status == "timeout":
+        return "timeout", "in the run"
+    if ro.crashed():
+        return "crash", "in the run"
+    if ro.status == RUN_SKIP:
+        head = (ro.err or ro.out).strip().split("\n")[-1][:200]
+        return "accepted-unverified", "run skipped (exit 77): " + (head or "the runner cannot express this testbench")
+    met, why, evidence = judge_run(sp, ro, None)
+    if not met:
+        return "fail", "run: " + why
+    if not evidence:
+        return "accepted-unverified", "ran with exit 0; the fixture gives nothing else to judge"
+    return "pass", "run: " + "; ".join(evidence)
+
+
+def judge(expected, o, twins, sp=None, ro=None):
     """(verdict, detail). `twins` is [(relative path, Outcome or None, is a
-    reject fixture itself)] for a reject fixture, else empty."""
+    reject fixture itself, verdict of the twin's own run or None)] for a
+    reject fixture, else empty. `ro` is the RunOutcome of a fixture that
+    compiled, where one was made."""
     if o.kind == "timeout":
         return "timeout", ""
     if o.kind == "crash":
@@ -576,14 +791,26 @@ def judge(expected, o, twins):
     if expected == "accept":
         return ("pass", "") if accepted else ("fail", "legal input refused")
     if expected == "run":
-        return ("accepted-unverified", "behaviour not checked") if accepted else ("fail", "legal input refused")
+        if not accepted:
+            return "fail", "legal input refused"
+        return judge_ran(sp, ro) if sp is not None else ("accepted-unverified", "behaviour not checked")
     if expected == "reject-run":
         # "compiles, and the run must fail": a compile-time refusal is wrong.
-        return (("accepted-unverified", "the failing run was not checked") if accepted
-                else ("fail", "must compile (the run is what fails)"))
+        if not accepted:
+            return "fail", "must compile (the run is what fails)"
+        return judge_ran(sp, ro) if sp is not None else ("accepted-unverified", "the failing run was not checked")
     assert expected == "reject"
     if accepted:
-        return "fail", "illegal input accepted"
+        # Not refused by the compiler. The suite's harness also takes a refusal by
+        # the run; that is only tied to the rule when the legal twin passes its run.
+        if ro is None or ro.status in ("timeout", RUN_SKIP) or ro.crashed() or not 1 <= ro.status <= 125:
+            return "fail", "illegal input accepted"
+        notes = []
+        for rel, to, twin_rejects, twin_run in twins:
+            if twin_run == "pass":
+                return "pass", "refused by the run (exit %d); legal twin %s passes its run" % (ro.status, rel)
+            notes.append("twin %s: %s" % (rel, twin_run or "not run"))
+        return "rejected-unverified", "refused by the run (exit %d); %s" % (ro.status, "; ".join(notes) or "no legal twin named")
     first = o.errors[0]["code"] if o.errors else ""
     if not o.errors:
         return "rejected-unverified", "refused without a coded diagnostic"
@@ -594,7 +821,7 @@ def judge(expected, o, twins):
     if not twins:
         return "rejected-unverified", "no legal twin named"
     notes = []
-    for rel, to, twin_rejects in twins:
+    for rel, to, twin_rejects, _ in twins:
         if to is None:
             notes.append("twin %s not found" % rel)
         elif twin_rejects:
@@ -639,9 +866,14 @@ def run_suite(args):
     done = [0]
     progress_lock = threading.Lock()
 
+    runs = {}
+
     def one(fx):
         name, path, lang = fx
         o = runner.compile(path, lang, specs[name].files) if lang in XLANG else None
+        # A fixture that compiled is executed: its transcript is what is judged.
+        if o is not None and o.kind == "accepted" and not args.no_run:
+            runs[name] = runner.run(path, lang, specs[name].files)
         with progress_lock:
             done[0] += 1
             if not args.quiet and (done[0] % 250 == 0 or done[0] == len(fixtures)):
@@ -658,16 +890,21 @@ def run_suite(args):
                 name, path, lang, rel = job
                 tpath = os.path.normpath(os.path.join(os.path.dirname(path), rel))
                 if not tpath.startswith(tests_root + os.sep) or not os.path.isfile(tpath):
-                    return (name, rel), (None, False)
+                    return (name, rel), (None, False, None)
                 tname = os.path.relpath(tpath, tests_root)
                 tlang = tname.split(os.sep, 1)[0]
                 if tlang not in XLANG or tpath.endswith((".c", ".sp")):
-                    return (name, rel), (None, False)
+                    return (name, rel), (None, False, None)
                 tspec = parse_spec(tpath)
-                return (name, rel), (runner.compile(tpath, tlang, tspec.files), tspec.reject)
+                to = runner.compile(tpath, tlang, tspec.files)
+                trun = None
+                # A twin's own run matters only for a fixture that the compiler accepted.
+                if outcomes[name].kind == "accepted" and to.kind == "accepted" and not tspec.reject and not args.no_run:
+                    trun = judge_ran(tspec, runner.run(tpath, tlang, tspec.files))[0]
+                return (name, rel), (to, tspec.reject, trun)
 
             jobs = [(name, path, lang, rel) for name, path, lang in fixtures
-                    if lang in XLANG and specs[name].reject and outcomes[name].kind == "rejected"
+                    if lang in XLANG and specs[name].reject and outcomes[name].kind in ("rejected", "accepted")
                     for rel in specs[name].neighbours]
             twin_results = dict(pool.map(twin, jobs))
     finally:
@@ -686,7 +923,7 @@ def run_suite(args):
                              detail=what + ": not an input vamsc takes"))
             continue
         twins = [(rel,) + twin_results[(name, rel)] for rel in sp.neighbours if (name, rel) in twin_results]
-        verdict, detail = judge(expected, o, twins)
+        verdict, detail = judge(expected, o, twins, sp, runs.get(name))
         first = o.errors[0] if o.errors else None
         feats = []
         for e in o.errors:
@@ -698,6 +935,11 @@ def run_suite(args):
             notes.append("failed in the --emit=lib step")
         elif o.emit == "nothing":
             notes.append("emit: nothing to generate (VA0904)")
+        elif o.emit == "unimplemented":
+            notes.append("emit: back end gap (VA0902): " + o.emit_note[:120])
+        ro = runs.get(name)
+        if ro is not None and verdict in ("crash", "timeout") and o.kind == "accepted":
+            notes.append("run: " + (ro.sig or str(ro.status)) + " " + (ro.err or ro.out).strip().split("\n")[0][:300])
         if sp.unmapped:
             notes.append("unmapped //@ " + " ".join(sorted(set(sp.unmapped))))
         if sp.bad:
@@ -796,6 +1038,7 @@ def main():
     ap.add_argument("--mem-mib", type=int, default=4096, help="address-space limit per vamsc invocation (default 4096)")
     ap.add_argument("--stdlib", help="directory holding disciplines.vams and constants.vams (default: <vamsc>/../stdlib)")
     ap.add_argument("--no-emit", action="store_true", help="skip the --emit=lib step on accepted input (check only)")
+    ap.add_argument("--no-run", action="store_true", help="do not execute fixtures with `vamsc --run` (compile only)")
     ap.add_argument("--quiet", action="store_true", help="no progress lines on stderr")
     args = ap.parse_args()
     args.jobs = max(1, args.jobs)

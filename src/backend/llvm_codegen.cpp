@@ -67,12 +67,8 @@ MathFn mathFn(Builtin b) {
     case Builtin::Abs: return {nullptr, "llvm.fabs"};
     case Builtin::Min:
     case Builtin::Max:
-    case Builtin::Ddt:
-    case Builtin::Idt:
-    case Builtin::Temperature:
-    case Builtin::Vt:
-    case Builtin::Abstime:
-    case Builtin::Count_: return {};
+#include "vams/sema/builtin_non_math_cases.inc"
+      return {};
   }
   return {};
 }
@@ -401,6 +397,10 @@ class KernelFn {
       // Interpreter-only ops: compileModels refuses a module that has one (amirKernelGap).
       case AOp::FlowUnknown:
       case AOp::FlowProbe:
+      case AOp::CallN:
+      case AOp::CallOp:
+      case AOp::Load:
+      case AOp::Store:
       case AOp::Arg:
       case AOp::SysTask: ice("codegen: an AMIR op that is not implemented in the back end");
       case AOp::Count_:

@@ -1,0 +1,7 @@
+sinh=0.521095 cosh=1.127626 asin=0.523599 acos=1.047198 atan2=0.463648 hypot=5.000000
+asinh=0.481212 acosh=0.962424 atanh=0.549306 ln1p=0.405465 expm1=0.648721
+floor=-2 ceil=-1 $sin=0.479426 $log10=3 $pow=1024 $clog2=10 $rtoi=-2 abs(int)=3 min(int)=4
+analysis: dc=1 static=1 tran=0 ac=0 either=1
+$param_given: r=1 c=0  $port_connected(p)=1  $mfactor=1
+$vt(600)/$vt(300)=2 $temperature=300 gmin=1e-12 unknown=4.5
+noise in a dc analysis: 0 0

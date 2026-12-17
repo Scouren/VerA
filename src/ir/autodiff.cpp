@@ -77,12 +77,7 @@ struct Tangents {
         return nb.value(AOp::Select, Type::Real, firstWins, ifFirst, otherwise);
       }
       // Not Math-class: never appear as a `call` instruction.
-      case Builtin::Ddt:
-      case Builtin::Idt:
-      case Builtin::Temperature:
-      case Builtin::Vt:
-      case Builtin::Abstime:
-      case Builtin::Count_:
+#include "vams/sema/builtin_non_math_cases.inc"
         return nb.zero();
     }
     return nb.zero();
@@ -153,6 +148,10 @@ struct Tangents {
       // reference interpreter differentiates them itself, so nothing is emitted here.
       case AOp::FlowUnknown:
       case AOp::FlowProbe:
+      case AOp::CallN:
+      case AOp::CallOp:
+      case AOp::Load:
+      case AOp::Store:
       case AOp::Arg:
       case AOp::SysTask:
       case AOp::Count_:

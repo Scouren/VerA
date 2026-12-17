@@ -76,6 +76,12 @@ DIAG(SemaSysTaskContext,        "VA0601", Error,   "sema",  "", "system task `{0
 DIAG(SemaFormatMissingArg,      "VA0602", Error,   "sema",  "", "conversion `{0}` has no argument to display")
 DIAG(SemaFormatType,            "VA0603", Error,   "sema",  "", "conversion `{0}` displays {1}, but its argument is {2}")
 DIAG(SemaFormatSpec,            "VA0604", Error,   "sema",  "", "`{0}` is not a valid format specification: {1}")
+DIAG(SemaEventContext,          "VA0610", Error,   "sema",  "", "event function `{0}` is only allowed in the event expression of an `@(...)`")
+DIAG(SemaEventExpr,             "VA0611", Error,   "sema",  "", "this expression is not an analog event")
+DIAG(SemaEventNested,           "VA0612", Error,   "sema",  "", "an event control statement cannot be inside another event control statement")
+DIAG(SemaEventConditional,      "VA0613", Error,   "sema",  "", "an event control statement cannot be executed conditionally")
+DIAG(SemaNameArgument,          "VA0620", Error,   "sema",  "", "`{0}` takes the name of {1}")
+DIAG(SemaAccessArgument,        "VA0621", Error,   "sema",  "", "argument {1} of `{0}` must be an access function such as `V(a)` or `I(a,b)`")
 
 DIAG(IrVerifyFailed,            "VA0901", Fatal,   "lower", "", "internal error: {0} failed verification after `{1}`: {2}")
 DIAG(Unimplemented,             "VA0902", Error,   "lower", "", "{0} is not implemented yet")

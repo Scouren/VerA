@@ -1,0 +1,68 @@
+error[VA0610]: event function `cross` is only allowed in the event expression of an `@(...)`
+  --> tests/sema/events.va:13:9
+   |
+13 |     x = cross(V(p, n), +1);                       //~ ERROR VA0610
+   |         ^^^^^ not inside the event expression of an `@(...)`
+   |
+   = help: write `@(cross(...)) statement;`
+
+error[VA0611]: this expression is not an analog event
+  --> tests/sema/events.va:14:7
+   |
+14 |     @(V(p, n) > 1.0) x = 3;                       //~ ERROR VA0611
+   |       ^^^^^^^^^^^^^ not an analog event
+   |
+   = help: an analog event is `initial_step`, `final_step`, `cross(...)`, `above(...)` or `timer(...)`, combined with `or`
+
+error[VA0612]: an event control statement cannot be inside another event control statement
+  --> tests/sema/events.va:16:7
+   |
+15 |     @(initial_step) begin
+   |     - the enclosing event control
+16 |       @(final_step) x = 4;                        //~ ERROR VA0612
+   |       ^ this event control is inside another one
+
+error[VA0613]: an event control statement cannot be executed conditionally
+  --> tests/sema/events.va:19:7
+   |
+18 |     if (V(p, n) > 0.5)
+   |     -- under this condition
+19 |       @(cross(V(p, n), +1)) x = 5;                //~ ERROR VA0613
+   |       ^ this event control is executed conditionally
+   |
+   = note: cross, above and timer watch a signal over time; they must be evaluated at every point
+
+error[VA0621]: argument 2 of `ddx` must be an access function such as `V(a)` or `I(a,b)`
+  --> tests/sema/events.va:23:16
+   |
+23 |     g = ddx(x, x);                                //~ ERROR VA0621
+   |                ^ not a branch access
+   |
+   = help: write an access function of a net potential or a branch flow: `V(a)`, `I(a,b)`
+
+error[VA0620]: `$param_given` takes the name of a parameter
+  --> tests/sema/events.va:25:22
+   |
+25 |     if ($param_given(x)) x = 8;                   //~ ERROR VA0620
+   |                      ^ not the name of a parameter of this module
+
+error[VA0620]: `$port_connected` takes the name of a port
+  --> tests/sema/events.va:26:25
+   |
+26 |     if ($port_connected(r)) x = 9;                //~ ERROR VA0620
+   |                         ^ not the name of a port of this module
+
+error[VA0308]: type mismatch: expected a string, found a real
+  --> tests/sema/events.va:27:18
+   |
+27 |     x = analysis(1.0);                            //~ ERROR VA0308
+   |                  ^^^ argument 1 of `analysis` is a string
+
+error[VA0316]: unknown function `$limexp`
+  --> tests/sema/events.va:28:9
+   |
+28 |     x = $limexp(1.0);                             //~ ERROR VA0316
+   |         ^^^^^^^ no built-in or access function has this name
+   |
+   = help: the Verilog-A 1.0 name `$limexp` no longer exists: write `limexp`
+

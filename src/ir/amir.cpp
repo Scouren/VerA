@@ -142,6 +142,7 @@ ir::DialectHooks amirHooks(const AmirModule& m, const StringInterner* strings) {
       case Operand::S: return m.numStates;
       case Operand::T: return static_cast<uint32_t>(kNumSysTasks);
       case Operand::F: return static_cast<uint32_t>(m.flows.size());
+      case Operand::M: return static_cast<uint32_t>(m.memory.size());
       default: return kNone32;
     }
   };
@@ -152,6 +153,7 @@ ir::DialectHooks amirHooks(const AmirModule& m, const StringInterner* strings) {
         else out += formatReal(m.consts[v]);
         break;
       case Operand::T: out += std::string(kSysTasks[v].spelling); break;
+      case Operand::M: out += "$" + std::string(strings->str(m.memory[v].name)); break;
       case Operand::F: {
         auto net = [&](uint32_t n) { return n == kNone32 ? std::string("gnd") : std::string(strings->str(m.nets[n])); };
         out += "I(" + net(m.flows[v].pos) + ", " + net(m.flows[v].neg) + ")";
@@ -191,6 +193,7 @@ uint64_t fingerprint(const AmirModule& m) {
   h = hashBytes(m.consts.data(), m.consts.size() * sizeof(double), h);
   h = hashBytes(m.paramDefaults.data(), m.paramDefaults.size() * sizeof(double), h);
   for (const std::string& s : m.strings) h = hashBytes(s.data(), s.size(), hashCombine(h, s.size()));
+  for (const AmirModule::MemoryVar& v : m.memory) h = hashCombine(h, (uint64_t(v.name.v) << 32) ^ (uint64_t(v.count) << 8) ^ static_cast<uint64_t>(v.type));
   for (const AmirModule::FlowBranch& f : m.flows) h = hashCombine(h, (uint64_t(f.pos) << 32) ^ (uint64_t(f.neg) << 1) ^ f.probeOnly);
   return hashCombine(h, (uint64_t(m.numStates) << 32) | m.nets.size());
 }

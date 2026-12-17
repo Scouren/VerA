@@ -34,6 +34,9 @@ struct MachinePoint {
   bool initialStep = false;           // first point of the analysis
   bool finalStep = false;             // last point of the analysis
   bool tangents = true;               // compute the Jacobian
+  // Where the run is, for the reports of $finish, $stop and the severity tasks: the time,
+  // or during a dc sweep the swept variable and its value (LRM 9.7.1, 9.7.3). Empty: not reported.
+  std::string_view reportAt;
   // Legacy interface of `evaluate`: the value of each ddt state is given (the caller
   // differentiates), instead of being formed from the charge history.
   std::span<const double> ddtOverride;
@@ -80,6 +83,11 @@ class AmirMachine {
   const AmirModule& module() const { return m_; }
 
   std::vector<double> params;         // the instance's parameter values (starts as the defaults)
+  std::vector<uint8_t> paramGiven;    // per parameter: was it overridden for this instance ($param_given)
+  std::vector<uint8_t> portConnected; // per net: is this port connected ($port_connected); empty = all are
+  // $simparam: the simulation parameters the simulator publishes (LRM 9.15, table 9-27).
+  std::vector<std::pair<std::string, double>> simparams;
+  std::vector<std::pair<std::string, std::string>> simparamStrings;
   std::string hierName;               // %m: the instance's hierarchical name (default: the module name)
   bool trace = false;                 // fill the per-instruction part of MachineResult
   uint64_t stepLimit = 200'000'000;   // instructions per evaluation, so a loop that never ends is an error
@@ -98,6 +106,19 @@ class AmirMachine {
   std::vector<double> q_, qAccepted_;        // per ddt state: the charge of this evaluation / of the last accepted point
   std::vector<uint8_t> qValid_;              // per ddt state: was it evaluated since the last reset
   std::vector<std::string> strs_;            // string values: constants first, then what was built at run time
+  // Memory variables: the cells as the last accepted point left them, the cells of the
+  // evaluation in progress, and the derivative of each of those.
+  std::vector<double> memAccepted_, mem_, memTan_;
+  // State of an analog operator or event function (one per state slot): what `eval`
+  // reads is the accepted copy, what it writes is the next one.
+  struct OpState {
+    bool valid = false;        // was the site evaluated at an accepted point
+    double a = 0.0, b = 0.0;   // the operator's own numbers (idt: the integral; cross: the watched value; ...)
+    std::vector<double> hist;  // absdelay: (time, value) pairs; transition: the scheduled ramps
+  };
+  std::vector<OpState> ops_, opsNext_;
+  double tAccepted_ = 0.0, tEval_ = 0.0;
+  bool hasAccepted_ = false;
   // Flow sources that are read with flow_probe: (pos, neg) -> the flow contributed in the
   // previous pass over the body, and its derivative (see eval).
   struct Probe {

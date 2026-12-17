@@ -1,0 +1,28 @@
+//@ args: --run
+// Analog events (LRM 5.10) on a time grid. `initial_step` and `final_step` hold at the
+// first and the last point; `timer` at its start time and every period after it;
+// `cross` when the watched expression goes through zero in the named direction;
+// `above` when it becomes non-negative. A variable assigned under an event keeps its
+// value from point to point.
+//! time 0, 1, 2, 3, 4, 5, 6
+//! wave V(p) = 0, 1, 2, 1, 0, 1, 2
+//! bias V(n) = 0
+//! print none
+`include "disciplines.vams"
+module events(p, n);
+  inout p, n;
+  electrical p, n;
+  integer first, last, ticks, up, down, both, over;
+  analog begin
+    @(initial_step) first = first + 1;
+    @(final_step) last = last + 1;
+    @(timer(2.0, 2.0)) ticks = ticks + 1;
+    @(cross(V(p, n) - 1.5, +1)) up = up + 1;
+    @(cross(V(p, n) - 1.5, -1)) down = down + 1;
+    @(cross(V(p, n) - 0.5)) both = both + 1;
+    @(above(V(p, n) - 1.5)) over = over + 1;
+    @(initial_step or final_step) $strobe("  an event list: first or last point");
+    $strobe("t=%g V=%g first=%0d last=%0d ticks=%0d up=%0d down=%0d both=%0d over=%0d", $abstime, V(p, n), first, last, ticks, up, down, both, over);
+    I(p, n) <+ V(p, n);
+  end
+endmodule

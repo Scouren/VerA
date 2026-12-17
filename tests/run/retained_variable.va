@@ -1,0 +1,21 @@
+//@ args: --run
+// A variable holds its value until it is assigned again (LRM 3.2): one that a point does
+// not assign still has what the last accepted point left in it, across the points of a
+// sweep as across time.
+//! sweep V(p) = 0.2, 0.8, 0.3, 0.9
+//! print none
+`include "disciplines.vams"
+module retained_variable(p, n);
+  inout p, n;
+  electrical p, n;
+  real peak;
+  integer count;
+  analog begin
+    if (V(p, n) > 0.5) begin
+      peak = V(p, n);
+      count = count + 1;
+    end
+    $strobe("V=%g peak=%g count=%0d", V(p, n), peak, count);
+    I(p, n) <+ V(p, n);
+  end
+endmodule

@@ -1,0 +1,27 @@
+//@ args: --run --param r=2000
+// Mathematical functions of LRM 4.3 (with their system-function spellings), analysis(),
+// and the system functions that ask about the instance and the simulator.
+//! analysis dc
+//! bias V(p) = 0.5
+//! temp 300
+//! print none
+`include "disciplines.vams"
+module functions(p, n);
+  inout p, n;
+  electrical p, n;
+  parameter real r = 1k from (0:inf);
+  parameter real c = 1p from [0:inf);
+  real x;
+  analog begin
+    x = V(p, n);
+    $display("sinh=%.6f cosh=%.6f asin=%.6f acos=%.6f atan2=%.6f hypot=%.6f", sinh(x), cosh(x), asin(x), acos(x), atan2(x, 1.0), hypot(3.0, 4.0));
+    $display("asinh=%.6f acosh=%.6f atanh=%.6f ln1p=%.6f expm1=%.6f", asinh(x), acosh(x + 1.0), atanh(x), ln1p(x), expm1(x));
+    $display("floor=%g ceil=%g $sin=%.6f $log10=%g $pow=%g $clog2=%0d $rtoi=%0d abs(int)=%0d min(int)=%0d", floor(-1.5), ceil(-1.5), $sin(x), $log10(1000.0), $pow(2.0, 10.0),
+             $clog2(1000), $rtoi(-2.7), abs(-3), min(4, 7));
+    $display("analysis: dc=%0d static=%0d tran=%0d ac=%0d either=%0d", analysis("dc"), analysis("static"), analysis("tran"), analysis("ac"), analysis("ac", "dc"));
+    $display("$param_given: r=%0d c=%0d  $port_connected(p)=%0d  $mfactor=%g", $param_given(r), $param_given(c), $port_connected(p), $mfactor);
+    $display("$vt(600)/$vt(300)=%g $temperature=%g gmin=%g unknown=%g", $vt(600.0) / $vt(300.0), $temperature, $simparam("gmin"), $simparam("no_such_parameter", 4.5));
+    $display("noise in a dc analysis: %g %g", white_noise(4.0 * 1.38e-23 * $temperature / r, "thermal"), flicker_noise(1e-12, 1.0, "flicker"));
+    I(p, n) <+ x / r + white_noise(4.0 * 1.38e-23 * $temperature / r, "thermal");
+  end
+endmodule

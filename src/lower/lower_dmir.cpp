@@ -95,6 +95,8 @@ struct Lowering {
       case HStmtKind::Assign:
         unimplemented(NodeId(origin), "assigning a variable in a digital process");
         break;
+      case HStmtKind::Event:
+        break;   // an analog event control: rejected by sema in digital code
       case HStmtKind::SysTask:   // EXTEND: the digital simulator's display tasks
         unimplemented(NodeId(origin), "a system task in a digital process");
         break;

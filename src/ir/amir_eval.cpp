@@ -13,51 +13,16 @@ namespace vams {
 namespace {
 constexpr double kBoltzmann = 1.380649e-23, kCharge = 1.602176634e-19;
 
-// Partial derivatives of a two-argument Math built-in at (x, y), where v = f(x, y).
-// EXTEND(builtin): the derivative the reference interpreter uses. It is written
-// independently of builtinDerivative in autodiff.cpp on purpose: the two are compared.
-void builtinPartials(Builtin b, double x, double y, double v, double& dx, double& dy) {
-  dx = 0.0;
-  dy = 0.0;
-  switch (b) {
-    case Builtin::Sin: dx = std::cos(x); return;
-    case Builtin::Cos: dx = -std::sin(x); return;
-    case Builtin::Tan: dx = 1.0 + v * v; return;
-    case Builtin::Tanh: dx = 1.0 - v * v; return;
-    case Builtin::Atan: dx = 1.0 / (1.0 + x * x); return;
-    case Builtin::Exp:
-    case Builtin::Limexp: dx = v; return;
-    case Builtin::Ln: dx = 1.0 / x; return;
-    case Builtin::Log: dx = 1.0 / (x * std::log(10.0)); return;
-    case Builtin::Sqrt: dx = 0.5 / v; return;
-    case Builtin::Abs: dx = x < 0.0 ? -1.0 : 1.0; return;
-    case Builtin::Pow:
-      dx = y * std::pow(x, y - 1.0);
-      dy = x > 0.0 ? v * std::log(x) : 0.0;
-      return;
-    case Builtin::Min:
-      dx = x < y ? 1.0 : 0.0;
-      dy = 1.0 - dx;
-      return;
-    case Builtin::Max:
-      dx = x > y ? 1.0 : 0.0;
-      dy = 1.0 - dx;
-      return;
-    case Builtin::Ddt:
-    case Builtin::Idt:
-    case Builtin::Temperature:
-    case Builtin::Vt:
-    case Builtin::Abstime:
-    case Builtin::Count_:
-      return;
-  }
-}
 }  // namespace
 
 std::string amirKernelGap(const AmirModule& m) {
   for (const ir::Inst& inst : m.body.insts) {
     switch (static_cast<AOp>(inst.op)) {
       case AOp::SysTask: return "system task `" + std::string(kSysTasks[inst.a].spelling) + "`";
+      case AOp::CallN:
+      case AOp::CallOp: return "`" + std::string(kBuiltins[inst.a].spelling) + "`";
+      case AOp::Load:
+      case AOp::Store: return "a variable that keeps its value from one point to the next";
       case AOp::FlowUnknown: return "a branch flow that is an unknown (a potential contribution or a current probe)";
       case AOp::FlowProbe: return "reading the flow of a branch (`I(a,b)` on the right-hand side)";
       default: break;
@@ -92,6 +57,12 @@ void AmirMachine::reset() {
   q_.assign(m_.numStates, 0.0);
   qAccepted_.assign(m_.numStates, 0.0);
   qValid_.assign(m_.numStates, 0);
+  memAccepted_.assign(m_.memoryCells(), 0.0);
+  mem_ = memAccepted_;
+  ops_.assign(m_.numStates, OpState{});
+  opsNext_ = ops_;
+  tAccepted_ = 0.0;
+  hasAccepted_ = false;
   strs_ = m_.strings;
   for (Probe& pr : probes_) {
     pr.value = 0.0;
@@ -102,6 +73,10 @@ void AmirMachine::reset() {
 void AmirMachine::accept() {
   qAccepted_ = q_;
   std::fill(qValid_.begin(), qValid_.end(), uint8_t(1));
+  memAccepted_ = mem_;
+  ops_ = opsNext_;
+  tAccepted_ = tEval_;
+  hasAccepted_ = true;
 }
 
 struct AmirMachine::Impl {
@@ -179,6 +154,8 @@ struct AmirMachine::Impl {
     }
   }
 
+  std::string where() const { return p.reportAt.empty() ? std::string() : " (at " + std::string(p.reportAt) + ")"; }
+
   // EXTEND(systask): what a new system task does in the analog reference interpreter.
   void sysTask(const ir::Inst& inst) {
     SysTask task = static_cast<SysTask>(inst.a);
@@ -211,14 +188,19 @@ struct AmirMachine::Impl {
         if (task == SysTask::Fatal && !message.empty()) message = message.subspan(1);
         std::string line = task == SysTask::Fatal ? "fatal: " : task == SysTask::Error ? "error: " : task == SysTask::Warning ? "warning: " : "info: ";
         formatDisplay(message, fo, line, &issues);
-        r.text += line + "\n";
+        r.text += line + where() + "\n";
         if (task == SysTask::Fatal) r.fatal = true;
         if (task == SysTask::Error) ++r.errors;
         break;
       }
-      case SysTaskKind::Control:
+      case SysTaskKind::Control: {
+        // The argument is what to print (LRM 9.7.1, table 9-25): 0 nothing, 1 (the
+        // default) the time and the location, 2 statistics as well.
         (task == SysTask::Finish ? r.finish : r.stop) = true;
+        double level = cells.empty() ? 1.0 : self.val_[cells[0]];
+        if (level >= 1.0) r.text += std::string(ti.spelling) + " called in `" + self.hierName + "`" + where() + "\n";
         break;
+      }
     }
     formatIssues(task, issues);
   }
@@ -243,6 +225,10 @@ struct AmirMachine::Impl {
     r.jacInsts.clear();
     if (self.trace) r.executed.assign(n, 0);
     strobeText.clear();
+    self.mem_ = self.memAccepted_;
+    self.memTan_.assign(tangents ? self.mem_.size() * nU : 0, 0.0);
+    self.opsNext_ = self.ops_;
+    self.tEval_ = p.abstime;
     branch.assign(m.flows.size(), BranchSum{});
     probeSums = self.probes_;
     for (Probe& pr : probeSums) {
@@ -341,10 +327,11 @@ struct AmirMachine::Impl {
             Builtin b = static_cast<Builtin>(inst.a);
             double x = val[inst.b], y = inst.c == kNone32 ? 0.0 : val[inst.c];
             val[i] = evalBuiltin(b, x, y);
-            if (tangents) {
-              double dx, dy;
-              builtinPartials(b, x, y, val[i], dx, dy);
-              lin(i, inst.b, dx, inst.c, dy);
+            if (inst.type == Type::Integer) val[i] = std::trunc(val[i]);
+            if (tangents && inst.type == Type::Real) {
+              double args[2] = {x, y}, d[2] = {0.0, 0.0};
+              builtinPartials(b, args, val[i], d);
+              lin(i, inst.b, d[0], inst.c, d[1]);
             }
             break;
           }
@@ -375,6 +362,26 @@ struct AmirMachine::Impl {
           case AOp::Arg:
             val[i] = val[inst.a];
             lin(i, inst.a, 1.0);
+            break;
+          case AOp::Load: {
+            size_t cell = memoryCell(inst);
+            if (cell == SIZE_MAX) break;
+            val[i] = self.mem_[cell];
+            if (tangents) std::copy_n(self.memTan_.begin() + static_cast<std::ptrdiff_t>(cell * nU), nU, T(i));
+            break;
+          }
+          case AOp::Store: {
+            size_t cell = memoryCell(inst);
+            if (cell == SIZE_MAX) break;
+            self.mem_[cell] = val[inst.c];
+            if (tangents) std::copy_n(T(inst.c), nU, self.memTan_.begin() + static_cast<std::ptrdiff_t>(cell * nU));
+            break;
+          }
+          case AOp::CallN:
+            callN(i, inst);
+            break;
+          case AOp::CallOp:
+            callOp(i, inst);
             break;
           case AOp::SysTask:
             sysTask(inst);
@@ -435,6 +442,328 @@ struct AmirMachine::Impl {
       }
       prev = block;
       block = next;
+    }
+  }
+
+  // The memory cell a load or store addresses (SIZE_MAX with `failure` set if the index is outside the variable).
+  size_t memoryCell(const ir::Inst& inst) {
+    const AmirModule::MemoryVar& mv = m.memory[inst.a];
+    if (inst.b == kNone32) return mv.first;
+    double index = self.val_[inst.b];
+    if (!(index >= 0 && index < mv.count)) {
+      r.failure = "index " + std::to_string(static_cast<long long>(index)) + " is outside array `" + std::string(self.names_.str(mv.name)) + "`";
+      return SIZE_MAX;
+    }
+    return mv.first + static_cast<size_t>(index);
+  }
+
+  std::string_view stringOf(uint32_t cell) const {
+    size_t id = static_cast<size_t>(self.val_[cell]);
+    return id < self.strs_.size() ? std::string_view(self.strs_[id]) : std::string_view();
+  }
+
+  // analysis("name", ...): LRM 4.6.1, table 4-18. The kinds of the runner map onto the
+  // table's columns: a dc analysis is "dc" and "static"; the operating point a transient
+  // starts from is "tran", "ic" and "static"; a transient point is "tran".
+  bool analysisIs(std::string_view name) const {
+    switch (p.analysis) {
+      case AnalysisKind::Static: return name == "static";
+      case AnalysisKind::Ic: return name == "ic" || name == "static" || name == "tran";
+      case AnalysisKind::Nodeset: return name == "nodeset" || name == "static";
+      case AnalysisKind::Dc: return name == "dc" || name == "static";
+      case AnalysisKind::Tran: return name == "tran";
+      case AnalysisKind::Ac: return name == "ac";
+      case AnalysisKind::Noise: return name == "noise";
+    }
+    return false;
+  }
+
+  // EXTEND(builtin): the meaning of a pure built-in that is not compiled as `call`.
+  void callN(uint32_t i, const ir::Inst& inst) {
+    Builtin b = static_cast<Builtin>(inst.a);
+    std::vector<uint32_t> cells;
+    collectArgs(inst.b, cells);
+    std::vector<double>& val = self.val_;
+    auto arg = [&](size_t k, double fallback) { return k < cells.size() ? val[cells[k]] : fallback; };
+    if (isPureMath(b)) {
+      std::vector<double> args, partials(cells.size(), 0.0);
+      for (uint32_t c : cells) args.push_back(val[c]);
+      val[i] = evalBuiltinN(b, args);
+      if (inst.type == Type::Integer) val[i] = std::trunc(val[i]);
+      if (!tangents || inst.type != Type::Real) return;
+      builtinPartials(b, args, val[i], partials);
+      double* to = T(i);
+      for (size_t k = 0; k < cells.size(); ++k) {
+        if (partials[k] == 0.0) continue;
+        const double* from = T(cells[k]);
+        for (size_t u = 0; u < nU; ++u) to[u] += partials[k] * from[u];
+      }
+      return;
+    }
+    switch (b) {
+      case Builtin::Vt: val[i] = kBoltzmann * arg(0, p.temperature) / kCharge; return;
+      case Builtin::Temperature: val[i] = p.temperature; return;
+      case Builtin::Abstime:
+      case Builtin::Realtime: val[i] = p.abstime; return;
+      case Builtin::Analysis:
+        for (uint32_t c : cells)
+          if (analysisIs(stringOf(c))) val[i] = 1.0;
+        return;
+      case Builtin::Simparam: {
+        std::string_view name = cells.empty() ? std::string_view() : stringOf(cells[0]);
+        for (const auto& [key, value] : self.simparams)
+          if (key == name) {
+            val[i] = value;
+            return;
+          }
+        if (cells.size() > 1) {
+          val[i] = val[cells[1]];
+          return;
+        }
+        r.failure = "$simparam: the simulator has no parameter \"" + std::string(name) + "\" and the call gives no default";
+        return;
+      }
+      case Builtin::SimparamStr: {
+        std::string_view name = cells.empty() ? std::string_view() : stringOf(cells[0]);
+        for (const auto& [key, value] : self.simparamStrings)
+          if (key == name) {
+            val[i] = static_cast<double>(internString(value));
+            return;
+          }
+        r.failure = "$simparam$str: the simulator has no string parameter \"" + std::string(name) + "\"";
+        return;
+      }
+      case Builtin::ParamGiven: {
+        size_t index = static_cast<size_t>(arg(0, 0.0));
+        val[i] = index < self.paramGiven.size() && self.paramGiven[index] ? 1.0 : 0.0;
+        return;
+      }
+      case Builtin::PortConnected: {
+        size_t index = static_cast<size_t>(arg(0, 0.0));
+        val[i] = self.portConnected.empty() || (index < self.portConnected.size() && self.portConnected[index]) ? 1.0 : 0.0;
+        return;
+      }
+      case Builtin::Mfactor:
+      case Builtin::Hflip:
+      case Builtin::Vflip: val[i] = 1.0; return;
+      case Builtin::Xposition:
+      case Builtin::Yposition:
+      case Builtin::Angle: val[i] = 0.0; return;
+      // Small-signal sources: zero in every large-signal analysis (LRM 4.6.3, 4.6.4).
+      case Builtin::AcStim:
+      case Builtin::WhiteNoise:
+      case Builtin::FlickerNoise: val[i] = 0.0; return;
+      default: val[i] = 0.0; return;
+    }
+  }
+
+  uint32_t internString(std::string_view text) {
+    for (uint32_t k = 0; k < self.strs_.size(); ++k)
+      if (self.strs_[k] == text) return k;
+    self.strs_.emplace_back(text);
+    return static_cast<uint32_t>(self.strs_.size() - 1);
+  }
+
+  // EXTEND(builtin): the meaning of an analog operator or event function. `st` is the
+  // state the operator leaves for the next point; `acc` what the last accepted point left.
+  void callOp(uint32_t i, const ir::Inst& inst) {
+    Builtin b = static_cast<Builtin>(inst.a);
+    std::vector<uint32_t> cells;
+    collectArgs(inst.b, cells);
+    std::vector<double>& val = self.val_;
+    auto arg = [&](size_t k, double fallback) { return k < cells.size() ? val[cells[k]] : fallback; };
+    const OpState& acc = self.ops_[inst.c];
+    OpState& st = self.opsNext_[inst.c];
+    st.valid = true;
+    const bool stepping = p.dt > 0.0 && acc.valid;   // a transient step from an accepted point
+    // d(result)/dx = k * d(argument 0)/dx
+    auto follow = [&](double k) {
+      if (!tangents || cells.empty() || k == 0.0) return;
+      const double* from = T(cells[0]);
+      double* to = T(i);
+      for (size_t u = 0; u < nU; ++u) to[u] = k * from[u];
+    };
+    switch (b) {
+      // ---- events (LRM 5.10) ------------------------------------------------------------------
+      case Builtin::InitialStep:
+      case Builtin::FinalStep: {
+        bool flag = b == Builtin::InitialStep ? p.initialStep : p.finalStep;
+        bool named = cells.empty();
+        for (uint32_t c : cells) named = named || analysisIs(stringOf(c));
+        val[i] = flag && named ? 1.0 : 0.0;
+        return;
+      }
+      case Builtin::Cross: {   // the expression goes through zero between two transient points (LRM 5.10.3.1)
+        double x = arg(0, 0.0), dir = arg(1, 0.0), enable = arg(4, 1.0);
+        st.a = x;
+        bool rising = stepping && acc.a < 0.0 && x >= 0.0, falling = stepping && acc.a > 0.0 && x <= 0.0;
+        val[i] = enable != 0.0 && ((rising && dir >= 0.0) || (falling && dir <= 0.0)) ? 1.0 : 0.0;
+        return;
+      }
+      case Builtin::Above: {   // the expression becomes non-negative; also at the first point of any analysis (LRM 5.10.3.2)
+        double x = arg(0, 0.0), enable = arg(3, 1.0);
+        st.a = x;
+        val[i] = enable != 0.0 && x >= 0.0 && (!acc.valid || acc.a < 0.0) ? 1.0 : 0.0;
+        return;
+      }
+      case Builtin::Timer: {   // at start_time, and every period after it (LRM 5.10.3.3)
+        double start = arg(0, 0.0), period = arg(1, 0.0), enable = arg(3, 1.0);
+        auto eventsUpTo = [&](double t) -> double {
+          double tol = 1e-12 * std::max(1.0, std::fabs(t));
+          if (t < start - tol) return 0.0;
+          return period > 0.0 ? std::floor((t - start) / period + 1e-9) + 1.0 : 1.0;
+        };
+        double now = eventsUpTo(p.abstime);
+        bool fire;
+        if (self.hasAccepted_ && p.dt > 0.0) {
+          fire = now > eventsUpTo(self.tAccepted_);
+        } else {   // no step to look back over: an event time must be this very point
+          double tol = 1e-12 * std::max(1.0, std::fabs(p.abstime));
+          double last = period > 0.0 && now > 0.0 ? start + (now - 1.0) * period : start;
+          fire = now > 0.0 && std::fabs(p.abstime - last) <= tol;
+        }
+        val[i] = enable != 0.0 && fire ? 1.0 : 0.0;
+        return;
+      }
+      case Builtin::Absdelta: val[i] = 0.0; return;
+      // ---- analog operators (LRM 4.5) -------------------------------------------------------
+      case Builtin::Idt:
+      case Builtin::Idtmod: {
+        // Backward Euler: y(t) = y(t - dt) + dt x(t). A static solve yields the initial condition.
+        double x = arg(0, 0.0), ic = arg(1, 0.0);
+        bool reset = b == Builtin::Idt && arg(2, 0.0) != 0.0;
+        double y = stepping && !reset ? acc.a + p.dt * x : ic;
+        if (stepping && !reset) follow(p.dt);
+        if (b == Builtin::Idtmod && cells.size() > 2) {
+          double modulus = arg(2, 0.0), offset = arg(3, 0.0);
+          if (modulus > 0.0) {
+            double w = std::fmod(y - offset, modulus);
+            if (w < 0.0) w += modulus;
+            y = offset + w;
+          }
+        }
+        st.a = y;
+        val[i] = y;
+        return;
+      }
+      case Builtin::Ddx: {   // argument 1 is the index of the unknown (lowering put it there)
+        size_t unknown = static_cast<size_t>(arg(1, 0.0));
+        val[i] = tangents && unknown < nU && !cells.empty() ? T(cells[0])[unknown] : 0.0;
+        return;   // the derivative of a derivative is not tracked: it is taken as constant
+      }
+      case Builtin::Absdelay: {
+        double x = arg(0, 0.0), td = std::max(0.0, arg(1, 0.0));
+        st.hist = acc.hist;
+        st.hist.push_back(p.abstime);
+        st.hist.push_back(x);
+        if (!stepping || td <= 0.0) {
+          val[i] = x;
+          follow(1.0);
+          return;
+        }
+        double tq = p.abstime - td;
+        const std::vector<double>& hs = st.hist;   // (time, value) pairs, ascending
+        size_t n = hs.size() / 2;
+        if (tq <= hs[0]) {
+          val[i] = hs[1];   // before the history starts: the first value
+          return;
+        }
+        for (size_t k = 1; k < n; ++k) {
+          double t0 = hs[2 * (k - 1)], t1 = hs[2 * k];
+          if (tq > t1 && k + 1 < n) continue;
+          double f = t1 > t0 ? (tq - t0) / (t1 - t0) : 1.0;
+          val[i] = hs[2 * (k - 1) + 1] + f * (hs[2 * k + 1] - hs[2 * (k - 1) + 1]);
+          if (k + 1 == n) follow(f);   // interpolating towards the current point
+          return;
+        }
+        val[i] = x;
+        return;
+      }
+      case Builtin::Transition: {
+        // A piecewise-constant input becomes a piecewise-linear output: a change of the
+        // input seen at this point starts a ramp `td` later that takes the rise or the
+        // fall time (LRM 4.5.8). State: a = the input last seen, b = the output before
+        // the first scheduled ramp, hist = ramps as (start, end, target) triples.
+        double x = arg(0, 0.0), td = std::max(0.0, arg(1, 0.0)), rise = std::max(0.0, arg(2, 0.0)), fall = cells.size() > 3 ? std::max(0.0, arg(3, 0.0)) : rise;
+        auto outputAt = [](const OpState& s, double t) {
+          double y = s.b;
+          for (size_t k = 0; k + 3 <= s.hist.size(); k += 3) {
+            double t0 = s.hist[k], t1 = s.hist[k + 1], target = s.hist[k + 2];
+            if (t < t0) break;
+            y = t >= t1 || t1 <= t0 ? target : y + (target - y) * (t - t0) / (t1 - t0);
+            if (t < t1) break;
+          }
+          return y;
+        };
+        if (!stepping) {   // a static solve, or the first point: the output is the input
+          st.a = x;
+          st.b = x;
+          st.hist.clear();
+          val[i] = x;
+          follow(1.0);
+          return;
+        }
+        st = acc;
+        st.valid = true;
+        if (x != acc.a) {
+          // Ramps that have not started by the time the new one does are cancelled; the
+          // new ramp leaves from wherever the output is then.
+          double t0 = p.abstime + td;
+          OpState kept;
+          kept.b = acc.b;
+          for (size_t k = 0; k + 3 <= acc.hist.size(); k += 3)
+            if (acc.hist[k] < t0) kept.hist.insert(kept.hist.end(), acc.hist.begin() + static_cast<std::ptrdiff_t>(k), acc.hist.begin() + static_cast<std::ptrdiff_t>(k) + 3);
+          double from = outputAt(kept, t0);
+          // A ramp still in progress at t0 is cut there.
+          for (size_t k = 0; k + 3 <= kept.hist.size(); k += 3)
+            if (kept.hist[k + 1] > t0) {
+              kept.hist[k + 1] = t0;
+              kept.hist[k + 2] = from;
+            }
+          double duration = x > from ? rise : fall;
+          kept.hist.push_back(t0);
+          kept.hist.push_back(t0 + duration);
+          kept.hist.push_back(x);
+          st.hist = kept.hist;
+          st.b = kept.b;
+          st.a = x;
+        }
+        val[i] = outputAt(st, p.abstime);
+        return;
+      }
+      case Builtin::Slew: {   // the output follows the input no faster than the given rates (LRM 4.5.9)
+        double x = arg(0, 0.0);
+        double up = cells.size() > 1 ? arg(1, 0.0) : INFINITY;
+        double down = cells.size() > 2 ? arg(2, 0.0) : -up;
+        double y = x;
+        bool limited = false;
+        if (stepping) {
+          double hi = acc.a + p.dt * std::fabs(up), lo = acc.a - p.dt * std::fabs(down);
+          if (std::isfinite(up) && up != 0.0 && y > hi) y = hi, limited = true;
+          if (std::isfinite(down) && down != 0.0 && y < lo) y = lo, limited = true;
+        }
+        st.a = y;
+        val[i] = y;
+        if (!limited) follow(1.0);
+        return;
+      }
+      case Builtin::LastCrossing: {   // the time of the last zero crossing; negative before the first (LRM 4.5.10)
+        double x = arg(0, 0.0), dir = arg(1, 0.0);
+        st.a = x;
+        st.b = acc.valid ? acc.b : -1.0;
+        bool rising = stepping && acc.a < 0.0 && x >= 0.0, falling = stepping && acc.a > 0.0 && x <= 0.0;
+        if ((rising && dir >= 0.0) || (falling && dir <= 0.0))
+          st.b = self.tAccepted_ + (p.abstime - self.tAccepted_) * (x != acc.a ? (0.0 - acc.a) / (x - acc.a) : 1.0);
+        val[i] = st.b;
+        return;
+      }
+      case Builtin::Limit:   // limiting is a matter between the model and the solver's iteration: the value is the access itself
+        val[i] = arg(0, 0.0);
+        follow(1.0);
+        return;
+      default:
+        val[i] = 0.0;
+        return;
     }
   }
 

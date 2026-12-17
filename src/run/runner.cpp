@@ -208,6 +208,10 @@ struct Runner {
     if (status != kRunOk) return false;
     machine->params.assign(values.size(), 0.0);
     for (size_t i = 0; i < values.size(); ++i) machine->params[i] = values[i].isNumeric() ? values[i].asReal() : 0.0;
+    machine->paramGiven.assign(values.size(), 0);
+    for (const ParamOverride& o : overrides)
+      for (size_t i = 0; i < top->params.size(); ++i)
+        if (top->params[i].name == o.name) machine->paramGiven[i] = 1;
     return true;
   }
 
@@ -216,10 +220,29 @@ struct Runner {
     double time = 0.0, dt = 0.0;
     AnalysisKind analysis = AnalysisKind::Dc;
     bool initialStep = false, finalStep = false;
+    std::string reportAt;   // "t = 1e-09" or, in a dc sweep, "drive = 1.375"
+    int iteration = 0;      // the Newton iteration, from 1 ($simparam("iteration"))
   };
 
+  // The simulation parameters of LRM 9.15, table 9-27, as this runner has them.
+  void simparams(const PointInfo& pi) {
+    machine->simparams = {{"gdev", 0.0},          {"gmin", 1e-12},  {"imax", 1.0},     {"imelt", 1.0},           {"iteration", static_cast<double>(pi.iteration)},
+                          {"scale", 1.0},         {"shrink", 0.0},  {"reltol", 1e-3},  {"simulatorSubversion", 0.0}, {"simulatorVersion", 0.1},
+                          {"sourceScaleFactor", 1.0}, {"tnom", 27.0},   {"timeUnit", 1.0}, {"timePrecision", 1.0}};
+    static constexpr std::string_view kKinds[] = {"static", "ic", "nodeset", "dc", "tran", "ac", "noise"};
+    std::string module = str(top->name);
+    machine->simparamStrings = {{"analysis_name", tb.analysisName.empty() ? std::string(kKinds[static_cast<size_t>(pi.analysis)]) : tb.analysisName},
+                                {"analysis_type", std::string(kKinds[static_cast<size_t>(pi.analysis)])},
+                                {"cwd", std::filesystem::current_path().string()},
+                                {"module", module},
+                                {"instance", module},
+                                {"path", module}};
+  }
+
   void evalAt(const PointInfo& pi, MachineResult& r, bool tangents) {
+    simparams(pi);
     MachinePoint p;
+    p.reportAt = pi.reportAt;
     p.x = x;
     p.temperature = tb.temperature;
     p.abstime = pi.time;
@@ -240,12 +263,13 @@ struct Runner {
 
   // Newton's method on the unknowns that no directive holds. Returns false (with the
   // message printed) if it fails. `r` is the evaluation at the solution.
-  bool solvePoint(const PointInfo& pi, MachineResult& r) {
+  bool solvePoint(PointInfo& pi, MachineResult& r) {
     std::vector<size_t> freeIdx;
     for (size_t i = 0; i < x.size(); ++i)
       if (!fixed[i]) freeIdx.push_back(i);
     if (!tb.solve || freeIdx.empty()) {
-      evalAt(pi, r, tb.print == TbPrint::Residual);
+      pi.iteration = 1;
+      evalAt(pi, r, true);
       out += r.debugText;
       return checkEval(r);
     }
@@ -253,6 +277,7 @@ struct Runner {
     constexpr int kMaxIterations = 100, kMaxHalvings = 60;
     std::vector<double> good = x;
     for (int iteration = 0; iteration < kMaxIterations; ++iteration) {
+      pi.iteration = iteration + 1;
       evalAt(pi, r, true);
       out += r.debugText;
       if (!checkEval(r)) return false;
@@ -410,6 +435,15 @@ struct Runner {
         pi.finalStep = grid ? ti + 1 == times.size() : point + 1 == points;
         // The first point of a transient is the operating point it starts from.
         pi.analysis = analysis == AnalysisKind::Tran && ti == 0 ? AnalysisKind::Ic : analysis;
+        // What a report names: the time on a grid, else the innermost swept variable.
+        if (grid) {
+          pi.reportAt = "t = " + formatReal(pi.time);
+        } else if (!tb.sweepOrder.empty()) {
+          uint32_t col = tb.sweepOrder.back();
+          size_t d = digit.back();
+          pi.reportAt = (col & 0x80000000u) ? tb.psweeps[col & 0x7fffffffu].name + " = " + formatReal(tb.psweeps[col & 0x7fffffffu].values[d])
+                                            : tb.sweeps[col].unknown.text + " = " + formatReal(tb.sweeps[col].values[d]);
+        }
         MachineResult r;
         bool solved = solvePoint(pi, r);
         if (!solved) return status;

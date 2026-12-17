@@ -47,6 +47,8 @@ NODE(Contribution,      "contrib",    N,  N,  false, lang::Analog)   // lhs = ta
 NODE(Assign,            "assign",     N,  N,  false, lang::All)      // blocking `=`
 NODE(NonBlockingAssign, "nb-assign",  N,  N,  false, lang::Digital)  // `<=`
 NODE(TaskEnable,        "task-enable",N,  X,  false, lang::All)      // lhs = Call: `$strobe(...);` or a user task
+NODE(AnalogEvent,       "analog-event",N, N,  false, lang::Analog)   // `@(events) statement`: lhs = AnalogEventList; rhs = statement
+NODE(AnalogEventList,   "event-list", RB, RE, false, lang::Analog)   // the event expressions joined by `or` or `,`
 // ---- expressions
 NODE(Ident,             "ident",      X,  X,  true,  lang::All)
 NODE(IntLit,            "int",        X,  X,  true,  lang::All)

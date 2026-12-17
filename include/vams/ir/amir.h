@@ -51,6 +51,17 @@ struct AmirModule {
     bool probeOnly = false;                  // no contribution anywhere: V(pos, neg) = 0
   };
   std::vector<FlowBranch> flows;
+  // Memory variables (M operands): what `load` reads and `store` writes. A variable of
+  // the source is kept in memory, instead of being an SSA value, when its value can be
+  // read before the evaluation has assigned it: then it is what the last accepted point
+  // left there (LRM 3.2: a variable holds its value until it is assigned again).
+  struct MemoryVar {
+    Symbol name;
+    Type type = Type::Real;
+    uint32_t first = 0, count = 1;   // its cells in the instance's memory
+  };
+  std::vector<MemoryVar> memory;
+  uint32_t memoryCells() const { return memory.empty() ? 0 : memory.back().first + memory.back().count; }
   // String constants: a `const` of type String has a K operand whose table entry is the
   // index into this list (so the constant table stays one array of doubles).
   std::vector<std::string> strings;
@@ -65,6 +76,7 @@ struct AmirModule {
     paramDefaults = from.paramDefaults;
     numStates = from.numStates;
     flows = from.flows;
+    memory = from.memory;
     strings = from.strings;
   }
 };

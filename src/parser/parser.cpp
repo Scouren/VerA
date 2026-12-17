@@ -522,6 +522,19 @@ class Parser {
         result = addNode(NodeKind::TaskEnable, t, call);
         break;
       }
+      case TK::At: {   // analog event control (LRM 5.10): @(initial_step or cross(...)) statement
+        uint32_t at = advance();
+        requireLang(NodeKind::AnalogEvent, at, "an analog event control `@(...)`");
+        uint32_t open = pos_;
+        expect(TK::LParen);
+        size_t m = mark();
+        do push(parseExpr());
+        while (eat(TK::KwOr) || eat(TK::Comma));
+        expect(TK::RParen, open);
+        uint32_t events = addList(NodeKind::AnalogEventList, open, m);
+        result = addNode(NodeKind::AnalogEvent, at, events, parseStatement());
+        break;
+      }
       case TK::Semi: {   // empty statement
         advance();
         size_t m = mark();

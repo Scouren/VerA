@@ -7,6 +7,7 @@
 //   L block       R instruction reference (not a value use)
 //   K constant-table index   P parameter   N net or ground   B built-in
 //   S state slot  G signal (DMIR)  T system task  U raw flags  F branch-flow unknown
+//   M memory variable
 // Flags: Pure (no side effect: may be merged and removed), Effect, Term (ends a block),
 //        Value (produces a value but is not pure: never merged, never removed).
 //
@@ -58,6 +59,10 @@ AOP(JacReact,         "jac_react",         R, N, V, Effect)  // ... reactive par
 // kernels of the back end do not compile yet (amirKernelGap names the first one found):
 AOP(FlowUnknown,      "flow",              F, X, X, Pure)    // the flow of a branch that is an unknown of the system (AmirModule::flows)
 AOP(FlowProbe,        "flow_probe",        N, N, X, Pure)    // I(pos, neg) of a flow source: everything contributed to the branch in this evaluation
+AOP(CallN,            "calln",             B, O, X, Pure)    // a pure built-in of any arity over an argument list (class MathN, SysFunc, Noise)
+AOP(CallOp,           "callop",            B, O, S, Value)   // an analog operator or event function with its state slot: idt, transition, cross, ...
+AOP(Load,             "load",              M, O, X, Value)   // a memory variable (AmirModule::memory), optionally indexed
+AOP(Store,            "store",             M, O, V, Effect)  // memory variable, optional index, value
 AOP(Arg,              "arg",               V, O, U, Pure)    // one cell of an argument list: value, the rest of the list, format class (ir/amir.h, argclass)
 AOP(SysTask,          "systask",           T, O, X, Effect)  // $strobe(...), $finish, ...: the task and its argument list
 #undef AOP

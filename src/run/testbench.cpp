@@ -78,6 +78,26 @@ bool parseUnknown(std::string_view text, TbUnknown& out, std::string& why) {
     if (names.size() == 2) out.b = std::string(names[1]);
     return true;
   }
+  // The reference's own name for a flow unknown: `flow(a,b)` with the punctuation written
+  // as Z-escapes (`flowZ28aZ2cbZ29`).
+  if (text.starts_with("flowZ28") && text.ends_with("Z29")) {
+    std::string plain;
+    for (size_t i = 4; i < text.size();) {
+      if (text[i] == 'Z' && i + 2 < text.size() && std::isxdigit(static_cast<unsigned char>(text[i + 1])) && std::isxdigit(static_cast<unsigned char>(text[i + 2]))) {
+        plain += static_cast<char>(std::stoi(std::string(text.substr(i + 1, 2)), nullptr, 16));
+        i += 3;
+      } else {
+        plain += text[i++];
+      }
+    }
+    TbUnknown flow;
+    if (parseUnknown("I" + plain, flow, why)) {
+      out = flow;
+      out.text = std::string(text);
+      return true;
+    }
+    return false;
+  }
   if (isName(text)) {
     out.kind = TbUnknown::Potential;
     out.a = std::string(text);

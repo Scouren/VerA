@@ -250,8 +250,9 @@ central differences of the residuals (relative 1e-4). `--describe` prints the ta
 `--raw` the numbers for the test runner.
 
 **The checks were themselves checked once**: with the sign of the charge flipped in the
-emitter, 30 of the backend revisions failed, including the host's finite-difference
-check.
+emitter, the `node_form_charge`, `run_options`, `osdi_resistor`, `osdi_diode` and
+`osdi_three_terminal` revisions failed (charges of 1e-12 C against the interpreter), and
+so did the host's own finite-difference check.
 
 ### Not verified
 
@@ -264,8 +265,14 @@ check.
 * A transient or AC analysis: no solver was written around the library. The pieces such
   an analysis uses (`load_jacobian_tran`, `load_jacobian_react`, `load_spice_rhs_tran`)
   are checked algebraically against the DC stamps.
-* Builds with Clang, with LLVM 20, on non-x86 machines and under the sanitizers were not
-  repeated for this branch.
+* Other toolchains, partly. Done on this branch: the CMake build with GCC 13 and LLVM 18
+  (`./check.sh`); the CMake-free `./build.sh` build from scratch, with its 84 unit tests
+  and 139 suite tests; an AddressSanitizer + UBSan build (`build-sanitize`), whose unit
+  tests and suites passed once the host released its own allocations (the leak checker
+  flagged them; nothing was found in the compiler or in `vams_osdi.c`). The last two were
+  run before a final change to the wording of one refusal message and were not repeated
+  after it. Clang 18 only parsed the changed files (`-fsyntax-only`, no warnings); nothing
+  was built against LLVM 20 or on a non-x86 machine.
 
 ## Where to change what
 
@@ -315,7 +322,9 @@ check.
 * `JACOBIAN_ENTRY_RESIST_CONST` / `_REACT_CONST` are not set, although the information
   exists, because their values are unconfirmed.
 * An OSDI library needs `libvamsosdi.a` at link time (found like `libvamsrt.a`:
-  `--runtime-dir`, `$VAMSC_RUNTIME_DIR`, or next to the compiler).
+  `--runtime-dir`, `$VAMSC_RUNTIME_DIR`, or next to the compiler). Like every vamsc
+  shared library on x86-64 glibc it is linked against `libmvec` and `libm`, which the
+  simulator's machine must have (`--no-vector-math` drops `libmvec`).
 * `vamsc-osdi-host` reads plain numbers (`2000`, not `2k`).
 * The fused `eval_nodes` is the only kernel with charges; there is no reactive-only one.
 * VerA's own "contract" library has no fixed C ABI (interfaces report, 4.1). Of what

@@ -29,6 +29,16 @@ echo "== unit tests (unittests/)"
 echo "== test suites (tests/)"
 "$dir/vamsc-test" --root . $bless
 
+echo "== RTLIL output (tests/rtlil/, tools/rtlil_check.py)"
+# Yosys is the real judge of an RTLIL file; without it, a second reader checks the
+# structure of every golden output and co-simulates it, and 60 random designs, with
+# the compiled digital model.
+if command -v python3 > /dev/null 2>&1; then
+  python3 -I tools/rtlil_check.py --suite tests/rtlil --vamsc "$dir/vamsc" --fuzz 60
+else
+  echo "skipped: no python3"
+fi
+
 echo "== fuzz smoke (tests/fuzz/)"
 "$dir/vamsc-fuzz-smoke" --root . --iterations 3000
 

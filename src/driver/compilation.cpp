@@ -222,7 +222,7 @@ void runPipeline(Compilation& c, ThreadPool* threads) {
   // ---- emit: AMIR -> LLVM -> object code, one task per codegen unit ---------------------
   if (o.emit == EmitKind::Rtlil) {   // text for Yosys; does not go through LLVM
     StageTimer t(c, Stage::Emit);
-    emitRtlil(c.dmir, c.strings, c.diags, c.output);
+    emitRtlil(c.hir, c.dmir, c.elab, c.ast, c.strings, c.diags, c.output);
     return;
   }
   bool kernelDump = dumping("kernel"), irDump = dumping("llvm") || dumping("llvm-opt");

@@ -70,7 +70,9 @@ consteval size_t keywordLen(bool wantMax) {
   return wantMax ? hi : lo;
 }
 }  // namespace detail
-constexpr size_t kKeywordTableSize = 512;
+// One-level perfect hash: the table has to be sparse for a seed to exist (149 keywords: about
+// 1 seed in 15 works at 4096 slots, none in practice at 512).
+constexpr size_t kKeywordTableSize = 4096;
 inline constexpr auto kKeywordHash = makePerfectHash<kNumKeywords, kKeywordTableSize>(detail::keywordSpellings());
 constexpr size_t kMinKeywordLen = detail::keywordLen(false);
 constexpr size_t kMaxKeywordLen = detail::keywordLen(true);

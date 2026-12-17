@@ -88,6 +88,14 @@ class Preprocessor {
   // call: two bulk column copies (the location column is one add per token, which the
   // compiler vectorises) instead of a push per token.
   void emitRun(const Seq& s, uint32_t from, uint32_t to) {
+    if (!allReserved_ && !(activeLangs_ & lang::Analog)) {
+      // Verilog: a `<+` in the run is two tokens there (see emit); such a run goes token by token.
+      const TokenKind* b = s.kinds + from;
+      if (std::memchr(b, static_cast<int>(TokenKind::Contrib), to - from)) [[unlikely]] {
+        for (uint32_t t = from; t < to; ++t) emit(s.kinds[t], SourceLoc{s.base + s.locs[t]});
+        return;
+      }
+    }
     uint32_t count = to - from, at = out_.toks.grow(count);
     TokenKind* kinds = out_.toks.col<TokenStream::Kind>() + at;
     uint32_t* locs = out_.toks.col<TokenStream::Loc>() + at;
@@ -104,6 +112,19 @@ class Preprocessor {
   void emit(TokenKind k, SourceLoc loc) {
     // Language mode: keywords the active language does not reserve are identifiers.
     if (isKeyword(k) && !(info(k).langs & activeLangs_)) k = TokenKind::Identifier;
+    // `<+` is one token only where the language has contributions; in Verilog `a<+b`
+    // is `a < +b` (IEEE 1364-2005 has no such operator).
+    if (k == TokenKind::Contrib && !(activeLangs_ & lang::Analog)) [[unlikely]] {
+      out_.toks.push(TokenKind::Lt, loc.raw);
+      if (!loc.isExpansion()) {
+        out_.toks.push(TokenKind::Plus, loc.raw + 1);
+      } else {   // from a macro: the `+` keeps the provenance of the `<`
+        SourceLoc sp = sm_.spelling(loc);
+        const ExpansionInfo* e = sm_.expansion(loc);
+        out_.toks.push(TokenKind::Plus, e ? sm_.makeExpansion(SourceLoc{sp.raw + 1}, SourceRange{e->callBegin, e->callEnd}, e->macroName).raw : sp.raw + 1);
+      }
+      return;
+    }
     out_.toks.push(k, loc.raw);
   }
   // True if no line break separates the two byte offsets (backslash-newline does not count).

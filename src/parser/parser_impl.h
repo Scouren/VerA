@@ -1,0 +1,247 @@
+// The parser class. One hand-written recursive-descent parser serves Verilog, Verilog-A
+// and Verilog-AMS; a construct that only some of them have checks the language mask of
+// its node kind with requireLang() where it starts (VA0207).
+//
+// The productions are split by area:
+//   parser.cpp        compilation unit, natures and disciplines, module header, module items
+//   parser_decl.cpp   declarations: ports, nets, variables, parameters, functions and tasks,
+//                     ranges, strengths, delays, attributes
+//   parser_inst.cpp   instances, gates, continuous assignments, generate, defparam,
+//                     UDPs, specify blocks, configurations
+//   parser_stmt.cpp   statements and timing controls
+//   parser_expr.cpp   expressions
+// This header is private to src/parser/. It holds the token cursor, tree building and
+// error recovery, which every production uses.
+#pragma once
+#include <string>
+#include <vector>
+
+#include "vams/parser/parser.h"
+
+namespace vams {
+
+class Parser {
+ public:
+  using TK = TokenKind;
+  // Bounds parser recursion *and* tree depth (operator chains count), so that every later
+  // recursive walk over the tree is stack-safe.
+  static constexpr uint32_t kMaxDepth = 1000;
+
+  Parser(const TokenStream& ts, const SourceManager& sm, Language lang, DiagSink& diags, Ast& ast)
+      : ts_(ts), sm_(sm), lang_(lang), diags_(diags), ast_(ast), k_(ts.toks.col<TokenStream::Kind>()), n_(ts.size()) {}
+
+  void run();
+
+ private:
+  // ---- token cursor -------------------------------------------------------------------
+  TK peek(uint32_t ahead = 0) const { return pos_ + ahead < n_ ? k_[pos_ + ahead] : TK::Eof; }
+  bool at(TK k) const { return k_[pos_] == k; }
+  uint32_t advance() {
+    uint32_t t = pos_;
+    if (k_[pos_] != TK::Eof) ++pos_;
+    return t;
+  }
+  bool eat(TK k) {
+    if (!at(k)) return false;
+    advance();
+    return true;
+  }
+  void skipUntil(const TokenSet& stop) {
+    while (!at(TK::Eof) && !stop.has(peek())) advance();
+  }
+  std::string_view text(uint32_t tok) const { return tokenText(ts_, sm_, tok); }
+  // Skip the rest of a broken statement: through the next `;`, or up to a block closer.
+  void syncStatement();
+  // After a syntax error inside `for ( ... )`: resume behind the `)` that closes the header.
+  void skipForHeader();
+  // Index of the token that closes the bracket opened at `open` ((), [], {} or (* *)), or n_ - 1.
+  uint32_t matching(uint32_t open) const;
+  // The first token after the attribute instances at the cursor, if there are any.
+  TK peekPastAttributes() const {
+    uint32_t i = pos_;
+    while (k_[i] == TK::AttrOpen && i + 1 < n_) i = std::min(matching(i) + 1, n_ - 1);
+    return k_[i];
+  }
+
+  // ---- tree building --------------------------------------------------------------------
+  uint32_t addNode(NodeKind k, uint32_t mainTok, uint32_t lhs = 0, uint32_t rhs = 0) { return ast_.nodes.push(k, mainTok, lhs, rhs); }
+  size_t mark() const { return scratch_.size(); }
+  void push(uint32_t node) { scratch_.push_back(node); }
+  std::pair<uint32_t, uint32_t> commit(size_t m) {   // moves scratch_[m..] into ast.extra
+    uint32_t b = static_cast<uint32_t>(ast_.extra.size());
+    ast_.extra.insert(ast_.extra.end(), scratch_.begin() + static_cast<std::ptrdiff_t>(m), scratch_.end());
+    scratch_.resize(m);
+    return {b, static_cast<uint32_t>(ast_.extra.size())};
+  }
+  uint32_t addList(NodeKind k, uint32_t mainTok, size_t m) {
+    auto r = commit(m);
+    return addNode(k, mainTok, r.first, r.second);
+  }
+  uint32_t addPair(uint32_t a, uint32_t b) {
+    uint32_t i = static_cast<uint32_t>(ast_.extra.size());
+    ast_.extra.push_back(a);
+    ast_.extra.push_back(b);
+    return i;
+  }
+  uint32_t emptyBlock(uint32_t tok) { return addList(NodeKind::Block, tok, mark()); }
+  uint32_t modifier() { return addNode(NodeKind::Modifier, advance()); }   // the current keyword as a qualifier node
+
+  // ---- diagnostics ------------------------------------------------------------------------
+  std::string describe(uint32_t tok) const;
+  static std::string describeKind(TK k) {
+    const TokenInfo& ti = info(k);
+    return ti.spelling.empty() ? "an " + std::string(ti.description) : "`" + std::string(ti.spelling) + "`";
+  }
+  DiagSink::Builder error(DiagId id, uint32_t tok) { return (muted_ ? mutedSink_ : diags_).report(id, DiagSpan::token(tok)); }
+  // "expected <what>, found <the current token>" (VA0201).
+  void expected(const char* what) { error(DiagId::ParseExpectedToken, pos_).arg(what).arg(describe(pos_)); }
+  // Consumes `k` or reports. A missing `;` is reported just after the previous token
+  // (where it belongs), with a fix-it; `opener` adds a "to match this" label.
+  bool expect(TK k, uint32_t opener = kNone32);
+  // `;` at the end of a declaration or statement. If it is missing and the next token
+  // starts a new line, the `;` was simply forgotten: carry on from that token so the next
+  // line is still checked. Otherwise skip the rest of the broken statement.
+  void expectSemi();
+  // The construct `nk` starts at `tok`: check that the active language has it.
+  void requireLang(NodeKind nk, uint32_t tok, const char* what);
+  // An identifier that is a keyword in another language mode gets a targeted error.
+  bool otherLanguageKeyword(uint32_t tok);
+  bool enter(uint32_t tok);   // recursion guard
+  void leave() { --depth_; }
+  bool analogLang() const { return lang_ != Language::Verilog; }
+
+  // ---- shared pieces ------------------------------------------------------------------------
+  uint32_t identNode();
+  uint32_t errorNodeAndSync(uint32_t tok) {
+    syncStatement();
+    return addNode(NodeKind::Error, tok);
+  }
+
+  // ---- parser.cpp: compilation unit, natures, disciplines, modules ---------------------------
+  uint32_t parseNature();
+  uint32_t parseDiscipline();
+  uint32_t parseModule();
+  void parsePortList(uint32_t open);
+  uint32_t parseModuleItem();          // EXTEND(syntax): a new module-level construct gets a `case` there
+  uint32_t parseModuleItemNoAttrs();
+  uint32_t parseBranchDecl();
+  uint32_t parseDisciplineNetDecl();
+
+  // ---- parser_decl.cpp ----------------------------------------------------------------------
+  uint32_t parseAttributes();                       // at `(*`; 0 if there is none
+  uint32_t withAttributes(uint32_t attrs, uint32_t node) { return attrs ? addNode(NodeKind::Attributed, ast_.nodes.at<Ast::MainToken>(attrs), attrs, node) : node; }
+  void skipAttributes();                            // attributes where the tree has no place for them
+  uint32_t parseRange();                            // [msb : lsb]
+  // name [dimensions] [= value] {, ...}: pushes one Ident or Declarator per name. Returns
+  // false after a syntax error (already reported).
+  bool parseDeclarators(bool allowInit);
+  uint32_t parseStrength();                         // at `(`; the caller has checked isStrengthAhead()
+  bool isStrengthAhead() const;                     // `(` followed by a strength keyword
+  uint32_t parseDelay();                            // at `#`: #value | #(v [, v [, v]])
+  uint32_t parseDelayValue();                       // number | identifier | ( mintypmax )
+  uint32_t parsePortDecl(bool inHeader);            // input|output|inout ...
+  uint32_t parseNetOrRegDecl();                     // wire, tri, ..., trireg, reg
+  uint32_t parseVarDecl();                          // integer, real, time, realtime
+  uint32_t parseEventDecl();
+  uint32_t parseGenvarDecl();
+  uint32_t parseParamGroup(bool inPortList);        // parameter | localparam | specparam
+  uint32_t parseParamAssignment(bool specparam);
+  uint32_t parseFunction(uint32_t analogTok = kNone32);
+  uint32_t parseTask();
+  static bool startsBlockItemDecl(TK k);            // a declaration that may open a block, a function or a task
+  bool atBlockItemDecl() const { return startsBlockItemDecl(peekPastAttributes()); }
+  uint32_t parseBlockItemDecl();
+
+  // ---- parser_inst.cpp ----------------------------------------------------------------------
+  uint32_t parseInstance();                         // module or UDP instance(s)
+  uint32_t parseInstanceBody(bool nameOptional);
+  uint32_t parseParamAssigns();                     // at `#`
+  uint32_t parseGateInst();
+  uint32_t parseContinuousAssign();
+  uint32_t parseDefparam();
+  uint32_t parseGenerateRegion();
+  uint32_t parseGenerateBlock();                    // an item, begin ... end, or `;`
+  uint32_t parseGenFor();
+  uint32_t parseGenIf();
+  uint32_t parseGenCase();
+  uint32_t parsePrimitive();
+  uint32_t parseSpecify();
+  uint32_t parseSpecifyItem();
+  uint32_t parsePathDecl();
+  uint32_t parsePathTerms(TK stop1, TK stop2);
+  uint32_t parseSpecifyTerminal();
+  uint32_t parseTimingCheck();
+  uint32_t parseConfig();
+
+  // ---- parser_stmt.cpp ----------------------------------------------------------------------
+  uint32_t parseStatement();                        // EXTEND(syntax): a new statement gets a `case` there
+  uint32_t parseStatementNoAttrs();
+  uint32_t parseBlock(bool parallel);
+  uint32_t parseCase();
+  uint32_t parseFor();
+  uint32_t parseEventControl();                     // at `@`
+  uint32_t parseAssignOrCall();                     // a statement that starts with a name or `{`
+  uint32_t parseAssignRhs();                        // [delay or event control] expression
+  uint32_t parseVariableAssignment();               // lvalue = expression  (for, generate for, assign, force)
+
+  // ---- parser_expr.cpp ----------------------------------------------------------------------
+  uint32_t parseExpr();
+  uint32_t parseBinary(uint8_t minPrec);
+  uint32_t parseBinaryFrom(uint32_t lhs, uint8_t minPrec);
+  uint32_t parseUnary();
+  uint32_t parsePrimary();
+  uint32_t parsePostfix(uint32_t base);             // selects, members and calls after a name
+  uint32_t parseNumber();
+  uint32_t parseConcat();
+  uint32_t parseMinTypMax();                        // expr [: expr : expr]
+  uint32_t parseLvalue();                           // a name with selects, or a concatenation of lvalues
+  void parseCallArgs(uint32_t open);                // pushes the arguments; consumes the `)`
+
+  const TokenStream& ts_;
+  const SourceManager& sm_;
+  Language lang_;
+  DiagSink& diags_;
+  Ast& ast_;
+  const TK* k_;
+  uint32_t n_;
+  uint32_t pos_ = 0;
+  uint32_t depth_ = 0;
+  bool muted_ = false;
+  bool languageReported_ = false;   // the current module item already got a VA0207
+  bool inTimingCheck_ = false;      // `&&&` separates a timing-check event from its condition
+  DiagSink mutedSink_;
+  std::vector<uint32_t> scratch_;   // child lists under construction (one buffer for the whole parse)
+};
+
+// Synchronisation sets, built at compile time.
+namespace parser_sets {
+using TK = TokenKind;
+inline constexpr TokenSet kItemStart{TK::KwModule, TK::KwMacromodule, TK::KwNature, TK::KwDiscipline, TK::KwPrimitive, TK::KwConfig};
+inline constexpr TokenSet kModuleItemStart{
+    TK::KwEndmodule, TK::KwModule,    TK::KwMacromodule, TK::KwNature,   TK::KwDiscipline, TK::KwPrimitive, TK::KwConfig,
+    TK::KwInput,     TK::KwOutput,    TK::KwInout,       TK::KwParameter, TK::KwLocalparam, TK::KwReal,      TK::KwInteger,
+    TK::KwWire,      TK::KwReg,       TK::KwBranch,      TK::KwAnalog,   TK::KwAssign,     TK::KwAlways,    TK::KwInitial,
+    TK::KwTime,      TK::KwRealtime,  TK::KwEvent,       TK::KwGenvar,   TK::KwFunction,   TK::KwTask,      TK::KwGenerate,
+    TK::KwEndgenerate, TK::KwDefparam, TK::KwSpecify,    TK::KwSpecparam, TK::KwTri,       TK::KwSupply0,   TK::KwSupply1};
+inline constexpr TokenSet kStmtStop{TK::KwEnd,        TK::KwEndmodule, TK::KwElse,       TK::KwModule,       TK::KwMacromodule, TK::KwNature,
+                                    TK::KwDiscipline, TK::KwJoin,      TK::KwEndcase,    TK::KwEndfunction,  TK::KwEndtask,     TK::KwEndgenerate,
+                                    TK::KwEndspecify, TK::KwEndprimitive, TK::KwEndtable, TK::KwEndconfig,   TK::KwPrimitive,   TK::KwConfig};
+// Tokens a failed statement must leave for its caller (they end the enclosing construct).
+inline constexpr TokenSet kBlockClosers{TK::KwEnd,        TK::KwEndmodule, TK::KwModule,      TK::KwMacromodule,  TK::KwNature,
+                                        TK::KwDiscipline, TK::KwJoin,      TK::KwEndcase,     TK::KwEndfunction,  TK::KwEndtask,
+                                        TK::KwEndgenerate, TK::KwEndspecify, TK::KwEndprimitive, TK::KwEndtable,  TK::KwEndconfig,
+                                        TK::KwPrimitive,  TK::KwConfig};
+// Drive and charge strengths (IEEE 1364-2005 A.2.2.2).
+inline constexpr TokenSet kStrengthKw{TK::KwSupply0, TK::KwSupply1, TK::KwStrong0, TK::KwStrong1, TK::KwPull0, TK::KwPull1, TK::KwWeak0,
+                                      TK::KwWeak1,   TK::KwHighz0,  TK::KwHighz1,  TK::KwSmall,   TK::KwMedium, TK::KwLarge};
+// Net types (A.2.2.1) and the variable type `reg`: the keywords a WireDecl starts with.
+inline constexpr TokenSet kNetTypeKw{TK::KwWire, TK::KwTri,    TK::KwTri0,    TK::KwTri1,    TK::KwTriand, TK::KwTrior, TK::KwTrireg,
+                                     TK::KwWand, TK::KwWor,    TK::KwSupply0, TK::KwSupply1, TK::KwUwire};
+// Gate and switch primitives (A.3.4).
+inline constexpr TokenSet kGateKw{TK::KwAnd,    TK::KwNand,   TK::KwOr,     TK::KwNor,      TK::KwXor,      TK::KwXnor,     TK::KwBuf,
+                                  TK::KwNot,    TK::KwBufif0, TK::KwBufif1, TK::KwNotif0,   TK::KwNotif1,   TK::KwNmos,     TK::KwPmos,
+                                  TK::KwRnmos,  TK::KwRpmos,  TK::KwCmos,   TK::KwRcmos,    TK::KwTran,     TK::KwRtran,    TK::KwTranif0,
+                                  TK::KwTranif1, TK::KwRtranif0, TK::KwRtranif1, TK::KwPullup, TK::KwPulldown};
+}  // namespace parser_sets
+
+}  // namespace vams

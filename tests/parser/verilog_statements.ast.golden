@@ -1,0 +1,283 @@
+(root
+  (module stmts
+    (signal reg
+      (bounds
+        (int 7)
+        (int 0))
+      (ident a)
+      (ident b)
+      (ident c))
+    (signal reg
+      (ident clk)
+      (ident en))
+    (var integer
+      (ident i))
+    (event-decl
+      (ident ev))
+    (initial
+      (block
+        (label named)
+        (var integer
+          (ident local_i))
+        (signal reg
+          (bounds
+            (int 3)
+            (int 0))
+          (ident tmp))
+        (assign
+          (ident a)
+          (int 1))
+        (nb-assign
+          (ident b)
+          (ident a))
+        (assign
+          (ident a)
+          (intra
+            (delay
+              (int 5))
+            (ident b)))
+        (nb-assign
+          (ident b)
+          (intra
+            (events
+              (event posedge
+                (ident clk)))
+            (ident a)))
+        (assign
+          (ident c)
+          (intra
+            (repeat-event
+              (int 3)
+              (events
+                (event negedge
+                  (ident clk))))
+            (ident a)))
+        (assign
+          (concat
+            (ident a)
+            (select :
+              (ident b)
+              (int 3)
+              (int 0)))
+          (sized 'h123 12))
+        (delay-stmt
+          (int 10)
+          (assign
+            (ident a)
+            (int 2)))
+        (delay-stmt
+          (min-typ-max
+            (int 1)
+            (int 2)
+            (int 3))
+          (assign
+            (ident b)
+            (int 3)))
+        (event-stmt
+          (events
+            (event posedge
+              (ident clk))
+            (event negedge
+              (ident en)))
+          (assign
+            (ident c)
+            (int 4)))
+        (event-stmt
+          (events
+            (event a
+              (ident a))
+            (event b
+              (ident b)))
+          (block))
+        (event-stmt
+          (events)
+          (assign
+            (ident c)
+            (ident a)))
+        (event-stmt
+          (events)
+          (assign
+            (ident c)
+            (ident b)))
+        (event-stmt
+          (events
+            (event ev
+              (ident ev)))
+          (assign
+            (ident c)
+            (int 5)))
+        (wait
+          (ident en)
+          (assign
+            (ident a)
+            (int 6)))
+        (trigger
+          (ident ev))
+        (disable
+          (ident named))
+        (proc-assign
+          (ident a)
+          (ident b))
+        (deassign
+          (ident a))
+        (force
+          (ident b)
+          (ident c))
+        (release
+          (ident b))
+        (task-enable
+          (call $display
+            (string "a=%d")
+            (ident a)
+            (empty)
+            (ident b)))
+        (task-enable
+          (call $finish))
+        (task-enable
+          (call do_it))
+        (task-enable
+          (call do_it2
+            (ident a)
+            (ident b)))
+        (task-enable
+          (hier-call
+            (member do_it
+              (ident stmts))))
+        (task-enable
+          (hier-call
+            (member t
+              (member u
+                (ident top)))
+            (int 1)))))
+    (always
+      (delay-stmt
+        (int 5)
+        (assign
+          (ident clk)
+          (unary ~
+            (ident clk)))))
+    (always
+      (events
+        (event posedge
+          (ident clk)))
+      (block
+        (if-else
+          (ident en)
+          (nb-assign
+            (ident a)
+            (binary +
+              (ident a)
+              (int 1)))
+          (if-else
+            (unary !
+              (ident en))
+            (nb-assign
+              (ident a)
+              (int 0))
+            (block)))
+        (case case
+          (ident a)
+          (case-item
+            (sized 'd0 8)
+            (sized 'd1 8)
+            (assign
+              (ident b)
+              (int 1)))
+          (case-item
+            (sized 'd2 8)
+            (block
+              (assign
+                (ident b)
+                (int 2))))
+          (default
+            (assign
+              (ident b)
+              (int 0))))
+        (case casex
+          (ident a)
+          (case-item
+            (sized 'b1xxx_xxxx 8)
+            (assign
+              (ident c)
+              (int 1)))
+          (default
+            (assign
+              (ident c)
+              (int 0))))
+        (case casez
+          (ident a)
+          (case-item
+            (sized 'b0???_???? 8)
+            (assign
+              (ident c)
+              (int 2))))
+        (for
+          (assign
+            (ident i)
+            (int 0))
+          (binary <
+            (ident i)
+            (int 8))
+          (assign
+            (ident i)
+            (binary +
+              (ident i)
+              (int 1)))
+          (assign
+            (index
+              (ident a)
+              (ident i))
+            (index
+              (ident b)
+              (binary -
+                (int 7)
+                (ident i)))))
+        (while
+          (binary >
+            (ident i)
+            (int 0))
+          (assign
+            (ident i)
+            (binary -
+              (ident i)
+              (int 1))))
+        (repeat
+          (int 4)
+          (event-stmt
+            (events
+              (event posedge
+                (ident clk)))
+            (block)))
+        (forever
+          (delay-stmt
+            (int 1)
+            (assign
+              (ident clk)
+              (unary ~
+                (ident clk)))))))
+    (initial
+      (fork
+        (label par)
+        (delay-stmt
+          (int 1)
+          (assign
+            (ident a)
+            (int 1)))
+        (block
+          (delay-stmt
+            (int 2)
+            (assign
+              (ident b)
+              (int 2))))))
+    (attributed
+      (attributes
+        (attr-spec full_case)
+        (attr-spec parallel_case
+          (int 1)))
+      (initial
+        (attributed
+          (attributes
+            (attr-spec stmt_attr))
+          (assign
+            (ident a)
+            (int 0)))))))

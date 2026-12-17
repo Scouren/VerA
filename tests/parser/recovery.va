@@ -23,7 +23,7 @@ module second;
 endmodule
 module third;
   analog begin
-    real z;                           //~ ERROR VA0208
+    z = ;                             //~ ERROR VA0202
 // The file ends inside the block and the module: both are reported at the end of file.
 //~? ERROR VA0201 expected `end`
 //~? ERROR VA0201 expected `endmodule`

@@ -1,0 +1,272 @@
+(root
+  (module exprs
+    (signal wire
+      (bounds
+        (int 7)
+        (int 0))
+      (ident a)
+      (ident b)
+      (ident c))
+    (signal wire
+      (bounds
+        (int 7)
+        (int 0))
+      (declarator m
+        (bounds
+          (int 0)
+          (int 3))))
+    (signal wire
+      (declarator y01
+        (binary ||
+          (ident a)
+          (binary &&
+            (ident b)
+            (binary |
+              (ident c)
+              (binary ^
+                (ident a)
+                (binary &
+                  (ident b)
+                  (binary ==
+                    (ident c)
+                    (binary <
+                      (ident a)
+                      (binary <<
+                        (ident b)
+                        (binary +
+                          (ident c)
+                          (binary *
+                            (ident a)
+                            (binary **
+                              (ident b)
+                              (ident c))))))))))))))
+    (signal wire
+      (declarator y02
+        (binary **
+          (binary **
+            (ident a)
+            (ident b))
+          (ident c))))
+    (signal wire
+      (declarator y03
+        (binary -
+          (binary -
+            (ident a)
+            (ident b))
+          (ident c))))
+    (signal wire
+      (declarator y04
+        (ternary
+          (ident a)
+          (ident b)
+          (ternary
+            (ident c)
+            (ident a)
+            (ident b)))))
+    (signal wire
+      (declarator y05
+        (binary ^~
+          (binary ~^
+            (binary !==
+              (binary ===
+                (ident a)
+                (ident b))
+              (ident c))
+            (ident a))
+          (ident b))))
+    (signal wire
+      (declarator y06
+        (binary <<
+          (binary >>
+            (binary <<<
+              (binary >>>
+                (ident a)
+                (int 1))
+              (int 2))
+            (int 3))
+          (int 4))))
+    (signal wire
+      (declarator y07
+        (binary |
+          (binary |
+            (binary |
+              (unary &
+                (ident a))
+              (binary ^
+                (binary ^
+                  (unary ~&
+                    (ident b))
+                  (binary &
+                    (unary |
+                      (ident c))
+                    (unary ~|
+                      (ident a))))
+                (unary ^
+                  (ident b))))
+            (unary ~^
+              (ident c)))
+          (unary ^~
+            (ident a)))))
+    (signal wire
+      (declarator y08
+        (binary +
+          (binary -
+            (binary +
+              (unary -
+                (ident a))
+              (unary !
+                (ident b)))
+            (unary ~
+              (ident c)))
+          (ident a))))
+    (signal wire
+      (declarator y09
+        (binary &&&
+          (ident a)
+          (unary &&&
+            (ident b)))))
+    (signal wire
+      (declarator y10
+        (binary <
+          (ident a)
+          (ident b))))
+    (signal wire
+      (bounds
+        (int 7)
+        (int 0))
+      (declarator n1
+        (binary +
+          (binary +
+            (binary +
+              (binary +
+                (binary +
+                  (binary +
+                    (binary +
+                      (binary +
+                        (sized 'hFF 8)
+                        (based 'b1x0z))
+                      (sized 'sd 3 4))
+                    (sized 'hdead_beef 16))
+                  (based 'dz))
+                (int 12))
+              (real 1.5))
+            (real 2.0e-3))
+          (int 1_000))))
+    (signal wire
+      (bounds
+        (int 7)
+        (int 0))
+      (declarator n2
+        (concat
+          (ident a)
+          (select :
+            (ident b)
+            (int 3)
+            (int 0))
+          (replicate
+            (int 2)
+            (concat
+              (ident c)))
+          (replicate
+            (concat
+              (sized 'b10 2))
+            (concat
+              (index
+                (ident a)
+                (int 0))))
+          (string "str"))))
+    (signal wire
+      (bounds
+        (int 7)
+        (int 0))
+      (declarator n3
+        (binary +
+          (binary +
+            (binary +
+              (binary +
+                (binary +
+                  (index
+                    (ident a)
+                    (int 3))
+                  (select :
+                    (ident a)
+                    (int 7)
+                    (int 4)))
+                (select +:
+                  (ident a)
+                  (int 0)
+                  (int 4)))
+              (select -:
+                (ident a)
+                (int 7)
+                (int 4)))
+            (index
+              (index
+                (ident m)
+                (int 1))
+              (int 2)))
+          (select :
+            (index
+              (ident m)
+              (int 2))
+            (int 3)
+            (int 0)))))
+    (signal wire
+      (bounds
+        (int 7)
+        (int 0))
+      (declarator n4
+        (binary +
+          (binary +
+            (binary +
+              (binary +
+                (binary +
+                  (binary +
+                    (member a
+                      (ident exprs))
+                    (index
+                      (member sig
+                        (member u1
+                          (ident top)))
+                      (int 2)))
+                  (call f
+                    (ident a)
+                    (ident b)))
+                (hier-call
+                  (member g
+                    (member u1
+                      (ident top)))
+                  (ident c)))
+              (call $clog2
+                (int 8)))
+            (call $time))
+          (call $signed
+            (ident a)))))
+    (signal wire
+      (bounds
+        (int 7)
+        (int 0))
+      (declarator n5
+        (binary +
+          (binary *
+            (binary +
+              (ident a)
+              (ident b))
+            (min-typ-max
+              (int 1)
+              (int 2)
+              (int 3)))
+          (call f
+            (ident a)))))
+    (signal wire
+      (bounds
+        (int 7)
+        (int 0))
+      (declarator n6
+        (attributed
+          (attributes
+            (attr-spec op_attr
+              (int 1)))
+          (binary +
+            (ident a)
+            (ident b)))))))

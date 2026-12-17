@@ -7,7 +7,7 @@
 // value tagged with when it is first known, and the vector packs. With three unknowns
 // the forward-mode tangents come in threes, which is what the packer lines up.
 `include "disciplines.vams"
-module tri(a, b, c);
+module tri3(a, b, c);
   inout a, b, c;
   electrical a, b, c;
   parameter real g = 1m from (0:inf);

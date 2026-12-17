@@ -1,4 +1,4 @@
-module tri  nets(a, b, c)  params(g=0.001, is=1e-14)  states(0)
+module tri3  nets(a, b, c)  params(g=0.001, is=1e-14)  states(0)
   b0:
     %0 = const 0
     %1 = potential a, b

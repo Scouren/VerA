@@ -45,28 +45,69 @@ struct Amir {
   std::vector<AmirModule> modules;
 };
 
+// What the simplifier may assume about real arithmetic.
+enum class FpModel : uint8_t {
+  Exact,   // IEEE 754: a rewrite must give the same bits for every input, infinities, NaN and -0.0 included
+  Fast     // the --fast-math permission: no NaN, no infinity, and the sign of a zero does not matter
+};
+
 // Emits AMIR instructions with optional on-the-fly simplification (constant folding and
 // algebraic identities), on top of the CSE of ir::Builder. Instruction 0 is always
 // `const 0`: it dominates everything and serves as the initial value of variables and
 // as the zero of derivatives.
+//
+// The simplifier is exact: under FpModel::Exact (the default) every rewrite yields the
+// bits the interpreter computes for the unsimplified instruction, for every input.
+//   always:        an operation on constants is folded with evalArith / evalBuiltin, the
+//                  interpreter's own functions (1 / 0 becomes the infinity it is);
+//                  x * 1, 1 * x, x / 1, pow(x, 1) -> x;   x * -1, x / -1 -> neg x;
+//                  x - 0, x + -0, -0 + x -> x;   neg(neg x) -> x;
+//                  select on a constant, select and phi of equal arms;
+//                  logic with a constant or repeated operand, `x != 0` under a logic op.
+//   with a proof:  x + 0, 0 + x, x - -0 -> x   needs "x is not -0.0" (-0 + 0 is +0);
+//                  x * 0 -> 0                  needs "x is finite and not negative"
+//                  (inf * 0 and NaN * 0 are NaN, -1 * 0 is -0). facts() is the prover.
+//   FpModel::Fast: the last two without a proof.
+// Never: x - x, x / x, 0 / x, x == x and the like.
 class AmirBuilder {
  public:
-  AmirBuilder(AmirModule& m, bool simplify);
+  AmirBuilder(AmirModule& m, bool simplify, FpModel fp = FpModel::Exact);
   uint32_t zero() const { return 0; }
   uint32_t constant(double v, Type type = Type::Real);
-  // Value-producing instruction; may return an existing equivalent value.
-  uint32_t value(AOp op, Type type, uint32_t a = kNone32, uint32_t b = kNone32, uint32_t c = kNone32, uint32_t origin = 0);
+  // Value-producing instruction; may return an existing equivalent value. `flags` are
+  // ir::Inst::flags of a newly created instruction (ir::kTangent: see ir_core.h).
+  uint32_t value(AOp op, Type type, uint32_t a = kNone32, uint32_t b = kNone32, uint32_t c = kNone32, uint32_t origin = 0,
+                 uint16_t flags = 0);
   // Effects and terminators: always appended.
   uint32_t effect(AOp op, uint32_t a = kNone32, uint32_t b = kNone32, uint32_t c = kNone32, uint32_t origin = 0);
   uint32_t startBlock(uint32_t p0 = kNone32, uint32_t p1 = kNone32) { return b_.startBlock(p0, p1); }
   uint32_t currentBlock() const { return b_.currentBlock(); }
   ir::Inst& inst(uint32_t id) { return m_.body.insts[id]; }
-  bool isConst(uint32_t id, double* v = nullptr) const;
+  bool isConst(uint32_t id, double* v = nullptr) const {
+    if (id >= m_.body.insts.size()) return false;   // kNone32 included
+    const ir::Inst& i = m_.body.insts[id];
+    if (static_cast<AOp>(i.op) != AOp::Const) return false;
+    if (v) *v = m_.consts[i.a];
+    return true;
+  }
+
+  // What is known about a value from its structure alone, for every input.
+  enum Fact : uint8_t {
+    kFinite = 1,       // neither an infinity nor a NaN
+    kSignClear = 2,    // if it is not a NaN, its sign bit is clear (so it is not -0.0)
+    kNotNegZero = 4,   // it is not -0.0
+    kBoolean = 8       // it is +0.0 or 1.0
+  };
+  uint8_t facts(uint32_t id, int depth = 4) const;
 
  private:
+  uint32_t simplified(AOp op, Type type, uint32_t& a, uint32_t& b, uint32_t& c, uint16_t flags);
+  uint32_t truth(uint32_t id, uint16_t flags);   // `id != 0` as a boolean value
   AmirModule& m_;
   ir::Builder b_;
   bool simplify_;
+  FpModel fp_;
+  FlatIndex constIndex_;   // bit pattern of a constant -> its index in m_.consts
 };
 
 // Value of a unary/binary arithmetic, comparison or logic op. The single definition of
@@ -80,6 +121,7 @@ uint64_t fingerprint(const AmirModule& m);
 // ---- passes (defs/passes.def) --------------------------------------------------------------
 struct PassContext {
   DiagSink& diags;
+  FpModel fp = FpModel::Exact;   // what `simplify` may assume (Fast: only on an explicit --fast-math)
 };
 #define PASS(name, cli, enabled) void run##name(AmirModule& m, PassContext& ctx);
 #include "vams/defs/passes.def"

@@ -1,0 +1,23 @@
+//@ check: numeric
+//@ revisions: positive negative middle
+//@[positive] eval: a=0.9 b=0.1
+//@[negative] eval: a=-0.4 b=0.3
+//@[middle] eval: a=0.35 b=0.3
+// Derivatives through `?:`, `&&` and `||` lowered as control flow: the tangents of the
+// selected operand flow through the phi at the merge. Checked on both sides of every
+// condition; ln(v) and sqrt(v) are only evaluated where they are defined.
+`include "disciplines.vams"
+module shortcircuit(a, b);
+  inout a, b;
+  electrical a, b;
+  parameter real p = 0.25;
+  real v, y;
+  analog begin
+    v = V(a, b);
+    y = v > 0 ? ln(v) * v : exp(v) - 1.0;
+    if (v > 0.1 && sqrt(v) < 0.8) y = y + 2.0 * v * v;
+    if (v < -0.5 || exp(v) > 1.0 + p) y = y * (1.0 + v);
+    I(a, b) <+ y + (v > p ? sqrt(v - p) : (v < 0 ? tanh(v) : v * v));
+    I(a, b) <+ ddt(v > 0.5 ? v * v : 0.25 * v * (1.0 + 2.0 * v));
+  end
+endmodule

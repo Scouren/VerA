@@ -1,0 +1,27 @@
+//@ check: backend
+//@ revisions: mid zero_linear zero_square negative_base o0
+//@[mid] eval: a=0.5 b=0.3
+//@[zero_linear] eval: a=0 b=0.3 p=1
+//@[zero_square] eval: a=0 b=0.3 p=2
+//@[negative_base] eval: a=-0.7 b=0.3 p=3 n=2
+//@[o0] eval: a=0 b=0.3 p=1
+//@[o0] args: -O0
+// The one-pow derivative in generated code: the scalar kernel and the SIMD batch kernel
+// against the interpreter, at an ordinary point and at the guarded ones (a base of
+// exactly 0, where the slope comes from a select and the discarded quotient is 0 / 0;
+// a negative base with an integer exponent).
+`include "disciplines.vams"
+module powers(a, b);
+  inout a, b;
+  electrical a, b;
+  parameter real p = 1.5;
+  parameter real n = 3.0;
+  parameter real k = 1.7;
+  real x;
+  analog begin
+    x = V(a);
+    I(a) <+ pow(x, p) + x ** n;
+    I(a, b) <+ pow(x, 2.0) + x ** 3.0 + pow(x * x + 1.0, 0.5 * p);
+    I(b) <+ pow(k, V(b)) + pow(1.0 + V(b) * V(b), V(a, b)) + 2.0 ** V(a);
+  end
+endmodule

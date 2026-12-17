@@ -1,0 +1,5 @@
+`ifndef DEFS_VAMS
+`define DEFS_VAMS
+`define GMIN 1e-12
+included_token;
+`endif

@@ -1,0 +1,13 @@
+//@ check: backend
+//@ eval: a=1.25 b=0.25
+//@ args: --freeze-params
+// --freeze-params: the generated code no longer reads its parameters, and still agrees
+// with the interpreter at the default values.
+`include "disciplines.vams"
+module rdiv(a, b);
+  inout a, b;
+  electrical a, b;
+  parameter real r1 = 1k from (0:inf);
+  parameter real r2 = 3k from (0:inf);
+  analog I(a, b) <+ V(a, b) / (r1 + r2) + V(a, b) * V(a, b) / (r1 * r2);
+endmodule

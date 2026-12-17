@@ -1,0 +1,9 @@
+//@ stage: lex
+// The lexer reports each problem and keeps going.
+module m;
+  x = 3 ' 4;          //~ ERROR VA0001
+  r = 12ohm;          //~ ERROR VA0004
+  s = "never closed;  //~ ERROR VA0002
+  t = 1e;             //~ ERROR VA0004
+endmodule
+/* this comment runs to the end of the file  //~ ERROR VA0003

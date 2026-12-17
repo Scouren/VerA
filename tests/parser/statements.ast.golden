@@ -1,0 +1,90 @@
+(root
+  (nature Current
+    (attr units
+      (string "A"))
+    (attr access
+      (ident I))
+    (attr abstol
+      (real 1e-12)))
+  (nature Voltage
+    (attr units
+      (string "V"))
+    (attr access
+      (ident V))
+    (attr abstol
+      (real 1e-6)))
+  (discipline electrical
+    (bind potential Voltage)
+    (bind flow Current))
+  (nature Temperature
+    (attr units
+      (string "K"))
+    (attr access
+      (ident Temp))
+    (attr abstol
+      (real 1e-4)))
+  (nature Power
+    (attr units
+      (string "W"))
+    (attr access
+      (ident Pwr))
+    (attr abstol
+      (real 1e-9)))
+  (discipline thermal
+    (bind potential Temperature)
+    (bind flow Power))
+  (module m
+    (ports
+      (ident p)
+      (ident n))
+    (port inout
+      (ident p)
+      (ident n))
+    (net electrical
+      (ident p)
+      (ident n))
+    (var real
+      (ident v))
+    (analog
+      (block
+        (assign
+          (ident v)
+          (call V
+            (ident p)
+            (ident n)))
+        (if-else
+          (binary >
+            (ident v)
+            (int 0))
+          (contrib
+            (call I
+              (ident p)
+              (ident n))
+            (ident v))
+          (if-else
+            (binary <
+              (ident v)
+              (unary -
+                (int 1)))
+            (block
+              (contrib
+                (call I
+                  (ident p)
+                  (ident n))
+                (unary -
+                  (ident v)))
+              (block))
+            (contrib
+              (call I
+                (ident p)
+                (ident n))
+              (int 0))))
+        (contrib
+          (call V
+            (ident p)
+            (ident n))
+          (binary *
+            (call I
+              (ident p)
+              (ident n))
+            (int 2)))))))

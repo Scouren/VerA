@@ -1,0 +1,27 @@
+//@ dump: amir
+//@ args: --passes=simplify,dce
+// Constant folding, algebraic identities and common-subexpression elimination.
+`include "disciplines.vams"
+module m(a, b);
+  inout a, b;
+  electrical a, b;
+  real x;
+  analog begin
+    x = (2 + 3) * 4.0;
+    I(a, b) <+ x * V(a, b) * 1.0 + 0.0;
+    I(a, b) <+ sqrt(16.0) * (V(a, b) + V(a, b)) + V(a, b) * 0.0;
+  end
+endmodule
+// (2 + 3) * 4.0 folds to 20, sqrt(16.0) to 4, `* 1.0` and `+ 0.0` disappear, the
+// multiplication by 0.0 is removed, and V(a, b) is read once.
+// CHECK-NOT: sqrt
+// CHECK-NOT: itor
+// CHECK: const 20
+// CHECK: %[[#]] = potential a, b
+// CHECK-NOT: potential
+// CHECK: = mul %[[#]], %[[#]]
+// CHECK-NEXT: contrib_flow a, b, %[[#]]
+// CHECK-NEXT: = add %[[#]], %[[#]]
+// CHECK-NEXT: = mul %[[#]], %[[#]]
+// CHECK-NEXT: contrib_flow a, b, %[[#]]
+// CHECK-NEXT: ret

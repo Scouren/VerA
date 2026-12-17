@@ -1,0 +1,30 @@
+//@ dump: amir
+//@ args: --passes=none
+// The raw lowering, before any pass: one instruction per operation, `%0` is the zero
+// every variable starts from, and contributions are the only effects.
+`include "disciplines.vams"
+module rc(a, b);
+  inout a, b;
+  electrical a, b;
+  parameter real r = 1k;
+  parameter real c = 1p;
+  real q;
+  analog begin
+    q = c * V(a, b);
+    I(a, b) <+ V(a, b) / r;
+    I(a, b) <+ ddt(q);
+  end
+endmodule
+// CHECK: module rc nets(a, b) params(r=1000, c=1e-12) states(1)
+// CHECK: b0:
+// CHECK-NEXT: %0 = const 0
+// CHECK-NEXT: %1 = param c
+// CHECK-NEXT: %2 = potential a, b
+// CHECK-NEXT: %3 = mul %1, %2
+// CHECK-NEXT: %4 = param r
+// CHECK-NEXT: %5 = div %2, %4
+// CHECK-NEXT: contrib_flow a, b, %5
+// CHECK-NEXT: %7 = ddt %3, state0
+// CHECK-NEXT: contrib_flow a, b, %7
+// CHECK-NEXT: ret
+// CHECK-NOT: jac_

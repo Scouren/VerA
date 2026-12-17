@@ -1,0 +1,177 @@
+cmake_minimum_required(VERSION 3.16)
+project(vamsc LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 23)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+if(NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE Release)
+endif()
+
+option(VAMS_SANITIZE "Build with AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
+option(VAMS_FUZZ "Build libFuzzer targets (requires clang)" OFF)
+
+# -Werror=switch is load-bearing: exhaustive switches over the enums generated from the
+# .def tables are how the compiler tells you every place a new table row must be handled.
+add_compile_options(-Wall -Wextra -Wpedantic -Werror=switch -Werror=return-type)
+if(VAMS_SANITIZE)
+  # C++ only: the runtime library (C) is linked into generated programs by a plain `cc`.
+  add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-fsanitize=address,undefined> -fno-omit-frame-pointer -g)
+  add_link_options(-fsanitize=address,undefined)
+endif()
+# Toolchain note. The code is C++23 and uses std::expected. GCC 13+ works as is; so does
+# Clang 19+. Clang 17/18 paired with GCC's libstdc++ hides <expected> because it reports
+# an older __cpp_concepts value than libstdc++ asks for, although it implements what is
+# needed; announcing the newer value is the usual remedy.
+if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 19)
+  add_compile_options(-D__cpp_concepts=202002L -Wno-builtin-macro-redefined)
+endif()
+find_package(Threads REQUIRED)
+
+# --- build-time generation: docs/diag/*.md -> vams_diag_explain.inc ------------------
+add_executable(embed_docs tools/gen/embed_docs.cpp)
+file(GLOB DIAG_DOCS CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/docs/diag/*.md)
+set(GEN_DIR ${CMAKE_BINARY_DIR}/gen)
+file(MAKE_DIRECTORY ${GEN_DIR})
+add_custom_command(
+  OUTPUT ${GEN_DIR}/vams_diag_explain.inc
+  COMMAND embed_docs ${CMAKE_SOURCE_DIR}/docs/diag ${GEN_DIR}/vams_diag_explain.inc
+  COMMAND ${CMAKE_COMMAND} -E touch ${GEN_DIR}/vams_diag_explain.inc
+  DEPENDS embed_docs ${DIAG_DOCS}
+  COMMENT "Embedding docs/diag/*.md")
+add_custom_target(vams_gen DEPENDS ${GEN_DIR}/vams_diag_explain.inc)
+
+# --- the compiler as a library: every tool and every test links this -------------------
+file(GLOB_RECURSE VAMS_SOURCES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/src/*.cpp)
+list(FILTER VAMS_SOURCES EXCLUDE REGEX "/src/simd/kernels\\.cpp$")
+add_library(vams STATIC ${VAMS_SOURCES})
+target_include_directories(vams PUBLIC include ${GEN_DIR})
+target_link_libraries(vams PUBLIC Threads::Threads)
+add_dependencies(vams vams_gen)
+
+# --- SIMD kernels: one source file, one object per instruction set ----------------------
+# src/simd/kernels.cpp is written against base/simd.h and takes its register width from
+# the -m flags it is compiled with. The variants are chosen between at start-up
+# (src/simd/dispatch.cpp), so the binary uses AVX-512 where the CPU has it and still
+# runs on a baseline x86-64. Other architectures get one variant at their baseline.
+function(vams_simd_variant name)
+  add_library(vams_simd_${name} OBJECT src/simd/kernels.cpp)
+  target_include_directories(vams_simd_${name} PRIVATE include)
+  target_compile_definitions(vams_simd_${name} PRIVATE VAMS_SIMD_VARIANT=${name})
+  target_compile_options(vams_simd_${name} PRIVATE ${ARGN})
+  target_sources(vams PRIVATE $<TARGET_OBJECTS:vams_simd_${name}>)
+  string(TOUPPER ${name} upper)
+  target_compile_definitions(vams PRIVATE VAMS_SIMD_HAVE_${upper})
+endfunction()
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64")
+  vams_simd_variant(sse2)
+  vams_simd_variant(avx2 -mavx2 -mbmi -mbmi2 -mpopcnt)
+  # Clang older than 19 with libstdc++ 13 cannot compile 512-bit byte comparisons of
+  # <experimental/simd>; probe instead of assuming.
+  include(CheckCXXSourceCompiles)
+  set(VAMS_AVX512_FLAGS -mavx512f -mavx512bw -mavx512vl -mavx512dq -mbmi -mbmi2 -mpopcnt)
+  string(REPLACE ";" " " CMAKE_REQUIRED_FLAGS "-std=c++23;${VAMS_AVX512_FLAGS}")
+  check_cxx_source_compiles("#include <experimental/simd>
+    int main() { std::experimental::native_simd<unsigned char> a(1), b(2); return (int)(a < b).__to_bitset().to_ullong(); }" VAMS_SIMD_AVX512_COMPILES)
+  unset(CMAKE_REQUIRED_FLAGS)
+  if(VAMS_SIMD_AVX512_COMPILES)
+    vams_simd_variant(avx512 ${VAMS_AVX512_FLAGS})
+  else()
+    message(STATUS "vamsc: this compiler cannot build the AVX-512 kernels; AVX2 is the widest variant")
+  endif()
+else()
+  vams_simd_variant(native)
+endif()
+
+# --- LLVM: the back end links the LLVM shared library and uses its C API --------------------
+# The C API is ABI-stable, so any LLVM >= 18 works. Headers are optional: without
+# llvm-dev installed, include/vams/backend/llvm_c.h declares what is used.
+set(VAMS_LLVM_LIBRARY "" CACHE FILEPATH "libLLVM shared library (found automatically when empty)")
+if(NOT VAMS_LLVM_LIBRARY)
+  find_program(VAMS_LLVM_CONFIG NAMES llvm-config llvm-config-20 llvm-config-19 llvm-config-18)
+  set(VAMS_LLVM_HINTS "")
+  if(VAMS_LLVM_CONFIG)
+    execute_process(COMMAND ${VAMS_LLVM_CONFIG} --libdir OUTPUT_VARIABLE VAMS_LLVM_LIBDIR OUTPUT_STRIP_TRAILING_WHITESPACE)
+    execute_process(COMMAND ${VAMS_LLVM_CONFIG} --includedir OUTPUT_VARIABLE VAMS_LLVM_INCLUDEDIR OUTPUT_STRIP_TRAILING_WHITESPACE)
+    list(APPEND VAMS_LLVM_HINTS ${VAMS_LLVM_LIBDIR})
+  endif()
+  set(VAMS_LLVM_NAMES LLVM LLVM-20 LLVM-19 LLVM-18 libLLVM.so.1)
+  if(VAMS_LLVM_CONFIG)   # prefer the library of the LLVM that llvm-config belongs to
+    execute_process(COMMAND ${VAMS_LLVM_CONFIG} --version OUTPUT_VARIABLE VAMS_LLVM_VERSION OUTPUT_STRIP_TRAILING_WHITESPACE)
+    string(REGEX MATCH "^[0-9]+" VAMS_LLVM_MAJOR "${VAMS_LLVM_VERSION}")
+    list(INSERT VAMS_LLVM_NAMES 0 LLVM-${VAMS_LLVM_MAJOR})
+  endif()
+  find_library(VAMS_LLVM_FOUND NAMES ${VAMS_LLVM_NAMES} HINTS ${VAMS_LLVM_HINTS})
+  if(NOT VAMS_LLVM_FOUND)
+    message(FATAL_ERROR "vamsc needs the LLVM shared library (libLLVM, version 18 or newer). Install llvm, or pass -DVAMS_LLVM_LIBRARY=/path/to/libLLVM.so")
+  endif()
+  set(VAMS_LLVM_LIBRARY ${VAMS_LLVM_FOUND})
+endif()
+message(STATUS "vamsc: LLVM library ${VAMS_LLVM_LIBRARY}")
+target_link_libraries(vams PUBLIC ${VAMS_LLVM_LIBRARY})
+if(VAMS_LLVM_INCLUDEDIR AND EXISTS ${VAMS_LLVM_INCLUDEDIR}/llvm-c/Core.h)
+  target_include_directories(vams SYSTEM PRIVATE ${VAMS_LLVM_INCLUDEDIR})
+endif()
+
+# --- the runtime linked into generated executables (plain C, no sanitizers) -----------------
+add_library(vamsrt STATIC runtime/vams_main.c)
+set_target_properties(vamsrt PROPERTIES C_STANDARD 11 ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
+target_compile_definitions(vamsrt PRIVATE _POSIX_C_SOURCE=200809L)
+target_compile_definitions(vams PRIVATE VAMS_RUNTIME_DIR="${CMAKE_BINARY_DIR}")
+add_dependencies(vams vamsrt)
+
+foreach(tool vamsc vamsc-test vamsc-bench)
+  if(EXISTS ${CMAKE_SOURCE_DIR}/tools/${tool}/main.cpp)
+    add_executable(${tool} tools/${tool}/main.cpp)
+    target_link_libraries(${tool} PRIVATE vams)
+  endif()
+endforeach()
+# The driver finds disciplines.vams / constants.vams without -I.
+target_compile_definitions(vamsc PRIVATE VAMS_STDLIB_DIR="${CMAKE_SOURCE_DIR}/stdlib")
+
+file(GLOB UNITTEST_SOURCES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/unittests/*.cpp)
+if(UNITTEST_SOURCES)
+  add_executable(vamsc-unittests ${UNITTEST_SOURCES})
+  target_link_libraries(vamsc-unittests PRIVATE vams)
+endif()
+
+# Fuzzing: the same entry point is built twice. `vamsc-fuzz-smoke` drives it with a
+# deterministic built-in mutator (runs everywhere, part of check.sh); with -DVAMS_FUZZ=ON
+# and clang it is also built as a real coverage-guided libFuzzer target.
+if(EXISTS ${CMAKE_SOURCE_DIR}/tests/fuzz/fuzz_frontend.cpp)
+  add_executable(vamsc-fuzz-smoke tests/fuzz/fuzz_frontend.cpp)
+  target_compile_definitions(vamsc-fuzz-smoke PRIVATE VAMS_FUZZ_STANDALONE)
+  target_link_libraries(vamsc-fuzz-smoke PRIVATE vams)
+  if(VAMS_FUZZ)
+    # vamsc-fuzz lets the input choose the stage; the others pin it (lexer, preprocessor,
+    # parser, full pipeline) so each stage can be fuzzed on its own corpus.
+    set(FUZZ_STAGES "" lex pp parse full)
+    set(stage_index -1)
+    foreach(stage IN LISTS FUZZ_STAGES)
+      if(stage STREQUAL "")
+        set(target vamsc-fuzz)
+      else()
+        set(target vamsc-fuzz-${stage})
+      endif()
+      add_executable(${target} tests/fuzz/fuzz_frontend.cpp)
+      if(stage_index GREATER -1)
+        target_compile_definitions(${target} PRIVATE VAMS_FUZZ_STAGE=${stage_index})
+      endif()
+      target_compile_options(${target} PRIVATE -fsanitize=fuzzer,address,undefined)
+      target_link_options(${target} PRIVATE -fsanitize=fuzzer,address,undefined)
+      target_link_libraries(${target} PRIVATE vams)
+      math(EXPR stage_index "${stage_index} + 1")
+    endforeach()
+  endif()
+endif()
+
+enable_testing()
+if(TARGET vamsc-unittests)
+  add_test(NAME unittests COMMAND vamsc-unittests)
+endif()
+if(TARGET vamsc-test)
+  add_test(NAME suites COMMAND vamsc-test --root ${CMAKE_SOURCE_DIR})
+endif()
+if(TARGET vamsc-fuzz-smoke)
+  add_test(NAME fuzz-smoke COMMAND vamsc-fuzz-smoke --root ${CMAKE_SOURCE_DIR} --iterations 2000)
+endif()

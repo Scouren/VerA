@@ -1,0 +1,6 @@
+//@ args: --error-format=short --stop-after=sema
+//@ exit: 1
+module m;
+  real unused;
+  parameter real p = missing;
+endmodule

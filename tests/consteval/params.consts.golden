@@ -1,0 +1,12 @@
+m.r = 4700  in (0:inf)
+m.g = 0.0002127659574468085
+m.n = 3
+m.ratio = 3.5
+m.area = 36
+m.root = 17.5
+m.flag = 1
+m.cap = 1e-11  in [0:inf)
+m.tau = 4.7e-08
+m.neg = -inf
+m.mask = 9
+m.name = "model"

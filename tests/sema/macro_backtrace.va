@@ -1,0 +1,11 @@
+//@ stage: sema
+// An error inside a macro is reported where the text is, followed by the chain of
+// expansions that led there.
+`include "disciplines.vams"
+`define SCALED(x) ((x) * scale)       //~ ERROR VA0302
+`define CURRENT(v) (`SCALED(v) / 2)
+module m(a, b);
+  inout a, b;
+  electrical a, b;
+  analog I(a, b) <+ `CURRENT(V(a, b));
+endmodule

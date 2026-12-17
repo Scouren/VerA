@@ -1,0 +1,8 @@
+error[VA0207]: `analog` is not part of Verilog
+  --> tests/parser/language_modes.vams:14:3
+   |
+14 |   analog begin                        //[verilog]~ ERROR VA0207
+   |   ^^^^^^ a keyword of Verilog-A/AMS, but this file is being compiled as Verilog
+   |
+   = help: compile with `-x verilog-ams` (or `-x verilog-a`), or rename the file to .vams / .va
+

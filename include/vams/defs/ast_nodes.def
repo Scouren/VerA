@@ -1,0 +1,59 @@
+// Single source of truth for the syntax tree. Each node is one row of the SoA `Ast`
+// (13 bytes: kind u8, main_token u32, lhs u32, rhs u32). The two schema columns say how
+// lhs/rhs are to be read, which is what makes the dumper, the child walker, the visitor
+// and the AST verifier table-driven: a new node kind needs no code in any of them.
+//
+// NODE(Name, "dump-name", LhsSchema, RhsSchema, ShowMainToken, LangMask)
+//   X   unused                      N   child node (0 = absent)
+//   T   token index                 U   raw unsigned value (flags)
+//   P   index into `extra` of a pair of child nodes
+//   RB/RE  (lhs,rhs) together: begin/end of a child-node list stored in `extra`
+// LangMask: the languages that have this construct. The parser checks it at the point
+// where the construct starts and reports VA0207 with a hint to switch -x.
+#ifndef NODE
+#define NODE(name, dump, lhs, rhs, showTok, langs)
+#endif
+NODE(Root,              "root",       RB, RE, false, lang::All)
+NODE(Error,             "error",      X,  X,  true,  lang::All)
+// ---- declarations
+NODE(NatureDecl,        "nature",     RB, RE, true,  lang::Analog)   // main = name
+NODE(NatureAttr,        "attr",       N,  X,  true,  lang::Analog)   // main = attribute name; lhs = value
+NODE(DisciplineDecl,    "discipline", RB, RE, true,  lang::Analog)   // main = name
+NODE(DisciplineItem,    "bind",       T,  X,  true,  lang::Analog)   // main = potential|flow|domain; lhs = value token
+NODE(Module,            "module",     RB, RE, true,  lang::All)      // main = name; children = [PortList] items...
+NODE(PortList,          "ports",      RB, RE, false, lang::All)
+NODE(PortDecl,          "port",       RB, RE, true,  lang::All)      // main = input|output|inout
+NODE(NetDecl,           "net",        RB, RE, true,  lang::Analog)   // main = discipline name
+NODE(WireDecl,          "signal",     RB, RE, true,  lang::Digital)  // main = wire|reg
+NODE(ParamDecl,         "param",      N,  N,  true,  lang::All)      // main = name; lhs = default; rhs = ParamRange
+NODE(ParamRange,        "range",      P,  U,  false, lang::Analog)   // lhs = (lo, hi); rhs = bit0 lo-inclusive, bit1 hi-inclusive
+NODE(VarDecl,           "var",        RB, RE, true,  lang::All)      // main = real|integer
+NODE(BranchDecl,        "branch",     N,  N,  true,  lang::Analog)   // main = name; lhs = positive net; rhs = negative net
+NODE(Instance,          "instance",   N,  N,  true,  lang::All)      // main = module name; lhs = ParamAssigns; rhs = InstanceBody
+NODE(ParamAssigns,      "overrides",  RB, RE, false, lang::All)
+NODE(ParamAssign,       "override",   N,  X,  true,  lang::All)      // main = parameter name; lhs = value
+NODE(InstanceBody,      "inst",       RB, RE, true,  lang::All)      // main = instance name; children = connections
+NODE(AnalogBlock,       "analog",     N,  X,  false, lang::Analog)
+NODE(ContinuousAssign,  "cont-assign",N,  N,  false, lang::Digital)  // lhs = target; rhs = value
+NODE(AlwaysBlock,       "always",     N,  N,  false, lang::Digital)  // lhs = EventControl; rhs = statement
+NODE(InitialBlock,      "initial",    N,  X,  false, lang::Digital)
+NODE(EventControl,      "events",     RB, RE, false, lang::Digital)  // empty list means @(*)
+NODE(EventExpr,         "event",      N,  X,  true,  lang::Digital)  // main = posedge|negedge|signal; lhs = signal
+// ---- statements
+NODE(Block,             "block",      RB, RE, false, lang::All)
+NODE(If,                "if",         N,  N,  false, lang::All)      // lhs = condition; rhs = then
+NODE(IfElse,            "if-else",    N,  P,  false, lang::All)      // lhs = condition; rhs = (then, else)
+NODE(Contribution,      "contrib",    N,  N,  false, lang::Analog)   // lhs = target; rhs = value
+NODE(Assign,            "assign",     N,  N,  false, lang::All)      // blocking `=`
+NODE(NonBlockingAssign, "nb-assign",  N,  N,  false, lang::Digital)  // `<=`
+// ---- expressions
+NODE(Ident,             "ident",      X,  X,  true,  lang::All)
+NODE(IntLit,            "int",        X,  X,  true,  lang::All)
+NODE(RealLit,           "real",       X,  X,  true,  lang::All)
+NODE(StringLit,         "string",     X,  X,  true,  lang::All)
+NODE(InfLit,            "inf",        X,  X,  false, lang::Analog)
+NODE(Unary,             "unary",      N,  X,  true,  lang::All)      // main = operator
+NODE(Binary,            "binary",     N,  N,  true,  lang::All)      // main = operator
+NODE(Ternary,           "ternary",    N,  P,  false, lang::All)      // lhs = condition; rhs = (then, else)
+NODE(Call,              "call",       RB, RE, true,  lang::All)      // main = callee; children = arguments
+#undef NODE

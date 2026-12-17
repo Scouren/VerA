@@ -1,0 +1,3 @@
+--- diagnostics ---
+tests/driver/short_diagnostics.va:4:8: warning[VA0315]: variable `unused` is never read
+tests/driver/short_diagnostics.va:5:22: error[VA0302]: cannot find name `missing` in this scope

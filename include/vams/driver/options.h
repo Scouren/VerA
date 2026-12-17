@@ -1,0 +1,86 @@
+// Command-line options. One driver serves three languages, gcc-style: the language of
+// each input comes from its extension (.v, .va, .vams) unless -x overrides it.
+#pragma once
+#include <expected>
+#include <string>
+#include <vector>
+
+#include "vams/backend/codegen.h"
+#include "vams/base/language.h"
+#include "vams/diag/render.h"
+#include "vams/pass/pass_manager.h"
+
+namespace vams {
+
+enum class Stage : uint8_t {
+#define STAGE(name, cli) name,
+#include "vams/defs/stages.def"
+  Count_
+};
+inline constexpr std::string_view kStageNames[] = {
+#define STAGE(name, cli) cli,
+#include "vams/defs/stages.def"
+};
+constexpr size_t kNumStages = static_cast<size_t>(Stage::Count_);
+
+// What --dump can show, and the stage that produces it.
+struct DumpInfo {
+  std::string_view name;
+  Stage stage;
+  std::string_view what;
+};
+inline constexpr DumpInfo kDumps[] = {
+    {"tokens", Stage::Lex, "raw tokens of the input file"},
+    {"pp", Stage::Preprocess, "token stream after preprocessing, with macro provenance"},
+    {"ast", Stage::Parse, "syntax tree"},
+    {"items", Stage::Items, "item tree: declarations with stable ids and signature hashes"},
+    {"hir", Stage::Sema, "typed HIR"},
+    {"consts", Stage::Sema, "evaluated parameter values"},
+    {"kernel", Stage::Emit, "AMIR as the back end sees it: one block, binding times, vector packs"},
+    {"llvm", Stage::Emit, "LLVM IR as emitted, before LLVM's passes"},
+    {"llvm-opt", Stage::Emit, "LLVM IR after LLVM's optimisation pipeline"},
+    {"elab", Stage::Elab, "instance hierarchy with parameter values"},
+    {"amir", Stage::Opt, "analog IR after the pass pipeline"},
+    {"dmir", Stage::Opt, "digital IR"},
+};
+
+enum class ColorMode : uint8_t { Auto, Always, Never };
+
+struct Options {
+  std::vector<std::string> inputs;
+  bool hasSourceText = false;   // compile `sourceText` under the name inputs[0] (tests, fuzzing, benchmarks)
+  std::string sourceText;
+
+  bool languageSet = false;     // -x given
+  Language language = Language::VerilogAMS;
+  std::vector<std::string> includeDirs, defines;
+
+  bool stopAfterSet = false;
+  Stage stopAfter = Stage::Emit;
+  std::string dump;             // one of kDumps
+  PassOptions passes;
+  std::string evalPoint;        // --eval=a=1.5,b=0
+  EmitKind emit = EmitKind::None;   // --emit=exe|lib|shared; none = check only, no output file
+  CodegenOptions codegen;       // -O, --target-cpu, --vector-width, --pack, ...
+  std::string simd;             // --simd: the compiler's own SIMD kernels (default: best for this CPU)
+  std::string output;           // -o
+  std::string top;              // --top
+
+  ErrorFormat errorFormat = ErrorFormat::Human;
+  ColorMode color = ColorMode::Auto;
+  DiagOptions diag;
+  std::string explain;          // --explain VA0201
+
+  unsigned jobs = 1;            // -j
+  bool time = false, stats = false, watch = false, help = false, version = false, keepTrivia = false;
+};
+
+// Parses arguments (without argv[0]). `argv0` selects a default language when the
+// binary is invoked through an alias: vlogc = Verilog, vac = Verilog-A. The error is a
+// message for the user.
+std::expected<Options, std::string> parseArgs(std::span<const std::string> args, std::string_view argv0 = "vamsc");
+std::string usageText();
+// The language an input is compiled as: -x, else the alias, else the extension.
+Language languageFor(const Options& o, const std::string& path);
+
+}  // namespace vams

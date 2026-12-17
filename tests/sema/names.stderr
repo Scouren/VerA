@@ -1,0 +1,71 @@
+error[VA0301]: redefinition of nature `Voltage`
+  --> tests/sema/names.va:3:8
+   |
+ 3 | nature Voltage;                       //~ ERROR VA0301
+   |        ^^^^^^^ already declared
+  ::: stdlib/disciplines.vams:11:8
+   |
+11 | nature Voltage;
+   |        ------- previous declaration, as a nature
+
+error[VA0302]: cannot find nature `Voltag` in this scope
+ --> tests/sema/names.va:7:13
+  |
+7 |   potential Voltag;                   //~ ERROR VA0302
+  |             ^^^^^^ no nature with this name is declared above
+  |
+  = help: a similar name exists: `Voltage`
+
+error[VA0302]: cannot find discipline `electricl` in this scope
+  --> tests/sema/names.va:12:3
+   |
+12 |   electricl c;                        //~ ERROR VA0302
+   |   ^^^^^^^^^ no discipline with this name
+   |
+   = help: a similar name exists: `electrical`
+
+error[VA0301]: redefinition of variable `total`
+  --> tests/sema/names.va:13:15
+   |
+13 |   real total, total;                  //~ ERROR VA0301
+   |        ----- previous declaration, as a variable
+   |               ^^^^^ already declared
+
+error[VA0301]: redefinition of parameter `a`
+  --> tests/sema/names.va:14:18
+   |
+ 9 | module names(a, b);
+   |              - previous declaration, as a net
+  ...
+14 |   parameter real a = 1;               //~ ERROR VA0301
+   |                  ^ already declared
+
+error[VA0302]: cannot find name `gian` in this scope
+  --> tests/sema/names.va:17:13
+   |
+17 |     total = gian * V(a, b);           //~ ERROR VA0302
+   |             ^^^^ not declared
+
+error[VA0302]: cannot find name `totl` in this scope
+  --> tests/sema/names.va:18:13
+   |
+18 |     total = totl + undefined_thing;   //~ ERROR VA0302
+   |             ^^^^ not declared
+   |
+   = help: a similar name exists: `total`
+
+error[VA0302]: cannot find name `undefined_thing` in this scope
+  --> tests/sema/names.va:18:20
+   |
+18 |     total = totl + undefined_thing;   //~ ERROR VA0302
+   |                    ^^^^^^^^^^^^^^^ not declared
+
+error[VA0301]: redefinition of module `names`
+  --> tests/sema/names.va:23:8
+   |
+ 9 | module names(a, b);
+   |        ----- previous declaration, as a module
+  ...
+23 | module names;                         //~ ERROR VA0301
+   |        ^^^^^ already declared
+

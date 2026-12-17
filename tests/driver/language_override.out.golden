@@ -1,0 +1,10 @@
+nature Current access=I units="A" abstol=1e-12
+nature Voltage access=V units="V" abstol=1e-06
+nature Temperature access=Temp units="K" abstol=1e-04
+nature Power access=Pwr units="W" abstol=1e-09
+discipline electrical potential=Voltage flow=Current domain=continuous
+discipline thermal potential=Temperature flow=Power domain=continuous
+module m
+  net a: electrical inout
+  analog
+    contrib flow(a, gnd) <+ potential(a, gnd)

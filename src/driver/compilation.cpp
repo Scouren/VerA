@@ -1,0 +1,462 @@
+#include "vams/driver/compilation.h"
+
+#include <algorithm>
+#include <chrono>
+#include <format>
+#include <fstream>
+#include <thread>
+
+#include "vams/driver/session.h"
+#include "vams/simd/kernels.h"
+
+namespace vams {
+namespace {
+
+double nowMs() {
+  using namespace std::chrono;
+  return duration<double, std::milli>(steady_clock::now().time_since_epoch()).count();
+}
+
+struct StageTimer {
+  Compilation& c;
+  Stage stage;
+  double start = nowMs();
+  StageTimer(Compilation& comp, Stage s) : c(comp), stage(s) {}
+  ~StageTimer() {
+    c.stageMs[idx(stage)] += nowMs() - start;
+    c.lastStage = static_cast<int>(stage);
+  }
+};
+
+}  // namespace
+
+ElabHost Compilation::elabHost() const {
+  ElabHost host;
+  // Symbol -> module, as a direct-mapped array (the first definition of a name wins).
+  auto index = std::make_shared<std::vector<uint32_t>>(strings.size(), kNone32);
+  for (uint32_t i = 0; i < hir.modules.size(); ++i) {
+    uint32_t& slot = (*index)[hir.modules[i].name.v];
+    if (slot == kNone32) slot = i;
+  }
+  host.findModule = [this, index](Symbol name) -> const HModule* {
+    return name.v < index->size() && (*index)[name.v] != kNone32 ? &hir.modules[(*index)[name.v]] : nullptr;
+  };
+  host.allModules = [this](std::vector<const HModule*>& out) {
+    for (const HModule& m : hir.modules) out.push_back(&m);
+  };
+  return host;
+}
+
+void runPipeline(Compilation& c, ThreadPool* threads) {
+  const Options& o = c.options;
+  auto wants = [&](Stage s) { return static_cast<int>(s) <= static_cast<int>(o.stopAfter); };
+  auto dumping = [&](std::string_view what) { return o.dump == what; };
+  if (o.inputs.empty()) return;
+  const std::string& path = o.inputs[0];
+  c.language = languageFor(o, path);
+
+  // ---- load ---------------------------------------------------------------------------
+  if (o.hasSourceText) {
+    c.root = c.sm.addVirtualFile(path, o.sourceText);
+  } else {
+    auto loaded = c.sm.loadFile(path);
+    if (!loaded) {
+      c.diags.report(DiagId::DriverCannotOpen).arg(path).arg(loaded.error());
+      return;
+    }
+    c.root = *loaded;
+  }
+  LexOptions lexOptions;
+  lexOptions.keepTrivia = o.keepTrivia;
+  auto rawFor = [&](FileId f) -> const RawTokens& {
+    std::unique_ptr<RawTokens>& slot = c.rawTokens[f.v];
+    if (!slot) {
+      slot = std::make_unique<RawTokens>();
+      lex(c.sm, f, lexOptions, c.diags, *slot);
+    }
+    return *slot;
+  };
+
+  // ---- lex ----------------------------------------------------------------------------
+  {
+    StageTimer t(c, Stage::Lex);
+    const RawTokens& raw = rawFor(c.root);
+    if (dumping("tokens")) dumpRawTokens(raw, c.sm, c.output);
+  }
+  if (!wants(Stage::Preprocess)) return;
+
+  // ---- preprocess ---------------------------------------------------------------------
+  {
+    StageTimer t(c, Stage::Preprocess);
+    PpOptions pp;
+    pp.language = c.language;
+    pp.includeDirs = o.includeDirs;
+    pp.defines = o.defines;
+    PpHost host;
+    host.tokens = rawFor;
+    host.openFile = [&](const std::string& p) { return c.sm.loadFile(p).value_or(FileId()); };
+    preprocess(c.sm, c.root, pp, host, c.diags, c.tokens);
+    if (dumping("pp")) dumpTokenStream(c.tokens, c.sm, c.output);
+  }
+  if (!wants(Stage::Parse)) return;
+
+  // ---- parse --------------------------------------------------------------------------
+  {
+    StageTimer t(c, Stage::Parse);
+    parse(c.tokens, c.sm, c.language, c.diags, c.ast);
+    if (o.passes.verifyEach)
+      if (auto ok = verifyAst(c.ast, c.tokens.size()); !ok) c.diags.report(DiagId::IrVerifyFailed).arg("the syntax tree").arg("parse").arg(ok.error());
+    if (dumping("ast")) dumpAst(c.ast, c.tokens, c.sm, c.output);
+  }
+  // Later stages assume a well-formed tree: stop here if the source had syntax errors.
+  if (!wants(Stage::Items) || c.diags.hasErrors()) return;
+
+  // ---- items --------------------------------------------------------------------------
+  {
+    StageTimer t(c, Stage::Items);
+    buildItemTree(c.ast, c.tokens, c.sm, c.strings, path, c.items);
+    if (dumping("items")) dumpItemTree(c.items, c.strings, c.output);
+  }
+  if (!wants(Stage::Sema)) return;
+
+  // ---- sema ---------------------------------------------------------------------------
+  {
+    StageTimer t(c, Stage::Sema);
+    // Serial part: names and literals become ids, natures and disciplines are declared.
+    resolveTokens(c.tokens, c.sm, c.strings, c.pool, c.tokenValues);
+    SemaContext ctx{c.ast, c.tokens, c.sm, c.strings, c.pool, c.diags, c.language, c.tokenValues};
+    analyzeGlobals(ctx, c.hir.globals);
+    // Parallel part: one task per module. A task reads the shared tables and writes
+    // its own HModule and its own diagnostic sink, merged in module order below.
+    std::vector<size_t> moduleItems;
+    for (size_t i = 0; i < c.items.items.size(); ++i)
+      if (c.items.items[i].kind == ItemKind::Module) moduleItems.push_back(i);
+    c.hir.modules.resize(moduleItems.size());
+    std::vector<DiagSink> semaSinks(moduleItems.size(), DiagSink(&c.options.diag));
+    auto analyze = [&](size_t k) {
+      SemaContext mc{c.ast, c.tokens, c.sm, c.strings, c.pool, semaSinks[k], c.language, c.tokenValues};
+      analyzeModule(mc, c.hir.globals, c.items.nodes[moduleItems[k]], c.items.items[moduleItems[k]].stableId, c.hir.modules[k]);
+    };
+    if (threads) threads->parallelFor(moduleItems.size(), analyze);
+    else
+      for (size_t k = 0; k < moduleItems.size(); ++k) analyze(k);
+    for (DiagSink& sink : semaSinks) c.diags.append(sink.all());
+    if (dumping("hir")) {
+      dumpGlobals(c.hir.globals, c.strings, c.pool, c.output);
+      for (const HModule& m : c.hir.modules) dumpModule(m, c.strings, c.pool, c.output);
+    }
+    if (dumping("consts"))
+      for (const HModule& m : c.hir.modules) dumpParamValues(m, c.strings, c.output);
+  }
+  if (!wants(Stage::Elab) || c.diags.hasErrors()) return;
+
+  // ---- elaborate ----------------------------------------------------------------------
+  {
+    StageTimer t(c, Stage::Elab);
+    ElabOptions eo;
+    if (!o.top.empty()) eo.top = c.strings.intern(o.top);
+    ElabHost host = c.elabHost();
+    elaborate(host, c.ast, c.strings, c.pool, eo, c.diags, c.elab);
+    if (dumping("elab")) dumpElaboration(c.elab, host, c.strings, c.output);
+  }
+  if (!wants(Stage::Lower) || c.diags.hasErrors()) return;
+
+  // ---- lower + optimise: one independent task per module -------------------------------
+  // Each task reads its HModule and writes its own slot; diagnostics go to a per-task
+  // sink and are merged in module order, so the result is identical for any -j.
+  size_t n = c.hir.modules.size();
+  bool analog = c.language != Language::Verilog, digital = c.language != Language::VerilogA;
+  c.amir.modules.resize(analog ? n : 0);
+  c.dmir.modules.resize(digital ? n : 0);
+  std::vector<DiagSink> sinks(n, DiagSink(&c.options.diag));
+  std::vector<std::string> passDumps(n);
+  auto forEachModule = [&](auto&& fn) {
+    if (threads) threads->parallelFor(n, fn);
+    else
+      for (size_t i = 0; i < n; ++i) fn(i);
+  };
+  {
+    StageTimer t(c, Stage::Lower);
+    forEachModule([&](size_t i) {
+      if (analog) lowerModuleToAmir(c.hir.modules[i], c.ast, c.pool, sinks[i], c.amir.modules[i]);
+      if (digital) lowerModuleToDmir(c.hir.modules[i], c.ast, c.pool, sinks[i], c.dmir.modules[i]);
+    });
+  }
+  if (wants(Stage::Opt)) {
+    StageTimer t(c, Stage::Opt);
+    forEachModule([&](size_t i) {
+      if (sinks[i].hasErrors()) return;
+      if (analog) runPasses(c.amir.modules[i], o.passes, c.strings, sinks[i], &passDumps[i]);
+      if (digital && o.passes.verifyEach)
+        if (auto ok = verifyDmir(c.dmir.modules[i]); !ok)
+          sinks[i].report(DiagId::IrVerifyFailed).arg("DMIR of module `" + std::string(c.strings.str(c.dmir.modules[i].name)) + "`").arg("lower").arg(ok.error());
+    });
+  }
+  for (size_t i = 0; i < n; ++i) {
+    c.diags.append(sinks[i].all());
+    c.output += passDumps[i];
+  }
+  if (c.diags.hasErrors() || !wants(Stage::Opt)) return;
+  if (dumping("amir"))
+    for (const AmirModule& m : c.amir.modules) printAmir(m, c.strings, c.output);
+  if (dumping("dmir"))
+    for (const DmirModule& m : c.dmir.modules)
+      if (!m.processes.empty()) printDmir(m, c.strings, c.output);
+  if (!o.evalPoint.empty()) {
+    bool any = false;
+    std::string why;
+    for (const AmirModule& m : c.amir.modules) {
+      if (contributionCount(m) == 0) continue;
+      auto point = parseEvalPoint(m, c.strings, o.evalPoint);
+      if (!point) {   // the point names nets of another module
+        why = point.error();
+        continue;
+      }
+      dumpEval(m, *point, c.strings, c.output);
+      any = true;
+    }
+    if (!any) c.usageError = "--eval: " + (why.empty() ? std::string("no module has analog contributions") : why);
+  }
+  if (!wants(Stage::Emit)) return;
+
+  // ---- emit: AMIR -> LLVM -> object code, one task per codegen unit ---------------------
+  bool kernelDump = dumping("kernel"), irDump = dumping("llvm") || dumping("llvm-opt");
+  if (o.emit == EmitKind::None && !kernelDump && !irDump) return;
+  {
+    StageTimer t(c, Stage::Emit);
+    auto target = resolveTarget(o.codegen);
+    if (!target) {
+      c.diags.report(DiagId::BackendFailed).arg(target.error());
+      return;
+    }
+    c.target = *target;
+    // A model is a module with something to compute: analog contributions, digital
+    // processes, or both. Both parts of a module go into the same descriptor.
+    std::vector<ModelInput> models;
+    for (size_t i = 0; i < n; ++i) {
+      ModelInput in;
+      if (analog && contributionCount(c.amir.modules[i]) != 0) in.analog = &c.amir.modules[i];
+      if (digital && !c.dmir.modules[i].processes.empty()) in.digital = &c.dmir.modules[i];
+      if (in.analog || in.digital) models.push_back(in);
+    }
+    if (kernelDump) {
+      for (const ModelInput& in : models)
+        if (in.analog) {
+          KernelPlan k = prepareKernel(*in.analog, o.codegen, c.target);
+          printKernelPlan(k.m, k.bt, k.packs, c.strings, c.output);
+        }
+      return;
+    }
+    if (models.empty()) {
+      if (o.emit != EmitKind::None) c.diags.report(DiagId::EmitNothing);
+      return;
+    }
+    // Codegen units: consecutive modules, cut so that units hold about the same number
+    // of instructions. The unit count is fixed (not derived from -j), so the objects are
+    // the same whatever the thread count. An IR dump uses one unit: one LLVM module.
+    size_t unitCount = irDump ? 1 : std::min<size_t>(models.size(), o.codegen.units != 0 ? o.codegen.units : 16);
+    size_t totalInsts = 0;
+    auto size = [](const ModelInput& in) {
+      size_t insts = in.analog ? in.analog->body.insts.size() : 0;
+      if (in.digital)
+        for (const DmirProcess& p : in.digital->processes) insts += p.body.insts.size();
+      return insts;
+    };
+    for (const ModelInput& in : models) totalInsts += size(in);
+    std::vector<size_t> begin{0};
+    for (size_t i = 0, seen = 0; i < models.size(); ++i) {
+      seen += size(models[i]);
+      if (begin.size() < unitCount && seen * unitCount >= totalInsts * begin.size() && i + 1 < models.size()) begin.push_back(i + 1);
+    }
+    begin.push_back(models.size());
+    unitCount = begin.size() - 1;
+    std::vector<ObjectCode> results(unitCount);
+    IrDump dumpKind = !irDump ? IrDump::None : dumping("llvm") ? IrDump::Emitted : IrDump::Optimized;
+    auto compile = [&](size_t u) {
+      results[u] = compileModels(std::span<const ModelInput>(models.data() + begin[u], begin[u + 1] - begin[u]), c.strings, o.codegen,
+                                 c.target, dumpKind, o.emit != EmitKind::None);
+    };
+    if (threads) threads->parallelFor(unitCount, compile, 1);
+    else
+      for (size_t u = 0; u < unitCount; ++u) compile(u);
+    for (ObjectCode& r : results) {
+      if (!r.error.empty()) c.diags.report(DiagId::BackendFailed).arg(r.error);
+      if (!r.unimplemented.empty()) c.diags.report(DiagId::Unimplemented).arg(r.unimplemented);
+      c.output += r.ir;
+      if (o.emit != EmitKind::None) c.objects.push_back(std::move(r.object));
+    }
+    for (const ModelInput& in : models) c.modelNames.emplace_back(c.strings.str(in.name()));
+  }
+}
+
+void renderCompilationDiagnostics(Compilation& c, const RenderOptions& render, bool summary, std::string& err) {
+  std::vector<Diagnostic> ds = c.diags.all();
+  DiagContext ctx{c.sm, &c.tokens};
+  sortDiagnostics(ds, ctx);   // deterministic order, whatever produced them
+  renderDiagnostics(ds, ctx, render, err);
+  if (!summary || render.format != ErrorFormat::Human) return;
+  uint32_t errors = c.diags.errorCount(), warnings = c.diags.warningCount();
+  if (errors == 0 && warnings == 0) return;
+  auto plural = [](uint32_t n, const char* word) { return std::to_string(n) + " " + word + (n == 1 ? "" : "s"); };
+  const std::string& name = c.options.inputs.empty() ? std::string("<input>") : c.options.inputs[0];
+  auto paint = [&](const char* code, const std::string& s) { return render.color ? std::string(code) + s + "\x1b[0m" : s; };
+  if (errors) {
+    err += paint("\x1b[1;31m", "error") + ": `" + name + "`: " + plural(errors, "error") + (warnings ? ", " + plural(warnings, "warning") : "") + "\n";
+    if (c.options.diag.errorLimit < errors) err += "note: only the first " + std::to_string(c.options.diag.errorLimit) + " errors are shown (--error-limit)\n";
+    for (const Diagnostic& d : ds)
+      if (d.severity >= Severity::Error) {
+        err += "note: run `vamsc --explain " + std::string(info(d.id).code) + "` for a detailed explanation of the first error\n";
+        break;
+      }
+  } else {
+    err += paint("\x1b[1;33m", "warning") + ": `" + name + "`: " + plural(warnings, "warning") + "\n";
+  }
+}
+
+std::string statsReport(const Compilation& c) {
+  std::string s;
+  size_t source = c.root.valid() ? c.sm.text(c.root).size() : 0;
+  auto row = [&](std::string_view what, size_t count, size_t bytes) {
+    s += std::format("  {:<22} {:>10}  {:>10} bytes  {:>6.1f} bytes each\n", what, count, bytes, count ? double(bytes) / double(count) : 0.0);
+  };
+  s += "table sizes for `" + (c.options.inputs.empty() ? std::string() : c.options.inputs[0]) + "` (" + std::to_string(source) + " bytes of source):\n";
+  row("tokens", c.tokens.size(), c.tokens.toks.bytesUsed());
+  row("syntax nodes", c.ast.size(), c.ast.bytesUsed());
+  size_t exprs = 0, exprBytes = 0, insts = 0, instBytes = 0;
+  for (const HModule& m : c.hir.modules) {
+    exprs += m.exprs.size();
+    exprBytes += m.exprs.bytesUsed();
+  }
+  for (const AmirModule& m : c.amir.modules) {
+    insts += m.body.insts.size();
+    instBytes += m.body.bytesUsed();
+  }
+  row("HIR expressions", exprs, exprBytes);
+  row("AMIR instructions", insts, instBytes);
+  row("interned strings", c.strings.size(), c.strings.bytesUsed());
+  row("interned values", c.pool.size(), c.pool.bytesUsed());
+  return s;
+}
+
+int runCompiler(const Options& options, std::string& out, std::string& err, bool stderrIsTerminal) {
+  if (options.help) {
+    out += usageText();
+    return 0;
+  }
+  if (options.version) {
+    out += "vamsc 0.1 (skeleton): Verilog, Verilog-A, Verilog-AMS\n";
+    return 0;
+  }
+  if (!options.explain.empty()) {
+    std::string_view text = explainDiagnostic(options.explain);
+    if (text.empty()) {
+      err += "vamsc: `" + options.explain + "` is not a diagnostic code (codes look like VA0201)\n";
+      return 2;
+    }
+    out += text;
+    return 0;
+  }
+  if (options.inputs.empty()) {
+    err += "vamsc: no input files (see --help)\n";
+    return 2;
+  }
+  RenderOptions render;
+  render.format = options.errorFormat;
+  render.color = options.color == ColorMode::Always || (options.color == ColorMode::Auto && stderrIsTerminal);
+  if (options.watch) return runWatch(options, render, out, err);
+  if (!options.simd.empty() && !simd::selectKernels(options.simd)) {
+    err += "vamsc: --simd=" + options.simd + ": this build or this CPU has no such kernel set (available:";
+    for (const simd::Kernels* k : simd::usableKernels()) err += std::string(" ") + k->name;
+    err += ")\n";
+    return 2;
+  }
+
+  unsigned jobs = options.jobs == 0 ? std::max(1u, std::thread::hardware_concurrency()) : options.jobs;
+  std::unique_ptr<ThreadPool> pool = jobs > 1 ? std::make_unique<ThreadPool>(jobs) : nullptr;
+
+  // Every input is its own compilation unit with its own tables, so units share nothing
+  // and can be compiled on separate threads. With a single unit the threads are used
+  // inside it instead (one task per module).
+  size_t n = options.inputs.size();
+  std::vector<std::unique_ptr<Compilation>> units(n);
+  auto compileUnit = [&](size_t i) {
+    Options one = options;
+    one.inputs = {options.inputs[i]};
+    units[i] = std::make_unique<Compilation>(one);
+    runPipeline(*units[i], n == 1 ? pool.get() : nullptr);
+  };
+  if (pool && n > 1) pool->parallelFor(n, compileUnit);
+  else
+    for (size_t i = 0; i < n; ++i) compileUnit(i);
+
+  bool failed = false;
+  std::string emitted;
+  for (size_t i = 0; i < n; ++i) {   // results are reported in input order
+    Compilation& c = *units[i];
+    renderCompilationDiagnostics(c, render, true, err);
+    failed = failed || c.diags.hasErrors();
+    if (!c.usageError.empty()) {
+      err += "vamsc: " + c.usageError + "\n";
+      return 2;
+    }
+    emitted += c.output;
+    if (options.time) {
+      size_t lines = 1;
+      for (char ch : c.sm.text(c.root.valid() ? c.root : FileId(0))) lines += ch == '\n';
+      double total = 0;
+      err += "time for `" + options.inputs[i] + "`:\n";
+      for (int s = 0; s <= c.lastStage; ++s) {
+        total += c.stageMs[s];
+        err += std::format("  {:<6} {:>9.3f} ms\n", kStageNames[s], c.stageMs[s]);
+      }
+      err += std::format("  total  {:>9.3f} ms   {} lines   {:.0f} lines/s\n", total, lines, total > 0 ? lines / (total / 1000.0) : 0.0);
+    }
+    if (options.stats) err += statsReport(c);
+  }
+  if (options.emit != EmitKind::None) {
+    out += emitted;
+    if (failed) return 1;
+    // Link: the objects of every unit, plus the table of models (and, for an
+    // executable, which model `main` runs).
+    double linkStart = nowMs();
+    std::vector<std::string> objects, names;
+    std::string top = options.top;
+    for (size_t i = 0; i < n; ++i) {
+      Compilation& c = *units[i];
+      for (std::string& o : c.objects) objects.push_back(std::move(o));
+      names.insert(names.end(), c.modelNames.begin(), c.modelNames.end());
+      for (const InstanceNode& node : c.elab.nodes)   // default top: the first elaborated root that has generated code
+        if (top.empty() && node.parent == kNone32 && std::ranges::contains(c.modelNames, std::string(c.strings.str(node.moduleName))))
+          top = c.strings.str(node.moduleName);
+    }
+    const TargetInfo& target = units[0]->target;
+    if (options.emit == EmitKind::Executable && !std::ranges::contains(names, top)) {
+      err += "vamsc: " + (top.empty() ? std::string("no module with analog contributions or digital processes to build an executable from") : "`--top=" + top + "` is not such a module of the input") + "\n";
+      return 1;
+    }
+    ObjectCode registry = compileRegistry(names, options.emit == EmitKind::Executable ? top : std::string(), options.codegen, target);
+    if (!registry.error.empty()) {
+      err += "vamsc: " + registry.error + "\n";
+      return 1;
+    }
+    objects.push_back(std::move(registry.object));
+    std::string output = options.output.empty() ? defaultOutputName(options.emit, options.inputs[0]) : options.output;
+    if (auto linked = linkOutput(options.emit, objects, output, options.codegen, target); !linked) {
+      err += "vamsc: " + linked.error() + "\n";
+      return 1;
+    }
+    if (options.time) err += std::format("link     {:>9.3f} ms   -> {}\n", nowMs() - linkStart, output);
+  } else if (!options.output.empty() && !failed) {
+    std::ofstream file(options.output, std::ios::binary);
+    if (!file) {
+      err += "vamsc: cannot write `" + options.output + "`\n";
+      return 2;
+    }
+    file << emitted;
+  } else {
+    out += emitted;
+  }
+  return failed ? 1 : 0;
+}
+
+}  // namespace vams

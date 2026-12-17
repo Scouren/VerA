@@ -1,0 +1,36 @@
+// Operator table: precedence and associativity for the Pratt parser, and the HIR
+// operation each operator means. Adding an operator: one PUNCT in tokens.def, one line
+// here, one HOP in hir_ops.def (which also says how it lowers to AMIR and DMIR).
+//
+// BINOP(TokenKind, precedence, rightAssociative, HirOp)   higher precedence binds tighter
+// UNOP(TokenKind, HirOp)                                  prefix operators
+#ifndef BINOP
+#define BINOP(tok, prec, rassoc, hop)
+#endif
+#ifndef UNOP
+#define UNOP(tok, hop)
+#endif
+BINOP(OrOr,     1,  false, LogOr)
+BINOP(AndAnd,   2,  false, LogAnd)
+BINOP(Pipe,     3,  false, BitOr)
+BINOP(Caret,    4,  false, BitXor)
+BINOP(Amp,      5,  false, BitAnd)
+BINOP(EqEq,     6,  false, CmpEq)
+BINOP(NotEq,    6,  false, CmpNe)
+BINOP(Lt,       7,  false, CmpLt)
+BINOP(Le,       7,  false, CmpLe)
+BINOP(Gt,       7,  false, CmpGt)
+BINOP(Ge,       7,  false, CmpGe)
+BINOP(Plus,     8,  false, Add)
+BINOP(Minus,    8,  false, Sub)
+BINOP(Star,     9,  false, Mul)
+BINOP(Slash,    9,  false, Div)
+BINOP(Percent,  9,  false, Mod)
+BINOP(StarStar, 10, true,  Pow)
+
+UNOP(Minus, Neg)
+UNOP(Bang,  LogNot)
+UNOP(Tilde, BitNot)
+// Unary `+` is accepted by the parser and produces no node.
+#undef BINOP
+#undef UNOP

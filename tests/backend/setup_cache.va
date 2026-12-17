@@ -1,0 +1,17 @@
+//@ check: filecheck
+//@ dump: kernel
+// Binding-time analysis: `n * $vt` depends on a parameter and the temperature only, so
+// it is computed once in setup and read from the cache by every evaluation. The exp
+// depends on the bias and stays in the kernel.
+`include "disciplines.vams"
+module diode(a, c);
+  inout a, c;
+  electrical a, c;
+  parameter real is = 1e-14 from (0:inf);
+  parameter real n = 1.1 from (0:inf);
+  analog I(a, c) <+ is * (exp(V(a, c) / (n * $vt)) - 1.0);
+endmodule
+// CHECK: [[#]] = param n
+// CHECK: [[#]] = sys $vt
+// CHECK: binding times:
+// CHECK: computed in setup: %[[#]]:temp

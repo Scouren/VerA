@@ -1,0 +1,122 @@
+error[VA0201]: expected `;`, found keyword `real`
+ --> tests/parser/recovery.va:3:19
+  |
+3 | module first(a, b)                    //~ ERROR VA0201
+  |                   ^ expected `;` here
+  |
+  = help: fix-it: insert `;` at 3:19
+
+error[VA0201]: expected `;`, found keyword `real`
+ --> tests/parser/recovery.va:4:9
+  |
+4 |   real x                              //~ ERROR VA0201
+  |         ^ expected `;` here
+  |
+  = help: fix-it: insert `;` at 4:9
+
+error[VA0201]: expected `)`, found `;`
+ --> tests/parser/recovery.va:7:15
+  |
+7 |     x = (1 + 2;                       //~ ERROR VA0201
+  |         - to match this `(`
+  |               ^ expected `)` here
+  |
+  = help: fix-it: insert `)` at 7:15
+
+error[VA0202]: expected an expression, found `;`
+ --> tests/parser/recovery.va:8:13
+  |
+8 |     y = 3 * ;                         //~ ERROR VA0202
+  |             ^ an expression was expected here
+
+error[VA0201]: expected `)`, found `;`
+ --> tests/parser/recovery.va:9:17
+  |
+9 |     x = pow(1, 2;                     //~ ERROR VA0201
+  |            - to match this `(`
+  |                 ^ expected `)` here
+  |
+  = help: fix-it: insert `)` at 9:17
+
+error[VA0201]: expected `<+`, `=` or `<=`, found number `5`
+  --> tests/parser/recovery.va:10:13
+   |
+10 |     I(a, b) 5;                        //~ ERROR VA0201
+   |     ------ this is the target
+   |             ^ a statement needs an operator here
+
+error[VA0201]: expected `)`, found identifier `y`
+  --> tests/parser/recovery.va:11:14
+   |
+11 |     if (x > 0 y = 1;                  //~ ERROR VA0201
+   |        - to match this `(`
+   |              ^ expected `)` here
+   |
+   = help: fix-it: insert `)` at 11:14
+
+error[VA0201]: expected `;`, found keyword `end`
+  --> tests/parser/recovery.va:12:10
+   |
+12 |     y = 2                             //~ ERROR VA0201
+   |          ^ expected `;` here
+   |
+   = help: fix-it: insert `;` at 12:10
+
+error[VA0203]: expected a module, nature or discipline declaration, found keyword `real`
+  --> tests/parser/recovery.va:15:1
+   |
+15 | real stray;                           //~ ERROR VA0203
+   | ^^^^ not the start of a declaration
+
+error[VA0204]: expected a module item, found identifier `x`
+  --> tests/parser/recovery.va:17:3
+   |
+17 |   x = 1;                              //~ ERROR VA0204
+   |   ^ a statement cannot appear directly in a module
+   |
+   = help: put it inside `analog begin ... end` (or an `always` / `initial` block for digital code)
+
+error[VA0204]: expected a module item, found `+`
+  --> tests/parser/recovery.va:18:3
+   |
+18 |   + ;                                 //~ ERROR VA0204
+   |   ^ not the start of a module item
+
+error[VA0201]: expected an identifier, found `=`
+  --> tests/parser/recovery.va:19:13
+   |
+19 |   parameter = 3;                      //~ ERROR VA0201
+   |             ^ expected an identifier here
+
+error[VA0205]: expected a statement, found keyword `else`
+  --> tests/parser/recovery.va:21:5
+   |
+21 |     else y = 1;                       //~ ERROR VA0205
+   |     ^^^^ a statement was expected here
+
+error[VA0208]: keyword `real` is reserved by the language but not implemented yet
+  --> tests/parser/recovery.va:26:5
+   |
+26 |     real z;                           //~ ERROR VA0208
+   |     ^^^^ not handled by this compiler yet
+   |
+   = note: see README.md, "Where to change what", for the checklist to add a construct
+
+error[VA0201]: expected `end`, found end of file
+  --> tests/parser/recovery.va:30:1
+   |
+25 |   analog begin
+   |          ----- to match this keyword `begin`
+  ...
+30 | 
+   | ^ expected `end` here
+
+error[VA0201]: expected `endmodule`, found end of file
+  --> tests/parser/recovery.va:30:1
+   |
+24 | module third;
+   | ------ to match this keyword `module`
+  ...
+30 | 
+   | ^ expected `endmodule` here
+

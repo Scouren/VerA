@@ -1,0 +1,79 @@
+#!/bin/sh
+# Builds everything with a C++23 compiler, a C compiler and the LLVM shared library, and
+# no CMake. The CMake build is the normal route; this shows exactly what a build is.
+#
+#   CXX=g++ ./build.sh                 output in build-plain/
+#   LLVM_LIB=/path/libLLVM.so ./build.sh
+set -e
+cd "$(dirname "$0")"
+CXX=${CXX:-c++}
+CC=${CC:-cc}
+out=build-plain
+mkdir -p "$out/gen" "$out/obj"
+FLAGS="-std=c++23 -O2 -Wall -Wextra -Wpedantic -Werror=switch -Werror=return-type -Iinclude -I$out/gen -pthread"
+
+# The LLVM shared library (C API, version 18 or newer).
+if [ -z "$LLVM_LIB" ]; then
+  for config in llvm-config llvm-config-20 llvm-config-19 llvm-config-18; do
+    if command -v $config > /dev/null 2>&1; then
+      major=$($config --version | cut -d. -f1)
+      for candidate in "$($config --libdir)/libLLVM-$major.so" "$($config --libdir)/libLLVM.so" "$($config --libdir)/libLLVM.so.1"; do
+        if [ -e "$candidate" ]; then LLVM_LIB=$candidate; break; fi
+      done
+      inc=$($config --includedir)
+      if [ -e "$inc/llvm-c/Core.h" ]; then FLAGS="$FLAGS -isystem $inc"; fi
+      break
+    fi
+  done
+fi
+if [ -z "$LLVM_LIB" ]; then echo "build.sh: cannot find libLLVM; set LLVM_LIB=/path/to/libLLVM.so"; exit 1; fi
+echo "LLVM: $LLVM_LIB"
+
+# 1. the build-time generator, then the generated include
+$CXX -std=c++23 -O1 -o "$out/embed_docs" tools/gen/embed_docs.cpp
+"$out/embed_docs" docs/diag "$out/gen/vams_diag_explain.inc"
+
+# 2. the SIMD kernels: the same source once per instruction set (see src/simd/dispatch.cpp)
+objs=""
+simd_defs=""
+kernel() {   # name, flags...
+  name=$1; shift
+  obj="$out/obj/simd_kernels_$name.o"
+  if $CXX $FLAGS "$@" -DVAMS_SIMD_VARIANT=$name -c src/simd/kernels.cpp -o "$obj" 2> "$out/simd_$name.log"; then
+    objs="$objs $obj"
+    simd_defs="$simd_defs -DVAMS_SIMD_HAVE_$(echo $name | tr a-z A-Z)"
+  else
+    echo "  (the $name kernels do not compile with this compiler; skipped)"
+  fi
+}
+case "$(uname -m)" in
+  x86_64|amd64)
+    kernel sse2
+    kernel avx2 -mavx2 -mbmi -mbmi2 -mpopcnt
+    kernel avx512 -mavx512f -mavx512bw -mavx512vl -mavx512dq -mbmi -mbmi2 -mpopcnt ;;
+  *) kernel native ;;
+esac
+
+# 3. the library
+for src in $(find src -name '*.cpp' ! -path 'src/simd/kernels.cpp' | sort); do
+  obj="$out/obj/$(echo "$src" | tr '/' '_').o"
+  if [ ! -f "$obj" ] || [ "$src" -nt "$obj" ]; then
+    echo "  $src"
+    $CXX $FLAGS $simd_defs -DVAMS_RUNTIME_DIR="\"$(pwd)/$out\"" -c "$src" -o "$obj"
+  fi
+  objs="$objs $obj"
+done
+
+# 4. the runtime linked into generated executables
+$CC -std=c11 -O2 -D_POSIX_C_SOURCE=200809L -c runtime/vams_main.c -o "$out/obj/vams_main.o"
+rm -f "$out/libvamsrt.a"
+ar rcs "$out/libvamsrt.a" "$out/obj/vams_main.o"
+
+# 5. the tools
+LIBS="$LLVM_LIB -Wl,-rpath,$(dirname "$LLVM_LIB")"
+$CXX $FLAGS -DVAMS_STDLIB_DIR="\"$(pwd)/stdlib\"" tools/vamsc/main.cpp $objs $LIBS -o "$out/vamsc"
+$CXX $FLAGS tools/vamsc-test/main.cpp $objs $LIBS -o "$out/vamsc-test"
+$CXX $FLAGS tools/vamsc-bench/main.cpp $objs $LIBS -o "$out/vamsc-bench"
+$CXX $FLAGS unittests/*.cpp $objs $LIBS -o "$out/vamsc-unittests"
+$CXX $FLAGS -DVAMS_FUZZ_STANDALONE tests/fuzz/fuzz_frontend.cpp $objs $LIBS -o "$out/vamsc-fuzz-smoke"
+echo "built: $out/vamsc  $out/vamsc-test  $out/vamsc-unittests  $out/vamsc-fuzz-smoke  $out/vamsc-bench  $out/libvamsrt.a"

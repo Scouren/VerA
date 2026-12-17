@@ -1,0 +1,22 @@
+//@ check: numeric
+//@ revisions: forward reverse
+//@[forward] eval: a=0.9 b=0.1
+//@[reverse] eval: a=-0.4 b=0.3
+// Derivatives flow through phis and selects; both paths are checked.
+`include "disciplines.vams"
+module piecewise(a, b);
+  inout a, b;
+  electrical a, b;
+  real v, i, q;
+  analog begin
+    v = V(a, b);
+    q = 1n * v * v;
+    if (v > 0) begin
+      i = 1m * v * v;
+      if (v > 0.5) i = i + 2m * (v - 0.5);
+    end else
+      i = -1u * exp(-v);
+    I(a, b) <+ i + (v > 0.2 ? 3u * v : 1u * v * v * v);
+    I(a, b) <+ ddt(q);
+  end
+endmodule

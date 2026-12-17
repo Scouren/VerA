@@ -1,0 +1,53 @@
+error[VA0403]: value 0 of parameter `r` is outside its declared range (0:inf)
+  --> tests/consteval/elaboration_errors.vams:13:10
+   |
+ 6 |   parameter real r = 1k from (0:inf);
+   |                         ----------- range declared here
+  ...
+13 |   res #(.r(load - 1k)) r1 (a, b);     //~ ERROR VA0403
+   |          ^^^^^^^^^^^ this instance gives the parameter an illegal value
+   |
+   = note: while elaborating instance `top.s1.r1` of module `res`
+
+error[VA0502]: module `loop` instantiates itself
+  --> tests/consteval/elaboration_errors.vams:18:3
+   |
+18 |   loop again (a, b);                  //~ ERROR VA0502
+   |   ^^^^ this instance makes the hierarchy infinite
+   |
+   = note: while elaborating instance `top.l1` of module `loop`
+
+error[VA0501]: cannot find module `resitor` to instantiate
+  --> tests/consteval/elaboration_errors.vams:23:3
+   |
+23 |   resitor r1 (a, b);                  //~ ERROR VA0501
+   |   ^^^^^^^ no module with this name
+
+error[VA0503]: module `res` has no parameter `resistance`
+  --> tests/consteval/elaboration_errors.vams:24:10
+   |
+24 |   res #(.resistance(5)) r2 (a, b);    //~ ERROR VA0503
+   |          ^^^^^^^^^^ not a parameter of the instantiated module
+   |
+   = help: its parameters are: `r`
+
+error[VA0504]: instance `r3` connects 1 port(s), but module `res` has 2
+  --> tests/consteval/elaboration_errors.vams:25:3
+   |
+ 3 | module res(a, b);
+   |        - module declared here
+  ...
+25 |   res r3 (a);                         //~ ERROR VA0504
+   |   ^^^^^^^^^ wrong number of connections
+
+error[VA0403]: value 0 of parameter `r` is outside its declared range (0:inf)
+  --> tests/consteval/elaboration_errors.vams:26:10
+   |
+ 6 |   parameter real r = 1k from (0:inf);
+   |                         ----------- range declared here
+  ...
+26 |   res #(.r(0)) r4 (a, b);             //~ ERROR VA0403
+   |          ^^^ this instance gives the parameter an illegal value
+   |
+   = note: while elaborating instance `top.r4` of module `res`
+

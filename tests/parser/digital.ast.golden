@@ -1,0 +1,53 @@
+(root
+  (module counter
+    (ports
+      (ident clk)
+      (ident rst)
+      (ident d)
+      (ident q)
+      (ident any))
+    (port input
+      (ident clk)
+      (ident rst)
+      (ident d))
+    (port output
+      (ident q)
+      (ident any))
+    (signal reg
+      (ident q))
+    (signal wire
+      (ident any))
+    (cont-assign
+      (ident any)
+      (binary |
+        (ident d)
+        (ident q)))
+    (always
+      (events
+        (event posedge
+          (ident clk))
+        (event negedge
+          (ident rst)))
+      (if-else
+        (unary !
+          (ident rst))
+        (nb-assign
+          (ident q)
+          (int 0))
+        (nb-assign
+          (ident q)
+          (ident d))))
+    (always
+      (events
+        (event d
+          (ident d))
+        (event q
+          (ident q)))
+      (block))
+    (always
+      (events)
+      (block))
+    (initial
+      (assign
+        (ident q)
+        (int 0)))))

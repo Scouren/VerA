@@ -1,0 +1,17 @@
+// Pipeline stages in execution order. Drives --stop-after=<name>, --time and the stage
+// column of diagnostics.def.
+//
+// STAGE(EnumName, "cli-name")
+#ifndef STAGE
+#define STAGE(name, cli)
+#endif
+STAGE(Lex,        "lex")      // source text  -> raw tokens (per file)
+STAGE(Preprocess, "pp")       // raw tokens   -> one token stream (macros, includes, ifdef)
+STAGE(Parse,      "parse")    // token stream -> AST
+STAGE(Items,      "items")    // AST          -> item tree (declaration summary, stable ids)
+STAGE(Sema,       "sema")     // AST          -> HIR (names, types, constant evaluation)
+STAGE(Elab,       "elab")     // HIR          -> instance hierarchy with parameter values
+STAGE(Lower,      "lower")    // HIR          -> AMIR (analog) and DMIR (digital)
+STAGE(Opt,        "opt")      // AMIR passes  (passes.def)
+STAGE(Emit,       "emit")     // back end
+#undef STAGE

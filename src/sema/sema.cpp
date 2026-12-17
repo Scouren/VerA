@@ -1,0 +1,964 @@
+#include "vams/sema/sema.h"
+
+#include <cmath>
+#include <limits>
+
+#include "vams/ast/ast_views.h"
+#include "vams/sema/const_eval.h"
+
+namespace vams {
+namespace {
+
+using TK = TokenKind;
+
+struct Entity {
+  enum Kind : uint8_t { Net, Param, Var, Branch, Instance } kind;
+  uint32_t index;
+  uint32_t tok;   // declaring token, for "previous declaration here"
+};
+const char* kindName(Entity::Kind k) {
+  static const char* const names[] = {"net", "parameter", "variable", "branch", "instance"};
+  return names[k];
+}
+
+// Expression context: decides what is legal where.
+struct Ctx {
+  enum Mode : uint8_t { Constant, Analog, Digital } mode = Analog;
+  uint32_t condDepth = 0;   // number of enclosing conditionals whose condition is not constant
+  uint32_t condTok = 0;     // the innermost such `if`
+};
+
+class Analyzer {
+ public:
+  Analyzer(SemaContext& c, const HGlobals& g, HModule& m, ScopeTable<Entity>& scope) : c_(c), g_(g), m_(m), ast_(c.ast), scope_(scope) {
+    scope_.clear();
+  }
+
+  // ---- small helpers --------------------------------------------------------------------
+  std::string_view text(uint32_t tok) const { return tokenText(c_.ts, c_.sm, tok); }
+  Symbol sym(uint32_t tok) const { return Symbol(c_.values.value[tok]); }   // resolved by resolveTokens
+  std::string str(Symbol s) const { return std::string(c_.strings.str(s)); }
+  DiagSpan span(NodeId n) const { return tokenSpan(ast_, n); }
+  HExprId add(HOp op, Type t, uint32_t a, uint32_t b, NodeId n) { return HExprId(m_.exprs.push(op, t, a, b, n.v)); }
+  HExprId errorExpr(NodeId n) { return add(HOp::Error, Type::Error, 0, 0, n); }
+  HStmtId addStmt(HStmtKind k, uint32_t a, uint32_t b, uint32_t c, NodeId n) { return HStmtId(m_.stmts.push(k, a, b, c, n.v)); }
+  bool isError(HExprId e) const { return m_.type(e) == Type::Error; }
+
+  template <class Names>
+  static std::string closest(std::string_view name, const Names& names) {
+    std::string best;
+    size_t bestDist = name.size() < 6 ? 1 : 2;   // short names: one edit at most
+    for (const auto& cand : names) {
+      size_t d = editDistance(name, cand);
+      if (d > 0 && d <= bestDist) {
+        bestDist = d;
+        best = std::string(cand);
+      }
+    }
+    return best;
+  }
+  std::string closestInScope(std::string_view name) const {
+    std::vector<std::string_view> names;
+    for (uint32_t s : scope_.symbols()) names.push_back(c_.strings.str(Symbol(s)));
+    return closest(name, names);
+  }
+  void unknownName(const char* what, uint32_t tok) {
+    auto b = c_.diags.report(DiagId::SemaUnknownName, DiagSpan::token(tok));
+    b.arg(what).arg(text(tok)).label("not declared");
+    std::string guess = closestInScope(text(tok));
+    if (!guess.empty()) b.help("a similar name exists: `" + guess + "`");
+  }
+  bool declare(Symbol s, Entity e, const char* what) {
+    if (const Entity* prev = scope_.find(s)) {
+      c_.diags.report(DiagId::SemaRedefinition, DiagSpan::token(e.tok)).arg(what).arg(str(s)).label("already declared")
+          .secondary(DiagSpan::token(prev->tok), std::string("previous declaration, as a ") + kindName(prev->kind));
+      return false;
+    }
+    scope_.insert(s, e);
+    return true;
+  }
+
+  // ---- type conversion ------------------------------------------------------------------
+  bool numeric(HExprId e) {
+    Type t = m_.type(e);
+    if (t == Type::Real || t == Type::Integer) return true;
+    if (t != Type::Error) c_.diags.report(DiagId::SemaTypeMismatch, span(m_.nodeOf(e))).arg("a number").arg(std::string("a ") + typeName(t)).label("this is not numeric");
+    return false;
+  }
+  HExprId toReal(HExprId e) {
+    if (m_.type(e) == Type::Real || isError(e)) return e;
+    if (!numeric(e)) return errorExpr(m_.nodeOf(e));
+    return add(HOp::IntToReal, Type::Real, e.v, 0, m_.nodeOf(e));
+  }
+  HExprId toInt(HExprId e) {
+    if (m_.type(e) == Type::Integer || isError(e)) return e;
+    if (!numeric(e)) return errorExpr(m_.nodeOf(e));
+    return add(HOp::RealToInt, Type::Integer, e.v, 0, m_.nodeOf(e));
+  }
+  HExprId toType(HExprId e, Type t) {
+    if (t == Type::Real) return toReal(e);
+    if (t == Type::Integer) return toInt(e);
+    if (m_.type(e) == t || isError(e)) return e;
+    c_.diags.report(DiagId::SemaTypeMismatch, span(m_.nodeOf(e))).arg(std::string("a ") + typeName(t)).arg(std::string("a ") + typeName(m_.type(e)));
+    return errorExpr(m_.nodeOf(e));
+  }
+
+  // True if the expression depends only on literals, parameters and pure math.
+  bool isConstant(HExprId e) const {
+    switch (m_.op(e)) {
+      case HOp::Const:
+      case HOp::ParamRef: return true;
+      case HOp::Error:
+      case HOp::VarRef:
+      case HOp::SignalRef:
+      case HOp::Potential:
+      case HOp::Flow: return false;
+      case HOp::Select: return isConstant(HExprId(m_.a(e))) && isConstant(HExprId(m_.extra[m_.b(e)])) && isConstant(HExprId(m_.extra[m_.b(e) + 1]));
+      case HOp::Call: {
+        if (info(static_cast<Builtin>(m_.a(e))).cls != BuiltinClass::Math) return false;
+        uint32_t x = m_.b(e);
+        for (uint32_t i = 0; i < m_.extra[x]; ++i)
+          if (!isConstant(HExprId(m_.extra[x + 1 + i]))) return false;
+        return true;
+      }
+      default:
+        return isConstant(HExprId(m_.a(e))) && (info(m_.op(e)).shape != HShape::Binary || isConstant(HExprId(m_.b(e))));
+    }
+  }
+
+  // ---- expressions ------------------------------------------------------------------------
+  // EXTEND(syntax): typing rules for a new expression node go here.
+  HExprId expr(NodeId n, Ctx& c) {
+    switch (ast_.kind(n)) {
+      // Literal values were interned by resolveTokens; here they are a table read.
+      case NodeKind::IntLit: return add(HOp::Const, Type::Integer, c_.values.value[ast_.mainToken(n)], 0, n);
+      case NodeKind::RealLit: return add(HOp::Const, Type::Real, c_.values.value[ast_.mainToken(n)], 0, n);
+      case NodeKind::InfLit: return add(HOp::Const, Type::Real, c_.values.inf.v, 0, n);
+      case NodeKind::StringLit: return add(HOp::Const, Type::String, c_.values.value[ast_.mainToken(n)], 0, n);
+      case NodeKind::Ident:
+        return identExpr(n, c);
+      case NodeKind::Unary: {
+        HOp op = kUnaryHops[static_cast<size_t>(c_.ts.kind(ast_.mainToken(n)))];
+        HExprId x = expr(ast_.lhsNode(n), c);
+        if (isError(x) || !numeric(x)) return errorExpr(n);
+        if (op == HOp::BitNot) x = requireInt(x);
+        if (isError(x)) return errorExpr(n);
+        return add(op, op == HOp::Neg ? m_.type(x) : Type::Integer, x.v, 0, n);
+      }
+      case NodeKind::Binary:
+        return binaryExpr(n, c);
+      case NodeKind::Ternary: {
+        HExprId cond = expr(ast_.lhsNode(n), c);
+        HExprId a = expr(ast_.pairFirst(ast_.rhs(n)), c), b = expr(ast_.pairSecond(ast_.rhs(n)), c);
+        if (isError(cond) || isError(a) || isError(b) || !numeric(cond)) return errorExpr(n);
+        Type t = m_.type(a);
+        if (m_.type(a) != m_.type(b)) {
+          a = toReal(a);
+          b = toReal(b);
+          t = Type::Real;
+          if (isError(a) || isError(b)) return errorExpr(n);
+        }
+        uint32_t x = static_cast<uint32_t>(m_.extra.size());
+        m_.extra.push_back(a.v);
+        m_.extra.push_back(b.v);
+        return add(HOp::Select, t, cond.v, x, n);
+      }
+      case NodeKind::Call:
+        return callExpr(n, c);
+      default:
+        return errorExpr(n);   // Error nodes: already reported by the parser
+    }
+  }
+
+  HExprId requireInt(HExprId e) {
+    if (m_.type(e) == Type::Integer || isError(e)) return e;
+    c_.diags.report(DiagId::SemaTypeMismatch, span(m_.nodeOf(e))).arg("an integer").arg(std::string("a ") + typeName(m_.type(e))).label("bitwise operators need integer operands");
+    return errorExpr(m_.nodeOf(e));
+  }
+
+  HExprId binaryExpr(NodeId n, Ctx& c) {
+    HOp op = kBinaryHops[static_cast<size_t>(c_.ts.kind(ast_.mainToken(n)))];
+    HExprId l = expr(ast_.lhsNode(n), c), r = expr(ast_.rhsNode(n), c);
+    if (isError(l) || isError(r)) return errorExpr(n);
+    if (op == HOp::BitAnd || op == HOp::BitOr || op == HOp::BitXor) {
+      l = requireInt(l);
+      r = requireInt(r);
+      return (isError(l) || isError(r)) ? errorExpr(n) : add(op, Type::Integer, l.v, r.v, n);
+    }
+    if (!numeric(l) || !numeric(r)) return errorExpr(n);
+    bool real = m_.type(l) == Type::Real || m_.type(r) == Type::Real || op == HOp::Pow;
+    if (real) {
+      l = toReal(l);
+      r = toReal(r);
+    }
+    bool arithmetic = op == HOp::Add || op == HOp::Sub || op == HOp::Mul || op == HOp::Div || op == HOp::Mod || op == HOp::Pow;
+    return add(op, arithmetic ? (real ? Type::Real : Type::Integer) : Type::Integer, l.v, r.v, n);
+  }
+
+  bool digitalNet(const HNet& net) const {
+    return net.kind == NetKind::Wire || net.kind == NetKind::Reg || (net.kind == NetKind::Unknown && c_.language != Language::VerilogA);
+  }
+  std::string accessHelp(const HNet& net) const {
+    if (!net.discipline.valid()) return "write `V(" + str(net.name) + ")` for its potential";
+    InternPool::DisciplineKey d = c_.pool.discipline(net.discipline);
+    std::string pot = d.potential.valid() ? str(c_.pool.nature(d.potential).access) : "V";
+    std::string flow = d.flow.valid() ? str(c_.pool.nature(d.flow).access) : "I";
+    return "write `" + pot + "(" + str(net.name) + ")` for its potential or `" + flow + "(" + str(net.name) + ")` for its flow";
+  }
+
+  HExprId identExpr(NodeId n, Ctx& c) {
+    uint32_t tok = ast_.mainToken(n);
+    const Entity* e = scope_.find(sym(tok));
+    if (!e) {
+      unknownName("name", tok);
+      return errorExpr(n);
+    }
+    auto notConstant = [&](const char* what) {
+      c_.diags.report(DiagId::ConstNotConstant, DiagSpan::token(tok)).arg(std::string(what) + " `" + std::string(text(tok)) + "`")
+          .label("its value is only known during simulation")
+          .secondary(DiagSpan::token(e->tok), "declared here");
+      return errorExpr(n);
+    };
+    switch (e->kind) {
+      case Entity::Param:
+        return add(HOp::ParamRef, m_.params[e->index].type, e->index, 0, n);
+      case Entity::Var:
+        if (c.mode == Ctx::Constant) return notConstant("variable");
+        m_.vars[e->index].read = true;
+        return add(HOp::VarRef, m_.vars[e->index].type, e->index, 0, n);
+      case Entity::Net: {
+        if (c.mode == Ctx::Constant) return notConstant("net");
+        const HNet& net = m_.nets[e->index];
+        if (digitalNet(net)) return add(HOp::SignalRef, Type::Integer, e->index, 0, n);
+        c_.diags.report(DiagId::SemaNotAValue, DiagSpan::token(tok)).arg("net").arg(text(tok)).label("a net has no value by itself").help(accessHelp(net));
+        return errorExpr(n);
+      }
+      case Entity::Branch:
+      case Entity::Instance:
+        c_.diags.report(DiagId::SemaNotAValue, DiagSpan::token(tok)).arg(kindName(e->kind)).arg(text(tok)).label("not a value");
+        return errorExpr(n);
+    }
+    return errorExpr(n);
+  }
+
+  HExprId callExpr(NodeId n, Ctx& c) {
+    uint32_t tok = ast_.mainToken(n);
+    std::string_view name = text(tok);
+    uint32_t b = findBuiltin(name);
+    if (b != kNone32 && (kBuiltins[b].langs & langBit(c_.language))) return builtinCall(n, static_cast<Builtin>(b), c);
+    if (c_.ts.kind(tok) == TK::SystemIdentifier || !looksLikeAccess(n, sym(tok))) {
+      auto d = c_.diags.report(DiagId::SemaUnknownFunction, DiagSpan::token(tok));
+      d.arg(name).label("no built-in or access function has this name");
+      std::vector<std::string_view> names;
+      for (const BuiltinInfo& bi : kBuiltins) names.push_back(bi.spelling);
+      std::string guess = closest(name, names);
+      if (b != kNone32) d.note("`" + std::string(name) + "` is a built-in of Verilog-A and Verilog-AMS, but this file is being compiled as " + displayName(c_.language));
+      else if (!guess.empty()) d.help("did you mean `" + guess + "`?");
+      return errorExpr(n);
+    }
+    return accessExpr(n, c);
+  }
+
+  HExprId builtinCall(NodeId n, Builtin b, Ctx& c) {
+    const BuiltinInfo& bi = info(b);
+    uint32_t tok = ast_.mainToken(n);
+    std::span<const uint32_t> args = ast_.list(n);
+    std::vector<uint32_t> ids;
+    bool bad = false;
+    for (uint32_t a : args) {
+      HExprId e = toReal(expr(NodeId(a), c));
+      bad = bad || isError(e);
+      ids.push_back(e.v);
+    }
+    if (args.size() < bi.minArgs || args.size() > bi.maxArgs) {
+      std::string want = bi.minArgs == bi.maxArgs ? std::to_string(bi.minArgs) : std::to_string(bi.minArgs) + " to " + std::to_string(bi.maxArgs);
+      c_.diags.report(DiagId::SemaArgCount, span(n)).arg(bi.spelling).arg(want).arg(static_cast<long long>(args.size())).label("wrong number of arguments");
+      return errorExpr(n);
+    }
+    if (bi.cls != BuiltinClass::Math) {
+      std::string what = std::string(bi.cls == BuiltinClass::AnalogOp ? "analog operator `" : "system function `") + std::string(bi.spelling) + "`";
+      if (c.mode == Ctx::Constant) {
+        c_.diags.report(DiagId::ConstNotConstant, span(n)).arg(what).label("its value is only known during simulation");
+        return errorExpr(n);
+      }
+      if (c.mode == Ctx::Digital) {
+        c_.diags.report(DiagId::SemaWrongContext, span(n)).arg(what).arg("a digital process").label("only meaningful in an `analog` block");
+        return errorExpr(n);
+      }
+      if (bi.cls == BuiltinClass::AnalogOp && c.condDepth > 0) {
+        c_.diags.report(DiagId::SemaAnalogOpInConditional, DiagSpan::token(tok)).arg(bi.spelling)
+            .label("this operator keeps state between time steps")
+            .secondary(DiagSpan::token(c.condTok), "so it must not depend on this condition")
+            .note("an analog operator has to be evaluated on every time step, or its internal state is not updated")
+            .help("evaluate it unconditionally into a variable, then use the variable inside the `if`");
+        return errorExpr(n);
+      }
+    }
+    if (bad) return errorExpr(n);
+    uint32_t x = static_cast<uint32_t>(m_.extra.size());
+    m_.extra.push_back(static_cast<uint32_t>(ids.size()));
+    m_.extra.insert(m_.extra.end(), ids.begin(), ids.end());
+    return add(HOp::Call, Type::Real, static_cast<uint32_t>(b), x, n);
+  }
+
+  // A call is an access-function candidate if its arguments are net/branch names, or if
+  // the callee is the access name of any nature (so `V(typo)` reports the typo, not `V`).
+  bool looksLikeAccess(NodeId n, Symbol callee) {
+    for (const HGlobals::Decl& d : g_.natures)
+      if (c_.pool.nature(d.id).access == callee) return true;
+    std::span<const uint32_t> args = ast_.list(n);
+    if (args.empty()) return false;
+    for (uint32_t a : args) {
+      if (ast_.kind(NodeId(a)) != NodeKind::Ident) return false;
+      const Entity* e = scope_.find(sym(ast_.mainToken(NodeId(a))));
+      if (!e || (e->kind != Entity::Net && e->kind != Entity::Branch)) return false;
+    }
+    return true;
+  }
+
+  HExprId accessExpr(NodeId n, Ctx& c) {
+    uint32_t tok = ast_.mainToken(n);
+    Symbol callee = sym(tok);
+    std::span<const uint32_t> args = ast_.list(n);
+    if (c.mode != Ctx::Analog) {
+      if (c.mode == Ctx::Constant) c_.diags.report(DiagId::ConstNotConstant, span(n)).arg("a branch access").label("its value is only known during simulation");
+      else c_.diags.report(DiagId::SemaWrongContext, span(n)).arg("a branch access").arg("a digital process").label("only meaningful in an `analog` block");
+      return errorExpr(n);
+    }
+    uint32_t pos = kNone32, neg = kNone32;
+    bool ok = args.size() == 1 || args.size() == 2;
+    for (size_t i = 0; ok && i < args.size(); ++i) {
+      NodeId a(args[i]);
+      if (ast_.kind(a) != NodeKind::Ident) {
+        ok = false;
+        break;
+      }
+      uint32_t atok = ast_.mainToken(a);
+      const Entity* e = scope_.find(sym(atok));
+      if (!e) {
+        unknownName("net or branch", atok);
+        return errorExpr(n);
+      }
+      if (e->kind == Entity::Branch && args.size() == 1) {
+        pos = m_.branches[e->index].pos.v;
+        neg = m_.branches[e->index].neg.v;
+      } else if (e->kind == Entity::Net) {
+        (i == 0 ? pos : neg) = e->index;
+      } else {
+        ok = false;
+      }
+    }
+    if (!ok) {
+      c_.diags.report(DiagId::SemaBadAccessArgs, span(n)).arg(text(tok)).label("expected a branch, or one or two nets");
+      return errorExpr(n);
+    }
+    // Both ends must be analog nets of one discipline.
+    for (uint32_t net : {pos, neg}) {
+      if (net == kNone32) continue;
+      HNet& hn = m_.nets[net];
+      if (hn.kind == NetKind::Analog && hn.discipline.valid()) continue;
+      if (!hn.reported) {
+        auto d = c_.diags.report(DiagId::SemaNetNoDiscipline, span(n));
+        d.arg(str(hn.name)).label("an access function needs a net with a discipline").secondary(span(hn.node), "net declared here");
+        if (hn.kind == NetKind::Wire || hn.kind == NetKind::Reg) d.note("it is a digital net; reading it from analog code needs a connect module, which is not implemented");
+        else d.help("declare it with a discipline, e.g. `electrical " + str(hn.name) + ";` after `include \"disciplines.vams\"");
+        hn.reported = true;
+      }
+      return errorExpr(n);
+    }
+    InternId disc = m_.nets[pos].discipline;
+    if (neg != kNone32 && m_.nets[neg].discipline != disc) {
+      c_.diags.report(DiagId::SemaDisciplineMismatch, span(n)).arg(str(m_.nets[pos].name)).arg(str(m_.nets[neg].name))
+          .arg(str(c_.pool.discipline(disc).name)).arg(str(c_.pool.discipline(m_.nets[neg].discipline).name)).label("no single potential or flow exists between these nets");
+      return errorExpr(n);
+    }
+    InternPool::DisciplineKey dk = c_.pool.discipline(disc);
+    Symbol potAccess = dk.potential.valid() ? c_.pool.nature(dk.potential).access : Symbol();
+    Symbol flowAccess = dk.flow.valid() ? c_.pool.nature(dk.flow).access : Symbol();
+    if (callee == potAccess) return add(HOp::Potential, Type::Real, pos, neg, n);
+    if (callee == flowAccess) return add(HOp::Flow, Type::Real, pos, neg, n);
+    c_.diags.report(DiagId::SemaNotAccessFunction, DiagSpan::token(tok)).arg(text(tok)).arg(str(dk.name)).label("not defined by this discipline")
+        .help("discipline `" + str(dk.name) + "` provides `" + str(potAccess) + "` (potential) and `" + str(flowAccess) + "` (flow)");
+    return errorExpr(n);
+  }
+
+  // ---- statements -------------------------------------------------------------------------
+  // EXTEND(syntax): checking rules for a new statement node go here.
+  HStmtId stmt(NodeId n, Ctx& c) {
+    switch (ast_.kind(n)) {
+      case NodeKind::Block: {
+        std::vector<uint32_t> ids;
+        for (uint32_t s : ast_.list(n)) ids.push_back(stmt(NodeId(s), c).v);
+        uint32_t x = static_cast<uint32_t>(m_.extra.size());
+        m_.extra.push_back(static_cast<uint32_t>(ids.size()));
+        m_.extra.insert(m_.extra.end(), ids.begin(), ids.end());
+        return addStmt(HStmtKind::Block, x, 0, 0, n);
+      }
+      case NodeKind::If:
+      case NodeKind::IfElse: {
+        IfView v{ast_, n};
+        HExprId cond = expr(v.cond(), c);
+        if (!isError(cond)) numeric(cond);
+        // A condition built only from parameters is fixed for a whole simulation, so
+        // analog operators under it are still evaluated on every step (LRM rule).
+        bool dynamic = isError(cond) || !isConstant(cond);
+        Ctx inner = c;
+        if (dynamic) {
+          ++inner.condDepth;
+          inner.condTok = ast_.mainToken(n);
+        }
+        HStmtId thenS = stmt(v.thenStmt(), inner);
+        uint32_t elseS = v.elseStmt().v != 0 ? stmt(v.elseStmt(), inner).v : kNone32;
+        return addStmt(HStmtKind::If, cond.v, thenS.v, elseS, n);
+      }
+      case NodeKind::Contribution: {
+        if (c.mode != Ctx::Analog) {
+          c_.diags.report(DiagId::SemaWrongContext, DiagSpan::token(ast_.mainToken(n))).arg("a contribution statement (`<+`)").arg("a digital process").label("contributions belong in an `analog` block");
+          return addStmt(HStmtKind::Error, 0, 0, 0, n);
+        }
+        NodeId targetNode = ast_.lhsNode(n);
+        HExprId target = errorExpr(targetNode);
+        if (ast_.kind(targetNode) == NodeKind::Call && findBuiltin(text(ast_.mainToken(targetNode))) == kNone32)
+          target = accessExpr(targetNode, c);
+        else if (ast_.kind(targetNode) != NodeKind::Error)
+          c_.diags.report(DiagId::SemaContribTarget, span(targetNode)).label("not a branch access").help("to set a variable use `=`; to drive a net write `V(a,b) <+ ...` or `I(a,b) <+ ...`");
+        HExprId value = toReal(expr(ast_.rhsNode(n), c));
+        if (isError(target) || isError(value)) return addStmt(HStmtKind::Error, 0, 0, 0, n);
+        return addStmt(HStmtKind::Contribute, target.v, value.v, 0, n);
+      }
+      case NodeKind::Assign:
+      case NodeKind::NonBlockingAssign:
+        return assignStmt(n, c);
+      default:
+        return addStmt(HStmtKind::Error, 0, 0, 0, n);
+    }
+  }
+
+  HStmtId assignStmt(NodeId n, Ctx& c) {
+    bool nonBlocking = ast_.kind(n) == NodeKind::NonBlockingAssign;
+    NodeId targetNode = ast_.lhsNode(n);
+    HExprId value = expr(ast_.rhsNode(n), c);
+    auto err = [&] { return addStmt(HStmtKind::Error, 0, 0, 0, n); };
+    if (nonBlocking && c.mode != Ctx::Digital) {
+      c_.diags.report(DiagId::SemaWrongContext, DiagSpan::token(ast_.mainToken(n))).arg("a non-blocking assignment (`<=`)").arg("an analog block").label("analog code assigns with `=`");
+      return err();
+    }
+    if (ast_.kind(targetNode) != NodeKind::Ident) {
+      if (ast_.kind(targetNode) != NodeKind::Error)
+        c_.diags.report(DiagId::SemaAssignTarget, span(targetNode)).arg("expression").arg(text(ast_.mainToken(targetNode))).label("not assignable").help("to drive a branch use a contribution: `V(a,b) <+ ...`");
+      return err();
+    }
+    uint32_t tok = ast_.mainToken(targetNode);
+    const Entity* e = scope_.find(sym(tok));
+    if (!e) {
+      unknownName("variable", tok);
+      return err();
+    }
+    if (e->kind == Entity::Var && !nonBlocking) {
+      value = toType(value, m_.vars[e->index].type);
+      return isError(value) ? err() : addStmt(HStmtKind::Assign, e->index, value.v, 0, n);
+    }
+    if (e->kind == Entity::Net && c.mode == Ctx::Digital) {
+      const HNet& net = m_.nets[e->index];
+      if (net.kind != NetKind::Reg) {
+        c_.diags.report(DiagId::SemaDigitalTarget, DiagSpan::token(tok)).arg("procedural").arg(text(tok)).arg(net.kind == NetKind::Analog ? "analog net" : "wire")
+            .label("assigned inside a process").secondary(span(net.node), "declared here").help("declare it with `reg " + str(net.name) + ";`");
+        return err();
+      }
+      value = toInt(value);
+      return isError(value) ? err() : addStmt(nonBlocking ? HStmtKind::SignalAssignNB : HStmtKind::SignalAssign, e->index, value.v, 0, n);
+    }
+    auto d = c_.diags.report(DiagId::SemaAssignTarget, DiagSpan::token(tok));
+    d.arg(kindName(e->kind)).arg(text(tok)).label("cannot be assigned").secondary(DiagSpan::token(e->tok), std::string("declared as a ") + kindName(e->kind) + " here");
+    if (e->kind == Entity::Param) d.help("parameters are constants; declare a `real` variable for the computed value");
+    if (e->kind == Entity::Net) d.help("nets are driven with contributions: " + accessHelp(m_.nets[e->index]) + " followed by `<+`");
+    return err();
+  }
+
+  // ---- declarations -------------------------------------------------------------------------
+  uint32_t declareNet(uint32_t tok, NodeId node, bool isPort) {
+    Symbol s = sym(tok);
+    HNet net;
+    net.name = s;
+    net.isPort = isPort;
+    net.node = node;
+    if (!declare(s, Entity{Entity::Net, static_cast<uint32_t>(m_.nets.size()), tok}, isPort ? "port" : "net")) return kNone32;
+    m_.nets.push_back(net);
+    return static_cast<uint32_t>(m_.nets.size() - 1);
+  }
+  // Finds the net a declaration refers to, creating an internal net if it is new.
+  uint32_t netForDecl(NodeId ident, const char* what) {
+    uint32_t tok = ast_.mainToken(ident);
+    const Entity* e = scope_.find(sym(tok));
+    if (!e) return declareNet(tok, ident, false);
+    if (e->kind == Entity::Net) return e->index;
+    c_.diags.report(DiagId::SemaRedefinition, DiagSpan::token(tok)).arg(what).arg(text(tok)).label("already declared")
+        .secondary(DiagSpan::token(e->tok), std::string("previous declaration, as a ") + kindName(e->kind));
+    return kNone32;
+  }
+
+  void paramDecl(NodeId n) {
+    ParamDeclView v{ast_, n};
+    uint32_t nameTok = v.nameToken();
+    HParam p;
+    p.name = sym(nameTok);
+    p.node = n;
+    Ctx c;
+    c.mode = Ctx::Constant;
+    HExprId init = expr(v.init(), c);
+    TK typeTok = nameTok > 0 ? c_.ts.kind(nameTok - 1) : TK::Eof;
+    p.type = typeTok == TK::KwReal ? Type::Real : typeTok == TK::KwInteger ? Type::Integer : typeTok == TK::KwString ? Type::String
+             : (m_.type(init) == Type::Error ? Type::Real : m_.type(init));   // untyped: the default's type
+    p.init = toType(init, p.type);
+    if (v.hasRange()) {
+      ParamRangeView rv{ast_, v.range()};
+      p.rangeNode = v.range();
+      HExprId lo = toReal(expr(rv.lo(), c)), hi = toReal(expr(rv.hi(), c));
+      ConstValue lov, hiv;
+      if (constValue(lo, lov) && constValue(hi, hiv)) p.range = HRange{true, lov.asReal(), hiv.asReal(), rv.loInclusive(), rv.hiInclusive()};
+    }
+    if (constValue(p.init, p.value)) {
+      p.value = convertConst(p.value, p.type);
+      if (p.value.isNumeric() && !p.range.contains(p.value.asReal()))
+        c_.diags.report(DiagId::ConstOutOfRange, span(v.init())).arg(formatConst(p.value, c_.strings)).arg(str(p.name)).arg(formatRange(p.range))
+            .label("this default is outside the range").secondary(span(p.rangeNode), "range declared here")
+            .note("`(` and `)` exclude the bound, `[` and `]` include it");
+    }
+    uint32_t index = static_cast<uint32_t>(m_.params.size());
+    m_.params.push_back(p);
+    paramValues_.push_back(p.value);
+    declare(p.name, Entity{Entity::Param, index, nameTok}, "parameter");
+  }
+
+  // Evaluates a constant expression, reporting evaluation errors.
+  bool constValue(HExprId e, ConstValue& out) {
+    if (!e.valid() || isError(e)) return false;
+    auto result = evalConst(m_, e, paramValues_, c_.pool);
+    if (result) {
+      out = *result;
+      return true;
+    }
+    const ConstEvalError& err = result.error();
+    DiagSpan where = span(m_.nodeOf(err.where.valid() ? err.where : e));
+    switch (err.kind) {
+      case ConstEvalError::DivByZero:
+        c_.diags.report(DiagId::ConstDivByZero, where).label("the divisor evaluates to 0").help("if the divisor is a parameter, exclude zero from its range: `from (0:inf)`");
+        break;
+      case ConstEvalError::StepLimit:
+        c_.diags.report(DiagId::ConstStepLimit, where).arg(static_cast<long long>(kConstEvalStepLimit));
+        break;
+      case ConstEvalError::NotConstant:
+        c_.diags.report(DiagId::ConstNotConstant, where).arg("this expression");
+        break;
+      case ConstEvalError::None:
+        break;   // poisoned operand: already reported
+    }
+    return false;
+  }
+
+  void instanceDecl(NodeId n) {
+    InstanceView v{ast_, n};
+    HInstance inst;
+    inst.node = n;
+    inst.module = sym(v.moduleToken());
+    inst.name = sym(v.nameToken());
+    Ctx c;
+    c.mode = Ctx::Constant;
+    if (v.hasOverrides())
+      for (uint32_t o : v.overrides()) {
+        NodeId on(o);
+        if (ast_.kind(on) != NodeKind::ParamAssign) continue;
+        inst.overrides.push_back(HOverride{sym(ast_.mainToken(on)), expr(ast_.lhsNode(on), c), on});
+      }
+    for (uint32_t cn : v.connections()) {
+      NodeId conn(cn);
+      if (ast_.kind(conn) != NodeKind::Ident) {
+        if (ast_.kind(conn) != NodeKind::Error) c_.diags.report(DiagId::SemaNotAValue, span(conn)).arg("expression").arg(text(ast_.mainToken(conn))).label("a port connection must be a net name");
+        inst.connections.push_back(NetId());
+        continue;
+      }
+      const Entity* e = scope_.find(sym(ast_.mainToken(conn)));
+      if (!e) unknownName("net", ast_.mainToken(conn));
+      else if (e->kind != Entity::Net) c_.diags.report(DiagId::SemaNotAValue, span(conn)).arg(kindName(e->kind)).arg(text(ast_.mainToken(conn))).label("a port connection must be a net name");
+      inst.connections.push_back(e && e->kind == Entity::Net ? NetId(e->index) : NetId());
+    }
+    declare(inst.name, Entity{Entity::Instance, static_cast<uint32_t>(m_.instances.size()), v.nameToken()}, "instance");
+    m_.instances.push_back(std::move(inst));
+  }
+
+  void process(ProcessKind kind, NodeId n, NodeId body, NodeId events) {
+    HProcess p;
+    p.kind = kind;
+    p.node = n;
+    Ctx c;
+    c.mode = kind == ProcessKind::Analog ? Ctx::Analog : Ctx::Digital;
+    if (events.valid() && events.v != 0)
+      for (uint32_t ev : ast_.list(events)) {
+        NodeId en(ev), sig = ast_.lhsNode(en);
+        TK edge = c_.ts.kind(ast_.mainToken(en));
+        const Entity* e = scope_.find(sym(ast_.mainToken(sig)));
+        if (!e) unknownName("signal", ast_.mainToken(sig));
+        else if (e->kind != Entity::Net || !digitalNet(m_.nets[e->index]))
+          c_.diags.report(DiagId::SemaWrongContext, span(sig)).arg(std::string(kindName(e->kind)) + " `" + std::string(text(ast_.mainToken(sig))) + "`").arg("an event list").label("only digital signals can trigger a process");
+        else
+          p.events.push_back(HEvent{edge == TK::KwPosedge ? Edge::Pos : edge == TK::KwNegedge ? Edge::Neg : Edge::Any, NetId(e->index)});
+      }
+    p.body = stmt(body, c);
+    m_.processes.push_back(std::move(p));
+  }
+
+  // EXTEND(syntax): a new module-level declaration gets a `case` here.
+  void runModule(NodeId node, uint64_t stableId) {
+    ModuleView mv{ast_, node};
+    m_.name = sym(mv.nameToken());
+    m_.node = node;
+    m_.stableId = stableId;
+    if (mv.portList().valid())
+      for (uint32_t p : ast_.list(mv.portList()))
+        if (ast_.kind(NodeId(p)) == NodeKind::Ident) declareNet(ast_.mainToken(NodeId(p)), NodeId(p), true);
+
+    for (uint32_t child : mv.children()) {
+      NodeId n(child);
+      uint32_t mainTok = ast_.mainToken(n);
+      switch (ast_.kind(n)) {
+        case NodeKind::PortDecl: {
+          TK k = c_.ts.kind(mainTok);
+          PortDir dir = k == TK::KwInput ? PortDir::Input : k == TK::KwOutput ? PortDir::Output : PortDir::Inout;
+          for (uint32_t id : ast_.list(n)) {
+            uint32_t tok = ast_.mainToken(NodeId(id));
+            const Entity* e = scope_.find(sym(tok));
+            if (e && e->kind == Entity::Net && m_.nets[e->index].isPort) {
+              m_.nets[e->index].dir = dir;
+              continue;
+            }
+            c_.diags.report(DiagId::SemaNotAPort, DiagSpan::token(tok)).arg(text(tok)).arg(str(m_.name)).label("not in the port list")
+                .secondary(DiagSpan::token(mv.nameToken()), "ports are listed after the module name").help("add `" + std::string(text(tok)) + "` to the port list, or remove this direction");
+            if (!e)
+              if (uint32_t net = declareNet(tok, NodeId(id), false); net != kNone32) m_.nets[net].reported = true;   // avoid follow-up errors
+          }
+          break;
+        }
+        case NodeKind::NetDecl: {
+          const HGlobals::Decl* d = g_.findDiscipline(sym(mainTok));
+          if (!d) {
+            auto b = c_.diags.report(DiagId::SemaUnknownName, DiagSpan::token(mainTok));
+            b.arg("discipline").arg(text(mainTok)).label("no discipline with this name");
+            std::vector<std::string_view> names;
+            for (const HGlobals::Decl& x : g_.disciplines) names.push_back(c_.strings.str(x.name));
+            std::string guess = closest(text(mainTok), names);
+            if (!guess.empty()) b.help("a similar name exists: `" + guess + "`");
+            else b.help("the standard disciplines (`electrical`, ...) come from `include \"disciplines.vams\"");
+          }
+          for (uint32_t id : ast_.list(n)) {
+            uint32_t net = netForDecl(NodeId(id), "net");
+            if (net == kNone32) continue;
+            HNet& hn = m_.nets[net];
+            if (hn.kind != NetKind::Unknown) {
+              c_.diags.report(DiagId::SemaRedefinition, span(NodeId(id))).arg("net").arg(str(hn.name)).label("already has a discipline or type").secondary(span(hn.node), "first declared here");
+              continue;
+            }
+            hn.kind = NetKind::Analog;
+            hn.discipline = d ? d->id : InternId();
+            hn.reported = d == nullptr;
+          }
+          break;
+        }
+        case NodeKind::WireDecl:
+          for (uint32_t id : ast_.list(n)) {
+            uint32_t net = netForDecl(NodeId(id), "signal");
+            if (net == kNone32) continue;
+            HNet& hn = m_.nets[net];
+            if (hn.kind != NetKind::Unknown) {
+              c_.diags.report(DiagId::SemaRedefinition, span(NodeId(id))).arg("net").arg(str(hn.name)).label("already has a discipline or type").secondary(span(hn.node), "first declared here");
+              continue;
+            }
+            hn.kind = c_.ts.kind(mainTok) == TK::KwReg ? NetKind::Reg : NetKind::Wire;
+          }
+          break;
+        case NodeKind::ParamDecl:
+          paramDecl(n);
+          break;
+        case NodeKind::VarDecl:
+          for (uint32_t id : ast_.list(n)) {
+            uint32_t tok = ast_.mainToken(NodeId(id));
+            HVar v;
+            v.name = sym(tok);
+            v.type = c_.ts.kind(mainTok) == TK::KwInteger ? Type::Integer : Type::Real;
+            v.node = NodeId(id);
+            if (declare(v.name, Entity{Entity::Var, static_cast<uint32_t>(m_.vars.size()), tok}, "variable")) m_.vars.push_back(v);
+          }
+          break;
+        case NodeKind::BranchDecl: {
+          HBranch b;
+          b.name = sym(mainTok);
+          b.node = n;
+          bool ok = true;
+          for (int side = 0; side < 2; ++side) {
+            NodeId end = side ? ast_.rhsNode(n) : ast_.lhsNode(n);
+            if (end.v == 0 || ast_.kind(end) != NodeKind::Ident) continue;
+            const Entity* e = scope_.find(sym(ast_.mainToken(end)));
+            if (!e || e->kind != Entity::Net) {
+              if (!e) unknownName("net", ast_.mainToken(end));
+              else c_.diags.report(DiagId::SemaNotAValue, span(end)).arg(kindName(e->kind)).arg(text(ast_.mainToken(end))).label("a branch connects nets");
+              ok = false;
+              continue;
+            }
+            (side ? b.neg : b.pos) = NetId(e->index);
+          }
+          if (ok && b.pos.valid() && declare(b.name, Entity{Entity::Branch, static_cast<uint32_t>(m_.branches.size()), mainTok}, "branch")) m_.branches.push_back(b);
+          break;
+        }
+        case NodeKind::Instance:
+          instanceDecl(n);
+          break;
+        case NodeKind::AnalogBlock:
+          process(ProcessKind::Analog, n, ast_.lhsNode(n), NodeId());
+          break;
+        case NodeKind::InitialBlock:
+          process(ProcessKind::Initial, n, ast_.lhsNode(n), NodeId());
+          break;
+        case NodeKind::AlwaysBlock:
+          process(ProcessKind::Always, n, ast_.rhsNode(n), ast_.lhsNode(n));
+          break;
+        case NodeKind::ContinuousAssign: {
+          // `assign w = e;` is a process whose body is one blocking drive of a wire.
+          NodeId targetNode = ast_.lhsNode(n);
+          Ctx c;
+          c.mode = Ctx::Digital;
+          HExprId value = toInt(expr(ast_.rhsNode(n), c));
+          HProcess p;
+          p.kind = ProcessKind::Assign;
+          p.node = n;
+          p.body = addStmt(HStmtKind::Error, 0, 0, 0, n);
+          if (ast_.kind(targetNode) == NodeKind::Ident) {
+            uint32_t tok = ast_.mainToken(targetNode);
+            const Entity* e = scope_.find(sym(tok));
+            if (!e) unknownName("signal", tok);
+            else if (e->kind != Entity::Net || m_.nets[e->index].kind == NetKind::Reg || m_.nets[e->index].kind == NetKind::Analog)
+              c_.diags.report(DiagId::SemaDigitalTarget, DiagSpan::token(tok)).arg("continuous").arg(text(tok))
+                  .arg(e->kind != Entity::Net ? kindName(e->kind) : m_.nets[e->index].kind == NetKind::Reg ? "reg" : "analog net")
+                  .label("`assign` drives wires").secondary(DiagSpan::token(e->tok), "declared here");
+            else if (!isError(value))
+              p.body = addStmt(HStmtKind::SignalAssign, e->index, value.v, 0, n);
+          }
+          m_.processes.push_back(std::move(p));
+          break;
+        }
+        default:
+          break;   // PortList (handled above) and Error nodes
+      }
+    }
+
+    // End-of-module checks.
+    for (HNet& net : m_.nets) {
+      if (net.isPort && net.dir == PortDir::None)
+        c_.diags.report(DiagId::SemaPortMissingDirection, span(net.node)).arg(str(net.name)).label("listed as a port here")
+            .help("add `inout " + str(net.name) + ";` (or `input` / `output`) inside the module");
+      if (net.kind != NetKind::Unknown) continue;
+      if (c_.language == Language::VerilogA) {
+        if (!net.reported)
+          c_.diags.report(DiagId::SemaNetNoDiscipline, span(net.node)).arg(str(net.name)).label("declared without a discipline")
+              .help("declare it with a discipline, e.g. `electrical " + str(net.name) + ";` after `include \"disciplines.vams\"");
+      } else {
+        net.kind = NetKind::Wire;   // Verilog rule: an undeclared port is a wire
+      }
+    }
+    for (const HVar& v : m_.vars)
+      if (!v.read)
+        c_.diags.report(DiagId::SemaUnusedVariable, span(v.node)).arg(str(v.name)).label("declared here").help("remove it, or check for a misspelled use");
+  }
+
+ private:
+  SemaContext& c_;
+  const HGlobals& g_;
+  HModule& m_;
+  const Ast& ast_;
+  ScopeTable<Entity>& scope_;
+  std::vector<ConstValue> paramValues_;   // parallel to m_.params: values known so far
+
+};
+
+// The module scope is a direct-mapped table indexed by Symbol. It is reused from module
+// to module (cleared in O(entries), never reallocated), one per thread.
+ScopeTable<Entity>& scratchScope() {
+  thread_local ScopeTable<Entity> scope;
+  return scope;
+}
+
+}  // namespace
+
+void analyzeGlobals(SemaContext& ctx, HGlobals& out) {
+  const Ast& ast = ctx.ast;
+  out.natures.clear();
+  out.disciplines.clear();
+  if (ast.size() == 0) return;
+  HModule scratch;   // holds the expressions of nature attributes while they are evaluated
+  Analyzer an(ctx, out, scratch, scratchScope());
+  struct Global {
+    uint32_t tok;
+    const char* what;
+  };
+  ScopeTable<Global> names;   // natures, disciplines and modules share one namespace
+  auto declare = [&](uint32_t tok, const char* what) {
+    Symbol s = an.sym(tok);
+    if (const Global* prev = names.find(s)) {
+      ctx.diags.report(DiagId::SemaRedefinition, DiagSpan::token(tok)).arg(what).arg(an.text(tok)).label("already declared")
+          .secondary(DiagSpan::token(prev->tok), std::string("previous declaration, as a ") + prev->what);
+      return false;
+    }
+    names.insert(s, Global{tok, what});
+    return true;
+  };
+
+  for (uint32_t child : ast.list(NodeId(0))) {
+    NodeId n(child);
+    uint32_t nameTok = ast.mainToken(n);
+    switch (ast.kind(n)) {
+      case NodeKind::Module:
+        declare(nameTok, "module");
+        break;
+      case NodeKind::NatureDecl: {
+        if (!declare(nameTok, "nature")) break;
+        InternPool::NatureKey key;
+        key.name = an.sym(nameTok);
+        for (uint32_t a : ast.list(n)) {
+          NodeId attr(a), value = ast.lhsNode(attr);
+          if (ast.kind(attr) != NodeKind::NatureAttr) continue;
+          auto bad = [&](const char* want) {
+            if (ast.kind(value) != NodeKind::Error)
+              ctx.diags.report(DiagId::SemaBadNatureAttribute, an.span(value)).arg(an.text(ast.mainToken(attr))).arg(want).label("wrong kind of value");
+          };
+          switch (ctx.ts.kind(ast.mainToken(attr))) {
+            case TK::KwUnits:
+              if (ast.kind(value) == NodeKind::StringLit) {
+                std::string_view t = an.text(ast.mainToken(value));
+                key.units = ctx.strings.intern(t.substr(1, t.size() >= 2 ? t.size() - 2 : 0));
+              } else bad("a string such as \"V\"");
+              break;
+            case TK::KwAccess:
+              if (ast.kind(value) == NodeKind::Ident) key.access = an.sym(ast.mainToken(value));
+              else bad("an identifier such as `V`");
+              break;
+            case TK::KwAbstol: {
+              Ctx c;
+              c.mode = Ctx::Constant;
+              HExprId e = an.expr(value, c);
+              ConstValue v;
+              if (!an.isError(e) && scratch.type(e) == Type::String) bad("a constant number");
+              else if (an.constValue(e, v)) key.abstol = ctx.pool.getReal(v.asReal());
+              break;
+            }
+            default:
+              break;   // ddt_nature, idt_nature and user attributes: accepted, not used yet
+          }
+        }
+        out.natures.push_back(HGlobals::Decl{key.name, ctx.pool.getNature(key), n});
+        break;
+      }
+      case NodeKind::DisciplineDecl: {
+        if (!declare(nameTok, "discipline")) break;
+        InternPool::DisciplineKey key;
+        key.name = an.sym(nameTok);
+        for (uint32_t i : ast.list(n)) {
+          NodeId item(i);
+          if (ast.kind(item) != NodeKind::DisciplineItem) continue;
+          uint32_t valueTok = ast.lhs(item);
+          TK what = ctx.ts.kind(ast.mainToken(item));
+          if (what == TK::KwDomain) {
+            key.continuous = ctx.ts.kind(valueTok) == TK::KwContinuous;
+            continue;
+          }
+          const HGlobals::Decl* nat = out.findNature(an.sym(valueTok));
+          if (!nat) {
+            auto b = ctx.diags.report(DiagId::SemaUnknownName, DiagSpan::token(valueTok));
+            b.arg("nature").arg(an.text(valueTok)).label("no nature with this name is declared above");
+            std::vector<std::string_view> cands;
+            for (const HGlobals::Decl& d : out.natures) cands.push_back(ctx.strings.str(d.name));
+            std::string guess = Analyzer::closest(an.text(valueTok), cands);
+            if (!guess.empty()) b.help("a similar name exists: `" + guess + "`");
+            continue;
+          }
+          (what == TK::KwPotential ? key.potential : key.flow) = nat->id;
+        }
+        out.disciplines.push_back(HGlobals::Decl{key.name, ctx.pool.getDiscipline(key), n});
+        break;
+      }
+      default:
+        break;
+    }
+  }
+}
+
+void analyzeModule(SemaContext& ctx, const HGlobals& globals, NodeId moduleNode, uint64_t stableId, HModule& out) {
+  out = HModule();
+  Analyzer(ctx, globals, out, scratchScope()).runModule(moduleNode, stableId);
+}
+
+// EXTEND(token): a new token kind whose meaning sema needs as a Symbol or a constant.
+//
+// The loop is data-oriented: it walks the kind and location columns, decodes a location
+// with a subtract (SourceManager::TextSpan), and resolves most tokens through a small
+// direct-mapped cache keyed by the token's text as two machine words (ShortKey). Source
+// code repeats the same few names and numbers constantly, so the string interner, the
+// number parser and the intern pool are only reached on a cache miss.
+void resolveTokens(const TokenStream& ts, const SourceManager& sm, StringInterner& strings, InternPool& pool, TokenValues& out) {
+  uint32_t n = ts.size();
+  out.value.assign(n, 0);
+  out.inf = pool.getReal(std::numeric_limits<double>::infinity());
+  // Keywords have a fixed spelling: one Symbol per kind, looked up by kind.
+  std::array<uint32_t, kNumTokens> keywordSymbol{};
+  for (size_t k = kFirstKeyword; k < kNumTokens; ++k) keywordSymbol[k] = strings.intern(kTokenInfo[k].spelling).v;
+
+  struct CacheEntry {
+    ShortKey key;        // key.len == 0 marks an empty entry
+    TokenKind kind = TokenKind::Eof;
+    uint32_t value = 0;
+  };
+  constexpr size_t kCacheBits = 12;
+  std::vector<CacheEntry> cache(size_t(1) << kCacheBits);
+
+  auto slow = [&](TokenKind k, std::string_view text) -> uint32_t {
+    switch (k) {
+      case TokenKind::IntLiteral: return pool.getInt(static_cast<int64_t>(parseNumber(text))).v;
+      case TokenKind::RealLiteral: return pool.getReal(parseNumber(text)).v;
+      case TokenKind::StringLiteral:
+        return pool.getString(strings.intern(text.substr(1, text.size() >= 2 && text.back() == '"' ? text.size() - 2 : text.size() - 1))).v;
+      default: return strings.intern(text).v;   // Identifier, SystemIdentifier, TickIdentifier
+    }
+  };
+
+  const TokenKind* kinds = ts.toks.col<TokenStream::Kind>();
+  const uint32_t* locs = ts.toks.col<TokenStream::Loc>();
+  SourceManager::TextSpan span;
+  for (uint32_t i = 0; i < n; ++i) {
+    TokenKind k = kinds[i];
+    if (!kTokenInfo[idx(k)].spelling.empty()) {   // punctuation and keywords: nothing to read
+      if (isKeyword(k)) out.value[i] = keywordSymbol[idx(k)];
+      continue;
+    }
+    if (k != TokenKind::Identifier && k != TokenKind::SystemIdentifier && k != TokenKind::TickIdentifier && k != TokenKind::IntLiteral &&
+        k != TokenKind::RealLiteral && k != TokenKind::StringLiteral)
+      continue;
+    const char* p;
+    uint32_t raw = locs[i];
+    if (span.contains(raw)) {
+      p = span.data + (raw - span.base);
+    } else if (SourceLoc{raw}.isExpansion()) {
+      p = sm.ptr(SourceLoc{raw});   // a token that came out of a macro
+    } else {
+      span = sm.textSpan(SourceLoc{raw});
+      p = span.data + (raw - span.base);
+    }
+    size_t len = tokenLength(k, p);
+    if (len == 0 || len > 16) {   // the cache key covers 16 bytes
+      out.value[i] = slow(k, std::string_view(p, len));
+      continue;
+    }
+    ShortKey key = shortKeyAt(p, len);   // the text is padded, so the 8-byte loads are safe
+    CacheEntry& e = cache[(shortKeyHash(key, idx(k)) >> (64 - kCacheBits))];
+    if (e.key != key || e.kind != k) e = CacheEntry{key, k, slow(k, std::string_view(p, len))};
+    out.value[i] = e.value;
+  }
+}
+
+}  // namespace vams

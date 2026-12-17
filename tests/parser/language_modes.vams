@@ -1,0 +1,16 @@
+//@ stage: parse
+//@ revisions: verilog veriloga verilogams
+//@[verilog] args: -x verilog
+//@[veriloga] args: -x verilog-a
+//@[verilogams] args: -x verilog-ams
+// One file, three languages. Verilog-AMS accepts all of it; each subset rejects the
+// other subset's constructs and says which language to switch to.
+module mixed(clk, a);
+  input clk;
+  inout a;
+  reg q;                              //[veriloga]~ ERROR VA0207
+  always @(posedge clk) q <= ~q;      //[veriloga]~ ERROR VA0207
+                                      //[veriloga]~| ERROR VA0207
+  analog begin                        //[verilog]~ ERROR VA0207
+  end
+endmodule

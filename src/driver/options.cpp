@@ -1,0 +1,217 @@
+#include "vams/driver/options.h"
+
+#include <algorithm>
+
+namespace vams {
+
+std::string usageText() {
+  std::string s =
+      "vamsc - a compiler for Verilog, Verilog-A and Verilog-AMS\n\n"
+      "usage: vamsc [options] file...\n\n"
+      "language (one driver, three languages; default from the file extension):\n"
+      "  -x <language>          verilog (.v), verilog-a (.va) or verilog-ams (.vams)\n"
+      "                         the aliases vlogc and vac default to verilog / verilog-a\n"
+      "  -I <dir>               add an include directory\n"
+      "  -D <name>[=<value>]    define a macro\n"
+      "  --top=<module>         elaborate from this module\n\n"
+      "pipeline:\n"
+      "  --stop-after=<stage>   ";
+  for (size_t i = 0; i < kNumStages; ++i) s += std::string(i ? " | " : "") + std::string(kStageNames[i]);
+  s += "\n  --dump=<what>          print an intermediate form and stop after its stage:\n";
+  for (const DumpInfo& d : kDumps) s += "                           " + std::string(d.name) + std::string(10 - d.name.size(), ' ') + std::string(d.what) + "\n";
+  s += "  --passes=<a,b,..>      run exactly these AMIR passes (none = no passes):";
+  for (const PassInfo& p : kPasses) s += " " + std::string(p.cli);
+  s +=
+      "\n  --dump-after=<pass>    print the AMIR right after a pass\n"
+      "  --verify-each          verify the IR after every stage and pass\n"
+      "  --eval=<n=v,...>       evaluate the analog model at net potentials / parameter values\n"
+      "  -j <n>                 worker threads (0 = one per core)\n"
+      "  --watch                recompile incrementally whenever an input changes\n"
+      "  --simd=<set>           SIMD kernels the compiler itself runs on: scalar | sse2 | avx2 | avx512\n"
+      "                         (default: the best this CPU has)\n\n"
+      "output (machine code through LLVM; without --emit the input is only checked):\n"
+      "  --emit=<kind>          exe     an executable that evaluates the top module\n"
+      "                         lib     a static library, lib<name>.a\n"
+      "                         shared  a shared library, lib<name>.so\n"
+      "  -o <file>              output file\n"
+      "  -O0 .. -O3             LLVM optimisation level (default -O2)\n"
+      "  --target-cpu=<cpu>     native (default) | x86-64 | x86-64-v2 | x86-64-v3 | x86-64-v4 | an LLVM CPU name\n"
+      "  --vector-width=<n>     instances per SIMD vector in batch kernels: 2 | 4 | 8 (default: widest the CPU has)\n"
+      "  --pack=<mode>          vector packing inside one instance: profitable (default) | all | off\n"
+      "  --freeze-params        bake parameter defaults in, so parameter-only math is done at compile time\n"
+      "  --fast-math            let LLVM reorder and contract floating-point operations, and divide by\n"
+      "                         set-up-time values through cached reciprocals (last-bit differences)\n"
+      "  --no-vector-math       do not call the vector math library (libmvec) from vector code\n"
+      "  --codegen-units=<n>    LLVM modules compiled in parallel (default 16)\n"
+      "  --linker=<cc>, --ar=<ar>, --runtime-dir=<dir>\n"
+      "\ndiagnostics:\n"
+      "  --error-format=<f>     human | json | short\n"
+      "  --color=<when>         auto | always | never\n"
+      "  -Werror, -Werror=<g>   treat all warnings / one warning group as errors\n"
+      "  -Wno-<g>, -w           disable a warning group / all warnings\n"
+      "  --error-limit=<n>      stop storing errors after n (default 500)\n"
+      "  --explain <code>       print the long explanation of a diagnostic, e.g. VA0201\n\n"
+      "information:\n"
+      "  --time                 time per stage and lines per second\n"
+      "  --stats                sizes of the internal tables (bytes per token, per node, ...)\n"
+      "  --help, --version\n";
+  return s;
+}
+
+Language languageFor(const Options& o, const std::string& path) {
+  if (o.languageSet) return o.language;
+  Language l = Language::VerilogAMS;
+  languageFromPath(path, l);
+  return l;
+}
+
+namespace {
+bool warningGroupExists(std::string_view g) {
+  for (const DiagInfo& d : kDiagInfo)
+    if (!d.group.empty() && d.group == g) return true;
+  return false;
+}
+std::string warningGroups() {
+  std::vector<std::string> groups;
+  for (const DiagInfo& d : kDiagInfo)
+    if (!d.group.empty() && std::find(groups.begin(), groups.end(), d.group) == groups.end()) groups.emplace_back(d.group);
+  std::string s;
+  for (const std::string& g : groups) s += (s.empty() ? "" : ", ") + g;
+  return s;
+}
+}  // namespace
+
+std::expected<Options, std::string> parseArgs(std::span<const std::string> args, std::string_view argv0) {
+  Options o;
+  std::string error;
+  // gcc/g++-style aliases: the name the binary was invoked as picks a default language.
+  size_t slash = argv0.find_last_of('/');
+  std::string_view self = slash == std::string_view::npos ? argv0 : argv0.substr(slash + 1);
+  if (self == "vlogc") {
+    o.language = Language::Verilog;
+    o.languageSet = true;
+  } else if (self == "vac") {
+    o.language = Language::VerilogA;
+    o.languageSet = true;
+  }
+
+  for (size_t i = 0; i < args.size(); ++i) {
+    const std::string& a = args[i];
+    // `-x value`, `-xvalue`, `--name=value` and `--name value` are all accepted.
+    auto value = [&](const char* shortFlag, const char* longFlag, std::string& out) {
+      std::string lf = longFlag ? std::string(longFlag) : std::string();
+      if (longFlag && a.starts_with(lf + "=")) {
+        out = a.substr(lf.size() + 1);
+        return true;
+      }
+      if ((longFlag && a == lf) || (shortFlag && a == shortFlag)) {
+        if (i + 1 >= args.size()) {
+          error = "missing value after `" + a + "`";
+          return false;
+        }
+        out = args[++i];
+        return true;
+      }
+      if (shortFlag && a.starts_with(shortFlag) && a.size() > std::strlen(shortFlag)) {
+        out = a.substr(std::strlen(shortFlag));
+        return true;
+      }
+      return false;
+    };
+    std::string v;
+    error.clear();
+    if (a == "--help" || a == "-h") o.help = true;
+    else if (a == "--version") o.version = true;
+    else if (a == "--verify-each") o.passes.verifyEach = true;
+    else if (a == "--time") o.time = true;
+    else if (a == "--stats") o.stats = true;
+    else if (a == "--watch") o.watch = true;
+    else if (a == "--keep-trivia") o.keepTrivia = true;
+    else if (a == "-w") o.diag.noWarnings = true;
+    else if (a == "-Werror") o.diag.warningsAsErrors = true;
+    else if (a.starts_with("-Werror=") || a.starts_with("-Wno-") || (a.starts_with("-W") && a.size() > 2)) {
+      bool isError = a.starts_with("-Werror="), isNo = a.starts_with("-Wno-");
+      std::string group = a.substr(isError ? 8 : isNo ? 5 : 2);
+      if (!warningGroupExists(group)) return std::unexpected("unknown warning group `" + group + "` (known groups: " + warningGroups() + ")");
+      if (isError) o.diag.errorGroups.push_back(group);
+      if (isNo) o.diag.disabledGroups.push_back(group);
+    } else if (value("-x", "--language", v)) {
+      if (!languageFromName(v, o.language)) return std::unexpected("unknown language `" + v + "` (expected verilog, verilog-a or verilog-ams)");
+      o.languageSet = true;
+    } else if (value("-I", nullptr, v)) o.includeDirs.push_back(v);
+    else if (value("-D", nullptr, v)) o.defines.push_back(v);
+    else if (value("-o", nullptr, v)) o.output = v;
+    else if (value("-j", nullptr, v)) o.jobs = static_cast<unsigned>(std::strtoul(v.c_str(), nullptr, 10));
+    else if (value(nullptr, "--top", v)) o.top = v;
+    else if (value(nullptr, "--eval", v)) o.evalPoint = v;
+    else if (value(nullptr, "--explain", v)) o.explain = v;
+    else if (value(nullptr, "--error-limit", v)) o.diag.errorLimit = static_cast<uint32_t>(std::strtoul(v.c_str(), nullptr, 10));
+    else if (a == "--freeze-params") o.codegen.freezeParams = true;
+    else if (a == "--fast-math") o.codegen.fastMath = true;
+    else if (a == "--no-vector-math") o.codegen.vectorMath = false;
+    else if (a.size() == 3 && a.starts_with("-O") && a[2] >= '0' && a[2] <= '3') o.codegen.optLevel = a[2] - '0';
+    else if (value(nullptr, "--target-cpu", v)) o.codegen.cpu = v;
+    else if (value(nullptr, "--vector-width", v)) o.codegen.vectorWidth = static_cast<unsigned>(std::strtoul(v.c_str(), nullptr, 10));
+    else if (value(nullptr, "--codegen-units", v)) o.codegen.units = static_cast<unsigned>(std::strtoul(v.c_str(), nullptr, 10));
+    else if (value(nullptr, "--linker", v)) o.codegen.linker = v;
+    else if (value(nullptr, "--ar", v)) o.codegen.archiver = v;
+    else if (value(nullptr, "--runtime-dir", v)) o.codegen.runtimeDir = v;
+    else if (value(nullptr, "--simd", v)) o.simd = v;
+    else if (value(nullptr, "--pack", v)) {
+      if (v == "off") o.codegen.pack = PackMode::Off;
+      else if (v == "profitable") o.codegen.pack = PackMode::Profitable;
+      else if (v == "all") o.codegen.pack = PackMode::All;
+      else return std::unexpected("unknown --pack mode `" + v + "` (expected profitable, all or off)");
+    } else if (value(nullptr, "--emit", v)) {
+      if (v == "exe") o.emit = EmitKind::Executable;
+      else if (v == "lib") o.emit = EmitKind::StaticLib;
+      else if (v == "shared") o.emit = EmitKind::SharedLib;
+      else return std::unexpected("unknown --emit kind `" + v + "` (expected exe, lib or shared; vamsc produces machine code only)");
+    } else if (value(nullptr, "--stop-after", v)) {
+      auto it = std::find(std::begin(kStageNames), std::end(kStageNames), v);
+      if (it == std::end(kStageNames)) return std::unexpected("unknown stage `" + v + "` (see --help)");
+      o.stopAfter = static_cast<Stage>(it - std::begin(kStageNames));
+      o.stopAfterSet = true;
+    } else if (value(nullptr, "--dump", v)) {
+      if (!std::ranges::contains(kDumps, v, &DumpInfo::name)) return std::unexpected("unknown --dump form `" + v + "` (see --help)");
+      o.dump = v;
+    } else if (value(nullptr, "--dump-after", v)) {
+      if (!isPassName(v)) return std::unexpected("unknown pass `" + v + "` in --dump-after");
+      o.passes.dumpAfter = v;
+    } else if (value(nullptr, "--passes", v)) {
+      o.passes.explicitList = true;
+      o.passes.passes.clear();
+      for (size_t b = 0; b <= v.size() && v != "none";) {
+        size_t e = v.find(',', b);
+        std::string name = v.substr(b, e == std::string::npos ? std::string::npos : e - b);
+        if (!name.empty() && !isPassName(name)) return std::unexpected("unknown pass `" + name + "` in --passes");
+        if (!name.empty()) o.passes.passes.push_back(name);
+        if (e == std::string::npos) break;
+        b = e + 1;
+      }
+    } else if (value(nullptr, "--error-format", v)) {
+      if (v == "human") o.errorFormat = ErrorFormat::Human;
+      else if (v == "json") o.errorFormat = ErrorFormat::Json;
+      else if (v == "short") o.errorFormat = ErrorFormat::Short;
+      else return std::unexpected("unknown error format `" + v + "` (expected human, json or short)");
+    } else if (value(nullptr, "--color", v)) {
+      if (v == "auto") o.color = ColorMode::Auto;
+      else if (v == "always") o.color = ColorMode::Always;
+      else if (v == "never") o.color = ColorMode::Never;
+      else return std::unexpected("unknown --color value `" + v + "` (expected auto, always or never)");
+    } else if (!error.empty()) {
+      return std::unexpected(error);
+    } else if (!a.empty() && a[0] == '-' && a != "-") return std::unexpected("unknown option `" + a + "` (see --help)"); else {
+      o.inputs.push_back(a);
+    }
+  }
+  // --dump=<x> implies stopping after the stage that produces x.
+  if (!o.dump.empty() && !o.stopAfterSet)
+    for (const DumpInfo& d : kDumps)
+      if (d.name == o.dump) o.stopAfter = d.stage;
+  if (!o.passes.dumpAfter.empty() && !o.stopAfterSet) o.stopAfter = Stage::Opt;
+  if (!o.evalPoint.empty() && !o.stopAfterSet) o.stopAfter = Stage::Opt;
+  return o;
+}
+
+}  // namespace vams

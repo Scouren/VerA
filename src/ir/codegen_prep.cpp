@@ -1,0 +1,366 @@
+// Code-generation preparation: the AMIR-level decisions the back end executes.
+//   if-convert    control flow becomes data flow (one block, selects instead of phis)
+//   freezeParams  parameters become constants
+//   bindingTimes  which values exist at compile time, at set-up time, per iteration
+//   planPacks     which scalar instructions are emitted together as one vector
+#include <algorithm>
+#include <format>
+
+#include "amir_rebuild.h"
+#include "vams/sema/builtins.h"
+
+namespace vams {
+namespace {
+
+using ir::Operand;
+
+bool isValueOperand(Operand k) { return k == Operand::V || k == Operand::O; }
+
+// Can control reach the end of the body from `from` without passing through `avoid`?
+bool reachesExitAvoiding(const ir::Body& body, uint32_t from, uint32_t avoid) {
+  std::vector<uint32_t> work{from};
+  std::vector<uint8_t> seen(body.blocks.size(), 0);
+  while (!work.empty()) {
+    uint32_t b = work.back();
+    work.pop_back();
+    if (b == avoid || seen[b]) continue;
+    seen[b] = 1;
+    uint32_t succ[2];
+    int n = ir::successors(body, b, succ);
+    if (n == 0) return true;
+    for (int i = 0; i < n; ++i) work.push_back(succ[i]);
+  }
+  return false;
+}
+
+}  // namespace
+
+// ---- if-conversion -------------------------------------------------------------------------
+// Every block gets a mask: the condition under which it runs. Pure instructions are
+// simply emitted (computing a value that is not needed is harmless), a phi becomes a
+// select on the mask of its first incoming edge, and an effect in a conditional block
+// contributes select(mask, value, 0). The result is one straight-line block: the shape
+// both the SPMD batch kernel (every lane takes "both branches") and the packer need.
+// A body whose layout is not a topological order (a loop) is left as it is.
+void runIfConvert(AmirModule& m, PassContext&) {
+  const size_t numBlocks = m.body.blocks.size();
+  if (numBlocks <= 1) return;
+  for (uint32_t b = 0; b < numBlocks; ++b)
+    for (uint32_t p : m.body.blocks[b].pred)
+      if (p != kNone32 && p >= b) return;
+  std::vector<std::vector<uint64_t>> dom = ir::dominators(m.body);
+
+  AmirModule old = std::move(m);
+  m = AmirModule();
+  m.name = old.name;
+  m.stableId = old.stableId;
+  m.nets = old.nets;
+  m.params = old.params;
+  m.paramDefaults = old.paramDefaults;
+  m.numStates = old.numStates;
+  AmirBuilder nb(m, true);
+
+  const ir::Body& body = old.body;
+  std::vector<uint32_t> remap(body.insts.size(), kNone32);
+  std::vector<uint32_t> mask(numBlocks, kNone32);       // kNone32 = always runs
+  std::vector<uint32_t> cond(numBlocks, kNone32);       // new id of the block's branch condition
+  auto both = [&](uint32_t a, uint32_t b) {
+    if (a == kNone32) return b;
+    if (b == kNone32) return a;
+    return nb.value(AOp::LogAnd, Type::Integer, a, b);
+  };
+  // Mask of the edge from -> to.
+  auto edge = [&](uint32_t from, uint32_t to) {
+    const ir::Block& fb = body.blocks[from];
+    const ir::Inst& term = body.insts[fb.first + fb.count - 1];
+    if (term.op != ir::kOpCondBr) return mask[from];
+    uint32_t taken = term.b == to ? cond[from] : nb.value(AOp::LogNot, Type::Integer, cond[from]);
+    return both(mask[from], taken);
+  };
+
+  for (uint32_t b = 0; b < numBlocks; ++b) {
+    const ir::Block& blk = body.blocks[b];
+    uint32_t firstEdge = kNone32;
+    if (b != 0) {
+      firstEdge = edge(blk.pred[0], b);
+      if (blk.pred[1] == kNone32) {
+        mask[b] = firstEdge;
+      } else {
+        // A merge runs exactly when its immediate dominator ran, provided every path
+        // from that dominator comes through here (true for if/else). Otherwise the
+        // mask is the union of the two incoming edges.
+        uint32_t idom = kNone32;
+        for (uint32_t d = 0; d < b; ++d)
+          if (dom[b][d / 64] >> (d % 64) & 1) idom = d;
+        if (idom != kNone32 && !reachesExitAvoiding(body, idom, b)) {
+          mask[b] = mask[idom];
+        } else {
+          uint32_t second = edge(blk.pred[1], b);
+          mask[b] = (firstEdge == kNone32 || second == kNone32) ? kNone32 : nb.value(AOp::LogOr, Type::Integer, firstEdge, second);
+        }
+      }
+    }
+    auto guarded = [&](uint32_t value) { return mask[b] == kNone32 ? value : nb.value(AOp::Select, Type::Real, mask[b], value, nb.zero()); };
+    for (uint32_t i = blk.first; i < blk.first + blk.count; ++i) {
+      const ir::Inst& inst = body.insts[i];
+      const ir::OpInfo& oi = kAmirOps[inst.op];
+      AOp op = static_cast<AOp>(inst.op);
+      auto mapped = [&](Operand kind, uint32_t v) {
+        bool ref = kind == Operand::V || kind == Operand::O || kind == Operand::R;
+        return ref && v != kNone32 ? remap[v] : v;
+      };
+      uint32_t a = mapped(oi.a, inst.a), bb = mapped(oi.b, inst.b), c = mapped(oi.c, inst.c);
+      uint32_t origin = body.origin[i];
+      if (i == 0) remap[i] = nb.zero();
+      else if (op == AOp::Const) remap[i] = nb.constant(old.consts[inst.a], inst.type);
+      else if (op == AOp::Phi) remap[i] = firstEdge == kNone32 ? a : nb.value(AOp::Select, inst.type, firstEdge, a, bb, origin);
+      else if (op == AOp::Ddt) remap[i] = nb.value(op, inst.type, guarded(a), bb, c, origin);   // its state is written unconditionally
+      else if (oi.flags & ir::Pure) remap[i] = nb.value(op, inst.type, a, bb, c, origin);
+      else if (op == AOp::CondBr) cond[b] = a;
+      else if (oi.flags & ir::Term) continue;   // br, ret: the single block gets one ret below
+      else remap[i] = nb.effect(op, a, bb, guarded(c), origin);   // contributions and Jacobian entries: value is operand c
+    }
+  }
+  nb.effect(AOp::Ret);
+}
+
+void freezeParams(AmirModule& m) {
+  for (ir::Inst& inst : m.body.insts)
+    if (static_cast<AOp>(inst.op) == AOp::Param) {
+      double value = inst.a < m.paramDefaults.size() ? m.paramDefaults[inst.a] : 0.0;
+      inst.op = static_cast<uint8_t>(AOp::Const);
+      inst.a = static_cast<uint32_t>(m.consts.size());
+      m.consts.push_back(value);
+    }
+}
+
+// x / d, where d is known at set-up time and x only per iteration, becomes x * (1 / d):
+// the reciprocal is computed once in setup and cached, and the kernel multiplies. The
+// result can differ from the division in the last bit, so the back end only asks for
+// this under --fast-math.
+void reciprocalDivisors(AmirModule& m) {
+  std::vector<BindingTime> bt = bindingTimes(m);
+  rebuildAmir(
+      m, [](AmirBuilder&, const AmirModule&, uint32_t, uint32_t, const std::vector<uint32_t>&) {},
+      [&](AmirBuilder& nb, const AmirModule& old, uint32_t i, uint32_t a, uint32_t b, uint32_t) -> uint32_t {
+        const ir::Inst& inst = old.body.insts[i];
+        if (static_cast<AOp>(inst.op) != AOp::Div || inst.type != Type::Real) return kNone32;
+        if (bt[inst.a] != BindingTime::Bias || bt[inst.b] == BindingTime::Bias || bt[inst.b] == BindingTime::Const) return kNone32;
+        uint32_t reciprocal = nb.value(AOp::Div, Type::Real, nb.constant(1.0), b);
+        return nb.value(AOp::Mul, Type::Real, a, reciprocal, kNone32, old.body.origin[i]);
+      });
+}
+
+// ---- binding times -------------------------------------------------------------------------
+// EXTEND(amir-op): a new leaf op (one that reads something from outside) needs a row here.
+std::vector<BindingTime> bindingTimes(const AmirModule& m) {
+  const ir::Body& body = m.body;
+  std::vector<BindingTime> bt(body.insts.size(), BindingTime::Bias);
+  for (uint32_t i = 0; i < body.insts.size(); ++i) {
+    const ir::Inst& inst = body.insts[i];
+    const ir::OpInfo& oi = kAmirOps[inst.op];
+    if (!(oi.flags & ir::Pure)) continue;   // effects happen per iteration
+    switch (static_cast<AOp>(inst.op)) {
+      case AOp::Const: bt[i] = BindingTime::Const; continue;
+      case AOp::Param: bt[i] = BindingTime::Param; continue;
+      case AOp::SysQuery: bt[i] = static_cast<Builtin>(inst.a) == Builtin::Abstime ? BindingTime::Bias : BindingTime::Temp; continue;
+      case AOp::Potential:
+      case AOp::Ddt:
+      case AOp::Phi: continue;   // Bias. A phi also depends on control flow; if-conversion removes them first.
+      default: break;
+    }
+    BindingTime t = BindingTime::Const;
+    auto use = [&](Operand k, uint32_t v) {
+      if (isValueOperand(k) && v != kNone32) t = std::max(t, bt[v]);
+    };
+    use(oi.a, inst.a);
+    use(oi.b, inst.b);
+    use(oi.c, inst.c);
+    bt[i] = t;
+  }
+  return bt;
+}
+
+// ---- packing -------------------------------------------------------------------------------
+namespace {
+
+// Rough cost of one scalar instruction, in units of "one add". EXTEND(amir-op).
+unsigned scalarCost(AOp op, Builtin b) {
+  switch (op) {
+    case AOp::Add:
+    case AOp::Sub:
+    case AOp::Mul:
+    case AOp::Neg: return 1;
+    case AOp::Div: return 8;
+    case AOp::Call: return b == Builtin::Sqrt ? 8 : (b == Builtin::Abs || b == Builtin::Min || b == Builtin::Max) ? 1 : 25;
+    default: return 0;
+  }
+}
+bool packable(AOp op) { return op == AOp::Add || op == AOp::Sub || op == AOp::Mul || op == AOp::Div || op == AOp::Neg || op == AOp::Call; }
+
+}  // namespace
+
+// Level by level, lowest first. All candidates on one level are independent of each
+// other, so any subset of the same kind may share a vector. Within a kind they are
+// sorted by where their operands come from, which lines lanes up with the lanes of the
+// packs below (forward-mode derivatives are the ideal case: the tangents with respect to
+// each unknown are the same computation side by side). A pack is kept if the scalar work
+// it replaces outweighs the cost of assembling its operands; PackMode::All keeps every
+// pack.
+PackPlan planPacks(const AmirModule& m, std::span<const BindingTime> bt, const PackOptions& o) {
+  const ir::Body& body = m.body;
+  const uint32_t n = static_cast<uint32_t>(body.insts.size());
+  PackPlan plan;
+  plan.packOf.assign(n, kNone32);
+  plan.laneOf.assign(n, 0);
+  plan.depth.assign(n, 0);
+  uint32_t maxDepth = 0;
+  for (uint32_t i = 0; i < n; ++i) {
+    const ir::Inst& inst = body.insts[i];
+    const ir::OpInfo& oi = kAmirOps[inst.op];
+    if (!(oi.flags & ir::Pure)) continue;
+    uint32_t d = 0;
+    bool any = false;
+    auto use = [&](Operand k, uint32_t v) {
+      if (isValueOperand(k) && v != kNone32) {
+        d = std::max(d, plan.depth[v]);
+        any = true;
+      }
+    };
+    use(oi.a, inst.a);
+    use(oi.b, inst.b);
+    use(oi.c, inst.c);
+    plan.depth[i] = any ? d + 1 : 0;
+    maxDepth = std::max(maxDepth, plan.depth[i]);
+  }
+  if (o.mode == PackMode::Off || body.blocks.size() != 1 || o.maxLanes < 2) return plan;
+
+  struct Cand {
+    uint32_t id, kind;       // kind: op and built-in
+    uint64_t align[2];       // where the two operands come from: (pack, lane) or the value id
+  };
+  std::vector<std::vector<Cand>> levels(maxDepth + 1);
+  auto origin = [&](uint32_t v) -> uint64_t {
+    if (v == kNone32) return ~0ull;
+    if (plan.packOf[v] != kNone32) return (uint64_t(plan.packOf[v]) << 8) | plan.laneOf[v];
+    return (1ull << 62) | v;
+  };
+  auto valueOperands = [&](const ir::Inst& inst, uint32_t out[2]) {   // the (up to two) value operands
+    bool call = static_cast<AOp>(inst.op) == AOp::Call;
+    out[0] = call ? inst.b : inst.a;
+    out[1] = call ? inst.c : (kAmirOps[inst.op].b == Operand::V ? inst.b : kNone32);
+  };
+  for (uint32_t i = 0; i < n; ++i) {
+    const ir::Inst& inst = body.insts[i];
+    AOp op = static_cast<AOp>(inst.op);
+    if (!packable(op) || bt[i] != BindingTime::Bias || inst.type != Type::Real) continue;
+    Builtin b = op == AOp::Call ? static_cast<Builtin>(inst.a) : Builtin::Count_;
+    if (op == AOp::Call && !(info(b).cls == BuiltinClass::Math && (!o.vectorMath || o.vectorMath(b, 2)))) continue;
+    ++plan.candidateInsts;
+    levels[plan.depth[i]].push_back(Cand{i, (uint32_t(inst.op) << 8) | static_cast<uint32_t>(b), {0, 0}});
+  }
+
+  for (std::vector<Cand>& level : levels) {
+    for (Cand& c : level) {   // operands are on lower levels, so their packs are final
+      uint32_t ops[2];
+      valueOperands(body.insts[c.id], ops);
+      c.align[0] = origin(ops[0]);
+      c.align[1] = origin(ops[1]);
+    }
+    std::ranges::sort(level, [](const Cand& x, const Cand& y) {
+      return std::tie(x.kind, x.align[0], x.align[1], x.id) < std::tie(y.kind, y.align[0], y.align[1], y.id);
+    });
+    for (size_t begin = 0; begin < level.size();) {
+      size_t end = begin;
+      while (end < level.size() && level[end].kind == level[begin].kind) ++end;
+      AOp op = static_cast<AOp>(level[begin].kind >> 8);
+      Builtin b = static_cast<Builtin>(level[begin].kind & 0xFF);
+      for (size_t at = begin; end - at >= 2;) {
+        unsigned lanes = o.maxLanes;
+        while (lanes > end - at || (op == AOp::Call && o.vectorMath && !o.vectorMath(b, lanes))) lanes /= 2;
+        if (lanes < 2) break;
+        // Cost of building each operand vector: free if every lane reads the same value
+        // or the lanes of one pack in order; one shuffle if they come from one pack in
+        // another order; otherwise one insert per lane.
+        unsigned gather = 0;
+        for (int k = 0; k < 2; ++k) {
+          bool same = true, inOrder = true, onePack = true;
+          for (unsigned l = 0; l < lanes; ++l) {
+            uint64_t a = level[at + l].align[k], first = level[at].align[k];
+            same = same && a == first;
+            onePack = onePack && (a >> 62) == 0 && (a >> 8) == (first >> 8);
+            inOrder = inOrder && onePack && (a & 0xFF) == l;
+          }
+          gather += (same || inOrder) ? 0 : onePack ? 1 : lanes;
+        }
+        bool keep = o.mode == PackMode::All || scalarCost(op, b) * (lanes - 1) > gather + lanes / 2;   // lanes/2: extracts by scalar users
+        if (keep) {
+          uint32_t pack = static_cast<uint32_t>(plan.packs.size());
+          plan.packs.push_back(PackPlan::Pack{static_cast<uint32_t>(plan.members.size()), lanes});
+          for (unsigned l = 0; l < lanes; ++l) {
+            uint32_t id = level[at + l].id;
+            plan.members.push_back(id);
+            plan.packOf[id] = pack;
+            plan.laneOf[id] = static_cast<uint8_t>(l);
+          }
+          plan.packedInsts += lanes;
+          at += lanes;
+        } else {
+          ++at;   // leave this one scalar and try the next window
+        }
+      }
+      begin = end;
+    }
+  }
+  return plan;
+}
+
+std::expected<void, std::string> verifyPackPlan(const AmirModule& m, const PackPlan& plan) {
+  const ir::Body& body = m.body;
+  std::vector<uint8_t> seen(body.insts.size(), 0);
+  for (size_t p = 0; p < plan.packs.size(); ++p) {
+    const PackPlan::Pack& pack = plan.packs[p];
+    if (pack.lanes < 2 || (pack.lanes & (pack.lanes - 1)) != 0) return std::unexpected(std::format("pack {} has {} lanes (need a power of two >= 2)", p, pack.lanes));
+    const ir::Inst& head = body.insts[plan.members[pack.first]];
+    for (uint32_t l = 0; l < pack.lanes; ++l) {
+      uint32_t id = plan.members[pack.first + l];
+      const ir::Inst& inst = body.insts[id];
+      if (seen[id]++) return std::unexpected(std::format("%{} is in two packs", id));
+      if (plan.packOf[id] != p || plan.laneOf[id] != l) return std::unexpected(std::format("%{}: packOf/laneOf disagree with pack {}", id, p));
+      if (inst.op != head.op || inst.type != head.type) return std::unexpected(std::format("pack {} mixes instruction kinds (%{})", p, id));
+      if (static_cast<AOp>(inst.op) == AOp::Call && inst.a != head.a) return std::unexpected(std::format("pack {} mixes built-ins (%{})", p, id));
+      if (!(kAmirOps[inst.op].flags & ir::Pure)) return std::unexpected(std::format("pack {} contains an effect (%{})", p, id));
+      // Independence: all lanes are on one level, so no lane can depend on another.
+      if (plan.depth[id] != plan.depth[plan.members[pack.first]]) return std::unexpected(std::format("pack {}: %{} is on another level, lanes may depend on each other", p, id));
+    }
+  }
+  return {};
+}
+
+void printKernelPlan(const AmirModule& m, std::span<const BindingTime> bt, const PackPlan& plan, const StringInterner& strings, std::string& out) {
+  printAmir(m, strings, out);
+  static constexpr const char* kNames[] = {"const", "param", "temp", "bias"};
+  uint32_t count[4] = {};
+  std::string setup;
+  for (uint32_t i = 0; i < m.body.insts.size(); ++i) {
+    if (!(kAmirOps[m.body.insts[i].op].flags & ir::Pure)) continue;
+    ++count[idx(bt[i])];
+    AOp op = static_cast<AOp>(m.body.insts[i].op);
+    bool leaf = op == AOp::Param || op == AOp::SysQuery;   // read directly, nothing to compute
+    if ((bt[i] == BindingTime::Param || bt[i] == BindingTime::Temp) && !leaf) setup += std::format(" %{}:{}", i, kNames[idx(bt[i])]);
+  }
+  out += std::format("  binding times: {} const, {} param, {} temp, {} bias\n", count[0], count[1], count[2], count[3]);
+  if (!setup.empty()) out += "  computed in setup:" + setup + "\n";
+  out += std::format("  packs: {} of {} candidate instructions in {} packs\n", plan.packedInsts, plan.candidateInsts, plan.packs.size());
+  for (size_t p = 0; p < plan.packs.size(); ++p) {
+    const PackPlan::Pack& pack = plan.packs[p];
+    const ir::Inst& head = m.body.insts[plan.members[pack.first]];
+    std::string what(kAmirOps[head.op].mnemonic);
+    if (static_cast<AOp>(head.op) == AOp::Call) what = std::string(info(static_cast<Builtin>(head.a)).spelling);
+    out += std::format("    pack {} = <{} x {}>", p, pack.lanes, what);
+    for (uint32_t l = 0; l < pack.lanes; ++l) out += std::format(" %{}", plan.members[pack.first + l]);
+    out += "\n";
+  }
+}
+
+}  // namespace vams

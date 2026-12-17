@@ -1,0 +1,41 @@
+error[VA0401]: analog operator `ddt` is not a constant expression
+ --> tests/sema/analog_operators.va:7:24
+  |
+7 |   parameter real bad = ddt(1.0);      //~ ERROR VA0401
+  |                        ^^^^^^^ its value is only known during simulation
+
+error[VA0310]: analog operator `ddt` is used inside a conditionally executed statement
+  --> tests/sema/analog_operators.va:14:18
+   |
+13 |     if (V(a, b) > 0)
+   |     -- so it must not depend on this condition
+14 |       I(a, b) <+ ddt(q);              //~ ERROR VA0310
+   |                  ^^^ this operator keeps state between time steps
+   |
+   = note: an analog operator has to be evaluated on every time step, or its internal state is not updated
+   = help: evaluate it unconditionally into a variable, then use the variable inside the `if`
+
+error[VA0310]: analog operator `ddt` is used inside a conditionally executed statement
+  --> tests/sema/analog_operators.va:17:20
+   |
+15 |     if (V(a, b) > 0) begin
+   |     -- so it must not depend on this condition
+  ...
+17 |         I(a, b) <+ ddt(q) + idt(q);   //~ ERROR VA0310
+   |                    ^^^ this operator keeps state between time steps
+   |
+   = note: an analog operator has to be evaluated on every time step, or its internal state is not updated
+   = help: evaluate it unconditionally into a variable, then use the variable inside the `if`
+
+error[VA0310]: analog operator `idt` is used inside a conditionally executed statement
+  --> tests/sema/analog_operators.va:17:29
+   |
+15 |     if (V(a, b) > 0) begin
+   |     -- so it must not depend on this condition
+  ...
+17 |         I(a, b) <+ ddt(q) + idt(q);   //~ ERROR VA0310
+   |                             ^^^ this operator keeps state between time steps
+   |
+   = note: an analog operator has to be evaluated on every time step, or its internal state is not updated
+   = help: evaluate it unconditionally into a variable, then use the variable inside the `if`
+

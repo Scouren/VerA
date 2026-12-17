@@ -1,0 +1,43 @@
+// HIR expression operations, and how each one lowers.
+//
+// HOP(Name, "mnemonic", Shape, AmirOp, DmirOp)
+//   Shape: Leaf | Unary (a) | Binary (a, b) | Special (hand-written lowering)
+//   AmirOp / DmirOp: the instruction a Unary/Binary op lowers to in the analog and the
+//   digital IR. None_ means "no direct lowering": the lowerer reports VA0902 unless it
+//   has a hand-written case. This column is why adding an arithmetic operator needs no
+//   code in src/lower/.
+#ifndef HOP
+#define HOP(name, mnemonic, shape, aop, dop)
+#endif
+HOP(Error,     "error",     Leaf,    None_,     None_)
+HOP(Const,     "const",     Leaf,    None_,     None_)     // a = InternId of the value
+HOP(ParamRef,  "param",     Leaf,    None_,     None_)     // a = ParamId
+HOP(VarRef,    "var",       Leaf,    None_,     None_)     // a = VarId
+HOP(SignalRef, "signal",    Leaf,    None_,     None_)     // a = NetId of a digital net
+HOP(Potential, "potential", Leaf,    None_,     None_)     // a = positive NetId, b = negative NetId
+HOP(Flow,      "flow",      Leaf,    None_,     None_)     // a = positive NetId, b = negative NetId
+HOP(Neg,       "neg",       Unary,   Neg,       Neg)
+HOP(LogNot,    "not",       Unary,   LogNot,    LogNot)
+HOP(BitNot,    "bitnot",    Unary,   BitNot,    BitNot)
+HOP(IntToReal, "itor",      Unary,   IntToReal, None_)
+HOP(RealToInt, "rtoi",      Unary,   RealToInt, None_)
+HOP(Add,       "add",       Binary,  Add,       Add)
+HOP(Sub,       "sub",       Binary,  Sub,       Sub)
+HOP(Mul,       "mul",       Binary,  Mul,       Mul)
+HOP(Div,       "div",       Binary,  Div,       Div)
+HOP(Mod,       "mod",       Binary,  Mod,       Mod)
+HOP(Pow,       "pow",       Binary,  Pow,       None_)
+HOP(CmpLt,     "lt",        Binary,  CmpLt,     CmpLt)
+HOP(CmpLe,     "le",        Binary,  CmpLe,     CmpLe)
+HOP(CmpGt,     "gt",        Binary,  CmpGt,     CmpGt)
+HOP(CmpGe,     "ge",        Binary,  CmpGe,     CmpGe)
+HOP(CmpEq,     "eq",        Binary,  CmpEq,     CmpEq)
+HOP(CmpNe,     "ne",        Binary,  CmpNe,     CmpNe)
+HOP(LogAnd,    "and",       Binary,  LogAnd,    LogAnd)
+HOP(LogOr,     "or",        Binary,  LogOr,     LogOr)
+HOP(BitAnd,    "bitand",    Binary,  BitAnd,    BitAnd)
+HOP(BitOr,     "bitor",     Binary,  BitOr,     BitOr)
+HOP(BitXor,    "bitxor",    Binary,  BitXor,    BitXor)
+HOP(Select,    "select",    Special, None_,     None_)     // a = condition, b = extra -> (then, else)
+HOP(Call,      "call",      Special, None_,     None_)     // a = BuiltinId, b = extra -> [n, args...]
+#undef HOP

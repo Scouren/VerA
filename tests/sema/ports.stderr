@@ -1,0 +1,27 @@
+error[VA0312]: port `c` has no direction
+ --> tests/sema/ports.va:3:20
+  |
+3 | module ports(a, b, c);                //~ ERROR VA0312
+  |                    ^ listed as a port here
+  |
+  = help: add `inout c;` (or `input` / `output`) inside the module
+
+error[VA0313]: net `c` has no discipline
+ --> tests/sema/ports.va:3:20
+  |
+3 | module ports(a, b, c);                //~ ERROR VA0312
+  |                    ^ declared without a discipline
+  |
+  = help: declare it with a discipline, e.g. `electrical c;` after `include "disciplines.vams"
+
+error[VA0314]: `d` is given a direction but is not in the port list of module `ports`
+ --> tests/sema/ports.va:6:9
+  |
+3 | module ports(a, b, c);                //~ ERROR VA0312
+  |        ----- ports are listed after the module name
+ ...
+6 |   input d;                            //~ ERROR VA0314
+  |         ^ not in the port list
+  |
+  = help: add `d` to the port list, or remove this direction
+

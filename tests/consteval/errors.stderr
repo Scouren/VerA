@@ -1,0 +1,55 @@
+error[VA0402]: division by zero in a constant expression
+ --> tests/consteval/errors.va:8:28
+  |
+8 |   parameter real inverse = 1 / zero;          //~ ERROR VA0402
+  |                            ^^^^^^^^ the divisor evaluates to 0
+  |
+  = help: if the divisor is a parameter, exclude zero from its range: `from (0:inf)`
+
+error[VA0402]: division by zero in a constant expression
+ --> tests/consteval/errors.va:9:27
+  |
+9 |   parameter integer rem = 5 % 0;              //~ ERROR VA0402
+  |                           ^^^^^ the divisor evaluates to 0
+  |
+  = help: if the divisor is a parameter, exclude zero from its range: `from (0:inf)`
+
+error[VA0403]: value 0 of parameter `r` is outside its declared range (0:inf)
+  --> tests/consteval/errors.va:10:22
+   |
+10 |   parameter real r = 0 from (0:inf);          //~ ERROR VA0403
+   |                      ^ this default is outside the range
+   |                        ----------- range declared here
+   |
+   = note: `(` and `)` exclude the bound, `[` and `]` include it
+
+error[VA0403]: value 9 of parameter `k` is outside its declared range [1:8]
+  --> tests/consteval/errors.va:11:22
+   |
+11 |   parameter real k = 9 from [1:8];            //~ ERROR VA0403
+   |                      ^ this default is outside the range
+   |                        --------- range declared here
+   |
+   = note: `(` and `)` exclude the bound, `[` and `]` include it
+
+error[VA0401]: variable `v` is not a constant expression
+  --> tests/consteval/errors.va:13:29
+   |
+ 6 |   real v;
+   |        - declared here
+  ...
+13 |   parameter real from_var = v * 2;            //~ ERROR VA0401
+   |                             ^ its value is only known during simulation
+
+error[VA0401]: a branch access is not a constant expression
+  --> tests/consteval/errors.va:14:29
+   |
+14 |   parameter real from_net = V(a);             //~ ERROR VA0401
+   |                             ^^^ its value is only known during simulation
+
+error[VA0401]: system function `$temperature` is not a constant expression
+  --> tests/consteval/errors.va:15:29
+   |
+15 |   parameter real from_sim = $temperature;     //~ ERROR VA0401
+   |                             ^^^^^^^^^^^^ its value is only known during simulation
+

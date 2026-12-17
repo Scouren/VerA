@@ -1,0 +1,79 @@
+// Single source of truth for every diagnostic the compiler can emit.
+//
+// DIAG(Name, "code", Severity, "stage", "warning-group", "message with {0} {1} ...")
+//
+// * The code is stable and user-visible. Never reuse or renumber one.
+// * Every code must have docs/diag/<code>.md; the build embeds those files for
+//   `vamsc --explain <code>` and a static_assert fails the build if one is missing.
+// * "warning-group" (warnings only) is what -W<group>, -Wno-<group> and
+//   -Werror=<group> refer to.
+// * Code ranges: 00xx lexer, 01xx preprocessor, 02xx parser, 03xx semantic analysis,
+//   04xx constant evaluation, 05xx elaboration, 09xx IR, 10xx driver.
+#ifndef DIAG
+#define DIAG(name, code, severity, stage, group, format)
+#endif
+DIAG(LexInvalidChar,            "VA0001", Error,   "lex",   "", "invalid character {0} in source text")
+DIAG(LexUnterminatedString,     "VA0002", Error,   "lex",   "", "unterminated string literal")
+DIAG(LexUnterminatedComment,    "VA0003", Error,   "lex",   "", "unterminated block comment")
+DIAG(LexBadNumber,              "VA0004", Error,   "lex",   "", "malformed number literal `{0}`")
+
+DIAG(PpUndefinedMacro,          "VA0101", Error,   "pp",    "", "macro or directive `{0}` is not defined")
+DIAG(PpExpected,                "VA0102", Error,   "pp",    "", "expected {0} after `{1}`")
+DIAG(PpUnterminatedConditional, "VA0103", Error,   "pp",    "", "this `{0}` has no matching `endif`")
+DIAG(PpUnbalancedConditional,   "VA0104", Error,   "pp",    "", "`{0}` without a matching `ifdef` or `ifndef`")
+DIAG(PpIncludeNotFound,         "VA0105", Error,   "pp",    "", "cannot find include file \"{0}\"")
+DIAG(PpIncludeDepth,            "VA0106", Error,   "pp",    "", "includes are nested more than {0} levels deep")
+DIAG(PpRecursiveMacro,          "VA0107", Error,   "pp",    "", "macro `{0}` expands to itself")
+DIAG(PpMacroArgs,               "VA0108", Error,   "pp",    "", "macro `{0}` takes {1} argument(s), but {2} were given")
+DIAG(PpMacroRedefined,          "VA0109", Warning, "pp",    "macro-redefined", "macro `{0}` is redefined")
+DIAG(PpUnsupportedDirective,    "VA0110", Warning, "pp",    "unsupported-directive", "directive `{0}` is recognised but not implemented; the rest of its line is ignored")
+DIAG(PpUnknownKeywordVersion,   "VA0111", Error,   "pp",    "", "unknown keyword set \"{0}\" in `begin_keywords`")
+
+DIAG(ParseExpectedToken,        "VA0201", Error,   "parse", "", "expected {0}, found {1}")
+DIAG(ParseExpectedExpr,         "VA0202", Error,   "parse", "", "expected an expression, found {0}")
+DIAG(ParseExpectedItem,         "VA0203", Error,   "parse", "", "expected a module, nature or discipline declaration, found {0}")
+DIAG(ParseExpectedModuleItem,   "VA0204", Error,   "parse", "", "expected a module item, found {0}")
+DIAG(ParseExpectedStatement,    "VA0205", Error,   "parse", "", "expected a statement, found {0}")
+DIAG(ParseTooDeep,              "VA0206", Error,   "parse", "", "nesting is deeper than {0} levels")
+DIAG(ParseNotInLanguage,        "VA0207", Error,   "parse", "", "{0} is not part of {1}")
+DIAG(ParseUnsupported,          "VA0208", Error,   "parse", "", "{0} is reserved by the language but not implemented yet")
+
+DIAG(SemaRedefinition,          "VA0301", Error,   "sema",  "", "redefinition of {0} `{1}`")
+DIAG(SemaUnknownName,           "VA0302", Error,   "sema",  "", "cannot find {0} `{1}` in this scope")
+DIAG(SemaNotAccessFunction,     "VA0303", Error,   "sema",  "", "`{0}` is not an access function of discipline `{1}`")
+DIAG(SemaBadAccessArgs,         "VA0304", Error,   "sema",  "", "access function `{0}` takes one branch, or one or two nets")
+DIAG(SemaDisciplineMismatch,    "VA0305", Error,   "sema",  "", "nets `{0}` and `{1}` have different disciplines (`{2}` and `{3}`)")
+DIAG(SemaContribTarget,         "VA0306", Error,   "sema",  "", "the target of a contribution must be a branch access such as `V(a,b)` or `I(a,b)`")
+DIAG(SemaAssignTarget,          "VA0307", Error,   "sema",  "", "cannot assign to {0} `{1}`")
+DIAG(SemaTypeMismatch,          "VA0308", Error,   "sema",  "", "type mismatch: expected {0}, found {1}")
+DIAG(SemaArgCount,              "VA0309", Error,   "sema",  "", "`{0}` takes {1} argument(s), but {2} were given")
+DIAG(SemaAnalogOpInConditional, "VA0310", Error,   "sema",  "", "analog operator `{0}` is used inside a conditionally executed statement")
+DIAG(SemaNotAValue,             "VA0311", Error,   "sema",  "", "{0} `{1}` cannot be used as a value")
+DIAG(SemaPortMissingDirection,  "VA0312", Error,   "sema",  "", "port `{0}` has no direction")
+DIAG(SemaNetNoDiscipline,       "VA0313", Error,   "sema",  "", "net `{0}` has no discipline")
+DIAG(SemaNotAPort,              "VA0314", Error,   "sema",  "", "`{0}` is given a direction but is not in the port list of module `{1}`")
+DIAG(SemaUnusedVariable,        "VA0315", Warning, "sema",  "unused", "variable `{0}` is never read")
+DIAG(SemaUnknownFunction,       "VA0316", Error,   "sema",  "", "unknown function `{0}`")
+DIAG(SemaBadNatureAttribute,    "VA0317", Error,   "sema",  "", "invalid value for `{0}`: expected {1}")
+DIAG(SemaWrongContext,          "VA0318", Error,   "sema",  "", "{0} is not allowed in {1}")
+DIAG(SemaDigitalTarget,         "VA0319", Error,   "sema",  "", "{0} assignment to `{1}`, which is a {2}")
+
+DIAG(ConstNotConstant,          "VA0401", Error,   "sema",  "", "{0} is not a constant expression")
+DIAG(ConstDivByZero,            "VA0402", Error,   "sema",  "", "division by zero in a constant expression")
+DIAG(ConstOutOfRange,           "VA0403", Error,   "sema",  "", "value {0} of parameter `{1}` is outside its declared range {2}")
+DIAG(ConstStepLimit,            "VA0404", Error,   "sema",  "", "constant evaluation did not finish within {0} steps")
+
+DIAG(ElabUnknownModule,         "VA0501", Error,   "elab",  "", "cannot find module `{0}` to instantiate")
+DIAG(ElabRecursiveInstance,     "VA0502", Error,   "elab",  "", "module `{0}` instantiates itself")
+DIAG(ElabUnknownParam,          "VA0503", Error,   "elab",  "", "module `{0}` has no parameter `{1}`")
+DIAG(ElabPortCount,             "VA0504", Error,   "elab",  "", "instance `{0}` connects {1} port(s), but module `{2}` has {3}")
+DIAG(ElabNoTop,                 "VA0505", Warning, "elab",  "no-top", "no top-level module found")
+
+DIAG(IrVerifyFailed,            "VA0901", Fatal,   "lower", "", "internal error: {0} failed verification after `{1}`: {2}")
+DIAG(Unimplemented,             "VA0902", Error,   "lower", "", "{0} is not implemented yet")
+
+DIAG(BackendFailed,             "VA0903", Fatal,   "emit",  "", "code generation failed: {0}")
+DIAG(EmitNothing,               "VA0904", Error,   "emit",  "", "nothing to generate code for: the input has no analog contributions and no digital processes")
+
+DIAG(DriverCannotOpen,          "VA1001", Fatal,   "driver","", "cannot open `{0}`: {1}")
+#undef DIAG

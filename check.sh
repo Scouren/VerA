@@ -1,0 +1,41 @@
+#!/bin/sh
+# Build everything and run every test suite. Run this after every change to the compiler.
+#
+#   ./check.sh              release build, all suites
+#   ./check.sh --sanitize   the same under AddressSanitizer + UndefinedBehaviorSanitizer
+#   ./check.sh --bless      also rewrite the expectation files from the current output
+#                           (then review `git diff tests/` like any other change)
+set -e
+cd "$(dirname "$0")"
+dir=build
+cmake_args="-DCMAKE_BUILD_TYPE=Release"
+bless=""
+for arg in "$@"; do
+  case "$arg" in
+    --sanitize) dir=build-sanitize; cmake_args="-DCMAKE_BUILD_TYPE=Debug -DVAMS_SANITIZE=ON" ;;
+    --bless) bless="--bless" ;;
+    *) echo "usage: ./check.sh [--sanitize] [--bless]"; exit 2 ;;
+  esac
+done
+jobs=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)
+
+echo "== build ($dir)"
+cmake -S . -B "$dir" $cmake_args > /dev/null
+cmake --build "$dir" -j "$jobs" | grep -E "warning|error|Error" || true
+
+echo "== unit tests (unittests/)"
+"$dir/vamsc-unittests"
+
+echo "== test suites (tests/)"
+"$dir/vamsc-test" --root . $bless
+
+echo "== fuzz smoke (tests/fuzz/)"
+"$dir/vamsc-fuzz-smoke" --root . --iterations 3000
+
+echo "== benchmark (tests/bench/)"
+if [ -f tests/bench/baseline.txt ]; then
+  "$dir/vamsc-bench" --lines 20000 --repeat 3 -j "$jobs" --check tests/bench/baseline.txt --max-regression 25 | grep -E "lex\.\.opt|baseline|LLVM|-O"
+else
+  "$dir/vamsc-bench" --lines 20000 --repeat 3 -j "$jobs" | grep -E "lex\+pp\+parse|lex\.\.opt|LLVM|-O"
+fi
+echo "== all checks passed"

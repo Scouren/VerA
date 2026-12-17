@@ -1,0 +1,5 @@
+//@ args: --stop-after=sema
+// Warnings do not fail the build: exit status 0, with a summary line.
+module m;
+  real unused;
+endmodule

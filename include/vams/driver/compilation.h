@@ -1,0 +1,66 @@
+// The batch pipeline: a straight line through the stage functions, with no memoisation.
+// A Compilation owns every artefact of one compilation unit, so tools and tests can run
+// the pipeline up to any stage and inspect what it produced.
+#pragma once
+#include <map>
+#include <memory>
+
+#include "vams/backend/codegen.h"
+#include "vams/base/thread_pool.h"
+#include "vams/driver/options.h"
+#include "vams/lower/lower.h"
+#include "vams/items/item_tree.h"
+#include "vams/parser/parser.h"
+#include "vams/pp/preprocessor.h"
+#include "vams/sema/elaborate.h"
+#include "vams/sema/sema.h"
+
+namespace vams {
+
+struct Compilation {
+  explicit Compilation(const Options& o) : options(o), diags(&options.diag) {}
+  Compilation(const Compilation&) = delete;
+  Compilation& operator=(const Compilation&) = delete;
+
+  Options options;
+  Language language = Language::VerilogAMS;
+  SourceManager sm;
+  StringInterner strings;
+  InternPool pool;
+  DiagSink diags;
+
+  FileId root;
+  std::map<uint32_t, std::unique_ptr<RawTokens>> rawTokens;   // per file, lexed once
+  TokenStream tokens;
+  Ast ast;
+  ItemTree items;
+  TokenValues tokenValues;
+  Hir hir;
+  Elaboration elab;
+  Amir amir;
+  Dmir dmir;
+
+  int lastStage = -1;                       // index of the last stage that ran
+  double stageMs[kNumStages] = {};
+  std::string output;                       // dumps and --eval results
+  TargetInfo target;                        // resolved when code is generated
+  std::vector<std::string> objects;         // one relocatable object per codegen unit
+  std::vector<std::string> modelNames;      // the analog modules those objects define
+  std::string usageError;                   // e.g. an --eval point that names no net of any module
+
+  ElabHost elabHost() const;
+};
+
+// Runs the pipeline for options.inputs[0] up to options.stopAfter. Diagnostics are left
+// in c.diags (unsorted); `threads` may be null.
+void runPipeline(Compilation& c, ThreadPool* threads);
+
+// The whole command: every input, diagnostics rendered, exit code.
+//   0 success   1 compile errors   2 usage error
+int runCompiler(const Options& options, std::string& out, std::string& err, bool stderrIsTerminal = false);
+
+// Sorted, rendered diagnostics of a finished compilation, plus the summary line.
+void renderCompilationDiagnostics(Compilation& c, const RenderOptions& render, bool summary, std::string& err);
+std::string statsReport(const Compilation& c);
+
+}  // namespace vams

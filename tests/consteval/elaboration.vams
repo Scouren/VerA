@@ -1,0 +1,26 @@
+//@ dump: elab
+// Each instance gets its own parameter environment; override expressions are evaluated
+// in the parent's environment.
+`include "disciplines.vams"
+module res(a, b);
+  inout a, b;
+  electrical a, b;
+  parameter real r = 1k from (0:inf);
+  parameter real g = 1 / r;
+  analog I(a, b) <+ g * V(a, b);
+endmodule
+module divider(top, mid, bot);
+  inout top, mid, bot;
+  electrical top, mid, bot;
+  parameter real total = 10k;
+  parameter real ratio = 0.25 from (0:1);
+  res #(.r(total * ratio)) upper (top, mid);
+  res #(.r(total * (1 - ratio))) lower (mid, bot);
+endmodule
+module board(vin, vout, gnd);
+  inout vin, vout, gnd;
+  electrical vin, vout, gnd;
+  divider #(.total(1k), .ratio(0.5)) d1 (vin, vout, gnd);
+  divider d2 (vin, vout, gnd);
+  res plain (vin, gnd);
+endmodule

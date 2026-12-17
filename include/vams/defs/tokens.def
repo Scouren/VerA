@@ -1,0 +1,149 @@
+// Single source of truth for the lexical grammar. From this file the C++ compiler
+// derives, at compile time: the TokenKind enum, the token info table, the keyword
+// perfect hash, the punctuation maximal-munch table and the directive table.
+// Adding a token or keyword is a one-line change here; no lexer code changes.
+//
+// TOKEN(Name, "description")              tokens whose spelling varies
+// PUNCT(Name, "spelling")                 fixed spelling; longest match wins
+// KEYWORD(Name, "spelling", LangMask)     reserved word in the languages of LangMask
+// DIRECTIVE(Name, "spelling", Implemented) compiler directive (after a backtick)
+#ifndef TOKEN
+#define TOKEN(name, desc)
+#endif
+#ifndef PUNCT
+#define PUNCT(name, spelling)
+#endif
+#ifndef KEYWORD
+#define KEYWORD(name, spelling, langs)
+#endif
+#ifndef DIRECTIVE
+#define DIRECTIVE(name, spelling, implemented)
+#endif
+
+TOKEN(Eof,              "end of file")
+TOKEN(Invalid,          "invalid token")
+TOKEN(Identifier,       "identifier")
+TOKEN(SystemIdentifier, "system identifier")
+TOKEN(TickIdentifier,   "compiler directive")
+TOKEN(IntLiteral,       "integer literal")
+TOKEN(RealLiteral,      "real literal")      // includes SI scale factors: 1k, 2.5u, 10f
+TOKEN(StringLiteral,    "string literal")
+
+PUNCT(LParen,   "(")
+PUNCT(RParen,   ")")
+PUNCT(LBracket, "[")
+PUNCT(RBracket, "]")
+PUNCT(Comma,    ",")
+PUNCT(Semi,     ";")
+PUNCT(Colon,    ":")
+PUNCT(Question, "?")
+PUNCT(Dot,      ".")
+PUNCT(Hash,     "#")
+PUNCT(At,       "@")
+PUNCT(Assign,   "=")
+PUNCT(Contrib,  "<+")
+PUNCT(Plus,     "+")
+PUNCT(Minus,    "-")
+PUNCT(Star,     "*")
+PUNCT(Slash,    "/")
+PUNCT(Percent,  "%")
+PUNCT(StarStar, "**")
+PUNCT(EqEq,     "==")
+PUNCT(NotEq,    "!=")
+PUNCT(Lt,       "<")
+PUNCT(Le,       "<=")
+PUNCT(Gt,       ">")
+PUNCT(Ge,       ">=")
+PUNCT(AndAnd,   "&&")
+PUNCT(OrOr,     "||")
+PUNCT(Bang,     "!")
+PUNCT(Amp,      "&")
+PUNCT(Pipe,     "|")
+PUNCT(Caret,    "^")
+PUNCT(Tilde,    "~")
+
+// Keywords must stay contiguous (the lexer relies on it; a static_assert checks it).
+// Verilog (IEEE 1364) keywords: reserved in all three languages.
+KEYWORD(Module,      "module",      lang::All)
+KEYWORD(Endmodule,   "endmodule",   lang::All)
+KEYWORD(Parameter,   "parameter",   lang::All)
+KEYWORD(Localparam,  "localparam",  lang::All)
+KEYWORD(Real,        "real",        lang::All)
+KEYWORD(Integer,     "integer",     lang::All)
+KEYWORD(Input,       "input",       lang::All)
+KEYWORD(Output,      "output",      lang::All)
+KEYWORD(Inout,       "inout",       lang::All)
+KEYWORD(Wire,        "wire",        lang::All)
+KEYWORD(Reg,         "reg",         lang::All)
+KEYWORD(Assign,      "assign",      lang::All)
+KEYWORD(Always,      "always",      lang::All)
+KEYWORD(Initial,     "initial",     lang::All)
+KEYWORD(Begin,       "begin",       lang::All)
+KEYWORD(End,         "end",         lang::All)
+KEYWORD(If,          "if",          lang::All)
+KEYWORD(Else,        "else",        lang::All)
+KEYWORD(Posedge,     "posedge",     lang::All)
+KEYWORD(Negedge,     "negedge",     lang::All)
+KEYWORD(Or,          "or",          lang::All)
+KEYWORD(For,         "for",         lang::All)
+KEYWORD(While,       "while",       lang::All)
+KEYWORD(Case,        "case",        lang::All)
+KEYWORD(Endcase,     "endcase",     lang::All)
+KEYWORD(Default,     "default",     lang::All)
+KEYWORD(Function,    "function",    lang::All)
+KEYWORD(Endfunction, "endfunction", lang::All)
+KEYWORD(Generate,    "generate",    lang::All)
+KEYWORD(Endgenerate, "endgenerate", lang::All)
+KEYWORD(Genvar,      "genvar",      lang::All)
+KEYWORD(Defparam,    "defparam",    lang::All)
+// Analog additions: reserved in Verilog-A and Verilog-AMS, ordinary identifiers in Verilog.
+KEYWORD(Analog,          "analog",          lang::Analog)
+KEYWORD(Nature,          "nature",          lang::Analog)
+KEYWORD(Endnature,       "endnature",       lang::Analog)
+KEYWORD(Discipline,      "discipline",      lang::Analog)
+KEYWORD(Enddiscipline,   "enddiscipline",   lang::Analog)
+KEYWORD(Potential,       "potential",       lang::Analog)
+KEYWORD(Flow,            "flow",            lang::Analog)
+KEYWORD(Domain,          "domain",          lang::Analog)
+KEYWORD(Continuous,      "continuous",      lang::Analog)
+KEYWORD(Discrete,        "discrete",        lang::Analog)
+KEYWORD(Branch,          "branch",          lang::Analog)
+KEYWORD(From,            "from",            lang::Analog)
+KEYWORD(Exclude,         "exclude",         lang::Analog)
+KEYWORD(Inf,             "inf",             lang::Analog)
+KEYWORD(Abstol,          "abstol",          lang::Analog)
+KEYWORD(Access,          "access",          lang::Analog)
+KEYWORD(Units,           "units",           lang::Analog)
+KEYWORD(DdtNature,       "ddt_nature",      lang::Analog)
+KEYWORD(IdtNature,       "idt_nature",      lang::Analog)
+KEYWORD(Ground,          "ground",          lang::Analog)
+KEYWORD(String,          "string",          lang::Analog)
+KEYWORD(Paramset,        "paramset",        lang::Analog)
+KEYWORD(Endparamset,     "endparamset",     lang::Analog)
+KEYWORD(Connectmodule,   "connectmodule",   lang::Analog)
+KEYWORD(Connectrules,    "connectrules",    lang::Analog)
+KEYWORD(Endconnectrules, "endconnectrules", lang::Analog)
+
+DIRECTIVE(Define,            "define",             true)
+DIRECTIVE(Undef,             "undef",              true)
+DIRECTIVE(Ifdef,             "ifdef",              true)
+DIRECTIVE(Ifndef,            "ifndef",             true)
+DIRECTIVE(Else,              "else",               true)
+DIRECTIVE(Elsif,             "elsif",              true)
+DIRECTIVE(Endif,             "endif",              true)
+DIRECTIVE(Include,           "include",            true)
+DIRECTIVE(BeginKeywords,     "begin_keywords",     true)
+DIRECTIVE(EndKeywords,       "end_keywords",       true)
+DIRECTIVE(Timescale,         "timescale",          false)
+DIRECTIVE(Resetall,          "resetall",           false)
+DIRECTIVE(DefaultDiscipline, "default_discipline", false)
+DIRECTIVE(DefaultTransition, "default_transition", false)
+DIRECTIVE(DefaultNettype,    "default_nettype",    false)
+DIRECTIVE(Celldefine,        "celldefine",         false)
+DIRECTIVE(Endcelldefine,     "endcelldefine",      false)
+DIRECTIVE(Line,              "line",               false)
+
+#undef TOKEN
+#undef PUNCT
+#undef KEYWORD
+#undef DIRECTIVE

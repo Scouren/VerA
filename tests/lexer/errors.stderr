@@ -1,0 +1,38 @@
+error[VA0001]: invalid character `'` in source text
+ --> tests/lexer/errors.va:4:9
+  |
+4 |   x = 3 ' 4;          //~ ERROR VA0001
+  |         ^ not valid here
+
+error[VA0004]: malformed number literal `12ohm`
+ --> tests/lexer/errors.va:5:7
+  |
+5 |   r = 12ohm;          //~ ERROR VA0004
+  |       ^^^^^ not a valid number
+  |
+  = help: a number is digits, an optional fraction and exponent, and an optional scale factor (T G M K k m u n p f a), e.g. `4.7k` or `1e-12`
+
+error[VA0002]: unterminated string literal
+ --> tests/lexer/errors.va:6:7
+  |
+6 |   s = "never closed;  //~ ERROR VA0002
+  |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ this string is never closed
+  |
+  = help: add a closing `"` before the end of the line
+
+error[VA0004]: malformed number literal `1e`
+ --> tests/lexer/errors.va:7:7
+  |
+7 |   t = 1e;             //~ ERROR VA0004
+  |       ^^ not a valid number
+  |
+  = help: a number is digits, an optional fraction and exponent, and an optional scale factor (T G M K k m u n p f a), e.g. `4.7k` or `1e-12`
+
+error[VA0003]: unterminated block comment
+ --> tests/lexer/errors.va:9:1
+  |
+9 | /* this comment runs to the end of the file  //~ ERROR VA0003
+  | ^^ comment starts here and runs to the end of the file
+  |
+  = help: close it with `*/`
+

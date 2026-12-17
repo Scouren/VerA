@@ -1,0 +1,6 @@
+//@ stage: sema
+// A diagnostic in an included file says which file included it.
+`include "inputs/broken_header.vams"
+//~? ERROR VA0317
+module m;
+endmodule

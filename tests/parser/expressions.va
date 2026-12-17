@@ -1,0 +1,16 @@
+//@ dump: ast
+// Precedence, associativity, unary operators, the conditional operator and calls.
+module m;
+  real a, b, c, d;
+  analog begin
+    a = 1 + 2 * 3;
+    a = (1 + 2) * 3;
+    a = 2 ** 3 ** 2;
+    a = a - b - c;
+    a = -b + !c;
+    a = a < b && c >= d || a == d;
+    a = b > 0 ? c : d > 0 ? 1 : 2;
+    a = pow(b, 2) + sin(c) * $temperature + $vt(300);
+    a = b & c | d ^ ~a;
+  end
+endmodule

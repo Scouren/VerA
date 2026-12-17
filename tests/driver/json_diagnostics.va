@@ -1,0 +1,9 @@
+//@ args: --error-format=json --stop-after=sema
+//@ exit: 1
+// One JSON object per line with a stable schema: for editors and CI. The golden file
+// pins the schema; a change to it shows up as a diff here.
+`define DOUBLE(x) ((x) * two)
+module m;
+  real unused;
+  parameter real p = `DOUBLE(1.0);
+endmodule

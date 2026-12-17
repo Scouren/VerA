@@ -1,0 +1,39 @@
+// Standard natures and disciplines (a subset of the LRM's disciplines.vams).
+`ifndef DISCIPLINES_VAMS
+`define DISCIPLINES_VAMS
+
+nature Current;
+  units  = "A";
+  access = I;
+  abstol = 1e-12;
+endnature
+
+nature Voltage;
+  units  = "V";
+  access = V;
+  abstol = 1e-6;
+endnature
+
+discipline electrical;
+  potential Voltage;
+  flow      Current;
+enddiscipline
+
+nature Temperature;
+  units  = "K";
+  access = Temp;
+  abstol = 1e-4;
+endnature
+
+nature Power;
+  units  = "W";
+  access = Pwr;
+  abstol = 1e-9;
+endnature
+
+discipline thermal;
+  potential Temperature;
+  flow      Power;
+enddiscipline
+
+`endif

@@ -1,0 +1,15 @@
+//@ check: backend
+//@ eval: a=0.58 c=0.02
+`include "disciplines.vams"
+module diode(a, c);
+  inout a, c;
+  electrical a, c;
+  parameter real is = 1e-14 from (0:inf);
+  parameter real n = 1.1;
+  real vd;
+  analog begin
+    vd = V(a, c);
+    I(a, c) <+ is * (exp(vd / (n * $vt)) - 1.0) + 1e-12 * vd;
+    I(a, c) <+ ddt(1p * sqrt(1.0 + vd * vd)) + $temperature * 1e-15;
+  end
+endmodule

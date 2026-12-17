@@ -1,0 +1,18 @@
+//@ dump: ast
+`include "disciplines.vams"
+module device(a, b, c);
+  inout a, b;
+  input c;
+  electrical a, b, c, internal;
+  parameter real r = 1k from (0:inf);
+  parameter integer n = 2 from [1:8];
+  localparam real half = 0.5;
+  real x, y;
+  integer count;
+  branch (a, b) main;
+  branch (c) to_ground;
+  analog begin
+    x = V(main);
+    I(main) <+ x / r;
+  end
+endmodule

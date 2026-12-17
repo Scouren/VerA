@@ -1,0 +1,17 @@
+//@ check: filecheck
+//@ dump: kernel
+//@ args: --freeze-params
+// With --freeze-params the defaults are constants: `r * 10.0 * scale` is computed by the
+// compiler, nothing is left for the setup function, and no parameter is read at run time.
+`include "disciplines.vams"
+module frozen(a, b);
+  inout a, b;
+  electrical a, b;
+  parameter real r = 2k from (0:inf);
+  parameter real scale = 3.0;
+  analog I(a, b) <+ V(a, b) / (r * 10.0 * scale);
+endmodule
+// CHECK: const 60000
+// CHECK-NOT: param
+// CHECK: 0 param, 0 temp
+// CHECK-NOT: computed in setup

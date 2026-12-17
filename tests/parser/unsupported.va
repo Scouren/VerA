@@ -1,0 +1,12 @@
+//@ stage: parse
+// Constructs the language reserves but this compiler does not implement yet get their
+// own diagnostic, pointing at the README checklist, instead of a confusing syntax error.
+module m;
+  genvar i;                           //~ ERROR VA0208
+  function real f;                    //~ ERROR VA0208
+  real x;
+  analog begin
+    while (x < 1) x = x + 1;          //~ ERROR VA0208
+    x = 2;
+  end
+endmodule

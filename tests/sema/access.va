@@ -1,0 +1,21 @@
+//@ stage: sema
+`include "disciplines.vams"
+module probes(a, b, t, w);
+  inout a, b, t, w;
+  electrical a, b;
+  thermal t;
+  real x;
+  branch (a, b) br;
+  analog begin
+    x = V(a, b) + I(br) + Temp(t);
+    x = Q(a, b);                      //~ ERROR VA0303
+    x = V(a, t);                      //~ ERROR VA0305
+    x = V(a, b, t);                   //~ ERROR VA0304
+    x = V(1.0);                       //~ ERROR VA0304
+    x = V(nope);                      //~ ERROR VA0302
+    x = V(w);                         //~ ERROR VA0313
+    x = a + 1;                        //~ ERROR VA0311
+    x = br;                           //~ ERROR VA0311
+    I(a, b) <+ x;
+  end
+endmodule

@@ -1,0 +1,11 @@
+//@ stage: lower
+// Valid source that the lowering cannot translate yet is an error, never silently wrong code.
+`include "disciplines.vams"
+module m(a, b);
+  inout a, b;
+  electrical a, b;
+  analog begin
+    I(a, b) <+ idt(V(a, b));          //~ ERROR VA0902
+    V(a, b) <+ 2.0 * I(a, b);         //~ ERROR VA0902
+  end
+endmodule

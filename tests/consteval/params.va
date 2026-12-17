@@ -1,0 +1,17 @@
+//@ dump: consts
+// Parameters are evaluated at compile time, in declaration order; later ones may use
+// earlier ones, math built-ins and scale factors.
+module m;
+  parameter real r = 4.7k from (0:inf);
+  parameter real g = 1 / r;
+  parameter integer n = 7 / 2;
+  parameter real ratio = 7 / 2.0;
+  parameter real area = 3.0 ** 2 * 4;
+  parameter real root = sqrt(area) + abs(-1.5) + max(n, 10);
+  parameter integer flag = (n > 2) && (r < 5k) ? 1 : 0;
+  parameter real cap = 10p from [0:inf);
+  parameter real tau = r * cap;
+  parameter real neg = -inf;
+  parameter mask = 12 & 10 | 1;
+  parameter string name = "model";
+endmodule

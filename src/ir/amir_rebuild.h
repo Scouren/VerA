@@ -1,0 +1,57 @@
+// Pass plumbing: rebuild a module by re-emitting every instruction through a
+// simplifying AmirBuilder. A pass supplies a callback that runs after each instruction
+// is re-emitted and may emit more. Building a fresh, compact instruction array (instead
+// of patching in place) keeps passes simple and the data dense.
+#pragma once
+#include <concepts>
+
+#include "vams/ir/amir.h"
+
+namespace vams {
+
+// after(builder, oldModule, oldIndex, newId, remap)
+// replace(builder, oldModule, oldIndex, a, b, c) -> id of a replacement value, or kNone32
+// to emit the instruction unchanged (a, b, c are the already remapped operands).
+template <class After, class Replace>
+void rebuildAmir(AmirModule& m, After&& after, Replace&& replace) {
+  AmirModule old = std::move(m);
+  m = AmirModule();
+  m.name = old.name;
+  m.stableId = old.stableId;
+  m.nets = old.nets;
+  m.params = old.params;
+  m.paramDefaults = old.paramDefaults;
+  m.numStates = old.numStates;
+
+  AmirBuilder nb(m, true);
+  std::vector<uint32_t> remap(old.body.insts.size(), kNone32);
+  auto mapped = [&](ir::Operand kind, uint32_t v) {
+    bool ref = kind == ir::Operand::V || kind == ir::Operand::O || kind == ir::Operand::R;
+    return ref && v != kNone32 ? remap[v] : v;
+  };
+  for (uint32_t bi = 0; bi < old.body.blocks.size(); ++bi) {
+    const ir::Block& blk = old.body.blocks[bi];
+    if (bi != 0) nb.startBlock(blk.pred[0], blk.pred[1]);   // block ids are preserved
+    for (uint32_t i = blk.first; i < blk.first + blk.count; ++i) {
+      const ir::Inst& inst = old.body.insts[i];
+      const ir::OpInfo& oi = kAmirOps[inst.op];
+      AOp op = static_cast<AOp>(inst.op);
+      uint32_t a = mapped(oi.a, inst.a), b = mapped(oi.b, inst.b), c = mapped(oi.c, inst.c);
+      uint32_t id;
+      if (i == 0) id = nb.zero();
+      else if (op == AOp::Const) id = nb.constant(old.consts[inst.a], inst.type);
+      else if (uint32_t r = replace(nb, old, i, a, b, c); r != kNone32) id = r;
+      else if (oi.flags & ir::Pure) id = nb.value(op, inst.type, a, b, c, old.body.origin[i]);
+      else id = nb.effect(op, a, b, c, old.body.origin[i]);
+      remap[i] = id;
+      after(nb, old, i, id, remap);
+    }
+  }
+}
+
+template <std::invocable<AmirBuilder&, const AmirModule&, uint32_t, uint32_t, const std::vector<uint32_t>&> After>
+void rebuildAmir(AmirModule& m, After&& after) {
+  rebuildAmir(m, after, [](AmirBuilder&, const AmirModule&, uint32_t, uint32_t, uint32_t, uint32_t) { return kNone32; });
+}
+
+}  // namespace vams

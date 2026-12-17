@@ -1,0 +1,21 @@
+//@ check: filecheck
+//@ dump: llvm
+//@ args: --target-cpu=x86-64
+// The three kernels and the descriptor, straight into LLVM IR. On a baseline x86-64 target (SSE2) the
+// batch kernel works on <2 x double> and calls the 2-lane exp of
+// the vector math library; the scalar kernel calls the ordinary exp.
+`include "disciplines.vams"
+module diode(a, c);
+  inout a, c;
+  electrical a, c;
+  parameter real is = 1e-14 from (0:inf);
+  analog I(a, c) <+ is * (exp(V(a, c) / $vt) - 1.0);
+endmodule
+// CHECK: @vams_model_diode = constant
+// CHECK: define void @diode_setup(ptr noalias
+// CHECK: define void @diode_eval(ptr noalias
+// CHECK: call double @exp(double
+// CHECK: define void @diode_eval_batch(i64
+// CHECK: load <2 x double>
+// CHECK: call <2 x double> @_ZGVbN2v_exp(<2 x double>
+// CHECK: store <2 x double>

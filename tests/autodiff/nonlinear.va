@@ -1,0 +1,19 @@
+//@ check: numeric
+//@ eval: a=0.8 b=-0.3 c=0.4
+// Every math built-in and every arithmetic operator has a derivative rule; this checks
+// them all against finite differences.
+`include "disciplines.vams"
+module nonlinear(a, b, c);
+  inout a, b, c;
+  electrical a, b, c;
+  parameter real k = 1.7;
+  real u, v;
+  analog begin
+    u = V(a, b);
+    v = V(c) + 2.0;
+    I(a, b) <+ sin(u) * cos(v) + tan(u / 4) + tanh(u * v) + atan(v);
+    I(a, b) <+ exp(u / 3) + limexp(-u) + ln(v) + log(v) + sqrt(v) + abs(u) + abs(-u);
+    I(a, c) <+ pow(v, k) + pow(k, u) + v ** 2.5 + min(u, v) + max(u, v) * k;
+    I(b, c) <+ (u - v) / (1.0 + u * u) - k * u * v + -u % 0.7;
+  end
+endmodule

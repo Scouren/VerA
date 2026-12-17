@@ -1,0 +1,78 @@
+// StringInterner: every identifier becomes a 4-byte Symbol, so name comparison is an
+// integer compare and symbol tables can be direct-mapped arrays.
+#pragma once
+#include <string_view>
+#include <vector>
+
+#include "vams/base/arena.h"
+#include "vams/base/flat_index.h"
+#include "vams/base/hash.h"
+#include "vams/base/ids.h"
+
+namespace vams {
+
+class StringInterner {
+ public:
+  StringInterner() { intern(""); }   // Symbol(0) is always the empty string
+
+  Symbol intern(std::string_view s) {
+    uint64_t h = hashString(s);
+    uint32_t found = lookup(s, h);
+    if (found != FlatIndex::kAbsent) return Symbol(found);
+    uint32_t idx = static_cast<uint32_t>(strs_.size());
+    strs_.push_back(arena_.copy(s));
+    hashes_.push_back(h);
+    index_.insert(h, idx, [this](uint32_t i) { return hashes_[i]; });
+    return Symbol(idx);
+  }
+
+  // Lookup without inserting; returns an invalid Symbol when absent.
+  Symbol find(std::string_view s) const {
+    uint32_t found = lookup(s, hashString(s));
+    return found != FlatIndex::kAbsent ? Symbol(found) : Symbol();
+  }
+
+  std::string_view str(Symbol s) const { return s.v < strs_.size() ? strs_[s.v] : std::string_view("<invalid>"); }
+  uint32_t size() const { return static_cast<uint32_t>(strs_.size()); }
+  size_t bytesUsed() const { return arena_.bytesUsed(); }
+
+ private:
+  uint32_t lookup(std::string_view s, uint64_t h) const {
+    return index_.find(h, [&](uint32_t i) { return hashes_[i] == h && strs_[i] == s; });
+  }
+
+  Arena arena_;
+  std::vector<std::string_view> strs_;
+  std::vector<uint64_t> hashes_;
+  FlatIndex index_;   // hash -> symbol; the strings themselves are the keys
+};
+
+// Direct-mapped scope: Symbol -> T with O(1) lookup and O(entries) reset. Symbols are
+// dense small integers, so a scope is just an array indexed by Symbol; no hashing.
+template <class T>
+class ScopeTable {
+ public:
+  T* find(Symbol s) { return (s.v < slots_.size() && present_[s.v]) ? &slots_[s.v] : nullptr; }
+  const T* find(Symbol s) const { return (s.v < slots_.size() && present_[s.v]) ? &slots_[s.v] : nullptr; }
+  void insert(Symbol s, const T& v) {
+    if (s.v >= slots_.size()) {
+      slots_.resize(s.v + 64);
+      present_.resize(s.v + 64, 0);
+    }
+    if (!present_[s.v]) touched_.push_back(s.v);
+    present_[s.v] = 1;
+    slots_[s.v] = v;
+  }
+  void clear() {
+    for (uint32_t i : touched_) present_[i] = 0;
+    touched_.clear();
+  }
+  const std::vector<uint32_t>& symbols() const { return touched_; }   // insertion order
+
+ private:
+  std::vector<T> slots_;
+  std::vector<uint8_t> present_;
+  std::vector<uint32_t> touched_;
+};
+
+}  // namespace vams

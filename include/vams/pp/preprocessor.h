@@ -1,0 +1,34 @@
+// Preprocessor: raw tokens of one or more files -> one TokenStream.
+// Handles `define/`undef (object- and function-like macros), `ifdef/`ifndef/`elsif/
+// `else/`endif, `include and `begin_keywords/`end_keywords. It is also where the
+// language mode takes effect: a keyword that is not reserved in the active language is
+// demoted to a plain identifier here, so lexing stays language-independent.
+//
+// Every token produced by a macro gets an expansion location, so later diagnostics can
+// print "in expansion of macro X" with the call site, at any nesting depth.
+#pragma once
+#include <functional>
+#include <string>
+#include <vector>
+
+#include "vams/lex/token_stream.h"
+
+namespace vams {
+
+struct PpOptions {
+  Language language = Language::VerilogAMS;
+  std::vector<std::string> includeDirs;   // -I
+  std::vector<std::string> defines;       // -D NAME or NAME=VALUE
+};
+
+// How the preprocessor reaches the outside world. Batch mode lexes and loads directly;
+// the incremental session routes both through queries so dependencies are recorded.
+struct PpHost {
+  std::function<const RawTokens&(FileId)> tokens;
+  std::function<FileId(const std::string& path)> openFile;   // invalid FileId when the file does not exist
+};
+
+void preprocess(SourceManager& sm, FileId root, const PpOptions& options, const PpHost& host, DiagSink& diags,
+                TokenStream& out);
+
+}  // namespace vams

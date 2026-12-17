@@ -1,0 +1,10 @@
+//@ args: --eval=a=2,b=0.5,r=100
+// --eval prints contributions and their Jacobian at an operating point; a parameter
+// can be overridden in the same list. Here dI/dV(a) must be 1/r = 0.01.
+`include "disciplines.vams"
+module resistor(a, b);
+  inout a, b;
+  electrical a, b;
+  parameter real r = 1k from (0:inf);
+  analog I(a, b) <+ V(a, b) / r;
+endmodule

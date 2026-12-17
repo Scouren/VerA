@@ -1,0 +1,36 @@
+// Built-in functions, analog operators and system functions.
+//
+// BUILTIN(Name, "spelling", minArgs, maxArgs, Class, LangMask)
+//   Math      pure function of its arguments; allowed in constant expressions
+//   AnalogOp  carries state across time steps (LRM "analog operators"): only inside
+//             analog blocks, never in constant expressions, and not in conditionally
+//             executed statements (VA0310)
+//   SysFunc   simulator query; analog only, not a constant
+//
+// Adding a row makes the build fail in three exhaustive switches until you supply:
+//   its value        src/sema/builtins.cpp   evalBuiltin()
+//   its derivative   src/ir/autodiff.cpp     builtinDerivative()
+//   its C spelling   src/backend/c_emitter.cpp
+#ifndef BUILTIN
+#define BUILTIN(name, spelling, minArgs, maxArgs, cls, langs)
+#endif
+BUILTIN(Sin,         "sin",          1, 1, Math,     lang::Analog)
+BUILTIN(Cos,         "cos",          1, 1, Math,     lang::Analog)
+BUILTIN(Tan,         "tan",          1, 1, Math,     lang::Analog)
+BUILTIN(Tanh,        "tanh",         1, 1, Math,     lang::Analog)
+BUILTIN(Atan,        "atan",         1, 1, Math,     lang::Analog)
+BUILTIN(Exp,         "exp",          1, 1, Math,     lang::Analog)
+BUILTIN(Limexp,      "limexp",       1, 1, Math,     lang::Analog)
+BUILTIN(Ln,          "ln",           1, 1, Math,     lang::Analog)
+BUILTIN(Log,         "log",          1, 1, Math,     lang::Analog)
+BUILTIN(Sqrt,        "sqrt",         1, 1, Math,     lang::Analog)
+BUILTIN(Abs,         "abs",          1, 1, Math,     lang::Analog)
+BUILTIN(Pow,         "pow",          2, 2, Math,     lang::Analog)
+BUILTIN(Min,         "min",          2, 2, Math,     lang::Analog)
+BUILTIN(Max,         "max",          2, 2, Math,     lang::Analog)
+BUILTIN(Ddt,         "ddt",          1, 1, AnalogOp, lang::Analog)
+BUILTIN(Idt,         "idt",          1, 2, AnalogOp, lang::Analog)
+BUILTIN(Temperature, "$temperature", 0, 0, SysFunc,  lang::Analog)
+BUILTIN(Vt,          "$vt",          0, 1, SysFunc,  lang::Analog)
+BUILTIN(Abstime,     "$abstime",     0, 0, SysFunc,  lang::Analog)
+#undef BUILTIN

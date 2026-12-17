@@ -1,0 +1,457 @@
+#include "vams/pp/preprocessor.h"
+
+#include <cstring>
+
+#include "vams/simd/kernels.h"
+
+#include <algorithm>
+#include <map>
+
+namespace vams {
+namespace {
+
+constexpr uint32_t kMaxIncludeDepth = 32;
+constexpr uint32_t kMaxMacroDepth = 64;
+
+struct MacroDef {
+  SourceLoc nameLoc;
+  bool functionLike = false;
+  bool expanding = false;
+  std::vector<std::string> params;
+  std::vector<TokenKind> kinds;   // body tokens, stored as a token array
+  std::vector<uint32_t> locs;     // their spelling locations (file locations)
+};
+
+// A token sequence being scanned: a file's raw tokens (loc = base + offset) or a
+// substituted macro body (base = 0, locations already global).
+struct Seq {
+  const TokenKind* kinds;
+  const uint32_t* locs;
+  uint32_t n;
+  uint32_t base;
+  uint32_t loc(uint32_t i) const { return base + locs[i]; }
+};
+// Where emitted tokens come from: directly from a file, or from a macro invocation.
+struct ExpCtx {
+  bool inMacro = false;
+  SourceRange call;       // begin may be an expansion location (nested calls); end is a file location
+  SourceLoc macroName;
+  uint32_t depth = 0;
+};
+
+class Preprocessor {
+ public:
+  Preprocessor(SourceManager& sm, const PpOptions& o, const PpHost& h, DiagSink& d, TokenStream& out)
+      : sm_(sm), opts_(o), host_(h), diags_(d), out_(out), activeLangs_(langBit(o.language)) {
+    allReserved_ = reservesAllKeywords(activeLangs_);
+  }
+
+  void run(FileId root) {
+    out_.toks.clear();
+    out_.files.clear();
+    out_.files.push_back(root);
+    if (!opts_.defines.empty()) {
+      std::string text;
+      for (const std::string& d : opts_.defines) {
+        size_t eq = d.find('=');
+        text += "`define " + d.substr(0, eq) + " " + (eq == std::string::npos ? "1" : d.substr(eq + 1)) + "\n";
+      }
+      processFile(sm_.addVirtualFile("<command line>", text), 0);
+    }
+    processFile(root, 0);
+    out_.toks.push(TokenKind::Eof, sm_.loc(root, static_cast<uint32_t>(sm_.text(root).size())).raw);
+  }
+
+ private:
+  struct Cond {
+    uint32_t loc;   // of the opening directive
+    bool parentActive, taken, active, sawElse;
+  };
+
+  // ---- small helpers ------------------------------------------------------------------
+  std::string_view textAt(uint32_t loc, TokenKind k) const {
+    const char* p = sm_.ptr(SourceLoc{loc});
+    return std::string_view(p, tokenLength(k, p));
+  }
+  DiagSpan spanOf(uint32_t loc, TokenKind k) const {
+    return DiagSpan::source(SourceRange{SourceLoc{loc}, SourceLoc{loc + tokenLength(k, sm_.ptr(SourceLoc{loc}))}});
+  }
+  SourceLoc mapLoc(uint32_t spelling, const ExpCtx& ctx) {
+    return ctx.inMacro ? sm_.makeExpansion(SourceLoc{spelling}, ctx.call, ctx.macroName) : SourceLoc{spelling};
+  }
+  static bool reservesAllKeywords(uint8_t langs) {
+    for (size_t k = kFirstKeyword; k < kNumTokens; ++k)
+      if (!(kTokenInfo[k].langs & langs)) return false;
+    return true;
+  }
+  // Appends the raw tokens [from, to) of a file, none of which is a directive or macro
+  // call: two bulk column copies (the location column is one add per token, which the
+  // compiler vectorises) instead of a push per token.
+  void emitRun(const Seq& s, uint32_t from, uint32_t to) {
+    uint32_t count = to - from, at = out_.toks.grow(count);
+    TokenKind* kinds = out_.toks.col<TokenStream::Kind>() + at;
+    uint32_t* locs = out_.toks.col<TokenStream::Loc>() + at;
+    if (allReserved_) {
+      std::memcpy(kinds, s.kinds + from, count);
+    } else {   // language mode: keywords the active language does not reserve are identifiers
+      for (uint32_t t = 0; t < count; ++t) {
+        TokenKind k = s.kinds[from + t];
+        kinds[t] = (isKeyword(k) && !(info(k).langs & activeLangs_)) ? TokenKind::Identifier : k;
+      }
+    }
+    for (uint32_t t = 0; t < count; ++t) locs[t] = s.base + s.locs[from + t];
+  }
+  void emit(TokenKind k, SourceLoc loc) {
+    // Language mode: keywords the active language does not reserve are identifiers.
+    if (isKeyword(k) && !(info(k).langs & activeLangs_)) k = TokenKind::Identifier;
+    out_.toks.push(k, loc.raw);
+  }
+  // True if no line break separates the two byte offsets (backslash-newline does not count).
+  static bool sameLine(std::string_view text, uint32_t from, uint32_t to) {
+    for (uint32_t i = from; i < to && i < text.size(); ++i) {
+      if (text[i] != '\n') continue;
+      bool continued = (i > 0 && text[i - 1] == '\\') || (i > 1 && text[i - 1] == '\r' && text[i - 2] == '\\');
+      if (!continued) return false;
+    }
+    return true;
+  }
+  // Index of the last raw token on the same logical line as token i.
+  uint32_t lineEnd(const RawTokens& raw, std::string_view text, uint32_t i) const {
+    const TokenKind* k = raw.toks.col<RawTokens::Kind>();
+    const uint32_t* off = raw.toks.col<RawTokens::Offset>();
+    uint32_t j = i;
+    while (j + 1 < raw.size() && k[j + 1] != TokenKind::Eof &&
+           sameLine(text, off[j] + tokenLength(k[j], text.data() + off[j]), off[j + 1]))
+      ++j;
+    return j;
+  }
+  std::string suggestion(std::string_view name) const {
+    std::string best;
+    size_t bestDist = name.size() < 6 ? 1 : 2;
+    auto consider = [&](std::string_view cand) {
+      size_t d = editDistance(name, cand);
+      if (d <= bestDist && d > 0) {
+        bestDist = d;
+        best = std::string(cand);
+      }
+    };
+    for (const auto& m : macros_) consider(m.first);
+    for (const DirectiveInfo& d : kDirectives) consider(d.spelling);
+    return best;
+  }
+
+  // ---- files and directives -----------------------------------------------------------
+  void processFile(FileId file, uint32_t depth) {
+    const RawTokens& raw = host_.tokens(file);
+    std::string_view text = sm_.text(file);
+    Seq s{raw.toks.col<RawTokens::Kind>(), raw.toks.col<RawTokens::Offset>(), raw.size(), sm_.loc(file, 0).raw};
+    std::vector<Cond> conds;
+    ExpCtx fileCtx;
+    for (uint32_t i = 0; i < s.n; ++i) {
+      TokenKind k = s.kinds[i];
+      if (k == TokenKind::Eof) break;
+      bool active = conds.empty() || conds.back().active;
+      if (k == TokenKind::TickIdentifier) {
+        uint32_t d = kDirectiveMap.find(textAt(s.loc(i), k).substr(1));
+        if (d != kNone32) {
+          i = directive(static_cast<Directive>(d), file, raw, text, s, i, conds, depth);
+          continue;
+        }
+        if (active) i = expandCall(s, i, fileCtx);
+        continue;
+      }
+      // A run of ordinary tokens. Its end is found by a SIMD scan of the kind column for
+      // the only two kinds that need individual attention here.
+      uint32_t j = static_cast<uint32_t>(simd::kernels().findEither(reinterpret_cast<const uint8_t*>(s.kinds), i, s.n,
+                                                                    static_cast<uint8_t>(TokenKind::Eof), static_cast<uint8_t>(TokenKind::TickIdentifier)));
+      if (active) emitRun(s, i, j);
+      i = j - 1;
+    }
+    for (const Cond& c : conds)
+      diags_.report(DiagId::PpUnterminatedConditional, spanOf(c.loc, TokenKind::TickIdentifier))
+          .arg(textAt(c.loc, TokenKind::TickIdentifier).substr(1))
+          .label("opened here, never closed")
+          .help("add `endif` before the end of this file");
+  }
+
+  // Returns the index of the last token the directive consumed.
+  uint32_t directive(Directive d, FileId file, const RawTokens& raw, std::string_view text, const Seq& s, uint32_t i,
+                     std::vector<Cond>& conds, uint32_t depth) {
+    bool active = conds.empty() || conds.back().active;
+    uint32_t dirLoc = s.loc(i);
+    std::string_view dirName = textAt(dirLoc, TokenKind::TickIdentifier).substr(1);
+    uint32_t eol = lineEnd(raw, text, i);
+    bool hasOperand = eol > i;
+    auto operandIsName = [&] {
+      return hasOperand && (s.kinds[i + 1] == TokenKind::Identifier || isKeyword(s.kinds[i + 1]));
+    };
+    auto needName = [&](const char* what) {
+      if (operandIsName()) return true;
+      diags_.report(DiagId::PpExpected, spanOf(dirLoc, TokenKind::TickIdentifier)).arg(what).arg(dirName).label("name missing after this directive");
+      return false;
+    };
+
+    switch (d) {
+      case Directive::Ifdef:
+      case Directive::Ifndef: {
+        bool defined = false;
+        bool ok = needName("a macro name");
+        if (ok) defined = macros_.contains(std::string(textAt(s.loc(i + 1), s.kinds[i + 1])));
+        bool cond = (d == Directive::Ifdef) == defined;
+        conds.push_back(Cond{dirLoc, active, !active || cond, active && cond, false});
+        return ok ? i + 1 : i;
+      }
+      case Directive::Elsif:
+      case Directive::Else: {
+        if (conds.empty() || conds.back().sawElse) {
+          diags_.report(DiagId::PpUnbalancedConditional, spanOf(dirLoc, TokenKind::TickIdentifier)).arg(dirName).label("no open conditional here");
+          return (d == Directive::Elsif && operandIsName()) ? i + 1 : i;
+        }
+        Cond& c = conds.back();
+        if (d == Directive::Else) {
+          c.active = c.parentActive && !c.taken;
+          c.taken = true;
+          c.sawElse = true;
+          return i;
+        }
+        bool ok = needName("a macro name");
+        bool defined = ok && macros_.contains(std::string(textAt(s.loc(i + 1), s.kinds[i + 1])));
+        c.active = c.parentActive && !c.taken && defined;
+        if (c.active) c.taken = true;
+        return ok ? i + 1 : i;
+      }
+      case Directive::Endif:
+        if (conds.empty())
+          diags_.report(DiagId::PpUnbalancedConditional, spanOf(dirLoc, TokenKind::TickIdentifier)).arg(dirName).label("no open conditional here");
+        else
+          conds.pop_back();
+        return i;
+      default:
+        break;
+    }
+    if (!active) return eol;   // other directives in a skipped region: ignore the whole line
+
+    switch (d) {
+      case Directive::Define: {
+        if (!needName("a macro name")) return eol;
+        uint32_t nameTok = i + 1;
+        std::string name(textAt(s.loc(nameTok), s.kinds[nameTok]));
+        MacroDef def;
+        def.nameLoc = SourceLoc{s.loc(nameTok)};
+        uint32_t body = nameTok + 1;
+        // Function-like only if `(` touches the name: `define F(x) vs `define F (x)
+        if (body <= eol && s.kinds[body] == TokenKind::LParen && s.loc(body) == s.loc(nameTok) + name.size()) {
+          def.functionLike = true;
+          ++body;
+          while (body <= eol && s.kinds[body] != TokenKind::RParen) {
+            if (s.kinds[body] == TokenKind::Identifier || isKeyword(s.kinds[body]))
+              def.params.emplace_back(textAt(s.loc(body), s.kinds[body]));
+            else if (s.kinds[body] != TokenKind::Comma)
+              diags_.report(DiagId::PpExpected, spanOf(s.loc(body), s.kinds[body])).arg("a parameter name").arg("define").label("not a parameter name");
+            ++body;
+          }
+          if (body > eol) {
+            diags_.report(DiagId::PpExpected, spanOf(s.loc(nameTok), s.kinds[nameTok])).arg("`)` to close the parameter list").arg("define");
+            return eol;
+          }
+          ++body;   // the `)`
+        }
+        for (uint32_t t = body; t <= eol; ++t) {
+          def.kinds.push_back(s.kinds[t]);
+          def.locs.push_back(s.loc(t));
+        }
+        auto prev = macros_.find(name);
+        if (prev != macros_.end())
+          diags_.report(DiagId::PpMacroRedefined, spanOf(s.loc(nameTok), s.kinds[nameTok]))
+              .arg(name)
+              .label("redefined here")
+              .secondary(spanOf(prev->second.nameLoc.raw, TokenKind::Identifier), "previous definition")
+              .help("use `undef " + name + " first if the change is intended");
+        macros_[name] = std::move(def);
+        return eol;
+      }
+      case Directive::Undef:
+        if (needName("a macro name")) macros_.erase(std::string(textAt(s.loc(i + 1), s.kinds[i + 1])));
+        return eol;
+      case Directive::Include: {
+        if (!hasOperand || s.kinds[i + 1] != TokenKind::StringLiteral) {
+          diags_.report(DiagId::PpExpected, spanOf(dirLoc, TokenKind::TickIdentifier)).arg("a file name in double quotes").arg(dirName).label("file name missing");
+          return eol;
+        }
+        std::string_view quoted = textAt(s.loc(i + 1), TokenKind::StringLiteral);
+        std::string name(quoted.substr(1, quoted.size() >= 2 && quoted.back() == '"' ? quoted.size() - 2 : quoted.size() - 1));
+        DiagSpan nameSpan = spanOf(s.loc(i + 1), TokenKind::StringLiteral);
+        if (depth + 1 > kMaxIncludeDepth) {
+          diags_.report(DiagId::PpIncludeDepth, nameSpan).arg(static_cast<long long>(kMaxIncludeDepth)).label("this include is nested too deeply").note("a file that includes itself, directly or through others, causes this");
+          return i + 1;
+        }
+        std::vector<std::string> candidates;
+        const std::string& self = sm_.path(file);
+        size_t slash = self.find_last_of('/');
+        candidates.push_back((slash == std::string::npos ? std::string() : self.substr(0, slash + 1)) + name);
+        for (const std::string& dir : opts_.includeDirs) candidates.push_back(dir + "/" + name);
+        FileId inc;
+        for (const std::string& c : candidates) {
+          inc = host_.openFile(c);
+          if (inc.valid()) break;
+        }
+        if (!inc.valid()) {
+          std::string searched;
+          for (const std::string& c : candidates) searched += (searched.empty() ? "" : ", ") + c;
+          diags_.report(DiagId::PpIncludeNotFound, nameSpan).arg(name).label("no such file").note("tried: " + searched).help("add the directory that contains it with `-I <dir>`");
+          return i + 1;
+        }
+        sm_.setIncludedFrom(inc, SourceLoc{dirLoc});
+        if (!std::ranges::contains(out_.files, inc)) out_.files.push_back(inc);
+        processFile(inc, depth + 1);
+        return i + 1;
+      }
+      case Directive::BeginKeywords: {
+        if (!hasOperand || s.kinds[i + 1] != TokenKind::StringLiteral) {
+          diags_.report(DiagId::PpExpected, spanOf(dirLoc, TokenKind::TickIdentifier)).arg("a version string such as \"VAMS-2.4\"").arg(dirName);
+          return eol;
+        }
+        std::string_view quoted = textAt(s.loc(i + 1), TokenKind::StringLiteral);
+        std::string_view version = quoted.substr(1, quoted.size() >= 2 ? quoted.size() - 2 : 0);
+        Language l;
+        if (languageFromKeywordsVersion(version, l)) {
+          langStack_.push_back(activeLangs_);
+          activeLangs_ = langBit(l);
+          allReserved_ = reservesAllKeywords(activeLangs_);
+        } else {
+          diags_.report(DiagId::PpUnknownKeywordVersion, spanOf(s.loc(i + 1), TokenKind::StringLiteral))
+              .arg(version)
+              .label("not a known keyword set")
+              .help("known sets: \"1364-1995\", \"1364-2001\", \"1364-2005\", \"VAMS-2.3\", \"VAMS-2.4\", \"VAMS-2023\"");
+        }
+        return i + 1;
+      }
+      case Directive::EndKeywords:
+        if (!langStack_.empty()) {
+          activeLangs_ = langStack_.back();
+          allReserved_ = reservesAllKeywords(activeLangs_);
+          langStack_.pop_back();
+        }
+        return i;
+      default:
+        // EXTEND(directive): recognised in tokens.def but marked not implemented.
+        diags_.report(DiagId::PpUnsupportedDirective, spanOf(dirLoc, TokenKind::TickIdentifier)).arg(dirName).label("ignored");
+        return eol;
+    }
+  }
+
+  // ---- macro expansion ----------------------------------------------------------------
+  // Expands the macro invoked at s[i]; returns the index of the last token of the call.
+  uint32_t expandCall(const Seq& s, uint32_t i, const ExpCtx& ctx) {
+    uint32_t tick = s.loc(i);
+    std::string name(textAt(tick, TokenKind::TickIdentifier).substr(1));
+    auto it = macros_.find(name);
+    if (it == macros_.end()) {
+      auto b = diags_.report(DiagId::PpUndefinedMacro, spanOf(tick, TokenKind::TickIdentifier));
+      b.arg(name).label("not defined at this point");
+      std::string guess = suggestion(name);
+      if (!guess.empty()) b.help("did you mean `" + guess + "`?");
+      else b.help("define it with `define " + name + " ..., or pass `-D " + name + "` on the command line");
+      return i;
+    }
+    MacroDef& def = it->second;
+    DiagSpan callSpan = spanOf(tick, TokenKind::TickIdentifier);
+    DiagSpan defSpan = spanOf(def.nameLoc.raw, TokenKind::Identifier);
+    uint32_t last = i;
+    std::vector<std::vector<uint32_t>> args;   // token indices into s, per argument
+    if (def.functionLike) {
+      if (i + 1 >= s.n || s.kinds[i + 1] != TokenKind::LParen) {
+        diags_.report(DiagId::PpMacroArgs, callSpan).arg(name).arg(static_cast<long long>(def.params.size())).arg(0LL)
+            .label("used without an argument list").secondary(defSpan, "macro defined with parameters here");
+        return i;
+      }
+      uint32_t j = i + 2, parens = 1;
+      args.emplace_back();
+      for (; j < s.n && s.kinds[j] != TokenKind::Eof; ++j) {
+        TokenKind k = s.kinds[j];
+        if (k == TokenKind::LParen) ++parens;
+        if (k == TokenKind::RParen && --parens == 0) break;
+        if (k == TokenKind::Comma && parens == 1) args.emplace_back();
+        else args.back().push_back(j);
+      }
+      if (j >= s.n || s.kinds[j] != TokenKind::RParen) {
+        diags_.report(DiagId::PpExpected, callSpan).arg("`)` to close the argument list").arg(name).label("argument list starts here");
+        return s.n - 1;
+      }
+      last = j;
+      if (def.params.empty() && args.size() == 1 && args[0].empty()) args.clear();   // `F()
+      if (args.size() != def.params.size()) {
+        diags_.report(DiagId::PpMacroArgs, callSpan).arg(name).arg(static_cast<long long>(def.params.size())).arg(static_cast<long long>(args.size()))
+            .label("wrong number of arguments").secondary(defSpan, "macro defined here");
+        return last;
+      }
+    }
+    if (def.expanding || ctx.depth >= kMaxMacroDepth) {
+      diags_.report(DiagId::PpRecursiveMacro, callSpan).arg(name).label("recursive use").secondary(defSpan, "macro defined here")
+          .note("macros are expanded by text substitution, so a macro can never refer to itself");
+      return last;
+    }
+
+    // Substitute parameters, then rescan the result (so nested macro calls expand).
+    std::vector<TokenKind> kinds;
+    std::vector<uint32_t> locs;
+    for (size_t t = 0; t < def.kinds.size(); ++t) {
+      size_t param = def.params.size();
+      if (def.functionLike && (def.kinds[t] == TokenKind::Identifier || isKeyword(def.kinds[t]))) {
+        std::string_view txt = textAt(def.locs[t], def.kinds[t]);
+        param = static_cast<size_t>(std::find(def.params.begin(), def.params.end(), txt) - def.params.begin());
+      }
+      if (param < def.params.size()) {
+        for (uint32_t a : args[param]) {
+          kinds.push_back(s.kinds[a]);
+          locs.push_back(sm_.spelling(SourceLoc{s.loc(a)}).raw);
+        }
+      } else {
+        kinds.push_back(def.kinds[t]);
+        locs.push_back(def.locs[t]);
+      }
+    }
+    ExpCtx inner;
+    inner.inMacro = true;
+    inner.call.begin = mapLoc(tick, ctx);
+    uint32_t lastLoc = sm_.spelling(SourceLoc{s.loc(last)}).raw;
+    inner.call.end = SourceLoc{lastLoc + tokenLength(s.kinds[last], sm_.ptr(SourceLoc{lastLoc}))};
+    inner.macroName = def.nameLoc;
+    inner.depth = ctx.depth + 1;
+
+    def.expanding = true;
+    Seq body{kinds.data(), locs.data(), static_cast<uint32_t>(kinds.size()), 0};
+    for (uint32_t t = 0; t < body.n; ++t) {
+      if (body.kinds[t] == TokenKind::TickIdentifier) {
+        std::string_view inName = textAt(body.loc(t), TokenKind::TickIdentifier).substr(1);
+        if (kDirectiveMap.find(inName) != kNone32)   // EXTEND(directive): directives inside macro bodies
+          diags_.report(DiagId::PpUnsupportedDirective, spanOf(body.loc(t), TokenKind::TickIdentifier)).arg(inName).label("directives inside a macro body are ignored");
+        else
+          t = expandCall(body, t, inner);
+        continue;
+      }
+      emit(body.kinds[t], mapLoc(body.loc(t), inner));
+    }
+    def.expanding = false;
+    return last;
+  }
+
+  SourceManager& sm_;
+  const PpOptions& opts_;
+  const PpHost& host_;
+  DiagSink& diags_;
+  TokenStream& out_;
+  std::map<std::string, MacroDef> macros_;   // cold: touched only at directives and macro calls
+  uint8_t activeLangs_;
+  bool allReserved_ = false;   // every keyword is reserved in the active language (true for Verilog-AMS)
+  std::vector<uint8_t> langStack_;
+};
+
+}  // namespace
+
+void preprocess(SourceManager& sm, FileId root, const PpOptions& options, const PpHost& host, DiagSink& diags,
+                TokenStream& out) {
+  Preprocessor(sm, options, host, diags, out).run(root);
+}
+
+}  // namespace vams

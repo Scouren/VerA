@@ -1,0 +1,11 @@
+module toggle
+step 0: clk=0 rst=0 en=1 q=0 both=0
+step 1: clk=1 rst=0 en=1 q=1 both=1
+step 2: clk=0 rst=0 en=1 q=1 both=1
+step 3: clk=1 rst=0 en=1 q=0 both=0
+step 4: clk=0 rst=0 en=0 q=0 both=0
+step 5: clk=1 rst=0 en=0 q=0 both=0
+step 6: clk=0 rst=1 en=0 q=0 both=0
+step 7: clk=1 rst=1 en=0 q=0 both=0
+step 8: clk=0 rst=0 en=1 q=0 both=0
+step 9: clk=1 rst=0 en=1 q=1 both=1

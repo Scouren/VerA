@@ -1,0 +1,187 @@
+// HIR: the typed, name-resolved form of a module. Names are gone (everything is an
+// index), types are known, natures and disciplines are interned, and errors are
+// poisoned (Type::Error) so one mistake is reported once.
+//
+// One HModule is self-contained: analysing or lowering module A never reads module B.
+// That is what makes modules the unit of incremental and parallel compilation.
+#pragma once
+#include <string>
+#include <vector>
+
+#include "vams/ast/ast.h"
+#include "vams/base/intern_pool.h"
+#include "vams/sema/builtins.h"
+
+namespace vams {
+
+enum class HOp : uint8_t {
+#define HOP(name, mnemonic, shape, aop, dop) name,
+#include "vams/defs/hir_ops.def"
+  Count_
+};
+enum class HShape : uint8_t { Leaf, Unary, Binary, Special };
+struct HOpInfo {
+  std::string_view name, mnemonic;
+  HShape shape;
+};
+inline constexpr HOpInfo kHOpInfo[] = {
+#define HOP(name, mnemonic, shape, aop, dop) {#name, mnemonic, HShape::shape},
+#include "vams/defs/hir_ops.def"
+};
+constexpr const HOpInfo& info(HOp op) { return kHOpInfo[idx(op)]; }
+
+// Operator token -> HIR op (from operators.def).
+consteval std::array<HOp, kNumTokens> makeBinaryHops() {
+  std::array<HOp, kNumTokens> t{};
+#define BINOP(tok, prec, rassoc, hop) t[idx(TokenKind::tok)] = HOp::hop;
+#include "vams/defs/operators.def"
+  return t;
+}
+consteval std::array<HOp, kNumTokens> makeUnaryHops() {
+  std::array<HOp, kNumTokens> t{};
+#define UNOP(tok, hop) t[idx(TokenKind::tok)] = HOp::hop;
+#include "vams/defs/operators.def"
+  return t;
+}
+inline constexpr auto kBinaryHops = makeBinaryHops();
+inline constexpr auto kUnaryHops = makeUnaryHops();
+
+struct HGlobals {
+  struct Decl {
+    Symbol name;
+    InternId id;   // interned nature / discipline
+    NodeId node;
+  };
+  std::vector<Decl> natures, disciplines;
+  const Decl* findNature(Symbol s) const;
+  const Decl* findDiscipline(Symbol s) const;
+};
+
+enum class NetKind : uint8_t { Unknown, Analog, Wire, Reg };
+enum class PortDir : uint8_t { None, Input, Output, Inout };
+struct HNet {
+  Symbol name;
+  InternId discipline;   // valid for analog nets
+  NetKind kind = NetKind::Unknown;
+  PortDir dir = PortDir::None;
+  bool isPort = false;
+  bool reported = false;   // a "no discipline" error was already issued
+  NodeId node;
+};
+struct HRange {
+  bool present = false;
+  double lo = 0, hi = 0;
+  bool loInclusive = false, hiInclusive = false;
+  bool contains(double v) const {
+    if (!present) return true;
+    return (loInclusive ? v >= lo : v > lo) && (hiInclusive ? v <= hi : v < hi);
+  }
+};
+struct HParam {
+  Symbol name;
+  Type type = Type::Real;
+  HExprId init;
+  HRange range;
+  ConstValue value;   // default value, evaluated by sema
+  NodeId node, rangeNode;
+};
+struct HVar {
+  Symbol name;
+  Type type = Type::Real;
+  NodeId node;
+  bool read = false;
+};
+struct HBranch {
+  Symbol name;
+  NetId pos, neg;
+  NodeId node;
+};
+struct HOverride {
+  Symbol param;
+  HExprId value;
+  NodeId node;
+};
+struct HInstance {
+  Symbol name, module;
+  NodeId node;
+  std::vector<HOverride> overrides;
+  std::vector<NetId> connections;
+};
+enum class ProcessKind : uint8_t { Analog, Assign, Always, Initial };
+enum class Edge : uint8_t { Any, Pos, Neg };
+struct HEvent {
+  Edge edge;
+  NetId net;
+};
+struct HProcess {
+  ProcessKind kind;
+  HStmtId body;
+  std::vector<HEvent> events;   // empty for @(*) and for analog/assign/initial
+  NodeId node;
+};
+enum class HStmtKind : uint8_t {
+  Error,
+  Block,           // a = extra index of [n, stmt ids...]
+  If,              // a = condition, b = then, c = else (kNone32 if absent)
+  Contribute,      // a = target expr (Potential/Flow), b = value
+  Assign,          // a = VarId, b = value
+  SignalAssign,    // a = NetId, b = value            (blocking `=`)
+  SignalAssignNB,  // a = NetId, b = value            (non-blocking `<=`)
+};
+
+struct HModule {
+  Symbol name;
+  NodeId node;
+  uint64_t stableId = 0;
+  std::vector<HNet> nets;
+  std::vector<HParam> params;
+  std::vector<HVar> vars;
+  std::vector<HBranch> branches;
+  std::vector<HInstance> instances;
+  std::vector<HProcess> processes;
+
+  // Expressions and statements are SoA tables; the last column of each is the source
+  // map (the AST node it came from), read only when a diagnostic needs a location.
+  enum : size_t { EOp, EType, EA, EB, ENode };
+  MultiArray<HOp, Type, uint32_t, uint32_t, uint32_t> exprs;
+  enum : size_t { SKind, SA, SB, SC, SNode };
+  MultiArray<HStmtKind, uint32_t, uint32_t, uint32_t, uint32_t> stmts;
+  std::vector<uint32_t> extra;
+
+  HOp op(HExprId e) const { return exprs.at<EOp>(e.v); }
+  Type type(HExprId e) const { return exprs.at<EType>(e.v); }
+  uint32_t a(HExprId e) const { return exprs.at<EA>(e.v); }
+  uint32_t b(HExprId e) const { return exprs.at<EB>(e.v); }
+  NodeId nodeOf(HExprId e) const { return NodeId(exprs.at<ENode>(e.v)); }
+  uint32_t portCount() const {
+    uint32_t n = 0;
+    for (const HNet& net : nets) n += net.isPort;
+    return n;
+  }
+};
+
+struct Hir {
+  HGlobals globals;
+  std::vector<HModule> modules;
+  const HModule* findModule(Symbol name) const {
+    for (const HModule& m : modules)
+      if (m.name == name) return &m;
+    return nullptr;
+  }
+};
+
+void dumpGlobals(const HGlobals& g, const StringInterner& strings, const InternPool& pool, std::string& out);
+void dumpModule(const HModule& m, const StringInterner& strings, const InternPool& pool, std::string& out);
+void dumpExpr(const HModule& m, HExprId e, const StringInterner& strings, const InternPool& pool, std::string& out);
+void dumpParamValues(const HModule& m, const StringInterner& strings, std::string& out);   // --dump=consts
+std::string formatConst(const ConstValue& v, const StringInterner& strings);
+std::string formatRange(const HRange& r);
+// Position-sensitive fingerprint: the dump plus the token position of every node the
+// module refers to, so equal fingerprints imply cached diagnostics still point right.
+uint64_t fingerprint(const HModule& m, const Ast& ast, const StringInterner& strings, const InternPool& pool);
+// Fingerprint of what other modules and elaboration can observe of `m`: its ports,
+// parameters and instances, not its behaviour. Editing an analog or digital block
+// leaves it unchanged.
+uint64_t interfaceFingerprint(const HModule& m, const Ast& ast, const StringInterner& strings, const InternPool& pool);
+
+}  // namespace vams

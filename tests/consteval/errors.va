@@ -1,0 +1,21 @@
+//@ stage: sema
+`include "disciplines.vams"
+module m(a);
+  inout a;
+  electrical a;
+  real v;
+  parameter real zero = 0;
+  parameter real inverse = 1 / zero;          //~ ERROR VA0402
+  parameter integer rem = 5 % 0;              //~ ERROR VA0402
+  parameter real r = 0 from (0:inf);          //~ ERROR VA0403
+  parameter real k = 9 from [1:8];            //~ ERROR VA0403
+  parameter real edge = 8 from [1:8];
+  parameter real from_var = v * 2;            //~ ERROR VA0401
+  parameter real from_net = V(a);             //~ ERROR VA0401
+  parameter real from_sim = $temperature;     //~ ERROR VA0401
+  parameter real depends = inverse + 1;
+  analog begin
+    v = 1.0;
+    I(a) <+ v;
+  end
+endmodule

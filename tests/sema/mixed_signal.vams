@@ -1,0 +1,24 @@
+//@ stage: sema
+`include "disciplines.vams"
+module mixed(clk, a, w, q);
+  input clk;
+  inout a;
+  output w, q;
+  electrical a;
+  wire w;
+  reg q;
+  real x;
+  assign q = clk;                     //~ ERROR VA0319
+  always @(posedge clk) begin
+    w <= 1;                           //~ ERROR VA0319
+    q <= ddt(x);                      //~ ERROR VA0318
+    I(a) <+ 1.0;                      //~ ERROR VA0318
+    q <= V(a);                        //~ ERROR VA0318
+  end
+  always @(posedge a) q <= 0;         //~ ERROR VA0318
+  analog begin
+    x <= 1.0;                         //~ ERROR VA0318
+    x = 2.0;
+    I(a) <+ x;
+  end
+endmodule

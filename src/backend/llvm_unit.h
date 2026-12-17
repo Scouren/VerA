@@ -1,0 +1,160 @@
+// Shared by the files of the LLVM back end (llvm_codegen.cpp: kernels and descriptors;
+// osdi.cpp: the OSDI 0.4 interface): one LLVM module with its context, builder and the
+// handful of types and helpers every emitter needs. Not a public header.
+#pragma once
+#include <array>
+#include <cstring>
+#include <expected>
+#include <format>
+#include <string>
+#include <vector>
+
+#include "vams/backend/codegen.h"
+#include "vams/backend/llvm_c.h"
+#include "vams/sema/builtins.h"
+
+namespace vams::be {
+
+void initLlvm();   // initialises the host's LLVM target once (llvm_codegen.cpp)
+
+inline std::string takeMessage(char* message) {
+  std::string s = message ? message : "";
+  if (message) LLVMDisposeMessage(message);
+  return s;
+}
+
+// How a Math built-in is computed (llvm_codegen.cpp, EXTEND(builtin)). `libm` functions
+// have vector versions in libmvec; `intrinsic` ones are single machine instructions.
+struct MathFn {
+  const char* libm = nullptr;
+  const char* intrinsic = nullptr;
+};
+MathFn mathFn(Builtin b);
+
+// ---- one LLVM module ------------------------------------------------------------------------
+struct Unit {
+  const CodegenOptions& opt;
+  const TargetInfo& target;
+  LLVMContextRef c = LLVMContextCreate();
+  LLVMModuleRef mod = LLVMModuleCreateWithNameInContext("vamsc", c);
+  LLVMBuilderRef b = LLVMCreateBuilderInContext(c);
+  LLVMTypeRef f64 = LLVMDoubleTypeInContext(c), i1 = LLVMInt1TypeInContext(c), i8 = LLVMInt8TypeInContext(c), i32 = LLVMInt32TypeInContext(c),
+              i64 = LLVMInt64TypeInContext(c), ptr = LLVMPointerTypeInContext(c, 0), voidTy = LLVMVoidTypeInContext(c);
+
+  Unit(const CodegenOptions& o, const TargetInfo& t) : opt(o), target(t) { LLVMSetTarget(mod, t.triple.c_str()); }
+  ~Unit() {
+    LLVMDisposeBuilder(b);
+    LLVMDisposeModule(mod);
+    LLVMContextDispose(c);
+  }
+  Unit(const Unit&) = delete;
+
+  LLVMTypeRef vec(unsigned lanes) const { return lanes == 1 ? f64 : LLVMVectorType(f64, lanes); }
+  LLVMValueRef ci32(uint64_t v) const { return LLVMConstInt(i32, v, 0); }
+  LLVMValueRef ci64(uint64_t v) const { return LLVMConstInt(i64, v, 0); }
+  LLVMValueRef constF(double v, unsigned lanes) const {
+    LLVMValueRef s = LLVMConstReal(f64, v);
+    if (lanes == 1) return s;
+    std::array<LLVMValueRef, 8> e;
+    e.fill(s);
+    return LLVMConstVector(e.data(), lanes);
+  }
+  LLVMValueRef fp(LLVMValueRef v) const {   // --fast-math: mark every floating-point instruction
+    if (opt.fastMath && LLVMCanValueUseFastMathFlags(v)) LLVMSetFastMathFlags(v, LLVMFastMathAll);
+    return v;
+  }
+  LLVMValueRef splat(LLVMValueRef scalar, unsigned lanes) const {
+    if (lanes == 1) return scalar;
+    LLVMValueRef v = LLVMBuildInsertElement(b, LLVMGetPoison(vec(lanes)), scalar, ci32(0), "");
+    return LLVMBuildShuffleVector(b, v, LLVMGetPoison(vec(lanes)), LLVMConstNull(LLVMVectorType(i32, lanes)), "");
+  }
+  void attr(LLVMValueRef fn, unsigned index, std::string_view name, uint64_t value = 0) const {
+    LLVMAddAttributeAtIndex(fn, index, LLVMCreateEnumAttribute(c, LLVMGetEnumAttributeKindForName(name.data(), name.size()), value));
+  }
+  void attr(LLVMValueRef fn, std::string_view key, std::string_view value) const {
+    LLVMAddAttributeAtIndex(fn, LLVMAttributeFunctionIndex,
+                            LLVMCreateStringAttribute(c, key.data(), static_cast<unsigned>(key.size()), value.data(), static_cast<unsigned>(value.size())));
+  }
+  // A pure external math function: double(double[, double]) or its vector form.
+  LLVMValueRef mathDecl(const std::string& name, LLVMTypeRef ty, unsigned args, LLVMTypeRef* fnTyOut) const {
+    std::array<LLVMTypeRef, 2> params{ty, ty};
+    *fnTyOut = LLVMFunctionType(ty, params.data(), args, 0);
+    LLVMValueRef fn = LLVMGetNamedFunction(mod, name.c_str());
+    if (fn) return fn;
+    fn = LLVMAddFunction(mod, name.c_str(), *fnTyOut);
+    attr(fn, LLVMAttributeFunctionIndex, "nounwind");
+    attr(fn, LLVMAttributeFunctionIndex, "willreturn");
+    attr(fn, LLVMAttributeFunctionIndex, "memory", 0);   // memory(none): no reads, no writes
+    return fn;
+  }
+
+  // The value of a Math built-in on `lanes` lanes.
+  LLVMValueRef callMath(Builtin bi, LLVMValueRef x, LLVMValueRef y, unsigned lanes) const {
+    if (bi == Builtin::Min || bi == Builtin::Max)   // x < y ? x : y, the interpreter's definition; one min/max instruction
+      return LLVMBuildSelect(b, fp(LLVMBuildFCmp(b, bi == Builtin::Min ? LLVMRealOLT : LLVMRealOGT, x, y, "")), x, y, "");
+    MathFn m = mathFn(bi);
+    LLVMTypeRef ty = vec(lanes), fnTy;
+    std::array<LLVMValueRef, 2> args{x, y};
+    unsigned n = y ? 2 : 1;
+    if (m.intrinsic) {
+      LLVMValueRef fn = LLVMGetIntrinsicDeclaration(mod, LLVMLookupIntrinsicID(m.intrinsic, std::strlen(m.intrinsic)), &ty, 1);
+      std::array<LLVMTypeRef, 2> params{ty, ty};
+      return fp(LLVMBuildCall2(b, LLVMFunctionType(ty, params.data(), n, 0), fn, args.data(), n, ""));
+    }
+    if (!m.libm) ice("codegen: built-in without a math implementation");
+    if (lanes == 1) {
+      LLVMValueRef fn = mathDecl(m.libm, f64, n, &fnTy);
+      return fp(LLVMBuildCall2(b, fnTy, fn, args.data(), n, ""));
+    }
+    if (hasVectorMath(target, bi, lanes)) {
+      // The x86-64 vector function ABI name: _ZGV <isa> N <lanes> v... _ <scalar name>.
+      char isa = lanes == 2 ? 'b' : lanes == 4 ? 'd' : 'e';
+      std::string name = std::format("_ZGV{}N{}{}_{}", isa, lanes, n == 2 ? "vv" : "v", m.libm);
+      LLVMValueRef fn = mathDecl(name, ty, n, &fnTy);
+      return fp(LLVMBuildCall2(b, fnTy, fn, args.data(), n, ""));
+    }
+    // No vector version on this target: one scalar call per lane.
+    LLVMValueRef fn = mathDecl(m.libm, f64, n, &fnTy), result = LLVMGetPoison(ty);
+    for (unsigned l = 0; l < lanes; ++l) {
+      std::array<LLVMValueRef, 2> lane{LLVMBuildExtractElement(b, x, ci32(l), ""), y ? LLVMBuildExtractElement(b, y, ci32(l), "") : nullptr};
+      result = LLVMBuildInsertElement(b, result, fp(LLVMBuildCall2(b, fnTy, fn, lane.data(), n, "")), ci32(l), "");
+    }
+    return result;
+  }
+
+  LLVMValueRef privateConstant(LLVMValueRef init, const char* name) const {
+    LLVMValueRef g = LLVMAddGlobal(mod, LLVMTypeOf(init), name);
+    LLVMSetInitializer(g, init);
+    LLVMSetGlobalConstant(g, 1);
+    LLVMSetLinkage(g, LLVMPrivateLinkage);
+    LLVMSetUnnamedAddress(g, LLVMGlobalUnnamedAddr);
+    return g;
+  }
+  // A symbol that other objects of the output refer to. An OSDI library exports OSDI's
+  // own symbols and nothing else, so there everything vamsc adds is hidden.
+  void exported(LLVMValueRef global) const {
+    if (opt.emit == EmitKind::Osdi) LLVMSetVisibility(global, LLVMHiddenVisibility);
+  }
+  LLVMValueRef cstring(std::string_view s) const {
+    return privateConstant(LLVMConstStringInContext(c, s.data(), static_cast<unsigned>(s.size()), 0), ".str");
+  }
+};
+
+// Verification, LLVM's optimisation pipeline, machine code (llvm_codegen.cpp).
+ObjectCode finish(Unit& x, IrDump dump, bool wantObject);
+
+// The number of leading nets that are ports: the terminals of the module, in port-list
+// order (sema declares the ports first). 0 without declarations.
+inline uint32_t portCount(const HModule* h, uint32_t numNets) {
+  uint32_t n = 0;
+  while (h && n < numNets && n < h->nets.size() && h->nets[n].isPort) ++n;
+  return n;
+}
+
+// The OSDI side of one analog module (osdi.cpp): its node, Jacobian and parameter tables
+// and the callbacks, emitted into the module's codegen unit next to the kernels they
+// call. Returns what compileOsdiRegistry needs for the descriptor, or what is missing.
+std::expected<OsdiModel, std::string> emitOsdiModel(Unit& x, const std::string& name, const StringInterner& strings, const KernelPlan& k,
+                                                    uint32_t numCache, const HModule* hir, LLVMValueRef vamsModel);
+
+}  // namespace vams::be

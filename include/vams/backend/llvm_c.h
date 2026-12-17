@@ -40,6 +40,7 @@ typedef unsigned LLVMAttributeIndex;
 typedef unsigned LLVMFastMathFlags;
 
 typedef enum { LLVMExternalLinkage = 0, LLVMInternalLinkage = 8, LLVMPrivateLinkage = 9 } LLVMLinkage;
+typedef enum { LLVMDefaultVisibility, LLVMHiddenVisibility, LLVMProtectedVisibility } LLVMVisibility;
 typedef enum { LLVMNoUnnamedAddr, LLVMLocalUnnamedAddr, LLVMGlobalUnnamedAddr } LLVMUnnamedAddr;
 typedef enum { LLVMIntEQ = 32, LLVMIntNE, LLVMIntUGT, LLVMIntUGE, LLVMIntULT, LLVMIntULE, LLVMIntSGT, LLVMIntSGE, LLVMIntSLT, LLVMIntSLE } LLVMIntPredicate;
 typedef enum {
@@ -82,12 +83,14 @@ LLVMValueRef LLVMConstStringInContext(LLVMContextRef C, const char* Str, unsigne
 LLVMValueRef LLVMConstStructInContext(LLVMContextRef C, LLVMValueRef* ConstantVals, unsigned Count, LLVMBool Packed);
 LLVMValueRef LLVMConstArray2(LLVMTypeRef ElementTy, LLVMValueRef* ConstantVals, uint64_t Length);
 LLVMValueRef LLVMGetPoison(LLVMTypeRef Ty);
+LLVMBool LLVMIsNull(LLVMValueRef Val);
 LLVMTypeRef LLVMTypeOf(LLVMValueRef Val);
 LLVMValueRef LLVMAddGlobal(LLVMModuleRef M, LLVMTypeRef Ty, const char* Name);
 void LLVMSetInitializer(LLVMValueRef GlobalVar, LLVMValueRef ConstantVal);
 void LLVMSetGlobalConstant(LLVMValueRef GlobalVar, LLVMBool IsConstant);
 void LLVMSetLinkage(LLVMValueRef Global, LLVMLinkage Linkage);
 void LLVMSetUnnamedAddress(LLVMValueRef Global, LLVMUnnamedAddr UnnamedAddr);
+void LLVMSetVisibility(LLVMValueRef Global, LLVMVisibility Viz);
 LLVMValueRef LLVMAddFunction(LLVMModuleRef M, const char* Name, LLVMTypeRef FunctionTy);
 LLVMValueRef LLVMGetNamedFunction(LLVMModuleRef M, const char* Name);
 LLVMValueRef LLVMGetParam(LLVMValueRef Fn, unsigned Index);
@@ -163,6 +166,8 @@ LLVMTargetMachineRef LLVMCreateTargetMachine(LLVMTargetRef T, const char* Triple
                                              LLVMCodeGenOptLevel Level, LLVMRelocMode Reloc, LLVMCodeModel CodeModel);
 void LLVMDisposeTargetMachine(LLVMTargetMachineRef T);
 LLVMTargetDataRef LLVMCreateTargetDataLayout(LLVMTargetMachineRef T);
+unsigned long long LLVMABISizeOfType(LLVMTargetDataRef TD, LLVMTypeRef Ty);
+unsigned long long LLVMOffsetOfElement(LLVMTargetDataRef TD, LLVMTypeRef StructTy, unsigned Element);
 LLVMBool LLVMTargetMachineEmitToMemoryBuffer(LLVMTargetMachineRef T, LLVMModuleRef M, LLVMCodeGenFileType codegen, char** ErrorMessage,
                                              LLVMMemoryBufferRef* OutMemBuf);
 const char* LLVMGetBufferStart(LLVMMemoryBufferRef MemBuf);

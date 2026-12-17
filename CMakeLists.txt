@@ -120,12 +120,27 @@ target_compile_definitions(vamsrt PRIVATE _POSIX_C_SOURCE=200809L)
 target_compile_definitions(vams PRIVATE VAMS_RUNTIME_DIR="${CMAKE_BINARY_DIR}")
 add_dependencies(vams vamsrt)
 
+# --- the OSDI callbacks linked into every `--emit=osdi` library (position-independent; --
+# --- nothing but OSDI's own symbols is visible outside the library) -------------------------
+add_library(vamsosdi STATIC runtime/vams_osdi.c)
+set_target_properties(vamsosdi PROPERTIES C_STANDARD 11 ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR} POSITION_INDEPENDENT_CODE ON C_VISIBILITY_PRESET hidden)
+add_dependencies(vams vamsosdi)
+
+# --- a minimal OSDI host: loads a .osdi and drives it the way a simulator does (tests) -------
+add_executable(vamsc-osdi-host tests/host/osdi_host.c)
+set_target_properties(vamsc-osdi-host PROPERTIES C_STANDARD 11)
+target_compile_definitions(vamsc-osdi-host PRIVATE _POSIX_C_SOURCE=200809L)
+target_link_libraries(vamsc-osdi-host PRIVATE ${CMAKE_DL_LIBS} m)
+
 foreach(tool vamsc vamsc-test vamsc-bench)
   if(EXISTS ${CMAKE_SOURCE_DIR}/tools/${tool}/main.cpp)
     add_executable(${tool} tools/${tool}/main.cpp)
     target_link_libraries(${tool} PRIVATE vams)
   endif()
 endforeach()
+# `check: osdi` tests run the host on the libraries they build.
+target_compile_definitions(vamsc-test PRIVATE VAMS_OSDI_HOST="${CMAKE_BINARY_DIR}/vamsc-osdi-host")
+add_dependencies(vamsc-test vamsc-osdi-host)
 # The driver finds disciplines.vams / constants.vams without -I.
 target_compile_definitions(vamsc PRIVATE VAMS_STDLIB_DIR="${CMAKE_SOURCE_DIR}/stdlib")
 

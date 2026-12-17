@@ -1,0 +1,52 @@
+module ladder  nets(a, b, n1, n2)  params(r=1000, c=1e-09)  states(2)
+  b0:
+    %0 = const 0
+    %1 = potential a, n1
+    %2 = const 1
+    %3 = const -1
+    %4 = param r
+    %5 = div %1, %4
+    %6 = div %2, %4
+    %7 = div %3, %4
+    contrib_flow a, n1, %5
+    jac_resist @8, a, %6
+    jac_resist @8, n1, %7
+    %11 = potential n1, n2
+    %12 = div %11, %4
+    contrib_flow n1, n2, %12
+    jac_resist @13, n1, %6
+    jac_resist @13, n2, %7
+    %16 = potential n2, b
+    %17 = div %16, %4
+    contrib_flow n2, b, %17
+    jac_resist @18, b, %7
+    jac_resist @18, n2, %6
+    %21 = param c
+    %22 = potential n1, gnd
+    %23 = mul %21, %22
+    %24 = ddt %23, state0
+    contrib_flow n1, gnd, %24
+    jac_react @25, n1, %21
+    %27 = potential n2, gnd
+    %28 = mul %21, %27
+    %29 = ddt %28, state1
+    contrib_flow n2, gnd, %29
+    jac_react @30, n2, %21
+    ret
+  binding times: 3 const, 4 param, 0 temp, 12 bias
+  computed in setup: %6:param %7:param
+  packs: 2 of 5 candidate instructions in 1 packs
+    pack 0 = <2 x div> %5 %12
+  node form: 10 Jacobian entries (10 resistive, none depends on the bias, 2 reactive, none depends on the bias)
+    current into: a b n1 n2
+    charge into: n1 n2
+    (a, a)  resist:param
+    (a, n1)  resist:param
+    (b, b)  resist:param
+    (b, n2)  resist:param
+    (n1, a)  resist:param
+    (n1, n1)  resist:param  react:param
+    (n1, n2)  resist:param
+    (n2, b)  resist:param
+    (n2, n1)  resist:param
+    (n2, n2)  resist:param  react:param

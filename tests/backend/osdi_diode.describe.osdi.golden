@@ -1,0 +1,31 @@
+OSDI 0.4 library, 1 descriptor(s) of 360 bytes
+device vdiode
+  nodes: 3, of which terminals: 2
+    0 a  units V  residual A  terminal
+    1 k  units V  residual A  terminal  charge
+    2 ai  units V  residual A  internal  charge
+  Jacobian entries: 7 (7 resistive, 4 reactive)
+    (a, a)  resist  flags 4
+    (a, ai)  resist  flags 4
+    (k, k)  resist react  flags 12
+    (k, ai)  resist react  flags 12
+    (ai, a)  resist  flags 4
+    (ai, k)  resist react  flags 12
+    (ai, ai)  resist react  flags 12
+  parameters: 13, of which instance parameters: 7; op-vars: 0
+    0 is  real  instance
+    1 n  real  instance
+    2 rs  real  instance
+    3 cj  real  instance
+    4 vj  real  instance
+    5 tt  real  instance
+    6 $mfactor  real  instance  multiplicity
+    7 is  real  model
+    8 n  real  model
+    9 rs  real  model
+    10 cj  real  model
+    11 vj  real  model
+    12 tt  real  model
+  collapsible pairs: 0, noise sources: 0, states: 0, step bound: none
+  instance: 608 bytes, model: 112 bytes
+checks: 104 passed, 0 failed

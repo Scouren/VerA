@@ -69,3 +69,13 @@ module tri  nets(a, b, c)  params(g=0.001, is=1e-14)  states(0)
   computed in setup: %13:temp %14:temp %15:temp %27:param %28:param %42:param %44:param %45:param
   packs: 2 of 33 candidate instructions in 1 packs
     pack 0 = <2 x div> %12 %60
+  node form: 7 Jacobian entries (7 resistive, 0 reactive)
+    current into: a b c
+    charge into: -
+    (a, a)  resist:bias
+    (a, b)  resist:bias
+    (a, c)  resist:bias
+    (b, a)  resist:bias
+    (b, b)  resist:bias
+    (b, c)  resist:bias
+    (c, c)  resist:bias

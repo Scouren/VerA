@@ -7,6 +7,7 @@
 #include <format>
 
 #include "amir_rebuild.h"
+#include "vams/backend/codegen.h"
 #include "vams/sema/builtins.h"
 
 namespace vams {
@@ -359,6 +360,146 @@ void printKernelPlan(const AmirModule& m, std::span<const BindingTime> bt, const
     if (static_cast<AOp>(head.op) == AOp::Call) what = std::string(info(static_cast<Builtin>(head.a)).spelling);
     out += std::format("    pack {} = <{} x {}>", p, pack.lanes, what);
     for (uint32_t l = 0; l < pack.lanes; ++l) out += std::format(" %{}", plan.members[pack.first + l]);
+    out += "\n";
+  }
+}
+
+// ---- the node form --------------------------------------------------------------------------
+// Classifies how every value depends on ddt() and collects the Jacobian pattern.
+//
+// A value is Linear when it is  R + d/dt(Q)  with R and Q free of ddt: a ddt of a
+// ddt-free value, sums, differences and negations of such values, their product with or
+// quotient by a value that does not depend on the bias (so the factor can move under the
+// derivative), and a select between them on a ddt-free condition (the charge of a
+// conditional contribution is the charge of the branch taken). Everything else that
+// reads a ddt-dependent value is Nonlinear: its ddt cannot be moved to the node.
+uint32_t NodeForm::entry(uint32_t row, uint32_t col) const {
+  auto it = std::ranges::lower_bound(entries, std::pair{row, col}, {}, [](const Entry& e) { return std::pair{e.row, e.col}; });
+  return it != entries.end() && it->row == row && it->col == col ? static_cast<uint32_t>(it - entries.begin()) : kNone32;
+}
+
+NodeForm planNodeForm(const AmirModule& m, std::span<const BindingTime> bt) {
+  const ir::Body& body = m.body;
+  const uint32_t n = static_cast<uint32_t>(body.insts.size());
+  NodeForm f;
+  f.ddt.assign(n, NodeForm::Ddt::None);
+  f.nodeResist.assign(m.nets.size(), 0);
+  f.nodeReact.assign(m.nets.size(), 0);
+  auto refuse = [&](std::string why) {
+    if (f.why.empty()) f.why = std::move(why);
+  };
+  if (body.blocks.size() != 1) refuse("the node form of analog control flow that cannot be if-converted (loops)");
+  using D = NodeForm::Ddt;
+  for (uint32_t i = 0; i < n; ++i) {
+    const ir::Inst& inst = body.insts[i];
+    const ir::OpInfo& oi = kAmirOps[inst.op];
+    if (!(oi.flags & ir::Pure)) continue;
+    auto cls = [&](Operand k, uint32_t v) { return isValueOperand(k) && v != kNone32 ? f.ddt[v] : D::None; };
+    D a = cls(oi.a, inst.a), b = cls(oi.b, inst.b), c = cls(oi.c, inst.c);
+    D worst = std::max({a, b, c});
+    auto biasFree = [&](uint32_t v) { return bt[v] != BindingTime::Bias; };
+    D r = worst == D::None ? D::None : D::Nonlinear;
+    switch (static_cast<AOp>(inst.op)) {   // EXTEND(amir-op): an op through which a ddt stays linear
+      case AOp::Ddt: r = a == D::None ? D::Linear : D::Nonlinear; break;
+      case AOp::Neg:
+      case AOp::Add:
+      case AOp::Sub: r = worst; break;
+      case AOp::Mul:
+        if (a == D::Linear && b == D::None && biasFree(inst.b)) r = D::Linear;
+        if (b == D::Linear && a == D::None && biasFree(inst.a)) r = D::Linear;
+        break;
+      case AOp::Div:
+        if (a == D::Linear && b == D::None && biasFree(inst.b) && inst.type == Type::Real) r = D::Linear;
+        break;
+      case AOp::Select:
+        if (a == D::None) r = std::max(b, c);
+        break;
+      default: break;
+    }
+    f.ddt[i] = r;
+  }
+
+  std::vector<NodeForm::Entry> found;
+  auto stamp = [&](const ir::Inst& contrib, uint32_t col, bool react, BindingTime time) {
+    for (uint32_t row : {contrib.a, contrib.b}) {
+      if (row == kNone32) continue;   // ground has no row
+      NodeForm::Entry e;
+      e.row = row;
+      e.col = col;
+      (react ? e.react : e.resist) = true;
+      (react ? e.reactTime : e.resistTime) = time;
+      found.push_back(e);
+    }
+  };
+  for (uint32_t i = 0; i < n; ++i) {
+    const ir::Inst& inst = body.insts[i];
+    switch (static_cast<AOp>(inst.op)) {
+      case AOp::ContribPotential:
+        refuse("the node form of a potential contribution (`V(a, b) <+ ...` needs a branch-current unknown)");
+        break;
+      case AOp::ContribFlow:
+        if (f.ddt[inst.c] == D::Nonlinear) refuse("the node form of a ddt() that does not enter a flow contribution linearly (it needs an unknown of its own)");
+        for (uint32_t node : {inst.a, inst.b}) {
+          if (node == kNone32) continue;
+          f.nodeResist[node] = 1;
+          if (f.ddt[inst.c] == D::Linear) f.nodeReact[node] = 1;
+        }
+        break;
+      case AOp::JacResist:
+      case AOp::JacReact: {
+        // A derivative that reads a ddt value belongs to a contribution refused above;
+        // checked on its own so that nothing ddt-dependent can reach the kernel.
+        if (f.ddt[inst.c] != D::None) refuse("the node form of a ddt() that does not enter a flow contribution linearly (it needs an unknown of its own)");
+        const ir::Inst& contrib = body.insts[inst.a];
+        if (static_cast<AOp>(contrib.op) == AOp::ContribFlow) stamp(contrib, inst.b, static_cast<AOp>(inst.op) == AOp::JacReact, bt[inst.c]);
+        break;
+      }
+      default: break;
+    }
+  }
+  std::ranges::sort(found, {}, [](const NodeForm::Entry& e) { return std::pair{e.row, e.col}; });
+  for (const NodeForm::Entry& e : found) {
+    if (f.entries.empty() || f.entries.back().row != e.row || f.entries.back().col != e.col) {
+      f.entries.push_back(e);
+      continue;
+    }
+    NodeForm::Entry& into = f.entries.back();
+    if (e.resist) into.resistTime = into.resist ? std::max(into.resistTime, e.resistTime) : e.resistTime;
+    if (e.react) into.reactTime = into.react ? std::max(into.reactTime, e.reactTime) : e.reactTime;
+    into.resist = into.resist || e.resist;
+    into.react = into.react || e.react;
+  }
+  for (const NodeForm::Entry& e : f.entries) {
+    f.resistEntries += e.resist;
+    f.reactEntries += e.react;
+    f.constResist = f.constResist && !(e.resist && e.resistTime == BindingTime::Bias);
+    f.constReact = f.constReact && !(e.react && e.reactTime == BindingTime::Bias);
+  }
+  f.ok = f.why.empty();
+  return f;
+}
+
+void printNodeForm(const KernelPlan& k, const StringInterner& strings, std::string& out) {
+  static constexpr const char* kNames[] = {"const", "param", "temp", "bias"};
+  const NodeForm& f = k.nodes;
+  if (!f.ok) {
+    out += "  node form: none (" + f.why + ")\n";
+    return;
+  }
+  auto net = [&](uint32_t i) { return std::string(strings.str(k.m.nets[i])); };
+  std::string resist, react;
+  for (uint32_t i = 0; i < k.m.nets.size(); ++i) {
+    if (f.nodeResist[i]) resist += " " + net(i);
+    if (f.nodeReact[i]) react += " " + net(i);
+  }
+  out += std::format("  node form: {} Jacobian entries ({} resistive{}, {} reactive{})\n", f.entries.size(), f.resistEntries,
+                     f.resistEntries && f.constResist ? ", none depends on the bias" : "", f.reactEntries, f.reactEntries && f.constReact ? ", none depends on the bias" : "");
+  out += "    current into:" + (resist.empty() ? std::string(" -") : resist) + "\n";
+  out += "    charge into:" + (react.empty() ? std::string(" -") : react) + "\n";
+  for (const NodeForm::Entry& e : f.entries) {
+    out += std::format("    ({}, {})", net(e.row), net(e.col));
+    if (e.resist) out += std::format("  resist:{}", kNames[idx(e.resistTime)]);
+    if (e.react) out += std::format("  react:{}", kNames[idx(e.reactTime)]);
     out += "\n";
   }
 }

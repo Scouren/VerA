@@ -1,0 +1,380 @@
+# The node form, ABI 3 and `--emit=osdi`
+
+Notes for the README (branch `abi-osdi`). Everything here is written so that sections can
+be moved into README.md as they are: "Machine code (LLVM)", "Where to change what",
+"Tests", "Limits and roadmap".
+
+Contents: [What was added](#what-was-added) ·
+[The node form](#the-node-form-abi-3) ·
+[OSDI](#osdi-04---emitosdi) ·
+[Tests](#tests-what-is-verified-and-how) ·
+[Where to change what](#where-to-change-what) ·
+[Limits](#limits) ·
+[Unconfirmed OSDI facts the code depends on](#unconfirmed-osdi-facts-the-code-depends-on) ·
+[Changes outside the back end](#changes-outside-the-back-end)
+
+## What was added
+
+| | |
+|---|---|
+| `m_eval_nodes`, `m_eval_nodes_resist`, `m_eval_nodes_batch` | the model in the form a circuit simulator stamps: a residual per node (current, charge) and a sparse Jacobian |
+| `vams_model` ABI 3 | the Jacobian pattern with a binding-time flag per entry, node flags, terminal count, parameter types and ranges |
+| `--emit=osdi` | an OSDI 0.4 shared library `<name>.osdi`, one descriptor per analog module |
+| `vamsc-osdi-host` | a host in C that loads a `.osdi` with `dlopen` and drives it as a simulator does |
+| `//@ check: osdi` | test mode: what the host loads from the library against the AMIR interpreter |
+| `--dump=kernel` | now ends with the node form: entries and when each is first known |
+| `--osdi-calc=flags\|all` | whether an OSDI `eval` looks at the simulator's `CALC_*` flags |
+| `--no-node-form` | leave the node kernels out of a library or executable (about half the code to compile) |
+| a fix | compile-time values that are not literals (`5.5 % 0.0`, `1.0 / 0.0`) no longer abort code generation |
+
+    vamsc model.va --emit=osdi                 # model.osdi
+    vamsc a.va b.va --emit=osdi -o lib.osdi    # every analog module of every input
+    build/vamsc-osdi-host model.osdi --describe
+    build/vamsc-osdi-host model.osdi a=0.6 c=0 is=2e-14 'inst.$mfactor=2'
+    vamsc model.va --emit=exe -o model && ./model a=0.6 c=0 --nodes
+
+## The node form (ABI 3)
+
+Until now a kernel returned one value per *contribution* (`C`), dense `JR`/`JQ` tables
+of `num_contribs x num_nets`, and took the time derivative of every `ddt` in (`DDT`) and
+gave the quantity under it out (`Q`). That form stays (`eval`, `eval_batch`; nothing
+about it changed). A simulator needs something else: per *node*, and sparse.
+
+    void (*eval_nodes)(const double* V, const double* P, const double* cache, double temperature, double abstime,
+                       double* RES, double* CHG, double* JR, double* JQ);
+    void (*eval_nodes_resist)(V, P, cache, temperature, abstime, double* RES, double* JR);
+    void (*eval_nodes_batch)(uint64_t n, uint64_t stride, V, P, cache, temperature, abstime, RES, CHG, JR, JQ);
+
+* A node is a net. The first `num_terminals` nets are the ports, in port-list order
+  (`node_flags[i] & VAMS_NODE_TERMINAL`).
+* `RES[node]`: the current that flows out of the node into the device. `I(p, n) <+ i`
+  adds `+i` to `RES[p]` and `-i` to `RES[n]`; ground has no row.
+* `CHG[node]`: the charge behind the node's `ddt` terms, same signs. The simulator
+  differentiates: the current out of node k is `RES[k] + d/dt CHG[k]`. No `DDT` goes in.
+* `jac_entries[k] = {row, col, flags}`: the `(row, col)` pairs that can be non-zero,
+  sorted by row, then column, each listed once. `JR[k] = d RES[row] / d V[col]`,
+  `JQ[k] = d CHG[row] / d V[col]`.
+* `JR[k]` is written only when the entry has `VAMS_JAC_RESIST`, `JQ[k]` only when it has
+  `VAMS_JAC_REACT`. The other elements are never touched.
+* Each part carries its binding time: `VAMS_JAC_RESIST_TIME(flags)` and
+  `VAMS_JAC_REACT_TIME(flags)` are `VAMS_TIME_CONST`, `_PARAM`, `_TEMP` or `_BIAS`. A part
+  that is not `_BIAS` has the same value at every operating point. `node_form_flags`
+  says when that holds for all of them (`VAMS_NODES_CONST_RESIST`, `_REACT`): the device
+  is a linear conductance or capacitance matrix.
+* `eval_nodes_resist` evaluates the resistive slice: only the instructions that `RES`
+  and `JR` depend on (a reachability pass from those roots; `ddt` reads as zero, so its
+  operand is not needed). It is what a DC iteration asks for.
+* `eval_nodes_batch` is the struct-of-arrays form, one instance per SIMD lane, with the
+  rules of `eval_batch`.
+* `param_info[i]`: `VAMS_PARAM_INTEGER`, and the declared range (`lo`, `hi`, inclusive
+  bits). `P` still holds every parameter as a double.
+
+How it is generated. The node kernels are the same instruction stream as `eval`, emitted
+by the same `KernelFn` with three differences: `ddt` reads as zero; a flow contribution
+is added to the rows of its two nets with opposite signs; a Jacobian instruction is
+added to the entries `(pos, col)` and `(neg, col)`. The charge of a contribution is found
+by walking its value: `value = R + d/dt(Q)`.
+
+| Value | Its charge Q |
+|---|---|
+| `ddt(x)`, x free of `ddt` | `x` |
+| `u + v`, `u - v`, `-u` | the same combination of the charges |
+| `u * k`, `k * u`, `u / k` with k not depending on the bias | `Q(u) * k`, `Q(u) / k` (the factor moves under the derivative) |
+| `c ? u : v` with c free of `ddt` (what if-conversion makes of a conditional contribution) | `c ? Q(u) : Q(v)`: the charge of the branch taken |
+| anything else that reads a `ddt`-dependent value | none: not linear |
+
+**What has no node form.** `planNodeForm` (`src/ir/codegen_prep.cpp`) classifies every
+value as free of `ddt`, linear in it, or not. A module is refused when
+
+* a flow contribution's value is not linear (`ddt(q) * V(a)`, `tanh(ddt(q))`,
+  `ddt(ddt(q))`, `ddt(q) / V(a)`): the operator needs an unknown and a row of its own;
+* it has a potential contribution (`V(a, b) <+ ...`): that needs a branch-current unknown.
+
+Refused means: `eval_nodes` is null, `node_form_missing` holds the reason, `--dump=kernel`
+prints `node form: none (...)`, and `./model --nodes` exits with status 4. `eval` and
+`eval_batch` are generated as before, so `--emit=exe|lib|shared` still work for such a
+module. `--emit=osdi` reports `VA0902` and writes nothing. Nothing is approximated.
+
+`--dump=kernel` for an RC ladder (`tests/backend/node_form_ladder.va`):
+
+    node form: 10 Jacobian entries (10 resistive, none depends on the bias, 2 reactive, none depends on the bias)
+      current into: a b n1 n2
+      charge into: n1 n2
+      (a, a)  resist:param
+      (a, n1)  resist:param
+      ...
+      (n1, n1)  resist:param  react:param
+
+**Cost.** A module with a node form now gets six analog kernels instead of three
+(`setup`, `eval`, `eval_batch`, `eval_nodes`, `eval_nodes_resist`, `eval_nodes_batch`), and
+LLVM's time is the compile time (README, "Performance"). Measured as CPU time on 150
+diode-like modules, one thread (the machine was shared and busy, so wall-clock numbers of
+`vamsc-bench` taken at the same time are not comparable with the README's):
+
+| `--emit=lib` | with the node form | `--no-node-form` |
+|---|---|---|
+| `-O0` | 0.46 s | 0.28 s |
+| `-O2` | 2.94 s | 1.55 s |
+| library size | 944 kB | 492 kB |
+
+`--emit=osdi -O2` of the same file took 2.25 s (it has `setup`, `eval_nodes` and
+`eval_nodes_resist` only). `--no-node-form` gives the previous compile time back; the
+descriptor then has null node kernels and says why. The run-time speed of the node
+kernels was not measured.
+
+The executable runtime: `./model a=1 b=0 --nodes` prints the node form (`--raw` for
+tests), checks `eval_nodes_resist` against `eval_nodes`, checks that no element outside
+the pattern was written, and with `--batch N` checks every instance of `eval_nodes_batch`
+against `eval_nodes`.
+
+## OSDI 0.4 (`--emit=osdi`)
+
+### Layers
+
+    runtime/osdi_0_4.h     the OSDI structs and constants (from the research report; see "Unconfirmed")
+    runtime/vams_osdi.h    how a vamsc model is laid out behind OSDI: the two blobs, parameter ids
+    runtime/vams_osdi.c    the OSDI callbacks, written once in C  ->  libvamsosdi.a
+    src/backend/osdi.cpp   per module: the OSDI tables and one small function per callback;
+                           per library: the exported symbols
+    src/backend/link.cpp   links the objects with libvamsosdi.a into <name>.osdi
+
+An OSDI callback gets no handle that says which descriptor it belongs to. So for every
+module the back end emits `<m>_osdi_<callback>`, which passes that module's
+`vams_osdi_module` (its `vams_model` and its blob layout) to `vams_osdi_<callback>` in
+the C runtime. The kernels the runtime calls (`setup`, `eval_nodes`,
+`eval_nodes_resist`) are the ones of every other vamsc library. `eval`, `eval_batch` and
+`eval_nodes_batch` are not emitted into an OSDI library.
+
+The blob offsets come from one function, `vams_osdi_layout_of` (`runtime/vams_osdi.h`),
+that both the emitter and the runtime include; the descriptor and the callbacks cannot
+disagree. The emitter also asks LLVM for the size of the descriptor it built and for the
+offset of `access`, and refuses to write a library if they are not the C ones.
+
+### What a library exports
+
+Exactly the six OSDI symbols; everything vamsc adds has hidden visibility.
+
+| Symbol | Value |
+|---|---|
+| `OSDI_VERSION_MAJOR`, `OSDI_VERSION_MINOR` | 0, 4 |
+| `OSDI_NUM_DESCRIPTORS` | the number of analog modules (VerA: always 1; vamsc: all of them) |
+| `OSDI_DESCRIPTOR_SIZE` | 360 |
+| `OSDI_DESCRIPTORS` | the array of descriptors |
+| `osdi_log` | a pointer the simulator sets; NULL until then, and tolerated as NULL |
+
+### The descriptor
+
+| Member | Content |
+|---|---|
+| nodes | the module's nets in net order: terminals first, then internal nets. Units "V", residual units "A", `is_flow` false. `react_residual_off` and `react_limit_rhs_off` are `UINT32_MAX` for a node no charge reaches |
+| Jacobian entries | the node form's entries. `flags` = `JACOBIAN_ENTRY_RESIST` (4) and/or `JACOBIAN_ENTRY_REACT` (8); `react_ptr_off` is `UINT32_MAX` without a reactive part |
+| parameters | as VerA numbers them, n = the module's parameter count: ids `0..n-1` every parameter as an instance parameter, id `n` `$mfactor` (description "multiplicity"), ids `n+1..2n` every parameter as a model parameter. `num_params = 2n + 1`, `num_instance_params = n + 1`. Real or integer (`int32_t` slot) |
+| `num_collapsible`, `num_noise_src`, `num_states`, `num_opvars` | 0 |
+| `bound_step_offset` | `UINT32_MAX` |
+| 0.4 members from `num_inputs` on | 0 / NULL, as VerA |
+
+### The callbacks
+
+| Callback | Behaviour |
+|---|---|
+| `access` | the 8-byte slot of parameter `id`: the instance's with `ACCESS_FLAG_INSTANCE` (and always for `$mfactor`), otherwise the model's. `ACCESS_FLAG_SET` marks it given. NULL past the table or without the blob it needs |
+| `setup_model` | `*res = {0, 0, NULL}`; card = defaults overlaid with given slots; defaults written back into slots not given; range check |
+| `setup_instance` | `*res` as above; more connected terminals than the device has is fatal; row = card overlaid with given instance slots, written back; range check; `$mfactor` defaults to 1; runs the generated `setup(P, temperature, cache)`; zeroes what `eval` stores. Can be called again |
+| `eval` | reads `prev_solve[node_mapping[i]]`, runs a node kernel, scales by `$mfactor`, keeps residuals, charges and Jacobian values in the instance, returns 0; `EVAL_RET_FLAG_FATAL` for an instance that was not set up |
+| `load_residual_resist`, `_react` | `dst[node_mapping[i]] += I_i`, `+= Q_i` |
+| `load_limit_rhs_resist`, `_react` | subtract the limit right-hand sides, which are zero (no `$limit` yet) |
+| `load_spice_rhs_dc`, `_tran` | add `J x - I(x)` (plus `alpha Jq x`) per node, with the x that `eval` used |
+| `load_jacobian_resist`, `_react(alpha)`, `_tran(alpha)` | `*jac_ptr[k] += dI/dV`; `*react_ptr[k] += alpha dQ/dV`; `*jac_ptr[k] += dI/dV + alpha dQ/dV`. NULL pointers are skipped |
+| `given_flag_model`, `given_flag_instance` | 1 for a model-side (instance-side) id that was set, else 0 |
+| `write_jacobian_array_resist`, `_react` | the values of the entries that have the part, in entry order |
+| `load_noise` | writes nothing (no noise sources) |
+
+**A parameter outside its range** is reported through `OsdiInitInfo` in both ways the
+report describes: as VerA does (a line through `osdi_log` at `LOG_LVL_FATAL` and
+`EVAL_RET_FLAG_FATAL` in `flags`), and as an `OsdiInitError`
+`{INIT_ERR_OUT_OF_BOUNDS, parameter id}` in `errors` (model-side id from `setup_model`,
+instance-side id from `setup_instance`). `errors` is allocated with `malloc`; that the
+simulator frees it is an unconfirmed convention (below). An instance whose setup failed
+is refused by `eval`.
+
+**`CALC_*` flags.** If the simulator asks for nothing reactive (none of
+`CALC_REACT_RESIDUAL`, `CALC_REACT_JACOBIAN`, `CALC_REACT_LIM_RHS`), `eval` runs
+`eval_nodes_resist`; the stored charges and dQ/dV then keep the values of the last
+evaluation that computed them. Otherwise it runs `eval_nodes`. A call with no `CALC_*`
+flag at all computes everything, because VerA's own hosts call `eval` with `flags = 0`.
+Within the resistive or reactive part, residual and Jacobian are computed together.
+VerA itself ignores the flags; `--osdi-calc=all` builds a library that does the same.
+
+**Refused for `--emit=osdi`** (`VA0902`, nothing is written): a module without a node
+form (above); a module with digital processes; a net without an analog discipline; a
+parameter that is neither real nor integer. `--freeze-params` with `--emit=osdi` is a
+usage error (exit 2): an OSDI model takes its parameters from the netlist.
+
+## Tests: what is verified and how
+
+`./check.sh`: 84 unit tests (82 before), 139 data-driven tests (109 before).
+
+| Test | What it shows |
+|---|---|
+| `check: backend`, all 19 existing revisions and the new ones (`run_options.va` gained `nonodes`) | besides the old comparison, `./model --raw --nodes` and `--nodes --batch 37` are compared with the interpreter: current and charge per node, dI/dV and dQ/dV per entry, and that no non-zero element is missing from the pattern. For a module without a node form the program must exit with 4 |
+| `tests/backend/node_form_charge.va` | every linear use of `ddt` (term, negated, subtracted, scaled, divided, under a bias condition through a variable, under a parameter condition), both sides |
+| `tests/backend/node_form_ladder.va`, `node_form_refused.va` | goldens of the pattern (tridiagonal, all setup-time) and of the two refusals |
+| `tests/backend/osdi_resistor.va` (6 revisions) | OSDI against the interpreter; `$mfactor`; instance overrides model; `--osdi-calc=all`; golden of the descriptor; a transcript with hand-checkable numbers |
+| `tests/backend/osdi_diode.va` (5) | internal node, junction charge, another temperature; the transcript reproduces the operating point documented for VerA's example diode: residuals {3.6720e-4, -3.6712e-4, -7.6340e-8} A, dI(ai)/dV(ai) = 1.1419e-1 S |
+| `tests/backend/osdi_three_terminal.va` (5) | three terminals, three regions of operation, a conditional charge, an integer parameter |
+| `tests/backend/osdi_param_range.va` (5) | out-of-range model, instance and integer parameters: goldens of what setup reports; in-range values against the interpreter |
+| `tests/backend/osdi_refused_ddt.va`, `osdi_refused_potential.va` | `VA0902` for `--emit=osdi` |
+| `tests/backend/const_div_zero.va` (2) | the code-generation abort; NaN and infinite outputs equal the interpreter's |
+| `unittests/test_backend.cpp` | `static_assert`s: `sizeof(OsdiDescriptor) == 360`, every member offset, the other struct sizes, the confirmed flag values. The node form through the ABI of a shared library. A two-module `.osdi` loaded in process: the six symbols and nothing else, the parameter id scheme, `access`, given flags, defaults written back, the too-many-terminals refusal through `osdi_log`. `planNodeForm` on linear and non-linear `ddt` |
+
+**The reference** for the node form is derived from the interpreter
+(`nodeReference` in `tools/vamsc-test/main.cpp`): contributions with every `ddt` at zero
+are folded into rows; the charge of a `ddt` site is its operand's value times the factor
+with which the contribution depends on that `ddt`, measured by a second evaluation with
+that `ddt` at 2^40. A value is compared with a tolerance of 1e-9 relative to the sum of
+the magnitudes of the terms that make it up, so a charge of 1e-12 C is really checked
+(the old `1e-9 * max(1, ...)` rule would accept any small number; that rule is unchanged
+for the old per-contribution comparison, which now also treats NaN and infinities
+properly).
+
+**The host** (`tests/host/osdi_host.c`, built as `vamsc-osdi-host` by CMake and
+`build.sh`) uses only `runtime/osdi_0_4.h`. It follows the order of a simulator: symbols,
+descriptor, blobs, `access`, `setup_model`, `setup_instance`, node mapping (ground is
+unknown 0), one matrix slot per entry, `eval`, `load_*` into dense matrices. Then it
+checks the interface against itself: the descriptor's rules (every offset inside the
+instance, entries name existing nodes, counts agree, instance parameters first),
+`load_jacobian_tran` and `load_jacobian_react(alpha)`, a NULL matrix pointer,
+`write_jacobian_array_*`, both SPICE right-hand sides, the limit right-hand sides, given
+flags, a resistive-only `eval`, an `eval` with `flags = 0`, and the Jacobian against
+central differences of the residuals (relative 1e-4). `--describe` prints the tables,
+`--raw` the numbers for the test runner.
+
+**The checks were themselves checked once**: with the sign of the charge flipped in the
+emitter, 30 of the backend revisions failed, including the host's finite-difference
+check.
+
+### Not verified
+
+* **That ngspice (or any simulator) loads these libraries.** ngspice is not installed
+  where this was built and there is no OSDI header to compare with. The host shows that
+  a library is self-consistent, follows the interface as `runtime/osdi_0_4.h` records it,
+  and computes the interpreter's numbers. If the report's transcription of the header is
+  wrong somewhere, the host is wrong in the same place.
+* The values marked UNCONFIRMED below.
+* A transient or AC analysis: no solver was written around the library. The pieces such
+  an analysis uses (`load_jacobian_tran`, `load_jacobian_react`, `load_spice_rhs_tran`)
+  are checked algebraically against the DC stamps.
+* Builds with Clang, with LLVM 20, on non-x86 machines and under the sanitizers were not
+  repeated for this branch.
+
+## Where to change what
+
+* **What a node kernel computes**: `KernelFn` in `src/backend/llvm_codegen.cpp`:
+  `contributeToNodes`, `stampJacobian`, `charge` (the rules of the table above) and
+  `emitNodeForm` (the stores, and the slice of `eval_nodes_resist`).
+* **Which uses of `ddt` are linear**: `planNodeForm` in `src/ir/codegen_prep.cpp`. A new
+  rule there needs its counterpart in `KernelFn::charge`; the build does not force that,
+  the emitter stops with an internal error if they disagree.
+* **A potential contribution in the node form**: `planNodeForm` refuses it. It needs an
+  extra unknown (the branch current) with its own row: more nodes than nets in
+  `NodeForm`, `is_flow` nodes in `emitOsdiModel`.
+* **The ABI**: `runtime/vams_model.h` and `emitDescriptor`; change both and bump
+  `VAMS_ABI_VERSION` (also the literal in `emitDescriptor`).
+* **An OSDI callback**: a row in `kCallbacks` (`src/backend/osdi.cpp`), a function in
+  `runtime/vams_osdi.c`, its prototype in `runtime/vams_osdi.h`, and the member in
+  `compileOsdiRegistry`.
+* **More per-instance or per-model data**: a field of `vams_osdi_layout` and a line in
+  `vams_osdi_layout_of` (`runtime/vams_osdi.h`). The emitter copies the struct as words.
+* **An OSDI table** (noise sources, collapsible pairs, op-vars): `emitOsdiModel` for the
+  table, `OsdiModel` (`backend/codegen.h`) for the count the registry needs,
+  `compileOsdiRegistry` for the descriptor member.
+* **An LLVM C function**: also declare it in `include/vams/backend/llvm_c.h`
+  (`LLVMSetVisibility`, `LLVMIsNull`, `LLVMABISizeOfType`, `LLVMOffsetOfElement` were added).
+* **Shared by the back end's files**: `src/backend/llvm_unit.h` (`Unit`, `finish`).
+* **A test**: `//@ check: osdi` with `//@ eval:` (node voltages, model parameters,
+  `inst.name=value`, `inst.$mfactor=`, `$temperature=`; plain numbers) and/or `//@ run:`
+  (the host's arguments; stdout is compared with `<stem>.osdi.golden`, `//@ exit:` is the
+  host's status: 3 = a setup call reported an error).
+
+## Limits
+
+* No node form, hence no OSDI device, for potential contributions and for a `ddt` that is
+  not linear in a flow contribution (see above). These are the next two steps.
+* Not in the OSDI library because the front end has no construct for them: `$limit` and
+  the SPICE limiting functions (`lim_rhs` is zero, `EVAL_RET_FLAG_LIM` is never returned,
+  `INIT_LIM` / `ENABLE_LIM` are ignored), noise, node collapsing, `$simparam` (the
+  simulator's parameter list is accepted and not read), op-vars, `$bound_step`, string
+  parameters, parameter aliases, descriptions and units of parameters, dependent defaults
+  evaluated at run time (a default is the constant sema computed).
+* Every node has units "V" and residual units "A", whatever its discipline.
+* Setup-time Jacobian entries are flagged but still stored by `eval_nodes` at every call
+  (a load from the cache and a store each). Writing them once in `setup` into an array of
+  their own is the next step (optimizations report, 2.4).
+* The OSDI callbacks are table-driven C loops; VerA unrolls its stamping loops per
+  device. Per-device load functions generated as LLVM IR would do the same.
+* `JACOBIAN_ENTRY_RESIST_CONST` / `_REACT_CONST` are not set, although the information
+  exists, because their values are unconfirmed.
+* An OSDI library needs `libvamsosdi.a` at link time (found like `libvamsrt.a`:
+  `--runtime-dir`, `$VAMSC_RUNTIME_DIR`, or next to the compiler).
+* `vamsc-osdi-host` reads plain numbers (`2000`, not `2k`).
+* The fused `eval_nodes` is the only kernel with charges; there is no reactive-only one.
+* VerA's own "contract" library has no fixed C ABI (interfaces report, 4.1). Of what
+  that report recommends for a `vams_model` v3, this branch has the unknown table with
+  terminal marking, the sparse entry lists, per-row residual and charge, and the typed
+  parameter table with ranges. Not done: given flags and `$mfactor` outside OSDI, a
+  `SimState`, and the optional functions (limit, seed, collapse, state, breakpoints,
+  noise, AC, op-vars), each of which needs front-end support first.
+
+## Unconfirmed OSDI facts the code depends on
+
+`runtime/osdi_0_4.h` marks every value the research report could not confirm in VerA's
+sources. Those a *generated library* depends on:
+
+| Fact | Where it is used | If it is wrong |
+|---|---|---|
+| U2: the names behind the flag values 1, 4, 8, 64, 128 (`CALC_RESIST_RESIDUAL`, `CALC_RESIST_JACOBIAN`, `CALC_REACT_JACOBIAN`, `CALC_RESIST_LIM_RHS`, `CALC_REACT_LIM_RHS`); `CALC_REACT_RESIDUAL = 2` is confirmed | `vams_osdi_eval`: which requests need the reactive part | `eval` could skip the charges when they are wanted. `--osdi-calc=all` removes the dependency |
+| U1: `PARA_KIND_MODEL = 0` (a model parameter has no kind bit) | the parameter table | the simulator would misread which records are model parameters |
+| U1: `INIT_ERR_OUT_OF_BOUNDS = 1`, and `OsdiInitError`'s second member being the parameter id | `out_of_range` in `vams_osdi.c` | the simulator would print a wrong reason; the fatal flag and the log line do not depend on it |
+| U5: the simulator frees `OsdiInitInfo.errors` with `free` | the same | a small leak per failed setup, or, if a simulator does not expect `errors` to be set, nothing |
+| U5: ngspice's behaviour in general: flag combinations per analysis, the reactive pointer being the imaginary matrix slot, when `setup_instance` is repeated | `vams_osdi.c` as a whole | unknown until run |
+| U6: the members from `num_inputs` on may be 0 / NULL | `compileOsdiRegistry` | a simulator that calls one of them would crash; VerA makes the same choice |
+| U4: OSDI 0.4 defines no further library-level symbol that a host requires | the registry | the library would fail to load |
+| U8: that a library built to this description loads and simulates in ngspice | everything | |
+
+Used only by the host and the tests, not by libraries: `PARA_TY_MASK`, `PARA_KIND_MASK`,
+`ANALYSIS_DC`, `ANALYSIS_STATIC` (their values are confirmed, the names are not).
+Defined and not used anywhere: `ACCESS_FLAG_READ`, `JACOBIAN_ENTRY_*_CONST`,
+`CALC_NOISE`, `CALC_OP`, `ANALYSIS_IC`, `ANALYSIS_NODESET`, `EVAL_RET_FLAG_FINISH`,
+`EVAL_RET_FLAG_STOP`, `LOG_LVL_DEBUG/DISPLAY/INFO/MASK`, `LOG_FMT_ERR`, `PARA_KIND_OPVAR`,
+`OsdiNatureRef`, `OsdiAbsDelayInfo`, and the limit-function table (U3), which is not
+declared at all.
+
+## The code-generation abort on constant expressions
+
+`AmirBuilder::value` deliberately does not fold a division or a remainder by a constant
+zero. Such an instruction, and anything computed from it, has binding time Const but is
+not a literal, so neither `setup` (Param and Temp values) nor `eval` (Bias values)
+scheduled it, and the first use stopped with "an AMIR value is used before it was
+emitted". `KernelFn::num` now emits such a value where it is first needed, in every
+kernel; its operands are compile-time values too, and LLVM folds the result with IEEE
+semantics. `tests/backend/const_div_zero.va` covers it guarded and taken. To make
+"equal to the interpreter, NaN and infinity included" checkable, the comparisons in the
+test runner and in the runtime's `--batch` check now treat NaN as equal to NaN and an
+infinity as equal only to itself (before, a NaN on either side passed the runner's
+comparison and failed the runtime's).
+
+## Changes outside the back end
+
+* `include/vams/driver/compilation.h`: one member, `Compilation::osdiModels` (what the
+  OSDI registry needs per module, carried from code generation to the link step).
+* `tools/vamsc-test/main.cpp`: `check: osdi`, the node-form comparison in
+  `check: backend`, NaN-aware comparison.
+* `src/driver/options.cpp`: `--osdi-calc`, `--no-node-form`.
+* `CMakeLists.txt`, `build.sh`: `libvamsosdi.a`, `vamsc-osdi-host`, and the host's path
+  for `vamsc-test` (`VAMS_OSDI_HOST`; `$VAMSC_OSDI_HOST` overrides it).
+
+README.md was not edited. It needs: the new rows in the symbol table of "Machine code",
+`--emit=osdi`, `--osdi-calc` and `--no-node-form` in "Compiler features", the back-end
+compile times in "Performance" measured again on a quiet machine, `check: osdi` in the test table
+(also `tests/README.md`), the test counts, and in "Limits and roadmap" the removal of
+"It is not OSDI, and it does not yet export the Jacobian's sparsity pattern".

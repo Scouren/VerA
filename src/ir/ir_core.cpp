@@ -1,5 +1,7 @@
 #include "vams/ir/ir_core.h"
 
+#include <algorithm>
+
 #include "vams/base/hash.h"
 #include "vams/ir/dataflow.h"
 
@@ -16,7 +18,18 @@ Builder::Builder(Body& body, const Dialect& dialect, bool cse) : body_(body), di
 
 uint32_t Builder::startBlock(uint32_t pred0, uint32_t pred1) {
   body_.blocks.push_back(Block{.first = static_cast<uint32_t>(body_.insts.size()), .count = 0, .pred = {pred0, pred1}});
-  local_.clear();   // values of the previous block do not dominate the new one
+  // Values of the previous block do not dominate the new one. clear() keeps the table's
+  // memory and costs its capacity, so after one large block every later block would pay
+  // for that block's size again (quadratic in a body of one big block and many small
+  // ones). Release the memory when the table has been much larger than the block that
+  // just ended needed.
+  localPeak_ = std::max(localPeak_, local_.size());
+  if (localPeak_ > 1024 && local_.size() * 8 < localPeak_) {
+    local_ = FlatIndex();
+    localPeak_ = 0;
+  } else {
+    local_.clear();
+  }
   return currentBlock();
 }
 
@@ -32,7 +45,11 @@ uint32_t Builder::emit(uint8_t op, Type type, uint32_t a, uint32_t b, uint32_t c
     };
     uint32_t hit = local_.find(h, same);
     if (hit == FlatIndex::kAbsent) hit = entry_.find(h, same);
-    if (hit != FlatIndex::kAbsent) return hit;
+    if (hit != FlatIndex::kAbsent) {
+      // One instruction now serves both requests: it stays a tangent only if both are.
+      body_.insts[hit].flags &= static_cast<uint16_t>(flags | static_cast<uint16_t>(~kTangent));
+      return hit;
+    }
   }
   uint32_t id = static_cast<uint32_t>(body_.insts.size());
   body_.insts.push_back(Inst{.op = op, .type = type, .flags = flags, .a = a, .b = b, .c = c});

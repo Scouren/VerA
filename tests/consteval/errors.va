@@ -9,7 +9,7 @@ module m(a);
   parameter integer rem = 5 % 0;              //~ ERROR VA0402
   parameter real r = 0 from (0:inf);          //~ ERROR VA0403
   parameter real k = 9 from [1:8];            //~ ERROR VA0403
-  parameter real edge = 8 from [1:8];
+  parameter real edge_len = 8 from [1:8];
   parameter real from_var = v * 2;            //~ ERROR VA0401
   parameter real from_net = V(a);             //~ ERROR VA0401
   parameter real from_sim = $temperature;     //~ ERROR VA0401

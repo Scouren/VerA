@@ -1,0 +1,21 @@
+//@ check: numeric
+//@ revisions: point other
+//@[point] eval: a=0.8 b=-0.3 c=0.4
+//@[other] eval: a=-1.3 b=0.6 c=2.2
+// Quotients and remainders whose divisor depends on the bias, against finite
+// differences. The tangents of a / b are (da - db * (a / b)) * (1 / b), with one
+// reciprocal for all unknowns; those of a % b are da - db * trunc(a / b).
+`include "disciplines.vams"
+module quotients(a, b, c);
+  inout a, b, c;
+  electrical a, b, c;
+  parameter real r = 2.5;
+  real u, w;
+  analog begin
+    u = V(a, b);
+    w = 1.5 + V(c) * V(c);
+    I(a, b) <+ u / w + r / (2.0 + u * u) + (u + w) / (w - 4.0 * r) / r;
+    I(a, c) <+ (3.0 + u) % w + (7.5 * w) % r + V(a) % (0.45 + 0.01 * V(b));
+    I(b, c) <+ ddt(u / w) + exp(u / w) / w;
+  end
+endmodule

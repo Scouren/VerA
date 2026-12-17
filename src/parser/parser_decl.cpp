@@ -1,0 +1,402 @@
+// Parser: declarations (IEEE 1364-2005 A.2), shared by the three languages.
+// Ports, nets, variables, parameters, functions and tasks, with their ranges, strengths,
+// delays and attribute instances.
+#include "parser_impl.h"
+
+namespace vams {
+
+using namespace parser_sets;
+using TK = TokenKind;
+
+// ---- attribute instances (A.9.1): (* name [= constant] {, name [= constant]} *) -------------------
+uint32_t Parser::parseAttributes() {
+  if (!at(TK::AttrOpen)) return 0;
+  uint32_t first = pos_;
+  size_t m = mark();
+  while (at(TK::AttrOpen)) {   // several instances in a row: (* a *) (* b *)
+    uint32_t open = advance();
+    do {
+      if (!at(TK::Identifier)) {
+        expected("an attribute name");
+        break;
+      }
+      uint32_t name = advance();
+      uint32_t value = eat(TK::Assign) ? parseExpr() : 0;
+      push(addNode(NodeKind::AttrSpec, name, value));
+    } while (eat(TK::Comma));
+    if (!eat(TK::AttrClose)) {
+      auto b = error(DiagId::ParseExpectedToken, pos_);
+      b.arg("`*)`").arg(describe(pos_)).label("the attribute instance is not closed").secondary(DiagSpan::token(open), "it starts here");
+      while (!at(TK::Eof) && !at(TK::AttrClose) && !at(TK::Semi) && !kStmtStop.has(peek())) advance();
+      eat(TK::AttrClose);
+    }
+  }
+  return addList(NodeKind::Attributes, first, m);
+}
+
+void Parser::skipAttributes() {
+  if (at(TK::AttrOpen)) (void)parseAttributes();
+}
+
+// ---- pieces of a declaration ---------------------------------------------------------------------
+uint32_t Parser::parseRange() {
+  uint32_t open = advance();   // [
+  uint32_t msb = parseExpr();
+  expect(TK::Colon);
+  uint32_t lsb = parseExpr();
+  expect(TK::RBracket, open);
+  return addNode(NodeKind::Range, open, msb, lsb);
+}
+
+bool Parser::parseDeclarators(bool allowInit) {
+  do {
+    if (!at(TK::Identifier)) return expect(TK::Identifier);
+    uint32_t name = advance();
+    if (!at(TK::LBracket) && !(allowInit && at(TK::Assign))) {
+      push(addNode(NodeKind::Ident, name));
+      continue;
+    }
+    size_t m = mark();
+    while (at(TK::LBracket)) push(parseRange());
+    if (allowInit && eat(TK::Assign)) push(parseExpr());
+    push(addList(NodeKind::Declarator, name, m));
+  } while (eat(TK::Comma));
+  return true;
+}
+
+bool Parser::isStrengthAhead() const { return at(TK::LParen) && kStrengthKw.has(peek(1)); }
+
+// (strength0, strength1) | (strength1, strength0) | (strength) for pull gates and trireg
+uint32_t Parser::parseStrength() {
+  uint32_t open = advance();
+  uint32_t first = advance(), second = first;
+  if (eat(TK::Comma)) {
+    if (kStrengthKw.has(peek())) second = advance();
+    else expected("a drive strength such as `strong1` or `weak0`");
+  }
+  expect(TK::RParen, open);
+  return addNode(NodeKind::Strength, open, first, second);
+}
+
+// delay_value (A.2.2.3): a number, a name, or a parenthesised min:typ:max expression.
+uint32_t Parser::parseDelayValue() {
+  switch (peek()) {
+    // A delay is an unsigned or a real number: in `#1 'h3` the `'h3` is not part of it
+    // (a size and a base are separate tokens, and here the integer is the whole delay).
+    case TK::IntLiteral: return addNode(NodeKind::IntLit, advance());
+    case TK::RealLiteral: return parseNumber();
+    case TK::Identifier: {
+      uint32_t n = addNode(NodeKind::Ident, advance());
+      while (at(TK::Dot) && peek(1) == TK::Identifier) {
+        advance();
+        n = addNode(NodeKind::Member, advance(), n);
+      }
+      return n;
+    }
+    case TK::LParen: {
+      uint32_t open = advance();
+      uint32_t e = parseMinTypMax();
+      expect(TK::RParen, open);
+      return e;
+    }
+    default:
+      expected("a delay: a number, a name or a parenthesised expression");
+      return addNode(NodeKind::Error, pos_);
+  }
+}
+
+// #value | #(v1 [, v2 [, v3]])
+uint32_t Parser::parseDelay() {
+  uint32_t hash = advance();
+  size_t m = mark();
+  if (at(TK::LParen)) {
+    uint32_t open = advance();
+    do push(parseMinTypMax());
+    while (eat(TK::Comma));
+    expect(TK::RParen, open);
+  } else {
+    push(parseDelayValue());
+  }
+  return addList(NodeKind::Delay, hash, m);
+}
+
+// ---- ports ---------------------------------------------------------------------------------------
+// input|output|inout [net type | reg | integer | time | real | realtime] [signed] [range] names
+// In a header (a list_of_port_declarations, or the port list of a function or task) the
+// names run up to the next direction keyword and there is no `;`.
+uint32_t Parser::parsePortDecl(bool inHeader) {
+  uint32_t dir = advance();
+  size_t m = mark();
+  if (kNetTypeKw.has(peek()) || at(TK::KwReg) || at(TK::KwInteger) || at(TK::KwTime) || at(TK::KwReal) || at(TK::KwRealtime)) push(modifier());
+  else if (analogLang() && at(TK::Identifier) && (peek(1) == TK::Identifier || peek(1) == TK::LBracket)) push(modifier());   // a discipline
+  if (at(TK::KwSigned) || at(TK::KwUnsigned)) push(modifier());
+  if (at(TK::LBracket)) push(parseRange());
+  if (!inHeader) {
+    if (parseDeclarators(true)) expectSemi();
+    else syncStatement();   // one error for one mistake
+    return addList(NodeKind::PortDecl, dir, m);
+  }
+  for (;;) {
+    if (!at(TK::Identifier)) {
+      expect(TK::Identifier);
+      break;
+    }
+    uint32_t name = advance();
+    if (eat(TK::Assign)) {
+      size_t dm = mark();
+      push(parseExpr());
+      push(addList(NodeKind::Declarator, name, dm));
+    } else {
+      push(addNode(NodeKind::Ident, name));
+    }
+    if (!(at(TK::Comma) && peek(1) == TK::Identifier)) break;   // the next entry starts a new declaration
+    advance();
+  }
+  return addList(NodeKind::PortDecl, dir, m);
+}
+
+// ---- nets and variables ----------------------------------------------------------------------------
+// net_type [strength] [vectored|scalared] [signed] [range] [delay] names-or-assignments ;
+// reg [signed] [range] names ;
+uint32_t Parser::parseNetOrRegDecl() {
+  uint32_t kw = advance();
+  size_t m = mark();
+  if (isStrengthAhead()) push(parseStrength());
+  if (at(TK::KwVectored) || at(TK::KwScalared)) push(modifier());
+  if (at(TK::KwSigned) || at(TK::KwUnsigned)) push(modifier());
+  if (at(TK::LBracket)) push(parseRange());
+  if (at(TK::Hash)) push(parseDelay());
+  if (parseDeclarators(true)) expectSemi();
+  else syncStatement();
+  return addList(NodeKind::WireDecl, kw, m);
+}
+
+// integer | real | time | realtime names ;
+uint32_t Parser::parseVarDecl() {
+  uint32_t kw = advance();
+  size_t m = mark();
+  if (parseDeclarators(true)) expectSemi();
+  else syncStatement();
+  return addList(NodeKind::VarDecl, kw, m);
+}
+
+uint32_t Parser::parseEventDecl() {
+  uint32_t kw = advance();
+  size_t m = mark();
+  if (parseDeclarators(false)) expectSemi();
+  else syncStatement();
+  return addList(NodeKind::EventDecl, kw, m);
+}
+
+uint32_t Parser::parseGenvarDecl() {
+  uint32_t kw = advance();
+  size_t m = mark();
+  bool ok = true;
+  do {
+    if (!at(TK::Identifier)) {
+      ok = expect(TK::Identifier);
+      break;
+    }
+    push(addNode(NodeKind::Ident, advance()));
+  } while (eat(TK::Comma));
+  if (ok) expectSemi();
+  else syncStatement();
+  return addList(NodeKind::GenvarDecl, kw, m);
+}
+
+// ---- parameters ----------------------------------------------------------------------------------
+// parameter | localparam | specparam  [type | [signed] [range]]  name = value {, name = value}
+// The caller consumes the `;` (a module_parameter_port_list has none).
+uint32_t Parser::parseParamGroup(bool inPortList) {
+  uint32_t kw = advance();
+  bool specparam = k_[kw] == TK::KwSpecparam;
+  size_t m = mark();
+  if (at(TK::KwInteger) || at(TK::KwReal) || at(TK::KwRealtime) || at(TK::KwTime) || at(TK::KwString)) {
+    push(modifier());
+  } else {
+    if (at(TK::KwSigned) || at(TK::KwUnsigned)) push(modifier());
+    if (at(TK::LBracket)) push(parseRange());
+  }
+  for (;;) {
+    uint32_t p = parseParamAssignment(specparam);
+    if (p == 0) {
+      scratch_.resize(m);
+      if (!inPortList) syncStatement();
+      return addNode(NodeKind::Error, kw);
+    }
+    push(p);
+    if (!at(TK::Comma)) break;
+    if (inPortList && (peek(1) == TK::KwParameter || peek(1) == TK::KwLocalparam)) break;   // the next declaration of the list
+    advance();
+  }
+  return addList(NodeKind::ParamGroup, kw, m);
+}
+
+// name = value [from range]. Returns 0 after reporting when there is no name.
+uint32_t Parser::parseParamAssignment(bool specparam) {
+  if (!at(TK::Identifier)) {
+    expect(TK::Identifier);
+    return 0;
+  }
+  uint32_t name = advance();
+  expect(TK::Assign);
+  uint32_t init;
+  if (specparam && at(TK::LParen) && text(name).starts_with("PATHPULSE$")) {
+    // PATHPULSE$in$out = (reject_limit [, error_limit])      (A.2.4)
+    uint32_t open = advance();
+    size_t lm = mark();
+    do push(parseMinTypMax());
+    while (eat(TK::Comma));
+    expect(TK::RParen, open);
+    init = addList(NodeKind::Delay, open, lm);
+  } else {
+    init = parseMinTypMax();
+  }
+  uint32_t range = 0;
+  if (at(TK::KwFrom)) {
+    uint32_t from = advance();
+    requireLang(NodeKind::ParamRange, from, "a parameter range (`from`)");
+    uint32_t flags = 0;
+    if (eat(TK::LBracket)) flags |= 1;
+    else expect(TK::LParen);
+    uint32_t lo = parseExpr();
+    expect(TK::Colon);
+    uint32_t hi = parseExpr();
+    if (eat(TK::RBracket)) flags |= 2;
+    else expect(TK::RParen);
+    range = addNode(NodeKind::ParamRange, from, addPair(lo, hi), flags);
+  }
+  return addNode(NodeKind::ParamDecl, name, init, range);
+}
+
+// ---- functions and tasks (A.2.6, A.2.7) --------------------------------------------------------------
+bool Parser::startsBlockItemDecl(TK k) {
+  switch (k) {
+    case TK::KwReg:
+    case TK::KwInteger:
+    case TK::KwReal:
+    case TK::KwTime:
+    case TK::KwRealtime:
+    case TK::KwEvent:
+    case TK::KwParameter:
+    case TK::KwLocalparam: return true;
+    default: return false;
+  }
+}
+
+// [attributes] reg | integer | real | time | realtime | event | parameter | localparam ...
+uint32_t Parser::parseBlockItemDecl() {
+  uint32_t attrs = at(TK::AttrOpen) ? parseAttributes() : 0;
+  uint32_t t = pos_;
+  switch (peek()) {
+    case TK::KwReg:
+      requireLang(NodeKind::WireDecl, t, "a `reg` declaration");
+      return withAttributes(attrs, parseNetOrRegDecl());
+    case TK::KwEvent:
+      requireLang(NodeKind::EventDecl, t, "an `event` declaration");
+      return withAttributes(attrs, parseEventDecl());
+    case TK::KwParameter:
+    case TK::KwLocalparam: {
+      uint32_t g = parseParamGroup(false);
+      if (ast_.kind(NodeId(g)) != NodeKind::Error) expectSemi();
+      return withAttributes(attrs, g);
+    }
+    default: return withAttributes(attrs, parseVarDecl());
+  }
+}
+
+// function [automatic] [[signed] [range] | type] name [(ports)] ; declarations statement endfunction
+// `analogTok` is the `analog` keyword of an analog function (LRM 4.7.1), recorded as a qualifier.
+uint32_t Parser::parseFunction(uint32_t analogTok) {
+  uint32_t kw = advance();
+  size_t m = mark();
+  if (analogTok != kNone32) push(addNode(NodeKind::Modifier, analogTok));
+  if (at(TK::KwAutomatic)) push(modifier());
+  if (at(TK::KwSigned) || at(TK::KwUnsigned)) push(modifier());
+  if (at(TK::LBracket)) push(parseRange());
+  else if (at(TK::KwInteger) || at(TK::KwReal) || at(TK::KwRealtime) || at(TK::KwTime)) push(modifier());
+  if (!at(TK::Identifier)) {
+    expect(TK::Identifier);
+    scratch_.resize(m);
+    while (!at(TK::Eof) && !at(TK::KwEndfunction) && !at(TK::KwEndmodule) && !kItemStart.has(peek())) advance();
+    eat(TK::KwEndfunction);
+    return addNode(NodeKind::Error, kw);
+  }
+  uint32_t name = advance();
+  if (at(TK::LParen)) {
+    uint32_t open = advance();
+    if (!at(TK::RParen)) {
+      do {
+        if (at(TK::AttrOpen)) skipAttributes();
+        if (!(at(TK::KwInput) || at(TK::KwOutput) || at(TK::KwInout))) {
+          expected("`input`");
+          break;
+        }
+        push(parsePortDecl(true));
+      } while (eat(TK::Comma));
+    }
+    expect(TK::RParen, open);
+  }
+  expectSemi();
+  for (;;) {
+    TK k = peekPastAttributes();
+    if (k == TK::KwInput || k == TK::KwOutput || k == TK::KwInout) {
+      uint32_t attrs = at(TK::AttrOpen) ? parseAttributes() : 0;
+      push(withAttributes(attrs, parsePortDecl(false)));
+    } else if (startsBlockItemDecl(k)) {
+      push(parseBlockItemDecl());
+    } else {
+      break;
+    }
+  }
+  push(parseStatement());
+  expect(TK::KwEndfunction, kw);
+  return addList(NodeKind::FunctionDecl, name, m);
+}
+
+// task [automatic] name [(ports)] ; declarations statement-or-null endtask
+uint32_t Parser::parseTask() {
+  uint32_t kw = advance();
+  size_t m = mark();
+  if (at(TK::KwAutomatic)) push(modifier());
+  if (!at(TK::Identifier)) {
+    expect(TK::Identifier);
+    scratch_.resize(m);
+    while (!at(TK::Eof) && !at(TK::KwEndtask) && !at(TK::KwEndmodule) && !kItemStart.has(peek())) advance();
+    eat(TK::KwEndtask);
+    return addNode(NodeKind::Error, kw);
+  }
+  uint32_t name = advance();
+  if (at(TK::LParen)) {
+    uint32_t open = advance();
+    if (!at(TK::RParen)) {
+      do {
+        if (at(TK::AttrOpen)) skipAttributes();
+        if (!(at(TK::KwInput) || at(TK::KwOutput) || at(TK::KwInout))) {
+          expected("`input`, `output` or `inout`");
+          break;
+        }
+        push(parsePortDecl(true));
+      } while (eat(TK::Comma));
+    }
+    expect(TK::RParen, open);
+  }
+  expectSemi();
+  for (;;) {
+    TK k = peekPastAttributes();
+    if (k == TK::KwInput || k == TK::KwOutput || k == TK::KwInout) {
+      uint32_t attrs = at(TK::AttrOpen) ? parseAttributes() : 0;
+      push(withAttributes(attrs, parsePortDecl(false)));
+    } else if (startsBlockItemDecl(k)) {
+      push(parseBlockItemDecl());
+    } else {
+      break;
+    }
+  }
+  if (at(TK::KwEndtask)) push(emptyBlock(pos_));   // a task may have no statement at all... see statement_or_null
+  else push(parseStatement());
+  expect(TK::KwEndtask, kw);
+  return addList(NodeKind::TaskDecl, name, m);
+}
+
+}  // namespace vams

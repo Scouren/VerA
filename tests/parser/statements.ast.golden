@@ -47,6 +47,7 @@
       (ident v))
     (analog
       (block
+        (label named)
         (assign
           (ident v)
           (call V

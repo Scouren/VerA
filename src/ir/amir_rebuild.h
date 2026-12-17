@@ -12,13 +12,15 @@ namespace vams {
 // after(builder, oldModule, oldIndex, newId, remap)
 // replace(builder, oldModule, oldIndex, a, b, c) -> id of a replacement value, or kNone32
 // to emit the instruction unchanged (a, b, c are the already remapped operands).
-template <class After, class Replace>
-void rebuildAmir(AmirModule& m, After&& after, Replace&& replace) {
+// A re-emitted instruction keeps its kTangent flag (ir_core.h); `fp` is what the
+// simplifier may assume (FpModel::Exact unless the caller has a fast-math permission).
+template <class After, std::invocable<AmirBuilder&, const AmirModule&, uint32_t, uint32_t, uint32_t, uint32_t> Replace>
+void rebuildAmir(AmirModule& m, After&& after, Replace&& replace, FpModel fp = FpModel::Exact) {
   AmirModule old = std::move(m);
   m = AmirModule();
   m.copyHeader(old);
 
-  AmirBuilder nb(m, true);
+  AmirBuilder nb(m, true, fp);
   std::vector<uint32_t> remap(old.body.insts.size(), kNone32);
   auto mapped = [&](ir::Operand kind, uint32_t v) {
     bool ref = kind == ir::Operand::V || kind == ir::Operand::O || kind == ir::Operand::R;
@@ -36,7 +38,7 @@ void rebuildAmir(AmirModule& m, After&& after, Replace&& replace) {
       if (i == 0) id = nb.zero();
       else if (op == AOp::Const) id = nb.constant(old.consts[inst.a], inst.type);
       else if (uint32_t r = replace(nb, old, i, a, b, c); r != kNone32) id = r;
-      else if (oi.flags & ir::Pure) id = nb.value(op, inst.type, a, b, c, old.body.origin[i]);
+      else if (oi.flags & ir::Pure) id = nb.value(op, inst.type, a, b, c, old.body.origin[i], inst.flags & ir::kTangent);
       else {
         id = nb.effect(op, a, b, c, old.body.origin[i]);
         nb.inst(id).type = inst.type;   // an impure value (ir::Value) keeps its type
@@ -48,8 +50,8 @@ void rebuildAmir(AmirModule& m, After&& after, Replace&& replace) {
 }
 
 template <std::invocable<AmirBuilder&, const AmirModule&, uint32_t, uint32_t, const std::vector<uint32_t>&> After>
-void rebuildAmir(AmirModule& m, After&& after) {
-  rebuildAmir(m, after, [](AmirBuilder&, const AmirModule&, uint32_t, uint32_t, uint32_t, uint32_t) { return kNone32; });
+void rebuildAmir(AmirModule& m, After&& after, FpModel fp = FpModel::Exact) {
+  rebuildAmir(m, after, [](AmirBuilder&, const AmirModule&, uint32_t, uint32_t, uint32_t, uint32_t) { return kNone32; }, fp);
 }
 
 }  // namespace vams

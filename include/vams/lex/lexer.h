@@ -12,7 +12,7 @@
 namespace vams {
 
 // ---- character classes: one 256-entry table, built at compile time -------------------------
-enum CharClass : uint8_t { CC_Invalid, CC_Space, CC_Alpha, CC_Digit, CC_Punct, CC_Quote, CC_Tick, CC_Dollar, CC_Backslash, CC_Nul };
+enum CharClass : uint8_t { CC_Invalid, CC_Space, CC_Alpha, CC_Digit, CC_Punct, CC_Quote, CC_Tick, CC_Dollar, CC_Backslash, CC_Nul, CC_Apos };
 consteval std::array<uint8_t, 256> makeCharTable() {
   std::array<uint8_t, 256> t{};
   for (size_t i = 0; i < 256; ++i) t[i] = CC_Invalid;
@@ -27,6 +27,7 @@ consteval std::array<uint8_t, 256> makeCharTable() {
   t['`'] = CC_Tick;
   t['$'] = CC_Dollar;
   t['\\'] = CC_Backslash;
+  t['\''] = CC_Apos;   // starts a based literal ('b0, 'sd3); otherwise handled like punctuation
   t[0] = CC_Nul;
   return t;
 }
@@ -51,6 +52,22 @@ struct StringScan {
   bool terminated;
 };
 StringScan scanString(const char* p);   // p points at the opening quote
+// A based literal without its size: `'` [s|S] base-letter, optional white space, digits
+// (IEEE 1364-2005 3.5.1). p points at the apostrophe; returns nullptr when no base letter
+// follows. The digits are every letter, digit, `_` and `?` that follows; which of them
+// the base allows is checked where the value is needed.
+const char* scanBased(const char* p);
+// An escaped identifier (3.7.1): a backslash, then everything up to white space.
+inline const char* scanEscaped(const char* p) {
+  ++p;
+  while (*p != '\0' && *p != ' ' && *p != '\t' && *p != '\n' && *p != '\r' && *p != '\f' && *p != '\v') ++p;
+  return p;
+}
+// The name an identifier token denotes: an escaped identifier without its backslash
+// (`\cpu3` and `cpu3` are the same name, 3.7.1).
+inline std::string_view identName(std::string_view tokenText) {
+  return (!tokenText.empty() && tokenText[0] == '\\') ? tokenText.substr(1) : tokenText;
+}
 
 // Length in bytes of the token of kind `k` whose first character is at `p`.
 uint32_t tokenLength(TokenKind k, const char* p);

@@ -53,7 +53,20 @@ struct Inst {
   uint32_t a = kNone32, b = kNone32, c = kNone32;
 };
 static_assert(sizeof(Inst) == 16, "an IR instruction is 16 bytes");
-constexpr uint16_t kPinned = 1;   // Inst::flags: never removed (e.g. the canonical zero)
+// Inst::flags.
+constexpr uint16_t kPinned = 1;   // never removed (e.g. the canonical zero)
+// kTangent: the instruction was created by the autodiff pass and computes nothing but a
+// derivative; no value the model itself defines goes through it. Its rounding is
+// therefore not pinned by the language: the back end may give exactly these
+// instructions LLVM's `contract` flag, so that a tangent `mul` feeding a tangent
+// `add`/`sub` becomes one fused multiply-add (one rounding instead of two), while every
+// model value keeps strict IEEE arithmetic. The flag means "all requests for this
+// instruction were tangents": when value numbering merges a tangent with an instruction
+// the model also computes, Builder::emit clears it. It takes no part in instruction
+// identity (two instructions that differ only in flags are the same value), passes
+// that rebuild a body must carry it over (rebuildAmir does), and dead-code elimination
+// keeps it.
+constexpr uint16_t kTangent = 2;
 
 // The control-flow core: the first four ops of every dialect, in this order.
 constexpr uint8_t kOpPhi = 0, kOpBr = 1, kOpCondBr = 2, kOpRet = 3;
@@ -78,6 +91,7 @@ struct Dialect {
 
 // Appends blocks in layout order. With `cse`, structurally identical pure instructions
 // in the same block (or leaf instructions of the entry block) are merged on the fly.
+// A merge keeps kTangent only if both the existing instruction and the request have it.
 class Builder {
  public:
   Builder(Body& body, const Dialect& dialect, bool cse);
@@ -101,6 +115,7 @@ class Builder {
   const Dialect& dialect_;
   bool cse_;
   FlatIndex local_, entry_;   // current block, and entry-block leaves
+  uint32_t localPeak_ = 0;    // largest size of local_ since its memory was last released
 };
 
 // Successors of a block, read from its terminator. Returns how many (0..2).

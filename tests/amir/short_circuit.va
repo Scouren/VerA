@@ -1,0 +1,65 @@
+//@ dump: amir
+//@ args: --passes=none
+//@ check: filecheck
+// `?:`, `&&` and `||` evaluate only the operand that is selected, so they are lowered
+// to control flow, like an `if`: ln(v) below is only computed where v > 0. An operand
+// that is a constant, a parameter or a variable has nothing to evaluate, and with such
+// operands the plain `select` / `and` / `or` instruction is the same thing.
+`include "disciplines.vams"
+module m(a, b);
+  inout a, b;
+  electrical a, b;
+  parameter real p = 1.5;
+  real v, y;
+  analog begin
+    v = V(a, b);
+    y = v > 0 ? ln(v) : 0.0;
+    if (v > 0.1 && ln(v) < 2.0) y = y + 1.0;
+    if (v < -1.0 || exp(v) > p) y = y * 2.0;
+    I(a, b) <+ y + (v > p ? p : v) + (v > 0.0 && p);
+  end
+endmodule
+// y = v > 0 ? ln(v) : 0.0
+// CHECK: b0:
+// CHECK: condbr %[[#]], b1, b2
+// CHECK-NEXT: b1: ; preds: b0
+// CHECK-NEXT: = call ln, %[[#]]
+// CHECK-NEXT: br b3
+// CHECK-NEXT: b2: ; preds: b0
+// CHECK-NEXT: br b3
+// CHECK-NEXT: b3: ; preds: b1, b2
+// CHECK-NEXT: = phi %[[#]], %[[#]]
+// v > 0.1 && ln(v) < 2.0: the right operand runs only if the left one is true
+// CHECK: condbr %[[#]], b4, b5
+// CHECK-NEXT: b4: ; preds: b3
+// CHECK-NEXT: = call ln, %[[#]]
+// CHECK: = lt %[[#]], %[[#]]
+// CHECK-NEXT: = ne %[[#]], %0
+// CHECK-NEXT: br b6
+// CHECK-NEXT: b5: ; preds: b3
+// CHECK-NEXT: br b6
+// CHECK-NEXT: b6: ; preds: b4, b5
+// CHECK-NEXT: = phi %[[#]], %0
+// CHECK-NEXT: condbr %[[#]], b7, b8
+// v < -1.0 || exp(v) > p: the right operand runs only if the left one is false
+// CHECK: b9: ; preds: b7, b8
+// CHECK: condbr %[[#]], b10, b11
+// CHECK-NEXT: b10: ; preds: b9
+// CHECK-NEXT: const 1
+// CHECK-NEXT: br b12
+// CHECK-NEXT: b11: ; preds: b9
+// CHECK: = call exp, %[[#]]
+// CHECK: = gt %[[#]], %[[#]]
+// CHECK-NEXT: = ne %[[#]], %0
+// CHECK-NEXT: br b12
+// CHECK-NEXT: b12: ; preds: b10, b11
+// CHECK-NEXT: = phi %[[#]], %[[#]]
+// Nothing to skip: plain instructions.
+// CHECK: b15: ; preds: b13, b14
+// CHECK-NOT: condbr
+// CHECK: = select %[[#]], %[[#]], %[[#]]
+// CHECK-NOT: condbr
+// CHECK: = and %[[#]], %[[#]]
+// CHECK-NOT: condbr
+// CHECK: contrib_flow a, b
+// CHECK-NEXT: ret

@@ -1,0 +1,17 @@
+KwAssign `assign`
+Identifier `lt`
+Assign `=`
+Identifier `a`
+Lt `<`
+Plus `+`
+Identifier `b`
+Semi `;`
+KwAssign `assign`
+Identifier `m`
+Assign `=`
+Identifier `c`  <- LESS
+Lt `<`  <- LESS
+Plus `+`  <- LESS
+Identifier `d`  <- LESS
+Semi `;`
+Eof

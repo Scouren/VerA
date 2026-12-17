@@ -1,0 +1,207 @@
+(root
+  (primitive mux
+    (ports
+      (port output
+        (ident o))
+      (port input
+        (ident s)
+        (ident a)
+        (ident b)))
+    (udp-table
+      (udp-entry 0 1)
+      (udp-entry 0 0)
+      (udp-entry 1 1)
+      (udp-entry 1 0)))
+  (primitive dff
+    (ports
+      (ident q)
+      (ident clk)
+      (ident d))
+    (port output
+      (ident q))
+    (signal reg
+      (ident q))
+    (port input
+      (ident clk)
+      (ident d))
+    (udp-initial
+      (ident q)
+      (sized 'b0 1))
+    (udp-table
+      (udp-entry ( 0)
+      (udp-entry r 1)
+      (udp-entry ( -)
+      (udp-entry ? -)))
+  (module timing
+    (ports
+      (port input
+        (ident clk)
+        (ident d)
+        (ident en))
+      (port output
+        (ident q))
+      (port output
+        (bounds
+          (int 1)
+          (int 0))
+        (ident o)))
+    (signal reg
+      (ident notifier))
+    (specify
+      (params specparam
+        (param tsu
+          (int 1))
+        (param th
+          (int 2))
+        (param PATHPULSE$clk$q
+          (delay
+            (int 1)
+            (int 2))))
+      (path =>
+        (path-terms
+          (ident clk))
+        (path-terms
+          (ident q))
+        (delay
+          (int 3)))
+      (path *>
+        (path-terms
+          (ident clk)
+          (ident d))
+        (path-terms
+          (ident q)
+          (ident o))
+        (delay
+          (int 1)
+          (int 2)))
+      (path =>
+        (path-terms
+          (ident d))
+        (modifier +)
+        (path-terms
+          (ident q))
+        (delay
+          (min-typ-max
+            (int 1)
+            (int 2)
+            (int 3))))
+      (path =>
+        (modifier posedge)
+        (path-terms
+          (ident clk))
+        (path-terms
+          (ident q))
+        (modifier +:)
+        (ident d)
+        (delay
+          (int 1)
+          (int 2)
+          (int 3)))
+      (path *>
+        (modifier negedge)
+        (path-terms
+          (ident clk))
+        (path-terms
+          (ident o))
+        (ident d)
+        (delay
+          (int 4)))
+      (path-if if
+        (ident en)
+        (path =>
+          (path-terms
+            (ident d))
+          (path-terms
+            (ident q))
+          (delay
+            (int 5))))
+      (path-if ifnone
+        (path =>
+          (path-terms
+            (ident d))
+          (path-terms
+            (ident q))
+          (delay
+            (int 6))))
+      (pulse-control pulsestyle_ondetect
+        (ident q))
+      (pulse-control showcancelled
+        (ident q)
+        (index
+          (ident o)
+          (int 0)))
+      (timing-check $setup
+        (ident d)
+        (timing-event posedge
+          (modifier posedge)
+          (ident clk))
+        (ident tsu))
+      (timing-check $hold
+        (timing-event posedge
+          (modifier posedge)
+          (ident clk)
+          (ident en))
+        (ident d)
+        (ident th)
+        (ident notifier))
+      (timing-check $setuphold
+        (timing-event posedge
+          (modifier posedge)
+          (ident clk))
+        (ident d)
+        (ident tsu)
+        (ident th)
+        (ident notifier)
+        (empty)
+        (empty)
+        (ident dclk)
+        (ident dd))
+      (timing-check $width
+        (timing-event negedge
+          (modifier negedge)
+          (ident clk))
+        (int 1)
+        (int 0))
+      (timing-check $recrem
+        (timing-event posedge
+          (modifier posedge)
+          (ident clk))
+        (timing-event edge
+          (modifier edge)
+          (edges 0 1)
+          (ident d)
+          (binary ==
+            (ident en)
+            (sized 'b1 1)))
+        (int 1)
+        (int 2))))
+  (config cfg
+    (design
+      (member top
+        (ident work))
+      (ident other))
+    (config-rule default
+      (liblist
+        (ident rtl)
+        (ident gate)))
+    (config-rule instance
+      (member u1
+        (ident top))
+      (liblist
+        (ident gate)))
+    (config-rule instance
+      (member u2
+        (ident top))
+      (use #0
+        (member alt
+          (ident work))))
+    (config-rule cell
+      (member adder
+        (ident lib))
+      (use #1
+        (member adder
+          (ident gate))))
+    (config-rule cell
+      (ident mem)
+      (liblist
+        (ident rtl)))))

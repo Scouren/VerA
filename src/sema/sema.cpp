@@ -46,6 +46,24 @@ class Analyzer {
   HExprId errorExpr(NodeId n) { return add(HOp::Error, Type::Error, 0, 0, n); }
   HStmtId addStmt(HStmtKind k, uint32_t a, uint32_t b, uint32_t c, NodeId n) { return HStmtId(m_.stmts.push(k, a, b, c, n.v)); }
   bool isError(HExprId e) const { return m_.type(e) == Type::Error; }
+  // Syntax the parser accepts for all three languages but this (compiled) path has no
+  // meaning for yet. Reported once, at the node; the result is poisoned like any error.
+  void unimplemented(NodeId n) {
+    if (ast_.kind(n) == NodeKind::Error) return;   // already reported by the parser
+    c_.diags.report(DiagId::Unimplemented, span(n)).arg("this construct (`" + std::string(info(ast_.kind(n)).dumpName) + "`)")
+        .label("parsed, but not supported by semantic analysis yet");
+  }
+  NodeId unwrap(NodeId n) const {   // attribute instances carry no meaning here
+    while (ast_.kind(n) == NodeKind::Attributed) n = ast_.rhsNode(n);
+    return n;
+  }
+  // A declared name in its plain form; ranges, dimensions, initial values and qualifiers
+  // are reported as not implemented.
+  bool plainName(NodeId child) {
+    if (ast_.kind(child) == NodeKind::Ident) return true;
+    unimplemented(child);
+    return false;
+  }
 
   template <class Names>
   static std::string closest(std::string_view name, const Names& names) {
@@ -137,6 +155,7 @@ class Analyzer {
   // ---- expressions ------------------------------------------------------------------------
   // EXTEND(syntax): typing rules for a new expression node go here.
   HExprId expr(NodeId n, Ctx& c) {
+    n = unwrap(n);
     switch (ast_.kind(n)) {
       // Literal values were interned by resolveTokens; here they are a table read.
       case NodeKind::IntLit: return add(HOp::Const, Type::Integer, c_.values.value[ast_.mainToken(n)], 0, n);
@@ -147,6 +166,10 @@ class Analyzer {
         return identExpr(n, c);
       case NodeKind::Unary: {
         HOp op = kUnaryHops[static_cast<size_t>(c_.ts.kind(ast_.mainToken(n)))];
+        if (op == HOp::Error) {   // a reduction operator: operators.def has no HIR operation for it
+          unimplemented(n);
+          return errorExpr(n);
+        }
         HExprId x = expr(ast_.lhsNode(n), c);
         if (isError(x) || !numeric(x)) return errorExpr(n);
         if (op == HOp::BitNot) x = requireInt(x);
@@ -174,7 +197,8 @@ class Analyzer {
       case NodeKind::Call:
         return callExpr(n, c);
       default:
-        return errorExpr(n);   // Error nodes: already reported by the parser
+        unimplemented(n);
+        return errorExpr(n);
     }
   }
 
@@ -186,6 +210,10 @@ class Analyzer {
 
   HExprId binaryExpr(NodeId n, Ctx& c) {
     HOp op = kBinaryHops[static_cast<size_t>(c_.ts.kind(ast_.mainToken(n)))];
+    if (op == HOp::Error) {   // shifts, case equality, xnor: operators.def has no HIR operation for them
+      unimplemented(n);
+      return errorExpr(n);
+    }
     HExprId l = expr(ast_.lhsNode(n), c), r = expr(ast_.rhsNode(n), c);
     if (isError(l) || isError(r)) return errorExpr(n);
     if (op == HOp::BitAnd || op == HOp::BitOr || op == HOp::BitXor) {
@@ -466,10 +494,12 @@ class Analyzer {
   // ---- statements -------------------------------------------------------------------------
   // EXTEND(syntax): checking rules for a new statement node go here.
   HStmtId stmt(NodeId n, Ctx& c) {
+    n = unwrap(n);
     switch (ast_.kind(n)) {
       case NodeKind::Block: {
         std::vector<uint32_t> ids;
-        for (uint32_t s : ast_.list(n)) ids.push_back(stmt(NodeId(s), c).v);
+        for (uint32_t s : ast_.list(n))
+          if (ast_.kind(NodeId(s)) != NodeKind::Label) ids.push_back(stmt(NodeId(s), c).v);   // a block's name has no effect here
         uint32_t x = static_cast<uint32_t>(m_.extra.size());
         m_.extra.push_back(static_cast<uint32_t>(ids.size()));
         m_.extra.insert(m_.extra.end(), ids.begin(), ids.end());
@@ -512,9 +542,10 @@ class Analyzer {
         return assignStmt(n, c);
       case NodeKind::TaskEnable:
         return taskEnable(n, c);
-      case NodeKind::AnalogEvent:
+      case NodeKind::EventStmt:
         return analogEvent(n, c);
       default:
+        unimplemented(n);
         return addStmt(HStmtKind::Error, 0, 0, 0, n);
     }
   }
@@ -544,8 +575,23 @@ class Analyzer {
     Ctx ec = c;
     ec.inEvent = true;
     HExprId cond;
-    for (uint32_t en : ast_.list(ast_.lhsNode(n))) {
+    NodeId control = ast_.lhsNode(n);
+    if (ast_.kind(control) != NodeKind::EventControl || ast_.list(control).empty()) {   // `@*`: not an analog event
+      if (ast_.kind(control) != NodeKind::Error) c_.diags.report(DiagId::SemaEventExpr, span(control)).label("not an analog event");
+      bad = true;
+    }
+    for (uint32_t en : ast_.kind(control) == NodeKind::EventControl ? ast_.list(control) : std::span<const uint32_t>()) {
       NodeId node(en);
+      if (ast_.kind(node) == NodeKind::EventExpr) {
+        TK edge = c_.ts.kind(ast_.mainToken(node));
+        if (edge == TK::KwPosedge || edge == TK::KwNegedge) {   // LRM 5.10.1: edges belong to digital signals
+          c_.diags.report(DiagId::SemaEventExpr, span(node)).label("`posedge` and `negedge` name the edge of a digital signal")
+              .help("an analog event is `initial_step`, `final_step`, `cross(...)`, `above(...)` or `timer(...)`, combined with `or`");
+          bad = true;
+          continue;
+        }
+        node = ast_.lhsNode(node);
+      }
       HExprId e = expr(node, ec);
       if (isError(e)) {
         bad = true;
@@ -737,7 +783,8 @@ class Analyzer {
     return kNone32;
   }
 
-  void paramDecl(NodeId n) {
+  // `typeTok` is the keyword of the group's type qualifier (real, integer, string), or Eof.
+  void paramDecl(NodeId n, TK typeTok) {
     ParamDeclView v{ast_, n};
     uint32_t nameTok = v.nameToken();
     HParam p;
@@ -746,7 +793,6 @@ class Analyzer {
     Ctx c;
     c.mode = Ctx::Constant;
     HExprId init = expr(v.init(), c);
-    TK typeTok = nameTok > 0 ? c_.ts.kind(nameTok - 1) : TK::Eof;
     p.type = typeTok == TK::KwReal ? Type::Real : typeTok == TK::KwInteger ? Type::Integer : typeTok == TK::KwString ? Type::String
              : (m_.type(init) == Type::Error ? Type::Real : m_.type(init));   // untyped: the default's type
     p.init = toType(init, p.type);
@@ -798,6 +844,12 @@ class Analyzer {
 
   void instanceDecl(NodeId n) {
     InstanceView v{ast_, n};
+    // One named instance with named parameter overrides and ordered connections; the other
+    // forms (several instances, arrays, unnamed instances) are not implemented here.
+    if (ast_.kind(ast_.rhsNode(n)) != NodeKind::InstanceBody || c_.ts.kind(v.nameToken()) != TK::Identifier) {
+      unimplemented(ast_.rhsNode(n));
+      return;
+    }
     HInstance inst;
     inst.node = n;
     inst.module = sym(v.moduleToken());
@@ -807,11 +859,19 @@ class Analyzer {
     if (v.hasOverrides())
       for (uint32_t o : v.overrides()) {
         NodeId on(o);
-        if (ast_.kind(on) != NodeKind::ParamAssign) continue;
+        if (ast_.kind(on) != NodeKind::ParamAssign || ast_.lhs(on) == 0) {   // an ordered or empty override
+          unimplemented(on);
+          continue;
+        }
         inst.overrides.push_back(HOverride{sym(ast_.mainToken(on)), expr(ast_.lhsNode(on), c), on});
       }
     for (uint32_t cn : v.connections()) {
       NodeId conn(cn);
+      if (ast_.kind(conn) == NodeKind::Range || ast_.kind(conn) == NodeKind::PortConn || ast_.kind(conn) == NodeKind::EmptyArg) {
+        unimplemented(conn);
+        inst.connections.push_back(NetId());
+        continue;
+      }
       if (ast_.kind(conn) != NodeKind::Ident) {
         if (ast_.kind(conn) != NodeKind::Error) c_.diags.report(DiagId::SemaNotAValue, span(conn)).arg("expression").arg(text(ast_.mainToken(conn))).label("a port connection must be a net name");
         inst.connections.push_back(NetId());
@@ -836,6 +896,7 @@ class Analyzer {
       for (uint32_t ev : ast_.list(events)) {
         NodeId en(ev), sig = ast_.lhsNode(en);
         TK edge = c_.ts.kind(ast_.mainToken(en));
+        if (!plainName(sig)) continue;
         const Entity* e = scope_.find(sym(ast_.mainToken(sig)));
         if (!e) unknownName("signal", ast_.mainToken(sig));
         else if (e->kind != Entity::Net || !digitalNet(m_.nets[e->index]))
@@ -855,16 +916,19 @@ class Analyzer {
     m_.stableId = stableId;
     if (mv.portList().valid())
       for (uint32_t p : ast_.list(mv.portList()))
-        if (ast_.kind(NodeId(p)) == NodeKind::Ident) declareNet(ast_.mainToken(NodeId(p)), NodeId(p), true);
+        if (plainName(NodeId(p))) declareNet(ast_.mainToken(NodeId(p)), NodeId(p), true);
 
     for (uint32_t child : mv.children()) {
-      NodeId n(child);
+      NodeId n = unwrap(NodeId(child));
       uint32_t mainTok = ast_.mainToken(n);
       switch (ast_.kind(n)) {
+        case NodeKind::PortList:
+          break;   // handled above
         case NodeKind::PortDecl: {
           TK k = c_.ts.kind(mainTok);
           PortDir dir = k == TK::KwInput ? PortDir::Input : k == TK::KwOutput ? PortDir::Output : PortDir::Inout;
           for (uint32_t id : ast_.list(n)) {
+            if (!plainName(NodeId(id))) continue;
             uint32_t tok = ast_.mainToken(NodeId(id));
             const Entity* e = scope_.find(sym(tok));
             if (e && e->kind == Entity::Net && m_.nets[e->index].isPort) {
@@ -890,6 +954,7 @@ class Analyzer {
             else b.help("the standard disciplines (`electrical`, ...) come from `include \"disciplines.vams\"");
           }
           for (uint32_t id : ast_.list(n)) {
+            if (!plainName(NodeId(id))) continue;
             uint32_t net = netForDecl(NodeId(id), "net");
             if (net == kNone32) continue;
             HNet& hn = m_.nets[net];
@@ -904,7 +969,12 @@ class Analyzer {
           break;
         }
         case NodeKind::WireDecl:
+          if (c_.ts.kind(mainTok) != TK::KwReg && c_.ts.kind(mainTok) != TK::KwWire) {   // tri, wand, supply0, ...
+            unimplemented(n);
+            break;
+          }
           for (uint32_t id : ast_.list(n)) {
+            if (!plainName(NodeId(id))) continue;
             uint32_t net = netForDecl(NodeId(id), "signal");
             if (net == kNone32) continue;
             HNet& hn = m_.nets[net];
@@ -915,11 +985,33 @@ class Analyzer {
             hn.kind = c_.ts.kind(mainTok) == TK::KwReg ? NetKind::Reg : NetKind::Wire;
           }
           break;
-        case NodeKind::ParamDecl:
-          paramDecl(n);
+        case NodeKind::ParamGroup: {
+          // parameter and localparam alike; a type qualifier applies to every name of the group.
+          if (c_.ts.kind(mainTok) == TK::KwSpecparam) {
+            unimplemented(n);
+            break;
+          }
+          TK typeTok = TK::Eof;
+          for (uint32_t pc : ast_.list(n)) {
+            NodeId pn(pc);
+            if (ast_.kind(pn) == NodeKind::ParamDecl) {
+              paramDecl(pn, typeTok);
+            } else if (ast_.kind(pn) == NodeKind::Modifier && (c_.ts.kind(ast_.mainToken(pn)) == TK::KwReal || c_.ts.kind(ast_.mainToken(pn)) == TK::KwInteger ||
+                                                               c_.ts.kind(ast_.mainToken(pn)) == TK::KwString)) {
+              typeTok = c_.ts.kind(ast_.mainToken(pn));
+            } else {
+              unimplemented(pn);   // signed, a range, time, realtime
+            }
+          }
           break;
+        }
         case NodeKind::VarDecl:
+          if (c_.ts.kind(mainTok) != TK::KwInteger && c_.ts.kind(mainTok) != TK::KwReal) {   // time, realtime
+            unimplemented(n);
+            break;
+          }
           for (uint32_t id : ast_.list(n)) {
+            if (!plainName(NodeId(id))) continue;
             uint32_t tok = ast_.mainToken(NodeId(id));
             HVar v;
             v.name = sym(tok);
@@ -963,6 +1055,7 @@ class Analyzer {
         case NodeKind::ContinuousAssign: {
           // `assign w = e;` is a process whose body is one blocking drive of a wire.
           NodeId targetNode = ast_.lhsNode(n);
+          if (ast_.kind(targetNode) != NodeKind::Ident) unimplemented(targetNode);   // selects, concatenations
           Ctx c;
           c.mode = Ctx::Digital;
           HExprId value = toInt(expr(ast_.rhsNode(n), c));
@@ -985,7 +1078,8 @@ class Analyzer {
           break;
         }
         default:
-          break;   // PortList (handled above) and Error nodes
+          unimplemented(n);
+          break;
       }
     }
 
@@ -1163,7 +1257,7 @@ void resolveTokens(const TokenStream& ts, const SourceManager& sm, StringInterne
       case TokenKind::RealLiteral: return pool.getReal(parseNumber(text)).v;
       case TokenKind::StringLiteral:   // the value of a literal is the characters it denotes: escapes are resolved here, once
         return pool.getString(strings.intern(unescapeString(text.substr(1, text.size() >= 2 && text.back() == '"' ? text.size() - 2 : text.size() - 1)))).v;
-      default: return strings.intern(text).v;   // Identifier, SystemIdentifier, TickIdentifier
+      default: return strings.intern(identName(text)).v;   // Identifier (an escaped one without its backslash), SystemIdentifier, TickIdentifier
     }
   };
 

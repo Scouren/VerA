@@ -22,3 +22,11 @@ error[VA0902]: assigning a variable in a digital process is not implemented yet
    |
    = note: see README.md, "Where to change what"
 
+error[VA0902]: a system task in a digital process is not implemented yet
+  --> tests/dmir/unimplemented.v:11:5
+   |
+11 |     $display("q=%b", q);              //~ ERROR VA0902
+   |     ^^^^^^^^^^^^^^^^^^ the digital lowering cannot translate this yet
+   |
+   = note: see README.md, "Where to change what"
+

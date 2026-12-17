@@ -1,0 +1,19 @@
+//@ args: --eval=a=0,b=0
+// At a boundary bias the Jacobian holds neither an infinity nor a NaN. The slope of
+// sqrt is 0.5 / sqrt(x), infinite at x == 0: it counts as 0 unless sqrt(x) > 0. The
+// slope of pow(x, 0.5) at 0 is not finite either and is dropped; pow(x, y) with y == 1
+// keeps its slope of 1 at x == 0, where y * pow(x, y) / x would be 0 / 0; and the
+// exponent's slope pow(x, y) * ln(x) only exists for x > 0.
+`include "disciplines.vams"
+module guarded(a, b);
+  inout a, b;
+  electrical a, b;
+  parameter real half = 0.5;
+  parameter real one = 1.0;
+  analog begin
+    I(a) <+ sqrt(V(a));
+    I(b) <+ pow(V(b), half);
+    I(a, b) <+ pow(V(a, b), one);
+    I(a) <+ pow(V(a), 2.0 + V(b));
+  end
+endmodule

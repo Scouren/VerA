@@ -45,11 +45,45 @@ StringScan scanString(const char* p) {
   return StringScan{p, false};
 }
 
+const char* scanBased(const char* p) {
+  const char* q = p + 1;
+  if (*q == 's' || *q == 'S') ++q;
+  if (*q == '\0' || !std::strchr("bBoOdDhH", *q)) return nullptr;
+  char base = static_cast<char>(*q | 0x20);
+  ++q;
+  const char* digits = q;
+  while (*digits == ' ' || *digits == '\t' || *digits == '\n' || *digits == '\r' || *digits == '\f') ++digits;
+  // Only the digits of the base belong to the number: `1'b1?a:b` is `1'b1?` then `a`.
+  auto unknown = [](char c) { return c == 'x' || c == 'X' || c == 'z' || c == 'Z' || c == '?'; };
+  auto digit = [&](char c) {
+    if (c == '_') return true;
+    switch (base) {
+      case 'b': return c == '0' || c == '1' || unknown(c);
+      case 'o': return (c >= '0' && c <= '7') || unknown(c);
+      case 'd': return c >= '0' && c <= '9';
+      default: return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F') || unknown(c);
+    }
+  };
+  const char* end = digits;
+  if (base == 'd' && unknown(*end)) {   // decimal: one x or z digit, then underscores only
+    ++end;
+    while (*end == '_') ++end;
+  } else if (*end != '_') {             // a number does not start with an underscore
+    while (digit(*end)) ++end;
+  }
+  return end == digits ? q : end;   // no digits: the token is the base alone, and the parser reports it
+}
+
 uint32_t tokenLength(TokenKind k, const char* p) {
   const TokenInfo& ti = info(k);
   if (!ti.spelling.empty()) return static_cast<uint32_t>(ti.spelling.size());
   switch (k) {
-    case TokenKind::Identifier: return static_cast<uint32_t>(scanIdent(p) - p);
+    case TokenKind::Identifier: return static_cast<uint32_t>((*p == '\\' ? scanEscaped(p) : scanIdent(p)) - p);
+    case TokenKind::BasedLiteral: {
+      const char* e = scanBased(p);
+      return e ? static_cast<uint32_t>(e - p) : 1;
+    }
+    case TokenKind::UdpSymbol: return 1;
     case TokenKind::SystemIdentifier:
     case TokenKind::TickIdentifier: return static_cast<uint32_t>(scanIdent(p + 1) - p);
     case TokenKind::IntLiteral:
@@ -125,6 +159,15 @@ void lex(const SourceManager& sm, FileId file, const LexOptions& options, DiagSi
   // count: reserve once and write the two columns directly, with no capacity check.
   size_t candidates = 1;   // + Eof
   for (size_t i = 0; i <= n / 64; ++i) candidates += static_cast<size_t>(__builtin_popcountll(bm.starts[i]));
+  // The rows of a UDP table and the descriptors of `edge [...]` are lexed one character
+  // per token, so there a run of characters is more than one token: bound by the bytes.
+  bool perCharacter = text.find("table") != std::string_view::npos;   // the mode starts at `table`, with or without an `endtable`
+  for (size_t at = text.find("edge"); !perCharacter && at != std::string_view::npos; at = text.find("edge", at + 4)) {
+    size_t after = at + 4;
+    while (after < n && (text[after] == ' ' || text[after] == '\t' || text[after] == '\n' || text[after] == '\r')) ++after;
+    perCharacter = after < n && text[after] == '[' && (at == 0 || !isIdentChar(text[at - 1]));
+  }
+  if (perCharacter) candidates = n + 2;
   out.toks.reserve(static_cast<uint32_t>(candidates));
   TokenKind* const kinds = out.toks.col<RawTokens::Kind>();
   uint32_t* const offsets = out.toks.col<RawTokens::Offset>();
@@ -137,6 +180,14 @@ void lex(const SourceManager& sm, FileId file, const LexOptions& options, DiagSi
     return DiagSpan::source(SourceRange{sm.loc(file, static_cast<uint32_t>(b - base)), sm.loc(file, static_cast<uint32_t>(e - base))});
   };
 
+  // Between `table` and `endtable` (a UDP's state table, IEEE 1364-2005 8.1.6) the
+  // characters 0 1 x ? b r f p n * - are level and edge symbols, written with or
+  // without white space between them (`01:x`, `(01) 0`). There every letter and digit
+  // is one UdpSymbol token of its own, so `0x` is not a malformed number.
+  bool inUdpTable = false;
+  // The same holds for the edge descriptors of a timing check, `edge [01, 0x, x1]` (15.4):
+  // from an `edge` that is followed by `[` up to the `]`.
+  bool inEdgeList = false;
   const size_t lastWord = n / 64;
   size_t w = 0, tokenEnd = 0;   // tokenEnd: offset just past the previous token (or comment)
   uint64_t m = bm.starts[0];
@@ -164,11 +215,29 @@ void lex(const SourceManager& sm, FileId file, const LexOptions& options, DiagSi
       case CC_Space:   // never a token start; kept so the switch stays exhaustive
         ++p;
         continue;
-      case CC_Alpha:
+      case CC_Alpha: {
         p = identEnd(p);
-        add(keywordAt(start, static_cast<size_t>(p - start)), start);
+        TokenKind kw = keywordAt(start, static_cast<size_t>(p - start));
+        if ((inUdpTable && kw != TokenKind::KwEndtable) || inEdgeList) [[unlikely]] {
+          for (const char* q = start; q < p; ++q) add(TokenKind::UdpSymbol, q);
+          continue;
+        }
+        if (kw == TokenKind::KwTable) inUdpTable = true;
+        else if (kw == TokenKind::KwEndtable) inUdpTable = false;
+        else if (kw == TokenKind::KwEdge) {
+          const char* q = p;
+          while (*q == ' ' || *q == '\t' || *q == '\n' || *q == '\r') ++q;
+          inEdgeList = *q == '[';
+        }
+        add(kw, start);
         continue;
+      }
       case CC_Digit: {
+        if (inUdpTable || inEdgeList) [[unlikely]] {
+          p = identEnd(p);
+          for (const char* q = start; q < p; ++q) add(TokenKind::UdpSymbol, q);
+          continue;
+        }
         NumberScan n = scanNumber(p);
         p = n.end;
         if (!n.ok) [[unlikely]]
@@ -205,7 +274,33 @@ void lex(const SourceManager& sm, FileId file, const LexOptions& options, DiagSi
           p += p[1] == '\n' ? 2 : 3;
           continue;
         }
+        if (static_cast<uint8_t>(p[1]) > ' ' && static_cast<uint8_t>(p[1]) < 0x7F) {   // escaped identifier: \bus+index
+          p = scanEscaped(p);
+          add(TokenKind::Identifier, start);
+          continue;
+        }
         break;
+      case CC_Apos:
+        if (const char* e = scanBased(p)) {
+          p = e;
+          add(TokenKind::BasedLiteral, start);
+          // The digits can end inside a run of identifier characters (`'b12`, `'hFG`). The
+          // rest of that run has no bit in the index, so it is lexed here.
+          if (isIdentChar(*p) && isIdentChar(p[-1])) {
+            const char* rest = p;
+            if (kCharClass[static_cast<uint8_t>(*p)] == CC_Digit) {
+              NumberScan tail = scanNumber(p);
+              p = tail.end;
+              if (!tail.ok) diags.report(DiagId::LexBadNumber, range(rest, p)).arg(std::string_view(rest, static_cast<size_t>(p - rest))).label("not a valid number");
+              add(tail.isReal ? TokenKind::RealLiteral : TokenKind::IntLiteral, rest);
+            } else {
+              p = identEnd(p);
+              add(keywordAt(rest, static_cast<size_t>(p - rest)), rest);
+            }
+          }
+          continue;
+        }
+        [[fallthrough]];   // e.g. the `'{` of an assignment pattern, if tokens.def has it
       case CC_Punct: {
         if (*p == '/' && p[1] == '/') {
           p = lineEnd(p);
@@ -240,6 +335,7 @@ void lex(const SourceManager& sm, FileId file, const LexOptions& options, DiagSi
         bool matched = false;
         for (uint32_t i = kPunctTable.first[c], last = i + kPunctTable.count[c]; i < last; ++i)
           if ((word & kPunctTable.mask[i]) == kPunctTable.value[i]) {
+            if (kPunctTable.kinds[i] == TokenKind::RBracket) inEdgeList = false;
             add(kPunctTable.kinds[i], start);
             p += kPunctTable.length[i];
             matched = true;

@@ -1,0 +1,45 @@
+//@ args: --dump-after=autodiff
+//@ check: filecheck
+// The derivative of pow(x, y) is y * pow(x, y) / x: it reuses the power instead of
+// calling pow a second time for pow(x, y - 1). Three powers in the source, three in
+// the IR, whatever the number of unknowns. The quotient is guarded: a slope that is
+// not finite is dropped, and at x == 0 (where it is 0 / 0) the slope is 1 for an
+// exponent of 1 and 0 otherwise. Only the power whose exponent moves with the bias
+// pays for a logarithm.
+`include "disciplines.vams"
+module m(a, b, c);
+  inout a, b, c;
+  electrical a, b, c;
+  parameter real p = 1.5;
+  analog begin
+    I(a, b) <+ pow(V(a, b), p);
+    I(b, c) <+ V(b, c) ** 3.0;
+    I(a, c) <+ pow(p, V(a, c));
+  end
+endmodule
+// CHECK: %[[#]] = potential a, b
+// CHECK: %[[#]] = call pow, %[[#]], %[[#]]
+// CHECK-NEXT: = mul %[[#]], %[[#]]
+// CHECK-NEXT: = div %[[#]], %[[#]]
+// CHECK-NEXT: = call abs, %[[#]]
+// CHECK-NEXT: const inf
+// CHECK-NEXT: = lt %[[#]], %[[#]]
+// CHECK-NEXT: = select %[[#]], %[[#]], %0
+// CHECK-NEXT: = eq %[[#]], %[[#]]
+// CHECK-NEXT: = select %[[#]], %[[#]], %0
+// CHECK-NEXT: = select %[[#]], %[[#]], %[[#]]
+// CHECK-NOT: pow
+// CHECK: contrib_flow a, b
+// CHECK-NEXT: jac_resist @[[#]], a
+// CHECK-NEXT: jac_resist @[[#]], b
+// CHECK-NOT: pow
+// CHECK: = pow %[[#]], %[[#]]
+// CHECK-NOT: pow
+// CHECK: contrib_flow b, c
+// CHECK-NOT: pow
+// CHECK: = call pow, %[[#]], %[[#]]
+// CHECK-NEXT: = call ln, %[[#]]
+// CHECK-NOT: pow
+// CHECK: contrib_flow a, c
+// CHECK-NOT: pow
+// CHECK: ret

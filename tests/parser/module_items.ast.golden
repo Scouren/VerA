@@ -48,18 +48,24 @@
       (ident b)
       (ident c)
       (ident internal))
-    (param r
-      (real 1k)
-      (range #0
-        (int 0)
-        (inf)))
-    (param n
-      (int 2)
-      (range #3
-        (int 1)
-        (int 8)))
-    (param half
-      (real 0.5))
+    (params parameter
+      (modifier real)
+      (param r
+        (real 1k)
+        (range #0
+          (int 0)
+          (inf))))
+    (params parameter
+      (modifier integer)
+      (param n
+        (int 2)
+        (range #3
+          (int 1)
+          (int 8))))
+    (params localparam
+      (modifier real)
+      (param half
+        (real 0.5)))
     (var real
       (ident x)
       (ident y))

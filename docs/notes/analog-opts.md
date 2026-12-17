@@ -4,8 +4,10 @@ README-ready notes for the work on `src/ir`, `src/lower` and their tests. Six it
 the research report `optimizations.md` (its sections 2.1, 2.2, 3 + 2.12, 2.5, 2.11 and
 the front half of 2.6). Everything below was measured on the shared 2-core build
 machine (AVX-512 Xeon, GCC 13 `-O2`, LLVM 18), baseline and new binaries run
-alternately in the same session, best of several runs. Other builds were running on
-the machine for part of the session, so each table says how it was taken.
+alternately in the same session, best of several runs. Other agents' builds and fuzz
+runs loaded the machine for most of the session (load average 4 to 7 on 2 cores), so
+each table says when it was taken, and timings taken under load are not reported as
+results.
 
 ## What changed
 
@@ -150,7 +152,10 @@ milliseconds, taken before other builds started on the machine.
 Before, both stages grew about 4x for every doubling (quadratic); now about 2x
 (linear). At N = 25,600: lowering 45x faster, the passes 15x. The AMIR that lowering
 produces (`--passes=none --dump=amir`) is byte-identical to the baseline's for N = 800
-and N = 6,400.
+and N = 6,400. The table was taken while the machine was quiet, with the branch before
+its last refinements; the final binary, re-run under load, gave the same picture
+(N = 25,600: lowering 17 ms against 673 ms, the passes 65 ms against 966 ms in the same
+minute) and the same identical dumps.
 
 A second shape, one block of N statements followed by N/6 `if`s, is what the
 block-table reset is for (`clear()` of the value-numbering table costs its capacity, so
@@ -159,7 +164,18 @@ reset and 49 ms without, the passes 66 ms and 236 ms (baseline: 307 ms and 635 m
 the first shape the reset makes no difference.
 
 The standard benchmark (`vamsc-bench --lines 100000 --repeat 5 --codegen-lines 0`,
-5,000 small modules) must not get slower for this. FILL-BENCH
+5,000 small modules) must not get slower for this, and it did not:
+
+| | before | now | how taken |
+|---|---|---|---|
+| instructions executed, whole run at `--lines 4000 --repeat 1` (callgrind; independent of machine load) | 77.85 M | 78.17 M (+0.4 %) | final binary |
+| the same, summed over the lowering, builder, simplifier, autodiff and DCE functions | 28.2 M | 28.5 M (+1 %) | final binary |
+| lower, ms (three alternating runs, quiet machine) | 9.4, 10.3, 9.8 | 8.7, 10.6, 9.4 | branch state before the last two refinements (`Tangents::once`, flags through the simplifier) |
+| opt, ms (same runs) | 45.7, 40.0, 42.0 | 39.4, 41.5, 41.6 | same |
+
+Wall-clock runs of the final binary were all taken under load (both binaries read 60
+to 100 ms for `opt` in the same minute) and say nothing either way; the instruction
+counts are the comparison to trust.
 
 The first version of these changes was 15 to 20 % slower on it (a hash table per
 builder for five constants, a simplifier call that no longer inlined, slopes rebuilt
@@ -204,7 +220,49 @@ that existed before (kernels as the back end sees them, `--dump=kernel`):
 So making the simplifier exact cost nothing in the tangents; the five extra
 instructions are the new guards on `sqrt` and `pow`.
 
-FILL-RUNTIME
+Two more models, written for this measurement. `junction`: a depletion charge and two
+more powers whose exponents are parameters (`pow(1 - v/pj, 1 - mj)`), two unknowns.
+`quotients`: mobility-style quotients with bias-dependent denominators, four unknowns.
+
+| | before | now |
+|---|---|---|
+| `junction`: calls to `pow` in the kernel | 6 | 3 |
+| `quotients`: `div` in the AMIR kernel | 32 | 14 |
+| `quotients`: `fdiv` in optimised LLVM IR, `eval` / `eval_batch` | 17 / 32 | 7 / 14 |
+
+Run time, `./model --bench 3000000`, nanoseconds per instance, best of 6, baseline and
+new alternating. Taken in the one quiet stretch of the session, with executables built
+from the branch before its last compile-speed refinements (the derivative formulas have
+not changed since). Timings move by 10 to 20 % between runs on this machine even when
+it is quiet.
+
+| Model, options | scalar `eval`, before | now | `eval_batch` (8 lanes), before | now |
+|---|---|---|---|---|
+| `junction`, default | 43.9 | 47.8 | 17.7 | 14.8 |
+| `junction`, `--no-vector-math` | 86.2 | 48.5 | 116 | 73.2 |
+| `junction`, `--pack=off` | 84.4 | 43.5 | (27.5) | (10.9) |
+| `junction`, `-O0` | 48.6 | 41.4 | 17.0 | 12.7 |
+| `quotients`, default | 31.0 | 30.0 | 16.9 | 17.0 |
+
+What this says, including the parts that are not flattering:
+
+* The one-pow derivative halves the time wherever each `pow` is a call of its own:
+  without vector math, without packing, and (less) in the batch kernel.
+* In the default scalar kernel it measured 9 % slower on this model. The packer had put
+  the six powers of the old form into two libmvec calls (4 + 2 lanes); the three powers
+  of the new form are one 2-lane call and one scalar call, the same number of calls,
+  and each power now carries a divide and a few guard instructions. See "Limits".
+* The two `--pack=off` batch figures are in brackets because the batch kernel does not
+  depend on `--pack`, yet the baseline read 27.5 there against 17.7 in the default
+  build: that pair was disturbed and should not be quoted.
+* Fewer than half the divides made no measurable difference on `quotients`, in either
+  kernel. The instruction count is the same (200 before, 203 now: 18 divides became
+  multiplies and negations), and on this CPU the kernel is not bound by the divider.
+  The README's own diode measurement found the 8-lane kernel "dominated by divisions";
+  this model does not confirm that for 14 against 32.
+* Later attempts to repeat these runs, with the final binaries, were made under a load
+  average of 5 to 7 and read two to four times higher for both binaries; they are not
+  reported. The README diode table was not re-measured.
 
 ## The back-end half of the fused multiply-add (not done here: `src/backend` and `src/ir/codegen_prep.cpp` belong to another branch)
 
@@ -266,8 +324,8 @@ the one-rounding difference between a fused tangent and the interpreter passes.
   value).
 * `./check.sh --sanitize` and the CMake-free `./build.sh` were not run for this branch.
   Clang 18 compiles the changed files without warnings, and a Clang-built `vamsc`
-  produces byte-identical AMIR and kernel dumps for all 69 dumps of the analog tests
-  (instruction numbering does not depend on the C++ compiler).
+  produces byte-identical output for `--dump=amir` and `--dump=kernel` on all 34 analog
+  test sources (68 dumps; instruction numbering does not depend on the C++ compiler).
 
 ## Wanted from other owners
 

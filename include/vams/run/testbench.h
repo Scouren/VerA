@@ -1,0 +1,70 @@
+// The testbench a source file carries in its `//!` comment lines: the operating points
+// at which `vamsc --run` evaluates the model. The vocabulary is that of the VAMS
+// Conformance Suite (docs/conformance/README.md, "How the suite says what it expects").
+//
+// A directive is a line that, after trimming blanks, starts with `//!`. Lines are read
+// from the raw text of the root source file, before preprocessing. The first word is
+// the keyword; an unknown keyword is an error, so a typo cannot silently test nothing.
+#pragma once
+#include <expected>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "vams/ir/amir_machine.h"
+
+namespace vams {
+
+// An unknown named by a directive: `a`, `V(a)`, `x[a]` (the potential of a net),
+// `I(a,b)`, `I(a)` (the flow of a branch) or `I(<p>)` (the flow into a port).
+struct TbUnknown {
+  enum Kind : uint8_t { Potential, Flow, PortFlow } kind = Potential;
+  std::string a, b;        // b is empty for one-argument forms
+  std::string text;        // as written, for messages
+};
+struct TbBinding {
+  TbUnknown unknown;
+  std::vector<double> values;   // bias: one value; sweep, wave: a list
+  uint32_t line = 0;
+};
+struct TbParam {
+  std::string name;
+  std::vector<double> values;   // param: one value; psweep: a list
+  uint32_t line = 0;
+};
+enum class TbPrint : uint8_t { Residual, None };
+
+struct Testbench {
+  std::vector<TbParam> params, psweeps;
+  std::vector<TbBinding> biases, sweeps, waves;
+  // Sweep columns in source order (`sweep` and `psweep` interleaved): index into `sweeps`
+  // or, with the top bit set, into `psweeps`. The last column varies fastest.
+  std::vector<uint32_t> sweepOrder;
+  bool solve = false;
+  std::vector<double> times;            // empty: one point at t = 0
+  double temperature = 300.15;
+  bool analysisSet = false;
+  AnalysisKind analysis = AnalysisKind::Dc;
+  std::string analysisName;
+  std::vector<std::string> plusargs;
+  TbPrint print = TbPrint::Residual;
+  // Directives the runner does not implement yet (`noise`, `acdyn`, ...): each asserts
+  // something about the model, so a run that skipped one must not count as a pass.
+  std::vector<std::string> unsupported;
+  bool any = false;                     // the file has at least one testbench directive
+};
+
+struct TbError {
+  uint32_t line = 0;
+  std::string message;
+};
+
+// `source` is the text of the root file. Harness-only directives (`lrm`, `checks`,
+// `reject`, ...) are accepted and ignored.
+std::expected<Testbench, TbError> parseTestbench(std::string_view source);
+
+// "1.5", "1e-4", "2k", "100n": a C floating literal, or digits followed by one scale
+// factor of LRM 2.6.2 (T G M K k m u n p f a).
+bool parseTbNumber(std::string_view text, double& out);
+
+}  // namespace vams

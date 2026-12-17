@@ -168,13 +168,13 @@ void print(const Body& body, const Dialect& d, const DialectHooks& hooks, int in
       const Inst& inst = body.insts[i];
       const OpInfo& oi = d.info(inst.op);
       out += pad + "  ";
-      if (oi.flags & Pure) out += "%" + std::to_string(i) + " = ";
+      if (oi.flags & (Pure | Value)) out += "%" + std::to_string(i) + " = ";
       out += oi.mnemonic;
       bool first = true;
       for (int slot = 0; slot < 3; ++slot) {
         Operand kind = slot == 0 ? oi.a : slot == 1 ? oi.b : oi.c;
         uint32_t v = slot == 0 ? inst.a : slot == 1 ? inst.b : inst.c;
-        if (kind == Operand::X || (kind == Operand::O && v == kNone32)) continue;
+        if (kind == Operand::X || ((kind == Operand::O || kind == Operand::U) && v == kNone32)) continue;
         out += first ? " " : ", ";
         first = false;
         if (kind == Operand::V || kind == Operand::O) out += "%" + std::to_string(v);

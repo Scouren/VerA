@@ -87,4 +87,10 @@
             (call I
               (ident p)
               (ident n))
-            (int 2)))))))
+            (int 2)))
+        (task-enable
+          (call $strobe
+            (string "v=%g")
+            (ident v)))
+        (task-enable
+          (call $finish))))))

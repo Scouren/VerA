@@ -6,11 +6,3 @@ error[VA0902]: this analog operator is not implemented yet
   |
   = note: see README.md, "Where to change what"
 
-error[VA0902]: reading a flow (a current probe such as `I(a,b)` on the right-hand side) is not implemented yet
- --> tests/amir/unimplemented.va:9:22
-  |
-9 |     V(a, b) <+ 2.0 * I(a, b);         //~ ERROR VA0902
-  |                      ^^^^^^ the analog lowering cannot translate this yet
-  |
-  = note: see README.md, "Where to change what"
-

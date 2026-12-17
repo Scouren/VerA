@@ -1,0 +1,2 @@
+--- diagnostics ---
+tests/run/unknown_directive.va:4: error: unknown directive `//! biass`

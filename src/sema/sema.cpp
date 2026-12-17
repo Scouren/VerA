@@ -5,6 +5,7 @@
 
 #include "vams/ast/ast_views.h"
 #include "vams/sema/const_eval.h"
+#include "vams/sim/format.h"
 
 namespace vams {
 namespace {
@@ -429,9 +430,119 @@ class Analyzer {
       case NodeKind::Assign:
       case NodeKind::NonBlockingAssign:
         return assignStmt(n, c);
+      case NodeKind::TaskEnable:
+        return taskEnable(n, c);
       default:
         return addStmt(HStmtKind::Error, 0, 0, 0, n);
     }
+  }
+
+  // ---- system tasks (language-neutral: analog blocks and digital processes alike) --------
+  // EXTEND(systask): checks of a new system task's arguments go here.
+  HStmtId taskEnable(NodeId n, Ctx& c) {
+    NodeId call = ast_.lhsNode(n);
+    auto err = [&] { return addStmt(HStmtKind::Error, 0, 0, 0, n); };
+    if (ast_.kind(call) != NodeKind::Call) return err();
+    uint32_t tok = ast_.mainToken(call);
+    std::string_view name = text(tok);
+    std::span<const uint32_t> argNodes = ast_.list(call);
+    uint32_t found = c_.ts.kind(tok) == TK::SystemIdentifier ? findSysTask(name) : kNone32;
+    if (found == kNone32) {
+      auto d = c_.diags.report(DiagId::SemaUnknownSysTask, DiagSpan::token(tok));
+      d.arg(name).label("not a system task this compiler knows");
+      std::vector<std::string_view> names;
+      for (const SysTaskInfo& ti : kSysTasks) names.push_back(ti.spelling);
+      std::string guess = closest(name, names);
+      if (!guess.empty()) d.help("did you mean `" + guess + "`?");
+      for (uint32_t a : argNodes) expr(NodeId(a), c);   // still check the arguments
+      return err();
+    }
+    SysTask task = static_cast<SysTask>(found);
+    const SysTaskInfo& ti = info(task);
+    // LRM 9.2: the tables say which tasks exist in the analog and in the digital context.
+    bool analogContext = c.mode == Ctx::Analog;
+    if ((ti.context == SysTaskContext::Digital && analogContext) || (ti.context == SysTaskContext::Analog && !analogContext)) {
+      auto d = c_.diags.report(DiagId::SemaSysTaskContext, DiagSpan::token(tok));
+      d.arg(name).arg(analogContext ? "the analog context" : "the digital context")
+          .label(analogContext ? "this task exists only in digital processes" : "this task exists only in analog blocks");
+      if (ti.kind == SysTaskKind::Display && ti.radix != 'd')
+        d.help(std::string("print the value with a `%") + ti.radix + "` conversion of `" + std::string(name.substr(0, name.size() - 1)) + "` instead");
+      for (uint32_t a : argNodes) expr(NodeId(a), c);
+      return err();
+    }
+    std::vector<uint32_t> ids;
+    bool bad = false;
+    for (uint32_t a : argNodes) {
+      HExprId e = expr(NodeId(a), c);
+      bad = bad || isError(e);
+      ids.push_back(e.v);
+    }
+    if (argNodes.size() < ti.minArgs || argNodes.size() > ti.maxArgs) {
+      std::string want = ti.minArgs == ti.maxArgs ? std::to_string(ti.minArgs) : ti.maxArgs == 255 ? "at least " + std::to_string(ti.minArgs)
+                                                                                 : std::to_string(ti.minArgs) + " to " + std::to_string(ti.maxArgs);
+      c_.diags.report(DiagId::SemaArgCount, span(call)).arg(name).arg(want).arg(static_cast<long long>(argNodes.size())).label("wrong number of arguments");
+      return err();
+    }
+    if (bad) return err();
+    if (ti.kind == SysTaskKind::Display || ti.kind == SysTaskKind::Severity) {
+      // $fatal's first argument is its finish number, not something it prints.
+      size_t first = task == SysTask::Fatal && !ids.empty() && m_.type(HExprId(ids[0])) != Type::String ? 1 : 0;
+      if (!checkDisplayArgs(std::span<const uint32_t>(ids).subspan(first), false)) return err();
+    } else {
+      for (uint32_t id : ids)
+        if (!numeric(HExprId(id))) return err();
+    }
+    uint32_t x = static_cast<uint32_t>(m_.extra.size());
+    m_.extra.push_back(static_cast<uint32_t>(ids.size()));
+    m_.extra.insert(m_.extra.end(), ids.begin(), ids.end());
+    return addStmt(HStmtKind::SysTask, static_cast<uint32_t>(task), x, 0, n);
+  }
+
+  bool isStringLiteral(HExprId e) const { return e.valid() && m_.op(e) == HOp::Const && m_.type(e) == Type::String; }
+  std::string_view literalText(HExprId e) const { return c_.strings.str(c_.pool.value(InternId(m_.a(e))).s); }
+
+  // The argument list of a display task (LRM 9.4.1, 9.4.3): every string literal that no
+  // conversion consumed is a format string for the arguments after it. With
+  // `onlyFirstIsFormat` ($sformat, LRM 9.5.3) args[0] is the one format string.
+  // Checked here: every conversion has an argument, of a type it can display, and the
+  // specification itself is well formed. Returns false if something was reported.
+  bool checkDisplayArgs(std::span<const uint32_t> args, bool onlyFirstIsFormat) {
+    bool ok = true;
+    for (size_t i = 0; i < args.size();) {
+      HExprId a(args[i]);
+      bool format = a.valid() && isStringLiteral(a) && (!onlyFirstIsFormat || i == 0);
+      ++i;
+      if (!format) continue;
+      std::string_view fmt = literalText(a);
+      DiagSpan where = span(m_.nodeOf(a));
+      for (const FormatSpec& spec : parseFormat(fmt)) {
+        std::string written(fmt.substr(spec.begin, spec.end - spec.begin));
+        if (spec.conversion == '%' && written != "%%") {   // LRM 9.4.2, 1364 17.1.1.1
+          c_.diags.report(DiagId::SemaFormatSpec, where).arg(written).arg("`%%` prints one `%` and takes no flag, width or precision").label("in this format string");
+          ok = false;
+          continue;
+        }
+        if (!spec.consumes()) continue;
+        if (i >= args.size()) {   // LRM 9.4.3: "a corresponding expression argument shall be supplied after the string"
+          c_.diags.report(DiagId::SemaFormatMissingArg, where).arg(written).label("this format string has more conversions than arguments after it")
+              .note("every conversion except `%m`, `%l` and `%%` displays one argument");
+          return false;
+        }
+        HExprId operand(args[i++]);
+        if (!operand.valid() || isError(operand)) continue;
+        Type t = m_.type(operand);
+        const char* need = nullptr;
+        if (spec.isReal() && t == Type::String) need = "a number";
+        else if (spec.conversion == 'c' && t == Type::String) need = "an integer character code";
+        else if (spec.conversion == 's' && t == Type::Real) need = "a string";
+        if (need) {   // LRM 9.4.3
+          c_.diags.report(DiagId::SemaFormatType, span(m_.nodeOf(operand))).arg(written).arg(need).arg(std::string("a ") + typeName(t))
+              .label("this argument").secondary(where, "is displayed by `" + written + "` of this format string");
+          ok = false;
+        }
+      }
+    }
+    return ok;
   }
 
   HStmtId assignStmt(NodeId n, Ctx& c) {
@@ -921,8 +1032,8 @@ void resolveTokens(const TokenStream& ts, const SourceManager& sm, StringInterne
     switch (k) {
       case TokenKind::IntLiteral: return pool.getInt(static_cast<int64_t>(parseNumber(text))).v;
       case TokenKind::RealLiteral: return pool.getReal(parseNumber(text)).v;
-      case TokenKind::StringLiteral:
-        return pool.getString(strings.intern(text.substr(1, text.size() >= 2 && text.back() == '"' ? text.size() - 2 : text.size() - 1))).v;
+      case TokenKind::StringLiteral:   // the value of a literal is the characters it denotes: escapes are resolved here, once
+        return pool.getString(strings.intern(unescapeString(text.substr(1, text.size() >= 2 && text.back() == '"' ? text.size() - 2 : text.size() - 1)))).v;
       default: return strings.intern(text).v;   // Identifier, SystemIdentifier, TickIdentifier
     }
   };

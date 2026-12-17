@@ -16,12 +16,7 @@ template <class After, class Replace>
 void rebuildAmir(AmirModule& m, After&& after, Replace&& replace) {
   AmirModule old = std::move(m);
   m = AmirModule();
-  m.name = old.name;
-  m.stableId = old.stableId;
-  m.nets = old.nets;
-  m.params = old.params;
-  m.paramDefaults = old.paramDefaults;
-  m.numStates = old.numStates;
+  m.copyHeader(old);
 
   AmirBuilder nb(m, true);
   std::vector<uint32_t> remap(old.body.insts.size(), kNone32);
@@ -42,7 +37,10 @@ void rebuildAmir(AmirModule& m, After&& after, Replace&& replace) {
       else if (op == AOp::Const) id = nb.constant(old.consts[inst.a], inst.type);
       else if (uint32_t r = replace(nb, old, i, a, b, c); r != kNone32) id = r;
       else if (oi.flags & ir::Pure) id = nb.value(op, inst.type, a, b, c, old.body.origin[i]);
-      else id = nb.effect(op, a, b, c, old.body.origin[i]);
+      else {
+        id = nb.effect(op, a, b, c, old.body.origin[i]);
+        nb.inst(id).type = inst.type;   // an impure value (ir::Value) keeps its type
+      }
       remap[i] = id;
       after(nb, old, i, id, remap);
     }

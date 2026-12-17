@@ -112,6 +112,14 @@ void dumpStmt(const HModule& m, HStmtId s, int depth, const StringInterner& stri
       dumpExpr(m, HExprId(b), strings, pool, out);
       out += "\n";
       break;
+    case HStmtKind::SysTask:
+      out += ind + std::string(info(static_cast<SysTask>(a)).spelling) + "(";
+      for (uint32_t i = 0; i < m.extra[b]; ++i) {
+        if (i) out += ", ";
+        if (m.extra[b + 1 + i] != kNone32) dumpExpr(m, HExprId(m.extra[b + 1 + i]), strings, pool, out);
+      }
+      out += ")\n";
+      break;
     case HStmtKind::SignalAssign:
     case HStmtKind::SignalAssignNB:
       out += ind + "drive " + netName(m, a, strings) + (m.stmts.at<HModule::SKind>(s.v) == HStmtKind::SignalAssign ? " = " : " <= ");

@@ -7,7 +7,7 @@
 
 namespace vams {
 
-void lowerModuleToAmir(const HModule& h, const Ast& ast, const InternPool& pool, DiagSink& diags, AmirModule& out);
+void lowerModuleToAmir(const HModule& h, const Ast& ast, const InternPool& pool, const StringInterner& strings, DiagSink& diags, AmirModule& out);
 void lowerModuleToDmir(const HModule& h, const Ast& ast, const InternPool& pool, DiagSink& diags, DmirModule& out);
 
 }  // namespace vams

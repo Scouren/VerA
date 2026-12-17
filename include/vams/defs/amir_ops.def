@@ -6,8 +6,9 @@
 //   X none        V value (instruction id)       O optional value
 //   L block       R instruction reference (not a value use)
 //   K constant-table index   P parameter   N net or ground   B built-in
-//   S state slot  G signal (DMIR)
-// Flags: Pure (no side effect: may be merged and removed), Effect, Term (ends a block).
+//   S state slot  G signal (DMIR)  T system task  U raw flags  F branch-flow unknown
+// Flags: Pure (no side effect: may be merged and removed), Effect, Term (ends a block),
+//        Value (produces a value but is not pure: never merged, never removed).
 //
 // The first four rows are the control-flow core and must be identical, in this order,
 // in every dialect (a static_assert checks it): the generic verifier, printer, DCE and
@@ -53,4 +54,10 @@ AOP(ContribPotential, "contrib_potential", N, N, V, Effect)  // V(pos, neg) <+ v
 // Residual/Jacobian layer, produced by the autodiff pass:
 AOP(JacResist,        "jac_resist",        R, N, V, Effect)  // d(contribution R) / dV(net N), resistive part
 AOP(JacReact,         "jac_react",         R, N, V, Effect)  // ... reactive part (the tangent that went through ddt)
+// What the reference interpreter (src/ir/amir_eval.cpp, AmirMachine) executes and the
+// kernels of the back end do not compile yet (amirKernelGap names the first one found):
+AOP(FlowUnknown,      "flow",              F, X, X, Pure)    // the flow of a branch that is an unknown of the system (AmirModule::flows)
+AOP(FlowProbe,        "flow_probe",        N, N, X, Pure)    // I(pos, neg) of a flow source: everything contributed to the branch in this evaluation
+AOP(Arg,              "arg",               V, O, U, Pure)    // one cell of an argument list: value, the rest of the list, format class (ir/amir.h, argclass)
+AOP(SysTask,          "systask",           T, O, X, Effect)  // $strobe(...), $finish, ...: the task and its argument list
 #undef AOP

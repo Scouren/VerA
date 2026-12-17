@@ -46,6 +46,7 @@ NODE(IfElse,            "if-else",    N,  P,  false, lang::All)      // lhs = co
 NODE(Contribution,      "contrib",    N,  N,  false, lang::Analog)   // lhs = target; rhs = value
 NODE(Assign,            "assign",     N,  N,  false, lang::All)      // blocking `=`
 NODE(NonBlockingAssign, "nb-assign",  N,  N,  false, lang::Digital)  // `<=`
+NODE(TaskEnable,        "task-enable",N,  X,  false, lang::All)      // lhs = Call: `$strobe(...);` or a user task
 // ---- expressions
 NODE(Ident,             "ident",      X,  X,  true,  lang::All)
 NODE(IntLit,            "int",        X,  X,  true,  lang::All)

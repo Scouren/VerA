@@ -60,6 +60,8 @@ struct Options {
   std::string dump;             // one of kDumps
   PassOptions passes;
   std::string evalPoint;        // --eval=a=1.5,b=0
+  bool run = false;             // --run: execute the `//!` testbench on the reference interpreter
+  std::vector<std::pair<std::string, double>> runParams;   // --param name=value
   EmitKind emit = EmitKind::None;   // --emit=exe|lib|shared; none = check only, no output file
   CodegenOptions codegen;       // -O, --target-cpu, --vector-width, --pack, ...
   std::string simd;             // --simd: the compiler's own SIMD kernels (default: best for this CPU)

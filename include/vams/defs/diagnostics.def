@@ -8,7 +8,8 @@
 // * "warning-group" (warnings only) is what -W<group>, -Wno-<group> and
 //   -Werror=<group> refer to.
 // * Code ranges: 00xx lexer, 01xx preprocessor, 02xx parser, 03xx semantic analysis,
-//   04xx constant evaluation, 05xx elaboration, 09xx IR, 10xx driver.
+//   04xx constant evaluation, 05xx elaboration, 06xx-07xx analog language and system
+//   tasks, 09xx IR, 10xx driver.
 #ifndef DIAG
 #define DIAG(name, code, severity, stage, group, format)
 #endif
@@ -68,6 +69,13 @@ DIAG(ElabRecursiveInstance,     "VA0502", Error,   "elab",  "", "module `{0}` in
 DIAG(ElabUnknownParam,          "VA0503", Error,   "elab",  "", "module `{0}` has no parameter `{1}`")
 DIAG(ElabPortCount,             "VA0504", Error,   "elab",  "", "instance `{0}` connects {1} port(s), but module `{2}` has {3}")
 DIAG(ElabNoTop,                 "VA0505", Warning, "elab",  "no-top", "no top-level module found")
+
+// 06xx, 07xx: rules of the analog language and of the system tasks (each doc names its LRM clause).
+DIAG(SemaUnknownSysTask,        "VA0600", Error,   "sema",  "", "unknown system task `{0}`")
+DIAG(SemaSysTaskContext,        "VA0601", Error,   "sema",  "", "system task `{0}` cannot be called from {1}")
+DIAG(SemaFormatMissingArg,      "VA0602", Error,   "sema",  "", "conversion `{0}` has no argument to display")
+DIAG(SemaFormatType,            "VA0603", Error,   "sema",  "", "conversion `{0}` displays {1}, but its argument is {2}")
+DIAG(SemaFormatSpec,            "VA0604", Error,   "sema",  "", "`{0}` is not a valid format specification: {1}")
 
 DIAG(IrVerifyFailed,            "VA0901", Fatal,   "lower", "", "internal error: {0} failed verification after `{1}`: {2}")
 DIAG(Unimplemented,             "VA0902", Error,   "lower", "", "{0} is not implemented yet")

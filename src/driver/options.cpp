@@ -25,6 +25,9 @@ std::string usageText() {
       "\n  --dump-after=<pass>    print the AMIR right after a pass\n"
       "  --verify-each          verify the IR after every stage and pass\n"
       "  --eval=<n=v,...>       evaluate the analog model at net potentials / parameter values\n"
+      "  --run                  run the testbench in the source's `//!` lines on the reference\n"
+      "                         interpreter and print its transcript (docs/notes/lang-analog.md)\n"
+      "  --param <name>=<v>     with --run: override a parameter of the top module (a plain number)\n"
       "  -j <n>                 worker threads (0 = one per core)\n"
       "  --watch                recompile incrementally whenever an input changes\n"
       "  --simd=<set>           SIMD kernels the compiler itself runs on: scalar | sse2 | avx2 | avx512\n"
@@ -146,6 +149,16 @@ std::expected<Options, std::string> parseArgs(std::span<const std::string> args,
     else if (value("-j", nullptr, v)) o.jobs = static_cast<unsigned>(std::strtoul(v.c_str(), nullptr, 10));
     else if (value(nullptr, "--top", v)) o.top = v;
     else if (value(nullptr, "--eval", v)) o.evalPoint = v;
+    else if (a == "--run") o.run = true;
+    else if (value(nullptr, "--param", v)) {
+      // The value is a plain number: a scale factor such as `4k` is source syntax (LRM 2.6.2).
+      size_t eq = v.find('=');
+      char* end = nullptr;
+      double number = eq == std::string::npos ? 0.0 : std::strtod(v.c_str() + eq + 1, &end);
+      if (eq == std::string::npos || eq == 0 || end == v.c_str() + eq + 1 || *end != 0)
+        return std::unexpected("--param expects <name>=<number>, got `" + v + "`");
+      o.runParams.emplace_back(v.substr(0, eq), number);
+    }
     else if (value(nullptr, "--explain", v)) o.explain = v;
     else if (value(nullptr, "--error-limit", v)) o.diag.errorLimit = static_cast<uint32_t>(std::strtoul(v.c_str(), nullptr, 10));
     else if (a == "--freeze-params") o.codegen.freezeParams = true;
@@ -215,6 +228,12 @@ std::expected<Options, std::string> parseArgs(std::span<const std::string> args,
       if (d.name == o.dump) o.stopAfter = d.stage;
   if (!o.passes.dumpAfter.empty() && !o.stopAfterSet) o.stopAfter = Stage::Opt;
   if (!o.evalPoint.empty() && !o.stopAfterSet) o.stopAfter = Stage::Opt;
+  // --run interprets the AMIR as lowering produced it: the oracle does not depend on the optimizer.
+  if (o.run) {
+    if (o.emit != EmitKind::None) return std::unexpected("--run and --emit cannot be combined");
+    if (!o.stopAfterSet) o.stopAfter = Stage::Lower;
+  }
+  if (!o.runParams.empty() && !o.run) return std::unexpected("--param needs --run");
   return o;
 }
 

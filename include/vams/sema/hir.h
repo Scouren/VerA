@@ -11,6 +11,7 @@
 #include "vams/ast/ast.h"
 #include "vams/base/intern_pool.h"
 #include "vams/sema/builtins.h"
+#include "vams/sema/systasks.h"
 
 namespace vams {
 
@@ -127,6 +128,7 @@ enum class HStmtKind : uint8_t {
   Assign,          // a = VarId, b = value
   SignalAssign,    // a = NetId, b = value            (blocking `=`)
   SignalAssignNB,  // a = NetId, b = value            (non-blocking `<=`)
+  SysTask,         // a = SysTask, b = extra index of [n, argument exprs...] (kNone32 = an omitted argument)
 };
 
 struct HModule {

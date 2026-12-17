@@ -6,6 +6,5 @@ module m(a, b);
   electrical a, b;
   analog begin
     I(a, b) <+ idt(V(a, b));          //~ ERROR VA0902
-    V(a, b) <+ 2.0 * I(a, b);         //~ ERROR VA0902
   end
 endmodule

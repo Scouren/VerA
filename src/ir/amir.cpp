@@ -55,10 +55,21 @@ uint32_t AmirBuilder::constant(double v, Type type) {
   return b_.emit(static_cast<uint8_t>(AOp::Const), type, index);
 }
 
+uint32_t AmirBuilder::stringConstant(std::string_view text) {
+  uint32_t index = kNone32;
+  for (uint32_t i = 0; i < m_.strings.size() && index == kNone32; ++i)
+    if (m_.strings[i] == text) index = i;
+  if (index == kNone32) {
+    index = static_cast<uint32_t>(m_.strings.size());
+    m_.strings.emplace_back(text);
+  }
+  return constant(static_cast<double>(index), Type::String);
+}
+
 bool AmirBuilder::isConst(uint32_t id, double* v) const {
   if (id == kNone32 || id >= m_.body.insts.size()) return false;
   const ir::Inst& i = m_.body.insts[id];
-  if (static_cast<AOp>(i.op) != AOp::Const) return false;
+  if (static_cast<AOp>(i.op) != AOp::Const || i.type == Type::String) return false;   // a string constant is not a number to fold
   if (v) *v = m_.consts[i.a];
   return true;
 }
@@ -108,6 +119,18 @@ uint32_t AmirBuilder::value(AOp op, Type type, uint32_t a, uint32_t b, uint32_t 
 
 namespace {
 
+// A string constant as it is printed in a dump: quoted, with the escapes of a literal.
+std::string quoteString(std::string_view s) {
+  std::string out = "\"";
+  for (char c : s) {
+    if (c == '\n') out += "\\n";
+    else if (c == '\t') out += "\\t";
+    else if (c == '"' || c == '\\') (out += '\\') += c;
+    else out += c;
+  }
+  return out + "\"";
+}
+
 ir::DialectHooks amirHooks(const AmirModule& m, const StringInterner* strings) {
   ir::DialectHooks hooks;
   hooks.limit = [&m](Operand k) -> uint32_t {
@@ -117,12 +140,23 @@ ir::DialectHooks amirHooks(const AmirModule& m, const StringInterner* strings) {
       case Operand::N: return static_cast<uint32_t>(m.nets.size());
       case Operand::B: return static_cast<uint32_t>(kNumBuiltins);
       case Operand::S: return m.numStates;
+      case Operand::T: return static_cast<uint32_t>(kNumSysTasks);
+      case Operand::F: return static_cast<uint32_t>(m.flows.size());
       default: return kNone32;
     }
   };
-  hooks.print = [&m, strings](Operand k, uint32_t v, const ir::Inst&, std::string& out) {
+  hooks.print = [&m, strings](Operand k, uint32_t v, const ir::Inst& inst, std::string& out) {
     switch (k) {
-      case Operand::K: out += formatReal(m.consts[v]); break;
+      case Operand::K:
+        if (inst.type == Type::String) out += quoteString(m.strings[static_cast<size_t>(m.consts[v])]);
+        else out += formatReal(m.consts[v]);
+        break;
+      case Operand::T: out += std::string(kSysTasks[v].spelling); break;
+      case Operand::F: {
+        auto net = [&](uint32_t n) { return n == kNone32 ? std::string("gnd") : std::string(strings->str(m.nets[n])); };
+        out += "I(" + net(m.flows[v].pos) + ", " + net(m.flows[v].neg) + ")";
+        break;
+      }
       case Operand::P: out += std::string(strings->str(m.params[v])); break;
       case Operand::N: out += v == kNone32 ? std::string("gnd") : std::string(strings->str(m.nets[v])); break;
       case Operand::B: out += std::string(kBuiltins[v].spelling); break;
@@ -156,6 +190,8 @@ uint64_t fingerprint(const AmirModule& m) {
   uint64_t h = ir::fingerprint(m.body);
   h = hashBytes(m.consts.data(), m.consts.size() * sizeof(double), h);
   h = hashBytes(m.paramDefaults.data(), m.paramDefaults.size() * sizeof(double), h);
+  for (const std::string& s : m.strings) h = hashBytes(s.data(), s.size(), hashCombine(h, s.size()));
+  for (const AmirModule::FlowBranch& f : m.flows) h = hashCombine(h, (uint64_t(f.pos) << 32) ^ (uint64_t(f.neg) << 1) ^ f.probeOnly);
   return hashCombine(h, (uint64_t(m.numStates) << 32) | m.nets.size());
 }
 

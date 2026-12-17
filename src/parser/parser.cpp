@@ -516,6 +516,12 @@ class Parser {
         }
         break;
       }
+      case TK::SystemIdentifier: {   // `$strobe(...);`: a system task enable
+        uint32_t call = parsePrimary();
+        expectSemi();
+        result = addNode(NodeKind::TaskEnable, t, call);
+        break;
+      }
       case TK::Semi: {   // empty statement
         advance();
         size_t m = mark();

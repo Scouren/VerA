@@ -149,6 +149,12 @@ struct Tangents {
       case AOp::ContribPotential:
       case AOp::JacResist:
       case AOp::JacReact:
+      // Interpreter-only ops (amirKernelGap): the kernels do not compile them, and the
+      // reference interpreter differentiates them itself, so nothing is emitted here.
+      case AOp::FlowUnknown:
+      case AOp::FlowProbe:
+      case AOp::Arg:
+      case AOp::SysTask:
       case AOp::Count_:
       case AOp::None_:
         return kNone32;

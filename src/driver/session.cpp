@@ -337,7 +337,7 @@ struct ModuleAmirQ {
     AmirResult r;
     if (!h.exists || h.hasErrors || s.language == Language::Verilog) return r;
     DiagSink sink(&s.options.diag);
-    lowerModuleToAmir(h.module, astUntracked(db, s.root.v), s.pool, sink, r.module);
+    lowerModuleToAmir(h.module, astUntracked(db, s.root.v), s.pool, s.strings, sink, r.module);
     if (!sink.hasErrors()) runPasses(r.module, s.options.passes, s.strings, sink, &r.passDump);
     r.diags = sink.take();
     r.fp = hashCombine(vams::fingerprint(r.module), hashDiagnostics(r.diags));

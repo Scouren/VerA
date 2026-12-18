@@ -84,6 +84,7 @@ PUNCT(AttrClose,  "*)")
 PUNCT(EqGt,       "=>")
 PUNCT(StarGt,     "*>")
 PUNCT(AndAndAnd,  "&&&")
+PUNCT(AposBrace,  "'{")       // an assignment pattern (Verilog-AMS 4.2.14)
 
 // Keywords must stay contiguous (the lexer relies on it; a static_assert checks it).
 // Verilog (IEEE 1364) keywords: reserved in all three languages.

@@ -78,13 +78,44 @@ struct HRange {
     return (loInclusive ? v >= lo : v > lo) && (hiInclusive ? v <= hi : v < hi);
   }
 };
+// One dimension of an array: `[left:right]`.
+struct HDim {
+  int64_t left = 0, right = 0;
+  uint32_t count() const { return static_cast<uint32_t>((left > right ? left - right : right - left) + 1); }
+  bool descending() const { return left > right; }
+  // The position of index i in this dimension (0 = the left bound), or -1 if i is outside it.
+  int64_t cell(int64_t i) const {
+    int64_t k = descending() ? left - i : i - left;
+    return k >= 0 && k < static_cast<int64_t>(count()) ? k : -1;
+  }
+};
+// One `from` or `exclude` interval of a parameter (LRM 3.4.2); `exclude v` is [v:v].
+struct HValueRange {
+  bool exclude = false;
+  HRange r;
+};
 struct HParam {
   Symbol name;
   Type type = Type::Real;
-  HExprId init;
-  HRange range;
-  ConstValue value;   // default value, evaluated by sema
+  HExprId init;       // invalid for an array parameter (see elems)
+  HRange range;       // the first `from` interval (what the OSDI table can express)
+  ConstValue value;   // default value, evaluated by sema (an array: its first element)
   NodeId node, rangeNode;
+  // Every value-range clause in source order, and the string sets of `from '{...}` /
+  // `exclude '{...}` (a string parameter).
+  std::vector<HValueRange> ranges;
+  std::vector<Symbol> fromStrings, excludeStrings;
+  bool fromStringSet = false;
+  // An array parameter `parameter real p[0:3] = '{...}` (LRM 3.4.4): its dimensions and
+  // its elements, row-major (each a constant expression over the parameters before it).
+  std::vector<HDim> dims;
+  std::vector<HExprId> elems;
+  std::vector<ConstValue> values;
+  bool isArray() const { return !dims.empty(); }
+  bool hasConstraints() const { return !ranges.empty() || fromStringSet || !excludeStrings.empty(); }
+  // True if v satisfies every value-range clause: inside one `from` (if there is any) and
+  // inside no `exclude`.
+  bool allows(const ConstValue& v) const;
 };
 struct HVar {
   Symbol name;
@@ -93,10 +124,14 @@ struct HVar {
   bool read = false;
   // An array `real x[left:right]` has `count` elements; element i is cell
   // (descending ? left - i : i - left). A scalar has count 1.
+  // A multi-dimensional array keeps its dimensions in `dims` and is stored row-major as
+  // left = 0, ascending, count = the product (sema computes the flat cell index).
   bool isArray = false, descending = false;
   int64_t left = 0;
   uint32_t count = 1;
+  std::vector<HDim> dims;           // the declared dimensions of an array (one or more)
   ConstValue init;                  // `real x = 1.0;`: the value before the first assignment (type Error = none)
+  std::vector<ConstValue> inits;    // `real x[0:1] = '{1, 2};`: per cell (empty: `init` for every cell)
   uint32_t function = kNone32;      // the analog function that owns it (formals, locals, the result), else kNone32
 };
 // An analog function (LRM 4.7). Its variables are entries of HModule::vars; a call is
@@ -204,6 +239,7 @@ void dumpExpr(const HModule& m, HExprId e, const StringInterner& strings, const 
 void dumpParamValues(const HModule& m, const StringInterner& strings, std::string& out);   // --dump=consts
 std::string formatConst(const ConstValue& v, const StringInterner& strings);
 std::string formatRange(const HRange& r);
+std::string formatRanges(const HParam& p, const StringInterner& strings);   // every value-range clause of p, as written
 // Position-sensitive fingerprint: the dump plus the token position of every node the
 // module refers to, so equal fingerprints imply cached diagnostics still point right.
 uint64_t fingerprint(const HModule& m, const Ast& ast, const StringInterner& strings, const InternPool& pool);

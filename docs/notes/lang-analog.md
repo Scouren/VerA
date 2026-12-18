@@ -56,6 +56,54 @@ backward Euler, accept. An event located inside a step (`retryAt`, from a `cross
 own tolerances) inserts a point: `--- point N: crossing located at T ---`, the held
 unknowns interpolated linearly, then the grid time again (16 levels at most).
 
+## Arrays and assignment patterns (lang-analog2)
+
+* `'{a, b}` and `'{n{a, b}}` (token `AposBrace`, AST `AssignPattern` / `PatternRepeat`,
+  Verilog-A and AMS only) are array values. Sema flattens every array value row-major
+  (`ArrayVal`) and checks its shape against the destination (VA0628); a pattern anywhere
+  a single value is expected is VA0628 too. No HIR operation carries an array: whole-array
+  assignment becomes one `AssignIndex` per cell (through temporaries), an array argument
+  of an analog function one actual per cell (`UserCall` extra = one entry per cell of each
+  formal, in order), an initialiser per-cell constants (`HVar::inits`).
+* Parameter arrays (`parameter real p[0:3] = '{...}`, LRM 3.4.4; a type is required):
+  `HParam::dims/elems/values`. An element with constant indices is its own expression; a
+  run-time index selects among the elements (0 outside). The array keeps one AMIR
+  parameter slot (its first element), which the card cannot set yet.
+* Multi-dimensional variables: `HVar::dims`, stored row-major from 0; sema computes the
+  flat cell (-1 if any index is outside its dimension).
+* Value ranges (LRM 3.4.2): any number of `from` / `exclude` intervals, `exclude value`,
+  and string sets `from '{"a"}` / `exclude '{""}` (`HParam::ranges`, `fromStrings`,
+  `excludeStrings`, `allows()`; VA0629 for a set of numbers or an interval on a string).
+  AST: `ParamDecl.rhs` is a single `ParamRange` (one `from` interval, as before) or a
+  `ParamSpec` list (dimensions `Range`, `ParamRange` with flag bit 2 = exclude,
+  `ParamValueSet`).
+* Parser/lexer changes (the digital track's files, minimal): `tokens.def` `'{`;
+  `parser_expr.cpp` `parseAssignPattern`; `parser_decl.cpp` `parseParamAssignment`
+  (dimensions, several ranges). For the hierarchy flattener: a parameter declaration can
+  now have dimensions between its name and `=` (flatten.cpp assumes `name =`).
+
+### For the back end (arrays)
+
+| op | change |
+|---|---|
+| `load M, index` | an index outside the variable reads the element type's default (0, or the empty string) with tangent 0; no longer a run failure (IEEE 1800 7.4.6, which LRM 5.7 adopts) |
+| `store M, index, v` | an index outside the variable is dropped |
+| `param_check P, ok` | `ok` is now the full value-range condition (one `from` of several, no `exclude`, string sets compared with `eq` on strings) |
+
+## Laplace and Z filters (lang-analog2)
+
+`laplace_zp/zd/np/nd` and `zi_zp/zd/np/nd` (LRM 4.5.11, 4.5.12) are class `AnalogOp`
+builtins. Sema takes arguments 2 and 3 as arrays (`'{...}`, an array parameter or
+variable; a scalar or a concatenation is VA0628) and checks them (VA0622/VA0624: only a
+zero vector may be null; root vectors hold (re, im) pairs and every complex root its
+conjugate; a denominator is not zero, a Z denominator's first coefficient not zero;
+T > 0, tau >= 0; an explicit tau of 0 directly in a contribution is VA0625). The HIR call
+then carries the vectors flattened: `x, n1, v1..., n2, v2..., rest`.
+
+| op | meaning | state | implemented by |
+|---|---|---|---|
+| `callop laplace_* / zi_*, args, S` | the filter; args as above (doubles; an omitted control NaN) | `hist`: the transfer function sampled at the first point of the analysis (`acc->valid == 0`; LRM 4.5.14), then the filter's state | `vams_op_laplace_zp` ... `vams_op_zi_nd` (src/sim/filters.cpp). Laplace: common powers of s cancelled, controllable canonical states stepped by the trapezoidal rule (polynomial part of an improper H: trapezoidal differentiators); a static solve gives H(0) u (0 for a pole at s = 0) and seeds the steady state. Z: samples at t0 + kT (eps 1e-9 T) taken at the first evaluation at or after them with the input of that evaluation, output held or ramped linearly over tau from the value it had; a static solve gives H(1) u. partials[0] = dy/dx; the coefficients have partial 0 |
+
 ## For the back end
 
 AMIR ops that only the interpreter executes today (`amirKernelGap` names the first one a

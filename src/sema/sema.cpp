@@ -6,6 +6,7 @@
 #include <functional>
 #include <limits>
 #include <optional>
+#include <unordered_set>
 
 #include "vams/ast/ast_views.h"
 #include "vams/sema/const_eval.h"
@@ -123,22 +124,17 @@ class Analyzer {
     for (uint32_t ch : ast_.list(d)) {
       NodeId cn(ch);
       if (ast_.kind(cn) == NodeKind::Range) {
-        if (v.isArray) {   // EXTEND: arrays of more than one dimension
-          unimplemented(cn);
-          continue;
-        }
-        HExprId le = toInt(expr(ast_.lhsNode(cn), cc)), re = toInt(expr(ast_.rhsNode(cn), cc));
-        ConstValue l, r;
-        if (constValue(le, l) && constValue(re, r)) {
-          int64_t n = (l.i > r.i ? l.i - r.i : r.i - l.i) + 1;
-          if (n > (1 << 20)) {
-            c_.diags.report(DiagId::SemaArrayBounds, span(cn)).arg(str(v.name)).arg("it would have " + std::to_string(n) + " elements").label("too large");
-            continue;
-          }
-          v.isArray = true;
-          v.left = l.i;
-          v.descending = l.i > r.i;
-          v.count = static_cast<uint32_t>(n);
+        HDim dim;
+        if (constDim(cn, dim)) v.dims.push_back(dim);
+        else v.dims.push_back(HDim{});   // keeps the rank; the error is reported
+        setArrayShape(v, cn);
+      } else if (v.isArray) {   // real x[0:2] = '{1, 2, 3};
+        ArrayVal a = arrayValue(cn, cc);
+        if (!fitArray(a, v.type, shapeOf(v.dims), cn, "variable `" + str(v.name) + "`")) continue;
+        v.inits.clear();
+        for (HExprId e : a.elems) {
+          ConstValue iv;
+          v.inits.push_back(constValue(e, iv) ? convertConst(iv, v.type) : ConstValue{});
         }
       } else {
         HExprId init = toType(expr(cn, cc), v.type);
@@ -146,6 +142,265 @@ class Analyzer {
         if (constValue(init, iv)) v.init = convertConst(iv, v.type);
       }
     }
+  }
+  // The bounds of one dimension `[left:right]`: constant integers (VA0616 otherwise).
+  bool constDim(NodeId range, HDim& out) {
+    Ctx cc;
+    cc.mode = Ctx::Constant;
+    HExprId le = toInt(expr(ast_.lhsNode(range), cc)), re = toInt(expr(ast_.rhsNode(range), cc));
+    ConstValue l, r;
+    if (!constValue(le, l) || !constValue(re, r)) return false;
+    out = HDim{l.i, r.i};
+    return true;
+  }
+  // After a dimension was added: the flat storage of the array (one dimension keeps its
+  // bounds; several are stored row-major from 0).
+  void setArrayShape(HVar& v, NodeId where) {
+    uint64_t n = 1;
+    for (const HDim& d : v.dims) n *= d.count();
+    if (n > (1u << 20)) {
+      c_.diags.report(DiagId::SemaArrayBounds, span(where)).arg(str(v.name)).arg("it would have " + std::to_string(n) + " elements").label("too large");
+      v.dims.back() = HDim{};
+      n = 1;
+      for (const HDim& d : v.dims) n *= d.count();
+    }
+    v.isArray = true;
+    v.count = static_cast<uint32_t>(n);
+    if (v.dims.size() == 1) {
+      v.left = v.dims[0].left;
+      v.descending = v.dims[0].descending();
+    } else {
+      v.left = 0;
+      v.descending = false;
+    }
+  }
+
+  // ---- arrays as values (LRM 3.2, 3.4.4, 4.2.14) ---------------------------------------------
+  // An array value: an assignment pattern, an array variable or an array parameter,
+  // flattened row-major, with its shape (elements per dimension, outermost first).
+  struct ArrayVal {
+    bool ok = false;
+    std::vector<HExprId> elems;
+    std::vector<uint32_t> shape;
+  };
+  static std::vector<uint32_t> shapeOf(const std::vector<HDim>& dims) {
+    std::vector<uint32_t> s;
+    for (const HDim& d : dims) s.push_back(d.count());
+    return s;
+  }
+  static std::string shapeText(const std::vector<uint32_t>& s) {
+    std::string t;
+    for (uint32_t k : s) t += (t.empty() ? "" : "x") + std::to_string(k);
+    return t;
+  }
+  bool isPattern(NodeId n) const { return ast_.kind(n) == NodeKind::AssignPattern || ast_.kind(n) == NodeKind::PatternRepeat; }
+  void arrayError(NodeId n, const std::string& what, const char* label) { c_.diags.report(DiagId::SemaArrayValue, span(n)).arg(what).label(label); }
+
+  ArrayVal arrayValue(NodeId n, Ctx& c) {
+    n = unwrap(n);
+    ArrayVal out;
+    switch (ast_.kind(n)) {
+      case NodeKind::Error: return out;
+      case NodeKind::AssignPattern: {
+        std::span<const uint32_t> kids = ast_.list(n);
+        bool ok = true, nested = false, scalar = false;
+        std::vector<uint32_t> sub;
+        for (uint32_t k : kids) {
+          NodeId kn = unwrap(NodeId(k));
+          if (isPattern(kn)) {
+            ArrayVal inner = arrayValue(kn, c);
+            if (!inner.ok) {
+              ok = false;
+              continue;
+            }
+            if (scalar || (nested && inner.shape != sub)) {
+              arrayError(kn, "the elements of an assignment pattern must all be values, or all be patterns of one shape", "this one differs");
+              ok = false;
+              continue;
+            }
+            nested = true;
+            sub = inner.shape;
+            out.elems.insert(out.elems.end(), inner.elems.begin(), inner.elems.end());
+          } else {
+            if (nested) {
+              arrayError(kn, "the elements of an assignment pattern must all be values, or all be patterns of one shape", "this one differs");
+              ok = false;
+              continue;
+            }
+            scalar = true;
+            HExprId e = expr(kn, c);
+            if (isError(e)) ok = false;
+            out.elems.push_back(e);
+          }
+        }
+        out.shape.push_back(static_cast<uint32_t>(kids.size()));
+        out.shape.insert(out.shape.end(), sub.begin(), sub.end());
+        out.ok = ok;
+        return out;
+      }
+      case NodeKind::PatternRepeat: {   // '{n{a, b}}: the list n times
+        Ctx cc;
+        cc.mode = Ctx::Constant;
+        HExprId count = toInt(expr(ast_.lhsNode(n), cc));
+        ConstValue cv;
+        ArrayVal inner = arrayValue(ast_.rhsNode(n), c);
+        if (!constValue(count, cv) || !inner.ok) return out;
+        if (cv.i < 1 || cv.i * static_cast<int64_t>(inner.elems.size()) > (1 << 20)) {
+          arrayError(ast_.lhsNode(n), "the replication count of an assignment pattern is " + std::to_string(cv.i), "must be a positive constant of sensible size");
+          return out;
+        }
+        out.shape = inner.shape;
+        out.shape[0] *= static_cast<uint32_t>(cv.i);
+        for (int64_t k = 0; k < cv.i; ++k) out.elems.insert(out.elems.end(), inner.elems.begin(), inner.elems.end());
+        out.ok = true;
+        return out;
+      }
+      case NodeKind::Ident: {
+        uint32_t tok = ast_.mainToken(n);
+        const Entity* e = scope_.find(sym(tok));
+        if (e && e->kind == Entity::Param && m_.params[e->index].isArray()) {
+          const HParam& p = m_.params[e->index];
+          out.elems = p.elems;
+          out.shape = shapeOf(p.dims);
+          out.ok = true;
+          return out;
+        }
+        if (e && e->kind == Entity::Var && m_.vars[e->index].isArray) {
+          if (c.mode == Ctx::Constant) {
+            c_.diags.report(DiagId::ConstNotConstant, span(n)).arg("variable `" + str(m_.vars[e->index].name) + "`").label("its value is only known during simulation");
+            return out;
+          }
+          if (c.function != kNone32 && m_.vars[e->index].function != c.function) {   // LRM 4.7.1
+            c_.diags.report(DiagId::SemaFunctionScope, DiagSpan::token(tok)).arg("variable").arg(text(tok)).label("declared in the module, outside the function");
+            return out;
+          }
+          HVar& v = m_.vars[e->index];
+          v.read = true;
+          for (uint32_t k = 0; k < v.count; ++k) out.elems.push_back(add(HOp::VarIndex, v.type, e->index, cellIndexExpr(v, k, n).v, n));
+          out.shape = shapeOf(v.dims);
+          out.ok = true;
+          return out;
+        }
+        if (!e) {
+          unknownName("array", tok);
+          return out;
+        }
+        break;
+      }
+      default:
+        break;
+    }
+    HExprId e = expr(n, c);
+    if (!isError(e))
+      arrayError(n, "an array is expected here", "a single value: write an assignment pattern `'{...}` or the name of an array");
+    return out;
+  }
+  // The index expression that addresses flat cell k of an array variable (what the
+  // lowering's cell mapping turns back into k).
+  HExprId cellIndexExpr(const HVar& v, uint32_t k, NodeId n) {
+    int64_t i = v.dims.size() == 1 ? (v.descending ? v.left - k : v.left + k) : k;
+    return intImm(static_cast<int32_t>(i), n);
+  }
+  // Checks an array value against the shape of its destination and converts its elements.
+  bool fitArray(ArrayVal& a, Type t, const std::vector<uint32_t>& shape, NodeId where, const std::string& what) {
+    if (!a.ok) return false;
+    uint64_t want = 1;
+    for (uint32_t k : shape) want *= k;
+    bool same = a.shape == shape || (a.shape.size() == 1 && shape.size() == 1 && a.shape[0] == shape[0]);
+    if (!same) {
+      arrayError(where, what + " has " + std::to_string(want) + " element(s)" + (shape.size() > 1 ? " (" + shapeText(shape) + ")" : "") + ", but the value has " +
+                            std::to_string(a.elems.size()) + (a.shape.size() > 1 ? " (" + shapeText(a.shape) + ")" : ""),
+                 "one value is needed for every element");
+      return false;
+    }
+    bool ok = true;
+    for (HExprId& e : a.elems) {
+      e = toType(e, t);
+      ok = ok && !isError(e);
+    }
+    return ok;
+  }
+  // The flat cell of indices `idx` into an array with dimensions `dims` (row-major), or
+  // -1 if one index is outside its dimension.
+  HExprId flatIndex(const std::vector<HDim>& dims, const std::vector<HExprId>& idx, NodeId n) {
+    HExprId flat, valid;
+    for (size_t k = 0; k < dims.size(); ++k) {
+      HExprId left = intImm(static_cast<int32_t>(dims[k].left), n);
+      HExprId cell = dims[k].descending() ? add(HOp::Sub, Type::Integer, left.v, idx[k].v, n) : add(HOp::Sub, Type::Integer, idx[k].v, left.v, n);
+      HExprId ok = add(HOp::LogAnd, Type::Integer, add(HOp::CmpGe, Type::Integer, cell.v, intImm(0, n).v, n).v,
+                       add(HOp::CmpLt, Type::Integer, cell.v, intImm(static_cast<int32_t>(dims[k].count()), n).v, n).v, n);
+      flat = k == 0 ? cell : add(HOp::Add, Type::Integer, add(HOp::Mul, Type::Integer, flat.v, intImm(static_cast<int32_t>(dims[k].count()), n).v, n).v, cell.v, n);
+      valid = k == 0 ? ok : add(HOp::LogAnd, Type::Integer, valid.v, ok.v, n);
+    }
+    return select(valid, flat, intImm(-1, n), Type::Integer, n);
+  }
+  // `a[i][j]...`: the base and the index expressions, outermost first.
+  NodeId indexChain(NodeId n, std::vector<NodeId>& idx) {
+    while (ast_.kind(n) == NodeKind::Index) {
+      idx.push_back(ast_.rhsNode(n));
+      n = unwrap(ast_.lhsNode(n));
+    }
+    std::reverse(idx.begin(), idx.end());
+    return n;
+  }
+  bool rankOk(size_t want, size_t got, NodeId n, Symbol name, const char* what) {
+    if (want == got) return true;
+    arrayError(n, std::string(what) + " `" + str(name) + "` has " + std::to_string(want) + " dimension(s), but " + std::to_string(got) + " index(es) are given",
+               got < want ? "select one element: give an index for every dimension" : "too many indices");
+    return false;
+  }
+  // An element of an array variable: one index per dimension.
+  HExprId varElement(NodeId n, uint32_t var, const std::vector<NodeId>& idxNodes, Ctx& c) {
+    HVar& v = m_.vars[var];
+    if (!rankOk(v.dims.size(), idxNodes.size(), n, v.name, "array")) return errorExpr(n);
+    std::vector<HExprId> idx;
+    bool bad = false;
+    for (NodeId in : idxNodes) {
+      HExprId e = toInt(expr(in, c));
+      bad = bad || isError(e);
+      idx.push_back(e);
+    }
+    if (bad) return errorExpr(n);
+    return v.dims.size() == 1 ? idx[0] : flatIndex(v.dims, idx, n);
+  }
+  // An element of an array parameter: the element's own expression for constant
+  // indices, else a selection among the elements (0 outside the array).
+  HExprId paramElement(NodeId n, uint32_t pi, const std::vector<NodeId>& idxNodes, Ctx& c) {
+    const HParam& p = m_.params[pi];
+    if (!rankOk(p.dims.size(), idxNodes.size(), n, p.name, "parameter array")) return errorExpr(n);
+    std::vector<HExprId> idx;
+    bool bad = false, allConst = true;
+    int64_t flat = 0;
+    for (size_t k = 0; k < idxNodes.size(); ++k) {
+      HExprId e = toInt(expr(idxNodes[k], c));
+      bad = bad || isError(e);
+      idx.push_back(e);
+      if (bad) continue;
+      if (auto v = quietConst(e); v && isConstant(e)) {
+        int64_t cell = p.dims[k].cell(v->i);
+        if (cell < 0) {
+          arrayError(idxNodes[k], "index " + std::to_string(v->i) + " is outside parameter array `" + str(p.name) + "` [" + std::to_string(p.dims[k].left) + ":" + std::to_string(p.dims[k].right) + "]",
+                     "outside the array");
+          return errorExpr(n);
+        }
+        flat = flat * p.dims[k].count() + cell;
+      } else {
+        allConst = false;
+      }
+    }
+    if (bad || p.elems.size() != shapeCount(p.dims)) return errorExpr(n);
+    if (allConst) return p.elems[static_cast<size_t>(flat)];
+    HExprId f = flatIndex(p.dims, idx, n);
+    HExprId result = toType(intImm(0, n), p.type == Type::String ? Type::Real : p.type);
+    if (p.type == Type::String) result = add(HOp::Const, Type::String, c_.pool.getString(c_.strings.intern("")).v, 0, n);
+    for (size_t k = p.elems.size(); k-- > 0;)
+      result = select(add(HOp::CmpEq, Type::Integer, f.v, intImm(static_cast<int32_t>(k), n).v, n), p.elems[k], result, p.type, n);
+    return result;
+  }
+  static size_t shapeCount(const std::vector<HDim>& dims) {
+    size_t n = 1;
+    for (const HDim& d : dims) n *= d.count();
+    return n;
   }
 
   // `real a, b[0:3], c = 1.0;` at module level, in a block or in a function body.
@@ -172,9 +427,20 @@ class Analyzer {
       // A formal of the function being declared gets its type here (`input x; real x;`).
       if (function != kNone32)
         if (const Entity* e = scope_.find(v.name); e && e->kind == Entity::Var && m_.vars[e->index].function == function && !m_.vars[e->index].node.valid()) {
-          m_.vars[e->index].type = v.type;
-          m_.vars[e->index].node = d;
-          declarator(d, m_.vars[e->index]);
+          HVar& formal = m_.vars[e->index];
+          formal.type = v.type;
+          formal.node = d;
+          std::vector<HDim> fromPort = formal.dims;   // `inout [0:1] a;` gives the dimensions too
+          formal.dims.clear();
+          formal.isArray = false;
+          declarator(d, formal);
+          if (formal.dims.empty() && !fromPort.empty()) {
+            formal.dims = fromPort;
+            setArrayShape(formal, d);
+          } else if (!fromPort.empty() && shapeOf(formal.dims) != shapeOf(fromPort)) {
+            arrayError(d, "argument `" + str(formal.name) + "` is declared with dimensions " + shapeText(shapeOf(fromPort)) + " and " + shapeText(shapeOf(formal.dims)),
+                       "the two declarations differ");
+          }
           if (e->index == m_.functions.back().result) m_.functions.back().type = v.type;
           continue;
         }
@@ -231,8 +497,14 @@ class Analyzer {
       if (ast_.kind(cn) != NodeKind::PortDecl) continue;
       TK k = c_.ts.kind(ast_.mainToken(cn));
       PortDir dir = k == TK::KwInput ? PortDir::Input : k == TK::KwOutput ? PortDir::Output : PortDir::Inout;
+      std::vector<HDim> dims;
       for (uint32_t id : ast_.list(cn)) {
         NodeId d(id);
+        if (ast_.kind(d) == NodeKind::Range) {   // input [0:1] a: an array argument
+          HDim dim;
+          if (constDim(d, dim)) dims.push_back(dim);
+          continue;
+        }
         if (ast_.kind(d) != NodeKind::Ident) {
           unimplemented(d);
           continue;
@@ -240,6 +512,10 @@ class Analyzer {
         HVar v;
         v.name = sym(ast_.mainToken(d));
         v.read = true;
+        if (!dims.empty()) {
+          v.dims = dims;
+          setArrayShape(v, d);
+        }
         v.function = fi;   // node stays 0 until its type declaration is seen
         m_.functions[fi].args.push_back(HFunction::Arg{static_cast<uint32_t>(m_.vars.size()), dir});
         declareLocal(v.name, Entity{Entity::Var, static_cast<uint32_t>(m_.vars.size()), ast_.mainToken(d)}, mark);
@@ -278,11 +554,35 @@ class Analyzer {
       for (uint32_t a : args) expr(NodeId(a), c);
       return errorExpr(n);
     }
+    // One entry per cell of each formal: an array formal takes as many as it has elements
+    // (LRM 4.7.2: an array argument is copied in and out element by element).
     std::vector<uint32_t> ids;
     bool bad = false;
     for (size_t i = 0; i < args.size(); ++i) {
       NodeId an = unwrap(NodeId(args[i]));
       const HVar formal = m_.vars[f.args[i].var];
+      if (formal.isArray) {
+        ArrayVal a = arrayValue(an, c);
+        if (!fitArray(a, formal.type, shapeOf(formal.dims), an, "argument `" + str(formal.name) + "` of `" + str(f.name) + "`")) {
+          bad = true;
+          continue;
+        }
+        if (f.args[i].dir != PortDir::Input)
+          for (HExprId e : a.elems)
+            if (m_.op(e) != HOp::VarRef && m_.op(e) != HOp::VarIndex) {   // LRM 4.7.2
+              c_.diags.report(DiagId::SemaAssignTarget, span(m_.nodeOf(e))).arg("expression").arg(text(ast_.mainToken(m_.nodeOf(e))))
+                  .label("an element of an `output` or `inout` array argument must be a variable").secondary(DiagSpan::token(ast_.mainToken(f.node)), "function declared here");
+              bad = true;
+              break;
+            }
+        for (HExprId e : a.elems) ids.push_back(e.v);
+        continue;
+      }
+      if (isPattern(an)) {
+        arrayError(an, "argument `" + str(formal.name) + "` of `" + str(f.name) + "` is not an array", "a single value is expected here");
+        bad = true;
+        continue;
+      }
       HExprId e;
       if (f.args[i].dir == PortDir::Input) {
         e = toType(expr(an, c), formal.type);
@@ -496,10 +796,20 @@ class Analyzer {
         if (bits < 32) value &= (uint64_t(1) << bits) - 1;
         return add(HOp::IntImm, Type::Integer, static_cast<uint32_t>(value), bits | (isSigned ? 0x100u : 0u), n);
       }
-      case NodeKind::Index: {   // an element of an array variable
-        NodeId base = unwrap(ast_.lhsNode(n));
+      case NodeKind::Index: {   // an element of an array variable or an array parameter
+        std::vector<NodeId> idx;
+        NodeId base = indexChain(n, idx);
         const Entity* e = ast_.kind(base) == NodeKind::Ident ? scope_.find(sym(ast_.mainToken(base))) : nullptr;
-        if (!e || e->kind != Entity::Var || !m_.vars[e->index].isArray) {   // EXTEND: bits of a vector, elements of a parameter array or a bus
+        if (e && e->kind == Entity::Param && m_.params[e->index].isArray()) return paramElement(n, e->index, idx, c);
+        if (e && e->kind == Entity::Var && !m_.vars[e->index].isArray && m_.vars[e->index].type != Type::Integer) {
+          arrayError(n, "`" + str(m_.vars[e->index].name) + "` is not an array", m_.vars[e->index].type == Type::String ? "a string variable has no elements" : "a real variable has no elements or bits");
+          return errorExpr(n);
+        }
+        if (e && e->kind == Entity::Param && m_.params[e->index].type == Type::Real) {
+          arrayError(n, "`" + str(m_.params[e->index].name) + "` is not an array", "a real parameter has no elements or bits");
+          return errorExpr(n);
+        }
+        if (!e || e->kind != Entity::Var || !m_.vars[e->index].isArray) {   // EXTEND: bits of a vector, elements of a bus
           if (ast_.kind(base) == NodeKind::Ident && !e) unknownName("name", ast_.mainToken(base));
           else unimplemented(n);
           return errorExpr(n);
@@ -508,11 +818,19 @@ class Analyzer {
           c_.diags.report(DiagId::ConstNotConstant, span(n)).arg("an element of variable `" + str(m_.vars[e->index].name) + "`").label("its value is only known during simulation");
           return errorExpr(n);
         }
-        HExprId index = toInt(expr(ast_.rhsNode(n), c));
+        if (c.function != kNone32 && m_.vars[e->index].function != c.function) {   // LRM 4.7.1
+          c_.diags.report(DiagId::SemaFunctionScope, DiagSpan::token(ast_.mainToken(base))).arg("variable").arg(text(ast_.mainToken(base))).label("declared in the module, outside the function");
+          return errorExpr(n);
+        }
+        HExprId index = varElement(n, e->index, idx, c);
         if (isError(index)) return errorExpr(n);
         m_.vars[e->index].read = true;
         return add(HOp::VarIndex, m_.vars[e->index].type, e->index, index.v, n);
       }
+      case NodeKind::AssignPattern:
+      case NodeKind::PatternRepeat:
+        arrayError(n, "an assignment pattern is only allowed where an array is expected", "not an array context");
+        return errorExpr(n);
       default:
         unimplemented(n);
         return errorExpr(n);
@@ -741,6 +1059,10 @@ class Analyzer {
     };
     switch (e->kind) {
       case Entity::Param:
+        if (m_.params[e->index].isArray()) {
+          c_.diags.report(DiagId::SemaNotAValue, DiagSpan::token(tok)).arg("array").arg(text(tok)).label("an array is read one element at a time").help("write `" + std::string(text(tok)) + "[i]`");
+          return errorExpr(n);
+        }
         return add(HOp::ParamRef, m_.params[e->index].type, e->index, 0, n);
       case Entity::Function:
         c_.diags.report(DiagId::SemaNotAValue, DiagSpan::token(tok)).arg("function").arg(text(tok)).label("a function is called with its arguments in parentheses");
@@ -1001,13 +1323,13 @@ class Analyzer {
         break;
       default: break;
     }
-    if (ids.size() > 1 && omitted(ids.size() - 1)) {   // `timer(0, 1n, 1p, )`: a blank last argument
+    if (ids.size() > 1 && omitted(ids.size() - 1) && !(isFilter(b) && ids.size() - 1 <= 2)) {   // `timer(0, 1n, 1p, )`: a blank last argument
       c_.diags.report(DiagId::SemaOperatorArgMissing, where(ids.size() - 1)).arg(bi.spelling).arg("#" + std::to_string(ids.size())).arg(": a trailing comma leaves it blank");
       return false;
     }
     // Null arguments elsewhere: only the optional controls of cross, above and timer may be blank.
     for (size_t k = 1; k < ids.size(); ++k)
-      if (omitted(k) && b != Builtin::Cross && b != Builtin::Above && b != Builtin::Timer) {
+      if (omitted(k) && b != Builtin::Cross && b != Builtin::Above && b != Builtin::Timer && !(isFilter(b) && (k == 1 || k == 2))) {
         c_.diags.report(DiagId::SemaOperatorArgMissing, where(k)).arg(bi.spelling).arg("#" + std::to_string(k + 1)).arg("");
         ok = false;
       }
@@ -1033,7 +1355,30 @@ class Analyzer {
     std::vector<uint32_t> ids;
     bool bad = false;
     const bool operatorCall = bi.cls == BuiltinClass::AnalogOp || bi.cls == BuiltinClass::Event;
+    const bool filter = isFilter(b);
+    ArrayVal vecs[2];
+    bool vecNull[2] = {false, false};
     for (size_t i = 0; i < args.size(); ++i) {
+      if (filter && (i == 1 || i == 2)) {   // a coefficient or root vector: an array (LRM 4.5.11, A.8.2)
+        ids.push_back(HExprId().v);
+        NodeId an = unwrap(NodeId(args[i]));
+        if (ast_.kind(an) == NodeKind::EmptyArg) {
+          vecNull[i - 1] = true;
+          continue;
+        }
+        if (ast_.kind(an) == NodeKind::Concat || ast_.kind(an) == NodeKind::Replicate) {
+          arrayError(an, "a concatenation is not a coefficient vector", "write the vector as an assignment pattern `'{...}`");
+          bad = true;
+          continue;
+        }
+        vecs[i - 1] = arrayValue(an, inner);
+        if (!fitArray(vecs[i - 1], Type::Real, {static_cast<uint32_t>(vecs[i - 1].elems.size())}, an, std::string("argument ") + std::to_string(i + 1) + " of `" + std::string(bi.spelling) + "`") ||
+            vecs[i - 1].shape.size() != 1) {
+          if (vecs[i - 1].ok && vecs[i - 1].shape.size() != 1) arrayError(an, "a coefficient vector has one dimension", "not a vector");
+          bad = true;
+        }
+        continue;
+      }
       if (operatorCall && ast_.kind(NodeId(args[i])) == NodeKind::EmptyArg) {   // `cross(x, , , , en)`: a null argument
         ids.push_back(HExprId().v);
         continue;
@@ -1049,6 +1394,7 @@ class Analyzer {
       return errorExpr(n);
     }
     if (!bad && operatorCall && !operatorArgsOk(b, ids, args, n)) return errorExpr(n);
+    if (!bad && filter && !filterArgsOk(b, ids, args, vecs, vecNull, n)) return errorExpr(n);
     if (!bad && isPureMath(b) && !c.dead && c.mode == Ctx::Analog && !mathDomainOk(b, ids, n)) return errorExpr(n);
     if (!bad && b == Builtin::Transition) applyDefaultTransition(ids, tok, n);
     if (!bad && b == Builtin::RdistUniform && ids.size() >= 3)   // LRM 9.13.2: start below end
@@ -1118,10 +1464,108 @@ class Analyzer {
         type = Type::Integer;
       }
     }
+    bool zeroTau = false;
+    if (filter && isZiFilter(b) && ids.size() > 4 && HExprId(ids[4]).valid())
+      if (auto tau = quietConst(HExprId(ids[4])); tau && tau->isNumeric() && tau->asReal() == 0.0) zeroTau = true;
+    if (filter) {   // the vectors flattened: x, length, elements..., length, elements..., the rest
+      std::vector<uint32_t> flat{ids[0]};
+      for (int k = 0; k < 2; ++k) {
+        flat.push_back(toReal(intImm(static_cast<int32_t>(vecs[k].elems.size()), n)).v);
+        for (HExprId e : vecs[k].elems) flat.push_back(e.v);
+      }
+      flat.insert(flat.end(), ids.begin() + 3, ids.end());
+      ids = flat;
+    }
     uint32_t x = static_cast<uint32_t>(m_.extra.size());
     m_.extra.push_back(static_cast<uint32_t>(ids.size()));
     m_.extra.insert(m_.extra.end(), ids.begin(), ids.end());
-    return add(HOp::Call, type, static_cast<uint32_t>(b), x, n);
+    HExprId call = add(HOp::Call, type, static_cast<uint32_t>(b), x, n);
+    if (zeroTau) ziZeroTau_.insert(call.v);
+    return call;
+  }
+  std::unordered_set<uint32_t> ziZeroTau_;   // zi_* calls with an explicit transition time of 0
+
+  static bool isFilter(Builtin b) {
+    switch (b) {
+      case Builtin::LaplaceZp:
+      case Builtin::LaplaceZd:
+      case Builtin::LaplaceNp:
+      case Builtin::LaplaceNd:
+      case Builtin::ZiZp:
+      case Builtin::ZiZd:
+      case Builtin::ZiNp:
+      case Builtin::ZiNd: return true;
+      default: return false;
+    }
+  }
+  static bool isZiFilter(Builtin b) { return b == Builtin::ZiZp || b == Builtin::ZiZd || b == Builtin::ZiNp || b == Builtin::ZiNd; }
+
+  // The rules on the vectors and controls of a Laplace or Z filter (LRM 4.5.11, 4.5.12):
+  // only a zero vector may be null; a root vector holds (re, im) pairs, and a complex root
+  // comes with its conjugate; a denominator is not zero; T > 0, tau >= 0. A rule on a
+  // value applies when the value is constant.
+  bool filterArgsOk(Builtin b, const std::vector<uint32_t>& ids, std::span<const uint32_t> nodes, const ArrayVal (&vecs)[2], const bool (&vecNull)[2], NodeId call) {
+    const BuiltinInfo& bi = info(b);
+    bool ok = true;
+    bool z = isZiFilter(b);
+    bool rootsFirst = b == Builtin::LaplaceZp || b == Builtin::LaplaceZd || b == Builtin::ZiZp || b == Builtin::ZiZd;
+    bool rootsSecond = b == Builtin::LaplaceZp || b == Builtin::LaplaceNp || b == Builtin::ZiZp || b == Builtin::ZiNp;
+    auto where = [&](size_t k) { return k < nodes.size() ? span(NodeId(nodes[k])) : span(call); };
+    auto bad = [&](size_t k, const char* name, std::string what) {
+      c_.diags.report(DiagId::SemaOperatorArgValue, where(k)).arg(bi.spelling).arg(name).arg(what);
+      ok = false;
+    };
+    const char* names[2] = {rootsFirst ? "zeros" : "numerator", rootsSecond ? "poles" : "denominator"};
+    for (int k = 0; k < 2; ++k) {
+      if (vecNull[k]) {
+        if (k == 1 || !rootsFirst) {
+          c_.diags.report(DiagId::SemaOperatorArgMissing, where(k + 1)).arg(bi.spelling).arg(names[k]).arg(k == 0 ? ": only a vector of zeros may be null" : "");
+          ok = false;
+        }
+        continue;
+      }
+      const std::vector<HExprId>& el = vecs[k].elems;
+      std::vector<std::optional<double>> v;
+      for (HExprId e : el) {
+        auto cv = quietConst(e);
+        v.push_back(cv && cv->isNumeric() ? std::optional<double>(cv->asReal()) : std::nullopt);
+      }
+      bool roots = k == 0 ? rootsFirst : rootsSecond;
+      if (roots) {
+        if (el.size() % 2 != 0) {
+          bad(k + 1, names[k], "must hold (real, imaginary) pairs: it has an odd number of elements");
+          continue;
+        }
+        // Every complex root needs its conjugate among the others.
+        std::vector<bool> used(el.size() / 2, false);
+        for (size_t i = 0; i < el.size() / 2; ++i) {
+          if (used[i] || !v[2 * i] || !v[2 * i + 1] || *v[2 * i + 1] == 0.0) continue;
+          bool found = false;
+          for (size_t j = 0; j < el.size() / 2 && !found; ++j) {
+            if (j == i || used[j] || !v[2 * j] || !v[2 * j + 1]) continue;
+            double tol = 1e-9 * std::max(1.0, std::fabs(*v[2 * i]) + std::fabs(*v[2 * i + 1]));
+            if (std::fabs(*v[2 * j] - *v[2 * i]) <= tol && std::fabs(*v[2 * j + 1] + *v[2 * i + 1]) <= tol) found = used[j] = true;
+          }
+          used[i] = true;
+          if (!found) bad(k + 1, names[k], "has the complex root " + formatReal(*v[2 * i]) + (*v[2 * i + 1] < 0 ? "" : "+") + formatReal(*v[2 * i + 1]) + "j with no conjugate partner");
+        }
+      } else if (k == 1) {
+        bool allZero = !el.empty();
+        for (const auto& x : v) allZero = allZero && x && *x == 0.0;
+        if (el.empty() || allZero) bad(k + 1, names[k], "must not be zero");
+        else if (z && v[0] && *v[0] == 0.0) bad(k + 1, names[k], "must have a nonzero first coefficient (the output would depend on itself)");
+      }
+    }
+    if (z) {
+      auto value = [&](size_t k) -> std::optional<double> {
+        if (k >= ids.size() || !HExprId(ids[k]).valid()) return std::nullopt;
+        auto cv = quietConst(HExprId(ids[k]));
+        return cv && cv->isNumeric() ? std::optional<double>(cv->asReal()) : std::nullopt;
+      };
+      if (auto T = value(3); T && !(*T > 0.0)) bad(3, "T", "the sampling period of a Z filter shall be positive");
+      if (auto tau = value(4); tau && *tau < 0.0) bad(4, "tau", "the transition time shall not be negative");
+    }
+    return ok;
   }
 
   // A call is an access-function candidate if its arguments are net/branch names, or if
@@ -1287,6 +1731,12 @@ class Analyzer {
                 .note("a signal-flow input only reads its value; contribute to an output instead");
             return addStmt(HStmtKind::Error, 0, 0, 0, n);
           }
+        if (!isError(value) && ziZeroTau_.count(value.v)) {   // LRM 4.5.12
+          c_.diags.report(DiagId::SemaStatementContext, span(ast_.rhsNode(n))).arg("a Z filter with a transition time of 0").arg("a contribution statement")
+              .note("its output changes abruptly at every sample: it shall not be directly assigned to a branch")
+              .help("give a transition time greater than 0, or assign the filter to a variable first");
+          return addStmt(HStmtKind::Error, 0, 0, 0, n);
+        }
         if (isError(target) || isError(value)) return addStmt(HStmtKind::Error, 0, 0, 0, n);
         return addStmt(HStmtKind::Contribute, target.v, value.v, 0, n);
       }
@@ -1650,23 +2100,63 @@ class Analyzer {
     return ok;
   }
 
+  // var = array value: every element is computed first (into temporaries when there is
+  // more than one, so `x = '{x[1], x[0]}` swaps), then stored.
+  HStmtId arrayAssign(uint32_t var, const ArrayVal& a, Ctx& c, NodeId n) {
+    const HVar v = m_.vars[var];
+    std::vector<uint32_t> ids;
+    std::vector<HExprId> values = a.elems;
+    if (values.size() > 1)
+      for (HExprId& e : values) {
+        if (m_.op(e) == HOp::Const || m_.op(e) == HOp::IntImm || m_.op(e) == HOp::ParamRef) continue;
+        uint32_t t = hiddenVar(v.type, n, c.function);
+        ids.push_back(addStmt(HStmtKind::Assign, t, e.v, 0, n).v);
+        e = add(HOp::VarRef, v.type, t, 0, n);
+      }
+    for (uint32_t k = 0; k < values.size(); ++k) ids.push_back(addStmt(HStmtKind::AssignIndex, var, values[k].v, cellIndexExpr(v, k, n).v, n).v);
+    uint32_t x = static_cast<uint32_t>(m_.extra.size());
+    m_.extra.push_back(static_cast<uint32_t>(ids.size()));
+    m_.extra.insert(m_.extra.end(), ids.begin(), ids.end());
+    return addStmt(HStmtKind::Block, x, 0, 0, n);
+  }
+
   HStmtId assignStmt(NodeId n, Ctx& c) {
     bool nonBlocking = ast_.kind(n) == NodeKind::NonBlockingAssign;
-    NodeId targetNode = ast_.lhsNode(n);
-    HExprId value = expr(ast_.rhsNode(n), c);
+    NodeId targetNode = unwrap(ast_.lhsNode(n));
     auto err = [&] { return addStmt(HStmtKind::Error, 0, 0, 0, n); };
+    // A whole array variable takes an array value, element by element (LRM 5.7).
+    if (!nonBlocking && ast_.kind(targetNode) == NodeKind::Ident && c.mode != Ctx::Digital)
+      if (const Entity* e = scope_.find(sym(ast_.mainToken(targetNode))); e && e->kind == Entity::Var && m_.vars[e->index].isArray) {
+        if (c.function != kNone32 && m_.vars[e->index].function != c.function) {   // LRM 4.7.1
+          c_.diags.report(DiagId::SemaFunctionScope, DiagSpan::token(ast_.mainToken(targetNode))).arg("variable").arg(text(ast_.mainToken(targetNode))).label("declared in the module, outside the function");
+          return err();
+        }
+        ArrayVal a = arrayValue(ast_.rhsNode(n), c);
+        const HVar v = m_.vars[e->index];
+        if (!fitArray(a, v.type, shapeOf(v.dims), ast_.rhsNode(n), "array `" + str(v.name) + "`")) return err();
+        return arrayAssign(e->index, a, c, n);
+      }
+    HExprId value = expr(ast_.rhsNode(n), c);
     if (nonBlocking && c.mode != Ctx::Digital) {
       c_.diags.report(DiagId::SemaWrongContext, DiagSpan::token(ast_.mainToken(n))).arg("a non-blocking assignment (`<=`)").arg("an analog block").label("analog code assigns with `=`");
       return err();
     }
-    targetNode = unwrap(targetNode);
-    if (ast_.kind(targetNode) == NodeKind::Index && !nonBlocking) {   // x[i] = value
-      NodeId base = unwrap(ast_.lhsNode(targetNode));
+    if (ast_.kind(targetNode) == NodeKind::Index && !nonBlocking) {   // x[i] = value, x[i][j] = value
+      std::vector<NodeId> idx;
+      NodeId base = indexChain(targetNode, idx);
       const Entity* e = ast_.kind(base) == NodeKind::Ident ? scope_.find(sym(ast_.mainToken(base))) : nullptr;
       if (e && e->kind == Entity::Var && m_.vars[e->index].isArray) {
-        HExprId index = toInt(expr(ast_.rhsNode(targetNode), c));
+        if (c.function != kNone32 && m_.vars[e->index].function != c.function) {   // LRM 4.7.1
+          c_.diags.report(DiagId::SemaFunctionScope, DiagSpan::token(ast_.mainToken(base))).arg("variable").arg(text(ast_.mainToken(base))).label("declared in the module, outside the function");
+          return err();
+        }
+        HExprId index = varElement(targetNode, e->index, idx, c);
         value = toType(value, m_.vars[e->index].type);
         return isError(value) || isError(index) ? err() : addStmt(HStmtKind::AssignIndex, e->index, value.v, index.v, n);
+      }
+      if (e && e->kind == Entity::Var && m_.vars[e->index].type != Type::Integer) {
+        arrayError(targetNode, "`" + str(m_.vars[e->index].name) + "` is not an array", "a scalar variable has no elements");
+        return err();
       }
       unimplemented(targetNode);   // EXTEND: bit and part selects of vectors
       return err();
@@ -1683,10 +2173,6 @@ class Analyzer {
       return err();
     }
     if (e->kind == Entity::Var && !nonBlocking) {
-      if (m_.vars[e->index].isArray) {   // EXTEND: assigning a whole array
-        unimplemented(targetNode);
-        return err();
-      }
       if (c.function != kNone32 && m_.vars[e->index].function != c.function) {   // LRM 4.7.1
         c_.diags.report(DiagId::SemaFunctionScope, DiagSpan::token(tok)).arg("variable").arg(text(tok)).label("declared in the module, outside the function");
         return err();
@@ -1742,32 +2228,136 @@ class Analyzer {
     p.node = n;
     Ctx c;
     c.mode = Ctx::Constant;
-    HExprId init = expr(v.init(), c);
-    p.type = typeTok == TK::KwReal ? Type::Real : typeTok == TK::KwInteger ? Type::Integer : typeTok == TK::KwString ? Type::String
-             : (m_.type(init) == Type::Error ? Type::Real : m_.type(init));   // untyped: the default's type
-    if (p.type != Type::String && !isError(init) && m_.type(init) == Type::String) {   // LRM 3.4: a string is no value of a numeric parameter
-      c_.diags.report(DiagId::SemaTypeMismatch, span(v.init())).arg(aType(p.type)).arg("a string").label("the default of a numeric parameter");
-      init = errorExpr(v.init());
-    }
-    p.init = toType(init, p.type);
+    // What follows the name: dimensions and value-range clauses (a single `from` interval
+    // is the node itself).
+    std::vector<NodeId> clauses;
     if (v.hasRange()) {
-      ParamRangeView rv{ast_, v.range()};
-      p.rangeNode = v.range();
-      HExprId lo = toReal(expr(rv.lo(), c)), hi = toReal(expr(rv.hi(), c));
-      ConstValue lov, hiv;
-      if (constValue(lo, lov) && constValue(hi, hiv)) p.range = HRange{true, lov.asReal(), hiv.asReal(), rv.loInclusive(), rv.hiInclusive()};
+      NodeId r = v.range();
+      if (ast_.kind(r) == NodeKind::ParamSpec) {
+        for (uint32_t ch : ast_.list(r)) {
+          NodeId cn(ch);
+          if (ast_.kind(cn) == NodeKind::Range) {
+            HDim dim;
+            if (constDim(cn, dim)) p.dims.push_back(dim);
+            else p.dims.push_back(HDim{});
+          } else {
+            clauses.push_back(cn);
+          }
+        }
+      } else {
+        clauses.push_back(r);
+      }
     }
-    if (constValue(p.init, p.value)) {
-      p.value = convertConst(p.value, p.type);
-      if (p.value.isNumeric() && !p.range.contains(p.value.asReal()))
-        c_.diags.report(DiagId::ConstOutOfRange, span(v.init())).arg(formatConst(p.value, c_.strings)).arg(str(p.name)).arg(formatRange(p.range))
-            .label("this default is outside the range").secondary(span(p.rangeNode), "range declared here")
-            .note("`(` and `)` exclude the bound, `[` and `]` include it");
+    if (p.isArray()) {   // parameter real p[0:3] = '{...} (LRM 3.4.4)
+      if (typeTok == TK::Eof) {
+        c_.diags.report(DiagId::SemaArrayValue, DiagSpan::token(nameTok)).arg("parameter array `" + str(p.name) + "` has no type")
+            .label("an array parameter needs a type").help("write `parameter real " + str(p.name) + "[...] = '{...};`");
+        p.dims.clear();
+      } else {
+        p.type = typeTok == TK::KwReal ? Type::Real : typeTok == TK::KwInteger ? Type::Integer : Type::String;
+        ArrayVal a = arrayValue(v.init(), c);
+        if (fitArray(a, p.type, shapeOf(p.dims), v.init(), "parameter array `" + str(p.name) + "`")) {
+          p.elems = a.elems;
+          for (HExprId e : p.elems) {
+            ConstValue ev;
+            p.values.push_back(constValue(e, ev) ? convertConst(ev, p.type) : ConstValue{});
+          }
+          p.value = p.values.empty() ? ConstValue{} : p.values[0];
+        } else {
+          p.dims.clear();   // poisoned: later uses report nothing more
+          p.type = Type::Error;
+        }
+      }
+    } else {
+      if (isPattern(unwrap(v.init()))) {
+        arrayValue(v.init(), c);
+        arrayError(v.init(), "parameter `" + str(p.name) + "` is not an array", "an assignment pattern initialises an array parameter `p[left:right]`");
+      }
+      HExprId init = isPattern(unwrap(v.init())) ? errorExpr(v.init()) : expr(v.init(), c);
+      p.type = typeTok == TK::KwReal ? Type::Real : typeTok == TK::KwInteger ? Type::Integer : typeTok == TK::KwString ? Type::String
+               : (m_.type(init) == Type::Error ? Type::Real : m_.type(init));   // untyped: the default's type
+      if (p.type != Type::String && !isError(init) && m_.type(init) == Type::String) {   // LRM 3.4: a string is no value of a numeric parameter
+        c_.diags.report(DiagId::SemaTypeMismatch, span(v.init())).arg(aType(p.type)).arg("a string").label("the default of a numeric parameter");
+        init = errorExpr(v.init());
+      }
+      p.init = toType(init, p.type);
+      if (constValue(p.init, p.value)) p.value = convertConst(p.value, p.type);
+      p.values.push_back(p.value);
+    }
+    valueRanges(p, clauses, c);
+    for (size_t k = 0; k < p.values.size(); ++k) {
+      const ConstValue& val = p.values[k];
+      if (val.type == Type::Error || p.allows(val)) continue;
+      NodeId where = p.isArray() ? m_.nodeOf(p.elems[k]) : v.init();
+      c_.diags.report(DiagId::ConstOutOfRange, span(where)).arg(formatConst(val, c_.strings)).arg(str(p.name)).arg(formatRanges(p, c_.strings))
+          .label("this default is outside the range").secondary(span(p.rangeNode), "range declared here")
+          .note("`(` and `)` exclude the bound, `[` and `]` include it");
+      break;
     }
     uint32_t index = static_cast<uint32_t>(m_.params.size());
     m_.params.push_back(p);
     paramValues_.push_back(p.value);
     declare(p.name, Entity{Entity::Param, index, nameTok}, "parameter");
+  }
+
+  // The value-range clauses of a parameter (LRM 3.4.2): intervals and single values for a
+  // number, string sets for a string.
+  void valueRanges(HParam& p, const std::vector<NodeId>& clauses, Ctx& c) {
+    for (NodeId cn : clauses) {
+      if (!p.rangeNode.valid()) p.rangeNode = cn;
+      bool exclude = c_.ts.kind(ast_.mainToken(cn)) == TK::KwExclude;
+      if (ast_.kind(cn) == NodeKind::ParamRange) {
+        ParamRangeView rv{ast_, cn};
+        if (p.type == Type::String) {
+          c_.diags.report(DiagId::SemaValueRange, span(cn)).arg(str(p.name)).arg("an interval does not apply to a string")
+              .label("a string parameter").help("restrict a string with a set: `from '{\"a\", \"b\"}`");
+          continue;
+        }
+        HExprId lo = toReal(expr(rv.lo(), c)), hi = toReal(expr(rv.hi(), c));
+        ConstValue lov, hiv;
+        if (!constValue(lo, lov) || !constValue(hi, hiv)) continue;
+        HRange r{true, lov.asReal(), hiv.asReal(), rv.loInclusive(), rv.hiInclusive()};
+        if (!exclude && !p.range.present) p.range = r;
+        p.ranges.push_back(HValueRange{exclude, r});
+        continue;
+      }
+      if (ast_.kind(cn) != NodeKind::ParamValueSet) continue;
+      NodeId what = unwrap(ast_.lhsNode(cn));
+      if (isPattern(what)) {   // from '{"a", "b"}: strings only (A.2.5)
+        ArrayVal a = arrayValue(what, c);
+        if (!a.ok) continue;
+        bool strings = true;
+        for (HExprId e : a.elems) strings = strings && m_.type(e) == Type::String;
+        if (!strings || a.shape.size() != 1) {
+          c_.diags.report(DiagId::SemaValueRange, span(what)).arg(str(p.name)).arg("a set `'{...}` holds strings only")
+              .label("not a list of strings").help("restrict a number with an interval: `from [lo:hi]`");
+          continue;
+        }
+        if (p.type != Type::String) {
+          c_.diags.report(DiagId::SemaValueRange, span(what)).arg(str(p.name)).arg("a set of strings restricts a string parameter")
+              .label(std::string("the parameter is ") + aType(p.type));
+          continue;
+        }
+        std::vector<Symbol>& set = exclude ? p.excludeStrings : p.fromStrings;
+        if (!exclude) p.fromStringSet = true;
+        for (HExprId e : a.elems) {
+          ConstValue sv;
+          if (constValue(e, sv)) set.push_back(sv.s);
+        }
+        continue;
+      }
+      // exclude value
+      HExprId e = expr(what, c);
+      if (isError(e)) continue;
+      if (p.type == Type::String || m_.type(e) == Type::String) {
+        c_.diags.report(DiagId::SemaValueRange, span(what)).arg(str(p.name)).arg("a single excluded value is a number")
+            .label("not a number").help("exclude strings with a set: `exclude '{\"\"}`");
+        continue;
+      }
+      ConstValue ev;
+      if (!constValue(toReal(e), ev)) continue;
+      p.ranges.push_back(HValueRange{true, HRange{true, ev.asReal(), ev.asReal(), true, true}});
+    }
   }
 
   // Evaluates a constant expression, reporting evaluation errors.

@@ -1,4 +1,4 @@
-nature Charge id=c9faffc2027b0e1b sig=d1b9ecc08ed204db
-discipline electrostatic id=adfce3816e4a36b1 sig=d783d8538efd8413
-module first id=fdcde617377b8a1c sig=18ae7f358ed9a92d ports(a, b) params(r, n)
+nature Charge id=c9faffc2027b0e1b sig=493bf530ffc11a70
+discipline electrostatic id=adfce3816e4a36b1 sig=0b1e914e0ef3297b
+module first id=fdcde617377b8a1c sig=53849d0bbf0545e4 ports(a, b) params(r, n)
 module second id=348e3a8b8bb6006e sig=2f2a93cabd91e61b ports() params()

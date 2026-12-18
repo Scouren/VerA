@@ -244,6 +244,7 @@ int runMixedDesign(const Compilation& c, const RunOptions& options, std::string&
     return 70;
   }
   AmirDevice device(c, top);
+  device.machine().domainErrors = true;
   Cells cells(device.machine());
   std::string topName(c.strings.str(c.hir.modules[top].name));
 

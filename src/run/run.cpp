@@ -65,6 +65,7 @@ int runTestbench(const Compilation& c, const RunOptions& options, std::string& o
     return 70;
   }
   AmirDevice device(c, top);
+  device.machine().domainErrors = true;
   RunOptions ro = options;
   // VPI applications (Verilog-AMS clause 12): loaded before the run, seen through its observer.
   std::unique_ptr<RunObserver> vpiHost;

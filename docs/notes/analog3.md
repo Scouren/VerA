@@ -165,3 +165,12 @@ reads `$abstime` where it read `$realtime`.
   `integer`), so sema unrolls the loop (contributions and analog operators in it, `V(b[g])`);
   the unroll limit is 65536 iterations. An access's index that is no elaboration constant
   (such a genvar) is left to sema. Constant string `==`/`!=` fold (const_eval).
+
+## Run-time domain errors (LRM 4.2.4, 4.3.2)
+
+With `AmirMachine::domainErrors` (set by the `--run` runners, `src/run/run.cpp` and
+`src/mixed/run.cpp`; off for the kernel comparisons, which compare values there) an
+evaluation fails when sqrt, ln/log, ln1p, pow, asin/acos, acosh or atanh is called outside
+its domain or a modulus divides by zero. Only executed code counts (a `?:` arm with work
+in it is lowered as control flow). For the back end: a compiled run should report the same
+failure (vamssim has no function for it yet: the check is a comparison before the call).

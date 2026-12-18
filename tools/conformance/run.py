@@ -44,7 +44,11 @@ runner) and its transcript judged as conform.c's judge_output judges it:
     timeout              vamsc did not finish in --timeout seconds.
     unsupported          not an input vamsc takes: a VPI application (.c) or a
                          SPICE deck (.sp). Counted against the score, as the
-                         suite counts a skip.
+                         suite counts a skip. With --vpi-apps a VPI
+                         application is built with the system C compiler and
+                         run in `vamsc --run --vpi=` (untrusted code: opt-in,
+                         in a scratch directory, without a network), and
+                         judged as a run fixture; a failed build is a fail.
 
 A Verilog fixture (tests/verilog) is not compiled through sema: `vamsc --run
 --stop-after=elab` elaborates it (the compile step), and `vamsc --run` simulates
@@ -591,6 +595,9 @@ class Runner:
         self.lock = threading.Lock()
         self.counter = 0
         self.env = dict(os.environ, NO_COLOR="1", LC_ALL="C")
+        self.cc = os.environ.get("CC", "cc")
+        self.vpi_include = os.path.join(os.path.dirname(os.path.abspath(vamsc)), "..", "include", "vams", "vpi")
+        self.isolate = []          # --vpi-apps: ["unshare", "-n", "--"] (no network for the applications)
 
     def base_argv(self, path, lang, files):
         d = os.path.dirname(path)
@@ -772,6 +779,74 @@ class Runner:
         with self.lock:
             self.run_memo[key] = ro
         return ro
+
+    def link_inputs(self, work, sources):
+        """Links in `work` to the data files the sources name (conform.c: link_inputs)."""
+        for path in sources:
+            d = os.path.dirname(path)
+            for word in set(re.findall(r"[A-Za-z0-9_.+-]+", read_text(path) or "")):
+                if "." in word and word not in (".", "..") and len(word) < 256:
+                    src = os.path.join(d, word)
+                    dst = os.path.join(work, word)
+                    if os.path.isfile(src) and not os.path.lexists(dst):
+                        try:
+                            os.symlink(src, dst)
+                        except OSError:
+                            pass
+
+    def run_vpi(self, cpath):
+        """A VPI application of the suite (opt-in: --vpi-apps). The `.c` is
+        untrusted code: it is built with the system C compiler into a shared
+        object and loaded into `vamsc --run` (docs/notes/digital-vpi.md,
+        "Running the suite's VPI applications"); both steps run in a scratch
+        directory of their own, under the timeout and address-space limit of
+        every other run, without a network (unshare -n). Returns
+        (RunOutcome or None, why): None with `why` when it could not be run."""
+        with self.lock:
+            if ("vpi", cpath) in self.run_memo:
+                return self.run_memo[("vpi", cpath)]
+            self.counter += 1
+            work = os.path.join(self.scratch, "vpi%d" % self.counter)
+        os.makedirs(work, exist_ok=True)
+        result = self._run_vpi(cpath, work)
+        shutil.rmtree(work, ignore_errors=True)
+        with self.lock:
+            self.run_memo[("vpi", cpath)] = result
+        return result
+
+    def _run_vpi(self, cpath, work):
+        cdir = os.path.dirname(cpath)
+        stem = os.path.splitext(os.path.basename(cpath))[0]
+        design = None
+        for line in (read_text(cpath) or "").split("\n"):
+            d = directive(line, "//! design")
+            if d:
+                design = os.path.normpath(os.path.join(cdir, d.strip()))
+                break
+        if design is None or not os.path.isfile(design):
+            return None, "no `//! design` file"
+        so = os.path.join(work, stem + ".so")
+        build = self.isolate + [self.cc, "-std=c99", "-shared", "-fPIC", "-I", self.vpi_include, "-I", cdir,
+                                cpath, "-o", so]
+        status, out, err = self.spawn(build, work)
+        if status != 0 or not os.path.isfile(so):
+            head = next((l for l in (err + out).split("\n") if "error" in l), (err or out).strip().split("\n")[0] if (err or out).strip() else "")
+            return None, "build failed (%s): %s" % (status, head[:200])
+        self.link_inputs(work, [cpath, design])
+        ddir = os.path.dirname(design)
+        if design.endswith(".v"):
+            argv = ([self.vamsc, "-x", "verilog", "-I", self.include, "-I", ddir, "-I", cdir, "--color=never", "-j", "1",
+                     "--run", "--vpi=" + so] + at_options(design) + at_options(cpath) + [design])
+        else:
+            # The language of the suite directory the design is in (tests/<language>/...), as
+            # for any fixture; a `.va` outside tests/verilog-ams is Verilog-A.
+            top = os.path.relpath(design, self.tests_root).split(os.sep, 1)[0]
+            lang = "verilog-ams" if top == "verilog-ams" or design.endswith(".vams") else "verilog-a"
+            argv = ([self.vamsc, "-x", lang, "-I", self.include, "-I", ddir, "-I", cdir, "-I", self.stdlib,
+                     "--color=never", "-j", "1", "--run", "--vpi=" + so, "--vpi-testbench=" + cpath]
+                    + std_options(design) + std_options(cpath) + [design])
+        status, out, err = self.spawn(self.isolate + argv, work)
+        return RunOutcome(status, out, err, argv), ""
 
 
 # --------------------------------------------------------------------------
@@ -1049,6 +1124,15 @@ def run_suite(args):
 
     scratch = tempfile.mkdtemp(prefix="vamsc-conformance.")
     runner = Runner(vamsc, stdlib, tests_root, args.timeout, args.mem_mib, not args.no_emit, scratch, args.via)
+    if args.vpi_apps:
+        if args.vpi_include:
+            runner.vpi_include = os.path.abspath(args.vpi_include)
+        if not os.path.isfile(os.path.join(runner.vpi_include, "vpi_user.h")):
+            sys.exit("run.py: --vpi-apps: no vpi_user.h in %s (give --vpi-include)" % runner.vpi_include)
+        # The applications get no network: every build and run is inside a new network namespace.
+        if subprocess.call(["unshare", "-n", "--", "true"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) != 0:
+            sys.exit("run.py: --vpi-apps needs `unshare -n` (a network namespace) to run the suite's applications")
+        runner.isolate = ["unshare", "-n", "--"]
     outcomes = {}
     done = [0]
     progress_lock = threading.Lock()
@@ -1058,6 +1142,8 @@ def run_suite(args):
     def one(fx):
         name, path, lang = fx
         o = runner.compile(path, lang, specs[name].files) if lang in XLANG else None
+        if lang == "vpi" and args.vpi_apps:
+            runs[name] = runner.run_vpi(path if path.endswith(".c") else vpi_application_of(path))
         # A fixture that compiled is executed: its transcript is what is judged.
         if o is not None and o.kind == "accepted" and not args.no_run:
             runs[name] = runner.run(path, lang, specs[name].files, specs[name].vcd[0] if specs[name].vcd else None)
@@ -1103,6 +1189,22 @@ def run_suite(args):
         expected = expected_of(sp)
         clause = ",".join(sp.clauses)
         o = outcomes[name]
+        if lang == "vpi" and args.vpi_apps:
+            # A design named by a `.c` runs as the `.c` and is judged by its lines (conform.c: app_of).
+            cpath = path if path.endswith(".c") else vpi_application_of(path)
+            csp = parse_spec(cpath)
+            ro, why = runs[name]
+            if ro is None:
+                verdict, detail = "fail", why
+            else:
+                verdict, detail = judge_ran(csp, ro)
+                if verdict != "pass":
+                    tail = [l for l in (ro.err or ro.out).strip().split("\n") if l.strip()]
+                    detail += "; stderr: " + (tail[-1][:300] if tail else "(empty)")
+            rows.append(dict(path=name, language=lang, clause=",".join(csp.clauses), expected=expected_of(csp),
+                             got="ran" if ro is not None else "not-run", verdict=verdict, code="", stage="",
+                             message="", feature="", blockers="", detail=detail))
+            continue
         if o is None:
             what = "a VPI application (C)" if lang == "vpi" else "a SPICE deck"
             rows.append(dict(path=name, language=lang, clause=clause, expected=expected, got="not-run",
@@ -1201,7 +1303,9 @@ def compare(rows, old_path):
         if was is None:
             new.append(r)
         elif was != r["verdict"]:
-            (better if RANK[r["verdict"]] >= RANK.get(was, 0) else worse).append((r, was))
+            # A VPI application run with --vpi-apps was `unsupported` in a run without it.
+            up = RANK[r["verdict"]] >= RANK.get(was, 0) or (was == "unsupported" and r["language"] == "vpi")
+            (better if up else worse).append((r, was))
     print()
     print("against %s: %d improved, %d regressed, %d not in the old run" % (old_path, len(better), len(worse), len(new)))
     for r, was in worse:
@@ -1229,6 +1333,11 @@ def main():
     ap.add_argument("--via", choices=("run", "exe"), default="run",
                     help="how an analog run fixture is executed: run = `vamsc --run` (the interpreter); "
                          "exe = `vamsc --emit=exe` and the program it builds (the compiled code)")
+    ap.add_argument("--vpi-apps", action="store_true",
+                    help="build the suite's VPI applications (.c) with the system C compiler ($CC, default cc) and "
+                         "run them in `vamsc --run --vpi=`; untrusted code, so off by default: each one in a scratch "
+                         "directory, under --timeout and --mem-mib, without a network")
+    ap.add_argument("--vpi-include", help="directory holding vpi_user.h (default: <vamsc>/../include/vams/vpi)")
     ap.add_argument("--quiet", action="store_true", help="no progress lines on stderr")
     args = ap.parse_args()
     args.jobs = max(1, args.jobs)

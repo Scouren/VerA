@@ -7,9 +7,11 @@ change to the compiler, run everything with one command from the project root:
     ./check.sh --sanitize      # the same under AddressSanitizer + UBSan
     ./check.sh --bless         # accept the current output as the new expectation
 
-Today that is 141 unit tests and 215 data-driven tests in 15 suites (74 golden, 35 UI,
-24 FileCheck, 14 numeric, 35 `backend`, 21 `osdi`, 6 `run`, 6 incremental scripts), the
-RTLIL checker over 16 designs and 60 generated ones, and 3,000 fuzzed inputs. The RTLIL
+Today that is 141 unit tests and 215 data-driven tests in 15 suites (153 files, a
+revision counting as a test: 74 golden, 35 UI, 24 FileCheck, 14 numeric, 34 `backend`,
+21 `osdi`, 7 `run`, 6 incremental scripts), the RTLIL checker over the 16 tests of
+`rtlil/` and 60 generated designs, and the fuzz smoke run (152 seeds in 3 languages and
+3,000 mutated inputs). The RTLIL
 step needs `python3` and is skipped without it. The conformance suite is not part of
 `check.sh` (it needs a checkout of the suite): see [Conformance](#conformance) below.
 
@@ -101,10 +103,12 @@ compared with a central finite difference, resistive and reactive parts separate
 
 **Backend** (`check: backend`). The real driver builds an executable through the LLVM
 back end (with the test's `//@ args:`, so revisions can cover `-O0`, `--pack=all`,
-`--vector-width=8`, ...). It is run at the `//@ eval:` point twice: once through the
-scalar kernel and once with `--batch 37`, where the runtime also checks every instance
-of the SIMD batch kernel against the scalar kernel. Every contribution and Jacobian
-entry of both runs is compared with the interpreter. Then the node form is compared the
+`--vector-width=8`, ...), always adding `--branch-form`, so that the program has both
+forms. It is run at the `//@ eval:` point twice in the branch form (`--branch --ddt
+0.25`): once through the scalar kernel `eval` and once with `--batch 37`, where the
+runtime also checks every instance of the SIMD batch kernel against the scalar kernel.
+Every contribution and Jacobian entry of both runs is compared with the interpreter.
+Then the node form, which is what a build without `--branch-form` has, is compared the
 same way: `./model --raw --nodes` and `--nodes --batch 37` against a reference derived
 from the interpreter (`nodeReference` in `tools/vamsc-test/main.cpp`): the current and
 the charge of every node, dI/dV and dQ/dV of every entry, and that no non-zero element
@@ -141,13 +145,17 @@ ordinary UI test with `//@ args: --emit=osdi` (`osdi_refused_*.va`). This shows 
 library is self-consistent and computes the interpreter's numbers; it cannot show that
 a simulator loads it (none is installed here).
 
-**Run** (`check: run`). The real driver builds an executable, which is run with the
-`//@ run:` arguments; its output is compared with `<stem>.run.golden`. For a digital top
-module the arguments are steps separated by `:` (`en=1 : clk=1 : clk=0`), and the output
-is the value of every signal after each step. The program is run a second time with
-`--batch 37`, where the runtime drives 37 instances with varied inputs through the SIMD
-batch kernel and compares each with the single-instance kernel. There is no reference
-simulator for digital code in this tree: check a new golden by hand before blessing it.
+**Run** (`check: run`). The real driver builds an executable (with the test's `//@ args:`
+only, so by default without `--branch-form`), which is run with the `//@ run:` arguments; its output is compared with
+`<stem>.run.golden`. For a digital top module the arguments are steps separated by `:`
+(`en=1 : clk=1 : clk=0`), and the output is the value of every signal after each step.
+The program is run a second time with `--batch 37`, where the runtime drives 37
+instances with varied inputs through the SIMD batch kernel and compares each with the
+single-instance kernel. For an analog top module (`backend/node_form_run.va`) the
+arguments are an operating point and the output is the node form a default build
+prints; with `--batch 37` the runtime checks `eval_nodes_batch` against `eval_nodes`.
+There is no reference simulator for digital code in this tree: check a new golden by
+hand before blessing it.
 
 **Transcripts** (`tests/run/`). A golden test whose command is `--run`:
 
@@ -206,6 +214,30 @@ query engine did:
 
 The first `=== file` is the root; further files are its includes. Query names are the
 ones in `include/vams/defs/queries.def`.
+
+## Conformance
+
+The VAMS Conformance Suite is the external yardstick for all three languages. It is not
+in this tree and not part of `check.sh`; `tools/conformance/` runs vamsc against a
+checkout of it:
+
+    python3 tools/conformance/run.py --vamsc build/vamsc --suite <checkout> \
+            --tsv /tmp/me.tsv --compare docs/conformance/baseline.tsv   # exit 1 on a regression
+    python3 tools/conformance/run.py ... --filter ch04_expressions      # one chapter
+    python3 tools/conformance/selftest.py                               # after changing the runner
+
+A legal fixture is compiled and, when it has a `//!` testbench, run with `vamsc --run`
+on the reference interpreter; its transcript is judged against what the fixture states.
+An illegal one passes only if vamsc refuses it and accepts the legal twin it names. The
+runner also tries `--emit=lib` on every fixture that compiles and records the outcome
+in the `detail` column, without judging it. Compare runs by fixture name (`--compare`),
+never by count, and do not edit `docs/conformance/baseline.tsv` or `gaps.tsv` in a
+branch: the main session regenerates them. The score, the verdicts and the gap list are
+explained in `docs/conformance/README.md`; README.md, "Conformance suite", says what the
+score does and does not measure (it is the interpreter's, not compiled code's).
+
+At `52f855c` a whole run reproduced the baseline byte for byte (Verilog-A 565 of 2,065,
+Verilog-AMS 43 of 739, Verilog 0 of 1,274) and the self-test passed its 49 cases.
 
 ## Checklist for a change to the compiler
 

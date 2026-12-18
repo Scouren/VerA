@@ -130,8 +130,8 @@ construct (see [Limits](#limits-and-roadmap)).
    │                src/ir/amir_eval.cpp   (AmirMachine; display text from src/sim/): a transcript, no code
    │ opt            src/ir/ src/pass/  simplify (exact) → autodiff (Jacobian) → dce     (passes.def)
    │ emit           src/backend/     per codegen unit, in parallel: if-convert → binding times → packs → node form →
-   │                                 LLVM IR (setup, eval, eval_batch, eval_nodes, eval_nodes_resist,
-   │                                 eval_nodes_batch per module) → LLVM passes → object code;
+   │                                 LLVM IR (setup, eval_nodes, eval_nodes_resist, eval_nodes_batch
+   │                                 per module; eval, eval_batch with --branch-form) → LLVM passes → object code;
    │                                 digital: classify and order the processes → LLVM IR (dinit, deval, deval_batch);
    │                                 --emit=osdi: the OSDI tables and one small function per callback (osdi.cpp);
    │                                 --emit=rtlil: DMIR and HIR → Yosys RTLIL text (rtlil.cpp), no LLVM, no link
@@ -238,7 +238,7 @@ NaN and `-0.0` included (any NaN counts as equal to any NaN).
 | `select` on a constant; `select` and `phi` with equal arms; logic with a constant or repeated operand | always |
 | `x + 0`, `0 + x`, `x - -0` → `x` | only with a proof that `x` is not `-0.0` (`-0 + 0` is `+0`) |
 | `x * 0` → `0` | only with a proof that `x` is finite and not negative (`inf * 0` and `NaN * 0` are NaN, `-1 * 0` is `-0`) |
-| `x - x`, `x / x`, `0 / x`, `x == x` | never |
+| `x - x`, `x / x`, `0 / x`, `0 - x`, `x == x` | never |
 
 The prover is `AmirBuilder::facts`: a few structural facts (finite, sign bit clear, not
 `-0.0`, boolean). The two rows that need a proof are made without one only under
@@ -641,7 +641,9 @@ table. Tests: a FileCheck test using `--passes=…,name` or `--dump-after=name`.
 
 * What a kernel computes: `KernelFn` in `src/backend/llvm_codegen.cpp`. One emitter
   produces all six analog kernels; `Kernel` says which (`Setup`, `Eval`, `Batch`,
-  `Nodes`, `NodesResist`, `NodesBatch`), `W` how many lanes. Floating-point flags are
+  `Nodes`, `NodesResist`, `NodesBatch`), `W` how many lanes. `compileModels` emits
+  `Eval` and `Batch` only with `--branch-form` (`CodegenOptions::branchForm`) or for a
+  module that has no node form. Floating-point flags are
   set in one place, `Unit::fp` (`src/backend/llvm_unit.h`): all of them under
   `--fast-math`, otherwise `contract` on instructions flagged `ir::kTangent` and nothing
   on the model's own arithmetic. A pack is a tangent only if every lane is.
@@ -688,10 +690,13 @@ sparse Jacobian ([Machine code](#the-node-form-abi-3) has the ABI).
 * The reference for tests is derived from the interpreter: `nodeReference` in
   `tools/vamsc-test/main.cpp`.
 
-Tests: every `check: backend` test also compares `./model --raw --nodes` and
-`--nodes --batch 37` with the interpreter; `tests/backend/node_form_charge.va` (every
-linear use of `ddt`), `node_form_ladder.va` and `node_form_refused.va` (goldens of the
-pattern and of the two refusals).
+Tests: every `check: backend` test builds with `--branch-form` and compares both forms
+with the interpreter: `./model --raw --branch` (and `--batch 37`) for the
+per-contribution kernels, `./model --raw --nodes` (and `--batch 37`) for the node
+kernels; `tests/backend/node_form_run.va` pins what a default build (node form only)
+prints; `tests/backend/node_form_charge.va` (every linear use of `ddt`),
+`node_form_ladder.va` and `node_form_refused.va` (goldens of the pattern and of the two
+refusals).
 
 ### An output kind
 
@@ -884,22 +889,24 @@ order of magnitude of work and is reported separately:
 | `-O0` | 0.86 s, 4,700 lines/s | 0.43 s, 9,300 lines/s |
 | `-O2` (default) | 3.66 s, 1,100 lines/s | 1.89 s, 2,100 lines/s |
 
-**This table is what `--no-node-form` builds today, not the default.** A module with a
-node form now gets six analog kernels instead of three (see
-[Vector code](#vector-code-in-what-the-compiler-generates)), and LLVM's time is the
-compile time. *From the notes* (`abi-osdi`): CPU time on 150 diode-like modules, one
-thread, on a shared and busy machine, so not comparable with the wall-clock table above:
+That table was measured on three kernels per module (`setup`, `eval`, `eval_batch`). A
+default build today emits four (`setup`, `eval_nodes`, `eval_nodes_resist`,
+`eval_nodes_batch`), and `--branch-form` adds `eval` and `eval_batch` for six (see
+[Vector code](#vector-code-in-what-the-compiler-generates)); LLVM's time is the compile
+time. *From the notes* (`abi-osdi`, "the node form is the form"): CPU time of
+`vamsc many.va --emit=lib -j 1` on 150 diode-like modules, best of 3, load average
+about 2.5 on 2 cores, so not comparable with the wall-clock table above:
 
-| `--emit=lib`, 150 modules | with the node form (default) | `--no-node-form` |
+| `--emit=lib`, 150 modules | node form only (default) | `--branch-form` (all six kernels) |
 |---|---|---|
-| `-O0` | 0.46 s | 0.28 s |
-| `-O2` | 2.94 s | 1.55 s |
-| library size | 944 kB | 492 kB |
+| `-O0` | 0.32 s | 0.42 s |
+| `-O2` | 1.55 s | 2.50 s |
+| library size | 624 kB | 936 kB |
 
-`--emit=osdi -O2` of the same file took 2.25 s: an OSDI library has `setup`,
-`eval_nodes` and `eval_nodes_resist` only. `vamsc-bench` compiles with the default
-options, so its back-end figures now include the node kernels and will read higher than
-the first table. Measuring the default again on a quiet machine is open.
+An OSDI library has `setup`, `eval_nodes` and `eval_nodes_resist` only (`--emit=osdi -O2`
+of the same file took 2.25 s in an earlier measurement of the same note, against 2.94 s
+for the six-kernel library of that day). `vamsc-bench` compiles with the default
+options. Measuring the default again on a quiet machine is open.
 
 So code generation, not the compiler proper, is where compile time goes: at `-O2`
 LLVM takes about 1,000 times longer per line than everything before it (*first
@@ -982,13 +989,27 @@ on a machine whose two hardware threads deliver about 1.8x at best.
 
 ### Vector code in what the compiler generates
 
-For every analog module the back end emits up to six functions (`setup`, `eval`,
-`eval_batch`, and for a module that has a node form `eval_nodes`, `eval_nodes_resist`,
-`eval_nodes_batch`), and three more for every module with digital processes
-([Machine code](#machine-code-llvm) has the ABI). All six analog kernels are the same
-instruction stream from the same emitter; what is said about `eval` below holds for
-`eval_nodes` and `eval_nodes_resist`, and what is said about `eval_batch` for
-`eval_nodes_batch`. The run-time speed of the node kernels has not been measured.
+For every analog module the back end emits `setup` and the node kernels `eval_nodes`,
+`eval_nodes_resist`, `eval_nodes_batch`; with `--branch-form`, or for a module that has
+no node form, also the per-contribution kernels `eval` and `eval_batch`. Three more
+come with every module with digital processes ([Machine code](#machine-code-llvm) has
+the ABI). All six analog kernels are the same instruction stream from the same emitter;
+what is said about `eval` below holds for `eval_nodes` and `eval_nodes_resist`, and what
+is said about `eval_batch` for `eval_nodes_batch`. Most measurements below were taken on
+`eval` and `eval_batch`, before the node form was the default. The one comparison of the
+two forms (*from the notes*, `abi-osdi`; the diode model of the table below, 256
+instances, `./model --bench 3000000` from one executable built with `--branch-form`,
+both forms alternating, best of 10, load average about 2.5 on 2 cores), nanoseconds per
+instance:
+
+| | scalar | batch, 8 lanes |
+|---|---|---|
+| branch form (`eval`, `eval_batch`) | 7.90 | 1.60 |
+| node form (`eval_nodes`, `eval_nodes_batch`) | 8.77 | 1.73 |
+
+The node kernels were about 10 % slower on this model (they fold two Jacobian
+instructions into four entries and write twelve values instead of eleven); under that
+load this is at the edge of what the measurement resolves.
 
 * **Digital `deval_batch`** applies the same idea to digital modules: one instance per
   lane, 4, 8 or 16 instances per step, clock edges as per-instance masks (see
@@ -1179,7 +1200,9 @@ What exists. The testbench is the `//!` lines of the file (`bias`, `sweep`, `psw
 builds the parameter card and checks it against the declared ranges, walks the
 operating points, holds the unknowns a directive names, and finds the others by
 Newton's method on the interpreter's residual and Jacobian (dense elimination with
-partial pivoting, at most 100 iterations, the natures' `abstol` as the tolerance) or
+partial pivoting, at most 100 iterations, a point where residual or Jacobian is not
+finite halved back towards the last good iterate, converged when every step is within
+the nature's `abstol` plus 1e-12 relative) or
 leaves them at 0 without `//! solve`. With a `time` grid it steps by backward Euler and
 commits the state of the analog operators after each accepted point. It prints the
 model's own display output and, unless `//! print none`, the unknowns, the residual
@@ -1197,11 +1220,14 @@ combined with `--emit`: nothing here runs a compiled model through a testbench.
 
 What exists. The kernels of every module of the input, a table of them, and `main` from
 `libvamsrt.a` (`runtime/vams_main.c`), which evaluates the top module at one operating
-point: `./model a=0.6 c=0` prints contributions and Jacobian in the format of
-`vamsc --eval`; `--nodes` prints the node form; `--batch N` drives N instances through
-the batch kernel and checks each against the scalar one; `--bench N` times both;
-`--ddt X`, `--raw`, `--list`. For a digital top module it steps the compiled model
-(`./model en=1 : clk=1 : clk=0`). Details in [Machine code](#machine-code-llvm).
+point: `./model a=0.6 c=0` prints the node form (current and charge into every node,
+the sparse Jacobian) and checks `eval_nodes_resist` against `eval_nodes`; `--batch N`
+drives N instances through the batch kernel and checks each against the scalar one;
+`--bench N` times both; `--raw`, `--list`, `--nodes` (exit status 4 for a model without
+a node form). In a program built with `--branch-form`, `--branch [--ddt X]` does the
+same with the per-contribution kernels, in the format of `vamsc --eval`. For a digital
+top module it steps the compiled model (`./model en=1 : clk=1 : clk=0`). Details in
+[Machine code](#machine-code-llvm).
 
 What does not. There is no solver and no time loop in the executable, it does not read
 `//!` lines, and since modules with system tasks are refused, no executable prints a
@@ -1214,11 +1240,11 @@ The contract is one header, `runtime/vams_model.h` (ABI version 3): a library ex
 one `vams_model_<module>` descriptor per module, with names, counts, defaults, the
 Jacobian pattern and the function pointers, and the table `vams_models`.
 
-What exists. Per analog module `setup`, `eval`, `eval_batch` (one value per
-contribution, dense Jacobians) and, when the module has a node form, `eval_nodes`,
+What exists. Per analog module `setup` and the node kernels `eval_nodes`,
 `eval_nodes_resist`, `eval_nodes_batch` (a residual per node, a sparse Jacobian with a
-binding time per entry); per module with digital processes `dinit`, `deval`,
-`deval_batch`; parameter types and ranges. A static library is an `ar` archive
+binding time per entry); with `--branch-form`, or for a module without a node form,
+`eval` and `eval_batch` (one value per contribution, dense Jacobians); per module with
+digital processes `dinit`, `deval`, `deval_batch`; parameter types and ranges. A static library is an `ar` archive
 (`lib<name>.a`), a shared one is linked by `cc` (`lib<name>.so`). Unit tests load a
 shared library with `dlopen` and call every kernel through the descriptor, analog,
 node form and mixed-signal, and build the same library with one and with four threads
@@ -1230,10 +1256,10 @@ and no `$mfactor` outside OSDI, no simulator-state argument, and none of the opt
 entry points a simulator eventually wants (limiting, noise, AC, op-vars, breakpoints,
 node collapsing); each needs front-end support first. A module with a potential
 contribution (`V(a, b) <+ ...`) or a `ddt` that is not linear in a flow contribution
-has `eval` and `eval_batch` but null node kernels (`node_form_missing` says why, and
-`./model --nodes` exits with status 4): what a simulator stamps needs a branch-current
-unknown for the one and an unknown per operator for the other, and neither exists in
-the compiled path.
+gets `eval` and `eval_batch` without `--branch-form`, so that it has kernels at all,
+and null node kernels (`node_form_missing` says why, and `./model --nodes` exits with
+status 4): what a simulator stamps needs a branch-current unknown for the one and an
+unknown per operator for the other, and neither exists in the compiled path.
 
 ### OSDI library (`--emit=osdi`)
 
@@ -1356,25 +1382,31 @@ and C++ callers; `VAMS_ABI_VERSION` is 3):
 | Symbol | |
 |---|---|
 | `m_setup(P, temperature, cache)` | parameter- and temperature-only values, once per instance |
-| `m_eval(V, P, cache, DDT, temperature, abstime, Q, C, JR, JQ)` | one instance: a value per contribution, dense resistive and reactive Jacobian |
-| `m_eval_batch(n, stride, ...)` | n instances as a struct of arrays, one instance per SIMD lane |
 | `m_eval_nodes(V, P, cache, temperature, abstime, RES, CHG, JR, JQ)` | one instance in the node form: a current and a charge per node, a sparse Jacobian |
 | `m_eval_nodes_resist(V, P, cache, temperature, abstime, RES, JR)` | the resistive slice of it: what a DC iteration asks for |
-| `m_eval_nodes_batch(n, stride, ...)` | `eval_nodes` for n instances, one per SIMD lane |
+| `m_eval_nodes_batch(n, stride, ...)` | `eval_nodes` for n instances as a struct of arrays, one instance per SIMD lane |
+| `m_eval(V, P, cache, DDT, temperature, abstime, Q, C, JR, JQ)` | only with `--branch-form` (below): one instance, a value per contribution, dense resistive and reactive Jacobian |
+| `m_eval_batch(n, stride, ...)` | only with `--branch-form`: `eval` for n instances, one per SIMD lane |
 | `vams_model_m` | descriptor: names, counts, defaults, vector width, parameter types and ranges (`param_info`), the node form's tables, the function pointers |
 | `vams_models`, `vams_model_count` | every model in the library |
 
-The three node kernels exist when the module has a node form and `--no-node-form` was
-not given; otherwise their pointers are null and `node_form_missing` holds the reason.
-An OSDI library contains `setup`, `eval_nodes` and `eval_nodes_resist` only, and hides
-every symbol but OSDI's own six.
+The node form is the form: the three node kernels exist for every analog module that
+has one. The per-contribution kernels `eval` and `eval_batch` (the *branch form*) are
+generated only with `--branch-form` (about twice the code to compile), which the
+`check: backend` tests use to compare per-contribution values with the interpreter, and
+for a module that has no node form yet, so that it has kernels at all; that exception
+goes away with branch-current unknowns. A null pointer means the kernel was not
+generated; for the node kernels `node_form_missing` holds the reason. An OSDI library
+contains `setup`, `eval_nodes` and `eval_nodes_resist` only, and hides every symbol but
+OSDI's own six.
 
 ### The node form (ABI 3)
 
-`eval` returns one value per *contribution*, dense `JR`/`JQ` tables of
+The branch form, `eval`, returns one value per *contribution*, dense `JR`/`JQ` tables of
 `num_contribs x num_nets`, takes the time derivative of every `ddt` in (`DDT`) and gives
 the quantity under it out (`Q`). A simulator needs something else: per *node*, and
-sparse. That is the node form.
+sparse. That is the node form: what every library has by default, and what the OSDI
+library is built on.
 
 * A node is a net. The first `num_terminals` nets are the ports, in port-list order
   (`node_flags[i] & VAMS_NODE_TERMINAL`).
@@ -1418,8 +1450,9 @@ needs an unknown and a row of its own) or when it has a potential contribution
 (`V(a, b) <+ ...`: that needs a branch-current unknown). Refused means: `eval_nodes` is
 null, `node_form_missing` holds the reason, `--dump=kernel` prints
 `node form: none (...)`, and `./model --nodes` exits with status 4. `eval` and
-`eval_batch` are generated as before, so `--emit=exe|lib|shared` still work for such a
-module; `--emit=osdi` reports `VA0902` and writes nothing. Nothing is approximated.
+`eval_batch` are generated for such a module without `--branch-form`, so
+`--emit=exe|lib|shared` still work for it (`./model` then evaluates the branch form);
+`--emit=osdi` reports `VA0902` and writes nothing. Nothing is approximated.
 
 Known cost: setup-time Jacobian entries are flagged as such but still stored by
 `eval_nodes` at every call (a load from the cache and a store each); the fused
@@ -1476,14 +1509,16 @@ An executable adds `vams_top` and a `main`. For a digital top module it steps th
 `./model en=1 : clk=1 : clk=0 : clk=1` sets the signals of each `:`-separated step, calls
 eval and prints every signal; with `--batch N` it drives N instances with varied inputs
 through the batch kernel and checks each against the single-instance kernel. For an
-analog top module it evaluates the module at a point:
-`./model a=0.6 c=0` prints the same text as `vamsc --eval`; `--batch N` runs N
-instances through the batch kernel and checks each against the scalar kernel;
-`--bench N` times both; `--list` lists the models. `./model a=1 b=0 --nodes` prints the
-node form, checks `eval_nodes_resist` against `eval_nodes` and that no element outside
-the pattern was written, and with `--batch N` checks every instance of
-`eval_nodes_batch` against `eval_nodes`; it exits with status 4 for a model without a
-node form.
+analog top module it evaluates the module at a point: `./model a=0.6 c=0` prints the
+node form (the current and the charge into every node, every Jacobian entry with when
+it is first known), checks `eval_nodes_resist` against `eval_nodes` and that no element
+outside the pattern was written; `--batch N` runs N instances through
+`eval_nodes_batch` and checks each against `eval_nodes`; `--bench N` times both;
+`--list` lists the models; `--nodes` insists on the node form (status 4 for a model
+without one, which is otherwise evaluated in the branch form). In a program built with
+`--branch-form`, `--branch` does all of this with `eval` and `eval_batch` and prints the
+same text as `vamsc --eval`; `--ddt X` sets every `ddt` state derivative (default 0,
+DC). `tests/backend/node_form_run.run.golden` shows what a default build prints.
 
 Looking at what was generated: `--dump=kernel` (the if-converted AMIR with binding
 times and packs, then the node form: its entries and when each is first known, or why
@@ -1508,7 +1543,8 @@ pipeline). For an RC ladder (`tests/backend/node_form_ladder.va`) the node form 
 | Reference interpreter and testbench runner | `--run` executes the file's `//!` testbench and prints the transcript; `--param name=value` overrides a parameter of the top module (a plain number) | `ir/amir_machine.h`, `src/ir/amir_eval.cpp`, `src/run/` |
 | System tasks and display formatting | `$display`, `$strobe`, `$write`, `$monitor`, `$debug`, `$fatal`, `$error`, `$warning`, `$info`, `$finish`, `$stop` in analog blocks (interpreter only) | `defs/systasks.def`, `taskEnable` in sema, `src/sim/format.cpp` |
 | Machine code | `--emit=exe\|lib\|shared\|osdi`, `-O0..3`, `--target-cpu`, `--codegen-units` | `src/backend/llvm_codegen.cpp`, `llvm_unit.h`, `link.cpp` |
-| Node form (residual per node, sparse Jacobian) | `<module>_eval_nodes`, `_eval_nodes_resist`, `_eval_nodes_batch`; `./model --nodes`; `--no-node-form` leaves them out (about half the code to compile) | `planNodeForm` in `src/ir/codegen_prep.cpp`, `KernelFn::emitNodeForm` |
+| Node form (residual per node, sparse Jacobian): the default | `<module>_eval_nodes`, `_eval_nodes_resist`, `_eval_nodes_batch`; what `./model` evaluates | `planNodeForm` in `src/ir/codegen_prep.cpp`, `KernelFn::emitNodeForm` |
+| Branch form (value per contribution, dense Jacobian): opt-in | `--branch-form` adds `<module>_eval`, `_eval_batch` (about twice the code to compile); `./model --branch` | `compileModels`, `CodegenOptions::branchForm` |
 | OSDI 0.4 library | `--emit=osdi`; `--osdi-calc=flags\|all` (whether `eval` looks at the simulator's `CALC_*` flags); `build/vamsc-osdi-host` | `src/backend/osdi.cpp`, `runtime/vams_osdi.c`, `runtime/osdi_0_4.h` |
 | Yosys RTLIL text | `--emit=rtlil` (standard output, or `-o`) for a digital-only design | `src/backend/rtlil.cpp`; `tools/rtlil_check.py` |
 | Compiled digital simulation | any module with `assign`/`always`/`initial`: `<module>_dinit`, `_deval`, `_deval_batch` in the same library | `DigitalFn`, `makeDigitalLayout` |
@@ -1565,18 +1601,20 @@ the benchmark. `tests/README.md` describes every suite, how to write each kind o
 `--bless`, and the checklist for a compiler change. The conformance suite is measured
 separately ([next section](#conformance-suite)): it needs a checkout of the suite.
 
-The 215 data-driven tests by how they are checked: 74 golden, 35 UI, 24 FileCheck, 14
-numeric, 35 `backend`, 21 `osdi`, 6 `run`, 6 incremental scripts.
+The 215 data-driven tests (153 files; a revision counts as a test) by how they are
+checked: 74 golden, 35 UI, 24 FileCheck, 14 numeric, 34 `backend`, 21 `osdi`, 7 `run`,
+6 incremental scripts.
 
 **What was run on this tree** (the CMake Release build with GCC 13.3 against LLVM 18.1,
-on the machine described under Performance):
+on the machine described under Performance; main at `52f855c`, the node form as the
+default):
 
 * 141 unit tests and 215 data-driven tests pass, none skipped;
 * `tools/rtlil_check.py`: 11 RTLIL files well formed, 5 refusals wrote no RTLIL, 11
   designs co-simulated with the compiled model over 99 stimulus sequences (the
   hierarchical one against a flat reference), and 60 random designs equal to the
   compiled model over 120 sequences;
-* the fuzz smoke run of `check.sh`: 151 seeds in 3 languages and 3,000 mutated inputs
+* the fuzz smoke run of `check.sh`: 152 seeds in 3 languages and 3,000 mutated inputs
   without a crash, an invalid tree, an IR verification failure, a code-generation
   failure or a difference between the SIMD and the scalar lexer;
 * the conformance runner reproduces `docs/conformance/baseline.tsv` byte for byte, and
@@ -1597,12 +1635,13 @@ rewritten parser, the reference interpreter or the RTLIL emitter.
 
 How the parts are tested:
 
-* the back end is tested by running what it produces: 35 combinations of analog model,
-  operating point and code-generation option are built into executables, and their
-  scalar and batch kernels, and their node kernels where the model has a node form, are
-  compared with the IR interpreter; 6 digital designs are built, stepped and compared
-  with hand-checked traces, each also through the batch kernel with 37 varied
-  instances; shared libraries (analog, and mixed-signal with a purely digital module
+* the back end is tested by running what it produces: 34 combinations of analog model,
+  operating point and code-generation option are built into executables with
+  `--branch-form`, and both forms, scalar and batch (the node kernels where the model
+  has a node form), are compared with the IR interpreter; one default build (node form
+  only) is pinned as a golden (`node_form_run.va`); 6 digital designs are built,
+  stepped and compared with hand-checked traces, each also through the batch kernel
+  with 37 varied instances; shared libraries (analog, and mixed-signal with a purely digital module
   beside it) are loaded with `dlopen` and called through the ABI;
 * OSDI libraries are loaded by the test host and compared with the interpreter (see
   [Outputs](#osdi-library---emitosdi)). The checks were themselves checked once: with
@@ -1647,14 +1686,16 @@ by chapter, and the gap list (which missing feature blocks how many fixtures).
             --compare docs/conformance/baseline.tsv     # exit 1 on a regression
     python3 tools/conformance/run.py --vamsc build/vamsc --suite $SUITE --filter ch04_expressions
 
-It takes about half a minute on 2 cores, uses only the Python standard library, reads
-the suite and writes nothing into it. Compare runs by fixture name (`--compare`), never
+A whole run took 66 s wall-clock (27 s user) on the 2 shared cores this was written on,
+under the load of other builds. It uses only the Python standard library, reads the
+suite and writes nothing into it. Compare runs by fixture name (`--compare`), never
 by count. To move the baseline after a compiler change, review the `--compare` output,
 then write `docs/conformance/baseline.tsv` with `--tsv` and regenerate the report with
 `tools/conformance/report.py` (the exact lines are in `docs/conformance/README.md`).
 
 **The score** (suite revision `c7be64c`, vamsc at `937279b`; `tests/` only, without the
-external manifests; reproduced for this README):
+external manifests; reproduced for this README at `52f855c`, where `--compare` against
+the baseline reported 0 improved, 0 regressed and the TSV was byte-identical):
 
 | Language | Fixtures | Pass | Accepted, not verified | Rejected, not verified | Fail | Not an input vamsc takes |
 |---|---:|---:|---:|---:|---:|---:|
@@ -1866,8 +1907,12 @@ Compiler:
   has no given flags, no `$mfactor`, no simulator state and no optional entry points
   (limiting, noise, AC, op-vars) outside what the OSDI layer adds.
 * No node form, hence no OSDI device, for a potential contribution and for a `ddt` that
-  is not linear in a flow contribution. These are the next two steps for the node form:
-  a branch-current unknown, and an unknown per operator.
+  is not linear in a flow contribution; such a module gets only the branch form, which
+  no simulator interface consumes. These are the next two steps for the node form: a
+  branch-current unknown, and an unknown per operator. The node kernels measured about
+  10 % slower than the branch ones on one diode model (see
+  [Vector code](#vector-code-in-what-the-compiler-generates)); larger models were not
+  measured.
 * The OSDI callbacks are table-driven C loops, not per-device generated code, and
   setup-time Jacobian entries are stored again at every `eval`. `JACOBIAN_ENTRY_*_CONST`
   is not set although the information exists, because its value is unconfirmed.
@@ -1908,11 +1953,13 @@ Compiler:
   that appears later is not noticed until some other input changes. `--watch` checks
   only: it does not run `--emit` or `--run`.
 * Lexing, preprocessing and parsing of one file are sequential; files are parallel.
-* Loose ends in the tree that the documentation cannot fix: `--help` and
-  `docs/conformance/README.md` point to `docs/notes/lang-analog.md`, which does not
-  exist; `--help` says RTLIL goes to `<name>.il` (it goes to standard output without
-  `-o`); `include/vams/base/logic.h` names a file `src/run/digital_elab_expr.cpp` that
-  does not exist yet.
+* Loose ends in the tree that the documentation cannot fix: `--help` points to
+  `docs/notes/lang-analog.md`, which does not exist; `--help` says RTLIL goes to `<name>.il` (it goes to standard output without
+  `-o`); `include/vams/base/logic.h` and `include/vams/defs/operators.def` name a file
+  `src/run/digital_elab_expr.cpp` that does not exist yet; the comment at the top of
+  `runtime/vams_model.h` still presents `eval` as the per-iteration entry point and does
+  not say that `eval` and `eval_batch` are null without `--branch-form` for a module
+  that has a node form.
 
 Suggested order of work. The first three make what exists trustworthy; the rest grow it.
 

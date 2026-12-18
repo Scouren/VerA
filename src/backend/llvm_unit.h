@@ -159,10 +159,42 @@ inline uint32_t portCount(const HModule* h, uint32_t numNets) {
   return n;
 }
 
+// ---- the node form as the descriptor and OSDI publish it ---------------------------------------
+// Nodes: the nets (ports first), then one per branch flow that is an unknown, then one
+// implicit unknown per ddt state (CFG kernels only; see cfg_kernel.cpp).
+struct NodeTable {
+  uint32_t nets = 0, flows = 0, implicit = 0;
+  uint32_t state = 0;                         // doubles of instance state the node kernels read (prev) and write (next)
+  bool general = false;                       // the CFG kernels: the batch kernel takes one instance at a time
+  std::vector<std::string> names;             // per node
+  std::vector<uint8_t> resist, react;         // per node: does a current / a charge reach its row
+  std::vector<NodeForm::Entry> entries;       // sorted by (row, col)
+  uint32_t resistEntries = 0, reactEntries = 0;
+  bool constResist = true, constReact = true;
+  std::vector<AmirModule::FlowBranch> flowBranches;
+  uint32_t size() const { return nets + flows + implicit; }
+};
+// The planned node form of `k` as a table.
+NodeTable nodeTableOf(const KernelPlan& k, const StringInterner& strings);
+// --dump=kernel: the node table, entries and binding times.
+std::string describeNodeTable(const NodeTable& t);
+
 // The OSDI side of one analog module (osdi.cpp): its node, Jacobian and parameter tables
 // and the callbacks, emitted into the module's codegen unit next to the kernels they
 // call. Returns what compileOsdiRegistry needs for the descriptor, or what is missing.
-std::expected<OsdiModel, std::string> emitOsdiModel(Unit& x, const std::string& name, const StringInterner& strings, const KernelPlan& k,
-                                                    uint32_t numCache, const HModule* hir, LLVMValueRef vamsModel);
+std::expected<OsdiModel, std::string> emitOsdiModel(Unit& x, const std::string& name, const StringInterner& strings, const AmirModule& m,
+                                                    const NodeTable& nodes, uint32_t numCache, const HModule* hir, LLVMValueRef vamsModel);
+
+// ---- kernels compiled from the control-flow graph (cfg_kernel.cpp) -------------------------------
+struct CfgNodeKernels {
+  NodeTable table;
+  LLVMValueRef nodes = nullptr, resist = nullptr, batch = nullptr;
+};
+// <name>_eval_nodes, _eval_nodes_resist and (if `batch`) _eval_nodes_batch.
+std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const AmirModule& m, const StringInterner& strings, const std::string& name, bool batch);
+// <name>_eval_point: one evaluation with the interpreter's meaning.
+std::expected<LLVMValueRef, std::string> emitCfgPointKernel(Unit& x, const AmirModule& m, const std::string& name);
+uint32_t cfgPointState(const AmirModule& m);   // doubles of state eval_point keeps
+std::string describeCfgNodeForm(const AmirModule& m, const StringInterner& strings);
 
 }  // namespace vams::be

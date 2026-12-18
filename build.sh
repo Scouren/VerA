@@ -69,6 +69,19 @@ $CC -std=c11 -O2 -D_POSIX_C_SOURCE=200809L -c runtime/vams_main.c -o "$out/obj/v
 rm -f "$out/libvamsrt.a"
 ar rcs "$out/libvamsrt.a" "$out/obj/vams_main.o"
 
+# 4a. the run-time library of analog operators and system tasks (position-independent: it
+# goes into shared libraries too), and the testbench runner of executables
+simobjs=""
+for src in src/sim/*.cpp; do
+  obj="$out/obj/pic_$(basename "$src" .cpp).o"
+  $CXX $FLAGS -Iruntime -fPIC -c "$src" -o "$obj"
+  simobjs="$simobjs $obj"
+done
+rm -f "$out/libvamssim.a" "$out/libvamstb.a"
+ar rcs "$out/libvamssim.a" $simobjs
+$CXX $FLAGS -Iruntime -c runtime/vams_tb.cpp -o "$out/obj/vams_tb.o"
+ar rcs "$out/libvamstb.a" "$out/obj/vams_tb.o"
+
 # 4b. the OSDI callbacks linked into `--emit=osdi` libraries, and the test host for them
 $CC -std=c11 -O2 -fPIC -fvisibility=hidden -c runtime/vams_osdi.c -o "$out/obj/vams_osdi.o"
 rm -f "$out/libvamsosdi.a"

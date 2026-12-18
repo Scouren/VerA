@@ -16,10 +16,12 @@
 //
 // Every other symbol of the library is hidden (Unit::exported).
 //
-// Nodes are the module's nets, in net order: the ports first (the terminals), then the
-// internal nets. Jacobian entries are NodeForm::entries. EXTEND(osdi): a flow node per
-// potential contribution, noise sources, collapsible pairs and op-vars are further
-// tables of the same kind.
+// Nodes are the node form's (NodeTable): the module's nets in net order, the ports first
+// (the terminals), then the internal nets; then a flow node (is_flow) per branch whose
+// current is an unknown; then the implicit unknowns of the CFG kernels. Jacobian entries
+// are the node form's. States are the variables that keep their value from one point to
+// the next. EXTEND(osdi): noise sources, collapsible pairs and op-vars are further tables
+// of the same kind.
 #include <cstddef>
 
 #include "../../runtime/vams_osdi.h"
@@ -94,34 +96,37 @@ LLVMValueRef table(Unit& x, LLVMValueRef init, const std::string& name) {
 
 }  // namespace
 
-std::expected<OsdiModel, std::string> emitOsdiModel(Unit& x, const std::string& name, const StringInterner& strings, const KernelPlan& k,
-                                                    uint32_t numCache, const HModule* hir, LLVMValueRef vamsModel) {
-  const NodeForm& nf = k.nodes;
-  const uint32_t nodes = static_cast<uint32_t>(k.m.nets.size()), params = static_cast<uint32_t>(k.m.params.size());
-  const uint32_t entries = static_cast<uint32_t>(nf.entries.size());
-  const uint32_t terminals = portCount(hir, nodes);
+std::expected<OsdiModel, std::string> emitOsdiModel(Unit& x, const std::string& name, const StringInterner& strings, const AmirModule& m,
+                                                    const NodeTable& t, uint32_t numCache, const HModule* hir, LLVMValueRef vamsModel) {
+  const uint32_t nets = t.nets, nodes = t.size(), params = static_cast<uint32_t>(m.params.size());
+  const uint32_t entries = static_cast<uint32_t>(t.entries.size());
+  const uint32_t terminals = portCount(hir, nets);
   if (hir) {
-    for (uint32_t i = 0; i < nodes && i < hir->nets.size(); ++i) {
+    for (uint32_t i = 0; i < nets && i < hir->nets.size(); ++i) {
       if (i >= terminals && hir->nets[i].isPort) return std::unexpected("an OSDI device whose ports are not the module's first nets");
       if (hir->nets[i].kind != NetKind::Analog) return std::unexpected("an OSDI device with a net that has no analog discipline (`" + std::string(strings.str(hir->nets[i].name)) + "`)");
     }
     for (const HParam& p : hir->params)
       if (p.type != Type::Real && p.type != Type::Integer) return std::unexpected("an OSDI device with a parameter that is neither real nor integer (`" + std::string(strings.str(p.name)) + "`)");
   }
-  const vams_osdi_layout l = vams_osdi_layout_of(nodes, params, numCache, entries);
+  const vams_osdi_layout l = vams_osdi_layout_of(nodes, params, numCache, entries, t.state);
   LLVMValueRef null = LLVMConstNull(x.ptr);
   LLVMValueRef empty = x.cstring(""), volt = x.cstring("V"), ampere = x.cstring("A");
 
   // OsdiNode { name, units, residual_units, resist_residual_off, react_residual_off, resist_limit_rhs_off, react_limit_rhs_off, is_flow }
+  // A net: its potential in V, its row a current in A. A branch flow: its current in A,
+  // its row a branch equation in V (is_flow). An implicit unknown: no units.
   LLVMValueRef nodeTable = null;
   {
     std::array<LLVMTypeRef, 8> fields{x.ptr, x.ptr, x.ptr, x.i32, x.i32, x.i32, x.i32, x.i8};
     LLVMTypeRef nodeTy = LLVMStructTypeInContext(x.c, fields.data(), 8, 0);
     std::vector<LLVMValueRef> e;
     for (uint32_t i = 0; i < nodes; ++i) {
-      bool charge = nf.nodeReact[i] != 0;   // no offset for a node no charge reaches
-      std::array<LLVMValueRef, 8> v{x.cstring(strings.str(k.m.nets[i])), volt, ampere, x.ci32(l.inst_res + 8 * i), x.ci32(charge ? l.inst_q + 8 * i : OSDI_NO_OFFSET),
-                                    x.ci32(l.inst_lim_res + 8 * i), x.ci32(charge ? l.inst_lim_q + 8 * i : OSDI_NO_OFFSET), LLVMConstInt(x.i8, 0, 0)};
+      bool charge = t.react[i] != 0;   // no offset for a node no charge reaches
+      bool flow = i >= nets && i < nets + t.flows, implicit = i >= nets + t.flows;
+      LLVMValueRef units = implicit ? empty : flow ? ampere : volt, residual = implicit ? empty : flow ? volt : ampere;
+      std::array<LLVMValueRef, 8> v{x.cstring(t.names[i]), units, residual, x.ci32(l.inst_res + 8 * i), x.ci32(charge ? l.inst_q + 8 * i : OSDI_NO_OFFSET),
+                                    x.ci32(l.inst_lim_res + 8 * i), x.ci32(charge ? l.inst_lim_q + 8 * i : OSDI_NO_OFFSET), LLVMConstInt(x.i8, flow ? 1 : 0, 0)};
       e.push_back(LLVMConstStructInContext(x.c, v.data(), 8, 0));
     }
     nodeTable = table(x, LLVMConstArray2(nodeTy, e.data(), e.size()), name + "_osdi_nodes");
@@ -133,7 +138,7 @@ std::expected<OsdiModel, std::string> emitOsdiModel(Unit& x, const std::string& 
     LLVMTypeRef entryTy = LLVMStructTypeInContext(x.c, fields.data(), 4, 0);
     std::vector<LLVMValueRef> e;
     for (uint32_t i = 0; i < entries; ++i) {
-      const NodeForm::Entry& en = nf.entries[i];
+      const NodeForm::Entry& en = t.entries[i];
       uint32_t flags = (en.resist ? JACOBIAN_ENTRY_RESIST : 0u) | (en.react ? JACOBIAN_ENTRY_REACT : 0u);
       std::array<LLVMValueRef, 4> v{x.ci32(en.row), x.ci32(en.col), x.ci32(en.react ? l.inst_react_ptr + static_cast<uint32_t>(sizeof(double*)) * i : OSDI_NO_OFFSET), x.ci32(flags)};
       e.push_back(LLVMConstStructInContext(x.c, v.data(), 4, 0));
@@ -153,7 +158,7 @@ std::expected<OsdiModel, std::string> emitOsdiModel(Unit& x, const std::string& 
       return g;
     };
     std::vector<LLVMValueRef> nameOf;
-    for (uint32_t i = 0; i < params; ++i) nameOf.push_back(names(strings.str(k.m.params[i])));
+    for (uint32_t i = 0; i < params; ++i) nameOf.push_back(names(strings.str(m.params[i])));
     auto record = [&](LLVMValueRef nameArray, LLVMValueRef description, uint32_t flags) {
       std::array<LLVMValueRef, 6> v{nameArray, x.ci32(0), description, empty, x.ci32(flags), x.ci32(0)};
       return LLVMConstStructInContext(x.c, v.data(), 6, 0);
@@ -181,8 +186,9 @@ std::expected<OsdiModel, std::string> emitOsdiModel(Unit& x, const std::string& 
   out.numNodes = nodes;
   out.numTerminals = terminals;
   out.numEntries = entries;
-  out.numResistEntries = nf.resistEntries;
-  out.numReactEntries = nf.reactEntries;
+  out.numResistEntries = t.resistEntries;
+  out.numReactEntries = t.reactEntries;
+  out.numStates = t.state;
   out.numParams = params;
   out.nodeMappingOffset = l.inst_node_mapping;
   out.jacobianPtrResistOffset = l.inst_jac_ptr;
@@ -238,7 +244,7 @@ ObjectCode compileOsdiRegistry(std::span<const OsdiModel> models, const CodegenO
     ptr(external(m.name + "_osdi_params"));    // param_opvar
     u32(m.nodeMappingOffset);                  // node_mapping_offset
     u32(m.jacobianPtrResistOffset);            // jacobian_ptr_resist_offset
-    u32(0);                                    // num_states
+    u32(m.numStates);                          // num_states: the variables that keep their value
     u32(m.stateIdxOffset);                     // state_idx_off
     u32(OSDI_NO_OFFSET);                       // bound_step_offset: the device never bounds the step
     u32(m.instanceSize);                       // instance_size

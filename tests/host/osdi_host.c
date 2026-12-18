@@ -395,6 +395,13 @@ int main(int argc, char** argv) {
   info.paras = paras;
   info.abstime = 0.0;
   info.prev_solve = solution;
+  /* States: the simulator's two vectors (here one device, offset 3 to show the indices
+   * are used), the device's indices written where state_idx_off says. */
+  double* prev_state = xcalloc((size_t)d->num_states + 3, sizeof(double));
+  double* next_state = xcalloc((size_t)d->num_states + 3, sizeof(double));
+  for (uint32_t k = 0; k < d->num_states; ++k) ((uint32_t*)((char*)inst + d->state_idx_off))[k] = k + 3;
+  info.prev_state = prev_state;
+  info.next_state = next_state;
   info.flags = flags_arg >= 0 ? (uint32_t)flags_arg : (calc_all | analysis_dc);
   uint32_t status = d->eval(&handle, inst, model, &info);
   if (status & EVAL_RET_FLAG_FATAL) {

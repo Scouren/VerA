@@ -1,0 +1,347 @@
+// File input and output of IEEE 1364-2005 17.2 (sim/fileio.h).
+#include "vams/sim/fileio.h"
+
+#include <cerrno>
+#include <cstdlib>
+#include <cstring>
+
+namespace vams::sim {
+
+std::string FileTable::resolve(const std::string& name, bool forRead) const {
+  if (name.empty() || name[0] == '/') return name;
+  std::string path = workDir.empty() ? name : workDir + "/" + name;
+  if (forRead && !sourceDir.empty()) {
+    if (std::FILE* probe = std::fopen(path.c_str(), "rb")) {
+      std::fclose(probe);
+      return path;
+    }
+    return sourceDir + "/" + name;
+  }
+  return path;
+}
+
+FileTable::File* FileTable::find(uint32_t fd) {
+  for (File& f : files_)
+    if (f.id == fd && f.f) return &f;
+  return nullptr;
+}
+const FileTable::File* FileTable::find(uint32_t fd) const {
+  for (const File& f : files_)
+    if (f.id == fd && f.f) return &f;
+  return nullptr;
+}
+
+uint32_t FileTable::openMcd(const std::string& name) {
+  uint32_t used = 1;
+  for (const File& o : files_)
+    if (o.isMcd && o.f) used |= o.id;
+  uint32_t bit = 1;
+  while (bit < 31 && (used & (1u << bit))) ++bit;
+  if (bit >= 31) return 0;
+  File f;
+  f.name = name;
+  f.isMcd = true;
+  f.id = 1u << bit;
+  f.f = std::fopen(resolve(name, false).c_str(), "w");
+  if (!f.f) return 0;
+  files_.push_back(std::move(f));
+  return 1u << bit;
+}
+
+uint32_t FileTable::open(const std::string& name, const std::string& type) {
+  static const char* const kTypes[] = {"r", "rb", "w", "wb", "a", "ab", "r+", "r+b", "rb+", "w+", "w+b", "wb+", "a+", "a+b", "ab+"};
+  bool known = false;
+  for (const char* t : kTypes) known = known || type == t;
+  if (!known) return 0;
+  File f;
+  f.name = name;
+  f.id = kFdBit | nextFd_;
+  f.f = std::fopen(resolve(name, type[0] == 'r').c_str(), type.c_str());
+  if (!f.f) return 0;
+  ++nextFd_;
+  files_.push_back(std::move(f));
+  return files_.back().id;
+}
+
+bool FileTable::isOpen(uint32_t fd) const {
+  if (fd & kFdBit) {
+    uint32_t n = fd & ~kFdBit;
+    return n <= 2 || find(fd) != nullptr;
+  }
+  return fd != 0;
+}
+
+void FileTable::close(uint32_t fd) {
+  for (File& f : files_)
+    if (f.f && (f.id == fd || (f.isMcd && !(fd & kFdBit) && (f.id & fd)))) {
+      std::fclose(f.f);
+      f.f = nullptr;
+    }
+}
+
+void FileTable::closeAll() {
+  for (File& f : files_)
+    if (f.f) {
+      std::fclose(f.f);
+      f.f = nullptr;
+    }
+  files_.clear();
+}
+
+void FileTable::write(uint32_t fd, std::string_view text) {
+  if (fd & kFdBit) {
+    uint32_t n = fd & ~kFdBit;
+    if (n == 1) {
+      if (toStdout) toStdout(text);
+    } else if (n == 2) {
+      std::fwrite(text.data(), 1, text.size(), stderr);
+    } else if (File* f = find(fd)) {
+      std::fwrite(text.data(), 1, text.size(), f->f);
+    }
+    return;
+  }
+  if ((fd & 1u) && toStdout) toStdout(text);
+  for (File& f : files_)
+    if (f.isMcd && f.f && (f.id & fd)) std::fwrite(text.data(), 1, text.size(), f.f);
+}
+
+void FileTable::flush(uint32_t fd) {
+  for (File& f : files_)
+    if (f.f && (fd == 0 || f.id == fd || (f.isMcd && !(fd & kFdBit) && (f.id & fd)))) std::fflush(f.f);
+}
+
+int FileTable::getc(uint32_t fd) {
+  if (fd == (kFdBit | 0)) return std::getchar();
+  File* f = find(fd);
+  if (!f) return kEof;
+  int c = std::fgetc(f->f);
+  f->lastError = c == EOF && std::ferror(f->f) ? errno : 0;
+  return c == EOF ? kEof : c;
+}
+
+int FileTable::ungetc(int c, uint32_t fd) {
+  File* f = find(fd);
+  if (!f) return kEof;
+  int r = std::ungetc(c, f->f);
+  return r == EOF ? kEof : r;
+}
+
+std::string FileTable::gets(uint32_t fd, size_t max) {
+  File* f = find(fd);
+  std::string s;
+  if (!f) return s;
+  while (s.size() < max) {
+    int c = std::fgetc(f->f);
+    if (c == EOF) break;
+    s += static_cast<char>(c);
+    if (c == '\n') break;
+  }
+  return s;
+}
+
+int64_t FileTable::tell(uint32_t fd) {
+  File* f = find(fd);
+  if (!f) return -1;
+  long p = std::ftell(f->f);
+  return p;
+}
+
+int FileTable::seek(uint32_t fd, int64_t offset, int whence) {
+  File* f = find(fd);
+  if (!f || whence < 0 || whence > 2) return -1;
+  int r = std::fseek(f->f, static_cast<long>(offset), whence == 0 ? SEEK_SET : whence == 1 ? SEEK_CUR : SEEK_END);
+  f->lastError = r ? errno : 0;
+  return r ? -1 : 0;
+}
+
+bool FileTable::eof(uint32_t fd) {
+  File* f = find(fd);
+  if (!f) return true;
+  int c = std::fgetc(f->f);
+  if (c == EOF) return true;
+  std::ungetc(c, f->f);
+  return false;
+}
+
+int FileTable::error(uint32_t fd, std::string& message) {
+  File* f = find(fd);
+  int code = f ? f->lastError : (isOpen(fd) ? 0 : EBADF);
+  message = code ? std::strerror(code) : "";
+  return code;
+}
+
+size_t FileTable::read(uint32_t fd, uint8_t* dst, size_t n) {
+  File* f = find(fd);
+  if (!f) return 0;
+  return std::fread(dst, 1, n, f->f);
+}
+
+// ---- scanning (17.2.4.3) -----------------------------------------------------------------------
+namespace {
+bool isSpace(int c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v'; }
+int skipSpace(CharSource& src) {
+  int c;
+  do c = src.get();
+  while (c >= 0 && isSpace(c));
+  return c;
+}
+int digitValue(int c, unsigned base) {
+  int d = -1;
+  if (c >= '0' && c <= '9') d = c - '0';
+  else if (c >= 'a' && c <= 'f') d = c - 'a' + 10;
+  else if (c >= 'A' && c <= 'F') d = c - 'A' + 10;
+  return d >= 0 && d < static_cast<int>(base) ? d : -1;
+}
+}  // namespace
+
+int scan(CharSource& src, std::string_view fmt, const std::vector<uint32_t>& widths, std::vector<ScanItem>& items) {
+  int converted = 0;
+  bool anyInput = false;
+  size_t dest = 0;
+  for (size_t i = 0; i < fmt.size(); ++i) {
+    char f = fmt[i];
+    if (isSpace(static_cast<unsigned char>(f))) {
+      int c = skipSpace(src);
+      if (c >= 0) src.unget(c);
+      continue;
+    }
+    if (f != '%') {
+      int c = src.get();
+      if (c < 0) return anyInput || converted ? converted : FileTable::kEof;
+      anyInput = true;
+      if (c != static_cast<unsigned char>(f)) {
+        src.unget(c);
+        return converted;
+      }
+      continue;
+    }
+    ++i;
+    if (i >= fmt.size()) break;
+    bool suppress = false;
+    if (fmt[i] == '*') suppress = true, ++i;
+    size_t maxWidth = 0;
+    while (i < fmt.size() && fmt[i] >= '0' && fmt[i] <= '9') maxWidth = maxWidth * 10 + static_cast<size_t>(fmt[i++] - '0');
+    if (i >= fmt.size()) break;
+    char conv = static_cast<char>(fmt[i] >= 'A' && fmt[i] <= 'Z' ? fmt[i] - 'A' + 'a' : fmt[i]);
+    if (conv == '%') {
+      int c = skipSpace(src);
+      if (c < 0) return anyInput || converted ? converted : FileTable::kEof;
+      anyInput = true;
+      if (c != '%') {
+        src.unget(c);
+        return converted;
+      }
+      continue;
+    }
+    uint32_t destWidth = dest < widths.size() ? widths[dest] : 32;
+    ScanItem it;
+    it.conv = conv;
+    if (conv == 'm') {   // the hierarchical name: consumes nothing (the caller fills it in)
+      if (!suppress) items.push_back(it), ++dest, ++converted;
+      continue;
+    }
+    if (conv == 'c') {
+      int c = src.get();
+      if (c < 0) return anyInput || converted ? converted : FileTable::kEof;
+      anyInput = true;
+      it.value = LogicVec(8, static_cast<uint64_t>(c));
+      if (!suppress) items.push_back(std::move(it)), ++dest, ++converted;
+      continue;
+    }
+    if (conv == 'u' || conv == 'z') {   // raw binary, 2-state (%u) or 4-state (%z), little end first
+      uint32_t w = destWidth ? destWidth : 32;
+      uint32_t words = (w + 31) / 32;
+      LogicVec v(w);
+      bool any = false;
+      for (uint32_t k = 0; k < words; ++k) {
+        uint32_t aw = 0, bw = 0;
+        bool ok = true;
+        for (int b = 0; b < 4 && ok; ++b) {
+          int c = src.get();
+          if (c < 0) ok = false;
+          else aw |= uint32_t(c) << (8 * b);
+        }
+        if (conv == 'z')
+          for (int b = 0; b < 4 && ok; ++b) {
+            int c = src.get();
+            if (c < 0) ok = false;
+            else bw |= uint32_t(c) << (8 * b);
+          }
+        if (!ok) break;
+        any = true;
+        for (uint32_t bit = 0; bit < 32 && k * 32 + bit < w; ++bit) {
+          uint32_t av = aw >> bit & 1, bv = bw >> bit & 1;
+          v.setBit(k * 32 + bit, static_cast<Bit>(av | bv << 1));
+        }
+      }
+      if (!any) return anyInput || converted ? converted : FileTable::kEof;
+      anyInput = true;
+      it.value = std::move(v);
+      if (!suppress) items.push_back(std::move(it)), ++dest, ++converted;
+      continue;
+    }
+    int c = skipSpace(src);
+    if (c < 0) return anyInput || converted ? converted : FileTable::kEof;
+    anyInput = true;
+    size_t limit = maxWidth ? maxWidth : SIZE_MAX;
+    std::string text;
+    if (conv == 's') {
+      while (c >= 0 && !isSpace(c) && text.size() < limit) text += static_cast<char>(c), c = src.get();
+      if (c >= 0) src.unget(c);
+      it.value = LogicVec::fromString(text);
+      if (!suppress) items.push_back(std::move(it)), ++dest, ++converted;
+      continue;
+    }
+    if (conv == 'e' || conv == 'f' || conv == 'g' || conv == 't') {
+      auto accept = [&](auto pred) {
+        while (c >= 0 && text.size() < limit && pred(c)) text += static_cast<char>(c), c = src.get();
+      };
+      if (c == '+' || c == '-') text += static_cast<char>(c), c = src.get();
+      accept([](int ch) { return ch >= '0' && ch <= '9'; });
+      if (c == '.' && text.size() < limit) text += '.', c = src.get(), accept([](int ch) { return ch >= '0' && ch <= '9'; });
+      if ((c == 'e' || c == 'E') && text.size() < limit) {
+        text += 'e';
+        c = src.get();
+        if (c == '+' || c == '-') text += static_cast<char>(c), c = src.get();
+        accept([](int ch) { return ch >= '0' && ch <= '9'; });
+      }
+      if (c >= 0) src.unget(c);
+      bool digits = false;
+      for (char ch : text) digits = digits || (ch >= '0' && ch <= '9');
+      if (!digits) return converted;
+      it.isReal = true;
+      it.real = std::strtod(text.c_str(), nullptr);
+      if (!suppress) items.push_back(std::move(it)), ++dest, ++converted;
+      continue;
+    }
+    unsigned base = conv == 'b' ? 2 : conv == 'o' ? 8 : conv == 'h' || conv == 'x' ? 16 : conv == 'd' ? 10 : 0;
+    if (base == 0) {   // %v and unknown conversions: not supported, the scan stops
+      src.unget(c);
+      return converted;
+    }
+    bool negative = false;
+    if (base == 10 && (c == '-' || c == '+')) {
+      negative = c == '-';
+      text += static_cast<char>(c);
+      c = src.get();
+    }
+    std::string digits;
+    while (c >= 0 && text.size() + digits.size() < limit) {
+      bool unknown = c == 'x' || c == 'X' || c == 'z' || c == 'Z' || c == '?';
+      if (digitValue(c, base) < 0 && !unknown && c != '_') break;
+      if (c != '_') digits += static_cast<char>(c);
+      c = src.get();
+    }
+    if (c >= 0) src.unget(c);
+    if (digits.empty()) return converted;
+    LogicVec v;
+    char bad = 0;
+    if (!lv::parseDigits(digits, base, v, bad)) v = LogicVec::filled(32, Bit::X);
+    if (negative) v = lv::neg(lv::resize(v, std::max<uint32_t>(v.width() + 1, 32), false));
+    it.value = std::move(v);
+    if (!suppress) items.push_back(std::move(it)), ++dest, ++converted;
+  }
+  return converted;
+}
+
+}  // namespace vams::sim

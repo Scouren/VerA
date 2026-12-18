@@ -95,15 +95,27 @@ std::expected<void, std::string> linkOutput(EmitKind kind, std::span<const std::
   }
   // An executable links the runtime that provides main; an OSDI library links the OSDI
   // callbacks (runtime/vams_osdi.c). Both are static libraries next to the compiler.
-  if (kind == EmitKind::Executable || kind == EmitKind::Osdi) {
-    std::string runtime = options.runtimeDir;
-    if (const char* env = std::getenv("VAMSC_RUNTIME_DIR")) runtime = env;
+  // Executables and shared libraries also link libvamssim.a, the run-time library that
+  // analog operators and system tasks call (runtime/vams_sim.h; C++, hence libstdc++);
+  // only the members the kernels refer to are taken.
+  std::string runtime = options.runtimeDir;
+  if (const char* env = std::getenv("VAMSC_RUNTIME_DIR")) runtime = env;
 #ifdef VAMS_RUNTIME_DIR
-    if (runtime.empty()) runtime = VAMS_RUNTIME_DIR;
+  if (runtime.empty()) runtime = VAMS_RUNTIME_DIR;
 #endif
-    fs::path lib = fs::path(runtime) / (kind == EmitKind::Osdi ? "libvamsosdi.a" : "libvamsrt.a");
+  auto library = [&](const char* name) -> std::expected<void, std::string> {
+    fs::path lib = fs::path(runtime) / name;
     if (!fs::exists(lib)) return std::unexpected("cannot find the runtime library `" + lib.string() + "` (set --runtime-dir or $VAMSC_RUNTIME_DIR)");
     args.push_back(lib.string());
+    return {};
+  };
+  if (kind == EmitKind::Executable || kind == EmitKind::Osdi)
+    if (auto ok = library(kind == EmitKind::Osdi ? "libvamsosdi.a" : "libvamsrt.a"); !ok) return std::unexpected(ok.error());
+  if (kind == EmitKind::Executable)   // the testbench runner (runtime/vams_tb.cpp), taken only by a program that embeds a testbench
+    if (auto ok = library("libvamstb.a"); !ok) return std::unexpected(ok.error());
+  if (kind == EmitKind::Executable || kind == EmitKind::SharedLib) {
+    if (auto ok = library("libvamssim.a"); !ok) return std::unexpected(ok.error());
+    args.insert(args.end(), {"-Wl,--push-state,--as-needed", "-lstdc++", "-Wl,--pop-state"});
   }
   if (kind != EmitKind::StaticLib) {
     if (target.libmvec) args.push_back("-lmvec");   // the vector math the kernels call

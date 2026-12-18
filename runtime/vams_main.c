@@ -2,8 +2,11 @@
  * It provides main(), which evaluates the top model (vams_top) at an operating point:
  *
  *   ./model [name=value]... [--batch N] [--bench N] [--raw] [--branch [--ddt X]] [--list]
+ *   ./model [--param NAME=VALUE]...   a program built from a source with `//!` lines runs
+ *                that testbench, as `vamsc --run` does (runtime/vams_tb.cpp)
  *
- *   name=value   a net potential or a parameter; $temperature and $abstime also work
+ *   name=value   a node (a net potential, a branch flow `I(a,b)`, an implicit unknown)
+ *                or a parameter; $temperature and $abstime also work
  *
  * It prints the node form (eval_nodes): the current and the charge flowing into the
  * device at every node, and the sparse Jacobian. It also runs eval_nodes_resist and
@@ -47,6 +50,7 @@
 #include <time.h>
 
 #include "vams_model.h"
+#include "vams_sim.h"
 
 static double now_seconds(void) {
   struct timespec ts;
@@ -61,6 +65,29 @@ static void* xcalloc(size_t n, size_t size) {
     exit(2);
   }
   return p;
+}
+
+/* The run-time library's view of one evaluation, for a model whose kernels call it
+ * (VAMS_FLAG_NEEDS_ENV): a static point of a DC analysis, a fresh context, every operator
+ * site as after a reset. NULL for any other model. */
+static vams_step env_step;
+static vams_env* make_env(const vams_model* m) {
+  if (!(m->flags & VAMS_FLAG_NEEDS_ENV)) return NULL;
+  vams_env* env = xcalloc(1, sizeof(vams_env));
+  env_step.analysis = VAMS_ANALYSIS_DC;
+  env_step.temperature = 300.15;
+  env_step.iteration = 1;
+  env->step = &env_step;
+  env->ctx = vams_ctx_new();
+  env->op_acc = xcalloc(m->num_op_sites, sizeof(vams_op_state));
+  env->op_next = xcalloc(m->num_op_sites, sizeof(vams_op_state));
+  return env;
+}
+static vams_env* make_envs(const vams_model* m, size_t n) {
+  if (!(m->flags & VAMS_FLAG_NEEDS_ENV)) return NULL;
+  vams_env* envs = xcalloc(n, sizeof(vams_env));
+  for (size_t i = 0; i < n; ++i) envs[i] = *make_env(m);
+  return envs;
 }
 
 static const char* net_name(const vams_model* m, int32_t net) { return net < 0 ? "gnd" : m->net_names[net]; }
@@ -181,8 +208,14 @@ static int same_value(double a, double b, double scale, double tolerance) {
 /* --nodes: the node form (vams_model.h). */
 /* --bench in the node form: eval_nodes against eval_nodes_batch, as bench_branch does for the branch form. */
 static int bench_nodes(const vams_model* m, const double* V, const double* P, const double* cache, double temperature, double abstime, long bench) {
-  uint32_t nets = m->num_nets, entries = m->num_jac_entries, W = m->vector_width;
+  uint32_t nets = m->num_nodes, entries = m->num_jac_entries, W = m->vector_width, S = m->num_state;
+  vams_env* env = make_env(m);
   size_t n = 256, stride = (n + W - 1) / W * W; /* small enough that every array stays in the L1/L2 cache */
+  vams_env* envs = make_envs(m, n);
+  double* prev = xcalloc(S, sizeof(double));
+  double* next = xcalloc(S, sizeof(double));
+  double* bPrev = xcalloc(S * stride, sizeof(double));
+  double* bNext = xcalloc(S * stride, sizeof(double));
   double* bV = xcalloc(nets * stride, sizeof(double));
   double* bP = xcalloc(m->num_params * stride, sizeof(double));
   double* bCache = xcalloc(m->num_cache * stride, sizeof(double));
@@ -205,13 +238,13 @@ static int bench_nodes(const vams_model* m, const double* V, const double* P, co
   for (long r = 0; r < rounds; ++r)
     for (size_t i = 0; i < n; ++i) {
       for (uint32_t k = 0; k < nets; ++k) vi[k] = bV[k * stride + i];
-      m->eval_nodes(vi, P, cache, temperature, abstime, RES, CHG, JR, JQ);
+      m->eval_nodes(vi, P, cache, temperature, abstime, RES, CHG, JR, JQ, prev, next, env);
       sink += nets ? RES[0] : 0.0;
     }
   double scalar = now_seconds() - t0;
   t0 = now_seconds();
   for (long r = 0; r < rounds; ++r) {
-    m->eval_nodes_batch(n, stride, bV, bP, bCache, temperature, abstime, bRES, bCHG, bJR, bJQ);
+    m->eval_nodes_batch(n, stride, bV, bP, bCache, temperature, abstime, bRES, bCHG, bJR, bJQ, bPrev, bNext, envs);
     sink += nets ? bRES[0] : 0.0;
   }
   double vector = now_seconds() - t0;
@@ -223,7 +256,11 @@ static int bench_nodes(const vams_model* m, const double* V, const double* P, co
 
 static int run_nodes(const vams_model* m, const double* V, const double* P, const double* cache, double temperature, double abstime, int raw, long batch) {
   static const char* const when[] = {"const", "param", "temp", "bias"};
-  uint32_t nets = m->num_nets, entries = m->num_jac_entries;
+  uint32_t nets = m->num_nodes, entries = m->num_jac_entries, S = m->num_state;
+  vams_env* env = make_env(m);
+  double* prev = xcalloc(S, sizeof(double)); /* a fresh instance: the state of a reset */
+  for (uint32_t k = 0; k < S && m->state_init; ++k) prev[k] = m->state_init[k];
+  double* next = xcalloc(S, sizeof(double));
   double* RES = xcalloc(nets, sizeof(double));
   double* CHG = xcalloc(nets, sizeof(double));
   double* JR = xcalloc(entries, sizeof(double));
@@ -231,9 +268,9 @@ static int run_nodes(const vams_model* m, const double* V, const double* P, cons
   double* RES2 = xcalloc(nets, sizeof(double));
   double* JR2 = xcalloc(entries, sizeof(double));
   for (uint32_t k = 0; k < entries; ++k) JR[k] = JQ[k] = JR2[k] = 777.0; /* an element whose flag is clear must not be written */
-  m->eval_nodes(V, P, cache, temperature, abstime, RES, CHG, JR, JQ);
-  m->eval_nodes_resist(V, P, cache, temperature, abstime, RES2, JR2);
-  int bad = 0;
+  uint32_t status = m->eval_nodes(V, P, cache, temperature, abstime, RES, CHG, JR, JQ, prev, next, env);
+  uint32_t status2 = m->eval_nodes_resist(V, P, cache, temperature, abstime, RES2, JR2, prev, next, env);
+  int bad = status != status2;
   double rnorm = 0.0, jnorm = 0.0;
   for (uint32_t i = 0; i < nets; ++i) rnorm = fabs(RES[i]) > rnorm ? fabs(RES[i]) : rnorm;
   for (uint32_t k = 0; k < entries; ++k)
@@ -256,6 +293,10 @@ static int run_nodes(const vams_model* m, const double* V, const double* P, cons
     double* bCHG = xcalloc(nets * stride, sizeof(double));
     double* bJR = xcalloc(entries * stride, sizeof(double));
     double* bJQ = xcalloc(entries * stride, sizeof(double));
+    double* bPrev = xcalloc(S * stride, sizeof(double));
+    double* bNext = xcalloc(S * stride, sizeof(double));
+    for (uint32_t k = 0; k < S && m->state_init; ++k)
+      for (size_t i = 0; i < stride; ++i) bPrev[k * stride + i] = m->state_init[k];
     double* vi = xcalloc(nets, sizeof(double));
     double* r1 = xcalloc(nets, sizeof(double));
     double* q1 = xcalloc(nets, sizeof(double));
@@ -267,11 +308,12 @@ static int run_nodes(const vams_model* m, const double* V, const double* P, cons
       for (uint32_t k = 0; k < m->num_cache; ++k) bCache[k * stride + i] = cache[k];
     }
     for (size_t i = 0; i < entries * stride; ++i) bJR[i] = bJQ[i] = 777.0;
-    m->eval_nodes_batch(n, stride, bV, bP, bCache, temperature, abstime, bRES, bCHG, bJR, bJQ);
+    uint32_t batchStatus = m->eval_nodes_batch(n, stride, bV, bP, bCache, temperature, abstime, bRES, bCHG, bJR, bJQ, bPrev, bNext, make_envs(m, n)), scalarStatus = 0;
     int differ = 0;
     for (size_t i = 0; i < n; ++i) {
       for (uint32_t k = 0; k < nets; ++k) vi[k] = bV[k * stride + i];
-      m->eval_nodes(vi, P, cache, temperature, abstime, r1, q1, jr1, jq1);
+      scalarStatus |= m->eval_nodes(vi, P, cache, temperature, abstime, r1, q1, jr1, jq1, prev, next, env);
+      for (uint32_t k = 0; k < S; ++k) differ += bNext[k * stride + i] != next[k] && !(next[k] != next[k] && bNext[k * stride + i] != bNext[k * stride + i]);
       double rn = 0.0, qn = 0.0, jn = 0.0, cn = 0.0;
       for (uint32_t k = 0; k < nets; ++k) rn = fabs(r1[k]) > rn ? fabs(r1[k]) : rn, qn = fabs(q1[k]) > qn ? fabs(q1[k]) : qn;
       for (uint32_t k = 0; k < entries; ++k) {
@@ -285,6 +327,7 @@ static int run_nodes(const vams_model* m, const double* V, const double* P, cons
         differ += (flags & VAMS_JAC_REACT) ? !same_value(bJQ[k * stride + i], jq1[k], cn, 1e-9) : bJQ[k * stride + i] != 777.0;
       }
     }
+    differ += batchStatus != scalarStatus;
     if (differ) {
       fprintf(stderr, "node form: eval_nodes_batch disagrees with eval_nodes in %d value(s) over %zu instances\n", differ, n);
       return 1;
@@ -293,6 +336,7 @@ static int run_nodes(const vams_model* m, const double* V, const double* P, cons
     for (uint32_t k = 0; k < entries; ++k) JR[k] = bJR[k * stride], JQ[k] = bJQ[k * stride];
   }
   if (raw) {
+    if (status) printf("status %u\n", status);
     for (uint32_t i = 0; i < nets; ++i) printf("R %u %.17g\n", i, RES[i]);
     for (uint32_t i = 0; i < nets; ++i) printf("Q %u %.17g\n", i, CHG[i]);
     for (uint32_t k = 0; k < entries; ++k) {
@@ -301,9 +345,14 @@ static int run_nodes(const vams_model* m, const double* V, const double* P, cons
       if (e->flags & VAMS_JAC_REACT) printf("JQ %u %u %.17g\n", e->row, e->col, JQ[k]);
     }
   } else {
-    printf("module %s, node form: %u nodes (%u terminals), %u Jacobian entries\n", m->name, nets, m->num_terminals, entries);
+    printf("module %s, node form: %u nodes (%u terminals", m->name, nets, m->num_terminals);
+    if (m->num_flows) printf(", %u branch flows", m->num_flows);
+    if (m->num_implicit) printf(", %u implicit", m->num_implicit);
+    printf("), %u Jacobian entries\n", entries);
+    if (status) printf("  status %u%s%s\n", status, status & VAMS_STATUS_INDEX ? ": an array index was outside its variable" : "",
+                       status & VAMS_STATUS_UNSETTLED ? ": a probed branch flow did not settle" : "");
     for (uint32_t i = 0; i < nets; ++i) {
-      printf("  node %s: I = ", m->net_names[i]);
+      printf("  node %s: I = ", m->node_names[i]);
       print_real(RES[i]);
       fputs(", Q = ", stdout);
       print_real(CHG[i]);
@@ -311,7 +360,7 @@ static int run_nodes(const vams_model* m, const double* V, const double* P, cons
     }
     for (uint32_t k = 0; k < entries; ++k) {
       const vams_jacobian_entry* e = &m->jac_entries[k];
-      printf("  d(%s)/dV(%s):", m->net_names[e->row], m->net_names[e->col]);
+      printf("  d(%s)/dV(%s):", m->node_names[e->row], m->node_names[e->col]);
       if (e->flags & VAMS_JAC_RESIST) {
         fputs(" dI = ", stdout);
         print_real(JR[k]);
@@ -332,11 +381,24 @@ static int run_nodes(const vams_model* m, const double* V, const double* P, cons
   return 0;
 }
 
+/* Defined only in a program built from a source with a testbench. */
+#pragma weak vams_top_testbench
+
 int main(int argc, char** argv) {
   const vams_model* m = vams_top;
   if (m->abi_version != VAMS_ABI_VERSION) {
     fprintf(stderr, "model ABI %u, runtime ABI %u\n", m->abi_version, VAMS_ABI_VERSION);
     return 2;
+  }
+  /* The testbench, unless the arguments ask for something else (a point, --nodes, ...):
+   * only --param NAME=VALUE goes with it. */
+  if (&vams_top_testbench != NULL && vams_top_testbench.run) {
+    int testbench = 1;
+    for (int a = 1; a < argc; ++a) {
+      if (strcmp(argv[a], "--param") == 0 && a + 1 < argc) ++a;
+      else if (strncmp(argv[a], "--param=", 8) != 0) testbench = 0;
+    }
+    if (testbench) return vams_top_testbench.run(&vams_top_testbench, m, argc, argv);
   }
   int digital = m->num_contribs == 0;
   for (int a = 1; a < argc; ++a) {
@@ -351,7 +413,8 @@ int main(int argc, char** argv) {
   }
   if (digital && m->num_signals != 0 && m->digital_eval) return run_digital(m, argc, argv);
   uint32_t nets = m->num_nets, params = m->num_params, states = m->num_states, contribs = m->num_contribs, W = m->vector_width;
-  double* V = xcalloc(nets, sizeof(double));
+  uint32_t nodes = m->num_nodes > nets ? m->num_nodes : nets; /* the node form's unknowns: nets, branch flows, implicit */
+  double* V = xcalloc(nodes, sizeof(double));
   double* P = xcalloc(params, sizeof(double));
   for (uint32_t i = 0; i < params; ++i) P[i] = m->param_defaults[i];
   double temperature = 300.15, abstime = 0.0, ddt = 0.0;
@@ -371,8 +434,10 @@ int main(int argc, char** argv) {
       size_t len = (size_t)(eq - arg);
       double value = strtod(eq + 1, NULL);
       int found = 0;
-      for (uint32_t i = 0; i < nets; ++i)
-        if (strlen(m->net_names[i]) == len && strncmp(m->net_names[i], arg, len) == 0) V[i] = value, found = 1;
+      for (uint32_t i = 0; i < nodes; ++i) {
+        const char* name = i < nets ? m->net_names[i] : m->node_names[i];
+        if (strlen(name) == len && strncmp(name, arg, len) == 0) V[i] = value, found = 1;
+      }
       for (uint32_t i = 0; i < params; ++i)
         if (strlen(m->param_names[i]) == len && strncmp(m->param_names[i], arg, len) == 0) P[i] = value, found = 1;
       if (len == 12 && strncmp(arg, "$temperature", len) == 0) temperature = value, found = 1;
@@ -390,7 +455,7 @@ int main(int argc, char** argv) {
   /* One instance: setup once, then eval. The node form unless the branch form was asked
    * for, or is all the model has. */
   double* cache = xcalloc(m->num_cache, sizeof(double));
-  m->setup(P, temperature, cache);
+  if (m->setup) m->setup(P, temperature, cache);
   if (node_form && !m->eval_nodes) {
     fprintf(stderr, "module %s has no node form: %s\n", m->name, m->node_form_missing ? m->node_form_missing : "(no reason recorded)");
     return 4;

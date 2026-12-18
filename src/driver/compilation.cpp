@@ -3,10 +3,13 @@
 #include <algorithm>
 #include <chrono>
 #include <format>
+#include <filesystem>
 #include <fstream>
+#include <optional>
 #include <thread>
 
 #include "vams/driver/session.h"
+#include "vams/run/amir_device.h"
 #include "vams/run/digital_run.h"
 #include "vams/run/runner.h"
 #include "vams/simd/kernels.h"
@@ -244,7 +247,14 @@ void runPipeline(Compilation& c, ThreadPool* threads) {
     std::vector<ModelInput> models;
     for (size_t i = 0; i < n; ++i) {
       ModelInput in;
-      if (analog && contributionCount(c.amir.modules[i]) != 0) in.analog = &c.amir.modules[i];
+      // An executable also takes an analog block without contributions that does something
+      // (prints, opens files): its testbench runs it, as `vamsc --run` does.
+      auto effects = [](const AmirModule& m) {
+        for (const ir::Inst& inst : m.body.insts)
+          if (static_cast<AOp>(inst.op) == AOp::SysTask || static_cast<AOp>(inst.op) == AOp::CallOp) return true;
+        return false;
+      };
+      if (analog && (contributionCount(c.amir.modules[i]) != 0 || (o.emit == EmitKind::Executable && effects(c.amir.modules[i])))) in.analog = &c.amir.modules[i];
       if (digital && !c.dmir.modules[i].processes.empty()) in.digital = &c.dmir.modules[i];
       in.hir = &c.hir.modules[i];
       if (in.analog || in.digital) models.push_back(in);
@@ -252,13 +262,8 @@ void runPipeline(Compilation& c, ThreadPool* threads) {
     if (kernelDump) {
       for (const ModelInput& in : models)
         if (in.analog) {
-          if (std::string gap = amirKernelGap(*in.analog); !gap.empty()) {   // the kernels do not compile this module
-            c.diags.report(DiagId::Unimplemented).arg("code generation for " + gap + " (module `" + std::string(c.strings.str(in.name())) + "`)");
-            continue;
-          }
-          KernelPlan k = prepareKernel(*in.analog, codegen, c.target);
-          printKernelPlan(k.m, k.bt, k.packs, c.strings, c.output);
-          printNodeForm(k, c.strings, c.output);
+          if (std::string gap = printKernelDump(*in.analog, codegen, c.target, c.strings, c.output); !gap.empty())   // the kernels do not compile this module
+            c.diags.report(DiagId::Unimplemented).arg(gap + " (module `" + std::string(c.strings.str(in.name())) + "`)");
         }
       return;
     }
@@ -353,6 +358,76 @@ std::string statsReport(const Compilation& c) {
   row("interned values", c.pool.size(), c.pool.bytesUsed());
   return s;
 }
+
+namespace {
+// The testbench of the source an executable is built from (see compileRegistry), if the
+// source has one and its module is the executable's top. `vamsc --run` decides the same
+// things in runTestbench (src/run/run.cpp).
+std::optional<TestbenchEmbed> testbenchEmbed(const std::vector<std::unique_ptr<Compilation>>& units, const std::string& top, const Options& options, const std::string& diagnostics) {
+  if (units.empty()) return std::nullopt;
+  const Compilation& c = *units[0];
+  if (!c.root.valid() || c.language == Language::Verilog || options.inputs.empty()) return std::nullopt;
+  std::string_view text = c.sm.text(c.root);
+  // Any `//!` line makes the source a testbench (`--run` runs a source without directives
+  // as one point at t = 0 too; a source with only harness lines like `//! lrm` is run so).
+  if (!text.starts_with("//!") && text.find("\n//!") == std::string_view::npos) return std::nullopt;
+  size_t module = SIZE_MAX;   // the testbench's module: the last elaborated root
+  for (const InstanceNode& node : c.elab.nodes) {
+    if (node.parent != kNone32) continue;
+    for (size_t i = 0; i < c.hir.modules.size(); ++i)
+      if (c.hir.modules[i].name == node.moduleName) module = i;
+  }
+  if (module == SIZE_MAX || c.strings.str(c.hir.modules[module].name) != top) return std::nullopt;
+  TestbenchEmbed tb;
+  tb.text = std::string(text);
+  tb.input = options.inputs[0];
+  tb.title = std::filesystem::path(options.inputs[0]).stem().string();
+  tb.diagnostics = diagnostics;
+  for (const HModule& m : c.hir.modules)
+    if (!m.instances.empty()) tb.unsupported = "a module hierarchy (instances)";
+  AmirDevice device(c, module);
+  for (const DeviceUnknown& u : device.unknowns()) tb.abstol.push_back(u.abstol);
+  // The cards the runner will ask for without --param (`//! param`, then each combination
+  // of the `//! psweep` values), bound here where dependent defaults can be evaluated.
+  if (auto parsed = parseTestbench(text)) {
+    auto isParam = [&](const std::string& name) {
+      for (const DeviceParam& p : device.params())
+        if (p.name == name) return true;
+      return false;
+    };
+    size_t combinations = 1;
+    for (const TbParam& p : parsed->psweeps) combinations *= std::max<size_t>(1, p.values.size());
+    for (size_t k = 0; k < combinations && k < 256; ++k) {
+      TestbenchEmbed::Card card;
+      std::vector<ParamSetting> settings;
+      auto set = [&](const std::string& name, double v) {
+        if (!isParam(name)) return;
+        card.settings.emplace_back(name, v);
+        ParamSetting ps;
+        ps.name = name;
+        ps.value = v;
+        settings.push_back(std::move(ps));
+      };
+      for (const TbParam& p : parsed->params)
+        if (!p.values.empty()) set(p.name, p.values[0]);
+      size_t rest = k;   // the last psweep column varies fastest, as in the runner
+      std::vector<size_t> digit(parsed->psweeps.size());
+      for (size_t col = parsed->psweeps.size(); col-- > 0;) {
+        size_t n = std::max<size_t>(1, parsed->psweeps[col].values.size());
+        digit[col] = rest % n;
+        rest /= n;
+      }
+      for (size_t col = 0; col < parsed->psweeps.size(); ++col)
+        if (!parsed->psweeps[col].values.empty()) set(parsed->psweeps[col].name, parsed->psweeps[col].values[digit[col]]);
+      std::string report;
+      if (!device.bind(settings, report)) continue;
+      for (const DeviceParam& p : device.params()) card.values.push_back(p.value);
+      tb.cards.push_back(std::move(card));
+    }
+  }
+  return tb;
+}
+}  // namespace
 
 int runCompiler(const Options& options, std::string& out, std::string& err, bool stderrIsTerminal) {
   if (options.help) {
@@ -473,6 +548,15 @@ int runCompiler(const Options& options, std::string& out, std::string& err, bool
         if (top.empty() && node.parent == kNone32 && std::ranges::contains(c.modelNames, std::string(c.strings.str(node.moduleName))))
           top = c.strings.str(node.moduleName);
     }
+    // A source with a testbench: its module is the last elaborated root (as for `--run`),
+    // and that is the executable's top unless --top says otherwise.
+    if (options.emit == EmitKind::Executable && options.top.empty() && !units.empty() && units[0]->root.valid()) {
+      const Compilation& c = *units[0];
+      std::string_view text = c.sm.text(c.root);
+      if (text.starts_with("//!") || text.find("\n//!") != std::string_view::npos)
+        for (const InstanceNode& node : c.elab.nodes)
+          if (node.parent == kNone32 && std::ranges::contains(names, std::string(c.strings.str(node.moduleName)))) top = c.strings.str(node.moduleName);
+    }
     const TargetInfo& target = units[0]->target;
     if (options.emit == EmitKind::Executable && !std::ranges::contains(names, top)) {
       err += "vamsc: " + (top.empty() ? std::string("no module with analog contributions or digital processes to build an executable from") : "`--top=" + top + "` is not such a module of the input") + "\n";
@@ -486,7 +570,12 @@ int runCompiler(const Options& options, std::string& out, std::string& err, bool
       for (size_t i = 0; i < n; ++i) osdi.insert(osdi.end(), units[i]->osdiModels.begin(), units[i]->osdiModels.end());
       registry = compileOsdiRegistry(osdi, codegen, target);
     } else {
-      registry = compileRegistry(names, options.emit == EmitKind::Executable ? top : std::string(), codegen, target);
+      // An executable from a source with `//!` lines runs that testbench (runtime/vams_tb.cpp)
+      // and prints what `vamsc --run` prints: the testbench text, the unknowns' tolerances
+      // as the interpreter's device has them, and what the compiler printed.
+      std::optional<TestbenchEmbed> tb;
+      if (options.emit == EmitKind::Executable) tb = testbenchEmbed(units, top, options, err);
+      registry = compileRegistry(names, options.emit == EmitKind::Executable ? top : std::string(), codegen, target, tb ? &*tb : nullptr);
     }
     if (!registry.error.empty()) {
       err += "vamsc: " + registry.error + "\n";

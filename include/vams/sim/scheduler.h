@@ -1,0 +1,85 @@
+// The stratified event queue of IEEE 1364-2005 clause 11, independent of what an event is.
+//
+// One time slot holds four regions, emptied in this order (11.3, 11.4):
+//   Active     process resumptions, continuous-assignment and primitive evaluations,
+//              driver updates; first in, first out
+//   Inactive   #0 resumptions: moved to Active when Active is empty
+//   Nba        non-blocking assignment updates: moved to Active when both are empty
+//   Postponed  $strobe and $monitor: run once nothing else is left at this time
+// Then time advances to the next slot that holds events.
+//
+// The client owns what an event means. `run(client)` calls
+//   client.beginSlot(time)      before the first event of a time slot
+//   client.execute(event)       for every event, in order
+//   client.endOfSlot()          when the slot is empty ($monitor runs here); it may
+//                               schedule more events at the same time
+// and returns when no event is left or stop() was called. A process is resumed by an
+// event the client defines (a process id and a generation that drops stale wake-ups):
+// the interpreter's threads and compiled code use the same queue.
+#pragma once
+#include <cstdint>
+#include <deque>
+#include <map>
+#include <utility>
+
+namespace vams::sim {
+
+enum class Region : uint8_t { Active, Inactive, Nba, Postponed };
+
+template <class Event>
+class Scheduler {
+ public:
+  void schedule(uint64_t time, Event ev, Region r = Region::Active) {
+    Slot& s = queue_[time];
+    (r == Region::Active ? s.active : r == Region::Inactive ? s.inactive : r == Region::Nba ? s.nba : s.postponed).push_back(std::move(ev));
+  }
+  uint64_t now() const { return now_; }
+  bool empty() const { return queue_.empty(); }
+  void stop() { stopped_ = true; }
+  bool stopped() const { return stopped_; }
+
+  template <class Client>
+  void run(Client& client) {
+    while (!stopped_ && !queue_.empty()) {
+      auto it = queue_.begin();
+      now_ = it->first;
+      Slot& slot = it->second;
+      client.beginSlot(now_);
+      for (;;) {
+        if (stopped_) break;
+        if (!slot.active.empty()) {
+          Event ev = std::move(slot.active.front());
+          slot.active.pop_front();
+          client.execute(ev);
+          continue;
+        }
+        if (!slot.inactive.empty()) {
+          slot.active.swap(slot.inactive);
+          continue;
+        }
+        if (!slot.nba.empty()) {
+          slot.active.swap(slot.nba);
+          continue;
+        }
+        if (!slot.postponed.empty()) {
+          std::deque<Event> postponed;
+          postponed.swap(slot.postponed);
+          for (Event& ev : postponed) client.execute(ev);
+        }
+        client.endOfSlot();
+        if (slot.active.empty() && slot.inactive.empty() && slot.nba.empty() && slot.postponed.empty()) break;
+      }
+      queue_.erase(it);
+    }
+  }
+
+ private:
+  struct Slot {
+    std::deque<Event> active, inactive, nba, postponed;
+  };
+  std::map<uint64_t, Slot> queue_;
+  uint64_t now_ = 0;
+  bool stopped_ = false;
+};
+
+}  // namespace vams::sim

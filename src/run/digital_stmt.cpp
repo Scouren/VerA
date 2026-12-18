@@ -8,26 +8,6 @@
 
 namespace vams::dig {
 
-void Sim::strengthOf(uint32_t strengthNode, uint8_t& s0, uint8_t& s1) const {
-  auto one = [&](uint32_t tok) {
-    switch (tokKind(tok)) {
-      case TK::KwSupply0: s0 = 7; break;
-      case TK::KwStrong0: s0 = 6; break;
-      case TK::KwPull0: s0 = 5; break;
-      case TK::KwWeak0: s0 = 3; break;
-      case TK::KwHighz0: s0 = 0; break;
-      case TK::KwSupply1: s1 = 7; break;
-      case TK::KwStrong1: s1 = 6; break;
-      case TK::KwPull1: s1 = 5; break;
-      case TK::KwWeak1: s1 = 3; break;
-      case TK::KwHighz1: s1 = 0; break;
-      default: break;
-    }
-  };
-  one(ast.lhs(NodeId(strengthNode)));
-  one(ast.rhs(NodeId(strengthNode)));
-}
-
 uint32_t Sim::readExpr(uint32_t obj, uint32_t node) {
   const Object& o = objects[obj];
   Expr e;
@@ -86,7 +66,8 @@ void Sim::bindItem(uint32_t scope, uint32_t node) {
       break;
     }
     case NodeKind::SpecifyBlock:
-      break;   // path delays and timing checks: see docs/notes/lang-digital.md
+      bindSpecify(scope, node);
+      break;
     default:
       break;
   }
@@ -191,8 +172,8 @@ void Sim::compileProcess(uint32_t scope, uint32_t node) {
 }
 
 void Sim::compileRoutine(uint32_t rid) {
-  if (routines[rid].compiled || routines[rid].compiling) return;
-  routines[rid].compiling = true;
+  if (rrt(rid).compiled || rrt(rid).compiling) return;
+  rrt(rid).compiling = true;
   uint32_t savedRoutine = currentRoutine;
   bool savedFn = inFunction;
   currentRoutine = rid;
@@ -201,21 +182,21 @@ void Sim::compileRoutine(uint32_t rid) {
   if (routines[rid].automatic) {
     uint32_t nv = 0, nr = 0;
     for (uint32_t o : routines[rid].autoObjects) {
-      Object& obj = objects[o];
-      if (obj.kind == ObjKind::Real) obj.slot = nr, nr += obj.count;
-      else obj.slot = nv, nv += obj.count;
+      const Object& obj = objects[o];
+      if (obj.kind == ObjKind::Real) ort(o).slot = nr, nr += obj.count;
+      else ort(o).slot = nv, nv += obj.count;
     }
-    routines[rid].frameVals = nv;
-    routines[rid].frameReals = nr;
+    rrt(rid).frameVals = nv;
+    rrt(rid).frameReals = nr;
   }
   Code code;
   std::span<const uint32_t> children = ast.list(NodeId(routines[rid].node));
   if (!children.empty()) compileStmt(routines[rid].scope, children.back(), code);
   emit(code, SOp::Return, routines[rid].scope, routines[rid].node);
   codes.push_back(std::move(code));
-  routines[rid].code = static_cast<uint32_t>(codes.size() - 1);
-  routines[rid].compiled = true;
-  routines[rid].compiling = false;
+  rrt(rid).code = static_cast<uint32_t>(codes.size() - 1);
+  rrt(rid).compiled = true;
+  rrt(rid).compiling = false;
   currentRoutine = savedRoutine;
   inFunction = savedFn;
 }
@@ -593,6 +574,12 @@ void Sim::compileCall(uint32_t scope, uint32_t node, Code& code) {
         emit(code, SOp::Jump, scope, node, static_cast<uint32_t>(code.ins.size() + 1), 0, 0, 1);   // flags 1: pop the temporary
         return;
       }
+      static constexpr std::string_view kTimingChecks[] = {"$setup", "$hold", "$setuphold", "$recovery", "$removal", "$recrem", "$skew", "$timeskew", "$fullskew", "$period", "$width", "$nochange"};
+      for (std::string_view t : kTimingChecks)
+        if (name == t) {
+          errTok(DiagId::DigNotAllowed, nameTok).arg("the timing check `" + std::string(name) + "`").arg("in a procedure: timing checks are written in specify blocks (IEEE 1364-2005 15.1)");
+          return;
+        }
       errTok(DiagId::DigUnsupported, nameTok).arg("the system task `" + std::string(name) + "`");
       return;
     }
@@ -604,6 +591,7 @@ void Sim::compileCall(uint32_t scope, uint32_t node, Code& code) {
       bound.push_back(exprs[x].isReal() || exprs[x].op == EOp::Empty || exprs[x].op == EOp::Scope ? x : finish(x));
     }
     sysTaskArgs = saved;
+    checkSystemCall(call, id, bound);
     emit(code, SOp::SysTask, scope, node, id, addExtra(bound), call);
     return;
   }
@@ -693,10 +681,7 @@ uint32_t Sim::makeDrivers(uint32_t lval, std::vector<uint32_t>& out, uint8_t s0,
         break;
       case LOp::IdxPart:
         if (evalInt(l.a, i)) {
-          bool descending = o.range.left >= o.range.right;
-          int64_t lowIndex = l.b ? i - int64_t(l.width) + 1 : i;        // the numerically lowest index of the part
-          int64_t highIndex = lowIndex + int64_t(l.width) - 1;
-          d.lo = static_cast<int32_t>(descending ? lowIndex - o.range.right : int64_t(o.range.right) - highIndex);
+          d.lo = static_cast<int32_t>(std::clamp<int64_t>(o.range.indexedLow(i, l.width, l.b != 0), INT32_MIN / 2, INT32_MAX / 2));
         } else {
           d.obj = kNone32;
         }
@@ -756,7 +741,7 @@ void Sim::aliasNets(uint32_t from, uint32_t to) {
   from = rep(from);
   to = rep(to);
   if (from == to) return;
-  objects[from].alias = to;
+  ort(from).alias = to;
   if (watchers.size() < objects.size()) watchers.resize(objects.size());
   if (objDrivers.size() < objects.size()) objDrivers.resize(objects.size());
   for (const Watch& w : watchers[from]) watchers[to].push_back(w);
@@ -768,50 +753,13 @@ void Sim::aliasNets(uint32_t from, uint32_t to) {
   objDrivers[from].clear();
 }
 
-void Sim::bindPortConnections(uint32_t parent, uint32_t child, uint32_t body) {
+void Sim::bindPortConnections(uint32_t parent, uint32_t child, uint32_t) {
   const std::vector<PortInfo> ports = modulePorts[child];
-  std::vector<uint32_t> conns;
-  uint32_t arrayInfo = 0;
-  for (const Pending& p : pending)
-    if (p.what == 1 && p.aux == child) arrayInfo = p.aux2;
-  for (uint32_t c : ast.list(NodeId(body)))
-    if (kind(c) != NodeKind::Range) conns.push_back(c);
-  std::string instName(symText(scopes[child].name));
-  // Pair every port with its connection: by name or by position (12.3.5, 12.3.6).
+  // The pairing of ports and connections is the elaborator's (Scope::bindings).
   std::vector<uint32_t> actual(ports.size(), 0);
-  std::vector<uint8_t> connected(ports.size(), 0);
-  bool named = !conns.empty() && kind(conns[0]) == NodeKind::PortConn;
-  for (size_t i = 0; i < conns.size(); ++i) {
-    bool isNamed = kind(conns[i]) == NodeKind::PortConn;
-    if (isNamed != named) {
-      err(DiagId::DigInstanceRule, conns[i]).arg(instName).arg("connections by name and by position cannot be mixed (IEEE 1364-2005 12.3.6)");
-      return;
-    }
-    if (named) {
-      Symbol pn = tokSym(ast.mainToken(NodeId(conns[i])));
-      size_t at = ports.size();
-      for (size_t k = 0; k < ports.size(); ++k)
-        if (ports[k].name == pn && pn.v != 0) at = k;
-      if (at == ports.size()) {
-        err(DiagId::DigPortRule, conns[i]).arg(symText(pn)).arg("module `" + std::string(symText(scopes[child].moduleName)) + "` has no port with this name (IEEE 1364-2005 12.3.6)");
-        continue;
-      }
-      if (connected[at]) {
-        err(DiagId::DigPortRule, conns[i]).arg(symText(pn)).arg("the port is connected twice (IEEE 1364-2005 12.3.6)");
-        continue;
-      }
-      connected[at] = 1;
-      actual[at] = ast.lhs(NodeId(conns[i]));
-    } else {
-      if (i >= ports.size()) {
-        err(DiagId::ElabPortCount, body).arg(instName).arg(static_cast<long long>(conns.size())).arg(symText(scopes[child].moduleName)).arg(static_cast<long long>(ports.size()));
-        return;
-      }
-      connected[i] = 1;
-      actual[i] = kind(conns[i]) == NodeKind::EmptyArg ? 0 : conns[i];
-    }
-  }
-  uint32_t arrayIndex = arrayInfo >> 16, arrayCount = arrayInfo & 0xFFFF;
+  for (const elab::PortBinding& pb : scopes[child].bindings)
+    if (pb.port < actual.size()) actual[pb.port] = pb.actual;
+  uint32_t arrayIndex = scopes[child].arrayPos, arrayCount = scopes[child].arrayCount;
   for (size_t i = 0; i < ports.size(); ++i) {
     if (actual[i] == 0) continue;   // left unconnected
     const PortInfo& port = ports[i];
@@ -1080,8 +1028,135 @@ void Sim::bindGate(uint32_t scope, uint32_t node) {
   implicitNetsAllowed = saved;
 }
 
-void Sim::bindUdpInstance(uint32_t, uint32_t instNode, uint32_t, uint32_t) {
-  err(DiagId::DigUnsupported, instNode).arg("an instance of a user-defined primitive");
+// An instance of a user-defined primitive (8.6): like a gate whose function is the table.
+void Sim::bindUdpInstance(uint32_t scope, uint32_t instNode, uint32_t body, uint32_t udpIndex) {
+  const elab::Udp& u = udps[udpIndex];
+  std::string udpName(symText(u.name));
+  if (kind(body) != NodeKind::InstanceBody) return;
+  // Strength and delays: `udp (strong0, weak1) #(1, 2) u (...)`.
+  uint8_t s0 = 6, s1 = 6;
+  uint32_t delay[3] = {kNone32, kNone32, kNone32};
+  uint8_t nDelays = 0;
+  if (uint32_t l = ast.lhs(NodeId(instNode)); l != 0) {
+    if (kind(l) == NodeKind::Delay) {
+      nDelays = static_cast<uint8_t>(delayExprs(scope, l, delay));
+    } else if (kind(l) == NodeKind::ParamAssigns) {
+      for (uint32_t c : ast.list(NodeId(l))) {
+        if (kind(c) == NodeKind::Strength) {
+          strengthOf(c, s0, s1);
+        } else if (kind(c) == NodeKind::Delay) {
+          nDelays = static_cast<uint8_t>(delayExprs(scope, c, delay));
+        } else if (kind(c) == NodeKind::ParamAssign) {
+          err(DiagId::DigInstanceRule, c).arg(udpName).arg("a UDP has no parameters (IEEE 1364-2005 8.6)");
+          return;
+        } else if (nDelays < 3) {
+          uint32_t e = bindSelf(scope, c, false);
+          delay[nDelays++] = exprs[e].isReal() ? e : finish(e);
+        }
+      }
+    }
+  }
+  if (nDelays > 2) {
+    err(DiagId::DigInstanceRule, instNode).arg(udpName).arg("a UDP instance takes at most two delays, rise and fall (IEEE 1364-2005 8.6)");
+    return;
+  }
+  if (!u.valid) return;   // its definition was refused
+  std::vector<uint32_t> terms;
+  uint32_t rangeNode = 0;
+  for (uint32_t t : ast.list(NodeId(body))) {
+    if (kind(t) == NodeKind::Range) rangeNode = t;
+    else terms.push_back(t);
+  }
+  std::string name = tokKind(ast.mainToken(NodeId(body))) == TK::Identifier ? std::string(tokText(ast.mainToken(NodeId(body)))) : udpName;
+  for (uint32_t t : terms)
+    if (kind(t) == NodeKind::PortConn) {
+      err(DiagId::DigInstanceRule, t).arg(name).arg("the terminals of a UDP instance are connected by position (IEEE 1364-2005 8.6)");
+      return;
+    }
+  if (terms.size() != u.inputs + 1) {
+    err(DiagId::DigInstanceRule, body).arg(name).arg("the UDP `" + udpName + "` has " + std::to_string(u.inputs + 1) + " terminal(s), " + std::to_string(terms.size()) +
+                                                    " are connected (IEEE 1364-2005 8.6)");
+    return;
+  }
+  uint32_t count = 1;
+  if (rangeNode) {
+    Dim r;
+    if (!evalRange(scope, rangeNode, r)) return;
+    count = r.size();
+  }
+  bool saved = implicitNetsAllowed;
+  implicitNetsAllowed = true;
+  for (uint32_t k = 0; k < count; ++k) {
+    Gate g;
+    g.kind = GateKind::Udp;
+    g.udp = udpIndex;
+    g.scope = scope;
+    g.node = body;
+    g.str0 = s0;
+    g.str1 = s1;
+    g.delays = nDelays;
+    for (int i = 0; i < 3; ++i) g.delay[i] = delay[i];
+    g.state = u.sequential ? u.initial : Bit::X;
+    g.udpState = g.state;
+    bool ok = true;
+    for (size_t t = 0; t < terms.size(); ++t) {
+      if (kind(terms[t]) == NodeKind::EmptyArg) {
+        err(DiagId::DigInstanceRule, body).arg(name).arg("every terminal of a UDP instance is an expression (IEEE 1364-2005 8.6, A.5.4)");
+        ok = false;
+        break;
+      }
+      if (t == 0) {
+        uint32_t l = bindLval(scope, terms[t], true, false);
+        if (lvals[l].obj == kNone32) {
+          ok = false;
+          continue;
+        }
+        if (count > 1 && lvals[l].width == count && lvals[l].op == LOp::Whole) {
+          LVal bit = lvals[l];
+          bit.op = LOp::Part;
+          bit.a = count - 1 - k;
+          bit.width = 1;
+          lvals.push_back(bit);
+          l = static_cast<uint32_t>(lvals.size() - 1);
+        } else if (lvals[l].width != 1) {
+          err(DiagId::DigInstanceRule, terms[t]).arg(name).arg("the output terminal of a UDP is a scalar net (IEEE 1364-2005 8.6)");
+          ok = false;
+          continue;
+        }
+        g.outputs.push_back(l);
+        continue;
+      }
+      uint32_t e = bindSelf(scope, terms[t], false);
+      if (exprs[e].isReal()) {
+        err(DiagId::DigRealOperand, terms[t]).arg(udpName).label("a UDP terminal cannot be a real");
+        ok = false;
+        continue;
+      }
+      e = finish(e);
+      uint32_t lo = count > 1 && exprs[e].width == count ? count - 1 - k : 0;
+      if (exprs[e].width != 1) {
+        Expr part;
+        part.op = EOp::PartSel;
+        part.width = 1;
+        part.a = e;
+        part.b = lo;
+        part.node = terms[t];
+        e = addExpr(part);
+      }
+      g.inputs.push_back(e);
+    }
+    if (!ok) continue;
+    g.lastInputs.assign(g.inputs.size(), Bit::X);
+    for (uint32_t l : g.outputs) makeDrivers(l, g.outDrivers, g.str0, g.str1);
+    uint32_t id = static_cast<uint32_t>(gates.size());
+    std::vector<uint32_t> objs;
+    for (uint32_t e : g.inputs) collectReads(e, objs);
+    gates.push_back(std::move(g));
+    std::sort(objs.begin(), objs.end());
+    objs.erase(std::unique(objs.begin(), objs.end()), objs.end());
+    for (uint32_t o : objs) watch(o, Watch{Watch::Gate, id});
+  }
+  implicitNetsAllowed = saved;
 }
 
 }  // namespace vams::dig

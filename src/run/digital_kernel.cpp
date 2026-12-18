@@ -1,13 +1,6 @@
-// The digital simulator's kernel: the stratified event queue of IEEE 1364-2005 clause 11,
-// processes as resumable threads, nets with their drivers.
-//
-// One time slot holds four queues, emptied in this order (11.3, 11.4):
-//   active      process resumptions, continuous-assignment and primitive evaluations,
-//               driver updates; events run first in, first out
-//   inactive    #0 resumptions: activated when the active queue is empty
-//   non-blocking assignment updates: activated when both are empty
-//   postponed   $strobe and $monitor, when nothing else is left at this time
-// Then time advances to the next slot.
+// The digital simulator's kernel: processes as resumable threads on the stratified event
+// queue of IEEE 1364-2005 clause 11 (sim/scheduler.h), nets with their drivers (resolved
+// by sim/net.h).
 #include <algorithm>
 #include <cmath>
 
@@ -26,10 +19,7 @@ void Sim::runTimeWarning(uint32_t node, const std::string& what) {
   else diags.report(DiagId::RunWarning).arg(what);
 }
 
-void Sim::schedule(uint64_t time, Event ev, int region) {
-  TimeSlot& slot = queue[time];
-  (region == 0 ? slot.active : region == 1 ? slot.inactive : region == 2 ? slot.nba : slot.postponed).push_back(std::move(ev));
-}
+void Sim::schedule(uint64_t time, Event ev, int region) { sched.schedule(time, std::move(ev), static_cast<sim::Region>(region)); }
 
 // ---- time ----------------------------------------------------------------------------------------
 // A delay written in a module is in that module's time unit; the queue counts steps of the
@@ -242,6 +232,9 @@ void Sim::notify(uint32_t obj) {
         break;
       case Watch::Monitor:
         monitorDirty = true;
+        break;
+      case Watch::Timing:
+        timingEvent(w.id);
         break;
     }
   }
@@ -468,16 +461,17 @@ bool Sim::step(Thread& th, uint32_t tid) {
       resolveLval(in.a, r);
       ++th.pc;
       if (r.empty() || !r[0].valid) return true;
-      Object& o = objects[r[0].obj];
+      const Object& o = objects[r[0].obj];
       if (o.kind != ObjKind::Event) return true;
-      LogicVec& count = objVal(o, r[0].elem);
+      LogicVec& count = objVal(r[0].obj, r[0].elem);
       count = lv::add(count, LogicVec(32, 1));
       notify(r[0].obj);
       return true;
     }
     case SOp::CallTask: {
-      if (!routines[in.a].compiled) compileRoutine(in.a);
+      if (!rrt(in.a).compiled) compileRoutine(in.a);
       const Routine& r = routines[in.a];
+      const RoutineRt& rt = rrt(in.a);
       uint32_t nIn = extra[in.b];
       std::vector<Value> args(nIn);
       for (uint32_t i = 0; i < nIn; ++i) args[i] = eval(extra[in.b + 1 + 2 * i + 1]);
@@ -503,12 +497,12 @@ bool Sim::step(Thread& th, uint32_t tid) {
       if (r.automatic) {
         auto f = std::make_shared<Frame>();
         f->routine = in.a;
-        f->vals.resize(r.frameVals);
-        f->reals.assign(r.frameReals, 0.0);
+        f->vals.resize(rt.frameVals);
+        f->reals.assign(rt.frameReals, 0.0);
         for (uint32_t oid : r.autoObjects) {
           const Object& o = objects[oid];
           if (o.kind != ObjKind::Real)
-            for (uint32_t k = 0; k < o.count; ++k) f->vals[o.slot + k] = LogicVec::filled(o.width, Bit::X);
+            for (uint32_t k = 0; k < o.count; ++k) f->vals[ort(oid).slot + k] = LogicVec::filled(o.width, Bit::X);
         }
         th.frames.push_back(std::move(f));
       }
@@ -519,7 +513,7 @@ bool Sim::step(Thread& th, uint32_t tid) {
       }
       th.calls.push_back(ce);
       th.scopes.push_back(se);
-      th.code = r.code;
+      th.code = rt.code;
       th.pc = 0;
       return true;
     }
@@ -533,9 +527,9 @@ bool Sim::step(Thread& th, uint32_t tid) {
       uint32_t nOut = extra[ce.outputs];
       std::vector<Value> outs(nOut);
       for (uint32_t i = 0; i < nOut; ++i) {
-        const Object& p = objects[extra[ce.outputs + 1 + 2 * i]];
-        if (p.kind == ObjKind::Real) outs[i].isReal = true, outs[i].r = objReal(p, 0);
-        else outs[i].v = objVal(p, 0);
+        uint32_t pid = extra[ce.outputs + 1 + 2 * i];
+        if (objects[pid].kind == ObjKind::Real) outs[i].isReal = true, outs[i].r = objReal(pid, 0);
+        else outs[i].v = objVal(pid, 0);
       }
       while (!th.scopes.empty()) {
         bool mine = th.scopes.back().isCall && th.scopes.back().callDepth == th.calls.size() - 1;
@@ -681,51 +675,27 @@ void Sim::runThread(uint32_t tid) {
 
 // ---- nets and drivers --------------------------------------------------------------------------------
 namespace {
-// A net bit as a range on the strength scale: -7 (supply 0) ... 0 (high impedance) ... +7 (supply 1).
-struct SRange {
-  int8_t lo = 0, hi = 0;
-};
-SRange rangeOf(Bit v, uint8_t s0, uint8_t s1) {
-  switch (v) {
-    case Bit::Zero: return SRange{static_cast<int8_t>(-int(s0)), static_cast<int8_t>(-int(s0))};
-    case Bit::One: return SRange{static_cast<int8_t>(s1), static_cast<int8_t>(s1)};
-    case Bit::Z: return SRange{0, 0};
-    default: return SRange{static_cast<int8_t>(-int(s0)), static_cast<int8_t>(s1)};
+sim::NetKind netKind(NetType t) {
+  switch (t) {
+    case NetType::Tri: return sim::NetKind::Tri;
+    case NetType::Tri0: return sim::NetKind::Tri0;
+    case NetType::Tri1: return sim::NetKind::Tri1;
+    case NetType::Wand: return sim::NetKind::Wand;
+    case NetType::Triand: return sim::NetKind::Triand;
+    case NetType::Wor: return sim::NetKind::Wor;
+    case NetType::Trior: return sim::NetKind::Trior;
+    case NetType::Trireg: return sim::NetKind::Trireg;
+    case NetType::Supply0: return sim::NetKind::Supply0;
+    case NetType::Supply1: return sim::NetKind::Supply1;
+    case NetType::Uwire: return sim::NetKind::Uwire;
+    default: return sim::NetKind::Wire;
   }
 }
-// 7.10 to 7.12: the stronger signal wins; equal strengths of opposite value give the range
-// between them (x), or the wired-logic value on a wand / wor.
-SRange combine(SRange a, SRange b, NetType type) {
-  int lo = 8, hi = -8;
-  auto add = [&](int p) {
-    lo = std::min(lo, p);
-    hi = std::max(hi, p);
-  };
-  for (int p = a.lo; p <= a.hi; ++p)
-    for (int q = b.lo; q <= b.hi; ++q) {
-      int ap = p < 0 ? -p : p, aq = q < 0 ? -q : q;
-      if (ap > aq) add(p);
-      else if (aq > ap) add(q);
-      else if (p == q) add(p);
-      else if (type == NetType::Wand || type == NetType::Triand) add(p < 0 ? p : q);
-      else if (type == NetType::Wor || type == NetType::Trior) add(p > 0 ? p : q);
-      else add(p), add(q);
-    }
-  return SRange{static_cast<int8_t>(lo), static_cast<int8_t>(hi)};
-}
-Bit valueOf(SRange r) {
-  if (r.lo == 0 && r.hi == 0) return Bit::Z;
-  if (r.hi < 0) return Bit::Zero;
-  if (r.lo > 0) return Bit::One;
-  return Bit::X;   // spans both sides, or reaches high impedance from one side (L, H)
-}
-uint8_t packRange(SRange r) { return static_cast<uint8_t>((r.lo + 7) | ((r.hi + 7) << 4)); }
-SRange unpackRange(uint8_t b) { return SRange{static_cast<int8_t>(int(b & 15) - 7), static_cast<int8_t>(int(b >> 4) - 7)}; }
 }  // namespace
 
 void Sim::resolveNet(uint32_t obj, uint32_t elem) {
   obj = rep(obj);
-  Object& o = objects[obj];
+  const Object& o = objects[obj];
   if (o.kind != ObjKind::Net) return;
   if (objDrivers.size() <= obj) objDrivers.resize(objects.size());
   const std::vector<uint32_t>& list = objDrivers[obj];
@@ -754,57 +724,31 @@ void Sim::resolveNet(uint32_t obj, uint32_t elem) {
         for (uint32_t i = 0; i < dr.width; ++i) {
           int64_t at = int64_t(dr.lo) + i;
           if (at < 0 || at >= int64_t(o.width)) continue;
-          Bit cur = nv.bit(static_cast<uint32_t>(at)), v = dr.value.bit(i);
-          Bit r = cur == Bit::Z ? v : v == Bit::Z ? cur : (cur == v && cur != Bit::X) ? cur : Bit::X;
-          nv.setBit(static_cast<uint32_t>(at), r);
+          nv.setBit(static_cast<uint32_t>(at), sim::resolveWire(nv.bit(static_cast<uint32_t>(at)), dr.value.bit(i)));
         }
       }
     }
   } else {
-    std::vector<SRange> bits(o.width);
+    std::vector<std::vector<sim::SRange>> bits(o.width);
     for (uint32_t d : list) {
       const Driver& dr = drivers[d];
       if (dr.elem != elem) continue;
       for (uint32_t i = 0; i < dr.width; ++i) {
         int64_t at = int64_t(dr.lo) + i;
         if (at < 0 || at >= int64_t(o.width)) continue;
-        SRange r = dr.strength.empty() ? rangeOf(dr.value.bit(i), dr.str0, dr.str1) : unpackRange(dr.strength[i]);
-        bits[static_cast<size_t>(at)] = combine(bits[static_cast<size_t>(at)], r, o.net);
+        bits[static_cast<size_t>(at)].push_back(dr.strength.empty() ? sim::rangeOf(dr.value.bit(i), dr.str0, dr.str1) : sim::unpackRange(dr.strength[i]));
       }
     }
-    const LogicVec& old = objVal(o, elem);
+    const LogicVec& old = objVal(obj, elem);
     std::vector<uint8_t> packed(o.width);
     for (uint32_t i = 0; i < o.width; ++i) {
-      SRange r = bits[i];
-      switch (o.net) {
-        case NetType::Tri0:
-          if (r.lo == 0 && r.hi == 0) r = SRange{-5, -5};
-          break;
-        case NetType::Tri1:
-          if (r.lo == 0 && r.hi == 0) r = SRange{5, 5};
-          break;
-        case NetType::Supply0:
-          r = combine(r, SRange{-7, -7}, NetType::Wire);
-          break;
-        case NetType::Supply1:
-          r = combine(r, SRange{7, 7}, NetType::Wire);
-          break;
-        case NetType::Trireg:
-          if (r.lo == 0 && r.hi == 0) {   // undriven: the charge keeps the last value (4.6.3)
-            int8_t s = static_cast<int8_t>(o.chargeStrength ? o.chargeStrength : 2);
-            Bit last = old.bit(i);
-            r = last == Bit::Zero ? SRange{static_cast<int8_t>(-s), static_cast<int8_t>(-s)} : last == Bit::One ? SRange{s, s} : SRange{static_cast<int8_t>(-s), s};
-          }
-          break;
-        default:
-          break;
-      }
-      nv.setBit(i, valueOf(r));
-      packed[i] = packRange(r);
+      sim::SRange r = sim::resolveBit(bits[i], netKind(o.net), old.bit(i), o.chargeStrength);
+      nv.setBit(i, sim::valueOf(r));
+      packed[i] = sim::packRange(r);
     }
     netStrength[key] = std::move(packed);
   }
-  LogicVec& cur = objVal(o, elem);
+  LogicVec& cur = objVal(obj, elem);
   if (cur == nv) return;
   cur = std::move(nv);
   changed(obj);
@@ -877,7 +821,32 @@ void Sim::driveAssign(uint32_t id, const LogicVec& v) {
   for (auto& [obj, elem] : touched) resolveNet(obj, elem);
 }
 
-Bit Sim::gateValue(const Gate& g) {
+Bit Sim::gateValue(Gate& g) {
+  if (g.kind == GateKind::Udp) {
+    // 8.6: a combinational UDP looks up its inputs; a sequential one takes its input
+    // changes one at a time, in terminal order, each from the state the last one left.
+    const sim::UdpTable& t = udps[g.udp].table;
+    std::vector<Bit> cur(g.inputs.size());
+    for (size_t i = 0; i < g.inputs.size(); ++i) cur[i] = evalVec(g.inputs[i]).bit(0);
+    if (!t.sequential()) {
+      g.lastInputs = cur;
+      g.udpState = t.evalComb(cur);
+      return g.udpState;
+    }
+    std::vector<Bit> seen = g.lastInputs;
+    for (size_t i = 0; i < cur.size(); ++i) {
+      Bit was = seen[i];
+      auto norm = [](Bit b) { return b == Bit::Z ? Bit::X : b; };
+      if (norm(was) == norm(cur[i])) {
+        seen[i] = cur[i];
+        continue;
+      }
+      seen[i] = cur[i];
+      g.udpState = t.evalSeq(seen, g.udpState, static_cast<int>(i), was);
+    }
+    g.lastInputs = std::move(seen);
+    return g.udpState;
+  }
   auto in = [&](size_t i) {
     Bit b = evalVec(g.inputs[i]).bit(0);
     return b == Bit::Z ? Bit::X : b;
@@ -1010,6 +979,9 @@ void Sim::execute(Event& ev) {
     case Event::Finish:
       finished = true;
       return;
+    case Event::TimingTimer:
+      timingTimer(ev.a, ev.gen);
+      return;
   }
 }
 
@@ -1017,18 +989,25 @@ int Sim::run() {
   elaborating = false;
   watchers.resize(objects.size());
   objDrivers.resize(objects.size());
-  for (Object& o : objects)
-    if (!o.ready && !o.isAuto) initObject(o);
+  for (uint32_t i = 0; i < objects.size(); ++i)
+    if (!ort(i).ready && !objects[i].isAuto) initObject(i);
+  // A sequential UDP drives its initial value from the start, whatever its delay (8.5).
+  for (Gate& g : gates) {
+    if (g.kind != GateKind::Udp || !udps[g.udp].table.sequential()) continue;
+    g.state = g.udpState;
+    g.hasLast = true;
+    for (uint32_t d : g.outDrivers) drivers[d].value = LogicVec::fromBit(g.udpState);
+  }
   // Nets take their first value from their drivers (x until an update lands) and from
   // their type, without events: this is the state before time 0.
   elaborating = true;
   for (uint32_t i = 0; i < objects.size(); ++i) {
     const Object& o = objects[i];
-    if (o.kind != ObjKind::Net || o.alias != kNone32) continue;
+    if (o.kind != ObjKind::Net || ort(i).alias != kNone32) continue;
     bool special = o.net == NetType::Tri0 || o.net == NetType::Tri1 || o.net == NetType::Supply0 || o.net == NetType::Supply1 || o.net == NetType::Trireg;
     if (objDrivers[i].empty() && !special) continue;
     if (o.net == NetType::Trireg && objDrivers[i].empty()) {
-      for (uint32_t e = 0; e < o.count; ++e) objVal(o, e) = LogicVec::filled(o.width, Bit::X);
+      for (uint32_t e = 0; e < o.count; ++e) objVal(i, e) = LogicVec::filled(o.width, Bit::X);
       continue;
     }
     for (uint32_t e = 0; e < o.count; ++e) resolveNet(i, e);
@@ -1061,41 +1040,23 @@ int Sim::run() {
     schedule(0, std::move(ev), 0);
   }
 
-  while (!finished && !queue.empty()) {
-    auto it = queue.begin();
-    now = it->first;
-    TimeSlot& slot = it->second;
-    current = &slot;
-    statements = 0;
-    stepBudget = options.eventBudget;
-    for (;;) {
-      if (finished) break;
-      if (!slot.active.empty()) {
-        Event ev = std::move(slot.active.front());
-        slot.active.pop_front();
-        execute(ev);
-        continue;
-      }
-      if (!slot.inactive.empty()) {
-        slot.active.swap(slot.inactive);
-        continue;
-      }
-      if (!slot.nba.empty()) {
-        slot.active.swap(slot.nba);
-        continue;
-      }
-      // Postponed region: nothing else is left at this time.
-      if (!slot.postponed.empty()) {
-        std::deque<Event> postponed;
-        postponed.swap(slot.postponed);
-        for (Event& ev : postponed) execute(ev);
-      }
-      checkMonitors();
-      if (slot.active.empty() && slot.inactive.empty() && slot.nba.empty() && slot.postponed.empty()) break;
+  struct Client {
+    Sim& s;
+    void beginSlot(uint64_t t) {
+      s.now = t;
+      s.statements = 0;
+      s.stepBudget = s.options.eventBudget;
     }
-    current = nullptr;
-    queue.erase(it);
-  }
+    void execute(Event& ev) {
+      s.execute(ev);
+      if (s.finished) s.sched.stop();
+    }
+    void endOfSlot() { s.checkMonitors(); }
+  } client{*this};
+  if (!finished) sched.run(client);
+  // $finish ends the time step: what $monitor and the dump would have seen at its end
+  // is still shown (17.1.3, 18.1).
+  if (finished) checkMonitors();
   flushFiles();
   return exitCode;
 }

@@ -876,6 +876,14 @@ void vams_dev_task(vams_sys_task_fn* fn, vams_ctx* ctx, uint32_t what, const vam
   fn(ctx, what, cells, n);
   if (cells != local) free(cells);
 }
+void vams_dev_task_wrapped(vams_task_wrapper* wrap, vams_sys_task_fn* fn, vams_ctx* ctx, uint32_t what, const vams_arg* tmpl, uint32_t n, const double* num,
+                           const vams_str* str) {
+  vams_arg local[32];
+  vams_arg* cells = assemble(local, 32, tmpl, n, num, str);
+  if (!cells) return;
+  wrap(ctx, fn, what, cells, n);
+  if (cells != local) free(cells);
+}
 double vams_dev_call(vams_sys_fn* fn, vams_ctx* ctx, const vams_arg* tmpl, uint32_t n, const double* num, const vams_str* str) {
   vams_arg local[32];
   vams_arg* cells = assemble(local, 32, tmpl, n, num, str);

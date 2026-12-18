@@ -1,6 +1,6 @@
 //@ check: backend
 //@ eval: a=0.62 b=0.11 c=0.2
-//@ revisions: o0 o1 o3 packall packoff w2 w4 w8 fast novec units
+//@ revisions: o0 o1 o3 packall packoff w2 w4 w8 fast novec units nonodes
 //@[o0] args: -O0
 //@[o1] args: -O1
 //@[o3] args: -O3
@@ -12,9 +12,12 @@
 //@[fast] args: --fast-math
 //@[novec] args: --no-vector-math
 //@[units] args: --codegen-units=1
+//@[nonodes] args: --no-node-form
 // One model, built and run under every code-generation option. Each revision is linked
 // into an executable; its scalar kernel and its SIMD batch kernel are compared with the
-// AMIR interpreter, entry by entry (contributions, resistive and reactive Jacobian).
+// AMIR interpreter, entry by entry (contributions, resistive and reactive Jacobian), and
+// so is its node form (`--nodes`: eval_nodes, eval_nodes_resist, eval_nodes_batch), which
+// only `nonodes` does not have.
 `include "disciplines.vams"
 module mix(a, b, c);
   inout a, b, c;

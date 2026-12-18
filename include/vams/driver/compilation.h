@@ -47,6 +47,7 @@ struct Compilation {
   TargetInfo target;                        // resolved when code is generated
   std::vector<std::string> objects;         // one relocatable object per codegen unit
   std::vector<std::string> modelNames;      // the analog modules those objects define
+  std::vector<OsdiModel> osdiModels;        // --emit=osdi: what the OSDI registry needs per module
   std::string usageError;                   // e.g. an --eval point that names no net of any module
 
   ElabHost elabHost() const;

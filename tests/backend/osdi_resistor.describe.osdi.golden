@@ -1,0 +1,19 @@
+OSDI 0.4 library, 1 descriptor(s) of 360 bytes
+device vres
+  nodes: 2, of which terminals: 2
+    0 p  units V  residual A  terminal  charge
+    1 n  units V  residual A  terminal  charge
+  Jacobian entries: 4 (4 resistive, 4 reactive)
+    (p, p)  resist react  flags 12
+    (p, n)  resist react  flags 12
+    (n, p)  resist react  flags 12
+    (n, n)  resist react  flags 12
+  parameters: 5, of which instance parameters: 3; op-vars: 0
+    0 r  real  instance
+    1 c  real  instance
+    2 $mfactor  real  instance  multiplicity
+    3 r  real  model
+    4 c  real  model
+  collapsible pairs: 0, noise sources: 0, states: 0, step bound: none
+  instance: 320 bytes, model: 48 bytes
+checks: 56 passed, 0 failed

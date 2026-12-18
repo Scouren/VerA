@@ -1,0 +1,11 @@
+//@ args: --emit=osdi -o refused.osdi
+// An OSDI device is the node form of a module. A ddt() whose result is multiplied by a
+// bias-dependent factor is not a charge of a node, so the module is refused (not
+// miscompiled) until the back end can give the operator an unknown of its own.
+`include "disciplines.vams"
+module nonlinear(a, b);
+  inout a, b;
+  electrical a, b;
+  analog I(a, b) <+ ddt(1p * V(a, b)) * (1.0 + V(a, b));
+endmodule
+//~? ERROR VA0902 ddt() that does not enter a flow contribution linearly

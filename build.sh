@@ -69,11 +69,17 @@ $CC -std=c11 -O2 -D_POSIX_C_SOURCE=200809L -c runtime/vams_main.c -o "$out/obj/v
 rm -f "$out/libvamsrt.a"
 ar rcs "$out/libvamsrt.a" "$out/obj/vams_main.o"
 
+# 4b. the OSDI callbacks linked into `--emit=osdi` libraries, and the test host for them
+$CC -std=c11 -O2 -fPIC -fvisibility=hidden -c runtime/vams_osdi.c -o "$out/obj/vams_osdi.o"
+rm -f "$out/libvamsosdi.a"
+ar rcs "$out/libvamsosdi.a" "$out/obj/vams_osdi.o"
+$CC -std=c11 -O2 -D_POSIX_C_SOURCE=200809L tests/host/osdi_host.c -o "$out/vamsc-osdi-host" -ldl -lm
+
 # 5. the tools
 LIBS="$LLVM_LIB -Wl,-rpath,$(dirname "$LLVM_LIB")"
 $CXX $FLAGS -DVAMS_STDLIB_DIR="\"$(pwd)/stdlib\"" tools/vamsc/main.cpp $objs $LIBS -o "$out/vamsc"
-$CXX $FLAGS tools/vamsc-test/main.cpp $objs $LIBS -o "$out/vamsc-test"
+$CXX $FLAGS -DVAMS_OSDI_HOST="\"$(pwd)/$out/vamsc-osdi-host\"" tools/vamsc-test/main.cpp $objs $LIBS -o "$out/vamsc-test"
 $CXX $FLAGS tools/vamsc-bench/main.cpp $objs $LIBS -o "$out/vamsc-bench"
 $CXX $FLAGS unittests/*.cpp $objs $LIBS -o "$out/vamsc-unittests"
 $CXX $FLAGS -DVAMS_FUZZ_STANDALONE tests/fuzz/fuzz_frontend.cpp $objs $LIBS -o "$out/vamsc-fuzz-smoke"
-echo "built: $out/vamsc  $out/vamsc-test  $out/vamsc-unittests  $out/vamsc-fuzz-smoke  $out/vamsc-bench  $out/libvamsrt.a"
+echo "built: $out/vamsc  $out/vamsc-test  $out/vamsc-unittests  $out/vamsc-fuzz-smoke  $out/vamsc-bench  $out/libvamsrt.a  $out/libvamsosdi.a  $out/vamsc-osdi-host"

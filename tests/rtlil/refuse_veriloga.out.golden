@@ -1,0 +1,6 @@
+--- diagnostics ---
+error[VA0903]: code generation failed: RTLIL cannot express a Verilog-A input: it has no digital part
+  = note: RTLIL is the hand-off to digital synthesis; use a `.v` or `.vams` source
+
+error: `tests/rtlil/refuse_veriloga.va`: 1 error
+note: run `vamsc --explain VA0903` for a detailed explanation of the first error

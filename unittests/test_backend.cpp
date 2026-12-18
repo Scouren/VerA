@@ -7,8 +7,87 @@
 #include <filesystem>
 #include <fstream>
 
+#include "../runtime/osdi_0_4.h"
 #include "../runtime/vams_model.h"
+#include "../runtime/vams_osdi.h"
 #include "helpers.h"
+
+// ---- the OSDI 0.4 ABI, pinned -----------------------------------------------------------------
+// Sizes and offsets on LP64 as the research report on the reference compiler gives them
+// (its section 1.1: transcribed from VerA's lib/std/osdi/abi.zig and compiled with gcc).
+// A change to runtime/osdi_0_4.h that moves a member stops the build here.
+#define OSDI_AT(member, offset) static_assert(offsetof(OsdiDescriptor, member) == offset, "OsdiDescriptor::" #member " moved")
+static_assert(sizeof(void*) == 8 && sizeof(size_t) == 8, "the OSDI layout below is the LP64 one");
+static_assert(sizeof(OsdiSimParas) == 32 && sizeof(OsdiSimInfo) == 72);
+static_assert(sizeof(OsdiInitError) == 8 && sizeof(OsdiInitInfo) == 16);
+static_assert(sizeof(OsdiNodePair) == 8 && sizeof(OsdiJacobianEntry) == 16 && sizeof(OsdiNode) == 48);
+static_assert(sizeof(OsdiParamOpvar) == 40 && sizeof(OsdiNoiseSource) == 16);
+static_assert(sizeof(OsdiNatureRef) == 8 && sizeof(OsdiAbsDelayInfo) == 20);
+static_assert(sizeof(OsdiDescriptor) == 360 && alignof(OsdiDescriptor) == 8);
+OSDI_AT(name, 0);
+OSDI_AT(num_nodes, 8);
+OSDI_AT(num_terminals, 12);
+OSDI_AT(nodes, 16);
+OSDI_AT(num_jacobian_entries, 24);
+OSDI_AT(jacobian_entries, 32);
+OSDI_AT(num_collapsible, 40);
+OSDI_AT(collapsible, 48);
+OSDI_AT(collapsed_offset, 56);
+OSDI_AT(noise_sources, 64);
+OSDI_AT(num_noise_src, 72);
+OSDI_AT(num_params, 76);
+OSDI_AT(num_instance_params, 80);
+OSDI_AT(num_opvars, 84);
+OSDI_AT(param_opvar, 88);
+OSDI_AT(node_mapping_offset, 96);
+OSDI_AT(jacobian_ptr_resist_offset, 100);
+OSDI_AT(num_states, 104);
+OSDI_AT(state_idx_off, 108);
+OSDI_AT(bound_step_offset, 112);
+OSDI_AT(instance_size, 116);
+OSDI_AT(model_size, 120);
+OSDI_AT(access, 128);
+OSDI_AT(setup_model, 136);
+OSDI_AT(setup_instance, 144);
+OSDI_AT(eval, 152);
+OSDI_AT(load_noise, 160);
+OSDI_AT(load_residual_resist, 168);
+OSDI_AT(load_residual_react, 176);
+OSDI_AT(load_limit_rhs_resist, 184);
+OSDI_AT(load_limit_rhs_react, 192);
+OSDI_AT(load_spice_rhs_dc, 200);
+OSDI_AT(load_spice_rhs_tran, 208);
+OSDI_AT(load_jacobian_resist, 216);
+OSDI_AT(load_jacobian_react, 224);
+OSDI_AT(load_jacobian_tran, 232);
+OSDI_AT(given_flag_model, OSDI_0_3_DESCRIPTOR_SIZE);   // 240: where the OSDI 0.3 descriptor ends
+OSDI_AT(given_flag_instance, 248);
+OSDI_AT(num_resistive_jacobian_entries, 256);
+OSDI_AT(num_reactive_jacobian_entries, 260);
+OSDI_AT(write_jacobian_array_resist, 264);
+OSDI_AT(write_jacobian_array_react, 272);
+OSDI_AT(num_inputs, 280);
+OSDI_AT(inputs, 288);
+OSDI_AT(load_jacobian_with_offset_resist, 296);
+OSDI_AT(load_jacobian_with_offset_react, 304);
+OSDI_AT(unknown_nature, 312);
+OSDI_AT(residual_nature, 320);
+OSDI_AT(noise_source_type, 328);
+OSDI_AT(load_noise_params, 336);
+OSDI_AT(absdelay_count, 344);
+OSDI_AT(absdelay_info, 352);
+#undef OSDI_AT
+static_assert(offsetof(OsdiSimInfo, abstime) == 32 && offsetof(OsdiSimInfo, prev_solve) == 40 && offsetof(OsdiSimInfo, flags) == 64);
+static_assert(offsetof(OsdiNode, resist_residual_off) == 24 && offsetof(OsdiNode, is_flow) == 40);
+static_assert(offsetof(OsdiJacobianEntry, react_ptr_off) == 8 && offsetof(OsdiJacobianEntry, flags) == 12);
+static_assert(offsetof(OsdiParamOpvar, description) == 16 && offsetof(OsdiParamOpvar, flags) == 32 && offsetof(OsdiParamOpvar, len) == 36);
+// Flags that share a word are distinct bits.
+static_assert((JACOBIAN_ENTRY_RESIST & JACOBIAN_ENTRY_REACT) == 0 && (ACCESS_FLAG_SET & ACCESS_FLAG_INSTANCE) == 0);
+static_assert((CALC_RESIST_RESIDUAL | CALC_REACT_RESIDUAL | CALC_RESIST_JACOBIAN | CALC_REACT_JACOBIAN | CALC_RESIST_LIM_RHS | CALC_REACT_LIM_RHS) == (1 | 2 | 4 | 8 | 64 | 128));
+static_assert((ANALYSIS_DC | ANALYSIS_STATIC) == (2048 | 32768) && ENABLE_LIM == 256 && INIT_LIM == 512);
+// vamsc's own layout struct is copied by the emitter as an array of uint32_t.
+static_assert(sizeof(vams_osdi_layout) == VAMS_OSDI_LAYOUT_WORDS * sizeof(uint32_t) && offsetof(vams_osdi_module, layout) == sizeof(void*) &&
+              offsetof(vams_osdi_module, options) == sizeof(void*) + sizeof(vams_osdi_layout));
 
 using namespace vams;
 
@@ -240,8 +319,189 @@ TEST(a_shared_library_can_be_loaded_and_called_through_the_abi) {
         CHECK(close(got, ref[k]));
       }
     }
+
+    // Node form: the sparse entries scattered into dense matrices must be the
+    // per-contribution tables folded into rows (+ at the positive net, - at the negative
+    // one), and nothing outside the exported pattern may be non-zero there.
+    CHECK_EQ(m->num_terminals, 3u);
+    CHECK(m->eval_nodes != nullptr && m->eval_nodes_resist != nullptr && m->eval_nodes_batch != nullptr && m->node_form_missing == nullptr);
+    CHECK_EQ(m->num_jac_entries, 9u);   // every current of this model depends on every potential (sparse patterns: the node-form plan test below)
+    CHECK(m->param_info != nullptr && (m->param_info[0].flags & VAMS_PARAM_RANGE) && m->param_info[0].lo == 0.0 && !(m->param_info[0].flags & VAMS_PARAM_LO_INCLUSIVE));
+    CHECK((m->param_info[2].flags & VAMS_PARAM_LO_INCLUSIVE) != 0 && std::isinf(m->param_info[2].hi));
+    CHECK(!(m->node_form_flags & VAMS_NODES_CONST_RESIST) && !(m->node_form_flags & VAMS_NODES_CONST_REACT));
+    for (uint32_t i = 0; i < m->num_nets; ++i) CHECK((m->node_flags[i] & VAMS_NODE_TERMINAL) && (m->node_flags[i] & VAMS_NODE_RESIST));
+    CHECK((m->node_flags[0] & VAMS_NODE_REACT) && (m->node_flags[1] & VAMS_NODE_REACT) && !(m->node_flags[2] & VAMS_NODE_REACT));   // the charge flows a -> b
+    {
+      size_t nets = m->num_nets, entries = m->num_jac_entries;
+      std::vector<double> zeroDdt(m->num_states, 0.0), q0(m->num_states), C0(m->num_contribs), JR0(jac), JQ0(jac);
+      m->eval(in.netPotentials.data(), in.params.data(), cache.data(), zeroDdt.data(), in.temperature, in.abstime, q0.data(), C0.data(), JR0.data(), JQ0.data());
+      std::vector<double> wantI(nets, 0.0), wantQ(nets, 0.0), wantG(nets * nets, 0.0), wantC(nets * nets, 0.0);
+      for (uint32_t c = 0; c < m->num_contribs; ++c)
+        for (int side = 0; side < 2; ++side) {
+          int32_t node = side == 0 ? m->contribs[c].pos : m->contribs[c].neg;
+          if (node < 0) continue;
+          double sign = side == 0 ? 1.0 : -1.0;
+          wantI[node] += sign * C0[c];
+          if (c == 1) wantQ[node] += sign * q0[0];   // contribution 1 is `I(a, b) <+ ddt(q)`: its charge is the ddt's operand
+          for (size_t n = 0; n < nets; ++n) {
+            wantG[node * nets + n] += sign * JR0[c * nets + n];
+            wantC[node * nets + n] += sign * JQ0[c * nets + n];
+          }
+        }
+      std::vector<double> RES(nets, 9.0), CHG(nets, 9.0), JR(entries, 0.0), JQ(entries, 0.0), RES2(nets, 9.0), JR2(entries, 0.0);
+      m->eval_nodes(in.netPotentials.data(), in.params.data(), cache.data(), in.temperature, in.abstime, RES.data(), CHG.data(), JR.data(), JQ.data());
+      m->eval_nodes_resist(in.netPotentials.data(), in.params.data(), cache.data(), in.temperature, in.abstime, RES2.data(), JR2.data());
+      std::vector<double> gotG(nets * nets, 0.0), gotC(nets * nets, 0.0);
+      for (size_t k = 0; k < entries; ++k) {
+        const vams_jacobian_entry& e = m->jac_entries[k];
+        CHECK(e.row < nets && e.col < nets && (e.flags & (VAMS_JAC_RESIST | VAMS_JAC_REACT)) != 0);
+        if (k > 0) CHECK(std::pair(m->jac_entries[k - 1].row, m->jac_entries[k - 1].col) < std::pair(e.row, e.col));   // sorted, no duplicates
+        if (e.flags & VAMS_JAC_RESIST) gotG[e.row * nets + e.col] = JR[k];
+        if (e.flags & VAMS_JAC_REACT) gotC[e.row * nets + e.col] = JQ[k];
+        if (e.flags & VAMS_JAC_RESIST) CHECK(close(JR2[k], JR[k], 1e-12));
+        if (e.flags & VAMS_JAC_REACT) CHECK_EQ(VAMS_JAC_REACT_TIME(e.flags), VAMS_TIME_BIAS);   // q is nonlinear in V(a, b)
+      }
+      double scaleQ = 0.0;
+      for (double v : wantC) scaleQ = std::max(scaleQ, std::fabs(v));
+      CHECK(scaleQ > 0.0);
+      for (size_t i = 0; i < nets; ++i) {
+        CHECK(close(RES[i], wantI[i], 1e-12));
+        CHECK(close(RES2[i], RES[i], 1e-12));
+        CHECK(std::fabs(CHG[i] - wantQ[i]) <= 1e-9 * std::fabs(q0[0]));
+      }
+      for (size_t i = 0; i < nets * nets; ++i) {
+        CHECK(close(gotG[i], wantG[i], 1e-12));
+        CHECK(std::fabs(gotC[i] - wantC[i]) <= 1e-9 * scaleQ);
+      }
+    }
     dlclose(handle);
   }
+  fs::remove_all(dir);
+}
+
+TEST(an_osdi_library_exports_the_osdi_symbols_and_follows_the_parameter_scheme) {
+  namespace fs = std::filesystem;
+  fs::path dir = fs::temp_directory_path() / ("vamsc-ut-osdi-" + std::to_string(getpid()));
+  fs::create_directories(dir);
+  std::string src = (dir / "two.va").string(), lib = (dir / "two.osdi").string();
+  {
+    std::ofstream f(src);
+    f << kPrelude
+      << "module vres(p, n);\n  inout p, n;\n  electrical p, n;\n"
+         "  parameter real r = 1k from (0:inf);\n  parameter integer m = 2 from [1:16];\n"
+         "  analog I(p, n) <+ m * V(p, n) / r;\nendmodule\n"
+         "module vcap(a, b);\n  inout a, b;\n  electrical a, b, mid;\n  parameter real c = 1p from [0:inf);\n"
+         "  analog begin\n    I(a, mid) <+ V(a, mid) * 1m;\n    I(mid, b) <+ ddt(c * V(mid, b));\n  end\nendmodule\n";
+  }
+  std::string out, err;
+  int rc = runCompiler(parseArgs(std::vector<std::string>{"--emit=osdi", "-o", lib, src}).value(), out, err);
+  if (rc != 0) std::fprintf(stderr, "%s\n", err.c_str());
+  CHECK_EQ(rc, 0);
+  void* handle = dlopen(lib.c_str(), RTLD_NOW | RTLD_LOCAL);
+  CHECK(handle != nullptr);
+  if (handle) {
+    auto u32 = [&](const char* name) {
+      const uint32_t* p = static_cast<const uint32_t*>(dlsym(handle, name));
+      CHECK(p != nullptr);
+      return p ? *p : ~0u;
+    };
+    CHECK_EQ(u32("OSDI_VERSION_MAJOR"), 0u);
+    CHECK_EQ(u32("OSDI_VERSION_MINOR"), 4u);
+    CHECK_EQ(u32("OSDI_NUM_DESCRIPTORS"), 2u);   // one per analog module
+    CHECK_EQ(u32("OSDI_DESCRIPTOR_SIZE"), 360u);
+    const OsdiDescriptor* d = static_cast<const OsdiDescriptor*>(dlsym(handle, "OSDI_DESCRIPTORS"));
+    osdi_log_ptr* log = static_cast<osdi_log_ptr*>(dlsym(handle, "osdi_log"));
+    CHECK(d != nullptr && log != nullptr && *log == nullptr);
+    // Nothing of vamsc's own interface leaks out of an OSDI library.
+    CHECK(dlsym(handle, "vams_model_vres") == nullptr && dlsym(handle, "vres_eval_nodes") == nullptr && dlsym(handle, "vams_osdi_eval") == nullptr &&
+          dlsym(handle, "vres_osdi_eval") == nullptr && dlsym(handle, "vams_models") == nullptr);
+    if (d && log) {
+      const OsdiDescriptor& res = d[0];
+      const OsdiDescriptor& cap = d[1];
+      CHECK_EQ(std::string(res.name), std::string("vres"));
+      CHECK_EQ(std::string(cap.name), std::string("vcap"));
+      // vres: two terminals, a full 2x2 resistive pattern, no charge anywhere.
+      CHECK(res.num_nodes == 2 && res.num_terminals == 2 && res.num_jacobian_entries == 4 && res.num_resistive_jacobian_entries == 4 && res.num_reactive_jacobian_entries == 0);
+      CHECK(res.nodes[0].react_residual_off == OSDI_NO_OFFSET && res.jacobian_entries[0].react_ptr_off == OSDI_NO_OFFSET && res.jacobian_entries[0].flags == JACOBIAN_ENTRY_RESIST);
+      CHECK(!res.nodes[0].is_flow && std::string(res.nodes[1].name) == "n" && std::string(res.nodes[0].units) == "V" && std::string(res.nodes[0].residual_units) == "A");
+      // vcap: the internal node comes after the terminals; only the (mid, b) block is reactive.
+      CHECK(cap.num_nodes == 3 && cap.num_terminals == 2 && std::string(cap.nodes[2].name) == "mid");
+      CHECK(cap.num_jacobian_entries == 7 && cap.num_resistive_jacobian_entries == 4 && cap.num_reactive_jacobian_entries == 4);
+      CHECK(cap.nodes[0].react_residual_off == OSDI_NO_OFFSET && cap.nodes[1].react_residual_off != OSDI_NO_OFFSET && cap.nodes[2].react_residual_off != OSDI_NO_OFFSET);
+      // The reference compiler's parameter ids: instance side, $mfactor, model side.
+      CHECK(res.num_params == 5 && res.num_instance_params == 3 && res.num_opvars == 0);
+      CHECK_EQ(std::string(res.param_opvar[0].name[0]), std::string("r"));
+      CHECK_EQ(std::string(res.param_opvar[2].name[0]), std::string("$mfactor"));
+      CHECK_EQ(std::string(res.param_opvar[4].name[0]), std::string("m"));
+      CHECK(res.param_opvar[0].flags == (PARA_TY_REAL | PARA_KIND_INST) && res.param_opvar[1].flags == (PARA_TY_INT | PARA_KIND_INST) && res.param_opvar[4].flags == PARA_TY_INT);
+      CHECK(res.param_opvar[0].num_alias == 0 && res.param_opvar[0].len == 0 && std::string(res.param_opvar[2].description) == "multiplicity");
+      CHECK(res.num_collapsible == 0 && res.num_noise_src == 0 && res.num_states == 0 && res.bound_step_offset == OSDI_NO_OFFSET);
+      CHECK(res.num_inputs == 0 && res.inputs == nullptr && res.load_jacobian_with_offset_resist == nullptr && res.unknown_nature == nullptr && res.absdelay_count == 0);
+
+      // A simulator's first steps, in process: blobs, access, setup.
+      std::vector<double> modelBlob(res.model_size / 8 + 2, 0.0), instBlob(res.instance_size / 8 + 2, 0.0);   // 8-byte aligned is enough for doubles and pointers
+      void* model = modelBlob.data();
+      void* inst = instBlob.data();
+      CHECK(res.access(inst, model, 5, 0) == nullptr && res.access(nullptr, model, 0, ACCESS_FLAG_INSTANCE) == nullptr && res.access(inst, nullptr, 3, 0) == nullptr);
+      CHECK(res.access(inst, model, 0, 0) == res.access(inst, model, 3, 0));        // an instance parameter without the instance flag: the model card's value
+      CHECK(res.access(inst, model, 0, ACCESS_FLAG_INSTANCE) != res.access(inst, model, 3, 0));
+      CHECK(res.access(inst, model, 2, 0) == res.access(inst, model, 2, ACCESS_FLAG_INSTANCE));   // $mfactor lives in the instance only
+      *static_cast<double*>(res.access(inst, model, 3, ACCESS_FLAG_SET)) = 500.0;                         // model: r = 500
+      *static_cast<int32_t*>(res.access(inst, model, 1, ACCESS_FLAG_SET | ACCESS_FLAG_INSTANCE)) = 4;      // instance: m = 4
+      CHECK(res.given_flag_model(model, 3) == 1 && res.given_flag_model(model, 4) == 0 && res.given_flag_model(model, 0) == 0);
+      CHECK(res.given_flag_instance(inst, 1) == 1 && res.given_flag_instance(inst, 0) == 0 && res.given_flag_instance(inst, 3) == 0);
+      OsdiSimParas paras{};
+      OsdiInitInfo info{7, 7, nullptr};
+      int self = 0;
+      res.setup_model(&self, model, &paras, &info);
+      CHECK(info.flags == 0 && info.num_errors == 0 && info.errors == nullptr);
+      CHECK_EQ(*static_cast<int32_t*>(res.access(inst, model, 4, 0)), 2);   // the default was written back into the slot
+      res.setup_instance(&self, inst, model, 300.15, 2, &paras, &info);
+      CHECK(info.flags == 0 && info.num_errors == 0);
+      CHECK_EQ(*static_cast<double*>(res.access(inst, model, 0, ACCESS_FLAG_INSTANCE)), 500.0);   // inherited from the model card
+      CHECK_EQ(*static_cast<double*>(res.access(inst, model, 2, 0)), 1.0);                        // $mfactor defaults to 1
+      // More terminals connected than the device has: fatal, logged through osdi_log.
+      static std::string logged;
+      logged.clear();
+      *log = [](void*, const char* msg, uint32_t lvl) { logged += std::to_string(lvl) + ":" + msg; };
+      res.setup_instance(&self, inst, model, 300.15, 3, &paras, &info);
+      CHECK((info.flags & EVAL_RET_FLAG_FATAL) != 0);
+      CHECK(logged.starts_with("5:") && logged.ends_with("\n") && logged.find("3 terminals") != std::string::npos);
+      // ... and an instance that was not set up is refused by eval.
+      std::vector<double> x(3, 0.0);
+      OsdiSimInfo sim{};
+      sim.prev_solve = x.data();
+      CHECK((res.eval(&self, inst, model, &sim) & EVAL_RET_FLAG_FATAL) != 0);
+      // Set up again (the simulator may), evaluate: I = m * V / r = 4 * 1 / 500 out of p.
+      res.setup_instance(&self, inst, model, 300.15, 2, &paras, &info);
+      CHECK(info.flags == 0);
+      uint32_t* mapping = reinterpret_cast<uint32_t*>(static_cast<char*>(inst) + res.node_mapping_offset);
+      mapping[0] = 1;
+      mapping[1] = 2;
+      x = {0.0, 1.0, 0.0};
+      sim.flags = CALC_RESIST_RESIDUAL | CALC_RESIST_JACOBIAN | ANALYSIS_DC | ANALYSIS_STATIC;
+      CHECK_EQ(res.eval(&self, inst, model, &sim), 0u);
+      std::vector<double> rhs(3, 0.0);
+      res.load_residual_resist(inst, model, rhs.data());
+      CHECK(rhs[0] == 0.0 && close(rhs[1], 0.008, 1e-15) && close(rhs[2], -0.008, 1e-15));
+      *log = nullptr;
+    }
+    dlclose(handle);
+  }
+  // A potential contribution has no node form: refused for OSDI, still fine as an ordinary library.
+  {
+    std::ofstream f(src);
+    f << kPrelude << "module vsrc(a, b);\n  inout a, b;\n  electrical a, b;\n  analog V(a, b) <+ 1.5;\nendmodule\n";
+  }
+  out.clear(), err.clear();
+  CHECK_EQ(runCompiler(parseArgs(std::vector<std::string>{"--emit=osdi", "-o", lib, src}).value(), out, err), 1);
+  CHECK(err.find("VA0902") != std::string::npos && err.find("potential contribution") != std::string::npos);
+  err.clear();
+  CHECK_EQ(runCompiler(parseArgs(std::vector<std::string>{"--emit=lib", "-o", (dir / "libv.a").string(), src}).value(), out, err), 0);
+  // Parameters come from the netlist, so they cannot be frozen into an OSDI library.
+  err.clear();
+  CHECK_EQ(runCompiler(parseArgs(std::vector<std::string>{"--emit=osdi", "--freeze-params", "-o", lib, src}).value(), out, err), 2);
+  CHECK(err.find("--freeze-params") != std::string::npos);
   fs::remove_all(dir);
 }
 
@@ -253,12 +513,55 @@ TEST(emit_options_parse_and_reject_other_kinds) {
   auto c = parseArgs(std::vector<std::string>{"--emit=c", "x.va"});
   CHECK(!c.has_value() && c.error().find("exe, lib, shared, osdi or rtlil") != std::string::npos);
   CHECK(!parseArgs(std::vector<std::string>{"--pack=some", "x.va"}).has_value());
+  auto osdi = parseArgs(std::vector<std::string>{"--emit=osdi", "--osdi-calc=all", "x.va"});
+  CHECK(osdi.has_value() && osdi->emit == EmitKind::Osdi && osdi->codegen.osdiCalcAll);
+  CHECK(!parseArgs(std::vector<std::string>{"--osdi-calc=some", "x.va"}).has_value());
   CodegenOptions bad;
   bad.vectorWidth = 3;
   CHECK(!resolveTarget(bad).has_value());
   CHECK_EQ(defaultOutputName(EmitKind::StaticLib, "dir/rc.va"), std::string("librc.a"));
   CHECK_EQ(defaultOutputName(EmitKind::SharedLib, "rc.va"), std::string("librc.so"));
   CHECK_EQ(defaultOutputName(EmitKind::Executable, "rc.va"), std::string("rc"));
+  CHECK_EQ(defaultOutputName(EmitKind::Osdi, "dir/rc.va"), std::string("rc.osdi"));
+}
+
+TEST(the_node_form_plan_classifies_ddt_and_binding_times) {
+  CodegenOptions o;
+  o.cpu = "x86-64-v3";
+  TargetInfo t = resolveTarget(o).value();
+  auto plan = [&](const std::string& body, const char* decls = "") {
+    std::string text = std::string(kPrelude) + "module m(a, b);\n  inout a, b;\n  electrical a, b, i;\n  parameter real g = 1m;\n  parameter real c = 1p;\n" +
+                       decls + "  analog begin\n" + body + "  end\nendmodule\n";
+    auto comp = compileText(text, {"--stop-after=opt"}, "t.va");
+    CHECK(!comp->diags.hasErrors());
+    return prepareKernel(comp->amir.modules.at(0), o, t).nodes;
+  };
+  // A linear RC: every entry is known at setup time; the pattern leaves the untouched pairs out.
+  NodeForm rc = plan("I(a, i) <+ g * V(a, i);\n I(i, b) <+ ddt(c * V(i, b));\n");
+  CHECK(rc.ok && rc.constResist && rc.constReact);
+  CHECK_EQ(rc.entries.size(), size_t(7));   // (a,a) (a,i) (b,b) (b,i) (i,a) (i,b) (i,i): no (a,b), no (b,a)
+  CHECK(rc.entry(0, 1) == kNone32 && rc.entry(1, 0) == kNone32 && rc.entry(0, 0) == 0);
+  for (const NodeForm::Entry& e : rc.entries) {
+    if (e.resist) CHECK(e.resistTime == BindingTime::Param);
+    if (e.react) CHECK(e.reactTime == BindingTime::Param);
+  }
+  CHECK(rc.entries[rc.entry(2, 2)].resist && rc.entries[rc.entry(2, 2)].react && !rc.entries[rc.entry(0, 0)].react);
+  CHECK(rc.nodeReact[1] && rc.nodeReact[2] && !rc.nodeReact[0]);
+  // A constant conductance is a compile-time entry; an exponential one depends on the bias.
+  NodeForm mixed = plan("I(a, b) <+ 2.0 * V(a, b) + exp(V(a));\n");
+  CHECK(mixed.ok && !mixed.constResist);
+  CHECK(mixed.entries[mixed.entry(0, 1)].resistTime == BindingTime::Const && mixed.entries[mixed.entry(0, 0)].resistTime == BindingTime::Bias);
+  // Linear uses of ddt: scaled by a parameter, negated, under a parameter condition.
+  CHECK(plan("I(a, b) <+ g * V(a, b) - 2.0 * g * ddt(c * V(a, b)) / (c + 1.0);\n").ok);
+  CHECK(plan("if (g > 0.5) I(a, b) <+ ddt(c * V(a, b)); else I(a, b) <+ -ddt(V(a, b));\n").ok);
+  // Not linear: a bias-dependent factor, a function of the derivative, a derivative of a derivative, a potential contribution.
+  for (const char* body : {"I(a, b) <+ V(a, b) * ddt(c * V(a, b));\n", "I(a, b) <+ tanh(ddt(c * V(a, b)));\n", "I(a, b) <+ ddt(ddt(c * V(a, b)));\n",
+                           "I(a, b) <+ ddt(c * V(a, b)) / V(a);\n"}) {
+    NodeForm bad = plan(body);
+    CHECK(!bad.ok && bad.why.find("ddt()") != std::string::npos);
+  }
+  NodeForm source = plan("V(a, b) <+ 1.0;\n");
+  CHECK(!source.ok && source.why.find("potential contribution") != std::string::npos);
 }
 
 TEST(a_mixed_signal_library_serves_the_analog_and_the_digital_side) {

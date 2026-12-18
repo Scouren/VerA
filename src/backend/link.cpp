@@ -2,7 +2,8 @@
 // archive; shared libraries and executables are linked by the system C compiler driver,
 // which knows the platform's start-up files and library paths (the same division of
 // labour as rustc and clang). Executables also link libvamsrt.a, the runtime that
-// provides `main` (runtime/vams_main.c).
+// provides `main` (runtime/vams_main.c); OSDI libraries link libvamsosdi.a, the OSDI
+// callbacks (runtime/vams_osdi.c).
 #include <fcntl.h>
 #include <spawn.h>
 #include <sys/wait.h>
@@ -92,13 +93,15 @@ std::expected<void, std::string> linkOutput(EmitKind kind, std::span<const std::
     if (!out) return std::unexpected("cannot write " + file.string());
     args.push_back(file.string());
   }
-  if (kind == EmitKind::Executable) {
+  // An executable links the runtime that provides main; an OSDI library links the OSDI
+  // callbacks (runtime/vams_osdi.c). Both are static libraries next to the compiler.
+  if (kind == EmitKind::Executable || kind == EmitKind::Osdi) {
     std::string runtime = options.runtimeDir;
     if (const char* env = std::getenv("VAMSC_RUNTIME_DIR")) runtime = env;
 #ifdef VAMS_RUNTIME_DIR
     if (runtime.empty()) runtime = VAMS_RUNTIME_DIR;
 #endif
-    fs::path lib = fs::path(runtime) / "libvamsrt.a";
+    fs::path lib = fs::path(runtime) / (kind == EmitKind::Osdi ? "libvamsosdi.a" : "libvamsrt.a");
     if (!fs::exists(lib)) return std::unexpected("cannot find the runtime library `" + lib.string() + "` (set --runtime-dir or $VAMSC_RUNTIME_DIR)");
     args.push_back(lib.string());
   }

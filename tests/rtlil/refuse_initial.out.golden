@@ -1,0 +1,19 @@
+--- diagnostics ---
+error[VA0903]: code generation failed: RTLIL cannot express an `initial` block whose values are not constants
+ --> tests/rtlil/refuse_initial.v:9:15
+  |
+9 |   initial r = d;
+  |               ^ `d` has no known value here
+  |
+  = note: an initial value becomes an `init` attribute, which is a constant; only a signal this block has already assigned with `=` may be read
+
+error[VA0903]: code generation failed: RTLIL cannot express an `initial` block whose values are not constants
+  --> tests/rtlil/refuse_initial.v:12:9
+   |
+12 |     s = q;
+   |         ^ `q` has no known value here
+   |
+   = note: an initial value becomes an `init` attribute, which is a constant; only a signal this block has already assigned with `=` may be read
+
+error: `tests/rtlil/refuse_initial.v`: 2 errors
+note: run `vamsc --explain VA0903` for a detailed explanation of the first error

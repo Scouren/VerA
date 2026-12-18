@@ -1,0 +1,18 @@
+//@ dump: kernel
+//@ args: --target-cpu=x86-64-v3 --pack=off
+// What has no node form yet, and why: a ddt() that is multiplied by something that
+// depends on the bias cannot be moved to the node as a charge (it needs an unknown of
+// its own), and a potential contribution needs a branch-current unknown. The
+// per-contribution kernels (eval, eval_batch) are still generated for such a module;
+// only eval_nodes is missing, and `--emit=osdi` refuses it (osdi_refused_*.va).
+`include "disciplines.vams"
+module nonlinear(a, b);
+  inout a, b;
+  electrical a, b;
+  analog I(a, b) <+ ddt(1p * V(a, b)) * (1.0 + V(a, b));
+endmodule
+module vsource(a, b);
+  inout a, b;
+  electrical a, b;
+  analog V(a, b) <+ 1.5;
+endmodule

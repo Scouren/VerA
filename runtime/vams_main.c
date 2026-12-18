@@ -1,10 +1,17 @@
 /* libvamsrt: the runtime linked into executables produced by `vamsc --emit=exe`.
  * It provides main(), which evaluates the top model (vams_top) at an operating point:
  *
- *   ./model [name=value]... [--ddt X] [--batch N] [--bench N] [--raw] [--list]
+ *   ./model [name=value]... [--ddt X] [--nodes] [--batch N] [--bench N] [--raw] [--list]
  *
  *   name=value   a net potential or a parameter; $temperature and $abstime also work
  *   --ddt X      value of every ddt() state derivative (default 0: DC)
+ *   --nodes      print the node form instead (eval_nodes): the current and the charge
+ *                flowing into the device at every node, and the sparse Jacobian. Also
+ *                runs eval_nodes_resist and checks it against the resistive part. With
+ *                --batch N, N instances go through eval_nodes_batch and each is checked
+ *                against eval_nodes; instance 0 is printed.
+ *                With --raw: `R node value`, `Q node value`, `JR row col value`,
+ *                `JQ row col value` lines. Exit status 4 if the model has no node form
  *   --batch N    evaluate N instances with the SIMD batch kernel (instance i gets every
  *                potential shifted by i * 1e-3), check each against the scalar kernel,
  *                and print instance 0
@@ -53,6 +60,14 @@ static const char* net_name(const vams_model* m, int32_t net) { return net < 0 ?
 /* Shortest decimal text that reads back as the same double (what vamsc prints). */
 static void print_real(double v) {
   char buf[40];
+  if (v != v) {
+    fputs("nan", stdout);
+    return;
+  }
+  if (v - v != 0.0) { /* infinite */
+    fputs(v < 0 ? "-inf" : "inf", stdout);
+    return;
+  }
   for (int precision = 1; precision <= 17; ++precision) {
     snprintf(buf, sizeof buf, "%.*g", precision, v);
     if (strtod(buf, NULL) == v) break;
@@ -145,6 +160,132 @@ static int run_digital(const vams_model* m, int argc, char** argv) {
   return mismatches ? 1 : 0;
 }
 
+/* Are two results of the same computation equal? NaN equals NaN, an infinity only itself;
+ * otherwise the difference is judged against the larger of the two and `scale`. */
+static int same_value(double a, double b, double scale, double tolerance) {
+  if (a != a || b != b) return a != a && b != b;
+  if (a - a != 0.0 || b - b != 0.0) return a == b;
+  double m = fabs(a) > fabs(b) ? fabs(a) : fabs(b);
+  if (scale > m) m = scale;
+  return fabs(a - b) <= tolerance * m;
+}
+
+/* --nodes: the node form (vams_model.h). */
+static int run_nodes(const vams_model* m, const double* V, const double* P, const double* cache, double temperature, double abstime, int raw, long batch) {
+  static const char* const when[] = {"const", "param", "temp", "bias"};
+  uint32_t nets = m->num_nets, entries = m->num_jac_entries;
+  if (!m->eval_nodes) {
+    fprintf(stderr, "module %s has no node form: %s\n", m->name, m->node_form_missing ? m->node_form_missing : "(no reason recorded)");
+    return 4;
+  }
+  double* RES = xcalloc(nets, sizeof(double));
+  double* CHG = xcalloc(nets, sizeof(double));
+  double* JR = xcalloc(entries, sizeof(double));
+  double* JQ = xcalloc(entries, sizeof(double));
+  double* RES2 = xcalloc(nets, sizeof(double));
+  double* JR2 = xcalloc(entries, sizeof(double));
+  for (uint32_t k = 0; k < entries; ++k) JR[k] = JQ[k] = JR2[k] = 777.0; /* an element whose flag is clear must not be written */
+  m->eval_nodes(V, P, cache, temperature, abstime, RES, CHG, JR, JQ);
+  m->eval_nodes_resist(V, P, cache, temperature, abstime, RES2, JR2);
+  int bad = 0;
+  double rnorm = 0.0, jnorm = 0.0;
+  for (uint32_t i = 0; i < nets; ++i) rnorm = fabs(RES[i]) > rnorm ? fabs(RES[i]) : rnorm;
+  for (uint32_t k = 0; k < entries; ++k)
+    if ((m->jac_entries[k].flags & VAMS_JAC_RESIST) && fabs(JR[k]) > jnorm) jnorm = fabs(JR[k]);
+  for (uint32_t i = 0; i < nets; ++i) bad += !same_value(RES[i], RES2[i], rnorm, 1e-9);
+  for (uint32_t k = 0; k < entries; ++k) {
+    uint32_t flags = m->jac_entries[k].flags;
+    if (flags & VAMS_JAC_RESIST) bad += !same_value(JR[k], JR2[k], jnorm, 1e-9);
+    else bad += JR[k] != 777.0 || JR2[k] != 777.0;
+    if (!(flags & VAMS_JAC_REACT)) bad += JQ[k] != 777.0;
+  }
+  /* --batch: n instances as a struct of arrays through the SIMD kernel, each against the
+   * scalar kernel; then instance 0 (the unshifted point) is what gets printed. */
+  if (batch > 0) {
+    size_t n = (size_t)batch, W = m->vector_width, stride = (n + W - 1) / W * W;
+    double* bV = xcalloc(nets * stride, sizeof(double));
+    double* bP = xcalloc(m->num_params * stride, sizeof(double));
+    double* bCache = xcalloc(m->num_cache * stride, sizeof(double));
+    double* bRES = xcalloc(nets * stride, sizeof(double));
+    double* bCHG = xcalloc(nets * stride, sizeof(double));
+    double* bJR = xcalloc(entries * stride, sizeof(double));
+    double* bJQ = xcalloc(entries * stride, sizeof(double));
+    double* vi = xcalloc(nets, sizeof(double));
+    double* r1 = xcalloc(nets, sizeof(double));
+    double* q1 = xcalloc(nets, sizeof(double));
+    double* jr1 = xcalloc(entries, sizeof(double));
+    double* jq1 = xcalloc(entries, sizeof(double));
+    for (size_t i = 0; i < n; ++i) {
+      for (uint32_t k = 0; k < nets; ++k) bV[k * stride + i] = V[k] + 1e-3 * (double)i;
+      for (uint32_t k = 0; k < m->num_params; ++k) bP[k * stride + i] = P[k];
+      for (uint32_t k = 0; k < m->num_cache; ++k) bCache[k * stride + i] = cache[k];
+    }
+    for (size_t i = 0; i < entries * stride; ++i) bJR[i] = bJQ[i] = 777.0;
+    m->eval_nodes_batch(n, stride, bV, bP, bCache, temperature, abstime, bRES, bCHG, bJR, bJQ);
+    int differ = 0;
+    for (size_t i = 0; i < n; ++i) {
+      for (uint32_t k = 0; k < nets; ++k) vi[k] = bV[k * stride + i];
+      m->eval_nodes(vi, P, cache, temperature, abstime, r1, q1, jr1, jq1);
+      double rn = 0.0, qn = 0.0, jn = 0.0, cn = 0.0;
+      for (uint32_t k = 0; k < nets; ++k) rn = fabs(r1[k]) > rn ? fabs(r1[k]) : rn, qn = fabs(q1[k]) > qn ? fabs(q1[k]) : qn;
+      for (uint32_t k = 0; k < entries; ++k) {
+        if ((m->jac_entries[k].flags & VAMS_JAC_RESIST) && fabs(jr1[k]) > jn) jn = fabs(jr1[k]);
+        if ((m->jac_entries[k].flags & VAMS_JAC_REACT) && fabs(jq1[k]) > cn) cn = fabs(jq1[k]);
+      }
+      for (uint32_t k = 0; k < nets; ++k) differ += !same_value(bRES[k * stride + i], r1[k], rn, 1e-9) + !same_value(bCHG[k * stride + i], q1[k], qn, 1e-9);
+      for (uint32_t k = 0; k < entries; ++k) {
+        uint32_t flags = m->jac_entries[k].flags;
+        differ += (flags & VAMS_JAC_RESIST) ? !same_value(bJR[k * stride + i], jr1[k], jn, 1e-9) : bJR[k * stride + i] != 777.0;
+        differ += (flags & VAMS_JAC_REACT) ? !same_value(bJQ[k * stride + i], jq1[k], cn, 1e-9) : bJQ[k * stride + i] != 777.0;
+      }
+    }
+    if (differ) {
+      fprintf(stderr, "node form: eval_nodes_batch disagrees with eval_nodes in %d value(s) over %zu instances\n", differ, n);
+      return 1;
+    }
+    for (uint32_t k = 0; k < nets; ++k) RES[k] = bRES[k * stride], CHG[k] = bCHG[k * stride];
+    for (uint32_t k = 0; k < entries; ++k) JR[k] = bJR[k * stride], JQ[k] = bJQ[k * stride];
+  }
+  if (raw) {
+    for (uint32_t i = 0; i < nets; ++i) printf("R %u %.17g\n", i, RES[i]);
+    for (uint32_t i = 0; i < nets; ++i) printf("Q %u %.17g\n", i, CHG[i]);
+    for (uint32_t k = 0; k < entries; ++k) {
+      const vams_jacobian_entry* e = &m->jac_entries[k];
+      if (e->flags & VAMS_JAC_RESIST) printf("JR %u %u %.17g\n", e->row, e->col, JR[k]);
+      if (e->flags & VAMS_JAC_REACT) printf("JQ %u %u %.17g\n", e->row, e->col, JQ[k]);
+    }
+  } else {
+    printf("module %s, node form: %u nodes (%u terminals), %u Jacobian entries\n", m->name, nets, m->num_terminals, entries);
+    for (uint32_t i = 0; i < nets; ++i) {
+      printf("  node %s: I = ", m->net_names[i]);
+      print_real(RES[i]);
+      fputs(", Q = ", stdout);
+      print_real(CHG[i]);
+      putchar('\n');
+    }
+    for (uint32_t k = 0; k < entries; ++k) {
+      const vams_jacobian_entry* e = &m->jac_entries[k];
+      printf("  d(%s)/dV(%s):", m->net_names[e->row], m->net_names[e->col]);
+      if (e->flags & VAMS_JAC_RESIST) {
+        fputs(" dI = ", stdout);
+        print_real(JR[k]);
+        printf(" [%s]", when[VAMS_JAC_RESIST_TIME(e->flags)]);
+      }
+      if (e->flags & VAMS_JAC_REACT) {
+        fputs(" dQ = ", stdout);
+        print_real(JQ[k]);
+        printf(" [%s]", when[VAMS_JAC_REACT_TIME(e->flags)]);
+      }
+      putchar('\n');
+    }
+  }
+  if (bad) {
+    fprintf(stderr, "node form: eval_nodes_resist disagrees with eval_nodes, or an element outside the pattern was written (%d value(s))\n", bad);
+    return 1;
+  }
+  return 0;
+}
+
 int main(int argc, char** argv) {
   const vams_model* m = vams_top;
   if (m->abi_version != VAMS_ABI_VERSION) {
@@ -169,11 +310,12 @@ int main(int argc, char** argv) {
   for (uint32_t i = 0; i < params; ++i) P[i] = m->param_defaults[i];
   double temperature = 300.15, abstime = 0.0, ddt = 0.0;
   long batch = 0, bench = 0;
-  int raw = 0;
+  int raw = 0, node_form = 0;
   for (int a = 1; a < argc; ++a) {
     const char* arg = argv[a];
     const char* eq = strchr(arg, '=');
     if (strcmp(arg, "--raw") == 0) raw = 1;
+    else if (strcmp(arg, "--nodes") == 0) node_form = 1;
     else if (strcmp(arg, "--digital") == 0) {
     } else if (strcmp(arg, "--ddt") == 0 && a + 1 < argc) ddt = strtod(argv[++a], NULL);
     else if (strcmp(arg, "--batch") == 0 && a + 1 < argc) batch = strtol(argv[++a], NULL, 10);
@@ -193,7 +335,7 @@ int main(int argc, char** argv) {
         return 2;
       }
     } else {
-      fprintf(stderr, "usage: %s [name=value]... [--ddt X] [--batch N] [--bench N] [--raw] [--list]\n", argv[0]);
+      fprintf(stderr, "usage: %s [name=value]... [--ddt X] [--nodes] [--batch N] [--bench N] [--raw] [--list]\n", argv[0]);
       return 2;
     }
   }
@@ -208,6 +350,7 @@ int main(int argc, char** argv) {
   double* JQ = xcalloc(jac, sizeof(double));
   for (uint32_t i = 0; i < states; ++i) DDT[i] = ddt;
   m->setup(P, temperature, cache);
+  if (node_form) return run_nodes(m, V, P, cache, temperature, abstime, raw, batch);
   m->eval(V, P, cache, DDT, temperature, abstime, Q, C, JR, JQ);
   if (batch <= 0 && bench <= 0) {
     print_result(m, C, JR, JQ, 1, raw);
@@ -266,7 +409,9 @@ int main(int argc, char** argv) {
       double got = k < contribs ? bC[k * stride + i] : k < contribs + jac ? bJR[(k - contribs) * stride + i] : bJQ[(k - contribs - jac) * stride + i];
       double scale = fabs(want) > fabs(got) ? fabs(want) : fabs(got);
       double diff = scale > 0.0 ? fabs(want - got) / scale : 0.0;
-      if (diff > worst || diff != diff) worst = diff != diff ? 1.0 : diff;
+      if (want != want || got != got) diff = want != want && got != got ? 0.0 : 1.0;           /* NaN agrees with NaN only */
+      else if (want - want != 0.0 || got - got != 0.0) diff = want == got ? 0.0 : 1.0;          /* an infinity with itself only */
+      if (diff > worst) worst = diff;
     }
   }
   print_result(m, bC, bJR, bJQ, stride, raw);

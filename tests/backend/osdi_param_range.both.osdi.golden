@@ -1,0 +1,6 @@
+OSDI 0.4 library, 1 descriptor(s) of 360 bytes
+  log[fatal]: model of `ranged`: parameter `r` = -5 is outside its range (0:inf)
+  log[fatal]: model of `ranged`: parameter `leak` = 1.5 is outside its range [0:1)
+setup_model reported: flags 2 (fatal), 2 error(s)
+  parameter 4 `r` (model) is out of bounds
+  parameter 5 `leak` (model) is out of bounds

@@ -1,0 +1,32 @@
+module nonlinear  nets(a, b)  params()  states(1)
+  b0:
+    %0 = const 0
+    %1 = const 1e-12
+    %2 = potential a, b
+    %3 = const 1
+    %4 = mul %1, %2
+    %5 = const -1e-12
+    %6 = ddt %4, state0
+    %7 = add %3, %2
+    %8 = mul %6, %7
+    %9 = mul %1, %7
+    %10 = neg %6
+    %11 = mul %5, %7
+    contrib_flow a, b, %8
+    jac_resist @12, a, %6
+    jac_react @12, a, %9
+    jac_resist @12, b, %10
+    jac_react @12, b, %11
+    ret
+  binding times: 4 const, 0 param, 0 temp, 8 bias
+  packs: 0 of 0 candidate instructions in 0 packs
+  node form: none (the node form of a ddt() that does not enter a flow contribution linearly (it needs an unknown of its own))
+module vsource  nets(a, b)  params()  states(0)
+  b0:
+    %0 = const 0
+    %1 = const 1.5
+    contrib_potential a, b, %1
+    ret
+  binding times: 2 const, 0 param, 0 temp, 0 bias
+  packs: 0 of 0 candidate instructions in 0 packs
+  node form: none (the node form of a potential contribution (`V(a, b) <+ ...` needs a branch-current unknown))

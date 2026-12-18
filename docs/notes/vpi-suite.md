@@ -81,3 +81,42 @@ of ports one net joins (delays kept, no timing effect). `cbForce`, `cbRelease`,
 `vpiTchkViolation`. `vpi_iterate(vpiCallback, obj | NULL | time queue)` and
 `vpiTimeQueue` (`Scheduler::times()`). A pointer the VPI did not give out is refused
 ("not a handle"), never read.
+
+## After backend-unify (dig::Kernel)
+
+The kernel calls three more virtual hooks under `Kernel::vpiOn`: `vpiOverride` (after a
+procedural assign/force/deassign/release), `vpiDisabled`, `vpiTchkViolation`;
+`PathRt::node`/`condNode` (include/vams/dig/kernel.h) are the path declaration and its
+condition, for the VPI only. The analog host recognises the flattener's isolation ties
+by their shape (`V(net[, other]) <+ 0` on a `...branch(...)` net), so it follows any
+naming the flattener uses.
+
+## More digital relations
+
+`vpiIODecl` of tasks and functions; `vpiDelay` of a primitive or continuous assignment
+(nothing, the one expression, or a `vpiListOp` operation, 26.3.4) and `vpi_get_delays`
+of a delay control; a case item's `vpiExpr`; a replication's operands (the count, then
+the replicated expressions); `vpiBaseExpr`/`vpiWidthExpr`/`vpiIndexedPartSelectType`;
+`vpiFunction`/`vpiArgument` of a function call (its `vpiFuncType` from the function's
+result); an event statement's `vpiNamedEvent`, a disable's `vpiExpr`, a task call's
+`vpiTask` (by name from the statement's scope); `vpiDecompile` keeps the source's
+spacing. Refusals: a value-change callback or a delayed put on an automatic variable;
+`vpiParent` of a whole object; `vpiScope` of an expression (Verilog-AMS 11.6.19);
+`vpi_get_delays` of an object written without delays.
+`src/elab/elaborate.cpp`: an attribute value is checked in the innermost module or
+generate scope around it, so a genvar is a constant there (IEEE 1364-2005 3.8).
+
+## Not done (largest groups first, `run.py --vpi-apps`)
+
+* Analog statement object model (ch11 analog_behaviour, analog_objects: processes,
+  contributions, natures and disciplines as objects).
+* `*! external` host-driven calls and `*! library`/`*! instances` (external_host_point,
+  two_libraries_two_instances), several analyses in one run (repeated_analyses), the ac
+  sweep (ac_freq_and_imaginary).
+* Rollback of analog event state on a rejected step (reject_step_absdelta_events,
+  cross_event, held_sformat_string, table_capture): the runner backs up, but the AMIR
+  machine keeps what the rejected solve changed (analog3's).
+* Attributes (26.6.42), UDP definitions and table entries, `vpiUse`, `vpiTimeQueue` of
+  `cbNextSimTime` at time 0, mcd/log file details, interactive scope, `vpiReset`.
+* Analog `$name` nobody registered: VerA accepts it without a host (env_probe.va etc.);
+  sema refuses (analog3's decision).

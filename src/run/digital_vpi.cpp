@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <set>
 #include <cmath>
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -457,6 +458,15 @@ struct Sim::VpiHost final : vpi::Host {
     if (kw == "posedge" || kw == "negedge") return make(vpiOperation, ev, scope, 9);
     return nodeExpr(scope, s.ast.lhs(NodeId(ev)));
   }
+  // A name as a statement of `scope` resolves it (9.5, 12.6): outward through the
+  // enclosing scopes of its module, then as a full hierarchical name.
+  Obj* nameFrom(uint32_t scope, const std::string& name) {
+    for (uint32_t sc = scope; sc != kNone32; sc = s.scopes[sc].parent) {
+      if (Obj* o = byPath(s.scopes[sc].path + "." + name)) return o;
+      if (s.scopes[sc].kind == ScopeKind::Module) break;
+    }
+    return byPath(name);
+  }
   Obj* stmtRelation(int32_t type, Obj* ref) {
     uint32_t node = static_cast<uint32_t>(ref->a), scope = static_cast<uint32_t>(ref->b);
     if (type == vpiScope) return scopeHandle(scope);
@@ -534,7 +544,17 @@ struct Sim::VpiHost final : vpi::Host {
         }
         break;
       case vpiExpr:
-        if (k == NodeKind::EventTrigger || k == NodeKind::Disable) return nodeExpr(scope, s.ast.lhs(NodeId(node)));
+        if (k == NodeKind::Disable) return nameFrom(scope, sourceText(s.ast.lhs(NodeId(node))));   // 26.6.38: the scope it disables
+        if (k == NodeKind::EventTrigger) return nameFrom(scope, sourceText(s.ast.lhs(NodeId(node))));
+        break;
+      case vpiNamedEvent:   // 26.6.27: an event statement's event, by its name from the statement's scope
+        if (k == NodeKind::EventTrigger) return nameFrom(scope, sourceText(s.ast.lhs(NodeId(node))));
+        break;
+      case vpiTask:   // 26.6.37: the task a task enable calls
+        if (k == NodeKind::TaskEnable) {
+          uint32_t call = s.ast.lhs(NodeId(node));
+          return nameFrom(scope, std::string(s.tokText(s.ast.mainToken(NodeId(call ? call : node)))));
+        }
         break;
       default: break;
     }
@@ -551,6 +571,12 @@ struct Sim::VpiHost final : vpi::Host {
     if (type == vpiCaseItem && ref->c == kStmt && k == NodeKind::Case) {
       std::span<const uint32_t> kids = s.ast.list(NodeId(node));
       for (size_t i = 1; i < kids.size(); ++i) out.push_back(make(vpiCaseItem, s.unwrap(kids[i]), scope, kStmt));
+      return true;
+    }
+    if (type == vpiExpr && ref->type == vpiCaseItem) {   // 26.6.36: the item's expressions (none for default)
+      if (s.kind(node) == NodeKind::CaseDefault) return true;
+      std::span<const uint32_t> kids = s.ast.list(NodeId(node));
+      for (size_t i = 0; i + 1 < kids.size(); ++i) out.push_back(nodeExpr(scope, kids[i]));
       return true;
     }
     if (type == vpiArgument && (ref->type == vpiTaskCall || ref->type == vpiSysTaskCall)) {
@@ -924,6 +950,10 @@ struct Sim::VpiHost final : vpi::Host {
 
   Obj* handle(int32_t type, Obj* ref) override {
     if (Obj* r = nullptr; ref && specifyHandle(type, ref, r)) return r;
+    if (ref && ((ref->type == vpiSysTaskCall && isStmt(ref)) || (ref->type == vpiSysFuncCall && ref->c == 2)) && type == vpiUserSystf)
+      return nullptr;   // a built-in system task or function was not registered
+    if (ref && ref->type == vpiFuncCall && isExprHandle(ref) && type == vpiFunction)   // 26.6.18: the function a call calls
+      return scopeHandle(s.routines[s.exprs[ref->a].a].scope);
     if (!ref) {
       if (type == vpiSysTfCall) {
         if (callStack.empty()) return nullptr;
@@ -954,6 +984,7 @@ struct Sim::VpiHost final : vpi::Host {
         return d.empty() ? nullptr : nodeExpr(sc, d[0]);
       }
       if (type == vpiCondition && ref->type == vpiEventControl) return eventCondition(n, sc);
+      if (type == vpiStmt && ref->type != vpiRepeatControl) return nullptr;   // an intra-assignment delay or event control controls no statement of its own
       if (ref->type == vpiRepeatControl) {
         if (type == vpiExpr) return nodeExpr(sc, s.ast.lhs(NodeId(n)));
         if (type == vpiEventControl) return make(vpiEventControl, s.ast.rhs(NodeId(n)), sc, 8);
@@ -979,7 +1010,7 @@ struct Sim::VpiHost final : vpi::Host {
         case vpiParent:
           if (ref->c && ref->b == 0) return objHandle(id);
           if (ref->b) return ref->c ? elemHandle(id, static_cast<uint32_t>(ref->c - 1)) : objHandle(id);
-          return nullptr;
+          return failObj("VPI-REL", "vpi_handle: a whole net or variable has no parent (only a select has one)");
         case vpiIndex: {
           if (ref->c == 0 && ref->b == 0) return nullptr;
           int64_t idx;
@@ -1135,7 +1166,9 @@ struct Sim::VpiHost final : vpi::Host {
       const Expr& x = s.exprs[ref->a];
       if (type == vpiParent && (x.op == EOp::PartSel || x.op == EOp::BitSel || x.op == EOp::IdxPartSel)) return exprHandle(x.a, static_cast<uint32_t>(ref->b));
       if (type == vpiIndex && x.op == EOp::BitSel) return exprHandle(x.b, static_cast<uint32_t>(ref->b));
-      if (type == vpiModule || type == vpiScope) return scopeHandle(moduleOf(static_cast<uint32_t>(ref->b)));
+      if (type == vpiBaseExpr && x.op == EOp::IdxPartSel) return exprHandle(x.b, static_cast<uint32_t>(ref->b));   // 26.6.25
+      if (type == vpiWidthExpr && x.op == EOp::IdxPartSel) return constHandle(LogicVec::fromInt(32, static_cast<int32_t>(x.width)), true);
+      if (type == vpiModule) return scopeHandle(moduleOf(static_cast<uint32_t>(ref->b)));   // (no vpiScope: Verilog-AMS 11.6.19)
       if (type == vpiLeftRange && x.op == EOp::PartSel) return constHandle(LogicVec::fromInt(32, static_cast<int32_t>(x.b) + x.width - 1), true);
       if (type == vpiRightRange && x.op == EOp::PartSel) return constHandle(LogicVec::fromInt(32, static_cast<int32_t>(x.b)), true);
       return failObj("VPI-REL", "vpi_handle: an expression has no relationship " + std::to_string(type));
@@ -1377,6 +1410,11 @@ struct Sim::VpiHost final : vpi::Host {
     }
     if (isExprHandle(ref)) {
       if (type == vpiOperand) return operands(ref, out);
+      if (type == vpiArgument && ref->type == vpiFuncCall) {   // 26.6.18: a function call's arguments
+        const Expr& x = s.exprs[ref->a];
+        for (uint32_t i = 0; i < s.extra[x.b]; ++i) out.push_back(exprHandle(s.extra[x.b + 1 + i], static_cast<uint32_t>(ref->b)));
+        return true;
+      }
       return fail("VPI-REL", "vpi_iterate: an expression has no relationship " + std::to_string(type));
     }
     return fail("VPI-REL", "vpi_iterate: no relationship " + std::to_string(type) + " from this object");
@@ -1413,7 +1451,16 @@ struct Sim::VpiHost final : vpi::Host {
       case EOp::Concat:
         for (uint32_t i = 0; i < s.extra[x.a]; ++i) add(s.extra[x.a + 1 + i]);
         return true;
-      case EOp::Repl: add(x.b); return true;
+      case EOp::Repl:   // 26.6.26: the count, then what is replicated
+        if (x.node && s.kind(x.node) == NodeKind::Replicate)
+          if (Obj* c = nodeExpr(scope, s.ast.lhs(NodeId(x.node)))) out.push_back(c);
+        if (s.exprs[x.b].op == EOp::Concat) {   // {n{a, b}}: the operands are n, a, b
+          const Expr& in = s.exprs[x.b];
+          for (uint32_t i = 0; i < s.extra[in.a]; ++i) add(s.extra[in.a + 1 + i]);
+        } else {
+          add(x.b);
+        }
+        return true;
       case EOp::Cond: add(x.a), add(x.b), add(x.c); return true;
       case EOp::Resize: case EOp::ToReal: case EOp::ToVec:
       case EOp::Neg: case EOp::BitNot: case EOp::LogNot: case EOp::RedAnd: case EOp::RedNand: case EOp::RedOr: case EOp::RedNor: case EOp::RedXor: case EOp::RedXnor:
@@ -1605,6 +1652,7 @@ struct Sim::VpiHost final : vpi::Host {
   }
   int32_t get(int32_t prop, Obj* o) override {
     if (int32_t r = 0; specifyGet(prop, o, r)) return r;
+    if (o->type == vpiSysTaskCall && isStmt(o) && prop == vpiUserDefn) return 0;   // a built-in system task enable
     if (prop == vpiLineNo) {
       uint32_t tok = tokenOf(o);
       if (!tok) {
@@ -1832,8 +1880,26 @@ struct Sim::VpiHost final : vpi::Host {
         case vpiOpType:
           if (o->type != vpiOperation) break;
           return opType(x.op);
+        case vpiIndexedPartSelectType:   // 26.6.25: +: or -:
+          if (x.op == EOp::IdxPartSel && x.node) {
+            for (uint32_t t = s.ast.firstToken(NodeId(x.node)); t <= s.ast.lastToken(NodeId(x.node)); ++t) {
+              std::string_view tx = s.tokText(t);
+              if (tx == "+:") return vpiPosIndexed;
+              if (tx == "-:") return vpiNegIndexed;
+            }
+          }
+          break;
         case vpiFuncType:
-          if (o->type == vpiFuncCall) return x.isReal() ? vpiRealFunc : x.isSigned() ? vpiSizedSignedFunc : vpiSizedFunc;
+          if (o->type == vpiFuncCall) {   // as the function declares its result (26.6.18)
+            uint32_t res = s.routines[x.a].result;
+            if (res != kNone32) {
+              const Object& r = s.objects[res];
+              if (r.kind == ObjKind::Real) return vpiRealFunc;
+              if (r.kind == ObjKind::Var && r.var == VarType::Integer) return vpiIntFunc;
+              if (r.kind == ObjKind::Var && r.var == VarType::Time) return vpiTimeFunc;
+            }
+            return x.isReal() ? vpiRealFunc : x.isSigned() ? vpiSizedSignedFunc : vpiSizedFunc;
+          }
           break;
         default: break;
       }
@@ -2114,9 +2180,27 @@ struct Sim::VpiHost final : vpi::Host {
   std::string sourceText(uint32_t node) const {
     std::string text;
     uint32_t last = s.ast.lastToken(NodeId(node));
-    for (uint32_t t = s.ast.firstToken(NodeId(node)); t <= last && t < s.ts.size(); ++t) {
-      if (!text.empty()) text += ' ';
-      text += std::string(s.tokText(t));
+    // The tokens as written: a blank between two only where the source has one.
+    const char* prevEnd = nullptr;
+    uint32_t first = s.ast.firstToken(NodeId(node));
+    // A sized literal's node can start at its base (`'d9`): the size before it is part of it.
+    if (first > 0 && s.tokText(first).starts_with("'") && !s.tokText(first - 1).empty() && std::isdigit(static_cast<unsigned char>(s.tokText(first - 1)[0]))) --first;
+    for (uint32_t t = first; t <= last && t < s.ts.size(); ++t) {
+      std::string_view tx = s.tokText(t);
+      SourceLoc loc = s.ts.loc(t);
+      const char* at = s.sm.expansion(loc) ? nullptr : s.sm.ptr(loc);
+      if (!text.empty() && (!at || !prevEnd || at != prevEnd)) text += ' ';
+      text += std::string(tx);
+      prevEnd = at ? at + tx.size() : nullptr;
+    }
+    // A node's last token can stop before its closing brackets (`{2{a}}`): take them.
+    int open = 0;
+    for (char ch : text) open += (ch == '{' || ch == '(' || ch == '[') - (ch == '}' || ch == ')' || ch == ']');
+    for (uint32_t t = last + 1; open > 0 && t < s.ts.size(); ++t) {
+      std::string_view tx = s.tokText(t);
+      if (tx != "}" && tx != ")" && tx != "]") break;
+      text += std::string(tx);
+      --open;
     }
     return text;
   }
@@ -2698,6 +2782,21 @@ struct Sim::VpiHost final : vpi::Host {
 
   void getDelays(Obj* o, p_vpi_delay d) override {
     if (specifyDelays(o, d, false)) return;
+    if (o->type == vpiDelayControl) {   // Verilog-AMS 12.11: a delay control has its one delay
+      Obj* e = handle(vpiDelay, o);
+      V().clearError();
+      if (!e || !isExprHandle(e)) {
+        fail("VPI-DELAY", "vpi_get_delays: this delay control's delay is not a constant");
+        return;
+      }
+      if (d->no_of_delays != 1) {
+        fail("VPI-DELAY", "vpi_get_delays: a delay control has 1 delay");
+        return;
+      }
+      uint32_t sc = scopeOf(e);
+      setDelay(d, 0, s.delayOf(static_cast<uint32_t>(e->a), sc), sc);
+      return;
+    }
     const uint32_t* exprs3 = nullptr;
     uint8_t n = 0;
     uint32_t scope = 0;
@@ -2721,6 +2820,10 @@ struct Sim::VpiHost final : vpi::Host {
       return;
     } else {
       fail("VPI-DELAY", "vpi_get_delays: this object has no delays");
+      return;
+    }
+    if (n == 0) {
+      fail("VPI-DELAY", "vpi_get_delays: this object was written without a delay");
       return;
     }
     int k = d->no_of_delays;

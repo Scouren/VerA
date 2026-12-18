@@ -346,6 +346,10 @@ class AnalogHost final : public Host, public RunObserver {
       case acbAbsTime:
       case acbElapsedTime: {
         if (!cb.hasTime) return fail("VPI-TIME", "vpi_register_cb: acbAbsTime and acbElapsedTime need a time");
+        if (cb.time.type == vpiSimTime)
+          return fail("VPI-TIME", "vpi_register_cb: an analog time callback takes a time in seconds (vpiScaledRealTime or vpiAnalogTime), not a tick count (12.31.3)");
+        if (!std::isfinite(cb.time.real) || (cb.data.reason == acbElapsedTime && cb.time.real < 0))
+          return fail("VPI-TIME", "vpi_register_cb: the time of an analog time callback is a finite number of seconds (12.31.3)");
         double at = cb.time.real + (cb.data.reason == acbElapsedTime ? time_ : 0.0);
         if (at < time_) return fail("VPI-TIME", "vpi_register_cb: acbAbsTime for a time that has passed");
         timed_.emplace_back(at, cb.id);

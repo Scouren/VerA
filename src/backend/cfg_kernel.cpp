@@ -91,7 +91,9 @@ bool cfgCallN(Builtin b) {
     case Builtin::SimparamStr:
     case Builtin::ParamGiven:
     case Builtin::PortConnected:
-    case Builtin::AnalogInitial: return true;
+    case Builtin::AnalogInitial:
+    case Builtin::AnalogNodeAlias:   // what the flattener did not resolve: 0 (the interpreter's callN)
+    case Builtin::AnalogPortAlias: return true;
     default: return false;
   }
 }
@@ -151,7 +153,9 @@ std::string cfgKernelGap(const AmirModule& m, bool skipSysTasks, bool pointForm)
       case AOp::FlowProbeKeyed:
         if (!pointForm) return "several branches over one pair of nets (LRM 3.12)";
         break;
-      case AOp::ContribIndirect: return "an indirect branch assignment (LRM 5.6.7)";
+      case AOp::ContribIndirect:
+        if (!pointForm) return "an indirect branch assignment (LRM 5.6.7)";
+        break;
 
       default:
         // Strings are compiled as (pointer, length) values where they come from a
@@ -194,6 +198,7 @@ namespace {
 
 // A body this large is compiled without LLVM's optimisation passes (see unoptimised).
 constexpr size_t kLargeBody = 16384;
+constexpr uint64_t kStepLimit = 200'000'000;   // AmirMachine::stepLimit
 constexpr double kBoltzmann = 1.380649e-23, kCharge = 1.602176634e-19;
 using Set = std::vector<uint32_t>;   // sorted unknown indices
 
@@ -584,6 +589,11 @@ struct CfgDeps {
         uint32_t k = probeOfKey(in.a);
         return k == kNone32 ? false : unite(probeDep[k], dep[in.c]);
       }
+      case AOp::ContribIndirect: {   // the equation of its branch's flow unknown
+        bool reversed = false;
+        uint32_t k = flowOf(in.a, in.b, &reversed);
+        return k == kNone32 ? false : unite(branchDep[k], dep[in.c]);
+      }
       case AOp::Load: return unite(d, memDep[in.a]);
       case AOp::Store: return unite(memDep[in.a], dep[in.c]);
       case AOp::ContribFlow:
@@ -621,7 +631,6 @@ struct CfgDeps {
       case AOp::ParamIn:      // set-up code only (AmirModule::setup), never in a main body
       case AOp::ParamSet:
       case AOp::ParamCheck:
-      case AOp::ContribIndirect:   // refused by cfgKernelGap
       case AOp::Count_:
       case AOp::None_: return false;
     }
@@ -1082,6 +1091,7 @@ class CfgFn {
       for (LLVMValueRef t : probe_[k].tangent) store(zero, t);
     }
     store(x.ci32(0), passes);
+    LLVMBuildStore(b, x.ci64(0), steps_);
     if (point() && m.numStates != 0) {   // the history of each ddt: kept unless this evaluation passes the site
       copy(next, H_, prev, H_, m.numStates);
       storeAt(one, next, H_ + m.numStates);   // "a point was accepted": true once this one is
@@ -1142,12 +1152,14 @@ class CfgFn {
             for (size_t u = 0; u < D.dep[i].size(); ++u) tan_[i].push_back(LLVMBuildPhi(b, x.f64, ""));
             break;
           case AOp::Br:
+            if (in.a <= k) backEdge(k, in.a);
             phiInputs(k, in.a);
             last_[k] = LLVMGetInsertBlock(b);
             LLVMBuildBr(b, first[in.a]);
             terminated = true;
             break;
           case AOp::CondBr: {
+            if (in.b <= k || in.c <= k) backEdge(k, std::min(in.b, in.c));
             LLVMValueRef cond = in.b == in.c ? nullptr : truth(i, in.a);
             phiInputs(k, in.b);
             if (in.c != in.b) phiInputs(k, in.c);
@@ -1289,6 +1301,7 @@ class CfgFn {
     }
     status = LLVMBuildAlloca(b, x.i32, "status");
     passes = LLVMBuildAlloca(b, x.i32, "passes");
+    steps_ = LLVMBuildAlloca(b, x.i64, "steps");
     if (!point() && !setup()) {
       auto array = [&](uint64_t n, const char* label) { return n ? LLVMBuildAlloca(b, LLVMArrayType2(x.f64, n), label) : nullptr; };
       if (D.numLimits) {
@@ -1891,7 +1904,7 @@ class CfgFn {
         LLVMSetAlignment(LLVMBuildStore(b, bad, bytes(refused_, in.a)), 1);
         return;
       }
-      case AOp::ContribIndirect: return fail("an indirect branch assignment");   // refused by cfgKernelGap
+      case AOp::ContribIndirect: return contributeIndirect(in);
       case AOp::Count_:
       case AOp::None_: return;
     }
@@ -2342,6 +2355,10 @@ class CfgFn {
       case Builtin::Temperature: val_[i] = temperature; break;
       case Builtin::Abstime:
       case Builtin::Realtime: val_[i] = abstime; break;
+      case Builtin::AnalogNodeAlias:
+      case Builtin::AnalogPortAlias:   // resolved by the flattener; 0 where it is not (AmirMachine's callN)
+        val_[i] = zero;
+        break;
       case Builtin::AnalogInitial: {   // `$analog_initial$`: the host's vams_env.analog_initial (LRM 5.2.1)
         LLVMValueRef ai = loadField(env, offsetof(vams_env, analog_initial), x.i32);
         val_[i] = number(LLVMBuildICmp(b, LLVMIntNE, ai, x.ci32(0), ""));
@@ -2485,6 +2502,24 @@ class CfgFn {
     uint32_t k = D.flowOf(in.a, in.b, &reversed), probe = k != kNone32 || !flow ? kNone32 : D.probeOf(in.a, in.b, &reversed);
     contributeTo(in.a, in.b, in.c, flow, k, probe, reversed);
   }
+  // An indirect branch assignment (LRM 5.6.7): `value` (f - g) is the equation of the
+  // branch's flow unknown (mode 3), whatever the direction the branch is named in; the
+  // flow enters the node equations like any other (AmirMachine::contributeIndirect).
+  void contributeIndirect(const ir::Inst& in) {
+    bool reversed = false;
+    uint32_t k = D.flowOf(in.a, in.b, &reversed);
+    if (k == kNone32) return;   // lowering gives every indirectly assigned branch a flow unknown
+    LLVMValueRef v = value(kNone32, in.c);
+    Sum& s = branch_[k];
+    LLVMValueRef mode = c(3.0);
+    LLVMValueRef same = LLVMBuildFCmp(b, LLVMRealOEQ, load(s.mode), mode, "");
+    store(mode, s.mode);
+    store(select(same, load(s.value), zero), s.value);
+    for (LLVMValueRef t : s.tangent) store(select(same, load(t), zero), t);
+    add(s.value, v, false);
+    const Set& own = D.branchDep[k];
+    for (uint32_t u : deps(in.c)) add(s.tangent[std::ranges::lower_bound(own, u) - own.begin()], tangent(in.c, u), false);
+  }
   // A contribution to a keyed branch (LRM 3.12): its branch equation if its flow is an
   // unknown, else the node equations of its nets and its own probe.
   void contributeKeyed(const ir::Inst& in) {
@@ -2549,13 +2584,18 @@ class CfgFn {
       LLVMValueRef potential = LLVMBuildFCmp(b, LLVMRealOEQ, mode, c(2.0), "");
       if (f.probeOnly) potential = LLVMBuildOr(b, potential, LLVMBuildFCmp(b, LLVMRealOEQ, mode, zero, ""), "");
       LLVMValueRef across = fsub(f.pos == kNone32 ? zero : loadAt(X, f.pos), f.neg == kNone32 ? zero : loadAt(X, f.neg));
-      storeAt(select(potential, fsub(across, contributed), fsub(flow, contributed)), RES, row);
+      // An indirect branch assignment (mode 3): f - g = 0, what was contributed is the equation.
+      LLVMValueRef indirect = LLVMBuildFCmp(b, LLVMRealOEQ, mode, c(3.0), "");
+      storeAt(select(indirect, contributed, select(potential, fsub(across, contributed), fsub(flow, contributed))), RES, row);
       // The derivative of the equation: +1 / -1 at the two potentials, or +1 at the flow.
       if (f.pos != kNone32) addJacobian(row, f.pos, select(potential, one, zero), false);
       if (f.neg != kNone32) addJacobian(row, f.neg, select(potential, one, zero), true);
-      addJacobian(row, row, select(potential, zero, one), false);
+      addJacobian(row, row, select(LLVMBuildOr(b, potential, indirect, ""), zero, one), false);
       const Set& own = D.branchDep[k];
-      for (size_t u = 0; u < own.size(); ++u) addJacobian(row, own[u], load(s.tangent[u]), true);
+      for (size_t u = 0; u < own.size(); ++u) {
+        LLVMValueRef t = load(s.tangent[u]);
+        addJacobian(row, own[u], select(indirect, fneg(t), t), true);
+      }
     }
     // Port branches (LRM 5.4.3; point form only, cfgKernelGap): the flow into the module
     // through port p is what the module sends out of p, the node equation of p:
@@ -2670,6 +2710,22 @@ class CfgFn {
   std::vector<std::vector<LLVMValueRef>> tan_;   // per instruction, parallel to its dependence set
   std::vector<LLVMBasicBlockRef> last_;
   LLVMBasicBlockRef finish_ = nullptr;
+  LLVMValueRef steps_ = nullptr;   // instructions run in loops in this evaluation (AmirMachine::stepLimit)
+  // A back edge from block k to block `to`: the loop's instructions are counted, as the
+  // interpreter counts every instruction it runs; past its limit the evaluation ends with
+  // VAMS_STATUS_RUNAWAY ("evaluation did not finish within ... instructions").
+  void backEdge(uint32_t k, uint32_t to) {
+    uint64_t n = 0;
+    for (uint32_t j = to; j <= k; ++j) n += body.blocks[j].count;
+    LLVMValueRef s = LLVMBuildAdd(b, LLVMBuildLoad2(b, x.i64, steps_, ""), x.ci64(n), "");
+    LLVMBuildStore(b, s, steps_);
+    LLVMBasicBlockRef stop = block("runaway"), go = block("loop");
+    LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntUGT, s, x.ci64(kStepLimit), ""), stop, go);
+    LLVMPositionBuilderAtEnd(b, stop);
+    store(LLVMBuildOr(b, LLVMBuildLoad2(b, x.i32, status, ""), x.ci32(VAMS_STATUS_RUNAWAY), ""), status);
+    LLVMBuildRet(b, LLVMBuildLoad2(b, x.i32, status, ""));
+    LLVMPositionBuilderAtEnd(b, go);
+  }
   std::vector<MemVar> mem_;
   std::vector<Sum> branch_, probe_, sum_;
   std::vector<uint32_t> opSites_;   // state slots of the operator call sites

@@ -230,6 +230,7 @@ enum vams_lim_kind { VAMS_LIM_PNJLIM = 0, VAMS_LIM_FETLIM = 1, VAMS_LIM_LIMVDS =
 
 #define VAMS_STATUS_INDEX 1u     /* an array index was outside its variable (the evaluation went on with 0) */
 #define VAMS_STATUS_UNSETTLED 4u /* a branch flow that is read depends on itself and did not settle in 8 passes */
+#define VAMS_STATUS_RUNAWAY 1024u /* a loop ran past 200000000 instructions: the evaluation was abandoned (AmirMachine::stepLimit) */
 
 /* ---- the device contract (ABI 5) -------------------------------------------------------------
  * What VerA's device contract declares, as C data and function pointers. The functions
@@ -528,6 +529,7 @@ typedef struct vams_testbench {
   const char* const* alias_names;    /* [num_aliases] `aliasparam` names (LRM 3.4.7) ... */
   const char* const* alias_targets;  /* ... and the parameter (or `$mfactor`) each sets */
   const char* const* unknown_names;  /* [3 * (num_nets + num_flows)] per unknown: its name, pos and neg as the runner names them */
+  const double* nodeset;             /* [num_nets + num_flows] per unknown: its nodeset, NaN: none */
 } vams_testbench;
 int vams_run_testbench(const vams_testbench* tb, const vams_model* m, int argc, char** argv);
 

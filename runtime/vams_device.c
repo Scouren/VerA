@@ -484,7 +484,7 @@ static uint32_t run(vams_dev_instance* d, const double* x, vams_sim_state sim, u
       if (react && (en->flags & VAMS_JAC_REACT)) JQ[k] *= mf;
     }
   }
-  if (status & VAMS_STATUS_INDEX) status |= VAMS_STATUS_FATAL;
+  if (status & (VAMS_STATUS_INDEX | VAMS_STATUS_RUNAWAY)) status |= VAMS_STATUS_FATAL;
   if (e->limited) status |= VAMS_STATUS_LIMITED;
   d->bound_step = INFINITY;
   if (d->ctx) {

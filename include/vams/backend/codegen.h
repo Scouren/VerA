@@ -157,7 +157,8 @@ ObjectCode compileModels(std::span<const ModelInput> models, const StringInterne
 struct TestbenchEmbed {
   std::string text, input, title, unsupported, diagnostics;
   std::vector<double> abstol;   // per unknown of the top model: nets, then branch flows
-  std::vector<std::array<std::string, 3>> unknownNames;   // per unknown: its name, and its pos and neg as the runner names them
+  std::vector<std::array<std::string, 3>> unknownNames;
+  std::vector<double> nodeset;   // per unknown: its nodeset (LRM 3.6.3.3), NaN: none   // per unknown: its name, and its pos and neg as the runner names them
   struct Card {
     std::vector<std::pair<std::string, double>> settings;
     std::vector<double> values;   // every parameter

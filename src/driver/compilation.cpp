@@ -265,14 +265,9 @@ void runPipeline(Compilation& c, ThreadPool* threads) {
     std::vector<ModelInput> models;
     for (size_t i = 0; i < n; ++i) {
       ModelInput in;
-      // An executable also takes an analog block without contributions that does something
-      // (prints, opens files): its testbench runs it, as `vamsc --run` does.
-      auto effects = [](const AmirModule& m) {
-        for (const ir::Inst& inst : m.body.insts)
-          if (static_cast<AOp>(inst.op) == AOp::SysTask || static_cast<AOp>(inst.op) == AOp::CallOp) return true;
-        return false;
-      };
-      if (analog && (contributionCount(c.amir.modules[i]) != 0 || (o.emit == EmitKind::Executable && effects(c.amir.modules[i])))) in.analog = &c.amir.modules[i];
+      // An executable takes every analog module, with contributions or not: its testbench
+      // runs the module as `vamsc --run` does, whatever the module does.
+      if (analog && (contributionCount(c.amir.modules[i]) != 0 || o.emit == EmitKind::Executable)) in.analog = &c.amir.modules[i];
       if (digital && !c.dmir.modules[i].processes.empty()) in.digital = &c.dmir.modules[i];
       in.hir = &c.hir.modules[i];
       if (in.analog) {   // the device contract's per-unknown tables, as the interpreter's device has them
@@ -414,6 +409,7 @@ std::optional<TestbenchEmbed> testbenchEmbed(const std::vector<std::unique_ptr<C
   for (const DeviceUnknown& u : device.unknowns()) {
     tb.abstol.push_back(u.abstol);
     tb.unknownNames.push_back({u.name, u.pos, u.neg});   // as the runner finds them (`I(<p>)` by "<p>")
+    tb.nodeset.push_back(u.hasNodeset ? u.nodeset : std::nan(""));
   }
   for (const DeviceParam& p : device.params())
     if (!p.aliasOf.empty()) tb.aliases.emplace_back(p.name, p.aliasOf);

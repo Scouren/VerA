@@ -52,6 +52,7 @@ class CompiledDevice final : public Device {
       }
       u.abstol = tb->abstol ? tb->abstol[i] : 0.0;
       if (tb->unknown_names) u.name = tb->unknown_names[3 * i], u.pos = tb->unknown_names[3 * i + 1], u.neg = tb->unknown_names[3 * i + 2];
+      if (tb->nodeset && !std::isnan(tb->nodeset[i])) u.hasNodeset = true, u.nodeset = tb->nodeset[i];
       unknowns_.push_back(std::move(u));
     }
     for (uint32_t i = 0; i < m->num_params; ++i) {
@@ -245,6 +246,7 @@ class CompiledDevice final : public Device {
     r.breakpoint = env_.breakpoint;
     r.limited = false;
     r.failure = text(vams_ctx_failure(ctx_));
+    if ((status & VAMS_STATUS_RUNAWAY) && r.failure.empty()) r.failure = "evaluation did not finish within 200000000 instructions (a loop that never ends?)";
     if ((status & VAMS_STATUS_INDEX) && r.failure.empty())   // the interpreter's words
       r.failure = env_.index_name ? "index " + std::to_string(static_cast<long long>(env_.index_value)) + " is outside array `" + env_.index_name + "`"
                                   : std::string("an array index is outside its variable");

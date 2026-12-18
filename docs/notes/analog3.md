@@ -558,3 +558,14 @@ drop NUL bytes from what they store, after padding (src/sim/sys_tasks.cpp).
 * An implicit net used in analog behaviour takes the discipline discipline resolution gives
   it from the ports it connects (the flattener's net classes); only a net that gets none is
   refused (VA0313).
+
+## Reductions and arithmetic shifts in parameter values; ranged parameters
+
+* A reduction operator (&, ~&, |, ~|, ^, ~^, ^~) in a constant expression (a parameter's
+  value) reduces the bits of its operand at its own width (`reductionExpr`); inside an
+  analog block it stays refused (LRM 4.2.10). `<<<` and `>>>` are refused in a Verilog-A
+  analog block only (LRM 4.2.11), not in a parameter's value.
+* `parameter [msb:lsb] p` / `parameter signed [msb:lsb] p`: an integer of the range's width
+  (unsigned unless `signed`; `HParam::longShape` holds the shape for an Integer too), its
+  value reduced to that width; wider than 32 bits it is a Long. EXTEND: more than 64 bits;
+  a card value is not reduced to the range's width yet.

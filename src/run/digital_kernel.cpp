@@ -1054,6 +1054,9 @@ int Sim::run() {
     void endOfSlot() { s.checkMonitors(); }
   } client{*this};
   if (!finished) sched.run(client);
+  // $finish ends the time step: what $monitor and the dump would have seen at its end
+  // is still shown (17.1.3, 18.1).
+  if (finished) checkMonitors();
   flushFiles();
   return exitCode;
 }

@@ -74,7 +74,10 @@ uint32_t Sim::fdArg(uint32_t expr) {
 // standard output and error (sim/fileio.h).
 void Sim::display(uint32_t fd, const std::string& text) { fio.write(fd, text); }
 
-void Sim::flushFiles() { fio.closeAll(); }
+void Sim::flushFiles() {
+  fio.closeAll();
+  vcd.close();
+}
 
 // An output argument of a system task or function: a variable, an array element, or a
 // bit- or part-select of one.
@@ -238,6 +241,7 @@ bool Sim::monitorDue(MonitorState& m, std::string& text) {
 }
 
 void Sim::checkMonitors() {
+  dumpStep();
   std::string text;
   if (monitor.active && monitor.enabled && monitorDue(monitor, text)) display(monitor.fd, text + "\n");
   for (MonitorState& m : fmonitors)
@@ -376,7 +380,8 @@ void Sim::execSysTask(const Instr& in, Thread*) {
     case Sys::Dumpall:
     case Sys::Dumplimit:
     case Sys::Dumpflush:
-      return;   // value change dumps are not written yet
+      dumpTask(in);
+      return;
     default:
       runTimeError(in.node, "`" + std::string(kSysTable[in.a].name) + "` cannot be enabled as a task here");
       return;

@@ -37,6 +37,7 @@
 #include "vams/sim/scheduler.h"
 #include "vams/sim/timing_check.h"
 #include "vams/sim/udp.h"
+#include "vams/sim/vcd.h"
 #include "vams/sema/sema.h"
 
 namespace vams::dig {
@@ -491,6 +492,26 @@ struct Sim : elab::Elaborator, elab::ExprEval {
   uint32_t fdArg(uint32_t expr);
   int32_t hiddenSeed = 0;                             // the seed of a `$random` with no argument
   void readmem(const Instr& in, bool hex);
+
+  // ---- digital_dump.cpp ----
+  struct DumpVar {
+    uint32_t obj = 0, vcd = 0;
+    uint64_t events = 0;   // an event's trigger count when it was last looked at
+  };
+  struct DumpState {
+    std::string file = "dump.vcd";
+    std::string fileText;   // the argument of $dumpfile as written
+    bool requested = false, started = false, off = false;
+    uint64_t time = 0, limit = 0;
+    std::vector<std::pair<uint32_t, int64_t>> scopes;   // (scope, levels)
+    std::vector<uint32_t> objs;
+    std::vector<DumpVar> vars;
+  } dump;
+  sim::VcdWriter vcd;
+  void dumpTask(const Instr& in);
+  void dumpStart();
+  void dumpStep();
+  void dumpValues(bool all);
 
   // ---- digital_specify.cpp ----
   std::vector<TimingCheckRt> timingChecks;

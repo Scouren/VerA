@@ -235,3 +235,9 @@ A standard name outside its context stays an error (VA0316/VA0600), and so does 
 application registered as a digital system task or function (`vpi::isDigitalSystf`).
 With an application loaded, the rule applies to the names it did not register. Digital
 processes are not covered (the digital elaborator's rule).
+
+## Operations that can fail are not dead code
+
+`runDce` pins (`ir::kPinned`) `mod`, `pow` and the domain-checked math calls before
+removing dead code, so an unused `11 % d` with `d == 0` fails the compiled program as it
+fails `--run` (LRM 4.2.4); tests/amir/dce_may_fail.va.

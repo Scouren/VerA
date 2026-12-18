@@ -36,7 +36,7 @@ std::string number(const char* fmt, double v) {
 
 class AnalogHost final : public Host, public RunObserver {
  public:
-  AnalogHost(const Compilation& c, size_t top, AmirDevice* device) : c_(c), top_(top), device_(device) { build(); }
+  AnalogHost(const Compilation& c, size_t top, AmirDevice* device, int analyses) : c_(c), top_(top), device_(device), analyses_(analyses) { build(); }
   ~AnalogHost() override {
     Vpi::get().detachHost(this);
   }
@@ -48,8 +48,16 @@ class AnalogHost final : public Host, public RunObserver {
     analysis_ = analysis;
     times_ = &times;
     x_.assign(unknowns_.size(), 0.0);
+    time_ = dt_ = 0.0;
     Vpi& v = Vpi::get();
     v.attach(this);
+    // The time callbacks set for this analysis while the one before it ended.
+    for (auto [at, id] : next_) {
+      timed_.emplace_back(at, id);
+      force(at);
+    }
+    next_.clear();
+    if (run_++ > 0) return;   // a later analysis of the run
     compileAnalogSites();
     building_ = true;   // 12.18: no analysis runs yet
     v.fireReason(cbEndOfCompile);
@@ -77,7 +85,11 @@ class AnalogHost final : public Host, public RunObserver {
       fireOne(*cb);
       cb->removed = true;
     }
-    if (finalStep) fireAll(acbFinalStep);
+    if (finalStep) {
+      inFinal_ = true;
+      fireAll(acbFinalStep);
+      inFinal_ = false;
+    }
     inPoint_ = false;
   }
   int converged(double time, double dt, AnalysisKind analysis, const std::vector<double>& x) override {
@@ -107,7 +119,27 @@ class AnalogHost final : public Host, public RunObserver {
     return verdict;
   }
   bool stopRequested() override { return stop_; }
+
+  // A point of an external host (`*! external`): nothing solved, every call called once.
+  void externalPoint(const ExternalPoint& p) {
+    noSolution_ = true;
+    analysis_ = p.analysis;
+    bool dc = p.analysis != AnalysisKind::Tran;
+    time_ = dc ? 0.0 : p.time;
+    dt_ = dc ? 0.0 : p.dt;
+    freq_ = p.analysis == AnalysisKind::Ac ? p.freq : 0.0;
+    inPoint_ = true;
+    for (uint32_t s = 0; s < analogSiteCount(); ++s) {
+      const AnalogSite& site = analogSite(s);
+      std::vector<double> args(site.args.size(), 0.0), outs, partials;
+      for (size_t k = 0; k < site.args.size(); ++k)
+        if (site.args[k].constant) args[k] = site.args[k].value;
+      callAnalogSystf(s, args, outs, partials);
+    }
+    inPoint_ = false;
+  }
   void end() override {
+    if (run_ < analyses_) return;   // another analysis follows
     Vpi::get().fireReason(cbEndOfSimulation);
     std::fflush(stdout);
     Vpi::get().detach();
@@ -335,7 +367,7 @@ class AnalogHost final : public Host, public RunObserver {
   }
   double analogTime() override { return isDc() ? 0.0 : time_; }
   double analogDelta() override { return isDc() ? 0.0 : dt_; }
-  double analogFreq() override { return 0.0; }
+  double analogFreq() override { return freq_; }
   bool addCallback(Callback& cb) override {
     switch (cb.data.reason) {
       case acbInitialStep:
@@ -350,6 +382,11 @@ class AnalogHost final : public Host, public RunObserver {
           return fail("VPI-TIME", "vpi_register_cb: an analog time callback takes a time in seconds (vpiScaledRealTime or vpiAnalogTime), not a tick count (12.31.3)");
         if (!std::isfinite(cb.time.real) || (cb.data.reason == acbElapsedTime && cb.time.real < 0))
           return fail("VPI-TIME", "vpi_register_cb: the time of an analog time callback is a finite number of seconds (12.31.3)");
+        // From the final step of an analysis another one follows: the time is the next one's.
+        if (inFinal_ && run_ < analyses_) {
+          next_.emplace_back(cb.time.real, cb.id);
+          return true;
+        }
         double at = cb.time.real + (cb.data.reason == acbElapsedTime ? time_ : 0.0);
         if (at < time_) return fail("VPI-TIME", "vpi_register_cb: acbAbsTime for a time that has passed");
         timed_.emplace_back(at, cb.id);
@@ -598,6 +635,7 @@ class AnalogHost final : public Host, public RunObserver {
     return sum;
   }
   bool valueOf(Obj* o, double& value) {
+    if (noSolution_) return fail("NOSOLUTION", "vpi_get_analog_value: the host attached no solution (an external host's point, 12.10)");
     if (o->type == vpiNet || o->type == vpiNode) return value = potential(static_cast<uint32_t>(o->a - 1)), true;
     if (o->type == vpiBranch) return value = flow(branches_[o->a - 1]), true;
     if (o->type == vpiQuantity) {
@@ -646,17 +684,22 @@ class AnalogHost final : public Host, public RunObserver {
   std::vector<std::pair<double, uint32_t>> timed_;
   AnalysisKind analysis_ = AnalysisKind::Dc;
   double time_ = 0.0, dt_ = 0.0;
-  bool stop_ = false, inPoint_ = false, inConvergence_ = false, building_ = false;
+  bool stop_ = false, inPoint_ = false, inConvergence_ = false, building_ = false, inFinal_ = false, noSolution_ = false;
+  double freq_ = 0.0;
+  int analyses_ = 1, run_ = 0;                           // the analyses of the run, and how many began
+  std::vector<std::pair<double, uint32_t>> next_;        // time callbacks for the next analysis
   int verdict_ = 0;
 };
 
 }  // namespace
 
-std::unique_ptr<RunObserver> makeAnalogHost(const Compilation& c, size_t top, AmirDevice* device) { return std::make_unique<AnalogHost>(c, top, device); }
+std::unique_ptr<RunObserver> makeAnalogHost(const Compilation& c, size_t top, AmirDevice* device, int analyses) {
+  return std::make_unique<AnalogHost>(c, top, device, analyses);
+}
 
-std::string bannerTestbench(const std::string& app, std::string& err) {
-  std::string lines;
-  int analyses = 0;
+std::vector<std::string> bannerTestbenches(const std::string& app, std::string& err) {
+  std::string common;                  // the lines every analysis shares
+  std::vector<std::string> analyses;   // the lines of each analysis, in order
   for (size_t at = 0, lineNo = 1; at < app.size(); ++lineNo) {
     size_t eol = app.find('\n', at);
     std::string line = app.substr(at, eol == std::string::npos ? std::string::npos : eol - at);
@@ -675,13 +718,13 @@ std::string bannerTestbench(const std::string& app, std::string& err) {
     if (w.empty() || w[0] == "design" || w[0] == "expect" || w[0] == "library" || w[0] == "instances" || w[0] == "external") continue;
     auto bad = [&](const std::string& why) {
       err += "line " + std::to_string(lineNo) + ": `*! " + line.substr(p + 2) + "`: " + why + "\n";
-      return std::string();
+      return std::vector<std::string>();
     };
     if (w[0] != "analysis") {
-      lines += "//!" + line.substr(p + 2) + "\n";
+      common += "//!" + line.substr(p + 2) + "\n";
       continue;
     }
-    if (++analyses > 1) return bad("one analysis per run (EXTEND: several analyses in order)");
+    std::string& lines = analyses.emplace_back();
     if (w.size() == 2 && w[1] == "op") {
       lines += "//! analysis static\n//! solve\n";
     } else if (w.size() >= 2 && w[1] == "tran") {
@@ -706,7 +749,58 @@ std::string bannerTestbench(const std::string& app, std::string& err) {
       return bad("the analyses are `op`, `tran <start> <stop> [<max step>]` and `ac <fstart> <fstop> <points>`");
     }
   }
-  return lines;
+  for (std::string& a : analyses) a = common + a;
+  if (analyses.empty() && !common.empty()) analyses.push_back(common);
+  return analyses;
+}
+
+void runExternalPoints(RunObserver& host, std::span<const DeviceUnknown> unknowns, const std::string& module, const std::vector<ExternalPoint>& points) {
+  auto& h = dynamic_cast<AnalogHost&>(host);
+  std::vector<double> none;
+  h.begin(module, unknowns, points.empty() ? AnalysisKind::Dc : points[0].analysis, none);
+  for (const ExternalPoint& p : points) {
+    h.externalPoint(p);
+    if (h.stopRequested()) break;
+  }
+  h.end();
+}
+
+std::vector<ExternalPoint> bannerExternalPoints(const std::string& app, std::string& err) {
+  std::vector<ExternalPoint> points;
+  for (size_t at = 0, lineNo = 1; at < app.size(); ++lineNo) {
+    size_t eol = app.find('\n', at);
+    std::string line = app.substr(at, eol == std::string::npos ? std::string::npos : eol - at);
+    at = eol == std::string::npos ? app.size() : eol + 1;
+    size_t p = line.find_first_not_of(" \t");
+    if (p == std::string::npos || line.compare(p, 2, "*!") != 0) continue;
+    std::vector<std::string> w;
+    for (size_t i = p + 2; i < line.size();) {
+      size_t b = line.find_first_not_of(" \t\r", i);
+      if (b == std::string::npos) break;
+      size_t e = line.find_first_of(" \t\r", b);
+      w.push_back(line.substr(b, e == std::string::npos ? std::string::npos : e - b));
+      i = e == std::string::npos ? line.size() : e;
+    }
+    if (w.empty() || w[0] != "external") continue;
+    ExternalPoint pt;
+    if (w.size() != 5 || (w[1] != "tran" && w[1] != "ac" && w[1] != "op") || !parseTbNumber(w[2], pt.time) || !parseTbNumber(w[3], pt.dt) ||
+        !parseTbNumber(w[4], pt.freq)) {
+      err += "line " + std::to_string(lineNo) + ": the form is `*! external <tran|ac|op> <time> <step> <frequency>`\n";
+      return {};
+    }
+    pt.analysis = w[1] == "tran" ? AnalysisKind::Tran : w[1] == "ac" ? AnalysisKind::Ac : AnalysisKind::Dc;
+    points.push_back(pt);
+  }
+  return points;
+}
+
+std::string bannerTestbench(const std::string& app, std::string& err) {
+  std::vector<std::string> all = bannerTestbenches(app, err);
+  if (all.size() > 1) {
+    err += "a mixed-signal run takes one analysis (EXTEND: several analyses in order)\n";
+    return {};
+  }
+  return all.empty() ? std::string() : all[0];
 }
 
 }  // namespace vams::vpi

@@ -28,6 +28,10 @@ std::vector<SiteState>& sites() {
   static std::vector<SiteState> s;
   return s;
 }
+}  // namespace
+size_t analogSiteCount() { return sites().size(); }
+const AnalogSite& analogSite(uint32_t site) { return sites()[site].site; }
+namespace {
 
 // The call that is running (its calltf), and what it reads and puts.
 struct Active {

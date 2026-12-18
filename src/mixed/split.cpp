@@ -461,6 +461,10 @@ struct Splitter {
       case NodeKind::EventControl:
       case NodeKind::EventExpr:
         if (onExpr) (*onExpr)(n);
+        // `@(ev[k])` of a named event array in an analog block waits in the digital half:
+        // the digital program reads the index (an A2D value).
+        if (ctx == 'A' && kind(n) == NodeKind::EventExpr && lhs(n) && kind(lhs(n)) == NodeKind::Index && kind(lhs(lhs(n))) == NodeKind::Ident)
+          if (DeclInfo* d = find(m, mainTok(lhs(lhs(n)))); d && d->kind == DeclInfo::Event) walk(m, rhs(lhs(n)), 'D', nullptr);
         break;
       case NodeKind::EventTrigger:
         if (onExpr) (*onExpr)(n);
@@ -1358,10 +1362,36 @@ struct Splitter {
         uint32_t name = lvalueName(lhs(n));
         if (name == kNone32 || rw.covered(ast.firstToken(NodeId(n)))) return;
         std::string cnt = text(name) + "$mxe";
-        if (events.insert(cnt).second) addDecl(rw, e.declsA, TK::KwInteger, cnt);
         uint32_t a = ast.firstToken(NodeId(n));
         while (a > 0 && ts.kind(a) != TK::Arrow) --a;
         uint32_t b = exprEnd(lhs(n));
+        // `-> ev[i];` of an event array (LRM 5.10.4): a counter per element, `ev$mxe[i]`,
+        // declared with the event's dimension; the runner triggers that element.
+        DeclInfo* d = find(m, name);
+        uint32_t tgt = lhs(n);
+        uint32_t dimOpen = d && d->array ? d->tok + 1 : 0;
+        if (d && d->array && kind(tgt) == NodeKind::Index && kind(lhs(tgt)) == NodeKind::Ident && ts.kind(dimOpen) == TK::LBracket &&
+            ts.kind(matching(dimOpen) + 1) != TK::LBracket) {
+          if (events.insert(cnt).second) {
+            e.declsA.push_back(rw.kw(TK::KwInteger));
+            e.declsA.push_back(rw.ident(cnt));
+            copyRange(rw, e.declsA, dimOpen, matching(dimOpen));
+            e.declsA.push_back(rw.punct(TK::Semi));
+          }
+          std::vector<Rewriter::Tok> idx{rw.punct(TK::LBracket)};
+          copyRange(rw, idx, exprStart(rhs(tgt)), exprEnd(rhs(tgt)));
+          idx.push_back(rw.punct(TK::RBracket));
+          std::vector<Rewriter::Tok> with{rw.ident(cnt)};
+          with.insert(with.end(), idx.begin(), idx.end());
+          with.push_back(rw.punct(TK::Assign));
+          with.push_back(rw.ident(cnt));
+          with.insert(with.end(), idx.begin(), idx.end());
+          with.push_back(rw.punct(TK::Plus));
+          with.push_back(rw.intLit(1));
+          rw.replace(a, b, with);
+          return;
+        }
+        if (events.insert(cnt).second) addDecl(rw, e.declsA, TK::KwInteger, cnt);
         rw.replace(a, b, {rw.ident(cnt), rw.punct(TK::Assign), rw.ident(cnt), rw.punct(TK::Plus), rw.intLit(1)});
       }
     };

@@ -479,7 +479,7 @@ struct Mixed {
       if (!(count > 0)) continue;
       delivered[k] = now[l.cell];
       uint64_t at = std::max(dig->now(), tickNear(*acc));
-      for (double c = 0; c < count && c < 64; ++c) dig->trigger(l.sig, at);
+      for (double c = 0; c < count && c < 64; ++c) dig->trigger(l.sig, at, l.elem);
     }
   }
 

@@ -1,0 +1,20 @@
+//@ args: --run
+// `-> ev[i]` of a named event array in an analog block triggers that element of the
+// digital half's event (LRM 5.10.4): a counter per element (`ev$mxe[i]`).
+//! print none
+//! time 0, 2, 4
+`include "disciplines.vams"
+module event_array(p);
+  inout p; electrical p;
+  event ev[2:0];
+  integer k;
+  always @(ev[0]) $display("ev[0] at %0t", $time);
+  always @(ev[1]) $display("ev[1] at %0t", $time);
+  always @(ev[2]) $display("ev[2] at %0t", $time);
+  analog begin
+    k = ($abstime > 1.0) ? 2 : 0;
+    @(initial_step) -> ev[1];
+    @(timer(3.0)) -> ev[k];
+    V(p) <+ 0.0;
+  end
+endmodule

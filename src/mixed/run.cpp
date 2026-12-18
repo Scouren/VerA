@@ -135,7 +135,13 @@ void mixedLinkPlan(const Compilation& c, size_t top, MixedLinks& links, std::vec
       links.inputs.push_back(l);
     } else if (base.size() > 4 && base.ends_with("$mxe")) {
       l.sig = sig(path, base.substr(0, base.size() - 4));
-      links.events.push_back(l);
+      // An event array's counters: cell j counts element j from the left bound, as the
+      // digital kernel stores elements (src/mixed/split.cpp).
+      for (uint32_t j = 0; j < mv.count; ++j) {
+        l.cell = mv.first + j;
+        l.elem = j;
+        links.events.push_back(l);
+      }
     } else if (startsWith(base, "mx$f")) {
       l.sig = sig(path, "mx$n" + base.substr(4));
       links.flags.push_back(l);

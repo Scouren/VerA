@@ -58,7 +58,7 @@ class DigitalHalf {
   virtual double readSelect(uint32_t sig, int64_t first, int64_t last) { (void)first, (void)last; return read(sig); }
   virtual void write(uint32_t sig, double v, uint64_t at) = 0; // assign at time `at` (>= now()), as an event
   virtual void writeNow(uint32_t sig, double v) = 0;           // assign at once, waking what waits on it
-  virtual void trigger(uint32_t sig, uint64_t at) = 0;         // a named event at time `at` (>= now())
+  virtual void trigger(uint32_t sig, uint64_t at, uint32_t elem = 0) = 0;         // a named event at time `at` (>= now())
 };
 
 // The analog device's memory cells (the AMIR interpreter: AmirMachine::acceptedMemory).
@@ -76,6 +76,7 @@ struct MixedLinks {
     uint8_t plane = 0;   // Input: 0 the value; 1, 2 the a and b planes of a four-state value (LRM 7.3.2)
     int64_t first = -1, last = -1;   // Input: a constant select [first:last] of a vector (declared indices); -1: the whole value
     bool sameTime = false;   // Event: also delivered from a solution again at the same time (absdelta's enable, LRM 5.10.3.4)
+    uint32_t elem = 0;       // Event: the element of a named event array, counted from the left bound
   };
   std::vector<Link> inputs, flags, outputs, probes, events;
 };

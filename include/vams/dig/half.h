@@ -33,14 +33,14 @@ class KernelHalf : public DigitalHalf {
   double readSelect(uint32_t sig, int64_t first, int64_t last) override;
   void write(uint32_t sig, double v, uint64_t at) override;
   void writeNow(uint32_t sig, double v) override;
-  void trigger(uint32_t sig, uint64_t at) override;
+  void trigger(uint32_t sig, uint64_t at, uint32_t elem = 0) override;
 
  protected:
   uint32_t handle(uint32_t sig) const { return sig < handles_.size() ? handles_[sig] : kNone32; }
   Kernel* k_ = nullptr;
   std::vector<uint32_t> handles_;
   std::vector<uint8_t> wreal_;
-  std::unordered_map<uint32_t, uint64_t> nextCount_;
+  std::unordered_map<uint64_t, uint64_t> nextCount_;   // (element << 32 | object) -> the count last scheduled
 };
 
 }  // namespace vams::dig

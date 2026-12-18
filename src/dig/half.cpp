@@ -83,18 +83,19 @@ void KernelHalf::writeNow(uint32_t sig, double v) {
   else k_->writeBits(obj, 0, 0, LogicVec::fromInt(k_->objects[obj].width, static_cast<int64_t>(std::llround(v))), true);
 }
 
-void KernelHalf::trigger(uint32_t sig, uint64_t at) {
+void KernelHalf::trigger(uint32_t sig, uint64_t at, uint32_t elem) {
   uint32_t obj = handle(sig);
   if (obj == kNone32) return;
   obj = k_->rep(obj);
+  if (elem >= k_->objects[obj].count) return;
   uint64_t cur = 0;
-  lv::toUint64(k_->objVal(obj, 0), cur);
-  uint64_t& next = nextCount_[obj];
+  lv::toUint64(k_->objVal(obj, elem), cur);
+  uint64_t& next = nextCount_[(uint64_t(elem) << 32) | obj];
   next = std::max(next, cur) + 1;
   Event ev;
   ev.kind = Event::Nba;
   ev.a = obj;
-  ev.b = 0;
+  ev.b = elem;
   ev.lo = 0;
   ev.width = 32;
   ev.value = LogicVec::fromInt(32, static_cast<int64_t>(next & 0xffffffffu));

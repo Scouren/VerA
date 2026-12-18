@@ -612,3 +612,13 @@ arm without begin/end; the mixed splitter's copy of a list (src/mixed/split.cpp)
 * Image: `connectScope`, `driverUpdates`, `segregated` (src/dig/image.cpp).
 * EXTEND: a connect module's inout port collapsed into the net (no segregation), gates as
   driver_update sources, signals that are vectors (bit 0 is reported).
+
+## Event arrays in mixed designs (LRM 5.10.4)
+
+`-> ev[i];` of a one-dimensional named event array in an analog block counts in an integer
+array `ev$mxe` declared with the event's dimension (`ev$mxe[i] = ev$mxe[i] + 1`); the link
+plan makes one event link per cell (`MixedLinks::Link::elem`, counted from the left bound
+as the digital kernel stores elements) and `DigitalHalf::trigger(sig, at, elem)` triggers
+that element. An analog `@(ev[k])` waits in the digital half (`always @(ev[k])`): the split
+marks the index's variables as read by the digital half, so they are A2D values. EXTEND:
+multi-dimensional event arrays (one counter for the whole array).

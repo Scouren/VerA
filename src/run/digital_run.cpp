@@ -1,0 +1,79 @@
+// `vamsc --run design.v`: the driver side of the digital reference simulator.
+#include "vams/run/digital_run.h"
+
+#include <filesystem>
+
+#include "digital_sim.h"
+#include "vams/driver/compilation.h"
+#include "vams/run/digital.h"
+
+namespace vams {
+
+DigitalRunResult simulateDigital(const Ast& ast, const TokenStream& ts, const SourceManager& sm, StringInterner& strings, const TokenValues& tokenValues,
+                                 const DigitalRunOptions& options, DiagSink& diags, std::string& out) {
+  DigitalRunResult r;
+  dig::Sim sim(ast, ts, sm, strings, tokenValues, options, diags, out);
+  if (!sim.elaborate() || diags.hasErrors()) return r;
+  r.elaborated = true;
+  if (options.elaborateOnly) return r;
+  r.exitCode = sim.run();
+  r.finalTime = sim.now;
+  return r;
+}
+
+bool elaborateDigital(Compilation& c) {
+  resolveTokens(c.tokens, c.sm, c.strings, c.pool, c.tokenValues);
+  DigitalRunOptions ro;
+  ro.top = c.options.top;
+  ro.elaborateOnly = true;
+  std::string out;
+  return simulateDigital(c.ast, c.tokens, c.sm, c.strings, c.tokenValues, ro, c.diags, out).elaborated;
+}
+
+int runDigital(const Options& options, std::string& out, std::string& err, bool stderrIsTerminal) {
+  Options one = options;
+  one.stopAfter = Stage::Parse;
+  one.stopAfterSet = true;
+  one.dump.clear();
+  if (options.inputs.size() > 1) {
+    // Several files are one compilation unit, read in command-line order: a macro or a
+    // `timescale of one file is in force in the next (IEEE 1364-2005 19.3.1, 19.8).
+    std::string text;
+    for (const std::string& path : options.inputs) {
+      std::error_code ec;
+      std::filesystem::path abs = std::filesystem::absolute(path, ec);
+      text += "`include \"" + (ec ? path : abs.string()) + "\"\n";
+    }
+    one.inputs = {"<command line>"};
+    one.hasSourceText = true;
+    one.sourceText = std::move(text);
+    one.languageSet = true;
+    one.language = Language::Verilog;
+  }
+  Compilation c(one);
+  runPipeline(c, nullptr);
+  RenderOptions render;
+  render.format = options.errorFormat;
+  render.color = options.color == ColorMode::Always || (options.color == ColorMode::Auto && stderrIsTerminal);
+  if (c.diags.hasErrors()) {
+    renderCompilationDiagnostics(c, render, true, err);
+    return 1;
+  }
+  resolveTokens(c.tokens, c.sm, c.strings, c.pool, c.tokenValues);
+
+  DigitalRunOptions ro;
+  ro.top = options.top;
+  ro.plusargs = options.plusargs;
+  ro.elaborateOnly = options.stopAfterSet && static_cast<int>(options.stopAfter) < static_cast<int>(Stage::Lower);
+  {
+    std::error_code ec;
+    std::filesystem::path p = std::filesystem::absolute(options.inputs[0], ec);
+    if (!ec) ro.sourceDir = p.parent_path().string();
+  }
+  DigitalRunResult r = simulateDigital(c.ast, c.tokens, c.sm, c.strings, c.tokenValues, ro, c.diags, out);
+  renderCompilationDiagnostics(c, render, true, err);
+  if (!r.elaborated) return 1;
+  return r.exitCode;
+}
+
+}  // namespace vams

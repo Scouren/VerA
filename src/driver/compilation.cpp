@@ -7,6 +7,7 @@
 #include <thread>
 
 #include "vams/driver/session.h"
+#include "vams/run/digital_run.h"
 #include "vams/run/runner.h"
 #include "vams/simd/kernels.h"
 
@@ -390,6 +391,10 @@ int runCompiler(const Options& options, std::string& out, std::string& err, bool
     err += "vamsc: --freeze-params cannot be combined with --emit=osdi: an OSDI model takes its parameters from the simulator's netlist\n";
     return 2;
   }
+
+  // A Verilog design runs on the digital reference simulator, which elaborates the syntax
+  // tree itself (src/run/digital_run.cpp); the analog testbench runner below needs AMIR.
+  if (options.run && languageFor(options, options.inputs[0]) == Language::Verilog) return runDigital(options, out, err, stderrIsTerminal);
 
   unsigned jobs = options.jobs == 0 ? std::max(1u, std::thread::hardware_concurrency()) : options.jobs;
   std::unique_ptr<ThreadPool> pool = jobs > 1 ? std::make_unique<ThreadPool>(jobs) : nullptr;

@@ -27,7 +27,10 @@ std::string usageText() {
       "  --eval=<n=v,...>       evaluate the analog model at net potentials / parameter values\n"
       "  --run                  run the testbench in the source's `//!` lines on the reference\n"
       "                         interpreter and print its transcript (docs/notes/lang-analog.md)\n"
+      "                         a Verilog design (.v) is elaborated and simulated on the digital\n"
+      "                         reference simulator instead (docs/notes/lang-digital.md)\n"
       "  --param <name>=<v>     with --run: override a parameter of the top module (a plain number)\n"
+      "  +<name>[=<value>]      with --run of a Verilog design: a plusarg for $test$plusargs / $value$plusargs\n"
       "  -j <n>                 worker threads (0 = one per core)\n"
       "  --watch                recompile incrementally whenever an input changes\n"
       "  --simd=<set>           SIMD kernels the compiler itself runs on: scalar | sse2 | avx2 | avx512\n"
@@ -225,7 +228,9 @@ std::expected<Options, std::string> parseArgs(std::span<const std::string> args,
       else return std::unexpected("unknown --color value `" + v + "` (expected auto, always or never)");
     } else if (!error.empty()) {
       return std::unexpected(error);
-    } else if (!a.empty() && a[0] == '-' && a != "-") return std::unexpected("unknown option `" + a + "` (see --help)"); else {
+    } else if (!a.empty() && a[0] == '-' && a != "-") return std::unexpected("unknown option `" + a + "` (see --help)");
+    else if (a.size() > 1 && a[0] == '+') o.plusargs.push_back(a.substr(1));
+    else {
       o.inputs.push_back(a);
     }
   }

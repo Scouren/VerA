@@ -153,6 +153,7 @@ struct HFunction {
 struct HBranch {
   Symbol name;
   NetId pos, neg;
+  bool port = false;   // `branch (<p>) b;`: the port branch of pos
   NodeId node;
 };
 struct HOverride {

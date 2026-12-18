@@ -148,6 +148,8 @@ struct Lowering {
         return inlineCall(e);
       case HOp::Potential:
         return b.value(AOp::Potential, Type::Real, h.a(e), h.b(e), kNone32, origin);
+      case HOp::PortFlow:
+        return b.value(AOp::FlowUnknown, Type::Real, portFlow[h.a(e)], kNone32, kNone32, origin);
       case HOp::Flow: {
         // The flow of a branch that has it as an unknown is that unknown; the flow of a
         // flow source is what the module contributes to the branch (LRM 5.4.2.2).
@@ -613,6 +615,7 @@ struct Lowering {
 
   uint32_t flowOf(uint32_t pos, uint32_t neg, double& sign) const {
     for (uint32_t k = 0; k < out.flows.size(); ++k) {
+      if (out.flows[k].port) continue;   // I(<p>) is no branch between nets
       if (out.flows[k].pos == pos && out.flows[k].neg == neg) return sign = 1.0, k;
       if (out.flows[k].pos == neg && out.flows[k].neg == pos) return sign = -1.0, k;
     }
@@ -739,6 +742,15 @@ struct Lowering {
       Use& u = use(target);
       if (readsFlowOf(HExprId(h.stmts.at<HModule::SB>(s)), u.pos, u.neg)) u.implicit = true;
     }
+    // Port branches (LRM 5.4.3): one flow unknown per port read with I(<p>).
+    portFlow.assign(h.nets.size(), kNone32);
+    for (uint32_t e = 0; e < h.exprs.size(); ++e)
+      if (h.op(HExprId(e)) == HOp::PortFlow && portFlow[h.a(HExprId(e))] == kNone32) {
+        portFlow[h.a(HExprId(e))] = static_cast<uint32_t>(out.flows.size());
+        AmirModule::FlowBranch fb{h.a(HExprId(e)), kNone32, false};
+        fb.port = true;
+        out.flows.push_back(fb);
+      }
     std::vector<uint32_t> keyOfUse(uses.size(), kNone32);
     for (size_t i = 0; i < uses.size(); ++i) {
       const Use& u = uses[i];
@@ -766,6 +778,7 @@ struct Lowering {
         }
     }
   }
+  std::vector<uint32_t> portFlow;    // per net: the flow unknown of its port branch, or kNone32
   std::vector<uint32_t> keyOfExpr;   // per HIR expression: its keyed branch (kNone32: keyed by nets)
   std::vector<int8_t> keySign;
   uint32_t keyOf(HExprId e, double& sign) const {
@@ -959,7 +972,7 @@ void lowerModuleToAmir(const HModule& h, const Ast& ast, const InternPool& pool,
   }
   // Lowering emits what the source says; the `simplify` pass cleans up. That keeps
   // `--passes=none --dump=amir` an honest picture of the lowering.
-  Lowering l{h, ast, pool, strings, diags, out, AmirBuilder(out, false), {}, {}, {}, 0, {}, {}, {}, 0, 0, {}, {}};
+  Lowering l{h, ast, pool, strings, diags, out, AmirBuilder(out, false), {}, {}, {}, 0, {}, {}, {}, 0, 0, {}, {}, {}};
   l.classifyBranches();
   l.placeVariables();
   l.vars.assign(h.vars.size(), l.b.zero());   // a variable that is always assigned before it is read needs no storage
@@ -984,7 +997,7 @@ void lowerParamSetup(const HModule& h, const Ast& ast, const InternPool& pool, c
   out.nets = main.nets;
   out.params = main.params;
   out.paramDefaults = main.paramDefaults;
-  Lowering l{h, ast, pool, strings, diags, out, AmirBuilder(out, false), {}, {}, {}, 0, {}, {}, {}, 0, 0, {}, {}};
+  Lowering l{h, ast, pool, strings, diags, out, AmirBuilder(out, false), {}, {}, {}, 0, {}, {}, {}, 0, 0, {}, {}, {}};
   AmirBuilder& b = l.b;
   for (uint32_t i = 0; i < h.params.size(); ++i) {
     const HParam& p = h.params[i];

@@ -118,6 +118,7 @@ struct AmirMachine::Impl {
   // reads it (a branch may be written in either direction). kNone32 if it has none.
   uint32_t flowOf(uint32_t pos, uint32_t neg, double& sign) const {
     for (uint32_t k = 0; k < m.flows.size(); ++k) {
+      if (m.flows[k].port) continue;   // I(<p>) is no branch between nets
       if (m.flows[k].pos == pos && m.flows[k].neg == neg) return sign = 1.0, k;
       if (m.flows[k].pos == neg && m.flows[k].neg == pos) return sign = -1.0, k;
     }
@@ -751,6 +752,7 @@ struct AmirMachine::Impl {
     const size_t nets = m.nets.size();
     for (uint32_t k = 0; k < m.flows.size(); ++k) {
       const AmirModule::FlowBranch& f = m.flows[k];
+      if (f.port) continue;   // after every other flow is in the node equations
       const BranchSum& bs = branch[k];
       size_t row = nets + k;
       double flow = row < p.x.size() ? p.x[row] : 0.0;
@@ -770,6 +772,19 @@ struct AmirMachine::Impl {
       }
       if (tangents && bs.tangent.size() == nU)
         for (size_t u = 0; u < nU; ++u) r.jacobian[row * nU + u] -= bs.tangent[u];
+    }
+    // Port branches (LRM 5.4.3): the flow into the module through port p is what the
+    // module sends out of p, the node equation of p: flow - residual[p] = 0.
+    for (uint32_t k = 0; k < m.flows.size(); ++k) {
+      const AmirModule::FlowBranch& f = m.flows[k];
+      if (!f.port) continue;
+      size_t row = nets + k;
+      if (row >= nU || f.pos >= nU) continue;
+      r.residual[row] = p.x[row] - r.residual[f.pos];
+      if (tangents) {
+        for (size_t u = 0; u < nU; ++u) r.jacobian[row * nU + u] = -r.jacobian[f.pos * nU + u];
+        r.jacobian[row * nU + row] += 1.0;
+      }
     }
     // What the tasks did, from the context: text (strobes last), flags, warnings.
     vams_ctx& ctx = self.ctx_;

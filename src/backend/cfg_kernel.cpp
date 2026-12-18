@@ -130,6 +130,8 @@ bool cfgCallOp(const AmirModule& m, const ir::Inst& in) {
 }  // namespace
 
 std::string cfgKernelGap(const AmirModule& m, bool skipSysTasks) {
+  for (const AmirModule::FlowBranch& f : m.flows)
+    if (f.port) return "a port branch flow `I(<p>)`";
   for (const ir::Inst& inst : m.body.insts) {
     AOp op = static_cast<AOp>(inst.op);
     switch (op) {

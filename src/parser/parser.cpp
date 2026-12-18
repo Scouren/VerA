@@ -504,8 +504,18 @@ uint32_t Parser::parseBranchDecl() {
   uint32_t t = advance();
   uint32_t open = pos_;
   expect(TK::LParen);
-  uint32_t p = identNode(), n = 0;
-  if (eat(TK::Comma)) n = identNode();
+  auto terminal = [&]() -> uint32_t {   // a net, an element of a vector net, or a port branch `<p>`
+    if (at(TK::Lt) && peek(1) == TK::Identifier && peek(2) == TK::Gt) {
+      advance();
+      uint32_t name = advance();
+      advance();
+      return addNode(NodeKind::PortBranch, name);
+    }
+    if (at(TK::Identifier) && peek(1) == TK::LBracket) return parsePostfix(addNode(NodeKind::Ident, advance()));
+    return identNode();
+  };
+  uint32_t p = terminal(), n = 0;
+  if (eat(TK::Comma)) n = terminal();
   expect(TK::RParen, open);
   if (!at(TK::Identifier)) {
     expect(TK::Identifier);
@@ -523,6 +533,7 @@ uint32_t Parser::parseDisciplineNetDecl() {
   size_t m = mark();
   bool ok = true;
   if (k_[t] == TK::KwGround && at(TK::Identifier) && peek(1) == TK::Identifier) push(addNode(NodeKind::Modifier, advance()));   // ground electrical gnd;
+  if (at(TK::LBracket)) push(parseRange());   // a vector net: electrical [3:0] b;
   do {
     if (!at(TK::Identifier)) {
       ok = expect(TK::Identifier);

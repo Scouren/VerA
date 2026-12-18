@@ -1,8 +1,8 @@
-error[VA0902]: this construct (`bounds`) is not implemented yet
- --> tests/sema/parsed_not_analyzed.vams:7:9
+error[VA0902]: this construct (`ident`) is not implemented yet
+ --> tests/sema/parsed_not_analyzed.vams:7:15
   |
 7 |   input [3:0] d;                      //~ ERROR VA0902
-  |         ^^^^ parsed, but not supported by semantic analysis yet
+  |               ^ parsed, but not supported by semantic analysis yet
 
 error[VA0902]: this construct (`bounds`) is not implemented yet
   --> tests/sema/parsed_not_analyzed.vams:10:8

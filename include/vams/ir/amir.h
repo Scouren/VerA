@@ -49,6 +49,8 @@ struct AmirModule {
   struct FlowBranch {
     uint32_t pos = kNone32, neg = kNone32;   // net ids; kNone32 = ground
     bool probeOnly = false;                  // no contribution anywhere: V(pos, neg) = 0
+    bool port = false;                       // I(<pos>), LRM 5.4.3: the flow into the module through port pos;
+                                             // equation: flow - (the flows the module sends out of pos) = 0
   };
   std::vector<FlowBranch> flows;
   // Branches told apart by their declaration where several share one pair of nets (two

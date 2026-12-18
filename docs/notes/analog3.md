@@ -903,3 +903,15 @@ paramset under its own defparams (`defparam u[0].w = ...`), as an element of an 
 module instances (arrayIndex/arrayCount/arrayPos, `HierElab::externalInstance`). Open: a
 connect module for one element of such an array (connect.cpp rewrites whole instances):
 `paramset_outer_defparam_connect_array.va`.
+
+## `$clog2` of a sized expression (IEEE 1364 5.4, M57)
+
+The argument of `$clog2` is self-determined: when it is an operation with an operand that is
+not a 32-bit signed integer (a sized literal, a ranged parameter, a Long), sema evaluates it
+from the AST with IEEE 1364's bit lengths (`selfShape`, `sized`): operands extended to the
+context width (sign-extended only in a signed context), context-determined operations at
+that width, self-determined ones (shift count, exponent, comparison and logical operands,
+a condition) at their own, comparisons of 64-bit unsigned operands with the sign bits
+flipped; the result is the unsigned value of the expression's width. Elsewhere integer
+expressions keep their 32-bit evaluation (open: `clog2_inferred_parameter_width.va`, a
+parameter whose width comes from a 64-bit instance override).

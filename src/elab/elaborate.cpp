@@ -10,6 +10,8 @@
 #include <algorithm>
 
 #include "vams/elab/elaborator.h"
+
+#include <filesystem>
 #include "vams/elab/eval.h"
 #include "vams/lex/lexer.h"
 #include "vams/sema/sema.h"
@@ -216,7 +218,11 @@ void Elaborator::collectDefinitions() {
   for (uint32_t child : ast.list(NodeId(0))) {
     uint32_t n = unwrap(child);
     if (kind(n) == NodeKind::Module) {
-      moduleDefs[tokSym(ast.mainToken(NodeId(n))).v] = n;   // the last definition of a name is the one used
+      Symbol name = tokSym(ast.mainToken(NodeId(n)));
+      moduleDefs[name.v] = n;   // the last definition of a name is the one used
+      Symbol lib = libraryOf(n);
+      moduleLibrary[n] = lib;
+      libCells[(uint64_t(lib.v) << 32) | name.v] = n;   // in its library, too (13.2.3)
     } else if (kind(n) == NodeKind::Primitive) {
       Udp u;
       u.name = tokSym(ast.mainToken(NodeId(n)));
@@ -226,8 +232,52 @@ void Elaborator::collectDefinitions() {
       udps.push_back(std::move(u));
     }
   }
+  // With a library map an unconfigured instance takes the first library of the search
+  // order that holds its cell (13.5.1, 13.7.1).
+  if (elabOptions.libraryMap)
+    for (auto& [name, node] : moduleDefs) {
+      uint32_t found = searchLibraries(searchOrder(), Symbol(name));
+      if (found) node = found;
+    }
   for (uint32_t child : ast.list(NodeId(0)))
     if (kind(unwrap(child)) == NodeKind::Config) collectConfig(unwrap(child));
+}
+
+// ---- libraries (13.2) --------------------------------------------------------------------------------
+Symbol Elaborator::libraryOf(uint32_t node) const {
+  Symbol work = strings.intern("work");
+  if (!elabOptions.libraryMap) return work;
+  FileId f = sm.fileOf(SourceLoc{ts.loc(ast.mainToken(NodeId(node))).raw});
+  std::error_code ec;
+  std::filesystem::path p = std::filesystem::absolute(sm.path(f), ec);
+  auto it = elabOptions.fileLibrary.find((ec ? std::filesystem::path(sm.path(f)) : p).lexically_normal().string());
+  return it == elabOptions.fileLibrary.end() ? work : strings.intern(it->second);
+}
+
+std::vector<Symbol> Elaborator::searchOrder() const {
+  std::vector<Symbol> out;
+  if (!elabOptions.searchOrder.empty()) {
+    for (const std::string& l : elabOptions.searchOrder) out.push_back(strings.intern(l));
+    return out;
+  }
+  for (const std::string& l : elabOptions.libraryOrder) out.push_back(strings.intern(l));
+  out.push_back(strings.intern("work"));
+  return out;
+}
+
+uint32_t Elaborator::searchLibraries(const std::vector<Symbol>& libs, Symbol cell) const {
+  for (Symbol l : libs) {
+    auto it = libCells.find((uint64_t(l.v) << 32) | cell.v);
+    if (it != libCells.end()) return it->second;
+  }
+  return 0;
+}
+
+bool Elaborator::libraryDeclared(Symbol lib) const {
+  if (symText(lib) == "work") return true;
+  for (const std::string& l : elabOptions.libraryOrder)
+    if (l == symText(lib)) return true;
+  return false;
 }
 
 Elaborator::Elaborator(const Ast& a, const TokenStream& t, const SourceManager& s, StringInterner& st, const TokenValues& tv, const Options& o, DiagSink& d)
@@ -306,12 +356,15 @@ bool Elaborator::elaborate() {
   if (active != kNone32) {
     const ConfigDef& c = configs[active];
     for (size_t i = 0; i < c.design.size(); ++i) {
-      auto md = moduleDefs.find(c.design[i].v);
-      if (md == moduleDefs.end()) {
-        err(DiagId::ElabUnknownModule, c.designNodes[i]).arg(symText(c.design[i])).label(findConfig(c.design[i]) != kNone32 ? "a design statement names modules, not configurations" : "no module with this name");
+      uint32_t def = designCell(c, i);
+      if (!def) {
+        if (elabOptions.libraryMap && c.designLibs[i].v != 0 && moduleDefs.count(c.design[i].v))
+          err(DiagId::DigInstanceRule, c.designNodes[i]).arg(symText(c.design[i])).arg("library `" + std::string(symText(c.designLibs[i])) + "` holds no cell `" + std::string(symText(c.design[i])) + "` (IEEE 1364-2005 13.2.3)");
+        else
+          err(DiagId::ElabUnknownModule, c.designNodes[i]).arg(symText(c.design[i])).label(findConfig(c.design[i]) != kNone32 ? "a design statement names modules, not configurations" : "no module with this name");
         continue;
       }
-      tops.push_back(md->second);
+      tops.push_back(def);
       topConfigs.push_back(active);
     }
   } else {
@@ -319,7 +372,7 @@ bool Elaborator::elaborate() {
       uint32_t n = unwrap(child);
       if (kind(n) != NodeKind::Module) continue;
       Symbol name = tokSym(ast.mainToken(NodeId(n)));
-      if (moduleDefs[name.v] != n) continue;   // superseded by a later definition
+      if (elabOptions.libraryMap ? libCells[(uint64_t(moduleLibrary[n].v) << 32) | name.v] != n : moduleDefs[name.v] != n) continue;   // superseded by a later definition
       if (!elabOptions.top.empty() ? symText(name) == elabOptions.top : !instantiated.count(name.v)) tops.push_back(n), topConfigs.push_back(kNone32);
     }
   }
@@ -436,7 +489,7 @@ void Elaborator::applyTimescale(uint32_t scope, uint32_t moduleNode) {
 uint32_t Elaborator::instantiateModule(uint32_t moduleNode, Symbol instName, uint32_t parent, uint32_t instNode, uint32_t overrides, uint32_t overrideScope) {
   uint32_t scope = newScope(ScopeKind::Module, instName, parent, moduleNode);
   scopes[scope].moduleName = tokSym(ast.mainToken(NodeId(moduleNode)));
-  scopes[scope].library = strings.intern("work");
+  scopes[scope].library = moduleLibrary.count(moduleNode) ? moduleLibrary[moduleNode] : strings.intern("work");
   scopes[scope].config = pendingConfig;
   scopes[scope].configPath = pendingConfigPath;
   pendingConfig = kNone32;

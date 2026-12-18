@@ -24,6 +24,9 @@ struct DigitalRunOptions {
   std::string top;                      // --top: the module to simulate (default: every module nobody instantiates)
   std::vector<std::string> plusargs;    // +name, +name=value (for $test$plusargs / $value$plusargs)
   bool negativeTiming = false;          // --negative-timing: negative $setuphold / $recrem limits delay the checked signals (15.5)
+  std::string libmap;                   // --libmap: the library map (13.2); "" = every cell in `work`
+  std::vector<std::string> liblist;     // --liblist: the search order without a configuration (13.7.1)
+  std::vector<std::string> inputs;      // the source files, for the library map
   bool elaborateOnly = false;           // stop after elaboration (every compile-time check has run)
   uint64_t eventBudget = 50'000'000;    // statements a run may execute in one time step before it is ended as a runaway
   std::string workDir;                  // where relative file names of $fopen / $readmem are looked up ("" = the current directory)

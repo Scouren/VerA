@@ -393,10 +393,13 @@ struct MonitorState {
 };
 
 
+// The library map of --libmap (13.2) into elaboration options; false after an error.
+bool loadLibraryMap(const DigitalRunOptions& o, elab::Options& eo, DiagSink& diags);
+
 struct Sim : elab::Elaborator, elab::ExprEval {
   static constexpr uint32_t kMaxCallDepth = 50000;   // the run's stack (digital_run.cpp) holds this many calls
   Sim(const Ast& a, const TokenStream& t, const SourceManager& s, StringInterner& st, const TokenValues& tv, const DigitalRunOptions& o, DiagSink& d,
-      std::string& output);
+      std::string& output, const elab::Options& eo);
 
   const DigitalRunOptions& options;
   std::string& out;

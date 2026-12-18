@@ -40,6 +40,12 @@ namespace vams::elab {
 
 struct Options {
   std::string top;   // the top-level module (default: every module nobody instantiates)
+  // A library map (13.2): the library of each source file (absolute, normalized paths;
+  // a file not listed is in `work`), the libraries in declaration order, and the search
+  // order the command line gives (13.7.1; empty: the declaration order, then `work`).
+  bool libraryMap = false;
+  std::unordered_map<std::string, std::string> fileLibrary;
+  std::vector<std::string> libraryOrder, searchOrder;
 };
 
 class ConstEval;
@@ -172,12 +178,13 @@ struct Elaborator {
     Symbol lib, cell;         // cell: the cell (lib empty when omitted)
     bool liblist = false, use = false, useConfig = false;
     Symbol useLib, useCell;
+    std::vector<Symbol> libs;   // the liblist
     uint32_t node = 0;
   };
   struct ConfigDef {
     Symbol name;
     uint32_t node = 0;
-    std::vector<Symbol> design;
+    std::vector<Symbol> design, designLibs;   // the design cells, and their libraries (0 when not written)
     std::vector<uint32_t> designNodes;
     std::vector<ConfigRule> rules;
   };
@@ -186,6 +193,15 @@ struct Elaborator {
   std::string pendingConfigPath;
   void collectConfig(uint32_t node);
   uint32_t findConfig(Symbol name) const;
+  uint32_t designCell(const ConfigDef& c, size_t i) const;   // the module of a design statement's cell (0: none)
+  // Libraries (13.2): a module's library from its source file, the search order without a
+  // configuration, the first of `libs` that holds `cell`.
+  std::unordered_map<uint64_t, uint32_t> libCells;   // (library, cell) -> its module
+  std::unordered_map<uint32_t, Symbol> moduleLibrary;
+  Symbol libraryOf(uint32_t moduleNode) const;
+  std::vector<Symbol> searchOrder() const;
+  uint32_t searchLibraries(const std::vector<Symbol>& libs, Symbol cell) const;
+  bool libraryDeclared(Symbol lib) const;
   uint32_t bindCell(uint32_t parent, Symbol modName, Symbol instName, uint32_t at, uint32_t& config, std::string& configPath);
 
   struct OverrideSet {   // the parameter overrides of one module instance

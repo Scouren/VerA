@@ -82,7 +82,7 @@ META = {"lrm", "inherited", "lrm-reject", "inherited-reject", "neighbour",
 # The `//@` lines conform.c knows. Only `files` has a vamsc equivalent.
 AT_KNOWN = {"files", "libmap", "liblist", "std", "protect-keys", "negative-timing"}
 # `//@` keys that become vamsc options (at_options); the others are reported unmapped.
-AT_MAPPED = {"negative-timing"}
+AT_MAPPED = {"negative-timing", "libmap", "liblist"}
 
 
 def at_options(path):
@@ -92,9 +92,13 @@ def at_options(path):
         at = directive(line, "//@")
         if at is None:
             continue
-        parts = at.split(None, 1)
+        parts = at.split()
         if parts and parts[0] == "negative-timing":
             opts.append("--negative-timing")
+        elif parts and parts[0] == "libmap" and len(parts) > 1:
+            opts.append("--libmap=" + os.path.join(os.path.dirname(path), parts[1]))
+        elif parts and parts[0] == "liblist":
+            opts += ["--liblist=" + lib for lib in parts[1:]]
     return opts
 
 # Suite language (the directory under tests/) -> vamsc's -x.  Annex E

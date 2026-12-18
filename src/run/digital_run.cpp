@@ -13,7 +13,10 @@ namespace vams {
 DigitalRunResult simulateDigital(const Ast& ast, const TokenStream& ts, const SourceManager& sm, StringInterner& strings, const TokenValues& tokenValues,
                                  const DigitalRunOptions& options, DiagSink& diags, std::string& out) {
   DigitalRunResult r;
-  dig::Sim sim(ast, ts, sm, strings, tokenValues, options, diags, out);
+  elab::Options eo;
+  eo.top = options.top;
+  if (!dig::loadLibraryMap(options, eo, diags)) return r;
+  dig::Sim sim(ast, ts, sm, strings, tokenValues, options, diags, out, eo);
   if (!sim.elaborate() || diags.hasErrors()) return r;
   r.elaborated = true;
   if (options.elaborateOnly) return r;
@@ -66,6 +69,9 @@ static int runDigitalOnThisStack(const Options& options, std::string& out, std::
   ro.top = options.top;
   ro.plusargs = options.plusargs;
   ro.negativeTiming = options.negativeTiming;
+  ro.libmap = options.libmap;
+  ro.liblist = options.liblist;
+  ro.inputs = options.inputs;
   ro.elaborateOnly = options.stopAfterSet && static_cast<int>(options.stopAfter) < static_cast<int>(Stage::Lower);
   {
     std::error_code ec;

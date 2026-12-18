@@ -714,3 +714,10 @@ multi-dimensional event arrays (one counter for the whole array).
   indirect contributions under such a condition are not rechecked.)
 * `ddx(e, I(a, b))` where that flow is no unknown of the system (only flow contributions)
   is 0 (LRM 4.5.6).
+
+## SPICE `vpwl`, `ipwl` (Annex E, Table E.1)
+
+stdlib/spice_primitives.vams declares `vpwl` and `ipwl`: (time, value) pairs in `wave`,
+linear between them, `wave[1]` before `wave[0]`, `wave[n-1]` after `wave[n-2]`, `dc` in a
+static analysis that is not a transient's. `nwave` (not in Table E.1) sizes `wave` (an array
+parameter has a range, LRM 3.4.4).

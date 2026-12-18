@@ -85,6 +85,48 @@ module vexp(p, n);
   end
 endmodule
 
+// ipwl, vpwl | p, n | dc, mag, phase, wave: (time, value) pairs, linear between them,
+// wave[1] before wave[0], wave[n-1] after wave[n-2]. `nwave` (the length of wave) is not
+// in Table E.1: an array parameter is sized by a range (LRM 3.4.4), so an override of
+// wave with another length gives nwave too.
+module ipwl(p, n);
+  inout p, n; electrical p, n;
+  parameter real dc = 0.0;
+  parameter real mag = 0.0;
+  parameter real phase = 0.0;
+  parameter integer nwave = 4 from [2:inf);
+  parameter real wave[0:nwave-1] = '{0.0, 0.0, 1.0, 0.0};
+  integer i;
+  real t, v;
+  analog begin
+    t = $abstime;
+    v = t < wave[0] ? wave[1] : wave[nwave - 1];
+    for (i = 0; i + 3 < nwave; i = i + 2)
+      if (t >= wave[i] && t < wave[i + 2]) v = wave[i + 1] + (wave[i + 3] - wave[i + 1]) * (t - wave[i]) / (wave[i + 2] - wave[i]);
+    if (analysis("static") && !analysis("tran")) v = dc;
+    I(p, n) <+ v;
+  end
+endmodule
+
+module vpwl(p, n);
+  inout p, n; electrical p, n;
+  parameter real dc = 0.0;
+  parameter real mag = 0.0;
+  parameter real phase = 0.0;
+  parameter integer nwave = 4 from [2:inf);
+  parameter real wave[0:nwave-1] = '{0.0, 0.0, 1.0, 0.0};
+  integer i;
+  real t, v;
+  analog begin
+    t = $abstime;
+    v = t < wave[0] ? wave[1] : wave[nwave - 1];
+    for (i = 0; i + 3 < nwave; i = i + 2)
+      if (t >= wave[i] && t < wave[i + 2]) v = wave[i + 1] + (wave[i + 3] - wave[i + 1]) * (t - wave[i]) / (wave[i + 2] - wave[i]);
+    if (analysis("static") && !analysis("tran")) v = dc;
+    V(p, n) <+ v;
+  end
+endmodule
+
 // ipulse | p, n | dc, mag, phase, val0, val1, td, rise, fall, width, period
 module ipulse(p, n);
   inout p, n; electrical p, n;

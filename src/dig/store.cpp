@@ -55,7 +55,7 @@ Frame* frameOf(std::vector<std::shared_ptr<Frame>>* frames, uint32_t routine) {
 }
 }  // namespace
 
-LogicVec& Kernel::objVal(uint32_t id, uint32_t elem) {
+LogicVec& Kernel::objValSlow(uint32_t id, uint32_t elem) {
   const Object& o = objects[id];
   ObjRt& rt = ort(id);
   if (o.isAuto) {

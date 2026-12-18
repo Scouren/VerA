@@ -7,6 +7,7 @@
 #include <cstring>
 #include <expected>
 #include <format>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -168,7 +169,21 @@ struct Unit {
 LLVMValueRef emitDigitalDescriptor(Unit& x, const std::string& name, const StringInterner& strings, LLVMValueRef digital);
 
 // Verification, LLVM's optimisation pipeline, machine code (llvm_codegen.cpp).
-ObjectCode finish(Unit& x, IrDump dump, bool wantObject);
+// allowParts: the caller runs ObjectCode::deferred (compileModels: the driver does).
+ObjectCode finish(Unit& x, IrDump dump, bool wantObject, bool allowParts = false);
+// llvm_split.cpp: every function of more than `limit` instructions has its long blocks cut
+// into parts of about `chunk` instructions (functions of their own). Returns the parts made.
+size_t splitLargeFunctions(Unit& x, LLVMTargetDataRef td, size_t limit, size_t chunk);
+bool splittingLargeFunctions();
+// The parts (functions cut out by splitLargeFunctions) of a unit as modules of their own:
+// up to maxModules, about perModule instructions each (the count depends on the module
+// only). This module keeps everything else; each function returned compiles one module
+// (`compile`: optimise and generate code for a module of its own context).
+struct PartOptions {
+  size_t maxModules = 8, perModule = 12000;
+  std::function<std::string(LLVMModuleRef, std::string& error)> compile;
+};
+std::vector<std::function<std::string(std::string&)>> partitionModule(Unit& x, const PartOptions& po);   // finish() cuts large functions (not switched off by VAMSC_SPLIT_LIMIT=0)
 
 // The number of leading nets that are ports: the terminals of the module, in port-list
 // order (sema declares the ports first). 0 without declarations.
@@ -258,6 +273,13 @@ uint32_t stringCells(const AmirModule& m);   // string memory cells: each has a 
 // defaults evaluated), refused[i] = 1 for a value outside its range.
 std::expected<LLVMValueRef, std::string> emitCfgSetupKernel(Unit& x, const AmirModule& setup, const std::string& name);
 uint32_t cfgPointState(const AmirModule& m);   // doubles of state eval_point keeps
+// A body so large (a flattened hierarchy) that it gets one copy of its computation: its
+// eval_nodes_resist through eval_nodes (resistThroughNodes) and its eval_nodes_batch one
+// instance after the other through eval_nodes (emitLaneLoop; numCache: a planned kernel's
+// cache columns, gathered per instance).
+bool hugeBody(const AmirModule& m);
+LLVMValueRef resistThroughNodes(Unit& x, const NodeTable& t, LLVMValueRef nodes, const std::string& name);
+LLVMValueRef emitLaneLoop(Unit& x, const NodeTable& t, uint32_t numParams, LLVMValueRef scalar, const std::string& name, uint32_t numCache);
 std::string describeCfgNodeForm(const AmirModule& m, const StringInterner& strings);
 // --dump=kernel: how eval_nodes_batch of a CFG module takes its instances.
 std::string describeCfgBatch(const AmirModule& m, const StringInterner& strings, bool skipSysTasks);

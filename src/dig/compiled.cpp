@@ -75,6 +75,23 @@ void vd_delay_real(vd_hot* h, Thread* th, double amount, uint32_t scope, uint32_
 }
 // lval <= value (Sim::step, SOp::AssignNB without a timing control).
 static void nba(Kernel& rt, uint32_t lval, const LogicVec& bits, double real) {
+  const LVal& l = rt.lvals[lval];
+  if (l.op == LOp::Whole && l.index == kNone32 && l.obj != kNone32) {   // a whole variable: one update, nothing to resolve
+    Event ev;
+    ev.a = rt.rep(l.obj);
+    ev.b = 0;
+    ev.lo = 0;
+    ev.width = l.width;
+    if (l.isReal) {
+      ev.kind = Event::NbaReal;
+      ev.real = real;
+    } else {
+      ev.kind = Event::Nba;
+      ev.value = bits.width() == l.width ? bits : lv::select(bits, 0, l.width);
+    }
+    rt.schedule(rt.now, std::move(ev), 2);
+    return;
+  }
   std::vector<Kernel::ResolvedLval> resolved;
   rt.resolveLval(lval, resolved);
   std::vector<Thread::NbaPart> parts;

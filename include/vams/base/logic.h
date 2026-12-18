@@ -121,6 +121,7 @@ class LogicVec {
   }
   bool operator==(const LogicVec& o) const {   // identical width and bits (x == x, z == z)
     if (width_ != o.width_) return false;
+    if (isInline()) return w_[0] == o.w_[0] && w_[1] == o.w_[1];   // the bits beyond the width are kept 0
     return std::memcmp(a(), o.a(), 8 * size_t(words())) == 0 && std::memcmp(b(), o.b(), 8 * size_t(words())) == 0;
   }
   // Clears the bits beyond the width in the top word (restores the invariant after a

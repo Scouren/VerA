@@ -208,6 +208,11 @@ namespace {
 
 // A body this large is compiled without LLVM's optimisation passes (see unoptimised).
 constexpr size_t kLargeBody = 16384;
+// A body this large (a module flattened from a hierarchy of hundreds of instances) gets one
+// copy of its computation in machine code, not three: eval_nodes_resist calls eval_nodes,
+// and eval_nodes_batch takes its instances one after the other through eval_nodes (a batch
+// of whole flattened circuits gains little from lanes, and LLVM's time is per instruction).
+constexpr size_t kHugeBody = 4096;
 constexpr uint64_t kStepLimit = 200'000'000;   // AmirMachine::stepLimit
 constexpr double kBoltzmann = 1.380649e-23, kCharge = 1.602176634e-19;
 using Set = std::vector<uint32_t>;   // sorted unknown indices
@@ -3213,7 +3218,8 @@ class CfgFn {
 // <m>_eval_nodes_batch for a CFG module: the scalar kernel, once per instance. Gathers
 // instance i's column of every struct-of-arrays input, calls eval_nodes, scatters its
 // outputs (only the Jacobian parts that exist), ORs the statuses.
-LLVMValueRef emitLaneLoop(Unit& x, const NodeTable& t, uint32_t numParams, LLVMValueRef scalar, const std::string& name) {
+}  // namespace
+LLVMValueRef emitLaneLoop(Unit& x, const NodeTable& t, uint32_t numParams, LLVMValueRef scalar, const std::string& name, uint32_t numCache) {
   LLVMBuilderRef b = x.b;
   std::array<LLVMTypeRef, 14> params{x.i64, x.i64, x.ptr, x.ptr, x.ptr, x.f64, x.f64, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr};
   LLVMValueRef fn = LLVMAddFunction(x.mod, name.c_str(), LLVMFunctionType(x.i32, params.data(), static_cast<unsigned>(params.size()), 0));
@@ -3228,7 +3234,8 @@ LLVMValueRef emitLaneLoop(Unit& x, const NodeTable& t, uint32_t numParams, LLVMV
   LLVMPositionBuilderAtEnd(b, entry);
   auto buffer = [&](uint32_t count, const char* label) { return LLVMBuildAlloca(b, LLVMArrayType2(x.f64, std::max(count, 1u)), label); };
   LLVMValueRef v = buffer(N, "v"), p = buffer(numParams, "p"), res = buffer(N, "res"), chg = buffer(N, "chg"), jr = buffer(E, "jr"), jq = buffer(E, "jq"),
-               sp = buffer(S, "prev"), sn = buffer(S, "next");
+               sp = buffer(S, "prev"), sn = buffer(S, "next"), ca = buffer(numCache, "cache");
+  LLVMValueRef cacheSoa = LLVMGetParam(fn, 4);
   LLVMBuildBr(b, header);
   LLVMPositionBuilderAtEnd(b, header);
   LLVMValueRef i = LLVMBuildPhi(b, x.i64, "i"), status = LLVMBuildPhi(b, x.i32, "status");
@@ -3269,10 +3276,11 @@ LLVMValueRef emitLaneLoop(Unit& x, const NodeTable& t, uint32_t numParams, LLVMV
   columns(N, v, V, false);
   columns(numParams, p, P, false);
   columns(S, sp, prev, false);
+  columns(numCache, ca, cacheSoa, false);   // a planned kernel's set-up values (KernelFn: a struct of arrays in a batch)
   // envs[i], or null without an array
   LLVMValueRef envOffset = LLVMBuildMul(b, i, x.ci64(sizeof(vams_env)), "");
   LLVMValueRef envI = LLVMBuildSelect(b, LLVMBuildICmp(b, LLVMIntEQ, envs, LLVMConstNull(x.ptr), ""), LLVMConstNull(x.ptr), LLVMBuildGEP2(b, x.i8, envs, &envOffset, 1, ""), "");
-  std::array<LLVMValueRef, 12> args{v, p, LLVMConstNull(x.ptr), temperature, abstime, res, chg, jr, jq, sp, sn, envI};
+  std::array<LLVMValueRef, 12> args{v, p, numCache ? ca : LLVMConstNull(x.ptr), temperature, abstime, res, chg, jr, jq, sp, sn, envI};
   std::array<LLVMTypeRef, 12> types{x.ptr, x.ptr, x.ptr, x.f64, x.f64, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr};
   LLVMValueRef one = LLVMBuildCall2(b, LLVMFunctionType(x.i32, types.data(), 12, 0), scalar, args.data(), 12, "");
   columns(N, res, RES, true);
@@ -3295,6 +3303,7 @@ LLVMValueRef emitLaneLoop(Unit& x, const NodeTable& t, uint32_t numParams, LLVMV
   return fn;
 }
 
+namespace {
 // <m>_eval_nodes_batch of a module whose node form can run one instance per SIMD lane
 // (cfgLanes): a loop over the instances that calls the lane kernel (inlined), marked for
 // the loop vectoriser at the target's width. The vectoriser if-converts the branches and
@@ -3354,7 +3363,7 @@ LLVMValueRef emitVectorLaneLoop(Unit& x, LLVMValueRef lane, const std::string& n
 // AC stimuli, absdelay terms, branch flows go through env).
 bool cfgLanes(const AmirModule& m, const CfgDeps& D, const NodeTable& t, bool skipSysTasks) {
   if (const char* off = std::getenv("VAMSC_CFG_LANES"); off && std::string_view(off) == "0") return false;   // measurement switch: the old lane loop
-  if (m.body.insts.size() > kLargeBody || cfgNeedsEnv(m, skipSysTasks) || !D.probes.empty() || D.numLimits || D.flows || D.numDyn || !t.noise.empty() ||
+  if (m.body.insts.size() > kHugeBody || cfgNeedsEnv(m, skipSysTasks) || !D.probes.empty() || D.numLimits || D.flows || D.numDyn || !t.noise.empty() ||
       !t.ac.empty())
     return false;
   for (uint32_t k = 0; k < m.body.blocks.size(); ++k) {
@@ -3379,6 +3388,10 @@ bool cfgLanes(const AmirModule& m, const CfgDeps& D, const NodeTable& t, bool sk
 // (the greedy register allocator alone takes seconds on such a function). And its
 // eval_nodes_resist calls eval_nodes.
 void unoptimised(Unit& x, LLVMValueRef fn) {
+  if (splittingLargeFunctions()) {   // finish() cuts it into parts that LLVM optimises as any function (llvm_split.cpp)
+    x.attr(fn, LLVMAttributeFunctionIndex, "noinline");
+    return;
+  }
   x.largeBody = true;
   x.attr(fn, LLVMAttributeFunctionIndex, "optnone");
   x.attr(fn, LLVMAttributeFunctionIndex, "noinline");
@@ -3400,6 +3413,8 @@ LLVMValueRef resistThroughNodes(Unit& x, const NodeTable& t, LLVMValueRef nodes,
   return fn;
 }
 
+bool hugeBody(const AmirModule& m) { return m.body.insts.size() > kHugeBody; }
+
 std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const AmirModule& m, const StringInterner& strings, const std::string& name, bool batch,
                                                               const std::vector<std::string>& textDefaults) {
   CfgDeps deps(m, true);
@@ -3411,8 +3426,8 @@ std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const Ami
   nodes.emit();
   if (!nodes.error.empty()) return std::unexpected(nodes.error);
   out.nodes = nodes.fn;
-  if (m.body.insts.size() > kLargeBody) {
-    unoptimised(x, nodes.fn);
+  if (m.body.insts.size() > kHugeBody) {
+    if (m.body.insts.size() > kLargeBody) unoptimised(x, nodes.fn);
     out.resist = resistThroughNodes(x, out.table, nodes.fn, name + "_eval_nodes_resist");
   } else {
     CfgFn resist(x, m, deps, &out.table, Variant::NodesResist, name + "_eval_nodes_resist");
@@ -3431,7 +3446,7 @@ std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const Ami
     out.batch = emitVectorLaneLoop(x, lane.fn, name + "_eval_nodes_batch");
     out.table.lanes = true;
   } else if (batch) {
-    out.batch = emitLaneLoop(x, out.table, static_cast<uint32_t>(m.params.size()), nodes.fn, name + "_eval_nodes_batch");
+    out.batch = emitLaneLoop(x, out.table, static_cast<uint32_t>(m.params.size()), nodes.fn, name + "_eval_nodes_batch", 0);
   }
   return out;
 }

@@ -332,11 +332,28 @@ void runPipeline(Compilation& c, ThreadPool* threads) {
     if (threads) threads->parallelFor(unitCount, compile, 1);
     else
       for (size_t u = 0; u < unitCount; ++u) compile(u);
-    for (ObjectCode& r : results) {
+    // Modules a unit cut off for later (the parts of its largest functions), all at once.
+    std::vector<std::pair<size_t, size_t>> later;
+    for (size_t u = 0; u < unitCount; ++u)
+      for (size_t k = 0; k < results[u].deferred.size(); ++k) later.emplace_back(u, k);
+    std::vector<std::string> laterObjects(later.size()), laterErrors(later.size());
+    auto compileLater = [&](size_t i) { laterObjects[i] = results[later[i].first].deferred[later[i].second](laterErrors[i]); };
+    auto laterStart = std::chrono::steady_clock::now();
+    if (threads) threads->parallelFor(later.size(), compileLater, 1);
+    else
+      for (size_t i = 0; i < later.size(); ++i) compileLater(i);
+    if (std::getenv("VAMSC_TIME_FINISH") && !later.empty())
+      std::fprintf(stderr, "vamsc: %zu part modules compiled in %.3f s\n", later.size(), std::chrono::duration<double>(std::chrono::steady_clock::now() - laterStart).count());
+    for (size_t u = 0, i = 0; u < unitCount; ++u) {
+      ObjectCode& r = results[u];
       if (!r.error.empty()) c.diags.report(DiagId::BackendFailed).arg(r.error);
       if (!r.unimplemented.empty()) c.diags.report(DiagId::Unimplemented).arg(r.unimplemented);
       c.output += r.ir;
       if (o.emit != EmitKind::None) c.objects.push_back(std::move(r.object));
+      for (size_t k = 0; k < r.deferred.size(); ++k, ++i) {
+        if (!laterErrors[i].empty()) c.diags.report(DiagId::BackendFailed).arg(laterErrors[i]);
+        else if (o.emit != EmitKind::None) c.objects.push_back(std::move(laterObjects[i]));
+      }
       for (OsdiModel& m : r.osdi) c.osdiModels.push_back(std::move(m));
     }
     for (const ModelInput& in : models) c.modelNames.emplace_back(c.strings.str(in.name()));

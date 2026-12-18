@@ -15,6 +15,8 @@
 
 #if __has_include(<llvm-c/Core.h>) && !defined(VAMS_LLVM_FORCE_DECLS)
 #include <llvm-c/Analysis.h>
+#include <llvm-c/BitReader.h>
+#include <llvm-c/BitWriter.h>
 #include <llvm-c/Core.h>
 #include <llvm-c/DebugInfo.h>
 #include <llvm-c/Error.h>
@@ -44,7 +46,7 @@ typedef struct LLVMOpaqueError* LLVMErrorRef;
 typedef unsigned LLVMAttributeIndex;
 typedef unsigned LLVMFastMathFlags;
 
-typedef enum { LLVMExternalLinkage = 0, LLVMWeakODRLinkage = 6, LLVMInternalLinkage = 8, LLVMPrivateLinkage = 9 } LLVMLinkage;
+typedef enum { LLVMExternalLinkage = 0, LLVMAvailableExternallyLinkage = 1, LLVMWeakODRLinkage = 6, LLVMAppendingLinkage = 7, LLVMInternalLinkage = 8, LLVMPrivateLinkage = 9 } LLVMLinkage;
 typedef enum { LLVMDefaultVisibility, LLVMHiddenVisibility, LLVMProtectedVisibility } LLVMVisibility;
 typedef enum { LLVMNoUnnamedAddr, LLVMLocalUnnamedAddr, LLVMGlobalUnnamedAddr } LLVMUnnamedAddr;
 typedef enum { LLVMIntEQ = 32, LLVMIntNE, LLVMIntUGT, LLVMIntUGE, LLVMIntULT, LLVMIntULE, LLVMIntSGT, LLVMIntSGE, LLVMIntSLT, LLVMIntSLE } LLVMIntPredicate;
@@ -225,5 +227,39 @@ LLVMBasicBlockRef LLVMGetNextBasicBlock(LLVMBasicBlockRef BB);
 LLVMValueRef LLVMGetNextInstruction(LLVMValueRef Inst);
 char* LLVMGetErrorMessage(LLVMErrorRef Err);
 void LLVMDisposeErrorMessage(char* ErrMsg);
+// Instructions and uses (llvm_split.cpp: functions cut into parts)
+typedef struct LLVMOpaqueUse* LLVMUseRef;
+int LLVMGetNumOperands(LLVMValueRef Val);
+LLVMValueRef LLVMGetOperand(LLVMValueRef Val, unsigned Index);
+void LLVMSetOperand(LLVMValueRef User, unsigned Index, LLVMValueRef Val);
+LLVMValueRef LLVMIsAInstruction(LLVMValueRef Val);
+LLVMValueRef LLVMIsAArgument(LLVMValueRef Val);
+LLVMValueRef LLVMIsAAllocaInst(LLVMValueRef Val);
+LLVMValueRef LLVMIsAPHINode(LLVMValueRef Val);
+LLVMValueRef LLVMGetBasicBlockTerminator(LLVMBasicBlockRef BB);
+LLVMUseRef LLVMGetFirstUse(LLVMValueRef Val);
+LLVMUseRef LLVMGetNextUse(LLVMUseRef U);
+LLVMValueRef LLVMGetUser(LLVMUseRef U);
+void LLVMInstructionRemoveFromParent(LLVMValueRef Inst);
+void LLVMInsertIntoBuilder(LLVMBuilderRef Builder, LLVMValueRef Instr);
+unsigned LLVMABIAlignmentOfType(LLVMTargetDataRef TD, LLVMTypeRef Ty);
+const char* LLVMGetValueName2(LLVMValueRef Val, size_t* Length);
+void LLVMReplaceAllUsesWith(LLVMValueRef OldVal, LLVMValueRef NewVal);
+void LLVMInstructionEraseFromParent(LLVMValueRef Inst);
+LLVMValueRef LLVMIsAReturnInst(LLVMValueRef Val);
+// Modules cut into several (llvm_split.cpp, partitionModule)
+LLVMLinkage LLVMGetLinkage(LLVMValueRef Global);
+void LLVMSetValueName2(LLVMValueRef Val, const char* Name, size_t NameLen);
+LLVMValueRef LLVMGetFirstGlobal(LLVMModuleRef M);
+LLVMValueRef LLVMGetNextGlobal(LLVMValueRef GlobalVar);
+LLVMValueRef LLVMGetInitializer(LLVMValueRef GlobalVar);
+void LLVMDeleteGlobal(LLVMValueRef GlobalVar);
+void LLVMDeleteBasicBlock(LLVMBasicBlockRef BB);
+LLVMValueRef LLVMGetLastInstruction(LLVMBasicBlockRef BB);
+LLVMValueRef LLVMGetPreviousInstruction(LLVMValueRef Inst);
+LLVMValueRef LLVMGetUndef(LLVMTypeRef Ty);
+LLVMMemoryBufferRef LLVMWriteBitcodeToMemoryBuffer(LLVMModuleRef M);
+LLVMMemoryBufferRef LLVMCreateMemoryBufferWithMemoryRangeCopy(const char* InputData, size_t InputDataLength, const char* BufferName);
+LLVMBool LLVMParseBitcodeInContext2(LLVMContextRef ContextRef, LLVMMemoryBufferRef MemBuf, LLVMModuleRef* OutModule);
 }
 #endif

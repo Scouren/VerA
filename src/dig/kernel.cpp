@@ -32,7 +32,6 @@ void Kernel::runTimeWarning(uint32_t node, const std::string& what) { report(Sev
 Value Kernel::vpiCallFunction(const Expr&) { return Value{}; }
 void Kernel::vpiCallTask(const Instr&) {}
 
-void Kernel::schedule(uint64_t time, Event ev, int region) { sched.schedule(time, std::move(ev), static_cast<sim::Region>(region)); }
 
 // ---- time ----------------------------------------------------------------------------------------
 // A delay written in a module is in that module's time unit; the queue counts steps of the
@@ -156,10 +155,11 @@ void Kernel::registerWait(uint32_t tid, uint32_t ecId) {
     w.live = true;
     w.serial = ++waiterSerial;
     w.isReal = exprs[w.expr].isReal();
-    w.frames = th.frames;
+    w.fn = !w.isReal && program && w.expr < program->numExprs ? program->exprs[w.expr] : nullptr;
+    if (!(w.frames.empty() && th.frames.empty())) w.frames = th.frames;
     if (w.edge != 4) {
       if (w.isReal) w.lastReal = evalReal(w.expr);
-      else w.last = evalVec(w.expr);
+      else if (!compiledVec(w.expr, w.last)) w.last = evalVec(w.expr);
       w.lastIndex = eventIndex(w.expr);
     }
     th.waiters.push_back(wid);
@@ -183,6 +183,7 @@ void Kernel::registerCondWait(uint32_t tid, uint32_t cond) {
   w.gen = th.gen;
   w.expr = cond;
   w.edge = 3;
+  w.fn = nullptr;
   w.live = true;
   w.serial = ++waiterSerial;
   w.isReal = false;
@@ -213,6 +214,19 @@ void Kernel::checkWaiter(uint32_t wid) {
       if (w.frames[i]->routine == notifyRoutine) mine = w.frames[i].get();
     if (mine != notifyFrame) return;
   }
+  if (w.fn && (w.edge == 1 || w.edge == 2) && w.last.width() != 0) {   // an edge of a compiled expression: bit 0 of its planes
+    uint64_t v[2];
+    w.fn(&hot, v);
+    Bit from = w.last.bit(0), to = static_cast<Bit>((v[0] & 1) | ((v[1] & 1) << 1));
+    w.last.a()[0] = v[0];
+    w.last.b()[0] = v[1];
+    bool rising = (from == Bit::Zero && to != Bit::Zero) || (from != Bit::One && to == Bit::One);
+    bool falling = (from == Bit::One && to != Bit::One) || (from != Bit::Zero && to == Bit::Zero);
+    if (from == to) rising = falling = false;
+    if ((from == Bit::X || from == Bit::Z) && (to == Bit::X || to == Bit::Z)) rising = falling = false;
+    if (w.edge == 1 ? rising : falling) wake(w.thread);
+    return;
+  }
   std::vector<std::shared_ptr<Frame>>* saved = curFrames;
   curFrames = &w.frames;
   bool fire = false;
@@ -225,7 +239,8 @@ void Kernel::checkWaiter(uint32_t wid) {
     fire = r != w.lastReal;
     w.lastReal = r;
   } else {
-    LogicVec v = evalVec(w.expr);
+    LogicVec v;
+    if (!compiledVec(w.expr, v)) v = evalVec(w.expr);
     if (w.edge == 0) {
       fire = !(v == w.last);
       // 9.7.3: @(arr[i]) waits on one element of a named event array; a change of i
@@ -281,8 +296,9 @@ void Kernel::notify(uint32_t obj) {
         checkWaiter(w.id);
         break;
       case Watch::Assign:
-        if (!assigns[w.id].pending) {
-          assigns[w.id].pending = true;
+        if (w.id >= assignPending_.size()) assignPending_.resize(assigns.size(), 0);
+        if (!assignPending_[w.id]) {
+          assignPending_[w.id] = 1;
           Event ev;
           ev.kind = Event::EvalAssign;
           ev.a = w.id;
@@ -754,9 +770,12 @@ bool Kernel::compiledVec(uint32_t expr, LogicVec& v) {
   if (!program || expr >= program->numExprs || !program->exprs[expr]) return false;
   uint64_t w[2];
   program->exprs[expr](&hot, w);
-  v = LogicVec(exprs[expr].width);
-  v.a()[0] = w[0];
-  v.b()[0] = w[1];
+  const uint32_t width = exprs[expr].width;
+  if (v.width() != width) v = LogicVec(width);
+  if (width) {
+    v.a()[0] = w[0];
+    v.b()[0] = w[1];
+  }
   return true;
 }
 
@@ -813,19 +832,29 @@ sim::NetKind netKind(NetType t) {
 }
 }  // namespace
 
-const std::vector<uint32_t>& Kernel::driversOf(uint32_t obj, uint32_t elem) {
-  if (objDrivers.size() <= obj) objDrivers.resize(objects.size());
+Kernel::DriverSpan Kernel::driversOf(uint32_t obj, uint32_t elem) {
+  if (objDrivers.size() <= obj) objDrivers.resize(objects.size() > obj ? objects.size() : obj + 1);
   const std::vector<uint32_t>& all = objDrivers[obj];
-  if (all.size() <= 8) return all;   // the callers skip other elements' drivers
-  ElemDrivers& index = elemDrivers_[obj];
-  if (index.builtFor != all.size()) {
-    index.byElem.clear();
-    for (uint32_t d : all) index.byElem[drivers[d].elem].push_back(d);
+  if (all.size() <= 8) return DriverSpan{all.data(), all.data() + all.size()};   // the callers skip other elements' drivers
+  if (elemDriversOf_.size() <= obj) elemDriversOf_.resize(objDrivers.size(), 0);
+  if (elemDriversOf_[obj] == 0) {
+    elemDrivers_.emplace_back();
+    elemDriversOf_[obj] = static_cast<uint32_t>(elemDrivers_.size());
+  }
+  ElemDrivers& index = elemDrivers_[elemDriversOf_[obj] - 1];
+  if (index.builtFor != all.size()) {   // a counting sort of the drivers by element
+    uint32_t count = std::max<uint32_t>(objects[obj].count, 1);
+    for (uint32_t d : all) count = std::max(count, drivers[d].elem + 1);
+    index.start.assign(size_t(count) + 1, 0);
+    for (uint32_t d : all) ++index.start[drivers[d].elem + 1];
+    for (uint32_t e = 0; e < count; ++e) index.start[e + 1] += index.start[e];
+    index.list.resize(all.size());
+    std::vector<uint32_t> at(index.start.begin(), index.start.end() - 1);
+    for (uint32_t d : all) index.list[at[drivers[d].elem]++] = d;
     index.builtFor = all.size();
   }
-  static const std::vector<uint32_t> none;
-  auto it = index.byElem.find(elem);
-  return it == index.byElem.end() ? none : it->second;
+  if (elem + 1 >= index.start.size()) return DriverSpan{nullptr, nullptr};
+  return DriverSpan{index.list.data() + index.start[elem], index.list.data() + index.start[elem + 1]};
 }
 
 // A net's bits from its own drivers and its net type (4.6, 7.9 to 7.13), as strength ranges.
@@ -905,20 +934,35 @@ void Kernel::resolveNet(uint32_t obj, uint32_t elem) {
     solveSwitchGroup(obj, elem);
     return;
   }
-  const std::vector<uint32_t>& list = driversOf(obj, elem);
+  const DriverSpan list = driversOf(obj, elem);
   bool plain = o.net == NetType::Wire || o.net == NetType::Tri || o.net == NetType::Uwire || o.net == NetType::None;
   size_t mine = 0;
+  const Driver* only = nullptr;
   for (uint32_t d : list) {
     const Driver& dr = drivers[d];
     if (dr.elem != elem) continue;
     ++mine;
+    only = &dr;
     plain = plain && dr.str0 == 6 && dr.str1 == 6 && dr.strength.empty();
   }
-  LogicVec nv = LogicVec::filled(o.width, Bit::Z);
   uint64_t key = (uint64_t(obj) << 32) | elem;
+  // The common net: one strong driver of all its bits, nothing forced, no net delay. Its
+  // value is the driver's, without building a resolved vector.
+  if (plain && mine == 1 && only->lo == 0 && only->width == o.width && only->value.width() == o.width && objOverrides.empty() && netDelays.empty()) {
+    bool strengthOnly = !netStrength.empty() && netStrength.erase(key) > 0;
+    LogicVec& cur = objVal(obj, elem);
+    if (cur == only->value) {
+      if (strengthOnly) strengthChanged(obj);
+      return;
+    }
+    cur = only->value;
+    changed(obj);
+    return;
+  }
+  LogicVec nv = LogicVec::filled(o.width, Bit::Z);
   bool strengthOnly = false;
   if (plain) {
-    strengthOnly = netStrength.erase(key) > 0;
+    strengthOnly = !netStrength.empty() && netStrength.erase(key) > 0;
     for (uint32_t d : list) {
       const Driver& dr = drivers[d];
       if (dr.elem != elem) continue;
@@ -987,12 +1031,69 @@ uint64_t Kernel::pickDelay(const uint32_t delay[3], uint8_t n, uint32_t scope, B
   }
 }
 
+// The data-oriented path of a plain continuous assignment (FastAssign): the compiled
+// expression's planes straight into the driver and the net's cell. What it does is what
+// evalAssign, driveAssign and resolveNet do for such an assignment; anything that could
+// make them differ (a force, a net delay, strengths, the VPI, a new driver) sends it back
+// to the general path.
+void Kernel::buildFastAssigns() {
+  fastAssigns_.assign(assigns.size(), FastAssign{});
+  if (!program) return;
+  for (uint32_t id = 0; id < assigns.size(); ++id) {
+    const ContAssign& a = assigns[id];
+    if (a.delays != 0 || a.sdfDelay || a.pathOut != kNone32 || a.isReal || a.drivers.size() != 1) continue;
+    if (a.expr >= program->numExprs || !program->exprs[a.expr]) continue;
+    const Driver& dr = drivers[a.drivers[0]];
+    if (dr.obj == kNone32 || dr.lo != 0 || dr.str0 != 6 || dr.str1 != 6 || !dr.strength.empty()) continue;
+    uint32_t obj = rep(dr.obj);
+    if (obj != dr.obj) continue;
+    const Object& o = objects[obj];
+    bool plain = o.net == NetType::Wire || o.net == NetType::Tri || o.net == NetType::Uwire || o.net == NetType::None;
+    if (o.kind != ObjKind::Net || !plain || o.width > 64 || o.width != dr.width || lvals[a.lval].width != o.width || exprs[a.expr].width != o.width) continue;
+    if (dr.value.width() != o.width || obj >= staticSlot_.size() || staticSlot_[obj] == kNone32 || dr.elem >= o.count) continue;
+    if (obj < objSwitches.size() && !objSwitches[obj].empty()) continue;
+    size_t mine = 0;
+    for (uint32_t d : objDrivers[obj]) mine += drivers[d].elem == dr.elem;
+    if (mine != 1) continue;
+    FastAssign& f = fastAssigns_[id];
+    f.fn = program->exprs[a.expr];
+    f.driver = a.drivers[0];
+    f.net = obj;
+    f.cell = staticSlot_[obj] + dr.elem;
+    f.drivers = static_cast<uint32_t>(objDrivers[obj].size());
+    f.scope = a.scope;
+  }
+}
+
+bool Kernel::fastAssign(uint32_t id) {
+  if (id >= fastAssigns_.size()) return false;
+  const FastAssign& f = fastAssigns_[id];
+  if (!f.fn || !objOverrides.empty() || !netDelays.empty() || !netStrength.empty() || vpiOn || objDrivers[f.net].size() != f.drivers) return false;
+  curScope = f.scope;
+  curFrames = nullptr;
+  uint64_t w[2];
+  f.fn(&hot, w);
+  LogicVec& dv = drivers[f.driver].value;
+  if (dv.a()[0] == w[0] && dv.b()[0] == w[1]) return true;   // driveAssign: the driver keeps its value
+  dv.a()[0] = w[0];
+  dv.b()[0] = w[1];
+  LogicVec& cur = vals[f.cell];   // resolveNet: one strong driver of all bits
+  if (cur.a()[0] == w[0] && cur.b()[0] == w[1]) return true;
+  cur.a()[0] = w[0];
+  cur.b()[0] = w[1];
+  changed(f.net);
+  return true;
+}
+
 void Kernel::evalAssign(uint32_t id) {
+  if (id < assignPending_.size()) assignPending_[id] = 0;
+  if (fastAssign(id)) return;
   ContAssign& a = assigns[id];
   a.pending = false;
   curScope = a.scope;
   curFrames = nullptr;
-  LogicVec v = evalVec(a.expr);
+  LogicVec v;
+  if (!compiledVec(a.expr, v)) v = evalVec(a.expr);   // the program's function for it, if it has one
   uint32_t width = lvals[a.lval].width;
   if (v.width() != width) v = lv::resize(v, width, false);
   if (a.pathOut != kNone32 && a.delays == 0 && !portPaths.empty()) {
@@ -1105,6 +1206,20 @@ void Kernel::driveAssign(uint32_t id, const LogicVec& v) {
     if (a.pendActive && a.pendAt <= now) a.pendActive = false;
   }
   int64_t pos = lvals[a.lval].width;
+  if (a.drivers.size() == 1) {   // one driver: no list of nets to collect
+    Driver& dr = drivers[a.drivers[0]];
+    if (dr.obj == kNone32) return;
+    if (v.width() == dr.width) {
+      if (v == dr.value) return;
+      dr.value = v;
+    } else {
+      LogicVec slice = lv::select(v, pos - dr.width, dr.width);
+      if (slice == dr.value) return;
+      dr.value = std::move(slice);
+    }
+    resolveNet(dr.obj, dr.elem);
+    return;
+  }
   // Collect the nets first: resolving one can re-enter through notifications.
   std::vector<std::pair<uint32_t, uint32_t>> touched;
   for (uint32_t d : a.drivers) {
@@ -1454,6 +1569,9 @@ void Kernel::start() {
     if (!ort(i).ready && !objects[i].isAuto) initObject(i);
   hot.vals = vals.data();
   hot.reals = reals.data();
+  staticSlot_.assign(objects.size(), kNone32);
+  for (uint32_t i = 0; i < objects.size(); ++i)
+    if (ort(i).ready && !objects[i].isAuto && objects[i].kind != ObjKind::Real && objRt[i].slot != kNone32) staticSlot_[i] = objRt[i].slot;
   // A sequential UDP drives its initial value from the start, whatever its delay (8.5).
   for (Gate& g : gates) {
     if (g.kind != GateKind::Udp || !udps[g.udp].table.sequential()) continue;
@@ -1476,12 +1594,14 @@ void Kernel::start() {
     for (uint32_t e = 0; e < o.count; ++e) resolveNet(i, e);
   }
   elaborating = false;
+  buildFastAssigns();
 
   if (vpiOn) vpiStartOfSimulation();
   // Time 0: every continuous assignment and primitive is evaluated, every process starts,
   // in source order.
+  assignPending_.assign(assigns.size(), 0);
   for (uint32_t i = 0; i < assigns.size(); ++i) {
-    assigns[i].pending = true;
+    assignPending_[i] = 1;
     Event ev;
     ev.kind = Event::EvalAssign;
     ev.a = i;

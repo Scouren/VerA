@@ -9,6 +9,7 @@
 // The node-form kernels (eval_nodes, eval_nodes_resist, eval_nodes_batch) are the same
 // instruction stream with other outputs: residuals per node and a sparse Jacobian.
 // The OSDI interface built on them is in osdi.cpp; what both files share, in llvm_unit.h.
+#include <chrono>
 #include <algorithm>
 #include <array>
 #include <cstring>
@@ -1412,8 +1413,28 @@ static size_t largestFunction(LLVMModuleRef mod) {
 // faster than the hierarchy (docs/notes/backend-lib.md, M7).
 constexpr size_t kBigFunction = 40000;
 
-ObjectCode be::finish(Unit& x, IrDump dump, bool wantObject) {
+// Functions of more than kSplitLimit instructions are cut into parts of about kSplitChunk
+// (llvm_split.cpp); VAMSC_SPLIT_LIMIT / VAMSC_SPLIT_CHUNK are measurement switches (0: no cut).
+constexpr size_t kSplitLimit = 8000, kSplitChunk = 128;
+static size_t envSize(const char* name, size_t fallback) {
+  const char* v = std::getenv(name);
+  return v ? std::strtoull(v, nullptr, 10) : fallback;
+}
+static size_t splitLimit() { return envSize("VAMSC_SPLIT_LIMIT", kSplitLimit); }
+bool be::splittingLargeFunctions() { return splitLimit() != 0; }
+static size_t splitChunk() { return std::max<size_t>(envSize("VAMSC_SPLIT_CHUNK", kSplitChunk), 64); }
+
+ObjectCode be::finish(Unit& x, IrDump dump, bool wantObject, bool allowParts) {
   ObjectCode out;
+  const bool timing = std::getenv("VAMSC_TIME_FINISH") != nullptr;   // measurement switch: the phases of finish() on stderr
+  auto t0 = std::chrono::steady_clock::now();
+  auto phase = [&](const char* what) {
+    if (!timing) return;
+    auto t1 = std::chrono::steady_clock::now();
+    std::fprintf(stderr, "vamsc finish: %-10s %8.3f s\n", what, std::chrono::duration<double>(t1 - t0).count());
+    t0 = t1;
+  };
+  phase("emitted");
   auto print = [&] {
     char* text = LLVMPrintModuleToString(x.mod);
     out.ir = text;
@@ -1421,8 +1442,10 @@ ObjectCode be::finish(Unit& x, IrDump dump, bool wantObject) {
   };
   size_t bigLimit = kBigFunction;
   if (const char* v = std::getenv("VAMSC_BIG_FUNCTION")) bigLimit = std::strtoull(v, nullptr, 10);   // measurement switch
-  const bool big = x.opt.optLevel > 1 && largestFunction(x.mod) > bigLimit;
-  LLVMCodeGenOptLevel level = x.opt.optLevel <= 0 || x.largeBody ? LLVMCodeGenLevelNone : x.opt.optLevel == 1 || big ? LLVMCodeGenLevelLess
+  // A unit whose large functions are cut into parts (below) is compiled as any other.
+  const bool willSplit = splitLimit() != 0 && dump != IrDump::Emitted;
+  const bool big = !willSplit && x.opt.optLevel > 1 && largestFunction(x.mod) > bigLimit;
+  LLVMCodeGenOptLevel level = x.opt.optLevel <= 0 || (x.largeBody && !willSplit) ? LLVMCodeGenLevelNone : x.opt.optLevel == 1 || big ? LLVMCodeGenLevelLess
                               : x.opt.optLevel == 2 ? LLVMCodeGenLevelDefault : LLVMCodeGenLevelAggressive;
   LLVMTargetRef target = nullptr;
   char* message = nullptr;
@@ -1434,17 +1457,68 @@ ObjectCode be::finish(Unit& x, IrDump dump, bool wantObject) {
                                                     LLVMRelocPIC, LLVMCodeModelDefault);
   LLVMTargetDataRef layout = LLVMCreateTargetDataLayout(tm);
   LLVMSetModuleDataLayout(x.mod, layout);
-  LLVMDisposeTargetData(layout);
   if (dump == IrDump::Emitted) print();
   if (LLVMVerifyModule(x.mod, LLVMReturnStatusAction, &message)) {
     out.error = "the generated LLVM IR is invalid (a compiler bug): " + takeMessage(message);
+    LLVMDisposeTargetData(layout);
     LLVMDisposeTargetMachine(tm);
     return out;
   }
   LLVMDisposeMessage(message);
+  // A function too large for LLVM to compile in linear time is cut into parts (llvm_split.cpp).
+  phase("verified");
+  if (willSplit && splitLargeFunctions(x, layout, splitLimit(), splitChunk()) != 0) {
+    message = nullptr;
+    if (LLVMVerifyModule(x.mod, LLVMReturnStatusAction, &message)) {
+      out.error = "the LLVM IR of a function cut into parts is invalid (a compiler bug): " + takeMessage(message);
+      LLVMDisposeTargetData(layout);
+      LLVMDisposeTargetMachine(tm);
+      return out;
+    }
+    LLVMDisposeMessage(message);
+  }
+  LLVMDisposeTargetData(layout);
+  const std::string pipeline = std::format("default<O{}>", big ? 1 : std::min(x.opt.optLevel, 3));
+  // The parts as modules of their own, compiled later and in parallel (ObjectCode::deferred).
+  if (allowParts && willSplit && wantObject && dump == IrDump::None) {
+    PartOptions po;
+    po.maxModules = envSize("VAMSC_SPLIT_MODULES", 8);   // measurement switch (0: the parts stay in this module)
+    po.compile = [target = x.target, level, pipeline, optimise = x.opt.optLevel > 0](LLVMModuleRef mod, std::string& error) -> std::string {
+      LLVMTargetRef tgt = nullptr;
+      char* msg = nullptr;
+      if (LLVMGetTargetFromTriple(target.triple.c_str(), &tgt, &msg)) {
+        error = "LLVM has no target for `" + target.triple + "`: " + takeMessage(msg);
+        return {};
+      }
+      LLVMTargetMachineRef ptm = LLVMCreateTargetMachine(tgt, target.triple.c_str(), target.cpu.c_str(), target.features.c_str(), level, LLVMRelocPIC, LLVMCodeModelDefault);
+      std::string object;
+      if (LLVMVerifyModule(mod, LLVMReturnStatusAction, &msg)) error = "the LLVM IR of a part of a module is invalid (a compiler bug): " + takeMessage(msg);
+      else LLVMDisposeMessage(msg);
+      if (error.empty() && optimise) {
+        LLVMPassBuilderOptionsRef pbo = LLVMCreatePassBuilderOptions();
+        if (LLVMErrorRef err = LLVMRunPasses(mod, pipeline.c_str(), ptm, pbo)) {
+          char* text = LLVMGetErrorMessage(err);
+          error = std::string("LLVM optimisation failed: ") + text;
+          LLVMDisposeErrorMessage(text);
+        }
+        LLVMDisposePassBuilderOptions(pbo);
+      }
+      LLVMMemoryBufferRef buffer = nullptr;
+      if (error.empty()) {
+        if (LLVMTargetMachineEmitToMemoryBuffer(ptm, mod, LLVMObjectFile, &msg, &buffer)) error = "LLVM code generation failed: " + takeMessage(msg);
+        else {
+          object.assign(LLVMGetBufferStart(buffer), LLVMGetBufferSize(buffer));
+          LLVMDisposeMemoryBuffer(buffer);
+        }
+      }
+      LLVMDisposeTargetMachine(ptm);
+      return object;
+    };
+    if (po.maxModules != 0) out.deferred = partitionModule(x, po);
+    phase("partitioned");
+  }
   if (x.opt.optLevel > 0) {
     LLVMPassBuilderOptionsRef pbo = LLVMCreatePassBuilderOptions();
-    std::string pipeline = std::format("default<O{}>", big ? 1 : std::min(x.opt.optLevel, 3));
     if (LLVMErrorRef err = LLVMRunPasses(x.mod, pipeline.c_str(), tm, pbo)) {
       char* text = LLVMGetErrorMessage(err);
       out.error = std::string("LLVM optimisation failed: ") + text;
@@ -1452,6 +1526,7 @@ ObjectCode be::finish(Unit& x, IrDump dump, bool wantObject) {
     }
     LLVMDisposePassBuilderOptions(pbo);
   }
+  phase("optimised");
   if (dump == IrDump::Optimized) print();
   if (wantObject && out.error.empty()) {
     LLVMMemoryBufferRef buffer = nullptr;
@@ -1460,6 +1535,7 @@ ObjectCode be::finish(Unit& x, IrDump dump, bool wantObject) {
       out.object.assign(LLVMGetBufferStart(buffer), LLVMGetBufferSize(buffer));
       LLVMDisposeMemoryBuffer(buffer);
     }
+    phase("codegen");
   }
   LLVMDisposeTargetMachine(tm);
   return out;
@@ -1693,11 +1769,16 @@ ObjectCode compileModels(std::span<const ModelInput> models, const StringInterne
       if (plannedNodes) {
         nodeTable = nodeTableOf(k, strings);
         analog.nodeTable = &nodeTable;
-        KernelFn nodes(x, k, L, Kernel::Nodes, name + "_eval_nodes"), resist(x, k, L, Kernel::NodesResist, name + "_eval_nodes_resist");
+        KernelFn nodes(x, k, L, Kernel::Nodes, name + "_eval_nodes");
         nodes.emit();
-        resist.emit();
         analog.nodes = nodes.fn;
-        analog.nodesResist = resist.fn;
+        if (hugeBody(*in.analog)) {   // one copy less of a flattened hierarchy's computation (cfg_kernel.cpp kHugeBody)
+          analog.nodesResist = resistThroughNodes(x, nodeTable, nodes.fn, name + "_eval_nodes_resist");
+        } else {
+          KernelFn resist(x, k, L, Kernel::NodesResist, name + "_eval_nodes_resist");
+          resist.emit();
+          analog.nodesResist = resist.fn;
+        }
         if (!osdi) {   // OSDI evaluates one instance per call
           KernelFn nodesBatch(x, k, L, Kernel::NodesBatch, name + "_eval_nodes_batch");
           nodesBatch.emit();
@@ -1748,7 +1829,7 @@ ObjectCode compileModels(std::span<const ModelInput> models, const StringInterne
       osdiModels.push_back(std::move(*model));
     }
   }
-  ObjectCode code = finish(x, dump, wantObject);
+  ObjectCode code = finish(x, dump, wantObject, true);
   code.osdi = std::move(osdiModels);
   return code;
 }

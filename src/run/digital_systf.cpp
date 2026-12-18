@@ -380,7 +380,17 @@ void Sim::execSysTask(const Instr& in, Thread*) {
     case Sys::Dumpflush:
       dumpTask(in);
       return;
+    case Sys::QInitialize:
+    case Sys::QAdd:
+    case Sys::QRemove:
+    case Sys::QExam:
+      queueTask(in);
+      return;
     default:
+      if (in.a >= static_cast<uint32_t>(Sys::PlaSyncAndArray) && in.a <= static_cast<uint32_t>(Sys::PlaAsyncNorPlane)) {
+        plaTask(in);
+        return;
+      }
       runTimeError(in.node, "`" + std::string(kSysTable[in.a].name) + "` cannot be enabled as a task here");
       return;
   }
@@ -486,6 +496,18 @@ Value Sim::evalSysCall(const Expr& e) {
       uint32_t fd = present(1) ? fio.open(name, stringArg(arg(1))) : fio.openMcd(name);
       r.v = LogicVec(32, fd);
       return r;
+    }
+    case Sys::QFull: {
+      int64_t q = 0;
+      if (n > 0) evalInt(arg(0), q);
+      bool full = false;
+      sim::QueueSet::Status s = queues.full(static_cast<int32_t>(q), full);
+      if (n > 1) {
+        Value st;
+        st.v = LogicVec::fromInt(32, s);
+        assignToArg(arg(1), st);
+      }
+      return integer(full ? 1 : 0);
     }
     case Sys::TestPlusargs: {
       std::string want = present(0) ? stringArg(arg(0)) : std::string();

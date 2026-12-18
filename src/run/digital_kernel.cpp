@@ -254,6 +254,15 @@ void Sim::notify(uint32_t obj) {
       case Watch::Switch:
         switchControl(w.id);
         break;
+      case Watch::Pla:
+        if (!plas[w.id].pending) {
+          plas[w.id].pending = true;
+          Event ev;
+          ev.kind = Event::PlaEval;
+          ev.a = w.id;
+          schedule(now, std::move(ev), 0);
+        }
+        break;
     }
   }
   if (stale) {
@@ -1062,6 +1071,9 @@ void Sim::execute(Event& ev) {
       return;
     case Event::TimingTimer:
       timingTimer(ev.a, ev.gen);
+      return;
+    case Event::PlaEval:
+      plaEvaluate(plas[ev.a]);
       return;
     case Event::SwitchState:
       if (switches[ev.a].generation == ev.gen) applySwitchState(ev.a, static_cast<uint8_t>(ev.b));

@@ -34,6 +34,8 @@
 #include "vams/sim/logic_format.h"
 #include "vams/sim/readmem.h"
 #include "vams/sim/net.h"
+#include "vams/sim/pla.h"
+#include "vams/sim/queue.h"
 #include "vams/sim/scheduler.h"
 #include "vams/sim/timing_check.h"
 #include "vams/sim/udp.h"
@@ -213,6 +215,11 @@ struct SwitchRt {        // a bidirectional pass switch (7.6, 7.7), one bit of a
   uint64_t generation = 0;
   uint32_t scope = 0, node = 0;
 };
+struct PlaRt {           // an asynchronous logic array (17.5)
+  uint32_t mem = 0, inputs = 0, outputs = 0, scope = 0;
+  sim::PlaGate gate = sim::PlaGate::And;
+  bool plane = false, pending = false;
+};
 struct TimingCond {      // a `&&&` condition (15.6): the conditioning signal decides about x
   uint32_t full = kNone32, sig = kNone32;
   bool nondeterministic = false;   // == or !=: an x signal enables the check
@@ -297,7 +304,7 @@ struct Waiter {
 };
 
 struct Watch {   // who to tell when an object changes
-  enum Kind : uint8_t { Waiter, Assign, Gate, Monitor, Timing, Switch } kind;
+  enum Kind : uint8_t { Waiter, Assign, Gate, Monitor, Timing, Switch, Pla } kind;
   uint32_t id;
   uint32_t serial = 0;   // Waiter: the registration it belongs to (a slot is reused)
 };
@@ -315,6 +322,7 @@ struct Event {
     Finish,
     TimingTimer,  // a = timing check; gen
     SwitchState,  // a = switch; b = its new conduction state; gen
+    PlaEval,      // a = asynchronous logic array
   } kind = Resume;
   uint32_t a = 0, b = 0;
   int64_t lo = 0;
@@ -536,6 +544,13 @@ struct Sim : elab::Elaborator, elab::ExprEval {
   void dumpStart();
   void dumpStep();
   void dumpValues(bool all);
+
+  // ---- digital_pla.cpp ----
+  std::vector<PlaRt> plas;
+  sim::QueueSet queues;
+  void plaTask(const Instr& in);
+  void plaEvaluate(PlaRt& p);
+  void queueTask(const Instr& in);
 
   // ---- digital_switch.cpp ----
   std::vector<SwitchRt> switches;

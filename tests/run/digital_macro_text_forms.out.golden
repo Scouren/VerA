@@ -1,0 +1,23 @@
+left side: "right side"
+5
+[spaced out]
+--- diagnostics ---
+warning[VA1101]: the macro text form `"`, `\`"` or ``` `` ``` (IEEE 1800-2017 22.5.1) is not part of IEEE 1364-2005: the source is not portable to that standard
+ --> tests/run/digital_macro_text_forms.v:5:9
+  |
+5 | `define msg(x,y) `"x: `\`"y`\`"`"
+  |         ^^^ this macro uses it
+
+warning[VA1101]: the macro text form `"`, `\`"` or ``` `` ``` (IEEE 1800-2017 22.5.1) is not part of IEEE 1364-2005: the source is not portable to that standard
+ --> tests/run/digital_macro_text_forms.v:6:9
+  |
+6 | `define append(f) f``_master
+  |         ^^^^^^ this macro uses it
+
+warning[VA1101]: the macro text form `"`, `\`"` or ``` `` ``` (IEEE 1800-2017 22.5.1) is not part of IEEE 1364-2005: the source is not portable to that standard
+ --> tests/run/digital_macro_text_forms.v:7:9
+  |
+7 | `define wrap(a) `"[a]`"
+  |         ^^^^ this macro uses it
+
+warning: `tests/run/digital_macro_text_forms.v`: 3 warnings

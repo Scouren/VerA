@@ -28,6 +28,8 @@ struct DigitalRunOptions {
   std::vector<std::string> liblist;     // --liblist: the search order without a configuration (13.7.1)
   std::vector<std::string> inputs;      // the source files, for the library map
   bool elaborateOnly = false;           // stop after elaboration (every compile-time check has run)
+  bool vamsRules = true;                // the Verilog-AMS rules for the digital subset (no --std=1364-*): port and net sizes match (LRM 6.5.7.1)
+  std::vector<std::string> vpi;         // --vpi: VPI applications to load (src/vpi)
   uint64_t eventBudget = 50'000'000;    // statements a run may execute in one time step before it is ended as a runaway
   std::string workDir;                  // where relative file names of $fopen / $readmem are looked up ("" = the current directory)
   std::string sourceDir;                // ... and, failing that, beside the source file

@@ -938,6 +938,20 @@ void Sim::bindPortConnections(uint32_t parent, uint32_t child, uint32_t) {
       continue;   // `.name()` in the header: a port with nothing behind it
     }
     uint32_t actualNode = actual[i];
+    // Verilog-AMS 6.5.7.1: "The sizes of the ports and net must match": a net port joined
+    // to a whole net. (IEEE 1364-2005 12.3.9.2 instead pads or truncates; --std=1364-*.)
+    if (options.vamsRules && arrayCount <= 1 && port.obj != kNone32 && objects[port.obj].kind == ObjKind::Net && kind(unwrap(actualNode)) == NodeKind::Ident) {
+      auto it = scopes[parent].names.find(tokSym(ast.mainToken(NodeId(unwrap(actualNode)))).v);
+      if (it != scopes[parent].names.end() && it->second.kind == Entity::Object) {
+        const Object& net = objects[it->second.id];
+        if (net.kind == ObjKind::Net && !net.implicit && net.width != width) {
+          err(DiagId::DigPortRule, actualNode).arg(symText(port.name))
+              .arg("the sizes of the port (" + std::to_string(width) + " bits) and the net connected to it (" + std::to_string(net.width) +
+                   ") shall match (Verilog-AMS 6.5.7.1; IEEE 1364-2005 12.3.9.2 extends or truncates under --std=1364-2005)");
+          continue;
+        }
+      }
+    }
     bool savedImplicit = implicitNetsAllowed;
     implicitNetsAllowed = true;
     if (dir == PortDir::Input) {

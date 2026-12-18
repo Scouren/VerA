@@ -71,6 +71,8 @@ static int runDigitalOnThisStack(const Options& options, std::string& out, std::
   ro.negativeTiming = options.negativeTiming;
   ro.libmap = options.libmap;
   ro.liblist = options.liblist;
+  ro.vamsRules = !options.std.starts_with("1364-");
+  ro.vpi = options.vpi;
   ro.inputs = options.inputs;
   ro.elaborateOnly = options.stopAfterSet && static_cast<int>(options.stopAfter) < static_cast<int>(Stage::Lower);
   {

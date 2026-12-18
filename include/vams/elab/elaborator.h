@@ -154,6 +154,12 @@ struct Elaborator {
   uint32_t blockScope(uint32_t scope, uint32_t node, ScopeKind kind);
   void declareBlockItems(uint32_t scope, uint32_t node);
   void registerDefparams(uint32_t scope, std::span<const uint32_t> items);
+  std::string defparamPath(uint32_t scope, uint32_t target);   // the full name a defparam target resolves to now (12.5)
+  struct DefparamSeen {
+    uint32_t scope, assign;
+    std::string full;
+  };
+  std::vector<DefparamSeen> defparamsSeen;   // resolved when their scope was opened: checked again after elaboration (12.8.2)
   void declareParams(uint32_t scope, uint32_t group, bool inPortList);
   void declareRoutine(uint32_t scope, uint32_t node, RoutineKind kind);
   void elabInstance(uint32_t scope, uint32_t node);

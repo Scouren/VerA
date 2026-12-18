@@ -149,6 +149,7 @@ struct PreprocessedQ {
     pp.language = s.language;
     pp.includeDirs = s.options.includeDirs;
     pp.defines = s.options.defines;
+    pp.std = s.options.std;
     PpHost host;
     host.tokens = [&](FileId f) -> const RawTokens& {
       if (!db.hasInput<SourceQ>(f.v)) s.registerInput(f);   // e.g. the -D pseudo-file

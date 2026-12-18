@@ -85,6 +85,11 @@ PUNCT(EqGt,       "=>")
 PUNCT(StarGt,     "*>")
 PUNCT(AndAndAnd,  "&&&")
 PUNCT(AposBrace,  "'{")       // an assignment pattern (Verilog-AMS 4.2.14)
+// Macro text forms of IEEE 1800-2017 22.5.1, read in macro bodies only (src/pp): a string
+// whose formals are substituted, a \" inside one, and a token join.
+PUNCT(MacroQuote,    "`\"")
+PUNCT(MacroEscQuote, "`\\`\"")
+PUNCT(MacroPaste,    "``")
 
 // Keywords must stay contiguous (the lexer relies on it; a static_assert checks it).
 // Verilog (IEEE 1364) keywords: reserved in all three languages.

@@ -67,6 +67,9 @@ struct Options {
   bool negativeTiming = false;  // --negative-timing: negative $setuphold / $recrem limits (IEEE 1364-2005 15.5.4)
   std::string libmap;           // --libmap=<file>: the library map of a Verilog design (IEEE 1364-2005 13.2)
   std::vector<std::string> liblist;   // --liblist=<library>, repeatable: the library search order without a configuration (13.7.1)
+  std::string std;              // --std=1364-1995|1364-2001|1364-2005|VAMS-2023: the default keyword set and the rules of that standard ("" = VAMS-2023)
+  std::vector<std::string> vpi; // --vpi=<lib.so>, repeatable: VPI applications loaded into --run (IEEE 1364-2005 26.2)
+  std::string vpiTestbench;     // --vpi-testbench=<file>: the `//!` / `*!` testbench lines of an analog run come from this file
   EmitKind emit = EmitKind::None;   // --emit=exe|lib|shared; none = check only, no output file
   CodegenOptions codegen;       // -O, --target-cpu, --vector-width, --pack, ...
   std::string simd;             // --simd: the compiler's own SIMD kernels (default: best for this CPU)

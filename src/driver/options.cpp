@@ -34,6 +34,9 @@ std::string usageText() {
       "  --negative-timing      with --run of a Verilog design: negative $setuphold / $recrem limits (IEEE 1364-2005 15.5.4)\n"
       "  --libmap=<file>        with --run of a Verilog design: its library map (IEEE 1364-2005 13.2)\n"
       "  --liblist=<library>    with --run of a Verilog design: search this library next (13.7.1; repeatable)\n"
+      "  --std=<standard>       1364-1995, 1364-2001, 1364-2005 or VAMS-2023 (default): the default keyword set\n"
+      "                         (IEEE 1364-2005 19.11) and the rules a design is checked against\n"
+      "  --vpi=<lib.so>         with --run: load a VPI application (vlog_startup_routines; repeatable)\n"
       "  -j <n>                 worker threads (0 = one per core)\n"
       "  --watch                recompile incrementally whenever an input changes\n"
       "  --simd=<set>           SIMD kernels the compiler itself runs on: scalar | sse2 | avx2 | avx512\n"
@@ -77,6 +80,7 @@ std::string usageText() {
 }
 
 Language languageFor(const Options& o, const std::string& path) {
+  if (o.std.starts_with("1364-")) return Language::Verilog;   // an IEEE 1364 standard has no analog half
   if (o.languageSet) return o.language;
   Language l = Language::VerilogAMS;
   languageFromPath(path, l);
@@ -166,6 +170,12 @@ std::expected<Options, std::string> parseArgs(std::span<const std::string> args,
     else if (a == "--negative-timing") o.negativeTiming = true;
     else if (value(nullptr, "--libmap", v)) o.libmap = v;
     else if (value(nullptr, "--liblist", v)) o.liblist.push_back(v);
+    else if (value(nullptr, "--std", v)) {
+      if (v != "1364-1995" && v != "1364-2001" && v != "1364-2001-noconfig" && v != "1364-2005" && v != "VAMS-2023")
+        return std::unexpected("unknown standard `" + v + "` (expected 1364-1995, 1364-2001, 1364-2005 or VAMS-2023)");
+      o.std = v;
+    } else if (value(nullptr, "--vpi", v)) o.vpi.push_back(v);
+    else if (value(nullptr, "--vpi-testbench", v)) o.vpiTestbench = v;
     else if (value(nullptr, "--param", v)) {
       // The value is a plain number: a scale factor such as `4k` is source syntax (LRM 2.6.2).
       size_t eq = v.find('=');

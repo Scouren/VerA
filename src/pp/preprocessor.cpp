@@ -21,6 +21,7 @@ struct MacroDef {
   SourceLoc nameLoc;
   bool functionLike = false;
   bool expanding = false;
+  bool predefined = false;   // __VAMS_ENABLE__ (LRM 10.5): `undef has no effect on it (10.4)
   std::vector<std::string> params;
   std::vector<TokenKind> kinds;   // body tokens, stored as a token array
   std::vector<uint32_t> locs;     // their spelling locations (file locations)
@@ -55,6 +56,15 @@ class Preprocessor {
     out_.marks.clear();
     out_.files.clear();
     out_.files.push_back(root);
+    // --std=1364-xxxx: that standard's keyword set is the default one (19.11).
+    if (opts_.std.starts_with("1364-")) {
+      setVersionExclusions(opts_.std);
+      allReserved_ = !excluded_.any() && reservesAllKeywords(activeLangs_);
+    }
+    // __VAMS_ENABLE__ "shall always be defined during the parsing of Verilog-AMS source
+    // text" (LRM 10.5); Verilog-A is its analog subset.
+    // It is not a table entry: isDefined() and expandCall() know it (no file is read for it).
+    vamsEnable_ = opts_.language != Language::Verilog;
     if (!opts_.defines.empty()) {
       std::string text;
       for (const std::string& d : opts_.defines) {
@@ -222,7 +232,7 @@ class Preprocessor {
       case Directive::Ifndef: {
         bool defined = false;
         bool ok = needName("a macro name");
-        if (ok) defined = macros_.contains(std::string(textAt(s.loc(i + 1), s.kinds[i + 1])));
+        if (ok) defined = isDefined(textAt(s.loc(i + 1), s.kinds[i + 1]));
         bool cond = (d == Directive::Ifdef) == defined;
         conds.push_back(Cond{dirLoc, active, !active || cond, active && cond, false});
         return ok ? i + 1 : i;
@@ -241,7 +251,7 @@ class Preprocessor {
           return i;
         }
         bool ok = needName("a macro name");
-        bool defined = ok && macros_.contains(std::string(textAt(s.loc(i + 1), s.kinds[i + 1])));
+        bool defined = ok && isDefined(textAt(s.loc(i + 1), s.kinds[i + 1]));
         c.active = c.parentActive && !c.taken && defined;
         if (c.active) c.taken = true;
         return ok ? i + 1 : i;
@@ -287,6 +297,18 @@ class Preprocessor {
           def.kinds.push_back(s.kinds[t]);
           def.locs.push_back(s.loc(t));
         }
+        if (!def.kinds.empty() && (def.kinds[0] == TokenKind::Identifier || isKeyword(def.kinds[0])) &&
+            textAt(def.locs[0], def.kinds[0]).starts_with("__VAMS_") && opts_.language != Language::Verilog)
+          return directiveError(def.locs[0], dirName, "the macro text cannot begin with `__VAMS_`: those names are the predefined Verilog-AMS macros (LRM 10.4)", eol);
+        if (opts_.std.starts_with("1364-"))
+          for (TokenKind k : def.kinds)
+            if (k == TokenKind::MacroQuote || k == TokenKind::MacroEscQuote || k == TokenKind::MacroPaste) {
+              diags_.report(DiagId::PpNotPortable, spanOf(s.loc(nameTok), s.kinds[nameTok]))
+                  .arg("the macro text form `\"`, `\\`\"` or ``` `` ``` (IEEE 1800-2017 22.5.1)")
+                  .arg(opts_.std)
+                  .label("this macro uses it");
+              break;
+            }
         auto prev = macros_.find(name);
         if (prev != macros_.end())
           diags_.report(DiagId::PpMacroRedefined, spanOf(s.loc(nameTok), s.kinds[nameTok]))
@@ -298,7 +320,10 @@ class Preprocessor {
         return eol;
       }
       case Directive::Undef:
-        if (needName("a macro name")) macros_.erase(std::string(textAt(s.loc(i + 1), s.kinds[i + 1])));
+        if (needName("a macro name")) {
+          auto m = macros_.find(std::string(textAt(s.loc(i + 1), s.kinds[i + 1])));
+          if (m != macros_.end() && !m->second.predefined) macros_.erase(m);   // a predefined macro stays (LRM 10.4)
+        }
         return eol;
       case Directive::Include: {
         if (!hasOperand || s.kinds[i + 1] != TokenKind::StringLiteral) {
@@ -342,7 +367,12 @@ class Preprocessor {
         std::string_view quoted = textAt(s.loc(i + 1), TokenKind::StringLiteral);
         std::string_view version = quoted.substr(1, quoted.size() >= 2 ? quoted.size() - 2 : 0);
         Language l;
-        if (languageFromKeywordsVersion(version, l)) {
+        if (opts_.std.starts_with("1364-") && keywordSetRank(version) > keywordSetRank(opts_.std)) {
+          diags_.report(DiagId::PpUnknownKeywordVersion, spanOf(s.loc(i + 1), TokenKind::StringLiteral))
+              .arg(version)
+              .label("unsupported keyword set: newer than --std=" + opts_.std)
+              .help("a tool for IEEE " + opts_.std + " has no later keyword sets (IEEE 1364-2005 19.11)");
+        } else if (languageFromKeywordsVersion(version, l)) {
           langStack_.push_back(activeLangs_);
           versionStack_.push_back(excluded_);
           activeLangs_ = langBit(l);
@@ -519,6 +549,62 @@ class Preprocessor {
     }
   }
 
+  // The text of a macro argument as written (white space inside it kept as one space).
+  std::string argText(const Seq& s, const std::vector<uint32_t>& toks) {
+    std::string r;
+    for (size_t k = 0; k < toks.size(); ++k) {
+      uint32_t at = sm_.spelling(SourceLoc{s.loc(toks[k])}).raw;
+      if (k > 0) {
+        uint32_t prev = sm_.spelling(SourceLoc{s.loc(toks[k - 1])}).raw;
+        if (at > prev + tokenLength(s.kinds[toks[k - 1]], sm_.ptr(SourceLoc{prev}))) r += ' ';
+      }
+      r += textAt(at, s.kinds[toks[k]]);
+    }
+    return r;
+  }
+  // Tokens of text made by a macro (a `" string, a `` join): a file of their own.
+  void lexText(const std::string& text, std::vector<TokenKind>& kinds, std::vector<uint32_t>& locs) {
+    FileId f = sm_.addVirtualFile("<macro text>", text);
+    const RawTokens& raw = host_.tokens(f);
+    const TokenKind* k = raw.toks.col<RawTokens::Kind>();
+    const uint32_t* off = raw.toks.col<RawTokens::Offset>();
+    uint32_t base = sm_.loc(f, 0).raw;
+    for (uint32_t i = 0; i < raw.size() && k[i] != TokenKind::Eof; ++i) {
+      kinds.push_back(k[i]);
+      locs.push_back(base + off[i]);
+    }
+  }
+  // `` joins the tokens on its two sides into one (IEEE 1800-2017 22.5.1).
+  void joinPasted(std::vector<TokenKind>& kinds, std::vector<uint32_t>& locs) {
+    std::vector<TokenKind> k2;
+    std::vector<uint32_t> l2;
+    for (size_t t = 0; t < kinds.size(); ++t) {
+      if (kinds[t] != TokenKind::MacroPaste) {
+        k2.push_back(kinds[t]);
+        l2.push_back(locs[t]);
+        continue;
+      }
+      if (k2.empty() || t + 1 >= kinds.size() || kinds[t + 1] == TokenKind::MacroPaste) continue;
+      std::string text(textAt(l2.back(), k2.back()));
+      text += textAt(locs[t + 1], kinds[t + 1]);
+      k2.pop_back();
+      l2.pop_back();
+      lexText(text, k2, l2);
+      ++t;
+    }
+    kinds.swap(k2);
+    locs.swap(l2);
+  }
+  bool isDefined(std::string_view name) const {
+    return macros_.contains(std::string(name)) || (vamsEnable_ && name == "__VAMS_ENABLE__");
+  }
+  static int keywordSetRank(std::string_view v) {
+    if (v == "1364-1995") return 1;
+    if (v == "1364-2001" || v == "1364-2001-noconfig") return 2;
+    if (v == "1364-2005") return 3;
+    return 4;   // the Verilog-AMS sets
+  }
+
   uint32_t directiveError(uint32_t loc, std::string_view name, const std::string& why, uint32_t ret) {
     diags_.report(DiagId::PpDirectiveRule, spanOf(loc, TokenKind::TickIdentifier)).arg(name).arg(why);
     return ret;
@@ -550,6 +636,12 @@ class Preprocessor {
     uint32_t tick = s.loc(i);
     std::string name(textAt(tick, TokenKind::TickIdentifier).substr(1));
     auto it = macros_.find(name);
+    if (it == macros_.end() && vamsEnable_ && name == "__VAMS_ENABLE__") {   // used as text: 1
+      FileId f = sm_.addVirtualFile("<predefined>", "`define __VAMS_ENABLE__ 1\n");
+      processFile(f, 0);
+      it = macros_.find(name);
+      it->second.predefined = true;
+    }
     if (it == macros_.end()) {
       auto b = diags_.report(DiagId::PpUndefinedMacro, spanOf(tick, TokenKind::TickIdentifier));
       b.arg(name).label("not defined at this point");
@@ -599,11 +691,41 @@ class Preprocessor {
     // Substitute parameters, then rescan the result (so nested macro calls expand).
     std::vector<TokenKind> kinds;
     std::vector<uint32_t> locs;
-    for (size_t t = 0; t < def.kinds.size(); ++t) {
-      size_t param = def.params.size();
+    auto paramOf = [&](size_t t) {
       if (def.functionLike && (def.kinds[t] == TokenKind::Identifier || isKeyword(def.kinds[t]))) {
         std::string_view txt = textAt(def.locs[t], def.kinds[t]);
-        param = static_cast<size_t>(std::find(def.params.begin(), def.params.end(), txt) - def.params.begin());
+        return static_cast<size_t>(std::find(def.params.begin(), def.params.end(), txt) - def.params.begin());
+      }
+      return def.params.size();
+    };
+    bool pasted = false;
+    for (size_t t = 0; t < def.kinds.size(); ++t) {
+      size_t param = paramOf(t);
+      if (def.kinds[t] == TokenKind::MacroQuote) {
+        // `"...`": a string literal of the text up to the closing `", formals substituted
+        // and `\`" written as \" (IEEE 1800-2017 22.5.1).
+        std::string str = "\"";
+        size_t u = t + 1;
+        for (; u < def.kinds.size() && def.kinds[u] != TokenKind::MacroQuote; ++u) {
+          if (u > t + 1) {   // the white space between two tokens of the definition
+            uint32_t prevEnd = def.locs[u - 1] + tokenLength(def.kinds[u - 1], sm_.ptr(SourceLoc{def.locs[u - 1]}));
+            if (def.locs[u] > prevEnd) str += ' ';
+          }
+          size_t pu = paramOf(u);
+          if (def.kinds[u] == TokenKind::MacroEscQuote) str += "\\\"";
+          else if (pu < def.params.size()) str += argText(s, args[pu]);
+          else str += textAt(def.locs[u], def.kinds[u]);
+        }
+        str += "\"";
+        lexText(str, kinds, locs);
+        t = u;
+        continue;
+      }
+      if (def.kinds[t] == TokenKind::MacroPaste) {
+        kinds.push_back(TokenKind::MacroPaste);
+        locs.push_back(def.locs[t]);
+        pasted = true;
+        continue;
       }
       if (param < def.params.size()) {
         for (uint32_t a : args[param]) {
@@ -615,6 +737,7 @@ class Preprocessor {
         locs.push_back(def.locs[t]);
       }
     }
+    if (pasted) joinPasted(kinds, locs);
     ExpCtx inner;
     inner.inMacro = true;
     inner.call.begin = mapLoc(tick, ctx);
@@ -648,7 +771,8 @@ class Preprocessor {
   std::map<std::string, MacroDef> macros_;   // cold: touched only at directives and macro calls
   uint8_t activeLangs_;
   uint32_t scanned_ = 0, moduleDepth_ = 0;   // insideModule()
-  bool allReserved_ = false;   // every keyword is reserved in the active language (true for Verilog-AMS)
+  bool allReserved_ = false;
+  bool vamsEnable_ = false;    // __VAMS_ENABLE__ is defined (LRM 10.5): Verilog-AMS and Verilog-A   // every keyword is reserved in the active language (true for Verilog-AMS)
   std::vector<uint8_t> langStack_;
   // The keywords an earlier 1364 version did not have are identifiers under its
   // `begin_keywords (19.11, Tables 19-2 to 19-4).

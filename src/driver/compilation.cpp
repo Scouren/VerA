@@ -98,6 +98,7 @@ void runPipeline(Compilation& c, ThreadPool* threads) {
     pp.language = c.language;
     pp.includeDirs = o.includeDirs;
     pp.defines = o.defines;
+    pp.std = o.std;
     PpHost host;
     host.tokens = rawFor;
     host.openFile = [&](const std::string& p) { return c.sm.loadFile(p).value_or(FileId()); };

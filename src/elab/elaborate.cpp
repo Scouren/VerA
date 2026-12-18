@@ -419,9 +419,21 @@ bool Elaborator::elaborate() {
     uint32_t s = instantiateModule(n, tokSym(ast.mainToken(NodeId(n))), 0, 0, 0, 0);
     topScopes.push_back(s);
   }
-  for (const auto& [name, where] : paramOverrides)
-    if (where.second != 0)
-      err(DiagId::DigParamRule, where.second).arg(name).arg("the `defparam` names no parameter of the design (IEEE 1364-2005 12.2.1)");
+  // 12.8.2: "It shall be an error if a hierarchical name in a defparam is resolved before
+  // the hierarchy is completely elaborated and that name would resolve differently once
+  // the model is completely elaborated."
+  bool movedDefparam = false;
+  for (const DefparamSeen& d : defparamsSeen) {
+    std::string now = defparamPath(d.scope, ast.lhs(NodeId(d.assign)));
+    if (now.empty() || now == d.full) continue;
+    movedDefparam = true;
+    err(DiagId::DigParamRule, ast.lhs(NodeId(d.assign))).arg(pathText(d.scope, ast.lhs(NodeId(d.assign))))
+        .arg("the defparam was resolved to `" + d.full + "` before the generate blocks were elaborated, and would resolve differently once the hierarchy is complete: to `" + now + "` (IEEE 1364-2005 12.8.2)");
+  }
+  if (!movedDefparam)
+    for (const auto& [name, where] : paramOverrides)
+      if (where.second != 0)
+        err(DiagId::DigParamRule, where.second).arg(name).arg("the `defparam` names no parameter of the design (IEEE 1364-2005 12.2.1)");
   // 19.8: it is an error if some modules have a `timescale and others do not.
   {
     uint32_t with = kNone32, without = kNone32;
@@ -557,34 +569,42 @@ uint32_t Elaborator::instantiateModule(uint32_t moduleNode, Symbol instName, uin
   return scope;
 }
 
+std::string Elaborator::defparamPath(uint32_t scope, uint32_t target) {
+  std::vector<PathComp> comps;
+  flattenPath(target, comps);
+  if (comps.empty()) return {};
+  std::string path = pathText(scope, target);
+  // 12.5: the first component is looked up from this scope upward: a name declared in a
+  // scope (a generate block, an instance) or the name of a scope on the way up; failing
+  // that, a top-level module. Otherwise the path leads down from this scope.
+  Symbol first = tokSym(comps[0].tok);
+  Symbol firstIndexed = strings.intern(path.substr(0, path.find('.')));
+  std::string base = scopes[scope].path;
+  bool found = false;
+  for (uint32_t s = scope; s != kNone32 && s != 0 && !found; s = scopes[s].parent) {
+    if (s != scope && (scopes[s].names.count(first.v) || scopes[s].names.count(firstIndexed.v))) {
+      base = scopes[s].path;
+      found = true;
+    } else if (s == scope && scopes[s].names.count(first.v) && scopes[s].names.at(first.v).kind == Entity::Scope) {
+      found = true;   // a scope declared here (an instance, a generate block): the path leads down
+    } else if (scopes[s].name == first || scopes[s].name == firstIndexed) {
+      base = scopes[s].parent == 0 || scopes[s].parent == kNone32 ? std::string() : scopes[scopes[s].parent].path;
+      found = true;
+    }
+  }
+  if (!found && pendingTops.count(first.v)) base.clear();
+  return base.empty() ? path : base + "." + path;
+}
+
 void Elaborator::registerDefparams(uint32_t scope, std::span<const uint32_t> items) {
   for (uint32_t child : items) {
     uint32_t n = unwrap(child);
     if (kind(n) != NodeKind::Defparam) continue;
     for (uint32_t a : ast.list(NodeId(n))) {
       uint32_t target = ast.lhs(NodeId(a));
-      std::vector<PathComp> comps;
-      flattenPath(target, comps);
-      if (comps.empty()) continue;
+      std::string full = defparamPath(scope, target);
+      if (full.empty()) continue;
       std::string path = pathText(scope, target);
-      // 12.5: the first component is looked up from this scope upward: a name declared in a
-      // scope (a generate block, an instance) or the name of a scope on the way up; failing
-      // that, a top-level module. Otherwise the path leads down from this scope.
-      Symbol first = tokSym(comps[0].tok);
-      Symbol firstIndexed = strings.intern(path.substr(0, path.find('.')));
-      std::string base = scopes[scope].path;
-      bool found = false;
-      for (uint32_t s = scope; s != kNone32 && s != 0 && !found; s = scopes[s].parent) {
-        if (s != scope && (scopes[s].names.count(first.v) || scopes[s].names.count(firstIndexed.v))) {
-          base = scopes[s].path;
-          found = true;
-        } else if (scopes[s].name == first || scopes[s].name == firstIndexed) {
-          base = scopes[s].parent == 0 || scopes[s].parent == kNone32 ? std::string() : scopes[scopes[s].parent].path;
-          found = true;
-        }
-      }
-      if (!found && pendingTops.count(first.v)) base.clear();
-      std::string full = base.empty() ? path : base + "." + path;
       // 12.2.1: a defparam in or under a generate block or an element of an array of
       // instances changes parameters inside that hierarchy only.
       bool outside = false;
@@ -598,6 +618,7 @@ void Elaborator::registerDefparams(uint32_t scope, std::span<const uint32_t> ite
         continue;
       }
       paramOverrides[full] = {scope, a};
+      defparamsSeen.push_back(DefparamSeen{scope, a, full});
     }
   }
 }

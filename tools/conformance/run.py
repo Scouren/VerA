@@ -82,7 +82,7 @@ META = {"lrm", "inherited", "lrm-reject", "inherited-reject", "neighbour",
 # The `//@` lines conform.c knows. Only `files` has a vamsc equivalent.
 AT_KNOWN = {"files", "libmap", "liblist", "std", "protect-keys", "negative-timing"}
 # `//@` keys that become vamsc options (at_options); the others are reported unmapped.
-AT_MAPPED = {"negative-timing", "libmap", "liblist"}
+AT_MAPPED = {"negative-timing", "libmap", "liblist", "std"}
 
 
 def at_options(path):
@@ -99,7 +99,14 @@ def at_options(path):
             opts.append("--libmap=" + os.path.join(os.path.dirname(path), parts[1]))
         elif parts and parts[0] == "liblist":
             opts += ["--liblist=" + lib for lib in parts[1:]]
+        elif parts and parts[0] == "std" and len(parts) > 1:
+            opts.append("--std=" + parts[1])
     return opts
+
+
+def std_options(path):
+    """`//@ std`, for every language (the others are Verilog options)."""
+    return [o for o in at_options(path) if o.startswith("--std=")]
 
 # Suite language (the directory under tests/) -> vamsc's -x.  Annex E
 # (tests/spice) is Verilog-AMS's SPICE compatibility and is judged in a
@@ -593,6 +600,10 @@ class Runner:
             return ([self.vamsc, "-x", "verilog", "-I", self.include, "-I", d,
                      "--error-format=json", "--color=never", "-j", "1", "--run", "--stop-after=elab"] + at_options(path) + [path]
                     + [os.path.join(d, f) for f in files])
+        if std_options(path):   # an IEEE 1364 standard: the design is Verilog, run as one
+            return ([self.vamsc, "-x", XLANG[lang], "-I", self.include, "-I", d,
+                     "--error-format=json", "--color=never", "-j", "1", "--run", "--stop-after=elab"] + std_options(path) + [path]
+                    + [os.path.join(d, f) for f in files])
         return ([self.vamsc, "-x", XLANG[lang], "-I", self.include, "-I", d, "-I", self.stdlib,
                  "--error-format=json", "--color=never", "--verify-each", "-j", "1", path]
                 + [os.path.join(d, f) for f in files])
@@ -685,7 +696,7 @@ class Runner:
         argv = self.base_argv(path, lang, files)
         status, _, err = self.spawn(argv, work)
         o = self.classify(status, err, argv)
-        if o.kind == "accepted" and self.emit and lang != "verilog":
+        if o.kind == "accepted" and self.emit and lang != "verilog" and not std_options(path):
             # The check above stops before code generation. Legal input must
             # also get through the back end, so build a library from it.
             eargv = argv + ["--emit=lib", "-O0", "-o", os.path.join(work, "libfixture.a")]
@@ -732,7 +743,7 @@ class Runner:
                     except OSError:
                         pass
         argv = ([self.vamsc, "-x", XLANG[lang], "-I", self.include, "-I", d, "-I", self.stdlib,
-                 "--color=never", "-j", "1", "--run"] + (at_options(path) if lang == "verilog" else []) + [path]
+                 "--color=never", "-j", "1", "--run"] + (at_options(path) if lang == "verilog" else std_options(path)) + [path]
                 + [os.path.join(d, f) for f in files])
         if self.via == "exe" and lang != "verilog":
             # --via=exe: the same testbench through machine code. `vamsc --emit=exe` of a

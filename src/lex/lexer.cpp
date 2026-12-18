@@ -268,6 +268,23 @@ void lex(const SourceManager& sm, FileId file, const LexOptions& options, DiagSi
           if (std::string_view(start, static_cast<size_t>(p - start)) == "`timescale") p = lineEnd(p);
           continue;
         }
+        if (*start == '`') {   // the macro text forms `" `\`" `` (IEEE 1800-2017 22.5.1; src/pp)
+          if (p[1] == '"') {
+            p += 2;
+            add(TokenKind::MacroQuote, start);
+            continue;
+          }
+          if (p[1] == '`') {
+            p += 2;
+            add(TokenKind::MacroPaste, start);
+            continue;
+          }
+          if (p[1] == '\\' && p[2] == '`' && p[3] == '"') {
+            p += 4;
+            add(TokenKind::MacroEscQuote, start);
+            continue;
+          }
+        }
         break;   // lone ` or $: invalid character
       case CC_Backslash:
         if (p[1] == '\n' || (p[1] == '\r' && p[2] == '\n')) {   // line continuation (macro bodies)

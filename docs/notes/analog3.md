@@ -139,3 +139,18 @@ Branch `analog3` took over the areas of lang-analog, analog-hier and mixed (thei
   renamed like any name, so a net aliased to a top port reads that port's flow.
   Not done: a whole local vector joined to a scalar node, re-resolution on a psweep of a
   parameter the path depends on.
+
+## Legality rules added in M8
+
+`$fopen` type outside table 9-24, `$limit` with a numeric algorithm or too few arguments
+for pnjlim (4) / fetlim (3), `$discontinuity` degree not a constant integer >= -1,
+`$bound_step` negative, `ddx` with respect to a two-node potential, `final_step()` /
+`initial_step()` with empty parentheses (VA0622, VA0309); a real file descriptor, a real
+`$clog2` argument (VA0308); `$realtime` in the analog context, a declaration in an
+unnamed block, a null statement executed unconditionally, a parameter that hides an
+access function (`parameter real V` then `V(p)`), reading the potential and the flow of
+one probe branch (LRM 5.4.2; checked only in a module without other errors) (VA0318);
+an upper-case scan conversion (VA0604); an analog function without formals, with an
+untyped formal, or with a named block (VA0614); a branch from a net to itself (VA0306);
+an untyped parameter with a string default (VA0308). `tests/backend/point_calln.va`
+reads `$abstime` where it read `$realtime`.

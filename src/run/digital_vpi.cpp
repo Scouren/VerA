@@ -3859,8 +3859,16 @@ struct Sim::VpiHost final : vpi::Host {
         }
         return 1;
       }
-      case vpiReset:
-        return fail("VPI-CONTROL", "vpi_control: " + std::to_string(op) + " is not supported by the digital simulator") ? 1 : 0;
+      case vpiReset: {   // 12.36: stop_value, reset_value, diagnostic_level, as $reset (IEEE 1364-2005 C.7)
+        int32_t stopValue = va_arg(ap, int32_t), resetValue = va_arg(ap, int32_t), diag = va_arg(ap, int32_t);
+        (void)stopValue, (void)resetValue, (void)diag;   // no interactive mode: processing begins again at once
+        if (s.program || V().composite())   // only `vamsc --run` of a digital design starts its run again (simulateDigital)
+          return fail("VPI-CONTROL", "vpi_control: vpiReset restarts only a digital `vamsc --run` (not a compiled program or a mixed-signal run)") ? 1 : 0;
+        V().resetRequested = true;
+        s.finished = true;   // every scheduled event is cancelled
+        s.sched.stop();
+        return 1;
+      }
       default:
         return fail("VPI-CONTROL", "vpi_control: " + std::to_string(op) + " is not an operation") ? 1 : 0;
     }
@@ -3961,6 +3969,18 @@ uint32_t Sim::vpiTaskSite(uint32_t scope, uint32_t node, uint32_t index, uint32_
 void Sim::vpiEndOfCompile() {
   Vpi& v = Vpi::get();
   v.attach(vpi);
+  if (v.restarting) {   // after vpiReset: the callbacks on objects again, on this run's design
+    v.restarting = false;
+    for (size_t i = 0; i < v.callbackCount(); ++i) {
+      vpi::Callback* cb = v.callback(static_cast<uint32_t>(i));
+      if (!cb || cb->removed) continue;
+      int32_t r = cb->data.reason;
+      if (r == cbValueChange || r == cbStmt || r == cbForce || r == cbRelease || r == cbAssign || r == cbDeassign || r == cbDisable) vpi->addCallback(*cb);
+    }
+    v.clearError();
+    for (VpiHost::Site& st : vpi->sites) st.compiled = true;
+    return;
+  }
   // compiletf: once per call of a system task or function in the elaborated design (27.34).
   for (uint32_t i = 0; i < vpi->sites.size(); ++i) {
     VpiHost::Site& st = vpi->sites[i];
@@ -3987,11 +4007,16 @@ void Sim::vpiRunError(uint32_t node, const std::string& what) {
 }
 
 void Sim::vpiStartOfSimulation() {
+  if (Vpi::get().resetRequested) {   // a run after vpiReset: the simulation started once
+    Vpi::get().resetRequested = false;
+    return;
+  }
   Vpi::get().fireReason(cbStartOfSimulation);
   if (Vpi::get().endRequested) finished = true;
 }
 
 void Sim::vpiEndOfSimulation() {
+  if (Vpi::get().resetRequested) return;   // vpiReset: the run goes on in a new one
   std::fflush(stdout);
   Vpi::get().fireReason(cbEndOfSimulation);
   std::fflush(stdout);

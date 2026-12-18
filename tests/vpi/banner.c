@@ -26,7 +26,7 @@ static PLI_INT32 on_converge(p_cb_data d) {
 }
 static PLI_INT32 on_point(p_cb_data d) {
   s_vpi_analog_value v;
-  vpiHandle out = vpi_handle_by_name("ramp.out", NULL);
+  vpiHandle out = potential_of("ramp");   /* V(out) */
   (void)d;
   ++points;
   v.format = vpiRealVal;

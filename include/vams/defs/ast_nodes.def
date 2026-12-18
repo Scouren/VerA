@@ -113,7 +113,8 @@ NODE(DelayStmt,         "delay-stmt", N,  N,  false, lang::Digital)  // #lhs rhs
 NODE(EventStmt,         "event-stmt", N,  N,  false, lang::All)      // @... statement: lhs = EventControl; rhs = statement
 NODE(Wait,              "wait",       N,  N,  false, lang::Digital)  // lhs = condition; rhs = statement
 NODE(EventTrigger,      "trigger",    N,  X,  false, lang::Digital)  // -> lhs
-NODE(Disable,           "disable",    N,  X,  false, lang::Digital)  // lhs = task or block name
+NODE(Disable,           "disable",    N,  X,  false, lang::All)      // lhs = task or block name (analog: only under an event control, LRM A.6.4)
+NODE(Jump,              "jump",       N,  X,  true,  lang::Analog)   // main = `break` | `continue` | `return` (LRM 5.11); lhs = the returned value (0: none)
 NODE(ProcAssign,        "proc-assign",N,  N,  false, lang::Digital)  // procedural continuous `assign lhs = rhs`
 NODE(Deassign,          "deassign",   N,  X,  false, lang::Digital)
 NODE(Force,             "force",      N,  N,  false, lang::Digital)

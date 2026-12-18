@@ -509,6 +509,7 @@ class Analyzer {
       TK k = c_.ts.kind(ast_.mainToken(cn));
       if (k == TK::KwAnalog) analog = true;
       else if (k == TK::KwInteger) rtype = Type::Integer;
+      else if (k == TK::KwString) rtype = Type::String;   // LRM A.2.6 analog_function_type
       else if (k != TK::KwReal) unimplemented(cn);
     }
     if (!analog) {   // a digital function: the digital track's
@@ -578,7 +579,14 @@ class Analyzer {
     Ctx c;
     c.mode = Ctx::Analog;
     c.function = fi;
+    std::vector<JumpTarget> outer = std::move(jumps_);
+    jumps_.assign(1, JumpTarget{JumpTarget::Function, Symbol()});
     if (!children.empty()) m_.functions[fi].body = stmt(NodeId(children.back()), c);
+    if (uint32_t r = jumps_.front().flag; r != kNone32 && !children.empty()) {   // `return`: reset at the entry
+      resolvedFlags_.insert(r);
+      m_.functions[fi].body = blockOf({setFlag(r, 0, n).v, m_.functions[fi].body.v}, n);
+    }
+    jumps_ = std::move(outer);
     m_.functions[fi].numVars = static_cast<uint32_t>(m_.vars.size()) - m_.functions[fi].firstVar;
     leaveScope(mark);
     declare(m_.functions[fi].name, Entity{Entity::Function, fi, nameTok}, "function");
@@ -2760,6 +2768,9 @@ class Analyzer {
           if (ast_.kind(unwrap(NodeId(s))) == NodeKind::Label) named = true, blockName = sym(ast_.mainToken(unwrap(NodeId(s))));
         if (named && c.function != kNone32 && c.mode == Ctx::Analog)   // LRM 4.7.1: an analog function has no named blocks
           c_.diags.report(DiagId::SemaFunctionScope, span(n)).arg("a named block").arg(text(ast_.mainToken(n))).label("not allowed in the body of an analog function");
+        if (named) jumps_.push_back(JumpTarget{JumpTarget::Block, blockName});
+        size_t blockLevel = jumps_.size();
+        uint32_t blockFlag = kNone32;
         for (uint32_t s : ast_.list(n)) {
           NodeId child = unwrap(NodeId(s));
           if (ast_.kind(child) == NodeKind::Label) continue;   // a block's name has no effect here
@@ -2784,6 +2795,15 @@ class Analyzer {
           }
         }
         leaveScope(mark);
+        if (named) {
+          blockFlag = jumps_[blockLevel - 1].flag;
+          jumps_.resize(blockLevel - 1);
+        }
+        ids = guardSeq(std::move(ids), n);
+        if (named && blockFlag != kNone32) {   // `disable` of this block: reset at its entry
+          resolvedFlags_.insert(blockFlag);
+          ids.insert(ids.begin(), setFlag(blockFlag, 0, n).v);
+        }
         return blockOf(ids, n);
       }
       case NodeKind::While:
@@ -2884,6 +2904,10 @@ class Analyzer {
         return taskEnable(n, c);
       case NodeKind::EventStmt:
         return analogEvent(n, c);
+      case NodeKind::Jump:
+        return jumpStmt(n, c);
+      case NodeKind::Disable:
+        return disableStmt(n, c);
       default:
         unimplemented(n);
         return addStmt(HStmtKind::Error, 0, 0, 0, n);
@@ -3007,8 +3031,13 @@ class Analyzer {
         HExprId cond = expr(ast_.lhsNode(n), c);
         if (!isError(cond)) numeric(cond);
         Ctx inner = loopCtx(c, n);
+        jumps_.push_back(JumpTarget{JumpTarget::Loop, Symbol()});
         HStmtId body = stmt(ast_.rhsNode(n), inner);
-        return isError(cond) ? addStmt(HStmtKind::Error, 0, 0, 0, n) : addStmt(HStmtKind::While, cond.v, body.v, 0, n);
+        JumpTarget t = jumps_.back();
+        jumps_.pop_back();
+        if (isError(cond)) return addStmt(HStmtKind::Error, 0, 0, 0, n);
+        std::vector<uint32_t> loop = jumpLoop(cond, body, kNone32, t, n);
+        return loop.size() == 1 ? HStmtId(loop[0]) : blockOf(loop, n);
       }
       case NodeKind::For: {   // for (init; cond; step) body  ==  init; while (cond) begin body; step; end
         std::span<const uint32_t> parts = ast_.list(n);
@@ -3018,16 +3047,23 @@ class Analyzer {
         HExprId cond = expr(NodeId(parts[1]), c);
         if (!isError(cond)) numeric(cond);
         Ctx inner = loopCtx(c, n);
+        jumps_.push_back(JumpTarget{JumpTarget::Loop, Symbol()});
         HStmtId body = stmt(NodeId(parts[3]), inner);
+        JumpTarget t = jumps_.back();
+        jumps_.pop_back();
         HStmtId step = stmt(NodeId(parts[2]), inner);
         if (isError(cond)) return addStmt(HStmtKind::Error, 0, 0, 0, n);
-        HStmtId loop = addStmt(HStmtKind::While, cond.v, blockOf({body.v, step.v}, n).v, 0, n);
-        return blockOf({init.v, loop.v}, n);
+        std::vector<uint32_t> loop = jumpLoop(cond, body, step.v, t, n);
+        loop.insert(loop.begin(), init.v);
+        return blockOf(loop, n);
       }
       case NodeKind::Repeat: {   // repeat (n) body: the count is evaluated once
         HExprId count = toInt(expr(ast_.lhsNode(n), c));
         Ctx inner = loopCtx(c, n);
+        jumps_.push_back(JumpTarget{JumpTarget::Loop, Symbol()});
         HStmtId body = stmt(ast_.rhsNode(n), inner);
+        JumpTarget t = jumps_.back();
+        jumps_.pop_back();
         if (isError(count)) return addStmt(HStmtKind::Error, 0, 0, 0, n);
         uint32_t counter = hiddenVar(Type::Integer, n, c.function);
         HStmtId init = addStmt(HStmtKind::Assign, counter, count.v, 0, n);
@@ -3035,8 +3071,9 @@ class Analyzer {
         HExprId cond = add(HOp::CmpGt, Type::Integer, left.v, intImm(0, n).v, n);
         HExprId less = add(HOp::Sub, Type::Integer, add(HOp::VarRef, Type::Integer, counter, 0, n).v, intImm(1, n).v, n);
         HStmtId dec = addStmt(HStmtKind::Assign, counter, less.v, 0, n);
-        HStmtId loop = addStmt(HStmtKind::While, cond.v, blockOf({body.v, dec.v}, n).v, 0, n);
-        return blockOf({init.v, loop.v}, n);
+        std::vector<uint32_t> loop = jumpLoop(cond, body, dec.v, t, n);
+        loop.insert(loop.begin(), init.v);
+        return blockOf(loop, n);
       }
       default:
         return caseStmt(n, c);
@@ -3050,6 +3087,170 @@ class Analyzer {
     m_.extra.insert(m_.extra.end(), ids.begin(), ids.end());
     return addStmt(HStmtKind::Block, x, 0, 0, n);
   }
+  // ---- jump statements (LRM 5.11) and analog `disable` (LRM 5.3, A.6.4) ----------------
+  // A jump sets a hidden flag (an integer the jump assigns 1; `jumpSets_` are those
+  // assignments). Every statement that follows one that may set a pending flag, up to the
+  // jump's target, runs under `if (!flag)`; a loop also stops on it. A flag is reset where
+  // its target starts (a loop before it, `continue` at each iteration, a named block at its
+  // entry, `return` at the function's entry) and is resolved (no longer guards anything)
+  // once its target is built. Plain HIR: the interpreter and compiled code run the same.
+  struct JumpTarget {
+    enum Kind : uint8_t { Loop, GenLoop, Block, Function } kind;
+    Symbol name;               // Block: its name
+    uint32_t brk = kNone32;    // Loop: the flag of `break`
+    uint32_t cont = kNone32;   // Loop: the flag of `continue`
+    uint32_t flag = kNone32;   // Block: of `disable`; Function: of `return`
+  };
+  std::vector<JumpTarget> jumps_;
+  std::unordered_set<uint32_t> jumpSets_, resolvedFlags_, genLoopJumpReported_;
+  void pendingJumps(uint32_t s, std::vector<uint32_t>& out) const {
+    switch (m_.stmts.at<HModule::SKind>(s)) {
+      case HStmtKind::Block: {
+        uint32_t x = m_.stmts.at<HModule::SA>(s);
+        for (uint32_t i = 0; i < m_.extra[x]; ++i) pendingJumps(m_.extra[x + 1 + i], out);
+        return;
+      }
+      case HStmtKind::If:
+        pendingJumps(m_.stmts.at<HModule::SB>(s), out);
+        if (uint32_t e = m_.stmts.at<HModule::SC>(s); e != kNone32) pendingJumps(e, out);
+        return;
+      case HStmtKind::While:
+      case HStmtKind::Event: pendingJumps(m_.stmts.at<HModule::SB>(s), out); return;
+      case HStmtKind::Assign:
+        if (jumpSets_.count(s)) {
+          uint32_t v = m_.stmts.at<HModule::SA>(s);
+          if (!resolvedFlags_.count(v) && std::find(out.begin(), out.end(), v) == out.end()) out.push_back(v);
+        }
+        return;
+      default: return;
+    }
+  }
+  HExprId anyFlag(const std::vector<uint32_t>& flags, NodeId n) {
+    HExprId any;
+    for (uint32_t f : flags) {
+      HExprId r = add(HOp::VarRef, Type::Integer, f, 0, n);
+      any = any.valid() ? add(HOp::LogOr, Type::Integer, any.v, r.v, n) : r;
+    }
+    return any;
+  }
+  // The statements of a sequence, each after one that may jump guarded by the flags.
+  std::vector<uint32_t> guardSeq(std::vector<uint32_t> ids, NodeId n, uint32_t exclude = kNone32) {
+    if (jumpSets_.empty()) return ids;
+    for (size_t i = 0; i + 1 < ids.size(); ++i) {
+      std::vector<uint32_t> p;
+      pendingJumps(ids[i], p);
+      std::erase(p, exclude);
+      if (p.empty()) continue;
+      std::vector<uint32_t> rest = guardSeq(std::vector<uint32_t>(ids.begin() + static_cast<ptrdiff_t>(i) + 1, ids.end()), n, exclude);
+      HExprId notAny = add(HOp::LogNot, Type::Integer, anyFlag(p, n).v, 0, n);
+      ids.resize(i + 1);
+      ids.push_back(addStmt(HStmtKind::If, notAny.v, blockOf(rest, n).v, kNone32, n).v);
+      break;
+    }
+    return ids;
+  }
+  HStmtId setFlag(uint32_t flag, int32_t v, NodeId n) {
+    HStmtId s = addStmt(HStmtKind::Assign, flag, intImm(v, n).v, 0, n);
+    if (v) jumpSets_.insert(s.v);
+    return s;
+  }
+  // A loop: `while (cond) body` (`step` runs after body unless a break, also after a
+  // continue). Returns the statements: the flag resets and the loop.
+  std::vector<uint32_t> jumpLoop(HExprId cond, HStmtId body, uint32_t step, const JumpTarget& t, NodeId n) {
+    std::vector<uint32_t> inner;
+    if (t.cont != kNone32) inner.push_back(setFlag(t.cont, 0, n).v);
+    inner.push_back(body.v);
+    if (step != kNone32) inner.push_back(step);
+    inner = guardSeq(inner, n, t.cont);
+    if (t.brk != kNone32) resolvedFlags_.insert(t.brk);
+    if (t.cont != kNone32) resolvedFlags_.insert(t.cont);
+    std::vector<uint32_t> p;
+    pendingJumps(body.v, p);
+    if (t.brk != kNone32) p.push_back(t.brk);
+    if (!p.empty()) cond = add(HOp::LogAnd, Type::Integer, add(HOp::LogNot, Type::Integer, anyFlag(p, n).v, 0, n).v, cond.v, n);
+    std::vector<uint32_t> out;
+    if (t.brk != kNone32) out.push_back(setFlag(t.brk, 0, n).v);
+    out.push_back(addStmt(HStmtKind::While, cond.v, inner.size() == 1 ? inner[0] : blockOf(inner, n).v, 0, n).v);
+    return out;
+  }
+  HStmtId jumpStmt(NodeId n, Ctx& c) {
+    uint32_t tok = ast_.mainToken(n);
+    std::string_view w = text(tok);
+    auto err = [&] { return addStmt(HStmtKind::Error, 0, 0, 0, n); };
+    if (c.mode != Ctx::Analog) {
+      c_.diags.report(DiagId::SemaWrongContext, DiagSpan::token(tok)).arg("a `" + std::string(w) + "` statement").arg("a digital process");
+      return err();
+    }
+    if (w == "return") {
+      if (c.function == kNone32 || jumps_.empty() || jumps_.front().kind != JumpTarget::Function) {
+        c_.diags.report(DiagId::SemaWrongContext, DiagSpan::token(tok)).arg("a `return` statement").arg("an analog block").note("`return` ends an analog function (LRM 5.11)");
+        if (ast_.lhs(n)) expr(ast_.lhsNode(n), c);
+        return err();
+      }
+      const HFunction& f = m_.functions[c.function];
+      if (!ast_.lhs(n)) {
+        c_.diags.report(DiagId::SemaWrongContext, DiagSpan::token(tok)).arg("a `return` without a value").arg("analog function `" + str(f.name) + "`")
+            .note("in a function returning a value, the return statement shall have an expression of the correct type (LRM 5.11)");
+        return err();
+      }
+      HExprId v = expr(ast_.lhsNode(n), c);
+      if (isError(v)) return err();
+      if (f.type == Type::String ? m_.type(v) != Type::String : m_.type(v) == Type::String) {
+        c_.diags.report(DiagId::SemaTypeMismatch, span(ast_.lhsNode(n))).arg(aType(f.type)).arg(aType(m_.type(v))).label("the value `return` gives analog function `" + str(f.name) + "`");
+        return err();
+      }
+      v = toType(v, f.type);
+      if (isError(v) || f.result == kNone32) return err();
+      JumpTarget& t = jumps_.front();
+      if (t.flag == kNone32) t.flag = hiddenVar(Type::Integer, n, c.function);
+      return blockOf({addStmt(HStmtKind::Assign, f.result, v.v, 0, n).v, setFlag(t.flag, 1, n).v}, n);
+    }
+    // break / continue: the innermost loop (LRM 5.11), which shall not be an analog for
+    JumpTarget* loop = nullptr;
+    for (size_t i = jumps_.size(); i-- > 0;)
+      if (jumps_[i].kind == JumpTarget::Loop || jumps_[i].kind == JumpTarget::GenLoop) {
+        loop = &jumps_[i];
+        break;
+      }
+    if (!loop) {
+      c_.diags.report(DiagId::SemaWrongContext, DiagSpan::token(tok)).arg("a `" + std::string(w) + "` statement").arg("code outside a loop")
+          .note("the continue and break statements can only be used in a loop (LRM 5.11)");
+      return err();
+    }
+    if (loop->kind == JumpTarget::GenLoop) {
+      if (!genLoopJumpReported_.insert(tok).second) return err();   // once, not per unrolled iteration
+      c_.diags.report(DiagId::SemaWrongContext, DiagSpan::token(tok)).arg("a `" + std::string(w) + "` statement").arg("an analog for loop (a loop over a genvar)")
+          .note("the continue and break statements cannot be used inside an analog for loop (LRM 5.11)");
+      return err();
+    }
+    uint32_t& flag = w == "break" ? loop->brk : loop->cont;
+    if (flag == kNone32) flag = hiddenVar(Type::Integer, n, c.function);
+    return setFlag(flag, 1, n);
+  }
+  HStmtId disableStmt(NodeId n, Ctx& c) {
+    uint32_t tok = ast_.mainToken(n);
+    auto err = [&] { return addStmt(HStmtKind::Error, 0, 0, 0, n); };
+    if (c.mode != Ctx::Analog) {
+      unimplemented(n);
+      return err();
+    }
+    if (c.eventTok == 0) {   // LRM A.6.4: disable is an analog_event_statement only
+      c_.diags.report(DiagId::SemaWrongContext, DiagSpan::token(tok)).arg("a `disable` statement").arg("an analog statement that is not event-controlled")
+          .note("in analog behaviour `disable` is only an event-controlled statement: `@(event) disable name;` (LRM A.6.4)");
+      return err();
+    }
+    NodeId target = unwrap(ast_.lhsNode(n));
+    Symbol name = ast_.kind(target) == NodeKind::Ident ? sym(ast_.mainToken(target)) : Symbol();
+    for (size_t i = jumps_.size(); name.valid() && i-- > 0;)
+      if (jumps_[i].kind == JumpTarget::Block && jumps_[i].name == name) {
+        if (jumps_[i].flag == kNone32) jumps_[i].flag = hiddenVar(Type::Integer, n, c.function);
+        return setFlag(jumps_[i].flag, 1, n);
+      }
+    c_.diags.report(DiagId::SemaWrongContext, span(target)).arg("`disable` of something that names no enclosing named block").arg("analog behaviour")
+        .note("`disable` names a named block (`begin : name`) that contains it (LRM 5.3, IEEE 1364-2005 10.3)");
+    return err();
+  }
+
   // The body of a loop runs a number of times only known at run time: it is conditional
   // code as far as analog operators and event controls are concerned (LRM 5.8.1).
   Ctx loopCtx(const Ctx& c, NodeId n) {
@@ -3744,6 +3945,7 @@ class Analyzer {
     Genvar& gv = genvars_[g];
     gv.bound = true;
     bool ok = true;
+    jumps_.push_back(JumpTarget{JumpTarget::GenLoop, Symbol()});
     for (int iterations = 0;; ++iterations) {
       gv.value = value;
       int64_t more;
@@ -3766,7 +3968,8 @@ class Analyzer {
       value = next;
     }
     genvars_[g].bound = false;
-    return ok ? blockOf(ids, n) : err();
+    jumps_.pop_back();
+    return ok ? blockOf(guardSeq(std::move(ids), n), n) : err();
   }
 
   // ---- declarations -------------------------------------------------------------------------

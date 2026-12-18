@@ -118,18 +118,10 @@ error[VA0207]: a `force` statement is not part of Verilog-A
    |
    = help: compile with `-x verilog` or `-x verilog-ams`, or give the file the matching extension (.v, .va, .vams)
 
-error[VA0207]: a `disable` statement is not part of Verilog-A
-  --> tests/parser/digital_in_verilog_a.va:31:5
-   |
-31 |     disable m;                        //~ ERROR VA0207
-   |     ^^^^^^^ this file is being compiled as Verilog-A
-   |
-   = help: compile with `-x verilog` or `-x verilog-ams`, or give the file the matching extension (.v, .va, .vams)
-
 error[VA0207]: a user-defined primitive is not part of Verilog-A
-  --> tests/parser/digital_in_verilog_a.va:34:1
+  --> tests/parser/digital_in_verilog_a.va:33:1
    |
-34 | primitive p (o, i);                   //~ ERROR VA0207
+33 | primitive p (o, i);                   //~ ERROR VA0207
    | ^^^^^^^^^ this file is being compiled as Verilog-A
    |
    = help: compile with `-x verilog` or `-x verilog-ams`, or give the file the matching extension (.v, .va, .vams)

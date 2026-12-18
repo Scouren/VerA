@@ -1,0 +1,51 @@
+//@ args: --run
+// Jump statements (LRM 5.11) and analog `disable` (LRM 5.3, A.6.4): break, continue, return
+// and `@(event) disable name` are hidden flags that guard what follows up to the target.
+//! print none
+//! analysis tran
+//! time 0, 1n
+`include "disciplines.vams"
+module jumps(p);
+  inout p;
+  electrical p;
+  integer i, j, s, n, m;
+  real x;
+  genvar k;
+  analog function integer firstOver;
+    input lim;
+    integer lim, q;
+    begin
+      firstOver = -1;
+      for (q = 0; q < 100; q = q + 1)
+        if (q * q > lim) return q;
+    end
+  endfunction
+  analog begin
+    s = 0;
+    for (i = 0; i < 10; i = i + 1) begin
+      if (i == 2) continue;
+      if (i == 5) break;
+      s = s + i;
+    end
+    j = 0;
+    while (1) begin
+      j = j + 1;
+      if (j >= 3) break;
+    end
+    n = 0;
+    m = 0;
+    for (k = 0; k < 3; k = k + 1) begin : it
+      n = n + 1;
+      @(initial_step) disable it;
+      m = m + 1;
+    end
+    x = 1.0;
+    begin : seg
+      x = x + 10.0;
+      @(initial_step) disable seg;
+      x = x + 100.0;
+    end
+    $strobe("t=%g s=%0d i=%0d j=%0d n=%0d m=%0d x=%g f=%0d", $abstime, s, i, j, n, m, x, firstOver(50));
+    I(p) <+ V(p);
+  end
+endmodule

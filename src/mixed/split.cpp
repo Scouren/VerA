@@ -778,8 +778,7 @@ struct Splitter {
       case NodeKind::ProcAssign:
       case NodeKind::Deassign:
       case NodeKind::Force:
-      case NodeKind::Release:
-      case NodeKind::Disable:
+      case NodeKind::Release:   // `disable` is an analog event statement (LRM A.6.4): sema's rule
         rule(n, std::string("a digital statement (`") + std::string(info(k).dumpName) + "`) is not allowed in an analog block (LRM 5.2, Annex C)");
         return;
       case NodeKind::Call:

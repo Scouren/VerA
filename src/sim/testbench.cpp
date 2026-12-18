@@ -136,7 +136,7 @@ bool harnessOnly(std::string_view kw) {
 // Directives of the vocabulary that assert something about the model and that the
 // runner cannot check yet.
 bool notImplemented(std::string_view kw) {
-  static constexpr std::string_view kLater[] = {"discipline-resolution", "display", "noise", "acstim", "acdyn", "qsite", "seed", "meta", "abstol", "limit"};
+  static constexpr std::string_view kLater[] = {"discipline-resolution", "display", "noise", "qsite", "seed", "meta", "abstol", "limit"};
   for (std::string_view k : kLater)
     if (k == kw) return true;
   return false;
@@ -230,6 +230,50 @@ std::expected<Testbench, TbError> parseTestbench(std::string_view source) {
         tb.sweeps.push_back(std::move(b));
       } else {
         tb.waves.push_back(std::move(b));
+      }
+    } else if (kw == "frequencies") {
+      if (!parseList(rest, tb.frequencies, why)) return fail("`frequencies`: " + why);
+      for (double f : tb.frequencies)
+        if (!std::isfinite(f) || f < 0) return fail("`frequencies`: a frequency is finite and not negative");
+    } else if (kw == "acdyn" || kw == "acstim") {
+      // acdyn (row,col) f=F re=R im=I [tol=T];  acstim (row,col) [name=N] [mag=M] [phase=P]
+      TbAcRow a;
+      a.line = lineNo;
+      a.text = std::string(rest);
+      if (!rest.starts_with("(")) return fail("`" + std::string(kw) + "`: expected `(row,col)`");
+      size_t close = rest.find(')'), comma = rest.find(',');
+      if (close == std::string_view::npos || comma == std::string_view::npos || comma > close) return fail("`" + std::string(kw) + "`: expected `(row,col)`");
+      a.row = std::string(trim(rest.substr(1, comma - 1)));
+      a.col = std::string(trim(rest.substr(comma + 1, close - comma - 1)));
+      a.head = std::string(rest.substr(0, close + 1));
+      bool f = false, re = false, im = false;
+      std::string_view tail = trim(rest.substr(close + 1));
+      while (!tail.empty()) {
+        size_t sp = tail.find_first_of(" \t");
+        std::string_view item = tail.substr(0, sp);
+        tail = sp == std::string_view::npos ? std::string_view() : trim(tail.substr(sp));
+        size_t eq = item.find('=');
+        if (eq == std::string_view::npos) return fail("`" + std::string(kw) + "`: expected KEY=VALUE, found `" + std::string(item) + "`");
+        std::string_view key = item.substr(0, eq), value = item.substr(eq + 1);
+        if (key == "name") {
+          a.name = std::string(value);
+          continue;
+        }
+        double v;
+        if (!parseTbNumber(value, v)) return fail("`" + std::string(kw) + "`: `" + std::string(value) + "` is not a number");
+        if (key == "f") a.f = v, f = true, a.fText = std::string(value);
+        else if (key == "re") a.re = v, re = true;
+        else if (key == "im") a.im = v, im = true;
+        else if (key == "tol") a.tol = v, a.tolGiven = true;
+        else if (key == "mag") a.mag = v;
+        else if (key == "phase") a.phase = v;
+        else return fail("`" + std::string(kw) + "`: unknown key `" + std::string(key) + "`");
+      }
+      if (kw == "acdyn") {
+        if (!f || !re || !im) return fail("`acdyn`: expected f=, re= and im=");
+        tb.acdyn.push_back(std::move(a));
+      } else {
+        tb.acstim.push_back(std::move(a));
       }
     } else if (kw == "breakpoints") {
       tb.breakpoints = true;

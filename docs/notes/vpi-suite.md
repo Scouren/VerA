@@ -106,17 +106,138 @@ spacing. Refusals: a value-change callback or a delayed put on an automatic vari
 `src/elab/elaborate.cpp`: an attribute value is checked in the innermost module or
 generate scope around it, so a genvar is a constant there (IEEE 1364-2005 3.8).
 
-## Not done (largest groups first, `run.py --vpi-apps`)
+## Branch `vpi2`
 
-* Analog statement object model (ch11 analog_behaviour, analog_objects: processes,
-  contributions, natures and disciplines as objects).
-* `*! external` host-driven calls and `*! library`/`*! instances` (external_host_point,
-  two_libraries_two_instances), several analyses in one run (repeated_analyses), the ac
-  sweep (ac_freq_and_imaginary).
-* Rollback of analog event state on a rejected step (reject_step_absdelta_events,
-  cross_event, held_sformat_string, table_capture): the runner backs up, but the AMIR
-  machine keeps what the rejected solve changed (analog3's).
-* Attributes (26.6.42), UDP definitions and table entries, `vpiUse`, `vpiTimeQueue` of
-  `cbNextSimTime` at time 0, mcd/log file details, interactive scope, `vpiReset`.
-* Analog `$name` nobody registered: VerA accepts it without a host (env_probe.va etc.);
-  sema refuses (analog3's decision).
+Debugging the suite's applications: `run.py --vpi-apps --vpi-log DIR` writes each
+application's command, exit status, standard output and standard error to `DIR/<stem>.log`.
+
+### Digital object model
+
+* Names: `vpi_handle_by_name` gives a module's port before the net of the same name.
+  `vpiConnByName` is TRUE when the instance connects its ports by name.
+* Handles: `c` tags a handle's kind (statement, timing control ...) except on nets and
+  variables, where it is an element + 1; `isStmt`/`tokenOf`/`getStr` check the type first
+  (an element number used to be mistaken for a tag). Element 0 of an integer/time/real array
+  is `(vpiVarSelect, decl, 0, 1)`; an expression handle has a scope (never 0) in `b`.
+  `nodeExpr` binds an expression once per (scope, node): one handle each.
+* New objects: generate scope arrays (`vpiGenScopeArray`, `vpiIndex`/`vpiArray`/
+  `vpiImplicitDecl` of a gen scope), `vpiParamAssign` (an instance's overrides) and
+  `vpiDefParam`, `vpiRange` relations, UDP definitions (`vpiUdpDefn`, its `vpiIODecl`s,
+  `vpiTableEntry` read as a string or as VerA's vector of 16-bit symbols, `vpiInitial`),
+  event references of event statements (a constant select is the element; `arr[i]` is an
+  event select, `c = kEvSel`, put on its element when put; automatic arrays are refused:
+  "activation frame"), attributes (26.6.42, below), `vpiUse` (the statements and
+  expressions that name an object), net declaration assignments among `vpiContAssign`
+  (after the assign statements) with their values.
+* Drivers and loads: primitive inputs that read an object; the force and procedural assign
+  statements in effect (tracked in `overrideDone`; a force from the application replaces
+  the statement's).
+* `vpi_iterate(vpiModule, module)` includes the instances inside its generate blocks.
+* Values: `vpiStrengthVal` fills the application's array (27.14), strong for variables;
+  a named event has no value and no size; reading a system function call inside another
+  call's calltf runs it (26.6.19); a put on a function call that is not active is ignored
+  (Verilog-AMS 12.30); a put from a read-only synchronisation callback is refused.
+* Callbacks: `cbNextSimTime` fires at the first slot after the time it was registered at;
+  the current time queue is listed while events precede read-only synchronisation
+  (`Scheduler::holds`); a callback reports the index it was registered with; NULL time or
+  value structures of `cbValueChange` report neither; a module's `cbStmt` is among each
+  statement's callbacks; `cbError` fires on a run-time error (`Sim::report` ->
+  `vpiRunError`); `vpi_control(vpiSetInteractiveScope)` and `cbInteractiveScopeChange`.
+* Files: `vpi_mcd_printf` refuses a channel that is not open; `vpi_printf` writes to the
+  standard output and the log file; the string buffers keep their address (`assign`).
+* A system task or function registered after the design was built is kept (no call can
+  name it).
+
+### Attributes (IEEE 1364-2005 3.8, 26.6.42)
+
+`vpi_iterate(vpiAttribute, obj)`: the `AttrSpec`s of the `Attributed` wrappers of the
+object's syntax node (`attrsAt`), and of a declaration, assignment or instance list the
+object is a member of; also those the parser keeps beside the tree (`Ast::sideAttributes`:
+ANSI port declarations, port connections, after a unary operator, a `?`, a function
+name). A module has its definition's (`vpiDefAttribute` 1) and its instantiation's; a port
+its declaration's and its connection's. A later attribute of the same name replaces an
+earlier one; no value is 1; a value is a constant of the scope it is written in
+(`constValue`, so a constant function call changes nothing). Handle: `a` = AttrSpec,
+`b` = scope << 1 | definition, `c` = the owner's handle.
+
+### Mixed-signal runs (`src/vpi/mixed_host.cpp`)
+
+One host over both halves: the analog host (fed by the mixed runner through
+`RunObserver`: begin, `converged` with rejection and back-up halfway into the step,
+accepted, end) and the digital half's host, which attaches itself per analysis
+(`Vpi::attach` -> `adopt`, `detachHost` -> `drop`). `Obj::owner` (from `Vpi::maker`) says
+which half made a handle; a call on a handle goes to its half; names and NULL references
+go to the digital half first (a net both halves hold is the analog half's); `acb*`
+callbacks and analog controls go to the analog half. In composite mode `cbEndOfCompile`,
+`cbStartOfSimulation`, `cbEndOfSimulation` fire once. `Kernel::runUntil` has the VPI
+region hooks and `KernelHalf::end` fires `cbEndOfSimulation`. A mixed design takes the
+application's banner testbench (one analysis).
+
+### Banner forms
+
+* Several `*! analysis` lines: one testbench each, run one after the other with one host
+  (`bannerTestbenches`; `makeAnalogHost(..., analyses)`: compile/start once, end after the
+  last; an `acbAbsTime` registered from the final step of one analysis is for the next).
+* `*! external <tran|ac|op> <t> <dt> <f>` (VerA's external host): no solve; every analog
+  system task/function call is called once per point at that time, step and frequency;
+  a quantity reads as no solution (error code `NOSOLUTION`).
+
+### Run-time errors and the exit status
+
+A run-time error of the digital kernel fails the run (exit 3, `--run` and compiled
+programs alike) unless a VPI `cbError` callback took it (`Kernel::errorTaken`). The suite's
+run-time error fixtures all say `//! exit any`; `cb_error_chk_error.c` wants 0.
+
+### IEEE 1364-2005 9.7.3 in the kernel
+
+`@(arr[i])` of a named event array waits on one element: a change of `i` is no event
+(`Kernel::eventIndex`, `Waiter::lastIndex`).
+
+### The analog statement object model (Verilog-AMS 11.6.2-11.6.24, 2.9)
+
+`AnalogHost` reads the design as written: with `--vpi` the flattener keeps the tokens and
+tree it replaces (`Compilation::sourceTokens`, `sourceAst`; hook in `src/hier/flatten.cpp`).
+A syntax object is `(type, node, instance, kSyn)`: processes (`vpiProcess` of a module:
+its `analog` blocks, `vpiAnalog`), statements (begin, if/else, while, repeat, event
+control, assignment, system task call), contributions (`vpiContrib`: `vpiBranch`,
+`vpiRhs`, no `vpiLhs`; `vpiDirect`, `vpiFlow`), expressions (operations, constants,
+function and system function calls, access functions with their `vpiBranch` and
+`vpiDiscipline`). Natures and disciplines (11.6.2): `vpi_iterate(vpiNature|vpiDiscipline,
+NULL)`, `vpiPotentialNature`/`vpiFlowNature`, a nature's `vpiParent` (its base) and
+`vpiChild`ren; a node's or a port's `vpiDiscipline`. Ports of analog modules
+(`vpiPort`: by name before the net of the same name, `vpiNode`), variables, branches by
+name (declared branches in declaration order, then the unnamed ones; an unnamed branch has
+an empty name). Attributes of all of these (`attrIterate`, as the digital half's). A
+net's `vpiPort` iteration: the ports of its module it is the low connection of (none: an
+empty iteration, no error). In a mixed run, `vpiBranch`/`vpiNode` of a digital-half
+module go to the analog half's module of the same name (`MixedHost::analogTwin`).
+
+### External hosts with libraries and instances
+
+`*! library <design>` (relative to the application's directory) and `*! instances <n>`
+with `*! external` points (`bannerExternalHost`, `runExternalPoints(libs, instances,
+points)`): `src/run/run.cpp` compiles each library as a unit of its own (its analog call
+sites are numbered after the main design's: each library calls only its own range) with
+a device and an `AnalogHost` of its own (`setSecondary`: no cbEndOfCompile/
+cbStartOfSimulation/cbEndOfSimulation of its own). Per point: each library in order (its
+host attached, so `vpi_iterate(vpiModule, NULL)` is its design), each instance in order
+(`setAnalogHostInstance`: the call objects carry the instance in `Obj::c`'s high half,
+so each instance's call has its own user data).
+
+### `vpi_control(vpiReset)` (Verilog-AMS 12.36, IEEE 1364-2005 C.7)
+
+A digital `vamsc --run` only (refused in a compiled program or a mixed-signal run): the
+current run ends (`Vpi::resetRequested`; no cbEndOfSimulation), and `simulateDigital`
+(hook in `src/run/digital_run.cpp`) elaborates the design again into a new `Sim` and runs
+it from time 0 (`Vpi::restarting`): its host fires no cbEndOfCompile, compiletf or
+cbStartOfSimulation, and re-registers the live callbacks on objects (value change,
+statement, force/release, assign/deassign, disable) on the new run; pending time
+callbacks are cancelled with the events. There is no interactive mode: a stop_value of 0
+also starts processing at once; `$reset_value` is not kept.
+
+## Not done (`run.py --vpi-apps`: 117 of 120)
+
+* The ac sweep (ac_freq_and_imaginary): the reference runner has no small-signal solver
+  (analog runtime's).
+* `vpi_get_vlog_info`'s product is `vamsc`; vlog_info.c wants `VerA` (not ours to claim).
+* Protected envelopes (protected_envelope.c).

@@ -1,0 +1,29 @@
+//@ stage: sema
+// Jump statements (LRM 5.11) and analog `disable` (LRM A.6.4): where they may stand.
+`include "disciplines.vams"
+module jumps(p);
+  inout p;
+  electrical p;
+  integer i;
+  real r;                               //~ WARN VA0315
+  genvar k;
+  analog function integer f;
+    input x;
+    integer x;
+    begin
+      if (x > 0) return;                //~ ERROR VA0318
+      return "s";                       //~ ERROR VA0308
+    end
+  endfunction
+  analog begin : top
+    break;                              //~ ERROR VA0318
+    return 1;                           //~ ERROR VA0318
+    for (k = 0; k < 2; k = k + 1)
+      if (V(p) > 0) continue;           //~ ERROR VA0318
+    for (i = 0; i < 2; i = i + 1) break;
+    if (V(p) > 1.0) disable top;        //~ ERROR VA0318
+    @(initial_step) disable r;          //~ ERROR VA0318
+    @(initial_step) disable top;
+    I(p) <+ V(p);
+  end
+endmodule

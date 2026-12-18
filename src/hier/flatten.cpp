@@ -313,6 +313,7 @@ class Flattener {
     switch (ast.kind(n)) {
       case NodeKind::BranchDecl: return backward(first, TK::KwBranch);
       case NodeKind::FunctionDecl: {
+        if (ts.kind(first) == TK::KwAnalog || ts.kind(first) == TK::KwFunction) return first;
         uint32_t f = backward(first, TK::KwFunction);
         return f > 0 && ts.kind(f - 1) == TK::KwAnalog ? f - 1 : f;
       }
@@ -538,6 +539,14 @@ class Flattener {
         for (uint32_t ch : items) collect(ch, scope);
         return;
       }
+      case NodeKind::Disable:   // `disable name` in analog behaviour: the named block, renamed like its label
+        if (NodeId t = ast.lhsNode(n); ast.kind(t) == NodeKind::Ident && inAnalog_) {
+          uint32_t tok = ast.mainToken(t);
+          std::string s = flatName(scope, el.tokSym(tok));
+          if (c.strings.intern(s) != el.tokSym(tok)) replaceToken(tok, [this, s](uint32_t loc) { name(s, loc); });
+          return;
+        }
+        break;
       case NodeKind::Contribution:
         contribution(node, scope);
         return;
@@ -2548,6 +2557,10 @@ void flatten(Compilation& c) {
       index[i] = static_cast<uint32_t>(c.flatInstances.size());
       c.flatInstances.push_back(std::move(fi));
     }
+  }
+  if (!c.options.vpi.empty()) {   // the VPI's object model reads the design as written (src/vpi/analog_host.cpp)
+    c.sourceTokens = std::make_shared<TokenStream>(std::move(c.tokens));
+    c.sourceAst = std::make_shared<Ast>(std::move(c.ast));
   }
   c.tokens = std::move(flat);
   c.tokenPatches = std::move(patches);

@@ -43,6 +43,8 @@ struct Compilation {
   TokenValues tokenValues;
   std::vector<hier::TokenPatch> tokenPatches;   // a flattened hierarchy (hier/flatten.h): the tokens whose meaning changed
   std::vector<hier::FlatInstance> flatInstances;   // ... and its module instances, pre-order (for the VPI)
+  std::shared_ptr<const TokenStream> sourceTokens;   // ... and, with --vpi, the design before it (for the VPI)
+  std::shared_ptr<const Ast> sourceAst;
   Hir hir;
   Elaboration elab;
   Amir amir;

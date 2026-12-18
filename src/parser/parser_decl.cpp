@@ -355,7 +355,7 @@ uint32_t Parser::parseFunction(uint32_t analogTok) {
   if (at(TK::KwAutomatic)) push(modifier());
   if (at(TK::KwSigned) || at(TK::KwUnsigned)) push(modifier());
   if (at(TK::LBracket)) push(parseRange());
-  else if (at(TK::KwInteger) || at(TK::KwReal) || at(TK::KwRealtime) || at(TK::KwTime)) push(modifier());
+  else if (at(TK::KwInteger) || at(TK::KwReal) || at(TK::KwRealtime) || at(TK::KwTime) || (analogTok != kNone32 && at(TK::KwString))) push(modifier());
   if (!at(TK::Identifier)) {
     expect(TK::Identifier);
     scratch_.resize(m);

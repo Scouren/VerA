@@ -107,6 +107,12 @@ struct AmirMachine::Impl {
   MachineResult& r;
   size_t nU;
   bool tangents;
+  // Tangent width: nU, or in a small-signal evaluation (DevicePoint::smallSignal) 2 * W,
+  // W = nU + 1: the real parts of d/d x[u] and of d/d stimulus, then their imaginary parts.
+  size_t nT = nU;
+  size_t W = nU + 1;
+  double omega = 0.0;
+  uint8_t ss = 0;   // DevicePoint::smallSignal
   vams_step step{};         // where this evaluation is, as the run-time library sees it
   // Per branch-flow unknown: what was contributed to the branch in this pass. Contributions
   // of one kind add up; a contribution of the other kind discards them (LRM 5.6.1.3).
@@ -138,7 +144,7 @@ struct AmirMachine::Impl {
   }
 
   double potential(uint32_t net) const { return net == kNone32 || net >= p.x.size() ? 0.0 : p.x[net]; }
-  double* T(uint32_t i) { return self.tan_.data() + size_t(i) * nU; }
+  double* T(uint32_t i) { return self.tan_.data() + size_t(i) * nT; }
 
   // The arguments of a task or function call: the `arg` cells of its list, in order.
   void collectArgs(uint32_t list, std::vector<uint32_t>& cells) const {
@@ -227,14 +233,29 @@ struct AmirMachine::Impl {
     task.fn(&self.ctx_, task.what, args.data(), static_cast<uint32_t>(args.size()));
   }
 
+  // Small signal: d(out) = (re + j im) * d(a), complex in the halves of the tangent.
+  void acGain(uint32_t out, uint32_t a, double re, double im) {
+    double* to = T(out);
+    const double* ta = T(a);
+    for (size_t u = 0; u < W; ++u) {
+      double xr = ta[u], xi = ta[W + u];
+      to[u] = (xr != 0.0 ? re * xr : 0.0) - (xi != 0.0 ? im * xi : 0.0);
+      to[W + u] = (xi != 0.0 ? re * xi : 0.0) + (xr != 0.0 ? im * xr : 0.0);
+    }
+  }
+
   void run() {
     const ir::Body& body = m.body;
     const size_t n = body.insts.size();
     std::vector<double>& val = self.val_;
     val.assign(n, 0.0);
-    self.tan_.assign(tangents ? n * nU : 0, 0.0);
+    ss = tangents ? p.smallSignal : 0;
+    W = nU + 1;
+    nT = ss ? 2 * W : nU;
+    omega = 2.0 * M_PI * p.freq;
+    self.tan_.assign(tangents ? n * nT : 0, 0.0);
     r.residual.assign(nU, 0.0);
-    r.jacobian.assign(tangents ? nU * nU : 0, 0.0);
+    r.jacobian.assign(tangents ? nU * nT : 0, 0.0);
     r.text.clear();
     r.debugText.clear();
     r.messages.clear();
@@ -248,7 +269,7 @@ struct AmirMachine::Impl {
     r.jacInsts.clear();
     if (self.trace) r.executed.assign(n, 0);
     self.mem_ = self.memAccepted_;
-    self.memTan_.assign(tangents ? self.mem_.size() * nU : 0, 0.0);
+    self.memTan_.assign(tangents ? self.mem_.size() * nT : 0, 0.0);
     for (size_t k = 0; k < self.ops_.size(); ++k) {
       vams_op_state_copy(&self.opsNext_[k], &self.ops_[k]);
       self.opsNext_[k].flags = 0;   // requests are per evaluation
@@ -274,7 +295,7 @@ struct AmirMachine::Impl {
     probeSums = self.probes_;
     for (Probe& pr : probeSums) {
       pr.value = 0.0;
-      pr.tangent.assign(tangents ? nU : 0, 0.0);
+      pr.tangent.assign(tangents ? nT : 0, 0.0);
     }
 
     // d(out)/dx = ka * d(a)/dx + kb * d(b)/dx
@@ -285,10 +306,10 @@ struct AmirMachine::Impl {
       // A zero tangent stays zero whatever the slope: an infinite or NaN slope must not
       // reach a column the operand does not depend on.
       if (b == kNone32) {
-        for (size_t u = 0; u < nU; ++u) to[u] = ta[u] != 0.0 ? ka * ta[u] : 0.0;
+        for (size_t u = 0; u < nT; ++u) to[u] = ta[u] != 0.0 ? ka * ta[u] : 0.0;
       } else {
         const double* tb = T(b);
-        for (size_t u = 0; u < nU; ++u) to[u] = (ta[u] != 0.0 ? ka * ta[u] : 0.0) + (tb[u] != 0.0 ? kb * tb[u] : 0.0);
+        for (size_t u = 0; u < nT; ++u) to[u] = (ta[u] != 0.0 ? ka * ta[u] : 0.0) + (tb[u] != 0.0 ? kb * tb[u] : 0.0);
       }
     };
 
@@ -308,11 +329,11 @@ struct AmirMachine::Impl {
         for (uint32_t k = i; k < phiEnd; ++k) {
           uint32_t src = blk.pred[0] == prev ? body.insts[k].a : body.insts[k].b;
           phiValues.push_back(val[src]);
-          if (tangents) phiTangents.insert(phiTangents.end(), T(src), T(src) + nU);
+          if (tangents) phiTangents.insert(phiTangents.end(), T(src), T(src) + nT);
         }
         for (uint32_t k = i; k < phiEnd; ++k) {
           val[k] = phiValues[k - i];
-          if (tangents) std::copy_n(phiTangents.begin() + static_cast<std::ptrdiff_t>((k - i) * nU), nU, T(k));
+          if (tangents) std::copy_n(phiTangents.begin() + static_cast<std::ptrdiff_t>((k - i) * nT), nT, T(k));
           if (self.trace) r.executed[k] = 1;
         }
         i = phiEnd;
@@ -323,7 +344,7 @@ struct AmirMachine::Impl {
         if (self.trace) r.executed[i] = 1;
         // An instruction in a loop runs more than once: its tangent starts from zero every
         // time (several cases below add into it).
-        if (tangents) std::fill_n(T(i), nU, 0.0);
+        if (tangents) std::fill_n(T(i), nT, 0.0);
         if (++steps > self.stepLimit) {
           r.failure = "evaluation did not finish within " + std::to_string(self.stepLimit) + " instructions (a loop that never ends?)";
           return;
@@ -343,7 +364,7 @@ struct AmirMachine::Impl {
             val[i] = potential(inst.a) - potential(inst.b);
             if (tangents) {
               if (inst.a != kNone32 && inst.a < nU) T(i)[inst.a] += 1.0;
-              if (inst.b != kNone32 && inst.b < nU) T(i)[inst.b] -= 1.0;
+              if (inst.b != kNone32 && inst.b < nT) T(i)[inst.b] -= 1.0;
             }
             break;
           case AOp::SysQuery:
@@ -361,6 +382,10 @@ struct AmirMachine::Impl {
             }
             // Backward Euler from the last accepted point; a static solve has no d/dt.
             self.q_[inst.b] = val[inst.a];
+            if (ss) {   // small signal: j omega times the operand (nothing in the static part)
+              acGain(i, inst.a, ss == 1 ? 0.0 : 0.0, ss == 1 ? omega : 0.0);
+              break;
+            }
             if (p.dt > 0.0 && self.qValid_[inst.b]) {
               val[i] = (val[inst.a] - self.qAccepted_[inst.b]) / p.dt;
               lin(i, inst.a, 1.0 / p.dt);
@@ -412,8 +437,8 @@ struct AmirMachine::Impl {
             if (k == kNone32) break;
             const Probe& pr = self.probes_[k];
             val[i] = sign * pr.value;
-            if (tangents && pr.tangent.size() == nU)
-              for (size_t u = 0; u < nU; ++u) T(i)[u] = sign * pr.tangent[u];
+            if (tangents && pr.tangent.size() == nT)
+              for (size_t u = 0; u < nT; ++u) T(i)[u] = sign * pr.tangent[u];
             break;
           }
           case AOp::Arg:
@@ -424,18 +449,18 @@ struct AmirMachine::Impl {
             size_t cell = memoryCell(inst);
             if (cell == SIZE_MAX) {   // outside the array: the element type's default, 0 or "" (1800 7.4.6)
               val[i] = inst.type == Type::String ? static_cast<double>(internString("")) : 0.0;
-              if (tangents) std::fill_n(T(i), nU, 0.0);
+              if (tangents) std::fill_n(T(i), nT, 0.0);
               break;
             }
             val[i] = self.mem_[cell];
-            if (tangents) std::copy_n(self.memTan_.begin() + static_cast<std::ptrdiff_t>(cell * nU), nU, T(i));
+            if (tangents) std::copy_n(self.memTan_.begin() + static_cast<std::ptrdiff_t>(cell * nT), nT, T(i));
             break;
           }
           case AOp::Store: {
             size_t cell = memoryCell(inst);
             if (cell == SIZE_MAX) break;
             self.mem_[cell] = val[inst.c];
-            if (tangents) std::copy_n(T(inst.c), nU, self.memTan_.begin() + static_cast<std::ptrdiff_t>(cell * nU));
+            if (tangents) std::copy_n(T(inst.c), nT, self.memTan_.begin() + static_cast<std::ptrdiff_t>(cell * nT));
             break;
           }
           case AOp::CallN:
@@ -562,7 +587,7 @@ struct AmirMachine::Impl {
   // task; mode k > 0 reads argument k of the task's last call, as the application put it.
   // The tangent of each output is the application's partials times the arguments' tangents.
   struct SystfResult {
-    std::vector<double> outs, tan;   // tan: (1 + n) x nU
+    std::vector<double> outs, tan;   // tan: (1 + n) x nT
   };
   static std::map<uint32_t, SystfResult>& systfResults() {
     static std::map<uint32_t, SystfResult> r;
@@ -577,24 +602,24 @@ struct AmirMachine::Impl {
     if (mode > 0) {
       size_t k = static_cast<size_t>(mode);
       val[i] = k < r.outs.size() ? r.outs[k] : 0.0;
-      if (tangents && (k + 1) * nU <= r.tan.size()) std::copy_n(r.tan.begin() + static_cast<std::ptrdiff_t>(k * nU), nU, T(i));
+      if (tangents && (k + 1) * nT <= r.tan.size()) std::copy_n(r.tan.begin() + static_cast<std::ptrdiff_t>(k * nT), nT, T(i));
       return;
     }
     size_t n = cells.size() - 2;
     std::vector<double> args(n), partials;
     for (size_t k = 0; k < n; ++k) args[k] = val[cells[2 + k]];
     vpi::callAnalogSystf(site, args, r.outs, partials);
-    r.tan.assign(tangents ? (1 + n) * nU : 0, 0.0);
+    r.tan.assign(tangents ? (1 + n) * nT : 0, 0.0);
     if (tangents)
       for (size_t o = 0; o <= n; ++o)
         for (size_t k = 0; k < n; ++k) {
           double d = partials[o * n + k];
           if (d == 0.0) continue;
           const double* from = T(cells[2 + k]);
-          for (size_t u = 0; u < nU; ++u) r.tan[o * nU + u] += d * from[u];
+          for (size_t u = 0; u < nT; ++u) r.tan[o * nT + u] += d * from[u];
         }
     val[i] = mode == 0 ? r.outs[0] : 0.0;
-    if (tangents && mode == 0) std::copy_n(r.tan.begin(), nU, T(i));
+    if (tangents && mode == 0) std::copy_n(r.tan.begin(), nT, T(i));
   }
 
   void callN(uint32_t i, const ir::Inst& inst) {
@@ -615,7 +640,7 @@ struct AmirMachine::Impl {
       for (size_t k = 0; k < cells.size(); ++k) {
         if (partials[k] == 0.0) continue;
         const double* from = T(cells[k]);
-        for (size_t u = 0; u < nU; ++u)
+        for (size_t u = 0; u < nT; ++u)
           if (from[u] != 0.0) to[u] += partials[k] * from[u];
       }
       return;
@@ -657,9 +682,17 @@ struct AmirMachine::Impl {
         std::string_view name = cells.empty() ? std::string_view() : stringOf(cells[0]);
         double args[2] = {cells.size() > 1 ? val[cells[1]] : std::nan(""), cells.size() > 2 ? val[cells[2]] : std::nan("")};
         val[i] = vams_op_ac_stim(&step, vams_str{name.data(), name.size()}, args, 2);
+        if (ss) {   // small signal: the phasor mag e^(j phase) in the stimulus column
+          double re = 0.0, im = 0.0;
+          if (vams_op_ac_phasor(&step, vams_str{name.data(), name.size()}, args, 2, &re, &im)) {
+            T(i)[nU] = re;
+            T(i)[W + nU] = im;
+          }
+          return;
+        }
         if (tangents && cells.size() > 1 && val[i] != 0.0) {   // d/d mag = cos(phase)
           double k = std::cos(cells.size() > 2 ? val[cells[2]] : 0.0);
-          for (size_t u = 0; u < nU; ++u)
+          for (size_t u = 0; u < nT; ++u)
             if (T(cells[1])[u] != 0.0) T(i)[u] += k * T(cells[1])[u];
         }
         return;
@@ -694,7 +727,7 @@ struct AmirMachine::Impl {
           if (partials[k] == 0.0) continue;
           const double* from = T(cells[k]);
           double* to = T(i);
-          for (size_t u = 0; u < nU; ++u)
+          for (size_t u = 0; u < nT; ++u)
             if (from[u] != 0.0) to[u] += partials[k] * from[u];
         }
       return;
@@ -736,11 +769,34 @@ struct AmirMachine::Impl {
     if (next->flags & VAMS_OP_BREAKPOINT) r.breakpoint = std::min(r.breakpoint, next->breakpoint);
     if (!tangents) return;
     double* to = T(i);
+    if (ss && !cells.empty()) {   // small signal: an operator with a frequency response (vamssim)
+      double re = 0.0, im = 0.0;
+      if (vams_op_ac_gain(&step, acOpOf(b), acc, args.data(), n, ss == 1 ? omega : -1.0, &re, &im)) {
+        acGain(i, cells[0], re, im);
+        return;
+      }
+    }
     for (size_t k = 0; k < cells.size(); ++k) {
       if (partials[k] == 0.0) continue;
       const double* from = T(cells[k]);
-      for (size_t u = 0; u < nU; ++u)
+      for (size_t u = 0; u < nT; ++u)
           if (from[u] != 0.0) to[u] += partials[k] * from[u];
+    }
+  }
+  static uint32_t acOpOf(Builtin b) {
+    switch (b) {
+      case Builtin::Idt: return VAMS_AC_IDT;
+      case Builtin::Idtmod: return VAMS_AC_IDT;
+      case Builtin::Absdelay: return VAMS_AC_ABSDELAY;
+      case Builtin::LaplaceZp: return VAMS_AC_LAPLACE_ZP;
+      case Builtin::LaplaceZd: return VAMS_AC_LAPLACE_ZD;
+      case Builtin::LaplaceNp: return VAMS_AC_LAPLACE_NP;
+      case Builtin::LaplaceNd: return VAMS_AC_LAPLACE_ND;
+      case Builtin::ZiZp: return VAMS_AC_ZI_ZP;
+      case Builtin::ZiZd: return VAMS_AC_ZI_ZD;
+      case Builtin::ZiNp: return VAMS_AC_ZI_NP;
+      case Builtin::ZiNd: return VAMS_AC_ZI_ND;
+      default: return VAMS_AC_NONE;
     }
   }
 
@@ -776,11 +832,11 @@ struct AmirMachine::Impl {
       if (bs.mode != mode) {
         bs.mode = mode;
         bs.value = 0.0;
-        bs.tangent.assign(tangents ? nU : 0, 0.0);
+        bs.tangent.assign(tangents ? nT : 0, 0.0);
       }
       bs.value += sign * v;
       if (t)
-        for (size_t u = 0; u < nU; ++u) bs.tangent[u] += sign * t[u];
+        for (size_t u = 0; u < nT; ++u) bs.tangent[u] += sign * t[u];
       return;
     }
     if (!flow) return;   // lowering gives every potential-contributed branch a flow unknown
@@ -788,7 +844,7 @@ struct AmirMachine::Impl {
     if (uint32_t k = probeOf(inst.a, inst.b, sign); k != kNone32) {
       probeSums[k].value += sign * v;
       if (t)
-        for (size_t u = 0; u < nU; ++u) probeSums[k].tangent[u] += sign * t[u];
+        for (size_t u = 0; u < nT; ++u) probeSums[k].tangent[u] += sign * t[u];
     }
   }
 
@@ -805,11 +861,11 @@ struct AmirMachine::Impl {
     if (bs.mode != 3) {
       bs.mode = 3;
       bs.value = 0.0;
-      bs.tangent.assign(tangents ? nU : 0, 0.0);
+      bs.tangent.assign(tangents ? nT : 0, 0.0);
     }
     bs.value += v;
     if (t)
-      for (size_t u = 0; u < nU; ++u) bs.tangent[u] += t[u];
+      for (size_t u = 0; u < nT; ++u) bs.tangent[u] += t[u];
   }
 
   // A contribution to a keyed branch: its branch equation if its flow is an unknown,
@@ -826,11 +882,11 @@ struct AmirMachine::Impl {
       if (bs.mode != mode) {
         bs.mode = mode;
         bs.value = 0.0;
-        bs.tangent.assign(tangents ? nU : 0, 0.0);
+        bs.tangent.assign(tangents ? nT : 0, 0.0);
       }
       bs.value += v;
       if (t)
-        for (size_t u = 0; u < nU; ++u) bs.tangent[u] += t[u];
+        for (size_t u = 0; u < nT; ++u) bs.tangent[u] += t[u];
       return;
     }
     if (!flow) return;
@@ -838,7 +894,7 @@ struct AmirMachine::Impl {
     if (uint32_t k = probeOfKey(inst.a); k != kNone32) {
       probeSums[k].value += v;
       if (t)
-        for (size_t u = 0; u < nU; ++u) probeSums[k].tangent[u] += t[u];
+        for (size_t u = 0; u < nT; ++u) probeSums[k].tangent[u] += t[u];
     }
   }
   uint32_t probeOfKey(uint32_t key) const {
@@ -855,7 +911,7 @@ struct AmirMachine::Impl {
       if (node == kNone32 || node >= nU) continue;
       r.residual[node] += sign * v;
       if (t)
-        for (size_t u = 0; u < nU; ++u) r.jacobian[node * nU + u] += sign * t[u];
+        for (size_t u = 0; u < nT; ++u) r.jacobian[node * nT + u] += sign * t[u];
     }
   }
 
@@ -872,28 +928,28 @@ struct AmirMachine::Impl {
       const BranchSum& bs = branch[k];
       size_t row = nets + k;
       double flow = row < p.x.size() ? p.x[row] : 0.0;
-      std::vector<double> unit(tangents ? nU : 0, 0.0);
+      std::vector<double> unit(tangents ? nT : 0, 0.0);
       if (tangents) unit[row] = 1.0;
       stamp(f.pos, f.neg, flow, tangents ? unit.data() : nullptr);
       bool potentialEquation = bs.mode == 2 || (bs.mode == 0 && f.probeOnly);
       if (bs.mode == 3) {   // indirect: f - g = 0
         r.residual[row] = bs.value;
-        if (tangents && bs.tangent.size() == nU)
-          for (size_t u = 0; u < nU; ++u) r.jacobian[row * nU + u] += bs.tangent[u];
+        if (tangents && bs.tangent.size() == nT)
+          for (size_t u = 0; u < nT; ++u) r.jacobian[row * nT + u] += bs.tangent[u];
         continue;
       }
       if (potentialEquation) {
         r.residual[row] = potential(f.pos) - potential(f.neg) - bs.value;
         if (tangents) {
-          if (f.pos != kNone32) r.jacobian[row * nU + f.pos] += 1.0;
-          if (f.neg != kNone32) r.jacobian[row * nU + f.neg] -= 1.0;
+          if (f.pos != kNone32) r.jacobian[row * nT + f.pos] += 1.0;
+          if (f.neg != kNone32) r.jacobian[row * nT + f.neg] -= 1.0;
         }
       } else {
         r.residual[row] = flow - bs.value;
-        if (tangents) r.jacobian[row * nU + row] += 1.0;
+        if (tangents) r.jacobian[row * nT + row] += 1.0;
       }
-      if (tangents && bs.tangent.size() == nU)
-        for (size_t u = 0; u < nU; ++u) r.jacobian[row * nU + u] -= bs.tangent[u];
+      if (tangents && bs.tangent.size() == nT)
+        for (size_t u = 0; u < nT; ++u) r.jacobian[row * nT + u] -= bs.tangent[u];
     }
     // Port branches (LRM 5.4.3): the flow into the module through port p is what the
     // module sends out of p, the node equation of p: flow - residual[p] = 0.
@@ -904,8 +960,8 @@ struct AmirMachine::Impl {
       if (row >= nU || f.pos >= nU) continue;
       r.residual[row] = p.x[row] - r.residual[f.pos];
       if (tangents) {
-        for (size_t u = 0; u < nU; ++u) r.jacobian[row * nU + u] = -r.jacobian[f.pos * nU + u];
-        r.jacobian[row * nU + row] += 1.0;
+        for (size_t u = 0; u < nT; ++u) r.jacobian[row * nT + u] = -r.jacobian[f.pos * nT + u];
+        r.jacobian[row * nT + row] += 1.0;
       }
     }
     // What the tasks did, from the context: text (strobes last), flags, warnings.
@@ -927,7 +983,7 @@ struct AmirMachine::Impl {
 };
 
 void AmirMachine::eval(const MachinePoint& p, MachineResult& r) {
-  Impl impl{*this, m_, p, r, numUnknowns(), p.tangents, {}, {}, {}};
+  Impl impl{*this, m_, p, r, numUnknowns(), p.tangents};
   // A flow_probe reads what the whole body contributes to its branch, wherever in the
   // body it stands (LRM 5.4.2.2). So the body is run again with the sums of the last
   // pass until a pass reproduces them; without a probe one pass is all there is.

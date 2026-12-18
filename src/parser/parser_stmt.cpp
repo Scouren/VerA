@@ -121,6 +121,22 @@ uint32_t Parser::parseStatementNoAttrs() {
       return addNode(NodeKind::TaskEnable, t, call);
     }
     case TK::Identifier: {
+      // LRM 5.11 jump statements: `break`, `continue` and `return` are reserved (Annex B) but
+      // lexed as names (they are not keywords of IEEE 1364).
+      if (info(NodeKind::Jump).langs & langBit(lang_)) {
+        std::string_view w = text(t);
+        if ((w == "break" || w == "continue") && peek(1) == TK::Semi) {
+          advance();
+          advance();
+          return addNode(NodeKind::Jump, t);
+        }
+        if (w == "return" && peek(1) != TK::Assign && peek(1) != TK::Contrib && peek(1) != TK::Le && peek(1) != TK::LBracket && peek(1) != TK::Dot) {
+          advance();
+          uint32_t value = at(TK::Semi) ? 0 : parseExpr();
+          expectSemi();
+          return addNode(NodeKind::Jump, t, value);
+        }
+      }
       // A keyword of another language mode is an ordinary name here (`branch = 1;` is fine
       // in Verilog). Only when what follows cannot continue a statement that starts with a
       // name is it reported as that keyword.

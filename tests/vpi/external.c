@@ -6,7 +6,7 @@
 #include "check.h"
 
 static PLI_INT32 probe(p_cb_data u) {
-  vpiHandle call = vpi_handle(vpiSysTfCall, NULL), a = vpi_handle_by_name("external.a", NULL);
+  vpiHandle call = vpi_handle(vpiSysTfCall, NULL), a = potential_of("external");
   s_vpi_analog_value v;
   s_vpi_error_info e;
   s_vpi_value arg = {vpiRealVal};

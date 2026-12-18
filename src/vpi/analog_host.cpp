@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstdio>
 #include <map>
 #include <tuple>
@@ -57,7 +58,7 @@ class AnalogHost final : public Host, public RunObserver {
       force(at);
     }
     next_.clear();
-    if (run_++ > 0) return;   // a later analysis of the run
+    if (secondary_ || run_++ > 0) return;   // another library's host, or a later analysis of the run
     compileAnalogSites();
     building_ = true;   // 12.18: no analysis runs yet
     v.fireReason(cbEndOfCompile);
@@ -121,7 +122,8 @@ class AnalogHost final : public Host, public RunObserver {
   bool stopRequested() override { return stop_; }
 
   // A point of an external host (`*! external`): nothing solved, every call called once.
-  void externalPoint(const ExternalPoint& p) {
+  void setSecondary(bool on) { secondary_ = on; }
+  void externalPoint(const ExternalPoint& p, uint32_t firstSite, uint32_t endSite) {
     noSolution_ = true;
     analysis_ = p.analysis;
     bool dc = p.analysis != AnalysisKind::Tran;
@@ -129,7 +131,7 @@ class AnalogHost final : public Host, public RunObserver {
     dt_ = dc ? 0.0 : p.dt;
     freq_ = p.analysis == AnalysisKind::Ac ? p.freq : 0.0;
     inPoint_ = true;
-    for (uint32_t s = 0; s < analogSiteCount(); ++s) {
+    for (uint32_t s = firstSite; s < endSite && s < analogSiteCount(); ++s) {
       const AnalogSite& site = analogSite(s);
       std::vector<double> args(site.args.size(), 0.0), outs, partials;
       for (size_t k = 0; k < site.args.size(); ++k)
@@ -139,14 +141,663 @@ class AnalogHost final : public Host, public RunObserver {
     inPoint_ = false;
   }
   void end() override {
-    if (run_ < analyses_) return;   // another analysis follows
+    if (secondary_ || run_ < analyses_) return;   // another analysis follows
     Vpi::get().fireReason(cbEndOfSimulation);
     std::fflush(stdout);
     Vpi::get().detach();
   }
 
+
+  // ======================================================================================
+  // The analog statement object model (Verilog-AMS 11.6.16-11.6.21), on the syntax tree
+  // of each instance's module: processes (vpiAnalog), statements, contributions,
+  // expressions, access functions, disciplines. A handle: a = node, b = instance,
+  // c = kSyn; a discipline: (vpiDiscipline, its declaration node, 0, kSyn).
+  // ======================================================================================
+  static constexpr uint64_t kSyn = 0x53796e00;   // "Syn"
+  static bool isSyn(const Obj* o) { return o && o->c == kSyn; }
+  // The design as written (a flattened hierarchy keeps it beside the flat one).
+  const Ast& ast() const { return c_.sourceAst ? *c_.sourceAst : c_.ast; }
+  const TokenStream& toks() const { return c_.sourceTokens ? *c_.sourceTokens : c_.tokens; }
+  std::string_view tok(uint32_t t) const { return tokenText(toks(), c_.sm, t); }
+  uint32_t unwrapNode(uint32_t n) const {
+    while (n && ast().kind(NodeId(n)) == NodeKind::Attributed) n = ast().rhs(NodeId(n));
+    return n;
+  }
+  NodeKind kindOf(uint32_t n) const { return ast().kind(NodeId(n)); }
+  // The module definition an instance is of.
+  uint32_t moduleNode(uint32_t inst) {
+    if (inst >= moduleNodes_.size()) moduleNodes_.resize(insts_.size(), UINT32_MAX);
+    uint32_t& m = moduleNodes_[inst];
+    if (m != UINT32_MAX) return m;
+    m = 0;
+    for (uint32_t n = 1; n < ast().size() && !m; ++n)
+      if (kindOf(n) == NodeKind::Module && tok(ast().mainToken(NodeId(n))) == insts_[inst].module) m = n;
+    if (!m) m = c_.hir.modules[top_].node.v;
+    return m;
+  }
+  // Access functions and disciplines, from the nature and discipline declarations.
+  void buildNatures() {
+    if (naturesBuilt_) return;
+    naturesBuilt_ = true;
+    std::map<std::string, std::string> accessOf;   // nature -> access function
+    std::vector<uint32_t> roots;
+    for (uint32_t n = 1; n < ast().size(); ++n) {
+      NodeKind k = kindOf(n);
+      if (k == NodeKind::NatureDecl) {
+        for (uint32_t a : ast().list(NodeId(n)))
+          if (kindOf(a) == NodeKind::NatureAttr && tok(ast().mainToken(NodeId(a))) == "access" && ast().lhs(NodeId(a)))
+            accessOf[std::string(tok(ast().mainToken(NodeId(n))))] = std::string(tok(ast().mainToken(NodeId(ast().lhs(NodeId(a))))));
+      } else if (k == NodeKind::DisciplineDecl) {
+        disciplines_.push_back(n);
+      }
+    }
+    for (uint32_t d : disciplines_)
+      for (uint32_t item : ast().list(NodeId(d))) {
+        if (kindOf(item) != NodeKind::DisciplineItem) continue;
+        std::string_view what = tok(ast().mainToken(NodeId(item)));
+        std::string nature(tok(ast().lhs(NodeId(item))));
+        auto it = accessOf.find(nature);
+        if (it == accessOf.end() || (what != "potential" && what != "flow")) continue;
+        access_[it->second] = what == "flow";
+      }
+  }
+  // The discipline declaration of a net of the flat module (0: none known).
+  uint32_t disciplineOfNet(uint32_t net) {
+    buildNatures();
+    const HModule& m = c_.hir.modules[top_];
+    if (net >= m.nets.size() || !m.nets[net].discipline.valid()) return 0;
+    for (const HGlobals::Decl& d : c_.hir.globals.disciplines)
+      if (d.id == m.nets[net].discipline)
+        for (uint32_t n : disciplines_)
+          if (tok(ast().mainToken(NodeId(n))) == c_.strings.str(d.name)) return n;
+    return 0;
+  }
+  Obj* syn(int32_t type, uint32_t node, uint32_t inst) { return Vpi::get().make(type, node, inst, kSyn); }
+  int32_t stmtType(uint32_t n) {
+    switch (kindOf(n)) {
+      case NodeKind::Block: return vpiBegin;
+      case NodeKind::Assign: return vpiAssignment;
+      case NodeKind::If: return vpiIf;
+      case NodeKind::IfElse: return vpiIfElse;
+      case NodeKind::Contribution: return vpiContrib;
+      case NodeKind::Case: return vpiCase;
+      case NodeKind::For: return vpiFor;
+      case NodeKind::While: return vpiWhile;
+      case NodeKind::Repeat: return vpiRepeat;
+      case NodeKind::EventStmt: return vpiEventControl;
+      case NodeKind::TaskEnable: {
+        uint32_t call = ast().lhs(NodeId(n));
+        return call && tok(ast().mainToken(NodeId(call))).starts_with("$") ? vpiSysTaskCall : vpiTaskCall;
+      }
+      default: return vpiNullStmt;
+    }
+  }
+  Obj* stmtObj(uint32_t n, uint32_t inst) {
+    n = unwrapNode(n);
+    return n ? syn(stmtType(n), n, inst) : nullptr;
+  }
+  bool isAccess(uint32_t call, bool* flow = nullptr) {
+    buildNatures();
+    auto it = access_.find(std::string(tok(ast().mainToken(NodeId(call)))));
+    if (it == access_.end()) return false;
+    if (flow) *flow = it->second;
+    return true;
+  }
+  Obj* exprObj(uint32_t n, uint32_t inst) {
+    n = unwrapNode(n);
+    if (!n) return nullptr;
+    switch (kindOf(n)) {
+      case NodeKind::IntLit:
+      case NodeKind::RealLit:
+      case NodeKind::StringLit: return syn(vpiConstant, n, inst);
+      case NodeKind::Unary:
+      case NodeKind::Binary:
+      case NodeKind::Ternary: return syn(vpiOperation, n, inst);
+      case NodeKind::Call: {
+        std::string_view name = tok(ast().mainToken(NodeId(n)));
+        if (isAccess(n)) return syn(vpiAccessFunc, n, inst);
+        return syn(name.starts_with("$") ? vpiSysFuncCall : vpiFuncCall, n, inst);
+      }
+      case NodeKind::Ident: {
+        std::string name(tok(ast().mainToken(NodeId(n))));
+        if (Obj* o = handleByName(name, module(inst))) return o;
+        Vpi::get().clearError();
+        return nullptr;
+      }
+      default: return syn(vpiOperation, n, inst);
+    }
+  }
+  // The branch an access function or a contribution's target names in the instance.
+  Obj* accessBranch(uint32_t call, uint32_t inst) {
+    std::vector<uint32_t> args;
+    for (uint32_t a : ast().list(NodeId(call))) args.push_back(unwrapNode(a));
+    if (args.size() == 1 && kindOf(args[0]) == NodeKind::Ident) {
+      std::string name(tok(ast().mainToken(NodeId(args[0]))));
+      for (uint32_t i = 0; i < branches_.size(); ++i)
+        if (branches_[i].inst == inst && branches_[i].name == name) return Vpi::get().make(vpiBranch, i + 1);
+    }
+    // Nets (a[, b]): the branch of that pair.
+    auto netOf = [&](uint32_t node) -> uint32_t {
+      if (kindOf(node) != NodeKind::Ident) return kNone32;
+      std::string flat = insts_[inst].prefix + std::string(tok(ast().mainToken(NodeId(node))));
+      for (uint32_t i = 0; i < nets_.size(); ++i)
+        if (nets_[i] == flat) return alias_[i];
+      return kNone32;
+    };
+    if (args.empty() || args.size() > 2) return nullptr;
+    uint32_t p = netOf(args[0]), q = args.size() == 2 ? netOf(args[1]) : groundNet_;
+    if (p == kNone32) return nullptr;
+    for (uint32_t i = 0; i < branches_.size(); ++i)
+      if (branches_[i].inst == inst && ground(branches_[i].pos) == ground(p) && ground(branches_[i].neg) == ground(q)) return Vpi::get().make(vpiBranch, i + 1);
+    return nullptr;
+  }
+  Obj* disciplineObj(uint32_t decl) { return decl ? Vpi::get().make(vpiDiscipline, decl, 0, kSyn) : nullptr; }
+  // Natures (11.6.2): (vpiNature, its declaration node, 0, kSyn), in declaration order.
+  std::vector<uint32_t> natureDecls() {
+    std::vector<uint32_t> r;
+    for (uint32_t n = 1; n < ast().size(); ++n)
+      if (kindOf(n) == NodeKind::NatureDecl) r.push_back(n);
+    return r;
+  }
+  uint32_t natureNamed(std::string_view name) {
+    for (uint32_t n : natureDecls())
+      if (tok(ast().mainToken(NodeId(n))) == name) return n;
+    return 0;
+  }
+  uint32_t natureBase(uint32_t nature) {   // `nature a : b`: b
+    for (uint32_t a : ast().list(NodeId(nature)))
+      if (kindOf(a) == NodeKind::NatureAttr && tok(ast().mainToken(NodeId(a))) == ":" && ast().lhs(NodeId(a)))
+        return natureNamed(tok(ast().mainToken(NodeId(ast().lhs(NodeId(a))))));
+    return 0;
+  }
+  uint32_t disciplineNature(uint32_t discipline, bool flow) {
+    for (uint32_t item : ast().list(NodeId(discipline)))
+      if (kindOf(item) == NodeKind::DisciplineItem && tok(ast().mainToken(NodeId(item))) == (flow ? "flow" : "potential"))
+        return natureNamed(tok(ast().lhs(NodeId(item))));
+    return 0;
+  }
+  Obj* natureObj(uint32_t decl) { return decl ? Vpi::get().make(vpiNature, decl, 0, kSyn) : nullptr; }
+  Obj* branchDiscipline(uint32_t branch) {
+    const Branch& br = branches_[branch];
+    uint32_t n = br.rawPos != kNone32 ? br.rawPos : br.pos;
+    return disciplineObj(n == kNone32 ? 0 : disciplineOfNet(n));
+  }
+  Obj* synHandle(int32_t type, Obj* ref) {
+    uint32_t n = static_cast<uint32_t>(ref->a), inst = static_cast<uint32_t>(ref->b);
+    if (ref->type == vpiDiscipline) {
+      buildNatures();
+      if (type == vpiPotentialNature || type == vpiFlowNature) return natureObj(disciplineNature(n, type == vpiFlowNature));
+      return failObj("VPI-REL", "vpi_handle: a discipline has no relationship " + std::to_string(type) + " in an analog run");
+    }
+    if (ref->type == vpiNature) {
+      if (type == vpiParent) return natureObj(natureBase(n));   // none for a base nature: no error
+      return failObj("VPI-REL", "vpi_handle: a nature has no relationship " + std::to_string(type) + " (11.6.2)");
+    }
+    if (type == vpiModule || type == vpiScope) return module(inst);
+    switch (ref->type) {
+      case vpiAnalog:
+        if (type == vpiStmt) return stmtObj(ast().lhs(NodeId(n)), inst);
+        break;
+      case vpiContrib:
+        if (type == vpiBranch) return accessBranch(unwrapNode(ast().lhs(NodeId(n))), inst);
+        if (type == vpiRhs) return exprObj(ast().rhs(NodeId(n)), inst);
+        break;
+      case vpiAssignment:
+        if (type == vpiLhs) return exprObj(ast().lhs(NodeId(n)), inst);
+        if (type == vpiRhs) return exprObj(ast().rhs(NodeId(n)), inst);
+        break;
+      case vpiIf:
+        if (type == vpiCondition) return exprObj(ast().lhs(NodeId(n)), inst);
+        if (type == vpiStmt) return stmtObj(ast().rhs(NodeId(n)), inst);
+        break;
+      case vpiIfElse:
+        if (type == vpiCondition) return exprObj(ast().lhs(NodeId(n)), inst);
+        if (type == vpiStmt) return stmtObj(ast().pairFirst(ast().rhs(NodeId(n))).v, inst);
+        if (type == vpiElseStmt) return stmtObj(ast().pairSecond(ast().rhs(NodeId(n))).v, inst);
+        break;
+      case vpiWhile:
+      case vpiRepeat:
+      case vpiEventControl:
+        if (type == vpiCondition) return exprObj(ast().lhs(NodeId(n)), inst);
+        if (type == vpiStmt) return stmtObj(ast().rhs(NodeId(n)), inst);
+        break;
+      case vpiSysTaskCall:
+        if (type == vpiUserSystf) {
+          auto f = findAnalogSystf(tok(ast().mainToken(NodeId(ast().lhs(NodeId(n))))));
+          return f ? Vpi::get().systfs()[f->index].handle : nullptr;
+        }
+        break;
+      case vpiAccessFunc:
+        if (type == vpiBranch) return accessBranch(n, inst);
+        if (type == vpiDiscipline) {
+          Obj* br = accessBranch(n, inst);
+          return br ? branchDiscipline(static_cast<uint32_t>(br->a - 1)) : nullptr;
+        }
+        break;
+      default: break;
+    }
+    return failObj("VPI-REL", std::string("vpi_handle: a ") + typeName(ref->type) + " has no relationship " + std::to_string(type) + " in an analog run");
+  }
+  bool synIterate(int32_t type, Obj* ref, std::vector<Obj*>& out) {
+    uint32_t n = static_cast<uint32_t>(ref->a), inst = static_cast<uint32_t>(ref->b);
+    switch (ref->type) {
+      case vpiNature:
+        if (type == vpiChild) {
+          for (uint32_t d : natureDecls())
+            if (natureBase(d) == n) out.push_back(natureObj(d));
+          return true;
+        }
+        if (type == vpiDiscipline) {   // the disciplines that bind it
+          buildNatures();
+          for (uint32_t d : disciplines_)
+            if (disciplineNature(d, false) == n || disciplineNature(d, true) == n) out.push_back(disciplineObj(d));
+          return true;
+        }
+        break;
+      case vpiBegin:
+        if (type != vpiStmt) break;
+        for (uint32_t c : ast().list(NodeId(n))) {
+          uint32_t u = unwrapNode(c);
+          NodeKind k = kindOf(u);
+          if (k == NodeKind::Label || k == NodeKind::VarDecl || k == NodeKind::ParamGroup) continue;
+          out.push_back(stmtObj(u, inst));
+        }
+        return true;
+      case vpiSysTaskCall:
+      case vpiTaskCall:
+      case vpiSysFuncCall:
+      case vpiFuncCall:
+      case vpiAccessFunc: {
+        if (type != vpiArgument) break;
+        uint32_t call = ref->type == vpiSysTaskCall || ref->type == vpiTaskCall ? ast().lhs(NodeId(n)) : n;
+        for (uint32_t a : ast().list(NodeId(call))) out.push_back(exprObj(a, inst));
+        return true;
+      }
+      case vpiOperation: {
+        if (type != vpiOperand) break;
+        NodeKind k = kindOf(n);
+        if (k == NodeKind::Unary) out.push_back(exprObj(ast().lhs(NodeId(n)), inst));
+        else if (k == NodeKind::Binary) {
+          out.push_back(exprObj(ast().lhs(NodeId(n)), inst));
+          out.push_back(exprObj(ast().rhs(NodeId(n)), inst));
+        } else if (k == NodeKind::Ternary) {
+          out.push_back(exprObj(ast().lhs(NodeId(n)), inst));
+          out.push_back(exprObj(ast().pairFirst(ast().rhs(NodeId(n))).v, inst));
+          out.push_back(exprObj(ast().pairSecond(ast().rhs(NodeId(n))).v, inst));
+        }
+        return true;
+      }
+      default: break;
+    }
+    return fail("VPI-REL", std::string("vpi_iterate: a ") + typeName(ref->type) + " has no relationship " + std::to_string(type) + " in an analog run");
+  }
+  static int32_t opType(std::string_view op, NodeKind k) {
+    if (k == NodeKind::Ternary) return vpiConditionOp;
+    if (k == NodeKind::Unary) {
+      if (op == "-") return vpiMinusOp;
+      if (op == "+") return vpiPlusOp;
+      if (op == "!") return vpiNotOp;
+      if (op == "~") return vpiBitNegOp;
+      return vpiUndefined;
+    }
+    static const std::pair<std::string_view, int32_t> table[] = {
+        {"+", vpiAddOp}, {"-", vpiSubOp}, {"*", vpiMultOp}, {"/", vpiDivOp}, {"%", vpiModOp}, {"**", vpiPowerOp}, {"==", vpiEqOp},
+        {"!=", vpiNeqOp}, {"<", vpiLtOp}, {"<=", vpiLeOp}, {">", vpiGtOp}, {">=", vpiGeOp}, {"&&", vpiLogAndOp}, {"||", vpiLogOrOp},
+        {"&", vpiBitAndOp}, {"|", vpiBitOrOp}, {"^", vpiBitXorOp}, {"<<", vpiLShiftOp}, {">>", vpiRShiftOp}};
+    for (auto [t, v] : table)
+      if (t == op) return v;
+    return vpiUndefined;
+  }
+  int32_t synGet(int32_t prop, Obj* o) {
+    uint32_t n = static_cast<uint32_t>(o->a);
+    switch (o->type) {
+      case vpiContrib: {
+        if (prop == vpiDirect) return tok(ast().mainToken(NodeId(n))) != ":";
+        bool flow = false;
+        if (prop == vpiFlow) return isAccess(unwrapNode(ast().lhs(NodeId(n))), &flow) && flow;
+        break;
+      }
+      case vpiSysTaskCall:
+      case vpiSysFuncCall:
+        if (prop == vpiUserDefn) {
+          uint32_t call = o->type == vpiSysTaskCall ? ast().lhs(NodeId(n)) : n;
+          return findAnalogSystf(tok(ast().mainToken(NodeId(call)))) ? 1 : 0;
+        }
+        break;
+      case vpiOperation:
+        if (prop == vpiOpType) return opType(tok(ast().mainToken(NodeId(n))), kindOf(n));
+        break;
+      case vpiConstant:
+        if (prop == vpiConstType) return kindOf(n) == NodeKind::RealLit ? vpiRealConst : kindOf(n) == NodeKind::StringLit ? vpiStringConst : vpiDecConst;
+        if (prop == vpiSize) return kindOf(n) == NodeKind::RealLit ? 64 : 32;
+        break;
+      default: break;
+    }
+    if (prop == vpiLineNo) {
+      SourceLoc loc = c_.sm.spelling(toks().loc(ast().firstToken(NodeId(n))));
+      return static_cast<int32_t>(c_.sm.lineCol(loc).line);
+    }
+    fail("VPI-PROP", std::string("vpi_get: a ") + typeName(o->type) + " has no property " + std::to_string(prop) + " in an analog run");
+    return vpiUndefined;
+  }
+  bool synGetStr(int32_t prop, Obj* o, std::string& out) {
+    uint32_t n = static_cast<uint32_t>(o->a);
+    if ((o->type == vpiDiscipline || o->type == vpiNature) && (prop == vpiName || prop == vpiFullName)) return out = std::string(tok(ast().mainToken(NodeId(n)))), true;
+    if ((o->type == vpiSysTaskCall || o->type == vpiTaskCall) && prop == vpiName) return out = std::string(tok(ast().mainToken(NodeId(ast().lhs(NodeId(n)))))), true;
+    if ((o->type == vpiSysFuncCall || o->type == vpiFuncCall || o->type == vpiAccessFunc) && prop == vpiName) return out = std::string(tok(ast().mainToken(NodeId(n)))), true;
+    if (prop == vpiDecompile) {
+      for (uint32_t t = ast().firstToken(NodeId(n)); t <= ast().lastToken(NodeId(n)); ++t) out += tok(t);
+      return true;
+    }
+    return fail("VPI-PROP", std::string("vpi_get_str: a ") + typeName(o->type) + " has no string property " + std::to_string(prop) + " in an analog run");
+  }
+  void synGetValue(Obj* o, p_vpi_value v) {
+    uint32_t n = static_cast<uint32_t>(o->a);
+    if (o->type != vpiConstant) {
+      fail("VPI-VALUE", std::string("vpi_get_value: the value of a ") + typeName(o->type) + " is not kept in an analog run");
+      return;
+    }
+    std::string text(tok(ast().mainToken(NodeId(n))));
+    if (kindOf(n) == NodeKind::StringLit) {
+      if (v->format != vpiStringVal && v->format != vpiObjTypeVal) {
+        fail("VPI-FORMAT", "vpi_get_value: a string constant reads as vpiStringVal");
+        return;
+      }
+      v->format = vpiStringVal;
+      v->value.str = Vpi::get().valueBuf(text.size() >= 2 ? text.substr(1, text.size() - 2) : text);
+      return;
+    }
+    double d = 0.0;
+    if (!parseTbNumber(text, d)) d = std::strtod(text.c_str(), nullptr);
+    switch (v->format) {
+      case vpiObjTypeVal:
+        v->format = kindOf(n) == NodeKind::RealLit ? vpiRealVal : vpiIntVal;
+        if (v->format == vpiRealVal) v->value.real = d;
+        else v->value.integer = static_cast<PLI_INT32>(d);
+        return;
+      case vpiRealVal: v->value.real = d; return;
+      case vpiIntVal: v->value.integer = static_cast<PLI_INT32>(std::llround(d)); return;
+      case vpiDecStrVal: v->value.str = Vpi::get().valueBuf(number("%g", d)); return;
+      default: fail("VPI-FORMAT", "vpi_get_value: a numeric constant of an analog block reads as vpiRealVal, vpiIntVal or vpiDecStrVal");
+    }
+  }
+
+  // ---- ports, variables and attributes of the analog modules (11.6.1, 2.9 / 26.6.42) ----
+  // A port: (vpiPort, instance, index, kPort); a variable: (vpiRealVar | vpiIntegerVar,
+  // variable of the flat module, instance, kVar); an attribute: (vpiAttribute, AttrSpec,
+  // instance << 1 | on a definition, the owner's handle).
+  static constexpr uint64_t kPort = 0x506f7274, kVar = 0x56617200;
+  std::vector<uint32_t> portNames(uint32_t inst) {   // the Ident nodes of the module's port list
+    std::vector<uint32_t> r;
+    uint32_t m = moduleNode(inst);
+    for (uint32_t c : ast().list(NodeId(m)))
+      if (kindOf(c) == NodeKind::PortList)
+        for (uint32_t pn : ast().list(NodeId(c))) {
+          uint32_t u = unwrapNode(pn);
+          if (kindOf(u) == NodeKind::Ident) r.push_back(u);
+          else if (kindOf(u) == NodeKind::PortDecl)
+            for (uint32_t id : ast().list(NodeId(u)))
+              if (kindOf(id) == NodeKind::Ident) r.push_back(id);
+        }
+    return r;
+  }
+  Obj* varByName(uint32_t inst, const std::string& rest) {
+    const HModule& m = c_.hir.modules[top_];
+    std::string flat = insts_[inst].prefix + rest;
+    for (uint32_t i = 0; i < m.vars.size(); ++i)
+      if (c_.strings.str(m.vars[i].name) == flat)
+        return Vpi::get().make(m.vars[i].type == Type::Integer ? vpiIntegerVar : vpiRealVar, i, inst, kVar);
+    return nullptr;
+  }
+  // The declaration node of a name in a module: the Ident in a declaration list.
+  uint32_t declOf(uint32_t inst, std::string_view name, NodeKind kind) {
+    uint32_t m = moduleNode(inst);
+    for (uint32_t c : ast().list(NodeId(m))) {
+      uint32_t u = unwrapNode(c);
+      if (kindOf(u) != kind) continue;
+      for (uint32_t id : ast().list(NodeId(u)))
+        if ((kindOf(id) == NodeKind::Ident || kindOf(id) == NodeKind::Declarator) && tok(ast().mainToken(NodeId(id))) == name) return id;
+    }
+    return 0;
+  }
+  std::unordered_map<uint32_t, std::vector<uint32_t>> attrsOwn_, attrsShared_;
+  bool attrsBuilt_ = false;
+  const std::vector<uint32_t>* attrsAt(uint32_t node) {
+    if (!attrsBuilt_) {
+      attrsBuilt_ = true;
+      auto add = [&](uint32_t t, const std::vector<uint32_t>& specs) {
+        if (specs.size() > attrsOwn_[t].size()) attrsOwn_[t] = specs;
+        NodeKind k = kindOf(t);
+        if (k == NodeKind::VarDecl || k == NodeKind::PortDecl || k == NodeKind::NetDecl || k == NodeKind::Instance || k == NodeKind::InstanceBodies)
+          ast().forEachChild(NodeId(t), [&](NodeId ch) {
+            if (specs.size() > attrsShared_[ch.v].size()) attrsShared_[ch.v] = specs;
+          });
+      };
+      for (uint32_t n = 1; n < ast().size(); ++n) {
+        if (kindOf(n) != NodeKind::Attributed) continue;
+        std::vector<uint32_t> specs;
+        uint32_t t = n;
+        while (kindOf(t) == NodeKind::Attributed) {
+          for (uint32_t sp : ast().list(NodeId(ast().lhs(NodeId(t)))))
+            if (kindOf(sp) == NodeKind::AttrSpec) specs.push_back(sp);
+          t = ast().rhs(NodeId(t));
+        }
+        add(t, specs);
+      }
+      for (auto [node, attrs] : ast().sideAttributes) {
+        std::vector<uint32_t> specs;
+        for (uint32_t sp : ast().list(NodeId(attrs)))
+          if (kindOf(sp) == NodeKind::AttrSpec) specs.push_back(sp);
+        add(node, specs);
+      }
+    }
+    if (auto it = attrsOwn_.find(node); it != attrsOwn_.end()) return &it->second;
+    if (auto it = attrsShared_.find(node); it != attrsShared_.end()) return &it->second;
+    return nullptr;
+  }
+  struct AttrSite {
+    uint32_t node, inst;
+    bool definition;
+  };
+  std::vector<AttrSite> attrSites(Obj* o) {
+    std::vector<AttrSite> r;
+    if (o->type == vpiModule) {
+      uint32_t inst = static_cast<uint32_t>(o->a);
+      r.push_back({moduleNode(inst), inst, true});
+      uint32_t up = insts_[inst].parent;
+      if (up != UINT32_MAX) {   // the instantiation in the parent's module
+        std::string name = insts_[inst].path.substr(insts_[inst].path.rfind('.') + 1);
+        for (uint32_t c : ast().list(NodeId(moduleNode(up)))) {
+          uint32_t u = unwrapNode(c);
+          if (kindOf(u) != NodeKind::Instance) continue;
+          bool mine = false;
+          auto check = [&](uint32_t b) { mine = mine || (kindOf(b) == NodeKind::InstanceBody && tok(ast().mainToken(NodeId(b))) == name); };
+          uint32_t bodies = ast().rhs(NodeId(u));
+          if (bodies && kindOf(bodies) == NodeKind::InstanceBodies) for (uint32_t b : ast().list(NodeId(bodies))) check(b);
+          else if (bodies) check(bodies);
+          if (mine) r.push_back({u, up, false});
+        }
+      }
+    } else if (o->type == vpiPort && o->c == kPort) {
+      uint32_t inst = static_cast<uint32_t>(o->a);
+      std::vector<uint32_t> names = portNames(inst);
+      if (o->b < names.size()) {
+        std::string_view name = tok(ast().mainToken(NodeId(names[o->b])));
+        r.push_back({names[o->b], inst, false});
+        if (uint32_t d = declOf(inst, name, NodeKind::PortDecl)) r.push_back({d, inst, false});
+      }
+    } else if (o->c == kVar) {
+      uint32_t inst = static_cast<uint32_t>(o->b);
+      std::string flat(c_.strings.str(c_.hir.modules[top_].vars[o->a].name));
+      std::string name = flat.substr(insts_[inst].prefix.size());
+      if (uint32_t d = declOf(inst, name, NodeKind::VarDecl)) r.push_back({d, inst, false});
+    } else if (isSyn(o) && o->type != vpiDiscipline) {
+      r.push_back({static_cast<uint32_t>(o->a), static_cast<uint32_t>(o->b), false});
+    }
+    return r;
+  }
+  // The net of the parent that an instance connects to its port k (a name in the connection).
+  uint32_t connectedNet(uint32_t inst, uint32_t k) {
+    uint32_t up = insts_[inst].parent;
+    if (up == UINT32_MAX) return kNone32;
+    std::vector<uint32_t> names = portNames(inst);
+    std::string portName = k < names.size() ? std::string(tok(ast().mainToken(NodeId(names[k])))) : "";
+    std::string name = insts_[inst].path.substr(insts_[inst].path.rfind('.') + 1);
+    for (uint32_t c : ast().list(NodeId(moduleNode(up)))) {
+      uint32_t u = unwrapNode(c);
+      if (kindOf(u) != NodeKind::Instance) continue;
+      std::vector<uint32_t> bodies;
+      uint32_t b = ast().rhs(NodeId(u));
+      if (b && kindOf(b) == NodeKind::InstanceBodies) for (uint32_t x : ast().list(NodeId(b))) bodies.push_back(x);
+      else if (b) bodies.push_back(b);
+      for (uint32_t body : bodies) {
+        if (kindOf(body) != NodeKind::InstanceBody || tok(ast().mainToken(NodeId(body))) != name) continue;
+        uint32_t pos = 0, expr = 0;
+        for (uint32_t conn : ast().list(NodeId(body))) {
+          uint32_t cu = unwrapNode(conn);
+          if (kindOf(cu) == NodeKind::Range) continue;
+          if (kindOf(cu) == NodeKind::PortConn) {
+            if (tok(ast().mainToken(NodeId(cu))) == portName) expr = ast().lhs(NodeId(cu));
+          } else if (pos == k) {
+            expr = cu;
+          }
+          ++pos;
+        }
+        expr = unwrapNode(expr);
+        if (!expr || kindOf(expr) != NodeKind::Ident) return kNone32;
+        std::string flat = insts_[up].prefix + std::string(tok(ast().mainToken(NodeId(expr))));
+        for (uint32_t i = 0; i < nets_.size(); ++i)
+          if (nets_[i] == flat) return i;
+        return kNone32;
+      }
+    }
+    return kNone32;
+  }
+  // A constant of the instance: numbers, its parameters, arithmetic, $clog2/$rtoi/$itor.
+  bool constOf(uint32_t n, uint32_t inst, double& v, bool& integer) {
+    n = unwrapNode(n);
+    switch (kindOf(n)) {
+      case NodeKind::IntLit: integer = true; return parseTbNumber(std::string(tok(ast().mainToken(NodeId(n)))), v);
+      case NodeKind::RealLit: integer = false; return parseTbNumber(std::string(tok(ast().mainToken(NodeId(n)))), v);
+      case NodeKind::Ident: {
+        std::string flat = insts_[inst].prefix + std::string(tok(ast().mainToken(NodeId(n))));
+        for (const HParam& p : c_.hir.modules[top_].params)
+          if (c_.strings.str(p.name) == flat && p.value.isNumeric()) {
+            integer = p.value.type == Type::Integer;
+            v = integer ? static_cast<double>(p.value.i) : p.value.r;
+            return true;
+          }
+        return false;
+      }
+      case NodeKind::Unary: {
+        if (!constOf(ast().lhs(NodeId(n)), inst, v, integer)) return false;
+        std::string_view op = tok(ast().mainToken(NodeId(n)));
+        if (op == "-") v = -v;
+        else if (op == "!") v = v == 0, integer = true;
+        return true;
+      }
+      case NodeKind::Binary: {
+        double a = 0, b = 0;
+        bool ia = false, ib = false;
+        if (!constOf(ast().lhs(NodeId(n)), inst, a, ia) || !constOf(ast().rhs(NodeId(n)), inst, b, ib)) return false;
+        std::string_view op = tok(ast().mainToken(NodeId(n)));
+        integer = ia && ib;
+        if (op == "+") v = a + b;
+        else if (op == "-") v = a - b;
+        else if (op == "*") v = a * b;
+        else if (op == "/") v = integer ? (b == 0 ? 0 : std::trunc(a / b)) : a / b;
+        else if (op == "**") v = std::pow(a, b);
+        else return false;
+        return true;
+      }
+      case NodeKind::Call: {
+        std::string_view f = tok(ast().mainToken(NodeId(n)));
+        auto args = ast().list(NodeId(n));
+        if (args.size() != 1) return false;
+        double a = 0;
+        bool ia = false;
+        if (!constOf(args[0], inst, a, ia)) return false;
+        if (f == "$clog2") v = a <= 1 ? 0 : std::ceil(std::log2(a)), integer = true;
+        else if (f == "$rtoi") v = std::trunc(a), integer = true;
+        else if (f == "$itor") v = a, integer = false;
+        else return false;
+        return true;
+      }
+      default: return false;
+    }
+  }
+  bool attrIterate(Obj* owner, std::vector<Obj*>& out) {
+    if (owner->type == vpiAttribute) return fail("VPI-REL", "vpi_iterate: an attribute has no relationship 105 (vpiAttribute)");
+    std::vector<std::pair<std::string, Obj*>> found;
+    for (const AttrSite& site : attrSites(owner)) {
+      const std::vector<uint32_t>* specs = attrsAt(site.node);
+      if (!specs) continue;
+      for (uint32_t sp : *specs) {
+        std::string name(tok(ast().mainToken(NodeId(sp))));
+        Obj* a = Vpi::get().make(vpiAttribute, sp, (uint64_t(site.inst) << 1) | (site.definition ? 1 : 0), reinterpret_cast<uint64_t>(owner));
+        auto it = std::find_if(found.begin(), found.end(), [&](auto& f) { return f.first == name; });
+        if (it != found.end()) it->second = a;
+        else found.emplace_back(name, a);
+      }
+    }
+    for (auto& [name, a] : found) out.push_back(a);
+    return true;
+  }
+  void attrValue(Obj* o, p_vpi_value v) {
+    uint32_t value = ast().lhs(NodeId(static_cast<uint32_t>(o->a)));
+    double d = 1;
+    bool integer = true;
+    if (value && !constOf(value, static_cast<uint32_t>(o->b >> 1), d, integer)) {
+      fail("VPI-VALUE", "vpi_get_value: the attribute's value is not a constant this run can read");
+      return;
+    }
+    switch (v->format) {
+      case vpiObjTypeVal:
+        v->format = integer ? vpiIntVal : vpiRealVal;
+        if (integer) v->value.integer = static_cast<PLI_INT32>(d);
+        else v->value.real = d;
+        return;
+      case vpiIntVal: v->value.integer = static_cast<PLI_INT32>(std::llround(d)); return;
+      case vpiRealVal: v->value.real = d; return;
+      default: fail("VPI-FORMAT", "vpi_get_value: an attribute of an analog module reads as vpiIntVal or vpiRealVal");
+    }
+  }
+  // The analog blocks of an instance's module.
+  void processes(uint32_t inst, std::vector<Obj*>& out) {
+    uint32_t m = moduleNode(inst);
+    if (!m) return;
+    for (uint32_t c : ast().list(NodeId(m))) {
+      uint32_t u = unwrapNode(c);
+      if (kindOf(u) == NodeKind::AnalogBlock) out.push_back(syn(vpiAnalog, u, inst));
+    }
+  }
+
   // ---- Host ----
   Obj* handle(int32_t type, Obj* ref) override {
+    if (isSyn(ref)) return synHandle(type, ref);
+    if (ref && ref->type == vpiAttribute) {
+      if (type == vpiParent) return reinterpret_cast<Obj*>(ref->c);
+      return failObj("VPI-REL", "vpi_handle: an attribute has no relationship " + std::to_string(type));
+    }
+    if (ref && ref->c == kPort && ref->type == vpiPort) {
+      if (type == vpiModule || type == vpiParent || type == vpiScope) return module(static_cast<uint32_t>(ref->a));
+      if (type == vpiNode) {   // 11.6.4: the node of the port's net
+        std::vector<uint32_t> names = portNames(static_cast<uint32_t>(ref->a));
+        if (ref->b >= names.size()) return nullptr;
+        std::string flat = insts_[ref->a].prefix + std::string(tok(ast().mainToken(NodeId(names[ref->b]))));
+        for (uint32_t i = 0; i < nets_.size(); ++i)
+          if (nets_[i] == flat) return net(alias_[i], vpiNode);
+        // Flattening joined it to the net the instance connects it to.
+        if (uint32_t n = connectedNet(static_cast<uint32_t>(ref->a), static_cast<uint32_t>(ref->b)); n != kNone32) return net(alias_[n], vpiNode);
+        return nullptr;
+      }
+      return failObj("VPI-REL", "vpi_handle: a port has no relationship " + std::to_string(type) + " in an analog run");
+    }
+    if (ref && ref->c == kVar) {
+      if (type == vpiModule || type == vpiParent || type == vpiScope) return module(static_cast<uint32_t>(ref->b));
+      return failObj("VPI-REL", "vpi_handle: a variable has no relationship " + std::to_string(type) + " in an analog run");
+    }
     if (isSystfObj(ref)) return systfHandle(type, ref);
     if (!ref) {
       if (type == vpiSysTfCall) return systfCurrentCall();
@@ -162,6 +813,8 @@ class AnalogHost final : public Host, public RunObserver {
       case vpiNet:
       case vpiNode:
         if (type == vpiModule || type == vpiParent || type == vpiScope) return module(netInst(static_cast<uint32_t>(ref->a - 1)));
+        if (type == vpiNode && ref->type == vpiNet) return net(static_cast<uint32_t>(ref->a - 1), vpiNode);   // 11.6.8
+        if (type == vpiDiscipline) return disciplineObj(disciplineOfNet(static_cast<uint32_t>(ref->a - 1)));
         break;
       case vpiBranch: {
         const Branch& br = branches_[ref->a - 1];
@@ -172,11 +825,15 @@ class AnalogHost final : public Host, public RunObserver {
           return n == kNone32 ? nullptr : net(n, vpiNode);
         }
         if (type == vpiPotential || type == vpiFlow) return Vpi::get().make(vpiQuantity, ref->a, type == vpiPotential ? 1 : 2);
+        if (type == vpiDiscipline) return branchDiscipline(static_cast<uint32_t>(ref->a - 1));
         break;
       }
-      case vpiQuantity:
+      case vpiQuantity:   // 11.6.7: its branch and nature; no module arrow
         if (type == vpiBranch || type == vpiParent) return Vpi::get().make(vpiBranch, ref->a);
-        if (type == vpiModule || type == vpiScope) return module(branches_[ref->a - 1].inst);
+        if (type == vpiNature) {
+          Obj* d = branchDiscipline(static_cast<uint32_t>(ref->a - 1));
+          return d ? natureObj(disciplineNature(static_cast<uint32_t>(d->a), ref->b == 2)) : nullptr;
+        }
         break;
       default: break;
     }
@@ -206,15 +863,45 @@ class AnalogHost final : public Host, public RunObserver {
     if (in == UINT32_MAX) return failObj("VPI-NAME", "vpi_handle_by_name: no object is named `" + name + "`");
     std::string rest = full.substr(insts_[in].path.size() + 1);
     std::string flat = insts_[in].prefix + rest;
+    {   // a port of the module is named for itself, not for its net (11.6.4)
+      std::vector<uint32_t> names = portNames(in);
+      for (size_t k = 0; k < names.size(); ++k)
+        if (tok(ast().mainToken(NodeId(names[k]))) == rest) return Vpi::get().make(vpiPort, in, k, kPort);
+    }
     for (uint32_t i = 0; i < nets_.size(); ++i)
       if (nets_[i] == flat) return net(i);
     for (uint32_t i = 0; i < branches_.size(); ++i)
       if (branches_[i].inst == in && branches_[i].name == rest) return Vpi::get().make(vpiBranch, i + 1);
+    if (Obj* v = varByName(in, rest)) return v;
     for (size_t i = 0; i < unknowns_.size(); ++i)   // a flow that is an unknown, by its printed name: `I(out)`
       if (unknowns_[i].kind == DeviceUnknown::Flow && unknowns_[i].name == flat) return Vpi::get().make(vpiBranch, flowBranch(i) + 1);
     return failObj("VPI-NAME", "vpi_handle_by_name: no object is named `" + name + "`");
   }
   bool iterate(int32_t type, Obj* ref, std::vector<Obj*>& out) override {
+    if (ref && type == vpiAttribute) return attrIterate(ref, out);
+    if (ref && ref->type == vpiNode && !isSyn(ref) && type == vpiNet) {   // 11.6.5: the nets of a node
+      for (uint32_t i = 0; i < nets_.size(); ++i)
+        if (alias_[i] == static_cast<uint32_t>(ref->a - 1)) out.push_back(net(i));
+      return true;
+    }
+    if (isSyn(ref)) return synIterate(type, ref, out);
+    if (ref && ref->type == vpiNet && type == vpiPort) {   // 11.6.8: the ports of its module it is the low connection of
+      uint32_t n = static_cast<uint32_t>(ref->a - 1), in = netInst(n);
+      std::string_view local = std::string_view(nets_[n]).substr(insts_[in].prefix.size());
+      std::vector<uint32_t> names = portNames(in);
+      for (size_t k = 0; k < names.size(); ++k)
+        if (tok(ast().mainToken(NodeId(names[k]))) == local) out.push_back(Vpi::get().make(vpiPort, in, k, kPort));
+      return true;
+    }
+    if (ref && ref->type == vpiModule && type == vpiPort) {
+      std::vector<uint32_t> names = portNames(static_cast<uint32_t>(ref->a));
+      for (size_t k = 0; k < names.size(); ++k) out.push_back(Vpi::get().make(vpiPort, ref->a, k, kPort));
+      return true;
+    }
+    if (ref && ref->type == vpiModule && type == vpiProcess) {
+      processes(static_cast<uint32_t>(ref->a), out);
+      return true;
+    }
     if (isSystfObj(ref)) return systfIterate(type, ref, out);
     if (!ref) {
       if (type == vpiModule) {
@@ -226,6 +913,15 @@ class AnalogHost final : public Host, public RunObserver {
         for (Systf& f : Vpi::get().systfs()) out.push_back(f.handle);
         return true;
       }
+      if (type == vpiNature) {
+        for (uint32_t d : natureDecls()) out.push_back(natureObj(d));
+        return true;
+      }
+      if (type == vpiDiscipline) {
+        buildNatures();
+        for (uint32_t d : disciplines_) out.push_back(disciplineObj(d));
+        return true;
+      }
       return fail("VPI-REL", "vpi_iterate: no relationship " + std::to_string(type) + " from NULL");
     }
     if (ref->type == vpiModule) {
@@ -235,9 +931,20 @@ class AnalogHost final : public Host, public RunObserver {
           if (alias_[i] == i && netInst(i) == m) out.push_back(net(i, type));
         return true;
       }
-      if (type == vpiBranch) {
+      if (type == vpiBranch) {   // 11.6.6: the declared branches in declaration order, then the unnamed ones
+        std::vector<bool> done(branches_.size(), false);
+        for (uint32_t c : ast().list(NodeId(moduleNode(m)))) {
+          uint32_t u = unwrapNode(c);
+          if (kindOf(u) != NodeKind::BranchDecl) continue;
+          std::string_view name = tok(ast().mainToken(NodeId(u)));
+          for (uint32_t i = 0; i < branches_.size(); ++i)
+            if (!done[i] && branches_[i].inst == m && branches_[i].name == name) {
+              done[i] = true;
+              out.push_back(Vpi::get().make(vpiBranch, i + 1));
+            }
+        }
         for (uint32_t i = 0; i < branches_.size(); ++i)
-          if (branches_[i].inst == m) out.push_back(Vpi::get().make(vpiBranch, i + 1));
+          if (!done[i] && branches_[i].inst == m) out.push_back(Vpi::get().make(vpiBranch, i + 1));
         return true;
       }
       if (type == vpiModule) {
@@ -249,16 +956,34 @@ class AnalogHost final : public Host, public RunObserver {
     return fail("VPI-REL", "vpi_iterate: no relationship " + std::to_string(type) + " from a " + typeName(ref->type) + " in an analog run");
   }
   int32_t get(int32_t prop, Obj* o) override {
+    if (isSyn(o)) return synGet(prop, o);
+    if (o->type == vpiAttribute && prop == vpiDefAttribute) return static_cast<int32_t>(o->b & 1);
+    if (o->type == vpiPort && o->c == kPort && prop == vpiPortIndex) return static_cast<int32_t>(o->b);
+    if (o->c == kVar && prop == vpiSize) return o->type == vpiIntegerVar ? 32 : 64;
     if (isSystfObj(o)) return systfGet(prop, o);
     if (o->type == vpiModule && prop == vpiTopModule) return insts_[o->a].parent == UINT32_MAX;
     if (o->type == vpiModule && prop == vpiLineNo) return static_cast<int32_t>(insts_[o->a].line);
     if ((o->type == vpiNet || o->type == vpiNode || o->type == vpiBranch || o->type == vpiQuantity) && prop == vpiSize) return 1;
-    if ((o->type == vpiNet || o->type == vpiNode) && prop == vpiScalar) return 1;
+    if ((o->type == vpiNet || o->type == vpiNode || o->type == vpiBranch || o->type == vpiQuantity) && prop == vpiScalar) return 1;
     if ((o->type == vpiNet || o->type == vpiNode) && prop == vpiVector) return 0;
     fail("VPI-PROP", "vpi_get: no property " + std::to_string(prop) + " of a " + typeName(o->type) + " in an analog run");
     return vpiUndefined;
   }
   bool getStr(int32_t prop, Obj* o, std::string& out) override {
+    if (isSyn(o)) return synGetStr(prop, o, out);
+    if (o->type == vpiAttribute && prop == vpiName) return out = std::string(tok(ast().mainToken(NodeId(static_cast<uint32_t>(o->a))))), true;
+    if (o->type == vpiPort && o->c == kPort && (prop == vpiName || prop == vpiFullName)) {
+      std::vector<uint32_t> names = portNames(static_cast<uint32_t>(o->a));
+      std::string name = o->b < names.size() ? std::string(tok(ast().mainToken(NodeId(names[o->b])))) : "";
+      out = prop == vpiName ? name : insts_[o->a].path + "." + name;
+      return true;
+    }
+    if (o->c == kVar && (prop == vpiName || prop == vpiFullName)) {
+      std::string flat(c_.strings.str(c_.hir.modules[top_].vars[o->a].name));
+      std::string name = flat.substr(insts_[o->b].prefix.size());
+      out = prop == vpiName ? name : insts_[o->b].path + "." + name;
+      return true;
+    }
     if (isSystfObj(o)) return systfGetStr(prop, o, out);
     std::string name, full;
     switch (o->type) {
@@ -284,12 +1009,8 @@ class AnalogHost final : public Host, public RunObserver {
         full = insts_[br.inst].path + "." + name;
         break;
       }
-      case vpiQuantity: {
-        const Branch& br = branches_[o->a - 1];
-        name = std::string(o->b == 1 ? "V" : "I") + "(" + br.name + ")";
-        full = insts_[br.inst].path + "." + name;
-        break;
-      }
+      case vpiQuantity:
+        return fail("VPI-PROP", "vpi_get_str: a quantity has no name (11.6.7)");
       default: return fail("VPI-PROP", "vpi_get_str: no string property here");
     }
     if (prop == vpiName) return out = name, true;
@@ -328,6 +1049,10 @@ class AnalogHost final : public Host, public RunObserver {
     }
   }
   void getAnalogValue(Obj* o, p_vpi_analog_value v) override {
+    if (o->type != vpiQuantity) {
+      fail("VPI-VALUE", std::string("vpi_get_analog_value: a ") + typeName(o->type) + " is no quantity: read the potential or flow of a branch (12.10)");
+      return;
+    }
     double value;
     if (!valueOf(o, value)) return;
     Vpi& vp = Vpi::get();
@@ -351,6 +1076,8 @@ class AnalogHost final : public Host, public RunObserver {
     }
   }
   void getValue(Obj* o, p_vpi_value v) override {
+    if (isSyn(o)) return synGetValue(o, v);
+    if (o->type == vpiAttribute) return attrValue(o, v);
     if (isSystfObj(o)) return systfGetValue(o, v);
     double value;
     if (!valueOf(o, value)) return;
@@ -504,16 +1231,11 @@ class AnalogHost final : public Host, public RunObserver {
       } else {
         continue;
       }
-      uint32_t namePos = pos < nets_.size() ? alias_[pos] : kNone32, nameNeg = neg < nets_.size() ? alias_[neg] : kNone32;
       uint32_t rawPos = ground(pos), rawNeg = ground(neg);
       pos = node(pos);
       neg = node(neg);
       uint32_t inst = instanceOf(NodeId(m.stmts.at<HModule::SNode>(s)), seen);
-      if (name.empty()) {
-        const std::string& pre = insts_[inst].prefix;
-        auto local = [&](uint32_t n) { return n == kNone32 ? (groundNet_ == kNone32 ? std::string() : nets_[groundNet_]) : nets_[n].starts_with(pre) ? nets_[n].substr(pre.size()) : nets_[n]; };
-        name = "branch(" + local(namePos) + (nameNeg == kNone32 ? "" : "," + local(nameNeg)) + ")";
-      } else if (name.starts_with(insts_[inst].prefix)) {
+      if (!name.empty() && name.starts_with(insts_[inst].prefix)) {   // an unnamed branch has no name (11.6.6)
         name = name.substr(insts_[inst].prefix.size());
       }
       bool dup = false;
@@ -668,6 +1390,10 @@ class AnalogHost final : public Host, public RunObserver {
   }
 
   const Compilation& c_;
+  std::vector<uint32_t> moduleNodes_;
+  bool naturesBuilt_ = false;
+  std::map<std::string, bool> access_;   // access function -> it is a flow
+  std::vector<uint32_t> disciplines_;    // discipline declarations
   size_t top_;
   AmirDevice* device_;
   std::vector<Inst> insts_;
@@ -686,6 +1412,7 @@ class AnalogHost final : public Host, public RunObserver {
   double time_ = 0.0, dt_ = 0.0;
   bool stop_ = false, inPoint_ = false, inConvergence_ = false, building_ = false, inFinal_ = false, noSolution_ = false;
   double freq_ = 0.0;
+  bool secondary_ = false;   // an external host's later library: no simulator actions of its own
   int analyses_ = 1, run_ = 0;                           // the analyses of the run, and how many began
   std::vector<std::pair<double, uint32_t>> next_;        // time callbacks for the next analysis
   int verdict_ = 0;
@@ -754,15 +1481,62 @@ std::vector<std::string> bannerTestbenches(const std::string& app, std::string& 
   return analyses;
 }
 
-void runExternalPoints(RunObserver& host, std::span<const DeviceUnknown> unknowns, const std::string& module, const std::vector<ExternalPoint>& points) {
-  auto& h = dynamic_cast<AnalogHost&>(host);
+void runExternalPoints(std::span<const ExternalLibrary> libs, uint32_t instances, const std::vector<ExternalPoint>& points) {
   std::vector<double> none;
-  h.begin(module, unknowns, points.empty() ? AnalysisKind::Dc : points[0].analysis, none);
-  for (const ExternalPoint& p : points) {
-    h.externalPoint(p);
-    if (h.stopRequested()) break;
+  AnalysisKind first = points.empty() ? AnalysisKind::Dc : points[0].analysis;
+  for (size_t i = libs.size(); i-- > 0;) {   // the first library's host begins last: it is the run's
+    auto& h = dynamic_cast<AnalogHost&>(*libs[i].host);
+    h.setSecondary(i > 0);
+    h.begin(libs[i].module, libs[i].unknowns, first, none);
   }
-  h.end();
+  bool stop = false;
+  for (const ExternalPoint& p : points) {
+    // Per point: each library in order, each of its instances in order (VerA's host).
+    for (const ExternalLibrary& lib : libs) {
+      auto& h = dynamic_cast<AnalogHost&>(*lib.host);
+      Vpi::get().attach(&h);
+      for (uint32_t k = 0; k < instances; ++k) {
+        setAnalogHostInstance(k);
+        h.externalPoint(p, lib.firstSite, lib.endSite);
+      }
+      setAnalogHostInstance(0);
+      stop = stop || h.stopRequested();
+    }
+    if (stop) break;
+  }
+  if (libs.empty()) return;
+  Vpi::get().attach(&dynamic_cast<AnalogHost&>(*libs[0].host));
+  libs[0].host->end();
+}
+
+ExternalHost bannerExternalHost(const std::string& app, std::string& err) {
+  ExternalHost r;
+  for (size_t at = 0, lineNo = 1; at < app.size(); ++lineNo) {
+    size_t eol = app.find('\n', at);
+    std::string line = app.substr(at, eol == std::string::npos ? std::string::npos : eol - at);
+    at = eol == std::string::npos ? app.size() : eol + 1;
+    size_t p = line.find_first_not_of(" \t");
+    if (p == std::string::npos || line.compare(p, 2, "*!") != 0) continue;
+    std::vector<std::string> w;
+    for (size_t i = p + 2; i < line.size();) {
+      size_t b = line.find_first_not_of(" \t\r", i);
+      if (b == std::string::npos) break;
+      size_t e = line.find_first_of(" \t\r", b);
+      w.push_back(line.substr(b, e == std::string::npos ? std::string::npos : e - b));
+      i = e == std::string::npos ? line.size() : e;
+    }
+    if (w.empty()) continue;
+    if (w[0] == "library") {
+      if (w.size() != 2) err += "line " + std::to_string(lineNo) + ": the form is `*! library <design file>`\n";
+      else r.libraries.push_back(w[1]);
+    } else if (w[0] == "instances") {
+      char* end = nullptr;
+      long n = w.size() == 2 ? std::strtol(w[1].c_str(), &end, 10) : 0;
+      if (w.size() != 2 || *end || n < 1 || n > 1024) err += "line " + std::to_string(lineNo) + ": the form is `*! instances <count>` (1 to 1024)\n";
+      else r.instances = static_cast<uint32_t>(n);
+    }
+  }
+  return r;
 }
 
 std::vector<ExternalPoint> bannerExternalPoints(const std::string& app, std::string& err) {

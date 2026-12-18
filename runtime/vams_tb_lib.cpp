@@ -443,6 +443,7 @@ class OsdiDevice final : public LibraryDevice {
       case AnalysisKind::Nodeset: flags |= ANALYSIS_NODESET | ANALYSIS_DC; break;
       case AnalysisKind::Static: flags |= ANALYSIS_STATIC | ANALYSIS_DC; break;
       case AnalysisKind::Ac: flags |= ANALYSIS_AC; break;
+      case AnalysisKind::AcOp: flags |= ANALYSIS_AC | ANALYSIS_STATIC; break;   // the operating point of an ac analysis (analog3)
       case AnalysisKind::Noise: flags |= ANALYSIS_NOISE; break;
       case AnalysisKind::Dc: flags |= ANALYSIS_DC; break;
     }

@@ -5,3 +5,10 @@ verilog-a/ch04_expressions/ac_stim_dynamic_magnitude.va  ac_stim is a small-sign
 verilog-a/ch04_expressions/ac_stim_noise_analysis.va  ac_stim is a small-signal source in a library: 0 in a large-signal evaluation
 verilog-a/ch04_expressions/small_signal_linearization.va  ac_stim is a small-signal source in a library: 0 in a large-signal evaluation
 verilog-a/ch04_expressions/modulo_integer_unused_zero.va  the % nobody reads is dead code in the optimised AMIR (the executable too)
+verilog-a/ch04_expressions/absdelay_ac_phase.va  a small-signal evaluation (DevicePoint::smallSignal: acdyn, acstim, frequencies) is the interpreter's only (analog3; docs/notes/lang-analog.md "For the back end")
+verilog-a/ch04_expressions/ac_stim_long_node_names.va  a small-signal evaluation (DevicePoint::smallSignal: acdyn, acstim, frequencies) is the interpreter's only (analog3; docs/notes/lang-analog.md "For the back end")
+verilog-a/ch04_expressions/ac_stim_quadrature.va  a small-signal evaluation (DevicePoint::smallSignal: acdyn, acstim, frequencies) is the interpreter's only (analog3; docs/notes/lang-analog.md "For the back end")
+verilog-a/ch04_expressions/laplace_ac_response.va  a small-signal evaluation (DevicePoint::smallSignal: acdyn, acstim, frequencies) is the interpreter's only (analog3; docs/notes/lang-analog.md "For the back end")
+verilog-a/ch04_expressions/laplace_np_real_pole_zero_imaginary.va  a small-signal evaluation (DevicePoint::smallSignal: acdyn, acstim, frequencies) is the interpreter's only (analog3; docs/notes/lang-analog.md "For the back end")
+verilog-a/ch04_expressions/laplace_zp_parameter_roots_ac.va  a small-signal evaluation (DevicePoint::smallSignal: acdyn, acstim, frequencies) is the interpreter's only (analog3; docs/notes/lang-analog.md "For the back end")
+verilog-a/ch04_expressions/zi_ac_response.va  a small-signal evaluation (DevicePoint::smallSignal: acdyn, acstim, frequencies) is the interpreter's only (analog3; docs/notes/lang-analog.md "For the back end")

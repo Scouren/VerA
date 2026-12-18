@@ -17,13 +17,17 @@ DigitalRunResult simulateDigital(const Ast& ast, const TokenStream& ts, const So
   elab::Options eo;
   eo.top = options.top;
   if (!dig::loadLibraryMap(options, eo, diags)) return r;
-  dig::Sim sim(ast, ts, sm, strings, tokenValues, options, diags, out, eo);
-  if (!sim.elaborate() || diags.hasErrors()) return r;
-  r.elaborated = true;
-  if (options.elaborateOnly) return r;
-  r.exitCode = sim.run();
-  r.finalTime = sim.now;
-  return r;
+  for (;;) {
+    dig::Sim sim(ast, ts, sm, strings, tokenValues, options, diags, out, eo);
+    if (!sim.elaborate() || diags.hasErrors()) return r;
+    r.elaborated = true;
+    if (options.elaborateOnly) return r;
+    r.exitCode = sim.run();
+    r.finalTime = sim.now;
+    // VPI hook: vpi_control(vpiReset) ended the run; a new one starts at time 0 (src/run/digital_vpi.cpp).
+    if (options.vpi.empty() || !vpi::Vpi::get().resetRequested) return r;
+    vpi::Vpi::get().restarting = true;
+  }
 }
 
 bool elaborateDigital(Compilation& c) {

@@ -20,7 +20,7 @@ static PLI_INT32 point(p_cb_data d) {
   return 0;
 }
 static PLI_INT32 ended(p_cb_data d) {
-  vpiHandle n = vpi_handle_by_name("mixed.n", NULL), a = vpi_handle_by_name("mixed.a", NULL);
+  vpiHandle n = vpi_handle_by_name("mixed.n", NULL), a = vpi_handle_by_name("mixed.a", NULL), va = potential_of("mixed");
   s_vpi_value v = {vpiIntVal};
   s_vpi_analog_value av;
   (void)d;
@@ -29,7 +29,7 @@ static PLI_INT32 ended(p_cb_data d) {
   CHECK(v.value.integer == 1);   /* one crossing, though its first solution was rejected */
   CHECK(a && vpi_get(vpiType, a) == vpiNet);
   av.format = vpiRealVal;
-  vpi_get_analog_value(a, &av);
+  vpi_get_analog_value(va, &av);
   NO_ERROR();
   CHECK(av.real.real > 0.99 && av.real.real < 1.01);
   CHECK(!vpi_compare_objects(n, a));

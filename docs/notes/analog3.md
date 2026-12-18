@@ -310,3 +310,46 @@ does for a located event: the event happens at its time, and a step rejected aft
 * Not done: analog event arrays (`-> ev[k]`, `@(ev[k])`): the split counts every
   trigger of an array in one `ev$mxe` and the mixed runner triggers element 0; per-element
   triggers need an element index in `MixedLinks` and `DigitalHalf::trigger`.
+
+## Jump statements, analog `disable`, string functions (LRM 5.11, 5.3, A.6.4, A.2.6)
+
+* Parser: `break;`, `continue;` and `return [expr];` (names, not keywords of IEEE 1364; Annex B
+  reserves them) are a `Jump` node in Verilog-A/AMS; `Disable` is no longer digital-only;
+  `analog function string f;` (A.2.6 analog_function_type).
+* Sema (`jumpStmt`, `disableStmt`, `guardSeq`, `jumpLoop`): a jump assigns 1 to a hidden
+  integer flag of its target (the innermost loop for break/continue, the function for
+  return, the named enclosing block for disable); in every block the statements after one
+  that may set a pending flag run under `if (!flags)`; a loop's condition becomes `!flags &&
+  cond`; flags are reset where their target starts (break before the loop, continue at each
+  iteration, before the step, disable at the block's entry, return at the function's entry).
+  Plain HIR, so the interpreter and compiled code agree.
+* Rules (VA0318 unless said): break/continue outside a loop, or with an analog for (genvar
+  loop) as the innermost loop (reported once, not per unrolled iteration); return outside an
+  analog function, without a value; a string returned from a numeric function or the reverse
+  (VA0308); `disable` not under an event control (A.6.4), or naming no enclosing named block.
+* The flattener renames a `disable` target like the block's label; the mixed splitter no
+  longer rejects `disable` in analog blocks.
+* Flattener fix: `itemStart` of an analog function whose first token is `analog` (was the
+  whole file when no `function` token preceded it).
+
+## AC analysis, `//! frequencies`, `//! acdyn`, `//! acstim` (LRM 4.5.7, 4.5.11, 4.5.12, 4.6.3)
+
+* `//! analysis ac` with `//! frequencies f1, f2, ...`: each operating point is solved as
+  the ac analysis's operating point (`AnalysisKind::AcOp`: analysis("ac") and ("static")
+  true, ac_stim 0) and printed and accepted as usual; then per frequency the runner asks the
+  device for its small-signal admittance (`DevicePoint::smallSignal`, see lang-analog.md "For
+  the back end") and solves Y(j w) X = -stimulus for the free unknowns (held unknowns are
+  sources without an ac part). Transcript: `--- ac f = F ---` and `x[u] = (re, im)` per
+  unknown (print residual); `RunObserver::smallSignal(f, re, im)` gives a client (the VPI) the
+  complex solution. Without `frequencies`, `analysis ac` is as before (the bias point
+  evaluated as the small-signal analysis: ac_stim mag cos(phase)).
+* `//! acdyn (row,col) f= re= im= [tol=]`: the frequency-dependent part of d res[row]/d x[col]
+  (mode 1 minus mode 2), two `ok=` lines (re, im); default tol 1e-9 max(1, |want|).
+* `//! acstim (row,col) name= mag= phase=`: the stimulus column must hold the listed sources
+  (+phasor in row, -phasor in col; a name that is no unknown, `gnd`, is skipped); one `ok=`
+  line per source.
+* Limits: noise analysis (`//! noise`) is not done; transition/slew/cross keep their
+  large-signal partials in a small-signal evaluation; the compiled adapters lack the mode.
+* For the VPI host (src/vpi/analog_host.cpp, not this branch's): the banner's `ac fstart fstop
+  points` can emit `//! frequencies ...` and implement `smallSignal` for
+  vpi_get_analog_freq()/the imaginary half of vpi_get_analog_value().

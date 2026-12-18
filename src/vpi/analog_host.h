@@ -59,7 +59,26 @@ struct ExternalPoint {
   double time = 0.0, dt = 0.0, freq = 0.0;
 };
 std::vector<ExternalPoint> bannerExternalPoints(const std::string& app, std::string& err);
-// Runs them on the host makeAnalogHost made (the whole run: compile, the points, the end).
-void runExternalPoints(RunObserver& host, std::span<const DeviceUnknown> unknowns, const std::string& module, const std::vector<ExternalPoint>& points);
+// `*! library <design>` (a further design the host attaches, with its own calls and
+// objects) and `*! instances <n>` (every call is called once per host instance, each
+// instance's call its own object): the banner's, for an external host.
+struct ExternalHost {
+  std::vector<std::string> libraries;
+  uint32_t instances = 1;
+};
+ExternalHost bannerExternalHost(const std::string& app, std::string& err);
+// One design of an external run: its host (makeAnalogHost) and the analog call sites its
+// compilation added, [firstSite, endSite).
+struct ExternalLibrary {
+  RunObserver* host = nullptr;
+  std::span<const DeviceUnknown> unknowns;
+  std::string module;
+  uint32_t firstSite = 0, endSite = 0;
+};
+// Runs the points (the whole run: compile, the points, the end). Per point, each library
+// in order and each of its instances in order; while a library's calls run, its host is
+// Vpi::get()'s (its design is what the application sees). The first library's host makes
+// the simulator actions (cbEndOfCompile, cbStartOfSimulation, cbEndOfSimulation).
+void runExternalPoints(std::span<const ExternalLibrary> libs, uint32_t instances, const std::vector<ExternalPoint>& points);
 
 }  // namespace vams::vpi

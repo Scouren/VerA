@@ -19,6 +19,12 @@ static int checks_run, checks_failed;
       printf("\n");                                                                 \
     }                                                                               \
   } while (0)
+/* The potential of a module's first branch (12.10: only a quantity has an analog value). */
+static vpiHandle potential_of(const char *module) {
+  vpiHandle m = vpi_handle_by_name((PLI_BYTE8 *)module, NULL), it = m ? vpi_iterate(vpiBranch, m) : NULL, br = it ? vpi_scan(it) : NULL;
+  if (br) vpi_free_object(it);
+  return br ? vpi_handle(vpiPotential, br) : NULL;
+}
 #define NO_ERROR() CHECK(vpi_chk_error(NULL) == 0)
 #define ERROR() CHECK(vpi_chk_error(NULL) != 0)
 static void done(const char *name) {

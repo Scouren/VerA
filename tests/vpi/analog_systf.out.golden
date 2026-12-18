@@ -8,11 +8,11 @@ capture at t=0.002: 2
 t=0.0025 V(ld)=2 I(ld)=0.002
 t=0.003 V(ld)=2 I(ld)=0.002
 capture at t=0.003: 3
-branch branch(gnd,q) from gnd: V=-1.73205081
-branch branch(q) from q: V=1.73205081
-branch branch(gnd,c) from gnd: V=-1
-branch branch(c) from c: V=1
-branch branch(out) from out: V=2
+branch  from gnd: V=-1.73205081
+branch  from q: V=1.73205081
+branch  from gnd: V=-1
+branch  from c: V=1
+branch  from out: V=2
 instance top.src of ramp
 instance top.ld of load
 analog_systf: 23 checks, 0 failed

@@ -1,11 +1,12 @@
 #include "vams/sema/builtins.h"
 
 #include <cmath>
+#include <cstdint>
 
 namespace vams {
 
 // EXTEND(builtin): the value of a new Math built-in goes here. The switch is exhaustive
-// (-Werror=switch), so a new row in builtins.def does not compile until it is handled.
+// over the Math rows (-Werror=switch), so a new one does not compile until it is handled.
 double evalBuiltin(Builtin b, double x, double y) {
   switch (b) {
     case Builtin::Sin: return std::sin(x);
@@ -22,16 +23,141 @@ double evalBuiltin(Builtin b, double x, double y) {
     case Builtin::Pow: return std::pow(x, y);
     case Builtin::Min: return x < y ? x : y;
     case Builtin::Max: return x > y ? x : y;
-    // Not Math-class: these have no compile-time value.
-    case Builtin::Ddt:
-    case Builtin::Idt:
-    case Builtin::Temperature:
-    case Builtin::Vt:
-    case Builtin::Abstime:
-    case Builtin::Count_:
-      return 0.0;
+    // Not Math-class: MathN functions are evaluated by evalBuiltinN; the rest have no
+    // compile-time value.
+#include "vams/sema/builtin_non_math_cases.inc"
+      break;
+  }
+  if (info(b).cls == BuiltinClass::MathN) {
+    double args[2] = {x, y};
+    return evalBuiltinN(b, std::span<const double>(args, info(b).maxArgs < 2 ? 1 : 2));
   }
   return 0.0;
+}
+
+// EXTEND(builtin): the value of a new MathN built-in.
+double evalBuiltinN(Builtin b, std::span<const double> a) {
+  auto arg = [&](size_t i) { return i < a.size() ? a[i] : 0.0; };
+  double x = arg(0), y = arg(1);
+  switch (b) {
+    case Builtin::Sinh: return std::sinh(x);
+    case Builtin::Cosh: return std::cosh(x);
+    case Builtin::Asin: return std::asin(x);
+    case Builtin::Acos: return std::acos(x);
+    case Builtin::Atan2: return std::atan2(x, y);
+    case Builtin::Hypot: return std::hypot(x, y);
+    case Builtin::Asinh: return std::asinh(x);
+    case Builtin::Acosh: return std::acosh(x);
+    case Builtin::Atanh: return std::atanh(x);
+    case Builtin::Floor: return std::floor(x);
+    case Builtin::Ceil: return std::ceil(x);
+    case Builtin::Ln1p: return std::log1p(x);
+    case Builtin::Expm1: return std::expm1(x);
+    case Builtin::Clog2: {   // LRM 9.14 / 1364 17.11.1: ceil(log2(n)), 0 for n = 0 and n = 1; the argument is unsigned
+      uint64_t n = static_cast<uint64_t>(static_cast<uint32_t>(static_cast<int64_t>(x)));
+      unsigned r = 0;
+      for (uint64_t v = n > 0 ? n - 1 : 0; v > 0; v >>= 1) ++r;
+      return static_cast<double>(r);
+    }
+    case Builtin::Rtoi: return std::trunc(x);   // LRM 9.3: truncation, not rounding
+    case Builtin::Itor: return x;
+    default:
+      return info(b).cls == BuiltinClass::Math ? evalBuiltin(b, x, y) : 0.0;
+  }
+}
+
+// EXTEND(builtin): the derivative the reference interpreter uses for a Math or MathN row.
+void builtinPartials(Builtin b, std::span<const double> a, double v, std::span<double> d) {
+  for (double& p : d) p = 0.0;
+  auto arg = [&](size_t i) { return i < a.size() ? a[i] : 0.0; };
+  double x = arg(0), y = arg(1);
+  double dx = 0.0, dy = 0.0;
+  switch (b) {
+    case Builtin::Sin: dx = std::cos(x); break;
+    case Builtin::Cos: dx = -std::sin(x); break;
+    case Builtin::Tan: dx = 1.0 + v * v; break;
+    case Builtin::Tanh: dx = 1.0 - v * v; break;
+    case Builtin::Atan: dx = 1.0 / (1.0 + x * x); break;
+    case Builtin::Exp:
+    case Builtin::Limexp: dx = v; break;
+    case Builtin::Ln: dx = 1.0 / x; break;
+    case Builtin::Log: dx = 1.0 / (x * std::log(10.0)); break;
+    case Builtin::Sqrt: dx = 0.5 / v; break;
+    case Builtin::Abs: dx = x < 0.0 ? -1.0 : 1.0; break;
+    case Builtin::Pow:
+      dx = y * std::pow(x, y - 1.0);
+      dy = x > 0.0 ? v * std::log(x) : 0.0;
+      break;
+    case Builtin::Min:
+      dx = x < y ? 1.0 : 0.0;
+      dy = 1.0 - dx;
+      break;
+    case Builtin::Max:
+      dx = x > y ? 1.0 : 0.0;
+      dy = 1.0 - dx;
+      break;
+    case Builtin::Sinh: dx = std::cosh(x); break;
+    case Builtin::Cosh: dx = std::sinh(x); break;
+    case Builtin::Asin: dx = 1.0 / std::sqrt(1.0 - x * x); break;
+    case Builtin::Acos: dx = -1.0 / std::sqrt(1.0 - x * x); break;
+    case Builtin::Atan2:   // atan2(x, y): the angle of the point (y, x)
+      dx = y / (x * x + y * y);
+      dy = -x / (x * x + y * y);
+      break;
+    case Builtin::Hypot:
+      dx = v != 0.0 ? x / v : 0.0;
+      dy = v != 0.0 ? y / v : 0.0;
+      break;
+    case Builtin::Asinh: dx = 1.0 / std::sqrt(x * x + 1.0); break;
+    case Builtin::Acosh: dx = 1.0 / std::sqrt(x * x - 1.0); break;
+    case Builtin::Atanh: dx = 1.0 / (1.0 - x * x); break;
+    case Builtin::Ln1p: dx = 1.0 / (1.0 + x); break;
+    case Builtin::Expm1: dx = v + 1.0; break;
+    case Builtin::Itor: dx = 1.0; break;
+    default: break;   // piecewise constant (floor, ceil, $rtoi, $clog2) or not a function of reals
+  }
+  if (!d.empty()) d[0] = dx;
+  if (d.size() > 1) d[1] = dy;
+}
+
+// EXTEND(builtin): how the arguments of a new built-in are typed, when not all are reals.
+ArgKind builtinArgKind(Builtin b, size_t index) {
+  switch (b) {
+    case Builtin::Clog2: return ArgKind::Integer;
+    case Builtin::Itor: return ArgKind::Integer;
+    case Builtin::Ddx: return index == 1 ? ArgKind::Access : ArgKind::Real;
+    case Builtin::Limit: return index == 0 ? ArgKind::Access : ArgKind::Any;
+    case Builtin::InitialStep:
+    case Builtin::FinalStep:
+    case Builtin::Analysis: return ArgKind::String;
+    case Builtin::Cross:
+    case Builtin::LastCrossing: return index == 1 ? ArgKind::Integer : ArgKind::Real;
+    case Builtin::WhiteNoise: return index == 1 ? ArgKind::String : ArgKind::Real;
+    case Builtin::FlickerNoise: return index == 2 ? ArgKind::String : ArgKind::Real;
+    case Builtin::AcStim: return index == 0 ? ArgKind::String : ArgKind::Real;
+    case Builtin::Simparam: return index == 0 ? ArgKind::String : ArgKind::Real;
+    case Builtin::SimparamStr: return ArgKind::String;
+    case Builtin::ParamGiven: return ArgKind::Param;
+    case Builtin::PortConnected: return ArgKind::Port;
+    default: return ArgKind::Real;
+  }
+}
+
+bool builtinReturnsInteger(Builtin b) {
+  switch (b) {
+    case Builtin::Clog2:
+    case Builtin::Rtoi:
+    case Builtin::Analysis:
+    case Builtin::ParamGiven:
+    case Builtin::PortConnected:
+    case Builtin::InitialStep:
+    case Builtin::FinalStep:
+    case Builtin::Cross:
+    case Builtin::Above:
+    case Builtin::Timer:
+    case Builtin::Absdelta: return true;
+    default: return false;
+  }
 }
 
 }  // namespace vams

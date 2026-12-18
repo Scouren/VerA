@@ -1,0 +1,29 @@
+//@ args: --run
+// What the display tasks print (LRM 9.4, IEEE 1364-2005 17.1.1): default fields sized
+// by the operand, C flags, widths and precisions, the conversions that take no argument,
+// the escapes of a string literal, and when each task prints.
+//! bias V(p) = 0.75
+//! print none
+`include "disciplines.vams"
+module display_formats(p, n);
+  inout p, n;
+  electrical p, n;
+  integer k;
+  real x;
+  analog begin
+    k = -42;
+    x = V(p, n);
+    $strobe("strobe prints at the end of the step: after the lines below");
+    $display("dec=[%d] min=[%0d] width=[%5d] zero=[%05d] plus=[%+d] bit=[%d]", k, k, k, k, 7, x > 0.5);
+    $display("hex=[%h] min=[%0h] oct=[%o] bin=[%b] char=[%c] str=[%s|%6s|%-6s]", k, 255, 8, x > 0.5, 65, "ab", "ab", "ab");
+    $display("g=[%g] e=[%e] f=[%f] wide=[%10.3g] prec=[%.2f] eng=[%r] eng=[%r]", x, x, x, 1e-9, x, 1.5e-3, 2.2e6);
+    $display("name=%m lib=%l percent=%% octal=[\101] tab=[\t] backslash=[\\] quote=[\"]");
+    $display("runs: a=%0d", 1, "b=%0d", 2);
+    $display("bare operands: ", k, " ", x, " ", x > 0.5, " and a string ", "s");
+    $write("write adds no newline");
+    $write(": %s\n", "the caller does");
+    if (x > 0.5) $display("a task under a condition runs when the condition holds");
+    if (x < 0.5) $display("and not otherwise");
+    I(p, n) <+ x;
+  end
+endmodule

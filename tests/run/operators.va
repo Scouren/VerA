@@ -1,0 +1,23 @@
+//@ args: --run
+// Analog operators on a fixed grid with backward Euler (LRM 4.5): idt integrates
+// (y += dt x), idtmod wraps the integral, absdelay reads the past, transition turns a
+// step into a ramp after its delay, slew limits the rate, last_crossing remembers when
+// the input last went through zero, ddx is a partial derivative.
+//! time 0, 1, 2, 3, 4, 5, 6
+//! wave V(p) = 0, 1, 1, 1, -1, -1, -1
+//! bias V(n) = 0
+//! print none
+`include "disciplines.vams"
+module operators(p, n);
+  inout p, n;
+  electrical p, n;
+  real v, cube;
+  analog begin
+    v = V(p, n);
+    cube = v * v * v;
+    $strobe("t=%g v=%g idt=%g idtmod=%g delay=%g tran=%g slew=%g last=%g ddx=%g",
+            $abstime, v, idt(v, 0.5), idtmod(v, 0.0, 2.0, 0.0), absdelay(v, 1.5), transition(v, 1.0, 2.0), slew(v, 0.5, -0.25),
+            last_crossing(v - 0.5, 0), ddx(cube, V(p)));
+    I(p, n) <+ v;
+  end
+endmodule

@@ -32,6 +32,7 @@ struct Evaluator {
         return params[m.a(e)];
       case HOp::VarRef:
       case HOp::SignalRef:
+      case HOp::NetRef:
       case HOp::Potential:
       case HOp::Flow:
         return fail(ConstEvalError::NotConstant, e);
@@ -109,15 +110,16 @@ struct Evaluator {
       }
       case HOp::Call: {
         Builtin b = static_cast<Builtin>(m.a(e));
-        if (info(b).cls != BuiltinClass::Math) return fail(ConstEvalError::NotConstant, e);
+        if (!isPureMath(b)) return fail(ConstEvalError::NotConstant, e);
         uint32_t x = m.b(e), n = m.extra[x];
-        double args[2] = {0, 0};
-        for (uint32_t i = 0; i < n && i < 2; ++i) {
+        std::vector<double> args;
+        for (uint32_t i = 0; i < n; ++i) {
           Result a = eval(HExprId(m.extra[x + 1 + i]));
           if (!a) return a;
-          args[i] = a->asReal();
+          args.push_back(a->asReal());
         }
-        return ConstValue::real(evalBuiltin(b, args[0], args[1]));
+        double v = evalBuiltinN(b, args);
+        return type == Type::Integer ? ConstValue::integer(static_cast<int64_t>(v)) : ConstValue::real(v);
       }
       case HOp::Count_:
         break;

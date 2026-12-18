@@ -21,6 +21,7 @@ change to the compiler, run everything with one command from the project root:
 | `autodiff/` | the Jacobian from the autodiff pass | numeric: against finite differences |
 | `backend/` | the LLVM back end: kernel plans (binding times, packs), LLVM IR, analog executables under every code-generation option, compiled digital models (`digital_*.v`) | golden, FileCheck, `backend` (built, run, compared with the IR interpreter) and `run` (built, stepped, compared with a golden trace) |
 | `diff/` | the back end on more models | differential: an executable vs the IR interpreter; `run_external.sh` vs other compilers |
+| `run/` | the reference runner and interpreter: `//!` testbenches, display tasks, Newton, backward Euler | golden: the transcript of `vamsc --run` (`//@ args: --run`) |
 | `incremental/` | which queries re-run after an edit | multi-step `.inc` scripts |
 | `driver/` | CLI flags, JSON schema, exit codes | golden |
 | `fuzz/` | the whole compiler on arbitrary bytes | must not crash; trees and IR must verify |
@@ -122,7 +123,10 @@ ones in `include/vams/defs/queries.def`.
 
 1. Add or change the tests for the stage you touched (table above). A new diagnostic
    needs a UI test; a new syntax node a parser golden; a new IR op or pass a FileCheck
-   test; anything that changes numbers a numeric and a backend test.
+   test; anything that changes numbers a numeric and a backend test. Anything the
+   reference interpreter executes (a system task, an analog operator, an event) gets a
+   `tests/run/` test: a small model with `//!` directives whose transcript states the
+   expected values, checked by hand before it is blessed.
 2. `./check.sh`. If expectation files differ and the new output is what you intend,
    `./check.sh --bless`, then review the diff of `tests/` like code.
 3. `./check.sh --sanitize` before merging anything that touches memory layout, the

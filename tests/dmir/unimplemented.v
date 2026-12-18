@@ -8,5 +8,6 @@ module m(clk, q);
   always @(posedge clk) begin
     q <= init;                        //~ ERROR VA0902
     count = 2;                        //~ ERROR VA0902
+    $display("q=%b", q);              //~ ERROR VA0902
   end
 endmodule

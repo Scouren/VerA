@@ -84,12 +84,6 @@ error[VA0902]: this construct (`case`) is not implemented yet
 23 |     case (clk) 0: q <= 1; endcase     //~ ERROR VA0902
    |     ^^^^^^^^^^^^^^^^^^^^ parsed, but not supported by semantic analysis yet
 
-error[VA0902]: this construct (`task-enable`) is not implemented yet
-  --> tests/sema/parsed_not_analyzed.vams:24:5
-   |
-24 |     $display("x");                    //~ ERROR VA0902
-   |     ^^^^^^^^^^^^ parsed, but not supported by semantic analysis yet
-
 error[VA0902]: this construct (`index`) is not implemented yet
   --> tests/sema/parsed_not_analyzed.vams:26:19
    |

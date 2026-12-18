@@ -31,9 +31,15 @@ enum class Operand : uint8_t {
   L,   // block
   R,   // reference to another instruction that is not a value use (e.g. a contribution)
   // The rest are dialect-defined immediates; the core only prints and bounds-checks them.
-  K, P, N, B, S, G
+  K, P, N, B, S, G,
+  T,   // system task (defs/systasks.def)
+  U,   // raw unsigned immediate (flags); kNone32 = absent
+  M,   // memory variable slot (AMIR)
+  F    // branch-flow unknown (AMIR)
 };
-enum OpFlag : uint8_t { Pure = 1, Effect = 2, Term = 4 };
+// Pure: a value without side effects (may be merged and removed). Value: a value that is
+// not pure (a read of something an effect can change): kept, never merged.
+enum OpFlag : uint8_t { Pure = 1, Effect = 2, Term = 4, Value = 8 };
 struct OpInfo {
   std::string_view name, mnemonic;
   Operand a, b, c;
@@ -80,7 +86,7 @@ struct Dialect {
   const OpInfo* ops;
   uint8_t numOps;
   const OpInfo& info(uint8_t op) const { return ops[op]; }
-  bool isValue(const Inst& i) const { return (ops[i.op].flags & Pure) != 0; }
+  bool isValue(const Inst& i) const { return (ops[i.op].flags & (Pure | Value)) != 0; }
 };
 
 // Appends blocks in layout order. With `cse`, structurally identical pure instructions

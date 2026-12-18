@@ -1,0 +1,19 @@
+//@ args: --run
+// A potential contribution makes the branch flow an unknown: the branch equation
+// V(l0) - V(l1) - L ddt(I) = 0 is solved together with the node equations. At DC the
+// inductor is a short, so l0 sits at 0 V and the branch carries the resistor's 1 mA.
+//! bias V(src) = 1.0
+//! bias V(l1) = 0.0
+//! solve
+`include "disciplines.vams"
+module potential_source(src, l0, l1);
+  inout src, l0, l1;
+  electrical src, l0, l1;
+  parameter real ind = 1e-3 from (0:inf);
+  parameter real res = 1000.0 from (0:inf);
+  analog begin
+    I(src, l0) <+ V(src, l0) / res;
+    V(l0, l1) <+ ind * ddt(I(l0, l1));
+    $strobe("V(l0,l1)=%g I(l0,l1)=%g", V(l0, l1), I(l0, l1));
+  end
+endmodule

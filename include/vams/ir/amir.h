@@ -13,6 +13,7 @@
 
 #include "vams/ir/ir_core.h"
 #include "vams/sema/hir.h"
+#include "vams/sema/systasks.h"
 
 namespace vams {
 
@@ -40,7 +41,55 @@ struct AmirModule {
   std::vector<Symbol> params;                // P operands
   std::vector<double> paramDefaults;
   uint32_t numStates = 0;                    // S operands: one slot per ddt site
+  // Branch flows that are unknowns of the system, after the net potentials in the
+  // unknown vector: unknown number nets.size() + k is the flow of flows[k]. A branch gets
+  // one when the module contributes a potential to it (`V(a,b) <+ ...`: the flow is what
+  // the branch equation determines) or reads its flow without contributing to it at all
+  // (a probe: a short circuit whose current is measured), LRM 5.4.2.
+  struct FlowBranch {
+    uint32_t pos = kNone32, neg = kNone32;   // net ids; kNone32 = ground
+    bool probeOnly = false;                  // no contribution anywhere: V(pos, neg) = 0
+  };
+  std::vector<FlowBranch> flows;
+  // Memory variables (M operands): what `load` reads and `store` writes. A variable of
+  // the source is kept in memory, instead of being an SSA value, when its value can be
+  // read before the evaluation has assigned it: then it is what the last accepted point
+  // left there (LRM 3.2: a variable holds its value until it is assigned again).
+  struct MemoryVar {
+    Symbol name;
+    Type type = Type::Real;
+    uint32_t first = 0, count = 1;   // its cells in the instance's memory
+  };
+  std::vector<MemoryVar> memory;
+  uint32_t memoryCells() const { return memory.empty() ? 0 : memory.back().first + memory.back().count; }
+  // String constants: a `const` of type String has a K operand whose table entry is the
+  // index into this list (so the constant table stays one array of doubles).
+  std::vector<std::string> strings;
+
+  // Everything but the body and the constant table: what a pass that rebuilds the body
+  // starts its new module from. A new field of the module is added here once.
+  void copyHeader(const AmirModule& from) {
+    name = from.name;
+    stableId = from.stableId;
+    nets = from.nets;
+    params = from.params;
+    paramDefaults = from.paramDefaults;
+    numStates = from.numStates;
+    flows = from.flows;
+    memory = from.memory;
+    strings = from.strings;
+  }
 };
+
+// The U operand of `arg`: how a display task formats the argument when no conversion
+// says otherwise (1364 17.1.1.3 sizes the field of an integer by the operand's width).
+namespace argclass {
+constexpr uint32_t kBitsMask = 0xff;   // integer operands: width in bits (1 for a comparison, 32 for an `integer`)
+constexpr uint32_t kSigned = 0x100;    // integer operands: signed
+constexpr uint32_t kLiteral = 0x200;   // a string literal: a format string for the arguments after it
+constexpr uint32_t kNull = 0x400;      // an omitted argument (`,,`)
+constexpr uint32_t kInteger = 32 | kSigned;
+}  // namespace argclass
 struct Amir {
   std::vector<AmirModule> modules;
 };
@@ -74,6 +123,7 @@ class AmirBuilder {
   AmirBuilder(AmirModule& m, bool simplify, FpModel fp = FpModel::Exact);
   uint32_t zero() const { return 0; }
   uint32_t constant(double v, Type type = Type::Real);
+  uint32_t stringConstant(std::string_view text);
   // Value-producing instruction; may return an existing equivalent value. `flags` are
   // ir::Inst::flags of a newly created instruction (ir::kTangent: see ir_core.h).
   uint32_t value(AOp op, Type type, uint32_t a = kNone32, uint32_t b = kNone32, uint32_t c = kNone32, uint32_t origin = 0,
@@ -86,7 +136,7 @@ class AmirBuilder {
   bool isConst(uint32_t id, double* v = nullptr) const {
     if (id >= m_.body.insts.size()) return false;   // kNone32 included
     const ir::Inst& i = m_.body.insts[id];
-    if (static_cast<AOp>(i.op) != AOp::Const) return false;
+    if (static_cast<AOp>(i.op) != AOp::Const || i.type == Type::String) return false;   // a string constant is not a number to fold
     if (v) *v = m_.consts[i.a];
     return true;
   }
@@ -172,6 +222,11 @@ PackPlan planPacks(const AmirModule& m, std::span<const BindingTime> bt, const P
 std::expected<void, std::string> verifyPackPlan(const AmirModule& m, const PackPlan& plan);
 // --dump=kernel: the prepared AMIR, each value's binding time and the packs.
 void printKernelPlan(const AmirModule& m, std::span<const BindingTime> bt, const PackPlan& plan, const StringInterner& strings, std::string& out);
+
+// What the kernels of the back end cannot compile in `m`: a description of the first
+// interpreter-only construct found ("system task `$strobe`"), or empty. The back end asks
+// before it prepares a kernel; --dump=kernel does too.
+std::string amirKernelGap(const AmirModule& m);
 
 // ---- reference interpreter -----------------------------------------------------------------
 // Defines what AMIR means. Used for numeric tests, to check the autodiff pass against

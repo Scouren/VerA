@@ -7,6 +7,7 @@
 #include <thread>
 
 #include "vams/driver/session.h"
+#include "vams/run/runner.h"
 #include "vams/simd/kernels.h"
 
 namespace vams {
@@ -178,7 +179,7 @@ void runPipeline(Compilation& c, ThreadPool* threads) {
   {
     StageTimer t(c, Stage::Lower);
     forEachModule([&](size_t i) {
-      if (analog) lowerModuleToAmir(c.hir.modules[i], c.ast, c.pool, sinks[i], c.amir.modules[i]);
+      if (analog) lowerModuleToAmir(c.hir.modules[i], c.ast, c.pool, c.strings, sinks[i], c.amir.modules[i]);
       if (digital) lowerModuleToDmir(c.hir.modules[i], c.ast, c.pool, sinks[i], c.dmir.modules[i]);
     });
   }
@@ -250,6 +251,10 @@ void runPipeline(Compilation& c, ThreadPool* threads) {
     if (kernelDump) {
       for (const ModelInput& in : models)
         if (in.analog) {
+          if (std::string gap = amirKernelGap(*in.analog); !gap.empty()) {   // the kernels do not compile this module
+            c.diags.report(DiagId::Unimplemented).arg("code generation for " + gap + " (module `" + std::string(c.strings.str(in.name())) + "`)");
+            continue;
+          }
           KernelPlan k = prepareKernel(*in.analog, codegen, c.target);
           printKernelPlan(k.m, k.bt, k.packs, c.strings, c.output);
           printNodeForm(k, c.strings, c.output);
@@ -403,6 +408,23 @@ int runCompiler(const Options& options, std::string& out, std::string& err, bool
   if (pool && n > 1) pool->parallelFor(n, compileUnit);
   else
     for (size_t i = 0; i < n; ++i) compileUnit(i);
+
+  if (options.run) {
+    // The testbench of the first input; further inputs are compiled (they may be what it instantiates).
+    bool failed = false;
+    for (size_t i = 0; i < n; ++i) {
+      renderCompilationDiagnostics(*units[i], render, true, err);
+      failed = failed || units[i]->diags.hasErrors();
+    }
+    if (failed) return 1;
+    if (options.stopAfter != Stage::Lower) {
+      out += units[0]->output;
+      return 0;
+    }
+    RunOptions ro;
+    ro.params = options.runParams;
+    return runTestbench(*units[0], ro, out, err);
+  }
 
   bool failed = false;
   std::string emitted;

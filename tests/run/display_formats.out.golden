@@ -1,0 +1,9 @@
+dec=[        -42] min=[-42] width=[  -42] zero=[-0042] plus=[+7] bit=[1]
+hex=[ffffffd6] min=[ff] oct=[00000000010] bin=[1] char=[A] str=[ab|    ab|ab    ]
+g=[0.75] e=[7.500000e-01] f=[0.750000] wide=[     1e-09] prec=[0.75] eng=[1.5m] eng=[2.2M]
+name=display_formats lib=work.display_formats percent=% octal=[A] tab=[	] backslash=[\] quote=["]
+runs: a=1b=2
+bare operands:         -42 0.75 1 and a string s
+write adds no newline: the caller does
+a task under a condition runs when the condition holds
+strobe prints at the end of the step: after the lines below

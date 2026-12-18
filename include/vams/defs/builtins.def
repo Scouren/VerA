@@ -1,16 +1,25 @@
 // Built-in functions, analog operators and system functions.
 //
-// BUILTIN(Name, "spelling", minArgs, maxArgs, Class, LangMask)
-//   Math      pure function of its arguments; allowed in constant expressions
+// BUILTIN(Name, "spelling", minArgs, maxArgs, Class, LangMask)        maxArgs 255 = any number
+//   Math      pure function of one or two reals; allowed in constant expressions; compiled
+//             by the kernels of the back end (an AMIR `call`)
+//   MathN     pure function, allowed in constant expressions, of any arity; executed by
+//             the reference interpreter only (an AMIR `calln`). Moving a row from MathN
+//             to Math is how the back end takes a function over: see below
 //   AnalogOp  carries state across time steps (LRM "analog operators"): only inside
 //             analog blocks, never in constant expressions, and not in conditionally
 //             executed statements (VA0310)
 //   SysFunc   simulator query; analog only, not a constant
+//   Event     event function (LRM 5.10): only in the event expression of `@(...)`
+//   Noise     small-signal source (LRM 4.6.4): zero in every large-signal analysis
 //
-// Adding a row makes the build fail in three exhaustive switches until you supply:
-//   its value        src/sema/builtins.cpp   evalBuiltin()
-//   its derivative   src/ir/autodiff.cpp     builtinDerivative()
-//   its C spelling   src/backend/c_emitter.cpp
+// Adding a Math row makes the build fail in three exhaustive switches until you supply:
+//   its value        src/sema/builtins.cpp       evalBuiltin()
+//   its derivative   src/ir/autodiff.cpp         builtinDerivative()
+//   its machine code src/backend/llvm_codegen.cpp mathFn()
+// A row of any other class needs its value in evalBuiltinN (MathN) or its meaning in
+// the reference interpreter (src/ir/amir_eval.cpp, EXTEND(builtin)), and its typing in
+// builtinSignature (src/sema/builtins.cpp) when its arguments are not all reals.
 #ifndef BUILTIN
 #define BUILTIN(name, spelling, minArgs, maxArgs, cls, langs)
 #endif
@@ -28,9 +37,58 @@ BUILTIN(Abs,         "abs",          1, 1, Math,     lang::Analog)
 BUILTIN(Pow,         "pow",          2, 2, Math,     lang::Analog)
 BUILTIN(Min,         "min",          2, 2, Math,     lang::Analog)
 BUILTIN(Max,         "max",          2, 2, Math,     lang::Analog)
-BUILTIN(Ddt,         "ddt",          1, 1, AnalogOp, lang::Analog)
-BUILTIN(Idt,         "idt",          1, 2, AnalogOp, lang::Analog)
+BUILTIN(Ddt,         "ddt",          1, 2, AnalogOp, lang::Analog)
+BUILTIN(Idt,         "idt",          1, 4, AnalogOp, lang::Analog)
 BUILTIN(Temperature, "$temperature", 0, 0, SysFunc,  lang::Analog)
 BUILTIN(Vt,          "$vt",          0, 1, SysFunc,  lang::Analog)
 BUILTIN(Abstime,     "$abstime",     0, 0, SysFunc,  lang::Analog)
+// ---- LRM 4.3: the mathematical functions the kernels do not compile yet
+BUILTIN(Sinh,        "sinh",         1, 1, MathN,    lang::Analog)
+BUILTIN(Cosh,        "cosh",         1, 1, MathN,    lang::Analog)
+BUILTIN(Asin,        "asin",         1, 1, MathN,    lang::Analog)
+BUILTIN(Acos,        "acos",         1, 1, MathN,    lang::Analog)
+BUILTIN(Atan2,       "atan2",        2, 2, MathN,    lang::Analog)
+BUILTIN(Hypot,       "hypot",        2, 2, MathN,    lang::Analog)
+BUILTIN(Asinh,       "asinh",        1, 1, MathN,    lang::Analog)
+BUILTIN(Acosh,       "acosh",        1, 1, MathN,    lang::Analog)
+BUILTIN(Atanh,       "atanh",        1, 1, MathN,    lang::Analog)
+BUILTIN(Floor,       "floor",        1, 1, MathN,    lang::Analog)
+BUILTIN(Ceil,        "ceil",         1, 1, MathN,    lang::Analog)
+BUILTIN(Ln1p,        "ln1p",         1, 1, MathN,    lang::Analog)
+BUILTIN(Expm1,       "expm1",        1, 1, MathN,    lang::Analog)
+BUILTIN(Clog2,       "$clog2",       1, 1, MathN,    lang::All)
+BUILTIN(Rtoi,        "$rtoi",        1, 1, MathN,    lang::All)
+BUILTIN(Itor,        "$itor",        1, 1, MathN,    lang::All)
+// ---- LRM 4.5: analog operators
+BUILTIN(Idtmod,      "idtmod",       1, 5, AnalogOp, lang::Analog)
+BUILTIN(Ddx,         "ddx",          2, 2, AnalogOp, lang::Analog)
+BUILTIN(Absdelay,    "absdelay",     2, 3, AnalogOp, lang::Analog)
+BUILTIN(Transition,  "transition",   1, 5, AnalogOp, lang::Analog)
+BUILTIN(Slew,        "slew",         1, 3, AnalogOp, lang::Analog)
+BUILTIN(LastCrossing,"last_crossing",1, 2, AnalogOp, lang::Analog)
+BUILTIN(Limit,       "$limit",       1, 255, AnalogOp, lang::Analog)
+// ---- LRM 5.10: event functions
+BUILTIN(InitialStep, "initial_step", 0, 255, Event,  lang::Analog)
+BUILTIN(FinalStep,   "final_step",   0, 255, Event,  lang::Analog)
+BUILTIN(Cross,       "cross",        1, 5, Event,    lang::Analog)
+BUILTIN(Above,       "above",        1, 4, Event,    lang::Analog)
+BUILTIN(Timer,       "timer",        1, 3, Event,    lang::Analog)
+BUILTIN(Absdelta,    "absdelta",     2, 5, Event,    lang::Analog)
+// ---- LRM 4.6: analysis-dependent functions
+BUILTIN(Analysis,    "analysis",     1, 255, SysFunc, lang::Analog)
+BUILTIN(AcStim,      "ac_stim",      0, 3, Noise,    lang::Analog)
+BUILTIN(WhiteNoise,  "white_noise",  1, 2, Noise,    lang::Analog)
+BUILTIN(FlickerNoise,"flicker_noise",2, 3, Noise,    lang::Analog)
+// ---- LRM clause 9: system functions of the analog context
+BUILTIN(Simparam,    "$simparam",    1, 2, SysFunc,  lang::Analog)
+BUILTIN(SimparamStr, "$simparam$str",1, 1, SysFunc,  lang::Analog)
+BUILTIN(ParamGiven,  "$param_given", 1, 1, SysFunc,  lang::Analog)
+BUILTIN(PortConnected,"$port_connected",1, 1, SysFunc, lang::Analog)
+BUILTIN(Mfactor,     "$mfactor",     0, 0, SysFunc,  lang::Analog)
+BUILTIN(Xposition,   "$xposition",   0, 0, SysFunc,  lang::Analog)
+BUILTIN(Yposition,   "$yposition",   0, 0, SysFunc,  lang::Analog)
+BUILTIN(Angle,       "$angle",       0, 0, SysFunc,  lang::Analog)
+BUILTIN(Hflip,       "$hflip",       0, 0, SysFunc,  lang::Analog)
+BUILTIN(Vflip,       "$vflip",       0, 0, SysFunc,  lang::Analog)
+BUILTIN(Realtime,    "$realtime",    0, 1, SysFunc,  lang::Analog)
 #undef BUILTIN

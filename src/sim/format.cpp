@@ -1,0 +1,375 @@
+// Display formatting (see sim/format.h). The rules, with the clause each comes from:
+//
+//   * 1364 17.1.1.3: a decimal value is right-justified in a field as wide as the largest
+//     value of the operand's type needs (11 columns for a 32-bit signed integer); in the
+//     other radices leading zeros are shown; `%0d`, `%0h`, ... print the minimum.
+//   * LRM 9.4.3, table 9-23: the real conversions have "the full formatting capabilities
+//     available in the C language": flags, width and precision as in C's printf. The
+//     integer conversions accept the same prefix.
+//   * LRM 9.4.3: %m, %l and %% take no argument; every other conversion takes one.
+//   * LRM 9.4.1: a null argument prints one space; an argument without a conversion is
+//     printed in the default format (decimal for integers, %g for reals).
+#include "vams/sim/format.h"
+
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <cstdio>
+
+namespace vams {
+namespace {
+
+bool isDigit(char c) { return c >= '0' && c <= '9'; }
+
+// printf with a result of any length.
+template <class... A>
+void appendPrintf(std::string& out, const char* spec, A... args) {
+  int n = std::snprintf(nullptr, 0, spec, args...);
+  if (n <= 0) return;
+  size_t at = out.size();
+  out.resize(at + static_cast<size_t>(n) + 1);
+  std::snprintf(out.data() + at, static_cast<size_t>(n) + 1, spec, args...);
+  out.resize(at + static_cast<size_t>(n));
+}
+
+void pad(std::string& out, const std::string& body, const FormatSpec& s, char fill = ' ') {
+  size_t width = s.hasWidth ? s.width : 0;
+  if (body.size() >= width) {
+    out += body;
+    return;
+  }
+  if (s.minus) {
+    out += body;
+    out.append(width - body.size(), ' ');
+  } else {
+    out.append(width - body.size(), fill);
+    out += body;
+  }
+}
+
+uint64_t maskTo(int64_t v, unsigned bits) { return bits >= 64 ? static_cast<uint64_t>(v) : static_cast<uint64_t>(v) & ((uint64_t(1) << bits) - 1); }
+
+// Number of decimal digits of the largest magnitude a `bits`-wide operand can hold.
+unsigned decimalDigits(unsigned bits, bool isSigned) {
+  unsigned valueBits = isSigned && bits > 1 ? bits - 1 : bits;
+  long double max = std::pow(2.0L, static_cast<long double>(valueBits)) - 1.0L;
+  unsigned digits = 1;
+  while (max >= 10.0L) {
+    max /= 10.0L;
+    ++digits;
+  }
+  return digits;
+}
+
+int64_t integerOf(const FormatArg& a) {
+  switch (a.kind) {
+    case FormatArg::Integer: return a.i;
+    case FormatArg::Real: return std::isfinite(a.r) ? static_cast<int64_t>(std::llround(a.r)) : 0;
+    case FormatArg::String: {   // a string is the vector of its characters (1364 3.6)
+      uint64_t v = 0;
+      for (char c : a.s) v = (v << 8) | static_cast<uint8_t>(c);
+      return static_cast<int64_t>(v);
+    }
+    case FormatArg::Null: return 0;
+  }
+  return 0;
+}
+double realOf(const FormatArg& a) { return a.kind == FormatArg::Real ? a.r : static_cast<double>(integerOf(a)); }
+
+void decimal(const FormatArg& a, const FormatSpec& s, std::string& out) {
+  int64_t v = integerOf(a);
+  bool isSigned = a.kind != FormatArg::Integer || a.isSigned;
+  unsigned bits = a.kind == FormatArg::Integer ? a.bits : 32;
+  bool negative = isSigned && v < 0;
+  uint64_t magnitude = negative ? uint64_t(0) - static_cast<uint64_t>(v) : isSigned ? static_cast<uint64_t>(v) : maskTo(v, bits);
+  std::string digits = std::to_string(magnitude);
+  std::string sign = negative ? "-" : s.plus ? "+" : s.space ? " " : "";
+  if (s.hasPrecision && digits.size() < s.precision) digits.insert(0, s.precision - digits.size(), '0');
+  if (s.plain()) {   // automatic field: the widest value of the type, sign column included
+    size_t field = decimalDigits(bits, isSigned) + (isSigned && bits > 1 ? 1 : 0);
+    std::string body = sign + digits;
+    if (body.size() < field) out.append(field - body.size(), ' ');
+    out += body;
+    return;
+  }
+  if (s.zero && s.hasWidth && !s.minus && !s.hasPrecision) {   // C: zeros go after the sign
+    size_t width = s.width;
+    out += sign;
+    if (sign.size() + digits.size() < width) out.append(width - sign.size() - digits.size(), '0');
+    out += digits;
+    return;
+  }
+  pad(out, sign + digits, s);
+}
+
+void radix(const FormatArg& a, const FormatSpec& s, unsigned bitsPerDigit, std::string& out) {
+  unsigned bits = a.kind == FormatArg::Integer ? a.bits : a.kind == FormatArg::String ? static_cast<unsigned>(std::min<size_t>(a.s.size() * 8, 64)) : 32;
+  if (bits == 0) bits = 1;
+  uint64_t v = maskTo(integerOf(a), bits);
+  static const char kLower[] = "0123456789abcdef", kUpper[] = "0123456789ABCDEF";
+  const char* alphabet = s.upper && bitsPerDigit == 4 ? kUpper : kLower;
+  unsigned full = (bits + bitsPerDigit - 1) / bitsPerDigit;
+  std::string digits;
+  for (unsigned d = 0; d < full; ++d) digits.insert(digits.begin(), alphabet[(v >> (d * bitsPerDigit)) & ((1u << bitsPerDigit) - 1)]);
+  bool minimal = s.zero && !s.hasWidth;   // %0h
+  if (minimal || s.hasWidth) {
+    size_t first = digits.find_first_not_of('0');
+    digits = first == std::string::npos ? "0" : digits.substr(first);
+  }
+  if (s.hasWidth) pad(out, digits, s, s.zero && !s.minus ? '0' : ' ');
+  else out += digits;
+}
+
+void real(const FormatArg& a, const FormatSpec& s, std::string& out) {
+  std::string spec = "%";
+  if (s.minus) spec += '-';
+  if (s.plus) spec += '+';
+  if (s.space) spec += ' ';
+  if (s.hash) spec += '#';
+  if (s.zero) spec += '0';
+  spec += "*.*";
+  spec += s.upper ? static_cast<char>(s.conversion - 'a' + 'A') : s.conversion;
+  int width = s.hasWidth ? static_cast<int>(std::min<uint32_t>(s.width, 1u << 20)) : 0;
+  int precision = s.hasPrecision ? static_cast<int>(std::min<uint32_t>(s.precision, 1u << 20)) : -1;
+  appendPrintf(out, spec.c_str(), width, precision, realOf(a));
+}
+
+void text(std::string_view body, const FormatSpec& s, std::string& out) {
+  std::string b(s.hasPrecision ? body.substr(0, s.precision) : body);
+  pad(out, b, s);
+}
+
+void defaultFormat(const FormatArg& a, const FormatOptions& o, std::string& out) {
+  FormatSpec plain;
+  switch (a.kind) {
+    case FormatArg::Null: out += ' '; return;
+    case FormatArg::String: out += a.s; return;
+    case FormatArg::Real:
+      plain.conversion = 'g';
+      real(a, plain, out);
+      return;
+    case FormatArg::Integer:
+      if (o.radix == 'b') radix(a, plain, 1, out);
+      else if (o.radix == 'o') radix(a, plain, 3, out);
+      else if (o.radix == 'h') radix(a, plain, 4, out);
+      else decimal(a, plain, out);
+      return;
+  }
+}
+
+void issue(std::vector<FormatIssue>* issues, FormatIssue::Kind kind, char conversion, size_t argument) {
+  if (issues) issues->push_back(FormatIssue{kind, conversion, argument});
+}
+
+// Applies one conversion to its operand.
+void convert(const FormatSpec& s, const FormatArg& a, size_t argIndex, const FormatOptions&, std::string& out, std::vector<FormatIssue>* issues) {
+  bool mismatch = (s.isReal() && a.kind == FormatArg::String) || (s.isIntegral() && s.conversion != 'c' && a.kind == FormatArg::Real) ||
+                  a.kind == FormatArg::Null;
+  if (mismatch) issue(issues, FormatIssue::TypeMismatch, s.conversion, argIndex);
+  switch (s.conversion) {
+    case 'd': decimal(a, s, out); return;
+    case 'h': radix(a, s, 4, out); return;
+    case 'o': radix(a, s, 3, out); return;
+    case 'b': radix(a, s, 1, out); return;
+    case 'c': text(std::string(1, static_cast<char>(integerOf(a) & 0xff)), s, out); return;
+    case 's':
+      if (a.kind == FormatArg::String) {
+        text(a.s, s, out);
+      } else if (a.kind == FormatArg::Real) {
+        FormatSpec g = s;
+        g.conversion = 'g';
+        real(a, g, out);
+      } else {   // an integral value as a string: one character per byte, leading NULs dropped
+        unsigned bytes = (a.kind == FormatArg::Integer ? a.bits + 7u : 32u) / 8;
+        uint64_t v = static_cast<uint64_t>(integerOf(a));
+        std::string chars;
+        for (unsigned b = bytes; b-- > 0;) {
+          char c = static_cast<char>((v >> (8 * b)) & 0xff);
+          if (c != 0 || !chars.empty()) chars += c;
+        }
+        text(chars, s, out);
+      }
+      return;
+    case 'e':
+    case 'f':
+    case 'g': real(a, s, out); return;
+    case 'r': text(formatEngineering(realOf(a), &s), s, out); return;
+    default: return;
+  }
+}
+
+// Formats one run: `format` with operands taken from args[next...]. Returns the index of
+// the first argument it did not consume.
+size_t run(std::string_view format, std::span<const FormatArg> args, size_t next, const FormatOptions& o, std::string& out,
+           std::vector<FormatIssue>* issues) {
+  std::vector<FormatSpec> specs = parseFormat(format);
+  size_t at = 0;
+  for (const FormatSpec& s : specs) {
+    out += format.substr(at, s.begin - at);
+    at = s.end;
+    switch (s.conversion) {
+      case 0:   // not a conversion: the text is printed as written
+        out += format.substr(s.begin, s.end - s.begin);
+        issue(issues, FormatIssue::UnknownConversion, s.end > s.begin ? format[s.end - 1] : '%', next);
+        break;
+      case '%': out += '%'; break;
+      case 'm': text(o.hierName, s, out); break;
+      case 'l': text(o.libraryCell, s, out); break;
+      default:
+        if (next >= args.size()) {
+          issue(issues, FormatIssue::MissingArgument, s.conversion, next);
+          break;
+        }
+        convert(s, args[next], next, o, out, issues);
+        ++next;
+        break;
+    }
+  }
+  out += format.substr(at);
+  return next;
+}
+
+}  // namespace
+
+std::vector<FormatSpec> parseFormat(std::string_view f) {
+  std::vector<FormatSpec> specs;
+  for (size_t i = 0; i < f.size(); ++i) {
+    if (f[i] != '%') continue;
+    FormatSpec s;
+    s.begin = i;
+    size_t j = i + 1;
+    for (; j < f.size(); ++j) {
+      if (f[j] == '-') s.minus = true;
+      else if (f[j] == '+') s.plus = true;
+      else if (f[j] == ' ') s.space = true;
+      else if (f[j] == '#') s.hash = true;
+      else if (f[j] == '0') s.zero = true;
+      else break;
+    }
+    if (j < f.size() && isDigit(f[j])) {
+      s.hasWidth = true;
+      for (; j < f.size() && isDigit(f[j]); ++j) s.width = s.width > 100000000u ? s.width : s.width * 10 + static_cast<uint32_t>(f[j] - '0');
+    }
+    if (j < f.size() && f[j] == '.') {
+      s.hasPrecision = true;
+      for (++j; j < f.size() && isDigit(f[j]); ++j)
+        s.precision = s.precision > 100000000u ? s.precision : s.precision * 10 + static_cast<uint32_t>(f[j] - '0');
+    }
+    if (j >= f.size()) {   // a lone `%` at the end
+      s.end = f.size();
+      specs.push_back(s);
+      break;
+    }
+    char c = f[j];
+    char lower = c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
+    s.upper = lower != c;
+    switch (lower) {
+      case 'd': case 'h': case 'o': case 'b': case 'c': case 's': case 'e': case 'f': case 'g': case 'r': case 'm': case 'l': case 't': case 'v':
+        s.conversion = lower;
+        break;
+      case 'x':   // 1364 17.1.1.2: %x is a synonym of %h
+        s.conversion = 'h';
+        break;
+      case '%':
+        s.conversion = '%';
+        s.upper = false;
+        break;
+      default:
+        s.conversion = 0;
+        break;
+    }
+    s.end = j + 1;
+    specs.push_back(s);
+    i = j;
+  }
+  return specs;
+}
+
+void formatString(std::string_view format, std::span<const FormatArg> args, const FormatOptions& options, std::string& out,
+                  std::vector<FormatIssue>* issues) {
+  size_t next = run(format, args, 0, options, out, issues);
+  if (next < args.size()) issue(issues, FormatIssue::ExtraArgument, 0, next);
+}
+
+void formatDisplay(std::span<const FormatArg> args, const FormatOptions& options, std::string& out, std::vector<FormatIssue>* issues) {
+  for (size_t i = 0; i < args.size();) {
+    const FormatArg& a = args[i];
+    if (a.kind == FormatArg::String && a.literal) i = run(a.s, args, i + 1, options, out, issues);
+    else defaultFormat(args[i++], options, out);
+  }
+}
+
+std::string unescapeString(std::string_view s) {
+  std::string out;
+  out.reserve(s.size());
+  for (size_t i = 0; i < s.size(); ++i) {
+    if (s[i] != '\\' || i + 1 >= s.size()) {
+      out += s[i];
+      continue;
+    }
+    char c = s[++i];
+    switch (c) {
+      case 'n': out += '\n'; break;
+      case 't': out += '\t'; break;
+      case 'v': out += '\v'; break;
+      case 'f': out += '\f'; break;
+      case 'a': out += '\a'; break;
+      case '\\': out += '\\'; break;
+      case '"': out += '"'; break;
+      case '\n': break;   // a backslash-newline continues the literal
+      case 'x': {
+        unsigned v = 0, n = 0;
+        while (n < 2 && i + 1 < s.size() && std::isxdigit(static_cast<unsigned char>(s[i + 1]))) {
+          char h = s[++i];
+          v = v * 16 + static_cast<unsigned>(isDigit(h) ? h - '0' : (h | 0x20) - 'a' + 10);
+          ++n;
+        }
+        if (n == 0) out += 'x';
+        else out += static_cast<char>(v);
+        break;
+      }
+      default:
+        if (c >= '0' && c <= '7') {
+          unsigned v = static_cast<unsigned>(c - '0'), n = 1;
+          while (n < 3 && i + 1 < s.size() && s[i + 1] >= '0' && s[i + 1] <= '7') {
+            v = v * 8 + static_cast<unsigned>(s[++i] - '0');
+            ++n;
+          }
+          out += static_cast<char>(v & 0xff);
+        } else {
+          out += c;   // an unknown escape denotes the character itself
+        }
+        break;
+    }
+  }
+  return out;
+}
+
+std::string formatEngineering(double value, const FormatSpec* spec) {
+  static const struct {
+    int exponent;
+    const char* symbol;
+  } kScale[] = {{12, "T"}, {9, "G"}, {6, "M"}, {3, "K"}, {0, ""}, {-3, "m"}, {-6, "u"}, {-9, "n"}, {-12, "p"}, {-15, "f"}, {-18, "a"}};
+  std::string out;
+  int precision = spec && spec->hasPrecision ? static_cast<int>(std::min<uint32_t>(spec->precision, 1u << 20)) : -1;
+  if (value == 0.0 || !std::isfinite(value)) {
+    appendPrintf(out, "%.*g", precision, value);
+    return out;
+  }
+  double magnitude = std::fabs(value);
+  for (const auto& s : kScale) {
+    double unit = std::pow(10.0, s.exponent);
+    // The largest scale factor that leaves a mantissa of at least 1 (the smallest one otherwise).
+    if (magnitude >= unit * (1.0 - 1e-12) || s.exponent == -18) {
+      if (magnitude >= 1e15 || magnitude < 1e-21) break;   // outside the table: plain notation
+      double mantissa = value / unit;
+      appendPrintf(out, "%.*g", precision, mantissa);
+      out += s.symbol;
+      return out;
+    }
+  }
+  appendPrintf(out, "%.*g", precision, value);
+  return out;
+}
+
+}  // namespace vams

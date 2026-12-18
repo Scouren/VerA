@@ -1,0 +1,29 @@
+//@ args: --passes=none
+//@ dump: amir
+// A system task is one effect instruction; its arguments are a list of `arg` cells,
+// each with the class a display task formats it by (1 = one bit, 288 = 32 bits signed,
+// 512 = a string literal, i.e. a format string).
+`include "disciplines.vams"
+module m(a, b);
+  inout a, b;
+  electrical a, b;
+  integer k;
+  analog begin
+    k = 5;
+    $strobe("k=%d big=%d", k, V(a, b) > 0.5);
+    if (V(a, b) > 0.5) $display("above");
+    $finish;
+    I(a, b) <+ V(a, b);
+  end
+endmodule
+// CHECK: %[[#]] = const "k=%d big=%d"
+// CHECK: %[[#]] = gt %[[#]], %[[#]]
+// CHECK-NEXT: %[[#]] = arg %[[#]], 1
+// CHECK-NEXT: %[[#]] = arg %[[#]], %[[#]], 288
+// CHECK-NEXT: %[[#]] = arg %[[#]], %[[#]], 512
+// CHECK-NEXT: systask $strobe, %[[#]]
+// CHECK: condbr
+// CHECK: %[[#]] = const "above"
+// CHECK: systask $display, %[[#]]
+// CHECK: systask $finish
+// CHECK: contrib_flow a, b

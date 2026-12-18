@@ -1,0 +1,129 @@
+// The display formatter (sim/format.h): every rule with the clause it comes from.
+#include "helpers.h"
+#include "vams/sim/format.h"
+
+using namespace vams;
+
+namespace {
+std::string display(std::vector<FormatArg> args, FormatOptions o = {}) {
+  std::string out;
+  formatDisplay(args, o, out);
+  return out;
+}
+std::string sformat(std::string_view fmt, std::vector<FormatArg> args, std::vector<FormatIssue>* issues = nullptr) {
+  std::string out;
+  formatString(fmt, args, FormatOptions{}, out, issues);
+  return out;
+}
+FormatArg lit(std::string_view s) { return FormatArg::string(s, true); }
+}  // namespace
+
+TEST(format_decimal_field_is_sized_by_the_operand) {
+  // 1364 17.1.1.3: the widest value of the type, leading zeros replaced by spaces.
+  CHECK_EQ(sformat("[%d]", {FormatArg::integer(5)}), std::string("[          5]"));          // 32 bits signed: 11 columns
+  CHECK_EQ(sformat("[%d]", {FormatArg::integer(-42)}), std::string("[        -42]"));
+  CHECK_EQ(sformat("[%d]", {FormatArg::integer(7, 12, false)}), std::string("[   7]"));    // 12 bits: 4095
+  CHECK_EQ(sformat("[%d]", {FormatArg::integer(1, 1, false)}), std::string("[1]"));        // a comparison
+  CHECK_EQ(sformat("[%0d]", {FormatArg::integer(10, 12, false)}), std::string("[10]"));    // %0d overrides the sizing
+}
+
+TEST(format_integer_conversions_take_c_flags) {
+  // LRM 9.4.3: the integer conversions share the C prefix of the real ones.
+  CHECK_EQ(sformat("%05d", {FormatArg::integer(-42)}), std::string("-0042"));
+  CHECK_EQ(sformat("%+05d", {FormatArg::integer(7)}), std::string("+0007"));
+  CHECK_EQ(sformat("%+d", {FormatArg::integer(42)}), std::string("+42"));
+  CHECK_EQ(sformat("% d", {FormatArg::integer(42)}), std::string(" 42"));
+  CHECK_EQ(sformat("%5d", {FormatArg::integer(-42)}), std::string("  -42"));
+  CHECK_EQ(sformat("%-5d|", {FormatArg::integer(42)}), std::string("42   |"));
+  CHECK_EQ(sformat("%4097d", {FormatArg::integer(1)}), std::string(4096, ' ') + "1");
+}
+
+TEST(format_other_radices_show_the_bit_pattern) {
+  // 1364 17.1.1.2, 17.1.1.3: sized by the operand, leading zeros shown, %0h the minimum.
+  CHECK_EQ(sformat("%h", {FormatArg::integer(-42)}), std::string("ffffffd6"));
+  CHECK_EQ(sformat("%h", {FormatArg::integer(255)}), std::string("000000ff"));
+  CHECK_EQ(sformat("%0h", {FormatArg::integer(255)}), std::string("ff"));
+  CHECK_EQ(sformat("%H", {FormatArg::integer(255)}), std::string("000000FF"));
+  CHECK_EQ(sformat("%o", {FormatArg::integer(-5)}), std::string("37777777773"));
+  CHECK_EQ(sformat("%b", {FormatArg::integer(-5)}), std::string("11111111111111111111111111111011"));
+  CHECK_EQ(sformat("%h", {FormatArg::integer(10, 12, false)}), std::string("00a"));
+  CHECK_EQ(sformat("%x", {FormatArg::integer(4096)}), std::string("00001000"));   // %x is %h
+}
+
+TEST(format_real_conversions_are_c_printf) {
+  CHECK_EQ(sformat("%e", {FormatArg::real(1.5)}), std::string("1.500000e+00"));
+  CHECK_EQ(sformat("%10.4e", {FormatArg::real(0.0625)}), std::string("6.2500e-02"));
+  CHECK_EQ(sformat("%12.4e", {FormatArg::real(0.5)}), std::string("  5.0000e-01"));
+  CHECK_EQ(sformat("%7.2f", {FormatArg::real(-0.5)}), std::string("  -0.50"));
+  CHECK_EQ(sformat("%g", {FormatArg::real(0.00025)}), std::string("0.00025"));
+  CHECK_EQ(sformat("%.5000f", {FormatArg::real(0.5)}), "0.5" + std::string(4999, '0'));
+  CHECK_EQ(sformat("%g", {FormatArg::integer(3)}), std::string("3"));   // an integer under a real conversion
+}
+
+TEST(format_engineering_notation_uses_scale_factors) {
+  // LRM 9.4.3 table 9-23 (%r) with the symbols of LRM 2.6.2.
+  CHECK_EQ(sformat("%r", {FormatArg::real(0.0015)}), std::string("1.5m"));
+  CHECK_EQ(sformat("%r", {FormatArg::real(1.5e6)}), std::string("1.5M"));
+  CHECK_EQ(sformat("%R", {FormatArg::real(2.0e-13)}), std::string("200f"));
+  CHECK_EQ(sformat("%r", {FormatArg::real(1e-9)}), std::string("1n"));
+  CHECK_EQ(sformat("%r", {FormatArg::real(4.0)}), std::string("4"));
+  CHECK_EQ(sformat("%r", {FormatArg::real(0.0)}), std::string("0"));
+  CHECK_EQ(sformat("%r", {FormatArg::real(-3e-9)}), std::string("-3n"));
+}
+
+TEST(format_conversions_without_an_argument) {
+  // LRM 9.4.3: %m, %l and %% take no argument, so the conversions around them keep theirs.
+  FormatOptions o;
+  o.hierName = "top.x1";
+  o.libraryCell = "work.cell";
+  std::string out;
+  std::vector<FormatArg> args{FormatArg::integer(42), FormatArg::integer(7)};
+  formatString("%0d %l %m %0d 100%%", args, o, out);
+  CHECK_EQ(out, std::string("42 work.cell top.x1 7 100%"));
+}
+
+TEST(format_strings_and_characters) {
+  CHECK_EQ(sformat("%s|%6s|%-6s|", {FormatArg::string("ab"), FormatArg::string("ab"), FormatArg::string("ab")}), std::string("ab|    ab|ab    |"));
+  CHECK_EQ(sformat("%c", {FormatArg::integer(65)}), std::string("A"));
+  CHECK_EQ(sformat("%s", {FormatArg::integer(0x41424344)}), std::string("ABCD"));   // an integral value as characters (1364 3.6)
+}
+
+TEST(format_display_argument_runs) {
+  // LRM 9.4.1: every string literal no conversion consumed starts a new format run; a
+  // string a conversion consumed is an operand; a null argument is one space; an
+  // argument without a conversion is printed in its default format.
+  CHECK_EQ(display({lit("a=%0d"), FormatArg::integer(1), lit("b=%0d"), FormatArg::integer(2)}), std::string("a=1b=2"));
+  CHECK_EQ(display({lit("%s;"), lit("x"), lit("end=%0d"), FormatArg::integer(9)}), std::string("x;end=9"));
+  CHECK_EQ(display({lit("null=["), FormatArg::null(), lit("] bare="), FormatArg::integer(7)}), std::string("null=[ ] bare=          7"));
+  CHECK_EQ(display({FormatArg::real(0.5), FormatArg::string("v")}), std::string("0.5v"));   // a string variable is not a format
+  FormatOptions hex;
+  hex.radix = 'h';
+  CHECK_EQ(display({FormatArg::integer(255)}, hex), std::string("000000ff"));   // $displayh
+}
+
+TEST(format_reports_mismatches_and_continues) {
+  // LRM 9.5.3: too few or too many arguments is a warning, and execution continues.
+  std::vector<FormatIssue> issues;
+  CHECK_EQ(sformat("<%0d>", {FormatArg::integer(7), FormatArg::integer(9)}, &issues), std::string("<7>"));
+  CHECK_EQ(issues.size(), size_t(1));
+  CHECK(issues[0].kind == FormatIssue::ExtraArgument);
+  issues.clear();
+  CHECK_EQ(sformat("%0d %0d", {FormatArg::integer(7)}, &issues), std::string("7 "));
+  CHECK_EQ(issues.size(), size_t(1));
+  CHECK(issues[0].kind == FormatIssue::MissingArgument);
+}
+
+TEST(format_parse_reports_every_specification) {
+  std::vector<FormatSpec> specs = parseFormat("a %5.2f b %% c %-08d %m %q");
+  CHECK_EQ(specs.size(), size_t(5));
+  CHECK(specs[0].conversion == 'f' && specs[0].hasWidth && specs[0].width == 5 && specs[0].hasPrecision && specs[0].precision == 2 && specs[0].consumes());
+  CHECK(specs[1].conversion == '%' && !specs[1].consumes());
+  CHECK(specs[2].conversion == 'd' && specs[2].minus && specs[2].zero && specs[2].width == 8);
+  CHECK(specs[3].conversion == 'm' && !specs[3].consumes());
+  CHECK(specs[4].conversion == 0);
+}
+
+TEST(format_unescape_string_literal) {
+  // LRM 2.7 / 1364 3.6.2.
+  CHECK_EQ(unescapeString("a\\tb\\n\\\\\\\"\\101\\x41"), std::string("a\tb\n\\\"AA"));
+}

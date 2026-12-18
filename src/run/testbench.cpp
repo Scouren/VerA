@@ -1,0 +1,274 @@
+#include "vams/run/testbench.h"
+
+#include <cctype>
+#include <charconv>
+#include <cmath>
+
+namespace vams {
+namespace {
+
+std::string_view trim(std::string_view s) {
+  while (!s.empty() && (s.front() == ' ' || s.front() == '\t' || s.front() == '\r')) s.remove_prefix(1);
+  while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\r')) s.remove_suffix(1);
+  return s;
+}
+
+// Splits at top-level commas: a comma inside parentheses or brackets does not split.
+std::vector<std::string_view> splitTopLevel(std::string_view s, char sep = ',') {
+  std::vector<std::string_view> parts;
+  int depth = 0;
+  size_t start = 0;
+  for (size_t i = 0; i < s.size(); ++i) {
+    char c = s[i];
+    if (c == '(' || c == '[' || c == '<') ++depth;
+    else if (c == ')' || c == ']' || c == '>') --depth;
+    else if (c == sep && depth == 0) {
+      parts.push_back(trim(s.substr(start, i - start)));
+      start = i + 1;
+    }
+  }
+  parts.push_back(trim(s.substr(start)));
+  return parts;
+}
+
+bool parseUnknown(std::string_view text, TbUnknown& out, std::string& why) {
+  text = trim(text);
+  out = TbUnknown();
+  out.text = std::string(text);
+  auto isName = [](std::string_view n) {
+    if (n.empty()) return false;
+    for (char c : n)
+      if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '$' || c == '.' || c == '[' || c == ']' || c == '\\')) return false;
+    return true;
+  };
+  auto inner = [&](size_t prefix) { return trim(text.substr(prefix, text.size() - prefix - 1)); };
+  if (text.size() > 3 && (text.starts_with("V(") || text.starts_with("x[")) && (text.back() == ')' || text.back() == ']')) {
+    std::string_view body = inner(2);
+    std::vector<std::string_view> names = splitTopLevel(body);
+    if (names.size() != 1) {
+      why = "`" + std::string(text) + "`: a branch potential is not an unknown (name one net: `V(a)`)";
+      return false;
+    }
+    if (!isName(names[0])) {
+      why = "`" + std::string(text) + "`: expected a net name";
+      return false;
+    }
+    out.kind = TbUnknown::Potential;
+    out.a = std::string(names[0]);
+    return true;
+  }
+  if (text.size() > 3 && text.starts_with("I(") && text.back() == ')') {
+    std::string_view body = inner(2);
+    if (body.size() > 2 && body.front() == '<' && body.back() == '>') {
+      out.kind = TbUnknown::PortFlow;
+      out.a = std::string(trim(body.substr(1, body.size() - 2)));
+      if (!isName(out.a)) {
+        why = "`" + std::string(text) + "`: expected a port name";
+        return false;
+      }
+      return true;
+    }
+    std::vector<std::string_view> names = splitTopLevel(body);
+    if (names.empty() || names.size() > 2 || !isName(names[0]) || (names.size() == 2 && !isName(names[1]))) {
+      why = "`" + std::string(text) + "`: expected `I(a,b)` or `I(a)`";
+      return false;
+    }
+    out.kind = TbUnknown::Flow;
+    out.a = std::string(names[0]);
+    if (names.size() == 2) out.b = std::string(names[1]);
+    return true;
+  }
+  // The reference's own name for a flow unknown: `flow(a,b)` with the punctuation written
+  // as Z-escapes (`flowZ28aZ2cbZ29`).
+  if (text.starts_with("flowZ28") && text.ends_with("Z29")) {
+    std::string plain;
+    for (size_t i = 4; i < text.size();) {
+      if (text[i] == 'Z' && i + 2 < text.size() && std::isxdigit(static_cast<unsigned char>(text[i + 1])) && std::isxdigit(static_cast<unsigned char>(text[i + 2]))) {
+        plain += static_cast<char>(std::stoi(std::string(text.substr(i + 1, 2)), nullptr, 16));
+        i += 3;
+      } else {
+        plain += text[i++];
+      }
+    }
+    TbUnknown flow;
+    if (parseUnknown("I" + plain, flow, why)) {
+      out = flow;
+      out.text = std::string(text);
+      return true;
+    }
+    return false;
+  }
+  if (isName(text)) {
+    out.kind = TbUnknown::Potential;
+    out.a = std::string(text);
+    return true;
+  }
+  why = "`" + std::string(text) + "`: expected an unknown: a net name, `V(a)`, `I(a,b)` or `I(a)`";
+  return false;
+}
+
+bool parseList(std::string_view text, std::vector<double>& out, std::string& why) {
+  for (std::string_view item : splitTopLevel(text)) {
+    if (item.empty()) continue;   // empty items are skipped
+    double v;
+    if (!parseTbNumber(item, v)) {
+      why = "`" + std::string(item) + "` is not a number";
+      return false;
+    }
+    out.push_back(v);
+  }
+  if (out.empty()) {
+    why = "expected at least one number";
+    return false;
+  }
+  return true;
+}
+
+// Directives only the grading harness reads.
+bool harnessOnly(std::string_view kw) {
+  static constexpr std::string_view kIgnored[] = {"reject", "reject-only", "reject-run", "neighbour", "warn",      "nowarn",    "checks",
+                                                  "exit",   "lrm",         "lrm-reject", "inherited", "inherited-reject", "xfail", "fd-exempt",
+                                                  "stdout", "expect",      "diagnostic"};
+  for (std::string_view k : kIgnored)
+    if (k == kw) return true;
+  return false;
+}
+// Directives of the vocabulary that assert something about the model and that the
+// runner cannot check yet.
+bool notImplemented(std::string_view kw) {
+  static constexpr std::string_view kLater[] = {"spice", "discipline-resolution", "display", "noise", "acstim", "acdyn", "qsite", "seed", "meta", "abstol", "limit"};
+  for (std::string_view k : kLater)
+    if (k == kw) return true;
+  return false;
+}
+
+}  // namespace
+
+bool parseTbNumber(std::string_view text, double& out) {
+  text = trim(text);
+  if (text.empty()) return false;
+  // digits followed by one scale letter: the suffix becomes an exponent before the
+  // single decimal-to-double conversion.
+  static constexpr struct {
+    char letter;
+    int exponent;
+  } kScale[] = {{'T', 12}, {'G', 9}, {'M', 6}, {'K', 3}, {'k', 3}, {'m', -3}, {'u', -6}, {'n', -9}, {'p', -12}, {'f', -15}, {'a', -18}};
+  std::string number(text);
+  for (const auto& s : kScale)
+    if (text.back() == s.letter && text.size() > 1) {
+      number = std::string(text.substr(0, text.size() - 1));
+      if (number.find_first_of("eE") != std::string::npos) return false;
+      number += "e" + std::to_string(s.exponent);
+      break;
+    }
+  const char* begin = number.data();
+  const char* end = begin + number.size();
+  if (*begin == '+') ++begin;
+  auto r = std::from_chars(begin, end, out);
+  return r.ec == std::errc() && r.ptr == end && begin != end;
+}
+
+std::expected<Testbench, TbError> parseTestbench(std::string_view source) {
+  Testbench tb;
+  uint32_t lineNo = 0;
+  auto fail = [&](const std::string& message) { return std::unexpected(TbError{lineNo, message}); };
+  for (size_t at = 0; at <= source.size();) {
+    size_t nl = source.find('\n', at);
+    std::string_view line = trim(source.substr(at, nl == std::string_view::npos ? std::string_view::npos : nl - at));
+    at = nl == std::string_view::npos ? source.size() + 1 : nl + 1;
+    ++lineNo;
+    if (!line.starts_with("//!")) continue;
+    line = trim(line.substr(3));
+    if (line.empty()) continue;
+    size_t sp = line.find_first_of(" \t");
+    std::string_view kw = line.substr(0, sp), rest = sp == std::string_view::npos ? std::string_view() : trim(line.substr(sp));
+    if (harnessOnly(kw)) continue;
+    tb.any = true;
+    std::string why;
+    if (kw == "param" || kw == "psweep") {
+      for (std::string_view item : splitTopLevel(rest)) {
+        // `psweep NAME = v1, v2, ...` is one binding with a list
+        if (kw == "psweep") item = rest;
+        size_t eq = item.find('=');
+        if (eq == std::string_view::npos) return fail("`" + std::string(kw) + "`: expected NAME = value");
+        TbParam p;
+        p.name = std::string(trim(item.substr(0, eq)));
+        p.line = lineNo;
+        if (p.name.empty()) return fail("`" + std::string(kw) + "`: expected a parameter name before `=`");
+        if (!parseList(item.substr(eq + 1), p.values, why)) return fail("`" + std::string(kw) + " " + p.name + "`: " + why);
+        if (kw == "param") {
+          if (p.values.size() != 1) return fail("`param " + p.name + "`: expected one value");
+          tb.params.push_back(std::move(p));
+        } else {
+          tb.sweepOrder.push_back(static_cast<uint32_t>(tb.psweeps.size()) | 0x80000000u);
+          tb.psweeps.push_back(std::move(p));
+          break;
+        }
+      }
+    } else if (kw == "bias") {
+      for (std::string_view item : splitTopLevel(rest)) {
+        size_t eq = item.find('=');
+        if (eq == std::string_view::npos) return fail("`bias`: expected UNKNOWN = value");
+        TbBinding b;
+        b.line = lineNo;
+        if (!parseUnknown(item.substr(0, eq), b.unknown, why)) return fail("`bias`: " + why);
+        double v;
+        if (!parseTbNumber(item.substr(eq + 1), v)) return fail("`bias " + b.unknown.text + "`: `" + std::string(trim(item.substr(eq + 1))) + "` is not a number");
+        b.values.push_back(v);
+        tb.biases.push_back(std::move(b));
+      }
+    } else if (kw == "sweep" || kw == "wave") {
+      size_t eq = rest.find('=');
+      if (eq == std::string_view::npos) return fail("`" + std::string(kw) + "`: expected UNKNOWN = v1, v2, ...");
+      TbBinding b;
+      b.line = lineNo;
+      if (!parseUnknown(rest.substr(0, eq), b.unknown, why)) return fail("`" + std::string(kw) + "`: " + why);
+      if (!parseList(rest.substr(eq + 1), b.values, why)) return fail("`" + std::string(kw) + " " + b.unknown.text + "`: " + why);
+      if (kw == "sweep") {
+        tb.sweepOrder.push_back(static_cast<uint32_t>(tb.sweeps.size()));
+        tb.sweeps.push_back(std::move(b));
+      } else {
+        tb.waves.push_back(std::move(b));
+      }
+    } else if (kw == "solve") {
+      if (!rest.empty()) return fail("`solve` takes no operands");
+      tb.solve = true;
+    } else if (kw == "time") {
+      if (!parseList(rest, tb.times, why)) return fail("`time`: " + why);
+      for (size_t i = 0; i < tb.times.size(); ++i)
+        if (!std::isfinite(tb.times[i]) || tb.times[i] < 0 || (i > 0 && tb.times[i] <= tb.times[i - 1]))
+          return fail("`time`: the grid must be finite, not negative and strictly increasing");
+    } else if (kw == "temp") {
+      if (!parseTbNumber(rest, tb.temperature)) return fail("`temp`: `" + std::string(rest) + "` is not a number");
+    } else if (kw == "analysis") {
+      size_t s2 = rest.find_first_of(" \t");
+      std::string_view kind = rest.substr(0, s2);
+      static constexpr std::pair<std::string_view, AnalysisKind> kKinds[] = {{"static", AnalysisKind::Static}, {"ic", AnalysisKind::Ic},   {"nodeset", AnalysisKind::Nodeset},
+                                                                              {"dc", AnalysisKind::Dc},         {"tran", AnalysisKind::Tran}, {"ac", AnalysisKind::Ac},
+                                                                              {"noise", AnalysisKind::Noise}};
+      bool found = false;
+      for (const auto& k : kKinds)
+        if (k.first == kind) {
+          tb.analysis = k.second;
+          found = true;
+        }
+      if (!found) return fail("`analysis`: unknown kind `" + std::string(kind) + "` (static, ic, nodeset, dc, tran, ac, noise)");
+      tb.analysisSet = true;
+      tb.analysisName = s2 == std::string_view::npos ? std::string() : std::string(trim(rest.substr(s2)));
+    } else if (kw == "plusargs") {
+      for (std::string_view word : splitTopLevel(rest, ' '))
+        if (!word.empty()) tb.plusargs.emplace_back(word);
+    } else if (kw == "print") {
+      if (rest == "none") tb.print = TbPrint::None;
+      else if (rest == "residual") tb.print = TbPrint::Residual;
+      else return fail("`print`: expected `none` or `residual`");
+    } else if (notImplemented(kw)) {
+      tb.unsupported.emplace_back(kw);
+    } else {
+      return fail("unknown directive `//! " + std::string(kw) + "`");
+    }
+  }
+  return tb;
+}
+
+}  // namespace vams

@@ -21,7 +21,7 @@ module m(clk, d, q);
     q <= &clk;                        //~ ERROR VA0902
     q <= {clk, clk};                  //~ ERROR VA0902
     case (clk) 0: q <= 1; endcase     //~ ERROR VA0902
-    $display("x");                    //~ ERROR VA0902
+    $display("x");                    // analysed (a system task is one statement kind for analog and digital code); tests/dmir/unimplemented.v pins what the digital lowering says
   end
   always @(clk or d[0]) q = clk;      //~ ERROR VA0902
   initial #5 q = 0;                   //~ ERROR VA0902

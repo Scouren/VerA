@@ -14,6 +14,7 @@ HOP(Const,     "const",     Leaf,    None_,     None_)     // a = InternId of th
 HOP(ParamRef,  "param",     Leaf,    None_,     None_)     // a = ParamId
 HOP(VarRef,    "var",       Leaf,    None_,     None_)     // a = VarId
 HOP(SignalRef, "signal",    Leaf,    None_,     None_)     // a = NetId of a digital net
+HOP(NetRef,    "net",       Leaf,    None_,     None_)     // a = NetId: a net named as an argument ($port_connected), not a value
 HOP(Potential, "potential", Leaf,    None_,     None_)     // a = positive NetId, b = negative NetId
 HOP(Flow,      "flow",      Leaf,    None_,     None_)     // a = positive NetId, b = negative NetId
 HOP(Neg,       "neg",       Unary,   Neg,       Neg)

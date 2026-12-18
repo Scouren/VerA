@@ -1,0 +1,10 @@
+//@ args: --run
+//@ exit: 2
+// An unknown `//!` keyword is an error: a typo must not silently test nothing.
+//! biass V(p) = 1
+`include "disciplines.vams"
+module unknown_directive(p, n);
+  inout p, n;
+  electrical p, n;
+  analog I(p, n) <+ V(p, n);
+endmodule

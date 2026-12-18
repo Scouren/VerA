@@ -1,0 +1,19 @@
+//@ args: --run --param is=1e-12
+// A sweep of an unknown, a parameter of the card, a parameter sweep and --param (which
+// wins over `//! param`). Columns multiply; the last one varies fastest.
+//! param is = 1e-14, n = 1.0
+//! sweep V(a) = 0.5, 0.6
+//! psweep n = 1.0, 2.0
+//! temp 300
+//! print none
+`include "disciplines.vams"
+module sweep_param(a, k);
+  inout a, k;
+  electrical a, k;
+  parameter real is = 1e-14 from (0:1];
+  parameter real n = 1.0 from [1:10];
+  analog begin
+    I(a, k) <+ is * (limexp(V(a, k) / (n * $vt)) - 1);
+    $strobe("V=%.2f n=%g T=%g I=%.4e", V(a, k), n, $temperature, I(a, k));
+  end
+endmodule

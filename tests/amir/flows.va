@@ -1,0 +1,23 @@
+//@ args: --passes=none
+//@ dump: amir
+// Reading a flow. A branch the module contributes a potential to has its flow as an
+// unknown of the system (`flow`); so does a branch that is only probed. The flow of a
+// flow source is what the module contributes to it (`flow_probe`).
+`include "disciplines.vams"
+module m(a, b, c, d);
+  inout a, b, c, d;
+  electrical a, b, c, d;
+  analog begin
+    V(a, b) <+ 2.0 * I(a, b);
+    I(c, d) <+ V(c, d);
+    I(a, d) <+ I(c, d) + I(b, a) + I(b, c);
+  end
+endmodule
+// CHECK: module m  nets(a, b, c, d)
+// CHECK: %[[#]] = flow I(a, b)
+// CHECK: contrib_potential a, b, %[[#]]
+// CHECK: contrib_flow c, d, %[[#]]
+// CHECK: %[[#]] = flow_probe c, d
+// CHECK-NEXT: %[[#]] = neg %[[#]]
+// CHECK: %[[#]] = flow I(b, c)
+// CHECK: contrib_flow a, d, %[[#]]

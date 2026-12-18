@@ -58,12 +58,8 @@ MathFn mathFn(Builtin b) {
     case Builtin::Abs: return {nullptr, "llvm.fabs"};
     case Builtin::Min:
     case Builtin::Max:
-    case Builtin::Ddt:
-    case Builtin::Idt:
-    case Builtin::Temperature:
-    case Builtin::Vt:
-    case Builtin::Abstime:
-    case Builtin::Count_: return {};
+#include "vams/sema/builtin_non_math_cases.inc"
+      return {};
   }
   return {};
 }
@@ -413,6 +409,15 @@ class KernelFn {
         if (nodeForm() && reactive()) stampJacobian(in, sumJQ_);
         else if (!nodeForm()) accumulate(sumJQ_, size_t(L.ordinal[in.a]) * L.numNets + in.b, num(in.c));
         return;
+      // Interpreter-only ops: compileModels refuses a module that has one (amirKernelGap).
+      case AOp::FlowUnknown:
+      case AOp::FlowProbe:
+      case AOp::CallN:
+      case AOp::CallOp:
+      case AOp::Load:
+      case AOp::Store:
+      case AOp::Arg:
+      case AOp::SysTask: ice("codegen: an AMIR op that is not implemented in the back end");
       case AOp::Count_:
       case AOp::None_: return;
     }
@@ -1229,6 +1234,7 @@ ObjectCode compileModels(std::span<const ModelInput> models, const StringInterne
     KernelPlan k;
     Layout L;
     if (in.analog) {
+      if (std::string gap = amirKernelGap(*in.analog); !gap.empty()) return unsupported("code generation for " + gap);   // not implemented in the back end
       k = prepareKernel(*in.analog, o, t);
       if (!k.error.empty()) return failed(k.error);
       if (k.m.body.blocks.size() != 1) return unsupported("code generation for analog control flow that cannot be if-converted (loops)");

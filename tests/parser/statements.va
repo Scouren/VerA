@@ -14,5 +14,7 @@ module m(p, n);
     end else
       I(p, n) <+ 0;
     V(p, n) <+ I(p, n) * 2;
+    $strobe("v=%g", v);
+    $finish;
   end
 endmodule

@@ -1,0 +1,21 @@
+//@ args: --run
+// The flow of a flow source is everything the module contributes to the branch in the
+// evaluation, wherever in the block the read stands (LRM 5.4.2.2): before the
+// contributions, between them and after them it is the same 3 mA. A branch that is only
+// read is a short circuit whose flow is an unknown.
+//! bias V(p) = 1
+//! bias V(n) = 0
+//! bias I(p, s) = 0.25
+//! print none
+`include "disciplines.vams"
+module flow_probe(p, n, s);
+  inout p, n, s;
+  electrical p, n, s;
+  analog begin
+    $strobe("before: %g", I(p, n));
+    I(p, n) <+ 1e-3 * V(p, n);
+    $strobe("between: %g", I(p, n));
+    I(p, n) <+ 2e-3 * V(p, n);
+    $strobe("after: %g  reversed: %g  probe branch: %g", I(p, n), I(n, p), I(p, s));
+  end
+endmodule

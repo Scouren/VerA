@@ -44,6 +44,7 @@ void dumpExpr(const HModule& m, HExprId e, const StringInterner& strings, const 
     case HOp::ParamRef: out += "param(" + std::string(strings.str(m.params[m.a(e)].name)) + ")"; return;
     case HOp::VarRef: out += "var(" + std::string(strings.str(m.vars[m.a(e)].name)) + ")"; return;
     case HOp::SignalRef: out += "signal(" + netName(m, m.a(e), strings) + ")"; return;
+    case HOp::NetRef: out += "net(" + netName(m, m.a(e), strings) + ")"; return;
     case HOp::Potential:
     case HOp::Flow:
       out += std::string(info(op).mnemonic) + "(" + netName(m, m.a(e), strings) + ", " + netName(m, m.b(e), strings) + ")";
@@ -111,6 +112,20 @@ void dumpStmt(const HModule& m, HStmtId s, int depth, const StringInterner& stri
       out += ind + "assign " + std::string(strings.str(m.vars[a].name)) + " = ";
       dumpExpr(m, HExprId(b), strings, pool, out);
       out += "\n";
+      break;
+    case HStmtKind::Event:
+      out += ind + "@ ";
+      dumpExpr(m, HExprId(a), strings, pool, out);
+      out += "\n";
+      dumpStmt(m, HStmtId(b), depth + 1, strings, pool, out);
+      break;
+    case HStmtKind::SysTask:
+      out += ind + std::string(info(static_cast<SysTask>(a)).spelling) + "(";
+      for (uint32_t i = 0; i < m.extra[b]; ++i) {
+        if (i) out += ", ";
+        if (m.extra[b + 1 + i] != kNone32) dumpExpr(m, HExprId(m.extra[b + 1 + i]), strings, pool, out);
+      }
+      out += ")\n";
       break;
     case HStmtKind::SignalAssign:
     case HStmtKind::SignalAssignNB:

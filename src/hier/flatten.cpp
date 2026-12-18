@@ -616,6 +616,22 @@ class Flattener {
       }
       case NodeKind::Call: {
         uint32_t tok = ast.mainToken(n);
+        // A noise source in an instance with $mfactor m is m uncorrelated copies (LRM 6.3.6):
+        // its power is m times a flow source's and 1/m a potential source's. A flow
+        // contribution is scaled by m (contribution()), a potential one is not: both come out
+        // right when the source itself is divided by sqrt(m) (its value is 0 at every
+        // large-signal point).
+        if (double m = mOf(scope); m != 1.0 && ts.kind(tok) == TK::Identifier && !d.lookupLexical(scope, el.tokSym(tok)).kind)
+          if (std::string_view fn = el.tokText(tok); fn == "white_noise" || fn == "flicker_noise" || fn == "noise_table" || fn == "noise_table_log") {
+            auto [a, b] = exprExtent(node);
+            repl_[a].push_back(Repl{b, [this, a, b, m](size_t level) {
+                                      push(TK::LParen, a);
+                                      emitRange(a, b, level + 1);
+                                      push(TK::Slash, a);
+                                      realLit(std::sqrt(m), a);
+                                      push(TK::RParen, a);
+                                    }});
+          }
         if (ts.kind(tok) == TK::Identifier) {
           uint32_t found = kNone32;
           Symbol s = el.tokSym(tok);

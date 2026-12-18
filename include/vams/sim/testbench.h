@@ -47,6 +47,14 @@ struct TbAcRow {
   uint32_t line = 0;
 };
 
+// `noise kind(row,col)#source [name=] [white=] [flicker=] [ef=] [corr=k:v]... [rtol=]`: one
+// noise generator the device exports at the operating point (VerA's form, in its order); `noise
+// none`: there is none. The runner checks each one against Device::noise.
+struct TbNoise {
+  std::string text;
+  uint32_t line = 0;
+};
+
 struct Testbench {
   std::vector<TbParam> params, psweeps;
   std::vector<TbBinding> biases, sweeps, waves;
@@ -60,6 +68,7 @@ struct Testbench {
   // the ac analysis's operating point, ac_stim 0) the small-signal solution at each frequency.
   std::vector<double> frequencies;
   std::vector<TbAcRow> acdyn, acstim;
+  std::vector<TbNoise> noise;
   double temperature = 300.15;
   bool analysisSet = false;
   AnalysisKind analysis = AnalysisKind::Dc;

@@ -27,6 +27,8 @@ class AmirDevice final : public Device {
   void eval(const DevicePoint& point, DeviceResult& result) override;
   void accept() override { machine_.accept(); }
   void reset() override { machine_.reset(); }
+  bool noise(const DevicePoint& point, std::vector<NoiseGen>& out, std::string& why) override;
+  static bool readNoiseTable(const std::string& file, std::vector<std::pair<double, double>>& points, std::string& why);
 
   AmirMachine& machine() { return machine_; }
   const MachineResult& lastResult() const { return scratch_; }   // the last evaluation (its trace, if machine().trace)

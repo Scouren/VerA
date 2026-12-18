@@ -639,6 +639,20 @@ struct AmirMachine::Impl {
     std::vector<uint32_t> cells;
     collectArgs(inst.b, cells);
     std::vector<double>& val = self.val_;
+    if (b == Builtin::TableModel) {   // Impure with a state slot (the captured data) and a derivative
+      std::vector<vams_arg> args = argsOf(cells);
+      std::vector<double> partials(cells.size(), 0.0);
+      val[i] = vams_op_table_model(&self.ctx_, &step, &self.ops_[inst.c], &self.opsNext_[inst.c], args.data(), static_cast<uint32_t>(args.size()), partials.data());
+      if (tangents)
+        for (size_t k = 0; k < cells.size(); ++k) {
+          if (partials[k] == 0.0) continue;
+          const double* from = T(cells[k]);
+          double* to = T(i);
+          for (size_t u = 0; u < nU; ++u)
+            if (from[u] != 0.0) to[u] += partials[k] * from[u];
+        }
+      return;
+    }
     if (info(b).cls == BuiltinClass::Impure || b == Builtin::Simparam || b == Builtin::SimparamStr) return callImpure(i, inst, cells);
     const vams_op_state* acc = &self.ops_[inst.c];
     vams_op_state* next = &self.opsNext_[inst.c];

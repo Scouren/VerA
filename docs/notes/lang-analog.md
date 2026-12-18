@@ -189,6 +189,8 @@ so a rejected iteration or step needs no explicit revert.
 
 | `callop absdelta, args, S` (Event, analog3) | a digital process's `absdelta` run by the analog half (sema accepts it only as `absdelta$a2d`, which the splitter writes): see docs/notes/analog3.md | a, b, hist[0..3] | as every operator site | `vams_op_absdelta` (src/sim/analog_ops.cpp) |
 
+| `callop $table_model, args, S` (Impure with state and derivative, analog3) | LRM 9.21 table lookup: args (N, mode, M, inputs, file or arrays, control) as `vams_arg`; result derivative = sum partials[3+k] * d(input k) | hist: the data captured at the site's first executed call | as every operator site (the capture is committed on accept) | `vams_op_table_model` (src/sim/table_model.cpp); a failure goes to the context's `failure` |
+
 ### Parameter set-up code
 
 `AmirModule::setup` (0 or 1 element) is a module of its own (same nets and parameters,

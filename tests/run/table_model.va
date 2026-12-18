@@ -1,0 +1,29 @@
+//@ args: --run
+// $table_model (LRM 9.21): array and assignment-pattern sources, 2-D recursive lookup,
+// the interpolation schemes and their derivative, extrapolation, the snapshot taken at
+// the first executed call of a site.
+//! bias V(p) = 0.5
+`include "disciplines.vams"
+module table_model(p);
+  inout p;
+  electrical p;
+  real xs[0:2], fs[0:2], y[0:3], x[0:3], f[0:3];
+  real v;
+  analog begin
+    xs[0] = 0; xs[1] = 1; xs[2] = 2;
+    fs[0] = 0; fs[1] = 1; fs[2] = 0;
+    y[0] = 0; x[0] = 0; f[0] = 0;
+    y[1] = 0; x[1] = 1; f[1] = 1;
+    y[2] = 1; x[2] = 0; f[2] = 2;
+    y[3] = 1; x[3] = 1; f[3] = 3;
+    $strobe("linear %g cubic %g %g clamped %g quadratic %g discrete %g", $table_model(V(p), xs, fs), $table_model(V(p), xs, fs, "3LL"),
+            ddx($table_model(V(p), xs, fs, "3LL"), V(p)), $table_model(V(p), xs, fs, "3CC"), $table_model(V(p), xs, fs, "2CL"), $table_model(V(p), xs, fs, "D"));
+    $strobe("2-D %g, constant ends %g %g, pattern %g", $table_model(0.5, V(p), y, x, f), $table_model(5.0, xs, fs, "1C"), $table_model(-5.0, xs, fs, "1CL"),
+            $table_model(V(p), '{0.0, 4.0}, '{1.0, 9.0}));
+    v = $table_model(V(p), xs, fs);
+    fs[1] = 100;
+    v = v + $table_model(V(p), xs, fs);   // a site of its own: it captures the new data
+    $strobe("snapshot sum %g", v);
+    I(p) <+ V(p) * $table_model(V(p), xs, fs, "1");
+  end
+endmodule

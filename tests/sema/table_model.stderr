@@ -1,0 +1,30 @@
+error[VA0634]: invalid `$table_model` call: the data arrays have different lengths (3 and 2)
+ --> tests/sema/table_model.va:9:32
+  |
+9 |     v = $table_model(V(p), xs, fs);                   //~ ERROR VA0634
+  |                                ^^
+
+error[VA0634]: invalid `$table_model` call: the sub-string `1LLL` has more than 3 characters (LRM 9.21.2)
+  --> tests/sema/table_model.va:10:54
+   |
+10 |     v = $table_model(V(p), '{0.0, 1.0}, '{0.0, 1.0}, "1LLL");   //~ ERROR VA0634
+   |                                                      ^^^^^^
+
+error[VA0634]: invalid `$table_model` call: `X` in `1X` is no interpolation or extrapolation character (Table 9-30, 9-31)
+  --> tests/sema/table_model.va:11:54
+   |
+11 |     v = $table_model(V(p), '{0.0, 1.0}, '{0.0, 1.0}, "1X");     //~ ERROR VA0634
+   |                                                      ^^^^
+
+error[VA0634]: invalid `$table_model` call: the control string has 2 dimension(s), but 1 table input(s) are given
+  --> tests/sema/table_model.va:12:54
+   |
+12 |     v = $table_model(V(p), '{0.0, 1.0}, '{0.0, 1.0}, "1,1");    //~ ERROR VA0634
+   |                                                      ^^^^^
+
+error[VA0634]: invalid `$table_model` call: dependent variable 2 names no dependent column: the data has 2 column(s)
+  --> tests/sema/table_model.va:13:54
+   |
+13 |     v = $table_model(V(p), '{0.0, 1.0}, '{0.0, 1.0}, "1;2");    //~ ERROR VA0634
+   |                                                      ^^^^^
+

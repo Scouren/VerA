@@ -20,18 +20,11 @@ int runTestbench(const Compilation& c, const RunOptions& options, std::string& o
       for (size_t n; (n = std::fread(buf, 1, sizeof buf, f)) > 0;) app.append(buf, n);
       std::fclose(f);
     }
-    std::string lines;
-    for (size_t at = 0; at < app.size();) {
-      size_t eol = app.find('\n', at);
-      std::string line = app.substr(at, eol == std::string::npos ? std::string::npos : eol - at);
-      at = eol == std::string::npos ? app.size() : eol + 1;
-      size_t p = line.find_first_not_of(" \t");
-      if (p == std::string::npos || line.compare(p, 2, "*!") != 0) continue;
-      std::string body = line.substr(p + 2);
-      size_t w = body.find_first_not_of(" \t");
-      std::string kw = w == std::string::npos ? "" : body.substr(w, body.find_first_of(" \t", w) - w);
-      if (kw.empty() || kw == "design" || kw == "expect" || kw == "library" || kw == "instances" || kw == "external") continue;
-      lines += "//!" + body + "\n";
+    std::string why;
+    std::string lines = vpi::bannerTestbench(app, why);
+    if (!why.empty()) {
+      err += c.options.vpiTestbench + ": error: " + why;
+      return kRunUsage;
     }
     if (!lines.empty()) tbText = lines;
   }

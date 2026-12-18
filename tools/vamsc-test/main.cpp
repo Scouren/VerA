@@ -1218,7 +1218,7 @@ Outcome runOsdi(const Config& cfg, const fs::path& path, const TestSpec& t, cons
 // ---- VPI applications (tests/vpi/) ---------------------------------------------------------------
 //   //@ check: vpi
 //   //@ run: app.c [more.c]       the applications, beside the design, each built as a shared library
-//   //@ args: --top t            more arguments of `vamsc --run`
+//   //@ args: --top t            more arguments of `vamsc --run` (`{here}`: the test's directory)
 // The design runs in a scratch directory under the vamsc binary with --vpi=<each library>;
 // its standard output, then its standard error after `--- stderr ---`, must equal
 // <name>.out.golden (paths below the project root are written relative to it).
@@ -1254,7 +1254,11 @@ Outcome runVpi(const Config& cfg, const fs::path& path, const TestSpec& t, const
     libs += " '--vpi=" + lib.string() + "'";
   }
   std::string args;
-  for (const std::string& a : t.args) args += " '" + a + "'";
+  for (std::string a : t.args) {
+    // `{here}` is the test's directory (the run is in a scratch directory): `--vpi-testbench={here}/app.c`.
+    for (size_t at; (at = a.find("{here}")) != std::string::npos;) a.replace(at, 6, (root / path.parent_path()).string());
+    args += " '" + a + "'";
+  }
   std::string cmd = std::format("cd '{0}' && '{1}' --run --color=never{2}{3} '{4}' > out.txt 2> err.txt", dir.string(), vamsc, args, libs, (root / path).string());
   int status = exitStatus(std::system(cmd.c_str())), want = t.exitCode >= 0 ? t.exitCode : 0;
   std::string out = readFile(dir / "out.txt"), err = readFile(dir / "err.txt");

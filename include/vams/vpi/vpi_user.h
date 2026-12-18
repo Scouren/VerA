@@ -728,6 +728,8 @@ XXTERN PLI_INT32  vpi_mcd_vprintf PROTO_PARAMS((PLI_UINT32 mcd, PLI_BYTE8 *forma
 XXTERN PLI_INT32  vpi_flush PROTO_PARAMS((void));
 XXTERN PLI_INT32  vpi_mcd_flush PROTO_PARAMS((PLI_UINT32 mcd));
 XXTERN PLI_INT32  vpi_control PROTO_PARAMS((PLI_INT32 operation, ...));
+/* Verilog-AMS 12.36: the same routine under its Verilog-AMS name */
+XXTERN PLI_INT32  vpi_sim_control PROTO_PARAMS((PLI_INT32 operation, ...));
 
 #ifdef __cplusplus
 }

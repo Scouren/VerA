@@ -3,6 +3,7 @@
 // q starts x, an asynchronous reset clears it, clock edges count, and `wrapped` (a
 // continuous assignment) wakes a process that prints.
 //@ host[ports]: ports
+//@ host[batch]: batch 4 4
 //@ host[count]: set rst 0 set clk 0 run 0 get q set rst 1@1 set rst 0@2 set clk 1@3 set clk 0@4 set clk 1@5 next run 5 get q get wrapped set q 1111@6 run 6 get q get wrapped transcript diagnostics
 `timescale 1ns/1ns
 module counter(clk, rst, q, wrapped);

@@ -216,10 +216,53 @@ LFSR 512 x 2000, dev build, user time, best of 3, load 1.6: 0.220 s (M5) -> 0.16
 All `verilog*` fixtures (4016): `--compare-via` 0 differ; verilog/ and verilog-ams/
 verdicts via run and via exe unchanged against M5.
 
+## M7: the two-state batch of a digital library model (ABI 12)
+
+`vamsc --emit=shared design.v`: `vams_digital` gains `batch_lanes`, `batch_words`,
+`batch_port_word`, `batch_init`, `batch_eval`, `batch_refused` (runtime/vams_model.h; ABI 12,
+`vamsc-contract-0.12.0`). n copies of the design, one per SIMD lane (8 x i64 with AVX-512):
+word k of copy i at `state[k * stride + i]`. `BatchGen` (src/backend/digital_codegen.cpp)
+generates it from the same bound design the event-driven model runs, with the expression
+generator of the compiled processes on `<W x i64>` values (`Gen::lanes`, `cv`: the four-state
+operators on two planes; the unknown plane is a constant 0, so LLVM folds it away):
+
+* settle: continuous assignments and `always @*` blocks in dependency order (one pass
+  without a cycle, else passes until nothing changes, at most 1000);
+* edges: bit 0 of every event-control item against its previous value (a private word),
+  all found before any process runs; a process no lane triggered is skipped;
+* bodies: straight-line code in pc order, each instruction under the mask of the lanes that
+  reach it (`if` and `case` split it, both sides run); blocking writes go to the state under
+  the mask, non-blocking writes to a value and a written-bits mask per target, committed
+  after every triggered process ran; then settle and look for edges again (a divided clock).
+
+Taken only when the result cannot depend on process order or on re-running an `@*` block:
+vectors of at most 64 bits (no memories, reals, wider values), one writer per signal, no
+blocking write of a clocked process read elsewhere, no mixing of `=` and `<=` on one
+variable, `@*` blocks that read their outputs only after assigning them whole; continuous
+assignments without delay or strength; always constructs with edges or `@*`, initial
+constructs, assignments, `if`, `case` (no delays, loops, tasks, system tasks, primitives,
+specify). Else `batch_refused` says what. Two-state: a bit that would be x or z is 0.
+Division and modulus are now compiled (`lv::divmod`, by 0: x) in the event-driven code too.
+
+Checked: `tests/host/digital_batch.cv` (asynchronous reset, case, part and concatenation
+non-blocking writes, a blocking temporary, `@*`, a divided clock, a submodule): 300 copies x
+200 cycles against the event-driven model (first 16 copies, inputs start at 0, data and
+clock in separate steps): 38400 output values compared, 0 differ; 13 copies (padding
+lanes). The random designs of tools/rtlil_check.py (seeds 1..900, every register
+initialised, `/` `%` replaced): 233 taken, 64 copies x 40 cycles each, 0 differ, all settled;
+the rest refused (mostly `=` and `<=` on one register). Verilog suite: 0 verdicts changed
+via run and via exe, `--compare-via` 0 differ.
+
+Speed (`vamsc-contract-host lib batch 4096 500 bench`, dev build, load 3.4, best of 3): the
+test design, 4096 copies, two evaluations per cycle: 20.1 ns per copy-cycle in the batch,
+1080 ns through the event-driven model (64 instances, `set` + `run_until`): 54x.
+
 ## Limits / not done
 
-* Digital: one compiled body per module shared by its instances, instance state in
-  contiguous arrays, and a batch entry stepping N instances per SIMD lane: not started.
+* Digital: the event-driven kernel still processes one instance after the other (an event,
+  a waiter and a thread record per instance per edge); grouping the instances woken by one
+  change into one batched resumption is the next step. The batch (M7) is per copy of a
+  whole design, for library models only (not `--emit=exe` testbenches).
 * Analog batch kernels with loops, flow probes or run-time calls are not vectorised (M3):
   that needs the CFG emitted as masked SIMD code by vamsc itself (a mask per block, loops
   running while any lane is active, stores and calls under the mask, per-lane operator
@@ -232,10 +275,13 @@ verdicts via run and via exe unchanged against M5.
 | `include/vams/base/logic.h` | `LogicVec::operator==`: an inline value (64 bits or fewer) compares its two words without `memcmp` |
 | `src/driver/compilation.cpp` | after the codegen units: `ObjectCode::deferred` (the part modules) compiled on the pool, their objects after their unit's; `VAMSC_TIME_FINISH` prints their time |
 | `include/vams/backend/codegen.h`, `include/vams/backend/llvm_c.h` | `ObjectCode::deferred`; the C API declarations the splitter, the partitioner and Type::Long use |
-| `tests/host/*.expected` | `abi 11  version vamsc-contract-0.11.0` |
+| `tests/host/*.expected` | `abi 12  version vamsc-contract-0.12.0` |
+| `include/vams/backend/llvm_c.h` | `LLVMBuildUDiv`, `LLVMBuildURem` |
+| `include/vams/dig/kernel.h` | `ContAssign::collapsed`, `vd_hot::xid`, `FastAssign::expr` |
 
 ## Measurement switches (not for normal use)
 
 `VAMSC_SPLIT_LIMIT` (0: no cut), `VAMSC_SPLIT_CHUNK`, `VAMSC_SPLIT_MODULES` (0: the parts
 stay in their unit), `VAMSC_SPLIT_DEBUG`, `VAMSC_TIME_FINISH`, `VAMSC_CFG_LANES_LOOPS=0`,
-`VAMSC_TEST_JOBS`, `VAMS_THREADS`.
+`VAMSC_TEST_JOBS`, `VAMS_THREADS`, `VAMSC_PORT_COLLAPSE=0`, `VAMSC_DIG_SHARE=0`,
+`VAMSC_DIG_SOA=0`, `VAMSC_DIG_BATCH=0`, `VAMSC_DIG_STATS` (also prints the batch's verdict).

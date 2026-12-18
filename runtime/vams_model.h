@@ -117,10 +117,10 @@
 extern "C" {
 #endif
 
-#define VAMS_ABI_VERSION 11u
+#define VAMS_ABI_VERSION 12u
 /* The device contract (below) is versioned by a release string, as VerA's is: a host
  * accepts a model only if this string is exactly the one it was built with. */
-#define VAMS_CONTRACT_VERSION "vamsc-contract-0.11.0"
+#define VAMS_CONTRACT_VERSION "vamsc-contract-0.12.0"
 #define VAMS_FLAG_FROZEN_PARAMS 1u /* built with --freeze-params: P is ignored */
 #define VAMS_FLAG_NEEDS_ENV 2u     /* eval_point and the node kernels call the run-time library (vams_sim.h): env must not be null */
 #define VAMS_FLAG_SIMPARAM 4u      /* the model reads $simparam: the host should publish its parameters (vams_contract.set_simparam) */
@@ -578,6 +578,26 @@ typedef struct vams_digital {
   int (*finished)(void* inst);   /* $finish ran; 3: a run-time error ended the run */
   const char* (*transcript)(void* inst);
   const char* (*diagnostics)(void* inst);
+  /* ABI 12: the two-state batch: n copies of the design, one per SIMD lane (batch_lanes
+   * copies per vector step), for regression and Monte-Carlo runs. Word k of copy i is
+   * state[k * stride + i] (uint64, one per signal; port p at word batch_port_word[p]); stride
+   * is at least n rounded up to a multiple of batch_lanes, and the padding lanes are
+   * computed too. batch_init zeroes every word and runs the initial constructs (copy by
+   * copy the same); after the host writes input words, batch_eval settles the continuous
+   * assignments and always @* blocks, runs the processes of every clock edge since the
+   * last call (bit 0 of each event-control item against its previous value) and commits
+   * their non-blocking writes, until no edge is left. Two-state: a bit that would be x or z
+   * is 0. Both return 0, or 1 when a copy did not settle (a loop that oscillates). Present
+   * only when the result cannot depend on the order of processes and the design uses
+   * nothing but vectors of at most 64 bits, continuous assignments, always @* and edge-
+   * triggered always constructs of assignments, if and case (no delays, loops, tasks,
+   * system tasks, memories, reals, primitives); else the functions are null and
+   * batch_refused says why. */
+  uint32_t batch_lanes, batch_words;
+  const uint32_t* batch_port_word;
+  uint32_t (*batch_init)(uint64_t n, uint64_t stride, uint64_t* state);
+  uint32_t (*batch_eval)(uint64_t n, uint64_t stride, uint64_t* state);
+  const char* batch_refused;
 } vams_digital;
 
 typedef struct vams_mixed {

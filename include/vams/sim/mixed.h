@@ -1,0 +1,87 @@
+// The mixed-signal runner: one analog device (sim/device.h) and one digital half on a
+// common global time (Verilog-AMS LRM 7.3.6, 8.4, 8.5). `vamsc --run` of a design with
+// both halves drives the AMIR interpreter and the digital reference simulator through
+// it (src/mixed/run.cpp); a compiled testbench can drive its own two halves through the
+// same code.
+//
+// Part of `vamssim`: the standard library only.
+//
+// The halves exchange values through cells of the analog device's memory (variables that
+// keep their value from point to point) and handles of the digital half:
+//
+//   Input    D2A value: before every analog evaluation the cell takes the digital value
+//   Flag     D2A event (`@(posedge d)` in an analog block): a digital counter counts the
+//            event; the cell is 1 for the analog solution at the time it happened, else 0
+//   Output   A2D value: an analog variable a digital process reads; written into the
+//            digital half when the solution that assigned it is final (7.3.6.4)
+//   Probe    A2D value: `V(a)` in a digital expression; written into the digital half
+//            after every solution, final or not (7.3.6.3)
+//   Event    A2D event (`@(cross(...))` in a digital event control): an analog counter
+//            counts the event; each count triggers a digital named event at the tick
+//            nearest the solution's time, never before the digital time (7.3.6.1)
+//
+// Time: the digital half counts ticks of `DigitalHalf::tick()` seconds. The analog side
+// solves at the declared times of the testbench (`//! time`) and at every digital time
+// at which a value it reads changed (an implicit D2A point, 8.4.7); when the digital
+// half reads analog values it also solves at every digital event time before the
+// digital half runs it, so a read sees the solution at its own time.
+#pragma once
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <span>
+#include <string>
+#include <vector>
+
+#include "vams/sim/device.h"
+#include "vams/sim/runner.h"
+#include "vams/sim/testbench.h"
+
+namespace vams {
+
+class DigitalHalf {
+ public:
+  virtual ~DigitalHalf() = default;
+  virtual double tick() const = 0;                  // seconds per time unit of the digital half
+  virtual bool nextTime(uint64_t& t) const = 0;     // the earliest time with pending events
+  virtual uint64_t now() const = 0;
+  virtual void runUntil(uint64_t horizon) = 0;      // runs every time slot at times <= horizon
+  virtual bool finished() const = 0;                // $finish was called
+  virtual int status() const = 0;                   // 0, or the exit status of a failed run
+  virtual void end() = 0;                           // the run is over: flush files
+
+  // Handles are indices the caller gave in MixedLinks.
+  virtual double read(uint32_t sig) = 0;                      // the value as a double (Table 7-1)
+  virtual void write(uint32_t sig, double v, uint64_t at) = 0; // assign at time `at` (>= now()), as an event
+  virtual void writeNow(uint32_t sig, double v) = 0;           // assign at once, waking what waits on it
+  virtual void trigger(uint32_t sig, uint64_t at) = 0;         // a named event at time `at` (>= now())
+};
+
+// The analog device's memory cells (the AMIR interpreter: AmirMachine::acceptedMemory).
+class AnalogCells {
+ public:
+  virtual ~AnalogCells() = default;
+  virtual std::span<double> accepted() = 0;           // what the next evaluation starts from
+  virtual std::span<const double> evaluated() = 0;    // what the last evaluation left
+};
+
+struct MixedLinks {
+  struct Link {
+    uint32_t cell = 0;   // analog memory cell
+    uint32_t sig = 0;    // digital handle
+  };
+  std::vector<Link> inputs, flags, outputs, probes, events;
+};
+
+struct MixedOptions : RunOptions {
+  // A fresh digital half for each analysis (a sweep point is an analysis of its own).
+  std::function<std::unique_ptr<DigitalHalf>()> makeDigital;
+  int digitalFailed = 3;   // DigitalHalf::status() of a run-time error
+};
+
+// Runs `tb` on the two halves; the transcript (both halves' output, in the order it was
+// produced) goes to `out`. Returns the exit status (kRunOk, kRunFailed, ...).
+int runMixed(Device& device, AnalogCells& cells, const MixedLinks& links, const Testbench& tb, const MixedOptions& options, std::string& out,
+             std::string& err);
+
+}  // namespace vams

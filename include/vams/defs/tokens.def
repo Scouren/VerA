@@ -239,6 +239,11 @@ KEYWORD(Endparamset,     "endparamset",     lang::Analog)
 KEYWORD(Connectmodule,   "connectmodule",   lang::Analog)
 KEYWORD(Connectrules,    "connectrules",    lang::Analog)
 KEYWORD(Endconnectrules, "endconnectrules", lang::Analog)
+// Connect rules (LRM 7.7; owned by the mixed-signal track, docs/notes/mixed.md).
+KEYWORD(Connect,         "connect",         lang::Analog)
+KEYWORD(Resolveto,       "resolveto",       lang::Analog)
+KEYWORD(Merged,          "merged",          lang::Analog)
+KEYWORD(Split,           "split",           lang::Analog)
 
 DIRECTIVE(Define,            "define",             true)
 DIRECTIVE(Undef,             "undef",              true)

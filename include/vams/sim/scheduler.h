@@ -38,9 +38,21 @@ class Scheduler {
   void stop() { stopped_ = true; }
   bool stopped() const { return stopped_; }
 
+  // The time of the earliest slot that holds events (false: none).
+  bool nextTime(uint64_t& t) const {
+    if (queue_.empty()) return false;
+    t = queue_.begin()->first;
+    return true;
+  }
+
   template <class Client>
   void run(Client& client) {
-    while (!stopped_ && !queue_.empty()) {
+    runUntil(client, UINT64_MAX);
+  }
+  // The slots at times <= horizon (a mixed-signal run steps the digital half this way).
+  template <class Client>
+  void runUntil(Client& client, uint64_t horizon) {
+    while (!stopped_ && !queue_.empty() && queue_.begin()->first <= horizon) {
       auto it = queue_.begin();
       now_ = it->first;
       Slot& slot = it->second;

@@ -2,6 +2,8 @@
 // The parser accepts the whole of IEEE 1364-2005 for Verilog and Verilog-AMS. What
 // semantic analysis (the compiled path: HIR, AMIR, DMIR) has no meaning for yet is
 // reported construct by construct as "not implemented", never dropped silently.
+// (A Verilog-AMS design with digital processes is split instead, and its digital half
+// checked by the digital elaborator: src/mixed, tests/mixed/.)
 module m(clk, d, q);
   input clk;
   input [3:0] d;                      //~ ERROR VA0902
@@ -13,8 +15,8 @@ module m(clk, d, q);
   parameter signed p = 1;             //~ ERROR VA0902
   time now;                           //~ ERROR VA0902
   and g (q, clk, clk);                //~ ERROR VA0902
-  leaf #(3) u1 (clk);                 // an instance: the hierarchy is flattened (src/hier/)
-  leaf u2 (.a(clk));
+  leaf #(3) u1 (clk);                 //~ ERROR VA0902
+  leaf u2 (.a(clk));                  //~ ERROR VA0902
   assign w[0] = clk;                  //~ ERROR VA0902
   always @(posedge clk) begin : blk
     q <= d >> 1;                      //~ ERROR VA0902

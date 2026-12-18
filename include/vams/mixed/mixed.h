@@ -38,6 +38,9 @@ bool isMixed(const Compilation& c);
 // path has digital code for the small subset sema takes; `threads` is unused).
 bool wantsSplit(Compilation& c, ThreadPool* threads);
 
+// The mixed-signal rules alone, for a Verilog-AMS design that is not split.
+void check(Compilation& c);
+
 // Checks the mixed-signal rules, elaborates the digital program and replaces c.tokens and
 // c.ast by the analog program. Errors go to c.diags.
 void split(Compilation& c);

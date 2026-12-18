@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <limits>
+#include <optional>
 
 #include "vams/ast/ast_views.h"
 #include "vams/sema/const_eval.h"
@@ -35,6 +36,7 @@ struct Ctx {
   uint32_t condTok = 0;     // the innermost such `if`
   bool inEvent = false;     // inside the event expression of `@(...)`: event functions are legal here
   uint32_t eventTok = 0;    // the `@` of the enclosing event-controlled statement (0 = none)
+  uint32_t loopTok = 0;     // the keyword of the innermost loop with a run-time trip count (0 = none)
   uint32_t function = kNone32;   // inside the body of this analog function
 };
 
@@ -361,8 +363,11 @@ class Analyzer {
   bool isConstant(HExprId e) const {
     switch (m_.op(e)) {
       case HOp::Const:
+      case HOp::IntImm:
       case HOp::ParamRef: return true;
       case HOp::Error:
+      case HOp::VarIndex:
+      case HOp::UserCall:
       case HOp::VarRef:
       case HOp::SignalRef:
       case HOp::NetRef:
@@ -413,7 +418,13 @@ class Analyzer {
         return binaryExpr(n, c);
       case NodeKind::Ternary: {
         HExprId cond = expr(ast_.lhsNode(n), c);
-        HExprId a = expr(ast_.pairFirst(ast_.rhs(n)), c), b = expr(ast_.pairSecond(ast_.rhs(n)), c);
+        // An arm is only evaluated when the condition selects it (LRM 4.5.15).
+        Ctx arms = c;
+        if (c.mode == Ctx::Analog && (isError(cond) || !isConstant(cond))) {
+          ++arms.condDepth;
+          arms.condTok = ast_.mainToken(n);
+        }
+        HExprId a = expr(ast_.pairFirst(ast_.rhs(n)), arms), b = expr(ast_.pairSecond(ast_.rhs(n)), arms);
         if (isError(cond) || isError(a) || isError(b) || !numeric(cond)) return errorExpr(n);
         Type t = m_.type(a);
         if (m_.type(a) != m_.type(b)) {   // a real and an integer: real (two strings stay strings)
@@ -623,6 +634,21 @@ class Analyzer {
       case ArgKind::Real: return toReal(expr(an, c));
       case ArgKind::Integer: return toInt(expr(an, c));
       case ArgKind::Any: return expr(an, c);
+      case ArgKind::Tolerance: {   // a constant, or a nature whose abstol is meant (LRM 4.5.4)
+        if (ast_.kind(an) == NodeKind::Ident)
+          if (const HGlobals::Decl* d = g_.findNature(sym(ast_.mainToken(an))); d && !scope_.find(sym(ast_.mainToken(an)))) {
+            InternId tol = c_.pool.nature(d->id).abstol;
+            double v = tol.valid() ? c_.pool.value(tol).asReal() : 0.0;
+            return add(HOp::Const, Type::Real, c_.pool.getReal(v).v, 0, an);
+          }
+        HExprId e = toReal(expr(an, c));
+        if (!isError(e) && !isConstant(e)) {
+          c_.diags.report(DiagId::SemaOperatorArgConstant, span(an)).arg(bi.spelling).arg("abstol")
+              .label("depends on the solution").help("give a constant, a parameter, or the name of a nature");
+          return errorExpr(an);
+        }
+        return e;
+      }
       case ArgKind::Literal:
         if (ast_.kind(an) != NodeKind::StringLit && ast_.kind(an) != NodeKind::Error) {
           c_.diags.report(DiagId::SemaTypeMismatch, span(an)).arg("a string literal").arg("an expression")
@@ -676,6 +702,110 @@ class Analyzer {
     return errorExpr(an);
   }
 
+  // The value of a constant expression, without diagnostics (nullopt: not constant).
+  std::optional<ConstValue> quietConst(HExprId e) {
+    if (!e.valid() || isError(e) || !isConstant(e)) return std::nullopt;
+    auto r = evalConst(m_, e, paramValues_, c_.pool);
+    if (!r) return std::nullopt;
+    return *r;
+  }
+
+  // EXTEND(builtin): the rules on the control arguments of an analog operator or event
+  // function (LRM 4.5, 5.10.3). A rule on a value applies when the value is constant.
+  bool operatorArgsOk(Builtin b, const std::vector<uint32_t>& ids, std::span<const uint32_t> nodes, NodeId call) {
+    const BuiltinInfo& bi = info(b);
+    bool ok = true;
+    auto has = [&](size_t k) { return k < ids.size() && HExprId(ids[k]).valid(); };
+    auto omitted = [&](size_t k) { return k < ids.size() && !HExprId(ids[k]).valid(); };
+    auto where = [&](size_t k) { return k < nodes.size() ? span(NodeId(nodes[k])) : span(call); };
+    auto value = [&](size_t k) -> std::optional<double> {
+      if (!has(k)) return std::nullopt;
+      HExprId e(ids[k]);
+      if (m_.op(e) == HOp::RealToInt) e = HExprId(m_.a(e));   // the value as written, before the conversion
+      auto v = quietConst(e);
+      if (!v || !v->isNumeric()) return std::nullopt;
+      return v->asReal();
+    };
+    auto bad = [&](size_t k, const char* name, std::string what) {
+      c_.diags.report(DiagId::SemaOperatorArgValue, where(k)).arg(bi.spelling).arg(name).arg(what);
+      ok = false;
+    };
+    auto required = [&](size_t k, const char* name, std::string why = "") {
+      if (!omitted(k)) return;
+      c_.diags.report(DiagId::SemaOperatorArgMissing, where(k)).arg(bi.spelling).arg(name).arg(why);
+      ok = false;
+    };
+    auto atLeast0 = [&](size_t k, const char* name) {
+      if (auto v = value(k); v && *v < 0.0) bad(k, name, "must be non-negative");
+    };
+    auto positive = [&](size_t k, const char* name) {
+      if (auto v = value(k); v && !(*v > 0.0)) bad(k, name, "must be positive");
+    };
+    auto direction = [&](size_t k) {
+      if (auto v = value(k); v && !(*v == -1.0 || *v == 0.0 || *v == 1.0)) bad(k, "direction", "must be -1, 0 or +1");
+    };
+    auto integral = [&](size_t k, const char* name) {
+      if (auto v = value(k); v && *v != std::trunc(*v)) bad(k, name, "must be an integer");
+    };
+    auto constant = [&](size_t k, const char* name) {
+      if (has(k) && !isConstant(HExprId(ids[k]))) {
+        c_.diags.report(DiagId::SemaOperatorArgConstant, where(k)).arg(bi.spelling).arg(name);
+        ok = false;
+      }
+    };
+    // A string-typed expression where a number is watched (LRM 5.10.3).
+    required(0, "expr");
+    switch (b) {
+      case Builtin::Idtmod: positive(2, "modulus"); break;
+      case Builtin::Absdelay:
+        positive(1, "td");
+        constant(2, "maxdelay");
+        if (auto td = value(1), mx = value(2); td && mx && *td > *mx) bad(1, "td", "must not exceed maxdelay");
+        break;
+      case Builtin::Transition:
+        atLeast0(1, "td");
+        atLeast0(2, "rise_time");
+        atLeast0(3, "fall_time");
+        atLeast0(4, "time_tol");
+        break;
+      case Builtin::Slew:
+        if (auto v = value(1); v && !(*v > 0.0)) bad(1, "max_pos_slew_rate", "must be greater than 0");
+        if (auto v = value(2); v && !(*v < 0.0)) bad(2, "max_neg_slew_rate", "must be less than 0");
+        break;
+      case Builtin::LastCrossing: direction(1); break;
+      case Builtin::Cross:
+        direction(1);
+        atLeast0(2, "time_tol");
+        atLeast0(3, "expr_tol");
+        integral(4, "enable");
+        if (has(2) || has(3)) required(1, "direction", ": a tolerance is given after it");
+        if (has(3)) required(2, "time_tol", ": `expr_tol` is given after it");
+        break;
+      case Builtin::Above:
+        atLeast0(1, "time_tol");
+        atLeast0(2, "expr_tol");
+        integral(3, "enable");
+        if (has(2)) required(1, "time_tol", ": `expr_tol` is given after it");
+        break;
+      case Builtin::Timer:
+        atLeast0(2, "time_tol");
+        integral(3, "enable");
+        break;
+      default: break;
+    }
+    if (ids.size() > 1 && omitted(ids.size() - 1)) {   // `timer(0, 1n, 1p, )`: a blank last argument
+      c_.diags.report(DiagId::SemaOperatorArgMissing, where(ids.size() - 1)).arg(bi.spelling).arg("#" + std::to_string(ids.size())).arg(": a trailing comma leaves it blank");
+      return false;
+    }
+    // Null arguments elsewhere: only the optional controls of cross, above and timer may be blank.
+    for (size_t k = 1; k < ids.size(); ++k)
+      if (omitted(k) && b != Builtin::Cross && b != Builtin::Above && b != Builtin::Timer) {
+        c_.diags.report(DiagId::SemaOperatorArgMissing, where(k)).arg(bi.spelling).arg("#" + std::to_string(k + 1)).arg("");
+        ok = false;
+      }
+    return ok;
+  }
+
   // EXTEND(builtin): context rules of a new class of built-in go here.
   HExprId builtinCall(NodeId n, Builtin b, Ctx& c) {
     const BuiltinInfo& bi = info(b);
@@ -694,7 +824,12 @@ class Analyzer {
     inner.inEvent = false;   // the arguments of an event function are ordinary expressions
     std::vector<uint32_t> ids;
     bool bad = false;
+    const bool operatorCall = bi.cls == BuiltinClass::AnalogOp || bi.cls == BuiltinClass::Event;
     for (size_t i = 0; i < args.size(); ++i) {
+      if (operatorCall && ast_.kind(NodeId(args[i])) == NodeKind::EmptyArg) {   // `cross(x, , , , en)`: a null argument
+        ids.push_back(HExprId().v);
+        continue;
+      }
       HExprId e = builtinArg(b, i, NodeId(args[i]), inner);
       bad = bad || isError(e);
       ids.push_back(e.v);
@@ -705,6 +840,7 @@ class Analyzer {
       c_.diags.report(DiagId::SemaArgCount, span(n)).arg(bi.spelling).arg(want).arg(static_cast<long long>(args.size())).label("wrong number of arguments");
       return errorExpr(n);
     }
+    if (!bad && operatorCall && !operatorArgsOk(b, ids, args, n)) return errorExpr(n);
     if (!isPureMath(b)) {
       const char* kind = bi.cls == BuiltinClass::AnalogOp ? "analog operator `" : bi.cls == BuiltinClass::Event ? "event function `"
                          : bi.cls == BuiltinClass::Noise ? "small-signal function `" : "system function `";
@@ -720,6 +856,18 @@ class Analyzer {
       if (c.function != kNone32 && bi.cls != BuiltinClass::SysFunc && bi.cls != BuiltinClass::Impure) {   // LRM 4.7.1, 4.5.15
         c_.diags.report(DiagId::SemaFunctionScope, DiagSpan::token(tok)).arg(bi.cls == BuiltinClass::AnalogOp ? "analog operator" : "the function").arg(bi.spelling)
             .label("not allowed in the body of an analog function");
+        return errorExpr(n);
+      }
+      if (bi.cls == BuiltinClass::AnalogOp && b != Builtin::Limit && b != Builtin::Ddx && c.eventTok != 0) {   // LRM 4.5.15
+        c_.diags.report(DiagId::SemaStatementContext, DiagSpan::token(tok)).arg("analog operator `" + std::string(bi.spelling) + "`").arg("an event-controlled statement")
+            .secondary(DiagSpan::token(c.eventTok), "the event control")
+            .note("an analog operator keeps state from one time step to the next and must be evaluated at every one")
+            .help("evaluate it unconditionally into a variable before the event control");
+        return errorExpr(n);
+      }
+      if (b == Builtin::Absdelta) {   // LRM 5.10.3.4: digital initial and always blocks only
+        c_.diags.report(DiagId::SemaWrongContext, DiagSpan::token(tok)).arg("event function `absdelta`").arg("an analog block")
+            .label("absdelta samples an analog signal for digital code");
         return errorExpr(n);
       }
       if (bi.cls == BuiltinClass::AnalogOp && b != Builtin::Limit && b != Builtin::Ddx && c.condDepth > 0) {
@@ -884,6 +1032,15 @@ class Analyzer {
           c_.diags.report(DiagId::SemaWrongContext, DiagSpan::token(ast_.mainToken(n))).arg("a contribution statement (`<+`)").arg("a digital process").label("contributions belong in an `analog` block");
           return addStmt(HStmtKind::Error, 0, 0, 0, n);
         }
+        if (c.eventTok != 0 || c.loopTok != 0) {   // LRM 5.10, 5.9
+          bool event = c.eventTok != 0;
+          c_.diags.report(DiagId::SemaStatementContext, DiagSpan::token(ast_.mainToken(n))).arg("a contribution statement")
+              .arg(event ? "an event-controlled statement" : "a loop whose trip count is only known during simulation")
+              .secondary(DiagSpan::token(event ? c.eventTok : c.loopTok), event ? "the event control" : "the loop")
+              .help("contribute unconditionally; set a variable in the " + std::string(event ? "event statement" : "loop") + " and contribute that");
+          expr(ast_.rhsNode(n), c);
+          return addStmt(HStmtKind::Error, 0, 0, 0, n);
+        }
         NodeId targetNode = ast_.lhsNode(n);
         HExprId target = errorExpr(targetNode);
         if (ast_.kind(targetNode) == NodeKind::Call && findBuiltin(text(ast_.mainToken(targetNode))) == kNone32)
@@ -962,6 +1119,7 @@ class Analyzer {
     Ctx inner = c;
     ++inner.condDepth;
     inner.condTok = ast_.mainToken(n);
+    inner.loopTok = ast_.mainToken(n);
     return inner;
   }
   // a == b for two expressions of any type (a case item against its selector).

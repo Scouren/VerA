@@ -74,6 +74,7 @@ enum class ArgKind : uint8_t {
   Integer,    // converted to integer
   String,     // a string expression
   Literal,    // a string literal (ac_stim's analysis name, LRM A.8.2)
+  Tolerance,  // a constant real, or the name of a nature (its abstol): ddt, idt, idtmod (LRM 4.5.4)
   Any,        // a number or a string, as written
   Param,      // the name of a parameter ($param_given)
   Port,       // the name of a port ($port_connected)

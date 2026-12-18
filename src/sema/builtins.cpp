@@ -126,11 +126,16 @@ ArgKind builtinArgKind(Builtin b, size_t index) {
     case Builtin::Clog2: return ArgKind::Integer;
     case Builtin::Itor: return ArgKind::Integer;
     case Builtin::Ddx: return index == 1 ? ArgKind::Access : ArgKind::Real;
+    case Builtin::Ddt: return index == 1 ? ArgKind::Tolerance : ArgKind::Real;
+    case Builtin::Idt: return index == 3 ? ArgKind::Tolerance : ArgKind::Real;
+    case Builtin::Idtmod: return index == 4 ? ArgKind::Tolerance : ArgKind::Real;
     case Builtin::Limit: return index == 0 ? ArgKind::Access : ArgKind::Any;
     case Builtin::InitialStep:
     case Builtin::FinalStep:
     case Builtin::Analysis: return ArgKind::String;
-    case Builtin::Cross:
+    case Builtin::Cross: return index == 1 || index == 4 ? ArgKind::Integer : ArgKind::Real;
+    case Builtin::Above:
+    case Builtin::Timer: return index == 3 ? ArgKind::Integer : ArgKind::Real;
     case Builtin::LastCrossing: return index == 1 ? ArgKind::Integer : ArgKind::Real;
     case Builtin::WhiteNoise: return index == 1 ? ArgKind::String : ArgKind::Real;
     case Builtin::FlickerNoise: return index == 2 ? ArgKind::String : ArgKind::Real;

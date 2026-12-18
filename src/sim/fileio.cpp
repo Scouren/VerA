@@ -336,7 +336,10 @@ int scan(CharSource& src, std::string_view fmt, const std::vector<uint32_t>& wid
     if (digits.empty()) return converted;
     LogicVec v;
     char bad = 0;
-    if (!lv::parseDigits(digits, base, v, bad)) v = LogicVec::filled(32, Bit::X);
+    bool anyX = false, anyZ = false;
+    for (char ch : digits) anyX = anyX || ch == 'x' || ch == 'X', anyZ = anyZ || ch == 'z' || ch == 'Z' || ch == '?';
+    if (base == 10 && (anyX || anyZ)) v = LogicVec::filled(std::max<uint32_t>(destWidth, 1), anyX ? Bit::X : Bit::Z);   // a decimal x or z is every bit (3.5.1)
+    else if (!lv::parseDigits(digits, base, v, bad)) v = LogicVec::filled(32, Bit::X);
     if (negative) v = lv::neg(lv::resize(v, std::max<uint32_t>(v.width() + 1, 32), false));
     it.value = std::move(v);
     if (!suppress) items.push_back(std::move(it)), ++dest, ++converted;

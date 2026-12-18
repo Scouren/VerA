@@ -246,7 +246,7 @@ void Sim::notify(uint32_t obj) {
         }
         break;
       case Watch::Monitor:
-        monitorDirty = true;
+        monitorTouched(w.id, w.serial);
         break;
       case Watch::Timing:
         timingEvent(w.id);

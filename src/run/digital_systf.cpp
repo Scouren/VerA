@@ -158,7 +158,7 @@ std::string Sim::formatArgs(uint32_t sysId, uint32_t argList, size_t first, uint
       args.push_back(LogicArg::vector(held.back().v, false, true));
       continue;
     }
-    if (e.op == EOp::Const && (e.flags & EF_String)) {
+    if (e.op == EOp::Const && (e.flags & EF_String) && e.node && kind(e.node) == NodeKind::StringLit) {   // a literal, not a parameter holding a string (17.1.1)
       std::string all = lv::toChars(consts[e.a]), s;
       for (char c : all)
         if (c != '\0') s += c;
@@ -171,7 +171,7 @@ std::string Sim::formatArgs(uint32_t sysId, uint32_t argList, size_t first, uint
       args.push_back(LogicArg::realValue(held.back().r));
       continue;
     }
-    LogicArg a = LogicArg::vector(held.back().v, e.isSigned(), (e.flags & EF_String) != 0);
+    LogicArg a = LogicArg::vector(held.back().v, e.isSigned(), false);   // a string parameter is a number (17.1.1)
     if (e.op == EOp::Read) {
       auto it = netStrength.find((uint64_t(rep(e.a)) << 32));
       if (it != netStrength.end() && !it->second.empty()) a.strength = it->second.data();
@@ -215,10 +215,9 @@ void Sim::strobe(const Event& ev) {
 
 // 17.1.3: a monitor displays at the end of a time step in which one of its arguments,
 // other than $time, $stime and $realtime, changed value.
-bool Sim::monitorDue(MonitorState& m, std::string& text) {
+bool Sim::monitorValues(MonitorState& m, std::vector<Value>& cur) {
   uint32_t n = extra[m.args];
-  std::vector<Value> cur;
-  bool differs = m.first;
+  bool differs = false;
   uint32_t savedScope = curScope;
   curScope = m.scope;
   for (uint32_t i = m.firstArg; i < n; ++i) {
@@ -229,11 +228,31 @@ bool Sim::monitorDue(MonitorState& m, std::string& text) {
     Value v = eval(x);
     if (!timeFn) {
       size_t k = cur.size();
-      if (k >= m.last.size() || m.last[k].isReal != v.isReal || (v.isReal ? m.last[k].r != v.r : !(m.last[k].v == v.v))) differs = true;
+      if (k >= m.seen.size() || m.seen[k].isReal != v.isReal || (v.isReal ? m.seen[k].r != v.r : !(m.seen[k].v == v.v))) differs = true;
     }
     cur.push_back(std::move(v));
   }
   curScope = savedScope;
+  return differs;
+}
+
+// An object a monitor reads changed: 17.1.3 displays when an argument changes value, so a
+// change that is undone within the same time step still counts.
+void Sim::monitorTouched(uint32_t which, uint32_t serial) {
+  MonitorState* m = which == 0 ? &monitor : which - 1 < fmonitors.size() ? &fmonitors[which - 1] : nullptr;
+  if (!m || !m->active || m->serial != serial) return;
+  std::vector<Value> cur;
+  if (monitorValues(*m, cur)) {
+    m->changed = true;
+    m->seen = std::move(cur);
+  }
+}
+
+bool Sim::monitorDue(MonitorState& m, std::string& text) {
+  std::vector<Value> cur;
+  bool differs = monitorValues(m, cur) || m.first || m.changed;
+  m.seen = cur;
+  m.changed = false;
   if (!differs) return false;
   m.last = std::move(cur);
   m.first = false;
@@ -301,6 +320,13 @@ void Sim::execSysTask(const Instr& in, Thread*) {
         m.fd = fd;
         m.scope = in.scope;
         m.node = in.node;
+        m.serial = ++monitorSerial;
+        std::vector<uint32_t> objs;
+        for (uint32_t i = static_cast<uint32_t>(first); i < n; ++i) collectReads(arg(i), objs);
+        std::sort(objs.begin(), objs.end());
+        objs.erase(std::unique(objs.begin(), objs.end()), objs.end());
+        uint32_t which = dk.file ? static_cast<uint32_t>(fmonitors.size()) + 1 : 0;
+        for (uint32_t o : objs) watch(o, Watch{Watch::Monitor, which, m.serial});
         if (dk.file) fmonitors.push_back(std::move(m));
         else {
           m.enabled = monitor.enabled;
@@ -327,7 +353,7 @@ void Sim::execSysTask(const Instr& in, Thread*) {
       return;
     }
     case Sys::Monitoron:
-      if (!monitor.enabled) monitor.first = true;   // displays at the end of this step, changed or not
+      monitor.first = true;   // displays at the end of this step, changed or not, enabled before or not (17.1.3)
       monitor.enabled = true;
       return;
     case Sys::Monitoroff:
@@ -365,9 +391,20 @@ void Sim::execSysTask(const Instr& in, Thread*) {
     }
     case Sys::Printtimescale: {
       uint32_t scope = in.scope;
-      if (present(0) && exprs[arg(0)].op == EOp::Scope) scope = exprs[arg(0)].a;
+      std::string name;
+      if (present(0) && exprs[arg(0)].op == EOp::Scope) {
+        scope = exprs[arg(0)].a;
+      } else if (present(0)) {   // an object: its own hierarchical name, its module's time scale
+        uint32_t found = kNone32;
+        uint32_t n = exprs[arg(0)].node;
+        if (n && lookupHier(in.scope, n, &found, true).kind != Entity::None && found != kNone32) {
+          scope = found;
+          name = scopes[found].path + "." + std::string(identName(tokText(ast.mainToken(NodeId(n)))));
+        }
+      }
       while (scopes[scope].kind != ScopeKind::Module && scopes[scope].parent != kNone32) scope = scopes[scope].parent;
-      out += "Time scale of (" + scopes[scope].path + ") is " + timeUnitText(scopes[scope].timeUnit) + " / " + timeUnitText(scopes[scope].timePrec) + "\n";
+      if (name.empty()) name = scopes[scope].path;
+      out += "Time scale of (" + name + ") is " + timeUnitText(scopes[scope].timeUnit) + " / " + timeUnitText(scopes[scope].timePrec) + "\n";
       return;
     }
     case Sys::Readmemb:

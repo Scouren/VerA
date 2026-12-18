@@ -369,7 +369,10 @@ struct MonitorState {
   uint32_t fd = 1;
   uint32_t scope = 0;
   uint32_t node = 0;
-  std::vector<Value> last;
+  std::vector<Value> last;      // the values last displayed
+  std::vector<Value> seen;      // the values at the last change seen during the step
+  bool changed = false;         // an argument changed value during this step (even if it changed back)
+  uint32_t serial = 0;          // the watches registered for this monitor
   bool first = true;
   std::vector<std::shared_ptr<Frame>> frames;
 };
@@ -412,7 +415,6 @@ struct Sim : elab::Elaborator, elab::ExprEval {
   std::deque<Thread> threads;                           // a deque: references stay valid when a fork adds threads
   std::vector<uint32_t> freeThreads;
   uint32_t waiterSerial = 0;
-  bool monitorDirty = false;
   sim::Scheduler<Event> sched;
   uint64_t now = 0;
   bool finished = false;
@@ -549,6 +551,9 @@ struct Sim : elab::Elaborator, elab::ExprEval {
   void flushFiles();
   void checkMonitors();
   bool monitorDue(MonitorState& m, std::string& text);
+  bool monitorValues(MonitorState& m, std::vector<Value>& cur);   // evaluates the arguments; true if they differ from m.seen
+  void monitorTouched(uint32_t which, uint32_t serial);
+  uint32_t monitorSerial = 0;
   std::string stringArg(uint32_t expr);
   bool assignToArg(uint32_t expr, const Value& v);    // an output argument of a system task
   uint32_t fdArg(uint32_t expr);

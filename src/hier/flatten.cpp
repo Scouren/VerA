@@ -526,7 +526,7 @@ class Flattener {
   void checkBehaviouralNet(elab::Entity e, uint32_t tok) {
     if (!inAnalog_ || e.kind != elab::Entity::Object) return;
     const elab::Decl& o = d.objects[e.id];
-    if (o.kind != elab::ObjKind::Net || o.discipline.valid()) return;
+    if (o.kind != elab::ObjKind::Net || o.discipline.valid() || oocDisc_.count(e.id)) return;   // an out-of-context declaration gives it one (LRM 3.10)
     if (o.implicit && classDisc_.count(e.id)) return;   // an implicit net takes the discipline of the ports it connects (discipline resolution)
     // A net declared without a discipline takes one from its lower connections (Annex F.2
     // step 4: a child's port segment, its own or set out of context), not from above.
@@ -658,6 +658,23 @@ class Flattener {
               return;
             }
           }
+        // A name whose first component names nothing here or upward (IEEE 1364 12.5): an
+        // unselected generate block's name, say (LRM 6.6.3) is no scope of the design.
+        if (e.kind == elab::Entity::None && used == 0 && inAnalog_ && comps.size() >= 2 && !comps[0].isIndex && ts.kind(comps[0].tok) == TK::Identifier &&
+            ts.kind(comps[1].tok) != TK::KwPotential && ts.kind(comps[1].tok) != TK::KwFlow && d.lookupLexical(scope, el.tokSym(comps[0].tok)).kind == elab::Entity::None &&
+            d.upwardScope(scope, el.tokSym(comps[0].tok)) == kNone32) {
+          sink().report(DiagId::DigHierName, el.span(node)).arg(el.pathText(scope, node)).arg("`" + std::string(el.tokText(comps[0].tok)) + "` is not declared there or above (IEEE 1364-2005 12.5)");
+          failed_ = true;
+          return;
+        }
+        // `gb.k` whose `gb` the upward search finds but whose next component the scope does
+        // not declare (a generate block the scheme deselected has no members, LRM 6.6.2).
+        if (e.kind == elab::Entity::None && used >= 1 && used < comps.size() && inAnalog_ && !comps[used].isIndex && ts.kind(comps[used].tok) == TK::Identifier &&
+            ts.kind(comps[0].tok) == TK::Identifier && ts.kind(comps[1].tok) != TK::KwPotential && ts.kind(comps[1].tok) != TK::KwFlow) {
+          sink().report(DiagId::DigHierName, el.span(node)).arg(el.pathText(scope, node)).arg("`" + std::string(el.tokText(comps[used].tok)) + "` is not declared there");
+          failed_ = true;
+          return;
+        }
         if (e.kind == elab::Entity::None || e.kind == elab::Entity::Scope || used != comps.size()) {
           ast.forEachChild(n, [&](NodeId ch) { collect(ch.v, scope); });
           return;
@@ -1420,7 +1437,14 @@ class Flattener {
             if (ast.kind(m) == NodeKind::Ident) break;
           }
           uint32_t cur = s, obj = kNone32;
-          for (size_t k = 0; k < toks.size(); ++k) {
+          size_t k0 = 0;
+          if (toks.size() >= 3 && ts.kind(toks[0]) == TK::SystemIdentifier) {   // `$root.top....` (A.9.3)
+            cur = kNone32;
+            for (uint32_t t : d.topScopes)
+              if (d.scopes[t].name == el.tokSym(toks[1])) cur = t;
+            k0 = 2;
+          }
+          for (size_t k = k0; cur != kNone32 && k < toks.size(); ++k) {
             elab::Entity e = d.member(cur, el.tokSym(toks[k]));
             if (k + 1 < toks.size()) {
               if (e.kind != elab::Entity::Scope) break;
@@ -1471,10 +1495,26 @@ class Flattener {
         int64_t result = 0;
         uint32_t a0 = el.unwrap(args[0]), a1 = el.unwrap(args[1]);
         elab::Entity local = ast.kind(NodeId(a0)) == NodeKind::Ident ? d.member(scope, el.tokSym(ast.mainToken(NodeId(a0)))) : elab::Entity{};
-        if (local.kind == elab::Entity::Object && d.objects[local.id].kind == elab::ObjKind::Net && !d.objects[local.id].isPort && d.objects[local.id].dims.empty() &&
-            !elems_.count(local.id) && ast.kind(NodeId(a1)) == NodeKind::StringLit) {
-          std::string path(el.tokText(ast.mainToken(NodeId(a1))));
+        // The path: a string literal, or a constant string expression (a string parameter
+        // a connect rule sets, LRM 7.7.3): its bytes, most significant first.
+        bool known = ast.kind(NodeId(a1)) == NodeKind::StringLit;
+        std::string path;
+        if (known) {
+          path = el.tokText(ast.mainToken(NodeId(a1)));
           path = path.size() >= 2 ? path.substr(1, path.size() - 2) : std::string();
+        } else {
+          elab::Value cv;
+          ++el.quiet;
+          known = el.constValue(scope, a1, cv, true) && !cv.isReal && cv.v.width() % 8 == 0;
+          --el.quiet;
+          for (uint32_t b = known ? cv.v.width() / 8 : 0; b-- > 0;) {
+            unsigned ch = 0;
+            for (uint32_t i = 0; i < 8; ++i) ch |= (cv.v.bit(b * 8 + i) == Bit::One ? 1u : 0u) << i;
+            if (ch) path.push_back(static_cast<char>(ch));
+          }
+        }
+        if (local.kind == elab::Entity::Object && d.objects[local.id].kind == elab::ObjKind::Net && !d.objects[local.id].isPort && d.objects[local.id].dims.empty() &&
+            !elems_.count(local.id) && known) {
           if (path.starts_with("$root.")) path = path.substr(6);
           std::vector<std::string> comps;
           for (size_t at = 0; at <= path.size();) {

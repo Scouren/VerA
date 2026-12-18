@@ -487,7 +487,7 @@ struct Mixed {
     std::span<double> base = cells.accepted();
     for (size_t k = 0; k < links.events.size(); ++k) {
       const MixedLinks::Link& l = links.events[k];
-      if (l.cell >= now.size() || (sameTime && !l.sameTime)) continue;
+      if (l.cell >= now.size()) continue;
       double count = now[l.cell] - std::max(base[l.cell], delivered[k]);
       if (!(count > 0)) continue;
       delivered[k] = now[l.cell];
@@ -500,7 +500,9 @@ struct Mixed {
   // every change of what the analog block reads.
   bool runDigital(uint64_t horizon) {
     uint64_t k;
+    bool interpolated = false;
     while (!stopRun && dig->nextTime(k) && k <= horizon) {
+      interpolated = readAt(timeOf(k, *acc)) || interpolated;
       macroAtAcc = true;
       dig->runUntil(k);
       macroAtAcc = false;
@@ -514,7 +516,33 @@ struct Mixed {
         deliverEvents(true);   // an event of the solution again at the same time (absdelta's enable, 5.10.3.4)
       }
     }
+    if (interpolated && acc) readAt(*acc);
     return true;
+  }
+  // LRM 7.3.6.3: a digital read of an analog probe at digital time t, between the last
+  // final solution and the tentative one, sees the value interpolated to t; a continuous
+  // variable at the tentative solution's own time sees that solution's value (7.3.3).
+  bool readAt(double t) {
+    if (!acc || !prev || !(t >= *prev) || !(t <= *acc) || !(*acc > *prev)) return false;
+    std::span<const double> now = cells.evaluated();
+    std::span<const double> base = cells.accepted();
+    double f = (t - *prev) / (*acc - *prev);
+    for (size_t k = 0; k < links.probes.size(); ++k) {
+      const MixedLinks::Link& l = links.probes[k];
+      if (l.cell >= now.size() || l.cell >= base.size()) continue;
+      double v = f >= 1.0 ? now[l.cell] : base[l.cell] + (now[l.cell] - base[l.cell]) * f;
+      if (!(v == lastProbe[k])) {
+        dig->writeNow(l.sig, v);
+        lastProbe[k] = v;
+      }
+    }
+    if (t == *acc)
+      for (size_t k = 0; k < links.outputs.size(); ++k)
+        if (const MixedLinks::Link& l = links.outputs[k]; l.cell < now.size() && now[l.cell] != lastOutput[k]) {
+          lastOutput[k] = now[l.cell];
+          dig->writeNow(l.sig, now[l.cell]);
+        }
+    return f < 1.0;
   }
 
   // One analog step to t_end (before the next digital event).

@@ -191,8 +191,10 @@ double vams_op_timer(const vams_step* step, const vams_op_state*, vams_op_state*
   }
   next->valid = 1;
   next->flags = 0;
-  // The next event time after this point is a breakpoint.
-  if (enable != 0.0) {
+  // The next event time after this point is a breakpoint, also while disabled: a step
+  // never jumps over a grid time, so an enable turned on later (by the digital half, at
+  // a solution again at the same time) does not fire the event it passed (LRM 5.10.3.3).
+  {
     double tol = 1e-12 * std::max(1.0, std::fabs(step->abstime));
     if (step->abstime < start - tol) requestBreakpoint(next, start);
     else if (period > 0.0) requestBreakpoint(next, start + now * period);

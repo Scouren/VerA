@@ -590,7 +590,9 @@ uint32_t Parser::parseDisciplineNetDecl() {
   if (k_[t] == TK::KwGround && at(TK::Identifier) && peek(1) == TK::Identifier) push(addNode(NodeKind::Modifier, advance()));   // ground electrical gnd;
   if (at(TK::LBracket)) push(parseRange());   // a vector net: electrical [3:0] b;
   do {
-    if (!at(TK::Identifier)) {
+    // `electrical $root.top.inst.net;`: an out-of-context name anchored at the root (A.9.3).
+    bool rooted = analogLang() && at(TK::SystemIdentifier) && text(pos_) == "$root" && peek(1) == TK::Dot && peek(2) == TK::Identifier;
+    if (!rooted && !at(TK::Identifier)) {
       ok = expect(TK::Identifier);
       break;
     }

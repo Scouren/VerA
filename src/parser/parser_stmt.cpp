@@ -156,7 +156,12 @@ uint32_t Parser::parseStatementNoAttrs() {
       if (analogLang() && peek(1) == TK::LParen) return parseAssignOrCall();
       [[fallthrough]];
     default: {
-      if (isKeyword(peek()) && !kStmtStop.has(peek()))
+      if (peek() == TK::KwGenerate)   // Verilog-A 1.0's analog `generate i (a, b) stmt` (LRM Annex G.2.3): obsolete
+        error(DiagId::ParseExpectedStatement, t).arg(describe(t)).label("the analog `generate` statement of Verilog-A 1.0 is obsolete (LRM G.1, G.2.3)")
+            .help("write a genvar loop: `for (i = 0; i <= 3; i = i + 1) ...` with `genvar i;`");
+      else if (peek() == TK::KwBranch)
+        error(DiagId::ParseExpectedStatement, t).arg(describe(t)).label("a branch is declared at module level (LRM 3.12, A.2.1.3), not in a block");
+      else if (isKeyword(peek()) && !kStmtStop.has(peek()))
         error(DiagId::ParseUnsupported, t).arg(describe(t)).label("not handled by this compiler yet")
             .note("see README.md, \"Where to change what\", for the checklist to add a construct");
       else

@@ -392,6 +392,7 @@ its LRM meaning, so the suite counts them as failures; that is intended.
 | `verilog/05_expressions/native_wide_index_bound_limit.v` | a part-select bound of 2^64 is outside the declared range: the select reads x (IEEE 1364 5.2.1), not an error |
 | `verilog/pli/event_array.c` | VerA refuses automatic VPI event references (26.6.20 activation frames); not run here without `--vpi-apps`, and not changed by this audit |
 | `verilog-a/ch09_system_tasks/rng_count_range_rejected.va` | kept as a rejection: the count of `$rdist_t` is an integer of the IEEE 1364 17.9.3 algorithm (32 bits), and 2^31 has no value there, so vamsc refuses it as out of range (VA0622) instead of drawing with another count |
+| `verilog-ams/ch07_mixed_signal/probe_in_continuous_assign_refused.va` | its header calls the refusal an engine limit of VerA, "not a rule of the LRM": vamsc evaluates `assign hi = V(a) > 0.5` again at every solution that moves `V(a)` (LRM 7.3.6.3, IEEE 1364 6.1) |
 | `verilog-a/ch09_system_tasks/reject_clog2_wide_unsigned_carrier.va`, `reject_clog2_wide_widening.va` | vamsc's own limit too: an unsigned value wider than 64 bits whose bit 63 is set is not held yet (VA0902) |
 
 ## Fixtures that contradict the LRM or another fixture (not mirrored)

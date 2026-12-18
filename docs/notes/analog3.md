@@ -928,3 +928,30 @@ interpreter, the compiled kernels and OSDI agree (no new operation). An `idt(x)`
 constrains leaves that unknown undetermined in DC (as the LRM says it must be in a loop); a
 run without `//! solve` holds it at 0, as the old 0 answer did. tests/run/ac_sweep.out.golden
 gained the unknown.
+
+## M59: not-implemented refusals become rule diagnostics
+
+Seven VA fixtures that were refused with VA0902 now get the rule's own error: zero-size
+sized literal (VA0004), reduction operator in analog (VA0318), analog `generate` statement
+and `branch` declaration in a block (VA0205), non-input digital/analog function formal
+(VA0318), literal in a port expression (VA0318), and a hierarchical name whose next
+component a found scope does not declare, e.g. a deselected generate block (VA0810).
+
+## M60: `$root` declarations, `reg logic`, string alias paths, digital reads of the analog half
+
+- `electrical $root.top.u.q;` (A.9.3) and `defparam $root.top.u.g = ...`: resolved from the
+  top-level instance; a net given its discipline by an out-of-context declaration is no
+  discipline-less net for LRM 3.6.2.4's check.
+- `reg logic [3:0] r;`, `wire electrical w;` (A.2.1.3): the discipline is a Modifier of the
+  WireDecl (as in a port declaration); the split drops it from the digital program and
+  declares `logic r;` in the analog one; an unknown name is VA0302. `\logic` is `logic`.
+- `$analog_node_alias(n, s)` with a constant string expression `s` (a string parameter a
+  connect rule sets), not only a literal.
+- Mixed runner: a digital slot between the last final solution and the tentative one reads
+  probes interpolated to its time, and continuous variables of the tentative solution at
+  its own time (LRM 7.3.3, 7.3.6.3); events of a solution again at the same time are
+  delivered for every analog event, not only absdelta (a timer whose controls the digital
+  half changed). A timer requests its grid times as breakpoints also while disabled, so a
+  later enable never fires an event the step passed.
+- Open: explicit D2A region 1b (explicit_d2a_*): the event statement would have to read
+  the digital values after region 1 while a region 3b solve at the same time re-runs it.

@@ -31,6 +31,7 @@ class ExprEval {
   double evalReal(uint32_t expr);
   Bit evalCond(uint32_t expr);                  // x and z are not true (9.4)
   bool evalInt(uint32_t expr, int64_t& out);    // false when x/z
+  bool evalIndex(uint32_t expr, I128& out);     // an index, exact past 64 bits (clamped at +-2**100); false when x/z
   // The element an index list selects; false when an index is x/z or out of range (5.2.2).
   bool elemIndex(const Decl& o, uint32_t indexList, uint32_t& elem);
   // The system functions whose value depends on their arguments only: conversions

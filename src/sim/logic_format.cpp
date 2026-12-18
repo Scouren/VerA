@@ -9,7 +9,7 @@ namespace {
 
 struct Spec {
   char conv = 0;
-  bool minus = false, zero = false, plus = false;
+  bool minus = false, zero = false, plus = false, space = false, alt = false;
   bool hasWidth = false, hasPrecision = false;
   uint32_t width = 0, precision = 0;
 };
@@ -21,6 +21,8 @@ bool parseSpec(std::string_view fmt, size_t& i, Spec& s) {
     char c = fmt[i];
     if (c == '-') s.minus = true;
     else if (c == '+') s.plus = true;
+    else if (c == ' ') s.space = true;
+    else if (c == '#') s.alt = true;
     else if (c == '0' && !s.hasWidth) s.zero = true;
     else break;
   }
@@ -161,16 +163,22 @@ struct Formatter {
     fmt[n++] = '%';
     if (s.minus) fmt[n++] = '-';
     if (s.plus) fmt[n++] = '+';
+    if (s.space) fmt[n++] = ' ';
+    if (s.alt) fmt[n++] = '#';
     if (s.zero && s.hasWidth) fmt[n++] = '0';
     fmt[n++] = '*';
     fmt[n++] = '.';
     fmt[n++] = '*';
     fmt[n++] = s.conv;
     fmt[n] = 0;
-    char buf[512];
-    int len = std::snprintf(buf, sizeof buf, fmt, s.hasWidth ? static_cast<int>(std::min<uint32_t>(s.width, 400)) : 0,
-                            s.hasPrecision ? static_cast<int>(std::min<uint32_t>(s.precision, 100)) : (s.conv == 'g' || s.conv == 'G' ? 6 : 6), r);
-    if (len > 0) out.append(buf, std::min<size_t>(static_cast<size_t>(len), sizeof buf - 1));
+    int w = s.hasWidth ? static_cast<int>(std::min<uint32_t>(s.width, 1u << 20)) : 0;
+    int p = s.hasPrecision ? static_cast<int>(std::min<uint32_t>(s.precision, 1u << 20)) : 6;
+    int len = std::snprintf(nullptr, 0, fmt, w, p, r);
+    if (len > 0) {
+      std::string buf(static_cast<size_t>(len) + 1, '\0');
+      std::snprintf(buf.data(), buf.size(), fmt, w, p, r);
+      out.append(buf.data(), static_cast<size_t>(len));
+    }
   }
 
   void time(const LogicArg& a, const Spec& s) {
@@ -300,7 +308,22 @@ struct Formatter {
         case 'v':
           strength(a);
           break;
-        default:   // %u, %z: unformatted binary data has no place in a text transcript
+        default:   // %u, %z: unformatted data, 32-bit words from the least significant, each little-endian (17.1.1.2)
+          if (a.kind == LogicArg::Vector && a.vec) {
+            const LogicVec& v = *a.vec;
+            uint32_t words = std::max<uint32_t>(1, (v.width() + 31) / 32);
+            for (uint32_t k = 0; k < words; ++k) {
+              uint32_t aw = 0, bw = 0;
+              for (uint32_t bit = 0; bit < 32 && k * 32 + bit < v.width(); ++bit) {
+                uint32_t b = static_cast<uint32_t>(v.bit(k * 32 + bit));
+                if (lower == 'u') aw |= (b == 1 ? 1u : 0u) << bit;   // x and z write 0
+                else aw |= (b & 1u) << bit, bw |= (b >> 1 & 1u) << bit;
+              }
+              for (int byte = 0; byte < 4; ++byte) out += static_cast<char>(aw >> (8 * byte) & 0xff);
+              if (lower == 'z')
+                for (int byte = 0; byte < 4; ++byte) out += static_cast<char>(bw >> (8 * byte) & 0xff);
+            }
+          }
           break;
       }
     }
@@ -337,9 +360,14 @@ std::string formatTime(double value, const LogicFormatContext& ctx, bool hasWidt
   int unit = ctx.timeFormatSet ? ctx.tfUnit : ctx.precision;
   int decimals = ctx.timeFormatSet ? ctx.tfPrecision : 0;
   double scaled = value * std::pow(10.0, ctx.timeUnit - unit);
-  char buf[400];
-  int len = std::snprintf(buf, sizeof buf, "%.*f", std::max(0, std::min(decimals, 60)), scaled);
-  std::string text(buf, len > 0 ? std::min<size_t>(static_cast<size_t>(len), sizeof buf - 1) : 0);
+  int prec = std::max(0, std::min(decimals, 1 << 20));
+  int len = std::snprintf(nullptr, 0, "%.*f", prec, scaled);
+  std::string text;
+  if (len > 0) {
+    text.assign(static_cast<size_t>(len) + 1, '\0');
+    std::snprintf(text.data(), text.size(), "%.*f", prec, scaled);
+    text.resize(static_cast<size_t>(len));
+  }
   if (ctx.timeFormatSet) text += ctx.tfSuffix;
   uint32_t w = hasWidth ? width : static_cast<uint32_t>(std::max(0, ctx.timeFormatSet ? ctx.tfWidth : 20));
   std::string out;
@@ -406,7 +434,8 @@ void formatLogicString(std::string_view format, std::span<const LogicArg> args, 
   Formatter f{ctx, out, issues};
   size_t next = 0;
   f.run(format, args, next);
-  // Operands the format did not consume are shown in their default format (17.2.3: $swrite does; $sformat ignores them).
+  // 17.2.3: $sformat ignores operands its format does not consume; say so.
+  if (next < args.size()) f.issue(std::to_string(args.size() - next) + " argument(s) more than the format's conversions are ignored");
 }
 
 }  // namespace vams

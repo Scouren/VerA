@@ -83,6 +83,8 @@ uint32_t Parser::parseParamAssigns() {
     return addList(NodeKind::ParamAssigns, hash, m);
   }
   uint32_t open = advance();
+  if (lang_ == Language::Verilog && at(TK::RParen))   // A.4.1: # ( list_of_parameter_assignments ), not empty
+    error(DiagId::ParseExpectedExpr, pos_).arg(describe(pos_)).label("a parameter value assignment assigns at least one parameter (IEEE 1364-2005 A.4.1)");
   if (!at(TK::RParen)) {
     do {
       if (at(TK::Dot)) {

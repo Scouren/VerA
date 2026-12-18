@@ -86,17 +86,19 @@ void Sim::resolveLval(uint32_t lval, std::vector<ResolvedLval>& out) {
   const Object& o = objects[r.obj];
   if (l.index != kNone32 && !elemIndex(o, l.index, r.elem)) r.valid = false;   // an invalid index: the write has no effect (5.2.2)
   int64_t i = 0;
+  elab::I128 wi = 0;
+  (void)i;
   switch (l.op) {
     case LOp::Bit:
-      if (evalInt(l.a, i) && o.range.offset(i) >= 0) r.lo = o.range.offset(i);
+      if (evalIndex(l.a, wi) && o.range.offset(wi) >= 0) r.lo = o.range.offset(wi);
       else r.valid = false;
       break;
     case LOp::Part:
       r.lo = static_cast<int32_t>(l.a);
       break;
     case LOp::IdxPart:
-      if (evalInt(l.a, i)) {
-        r.lo = o.range.indexedLow(i, l.width, l.b != 0);
+      if (evalIndex(l.a, wi)) {
+        r.lo = o.range.indexedLow(wi, l.width, l.b != 0);
       } else {
         r.valid = false;
       }

@@ -38,9 +38,10 @@ class Scheduler {
   void stop() { stopped_ = true; }
   bool stopped() const { return stopped_; }
 
+  // Runs the slots up to and including time `limit` (all of them: UINT64_MAX).
   template <class Client>
-  void run(Client& client) {
-    while (!stopped_ && !queue_.empty()) {
+  void run(Client& client, uint64_t limit = UINT64_MAX) {
+    while (!stopped_ && !queue_.empty() && queue_.begin()->first <= limit) {
       auto it = queue_.begin();
       now_ = it->first;
       Slot& slot = it->second;

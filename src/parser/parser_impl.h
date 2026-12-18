@@ -208,6 +208,7 @@ class Parser {
   uint32_t n_;
   uint32_t pos_ = 0;
   uint32_t depth_ = 0;
+  uint32_t attrDepth_ = 0;   // inside an attribute value (3.8: attribute instances do not nest)
   bool muted_ = false;
   bool languageReported_ = false;   // the current module item already got a VA0207
   bool inTimingCheck_ = false;      // `&&&` separates a timing-check event from its condition

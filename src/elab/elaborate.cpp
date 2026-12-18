@@ -122,9 +122,18 @@ Entity Elaborator::resolvePath(uint32_t scope, const std::vector<PathComp>& comp
     out = strings.intern(std::string(symText(tokSym(comps[i].tok))) + "[" + std::to_string(v) + "]");
     return true;
   };
+  // 12.4.2: an unnamed generate block is a scope, but names inside it are reachable by a
+  // hierarchical name only from within it.
+  auto hidden = [&](Entity e) {
+    if (!hideUnnamedGen || e.kind != Entity::Scope || !scopes[e.id].unnamedGen) return false;
+    for (uint32_t s = scope; s != kNone32 && s != 0; s = scopes[s].parent)
+      if (s == e.id) return false;
+    return true;
+  };
   Symbol first = tokSym(comps[0].tok);
   uint32_t fs = kNone32;
   Entity cur = lookupLexical(scope, first, &fs);
+  if (hidden(cur) && comps.size() > 1) cur = Entity{};
   size_t i = 1;
   if (cur.kind == Entity::None) {
     Symbol withIndex;
@@ -151,6 +160,7 @@ Entity Elaborator::resolvePath(uint32_t scope, const std::vector<PathComp>& comp
         step = 2;
       }
     }
+    if (it != sc.names.end() && hidden(it->second) && i + step < comps.size()) it = sc.names.end();
     if (it == sc.names.end()) {
       used = i;
       if (foundScope) *foundScope = cur.id;
@@ -209,6 +219,8 @@ void Elaborator::collectDefinitions() {
       udps.push_back(std::move(u));
     }
   }
+  for (uint32_t child : ast.list(NodeId(0)))
+    if (kind(unwrap(child)) == NodeKind::Config) collectConfig(unwrap(child));
 }
 
 Elaborator::Elaborator(const Ast& a, const TokenStream& t, const SourceManager& s, StringInterner& st, const TokenValues& tv, const Options& o, DiagSink& d)
@@ -266,18 +278,84 @@ bool Elaborator::elaborate() {
     if (kind(i) == NodeKind::Instance) instantiated[tokSym(ast.mainToken(NodeId(i))).v] = true;
     else if (kind(i) == NodeKind::Paramset) instantiated[tokSym(ast.mainToken(NodeId(ast.list(NodeId(i))[0]))).v] = true;   // its module (LRM 6.4)
   std::vector<uint32_t> tops;
-  for (uint32_t child : ast.list(NodeId(0))) {
-    uint32_t n = unwrap(child);
-    if (kind(n) != NodeKind::Module) continue;
-    Symbol name = tokSym(ast.mainToken(NodeId(n)));
-    if (moduleDefs[name.v] != n) continue;   // superseded by a later definition
-    if (!elabOptions.top.empty() ? symText(name) == elabOptions.top : !instantiated.count(name.v)) tops.push_back(n);
+  // A configuration chooses the top-level cells (13.4.4): the one --top names, else one
+  // that no other configuration binds an instance to.
+  uint32_t active = kNone32;
+  if (!elabOptions.top.empty()) {
+    std::string t = elabOptions.top;
+    bool cfg = t.size() > 7 && t.compare(t.size() - 7, 7, ":config") == 0;
+    if (cfg) t.resize(t.size() - 7);
+    uint32_t c = findConfig(strings.intern(t));
+    if (c != kNone32 && (cfg || !moduleDefs.count(strings.intern(t).v))) active = c;
+  } else {
+    for (uint32_t c = 0; c < configs.size() && active == kNone32; ++c) {
+      bool referenced = false;
+      for (const ConfigDef& o : configs)
+        for (const ConfigRule& r : o.rules) referenced = referenced || (r.use && r.useConfig && r.useCell == configs[c].name);
+      if (!referenced) active = c;
+    }
+  }
+  std::vector<uint32_t> topConfigs;
+  if (active != kNone32) {
+    const ConfigDef& c = configs[active];
+    for (size_t i = 0; i < c.design.size(); ++i) {
+      auto md = moduleDefs.find(c.design[i].v);
+      if (md == moduleDefs.end()) {
+        err(DiagId::ElabUnknownModule, c.designNodes[i]).arg(symText(c.design[i])).label(findConfig(c.design[i]) != kNone32 ? "a design statement names modules, not configurations" : "no module with this name");
+        continue;
+      }
+      tops.push_back(md->second);
+      topConfigs.push_back(active);
+    }
+  } else {
+    for (uint32_t child : ast.list(NodeId(0))) {
+      uint32_t n = unwrap(child);
+      if (kind(n) != NodeKind::Module) continue;
+      Symbol name = tokSym(ast.mainToken(NodeId(n)));
+      if (moduleDefs[name.v] != n) continue;   // superseded by a later definition
+      if (!elabOptions.top.empty() ? symText(name) == elabOptions.top : !instantiated.count(name.v)) tops.push_back(n), topConfigs.push_back(kNone32);
+    }
   }
   if (tops.empty()) {
-    sink().report(DiagId::ElabNoTop);
-    return !diags.hasErrors();
+    if (!strictTop) {   // an analog design may be all paramset targets and testbench cells
+      sink().report(DiagId::ElabNoTop);
+      return !diags.hasErrors();
+    }
+    if (!diags.hasErrors())
+      sink().report(DiagId::DigInstanceRule).arg("<design>").arg(elabOptions.top.empty() ? "no module is a top-level module: every module is instantiated (IEEE 1364-2005 12.1.1)"
+                                                                                           : "no module or configuration is named `" + elabOptions.top + "`");
+    return false;
   }
-  for (uint32_t n : tops) {
+  // A top-level module whose defparams name another top-level module goes first, so that
+  // its overrides are known when that module is elaborated (12.2.1).
+  for (uint32_t n : tops) pendingTops.insert(tokSym(ast.mainToken(NodeId(n))).v);
+  {
+    auto namesOtherTop = [&](uint32_t n) {
+      for (uint32_t child : ast.list(NodeId(n))) {
+        uint32_t d = unwrap(child);
+        if (kind(d) != NodeKind::Defparam) continue;
+        for (uint32_t a : ast.list(NodeId(d))) {
+          std::vector<PathComp> comps;
+          flattenPath(ast.lhs(NodeId(a)), comps);
+          if (comps.size() > 1 && tokSym(comps[0].tok) != tokSym(ast.mainToken(NodeId(n))) && pendingTops.count(tokSym(comps[0].tok).v)) return true;
+        }
+      }
+      return false;
+    };
+    std::vector<size_t> order;
+    for (size_t i = 0; i < tops.size(); ++i)
+      if (namesOtherTop(tops[i])) order.push_back(i);
+    for (size_t i = 0; i < tops.size(); ++i)
+      if (!namesOtherTop(tops[i])) order.push_back(i);
+    std::vector<uint32_t> t2, c2;
+    for (size_t i : order) t2.push_back(tops[i]), c2.push_back(topConfigs[i]);
+    tops = std::move(t2);
+    topConfigs = std::move(c2);
+  }
+  for (size_t i = 0; i < tops.size(); ++i) {
+    uint32_t n = tops[i];
+    pendingConfig = topConfigs[i];
+    pendingConfigPath = std::string(symText(tokSym(ast.mainToken(NodeId(n)))));
     uint32_t s = instantiateModule(n, tokSym(ast.mainToken(NodeId(n))), 0, 0, 0, 0);
     topScopes.push_back(s);
   }
@@ -295,6 +373,19 @@ bool Elaborator::elaborate() {
       errTok(DiagId::DigInstanceRule, ast.mainToken(NodeId(scopes[without].defNode)))
           .arg(symText(scopes[without].moduleName))
           .arg("its module has no `timescale while module `" + std::string(symText(scopes[with].moduleName)) + "` has one (IEEE 1364-2005 19.8)");
+  }
+  // 3.8: an attribute value is a constant expression, in the module that holds it.
+  for (uint32_t i = 1; i < ast.size(); ++i) {
+    if (kind(i) != NodeKind::AttrSpec || ast.lhs(NodeId(i)) == 0) continue;
+    uint32_t tok = ast.mainToken(NodeId(i));
+    for (uint32_t s = 0; s < scopes.size(); ++s) {
+      if (scopes[s].kind != ScopeKind::Module || !scopes[s].defNode) continue;
+      if (tok < ast.firstToken(NodeId(scopes[s].defNode)) || tok > ast.lastToken(NodeId(scopes[s].defNode))) continue;
+      Value v;
+      if (!constValue(s, ast.lhs(NodeId(i)), v, true))
+        err(DiagId::DigNotAllowed, ast.lhs(NodeId(i))).arg("this attribute value").arg("here: an attribute value is a constant expression (IEEE 1364-2005 3.8)");
+      break;
+    }
   }
   if (diags.hasErrors()) return false;
   built = true;
@@ -338,6 +429,13 @@ void Elaborator::applyTimescale(uint32_t scope, uint32_t moduleNode) {
 uint32_t Elaborator::instantiateModule(uint32_t moduleNode, Symbol instName, uint32_t parent, uint32_t instNode, uint32_t overrides, uint32_t overrideScope) {
   uint32_t scope = newScope(ScopeKind::Module, instName, parent, moduleNode);
   scopes[scope].moduleName = tokSym(ast.mainToken(NodeId(moduleNode)));
+  scopes[scope].library = strings.intern("work");
+  scopes[scope].config = pendingConfig;
+  scopes[scope].configPath = pendingConfigPath;
+  pendingConfig = kNone32;
+  pendingConfigPath.clear();
+  scopes[scope].arrayCount = pendingArrayCount;
+  pendingArrayCount = 0;
   scopes[scope].routine = kNone32;
   scopes[scope].automatic = false;
   if (parent != 0 && parent != kNone32) scopes[parent].names.emplace(instName.v, Entity{Entity::Scope, scope});
@@ -353,10 +451,20 @@ uint32_t Elaborator::instantiateModule(uint32_t moduleNode, Symbol instName, uin
     os.scope = overrideScope;
     os.node = overrides;
     for (uint32_t o : ast.list(NodeId(overrides))) {
-      if (kind(o) == NodeKind::ParamAssign) os.named.emplace_back(tokSym(ast.mainToken(NodeId(o))), o);
+      if (kind(o) == NodeKind::ParamAssign) {
+        for (const auto& [prev, where] : os.named)
+          if (prev == tokSym(ast.mainToken(NodeId(o))))
+            err(DiagId::DigParamRule, o).arg(tokText(ast.mainToken(NodeId(o)))).arg("a parameter cannot be assigned twice in one instance's parameter value assignment (IEEE 1364-2005 12.2.2.2)");
+        os.named.emplace_back(tokSym(ast.mainToken(NodeId(o))), o);
+      }
       else if (kind(o) != NodeKind::Strength) os.ordered.push_back(o);
     }
     os.namedUsed.assign(os.named.size(), 0);
+    {
+      uint32_t t = ast.mainToken(NodeId(overrides));
+      if (tokKind(t) == TK::Hash && t + 1 < ts.size() && tokKind(t + 1) != TK::LParen)
+        errTok(DiagId::DigInstanceRule, t).arg(symText(instName)).arg("a module instance has no delay: parameter values are written `#(...)` (IEEE 1364-2005 A.4.1)");
+    }
     if (!os.named.empty() && !os.ordered.empty())
       err(DiagId::DigParamRule, overrides).arg(symText(instName)).arg("ordered and named parameter overrides cannot be mixed (IEEE 1364-2005 12.2.2)");
     overrideSets[scope] = std::move(os);
@@ -399,16 +507,36 @@ void Elaborator::registerDefparams(uint32_t scope, std::span<const uint32_t> ite
       flattenPath(target, comps);
       if (comps.empty()) continue;
       std::string path = pathText(scope, target);
-      // The first component names this instance, one above it, or a top-level module:
-      // then the path starts there. Otherwise it leads down from this scope.
+      // 12.5: the first component is looked up from this scope upward: a name declared in a
+      // scope (a generate block, an instance) or the name of a scope on the way up; failing
+      // that, a top-level module. Otherwise the path leads down from this scope.
       Symbol first = tokSym(comps[0].tok);
+      Symbol firstIndexed = strings.intern(path.substr(0, path.find('.')));
       std::string base = scopes[scope].path;
-      for (uint32_t s = scope; s != kNone32 && s != 0; s = scopes[s].parent)
-        if (scopes[s].name == first) {
+      bool found = false;
+      for (uint32_t s = scope; s != kNone32 && s != 0 && !found; s = scopes[s].parent) {
+        if (s != scope && (scopes[s].names.count(first.v) || scopes[s].names.count(firstIndexed.v))) {
+          base = scopes[s].path;
+          found = true;
+        } else if (scopes[s].name == first || scopes[s].name == firstIndexed) {
           base = scopes[s].parent == 0 || scopes[s].parent == kNone32 ? std::string() : scopes[scopes[s].parent].path;
+          found = true;
+        }
+      }
+      if (!found && pendingTops.count(first.v)) base.clear();
+      std::string full = base.empty() ? path : base + "." + path;
+      // 12.2.1: a defparam in or under a generate block or an element of an array of
+      // instances changes parameters inside that hierarchy only.
+      bool outside = false;
+      for (uint32_t s = scope; s != kNone32 && s != 0; s = scopes[s].parent)
+        if (scopes[s].kind == ScopeKind::GenBlock || (scopes[s].kind == ScopeKind::Module && scopes[s].arrayCount)) {
+          outside = full.compare(0, scopes[s].path.size() + 1, scopes[s].path + ".") != 0;
           break;
         }
-      std::string full = base.empty() ? path : base + "." + path;
+      if (outside) {
+        err(DiagId::DigParamRule, target).arg(path).arg("a defparam in a generate block or an array of instances cannot change a parameter outside that generate block instance or array element (IEEE 1364-2005 12.2.1)");
+        continue;
+      }
       paramOverrides[full] = {scope, a};
     }
   }
@@ -506,6 +634,10 @@ void Elaborator::elabItem(uint32_t scope, uint32_t item, bool inGenerate) {
     case NodeKind::ParamPortList:   // declared before the ports (instantiateModule)
       break;
     case NodeKind::ParamGroup:
+      if ((inGenerate || scopes[scope].kind == ScopeKind::GenBlock) && tokKind(ast.mainToken(NodeId(node))) == TK::KwParameter) {
+        err(DiagId::DigGenerateRule, node).arg("a parameter cannot be declared in a generate region or block; a localparam can (IEEE 1364-2005 12.4, A.1.4)");
+        break;
+      }
       declareParams(scope, node, false);
       break;
     case NodeKind::PortDecl:
@@ -545,10 +677,16 @@ void Elaborator::elabItem(uint32_t scope, uint32_t item, bool inGenerate) {
       registerDefparams(scope, ast.list(NodeId(node)));
       elabModuleItems(scope, ast.list(NodeId(node)), true);
       break;
+    case NodeKind::GenBlock:
+      if (scopes[scope].kind == ScopeKind::GenBlock) {
+        err(DiagId::DigGenerateRule, node).arg("a begin-end block is not a module item: inside a generate block it needs an `if`, `case` or `for` (IEEE 1364-2005 12.4, A.4.2)");
+        break;
+      }
+      elabGenerate(scope, node);
+      break;
     case NodeKind::GenFor:
     case NodeKind::GenIf:
     case NodeKind::GenCase:
-    case NodeKind::GenBlock:
       elabGenerate(scope, node);
       break;
     case NodeKind::InitialBlock:
@@ -664,6 +802,8 @@ void Elaborator::declareData(uint32_t scope, uint32_t node, bool ansiPort) {
         else if (m == TK::KwVectored || m == TK::KwScalared) {
           vectoredNode = c;
         } else if (m == TK::KwReg || m == TK::KwInteger || m == TK::KwTime || m == TK::KwReal || m == TK::KwRealtime) {
+          if (portDecl && proto.dir != PortDir::Output && scopes[scope].routine == kNone32)
+            err(DiagId::DigPortRule, c).arg(tokText(ast.mainToken(NodeId(node)))).arg("an input or inout port is a net: only an output port can be declared `" + std::string(tokText(ast.mainToken(NodeId(c)))) + "` (IEEE 1364-2005 12.3.3, A.2.1.2)");
           bool sgn = proto.isSigned;
           setVarType(proto, m);
           if (m == TK::KwReg) proto.isSigned = sgn;
@@ -937,7 +1077,10 @@ void Elaborator::declareParams(uint32_t scope, uint32_t group, bool inPortList) 
     } else {
       bool savedCtx = paramContext;
       paramContext = !spec;   // a parameter's value cannot use a specparam (4.10.3)
-      ok = constValue(valueScope, valueNode, v, false, &valueSigned, &valueString);   // the sign and string-ness of the final value (4.10.1)
+      // A parameter with a range or an integer type sizes its value like an assignment
+      // to it (4.10.1, 5.4.1); one without takes the size of its value.
+      uint32_t ctx = type == TK::KwInteger ? 32 : type == TK::KwTime ? 64 : (hasRange && type != TK::KwReal && type != TK::KwRealtime) ? range.size() : 0;
+      ok = constValue(valueScope, valueNode, v, false, &valueSigned, &valueString, ctx);   // the sign and string-ness of the final value (4.10.1)
       paramContext = savedCtx;
     }
     if (!ok) v = Value{LogicVec::filled(32, Bit::X), 0.0, false};
@@ -1175,7 +1318,7 @@ void Elaborator::elabInstance(uint32_t scope, uint32_t node) {
     bodies.push_back(body);
   }
   auto md = moduleDefs.find(modName.v);
-  if (md == moduleDefs.end()) {
+  if (md == moduleDefs.end() && scopes[scope].config == kNone32) {
     if (udpDefs.count(modName.v)) {
       addItem(Item::UdpInstance, scope, node, udpDefs[modName.v]);   // bound like a gate
       return;
@@ -1206,7 +1349,21 @@ void Elaborator::elabInstance(uint32_t scope, uint32_t node) {
           errTok(DiagId::SemaRedefinition, nameTok).arg("instance").arg(symText(elemName)).label("already declared in this scope");
           continue;
         }
-        uint32_t child = instantiateModule(md->second, elemName, scope, b, overrides, scope);
+        uint32_t cfg = kNone32;
+        std::string cfgPath;
+        uint32_t def = bindCell(scope, modName, elemName, b, cfg, cfgPath);
+        if (def == 0) {
+          if (udpDefs.count(modName.v) && scopes[scope].config != kNone32) {
+            addItem(Item::UdpInstance, scope, node, udpDefs[modName.v]);
+            return;
+          }
+          errTok(DiagId::ElabUnknownModule, modTok).arg(symText(modName)).label("no module or primitive with this name");
+          return;
+        }
+        pendingConfig = cfg;
+        pendingConfigPath = cfgPath;
+        pendingArrayCount = n;
+        uint32_t child = instantiateModule(def, elemName, scope, b, overrides, scope);
         scopes[child].instNode = b;
         scopes[child].instanceOf = node;
         scopes[child].arrayIndex = index;
@@ -1220,7 +1377,20 @@ void Elaborator::elabInstance(uint32_t scope, uint32_t node) {
       errTok(DiagId::SemaRedefinition, nameTok).arg("instance").arg(symText(instName)).label("already declared in this scope");
       continue;
     }
-    uint32_t child = instantiateModule(md->second, instName, scope, b, overrides, scope);
+    uint32_t cfg = kNone32;
+    std::string cfgPath;
+    uint32_t def = bindCell(scope, modName, instName, b, cfg, cfgPath);
+    if (def == 0) {
+      if (udpDefs.count(modName.v) && scopes[scope].config != kNone32) {
+        addItem(Item::UdpInstance, scope, node, udpDefs[modName.v]);
+        return;
+      }
+      errTok(DiagId::ElabUnknownModule, modTok).arg(symText(modName)).label("no module or primitive with this name");
+      return;
+    }
+    pendingConfig = cfg;
+    pendingConfigPath = cfgPath;
+    uint32_t child = instantiateModule(def, instName, scope, b, overrides, scope);
     scopes[child].instNode = b;
     scopes[child].instanceOf = node;
     addItem(Item::ModuleInstance, scope, b, child);
@@ -1236,6 +1406,7 @@ uint32_t Elaborator::elabGenBlock(uint32_t scope, uint32_t node, Symbol name, bo
     inner = newScope(ScopeKind::GenBlock, name, scope, n);
     uint32_t tok = ast.mainToken(NodeId(n));
     if (kind(n) == NodeKind::GenBlock && !ast.list(NodeId(n)).empty() && kind(ast.list(NodeId(n))[0]) == NodeKind::Label) tok = ast.mainToken(NodeId(ast.list(NodeId(n))[0]));
+    else scopes[inner].unnamedGen = true;
     if (!declare(scope, name, Entity{Entity::Scope, inner}, tok, "generate block")) return inner;
   }
   if (kind(n) == NodeKind::GenBlock) {
@@ -1267,11 +1438,51 @@ void Elaborator::elabGenerate(uint32_t scope, uint32_t node) {
     uint32_t b = unwrap(body);
     if (kind(b) == NodeKind::GenIf || kind(b) == NodeKind::GenCase) {
       --genblkCounter[scope];
+      nestedConditional = true;
       elabGenerate(scope, b);
       return;
     }
     elabGenBlock(scope, b, blockName(b), true);
   };
+  // 12.4.2: the block names of one construct (its alternatives, through directly nested
+  // conditionals) are its own: no other generate construct of the scope can use them.
+  bool nested = nestedConditional;
+  nestedConditional = false;
+  if (!nested && (kind(node) == NodeKind::GenIf || kind(node) == NodeKind::GenCase || kind(node) == NodeKind::GenFor)) {
+    std::vector<uint32_t> labels;
+    auto collect = [&](auto& self, uint32_t body) -> void {
+      if (body == 0) return;
+      uint32_t b = unwrap(body);
+      if (kind(b) == NodeKind::GenIf) {
+        uint32_t pair = ast.rhs(NodeId(b));
+        self(self, ast.extra[pair]);
+        self(self, ast.extra[pair + 1]);
+      } else if (kind(b) == NodeKind::GenCase) {
+        std::span<const uint32_t> items = ast.list(NodeId(b));
+        for (size_t i = 1; i < items.size(); ++i) {
+          if (kind(items[i]) == NodeKind::CaseDefault) self(self, ast.lhs(NodeId(items[i])));
+          else if (kind(items[i]) == NodeKind::CaseItem && !ast.list(NodeId(items[i])).empty()) self(self, ast.list(NodeId(items[i])).back());
+        }
+      } else if (kind(b) == NodeKind::GenBlock) {
+        std::span<const uint32_t> items = ast.list(NodeId(b));
+        if (!items.empty() && kind(items[0]) == NodeKind::Label) labels.push_back(items[0]);
+      }
+    };
+    if (kind(node) == NodeKind::GenFor) {
+      std::span<const uint32_t> parts = ast.list(NodeId(node));
+      if (parts.size() == 4) collect(collect, parts[3]);
+    } else {
+      collect(collect, node);
+    }
+    for (uint32_t l : labels) {
+      uint64_t key = (uint64_t(scope) << 32) | tokSym(ast.mainToken(NodeId(l))).v;
+      auto [it, fresh] = genConstructOf.emplace(key, node);
+      if (!fresh && it->second != node) {
+        errTok(DiagId::DigGenerateRule, ast.mainToken(NodeId(l))).arg("the block name `" + std::string(tokText(ast.mainToken(NodeId(l)))) + "` is already used by another generate construct of this scope (IEEE 1364-2005 12.4.2)");
+        return;
+      }
+    }
+  }
   switch (kind(node)) {
     case NodeKind::GenBlock: {
       // A begin-end written directly in a generate region (1364-2001 style).
@@ -1369,6 +1580,10 @@ void Elaborator::elabGenerate(uint32_t scope, uint32_t node) {
         seen.push_back(value);
         Symbol name = strings.intern(std::string(symText(base)) + "[" + std::to_string(value) + "]");
         uint32_t inner = newScope(ScopeKind::GenBlock, name, scope, unwrap(body));
+        {
+          uint32_t ub = unwrap(body);
+          scopes[inner].unnamedGen = !(kind(ub) == NodeKind::GenBlock && !ast.list(NodeId(ub)).empty() && kind(ast.list(NodeId(ub))[0]) == NodeKind::Label);
+        }
         scopes[scope].names.emplace(name.v, Entity{Entity::Scope, inner});
         // Inside the block the genvar is a localparam with the value of this iteration.
         scopes[inner].genvarName = tokSym(gvTok);

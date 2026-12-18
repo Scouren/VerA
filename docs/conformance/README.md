@@ -412,3 +412,21 @@ branch seed turned into node values along a spanning tree from the lowest seeded
 seed) are VerA's design, not a rule of LRM 9.17.3. vamsc's runner ends such a fixture with status 77
 (`accepted-unverified`). The legality rule the seed fixtures carry is implemented: a `$limit` seed that
 reads the solution is VA0622.
+
+## Fixtures still open in vamsc (legal, with the reason)
+
+What each needs; docs/notes/analog3.md has the details.
+
+| fixture | what is missing |
+|---|---|
+| `verilog-a/ch09_system_tasks/geometry_defparam_alias.va`, `geometry_paramset.va`, `geometry_parameter_sweep.va`, `geometry_top_alias_host.va` | the instance geometry system parameters (`.$xposition`, `$angle`, `$hflip`, `$vflip`, LRM 6.3.6) as defparam and paramset targets (`defparam u.$xposition = ...` does not parse), aliases of them, and their values from a top-level card |
+| `verilog-ams/ch05_analog_behavior/node_alias_reevaluated_when_a_parameter_changes.va` | `$analog_node_alias` resolved at elaboration only: a `//! psweep` point that changes the path parameter keeps the first point's alias |
+| `verilog-ams/ch06_hierarchy/paramset_outer_defparam_connect_array.va` | connect insertion decides per array of paramset instances, not per element after the per-element defparams select different modules |
+| `verilog-ams/ch07_mixed_signal/connect_insertion_upper_from_ooc_below.va` | an out-of-context declaration below a port does not yet change the discipline the upper connect insertion sees |
+| `verilog-ams/ch07_mixed_signal/prim_connect_gate_array.va` | an array of gates on a vector net gets one connect module, not one per element |
+| `verilog-ams/ch07_mixed_signal/node_abstol_vector_ports.va` | a vector port whose bits connect to different nets, used whole in an analog hierarchy (VA1300) |
+| `verilog-ams/ch07_mixed_signal/explicit_d2a_per_delta_cycle.va`, `explicit_d2a_reads_post_active.va` | region 1b (LRM 8.5.3.6): the analog event statement of an explicit D2A event runs in the region 3b solve, after the non-blocking updates, and once per slot, not per delta cycle |
+| `verilog-ams/ch09_system_tasks/clog2_inferred_parameter_width.va` (2 rows) | `$clog2` of the 64-bit unsigned `64'h8000000000000001`: bit 63 set is not held (the limit of `reject_clog2_wide_unsigned_carrier.va` above) |
+| `verilog-ams/ch09_system_tasks/fdebug_writes_in_rejected_iterations.va` | an analog `initial` re-run truncates the file `$fdebug` writes to, so the rejected iterations' lines are lost |
+| `verilog-ams/ch09_system_tasks/file_descriptor_shared_across_contexts.va` | the analog and digital halves keep separate file descriptor tables |
+| `verilog-ams/ch09_system_tasks/strobe_writes_once_per_accepted_solution.va` | the fixture's Newton iteration does not converge in 100 iterations without the limiting the reference applies |

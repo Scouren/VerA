@@ -45,6 +45,7 @@ struct Ctx {
   enum Mode : uint8_t { Constant, Analog, Digital } mode = Analog;
   uint32_t condDepth = 0;   // number of enclosing conditionals whose condition is not constant
   uint32_t condTok = 0;     // the innermost such `if`
+  uint32_t provisional = kNone32;   // an enclosing `if` whose condition reads variables that hold parameter values (Analyzer::provisional_)
   bool inEvent = false;     // inside the event expression of `@(...)`: event functions are legal here
   uint32_t eventTok = 0;    // the `@` of the enclosing event-controlled statement (0 = none)
   uint32_t loopTok = 0;     // the keyword of the innermost loop with a run-time trip count (0 = none)
@@ -907,6 +908,49 @@ class Analyzer {
   }
 
   // True if the expression depends only on literals, parameters and pure math.
+  // LRM 4.5.15: a condition "of terms which can not change their value during the course
+  // of a simulation": constants, and variables every assignment of which is one (`td =
+  // ptf * tf;`). The variables are collected; whether they stay so is checked at the end
+  // of the module (`provisional_`).
+  std::vector<uint8_t> varState_;   // per variable: 0 not assigned yet, 1 only constant values, 2 some other value
+  bool paramValued(HExprId e, std::vector<uint32_t>& vars) const {
+    switch (m_.op(e)) {
+      case HOp::Const:
+      case HOp::IntImm:
+      case HOp::ParamRef: return true;
+      case HOp::VarRef:
+        if (m_.a(e) < varState_.size() && varState_[m_.a(e)] == 1) {
+          vars.push_back(m_.a(e));
+          return true;
+        }
+        return false;
+      case HOp::Error:
+      case HOp::VarIndex:
+      case HOp::UserCall:
+      case HOp::SignalRef:
+      case HOp::NetRef:
+      case HOp::Potential:
+      case HOp::Flow:
+      case HOp::PortFlow:
+      case HOp::Call:
+        return isConstant(e);
+      case HOp::Select: return paramValued(HExprId(m_.a(e)), vars) && paramValued(HExprId(m_.extra[m_.b(e)]), vars) && paramValued(HExprId(m_.extra[m_.b(e) + 1]), vars);
+      default:
+        return paramValued(HExprId(m_.a(e)), vars) && (info(m_.op(e)).shape != HShape::Binary || paramValued(HExprId(m_.b(e)), vars));
+    }
+  }
+  void noteAssign(uint32_t var, HExprId value) {
+    if (varState_.size() <= var) varState_.resize(m_.vars.size() > var ? m_.vars.size() : var + 1, 0);
+    std::vector<uint32_t> vars;
+    bool constant = !isError(value) && paramValued(value, vars);
+    varState_[var] = constant && varState_[var] != 2 ? 1 : 2;
+  }
+  struct Provisional {
+    std::vector<uint32_t> vars;
+    uint32_t condTok = 0;
+    std::vector<std::pair<uint32_t, Builtin>> ops;   // analog operators under it
+  };
+  std::vector<Provisional> provisional_;
   bool isConstant(HExprId e) const {
     switch (m_.op(e)) {
       case HOp::Const:
@@ -2971,6 +3015,8 @@ class Analyzer {
             .label("absdelta samples an analog signal for digital code");
         return errorExpr(n);
       }
+      if (bi.cls == BuiltinClass::AnalogOp && b != Builtin::Limit && b != Builtin::Ddx && c.condDepth == 0 && c.provisional != kNone32)
+        provisional_[c.provisional].ops.emplace_back(tok, b);   // decided at the end of the module
       if (bi.cls == BuiltinClass::AnalogOp && b != Builtin::Limit && b != Builtin::Ddx && c.condDepth > 0) {
         c_.diags.report(DiagId::SemaAnalogOpInConditional, DiagSpan::token(tok)).arg(bi.spelling)
             .label("this operator keeps state between time steps")
@@ -3332,7 +3378,11 @@ class Analyzer {
         // analog operators under it are still evaluated on every step (LRM rule).
         bool dynamic = isError(cond) || !isConstant(cond);
         Ctx inner = c;
-        if (dynamic) {
+        std::vector<uint32_t> pvars;
+        if (dynamic && c.mode == Ctx::Analog && !isError(cond) && paramValued(cond, pvars)) {   // LRM 4.5.15: variables holding parameter values
+          provisional_.push_back(Provisional{pvars, ast_.mainToken(n), {}});
+          inner.provisional = static_cast<uint32_t>(provisional_.size() - 1);
+        } else if (dynamic) {
           ++inner.condDepth;
           inner.condTok = ast_.mainToken(n);
         }
@@ -4304,6 +4354,7 @@ class Analyzer {
         return err();
       }
       value = toType(value, m_.vars[e->index].type);
+      if (c.mode == Ctx::Analog) noteAssign(e->index, value);
       return isError(value) ? err() : addStmt(HStmtKind::Assign, e->index, value.v, 0, n);
     }
     if (e->kind == Entity::Net && c.mode == Ctx::Digital) {
@@ -5474,6 +5525,25 @@ class Analyzer {
       }
     }
 
+    // LRM 4.5.15: a condition that read variables of parameter values guards analog
+    // operators only if no variable of it is ever assigned anything else.
+    if (!provisional_.empty())   // every assignment, however it was made (function outputs, tasks)
+      for (uint32_t st = 0; st < m_.stmts.size(); ++st) {
+        HStmtKind k = m_.stmts.at<HModule::SKind>(st);
+        uint32_t var = m_.stmts.at<HModule::SA>(st);
+        if (var >= varState_.size() || varState_[var] != 1) continue;
+        std::vector<uint32_t> vars;
+        if (k == HStmtKind::AssignIndex || (k == HStmtKind::Assign && !paramValued(HExprId(m_.stmts.at<HModule::SB>(st)), vars))) varState_[var] = 2;
+      }
+    for (const Provisional& p : provisional_) {
+      bool changes = false;
+      for (uint32_t v : p.vars) changes = changes || (v < varState_.size() && varState_[v] == 2);
+      if (!changes) continue;
+      for (auto [tok, b] : p.ops)
+        c_.diags.report(DiagId::SemaAnalogOpInConditional, DiagSpan::token(tok)).arg(info(b).spelling)
+            .label("this operator keeps state between time steps").secondary(DiagSpan::token(p.condTok), "so it must not depend on this condition")
+            .note("a variable of the condition is assigned a value that can change during the simulation");
+    }
     applyNodesets();
     appendMonitorChecks();
     insertSeedInits();

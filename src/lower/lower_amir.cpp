@@ -645,7 +645,9 @@ struct Lowering {
       uint32_t k = key != kNone32 ? out.keyed[key].flow : flowOf(h.a(access), h.b(access), sign);
       if (k != kNone32) unknown = static_cast<uint32_t>(out.nets.size()) + k;
     }
-    if (unknown == kNone32) return unimplemented(h.nodeOf(call), "`ddx` with respect to a flow that is not an unknown of the system");
+    // A flow that is no unknown of the system (its branch has only flow contributions, or
+    // none): no expression depends on it as a variable; the derivative is 0 (LRM 4.5.6).
+    if (unknown == kNone32) return b.constant(0.0, Type::Real);
     uint32_t index = b.constant(static_cast<double>(unknown), Type::Integer);
     uint32_t list = b.value(AOp::Arg, Type::Integer, index, kNone32, argclass::kInteger, origin);
     list = b.value(AOp::Arg, Type::Real, value, list, 0, origin);

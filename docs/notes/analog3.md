@@ -703,3 +703,14 @@ multi-dimensional event arrays (one counter for the whole array).
   hierarchical name (Verilog-A/AMS only), `resolvePath` resolves the next component among
   the top-level modules only, the flattener reports a `$root` path that names nothing
   (VA0810); sema reads `$root.m.x` in top-level module `m` itself as its net `x`.
+
+## Conditions on parameter-valued variables (LRM 4.5.15); ddx of a non-unknown flow
+
+* An `if` whose condition is not constant but reads only constants and variables every
+  assignment of which (so far) is a constant (`td = ptf * tf;`) is provisional: analog
+  operators under it are allowed, and at the end of the module, when a variable of the
+  condition turns out to be assigned anything else anywhere (any HIR `Assign` or
+  `AssignIndex`), each of those operators is VA0310 after all. (Event functions and
+  indirect contributions under such a condition are not rechecked.)
+* `ddx(e, I(a, b))` where that flow is no unknown of the system (only flow contributions)
+  is 0 (LRM 4.5.6).

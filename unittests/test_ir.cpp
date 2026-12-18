@@ -579,8 +579,9 @@ TEST(digital_lowering_verifies) {
   CHECK(c->amir.modules.empty());   // Verilog: no analog IR at all
 }
 
-TEST(unimplemented_constructs_are_reported_not_miscompiled) {
-  // The derivative with respect to the flow of a flow source: that flow is not an unknown of the system.
+TEST(ddx_of_a_flow_that_is_no_unknown_is_zero) {
+  // The derivative with respect to the flow of a flow source: that flow is not an unknown of
+  // the system, so nothing depends on it as a variable (LRM 4.5.6); it used to be refused.
   auto c = lowerModel("I(a, b) <+ V(a, b); $strobe(\"%g\", ddx(V(a, b), I(a, b)));");
-  CHECK(hasDiag(*c, DiagId::Unimplemented));
+  CHECK(!hasDiag(*c, DiagId::Unimplemented));
 }

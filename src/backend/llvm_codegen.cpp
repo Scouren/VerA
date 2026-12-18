@@ -1756,16 +1756,14 @@ ObjectCode compileRegistry(std::span<const std::string> names, const std::string
     LLVMValueRef mixed = null;
     if (tb->mixed.present) {   // vams_mixed: the digital half's program and libvamsdig's entries (runtime/vams_dig_mixed.cpp)
       const TestbenchEmbed::Mixed& mx = tb->mixed;
-      std::vector<LLVMValueRef> kind, cell, obj;
-      for (size_t i = 0; i < mx.kind.size(); ++i) kind.push_back(x.ci32(mx.kind[i])), cell.push_back(x.ci32(mx.cell[i])), obj.push_back(x.ci32(mx.obj[i]));
       std::array<LLVMTypeRef, 1> p1{x.ptr};
-      std::array<LLVMTypeRef, 4> p3{x.ptr, x.ptr, x.i32, x.ptr};
+      std::array<LLVMTypeRef, 2> p2{x.ptr, x.ptr};
       LLVMValueRef program = LLVMAddGlobal(x.mod, x.i8, "vd_mixed_program");
       LLVMValueRef sessionNew = LLVMAddFunction(x.mod, "vd_mixed_session_new", LLVMFunctionType(x.ptr, p1.data(), 1, 0));
-      LLVMValueRef halfNew = LLVMAddFunction(x.mod, "vd_mixed_half_new", LLVMFunctionType(x.ptr, p3.data(), 4, 0));
+      LLVMValueRef linksFn = LLVMAddFunction(x.mod, "vd_mixed_links", LLVMFunctionType(x.i32, p2.data(), 2, 0));
+      LLVMValueRef halfNew = LLVMAddFunction(x.mod, "vd_mixed_half_new", LLVMFunctionType(x.ptr, p2.data(), 2, 0));
       LLVMValueRef sessionEnd = LLVMAddFunction(x.mod, "vd_mixed_session_end", LLVMFunctionType(x.ptr, p1.data(), 1, 0));
-      std::array<LLVMValueRef, 9> mv{program, x.ci32(static_cast<uint32_t>(mx.kind.size())), x.ci32(mx.memoryCells), table(x.i32, kind, ".link_kind"),
-                                     table(x.i32, cell, ".link_cell"), table(x.i32, obj, ".link_obj"), sessionNew, halfNew, sessionEnd};
+      std::array<LLVMValueRef, 7> mv{program, x.ci32(mx.memoryCells), x.ci32(0), sessionNew, linksFn, halfNew, sessionEnd};
       mixed = x.privateConstant(LLVMConstStructInContext(x.c, mv.data(), static_cast<unsigned>(mv.size()), 0), ".mixed");
     }
     std::array<LLVMValueRef, 14> v{cstr(tb->text), cstr(tb->input), cstr(tb->title), tb->unsupported.empty() ? null : cstr(tb->unsupported),

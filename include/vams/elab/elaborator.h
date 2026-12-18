@@ -246,6 +246,9 @@ struct Elaborator {
   uint32_t bindCondition(uint32_t scope, uint32_t node);
   // A constant expression's value; optionally whether it is signed and whether it is a string.
   bool replicationInConcat = false;   // the Replicate being bound is an operand of a concatenation (5.1.14)
+  // When set, the binder records (constant expression, parameter) for every parameter read
+  // it folds into a constant: a client can refresh the constant when the parameter changes.
+  std::vector<std::pair<uint32_t, uint32_t>>* paramConstsOut = nullptr;
   bool constValue(uint32_t scope, uint32_t node, Value& out, bool quietly = false, bool* isSigned = nullptr, bool* isString = nullptr, uint32_t ctxWidth = 0);
   bool constInt(uint32_t scope, uint32_t node, int64_t& out, const char* what);
   bool isConstExpr(uint32_t expr) const;
@@ -255,7 +258,7 @@ struct Elaborator {
   // System tasks and functions an application registered through the VPI (IEEE 1364-2005
   // 27.34): a client says which names it has. A user one is bound as EOp::SysCall with
   // a = kUserSys | index; it takes precedence over a built-in of the same name (20.4).
-  static constexpr uint32_t kUserSys = 0x4000'0000u;
+  static constexpr uint32_t kUserSys = elab::kUserSys;
   struct UserSys {
     bool isFunction = false;
     uint32_t width = 32;

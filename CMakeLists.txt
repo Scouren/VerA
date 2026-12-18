@@ -65,9 +65,38 @@ set_target_properties(vamssim PROPERTIES ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY
 file(GLOB_RECURSE VAMS_SOURCES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/src/*.cpp)
 list(FILTER VAMS_SOURCES EXCLUDE REGEX "/src/simd/kernels\\.cpp$")
 list(FILTER VAMS_SOURCES EXCLUDE REGEX "/src/sim/")
+list(FILTER VAMS_SOURCES EXCLUDE REGEX "/src/dig/")
+list(FILTER VAMS_SOURCES EXCLUDE REGEX "/src/elab/(design|eval|systf)\\.cpp$")
+list(FILTER VAMS_SOURCES EXCLUDE REGEX "/src/base/logic\\.cpp$")
+list(FILTER VAMS_SOURCES EXCLUDE REGEX "/src/simd/dispatch\\.cpp$")
+
+# --- vamsdig: the digital simulator's run time, without the syntax tree ------------------
+# One kernel for `vamsc --run` (src/run binds a design into it) and for compiled digital
+# programs (runtime/vams_dig_*.cpp read the image the compiler writes into it): threads,
+# nets, primitives, system tasks, dumps, SDF (src/dig/*.cpp, include/vams/dig/kernel.h),
+# over the elaborated design and its expression evaluator (src/elab/{design,eval,systf}.cpp)
+# and the four-state operators (src/base/logic.cpp). No front-end header: checked here.
+file(GLOB VAMSDIG_KERNEL CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/src/dig/*.cpp)
+set(VAMSDIG_SOURCES ${VAMSDIG_KERNEL} ${CMAKE_SOURCE_DIR}/src/elab/design.cpp ${CMAKE_SOURCE_DIR}/src/elab/eval.cpp
+    ${CMAKE_SOURCE_DIR}/src/elab/systf.cpp ${CMAKE_SOURCE_DIR}/src/base/logic.cpp ${CMAKE_SOURCE_DIR}/src/simd/dispatch.cpp
+    ${CMAKE_SOURCE_DIR}/runtime/vams_dig_main.cpp ${CMAKE_SOURCE_DIR}/runtime/vams_dig_mixed.cpp ${CMAKE_SOURCE_DIR}/runtime/vams_dig_lib.cpp)
+foreach(file ${VAMSDIG_KERNEL} ${CMAKE_SOURCE_DIR}/include/vams/dig/kernel.h ${CMAKE_SOURCE_DIR}/runtime/vams_dig_main.cpp
+        ${CMAKE_SOURCE_DIR}/runtime/vams_dig_mixed.cpp ${CMAKE_SOURCE_DIR}/runtime/vams_dig_lib.cpp)
+  file(STRINGS ${file} quoted_includes REGEX "^[ \t]*#[ \t]*include[ \t]*\"")
+  foreach(line ${quoted_includes})
+    if(NOT line MATCHES "\"(vams/(dig|sim)/[a-z_]+\\.h|vams/elab/(design|eval|systf)\\.h|vams/base/[a-z_]+\\.h|vams_model\\.h|vams_dig\\.h)\"")
+      message(FATAL_ERROR "${file}: `${line}`: vamsdig may include only vams/dig, vams/sim, vams/base and vams/elab/{design,eval,systf} headers")
+    endif()
+  endforeach()
+endforeach()
+add_library(vamsdig STATIC ${VAMSDIG_SOURCES})
+target_include_directories(vamsdig PUBLIC include runtime)
+target_link_libraries(vamsdig PUBLIC vamssim)
+set_target_properties(vamsdig PROPERTIES ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR} POSITION_INDEPENDENT_CODE ON)
+
 add_library(vams STATIC ${VAMS_SOURCES})
 target_include_directories(vams PUBLIC include ${GEN_DIR})
-target_link_libraries(vams PUBLIC Threads::Threads vamssim)
+target_link_libraries(vams PUBLIC Threads::Threads vamsdig vamssim)
 add_dependencies(vams vams_gen)
 
 # --- SIMD kernels: one source file, one object per instruction set ----------------------
@@ -80,9 +109,10 @@ function(vams_simd_variant name)
   target_include_directories(vams_simd_${name} PRIVATE include)
   target_compile_definitions(vams_simd_${name} PRIVATE VAMS_SIMD_VARIANT=${name})
   target_compile_options(vams_simd_${name} PRIVATE ${ARGN})
-  target_sources(vams PRIVATE $<TARGET_OBJECTS:vams_simd_${name}>)
+  set_target_properties(vams_simd_${name} PROPERTIES POSITION_INDEPENDENT_CODE ON)
+  target_sources(vamsdig PRIVATE $<TARGET_OBJECTS:vams_simd_${name}>)   # the interner's hash: the compiler and programs
   string(TOUPPER ${name} upper)
-  target_compile_definitions(vams PRIVATE VAMS_SIMD_HAVE_${upper})
+  target_compile_definitions(vamsdig PRIVATE VAMS_SIMD_HAVE_${upper})
 endfunction()
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64")
   vams_simd_variant(sse2)
@@ -147,16 +177,6 @@ target_include_directories(vamstb PRIVATE include runtime)
 set_target_properties(vamstb PROPERTIES ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
 add_dependencies(vams vamstb vamssim)
 
-# --- the run time of compiled digital Verilog (runtime/vams_dig*.cpp): the reference
-# simulator's kernel without the syntax tree, over the image the compiler writes. It takes
-# the four-state operators (src/base/logic.cpp) and the expression evaluator and system
-# task table of the elaborated design (src/elab/eval.cpp, systf.cpp) as sources of its own.
-add_library(vamsdig STATIC runtime/vams_dig_image.cpp runtime/vams_dig_kernel.cpp runtime/vams_dig_systf.cpp runtime/vams_dig_net.cpp
-            runtime/vams_dig_main.cpp runtime/vams_dig_mixed.cpp runtime/vams_dig_lib.cpp src/base/logic.cpp src/elab/eval.cpp src/elab/systf.cpp)
-target_include_directories(vamsdig PRIVATE include runtime)
-set_target_properties(vamsdig PROPERTIES ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR} POSITION_INDEPENDENT_CODE ON)
-add_dependencies(vams vamsdig vamssim)
-target_sources(vams PRIVATE runtime/vams_dig_image.cpp)   # the compiler writes the image
 target_include_directories(vams PRIVATE runtime)
 
 # --- the OSDI callbacks linked into every `--emit=osdi` library (position-independent; --

@@ -1028,7 +1028,7 @@ def clean(s):
     return re.sub(r"[\t\r\n]+", " ", s)
 
 
-def run_suite(args):
+def run_suite(args, only=None):
     tests_root = os.path.join(os.path.abspath(args.suite), "tests")
     if not os.path.isdir(tests_root):
         sys.exit("run.py: %s has no tests/ directory" % args.suite)
@@ -1043,6 +1043,10 @@ def run_suite(args):
     total_found = len(fixtures)
     if args.filter:
         fixtures = [f for f in fixtures if args.filter in f[0]]
+    if only is not None:
+        fixtures = [f for f in fixtures if f[0] in only]
+    if not fixtures and only is not None:
+        return [], total_found, None
     if not fixtures:
         sys.exit("run.py: no fixture matches")
     specs = {name: parse_spec(path) for name, path, _ in fixtures}
@@ -1213,6 +1217,34 @@ def compare(rows, old_path):
     return 1 if worse else 0
 
 
+def compare_via(args):
+    """The interpreter and the compiled program must agree fixture by fixture. A fixture
+    the compiler does not accept is never run, so its verdict cannot differ: only the
+    accepted ones are built and run a second time."""
+    args.via = "run"
+    rows_run, total_found, _ = run_suite(args)
+    accepted = {r["path"] for r in rows_run if r["got"] == "accepted"}
+    args.via = "exe"
+    rows_exe, _, _ = run_suite(args, only=accepted)
+    if args.tsv:
+        write_tsv(args.tsv, rows_run)
+        base = args.tsv[:-4] if args.tsv.endswith(".tsv") else args.tsv
+        write_tsv(base + ".exe.tsv", rows_exe)
+    exe = {r["path"]: r for r in rows_exe}
+    differ = []
+    for r in rows_run:
+        e = exe.get(r["path"])
+        if e is not None and e["verdict"] != r["verdict"]:
+            differ.append((r, e))
+    passes = lambda rows: sum(1 for r in rows if r["verdict"] == "pass")
+    print("--via=run: %d fixtures, %d pass; --via=exe: %d of them run again, %d pass there" %
+          (len(rows_run), passes(rows_run), len(rows_exe), passes(rows_exe)))
+    print("%d fixture(s) differ between --run and the compiled program:" % len(differ))
+    for r, e in differ:
+        print("  %s: run %s, exe %s  %s" % (r["path"], r["verdict"], e["verdict"], (e["detail"] or e["message"])[:200]))
+    return 1 if differ else 0
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--vamsc", required=True, help="the compiler to measure, e.g. build/vamsc")
@@ -1229,9 +1261,15 @@ def main():
     ap.add_argument("--via", choices=("run", "exe"), default="run",
                     help="how an analog run fixture is executed: run = `vamsc --run` (the interpreter); "
                          "exe = `vamsc --emit=exe` and the program it builds (the compiled code)")
+    ap.add_argument("--compare-via", action="store_true",
+                    help="run every fixture through `vamsc --run`, then every fixture that compiled through "
+                         "`vamsc --emit=exe` and its program, and list the fixtures whose verdict differs "
+                         "(exit 1 if one does); --tsv names the --via=run table, <name>.exe.tsv is the other")
     ap.add_argument("--quiet", action="store_true", help="no progress lines on stderr")
     args = ap.parse_args()
     args.jobs = max(1, args.jobs)
+    if args.compare_via:
+        return compare_via(args)
 
     rows, total_found, runner = run_suite(args)
     if args.tsv:

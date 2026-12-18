@@ -4,7 +4,7 @@
 #include <fstream>
 #include <sstream>
 
-#include "digital_sim.h"
+#include "vams/dig/kernel.h"
 
 namespace vams::dig {
 
@@ -21,7 +21,7 @@ struct FileSource final : sim::CharSource {
 }  // namespace
 
 // $readmemb / $readmemh (17.2.8): file, memory [, start [, finish]].
-void Sim::readmem(const Instr& in, bool hex) {
+void Kernel::readmem(const Instr& in, bool hex) {
   uint32_t n = extra[in.b];
   auto arg = [&](uint32_t i) { return extra[in.b + 1 + i]; };
   auto present = [&](uint32_t i) { return i < n && exprs[arg(i)].op != EOp::Empty; };
@@ -57,7 +57,7 @@ void Sim::readmem(const Instr& in, bool hex) {
   std::vector<sim::ReadmemItem> items;
   std::string why = sim::parseReadmem(text, hex, o.width, items);
   struct Report {   // a malformed file is reported once the words before the error are loaded
-    Sim& s;
+    Kernel& s;
     const Instr& in;
     std::string text;
     ~Report() {
@@ -103,7 +103,7 @@ void Sim::readmem(const Instr& in, bool hex) {
 }
 
 // $fgetc, $ungetc, $fgets, $fscanf, $sscanf, $fread, $ftell, $fseek, $rewind, $feof, $ferror.
-Value Sim::fileFunction(const Expr& e) {
+Value Kernel::fileFunction(const Expr& e) {
   Sys id = static_cast<Sys>(e.a);
   uint32_t n = extra[e.b];
   auto arg = [&](uint32_t i) { return extra[e.b + 1 + i]; };

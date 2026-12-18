@@ -2465,6 +2465,7 @@ Sim::~Sim() {
 
 void Sim::vpiCreate() {
   vpi = new VpiHost(*this);
+  vpiOn = true;
   fio.vpiChannels = true;
   fio.toStdout = [](std::string_view text) { std::fwrite(text.data(), 1, text.size(), stdout); };
   vpi->userInfo.resize(Vpi::get().systfs().size());

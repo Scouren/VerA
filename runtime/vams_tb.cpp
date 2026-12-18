@@ -301,23 +301,18 @@ int runMixedDesign(const vams_testbench* tb, const vams_model* m, const Testbenc
   CompiledDevice device(m, tb);
   CompiledCells cells(device, mx->memory_cells);
   MixedLinks links;
-  std::vector<uint32_t> objs(mx->link_obj, mx->link_obj + mx->num_links);
-  for (uint32_t i = 0; i < mx->num_links; ++i) {
-    MixedLinks::Link l{mx->link_cell[i], i};
-    switch (mx->link_kind[i]) {
-      case 0: links.inputs.push_back(l); break;
-      case 1: links.flags.push_back(l); break;
-      case 2: links.outputs.push_back(l); break;
-      case 3: links.probes.push_back(l); break;
-      default: links.events.push_back(l); break;
-    }
-  }
   void* session = mx->session_new(mx->program);
+  if (!mx->links(session, &links)) {
+    char* diags = mx->session_end(session);
+    std::free(diags);
+    err += "vamsc program: the design image is damaged\n";
+    return 70;
+  }
   MixedOptions mo;
   static_cast<RunOptions&>(mo) = ro;
   bool failed = false;
   mo.makeDigital = [&]() -> std::unique_ptr<DigitalHalf> {
-    auto* h = static_cast<DigitalHalf*>(mx->half_new(session, objs.data(), static_cast<uint32_t>(objs.size()), &out));
+    auto* h = static_cast<DigitalHalf*>(mx->half_new(session, &out));
     if (!h) failed = true;
     return std::unique_ptr<DigitalHalf>(h);
   };

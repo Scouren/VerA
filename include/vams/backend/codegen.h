@@ -165,8 +165,7 @@ struct TestbenchEmbed {
   // the object that defines `vd_mixed_program` (src/backend/digital_exe.cpp).
   struct Mixed {
     bool present = false;
-    uint32_t memoryCells = 0;
-    std::vector<uint32_t> kind, cell, obj;
+    uint32_t memoryCells = 0;   // the links themselves are in the digital half's image
   } mixed;
 };
 // The table of all models (vams_models, vams_model_count) and, for executables, vams_top

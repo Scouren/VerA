@@ -496,12 +496,10 @@ typedef struct vams_digital {
 
 typedef struct vams_mixed {
   const void* program;          /* the digital half: a vd_program */
-  uint32_t num_links, memory_cells;
-  const uint32_t* link_kind;    /* 0 a D2A value, 1 a D2A event flag, 2 an A2D value, 3 an A2D probe, 4 an A2D event */
-  const uint32_t* link_cell;    /* the analog memory cell */
-  const uint32_t* link_obj;     /* the digital declaration */
+  uint32_t memory_cells, reserved;
   void* (*session_new)(const void* program);
-  void* (*half_new)(void* session, const uint32_t* objs, uint32_t n, void* out);   /* a vams::DigitalHalf (sim/mixed.h) printing into the std::string *out, or null */
+  int (*links)(void* session, void* links);                              /* fills a vams::MixedLinks (sim/mixed.h): the links the compiler planned; 0: none */
+  void* (*half_new)(void* session, void* out);                           /* a vams::DigitalHalf (sim/mixed.h) printing into the std::string *out, or null */
   char* (*session_end)(void* session);                                   /* the digital half's diagnostics (malloc'd) */
 } vams_mixed;
 

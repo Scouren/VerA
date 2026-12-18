@@ -108,6 +108,7 @@ class AmirMachine {
   // previous pass over the body, and its derivative (see eval).
   struct Probe {
     uint32_t pos, neg;
+    uint32_t key = kNone32;   // a keyed branch (AmirModule::keyed), else the branch of the nets
     double value = 0.0;
     std::vector<double> tangent;
   };

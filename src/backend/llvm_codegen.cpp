@@ -458,6 +458,8 @@ class KernelFn {
       // Interpreter-only ops: compileModels refuses a module that has one (amirKernelGap).
       case AOp::FlowUnknown:
       case AOp::FlowProbe:
+      case AOp::ContribKeyed:
+      case AOp::FlowProbeKeyed:
       case AOp::CallN:
       case AOp::CallOp:
       case AOp::Load:

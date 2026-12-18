@@ -59,6 +59,8 @@ AOP(JacReact,         "jac_react",         R, N, V, Effect)  // ... reactive par
 // kernels of the back end do not compile yet (amirKernelGap names the first one found):
 AOP(FlowUnknown,      "flow",              F, X, X, Pure)    // the flow of a branch that is an unknown of the system (AmirModule::flows)
 AOP(FlowProbe,        "flow_probe",        N, N, X, Pure)    // I(pos, neg) of a flow source: everything contributed to the branch in this evaluation
+AOP(ContribKeyed,     "contrib_keyed",     U, U, V, Effect)  // a contribution to keyed branch A (AmirModule::keyed): B = 1 flow, 0 potential; C = value
+AOP(FlowProbeKeyed,   "flow_probe_keyed",  U, X, X, Pure)    // the flow of keyed branch A, a flow source: everything contributed to it in this evaluation
 AOP(CallN,            "calln",             B, O, X, Value)   // a built-in of any arity over an argument list (class MathN, SysFunc, Noise); Value: $simparam can fail, so a call is never removed
 AOP(CallOp,           "callop",            B, O, S, Value)   // an analog operator or event function with its state slot: idt, transition, cross, ...
 AOP(Load,             "load",              M, O, X, Value)   // a memory variable (AmirModule::memory), optionally indexed

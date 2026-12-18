@@ -146,6 +146,8 @@ std::string cfgKernelGap(const AmirModule& m, bool skipSysTasks) {
       case AOp::Store:
         if (m.memory[inst.a].type == Type::String) return "a string variable that keeps its value from one point to the next";
         break;
+      case AOp::ContribKeyed:
+      case AOp::FlowProbeKeyed: return "several branches over one pair of nets (LRM 3.12)";
 
       default:
         // Strings are compiled as (pointer, length) values where they come from a
@@ -542,6 +544,8 @@ struct CfgDeps {
       case AOp::ParamIn:      // set-up code only (AmirModule::setup), never in a main body
       case AOp::ParamSet:
       case AOp::ParamCheck:
+      case AOp::ContribKeyed:     // refused by cfgKernelGap
+      case AOp::FlowProbeKeyed:
       case AOp::Count_:
       case AOp::None_: return false;
     }
@@ -1644,6 +1648,8 @@ class CfgFn {
         LLVMSetAlignment(LLVMBuildStore(b, bad, bytes(refused_, in.a)), 1);
         return;
       }
+      case AOp::ContribKeyed:     // refused by cfgKernelGap
+      case AOp::FlowProbeKeyed: return fail("several branches over one pair of nets");
       case AOp::Count_:
       case AOp::None_: return;
     }

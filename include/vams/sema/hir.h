@@ -202,6 +202,14 @@ struct HModule {
   std::vector<HInstance> instances;
   std::vector<HProcess> processes;
   std::vector<HFunction> functions;
+  // Potential and Flow expressions written on a named branch (`I(br)`): expression id ->
+  // index into branches. An access on nets (`I(a, b)`) is the unnamed branch of the pair.
+  std::vector<std::pair<uint32_t, uint32_t>> accessBranch;
+  uint32_t branchOf(HExprId e) const {
+    for (const auto& [x, br] : accessBranch)
+      if (x == e.v) return br;
+    return kNone32;
+  }
 
   // Expressions and statements are SoA tables; the last column of each is the source
   // map (the AST node it came from), read only when a diagnostic needs a location.

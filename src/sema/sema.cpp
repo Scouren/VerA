@@ -182,6 +182,7 @@ class Analyzer {
     bool ok = false;
     std::vector<HExprId> elems;
     std::vector<uint32_t> shape;
+    Type arrayType = Type::Error;   // the element type of a named array (a pattern has none)
   };
   static std::vector<uint32_t> shapeOf(const std::vector<HDim>& dims) {
     std::vector<uint32_t> s;
@@ -262,6 +263,7 @@ class Analyzer {
           const HParam& p = m_.params[e->index];
           out.elems = p.elems;
           out.shape = shapeOf(p.dims);
+          out.arrayType = p.type;
           out.ok = true;
           return out;
         }
@@ -278,6 +280,7 @@ class Analyzer {
           v.read = true;
           for (uint32_t k = 0; k < v.count; ++k) out.elems.push_back(add(HOp::VarIndex, v.type, e->index, cellIndexExpr(v, k, n).v, n));
           out.shape = shapeOf(v.dims);
+          out.arrayType = v.type;
           out.ok = true;
           return out;
         }
@@ -311,6 +314,10 @@ class Analyzer {
       arrayError(where, what + " has " + std::to_string(want) + " element(s)" + (shape.size() > 1 ? " (" + shapeText(shape) + ")" : "") + ", but the value has " +
                             std::to_string(a.elems.size()) + (a.shape.size() > 1 ? " (" + shapeText(a.shape) + ")" : ""),
                  "one value is needed for every element");
+      return false;
+    }
+    if (a.arrayType != Type::Error && t != Type::Error && a.arrayType != t) {   // LRM 5.7: array assignment needs equal element types
+      arrayError(where, what + " has " + std::string(typeName(t)) + " elements, but the array assigned to it has " + std::string(typeName(a.arrayType)) + " elements", "the element types differ");
       return false;
     }
     bool ok = true;
@@ -356,7 +363,13 @@ class Analyzer {
     std::vector<HExprId> idx;
     bool bad = false;
     for (NodeId in : idxNodes) {
-      HExprId e = toInt(expr(in, c));
+      HExprId raw = expr(in, c);
+      ConstValue cv;
+      if (!isError(raw) && isConstant(raw) && m_.type(raw) == Type::Real && (!constValue(raw, cv) || !std::isfinite(cv.r))) {
+        if (!isError(raw) && cv.type == Type::Real) arrayError(in, "the index of array `" + str(v.name) + "` is not a finite number", "an index must be finite");
+        return errorExpr(n);
+      }
+      HExprId e = toInt(raw);
       bad = bad || isError(e);
       idx.push_back(e);
     }
@@ -372,7 +385,13 @@ class Analyzer {
     bool bad = false, allConst = true;
     int64_t flat = 0;
     for (size_t k = 0; k < idxNodes.size(); ++k) {
-      HExprId e = toInt(expr(idxNodes[k], c));
+      HExprId raw = expr(idxNodes[k], c);
+      ConstValue cv;
+      if (!isError(raw) && isConstant(raw) && m_.type(raw) == Type::Real && (!constValue(raw, cv) || !std::isfinite(cv.r))) {
+        if (cv.type == Type::Real) arrayError(idxNodes[k], "the index of parameter array `" + str(p.name) + "` is not a finite number", "an index must be finite");
+        return errorExpr(n);
+      }
+      HExprId e = toInt(raw);
       bad = bad || isError(e);
       idx.push_back(e);
       if (bad) continue;
@@ -1372,6 +1391,7 @@ class Analyzer {
           continue;
         }
         vecs[i - 1] = arrayValue(an, inner);
+        vecs[i - 1].arrayType = Type::Error;   // coefficients of any numeric type
         if (!fitArray(vecs[i - 1], Type::Real, {static_cast<uint32_t>(vecs[i - 1].elems.size())}, an, std::string("argument ") + std::to_string(i + 1) + " of `" + std::string(bi.spelling) + "`") ||
             vecs[i - 1].shape.size() != 1) {
           if (vecs[i - 1].ok && vecs[i - 1].shape.size() != 1) arrayError(an, "a coefficient vector has one dimension", "not a vector");
@@ -1597,7 +1617,7 @@ class Analyzer {
       else c_.diags.report(DiagId::SemaWrongContext, span(n)).arg("a branch access").arg("a digital process").label("only meaningful in an `analog` block");
       return errorExpr(n);
     }
-    uint32_t pos = kNone32, neg = kNone32;
+    uint32_t pos = kNone32, neg = kNone32, namedBranch = kNone32;
     bool ok = args.size() == 1 || args.size() == 2;
     for (size_t i = 0; ok && i < args.size(); ++i) {
       NodeId a(args[i]);
@@ -1614,6 +1634,7 @@ class Analyzer {
       if (e->kind == Entity::Branch && args.size() == 1) {
         pos = m_.branches[e->index].pos.v;
         neg = m_.branches[e->index].neg.v;
+        namedBranch = e->index;
       } else if (e->kind == Entity::Net) {
         (i == 0 ? pos : neg) = e->index;
       } else {
@@ -1647,8 +1668,11 @@ class Analyzer {
     InternPool::DisciplineKey dk = c_.pool.discipline(disc);
     Symbol potAccess = dk.potential.valid() ? c_.pool.nature(dk.potential).access : Symbol();
     Symbol flowAccess = dk.flow.valid() ? c_.pool.nature(dk.flow).access : Symbol();
-    if (callee == potAccess) return add(HOp::Potential, Type::Real, pos, neg, n);
-    if (callee == flowAccess) return add(HOp::Flow, Type::Real, pos, neg, n);
+    if (callee == potAccess || callee == flowAccess) {
+      HExprId access = add(callee == potAccess ? HOp::Potential : HOp::Flow, Type::Real, pos, neg, n);
+      if (namedBranch != kNone32) m_.accessBranch.emplace_back(access.v, namedBranch);
+      return access;
+    }
     c_.diags.report(DiagId::SemaNotAccessFunction, DiagSpan::token(tok)).arg(text(tok)).arg(str(dk.name)).label("not defined by this discipline")
         .help("discipline `" + str(dk.name) + "` provides `" + str(potAccess) + "` (potential) and `" + str(flowAccess) + "` (flow)");
     return errorExpr(n);

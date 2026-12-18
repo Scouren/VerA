@@ -30,6 +30,10 @@ struct Evaluator {
       case HOp::ParamRef:
         if (m.a(e) >= params.size() || params[m.a(e)].type == Type::Error) return poisoned();
         return params[m.a(e)];
+      case HOp::IntImm:
+        return ConstValue::integer(static_cast<int32_t>(m.a(e)));
+      case HOp::VarIndex:
+      case HOp::UserCall:
       case HOp::VarRef:
       case HOp::SignalRef:
       case HOp::NetRef:

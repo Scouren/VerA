@@ -1,0 +1,29 @@
+//@ args: --passes=none
+//@ dump: amir
+// A loop is a back edge to its header block. Every variable the body assigns lives in
+// memory (`load` / `store`), so no value flows around the back edge and there is no phi.
+`include "disciplines.vams"
+module m(a, b);
+  inout a, b;
+  electrical a, b;
+  real acc;
+  integer i;
+  analog begin
+    acc = 0.0;
+    for (i = 0; i < 3; i = i + 1) acc = acc + V(a, b);
+    I(a, b) <+ acc;
+  end
+endmodule
+// CHECK: store $acc, %[[#]]
+// CHECK: store $i, %[[#]]
+// CHECK-NEXT: br b1
+// CHECK: b1:  ; preds: b0, b2
+// CHECK: %[[#]] = load $i
+// CHECK: condbr %[[#]], b2, b3
+// CHECK: b2:  ; preds: b1
+// CHECK: store $acc, %[[#]]
+// CHECK: store $i, %[[#]]
+// CHECK-NEXT: br b1
+// CHECK: b3:  ; preds: b1
+// CHECK: %[[#]] = load $acc
+// CHECK-NEXT: contrib_flow a, b, %[[#]]

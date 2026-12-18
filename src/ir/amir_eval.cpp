@@ -58,6 +58,8 @@ void AmirMachine::reset() {
   qAccepted_.assign(m_.numStates, 0.0);
   qValid_.assign(m_.numStates, 0);
   memAccepted_.assign(m_.memoryCells(), 0.0);
+  for (const AmirModule::MemoryVar& mv : m_.memory)
+    for (size_t k = 0; k < mv.init.size() && k < mv.count; ++k) memAccepted_[mv.first + k] = mv.init[k];
   mem_ = memAccepted_;
   ops_.assign(m_.numStates, OpState{});
   opsNext_ = ops_;

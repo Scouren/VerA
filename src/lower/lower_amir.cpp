@@ -106,7 +106,13 @@ struct Lowering {
         if (type == Type::String) return unimplemented(h.nodeOf(e), "a string parameter in analog code");
         return b.value(AOp::Param, type, h.a(e), kNone32, kNone32, origin);
       case HOp::VarRef:
-        return vars[h.a(e)];
+        return readVar(h.a(e), kNone32, origin);
+      case HOp::IntImm:
+        return b.constant(static_cast<double>(static_cast<int32_t>(h.a(e))), Type::Integer);
+      case HOp::VarIndex:
+        return readVar(h.a(e), cellIndex(h.a(e), expr(HExprId(h.b(e))), origin), origin);
+      case HOp::UserCall:
+        return inlineCall(e);
       case HOp::Potential:
         return b.value(AOp::Potential, Type::Real, h.a(e), h.b(e), kNone32, origin);
       case HOp::Flow: {
@@ -210,8 +216,10 @@ struct Lowering {
           readsOf(HExprId(h.a(e)), assigned);
           readsOf(HExprId(h.extra[h.b(e)]), assigned);
           readsOf(HExprId(h.extra[h.b(e) + 1]), assigned);
-        } else if (h.op(e) == HOp::Call) {
+        } else if (h.op(e) == HOp::Call || h.op(e) == HOp::UserCall) {
           for (uint32_t i = 0; i < h.extra[h.b(e)]; ++i) readsOf(HExprId(h.extra[h.b(e) + 1 + i]), assigned);
+        } else if (h.op(e) == HOp::VarIndex) {
+          readsOf(HExprId(h.b(e)), assigned);
         }
         return;
     }
@@ -230,6 +238,18 @@ struct Lowering {
         readsOf(HExprId(bb), assigned);
         assigned[a] = 1;
         break;
+      case HStmtKind::AssignIndex:
+        readsOf(HExprId(bb), assigned);
+        readsOf(HExprId(c), assigned);
+        break;
+      case HStmtKind::While: {   // the body may not run at all
+        readsOf(HExprId(a), assigned);
+        std::vector<uint8_t> body = assigned;
+        scanAssignments(HStmtId(bb), body);
+        // What the body reads on a later turn may be what an earlier turn assigned: those
+        // variables are in memory anyway (markLoopAssignments).
+        break;
+      }
       case HStmtKind::Contribute:
         readsOf(HExprId(bb), assigned);
         break;
@@ -253,17 +273,143 @@ struct Lowering {
     }
   }
   std::vector<uint32_t> memoryOf;   // per variable: its AmirModule::memory entry, or kNone32
+  // Variables that are read and written through memory at every use, instead of being an
+  // SSA value: arrays, variables a loop assigns (so that a loop needs no phi), and the
+  // variables of a function while a call of it is being inlined.
+  std::vector<uint8_t> inMemory;
+  unsigned loopDepth = 0;
+  unsigned inlineDepth = 0;
+
+  void markLoopAssignments(HStmtId s, bool inLoop) {
+    uint32_t a = h.stmts.at<HModule::SA>(s.v), bb = h.stmts.at<HModule::SB>(s.v), c = h.stmts.at<HModule::SC>(s.v);
+    switch (h.stmts.at<HModule::SKind>(s.v)) {
+      case HStmtKind::Block:
+        for (uint32_t i = 0; i < h.extra[a]; ++i) markLoopAssignments(HStmtId(h.extra[a + 1 + i]), inLoop);
+        break;
+      case HStmtKind::Assign:
+        if (inLoop) inMemory[a] = 1;
+        outputsOf(HExprId(bb), inLoop);
+        break;
+      case HStmtKind::If:
+        markLoopAssignments(HStmtId(bb), inLoop);
+        if (c != kNone32) markLoopAssignments(HStmtId(c), inLoop);
+        break;
+      case HStmtKind::Event:
+        markLoopAssignments(HStmtId(bb), inLoop);
+        break;
+      case HStmtKind::While:
+        markLoopAssignments(HStmtId(bb), true);
+        break;
+      default:
+        break;
+    }
+  }
+  // A call inside a loop assigns its `output` arguments there.
+  void outputsOf(HExprId e, bool inLoop) {
+    if (!inLoop || !e.valid() || h.op(e) != HOp::UserCall) return;
+    const HFunction& f = h.functions[h.a(e)];
+    for (uint32_t i = 0; i < f.args.size(); ++i) {
+      HExprId actual(h.extra[h.b(e) + 1 + i]);
+      if (f.args[i].dir != PortDir::Input && h.op(actual) == HOp::VarRef) inMemory[h.a(actual)] = 1;
+    }
+  }
+
+  uint32_t addMemory(uint32_t v) {
+    AmirModule::MemoryVar mv{h.vars[v].name, h.vars[v].type, out.memoryCells(), h.vars[v].count, {}};
+    const ConstValue& init = h.vars[v].init;
+    if (init.type == Type::String) mv.init.assign(mv.count, static_cast<double>(internString(strings.str(init.s))));
+    else if (init.isNumeric()) mv.init.assign(mv.count, init.asReal());
+    out.memory.push_back(std::move(mv));
+    return static_cast<uint32_t>(out.memory.size() - 1);
+  }
+  uint32_t internString(std::string_view text) {
+    for (uint32_t i = 0; i < out.strings.size(); ++i)
+      if (out.strings[i] == text) return i;
+    out.strings.emplace_back(text);
+    return static_cast<uint32_t>(out.strings.size() - 1);
+  }
+
   void placeVariables() {
     persistent.assign(h.vars.size(), 0);
+    inMemory.assign(h.vars.size(), 0);
     std::vector<uint8_t> assigned(h.vars.size(), 0);
     for (const HProcess& p : h.processes)
-      if (p.kind == ProcessKind::Analog) scanAssignments(p.body, assigned);
+      if (p.kind == ProcessKind::Analog) {
+        scanAssignments(p.body, assigned);
+        markLoopAssignments(p.body, false);
+      }
     memoryOf.assign(h.vars.size(), kNone32);
     for (uint32_t v = 0; v < h.vars.size(); ++v) {
-      if (!persistent[v]) continue;
-      memoryOf[v] = static_cast<uint32_t>(out.memory.size());
-      out.memory.push_back(AmirModule::MemoryVar{h.vars[v].name, h.vars[v].type, out.memoryCells(), 1});
+      if (h.vars[v].function != kNone32) continue;   // placed per call, when the call is inlined
+      if (h.vars[v].isArray) inMemory[v] = 1;
+      if (!persistent[v] && !inMemory[v]) continue;
+      memoryOf[v] = addMemory(v);
     }
+  }
+
+  // The cell of an array element: the index as the source writes it, mapped to 0..count-1.
+  uint32_t cellIndex(uint32_t var, uint32_t index, uint32_t origin) {
+    const HVar& hv = h.vars[var];
+    uint32_t left = b.constant(static_cast<double>(hv.left), Type::Integer);
+    return hv.descending ? b.value(AOp::Sub, Type::Integer, left, index, kNone32, origin) : b.value(AOp::Sub, Type::Integer, index, left, kNone32, origin);
+  }
+  uint32_t readVar(uint32_t var, uint32_t index, uint32_t origin) {
+    if (inMemory[var] && memoryOf[var] != kNone32) return b.value(AOp::Load, h.vars[var].type, memoryOf[var], index, kNone32, origin);
+    return vars[var];
+  }
+  void writeVar(uint32_t var, uint32_t index, uint32_t value, uint32_t origin) {
+    if (inMemory[var] && memoryOf[var] != kNone32) b.effect(AOp::Store, memoryOf[var], index, value, origin);
+    else assign(var, value);
+  }
+
+  // A call of an analog function, inlined: fresh storage for the function's variables
+  // (they start at zero on every call, LRM 4.7.1), the arguments copied in, the body, the
+  // `output` and `inout` arguments copied back, and the result read.
+  uint32_t inlineCall(HExprId call) {
+    const HFunction& f = h.functions[h.a(call)];
+    uint32_t origin = h.nodeOf(call).v;
+    if (inlineDepth > 64) return unimplemented(h.nodeOf(call), "a chain of more than 64 nested analog function calls");
+    uint32_t x = h.b(call);
+    // Arguments are evaluated in the caller's frame, before the callee's storage exists.
+    std::vector<uint32_t> actual(f.args.size(), kNone32), actualIndex(f.args.size(), kNone32);
+    for (uint32_t i = 0; i < f.args.size(); ++i) {
+      HExprId a(h.extra[x + 1 + i]);
+      if (f.args[i].dir != PortDir::Input && h.op(a) == HOp::VarIndex) actualIndex[i] = cellIndex(h.a(a), expr(HExprId(h.b(a))), origin);
+      if (f.args[i].dir == PortDir::Input) actual[i] = expr(a);
+      else if (f.args[i].dir == PortDir::Inout) actual[i] = readVar(h.a(a), actualIndex[i], origin);
+    }
+    std::vector<uint32_t> savedSlot(f.numVars), savedMem(f.numVars);
+    for (uint32_t k = 0; k < f.numVars; ++k) {
+      uint32_t v = f.firstVar + k;
+      savedSlot[k] = memoryOf[v];
+      savedMem[k] = inMemory[v];
+      memoryOf[v] = addMemory(v);
+      inMemory[v] = 1;
+      // Not static: every call starts from zero (or the declared initial value).
+      const AmirModule::MemoryVar& mv = out.memory[memoryOf[v]];
+      for (uint32_t cell = 0; cell < mv.count; ++cell) {
+        double init = mv.init.empty() ? 0.0 : mv.init[cell];
+        uint32_t value = h.vars[v].type == Type::String ? b.stringConstant(mv.init.empty() ? std::string_view() : std::string_view(out.strings[static_cast<size_t>(init)]))
+                                                       : b.constant(init, h.vars[v].type);
+        b.effect(AOp::Store, memoryOf[v], mv.count > 1 ? b.constant(static_cast<double>(cell), Type::Integer) : kNone32, value, origin);
+      }
+    }
+    for (uint32_t i = 0; i < f.args.size(); ++i)
+      if (actual[i] != kNone32) writeVar(f.args[i].var, kNone32, actual[i], origin);
+    ++inlineDepth;
+    if (f.body.valid()) stmt(f.body);
+    --inlineDepth;
+    uint32_t result = readVar(f.result, kNone32, origin);
+    std::vector<uint32_t> outputs(f.args.size(), kNone32);
+    for (uint32_t i = 0; i < f.args.size(); ++i)
+      if (f.args[i].dir != PortDir::Input) outputs[i] = readVar(f.args[i].var, kNone32, origin);
+    for (uint32_t k = 0; k < f.numVars; ++k) {
+      memoryOf[f.firstVar + k] = savedSlot[k];
+      inMemory[f.firstVar + k] = static_cast<uint8_t>(savedMem[k]);
+    }
+    for (uint32_t i = 0; i < f.args.size(); ++i)
+      if (outputs[i] != kNone32) writeVar(h.a(HExprId(h.extra[x + 1 + i])), actualIndex[i], outputs[i], origin);
+    return result;
   }
 
   // The argument list of a call: `arg` cells chained back to front, evaluated front to
@@ -439,7 +585,36 @@ struct Lowering {
         break;
       case HStmtKind::Assign: {
         uint32_t value = expr(HExprId(bb));
-        assign(a, value);
+        writeVar(a, kNone32, value, origin);
+        break;
+      }
+      case HStmtKind::AssignIndex: {
+        uint32_t index = cellIndex(a, expr(HExprId(c)), origin);
+        uint32_t value = expr(HExprId(bb));
+        writeVar(a, index, value, origin);
+        break;
+      }
+      case HStmtKind::While: {
+        // pre: br H     H: cond; condbr cond, B, X     B: body; br H     X:
+        // Every variable the body assigns lives in memory (placeVariables), so no value
+        // flows around the back edge and the loop needs no phi.
+        uint32_t pre = b.currentBlock();
+        uint32_t enter = b.effect(AOp::Br, 0, kNone32, kNone32, origin);
+        uint32_t header = b.startBlock(pre, kNone32);
+        b.inst(enter).a = header;
+        uint32_t cond = expr(HExprId(a));
+        uint32_t headerEnd = b.currentBlock();
+        uint32_t br = b.effect(AOp::CondBr, cond, 0, 0, origin);
+        uint32_t bodyBlock = b.startBlock(headerEnd);
+        b.inst(br).b = bodyBlock;
+        ++loopDepth;
+        stmt(HStmtId(bb));
+        --loopDepth;
+        uint32_t latch = b.currentBlock();
+        b.effect(AOp::Br, header, kNone32, kNone32, origin);
+        out.body.blocks[header].pred[1] = latch;
+        uint32_t exit = b.startBlock(headerEnd);
+        b.inst(br).c = exit;
         break;
       }
       case HStmtKind::Contribute: {
@@ -494,16 +669,16 @@ void lowerModuleToAmir(const HModule& h, const Ast& ast, const InternPool& pool,
   }
   // Lowering emits what the source says; the `simplify` pass cleans up. That keeps
   // `--passes=none --dump=amir` an honest picture of the lowering.
-  Lowering l{h, ast, pool, strings, diags, out, AmirBuilder(out, false), {}, {}, {}, 0, {}, {}};
+  Lowering l{h, ast, pool, strings, diags, out, AmirBuilder(out, false), {}, {}, {}, 0, {}, {}, {}, 0, 0};
   l.classifyBranches();
   l.placeVariables();
   l.vars.assign(h.vars.size(), l.b.zero());   // a variable that is always assigned before it is read needs no storage
   for (uint32_t v = 0; v < h.vars.size(); ++v)
-    if (l.memoryOf[v] != kNone32) l.vars[v] = l.b.value(AOp::Load, h.vars[v].type, l.memoryOf[v]);
+    if (l.memoryOf[v] != kNone32 && !l.inMemory[v]) l.vars[v] = l.b.value(AOp::Load, h.vars[v].type, l.memoryOf[v]);
   for (const HProcess& p : h.processes)
     if (p.kind == ProcessKind::Analog) l.stmt(p.body);
   for (uint32_t v = 0; v < h.vars.size(); ++v)
-    if (l.memoryOf[v] != kNone32) l.b.effect(AOp::Store, l.memoryOf[v], kNone32, l.vars[v]);
+    if (l.memoryOf[v] != kNone32 && !l.inMemory[v]) l.b.effect(AOp::Store, l.memoryOf[v], kNone32, l.vars[v]);
   l.b.effect(AOp::Ret);
 }
 

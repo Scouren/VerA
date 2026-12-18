@@ -80,6 +80,9 @@ DIAG(SemaEventContext,          "VA0610", Error,   "sema",  "", "event function 
 DIAG(SemaEventExpr,             "VA0611", Error,   "sema",  "", "this expression is not an analog event")
 DIAG(SemaEventNested,           "VA0612", Error,   "sema",  "", "an event control statement cannot be inside another event control statement")
 DIAG(SemaEventConditional,      "VA0613", Error,   "sema",  "", "an event control statement cannot be executed conditionally")
+DIAG(SemaFunctionScope,         "VA0614", Error,   "sema",  "", "an analog function cannot use {0} `{1}`")
+DIAG(SemaCaseDefault,           "VA0615", Error,   "sema",  "", "a case statement can have only one `default`")
+DIAG(SemaArrayBounds,           "VA0616", Error,   "sema",  "", "invalid bounds for array `{0}`: {1}")
 DIAG(SemaNameArgument,          "VA0620", Error,   "sema",  "", "`{0}` takes the name of {1}")
 DIAG(SemaAccessArgument,        "VA0621", Error,   "sema",  "", "argument {1} of `{0}` must be an access function such as `V(a)` or `I(a,b)`")
 

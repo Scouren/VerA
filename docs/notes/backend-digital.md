@@ -13,8 +13,62 @@ generate_implicit_region_unsupported,generate_loop_count_parameter_override}.va`
 Limit: a structural parameter is fixed when the program is built; `./model --param` cannot
 change which generate arm exists.
 
+## M2: Verilog compiled to a native program (`vamsc --emit=exe design.v`)
+
+The program prints what `vamsc --run design.v` prints: the transcript on standard
+output, then the diagnostics (the compiler's warnings and the run's errors, sorted and
+rendered as `--run` renders them) on standard error, with the same exit status.
+
+    vamsc design.v --emit=exe -o design && ./design +plusarg=1
+
+### How
+
+    parse -> dig::Sim::elaborate (src/run: every compile-time check; statements bound as
+             instructions, lvalues, drivers, primitives, switches, paths, timing checks)
+          -> the image (runtime/vams_dig.h `Image`, serialized into the program)
+          -> machine code (src/backend/digital_codegen.cpp) -> link with libvamsdig.a, libvamssim.a
+
+| Piece | File | What |
+|---|---|---|
+| driver | `src/backend/digital_exe.cpp` | `buildDigitalExecutable`: elaboration, the image (dig:: structures copied field by field; what the run reads of the syntax resolved: string literals, `$printtimescale` names, `$dumpfile` text, timing check names; every run-time diagnostic pre-rendered per syntax node with its message left as a mark) |
+| code | `src/backend/digital_codegen.cpp` | one state machine per body (process, task, function): a block per instruction, entered through a switch on `Thread::pc`; one function per continuous assignment and per event-control expression |
+| run time | `runtime/vams_dig*.cpp` (`libvamsdig.a`) | the reference simulator's kernel, system tasks, assign/force, switches, specify, dumps without the syntax tree (`vd::Rt`, an `elab::ExprEval` over the program's storage) |
+| image | `runtime/vams_dig_image.cpp` | one description of every structure serves writing (compiler) and reading (program) |
+
+Storage: one `LogicVec` cell per element of every static vector declaration (`vals`) and
+one double per real element (`reals`), at slots the compiler assigns in elaboration order
+(an instance's declarations next to each other); automatic declarations live in frames.
+
+Compiled: jumps, conditional jumps, `case`/`casez`/`casex`, blocking assignments (a
+whole static variable of at most 64 bits is written by the code itself: compare, store,
+`vd_changed`), continuous assignments, event-control expressions; expressions of at most
+64 bits on two 64-bit planes with every operator of clause 5 as `lv::` defines it
+(four-state; a value without x/z takes the same instructions plus one test). The kernel
+(`vd_step` = `Sim::step`, `vd_eval` = `ExprEval`) takes the other instructions (timing
+controls, task calls, system tasks, fork, disable, non-blocking assignments, force) and
+the other expressions (wider than 64 bits, reals, calls, system functions, memories,
+automatic variables): one implementation with `vamsc --run`.
+
+`--cycle-model` keeps the old two-state cycle model of DMIR (`--emit=exe` with inputs per
+step on the command line): `tools/rtlil_check.py` co-simulates RTLIL against it, since
+RTLIL follows DMIR's two-state semantics.
+
+### Tests and score
+
+* `tests/backend/digital_*.v` (`//@ check: run`): six designs with testbenches; their
+  goldens are `vamsc --run`'s transcripts (checked equal by hand).
+* `python3 tools/conformance/run.py --filter verilog/ --via=exe` builds and runs a program
+  per fixture. Score: **1074 pass, the interpreter's 1074** (`--via=run`), no fixture
+  differs in verdict. Every one of the 783 Verilog fixtures that `--run` runs (status other
+  than 1) gives byte-identical stdout, stderr and status through the program.
+
 ## Hooks in other tracks' files
 
 | File | Hook |
 |---|---|
 | `src/hier/flatten.cpp` | `addTestbenchOverrides` also for `--emit=exe` |
+| `src/driver/compilation.cpp` | `--emit=exe` of Verilog -> `buildDigitalExecutable` (unless `--cycle-model`) |
+| `src/driver/options.cpp` | `--cycle-model` (sets `CodegenOptions::cycleModel`) |
+| `CMakeLists.txt` | `vamsdig` library; `runtime/vams_dig_image.cpp` also in `vams` |
+| `tools/rtlil_check.py` | builds the co-simulation model with `--cycle-model` |
+| `src/run/digital_sim.h` (read only) | the back end reads `dig::Sim`'s bound structures after `elaborate()`: a change there needs the copy in `runtime/vams_dig.h` and `conv` in `digital_exe.cpp` |

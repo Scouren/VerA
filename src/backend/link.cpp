@@ -135,3 +135,49 @@ std::expected<void, std::string> linkOutput(EmitKind kind, std::span<const std::
 }
 
 }  // namespace vams
+
+#include "digital_gen.h"
+
+namespace vams::be {
+// A compiled digital design: its object, the run time of compiled digital Verilog
+// (libvamsdig.a, which provides `vams_dig_main`; the object has `main`), vamssim, C++.
+std::expected<void, std::string> linkDigitalProgram(std::span<const std::string> objects, const std::string& output, const CodegenOptions& options,
+                                                    const TargetInfo&) {
+  std::string pattern = (fs::temp_directory_path() / "vamsc-XXXXXX").string();
+  if (!mkdtemp(pattern.data())) return std::unexpected("cannot create a temporary directory in " + fs::temp_directory_path().string());
+  fs::path dir = pattern;
+  struct Cleanup {
+    fs::path dir;
+    ~Cleanup() {
+      std::error_code ignored;
+      fs::remove_all(dir, ignored);
+    }
+  } cleanup{dir};
+  std::vector<std::string> args{options.linker, "-o", output};
+  for (size_t i = 0; i < objects.size(); ++i) {
+    fs::path file = dir / std::format("unit{}.o", i);
+    std::ofstream out(file, std::ios::binary);
+    out.write(objects[i].data(), static_cast<std::streamsize>(objects[i].size()));
+    if (!out) return std::unexpected("cannot write " + file.string());
+    args.push_back(file.string());
+  }
+  std::string runtime = options.runtimeDir;
+  if (const char* env = std::getenv("VAMSC_RUNTIME_DIR")) runtime = env;
+#ifdef VAMS_RUNTIME_DIR
+  if (runtime.empty()) runtime = VAMS_RUNTIME_DIR;
+#endif
+  for (const char* name : {"libvamsdig.a", "libvamssim.a"}) {
+    fs::path lib = fs::path(runtime) / name;
+    if (!fs::exists(lib)) return std::unexpected("cannot find the runtime library `" + lib.string() + "` (set --runtime-dir or $VAMSC_RUNTIME_DIR)");
+    args.push_back(lib.string());
+  }
+  args.insert(args.end(), {"-lstdc++", "-lm"});
+  fs::path log = dir / "link.log";
+  int status = run(args, log);
+  if (status == 0) return {};
+  std::string command;
+  for (const std::string& a : args) command += (command.empty() ? "" : " ") + a;
+  if (status < 0) return std::unexpected("cannot run `" + args[0] + "` (needed to produce `" + output + "`)");
+  return std::unexpected(std::format("`{}` failed with status {}:\n{}\ncommand: {}", args[0], status, slurp(log), command));
+}
+}  // namespace vams::be

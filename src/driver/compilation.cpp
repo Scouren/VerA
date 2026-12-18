@@ -504,6 +504,10 @@ int runCompiler(const Options& options, std::string& out, std::string& err, bool
     runPipeline(*units[i], n == 1 ? pool.get() : nullptr);
   };
   // `--run` of a Verilog design does not go through sema and AMIR (see below).
+  // `--emit=exe` of a Verilog design: compiled from what the digital simulator binds
+  // (src/backend/digital_exe.cpp, backend-digital hook).
+  if (options.emit == EmitKind::Executable && !options.run && !options.codegen.cycleModel && languageFor(options, options.inputs[0]) == Language::Verilog)
+    return buildDigitalExecutable(options, out, err, stderrIsTerminal);
   bool digitalRun = options.run && languageFor(options, options.inputs[0]) == Language::Verilog;
   if (digitalRun) {
   } else if (pool && n > 1) pool->parallelFor(n, compileUnit);

@@ -1,8 +1,7 @@
 //@ check: run
-//@ run: a=1 : b=1 : a=0 : b=0 sel=1 : a=1
-// Combinational processes are sorted by dependency at compile time, not evaluated in
-// source order and not through an event queue: here every stage is written before the
-// one that feeds it, and one eval per step must still settle the whole chain.
+// Compiled to a native program (`--emit=exe`, src/backend/digital_codegen.cpp): the program
+// prints what `vamsc --run` prints (four-state, event-driven; the golden is the run's).
+// Continuous assignments written before what feeds them, and a process reading the chain.
 module chain(a, b, sel, y);
   input a, b, sel;
   output y;
@@ -17,4 +16,22 @@ module chain(a, b, sel, y);
   assign n3 = ~n2;
   assign n2 = n1 ^ b;
   assign n1 = a & b;
+endmodule
+
+// The testbench: the stimulus the cycle-based executable once took on its command line,
+// one step per time unit; $strobe prints every signal at the end of each step.
+module tb;
+  reg a, b, sel;
+  wire y;
+  chain dut(.a(a), .b(b), .sel(sel), .y(y));
+  initial begin
+    a = 0; b = 0; sel = 0;
+    #1 a = 1;
+    #1 b = 1;
+    #1 a = 0;
+    #1 b = 0; sel = 1;
+    #1 a = 1;
+    #1 $finish;
+  end
+  always @(a or b or sel or y) $strobe("t=%0t a=%b b=%b sel=%b y=%b", $time, a, b, sel, y);
 endmodule

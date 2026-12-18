@@ -54,6 +54,7 @@ struct CodegenOptions {
   std::string runtimeDir;        // where libvamsrt.a and libvamsosdi.a are; empty = next to the compiler
   EmitKind emit = EmitKind::None;   // set by the driver: an OSDI library hides every symbol but OSDI's own
   bool branchForm = false;       // --branch-form: also generate eval and eval_batch, the per-contribution kernels
+  bool cycleModel = false;       // --cycle-model: `--emit=exe` of Verilog builds the two-state cycle model of DMIR (RTLIL co-simulation)
   bool pointKernel = false;      // --point-kernel: also generate eval_point (always generated for an executable)
   bool skipSysTasks = false;     // --skip-systasks: compile a module's numbers and leave its system tasks out (tests)
   bool osdiCalcAll = false;      // --osdi-calc=all: an OSDI eval computes everything whatever CALC_* flags it is given
@@ -171,6 +172,11 @@ ObjectCode compileOsdiRegistry(std::span<const OsdiModel> models, const CodegenO
 // Writes the objects to a temporary directory and produces the output file: `ar` for a
 // static library, the C compiler driver for a shared library or an executable (which
 // also links libvamsrt.a, the small runtime that provides main).
+// `--emit=exe` of a Verilog design (src/backend/digital_exe.cpp): the design compiled to
+// a program that prints what `vamsc --run` prints. Returns the driver's exit status.
+struct Options;
+int buildDigitalExecutable(const Options& options, std::string& out, std::string& err, bool stderrIsTerminal);
+
 std::expected<void, std::string> linkOutput(EmitKind kind, std::span<const std::string> objects, const std::string& output,
                                             const CodegenOptions& options, const TargetInfo& target);
 // lib<stem>.a, lib<stem>.so or <stem>, next to the current directory.

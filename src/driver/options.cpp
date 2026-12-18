@@ -52,6 +52,7 @@ std::string usageText() {
       "  --no-vector-math       do not call the vector math library (libmvec) from vector code\n"
       "  --branch-form          also generate the per-contribution kernels (eval, eval_batch) next to the\n"
       "                         node-form ones: about twice the code to compile\n"
+      "  --cycle-model          --emit=exe of Verilog: the two-state cycle model (inputs per step on the command line)\n"
       "  --point-kernel         also generate eval_point (one evaluation as the reference interpreter defines it:\n"
       "                         branch flows, memory variables, loops) for modules that have the other kernels\n"
       "  --skip-systasks        compile the numbers of a module and leave its system tasks out (for tests)\n"
@@ -176,6 +177,7 @@ std::expected<Options, std::string> parseArgs(std::span<const std::string> args,
     else if (a == "--no-vector-math") o.codegen.vectorMath = false;
     else if (a == "--branch-form") o.codegen.branchForm = true;
     else if (a == "--point-kernel") o.codegen.pointKernel = true;
+    else if (a == "--cycle-model") o.codegen.cycleModel = true;
     else if (a == "--skip-systasks") o.codegen.skipSysTasks = true;
     else if (a.size() == 3 && a.starts_with("-O") && a[2] >= '0' && a[2] <= '3') o.codegen.optLevel = a[2] - '0';
     else if (value(nullptr, "--target-cpu", v)) o.codegen.cpu = v;

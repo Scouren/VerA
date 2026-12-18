@@ -712,10 +712,11 @@ class Runner:
                         pass
         argv = ([self.vamsc, "-x", XLANG[lang], "-I", self.include, "-I", d, "-I", self.stdlib,
                  "--color=never", "-j", "1", "--run", path] + [os.path.join(d, f) for f in files])
-        if self.via == "exe" and lang != "verilog":
+        if self.via == "exe":
             # --via=exe: the same testbench through machine code. `vamsc --emit=exe` of a
             # source with `//!` lines builds a program that runs it (runtime/vams_tb.cpp) and
-            # prints what --run prints; it is judged exactly as the --run transcript is. A
+            # prints what --run prints; a Verilog design becomes a program that runs it
+            # (runtime/vams_dig.h). It is judged exactly as the --run transcript is. A
             # source the back end cannot compile is judged by the build's own output.
             model = os.path.join(work, "model")
             build = argv[:argv.index("--run")] + ["--emit=exe", "-o", model] + argv[argv.index("--run") + 1:]

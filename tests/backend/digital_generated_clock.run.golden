@@ -1,12 +1,12 @@
-module divider
-step 0: clk=0 rst_n=1 half=0 quarter=0 slow=0
-step 1: clk=1 rst_n=1 half=1 quarter=1 slow=0
-step 2: clk=0 rst_n=1 half=1 quarter=1 slow=1
-step 3: clk=1 rst_n=1 half=0 quarter=1 slow=1
-step 4: clk=0 rst_n=1 half=0 quarter=1 slow=0
-step 5: clk=1 rst_n=1 half=1 quarter=0 slow=0
-step 6: clk=0 rst_n=1 half=1 quarter=0 slow=1
-step 7: clk=1 rst_n=1 half=0 quarter=0 slow=1
-step 8: clk=1 rst_n=0 half=0 quarter=0 slow=1
-step 9: clk=0 rst_n=1 half=0 quarter=0 slow=0
-step 10: clk=1 rst_n=1 half=1 quarter=1 slow=0
+t=0 clk=0 rst_n=0 half=x quarter=0 slow=x
+t=1 clk=0 rst_n=1 half=x quarter=0 slow=x
+t=2 clk=1 rst_n=1 half=x quarter=0 slow=x
+t=3 clk=0 rst_n=1 half=x quarter=0 slow=x
+t=4 clk=1 rst_n=1 half=x quarter=0 slow=x
+t=5 clk=0 rst_n=1 half=x quarter=0 slow=x
+t=6 clk=1 rst_n=1 half=x quarter=0 slow=x
+t=7 clk=0 rst_n=1 half=x quarter=0 slow=x
+t=8 clk=1 rst_n=1 half=x quarter=0 slow=x
+t=9 clk=1 rst_n=0 half=x quarter=0 slow=x
+t=10 clk=0 rst_n=1 half=x quarter=0 slow=x
+t=11 clk=1 rst_n=1 half=x quarter=0 slow=x

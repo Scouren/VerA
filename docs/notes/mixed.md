@@ -70,6 +70,18 @@ Before the split, `insertConnectModules` rewrites the source (LRM 7.4, 7.7, 7.8,
    `endmodule`, on a new net `name$n` of the port's discipline that replaces the actual.
    Instances in generate blocks are refused (VA1402) for now.
 
+## Digital behaviour and resolution; analog variables as digital events
+
+* Annex F.2.1 step 4.a: an undeclared net that digital behaviour of its module uses
+  (processes, continuous assignments) resolves digital: to its discrete children's
+  discipline, or with none to the natureless discrete discipline `$discrete` (no
+  declaration is written; it is compatible with any discrete side of a connect
+  statement). Detail mode does not push a continuous discipline into such a net.
+* 7.3.6.1: a digital event control may wait on an analog variable that the analog block
+  assigns only under analog event statements; each such assignment is an event (the
+  analog program counts it in `v$ev$mxe`, the digital program waits on `event v$ev`).
+  Waiting on one assigned outside an event statement is VA1400 (8.5.1).
+
 ## Four-state values in analog blocks (LRM 7.3.2)
 
 A discrete read compared with `===`/`!==` or used as a case selector (or a case with x/z

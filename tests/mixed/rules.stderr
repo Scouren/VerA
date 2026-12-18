@@ -34,7 +34,7 @@ error[VA1400]: a digital event control cannot wait on `a`, a net of a continuous
 21 |   always @(posedge a) q <= 0;         //~ ERROR VA1400
    |                    ^
 
-error[VA1400]: a digital event control cannot wait on `x`, a variable of the continuous context (LRM 7.3.5): use an analog event such as `cross` or `above`
+error[VA1400]: a digital event control cannot wait on `x`, a variable the analog block assigns outside an analog event statement (LRM 7.3.6.1, 8.5.1): use an analog event such as `cross` or `above`
   --> tests/mixed/rules.vams:22:12
    |
 22 |   always @(x) q <= 1;                 //~ ERROR VA1400

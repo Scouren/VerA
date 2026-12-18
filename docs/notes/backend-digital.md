@@ -53,9 +53,10 @@ x outside the vector, memory element reads, `$time`, `$stime`, `$realtime`, `$si
 system tasks, fork/join, disable, assign/force, intra-assignment timing; expressions
 wider than 64 bits, function calls, system functions, automatic variables. Over the
 suite's Verilog fixtures (`VAMSC_DIG_STATS=1` prints the counts per build): 1341 bodies,
-6340 instructions compiled and 6845 left to the kernel (3001 of them system tasks, 1105
-thread ends, 1763 counted delays in function bodies' error path), 1088 expression
-functions, 313 expressions left to the kernel.
+11426 instructions compiled, 5086 left to the kernel (3001 system tasks, 1105 thread
+ends, 175 event controls, 150 + 135 task returns and calls, 111 + 111 named-block entries
+and exits, the rest fork, disable, force, wait, repeat), 1088 expression functions, 313
+expressions left to the kernel.
 
 A loop of 3 million iterations of 32-bit xorshift arithmetic plus 200 000 clock edges
 (/tmp benchmark, `--run` 1.30 s, the program 0.12 s): about 10x the interpreter.

@@ -1,3 +1,4 @@
+#include "vams/hier/flatten.h"
 #include "vams/sema/sema.h"
 
 #include <algorithm>
@@ -321,6 +322,72 @@ class Analyzer {
         }
         break;
       }
+      case NodeKind::RangeSelect: {   // `a[l:r]`: a part of a one-dimensional array (a filter's coefficients, LRM 4.5.11)
+        if (ast_.kind(unwrap(ast_.lhsNode(n))) != NodeKind::Ident) break;
+        uint32_t tok = ast_.mainToken(unwrap(ast_.lhsNode(n)));
+        const Entity* e = scope_.find(sym(tok));
+        const bool isParam = e && e->kind == Entity::Param && m_.params[e->index].isArray();
+        const bool isVar = e && e->kind == Entity::Var && m_.vars[e->index].isArray;
+        if (!isParam && !isVar) break;
+        const std::vector<HDim>& dims = isParam ? m_.params[e->index].dims : m_.vars[e->index].dims;
+        if (dims.size() != 1) {
+          arrayError(n, "a part-select of `" + std::string(text(tok)) + "`, which has " + std::to_string(dims.size()) + " dimensions", "select from a one-dimensional array");
+          return out;
+        }
+        Ctx cc;
+        cc.mode = Ctx::Constant;
+        uint32_t bounds = ast_.rhs(n);
+        auto lo = quietConst(toInt(expr(ast_.pairFirst(bounds), cc))), hi = quietConst(toInt(expr(ast_.pairSecond(bounds), cc)));
+        if (!lo || !hi) {
+          arrayError(n, "the bounds of a part-select of array `" + std::string(text(tok)) + "` are not constant", "give constant bounds");
+          return out;
+        }
+        int64_t cl = dims[0].cell(lo->i), cr = dims[0].cell(hi->i);
+        if (cl < 0 || cr < 0 || (dims[0].descending() ? lo->i < hi->i : lo->i > hi->i)) {
+          arrayError(n, "the part-select [" + std::to_string(lo->i) + ":" + std::to_string(hi->i) + "] is not inside array `" + std::string(text(tok)) + "` [" + std::to_string(dims[0].left) +
+                            ":" + std::to_string(dims[0].right) + "] in its direction", "select elements inside the array");
+          return out;
+        }
+        if (isVar && c.mode == Ctx::Constant) {
+          c_.diags.report(DiagId::ConstNotConstant, span(n)).arg("variable `" + std::string(text(tok)) + "`").label("its value is only known during simulation");
+          return out;
+        }
+        for (int64_t k = cl; k <= cr; ++k) {
+          if (isParam) {
+            out.elems.push_back(m_.params[e->index].elems[static_cast<size_t>(k)]);
+          } else {
+            HVar& v = m_.vars[e->index];
+            v.read = true;
+            out.elems.push_back(add(HOp::VarIndex, v.type, e->index, cellIndexExpr(v, static_cast<uint32_t>(k), n).v, n));
+          }
+        }
+        out.shape.push_back(static_cast<uint32_t>(cr - cl + 1));
+        out.arrayType = isParam ? m_.params[e->index].type : m_.vars[e->index].type;
+        out.ok = true;
+        return out;
+      }
+      case NodeKind::Index: {   // a slice `m[i]` of a multi-dimensional array variable (LRM 5.7, 4.7.2)
+        std::vector<NodeId> idx;
+        NodeId base = indexChain(n, idx);
+        const Entity* e = ast_.kind(base) == NodeKind::Ident ? scope_.find(sym(ast_.mainToken(base))) : nullptr;
+        if (!e || e->kind != Entity::Var || !m_.vars[e->index].isArray || idx.size() >= m_.vars[e->index].dims.size()) break;
+        if (c.mode == Ctx::Constant) {
+          c_.diags.report(DiagId::ConstNotConstant, span(n)).arg("variable `" + str(m_.vars[e->index].name) + "`").label("its value is only known during simulation");
+          return out;
+        }
+        if (c.function != kNone32 && m_.vars[e->index].function != c.function) {   // LRM 4.7.1
+          c_.diags.report(DiagId::SemaFunctionScope, DiagSpan::token(ast_.mainToken(base))).arg("variable").arg(text(ast_.mainToken(base))).label("declared in the module, outside the function");
+          return out;
+        }
+        std::vector<HExprId> cells;
+        if (!sliceCells(n, e->index, idx, c, cells, out.shape)) return out;
+        HVar& v = m_.vars[e->index];
+        v.read = true;
+        for (HExprId cell : cells) out.elems.push_back(add(HOp::VarIndex, v.type, e->index, cell.v, n));
+        out.arrayType = v.type;
+        out.ok = true;
+        return out;
+      }
       default:
         break;
     }
@@ -406,6 +473,30 @@ class Analyzer {
     }
     if (bad) return errorExpr(n);
     return v.dims.size() == 1 ? idx[0] : flatIndex(v.dims, idx, n);
+  }
+  // The flat cells of the slice `v[i]...` (fewer indices than dimensions, LRM 5.7): one per
+  // element of the remaining dimensions, row-major; -1 (no cell) when a leading index is
+  // outside its dimension. `shape` gets the slice's dimensions.
+  bool sliceCells(NodeId n, uint32_t var, const std::vector<NodeId>& idxNodes, Ctx& c, std::vector<HExprId>& cells, std::vector<uint32_t>& shape) {
+    const std::vector<HDim> dims = m_.vars[var].dims;
+    std::vector<HExprId> idx;
+    for (NodeId in : idxNodes) {
+      HExprId e = toInt(expr(in, c));
+      if (isError(e)) return false;
+      idx.push_back(e);
+    }
+    std::vector<HDim> lead(dims.begin(), dims.begin() + static_cast<std::ptrdiff_t>(idx.size()));
+    HExprId at = flatIndex(lead, idx, n);
+    uint32_t rest = 1;
+    for (size_t k = idx.size(); k < dims.size(); ++k) {
+      rest *= dims[k].count();
+      shape.push_back(dims[k].count());
+    }
+    HExprId inside = add(HOp::CmpGe, Type::Integer, at.v, intImm(0, n).v, n);
+    HExprId base = add(HOp::Mul, Type::Integer, at.v, intImm(static_cast<int32_t>(rest), n).v, n);
+    for (uint32_t r = 0; r < rest; ++r)
+      cells.push_back(select(inside, add(HOp::Add, Type::Integer, base.v, intImm(static_cast<int32_t>(r), n).v, n), intImm(-1, n), Type::Integer, n));
+    return true;
   }
   // An element of an array parameter: the element's own expression for constant
   // indices, else a selection among the elements (0 outside the array).
@@ -1220,18 +1311,27 @@ class Analyzer {
     std::string attr(text(attrTok));
     out = errorExpr(n);
     const Entity* e = ast_.kind(base) == NodeKind::Ident ? scope_.find(sym(ast_.mainToken(base))) : nullptr;
-    if (!e || e->kind != Entity::Net) {
+    InternId segment;   // the flattener's mark of a segment's own discipline (hier::kSegmentDisciplinePrefix)
+    if (!e && ast_.kind(base) == NodeKind::Ident)
+      if (std::string t = str(sym(ast_.mainToken(base))); !t.empty() && t[0] == hier::kSegmentDisciplinePrefix)
+        if (const HGlobals::Decl* d = g_.findDiscipline(c_.strings.intern(t.substr(1)))) segment = d->id;
+    if (segment.valid()) {
+    } else if (!e || e->kind != Entity::Net) {
       if (ast_.kind(base) == NodeKind::Ident && !e) unknownName("net", ast_.mainToken(base));
       else c_.diags.report(DiagId::SemaBadNatureAttribute, span(n)).arg(attr).arg("the nature attribute of a net: `net.potential." + attr + "`");
       return true;
     }
-    HNet& net = m_.nets[e->index];
-    defaultDiscipline(net);
-    if (!net.discipline.valid()) {
-      c_.diags.report(DiagId::SemaNetNoDiscipline, span(base)).arg(str(net.name));
-      return true;
+    InternId discipline = segment;
+    if (!segment.valid()) {
+      HNet& net = m_.nets[e->index];
+      defaultDiscipline(net);
+      if (!net.discipline.valid()) {
+        c_.diags.report(DiagId::SemaNetNoDiscipline, span(base)).arg(str(net.name));
+        return true;
+      }
+      discipline = net.discipline;
     }
-    InternPool::DisciplineKey dk = c_.pool.discipline(net.discipline);
+    InternPool::DisciplineKey dk = c_.pool.discipline(discipline);
     InternId nat = which == TK::KwPotential ? dk.potential : dk.flow;
     if (!nat.valid()) {
       c_.diags.report(DiagId::SemaBadNatureAttribute, span(mid)).arg(std::string(text(ast_.mainToken(mid)))).arg("a nature the discipline `" + str(dk.name) + "` binds");
@@ -4312,6 +4412,37 @@ class Analyzer {
         if (!fitArray(a, v.type, shapeOf(v.dims), ast_.rhsNode(n), "array `" + str(v.name) + "`")) return err();
         return arrayAssign(e->index, a, c, n);
       }
+    // A slice of a multi-dimensional array variable takes an array value (LRM 5.7).
+    if (!nonBlocking && ast_.kind(targetNode) == NodeKind::Index && c.mode != Ctx::Digital) {
+      std::vector<NodeId> idx;
+      NodeId base = indexChain(targetNode, idx);
+      if (const Entity* e = ast_.kind(base) == NodeKind::Ident ? scope_.find(sym(ast_.mainToken(base))) : nullptr;
+          e && e->kind == Entity::Var && m_.vars[e->index].isArray && idx.size() < m_.vars[e->index].dims.size()) {
+        if (c.function != kNone32 && m_.vars[e->index].function != c.function) {   // LRM 4.7.1
+          c_.diags.report(DiagId::SemaFunctionScope, DiagSpan::token(ast_.mainToken(base))).arg("variable").arg(text(ast_.mainToken(base))).label("declared in the module, outside the function");
+          return err();
+        }
+        std::vector<HExprId> cells;
+        std::vector<uint32_t> shape;
+        if (!sliceCells(targetNode, e->index, idx, c, cells, shape)) return err();
+        ArrayVal a = arrayValue(ast_.rhsNode(n), c);
+        const HVar v = m_.vars[e->index];
+        if (!fitArray(a, v.type, shape, ast_.rhsNode(n), "the slice of array `" + str(v.name) + "`")) return err();
+        // The value first, then the stores: `m[1] = m[0]` reads before it writes.
+        std::vector<uint32_t> ids;
+        std::vector<uint32_t> temps;
+        for (size_t k = 0; k < a.elems.size(); ++k) {
+          uint32_t t = hiddenVar(v.type, n, c.function);
+          temps.push_back(t);
+          ids.push_back(addStmt(HStmtKind::Assign, t, a.elems[k].v, 0, n).v);
+        }
+        for (size_t k = 0; k < cells.size(); ++k) ids.push_back(addStmt(HStmtKind::AssignIndex, e->index, add(HOp::VarRef, v.type, temps[k], 0, n).v, cells[k].v, n).v);
+        uint32_t x = static_cast<uint32_t>(m_.extra.size());
+        m_.extra.push_back(static_cast<uint32_t>(ids.size()));
+        m_.extra.insert(m_.extra.end(), ids.begin(), ids.end());
+        return addStmt(HStmtKind::Block, x, 0, 0, n);
+      }
+    }
     HExprId value = expr(ast_.rhsNode(n), c);
     if (nonBlocking && c.mode != Ctx::Digital) {
       c_.diags.report(DiagId::SemaWrongContext, DiagSpan::token(ast_.mainToken(n))).arg("a non-blocking assignment (`<=`)").arg("an analog block").label("analog code assigns with `=`");
@@ -4324,6 +4455,12 @@ class Analyzer {
       if (e && e->kind == Entity::Var && m_.vars[e->index].isArray) {
         if (c.function != kNone32 && m_.vars[e->index].function != c.function) {   // LRM 4.7.1
           c_.diags.report(DiagId::SemaFunctionScope, DiagSpan::token(ast_.mainToken(base))).arg("variable").arg(text(ast_.mainToken(base))).label("declared in the module, outside the function");
+          return err();
+        }
+        if (idx.size() < m_.vars[e->index].dims.size() && m_.vars[e->index].dims.size() > 1) {   // a slice takes an array value (LRM 5.7)
+          if (!isError(value)) {
+            arrayError(ast_.rhsNode(n), "`" + str(m_.vars[e->index].name) + "` with " + std::to_string(idx.size()) + " index(es) is a slice of the array", "an array value is expected here");
+          }
           return err();
         }
         HExprId index = varElement(targetNode, e->index, idx, c);
@@ -4381,6 +4518,15 @@ class Analyzer {
   // The port net of a port branch `<p>` (kNone32 after a diagnostic).
   uint32_t portBranchNet(NodeId pb) {
     uint32_t tok = ast_.mainToken(pb);
+    if (ast_.lhs(pb) != 0) {   // `<p[i]>`: the port branch of one bit of a vector port
+      uint32_t net = netElementAt(tok, ast_.lhsNode(pb), pb);
+      if (net == kNone32) return kNone32;
+      if (!m_.nets[net].isPort) {
+        c_.diags.report(DiagId::SemaPortBranch, span(pb)).arg(text(tok)).arg("`" + std::string(text(tok)) + "` is not a port of this module").label("a port branch names a port");
+        return kNone32;
+      }
+      return net;
+    }
     const Entity* e = scope_.find(sym(tok));
     if (!e) {
       unknownName("port", tok);
@@ -4394,6 +4540,27 @@ class Analyzer {
     return e->index;
   }
   // An element `b[i]` of a vector net, with a constant index (kNone32 after a diagnostic).
+  // Element `index` of the vector net named by token `tok` (kNone32 after a diagnostic).
+  uint32_t netElementAt(uint32_t tok, NodeId in, NodeId where) {
+    auto it = buses_.find(sym(tok).v);
+    if (it == buses_.end()) {
+      if (!scope_.find(sym(tok))) unknownName("net", tok);
+      else c_.diags.report(DiagId::SemaBadAccessArgs, span(where)).arg(text(tok)).label("only a vector net has elements");
+      return kNone32;
+    }
+    Ctx cc;
+    cc.mode = Ctx::Constant;
+    HExprId e = toInt(expr(in, cc));
+    ConstValue v;
+    if (!constValue(e, v)) return kNone32;
+    int64_t cell = it->second.dim.cell(v.i);
+    if (cell < 0) {
+      c_.diags.report(DiagId::SemaArrayValue, span(in)).arg("index " + std::to_string(v.i) + " is outside vector net `" + std::string(text(tok)) + "` [" +
+                                                             std::to_string(it->second.dim.left) + ":" + std::to_string(it->second.dim.right) + "]").label("outside the vector");
+      return kNone32;
+    }
+    return it->second.nets[static_cast<size_t>(cell)];
+  }
   uint32_t netElement(NodeId ix) {
     NodeId base = unwrap(ast_.lhsNode(ix));
     auto it = ast_.kind(base) == NodeKind::Ident ? buses_.find(sym(ast_.mainToken(base)).v) : buses_.end();
@@ -4699,6 +4866,13 @@ class Analyzer {
         else if (name == "type" && v == "instance") instance = true, any = true;
       }
     if (!any) return;
+    // A net's description (LRM 3.6.3.1): on its port or its net declaration, the last wins.
+    if (NodeId u = unwrap(item); desc.valid() && (ast_.kind(u) == NodeKind::PortDecl || ast_.kind(u) == NodeKind::NetDecl))
+      for (uint32_t id : ast_.list(u)) {
+        NodeKind k = ast_.kind(NodeId(id));
+        if (k != NodeKind::Ident && k != NodeKind::Declarator) continue;
+        if (const Entity* e = scope_.find(sym(ast_.mainToken(NodeId(id)))); e && e->kind == Entity::Net) m_.nets[e->index].desc = desc;
+      }
     for (size_t i = params; i < m_.params.size(); ++i) {
       m_.params[i].desc = desc;
       m_.params[i].units = units;
@@ -4708,7 +4882,7 @@ class Analyzer {
       if (m_.vars[i].function != kNone32) continue;
       m_.vars[i].desc = desc;
       m_.vars[i].units = units;
-      m_.vars[i].output = desc.v != 0 || units.v != 0;
+      m_.vars[i].output = desc.valid() || units.valid();
     }
   }
 

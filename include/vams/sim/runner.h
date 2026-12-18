@@ -31,6 +31,7 @@ struct RunOptions {
   std::vector<std::pair<std::string, double>> params;   // --param NAME=VALUE: wins over `//! param`
   std::string title;                                    // heads the transcript (`=== title ===`): the file stem
   RunObserver* observer = nullptr;                      // sees the run as it happens (the VPI, src/vpi/analog_host.cpp)
+  double timeUnit = 1.0, timePrecision = 1.0;           // the module's `timescale, in seconds ($simparam, LRM 9.15)
 };
 
 // Exit status of a run.

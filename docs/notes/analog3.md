@@ -741,3 +741,50 @@ parameter has a range, LRM 3.4.4).
   paragraph), defined in Verilog-A and Verilog-AMS like `__VAMS_ENABLE__`.
   `ch10_directives/the_tool_specific_predefined_macro.va` tests VerA's spelling
   (`__VERA__`) and stays failing: vamsc does not claim to be VerA.
+
+## Published tolerances and descriptions (`//! abstol`, `//! meta`); segment attributes
+
+* `Device::abstolOf(name)` (include/vams/sim/device.h): the tolerance a device publishes
+  for an unknown (its printed name: `p`, `I(p)`) or, in `AmirDevice`, `ddt$k`: the k-th
+  `ddt()` (source order) whose value is not a term of a contribution (LRM 4.5.3: the
+  tolerance "applies to the output of the ddt operator"): the explicit abstol, or the
+  named nature's; NaN (printed `got=none`) without one.
+* LRM 7.2.4: a node joined by segments of several continuous disciplines takes the
+  smallest potential abstol of them; a flow unknown the smallest flow abstol at its nets.
+  The flattener lists each flat net's segment disciplines (`Compilation::netSegments`,
+  `hier::NetSegments`, from `segDisc_` in bindPorts); `AmirDevice` takes the minimum.
+* A child's `p.potential.attr` / `p.flow.attr` reads its own segment's discipline, not the
+  flat net's: the flattener replaces `p` by `\x01<discipline>` (`hier::
+  kSegmentDisciplinePrefix`, a name no source can spell) when they differ; sema's
+  `natureAttribute` reads that discipline.
+* `Device::declMeta`: rows `parameter|variable|net NAME [desc="..."] [units="..."]`
+  (parameters with desc/units, output variables, nets with a desc: `HNet::desc`, the last
+  attribute on its port or net declaration; LRM 2.9.2, 3.2.1, 3.4.3, 3.6.3.1), in that order.
+* The runners (`publishedChecks`, src/sim/testbench.cpp) print `abstol[NAME] got= want=
+  ok=` (relative 1e-9) and `meta count ...`, `meta[i] got=<row> want=<row> ok=`, after the
+  run; the mixed runner too. `//! meta none` claims no rows.
+* `//! display record` is accepted without effect (the device shows the accepted point's
+  display output and `$debug` per iteration already, LRM 9.4.6); `//! discipline-resolution
+  basic|detail` is accepted by the analog runner (no discrete half: both resolve alike,
+  7.4.5); connect-module insertion reads it as before.
+
+## Array slices and part-selects as array values (LRM 5.7, 4.7.2, 4.5.11)
+
+* `m[i]` of an array variable with more dimensions than indices is an array value (`sliceCells`:
+  the row-major cells of the remaining dimensions; a leading index outside its dimension
+  gives cell -1): as a right-hand side, a function actual (input, output, inout: copied in
+  and out element by element) or a filter's coefficient vector; `m[i] = value;` assigns the
+  slice (the value is read into temporaries first). The index may be a run-time value.
+* `a[l:r]` of a one-dimensional array parameter or variable with constant bounds (in the
+  array's direction) is an array value (`laplace_nd(x, k[0:0], k[1:2])`).
+
+## Port branches of vector bits; the run's module; `$simparam` time scale
+
+* `I(<pb[i]>)` (LRM 5.4.3 on a bit of a vector port; i a constant or genvar): the parser
+  keeps the index as the PortBranch's lhs; sema `netElementAt`.
+* `vamsc --run` runs the last root of the hierarchy that has an analog block (a portless
+  module written after the device no longer takes its place), else the last root.
+* `$simparam("timeUnit")` / `("timePrecision")` are the `timescale in force at the module
+  (seconds; 1 without one): `RunOptions::timeUnit/timePrecision`. `//! param NAME__ = v`
+  (VerA's testbench form) sets simulator option NAME (`applySimParamOverrides`), not a
+  module parameter.

@@ -154,6 +154,7 @@ struct Mixed {
           settings.push_back(std::move(ps));
           return true;
         }
+      if (isSimParamOverride(name)) return true;   // a simulator option (publishSimParams)
       err += "vamsc: --run: module `" + module + "` has no parameter `" + name + "`\n";
       return false;
     };
@@ -191,6 +192,7 @@ struct Mixed {
                                    number("simulatorVersion", 0.1), number("sourceScaleFactor", 1.0), number("tnom", 27.0),
                                    number("timeUnit", tick), number("timePrecision", tick),
                                    text("cwd", std::filesystem::current_path().string()), text("module", module), text("instance", module), text("path", module)};
+    applySimParamOverrides(tb, table);
     device.setSimParams(table);
   }
 
@@ -688,6 +690,8 @@ struct Mixed {
       if (!card(psweep)) return status;
       if (!analysisRun()) return status == kRunOk ? kRunFailed : status;
     }
+    std::string why;
+    if (!stopRun && !publishedChecks(device, tb, out, why)) return runUnsupported(err, why);
     return status;
   }
 };

@@ -173,6 +173,7 @@ uint32_t Kernel::accessSignal(uint32_t obj) {
   // ports collapsed into it.
   for (const ContAssign& c : assigns) {
     if (!c.isPort || c.pathOut != kNone32 || lvals[c.lval].op != LOp::Whole || objConnect(lvals[c.lval].obj)) continue;
+    if (lvals[c.lval].obj < objRt.size() && objRt[lvals[c.lval].obj].alias != kNone32) continue;   // collapsed: counted below
     uint32_t read = plainRead(exprs, c.expr);
     if (read == kNone32) continue;
     bool reads = rep(read) == net;

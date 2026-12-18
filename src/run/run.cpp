@@ -1,4 +1,5 @@
 // `vamsc --run` (see run/runner.h): from a compilation to a device, then the reference runner.
+#include <cmath>
 #include <filesystem>
 
 #include "vams/run/amir_device.h"
@@ -65,13 +66,19 @@ int runTestbench(const Compilation& c, const RunOptions& options, std::string& o
   if (!tb->unsupported.empty()) return runUnsupported(err, "directive `//! " + tb->unsupported[0] + "`");
 
   // The testbench module is a root of the elaborated hierarchy. With several roots it is
-  // the last one: a testbench file lists what it uses first.
-  size_t top = SIZE_MAX;
+  // the last one that has analog behaviour (a testbench file lists what it uses first; a
+  // root without an analog block has nothing to run), else the last one.
+  size_t top = SIZE_MAX, topAnalog = SIZE_MAX;
   for (const InstanceNode& node : c.elab.nodes) {
     if (node.parent != kNone32) continue;
     for (size_t i = 0; i < c.hir.modules.size(); ++i)
-      if (c.hir.modules[i].name == node.moduleName) top = i;
+      if (c.hir.modules[i].name == node.moduleName) {
+        top = i;
+        for (const HProcess& p : c.hir.modules[i].processes)
+          if (p.kind == ProcessKind::Analog) topAnalog = i;
+      }
   }
+  if (topAnalog != SIZE_MAX) top = topAnalog;
   if (top == SIZE_MAX) {
     err += "vamsc: --run: the input has no module to run\n";
     return kRunUsage;
@@ -85,6 +92,16 @@ int runTestbench(const Compilation& c, const RunOptions& options, std::string& o
   AmirDevice device(c, top);
   device.machine().domainErrors = true;
   RunOptions ro = options;
+  // $simparam("timeUnit") / ("timePrecision") (LRM 9.15): the `timescale in force where the
+  // module is declared (IEEE 1364 19.8), 1 s without one.
+  if (const HModule& hm = c.hir.modules[top]; hm.node.v != 0) {
+    uint32_t at = c.ast.firstToken(hm.node);
+    for (const TokenStream::Mark& m : c.tokens.marks) {
+      if (m.token > at) break;
+      if (m.kind == TokenStream::Mark::Resetall) ro.timeUnit = ro.timePrecision = 1.0;
+      if (m.kind == TokenStream::Mark::Timescale) ro.timeUnit = std::pow(10.0, m.a), ro.timePrecision = std::pow(10.0, m.b);
+    }
+  }
   // VPI applications (Verilog-AMS clause 12): loaded before the run, seen through its observer.
   std::unique_ptr<RunObserver> vpiHost;
   if (!c.options.vpi.empty()) {

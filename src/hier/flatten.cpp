@@ -64,6 +64,7 @@ class Flattener {
   };
   std::vector<Alias> alias_;
   std::unordered_map<uint32_t, Symbol> classDisc_;   // representative net -> discipline of the class
+  std::unordered_map<uint32_t, std::vector<Symbol>> segDisc_;   // representative net -> the disciplines of its segments (LRM 7.2.4)
   std::unordered_map<uint32_t, DiscInfo> discs_;     // discipline Symbol -> what it binds
   std::unordered_map<uint32_t, uint32_t> natureParent_;   // nature Symbol -> parent nature Symbol
   std::unordered_set<uint32_t> flowAccess_;          // access functions of natures bound as a flow
@@ -594,6 +595,7 @@ class Flattener {
               return;
             }
           resolveIdent(scope, tok);
+          if (ast.lhs(n) != 0) collect(ast.lhs(n), scope);   // `<p[i]>`
         }
         return;
       case NodeKind::Member: {
@@ -610,6 +612,19 @@ class Flattener {
           failed_ = true;
           return;
         }
+        // `p.potential.abstol` in a scope whose `p` is a segment of another discipline than
+        // the flat net's: the attribute of the segment's own discipline (LRM 7.2.4, 3.6.1.3).
+        if (comps.size() == 3 && !comps[0].isIndex && (ts.kind(comps[1].tok) == TK::KwPotential || ts.kind(comps[1].tok) == TK::KwFlow))
+          if (elab::Entity ne = d.lookupLexical(scope, el.tokSym(comps[0].tok)); ne.kind == elab::Entity::Object && d.objects[ne.id].kind == elab::ObjKind::Net) {
+            Symbol seg = declDisc(ne.id);
+            auto cd = classDisc_.find(netTarget(ne.id).obj);
+            if (seg.valid() && cd != classDisc_.end() && cd->second != seg) {
+              std::string marked = std::string(1, kSegmentDisciplinePrefix) + std::string(c.strings.str(seg));
+              uint32_t tok = comps[0].tok;
+              replaceToken(tok, [this, marked](uint32_t t) { name(marked, t); });
+              return;
+            }
+          }
         if (e.kind == elab::Entity::None || e.kind == elab::Entity::Scope || used != comps.size()) {
           ast.forEachChild(n, [&](NodeId ch) { collect(ch.v, scope); });
           return;
@@ -2123,6 +2138,16 @@ bool Flattener::bindPorts() {
     if (strength(disc) > strength(it->second) || (t.obj == o && strength(disc) == strength(it->second))) it->second = disc;
   }
   for (const auto& [o, disc] : oocDisc_) classDisc_[netTarget(o).obj] = disc;
+  // Every continuous segment of a class, for the node's tolerance (LRM 7.2.4).
+  for (uint32_t o = 0; o < d.objects.size(); ++o) {
+    if (d.objects[o].kind != elab::ObjKind::Net || elems_.count(o)) continue;
+    Symbol disc = declDisc(o);
+    if (!disc.valid()) continue;
+    std::vector<Symbol>& v = segDisc_[netTarget(o).obj];
+    if (std::find(v.begin(), v.end(), disc) == v.end()) v.push_back(disc);
+  }
+  for (auto& [rep, v] : segDisc_)
+    if (auto it = classDisc_.find(rep); it != classDisc_.end() && std::find(v.begin(), v.end(), it->second) == v.end()) v.push_back(it->second);
   resolveOocNodesets();
   for (uint32_t rep : primitiveClass) classDisc_.emplace(rep, c.strings.intern("electrical"));
   return ok;
@@ -2555,6 +2580,7 @@ void Flattener::walkGenerate(uint32_t scope, uint32_t node, Pass pass) {
 bool Flattener::run(TokenStream& out, std::vector<TokenPatch>& patches) {
   out_ = &out;
   patches_ = &patches;
+  c.netSegments.clear();
   readDisciplines();
   for (uint32_t s = 1; s < d.scopes.size(); ++s) {
     const elab::Scope& sc = d.scopes[s];
@@ -2664,6 +2690,11 @@ bool Flattener::run(TokenStream& out, std::vector<TokenPatch>& patches) {
         realLit(sc.unconnectedDrive == 2 ? 1.0 : 0.0, loc);
         push(TK::Semi, loc);
       }
+    }
+    for (const auto& [rep, discs] : segDisc_) {   // the segments of each net of this top (LRM 7.2.4)
+      const std::string& path = d.scopes[d.objects[rep].scope].path;
+      if (discs.size() < 2 || (path != topPath_ && !path.starts_with(topPath_ + "."))) continue;
+      c.netSegments.push_back(NetSegments{std::string(c.strings.str(d.scopes[top].moduleName)), netName(rep), discs});
     }
     for (const auto& [obj, outside] : portFlowIso_) {   // an instance's own copy of a port whose flow it reads
       if (outside.obj == kNone32 || !d.scopes[d.objects[obj].scope].path.starts_with(topPath_ + ".")) continue;

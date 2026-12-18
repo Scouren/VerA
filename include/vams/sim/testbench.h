@@ -69,6 +69,13 @@ struct Testbench {
   std::vector<double> frequencies;
   std::vector<TbAcRow> acdyn, acstim;
   std::vector<TbNoise> noise;
+  // `//! abstol NAME = v, ...`: the tolerance the device publishes for an unknown (LRM
+  // 3.6.1.2) or a ddt() output `ddt$k` (4.5.3); one `abstol[NAME]` verdict each.
+  std::vector<std::pair<std::string, double>> abstols;
+  // `//! meta KIND NAME [desc="..."] [units="..."]` / `//! meta none`: the rows the device
+  // publishes (LRM 2.9.2); metaNamed when any meta line was given.
+  std::vector<std::string> meta;
+  bool metaNamed = false;
   double temperature = 300.15;
   bool analysisSet = false;
   AnalysisKind analysis = AnalysisKind::Dc;
@@ -93,5 +100,13 @@ std::expected<Testbench, TbError> parseTestbench(std::string_view source);
 // "1.5", "1e-4", "2k", "100n": a C floating literal, or digits followed by one scale
 // factor of LRM 2.6.2 (T G M K k m u n p f a).
 bool parseTbNumber(std::string_view text, double& out);
+
+// Appends the `//! abstol` and `//! meta` verdicts of `tb` about `device` to `out`. False
+// with `why` when the device cannot publish what a directive asks.
+bool publishedChecks(const Device& device, const Testbench& tb, std::string& out, std::string& why);
+
+// `//! param NAME__ = v` sets simulation parameter NAME (LRM 9.15) in `table`.
+void applySimParamOverrides(const Testbench& tb, std::vector<SimParam>& table);
+inline bool isSimParamOverride(const std::string& name) { return name.size() > 2 && name.ends_with("__"); }
 
 }  // namespace vams

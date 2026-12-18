@@ -28,6 +28,7 @@ struct MixedDesign {
   // half when a solution is final).
   std::unordered_map<std::string, std::vector<std::string>> outputs;
   std::string top;                 // --top
+  std::unordered_set<std::string> wreals;   // `module.name` of the real-valued nets an analog block reads (64-bit nets of the digital program)
 };
 
 // Builds a token stream from another one: ranges replaced or dropped, tokens inserted.

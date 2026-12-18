@@ -70,6 +70,46 @@ Before the split, `insertConnectModules` rewrites the source (LRM 7.4, 7.7, 7.8,
    `endmodule`, on a new net `name$n` of the port's discipline that replaces the actual.
    Instances in generate blocks are refused (VA1402) for now.
 
+## Digital behaviour and resolution; analog variables as digital events
+
+* Annex F.2.1 step 4.a: an undeclared net that digital behaviour of its module uses
+  (processes, continuous assignments) resolves digital: to its discrete children's
+  discipline, or with none to the natureless discrete discipline `$discrete` (no
+  declaration is written; it is compatible with any discrete side of a connect
+  statement). Detail mode does not push a continuous discipline into such a net.
+* 7.3.6.1: a digital event control may wait on an analog variable that the analog block
+  assigns only under analog event statements; each such assignment is an event (the
+  analog program counts it in `v$ev$mxe`, the digital program waits on `event v$ev`).
+  Waiting on one assigned outside an event statement is VA1400 (8.5.1).
+
+## Four-state values in analog blocks (LRM 7.3.2)
+
+A constant select of a discrete vector read by an analog block, `r[7:4]` or `r[3]`, is a
+cell of its own, `r$mxs7_4` (declared indices), filled with those bits
+(`Link::first/last`, `DigitalHalf::readSelect`); so a vector wider than 31 bits can be
+read in groupings of at most 31.
+
+A discrete read compared with `===`/`!==` or used as a case selector (or a case with x/z
+labels) is read through two more cells, `d$mxa` and `d$mxb`: the a plane (1 or x) and
+the b plane (x or z) of bits 0..31 (`Link::plane`, `DigitalHalf::readPlane`). `x === y`
+becomes `((xa == ya) && (xb == yb))`; a case becomes `case (1)` with one condition per
+label, masked for casez (z on either side) and casex (x or z). Literals give their planes
+as numbers. An x or z literal anywhere else in an analog block is VA1400.
+
+A paramset instance is, in the digital program, an instance of the module the paramset
+leads to (without its overrides); a module a paramset leads to stays in the analog
+program.
+
+## Real-valued nets (`wreal`, LRM 3.7, 6.5.3)
+
+`wreal` is no discipline of the design: such a net is a 64-bit net of the digital
+program (`wire [63:0]`, a port declaration takes the range too) that carries the bits of
+the real: every continuous assignment to it gets `$realtobits(...)`, every digital read
+becomes `((^w) === 1'bx ? 0.0 : $bitstoreal(w))` (undriven: 0.0). The analog program
+drops its declaration and reads it through a real cell (`MixedDesign::wreals`: the
+runner reads the bits as a double). Not done: `wreal x = 2.5;` (the parser), a `wire`
+or `tri` joined to a `wreal` taking it over (3.7:1001).
+
 ## The mixed-signal runner (`src/sim/mixed_runner.cpp`, part of `vamssim`)
 
 `runMixed(Device&, AnalogCells&, MixedLinks, Testbench, MixedOptions)` knows the analog

@@ -9,12 +9,12 @@ namespace vams {
 
 int runTestbench(const Compilation& c, const RunOptions& options, std::string& out, std::string& err) {
   if (c.options.inputs.empty() || !c.root.valid()) return kRunUsage;
+  if (c.mixed) return mixed::runMixedDesign(c, options, out, err);   // a split mixed-signal design (src/mixed)
   auto tb = parseTestbench(c.sm.text(c.root));
   if (!tb) {
     err += c.options.inputs[0] + ":" + std::to_string(tb.error().line) + ": error: " + tb.error().message + "\n";
     return kRunUsage;
   }
-  if (c.mixed) return mixed::runMixedDesign(c, options, out, err);   // a split mixed-signal design (src/mixed)
   if (c.language == Language::Verilog) {   // EXTEND: the digital simulator takes over here
     err += "vamsc: --run: the reference runner executes analog modules; a Verilog design needs the digital simulator\n";
     return kRunUnsupported;

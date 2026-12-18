@@ -332,10 +332,14 @@ struct Mixed {
   }
 
   // ---- the coupling ---------------------------------------------------------------------------
+  double inputValue(const MixedLinks::Link& l) {
+    if (l.first >= 0) return dig->readSelect(l.sig, l.first, l.last);
+    return l.plane ? dig->readPlane(l.sig, l.plane) : dig->read(l.sig);
+  }
   void setInputs() {
     std::span<double> mem = cells.accepted();
     for (size_t k = 0; k < links.inputs.size(); ++k) {
-      double v = dig->read(links.inputs[k].sig);
+      double v = inputValue(links.inputs[k]);
       if (links.inputs[k].cell < mem.size()) mem[links.inputs[k].cell] = v;
     }
     for (size_t k = 0; k < links.flags.size(); ++k)
@@ -345,7 +349,7 @@ struct Mixed {
   bool digitalChanged() {
     bool any = false;
     for (size_t k = 0; k < links.inputs.size(); ++k) {
-      double v = dig->read(links.inputs[k].sig);
+      double v = inputValue(links.inputs[k]);
       if (!(v == lastInput[k] || (std::isnan(v) && std::isnan(lastInput[k])))) any = true;
       lastInput[k] = v;
     }

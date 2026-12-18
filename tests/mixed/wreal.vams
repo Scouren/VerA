@@ -1,0 +1,27 @@
+//@ args: --run
+// Real-valued nets (LRM 3.7, 6.5.3): a `wreal` follows its one driver, through ports,
+// reads 0.0 undriven, and an analog block reads it through its cell.
+//! print none
+//! time 0, 2n
+`timescale 1ns/1ns
+`include "disciplines.vams"
+module scale(a, s);
+  input wreal a;
+  output s; wreal s;
+  assign s = 2.0 * a;
+endmodule
+module top(p);
+  inout p; electrical p;
+  real src;
+  wreal w, twice, idle;
+  assign w = src;
+  scale u(w, twice);
+  initial begin
+    src = 1.25;
+    #1 $display("digital: w=%g twice=%g idle=%g", w, twice, idle);
+  end
+  analog begin
+    $strobe("analog: t=%g twice=%g", $abstime, twice);
+    I(p) <+ V(p);
+  end
+endmodule

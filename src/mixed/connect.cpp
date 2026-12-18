@@ -99,6 +99,7 @@ struct Inserter {
   void error(uint32_t node, const std::string& msg) { c.diags.report(DiagId::ConnectRule, tokenSpan(ast, NodeId(node))).arg(msg); }
   void errorTok(uint32_t tok, const std::string& msg) { c.diags.report(DiagId::ConnectRule, DiagSpan::token(tok)).arg(msg); }
   Dom dom(const std::string& d) const {
+    if (d == "$discrete") return Dom::Disc;
     auto it = discs.find(d);
     return it == discs.end() ? Dom::None : it->second.dom;
   }
@@ -352,6 +353,7 @@ struct Inserter {
   // LRM 3.11.1: disciplines of one domain; continuous ones with the same natures (or none).
   bool compatible(const std::string& a, const std::string& b) const {
     if (a == b) return true;
+    if (a == "$discrete" || b == "$discrete") return dom(a) == Dom::Disc && dom(b) == Dom::Disc;   // 3.11.1 Natureless Discipline Rule
     auto ia = discs.find(a), ib = discs.find(b);
     if (ia == discs.end() || ib == discs.end()) return false;
     if (ia->second.dom != ib->second.dom) return ia->second.dom == Dom::None || ib->second.dom == Dom::None;
@@ -366,6 +368,7 @@ struct Inserter {
     std::string disc;    // declared or resolved
     bool declared = false;
     bool resolved = false;
+    bool behavioral = false;   // used in digital behaviour of its module (F.2.1 step 4.a)
   };
   std::unordered_map<uint32_t, Seg> segs;   // object id -> segment
   struct Edge {
@@ -424,6 +427,16 @@ struct Inserter {
         }
       if (gl != gateLower.end())
         for (const std::string& g : gl->second) (dom(g) == Dom::Cont ? cont : disc).push_back(g);
+      // F.2.1 4.a: a net used in digital behavioural code is digital, whatever its children;
+      // with no discrete child it has the natureless discrete discipline `$discrete`.
+      if (it->second.behavioral) {
+        if (disc.empty()) {
+          it->second.disc = "$discrete";
+          it->second.resolved = true;
+          continue;
+        }
+        cont.clear();
+      }
       std::vector<std::string>& set = !cont.empty() ? cont : disc;
       if (set.empty()) continue;
       std::string out, why;
@@ -656,6 +669,31 @@ void insertConnectModules(Compilation& c) {
       ins.edges.push_back(Inserter::Edge{pi.obj, e.id, sc, b.actual, std::string(el.symText(pi.name)), dir});
     }
   }
+  // Nets used in digital behaviour (processes, continuous assignments) of their module.
+  {
+    std::unordered_map<std::string, std::unordered_set<std::string>> used;   // module -> names
+    for (uint32_t it : c.ast.list(NodeId(0))) {
+      uint32_t n = ins.unwrap(it);
+      if (c.ast.kind(NodeId(n)) != NodeKind::Module) continue;
+      std::unordered_set<std::string>& names = used[ins.text(c.ast.mainToken(NodeId(n)))];
+      std::function<void(uint32_t)> collect = [&](uint32_t x) {
+        if (!x) return;
+        if (c.ast.kind(NodeId(x)) == NodeKind::Ident) names.insert(ins.text(c.ast.mainToken(NodeId(x))));
+        c.ast.forEachChild(NodeId(x), [&](NodeId ch) { collect(ch.v); });
+      };
+      for (uint32_t ch : c.ast.list(NodeId(n))) {
+        uint32_t u = ins.unwrap(ch);
+        NodeKind k = c.ast.kind(NodeId(u));
+        if (k == NodeKind::InitialBlock || k == NodeKind::AlwaysBlock || k == NodeKind::ContinuousAssign || k == NodeKind::AssignGroup) collect(u);
+      }
+    }
+    for (auto& [obj, sg] : ins.segs) {
+      if (sg.declared) continue;
+      const elab::Decl& o = d.objects[obj];
+      auto mu = used.find(moduleOf(o.scope));
+      if (mu != used.end() && mu->second.count(std::string(el.symText(o.name)))) sg.behavioral = true;
+    }
+  }
   // Terminals of primitives (7.8.5.1, 3.9): of the default discipline (`default_discipline),
   // named and directed by the primitive's kind.
   for (uint32_t sc = 0; sc < d.scopes.size(); ++sc) {
@@ -699,7 +737,7 @@ void insertConnectModules(Compilation& c) {
       for (const Inserter::Edge& e : ins.edges) {
         Inserter::Seg& up = ins.segs[e.upper];
         Inserter::Seg& low = ins.segs[e.lower];
-        if (low.declared || up.disc.empty() || ins.dom(up.disc) != Dom::Cont || low.disc == up.disc) continue;
+        if (low.declared || low.behavioral || up.disc.empty() || ins.dom(up.disc) != Dom::Cont || low.disc == up.disc) continue;
         if (!low.disc.empty() && ins.dom(low.disc) == Dom::Cont) continue;
         low.disc = up.disc;
         low.resolved = true;
@@ -756,7 +794,7 @@ void insertConnectModules(Compilation& c) {
       }
     }
     merged[key] = inserts.size();
-    inserts.push_back(Insert{r, sig + "__" + r->module + "__" + low.disc, low.disc, parent, e.upper, {ei}});
+    inserts.push_back(Insert{r, sig + "__" + r->module + "__" + (low.disc == "$discrete" ? std::string("discrete") : low.disc), low.disc, parent, e.upper, {ei}});
   }
   if (c.diags.hasErrors()) return;
 
@@ -789,7 +827,7 @@ void insertConnectModules(Compilation& c) {
     uint32_t mod = origOf(defNodeOf(o.scope));
     if (!mod) continue;
     std::string name(el.symText(o.name));
-    if (!declared.insert({mod, name}).second) continue;
+    if (s.disc == "$discrete" || !declared.insert({mod, name}).second) continue;
     byModule[mod].decls.push_back(ins.spell(s.disc) + " " + name + ";");
   }
   for (const Insert& in : inserts) {
@@ -803,7 +841,7 @@ void insertConnectModules(Compilation& c) {
     std::string sig(el.symText(d.objects[in.upper].name));
     if (!declared.insert({mod, in.name}).second) continue;   // another instance of the module made it already
     ModEdits& me = byModule[mod];
-    me.decls.push_back(ins.spell(in.lowDisc) + " " + net + ";");
+    me.decls.push_back((in.lowDisc == "$discrete" ? std::string("wire") : ins.spell(in.lowDisc)) + " " + net + ";");
     const Rule& r = *in.rule;
     // Which side of the connect module is on the port's side: the one of its domain.
     bool lowCont = ins.dom(in.lowDisc) == Dom::Cont;

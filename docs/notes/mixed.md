@@ -84,6 +84,11 @@ Before the split, `insertConnectModules` rewrites the source (LRM 7.4, 7.7, 7.8,
 
 ## Four-state values in analog blocks (LRM 7.3.2)
 
+A constant select of a discrete vector read by an analog block, `r[7:4]` or `r[3]`, is a
+cell of its own, `r$mxs7_4` (declared indices), filled with those bits
+(`Link::first/last`, `DigitalHalf::readSelect`); so a vector wider than 31 bits can be
+read in groupings of at most 31.
+
 A discrete read compared with `===`/`!==` or used as a case selector (or a case with x/z
 labels) is read through two more cells, `d$mxa` and `d$mxb`: the a plane (1 or x) and
 the b plane (x or z) of bits 0..31 (`Link::plane`, `DigitalHalf::readPlane`). `x === y`

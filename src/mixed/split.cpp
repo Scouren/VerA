@@ -463,6 +463,8 @@ struct Splitter {
         return;
       case NodeKind::Binary:
       case NodeKind::Case:
+      case NodeKind::Index:
+      case NodeKind::RangeSelect:
         if (onExpr) (*onExpr)(n);
         break;
       case NodeKind::EventStmt:
@@ -739,6 +741,13 @@ struct Splitter {
       DeclInfo* d = find(m, mainTok(n));
       if (d && discreteRead(*d) && d->vector && vectorWidth(*d) > 31)
         rule(n, "the analog context reads `" + text(mainTok(n)) + "`, a discrete bit grouping wider than 31 bits (LRM 7.3.2): select at most 31 bits");
+    }
+    if (k == NodeKind::Index && kind(lhs(n)) == NodeKind::Ident) {
+      DeclInfo* d = find(m, mainTok(lhs(n)));
+      if (d && discreteRead(*d)) {
+        checkAnalog(m, rhs(n));
+        return;   // one bit
+      }
     }
     if (k == NodeKind::RangeSelect) {
       uint32_t t = lvalueName(lhs(n));
@@ -1066,6 +1075,7 @@ struct Splitter {
       ModuleEdits e;
       events.clear();
       planeCells.clear();
+      selectCells.clear();
       std::unordered_set<std::string> inputs;   // names read through `$mxd`
       uint32_t firstAnalog = kNone32;
       for (size_t i = 0; i < m.items.size(); ++i) {
@@ -1273,6 +1283,7 @@ struct Splitter {
 
   // An analog block: discrete reads become cells; digital events become flags.
   std::unordered_set<std::string> events;   // per module: the `$mxe` counters declared
+  std::unordered_set<std::string> selectCells;   // per module: `$mxs` cells of constant selects
   std::unordered_set<std::string> planeCells;   // per module: the discrete reads compared as four-state values (`$mxa`, `$mxb`)
   void rewriteAnalog(Rewriter& rw, ModuleInfo& m, ModuleEdits& e, uint32_t block, std::unordered_set<std::string>& inputs) {
     curInputs = &inputs;
@@ -1302,6 +1313,20 @@ struct Splitter {
         return;
       }
       if (k == NodeKind::EventControl) rewriteAnalogEvent(rw, m, e, n);
+      if ((k == NodeKind::Index || k == NodeKind::RangeSelect) && kind(lhs(n)) == NodeKind::Ident && !rw.covered(mainTok(lhs(n)))) {
+        // `r[7:4]`, `r[3]` of a discrete vector: the cell `r$mxs7_4` holds those bits (LRM 7.3.2)
+        DeclInfo* d = find(m, mainTok(lhs(n)));
+        int64_t a = 0, b = 0;
+        bool ok = d && discreteRead(*d);
+        if (ok && k == NodeKind::Index) ok = constInt(rhs(n), a), b = a;
+        if (ok && k == NodeKind::RangeSelect) ok = ts.kind(mainTok(n)) == TK::Colon && constInt(ast.pairFirst(rhs(n)).v, a) && constInt(ast.pairSecond(rhs(n)).v, b);
+        if (ok && a >= 0 && b >= 0) {
+          std::string cell = text(mainTok(lhs(n))) + "$mxs" + std::to_string(a) + "_" + std::to_string(b);
+          if (selectCells.insert(cell).second) addDecl(rw, e.declsA, TK::KwInteger, cell);
+          rw.replace(exprStart(n), exprEnd(n), {rw.ident(cell)});
+          return;
+        }
+      }
       if (k == NodeKind::Binary) rewriteCaseEquality(rw, m, n, planeCells);
       if (k == NodeKind::Case) rewriteFourStateCase(rw, m, n, planeCells);
       if (k == NodeKind::EventTrigger) {   // `-> ev;`: counted in `ev$mxe`, a named event of the digital half (A2D)

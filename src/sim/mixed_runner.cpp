@@ -332,7 +332,10 @@ struct Mixed {
   }
 
   // ---- the coupling ---------------------------------------------------------------------------
-  double inputValue(const MixedLinks::Link& l) { return l.plane ? dig->readPlane(l.sig, l.plane) : dig->read(l.sig); }
+  double inputValue(const MixedLinks::Link& l) {
+    if (l.first >= 0) return dig->readSelect(l.sig, l.first, l.last);
+    return l.plane ? dig->readPlane(l.sig, l.plane) : dig->read(l.sig);
+  }
   void setInputs() {
     std::span<double> mem = cells.accepted();
     for (size_t k = 0; k < links.inputs.size(); ++k) {

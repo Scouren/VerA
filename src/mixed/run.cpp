@@ -100,6 +100,21 @@ class DigitalAdapter final : public DigitalHalf {
     if (v.width() < 32) w &= (uint64_t(1) << v.width()) - 1;
     return static_cast<double>(w);
   }
+  double readSelect(uint32_t sig, int64_t first, int64_t last) override {
+    uint32_t obj = handle(sig);
+    if (obj == kNone32) return 0.0;
+    const elab::Decl& o = sim_->objects[obj];
+    const LogicVec& v = sim_->objVal(sim_->rep(obj), 0);
+    int64_t hiPos = o.range.offset(first), loPos = o.range.offset(last);
+    if (hiPos < 0 || loPos < 0) return 0.0;
+    if (hiPos < loPos) std::swap(hiPos, loPos);
+    uint64_t r = 0;
+    for (int64_t p = hiPos; p >= loPos; --p) {
+      Bit b = v.bit(static_cast<uint32_t>(p));
+      r = (r << 1) | (b == Bit::One ? 1u : 0u);   // EXTEND: x and z bits (Table 7-1) read 0
+    }
+    return static_cast<double>(r);
+  }
   void write(uint32_t sig, double v, uint64_t at) override {
     uint32_t obj = handle(sig);
     if (obj == kNone32) return;
@@ -252,6 +267,13 @@ int runMixedDesign(const Compilation& c, const RunOptions& options, std::string&
     if (base.size() > 4 && (base.ends_with("$mxa") || base.ends_with("$mxb"))) {
       l.sig = sig(path, base.substr(0, base.size() - 4));
       l.plane = base.ends_with("$mxa") ? 1 : 2;
+      links.inputs.push_back(l);
+    } else if (size_t sp = base.find("$mxs"); sp != std::string::npos && sp > 0) {
+      std::string range = base.substr(sp + 4);
+      size_t us = range.find('_');
+      l.sig = sig(path, base.substr(0, sp));
+      l.first = std::strtoll(range.c_str(), nullptr, 10);
+      l.last = us == std::string::npos ? l.first : std::strtoll(range.c_str() + us + 1, nullptr, 10);
       links.inputs.push_back(l);
     } else if (base.size() > 4 && base.ends_with("$mxd")) {
       l.sig = sig(path, base.substr(0, base.size() - 4));

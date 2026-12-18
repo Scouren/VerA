@@ -1,0 +1,261 @@
+// SPICE primitives: Verilog-AMS LRM 2023 Annex E, Table E.1, as ordinary modules.
+//
+// vamsc reads a module of this file when an instance names a primitive that no module
+// or paramset of the design defines (LRM E.2, E.3.3), so that a primitive is
+// instantiated, overridden, connected by order or name and reached hierarchically like
+// any module (src/hier/spice.cpp). Table E.1 fixes the names, the port and parameter
+// order and the electrical inout ports (E.3); everything else is implementation
+// dependent (E.2): the defaults, and the device laws of tline, diode, bjt, mosfet, jfet
+// and mesfet, whose Behavior column is empty and which declare only their interface.
+//
+// Independent sources: `dc` is the value of a static analysis that is not a transient's
+// operating point (LRM 4.6.1); `mag` and `phase` are the small-signal stimulus.
+
+
+// resistor | p, n | r, tc1, tc2 | V = I*r*(1 + tc1*T + tc2*T^2), T = $temperature
+module resistor(p, n);
+  inout p, n; electrical p, n;
+  parameter real r = 1.0;
+  parameter real tc1 = 0.0;
+  parameter real tc2 = 0.0;
+  analog I(p, n) <+ V(p, n) / (r * (1.0 + tc1 * $temperature + tc2 * $temperature * $temperature));
+endmodule
+
+// capacitor | p, n | c, ic | V = (1/c)*integral(I) + ic
+module capacitor(p, n);
+  inout p, n; electrical p, n;
+  parameter real c = 1.0;
+  parameter real ic = 0.0;
+  analog V(p, n) <+ idt(I(p, n) / c, ic);
+endmodule
+
+// inductor | p, n | l, ic | I = (1/l)*integral(V) + ic (the printed row has l*: a defect)
+module inductor(p, n);
+  inout p, n; electrical p, n;
+  parameter real l = 1.0;
+  parameter real ic = 0.0;
+  analog I(p, n) <+ idt(V(p, n) / l, ic);
+endmodule
+
+// iexp | p, n | dc, mag, phase, val0, val1, td0, tau0, td1, tau1
+module iexp(p, n);
+  inout p, n; electrical p, n;
+  parameter real dc = 0.0;
+  parameter real mag = 0.0;
+  parameter real phase = 0.0;
+  parameter real val0 = 0.0;
+  parameter real val1 = 0.0;
+  parameter real td0 = 0.0;
+  parameter real tau0 = 1.0;
+  parameter real td1 = 0.0;
+  parameter real tau1 = 1.0;
+  real t, at1, v;
+  analog begin
+    t = $abstime;
+    at1 = val1 - (val1 - dc) * exp((td0 - td1) / tau0);
+    if (t <= td0) v = val0;
+    else if (t <= td1) v = val1 - (val1 - dc) * exp((td0 - t) / tau0);
+    else v = val0 - (val0 - at1) * exp((td1 - t) / tau1);
+    if (analysis("static") && !analysis("tran")) v = dc;
+    I(p, n) <+ v;
+  end
+endmodule
+
+// vexp | p, n | dc, mag, phase, val0, val1, td0, tau0, td1, tau1
+module vexp(p, n);
+  inout p, n; electrical p, n;
+  parameter real dc = 0.0;
+  parameter real mag = 0.0;
+  parameter real phase = 0.0;
+  parameter real val0 = 0.0;
+  parameter real val1 = 0.0;
+  parameter real td0 = 0.0;
+  parameter real tau0 = 1.0;
+  parameter real td1 = 0.0;
+  parameter real tau1 = 1.0;
+  real t, at1, v;
+  analog begin
+    t = $abstime;
+    at1 = val1 - (val1 - dc) * exp((td0 - td1) / tau0);
+    if (t <= td0) v = dc;
+    else if (t <= td1) v = val1 - (val1 - dc) * exp((td0 - t) / tau0);
+    else v = val0 - (val0 - at1) * exp((td1 - t) / tau1);
+    if (analysis("static") && !analysis("tran")) v = dc;
+    V(p, n) <+ v;
+  end
+endmodule
+
+// ipulse | p, n | dc, mag, phase, val0, val1, td, rise, fall, width, period
+module ipulse(p, n);
+  inout p, n; electrical p, n;
+  parameter real dc = 0.0;
+  parameter real mag = 0.0;
+  parameter real phase = 0.0;
+  parameter real val0 = 0.0;
+  parameter real val1 = 0.0;
+  parameter real td = 0.0;
+  parameter real rise = 0.0;
+  parameter real fall = 0.0;
+  parameter real width = 0.0;
+  parameter real period = 0.0;
+  real t, t0, v;
+  analog begin
+    t = $abstime;
+    t0 = td;
+    if (period > 0.0 && t > td) t0 = td + floor((t - td) / period) * period;
+    if (t < t0) v = val0;
+    else if (t < t0 + rise) v = val0 + (val1 - val0) * (t - t0) / rise;
+    else if (t < t0 + rise + width) v = val1;
+    else if (t < t0 + rise + width + fall) v = val1 + (val0 - val1) * (t - (t0 + rise + width)) / fall;
+    else v = val0;
+    if (analysis("static") && !analysis("tran")) v = dc;
+    I(p, n) <+ v;
+  end
+endmodule
+
+// vpulse | p, n | dc, mag, phase, val0, val1, td, rise, fall, width, period
+module vpulse(p, n);
+  inout p, n; electrical p, n;
+  parameter real dc = 0.0;
+  parameter real mag = 0.0;
+  parameter real phase = 0.0;
+  parameter real val0 = 0.0;
+  parameter real val1 = 0.0;
+  parameter real td = 0.0;
+  parameter real rise = 0.0;
+  parameter real fall = 0.0;
+  parameter real width = 0.0;
+  parameter real period = 0.0;
+  real t, t0, v;
+  analog begin
+    t = $abstime;
+    t0 = td;
+    if (period > 0.0 && t > td) t0 = td + floor((t - td) / period) * period;
+    if (t < t0) v = val0;
+    else if (t < t0 + rise) v = val0 + (val1 - val0) * (t - t0) / rise;
+    else if (t < t0 + rise + width) v = val1;
+    else if (t < t0 + rise + width + fall) v = val1 + (val0 - val1) * (t - (t0 + rise + width)) / fall;
+    else v = val0;
+    if (analysis("static") && !analysis("tran")) v = dc;
+    V(p, n) <+ v;
+  end
+endmodule
+
+// isine | p, n | dc, mag, phase, offset, ampl, freq, td, damp, sinephase,
+//               ammodindex, ammodfreq, ammodphase, fmmodindex, fmmodfreq
+//   I = offset + ampl * (1 - Fam*cos(2*pi*Fam_f*(t-td) - Pam)) * (1 - damp*(t-td))
+//              * cos(2*pi*freq*(1 - Ffm*cos(2*pi*Ffm_f*(t-td)))*(t-td) - Psin)
+module isine(p, n);
+  inout p, n; electrical p, n;
+  parameter real dc = 0.0;
+  parameter real mag = 0.0;
+  parameter real phase = 0.0;
+  parameter real offset = 0.0;
+  parameter real ampl = 0.0;
+  parameter real freq = 0.0;
+  parameter real td = 0.0;
+  parameter real damp = 0.0;
+  parameter real sinephase = 0.0;
+  parameter real ammodindex = 0.0;
+  parameter real ammodfreq = 0.0;
+  parameter real ammodphase = 0.0;
+  parameter real fmmodindex = 0.0;
+  parameter real fmmodfreq = 0.0;
+  real t, v;
+  analog begin
+    t = $abstime - td;
+    if (t < 0.0) t = 0.0;
+    v = offset + ampl * (1.0 - ammodindex * cos(2.0 * 3.141592653589793 * ammodfreq * t - ammodphase)) * (1.0 - damp * t)
+        * cos(2.0 * 3.141592653589793 * freq * (1.0 - fmmodindex * cos(2.0 * 3.141592653589793 * fmmodfreq * t)) * t - sinephase);
+    if (analysis("static") && !analysis("tran")) v = dc;
+    I(p, n) <+ v;
+  end
+endmodule
+
+// vsine | p, n | the parameters of isine; V for I
+module vsine(p, n);
+  inout p, n; electrical p, n;
+  parameter real dc = 0.0;
+  parameter real mag = 0.0;
+  parameter real phase = 0.0;
+  parameter real offset = 0.0;
+  parameter real ampl = 0.0;
+  parameter real freq = 0.0;
+  parameter real td = 0.0;
+  parameter real damp = 0.0;
+  parameter real sinephase = 0.0;
+  parameter real ammodindex = 0.0;
+  parameter real ammodfreq = 0.0;
+  parameter real ammodphase = 0.0;
+  parameter real fmmodindex = 0.0;
+  parameter real fmmodfreq = 0.0;
+  real t, v;
+  analog begin
+    t = $abstime - td;
+    if (t < 0.0) t = 0.0;
+    v = offset + ampl * (1.0 - ammodindex * cos(2.0 * 3.141592653589793 * ammodfreq * t - ammodphase)) * (1.0 - damp * t)
+        * cos(2.0 * 3.141592653589793 * freq * (1.0 - fmmodindex * cos(2.0 * 3.141592653589793 * fmmodfreq * t)) * t - sinephase);
+    if (analysis("static") && !analysis("tran")) v = dc;
+    V(p, n) <+ v;
+  end
+endmodule
+
+// tline | t1, b1, t2, b2 | z0, td, f, nl | (Behavior column empty: interface only)
+module tline(t1, b1, t2, b2);
+  inout t1, b1, t2, b2; electrical t1, b1, t2, b2;
+  parameter real z0 = 50.0;
+  parameter real td = 0.0;
+  parameter real f = 0.0;
+  parameter real nl = 0.25;
+endmodule
+
+// vccs | sink, src, ps, ns | gm | I(sink, src) = gm*V(ps, ns)
+module vccs(sink, src, ps, ns);
+  inout sink, src, ps, ns; electrical sink, src, ps, ns;
+  parameter real gm = 0.0;
+  analog I(sink, src) <+ gm * V(ps, ns);
+endmodule
+
+// vcvs | p, n, ps, ns | gain | V(p, n) = gain*V(ps, ns)
+module vcvs(p, n, ps, ns);
+  inout p, n, ps, ns; electrical p, n, ps, ns;
+  parameter real gain = 0.0;
+  analog V(p, n) <+ gain * V(ps, ns);
+endmodule
+
+// diode | a, c | area | (interface only)
+module diode(a, c);
+  inout a, c; electrical a, c;
+  parameter real area = 1.0;
+endmodule
+
+// bjt | c, b, e, s | area | (interface only; s may be left unconnected, E.2.2.1)
+module bjt(c, b, e, s);
+  inout c, b, e, s; electrical c, b, e, s;
+  parameter real area = 1.0;
+endmodule
+
+// mosfet | d, g, s, b | w, l, ad, as, pd, ps, nrd, nrs | (interface only)
+module mosfet(d, g, s, b);
+  inout d, g, s, b; electrical d, g, s, b;
+  parameter real w = 1.0;
+  parameter real l = 1.0;
+  parameter real ad = 0.0;
+  parameter real as = 0.0;
+  parameter real pd = 0.0;
+  parameter real ps = 0.0;
+  parameter real nrd = 1.0;
+  parameter real nrs = 1.0;
+endmodule
+
+// jfet | d, g, s | area | (interface only)
+module jfet(d, g, s);
+  inout d, g, s; electrical d, g, s;
+  parameter real area = 1.0;
+endmodule
+
+// mesfet | d, g, s | area | (interface only)
+module mesfet(d, g, s);
+  inout d, g, s; electrical d, g, s;
+  parameter real area = 1.0;
+endmodule

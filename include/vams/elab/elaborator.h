@@ -145,6 +145,14 @@ struct Elaborator {
   void declareParams(uint32_t scope, uint32_t group, bool inPortList);
   void declareRoutine(uint32_t scope, uint32_t node, RoutineKind kind);
   void elabInstance(uint32_t scope, uint32_t node);
+  // An instance of a name that is no module and no UDP: a client may elaborate it (true)
+  // before it is reported as unknown. The analog hierarchy (src/hier/) elaborates
+  // paramsets and SPICE models here.
+  virtual bool externalInstance(uint32_t scope, uint32_t node) {
+    (void)scope;
+    (void)node;
+    return false;
+  }
   void elabGenerate(uint32_t scope, uint32_t node);
   uint32_t elabGenBlock(uint32_t scope, uint32_t node, Symbol name, bool makeScope);
   void applyTimescale(uint32_t scope, uint32_t moduleNode);

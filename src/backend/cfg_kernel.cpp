@@ -147,7 +147,13 @@ std::string cfgKernelGap(const AmirModule& m, bool skipSysTasks, bool pointForm)
       case AOp::CallN:
         if (!cfgCallN(static_cast<Builtin>(inst.a))) return "`" + std::string(kBuiltins[inst.a].spelling) + "`";
         break;
+      case AOp::Shl:       // Type::Long (analog3; lang-analog.md "For the back end")
+      case AOp::LShr:
+      case AOp::AShr:
+      case AOp::Cvt:
+      case AOp::Bitcast: return "a 64-bit integer value";
       default:
+        if (inst.type == Type::Long) return "a 64-bit integer value";
         // Strings are compiled as (pointer, length) values where they come from a
         // constant or the run-time library and go to it, are chosen or compared.
         if (inst.type == Type::String && op != AOp::Const && op != AOp::Arg && op != AOp::Select && op != AOp::Phi && op != AOp::Param && op != AOp::ParamIn && op != AOp::Load)
@@ -658,6 +664,11 @@ struct CfgDeps {
       case AOp::ParamIn:      // set-up code only (AmirModule::setup), never in a main body
       case AOp::ParamSet:
       case AOp::ParamCheck:
+      case AOp::Shl:       // Type::Long (analog3): refused by cfgKernelGap
+      case AOp::LShr:
+      case AOp::AShr:
+      case AOp::Cvt:
+      case AOp::Bitcast:
       case AOp::Count_:
       case AOp::None_: return false;
     }
@@ -2074,6 +2085,11 @@ class CfgFn {
         return;
       }
       case AOp::ContribIndirect: return contributeIndirect(in);
+      case AOp::Shl:       // Type::Long (analog3): refused by cfgKernelGap
+      case AOp::LShr:
+      case AOp::AShr:
+      case AOp::Cvt:
+      case AOp::Bitcast: return fail("a 64-bit integer value");
       case AOp::Count_:
       case AOp::None_: return;
     }

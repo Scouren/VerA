@@ -30,7 +30,10 @@ std::string amirKernelGap(const AmirModule& m) {
     }
   }
   for (const ir::Inst& inst : m.body.insts) {
+    if (inst.type == Type::Long) return "a 64-bit integer value (lang-analog.md, \"For the back end\", Type::Long)";
     switch (static_cast<AOp>(inst.op)) {
+      case AOp::Cvt:
+      case AOp::Bitcast: return "a 64-bit integer value (lang-analog.md, \"For the back end\", Type::Long)";
       case AOp::Arg: return "an argument list";
       case AOp::Const:
       case AOp::Param:
@@ -168,6 +171,15 @@ struct AmirMachine::Impl {
         out.kind = VAMS_ARG_STRING;
         out.flags = (cls & argclass::kLiteral) ? VAMS_ARG_LITERAL : 0;
         out.string = vams_str{text.data(), text.size()};
+        break;
+      }
+      case Type::Long: {   // the 64 bits; wider values are them sign-extended
+        uint32_t bits = cls & argclass::kBitsMask;
+        out.kind = VAMS_ARG_INTEGER;
+        out.flags = (bits == 0 || (cls & argclass::kSigned) ? VAMS_ARG_SIGNED : 0);
+        out.bits = static_cast<uint16_t>(bits ? bits : 64);
+        out.integer = longOf(v);
+        out.real = static_cast<double>(out.integer);
         break;
       }
       case Type::Integer: {
@@ -505,8 +517,8 @@ struct AmirMachine::Impl {
           case AOp::Mod:
           case AOp::Pow: {
             double x = val[inst.a], y = val[inst.b];
-            if (op == AOp::Mod && self.domainErrors) vams_sys_domain_error(&self.ctx_, VAMS_DOMAIN_MOD, x, y);
-            if (op == AOp::Pow) domainCheck(Builtin::Pow, x, y);
+            if (op == AOp::Mod && self.domainErrors && inst.type != Type::Long) vams_sys_domain_error(&self.ctx_, VAMS_DOMAIN_MOD, x, y);
+            if (op == AOp::Pow && inst.type != Type::Long) domainCheck(Builtin::Pow, x, y);
             double v = val[i] = evalArith(op, inst.type, x, y);
             if (!tangents || inst.type != Type::Real) break;
             switch (op) {
@@ -541,8 +553,13 @@ struct AmirMachine::Impl {
           case AOp::BitAnd:
           case AOp::BitOr:
           case AOp::BitXor:
+          case AOp::Shl:
+          case AOp::LShr:
+          case AOp::AShr:
             val[i] = evalArith(op, inst.type, val[inst.a], inst.b == kNone32 ? 0.0 : val[inst.b]);
             break;
+          case AOp::Cvt: val[i] = evalConvert(body.insts[inst.a].type, inst.type, val[inst.a]); break;   // no derivative: an integer on one side
+          case AOp::Bitcast: val[i] = val[inst.a]; break;
           case AOp::Count_:
           case AOp::None_:
             break;

@@ -193,6 +193,10 @@ class AmirBuilder {
 // Value of a unary/binary arithmetic, comparison or logic op. The single definition of
 // these semantics: used by the simplifier (folding) and by the interpreter.
 double evalArith(AOp op, Type type, double x, double y);
+// Value of `cvt` from a value of type `from` (an Integer value is a whole number: an
+// unsigned 32-bit literal may exceed the int32 range; Integer -> Long keeps its low 32
+// bits, sign-extended).
+double evalConvert(Type from, Type to, double x);
 
 void printAmir(const AmirModule& m, const StringInterner& strings, std::string& out);
 std::expected<void, std::string> verifyAmir(const AmirModule& m);

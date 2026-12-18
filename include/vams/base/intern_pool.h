@@ -13,7 +13,7 @@ namespace vams {
 
 class InternPool {
  public:
-  enum class Tag : uint8_t { SimpleType, Int, Real, String, Nature, Discipline, ParamEnv };
+  enum class Tag : uint8_t { SimpleType, Int, Real, String, Nature, Discipline, ParamEnv, Long };
 
   struct NatureKey {
     Symbol name, access, units;
@@ -46,11 +46,17 @@ class InternPool {
     uint32_t w[2] = {static_cast<uint32_t>(u), static_cast<uint32_t>(u >> 32)};
     return intern(Tag::Real, w, 2);
   }
+  InternId getLong(int64_t v) {   // a Long constant (Type::Long): an integer wider than 32 bits
+    uint64_t u = static_cast<uint64_t>(v);
+    uint32_t w[2] = {static_cast<uint32_t>(u), static_cast<uint32_t>(u >> 32)};
+    return intern(Tag::Long, w, 2);
+  }
   InternId getString(Symbol s) { return intern(Tag::String, &s.v, 1); }
   InternId get(const ConstValue& v) {
     switch (v.type) {
       case Type::Real: return getReal(v.r);
       case Type::Integer: return getInt(v.i);
+      case Type::Long: return getLong(v.i);
       case Type::String: return getString(v.s);
       default: return typeId(Type::Error);
     }
@@ -83,6 +89,7 @@ class InternPool {
     std::span<const uint32_t> w = words(id);
     switch (tag(id)) {
       case Tag::Int: return ConstValue::integer(static_cast<int64_t>(uint64_t(w[0]) | (uint64_t(w[1]) << 32)));
+      case Tag::Long: return ConstValue::wide(static_cast<int64_t>(uint64_t(w[0]) | (uint64_t(w[1]) << 32)));
       case Tag::Real: return ConstValue::real(std::bit_cast<double>(uint64_t(w[0]) | (uint64_t(w[1]) << 32)));
       case Tag::String: return ConstValue::string(Symbol(w[0]));
       default: return ConstValue();

@@ -72,4 +72,12 @@ AOP(SysTask,          "systask",           T, O, X, Effect)  // $strobe(...), $f
 AOP(ParamIn,          "param_in",          P, X, X, Pure)    // the value the card gives parameter P (meaningful where $param_given(P))
 AOP(ParamSet,         "param_set",         P, V, X, Effect)  // parameter P takes value V; a later `param P` reads it
 AOP(ParamCheck,       "param_check",       P, V, X, Effect)  // V == 0: the card is refused, parameter P is outside its declared range
+// Type::Long (64-bit integers, the bits in the double slot; base/int_semantics.h). Every
+// arithmetic, comparison and logic op above also takes type Long: its operands are then
+// Long and so is its result (a comparison yields Long 0 or 1).
+AOP(Shl,              "shl",               V, V, X, Pure)    // Long: a << b (b unsigned; 64 or more: 0)
+AOP(LShr,             "lshr",              V, V, X, Pure)    // Long: a >> b, zeros shifted in
+AOP(AShr,             "ashr",              V, V, X, Pure)    // Long: a >> b, the sign shifted in
+AOP(Cvt,              "cvt",               V, X, X, Pure)    // the operand's value in this type: Integer <-> Long (sign-extended / low 32 bits), Long <-> Real (rounded, saturating)
+AOP(Bitcast,          "bitcast",           V, X, X, Pure)    // Real <-> Long: the same 64 bits ($realtobits, $bitstoreal)
 #undef AOP

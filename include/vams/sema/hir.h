@@ -100,6 +100,8 @@ struct HValueRange {
 struct HParam {
   Symbol name;
   Type type = Type::Real;
+  uint32_t longShape = 0;   // type Long: its width | 0x10000 if signed (0: 64 bits, signed)
+  bool local = false;       // a localparam (no instance or card overrides it)
   HExprId init;       // invalid for an array parameter (see elems)
   HRange range;       // the first `from` interval (what the OSDI table can express)
   ConstValue value;   // default value, evaluated by sema (an array: its first element)

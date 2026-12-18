@@ -16,6 +16,7 @@
 #include "vams/run/amir_device.h"
 #include "vams/run/runner.h"
 #include "vams/sim/mixed.h"
+#include "../vpi/analog_host.h"
 
 namespace vams::mixed {
 namespace {
@@ -56,8 +57,10 @@ namespace {
 // The digital half: the reference simulator, stepped one time slot at a time.
 class DigitalAdapter final : public dig::KernelHalf {
  public:
-  DigitalAdapter(const Compilation& c, const MixedDesign& md, std::string& out, DiagSink& diags, const std::vector<std::pair<std::string, std::string>>& sigs) {
+  DigitalAdapter(const Compilation& c, const MixedDesign& md, std::string& out, DiagSink& diags, const std::vector<std::pair<std::string, std::string>>& sigs,
+                 bool vpi = false) {
     opts_.top = md.top;
+    if (vpi) opts_.vpi = c.options.vpi;   // the VPI applications see this half (src/vpi/mixed_host.cpp)
     opts_.plusargs = c.options.plusargs;
     {
       std::error_code ec;
@@ -165,9 +168,9 @@ void keepDigitalOutputs(const MixedDesign& md, const std::vector<std::pair<std::
   links.outputs = std::move(kept);
 }
 
-int runMixedDesign(const Compilation& c, const RunOptions& options, std::string& out, std::string& err) {
+int runMixedDesign(const Compilation& c, const RunOptions& options, std::string& out, std::string& err, const std::string& testbench) {
   const MixedDesign& md = *c.mixed;
-  auto tb = parseTestbench(c.sm.text(c.root));
+  auto tb = parseTestbench(testbench.empty() ? std::string(c.sm.text(c.root)) : testbench);   // a VPI application's banner, if it has one
   // A design without analog modules runs on the digital half alone: as for a Verilog
   // design, its `//!` lines say nothing to the run.
   if (!tb && md.analogModules) {
@@ -239,12 +242,25 @@ int runMixedDesign(const Compilation& c, const RunOptions& options, std::string&
     }
     keepDigitalOutputs(md, sigs, [&](uint32_t sig) { return probe.found(sig); }, links);
   }
+  // VPI applications (src/vpi/mixed_host.cpp): one host over both halves, fed by the runner.
+  std::unique_ptr<RunObserver> vpiHost;
+  bool withVpi = !c.options.vpi.empty();
+  if (withVpi) {
+    device.machine().trace = true;   // the VPI reads the flows of branches from the contributions
+    vpiHost = vpi::makeMixedHost(c, top, &device);
+    mo.observer = vpiHost.get();
+  }
   mo.makeDigital = [&]() -> std::unique_ptr<DigitalHalf> {
-    auto d = std::make_unique<DigitalAdapter>(c, md, out, runDiags, sigs);
+    auto d = std::make_unique<DigitalAdapter>(c, md, out, runDiags, sigs, withVpi);
     if (!d->ok()) failed = true;
     return d;
   };
-  int status = runMixed(device, cells, links, *tb, mo, out, err);
+  // With an application the standard output is the application's: the analog transcript
+  // goes to the standard error (as in an analog run).
+  std::string transcript;
+  int status = runMixed(device, cells, links, *tb, mo, withVpi ? transcript : out, err);
+  vpiHost.reset();
+  err += transcript;
   flushDiags();
   if (failed) return 1;
   return status;

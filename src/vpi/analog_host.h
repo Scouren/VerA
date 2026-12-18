@@ -28,6 +28,11 @@ namespace vams::vpi {
 // branches without a flow unknown can be read.
 std::unique_ptr<RunObserver> makeAnalogHost(const Compilation& c, size_t top, AmirDevice* device);   // attaches itself to Vpi::get() in begin()
 
+// The host of a mixed-signal run (mixed_host.cpp): the analog host of `top` and the digital
+// simulator's host of each analysis's digital half, as one. It is Vpi::get()'s host from
+// its construction to its destruction; the mixed runner feeds it as its RunObserver.
+std::unique_ptr<RunObserver> makeMixedHost(const Compilation& c, size_t top, AmirDevice* device);
+
 // The testbench a VPI application's banner gives an analog run (`vamsc --vpi-testbench`):
 // its ` *! ` lines as `//!` directives. The banner forms of the suite's VPI applications
 // (VerA's) become the reference runner's: `*! analysis op` a solved operating point,

@@ -152,6 +152,7 @@ void FileTable::write(uint32_t fd, std::string_view text) {
 }
 
 void FileTable::flush(uint32_t fd) {
+  if (log_ && (fd == 0 || (!(fd & kFdBit) && (fd & 4u)))) std::fflush(log_);   // the VPI's log file (mcd 4)
   for (File& f : files_)
     if (f.f && (fd == 0 || f.id == fd || (f.isMcd && !(fd & kFdBit) && (f.id & fd)))) std::fflush(f.f);
 }

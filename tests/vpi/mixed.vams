@@ -1,0 +1,16 @@
+//@ check: vpi
+//@ run: mixed.c
+//@ args: --vpi-testbench={here}/mixed.c
+// The VPI of a mixed-signal run (src/vpi/mixed_host.cpp): the analog callbacks of the
+// analog half, a rejected solution that delivers no event to the digital half, and the
+// objects of both halves by name.
+`timescale 1ns/1ps
+`include "disciplines.vams"
+module mixed;
+  electrical a, gnd;
+  ground gnd;
+  integer n;
+  initial n = 0;
+  always @(cross(V(a) - 0.5, +1, 1p, 1u)) n = n + 1;
+  analog V(a, gnd) <+ 1000.0 * $abstime;
+endmodule

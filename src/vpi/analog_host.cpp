@@ -38,7 +38,7 @@ class AnalogHost final : public Host, public RunObserver {
  public:
   AnalogHost(const Compilation& c, size_t top, AmirDevice* device) : c_(c), top_(top), device_(device) { build(); }
   ~AnalogHost() override {
-    if (Vpi::get().host() == this) Vpi::get().detach();
+    Vpi::get().detachHost(this);
   }
 
   // ---- RunObserver ----

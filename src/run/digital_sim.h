@@ -155,6 +155,7 @@ struct Sim : elab::Elaborator, Kernel {
   void userCallSite(uint32_t scope, uint32_t node, uint32_t index, uint32_t expr) override;
   uint32_t vpiTaskSite(uint32_t scope, uint32_t node, uint32_t index, uint32_t args);
   void vpiEndOfCompile();                         // compiletf of every call, cbEndOfCompile
+  void vpiRunError(uint32_t node, const std::string& what);   // a run-time error: vpi_chk_error's status, cbError
   void vpiStartOfSimulation() override;
   void vpiEndOfSimulation() override;
   Value vpiCallFunction(const Expr& e) override;

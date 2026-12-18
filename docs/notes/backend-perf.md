@@ -1,0 +1,159 @@
+# backend-perf: speed of the compiled outputs and of the back end
+
+Notes of the `backend-perf` branch, written to be merged into README.md ("Performance").
+Every number below says what was measured, how, and under which load: the machine has 2
+cores shared with another agent's builds, so times are best of N interleaved runs and the
+load average is given; instruction counts (callgrind) are given where the load made times
+unreliable.
+
+## M0: 64-bit integers in the compiled kernels (Type::Long)
+
+The CFG kernels (point, node, set-up forms) compile `Type::Long`: the slot holds the 64
+bits (`std::bit_cast`), every Long op is an i64 operation on them (`CfgFn::longArith`:
+wrapping add/sub/mul, div/mod by 0 and by -1 without a trap, `powInt64` as an internal
+function `vamsc_pow_i64`, shifts with a count of 64 or more, comparisons and logic as Long
+0/1), `cvt` and `bitcast` as `evalConvert`. A Long value's truth is "any bit set" (a Long
+-0.0 pattern is true). A Long argument of a system task is a `vams_arg` integer with the
+bits (`assemble`'s `reserved` 3: `num[k]` holds the bits).
+
+Parameters: `VAMS_PARAM_LONG` (`param_info[i].flags`): `P[i]` and `param_defaults[i]`
+hold the bits; a card is given the number (`realToInt64`: rounded, saturating, NaN 0) and
+`card_get` reports the number. OSDI declares such a parameter real (OSDI's integers have
+32 bits). The exe runner (`vams_tb.cpp`), the contract (`vams_device.c`), the bench
+(`vams_main.c` `name=value`) convert at their boundary.
+
+## M1: the digital kernel's hot paths; LLVM's time on huge functions
+
+### Digital (src/dig, include/vams/dig)
+
+Profile first (callgrind, 512 instances of a 32-bit LFSR on one clock into a 512-element
+wire array, 500 cycles): 2.52 G instructions, 64 % under `evalAssign` (port connections
+and `assign q = r`: four continuous-assignment evaluations per instance per cycle),
+`notify`, `resolveNet`, `malloc`/`free` (deque blocks, vectors per update), and the
+expression functions the compiler generates for continuous assignments and event
+controls were never called (the kernel interpreted them with `evalVec`).
+
+| change | where |
+|---|---|
+| event queue: per time slot four flat vectors read from a head index, slots recycled with their capacity, pending times in a min-heap with an open-addressing time -> slot table (no allocation per event or per slot) | `include/vams/dig/event_queue.h` (replaces `sim::Scheduler` in the kernel; same client interface) |
+| `Event` without the unused `shared_ptr<Frame>` | kernel.h |
+| drivers by element: a counting sort into flat arrays (was a hash map of vectors) | `Kernel::driversOf` |
+| a net with one strong full-width driver, nothing forced, no net delay: its value is the driver's (no resolved vector built) | `resolveNet` |
+| a plain continuous assignment (compiled expression <= 64 bits, no delay, no module path, one strong driver of a net element nothing else drives): planes straight into the driver and the net (`FastAssign`, built by `start()`; off after `$sdf_annotate`, with a force, a net delay, strengths, the VPI, a new driver) | `Kernel::fastAssign` |
+| event-control items with a compiled expression: the function pointer in the waiter, edges from bit 0 of the planes; waiter fields notify reads in its first cache line (`alignas(64)`) | `checkWaiter`, `registerWait` |
+| `lval <= value` to a whole variable: one NBA event without resolving the lvalue | `src/dig/compiled.cpp` `nba` |
+| continuous-assignment `pending` flags in a byte array; static declarations' cells through `staticSlot_` (inline `objVal`) | kernel.h |
+| `LogicVec ==` of inline values without `memcmp` | `include/vams/base/logic.h` (outside this branch's files) |
+
+Result (same LFSR, 2000 cycles, `./program`, user time, best of 5 interleaved, load 3.2):
+0.697 s before (compiler of 2b9b368), 0.524 s after: 1.33x. Instructions (callgrind, 500
+cycles): 2.52 G -> 1.11 G. Time fell less than instructions: what is left is cache misses
+(cachegrind: 26 M L1 data misses for 500 cycles, about 50 per instance per cycle), each
+instance's state spread over a dozen structures (objects, assignments, drivers, waiters,
+threads). The next step is the port connections: each input and output port of an
+instance is a continuous assignment (two events and two net resolutions per change);
+collapsing a plain port onto its net (IEEE 1364-2005 12.3.10) is the binder's decision
+(`src/run/digital_stmt.cpp`, not this branch's) and changes event order, so it was not done.
+
+### LLVM's time on a flattened hierarchy (src/backend/llvm_split.cpp)
+
+Measured with `VAMSC_TIME_FINISH=1` (phases of `finish()`) and `llc -time-passes` on the
+dumped IR: the machine scheduler and instruction selection are superlinear in the size of
+a basic block, and a flattened hierarchy is one huge block.
+
+* **Functions cut into parts.** A function of more than 8000 instructions has its long
+  blocks cut into runs of 128 instructions, each moved into a function of its own
+  (`<f>.part<k>`, internal, noinline) that the block calls. A value crossing a cut has a
+  slot of its own in a frame (written once by its definition, read where it is used), so
+  the result and the order of evaluation are unchanged; a frame over 64 KiB comes from the
+  heap. Measurement switches: `VAMSC_SPLIT_LIMIT` (0: off), `VAMSC_SPLIT_CHUNK`.
+  The chunk size was measured (1000-instance ladder, `--emit=shared`): 4000 -> 27.6 s,
+  1000 -> 15.5 s, 500 -> 9.5 s, 250 -> 6.8 s, 128 -> 5.4 s; eval_nodes of the 600-instance
+  ladder ran within the noise of the unsplit kernel at 128.
+* **Parts compiled in parallel.** The parts become up to 8 modules of their own (bitcode
+  round trip into fresh contexts; local symbols made hidden globals with unit-unique names;
+  each module keeps only its own bodies), returned as `ObjectCode::deferred` and compiled
+  by the driver's thread pool after the units (`src/driver/compilation.cpp`, outside this
+  branch's files). The count depends on the module only: the objects are byte-identical
+  with `-j 1` and `-j 2` (checked: `cmp` of the 1000-instance library).
+* **One copy of a huge body.** Above 4096 AMIR instructions eval_nodes_resist calls
+  eval_nodes (planned and CFG kernels) and a CFG module's batch takes instances one after
+  the other; the optnone / O0 path for bodies over 16384 instructions is gone when
+  splitting is on (those kernels are now optimised).
+
+RC-diode ladder (`build-dev/vamsc-bench --source ladder:N > l.va`; each cell a resistor,
+a diode and a capacitor), `vamsc l.va --emit=shared`, wall time, load 1.0 to 1.2 (14:10,
+after M3; before = the dev compiler of 2b9b368, best of 2 at -j 1):
+
+| N | before | after, -j 1 | after, -j 2 |
+|---|---|---|---|
+| 200 | 2.66 s | 1.40 s | 0.98 s |
+| 600 | 13.1 s | 6.54 s | 4.16 s |
+| 800 | 22.4 s | | 4.93 s |
+| 1000 | 3.49 s (bodies over 16384 AMIR instructions: optnone, machine code at -O0) | 8.72 s | 4.94 s |
+| 2000 | 10.6 s (the same O0 path) | | 8.92 s |
+
+The before column jumps down at 1000 because the old compiler stopped optimising such a
+body. The kernels the new compiler makes of it are optimised: `./model --bench 3000`, best
+of 3 (load 1.2), eval_nodes of the 1000-cell ladder 25.0 us before, 21.5 us after;
+eval_nodes_batch (one instance after the other) 23.9 / 23.7 us. At 600 cells eval_nodes
+7.35 / 6.69 us, eval_nodes_batch 11.8 / 13.1 us (the batch about 10 % slower: the frame
+traffic of the parts in the vectorised batch). A body of thousands of small blocks (no long
+run to cut, `sequential_ifs_10000.va`) keeps the old treatment: optnone, the unit's
+machine code at -O0 (37 s before and after under load 5). The 1000-cell ladder of
+backend-lib M7 (56.7 s) was a smaller cell that stayed under the O0 threshold.
+
+Digital, on the same quiet machine: the LFSR above, 2000 cycles, user time, best of 5
+interleaved: 0.765 s before, 0.503 s after (1.52x).
+
+## M2: noise generators of the compiled devices (Device::noise)
+
+`//! noise` claims (analog3 M30) are checked against `Device::noise`; the compiled
+adapters now implement it as the interpreter does (AmirDevice::noise): the structure is
+fixed at compile time (`cfgNoisePlan`, the same walk: contributions in body order, the
+noise calls their values depend on, sources by first appearance, keys by branch), the
+values come from `<m>_eval_noise`, the point form with noise call k probed (1) and the
+contributions summed per key; each call's arguments are written out (strings as pointer
+and length). `tb::compiledNoise` (libvamstb) assembles `NoiseGen`s (tables from cells or
+from a file, points sorted, densities times coeff^2).
+
+* ABI 11 (`vamsc-contract-0.11.0`): `vams_model.noise_gens`, `noise_sites`,
+  `num_noise_keys`, `num_noise_cells`, `eval_noise`; contract `noise_probe`.
+* exe: `CompiledDevice::noise` (point form, the operator sites restored after).
+  `--device=lib`: through `noise_probe`. `--device=osdi`: OSDI's `load_noise` gives
+  densities only, so vamsc's access extension `access(inst, model, VAMS_OSDI_NOISE_ID,
+  VAMS_OSDI_ACCESS_NOISE)` returns the contract instance inside (vams_osdi.h).
+* eval_noise reads no ddt history (the runner's point is a static one: dt 0).
+
+## M3: threads at run time; lanes for loops
+
+* `vams_contract.batch_parallel` (ABI 11): `eval_nodes_batch` over a pool of threads
+  (`runtime/vams_device.c`: started on first use, chunks of whole vectors of at least 64
+  instances through one atomic counter, the caller takes part, the workers end before the
+  library is unloaded; `VAMS_THREADS`; a model that needs the run-time library runs on one
+  thread unless the host gives one env per instance). `./model --bench N --instances K
+  --threads T` times it. Diode (tests/backend/osdi_diode.va), 8192 instances, 2 threads
+  (the second core shared with another agent): 15.0 -> 11.1 ns and 15.3 -> 12.9 ns per
+  instance in two runs; a module with a loop (4096 instances): 18.5 -> 15.9, 18.4 -> 14.8.
+  `tests/host/contract_{rc,diode}.cva [threads]`: the threaded batch equals one thread, bit
+  for bit.
+* `vamsc-test --exe-vs-run` runs its sources on one thread per core (`VAMSC_TEST_JOBS`),
+  each in a scratch directory of its own, the report in source order: 16.0 s -> 8.9 s.
+  `./check.sh --dev` with nothing to build: 45 s.
+* CFG batch kernels of modules with loops or flow probes use the lane kernel too (the
+  struct of arrays read in place instead of the lane loop's copies). LLVM's vectoriser does
+  not vectorise such an instance loop (not even for a constant trip count: the induction
+  variable is a double), so they still take one instance after the other:
+  callgrind, AVX2 build, `--bench 20000`, eval_nodes_batch: a Newton loop (whiledev) 2.11 M
+  -> 1.40 M instructions; a 4-term sum loop (loopdev) 6.01 M -> 6.20 M (+3 %).
+  `VAMSC_CFG_LANES_LOOPS=0` is the old rule.
+* `vamsc-bench --source ladder:N | lfsr:N:CYCLES` prints the sources of these measurements.
+
+## Limits / not done
+
+* Digital: one compiled body per module shared by its instances, instance state in
+  contiguous arrays, and a batch entry stepping N instances per SIMD lane: not started.
+* Analog batch kernels with loops, flow probes or run-time calls are not vectorised (M3):
+  that needs the CFG emitted as masked SIMD code by vamsc itself (a mask per block, loops
+  running while any lane is active, stores and calls under the mask, per-lane operator
+  state), not the loop vectoriser.

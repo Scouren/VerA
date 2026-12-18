@@ -174,7 +174,6 @@ ObjectCode finish(Unit& x, IrDump dump, bool wantObject, bool allowParts = false
 // llvm_split.cpp: every function of more than `limit` instructions has its long blocks cut
 // into parts of about `chunk` instructions (functions of their own). Returns the parts made.
 size_t splitLargeFunctions(Unit& x, LLVMTargetDataRef td, size_t limit, size_t chunk);
-bool splittingLargeFunctions();
 // The parts (functions cut out by splitLargeFunctions) of a unit as modules of their own:
 // up to maxModules, about perModule instructions each (the count depends on the module
 // only). This module keeps everything else; each function returned compiles one module

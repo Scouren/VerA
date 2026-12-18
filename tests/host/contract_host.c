@@ -467,6 +467,35 @@ int main(int argc, char** argv) {
       print_eval();
     } else if (strcmp(act, "checks") == 0) {
       checks();
+    } else if (strcmp(act, "batch-threads") == 0 && a + 1 < argc) {   /* the batch on threads (batch_parallel) equals it on one */
+      uint64_t n = strtoull(argv[++a], NULL, 10), W = M->vector_width ? M->vector_width : 1, stride = (n + W - 1) / W * W;
+      uint32_t P_n = M->num_params, S = M->num_state, Q = M->num_cache;
+      double* bV = calloc(N * stride + 1, 8);
+      double* bP = calloc(P_n * stride + 1, 8);
+      double* bC = calloc(Q * stride + 1, 8);
+      double* prev = calloc(S * stride + 1, 8);
+      double *out[2][6];
+      double* P1 = calloc(P_n + 1, 8);
+      double* C1 = calloc(Q + 1, 8);
+      for (uint32_t k = 0; k < P_n; ++k) P1[k] = C->card_get(card, k);
+      if (M->setup) M->setup(P1, 300.15, C1);
+      for (uint64_t i = 0; i < n; ++i) {
+        for (uint32_t k = 0; k < N; ++k) bV[k * stride + i] = x[k] + 1e-3 * (double)i;
+        for (uint32_t k = 0; k < P_n; ++k) bP[k * stride + i] = P1[k];
+        for (uint32_t k = 0; k < Q; ++k) bC[k * stride + i] = C1[k];
+      }
+      uint32_t st[2];
+      for (int r = 0; r < 2; ++r) {
+        size_t sizes[6] = {N * stride, N * stride, E * stride, E * stride, S * stride, 0};
+        for (int k = 0; k < 5; ++k) out[r][k] = calloc(sizes[k] + 1, 8);
+        st[r] = r == 0 ? M->eval_nodes_batch(n, stride, bV, bP, bC, 300.15, 0.0, out[r][0], out[r][1], out[r][2], out[r][3], prev, out[r][4], NULL)
+                       : C->batch_parallel(M, 2, n, stride, bV, bP, bC, 300.15, 0.0, out[r][0], out[r][1], out[r][2], out[r][3], prev, out[r][4], NULL);
+      }
+      int same = st[0] == st[1];
+      size_t sizes[5] = {N * stride, N * stride, E * stride, E * stride, S * stride};
+      for (int k = 0; k < 5; ++k) same = same && memcmp(out[0][k], out[1][k], sizes[k] * 8) == 0;
+      printf("batch-threads %llu: %s\n", (unsigned long long)n, same ? "same as one thread" : "DIFFERS from one thread");
+
     } else if (strcmp(act, "newton") == 0 && a + 1 < argc) {
       int n = atoi(argv[++a]);
       double* lim = calloc(M->num_limits + 1, 8);

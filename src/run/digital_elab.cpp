@@ -31,6 +31,7 @@ void Sim::report(Severity s, uint32_t node, const std::string& what) {
   DiagId id = s == Severity::Error ? DiagId::RunError : DiagId::RunWarning;
   if (node) diags.report(id, span(node)).arg(what);
   else diags.report(id).arg(what);
+  if (vpi && s == Severity::Error) vpiRunError(node, what);   // cbError (IEEE 1364-2005 27.33.3)
 }
 
 void Sim::reportNoProgress(uint32_t node) {

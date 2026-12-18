@@ -144,6 +144,21 @@ void Vpi::error(int32_t level, const std::string& code, const std::string& messa
   }
 }
 
+void Vpi::runError(int32_t level, const std::string& code, const std::string& message, const std::string& file, int32_t line) {
+  errCode_ = code;
+  errMessage_ = message;
+  errFile_ = file;
+  err_ = s_vpi_error_info{};
+  err_.state = vpiRun;
+  err_.level = level;
+  err_.message = errMessage_.data();
+  err_.code = errCode_.data();
+  err_.product = const_cast<PLI_BYTE8*>("vamsc");
+  err_.file = errFile_.empty() ? nullptr : errFile_.data();
+  err_.line = line;
+  if (level >= vpiError) fireReason(cbError);
+}
+
 void Vpi::clearError() { err_ = s_vpi_error_info{}; }
 
 int Vpi::fireReason(int32_t reason) {
@@ -173,7 +188,7 @@ PLI_INT32 Vpi::fire(Callback& cb, Obj* obj, const s_vpi_time* time, const s_vpi_
     v = *value;
     d.value = &v;
   }
-  d.index = index;
+  d.index = cb.data.reason == cbValueChange || index ? index : cb.data.index;   // other reasons give back the registered index
   std::fflush(stdout);
   PLI_INT32 r = d.cb_rtn(&d);
   std::fflush(stdout);
@@ -187,19 +202,23 @@ const Systf* Vpi::findSystf(const std::string& name, bool analog) const {
 }
 
 char* Vpi::strBuf(std::string s) {
-  strBuf_ = std::move(s);
+  if (strBuf_.capacity() < 1024) strBuf_.reserve(1024);   // one address for most results
+  strBuf_.assign(s);   // in place: an earlier result reads the new string (27.12)
   return strBuf_.data();
 }
 char* Vpi::valueBuf(std::string s) {
-  valueStr_ = std::move(s);
+  if (valueStr_.capacity() < 1024) valueStr_.reserve(1024);   // one address for most results
+  valueStr_.assign(s);
   return valueStr_.data();
 }
 char* Vpi::analogBuf(std::string s, int which) {
-  analogStr_[which & 1] = std::move(s);
+  if (analogStr_[which & 1].capacity() < 1024) analogStr_[which & 1].reserve(1024);   // one address for most results
+  analogStr_[which & 1].assign(s);
   return analogStr_[which & 1].data();
 }
 char* Vpi::mcdNameBuf(std::string s) {
-  mcdName_ = std::move(s);
+  if (mcdName_.capacity() < 1024) mcdName_.reserve(1024);   // one address for most results
+  mcdName_.assign(s);
   return mcdName_.data();
 }
 void* Vpi::valueMem(size_t bytes) {
@@ -329,11 +348,8 @@ vpiHandle Vpi::registerSystf(const s_vpi_systf_data* d, const s_vpi_analog_systf
     error(vpiError, "VPI-SYSTF", std::string(routine) + ": `" + s.name + "` is registered already (IEEE 1364-2005 27.34)");
     return nullptr;
   }
-  if (!startup_ && host_) {
-    // 27.34: "...shall be called ... from the startup routines": later, the design is compiled.
-    error(vpiError, "VPI-STARTUP", std::string(routine) + ": `" + s.name + "` is registered after the design was compiled: only a startup routine can register a system task or function (IEEE 1364-2005 26.2.4)");
-    return nullptr;
-  }
+  // A registration after the design was compiled is kept (VerA keeps it; Verilog-AMS 12.33
+  // does not refuse it), but no call of the compiled design can name it.
   s.handle = make(vpiUserSystf, systfs_.size(), s.analog ? 1 : 0);
   // The name is kept by value: the application's string may not outlive the call.
   systfs_.push_back(std::move(s));
@@ -815,6 +831,14 @@ VPI_EXPORT PLI_INT32 vpi_mcd_vprintf(PLI_UINT32 mcd, PLI_BYTE8* format, va_list 
     V.error(vpiError, "VPI-FILE", "vpi_mcd_printf: a file descriptor is not a multichannel descriptor");
     return EOF;
   }
+  // 27.27 / Verilog-AMS 12.27: every channel the mcd names must be open.
+  for (uint32_t bit = 0; bit < 31; ++bit) {
+    std::string name;
+    if ((mcd & (1u << bit)) && !vams::vpi::files().name(1u << bit, name)) {
+      V.error(vpiError, "VPI-FILE", "vpi_mcd_printf: channel " + std::to_string(bit + 1) + " of the mcd is not open");
+      return EOF;
+    }
+  }
   vams::vpi::files().write(mcd, s);
   return static_cast<PLI_INT32>(s.size());
 }
@@ -834,7 +858,8 @@ VPI_EXPORT PLI_INT32 vpi_vprintf(PLI_BYTE8* format, va_list ap) {
     return EOF;
   }
   std::string s = vams::vpi::vformat(format, ap);
-  vams::vpi::files().write(1, s);
+  // Verilog-AMS 12.28: to the standard output and the product's log file (mcd 4).
+  vams::vpi::files().write(vams::vpi::files().vpiChannels ? 1 | 4 : 1, s);
   return static_cast<PLI_INT32>(s.size());
 }
 

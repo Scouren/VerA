@@ -377,6 +377,23 @@ class ContractDevice final : public LibraryDevice {
       }
     }
   }
+  // The noise generators through the contract's noise_probe (vams_model ABI 11).
+  bool noise(const DevicePoint& p, std::vector<NoiseGen>& out, std::string& why) override {
+    if (m_->abi_version < 11u || !inst_) {
+      why = "noise generators of a library of contract ABI " + std::to_string(m_->abi_version);
+      return false;
+    }
+    vams_sim_state sim{};
+    sim.t = p.abstime;
+    sim.kind = static_cast<uint8_t>(p.analysis);
+    sim.initial_step = p.initialStep;
+    sim.final_step = p.finalStep;
+    sim.iteration = static_cast<uint32_t>(p.iteration);
+    std::vector<double> x(p.x.begin(), p.x.end());
+    x.resize(U_, 0.0);
+    auto probe = [&](int32_t k, double* sums, double* args) { return (C_->noise_probe(inst_->p, x.data(), sim, k, sums, args) & VAMS_STATUS_FATAL) == 0; };
+    return compiledNoise(m_, probe, out, why);
+  }
   void commit() override { C_->state_ctl(inst_->p, VAMS_STATE_COMMIT); }
   void restart() override {
     if (ready_) C_->init_state(inst_->p);
@@ -451,6 +468,27 @@ void osdiLog(void* handle, const char* msg, uint32_t level);
 
 class OsdiDevice final : public LibraryDevice {
  public:
+  // The noise generators: OSDI's load_noise gives densities only, so through vamsc's access
+  // extension (VAMS_OSDI_NOISE_ID, vams_osdi.h) to the contract instance inside.
+  bool noise(const DevicePoint& p, std::vector<NoiseGen>& out, std::string& why) override {
+    auto* ext = static_cast<const vams_osdi_noise*>(d_->access(inst_.p, model_.p, VAMS_OSDI_NOISE_ID, VAMS_OSDI_ACCESS_NOISE));
+    if (!ext || !ext->model || ext->model->abi_version < 11u || !ext->model->contract) {
+      why = "noise generators of this OSDI library";
+      return false;
+    }
+    const vams_model* m = ext->model;
+    void* dev = ext->dev;
+    vams_sim_state sim{};
+    sim.t = p.abstime;
+    sim.kind = static_cast<uint8_t>(p.analysis);
+    sim.initial_step = p.initialStep;
+    sim.final_step = p.finalStep;
+    sim.iteration = static_cast<uint32_t>(p.iteration);
+    std::vector<double> x(p.x.begin(), p.x.end());
+    x.resize(U_, 0.0);
+    auto probe = [&](int32_t k, double* sums, double* args) { return (m->contract->noise_probe(dev, x.data(), sim, k, sums, args) & VAMS_STATUS_FATAL) == 0; };
+    return compiledNoise(m, probe, out, why);
+  }
   // OSDI has no call that ends an instance: the library frees what its instances hold
   // when it is unloaded (vams_device.c), which this device does when it ends.
   void own(void* library) { library_ = library; }

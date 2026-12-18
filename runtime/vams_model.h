@@ -117,10 +117,10 @@
 extern "C" {
 #endif
 
-#define VAMS_ABI_VERSION 10u
+#define VAMS_ABI_VERSION 11u
 /* The device contract (below) is versioned by a release string, as VerA's is: a host
  * accepts a model only if this string is exactly the one it was built with. */
-#define VAMS_CONTRACT_VERSION "vamsc-contract-0.10.0"
+#define VAMS_CONTRACT_VERSION "vamsc-contract-0.11.0"
 #define VAMS_FLAG_FROZEN_PARAMS 1u /* built with --freeze-params: P is ignored */
 #define VAMS_FLAG_NEEDS_ENV 2u     /* eval_point and the node kernels call the run-time library (vams_sim.h): env must not be null */
 #define VAMS_FLAG_SIMPARAM 4u      /* the model reads $simparam: the host should publish its parameters (vams_contract.set_simparam) */
@@ -300,6 +300,25 @@ typedef struct vams_noise_source {
   uint32_t kind;         /* VAMS_NOISE_* */
   uint32_t site;         /* which call (sources of one call are correlated) */
 } vams_noise_source;
+/* ABI 11: the noise generators as the reference interpreter reports them (Device::noise,
+ * VerA's export form). A generator is a noise call (a source, numbered by first appearance)
+ * reaching a branch (a key): flow (pos, neg) by node names, or a potential contribution's
+ * flow unknown "flow(pos,neg)" (row == col); names Z-escaped. Its coefficient at a point is
+ * what eval_noise's sums[key] changes by when the source is probed (1) rather than not (-1). */
+enum { VAMS_NOISE_SITE_WHITE = 0, VAMS_NOISE_SITE_FLICKER = 1, VAMS_NOISE_SITE_TABLE = 2, VAMS_NOISE_SITE_TABLE_LOG = 3 };
+typedef struct vams_noise_gen {
+  const char* row;
+  const char* col;
+  uint32_t key, source;
+} vams_noise_gen;
+/* A noise call: white_noise(power [, name]), flicker_noise(power, exponent [, name]),
+ * noise_table / noise_table_log (name, file | f0, p0, f1, p1, ...). Its argument cell k is
+ * args[2 (first_cell + k)] (a number), or (a string, is_string[k]) the pointer's bits there and
+ * the length after it; valid until the next evaluation. */
+typedef struct vams_noise_site {
+  uint32_t kind, first_cell, num_cells, reserved;
+  const uint8_t* is_string; /* [num_cells] */
+} vams_noise_site;
 /* An ac_stim() and the branch it drives. */
 typedef struct vams_ac_source {
   const char* analysis;  /* its analysis name ("ac") */
@@ -405,6 +424,10 @@ typedef struct vams_contract {
    * evaluated state (state(inst, 1)) is undefined until the next eval. VAMS_STATUS_*;
    * VAMS_STATUS_FATAL when the model has no small-signal evaluation. */
   uint32_t (*small_signal)(void* inst, const double* x, vams_sim_state sim, double freq, uint32_t mode, double* residual, double* jac);
+  /* ABI 11: eval_noise around x (the point form's unknowns) through the instance's card, state
+   * and context, nothing committed; sums[num_noise_keys], args[2 num_noise_cells]
+   * (vams_model.eval_noise). VAMS_STATUS_*; FATAL without eval_noise. */
+  uint32_t (*noise_probe)(void* inst, const double* x, vams_sim_state sim, int32_t probe, double* sums, double* args);
 } vams_contract;
 
 typedef struct vams_model {
@@ -490,6 +513,16 @@ typedef struct vams_model {
    * the memory cells. Null without a point form, or in an OSDI library. */
   uint32_t (*eval_small_signal)(const double* x, const double* P, double temperature, double abstime, double omega, uint32_t mode, const double* prev,
                                 double* next, double* residual, double* jacobian, vams_env* env);
+  /* ABI 11: the noise generators (above). eval_noise is eval_point (dt and flags as there; next
+   * is scratch) with noise call number `probe` giving 1 (-1: none) and the others their
+   * large-signal value; it adds every contribution to a key into sums[num_noise_keys] (zeroed
+   * by the caller) and writes the calls' arguments to args[2 num_noise_cells]. Null without
+   * noise calls or a point form. */
+  uint32_t num_noise_gens, num_noise_keys, num_noise_sites, num_noise_cells;
+  const vams_noise_gen* noise_gens;
+  const vams_noise_site* noise_sites;
+  uint32_t (*eval_noise)(const double* x, const double* P, double temperature, double abstime, double dt, uint32_t flags, const double* prev, double* next,
+                         double* residual, double* jacobian, vams_env* env, int32_t probe, double* sums, double* args);
 } vams_model;
 
 static inline int vams_contract_compatible(const vams_model* m) {

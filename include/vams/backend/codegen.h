@@ -28,6 +28,7 @@
 #pragma once
 #include <array>
 #include <expected>
+#include <functional>
 #include <span>
 #include <string>
 #include <vector>
@@ -154,6 +155,11 @@ struct ObjectCode {
   std::string error;
   std::string unimplemented;   // the input uses something the back end does not support yet (not a bug)
   std::vector<OsdiModel> osdi; // EmitKind::Osdi: one per model of the unit
+  // Further objects of the unit, to be compiled after it (each with its own LLVMContext, so
+  // in parallel with everything else): a unit whose large functions were cut into parts
+  // compiles the parts as modules of their own (src/backend/llvm_split.cpp). Each returns
+  // the object, or sets `error`. Their objects follow `object`, in this order.
+  std::vector<std::function<std::string(std::string& error)>> deferred;
 };
 enum class IrDump : uint8_t { None, Emitted, Optimized };
 // Compiles one codegen unit. Thread-safe: every call uses its own LLVMContext.

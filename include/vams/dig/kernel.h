@@ -29,6 +29,7 @@
 #include "vams/base/config.h"
 #include "vams/base/interner.h"
 #include "vams/base/logic.h"
+#include "vams/dig/event_queue.h"
 #include "vams/elab/design.h"
 #include "vams/elab/eval.h"
 #include "vams/elab/systf.h"
@@ -339,15 +340,19 @@ struct Thread {
   int64_t nbaRepeat = 0;
 };
 
-struct Waiter {
+extern "C" struct vd_hot;
+// What waits for an event control item. The fields notify() and checkWaiter() read come
+// first, in the first cache line (a waiter per process instance: thousands of them).
+struct alignas(64) Waiter {
   uint32_t thread = kNone32;
-  uint64_t gen = 0;
+  uint32_t serial = 0;
   uint32_t expr = 0;
   uint8_t edge = 0;       // 0 any, 1 pos, 2 neg, 3 level (wait): true when the condition holds
   bool live = false;
   bool isReal = false;
-  uint32_t serial = 0;
+  void (*fn)(vd_hot*, uint64_t*) = nullptr;   // the program's function for expr (at most 64 bits), or null
   LogicVec last;
+  uint64_t gen = 0;
   LogicVec lastIndex;     // @(arr[i]) of a named event array: the element waited on (9.7.3)
   double lastReal = 0.0;
   std::vector<std::shared_ptr<Frame>> frames;   // the frames the expression reads (automatic variables)
@@ -386,7 +391,6 @@ struct Event {
   uint64_t gen = 0;
   LogicVec value;
   double real = 0.0;
-  std::shared_ptr<Frame> frame;   // NBA to an automatic variable is illegal; kept for symmetry (unused)
 };
 
 
@@ -482,10 +486,19 @@ struct Kernel : elab::ExprEval {
   // drivers of all of them. Built when first needed, again if objDrivers[obj] grew.
   struct ElemDrivers {
     size_t builtFor = 0;
-    std::unordered_map<uint32_t, std::vector<uint32_t>> byElem;
+    std::vector<uint32_t> start;   // per element + 1: where its drivers begin in `list` (counting sort by element)
+    std::vector<uint32_t> list;
   };
-  std::unordered_map<uint32_t, ElemDrivers> elemDrivers_;
-  const std::vector<uint32_t>& driversOf(uint32_t obj, uint32_t elem);   // objDrivers[obj], or only element elem's
+  std::vector<uint32_t> elemDriversOf_;   // per object: index into elemDrivers_ + 1 (0: none built)
+  std::vector<ElemDrivers> elemDrivers_;
+  struct DriverSpan {
+    const uint32_t* first;
+    const uint32_t* last;
+    const uint32_t* begin() const { return first; }
+    const uint32_t* end() const { return last; }
+    size_t size() const { return static_cast<size_t>(last - first); }
+  };
+  DriverSpan driversOf(uint32_t obj, uint32_t elem);   // objDrivers[obj], or only element elem's (callers skip other elements' drivers)
   bool settleFirst = true;   // continuous assignments settle at time 0 before processes start
   ObjRt& ort(uint32_t obj) {
     if (objRt.size() <= obj) objRt.resize(objects.size() > obj ? objects.size() : obj + 1);
@@ -519,7 +532,7 @@ struct Kernel : elab::ExprEval {
   std::deque<Thread> threads;                           // a deque: references stay valid when a fork adds threads
   std::vector<uint32_t> freeThreads;
   uint32_t waiterSerial = 0;
-  sim::Scheduler<Event> sched;
+  EventQueue<Event> sched;   // event_queue.h: flat, recycled time slots
   uint64_t now = 0;
   int exitCode = 0;
   uint32_t curThread = kNone32;
@@ -545,7 +558,26 @@ struct Kernel : elab::ExprEval {
   double readReal(uint32_t obj, uint32_t elem) override { return objReal(rep(obj), elem); }
   Value callFunction(const Expr& e) override { return callFunction(e.a, e.b, e.node); }
   Value callSystem(const Expr& e) override { return evalSysCall(e); }
-  LogicVec& objVal(uint32_t obj, uint32_t elem);
+  // The cell of element elem of a declaration (inline: a static vector declaration's slot
+  // from staticSlot_, which start() fills once every such declaration has its storage).
+  LogicVec& objVal(uint32_t obj, uint32_t elem) {
+    if (obj < staticSlot_.size() && staticSlot_[obj] != kNone32) return vals[staticSlot_[obj] + elem];
+    return objValSlow(obj, elem);
+  }
+  LogicVec& objValSlow(uint32_t obj, uint32_t elem);
+  std::vector<uint32_t> staticSlot_;   // per object: its first cell in vals (a ready, non-automatic, non-real declaration), else kNone32
+  // A continuous assignment the kernel runs without the general machinery: its expression
+  // compiled (at most 64 bits), no delay, no module path, one strong driver of a whole
+  // element of a plain net that nothing else drives (built by start(); see fastAssign).
+  struct FastAssign {
+    vd_narrow_fn fn = nullptr;   // null: the general path
+    uint32_t driver = 0, net = 0, cell = 0, drivers = 0;
+    uint32_t scope = 0;
+  };
+  std::vector<FastAssign> fastAssigns_;
+  std::vector<uint8_t> assignPending_;   // per continuous assignment: an evaluation is scheduled (ContAssign::pending, kept here: notify() reads it per change)
+  void buildFastAssigns();
+  bool fastAssign(uint32_t id);
   double& objReal(uint32_t obj, uint32_t elem);
   void assign(uint32_t lval, const Value& v);
   void writeBits(uint32_t obj, uint32_t elem, int64_t lo, const LogicVec& v, bool procedural);
@@ -569,7 +601,7 @@ struct Kernel : elab::ExprEval {
   int run();
   void start();   // run() is start() and the scheduler until no event is left
   void runUntil(uint64_t horizon);   // after start(): every time slot at times <= horizon, without the VPI (a host steps the run)
-  void schedule(uint64_t time, Event ev, int region = 0);   // 0 active, 1 inactive, 2 nba, 3 postponed
+  void schedule(uint64_t time, Event&& ev, int region = 0) { sched.schedule(time, std::move(ev), static_cast<sim::Region>(region)); }   // 0 active, 1 inactive, 2 nba, 3 postponed
   uint32_t spawnThread(uint32_t code, uint32_t pc, uint32_t scope);
   void runThread(uint32_t t);
   int runCode(Thread& th);   // the thread's compiled body (or step) until it stops (0) or the budget is spent (2)

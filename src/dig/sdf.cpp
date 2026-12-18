@@ -82,6 +82,7 @@ std::string upper(std::string s) {
 }  // namespace
 
 void Kernel::sdfAnnotate(const Instr& in) {
+  fastAssigns_.clear();   // an annotation may give continuous assignments delays: the general path from now on
   uint32_t n = extra[in.b];
   auto arg = [&](uint32_t i) { return extra[in.b + 1 + i]; };
   auto present = [&](uint32_t i) { return i < n && exprs[arg(i)].op != EOp::Empty; };

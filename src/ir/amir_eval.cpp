@@ -378,6 +378,7 @@ struct AmirMachine::Impl {
           case AOp::Call: {
             Builtin b = static_cast<Builtin>(inst.a);
             double x = val[inst.b], y = inst.c == kNone32 ? 0.0 : val[inst.c];
+            domainCheck(b, x, y);
             val[i] = evalBuiltin(b, x, y);
             if (inst.type == Type::Integer) val[i] = wrapInt32(std::trunc(val[i]));
             if (tangents && inst.type == Type::Real) {
@@ -482,6 +483,8 @@ struct AmirMachine::Impl {
           case AOp::Mod:
           case AOp::Pow: {
             double x = val[inst.a], y = val[inst.b];
+            if (op == AOp::Mod && y == 0.0 && self.domainErrors && r.failure.empty()) r.failure = "a modulus by zero (LRM 4.2.4)";
+            if (op == AOp::Pow) domainCheck(Builtin::Pow, x, y);
             double v = val[i] = evalArith(op, inst.type, x, y);
             if (!tangents || inst.type != Type::Real) break;
             switch (op) {
@@ -566,6 +569,7 @@ struct AmirMachine::Impl {
     if (isPureMath(b)) {
       std::vector<double> args, partials(cells.size(), 0.0);
       for (uint32_t c : cells) args.push_back(val[c]);
+      domainCheck(b, args.empty() ? 0.0 : args[0], args.size() > 1 ? args[1] : 0.0);
       val[i] = evalBuiltinN(b, args);
       if (inst.type == Type::Integer) val[i] = wrapInt32(std::trunc(val[i]));
       if (!tangents || inst.type != Type::Real) return;
@@ -700,6 +704,25 @@ struct AmirMachine::Impl {
       for (size_t u = 0; u < nU; ++u)
           if (from[u] != 0.0) to[u] += partials[k] * from[u];
     }
+  }
+
+  // LRM 4.3.2: a mathematical function called outside its domain is a run-time error.
+  void domainCheck(Builtin b, double x, double y) {
+    if (!self.domainErrors || !r.failure.empty() || std::isnan(x) || std::isnan(y)) return;
+    const char* bad = nullptr;
+    switch (b) {
+      case Builtin::Sqrt: bad = x < 0.0 ? "sqrt of a negative number" : nullptr; break;
+      case Builtin::Ln:
+      case Builtin::Log: bad = x <= 0.0 ? "the logarithm of a number that is not positive" : nullptr; break;
+      case Builtin::Ln1p: bad = x <= -1.0 ? "ln1p of a number at or below -1" : nullptr; break;
+      case Builtin::Pow: bad = (x < 0.0 && y != std::trunc(y)) || (x == 0.0 && y < 0.0) ? "pow outside its domain (a negative base with a fractional exponent, or 0 to a negative power)" : nullptr; break;
+      case Builtin::Asin:
+      case Builtin::Acos: bad = std::fabs(x) > 1.0 ? "asin or acos of a number outside [-1, 1]" : nullptr; break;
+      case Builtin::Acosh: bad = x < 1.0 ? "acosh of a number below 1" : nullptr; break;
+      case Builtin::Atanh: bad = std::fabs(x) >= 1.0 ? "atanh of a number outside (-1, 1)" : nullptr; break;
+      default: break;
+    }
+    if (bad) r.failure = std::string(bad) + " (LRM 4.3.2)";
   }
 
   // A contribution to the branch (pos, neg). A flow leaves `pos` and enters `neg`.

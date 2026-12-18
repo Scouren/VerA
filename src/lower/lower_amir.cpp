@@ -460,6 +460,7 @@ struct Lowering {
   }
 
   void placeVariables() {
+    internString("");   // string handle 0 is "": what a string variable holds before it is assigned
     persistent.assign(h.vars.size(), 0);
     inMemory.assign(h.vars.size(), 0);
     std::vector<uint8_t> assigned(h.vars.size(), 0);

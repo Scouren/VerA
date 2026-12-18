@@ -165,3 +165,21 @@ reads `$abstime` where it read `$realtime`.
   `integer`), so sema unrolls the loop (contributions and analog operators in it, `V(b[g])`);
   the unroll limit is 65536 iterations. An access's index that is no elaboration constant
   (such a genvar) is left to sema. Constant string `==`/`!=` fold (const_eval).
+
+## Run-time domain errors (LRM 4.2.4, 4.3.2)
+
+With `AmirMachine::domainErrors` (set by the `--run` runners, `src/run/run.cpp` and
+`src/mixed/run.cpp`; off for the kernel comparisons, which compare values there) an
+evaluation fails when sqrt, ln/log, ln1p, pow, asin/acos, acosh or atanh is called outside
+its domain or a modulus divides by zero. Only executed code counts (a `?:` arm with work
+in it is lowered as control flow). For the back end: a compiled run should report the same
+failure (vamssim has no function for it yet: the check is a comparison before the call).
+
+## File I/O (vamssim, LRM 9.5)
+
+Closed descriptors and channels are reused (the lowest free one); a 31st multichannel
+channel fails (0); `"a"` writes always go to the end; `$fgets` on a write-only descriptor
+fails and `$ferror` then reports a nonzero code (and `$ferror(0, s)` after a failed `$fopen`
+a "no such file" error); `$fscanf` that finds the end of the input before any field
+returns EOF (-1) after consuming the white space; `$feof` of an unknown descriptor is 0.
+Lowering: string handle 0 is always "" (a string variable read before it is assigned).

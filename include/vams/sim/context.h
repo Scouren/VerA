@@ -22,7 +22,7 @@ struct vams_files {
   struct Open {
     std::string path;
     size_t pos = 0;
-    bool read = false, write = false, eof = false;
+    bool read = false, write = false, eof = false, append = false;
     int error = 0;
   };
   std::vector<std::pair<std::string, std::string>> content;   // path -> bytes
@@ -30,6 +30,7 @@ struct vams_files {
   std::vector<std::string> dirty;                             // paths to write on accept
   std::vector<std::string> truncated;                         // paths a "w" open emptied in this evaluation
   int64_t nextFd = 3, nextChannel = 1;
+  int lastError = 0;                                          // of the last $fopen that failed (for $ferror(0, ...))
   uint64_t randomState = 0x2545F4914F6CDD1Dull;               // $random and its relatives
 };
 

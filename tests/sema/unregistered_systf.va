@@ -1,0 +1,21 @@
+//@ stage: sema
+// Unregistered user system tasks and functions in an analog block (LRM 2.8.3, 12.32) are
+// accepted with a warning; names a standard defines stay errors where they do not apply.
+`include "disciplines.vams"
+module unregistered_systf(p);
+  inout p;
+  electrical p;
+  real x;
+  integer fd;
+  analog begin
+    x = $sampler(V(p), 1m);                     //~ WARN VA0636
+    $resistor(x, V(p), 1k);                     //~ WARN VA0636
+    x = $limexp(1.0);                           //~ ERROR VA0316
+    fd = 1;
+    $fdisplayb(fd, x);                          //~ ERROR VA0600
+    $q_initialize(1, 1, 10, x);                 //~ ERROR VA0600
+    x = $sync$and$array(x);                     //~ ERROR VA0316
+    $setup(x, x, 1);                            //~ ERROR VA0600
+    I(p) <+ V(p);
+  end
+endmodule

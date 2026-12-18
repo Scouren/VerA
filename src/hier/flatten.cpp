@@ -947,6 +947,50 @@ class Flattener {
       repl_[a].push_back(Repl{b, [this, given, a](size_t) { intLit(given, a); }});
       return true;
     }
+    if (s == "$simprobe" && ast.list(n).size() >= 2) {   // LRM 9.16: a sibling's parameter or variable, by name
+      std::span<const uint32_t> args = ast.list(n);
+      auto lit = [&](uint32_t a) -> std::string {
+        a = el.unwrap(a);
+        if (ast.kind(NodeId(a)) != NodeKind::StringLit) return {};
+        std::string t(el.tokText(ast.mainToken(NodeId(a))));
+        return t.size() >= 2 ? t.substr(1, t.size() - 2) : std::string();
+      };
+      std::string inst = lit(args[0]), what = lit(args[1]);
+      uint32_t parent = d.scopes[module].parent;
+      if (inst.empty() || what.empty() || parent == kNone32 || inst.find('.') != std::string::npos) return false;
+      elab::Entity sib = d.member(parent, c.strings.intern(inst));
+      if (sib.kind != elab::Entity::Scope || d.scopes[sib.id].kind != elab::ScopeKind::Module) return false;
+      elab::Entity e = d.member(sib.id, c.strings.intern(what));
+      // LRM 6.4.3: a variable of the instance's paramset (chain) with a description
+      // replaces the module's output variable of that name; one without hides it.
+      if (auto pc = el.paramsetChain.find(sib.id); pc != el.paramsetChain.end())
+        for (uint32_t ps : pc->second) {
+          std::span<const uint32_t> items = ast.list(NodeId(d.scopes[ps].defNode));
+          for (size_t i = 2; i < items.size(); ++i) {
+            uint32_t item = items[i];
+            bool desc = false;
+            if (ast.kind(NodeId(item)) == NodeKind::Attributed) {
+              for (uint32_t as : ast.list(ast.lhsNode(NodeId(item))))
+                if (ast.kind(NodeId(as)) == NodeKind::AttrSpec && el.tokText(ast.mainToken(NodeId(as))) == "desc") desc = true;
+              item = el.unwrap(item);
+            }
+            if (ast.kind(NodeId(item)) != NodeKind::VarDecl) continue;
+            for (uint32_t x : ast.list(NodeId(item))) {
+              NodeKind xk = ast.kind(NodeId(x));
+              if ((xk != NodeKind::Ident && xk != NodeKind::Declarator) || el.tokText(ast.mainToken(NodeId(x))) != what) continue;
+              if (!desc) return false;   // hidden: the fallback, or sema's error
+              if (elab::Entity pe = d.member(ps, c.strings.intern(what)); pe.kind == elab::Entity::Object) e = pe;
+            }
+          }
+        }
+      std::string flat;
+      if (e.kind == elab::Entity::Param) flat = flatName(d.params[e.id].scope, d.params[e.id].name);
+      else if (e.kind == elab::Entity::Object && d.objects[e.id].kind != elab::ObjKind::Net) flat = flatName(d.objects[e.id].scope, d.objects[e.id].name);
+      else return false;
+      auto [a, b] = exprExtent(node);
+      repl_[a].push_back(Repl{b, [this, flat, a](size_t) { name(flat, a); }});
+      return true;
+    }
     if (s == "$analog_node_alias" || s == "$analog_port_alias") {   // resolved by resolveAliases
       auto it = aliasCalls_.find({scope, node});
       if (it == aliasCalls_.end()) return false;   // under a condition: sema answers 0
@@ -1385,11 +1429,11 @@ void Flattener::computeSystemParams() {
 // every instance but the source's (the top's, if it is the top's) reaches the pair through
 // a net of its own, tied to the pair by a 0 V source: its branch is then its own, and the
 // circuit is the same. (A run without `solve` holds that net at 0, like every net the
-// testbench does not name.)
+// testbench does not name.) An instance that only reads the potential of the pair reads it directly.
 // EXTEND(hierarchy): not needed once lowering keys branches by declaration.
 void Flattener::isolateBranches() {
   struct Info {
-    std::vector<uint32_t> owners, potentialOwners;
+    std::vector<uint32_t> owners, potentialOwners, users;   // users: owners that do more than read the potential
     bool potential = false, flowProbe = false;
     std::string a, b;
     Symbol disc;
@@ -1410,6 +1454,7 @@ void Flattener::isolateBranches() {
       in.disc = acc.disc;
     }
     if (!std::ranges::contains(in.owners, acc.owner)) in.owners.push_back(acc.owner);
+    if ((acc.contribution || !acc.potential) && !std::ranges::contains(in.users, acc.owner)) in.users.push_back(acc.owner);
     in.potential = in.potential || (acc.potential && acc.contribution);
     if (acc.potential && acc.contribution && !std::ranges::contains(in.potentialOwners, acc.owner)) in.potentialOwners.push_back(acc.owner);
     in.flowProbe = in.flowProbe || (!acc.potential && !acc.contribution);
@@ -1419,7 +1464,7 @@ void Flattener::isolateBranches() {
     // branches, and a probe of the pair reads their sum, as VerA's does.
     if (in.owners.size() < 2 || !in.potential) continue;
     uint32_t keeper = std::ranges::contains(in.potentialOwners, top_) ? top_ : in.potentialOwners[0];
-    for (uint32_t o : in.owners) {
+    for (uint32_t o : in.users) {   // reading the pair's potential is the same through either branch
       if (o == keeper) continue;
       std::string rp = relPath(o);
       std::string net = (rp.empty() ? std::string(c.strings.str(d.scopes[o].name)) : rp) + ".branch(" + in.a + (in.b.empty() ? "" : "," + in.b) + ")";

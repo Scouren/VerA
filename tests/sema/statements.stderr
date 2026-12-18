@@ -56,11 +56,13 @@ error[VA0316]: unknown function `sine`
    |
    = help: did you mean `sin`?
 
-error[VA0316]: unknown function `$bogus`
+warning[VA0636]: no VPI application registered the analog system function `$bogus`
   --> tests/sema/statements.va:17:9
    |
-17 |     x = $bogus;                       //~ ERROR VA0316
-   |         ^^^^^^ no built-in or access function has this name
+17 |     x = $bogus;                       //~ WARN VA0636
+   |         ^^^^^^ a user-defined system function (LRM 2.8.3): without an application its value is 0.0
+   |
+   = note: an application registers it with vpi_register_analog_systf (Verilog-AMS 12.32): load it with `--vpi=<lib.so>`
 
 error[VA0308]: type mismatch: expected a number, found a string
   --> tests/sema/statements.va:18:15

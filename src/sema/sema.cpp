@@ -12,6 +12,7 @@
 #include <unordered_set>
 
 #include "vams/ast/ast_views.h"
+#include "vams/elab/systf.h"   // the names of IEEE 1364 clause 17
 #include "vams/sema/const_eval.h"
 #include "vams/sim/format.h"
 #include "../vpi/analog_systf.h"   // VPI hook: calls of analog system tasks and functions an application registered
@@ -1537,6 +1538,53 @@ class Analyzer {
     return call;
   }
 
+  // LRM 2.8.3: a `$name` is a user-defined system task or function unless a standard
+  // defines it. These are the names a standard defines that an analog block cannot call
+  // (or that are spelled the old way): calling one stays an error, not a user systf.
+  static bool standardSystfName(std::string_view name) {
+    if (findBuiltin(name) != kNone32 || findMathAlias(name) != kNone32 || findSysTask(name) != kNone32) return true;
+    if (elab::sysTaskId(name) != kNone32 || elab::sysFuncId(name) != kNone32) return true;   // IEEE 1364 clause 17
+    static constexpr std::string_view kOther[] = {
+        "$limexp",   // Verilog-A 1.0 (Annex G)
+        // Verilog-AMS 9.13.2 (not implemented yet)
+        "$rdist_chi_square", "$rdist_t", "$rdist_erlang", "$rdist_poisson",
+        // IEEE 1364 15: timing checks
+        "$setup", "$hold", "$setuphold", "$recovery", "$removal", "$recrem", "$skew", "$timeskew", "$fullskew", "$period", "$width", "$nochange",
+        // Verilog-AMS 7.3.4: driver access (digital context)
+        "$driver_count", "$driver_state", "$driver_strength", "$driver_delay", "$driver_next_state", "$driver_next_strength", "$driver_type",
+        // IEEE 1364 Annex C (informative)
+        "$countdrivers", "$getpattern", "$input", "$key", "$nokey", "$list", "$log", "$nolog", "$reset", "$reset_count", "$reset_value",
+        "$save", "$restart", "$incsave", "$scale", "$scope", "$showscopes", "$showvars", "$sreadmemb", "$sreadmemh"};
+    return std::find(std::begin(kOther), std::end(kOther), name) != std::end(kOther);
+  }
+  // LRM 2.8.3, 12.32: an analog call of a `$name` no standard defines and no loaded VPI
+  // application registered (VA0636, a warning naming it, once per call site). The arguments
+  // are checked; a function's value is 0.0; a task enable does nothing (the caller drops it).
+  HExprId unregisteredSystf(NodeId n, Ctx& c, bool asTask) {
+    uint32_t tok = ast_.mainToken(n);
+    std::string_view name = text(tok);
+    bool bad = false;
+    for (uint32_t a : ast_.list(n))
+      if (NodeId an = unwrap(NodeId(a)); ast_.kind(an) != NodeKind::EmptyArg) bad = isError(expr(an, c)) || bad;
+    if (vpi::isDigitalSystf(name)) {   // registered, but for digital processes (vpi_register_systf)
+      if (asTask) c_.diags.report(DiagId::SemaUnknownSysTask, DiagSpan::token(tok)).arg(name).label("registered as a digital system task: an analog block cannot call it (Verilog-AMS 12.32)");
+      else c_.diags.report(DiagId::SemaUnknownFunction, DiagSpan::token(tok)).arg(name).label("registered as a digital system function: an analog block cannot call it (Verilog-AMS 12.32)");
+      return errorExpr(n);
+    }
+    auto d = c_.diags.report(DiagId::SemaUnregisteredSystf, DiagSpan::token(tok));
+    d.arg(asTask ? "task" : "function").arg(name)
+        .label(asTask ? "a user-defined system task (LRM 2.8.3): without an application the call does nothing"
+                      : "a user-defined system function (LRM 2.8.3): without an application its value is 0.0");
+    std::vector<std::string_view> names;
+    for (const BuiltinInfo& bi : kBuiltins)
+      if (bi.spelling.starts_with("$")) names.push_back(bi.spelling);
+    for (const SysTaskInfo& ti : kSysTasks) names.push_back(ti.spelling);
+    if (std::string guess = closest(name, names); !guess.empty()) d.help("did you mean `" + guess + "`?");
+    else d.note("an application registers it with vpi_register_analog_systf (Verilog-AMS 12.32): load it with `--vpi=<lib.so>`");
+    if (bad) return errorExpr(n);
+    return realImm(0.0, n);
+  }
+
   HExprId callExpr(NodeId n, Ctx& c) {
     uint32_t tok = ast_.mainToken(n);
     std::string_view name = text(tok);
@@ -1561,6 +1609,7 @@ class Analyzer {
     if (name == "absdelta$a2d") b = static_cast<uint32_t>(Builtin::Absdelta);   // a digital process's absdelta, run by the analog program (src/mixed)
     if (b == kNone32) b = findMathAlias(name);   // $sin, $log10, ...: the system-function spelling (LRM 4.3)
     if (b != kNone32 && (kBuiltins[b].langs & langBit(c_.language))) return builtinCall(n, static_cast<Builtin>(b), c);
+    if (c_.ts.kind(tok) == TK::SystemIdentifier && c.mode == Ctx::Analog && !standardSystfName(name)) return unregisteredSystf(n, c, false);
     if (c_.ts.kind(tok) == TK::SystemIdentifier || !looksLikeAccess(n, sym(tok))) {
       auto d = c_.diags.report(DiagId::SemaUnknownFunction, DiagSpan::token(tok));
       d.arg(name).label("no built-in or access function has this name");
@@ -2094,7 +2143,103 @@ class Analyzer {
     return add(HOp::Call, Type::Integer, static_cast<uint32_t>(b), x, n);
   }
 
+  // $simprobe(instance, name [, fallback]) (LRM 9.16): the flattener replaces a call that
+  // names an output variable or parameter of a sibling instance; what reaches sema names
+  // nothing of the design and is its fallback (an error without one).
+  HExprId simprobeCall(NodeId n, Ctx& c) {
+    std::span<const uint32_t> args = ast_.list(n);
+    if (args.size() < 2 || args.size() > 3) {
+      c_.diags.report(DiagId::SemaArgCount, span(n)).arg("$simprobe").arg("2 or 3").arg(static_cast<long long>(args.size()));
+      return errorExpr(n);
+    }
+    for (size_t k = 0; k < 2; ++k) {
+      HExprId e = expr(NodeId(args[k]), c);
+      if (!isError(e) && m_.type(e) != Type::String) {
+        c_.diags.report(DiagId::SemaTypeMismatch, span(NodeId(args[k]))).arg("a string").arg(aType(m_.type(e))).label(k == 0 ? "the instance name" : "the name of a parameter or output variable");
+        return errorExpr(n);
+      }
+    }
+    if (args.size() < 3) {
+      c_.diags.report(DiagId::SemaWrongContext, span(n)).arg("a `$simprobe` that names no sibling's parameter or output variable and has no fallback").arg("a module (LRM 9.16)");
+      return errorExpr(n);
+    }
+    return toReal(expr(NodeId(args[2]), c));
+  }
+
+  // noise_table(vector | file [, name]), noise_table_log (LRM 4.6.4.3, 4.6.4.4): (frequency,
+  // power) pairs from an array parameter (or a part-select of one), an assignment pattern,
+  // or a file named by a string literal or string parameter. Zero in every large-signal
+  // analysis, like the other noise functions.
+  HExprId noiseTableCall(NodeId n, Builtin b, Ctx& c) {
+    std::string_view fname = info(b).spelling;
+    std::span<const uint32_t> args = ast_.list(n);
+    auto bad = [&](NodeId at, const std::string& why) {
+      c_.diags.report(DiagId::SemaOperatorArgValue, span(at)).arg(fname).arg("the table").arg(why);
+      return errorExpr(n);
+    };
+    if (args.empty() || args.size() > 2) {
+      c_.diags.report(DiagId::SemaArgCount, span(n)).arg(fname).arg("1 or 2").arg(static_cast<long long>(args.size()));
+      return errorExpr(n);
+    }
+    NodeId a0 = unwrap(NodeId(args[0]));
+    std::vector<HExprId> elems;
+    bool file = false;
+    if (isPattern(a0)) {
+      ArrayVal v = arrayValue(a0, c);
+      if (!v.ok) return errorExpr(n);
+      elems = v.elems;
+    } else if (ast_.kind(a0) == NodeKind::RangeSelect && ast_.kind(ast_.lhsNode(a0)) == NodeKind::Ident) {   // tbl[2:7]
+      const Entity* e = scope_.find(sym(ast_.mainToken(ast_.lhsNode(a0))));
+      if (!e || e->kind != Entity::Param || !m_.params[e->index].isArray() || m_.params[e->index].dims.size() != 1) return bad(a0, "must select from a one-dimensional array parameter");
+      const HParam& p = m_.params[e->index];
+      Ctx cc;
+      cc.mode = Ctx::Constant;
+      uint32_t bounds = ast_.rhs(a0);
+      auto lo = quietConst(expr(ast_.pairFirst(bounds), cc)), hi = quietConst(expr(ast_.pairSecond(bounds), cc));
+      if (!lo || !hi || !lo->isNumeric() || !hi->isNumeric()) return bad(a0, "must have constant bounds");
+      int64_t l = static_cast<int64_t>(lo->asReal()), r = static_cast<int64_t>(hi->asReal());
+      int64_t cl = p.dims[0].cell(l), cr = p.dims[0].cell(r);
+      if (cl < 0 || cr < 0) return bad(a0, "must select elements inside the parameter's range");
+      for (int64_t k = std::min(cl, cr); k <= std::max(cl, cr); ++k) elems.push_back(p.elems[static_cast<size_t>(k)]);
+    } else if (ast_.kind(a0) == NodeKind::Ident && scope_.find(sym(ast_.mainToken(a0))) && scope_.find(sym(ast_.mainToken(a0)))->kind == Entity::Param &&
+               m_.params[scope_.find(sym(ast_.mainToken(a0)))->index].isArray()) {
+      elems = m_.params[scope_.find(sym(ast_.mainToken(a0)))->index].elems;
+    } else {
+      HExprId f = expr(a0, c);
+      if (isError(f)) return errorExpr(n);
+      if (m_.type(f) != Type::String || (!isStringLiteral(f) && m_.op(f) != HOp::ParamRef)) return bad(a0, "must be an array or a file name (a string literal or string parameter)");
+      file = true;
+    }
+    if (!file) {
+      if (elems.size() < 2 || elems.size() % 2 != 0) return bad(a0, "must hold (frequency, power) pairs");
+      std::vector<double> freqs;
+      for (size_t k = 0; k < elems.size(); k += 2)
+        if (auto v = quietConst(elems[k]); v && v->isNumeric()) {
+          double fq = v->asReal();
+          if (std::find(freqs.begin(), freqs.end(), fq) != freqs.end()) {
+            char buf[40];
+            std::snprintf(buf, sizeof buf, "%g", fq);
+            return bad(a0, std::string("must not list a frequency twice (") + buf + " appears twice)");
+          }
+          if (b == Builtin::NoiseTableLog && fq <= 0.0) return bad(a0, "must have positive frequencies (a logarithmic table)");
+          freqs.push_back(fq);
+        }
+    }
+    if (args.size() == 2) {
+      HExprId nm = expr(NodeId(args[1]), c);
+      if (!isError(nm) && m_.type(nm) != Type::String) return bad(NodeId(args[1]), "name must be a string");
+    }
+    if (c.mode != Ctx::Analog) {
+      c_.diags.report(DiagId::SemaWrongContext, span(n)).arg("`" + std::string(fname) + "`").arg("this context");
+      return errorExpr(n);
+    }
+    if (inAnalogInitial(c, span(n), "the small-signal function `" + std::string(fname) + "`")) return errorExpr(n);
+    return realImm(0.0, n);   // no small-signal analysis evaluates the table
+  }
+
   HExprId builtinCall(NodeId n, Builtin b, Ctx& c) {
+    if (b == Builtin::NoiseTable || b == Builtin::NoiseTableLog) return noiseTableCall(n, b, c);
+    if (b == Builtin::Simprobe) return simprobeCall(n, c);
     if (b == Builtin::TableModel) return tableModelCall(n, c);
     if (b == Builtin::AnalogNodeAlias || b == Builtin::AnalogPortAlias) return aliasCall(n, b, c);
     const BuiltinInfo& bi = info(b);
@@ -2958,6 +3103,12 @@ class Analyzer {
         m_.extra.insert(m_.extra.end(), ids.begin(), ids.end());
         return addStmt(HStmtKind::Block, x, 0, 0, n);
       }
+    if (found == kNone32 && c_.ts.kind(tok) == TK::SystemIdentifier && c.mode == Ctx::Analog && !standardSystfName(name)) {
+      if (isError(unregisteredSystf(call, c, true))) return err();
+      uint32_t x = static_cast<uint32_t>(m_.extra.size());
+      m_.extra.push_back(0);
+      return addStmt(HStmtKind::Block, x, 0, 0, n);   // nothing runs
+    }
     if (found == kNone32) {
       auto d = c_.diags.report(DiagId::SemaUnknownSysTask, DiagSpan::token(tok));
       d.arg(name).label("not a system task this compiler knows");
@@ -3803,6 +3954,13 @@ class Analyzer {
       for (uint32_t p : ast_.list(mv.portList()))
         if (plainName(NodeId(p))) declareNet(ast_.mainToken(NodeId(p)), NodeId(p), true);
 
+    bool analogOnly = false, digital = false;   // analog blocks and no digital process
+    for (uint32_t child : mv.children()) {
+      NodeKind k = ast_.kind(unwrap(NodeId(child)));
+      if (k == NodeKind::AnalogBlock) analogOnly = true;
+      if (k == NodeKind::AlwaysBlock || k == NodeKind::InitialBlock || k == NodeKind::ContinuousAssign || k == NodeKind::AssignGroup || k == NodeKind::GateInst) digital = true;
+    }
+    analogOnly = analogOnly && !digital;
     for (uint32_t child : mv.children()) {
       NodeId n = unwrap(NodeId(child));
       size_t paramsBefore = m_.params.size(), varsBefore = m_.vars.size();
@@ -3943,6 +4101,10 @@ class Analyzer {
             break;
           }
           for (uint32_t id : ast_.list(n)) {
+            // In a module with analog behaviour and no digital process (one with processes
+            // is split, src/mixed): the digital side's range, `signed`, strength or delay.
+            // Analog code cannot read the net, so its width does not matter here.
+            if (NodeKind k = ast_.kind(NodeId(id)); analogOnly && (k == NodeKind::Range || k == NodeKind::Modifier || k == NodeKind::Strength || k == NodeKind::Delay)) continue;
             if (!plainName(NodeId(id))) continue;
             uint32_t net = netForDecl(NodeId(id), "signal");
             if (net == kNone32) continue;

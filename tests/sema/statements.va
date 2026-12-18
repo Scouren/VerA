@@ -14,7 +14,7 @@ module statements(a, b);
     x = pow(2);                       //~ ERROR VA0309
     x = sqrt(1, 2, 3);                //~ ERROR VA0309
     x = sine(1.0);                    //~ ERROR VA0316
-    x = $bogus;                       //~ ERROR VA0316
+    x = $bogus;                       //~ WARN VA0636
     x = 1.0 + $simparam$str("module"); //~ ERROR VA0308
     n = x & 3;                        //~ ERROR VA0308
     n = n & 3;

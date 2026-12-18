@@ -102,6 +102,7 @@ struct DeclInfo {
   bool assignedA = false, assignedD = false, readA = false, readD = false;
   bool assignedAFree = false;    // assigned by an analog block outside any analog event statement
   bool digitalEvent = false;     // a digital event control waits on it (7.3.6.1: an A2D event per assignment)
+  bool mergedWreal = false;      // a `wire` or `tri` joined to a wreal port: it is a wreal (LRM 3.7:1001)
   uint32_t node = 0;             // the declaration item
   uint32_t tok = 0;              // the name's token
 };
@@ -883,6 +884,10 @@ struct Splitter {
           DeclInfo* up = nameTok == kNone32 ? nullptr : find(m, nameTok);
           if (up && up->kind == DeclInfo::Net && up->discipline != "wreal" && up->type != TK::KwWire && up->type != TK::KwTri)
             rule(e, "port `" + port + "` of instance `" + text(mainTok(body)) + "` is a `wreal`; it connects to a `wreal`, `wire` or `tri` net only, not to `" + text(nameTok) + "` (LRM 3.7)");
+          else if (up && up->kind == DeclInfo::Net && up->discipline.empty() && !up->vector && !up->port && isWreal(pd->second)) {
+            up->discipline = "wreal";   // "the resulting single net will be assigned as wreal"
+            up->mergedWreal = true;
+          }
         }
         if (pd == child.decls.end() || pd->second.kind != DeclInfo::Net || netDomain(pd->second) != Domain::Continuous) continue;
         if (lvalueName(e) != kNone32 || kind(e) == NodeKind::Concat) continue;
@@ -1795,6 +1800,9 @@ struct Splitter {
         // `ddiscrete q; reg q;`: the discipline of a variable is no second declaration for the digital elaborator
         if (kind(u) == NodeKind::NetDecl) dropNames(rw, u, a, b, [&](const std::string& name) { return signals.count(name) != 0; });
       }
+      for (auto& [name, d] : m.decls)   // a wire joined to a wreal port carries the real's 64 bits too
+        if (d.mergedWreal && !rw.covered(d.tok))
+          rw.insertBefore(d.tok, {rw.punct(TK::LBracket), rw.intLit(63), rw.punct(TK::Colon), rw.intLit(0), rw.punct(TK::RBracket)});
       for (uint32_t u : m.items) {
         if (!isDigitalBehaviour(kind(u))) continue;
         // continuous assignments to a real-valued net

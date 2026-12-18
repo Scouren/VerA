@@ -7,7 +7,11 @@ namespace vams::dig {
 
 Sim::Sim(const Ast& a, const TokenStream& t, const SourceManager& s, StringInterner& st, const TokenValues& tv, const DigitalRunOptions& o, DiagSink& d,
          std::string& output)
-    : elab::Elaborator(a, t, s, st, tv, elab::Options{o.top}, d), elab::ExprEval(design), options(o), out(output) {}
+    : elab::Elaborator(a, t, s, st, tv, elab::Options{o.top}, d), elab::ExprEval(design), options(o), out(output) {
+  fio.toStdout = [this](std::string_view text) { out += text; };
+  fio.workDir = o.workDir;
+  fio.sourceDir = o.sourceDir;
+}
 
 bool Sim::elaborate() {
   Elaborator::elaborate();

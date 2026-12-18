@@ -69,36 +69,12 @@ uint32_t Sim::fdArg(uint32_t expr) {
   return static_cast<uint32_t>(v);
 }
 
-FileState* Sim::fileOf(uint32_t fd) {
-  for (FileState& f : files)
-    if (f.id == fd && f.f) return &f;
-  return nullptr;
-}
-
 // 17.2.1: a multichannel descriptor writes to every channel whose bit is set (bit 0 is
 // the standard output); a file descriptor (bit 31 set) names one file, 1 and 2 being the
-// standard output and error.
-void Sim::display(uint32_t fd, const std::string& text) {
-  if (fd & 0x80000000u) {
-    uint32_t n = fd & 0x7fffffffu;
-    if (n == 1) out += text;
-    else if (n == 2) std::fwrite(text.data(), 1, text.size(), stderr);
-    else if (FileState* f = fileOf(fd)) std::fwrite(text.data(), 1, text.size(), f->f);
-    return;
-  }
-  if (fd & 1u) out += text;
-  for (FileState& f : files)
-    if (f.isMcd && f.f && (f.id & fd)) std::fwrite(text.data(), 1, text.size(), f.f);
-}
+// standard output and error (sim/fileio.h).
+void Sim::display(uint32_t fd, const std::string& text) { fio.write(fd, text); }
 
-void Sim::flushFiles() {
-  for (FileState& f : files)
-    if (f.f) {
-      std::fclose(f.f);
-      f.f = nullptr;
-    }
-  files.clear();
-}
+void Sim::flushFiles() { fio.closeAll(); }
 
 // An output argument of a system task or function: a variable, an array element, or a
 // bit- or part-select of one.
@@ -357,20 +333,16 @@ void Sim::execSysTask(const Instr& in, Thread*) {
       // A batch run has nobody to hand control to: `$stop` ends it like `$finish` (17.4).
       finished = true;
       return;
-    case Sys::Fclose: {
+    case Sys::Fclose:
       if (n == 0) return;
-      uint32_t fd = fdArg(arg(0));
-      for (FileState& f : files)
-        if (f.f && (f.id == fd || (f.isMcd && !(fd & 0x80000000u) && (f.id & fd)))) {
-          std::fclose(f.f);
-          f.f = nullptr;
-        }
-      fmonitors.erase(std::remove_if(fmonitors.begin(), fmonitors.end(), [&](const MonitorState& m) { return m.fd == fd; }), fmonitors.end());
+      {
+        uint32_t fd = fdArg(arg(0));
+        fio.close(fd);
+        fmonitors.erase(std::remove_if(fmonitors.begin(), fmonitors.end(), [&](const MonitorState& m) { return m.fd == fd; }), fmonitors.end());
+      }
       return;
-    }
     case Sys::Fflush:
-      for (FileState& f : files)
-        if (f.f) std::fflush(f.f);
+      fio.flush(present(0) ? fdArg(arg(0)) : 0);
       return;
     case Sys::Timeformat: {
       // $timeformat(units, precision, suffix, minimum width); the defaults are the
@@ -395,8 +367,7 @@ void Sim::execSysTask(const Instr& in, Thread*) {
     }
     case Sys::Readmemb:
     case Sys::Readmemh:
-      runTimeError(in.node, "`" + std::string(kSysTable[in.a].name) + "` is not implemented yet");
-      finished = true;
+      readmem(in, id == Sys::Readmemh);
       return;
     case Sys::Dumpfile:
     case Sys::Dumpvars:
@@ -514,36 +485,7 @@ Value Sim::evalSysCall(const Expr& e) {
       // with a type argument, a file descriptor (bit 31 set).
       if (!present(0)) return integer(0);
       std::string name = stringArg(arg(0));
-      std::string mode = present(1) ? stringArg(arg(1)) : std::string();
-      bool forRead = !mode.empty() && mode[0] == 'r';
-      std::string path = name;
-      if (!name.empty() && name[0] != '/') {
-        if (!options.workDir.empty()) path = options.workDir + "/" + name;
-        if (forRead) {
-          FILE* probe = std::fopen(path.c_str(), "rb");
-          if (probe) std::fclose(probe);
-          else if (!options.sourceDir.empty()) path = options.sourceDir + "/" + name;
-        }
-      }
-      FileState f;
-      f.name = name;
-      if (!present(1)) {
-        uint32_t used = 1;
-        for (const FileState& o : files)
-          if (o.isMcd && o.f) used |= o.id;
-        uint32_t bit = 1;
-        while (bit < 31 && (used & (1u << bit))) ++bit;
-        if (bit >= 31) return integer(0);
-        f.isMcd = true;
-        f.id = 1u << bit;
-        f.f = std::fopen(path.c_str(), "w");
-      } else {
-        f.id = 0x80000000u | nextFd++;
-        f.f = std::fopen(path.c_str(), mode.c_str());
-      }
-      if (!f.f) return integer(0);
-      uint32_t fd = f.id;
-      files.push_back(std::move(f));
+      uint32_t fd = present(1) ? fio.open(name, stringArg(arg(1))) : fio.openMcd(name);
       r.v = LogicVec(32, fd);
       return r;
     }
@@ -598,9 +540,7 @@ Value Sim::evalSysCall(const Expr& e) {
     case Sys::Rewind:
     case Sys::Feof:
     case Sys::Ferror:
-      runTimeError(e.node, "`" + std::string(kSysTable[e.a].name) + "` is not implemented yet");
-      finished = true;
-      return integer(-1);
+      return fileFunction(e);
     default:
       // A task's enumerator cannot reach here: bindSysCall only binds functions.
       r.v = LogicVec::filled(std::max<uint32_t>(e.width, 1), Bit::X);

@@ -30,7 +30,9 @@
 #include "vams/elab/elaborator.h"
 #include "vams/elab/eval.h"
 #include "vams/elab/systf.h"
+#include "vams/sim/fileio.h"
 #include "vams/sim/logic_format.h"
+#include "vams/sim/readmem.h"
 #include "vams/sim/net.h"
 #include "vams/sim/scheduler.h"
 #include "vams/sim/udp.h"
@@ -297,13 +299,6 @@ struct MonitorState {
   std::vector<std::shared_ptr<Frame>> frames;
 };
 
-struct FileState {
-  uint32_t id = 0;       // the descriptor: an mcd bit (1 << n) or 0x8000'0000 | n
-  FILE* f = nullptr;
-  std::string name;
-  bool isMcd = false;
-  bool eof = false;
-};
 
 struct Sim : elab::Elaborator, elab::ExprEval {
   Sim(const Ast& a, const TokenStream& t, const SourceManager& s, StringInterner& st, const TokenValues& tv, const DigitalRunOptions& o, DiagSink& d,
@@ -353,7 +348,7 @@ struct Sim : elab::Elaborator, elab::ExprEval {
   uint32_t curScope = 0;                                       // the scope of the executing statement
   MonitorState monitor;
   std::vector<MonitorState> fmonitors;
-  std::vector<FileState> files;
+  sim::FileTable fio;                                          // $fopen and friends (17.2)
   uint64_t randomSeed = 0;
   int32_t timeFormatUnit = 127;   // $timeformat: 127 = not set
   int32_t timeFormatPrecision = 0;
@@ -476,9 +471,9 @@ struct Sim : elab::Elaborator, elab::ExprEval {
   std::string stringArg(uint32_t expr);
   bool assignToArg(uint32_t expr, const Value& v);    // an output argument of a system task
   uint32_t fdArg(uint32_t expr);
-  FileState* fileOf(uint32_t fd);
   int32_t hiddenSeed = 0;                             // the seed of a `$random` with no argument
-  uint32_t nextMcd = 1, nextFd = 3;
+  void readmem(const Instr& in, bool hex);
+  Value fileFunction(const Expr& e);              // $fgetc ... $ferror
 };
 
 using elab::kSysTable;

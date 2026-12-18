@@ -405,6 +405,12 @@ uint32_t Elaborator::bindName(uint32_t scope, uint32_t node, bool constant) {
     }
     case Entity::Param: {
       const Param p = params[ent.id];
+      if (p.specparam && paramContext) {
+        err(DiagId::DigParamRule, node).arg(nameText).arg("a parameter's value cannot use a specify parameter (IEEE 1364-2005 4.10.3)");
+        return errorExpr(node);
+      }
+      if (p.specparam && ast.mainToken(NodeId(p.node)) > ast.firstToken(NodeId(node)) && scopes[found].kind == ScopeKind::Module)
+        err(DiagId::DigParamRule, node).arg(nameText).arg("a specify parameter is declared before it is referenced (IEEE 1364-2005 4.10.3)");
       uint32_t c;
       if (p.isReal) c = addRealConst(p.real, node);
       else c = addConst(p.value, p.isSigned, node, static_cast<uint8_t>(p.isString ? EF_String : 0));

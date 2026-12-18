@@ -21,11 +21,19 @@ module leaf #(parameter W = 2) (input [W-1:0] a, output y);
   assign y = a[0];
 endmodule
 
-module model;
-  reg d, en, a, r;
+(* top_attr = 2 *) module model;
+  (* flag, level = 5, level = 6 *) reg d;
+  reg en, a, r;
   wire q, y, s;
   wire [1:0] bus;
   event ev [0:1][2:3];
+  integer kk, hits;
+  initial begin kk = 0; hits = 0; end
+  always @(ev[0][3]) hits = hits + 1;
+  initial begin : refs
+    #10 -> ev[1][3];
+    -> ev[kk][3];
+  end
   mlatch l (q, d, en);
   leaf #(.W(2)) u (.a(bus), .y(s));
   leaf #(4) v (4'b0, );

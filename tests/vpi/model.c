@@ -18,6 +18,7 @@ static vpiHandle first(PLI_INT32 type, vpiHandle ref) {
   return h;
 }
 static int next_time_at = -1;
+static vpiHandle evsel;
 static PLI_INT32 next_time(p_cb_data d) {
   s_vpi_time t = {vpiSimTime};
   (void)d;
@@ -37,6 +38,12 @@ static PLI_INT32 at1(p_cb_data d) {   /* force y = a is in effect */
   f = first(vpiDriver, y);
   CHECK(f && vpi_get(vpiType, f) == vpiForce);
   CHECK(f && vpi_compare_objects(first(vpiLoad, a), f));
+  return 0;
+}
+static PLI_INT32 at4(p_cb_data d) {   /* -> ev[kk][3] from the application: kk is 0 */
+  (void)d;
+  vpi_put_value(evsel, NULL, NULL, vpiNoDelay);
+  NO_ERROR();
   return 0;
 }
 static PLI_INT32 at3(p_cb_data d) {   /* assign r = a is in effect */
@@ -123,11 +130,51 @@ static PLI_INT32 compiled(p_cb_data d) {
   CHECK(it && int_of(vpi_scan(it)) == 3 && int_of(vpi_scan(it)) == 1 && vpi_scan(it) == NULL);
   CHECK(vpi_iterate(vpiIndex, vpi_handle_by_name("model.a", NULL)) == NULL);
   NO_ERROR();
+  /* event statements: a constant select is the element; a variable one is put on its element now */
+  {
+    vpiHandle blk = vpi_handle_by_name("model.refs", NULL), st, e1, e2;
+    it = vpi_iterate(vpiStmt, blk);
+    st = vpi_scan(it);
+    e1 = vpi_handle(vpiNamedEvent, vpi_handle(vpiStmt, st));
+    e2 = vpi_handle(vpiNamedEvent, vpi_scan(it));
+    vpi_free_object(it);
+    CHECK(vpi_compare_objects(e1, vpi_handle_by_name("model.ev[1][3]", NULL)));
+    CHECK(e2 && vpi_get(vpiType, e2) == vpiNamedEvent && vpi_get(vpiArray, e2) == 1 && vpi_get(vpiAutomatic, e2) == 0);
+    CHECK(int_of(vpi_handle(vpiIndex, e2)) == 3);   /* the innermost index */
+    it = vpi_iterate(vpiIndex, e2);
+    vpi_scan(it);
+    CHECK(vpi_compare_objects(vpi_scan(it), vpi_handle_by_name("model.kk", NULL)));
+    vpi_free_object(it);
+    evsel = e2;
+  }
   /* a named event has no value and no size */
   v.format = vpiIntVal;
   vpi_get_value(e, &v);
   ERROR();
   CHECK(vpi_get(vpiSize, e) == vpiUndefined);
+  /* attributes: a later one of the same name replaces an earlier one; no value is 1 */
+  {
+    vpiHandle dd = vpi_handle_by_name("model.d", NULL), at;
+    s_vpi_value av;
+    int n = 0, sum = 0;
+    it = vpi_iterate(vpiAttribute, dd);
+    while (it && (at = vpi_scan(it)) != NULL) {
+      av.format = vpiIntVal;
+      vpi_get_value(at, &av);
+      sum += av.value.integer;
+      n++;
+      CHECK(vpi_compare_objects(vpi_handle(vpiParent, at), dd) && vpi_get(vpiDefAttribute, at) == 0);
+    }
+    CHECK(n == 2 && sum == 7);
+    at = first(vpiAttribute, top);
+    CHECK(at && !strcmp(vpi_get_str(vpiName, at), "top_attr") && vpi_get(vpiDefAttribute, at) == 1 && int_of(at) == 2);
+    av.format = vpiIntVal;
+    av.value.integer = 9;
+    vpi_put_value(at, &av, NULL, vpiNoDelay);
+    ERROR();
+    CHECK(vpi_iterate(vpiAttribute, vpi_handle_by_name("model.en", NULL)) == NULL);
+    NO_ERROR();
+  }
   /* time callbacks */
   {
     s_cb_data cb;
@@ -140,11 +187,17 @@ static PLI_INT32 compiled(p_cb_data d) {
   reg_time(cbReadOnlySynch, at1, 1);
   reg_time(cbReadOnlySynch, at2, 2);
   reg_time(cbReadOnlySynch, at3, 3);
+  reg_time(cbAfterDelay, at4, 4);
   return 0;
 }
 static PLI_INT32 ended(p_cb_data d) {
   (void)d;
   CHECK(next_time_at == 1);   /* registered before time 0: the queue after time 0's */
+  {
+    s_vpi_value v = {vpiIntVal};
+    vpi_get_value(vpi_handle_by_name("model.hits", NULL), &v);
+    CHECK(v.value.integer == 1);   /* the put at 4; the HDL's at 10 comes after $finish */
+  }
   done("model");
   return 0;
 }

@@ -4,6 +4,7 @@
 #include <cmath>
 #include <map>
 
+#include "vams/base/int_semantics.h"
 #include "vams/ir/amir.h"
 #include "vams/ir/amir_machine.h"
 #include "vams/ir/runtime_calls.h"
@@ -259,11 +260,13 @@ struct AmirMachine::Impl {
       if (!tangents) return;
       double* to = T(out);
       const double* ta = T(a);
+      // A zero tangent stays zero whatever the slope: an infinite or NaN slope must not
+      // reach a column the operand does not depend on.
       if (b == kNone32) {
-        for (size_t u = 0; u < nU; ++u) to[u] = ka * ta[u];
+        for (size_t u = 0; u < nU; ++u) to[u] = ta[u] != 0.0 ? ka * ta[u] : 0.0;
       } else {
         const double* tb = T(b);
-        for (size_t u = 0; u < nU; ++u) to[u] = ka * ta[u] + kb * tb[u];
+        for (size_t u = 0; u < nU; ++u) to[u] = (ta[u] != 0.0 ? ka * ta[u] : 0.0) + (tb[u] != 0.0 ? kb * tb[u] : 0.0);
       }
     };
 
@@ -296,6 +299,9 @@ struct AmirMachine::Impl {
         const ir::Inst& inst = body.insts[i];
         AOp op = static_cast<AOp>(inst.op);
         if (self.trace) r.executed[i] = 1;
+        // An instruction in a loop runs more than once: its tangent starts from zero every
+        // time (several cases below add into it).
+        if (tangents) std::fill_n(T(i), nU, 0.0);
         if (++steps > self.stepLimit) {
           r.failure = "evaluation did not finish within " + std::to_string(self.stepLimit) + " instructions (a loop that never ends?)";
           return;
@@ -348,7 +354,7 @@ struct AmirMachine::Impl {
             Builtin b = static_cast<Builtin>(inst.a);
             double x = val[inst.b], y = inst.c == kNone32 ? 0.0 : val[inst.c];
             val[i] = evalBuiltin(b, x, y);
-            if (inst.type == Type::Integer) val[i] = std::trunc(val[i]);
+            if (inst.type == Type::Integer) val[i] = wrapInt32(std::trunc(val[i]));
             if (tangents && inst.type == Type::Real) {
               double args[2] = {x, y}, d[2] = {0.0, 0.0};
               builtinPartials(b, args, val[i], d);
@@ -445,6 +451,13 @@ struct AmirMachine::Impl {
           case AOp::CmpGe:
           case AOp::CmpEq:
           case AOp::CmpNe:
+            if (m.body.insts[inst.a].type == Type::String) {   // strings compare by their characters
+              int order = stringOf(inst.a).compare(stringOf(inst.b));
+              val[i] = op == AOp::CmpLt ? order < 0 : op == AOp::CmpLe ? order <= 0 : op == AOp::CmpGt ? order > 0 : op == AOp::CmpGe ? order >= 0 : op == AOp::CmpEq ? order == 0 : order != 0;
+              break;
+            }
+            val[i] = evalArith(op, inst.type, val[inst.a], inst.b == kNone32 ? 0.0 : val[inst.b]);
+            break;
           case AOp::LogAnd:
           case AOp::LogOr:
           case AOp::BitAnd:
@@ -504,14 +517,15 @@ struct AmirMachine::Impl {
       std::vector<double> args, partials(cells.size(), 0.0);
       for (uint32_t c : cells) args.push_back(val[c]);
       val[i] = evalBuiltinN(b, args);
-      if (inst.type == Type::Integer) val[i] = std::trunc(val[i]);
+      if (inst.type == Type::Integer) val[i] = wrapInt32(std::trunc(val[i]));
       if (!tangents || inst.type != Type::Real) return;
       builtinPartials(b, args, val[i], partials);
       double* to = T(i);
       for (size_t k = 0; k < cells.size(); ++k) {
         if (partials[k] == 0.0) continue;
         const double* from = T(cells[k]);
-        for (size_t u = 0; u < nU; ++u) to[u] += partials[k] * from[u];
+        for (size_t u = 0; u < nU; ++u)
+          if (from[u] != 0.0) to[u] += partials[k] * from[u];
       }
       return;
     }
@@ -546,7 +560,17 @@ struct AmirMachine::Impl {
       case Builtin::Yposition:
       case Builtin::Angle: val[i] = 0.0; return;
       // Small-signal sources: zero in every large-signal analysis (LRM 4.6.3, 4.6.4).
-      case Builtin::AcStim: val[i] = vams_op_ac_stim(&step, nullptr, 0); return;
+      case Builtin::AcStim: {   // ("name", mag, phase): the name is a string literal
+        std::string_view name = cells.empty() ? std::string_view() : stringOf(cells[0]);
+        double args[2] = {cells.size() > 1 ? val[cells[1]] : std::nan(""), cells.size() > 2 ? val[cells[2]] : std::nan("")};
+        val[i] = vams_op_ac_stim(&step, vams_str{name.data(), name.size()}, args, 2);
+        if (tangents && cells.size() > 1 && val[i] != 0.0) {   // d/d mag = cos(phase)
+          double k = std::cos(cells.size() > 2 ? val[cells[2]] : 0.0);
+          for (size_t u = 0; u < nU; ++u)
+            if (T(cells[1])[u] != 0.0) T(i)[u] += k * T(cells[1])[u];
+        }
+        return;
+      }
       case Builtin::WhiteNoise: val[i] = vams_op_white_noise(&step, nullptr, 0); return;
       case Builtin::FlickerNoise: val[i] = vams_op_flicker_noise(&step, nullptr, 0); return;
       default: val[i] = 0.0; return;
@@ -568,7 +592,7 @@ struct AmirMachine::Impl {
     std::vector<uint32_t> cells;
     collectArgs(inst.b, cells);
     std::vector<double>& val = self.val_;
-    if (info(b).cls == BuiltinClass::Impure) return callImpure(i, inst, cells);
+    if (info(b).cls == BuiltinClass::Impure || b == Builtin::Simparam || b == Builtin::SimparamStr) return callImpure(i, inst, cells);
     const vams_op_state* acc = &self.ops_[inst.c];
     vams_op_state* next = &self.opsNext_[inst.c];
     switch (b) {
@@ -608,7 +632,8 @@ struct AmirMachine::Impl {
     for (size_t k = 0; k < cells.size(); ++k) {
       if (partials[k] == 0.0) continue;
       const double* from = T(cells[k]);
-      for (size_t u = 0; u < nU; ++u) to[u] += partials[k] * from[u];
+      for (size_t u = 0; u < nU; ++u)
+          if (from[u] != 0.0) to[u] += partials[k] * from[u];
     }
   }
 
@@ -692,6 +717,7 @@ struct AmirMachine::Impl {
     r.stop = ctx.stop;
     r.fatal = ctx.fatal;
     r.discontinuity = ctx.discontinuity;
+    r.vetoed = ctx.veto;
     r.errors = ctx.errors;
     r.boundStep = ctx.boundStep;
     if (r.failure.empty()) r.failure = ctx.failure;

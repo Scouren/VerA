@@ -5,6 +5,7 @@ module m(a, b);
   inout a, b;
   electrical a, b;
   analog begin
-    I(a, b) <+ V(a, b) + ddx(V(a, b), I(a, b));          //~ ERROR VA0902
+    I(a, b) <+ V(a, b);
+    $strobe("%g", ddx(V(a, b), I(a, b)));                //~ ERROR VA0902
   end
 endmodule

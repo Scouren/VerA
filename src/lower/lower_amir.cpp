@@ -78,6 +78,39 @@ struct Lowering {
     return {x, y};
   }
   // An operand whose evaluation executes nothing.
+  // Does the expression call an analog operator or event function? Such a call keeps
+  // state from step to step, so it is evaluated at every step even where the expression
+  // around it would skip it (a short-circuited operand, LRM 4.2.3 with 4.5.15).
+  bool callsAnalogOperator(HExprId e) const {
+    if (!e.valid()) return false;
+    switch (h.op(e)) {
+      case HOp::Call: {
+        BuiltinClass cls = info(static_cast<Builtin>(h.a(e))).cls;
+        if (cls == BuiltinClass::AnalogOp || cls == BuiltinClass::Event) return true;
+        [[fallthrough]];
+      }
+      case HOp::UserCall: {
+        uint32_t x = h.b(e);
+        for (uint32_t i = 0; i < h.extra[x]; ++i)
+          if (callsAnalogOperator(HExprId(h.extra[x + 1 + i]))) return true;
+        return false;
+      }
+      case HOp::Select: return callsAnalogOperator(HExprId(h.a(e))) || callsAnalogOperator(HExprId(h.extra[h.b(e)])) || callsAnalogOperator(HExprId(h.extra[h.b(e) + 1]));
+      case HOp::VarIndex: return callsAnalogOperator(HExprId(h.b(e)));
+      default:
+        if (info(h.op(e)).shape == HShape::Unary) return callsAnalogOperator(HExprId(h.a(e)));
+        if (info(h.op(e)).shape == HShape::Binary) return callsAnalogOperator(HExprId(h.a(e))) || callsAnalogOperator(HExprId(h.b(e)));
+        return false;
+    }
+  }
+
+  // A string value never holds a NUL character: a literal's \0 is removed (LRM 3.7).
+  static std::string withoutNul(std::string_view text) {
+    std::string out(text);
+    std::erase(out, '\0');
+    return out;
+  }
+
   bool nothingToEvaluate(HExprId e) const {
     HOp op = h.op(e);
     return op == HOp::Const || op == HOp::ParamRef || op == HOp::VarRef || op == HOp::Error;
@@ -98,7 +131,7 @@ struct Lowering {
         return b.zero();
       case HOp::Const: {
         ConstValue v = pool.value(InternId(h.a(e)));
-        if (v.type == Type::String) return b.stringConstant(strings.str(v.s));
+        if (v.type == Type::String) return b.stringConstant(withoutNul(strings.str(v.s)));
         if (!v.isNumeric()) return b.zero();
         return b.constant(v.asReal(), v.type);
       }
@@ -133,14 +166,14 @@ struct Lowering {
           uint32_t x = expr(thenExpr), y = expr(elseExpr);
           return b.value(AOp::Select, type, c, x, y, origin);
         }
-        auto [x, y] = diamond(c, origin, [&] { return expr(thenExpr); }, [&] { return expr(elseExpr); });
+        auto [x, y] = exprDiamond(c, origin, [&] { return expr(thenExpr); }, [&] { return expr(elseExpr); });
         return b.value(AOp::Phi, type, x, y, kNone32, origin);
       }
       case HOp::LogAnd:
       case HOp::LogOr: {   // the right operand is evaluated only if the left one does not decide
         HExprId right(h.b(e));
         uint32_t x = expr(HExprId(h.a(e)));
-        if (nothingToEvaluate(right)) {
+        if (nothingToEvaluate(right) || callsAnalogOperator(right)) {
           uint32_t y = expr(right);
           return b.value(kHopToAop[idx(op)], type, x, y, kNone32, origin);
         }
@@ -149,7 +182,7 @@ struct Lowering {
           return b.value(AOp::CmpNe, type, y, b.zero(), kNone32, origin);
         };
         auto decided = [&] { return op == HOp::LogAnd ? b.zero() : b.constant(1.0, type); };
-        auto [t, f] = op == HOp::LogAnd ? diamond(x, origin, truthOfRight, decided) : diamond(x, origin, decided, truthOfRight);
+        auto [t, f] = op == HOp::LogAnd ? exprDiamond(x, origin, truthOfRight, decided) : exprDiamond(x, origin, decided, truthOfRight);
         return b.value(AOp::Phi, type, t, f, kNone32, origin);
       }
       case HOp::NetRef:   // only meaningful as an argument (see callArgs)
@@ -177,6 +210,17 @@ struct Lowering {
             // The call itself, then one `$scan$item` per variable it fills: item k of what
             // the call read, assigned only if the call produced that many items.
             uint32_t count = b.value(AOp::CallOp, type, static_cast<uint32_t>(bi), callArgs(e), out.numStates++, origin);
+            if (n > 0 && builtinArgKind(bi, 0) == ArgKind::Seed) {   // the seed variable takes the advanced seed (item 0)
+              HExprId seed(h.extra[x + 1]);
+              if (seed.valid() && (h.op(seed) == HOp::VarRef || h.op(seed) == HOp::VarIndex)) {
+                uint32_t which = b.constant(0.0, Type::Integer);
+                uint32_t item = b.value(AOp::CallOp, Type::Integer, static_cast<uint32_t>(Builtin::ScanItem), b.value(AOp::Arg, Type::Integer, which, kNone32, argclass::kInteger, origin),
+                                        out.numStates++, origin);
+                uint32_t index = h.op(seed) == HOp::VarIndex ? cellIndex(h.a(seed), expr(HExprId(h.b(seed))), origin) : kNone32;
+                writeVar(h.a(seed), index, item, origin);
+              }
+              return count;
+            }
             uint32_t k = 0;
             for (uint32_t i = 0; i < n; ++i) {
               HExprId a(h.extra[x + 1 + i]);
@@ -308,7 +352,13 @@ struct Lowering {
         if (inLoop) inMemory[a] = 1;
         outputsOf(HExprId(bb), inLoop);
         break;
+      case HStmtKind::AssignIndex:
+        if (inLoop) inMemory[a] = 1;
+        outputsOf(HExprId(bb), inLoop);
+        outputsOf(HExprId(c), inLoop);
+        break;
       case HStmtKind::If:
+        outputsOf(HExprId(a), inLoop);
         markLoopAssignments(HStmtId(bb), inLoop);
         if (c != kNone32) markLoopAssignments(HStmtId(c), inLoop);
         break;
@@ -316,26 +366,65 @@ struct Lowering {
         markLoopAssignments(HStmtId(bb), inLoop);
         break;
       case HStmtKind::While:
+        outputsOf(HExprId(a), true);
         markLoopAssignments(HStmtId(bb), true);
+        break;
+      case HStmtKind::Contribute:
+        outputsOf(HExprId(bb), inLoop);
+        break;
+      case HStmtKind::SysTask:
+        for (uint32_t i = 0; i < h.extra[bb]; ++i) outputsOf(HExprId(h.extra[bb + 1 + i]), inLoop);
         break;
       default:
         break;
     }
   }
-  // A call inside a loop assigns its `output` arguments there.
+  // A call inside a loop assigns its `output` arguments there: those of an analog
+  // function, the variables a system function fills ($fgets, $sscanf, ...) and the seed
+  // of a random function. Calls anywhere in the expression count.
   void outputsOf(HExprId e, bool inLoop) {
-    if (!inLoop || !e.valid() || h.op(e) != HOp::UserCall) return;
-    const HFunction& f = h.functions[h.a(e)];
-    for (uint32_t i = 0; i < f.args.size(); ++i) {
-      HExprId actual(h.extra[h.b(e) + 1 + i]);
-      if (f.args[i].dir != PortDir::Input && h.op(actual) == HOp::VarRef) inMemory[h.a(actual)] = 1;
+    if (!inLoop || !e.valid()) return;
+    HOp op = h.op(e);
+    if (op == HOp::UserCall) {
+      const HFunction& f = h.functions[h.a(e)];
+      for (uint32_t i = 0; i < f.args.size(); ++i) {
+        HExprId actual(h.extra[h.b(e) + 1 + i]);
+        if (f.args[i].dir != PortDir::Input && (h.op(actual) == HOp::VarRef || h.op(actual) == HOp::VarIndex)) inMemory[h.a(actual)] = 1;
+      }
+    }
+    if (op == HOp::Call) {
+      Builtin bi = static_cast<Builtin>(h.a(e));
+      for (uint32_t i = 0; i < h.extra[h.b(e)]; ++i) {
+        HExprId actual(h.extra[h.b(e) + 1 + i]);
+        ArgKind kind = builtinArgKind(bi, i);
+        if ((isOutput(kind) || kind == ArgKind::Seed) && actual.valid() && (h.op(actual) == HOp::VarRef || h.op(actual) == HOp::VarIndex)) inMemory[h.a(actual)] = 1;
+      }
+    }
+    switch (op) {
+      case HOp::Call:
+      case HOp::UserCall:
+        for (uint32_t i = 0; i < h.extra[h.b(e)]; ++i) outputsOf(HExprId(h.extra[h.b(e) + 1 + i]), inLoop);
+        break;
+      case HOp::Select:
+        outputsOf(HExprId(h.a(e)), inLoop);
+        outputsOf(HExprId(h.extra[h.b(e)]), inLoop);
+        outputsOf(HExprId(h.extra[h.b(e) + 1]), inLoop);
+        break;
+      case HOp::VarIndex: outputsOf(HExprId(h.b(e)), inLoop); break;
+      default:
+        if (info(op).shape == HShape::Unary) outputsOf(HExprId(h.a(e)), inLoop);
+        if (info(op).shape == HShape::Binary) {
+          outputsOf(HExprId(h.a(e)), inLoop);
+          outputsOf(HExprId(h.b(e)), inLoop);
+        }
+        break;
     }
   }
 
   uint32_t addMemory(uint32_t v) {
     AmirModule::MemoryVar mv{h.vars[v].name, h.vars[v].type, out.memoryCells(), h.vars[v].count, {}};
     const ConstValue& init = h.vars[v].init;
-    if (init.type == Type::String) mv.init.assign(mv.count, static_cast<double>(internString(strings.str(init.s))));
+    if (init.type == Type::String) mv.init.assign(mv.count, static_cast<double>(internString(withoutNul(strings.str(init.s)))));
     else if (init.isNumeric()) mv.init.assign(mv.count, init.asReal());
     out.memory.push_back(std::move(mv));
     return static_cast<uint32_t>(out.memory.size() - 1);
@@ -504,14 +593,38 @@ struct Lowering {
     return kNone32;
   }
 
+  bool readsFlowOf(HExprId e, uint32_t pos, uint32_t neg) const {
+    if (!e.valid()) return false;
+    HOp op = h.op(e);
+    if (op == HOp::Flow) return (h.a(e) == pos && h.b(e) == neg) || (h.a(e) == neg && h.b(e) == pos);
+    switch (op) {
+      case HOp::Call:
+      case HOp::UserCall: {
+        uint32_t x = h.b(e);
+        for (uint32_t i = 0; i < h.extra[x]; ++i)
+          if (readsFlowOf(HExprId(h.extra[x + 1 + i]), pos, neg)) return true;
+        return false;
+      }
+      case HOp::Select: return readsFlowOf(HExprId(h.a(e)), pos, neg) || readsFlowOf(HExprId(h.extra[h.b(e)]), pos, neg) || readsFlowOf(HExprId(h.extra[h.b(e) + 1]), pos, neg);
+      case HOp::VarIndex: return readsFlowOf(HExprId(h.b(e)), pos, neg);
+      default:
+        if (info(op).shape == HShape::Unary) return readsFlowOf(HExprId(h.a(e)), pos, neg);
+        if (info(op).shape == HShape::Binary) return readsFlowOf(HExprId(h.a(e)), pos, neg) || readsFlowOf(HExprId(h.b(e)), pos, neg);
+        return false;
+    }
+  }
+
   // Which branches have their flow as an unknown of the system (AmirModule::flows): the
-  // ones the module contributes a potential to, and the ones whose flow it reads without
-  // contributing to them at all (LRM 5.4.2: an unassigned branch that is probed for its
-  // flow is a short circuit, and the flow through it is what is read).
+  // ones the module contributes a potential to, the ones whose flow it reads without
+  // contributing to them (a short circuit, LRM 5.4.2), and flow sources whose
+  // contribution reads their own flow (`I(b) <+ g*(V(b) - r*I(b))`): the branch equation
+  // I = contributed is solved with the rest of the system. Other probed flow sources are
+  // read with flow_probe.
   void classifyBranches() {
     struct Use {
       uint32_t pos, neg;
       bool potential = false, flow = false, probed = false;
+      bool implicit = false;   // a flow contribution to it reads its own flow
     };
     std::vector<Use> uses;
     auto use = [&](uint32_t pos, uint32_t neg) -> Use& {
@@ -529,8 +642,15 @@ struct Lowering {
     }
     for (uint32_t e = 0; e < h.exprs.size(); ++e)
       if (h.op(HExprId(e)) == HOp::Flow && !isTarget[e]) use(h.a(HExprId(e)), h.b(HExprId(e))).probed = true;
+    for (uint32_t s = 0; s < h.stmts.size(); ++s) {
+      if (h.stmts.at<HModule::SKind>(s) != HStmtKind::Contribute) continue;
+      HExprId target(h.stmts.at<HModule::SA>(s));
+      if (h.op(target) != HOp::Flow) continue;
+      Use& u = use(h.a(target), h.b(target));
+      if (readsFlowOf(HExprId(h.stmts.at<HModule::SB>(s)), u.pos, u.neg)) u.implicit = true;
+    }
     for (const Use& u : uses)
-      if (u.potential || (u.probed && !u.flow)) out.flows.push_back(AmirModule::FlowBranch{u.pos, u.neg, !u.potential && !u.flow});
+      if (u.potential || (u.probed && (!u.flow || u.implicit))) out.flows.push_back(AmirModule::FlowBranch{u.pos, u.neg, !u.potential && !u.flow});
   }
 
   // How a display task formats this argument when no conversion says otherwise
@@ -603,6 +723,16 @@ struct Lowering {
       assign(var, merged);   // an assignment of the enclosing arm, if there is one
     }
     joins.resize(firstJoin);
+  }
+
+  // A conditional inside an expression (`c ? x : y`, a short-circuit operand): like an
+  // `if`, so that what an arm assigns (an inout argument of a function) is merged after it.
+  // Returns the two arm values, for the caller's phi.
+  template <class Then, class Else>
+  std::pair<uint32_t, uint32_t> exprDiamond(uint32_t cond, uint32_t origin, Then&& thenArm, Else&& elseArm) {
+    uint32_t x = kNone32, y = kNone32;
+    ifElse(cond, origin, [&] { x = thenArm(); }, [&] { y = elseArm(); });
+    return {x, y};
   }
 
   void stmt(HStmtId s) {

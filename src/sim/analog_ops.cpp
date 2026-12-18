@@ -255,9 +255,14 @@ double vams_op_idtmod(const vams_step* step, const vams_op_state* acc, vams_op_s
 double vams_op_absdelay(const vams_step* step, const vams_op_state* acc, vams_op_state* next, const double* args, uint32_t nargs, double* partials) {
   clearPartials(partials, nargs);
   double x = arg(args, nargs, 0, 0.0), td = std::max(0.0, arg(args, nargs, 1, 0.0));
+  // Without maxdelay, td keeps the value of its first evaluation; with it, td may vary
+  // but not beyond maxdelay (LRM 4.5.7). state b: the frozen td.
+  if (given(args, nargs, 2)) td = std::min(td, std::max(0.0, args[2]));
+  else if (acc->valid) td = acc->b;
   bool moving = stepping(step, acc);
   vams_op_state_copy(next, acc);
   next->valid = 1;
+  next->b = td;
   histPush(next, step->abstime);
   histPush(next, x);
   if (!moving || td <= 0.0) {
@@ -297,21 +302,31 @@ double vams_op_transition(const vams_step* step, const vams_op_state* acc, vams_
   vams_op_state_copy(next, acc);
   next->valid = 1;
   if (x != acc->a) {
-    // Ramps that have not started by the time the new one does are cancelled; the new
-    // ramp leaves from wherever the output is then.
+    // A change of the input seen now starts a ramp `td` later. Ramps that would start
+    // after it are cancelled. If a ramp is still running then, it is interrupted: the
+    // readjusted ramp leaves from where the output is (ti, vi) with the slope LRM 4.5.8
+    // gives (figures 4-7 .. 4-12): towards the original direction, the original origin
+    // v1 sets the slope, (v3 - v1) / t; against it, the original destination v2 does,
+    // (v3 - v2) / t; t is the rise or the fall time of the new move.
     double t0 = step->abstime + td;
     next->hist_len = 0;
     for (uint32_t k = 0; k + 3 <= acc->hist_len; k += 3)
       if (acc->hist[k] < t0)
         for (uint32_t j = 0; j < 3; ++j) histPush(next, acc->hist[k + j]);
-    double from = transitionAt(next, t0);
-    // A ramp still in progress at t0 is cut there.
-    for (uint32_t k = 0; k + 3 <= next->hist_len; k += 3)
-      if (next->hist[k + 1] > t0) {
-        next->hist[k + 1] = t0;
-        next->hist[k + 2] = from;
-      }
-    double duration = x > from ? rise : fall;
+    double vi = transitionAt(next, t0);
+    double duration = x > vi ? rise : fall;
+    for (uint32_t k = 0; k + 3 <= next->hist_len; k += 3) {
+      double start = next->hist[k], end = next->hist[k + 1];
+      if (!(start < t0 && end > t0)) continue;
+      double v1 = transitionAt(next, start), v2 = next->hist[k + 2];
+      bool rising = v2 > v1;
+      bool onward = rising ? x > vi : x < vi;
+      double origin = onward ? v1 : v2;
+      double slope = duration > 0.0 ? (x - origin) / duration : 0.0;
+      duration = slope != 0.0 && std::isfinite(slope) ? std::max(0.0, (x - vi) / slope) : 0.0;
+      next->hist[k + 1] = t0;   // the interrupted ramp ends at the interruption, at vi
+      next->hist[k + 2] = vi;
+    }
     histPush(next, t0);
     histPush(next, t0 + duration);
     histPush(next, x);
@@ -372,7 +387,13 @@ double vams_op_limit(const vams_step*, const vams_op_state*, vams_op_state* next
 
 // ---- small-signal sources ---------------------------------------------------------------------------
 
-double vams_op_ac_stim(const vams_step*, const double*, uint32_t) { return 0.0; }
+double vams_op_ac_stim(const vams_step* step, vams_str analysis, const double* args, uint32_t nargs) {
+  std::string_view name = analysis.ptr && analysis.len ? std::string_view(analysis.ptr, analysis.len) : std::string_view("ac");
+  bool small = step->analysis == VAMS_ANALYSIS_AC || step->analysis == VAMS_ANALYSIS_NOISE;
+  if (!small || !analysisIs(step, name)) return 0.0;
+  double mag = arg(args, nargs, 0, 1.0), phase = arg(args, nargs, 1, 0.0);
+  return mag * std::cos(phase);
+}
 double vams_op_white_noise(const vams_step*, const double*, uint32_t) { return 0.0; }
 double vams_op_flicker_noise(const vams_step*, const double*, uint32_t) { return 0.0; }
 

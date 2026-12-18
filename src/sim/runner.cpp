@@ -100,12 +100,13 @@ struct Runner {
           if (unknowns[k].kind == DeviceUnknown::Potential && unknowns[k].pos == u.a) return index = k, true;
         return why = "module `" + module + "` has no net `" + u.a + "`", false;
       case TbUnknown::Flow: {
-        if (!hasNet(u.a) || (!u.b.empty() && !hasNet(u.b))) return why = "module `" + module + "` has no net `" + (!hasNet(u.a) ? u.a : u.b) + "`", false;
+        std::string a = u.a == "gnd" && !hasNet(u.a) ? std::string() : u.a, b = u.b == "gnd" && !hasNet(u.b) ? std::string() : u.b;   // `gnd`: ground
+        if ((!a.empty() && !hasNet(a)) || (!b.empty() && !hasNet(b))) return why = "module `" + module + "` has no net `" + (!a.empty() && !hasNet(a) ? a : b) + "`", false;
         for (size_t k = 0; k < unknowns.size(); ++k) {
           const DeviceUnknown& f = unknowns[k];
           if (f.kind != DeviceUnknown::Flow) continue;
-          if (f.pos == u.a && f.neg == u.b) return index = k, true;
-          if (f.pos == u.b && f.neg == u.a) return index = k, sign = -1.0, true;
+          if (f.pos == a && f.neg == b) return index = k, true;
+          if (f.pos == b && f.neg == a) return index = k, sign = -1.0, true;
         }
         return why = "the flow of branch " + u.text + " is not an unknown of module `" + module + "`", false;
       }
@@ -251,8 +252,15 @@ struct Runner {
         if (!(std::fabs(b[j]) <= tol)) converged = false;
         if (ratio > worstRatio || !std::isfinite(b[j])) worstRatio = ratio, worst = i;
       }
-      if (converged && !r.limited) return true;   // `r` is the evaluation at x
-      for (size_t j = 0; j < n; ++j) x[freeIdx[j]] += b[j];
+      for (size_t j = 0; j < n; ++j) x[freeIdx[j]] += b[j];   // the update is always taken
+      if (converged && !r.limited && !r.vetoed) {
+        // The solution is the updated x: the point is evaluated there (same iteration
+        // number), and that evaluation is the one printed and accepted. If it vetoes
+        // the point ($discontinuity(-1)), the iteration goes on.
+        evalAt(pi, r, true);
+        if (!checkEval(r)) return false;
+        if (!r.vetoed) return true;
+      }
       if (iteration + 1 == kMaxIterations) {
         out += options.title + ": did not converge after " + std::to_string(kMaxIterations) + " Newton iterations: x[" + unknowns[worst].name + "] still moving\n";
         status = kRunFailed;

@@ -1,6 +1,7 @@
 #include "vams/sema/sema.h"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <functional>
 #include <limits>
@@ -344,12 +345,25 @@ class Analyzer {
     if (t != Type::Error) c_.diags.report(DiagId::SemaTypeMismatch, span(m_.nodeOf(e))).arg("a number").arg(aType(t)).label("this is not numeric");
     return false;
   }
+  // A string literal used as a number is the integer of its bytes, the first character
+  // the most significant (LRM 3.7, 1364 3.6): "A" is 65; wider than 32 bits it keeps the
+  // low 32 bits.
+  HExprId literalAsInt(HExprId e) {
+    if (!isStringLiteral(e)) return e;
+    std::string_view text = c_.strings.str(c_.pool.value(InternId(m_.a(e))).s);
+    uint32_t v = 0;
+    for (unsigned char ch : text) v = (v << 8) | ch;
+    return add(HOp::Const, Type::Integer, c_.pool.getInt(static_cast<int32_t>(v)).v, 0, m_.nodeOf(e));
+  }
+
   HExprId toReal(HExprId e) {
+    e = literalAsInt(e);
     if (m_.type(e) == Type::Real || isError(e)) return e;
     if (!numeric(e)) return errorExpr(m_.nodeOf(e));
     return add(HOp::IntToReal, Type::Real, e.v, 0, m_.nodeOf(e));
   }
   HExprId toInt(HExprId e) {
+    e = literalAsInt(e);
     if (m_.type(e) == Type::Integer || isError(e)) return e;
     if (!numeric(e)) return errorExpr(m_.nodeOf(e));
     return add(HOp::RealToInt, Type::Integer, e.v, 0, m_.nodeOf(e));
@@ -523,15 +537,24 @@ class Analyzer {
       if (auto v = quietConst(l); v && v->isNumeric() && ((op == HOp::LogAnd) == (v->asReal() == 0.0))) rc.dead = true;
     HExprId r = expr(ast_.rhsNode(n), rc);
     if (isError(l) || isError(r)) return errorExpr(n);
+    // A string literal next to a number, or two literals, are integers; a literal next to
+    // a string expression is a string.
+    bool ls = m_.type(l) == Type::String, rs = m_.type(r) == Type::String;
+    if ((isStringLiteral(l) && (!rs || isStringLiteral(r))) || (isStringLiteral(r) && !ls)) {
+      l = literalAsInt(l);
+      r = literalAsInt(r);
+    }
     if (op == HOp::BitAnd || op == HOp::BitOr || op == HOp::BitXor) {
       l = requireInt(l);
       r = requireInt(r);
       return (isError(l) || isError(r)) ? errorExpr(n) : add(op, Type::Integer, l.v, r.v, n);
     }
     // Strings compare for equality (LRM 4.2.14): the result is an integer.
-    if (m_.type(l) == Type::String && m_.type(r) == Type::String && (op == HOp::CmpEq || op == HOp::CmpNe)) return add(op, Type::Integer, l.v, r.v, n);
+    if (m_.type(l) == Type::String && m_.type(r) == Type::String &&
+        (op == HOp::CmpEq || op == HOp::CmpNe || op == HOp::CmpLt || op == HOp::CmpLe || op == HOp::CmpGt || op == HOp::CmpGe))   // lexicographic
+      return add(op, Type::Integer, l.v, r.v, n);
     if (!numeric(l) || !numeric(r)) return errorExpr(n);
-    bool real = m_.type(l) == Type::Real || m_.type(r) == Type::Real || op == HOp::Pow;
+    bool real = m_.type(l) == Type::Real || m_.type(r) == Type::Real;   // integer ** integer is an integer (LRM 4.2.4)
     if (real) {
       l = toReal(l);
       r = toReal(r);
@@ -710,6 +733,12 @@ class Analyzer {
       case ArgKind::Real: return toReal(expr(an, c));
       case ArgKind::Integer: return toInt(expr(an, c));
       case ArgKind::Any: return expr(an, c);
+      case ArgKind::Seed: {   // LRM 9.13: the seed argument shall be an integer
+        HExprId e = literalAsInt(expr(an, c));
+        if (isError(e) || m_.type(e) == Type::Integer) return e;
+        c_.diags.report(DiagId::SemaTypeMismatch, span(an)).arg("an integer").arg(aType(m_.type(e))).label(std::string("the seed argument of `") + std::string(bi.spelling) + "` shall be an integer");
+        return errorExpr(an);
+      }
       case ArgKind::Tolerance: {   // a constant, or a nature whose abstol is meant (LRM 4.5.4)
         if (ast_.kind(an) == NodeKind::Ident)
           if (const HGlobals::Decl* d = g_.findNature(sym(ast_.mainToken(an))); d && !scope_.find(sym(ast_.mainToken(an)))) {
@@ -776,6 +805,34 @@ class Analyzer {
       }
     }
     return errorExpr(an);
+  }
+
+  // `default_transition t (LRM 10.3): the rise and fall time of a transition() that gives
+  // none, or gives 0. The directive in force is the last one before the call (`resetall
+  // ends it).
+  void applyDefaultTransition(std::vector<uint32_t>& ids, uint32_t tok, NodeId n) {
+    double d = 0.0;
+    for (const TokenStream::Mark& m : c_.ts.marks) {
+      if (m.token > tok) break;
+      if (m.kind == TokenStream::Mark::Resetall) d = 0.0;
+      if (m.kind == TokenStream::Mark::DefaultTransition)
+        d = std::bit_cast<double>(static_cast<uint64_t>(static_cast<uint32_t>(m.a)) | static_cast<uint64_t>(static_cast<uint32_t>(m.b)) << 32);
+    }
+    if (!(d > 0.0)) return;
+    auto real = [&](double v) { return add(HOp::Const, Type::Real, c_.pool.getReal(v).v, 0, n); };
+    auto orDefault = [&](uint32_t id) {   // e == 0 ? d : e
+      HExprId e(id);
+      if (!e.valid()) return real(d).v;
+      HExprId zero = add(HOp::CmpEq, Type::Integer, e.v, real(0.0).v, n);
+      uint32_t x = static_cast<uint32_t>(m_.extra.size());
+      m_.extra.push_back(real(d).v);
+      m_.extra.push_back(e.v);
+      return add(HOp::Select, Type::Real, zero.v, x, n).v;
+    };
+    if (ids.size() < 2) ids.push_back(real(0.0).v);   // td
+    if (ids.size() < 3) ids.push_back(real(d).v);
+    else ids[2] = orDefault(ids[2]);
+    if (ids.size() >= 4) ids[3] = orDefault(ids[3]);
   }
 
   // The value of a constant expression, without diagnostics (nullopt: not constant).
@@ -918,6 +975,20 @@ class Analyzer {
     }
     if (!bad && operatorCall && !operatorArgsOk(b, ids, args, n)) return errorExpr(n);
     if (!bad && isPureMath(b) && !c.dead && c.mode == Ctx::Analog && !mathDomainOk(b, ids, n)) return errorExpr(n);
+    if (!bad && b == Builtin::Transition) applyDefaultTransition(ids, tok, n);
+    if (!bad && b == Builtin::RdistUniform && ids.size() >= 3)   // LRM 9.13.2: start below end
+      if (auto lo = quietConst(HExprId(ids[1])), hi = quietConst(HExprId(ids[2])); lo && hi && lo->isNumeric() && hi->isNumeric() && !(lo->asReal() < hi->asReal())) {
+        c_.diags.report(DiagId::SemaOperatorArgValue, span(NodeId(args[1]))).arg(bi.spelling).arg("start").arg("shall be smaller than the end value");
+        return errorExpr(n);
+      }
+    if (!bad) {   // LRM 9.13: the type string of $arandom and $rdist_* ("global", "instance") belongs to a paramset
+      size_t typeArg = b == Builtin::Arandom ? 1 : b == Builtin::RdistExponential ? 2 : b == Builtin::RdistUniform || b == Builtin::RdistNormal ? 3 : SIZE_MAX;
+      if (typeArg < args.size()) {
+        c_.diags.report(DiagId::SemaWrongContext, span(NodeId(args[typeArg]))).arg("the type string of `" + std::string(bi.spelling) + "`").arg("a module: it is only allowed within a paramset")
+            .label("\"global\" or \"instance\" selects the random sequence of a paramset");
+        return errorExpr(n);
+      }
+    }
     if (b == Builtin::Limexp && c.mode == Ctx::Constant) {   // LRM 4.3.1: limexp keeps state for the solver
       c_.diags.report(DiagId::ConstNotConstant, span(n)).arg("`limexp`").label("limexp limits the step of the solver; it is not a constant function")
           .help("write `exp(...)` in a constant expression");
@@ -1599,6 +1670,10 @@ class Analyzer {
     HExprId init = expr(v.init(), c);
     p.type = typeTok == TK::KwReal ? Type::Real : typeTok == TK::KwInteger ? Type::Integer : typeTok == TK::KwString ? Type::String
              : (m_.type(init) == Type::Error ? Type::Real : m_.type(init));   // untyped: the default's type
+    if (p.type != Type::String && !isError(init) && m_.type(init) == Type::String) {   // LRM 3.4: a string is no value of a numeric parameter
+      c_.diags.report(DiagId::SemaTypeMismatch, span(v.init())).arg(aType(p.type)).arg("a string").label("the default of a numeric parameter");
+      init = errorExpr(v.init());
+    }
     p.init = toType(init, p.type);
     if (v.hasRange()) {
       ParamRangeView rv{ast_, v.range()};
@@ -1715,6 +1790,10 @@ class Analyzer {
   // EXTEND(syntax): a new module-level declaration gets a `case` here.
   void runModule(NodeId node, uint64_t stableId) {
     ModuleView mv{ast_, node};
+    for (const TokenStream::Mark& m : c_.ts.marks)   // LRM 10.3: `default_transition stands outside modules
+      if (m.kind == TokenStream::Mark::DefaultTransition && m.token > ast_.firstToken(node) && m.token <= ast_.lastToken(node))
+        c_.diags.report(DiagId::SemaWrongContext, DiagSpan::token(m.token)).arg("the `default_transition directive").arg("a module")
+            .label("the directive before this token is inside module `" + std::string(text(mv.nameToken())) + "`");
     m_.name = sym(mv.nameToken());
     m_.node = node;
     m_.stableId = stableId;

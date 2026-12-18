@@ -28,6 +28,7 @@ struct vams_files {
   std::vector<std::pair<std::string, std::string>> content;   // path -> bytes
   std::vector<std::pair<int64_t, Open>> open;                 // descriptor -> state
   std::vector<std::string> dirty;                             // paths to write on accept
+  std::vector<std::string> truncated;                         // paths a "w" open emptied in this evaluation
   int64_t nextFd = 3, nextChannel = 1;
   uint64_t randomState = 0x2545F4914F6CDD1Dull;               // $random and its relatives
 };
@@ -42,13 +43,16 @@ struct vams_ctx {
   // What the evaluation in progress produced.
   std::string text, strobeText, debugText;
   std::vector<std::string> messages;
-  bool finish = false, stop = false, fatal = false, discontinuity = false;
+  bool finish = false, stop = false, fatal = false, discontinuity = false, veto = false;
   uint32_t errors = 0;
   double boundStep = INFINITY;
   std::string failure;
 
   // State: committed by vams_ctx_accept, reverted by vams_ctx_begin.
   vams_files filesAccepted, files;
+  // Paths a "w" open has emptied since the context was made: vams_ctx_reset keeps them,
+  // so a later analysis that opens one with "w" again appends to what the run wrote.
+  std::vector<std::string> truncatedInRun;
   std::vector<vams::ScanItem> scanned;   // what the last scan read (vams_sys_scan_*)
 
   // Strings handed out through the C interface: each distinct text once, at a stable address.

@@ -109,7 +109,7 @@ typedef double vams_op_fn(const vams_step* step, const vams_op_state* acc, vams_
 
 vams_op_fn vams_op_idt;           /* idt(x [, ic [, assert [, abstol]]])                state: a = the integral */
 vams_op_fn vams_op_idtmod;        /* idtmod(x [, ic [, modulus [, offset [, abstol]]]]) state: a = the integral, wrapped */
-vams_op_fn vams_op_absdelay;      /* absdelay(x, td [, maxdelay])                       state: hist = (time, x) of every accepted point */
+vams_op_fn vams_op_absdelay;      /* absdelay(x, td [, maxdelay])                       state: hist = (time, x) of every accepted point, b = td frozen at the first evaluation */
 vams_op_fn vams_op_transition;    /* transition(x [, td [, rise [, fall [, ttol]]]])    state: a = input last seen, b = output before the first ramp, hist = ramps */
 vams_op_fn vams_op_slew;          /* slew(x [, max_pos_rate [, max_neg_rate]])          state: a = the output */
 vams_op_fn vams_op_last_crossing; /* last_crossing(x [, dir])                           state: a = x, b = time of the last crossing (-1: none yet) */
@@ -125,8 +125,10 @@ int vams_op_initial_step(const vams_step* step, const vams_str* names, uint32_t 
 int vams_op_final_step(const vams_step* step, const vams_str* names, uint32_t nnames);
 int vams_sys_analysis(const vams_step* step, const vams_str* names, uint32_t nnames);
 
-/* Small-signal sources: 0 in every large-signal analysis (LRM 4.6.3, 4.6.4). */
-double vams_op_ac_stim(const vams_step* step, const double* args, uint32_t nargs);
+/* Small-signal sources: 0 in every large-signal analysis (LRM 4.6.3, 4.6.4).
+ * ac_stim([analysis [, mag [, phase]]]): in the small-signal analysis `analysis` names
+ * ("ac" if empty), mag * cos(phase); else 0. args = (mag, phase), NaN if omitted. */
+double vams_op_ac_stim(const vams_step* step, vams_str analysis, const double* args, uint32_t nargs);
 double vams_op_white_noise(const vams_step* step, const double* args, uint32_t nargs);
 double vams_op_flicker_noise(const vams_step* step, const double* args, uint32_t nargs);
 
@@ -161,6 +163,7 @@ void vams_ctx_set_simparam_str(vams_ctx* ctx, vams_str name, vams_str value);   
 typedef struct vams_outcome {
   uint8_t finish, stop, fatal; /* $finish, $stop, $fatal were called */
   uint8_t discontinuity;       /* $discontinuity was called */
+  uint8_t veto;                /* $discontinuity with a negative degree: this iterate is not a solution */
   uint32_t errors;             /* number of $error calls */
   double bound_step;           /* smallest $bound_step argument; +inf if none */
 } vams_outcome;
@@ -205,7 +208,8 @@ vams_sys_fn vams_sys_ftell;
 vams_sys_fn vams_sys_fseek;       /* args = (descriptor, offset, whence) */
 vams_sys_fn vams_sys_rewind;
 vams_sys_fn vams_sys_ferror;      /* args = (descriptor): the error code (the message is item 0) */
-vams_sys_fn vams_sys_random;      /* $random, $arandom: a signed 32-bit value */
+vams_sys_fn vams_sys_random;      /* $random, $arandom: a signed 32-bit value. args[0], an integer, is the seed:
+                                     the advanced seed is item 0 of the scan list (vams_sys_scan_integer) */
 vams_sys_fn vams_sys_rdist_uniform;     /* args = (seed, lo, hi) */
 vams_sys_fn vams_sys_rdist_normal;      /* args = (seed, mean, deviation) */
 vams_sys_fn vams_sys_rdist_exponential; /* args = (seed, mean) */

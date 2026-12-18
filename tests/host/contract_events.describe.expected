@@ -1,4 +1,4 @@
-model ev  abi 6  version vamsc-contract-0.6.0  compatible 1
+model ev  abi 7  version vamsc-contract-0.7.0  compatible 1
 flags needs-env simparam mfactor one-by-one
 unknowns 3 (ports 3)
   0 p potential port abstol 1e-06

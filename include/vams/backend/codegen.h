@@ -26,6 +26,7 @@
 // Both parts share the descriptor, the codegen units, the optimisation pipeline and the
 // link step: one library serves the analog and the digital side of a simulator.
 #pragma once
+#include <array>
 #include <expected>
 #include <span>
 #include <string>
@@ -156,11 +157,14 @@ ObjectCode compileModels(std::span<const ModelInput> models, const StringInterne
 struct TestbenchEmbed {
   std::string text, input, title, unsupported, diagnostics;
   std::vector<double> abstol;   // per unknown of the top model: nets, then branch flows
+  std::vector<std::array<std::string, 3>> unknownNames;
+  std::vector<double> nodeset;   // per unknown: its nodeset (LRM 3.6.3.3), NaN: none   // per unknown: its name, and its pos and neg as the runner names them
   struct Card {
     std::vector<std::pair<std::string, double>> settings;
     std::vector<double> values;   // every parameter
   };
   std::vector<Card> cards;
+  std::vector<std::pair<std::string, std::string>> aliases;   // `aliasparam`: (alias, the parameter or `$mfactor` it sets)
   // A split Verilog-AMS design: the links of the digital half (vams_mixed); its program is
   // the object that defines `vd_mixed_program` (src/backend/digital_exe.cpp).
   struct Mixed {
@@ -205,7 +209,7 @@ uint32_t contributionCount(const AmirModule& m);
 // cannot compile in `m`: the first op that needs the run-time library (an analog
 // operator, a function that depends on the simulator's context, a system task unless
 // `skipSysTasks`), or empty.
-std::string cfgKernelGap(const AmirModule& m, bool skipSysTasks);
+std::string cfgKernelGap(const AmirModule& m, bool skipSysTasks, bool pointForm = false);   // pointForm: what eval_point lacks (it has port and keyed branch flows)
 // Do the CFG kernels of `m` call the run-time library (vams_env, runtime/vams_model.h)?
 bool cfgNeedsEnv(const AmirModule& m, bool skipSysTasks);
 // --dump=kernel for one analog module: the plan (planned kernels) or the CFG kernels' node

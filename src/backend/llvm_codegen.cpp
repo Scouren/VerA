@@ -1097,6 +1097,8 @@ LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringIntern
       numState = t->state;
     } else {
       missing = x.cstring(a.nodesMissing);
+      numFlows = static_cast<uint32_t>(am->flows.size());   // the point form's unknowns: nets, then the flows
+      numNodes = numNets + numFlows;
     }
     if (numNodes != 0) {
       std::vector<LLVMValueRef> e, names;
@@ -1104,7 +1106,7 @@ LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringIntern
         uint32_t flags = i < terminals ? 1u : 0u;   // VAMS_NODE_*
         if (t) flags |= (t->resist[i] ? 2u : 0u) | (t->react[i] ? 4u : 0u) | (i >= t->nets && i < t->nets + t->flows ? 8u : 0u) | (i >= t->nets + t->flows ? 16u : 0u);
         e.push_back(LLVMConstInt(x.i8, flags, 0));
-        names.push_back(x.cstring(t ? std::string_view(t->names[i]) : strings.str(am->nets[i])));
+        names.push_back(x.cstring(t ? std::string(t->names[i]) : i < numNets ? std::string(strings.str(am->nets[i])) : "flow" + std::to_string(i - numNets)));
       }
       nodeFlags = x.privateConstant(LLVMConstArray2(x.i8, e.data(), e.size()), ".node_flags");
       nodeNames = x.privateConstant(LLVMConstArray2(x.ptr, names.data(), names.size()), ".node_names");
@@ -1122,11 +1124,12 @@ LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringIntern
       numEntries = static_cast<uint32_t>(t->entries.size());
     }
     if (t) nodeFormFlags = (t->constResist ? 1u : 0u) | (t->constReact ? 2u : 0u) | (t->general ? 4u : 0u);   // VAMS_NODES_*
-    if (t && !t->flowBranches.empty()) {
+    const std::vector<AmirModule::FlowBranch>& flowBranches = t ? t->flowBranches : am->flows;
+    if (!flowBranches.empty()) {
       std::array<LLVMTypeRef, 3> fields{x.i32, x.i32, x.i32};
       LLVMTypeRef flowTy = LLVMStructTypeInContext(x.c, fields.data(), 3, 0);
       std::vector<LLVMValueRef> e;
-      for (const AmirModule::FlowBranch& f : t->flowBranches) {
+      for (const AmirModule::FlowBranch& f : flowBranches) {
         std::array<LLVMValueRef, 3> v{x.ci32(f.pos), x.ci32(f.neg), x.ci32(f.probeOnly ? 1u : 0u)};   // kNone32 is -1: ground; VAMS_FLOW_PROBE_ONLY
         e.push_back(LLVMConstStructInContext(x.c, v.data(), 3, 0));
       }
@@ -1627,7 +1630,9 @@ ObjectCode compileModels(std::span<const ModelInput> models, const StringInterne
       if (!in.analog->setup.empty())
         if (auto fn = emitCfgSetupKernel(x, in.analog->setup[0], name)) analog.paramSetup = *fn;
       analog.needsEnv = cfgNeedsEnv(*in.analog, o.skipSysTasks);
-      std::string planGap = amirKernelGap(*in.analog), cfgGap = cfgKernelGap(*in.analog, o.skipSysTasks);
+      std::string planGap = amirKernelGap(*in.analog), cfgGap = cfgKernelGap(*in.analog, o.skipSysTasks),
+                  pointGap = cfgKernelGap(*in.analog, o.skipSysTasks, true);
+      const bool wantPoint = !osdi && (o.pointKernel || o.emit == EmitKind::Executable);
       bool planned = planGap.empty();
       if (planned) {
         k = prepareKernel(*in.analog, o, t);
@@ -1635,7 +1640,7 @@ ObjectCode compileModels(std::span<const ModelInput> models, const StringInterne
         planned = k.m.body.blocks.size() == 1 && !hasIntegerArithmetic(k.m);
       }
       const bool plannedNodes = planned && k.nodes.ok && in.analog->flows.empty();
-      if (!planned && !cfgGap.empty()) return unsupported("code generation for " + cfgGap);
+      if (!planned && !cfgGap.empty() && !(wantPoint && pointGap.empty())) return unsupported("code generation for " + cfgGap);
       if (!plannedNodes && !cfgGap.empty()) {
         if (osdi) return unsupported("an OSDI device from a module with " + cfgGap);
         analog.nodesMissing = "the node form of a module with " + cfgGap;
@@ -1679,13 +1684,13 @@ ObjectCode compileModels(std::span<const ModelInput> models, const StringInterne
         analog.nodesBatch = cfg->batch;
       }
       // The point form, for a runner that integrates in time itself (executables).
-      if (cfgGap.empty() && !osdi && (o.pointKernel || o.emit == EmitKind::Executable)) {
+      if (pointGap.empty() && wantPoint) {
         auto point = emitCfgPointKernel(x, *in.analog, name, textDefaults, strings);
         if (!point) return failed("the point kernel: " + point.error());
         analog.point = *point;
         analog.pointState = cfgPointState(*in.analog);
       } else {
-        analog.pointMissing = !cfgGap.empty() ? "the point form of a module with " + cfgGap : osdi ? "not in an OSDI library" : "not asked for (--point-kernel)";
+        analog.pointMissing = !pointGap.empty() ? "the point form of a module with " + pointGap : osdi ? "not in an OSDI library" : "not asked for (--point-kernel)";
       }
     }
     DigitalPart digital;
@@ -1767,10 +1772,19 @@ ObjectCode compileRegistry(std::span<const std::string> names, const std::string
       std::array<LLVMValueRef, 7> mv{program, x.ci32(mx.memoryCells), x.ci32(0), sessionNew, linksFn, halfNew, sessionEnd};
       mixed = x.privateConstant(LLVMConstStructInContext(x.c, mv.data(), static_cast<unsigned>(mv.size()), 0), ".mixed");
     }
-    std::array<LLVMValueRef, 14> v{cstr(tb->text), cstr(tb->input), cstr(tb->title), tb->unsupported.empty() ? null : cstr(tb->unsupported),
+    std::vector<LLVMValueRef> aliasNames, aliasTargets;
+    for (const auto& [alias, target] : tb->aliases) aliasNames.push_back(cstr(alias)), aliasTargets.push_back(cstr(target));
+    std::vector<LLVMValueRef> unknownNames;
+    for (const auto& names3 : tb->unknownNames)
+      for (const std::string& s : names3) unknownNames.push_back(cstr(s));
+    std::vector<LLVMValueRef> nodesets;
+    for (double v : tb->nodeset) nodesets.push_back(LLVMConstReal(x.f64, v));
+    std::array<LLVMValueRef, 20> v{cstr(tb->text), cstr(tb->input), cstr(tb->title), tb->unsupported.empty() ? null : cstr(tb->unsupported),
                                    tb->diagnostics.empty() ? null : cstr(tb->diagnostics), abstol, x.ci32(tb->cards.size()), x.ci32(0),
                                    table(x.i32, counts, ".card_settings"), table(x.ptr, names, ".card_names"), table(x.f64, values, ".card_setting_values"),
-                                   table(x.f64, cardValues, ".card_values"), run, mixed};
+                                   table(x.f64, cardValues, ".card_values"), run, mixed, x.ci32(static_cast<uint32_t>(aliasNames.size())), x.ci32(0),
+                                   table(x.ptr, aliasNames, ".alias_names"), table(x.ptr, aliasTargets, ".alias_targets"), table(x.ptr, unknownNames, ".unknown_names"),
+                                   table(x.f64, nodesets, ".nodeset")};
     exported(LLVMConstStructInContext(x.c, v.data(), static_cast<unsigned>(v.size()), 0), "vams_top_testbench");
   }
   return finish(x, IrDump::None, true);

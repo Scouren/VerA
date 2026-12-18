@@ -387,7 +387,13 @@ double vams_op_limit(const vams_step*, const vams_op_state*, vams_op_state* next
 
 // ---- small-signal sources ---------------------------------------------------------------------------
 
-double vams_op_ac_stim(const vams_step*, const double*, uint32_t) { return 0.0; }
+double vams_op_ac_stim(const vams_step* step, vams_str analysis, const double* args, uint32_t nargs) {
+  std::string_view name = analysis.ptr && analysis.len ? std::string_view(analysis.ptr, analysis.len) : std::string_view("ac");
+  bool small = step->analysis == VAMS_ANALYSIS_AC || step->analysis == VAMS_ANALYSIS_NOISE;
+  if (!small || !analysisIs(step, name)) return 0.0;
+  double mag = arg(args, nargs, 0, 1.0), phase = arg(args, nargs, 1, 0.0);
+  return mag * std::cos(phase);
+}
 double vams_op_white_noise(const vams_step*, const double*, uint32_t) { return 0.0; }
 double vams_op_flicker_noise(const vams_step*, const double*, uint32_t) { return 0.0; }
 

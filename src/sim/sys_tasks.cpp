@@ -174,7 +174,7 @@ void vams_ctx_reset(vams_ctx* ctx) {
   ctx->strobeText.clear();
   ctx->debugText.clear();
   ctx->messages.clear();
-  ctx->finish = ctx->stop = ctx->fatal = ctx->discontinuity = false;
+  ctx->finish = ctx->stop = ctx->fatal = ctx->discontinuity = ctx->veto = false;
   ctx->errors = 0;
   ctx->boundStep = INFINITY;
   ctx->failure.clear();
@@ -187,7 +187,7 @@ void vams_ctx_begin(vams_ctx* ctx, const vams_step* step) {
   ctx->strobeText.clear();
   ctx->debugText.clear();
   ctx->messages.clear();
-  ctx->finish = ctx->stop = ctx->fatal = ctx->discontinuity = false;
+  ctx->finish = ctx->stop = ctx->fatal = ctx->discontinuity = ctx->veto = false;
   ctx->errors = 0;
   ctx->boundStep = INFINITY;
   ctx->failure.clear();
@@ -243,6 +243,7 @@ vams_outcome vams_ctx_outcome(const vams_ctx* ctx) {
   o.stop = ctx->stop;
   o.fatal = ctx->fatal;
   o.discontinuity = ctx->discontinuity;
+  o.veto = ctx->veto;
   o.errors = ctx->errors;
   o.bound_step = ctx->boundStep;
   return o;
@@ -318,6 +319,9 @@ void vams_sys_file(vams_ctx* ctx, uint32_t what, const vams_arg* args, uint32_t 
 void vams_sys_solver(vams_ctx* ctx, uint32_t what, const vams_arg* args, uint32_t nargs) {
   if (what == VAMS_DISCONTINUITY) {
     ctx->discontinuity = true;
+    // A negative degree (converted to an integer: -1.0 is -1) says that this iterate is
+    // not a solution yet: the solver iterates again (LRM 9.17.1, with $limit).
+    if (nargs > 0 && std::round(number(args, nargs, 0, 0.0)) < 0.0) ctx->veto = true;
   } else if (what == VAMS_BOUND_STEP) {
     double bound = number(args, nargs, 0, INFINITY);
     if (bound > 0.0 && bound < ctx->boundStep) ctx->boundStep = bound;

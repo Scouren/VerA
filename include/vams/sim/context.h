@@ -42,7 +42,7 @@ struct vams_ctx {
   // What the evaluation in progress produced.
   std::string text, strobeText, debugText;
   std::vector<std::string> messages;
-  bool finish = false, stop = false, fatal = false, discontinuity = false;
+  bool finish = false, stop = false, fatal = false, discontinuity = false, veto = false;
   uint32_t errors = 0;
   double boundStep = INFINITY;
   std::string failure;

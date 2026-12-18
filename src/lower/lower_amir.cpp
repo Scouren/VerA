@@ -104,6 +104,13 @@ struct Lowering {
     }
   }
 
+  // A string value never holds a NUL character: a literal's \0 is removed (LRM 3.7).
+  static std::string withoutNul(std::string_view text) {
+    std::string out(text);
+    std::erase(out, '\0');
+    return out;
+  }
+
   bool nothingToEvaluate(HExprId e) const {
     HOp op = h.op(e);
     return op == HOp::Const || op == HOp::ParamRef || op == HOp::VarRef || op == HOp::Error;
@@ -124,7 +131,7 @@ struct Lowering {
         return b.zero();
       case HOp::Const: {
         ConstValue v = pool.value(InternId(h.a(e)));
-        if (v.type == Type::String) return b.stringConstant(strings.str(v.s));
+        if (v.type == Type::String) return b.stringConstant(withoutNul(strings.str(v.s)));
         if (!v.isNumeric()) return b.zero();
         return b.constant(v.asReal(), v.type);
       }
@@ -361,7 +368,7 @@ struct Lowering {
   uint32_t addMemory(uint32_t v) {
     AmirModule::MemoryVar mv{h.vars[v].name, h.vars[v].type, out.memoryCells(), h.vars[v].count, {}};
     const ConstValue& init = h.vars[v].init;
-    if (init.type == Type::String) mv.init.assign(mv.count, static_cast<double>(internString(strings.str(init.s))));
+    if (init.type == Type::String) mv.init.assign(mv.count, static_cast<double>(internString(withoutNul(strings.str(init.s)))));
     else if (init.isNumeric()) mv.init.assign(mv.count, init.asReal());
     out.memory.push_back(std::move(mv));
     return static_cast<uint32_t>(out.memory.size() - 1);

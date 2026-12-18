@@ -251,8 +251,15 @@ struct Runner {
         if (!(std::fabs(b[j]) <= tol)) converged = false;
         if (ratio > worstRatio || !std::isfinite(b[j])) worstRatio = ratio, worst = i;
       }
-      if (converged && !r.limited) return true;   // `r` is the evaluation at x
-      for (size_t j = 0; j < n; ++j) x[freeIdx[j]] += b[j];
+      for (size_t j = 0; j < n; ++j) x[freeIdx[j]] += b[j];   // the update is always taken
+      if (converged && !r.limited && !r.vetoed) {
+        // The solution is the updated x: the point is evaluated there (same iteration
+        // number), and that evaluation is the one printed and accepted. If it vetoes
+        // the point ($discontinuity(-1)), the iteration goes on.
+        evalAt(pi, r, true);
+        if (!checkEval(r)) return false;
+        if (!r.vetoed) return true;
+      }
       if (iteration + 1 == kMaxIterations) {
         out += options.title + ": did not converge after " + std::to_string(kMaxIterations) + " Newton iterations: x[" + unknowns[worst].name + "] still moving\n";
         status = kRunFailed;

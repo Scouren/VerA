@@ -125,8 +125,10 @@ int vams_op_initial_step(const vams_step* step, const vams_str* names, uint32_t 
 int vams_op_final_step(const vams_step* step, const vams_str* names, uint32_t nnames);
 int vams_sys_analysis(const vams_step* step, const vams_str* names, uint32_t nnames);
 
-/* Small-signal sources: 0 in every large-signal analysis (LRM 4.6.3, 4.6.4). */
-double vams_op_ac_stim(const vams_step* step, const double* args, uint32_t nargs);
+/* Small-signal sources: 0 in every large-signal analysis (LRM 4.6.3, 4.6.4).
+ * ac_stim([analysis [, mag [, phase]]]): in the small-signal analysis `analysis` names
+ * ("ac" if empty), mag * cos(phase); else 0. args = (mag, phase), NaN if omitted. */
+double vams_op_ac_stim(const vams_step* step, vams_str analysis, const double* args, uint32_t nargs);
 double vams_op_white_noise(const vams_step* step, const double* args, uint32_t nargs);
 double vams_op_flicker_noise(const vams_step* step, const double* args, uint32_t nargs);
 
@@ -161,6 +163,7 @@ void vams_ctx_set_simparam_str(vams_ctx* ctx, vams_str name, vams_str value);   
 typedef struct vams_outcome {
   uint8_t finish, stop, fatal; /* $finish, $stop, $fatal were called */
   uint8_t discontinuity;       /* $discontinuity was called */
+  uint8_t veto;                /* $discontinuity with a negative degree: this iterate is not a solution */
   uint32_t errors;             /* number of $error calls */
   double bound_step;           /* smallest $bound_step argument; +inf if none */
 } vams_outcome;

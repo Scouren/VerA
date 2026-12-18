@@ -1471,8 +1471,8 @@ class Flattener {
         int64_t result = 0;
         uint32_t a0 = el.unwrap(args[0]), a1 = el.unwrap(args[1]);
         elab::Entity local = ast.kind(NodeId(a0)) == NodeKind::Ident ? d.member(scope, el.tokSym(ast.mainToken(NodeId(a0)))) : elab::Entity{};
-        if (local.kind == elab::Entity::Object && d.objects[local.id].kind == elab::ObjKind::Net && !d.objects[local.id].isPort && !d.objects[local.id].hasRange &&
-            ast.kind(NodeId(a1)) == NodeKind::StringLit) {
+        if (local.kind == elab::Entity::Object && d.objects[local.id].kind == elab::ObjKind::Net && !d.objects[local.id].isPort && d.objects[local.id].dims.empty() &&
+            !elems_.count(local.id) && ast.kind(NodeId(a1)) == NodeKind::StringLit) {
           std::string path(el.tokText(ast.mainToken(NodeId(a1))));
           path = path.size() >= 2 ? path.substr(1, path.size() - 2) : std::string();
           if (path.starts_with("$root.")) path = path.substr(6);
@@ -1514,6 +1514,7 @@ class Flattener {
             Symbol dl = declDisc(local.id), dt = declDisc(obj);
             if (ok && dl.valid() && dt.valid() && !compatible(dl, dt)) ok = false;
             if (ok && netTarget(obj).obj == netTarget(local.id).obj) ok = false;
+            if (ok && d.objects[local.id].hasRange && index >= 0) ok = false;   // a whole local vector joins a scalar node only
           }
           if (ok) {
             result = 1;
@@ -1538,8 +1539,13 @@ class Flattener {
     }
     std::unordered_map<uint32_t, Alias> last;
     for (const auto& [local, target] : joins) last[local] = target;
-    for (const auto& [local, target] : last)
+    for (const auto& [local, target] : last) {
+      if (d.objects[local].hasRange) {   // a whole vector: every bit joins the node (LRM 9.20)
+        elems_[local].assign(static_cast<size_t>(d.objects[local].range.size()), target);
+        continue;
+      }
       if (alias_[local].obj == kNone32) alias_[local] = target;
+    }
   }
   // The discipline of the flat net `obj` stands for: its class's; an instance's own copy of a
   // primitive's port whose flow it reads, without an attribute, is a segment of the net

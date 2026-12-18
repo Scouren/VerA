@@ -818,6 +818,19 @@ struct Splitter {
   void checkAnalog(ModuleInfo& m, uint32_t n) {
     if (!n) return;
     NodeKind k = kind(n);
+    if (k == NodeKind::Block) {   // a named block's declarations hide the module's (as in walk)
+      std::unordered_set<std::string> names;
+      for (uint32_t ch : list(n)) {
+        NodeKind ck = kind(unwrap(ch));
+        if (ck == NodeKind::VarDecl || ck == NodeKind::ParamGroup)
+          for (uint32_t g : list(unwrap(ch)))
+            if (kind(g) == NodeKind::Ident || kind(g) == NodeKind::Declarator || kind(g) == NodeKind::ParamDecl) names.insert(text(mainTok(g)));
+      }
+      locals.push_back(std::move(names));
+      ast.forEachChild(NodeId(n), [&](NodeId ch) { checkAnalog(m, ch.v); });
+      locals.pop_back();
+      return;
+    }
     // LRM 7.3.2: x and z exist in the analog context only as operands of === and !== and
     // as case labels.
     if (k == NodeKind::Binary && (ts.kind(mainTok(n)) == TK::CaseEq || ts.kind(mainTok(n)) == TK::CaseNe)) {

@@ -412,3 +412,21 @@ its LRM meaning, so the suite counts them as failures; that is intended.
 | `verilog/pli/event_array.c` | VerA refuses automatic VPI event references (26.6.20 activation frames); not run here without `--vpi-apps`, and not changed by this audit |
 | `verilog-a/ch09_system_tasks/rng_count_range_rejected.va` | kept as a rejection: the count of `$rdist_t` is an integer of the IEEE 1364 17.9.3 algorithm (32 bits), and 2^31 has no value there, so vamsc refuses it as out of range (VA0622) instead of drawing with another count |
 | `verilog-a/ch09_system_tasks/reject_clog2_wide_unsigned_carrier.va`, `reject_clog2_wide_widening.va` | vamsc's own limit too: an unsigned value wider than 64 bits whose bit 63 is set is not held yet (VA0902) |
+
+## Fixtures that contradict the LRM or another fixture (not mirrored)
+
+| fixture | why vamsc keeps its behaviour |
+|---|---|
+| `verilog-a/annex_d_standard_definitions/user_declared_electrical.va` | the source includes `check.vh`, which includes `disciplines.vams` (its `DISCIPLINES_VAMS` guard is not defined first), and then declares `discipline electrical` again. `` `include `` inserts the file's text (IEEE 1364 19.5, LRM 10.1), and discipline names share one scope and are unique (LRM 3.13.1): the second declaration is VA0301. The fixture assumes a per-file duplicate rule |
+| `verilog-a/ch10_directives/the_tool_specific_predefined_macro.va` | it tests VerA's tool macro `__VERA__`. LRM 10.5 asks each simulator for a predefined macro of its own; vamsc's is `__VAMSC__` (docs/notes/analog3.md), and it does not define another tool's |
+| `verilog-a/ch09_system_tasks/display_argument_runs.va` | `$sformat` takes only its second argument as a format (LRM 9.5.3); the fixture formats later string arguments as formats too |
+| `verilog-a/ch03_data_types/integer_conversion_saturates.va` (rows 2-3), `verilog-a/exhaustive/bit_conversions.va` ("round trip of a negative") | they need integer variables wider than 32 bits; an `integer` is 32 bits and wraps (LRM 3.2, `integer_overflow_wrap.va`) |
+
+## Testbench directives that assert VerA's device contract (not implemented)
+
+`//! limit` and `//! seed` (spice/limit_*.va, `verilog-a/ch09_system_tasks/discontinuity_reject_is_limit_verdict.va`)
+call the hooks of VerA's compiled device (`limit(x, old)`, `seed()`, `limit_writes`), whose results (a
+branch seed turned into node values along a spanning tree from the lowest seeded port, W0854 for a second
+seed) are VerA's design, not a rule of LRM 9.17.3. vamsc's runner ends such a fixture with status 77
+(`accepted-unverified`). The legality rule the seed fixtures carry is implemented: a `$limit` seed that
+reads the solution is VA0622.

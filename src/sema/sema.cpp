@@ -69,7 +69,41 @@ class Analyzer {
   DiagSpan span(NodeId n) const { return tokenSpan(ast_, n); }
   HExprId add(HOp op, Type t, uint32_t a, uint32_t b, NodeId n) { return HExprId(m_.exprs.push(op, t, a, b, n.v)); }
   HExprId errorExpr(NodeId n) { return add(HOp::Error, Type::Error, 0, 0, n); }
-  HStmtId addStmt(HStmtKind k, uint32_t a, uint32_t b, uint32_t c, NodeId n) { return HStmtId(m_.stmts.push(k, a, b, c, n.v)); }
+  HStmtId addStmt(HStmtKind k, uint32_t a, uint32_t b, uint32_t c, NodeId n) {
+    if ((k == HStmtKind::Assign || k == HStmtKind::AssignIndex) && HExprId(b).valid() && readsSolution(HExprId(b))) solutionVars_.insert(a);
+    return HStmtId(m_.stmts.push(k, a, b, c, n.v));
+  }
+  // Whether an expression reads the solution: a probe, an analog operator, or a variable
+  // assigned from one (so far).
+  std::unordered_set<uint32_t> solutionVars_;
+  bool readsSolution(HExprId e, int depth = 0) const {
+    if (!e.valid() || depth > 256) return false;
+    switch (m_.op(e)) {
+      case HOp::Potential:
+      case HOp::Flow:
+      case HOp::PortFlow: return true;
+      case HOp::VarRef:
+      case HOp::VarIndex: return solutionVars_.count(m_.a(e)) != 0 || (m_.op(e) == HOp::VarIndex && readsSolution(HExprId(m_.b(e)), depth + 1));
+      case HOp::Call:
+      case HOp::UserCall: {
+        uint32_t x = m_.b(e);
+        if (x >= m_.extra.size()) return false;
+        for (uint32_t k = 0; k < m_.extra[x]; ++k)
+          if (readsSolution(HExprId(m_.extra[x + 1 + k]), depth + 1)) return true;
+        return false;
+      }
+      case HOp::Select: {   // a = condition, b = extra -> (then, else)
+        uint32_t x = m_.b(e);
+        return readsSolution(HExprId(m_.a(e)), depth + 1) || (x + 1 < m_.extra.size() && (readsSolution(HExprId(m_.extra[x]), depth + 1) || readsSolution(HExprId(m_.extra[x + 1]), depth + 1)));
+      }
+      default:
+        break;
+    }
+    HShape s = info(m_.op(e)).shape;
+    if (s == HShape::Unary) return readsSolution(HExprId(m_.a(e)), depth + 1);
+    if (s == HShape::Binary) return readsSolution(HExprId(m_.a(e)), depth + 1) || readsSolution(HExprId(m_.b(e)), depth + 1);
+    return false;
+  }
   bool isError(HExprId e) const { return m_.type(e) == Type::Error; }
   // Syntax the parser accepts for all three languages but this (compiled) path has no
   // meaning for yet. Reported once, at the node; the result is poisoned like any error.
@@ -2415,6 +2449,13 @@ class Analyzer {
           size_t want = *f == "pnjlim" ? 4 : *f == "fetlim" ? 3 : 0;
           if (want && ids.size() < want) {
             c_.diags.report(DiagId::SemaArgCount, span(call)).arg(std::string(fname) + "(..., \"" + std::string(*f) + "\", ...)").arg(std::to_string(want)).arg(static_cast<long long>(ids.size()));
+            return false;
+          }
+          // After the function's own arguments: a sign, then the seed, the value the branch
+          // starts from before the first iterate (SPICE's initial junction voltage): no
+          // solution exists yet, so the seed cannot read one.
+          if (want && ids.size() > want + 1 && HExprId(ids[want + 1]).valid() && readsSolution(HExprId(ids[want + 1]))) {
+            c_.diags.report(DiagId::SemaOperatorArgValue, span(NodeId(nodes[want + 1]))).arg(fname).arg("seed").arg("cannot depend on the solution: it is the value the branch starts from, before the first iterate (LRM 9.17.3)");
             return false;
           }
         }

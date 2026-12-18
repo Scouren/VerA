@@ -257,16 +257,56 @@ Speed (`vamsc-contract-host lib batch 4096 500 bench`, dev build, load 3.4, best
 test design, 4096 copies, two evaluations per cycle: 20.1 ns per copy-cycle in the batch,
 1080 ns through the event-driven model (64 instances, `set` + `run_until`): 54x.
 
+## M8: eval_nodes_batch under masks for modules with loops and flow probes
+
+The lane kernel of a CFG module (CfgFn with `lanes`) is vectorised loop-free by LLVM's loop
+vectoriser; with a loop in its graph (or the passes of a flow probe, a loop too) the
+vectoriser gives up and the batch ran one instance after the other, reading the struct of
+arrays with a stride (M3). `vectorizeLaneKernel` (src/backend/wfv.cpp) now reads the lane
+kernel's LLVM IR and writes `<m>_eval_nodes_simt`, W consecutive instances per call
+(`emitSimtLoop` calls it per group, the last group with only its instances' lanes):
+
+* every value a vector of W lanes; integer address arithmetic stays scalar (uniform, or
+  `first lane + lane`), so an array of the contract is read and written W elements at a
+  time, a local variable (alloca) has W copies (LLVM's SROA turns them into registers), an
+  element at a lane-dependent index is a masked gather / scatter;
+* the graph in an order where every edge but a back edge goes forward, each block under
+  the mask of the lanes whose path reaches it, a phi a select on its edges' masks; a loop
+  runs while some lane is in it, with its exit masks and the values used after it carried
+  from turn to turn (each lane keeps what it had when it left); a write blends the mask's
+  lanes into memory; a return ends its lanes and sets their status (the statuses are or'ed);
+* calls: LLVM's simple float intrinsics on vectors; other math functions once per lane
+  (not libmvec: its last bits differ from the C library's, and a Newton loop turned that
+  into 122 values off by more than 1e-9 in `--batch`); code marked unreachable sends the
+  group through the scalar kernel lane by lane.
+
+Bit for bit: a harness calling eval_nodes_batch and eval_nodes on 29, 37 and 64 instances of
+random biases compares every output (RES, CHG, JR, next state) with memcmp: 0 differ for a
+Newton `while` loop, a `for` loop with `pow`, a flow probe, a module with nested loops of
+lane-dependent turns, a local array at lane-dependent elements, `case`, ddt and a probe
+(tests/backend/simt_loops.va), and `repeat` + `while` (tests/backend/simt_while.va),
+tests/backend/point_probe.va. `VAMSC_WFV=0`: the previous batch; `VAMSC_BATCH_STATS=1` prints
+which batch each CFG module gets and why.
+
+`./model a=0.7 --bench 400000` (256 instances, in cache), dev build, load 2.2, ns per
+instance, best of 3 (scalar eval_nodes / batch before / batch now): Newton loop 428 / 298 /
+129; flow probe 19 / 16 / 7.7; nested loops 674 / 643 / 417; the `for` loop of `pow` calls
+89 / 97 / 139 (slower: eight scalar `pow` calls per lane spill the vector registers around
+each call; libmvec would be faster and inexact).
+
 ## Limits / not done
 
 * Digital: the event-driven kernel still processes one instance after the other (an event,
   a waiter and a thread record per instance per edge); grouping the instances woken by one
   change into one batched resumption is the next step. The batch (M7) is per copy of a
   whole design, for library models only (not `--emit=exe` testbenches).
-* Analog batch kernels with loops, flow probes or run-time calls are not vectorised (M3):
-  that needs the CFG emitted as masked SIMD code by vamsc itself (a mask per block, loops
-  running while any lane is active, stores and calls under the mask, per-lane operator
-  state), not the loop vectoriser.
+* Analog batch kernels of modules that need the run-time library (`env`: $limit, noise,
+  ac stimuli, analysis(), $simparam, operator state such as idt/absdelay ...) still take
+  one instance after the other (`emitLaneLoop`): the lane kernel has no env, and wfv.cpp
+  would need a vector of env pointers and per-lane calls with side effects under the mask.
+  In the suite that is 44 of the 53 modules compiled from the control-flow graph
+  (`VAMSC_BATCH_STATS=1` over tests/backend and verilog-a/); 5 more (branch flows as
+  unknowns, limits) are in the same case; 4 now run under masks.
 
 ## Changes outside the files of this branch's ownership
 

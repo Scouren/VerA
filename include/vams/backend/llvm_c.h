@@ -188,6 +188,53 @@ LLVMBasicBlockRef LLVMGetInsertBlock(LLVMBuilderRef Builder);
 unsigned LLVMLookupIntrinsicID(const char* Name, size_t NameLen);
 LLVMValueRef LLVMGetIntrinsicDeclaration(LLVMModuleRef Mod, unsigned ID, LLVMTypeRef* ParamTypes, size_t ParamCount);
 void LLVMSetFastMathFlags(LLVMValueRef FPMathInst, LLVMFastMathFlags FMF);
+LLVMFastMathFlags LLVMGetFastMathFlags(LLVMValueRef FPMathInst);
+// Reading instructions (src/backend/wfv.cpp).
+typedef enum {
+  LLVMRet = 1, LLVMBr = 2, LLVMSwitch = 3, LLVMIndirectBr = 4, LLVMInvoke = 5, LLVMUnreachable = 7, LLVMCallBr = 67,
+  LLVMFNeg = 66, LLVMAdd = 8, LLVMFAdd = 9, LLVMSub = 10, LLVMFSub = 11, LLVMMul = 12, LLVMFMul = 13, LLVMUDiv = 14, LLVMSDiv = 15,
+  LLVMFDiv = 16, LLVMURem = 17, LLVMSRem = 18, LLVMFRem = 19, LLVMShl = 20, LLVMLShr = 21, LLVMAShr = 22, LLVMAnd = 23, LLVMOr = 24,
+  LLVMXor = 25, LLVMAlloca = 26, LLVMLoad = 27, LLVMStore = 28, LLVMGetElementPtr = 29, LLVMTrunc = 30, LLVMZExt = 31, LLVMSExt = 32,
+  LLVMFPToUI = 33, LLVMFPToSI = 34, LLVMUIToFP = 35, LLVMSIToFP = 36, LLVMFPTrunc = 37, LLVMFPExt = 38, LLVMPtrToInt = 39,
+  LLVMIntToPtr = 40, LLVMBitCast = 41, LLVMAddrSpaceCast = 60, LLVMICmp = 42, LLVMFCmp = 43, LLVMPHI = 44, LLVMCall = 45,
+  LLVMSelect = 46, LLVMUserOp1 = 47, LLVMUserOp2 = 48, LLVMVAArg = 49, LLVMExtractElement = 50, LLVMInsertElement = 51,
+  LLVMShuffleVector = 52, LLVMExtractValue = 53, LLVMInsertValue = 54, LLVMFreeze = 68, LLVMFence = 55, LLVMAtomicCmpXchg = 56,
+  LLVMAtomicRMW = 57, LLVMResume = 58, LLVMLandingPad = 59, LLVMCleanupRet = 61, LLVMCatchRet = 62, LLVMCatchPad = 63,
+  LLVMCleanupPad = 64, LLVMCatchSwitch = 65
+} LLVMOpcode;
+typedef enum {
+  LLVMVoidTypeKind, LLVMHalfTypeKind, LLVMFloatTypeKind, LLVMDoubleTypeKind, LLVMX86_FP80TypeKind, LLVMFP128TypeKind, LLVMPPC_FP128TypeKind,
+  LLVMLabelTypeKind, LLVMIntegerTypeKind, LLVMFunctionTypeKind, LLVMStructTypeKind, LLVMArrayTypeKind, LLVMPointerTypeKind, LLVMVectorTypeKind
+} LLVMTypeKind;
+LLVMOpcode LLVMGetInstructionOpcode(LLVMValueRef Inst);
+LLVMRealPredicate LLVMGetFCmpPredicate(LLVMValueRef Inst);
+LLVMIntPredicate LLVMGetICmpPredicate(LLVMValueRef Inst);
+LLVMTypeRef LLVMGetAllocatedType(LLVMValueRef Alloca);
+LLVMTypeRef LLVMGetGEPSourceElementType(LLVMValueRef GEP);
+unsigned LLVMCountIncoming(LLVMValueRef PhiNode);
+LLVMValueRef LLVMGetIncomingValue(LLVMValueRef PhiNode, unsigned Index);
+LLVMBasicBlockRef LLVMGetIncomingBlock(LLVMValueRef PhiNode, unsigned Index);
+unsigned LLVMGetNumSuccessors(LLVMValueRef Term);
+LLVMBasicBlockRef LLVMGetSuccessor(LLVMValueRef Term, unsigned i);
+LLVMBool LLVMIsConditional(LLVMValueRef Branch);
+LLVMValueRef LLVMGetCondition(LLVMValueRef Branch);
+LLVMValueRef LLVMGetCalledValue(LLVMValueRef Instr);
+LLVMTypeRef LLVMGetCalledFunctionType(LLVMValueRef C);
+unsigned LLVMGetNumArgOperands(LLVMValueRef Instr);
+LLVMTypeKind LLVMGetTypeKind(LLVMTypeRef Ty);
+unsigned LLVMGetIntTypeWidth(LLVMTypeRef IntegerTy);
+LLVMTypeRef LLVMGetElementType(LLVMTypeRef Ty);
+uint64_t LLVMGetArrayLength2(LLVMTypeRef ArrayTy);
+LLVMTypeRef LLVMGetReturnType(LLVMTypeRef FunctionTy);
+LLVMValueRef LLVMIsAConstant(LLVMValueRef Val);
+LLVMValueRef LLVMIsAConstantInt(LLVMValueRef Val);
+LLVMValueRef LLVMIsAFunction(LLVMValueRef Val);
+unsigned long long LLVMConstIntGetZExtValue(LLVMValueRef ConstantVal);
+LLVMBasicBlockRef LLVMGetInstructionParent(LLVMValueRef Inst);
+unsigned LLVMCountParams(LLVMValueRef Fn);
+void LLVMDeleteFunction(LLVMValueRef Fn);
+LLVMValueRef LLVMBuildBinOp(LLVMBuilderRef B, LLVMOpcode Op, LLVMValueRef LHS, LLVMValueRef RHS, const char* Name);
+LLVMValueRef LLVMBuildCast(LLVMBuilderRef B, LLVMOpcode Op, LLVMValueRef Val, LLVMTypeRef DestTy, const char* Name);
 LLVMBool LLVMCanValueUseFastMathFlags(LLVMValueRef Inst);
 // Analysis.h
 LLVMBool LLVMVerifyModule(LLVMModuleRef M, LLVMVerifierFailureAction Action, char** OutMessage);

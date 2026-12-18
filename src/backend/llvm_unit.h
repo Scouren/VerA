@@ -314,5 +314,9 @@ LLVMValueRef emitLaneLoop(Unit& x, const NodeTable& t, uint32_t numParams, LLVMV
 std::string describeCfgNodeForm(const AmirModule& m, const StringInterner& strings);
 // --dump=kernel: how eval_nodes_batch of a CFG module takes its instances.
 std::string describeCfgBatch(const AmirModule& m, const StringInterner& strings, bool skipSysTasks);
+// wfv.cpp: a lane kernel (CfgFn with lanes) computing `lanes` consecutive instances per call,
+// its control-flow graph under masks: the lane kernel's parameters, then the number of
+// valid lanes; returns the statuses or'ed. Null (and why) when it cannot.
+LLVMValueRef vectorizeLaneKernel(Unit& x, LLVMValueRef lane, unsigned lanes, const std::string& name, std::string& why);
 
 }  // namespace vams::be

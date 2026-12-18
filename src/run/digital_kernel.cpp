@@ -912,16 +912,73 @@ void Sim::evalAssign(uint32_t id) {
     LogicVec from = a.hasLast ? a.last : LogicVec::filled(width, Bit::X);
     uint64_t at = now;
     if (a.hasLast && a.last == v) return;
-    if (pathDelay(a.pathOut, from, v, at) && at > now) {
+    uint32_t chosen = kNone32;
+    uint64_t pd = 0;
+    if (pathDelay(a.pathOut, from, v, at, &chosen, &pd) && at > now) {
+      auto emit = [&](uint64_t when, LogicVec value) {
+        Event ev;
+        ev.kind = Event::DriveAssign;
+        ev.a = id;
+        ev.gen = a.generation;
+        ev.value = std::move(value);
+        schedule(when, std::move(ev), 0);
+      };
+      // 14.6: a transition that arrives while the previous one is still in flight makes a
+      // pulse: shorter than the reject limit it vanishes, shorter than the error limit the
+      // output shows x (from the leading edge's time, or at once under pulsestyle_ondetect),
+      // else both pass. A trailing edge scheduled no later than the leading one cancels it.
+      if (a.pendActive && a.pendAt > now) {
+        PulseStyle ps;
+        if (auto it = pulseStyles.find(a.pathOut); it != pulseStyles.end()) ps = it->second;
+        uint64_t width = now - a.pendSrc;
+        uint64_t reject = pd, error = pd;
+        if (chosen != kNone32 && paths[chosen].hasLimits) reject = paths[chosen].reject, error = paths[chosen].error;
+        LogicVec xs = LogicVec::filled(v.width(), Bit::X);
+        bool cancelled = at <= a.pendAt;
+        if (cancelled && !ps.showCancelled) {
+          ++a.generation;   // both edges vanish
+          a.pendActive = false;
+          a.last = v;
+          a.hasLast = true;
+          if (!(a.hasDriven && a.driven == v)) {
+            a.pendActive = true, a.pendAt = at, a.pendSrc = now;
+            emit(at, v);
+          }
+          return;
+        }
+        if (cancelled || (width >= reject && width < error)) {
+          ++a.generation;
+          a.last = v;
+          a.hasLast = true;
+          if (ps.onDetect || cancelled) driveAssign(id, xs);
+          else emit(a.pendAt, xs);
+          a.pendActive = true, a.pendAt = std::max(at, a.pendAt), a.pendSrc = now;
+          emit(a.pendAt, v);
+          return;
+        }
+        if (width < reject) {
+          ++a.generation;
+          a.last = v;
+          a.hasLast = true;
+          a.pendActive = false;
+          if (!(a.hasDriven && a.driven == v)) {
+            a.pendActive = true, a.pendAt = at, a.pendSrc = now;
+            emit(at, v);
+          }
+          return;
+        }
+        // Wide enough: the earlier edge stays scheduled.
+        a.last = v;
+        a.hasLast = true;
+        a.pendActive = true, a.pendAt = at, a.pendSrc = now;
+        emit(at, v);
+        return;
+      }
       a.last = v;
       a.hasLast = true;
       ++a.generation;
-      Event ev;
-      ev.kind = Event::DriveAssign;
-      ev.a = id;
-      ev.gen = a.generation;
-      ev.value = std::move(v);
-      schedule(at, std::move(ev), 0);
+      a.pendActive = true, a.pendAt = at, a.pendSrc = now;
+      emit(at, std::move(v));
       return;
     }
     a.last = v;
@@ -949,7 +1006,12 @@ void Sim::evalAssign(uint32_t id) {
 }
 
 void Sim::driveAssign(uint32_t id, const LogicVec& v) {
-  const ContAssign& a = assigns[id];
+  ContAssign& a = assigns[id];
+  if (a.pathOut != kNone32) {
+    a.driven = v;
+    a.hasDriven = true;
+    if (a.pendActive && a.pendAt <= now) a.pendActive = false;
+  }
   int64_t pos = lvals[a.lval].width;
   // Collect the nets first: resolving one can re-enter through notifications.
   std::vector<std::pair<uint32_t, uint32_t>> touched;

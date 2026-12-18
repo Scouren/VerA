@@ -173,6 +173,11 @@ struct ContAssign {
   bool isPort = false;                // a port connection: passes strengths through
   uint32_t srcObj = kNone32;          // ... from this net
   uint32_t pathOut = kNone32;         // an output port connection: the port, whose module paths delay it (14)
+  // Pulse handling of a path-delayed output (14.6): the newest transition in flight.
+  bool pendActive = false;
+  uint64_t pendAt = 0, pendSrc = 0;
+  LogicVec driven;                    // what the output drives now
+  bool hasDriven = false;
 };
 
 enum class GateKind : uint8_t {
@@ -238,6 +243,8 @@ struct PathRt {           // a module path (14.2): its delays by transition, in 
   uint64_t delay[12] = {};           // 01 10 0z z1 1z z0 0x x1 1x x0 xz zx (Table 14-2, 14-3)
   uint32_t cond = kNone32;           // a state-dependent path's condition
   bool ifnone = false;
+  bool hasLimits = false;            // PATHPULSE$ limits (14.6.1); else both are the delay
+  uint64_t reject = 0, error = 0;
   uint8_t edge = 0;                  // 1 posedge, 2 negedge (an edge-sensitive path)
   bool edgeSensitive = false;        // an edge or a data source
   uint32_t scope = 0;
@@ -647,7 +654,12 @@ struct Sim : elab::Elaborator, elab::ExprEval {
   void bindPath(uint32_t scope, uint32_t node, uint32_t cond, bool ifnone);
   void checkPathCondition(uint32_t node);
   void pathSourceChanged(uint32_t path);
-  bool pathDelay(uint32_t port, const LogicVec& from, const LogicVec& to, uint64_t& at);   // when a change of `port` reaches the outside
+  bool pathDelay(uint32_t port, const LogicVec& from, const LogicVec& to, uint64_t& at, uint32_t* chosen = nullptr, uint64_t* delay = nullptr);
+  struct PulseStyle {
+    bool onDetect = false, showCancelled = false;   // 14.6.4
+  };
+  std::unordered_map<uint32_t, PulseStyle> pulseStyles;   // output port object -> its style
+  void pathPulseLimits(uint32_t scope, uint32_t specifyNode, size_t firstPath);   // when a change of `port` reaches the outside
   std::vector<PathRt> paths;
   std::unordered_map<uint32_t, std::vector<uint32_t>> portPaths;   // output port -> its paths
   std::unordered_map<std::string, std::string> pathPortRefs;       // ports of a state-dependent path -> how it names them

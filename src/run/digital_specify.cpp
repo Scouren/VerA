@@ -43,11 +43,83 @@ void Sim::bindSpecify(uint32_t scope, uint32_t node) {
     else if (kind(c) == NodeKind::PathDecl) bindPath(scope, c, 0, false);
     else if (kind(c) == NodeKind::PathCond) bindPath(scope, unwrap(ast.rhs(NodeId(c))), ast.lhs(NodeId(c)), ast.lhs(NodeId(c)) == 0);
   }
+  pathPulseLimits(scope, node, firstPath);
   // 14.2.4.4: an ifnone path and an unconditional path for the same module path is illegal.
   for (size_t i = firstPath; i < paths.size(); ++i)
     for (size_t k = firstPath; k < paths.size(); ++k)
       if (paths[i].ifnone && paths[k].cond == kNone32 && !paths[k].ifnone && !paths[k].edgeSensitive && paths[i].dst == paths[k].dst && paths[i].srcs == paths[k].srcs)
         err(DiagId::DigNotAllowed, paths[i].scope == scope ? node : node).arg("an ifnone path").arg("beside an unconditional path for the same module path (IEEE 1364-2005 14.2.4.4)");
+}
+
+// 14.6.1: PATHPULSE$ = (reject [, error]) for every path of the module,
+// PATHPULSE$in$out for one; 14.6.4: pulsestyle_onevent / _ondetect, (no)showcancelled.
+void Sim::pathPulseLimits(uint32_t scope, uint32_t specifyNode, size_t firstPath) {
+  struct Limit {
+    std::string in, out;
+    uint64_t reject = 0, error = 0;
+  };
+  std::vector<Limit> limits;
+  auto scan = [&](uint32_t group) {
+    for (uint32_t c : ast.list(NodeId(group))) {
+      if (kind(c) != NodeKind::ParamDecl) continue;
+      std::string name(identName(tokText(ast.mainToken(NodeId(c)))));
+      uint32_t value = unwrap(ast.lhs(NodeId(c)));
+      if (name.compare(0, 10, "PATHPULSE$") != 0 || kind(value) != NodeKind::Delay) continue;
+      std::span<const uint32_t> vals = ast.list(NodeId(value));
+      if (vals.empty()) continue;
+      auto ticks = [&](uint32_t n) -> uint64_t {
+        Value v;
+        if (!constValue(scope, n, v, true)) return 0;
+        return delayTicks(v.isReal ? v.r : lv::toReal(v.v, false), scope);
+      };
+      Limit l;
+      l.reject = ticks(vals[0]);
+      l.error = vals.size() > 1 ? ticks(vals[1]) : l.reject;
+      std::string rest = name.substr(10);
+      size_t d = rest.find('$');
+      if (!rest.empty()) {
+        l.in = rest.substr(0, d);
+        l.out = d == std::string::npos ? std::string() : rest.substr(d + 1);
+      }
+      limits.push_back(std::move(l));
+    }
+  };
+  for (uint32_t child : ast.list(NodeId(specifyNode))) {
+    uint32_t c = unwrap(child);
+    if (kind(c) == NodeKind::ParamGroup) scan(c);
+    if (kind(c) == NodeKind::PulseControl) {
+      TK k = tokKind(ast.mainToken(NodeId(c)));
+      for (uint32_t t : ast.list(NodeId(c))) {
+        uint32_t n = unwrap(t);
+        if (kind(n) != NodeKind::Ident) continue;
+        auto it = scopes[scope].names.find(tokSym(ast.mainToken(NodeId(n))).v);
+        if (it == scopes[scope].names.end() || it->second.kind != Entity::Object) continue;
+        PulseStyle& ps = pulseStyles[it->second.id];
+        if (k == TK::KwPulsestyleOnevent) ps.onDetect = false;
+        else if (k == TK::KwPulsestyleOndetect) ps.onDetect = true;
+        else if (k == TK::KwShowcancelled) ps.showCancelled = true;
+        else if (k == TK::KwNoshowcancelled) ps.showCancelled = false;
+      }
+    }
+  }
+  for (uint32_t child : ast.list(NodeId(scopes[scope].defNode))) {
+    uint32_t c = unwrap(child);
+    if (kind(c) == NodeKind::ParamGroup && tokKind(ast.mainToken(NodeId(c))) == TK::KwSpecparam) scan(c);
+  }
+  for (size_t i = firstPath; i < paths.size(); ++i) {
+    PathRt& p = paths[i];
+    const Limit* best = nullptr;
+    for (const Limit& l : limits) {
+      if (l.in.empty()) {
+        if (!best) best = &l;
+        continue;
+      }
+      bool inMatch = false;
+      for (uint32_t s : p.srcs) inMatch = inMatch || symText(objects[s].name) == l.in;
+      if (inMatch && symText(objects[p.dst].name) == l.out) best = &l;
+    }
+    if (best) p.hasLimits = true, p.reject = best->reject, p.error = std::max(best->reject, best->error);
+  }
 }
 
 // Table 14-1: the operators of a state-dependent path condition.
@@ -245,7 +317,7 @@ void Sim::pathSourceChanged(uint32_t id) {
 // only when no conditional path does) and whose source changed most recently; of them
 // the smallest delay for this transition is taken. The change reaches the outside at
 // the later of now and (that source change + the delay) (14.4).
-bool Sim::pathDelay(uint32_t port, const LogicVec& from, const LogicVec& to, uint64_t& at) {
+bool Sim::pathDelay(uint32_t port, const LogicVec& from, const LogicVec& to, uint64_t& at, uint32_t* chosen, uint64_t* delay) {
   auto it = portPaths.find(port);
   if (it == portPaths.end()) return false;
   auto idx = [](Bit b) { return b == Bit::Zero ? 0 : b == Bit::One ? 1 : b == Bit::Z ? 2 : 3; };
@@ -290,9 +362,11 @@ bool Sim::pathDelay(uint32_t port, const LogicVec& from, const LogicVec& to, uin
   for (uint32_t id : active) {
     const PathRt& p = paths[id];
     if (seen && (!p.srcSeen || p.srcTime != latest)) continue;
+    if (p.delay[slot] < best && chosen) *chosen = id;
     best = std::min(best, p.delay[slot]);
   }
   if (best == UINT64_MAX) return false;
+  if (delay) *delay = best;
   if (!seen) base = now;
   at = std::max(now, base + best);
   return true;

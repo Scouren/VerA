@@ -149,7 +149,8 @@ class Vpi {
   Obj* make(int32_t type, uint64_t a = 0, uint64_t b = 0, uint64_t c = 0);
   void error(int32_t level, const std::string& code, const std::string& message);
   // An error of the simulation itself (state vpiRun) at a source position; fires cbError.
-  void runError(int32_t level, const std::string& code, const std::string& message, const std::string& file, int32_t line);
+  // Returns how many cbError callbacks ran.
+  int runError(int32_t level, const std::string& code, const std::string& message, const std::string& file, int32_t line);
   void clearError();
   bool hasError() const { return err_.level != 0; }
   // Calls every live callback of a reason that needs no object or time (cbEndOfCompile,

@@ -17,7 +17,7 @@ primitive mlatch (q, d, en);
   endtable
 endprimitive
 
-module leaf #(parameter W = 2) (input [W-1:0] a, output y);
+module leaf #(parameter W = 2) ((* pattr = W *) input [W-1:0] a, output y);
   assign y = a[0];
 endmodule
 
@@ -35,7 +35,7 @@ endmodule
     -> ev[kk][3];
   end
   mlatch l (q, d, en);
-  leaf #(.W(2)) u (.a(bus), .y(s));
+  leaf #(.W(2)) u ((* cattr = 4 *) .a(bus), .y(s));
   leaf #(4) v (4'b0, );
   genvar g;
   generate for (g = 0; g < 3; g = g + 1) begin : gen

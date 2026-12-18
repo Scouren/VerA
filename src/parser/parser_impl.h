@@ -131,6 +131,10 @@ class Parser {
   uint32_t parseAttributes();                       // at `(*`; 0 if there is none
   uint32_t withAttributes(uint32_t attrs, uint32_t node) { return attrs ? addNode(NodeKind::Attributed, ast_.nodes.at<Ast::MainToken>(attrs), attrs, node) : node; }
   void skipAttributes();                            // attributes where the tree has no place for them
+  uint32_t sideAttributes(uint32_t attrs, uint32_t node) {   // ... kept beside the tree (Ast::sideAttributes)
+    if (attrs && node) ast_.sideAttributes.emplace_back(node, attrs);
+    return node;
+  }
   uint32_t parseRange();                            // [msb : lsb]
   // name [dimensions] [= value] {, ...}: pushes one Ident or Declarator per name. Returns
   // false after a syntax error (already reported).

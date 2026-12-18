@@ -15,8 +15,15 @@ Kernel::Kernel(elab::Design& d, StringInterner& s, std::string& output) : elab::
 
 Kernel::~Kernel() = default;
 
+// A run-time error fails the run (exit 3, as a compiled program's), unless a VPI
+// application took it: a cbError callback ran for it (IEEE 1364-2005 27.33.3).
 void Kernel::runTimeError(uint32_t node, const std::string& what) {
+  errorTaken = false;
   report(Severity::Error, node, what);
+  if (errorTaken) {
+    errorTaken = false;
+    return;
+  }
   if (exitCode == 0) exitCode = 3;
 }
 
@@ -153,6 +160,7 @@ void Kernel::registerWait(uint32_t tid, uint32_t ecId) {
     if (w.edge != 4) {
       if (w.isReal) w.lastReal = evalReal(w.expr);
       else w.last = evalVec(w.expr);
+      w.lastIndex = eventIndex(w.expr);
     }
     th.waiters.push_back(wid);
     for (uint32_t o : ec.deps[i]) watch(o, Watch{Watch::Waiter, wid, w.serial});
@@ -187,6 +195,15 @@ void Kernel::registerCondWait(uint32_t tid, uint32_t cond) {
   for (uint32_t o : deps) watch(o, Watch{Watch::Waiter, wid, w.serial});
 }
 
+// The indices of a select of a named event array (empty for anything else), as one vector.
+LogicVec Kernel::eventIndex(uint32_t expr) {
+  const Expr& x = exprs[expr];
+  if (x.op != EOp::ReadElem || objects[x.a].kind != ObjKind::Event) return LogicVec();
+  std::vector<LogicVec> parts;
+  for (uint32_t i = 0; i < extra[x.b]; ++i) parts.push_back(evalVec(extra[x.b + 1 + i]));
+  return lv::concat(parts);
+}
+
 // An object a waiter depends on changed: does its event occur (9.7.2, Table 9-2)?
 void Kernel::checkWaiter(uint32_t wid) {
   Waiter& w = waiters[wid];
@@ -211,6 +228,13 @@ void Kernel::checkWaiter(uint32_t wid) {
     LogicVec v = evalVec(w.expr);
     if (w.edge == 0) {
       fire = !(v == w.last);
+      // 9.7.3: @(arr[i]) waits on one element of a named event array; a change of i
+      // selects another element, which is no event.
+      if (exprs[w.expr].op == EOp::ReadElem && objects[exprs[w.expr].a].kind == ObjKind::Event) {
+        LogicVec idx = eventIndex(w.expr);
+        if (!(idx == w.lastIndex)) fire = false;
+        w.lastIndex = std::move(idx);
+      }
     } else {
       Bit from = w.last.bit(0), to = v.bit(0);
       bool rising = (from == Bit::Zero && to != Bit::Zero) || (from != Bit::One && to == Bit::One);

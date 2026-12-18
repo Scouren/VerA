@@ -123,7 +123,7 @@ uint32_t Parser::parseInstanceBody(bool nameOptional) {
   expect(TK::LParen);
   if (!at(TK::RParen)) {
     do {
-      if (at(TK::AttrOpen)) skipAttributes();
+      uint32_t attrs = at(TK::AttrOpen) ? parseAttributes() : 0;
       if (at(TK::Dot)) {   // .port([expression])
         advance();
         if (!at(TK::Identifier)) {
@@ -135,11 +135,11 @@ uint32_t Parser::parseInstanceBody(bool nameOptional) {
         expect(TK::LParen);
         uint32_t e = at(TK::RParen) ? 0 : parseExpr();
         expect(TK::RParen, popen);
-        push(addNode(NodeKind::PortConn, port, e));
+        push(sideAttributes(attrs, addNode(NodeKind::PortConn, port, e)));
       } else if (at(TK::Comma) || at(TK::RParen)) {
         push(addNode(NodeKind::EmptyArg, pos_));
       } else {
-        push(parseExpr());
+        push(sideAttributes(attrs, parseExpr()));
       }
     } while (eat(TK::Comma));
   }

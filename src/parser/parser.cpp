@@ -308,14 +308,14 @@ void Parser::parsePortList(uint32_t open) {
   if (eat(TK::RParen)) return;
   bool decls = false, plain = false, mixed = false;
   for (;;) {
-    if (at(TK::AttrOpen)) skipAttributes();
+    uint32_t attrs = at(TK::AttrOpen) ? parseAttributes() : 0;
     if (at(TK::KwInput) || at(TK::KwOutput) || at(TK::KwInout)) {
       if (plain && !mixed && lang_ == Language::Verilog) {
         mixed = true;
         error(DiagId::ParseExpectedToken, pos_).arg("a port name").arg(describe(pos_)).label("a port list is all port names or all port declarations, not both (IEEE 1364-2005 A.1.3)");
       }
       decls = true;
-      push(parsePortDecl(true));
+      push(sideAttributes(attrs, parsePortDecl(true)));
       if (!eat(TK::Comma)) break;
       continue;
     }

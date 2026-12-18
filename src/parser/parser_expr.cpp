@@ -13,10 +13,10 @@ uint32_t Parser::parseExpr() {
   uint32_t cond = parseBinary(1);
   if (at(TK::Question)) {
     uint32_t q = advance();
-    if (at(TK::AttrOpen)) skipAttributes();
+    uint32_t attrs = at(TK::AttrOpen) ? parseAttributes() : 0;
     uint32_t a = parseExpr();
     uint32_t b = expect(TK::Colon) ? parseExpr() : addNode(NodeKind::Error, pos_);
-    cond = addNode(NodeKind::Ternary, q, cond, addPair(a, b));
+    cond = sideAttributes(attrs, addNode(NodeKind::Ternary, q, cond, addPair(a, b)));
   }
   leave();
   return cond;
@@ -70,14 +70,14 @@ uint32_t Parser::parseUnary() {
   if (!kPrefixOps[idx(peek())]) return parsePrimary();
   uint32_t op = advance();
   if (!enter(op)) return addNode(NodeKind::Error, op);
-  if (at(TK::AttrOpen)) skipAttributes();
+  uint32_t attrs = at(TK::AttrOpen) ? parseAttributes() : 0;
   // 1364 A.8.3: a unary operator's operand is a primary, so `~ &a` and `- -a` need parentheses.
   if (lang_ == Language::Verilog && kPrefixOps[idx(peek())]) {
     error(DiagId::ParseExpectedExpr, pos_).arg(describe(pos_)).label("the operand of a unary operator is a primary: parenthesize it (IEEE 1364-2005 A.8.3)");
   }
   uint32_t operand = parseUnary();
   leave();
-  return k_[op] == TK::Plus ? operand : addNode(NodeKind::Unary, op, operand);
+  return sideAttributes(attrs, k_[op] == TK::Plus ? operand : addNode(NodeKind::Unary, op, operand));
 }
 
 // A number: 12, 1.5e3, 'hFF, 8'sd3 (a size is the integer literal before the based one).
@@ -216,13 +216,14 @@ uint32_t Parser::parsePostfix(uint32_t base) {
     }
     NodeKind bk = ast_.kind(NodeId(base));
     bool callable = bk == NodeKind::Ident || bk == NodeKind::Member;
-    if (callable && at(TK::AttrOpen) && k_[std::min(matching(pos_) + 1, n_ - 1)] == TK::LParen) skipAttributes();   // f (* a *) (x)
+    uint32_t attrs = 0;
+    if (callable && at(TK::AttrOpen) && k_[std::min(matching(pos_) + 1, n_ - 1)] == TK::LParen) attrs = parseAttributes();   // f (* a *) (x)
     if (callable && at(TK::LParen)) {
       uint32_t open = advance();
       size_t m = mark();
       if (bk == NodeKind::Member) push(base);
       parseCallArgs(open);
-      return bk == NodeKind::Ident ? addList(NodeKind::Call, ast_.mainToken(NodeId(base)), m) : addList(NodeKind::HierCall, open, m);
+      return sideAttributes(attrs, bk == NodeKind::Ident ? addList(NodeKind::Call, ast_.mainToken(NodeId(base)), m) : addList(NodeKind::HierCall, open, m));
     }
     return base;
   }

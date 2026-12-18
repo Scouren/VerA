@@ -5,14 +5,17 @@
 //
 // For every analog module the back end emits (ABI: runtime/vams_model.h):
 //   <name>_setup       parameter- and temperature-only values, computed once, cached
-//   <name>_eval        one instance; packed vector math where planPacks() found packs
-//   <name>_eval_batch  many instances; every operation is a full-width vector, one
-//                      instance per lane (math functions call the vector math library)
-//   <name>_eval_nodes  one instance in the form a circuit simulator's matrix needs:
-//                      a residual per node (current, charge) and a sparse Jacobian
+//   <name>_eval_nodes  one instance in the form a circuit simulator's matrix needs (the
+//                      node form): a residual per node (current, charge) and a sparse
+//                      Jacobian; packed vector math where planPacks() found packs
 //   <name>_eval_nodes_resist  the resistive slice of it (what a DC iteration needs)
-//   <name>_eval_nodes_batch   eval_nodes for many instances, one per SIMD lane
+//   <name>_eval_nodes_batch   many instances; every operation is a full-width vector, one
+//                      instance per lane (math functions call the vector math library)
 //   vams_model_<name>  the descriptor
+// and only with --branch-form (or for a module that has no node form yet) the older
+// per-contribution kernels, which the tests compare with the interpreter's trace:
+//   <name>_eval        one value per contribution, dense Jacobian tables, ddt in / Q out
+//   <name>_eval_batch  the same for many instances
 // With --emit=osdi the same kernels are published through an OSDI 0.4 descriptor
 // (src/backend/osdi.cpp, runtime/osdi_0_4.h).
 // For every module with digital processes, compiled the way Verilator does it (a
@@ -50,7 +53,7 @@ struct CodegenOptions {
   std::string archiver = "ar";   // --ar
   std::string runtimeDir;        // where libvamsrt.a and libvamsosdi.a are; empty = next to the compiler
   EmitKind emit = EmitKind::None;   // set by the driver: an OSDI library hides every symbol but OSDI's own
-  bool nodeForm = true;          // --no-node-form: do not generate eval_nodes and its variants (less code to compile)
+  bool branchForm = false;       // --branch-form: also generate eval and eval_batch, the per-contribution kernels
   bool osdiCalcAll = false;      // --osdi-calc=all: an OSDI eval computes everything whatever CALC_* flags it is given
 };
 

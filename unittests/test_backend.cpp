@@ -261,7 +261,8 @@ TEST(a_shared_library_can_be_loaded_and_called_through_the_abi) {
     std::ofstream f(src);
     f << model();
   }
-  for (std::vector<std::string> args : {std::vector<std::string>{"--emit=shared", "-o", lib, src}, std::vector<std::string>{"--emit=lib", "-o", archive, src}}) {
+  // --branch-form: this test also calls the per-contribution kernels, which a library does not have by default.
+  for (std::vector<std::string> args : {std::vector<std::string>{"--emit=shared", "--branch-form", "-o", lib, src}, std::vector<std::string>{"--emit=lib", "-o", archive, src}}) {
     std::string out, err;
     int rc = runCompiler(parseArgs(args).value(), out, err);
     if (rc != 0) std::fprintf(stderr, "%s\n", err.c_str());
@@ -513,6 +514,8 @@ TEST(emit_options_parse_and_reject_other_kinds) {
   auto c = parseArgs(std::vector<std::string>{"--emit=c", "x.va"});
   CHECK(!c.has_value() && c.error().find("exe, lib, shared, osdi or rtlil") != std::string::npos);
   CHECK(!parseArgs(std::vector<std::string>{"--pack=some", "x.va"}).has_value());
+  auto branch = parseArgs(std::vector<std::string>{"--emit=lib", "--branch-form", "x.va"});
+  CHECK(branch.has_value() && branch->codegen.branchForm && !ok->codegen.branchForm);
   auto osdi = parseArgs(std::vector<std::string>{"--emit=osdi", "--osdi-calc=all", "x.va"});
   CHECK(osdi.has_value() && osdi->emit == EmitKind::Osdi && osdi->codegen.osdiCalcAll);
   CHECK(!parseArgs(std::vector<std::string>{"--osdi-calc=some", "x.va"}).has_value());
@@ -596,22 +599,25 @@ TEST(a_mixed_signal_library_serves_the_analog_and_the_digital_side) {
     // One descriptor, both parts.
     CHECK_EQ(m->num_contribs, 1u);
     CHECK_EQ(m->num_signals, 5u);
-    CHECK(m->eval != nullptr && m->digital_eval != nullptr && m->digital_eval_batch != nullptr);
+    CHECK(m->eval_nodes != nullptr && m->digital_eval != nullptr && m->digital_eval_batch != nullptr);
+    CHECK(m->eval == nullptr && m->eval_batch == nullptr);   // the per-contribution kernels only come with --branch-form
     CHECK(m->digital_state_bytes > m->num_signals);   // previous clk, the shadow slots of `flag`
     CHECK_EQ(std::string(m->signal_names[3]), std::string("flag"));
     CHECK_EQ(unsigned(m->signal_flags[0]), VAMS_SIGNAL_INPUT);
     CHECK_EQ(unsigned(m->signal_flags[3]), VAMS_SIGNAL_REG | VAMS_SIGNAL_OUTPUT);
     // A purely digital module has no analog kernels.
-    CHECK(counter->eval == nullptr && counter->num_contribs == 0 && counter->digital_eval != nullptr);
+    CHECK(counter->eval_nodes == nullptr && counter->num_contribs == 0 && counter->digital_eval != nullptr);
 
-    // Analog side: I(out) = V(out) / 50.
-    size_t jac = size_t(m->num_contribs) * m->num_nets;
-    std::vector<double> V(m->num_nets, 0.0), P(m->num_params + 1), cache(m->num_cache + 1), ddt(m->num_states + 1), q(m->num_states + 1), C(1), JR(jac), JQ(jac);
+    // Analog side: I(out) = V(out) / 50, the current out of node `out` into the device.
+    std::vector<double> V(m->num_nets, 0.0), P(m->num_params + 1), cache(m->num_cache + 1), RES(m->num_nets, 9.0), CHG(m->num_nets, 9.0), JR(m->num_jac_entries + 1), JQ(m->num_jac_entries + 1);
+    uint32_t outNode = 0;
     for (uint32_t i = 0; i < m->num_nets; ++i)
-      if (std::string(m->net_names[i]) == "out") V[i] = 2.5;
+      if (std::string(m->net_names[i]) == "out") V[outNode = i] = 2.5;
     m->setup(P.data(), 300.15, cache.data());
-    m->eval(V.data(), P.data(), cache.data(), ddt.data(), 300.15, 0.0, q.data(), C.data(), JR.data(), JQ.data());
-    CHECK(close(C[0], 0.05));
+    m->eval_nodes(V.data(), P.data(), cache.data(), 300.15, 0.0, RES.data(), CHG.data(), JR.data(), JQ.data());
+    CHECK(close(RES[outNode], 0.05));
+    CHECK_EQ(m->num_jac_entries, 1u);
+    CHECK(m->jac_entries[0].row == outNode && m->jac_entries[0].col == outNode && close(JR[0], 0.02));
 
     // Digital side, one instance: flag toggles on each rising clk, gated = flag & en.
     enum { Clk = 0, En = 1, Flag = 3, Gated = 4 };

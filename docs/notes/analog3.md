@@ -533,3 +533,10 @@ limit follows the stack of the thread that parses (`Parser::maxDepth`): 16000 le
 256 MiB or more, else 1000 (in-process callers such as vamsc-test keep the old limit and
 tests/parser/deep_nesting.va). Later stages run on the pool's default stacks; 16000 levels
 of a sum or of parentheses were checked to compile and run.
+
+## NUL characters in strings
+
+A string literal keeps its `\0` bytes as an argument of a display or format task (`%s` pads
+them, `%h` shows them, `$fwrite` writes them); as a string value, stored in a variable or
+compared, it is the text without them (`storedString` in lowering). `$sformat` and `$swrite`
+drop NUL bytes from what they store, after padding (src/sim/sys_tasks.cpp).

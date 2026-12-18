@@ -866,6 +866,17 @@ class Analyzer {
     HExprId negative = fold(add(HOp::Cvt, Type::Integer, add(HOp::CmpLt, Type::Long, e.v, longConst(0, 64 | kSignedShape, n).v, n).v, 0, n));
     return fold(select(negative, add(HOp::Add, Type::Real, r.v, realImm(18446744073709551616.0, n).v, n), r, Type::Real, n));
   }
+  // An Integer of at most 32 bits as the unsigned number of its width: 2^w added to a negative value.
+  // An operation is evaluated at the comparison's width `context` (1364 5.4.1: its operands
+  // are context-determined); a literal keeps its own.
+  HExprId unsignedReal(HExprId e, uint32_t context) {
+    NodeId n = m_.nodeOf(e);
+    uint32_t shape = shapeOf(e), w = m_.op(e) == HOp::IntImm || m_.op(e) == HOp::Const || m_.op(e) == HOp::VarRef ? shape & 0xffff : context;
+    HExprId r = toReal(e);
+    if (w == 1 && !(shape & kSignedShape)) return r;   // a comparison result: 0 or 1
+    HExprId negative = add(HOp::CmpLt, Type::Integer, e.v, intImm(0, n).v, n);
+    return fold(select(negative, add(HOp::Add, Type::Real, r.v, realImm(std::ldexp(1.0, static_cast<int>(std::min<uint32_t>(w, 32))), n).v, n), r, Type::Real, n));
+  }
   // `x != 0` of a Long, as an Integer.
   HExprId longTruth(HExprId e) {
     NodeId n = m_.nodeOf(e);
@@ -944,7 +955,7 @@ class Analyzer {
         uint32_t id = c_.values.value[ast_.mainToken(n)];
         ConstValue v = c_.pool.value(InternId(id));
         // 2147483648 .. 4294967295 stay 32-bit (`-2147483648` is the smallest integer)
-        if (v.type == Type::Long || (v.type == Type::Integer && (v.i < INT32_MIN || v.i > static_cast<int64_t>(UINT32_MAX)))) return longConst(v.i, 64 | kSignedShape, n);
+        if (c.mode != Ctx::Digital && (v.type == Type::Long || (v.type == Type::Integer && (v.i < INT32_MIN || v.i > static_cast<int64_t>(UINT32_MAX))))) return longConst(v.i, 64 | kSignedShape, n);
         return add(HOp::Const, Type::Integer, id, 0, n);
       }
       case NodeKind::RealLit: return add(HOp::Const, Type::Real, c_.values.value[ast_.mainToken(n)], 0, n);
@@ -1542,6 +1553,13 @@ class Analyzer {
         return errorExpr(n);
       }
     if (op == HOp::Pow && !c.dead && !powDomainOk(l, r, n, "**")) return errorExpr(n);
+    if (!real && c.mode != Ctx::Digital && isComparison(op) && op != HOp::LogNot && m_.type(l) == Type::Integer && m_.type(r) == Type::Integer && !((shapeOf(l) & shapeOf(r)) & kSignedShape)) {
+      // An unsigned comparison (1364 5.5.1: one operand is unsigned): each operand as the
+      // unsigned number of its own width, compared as reals (exact up to 32 bits).
+      uint32_t w = std::max(shapeOf(l) & 0xffff, shapeOf(r) & 0xffff);
+      l = unsignedReal(l, w);
+      r = unsignedReal(r, w);
+    }
     return add(op, arithmetic ? (real ? Type::Real : Type::Integer) : Type::Integer, l.v, r.v, n);
   }
 
@@ -3736,7 +3754,111 @@ class Analyzer {
     inner.eventTok = atTok;
     HStmtId body = stmt(ast_.rhsNode(n), inner);
     if (bad || !cond.valid()) return err();
+    if (!timerEffectsOk(cond, body)) return err();
     return addStmt(HStmtKind::Event, cond.v, body.v, 0, n);
+  }
+
+  // ---- walks of HIR ---------------------------------------------------------------------
+  template <class F>
+  void eachExpr(HExprId e, F&& f) {   // e and every expression under it
+    if (!e.valid()) return;
+    f(e);
+    switch (m_.op(e)) {
+      case HOp::Select:
+        eachExpr(HExprId(m_.a(e)), f);
+        eachExpr(HExprId(m_.extra[m_.b(e)]), f);
+        eachExpr(HExprId(m_.extra[m_.b(e) + 1]), f);
+        return;
+      case HOp::Call:
+      case HOp::UserCall: {
+        uint32_t x = m_.b(e);
+        for (uint32_t i = 0; i < m_.extra[x]; ++i) eachExpr(HExprId(m_.extra[x + 1 + i]), f);
+        return;
+      }
+      case HOp::VarIndex: eachExpr(HExprId(m_.b(e)), f); return;
+      case HOp::LongNorm: eachExpr(HExprId(m_.a(e)), f); return;
+      default:
+        if (info(m_.op(e)).shape == HShape::Unary) eachExpr(HExprId(m_.a(e)), f);
+        else if (info(m_.op(e)).shape == HShape::Binary) eachExpr(HExprId(m_.a(e)), f), eachExpr(HExprId(m_.b(e)), f);
+        return;
+    }
+  }
+  // Every statement under s: fs(kind, a, b, c) for each, and fe(e) for every expression.
+  template <class FS, class FE>
+  void eachStmt(HStmtId s, FS&& fs, FE&& fe) {
+    if (!s.valid()) return;
+    uint32_t a = m_.stmts.at<HModule::SA>(s.v), b = m_.stmts.at<HModule::SB>(s.v), c = m_.stmts.at<HModule::SC>(s.v);
+    HStmtKind k = m_.stmts.at<HModule::SKind>(s.v);
+    fs(k, a, b, c);
+    switch (k) {
+      case HStmtKind::Error: break;
+      case HStmtKind::Block:
+        for (uint32_t i = 0; i < m_.extra[a]; ++i) eachStmt(HStmtId(m_.extra[a + 1 + i]), fs, fe);
+        break;
+      case HStmtKind::If:
+        eachExpr(HExprId(a), fe);
+        eachStmt(HStmtId(b), fs, fe);
+        if (c != kNone32) eachStmt(HStmtId(c), fs, fe);
+        break;
+      case HStmtKind::Contribute: eachExpr(HExprId(a), fe), eachExpr(HExprId(b), fe); break;
+      case HStmtKind::Assign:
+      case HStmtKind::SignalAssign:
+      case HStmtKind::SignalAssignNB: eachExpr(HExprId(b), fe); break;
+      case HStmtKind::AssignIndex: eachExpr(HExprId(b), fe), eachExpr(HExprId(c), fe); break;
+      case HStmtKind::While: eachExpr(HExprId(a), fe), eachStmt(HStmtId(b), fs, fe); break;
+      case HStmtKind::SysTask:
+        if (b != kNone32)
+          for (uint32_t i = 0; i < m_.extra[b]; ++i) eachExpr(HExprId(m_.extra[b + 1 + i]), fe);
+        break;
+      case HStmtKind::Event: eachExpr(HExprId(a), fe), eachStmt(HStmtId(b), fs, fe); break;
+    }
+  }
+  // Does a call of analog function f have an effect: an output or inout argument, a task,
+  // a function with an effect ($fopen, $random, ...) or such a call in its body?
+  std::vector<int8_t> effectfulMemo_;
+  bool functionEffectful(uint32_t f) {
+    if (effectfulMemo_.size() < m_.functions.size()) effectfulMemo_.resize(m_.functions.size(), -1);
+    if (effectfulMemo_[f] >= 0) return effectfulMemo_[f];
+    effectfulMemo_[f] = 0;   // a cycle is no effect of its own
+    const HFunction& fn = m_.functions[f];
+    bool any = false;
+    for (const HFunction::Arg& a : fn.args) any = any || a.dir == PortDir::Output || a.dir == PortDir::Inout;
+    if (!any)
+      eachStmt(fn.body, [&](HStmtKind k, uint32_t, uint32_t, uint32_t) { any = any || k == HStmtKind::SysTask; },
+               [&](HExprId e) { any = any || effectfulCall(e); });
+    effectfulMemo_[f] = any;
+    return any;
+  }
+  bool effectfulCall(HExprId e) {
+    if (m_.op(e) == HOp::UserCall) return m_.a(e) < m_.functions.size() && functionEffectful(m_.a(e));
+    return m_.op(e) == HOp::Call && info(static_cast<Builtin>(m_.a(e))).cls == BuiltinClass::Impure;
+  }
+  // `@(timer(...)) body`: a call with an effect in the timer's arguments is evaluated once,
+  // so its inputs must not be variables the body assigns (the suite's E0528 limit: the
+  // timer's control would have to be computed again, repeating the effect).
+  bool timerEffectsOk(HExprId cond, HStmtId body) {
+    std::vector<uint32_t> assigned;
+    eachStmt(body, [&](HStmtKind k, uint32_t a, uint32_t, uint32_t) { if (k == HStmtKind::Assign || k == HStmtKind::AssignIndex) assigned.push_back(a); },
+             [&](HExprId) {});
+    if (assigned.empty()) return true;
+    bool ok = true;
+    eachExpr(cond, [&](HExprId t) {
+      if (!ok || m_.op(t) != HOp::Call || static_cast<Builtin>(m_.a(t)) != Builtin::Timer) return;
+      eachExpr(t, [&](HExprId call) {
+        if (!ok || call == t || !effectfulCall(call)) return;
+        uint32_t x = m_.b(call);
+        for (uint32_t i = 0; i < m_.extra[x] && ok; ++i)
+          eachExpr(HExprId(m_.extra[x + 1 + i]), [&](HExprId r) {
+            if (ok && (m_.op(r) == HOp::VarRef || m_.op(r) == HOp::VarIndex) && std::ranges::contains(assigned, m_.a(r))) {
+              c_.diags.report(DiagId::Unimplemented, span(m_.nodeOf(call)))
+                  .arg("a `timer` argument whose call has an effect and reads `" + str(m_.vars[m_.a(r)].name) + "`, which the event's statement assigns")
+                  .label("evaluated once, with an effect").help("compute the call into a variable before the event control");
+              ok = false;
+            }
+          });
+      });
+    });
+    return ok;
   }
 
   // ---- system tasks (language-neutral: analog blocks and digital processes alike) --------

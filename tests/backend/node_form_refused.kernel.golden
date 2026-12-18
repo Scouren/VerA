@@ -21,7 +21,7 @@ module nonlinear  nets(a, b)  params()  states(1)
   binding times: 4 const, 0 param, 0 temp, 8 bias
   packs: 0 of 0 candidate instructions in 0 packs
   node form of the plan: none (the node form of a ddt() that does not enter a flow contribution linearly (it needs an unknown of its own)); the node kernels are compiled from the control-flow graph
-  batch: one instance after the other (eval_nodes_batch loops over the instances)
+  batch: one instance per SIMD lane (eval_nodes_batch: the node form inlined into a vectorised loop over the instances)
   node form: 3 nodes (2 nets, 0 branch flows, 1 implicit), 9 Jacobian entries (7 resistive, 2 reactive)
     current into: a b ddt0
     charge into: ddt0

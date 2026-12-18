@@ -1123,7 +1123,7 @@ LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringIntern
       entries = x.privateConstant(LLVMConstArray2(entryTy, e.data(), e.size()), ".jac_entries");
       numEntries = static_cast<uint32_t>(t->entries.size());
     }
-    if (t) nodeFormFlags = (t->constResist ? 1u : 0u) | (t->constReact ? 2u : 0u) | (t->general ? 4u : 0u);   // VAMS_NODES_*
+    if (t) nodeFormFlags = (t->constResist ? 1u : 0u) | (t->constReact ? 2u : 0u) | (t->general && !t->lanes ? 4u : 0u);   // VAMS_NODES_*
     const std::vector<AmirModule::FlowBranch>& flowBranches = t ? t->flowBranches : am->flows;
     if (!flowBranches.empty()) {
       std::array<LLVMTypeRef, 3> fields{x.i32, x.i32, x.i32};
@@ -1243,7 +1243,7 @@ LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringIntern
       numAcDyn = static_cast<uint32_t>(e.size());
       numAcDynSites = t->dynSites;
       acDyn = array(e, ".ac_dyn");
-      if (!t->general && !a.needsEnv) contractFlags |= VAMS_FLAG_BATCH_OK;
+      if ((!t->general || t->lanes) && !a.needsEnv) contractFlags |= VAMS_FLAG_BATCH_OK;
     }
     // Op-vars: the variables the compiled model keeps in its state (scalar numbers); see the notes.
     if (t) {
@@ -1386,6 +1386,19 @@ LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringIntern
 }  // namespace
 
 // Verification, LLVM's optimisation pipeline, machine code.
+// Instructions in the largest basic block of the module.
+static size_t largestBlock(LLVMModuleRef mod) {
+  size_t most = 0;
+  for (LLVMValueRef f = LLVMGetFirstFunction(mod); f; f = LLVMGetNextFunction(f))
+    for (LLVMBasicBlockRef bb = LLVMGetFirstBasicBlock(f); bb; bb = LLVMGetNextBasicBlock(bb)) {
+      size_t n = 0;
+      for (LLVMValueRef i = LLVMGetFirstInstruction(bb); i; i = LLVMGetNextInstruction(i)) ++n;
+      most = std::max(most, n);
+    }
+  return most;
+}
+constexpr size_t kSlpBlockLimit = 20000;
+
 ObjectCode be::finish(Unit& x, IrDump dump, bool wantObject) {
   ObjectCode out;
   auto print = [&] {
@@ -1415,6 +1428,12 @@ ObjectCode be::finish(Unit& x, IrDump dump, bool wantObject) {
   LLVMDisposeMessage(message);
   if (x.opt.optLevel > 0) {
     LLVMPassBuilderOptionsRef pbo = LLVMCreatePassBuilderOptions();
+    // The SLP vectoriser is superlinear in the size of a basic block (its dependence
+    // scheduling and spill cost walk the block for every candidate tree): on the one block
+    // of a module flattened from a hierarchy of 1000 instances it took most of a minute.
+    // Kernels vectorise across instances themselves (batch kernels), so a unit with a
+    // block that large goes without it.
+    if (largestBlock(x.mod) > kSlpBlockLimit) LLVMPassBuilderOptionsSetSLPVectorization(pbo, 0);
     std::string pipeline = std::format("default<O{}>", std::min(x.opt.optLevel, 3));
     if (LLVMErrorRef err = LLVMRunPasses(x.mod, pipeline.c_str(), tm, pbo)) {
       char* text = LLVMGetErrorMessage(err);
@@ -1577,7 +1596,7 @@ std::string printKernelDump(const AmirModule& m, const CodegenOptions& o, const 
         return {};
       }
       out += "  node form of the plan: none (" + (k.nodes.ok ? std::string("branch flows are unknowns") : k.nodes.why) + "); the node kernels are compiled from the control-flow graph\n";
-      out += "  batch: one instance after the other (eval_nodes_batch loops over the instances)\n";
+      out += describeCfgBatch(m, strings, o.skipSysTasks);
       out += describeCfgNodeForm(m, strings);
       return {};
     }
@@ -1585,8 +1604,8 @@ std::string printKernelDump(const AmirModule& m, const CodegenOptions& o, const 
   }
   if (!cfgGap.empty()) return "code generation for " + cfgGap;
   printAmir(m, strings, out);
-  out += "  kernels: compiled from the control-flow graph (" + planGap + "): no setup, no SIMD\n";
-  out += "  batch: one instance after the other (eval_nodes_batch loops over the instances)\n";
+  out += "  kernels: compiled from the control-flow graph (" + planGap + "): no setup\n";
+  out += describeCfgBatch(m, strings, o.skipSysTasks);
   out += describeCfgNodeForm(m, strings);
   return {};
 }

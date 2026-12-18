@@ -1029,18 +1029,31 @@ enum class Variant : uint8_t { Point, Nodes, NodesResist, Setup };
 
 class CfgFn {
  public:
-  CfgFn(Unit& unit, const AmirModule& module, const CfgDeps& deps, const NodeTable* table, Variant variant, const std::string& name)
-      : x(unit), b(unit.b), m(module), body(module.body), D(deps), T_(table), v_(variant), U(deps.unknowns), M(variant == Variant::Setup ? 0 : module.memoryCells()) {
+  // `lanes`: the node form of one instance of a batch (cfgLanes): every array of the
+  // contract is a struct of arrays, element k of this instance at k * stride + lane (two
+  // more parameters). Inlined into eval_nodes_batch's loop over the instances, which the
+  // loop vectoriser turns into one instance per SIMD lane (if-converting the branches).
+  CfgFn(Unit& unit, const AmirModule& module, const CfgDeps& deps, const NodeTable* table, Variant variant, const std::string& name, bool lanes = false)
+      : x(unit), b(unit.b), m(module), body(module.body), D(deps), T_(table), v_(variant), U(deps.unknowns), M(variant == Variant::Setup ? 0 : module.memoryCells()),
+        lanes_(lanes) {
     std::vector<LLVMTypeRef> params;
     if (setup()) params = {x.ptr, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr};
     else if (point()) params = {x.ptr, x.ptr, x.f64, x.f64, x.f64, x.i32, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr};
     else if (reactive()) params = {x.ptr, x.ptr, x.ptr, x.f64, x.f64, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr};
     else params = {x.ptr, x.ptr, x.ptr, x.f64, x.f64, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr};
+    if (lanes_) params.insert(params.end(), {x.i64, x.i64});
     fn = LLVMAddFunction(x.mod, name.c_str(), LLVMFunctionType(x.i32, params.data(), static_cast<unsigned>(params.size()), 0));
-    x.exported(fn);
+    if (lanes_) {
+      LLVMSetLinkage(fn, LLVMInternalLinkage);
+      x.attr(fn, LLVMAttributeFunctionIndex, "alwaysinline");
+      lane_ = LLVMGetParam(fn, static_cast<unsigned>(params.size()) - 2);
+      stride_ = LLVMGetParam(fn, static_cast<unsigned>(params.size()) - 1);
+    } else {
+      x.exported(fn);
+    }
     x.attr(fn, LLVMAttributeFunctionIndex, "nounwind");
     for (unsigned i = 0; i < params.size(); ++i)
-      if (params[i] == x.ptr) x.attr(fn, i + 1, "noalias");
+      if (params[i] == x.ptr && !lanes_) x.attr(fn, i + 1, "noalias");
     unsigned p = 0;
     if (setup()) {   // (in, in_text, given, P, text, refused)
       paramIn_ = LLVMGetParam(fn, p++);
@@ -1271,6 +1284,35 @@ class CfgFn {
   // ---- memory -----------------------------------------------------------------------------------
   LLVMValueRef at(LLVMValueRef base, uint64_t element) {
     LLVMValueRef index = x.ci64(element);
+    if (soa(base)) index = LLVMBuildAdd(b, LLVMBuildMul(b, index, stride_, ""), lane_, "");
+    return LLVMBuildGEP2(b, x.f64, base, &index, 1, "");
+  }
+  // In a lane kernel: one of the contract's arrays (a struct of arrays).
+  bool soa(LLVMValueRef base) const {
+    return lanes_ && base && (base == X || base == P || base == RES || base == CHG || base == JR || base == JQ || base == prev || base == next);
+  }
+  // count elements one by one (a lane kernel's struct of arrays is not contiguous)
+  template <typename F>
+  void elements(uint64_t count, F&& each) {
+    if (count <= 16) {
+      for (uint64_t k = 0; k < count; ++k) each(x.ci64(k));
+      return;
+    }
+    LLVMBasicBlockRef from = LLVMGetInsertBlock(b), loop = block("elements"), after = block("elements.done");
+    LLVMBuildBr(b, loop);
+    LLVMPositionBuilderAtEnd(b, loop);
+    LLVMValueRef k = LLVMBuildPhi(b, x.i64, "k");
+    each(k);
+    LLVMValueRef k1 = LLVMBuildAdd(b, k, x.ci64(1), ""), zero64 = x.ci64(0);
+    LLVMBasicBlockRef end = LLVMGetInsertBlock(b);
+    LLVMAddIncoming(k, &zero64, &from, 1);
+    LLVMAddIncoming(k, &k1, &end, 1);
+    LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntULT, k1, x.ci64(count), ""), loop, after);
+    LLVMPositionBuilderAtEnd(b, after);
+  }
+  LLVMValueRef element(LLVMValueRef base, uint64_t first, LLVMValueRef k) {
+    LLVMValueRef index = LLVMBuildAdd(b, x.ci64(first), k, "");
+    if (soa(base)) index = LLVMBuildAdd(b, LLVMBuildMul(b, index, stride_, ""), lane_, "");
     return LLVMBuildGEP2(b, x.f64, base, &index, 1, "");
   }
   LLVMValueRef atDynamic(LLVMValueRef base, LLVMValueRef index) { return LLVMBuildGEP2(b, x.f64, base, &index, 1, ""); }
@@ -1283,10 +1325,12 @@ class CfgFn {
   void store(LLVMValueRef v, LLVMValueRef ptr) { LLVMSetAlignment(LLVMBuildStore(b, v, ptr), LLVMTypeOf(v) == x.i32 ? 4 : 8); }
   void storeAt(LLVMValueRef v, LLVMValueRef base, uint64_t element) { store(v, at(base, element)); }
   void copy(LLVMValueRef to, uint64_t toAt, LLVMValueRef from, uint64_t fromAt, uint64_t count) {
-    if (count != 0) LLVMBuildMemCpy(b, at(to, toAt), 8, at(from, fromAt), 8, x.ci64(8 * count));
+    if (count != 0 && (soa(to) || soa(from))) elements(count, [&](LLVMValueRef k) { store(load(element(from, fromAt, k)), element(to, toAt, k)); });
+    else if (count != 0) LLVMBuildMemCpy(b, at(to, toAt), 8, at(from, fromAt), 8, x.ci64(8 * count));
   }
-  void clear(LLVMValueRef base, uint64_t element, uint64_t count) {
-    if (count != 0) LLVMBuildMemSet(b, at(base, element), LLVMConstInt(x.i8, 0, 0), x.ci64(8 * count), 8);
+  void clear(LLVMValueRef base, uint64_t first, uint64_t count) {
+    if (count != 0 && soa(base)) elements(count, [&](LLVMValueRef k) { store(zero, element(base, first, k)); });
+    else if (count != 0) LLVMBuildMemSet(b, at(base, first), LLVMConstInt(x.i8, 0, 0), x.ci64(8 * count), 8);
   }
   LLVMValueRef slot() { return LLVMBuildAlloca(b, x.f64, ""); }
   // An alloca at the top of the entry block, from anywhere: one per call site, so that
@@ -1556,7 +1600,25 @@ class CfgFn {
     LLVMTypeRef fnTy;
     LLVMValueRef f = x.mathDecl(name, x.f64, c ? 2 : 1, &fnTy);
     std::array<LLVMValueRef, 2> args{a, c};
-    return x.fp(LLVMBuildCall2(b, fnTy, f, args.data(), c ? 2 : 1, ""));
+    LLVMValueRef call = LLVMBuildCall2(b, fnTy, f, args.data(), c ? 2 : 1, "");
+    if (lanes_) vectorVariant(call, f, name, c ? 2 : 1);
+    return x.fp(call);
+  }
+  // A lane kernel: the loop vectoriser may call libmvec's version of a math function at the
+  // target's width (the vector function ABI: _ZGV <isa> N <lanes> v... _ <name>), and may
+  // compute it in a lane whose branch was not taken (it has no effect).
+  void vectorVariant(LLVMValueRef call, LLVMValueRef scalar, const char* name, unsigned args) {
+    x.attr(scalar, LLVMAttributeFunctionIndex, "speculatable");
+    const unsigned w = x.target.vectorWidth;
+    if (!x.target.libmvec || !(w == 2 || (w == 4 && x.target.avx2) || (w == 8 && x.target.avx512))) return;
+    char isa = w == 2 ? 'b' : w == 4 ? 'd' : 'e';
+    std::string params = args == 2 ? "vv" : "v";
+    std::string vname = std::format("_ZGV{}N{}{}_{}", isa, w, params, name);
+    LLVMTypeRef vt;
+    x.mathDecl(vname, x.vec(w), args, &vt);   // the declaration must exist for the variant to be used
+    std::string value = std::format("_ZGV_LLVM_N{}{}_{}({})", w, params, name, vname);
+    LLVMAddCallSiteAttribute(call, LLVMAttributeFunctionIndex,
+                             LLVMCreateStringAttribute(x.c, "vector-function-abi-variant", 27, value.data(), static_cast<unsigned>(value.size())));
   }
   LLVMValueRef intrinsic(const char* name, LLVMValueRef v) {
     LLVMTypeRef ty = x.f64;
@@ -2854,6 +2916,8 @@ class CfgFn {
   std::vector<std::vector<LLVMValueRef>> tanSlot_;
   std::map<std::pair<uint32_t, int>, std::vector<LLVMValueRef>> phiIn_;   // (phi, side) -> its input loaded in the predecessor
   bool usesCtx_ = false, needsEnv_ = false;
+  bool lanes_ = false;
+  LLVMValueRef lane_ = nullptr, stride_ = nullptr;
   LLVMTypeRef strTy = nullptr;
   LLVMValueRef env = nullptr, step = nullptr, ctx = nullptr, opAcc = nullptr, opNext = nullptr, given = nullptr, ports = nullptr;
   // The contract's outputs (node form): built locally, copied to vams_env at the end.
@@ -2964,7 +3028,80 @@ LLVMValueRef emitLaneLoop(Unit& x, const NodeTable& t, uint32_t numParams, LLVMV
   return fn;
 }
 
+// <m>_eval_nodes_batch of a module whose node form can run one instance per SIMD lane
+// (cfgLanes): a loop over the instances that calls the lane kernel (inlined), marked for
+// the loop vectoriser at the target's width. The vectoriser if-converts the branches and
+// calls libmvec at that width; where it cannot (it decides), the loop stays one instance
+// after the other, still without the lane loop's copies.
+LLVMValueRef emitVectorLaneLoop(Unit& x, LLVMValueRef lane, const std::string& name) {
+  LLVMBuilderRef b = x.b;
+  std::array<LLVMTypeRef, 14> params{x.i64, x.i64, x.ptr, x.ptr, x.ptr, x.f64, x.f64, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr};
+  LLVMValueRef fn = LLVMAddFunction(x.mod, name.c_str(), LLVMFunctionType(x.i32, params.data(), static_cast<unsigned>(params.size()), 0));
+  x.exported(fn);
+  x.attr(fn, LLVMAttributeFunctionIndex, "nounwind");
+  for (unsigned i = 0; i < params.size(); ++i)
+    if (params[i] == x.ptr && i != 13) x.attr(fn, i + 1, "noalias");   // the arrays of a batch do not overlap
+  LLVMValueRef n = LLVMGetParam(fn, 0), stride = LLVMGetParam(fn, 1);
+  LLVMBasicBlockRef entry = LLVMAppendBasicBlockInContext(x.c, fn, "entry"), body = LLVMAppendBasicBlockInContext(x.c, fn, "instance"),
+                    done = LLVMAppendBasicBlockInContext(x.c, fn, "done");
+  LLVMPositionBuilderAtEnd(b, entry);
+  LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntEQ, n, x.ci64(0), ""), done, body);
+  LLVMPositionBuilderAtEnd(b, body);
+  LLVMValueRef i = LLVMBuildPhi(b, x.i64, "i"), status = LLVMBuildPhi(b, x.i32, "status");
+  std::array<LLVMValueRef, 14> args{LLVMGetParam(fn, 2), LLVMGetParam(fn, 3), LLVMConstNull(x.ptr), LLVMGetParam(fn, 5), LLVMGetParam(fn, 6),
+                                    LLVMGetParam(fn, 7), LLVMGetParam(fn, 8), LLVMGetParam(fn, 9), LLVMGetParam(fn, 10), LLVMGetParam(fn, 11),
+                                    LLVMGetParam(fn, 12), LLVMConstNull(x.ptr), i, stride};
+  std::array<LLVMTypeRef, 14> types{x.ptr, x.ptr, x.ptr, x.f64, x.f64, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr, x.i64, x.i64};
+  LLVMValueRef one = LLVMBuildCall2(b, LLVMFunctionType(x.i32, types.data(), 14, 0), lane, args.data(), 14, "");
+  LLVMValueRef nextI = LLVMBuildAdd(b, i, x.ci64(1), ""), nextStatus = LLVMBuildOr(b, status, one, "");
+  LLVMValueRef zero64 = x.ci64(0), zero32 = x.ci32(0);
+  LLVMAddIncoming(i, &zero64, &entry, 1);
+  LLVMAddIncoming(i, &nextI, &body, 1);
+  LLVMAddIncoming(status, &zero32, &entry, 1);
+  LLVMAddIncoming(status, &nextStatus, &body, 1);
+  LLVMValueRef latch = LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntULT, nextI, n, ""), body, done);
+  // !llvm.loop !{self, !{"llvm.loop.vectorize.enable", true}, !{"llvm.loop.vectorize.width", W}}
+  auto mdString = [&](const char* text) { return LLVMMDStringInContext2(x.c, text, std::strlen(text)); };
+  auto mdInt = [&](LLVMTypeRef ty, uint64_t v) { return LLVMValueAsMetadata(LLVMConstInt(ty, v, 0)); };
+  std::array<LLVMMetadataRef, 2> enable{mdString("llvm.loop.vectorize.enable"), mdInt(x.i1, 1)};
+  std::array<LLVMMetadataRef, 2> width{mdString("llvm.loop.vectorize.width"), mdInt(x.i32, std::max(1u, x.target.vectorWidth))};
+  LLVMMetadataRef tmp = LLVMTemporaryMDNode(x.c, nullptr, 0);   // the node's first operand is the node itself
+  std::array<LLVMMetadataRef, 3> loop{tmp, LLVMMDNodeInContext2(x.c, enable.data(), 2), LLVMMDNodeInContext2(x.c, width.data(), 2)};
+  LLVMMetadataRef self = LLVMMDNodeInContext2(x.c, loop.data(), 3);
+  LLVMMetadataReplaceAllUsesWith(tmp, self);
+  LLVMSetMetadata(latch, LLVMGetMDKindIDInContext(x.c, "llvm.loop", 9), LLVMMetadataAsValue(x.c, self));
+  LLVMPositionBuilderAtEnd(b, done);
+  LLVMValueRef result = LLVMBuildPhi(b, x.i32, "result");
+  LLVMAddIncoming(result, &zero32, &entry, 1);
+  LLVMAddIncoming(result, &nextStatus, &body, 1);
+  LLVMBuildRet(b, result);
+  return fn;
+}
+
 }  // namespace
+
+// A module whose node form runs one instance per SIMD lane (eval_nodes_batch through the
+// lane kernel and the loop vectoriser): no loop in its control-flow graph (the vectoriser
+// takes only the loop over the instances), no flow probes (their passes are a loop), no
+// run-time library (env), and no outputs besides the contract's arrays (limits, noise,
+// AC stimuli, absdelay terms, branch flows go through env).
+bool cfgLanes(const AmirModule& m, const CfgDeps& D, const NodeTable& t, bool skipSysTasks) {
+  if (m.body.insts.size() > kLargeBody || cfgNeedsEnv(m, skipSysTasks) || !D.probes.empty() || D.numLimits || D.flows || D.numDyn || !t.noise.empty() ||
+      !t.ac.empty())
+    return false;
+  for (uint32_t k = 0; k < m.body.blocks.size(); ++k) {
+    const ir::Block& blk = m.body.blocks[k];
+    if (blk.count == 0) continue;
+    const ir::Inst& last = m.body.insts[blk.first + blk.count - 1];
+    if (static_cast<AOp>(last.op) == AOp::Br && last.a <= k) return false;
+    if (static_cast<AOp>(last.op) == AOp::CondBr && (last.b <= k || last.c <= k)) return false;
+  }
+  for (const ir::Inst& in : m.body.insts) {   // domain checks call the run-time library
+    AOp op = static_cast<AOp>(in.op);
+    if (op == AOp::SysTask || op == AOp::CallOp) return false;
+  }
+  return true;
+}
 
 // A body this large (a module flattened from a hierarchy of thousands of instances) is
 // compiled without LLVM's optimisation passes (`optnone`, so also at -O0 in code
@@ -3017,7 +3154,17 @@ std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const Ami
     if (!resist.error.empty()) return std::unexpected(resist.error);
     out.resist = resist.fn;
   }
-  if (batch) out.batch = emitLaneLoop(x, out.table, static_cast<uint32_t>(m.params.size()), nodes.fn, name + "_eval_nodes_batch");
+  if (batch && cfgLanes(m, deps, out.table, x.opt.skipSysTasks)) {
+    CfgFn lane(x, m, deps, &out.table, Variant::Nodes, name + "_eval_nodes_lane", true);
+    lane.textDefaults = textDefaults;
+    lane.strings_ = &strings;
+    lane.emit();
+    if (!lane.error.empty()) return std::unexpected(lane.error);
+    out.batch = emitVectorLaneLoop(x, lane.fn, name + "_eval_nodes_batch");
+    out.table.lanes = true;
+  } else if (batch) {
+    out.batch = emitLaneLoop(x, out.table, static_cast<uint32_t>(m.params.size()), nodes.fn, name + "_eval_nodes_batch");
+  }
   return out;
 }
 
@@ -3052,6 +3199,13 @@ std::expected<LLVMValueRef, std::string> emitCfgSetupKernel(Unit& x, const AmirM
 
 uint32_t stringCells(const AmirModule& m) { return stringCellsOf(m); }
 uint32_t cfgPointState(const AmirModule& m) { return m.memoryCells() + (m.numStates != 0 ? m.numStates + 1 : 0) + stringCellsOf(m); }
+
+std::string describeCfgBatch(const AmirModule& m, const StringInterner& strings, bool skipSysTasks) {
+  CfgDeps deps(m, true);
+  NodeTable t = cfgNodeTable(m, deps, strings);
+  return cfgLanes(m, deps, t, skipSysTasks) ? "  batch: one instance per SIMD lane (eval_nodes_batch: the node form inlined into a vectorised loop over the instances)\n"
+                                            : "  batch: one instance after the other (eval_nodes_batch loops over the instances)\n";
+}
 
 std::string describeCfgNodeForm(const AmirModule& m, const StringInterner& strings) {
   CfgDeps deps(m, true);

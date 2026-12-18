@@ -169,7 +169,8 @@ inline uint32_t portCount(const HModule* h, uint32_t numNets) {
 struct NodeTable {
   uint32_t nets = 0, flows = 0, implicit = 0;
   uint32_t state = 0;                         // doubles of instance state the node kernels read (prev) and write (next)
-  bool general = false;                       // the CFG kernels: the batch kernel takes one instance at a time
+  bool general = false;                       // the CFG kernels: the batch kernel takes one instance at a time ...
+  bool lanes = false;                         // ... unless it runs one per SIMD lane (cfgLanes: eval_nodes_batch through the loop vectoriser)
   std::vector<std::string> names;             // per node
   std::vector<uint8_t> resist, react;         // per node: does a current / a charge reach its row
   std::vector<NodeForm::Entry> entries;       // sorted by (row, col)
@@ -239,5 +240,7 @@ uint32_t stringCells(const AmirModule& m);   // string memory cells: each has a 
 std::expected<LLVMValueRef, std::string> emitCfgSetupKernel(Unit& x, const AmirModule& setup, const std::string& name);
 uint32_t cfgPointState(const AmirModule& m);   // doubles of state eval_point keeps
 std::string describeCfgNodeForm(const AmirModule& m, const StringInterner& strings);
+// --dump=kernel: how eval_nodes_batch of a CFG module takes its instances.
+std::string describeCfgBatch(const AmirModule& m, const StringInterner& strings, bool skipSysTasks);
 
 }  // namespace vams::be

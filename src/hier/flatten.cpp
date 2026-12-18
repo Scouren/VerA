@@ -2080,8 +2080,10 @@ namespace {
 // top module is that parameter's value at elaboration, so a generate construct or an
 // instance that depends on it is the one the run sees (LRM 6.3.3: a top-level parameter
 // is set by the simulator). It enters as a defparam of a module of its own.
+// An executable built from a testbench (`--emit=exe`, runtime/vams_tb.cpp) runs the same
+// testbench, so it is elaborated with the same values (backend-digital hook).
 void addTestbenchOverrides(Compilation& c) {
-  if (!c.options.run || !c.root.valid()) return;
+  if (!(c.options.run || c.options.emit == EmitKind::Executable) || !c.root.valid()) return;
   std::vector<std::pair<std::string, double>> values;
   if (auto tb = parseTestbench(c.sm.text(c.root)))
     for (const TbParam& p : tb->params)

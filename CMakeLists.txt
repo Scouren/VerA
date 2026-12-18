@@ -45,14 +45,15 @@ add_custom_target(vams_gen DEPENDS ${GEN_DIR}/vams_diag_explain.inc)
 # The reference runner, the testbench reader, the display formatter and the semantics of
 # the analog operators and system tasks (runtime/vams_sim.h, include/vams/sim/). Both the
 # compiler (its interpreter) and an emitted executable link it, so it may use the C and
-# C++ standard libraries and its own headers only. That rule is checked here.
+# C++ standard libraries, its own headers and the two header-only, standard-library-only
+# base headers vams/base/logic.h (four-state vectors) and vams/base/config.h. That rule is checked here.
 file(GLOB VAMSSIM_SOURCES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/src/sim/*.cpp)
 file(GLOB VAMSSIM_HEADERS CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/include/vams/sim/*.h)
 foreach(file ${VAMSSIM_SOURCES} ${VAMSSIM_HEADERS} ${CMAKE_SOURCE_DIR}/runtime/vams_sim.h)
   file(STRINGS ${file} quoted_includes REGEX "^[ \t]*#[ \t]*include[ \t]*\"")
   foreach(line ${quoted_includes})
-    if(NOT line MATCHES "\"(vams/sim/[a-z_]+\\.h|vams_sim\\.h)\"")
-      message(FATAL_ERROR "${file}: `${line}`: vamssim may include only vams/sim/*.h, vams_sim.h and the standard library")
+    if(NOT line MATCHES "\"(vams/sim/[a-z_]+\\.h|vams_sim\\.h|vams/base/logic\\.h|vams/base/config\\.h)\"")
+      message(FATAL_ERROR "${file}: `${line}`: vamssim may include only vams/sim/*.h, vams_sim.h, vams/base/{logic,config}.h and the standard library")
     endif()
   endforeach()
 endforeach()

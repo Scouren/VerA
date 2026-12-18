@@ -1,0 +1,12 @@
+and=00000000 or=11111111 xor=11111111 not=00001111
+sum16=0110 carry9=100010000
+sum8=10
+signed -3 unsigned 253 shift -2 126
+lt signed 1 mixed 0
+n=1x0z X  X red=0 eq=x ceq=1
+x arith xxxx
+select 1111 0 11
+concat f00f repl 1010
+int 3 real 3.50 rem -1 1 pow 1024
+cond xx
+unsized 2147483648 16 sized 0

@@ -1,0 +1,38 @@
+error[VA0314]: `extra` is given a direction but is not in the port list of module `leaf`
+ --> tests/run/digital_decl_errors.v:5:9
+  |
+5 |   input extra;                      //~ ERROR VA0314
+  |         ^^^^^ not in the port list
+
+error[VA0301]: redefinition of name `v`
+  --> tests/run/digital_decl_errors.v:12:7
+   |
+11 |   reg [3:0] v;
+   |             - previous declaration
+12 |   reg v;                            //~ ERROR VA0301
+   |       ^ already declared in this scope
+
+error[VA0401]: `x` is not a constant expression
+  --> tests/run/digital_decl_errors.v:13:11
+   |
+13 |   wire [0:x] bad_range;             //~ ERROR VA0401
+   |           ^ a net or a variable has no value at compile time
+
+error[VA0812]: parameter `L`: a localparam cannot be overridden (IEEE 1364-2005 4.10.2)
+  --> tests/run/digital_decl_errors.v:16:12
+   |
+16 |   defparam top.L = 3;               //~ ERROR VA0812
+   |            ^^^^^^^^^
+
+error[VA0503]: module `leaf` has no parameter `NOPE`
+  --> tests/run/digital_decl_errors.v:17:11
+   |
+17 |   leaf #(.NOPE(1)) u1(v[1:0], );    //~ ERROR VA0503
+   |           ^^^^^^
+
+error[VA0501]: cannot find module `nosuchmodule` to instantiate
+  --> tests/run/digital_decl_errors.v:18:3
+   |
+18 |   nosuchmodule u2();                //~ ERROR VA0501
+   |   ^^^^^^^^^^^^ no module or primitive with this name
+

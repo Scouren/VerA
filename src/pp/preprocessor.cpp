@@ -48,6 +48,7 @@ class Preprocessor {
 
   void run(FileId root) {
     out_.toks.clear();
+    out_.marks.clear();
     out_.files.clear();
     out_.files.push_back(root);
     if (!opts_.defines.empty()) {
@@ -354,6 +355,49 @@ class Preprocessor {
           langStack_.pop_back();
         }
         return i;
+      case Directive::Timescale: {
+        // `timescale <unit> / <precision>: 1, 10 or 100 of s, ms, us, ns, ps, fs (19.8). The
+        // lexer skips the operands (they are not expression syntax); they are read from the text.
+        uint32_t off = sm_.offsetOf(SourceLoc{dirLoc}) + static_cast<uint32_t>(dirName.size()) + 1;
+        size_t end = text.find('\n', off);
+        std::string_view rest = text.substr(off, end == std::string_view::npos ? std::string_view::npos : end - off);
+        auto quantity = [&](size_t& i, int32_t& exponent) -> bool {
+          while (i < rest.size() && (rest[i] == ' ' || rest[i] == '\t')) ++i;
+          int32_t magnitude = -1;
+          if (rest.substr(i, 3) == "100") magnitude = 2, i += 3;
+          else if (rest.substr(i, 2) == "10") magnitude = 1, i += 2;
+          else if (rest.substr(i, 1) == "1") magnitude = 0, i += 1;
+          if (magnitude < 0) return false;
+          while (i < rest.size() && (rest[i] == ' ' || rest[i] == '\t')) ++i;
+          static constexpr std::pair<std::string_view, int32_t> units[] = {{"ms", -3}, {"us", -6}, {"ns", -9}, {"ps", -12}, {"fs", -15}, {"s", 0}};
+          for (const auto& [name, exp] : units)
+            if (rest.substr(i, name.size()) == name && (i + name.size() >= rest.size() || !isIdentChar(rest[i + name.size()]))) {
+              i += name.size();
+              exponent = exp + magnitude;
+              return true;
+            }
+          return false;
+        };
+        size_t i = 0;
+        int32_t unit = 0, precision = 0;
+        bool ok = quantity(i, unit);
+        while (ok && i < rest.size() && (rest[i] == ' ' || rest[i] == '\t')) ++i;
+        ok = ok && i < rest.size() && rest[i] == '/';
+        if (ok) ++i;
+        ok = ok && quantity(i, precision);
+        if (!ok || precision > unit) {
+          diags_.report(DiagId::PpExpected, spanOf(dirLoc, TokenKind::TickIdentifier))
+              .arg(ok ? "a precision that is not coarser than the time unit" : "a time unit and a precision such as `1ns / 10ps`")
+              .arg(dirName)
+              .label("1, 10 or 100 of s, ms, us, ns, ps or fs, the precision at most the unit");
+          return eol;
+        }
+        out_.marks.push_back(TokenStream::Mark{TokenStream::Mark::Timescale, out_.toks.size(), unit, precision});
+        return eol;
+      }
+      case Directive::Resetall:
+        out_.marks.push_back(TokenStream::Mark{TokenStream::Mark::Resetall, out_.toks.size(), 0, 0});
+        return eol;
       default:
         // EXTEND(directive): recognised in tokens.def but marked not implemented.
         diags_.report(DiagId::PpUnsupportedDirective, spanOf(dirLoc, TokenKind::TickIdentifier)).arg(dirName).label("ignored");

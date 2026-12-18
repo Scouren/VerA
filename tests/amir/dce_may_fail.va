@@ -1,0 +1,18 @@
+//@ dump: amir
+// DCE keeps an operation that can fail at run time even when nothing reads its value
+// (LRM 4.2.4: `%` by zero; 4.3.2: the domains of sqrt, ln, ...): the failure is its effect,
+// in the interpreter and in compiled code alike. `dead` (no failure possible) goes.
+`include "disciplines.vams"
+module dce_may_fail(p, n);
+  inout p, n;
+  electrical p, n;
+  integer d, unused;
+  real r, dead;
+  analog begin
+    d = V(p, n);
+    unused = 11 % d;
+    r = sqrt(V(p, n));
+    dead = V(p, n) * 3.0;
+    I(p, n) <+ V(p, n);
+  end
+endmodule

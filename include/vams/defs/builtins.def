@@ -90,6 +90,8 @@ BUILTIN(Analysis,    "analysis",     1, 255, SysFunc, lang::Analog)
 BUILTIN(AcStim,      "ac_stim",      0, 3, Noise,    lang::Analog)
 BUILTIN(WhiteNoise,  "white_noise",  1, 2, Noise,    lang::Analog)
 BUILTIN(FlickerNoise,"flicker_noise",2, 3, Noise,    lang::Analog)
+BUILTIN(NoiseTable,  "noise_table",  1, 2, Noise,    lang::Analog)   // LRM 4.6.4.3: 0 in large-signal analyses; sema checks the table
+BUILTIN(NoiseTableLog,"noise_table_log",1, 2, Noise,  lang::Analog)
 // ---- LRM clause 9: system functions of the analog context
 BUILTIN(Simparam,    "$simparam",    1, 2, SysFunc,  lang::Analog)
 BUILTIN(SimparamStr, "$simparam$str",1, 1, SysFunc,  lang::Analog)
@@ -102,6 +104,7 @@ BUILTIN(Angle,       "$angle",       0, 0, SysFunc,  lang::Analog)
 BUILTIN(Hflip,       "$hflip",       0, 0, SysFunc,  lang::Analog)
 BUILTIN(Vflip,       "$vflip",       0, 0, SysFunc,  lang::Analog)
 BUILTIN(Realtime,    "$realtime",    0, 1, SysFunc,  lang::Analog)
+BUILTIN(Simprobe,    "$simprobe",    2, 3, SysFunc,  lang::Analog)   // LRM 9.16: the flattener resolves a sibling's name; elsewhere the fallback
 BUILTIN(AnalogNodeAlias,"$analog_node_alias", 2, 2, SysFunc, lang::Analog)   // LRM 9.20: resolved by the flattener; 0 where it is not
 BUILTIN(AnalogPortAlias,"$analog_port_alias", 2, 2, SysFunc, lang::Analog)
 BUILTIN(AnalogInitial,"$analog_initial$", 0, 0, SysFunc, lang::Analog)   // internal: 1 until the first accepted point after a reset or a new card (the guard of `analog initial`)

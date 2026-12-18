@@ -1,0 +1,31 @@
+//@ args: --run
+// $simprobe (LRM 9.16): a sibling instance's output variable or parameter, resolved while
+// flattening; a name that resolves to nothing takes the fallback.
+`include "disciplines.vams"
+module src(p);
+  inout p;
+  electrical p;
+  parameter real gain = 3.0;
+  (* desc = "an output variable" *) real level;
+  analog begin
+    level = 2.0 * gain;
+    I(p) <+ V(p);
+  end
+endmodule
+module probe(q);
+  inout q;
+  electrical q;
+  real a, b, c;
+  analog begin
+    a = $simprobe("s1", "level", -1.0);
+    b = $simprobe("s1", "gain", -1.0);
+    c = $simprobe("nobody", "level", -1.0);
+    $strobe("a=%g b=%g c=%g", a, b, c);
+    I(q) <+ V(q);
+  end
+endmodule
+module top;
+  electrical x, y;
+  src #(.gain(4.0)) s1(x);
+  probe pr(y);
+endmodule

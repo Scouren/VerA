@@ -205,3 +205,48 @@ fails and `$ferror` then reports a nonzero code (and `$ferror(0, s)` after a fai
 a "no such file" error); `$fscanf` that finds the end of the input before any field
 returns EOF (-1) after consuming the white space; `$feof` of an unknown descriptor is 0.
 Lowering: string handle 0 is always "" (a string variable read before it is assigned).
+
+## `$simprobe`, `noise_table`
+
+* `$simprobe(inst, name [, fallback])` (LRM 9.16): the flattener resolves a call naming a
+  sibling instance (of the caller's parent) and its parameter or variable to that flat
+  name; what reaches sema is the fallback, an error without one.
+* `noise_table` / `noise_table_log` (LRM 4.6.4.3-4): sema checks the table (array
+  parameter, part-select of one, pattern, or a file named by a string literal or
+  parameter; pairs; no repeated frequency; positive frequencies for the log form; not in
+  an analog initial block) and makes the call 0.0, its value in every large-signal analysis.
+
+## Unregistered analog system tasks and functions (rule)
+
+LRM 2.8.3 makes any `$name` grammatical (a user-defined system task or function, which
+an application registers with `vpi_register_analog_systf`, 12.32); no clause makes an
+unregistered one an error or fixes a value for it. In an analog block, a `$name` that
+no loaded application registered (`vpi::findAnalogSystf`), that is not a built-in, and
+that no standard defines (`standardSystfName`: Verilog-AMS built-ins and analog tasks,
+IEEE 1364 clause 17 (`elab::sysTaskId/sysFuncId`), timing checks, `$driver_*`, 1364
+Annex C, and Verilog-A 1.0's `$limexp`) compiles with warning VA0636 naming it, once per
+call site (`-Werror=unregistered-systf` refuses it):
+
+* a function call is 0.0 (a stand-in: the warning says so); its arguments are checked;
+* a task enable does nothing; its arguments are checked, its variables keep their values,
+  and the block runs on past it (LRM 5.3.1).
+
+A standard name outside its context stays an error (VA0316/VA0600), and so does a name an
+application registered as a digital system task or function (`vpi::isDigitalSystf`).
+With an application loaded, the rule applies to the names it did not register. Digital
+processes are not covered (the digital elaborator's rule).
+
+## Operations that can fail are not dead code
+
+`runDce` pins (`ir::kPinned`) `mod`, `pow` and the domain-checked math calls before
+removing dead code, so an unused `11 % d` with `d == 0` fails the compiled program as it
+fails `--run` (LRM 4.2.4); tests/amir/dce_may_fail.va.
+
+## Rejected steps (VPI acbConvergenceTest / vpiRejectTransientStep)
+
+tests/vpi/reject_state.va: in the analog runner (`--run`), a rejected solution leaves no
+trace: a `$sformat`-held string, an event's counter, the first `$table_model` call's
+capture (9.21.1) and a `$fscanf` read position are the last accepted point's at the retry
+(the accept model: `Device::accept`, `vams_ctx_begin/accept`). The mixed runner
+(src/mixed/run.cpp) has no VPI observer yet, so no application can reject a step of a
+mixed design (reject_step_cross_event, reject_step_absdelta_events).

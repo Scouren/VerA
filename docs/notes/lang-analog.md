@@ -165,6 +165,12 @@ state is committed or reverted, and which `vamssim` function implements it. "Acc
 `Device::accept()`; every evaluation starts from the state of the last accepted point,
 so a rejected iteration or step needs no explicit revert.
 
+Operations that can fail at run time (`mod`, `pow`, and `call`/`calln` of `sqrt`, `ln`,
+`log`, `ln1p`, `pow`, `asin`, `acos`, `acosh`, `atanh`; not autodiff's `kTangent`
+instructions) are kept by `dce` (pinned) even when nothing reads their value: the failure
+(`vams_sys_domain_error`) is their effect, the same in `--run` (unoptimised AMIR) and in
+compiled code (analog3, `runDce`).
+
 | op | meaning | state | commit / revert | implemented by |
 |---|---|---|---|---|
 | `flow F` | the flow of branch `AmirModule::flows[F]`, an unknown (index `nets.size() + F`) | none | - | read `x`; its row: `V(pos)-V(neg) - contributed` (potential source) or `I - contributed` (flow source); the flow is stamped into the node rows of `pos`/`neg` (`finishRun`) |

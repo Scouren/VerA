@@ -1,0 +1,28 @@
+//@ stage: sema
+// The rules of the two contexts (LRM 7.3): a design with digital processes is split
+// (src/mixed); the digital elaborator checks the digital half, the mixed-signal rules
+// what crosses between the halves.
+`include "disciplines.vams"
+module mixed(clk, a, w, q);
+  input clk;
+  inout a;
+  output w, q;
+  electrical a;
+  wire w;
+  reg q;
+  real x;                             //~ ERROR VA1401
+  assign q = clk;                     //~ ERROR VA0801
+  always @(posedge clk) begin
+    w <= 1;                           //~ ERROR VA0801
+    q <= ddt(x);                      //~ ERROR VA1400
+    I(a) <+ 1.0;                      //~ ERROR VA1400
+    q <= V(a);                        // a probe: legal (LRM 7.3.3)
+  end
+  always @(posedge a) q <= 0;         //~ ERROR VA1400
+  always @(x) q <= 1;                 //~ ERROR VA1400
+  initial x = 2.0;
+  analog begin
+    x = V(a);
+    I(a) <+ x;
+  end
+endmodule

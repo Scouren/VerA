@@ -1,0 +1,16 @@
+eval
+status 0
+  RES a 0.0010005  CHG 0
+  RES b -0.0010005  CHG 0
+  J (a, a) G 0.002001
+  J (a, b) G -0.002001
+  J (b, a) G -0.002001
+  J (b, b) G 0.002001
+ac_dyn (a, a) site 0 at w=1.57079633e+09: -0.002 -0.002j
+ac_dyn (a, b) site 0 at w=1.57079633e+09: 0.002 +0.002j
+ac_dyn (b, a) site 0 at w=1.57079633e+09: 0.002 +0.002j
+ac_dyn (b, b) site 0 at w=1.57079633e+09: -0.002 -0.002j
+ac_dyn (a, a) site 0 at w=0: 0 -0j
+ac_dyn (a, b) site 0 at w=0: -0 +0j
+ac_dyn (b, a) site 0 at w=0: -0 +0j
+ac_dyn (b, b) site 0 at w=0: 0 -0j

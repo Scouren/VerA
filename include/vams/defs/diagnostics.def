@@ -136,4 +136,11 @@ DIAG(HierPortDiscipline,        "VA1301", Error,   "elab",  "", "port `{0}` of i
 DIAG(HierPortActual,            "VA1302", Error,   "elab",  "", "port `{0}` of instance `{1}`: {2}")
 DIAG(HierRule,                  "VA1303", Error,   "elab",  "", "{0}")
 DIAG(HierWarning,               "VA1304", Warning, "elab",  "hierarchy", "{0}")
+
+// 14xx mixed signal: connect rules, discipline resolution, the two contexts (src/mixed/, docs/notes/mixed.md)
+DIAG(MixedRule,                 "VA1400", Error,   "elab",  "", "{0}")
+DIAG(MixedBothContexts,         "VA1401", Error,   "elab",  "", "variable `{0}` is assigned in both the analog and the digital context (LRM 7.3)")
+DIAG(MixedUnsupported,          "VA1402", Error,   "elab",  "", "{0} is not supported in a mixed-signal design yet")
+DIAG(MixedWarning,              "VA1403", Warning, "elab",  "mixed", "{0}")
+DIAG(ConnectRule,               "VA1404", Error,   "elab",  "", "{0}")
 #undef DIAG

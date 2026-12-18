@@ -1,4 +1,5 @@
 #include "vams/driver/compilation.h"
+#include "vams/mixed/mixed.h"
 
 #include <algorithm>
 #include <chrono>
@@ -114,6 +115,12 @@ void runPipeline(Compilation& c, ThreadPool* threads) {
     if (dumping("ast")) dumpAst(c.ast, c.tokens, c.sm, c.output);
     // An analog hierarchy becomes one flat module per top-level instance (hier/flatten.h);
     // `--dump=elab` shows the hierarchy itself.
+    // A mixed-signal design is split into its analog and digital programs (mixed/mixed.h);
+    // the analog program goes on from here.
+    if (!c.diags.hasErrors() && (wants(Stage::Items) || dumping("flat")) && !dumping("elab") && mixed::wantsSplit(c, threads)) {
+      mixed::split(c);
+      if (mixed::digitalOnly(c)) return;   // nothing analog: the digital simulator has checked it all
+    }
     if (!c.diags.hasErrors() && (wants(Stage::Items) || dumping("flat")) && !dumping("elab") && hier::needsFlattening(c)) hier::flatten(c);
   }
   // Later stages assume a well-formed tree: stop here if the source had syntax errors.
@@ -227,6 +234,10 @@ void runPipeline(Compilation& c, ThreadPool* threads) {
     if (!any) c.usageError = "--eval: " + (why.empty() ? std::string("no module has analog contributions") : why);
   }
   if (!wants(Stage::Emit)) return;
+  if (std::string why; o.emit != EmitKind::None && mixed::digitalHalfDropped(c, why)) {
+    c.diags.report(DiagId::Unimplemented).arg("compiled code for " + why);
+    return;
+  }
 
   // ---- emit: AMIR -> LLVM -> object code, one task per codegen unit ---------------------
   if (o.emit == EmitKind::Rtlil) {   // text for Yosys; does not go through LLVM

@@ -17,6 +17,10 @@
 #include "vams/sema/elaborate.h"
 #include "vams/sema/sema.h"
 
+namespace vams::mixed {
+struct MixedDesign;
+}
+
 namespace vams {
 
 struct Compilation {
@@ -51,6 +55,8 @@ struct Compilation {
   std::vector<std::string> modelNames;      // the analog modules those objects define
   std::vector<OsdiModel> osdiModels;        // --emit=osdi: what the OSDI registry needs per module
   std::string usageError;                   // e.g. an --eval point that names no net of any module
+  std::shared_ptr<mixed::MixedDesign> mixed; // a split mixed-signal design (mixed/mixed.h): its digital program
+  bool mixedWhole = false;                  // compile a mixed-signal design whole, without the split (mixed::wantsSplit)
 
   ElabHost elabHost() const;
 };

@@ -100,6 +100,7 @@ class Flattener {
   }
   void isolateBranches();
   std::unordered_map<uint32_t, uint32_t> accessOf_;   // nature Symbol -> access function Symbol
+  std::unordered_map<uint32_t, std::string> unitsOf_;   // nature Symbol -> its `units` (as written)
   std::vector<std::pair<Symbol, uint32_t>> pendingDerived_;   // `nature n : disc.flow`: resolved once disciplines are read
   std::unordered_map<uint64_t, std::vector<uint32_t>> byDef_, byInst_;
   std::vector<double> mfactor_;                       // per scope: the product of $mfactor down to it
@@ -1031,6 +1032,7 @@ void Flattener::readDisciplines() {
           }
         }
         if (ts.kind(tok) == TK::KwAccess && value.v != 0 && ast.kind(value) == NodeKind::Ident) accessOf_[name.v] = el.tokSym(ast.mainToken(value)).v;
+        if (ts.kind(tok) == TK::KwUnits && value.v != 0) unitsOf_[name.v] = std::string(tokenText(ts, c.sm, ast.mainToken(value)));
       }
     } else if (ast.kind(n) == NodeKind::DisciplineDecl) {
       DiscInfo di;
@@ -1415,9 +1417,20 @@ bool Flattener::compatible(Symbol a, Symbol b) const {
   if (ia == discs_.end() || ib == discs_.end()) return true;   // sema reports an unknown discipline
   const DiscInfo &x = ia->second, &y = ib->second;
   if (x.discrete != y.discrete) return false;
-  if (x.potential.valid() && y.potential.valid() && x.potential != y.potential) return false;
-  if (x.flow.valid() && y.flow.valid() && x.flow != y.flow) return false;
-  return true;
+  // LRM 3.11.1: natures are compatible when their units are (the Units Value Rule).
+  auto units = [&](Symbol n) {
+    uint32_t v = n.v;
+    for (int depth = 0; depth < 16; ++depth) {
+      auto u = unitsOf_.find(v);
+      if (u != unitsOf_.end()) return u->second;
+      auto p = natureParent_.find(v);
+      if (p == natureParent_.end() || p->second == 0) break;
+      v = p->second;
+    }
+    return std::string();
+  };
+  auto same = [&](Symbol p, Symbol q) { return !p.valid() || !q.valid() || p == q || (!units(p).empty() && units(p) == units(q)); };
+  return same(x.potential, y.potential) && same(x.flow, y.flow);
 }
 
 // Port binding (LRM 6.5): every port of a child instance becomes the net its parent

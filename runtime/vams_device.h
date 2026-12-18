@@ -27,7 +27,7 @@ extern "C" {
 
 /* The counts a layout depends on (all from the descriptor). */
 typedef struct vams_dev_counts {
-  uint32_t params, cache, state, limits, nodes, entries, noise, ac, flows, collapsible, op_sites, terminals, opvars;
+  uint32_t params, cache, state, limits, nodes, entries, noise, ac, flows, collapsible, op_sites, terminals, opvars, ac_dyn, ac_dyn_sites;
 } vams_dev_counts;
 
 /* Byte offsets inside a card and an instance. */
@@ -56,6 +56,7 @@ typedef struct vams_dev_layout {
   uint32_t inst_ports;                    /* uint8_t[terminals] */
   uint32_t inst_op_acc, inst_op_next;     /* vams_op_state[op_sites] */
   uint32_t inst_opvars;                   /* double[opvars] at the last accepted point */
+  uint32_t inst_ac_dyn, inst_ac_dyn_site; /* double[ac_dyn], double[2 * ac_dyn_sites] */
   uint32_t inst_size;
 } vams_dev_layout;
 
@@ -97,6 +98,8 @@ static inline vams_dev_counts vams_dev_counts_of(const vams_model* m) {
   c.op_sites = m->num_op_sites;
   c.terminals = m->num_terminals;
   c.opvars = m->num_opvars;
+  c.ac_dyn = m->num_ac_dyn;
+  c.ac_dyn_sites = m->num_ac_dyn_sites;
   return c;
 }
 
@@ -136,6 +139,8 @@ static inline vams_dev_layout vams_dev_layout_of(const vams_dev_counts* c) {
   VAMS_DEV_ARRAY(inst_op_acc, sizeof(vams_op_state) * c->op_sites);
   VAMS_DEV_ARRAY(inst_op_next, sizeof(vams_op_state) * c->op_sites);
   VAMS_DEV_ARRAY(inst_opvars, 8u * c->opvars);
+  VAMS_DEV_ARRAY(inst_ac_dyn, 8u * c->ac_dyn);
+  VAMS_DEV_ARRAY(inst_ac_dyn_site, 16u * c->ac_dyn_sites);
 #undef VAMS_DEV_ARRAY
   l.inst_size = (at + 15u) & ~15u;
   return l;
@@ -152,6 +157,11 @@ double vams_dev_limit(vams_env* env, uint32_t site, uint32_t kind, double access
 /* What the kernels call for the language's own arithmetic. */
 double vams_dev_pow_int32(double x, double y);
 int vams_dev_strcmp(const char* a, uint64_t la, const char* b, uint64_t lb);
+
+/* System tasks and functions with an effect, from a constant template of their cells. */
+void vams_dev_task(vams_sys_task_fn* fn, vams_ctx* ctx, uint32_t what, const vams_arg* tmpl, uint32_t n, const double* num, const vams_str* str);
+double vams_dev_call(vams_sys_fn* fn, vams_ctx* ctx, const vams_arg* tmpl, uint32_t n, const double* num, const vams_str* str);
+vams_str vams_dev_call_str(vams_sys_str_fn* fn, vams_ctx* ctx, const vams_arg* tmpl, uint32_t n, const double* num, const vams_str* str);
 
 /* The environment a kernel that needs one uses when it is called with env == NULL. */
 vams_env* vams_dev_scratch_env(uint32_t num_op_sites);

@@ -1,0 +1,99 @@
+// Internal header of the mixed-signal track (src/mixed/): the split design and the token
+// rewriter both programs are built with. See include/vams/mixed/mixed.h.
+#pragma once
+#include <map>
+#include <string>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+#include "vams/ast/ast.h"
+#include "vams/diag/render.h"
+#include "vams/lex/token_stream.h"
+#include "vams/mixed/mixed.h"
+#include "vams/sema/sema.h"
+
+namespace vams::mixed {
+
+using TK = TokenKind;
+
+struct MixedDesign {
+  // The digital program (the source of the digital reference simulator).
+  TokenStream tokens;
+  Ast ast;
+  TokenValues values;
+  bool digitalBehaviour = false;   // the design has digital processes, assignments or primitives
+  bool analogModules = false;      // the analog program has at least one module
+  // Per module: the analog variables a digital process reads (written into the digital
+  // half when a solution is final).
+  std::unordered_map<std::string, std::vector<std::string>> outputs;
+  std::string top;                 // --top
+};
+
+// Builds a token stream from another one: ranges replaced or dropped, tokens inserted.
+// New tokens get real text in a source file of their own (`<mixed>`), so every later
+// stage reads them like any other token. Rewriters that share `synth` share new tokens.
+class Rewriter {
+ public:
+  struct Tok {
+    TK kind;
+    bool synth;
+    uint32_t v;   // the input token, or the offset of the text in the synthesized file
+  };
+  Rewriter(const TokenStream& in, SourceManager& sm, std::string& synth) : in_(in), sm_(sm), synth_(synth) {}
+
+  Tok orig(uint32_t t) const { return Tok{in_.kind(t), false, t}; }
+  Tok tok(TK kind, std::string_view text) {
+    uint32_t off = static_cast<uint32_t>(synth_.size());
+    synth_ += text;
+    synth_ += '\n';
+    return Tok{kind, true, off};
+  }
+  Tok ident(std::string_view text) { return tok(TK::Identifier, text); }
+  Tok punct(TK kind) { return tok(kind, info(kind).spelling); }
+  Tok kw(TK kind) { return tok(kind, info(kind).spelling); }
+  Tok intLit(int64_t v) { return tok(TK::IntLiteral, std::to_string(v)); }
+
+  // Tokens a..b (inclusive) become `with`. A range that starts inside one replaced
+  // already is ignored.
+  void replace(uint32_t a, uint32_t b, std::vector<Tok> with) {
+    if (covered(a)) return;
+    repl_[a] = Repl{b, std::move(with)};
+  }
+  void drop(uint32_t a, uint32_t b) { replace(a, b, {}); }
+  void insertBefore(uint32_t t, const std::vector<Tok>& with) {
+    auto& v = ins_[t];
+    v.insert(v.end(), with.begin(), with.end());
+  }
+  bool covered(uint32_t t) const {
+    auto it = repl_.upper_bound(t);
+    if (it == repl_.begin()) return false;
+    --it;
+    return t >= it->first && t <= it->second.end;
+  }
+  // `origin`, if given, gets for each output token the input token it copies (kNone32: new).
+  TokenStream build(const std::string& name, std::vector<uint32_t>* origin = nullptr);
+
+ private:
+  struct Repl {
+    uint32_t end;
+    std::vector<Tok> with;
+  };
+  const TokenStream& in_;
+  SourceManager& sm_;
+  std::string& synth_;   // shared by the rewriters of one split
+  std::map<uint32_t, Repl> repl_;
+  std::map<uint32_t, std::vector<Tok>> ins_;
+};
+
+// Discipline resolution and connect module insertion (LRM 7.4, 7.7, 7.8, Annex F;
+// src/mixed/connect.cpp): checks the connect rules, resolves the disciplines of the
+// nets of the elaborated hierarchy and rewrites c.tokens / c.ast with the inserted
+// connect modules and the resolved disciplines as declarations.
+void insertConnectModules(Compilation& c);
+
+// Diagnostics reported against `ts` (the digital program), with their spans turned into
+// source ranges, so they render against any token stream.
+void appendRebased(DiagSink& to, const std::vector<Diagnostic>& ds, const SourceManager& sm, const TokenStream& ts);
+
+}  // namespace vams::mixed

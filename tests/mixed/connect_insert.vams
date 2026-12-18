@@ -1,0 +1,31 @@
+//@ args: --run
+// Connect module insertion (LRM 7.8): `w` has no discipline and resolves continuous
+// (basic mode: a continuous lower connection wins, Annex F); the digital output port of
+// `u` on it gets the d2a of the connect statement, merged under the generated name
+// `w__cm_d2a__logic` (7.8.5), whose parameter a defparam sets.
+//! solve
+//! print none
+`include "disciplines.vams"
+connectmodule cm_d2a(d, a);
+  input d; output a;
+  logic d; electrical a;
+  parameter real r = 1k;
+  analog I(a) <+ (V(a) - (d === 1'b1 ? 1.0 : 0.0)) / r;
+endmodule
+module drv(q);
+  output q; logic q; reg q;
+  initial q = 1'b1;
+endmodule
+module load(p);
+  inout p; electrical p;
+  analog I(p) <+ V(p) / 1k;
+endmodule
+module top;
+  drv u(w);
+  load l(w);
+  defparam w__cm_d2a__logic.r = 3k;
+  analog $strobe("V(w) = %g", V(w));
+endmodule
+connectrules rules;
+  connect cm_d2a;
+endconnectrules

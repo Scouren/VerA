@@ -1,0 +1,12 @@
+// The device contract's frequency-dependent terms: absdelay's small-signal transfer
+// e^{-j w td}. At w td = pi / 2 the term to add is g (0 - p) + j g (-1) times the
+// operand's derivative, p the large-signal partial the Jacobian already holds.
+//@ host[describe]: describe
+//@ host[ac]: x.a=0.5 eval acdyn 1.5707963267948966e9 acdyn 0
+`include "disciplines.vams"
+module delay(a, b);
+  inout a, b;
+  electrical a, b;
+  parameter real g = 2m;
+  analog I(a, b) <+ g * absdelay(V(a, b), 1n) + V(a, b) * 1u;
+endmodule

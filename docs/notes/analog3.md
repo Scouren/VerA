@@ -471,9 +471,7 @@ with an x digit never matches; other labels compare as in `case`. tests/run/case
   Constant Long expressions without parameters fold (`fold`).
 * `$realtobits(r)` (64 bits, unsigned), `$bitstoreal(i)` (LRM 9.11); `$clog2` takes its
   argument as an unsigned number of its own width (`$clog2(4'shf)` is 4; a Long one by a
-  binary search of its bit length). `%s` of a Long is refused unless its width is known
-  where it is written (a sized literal, a localparam of one, a choice of two of one width:
-  the suite's E0819 fixtures), and `$clog2` of Long arithmetic is VA0902 (E0893).
+  binary search of its bit length). `%s` of a Long shows the bytes of its width.
 * Parameter defaults: a real converted to an integer parameter is rounded and keeps its
   low 32 bits (constant: folded; dependent on parameters: `cvt` through Long at set-up).
 * The back end refuses Long (known_via_*.txt, tests/exe_vs_run.known).
@@ -491,15 +489,16 @@ with an x digit never matches; other labels compare as in `case`. tests/run/case
   every point: a non-finite constant (variables are SSA values, so `bad = 1.0/0.0` is
   traced) reaching it through + - * negation or the numerator of / (LRM 7.3.2.1).
 
-## Unsigned 32-bit comparisons; timer arguments with effects; vertical tab
+## Unsigned 32-bit comparisons; paramset string ranges; vertical tab
 
 * A comparison of Integer operands of which one is unsigned (a sized literal without `s`,
   a comparison result, a sum with one, IEEE 1364 5.5.1) compares the unsigned numbers:
   each operand as a real, 2^w added when negative (w: a literal's or variable's own
   width, else the comparison's: an operation is context-determined). Analog code only.
-* `@(timer(...)) stmt`: a call with an effect in the timer's arguments (an analog function
-  with output/inout arguments, tasks or impure calls in its body, or an impure built-in)
-  whose arguments read a variable `stmt` assigns is VA0902 (`timerEffectsOk`; the suite's
-  E0528 limit).
+* Paramset selection (src/hier/paramset.cpp `inRange`) checks every value-range clause of
+  a candidate's parameter: intervals, `exclude`, and string sets `from '{"a"}`.
+* The digital elaborator gives a part-select whose constant bounds do not fit 64 bits
+  (outside every declared range) the value x in each bit (IEEE 1364 5.2.1).
+* Fixtures that pin a VerA limit are listed in docs/conformance/README.md; vamsc accepts them.
 * The lexer reports each vertical tab (U+000B) as VA0001 (IEEE 1364 3.2, LRM A.9.4): a
   memchr before the SIMD stage, which still classifies it as white space.

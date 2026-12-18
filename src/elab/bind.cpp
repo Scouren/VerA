@@ -281,6 +281,24 @@ uint32_t Elaborator::selectOf(uint32_t scope, uint32_t base, Dim range, bool has
   bool descending = range.left >= range.right;
   if (op == TK::Colon) {
     int64_t msb = 0, lsb = 0;
+    {   // bounds beyond 64 bits (known, no x or z): outside every declared range, so the
+        // select reads x in each of its bits (IEEE 1364-2005 5.2.1)
+      Value a, b;
+      bool sa = false, sb = false;
+      ++quiet;
+      bool known = constValue(scope, first, a, false, &sa) && constValue(scope, second, b, false, &sb) && !a.isReal && !b.isReal && !a.v.hasUnknown() && !b.v.hasUnknown();
+      --quiet;
+      int64_t ia = 0, ib = 0;
+      if (known && (!lv::toInt64(a.v, sa, ia) || !lv::toInt64(b.v, sb, ib))) {
+        uint32_t wide = std::max(a.v.width(), b.v.width()) + 1;
+        LogicVec ea = lv::resize(a.v, wide, sa), eb = lv::resize(b.v, wide, sb);
+        bool aGreater = lv::compare(ea, eb, true) > 0;
+        int64_t span = 0;
+        if (lv::toInt64(aGreater ? lv::sub(ea, eb) : lv::sub(eb, ea), true, span) && span >= 0 && span < (int64_t(1) << 26) &&
+            (span == 0 || aGreater == descending))
+          return addConst(LogicVec::filled(static_cast<uint32_t>(span) + 1, Bit::X), false, node);
+      }
+    }
     if (!constInt(scope, first, msb, "a part-select bound") || !constInt(scope, second, lsb, "a part-select bound")) return errorExpr(node);
     if (msb != lsb && (msb > lsb) != descending) {
       err(DiagId::DigBadSelect, rangeNode).arg(name).arg("the part-select [" + std::to_string(msb) + ":" + std::to_string(lsb) + "] runs against the declared range [" +

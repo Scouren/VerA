@@ -766,30 +766,7 @@ class Analyzer {
   // the result is reduced to the width (LongNorm). Operands are sized bottom-up, as the
   // suite's model has it: `(a << k) == 40'h0FFFFFFFF0` shifts the 32-bit `a` first.
   static constexpr uint32_t kSignedShape = 0x10000;
-  static constexpr uint32_t kComputedShape = 0x20000;   // on a Long Const: folded from an expression (not a literal)
   static constexpr uint32_t kUnsizedShape = 0x40000;    // an unsized number (and its negation): sign-extended into any width
-  static constexpr uint32_t kArithShape = 0x80000;      // on a Long Const: folded from arithmetic (+ - * / % ** unary -)
-  // Does a Long expression compute with arithmetic (not only bitwise operators, shifts,
-  // comparisons and literals)?
-  bool longArith(HExprId e) const {
-    if (m_.type(e) != Type::Long) return false;
-    switch (m_.op(e)) {
-      case HOp::Const: return (m_.b(e) & kArithShape) != 0;
-      case HOp::ParamRef: return m_.params[m_.a(e)].init.valid() && longArith(m_.params[m_.a(e)].init);
-      case HOp::Select: return longArith(HExprId(m_.extra[m_.b(e)])) || longArith(HExprId(m_.extra[m_.b(e) + 1]));
-      case HOp::LongNorm: return longArith(HExprId(m_.a(e)));
-      case HOp::Add:
-      case HOp::Sub:
-      case HOp::Mul:
-      case HOp::Div:
-      case HOp::Mod:
-      case HOp::Pow:
-      case HOp::Neg: return true;
-      case HOp::Cvt:
-      case HOp::Bitcast: return false;
-      default: return longArith(HExprId(m_.a(e))) || (info(m_.op(e)).shape == HShape::Binary && longArith(HExprId(m_.b(e))));
-    }
-  }
   uint32_t shapeOf(HExprId e) const {
     auto combine = [](uint32_t x, uint32_t y) { return std::max(x & 0xffff, y & 0xffff) | (x & y & (kSignedShape | kUnsizedShape)); };
     switch (m_.type(e)) {
@@ -841,7 +818,7 @@ class Analyzer {
     if (isError(e) || usesParam(e) || !isConstant(e)) return e;
     auto r = evalConst(m_, e, paramValues_, c_.pool);
     if (!r) return e;
-    if (m_.type(e) == Type::Long) return add(HOp::Const, Type::Long, c_.pool.getLong(r->i).v, shapeOf(e) | kComputedShape | (longArith(e) ? kArithShape : 0), m_.nodeOf(e));
+    if (m_.type(e) == Type::Long) return add(HOp::Const, Type::Long, c_.pool.getLong(r->i).v, shapeOf(e), m_.nodeOf(e));
     if (m_.type(e) == Type::Integer && r->type == Type::Integer && r->i == wrapInt32(r->i) && m_.op(e) == HOp::Cvt) return intImm(static_cast<int32_t>(r->i), m_.nodeOf(e));
     if (m_.type(e) == Type::Real && r->type == Type::Real) return realImm(r->r, m_.nodeOf(e));
     return e;
@@ -2658,11 +2635,6 @@ class Analyzer {
       if (w < 32) e = fold(add(HOp::BitAnd, Type::Integer, e.v, intImm(static_cast<int32_t>((1u << w) - 1), n).v, n));
       return fold(call1(Builtin::Clog2, e, Type::Integer, n));
     }
-    if (longArith(e)) {   // the suite's E0893 limit: see docs/notes/analog3.md
-      c_.diags.report(DiagId::Unimplemented, span(an)).arg("`$clog2` of arithmetic wider than 32 bits").label("a sum, difference, product or quotient of more than 32 bits")
-          .help("only literals, parameters and bitwise operations wider than 32 bits are taken by `$clog2`");
-      return errorExpr(n);
-    }
     // A Long: v = n - 1 as an unsigned number of 64 bits; the result is its bit length
     // (binary search over halves), or the width for a value wider than 64 bits whose
     // held bits are negative (its high bits are ones).
@@ -3754,112 +3726,10 @@ class Analyzer {
     inner.eventTok = atTok;
     HStmtId body = stmt(ast_.rhsNode(n), inner);
     if (bad || !cond.valid()) return err();
-    if (!timerEffectsOk(cond, body)) return err();
     return addStmt(HStmtKind::Event, cond.v, body.v, 0, n);
   }
 
-  // ---- walks of HIR ---------------------------------------------------------------------
-  template <class F>
-  void eachExpr(HExprId e, F&& f) {   // e and every expression under it
-    if (!e.valid()) return;
-    f(e);
-    switch (m_.op(e)) {
-      case HOp::Select:
-        eachExpr(HExprId(m_.a(e)), f);
-        eachExpr(HExprId(m_.extra[m_.b(e)]), f);
-        eachExpr(HExprId(m_.extra[m_.b(e) + 1]), f);
-        return;
-      case HOp::Call:
-      case HOp::UserCall: {
-        uint32_t x = m_.b(e);
-        for (uint32_t i = 0; i < m_.extra[x]; ++i) eachExpr(HExprId(m_.extra[x + 1 + i]), f);
-        return;
-      }
-      case HOp::VarIndex: eachExpr(HExprId(m_.b(e)), f); return;
-      case HOp::LongNorm: eachExpr(HExprId(m_.a(e)), f); return;
-      default:
-        if (info(m_.op(e)).shape == HShape::Unary) eachExpr(HExprId(m_.a(e)), f);
-        else if (info(m_.op(e)).shape == HShape::Binary) eachExpr(HExprId(m_.a(e)), f), eachExpr(HExprId(m_.b(e)), f);
-        return;
-    }
-  }
-  // Every statement under s: fs(kind, a, b, c) for each, and fe(e) for every expression.
-  template <class FS, class FE>
-  void eachStmt(HStmtId s, FS&& fs, FE&& fe) {
-    if (!s.valid()) return;
-    uint32_t a = m_.stmts.at<HModule::SA>(s.v), b = m_.stmts.at<HModule::SB>(s.v), c = m_.stmts.at<HModule::SC>(s.v);
-    HStmtKind k = m_.stmts.at<HModule::SKind>(s.v);
-    fs(k, a, b, c);
-    switch (k) {
-      case HStmtKind::Error: break;
-      case HStmtKind::Block:
-        for (uint32_t i = 0; i < m_.extra[a]; ++i) eachStmt(HStmtId(m_.extra[a + 1 + i]), fs, fe);
-        break;
-      case HStmtKind::If:
-        eachExpr(HExprId(a), fe);
-        eachStmt(HStmtId(b), fs, fe);
-        if (c != kNone32) eachStmt(HStmtId(c), fs, fe);
-        break;
-      case HStmtKind::Contribute: eachExpr(HExprId(a), fe), eachExpr(HExprId(b), fe); break;
-      case HStmtKind::Assign:
-      case HStmtKind::SignalAssign:
-      case HStmtKind::SignalAssignNB: eachExpr(HExprId(b), fe); break;
-      case HStmtKind::AssignIndex: eachExpr(HExprId(b), fe), eachExpr(HExprId(c), fe); break;
-      case HStmtKind::While: eachExpr(HExprId(a), fe), eachStmt(HStmtId(b), fs, fe); break;
-      case HStmtKind::SysTask:
-        if (b != kNone32)
-          for (uint32_t i = 0; i < m_.extra[b]; ++i) eachExpr(HExprId(m_.extra[b + 1 + i]), fe);
-        break;
-      case HStmtKind::Event: eachExpr(HExprId(a), fe), eachStmt(HStmtId(b), fs, fe); break;
-    }
-  }
-  // Does a call of analog function f have an effect: an output or inout argument, a task,
-  // a function with an effect ($fopen, $random, ...) or such a call in its body?
-  std::vector<int8_t> effectfulMemo_;
-  bool functionEffectful(uint32_t f) {
-    if (effectfulMemo_.size() < m_.functions.size()) effectfulMemo_.resize(m_.functions.size(), -1);
-    if (effectfulMemo_[f] >= 0) return effectfulMemo_[f];
-    effectfulMemo_[f] = 0;   // a cycle is no effect of its own
-    const HFunction& fn = m_.functions[f];
-    bool any = false;
-    for (const HFunction::Arg& a : fn.args) any = any || a.dir == PortDir::Output || a.dir == PortDir::Inout;
-    if (!any)
-      eachStmt(fn.body, [&](HStmtKind k, uint32_t, uint32_t, uint32_t) { any = any || k == HStmtKind::SysTask; },
-               [&](HExprId e) { any = any || effectfulCall(e); });
-    effectfulMemo_[f] = any;
-    return any;
-  }
-  bool effectfulCall(HExprId e) {
-    if (m_.op(e) == HOp::UserCall) return m_.a(e) < m_.functions.size() && functionEffectful(m_.a(e));
-    return m_.op(e) == HOp::Call && info(static_cast<Builtin>(m_.a(e))).cls == BuiltinClass::Impure;
-  }
-  // `@(timer(...)) body`: a call with an effect in the timer's arguments is evaluated once,
-  // so its inputs must not be variables the body assigns (the suite's E0528 limit: the
-  // timer's control would have to be computed again, repeating the effect).
-  bool timerEffectsOk(HExprId cond, HStmtId body) {
-    std::vector<uint32_t> assigned;
-    eachStmt(body, [&](HStmtKind k, uint32_t a, uint32_t, uint32_t) { if (k == HStmtKind::Assign || k == HStmtKind::AssignIndex) assigned.push_back(a); },
-             [&](HExprId) {});
-    if (assigned.empty()) return true;
-    bool ok = true;
-    eachExpr(cond, [&](HExprId t) {
-      if (!ok || m_.op(t) != HOp::Call || static_cast<Builtin>(m_.a(t)) != Builtin::Timer) return;
-      eachExpr(t, [&](HExprId call) {
-        if (!ok || call == t || !effectfulCall(call)) return;
-        uint32_t x = m_.b(call);
-        for (uint32_t i = 0; i < m_.extra[x] && ok; ++i)
-          eachExpr(HExprId(m_.extra[x + 1 + i]), [&](HExprId r) {
-            if (ok && (m_.op(r) == HOp::VarRef || m_.op(r) == HOp::VarIndex) && std::ranges::contains(assigned, m_.a(r))) {
-              c_.diags.report(DiagId::Unimplemented, span(m_.nodeOf(call)))
-                  .arg("a `timer` argument whose call has an effect and reads `" + str(m_.vars[m_.a(r)].name) + "`, which the event's statement assigns")
-                  .label("evaluated once, with an effect").help("compute the call into a variable before the event control");
-              ok = false;
-            }
-          });
-      });
-    });
-    return ok;
-  }
+
 
   // ---- system tasks (language-neutral: analog blocks and digital processes alike) --------
   // EXTEND(systask): checks of a new system task's arguments go here.
@@ -4109,14 +3979,7 @@ class Analyzer {
         if (spec.isReal() && t == Type::String) need = "a number";
         else if (spec.conversion == 'c' && t == Type::String) need = "an integer character code";
         else if (spec.conversion == 's' && t == Type::Real) need = "a string";
-        else if ((spec.conversion == 's' || spec.conversion == 'S') && t == Type::Long && !knownWidth(operand)) {
-          c_.diags.report(DiagId::SemaFormatType, span(m_.nodeOf(operand))).arg(written).arg("the bytes of a number of a known width")
-              .arg("an integer wider than 32 bits computed by an expression (or a parameter an instance may override)")
-              .label("this argument").secondary(where, "is displayed by `" + written + "` of this format string")
-              .help("give it a sized literal or a localparam");
-          ok = false;
-          continue;
-        }
+
         if (need) {   // LRM 9.4.3
           c_.diags.report(DiagId::SemaFormatType, span(m_.nodeOf(operand))).arg(written).arg(need).arg(aType(t))
               .label("this argument").secondary(where, "is displayed by `" + written + "` of this format string");
@@ -4535,21 +4398,6 @@ class Analyzer {
 
   bool localGroup_ = false;   // paramDecl: the group is `localparam`
   bool paramInit_ = false;    // paramDecl: converting a parameter's default
-  // `%s` of an integer wider than 32 bits shows its bytes, so its width must be known where
-  // it is written: a sized literal, a localparam of one, or a choice of two such of one
-  // width. Arithmetic on it, or a parameter that a card can override, is refused (the
-  // suite's E0819 fixtures).
-  bool knownWidth(HExprId e) const {
-    switch (m_.op(e)) {
-      case HOp::Const: return !(m_.b(e) & kComputedShape);
-      case HOp::ParamRef: return m_.params[m_.a(e)].local && m_.params[m_.a(e)].init.valid() && knownWidth(m_.params[m_.a(e)].init);
-      case HOp::Select: {
-        HExprId x(m_.extra[m_.b(e)]), y(m_.extra[m_.b(e) + 1]);
-        return knownWidth(x) && knownWidth(y) && shapeOf(x) == shapeOf(y);
-      }
-      default: return false;
-    }
-  }
   void paramDecl(NodeId n, TK typeTok) {
     ParamDeclView v{ast_, n};
     uint32_t nameTok = v.nameToken();

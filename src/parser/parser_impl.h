@@ -154,6 +154,7 @@ class Parser {
 
   // ---- parser_inst.cpp ----------------------------------------------------------------------
   uint32_t parseInstance();                         // module or UDP instance(s)
+  uint32_t parseParamset();                         // Verilog-AMS paramset ... endparamset (LRM 6.4)
   uint32_t parseInstanceBody(bool nameOptional);
   uint32_t parseParamAssigns();                     // at `#`
   uint32_t parseGateInst();
@@ -217,7 +218,7 @@ class Parser {
 // Synchronisation sets, built at compile time.
 namespace parser_sets {
 using TK = TokenKind;
-inline constexpr TokenSet kItemStart{TK::KwModule, TK::KwMacromodule, TK::KwNature, TK::KwDiscipline, TK::KwPrimitive, TK::KwConfig};
+inline constexpr TokenSet kItemStart{TK::KwModule, TK::KwMacromodule, TK::KwNature, TK::KwDiscipline, TK::KwPrimitive, TK::KwConfig, TK::KwParamset};
 inline constexpr TokenSet kModuleItemStart{
     TK::KwEndmodule, TK::KwModule,    TK::KwMacromodule, TK::KwNature,   TK::KwDiscipline, TK::KwPrimitive, TK::KwConfig,
     TK::KwInput,     TK::KwOutput,    TK::KwInout,       TK::KwParameter, TK::KwLocalparam, TK::KwReal,      TK::KwInteger,

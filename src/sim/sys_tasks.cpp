@@ -174,7 +174,7 @@ void vams_ctx_reset(vams_ctx* ctx) {
   ctx->strobeText.clear();
   ctx->debugText.clear();
   ctx->messages.clear();
-  ctx->finish = ctx->stop = ctx->fatal = ctx->discontinuity = false;
+  ctx->finish = ctx->stop = ctx->fatal = ctx->discontinuity = ctx->veto = false;
   ctx->errors = 0;
   ctx->boundStep = INFINITY;
   ctx->failure.clear();
@@ -187,7 +187,7 @@ void vams_ctx_begin(vams_ctx* ctx, const vams_step* step) {
   ctx->strobeText.clear();
   ctx->debugText.clear();
   ctx->messages.clear();
-  ctx->finish = ctx->stop = ctx->fatal = ctx->discontinuity = false;
+  ctx->finish = ctx->stop = ctx->fatal = ctx->discontinuity = ctx->veto = false;
   ctx->errors = 0;
   ctx->boundStep = INFINITY;
   ctx->failure.clear();
@@ -207,6 +207,9 @@ void vams_ctx_accept(vams_ctx* ctx) {
           std::fclose(f);
         }
   ctx->files.dirty.clear();
+  for (const std::string& path : ctx->files.truncated)
+    if (std::find(ctx->truncatedInRun.begin(), ctx->truncatedInRun.end(), path) == ctx->truncatedInRun.end()) ctx->truncatedInRun.push_back(path);
+  ctx->files.truncated.clear();
   ctx->filesAccepted = ctx->files;
 }
 
@@ -243,6 +246,7 @@ vams_outcome vams_ctx_outcome(const vams_ctx* ctx) {
   o.stop = ctx->stop;
   o.fatal = ctx->fatal;
   o.discontinuity = ctx->discontinuity;
+  o.veto = ctx->veto;
   o.errors = ctx->errors;
   o.bound_step = ctx->boundStep;
   return o;
@@ -318,6 +322,9 @@ void vams_sys_file(vams_ctx* ctx, uint32_t what, const vams_arg* args, uint32_t 
 void vams_sys_solver(vams_ctx* ctx, uint32_t what, const vams_arg* args, uint32_t nargs) {
   if (what == VAMS_DISCONTINUITY) {
     ctx->discontinuity = true;
+    // A negative degree (converted to an integer: -1.0 is -1) says that this iterate is
+    // not a solution yet: the solver iterates again (LRM 9.17.1, with $limit).
+    if (nargs > 0 && std::round(number(args, nargs, 0, 0.0)) < 0.0) ctx->veto = true;
   } else if (what == VAMS_BOUND_STEP) {
     double bound = number(args, nargs, 0, INFINITY);
     if (bound > 0.0 && bound < ctx->boundStep) ctx->boundStep = bound;
@@ -364,10 +371,13 @@ double vams_sys_fopen(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
   if (kind != 'r' && kind != 'w' && kind != 'a') return 0.0;
   std::string* bytes = fileContent(ctx, path, kind != 'r');
   if (!bytes) return 0.0;   // "r" of a file that does not exist
-  if (kind == 'w') {
+  bool again = kind == 'w' && std::find(ctx->truncatedInRun.begin(), ctx->truncatedInRun.end(), path) != ctx->truncatedInRun.end();
+  if (kind == 'w' && !again) {   // the first "w" of the run empties the file; a later one appends
     bytes->clear();
     markDirty(ctx, path);
+    ctx->files.truncated.push_back(path);
   }
+  if (again) kind = 'a';
   o.read = kind == 'r' || plus;
   o.write = kind != 'r' || plus;
   o.pos = kind == 'a' ? bytes->size() : 0;
@@ -446,23 +456,64 @@ double vams_sys_ferror(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
   return o ? 0.0 : 1.0;
 }
 
-// The random functions draw from one sequence per context (xorshift64), restarted by
-// vams_ctx_reset; the seed argument is not used yet.
-double vams_sys_random(vams_ctx* ctx, const vams_arg*, uint32_t) { return static_cast<double>(static_cast<int32_t>(nextRandom(ctx))); }
+// The random functions (LRM 9.13). With a seed argument (an integer, inout) the value is
+// a function of the seed, which is advanced (69069 * seed + 1, 32 bits) and handed back
+// as item 0 of the context's scan list for the caller to store in the seed variable.
+// Without one they draw from the context's own sequence (xorshift64), restarted by
+// vams_ctx_reset.
+namespace {
+struct Draw {
+  vams_ctx* ctx;
+  bool seeded = false;
+  uint32_t seed = 0;
+  uint32_t next() {
+    if (!seeded) return nextRandom(ctx);
+    seed = 69069u * seed + 1u;
+    uint32_t v = seed;   // a second scrambling round so that close seeds give unrelated values
+    v ^= v >> 16;
+    v *= 0x45d9f3bu;
+    v ^= v >> 16;
+    return v;
+  }
+  double unit() { return (next() + 0.5) / 4294967296.0; }   // in (0, 1)
+  ~Draw() {
+    if (!seeded) return;
+    ScanItem item;
+    item.kind = ScanItem::Integer;
+    item.i = static_cast<int32_t>(seed);
+    ctx->scanned.assign(1, item);
+  }
+};
+Draw draw(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
+  Draw d{ctx};
+  if (nargs > 0 && args[0].kind == VAMS_ARG_INTEGER) {
+    d.seeded = true;
+    d.seed = static_cast<uint32_t>(args[0].integer);
+  }
+  return d;
+}
+}  // namespace
 
-double vams_sys_rdist_uniform(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
-  double lo = number(args, nargs, 1, 0.0), hi = number(args, nargs, 2, 1.0);
-  return lo + (hi - lo) * (nextRandom(ctx) / 4294967296.0);
+double vams_sys_random(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
+  Draw d = draw(ctx, args, nargs);
+  return static_cast<double>(static_cast<int32_t>(d.next()));
 }
 
-double vams_sys_rdist_normal(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {   // Box-Muller on the same sequence
-  double u1 = (nextRandom(ctx) + 1.0) / 4294967297.0, u2 = nextRandom(ctx) / 4294967296.0;
+double vams_sys_rdist_uniform(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
+  Draw d = draw(ctx, args, nargs);
+  double lo = number(args, nargs, 1, 0.0), hi = number(args, nargs, 2, 1.0);
+  return lo + (hi - lo) * (d.next() / 4294967296.0);
+}
+
+double vams_sys_rdist_normal(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {   // Box-Muller
+  Draw d = draw(ctx, args, nargs);
+  double u1 = d.unit(), u2 = d.unit();
   return number(args, nargs, 1, 0.0) + number(args, nargs, 2, 1.0) * std::sqrt(-2.0 * std::log(u1)) * std::cos(6.283185307179586 * u2);
 }
 
 double vams_sys_rdist_exponential(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
-  double u = (nextRandom(ctx) + 1.0) / 4294967297.0;
-  return -number(args, nargs, 1, 1.0) * std::log(u);
+  Draw d = draw(ctx, args, nargs);
+  return -number(args, nargs, 1, 1.0) * std::log(d.unit());
 }
 
 // $simparam("name" [, default]) (LRM 9.15). "iteration" is the step's.

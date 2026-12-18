@@ -9,6 +9,69 @@ namespace vams {
 using namespace parser_sets;
 using TK = TokenKind;
 
+// ---- paramsets (Verilog-AMS LRM 6.4, A.1.9) --------------------------------------------------------
+//   paramset NAME MODULE_OR_PARAMSET ;  declarations  statements  endparamset
+// The `.name = value;` statements are collected into one ParamAssigns child (the
+// overrides the paramset gives its module); other statements follow the declarations.
+uint32_t Parser::parseParamset() {
+  uint32_t kw = advance();
+  requireLang(NodeKind::Paramset, kw, "a paramset declaration");
+  if (!at(TK::Identifier)) {
+    expect(TK::Identifier);
+    skipUntil(TokenSet{TK::KwEndparamset, TK::KwModule, TK::KwNature, TK::KwDiscipline});
+    eat(TK::KwEndparamset);
+    return addNode(NodeKind::Error, kw);
+  }
+  uint32_t name = advance();
+  uint32_t target = identNode();
+  expectSemi();
+  std::vector<uint32_t> assigns, rest;
+  while (!at(TK::KwEndparamset) && !at(TK::Eof) && !kItemStart.has(peek())) {
+    uint32_t before = pos_;
+    if (at(TK::KwEnd) || at(TK::KwEndmodule)) {   // not a paramset item: report and move on
+      error(DiagId::ParseExpectedItem, pos_).arg(describe(pos_)).label("not a paramset item");
+      advance();
+      continue;
+    }
+    uint32_t attrs = at(TK::AttrOpen) ? parseAttributes() : 0;
+    if (at(TK::Dot) && (peek(1) == TK::Identifier || peek(1) == TK::SystemIdentifier)) {
+      advance();
+      uint32_t param = advance();
+      expect(TK::Assign);
+      uint32_t value = parseExpr();
+      expectSemi();
+      assigns.push_back(withAttributes(attrs, addNode(NodeKind::ParamAssign, param, value)));
+      continue;
+    }
+    switch (peek()) {
+      case TK::KwParameter:
+      case TK::KwLocalparam: {
+        uint32_t g = parseParamGroup(false);
+        if (ast_.kind(NodeId(g)) != NodeKind::Error) expectSemi();
+        rest.push_back(withAttributes(attrs, g));
+        break;
+      }
+      case TK::KwReal:
+      case TK::KwInteger:
+        rest.push_back(withAttributes(attrs, parseVarDecl()));
+        break;
+      default:
+        rest.push_back(withAttributes(attrs, parseStatement()));
+        break;
+    }
+    if (pos_ == before) advance();   // always make progress
+  }
+  expect(TK::KwEndparamset, kw);
+  size_t ma = mark();
+  for (uint32_t a : assigns) push(a);
+  uint32_t list = addList(NodeKind::ParamAssigns, name, ma);
+  size_t m = mark();
+  push(target);
+  push(list);
+  for (uint32_t r : rest) push(r);
+  return addList(NodeKind::Paramset, name, m);
+}
+
 // ---- instances (A.4.1, A.5.4) ----------------------------------------------------------------------
 // #(.name(value), ...) | #(value, ...) | #value. What it means (parameter overrides of a
 // module, the delay of a UDP) is decided when the instantiated name is known.
@@ -26,7 +89,7 @@ uint32_t Parser::parseParamAssigns() {
     do {
       if (at(TK::Dot)) {
         advance();
-        if (!at(TK::Identifier)) {
+        if (!at(TK::Identifier) && !at(TK::SystemIdentifier)) {   // `.$mfactor(2)`: a system parameter (LRM 6.3.6)
           expect(TK::Identifier);
           break;
         }

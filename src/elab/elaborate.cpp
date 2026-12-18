@@ -276,6 +276,7 @@ bool Elaborator::elaborate() {
   std::unordered_map<uint32_t, bool> instantiated;
   for (uint32_t i = 1; i < ast.size(); ++i)
     if (kind(i) == NodeKind::Instance) instantiated[tokSym(ast.mainToken(NodeId(i))).v] = true;
+    else if (kind(i) == NodeKind::Paramset) instantiated[tokSym(ast.mainToken(NodeId(ast.list(NodeId(i))[0]))).v] = true;   // its module (LRM 6.4)
   std::vector<uint32_t> tops;
   // A configuration chooses the top-level cells (13.4.4): the one --top names, else one
   // that no other configuration binds an instance to.
@@ -456,7 +457,7 @@ uint32_t Elaborator::instantiateModule(uint32_t moduleNode, Symbol instName, uin
   if (auto it = overrideSets.find(scope); it != overrideSets.end()) {
     OverrideSet& os = it->second;
     for (size_t i = 0; i < os.named.size(); ++i)
-      if (!os.namedUsed[i])
+      if (!os.namedUsed[i] && tokKind(ast.mainToken(NodeId(os.named[i].second))) != TK::SystemIdentifier)   // `.$mfactor(2)`: a system parameter (Verilog-AMS 6.3.6), the client's
         err(DiagId::ElabUnknownParam, os.named[i].second).arg(symText(scopes[scope].moduleName)).arg(symText(os.named[i].first));
     if (os.nextOrdered < os.ordered.size())
       err(DiagId::DigWarning, os.ordered[os.nextOrdered])
@@ -773,6 +774,11 @@ void Elaborator::declareData(uint32_t scope, uint32_t node, bool ansiPort) {
           proto.kind = ObjKind::Net;
           proto.net = netTypeOf(m);
           typeGiven = true;
+        } else if (m == TK::Identifier) {   // Verilog-AMS: `inout electrical p` names the net's discipline
+          proto.kind = ObjKind::Net;
+          proto.net = NetType::Wire;
+          proto.discipline = tokSym(ast.mainToken(NodeId(c)));
+          typeGiven = true;
         } else {
           err(DiagId::DigUnsupported, c).arg("the qualifier `" + std::string(tokText(ast.mainToken(NodeId(c)))) + "` on a declaration");
         }
@@ -928,6 +934,7 @@ uint32_t Elaborator::declareObject(uint32_t scope, uint32_t nameTok, Decl proto,
       o.node = proto.node;
       o.chargeStrength = proto.chargeStrength;
       o.delayNode = proto.delayNode, o.delayScope = proto.delayScope;
+      if (proto.discipline.valid()) o.discipline = proto.discipline;   // `inout a; electrical a;`
       if (!proto.dims.empty()) errTok(DiagId::DigPortRule, nameTok).arg(symText(name)).arg("a port cannot be an array (IEEE 1364-2005 12.3.3)");
       return it->second.id;
     }
@@ -994,13 +1001,13 @@ void Elaborator::declareParams(uint32_t scope, uint32_t group, bool inPortList) 
     if (overridable) {
       if (auto it = overrideSets.find(scope); it != overrideSets.end()) {
         OverrideSet& os = it->second;
-        if (os.nextOrdered < os.ordered.size()) valueNode = os.ordered[os.nextOrdered], valueScope = os.scope;
+        if (os.nextOrdered < os.ordered.size()) valueNode = os.ordered[os.nextOrdered], valueScope = os.scope, p.source = Param::Ordered;
         ++os.nextOrdered;
         for (size_t i = 0; i < os.named.size(); ++i)
           if (os.named[i].first == p.name) {
             os.namedUsed[i] = 1;
             uint32_t v = ast.lhs(NodeId(os.named[i].second));
-            if (v != 0) valueNode = v, valueScope = os.scope;   // `.P()` keeps the default
+            if (v != 0) valueNode = v, valueScope = os.scope, p.source = Param::Named;   // `.P()` keeps the default
           }
       }
     }
@@ -1011,6 +1018,7 @@ void Elaborator::declareParams(uint32_t scope, uint32_t group, bool inPortList) 
       } else {
         valueNode = ast.rhs(NodeId(it->second.second));
         valueScope = it->second.first;
+        p.source = Param::Defparam;
       }
       it->second.second = 0;   // used
     } else if (!overridable && !isLocal && !spec) {
@@ -1067,6 +1075,8 @@ void Elaborator::declareParams(uint32_t scope, uint32_t group, bool inPortList) 
       p.range = Dim{static_cast<int64_t>(v.v.width()) - 1, 0};
     }
     p.resolved = true;
+    p.valueNode = valueNode;
+    p.valueScope = valueScope;
     uint32_t id = static_cast<uint32_t>(params.size());
     params.push_back(std::move(p));
     declare(scope, params[id].name, Entity{Entity::Param, id}, nameTok, "parameter");
@@ -1275,6 +1285,7 @@ void Elaborator::elabInstance(uint32_t scope, uint32_t node) {
       addItem(Item::UdpInstance, scope, node, udpDefs[modName.v]);   // bound like a gate
       return;
     }
+    if (externalInstance(scope, node)) return;   // a client's own kind of definition (a Verilog-AMS paramset, a SPICE model)
     errTok(DiagId::ElabUnknownModule, modTok).arg(symText(modName)).label("no module or primitive with this name");
     return;
   }

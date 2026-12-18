@@ -19,6 +19,7 @@
  *   0 .. n-1      every parameter, as an instance parameter
  *   n             $mfactor (instance)
  *   n+1 .. 2n     every parameter again, as a model parameter
+ *   2n+1 ...      the op-vars (read-only, in the instance)
  * A value is taken from the instance if given there, else from the model card if given
  * there, else it is the declared default.
  */
@@ -33,75 +34,81 @@ extern "C" {
 
 /* Offsets, in bytes, inside the two blobs the simulator allocates (zero-filled,
  * aligned to 16). Every member is a uint32_t: the emitter copies the struct as an
- * array of them. */
+ * array of them. The model blob holds a contract card (vams_device.h), the instance blob
+ * a contract instance: OSDI is a client of the device contract. */
 typedef struct vams_osdi_layout {
   /* model blob */
   uint32_t model_slots; /* [n] 8-byte slots the simulator reads and writes through access() */
-  uint32_t model_card;  /* double[n]: the values after defaults and given slots */
   uint32_t model_given; /* uint8_t[n] */
+  uint32_t model_card;  /* the contract's card (vams_model.card_size bytes) */
   uint32_t model_size;
   /* instance blob */
   uint32_t inst_slots;        /* [n + 1] 8-byte slots: the parameters, then $mfactor */
-  uint32_t inst_row;          /* double[n]: this instance's parameter values, as the kernels read them (P) */
-  uint32_t inst_mfactor;      /* double */
-  uint32_t inst_temperature;  /* double, kelvin */
-  uint32_t inst_cache;        /* double[num_cache]: filled by the generated setup */
+  uint32_t inst_given;        /* uint8_t[n + 1] */
+  uint32_t inst_dev;          /* the contract's instance (vams_model.instance_size bytes) */
   uint32_t inst_x;            /* double[num_nodes]: the point of the last eval */
   uint32_t inst_res;          /* double[num_nodes]: resistive residual (OsdiNode.resist_residual_off) */
   uint32_t inst_q;            /* double[num_nodes]: reactive residual, a charge */
-  uint32_t inst_lim_res;      /* double[num_nodes]: limiting right-hand sides (always zero: no $limit yet) */
+  uint32_t inst_lim_res;      /* double[num_nodes]: limiting right-hand sides ($limit) */
   uint32_t inst_lim_q;        /* double[num_nodes] */
   uint32_t inst_jac;          /* double[num_jac]: dI/dV per Jacobian entry */
   uint32_t inst_jac_q;        /* double[num_jac]: dQ/dV */
   uint32_t inst_jac_ptr;      /* double*[num_jac]: written by the simulator (jacobian_ptr_resist_offset) */
   uint32_t inst_react_ptr;    /* double*[num_jac]: written by the simulator (OsdiJacobianEntry.react_ptr_off) */
   uint32_t inst_node_mapping; /* uint32_t[num_nodes]: written by the simulator (node_mapping_offset) */
-  uint32_t inst_state_idx;    /* uint32_t[max(num_states, 1)]: written by the simulator (state_idx_off): where each state is in its state vectors */
-  uint32_t inst_state_prev;   /* double[num_states]: the states as the kernel reads them (prev_state gathered) */
-  uint32_t inst_state_next;   /* double[num_states]: the states the kernel leaves (scattered to next_state) */
-  uint32_t inst_connected;    /* uint32_t: the num_terminals setup_instance was given */
-  uint32_t inst_status;       /* uint32_t: VAMS_OSDI_READY once setup_instance succeeded */
-  uint32_t inst_given;        /* uint8_t[n + 1] */
-  uint32_t inst_collapsed;    /* bool[1]: unused, num_collapsible is 0 (collapsed_offset) */
+  uint32_t inst_state_idx;    /* uint32_t[max(num_states, 1)]: written by the simulator: where each $limit keeps its last value */
+  uint32_t inst_collapsed;    /* bool[max(num_collapsible, 1)]: written by setup_instance (collapsed_offset) */
+  uint32_t inst_status;       /* uint32_t: VAMS_OSDI_READY once setup_instance succeeded, VAMS_OSDI_EVALUATED after an eval */
+  uint32_t inst_t_eval;       /* double: abstime of the last eval */
+  uint32_t inst_bound;        /* double: the largest next step the device allows (bound_step_offset), +inf */
   uint32_t inst_size;
 } vams_osdi_layout;
 #define VAMS_OSDI_LAYOUT_WORDS (sizeof(vams_osdi_layout) / sizeof(uint32_t))
 #define VAMS_OSDI_READY 1u
+#define VAMS_OSDI_EVALUATED 2u
 
-static inline vams_osdi_layout vams_osdi_layout_of(uint32_t num_nodes, uint32_t num_params, uint32_t num_cache, uint32_t num_jac, uint32_t num_states) {
+/* num_collapsible here is OSDI's: two pairs per contract collapsible branch. */
+static inline vams_osdi_layout vams_osdi_layout_of(uint32_t num_nodes, uint32_t num_params, uint32_t num_jac, uint32_t num_states, uint32_t num_collapsible,
+                                                   uint32_t card_size, uint32_t instance_size) {
   vams_osdi_layout l;
   uint32_t at = 0;
-  l.model_slots = at, at += 8 * num_params;
-  l.model_card = at, at += 8 * num_params;
-  l.model_given = at, at += num_params;
+#define VAMS_OSDI_AT(field, bytes, align) (at = (at + (align) - 1u) & ~((align) - 1u), l.field = at, at += (uint32_t)(bytes))
+  VAMS_OSDI_AT(model_slots, 8u * num_params, 8u);
+  VAMS_OSDI_AT(model_given, num_params, 1u);
+  VAMS_OSDI_AT(model_card, card_size, 16u);
   l.model_size = (at + 15u) & ~15u;
   if (l.model_size == 0) l.model_size = 16;
   at = 0;
-  l.inst_slots = at, at += 8 * (num_params + 1);
-  l.inst_row = at, at += 8 * num_params;
-  l.inst_mfactor = at, at += 8;
-  l.inst_temperature = at, at += 8;
-  l.inst_cache = at, at += 8 * num_cache;
-  l.inst_x = at, at += 8 * num_nodes;
-  l.inst_res = at, at += 8 * num_nodes;
-  l.inst_q = at, at += 8 * num_nodes;
-  l.inst_lim_res = at, at += 8 * num_nodes;
-  l.inst_lim_q = at, at += 8 * num_nodes;
-  l.inst_jac = at, at += 8 * num_jac;
-  l.inst_jac_q = at, at += 8 * num_jac;
-  l.inst_jac_ptr = at, at += (uint32_t)sizeof(double*) * num_jac;
-  l.inst_react_ptr = at, at += (uint32_t)sizeof(double*) * num_jac;
-  l.inst_node_mapping = at, at += 4 * num_nodes;
-  l.inst_state_prev = at, at += 8 * num_states;
-  l.inst_state_next = at, at += 8 * num_states;
-  l.inst_state_idx = at, at += 4 * (num_states ? num_states : 1);
-  l.inst_connected = at, at += 4;
-  l.inst_status = at, at += 4;
-  l.inst_given = at, at += num_params + 1;
-  l.inst_collapsed = at, at += 1;
+  VAMS_OSDI_AT(inst_slots, 8u * (num_params + 1u), 8u);
+  VAMS_OSDI_AT(inst_given, num_params + 1u, 1u);
+  VAMS_OSDI_AT(inst_dev, instance_size, 16u);
+  VAMS_OSDI_AT(inst_x, 8u * num_nodes, 8u);
+  VAMS_OSDI_AT(inst_res, 8u * num_nodes, 8u);
+  VAMS_OSDI_AT(inst_q, 8u * num_nodes, 8u);
+  VAMS_OSDI_AT(inst_lim_res, 8u * num_nodes, 8u);
+  VAMS_OSDI_AT(inst_lim_q, 8u * num_nodes, 8u);
+  VAMS_OSDI_AT(inst_jac, 8u * num_jac, 8u);
+  VAMS_OSDI_AT(inst_jac_q, 8u * num_jac, 8u);
+  VAMS_OSDI_AT(inst_jac_ptr, (uint32_t)sizeof(double*) * num_jac, 8u);
+  VAMS_OSDI_AT(inst_react_ptr, (uint32_t)sizeof(double*) * num_jac, 8u);
+  VAMS_OSDI_AT(inst_t_eval, 8u, 8u);
+  VAMS_OSDI_AT(inst_bound, 8u, 8u);
+  VAMS_OSDI_AT(inst_node_mapping, 4u * num_nodes, 4u);
+  VAMS_OSDI_AT(inst_state_idx, 4u * (num_states ? num_states : 1u), 4u);
+  VAMS_OSDI_AT(inst_status, 4u, 4u);
+  VAMS_OSDI_AT(inst_collapsed, num_collapsible ? num_collapsible : 1u, 1u);
+#undef VAMS_OSDI_AT
   l.inst_size = (at + 15u) & ~15u;
   return l;
 }
+
+/* A limiting function the library asks the simulator for (OSDI_LIM_TABLE; UNCONFIRMED, U3:
+ * the layout of OpenVAF's OsdiLimFunction). The simulator fills func_ptr at load time. */
+typedef struct vams_osdi_lim_function {
+  char* name;
+  uint32_t num_args;
+  void* func_ptr;
+} vams_osdi_lim_function;
 
 /* One per module, generated. */
 typedef struct vams_osdi_module {

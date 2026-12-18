@@ -1,0 +1,20 @@
+//@ args: --run
+// Two instances of one module in series, overridden per instance: the flat module is
+// solved as one circuit, and each instance keeps its own parameter.
+//! bias V(p) = 1.0, V(n) = 0.0
+//! solve
+//! psweep total = 4k, 8k
+//! print none
+`include "disciplines.vams"
+module res(a, b);
+  inout a, b; electrical a, b;
+  parameter real r = 1k from (0:inf);
+  analog I(a, b) <+ V(a, b) / r;
+endmodule
+module divider(p, n);
+  inout p, n; electrical p, n, mid;
+  parameter real total = 4k;
+  res #(.r(total / 4)) upper(p, mid);
+  res #(.r(3 * total / 4)) lower(mid, n);
+  analog $strobe("total=%g upper.r=%g V(mid)=%g I(p)=%g", total, upper.r, V(mid), I(upper.a, upper.b));
+endmodule

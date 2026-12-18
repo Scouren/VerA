@@ -1,0 +1,24 @@
+//@ dump: flat
+// The flat module of a hierarchy (src/hier/flatten.cpp): child declarations renamed by
+// their path, port nets merged into the parent's, parameters with the expression of
+// their final value, generate blocks expanded, hierarchical names resolved.
+nature Voltage; units = "V"; access = V; abstol = 1u; endnature
+nature Current; units = "A"; access = I; abstol = 1p; endnature
+discipline electrical; potential Voltage; flow Current; enddiscipline
+module res(a, b);
+  inout a, b; electrical a, b;
+  parameter real r = 1k from (0:inf);
+  analog I(a, b) <+ V(a, b) / r;
+endmodule
+module top(p, n);
+  inout p, n; electrical p, n, mid;
+  parameter real total = 3k;
+  genvar i;
+  res #(.r(total / 3)) upper(p, mid);
+  generate
+    for (i = 0; i < 2; i = i + 1) begin : leg
+      res #(.r(total * (i + 1))) r(mid, n);
+    end
+  endgenerate
+  analog $strobe("upper.r=%g leg[1].r=%g V=%g", upper.r, leg[1].r.r, V(upper.b));
+endmodule

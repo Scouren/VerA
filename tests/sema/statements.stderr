@@ -65,8 +65,8 @@ error[VA0316]: unknown function `$bogus`
 error[VA0308]: type mismatch: expected a number, found a string
   --> tests/sema/statements.va:18:15
    |
-18 |     x = 1.0 + "text";                 //~ ERROR VA0308
-   |               ^^^^^^ this is not numeric
+18 |     x = 1.0 + $simparam$str("module"); //~ ERROR VA0308
+   |               ^^^^^^^^^^^^^^^^^^^^^^ this is not numeric
 
 error[VA0308]: type mismatch: expected an integer, found a real
   --> tests/sema/statements.va:19:9

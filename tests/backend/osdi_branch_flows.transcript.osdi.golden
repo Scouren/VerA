@@ -28,4 +28,5 @@ eval(flags 35023) returned 0
   d(I(c))/dV(I(c)): dI = 0
   d(ddt0)/dV(I(a,b)): dQ = 1
   d(ddt0)/dV(ddt0): dI = -1
-checks: 244 passed, 0 failed
+op-var held = 0
+checks: 246 passed, 0 failed

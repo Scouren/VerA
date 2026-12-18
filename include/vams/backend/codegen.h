@@ -118,6 +118,10 @@ struct ModelInput {
   // does not carry them; the descriptors do. May be null (then: no ports, real
   // parameters without ranges).
   const HModule* hir = nullptr;
+  // Per unknown of the analog part (nets, then branch flows), as the interpreter's device
+  // gives them: each unknown's absolute tolerance (its nature's abstol) and nodeset (NaN:
+  // none). Empty: 1e-6 for a potential, 1e-12 for a flow, no nodesets.
+  std::vector<double> abstol, nodeset;
   Symbol name() const { return analog ? analog->name : digital->name; }
 };
 
@@ -128,8 +132,11 @@ struct OsdiModel {
   std::string name;
   uint32_t numNodes = 0, numTerminals = 0, numEntries = 0, numResistEntries = 0, numReactEntries = 0;
   uint32_t numParams = 0;   // parameters of the module (the OSDI table has 2 * numParams + 1 records)
-  uint32_t numStates = 0;   // doubles of state (OsdiSimInfo prev_state / next_state)
+  uint32_t numStates = 0;   // doubles of state (OsdiSimInfo prev_state / next_state): the memory cells, then one per $limit
+  uint32_t numCollapsible = 0, numNoise = 0, numOpvars = 0;
+  uint32_t limitKinds = 0;  // bit k: a $limit asks for limiting function k (vams_lim_kind)
   uint32_t nodeMappingOffset = 0, jacobianPtrResistOffset = 0, stateIdxOffset = 0, collapsedOffset = 0, instanceSize = 0, modelSize = 0;
+  uint32_t boundStepOffset = 0xffffffffu;
 };
 
 struct ObjectCode {

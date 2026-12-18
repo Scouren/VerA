@@ -35,6 +35,7 @@ class AmirDevice final : public Device {
   const HModule& hir_;
   const AmirModule& amir_;
   AmirMachine machine_;
+  std::unique_ptr<AmirMachine> setup_;   // runs AmirModule::setup for bind
   std::string name_;
   std::vector<DeviceUnknown> unknowns_;
   std::vector<DeviceParam> params_;

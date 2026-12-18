@@ -112,6 +112,9 @@ void runPipeline(Compilation& c, ThreadPool* threads) {
     if (o.passes.verifyEach)
       if (auto ok = verifyAst(c.ast, c.tokens.size()); !ok) c.diags.report(DiagId::IrVerifyFailed).arg("the syntax tree").arg("parse").arg(ok.error());
     if (dumping("ast")) dumpAst(c.ast, c.tokens, c.sm, c.output);
+    // An analog hierarchy becomes one flat module per top-level instance (hier/flatten.h);
+    // `--dump=elab` shows the hierarchy itself.
+    if (!c.diags.hasErrors() && (wants(Stage::Items) || dumping("flat")) && !dumping("elab") && hier::needsFlattening(c)) hier::flatten(c);
   }
   // Later stages assume a well-formed tree: stop here if the source had syntax errors.
   if (!wants(Stage::Items) || c.diags.hasErrors()) return;
@@ -129,6 +132,7 @@ void runPipeline(Compilation& c, ThreadPool* threads) {
     StageTimer t(c, Stage::Sema);
     // Serial part: names and literals become ids, natures and disciplines are declared.
     resolveTokens(c.tokens, c.sm, c.strings, c.pool, c.tokenValues);
+    hier::applyTokenPatches(c.tokenPatches, c.tokenValues);
     SemaContext ctx{c.ast, c.tokens, c.sm, c.strings, c.pool, c.diags, c.language, c.tokenValues};
     analyzeGlobals(ctx, c.hir.globals);
     // Parallel part: one task per module. A task reads the shared tables and writes
@@ -257,6 +261,13 @@ void runPipeline(Compilation& c, ThreadPool* threads) {
       if (analog && (contributionCount(c.amir.modules[i]) != 0 || (o.emit == EmitKind::Executable && effects(c.amir.modules[i])))) in.analog = &c.amir.modules[i];
       if (digital && !c.dmir.modules[i].processes.empty()) in.digital = &c.dmir.modules[i];
       in.hir = &c.hir.modules[i];
+      if (in.analog) {   // the device contract's per-unknown tables, as the interpreter's device has them
+        AmirDevice device(c, i);
+        for (const DeviceUnknown& u : device.unknowns()) {
+          in.abstol.push_back(u.abstol);
+          in.nodeset.push_back(u.hasNodeset ? u.nodeset : std::nan(""));
+        }
+      }
       if (in.analog || in.digital) models.push_back(in);
     }
     if (kernelDump) {

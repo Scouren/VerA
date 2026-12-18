@@ -1,5 +1,7 @@
 #include "vams/sema/const_eval.h"
 
+#include "vams/base/int_semantics.h"
+
 #include <cmath>
 
 namespace vams {
@@ -49,11 +51,11 @@ struct Evaluator {
         Result x = eval(HExprId(m.a(e)));
         if (!x) return x;
         switch (op) {
-          case HOp::Neg: return x->type == Type::Integer ? ConstValue::integer(-x->i) : ConstValue::real(-x->r);
+          case HOp::Neg: return x->type == Type::Integer ? ConstValue::integer(wrapInt32(-x->i)) : ConstValue::real(-x->r);
           case HOp::LogNot: return ConstValue::integer(x->asReal() == 0.0);
           case HOp::BitNot: return ConstValue::integer(~x->i);
           case HOp::IntToReal: return ConstValue::real(x->asReal());
-          default: return ConstValue::integer(x->type == Type::Integer ? x->i : std::llround(x->r));
+          default: return ConstValue::integer(x->type == Type::Integer ? x->i : realToInt32(x->r));
         }
       }
       case HOp::Add:
@@ -81,18 +83,18 @@ struct Evaluator {
         bool ints = x->type == Type::Integer && y->type == Type::Integer;
         ConstValue out;
         switch (op) {
-          case HOp::Add: out = ints ? ConstValue::integer(x->i + y->i) : ConstValue::real(a + b); break;
-          case HOp::Sub: out = ints ? ConstValue::integer(x->i - y->i) : ConstValue::real(a - b); break;
-          case HOp::Mul: out = ints ? ConstValue::integer(x->i * y->i) : ConstValue::real(a * b); break;
+          case HOp::Add: out = ints ? ConstValue::integer(wrapInt32(x->i + y->i)) : ConstValue::real(a + b); break;
+          case HOp::Sub: out = ints ? ConstValue::integer(wrapInt32(x->i - y->i)) : ConstValue::real(a - b); break;
+          case HOp::Mul: out = ints ? ConstValue::integer(wrapInt32(static_cast<int64_t>(static_cast<uint64_t>(x->i) * static_cast<uint64_t>(y->i)))) : ConstValue::real(a * b); break;
           case HOp::Div:
             if (b == 0.0) return fail(ConstEvalError::DivByZero, e);
-            out = ints ? ConstValue::integer(x->i / y->i) : ConstValue::real(a / b);
+            out = ints ? ConstValue::integer(wrapInt32(x->i / y->i)) : ConstValue::real(a / b);
             break;
           case HOp::Mod:
             if (b == 0.0) return fail(ConstEvalError::DivByZero, e);
             out = ints ? ConstValue::integer(x->i % y->i) : ConstValue::real(std::fmod(a, b));
             break;
-          case HOp::Pow: out = ConstValue::real(std::pow(a, b)); break;
+          case HOp::Pow: out = ints ? ConstValue::integer(powInt32(x->i, y->i)) : ConstValue::real(std::pow(a, b)); break;
           case HOp::CmpLt: out = ConstValue::integer(a < b); break;
           case HOp::CmpLe: out = ConstValue::integer(a <= b); break;
           case HOp::CmpGt: out = ConstValue::integer(a > b); break;
@@ -124,7 +126,7 @@ struct Evaluator {
           args.push_back(a->asReal());
         }
         double v = evalBuiltinN(b, args);
-        return type == Type::Integer ? ConstValue::integer(static_cast<int64_t>(v)) : ConstValue::real(v);
+        return type == Type::Integer ? ConstValue::integer(wrapInt32(static_cast<int64_t>(v))) : ConstValue::real(v);
       }
       case HOp::Count_:
         break;
@@ -138,7 +140,7 @@ struct Evaluator {
 ConstValue convertConst(const ConstValue& v, Type to) {
   if (v.type == to || !v.isNumeric()) return v;
   if (to == Type::Real) return ConstValue::real(v.asReal());
-  if (to == Type::Integer) return ConstValue::integer(v.type == Type::Integer ? v.i : std::llround(v.r));
+  if (to == Type::Integer) return ConstValue::integer(v.type == Type::Integer ? v.i : realToInt32(v.r));
   return v;
 }
 

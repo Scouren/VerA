@@ -1,0 +1,173 @@
+/* The device contract's run-time library (libvamsdev.a, vams_device.c): the functions of
+ * vams_contract (vams_model.h) over a module's kernels and tables, written once in C.
+ *
+ * A host sees cards and instances as bytes it allocates (vams_model.card_size,
+ * instance_size). Their layout is computed here, by one function that the C library and
+ * the emitter (src/backend) both use, so the sizes in a descriptor and the offsets the
+ * library uses cannot disagree. EXTEND(contract): more per-instance data is a field of
+ * vams_dev_layout and a line in vams_dev_layout_of.
+ *
+ * The OSDI callbacks (vams_osdi.c) are a client of this library: an OSDI model blob holds
+ * a card, an instance blob an instance.
+ *
+ * Also here: the limiting functions of $limit (pnjlim, fetlim, limvds, limitlog), with the
+ * signature OSDI uses for the simulator's own (vams_dev_limit_fn).
+ */
+#ifndef VAMS_DEVICE_H
+#define VAMS_DEVICE_H
+#include <stdbool.h>
+#include <stddef.h>
+
+#include "vams_model.h"
+#include "vams_sim.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* The counts a layout depends on (all from the descriptor). */
+typedef struct vams_dev_counts {
+  uint32_t params, cache, state, limits, nodes, entries, noise, ac, flows, collapsible, op_sites, terminals, opvars;
+} vams_dev_counts;
+
+/* Byte offsets inside a card and an instance. */
+typedef struct vams_dev_layout {
+  uint32_t card_values; /* double[params]: given values, then (card_prepare) the values the model uses */
+  uint32_t card_text;   /* const char*[params] */
+  uint32_t card_given;  /* uint8_t[params] */
+  uint32_t card_out;      /* double[params]: after card_prepare, the values the model uses (dependent defaults evaluated) */
+  uint32_t card_out_text; /* const char*[params] */
+  uint32_t card_size;
+  uint32_t inst_row;       /* double[params]: P, as the kernels read it */
+  uint32_t inst_text;      /* const char*[params]: string parameters */
+  uint32_t inst_over;      /* double[params + 2]: instance overrides, then $mfactor, the temperature */
+  uint32_t inst_over_text; /* const char*[params] */
+  uint32_t inst_over_given;/* uint8_t[params + 2] */
+  uint32_t inst_given;     /* uint8_t[params]: given by the card or the instance ($param_given) */
+  uint32_t inst_cache;     /* double[cache] */
+  uint32_t inst_prev, inst_next;          /* double[state] */
+  uint32_t inst_lim_prev, inst_lim_next;  /* double[limits] */
+  uint32_t inst_lim_rhs, inst_lim_rhs_q;  /* double[nodes] */
+  uint32_t inst_res, inst_chg;            /* double[nodes]: scratch of update_state, const_jacobian */
+  uint32_t inst_jr, inst_jq;              /* double[entries] */
+  uint32_t inst_noise, inst_ac;           /* double[3 * noise], double[3 * ac] */
+  uint32_t inst_flow_mode;                /* uint8_t[flows] */
+  uint32_t inst_collapsed;                /* uint8_t[collapsible] */
+  uint32_t inst_ports;                    /* uint8_t[terminals] */
+  uint32_t inst_op_acc, inst_op_next;     /* vams_op_state[op_sites] */
+  uint32_t inst_opvars;                   /* double[opvars] at the last accepted point */
+  uint32_t inst_size;
+} vams_dev_layout;
+
+/* The fixed part of an instance; the arrays follow it. */
+typedef struct vams_dev_instance {
+  const vams_model* m;
+  const void* card;
+  vams_ctx* ctx;                 /* null unless the model needs the run-time library */
+  uint32_t ready;                /* instance_init succeeded */
+  uint32_t connected;
+  uint32_t latch;                /* VAMS_STATUS_* since the last status(clear) */
+  uint32_t last_status;          /* of the last eval */
+  uint32_t reject;               /* the last update_state asked to reject the step */
+  uint32_t has_accepted;
+  double temperature, mfactor;
+  double t_accepted, t_eval, retry_at, breakpoint, bound_step;
+  vams_step step;
+  vams_env env;
+} vams_dev_instance;
+
+typedef struct vams_dev_card {
+  const vams_model* m;
+  uint32_t prepared, reserved;
+  double host[VAMS_HOST_FIELDS];
+} vams_dev_card;
+
+static inline vams_dev_counts vams_dev_counts_of(const vams_model* m) {
+  vams_dev_counts c;
+  c.params = m->num_params;
+  c.cache = m->num_cache;
+  c.state = m->num_state;
+  c.limits = m->num_limits;
+  c.nodes = m->num_nodes;
+  c.entries = m->num_jac_entries;
+  c.noise = m->num_noise;
+  c.ac = m->num_ac;
+  c.flows = m->num_flows;
+  c.collapsible = m->num_collapsible;
+  c.op_sites = m->num_op_sites;
+  c.terminals = m->num_terminals;
+  c.opvars = m->num_opvars;
+  return c;
+}
+
+static inline vams_dev_layout vams_dev_layout_of(const vams_dev_counts* c) {
+  vams_dev_layout l;
+  uint32_t at = (uint32_t)((sizeof(vams_dev_card) + 15u) & ~(size_t)15u);
+#define VAMS_DEV_ARRAY(field, bytes) (l.field = at, at = (at + (uint32_t)(bytes) + 7u) & ~7u)
+  VAMS_DEV_ARRAY(card_values, 8u * c->params);
+  VAMS_DEV_ARRAY(card_text, sizeof(char*) * c->params);
+  VAMS_DEV_ARRAY(card_given, c->params);
+  VAMS_DEV_ARRAY(card_out, 8u * c->params);
+  VAMS_DEV_ARRAY(card_out_text, sizeof(char*) * c->params);
+  l.card_size = (at + 15u) & ~15u;
+  at = (uint32_t)((sizeof(vams_dev_instance) + 15u) & ~(size_t)15u);
+  VAMS_DEV_ARRAY(inst_row, 8u * c->params);
+  VAMS_DEV_ARRAY(inst_text, sizeof(char*) * c->params);
+  VAMS_DEV_ARRAY(inst_over, 8u * (c->params + 2u));
+  VAMS_DEV_ARRAY(inst_over_text, sizeof(char*) * c->params);
+  VAMS_DEV_ARRAY(inst_over_given, c->params + 2u);
+  VAMS_DEV_ARRAY(inst_given, c->params);
+  VAMS_DEV_ARRAY(inst_cache, 8u * c->cache);
+  VAMS_DEV_ARRAY(inst_prev, 8u * c->state);
+  VAMS_DEV_ARRAY(inst_next, 8u * c->state);
+  VAMS_DEV_ARRAY(inst_lim_prev, 8u * c->limits);
+  VAMS_DEV_ARRAY(inst_lim_next, 8u * c->limits);
+  VAMS_DEV_ARRAY(inst_lim_rhs, 8u * c->nodes);
+  VAMS_DEV_ARRAY(inst_lim_rhs_q, 8u * c->nodes);
+  VAMS_DEV_ARRAY(inst_res, 8u * c->nodes);
+  VAMS_DEV_ARRAY(inst_chg, 8u * c->nodes);
+  VAMS_DEV_ARRAY(inst_jr, 8u * c->entries);
+  VAMS_DEV_ARRAY(inst_jq, 8u * c->entries);
+  VAMS_DEV_ARRAY(inst_noise, 24u * c->noise);
+  VAMS_DEV_ARRAY(inst_ac, 24u * c->ac);
+  VAMS_DEV_ARRAY(inst_flow_mode, c->flows);
+  VAMS_DEV_ARRAY(inst_collapsed, c->collapsible);
+  VAMS_DEV_ARRAY(inst_ports, c->terminals);
+  VAMS_DEV_ARRAY(inst_op_acc, sizeof(vams_op_state) * c->op_sites);
+  VAMS_DEV_ARRAY(inst_op_next, sizeof(vams_op_state) * c->op_sites);
+  VAMS_DEV_ARRAY(inst_opvars, 8u * c->opvars);
+#undef VAMS_DEV_ARRAY
+  l.inst_size = (at + 15u) & ~15u;
+  return l;
+}
+
+/* The contract's functions, one table for every model (vams_model.contract points here). */
+extern const vams_contract vams_dev_contract;
+
+/* The kernels' entry for $limit (cfg_kernel.cpp): the value `access` limited at site
+ * `site` as env says (lim_flags, lim_prev, lim_fns), recorded in env->lim_next. `kind` is
+ * vams_lim_kind; args are the arguments after the access. */
+double vams_dev_limit(vams_env* env, uint32_t site, uint32_t kind, double access, const double* args, uint32_t nargs);
+
+/* What the kernels call for the language's own arithmetic. */
+double vams_dev_pow_int32(double x, double y);
+int vams_dev_strcmp(const char* a, uint64_t la, const char* b, uint64_t lb);
+
+/* The environment a kernel that needs one uses when it is called with env == NULL. */
+vams_env* vams_dev_scratch_env(uint32_t num_op_sites);
+
+/* The OSDI signature of a limiting function (ngspice's osdi_pnjlim etc.; UNCONFIRMED, U3):
+ * init: return the seed; *check set when the value was changed. */
+typedef double vams_dev_pnjlim_fn(bool init, bool* check, double vnew, double vold, double vt, double vcrit);
+typedef double vams_dev_fetlim_fn(bool init, bool* check, double vnew, double vold, double vto);
+typedef double vams_dev_limvds_fn(bool init, bool* check, double vnew, double vold);
+typedef double vams_dev_limitlog_fn(bool init, bool* check, double vnew, double vold, double lim_tol);
+vams_dev_pnjlim_fn vams_dev_pnjlim;
+vams_dev_fetlim_fn vams_dev_fetlim;
+vams_dev_limvds_fn vams_dev_limvds;
+vams_dev_limitlog_fn vams_dev_limitlog;
+
+#ifdef __cplusplus
+}
+#endif
+#endif

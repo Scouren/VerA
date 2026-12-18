@@ -1,0 +1,36 @@
+//@ check: osdi
+//@ revisions: point series mfactor describe limit
+//@[point] eval: a=0.7 c=0.1 ai=0.68 I(a,ai)=1e-3 cj=1e-12
+//@[series] eval: a=0.7 c=0.1 ai=0.6 I(a,ai)=-2e-3 rs=25 cj=2e-12 inst.$mfactor=2
+//@[mfactor] eval: a=0.7 c=0 ai=0.65 I(a,ai)=0 cj=1e-12 inst.$mfactor=3
+//@[describe] run: --describe
+//@[limit] run: a=0.9 ai=0.9 cj=1e-12 --limit 3 --noise 1000
+// A module that needs the run-time library ($limit, noise, an AC stimulus, a series
+// resistance the card can turn into a short) as an OSDI device, a client of the device
+// contract: the junction charge is a node charge (the ddt is linear, so no implicit
+// unknown), $limit asks the simulator's pnjlim through OSDI_LIM_TABLE and keeps its last
+// value in the simulator's state vector, the noise sources and the collapsible pairs are
+// OSDI tables.
+`include "disciplines.vams"
+`include "constants.vams"
+module vdiode(a, c);
+  inout a, c;
+  electrical a, c, ai;
+  parameter real is = 1e-14 from (0:inf);
+  parameter real n = 1 from (0:inf);
+  parameter real cj = 0 from [0:inf);
+  parameter real rs = 0 from [0:inf);
+  real vd, id, vte, vcrit;
+  analog begin
+    vte = n * $vt;
+    vcrit = vte * ln(vte / (`M_SQRT2 * is));
+    vd = $limit(V(ai, c), "pnjlim", vte, vcrit);
+    id = is * (exp(vd / vte) - 1);
+    I(ai, c) <+ id;
+    I(ai, c) <+ ddt(cj * V(ai, c));
+    I(ai, c) <+ white_noise(2 * `P_Q * id, "shot");
+    I(ai, c) <+ flicker_noise(1e-20 * id, 1.0, "flicker");
+    if (rs > 0) I(a, ai) <+ V(a, ai) / rs; else V(a, ai) <+ 0;
+    I(a, c) <+ ac_stim("ac", 1.0, 0.5);
+  end
+endmodule

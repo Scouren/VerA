@@ -153,6 +153,18 @@ add_library(vamsosdi STATIC runtime/vams_osdi.c)
 set_target_properties(vamsosdi PROPERTIES C_STANDARD 11 ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR} POSITION_INDEPENDENT_CODE ON C_VISIBILITY_PRESET hidden)
 add_dependencies(vams vamsosdi)
 
+# --- the device contract (runtime/vams_device.c), linked into every library and program -----
+add_library(vamsdev STATIC runtime/vams_device.c)
+target_include_directories(vamsdev PRIVATE runtime)
+set_target_properties(vamsdev PROPERTIES C_STANDARD 11 ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR} POSITION_INDEPENDENT_CODE ON C_VISIBILITY_PRESET hidden)
+target_compile_definitions(vamsdev PRIVATE _POSIX_C_SOURCE=200809L)
+add_dependencies(vams vamsdev)
+# --- a C host of the device contract: loads a shared library and drives every concept (tests)
+add_executable(vamsc-contract-host tests/host/contract_host.c)
+set_target_properties(vamsc-contract-host PROPERTIES C_STANDARD 11)
+target_compile_definitions(vamsc-contract-host PRIVATE _POSIX_C_SOURCE=200809L)
+target_link_libraries(vamsc-contract-host PRIVATE ${CMAKE_DL_LIBS} m)
+
 # --- a minimal OSDI host: loads a .osdi and drives it the way a simulator does (tests) -------
 add_executable(vamsc-osdi-host tests/host/osdi_host.c)
 set_target_properties(vamsc-osdi-host PROPERTIES C_STANDARD 11)
@@ -175,6 +187,9 @@ file(GLOB UNITTEST_SOURCES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/unittests/*.cpp
 if(UNITTEST_SOURCES)
   add_executable(vamsc-unittests ${UNITTEST_SOURCES})
   target_link_libraries(vamsc-unittests PRIVATE vams)
+  # the device-contract tests build libraries and drive them with the C host
+  add_dependencies(vamsc-unittests vamsc-contract-host vamsdev vamsosdi vamsrt vamssim vamstb)
+  target_compile_definitions(vamsc-unittests PRIVATE VAMS_CONTRACT_HOST="${CMAKE_BINARY_DIR}/vamsc-contract-host" VAMS_OSDI_HOST="${CMAKE_BINARY_DIR}/vamsc-osdi-host")
 endif()
 
 # Fuzzing: the same entry point is built twice. `vamsc-fuzz-smoke` drives it with a

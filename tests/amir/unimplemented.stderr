@@ -1,8 +1,8 @@
 error[VA0902]: `ddx` with respect to a flow that is not an unknown of the system is not implemented yet
- --> tests/amir/unimplemented.va:8:26
+ --> tests/amir/unimplemented.va:9:19
   |
-8 |     I(a, b) <+ V(a, b) + ddx(V(a, b), I(a, b));          //~ ERROR VA0902
-  |                          ^^^^^^^^^^^^^^^^^^^ the analog lowering cannot translate this yet
+9 |     $strobe("%g", ddx(V(a, b), I(a, b)));                //~ ERROR VA0902
+  |                   ^^^^^^^^^^^^^^^^^^^ the analog lowering cannot translate this yet
   |
   = note: see README.md, "Where to change what"
 

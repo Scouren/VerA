@@ -173,7 +173,32 @@ struct NodeTable {
   bool constResist = true, constReact = true;
   std::vector<AmirModule::FlowBranch> flowBranches;
   uint32_t size() const { return nets + flows + implicit; }
+  // The device contract's tables (runtime/vams_model.h, ABI 5); CFG kernels only.
+  struct Limit {
+    std::string function;
+    uint32_t kind = 255, nargs = 0;   // vams_lim_kind
+  };
+  struct Source {                     // a noise or AC source: a call and the branch it reaches
+    std::string name;                 // noise: the label; AC: the analysis name
+    uint32_t pos = kNone32, neg = kNone32;   // nodes; kNone32 = ground
+    uint32_t kind = 0, site = 0;      // VAMS_NOISE_*; which call (its index among the calls of its kind)
+  };
+  struct Collapsible {
+    uint32_t node = 0, into = kNone32, flow = 0;
+  };
+  std::vector<Limit> limits;
+  std::vector<Source> noise, ac;
+  std::vector<Collapsible> collapsible;
+  std::vector<uint32_t> stringCells;  // per string memory variable: its first length cell in the node form's state
 };
+// The op-vars of the device contract: the variables the compiled model keeps in its node
+// form's state (scalar numbers), in memory order. The descriptor and OSDI use this list.
+inline std::vector<const AmirModule::MemoryVar*> opvarsOf(const AmirModule& m, const NodeTable& t) {
+  std::vector<const AmirModule::MemoryVar*> out;
+  for (const AmirModule::MemoryVar& mv : m.memory)
+    if (mv.count == 1 && mv.type != Type::String && mv.first < t.state) out.push_back(&mv);
+  return out;
+}
 // The planned node form of `k` as a table.
 NodeTable nodeTableOf(const KernelPlan& k, const StringInterner& strings);
 // --dump=kernel: the node table, entries and binding times.
@@ -183,7 +208,8 @@ std::string describeNodeTable(const NodeTable& t);
 // and the callbacks, emitted into the module's codegen unit next to the kernels they
 // call. Returns what compileOsdiRegistry needs for the descriptor, or what is missing.
 std::expected<OsdiModel, std::string> emitOsdiModel(Unit& x, const std::string& name, const StringInterner& strings, const AmirModule& m,
-                                                    const NodeTable& nodes, uint32_t numCache, const HModule* hir, LLVMValueRef vamsModel);
+                                                    const NodeTable& nodes, uint32_t cardSize, uint32_t instanceSize, bool needsEnv, const HModule* hir,
+                                                    LLVMValueRef vamsModel);
 
 // ---- kernels compiled from the control-flow graph (cfg_kernel.cpp) -------------------------------
 struct CfgNodeKernels {
@@ -191,9 +217,15 @@ struct CfgNodeKernels {
   LLVMValueRef nodes = nullptr, resist = nullptr, batch = nullptr;
 };
 // <name>_eval_nodes, _eval_nodes_resist and (if `batch`) _eval_nodes_batch.
-std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const AmirModule& m, const StringInterner& strings, const std::string& name, bool batch);
+// textDefaults: per parameter, a string parameter's default text.
+std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const AmirModule& m, const StringInterner& strings, const std::string& name, bool batch,
+                                                              const std::vector<std::string>& textDefaults);
 // <name>_eval_point: one evaluation with the interpreter's meaning.
-std::expected<LLVMValueRef, std::string> emitCfgPointKernel(Unit& x, const AmirModule& m, const std::string& name);
+std::expected<LLVMValueRef, std::string> emitCfgPointKernel(Unit& x, const AmirModule& m, const std::string& name, const std::vector<std::string>& textDefaults);
+// <name>_param_setup(in, in_text, given, P, text, refused): the module's parameter set-up
+// code (AmirModule::setup) compiled: the card's values in, every parameter out (dependent
+// defaults evaluated), refused[i] = 1 for a value outside its range.
+std::expected<LLVMValueRef, std::string> emitCfgSetupKernel(Unit& x, const AmirModule& setup, const std::string& name);
 uint32_t cfgPointState(const AmirModule& m);   // doubles of state eval_point keeps
 std::string describeCfgNodeForm(const AmirModule& m, const StringInterner& strings);
 

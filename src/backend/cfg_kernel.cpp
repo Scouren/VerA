@@ -44,17 +44,17 @@
 // "a point was accepted since the reset".
 //
 // Exactness. Values: as the interpreter computes them (evalArith, evalBuiltin,
-// builtinPartials, operation for operation). Derivatives: the interpreter multiplies by
-// every tangent, a zero one included (0 * inf is NaN); so does the kernel, for every
-// unknown in the value's dependence set. Outside that set a tangent is a structural zero
-// and nothing is emitted: where the interpreter has NaN from `inf * 0` there, the kernel
-// has 0. No `contract` flag (no fused multiply-add) unless --fast-math.
+// builtinPartials, operation for operation). Derivatives: a zero tangent stays zero
+// whatever the slope (the interpreter's rule; `scaled`), so an infinite or NaN slope
+// never reaches a column the value does not depend on. No `contract` flag (no fused multiply-add) unless --fast-math.
 //
 // EXTEND(amir-op): a new op needs its dependence rule in CfgDeps::rule and its case in
 // CfgFn::inst, both mirroring the interpreter.
 #include <algorithm>
 #include <cmath>
 #include <map>
+#include <numbers>
+#include <optional>
 
 #include <cstddef>
 #include <cstdio>
@@ -97,6 +97,7 @@ bool cfgCallN(Builtin b) {
 // ... and which of those need the run-time library.
 bool callNNeedsEnv(Builtin b) {
   switch (b) {
+    case Builtin::Mfactor:
     case Builtin::AcStim:
     case Builtin::WhiteNoise:
     case Builtin::FlickerNoise:
@@ -145,13 +146,12 @@ std::string cfgKernelGap(const AmirModule& m, bool skipSysTasks) {
       case AOp::Store:
         if (m.memory[inst.a].type == Type::String) return "a string variable that keeps its value from one point to the next";
         break;
-      case AOp::Param:
-        if (inst.type == Type::String) return "a string parameter";
-        break;
+
       default:
         // Strings are compiled as (pointer, length) values where they come from a
         // constant or the run-time library and go to it, are chosen or compared.
-        if (inst.type == Type::String && op != AOp::Const && op != AOp::Arg && op != AOp::Select && op != AOp::Phi) return "a string value computed by `" + std::string(kAmirOps[inst.op].mnemonic) + "`";
+        if (inst.type == Type::String && op != AOp::Const && op != AOp::Arg && op != AOp::Select && op != AOp::Phi && op != AOp::Param && op != AOp::ParamIn)
+          return "a string value computed by `" + std::string(kAmirOps[inst.op].mnemonic) + "`";
         break;
     }
   }
@@ -161,6 +161,9 @@ std::string cfgKernelGap(const AmirModule& m, bool skipSysTasks) {
 bool cfgNeedsEnv(const AmirModule& m, bool skipSysTasks) {
   for (const ir::Inst& inst : m.body.insts) {
     switch (static_cast<AOp>(inst.op)) {
+      case AOp::Param:   // a string parameter's text comes from vams_env.param_text
+        if (inst.type == Type::String) return true;
+        break;
       case AOp::SysTask:
         if (!skipSysTasks) return true;
         break;
@@ -201,6 +204,62 @@ uint32_t findBranch(const std::vector<std::pair<uint32_t, uint32_t>>& list, uint
   return kNone32;
 }
 
+// Collapsing (VerA's three kinds reduce to one here): a branch whose flow is an unknown and
+// whose only potential contributions are the constant 0, contributed under conditions the
+// card decides (parameters, temperature, given flags), is a short whenever the card makes
+// it a potential source; its two nodes can then be merged and its flow is 0.
+struct CardOnly {
+  const AmirModule& m;
+  std::vector<int8_t> memo;   // -1 unknown, 0 no, 1 yes
+  explicit CardOnly(const AmirModule& module) : m(module), memo(module.body.insts.size(), -1) {}
+  bool operator()(uint32_t i) {
+    if (i == kNone32 || i >= memo.size()) return false;
+    if (memo[i] >= 0) return memo[i] != 0;
+    memo[i] = 0;   // a cycle (through a phi) is not card-only
+    const ir::Inst& in = m.body.insts[i];
+    bool ok = false;
+    switch (static_cast<AOp>(in.op)) {
+      case AOp::Const:
+      case AOp::Param: ok = true; break;
+      case AOp::SysQuery: ok = static_cast<Builtin>(in.a) == Builtin::Temperature || static_cast<Builtin>(in.a) == Builtin::Vt; break;
+      case AOp::Neg:
+      case AOp::IntToReal:
+      case AOp::RealToInt:
+      case AOp::LogNot:
+      case AOp::BitNot: ok = (*this)(in.a); break;
+      case AOp::Add:
+      case AOp::Sub:
+      case AOp::Mul:
+      case AOp::Div:
+      case AOp::Mod:
+      case AOp::Pow:
+      case AOp::CmpLt:
+      case AOp::CmpLe:
+      case AOp::CmpGt:
+      case AOp::CmpGe:
+      case AOp::CmpEq:
+      case AOp::CmpNe:
+      case AOp::LogAnd:
+      case AOp::LogOr:
+      case AOp::BitAnd:
+      case AOp::BitOr:
+      case AOp::BitXor: ok = (*this)(in.a) && (*this)(in.b); break;
+      case AOp::Select: ok = (*this)(in.a) && (*this)(in.b) && (*this)(in.c); break;
+      case AOp::Call: ok = (*this)(in.b) && (in.c == kNone32 || (*this)(in.c)); break;
+      case AOp::Arg: ok = in.a == kNone32 || (*this)(in.a); break;
+      case AOp::CallN: {
+        Builtin b = static_cast<Builtin>(in.a);
+        if (!isPureMath(b) && b != Builtin::ParamGiven && b != Builtin::PortConnected && b != Builtin::Vt && b != Builtin::Temperature) break;
+        ok = true;
+        for (uint32_t c = in.b; c != kNone32 && ok; c = m.body.insts[c].b) ok = (*this)(c);
+        break;
+      }
+      default: break;
+    }
+    memo[i] = ok ? 1 : 0;
+    return ok;
+  }
+};
 // ---- which unknowns each value can depend on ---------------------------------------------------
 struct CfgDeps {
   bool nodes = false;                  // node form: a ddt reads its implicit unknown
@@ -212,21 +271,133 @@ struct CfgDeps {
   std::vector<Set> probeDep;           // per probe: what the contributions to the branch depend on
   std::vector<Set> branchDep;          // per flow unknown: what its branch equation's contributions depend on
   std::vector<Set> chargeDep;          // per implicit unknown: what the quantity under the ddt depends on
+  // Auxiliary columns (node form only), after the unknowns: one per $limit call, noise
+  // source call and ac_stim call. A value's tangent along such a column is its
+  // derivative with respect to that call's result, so a row's tangent along it says how
+  // the call enters the row: dRES/dlim for the limiting right-hand side, the transfer of a
+  // noise or AC source. They never enter the Jacobian.
+  enum class Aux : uint8_t { Limit, Noise, Ac };
+  struct AuxCol {
+    Aux kind;
+    uint32_t inst, index;   // the call; its number among the calls of its kind
+  };
+  std::vector<AuxCol> aux;             // column unknowns + k
+  std::vector<uint32_t> auxOf;         // per instruction: its aux column, or kNone32
+  uint32_t numLimits = 0, numNoise = 0, numAc = 0;
+  bool isAux(uint32_t u) const { return u >= unknowns; }
+  // Linear ddt (node form): a ddt site whose every use is linear and ends in flow
+  // contributions to branches without a flow unknown is no unknown: its quantity is a
+  // charge of the nets it is contributed to (value = R + sum of k_s * ddt(x_s), each k_s
+  // decided by the card), as the planned kernels do it. The other sites keep an implicit
+  // unknown.
+  std::vector<uint8_t> folded;         // per state slot
+  std::vector<uint8_t> lin;            // per instruction: carries folded ddt values linearly
+  std::vector<Set> qdep;               // per instruction: what its charge depends on
+
+  void classifyDdt(const AmirModule& m) {
+    const auto& insts = m.body.insts;
+    const uint32_t n = static_cast<uint32_t>(insts.size());
+    folded.assign(m.numStates, 0);
+    lin.assign(n, 0);
+    qdep.assign(n, {});
+    if (!nodes) return;
+    std::vector<uint8_t> bad(m.numStates, 0);
+    CardOnly cardOnly(m);
+    for (bool changed = true; changed;) {
+      changed = false;
+      std::vector<uint8_t> carries(n, 0);
+      std::vector<std::vector<uint32_t>> sites(n);
+      std::fill(lin.begin(), lin.end(), 0);
+      auto spoil = [&](uint32_t v) {   // value v is used where a charge cannot follow it
+        if (v == kNone32 || v >= n) return;
+        for (uint32_t s : sites[v])
+          if (!bad[s]) bad[s] = 1, changed = true;
+      };
+      auto carry = [&](uint32_t i, std::initializer_list<uint32_t> from) {
+        for (uint32_t v : from)
+          if (v != kNone32 && v < n)
+            for (uint32_t s : sites[v])
+              if (!std::ranges::contains(sites[i], s)) sites[i].push_back(s);
+        carries[i] = !sites[i].empty();
+      };
+      auto has = [&](uint32_t v) { return v != kNone32 && v < n && carries[v]; };
+      auto linear = [&](uint32_t v) { return !has(v) || lin[v]; };
+      for (uint32_t i = 0; i < n; ++i) {
+        const ir::Inst& in = insts[i];
+        const ir::OpInfo& oi = kAmirOps[in.op];
+        AOp op = static_cast<AOp>(in.op);
+        auto isValue = [](ir::Operand k) { return k == ir::Operand::V || k == ir::Operand::O; };
+        std::vector<uint32_t> operands;
+        if (isValue(oi.a)) operands.push_back(in.a);
+        if (isValue(oi.b)) operands.push_back(in.b);
+        if (isValue(oi.c)) operands.push_back(in.c);
+        if (op == AOp::Ddt) {
+          spoil(in.a);   // ddt of a ddt
+          if (in.b < bad.size() && !bad[in.b]) sites[i] = {in.b}, carries[i] = 1, lin[i] = 1;
+          continue;
+        }
+        bool any = false;
+        for (uint32_t v : operands) any = any || has(v);
+        if (!any) continue;
+        bool ok = false;
+        switch (op) {
+          case AOp::Add:
+          case AOp::Sub: ok = in.type == Type::Real && linear(in.a) && linear(in.b); break;
+          case AOp::Neg: ok = in.type == Type::Real && linear(in.a); break;
+          case AOp::Mul: ok = in.type == Type::Real && ((has(in.a) && lin[in.a] && !has(in.b) && cardOnly(in.b)) || (has(in.b) && lin[in.b] && !has(in.a) && cardOnly(in.a))); break;
+          case AOp::Div: ok = in.type == Type::Real && has(in.a) && lin[in.a] && !has(in.b) && cardOnly(in.b); break;
+          case AOp::Select: ok = !has(in.a) && linear(in.b) && linear(in.c); break;
+          case AOp::ContribFlow: {
+            bool reversed = false;
+            // not into a branch whose flow is an unknown or is read (a probe sees the current itself)
+            ok = lin[in.c] && findBranch(flowList, in.a, in.b, &reversed) == kNone32 && findBranch(probes, in.a, in.b, &reversed) == kNone32;
+            if (!ok) spoil(in.c);
+            continue;
+          }
+          default: break;
+        }
+        if (ok) {
+          carry(i, {in.a, in.b, in.c});
+          lin[i] = 1;
+        } else {
+          for (uint32_t v : operands) spoil(v);
+        }
+      }
+    }
+    for (const ir::Inst& in : insts)
+      if (static_cast<AOp>(in.op) == AOp::Ddt && in.b < folded.size()) folded[in.b] = 1;
+    for (uint32_t s = 0; s < bad.size(); ++s)
+      if (bad[s]) folded[s] = 0;
+  }
+  const AuxCol& auxCol(uint32_t u) const { return aux[u - unknowns]; }
 
   CfgDeps(const AmirModule& m, bool nodeForm) : nodes(nodeForm) {
     const auto& insts = m.body.insts;
     nets = static_cast<uint32_t>(m.nets.size());
     flows = static_cast<uint32_t>(m.flows.size());
     for (const AmirModule::FlowBranch& f : m.flows) flowList.emplace_back(f.pos, f.neg);
-    implicitOf.assign(m.numStates, kNone32);
-    if (nodes)
-      for (const ir::Inst& in : insts)
-        if (static_cast<AOp>(in.op) == AOp::Ddt && in.b < implicitOf.size() && implicitOf[in.b] == kNone32) implicitOf[in.b] = implicit++;
-    unknowns = nets + flows + implicit;
     for (const ir::Inst& in : insts)   // the probed branches, in the interpreter's order
       if (static_cast<AOp>(in.op) == AOp::FlowProbe) {
         bool reversed = false;
         if (findBranch(probes, in.a, in.b, &reversed) == kNone32) probes.emplace_back(in.a, in.b);
+      }
+    implicitOf.assign(m.numStates, kNone32);
+    classifyDdt(m);
+    if (nodes)
+      for (const ir::Inst& in : insts)
+        if (static_cast<AOp>(in.op) == AOp::Ddt && in.b < implicitOf.size() && implicitOf[in.b] == kNone32 && !folded[in.b]) implicitOf[in.b] = implicit++;
+    unknowns = nets + flows + implicit;
+    auxOf.assign(insts.size(), kNone32);
+    if (nodes)
+      for (uint32_t i = 0; i < insts.size(); ++i) {
+        const ir::Inst& in = insts[i];
+        Builtin b = static_cast<Builtin>(in.a);
+        AOp op = static_cast<AOp>(in.op);
+        if (op == AOp::CallOp && b == Builtin::Limit) aux.push_back({Aux::Limit, i, numLimits++});
+        else if (op == AOp::CallN && (b == Builtin::WhiteNoise || b == Builtin::FlickerNoise)) aux.push_back({Aux::Noise, i, numNoise++});
+        else if (op == AOp::CallN && b == Builtin::AcStim) aux.push_back({Aux::Ac, i, numAc++});
+        else continue;
+        auxOf[i] = unknowns + static_cast<uint32_t>(aux.size() - 1);
       }
     dep.assign(insts.size(), {});
     memDep.assign(m.memory.size(), {});
@@ -248,6 +419,14 @@ struct CfgDeps {
 
   bool rule(const AmirModule& m, uint32_t i) {
     const ir::Inst& in = m.body.insts[i];
+    bool linChanged = false;
+    if (nodes && lin[i] && static_cast<AOp>(in.op) != AOp::Ddt)   // the charge of a linear combination: its terms'
+      for (uint32_t v : {in.a, in.b, in.c})
+        if (v != kNone32 && v < qdep.size() && v != i) linChanged |= unite(qdep[i], qdep[v]);   // Add, Sub, Neg, Mul, Div, Select: value operands
+    return ruleValue(m, i) || linChanged;
+  }
+  bool ruleValue(const AmirModule& m, uint32_t i) {
+    const ir::Inst& in = m.body.insts[i];
     const bool real = in.type == Type::Real;
     Set& d = dep[i];
     auto from = [&](uint32_t v) { return v != kNone32 && v < dep.size() ? unite(d, dep[v]) : false; };
@@ -265,6 +444,7 @@ struct CfgDeps {
         return unite(d, s);
       }
       case AOp::Ddt:
+        if (nodes && in.b < folded.size() && folded[in.b]) return unite(qdep[i], dep[in.a]);   // reads as 0; its quantity is a charge
         if (nodes) {
           bool changed = false;
           uint32_t k = in.b < implicitOf.size() ? implicitOf[in.b] : kNone32;
@@ -299,12 +479,20 @@ struct CfgDeps {
           return b || c;
         }
       case AOp::CallN: {
+        if (auxOf[i] != kNone32) return unite(d, Set{auxOf[i]});   // a small-signal source: 0, with a unit tangent along its column
+        if (static_cast<Builtin>(in.a) == Builtin::AcStim)        // point form: mag cos(phase), along mag
+          return in.b != kNone32 && m.body.insts[in.b].b != kNone32 ? from(m.body.insts[in.b].b) : false;
         if (!real || !isPureMath(static_cast<Builtin>(in.a))) return false;
         bool changed = false;
         for (uint32_t c = in.b; c != kNone32; c = m.body.insts[c].b) changed |= from(c);
         return changed;
       }
       case AOp::CallOp: {   // an operator: sum of partials times the arguments' tangents
+        if (auxOf[i] != kNone32) {   // $limit in the node form: the access, and its own column
+          bool changed = unite(d, Set{auxOf[i]});
+          if (in.b != kNone32) changed |= from(in.b);
+          return changed;
+        }
         if (!runtimeOp(static_cast<Builtin>(in.a)).fn) return false;
         bool changed = false;
         for (uint32_t c = in.b; c != kNone32; c = m.body.insts[c].b) changed |= from(c);
@@ -351,12 +539,97 @@ struct CfgDeps {
       case AOp::JacResist:
       case AOp::JacReact:
       case AOp::SysTask:
+      case AOp::ParamIn:      // set-up code only (AmirModule::setup), never in a main body
+      case AOp::ParamSet:
+      case AOp::ParamCheck:
       case AOp::Count_:
       case AOp::None_: return false;
     }
     return false;
   }
 };
+
+// The cells of a call's argument chain, in source order.
+std::vector<uint32_t> argCellsOf(const AmirModule& m, const ir::Inst& in) {
+  std::vector<uint32_t> cells;
+  for (uint32_t cell = in.b; cell != kNone32 && cell < m.body.insts.size(); cell = m.body.insts[cell].b) cells.push_back(cell);
+  return cells;
+}
+// The text of an argument cell that is a string constant, or nullopt.
+std::optional<std::string> constantText(const AmirModule& m, uint32_t cell) {
+  const ir::Inst& a = m.body.insts[cell];
+  if (a.a == kNone32) return std::nullopt;
+  const ir::Inst& v = m.body.insts[a.a];
+  if (static_cast<AOp>(v.op) != AOp::Const || v.type != Type::String) return std::nullopt;
+  size_t k = static_cast<size_t>(m.consts[v.a]);
+  return k < m.strings.size() ? std::optional<std::string>(m.strings[k]) : std::nullopt;
+}
+uint32_t limitKind(std::string_view f) {
+  if (f == "pnjlim") return VAMS_LIM_PNJLIM;
+  if (f == "fetlim") return VAMS_LIM_FETLIM;
+  if (f == "limvds") return VAMS_LIM_LIMVDS;
+  if (f == "limitlog") return VAMS_LIM_LIMITLOG;
+  return VAMS_LIM_NONE;
+}
+
+// The branch a contribution reaches, as the rows of a source: a flow contribution to a
+// branch without a flow unknown: (pos, neg); a contribution to a branch whose flow is
+// unknown k: (nets + k, ground), its branch equation.
+std::pair<uint32_t, uint32_t> sourceRows(const CfgDeps& D, const ir::Inst& in) {
+  bool reversed = false;
+  if (uint32_t k = D.flowOf(in.a, in.b, &reversed); k != kNone32) return {D.nets + k, kNone32};
+  return {in.a, in.b};
+}
+// The source of call `site` (of a kind) on rows (pos, neg), either orientation.
+uint32_t findSource(const std::vector<NodeTable::Source>& list, uint32_t site, uint32_t pos, uint32_t neg, bool* reversed) {
+  for (uint32_t k = 0; k < list.size(); ++k) {
+    if (list[k].site != site) continue;
+    if (list[k].pos == pos && list[k].neg == neg) return *reversed = false, k;
+    if (list[k].pos == neg && list[k].neg == pos) return *reversed = true, k;
+  }
+  return kNone32;
+}
+
+// For every block, the conditional branches it is (transitively) control dependent on.
+std::vector<std::vector<uint32_t>> controllingBranches(const ir::Body& body) {
+  const uint32_t nb = static_cast<uint32_t>(body.blocks.size());
+  std::vector<std::vector<uint32_t>> succ(nb);
+  for (uint32_t k = 0; k < nb; ++k)
+    for (uint32_t p : body.blocks[k].pred)
+      if (p != kNone32 && p < nb && !std::ranges::contains(succ[p], k)) succ[p].push_back(k);
+  // pdom[k][j]: block j postdominates block k (exits: blocks without successors)
+  std::vector<std::vector<uint8_t>> pdom(nb, std::vector<uint8_t>(nb, 1));
+  for (uint32_t k = 0; k < nb; ++k)
+    if (succ[k].empty()) pdom[k].assign(nb, 0), pdom[k][k] = 1;
+  for (bool changed = true; changed;) {
+    changed = false;
+    for (uint32_t k = nb; k-- > 0;) {
+      if (succ[k].empty()) continue;
+      std::vector<uint8_t> d(nb, 1);
+      for (uint32_t s : succ[k])
+        for (uint32_t j = 0; j < nb; ++j) d[j] = d[j] && pdom[s][j];
+      d[k] = 1;
+      if (d != pdom[k]) pdom[k] = std::move(d), changed = true;
+    }
+  }
+  std::vector<std::vector<uint32_t>> on(nb);
+  for (uint32_t a = 0; a < nb; ++a) {
+    if (succ[a].size() < 2) continue;
+    for (uint32_t blk = 0; blk < nb; ++blk) {
+      bool dependent = false;
+      for (uint32_t s : succ[a]) dependent = dependent || pdom[s][blk];
+      if (dependent && !(pdom[a][blk] && blk != a)) on[blk].push_back(a);
+    }
+  }
+  for (bool changed = true; changed;) {   // transitively
+    changed = false;
+    for (uint32_t blk = 0; blk < nb; ++blk)
+      for (size_t i = 0; i < on[blk].size(); ++i)
+        for (uint32_t a : std::vector<uint32_t>(on[on[blk][i]]))
+          if (!std::ranges::contains(on[blk], a)) on[blk].push_back(a), changed = true;
+  }
+  return on;
+}
 
 // The node table of the CFG node form: nets, flows, implicit unknowns; the pattern.
 NodeTable cfgNodeTable(const AmirModule& m, const CfgDeps& D, const StringInterner& strings) {
@@ -397,7 +670,16 @@ NodeTable cfgNodeTable(const AmirModule& m, const CfgDeps& D, const StringIntern
     for (uint32_t node : {in.a, in.b}) {
       if (node == kNone32 || node >= D.nets) continue;
       t.resist[node] = 1;
-      for (uint32_t u : D.dep[in.c]) resist(node, u, BindingTime::Bias);
+      for (uint32_t u : D.dep[in.c])
+        if (!D.isAux(u)) resist(node, u, BindingTime::Bias);
+      if (!D.lin[in.c]) continue;
+      t.react[node] = 1;   // a folded ddt: a charge of the node
+      for (uint32_t u : D.qdep[in.c])
+        if (!D.isAux(u)) {
+          NodeForm::Entry& e = entry(node, u);
+          e.react = true;
+          e.reactTime = BindingTime::Bias;
+        }
     }
   }
   for (uint32_t k = 0; k < D.flows; ++k) {
@@ -411,13 +693,15 @@ NodeTable cfgNodeTable(const AmirModule& m, const CfgDeps& D, const StringIntern
         resist(row, node, BindingTime::Bias);    // V(pos) - V(neg) in a potential equation (which one holds can change)
       }
     resist(row, row, BindingTime::Bias);         // the flow in a flow equation
-    for (uint32_t u : D.branchDep[k]) resist(row, u, BindingTime::Bias);
+    for (uint32_t u : D.branchDep[k])
+      if (!D.isAux(u)) resist(row, u, BindingTime::Bias);
   }
   for (uint32_t s = 0; s < D.implicit; ++s) {
     const uint32_t row = D.nets + D.flows + s;
     t.resist[row] = t.react[row] = 1;
     resist(row, row, BindingTime::Const);   // -y_s
     for (uint32_t u : D.chargeDep[s]) {
+      if (D.isAux(u)) continue;
       NodeForm::Entry& e = entry(row, u);
       e.react = true;
       e.reactTime = BindingTime::Bias;
@@ -425,6 +709,85 @@ NodeTable cfgNodeTable(const AmirModule& m, const CfgDeps& D, const StringIntern
   }
   std::ranges::sort(entries, [](const NodeForm::Entry& a, const NodeForm::Entry& b) { return a.row != b.row ? a.row < b.row : a.col < b.col; });
   t.entries = std::move(entries);
+  // The contract's tables: $limit sites, noise and AC sources, collapsible branches.
+  for (const CfgDeps::AuxCol& a : D.aux) {
+    const ir::Inst& call = m.body.insts[a.inst];
+    std::vector<uint32_t> cells = argCellsOf(m, call);
+    if (a.kind != CfgDeps::Aux::Limit) continue;
+    NodeTable::Limit l;
+    if (cells.size() > 1)
+      if (auto f = constantText(m, cells[1])) l.function = *f, l.kind = limitKind(*f);
+    l.nargs = cells.size() > 2 ? static_cast<uint32_t>(cells.size() - 2) : 0;
+    t.limits.push_back(std::move(l));
+  }
+  for (uint32_t i = 0; i < m.body.insts.size(); ++i) {
+    const ir::Inst& in = m.body.insts[i];
+    AOp op = static_cast<AOp>(in.op);
+    if (op != AOp::ContribFlow && op != AOp::ContribPotential) continue;
+    auto [pos, neg] = sourceRows(D, in);
+    for (uint32_t u : D.dep[in.c]) {
+      if (!D.isAux(u) || D.auxCol(u).kind == CfgDeps::Aux::Limit) continue;
+      const CfgDeps::AuxCol& a = D.auxCol(u);
+      auto& list = a.kind == CfgDeps::Aux::Noise ? t.noise : t.ac;
+      bool reversed = false;
+      if (findSource(list, a.index, pos, neg, &reversed) != kNone32) continue;
+      const ir::Inst& call = m.body.insts[a.inst];
+      std::vector<uint32_t> cells = argCellsOf(m, call);
+      NodeTable::Source src;
+      src.pos = pos;
+      src.neg = neg;
+      src.site = a.index;
+      if (a.kind == CfgDeps::Aux::Noise) {
+        Builtin b = static_cast<Builtin>(call.a);
+        src.kind = b == Builtin::FlickerNoise ? VAMS_NOISE_FLICKER : VAMS_NOISE_WHITE;
+        size_t label = b == Builtin::FlickerNoise ? 2 : 1;
+        std::optional<std::string> text = cells.size() > label ? constantText(m, cells[label]) : std::nullopt;
+        src.name = text ? *text : "noise" + std::to_string(a.index);
+      } else {
+        std::optional<std::string> text = cells.empty() ? std::nullopt : constantText(m, cells[0]);
+        src.name = text ? *text : "ac";
+      }
+      list.push_back(std::move(src));
+    }
+  }
+  {
+    CardOnly cardOnly(m);
+    std::vector<std::vector<uint32_t>> on = controllingBranches(m.body);
+    std::vector<uint32_t> blockOf(m.body.insts.size(), 0);
+    for (uint32_t k = 0; k < m.body.blocks.size(); ++k)
+      for (uint32_t i = m.body.blocks[k].first; i < m.body.blocks[k].first + m.body.blocks[k].count; ++i) blockOf[i] = k;
+    auto cardControlled = [&](uint32_t inst) {
+      for (uint32_t a : on[blockOf[inst]]) {
+        const ir::Block& blk = m.body.blocks[a];
+        const ir::Inst& br = m.body.insts[blk.first + blk.count - 1];
+        if (static_cast<AOp>(br.op) == AOp::CondBr && !cardOnly(br.a)) return false;
+      }
+      return true;
+    };
+    for (uint32_t k = 0; k < D.flows; ++k) {
+      const AmirModule::FlowBranch& f = m.flows[k];
+      if (f.probeOnly) continue;
+      bool zeroOnly = true, anyPotential = false;
+      for (uint32_t i = 0; i < m.body.insts.size() && zeroOnly; ++i) {
+        const ir::Inst& in = m.body.insts[i];
+        AOp op = static_cast<AOp>(in.op);
+        bool reversed = false;
+        if ((op != AOp::ContribFlow && op != AOp::ContribPotential) || D.flowOf(in.a, in.b, &reversed) != k) continue;
+        if (!cardControlled(i)) zeroOnly = false;
+        if (op == AOp::ContribPotential) {
+          anyPotential = true;
+          const ir::Inst& v = m.body.insts[in.c];
+          zeroOnly = zeroOnly && static_cast<AOp>(v.op) == AOp::Const && v.type != Type::String && m.consts[v.a] == 0.0;
+        }
+      }
+      if (!zeroOnly || !anyPotential || f.pos == f.neg) continue;
+      NodeTable::Collapsible c;
+      c.flow = D.nets + k;
+      if (f.pos == kNone32 || f.neg == kNone32) c.node = f.pos == kNone32 ? f.neg : f.pos, c.into = kNone32;
+      else c.node = std::max(f.pos, f.neg), c.into = std::min(f.pos, f.neg);
+      t.collapsible.push_back(c);
+    }
+  }
   for (const NodeForm::Entry& e : t.entries) {
     t.resistEntries += e.resist;
     t.reactEntries += e.react;
@@ -434,14 +797,15 @@ NodeTable cfgNodeTable(const AmirModule& m, const CfgDeps& D, const StringIntern
   return t;
 }
 
-enum class Variant : uint8_t { Point, Nodes, NodesResist };
+enum class Variant : uint8_t { Point, Nodes, NodesResist, Setup };
 
 class CfgFn {
  public:
   CfgFn(Unit& unit, const AmirModule& module, const CfgDeps& deps, const NodeTable* table, Variant variant, const std::string& name)
-      : x(unit), b(unit.b), m(module), body(module.body), D(deps), T_(table), v_(variant), U(deps.unknowns), M(module.memoryCells()) {
+      : x(unit), b(unit.b), m(module), body(module.body), D(deps), T_(table), v_(variant), U(deps.unknowns), M(variant == Variant::Setup ? 0 : module.memoryCells()) {
     std::vector<LLVMTypeRef> params;
-    if (point()) params = {x.ptr, x.ptr, x.f64, x.f64, x.f64, x.i32, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr};
+    if (setup()) params = {x.ptr, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr};
+    else if (point()) params = {x.ptr, x.ptr, x.f64, x.f64, x.f64, x.i32, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr};
     else if (reactive()) params = {x.ptr, x.ptr, x.ptr, x.f64, x.f64, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr};
     else params = {x.ptr, x.ptr, x.ptr, x.f64, x.f64, x.ptr, x.ptr, x.ptr, x.ptr, x.ptr};
     fn = LLVMAddFunction(x.mod, name.c_str(), LLVMFunctionType(x.i32, params.data(), static_cast<unsigned>(params.size()), 0));
@@ -450,7 +814,14 @@ class CfgFn {
     for (unsigned i = 0; i < params.size(); ++i)
       if (params[i] == x.ptr) x.attr(fn, i + 1, "noalias");
     unsigned p = 0;
-    if (point()) {
+    if (setup()) {   // (in, in_text, given, P, text, refused)
+      paramIn_ = LLVMGetParam(fn, p++);
+      paramInText_ = LLVMGetParam(fn, p++);
+      given = LLVMGetParam(fn, p++);
+      P = LLVMGetParam(fn, p++);
+      paramText_ = LLVMGetParam(fn, p++);
+      refused_ = LLVMGetParam(fn, p++);
+    } else if (point()) {
       X = LLVMGetParam(fn, p++);
       P = LLVMGetParam(fn, p++);
       temperature = LLVMGetParam(fn, p++);
@@ -485,7 +856,7 @@ class CfgFn {
       usesCtx_ = usesCtx_ || (op == AOp::SysTask && !x.opt.skipSysTasks) || (op == AOp::CallOp && info(static_cast<Builtin>(in.a)).cls == BuiltinClass::Impure) ||
                  (op == AOp::CallN && (static_cast<Builtin>(in.a) == Builtin::Simparam || static_cast<Builtin>(in.a) == Builtin::SimparamStr));
     }
-    needsEnv_ = cfgNeedsEnv(m, x.opt.skipSysTasks);
+    needsEnv_ = !setup() && cfgNeedsEnv(m, x.opt.skipSysTasks);   // set-up code: $param_given reads its argument
     one = LLVMConstReal(x.f64, 1.0);
   }
 
@@ -497,7 +868,21 @@ class CfgFn {
     LLVMPositionBuilderAtEnd(b, entry);
     computeSpills();
     allocate();
-    if (needsEnv_) {   // the fields of vams_env, read once
+    if (needsEnv_) {   // the fields of vams_env, read once; a null env: libvamsdev's scratch one
+      LLVMValueRef given0 = env;
+      LLVMValueRef scratch = nullptr;
+      {
+        LLVMBasicBlockRef from = LLVMGetInsertBlock(b), make = block("scratch_env"), have = block("env");
+        LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntEQ, given0, LLVMConstNull(x.ptr), ""), make, have);
+        LLVMPositionBuilderAtEnd(b, make);
+        scratch = runtime("vams_dev_scratch_env", x.ptr, {x.ci32(static_cast<uint32_t>(m.numStates))});
+        LLVMBasicBlockRef madeEnd = LLVMGetInsertBlock(b);
+        LLVMBuildBr(b, have);
+        LLVMPositionBuilderAtEnd(b, have);
+        env = LLVMBuildPhi(b, x.ptr, "env");
+        LLVMAddIncoming(env, &given0, &from, 1);
+        LLVMAddIncoming(env, &scratch, &madeEnd, 1);
+      }
       step = loadField(env, offsetof(vams_env, step), x.ptr);
       ctx = loadField(env, offsetof(vams_env, ctx), x.ptr);
       opAcc = loadField(env, offsetof(vams_env, op_acc), x.ptr);
@@ -637,6 +1022,7 @@ class CfgFn {
 
  private:
   bool point() const { return v_ == Variant::Point; }
+  bool setup() const { return v_ == Variant::Setup; }
   bool reactive() const { return v_ == Variant::Nodes; }
   void fail(const std::string& why) {
     if (error.empty()) error = why;
@@ -689,6 +1075,17 @@ class CfgFn {
     }
     status = LLVMBuildAlloca(b, x.i32, "status");
     passes = LLVMBuildAlloca(b, x.i32, "passes");
+    if (!point() && !setup()) {
+      auto array = [&](uint64_t n, const char* label) { return n ? LLVMBuildAlloca(b, LLVMArrayType2(x.f64, n), label) : nullptr; };
+      if (D.numLimits) {
+        limRhs_ = array(U, "lim_rhs");
+        if (reactive()) limQ_ = array(U, "lim_rhs_q");
+        for (uint32_t k = 0; k < D.numLimits; ++k) delta_.push_back(slot());
+      }
+      noiseBuf_ = array(3 * T_->noise.size(), "noise");
+      acBuf_ = array(3 * T_->ac.size(), "ac");
+      flowBuf_ = array(D.flows, "flow_mode");
+    }
     if (M != 0) memory = LLVMBuildAlloca(b, LLVMArrayType2(x.f64, M), "memory");
     for (uint32_t v = 0; v < m.memory.size(); ++v) {
       MemVar mv{m.memory[v].first, m.memory[v].count, static_cast<uint32_t>(D.memDep[v].size()), nullptr};
@@ -714,7 +1111,13 @@ class CfgFn {
   // Point: residual[U], jacobian[U * U] dense. Nodes: RES and CHG of every node, JR / JQ
   // of the entries that have the part.
   void clearOutputs() {
+    if (setup()) return;
     clear(RES, 0, U);
+    if (limRhs_) clear(limRhs_, 0, U);
+    if (limQ_) clear(limQ_, 0, U);
+    for (LLVMValueRef d : delta_) store(zero, d);
+    if (noiseBuf_) clear(noiseBuf_, 0, 3 * T_->noise.size());
+    if (acBuf_) clear(acBuf_, 0, 3 * T_->ac.size());
     if (point()) {
       clear(JR, 0, uint64_t(U) * U);
       return;
@@ -739,7 +1142,30 @@ class CfgFn {
     return it != T_->entries.end() && it->row == row && it->col == col ? static_cast<uint32_t>(it - T_->entries.begin()) : kNone32;
   }
   void addJacobian(uint32_t row, uint32_t col, LLVMValueRef v, bool negative) {
+    if (!point() && D.isAux(col)) return auxRow(row, kNone32, col, v, negative);
     if (LLVMValueRef p = jacobian(row, col)) add(p, v, negative);
+  }
+  // A row's (or a branch's, rows pos and neg) tangent along auxiliary column `col`: a
+  // $limit's adds t * (lim - access) to the limiting right-hand side of the rows; a noise
+  // or AC call's is the coefficient of its source on these rows.
+  void auxRow(uint32_t pos, uint32_t neg, uint32_t col, LLVMValueRef t, bool negative) {
+    const CfgDeps::AuxCol& a = D.auxCol(col);
+    if (a.kind == CfgDeps::Aux::Limit) {
+      if (!limRhs_) return;
+      LLVMValueRef v = fmul(t, load(delta_[a.index]));
+      if (pos != kNone32 && pos < U) add(at(limRhs_, pos), v, negative);
+      if (neg != kNone32 && neg < U) add(at(limRhs_, neg), v, !negative);
+      return;
+    }
+    const auto& list = a.kind == CfgDeps::Aux::Noise ? T_->noise : T_->ac;
+    LLVMValueRef buf = a.kind == CfgDeps::Aux::Noise ? noiseBuf_ : acBuf_;
+    bool reversed = false;
+    uint32_t k = findSource(list, a.index, pos, neg, &reversed);
+    if (k == kNone32 || !buf) {
+      fail(std::format("no source for call {} on rows ({}, {})", a.inst, pos, neg));
+      return;
+    }
+    add(at(buf, 3 * k), t, negative != reversed);
   }
 
   // ---- values and tangents ----------------------------------------------------------------------
@@ -842,11 +1268,14 @@ class CfgFn {
   // d(out)/dx = ka * d(a)/dx [+ kb * d(c)/dx]: the interpreter's `lin`.
   void lin(uint32_t i, uint32_t a, LLVMValueRef ka, uint32_t c = kNone32, LLVMValueRef kb = nullptr) {
     tangents(i, [&](uint32_t u) {
-      LLVMValueRef t = fmul(ka, tangent(a, u));
-      if (c != kNone32) t = fadd(t, fmul(kb, tangent(c, u)));
+      LLVMValueRef t = scaled(ka, tangent(a, u));
+      if (c != kNone32) t = fadd(t, scaled(kb, tangent(c, u)));
       return t;
     });
   }
+  // k * t, but 0 where t is 0 whatever k is: the interpreter keeps an infinite or NaN slope
+  // out of a column the operand does not depend on.
+  LLVMValueRef scaled(LLVMValueRef k, LLVMValueRef t) { return select(LLVMBuildFCmp(b, LLVMRealOEQ, t, zero, ""), zero, fmul(k, t)); }
   void follow(uint32_t i, uint32_t a) {   // lin(i, a, 1.0): 1.0 * t is t
     tangents(i, [&](uint32_t u) { return tangent(a, u); });
   }
@@ -871,6 +1300,13 @@ class CfgFn {
   LLVMValueRef less(LLVMValueRef a, LLVMValueRef c) { return LLVMBuildFCmp(b, LLVMRealOLT, a, c, ""); }
   LLVMValueRef greater(LLVMValueRef a, LLVMValueRef c) { return LLVMBuildFCmp(b, LLVMRealOGT, a, c, ""); }
   LLVMValueRef c(double v) { return LLVMConstReal(x.f64, v); }
+  // wrapInt32 (base/int_semantics.h): the low 32 bits of an integral value as a signed
+  // number; not finite or beyond 64 bits: 0.
+  LLVMValueRef wrap32(LLVMValueRef v) {
+    LLVMValueRef fits = LLVMBuildFCmp(b, LLVMRealOLT, intrinsic("llvm.fabs", v), c(9.2e18), "");
+    LLVMValueRef w = LLVMBuildSIToFP(b, LLVMBuildTrunc(b, LLVMBuildFPToSI(b, select(fits, v, zero), x.i64, ""), x.i32, ""), x.f64, "");
+    return select(fits, w, zero);
+  }
   // bitsOperand of evalArith: NaN gives 0, values beyond 64 bits saturate.
   LLVMValueRef bits(LLVMValueRef v) {
     LLVMTypeRef types[2] = {x.i64, x.f64};
@@ -901,7 +1337,7 @@ class CfgFn {
       case Builtin::Ln: r.v = libm("log", a); d([&] { r.dx = fdiv(one, a); }); break;
       case Builtin::Log: r.v = libm("log10", a); d([&] { r.dx = fdiv(one, fmul(a, c(std::log(10.0)))); }); break;
       case Builtin::Sqrt: r.v = intrinsic("llvm.sqrt", a); d([&] { r.dx = fdiv(c(0.5), r.v); }); break;
-      case Builtin::Abs: r.v = intrinsic("llvm.fabs", a); d([&] { r.dx = select(less(a, zero), c(-1.0), one); }); break;
+      case Builtin::Abs: r.v = intrinsic("llvm.fabs", a); d([&] { r.dx = select(greater(a, zero), one, c(-1.0)); }); break;
       case Builtin::Pow:
         r.v = libm("pow", a, y);
         d([&] {
@@ -938,8 +1374,8 @@ class CfgFn {
           r.dy = select(nonZero, fdiv(y, r.v), zero);
         });
         break;
-      case Builtin::Asinh: r.v = libm("asinh", a); d([&] { r.dx = fdiv(one, intrinsic("llvm.sqrt", fadd(fmul(a, a), one))); }); break;
-      case Builtin::Acosh: r.v = libm("acosh", a); d([&] { r.dx = fdiv(one, intrinsic("llvm.sqrt", fsub(fmul(a, a), one))); }); break;
+      case Builtin::Asinh: r.v = libm("asinh", a); d([&] { r.dx = fdiv(one, libm("hypot", a, one)); }); break;
+      case Builtin::Acosh: r.v = libm("acosh", a); d([&] { r.dx = fdiv(one, fmul(intrinsic("llvm.sqrt", fsub(a, one)), intrinsic("llvm.sqrt", fadd(a, one)))); }); break;
       case Builtin::Atanh: r.v = libm("atanh", a); d([&] { r.dx = fdiv(one, fsub(one, fmul(a, a))); }); break;
       case Builtin::Floor: r.v = intrinsic("llvm.floor", a); break;
       case Builtin::Ceil: r.v = intrinsic("llvm.ceil", a); break;
@@ -1008,7 +1444,13 @@ class CfgFn {
         }
         val_[i] = c(m.consts[in.a]);
         return;
-      case AOp::Param: val_[i] = loadAt(P, in.a); return;
+      case AOp::Param:
+        if (in.type == Type::String) {
+          val_[i] = paramText(in.a);
+          return;
+        }
+        val_[i] = loadAt(P, in.a);
+        return;
       case AOp::Potential: {   // V(pos) - V(neg); ground is 0
         LLVMValueRef pos = in.a == kNone32 ? zero : loadAt(X, in.a), neg = in.b == kNone32 ? zero : loadAt(X, in.b);
         val_[i] = fsub(pos, neg);
@@ -1032,7 +1474,7 @@ class CfgFn {
       }
       case AOp::Call: {
         Math r = math(static_cast<Builtin>(in.a), value(i, in.b), in.c == kNone32 ? zero : value(i, in.c), real);
-        val_[i] = in.type == Type::Integer ? intrinsic("llvm.trunc", r.v) : r.v;
+        val_[i] = in.type == Type::Integer ? wrap32(intrinsic("llvm.trunc", r.v)) : r.v;
         if (!real) return;
         if (in.c == kNone32) lin(i, in.b, r.dx ? r.dx : zero);
         else lin(i, in.b, r.dx ? r.dx : zero, in.c, r.dy ? r.dy : zero);
@@ -1106,8 +1548,8 @@ class CfgFn {
       case AOp::JacReact: return;   // the autodiff pass's view of the derivative; this kernel has its own
       // ---- arithmetic: evalArith for the value, the interpreter's rule for the derivative ------
       case AOp::Neg:
-        val_[i] = fneg(value(i, in.a));
-        tangents(i, [&](uint32_t u) { return fmul(c(-1.0), tangent(in.a, u)); });
+        val_[i] = in.type == Type::Integer ? wrap32(fneg(value(i, in.a))) : fneg(value(i, in.a));
+        if (real) tangents(i, [&](uint32_t u) { return fmul(c(-1.0), tangent(in.a, u)); });
         return;
       case AOp::IntToReal:
         val_[i] = value(i, in.a);
@@ -1119,13 +1561,21 @@ class CfgFn {
       case AOp::Mod:
       case AOp::Pow: {
         LLVMValueRef a = value(i, in.a), y = value(i, in.b), v = nullptr;
+        const bool integer = in.type == Type::Integer;   // 32-bit two's complement (evalArith, base/int_semantics.h)
         switch (op) {
-          case AOp::Add: v = fadd(a, y); break;
-          case AOp::Sub: v = fsub(a, y); break;
-          case AOp::Mul: v = fmul(a, y); break;
-          case AOp::Div: v = in.type == Type::Integer ? intrinsic("llvm.trunc", fdiv(a, y)) : fdiv(a, y); break;
+          case AOp::Add: v = integer ? wrap32(fadd(a, y)) : fadd(a, y); break;
+          case AOp::Sub: v = integer ? wrap32(fsub(a, y)) : fsub(a, y); break;
+          case AOp::Mul:
+            if (integer) {
+              LLVMValueRef p = LLVMBuildMul(b, LLVMBuildFPToSI(b, a, x.i64, ""), LLVMBuildFPToSI(b, y, x.i64, ""), "");
+              v = LLVMBuildSIToFP(b, LLVMBuildTrunc(b, p, x.i32, ""), x.f64, "");
+            } else {
+              v = fmul(a, y);
+            }
+            break;
+          case AOp::Div: v = integer ? select(LLVMBuildFCmp(b, LLVMRealOEQ, y, zero, ""), zero, wrap32(intrinsic("llvm.trunc", fdiv(a, y)))) : fdiv(a, y); break;
           case AOp::Mod: v = x.fp(LLVMBuildFRem(b, a, y, "")); break;
-          default: v = libm("pow", a, y); break;
+          default: v = integer ? runtime("vams_dev_pow_int32", x.f64, {a, y}) : libm("pow", a, y); break;
         }
         val_[i] = v;
         if (!real) return;
@@ -1142,7 +1592,15 @@ class CfgFn {
       // ---- piecewise constant: no derivative ---------------------------------------------------
       case AOp::LogNot: val_[i] = number(LLVMBuildFCmp(b, LLVMRealOEQ, value(i, in.a), zero, "")); return;
       case AOp::BitNot: val_[i] = LLVMBuildSIToFP(b, LLVMBuildNot(b, bits(value(i, in.a)), ""), x.f64, ""); return;
-      case AOp::RealToInt: val_[i] = intrinsic("llvm.round", value(i, in.a)); return;
+      case AOp::RealToInt: {   // integer: rounded, saturating, NaN 0 (realToInt32)
+        LLVMValueRef r = intrinsic("llvm.round", value(i, in.a));
+        if (in.type == Type::Integer) {
+          r = select(LLVMBuildFCmp(b, LLVMRealUNO, r, r, ""), zero, r);
+          r = select(less(r, c(-2147483648.0)), c(-2147483648.0), select(greater(r, c(2147483647.0)), c(2147483647.0), r));
+        }
+        val_[i] = r;
+        return;
+      }
       case AOp::CmpLt: return compare(i, in, LLVMRealOLT);
       case AOp::CmpLe: return compare(i, in, LLVMRealOLE);
       case AOp::CmpGt: return compare(i, in, LLVMRealOGT);
@@ -1164,6 +1622,28 @@ class CfgFn {
       case AOp::SysTask:
         if (!x.opt.skipSysTasks) sysTask(in);
         return;
+      // Parameter set-up code (AmirModule::setup; Variant::Setup), as the interpreter runs it.
+      case AOp::ParamIn:
+        if (!setup()) return fail("a parameter set-up op in a main body");
+        if (in.type == Type::String) val_[i] = textOf(paramInText_, in.a);
+        else val_[i] = loadAt(paramIn_, in.a);
+        return;
+      case AOp::ParamSet:
+        if (!setup()) return fail("a parameter set-up op in a main body");
+        if (body.insts[in.b].type == Type::String) {   // a NUL-terminated text: a constant, a card's text, another parameter's
+          LLVMValueRef ptr = LLVMBuildExtractValue(b, value(i, in.b), 0, "");
+          LLVMValueRef index = x.ci64(in.a);
+          LLVMSetAlignment(LLVMBuildStore(b, ptr, LLVMBuildGEP2(b, x.ptr, paramText_, &index, 1, "")), 8);
+        } else {
+          storeAt(value(i, in.b), P, in.a);
+        }
+        return;
+      case AOp::ParamCheck: {
+        if (!setup()) return fail("a parameter set-up op in a main body");
+        LLVMValueRef bad = LLVMBuildZExt(b, LLVMBuildFCmp(b, LLVMRealOEQ, value(i, in.b), zero, ""), x.i8, "");
+        LLVMSetAlignment(LLVMBuildStore(b, bad, bytes(refused_, in.a)), 1);
+        return;
+      }
       case AOp::Count_:
       case AOp::None_: return;
     }
@@ -1193,6 +1673,49 @@ class CfgFn {
     }
     std::vector<LLVMValueRef> v(args);
     return LLVMBuildCall2(b, fnTy, f, v.data(), static_cast<unsigned>(v.size()), "");
+  }
+  // Entry k of a table of NUL-terminated texts as a string ("" for a null table or entry).
+  LLVMValueRef textOf(LLVMValueRef table, uint32_t k, std::string_view fallback = {}) {
+    LLVMBasicBlockRef from = LLVMGetInsertBlock(b), read = block("text"), join = block("texted");
+    LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntEQ, table, LLVMConstNull(x.ptr), ""), join, read);
+    LLVMPositionBuilderAtEnd(b, read);
+    LLVMValueRef index = x.ci64(k);
+    LLVMValueRef entry = LLVMBuildLoad2(b, x.ptr, LLVMBuildGEP2(b, x.ptr, table, &index, 1, ""), "");
+    LLVMSetAlignment(entry, 8);
+    LLVMBasicBlockRef have = block("text_entry"), readEnd = nullptr;
+    LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntEQ, entry, LLVMConstNull(x.ptr), ""), join, have);
+    readEnd = LLVMGetInsertBlock(b);
+    LLVMPositionBuilderAtEnd(b, have);
+    LLVMValueRef s = LLVMConstNull(strTy);
+    s = LLVMBuildInsertValue(b, s, entry, 0, "");
+    s = LLVMBuildInsertValue(b, s, runtime("strlen", x.i64, {entry}), 1, "");
+    LLVMBasicBlockRef haveEnd = LLVMGetInsertBlock(b);
+    LLVMBuildBr(b, join);
+    LLVMPositionBuilderAtEnd(b, join);
+    LLVMValueRef phi = LLVMBuildPhi(b, strTy, "");
+    LLVMValueRef dflt = stringConstant(fallback);
+    LLVMAddIncoming(phi, &dflt, &from, 1);
+    LLVMAddIncoming(phi, &dflt, &readEnd, 1);
+    LLVMAddIncoming(phi, &s, &haveEnd, 1);
+    return phi;
+  }
+  // A string parameter: the set-up code's text, else vams_env.param_text, else its default.
+  LLVMValueRef paramText(uint32_t k) {
+    if (setup()) return textOf(paramText_, k);
+    std::string_view fallback = k < textDefaults.size() ? std::string_view(textDefaults[k]) : std::string_view();
+    if (!env) return stringConstant(fallback);
+    LLVMBasicBlockRef from = LLVMGetInsertBlock(b), read = block("param_text"), join = block("param_texted");
+    LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntEQ, env, LLVMConstNull(x.ptr), ""), join, read);
+    LLVMPositionBuilderAtEnd(b, read);
+    LLVMValueRef v = textOf(loadField(env, offsetof(vams_env, param_text), x.ptr), k, fallback);
+    LLVMBasicBlockRef readEnd = LLVMGetInsertBlock(b);
+    LLVMBuildBr(b, join);
+    LLVMPositionBuilderAtEnd(b, join);
+    LLVMValueRef phi = LLVMBuildPhi(b, strTy, "");
+    LLVMValueRef dflt = stringConstant(fallback);
+    LLVMAddIncoming(phi, &dflt, &from, 1);
+    LLVMAddIncoming(phi, &v, &readEnd, 1);
+    return phi;
   }
   // A string: (pointer, length), as vams_str.
   LLVMValueRef stringConstant(std::string_view text) {
@@ -1276,7 +1799,7 @@ class CfgFn {
       for (size_t k = 0; k < cells.size(); ++k) {
         LLVMValueRef p = partial(k);
         if (!p) continue;
-        t = select(LLVMBuildFCmp(b, LLVMRealOEQ, p, zero, ""), t, fadd(t, fmul(p, tangent(cells[k], u))));
+        t = select(LLVMBuildFCmp(b, LLVMRealOEQ, p, zero, ""), t, fadd(t, scaled(p, tangent(cells[k], u))));
       }
       return t;
     });
@@ -1294,6 +1817,9 @@ class CfgFn {
         val_[i] = number(LLVMBuildICmp(b, LLVMIntNE, r, x.ci32(0), ""));
         return;
       }
+      case Builtin::Limit:
+        if (!point()) return limit(i, cells);
+        break;
       case Builtin::Ddx: {   // the tangent of argument 0 along the unknown argument 1 names; itself constant
         uint32_t index = static_cast<uint32_t>(m.consts[body.insts[body.insts[cells[1]].a].a]);
         val_[i] = index < U ? tangent(cells[0], index) : zero;
@@ -1324,6 +1850,29 @@ class CfgFn {
     chain(i, cells, [&](size_t k) { return loadAt(partials, k); });
   }
 
+  // $limit in the node form: vams_dev_limit (runtime/vams_device.c) limits the access as
+  // the caller asks (vams_env.lim_flags) and keeps the limited value. Derivatives: along
+  // every unknown, the access's (the Jacobian is the one of the limited point, as SPICE
+  // devices stamp it); along the call's own column, 1, so that the rows' tangents along it
+  // give the limiting right-hand side (auxRow).
+  void limit(uint32_t i, const std::vector<uint32_t>& cells) {
+    const uint32_t col = D.auxOf[i];
+    const CfgDeps::AuxCol& a = D.auxCol(col);
+    const NodeTable::Limit& site = T_->limits[a.index];
+    LLVMValueRef access = cells.empty() ? zero : value(i, cells[0]);
+    const uint32_t n = cells.size() > 2 ? static_cast<uint32_t>(cells.size() - 2) : 0;
+    LLVMValueRef args = LLVMBuildAlloca(b, LLVMArrayType2(x.f64, std::max(n, 1u)), "limit_args");
+    for (uint32_t k = 0; k < n; ++k) {
+      const ir::Inst& c = body.insts[cells[k + 2]];
+      bool omitted = c.a == kNone32 || c.type == Type::String;
+      storeAt(omitted ? LLVMConstReal(x.f64, std::nan("")) : value(i, cells[k + 2]), args, k);
+    }
+    LLVMValueRef lim = runtime("vams_dev_limit", x.f64, {env, x.ci32(a.index), x.ci32(site.kind), access, args, x.ci32(n)});
+    val_[i] = lim;
+    store(fsub(lim, access), delta_[a.index]);
+    tangents(i, [&](uint32_t u) { return u == col ? one : cells.empty() ? zero : tangent(cells[0], u); });
+  }
+
   // A function with an effect or a string result, or one that asks the simulator.
   void callImpure(uint32_t i, const ir::Inst& in, const std::vector<uint32_t>& cells) {
     Builtin bi = static_cast<Builtin>(in.a);
@@ -1346,9 +1895,23 @@ class CfgFn {
     runtime(task.symbol, x.voidTy, {ctx, x.ci32(task.what), args, x.ci32(n)});
   }
 
-  void compare(uint32_t i, const ir::Inst& in, LLVMRealPredicate p) { val_[i] = number(LLVMBuildFCmp(b, p, value(i, in.a), value(i, in.b), "")); }
+  void compare(uint32_t i, const ir::Inst& in, LLVMRealPredicate p) {
+    if (body.insts[in.a].type == Type::String) {   // by their characters (std::string_view::compare)
+      LLVMValueRef sa = value(i, in.a), sb = value(i, in.b);
+      LLVMValueRef order = runtime("vams_dev_strcmp", x.i32,
+                                   {LLVMBuildExtractValue(b, sa, 0, ""), LLVMBuildExtractValue(b, sa, 1, ""), LLVMBuildExtractValue(b, sb, 0, ""), LLVMBuildExtractValue(b, sb, 1, "")});
+      LLVMIntPredicate q = p == LLVMRealOLT ? LLVMIntSLT : p == LLVMRealOLE ? LLVMIntSLE : p == LLVMRealOGT ? LLVMIntSGT : LLVMIntSGE;
+      val_[i] = number(LLVMBuildICmp(b, q, order, x.ci32(0), ""));
+      return;
+    }
+    val_[i] = number(LLVMBuildFCmp(b, p, value(i, in.a), value(i, in.b), ""));
+  }
 
   void ddt(uint32_t i, const ir::Inst& in) {
+    if (!point() && in.b < D.folded.size() && D.folded[in.b]) {   // a charge of the nets it is contributed to (stamp)
+      val_[i] = zero;
+      return;
+    }
     if (!point()) {   // node form: the implicit unknown; its row gets the quantity as its charge
       uint32_t k = in.b < D.implicitOf.size() ? D.implicitOf[in.b] : kNone32;
       if (k == kNone32) {
@@ -1361,7 +1924,12 @@ class CfgFn {
       tangents(i, [&](uint32_t) { return one; });
       if (reactive()) {
         storeAt(value(i, in.a), CHG, row);
+        if (limQ_) storeAt(zero, limQ_, row);
         for (uint32_t u : D.chargeDep[k]) {
+          if (D.isAux(u)) {   // a $limit under the ddt: its share of the reactive limiting right-hand side
+            if (limQ_ && D.auxCol(u).kind == CfgDeps::Aux::Limit) add(at(limQ_, row), fmul(tangent(in.a, u), load(delta_[D.auxCol(u).index])), false);
+            continue;
+          }
           uint32_t e = entryOf(row, u);
           if (e == kNone32) fail("no reactive entry for a ddt");
           else storeAt(tangent(in.a, u), JQ, e);
@@ -1386,7 +1954,7 @@ class CfgFn {
     const bool real = in.type == Type::Real;
     if (isPureMath(bi)) {
       Math r = math(bi, arg(0), arg(1), real);
-      val_[i] = in.type == Type::Integer ? intrinsic("llvm.trunc", r.v) : r.v;
+      val_[i] = in.type == Type::Integer ? wrap32(intrinsic("llvm.trunc", r.v)) : r.v;
       if (!real) return;
       // to[u] += partial[k] * from[u], for the arguments whose partial is not 0.
       tangents(i, [&](uint32_t u) {
@@ -1394,7 +1962,7 @@ class CfgFn {
         for (size_t k = 0; k < cells.size() && k < 2; ++k) {
           LLVMValueRef partial = k == 0 ? r.dx : r.dy;
           if (!partial) continue;   // a constant 0: skipped by the interpreter as well
-          t = select(LLVMBuildFCmp(b, LLVMRealOEQ, partial, zero, ""), t, fadd(t, fmul(partial, tangent(cells[k], u))));
+          t = select(LLVMBuildFCmp(b, LLVMRealOEQ, partial, zero, ""), t, fadd(t, scaled(partial, tangent(cells[k], u))));
         }
         return t;
       });
@@ -1428,20 +1996,62 @@ class CfgFn {
       }
       case Builtin::AcStim:
       case Builtin::WhiteNoise:
-      case Builtin::FlickerNoise: {
-        const char* name = bi == Builtin::AcStim ? "vams_op_ac_stim" : bi == Builtin::WhiteNoise ? "vams_op_white_noise" : "vams_op_flicker_noise";
-        val_[i] = runtime(name, x.f64, {step, LLVMConstNull(x.ptr), x.ci32(0)});
+      case Builtin::FlickerNoise:
+        if (!point() && D.auxOf[i] != kNone32) return smallSignal(i, bi, cells);
+        if (bi == Builtin::AcStim) {   // ("name", mag, phase): mag cos(phase) in its small-signal analysis, else 0
+          LLVMValueRef name = cells.empty() || LLVMTypeOf(value(i, cells[0])) != strTy ? stringConstant("") : value(i, cells[0]);
+          LLVMValueRef args = LLVMBuildAlloca(b, LLVMArrayType2(x.f64, 2), "ac_args");
+          LLVMValueRef mag = cells.size() > 1 ? value(i, cells[1]) : c(std::nan("")), phase = cells.size() > 2 ? value(i, cells[2]) : c(std::nan(""));
+          storeAt(mag, args, 0);
+          storeAt(phase, args, 1);
+          // a vams_str by value is two integer registers: pass it as (pointer, length)
+          val_[i] = runtime("vams_op_ac_stim", x.f64, {step, LLVMBuildExtractValue(b, name, 0, ""), LLVMBuildExtractValue(b, name, 1, ""), args, x.ci32(2)});
+          if (cells.size() > 1) {   // d/d mag = cos(phase) where the source is on (the interpreter's rule)
+            LLVMValueRef on = LLVMBuildFCmp(b, LLVMRealUNE, val_[i], zero, "");
+            LLVMValueRef k = libm("cos", cells.size() > 2 ? phase : zero);
+            tangents(i, [&](uint32_t u) { return select(on, scaled(k, tangent(cells[1], u)), zero); });
+          }
+          return;
+        }
+        val_[i] = runtime(bi == Builtin::WhiteNoise ? "vams_op_white_noise" : "vams_op_flicker_noise", x.f64, {step, LLVMConstNull(x.ptr), x.ci32(0)});
         return;
-      }
       case Builtin::Vt: val_[i] = fdiv(fmul(c(kBoltzmann), cells.empty() ? temperature : arg(0)), c(kCharge)); break;
       case Builtin::Temperature: val_[i] = temperature; break;
       case Builtin::Abstime:
       case Builtin::Realtime: val_[i] = abstime; break;
-      case Builtin::Mfactor:
+      case Builtin::Mfactor: {   // the instance's (vams_env.mfactor; 0 or no env: 1)
+        LLVMValueRef mf = loadField(env, offsetof(vams_env, mfactor), x.f64);
+        val_[i] = select(LLVMBuildFCmp(b, LLVMRealOEQ, mf, zero, ""), one, mf);
+        break;
+      }
       case Builtin::Hflip:
       case Builtin::Vflip: val_[i] = one; break;
       default: val_[i] = zero; break;   // positions and angles; small-signal sources in a large-signal evaluation
     }
+  }
+
+  // A noise or AC source in the node form: 0 in the large-signal evaluation, with a unit
+  // tangent along its column; its arguments go to the sources it reaches (noise: power,
+  // flicker exponent; AC: magnitude, phase as written).
+  void smallSignal(uint32_t i, Builtin bi, const std::vector<uint32_t>& cells) {
+    const CfgDeps::AuxCol& a = D.auxCol(D.auxOf[i]);
+    auto arg = [&](size_t k, double fallback) {
+      if (k >= cells.size() || body.insts[cells[k]].a == kNone32 || body.insts[cells[k]].type == Type::String) return c(fallback);
+      return value(i, cells[k]);
+    };
+    const auto& list = a.kind == CfgDeps::Aux::Noise ? T_->noise : T_->ac;
+    LLVMValueRef buf = a.kind == CfgDeps::Aux::Noise ? noiseBuf_ : acBuf_;
+    LLVMValueRef first = nullptr, second = nullptr;
+    if (bi == Builtin::WhiteNoise) first = arg(0, 0.0), second = zero;
+    else if (bi == Builtin::FlickerNoise) first = arg(0, 0.0), second = arg(1, 1.0);
+    else first = arg(1, 1.0), second = arg(2, 0.0);
+    for (uint32_t k = 0; k < list.size(); ++k)
+      if (list[k].site == a.index) {
+        storeAt(first, buf, 3 * k + 1);
+        storeAt(second, buf, 3 * k + 2);
+      }
+    val_[i] = zero;
+    tangents(i, [&](uint32_t) { return one; });
   }
 
   // A flow `v` through (pos, neg) leaves pos and enters neg: rows pos and neg.
@@ -1450,7 +2060,95 @@ class CfgFn {
       uint32_t node = side == 0 ? pos : neg;
       if (node == kNone32 || node >= D.nets) continue;
       add(at(RES, node), v, side == 1);
-      for (uint32_t u : deps(source)) addJacobian(node, u, tangent(source, u), side == 1);
+      for (uint32_t u : deps(source))
+        if (point() || !D.isAux(u)) addJacobian(node, u, tangent(source, u), side == 1);
+    }
+    if (!point())
+      for (uint32_t u : deps(source))
+        if (D.isAux(u)) auxRow(pos, neg, u, tangent(source, u), false);
+    if (reactive() && D.lin[source]) {   // folded ddt: the charge behind the contribution
+      Charge q = charge(source);
+      const Set& qd = D.qdep[source];
+      for (int side = 0; side < 2; ++side) {
+        uint32_t node = side == 0 ? pos : neg;
+        if (node == kNone32 || node >= D.nets) continue;
+        add(at(CHG, node), q.v, side == 1);
+        for (size_t k = 0; k < qd.size(); ++k) {
+          if (D.isAux(qd[k])) {
+            if (limQ_ && D.auxCol(qd[k]).kind == CfgDeps::Aux::Limit) add(at(limQ_, node), fmul(q.t[k], load(delta_[D.auxCol(qd[k]).index])), side == 1);
+            continue;
+          }
+          uint32_t e = entryOf(node, qd[k]);
+          if (e == kNone32 || !T_->entries[e].react) fail(std::format("no reactive Jacobian entry ({}, {}) in the pattern", node, qd[k]));
+          else add(at(JQ, e), q.t[k], side == 1);
+        }
+      }
+    }
+  }
+  // The charge Q of a value linear in folded ddt values: Q(ddt(x)) = x, Q(u + v) =
+  // Q(u) + Q(v), Q(k u) = k Q(u) with k decided by the card, Q(c ? u : v) = c ? Q(u) :
+  // Q(v); a value without ddt has none. Tangents parallel to D.qdep.
+  struct Charge {
+    LLVMValueRef v = nullptr;
+    std::vector<LLVMValueRef> t;
+  };
+  Charge charge(uint32_t i) {
+    Charge q;
+    if (i == kNone32 || i >= body.insts.size() || !D.lin[i]) {
+      q.v = zero;
+      return q;
+    }
+    const ir::Inst& in = body.insts[i];
+    const Set& qd = D.qdep[i];
+    auto none = [&] {
+      Charge z;
+      z.v = zero;
+      z.t.assign(qd.size(), zero);
+      return z;
+    };
+    auto part = [&](const Charge& c, uint32_t of, uint32_t u) {   // the tangent of c (the charge of `of`) along u
+      const Set& d = D.qdep[of];
+      auto it = std::ranges::lower_bound(d, u);
+      return it != d.end() && *it == u ? c.t[static_cast<size_t>(it - d.begin())] : zero;
+    };
+    switch (static_cast<AOp>(in.op)) {
+      case AOp::Ddt:
+        q.v = value(i, in.a);
+        for (uint32_t u : qd) q.t.push_back(tangent(in.a, u));
+        return q;
+      case AOp::Add:
+      case AOp::Sub: {
+        Charge a = charge(in.a), c = charge(in.b);
+        bool sub = static_cast<AOp>(in.op) == AOp::Sub;
+        q.v = sub ? fsub(a.v, c.v) : fadd(a.v, c.v);
+        for (uint32_t u : qd) q.t.push_back(sub ? fsub(part(a, in.a, u), part(c, in.b, u)) : fadd(part(a, in.a, u), part(c, in.b, u)));
+        return q;
+      }
+      case AOp::Neg: {
+        Charge a = charge(in.a);
+        q.v = fneg(a.v);
+        for (uint32_t u : qd) q.t.push_back(fneg(part(a, in.a, u)));
+        return q;
+      }
+      case AOp::Mul:
+      case AOp::Div: {
+        bool left = D.lin[in.a];
+        uint32_t lv = left ? in.a : in.b, kv = left ? in.b : in.a;
+        Charge a = charge(lv);
+        LLVMValueRef k = value(i, kv);
+        bool div = static_cast<AOp>(in.op) == AOp::Div;
+        q.v = div ? fdiv(a.v, k) : fmul(a.v, k);
+        for (uint32_t u : qd) q.t.push_back(div ? fdiv(part(a, lv, u), k) : fmul(part(a, lv, u), k));
+        return q;
+      }
+      case AOp::Select: {
+        LLVMValueRef cond = truth(i, in.a);
+        Charge a = charge(in.b), c = charge(in.c);
+        q.v = select(cond, a.v, c.v);
+        for (uint32_t u : qd) q.t.push_back(select(cond, part(a, in.b, u), part(c, in.c, u)));
+        return q;
+      }
+      default: return none();
     }
   }
 
@@ -1489,6 +2187,10 @@ class CfgFn {
   // Then the implicit rows, the memory the evaluation leaves, and another pass if a
   // probed flow has not settled.
   void finish(LLVMBasicBlockRef pass) {
+    if (setup()) {   // set-up code: its outputs are written where it sets them
+      LLVMBuildRet(b, LLVMBuildLoad2(b, x.i32, status, ""));
+      return;
+    }
     for (uint32_t k = 0; k < D.flows; ++k) {
       const AmirModule::FlowBranch& f = m.flows[k];
       const uint32_t row = D.nets + k;
@@ -1501,6 +2203,7 @@ class CfgFn {
       }
       const Sum& s = branch_[k];
       LLVMValueRef mode = load(s.mode), contributed = load(s.value);
+      if (flowBuf_) storeAt(mode, flowBuf_, k);
       LLVMValueRef potential = LLVMBuildFCmp(b, LLVMRealOEQ, mode, c(2.0), "");
       if (f.probeOnly) potential = LLVMBuildOr(b, potential, LLVMBuildFCmp(b, LLVMRealOEQ, mode, zero, ""), "");
       LLVMValueRef across = fsub(f.pos == kNone32 ? zero : loadAt(X, f.pos), f.neg == kNone32 ? zero : loadAt(X, f.neg));
@@ -1548,7 +2251,46 @@ class CfgFn {
       LLVMBuildCondBr(b, LLVMBuildAnd(b, again, LLVMBuildNot(b, exhausted, ""), ""), pass, done);
       LLVMPositionBuilderAtEnd(b, done);
     }
+    if (!point()) copyOut();
     LLVMBuildRet(b, LLVMBuildLoad2(b, x.i32, status, ""));
+  }
+  // The contract's outputs, from the local buffers to the arrays vams_env names (each may
+  // be null, and so may env for a module that does not need the run-time library).
+  void copyOut() {
+    struct Out {
+      LLVMValueRef buf;
+      size_t field;
+      uint64_t count;
+      bool bytes;
+    };
+    std::vector<Out> outs;
+    if (limRhs_) outs.push_back({limRhs_, offsetof(vams_env, lim_rhs), U, false});
+    if (limQ_) outs.push_back({limQ_, offsetof(vams_env, lim_rhs_q), U, false});
+    if (noiseBuf_) outs.push_back({noiseBuf_, offsetof(vams_env, noise), 3 * T_->noise.size(), false});
+    if (acBuf_) outs.push_back({acBuf_, offsetof(vams_env, ac), 3 * T_->ac.size(), false});
+    if (flowBuf_) outs.push_back({flowBuf_, offsetof(vams_env, flow_mode), D.flows, true});
+    if (outs.empty()) return;
+    LLVMBasicBlockRef has = block("env"), done = block("out");
+    LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntEQ, env, LLVMConstNull(x.ptr), ""), done, has);
+    LLVMPositionBuilderAtEnd(b, has);
+    for (const Out& o : outs) {
+      LLVMValueRef dst = loadField(env, o.field, x.ptr);
+      LLVMBasicBlockRef copy = block("copy"), next = block("copied");
+      LLVMBuildCondBr(b, LLVMBuildICmp(b, LLVMIntEQ, dst, LLVMConstNull(x.ptr), ""), next, copy);
+      LLVMPositionBuilderAtEnd(b, copy);
+      if (o.bytes) {   // flow modes: one byte each
+        for (uint64_t k = 0; k < o.count; ++k) {
+          LLVMValueRef v = LLVMBuildFPToUI(b, loadAt(o.buf, k), x.i8, "");
+          LLVMSetAlignment(LLVMBuildStore(b, v, bytes(dst, k)), 1);
+        }
+      } else {
+        LLVMBuildMemCpy(b, dst, 8, o.buf, 8, x.ci64(8 * o.count));
+      }
+      LLVMBuildBr(b, next);
+      LLVMPositionBuilderAtEnd(b, next);
+    }
+    LLVMBuildBr(b, done);
+    LLVMPositionBuilderAtEnd(b, done);
   }
   // std::max(a, b) as the interpreter writes it: a < b ? b : a.
   LLVMValueRef maxOf(LLVMValueRef a, LLVMValueRef y) { return select(less(a, y), y, a); }
@@ -1575,6 +2317,14 @@ class CfgFn {
   bool usesCtx_ = false, needsEnv_ = false;
   LLVMTypeRef strTy = nullptr;
   LLVMValueRef env = nullptr, step = nullptr, ctx = nullptr, opAcc = nullptr, opNext = nullptr, given = nullptr, ports = nullptr;
+  // The contract's outputs (node form): built locally, copied to vams_env at the end.
+  LLVMValueRef limRhs_ = nullptr, limQ_ = nullptr, noiseBuf_ = nullptr, acBuf_ = nullptr, flowBuf_ = nullptr;
+  // Set-up code (Variant::Setup): the card's values and texts in, the parameter vector and texts out.
+  LLVMValueRef paramIn_ = nullptr, paramInText_ = nullptr, paramText_ = nullptr, refused_ = nullptr;
+ public:
+  std::vector<std::string> textDefaults;   // per parameter: a string parameter's default (main bodies)
+ private:
+  std::vector<LLVMValueRef> delta_;   // per $limit site: lim - access of this pass
   LLVMValueRef X = nullptr, P = nullptr, temperature = nullptr, abstime = nullptr, dt = nullptr, prev = nullptr, next = nullptr, RES = nullptr, CHG = nullptr,
                JR = nullptr, JQ = nullptr, zero = nullptr, one = nullptr, status = nullptr, passes = nullptr, memory = nullptr;
 };
@@ -1649,14 +2399,17 @@ LLVMValueRef emitLaneLoop(Unit& x, const NodeTable& t, uint32_t numParams, LLVMV
 
 }  // namespace
 
-std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const AmirModule& m, const StringInterner& strings, const std::string& name, bool batch) {
+std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const AmirModule& m, const StringInterner& strings, const std::string& name, bool batch,
+                                                              const std::vector<std::string>& textDefaults) {
   CfgDeps deps(m, true);
   CfgNodeKernels out;
   out.table = cfgNodeTable(m, deps, strings);
   CfgFn nodes(x, m, deps, &out.table, Variant::Nodes, name + "_eval_nodes");
+  nodes.textDefaults = textDefaults;
   nodes.emit();
   if (!nodes.error.empty()) return std::unexpected(nodes.error);
   CfgFn resist(x, m, deps, &out.table, Variant::NodesResist, name + "_eval_nodes_resist");
+  resist.textDefaults = textDefaults;
   resist.emit();
   if (!resist.error.empty()) return std::unexpected(resist.error);
   out.nodes = nodes.fn;
@@ -1665,12 +2418,29 @@ std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const Ami
   return out;
 }
 
-std::expected<LLVMValueRef, std::string> emitCfgPointKernel(Unit& x, const AmirModule& m, const std::string& name) {
+std::expected<LLVMValueRef, std::string> emitCfgPointKernel(Unit& x, const AmirModule& m, const std::string& name, const std::vector<std::string>& textDefaults) {
   CfgDeps deps(m, false);
   CfgFn point(x, m, deps, nullptr, Variant::Point, name + "_eval_point");
+  point.textDefaults = textDefaults;
   point.emit();
   if (!point.error.empty()) return std::unexpected(point.error);
   return point.fn;
+}
+
+std::expected<LLVMValueRef, std::string> emitCfgSetupKernel(Unit& x, const AmirModule& setup, const std::string& name) {
+  if (std::string gap = cfgKernelGap(setup, true); !gap.empty()) return std::unexpected("parameter set-up code with " + gap);
+  for (const ir::Inst& in : setup.body.insts) {   // the card only: no run-time library but the given flags
+    AOp op = static_cast<AOp>(in.op);
+    Builtin bi = static_cast<Builtin>(in.a);
+    if (op == AOp::SysTask || op == AOp::CallOp || op == AOp::Load || op == AOp::Store || op == AOp::Ddt || op == AOp::FlowUnknown || op == AOp::FlowProbe ||
+        op == AOp::Potential || (op == AOp::CallN && callNNeedsEnv(bi) && bi != Builtin::ParamGiven && bi != Builtin::PortConnected))
+      return std::unexpected("parameter set-up code that needs `" + std::string(kAmirOps[in.op].mnemonic) + "`");
+  }
+  CfgDeps deps(setup, false);
+  CfgFn fn(x, setup, deps, nullptr, Variant::Setup, name + "_param_setup");
+  fn.emit();
+  if (!fn.error.empty()) return std::unexpected(fn.error);
+  return fn.fn;
 }
 
 uint32_t cfgPointState(const AmirModule& m) { return m.memoryCells() + (m.numStates != 0 ? m.numStates + 1 : 0); }

@@ -42,6 +42,7 @@ void rebuildAmir(AmirModule& m, After&& after, Replace&& replace, FpModel fp = F
       else {
         id = nb.effect(op, a, b, c, old.body.origin[i]);
         nb.inst(id).type = inst.type;   // an impure value (ir::Value) keeps its type
+        nb.inst(id).flags = inst.flags;  // ... and its flags (kInitialTask, kMonitorEmit: the back end reads them)
       }
       remap[i] = id;
       after(nb, old, i, id, remap);

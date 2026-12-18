@@ -221,6 +221,8 @@ typedef struct vams_env {
   /* ABI 7 */
   uint32_t analog_initial;               /* in: 1 while `analog initial` blocks are to run (LRM 5.2.1): from a new card or a reset
                                           * until the first accepted point; the hosts of libvamsdev and libvamstb keep it */
+  uint32_t domain_errors;                /* in: 1 for a runner's evaluation (libvamstb): a math function outside its domain or a
+                                          * modulus by zero fails it (vams_sys_domain_error; LRM 4.2.4, 4.3.2) */
 } vams_env;
 
 #define VAMS_LIM_INIT 1u    /* lim_flags: the first iterate (SPICE's junction initialisation): every $limit returns its seed */

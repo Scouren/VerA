@@ -162,6 +162,10 @@ int vams_dev_strcmp(const char* a, uint64_t la, const char* b, uint64_t lb);
 void vams_dev_task(vams_sys_task_fn* fn, vams_ctx* ctx, uint32_t what, const vams_arg* tmpl, uint32_t n, const double* num, const vams_str* str);
 double vams_dev_call(vams_sys_fn* fn, vams_ctx* ctx, const vams_arg* tmpl, uint32_t n, const double* num, const vams_str* str);
 vams_str vams_dev_call_str(vams_sys_str_fn* fn, vams_ctx* ctx, const vams_arg* tmpl, uint32_t n, const double* num, const vams_str* str);
+/* A task through a wrapper of the library (vams_sys_initial_task), from a template. */
+typedef void vams_task_wrapper(vams_ctx* ctx, vams_sys_task_fn* fn, uint32_t what, const vams_arg* args, uint32_t nargs);
+void vams_dev_task_wrapped(vams_task_wrapper* wrap, vams_sys_task_fn* fn, vams_ctx* ctx, uint32_t what, const vams_arg* tmpl, uint32_t n, const double* num,
+                           const vams_str* str);
 /* $table_model (vams_op_table_model, given as `fn`): the cells as above, the call site's
  * operator state, the partials along each argument. */
 typedef double vams_table_fn(vams_ctx* ctx, const vams_step* step, const vams_op_state* acc, vams_op_state* next, const vams_arg* args, uint32_t nargs,

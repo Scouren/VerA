@@ -1046,8 +1046,9 @@ class CfgFn {
       if (op == AOp::CallOp && runtimeOp(static_cast<Builtin>(in.a)).fn && !std::ranges::contains(opSites_, in.c)) opSites_.push_back(in.c);
       usesCtx_ = usesCtx_ || (op == AOp::SysTask && !x.opt.skipSysTasks) || (op == AOp::CallOp && info(static_cast<Builtin>(in.a)).cls == BuiltinClass::Impure) ||
                  (op == AOp::CallN && (static_cast<Builtin>(in.a) == Builtin::Simparam || static_cast<Builtin>(in.a) == Builtin::SimparamStr));
+      if (point() && domainChecked(in)) domainChecks_ = usesCtx_ = true;
     }
-    needsEnv_ = !setup() && cfgNeedsEnv(m, x.opt.skipSysTasks);   // set-up code: $param_given reads its argument
+    needsEnv_ = !setup() && (cfgNeedsEnv(m, x.opt.skipSysTasks) || domainChecks_);   // set-up code: $param_given reads its argument
     H_ = M + (setup() ? 0 : stringCellsOf(m));
     one = LLVMConstReal(x.f64, 1.0);
   }
@@ -1717,6 +1718,7 @@ class CfgFn {
         return;
       }
       case AOp::Call: {
+        if (!(in.flags & ir::kTangent)) domain(static_cast<Builtin>(in.a), value(i, in.b), in.c == kNone32 ? zero : value(i, in.c));
         Math r = math(static_cast<Builtin>(in.a), value(i, in.b), in.c == kNone32 ? zero : value(i, in.c), real);
         val_[i] = in.type == Type::Integer ? wrap32(intrinsic("llvm.trunc", r.v)) : r.v;
         if (!real) return;
@@ -1821,6 +1823,9 @@ class CfgFn {
       case AOp::Mod:
       case AOp::Pow: {
         LLVMValueRef a = value(i, in.a), y = value(i, in.b), v = nullptr;
+        if (op == AOp::Mod && !(in.flags & ir::kTangent)) domainCall(VAMS_DOMAIN_MOD, a, y);   // not what autodiff added for a derivative:
+        if (op == AOp::Pow && !(in.flags & ir::kTangent)) domain(Builtin::Pow, a, y);        // the interpreter never runs that
+
         const bool integer = in.type == Type::Integer;   // 32-bit two's complement (evalArith, base/int_semantics.h)
         switch (op) {
           case AOp::Add: v = integer ? wrap32(fadd(a, y)) : fadd(a, y); break;
@@ -2068,6 +2073,7 @@ class CfgFn {
           if (w == 0 || (cls & argclass::kSigned)) flags = VAMS_ARG_SIGNED;
           width = static_cast<uint16_t>(w ? w : 32);
         }
+        if (a.c != kNone32 && (cls & argclass::kTime)) flags |= VAMS_ARG_TIME;   // a $monitor ignores a change of it alone (AmirMachine::argOf)
         if (constant) {
           real = m.consts[v->a];
           integer = std::isfinite(real) ? (std::isnan(real) ? 0 : real >= 9.2233720368547758e18 ? INT64_MAX : real <= -9.2233720368547758e18 ? INT64_MIN : static_cast<int64_t>(real)) : 0;
@@ -2219,11 +2225,63 @@ class CfgFn {
     val_[i] = runtime(fn.strFn ? "vams_dev_call_str" : "vams_dev_call", fn.strFn ? strTy : x.f64, {functionAddress(fn.symbol), ctx, a.tmpl, x.ci32(a.n), a.nums, a.strs});
   }
 
+  // A system task through the run-time library, as AmirMachine::sysTask calls it: a
+  // $monitor's end-of-body check names its site in what's bits 16..31; a task of an analog
+  // initial block goes through vams_sys_initial_task.
   void sysTask(const ir::Inst& in) {
     std::vector<uint32_t> cells = cellsOf(in);
     RuntimeTask task = runtimeTask(static_cast<SysTask>(in.a));
     ArgList a = argCells(kNone32, cells);
-    runtime("vams_dev_task", x.voidTy, {functionAddress(task.symbol), ctx, x.ci32(task.what), a.tmpl, x.ci32(a.n), a.nums, a.strs});
+    uint32_t what = task.what;
+    if (in.flags & ir::kMonitorEmit) what |= (static_cast<uint32_t>(&in - body.insts.data()) % 65535u + 1u) << 16;
+    if (!(in.flags & ir::kMonitorEmit) && (in.flags & ir::kInitialTask)) {
+      runtime("vams_dev_task_wrapped", x.voidTy,
+              {functionAddress("vams_sys_initial_task"), functionAddress(task.symbol), ctx, x.ci32(what), a.tmpl, x.ci32(a.n), a.nums, a.strs});
+      return;
+    }
+    runtime("vams_dev_task", x.voidTy, {functionAddress(task.symbol), ctx, x.ci32(what), a.tmpl, x.ci32(a.n), a.nums, a.strs});
+  }
+
+  // Domain errors (LRM 4.2.4, 4.3.2), point form: before the operation, when the host asks
+  // for them (vams_env.domain_errors: a runner's evaluation), vamssim decides and fails the run.
+  static bool domainFn(Builtin bi, uint32_t& fn) {
+    switch (bi) {
+      case Builtin::Sqrt: fn = VAMS_DOMAIN_SQRT; return true;
+      case Builtin::Ln: fn = VAMS_DOMAIN_LN; return true;
+      case Builtin::Log: fn = VAMS_DOMAIN_LOG; return true;
+      case Builtin::Ln1p: fn = VAMS_DOMAIN_LN1P; return true;
+      case Builtin::Pow: fn = VAMS_DOMAIN_POW; return true;
+      case Builtin::Asin: fn = VAMS_DOMAIN_ASIN; return true;
+      case Builtin::Acos: fn = VAMS_DOMAIN_ACOS; return true;
+      case Builtin::Acosh: fn = VAMS_DOMAIN_ACOSH; return true;
+      case Builtin::Atanh: fn = VAMS_DOMAIN_ATANH; return true;
+      default: return false;
+    }
+  }
+  static bool domainChecked(const ir::Inst& in) {
+    uint32_t fn;
+    if (in.flags & ir::kTangent) return false;
+    switch (static_cast<AOp>(in.op)) {
+      case AOp::Mod:
+      case AOp::Pow: return true;
+      case AOp::Call: return domainFn(static_cast<Builtin>(in.a), fn);
+      case AOp::CallN: return isPureMath(static_cast<Builtin>(in.a)) && domainFn(static_cast<Builtin>(in.a), fn);
+      default: return false;
+    }
+  }
+  void domain(Builtin bi, LLVMValueRef a, LLVMValueRef y) {
+    uint32_t fn;
+    if (domainFn(bi, fn)) domainCall(fn, a, y);
+  }
+  void domainCall(uint32_t fn, LLVMValueRef a, LLVMValueRef y) {
+    if (!domainChecks_) return;
+    LLVMValueRef on = LLVMBuildICmp(b, LLVMIntNE, loadField(env, offsetof(vams_env, domain_errors), x.i32), x.ci32(0), "");
+    LLVMBasicBlockRef check = block("domain"), go = block("domain_ok");
+    LLVMBuildCondBr(b, on, check, go);
+    LLVMPositionBuilderAtEnd(b, check);
+    runtime("vams_sys_domain_error", x.i32, {ctx, x.ci32(fn), a, y});
+    LLVMBuildBr(b, go);
+    LLVMPositionBuilderAtEnd(b, go);
   }
 
   void compare(uint32_t i, const ir::Inst& in, LLVMRealPredicate p) {
@@ -2284,6 +2342,7 @@ class CfgFn {
     auto arg = [&](size_t k) { return k < cells.size() ? value(i, cells[k]) : zero; };
     const bool real = in.type == Type::Real;
     if (isPureMath(bi)) {
+      if (!(in.flags & ir::kTangent)) domain(bi, arg(0), arg(1));
       Math r = math(bi, arg(0), arg(1), real);
       val_[i] = in.type == Type::Integer ? wrap32(intrinsic("llvm.trunc", r.v)) : r.v;
       if (!real) return;
@@ -2710,6 +2769,7 @@ class CfgFn {
   std::vector<std::vector<LLVMValueRef>> tan_;   // per instruction, parallel to its dependence set
   std::vector<LLVMBasicBlockRef> last_;
   LLVMBasicBlockRef finish_ = nullptr;
+  bool domainChecks_ = false;   // point form with math functions or `%`: vams_sys_domain_error
   LLVMValueRef steps_ = nullptr;   // instructions run in loops in this evaluation (AmirMachine::stepLimit)
   // A back edge from block k to block `to`: the loop's instructions are counted, as the
   // interpreter counts every instruction it runs; past its limit the evaluation ends with

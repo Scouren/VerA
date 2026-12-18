@@ -32,8 +32,8 @@ rendered as `--run` renders them) on standard error, with the same exit status.
 |---|---|---|
 | driver | `src/backend/digital_exe.cpp` | `buildDigitalExecutable`: elaboration, the image (dig:: structures copied field by field; what the run reads of the syntax resolved: string literals, `$printtimescale` names, `$dumpfile` text, timing check names; every run-time diagnostic pre-rendered per syntax node with its message left as a mark) |
 | code | `src/backend/digital_codegen.cpp` | one state machine per body (process, task, function): a block per instruction, entered through a switch on `Thread::pc`; one function per continuous assignment and per event-control expression |
-| run time | `runtime/vams_dig*.cpp` (`libvamsdig.a`) | the reference simulator's kernel, system tasks, assign/force, switches, specify, dumps without the syntax tree (`vd::Rt`, an `elab::ExprEval` over the program's storage) |
-| image | `runtime/vams_dig_image.cpp` | one description of every structure serves writing (compiler) and reading (program) |
+| run time | `src/dig/*.cpp` (`libvamsdig.a`) | since backend-unify: the one kernel `vamsc --run` runs (`dig::Kernel`, docs/notes/backend-unify.md); the program reads its tables from the image (`runtime/vams_dig_main.cpp`) |
+| image | `src/dig/image.cpp` | the kernel's own tables and the design; one description of every structure serves writing (compiler) and reading (program) |
 
 Storage: one `LogicVec` cell per element of every static vector declaration (`vals`) and
 one double per real element (`reals`), at slots the compiler assigns in elaboration order
@@ -128,4 +128,4 @@ stays for `--cycle-model`.
 | `src/mixed/mixed_impl.h`, `src/mixed/run.cpp` (read only) | the back end reads `MixedDesign` and repeats `runMixedDesign`'s link naming (`addMixedDigital`): a change there needs the same change here |
 | `CMakeLists.txt` | `vamsdig` library; `runtime/vams_dig_image.cpp` also in `vams` |
 | `tools/rtlil_check.py` | builds the co-simulation model with `--cycle-model` |
-| `src/run/digital_sim.h` (read only) | the back end reads `dig::Sim`'s bound structures after `elaborate()`: a change there needs the copy in `runtime/vams_dig.h` and `conv` in `digital_exe.cpp` |
+| `include/vams/dig/kernel.h` | the back end reads the kernel's tables directly (no copy since backend-unify) |

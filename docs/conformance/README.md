@@ -4,14 +4,16 @@ Where vamsc stands on the [VAMS Conformance Suite](https://github.com/OpenFAT/VA
 the yardstick for Verilog (IEEE 1364-2005), Verilog-A and Verilog-AMS (LRM 2023), and what to build next.
 
 **State (suite `c7be64c`): see [the score](#baseline-score), generated from `baseline.tsv`.** Legal fixtures
-are executed: `vamsc --run` (the reference runner, `src/run/`; README.md, "A testbench directive") runs the testbench in a
-fixture's `//!` lines and its transcript is judged the way the suite's harness judges it. A `pass` therefore
-means what it means in the suite's own report.
+are executed: `vamsc --run` runs the testbench in a fixture's `//!` lines (an analog or mixed design on the reference
+interpreter under vamssim's runner; a Verilog design on the digital simulator; README.md, "Outputs") and its transcript
+is judged the way the suite's harness judges it. A `pass` therefore means what it means in the suite's own report.
+`--via=exe|lib|osdi` judges the analog fixtures through compiled code instead (README.md, "Conformance suite").
 
 | vamsc | Verilog-A | Verilog | Verilog-AMS | what changed |
 |---|---:|---:|---:|---|
 | `ff87768` (first baseline, 2026-12-17) | 0 / 2065 | 0 / 1274 | 0 / 739 | compile only: nothing could print, so nothing could pass |
 | `e3a2377` + the run judge | 293 / 2065 | 0 / 1274 | 30 / 739 | system tasks, the reference interpreter and runner, `run.py` executes and judges |
+| `9251d09` ("after analog round 7") | 1849 / 2065 | 1193 / 1274 | 667 / 739 | the digital simulator, hierarchy, mixed signal, VPI (`--vpi-apps`), protected envelopes, ...; the baselines in between are in `git log docs/conformance/baseline.tsv` |
 
 | File | |
 |---|---|
@@ -20,6 +22,8 @@ means what it means in the suite's own report.
 | `tools/conformance/run.py` | the runner |
 | `tools/conformance/report.py` | `baseline.tsv` to the generated part of this file and `gaps.tsv` |
 | `tools/conformance/selftest.py` | the judge checked against a scripted fake compiler |
+| `tools/conformance/kernels.py` | the compiled kernels against the interpreter over the run fixtures the interpreter passes |
+| `tools/conformance/known_via_{exe,lib,osdi}.txt` | fixtures known to differ through a compiled route, with the reason (`--compare-via --known`) |
 
 ## Run it
 
@@ -40,7 +44,10 @@ To move the baseline after a compiler change, review the `--compare` output, the
 
 Options: `--jobs N` (default: all cores), `--timeout S` per vamsc invocation (default 60; the suite's own
 harness uses 120), `--mem-mib N` address-space limit per invocation (default 4096), `--stdlib DIR` (default
-`<vamsc>/../stdlib`), `--no-emit` (skip the code-generation step), `--no-run` (compile only). Python 3 standard library only. The suite
+`<vamsc>/../stdlib`), `--no-emit` (skip the code-generation step), `--no-run` (compile only), `--via=run|exe|lib|osdi`
+(how an analog run fixture is executed), `--compare-via` and `--known FILE` (every fixture through `--run`, then again
+through `--via`; the fixtures whose verdict differs), `--vpi-apps`, `--vpi-include`, `--vpi-log DIR` (build and run the
+suite's VPI applications: untrusted code, opt-in, each in a scratch directory without a network). Python 3 standard library only. The suite
 is only read; vamsc runs in a scratch directory. Two runs of the same compiler write the same bytes.
 
 Compare runs by fixture **name**, never by count: a count can stay put while one case is fixed and another
@@ -134,34 +141,31 @@ A `pass` on a reject fixture shows that vamsc refuses what differs from the lega
 that vamsc names the right rule. `tools/conformance/selftest.py` drives the runner with a fake compiler
 through every row of this table.
 
-**What a pass does and does not cover.** The transcript comes from the reference interpreter
-(`AmirMachine`), not from generated machine code. Where the back end cannot compile a module yet, `detail`
-says so (`emit: back end gap (VA0902): ...`); the verdict is the reference run's either way. Comparing a
-built executable with the same transcript is the back end's test, not yet part of this judge.
+**What a pass does and does not cover.** With the default `--via=run` the transcript comes from `vamsc --run`, not
+from generated machine code. Where the back end cannot compile a module, `detail` says so (`emit: back end gap
+(VA0902): ...`); the verdict is the reference run's either way. `--via=exe|lib|osdi` judges the compiled program, or
+the program running its testbench through a library, instead; `--compare-via` lists the fixtures whose verdict differs.
+A Verilog fixture is compiled with `--run --stop-after=elab` and run with `--run`; through `--via=exe` it runs as a
+compiled program.
 
 **Not checked, and why.**
 
-* *Testbench directives the runner lacks.* `noise`, `acstim`, `acdyn`, `qsite`, `seed`, `meta`, `abstol`,
-  `limit`, `display`, `spice` and `discipline-resolution` each assert something about the model or change how
-  it is built. A fixture that uses one ends with status 77 and is `accepted-unverified`, never a pass.
-* *Digital transcripts.* 745 of the 786 legal Verilog fixtures are judged against `<stem>.expected.txt`:
-  the stdout of `$display` and its relatives under an event-driven simulation with time. `vamsc --run` has
-  no digital simulator yet and ends with status 77 for a Verilog design.
+* *Testbench directives the runner lacks.* `qsite`, `seed` and `limit` (`notImplemented` in
+  `src/sim/testbench.cpp`). A fixture that uses one ends with status 77 and is `accepted-unverified`, never a pass.
 * *The reason for a refusal.* `//! reject` notes are VerA's codes and message text; they cannot be matched
   against vamsc's. The legal twin stands in for them. A table from VerA's `E` codes to vamsc's `VA` codes
   would allow the stronger check (`research/vera_diagnostics.tsv` has the rule behind every `E` code).
-* *`//@` lines other than `files`.* vamsc has no option for `std`, `libmap`, `liblist`, `protect-keys`,
-  `negative-timing`; the 54 fixtures that use them are run without (noted in `detail`). `//@ files` sources
-  are passed as further inputs, which vamsc compiles as separate units, so a module defined in another file
-  is not found (`VA0501`).
-* *`//! expect vcd`.* Not judged: a fixture that asks for it fails.
+* *`//@` lines.* `files`, `std`, `libmap`, `liblist`, `protect-keys` and `negative-timing` become vamsc options
+  (`at_options` in `run.py`); any other `//@` line is noted in `detail` and the fixture runs without it.
 
 **Not run.**
 
 * The external manifests: 2,771 rows (Verilog 2,311, Verilog-A 338, Verilog-AMS 14, SPICE 108). Their
   sources are git submodules that are empty in this checkout, and there is no network. run.py does not read
   manifests yet.
-* 114 VPI applications and the 6 designs that run as one, and 1,110 SPICE decks: `unsupported`.
+* Without `--vpi-apps`, the 114 VPI applications and the 6 designs that run as one are `unsupported`; with it they
+  are built and run (the baseline was made with it). The 1,110 SPICE decks are `unsupported`: they are netlists for a
+  simulator.
 
 ## VerA, the reference, on the same suite
 
@@ -172,7 +176,7 @@ compiling is judged), so its legal fixtures are executed and their `ok=` lines a
 |---|---|---|---|
 | Suite `README.md`, measured 2026-12-15, VerA 0.23.0, `tests/` and manifests | 3585 / 3585 | 2402 / 2403 | 753 / 753 |
 | VerA `CHANGELOG.md` at v0.23.0 (the same line on all 17 branches; an earlier suite revision) | 3611 / 3611 | 2452 / 2452 | 755 / 755 |
-| **vamsc baseline, `tests/` only** | **0 / 1274** | **0 / 2065** | **0 / 739** |
+| **vamsc at `9251d09`, `tests/` only** | **1193 / 1274** | **1849 / 2065** | **667 / 739** |
 
 Expected failures VerA still lists, by branch (entries per language; a line is one fixture):
 

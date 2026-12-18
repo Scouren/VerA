@@ -280,6 +280,16 @@ uint32_t HierElab::instantiateParamset(Symbol name, const std::vector<uint32_t>&
       overrideSets[scope] = std::move(os);
     }
     auto saved = paramOverrides;   // a candidate that is not selected uses no defparam
+    // A defparam of `inst.alias` (an `aliasparam` of this paramset) sets its parameter (LRM
+    // 3.4.7, 6.4.3), before the selection looks at the values.
+    for (uint32_t it : items) {
+      uint32_t u = unwrap(it);
+      if (kind(u) != NodeKind::AliasParam || kind(ast.lhs(NodeId(u))) != NodeKind::Ident) continue;
+      auto a = paramOverrides.find(instPath + "." + std::string(symText(tokSym(ast.mainToken(NodeId(u))))));
+      if (a == paramOverrides.end() || a->second.second == 0) continue;
+      std::string target = instPath + "." + std::string(symText(tokSym(ast.mainToken(NodeId(ast.lhs(NodeId(u)))))));
+      if (auto t = paramOverrides.find(target); t == paramOverrides.end() || t->second.second == 0) paramOverrides[target] = a->second;
+    }
     size_t firstParam = params.size();
     for (uint32_t it : items) {
       uint32_t g = unwrap(it);
@@ -329,6 +339,27 @@ uint32_t HierElab::instantiateParamset(Symbol name, const std::vector<uint32_t>&
   const Candidate& c = ok[0];
   std::span<const uint32_t> items = ast.list(NodeId(c.paramset));
   // The defparams the selected paramset took are used; one that names a localparam is an error.
+  for (uint32_t it : items) {   // through an alias: the alias's defparam is used too
+    uint32_t u = unwrap(it);
+    if (kind(u) != NodeKind::AliasParam || kind(ast.lhs(NodeId(u))) != NodeKind::Ident) continue;
+    Symbol aliasSym = tokSym(ast.mainToken(NodeId(u))), targetSym = tokSym(ast.mainToken(NodeId(ast.lhs(NodeId(u)))));
+    // 3.4.7: a parameter is overridden by its name or by an alias, not both, whatever the
+    // mechanisms (an instance's `#()` and a defparam).
+    for (const auto& [n, node] : named) {
+      if (ast.lhs(NodeId(node)) == 0) continue;
+      Symbol other = n == targetSym ? aliasSym : n == aliasSym ? targetSym : Symbol();
+      if (!other.valid()) continue;
+      if (auto dp = paramOverrides.find(instPath + "." + std::string(symText(other))); dp != paramOverrides.end() && dp->second.second != 0)
+        err(DiagId::DigParamRule, dp->second.second).arg(symText(other)).arg("parameter `" + std::string(symText(targetSym)) + "` is overridden both by the instance (as `" + std::string(symText(n)) + "`) and by a defparam (as `" + std::string(symText(other)) + "`) (Verilog-AMS 3.4.7)");
+    }
+    auto a = paramOverrides.find(instPath + "." + std::string(symText(aliasSym)));
+    if (a == paramOverrides.end() || a->second.second == 0) continue;
+    std::string target = instPath + "." + std::string(symText(tokSym(ast.mainToken(NodeId(ast.lhs(NodeId(u)))))));
+    if (auto t = paramOverrides.find(target); t != paramOverrides.end() && t->second.second != 0 && t->second.second != a->second.second)
+      err(DiagId::DigParamRule, a->second.second).arg(symText(tokSym(ast.mainToken(NodeId(u))))).arg("parameter `" + target + "` is set by defparam both directly and through its alias (Verilog-AMS 3.4.7)");
+    else if (t == paramOverrides.end() || t->second.second == 0) paramOverrides[target] = a->second;
+    a->second.second = 0;
+  }
   for (const elab::Param& p : params) {
     if (p.scope != c.scope) continue;
     auto d = paramOverrides.find(instPath + "." + std::string(symText(p.name)));

@@ -1,0 +1,6 @@
+eval
+status 0
+  RES p 0  CHG 0
+  J (p, p) G 12
+display: a=3 b=6 m=14 mode=fast label=fast
+status 0

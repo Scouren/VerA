@@ -206,6 +206,7 @@ class CompiledDevice final : public Device {
     r.jacobian.assign(size_t(U_) * U_, 0.0);
     std::vector<double> x(p.x.begin(), p.x.end());
     x.resize(U_, 0.0);
+    env_.index_name = nullptr;
     uint32_t status = m_->eval_point(x.data(), P_.data(), p.temperature, p.abstime, p.dt, 0, prev_.data(), next_.data(), r.residual.data(), r.jacobian.data(), &env_);
     if (!p.tangents) r.jacobian.clear();
     vams_outcome o = vams_ctx_outcome(ctx_);
@@ -225,7 +226,9 @@ class CompiledDevice final : public Device {
     r.breakpoint = env_.breakpoint;
     r.limited = false;
     r.failure = text(vams_ctx_failure(ctx_));
-    if ((status & VAMS_STATUS_INDEX) && r.failure.empty()) r.failure = "an array index is outside its variable";
+    if ((status & VAMS_STATUS_INDEX) && r.failure.empty())   // the interpreter's words
+      r.failure = env_.index_name ? "index " + std::to_string(static_cast<long long>(env_.index_value)) + " is outside array `" + env_.index_name + "`"
+                                  : std::string("an array index is outside its variable");
     tEval_ = p.abstime;
   }
 

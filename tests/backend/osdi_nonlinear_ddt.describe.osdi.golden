@@ -17,5 +17,5 @@ device nonlinear
   parameters: 1, of which instance parameters: 1; op-vars: 0
     0 $mfactor  real  instance  multiplicity
   collapsible pairs: 0, noise sources: 0, states: 0, step bound: none
-  instance: 1040 bytes, model: 80 bytes
+  instance: 1056 bytes, model: 80 bytes
 checks: 103 passed, 0 failed

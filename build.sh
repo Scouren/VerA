@@ -10,7 +10,7 @@ CXX=${CXX:-c++}
 CC=${CC:-cc}
 out=build-plain
 mkdir -p "$out/gen" "$out/obj"
-FLAGS="-std=c++23 -O2 -Wall -Wextra -Wpedantic -Werror=switch -Werror=return-type -Iinclude -I$out/gen -pthread"
+FLAGS="-std=c++23 -O2 -Wall -Wextra -Wpedantic -Werror=switch -Werror=return-type -Iinclude -Iruntime -I$out/gen -pthread"
 
 # The LLVM shared library (C API, version 18 or newer).
 if [ -z "$LLVM_LIB" ]; then

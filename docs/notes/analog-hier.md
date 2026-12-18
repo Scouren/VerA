@@ -110,6 +110,17 @@ net at 0 like any net the testbench does not name. Whose branch an access is: `i
 names it; an access on nets named hierarchically is the writer's own new branch when the
 writer contributes to it (LRM 5.6.8.1), else the branch of the instance the nets belong to.
 
+## Also handled while flattening
+
+* A genvar that indexes an analog `for` loop becomes an integer of the flat module; a
+  genvar read outside a loop that it indexes is an error (LRM 6.6).
+* `$simparam$str("path")` is the path of the (generate) scope of the call.
+* A flow probe in an instance with `$mfactor` m reads 1/m of the flow (LRM 6.3.6).
+* Paramset tie-break: fewest parameters left at default, then fewest module ports left
+  unconnected.
+* ANSI port declarations with a discipline (`inout electrical p`) in the header.
+* A variable may drive a digital input port.
+
 ## Rules implemented with the hierarchy
 
 LRM 6.6 (a generate block only as a loop or conditional body, no nested generate
@@ -137,6 +148,8 @@ switch branch across instances); 3.11/7.4.3 (port disciplines).
 * `include/vams/defs/ast_nodes.def` (`Paramset`), `src/parser/parser.cpp`,
   `parser_impl.h`, `parser_inst.cpp`: `parseParamset`; `.$name(value)` in an override list.
 * `src/sim/testbench.cpp`: `//! spice` is read by the compiler; the runner skips it.
+* `src/elab/elaborate.cpp`: a discipline name as a port-declaration qualifier
+  (`inout electrical p`) sets `Decl::discipline` instead of being "not supported".
 * `include/vams/defs/diagnostics.def`: VA1300-VA1304; `docs/diag/VA130*.md`.
 * Tests changed because behaviour changed: `tests/consteval/elaboration_errors.vams`
   (split; `elaboration_ranges.vams` new), `tests/sema/parsed_not_analyzed.vams`,
@@ -144,6 +157,12 @@ switch branch across instances); 3.11/7.4.3 (port disciplines).
   flat parameters).
 
 ## Known gaps
+
+* `ch06_hierarchy/generate_loop_4097_instances.va` runs in 0.3 s but `--emit=exe` of
+  its flat module (4097 parameters) takes about 3 minutes in the back end, past the
+  conformance runner's timeout on a loaded machine.
+* Named branches of several instances between the same two nets are one branch too
+  (`defparam_precedence_over_instance_override.va`): needs branches keyed by declaration.
 
 * **Branches per instance.** Lowering keys an unnamed branch by its two nets
   (`lower_amir.cpp`, the flows table), and named branches between the same two nets

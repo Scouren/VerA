@@ -246,7 +246,12 @@ uint32_t HierElab::instantiateParamset(Symbol name, const std::vector<uint32_t>&
     uint32_t given = 0;
     for (size_t p = firstParam; p < params.size(); ++p)
       if (params[p].scope == scope && !params[p].isLocal && params[p].source != elab::Param::Default) ++given;
-    ok.push_back(Candidate{ps, scope, count - given});
+    // Ports of the module the instance leaves open: fewer is better (a tie-break, 6.4.2).
+    uint32_t connectedCount = 0;
+    for (uint32_t cn : ast.list(NodeId(body)))
+      if (kind(cn) != NodeKind::Range && !(kind(cn) == NodeKind::PortConn && ast.lhs(NodeId(cn)) == 0) && kind(cn) != NodeKind::EmptyArg) ++connectedCount;
+    uint32_t open = ports.size() > connectedCount ? static_cast<uint32_t>(ports.size()) - connectedCount : 0;
+    ok.push_back(Candidate{ps, scope, count - given, open});
   }
   if (ok.empty()) {
     if (!anyTarget)
@@ -256,8 +261,8 @@ uint32_t HierElab::instantiateParamset(Symbol name, const std::vector<uint32_t>&
     return kNone32;
   }
   // Rule 4: the fewest parameters left at their defaults; a tie is ambiguous.
-  std::ranges::stable_sort(ok, {}, &Candidate::unoverridden);
-  if (ok.size() > 1 && ok[0].unoverridden == ok[1].unoverridden) {
+  std::ranges::stable_sort(ok, [](const Candidate& a, const Candidate& b) { return a.unoverridden != b.unoverridden ? a.unoverridden < b.unoverridden : a.openPorts < b.openPorts; });
+  if (ok.size() > 1 && ok[0].unoverridden == ok[1].unoverridden && ok[0].openPorts == ok[1].openPorts) {
     err(DiagId::HierRule, where).arg("the paramsets named `" + std::string(symText(name)) + "` that accept this instance are equally good: the choice is ambiguous (LRM 6.4.2)")
         .secondary(span(ok[0].paramset), "this one").secondary(span(ok[1].paramset), "and this one");
     return kNone32;

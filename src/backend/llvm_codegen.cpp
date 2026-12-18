@@ -1134,17 +1134,40 @@ LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringIntern
       paramInfo = x.privateConstant(LLVMConstArray2(infoTy, e.data(), e.size()), ".param_info");
     }
     if (!a.point && !a.pointMissing.empty()) pointMissing = x.cstring(a.pointMissing);
-    // The state after a reset: the memory variables' initial values (then the point form's own cells, zero).
-    bool anyInit = false;
-    for (const AmirModule::MemoryVar& mv : am->memory)
-      for (double v : mv.init) anyInit = anyInit || v != 0.0 || std::signbit(v);
-    if (anyInit) {
-      std::vector<double> init(std::max<uint32_t>(a.pointState, am->memoryCells()), 0.0);
-      for (const AmirModule::MemoryVar& mv : am->memory)
-        for (size_t k = 0; k < mv.init.size() && k < mv.count; ++k) init[mv.first + k] = mv.init[k];
-      std::vector<LLVMValueRef> e;
-      for (double v : init) e.push_back(LLVMConstReal(x.f64, v));
-      stateInit = x.privateConstant(LLVMConstArray2(x.f64, e.data(), e.size()), ".state_init");
+    // The state after a reset: the memory variables' initial values, then the lengths of
+    // the string variables (cfg_kernel.cpp: a string cell holds a pointer's bits, its
+    // length is a cell after the memory), then the point form's own cells, zero. A string
+    // cell's initial value is the address of a constant: the table is a struct of doubles
+    // and pointers, 8 bytes each, that a host reads as doubles.
+    {
+      const uint32_t cells = am->memoryCells(), lengths = stringCells(*am);
+      std::vector<LLVMValueRef> e(std::max<uint32_t>(std::max<uint32_t>(a.pointState, numState), cells + lengths), LLVMConstReal(x.f64, 0.0));
+      bool anyInit = false, anyPointer = false;
+      uint32_t len = cells;
+      for (const AmirModule::MemoryVar& mv : am->memory) {
+        for (size_t k = 0; k < mv.init.size() && k < mv.count; ++k) {
+          double v = mv.init[k];
+          if (mv.type != Type::String) {
+            if (v != 0.0 || std::signbit(v)) e[mv.first + k] = LLVMConstReal(x.f64, v), anyInit = true;
+            continue;
+          }
+          size_t text = static_cast<size_t>(v);
+          if (text >= am->strings.size() || am->strings[text].empty()) continue;
+          e[mv.first + k] = x.cstring(am->strings[text]);
+          e[len + k] = LLVMConstReal(x.f64, static_cast<double>(am->strings[text].size()));
+          anyInit = anyPointer = true;
+        }
+        if (mv.type == Type::String) len += mv.count;
+      }
+      if (anyInit) {
+        if (!anyPointer) {
+          stateInit = x.privateConstant(LLVMConstArray2(x.f64, e.data(), e.size()), ".state_init");
+        } else {
+          LLVMValueRef init = LLVMConstStructInContext(x.c, e.data(), static_cast<unsigned>(e.size()), 1);   // packed: 8-byte elements, no padding
+          stateInit = x.privateConstant(init, ".state_init");
+          LLVMSetAlignment(stateInit, 8);
+        }
+      }
     }
   }
   // ABI 5: the device contract's tables (runtime/vams_model.h).
@@ -1625,7 +1648,7 @@ ObjectCode compileModels(std::span<const ModelInput> models, const StringInterne
       }
       // The point form, for a runner that integrates in time itself (executables).
       if (cfgGap.empty() && !osdi && (o.pointKernel || o.emit == EmitKind::Executable)) {
-        auto point = emitCfgPointKernel(x, *in.analog, name, textDefaults);
+        auto point = emitCfgPointKernel(x, *in.analog, name, textDefaults, strings);
         if (!point) return failed("the point kernel: " + point.error());
         analog.point = *point;
         analog.pointState = cfgPointState(*in.analog);

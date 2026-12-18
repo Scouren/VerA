@@ -1,0 +1,24 @@
+// The device contract's parameter card: string parameters (card_set_text, a default
+// that follows another string parameter), dependent defaults evaluated by the compiled
+// parameter set-up code (b follows a unless given; a derived value outside its range
+// is refused), integers reduced to 32 bits.
+//@ host[defaults]: describe static
+//@ host[card]: a=3 mode=fast eval static
+//@ host[given]: a=3 b=1 label=x static
+//@ host[derived]: a=6 eval
+//@ host-exit[derived]: 3
+`include "disciplines.vams"
+module strs(p);
+  inout p;
+  electrical p;
+  parameter real a = 1.0;
+  parameter real b = 2 * a from (0:10);
+  parameter integer n = 7;
+  parameter integer m = n * 2;
+  parameter string mode = "slow";
+  parameter string label = mode;
+  analog begin
+    $strobe("a=%g b=%g m=%0d mode=%s label=%s", a, b, m, mode, label);
+    I(p) <+ V(p) * b * (mode == "fast" ? 2 : 1);
+  end
+endmodule

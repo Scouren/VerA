@@ -142,17 +142,13 @@ std::string cfgKernelGap(const AmirModule& m, bool skipSysTasks) {
       case AOp::CallN:
         if (!cfgCallN(static_cast<Builtin>(inst.a))) return "`" + std::string(kBuiltins[inst.a].spelling) + "`";
         break;
-      case AOp::Load:
-      case AOp::Store:
-        if (m.memory[inst.a].type == Type::String) return "a string variable that keeps its value from one point to the next";
-        break;
       case AOp::ContribKeyed:
       case AOp::FlowProbeKeyed: return "several branches over one pair of nets (LRM 3.12)";
 
       default:
         // Strings are compiled as (pointer, length) values where they come from a
         // constant or the run-time library and go to it, are chosen or compared.
-        if (inst.type == Type::String && op != AOp::Const && op != AOp::Arg && op != AOp::Select && op != AOp::Phi && op != AOp::Param && op != AOp::ParamIn)
+        if (inst.type == Type::String && op != AOp::Const && op != AOp::Arg && op != AOp::Select && op != AOp::Phi && op != AOp::Param && op != AOp::ParamIn && op != AOp::Load)
           return "a string value computed by `" + std::string(kAmirOps[inst.op].mnemonic) + "`";
         break;
     }
@@ -262,6 +258,27 @@ struct CardOnly {
     return ok;
   }
 };
+// String variables that keep their value: each cell holds the bits of a pointer (to a
+// constant of the model, a card's text, or a string of the run-time library's context,
+// which lives until vams_ctx_reset), and its length is a cell of its own after the
+// other state cells. stringCells: how many; stringCellOf: per memory variable, the index
+// of its first length cell among them (kNone32 for a number variable).
+uint32_t stringCellsOf(const AmirModule& m) {
+  uint32_t n = 0;
+  for (const AmirModule::MemoryVar& mv : m.memory)
+    if (mv.type == Type::String) n += mv.count;
+  return n;
+}
+std::vector<uint32_t> stringCellOf(const AmirModule& m) {
+  std::vector<uint32_t> at;
+  uint32_t n = 0;
+  for (const AmirModule::MemoryVar& mv : m.memory) {
+    at.push_back(mv.type == Type::String ? n : kNone32);
+    if (mv.type == Type::String) n += mv.count;
+  }
+  return at;
+}
+
 // ---- which unknowns each value can depend on ---------------------------------------------------
 struct CfgDeps {
   bool nodes = false;                  // node form: a ddt reads its implicit unknown
@@ -641,7 +658,7 @@ NodeTable cfgNodeTable(const AmirModule& m, const CfgDeps& D, const StringIntern
   t.nets = D.nets;
   t.flows = D.flows;
   t.implicit = D.implicit;
-  t.state = m.memoryCells();
+  t.state = m.memoryCells() + stringCellsOf(m);   // the numbers' and strings' cells, then the strings' lengths
   t.general = true;
   t.flowBranches = m.flows;
   const uint32_t N = t.size();
@@ -861,6 +878,7 @@ class CfgFn {
                  (op == AOp::CallN && (static_cast<Builtin>(in.a) == Builtin::Simparam || static_cast<Builtin>(in.a) == Builtin::SimparamStr));
     }
     needsEnv_ = !setup() && cfgNeedsEnv(m, x.opt.skipSysTasks);   // set-up code: $param_given reads its argument
+    H_ = M + (setup() ? 0 : stringCellsOf(m));
     one = LLVMConstReal(x.f64, 1.0);
   }
 
@@ -903,8 +921,8 @@ class CfgFn {
     }
     store(x.ci32(0), passes);
     if (point() && m.numStates != 0) {   // the history of each ddt: kept unless this evaluation passes the site
-      copy(next, M, prev, M, m.numStates);
-      storeAt(one, next, M + m.numStates);   // "a point was accepted": true once this one is
+      copy(next, H_, prev, H_, m.numStates);
+      storeAt(one, next, H_ + m.numStates);   // "a point was accepted": true once this one is
     }
     LLVMBasicBlockRef pass = block("pass");
     LLVMBuildBr(b, pass);
@@ -913,6 +931,7 @@ class CfgFn {
     LLVMPositionBuilderAtEnd(b, pass);
     clearOutputs();
     if (M != 0) copy(memory, 0, prev, 0, M);
+    if (lenCells_ != 0) copy(memLen_, 0, prev, lenBase_, lenCells_);
     for (const MemVar& mv : mem_)
       if (mv.tangents) LLVMBuildMemSet(b, mv.tangents, LLVMConstInt(x.i8, 0, 0), x.ci64(8ull * mv.count * mv.deps), 8);
     for (Sum& s : branch_) {
@@ -1091,6 +1110,12 @@ class CfgFn {
       flowBuf_ = array(D.flows, "flow_mode");
     }
     if (M != 0) memory = LLVMBuildAlloca(b, LLVMArrayType2(x.f64, M), "memory");
+    if (!setup()) {
+      lenCells_ = stringCellsOf(m);
+      lenOf_ = stringCellOf(m);
+      lenBase_ = M;   // both forms: the memory cells, the strings' lengths, then (point form) the ddt history
+      if (lenCells_) memLen_ = LLVMBuildAlloca(b, LLVMArrayType2(x.f64, lenCells_), "memory_lengths");
+    }
     for (uint32_t v = 0; v < m.memory.size(); ++v) {
       MemVar mv{m.memory[v].first, m.memory[v].count, static_cast<uint32_t>(D.memDep[v].size()), nullptr};
       if (mv.deps != 0) mv.tangents = LLVMBuildAlloca(b, LLVMArrayType2(x.f64, uint64_t(mv.count) * mv.deps), "dmemory");
@@ -1424,7 +1449,34 @@ class CfgFn {
     cell.dynamic = LLVMBuildFPToUI(b, select(cell.inBounds, index, zero), x.i64, "");
     LLVMValueRef s = LLVMBuildLoad2(b, x.i32, status, "");
     store(select(cell.inBounds, s, LLVMBuildOr(b, s, x.ci32(VAMS_STATUS_INDEX), "")), status);
+    // which variable and index, for the message ("index 5 is outside array `x`"): the last one wins, as in the interpreter
+    if (env && !setup()) {
+      LLVMBasicBlockRef from = LLVMGetInsertBlock(b), tell = block("index_error"), on = block("index_ok");
+      (void)from;
+      LLVMBuildCondBr(b, LLVMBuildOr(b, cell.inBounds, LLVMBuildICmp(b, LLVMIntEQ, env, LLVMConstNull(x.ptr), ""), ""), on, tell);
+      LLVMPositionBuilderAtEnd(b, tell);
+      storeField(x.cstring(std::string(strings_ ? strings_->str(mv.name) : std::string_view())), env, offsetof(vams_env, index_name), 8);
+      storeField(index, env, offsetof(vams_env, index_value), 8);
+      LLVMBuildBr(b, on);
+      LLVMPositionBuilderAtEnd(b, on);
+    }
     return cell;
+  }
+  // A string variable's cell: pointer bits in the memory cell, the length in its length cell.
+  LLVMValueRef lengthCell(uint32_t var, const Cell& cell) {
+    uint32_t first = lenOf_[var];
+    if (!cell.dynamic) return at(memLen_, first + (cell.fixed - m.memory[var].first));
+    return atDynamic(memLen_, LLVMBuildAdd(b, x.ci64(first), cell.dynamic, ""));
+  }
+  LLVMValueRef loadString(LLVMValueRef cellPtr, LLVMValueRef lenPtr) {
+    LLVMValueRef bitsV = LLVMBuildBitCast(b, load(cellPtr), x.i64, "");
+    LLVMValueRef s = LLVMConstNull(strTy);
+    s = LLVMBuildInsertValue(b, s, LLVMBuildIntToPtr(b, bitsV, x.ptr, ""), 0, "");
+    return LLVMBuildInsertValue(b, s, LLVMBuildFPToUI(b, load(lenPtr), x.i64, ""), 1, "");
+  }
+  void storeString(LLVMValueRef v, LLVMValueRef cellPtr, LLVMValueRef lenPtr) {
+    store(LLVMBuildBitCast(b, LLVMBuildPtrToInt(b, LLVMBuildExtractValue(b, v, 0, ""), x.i64, ""), x.f64, ""), cellPtr);
+    store(LLVMBuildUIToFP(b, LLVMBuildExtractValue(b, v, 1, ""), x.f64, ""), lenPtr);
   }
   // Pointer to the tangent of cell (variable `var`, element `element`) for its k-th dependence.
   LLVMValueRef memTangent(uint32_t var, const Cell& cell, uint32_t k) {
@@ -1518,6 +1570,12 @@ class CfgFn {
       case AOp::Load: {
         Cell cell = memoryCell(i, in);
         const MemVar& mv = mem_[in.a];
+        if (m.memory[in.a].type == Type::String) {
+          LLVMValueRef cellPtr = cell.dynamic ? atDynamic(memory, LLVMBuildAdd(b, x.ci64(cell.fixed), cell.dynamic, "")) : at(memory, cell.fixed);
+          LLVMValueRef v = loadString(cellPtr, lengthCell(in.a, cell));
+          val_[i] = cell.dynamic ? LLVMBuildSelect(b, cell.inBounds, v, stringConstant(""), "") : v;
+          return;
+        }
         if (!cell.dynamic) {
           val_[i] = loadAt(memory, cell.fixed);
           for (uint32_t k = 0; k < mv.deps; ++k) tan_[i].push_back(load(memTangent(in.a, cell, k)));
@@ -1532,6 +1590,14 @@ class CfgFn {
         Cell cell = memoryCell(i, in);
         const MemVar& mv = mem_[in.a];
         const Set& own = D.memDep[in.a];
+        if (m.memory[in.a].type == Type::String) {
+          LLVMValueRef cellPtr = cell.dynamic ? atDynamic(memory, LLVMBuildAdd(b, x.ci64(cell.fixed), cell.dynamic, "")) : at(memory, cell.fixed);
+          LLVMValueRef lenPtr = lengthCell(in.a, cell);
+          LLVMValueRef v = value(i, in.c);
+          if (cell.dynamic) v = LLVMBuildSelect(b, cell.inBounds, v, loadString(cellPtr, lenPtr), "");   // outside: unchanged
+          storeString(v, cellPtr, lenPtr);
+          return;
+        }
         if (!cell.dynamic) {
           storeAt(value(i, in.c), memory, cell.fixed);
           for (uint32_t k = 0; k < mv.deps; ++k) store(tangent(in.c, own[k]), memTangent(in.a, cell, k));
@@ -1945,9 +2011,9 @@ class CfgFn {
     }
     // Backward Euler from the last accepted point; nothing in a static solve.
     LLVMValueRef q = value(i, in.a);
-    storeAt(q, next, M + in.b);
-    LLVMValueRef stepping = LLVMBuildAnd(b, greater(dt, zero), LLVMBuildFCmp(b, LLVMRealUNE, loadAt(prev, M + m.numStates), zero, ""), "");
-    val_[i] = select(stepping, fdiv(fsub(q, loadAt(prev, M + in.b)), dt), zero);
+    storeAt(q, next, H_ + in.b);
+    LLVMValueRef stepping = LLVMBuildAnd(b, greater(dt, zero), LLVMBuildFCmp(b, LLVMRealUNE, loadAt(prev, H_ + m.numStates), zero, ""), "");
+    val_[i] = select(stepping, fdiv(fsub(q, loadAt(prev, H_ + in.b)), dt), zero);
     LLVMValueRef k = fdiv(one, dt);
     tangents(i, [&](uint32_t u) { return select(stepping, fmul(k, tangent(in.a, u)), zero); });
   }
@@ -2228,6 +2294,7 @@ class CfgFn {
         addJacobian(row, row, c(-1.0), false);
       }
     if (M != 0) copy(next, 0, memory, 0, M);
+    if (lenCells_ != 0) copy(next, lenBase_, memLen_, 0, lenCells_);
     if (usesCtx_) runtime("vams_ctx_end", x.voidTy, {ctx});
     if (!D.probes.empty()) {
       // Settled when every probe read what this pass contributed: the value to 1e-15
@@ -2331,6 +2398,14 @@ class CfgFn {
   std::vector<std::string> textDefaults;   // per parameter: a string parameter's default (main bodies)
  private:
   std::vector<LLVMValueRef> delta_;   // per $limit site: lim - access of this pass
+  // String variables that keep their value: their lengths (stringCells)
+  LLVMValueRef memLen_ = nullptr;
+  uint32_t lenCells_ = 0, lenBase_ = 0;
+  uint32_t H_ = 0;   // point form: where the ddt history starts (after the memory and the lengths)
+  std::vector<uint32_t> lenOf_;
+ public:
+  const StringInterner* strings_ = nullptr;   // names for messages
+ private:
   LLVMValueRef X = nullptr, P = nullptr, temperature = nullptr, abstime = nullptr, dt = nullptr, prev = nullptr, next = nullptr, RES = nullptr, CHG = nullptr,
                JR = nullptr, JQ = nullptr, zero = nullptr, one = nullptr, status = nullptr, passes = nullptr, memory = nullptr;
 };
@@ -2412,10 +2487,12 @@ std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const Ami
   out.table = cfgNodeTable(m, deps, strings);
   CfgFn nodes(x, m, deps, &out.table, Variant::Nodes, name + "_eval_nodes");
   nodes.textDefaults = textDefaults;
+  nodes.strings_ = &strings;
   nodes.emit();
   if (!nodes.error.empty()) return std::unexpected(nodes.error);
   CfgFn resist(x, m, deps, &out.table, Variant::NodesResist, name + "_eval_nodes_resist");
   resist.textDefaults = textDefaults;
+  resist.strings_ = &strings;
   resist.emit();
   if (!resist.error.empty()) return std::unexpected(resist.error);
   out.nodes = nodes.fn;
@@ -2424,10 +2501,12 @@ std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const Ami
   return out;
 }
 
-std::expected<LLVMValueRef, std::string> emitCfgPointKernel(Unit& x, const AmirModule& m, const std::string& name, const std::vector<std::string>& textDefaults) {
+std::expected<LLVMValueRef, std::string> emitCfgPointKernel(Unit& x, const AmirModule& m, const std::string& name, const std::vector<std::string>& textDefaults,
+                                                            const StringInterner& strings) {
   CfgDeps deps(m, false);
   CfgFn point(x, m, deps, nullptr, Variant::Point, name + "_eval_point");
   point.textDefaults = textDefaults;
+  point.strings_ = &strings;
   point.emit();
   if (!point.error.empty()) return std::unexpected(point.error);
   return point.fn;
@@ -2449,7 +2528,8 @@ std::expected<LLVMValueRef, std::string> emitCfgSetupKernel(Unit& x, const AmirM
   return fn.fn;
 }
 
-uint32_t cfgPointState(const AmirModule& m) { return m.memoryCells() + (m.numStates != 0 ? m.numStates + 1 : 0); }
+uint32_t stringCells(const AmirModule& m) { return stringCellsOf(m); }
+uint32_t cfgPointState(const AmirModule& m) { return m.memoryCells() + (m.numStates != 0 ? m.numStates + 1 : 0) + stringCellsOf(m); }
 
 std::string describeCfgNodeForm(const AmirModule& m, const StringInterner& strings) {
   CfgDeps deps(m, true);

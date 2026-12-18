@@ -3038,9 +3038,38 @@ class Analyzer {
     uint32_t x = static_cast<uint32_t>(m_.extra.size());
     m_.extra.push_back(static_cast<uint32_t>(ids.size()));
     m_.extra.insert(m_.extra.end(), ids.begin(), ids.end());
+    if ((task == SysTask::Monitor || task == SysTask::Fmonitor) && c.mode == Ctx::Analog && c.function == kNone32) {
+      // LRM 9.4.1: the statement arms the monitor; its check runs at the end of every
+      // evaluation from then on (appended to the analog block, see runModule).
+      uint32_t flag = hiddenVar(Type::Integer, n, kNone32);
+      monitors_.push_back(Monitor{task, x, flag, n});
+      return addStmt(HStmtKind::Assign, flag, intImm(1, n).v, 0, n);
+    }
     return addStmt(HStmtKind::SysTask, static_cast<uint32_t>(task), x, c.initialTok != 0 ? 1 : 0, n);
   }
 
+  struct Monitor {
+    SysTask task;
+    uint32_t args, flag;
+    NodeId node;
+  };
+  std::vector<Monitor> monitors_;
+  void appendMonitorChecks() {
+    if (monitors_.empty()) return;
+    for (size_t k = m_.processes.size(); k-- > 0;) {
+      HProcess& p = m_.processes[k];
+      if (p.kind != ProcessKind::Analog || c_.ts.kind(ast_.mainToken(p.node) + 1) == TK::KwInitial) continue;
+      std::vector<uint32_t> ids{p.body.v};
+      for (const Monitor& mo : monitors_) {
+        HExprId armed = add(HOp::VarRef, Type::Integer, mo.flag, 0, mo.node);
+        HStmtId emit = addStmt(HStmtKind::SysTask, static_cast<uint32_t>(mo.task), mo.args, 2, mo.node);
+        ids.push_back(addStmt(HStmtKind::If, armed.v, emit.v, kNone32, mo.node).v);
+      }
+      p.body = blockOf(ids, p.node);
+      break;
+    }
+    monitors_.clear();
+  }
   bool isStringLiteral(HExprId e) const { return e.valid() && m_.op(e) == HOp::Const && m_.type(e) == Type::String; }
   std::string_view literalText(HExprId e) const { return c_.strings.str(c_.pool.value(InternId(m_.a(e))).s); }
 
@@ -4093,6 +4122,7 @@ class Analyzer {
     }
 
     applyNodesets();
+    appendMonitorChecks();
     checkIndirect();
     if (c_.diags.errorCount() == errorsBefore) checkProbeBranches();   // a refused contribution would look like a read
     // End-of-module checks.

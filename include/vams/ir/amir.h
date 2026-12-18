@@ -117,6 +117,7 @@ constexpr uint32_t kBitsMask = 0xff;   // integer operands: width in bits (1 for
 constexpr uint32_t kSigned = 0x100;    // integer operands: signed
 constexpr uint32_t kLiteral = 0x200;   // a string literal: a format string for the arguments after it
 constexpr uint32_t kNull = 0x400;      // an omitted argument (`,,`)
+constexpr uint32_t kTime = 0x800;      // $abstime / $realtime (a $monitor ignores a change of it alone)
 constexpr uint32_t kInteger = 32 | kSigned;
 }  // namespace argclass
 struct Amir {

@@ -117,7 +117,6 @@ struct AmirMachine::Impl {
   };
   std::vector<BranchSum> branch;
   std::vector<Probe> probeSums;   // per probes_ entry: the flow contributed in this pass
-  bool initialStop = false, initialError = false;   // a task of an analog initial block ended the run (see sysTask)
 
   // The flow unknown of branch (pos, neg): its index and the sign with which (pos, neg)
   // reads it (a branch may be written in either direction). kNone32 if it has none.
@@ -168,7 +167,7 @@ struct AmirMachine::Impl {
       case Type::Integer: {
         uint32_t bits = cls & argclass::kBitsMask;
         out.kind = VAMS_ARG_INTEGER;
-        out.flags = bits == 0 || (cls & argclass::kSigned) ? VAMS_ARG_SIGNED : 0;
+        out.flags = (bits == 0 || (cls & argclass::kSigned) ? VAMS_ARG_SIGNED : 0) | ((cls & argclass::kTime) ? VAMS_ARG_TIME : 0);
         out.bits = static_cast<uint16_t>(bits ? bits : 32);
         out.integer = std::isfinite(v) ? static_cast<int64_t>(v) : 0;
         out.real = v;
@@ -176,6 +175,7 @@ struct AmirMachine::Impl {
       }
       default:
         out.kind = VAMS_ARG_REAL;
+        out.flags = (cls != kNone32 && (cls & argclass::kTime)) ? VAMS_ARG_TIME : 0;
         out.real = v;
         break;
     }
@@ -216,16 +216,12 @@ struct AmirMachine::Impl {
     std::vector<vams_arg> args = argsOf(cells);
     RuntimeTask task = runtimeTask(static_cast<SysTask>(inst.a));
     if (!task.fn) return;
-    if (inst.flags & ir::kInitialTask) {   // in an analog initial block: the report names the phase
-      std::string at = std::move(self.ctx_.reportAt);
-      self.ctx_.reportAt = "initialization";
-      uint32_t errors = self.ctx_.errors;
-      task.fn(&self.ctx_, task.what, args.data(), static_cast<uint32_t>(args.size()));
-      self.ctx_.reportAt = std::move(at);
-      // LRM 9.7.1, 9.7.3: $finish, $stop, $fatal or $error in an analog initial block: no
-      // simulation follows the initialization ($error lets the initialization finish).
-      if (self.ctx_.finish || self.ctx_.stop || self.ctx_.fatal) initialStop = true;
-      if (self.ctx_.errors != errors) initialError = true;
+    if (inst.flags & ir::kMonitorEmit) {   // the site number: the instruction's index (+1, 16 bits)
+      task.fn(&self.ctx_, task.what | ((static_cast<uint32_t>(&inst - m.body.insts.data()) % 65535u + 1u) << 16), args.data(), static_cast<uint32_t>(args.size()));
+      return;
+    }
+    if (inst.flags & ir::kInitialTask) {   // in an analog initial block (vamssim records what ends the run)
+      vams_sys_initial_task(&self.ctx_, task.fn, task.what, args.data(), static_cast<uint32_t>(args.size()));
       return;
     }
     task.fn(&self.ctx_, task.what, args.data(), static_cast<uint32_t>(args.size()));
@@ -484,7 +480,7 @@ struct AmirMachine::Impl {
           case AOp::Mod:
           case AOp::Pow: {
             double x = val[inst.a], y = val[inst.b];
-            if (op == AOp::Mod && y == 0.0 && self.domainErrors && r.failure.empty()) r.failure = "a modulus by zero (LRM 4.2.4)";
+            if (op == AOp::Mod && self.domainErrors) vams_sys_domain_error(&self.ctx_, VAMS_DOMAIN_MOD, x, y);
             if (op == AOp::Pow) domainCheck(Builtin::Pow, x, y);
             double v = val[i] = evalArith(op, inst.type, x, y);
             if (!tangents || inst.type != Type::Real) break;
@@ -748,23 +744,23 @@ struct AmirMachine::Impl {
     }
   }
 
-  // LRM 4.3.2: a mathematical function called outside its domain is a run-time error.
+  // LRM 4.2.4, 4.3.2: a math function outside its domain fails the run (vamssim decides).
   void domainCheck(Builtin b, double x, double y) {
-    if (!self.domainErrors || !r.failure.empty() || std::isnan(x) || std::isnan(y)) return;
-    const char* bad = nullptr;
+    if (!self.domainErrors || !r.failure.empty()) return;
+    uint32_t fn;
     switch (b) {
-      case Builtin::Sqrt: bad = x < 0.0 ? "sqrt of a negative number" : nullptr; break;
-      case Builtin::Ln:
-      case Builtin::Log: bad = x <= 0.0 ? "the logarithm of a number that is not positive" : nullptr; break;
-      case Builtin::Ln1p: bad = x <= -1.0 ? "ln1p of a number at or below -1" : nullptr; break;
-      case Builtin::Pow: bad = (x < 0.0 && y != std::trunc(y)) || (x == 0.0 && y < 0.0) ? "pow outside its domain (a negative base with a fractional exponent, or 0 to a negative power)" : nullptr; break;
-      case Builtin::Asin:
-      case Builtin::Acos: bad = std::fabs(x) > 1.0 ? "asin or acos of a number outside [-1, 1]" : nullptr; break;
-      case Builtin::Acosh: bad = x < 1.0 ? "acosh of a number below 1" : nullptr; break;
-      case Builtin::Atanh: bad = std::fabs(x) >= 1.0 ? "atanh of a number outside (-1, 1)" : nullptr; break;
-      default: break;
+      case Builtin::Sqrt: fn = VAMS_DOMAIN_SQRT; break;
+      case Builtin::Ln: fn = VAMS_DOMAIN_LN; break;
+      case Builtin::Log: fn = VAMS_DOMAIN_LOG; break;
+      case Builtin::Ln1p: fn = VAMS_DOMAIN_LN1P; break;
+      case Builtin::Pow: fn = VAMS_DOMAIN_POW; break;
+      case Builtin::Asin: fn = VAMS_DOMAIN_ASIN; break;
+      case Builtin::Acos: fn = VAMS_DOMAIN_ACOS; break;
+      case Builtin::Acosh: fn = VAMS_DOMAIN_ACOSH; break;
+      case Builtin::Atanh: fn = VAMS_DOMAIN_ATANH; break;
+      default: return;
     }
-    if (bad) r.failure = std::string(bad) + " (LRM 4.3.2)";
+    vams_sys_domain_error(&self.ctx_, fn, x, y);
   }
 
   // A contribution to the branch (pos, neg). A flow leaves `pos` and enters `neg`.
@@ -914,8 +910,6 @@ struct AmirMachine::Impl {
     }
     // What the tasks did, from the context: text (strobes last), flags, warnings.
     vams_ctx& ctx = self.ctx_;
-    if (initialStop || initialError) ctx.strobeText.clear();   // the analog block's strobes belong to a simulation that does not happen
-    if (initialError && !ctx.finish && !ctx.stop) ctx.fatal = true;
     vams_ctx_end(&ctx);
     r.text = ctx.text;
     r.debugText = ctx.debugText;

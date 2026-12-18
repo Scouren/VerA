@@ -168,12 +168,34 @@ reads `$abstime` where it read `$realtime`.
 
 ## Run-time domain errors (LRM 4.2.4, 4.3.2)
 
-With `AmirMachine::domainErrors` (set by the `--run` runners, `src/run/run.cpp` and
-`src/mixed/run.cpp`; off for the kernel comparisons, which compare values there) an
-evaluation fails when sqrt, ln/log, ln1p, pow, asin/acos, acosh or atanh is called outside
-its domain or a modulus divides by zero. Only executed code counts (a `?:` arm with work
-in it is lowered as control flow). For the back end: a compiled run should report the same
-failure (vamssim has no function for it yet: the check is a comparison before the call).
+`vams_sys_domain_error(ctx, fn, x, y)` (vamssim) decides: sqrt, ln/log, ln1p, pow,
+asin/acos, acosh or atanh outside its domain, or a modulus by zero, sets the context's
+failure (the run ends) and returns 1. Rule: every evaluation a runner makes calls it before
+the operation (`vamsc --run`, an emitted testbench executable); OSDI and device-library
+evaluations do not. `AmirMachine::domainErrors` is that switch (the `--run` runners set it;
+the kernel-comparison tests leave it off). Only executed code counts (a `?:` arm with work
+in it is lowered as control flow).
+
+## Analog initial tasks in vamssim; `$monitor`
+
+* `vams_sys_initial_task(ctx, fn, what, args, n)`: the call of a task of an analog
+  initial block (AMIR `systask` with `ir::kInitialTask`): "initialization" in place of the
+  time; a $finish/$stop/$fatal or $error is recorded in the context, and `vams_ctx_end`
+  drops the evaluation's strobes and makes an $error fatal. The interpreter calls it.
+* `$monitor` / `$fmonitor` in an analog block (LRM 9.4.1): the statement arms a hidden
+  flag; sema appends to the (last) analog block `if (flag) <the task>` with HIR c = 2,
+  lowered as `systask` with `ir::kMonitorEmit`. The interpreter passes a site number in
+  bits 16..31 of `what`; `vams_sys_display`/`vams_sys_fdisplay` then print only when an
+  argument other than `$abstime`/`$realtime` (`VAMS_ARG_TIME`, argclass `kTime`) differs
+  from what the site printed last (kept with the files: accepted points only); `$monitor`
+  text comes with the strobes.
+
+## Branches to a ground net across instances
+
+`Flattener::isolateBranches` treats a branch to an explicit `ground` net as the branch to
+the reference: `(out, gnd)` and `(out)` are one pair (`pairKey`, `groundNets_`, computed
+per top), so one instance's potential source and another's flow contribution no longer
+meet on one branch; the other instance's ground side is its own net tied by a 0 V source.
 
 ## File I/O (vamssim, LRM 9.5)
 

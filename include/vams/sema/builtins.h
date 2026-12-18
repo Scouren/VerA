@@ -73,6 +73,7 @@ enum class ArgKind : uint8_t {
   Real,       // converted to real
   Integer,    // converted to integer
   String,     // a string expression
+  Literal,    // a string literal (ac_stim's analysis name, LRM A.8.2)
   Any,        // a number or a string, as written
   Param,      // the name of a parameter ($param_given)
   Port,       // the name of a port ($port_connected)

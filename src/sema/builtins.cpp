@@ -134,7 +134,7 @@ ArgKind builtinArgKind(Builtin b, size_t index) {
     case Builtin::LastCrossing: return index == 1 ? ArgKind::Integer : ArgKind::Real;
     case Builtin::WhiteNoise: return index == 1 ? ArgKind::String : ArgKind::Real;
     case Builtin::FlickerNoise: return index == 2 ? ArgKind::String : ArgKind::Real;
-    case Builtin::AcStim: return index == 0 ? ArgKind::String : ArgKind::Real;
+    case Builtin::AcStim: return index == 0 ? ArgKind::Literal : ArgKind::Real;
     case Builtin::Simparam: return index == 0 ? ArgKind::String : ArgKind::Real;
     case Builtin::SimparamStr: return ArgKind::String;
     case Builtin::ParamGiven: return ArgKind::Param;

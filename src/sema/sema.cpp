@@ -623,6 +623,14 @@ class Analyzer {
       case ArgKind::Real: return toReal(expr(an, c));
       case ArgKind::Integer: return toInt(expr(an, c));
       case ArgKind::Any: return expr(an, c);
+      case ArgKind::Literal:
+        if (ast_.kind(an) != NodeKind::StringLit && ast_.kind(an) != NodeKind::Error) {
+          c_.diags.report(DiagId::SemaTypeMismatch, span(an)).arg("a string literal").arg("an expression")
+              .label(std::string("argument ") + std::to_string(index + 1) + " of `" + std::string(bi.spelling) + "` names an analysis: write it in quotes");
+          expr(an, c);
+          return errorExpr(an);
+        }
+        [[fallthrough]];
       case ArgKind::String: {
         HExprId e = expr(an, c);
         if (isError(e) || m_.type(e) == Type::String) return e;

@@ -422,3 +422,13 @@ integers (`sized` VA0902, `$realtobits`) need a 64-bit integer type in AMIR.
   (vams::dist), "global"/"instance" select no other stream for one trial; a fractional count
   or a mean that is not positive is VA0622. The flattener emits such a parameter's elaborated
   value as a literal.
+
+## Parallel instances' own unnamed branches
+
+`isolateBranches` also separates a pair of nets on which two or more instances contribute
+flows and one of them reads the flow back (`I(p, n)` inside the instance): each contributor
+but one gets its own branch (LRM 5.4.2: the unnamed branch is the module's), so its probe
+reads its own flow; `I(inst.branch(p, n))` from above reads that instance's. A flow read only
+from outside (the top's `I(p, n)` over parallel instances) still reads the sum. Open: a port
+branch `I(<a>)` inside an instance still reads the whole node's port flow
+(port_access_own_port_inside_instance).

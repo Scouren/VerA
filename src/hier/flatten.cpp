@@ -1579,7 +1579,7 @@ void Flattener::computeSystemParams() {
 // EXTEND(hierarchy): not needed once lowering keys branches by declaration.
 void Flattener::isolateBranches() {
   struct Info {
-    std::vector<uint32_t> owners, potentialOwners, users;   // users: owners that do more than read the potential
+    std::vector<uint32_t> owners, potentialOwners, users, contributors, flowReaders;   // users: owners that do more than read the potential
     bool potential = false, flowProbe = false;
     std::string a, b;
     Symbol disc;
@@ -1601,17 +1601,24 @@ void Flattener::isolateBranches() {
     }
     if (!std::ranges::contains(in.owners, acc.owner)) in.owners.push_back(acc.owner);
     if ((acc.contribution || !acc.potential) && !std::ranges::contains(in.users, acc.owner)) in.users.push_back(acc.owner);
+    if (acc.contribution && !std::ranges::contains(in.contributors, acc.owner)) in.contributors.push_back(acc.owner);
+    if (!acc.potential && !acc.contribution && !std::ranges::contains(in.flowReaders, acc.owner)) in.flowReaders.push_back(acc.owner);
     in.potential = in.potential || (acc.potential && acc.contribution);
     if (acc.potential && acc.contribution && !std::ranges::contains(in.potentialOwners, acc.owner)) in.potentialOwners.push_back(acc.owner);
     in.flowProbe = in.flowProbe || (!acc.potential && !acc.contribution);
   }
   for (const auto& [key, in] : pairs) {
-    // Only a potential source shares badly: flows add up as they would in parallel
-    // branches, and a probe of the pair reads their sum, as VerA's does.
-    if (in.owners.size() < 2 || !in.potential) continue;
-    uint32_t keeper = std::ranges::contains(in.potentialOwners, top_) ? top_ : in.potentialOwners[0];
-    for (uint32_t o : in.users) {   // reading the pair's potential is the same through either branch
-      if (o == keeper) continue;
+    // A potential source, or a flow that is read back, is each instance's own branch: an
+    // unnamed branch belongs to the module that writes it (LRM 5.4.2, 5.6.8.1), so a probe
+    // of the pair inside an instance reads that instance's flow, not the sum of parallel ones.
+    // (A flow written by one instance and read elsewhere stays one branch.)
+    bool flowsMeet = !in.potential && in.contributors.size() >= 2 &&
+                     std::ranges::any_of(in.flowReaders, [&](uint32_t r) { return std::ranges::contains(in.contributors, r); });
+    if (in.owners.size() < 2 || !(in.potential || flowsMeet)) continue;
+    uint32_t keeper = !in.potentialOwners.empty() ? (std::ranges::contains(in.potentialOwners, top_) ? top_ : in.potentialOwners[0])
+                                                  : (std::ranges::contains(in.contributors, top_) ? top_ : in.contributors[0]);
+    for (uint32_t o : in.potential ? in.users : in.contributors) {   // reading the pair's potential is the same through either branch
+      if (o == keeper || o >= d.scopes.size()) continue;
       std::string rp = relPath(o);
       std::string net = (rp.empty() ? std::string(c.strings.str(d.scopes[o].name)) : rp) + ".branch(" + in.a + (in.b.empty() ? "" : "," + in.b) + ")";
       iso_[{o, key}] = Iso{net, in.b, in.a, in.disc, ast.mainToken(NodeId(d.scopes[o].defNode))};

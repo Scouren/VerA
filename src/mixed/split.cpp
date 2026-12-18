@@ -23,7 +23,7 @@
 namespace vams::mixed {
 
 // ---- the rewriter ---------------------------------------------------------------------------------
-TokenStream Rewriter::build(const std::string& name) {
+TokenStream Rewriter::build(const std::string& name, std::vector<uint32_t>* origin) {
   struct Pending {
     uint32_t outIndex, offset;
   };
@@ -38,6 +38,7 @@ TokenStream Rewriter::build(const std::string& name) {
     } else {
       out.toks.push(in_.kind(t.v), in_.loc(t.v).raw);
     }
+    if (origin) origin->push_back(t.synth ? kNone32 : t.v);
   };
   for (uint32_t t = 0; t < in_.size();) {
     newIndex[t] = out.size();
@@ -937,38 +938,14 @@ struct Splitter {
           continue;
         }
         if (k == NodeKind::VarDecl || (k == NodeKind::WireDecl && ts.kind(mainTok(u)) == TK::KwReg)) {
-          // A declaration of discrete variables only goes: analog code reads them through cells.
-          bool allDiscrete = true;
+          // (`output q; reg q;`: q is then an implicit net of the port; `output reg q` stays)
+          bool ansi = false;
           for (uint32_t ch : list(u))
-            if (kind(ch) == NodeKind::Ident || kind(ch) == NodeKind::Declarator) {
-              auto d = m.decls.find(text(mainTok(ch)));
-              if (d == m.decls.end() || !d->second.assignedD || d->second.port) allDiscrete = false;
-            }
-          if (allDiscrete) {
-            rw.drop(a, b);
-            continue;
-          }
-          // Some of the names: those go, with their commas.
-          std::vector<uint32_t> names;
-          for (uint32_t ch : list(u))
-            if (kind(ch) == NodeKind::Ident || kind(ch) == NodeKind::Declarator) names.push_back(ch);
-          std::vector<uint8_t> gone(names.size(), 0);
-          for (size_t j = 0; j < names.size(); ++j) {
-            auto d = m.decls.find(text(mainTok(names[j])));
-            gone[j] = d != m.decls.end() && d->second.assignedD && !d->second.port;
-          }
-          for (size_t j = 0; j < names.size(); ++j) {
-            if (!gone[j]) continue;
-            uint32_t from = ast.firstToken(NodeId(names[j])), to = exprEnd(names[j]);
-            size_t next = j + 1;
-            if (next < names.size()) to = ast.firstToken(NodeId(names[next])) - 1;   // the comma after it
-            else {
-              size_t prev = j;
-              while (prev > 0 && gone[prev - 1]) --prev;
-              if (prev > 0) from = exprEnd(names[prev - 1]) + 1;   // the comma before it
-            }
-            rw.drop(from, to);
-          }
+            if (kind(ch) == NodeKind::Modifier && ts.kind(mainTok(ch)) == TK::KwOutput) ansi = true;
+          dropNames(rw, u, a, b, [&](const std::string& name) {
+            auto d = m.decls.find(name);
+            return !ansi && d != m.decls.end() && d->second.assignedD;
+          });
           continue;
         }
         if (k == NodeKind::AnalogBlock) {
@@ -1029,6 +1006,39 @@ struct Splitter {
       }
     return a;
   }
+  // Drops the names of declaration `u` (tokens a..b) for which `gone` holds, with their
+  // commas; the whole declaration when every name goes.
+  template <class F>
+  void dropNames(Rewriter& rw, uint32_t u, uint32_t a, uint32_t b, F&& goneFn) {
+    std::vector<uint32_t> names;
+    for (uint32_t ch : list(u))
+      if (kind(ch) == NodeKind::Ident || kind(ch) == NodeKind::Declarator) names.push_back(ch);
+    std::vector<uint8_t> gone(names.size(), 0);
+    bool all = !names.empty(), any = false;
+    for (size_t j = 0; j < names.size(); ++j) {
+      gone[j] = goneFn(text(mainTok(names[j])));
+      all = all && gone[j];
+      any = any || gone[j];
+    }
+    if (all) {
+      rw.drop(a, b);
+      return;
+    }
+    if (!any) return;
+    for (size_t j = 0; j < names.size(); ++j) {
+      if (!gone[j]) continue;
+      uint32_t from = ast.firstToken(NodeId(names[j])), to = exprEnd(names[j]);
+      size_t next = j + 1;
+      if (next < names.size()) to = ast.firstToken(NodeId(names[next])) - 1;   // the comma after it
+      else {
+        size_t prev = j;
+        while (prev > 0 && gone[prev - 1]) --prev;
+        if (prev > 0) from = exprEnd(names[prev - 1]) + 1;   // the comma before it
+      }
+      rw.drop(from, to);
+    }
+  }
+
   void drop(Rewriter& rw, uint32_t rootItem) {
     size_t i = std::find(rootItems.begin(), rootItems.end(), rootItem) - rootItems.begin();
     uint32_t a = rootStart(rootItem);
@@ -1226,9 +1236,17 @@ struct Splitter {
     for (ModuleInfo& m : modules) {
       ModuleEdits e;
       std::vector<Rewriter::Tok> decls;
+      std::unordered_set<std::string> signals;   // names a reg, wire or variable declaration declares
+      for (uint32_t u : m.items)
+        if (kind(u) == NodeKind::WireDecl || kind(u) == NodeKind::VarDecl)
+          for (uint32_t ch : list(u))
+            if (kind(ch) == NodeKind::Ident || kind(ch) == NodeKind::Declarator) signals.insert(text(mainTok(ch)));
       for (size_t i = 0; i < m.items.size(); ++i) {
         uint32_t u = m.items[i];
-        if (kind(u) == NodeKind::AnalogBlock) rw.drop(ast.firstToken(NodeId(m.rawItems[i])), itemEnd(m, i));
+        uint32_t a = ast.firstToken(NodeId(m.rawItems[i])), b = itemEnd(m, i);
+        if (kind(u) == NodeKind::AnalogBlock) rw.drop(a, b);
+        // `ddiscrete q; reg q;`: the discipline of a variable is no second declaration for the digital elaborator
+        if (kind(u) == NodeKind::NetDecl) dropNames(rw, u, a, b, [&](const std::string& name) { return signals.count(name) != 0; });
       }
       for (uint32_t u : m.items) {
         if (!isDigitalBehaviour(kind(u))) continue;
@@ -1267,7 +1285,7 @@ bool isMixed(const Compilation& c) {
   bool digital = false, analog = false;
   for (uint32_t i = 1; i < ast.size(); ++i) {
     NodeKind k = ast.kind(NodeId(i));
-    if (isDigitalBehaviour(k) || k == NodeKind::ConnectRules || k == NodeKind::Primitive || k == NodeKind::WireDecl || k == NodeKind::EventDecl) digital = true;
+    if (isDigitalBehaviour(k) || k == NodeKind::ConnectRules || k == NodeKind::Primitive || k == NodeKind::WireDecl || k == NodeKind::EventDecl || k == NodeKind::Instance) digital = true;
     if (k == NodeKind::Module && ast.mainToken(NodeId(i)) > 0 && c.tokens.kind(ast.mainToken(NodeId(i)) - 1) == TK::KwConnectmodule) digital = true;
     if (k == NodeKind::AnalogBlock || k == NodeKind::NetDecl) analog = true;
   }
@@ -1293,6 +1311,8 @@ bool wantsSplit(Compilation& c, ThreadPool*) {
 }
 
 void split(Compilation& c) {
+  insertConnectModules(c);
+  if (c.diags.hasErrors()) return;
   Splitter s(c);
   s.analyseAll();   // the mixed-signal rules: what they report does not stop the digital checks
   // The analog program first: it numbers the links both programs share.

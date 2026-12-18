@@ -43,6 +43,33 @@ streams with the source locations of the original:
 
 `VAMS_MIXED_DUMP=1 vamsc x.vams` prints both programs as text (a debugging aid).
 
+## Discipline resolution and connect module insertion (`src/mixed/connect.cpp`)
+
+Before the split, `insertConnectModules` rewrites the source (LRM 7.4, 7.7, 7.8, Annex F):
+
+1. Connect rules are read and checked (VA1404): an insertion names a `connectmodule`
+   with two ports, one per domain (a port without a discipline is the other side), whose
+   directions (its own or the statement's overrides) are in Table 7-2; override
+   disciplines exist and are compatible with the module's (3.11.1: same domain;
+   continuous ones by the units of their natures); parameters exist; resolution lists
+   name disciplines. Two `resolveto` rules for one list: a warning (VA1403).
+2. The hierarchy is elaborated (`hier::HierElab`, paramsets included) on a cleaned copy
+   (`ddiscrete q; reg q;` declares `q` once, defparams and connect rules dropped).
+3. Every net without a discipline takes one from its lower connections, bottom-up: a
+   continuous one wins; several of one domain need a `resolveto` rule (the exact list,
+   then a list that contains them; `exclude` and no rule are errors); discrete ones join
+   without a rule. `//! discipline-resolution detail` (7.4.4.2) also pushes a continuous
+   discipline down into the undeclared nets below.
+4. A port whose two connections are of different domains gets the connect module of the
+   unique matching statement: disciplines exact, else compatible; an output port takes a
+   module whose side on the port is an input (input: output; inout: inout/inout).
+   Merged (default): one per parent scope, net and statement, named
+   `Sig__Module__BottomDiscipline`; split: one per port, `Sig__Inst__Port` (7.8.5).
+5. The rewrite: a resolved discipline becomes a declaration in the module; each connect
+   module an instance `Module #(params) name (.portSide(name$n), .netSide(Sig));` before
+   `endmodule`, on a new net `name$n` of the port's discipline that replaces the actual.
+   Instances in generate blocks are refused (VA1402) for now.
+
 ## The mixed-signal runner (`src/sim/mixed_runner.cpp`, part of `vamssim`)
 
 `runMixed(Device&, AnalogCells&, MixedLinks, Testbench, MixedOptions)` knows the analog
@@ -105,6 +132,6 @@ digital half with VA0902.
 
 ## Tests
 
-`tests/mixed/` (rules, a sampler run). `tests/sema/parsed_not_analyzed` became a `.v`
+`tests/mixed/` (rules, a sampler run, connect module insertion with a generated-name defparam). `tests/sema/parsed_not_analyzed` became a `.v`
 file (the compiled path's "not implemented" list is Verilog's now), and the digital half
 of `tests/sema/mixed_signal.vams` moved to `tests/mixed/rules.vams`.

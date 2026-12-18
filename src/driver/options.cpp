@@ -61,6 +61,8 @@ std::string usageText() {
       "  --cycle-model          --emit=exe/shared/lib of Verilog: the two-state cycle model of DMIR (RTLIL co-simulation)\n"
       "  --point-kernel         also generate eval_point (one evaluation as the reference interpreter defines it:\n"
       "                         branch flows, memory variables, loops) for modules that have the other kernels\n"
+      "  --small-signal         also generate eval_small_signal (an ac analysis with every operator's frequency\n"
+      "                         response; vams_contract.small_signal); automatic for a testbench with an ac analysis\n"
       "  --skip-systasks        compile the numbers of a module and leave its system tasks out (for tests)\n"
       "  --testbench-device     --emit=shared|lib|osdi as the source's `//!` testbench sees its modules (structural\n"
       "                         `//! param` values; modules without contributions too): for `./model --device=...`\n"
@@ -195,6 +197,7 @@ std::expected<Options, std::string> parseArgs(std::span<const std::string> args,
     else if (a == "--no-vector-math") o.codegen.vectorMath = false;
     else if (a == "--branch-form") o.codegen.branchForm = true;
     else if (a == "--point-kernel") o.codegen.pointKernel = true;
+    else if (a == "--small-signal") o.codegen.smallSignal = true;
     else if (a == "--testbench-device") o.codegen.testbenchDevice = true;
     else if (a == "--cycle-model") o.codegen.cycleModel = true;
     else if (a == "--skip-systasks") o.codegen.skipSysTasks = true;

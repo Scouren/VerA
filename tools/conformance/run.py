@@ -765,8 +765,11 @@ class Runner:
             # --via=lib / --via=osdi: the program runs its testbench through a library built
             # from the same source (`--emit=shared` / `--emit=osdi` with --testbench-device),
             # loaded with dlopen and driven through the device contract / OSDI 0.4
-            # (`./model --device=...`, runtime/vams_tb_lib.cpp). A Verilog design or a split
-            # mixed-signal design has no such route: it runs as --via=exe and is noted.
+            # (`./model --device=...`, runtime/vams_tb_lib.cpp). A split Verilog-AMS design
+            # through the contract library: its analog half through the contract, its digital
+            # half the library's (vams_library_mixed), or, without analog modules, the
+            # library's digital model (vams_digital). A Verilog design, and a split design
+            # through OSDI (analog only), have no such route: they run as --via=exe and are noted.
             model = os.path.join(work, "model")
             at = argv.index("--run")
             build = argv[:at] + ["--emit=exe", "-o", model] + argv[at + 1:]
@@ -782,16 +785,17 @@ class Runner:
                     if lstatus == 0:
                         run_argv = [model, "--device=%s:%s" % (self.via, lib)]
                     elif "the digital half of a mixed-signal design" in (lout or "") + (lerr or ""):
-                        na = "a split mixed-signal design: no library route"
+                        na = "a split mixed-signal design: no OSDI route"
                     elif "a Verilog-AMS design without analog modules" in (lout or "") + (lerr or ""):
-                        na = "a design without analog modules: no library route"
+                        na = "a design without analog modules: no OSDI route"
                     else:
                         status, out, err, build = lstatus, lout, lerr, lbuild
             if status == 0:
                 argv = run_argv
                 status, out, err = self.spawn(argv, work, merge=lang in MERGED_STREAMS)
-                if len(argv) > 1 and "through a library device (--device)" in (out or "") + (err or ""):
-                    na = "a split mixed-signal design: no library route"
+                said = (out or "") + (err or "")
+                if len(argv) > 1 and ("has no OSDI route" in said or "a Verilog design through a library device" in said):
+                    na = "a split mixed-signal design: no OSDI route" if "has no OSDI route" in said else "a Verilog design: no library route"
                     argv = [model]
                     status, out, err = self.spawn(argv, work, merge=lang in MERGED_STREAMS)
             else:

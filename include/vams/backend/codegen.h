@@ -57,6 +57,10 @@ struct CodegenOptions {
   bool branchForm = false;       // --branch-form: also generate eval and eval_batch, the per-contribution kernels
   bool cycleModel = false;       // --cycle-model: `--emit=exe/shared/lib` of Verilog build the two-state cycle model of DMIR (RTLIL co-simulation)
   bool pointKernel = false;      // --point-kernel: also generate eval_point (always generated for an executable)
+  // --small-signal: also generate eval_small_signal (vams_contract.small_signal: an ac
+  // analysis with every operator's frequency response); the driver sets it for an executable
+  // or a --testbench-device library whose testbench has a small-signal analysis.
+  bool smallSignal = false;
   bool skipSysTasks = false;     // --skip-systasks: compile a module's numbers and leave its system tasks out (tests)
   bool osdiCalcAll = false;      // --osdi-calc=all: an OSDI eval computes everything whatever CALC_* flags it is given
   bool testbenchDevice = false;  // --testbench-device: a library (--emit=shared|lib|osdi) of the source's top module as its `//!`
@@ -173,12 +177,15 @@ struct TestbenchEmbed {
   struct Mixed {
     bool present = false;
     uint32_t memoryCells = 0;   // the links themselves are in the digital half's image
+    std::string model;          // the analog model whose memory cells they name
   } mixed;
 };
 // The table of all models (vams_models, vams_model_count) and, for executables, vams_top
 // and, with a testbench, vams_top_testbench.
+// `libraryMixed`: a shared library of a split design also exports its digital half
+// (vams_library_mixed, ABI 9).
 ObjectCode compileRegistry(std::span<const std::string> modelNames, const std::string& top, const CodegenOptions& options, const TargetInfo& target,
-                           const TestbenchEmbed* testbench = nullptr);
+                           const TestbenchEmbed* testbench = nullptr, const TestbenchEmbed::Mixed* libraryMixed = nullptr);
 // The same for an OSDI library: OSDI_DESCRIPTORS and the other exported OSDI symbols.
 ObjectCode compileOsdiRegistry(std::span<const OsdiModel> models, const CodegenOptions& options, const TargetInfo& target);
 
@@ -196,8 +203,12 @@ int buildDigitalLibrary(const Options& options, std::string& out, std::string& e
 // modules, its program object and the links the testbench embeds; without, a program of
 // its own (`prefix`: the compiler's diagnostics as `vamsc --run` prints them first).
 struct Compilation;
-bool addMixedDigital(Compilation& c, const Options& options, const std::string& top, TestbenchEmbed& tb, std::vector<std::string>& objects, std::string& err);
+// A shared library of a split design gets the same (`mixed`, exported as vams_library_mixed).
+bool addMixedDigital(Compilation& c, const Options& options, const std::string& top, TestbenchEmbed::Mixed& mixed, std::vector<std::string>& objects, std::string& err);
 int buildMixedDigitalOnly(Compilation& c, const Options& options, const std::string& prefix, std::string& err);
+// `--emit=shared` of a split design without analog modules: the digital half as one
+// event-driven digital model (vams_digital) named as the design's top module.
+int buildMixedDigitalLibrary(Compilation& c, const Options& options, std::string& err);
 bool mixedDigitalOnly(const Compilation& c);    // split, nothing analog
 bool mixedWithDigital(const Compilation& c);    // split, with analog modules (the runner runs the digital half, empty or not)
 

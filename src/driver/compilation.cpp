@@ -260,6 +260,19 @@ void runPipeline(Compilation& c, ThreadPool* threads) {
     c.target = *target;
     CodegenOptions codegen = o.codegen;
     codegen.emit = o.emit;   // an OSDI library hides every symbol but OSDI's own
+    // The small-signal kernels (eval_small_signal, backend-lib hook): what a testbench's ac
+    // or noise analysis asks of the device. Its `//!` lines name one.
+    if ((o.emit == EmitKind::Executable || o.codegen.testbenchDevice) && c.root.valid()) {
+      std::string_view text = c.sm.text(c.root);
+      for (size_t at = 0; at < text.size() && !codegen.smallSignal;) {
+        size_t end = std::min(text.find('\n', at), text.size());
+        std::string_view line = text.substr(at, end - at);
+        at = end + 1;
+        if (!line.starts_with("//!")) continue;
+        for (std::string_view w : {"analysis ac", "analysis noise", "frequencies", "acdyn", "acstim"})
+          if (line.find(w) != std::string_view::npos) codegen.smallSignal = true;
+      }
+    }
     // A model is a module with something to compute: analog contributions, digital
     // processes, or both. Both parts of a module go into the same descriptor.
     std::vector<ModelInput> models;
@@ -590,9 +603,13 @@ int runCompiler(const Options& options, std::string& out, std::string& err, bool
     // A split Verilog-AMS design without analog modules: the digital half is the program
     // (src/backend/digital_exe.cpp, backend-digital hook).
     if (options.emit == EmitKind::Executable && n == 1 && mixedDigitalOnly(*units[0])) return failed ? 1 : buildMixedDigitalOnly(*units[0], options, err, err);
+    // ... and a shared library of it: one digital model (vams_digital).
+    if (options.emit == EmitKind::SharedLib && n == 1 && mixedDigitalOnly(*units[0])) return failed ? 1 : buildMixedDigitalLibrary(*units[0], options, err);
     // A source with a testbench: its module is the last elaborated root (as for `--run`),
-    // and that is the executable's top unless --top says otherwise.
-    if (options.emit == EmitKind::Executable && options.top.empty() && !units.empty() && units[0]->root.valid()) {
+    // and that is the executable's top unless --top says otherwise (and the analog half a
+    // shared library's digital half links to).
+    const bool libraryMixed = options.emit == EmitKind::SharedLib && n == 1 && mixedWithDigital(*units[0]);
+    if ((options.emit == EmitKind::Executable || libraryMixed) && options.top.empty() && !units.empty() && units[0]->root.valid()) {
       const Compilation& c = *units[0];
       std::string_view text = c.sm.text(c.root);
       if (text.starts_with("//!") || text.find("\n//!") != std::string_view::npos)
@@ -618,8 +635,14 @@ int runCompiler(const Options& options, std::string& out, std::string& err, bool
       std::optional<TestbenchEmbed> tb;
       if (options.emit == EmitKind::Executable) tb = testbenchEmbed(units, top, options, err);
       // The digital half of a split mixed-signal design (src/backend/digital_exe.cpp, backend-digital hook).
-      if (tb && mixedWithDigital(*units[0]) && !addMixedDigital(*units[0], options, top, *tb, objects, err)) return 1;
-      registry = compileRegistry(names, options.emit == EmitKind::Executable ? top : std::string(), codegen, target, tb ? &*tb : nullptr);
+      if (tb && mixedWithDigital(*units[0]) && !addMixedDigital(*units[0], options, top, tb->mixed, objects, err)) return 1;
+      TestbenchEmbed::Mixed half;   // a shared library's (vams_library_mixed)
+      if (libraryMixed && !std::ranges::contains(names, top)) {
+        err += "vamsc: a split mixed-signal design whose top module `" + top + "` has no analog model\n";
+        return 1;
+      }
+      if (libraryMixed && !addMixedDigital(*units[0], options, top, half, objects, err)) return 1;
+      registry = compileRegistry(names, options.emit == EmitKind::Executable ? top : std::string(), codegen, target, tb ? &*tb : nullptr, &half);
     }
     if (!registry.error.empty()) {
       err += "vamsc: " + registry.error + "\n";

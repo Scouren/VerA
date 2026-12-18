@@ -57,14 +57,20 @@ case "$(uname -m)" in
 esac
 
 # 3. the library
+# An object is compiled again when its source, or any header, is newer than it (the
+# headers are not tracked per source: a changed header recompiles the library).
+newest_header=$(find include src runtime -name '*.h' -newer "$out/stamp" 2>/dev/null | head -1)
+[ -f "$out/stamp" ] || newest_header=all
 for src in $(find src -name '*.cpp' ! -path 'src/simd/kernels.cpp' | sort); do
   obj="$out/obj/$(echo "$src" | tr '/' '_').o"
-  if [ ! -f "$obj" ] || [ "$src" -nt "$obj" ]; then
+  if [ ! -f "$obj" ] || [ "$src" -nt "$obj" ] || [ -n "$newest_header" ]; then
     echo "  $src"
     $CXX $FLAGS -Iruntime $simd_defs -DVAMS_RUNTIME_DIR="\"$(pwd)/$out\"" -c "$src" -o "$obj"
   fi
   objs="$objs $obj"
 done
+
+touch "$out/stamp"
 
 # 4. the runtime linked into generated executables
 $CC -std=c11 -O2 -D_POSIX_C_SOURCE=200809L -c runtime/vams_main.c -o "$out/obj/vams_main.o"

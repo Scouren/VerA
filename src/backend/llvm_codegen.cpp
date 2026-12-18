@@ -1028,7 +1028,7 @@ struct AnalogPart {
   const HModule* hir = nullptr;
   const AmirModule* source = nullptr;   // the module as lowered: names, counts, defaults
   const NodeTable* nodeTable = nullptr; // the node form, from the plan or from the CFG kernels; null without one
-  LLVMValueRef point = nullptr;
+  LLVMValueRef point = nullptr, smallSignal = nullptr;   // eval_point, eval_small_signal
   uint32_t pointState = 0;
   bool needsEnv = false;   // the CFG kernels call the run-time library
   std::string pointMissing, nodesMissing;   // why there is no eval_point / no node form
@@ -1123,7 +1123,7 @@ LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringIntern
       entries = x.privateConstant(LLVMConstArray2(entryTy, e.data(), e.size()), ".jac_entries");
       numEntries = static_cast<uint32_t>(t->entries.size());
     }
-    if (t) nodeFormFlags = (t->constResist ? 1u : 0u) | (t->constReact ? 2u : 0u) | (t->general ? 4u : 0u);   // VAMS_NODES_*
+    if (t) nodeFormFlags = (t->constResist ? 1u : 0u) | (t->constReact ? 2u : 0u) | (t->general && !t->lanes ? 4u : 0u);   // VAMS_NODES_*
     const std::vector<AmirModule::FlowBranch>& flowBranches = t ? t->flowBranches : am->flows;
     if (!flowBranches.empty()) {
       std::array<LLVMTypeRef, 3> fields{x.i32, x.i32, x.i32};
@@ -1243,7 +1243,7 @@ LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringIntern
       numAcDyn = static_cast<uint32_t>(e.size());
       numAcDynSites = t->dynSites;
       acDyn = array(e, ".ac_dyn");
-      if (!t->general && !a.needsEnv) contractFlags |= VAMS_FLAG_BATCH_OK;
+      if ((!t->general || t->lanes) && !a.needsEnv) contractFlags |= VAMS_FLAG_BATCH_OK;
     }
     // Op-vars: the variables the compiled model keeps in its state (scalar numbers); see the notes.
     if (t) {
@@ -1374,7 +1374,9 @@ LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringIntern
       x.ci32(numAcDynSites),
       acDyn,
       // ABI 6
-      eventModel ? eventModel : null};
+      eventModel ? eventModel : null,
+      // ABI 10
+      fnOrNull(a.smallSignal)};
   LLVMValueRef init = LLVMConstStructInContext(x.c, fields.data(), static_cast<unsigned>(fields.size()), 0);
   LLVMValueRef g = LLVMAddGlobal(x.mod, LLVMTypeOf(init), ("vams_model_" + name).c_str());
   LLVMSetInitializer(g, init);
@@ -1386,6 +1388,24 @@ LLVMValueRef emitDescriptor(Unit& x, const std::string& name, const StringIntern
 }  // namespace
 
 // Verification, LLVM's optimisation pipeline, machine code.
+// Instructions in the largest function of the module.
+static size_t largestFunction(LLVMModuleRef mod) {
+  size_t most = 0;
+  for (LLVMValueRef f = LLVMGetFirstFunction(mod); f; f = LLVMGetNextFunction(f)) {
+    size_t n = 0;
+    for (LLVMBasicBlockRef bb = LLVMGetFirstBasicBlock(f); bb; bb = LLVMGetNextBasicBlock(bb))
+      for (LLVMValueRef i = LLVMGetFirstInstruction(bb); i; i = LLVMGetNextInstruction(i)) ++n;
+    most = std::max(most, n);
+  }
+  return most;
+}
+// A unit with a function this large (a module flattened from a hierarchy of hundreds of
+// instances) is optimised with the O1 pipeline and compiled to machine code at the `less`
+// level: at O2, the SLP vectoriser (superlinear in a block's size; the C API's pass-builder
+// option does not turn it off) and the machine passes took most of the time, and both grow
+// faster than the hierarchy (docs/notes/backend-lib.md, M7).
+constexpr size_t kBigFunction = 40000;
+
 ObjectCode be::finish(Unit& x, IrDump dump, bool wantObject) {
   ObjectCode out;
   auto print = [&] {
@@ -1393,7 +1413,10 @@ ObjectCode be::finish(Unit& x, IrDump dump, bool wantObject) {
     out.ir = text;
     LLVMDisposeMessage(text);
   };
-  LLVMCodeGenOptLevel level = x.opt.optLevel <= 0 || x.largeBody ? LLVMCodeGenLevelNone : x.opt.optLevel == 1 ? LLVMCodeGenLevelLess
+  size_t bigLimit = kBigFunction;
+  if (const char* v = std::getenv("VAMSC_BIG_FUNCTION")) bigLimit = std::strtoull(v, nullptr, 10);   // measurement switch
+  const bool big = x.opt.optLevel > 1 && largestFunction(x.mod) > bigLimit;
+  LLVMCodeGenOptLevel level = x.opt.optLevel <= 0 || x.largeBody ? LLVMCodeGenLevelNone : x.opt.optLevel == 1 || big ? LLVMCodeGenLevelLess
                               : x.opt.optLevel == 2 ? LLVMCodeGenLevelDefault : LLVMCodeGenLevelAggressive;
   LLVMTargetRef target = nullptr;
   char* message = nullptr;
@@ -1415,7 +1438,7 @@ ObjectCode be::finish(Unit& x, IrDump dump, bool wantObject) {
   LLVMDisposeMessage(message);
   if (x.opt.optLevel > 0) {
     LLVMPassBuilderOptionsRef pbo = LLVMCreatePassBuilderOptions();
-    std::string pipeline = std::format("default<O{}>", std::min(x.opt.optLevel, 3));
+    std::string pipeline = std::format("default<O{}>", big ? 1 : std::min(x.opt.optLevel, 3));
     if (LLVMErrorRef err = LLVMRunPasses(x.mod, pipeline.c_str(), tm, pbo)) {
       char* text = LLVMGetErrorMessage(err);
       out.error = std::string("LLVM optimisation failed: ") + text;
@@ -1577,7 +1600,7 @@ std::string printKernelDump(const AmirModule& m, const CodegenOptions& o, const 
         return {};
       }
       out += "  node form of the plan: none (" + (k.nodes.ok ? std::string("branch flows are unknowns") : k.nodes.why) + "); the node kernels are compiled from the control-flow graph\n";
-      out += "  batch: one instance after the other (eval_nodes_batch loops over the instances)\n";
+      out += describeCfgBatch(m, strings, o.skipSysTasks);
       out += describeCfgNodeForm(m, strings);
       return {};
     }
@@ -1585,8 +1608,8 @@ std::string printKernelDump(const AmirModule& m, const CodegenOptions& o, const 
   }
   if (!cfgGap.empty()) return "code generation for " + cfgGap;
   printAmir(m, strings, out);
-  out += "  kernels: compiled from the control-flow graph (" + planGap + "): no setup, no SIMD\n";
-  out += "  batch: one instance after the other (eval_nodes_batch loops over the instances)\n";
+  out += "  kernels: compiled from the control-flow graph (" + planGap + "): no setup\n";
+  out += describeCfgBatch(m, strings, o.skipSysTasks);
   out += describeCfgNodeForm(m, strings);
   return {};
 }
@@ -1692,6 +1715,13 @@ ObjectCode compileModels(std::span<const ModelInput> models, const StringInterne
       } else {
         analog.pointMissing = !pointGap.empty() ? "the point form of a module with " + pointGap : osdi ? "not in an OSDI library" : "not asked for (--point-kernel)";
       }
+      // The small-signal evaluation (an ac analysis: complex tangents), for executables and
+      // the contract library (vams_contract.small_signal).
+      if (pointGap.empty() && !osdi && o.smallSignal) {
+        auto ss = emitCfgSmallSignalKernel(x, *in.analog, name, textDefaults, strings);
+        if (!ss) return failed("the small-signal kernel: " + ss.error());
+        analog.smallSignal = *ss;
+      }
     }
     DigitalPart digital;
     DigitalLayout D;
@@ -1723,7 +1753,8 @@ LLVMValueRef be::emitDigitalDescriptor(Unit& x, const std::string& name, const S
   return emitDescriptor(x, name, strings, AnalogPart{}, DigitalPart{}, &layout, digital);
 }
 
-ObjectCode compileRegistry(std::span<const std::string> names, const std::string& top, const CodegenOptions& o, const TargetInfo& t, const TestbenchEmbed* tb) {
+ObjectCode compileRegistry(std::span<const std::string> names, const std::string& top, const CodegenOptions& o, const TargetInfo& t, const TestbenchEmbed* tb,
+                           const TestbenchEmbed::Mixed* libraryMixed) {
   initLlvm();
   Unit x(o, t);
   std::vector<LLVMValueRef> e;
@@ -1741,6 +1772,19 @@ ObjectCode compileRegistry(std::span<const std::string> names, const std::string
   exported(LLVMConstArray2(x.ptr, e.data(), e.size()), "vams_models");
   exported(x.ci32(e.size()), "vams_model_count");
   if (topModel) exported(topModel, "vams_top");
+  // vams_mixed: the digital half's program and libvamsdig's entries (runtime/vams_dig_mixed.cpp)
+  auto mixedOf = [&](const TestbenchEmbed::Mixed& mx) {
+    std::array<LLVMTypeRef, 1> p1{x.ptr};
+    std::array<LLVMTypeRef, 2> p2{x.ptr, x.ptr};
+    LLVMValueRef program = LLVMAddGlobal(x.mod, x.i8, "vd_mixed_program");
+    LLVMValueRef sessionNew = LLVMAddFunction(x.mod, "vd_mixed_session_new", LLVMFunctionType(x.ptr, p1.data(), 1, 0));
+    LLVMValueRef linksFn = LLVMAddFunction(x.mod, "vd_mixed_links", LLVMFunctionType(x.i32, p2.data(), 2, 0));
+    LLVMValueRef halfNew = LLVMAddFunction(x.mod, "vd_mixed_half_new", LLVMFunctionType(x.ptr, p2.data(), 2, 0));
+    LLVMValueRef sessionEnd = LLVMAddFunction(x.mod, "vd_mixed_session_end", LLVMFunctionType(x.ptr, p1.data(), 1, 0));
+    std::array<LLVMValueRef, 8> mv{program, x.ci32(mx.memoryCells), x.ci32(0), sessionNew, linksFn, halfNew, sessionEnd, x.cstring(mx.model)};
+    return LLVMConstStructInContext(x.c, mv.data(), static_cast<unsigned>(mv.size()), 0);
+  };
+  if (libraryMixed && libraryMixed->present) exported(mixedOf(*libraryMixed), "vams_library_mixed");
   if (topModel && tb) {   // vams_testbench, member by member; `run` refers to libvamstb.a, so the linker takes it
     LLVMValueRef null = LLVMConstNull(x.ptr);
     LLVMValueRef abstol = null;
@@ -1760,18 +1804,7 @@ ObjectCode compileRegistry(std::span<const std::string> names, const std::string
     }
     auto table = [&](LLVMTypeRef ty, std::vector<LLVMValueRef>& e, const char* label) { return e.empty() ? null : x.privateConstant(LLVMConstArray2(ty, e.data(), e.size()), label); };
     LLVMValueRef mixed = null;
-    if (tb->mixed.present) {   // vams_mixed: the digital half's program and libvamsdig's entries (runtime/vams_dig_mixed.cpp)
-      const TestbenchEmbed::Mixed& mx = tb->mixed;
-      std::array<LLVMTypeRef, 1> p1{x.ptr};
-      std::array<LLVMTypeRef, 2> p2{x.ptr, x.ptr};
-      LLVMValueRef program = LLVMAddGlobal(x.mod, x.i8, "vd_mixed_program");
-      LLVMValueRef sessionNew = LLVMAddFunction(x.mod, "vd_mixed_session_new", LLVMFunctionType(x.ptr, p1.data(), 1, 0));
-      LLVMValueRef linksFn = LLVMAddFunction(x.mod, "vd_mixed_links", LLVMFunctionType(x.i32, p2.data(), 2, 0));
-      LLVMValueRef halfNew = LLVMAddFunction(x.mod, "vd_mixed_half_new", LLVMFunctionType(x.ptr, p2.data(), 2, 0));
-      LLVMValueRef sessionEnd = LLVMAddFunction(x.mod, "vd_mixed_session_end", LLVMFunctionType(x.ptr, p1.data(), 1, 0));
-      std::array<LLVMValueRef, 7> mv{program, x.ci32(mx.memoryCells), x.ci32(0), sessionNew, linksFn, halfNew, sessionEnd};
-      mixed = x.privateConstant(LLVMConstStructInContext(x.c, mv.data(), static_cast<unsigned>(mv.size()), 0), ".mixed");
-    }
+    if (tb->mixed.present) mixed = x.privateConstant(mixedOf(tb->mixed), ".mixed");
     std::vector<LLVMValueRef> aliasNames, aliasTargets;
     for (const auto& [alias, target] : tb->aliases) aliasNames.push_back(cstr(alias)), aliasTargets.push_back(cstr(target));
     std::vector<LLVMValueRef> unknownNames;

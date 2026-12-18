@@ -813,12 +813,26 @@ sim::NetKind netKind(NetType t) {
 }
 }  // namespace
 
+const std::vector<uint32_t>& Kernel::driversOf(uint32_t obj, uint32_t elem) {
+  if (objDrivers.size() <= obj) objDrivers.resize(objects.size());
+  const std::vector<uint32_t>& all = objDrivers[obj];
+  if (all.size() <= 8) return all;   // the callers skip other elements' drivers
+  ElemDrivers& index = elemDrivers_[obj];
+  if (index.builtFor != all.size()) {
+    index.byElem.clear();
+    for (uint32_t d : all) index.byElem[drivers[d].elem].push_back(d);
+    index.builtFor = all.size();
+  }
+  static const std::vector<uint32_t> none;
+  auto it = index.byElem.find(elem);
+  return it == index.byElem.end() ? none : it->second;
+}
+
 // A net's bits from its own drivers and its net type (4.6, 7.9 to 7.13), as strength ranges.
 std::vector<sim::SRange> Kernel::ownRanges(uint32_t obj, uint32_t elem) {
   const Object& o = objects[obj];
-  if (objDrivers.size() <= obj) objDrivers.resize(objects.size());
   std::vector<std::vector<sim::SRange>> bits(o.width);
-  for (uint32_t d : objDrivers[obj]) {
+  for (uint32_t d : driversOf(obj, elem)) {
     const Driver& dr = drivers[d];
     if (dr.elem != elem) continue;
     for (uint32_t i = 0; i < dr.width; ++i) {
@@ -891,8 +905,7 @@ void Kernel::resolveNet(uint32_t obj, uint32_t elem) {
     solveSwitchGroup(obj, elem);
     return;
   }
-  if (objDrivers.size() <= obj) objDrivers.resize(objects.size());
-  const std::vector<uint32_t>& list = objDrivers[obj];
+  const std::vector<uint32_t>& list = driversOf(obj, elem);
   bool plain = o.net == NetType::Wire || o.net == NetType::Tri || o.net == NetType::Uwire || o.net == NetType::None;
   size_t mine = 0;
   for (uint32_t d : list) {

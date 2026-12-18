@@ -240,15 +240,29 @@ class CompiledDevice final : public Device {
     std::string where(p.reportAt), name(p.analysisName);
     vams_ctx_set_report_at(ctx_, view(where));
     vams_ctx_set_analysis_name(ctx_, view(name));
+    const bool ss = p.smallSignal != 0 && p.tangents && m_->eval_small_signal;   // an ac analysis: complex tangents (vams_model.h)
     r.residual.assign(U_, 0.0);
-    r.jacobian.assign(size_t(U_) * U_, 0.0);
+    r.jacobian.assign(size_t(U_) * (ss ? 2 * (U_ + 1) : U_), 0.0);
     std::vector<double> x(p.x.begin(), p.x.end());
     x.resize(U_, 0.0);
     env_.index_name = nullptr;
     env_.retry_at = NAN;          // a kernel without operators leaves them as they are
     env_.breakpoint = INFINITY;
-    uint32_t status = m_->eval_point(x.data(), P_.data(), p.temperature, p.abstime, p.dt, 0, prev_.data(), next_.data(), r.residual.data(), r.jacobian.data(), &env_);
-    if (!p.tangents) r.jacobian.clear();
+    uint32_t status;
+    if (ss) {   // the state is read, not changed: the operator sites and the memory cells to scratch copies
+      std::vector<vams_op_state> keep(nextOps_.size(), vams_op_state{});
+      for (size_t k = 0; k < keep.size(); ++k) vams_op_state_copy(&keep[k], &nextOps_[k]);
+      std::vector<double> scratch(next_.size() + 1, 0.0);
+      status = m_->eval_small_signal(x.data(), P_.data(), p.temperature, p.abstime, 2.0 * M_PI * p.freq, p.smallSignal, prev_.data(), scratch.data(), r.residual.data(),
+                                     r.jacobian.data(), &env_);
+      for (size_t k = 0; k < keep.size(); ++k) {
+        vams_op_state_copy(&nextOps_[k], &keep[k]);
+        vams_op_state_free(&keep[k]);
+      }
+    } else {
+      status = m_->eval_point(x.data(), P_.data(), p.temperature, p.abstime, p.dt, 0, prev_.data(), next_.data(), r.residual.data(), r.jacobian.data(), &env_);
+    }
+    if (!p.tangents || (p.smallSignal && !ss)) r.jacobian.clear();   // no small-signal evaluation: the runner says so
     vams_outcome o = vams_ctx_outcome(ctx_);
     r.text = text(vams_ctx_text(ctx_));
     r.debugText = text(vams_ctx_debug_text(ctx_));
@@ -270,7 +284,7 @@ class CompiledDevice final : public Device {
     if ((status & VAMS_STATUS_INDEX) && r.failure.empty())   // the interpreter's words
       r.failure = env_.index_name ? "index " + std::to_string(static_cast<long long>(env_.index_value)) + " is outside array `" + env_.index_name + "`"
                                   : std::string("an array index is outside its variable");
-    tEval_ = p.abstime;
+    if (!ss) tEval_ = p.abstime;
   }
 
   void accept() override {
@@ -333,10 +347,32 @@ class CompiledCells final : public AnalogCells {
 
 // A split Verilog-AMS design: vamssim's mixed-signal runner over the compiled device and
 // the compiled digital half, as src/mixed/run.cpp runs the interpreters.
-int runMixedDesign(const vams_testbench* tb, const vams_model* m, const Testbench& parsed, const RunOptions& ro, std::string& out, std::string& err) {
+// With `--device=lib:PATH`, the analog half is the library's model (through the device
+// contract) and the digital half the library's own (vams_library_mixed).
+int runMixedDesign(const vams_testbench* tb, const vams_model* m, const Testbench& parsed, const RunOptions& ro, const std::string& deviceSpec, const char* self,
+                   std::string& out, std::string& err) {
   const vams_mixed* mx = tb->mixed;
-  CompiledDevice device(m, tb);
-  CompiledCells cells(device, mx->memory_cells);
+  CompiledDevice own(m, tb);
+  CompiledCells ownCells(own, mx->memory_cells);
+  Device* device = &own;
+  AnalogCells* cellsOf = &ownCells;
+  std::unique_ptr<Device> lib;
+  std::unique_ptr<AnalogCells> libCells;
+  if (!deviceSpec.empty()) {
+    std::string why;
+    mx = tb::libraryMixed(deviceSpec, why);
+    if (mx && (std::strcmp(mx->model ? mx->model : "", m->name) != 0 || mx->memory_cells != tb->mixed->memory_cells))
+      why = std::string("the library's digital half links to `") + (mx->model ? mx->model : "") + "`, the program's to `" + m->name + "`", mx = nullptr;
+    if (mx) lib = tb::openLibraryDevice(deviceSpec, m, own, parsed.temperature, &out, why);
+    if (lib) libCells = tb::libraryCells(*lib, mx->memory_cells);
+    if (!mx || !lib || !libCells) {
+      err += std::string(self) + ": --device=" + deviceSpec + ": " + (why.empty() ? std::string("not a contract device") : why) + "\n";
+      return 70;
+    }
+    device = lib.get();
+    cellsOf = libCells.get();
+  }
+  AnalogCells& cells = *cellsOf;
   MixedLinks links;
   void* session = mx->session_new(mx->program);
   if (!mx->links(session, &links)) {
@@ -353,7 +389,7 @@ int runMixedDesign(const vams_testbench* tb, const vams_model* m, const Testbenc
     if (!h) failed = true;
     return std::unique_ptr<DigitalHalf>(h);
   };
-  int status = runMixed(device, cells, links, parsed, mo, out, err);
+  int status = runMixed(*device, cells, links, parsed, mo, out, err);
   char* diags = mx->session_end(session);
   err += diags;
   std::free(diags);
@@ -388,10 +424,8 @@ extern "C" int vams_run_testbench(const vams_testbench* tb, const vams_model* m,
   if (!parsed) {
     err += std::string(tb->input) + ":" + std::to_string(parsed.error().line) + ": error: " + parsed.error().message + "\n";
     status = kRunUsage;
-  } else if (tb->mixed && !deviceSpec.empty()) {
-    status = runUnsupported(err, "a split mixed-signal design through a library device (--device)");
   } else if (tb->mixed) {   // runMixed refuses unsupported directives itself
-    status = runMixedDesign(tb, m, *parsed, ro, out, err);
+    status = runMixedDesign(tb, m, *parsed, ro, deviceSpec, argv[0], out, err);
   } else if (!parsed->unsupported.empty()) {
     status = runUnsupported(err, "directive `//! " + parsed->unsupported[0] + "`");
   } else if (tb->unsupported) {

@@ -117,10 +117,10 @@
 extern "C" {
 #endif
 
-#define VAMS_ABI_VERSION 8u
+#define VAMS_ABI_VERSION 10u
 /* The device contract (below) is versioned by a release string, as VerA's is: a host
  * accepts a model only if this string is exactly the one it was built with. */
-#define VAMS_CONTRACT_VERSION "vamsc-contract-0.8.0"
+#define VAMS_CONTRACT_VERSION "vamsc-contract-0.10.0"
 #define VAMS_FLAG_FROZEN_PARAMS 1u /* built with --freeze-params: P is ignored */
 #define VAMS_FLAG_NEEDS_ENV 2u     /* eval_point and the node kernels call the run-time library (vams_sim.h): env must not be null */
 #define VAMS_FLAG_SIMPARAM 4u      /* the model reads $simparam: the host should publish its parameters (vams_contract.set_simparam) */
@@ -391,6 +391,18 @@ typedef struct vams_contract {
                                                                                       * ($simparam$str("analysis_name")); null: none */
   const char* (*eval_text)(const void* inst, uint32_t what, uint32_t index, uint32_t* length); /* VAMS_TEXT_* of the last eval; null: none */
   double (*retry_at)(const void* inst);                                /* of the last eval: NaN, or an event lies inside the step (update_state's answer) */
+  /* ABI 9: the instance state (num_state cells; the memory variables first, in declaration
+   * order): 0 what the next evaluation starts from (the accepted point's), 1 what the last
+   * evaluation left. A host may write cells of 0 between evaluations: the digital half of a
+   * split mixed-signal design drives the analog half through them (vams_mixed). */
+  double* (*state)(void* inst, uint32_t which);
+  /* ABI 10: an ac analysis around x (num_nets + num_flows unknowns: the node form's nets and
+   * branch flows, no implicit ones) at frequency freq (hertz): residual[U] and jac[U][2 (U + 1)]
+   * as vams_model.eval_small_signal gives them (with $mfactor, as every row of the contract);
+   * mode 1 the admittance, 2 its static part. The instance's state is not changed; the
+   * evaluated state (state(inst, 1)) is undefined until the next eval. VAMS_STATUS_*;
+   * VAMS_STATUS_FATAL when the model has no small-signal evaluation. */
+  uint32_t (*small_signal)(void* inst, const double* x, vams_sim_state sim, double freq, uint32_t mode, double* residual, double* jac);
 } vams_contract;
 
 typedef struct vams_model {
@@ -464,6 +476,18 @@ typedef struct vams_model {
   const vams_ac_dyn* ac_dyn;              /* [num_ac_dyn] */
   /* ABI 6 */
   const struct vams_digital* digital;     /* null, or the event-driven digital model (below) */
+  /* ABI 10: the small-signal evaluation of an ac analysis around x (the point form's unknowns:
+   * nets, then branch flows; U of them), as the reference interpreter has it: residual[U] (that
+   * of the point, in the ac analysis env->step names) and jacobian[U][2 (U + 1)]: per row the
+   * real parts of d residual / d x[0..U) and of d residual / d stimulus (column U: the ac_stim
+   * phasors mag e^(j phase)), then their imaginary parts in the same order. ddt is j omega,
+   * idt 1/(j omega), absdelay e^(-j omega td), laplace_* H(j omega), zi_* H(e^(j omega T)).
+   * mode 1: the admittance at angular frequency omega; mode 2: its static part only (each of
+   * those operators 0). prev and env as for eval_point (the memory variables, then the string
+   * lengths; no ddt history is read or written); next receives what eval_point would leave in
+   * the memory cells. Null without a point form, or in an OSDI library. */
+  uint32_t (*eval_small_signal)(const double* x, const double* P, double temperature, double abstime, double omega, uint32_t mode, const double* prev,
+                                double* next, double* residual, double* jacobian, vams_env* env);
 } vams_model;
 
 static inline int vams_contract_compatible(const vams_model* m) {
@@ -520,6 +544,7 @@ typedef struct vams_mixed {
   int (*links)(void* session, void* links);                              /* fills a vams::MixedLinks (sim/mixed.h): the links the compiler planned; 0: none */
   void* (*half_new)(void* session, void* out);                           /* a vams::DigitalHalf (sim/mixed.h) printing into the std::string *out, or null */
   char* (*session_end)(void* session);                                   /* the digital half's diagnostics (malloc'd) */
+  const char* model;            /* ABI 9: the analog model whose memory cells the links name (the analog half's top) */
 } vams_mixed;
 
 typedef struct vams_testbench {
@@ -551,6 +576,11 @@ int vams_run_testbench(const vams_testbench* tb, const vams_model* m, int argc, 
 extern const vams_model* const vams_models[]; /* every model in this library or program */
 extern const uint32_t vams_model_count;
 extern const vams_model* const vams_top;      /* executables only: the model `main` runs */
+/* ABI 9: a shared library built from a split Verilog-AMS design (`vamsc --emit=shared`)
+ * also exports its digital half: `const vams_mixed vams_library_mixed` (look it up with
+ * dlsym; absent otherwise). Its links name memory cells of the model `model`, which a host
+ * reads and writes through vams_contract.state. A split design without analog modules is
+ * one digital model (vams_digital) named as the design's top module. */
 extern const vams_testbench vams_top_testbench; /* executables with a testbench only (declared weak by the runtime) */
 
 #ifdef __cplusplus

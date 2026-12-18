@@ -29,6 +29,8 @@
 #include <vector>
 
 #include "osdi_0_4.h"
+#include "vams_osdi.h"
+#include "vams/sim/mixed.h"
 #include "vams/sim/runner.h"
 #include "vams_model.h"
 #include "vams_tb_device.h"
@@ -88,6 +90,7 @@ class LibraryDevice : public Device {
   std::span<const DeviceParam> params() const override { return params_; }
 
   void eval(const DevicePoint& p, DeviceResult& r) override {
+    if (p.smallSignal && p.tangents) return smallSignal(p, r);
     const uint32_t N = N_, U = U_;
     const bool stepping = p.dt > 0.0 && hasAccepted_;
     std::vector<double> x(N, 0.0);
@@ -147,6 +150,48 @@ class LibraryDevice : public Device {
   }
 
  protected:
+  // An ac analysis around p.x (DevicePoint::smallSignal): by default from the node form, as
+  // a simulator has it (OSDI): Y = JR + j omega JQ, the implicit unknowns eliminated (complex
+  // Schur complement), no stimulus (the node form has no ac_stim column); mode 2, the static
+  // part: omega 0. Every frequency response other than a charge's (absdelay, laplace, zi,
+  // idt) is its large-signal partial there.
+  virtual void smallSignal(const DevicePoint& p, DeviceResult& r) {
+    const uint32_t N = N_, U = U_, W = U + 1;
+    std::vector<double> x(N, 0.0);
+    std::copy_n(p.x.begin(), std::min<size_t>(p.x.size(), U), x.begin());
+    evalNodes(p, x, r);
+    const double w = p.smallSignal == 1 ? 2.0 * M_PI * p.freq : 0.0;
+    r.residual.assign(U, 0.0);
+    for (uint32_t i = 0; i < U; ++i) r.residual[i] = res_[i];
+    r.jacobian.assign(size_t(U) * 2 * W, 0.0);
+    auto re = [&](uint32_t i, uint32_t j) { return jr_[size_t(i) * N + j]; };
+    auto im = [&](uint32_t i, uint32_t j) { return w * jq_[size_t(i) * N + j]; };
+    for (uint32_t i = 0; i < U; ++i)
+      for (uint32_t j = 0; j < U; ++j) r.jacobian[size_t(i) * 2 * W + j] = re(i, j), r.jacobian[size_t(i) * 2 * W + W + j] = im(i, j);
+    if (N == U) return;
+    // Y_xx - Y_xy Y_yy^-1 Y_yx, complex: [A -B; B A] [Xr; Xi] = [Cr; Ci] for Y_yy X = Y_yx.
+    const uint32_t K = N - U;
+    std::vector<double> a(size_t(4) * K * K), b(size_t(2) * K * U);
+    for (uint32_t s = 0; s < K; ++s) {
+      for (uint32_t t = 0; t < K; ++t) {
+        a[size_t(s) * 2 * K + t] = re(U + s, U + t), a[size_t(s) * 2 * K + K + t] = -im(U + s, U + t);
+        a[size_t(K + s) * 2 * K + t] = im(U + s, U + t), a[size_t(K + s) * 2 * K + K + t] = re(U + s, U + t);
+      }
+      for (uint32_t j = 0; j < U; ++j) b[size_t(s) * U + j] = re(U + s, j), b[size_t(K + s) * U + j] = im(U + s, j);
+    }
+    if (!solve(a, b, 2 * K, U)) return;
+    for (uint32_t i = 0; i < U; ++i)
+      for (uint32_t s = 0; s < K; ++s) {
+        double cr = re(i, U + s), ci = im(i, U + s);
+        if (cr == 0.0 && ci == 0.0) continue;
+        for (uint32_t j = 0; j < U; ++j) {
+          double xr = b[size_t(s) * U + j], xi = b[size_t(K + s) * U + j];
+          r.jacobian[size_t(i) * 2 * W + j] -= cr * xr - ci * xi;
+          r.jacobian[size_t(i) * 2 * W + W + j] -= cr * xi + ci * xr;
+        }
+      }
+  }
+
   // One evaluation of the library at x (N_ values): res_, chg_ (N_), jr_, jq_ (dense N_ x
   // N_), $mfactor divided out; and in r what the evaluation said besides its numbers.
   virtual void evalNodes(const DevicePoint& p, const std::vector<double>& x, DeviceResult& r) = 0;
@@ -312,10 +357,76 @@ class ContractDevice final : public LibraryDevice {
     r.retryAt = C_->retry_at(inst_->p);
     r.breakpoint = C_->next_breakpoint(inst_->p, p.abstime);
     r.limited = false;
+    // The bias point of an `//! analysis ac` (or noise) run without frequencies is evaluated
+    // as the small-signal analysis: ac_stim is mag cos(phase) in it (the reference runner's
+    // rule), where the node form has it as a small-signal source (0). Its residual and its
+    // text are those of the small-signal evaluation, which computes the same values in the
+    // same order (the Jacobian stays the node form's: ac_stim's own derivative along its
+    // magnitude is not in it).
+    if ((p.analysis == AnalysisKind::Ac || p.analysis == AnalysisKind::Noise) && m_->num_ac && m_->eval_small_signal && r.failure.empty()) {
+      const uint32_t U = U_;
+      std::vector<double> res(U, 0.0), jac(size_t(U) * 2 * (U + 1), 0.0);
+      if (C_->small_signal(inst_->p, x.data(), sim, 0.0, 2, res.data(), jac.data()) == 0) {
+        for (uint32_t i = 0; i < U; ++i) res_[i] = mf_ != 1.0 && mf_ != 0.0 ? res[i] / mf_ : res[i];
+        t = C_->display(inst_->p, &len);
+        r.text = text(t, len);
+        t = C_->eval_text(inst_->p, VAMS_TEXT_DEBUG, 0, &len);
+        r.debugText = text(t, len);
+        r.messages.clear();
+        for (uint32_t k = 0; (t = C_->eval_text(inst_->p, VAMS_TEXT_MESSAGE, k, &len)) != nullptr; ++k) r.messages.push_back(text(t, len));
+      }
+    }
   }
   void commit() override { C_->state_ctl(inst_->p, VAMS_STATE_COMMIT); }
   void restart() override {
     if (ready_) C_->init_state(inst_->p);
+  }
+  // The contract's own small-signal evaluation (eval_small_signal: the interpreter's complex
+  // tangents, the ac_stim phasors, every operator's frequency response).
+  void smallSignal(const DevicePoint& p, DeviceResult& r) override {
+    if (!m_->eval_small_signal) return LibraryDevice::smallSignal(p, r);
+    const uint32_t U = U_;
+    std::string where(p.reportAt), name(p.analysisName);
+    C_->set_where(inst_->p, where.c_str(), name.c_str());
+    vams_sim_state sim{};
+    sim.t = p.abstime;
+    sim.kind = static_cast<uint8_t>(p.analysis);
+    sim.initial_step = p.initialStep;
+    sim.final_step = p.finalStep;
+    sim.iteration = static_cast<uint32_t>(p.iteration);
+    std::vector<double> x(p.x.begin(), p.x.end());
+    x.resize(U, 0.0);
+    r.residual.assign(U, 0.0);
+    r.jacobian.assign(size_t(U) * 2 * (U + 1), 0.0);
+    uint32_t status = C_->small_signal(inst_->p, x.data(), sim, p.freq, p.smallSignal, r.residual.data(), r.jacobian.data());
+    if (mf_ != 1.0 && mf_ != 0.0) {
+      for (double& v : r.residual) v /= mf_;
+      for (double& v : r.jacobian) v /= mf_;
+    }
+    uint32_t len = 0;
+    const char* t = C_->display(inst_->p, &len);
+    r.text = text(t, len);
+    t = C_->eval_text(inst_->p, VAMS_TEXT_DEBUG, 0, &len);
+    r.debugText = text(t, len);
+    r.messages.clear();
+    for (uint32_t k = 0; (t = C_->eval_text(inst_->p, VAMS_TEXT_MESSAGE, k, &len)) != nullptr; ++k) r.messages.push_back(text(t, len));
+    t = C_->eval_text(inst_->p, VAMS_TEXT_FAILURE, 0, &len);
+    r.failure = text(t, len);
+    r.finish = status & VAMS_STATUS_FINISH;
+    r.stop = status & VAMS_STATUS_STOP;
+    r.fatal = (status & VAMS_STATUS_FATAL) && r.failure.empty();
+    r.errors = (status & VAMS_STATUS_ERROR) ? 1u : 0u;
+  }
+
+ public:
+  // The instance state's first n cells (the memory variables): 0 accepted, 1 evaluated.
+  std::span<double> cells(uint32_t which, uint32_t n) {
+    if (!inst_) {   // before the first card: an instance to hold them (the runner binds before it evaluates)
+      inst_ = std::make_unique<Blob>(m_->instance_size);
+      C_->instance_create(m_, inst_->p);
+    }
+    double* p = C_->state(inst_->p, which);
+    return p ? std::span<double>(p, std::min(n, m_->num_state)) : std::span<double>();
   }
 
  private:
@@ -340,6 +451,13 @@ void osdiLog(void* handle, const char* msg, uint32_t level);
 
 class OsdiDevice final : public LibraryDevice {
  public:
+  // OSDI has no call that ends an instance: the library frees what its instances hold
+  // when it is unloaded (vams_device.c), which this device does when it ends.
+  void own(void* library) { library_ = library; }
+  ~OsdiDevice() override {
+    d_->access(inst_.p, model_.p, VAMS_OSDI_RELEASE_ID, VAMS_OSDI_ACCESS_RELEASE);   // vamsc's extension (vams_osdi.h)
+    if (library_) dlclose(library_);
+  }
   OsdiDevice(const OsdiDescriptor* d, const vams_model* top, const Device& like, double temperature, const vams_model* paramsOf, std::string* transcript)
       : LibraryDevice(top, like, temperature), d_(d), pm_(paramsOf), transcript_(transcript), model_(d->model_size), inst_(d->instance_size) {
     size(d->num_nodes);
@@ -520,6 +638,7 @@ class OsdiDevice final : public LibraryDevice {
   double mf_ = 1.0;
   std::vector<std::string> texts_;
   std::vector<double> prevState_, nextState_;
+  void* library_ = nullptr;
   std::vector<double> solve_;
   double abstime_ = 0.0;
   int iteration_ = 1;
@@ -559,7 +678,38 @@ bool sameShape(const vams_model* a, uint32_t nets, uint32_t flows, const char* c
   return true;
 }
 
+// The memory cells of a contract device: what the digital half of a split design reads
+// and drives (vams_contract.state, ABI 9).
+class ContractCells final : public AnalogCells {
+ public:
+  ContractCells(ContractDevice& d, uint32_t n) : d_(d), n_(n) {}
+  std::span<double> accepted() override { return d_.cells(0, n_); }
+  std::span<const double> evaluated() override { return d_.cells(1, n_); }
+
+ private:
+  ContractDevice& d_;
+  uint32_t n_;
+};
+
 }  // namespace
+
+const vams_mixed* libraryMixed(const std::string& spec, std::string& err) {
+  if (!spec.starts_with("lib:")) {
+    err = "a split mixed-signal design has no OSDI route (an OSDI device is analog only)";
+    return nullptr;
+  }
+  void* h = load(spec.substr(4), err);
+  if (!h) return nullptr;
+  auto* mx = static_cast<const vams_mixed*>(dlsym(h, "vams_library_mixed"));
+  if (!mx) err = "the library has no digital half (vams_library_mixed): not built from this split design";
+  return mx;
+}
+
+std::unique_ptr<AnalogCells> libraryCells(Device& device, uint32_t n) {
+  auto* d = dynamic_cast<ContractDevice*>(&device);
+  if (!d) return nullptr;
+  return std::make_unique<ContractCells>(*d, n);
+}
 
 std::unique_ptr<Device> openLibraryDevice(const std::string& spec, const vams_model* top, const Device& like, double temperature, std::string* transcript,
                                           std::string& err) {
@@ -628,7 +778,9 @@ std::unique_ptr<Device> openLibraryDevice(const std::string& spec, const vams_mo
         err = "node " + std::to_string(i) + " of the OSDI device is `" + d->nodes[i].name + "`, the program's net `" + top->net_names[i] + "`";
         return nullptr;
       }
-    return std::make_unique<OsdiDevice>(d, top, like, temperature, top, transcript);
+    auto device = std::make_unique<OsdiDevice>(d, top, like, temperature, top, transcript);
+    device->own(h);
+    return device;
   }
   err = std::string("the OSDI library has no device `") + top->name + "`";
   return nullptr;

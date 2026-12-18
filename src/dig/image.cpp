@@ -275,7 +275,7 @@ void image(A& a, Kernel& k, ProgramInfo& info) {
     }
   }
   f(info.diagSites, info.noSite, info.stringLiterals, info.nodeText, info.printTimescale, info.compiled, info.compiledErrors, info.compiledWarnings);
-  f(info.errorLimit, info.inputName, info.mixed, info.prefix, info.links, info.linkObjs, info.linkWreal);
+  f(info.errorLimit, info.inputName, info.mixed, info.prefix, info.elaborationDiags, info.links, info.linkObjs, info.linkWreal);
 }
 
 }  // namespace

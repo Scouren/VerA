@@ -3,6 +3,7 @@
 // handful of types and helpers every emitter needs. Not a public header.
 #pragma once
 #include <array>
+#include <cstdio>
 #include <cstring>
 #include <expected>
 #include <format>
@@ -42,7 +43,21 @@ struct Unit {
   LLVMTypeRef f64 = LLVMDoubleTypeInContext(c), i1 = LLVMInt1TypeInContext(c), i8 = LLVMInt8TypeInContext(c), i32 = LLVMInt32TypeInContext(c),
               i64 = LLVMInt64TypeInContext(c), ptr = LLVMPointerTypeInContext(c, 0), voidTy = LLVMVoidTypeInContext(c);
 
-  Unit(const CodegenOptions& o, const TargetInfo& t) : opt(o), target(t) { LLVMSetTarget(mod, t.triple.c_str()); }
+  Unit(const CodegenOptions& o, const TargetInfo& t) : opt(o), target(t) {
+    LLVMSetTarget(mod, t.triple.c_str());
+    // LLVM's remarks and warnings (a loop the vectoriser was asked to vectorise and could
+    // not, cfg_kernel.cpp emitVectorLaneLoop) are not the user's business; errors are
+    // printed as LLVM prints them.
+    LLVMContextSetDiagnosticHandler(
+        c,
+        [](LLVMDiagnosticInfoRef di, void*) {
+          if (LLVMGetDiagInfoSeverity(di) != LLVMDSError) return;
+          char* text = LLVMGetDiagInfoDescription(di);
+          std::fprintf(stderr, "LLVM: %s\n", text ? text : "");
+          LLVMDisposeMessage(text);
+        },
+        nullptr);
+  }
   ~Unit() {
     LLVMDisposeBuilder(b);
     LLVMDisposeModule(mod);
@@ -169,7 +184,8 @@ inline uint32_t portCount(const HModule* h, uint32_t numNets) {
 struct NodeTable {
   uint32_t nets = 0, flows = 0, implicit = 0;
   uint32_t state = 0;                         // doubles of instance state the node kernels read (prev) and write (next)
-  bool general = false;                       // the CFG kernels: the batch kernel takes one instance at a time
+  bool general = false;                       // the CFG kernels: the batch kernel takes one instance at a time ...
+  bool lanes = false;                         // ... unless it runs one per SIMD lane (cfgLanes: eval_nodes_batch through the loop vectoriser)
   std::vector<std::string> names;             // per node
   std::vector<uint8_t> resist, react;         // per node: does a current / a charge reach its row
   std::vector<NodeForm::Entry> entries;       // sorted by (row, col)
@@ -230,6 +246,10 @@ struct CfgNodeKernels {
 std::expected<CfgNodeKernels, std::string> emitCfgNodeKernels(Unit& x, const AmirModule& m, const StringInterner& strings, const std::string& name, bool batch,
                                                               const std::vector<std::string>& textDefaults);
 // <name>_eval_point: one evaluation with the interpreter's meaning.
+// <name>_eval_small_signal: eval_point's signature, `dt` the angular frequency, `flags` the
+// mode (vams_model.h eval_small_signal).
+std::expected<LLVMValueRef, std::string> emitCfgSmallSignalKernel(Unit& x, const AmirModule& m, const std::string& name, const std::vector<std::string>& textDefaults,
+                                                                  const StringInterner& strings);
 std::expected<LLVMValueRef, std::string> emitCfgPointKernel(Unit& x, const AmirModule& m, const std::string& name, const std::vector<std::string>& textDefaults,
                                                             const StringInterner& strings);
 uint32_t stringCells(const AmirModule& m);   // string memory cells: each has a length cell in the state
@@ -239,5 +259,7 @@ uint32_t stringCells(const AmirModule& m);   // string memory cells: each has a 
 std::expected<LLVMValueRef, std::string> emitCfgSetupKernel(Unit& x, const AmirModule& setup, const std::string& name);
 uint32_t cfgPointState(const AmirModule& m);   // doubles of state eval_point keeps
 std::string describeCfgNodeForm(const AmirModule& m, const StringInterner& strings);
+// --dump=kernel: how eval_nodes_batch of a CFG module takes its instances.
+std::string describeCfgBatch(const AmirModule& m, const StringInterner& strings, bool skipSysTasks);
 
 }  // namespace vams::be

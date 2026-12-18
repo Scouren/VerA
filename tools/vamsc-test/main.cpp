@@ -41,6 +41,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <filesystem>
 #include <format>
@@ -581,8 +582,8 @@ struct KernelEnv {
   vams_ctx* ctx = nullptr;
   std::vector<vams_op_state> acc, next;
   explicit KernelEnv(const vams_model* m, std::string_view module) : acc(m->num_op_sites), next(m->num_op_sites) {
-    std::memset(acc.data(), 0, acc.size() * sizeof(vams_op_state));
-    std::memset(next.data(), 0, next.size() * sizeof(vams_op_state));
+    if (!acc.empty()) std::memset(acc.data(), 0, acc.size() * sizeof(vams_op_state));
+    if (!next.empty()) std::memset(next.data(), 0, next.size() * sizeof(vams_op_state));
     ctx = vams_ctx_new();
     std::string cell = "work." + std::string(module);
     vams_ctx_set_names(ctx, vams_str{module.data(), module.size()}, vams_str{cell.data(), cell.size()});
@@ -747,7 +748,10 @@ MachineComparison kernelVsMachine(Options options, const std::string& evalText, 
   }
   if (models.empty() || !out.gaps.empty()) return out;   // one module that cannot be compiled stops the library
 
-  fs::path lib = libraryDir / "kernel.so";
+  // A new name for every library: a library dlopen keeps loaded (dlclose may leave it, as
+  // a sanitizer build's are) would be found again under the old name.
+  static std::atomic<uint64_t> libraries{0};
+  fs::path lib = libraryDir / std::format("kernel{}.so", libraries++);
   Options build = options;
   build.stopAfter = Stage::Emit;
   build.emit = EmitKind::SharedLib;
@@ -1507,19 +1511,23 @@ static int exeVsRunMain(const std::string& self, const Config& cfg) {
       std::cout << std::format("DIFF  {}{}\n--- {} (status {})\n{}{}--- vamsc --run (status {})\n{}{}", via, name, what, st, head(o), head(e), runStatus, head(runO), head(runErr));
     };
     judge("", status, exeOut, exeErr, runOut, "compiled program");
-    // The two libraries of the same source (an analog testbench only: a Verilog design has
-    // no library route), loaded by the program with --device and driven through the device
-    // contract and through OSDI. Through OSDI the text of a point is printed when the
+    // The two libraries of the same source (an analog testbench or a split Verilog-AMS
+    // design; a Verilog design has no library route), loaded by the program with --device
+    // and driven through the device contract and through OSDI (analog only). Through OSDI the text of a point is printed when the
     // library logs it, after the point's numbers: both transcripts are compared with each
     // point's text moved behind its numbers (osdiOrder).
     if (path.extension() == ".v" || status != 0 || exeErr.find("not supported by the reference runner") != std::string::npos) continue;
+    auto osdiOnly = [](const char* kind) { return std::string(kind) == "osdi"; };
     for (const char* kind : {"lib", "osdi"}) {
       std::string lib = std::string(kind) == "lib" ? "libmodel.so" : "model.osdi";
       int st = exitStatus(std::system(std::format("cd {} && {} --emit={} --testbench-device -o {} {} > lout.txt 2> lerr.txt", quote(exeDir.string()), common,
                                                   std::string(kind) == "lib" ? "shared" : "osdi", lib, file)
                                           .c_str()));
       std::string lo = readFile(exeDir / "lout.txt"), le = readFile(exeDir / "lerr.txt");
-      if (st != 0 && (lo + le).find("the digital half of a mixed-signal design") != std::string::npos) continue;   // a split design: no library route
+      // a split design: no OSDI route (an OSDI device is analog only)
+      if (st != 0 && osdiOnly(kind) && ((lo + le).find("the digital half of a mixed-signal design") != std::string::npos ||
+                                        (lo + le).find("a Verilog-AMS design without analog modules") != std::string::npos))
+        continue;
       if (st == 0) {
         st = exitStatus(std::system(std::format("cd {} && ./model{} --device={}:./{} > lout.txt 2> lerr.txt", quote(exeDir.string()), params, kind, lib).c_str()));
         lo = readFile(exeDir / "lout.txt"), le = readFile(exeDir / "lerr.txt");

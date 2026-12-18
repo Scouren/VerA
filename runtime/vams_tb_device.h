@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "vams/sim/device.h"
+#include "vams/sim/mixed.h"
 #include "vams_model.h"
 
 namespace vams::tb {
@@ -33,5 +34,11 @@ std::string rangeError(const vams_model* m, std::span<const DeviceParam> params,
 // accepted point comes with the evaluation the host makes there, after the runner printed it).
 std::unique_ptr<Device> openLibraryDevice(const std::string& spec, const vams_model* top, const Device& like, double temperature, std::string* transcript,
                                           std::string& err);
+
+// A split mixed-signal design through `--device=lib:PATH`: the digital half the library
+// exports (vams_library_mixed, ABI 9), and the memory cells of a device openLibraryDevice
+// opened through the contract (null for any other device).
+const vams_mixed* libraryMixed(const std::string& spec, std::string& err);
+std::unique_ptr<AnalogCells> libraryCells(Device& device, uint32_t n);
 
 }  // namespace vams::tb

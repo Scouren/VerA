@@ -16,6 +16,7 @@
 #if __has_include(<llvm-c/Core.h>) && !defined(VAMS_LLVM_FORCE_DECLS)
 #include <llvm-c/Analysis.h>
 #include <llvm-c/Core.h>
+#include <llvm-c/DebugInfo.h>
 #include <llvm-c/Error.h>
 #include <llvm-c/Target.h>
 #include <llvm-c/TargetMachine.h>
@@ -31,6 +32,10 @@ typedef struct LLVMOpaqueBasicBlock* LLVMBasicBlockRef;
 typedef struct LLVMOpaqueBuilder* LLVMBuilderRef;
 typedef struct LLVMOpaqueMemoryBuffer* LLVMMemoryBufferRef;
 typedef struct LLVMOpaqueAttributeRef* LLVMAttributeRef;
+typedef struct LLVMOpaqueMetadata* LLVMMetadataRef;
+typedef struct LLVMOpaqueDiagnosticInfo* LLVMDiagnosticInfoRef;
+typedef void (*LLVMDiagnosticHandler)(LLVMDiagnosticInfoRef, void*);
+typedef enum { LLVMDSError, LLVMDSWarning, LLVMDSRemark, LLVMDSNote } LLVMDiagnosticSeverity;
 typedef struct LLVMOpaquePassBuilderOptions* LLVMPassBuilderOptionsRef;
 typedef struct LLVMTarget* LLVMTargetRef;
 typedef struct LLVMOpaqueTargetMachine* LLVMTargetMachineRef;
@@ -39,7 +44,7 @@ typedef struct LLVMOpaqueError* LLVMErrorRef;
 typedef unsigned LLVMAttributeIndex;
 typedef unsigned LLVMFastMathFlags;
 
-typedef enum { LLVMExternalLinkage = 0, LLVMInternalLinkage = 8, LLVMPrivateLinkage = 9 } LLVMLinkage;
+typedef enum { LLVMExternalLinkage = 0, LLVMWeakODRLinkage = 6, LLVMInternalLinkage = 8, LLVMPrivateLinkage = 9 } LLVMLinkage;
 typedef enum { LLVMDefaultVisibility, LLVMHiddenVisibility, LLVMProtectedVisibility } LLVMVisibility;
 typedef enum { LLVMNoUnnamedAddr, LLVMLocalUnnamedAddr, LLVMGlobalUnnamedAddr } LLVMUnnamedAddr;
 typedef enum { LLVMIntEQ = 32, LLVMIntNE, LLVMIntUGT, LLVMIntUGE, LLVMIntULT, LLVMIntULE, LLVMIntSGT, LLVMIntSGE, LLVMIntSLT, LLVMIntSLE } LLVMIntPredicate;
@@ -57,6 +62,9 @@ enum { LLVMFastMathAllowContract = 1 << 5, LLVMFastMathAll = 0x7F };
 
 // Core.h
 LLVMContextRef LLVMContextCreate(void);
+void LLVMContextSetDiagnosticHandler(LLVMContextRef C, LLVMDiagnosticHandler Handler, void* DiagnosticContext);
+LLVMDiagnosticSeverity LLVMGetDiagInfoSeverity(LLVMDiagnosticInfoRef DI);
+char* LLVMGetDiagInfoDescription(LLVMDiagnosticInfoRef DI);
 void LLVMContextDispose(LLVMContextRef C);
 LLVMModuleRef LLVMModuleCreateWithNameInContext(const char* ModuleID, LLVMContextRef C);
 void LLVMDisposeModule(LLVMModuleRef M);
@@ -97,6 +105,16 @@ LLVMValueRef LLVMGetNamedGlobal(LLVMModuleRef M, const char* Name);
 LLVMValueRef LLVMGetParam(LLVMValueRef Fn, unsigned Index);
 LLVMBasicBlockRef LLVMAppendBasicBlockInContext(LLVMContextRef C, LLVMValueRef Fn, const char* Name);
 void LLVMAddAttributeAtIndex(LLVMValueRef F, LLVMAttributeIndex Idx, LLVMAttributeRef A);
+void LLVMAddCallSiteAttribute(LLVMValueRef C, LLVMAttributeIndex Idx, LLVMAttributeRef A);
+// metadata (loop hints): Core.h, DebugInfo.h
+LLVMMetadataRef LLVMMDStringInContext2(LLVMContextRef C, const char* Str, size_t SLen);
+LLVMMetadataRef LLVMMDNodeInContext2(LLVMContextRef C, LLVMMetadataRef* MDs, size_t Count);
+LLVMMetadataRef LLVMValueAsMetadata(LLVMValueRef Val);
+LLVMValueRef LLVMMetadataAsValue(LLVMContextRef C, LLVMMetadataRef MD);
+unsigned LLVMGetMDKindIDInContext(LLVMContextRef C, const char* Name, unsigned SLen);
+void LLVMSetMetadata(LLVMValueRef Val, unsigned KindID, LLVMValueRef Node);
+LLVMMetadataRef LLVMTemporaryMDNode(LLVMContextRef Ctx, LLVMMetadataRef* Data, size_t NumElements);
+void LLVMMetadataReplaceAllUsesWith(LLVMMetadataRef TempTargetMetadata, LLVMMetadataRef Replacement);
 LLVMAttributeRef LLVMCreateEnumAttribute(LLVMContextRef C, unsigned KindID, uint64_t Val);
 unsigned LLVMGetEnumAttributeKindForName(const char* Name, size_t SLen);
 LLVMAttributeRef LLVMCreateStringAttribute(LLVMContextRef C, const char* K, unsigned KLength, const char* V, unsigned VLength);
@@ -198,6 +216,12 @@ void LLVMDisposeMemoryBuffer(LLVMMemoryBufferRef MemBuf);
 LLVMErrorRef LLVMRunPasses(LLVMModuleRef M, const char* Passes, LLVMTargetMachineRef TM, LLVMPassBuilderOptionsRef Options);
 LLVMPassBuilderOptionsRef LLVMCreatePassBuilderOptions(void);
 void LLVMDisposePassBuilderOptions(LLVMPassBuilderOptionsRef Options);
+void LLVMPassBuilderOptionsSetSLPVectorization(LLVMPassBuilderOptionsRef Options, LLVMBool SLPVectorization);
+LLVMValueRef LLVMGetFirstFunction(LLVMModuleRef M);
+LLVMValueRef LLVMGetNextFunction(LLVMValueRef Fn);
+LLVMBasicBlockRef LLVMGetFirstBasicBlock(LLVMValueRef Fn);
+LLVMBasicBlockRef LLVMGetNextBasicBlock(LLVMBasicBlockRef BB);
+LLVMValueRef LLVMGetNextInstruction(LLVMValueRef Inst);
 char* LLVMGetErrorMessage(LLVMErrorRef Err);
 void LLVMDisposeErrorMessage(char* ErrMsg);
 }

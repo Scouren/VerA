@@ -60,12 +60,42 @@ static double now_seconds(void) {
   return (double)ts.tv_sec + 1e-9 * (double)ts.tv_nsec;
 }
 
+/* Every buffer of the run is freed when the program ends (atexit), whichever way main
+ * returns: nothing is left for a leak checker to report. */
+static void** owned;
+static size_t num_owned, cap_owned;
+static vams_env** envs_made;   /* make_env's: their contexts and operator states */
+static size_t num_envs, cap_envs;
+static uint32_t env_sites;
+static void free_owned(void) {
+  for (size_t k = 0; k < num_envs; ++k) {
+    vams_ctx_free(envs_made[k]->ctx);
+    for (uint32_t s = 0; s < env_sites; ++s) vams_op_state_free((vams_op_state*)&envs_made[k]->op_acc[s]), vams_op_state_free(&envs_made[k]->op_next[s]);   /* op_acc: ours (make_env) */
+  }
+  free(envs_made);
+  envs_made = NULL, num_envs = cap_envs = 0;
+  while (num_owned > 0) free(owned[--num_owned]);
+  free(owned);
+  owned = NULL;
+  cap_owned = 0;
+}
 static void* xcalloc(size_t n, size_t size) {
+  if (!owned) atexit(free_owned);
+  if (num_owned == cap_owned) {
+    void** grown = (void**)realloc(owned, sizeof(void*) * (cap_owned ? 2 * cap_owned : 64));
+    if (!grown) {
+      fprintf(stderr, "out of memory\n");
+      exit(2);
+    }
+    owned = grown;
+    cap_owned = cap_owned ? 2 * cap_owned : 64;
+  }
   void* p = calloc(n ? n : 1, size);
   if (!p) {
     fprintf(stderr, "out of memory\n");
     exit(2);
   }
+  owned[num_owned++] = p;
   return p;
 }
 
@@ -83,12 +113,26 @@ static vams_env* make_env(const vams_model* m) {
   env->ctx = vams_ctx_new();
   env->op_acc = xcalloc(m->num_op_sites, sizeof(vams_op_state));
   env->op_next = xcalloc(m->num_op_sites, sizeof(vams_op_state));
+  if (num_envs == cap_envs) {
+    vams_env** grown = (vams_env**)realloc(envs_made, sizeof(vams_env*) * (cap_envs ? 2 * cap_envs : 16));
+    if (!grown) {
+      fprintf(stderr, "out of memory\n");
+      exit(2);
+    }
+    envs_made = grown;
+    cap_envs = cap_envs ? 2 * cap_envs : 16;
+  }
+  envs_made[num_envs++] = env;
+  env_sites = m->num_op_sites;
   return env;
 }
 static vams_env* make_envs(const vams_model* m, size_t n) {
   if (!(m->flags & VAMS_FLAG_NEEDS_ENV)) return NULL;
   vams_env* envs = xcalloc(n, sizeof(vams_env));
-  for (size_t i = 0; i < n; ++i) envs[i] = *make_env(m);
+  for (size_t i = 0; i < n; ++i) {
+    envs[i] = *make_env(m);
+    envs_made[num_envs - 1] = &envs[i];   /* the copy is the one evaluated */
+  }
   return envs;
 }
 

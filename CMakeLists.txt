@@ -14,10 +14,16 @@ option(VAMS_FUZZ "Build libFuzzer targets (requires clang)" OFF)
 # -Werror=switch is load-bearing: exhaustive switches over the enums generated from the
 # .def tables are how the compiler tells you every place a new table row must be handled.
 add_compile_options(-Wall -Wextra -Wpedantic -Werror=switch -Werror=return-type)
+# Clang puts -Wreturn-type-c-linkage under -Wreturn-type: a C++ helper inside an extern "C"
+# block (src/sim/sys_tasks.cpp) is not an error.
+add_compile_options($<$<CXX_COMPILER_ID:Clang>:-Wno-return-type-c-linkage>)
 if(VAMS_SANITIZE)
-  # C++ only: the runtime library (C) is linked into generated programs by a plain `cc`.
+  # C++ only: the C runtime libraries stay plain. The C++ ones (vamssim, vamsdig, vamstb)
+  # are sanitized, so the compiler links generated programs and libraries with the
+  # sanitizers too (src/backend/link.cpp, VAMS_SANITIZE_LINK): they are checked as well.
   add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-fsanitize=address,undefined> -fno-omit-frame-pointer -g)
   add_link_options(-fsanitize=address,undefined)
+  set_source_files_properties(src/backend/link.cpp PROPERTIES COMPILE_DEFINITIONS VAMS_SANITIZE_LINK)
 endif()
 # Toolchain note. The code is C++23 and uses std::expected. GCC 13+ works as is; so does
 # Clang 19+. Clang 17/18 paired with GCC's libstdc++ hides <expected> because it reports

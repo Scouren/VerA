@@ -294,6 +294,21 @@ instance, best of 3 (scalar eval_nodes / batch before / batch now): Newton loop 
 89 / 97 / 139 (slower: eight scalar `pow` calls per lane spill the vector registers around
 each call; libmvec would be faster and inexact).
 
+## Release measurements after M8 (load 2.1 to 2.6, 2 cores shared)
+
+| what | before | after |
+|---|---|---|
+| LFSR 512 x 2000, `./program` user time, best of 5 interleaved | 0.446 s (Release of 1696b35) | 0.154 s (2.9x) |
+| LFSR `vamsc --emit=exe`, wall | 6.0 s | 0.35 s |
+| digital batch (tests/host/digital_batch.cv, 4096 copies x 500 cycles, two evaluations per cycle), ns per copy-cycle, best of 3 | 1202 (event-driven model, 64 instances) | 15.95 (batch) |
+| `./model a=0.7 --bench 400000`, eval_nodes_batch ns per instance, best of 3, `VAMSC_WFV=0` vs default: Newton loop | 324 | 121 |
+| flow probe | 17.2 | 7.8 |
+| nested loops (simt_loops.va) | 648 | 420 |
+| `for` loop of `pow` | 151 | 156 (noise; dev build 97 vs 139) |
+
+Release `./check.sh`: all checks passed (unit tests, 336 tests, exe/lib/osdi vs --run 150
+same 0 differ, RTLIL, fuzz smoke).
+
 ## Limits / not done
 
 * Digital: the event-driven kernel still processes one instance after the other (an event,
@@ -316,7 +331,7 @@ each call; libmvec would be faster and inexact).
 | `src/driver/compilation.cpp` | after the codegen units: `ObjectCode::deferred` (the part modules) compiled on the pool, their objects after their unit's; `VAMSC_TIME_FINISH` prints their time |
 | `include/vams/backend/codegen.h`, `include/vams/backend/llvm_c.h` | `ObjectCode::deferred`; the C API declarations the splitter, the partitioner and Type::Long use |
 | `tests/host/*.expected` | `abi 12  version vamsc-contract-0.12.0` |
-| `include/vams/backend/llvm_c.h` | `LLVMBuildUDiv`, `LLVMBuildURem` |
+| `include/vams/backend/llvm_c.h` | `LLVMBuildUDiv`, `LLVMBuildURem`; for wfv.cpp: `LLVMOpcode`, `LLVMTypeKind` and the functions that read instructions (opcode, predicates, operands of phis, branches and calls, allocated and GEP types), `LLVMBuildBinOp`, `LLVMBuildCast`, `LLVMGetFastMathFlags`, `LLVMDeleteFunction` |
 | `include/vams/dig/kernel.h` | `ContAssign::collapsed`, `vd_hot::xid`, `FastAssign::expr` |
 
 ## Measurement switches (not for normal use)
@@ -324,4 +339,5 @@ each call; libmvec would be faster and inexact).
 `VAMSC_SPLIT_LIMIT` (0: no cut), `VAMSC_SPLIT_CHUNK`, `VAMSC_SPLIT_MODULES` (0: the parts
 stay in their unit), `VAMSC_SPLIT_DEBUG`, `VAMSC_TIME_FINISH`, `VAMSC_CFG_LANES_LOOPS=0`,
 `VAMSC_TEST_JOBS`, `VAMS_THREADS`, `VAMSC_PORT_COLLAPSE=0`, `VAMSC_DIG_SHARE=0`,
-`VAMSC_DIG_SOA=0`, `VAMSC_DIG_BATCH=0`, `VAMSC_DIG_STATS` (also prints the batch's verdict).
+`VAMSC_DIG_SOA=0`, `VAMSC_DIG_BATCH=0`, `VAMSC_DIG_STATS` (also prints the batch's verdict), `VAMSC_WFV=0`,
+`VAMSC_BATCH_STATS`.

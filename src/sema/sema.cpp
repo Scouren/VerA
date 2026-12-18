@@ -910,8 +910,8 @@ class Analyzer {
         Builtin callee = static_cast<Builtin>(m_.a(e));
         // analysis() and $param_given() are fixed for a whole analysis (LRM 5.8.1: a
         // condition built from them may guard an analog operator).
-        if (!isPureMath(callee) && callee != Builtin::Analysis && callee != Builtin::ParamGiven && callee != Builtin::PortConnected) return false;
-        if (callee == Builtin::ParamGiven || callee == Builtin::PortConnected) return true;
+        if (!isPureMath(callee) && callee != Builtin::Analysis && callee != Builtin::ParamGiven && callee != Builtin::PortConnected && callee != Builtin::Mfactor) return false;
+        if (callee == Builtin::ParamGiven || callee == Builtin::PortConnected || callee == Builtin::Mfactor) return true;   // $mfactor: fixed by the card (LRM 6.3.6)
         uint32_t x = m_.b(e);
         for (uint32_t i = 0; i < m_.extra[x]; ++i)
           if (!isConstant(HExprId(m_.extra[x + 1 + i]))) return false;

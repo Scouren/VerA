@@ -409,6 +409,7 @@ vams_str vams_sys_sformat(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
   std::string out;
   if (!fa.empty()) vams::formatString(fa[0].s, std::span<const FormatArg>(fa).subspan(1), options(ctx), out, &issues);
   reportIssues(ctx, "$sformat", issues);
+  std::erase(out, '\0');   // what is stored in a string variable holds no NUL (padding came first)
   return ctx->intern(out);
 }
 
@@ -428,6 +429,7 @@ vams_str vams_sys_swrite(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
   std::string out;
   vams::formatDisplay(fa, options(ctx), out, &issues);
   reportIssues(ctx, "$swrite", issues);
+  std::erase(out, '\0');
   return ctx->intern(out);
 }
 

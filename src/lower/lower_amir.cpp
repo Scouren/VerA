@@ -135,7 +135,7 @@ struct Lowering {
         return b.zero();
       case HOp::Const: {
         ConstValue v = pool.value(InternId(h.a(e)));
-        if (v.type == Type::String) return b.stringConstant(withoutNul(strings.str(v.s)));
+        if (v.type == Type::String) return b.stringConstant(strings.str(v.s));   // a literal keeps its \0 bytes until it is stored
         if (!v.isNumeric()) return b.zero();
         if (v.type == Type::Long) return b.constant(longSlot(v.i), Type::Long);
         return b.constant(v.asReal(), v.type);
@@ -274,6 +274,10 @@ struct Lowering {
         if (aop == AOp::None_) return unimplemented(h.nodeOf(e), "this operation in analog code");
         uint32_t x = expr(HExprId(h.a(e)));
         uint32_t y = info(op).shape == HShape::Binary ? expr(HExprId(h.b(e))) : kNone32;
+        if (info(op).shape == HShape::Binary && h.type(HExprId(h.a(e))) == Type::String) {   // a string value: a literal's \0 removed
+          x = storedString(x);
+          y = storedString(y);
+        }
         return b.value(aop, type, x, y, kNone32, origin);
       }
     }
@@ -503,7 +507,17 @@ struct Lowering {
     if (inMemory[var] && memoryOf[var] != kNone32) return b.value(AOp::Load, h.vars[var].type, memoryOf[var], index, kNone32, origin);
     return vars[var];
   }
+  // A string value holds no NUL character: a literal keeps its \0 bytes only as an
+  // argument of a display or format task (`%s` pads them, `%h` shows them); stored in a
+  // variable or compared, it is the text without them (LRM 3.7; $sformat and $swrite
+  // drop them from what they store as well).
+  uint32_t storedString(uint32_t value) {
+    if (value >= out.body.insts.size() || static_cast<AOp>(out.body.insts[value].op) != AOp::Const || out.body.insts[value].type != Type::String) return value;
+    std::string text = out.strings[static_cast<size_t>(out.consts[out.body.insts[value].a])];
+    return text.find('\0') == std::string::npos ? value : b.stringConstant(withoutNul(text));
+  }
   void writeVar(uint32_t var, uint32_t index, uint32_t value, uint32_t origin) {
+    if (h.vars[var].type == Type::String) value = storedString(value);
     if (inMemory[var] && memoryOf[var] != kNone32) b.effect(AOp::Store, memoryOf[var], index, value, origin);
     else assign(var, value);
   }

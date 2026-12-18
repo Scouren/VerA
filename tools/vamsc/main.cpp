@@ -1,5 +1,6 @@
 // vamsc: the command-line driver. All behaviour lives in the library (runCompiler), so
 // that tests, the fuzzer and the benchmark exercise exactly what this binary runs.
+#include <pthread.h>
 #include <unistd.h>
 
 #include <cstdio>
@@ -20,7 +21,27 @@ int main(int argc, char** argv) {
 #endif
   std::string out, err;
   bool terminal = isatty(STDERR_FILENO) != 0 && std::getenv("NO_COLOR") == nullptr;
-  int code = vams::runCompiler(*options, out, err, terminal);
+  // The LRM bounds no nesting depth, and the parser and every later stage recurse on the
+  // source's nesting: the compiler runs on a stack of its own, large enough for
+  // Parser::kMaxDepth (reserved, not committed, until used).
+  struct Job {
+    vams::Options& options;
+    std::string &out, &err;
+    bool terminal;
+    int code = 2;
+  } job{*options, out, err, terminal};
+  pthread_attr_t attr;
+  pthread_t thread;
+  bool started = pthread_attr_init(&attr) == 0 && pthread_attr_setstacksize(&attr, size_t(512) << 20) == 0 &&
+                 pthread_create(&thread, &attr, [](void* p) -> void* {
+                   Job& j = *static_cast<Job*>(p);
+                   j.code = vams::runCompiler(j.options, j.out, j.err, j.terminal);
+                   return nullptr;
+                 }, &job) == 0;
+  pthread_attr_destroy(&attr);
+  if (started) pthread_join(thread, nullptr);
+  else job.code = vams::runCompiler(*options, out, err, terminal);
+  int code = job.code;
   std::fputs(out.c_str(), stdout);
   std::fputs(err.c_str(), stderr);
   return code;

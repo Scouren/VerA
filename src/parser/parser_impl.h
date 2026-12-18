@@ -25,7 +25,10 @@ class Parser {
   using TK = TokenKind;
   // Bounds parser recursion *and* tree depth (operator chains count), so that every later
   // recursive walk over the tree is stack-safe.
-  static constexpr uint32_t kMaxDepth = 1000;
+  // The LRM states no nesting depth; every stage recurses on it, so the limit follows the
+  // stack of the thread that parses: 16000 levels on a stack of 256 MiB or more (vamsc
+  // runs on 512 MiB, tools/vamsc/main.cpp), else 1000.
+  static uint32_t maxDepth();
 
   Parser(const TokenStream& ts, const SourceManager& sm, Language lang, DiagSink& diags, Ast& ast)
       : ts_(ts), sm_(sm), lang_(lang), diags_(diags), ast_(ast), k_(ts.toks.col<TokenStream::Kind>()), n_(ts.size()) {}

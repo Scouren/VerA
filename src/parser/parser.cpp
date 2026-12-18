@@ -1,6 +1,8 @@
 // Parser core: the cursor's out-of-line helpers, the compilation unit, natures and
 // disciplines, the module header and the module-item dispatch. See parser_impl.h for how
 // the productions are split over files.
+#include <pthread.h>
+
 #include "parser_impl.h"
 
 namespace vams {
@@ -103,10 +105,23 @@ bool Parser::otherLanguageKeyword(uint32_t tok) {
   return true;
 }
 
+uint32_t Parser::maxDepth() {
+  static thread_local uint32_t limit = [] {
+    size_t size = 0;
+    pthread_attr_t attr;
+    if (pthread_getattr_np(pthread_self(), &attr) == 0) {
+      pthread_attr_getstacksize(&attr, &size);
+      pthread_attr_destroy(&attr);
+    }
+    return size >= (size_t(256) << 20) ? 16000u : 1000u;
+  }();
+  return limit;
+}
+
 bool Parser::enter(uint32_t tok) {
-  if (++depth_ <= kMaxDepth) return true;
+  if (++depth_ <= maxDepth()) return true;
   if (!muted_) {
-    error(DiagId::ParseTooDeep, tok).arg(static_cast<long long>(kMaxDepth)).label("nesting limit reached here");
+    error(DiagId::ParseTooDeep, tok).arg(static_cast<long long>(maxDepth())).label("nesting limit reached here");
     muted_ = true;   // everything after this point would be noise
     pos_ = n_ - 1;
   }

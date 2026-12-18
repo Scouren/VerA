@@ -385,6 +385,9 @@ struct CfgDeps {
       case AOp::JacResist:
       case AOp::JacReact:
       case AOp::SysTask:
+      case AOp::ParamIn:      // set-up code only (AmirModule::setup), never in a main body
+      case AOp::ParamSet:
+      case AOp::ParamCheck:
       case AOp::Count_:
       case AOp::None_: return false;
     }
@@ -1460,6 +1463,9 @@ class CfgFn {
       case AOp::SysTask:
         if (!x.opt.skipSysTasks) sysTask(in);
         return;
+      case AOp::ParamIn:      // set-up code only (AmirModule::setup), never in a main body
+      case AOp::ParamSet:
+      case AOp::ParamCheck: ice("codegen: parameter set-up op in a main body");
       case AOp::Count_:
       case AOp::None_: return;
     }

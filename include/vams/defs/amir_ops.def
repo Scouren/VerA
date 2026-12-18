@@ -65,4 +65,8 @@ AOP(Load,             "load",              M, O, X, Value)   // a memory variabl
 AOP(Store,            "store",             M, O, V, Effect)  // memory variable, optional index, value
 AOP(Arg,              "arg",               V, O, U, Pure)    // one cell of an argument list: value, the rest of the list, format class (ir/amir.h, argclass)
 AOP(SysTask,          "systask",           T, O, X, Effect)  // $strobe(...), $finish, ...: the task and its argument list
+// Parameter set-up code (AmirModule::setup, run once per card before any evaluation):
+AOP(ParamIn,          "param_in",          P, X, X, Pure)    // the value the card gives parameter P (meaningful where $param_given(P))
+AOP(ParamSet,         "param_set",         P, V, X, Effect)  // parameter P takes value V; a later `param P` reads it
+AOP(ParamCheck,       "param_check",       P, V, X, Effect)  // V == 0: the card is refused, parameter P is outside its declared range
 #undef AOP

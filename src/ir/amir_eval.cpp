@@ -413,6 +413,23 @@ struct AmirMachine::Impl {
           case AOp::SysTask:
             sysTask(inst);
             break;
+          // Parameter set-up code (AmirModule::setup).
+          case AOp::ParamIn:
+            if (inst.type == Type::String) val[i] = static_cast<double>(internString(inst.a < self.paramTextIn.size() ? std::string_view(self.paramTextIn[inst.a]) : std::string_view()));
+            else val[i] = inst.a < self.paramIn.size() ? self.paramIn[inst.a] : 0.0;
+            break;
+          case AOp::ParamSet:
+            if (inst.a < self.params.size()) {
+              if (m.body.insts[inst.b].type == Type::String) {
+                if (inst.a < self.paramText.size()) self.paramText[inst.a] = std::string(stringOf(inst.b));
+              } else {
+                self.params[inst.a] = val[inst.b];
+              }
+            }
+            break;
+          case AOp::ParamCheck:
+            if (val[inst.b] == 0.0) self.paramRangeFailures.push_back(inst.a);
+            break;
           // Arithmetic: the value has one shared definition (evalArith); the derivative is here.
           case AOp::Neg:
             val[i] = evalArith(op, inst.type, val[inst.a], 0.0);

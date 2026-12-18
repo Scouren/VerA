@@ -66,6 +66,14 @@ struct AmirModule {
   // String constants: a `const` of type String has a K operand whose table entry is the
   // index into this list (so the constant table stays one array of doubles).
   std::vector<std::string> strings;
+  // Parameter set-up (0 or 1 element): a module of its own whose body computes every
+  // parameter from the card, in declaration order: for parameter P
+  //   v = select($param_given(P), param_in P, <default expression over earlier `param`s>)
+  //   param_set P, v
+  //   param_check P, <lo <(=) v <(=) hi>          (if P has a range)
+  // and then `ret`. It is run once per card; the main body's `param P` reads the values it
+  // set. Strings are handles as in the main body. See docs/notes/lang-analog.md.
+  std::vector<AmirModule> setup;
 
   // Everything but the body and the constant table: what a pass that rebuilds the body
   // starts its new module from. A new field of the module is added here once.
@@ -79,6 +87,7 @@ struct AmirModule {
     flows = from.flows;
     memory = from.memory;
     strings = from.strings;
+    setup = from.setup;
   }
 };
 

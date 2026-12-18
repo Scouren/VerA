@@ -208,7 +208,8 @@ vams_sys_fn vams_sys_ftell;
 vams_sys_fn vams_sys_fseek;       /* args = (descriptor, offset, whence) */
 vams_sys_fn vams_sys_rewind;
 vams_sys_fn vams_sys_ferror;      /* args = (descriptor): the error code (the message is item 0) */
-vams_sys_fn vams_sys_random;      /* $random, $arandom: a signed 32-bit value */
+vams_sys_fn vams_sys_random;      /* $random, $arandom: a signed 32-bit value. args[0], an integer, is the seed:
+                                     the advanced seed is item 0 of the scan list (vams_sys_scan_integer) */
 vams_sys_fn vams_sys_rdist_uniform;     /* args = (seed, lo, hi) */
 vams_sys_fn vams_sys_rdist_normal;      /* args = (seed, mean, deviation) */
 vams_sys_fn vams_sys_rdist_exponential; /* args = (seed, mean) */

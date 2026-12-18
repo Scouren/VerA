@@ -450,23 +450,64 @@ double vams_sys_ferror(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
   return o ? 0.0 : 1.0;
 }
 
-// The random functions draw from one sequence per context (xorshift64), restarted by
-// vams_ctx_reset; the seed argument is not used yet.
-double vams_sys_random(vams_ctx* ctx, const vams_arg*, uint32_t) { return static_cast<double>(static_cast<int32_t>(nextRandom(ctx))); }
+// The random functions (LRM 9.13). With a seed argument (an integer, inout) the value is
+// a function of the seed, which is advanced (69069 * seed + 1, 32 bits) and handed back
+// as item 0 of the context's scan list for the caller to store in the seed variable.
+// Without one they draw from the context's own sequence (xorshift64), restarted by
+// vams_ctx_reset.
+namespace {
+struct Draw {
+  vams_ctx* ctx;
+  bool seeded = false;
+  uint32_t seed = 0;
+  uint32_t next() {
+    if (!seeded) return nextRandom(ctx);
+    seed = 69069u * seed + 1u;
+    uint32_t v = seed;   // a second scrambling round so that close seeds give unrelated values
+    v ^= v >> 16;
+    v *= 0x45d9f3bu;
+    v ^= v >> 16;
+    return v;
+  }
+  double unit() { return (next() + 0.5) / 4294967296.0; }   // in (0, 1)
+  ~Draw() {
+    if (!seeded) return;
+    ScanItem item;
+    item.kind = ScanItem::Integer;
+    item.i = static_cast<int32_t>(seed);
+    ctx->scanned.assign(1, item);
+  }
+};
+Draw draw(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
+  Draw d{ctx};
+  if (nargs > 0 && args[0].kind == VAMS_ARG_INTEGER) {
+    d.seeded = true;
+    d.seed = static_cast<uint32_t>(args[0].integer);
+  }
+  return d;
+}
+}  // namespace
 
-double vams_sys_rdist_uniform(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
-  double lo = number(args, nargs, 1, 0.0), hi = number(args, nargs, 2, 1.0);
-  return lo + (hi - lo) * (nextRandom(ctx) / 4294967296.0);
+double vams_sys_random(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
+  Draw d = draw(ctx, args, nargs);
+  return static_cast<double>(static_cast<int32_t>(d.next()));
 }
 
-double vams_sys_rdist_normal(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {   // Box-Muller on the same sequence
-  double u1 = (nextRandom(ctx) + 1.0) / 4294967297.0, u2 = nextRandom(ctx) / 4294967296.0;
+double vams_sys_rdist_uniform(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
+  Draw d = draw(ctx, args, nargs);
+  double lo = number(args, nargs, 1, 0.0), hi = number(args, nargs, 2, 1.0);
+  return lo + (hi - lo) * (d.next() / 4294967296.0);
+}
+
+double vams_sys_rdist_normal(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {   // Box-Muller
+  Draw d = draw(ctx, args, nargs);
+  double u1 = d.unit(), u2 = d.unit();
   return number(args, nargs, 1, 0.0) + number(args, nargs, 2, 1.0) * std::sqrt(-2.0 * std::log(u1)) * std::cos(6.283185307179586 * u2);
 }
 
 double vams_sys_rdist_exponential(vams_ctx* ctx, const vams_arg* args, uint32_t nargs) {
-  double u = (nextRandom(ctx) + 1.0) / 4294967297.0;
-  return -number(args, nargs, 1, 1.0) * std::log(u);
+  Draw d = draw(ctx, args, nargs);
+  return -number(args, nargs, 1, 1.0) * std::log(d.unit());
 }
 
 // $simparam("name" [, default]) (LRM 9.15). "iteration" is the step's.

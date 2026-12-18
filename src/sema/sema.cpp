@@ -733,6 +733,12 @@ class Analyzer {
       case ArgKind::Real: return toReal(expr(an, c));
       case ArgKind::Integer: return toInt(expr(an, c));
       case ArgKind::Any: return expr(an, c);
+      case ArgKind::Seed: {   // LRM 9.13: the seed argument shall be an integer
+        HExprId e = literalAsInt(expr(an, c));
+        if (isError(e) || m_.type(e) == Type::Integer) return e;
+        c_.diags.report(DiagId::SemaTypeMismatch, span(an)).arg("an integer").arg(aType(m_.type(e))).label(std::string("the seed argument of `") + std::string(bi.spelling) + "` shall be an integer");
+        return errorExpr(an);
+      }
       case ArgKind::Tolerance: {   // a constant, or a nature whose abstol is meant (LRM 4.5.4)
         if (ast_.kind(an) == NodeKind::Ident)
           if (const HGlobals::Decl* d = g_.findNature(sym(ast_.mainToken(an))); d && !scope_.find(sym(ast_.mainToken(an)))) {
@@ -970,6 +976,11 @@ class Analyzer {
     if (!bad && operatorCall && !operatorArgsOk(b, ids, args, n)) return errorExpr(n);
     if (!bad && isPureMath(b) && !c.dead && c.mode == Ctx::Analog && !mathDomainOk(b, ids, n)) return errorExpr(n);
     if (!bad && b == Builtin::Transition) applyDefaultTransition(ids, tok, n);
+    if (!bad && b == Builtin::RdistUniform && ids.size() >= 3)   // LRM 9.13.2: start below end
+      if (auto lo = quietConst(HExprId(ids[1])), hi = quietConst(HExprId(ids[2])); lo && hi && lo->isNumeric() && hi->isNumeric() && !(lo->asReal() < hi->asReal())) {
+        c_.diags.report(DiagId::SemaOperatorArgValue, span(NodeId(args[1]))).arg(bi.spelling).arg("start").arg("shall be smaller than the end value");
+        return errorExpr(n);
+      }
     if (!bad) {   // LRM 9.13: the type string of $arandom and $rdist_* ("global", "instance") belongs to a paramset
       size_t typeArg = b == Builtin::Arandom ? 1 : b == Builtin::RdistExponential ? 2 : b == Builtin::RdistUniform || b == Builtin::RdistNormal ? 3 : SIZE_MAX;
       if (typeArg < args.size()) {

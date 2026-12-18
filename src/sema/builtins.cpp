@@ -156,10 +156,10 @@ ArgKind builtinArgKind(Builtin b, size_t index) {
     case Builtin::Rewind:
     case Builtin::ScanItem: return ArgKind::Integer;
     case Builtin::Random:
-    case Builtin::Arandom: return ArgKind::Any;
+    case Builtin::Arandom: return index == 0 ? ArgKind::Seed : ArgKind::Any;
     case Builtin::RdistUniform:
     case Builtin::RdistNormal:
-    case Builtin::RdistExponential: return index == 0 ? ArgKind::Any : ArgKind::Real;
+    case Builtin::RdistExponential: return index == 0 ? ArgKind::Seed : ArgKind::Real;
     case Builtin::PortConnected: return ArgKind::Port;
     default: return ArgKind::Real;
   }

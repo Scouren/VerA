@@ -210,6 +210,17 @@ struct Lowering {
             // The call itself, then one `$scan$item` per variable it fills: item k of what
             // the call read, assigned only if the call produced that many items.
             uint32_t count = b.value(AOp::CallOp, type, static_cast<uint32_t>(bi), callArgs(e), out.numStates++, origin);
+            if (n > 0 && builtinArgKind(bi, 0) == ArgKind::Seed) {   // the seed variable takes the advanced seed (item 0)
+              HExprId seed(h.extra[x + 1]);
+              if (seed.valid() && (h.op(seed) == HOp::VarRef || h.op(seed) == HOp::VarIndex)) {
+                uint32_t which = b.constant(0.0, Type::Integer);
+                uint32_t item = b.value(AOp::CallOp, Type::Integer, static_cast<uint32_t>(Builtin::ScanItem), b.value(AOp::Arg, Type::Integer, which, kNone32, argclass::kInteger, origin),
+                                        out.numStates++, origin);
+                uint32_t index = h.op(seed) == HOp::VarIndex ? cellIndex(h.a(seed), expr(HExprId(h.b(seed))), origin) : kNone32;
+                writeVar(h.a(seed), index, item, origin);
+              }
+              return count;
+            }
             uint32_t k = 0;
             for (uint32_t i = 0; i < n; ++i) {
               HExprId a(h.extra[x + 1 + i]);

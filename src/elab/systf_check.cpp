@@ -39,6 +39,7 @@ constexpr Arity kArity[] = {
     {Sys::Atanh, 1, 1},
     {Sys::Dumpfile, 0, 1}, {Sys::Dumpvars, 0, kMany}, {Sys::Dumpoff, 0, 0}, {Sys::Dumpon, 0, 0}, {Sys::Dumpall, 0, 0}, {Sys::Dumplimit, 1, 1},
     {Sys::Dumpflush, 0, 0},
+    {Sys::QInitialize, 4, 4}, {Sys::QAdd, 4, 4}, {Sys::QRemove, 4, 4}, {Sys::QFull, 2, 2}, {Sys::QExam, 4, 4},
 };
 bool isDisplay(Sys s, uint32_t& first) {
   switch (s) {
@@ -167,6 +168,19 @@ void Elaborator::checkSystemCall(uint32_t node, uint32_t id, const std::vector<u
       }
       return;
     }
+    case Sys::QInitialize:
+    case Sys::QAdd:
+    case Sys::QExam:
+    case Sys::QRemove:
+    case Sys::QFull: {
+      // The status (and $q_remove's job and inform ids, $q_exam's value) are outputs (17.6).
+      size_t last = args.size() - 1;
+      for (size_t i = 0; i < args.size(); ++i) {
+        bool output = i == last || (s == Sys::QRemove && i >= 1) || (s == Sys::QExam && i == 2);
+        if (output && !isVariableArg(args[i])) bad(exprs[args[i]].node, "this argument receives a value: it is a variable (IEEE 1364-2005 17.6)");
+      }
+      return;
+    }
     case Sys::Dumpvars:
       for (size_t i = 1; i < args.size(); ++i) {
         const Expr& e = exprs[args[i]];
@@ -177,6 +191,25 @@ void Elaborator::checkSystemCall(uint32_t node, uint32_t id, const std::vector<u
       return;
     default:
       break;
+  }
+  if (id >= static_cast<uint32_t>(Sys::PlaSyncAndArray) && id <= static_cast<uint32_t>(Sys::PlaAsyncNorPlane)) {
+    if (args.size() != 3) bad(node, "it takes a memory, the input terms and the output terms (IEEE 1364-2005 17.5.1)");
+    else if (exprs[args[0]].op != EOp::Read || objects[exprs[args[0]].a].dims.size() != 1) bad(exprs[args[0]].node, "the first argument is a memory (IEEE 1364-2005 17.5.1)");
+    else if (!isVariableArg(args[2]) && !(exprs[args[2]].op == EOp::PartSel && isVariableArg(exprs[args[2]].a))) bad(exprs[args[2]].node, "the output terms are a variable (IEEE 1364-2005 17.5.1)");
+    else {
+      // Memory, input terms and output terms are declared in ascending order (17.5.3).
+      auto descending = [&](uint32_t e) {
+        if (exprs[e].op != EOp::Read) return false;
+        const Decl& d = objects[exprs[e].a];
+        return (d.hasRange && d.range.left > d.range.right) || (!d.dims.empty() && d.dims[0].left > d.dims[0].right);
+      };
+      for (size_t i = 0; i < 3; ++i)
+        if (descending(args[i])) {
+          bad(exprs[args[i]].node, "the memory, the input terms and the output terms of a logic array are declared in ascending order (IEEE 1364-2005 17.5.3)");
+          break;
+        }
+    }
+    return;
   }
   uint32_t first = 0;
   if (isDisplay(s, first)) {

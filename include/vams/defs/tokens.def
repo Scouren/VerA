@@ -254,10 +254,13 @@ DIRECTIVE(Timescale,         "timescale",          true)
 DIRECTIVE(Resetall,          "resetall",           true)
 DIRECTIVE(DefaultDiscipline, "default_discipline", false)
 DIRECTIVE(DefaultTransition, "default_transition", true)
-DIRECTIVE(DefaultNettype,    "default_nettype",    false)
-DIRECTIVE(Celldefine,        "celldefine",         false)
-DIRECTIVE(Endcelldefine,     "endcelldefine",      false)
-DIRECTIVE(Line,              "line",               false)
+DIRECTIVE(DefaultNettype,    "default_nettype",    true)
+DIRECTIVE(Celldefine,        "celldefine",         true)
+DIRECTIVE(Endcelldefine,     "endcelldefine",      true)
+DIRECTIVE(Line,              "line",               true)
+DIRECTIVE(Pragma,            "pragma",             true)
+DIRECTIVE(UnconnectedDrive,  "unconnected_drive",  true)
+DIRECTIVE(NounconnectedDrive,"nounconnected_drive",true)
 
 #undef TOKEN
 #undef PUNCT

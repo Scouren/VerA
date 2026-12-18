@@ -42,18 +42,6 @@ error[VA0902]: this construct (`gate`) is not implemented yet
 15 |   and g (q, clk, clk);                //~ ERROR VA0902
    |   ^^^^^^^^^^^^^^^^^^ parsed, but not supported by semantic analysis yet
 
-error[VA0902]: this construct (`int`) is not implemented yet
-  --> tests/sema/parsed_not_analyzed.vams:16:10
-   |
-16 |   leaf #(3) u1 (clk);                 //~ ERROR VA0902
-   |          ^ parsed, but not supported by semantic analysis yet
-
-error[VA0902]: this construct (`conn`) is not implemented yet
-  --> tests/sema/parsed_not_analyzed.vams:17:13
-   |
-17 |   leaf u2 (.a(clk));                  //~ ERROR VA0902
-   |             ^^^^^ parsed, but not supported by semantic analysis yet
-
 error[VA0902]: this construct (`index`) is not implemented yet
   --> tests/sema/parsed_not_analyzed.vams:18:10
    |

@@ -200,9 +200,9 @@ One row per language as the suite's own report files a fixture (`tools/report.py
 
 | language | total | pass | accepted-unverified | rejected-unverified | fail | crash | timeout | unsupported |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Verilog-A | 2065 | 1252 | 41 | 348 | 424 | 0 | 0 | 0 |
-| Verilog | 1274 | 996 | 0 | 74 | 162 | 0 | 0 | 42 |
-| Verilog-AMS | 739 | 129 | 7 | 167 | 358 | 0 | 0 | 78 |
+| Verilog-A | 2065 | 1301 | 41 | 328 | 395 | 0 | 0 | 0 |
+| Verilog | 1274 | 1074 | 0 | 88 | 70 | 0 | 0 | 42 |
+| Verilog-AMS | 739 | 315 | 7 | 112 | 227 | 0 | 0 | 78 |
 | SPICE | 1110 | 0 | 0 | 0 | 0 | 0 | 0 | 1110 |
 
 By the directory a fixture is filed under, with VPI applications (`.c`) and SPICE decks (`.sp`) apart:
@@ -211,9 +211,9 @@ By the directory a fixture is filed under, with VPI applications (`.c`) and SPIC
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
 | netlist | 1110 | 0 | 0 | 0 | 0 | 0 | 0 | 1110 |
 | spice | 91 | 66 | 7 | 7 | 11 | 0 | 0 | 0 |
-| verilog | 1232 | 996 | 0 | 74 | 162 | 0 | 0 | 0 |
-| verilog-a | 2065 | 1252 | 41 | 348 | 424 | 0 | 0 | 0 |
-| verilog-ams | 570 | 63 | 0 | 160 | 347 | 0 | 0 | 0 |
+| verilog | 1232 | 1074 | 0 | 88 | 70 | 0 | 0 | 0 |
+| verilog-a | 2065 | 1301 | 41 | 328 | 395 | 0 | 0 | 0 |
+| verilog-ams | 570 | 249 | 0 | 105 | 216 | 0 | 0 | 0 |
 | vpi | 120 | 0 | 0 | 0 | 0 | 0 | 0 | 120 |
 
 What the 3958 fixtures vamsc can be given expect, and what vamsc did:
@@ -221,69 +221,69 @@ What the 3958 fixtures vamsc can be given expect, and what vamsc did:
 | expected | fixtures | accepted | refused | crashed | timed out |
 |---|---:|---:|---:|---:|---:|
 | accept | 0 | 0 | 0 | 0 | 0 |
-| run | 2580 | 1897 | 683 | 0 | 0 |
-| reject | 1365 | 135 | 1230 | 0 | 0 |
-| reject-run | 13 | 12 | 1 | 0 | 0 |
+| run | 2580 | 2065 | 515 | 0 | 0 |
+| reject | 1365 | 84 | 1281 | 0 | 0 |
+| reject-run | 13 | 13 | 0 | 0 | 0 |
 
 ### By chapter
 
 | chapter directory | total | pass | accepted-unverified | rejected-unverified | fail | crash | timeout | unsupported |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
 | spice/(top) | 91 | 66 | 7 | 7 | 11 | 0 | 0 | 0 |
-| verilog-a/annex_a_syntax | 93 | 50 | 0 | 22 | 21 | 0 | 0 | 0 |
+| verilog-a/annex_a_syntax | 93 | 54 | 0 | 19 | 20 | 0 | 0 | 0 |
 | verilog-a/annex_b_keywords | 30 | 6 | 0 | 19 | 5 | 0 | 0 | 0 |
-| verilog-a/annex_c_analog_subset | 19 | 10 | 0 | 5 | 4 | 0 | 0 | 0 |
+| verilog-a/annex_c_analog_subset | 19 | 13 | 0 | 3 | 3 | 0 | 0 | 0 |
 | verilog-a/annex_d_standard_definitions | 31 | 23 | 0 | 5 | 3 | 0 | 0 | 0 |
 | verilog-a/annex_g_change_history | 26 | 16 | 0 | 6 | 4 | 0 | 0 | 0 |
-| verilog-a/annex_h_glossary | 9 | 8 | 0 | 0 | 1 | 0 | 0 | 0 |
-| verilog-a/ch01_intro | 30 | 25 | 0 | 1 | 4 | 0 | 0 | 0 |
+| verilog-a/annex_h_glossary | 9 | 9 | 0 | 0 | 0 | 0 | 0 | 0 |
+| verilog-a/ch01_intro | 30 | 28 | 0 | 1 | 1 | 0 | 0 | 0 |
 | verilog-a/ch02_lexical | 95 | 69 | 0 | 12 | 14 | 0 | 0 | 0 |
-| verilog-a/ch03_data_types | 234 | 113 | 0 | 56 | 65 | 0 | 0 | 0 |
-| verilog-a/ch04_expressions | 386 | 242 | 31 | 50 | 63 | 0 | 0 | 0 |
-| verilog-a/ch05_analog_behavior | 263 | 174 | 1 | 36 | 52 | 0 | 0 | 0 |
-| verilog-a/ch06_hierarchy | 288 | 190 | 5 | 47 | 46 | 0 | 0 | 0 |
+| verilog-a/ch03_data_types | 234 | 119 | 0 | 53 | 62 | 0 | 0 | 0 |
+| verilog-a/ch04_expressions | 386 | 247 | 31 | 47 | 61 | 0 | 0 | 0 |
+| verilog-a/ch05_analog_behavior | 263 | 185 | 1 | 33 | 44 | 0 | 0 | 0 |
+| verilog-a/ch06_hierarchy | 288 | 204 | 5 | 43 | 36 | 0 | 0 | 0 |
 | verilog-a/ch08_scheduling | 18 | 16 | 0 | 1 | 1 | 0 | 0 | 0 |
-| verilog-a/ch09_system_tasks | 364 | 201 | 3 | 53 | 107 | 0 | 0 | 0 |
+| verilog-a/ch09_system_tasks | 364 | 203 | 3 | 51 | 107 | 0 | 0 | 0 |
 | verilog-a/ch10_directives | 112 | 46 | 1 | 35 | 30 | 0 | 0 | 0 |
 | verilog-a/combined | 22 | 21 | 0 | 0 | 1 | 0 | 0 | 0 |
 | verilog-a/exhaustive | 45 | 42 | 0 | 0 | 3 | 0 | 0 | 0 |
-| verilog-ams/annex_a_syntax | 73 | 3 | 0 | 30 | 40 | 0 | 0 | 0 |
+| verilog-ams/annex_a_syntax | 73 | 37 | 0 | 16 | 20 | 0 | 0 | 0 |
 | verilog-ams/annex_b_keywords | 6 | 1 | 0 | 5 | 0 | 0 | 0 | 0 |
-| verilog-ams/annex_c_analog_subset | 22 | 3 | 0 | 6 | 13 | 0 | 0 | 0 |
-| verilog-ams/annex_f_resolution | 24 | 4 | 0 | 4 | 16 | 0 | 0 | 0 |
-| verilog-ams/annex_g_change_history | 1 | 0 | 0 | 0 | 1 | 0 | 0 | 0 |
-| verilog-ams/ch01_intro | 2 | 0 | 0 | 1 | 1 | 0 | 0 | 0 |
-| verilog-ams/ch02_lexical | 10 | 0 | 0 | 6 | 4 | 0 | 0 | 0 |
-| verilog-ams/ch03_data_types | 15 | 0 | 0 | 6 | 9 | 0 | 0 | 0 |
+| verilog-ams/annex_c_analog_subset | 22 | 8 | 0 | 5 | 9 | 0 | 0 | 0 |
+| verilog-ams/annex_f_resolution | 24 | 13 | 0 | 2 | 9 | 0 | 0 | 0 |
+| verilog-ams/annex_g_change_history | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 0 |
+| verilog-ams/ch01_intro | 2 | 2 | 0 | 0 | 0 | 0 | 0 | 0 |
+| verilog-ams/ch02_lexical | 10 | 4 | 0 | 4 | 2 | 0 | 0 | 0 |
+| verilog-ams/ch03_data_types | 15 | 6 | 0 | 3 | 6 | 0 | 0 | 0 |
 | verilog-ams/ch04_expressions | 7 | 3 | 0 | 3 | 1 | 0 | 0 | 0 |
-| verilog-ams/ch05_analog_behavior | 29 | 0 | 0 | 11 | 18 | 0 | 0 | 0 |
-| verilog-ams/ch06_hierarchy | 14 | 1 | 0 | 4 | 9 | 0 | 0 | 0 |
-| verilog-ams/ch07_mixed_signal | 213 | 14 | 0 | 50 | 149 | 0 | 0 | 0 |
-| verilog-ams/ch08_scheduling | 23 | 0 | 0 | 6 | 17 | 0 | 0 | 0 |
-| verilog-ams/ch09_system_tasks | 48 | 2 | 0 | 11 | 35 | 0 | 0 | 0 |
+| verilog-ams/ch05_analog_behavior | 29 | 5 | 0 | 8 | 16 | 0 | 0 | 0 |
+| verilog-ams/ch06_hierarchy | 14 | 3 | 0 | 4 | 7 | 0 | 0 | 0 |
+| verilog-ams/ch07_mixed_signal | 213 | 106 | 0 | 33 | 74 | 0 | 0 | 0 |
+| verilog-ams/ch08_scheduling | 23 | 12 | 0 | 0 | 11 | 0 | 0 | 0 |
+| verilog-ams/ch09_system_tasks | 48 | 8 | 0 | 10 | 30 | 0 | 0 | 0 |
 | verilog-ams/ch10_directives | 19 | 6 | 0 | 3 | 10 | 0 | 0 | 0 |
 | verilog-ams/ch11_vpi | 58 | 25 | 0 | 2 | 2 | 0 | 0 | 29 |
 | verilog-ams/ch12_vpi_routines | 60 | 0 | 0 | 1 | 10 | 0 | 0 | 49 |
-| verilog-ams/digital | 24 | 1 | 0 | 11 | 12 | 0 | 0 | 0 |
-| verilog/03_lexical_conventions | 60 | 56 | 0 | 2 | 2 | 0 | 0 | 0 |
-| verilog/04_data_types | 73 | 61 | 0 | 8 | 4 | 0 | 0 | 0 |
-| verilog/05_expressions | 74 | 69 | 0 | 1 | 4 | 0 | 0 | 0 |
-| verilog/06_assignments | 41 | 38 | 0 | 2 | 1 | 0 | 0 | 0 |
-| verilog/07_gate_switch_level | 69 | 60 | 0 | 3 | 6 | 0 | 0 | 0 |
+| verilog-ams/digital | 24 | 9 | 0 | 6 | 9 | 0 | 0 | 0 |
+| verilog/03_lexical_conventions | 60 | 57 | 0 | 3 | 0 | 0 | 0 | 0 |
+| verilog/04_data_types | 73 | 63 | 0 | 9 | 1 | 0 | 0 | 0 |
+| verilog/05_expressions | 74 | 71 | 0 | 3 | 0 | 0 | 0 | 0 |
+| verilog/06_assignments | 41 | 38 | 0 | 3 | 0 | 0 | 0 | 0 |
+| verilog/07_gate_switch_level | 69 | 60 | 0 | 4 | 5 | 0 | 0 | 0 |
 | verilog/08_udp | 47 | 43 | 0 | 4 | 0 | 0 | 0 | 0 |
-| verilog/09_behavioral_modeling | 102 | 92 | 0 | 3 | 7 | 0 | 0 | 0 |
+| verilog/09_behavioral_modeling | 102 | 94 | 0 | 4 | 4 | 0 | 0 | 0 |
 | verilog/10_tasks_functions | 68 | 58 | 0 | 6 | 4 | 0 | 0 | 0 |
 | verilog/11_scheduling | 15 | 15 | 0 | 0 | 0 | 0 | 0 | 0 |
-| verilog/12_hierarchy | 123 | 87 | 0 | 16 | 20 | 0 | 0 | 0 |
-| verilog/13_configuration | 46 | 14 | 0 | 0 | 32 | 0 | 0 | 0 |
-| verilog/14_specify_blocks | 41 | 17 | 0 | 0 | 24 | 0 | 0 | 0 |
+| verilog/12_hierarchy | 123 | 99 | 0 | 19 | 5 | 0 | 0 | 0 |
+| verilog/13_configuration | 46 | 29 | 0 | 1 | 16 | 0 | 0 | 0 |
+| verilog/14_specify_blocks | 41 | 35 | 0 | 2 | 4 | 0 | 0 | 0 |
 | verilog/15_timing_checks | 39 | 35 | 0 | 1 | 3 | 0 | 0 | 0 |
 | verilog/16_sdf | 7 | 0 | 0 | 0 | 7 | 0 | 0 | 0 |
-| verilog/17_system_tasks | 181 | 155 | 0 | 9 | 17 | 0 | 0 | 0 |
+| verilog/17_system_tasks | 181 | 172 | 0 | 9 | 0 | 0 | 0 | 0 |
 | verilog/18_vcd | 34 | 20 | 0 | 10 | 4 | 0 | 0 | 0 |
 | verilog/19_compiler_directives | 56 | 51 | 0 | 2 | 3 | 0 | 0 | 0 |
 | verilog/28_protected_envelopes | 20 | 5 | 0 | 5 | 10 | 0 | 0 | 0 |
-| verilog/A_formal_syntax | 133 | 117 | 0 | 2 | 14 | 0 | 0 | 0 |
+| verilog/A_formal_syntax | 133 | 126 | 0 | 3 | 4 | 0 | 0 | 0 |
 | verilog/B_keywords | 3 | 3 | 0 | 0 | 0 | 0 | 0 | 0 |
 | verilog/pli | 42 | 0 | 0 | 0 | 0 | 0 | 0 | 42 |
 
@@ -299,158 +299,153 @@ Legal fixtures vamsc refused, grouped by the feature its **first** diagnostic st
 
 | # | legal | +reject | missing feature | Verilog-A | Verilog | Verilog-AMS |
 |---:|---:|---:|---|---:|---:|---:|
-| 1 | 154 | 85 | VA0902 this construct (`<id>`) is not implemented yet | 44 + 30 | - | 110 + 55 |
-| 2 | 73 | 33 | built-in functions, analog operators and system functions vamsc does not know (`$limit`, `absdelay`, `transition`, ...) | 70 + 30 | 1 + 0 | 2 + 3 |
-| 3 | 81 | 19 | `connectmodule` and `connectrules` (LRM 7.7, 7.8) | - | - | 81 + 19 |
-| 4 | 26 | 15 | vectors: ranges on nets, regs and ports (`reg [7:0] r`, `electrical [0:3] bus`) | 22 + 14 | - | 4 + 1 |
-| 5 | 27 | 11 | `initial` where vamsc does not have it (analog `initial` blocks; `initial` in Verilog-A/AMS files) | 2 + 0 | - | 25 + 11 |
-| 6 | 17 | 12 | `aliasparam` | 17 + 12 | - | - |
-| 7 | 11 | 10 | operators and operand forms the expression parser lacks (`<<`, `>>`, `&`, `\|`, `^`, `~`, port access `I(<p>)`, ...) | 11 + 10 | - | - |
-| 8 | 12 | 7 | VA0313 net `<id>` has no discipline | 4 + 4 | - | 8 + 3 |
-| 9 | 15 | 3 | VA0902 this construct (`delay-stmt`) is not implemented yet | - | - | 15 + 3 |
-| 10 | 16 | 2 | `ground` declarations | 8 + 1 | - | 8 + 1 |
-| 11 | 14 | 3 | named port connections, ordered parameter overrides and hierarchical names (`u (.p(a))`, `#(1, 2)`, `u.v.b`) | 6 + 2 | - | 8 + 1 |
-| 12 | 15 | 0 | VA0201 expected `)`, found `.`  [in a statement starting with `<macro>`] | 12 + 0 | - | 3 + 0 |
-| 13 | 12 | 3 | VA0201 expected an attribute name, found keyword `units`  [in a statement starting with `(`] | 12 + 3 | - | - |
-| 14 | 10 | 5 | VA0800 a protected envelope (IEEE <n>-<n> clause <n>) is not supported by the digital simulator yet | - | 10 + 5 | - |
-| 15 | 12 | 2 | VA0902 this construct (`event-decl`) is not implemented yet | - | - | 12 + 2 |
-| 16 | 7 | 4 | VA0201 expected `<+`, `=` or `<=`, found `:`  [in a statement starting with `<id>`] | 7 + 4 | - | - |
-| 17 | 4 | 7 | VA0600 unknown system task `<id>` | 4 + 7 | - | - |
-| 18 | 4 | 7 | VA0800 the system task `$dumpports` is not supported by the digital simulator yet | - | 4 + 7 | - |
-| 19 | 9 | 2 | VA0902 assigning a variable in a digital process is not implemented yet | - | - | 9 + 2 |
-| 20 | 9 | 2 | standard disciplines or natures missing from disciplines.vams (`voltage`, `current`, `rotational`, ...) | - | - | 9 + 2 |
+| 1 | 83 | 51 | VA0902 this construct (`<id>`) is not implemented yet | 44 + 30 | - | 39 + 21 |
+| 2 | 78 | 36 | built-in functions, analog operators and system functions vamsc does not know (`$limit`, `absdelay`, `transition`, ...) | 70 + 30 | 1 + 0 | 7 + 6 |
+| 3 | 31 | 12 | `initial` where vamsc does not have it (analog `initial` blocks; `initial` in Verilog-A/AMS files) | 2 + 0 | - | 29 + 12 |
+| 4 | 17 | 12 | `aliasparam` | 17 + 12 | - | - |
+| 5 | 19 | 4 | VA0318 event function `absdelta` is not allowed in an analog block | - | - | 19 + 4 |
+| 6 | 18 | 2 | VA0301 redefinition of name `<id>` | 2 + 0 | - | 16 + 2 |
+| 7 | 9 | 7 | VA0313 net `<id>` has no discipline | 4 + 4 | - | 5 + 3 |
+| 8 | 12 | 3 | VA0201 expected an attribute name, found keyword `units`  [in a statement starting with `(`] | 12 + 3 | - | - |
+| 9 | 10 | 5 | VA0800 a protected envelope (IEEE <n>-<n> clause <n>) is not supported by the digital simulator yet | - | 10 + 5 | - |
+| 10 | 11 | 3 | named port connections, ordered parameter overrides and hierarchical names (`u (.p(a))`, `#(1, 2)`, `u.v.b`) | 4 + 2 | - | 7 + 1 |
+| 11 | 11 | 0 | VA0201 expected `)`, found `.`  [in a statement starting with `<macro>`] | 9 + 0 | - | 2 + 0 |
+| 12 | 7 | 4 | VA0201 expected `<+`, `=` or `<=`, found `:`  [in a statement starting with `<id>`] | 7 + 4 | - | - |
+| 13 | 4 | 7 | VA0600 unknown system task `<id>` | 4 + 7 | - | - |
+| 14 | 4 | 7 | VA0800 the system task `$dumpports` is not supported by the digital simulator yet | - | 4 + 7 | - |
+| 15 | 6 | 4 | VA1300 a part-select or concatenation as a port connection is not supported in an analog hierarchy yet | 6 + 4 | - | - |
+| 16 | 8 | 2 | net declarations with an assignment, delay, strength or initial value (`wire w = a;`, `wire #5 w;`, `electrical p = 2.75;`) | 6 + 2 | - | 2 + 0 |
+| 17 | 8 | 1 | VA0800 the system task `$sdf_annotate` is not supported by the digital simulator yet | - | 8 + 1 | - |
+| 18 | 5 | 3 | VA0207 a `disable` statement is not part of Verilog-A | 5 + 3 | - | - |
+| 19 | 7 | 1 | VA0813 instance `<id>`: no library map declares this library: without one every cell is in library `<id>` (IEEE <n>-<n> <n>.<n>) | - | 7 + 1 | - |
+| 20 | 6 | 2 | VA1400 a terminal of the primitive `and` is connected to `<id>`, a net of a continuous discipline (LRM <n>: a primitive's terminals are discrete) | - | - | 6 + 2 |
 
 Per-language cells are `legal + reject`. The tables below give clauses, examples and messages.
 
 ### Verilog-A
 
-309 legal fixtures refused, in 65 groups; 148 reject fixtures refused at one of the same gaps, 200 refused with a diagnostic no legal fixture hits (possibly the right refusal; unverifiable until the legal twin compiles).
+283 legal fixtures refused, in 69 groups; 135 reject fixtures refused at one of the same gaps, 193 refused with a diagnostic no legal fixture hits (possibly the right refusal; unverifiable until the legal twin compiles).
 
 | # | legal | +reject | missing feature | clauses cited (fixtures) | two examples | vamsc says |
 |---:|---:|---:|---|---|---|---|
 | 1 | 70 | 30 | built-in functions, analog operators and system functions vamsc does not know (`$limit`, `absdelay`, `transition`, ...) | LRM 9.21 (23), LRM 9.13 (16), LRM 4.6 (12) | `verilog-a/annex_c_analog_subset/analog_context_system_functions.va`<br>`verilog-a/ch09_system_tasks/error_extrapolation_inside_is_legal.va` | `` VA0316 unknown function `$table_model` ``<br>merged: 24 x `` VA0316 unknown function `$table_model` ``; 10 x `` VA0316 unknown function `noise_table` ``; 6 x `` VA0316 unknown function `$simprobe` ``; 3 x `` VA0316 unknown function `$bitstoreal` ``; and 18 more |
 | 2 | 44 | 30 | VA0902 this construct (`<id>`) is not implemented yet | LRM 4.2 (11), LRM 3.4 (10), LRM 3.3 (10) | `verilog-a/annex_a_syntax/concatenated_port.va`<br>`verilog-a/ch04_expressions/noise_table_parameter_part_select.va` | `` VA0902 this construct (`concat`) is not implemented yet `` |
-| 3 | 22 | 14 | vectors: ranges on nets, regs and ports (`reg [7:0] r`, `electrical [0:3] bus`) | LRM 6.5 (11), LRM 5.5 (4), LRM 3.6 (3) | `verilog-a/annex_g_change_history/generate_replaced_by_analog_for.va`<br>`verilog-a/ch06_hierarchy/hierarchy_overview_instances_and_overrides.va` | `` VA0201 expected an identifier, found `[` `` |
-| 4 | 17 | 12 | `aliasparam` | LRM 3.4 (13), LRM 6.3 (6), LRM 6.4 (4) | `verilog-a/annex_a_syntax/declarations.va`<br>`verilog-a/ch06_hierarchy/hierarchy_empty_named_semantics.va` | `` VA0201 expected `;`, found `=` ``<br>merged: 14 x `` VA0201 expected `;`, found `=`  [in a statement starting with `aliasparam`] ``; 3 x `` VA0201 expected `<+`, `=` or `<=`, found identifier `<id>`  [in a statement starting with `aliasparam`] `` |
-| 5 | 11 | 10 | operators and operand forms the expression parser lacks (`<<`, `>>`, `&`, `\|`, `^`, `~`, port access `I(<p>)`, ...) | LRM 5.4 (8), LRM 3.12 (2), LRM 4.4 (2) | `verilog-a/annex_a_syntax/expression_primaries.va`<br>`verilog-a/ch05_analog_behavior/port_access_own_port_inside_instance.va` | `` VA0202 expected an expression, found `<` ``<br>merged: 6 x `` VA0202 expected an expression, found `<`  [in a statement starting with `<macro>`] ``; 3 x `` VA0202 expected an expression, found `<`  [in a statement starting with `<id>`] ``; 2 x `` VA0201 expected an identifier, found `<`  [in a statement starting with `branch`] `` |
-| 6 | 12 | 3 | VA0201 expected an attribute name, found keyword `units`  [in a statement starting with `(`] | LRM 2.9 (8), LRM 3.4 (3), LRM 3.2 (3) | `verilog-a/ch02_lexical/attribute_block_item_and_function_port.va`<br>`verilog-a/ch03_data_types/desc_units_output_variable_rows.va` | `` VA0201 expected an attribute name, found keyword `units` `` |
-| 7 | 12 | 0 | VA0201 expected `)`, found `.`  [in a statement starting with `<macro>`] | LRM 3.6 (7), LRM 5.5 (7), LRM 6.7 (4) | `verilog-a/annex_d_standard_definitions/abstol_override_branches.va`<br>`verilog-a/ch03_data_types/discipline_overrides_flow_abstol.va` | `` VA0201 expected `)`, found `.` `` |
-| 8 | 7 | 4 | VA0201 expected `<+`, `=` or `<=`, found `:`  [in a statement starting with `<id>`] | LRM 5.6 (6), LRM D.1 (1), LRM A.6 (1) | `verilog-a/annex_a_syntax/indirect_contribution.va`<br>`verilog-a/ch05_analog_behavior/indirect_contribution.va` | `` VA0201 expected `<+`, `=` or `<=`, found `:` `` |
-| 9 | 4 | 7 | VA0600 unknown system task `<id>` | LRM 5.11 (4), LRM 5.9 (3), LRM 4.7 (1) | `verilog-a/ch05_analog_behavior/jump_break.va`<br>`verilog-a/ch05_analog_behavior/jump_in_function_binds_function_loop.va` | `` VA0600 unknown system task `break` `` |
-| 10 | 8 | 1 | `ground` declarations | LRM 1.3 (5), LRM 3.6 (5), LRM 4.4 (1) | `verilog-a/annex_h_glossary/reference_node.va`<br>`verilog-a/ch03_data_types/domainless_discipline.va` | `` VA0208 keyword `ground` is reserved by the language but not implemented yet `` |
-| 11 | 5 | 3 | VA0207 a `disable` statement is not part of Verilog-A | LRM 5.3 (4), 1364 10.3 (4), LRM 5.10 (4) | `verilog-a/ch05_analog_behavior/disable_in_analog_for_does_not_exit_the_loop.va`<br>`verilog-a/ch05_analog_behavior/disable_keeps_contributions_already_made.va` | `` VA0207 a `disable` statement is not part of Verilog-A `` |
-| 12 | 4 | 4 | VA0313 net `<id>` has no discipline | LRM A.2 (1), LRM 1.1 (1), LRM 3.6 (1) | `verilog-a/annex_a_syntax/output_variable_type_unsupported.va`<br>`verilog-a/ch06_hierarchy/implicit_net_hierarchical_reference_coerced.va` | `` VA0313 net `o` has no discipline `` |
-| 13 | 6 | 2 | named port connections, ordered parameter overrides and hierarchical names (`u (.p(a))`, `#(1, 2)`, `u.v.b`) | LRM 3.6 (2), LRM A.8 (2), LRM 6.4 (2) | `verilog-a/annex_a_syntax/nature_declaration.va`<br>`verilog-a/ch06_hierarchy/hierarchical_contributions_to_named_and_unnamed_branches.va` | `` VA0201 expected `)`, found `.` ``<br>merged: 3 x `` VA0201 expected `)`, found `.`  [in a statement starting with `<id>`] ``; 3 x `` VA0201 expected `;`, found `.`  [in a statement starting with `<id>`] `` |
-| 14 | 2 | 5 | VA0310 analog operator `ddt` is used inside a conditionally executed statement | LRM 4.5 (2), LRM 5.8 (1) | `verilog-a/ch04_expressions/operator_in_genvar_for.va`<br>`verilog-a/ch05_analog_behavior/conditional_ddt_parameter_variable.va` | `` VA0310 analog operator `ddt` is used inside a conditionally executed statement `` |
-| 15 | 5 | 2 | net declarations with an assignment, delay, strength or initial value (`wire w = a;`, `wire #5 w;`, `electrical p = 2.75;`) | LRM 3.6 (5), LRM F.2 (1) | `verilog-a/ch03_data_types/net_nodeset.va`<br>`verilog-a/ch03_data_types/nodeset_hierarchical_declaration.va` | `` VA0201 expected `;`, found `=` `` |
-| 16 | 5 | 1 | VA0311 function `<id>` cannot be used as a value | LRM 9.17 (5), LRM 4.5 (1) | `verilog-a/ch09_system_tasks/limit_newton_convergence.va`<br>`verilog-a/ch09_system_tasks/limit_user_function_receives_branch_value_and_state.va` | `` VA0311 function `slow_limit` cannot be used as a value `` |
-| 17 | 3 | 3 | VA0800 this expression (`<id>`) is not supported by the digital simulator yet | LRM 3.4 (3) | `verilog-a/ch03_data_types/parameter_array_exact_override.va`<br>`verilog-a/ch03_data_types/parameter_array_resize_with_value.va` | `` VA0800 this expression (`pattern`) is not supported by the digital simulator yet `` |
-| 18 | 5 | 0 | VA0207 `analog` is not part of Verilog-A | LRM 10.6 (5), LRM 10.1 (1) | `verilog-a/ch10_directives/begin_keywords_1364_1995.va`<br>`verilog-a/ch10_directives/begin_keywords_region_survives_the_include_that_opened_it.va` | `` VA0207 `analog` is not part of Verilog-A `` |
-| 19 | 5 | 0 | compiler directives not known (`` `pragma ``, `` `unconnected_drive ``, `` `__LINE__ ``, ...) | LRM 10.7 (5) | `verilog-a/ch10_directives/file_macro.va`<br>`verilog-a/ch10_directives/line_macro.va` | `` VA0101 macro or directive `__LINE__` is not defined ``<br>merged: 3 x `` VA0101 macro or directive `__LINE__` is not defined ``; 2 x `` VA0101 macro or directive `__FILE__` is not defined `` |
-| 20 | 2 | 2 | VA0201 expected `=`, found `.`  [in a statement starting with `defparam`] | LRM 6.3 (2), LRM 3.4 (2), LRM 9.18 (2) | `verilog-a/ch09_system_tasks/geometry_defparam_alias.va`<br>`verilog-a/ch09_system_tasks/geometry_paramset.va` | `` VA0201 expected `=`, found `.` `` |
+| 3 | 17 | 12 | `aliasparam` | LRM 3.4 (13), LRM 6.3 (6), LRM 6.4 (4) | `verilog-a/annex_a_syntax/declarations.va`<br>`verilog-a/ch06_hierarchy/hierarchy_empty_named_semantics.va` | `` VA0201 expected `;`, found `=` ``<br>merged: 14 x `` VA0201 expected `;`, found `=`  [in a statement starting with `aliasparam`] ``; 3 x `` VA0201 expected `<+`, `=` or `<=`, found identifier `<id>`  [in a statement starting with `aliasparam`] `` |
+| 4 | 12 | 3 | VA0201 expected an attribute name, found keyword `units`  [in a statement starting with `(`] | LRM 2.9 (8), LRM 3.4 (3), LRM 3.2 (3) | `verilog-a/ch02_lexical/attribute_block_item_and_function_port.va`<br>`verilog-a/ch03_data_types/desc_units_output_variable_rows.va` | `` VA0201 expected an attribute name, found keyword `units` `` |
+| 5 | 7 | 4 | VA0201 expected `<+`, `=` or `<=`, found `:`  [in a statement starting with `<id>`] | LRM 5.6 (6), LRM A.6 (1), LRM D.1 (1) | `verilog-a/annex_a_syntax/indirect_contribution.va`<br>`verilog-a/ch05_analog_behavior/indirect_contribution.va` | `` VA0201 expected `<+`, `=` or `<=`, found `:` `` |
+| 6 | 4 | 7 | VA0600 unknown system task `<id>` | LRM 5.11 (4), LRM 5.9 (3), LRM 4.7 (1) | `verilog-a/ch05_analog_behavior/jump_break.va`<br>`verilog-a/ch05_analog_behavior/jump_in_function_binds_function_loop.va` | `` VA0600 unknown system task `break` `` |
+| 7 | 6 | 4 | VA1300 a part-select or concatenation as a port connection is not supported in an analog hierarchy yet | LRM 6.5 (6), LRM 6.6 (1), LRM 5.5 (1) | `verilog-a/ch06_hierarchy/matching_size_concatenation.va`<br>`verilog-a/ch06_hierarchy/port_select_genvar_index.va` | `VA1300 a part-select or concatenation as a port connection is not supported in an analog hierarchy yet` |
+| 8 | 9 | 0 | VA0201 expected `)`, found `.`  [in a statement starting with `<macro>`] | LRM 3.6 (7), LRM 5.5 (5), LRM D.1 (2) | `verilog-a/annex_d_standard_definitions/abstol_override_branches.va`<br>`verilog-a/ch03_data_types/derived_nature_inherits_units.va` | `` VA0201 expected `)`, found `.` `` |
+| 9 | 5 | 3 | VA0207 a `disable` statement is not part of Verilog-A | 1364 10.3 (4), LRM 5.3 (4), LRM 5.10 (4) | `verilog-a/ch05_analog_behavior/disable_in_analog_for_does_not_exit_the_loop.va`<br>`verilog-a/ch05_analog_behavior/disable_keeps_contributions_already_made.va` | `` VA0207 a `disable` statement is not part of Verilog-A `` |
+| 10 | 4 | 4 | VA0313 net `<id>` has no discipline | LRM 1.1 (1), LRM A.2 (1), LRM 3.6 (1) | `verilog-a/annex_a_syntax/output_variable_type_unsupported.va`<br>`verilog-a/ch06_hierarchy/implicit_net_hierarchical_reference_coerced.va` | `` VA0313 net `o` has no discipline `` |
+| 11 | 6 | 2 | net declarations with an assignment, delay, strength or initial value (`wire w = a;`, `wire #5 w;`, `electrical p = 2.75;`) | LRM 3.6 (6), LRM F.2 (1) | `verilog-a/ch03_data_types/net_nodeset.va`<br>`verilog-a/ch03_data_types/nodeset_hierarchical_declaration.va` | `` VA0201 expected `;`, found `=` `` |
+| 12 | 2 | 5 | VA0310 analog operator `ddt` is used inside a conditionally executed statement | LRM 4.5 (2), LRM 5.8 (1) | `verilog-a/ch04_expressions/operator_in_genvar_for.va`<br>`verilog-a/ch05_analog_behavior/conditional_ddt_parameter_variable.va` | `` VA0310 analog operator `ddt` is used inside a conditionally executed statement `` |
+| 13 | 5 | 1 | VA0311 function `<id>` cannot be used as a value | LRM 9.17 (5), LRM 4.5 (1) | `verilog-a/ch09_system_tasks/limit_newton_convergence.va`<br>`verilog-a/ch09_system_tasks/limit_user_function_receives_branch_value_and_state.va` | `` VA0311 function `slow_limit` cannot be used as a value `` |
+| 14 | 3 | 3 | VA0800 this expression (`<id>`) is not supported by the digital simulator yet | LRM 3.4 (3) | `verilog-a/ch03_data_types/parameter_array_exact_override.va`<br>`verilog-a/ch03_data_types/parameter_array_resize_with_value.va` | `` VA0800 this expression (`pattern`) is not supported by the digital simulator yet `` |
+| 15 | 4 | 2 | named port connections, ordered parameter overrides and hierarchical names (`u (.p(a))`, `#(1, 2)`, `u.v.b`) | LRM 3.6 (2), LRM 6.4 (2), LRM A.8 (1) | `verilog-a/annex_a_syntax/nature_declaration.va`<br>`verilog-a/ch06_hierarchy/paramset_output_reads_a_module_output.va` | `` VA0201 expected `;`, found `.` ``<br>merged: 3 x `` VA0201 expected `;`, found `.`  [in a statement starting with `<id>`] ``; 1 x `` VA0201 expected `)`, found `.`  [in a statement starting with `<id>`] `` |
+| 16 | 5 | 0 | VA0207 `analog` is not part of Verilog-A | LRM 10.6 (5), LRM 10.1 (1) | `verilog-a/ch10_directives/begin_keywords_1364_1995.va`<br>`verilog-a/ch10_directives/begin_keywords_region_survives_the_include_that_opened_it.va` | `` VA0207 `analog` is not part of Verilog-A `` |
+| 17 | 4 | 1 | VA0811 invalid generate construct: the genvar `<id>` has a value only inside its generate loop (IEEE <n>-<n> <n>.<n>) | LRM 5.9 (2), LRM G.2 (1), LRM A.6 (1) | `verilog-a/annex_g_change_history/generate_replaced_by_analog_for.va`<br>`verilog-a/ch05_analog_behavior/analog_genvar_loop.va` | `` VA0811 invalid generate construct: the genvar `i` has a value only inside its generate loop (IEEE 1364-2005 12.4.1) `` |
+| 18 | 5 | 0 | compiler directives not known (`` `pragma ``, `` `unconnected_drive ``, `` `__LINE__ ``, ...) | LRM 10.7 (5) | `verilog-a/ch10_directives/file_macro.va`<br>`verilog-a/ch10_directives/line_macro.va` | `` VA0101 macro or directive `__LINE__` is not defined ``<br>merged: 3 x `` VA0101 macro or directive `__LINE__` is not defined ``; 2 x `` VA0101 macro or directive `__FILE__` is not defined `` |
+| 19 | 1 | 4 | operators and operand forms the expression parser lacks (`<<`, `>>`, `&`, `\|`, `^`, `~`, port access `I(<p>)`, ...) | LRM 4.4 (1) | `verilog-a/ch04_expressions/port_access_bus_genvar_index.va` | `` VA0202 expected an expression, found `<` `` |
+| 20 | 2 | 2 | VA0201 expected `=`, found `.`  [in a statement starting with `defparam`] | LRM 3.4 (2), LRM 6.3 (2), LRM 9.18 (2) | `verilog-a/ch09_system_tasks/geometry_defparam_alias.va`<br>`verilog-a/ch09_system_tasks/geometry_paramset.va` | `` VA0201 expected `=`, found `.` `` |
 | 21 | 4 | 0 | VA0202 expected an expression, found keyword `potential`  [in a statement starting with `<macro>`] | LRM 5.5 (2), LRM 1.3 (1), LRM 3.13 (1) | `verilog-a/ch03_data_types/access_name_shadow.va`<br>`verilog-a/ch05_analog_behavior/generic_access.va` | `` VA0202 expected an expression, found keyword `potential` `` |
 | 22 | 4 | 0 | VA0206 nesting is deeper than <n> levels | LRM 5.8 (1) | `verilog-a/annex_a_syntax/long_sum_under_the_nesting_limit.va`<br>`verilog-a/annex_a_syntax/sum_chain_past_the_old_parser_limit.va` | `VA0206 nesting is deeper than 1000 levels` |
 | 23 | 1 | 3 | VA0305 nets `<id>` and `<id>` have different disciplines (`electrical` and `<id>`) | LRM 3.11 (1) | `verilog-a/ch03_data_types/compatible_flow_units.va` | `` VA0305 nets `p` and `other` have different disciplines (`electrical` and `audit_compatible_flow_disc`) `` |
 | 24 | 1 | 3 | VA0613 an event control statement cannot be executed conditionally | LRM 5.9 (1), LRM 5.10 (1) | `verilog-a/ch05_analog_behavior/cross_under_genvar_condition.va` | `VA0613 an event control statement cannot be executed conditionally` |
 | 25 | 3 | 1 | VA0628 invalid array value: array `<id>` has <n> dimension(s), but <n> index(es) are given | LRM 5.7 (3), LRM A.8 (2), LRM 4.7 (1) | `verilog-a/ch04_expressions/function_array_slice_actuals.va`<br>`verilog-a/ch04_expressions/partial_slice_assignment.va` | `` VA0628 invalid array value: array `m` has 2 dimension(s), but 1 index(es) are given `` |
 | 26 | 1 | 2 | VA0107 macro `<id>` expands to itself | LRM 10.4 (1) | `verilog-a/ch10_directives/macro_expansion_past_the_old_128_limit.va` | `` VA0107 macro `M66` expands to itself `` |
-| 27 | 1 | 2 | VA0201 expected `}`, found `<id>`  [in a statement starting with `parameter`] | LRM 6.3 (1), LRM 3.4 (1) | `verilog-a/ch06_hierarchy/string_derived_parameter.va` | `` VA0201 expected `}`, found `m` `` |
+| 27 | 1 | 2 | VA0201 expected `}`, found `<id>`  [in a statement starting with `parameter`] | LRM 3.4 (1), LRM 6.3 (1) | `verilog-a/ch06_hierarchy/string_derived_parameter.va` | `` VA0201 expected `}`, found `m` `` |
+| 28 | 1 | 2 | VA0302 cannot find net `<id>` in this scope | LRM 3.12 (1), LRM A.8 (1), LRM A.2 (1) | `verilog-a/ch03_data_types/vector_branch_on_part_select.va` | `` VA0302 cannot find net `mid` in this scope `` |
+| 29 | 3 | 0 | VA0304 access function `<id>` takes one branch, or one or two nets | LRM 6.7 (2), LRM 5.4 (2), LRM 5.5 (2) | `verilog-a/ch03_data_types/vector_branches.va`<br>`verilog-a/ch05_analog_behavior/port_access_hierarchical_instance.va` | `` VA0304 access function `br1` takes one branch, or one or two nets `` |
+| 30 | 1 | 2 | VA0402 division by zero in a constant expression | LRM 6.3 (1), LRM 4.2 (1) | `verilog-a/ch04_expressions/modulo_integer_parameter.va` | `VA0402 division by zero in a constant expression` |
 
-38 more group(s) with fewer than 3 fixtures each (45 legal fixtures in all): see `gaps.tsv`.
+39 more group(s) with fewer than 3 fixtures each (48 legal fixtures in all): see `gaps.tsv`.
 
 
-**Illegal input accepted (115 fixtures): checks vamsc does not make.** Each is a rule of its own; by chapter, with the clauses cited:
+**Illegal input accepted (112 fixtures): checks vamsc does not make.** Each is a rule of its own; by chapter, with the clauses cited:
 
 | chapter | fixtures | clauses cited (fixtures) | two examples |
 |---|---:|---|---|
 | verilog-a/ch09_system_tasks | 35 | LRM 9.5 (18), LRM 9.17 (7), LRM 9.4 (4), LRM 9.7 (3) | `verilog-a/ch09_system_tasks/append_writes_at_end_of_file.va`<br>`verilog-a/ch09_system_tasks/geometry_parameter_sweep.va` |
-| verilog-a/ch04_expressions | 21 | LRM 4.2 (8), LRM 4.3 (7), LRM 3.2 (3), LRM 4.7 (3) | `verilog-a/ch04_expressions/ddx_two_node_probe_rejected.va`<br>`verilog-a/ch04_expressions/nonfinite_array_subscript_rejected.va` |
-| verilog-a/ch10_directives | 15 | LRM 6.2 (5), LRM 10.1 (5), LRM 10.4 (4), LRM 10.6 (3) | `verilog-a/ch10_directives/begin_keywords_vams.va`<br>`verilog-a/ch10_directives/the_tool_specific_predefined_macro.va` |
-| verilog-a/ch05_analog_behavior | 10 | LRM 5.4 (2), LRM 5.7 (1), LRM A.6 (1), LRM G.1 (1) | `verilog-a/ch05_analog_behavior/array_assignment_element_types_differ_rejected.va`<br>`verilog-a/ch05_analog_behavior/timer_changed_effectful_input_rejected.va` |
-| verilog-a/ch03_data_types | 7 | LRM 3.4 (4), LRM 4.2 (3), LRM 6.3 (2), LRM 3.12 (1) | `verilog-a/ch03_data_types/dependent_control_shift_mixed.va`<br>`verilog-a/ch03_data_types/integer_parameter_precision_real_dependents.va` |
-| verilog-a/ch06_hierarchy | 7 | LRM 6.3 (5), LRM 6.4 (4), LRM 6.6 (2), LRM 6.7 (1) | `verilog-a/ch06_hierarchy/defparam_precedence_over_instance_override.va`<br>`verilog-a/ch06_hierarchy/paramset_outer_defparam_defaults.va` |
+| verilog-a/ch04_expressions | 21 | LRM 4.2 (7), LRM 4.3 (7), LRM 4.7 (3), LRM 4.5 (2) | `verilog-a/ch04_expressions/ddx_two_node_probe_rejected.va`<br>`verilog-a/ch04_expressions/noise_generator_without_branch_rejected.va` |
+| verilog-a/ch10_directives | 15 | LRM 10.1 (5), LRM 6.2 (5), LRM 10.4 (4), LRM 10.6 (3) | `verilog-a/ch10_directives/begin_keywords_vams.va`<br>`verilog-a/ch10_directives/the_tool_specific_predefined_macro.va` |
+| verilog-a/ch05_analog_behavior | 9 | LRM A.6 (1), LRM 5.10 (1), LRM G.1 (1), LRM 5.6 (1) | `verilog-a/ch05_analog_behavior/final_step_empty_parens_rejected.va`<br>`verilog-a/ch05_analog_behavior/timer_changed_effectful_file_function_input_rejected.va` |
+| verilog-a/ch03_data_types | 8 | LRM 3.4 (4), LRM 4.2 (3), LRM 6.3 (2), LRM 3.12 (2) | `verilog-a/ch03_data_types/dependent_control_shift_mixed.va`<br>`verilog-a/ch03_data_types/integer_parameter_precision_real_dependents_host.va` |
 | verilog-a/ch02_lexical | 5 | LRM 2.6 (3), LRM 2.5 (1), LRM A.8 (1), LRM 2.3 (1) | `verilog-a/ch02_lexical/65b_unary_of_unary_rejected.va`<br>`verilog-a/ch02_lexical/signed_based_number.va` |
-| verilog-a/annex_a_syntax | 4 | LRM 4.7 (1), LRM A.10 (1), LRM A.6 (1), LRM 2.3 (1) | `verilog-a/annex_a_syntax/reject_A_10_1001_function_named_block.va`<br>`verilog-a/annex_a_syntax/reject_A_9_4_vertical_tab_is_not_white_space.va` |
+| verilog-a/annex_a_syntax | 4 | LRM A.10 (1), LRM 4.7 (1), LRM A.6 (1), LRM A.9 (1) | `verilog-a/annex_a_syntax/reject_A_10_1001_function_named_block.va`<br>`verilog-a/annex_a_syntax/reject_A_9_4_vertical_tab_is_not_white_space.va` |
 | verilog-a/annex_b_keywords | 4 | LRM B (4), LRM 2.8 (1) | `verilog-a/annex_b_keywords/reserved_2023_additions.va`<br>`verilog-a/annex_b_keywords/reserved_exp.va` |
+| verilog-a/ch06_hierarchy | 4 | LRM 4.2 (1), LRM 6.4 (1), LRM 6.3 (1), LRM 9.15 (1) | `verilog-a/ch06_hierarchy/mixed_sign_comparison_context.va`<br>`verilog-a/ch06_hierarchy/unnamed_generate_block_external_names.va` |
 | verilog-a/annex_g_change_history | 3 | LRM A.6 (2), LRM G.1 (2), LRM 5.10 (1), LRM G.2 (1) | `verilog-a/annex_g_change_history/final_step_empty_parens_rejected.va`<br>`verilog-a/annex_g_change_history/null_statement_unconditional_rejected.va` |
-| verilog-a/annex_c_analog_subset | 2 | LRM C.12 (2), LRM 10.4 (2), LRM 10.5 (1), LRM 10.1 (1) | `verilog-a/annex_c_analog_subset/compiler_directives.va`<br>`verilog-a/annex_c_analog_subset/define_vams_macro_text_rejected.va` |
+| verilog-a/annex_c_analog_subset | 2 | LRM C.12 (2), LRM 10.4 (2), LRM 10.1 (1), LRM 10.5 (1) | `verilog-a/annex_c_analog_subset/compiler_directives.va`<br>`verilog-a/annex_c_analog_subset/define_vams_macro_text_rejected.va` |
 | verilog-a/ch01_intro | 1 | LRM 5.4 (1) | `verilog-a/ch01_intro/probe_branch_both_quantities.va` |
-| verilog-a/ch08_scheduling | 1 | LRM 8.3 (1), LRM 2.6 (1), LRM 4.5 (1) | `verilog-a/ch08_scheduling/nonlinear_safe.va` |
+| verilog-a/ch08_scheduling | 1 | LRM 4.5 (1), LRM 8.3 (1), LRM 2.6 (1) | `verilog-a/ch08_scheduling/nonlinear_safe.va` |
 
 ### Verilog
 
-31 legal fixtures refused, in 11 groups; 15 reject fixtures refused at one of the same gaps, 59 refused with a diagnostic no legal fixture hits (possibly the right refusal; unverifiable until the legal twin compiles).
+36 legal fixtures refused, in 10 groups; 16 reject fixtures refused at one of the same gaps, 72 refused with a diagnostic no legal fixture hits (possibly the right refusal; unverifiable until the legal twin compiles).
 
 | # | legal | +reject | missing feature | clauses cited (fixtures) | two examples | vamsc says |
 |---:|---:|---:|---|---|---|---|
 | 1 | 10 | 5 | VA0800 a protected envelope (IEEE <n>-<n> clause <n>) is not supported by the digital simulator yet | 1364 28.4 (9), 1364 28.2 (2), 1364 28.1 (2) | `verilog/28_protected_envelopes/protect_reset_after_envelope.v`<br>`verilog/28_protected_envelopes/protected_eight_nested_envelopes.v` | `VA0800 a protected envelope (IEEE 1364-2005 clause 28) is not supported by the digital simulator yet` |
 | 2 | 4 | 7 | VA0800 the system task `$dumpports` is not supported by the digital simulator yet | 1364 18.3 (3), 1364 18.4 (2) | `verilog/18_vcd/dumpports_control_tasks.v`<br>`verilog/18_vcd/dumpportslimit_stops_with_comment.v` | `` VA0800 the system task `$dumpports` is not supported by the digital simulator yet `` |
 | 3 | 8 | 1 | VA0800 the system task `$sdf_annotate` is not supported by the digital simulator yet | 1364 16.2 (4), 1364 17.2 (3), 1364 16.5 (1) | `verilog/14_specify_blocks/sdf_pulse_limits_override_specparam.v`<br>`verilog/16_sdf/sdf_min_typ_max_selection.v` | `` VA0800 the system task `$sdf_annotate` is not supported by the digital simulator yet `` |
+| 4 | 7 | 1 | VA0813 instance `<id>`: no library map declares this library: without one every cell is in library `<id>` (IEEE <n>-<n> <n>.<n>) | 1364 13.3 (6), 1364 13.5 (5), 1364 13.2 (1) | `verilog/13_configuration/cfg1_default_liblist.v`<br>`verilog/13_configuration/cfg4_instance_liblist.v` | `` VA0813 instance `rtlLib`: no library map declares this library: without one every cell is in library `work` (IEEE 1364-2005 13.2.1) `` |
 
-8 more group(s) with fewer than 3 fixtures each (9 legal fixtures in all): see `gaps.tsv`.
+6 more group(s) with fewer than 3 fixtures each (7 legal fixtures in all): see `gaps.tsv`.
 
 
-**Illegal input accepted (131 fixtures): checks vamsc does not make.** Each is a rule of its own; by chapter, with the clauses cited:
+**Illegal input accepted (34 fixtures): checks vamsc does not make.** Each is a rule of its own; by chapter, with the clauses cited:
 
 | chapter | fixtures | clauses cited (fixtures) | two examples |
 |---|---:|---|---|
-| verilog/13_configuration | 32 | 1364 13.3 (19), 1364 13.2 (10), 1364 13.5 (6), 1364 13.1 (3) | `verilog/13_configuration/cell_not_in_its_library_rejected.v`<br>`verilog/13_configuration/empty_liblist_parent_library.v` |
-| verilog/14_specify_blocks | 23 | 1364 14.2 (14), 1364 14.3 (4), 1364 14.6 (3), 1364 14.5 (1) | `verilog/14_specify_blocks/condition_operator_rejected.v`<br>`verilog/14_specify_blocks/parallel_edge_vector_destination_rejected.v` |
-| verilog/17_system_tasks | 17 | 1364 17.1 (8), 1364 17.2 (8), 1364 17.3 (3), LRM 9.5 (1) | `verilog/17_system_tasks/field_width_past_4096.v`<br>`verilog/17_system_tasks/real_c_flags.v` |
-| verilog/12_hierarchy | 16 | 1364 12.4 (4), 1364 12.3 (4), LRM 6.6 (2), LRM 6.3 (2) | `verilog/12_hierarchy/assign_before_net_declaration_rejected.v`<br>`verilog/12_hierarchy/parameter_assigned_twice_rejected.v` |
-| verilog/A_formal_syntax | 14 | 1364 A.1 (7), LRM A.1 (4), 1364 A.6 (2), 1364 A.7 (2) | `verilog/A_formal_syntax/b_A_1_1_incdir.v`<br>`verilog/A_formal_syntax/b_A_2_1_2_input_reg_rejected.v` |
-| verilog/09_behavioral_modeling | 6 | 1364 9.7 (4), 1364 10.2 (2), 1364 A.9 (1), 1364 A.6 (1) | `verilog/09_behavioral_modeling/event_array_automatic.v`<br>`verilog/09_behavioral_modeling/initial_without_statement_rejected.v` |
-| verilog/07_gate_switch_level | 5 | LRM A.2 (3), 1364 7.13 (2), 1364 7.10 (2), 1364 4.6 (2) | `verilog/07_gate_switch_level/charge_strength_sharing.v`<br>`verilog/07_gate_switch_level/reject_same_polarity_drive_strength.v` |
-| verilog/04_data_types | 4 | 1364 4.6 (2), 1364 4.10 (2), 1364 5.4 (1) | `verilog/04_data_types/capacitive_network_figure_4_2.v`<br>`verilog/04_data_types/type_uwire_multiple_drivers_rejected.v` |
-| verilog/05_expressions | 4 | 1364 5.1 (2), 1364 10.4 (1), 1364 5.2 (1), 1364 9.2 (1) | `verilog/05_expressions/expr_zero_replication_alone_rejected.v`<br>`verilog/05_expressions/native_wide_index_edges.v` |
+| verilog/13_configuration | 9 | 1364 13.2 (7), 1364 13.7 (2), 1364 13.5 (1), 1364 13.6 (1) | `verilog/13_configuration/command_line_search_order.v`<br>`verilog/13_configuration/library_without_path_rejected.v` |
+| verilog/07_gate_switch_level | 4 | 1364 7.13 (2), 1364 7.10 (2), LRM A.2 (2), 1364 4.6 (2) | `verilog/07_gate_switch_level/charge_strength_sharing.v`<br>`verilog/07_gate_switch_level/tri0_tri1_pull_strength.v` |
+| verilog/A_formal_syntax | 4 | LRM A.1 (4), 1364 A.1 (4), LRM A (1) | `verilog/A_formal_syntax/b_A_1_1_incdir.v`<br>`verilog/A_formal_syntax/b_A_1_1_include_without_semicolon_rejected.v` |
+| verilog/09_behavioral_modeling | 3 | 1364 9.7 (3), 1364 10.2 (2) | `verilog/09_behavioral_modeling/event_array_automatic.v`<br>`verilog/09_behavioral_modeling/event_array_native_automatic.v` |
+| verilog/12_hierarchy | 3 | 1364 12.8 (1), 1364 7.1 (1), 1364 12.1 (1), LRM 6.5 (1) | `verilog/12_hierarchy/defparam_early_resolution_rejected.v`<br>`verilog/12_hierarchy/instance_array_concat_port.v` |
+| verilog/14_specify_blocks | 3 | 1364 14.6 (3) | `verilog/14_specify_blocks/negative_pulse_showcancelled.v`<br>`verilog/14_specify_blocks/pulse_error_window_styles.v` |
 | verilog/15_timing_checks | 3 | 1364 15.8 (2), 1364 15.5 (2), 1364 15.2 (1) | `verilog/15_timing_checks/negative_recrem_window_shifts.v`<br>`verilog/15_timing_checks/negative_setuphold_window_shifts.v` |
-| verilog/03_lexical_conventions | 2 | 1364 3.8 (2) | `verilog/03_lexical_conventions/attribute_value_is_constant_rejected.v`<br>`verilog/03_lexical_conventions/nested_attribute_rejected.v` |
-| verilog/10_tasks_functions | 2 | 1364 10.2 (1), 1364 12.3 (1), 1364 10.4 (1) | `verilog/10_tasks_functions/nonansi_task_complete_port_redeclared_rejected.v`<br>`verilog/10_tasks_functions/recursion_past_1024.v` |
-| verilog/19_compiler_directives | 2 | 1364 19.11 (1), 1364 4.6 (1), 1364 19.9 (1), 1364 7.10 (1) | `verilog/19_compiler_directives/begin_keywords_2005_under_2001_rejected.v`<br>`verilog/19_compiler_directives/unconnected_drive_pull_meets_the_strength_model.v` |
-| verilog/06_assignments | 1 | 1364 6.1 (1) | `verilog/06_assignments/assignment_highz_pair_rejected.v` |
+| verilog/10_tasks_functions | 2 | 1364 12.3 (1), 1364 10.2 (1), 1364 10.4 (1) | `verilog/10_tasks_functions/nonansi_task_complete_port_redeclared_rejected.v`<br>`verilog/10_tasks_functions/recursion_past_1024.v` |
+| verilog/19_compiler_directives | 2 | 1364 19.11 (1), 1364 7.10 (1), 1364 19.9 (1), 1364 4.6 (1) | `verilog/19_compiler_directives/begin_keywords_2005_under_2001_rejected.v`<br>`verilog/19_compiler_directives/unconnected_drive_pull_meets_the_strength_model.v` |
+| verilog/04_data_types | 1 | 1364 4.6 (1) | `verilog/04_data_types/capacitive_network_figure_4_2.v` |
 
 ### Verilog-AMS
 
-344 legal fixtures refused, in 47 groups; 125 reject fixtures refused at one of the same gaps, 42 refused with a diagnostic no legal fixture hits (possibly the right refusal; unverifiable until the legal twin compiles).
+196 legal fixtures refused, in 46 groups; 62 reject fixtures refused at one of the same gaps, 50 refused with a diagnostic no legal fixture hits (possibly the right refusal; unverifiable until the legal twin compiles).
 
 | # | legal | +reject | missing feature | clauses cited (fixtures) | two examples | vamsc says |
 |---:|---:|---:|---|---|---|---|
-| 1 | 110 | 55 | VA0902 this construct (`<id>`) is not implemented yet | LRM 7.3 (43), LRM 5.10 (28), LRM 8.4 (21) | `verilog-ams/annex_a_syntax/concatenation_as_switch_terminal.va`<br>`verilog-ams/ch07_mixed_signal/comparator_dac_feedback.va` | `` VA0902 this construct (`sized`) is not implemented yet `` |
-| 2 | 81 | 19 | `connectmodule` and `connectrules` (LRM 7.7, 7.8) | LRM 7.8 (45), LRM F.2 (25), LRM 7.7 (19) | `verilog-ams/annex_a_syntax/connectrules_declaration.va`<br>`verilog-ams/ch07_mixed_signal/discipline_resolution_basic_figure_7_3.va` | `` VA0203 expected a module, nature or discipline declaration, found keyword `connectmodule` ``<br>merged: 65 x `` VA0203 expected a module, nature or discipline declaration, found keyword `connectmodule` ``; 16 x `` VA0203 expected a module, nature or discipline declaration, found keyword `connectrules` `` |
-| 3 | 25 | 11 | `initial` where vamsc does not have it (analog `initial` blocks; `initial` in Verilog-A/AMS files) | LRM 9.20 (10), LRM 5.2 (8), LRM 8.2 (3) | `verilog-ams/annex_a_syntax/analog_initial.va`<br>`verilog-ams/ch09_system_tasks/analog_node_alias.va` | `` VA0208 keyword `initial` is reserved by the language but not implemented yet `` |
-| 4 | 15 | 3 | VA0902 this construct (`delay-stmt`) is not implemented yet | LRM 5.10 (4), LRM 7.3 (3), LRM 2.6 (2) | `verilog-ams/annex_a_syntax/child_output_reg_drives_parent_wire.va`<br>`verilog-ams/ch07_mixed_signal/explicit_d2a_per_delta_cycle.va` | `` VA0902 this construct (`delay-stmt`) is not implemented yet `` |
-| 5 | 12 | 2 | VA0902 this construct (`event-decl`) is not implemented yet | LRM 5.10 (11), LRM 7.3 (4), LRM A.2 (1) | `verilog-ams/annex_a_syntax/named_event_trigger.va`<br>`verilog-ams/ch07_mixed_signal/named_event_from_analog_reaches_digital.va` | `` VA0902 this construct (`event-decl`) is not implemented yet `` |
-| 6 | 8 | 3 | VA0313 net `<id>` has no discipline | LRM 10.2 (5), LRM 7.4 (2), LRM 1.3 (1) | `verilog-ams/annex_c_analog_subset/default_discipline_accepted.va`<br>`verilog-ams/ch10_directives/default_discipline_crosses_a_file_boundary.va` | `` VA0313 net `p` has no discipline `` |
-| 7 | 9 | 2 | VA0902 assigning a variable in a digital process is not implemented yet | LRM 7.2 (7), LRM C.7 (3), LRM 7.3 (3) | `verilog-ams/annex_c_analog_subset/digital_initial_accepted.va`<br>`verilog-ams/ch07_mixed_signal/analog_read_of_digital_variable.va` | `VA0902 assigning a variable in a digital process is not implemented yet` |
-| 8 | 9 | 2 | standard disciplines or natures missing from disciplines.vams (`voltage`, `current`, `rotational`, ...) | LRM 3.7 (6), LRM 6.5 (3), LRM C.8 (2) | `verilog-ams/annex_c_analog_subset/real_value_inout_port_accepted.va`<br>`verilog-ams/ch06_hierarchy/real_valued_wreal_port.va` | `` VA0302 cannot find discipline `wreal` in this scope `` |
-| 9 | 8 | 1 | `ground` declarations | LRM 3.6 (4), LRM 5.4 (3), LRM 6.7 (1) | `verilog-ams/ch06_hierarchy/hierarchical_analog_probes_from_digital.va`<br>`verilog-ams/ch12_vpi_routines/ramp_load.va` | `` VA0208 keyword `ground` is reserved by the language but not implemented yet `` |
-| 10 | 8 | 1 | named port connections, ordered parameter overrides and hierarchical names (`u (.p(a))`, `#(1, 2)`, `u.v.b`) | LRM 3.10 (4), LRM F.2 (4), LRM 6.7 (3) | `spice/mfactor_on_a_netlist_subckt.va`<br>`verilog-ams/annex_f_resolution/out_of_context_internal_net.va` | `` VA0201 expected `)`, found `.` ``<br>merged: 4 x `` VA0201 expected `)`, found `.`  [in a statement starting with `<id>`] ``; 4 x `` VA0201 expected `;`, found `.`  [in a statement starting with `<id>`] `` |
-| 11 | 2 | 3 | VA0302 cannot find signal `<id>` in this scope | LRM 3.6 (1), LRM 3.7 (1) | `verilog-ams/ch03_data_types/wand_interconnect_resolves_wired_and.va`<br>`verilog-ams/digital/wreal_wire_port_resolves_wreal.v` | `` VA0302 cannot find signal `o` in this scope `` |
-| 12 | 2 | 3 | VA0902 this construct (`function`) is not implemented yet | LRM 4.7 (2), LRM A.2 (1), LRM 7.3 (1) | `verilog-ams/annex_a_syntax/function_input_formals_only.va`<br>`verilog-ams/ch07_mixed_signal/functions_called_from_their_own_context.va` | `` VA0902 this construct (`function`) is not implemented yet `` |
-| 13 | 2 | 3 | built-in functions, analog operators and system functions vamsc does not know (`$limit`, `absdelay`, `transition`, ...) | LRM 9.14 (1), LRM 9.11 (1), LRM 9.1 (1) | `verilog-ams/ch09_system_tasks/ieee_1364_system_functions_in_both_contexts.va`<br>`verilog-ams/ch12_vpi_routines/analog_systf_sampler_call.va` | `` VA0316 unknown function `$bitstoreal` ``<br>merged: 1 x `` VA0316 unknown function `$bitstoreal` ``; 1 x `` VA0316 unknown function `$sampler` `` |
-| 14 | 4 | 1 | vectors: ranges on nets, regs and ports (`reg [7:0] r`, `electrical [0:3] bus`) | LRM 9.20 (3), LRM A.6 (1), LRM 7.3 (1) | `verilog-ams/ch07_mixed_signal/ddiscrete_net_continuously_assigned.va`<br>`verilog-ams/ch09_system_tasks/alias_to_whole_vector_returns_zero.va` | `` VA0201 expected an identifier, found `[` ``<br>merged: 3 x `` VA0201 expected an identifier, found `[`  [in a statement starting with `electrical`] ``; 1 x `` VA0201 expected an identifier, found `[`  [in a statement starting with `ddiscrete`] `` |
-| 15 | 4 | 0 | VA0201 expected a specify item: a path, a timing check, `specparam`, `pulsestyle_...` or `showcancelled`, found keyword `initial` | LRM A.7 (4), LRM A.2 (1) | `verilog-ams/annex_a_syntax/specify_path_delay_mintypmax_list.va`<br>`verilog-ams/annex_a_syntax/specify_paths_design_runs.va` | `` VA0201 expected a specify item: a path, a timing check, `specparam`, `pulsestyle_...` or `showcancelled`, found keyword `initial` `` |
-| 16 | 1 | 3 | VA0301 redefinition of net `<id>` | LRM 7.3 (1) | `verilog-ams/ch07_mixed_signal/a2d_example_undriven_dnet_reads_z.va` | `` VA0301 redefinition of net `dnet` `` |
-| 17 | 3 | 1 | VA0318 system function `$fopen` is not allowed in a digital process | LRM 9.5 (3), LRM 9.4 (1) | `verilog-ams/ch09_system_tasks/file_descriptor_shared_across_contexts.va`<br>`verilog-ams/ch09_system_tasks/r_format_in_the_digital_context.va` | `` VA0318 system function `$fopen` is not allowed in a digital process `` |
-| 18 | 2 | 2 | instantiating a module from another source file (`//@ files`) or an unknown module | LRM 3.4 (2), LRM E.3 (2), LRM E.2 (2) | `spice/primitive_ipwl.va`<br>`spice/primitive_vpwl.va` | `` VA0501 cannot find module `ipwl` to instantiate `` |
-| 19 | 3 | 0 | VA0201 expected `)`, found `.`  [in a statement starting with `<macro>`] | LRM 5.5 (2), LRM 6.5 (1), LRM 6.3 (1) | `spice/spice_passive_primitives.va`<br>`verilog-ams/ch07_mixed_signal/mixed_signal_smallest_abstol.va` | `` VA0201 expected `)`, found `.` `` |
-| 20 | 2 | 1 | VA0301 redefinition of port `<id>` | LRM C.17 (1), LRM 7.2 (1), LRM 3.6 (1) | `verilog-ams/annex_c_analog_subset/discrete_domain_binding_accepted.va`<br>`verilog-ams/ch07_mixed_signal/x_case_equality_input_net.va` | `` VA0301 redefinition of port `q` `` |
-| 21 | 2 | 1 | VA0318 variable `<id>` is not allowed in an event list | LRM 7.3 (2) | `verilog-ams/ch07_mixed_signal/changed_analog_assignment_fires.va`<br>`verilog-ams/ch07_mixed_signal/same_value_analog_assignment_fires.va` | `` VA0318 variable `smpl` is not allowed in an event list `` |
-| 22 | 2 | 1 | VA0319 continuous assignment to `<id>`, which is a analog net | LRM 3.11 (1), LRM 6.5 (1), LRM 3.7 (1) | `verilog-ams/ch03_data_types/discrete_disciplines_compatible.va`<br>`verilog-ams/digital/wreal_port_round_trip.v` | `` VA0319 continuous assignment to `o`, which is a analog net `` |
-| 23 | 3 | 0 | system tasks as statements (`$strobe`, `$display`, `$finish`, `$fwrite`, ...) | LRM 9.7 (3), LRM 5.2 (3) | `verilog-ams/ch09_system_tasks/error_in_analog_initial_stops_after_initialization.va`<br>`verilog-ams/ch09_system_tasks/fatal_in_analog_initial_skips_simulation.va` | `` VA0204 expected a module item, found system identifier `$display` `` |
+| 1 | 39 | 21 | VA0902 this construct (`<id>`) is not implemented yet | LRM 7.3 (15), LRM A.2 (12), LRM 5.10 (10) | `verilog-ams/annex_a_syntax/drive_strength_unsupported.va`<br>`verilog-ams/ch05_analog_behavior/named_event_has_no_time_duration.va` | `` VA0902 this construct (`strength`) is not implemented yet `` |
+| 2 | 29 | 12 | `initial` where vamsc does not have it (analog `initial` blocks; `initial` in Verilog-A/AMS files) | LRM 9.20 (14), LRM 5.2 (8), LRM 8.2 (3) | `verilog-ams/annex_a_syntax/analog_initial.va`<br>`verilog-ams/ch09_system_tasks/alias_to_whole_vector_returns_zero.va` | `` VA0208 keyword `initial` is reserved by the language but not implemented yet `` |
+| 3 | 19 | 4 | VA0318 event function `absdelta` is not allowed in an analog block | LRM 5.10 (18), LRM 8.4 (4), LRM 7.3 (3) | `verilog-ams/ch05_analog_behavior/absdelta_direction_change.va`<br>`verilog-ams/ch07_mixed_signal/absdelta_runtime_default_tolerances.va` | `` VA0318 event function `absdelta` is not allowed in an analog block `` |
+| 4 | 16 | 2 | VA0301 redefinition of name `<id>` | LRM 9.22 (8), LRM 3.6 (4), LRM 5.4 (3) | `verilog-ams/ch06_hierarchy/digital_port_expression_actual.va`<br>`verilog-ams/ch09_system_tasks/driver_strength_next_strength_type.va` | `` VA0301 redefinition of name `w` `` |
+| 5 | 7 | 6 | built-in functions, analog operators and system functions vamsc does not know (`$limit`, `absdelay`, `transition`, ...) | LRM 6.3 (3), LRM 5.10 (3), LRM 9.14 (2) | `verilog-ams/ch07_mixed_signal/mixed_event_parameters_defaults.va`<br>`verilog-ams/ch09_system_tasks/ieee_1364_system_functions_in_both_contexts.va` | `` VA0316 unknown function `pow` ``<br>merged: 3 x `` VA0316 unknown function `pow` ``; 1 x `` VA0316 unknown function `$bitstoreal` ``; 1 x `` VA0316 unknown function `$sampler` ``; 1 x `` VA0316 unknown function `$p03_env` ``; and 1 more |
+| 6 | 5 | 3 | VA0313 net `<id>` has no discipline | LRM 10.2 (5), LRM C.4 (1), LRM 1.3 (1) | `verilog-ams/annex_c_analog_subset/default_discipline_accepted.va`<br>`verilog-ams/ch10_directives/default_discipline_reset_spares_earlier_nets.va` | `` VA0313 net `p` has no discipline `` |
+| 7 | 6 | 2 | VA1400 a terminal of the primitive `and` is connected to `<id>`, a net of a continuous discipline (LRM <n>: a primitive's terminals are discrete) | LRM 3.9 (5), LRM 7.8 (4), LRM 3.8 (2) | `verilog-ams/ch03_data_types/digital_primitive_on_mixed_net_with_default_discipline.va`<br>`verilog-ams/ch07_mixed_signal/prim_connect_gate_array.va` | `` VA1400 a terminal of the primitive `and` is connected to `p`, a net of a continuous discipline (LRM 7.8: a primitive's terminals are discrete) `` |
+| 8 | 6 | 2 | instantiating a module from another source file (`//@ files`) or an unknown module | LRM 6.4 (4), LRM 7.8 (3), LRM 6.9 (3) | `spice/primitive_ipwl.va`<br>`verilog-ams/ch06_hierarchy/connect_insertion_follows_paramset_selection.va` | `` VA0501 cannot find module `ipwl` to instantiate `` |
+| 9 | 7 | 1 | named port connections, ordered parameter overrides and hierarchical names (`u (.p(a))`, `#(1, 2)`, `u.v.b`) | LRM F.2 (5), LRM 3.10 (4), LRM 3.6 (2) | `verilog-ams/annex_f_resolution/out_of_context_declaration.va`<br>`verilog-ams/annex_f_resolution/out_of_context_long_path.va` | `` VA0201 expected `;`, found `.` ``<br>merged: 5 x `` VA0201 expected `;`, found `.`  [in a statement starting with `<id>`] ``; 2 x `` VA0201 expected `)`, found `.`  [in a statement starting with `<id>`] `` |
+| 10 | 7 | 0 | standard disciplines or natures missing from disciplines.vams (`voltage`, `current`, `rotational`, ...) | LRM 6.5 (4), LRM C.8 (3), LRM 7.4 (3) | `verilog-ams/annex_c_analog_subset/real_value_inout_port_accepted.va`<br>`verilog-ams/annex_c_analog_subset/wreal_accepted.va` | `` VA0302 cannot find discipline `wreal` in this scope `` |
+| 11 | 4 | 1 | event expressions in `always @(...)` beyond a signal list (`cross(...)`, `absdelta(...)`, `driver_update`) | LRM 9.22 (3), LRM 7.8 (1), LRM 7.9 (1) | `verilog-ams/ch07_mixed_signal/driver_update_without_resolved_change.va`<br>`verilog-ams/ch07_mixed_signal/receiver_value_set_by_connectmodule.va` | `` VA0201 expected `)`, found identifier `d` `` |
+| 12 | 4 | 0 | VA0902 this construct (`case`) is not implemented yet | LRM 7.3 (4), LRM C.7 (2), LRM 5.8 (2) | `verilog-ams/annex_c_analog_subset/casex_accepted.va`<br>`verilog-ams/ch07_mixed_signal/xz_casex_statement_compared.va` | `` VA0902 this construct (`case`) is not implemented yet `` |
+| 13 | 3 | 0 | VA0201 expected `)`, found `.`  [in a statement starting with `analog`] | LRM 5.5 (3), LRM 7.2 (3), LRM 7.7 (2) | `verilog-ams/ch07_mixed_signal/figure_7_2_resolveto_two_levels.va`<br>`verilog-ams/ch07_mixed_signal/node_abstol_resolved_segment.va` | `` VA0201 expected `)`, found `.` `` |
+| 14 | 3 | 0 | VA0304 access function `<id>` takes one branch, or one or two nets | LRM 5.5 (3), LRM 6.7 (3), LRM 5.4 (3) | `spice/mfactor_on_a_netlist_subckt.va`<br>`spice/primitive_segment_discipline.va` | `` VA0304 access function `I` takes one branch, or one or two nets `` |
+| 15 | 1 | 2 | VA0902 this construct (`function`) is not implemented yet | LRM A.2 (1), LRM 4.7 (1) | `verilog-ams/annex_a_syntax/function_input_formals_only.va` | `` VA0902 this construct (`function`) is not implemented yet `` |
+| 16 | 3 | 0 | system tasks as statements (`$strobe`, `$display`, `$finish`, `$fwrite`, ...) | LRM 5.2 (3), LRM 9.7 (3) | `verilog-ams/ch09_system_tasks/error_in_analog_initial_stops_after_initialization.va`<br>`verilog-ams/ch09_system_tasks/fatal_in_analog_initial_skips_simulation.va` | `` VA0204 expected a module item, found system identifier `$display` `` |
 
-24 more group(s) with fewer than 3 fixtures each (27 legal fixtures in all): see `gaps.tsv`.
+30 more group(s) with fewer than 3 fixtures each (37 legal fixtures in all): see `gaps.tsv`.
 
 
-**Illegal input accepted (14 fixtures): checks vamsc does not make.** Each is a rule of its own; by chapter, with the clauses cited:
+**Illegal input accepted (31 fixtures): checks vamsc does not make.** Each is a rule of its own; by chapter, with the clauses cited:
 
 | chapter | fixtures | clauses cited (fixtures) | two examples |
 |---|---:|---|---|
-| spice/(top) | 5 | LRM 9.17 (4), LRM E.3 (3), LRM 6.5 (1), LRM 6.2 (1) | `spice/limit_fetlim_missing_vth.va`<br>`spice/reject_limit_seed_reads_solution.va` |
-| verilog-ams/ch07_mixed_signal | 3 | LRM 7.3 (3) | `verilog-ams/ch07_mixed_signal/inf_contribution.va`<br>`verilog-ams/ch07_mixed_signal/nan_contribution_rejected.va` |
-| verilog-ams/ch10_directives | 3 | LRM 10.2 (1), LRM 6.2 (1), LRM 10.1 (1), LRM 10.5 (1) | `verilog-ams/ch10_directives/default_discipline_qualifier_grammar.va`<br>`verilog-ams/ch10_directives/resetall_restores_the_unconnected_drive_default.va` |
-| verilog-ams/annex_c_analog_subset | 1 | LRM B (1), LRM C.16 (1) | `verilog-ams/annex_c_analog_subset/connect_reserved.va` |
-| verilog-ams/ch03_data_types | 1 | LRM 3.6 (1) | `verilog-ams/ch03_data_types/discrete_domain_with_natures.va` |
-| verilog-ams/digital | 1 | LRM 10.6 (1) | `verilog-ams/digital/std_1364_analog_block_rejected.v` |
+| verilog-ams/ch07_mixed_signal | 8 | LRM 7.3 (5), LRM 8.5 (3), LRM 8.4 (2), LRM 5.10 (1) | `verilog-ams/ch07_mixed_signal/continuous_variable_read_from_digital.va`<br>`verilog-ams/ch07_mixed_signal/nan_contribution_rejected.va` |
+| verilog-ams/digital | 6 | LRM 3.7 (5), LRM 9.11 (1), LRM 10.6 (1), LRM 1.1 (1) | `verilog-ams/digital/realtobits_bitstoreal_bridge.v`<br>`verilog-ams/digital/wreal_port_round_trip.v` |
+| spice/(top) | 5 | LRM 9.17 (4), LRM E.3 (3), LRM 6.5 (1), LRM E.1 (1) | `spice/limit_fetlim_missing_vth.va`<br>`spice/reject_limit_seed_reads_solution.va` |
+| verilog-ams/ch03_data_types | 3 | LRM 3.6 (2), LRM 6.5 (1), LRM 3.7 (1) | `verilog-ams/ch03_data_types/discrete_domain_with_natures.va`<br>`verilog-ams/ch03_data_types/ground_non_continuous.va` |
+| verilog-ams/ch08_scheduling | 3 | LRM 7.3 (3), LRM 8.5 (3), LRM 8.4 (2), 1364 17.1 (2) | `verilog-ams/ch08_scheduling/monitor_after_macro_process.va`<br>`verilog-ams/ch08_scheduling/monitor_at_analog_only_solutions.va` |
+| verilog-ams/ch10_directives | 3 | LRM 10.2 (1), LRM 10.1 (1), LRM 6.2 (1), LRM 10.4 (1) | `verilog-ams/ch10_directives/default_discipline_qualifier_grammar.va`<br>`verilog-ams/ch10_directives/resetall_restores_the_unconnected_drive_default.va` |
+| verilog-ams/ch09_system_tasks | 2 | LRM 9.5 (2), LRM 9.4 (1) | `verilog-ams/ch09_system_tasks/file_descriptor_shared_across_contexts.va`<br>`verilog-ams/ch09_system_tasks/r_format_in_the_digital_context.va` |
+| verilog-ams/annex_a_syntax | 1 | LRM A.6 (1) | `verilog-ams/annex_a_syntax/intra_assignment_implicit_event.va` |
 
 <!-- generated:end -->

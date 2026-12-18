@@ -86,6 +86,10 @@ uint32_t Sim::bindLval(uint32_t scope, uint32_t node, bool net, bool procedural)
     return bad();
   }
   const Object o = objects[ent.id];
+  if (o.kind == ObjKind::Event && !eventContext) {
+    err(DiagId::DigAssignTarget, node).arg("assignment").arg(nameText).arg("a named event: it holds no data; it cannot be assigned (IEEE 1364-2005 9.7.3)");
+    return bad();
+  }
   if (procedural && o.kind == ObjKind::Net) {
     err(DiagId::DigAssignTarget, node).arg("procedural assignment").arg(nameText).arg("a net: only a variable (reg, integer, time, real) can be assigned in a process (IEEE 1364-2005 9.2)");
     return bad();

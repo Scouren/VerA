@@ -368,6 +368,21 @@ uint32_t Elaborator::bindName(uint32_t scope, uint32_t node, bool constant) {
         err(DiagId::ConstNotConstant, node).arg("`" + nameText + "`").label("a net or a variable has no value at compile time");
         return errorExpr(node);
       }
+      if (o.kind == ObjKind::Event) {
+        if (!eventContext && !sysTaskArgs) {
+          err(DiagId::DigNotAllowed, node).arg("the named event `" + nameText + "` as a value").arg("(IEEE 1364-2005 9.7.3: a named event holds no data; it can only be triggered and waited on)");
+          return errorExpr(node);
+        }
+        if (o.declTok > ast.firstToken(NodeId(node)) && found != kNone32 && scopes[found].module == scopes[scope].module && comps.size() - (comps.size() - used) == 1)
+          err(DiagId::DigDeclRule, node).arg(nameText).arg("a named event is declared before it is used (IEEE 1364-2005 9.7.3)");
+        for (size_t i = used; i < comps.size() && i < used + o.dims.size(); ++i) {
+          uint32_t ix = bindSelf(scope, comps[i].node, false);
+          if (exprs[ix].isReal()) {
+            err(DiagId::DigBadSelect, comps[i].node).arg(nameText).arg("an event array index is integral, not a real (IEEE 1364-2005 9.7.3)");
+            return errorExpr(node);
+          }
+        }
+      }
       size_t nIdx = comps.size() - used;
       Expr e;
       e.node = node;

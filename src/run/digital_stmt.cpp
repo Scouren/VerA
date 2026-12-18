@@ -215,7 +215,10 @@ uint32_t Sim::compileEventControl(uint32_t scope, uint32_t node, uint32_t) {
     TK first = tokKind(ast.mainToken(NodeId(item)));
     EventItem it;
     it.edge = first == TK::KwPosedge ? 1 : first == TK::KwNegedge ? 2 : 0;
+    bool savedEv = eventContext;
+    eventContext = it.edge == 0;
     uint32_t e = bindSelf(scope, ast.lhs(NodeId(item)), false);
+    eventContext = savedEv;
     if (!exprs[e].isReal()) e = finish(e);
     else if (it.edge != 0) err(DiagId::DigNotAllowed, item).arg("an edge of a real expression").arg("in an event control (IEEE 1364-2005 9.7.2)");
     it.expr = e;
@@ -363,7 +366,14 @@ void Sim::compileStmt(uint32_t scope, uint32_t node, Code& code) {
       compileAssign(scope, node, code);
       break;
     case NodeKind::EventTrigger: {
+      if (inFunction) {
+        err(DiagId::DigNotAllowed, node).arg("an event trigger").arg("in a function (IEEE 1364-2005 10.4.4)");
+        break;
+      }
+      bool savedEv = eventContext;
+      eventContext = true;
       uint32_t l = bindLval(scope, ast.lhs(NodeId(node)), false, false);
+      eventContext = savedEv;
       if (lvals[l].obj != kNone32 && objects[lvals[l].obj].kind != ObjKind::Event)
         err(DiagId::DigNotAllowed, node).arg("triggering `" + std::string(symText(objects[lvals[l].obj].name)) + "`").arg("because it is not a named event (IEEE 1364-2005 9.7.3)");
       emit(code, SOp::Trigger, scope, node, l);
@@ -387,7 +397,12 @@ void Sim::compileStmt(uint32_t scope, uint32_t node, Code& code) {
     case NodeKind::Force: {
       bool force = kind(node) == NodeKind::Force;
       uint32_t l = bindLval(scope, ast.lhs(NodeId(node)), false, !force);
+      if (!checkContinuousTarget(l, force, node)) break;
       uint32_t e = bindAssignRhs(scope, ast.rhs(NodeId(node)), lvals[l].width, lvals[l].isReal);
+      if (readsAutomatic(e)) {
+        err(DiagId::DigNotAllowed, node).arg(std::string(force ? "a force" : "a procedural continuous assignment") + " that reads an automatic variable").arg("(IEEE 1364-2005 10.2.3: it cannot name a variable of an automatic task or function)");
+        break;
+      }
       emit(code, force ? SOp::Force : SOp::ProcAssign, scope, node, l, e);
       break;
     }
@@ -395,6 +410,7 @@ void Sim::compileStmt(uint32_t scope, uint32_t node, Code& code) {
     case NodeKind::Release: {
       bool release = kind(node) == NodeKind::Release;
       uint32_t l = bindLval(scope, ast.lhs(NodeId(node)), false, !release);
+      if (!checkContinuousTarget(l, release, node)) break;
       emit(code, release ? SOp::Release : SOp::Deassign, scope, node, l);
       break;
     }
@@ -498,6 +514,41 @@ void Sim::compileCase(uint32_t scope, uint32_t node, Code& code) {
 }
 
 // lvalue = [timing] expr   and   lvalue <= [timing] expr
+// The target of assign / deassign (a whole variable, or a concatenation of them) and of
+// force / release (a whole variable, or a net or a constant select of one) (9.3).
+bool Sim::checkContinuousTarget(uint32_t l, bool force, uint32_t node) {
+  const LVal& lv = lvals[l];
+  if (lv.op == LOp::Concat) {
+    for (uint32_t i = 0; i < extra[lv.a]; ++i)
+      if (!checkContinuousTarget(extra[lv.a + 1 + i], force, node)) return false;
+    return true;
+  }
+  if (lv.obj == kNone32) return false;
+  const Object& o = objects[lv.obj];
+  bool whole = lv.op == LOp::Whole && o.dims.empty();
+  bool ok = o.kind == ObjKind::Net ? (force && (whole || ((lv.op == LOp::Bit || lv.op == LOp::Part) && o.dims.empty() && (lv.op == LOp::Part || isConstExpr(lv.a))))) : whole;
+  if (!ok) {
+    err(DiagId::DigAssignTarget, node)
+        .arg(force ? "force or release" : "procedural continuous assignment")
+        .arg(symText(o.name))
+        .arg(force ? "not a whole variable, nor a net or a constant select of one (IEEE 1364-2005 9.3.2)" : "not a whole variable: assign names one whole variable or a concatenation of them (IEEE 1364-2005 9.3.1)");
+    return false;
+  }
+  if (o.isAuto) {
+    err(DiagId::DigNotAllowed, node).arg("a procedural continuous assignment to an automatic variable").arg("(IEEE 1364-2005 10.2.3)");
+    return false;
+  }
+  return true;
+}
+
+bool Sim::readsAutomatic(uint32_t expr) const {
+  std::vector<uint32_t> objs;
+  collectReads(expr, objs);
+  for (uint32_t o : objs)
+    if (objects[o].isAuto) return true;
+  return false;
+}
+
 void Sim::compileAssign(uint32_t scope, uint32_t node, Code& code) {
   bool nb = kind(node) == NodeKind::NonBlockingAssign;
   uint32_t l = bindLval(scope, ast.lhs(NodeId(node)), false, true);
@@ -530,6 +581,9 @@ void Sim::compileAssign(uint32_t scope, uint32_t node, Code& code) {
     }
     case NodeKind::EventControl:
       tk = 2, a = compileEventControl(scope, timing, 0);
+      for (const EventItem& it : eventControls[a].items)
+        if (readsAutomatic(it.expr))
+          err(DiagId::DigNotAllowed, timing).arg("an intra-assignment event control that reads an automatic variable").arg("(IEEE 1364-2005 10.2.3: it cannot name a variable of an automatic task or function)");
       break;
     case NodeKind::RepeatEvent: {
       uint32_t count = bindSelf(scope, ast.lhs(NodeId(timing)), false);
@@ -592,6 +646,17 @@ void Sim::compileCall(uint32_t scope, uint32_t node, Code& code) {
     }
     sysTaskArgs = saved;
     checkSystemCall(call, id, bound);
+    {
+      Sys s = static_cast<Sys>(id);
+      bool monitorLike = s == Sys::Monitor || s == Sys::Monitorb || s == Sys::Monitoro || s == Sys::Monitorh || s == Sys::Fmonitor || s == Sys::Fmonitorb ||
+                         s == Sys::Fmonitoro || s == Sys::Fmonitorh;
+      if (monitorLike)
+        for (uint32_t b : bound)
+          if (exprs[b].op != EOp::Empty && exprs[b].op != EOp::Scope && readsAutomatic(b)) {
+            err(DiagId::DigNotAllowed, exprs[b].node).arg("an automatic variable in `" + std::string(name) + "`").arg("(IEEE 1364-2005 10.2.3: it may be gone when the monitor looks)");
+            break;
+          }
+    }
     emit(code, SOp::SysTask, scope, node, id, addExtra(bound), call);
     return;
   }
@@ -928,7 +993,34 @@ void Sim::bindGate(uint32_t scope, uint32_t node) {
   uint32_t delayNode = 0;
   bool saved = implicitNetsAllowed;
   implicitNetsAllowed = true;
+  bool mos = gk == GateKind::Nmos || gk == GateKind::Pmos || gk == GateKind::Rnmos || gk == GateKind::Rpmos || gk == GateKind::Cmos || gk == GateKind::Rcmos;
+  bool pull = gk == GateKind::Pullup || gk == GateKind::Pulldown;
+  std::string kwText(tokText(ast.mainToken(NodeId(node))));
+  std::vector<Symbol> instNames;   // an instance name is used once in the statement (7.1.5)
   for (uint32_t c : ast.list(NodeId(node))) {
+    if (kind(c) == NodeKind::Strength && mos) {
+      err(DiagId::DigNotAllowed, c).arg("a drive strength").arg("on `" + kwText + "`: a MOS switch passes the strength of its input (IEEE 1364-2005 7.1)");
+      continue;
+    }
+    if (kind(c) == NodeKind::Strength && !checkDriveStrength(c, pull)) continue;
+    if (kind(c) == NodeKind::Delay) {
+      // 7.14: two delays (rise, fall) for logic gates, three for three-state gates and
+      // MOS switches, none for pullup and pulldown.
+      size_t n = ast.list(NodeId(c)).size();
+      size_t most = pull ? 0 : (gk == GateKind::Bufif0 || gk == GateKind::Bufif1 || gk == GateKind::Notif0 || gk == GateKind::Notif1 || mos) ? 3 : 2;
+      if (n > most) {
+        err(DiagId::DigNotAllowed, c).arg(pull ? std::string("a delay") : std::to_string(n) + " delays").arg("on `" + kwText + "` (IEEE 1364-2005 7.14: it takes " + std::to_string(most) + ")");
+        continue;
+      }
+    }
+    if (kind(c) == NodeKind::InstanceBody && tokKind(ast.mainToken(NodeId(c))) == TK::Identifier) {
+      Symbol nm = tokSym(ast.mainToken(NodeId(c)));
+      if (std::find(instNames.begin(), instNames.end(), nm) != instNames.end()) {
+        err(DiagId::DigInstanceRule, c).arg(tokText(ast.mainToken(NodeId(c)))).arg("the instance name is used twice: an array of instances is one range (IEEE 1364-2005 7.1.5)");
+        continue;
+      }
+      instNames.push_back(nm);
+    }
     if (kind(c) == NodeKind::Strength) {
       if (gk == GateKind::Pullup || gk == GateKind::Pulldown) {
         uint8_t a = 9, b = 9;
@@ -1022,6 +1114,11 @@ void Sim::bindGate(uint32_t scope, uint32_t node) {
             continue;
           }
           e = finish(e);
+          if (count > 1 && exprs[e].width != 1 && exprs[e].width != count) {
+            if (k == 0) err(DiagId::DigInstanceRule, terms[t]).arg(name).arg("a gate's input terminal is one bit, or one per instance of an array (IEEE 1364-2005 7.1.6)");
+            ok = false;
+            continue;
+          }
           // A wider expression: its slice for an array of instances, else its least significant bit.
           uint32_t lo = count > 1 && exprs[e].width == count ? count - 1 - k : 0;
           if (exprs[e].width != 1) {

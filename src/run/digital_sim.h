@@ -448,6 +448,8 @@ struct Sim : elab::Elaborator, elab::ExprEval {
   void aliasNets(uint32_t from, uint32_t to);
   void compileCall(uint32_t scope, uint32_t node, Code& code);
   void compileAssign(uint32_t scope, uint32_t node, Code& code);
+  bool checkContinuousTarget(uint32_t lval, bool force, uint32_t node);
+  bool readsAutomatic(uint32_t expr) const;
   void compileBlock(uint32_t scope, uint32_t node, Code& code);
   void compileCase(uint32_t scope, uint32_t node, Code& code);
   bool timingAllowed(uint32_t node, const char* what);

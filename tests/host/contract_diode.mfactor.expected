@@ -4,21 +4,15 @@ status 0
   RES c -0.0170108841  CHG 0
   RES ai 0.0170108841  CHG 0
   RES I(a,ai) 0  CHG 0
-  RES ddt0 -0  CHG 0
   J (a, I(a,ai)) G 3
-  J (c, c) G 0.657681533
-  J (c, ai) G -0.657681533
-  J (c, ddt0) G -3
-  J (ai, c) G -0.657681533
-  J (ai, ai) G 0.657681533
+  J (c, c) G 0.657681533 C 0
+  J (c, ai) G -0.657681533 C 0
+  J (ai, c) G -0.657681533 C 0
+  J (ai, ai) G 0.657681533 C 0
   J (ai, I(a,ai)) G -3
-  J (ai, ddt0) G 3
-  J (I(a,ai), a) G 1
-  J (I(a,ai), ai) G -1
+  J (I(a,ai), a) G 3
+  J (I(a,ai), ai) G -3
   J (I(a,ai), I(a,ai)) G 0
-  J (ddt0, c) C 0
-  J (ddt0, ai) C 0
-  J (ddt0, ddt0) G -1
 noise "shot" at 10 Hz: 5.4508876e-21
 noise "flicker" at 10 Hz: 1.70108841e-23
 ac "ac" (a, c): magnitude 3 phase 0.5

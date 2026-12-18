@@ -22,7 +22,7 @@ device vsource
     (I(c), I(c))  resist  flags 4
     (ddt0, I(a,b))  react  flags 8
     (ddt0, ddt0)  resist  flags 4
-  parameters: 7, of which instance parameters: 4; op-vars: 0
+  parameters: 7, of which instance parameters: 4; op-vars: 1
     0 vdc  real  instance
     1 rs  real  instance
     2 l  real  instance
@@ -30,6 +30,7 @@ device vsource
     4 vdc  real  model
     5 rs  real  model
     6 l  real  model
+    7 held  real  opvar
   collapsible pairs: 0, noise sources: 0, states: 1, step bound: none
-  instance: 832 bytes, model: 64 bytes
-checks: 205 passed, 0 failed
+  instance: 1696 bytes, model: 224 bytes
+checks: 206 passed, 0 failed

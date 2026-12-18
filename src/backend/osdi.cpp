@@ -24,6 +24,7 @@
 // of the same kind.
 #include <cstddef>
 
+#include "../../runtime/vams_device.h"
 #include "../../runtime/vams_osdi.h"
 #include "llvm_unit.h"
 
@@ -97,26 +98,26 @@ LLVMValueRef table(Unit& x, LLVMValueRef init, const std::string& name) {
 }  // namespace
 
 std::expected<OsdiModel, std::string> emitOsdiModel(Unit& x, const std::string& name, const StringInterner& strings, const AmirModule& m,
-                                                    const NodeTable& t, uint32_t numCache, const HModule* hir, LLVMValueRef vamsModel) {
+                                                    const NodeTable& t, uint32_t cardSize, uint32_t instanceSize, bool needsEnv, const HModule* hir,
+                                                    LLVMValueRef vamsModel) {
   const uint32_t nets = t.nets, nodes = t.size(), params = static_cast<uint32_t>(m.params.size());
   const uint32_t entries = static_cast<uint32_t>(t.entries.size());
   const uint32_t terminals = portCount(hir, nets);
+  const uint32_t limits = static_cast<uint32_t>(t.limits.size()), collapsible = 2 * static_cast<uint32_t>(t.collapsible.size());
   if (hir) {
     for (uint32_t i = 0; i < nets && i < hir->nets.size(); ++i) {
       if (i >= terminals && hir->nets[i].isPort) return std::unexpected("an OSDI device whose ports are not the module's first nets");
       if (hir->nets[i].kind != NetKind::Analog) return std::unexpected("an OSDI device with a net that has no analog discipline (`" + std::string(strings.str(hir->nets[i].name)) + "`)");
     }
-    for (const HParam& p : hir->params)
-      if (p.type != Type::Real && p.type != Type::Integer) return std::unexpected("an OSDI device with a parameter that is neither real nor integer (`" + std::string(strings.str(p.name)) + "`)");
   }
-  const vams_osdi_layout l = vams_osdi_layout_of(nodes, params, numCache, entries, t.state);
+  const vams_osdi_layout l = vams_osdi_layout_of(nodes, params, entries, t.state + limits, collapsible, cardSize, instanceSize);
   LLVMValueRef null = LLVMConstNull(x.ptr);
   LLVMValueRef empty = x.cstring(""), volt = x.cstring("V"), ampere = x.cstring("A");
+  auto node = [](uint32_t n) { return n == kNone32 ? OSDI_NO_OFFSET : n; };
 
   // OsdiNode { name, units, residual_units, resist_residual_off, react_residual_off, resist_limit_rhs_off, react_limit_rhs_off, is_flow }
   // A net: its potential in V, its row a current in A. A branch flow: its current in A,
   // its row a branch equation in V (is_flow). An implicit unknown: no units.
-  LLVMValueRef nodeTable = null;
   {
     std::array<LLVMTypeRef, 8> fields{x.ptr, x.ptr, x.ptr, x.i32, x.i32, x.i32, x.i32, x.i8};
     LLVMTypeRef nodeTy = LLVMStructTypeInContext(x.c, fields.data(), 8, 0);
@@ -129,10 +130,9 @@ std::expected<OsdiModel, std::string> emitOsdiModel(Unit& x, const std::string& 
                                     x.ci32(l.inst_lim_res + 8 * i), x.ci32(charge ? l.inst_lim_q + 8 * i : OSDI_NO_OFFSET), LLVMConstInt(x.i8, flow ? 1 : 0, 0)};
       e.push_back(LLVMConstStructInContext(x.c, v.data(), 8, 0));
     }
-    nodeTable = table(x, LLVMConstArray2(nodeTy, e.data(), e.size()), name + "_osdi_nodes");
+    table(x, LLVMConstArray2(nodeTy, e.data(), e.size()), name + "_osdi_nodes");
   }
   // OsdiJacobianEntry { {node_1 = row, node_2 = column}, react_ptr_off, flags }
-  LLVMValueRef entryTable = null;
   {
     std::array<LLVMTypeRef, 4> fields{x.i32, x.i32, x.i32, x.i32};
     LLVMTypeRef entryTy = LLVMStructTypeInContext(x.c, fields.data(), 4, 0);
@@ -143,10 +143,33 @@ std::expected<OsdiModel, std::string> emitOsdiModel(Unit& x, const std::string& 
       std::array<LLVMValueRef, 4> v{x.ci32(en.row), x.ci32(en.col), x.ci32(en.react ? l.inst_react_ptr + static_cast<uint32_t>(sizeof(double*)) * i : OSDI_NO_OFFSET), x.ci32(flags)};
       e.push_back(LLVMConstStructInContext(x.c, v.data(), 4, 0));
     }
-    entryTable = table(x, LLVMConstArray2(entryTy, e.data(), e.size()), name + "_osdi_entries");
+    table(x, LLVMConstArray2(entryTy, e.data(), e.size()), name + "_osdi_entries");
+  }
+  // OsdiNodePair[]: two per collapsible branch: (node, into) and (flow, ground)
+  if (collapsible) {
+    std::array<LLVMTypeRef, 2> fields{x.i32, x.i32};
+    LLVMTypeRef pairTy = LLVMStructTypeInContext(x.c, fields.data(), 2, 0);
+    std::vector<LLVMValueRef> e;
+    for (const NodeTable::Collapsible& c : t.collapsible) {
+      std::array<LLVMValueRef, 2> a{x.ci32(c.node), x.ci32(node(c.into))}, b{x.ci32(c.flow), x.ci32(OSDI_NO_OFFSET)};
+      e.push_back(LLVMConstStructInContext(x.c, a.data(), 2, 0));
+      e.push_back(LLVMConstStructInContext(x.c, b.data(), 2, 0));
+    }
+    table(x, LLVMConstArray2(pairTy, e.data(), e.size()), name + "_osdi_collapsible");
+  }
+  // OsdiNoiseSource { name, {node_1, node_2} }
+  if (!t.noise.empty()) {
+    std::array<LLVMTypeRef, 3> fields{x.ptr, x.i32, x.i32};
+    LLVMTypeRef noiseTy = LLVMStructTypeInContext(x.c, fields.data(), 3, 0);
+    std::vector<LLVMValueRef> e;
+    for (const NodeTable::Source& n : t.noise) {
+      std::array<LLVMValueRef, 3> v{x.cstring(n.name), x.ci32(node(n.pos)), x.ci32(node(n.neg))};
+      e.push_back(LLVMConstStructInContext(x.c, v.data(), 3, 0));
+    }
+    table(x, LLVMConstArray2(noiseTy, e.data(), e.size()), name + "_osdi_noise");
   }
   // OsdiParamOpvar { name (array of 1 + num_alias strings), num_alias, description, units, flags, len }
-  LLVMValueRef paramTable = null;
+  std::vector<const AmirModule::MemoryVar*> opvars = opvarsOf(m, t);
   {
     std::array<LLVMTypeRef, 6> fields{x.ptr, x.i32, x.ptr, x.ptr, x.i32, x.i32};
     LLVMTypeRef paramTy = LLVMStructTypeInContext(x.c, fields.data(), 6, 0);
@@ -163,14 +186,18 @@ std::expected<OsdiModel, std::string> emitOsdiModel(Unit& x, const std::string& 
       std::array<LLVMValueRef, 6> v{nameArray, x.ci32(0), description, empty, x.ci32(flags), x.ci32(0)};
       return LLVMConstStructInContext(x.c, v.data(), 6, 0);
     };
-    auto type = [&](uint32_t i) { return hir && i < hir->params.size() && hir->params[i].type == Type::Integer ? PARA_TY_INT : PARA_TY_REAL; };
+    auto type = [&](uint32_t i) {
+      if (!hir || i >= hir->params.size()) return PARA_TY_REAL;
+      return hir->params[i].type == Type::Integer ? PARA_TY_INT : hir->params[i].type == Type::String ? PARA_TY_STR : PARA_TY_REAL;
+    };
     std::vector<LLVMValueRef> e;
     for (uint32_t i = 0; i < params; ++i) e.push_back(record(nameOf[i], empty, type(i) | PARA_KIND_INST));
     e.push_back(record(names("$mfactor"), x.cstring("multiplicity"), PARA_TY_REAL | PARA_KIND_INST));
     for (uint32_t i = 0; i < params; ++i) e.push_back(record(nameOf[i], empty, type(i)));   // model kind: no kind bit
-    paramTable = table(x, LLVMConstArray2(paramTy, e.data(), e.size()), name + "_osdi_params");
+    // Op-vars: a double each, read through access() at the last committed point
+    for (const AmirModule::MemoryVar* v : opvars) e.push_back(record(names(strings.str(v->name)), empty, PARA_TY_REAL | PARA_KIND_OPVAR));
+    table(x, LLVMConstArray2(paramTy, e.data(), e.size()), name + "_osdi_params");
   }
-  (void)nodeTable, (void)entryTable, (void)paramTable;
 
   // vams_osdi_module { model, layout, options }
   std::array<uint32_t, VAMS_OSDI_LAYOUT_WORDS> words;
@@ -180,6 +207,7 @@ std::expected<OsdiModel, std::string> emitOsdiModel(Unit& x, const std::string& 
   std::array<LLVMValueRef, 3> moduleFields{vamsModel, LLVMConstArray2(x.i32, layout.data(), layout.size()), x.ci32(x.opt.osdiCalcAll ? VAMS_OSDI_CALC_ALL : 0u)};
   LLVMValueRef module = x.privateConstant(LLVMConstStructInContext(x.c, moduleFields.data(), 3, 0), ".osdi_module");
   for (const Callback& cb : kCallbacks) emitCallback(x, name, cb, module);
+  (void)null;
 
   OsdiModel out;
   out.name = name;
@@ -188,14 +216,20 @@ std::expected<OsdiModel, std::string> emitOsdiModel(Unit& x, const std::string& 
   out.numEntries = entries;
   out.numResistEntries = t.resistEntries;
   out.numReactEntries = t.reactEntries;
-  out.numStates = t.state;
+  out.numStates = t.state + limits;
   out.numParams = params;
+  out.numCollapsible = collapsible;
+  out.numNoise = static_cast<uint32_t>(t.noise.size());
+  out.numOpvars = static_cast<uint32_t>(opvars.size());
+  for (const NodeTable::Limit& lim : t.limits)
+    if (lim.kind < VAMS_LIM_KINDS) out.limitKinds |= 1u << lim.kind;
   out.nodeMappingOffset = l.inst_node_mapping;
   out.jacobianPtrResistOffset = l.inst_jac_ptr;
   out.stateIdxOffset = l.inst_state_idx;
   out.collapsedOffset = l.inst_collapsed;
   out.instanceSize = l.inst_size;
   out.modelSize = l.model_size;
+  if (needsEnv) out.boundStepOffset = l.inst_bound;
   return out;
 }
 
@@ -233,20 +267,20 @@ ObjectCode compileOsdiRegistry(std::span<const OsdiModel> models, const CodegenO
     ptr(external(m.name + "_osdi_nodes"));     // nodes
     u32(m.numEntries);                         // num_jacobian_entries
     ptr(external(m.name + "_osdi_entries"));   // jacobian_entries
-    u32(0);                                    // num_collapsible
-    ptr(null);                                 // collapsible
+    u32(m.numCollapsible);                     // num_collapsible: two pairs per collapsible branch
+    ptr(m.numCollapsible ? external(m.name + "_osdi_collapsible") : null);
     u32(m.collapsedOffset);                    // collapsed_offset
-    ptr(null);                                 // noise_sources
-    u32(0);                                    // num_noise_src
+    ptr(m.numNoise ? external(m.name + "_osdi_noise") : null);   // noise_sources
+    u32(m.numNoise);                           // num_noise_src
     u32(2 * m.numParams + 1);                  // num_params: instance side, $mfactor, model side
     u32(m.numParams + 1);                      // num_instance_params
-    u32(0);                                    // num_opvars
+    u32(m.numOpvars);                          // num_opvars
     ptr(external(m.name + "_osdi_params"));    // param_opvar
     u32(m.nodeMappingOffset);                  // node_mapping_offset
     u32(m.jacobianPtrResistOffset);            // jacobian_ptr_resist_offset
-    u32(m.numStates);                          // num_states: the variables that keep their value
+    u32(m.numStates);                          // num_states: the variables that keep their value, then each $limit's last value
     u32(m.stateIdxOffset);                     // state_idx_off
-    u32(OSDI_NO_OFFSET);                       // bound_step_offset: the device never bounds the step
+    u32(m.boundStepOffset);                    // bound_step_offset: $bound_step and the next event, or none
     u32(m.instanceSize);                       // instance_size
     u32(m.modelSize);                          // model_size
     accessField = f.size();
@@ -306,6 +340,34 @@ ObjectCode compileOsdiRegistry(std::span<const OsdiModel> models, const CodegenO
   exported(x.ci32(descriptors.size()), "OSDI_NUM_DESCRIPTORS", true);
   exported(x.ci32(sizeof(OsdiDescriptor)), "OSDI_DESCRIPTOR_SIZE", true);
   exported(LLVMConstArray2(descriptorTy, descriptors.data(), descriptors.size()), "OSDI_DESCRIPTORS", false);
+  // The limiting functions the library's $limit calls ask the simulator for (OSDI_LIM_TABLE,
+  // UNCONFIRMED: U3): { name, number of arguments after (vnew, vold), function }, the last
+  // filled in by the simulator when it loads the library. Absent when no module limits.
+  uint32_t kinds = 0;
+  for (const OsdiModel& m : models) kinds |= m.limitKinds;
+  if (kinds) {
+    static constexpr const char* kNames[VAMS_LIM_KINDS] = {"pnjlim", "fetlim", "limvds", "limitlog"};
+    static constexpr uint32_t kArgs[VAMS_LIM_KINDS] = {2, 1, 0, 1};
+    std::array<LLVMTypeRef, 3> fields{x.ptr, x.i32, x.ptr};
+    LLVMTypeRef limTy = LLVMStructTypeInContext(x.c, fields.data(), 3, 0);
+    std::vector<LLVMValueRef> e;
+    for (uint32_t k = 0; k < VAMS_LIM_KINDS; ++k) {
+      if (!(kinds & (1u << k))) continue;
+      std::array<LLVMValueRef, 3> v{x.cstring(kNames[k]), x.ci32(kArgs[k]), null};
+      e.push_back(LLVMConstStructInContext(x.c, v.data(), 3, 0));
+    }
+    LLVMValueRef table = LLVMAddGlobal(x.mod, LLVMArrayType2(limTy, e.size()), "OSDI_LIM_TABLE");
+    LLVMSetInitializer(table, LLVMConstArray2(limTy, e.data(), e.size()));
+    exported(x.ci32(e.size()), "OSDI_LIM_TABLE_LEN", true);
+    // How libvamsosdi finds it: hidden names (a hidden reference to OSDI_LIM_TABLE itself
+    // would hide the exported symbol).
+    LLVMValueRef ref = LLVMAddGlobal(x.mod, x.ptr, "vams_osdi_lim_table");
+    LLVMSetInitializer(ref, table);
+    LLVMSetVisibility(ref, LLVMHiddenVisibility);
+    LLVMValueRef count = LLVMAddGlobal(x.mod, x.i32, "vams_osdi_lim_table_len");
+    LLVMSetInitializer(count, x.ci32(e.size()));
+    LLVMSetVisibility(count, LLVMHiddenVisibility);
+  }
   return finish(x, IrDump::None, true);
 }
 

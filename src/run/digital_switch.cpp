@@ -242,6 +242,7 @@ void Sim::solveSwitchGroup(uint32_t obj0, uint32_t elem0) {
       nv.setBit(i, sim::valueOf(r));
       packed[i] = sim::packRange(r);
     }
+    if (!objOverrides.empty()) applyNetForces(v.obj, v.elem, nv);
     uint64_t key = (uint64_t(v.obj) << 32) | v.elem;
     auto it = netStrength.find(key);
     bool strengthOnly = it == netStrength.end() || it->second != packed;

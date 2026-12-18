@@ -132,6 +132,8 @@ void Sim::assign(uint32_t lval, const Value& v) {
 
 void Sim::writeBits(uint32_t obj, uint32_t elem, int64_t lo, const LogicVec& v, bool) {
   const Object& o = objects[obj];
+  // A variable held by assign or force ignores procedural writes (9.3).
+  if (!overrideWriting && !objOverrides.empty() && o.kind != ObjKind::Net && variableHeld(obj, elem)) return;
   LogicVec& cur = objVal(obj, elem);
   if (lo == 0 && v.width() == cur.width()) {
     if (cur == v) return;
@@ -147,6 +149,7 @@ void Sim::writeBits(uint32_t obj, uint32_t elem, int64_t lo, const LogicVec& v, 
 
 void Sim::writeReal(uint32_t obj, uint32_t elem, double r) {
   const Object& o = objects[obj];
+  if (!overrideWriting && !objOverrides.empty() && variableHeld(obj, elem)) return;
   double& cur = objReal(obj, elem);
   // A change is a different value; the bits are stored either way (-0.0 and 0.0 differ in bits only).
   bool differs = cur != r && !(std::isnan(cur) && std::isnan(r));

@@ -215,6 +215,15 @@ struct SwitchRt {        // a bidirectional pass switch (7.6, 7.7), one bit of a
   uint64_t generation = 0;
   uint32_t scope = 0, node = 0;
 };
+struct OverrideRt {      // an active assign or force (9.3), one part of its target
+  uint32_t obj = 0, elem = 0;
+  int64_t lo = 0;
+  uint32_t width = 1;
+  uint32_t expr = 0, offset = 0, scope = 0;   // offset: where the part's bits are in the expression's value
+  bool force = false, net = false, isReal = false, live = false, pending = false;
+  LogicVec value;
+  double real = 0.0;
+};
 struct PlaRt {           // an asynchronous logic array (17.5)
   uint32_t mem = 0, inputs = 0, outputs = 0, scope = 0;
   sim::PlaGate gate = sim::PlaGate::And;
@@ -304,7 +313,7 @@ struct Waiter {
 };
 
 struct Watch {   // who to tell when an object changes
-  enum Kind : uint8_t { Waiter, Assign, Gate, Monitor, Timing, Switch, Pla } kind;
+  enum Kind : uint8_t { Waiter, Assign, Gate, Monitor, Timing, Switch, Pla, Override } kind;
   uint32_t id;
   uint32_t serial = 0;   // Waiter: the registration it belongs to (a slot is reused)
 };
@@ -323,6 +332,8 @@ struct Event {
     TimingTimer,  // a = timing check; gen
     SwitchState,  // a = switch; b = its new conduction state; gen
     PlaEval,      // a = asynchronous logic array
+    OverrideEval, // a = procedural continuous assignment or force
+    NetUpdate,    // a = net; b = element; gen; value: the net's value after its net delay
   } kind = Resume;
   uint32_t a = 0, b = 0;
   int64_t lo = 0;
@@ -546,6 +557,31 @@ struct Sim : elab::Elaborator, elab::ExprEval {
   void dumpStart();
   void dumpStep();
   void dumpValues(bool all);
+
+  // Net delays (7.14): a net's resolved value reaches the net after its delay.
+  struct NetDelayRt {
+    uint32_t delay[3] = {kNone32, kNone32, kNone32};
+    uint8_t n = 0;
+    uint32_t scope = 0;
+  };
+  struct NetPending {
+    uint64_t gen = 0;
+    LogicVec target;
+    bool active = false;
+  };
+  std::unordered_map<uint32_t, NetDelayRt> netDelays;
+  std::unordered_map<uint64_t, NetPending> netPending;
+  bool delayNetUpdate(uint32_t obj, uint32_t elem, const LogicVec& nv);
+
+  // ---- digital_force.cpp ----
+  std::vector<OverrideRt> overrides;
+  std::unordered_map<uint32_t, std::vector<uint32_t>> objOverrides;   // object -> its overrides
+  bool overrideWriting = false;
+  bool variableHeld(uint32_t obj, uint32_t elem) const;
+  void startOverride(const Instr& in, bool force);
+  void applyOverride(uint32_t id);
+  void endOverride(const Instr& in, bool force);
+  void applyNetForces(uint32_t obj, uint32_t elem, LogicVec& value);
 
   // ---- digital_pla.cpp ----
   std::vector<PlaRt> plas;

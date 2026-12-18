@@ -254,6 +254,15 @@ void Sim::notify(uint32_t obj) {
       case Watch::Switch:
         switchControl(w.id);
         break;
+      case Watch::Override:
+        if (overrides[w.id].live && !overrides[w.id].pending) {
+          overrides[w.id].pending = true;
+          Event ev;
+          ev.kind = Event::OverrideEval;
+          ev.a = w.id;
+          schedule(now, std::move(ev), 0);
+        }
+        break;
       case Watch::Pla:
         if (!plas[w.id].pending) {
           plas[w.id].pending = true;
@@ -651,15 +660,13 @@ bool Sim::step(Thread& th, uint32_t tid) {
       return true;
     }
     case SOp::ProcAssign:
-    case SOp::Force: {
-      // First cut: the value is assigned once; continuous re-evaluation is not modelled yet.
-      Value v = eval(in.b);
-      assign(in.a, v);
+    case SOp::Force:
+      startOverride(in, in.op == SOp::Force);
       ++th.pc;
       return true;
-    }
     case SOp::Deassign:
     case SOp::Release:
+      endOverride(in, in.op == SOp::Release);
       ++th.pc;
       return true;
     case SOp::Error:
@@ -741,6 +748,33 @@ std::vector<sim::SRange> Sim::ownRanges(uint32_t obj, uint32_t elem) {
   return out;
 }
 
+// A net with a delay: its new value is scheduled, inertially (7.14). True when it was
+// (the caller does not write the value).
+bool Sim::delayNetUpdate(uint32_t obj, uint32_t elem, const LogicVec& nv) {
+  auto it = netDelays.find(obj);
+  if (it == netDelays.end() || elaborating) return false;
+  const NetDelayRt& d = it->second;
+  NetPending& p = netPending[(uint64_t(obj) << 32) | elem];
+  const LogicVec& cur = objVal(obj, elem);
+  if (p.active && p.target == nv) return true;
+  if (nv == cur) {
+    if (p.active) ++p.gen, p.active = false;
+    return true;
+  }
+  uint64_t t = pickDelay(d.delay, d.n, d.scope, cur.bit(0), nv.bit(0), cur.width() > 1, &cur, &nv);
+  ++p.gen;
+  p.active = true;
+  p.target = nv;
+  Event ev;
+  ev.kind = Event::NetUpdate;
+  ev.a = obj;
+  ev.b = elem;
+  ev.gen = p.gen;
+  ev.value = nv;
+  schedule(now + t, std::move(ev), 0);
+  return true;
+}
+
 void Sim::resolveNet(uint32_t obj, uint32_t elem) {
   obj = rep(obj);
   const Object& o = objects[obj];
@@ -792,6 +826,8 @@ void Sim::resolveNet(uint32_t obj, uint32_t elem) {
     strengthOnly = it == netStrength.end() || it->second != packed;
     netStrength[key] = std::move(packed);
   }
+  if (!objOverrides.empty()) applyNetForces(obj, elem, nv);
+  if (!netDelays.empty() && delayNetUpdate(obj, elem, nv)) return;
   LogicVec& cur = objVal(obj, elem);
   if (cur == nv) {
     if (strengthOnly) strengthChanged(obj);
@@ -1071,6 +1107,19 @@ void Sim::execute(Event& ev) {
       return;
     case Event::TimingTimer:
       timingTimer(ev.a, ev.gen);
+      return;
+    case Event::NetUpdate: {
+      NetPending& p = netPending[(uint64_t(ev.a) << 32) | ev.b];
+      if (p.gen != ev.gen || !p.active) return;
+      p.active = false;
+      LogicVec& cur = objVal(ev.a, ev.b);
+      if (cur == ev.value) return;
+      cur = ev.value;
+      changed(ev.a);
+      return;
+    }
+    case Event::OverrideEval:
+      applyOverride(ev.a);
       return;
     case Event::PlaEval:
       plaEvaluate(plas[ev.a]);

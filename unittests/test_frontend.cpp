@@ -123,10 +123,16 @@ TEST(const_eval_reports_division_by_zero) {
 TEST(elaboration_applies_overrides_per_instance) {
   auto c = compileText(kResistor + "module top(p, n); inout p, n; electrical p, n, m;\n res #(.r(2k)) r1 (p, m);\n res r2 (m, n);\nendmodule\n", {"--stop-after=elab"});
   CHECK(!c->diags.hasErrors());
-  CHECK_EQ(c->elab.nodes.size(), size_t(3));
-  CHECK_EQ(c->elab.nodes[1].params[0].r, 2000.0);
-  CHECK_EQ(c->elab.nodes[2].params[0].r, 1000.0);
-  CHECK(c->elab.nodes[1].paramEnv != c->elab.nodes[2].paramEnv);
+  // The hierarchy is flattened (src/hier/): one module, each instance's parameter under its path.
+  CHECK_EQ(c->hir.modules.size(), size_t(1));
+  const HModule& m = c->hir.modules[0];
+  double r1 = 0, r2 = 0;
+  for (const HParam& p : m.params) {
+    if (c->strings.str(p.name) == "r1.r") r1 = p.value.r;
+    if (c->strings.str(p.name) == "r2.r") r2 = p.value.r;
+  }
+  CHECK_EQ(r1, 2000.0);
+  CHECK_EQ(r2, 1000.0);
 }
 
 TEST(elaboration_checks_overrides_against_ranges) {

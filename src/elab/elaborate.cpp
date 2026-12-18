@@ -753,6 +753,7 @@ uint32_t Elaborator::declareObject(uint32_t scope, uint32_t nameTok, Decl proto,
       o.node = proto.node;
       o.chargeStrength = proto.chargeStrength;
       o.delayNode = proto.delayNode, o.delayScope = proto.delayScope;
+      if (proto.discipline.valid()) o.discipline = proto.discipline;   // `inout a; electrical a;`
       if (!proto.dims.empty()) errTok(DiagId::DigPortRule, nameTok).arg(symText(name)).arg("a port cannot be an array (IEEE 1364-2005 12.3.3)");
       return it->second.id;
     }
@@ -814,13 +815,13 @@ void Elaborator::declareParams(uint32_t scope, uint32_t group, bool inPortList) 
     if (overridable) {
       if (auto it = overrideSets.find(scope); it != overrideSets.end()) {
         OverrideSet& os = it->second;
-        if (os.nextOrdered < os.ordered.size()) valueNode = os.ordered[os.nextOrdered], valueScope = os.scope;
+        if (os.nextOrdered < os.ordered.size()) valueNode = os.ordered[os.nextOrdered], valueScope = os.scope, p.source = Param::Ordered;
         ++os.nextOrdered;
         for (size_t i = 0; i < os.named.size(); ++i)
           if (os.named[i].first == p.name) {
             os.namedUsed[i] = 1;
             uint32_t v = ast.lhs(NodeId(os.named[i].second));
-            if (v != 0) valueNode = v, valueScope = os.scope;   // `.P()` keeps the default
+            if (v != 0) valueNode = v, valueScope = os.scope, p.source = Param::Named;   // `.P()` keeps the default
           }
       }
     }
@@ -831,6 +832,7 @@ void Elaborator::declareParams(uint32_t scope, uint32_t group, bool inPortList) 
       } else {
         valueNode = ast.rhs(NodeId(it->second.second));
         valueScope = it->second.first;
+        p.source = Param::Defparam;
       }
       it->second.second = 0;   // used
     } else if (!overridable && !isLocal && !spec) {
@@ -881,6 +883,8 @@ void Elaborator::declareParams(uint32_t scope, uint32_t group, bool inPortList) 
       p.range = Dim{static_cast<int64_t>(v.v.width()) - 1, 0};
     }
     p.resolved = true;
+    p.valueNode = valueNode;
+    p.valueScope = valueScope;
     uint32_t id = static_cast<uint32_t>(params.size());
     params.push_back(std::move(p));
     declare(scope, params[id].name, Entity{Entity::Param, id}, nameTok, "parameter");

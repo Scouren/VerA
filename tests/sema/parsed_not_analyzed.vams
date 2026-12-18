@@ -13,8 +13,8 @@ module m(clk, d, q);
   parameter signed p = 1;             //~ ERROR VA0902
   time now;                           //~ ERROR VA0902
   and g (q, clk, clk);                //~ ERROR VA0902
-  leaf #(3) u1 (clk);                 //~ ERROR VA0902
-  leaf u2 (.a(clk));                  //~ ERROR VA0902
+  leaf #(3) u1 (clk);                 // an instance: the hierarchy is flattened (src/hier/)
+  leaf u2 (.a(clk));
   assign w[0] = clk;                  //~ ERROR VA0902
   always @(posedge clk) begin : blk
     q <= d >> 1;                      //~ ERROR VA0902
@@ -25,4 +25,8 @@ module m(clk, d, q);
   end
   always @(clk or d[0]) q = clk;      //~ ERROR VA0902
   initial #5 q = 0;                   //~ ERROR VA0902
+endmodule
+module leaf(a);
+  input a;
+  parameter p = 0;
 endmodule
